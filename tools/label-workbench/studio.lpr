@@ -255,7 +255,7 @@ begin
   inherited Create;
   FPlayer := TStudioAudioPlayer.Create;
   FPlayer.OnEnded := @OnPlaybackEnded;
-  FLearn := TStudioLearnWorkbench.Create(@CurrentRolePatch);
+  FLearn := TStudioLearnWorkbench.Create(@CurrentRolePatch, @SwitchTab);
   FConfig := DefaultLatticeMusicConfig;
   FRecipes := BuiltInInstrumentRecipes;
   FActiveTab := 'compose';
@@ -330,7 +330,7 @@ end;
 
 procedure TStudioApp.PopulatePatchSelects;
 var
-  LIds: array[0..3] of String;
+  LIds: array[0..6] of String;
   S, I: Integer;
   LSel: TJSHTMLSelectElement;
   LOpt: TJSHTMLOptionElement;
@@ -339,7 +339,10 @@ begin
   LIds[1] := 'patch-harmony';
   LIds[2] := 'patch-lead';
   LIds[3] := 'rack-patch';
-  for S := 0 to 3 do
+  LIds[4] := 'reperf-bass';
+  LIds[5] := 'reperf-harmony';
+  LIds[6] := 'reperf-lead';
+  for S := 0 to 6 do
   begin
     LSel := SelectEl(LIds[S]);
     if LSel = nil then Continue;
@@ -356,6 +359,9 @@ begin
   SelectEl('patch-harmony').value := FConfig.HarmonyPatch;
   SelectEl('patch-lead').value := FConfig.LeadPatch;
   SelectEl('rack-patch').value := 'acid-lead';
+  if SelectEl('reperf-bass') <> nil then SelectEl('reperf-bass').value := FConfig.BassPatch;
+  if SelectEl('reperf-harmony') <> nil then SelectEl('reperf-harmony').value := FConfig.HarmonyPatch;
+  if SelectEl('reperf-lead') <> nil then SelectEl('reperf-lead').value := FConfig.LeadPatch;
 end;
 
 procedure TStudioApp.PopulateKeyboard;
@@ -1438,7 +1444,7 @@ begin
       FServerOnline := True;
       El('lan-key-bar').setAttribute('hidden', 'hidden');
       LPill := El('server-pill');
-      LPill.textContent := 'Native FPC Connected';
+      LPill.textContent := 'Native FPC';
       LPill.className := 'status-pill pill-online';
       El('native-status').textContent :=
         'Connected to native Pythian FPC service at ' + window.location.origin +
@@ -1489,7 +1495,7 @@ begin
       end;
       El('lan-key-bar').setAttribute('hidden', 'hidden');
       LPill := El('server-pill');
-      LPill.textContent := 'Native FPC Connected';
+      LPill.textContent := 'Native FPC';
       LPill.className := 'status-pill pill-online';
       El('native-status').textContent :=
         'Unlocked keyed LAN Pythian FPC service at ' + window.location.origin +
@@ -1574,6 +1580,7 @@ begin
     if FPlayer.IsPlaying then
       DrawPianoRoll(CanvasEl('piano-roll-canvas'), FSolved, FMuted, FSoloRole,
         FPlayer.PlaybackFraction, True, FSelectedEventIdx);
+    FLearn.TickPlayhead;
   end
   else if FActiveTab = 'synth' then
     DrawOscilloscope(CanvasEl('rack-scope-canvas'), LSamples, True);

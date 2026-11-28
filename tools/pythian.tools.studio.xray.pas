@@ -1,0 +1,688 @@
+(*
+MIT License
+
+Copyright (c) 2026 mr-highball
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*)
+unit pythian.tools.studio.xray;
+
+{$mode delphi}
+{$H+}
+{$codepage utf8}
+
+interface
+
+uses
+  fpjson;
+
+{ Read-only diagnostic X-Ray for any Studio instrumental job (completed, running,
+  or failed). Surfaces actual extraction evidence, 9-provider WFC graph density
+  and bottlenecks, bounded cell-by-cell decoded score for Piano Roll display,
+  and parent lineage for direct Re-Perform and Passage Re-Solve actions. }
+function ReadStudioJobXRay(const ACatalogRoot, AJobId: String): TJSONObject;
+
+implementation
+
+uses
+  Classes,
+  SysUtils,
+  Math,
+  StrUtils,
+  pythian.audio,
+  pythian.chord,
+  pythian.music.decisions,
+  pythian.tools.studio.jobs,
+  pythian.tools.studio.decisions;
+
+const
+  CMaxPreviewCells = 128;
+
+function MidiNoteLabel(const AMidi: Integer): String;
+const
+  CNames: array[0..11] of String = ('C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B');
+begin
+  if (AMidi < 0) or (AMidi > 127) then
+    Exit('-');
+  Result := CNames[AMidi mod 12] + IntToStr((AMidi div 12) - 1);
+end;
+
+function DecodeWfcsToken(const ARaw: String): String;
+var
+  I, N, V: Integer;
+begin
+  Result := '';
+  N := Length(ARaw);
+  I := 1;
+  while I <= N do
+  begin
+    if (ARaw[I] = '%') and (I + 2 <= N) then
+    begin
+      V := StrToIntDef('$' + Copy(ARaw, I + 1, 2), -1);
+      if (V >= 32) and (V <= 126) then
+      begin
+        Result := Result + Chr(V);
+        Inc(I, 3);
+        Continue;
+      end;
+    end;
+    Result := Result + ARaw[I];
+    Inc(I);
+  end;
+end;
+
+function HumanizeTokenPreview(const ARaw: String): String;
+var
+  S: String;
+begin
+  S := DecodeWfcsToken(ARaw);
+  if Pos('wme1:1:', S) = 1 then
+    S := Copy(S, 8, Length(S))
+  else if Pos('wmhs1:12:', S) = 1 then
+    S := 'chord:' + Copy(S, 10, Length(S))
+  else if Pos('wmer1:3:', S) = 1 then
+    S := 'rhythm:' + Copy(S, 9, Length(S))
+  else if Pos('ctx2:2:wme1:3:', S) = 1 then
+    S := 'ctx:' + Copy(S, 15, Length(S));
+  if Length(S) > 36 then
+    S := Copy(S, 1, 33) + '...';
+  Result := S;
+end;
+
+procedure CountWfcsModelStats(const AModelText: String; out ATokenCount, AStateCount,
+  AStartStates, AEndStates: Integer; const ASamples: TJSONArray);
+var
+  LLines: TStringList;
+  I, LComma: Integer;
+  S, LTok: String;
+  LParts: TStringArray;
+begin
+  ATokenCount := 0;
+  AStateCount := 0;
+  AStartStates := 0;
+  AEndStates := 0;
+  if AModelText = '' then Exit;
+  LLines := TStringList.Create;
+  try
+    LLines.Text := AModelText;
+    for I := 0 to LLines.Count - 1 do
+    begin
+      S := Trim(LLines[I]);
+      if Pos('t=', S) = 1 then
+      begin
+        Inc(ATokenCount);
+        if (ASamples <> nil) and (ASamples.Count < 6) then
+        begin
+          LComma := Pos(',', S);
+          if LComma > 2 then
+          begin
+            LTok := HumanizeTokenPreview(Copy(S, LComma + 1, Length(S)));
+            if LTok <> '' then
+              ASamples.Add(LTok);
+          end;
+        end;
+      end
+      else if Pos('q=', S) = 1 then
+      begin
+        Inc(AStateCount);
+        LParts := SplitString(Copy(S, 3, Length(S)), ',');
+        if Length(LParts) >= 4 then
+        begin
+          if StrToIntDef(LParts[2], 0) > 0 then Inc(AStartStates);
+          if StrToIntDef(LParts[3], 0) > 0 then Inc(AEndStates);
+        end;
+      end;
+    end;
+  finally
+    LLines.Free;
+  end;
+end;
+
+function FindArtifactJobDir(const ACatalogRoot, AJobId: String;
+  const AReq, AResults: TJSONObject; const AFileName: String): String;
+var
+  LCurId, LNextId, LDir: String;
+  LCurReq, LCurJob, LCurRes: TJSONObject;
+  LHops: Integer;
+  function PickNextParent(const Rq, Rs: TJSONObject; const ExcludeId: String): String;
+  begin
+    Result := '';
+    if Rq <> nil then
+    begin
+      Result := Rq.Get('replay_source_job_id', '');
+      if (Result <> '') and (Result <> ExcludeId) then Exit;
+      Result := Rq.Get('parent_job_id', '');
+      if (Result <> '') and (Result <> ExcludeId) then Exit;
+    end;
+    if Rs <> nil then
+    begin
+      Result := Rs.Get('replay_source_job_id', '');
+      if (Result <> '') and (Result <> ExcludeId) then Exit;
+      Result := Rs.Get('parent_job_id', '');
+      if (Result <> '') and (Result <> ExcludeId) then Exit;
+      if (Rs.Find('before') <> nil) and (Rs.Find('before').JSONType = jtObject) then
+      begin
+        Result := Rs.Objects['before'].Get('job_id', '');
+        if (Result <> '') and (Result <> ExcludeId) then Exit;
+      end;
+    end;
+    Result := '';
+  end;
+begin
+  Result := '';
+  LCurId := AJobId;
+  LCurReq := AReq;
+  LCurRes := AResults;
+  LCurJob := nil;
+  for LHops := 0 to 7 do
+  begin
+    if LCurId = '' then Break;
+    LDir := StudioJobDirectory(ACatalogRoot, LCurId);
+    if FileExists(LDir + PathDelim + AFileName) then
+    begin
+      Result := LDir + PathDelim + AFileName;
+      Break;
+    end;
+    LNextId := PickNextParent(LCurReq, LCurRes, LCurId);
+    if LCurJob <> nil then FreeAndNil(LCurJob);
+    if (LHops > 0) and (LCurReq <> nil) then FreeAndNil(LCurReq);
+    if LNextId = '' then Break;
+    LCurId := LNextId;
+    LCurReq := nil;
+    LCurRes := nil;
+    try LCurReq := ReadStudioJobRequest(ACatalogRoot, LCurId); except LCurReq := nil; end;
+    try
+      LCurJob := ReadStudioJob(ACatalogRoot, LCurId);
+      if (LCurJob <> nil) and (LCurJob.Find('results') <> nil) and
+        (LCurJob.Find('results').JSONType = jtObject) then
+        LCurRes := LCurJob.Objects['results'];
+    except
+      LCurJob := nil;
+    end;
+  end;
+  if LCurJob <> nil then LCurJob.Free;
+  if (LCurReq <> nil) and (LCurReq <> AReq) then LCurReq.Free;
+end;
+
+function ReadStudioJobXRay(const ACatalogRoot, AJobId: String): TJSONObject;
+const
+  CProviderFallbackNames: array[0..8] of String = (
+    'harmony', 'rhythm', 'voice:bass', 'voice:harmony', 'voice:lead',
+    'musical-context', 'percussion:kick', 'percussion:snare', 'percussion:hat');
+  CPartLabels: array[0..5] of String = ('Bass', 'Chords', 'Lead', 'Kick', 'Snare', 'Hat');
+var
+  LJob, LReq, LResults, LSettings, LMeta, LVocab, LStreamObj: TJSONObject;
+  LExtract, LGraph, LScore, LProvRow, LCellObj, LNoteObj, LDrumObj, LPartObj: TJSONObject;
+  LProvsArr, LSamplesArr, LCellsArr, LNotesArr, LDrumsArr, LPartsArr, LSourcesArr: TJSONArray;
+  LJournalStream: TFileStream;
+  LReader: TMusicDecisionReader;
+  LChunk: TMusicDecisionChunk;
+  LCellIdx, I, J, K, LRate, LTotTokens, LTotStates, LWeakCount, LSingleCount: Integer;
+  LTokCnt, LStateCnt, LStartCnt, LEndCnt, LMinP, LMaxP: Integer;
+  LMinPitch, LMaxPitch, LAttackCounts: array[0..5] of Integer;
+  LTimeFrames, LMusicFrames, LTotalCells: Int64;
+  LVocabPath, LStreamPath, LMetaPath, LKey, LHealth, LWeakName, LDiag, LStatus, LErr: String;
+  LModelStr: String;
+  LHasOrig, LStyleReady: Boolean;
+  LBeforeId, LPlanSha: String;
+begin
+  LJob := ReadStudioJob(ACatalogRoot, AJobId);
+  LReq := nil;
+  LMeta := nil;
+  LVocab := nil;
+  LStreamObj := nil;
+  Result := TJSONObject.Create;
+  try
+    try
+      LReq := ReadStudioJobRequest(ACatalogRoot, AJobId);
+    except
+      LReq := nil;
+    end;
+
+    LStatus := LJob.Get('status', '');
+    LErr := LJob.Get('error_message', '');
+    if LJob.Find('results') <> nil then
+      LResults := LJob.Objects['results']
+    else
+      LResults := nil;
+
+    Result.Add('format', 'pythian.studio.job.xray.v1');
+    Result.Add('job_id', AJobId);
+    Result.Add('kind', LJob.Get('kind', ''));
+    Result.Add('status', LStatus);
+    Result.Add('error_message', LErr);
+
+    // Parent lineage for direct Re-Perform & Passage Re-Solve
+    if LReq <> nil then
+    begin
+      Result.Add('project_id', LReq.Get('project_id', LJob.Get('project_id', '')));
+      Result.Add('project_revision', LReq.Get('project_revision', 1));
+      Result.Add('project_snapshot_sha256', LReq.Get('project_snapshot_sha256', ''));
+      Result.Add('duration_ms', LReq.Get('duration_ms', Int64(0)));
+      if (LReq.Find('seeds') <> nil) and (LReq.Arrays['seeds'].Count > 0) then
+        Result.Add('seed', LReq.Arrays['seeds'].Int64s[0])
+      else
+        Result.Add('seed', Int64(2026));
+    end
+    else
+    begin
+      Result.Add('project_id', LJob.Get('project_id', ''));
+      Result.Add('project_revision', 1);
+      Result.Add('project_snapshot_sha256', '');
+      Result.Add('duration_ms', Int64(0));
+      Result.Add('seed', Int64(2026));
+    end;
+
+    LPlanSha := '';
+    LBeforeId := '';
+    LHasOrig := False;
+    LStyleReady := False;
+    LRate := 24000;
+    LMusicFrames := 0;
+    LTotalCells := 0;
+    LSettings := nil;
+
+    if LResults <> nil then
+    begin
+      LPlanSha := LResults.Get('plan_sha256', '');
+      LHasOrig := LResults.Find('original_reference') <> nil;
+      if (LResults.Find('before') <> nil) and (LResults.Find('before').JSONType = jtObject) then
+        LBeforeId := LResults.Objects['before'].Get('job_id', '');
+      if (LResults.Find('style_candidate') <> nil) and
+        (LResults.Find('style_candidate').JSONType = jtObject) then
+        LStyleReady := LResults.Objects['style_candidate'].Get('status', '') = 'ready';
+      if (LResults.Find('settings') <> nil) and (LResults.Find('settings').JSONType = jtObject) then
+        LSettings := LResults.Objects['settings'];
+      if (LResults.Find('decisions') <> nil) and (LResults.Find('decisions').JSONType = jtObject) then
+      begin
+        LMusicFrames := LResults.Objects['decisions'].Get('music_frames', Int64(0));
+        LTotalCells := LResults.Objects['decisions'].Get('cells', Int64(0));
+      end;
+      if (LResults.Find('outputs') <> nil) and (LResults.Arrays['outputs'].Count > 0) then
+        LRate := Max(1, LResults.Arrays['outputs'].Objects[0].Get('sample_rate', 24000));
+      Result.Add('material_origin', LResults.Get('material_origin', ''));
+      Result.Add('runtime', LResults.Get('runtime', ''));
+      Result.Add('learning_performed', LResults.Get('learning_performed', False));
+    end
+    else
+    begin
+      Result.Add('material_origin', '');
+      Result.Add('runtime', '');
+      Result.Add('learning_performed', False);
+    end;
+
+    Result.Add('plan_sha256', LPlanSha);
+    Result.Add('has_original_reference', LHasOrig);
+    Result.Add('before_job_id', LBeforeId);
+    Result.Add('style_candidate_ready', LStyleReady);
+    Result.Add('sample_rate', LRate);
+    Result.Add('music_frames', LMusicFrames);
+    Result.Add('total_cells', LTotalCells);
+    Result.Add('can_reperform', (LStatus = 'completed') and (LPlanSha <> '') and (LMusicFrames > 0));
+    Result.Add('can_regenerate', (LStatus = 'completed') and (LPlanSha <> '') and (LMusicFrames > 0));
+
+    if LSettings <> nil then
+    begin
+      Result.Add('tempo_bpm', LSettings.Get('tempo_bpm', 116));
+      Result.Add('tonic', LSettings.Get('tonic', 0));
+      if LSettings.Find('instruments') <> nil then
+        Result.Add('instruments', LSettings.Arrays['instruments'].Clone)
+      else
+        Result.Add('instruments', TJSONArray.Create(['analog-bass', 'unison-pad', 'acid-lead']));
+      if LSettings.Find('levels') <> nil then
+        Result.Add('levels', LSettings.Arrays['levels'].Clone)
+      else
+        Result.Add('levels', TJSONArray.Create([75, 65, 60, 80, 65, 50]));
+    end
+    else
+    begin
+      Result.Add('tempo_bpm', 116);
+      Result.Add('tonic', 0);
+      Result.Add('instruments', TJSONArray.Create(['analog-bass', 'unison-pad', 'acid-lead']));
+      Result.Add('levels', TJSONArray.Create([75, 65, 60, 80, 65, 50]));
+    end;
+
+    // 1. Decode bounded musical score directly from the completed decision journal
+    for I := 0 to 5 do
+    begin
+      LMinPitch[I] := 999;
+      LMaxPitch[I] := -1;
+      LAttackCounts[I] := 0;
+    end;
+    LCellsArr := TJSONArray.Create;
+    LScore := TJSONObject.Create;
+    LScore.Add('preview_cells', 0);
+    LScore.Add('total_cells', LTotalCells);
+    LScore.Add('sample_rate', LRate);
+    LScore.Add('cells', LCellsArr);
+
+    if (LResults <> nil) and (LResults.Find('decisions') <> nil) and
+      (LResults.Objects['decisions'].Get('status', '') = 'completed') then
+    begin
+      LJournalStream := nil;
+      LReader := nil;
+      try
+        LJournalStream := OpenStudioDecisionJournal(ACatalogRoot, LResults.Objects['decisions']);
+        LReader := TMusicDecisionReader.Create(LJournalStream);
+        LCellIdx := 0;
+        LTimeFrames := 0;
+        LChunk := Default(TMusicDecisionChunk);
+        while LReader.TryNext(LChunk) do
+        begin
+          for I := 0 to High(LChunk.Cells) do
+          begin
+            // Tally full-track attack/pitch statistics across every cell
+            for J := 0 to Min(5, High(LChunk.Cells[I].Parts)) do
+            begin
+              if LChunk.Cells[I].Parts[J].Action = caAttack then
+              begin
+                Inc(LAttackCounts[J]);
+                for K := 0 to High(LChunk.Cells[I].Parts[J].Tones) do
+                begin
+                  if LChunk.Cells[I].Parts[J].Tones[K].Pitch < LMinPitch[J] then
+                    LMinPitch[J] := LChunk.Cells[I].Parts[J].Tones[K].Pitch;
+                  if LChunk.Cells[I].Parts[J].Tones[K].Pitch > LMaxPitch[J] then
+                    LMaxPitch[J] := LChunk.Cells[I].Parts[J].Tones[K].Pitch;
+                end;
+              end;
+            end;
+
+            // Emit bounded Piano Roll cells (first CMaxPreviewCells cells)
+            if LCellIdx < CMaxPreviewCells then
+            begin
+              LCellObj := TJSONObject.Create;
+              LCellObj.Add('cell', LCellIdx);
+              LCellObj.Add('start_sec', Round((LTimeFrames / LRate) * 1000.0) / 1000.0);
+              LCellObj.Add('dur_sec', Round((LChunk.Cells[I].FrameCount / LRate) * 1000.0) / 1000.0);
+              LNotesArr := TJSONArray.Create;
+              LDrumsArr := TJSONArray.Create;
+              for J := 0 to Min(2, High(LChunk.Cells[I].Parts)) do
+              begin
+                if LChunk.Cells[I].Parts[J].Action <> caRest then
+                begin
+                  for K := 0 to High(LChunk.Cells[I].Parts[J].Tones) do
+                  begin
+                    LNoteObj := TJSONObject.Create;
+                    LNoteObj.Add('role', J);
+                    LNoteObj.Add('midi', LChunk.Cells[I].Parts[J].Tones[K].Pitch);
+                    LNoteObj.Add('vel', LChunk.Cells[I].Parts[J].Tones[K].Velocity);
+                    LNoteObj.Add('attack', LChunk.Cells[I].Parts[J].Action = caAttack);
+                    LNotesArr.Add(LNoteObj);
+                  end;
+                end;
+              end;
+              for J := 3 to Min(5, High(LChunk.Cells[I].Parts)) do
+              begin
+                if (LChunk.Cells[I].Parts[J].Action = caAttack) and
+                  (Length(LChunk.Cells[I].Parts[J].Tones) > 0) then
+                begin
+                  LDrumObj := TJSONObject.Create;
+                  LDrumObj.Add('drum', J - 3);
+                  LDrumObj.Add('vel', LChunk.Cells[I].Parts[J].Tones[0].Velocity);
+                  LDrumsArr.Add(LDrumObj);
+                end;
+              end;
+              LCellObj.Add('notes', LNotesArr);
+              LCellObj.Add('drums', LDrumsArr);
+              LCellsArr.Add(LCellObj);
+            end;
+            Inc(LTimeFrames, LChunk.Cells[I].FrameCount);
+            Inc(LCellIdx);
+          end;
+        end;
+        LScore.Integers['preview_cells'] := LCellsArr.Count;
+      except
+        // Keep X-Ray resilient even if a journal is missing or partial
+      end;
+      LReader.Free;
+      LJournalStream.Free;
+    end;
+    Result.Add('score', LScore);
+
+    // 2. Stage 1 — Extraction & Source Evidence X-Ray
+    LExtract := TJSONObject.Create;
+    LSourcesArr := TJSONArray.Create;
+    if (LResults <> nil) and (LResults.Find('playlist_learning') <> nil) and
+      (LResults.Objects['playlist_learning'].Find('sources') <> nil) then
+    begin
+      for I := 0 to LResults.Objects['playlist_learning'].Arrays['sources'].Count - 1 do
+        LSourcesArr.Add(LResults.Objects['playlist_learning'].Arrays['sources'][I].Clone);
+    end;
+    LExtract.Add('sources', LSourcesArr);
+    if (LResults <> nil) and (LResults.Find('style_source') <> nil) then
+      LExtract.Add('style_source', LResults.Objects['style_source'].Clone);
+    if (LResults <> nil) and (LResults.Find('applied_sound') <> nil) then
+      LExtract.Add('applied_sound', LResults.Objects['applied_sound'].Clone);
+
+    LExtract.Add('bass_attacks', LAttackCounts[0]);
+    LExtract.Add('harmony_attacks', LAttackCounts[1]);
+    LExtract.Add('lead_attacks', LAttackCounts[2]);
+    LExtract.Add('kick_hits', LAttackCounts[3]);
+    LExtract.Add('snare_hits', LAttackCounts[4]);
+    LExtract.Add('hat_hits', LAttackCounts[5]);
+    if LMaxPitch[0] >= 0 then
+      LExtract.Add('bass_range', MidiNoteLabel(LMinPitch[0]) + '-' + MidiNoteLabel(LMaxPitch[0]))
+    else
+      LExtract.Add('bass_range', 'none');
+    if LMaxPitch[1] >= 0 then
+      LExtract.Add('harmony_range', MidiNoteLabel(LMinPitch[1]) + '-' + MidiNoteLabel(LMaxPitch[1]))
+    else
+      LExtract.Add('harmony_range', 'none');
+    if LMaxPitch[2] >= 0 then
+      LExtract.Add('lead_range', MidiNoteLabel(LMinPitch[2]) + '-' + MidiNoteLabel(LMaxPitch[2]))
+    else
+      LExtract.Add('lead_range', 'none');
+
+    if LStatus = 'failed' then
+    begin
+      LExtract.Add('health', 'error');
+      LExtract.Add('diagnosis', 'Job failed: ' + LErr);
+    end
+    else if (LAttackCounts[0] + LAttackCounts[1] + LAttackCounts[2] = 0) then
+    begin
+      LExtract.Add('health', 'warn');
+      LExtract.Add('diagnosis', 'No pitched notes performed - check source gain or slice range.');
+    end
+    else
+    begin
+      LDiag := IntToStr(LAttackCounts[0]) + ' bass (' + LExtract.Strings['bass_range'] + '), ' +
+        IntToStr(LAttackCounts[1]) + ' chords, ' + IntToStr(LAttackCounts[2]) + ' lead (' +
+        LExtract.Strings['lead_range'] + '), ' +
+        IntToStr(LAttackCounts[3] + LAttackCounts[4] + LAttackCounts[5]) + ' drum hits.';
+      if (LAttackCounts[0] = 0) or (LAttackCounts[3] + LAttackCounts[4] + LAttackCounts[5] = 0) then
+      begin
+        LExtract.Add('health', 'warn');
+        if LAttackCounts[0] = 0 then
+          LDiag := LDiag + ' Bass had 0 attacks (source may lack low-end energy).';
+        if LAttackCounts[3] + LAttackCounts[4] + LAttackCounts[5] = 0 then
+          LDiag := LDiag + ' Drums silent (low percussive transients detected).';
+      end
+      else
+        LExtract.Add('health', 'ok');
+      LExtract.Add('diagnosis', LDiag);
+    end;
+    Result.Add('extraction', LExtract);
+
+    // 3. Stage 2 - WFC Graph 9-Provider X-Ray
+    LGraph := TJSONObject.Create;
+    LProvsArr := TJSONArray.Create;
+    LGraph.Add('providers', LProvsArr);
+    LTotTokens := 0;
+    LTotStates := 0;
+    LWeakCount := 0;
+    LSingleCount := 0;
+    LWeakName := '';
+
+    LVocabPath := FindArtifactJobDir(ACatalogRoot, AJobId, LReq, LResults, 'musical-vocabulary.json');
+    LStreamPath := FindArtifactJobDir(ACatalogRoot, AJobId, LReq, LResults, 'instrumental-stream.json');
+    if LStreamPath = '' then
+      LStreamPath := FindArtifactJobDir(ACatalogRoot, AJobId, LReq, LResults, 'instrumental-stream-completed.json');
+    if LVocabPath <> '' then
+    try LVocab := ReadStudioJSON(LVocabPath); except LVocab := nil; end;
+    if LStreamPath <> '' then
+    try LStreamObj := ReadStudioJSON(LStreamPath); except LStreamObj := nil; end;
+
+    LMinP := 0;
+    if (LVocab <> nil) and (LVocab.Find('providers') <> nil) then
+      LMinP := LVocab.Arrays['providers'].Count
+    else if (LStreamObj <> nil) and (LStreamObj.Find('models') <> nil) then
+      LMinP := LStreamObj.Arrays['models'].Count;
+
+    for I := 0 to LMinP - 1 do
+    begin
+      LProvRow := TJSONObject.Create;
+      LKey := '';
+      LTokCnt := 0;
+      LStateCnt := 0;
+      LStartCnt := 0;
+      LEndCnt := 0;
+      LSamplesArr := TJSONArray.Create;
+
+      if (LVocab <> nil) and (LVocab.Find('providers') <> nil) and
+        (I < LVocab.Arrays['providers'].Count) then
+      begin
+        LKey := LVocab.Arrays['providers'].Objects[I].Get('key', '');
+        LTokCnt := LVocab.Arrays['providers'].Objects[I].Get('token_count', 0);
+        if LVocab.Arrays['providers'].Objects[I].Find('tokens') <> nil then
+        begin
+          for J := 0 to Min(5, LVocab.Arrays['providers'].Objects[I].Arrays['tokens'].Count - 1) do
+            LSamplesArr.Add(HumanizeTokenPreview(
+              LVocab.Arrays['providers'].Objects[I].Arrays['tokens'].Objects[J].Get('value', '')));
+        end;
+      end;
+      if LKey = '' then
+      begin
+        if I <= High(CProviderFallbackNames) then
+          LKey := CProviderFallbackNames[I]
+        else
+          LKey := 'provider-' + IntToStr(I);
+      end;
+
+      if (LStreamObj <> nil) and (LStreamObj.Find('models') <> nil) and
+        (I < LStreamObj.Arrays['models'].Count) then
+      begin
+        LModelStr := LStreamObj.Arrays['models'].Strings[I];
+        if LSamplesArr.Count = 0 then
+          CountWfcsModelStats(LModelStr, LMaxP, LStateCnt, LStartCnt, LEndCnt, LSamplesArr)
+        else
+          CountWfcsModelStats(LModelStr, LMaxP, LStateCnt, LStartCnt, LEndCnt, nil);
+        if LTokCnt = 0 then LTokCnt := LMaxP;
+      end;
+
+      if LTokCnt <= 1 then
+      begin
+        LHealth := 'single';
+        Inc(LSingleCount);
+        if LWeakName = '' then LWeakName := LKey;
+      end
+      else if (LTokCnt < 4) or (LStateCnt < 5) then
+      begin
+        LHealth := 'sparse';
+        Inc(LWeakCount);
+        if LWeakName = '' then LWeakName := LKey;
+      end
+      else
+        LHealth := 'rich';
+
+      Inc(LTotTokens, LTokCnt);
+      Inc(LTotStates, LStateCnt);
+
+      LProvRow.Add('index', I);
+      LProvRow.Add('key', LKey);
+      LProvRow.Add('tokens', LTokCnt);
+      LProvRow.Add('states', LStateCnt);
+      LProvRow.Add('start_states', LStartCnt);
+      LProvRow.Add('end_states', LEndCnt);
+      LProvRow.Add('health', LHealth);
+      LProvRow.Add('samples', LSamplesArr);
+      LProvsArr.Add(LProvRow);
+    end;
+
+    LGraph.Add('provider_count', LProvsArr.Count);
+    LGraph.Add('total_tokens', LTotTokens);
+    LGraph.Add('total_states', LTotStates);
+    if LStatus = 'failed' then
+    begin
+      LGraph.Add('health', 'error');
+      LGraph.Add('diagnosis', 'WFC solver halted: ' + LErr);
+    end
+    else if LProvsArr.Count = 0 then
+    begin
+      LGraph.Add('health', 'warn');
+      LGraph.Add('diagnosis', 'Saved style or starter model - no raw per-job vocabulary file.');
+    end
+    else if LSingleCount > 0 then
+    begin
+      LGraph.Add('health', 'warn');
+      LGraph.Add('diagnosis', IntToStr(LProvsArr.Count) + ' providers (' + IntToStr(LTotTokens) +
+        ' tokens, ' + IntToStr(LTotStates) + ' states). Bottleneck: ' + LWeakName +
+        ' learned only 1 token - try a longer or more varied clip.');
+    end
+    else if LWeakCount > 0 then
+    begin
+      LGraph.Add('health', 'ok');
+      LGraph.Add('diagnosis', IntToStr(LProvsArr.Count) + ' providers (' + IntToStr(LTotTokens) +
+        ' tokens, ' + IntToStr(LTotStates) + ' states). Sparse variation in ' + LWeakName + '.');
+    end
+    else
+    begin
+      LGraph.Add('health', 'ok');
+      LGraph.Add('diagnosis', 'Rich ' + IntToStr(LProvsArr.Count) + '-provider WFC graph (' +
+        IntToStr(LTotTokens) + ' unique tokens, ' + IntToStr(LTotStates) + ' Markov/WFC states).');
+    end;
+    Result.Add('wfc_graph', LGraph);
+
+    // 4. Stage 3 — Parts / Performance Summary
+    LPartsArr := TJSONArray.Create;
+    for I := 0 to 5 do
+    begin
+      LPartObj := TJSONObject.Create;
+      LPartObj.Add('index', I);
+      LPartObj.Add('name', CPartLabels[I]);
+      LPartObj.Add('attacks', LAttackCounts[I]);
+      if (I < 3) and (LSettings <> nil) and (LSettings.Find('instruments') <> nil) and
+        (I < LSettings.Arrays['instruments'].Count) then
+        LPartObj.Add('patch', LSettings.Arrays['instruments'].Strings[I])
+      else if I >= 3 then
+        LPartObj.Add('patch', 'synth-drum')
+      else
+        LPartObj.Add('patch', 'default');
+      if (LSettings <> nil) and (LSettings.Find('levels') <> nil) and
+        (I < LSettings.Arrays['levels'].Count) then
+        LPartObj.Add('level', LSettings.Arrays['levels'].Integers[I])
+      else
+        LPartObj.Add('level', 75);
+      if (LResults <> nil) and (LResults.Find('parts') <> nil) and
+        (I < LResults.Arrays['parts'].Count) then
+        LPartObj.Add('wav_bytes', LResults.Arrays['parts'].Objects[I].Get('wav_bytes', Int64(0)))
+      else
+        LPartObj.Add('wav_bytes', Int64(0));
+      LPartsArr.Add(LPartObj);
+    end;
+    Result.Add('parts', LPartsArr);
+  finally
+    LMeta.Free;
+    LVocab.Free;
+    LStreamObj.Free;
+    LReq.Free;
+    LJob.Free;
+  end;
+end;
+
+end.

@@ -73,6 +73,7 @@ uses
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.jobs,
   pythian.tools.studio.live,
+  pythian.tools.studio.xray,
   pythian.tools.studio.lattice,
   pythian.tools.studio.supervisor
   {$IFDEF MSWINDOWS}, Windows, WinSock2{$ELSE}, BaseUnix{$ENDIF};
@@ -1586,6 +1587,11 @@ begin
       (ARequest.Path = '/api/studio/job') then
     begin
       LReport := ReadStudioJob(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/job-xray') then
+    begin
+      LReport := ReadStudioJobXRay(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
     end
     else if (ARequest.Method = 'POST') and
       (ARequest.Path = '/api/studio/preflight') then

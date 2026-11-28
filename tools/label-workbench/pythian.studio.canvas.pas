@@ -29,6 +29,7 @@ unit pythian.studio.canvas;
 interface
 
 uses
+  JS,
   Web,
   pythian.audio,
   pythian.wfc.lattice.music;
@@ -50,6 +51,10 @@ procedure DrawPianoRoll(const ACanvas: TJSHTMLCanvasElement;
   const AMuted: TRoleBoolArray; const ASoloRole: Integer;
   const APlayheadFrac: Double; const APlaying: Boolean;
   const ASelectedEventIdx: Integer);
+
+procedure DrawJobPianoRoll(const ACanvas: TJSHTMLCanvasElement;
+  const AScoreObj: TJSObject; const APlayheadFrac: Double;
+  const AActivePart: Integer);
 
 function HitTestPianoRoll(const ACanvas: TJSHTMLCanvasElement;
   const ASolved: TLatticeSolveResult; const AClientX, AClientY: Double): Integer;
@@ -445,6 +450,152 @@ begin
   Ctx.lineTo(X3, YS);
   Ctx.lineTo(X4, H - LPad);
   Ctx.stroke;
+end;
+
+procedure DrawJobPianoRoll(const ACanvas: TJSHTMLCanvasElement;
+  const AScoreObj: TJSObject; const APlayheadFrac: Double;
+  const AActivePart: Integer);
+const
+  CDrumTags: array[0..2] of String = ('KCK', 'SNR', 'HAT');
+var
+  Ctx: TJSCanvasRenderingContext2D;
+  W, H, LGridW, LPitchH, LCount, I, J, LMidi, LRole, LDrum, LVel, LRow: Integer;
+  LStepW, LX, LY, LNoteH: Double;
+  LCells, LNotes, LDrums: TJSArray;
+  LCell, LN, LD: TJSObject;
+  LAttack, LHighlight: Boolean;
+begin
+  if ACanvas = nil then Exit;
+  Ctx := TJSCanvasRenderingContext2D(ACanvas.getContext('2d'));
+  W := ACanvas.width;
+  H := ACanvas.height;
+  LGridW := W - PianoRollLeftMargin - 8;
+  LPitchH := H - 20 - PianoRollDrumHeight - 4;
+  LNoteH := LPitchH / (PianoRollMaxMidi - PianoRollMinMidi + 1);
+
+  Ctx.fillStyle := '#070a10';
+  Ctx.fillRect(0, 0, W, H);
+  Ctx.fillStyle := '#0f1624';
+  Ctx.fillRect(0, 0, W, 20);
+  Ctx.strokeStyle := '#243049';
+  Ctx.beginPath;
+  Ctx.moveTo(0, 20); Ctx.lineTo(W, 20);
+  Ctx.moveTo(PianoRollLeftMargin, 0); Ctx.lineTo(PianoRollLeftMargin, H);
+  Ctx.moveTo(0, 20 + LPitchH + 2); Ctx.lineTo(W, 20 + LPitchH + 2);
+  Ctx.stroke;
+
+  for LMidi := PianoRollMinMidi to PianoRollMaxMidi do
+  begin
+    LY := 20 + (PianoRollMaxMidi - LMidi) * LNoteH;
+    if (LMidi mod 12) in [1, 3, 6, 8, 10] then
+    begin
+      Ctx.fillStyle := 'rgba(255,255,255,0.015)';
+      Ctx.fillRect(PianoRollLeftMargin, LY, LGridW, LNoteH);
+    end;
+    if (LMidi mod 12) = 0 then
+    begin
+      Ctx.strokeStyle := 'rgba(148,163,184,0.16)';
+      Ctx.beginPath;
+      Ctx.moveTo(PianoRollLeftMargin, LY + LNoteH);
+      Ctx.lineTo(W - 8, LY + LNoteH);
+      Ctx.stroke;
+      Ctx.fillStyle := '#64748b';
+      Ctx.font := '10px ui-monospace, Consolas, monospace';
+      Ctx.fillText(MidiNoteName(LMidi), 8, LY + LNoteH - 1);
+    end;
+  end;
+
+  Ctx.fillStyle := '#0b101b';
+  Ctx.fillRect(PianoRollLeftMargin, 20 + LPitchH + 2, LGridW, PianoRollDrumHeight);
+  Ctx.fillStyle := '#fbbf24';
+  Ctx.font := 'bold 10px ui-monospace, Consolas, monospace';
+  Ctx.fillText('DRUMS', 8, 20 + LPitchH + 34);
+  Ctx.fillStyle := '#94a3b8';
+  Ctx.fillText('BARS', 8, 14);
+
+  if (AScoreObj = nil) or not isArray(AScoreObj['cells']) then Exit;
+  LCells := TJSArray(AScoreObj['cells']);
+  LCount := LCells.length;
+  if LCount <= 0 then
+  begin
+    Ctx.fillStyle := '#64748b';
+    Ctx.font := '12px ui-monospace, Consolas, monospace';
+    Ctx.fillText('No decoded score cells available for this job.', PianoRollLeftMargin + 16, H * 0.5);
+    Exit;
+  end;
+
+  LStepW := LGridW / LCount;
+  for I := 0 to LCount - 1 do
+  begin
+    LX := PianoRollLeftMargin + I * LStepW;
+    if (I mod 8) = 0 then
+    begin
+      Ctx.strokeStyle := 'rgba(148,163,184,0.28)';
+      Ctx.beginPath; Ctx.moveTo(LX, 20); Ctx.lineTo(LX, H); Ctx.stroke;
+      Ctx.fillStyle := '#94a3b8';
+      Ctx.font := 'bold 10px ui-monospace, Consolas, monospace';
+      Ctx.fillText('B' + IntToStr((I div 8) + 1), LX + 3, 14);
+    end
+    else if (I mod 4) = 0 then
+    begin
+      Ctx.strokeStyle := 'rgba(148,163,184,0.12)';
+      Ctx.beginPath; Ctx.moveTo(LX, 20); Ctx.lineTo(LX, H); Ctx.stroke;
+    end;
+
+    LCell := TJSObject(LCells[I]);
+    if isArray(LCell['notes']) then
+    begin
+      LNotes := TJSArray(LCell['notes']);
+      for J := 0 to LNotes.length - 1 do
+      begin
+        LN := TJSObject(LNotes[J]);
+        LRole := Trunc(Double(LN['role']));
+        LMidi := Max(PianoRollMinMidi, Min(PianoRollMaxMidi, Trunc(Double(LN['midi']))));
+        LVel := Trunc(Double(LN['vel']));
+        LAttack := isBoolean(LN['attack']) and Boolean(LN['attack']);
+        LHighlight := (AActivePart = 6) or (AActivePart = 7) or (AActivePart = LRole);
+        LY := 20 + (PianoRollMaxMidi - LMidi) * LNoteH;
+        Ctx.globalAlpha := IfThen(LHighlight, IfThen(LAttack, 0.92, 0.58), 0.16);
+        Ctx.fillStyle := RoleColor(LRole);
+        Ctx.fillRect(LX + 0.5, LY, Max(2.5, LStepW - 1), Max(4.5, LNoteH * 1.15));
+      end;
+    end;
+    if isArray(LCell['drums']) then
+    begin
+      LDrums := TJSArray(LCell['drums']);
+      for J := 0 to LDrums.length - 1 do
+      begin
+        LD := TJSObject(LDrums[J]);
+        LDrum := Trunc(Double(LD['drum']));
+        LVel := Trunc(Double(LD['vel']));
+        if (LDrum < 0) or (LDrum > 2) then Continue;
+        LHighlight := (AActivePart = 6) or (AActivePart = 7) or (AActivePart = LDrum + 3);
+        LRow := 2 - LDrum; // Kick bottom, Snare middle, Hat top
+        LY := 20 + LPitchH + 6 + LRow * 16;
+        Ctx.globalAlpha := IfThen(LHighlight, 0.55 + 0.45 * (LVel / 127.0), 0.16);
+        Ctx.fillStyle := '#fbbf24';
+        Ctx.fillRect(LX + 0.5, LY, Max(4.0, Min(LStepW - 1, 22)), 12);
+        if LStepW >= 22 then
+        begin
+          Ctx.fillStyle := '#111622';
+          Ctx.font := 'bold 8px ui-monospace, Consolas, monospace';
+          Ctx.fillText(CDrumTags[LDrum], LX + 2, LY + 9);
+        end;
+      end;
+    end;
+  end;
+  Ctx.globalAlpha := 1.0;
+
+  if APlayheadFrac > 0 then
+  begin
+    LX := PianoRollLeftMargin + Max(0.0, Min(1.0, APlayheadFrac)) * LGridW;
+    Ctx.strokeStyle := '#22d3ee';
+    Ctx.lineWidth := 2;
+    Ctx.beginPath; Ctx.moveTo(LX, 0); Ctx.lineTo(LX, H); Ctx.stroke;
+    Ctx.fillStyle := 'rgba(34,211,238,0.14)';
+    Ctx.fillRect(LX - 4, 0, 8, H);
+    Ctx.lineWidth := 1;
+  end;
 end;
 
 end.
