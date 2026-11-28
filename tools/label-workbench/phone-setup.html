@@ -26,49 +26,118 @@ SOFTWARE.
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Set up phone recording · Pythian</title>
+  <title>Pythian Studio · HTTPS &amp; Phone Setup</title>
   <style>
-    :root { color-scheme: dark; font-family: system-ui, sans-serif; }
-    body { margin: 0; background: #10151d; color: #eef3f8; }
-    main { max-width: 42rem; margin: 0 auto; padding: 2rem 1.25rem; }
-    h1 { font-size: clamp(1.8rem, 6vw, 2.5rem); line-height: 1.15; }
-    p, li { line-height: 1.65; }
-    li { margin-bottom: 1rem; padding-left: .25rem; }
-    a { color: #9fd4ff; text-underline-offset: .2em; }
-    a:focus-visible, summary:focus-visible { outline: 3px solid #f4c47b; }
-    .action { display: inline-block; min-height: 44px; box-sizing: border-box;
-      padding: .7rem 1rem; border: 1px solid #64788c; border-radius: .6rem; }
-    details { margin-top: 2rem; border-top: 1px solid #394656; padding-top: .75rem; }
-    summary { min-height: 44px; cursor: pointer; line-height: 2.75rem; }
-    code { overflow-wrap: anywhere; font-size: .85rem; }
-    .back { display: inline-block; padding: .75rem 0; min-height: 44px;
-      box-sizing: border-box; }
+    :root {
+      color-scheme: dark;
+      --bg: #090c12;
+      --surface: #111622;
+      --surface-2: #171e2e;
+      --border: #263147;
+      --border-hi: #384a6b;
+      --text: #e6ecf8;
+      --muted: #8b9bb8;
+      --cyan: #22d3ee;
+      --violet: #a78bfa;
+      --font: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+      --mono: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 15px; line-height: 1.55; }
+    .top-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+      padding: 12px 18px;
+      background: linear-gradient(180deg, #131926 0%, #0e131d 100%);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand-link { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--text); }
+    .brand-mark {
+      width: 34px; height: 34px; border-radius: 9px;
+      background: linear-gradient(135deg, #06b6d4, #6366f1);
+      color: #071018; font-weight: 800; font-size: 18px;
+      display: grid; place-items: center;
+      box-shadow: 0 0 18px rgba(34, 211, 238, 0.25);
+    }
+    .brand-title { font-weight: 800; letter-spacing: 0.08em; font-size: 13px; }
+    .brand-sub { font-size: 11px; color: var(--muted); }
+    .nav-links { display: flex; gap: 8px; flex-wrap: wrap; }
+    .nav-pill {
+      display: inline-flex; align-items: center; min-height: 36px; padding: 6px 12px;
+      border-radius: 7px; border: 1px solid var(--border-hi); background: var(--surface-2);
+      color: var(--text); text-decoration: none; font-size: 12.5px; font-weight: 600;
+    }
+    .nav-pill:hover { border-color: var(--cyan); color: var(--cyan); }
+    main { max-width: 44rem; margin: 22px auto; padding: 0 16px 32px; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+      padding: 20px; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+    }
+    h1 { margin: 0 0 8px; font-size: clamp(1.4rem, 5vw, 1.9rem); letter-spacing: -0.02em; }
+    p { color: var(--muted); margin: 0 0 14px; }
+    ol { padding-left: 1.25rem; margin: 14px 0; }
+    li { margin-bottom: 14px; color: var(--text); }
+    a { color: var(--cyan); text-underline-offset: 0.2em; }
+    a:focus-visible, summary:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+    .action {
+      display: inline-flex; align-items: center; gap: 8px; min-height: 44px;
+      padding: 10px 16px; border-radius: 8px; font-weight: 700; text-decoration: none;
+      background: linear-gradient(135deg, #06b6d4, #22d3ee); color: #05131c;
+      border: 1px solid transparent; box-shadow: 0 4px 16px rgba(34, 211, 238, 0.25);
+    }
+    .action-secondary {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border-hi);
+      box-shadow: none;
+    }
+    .action-secondary:hover { border-color: var(--cyan); color: var(--cyan); }
+    details {
+      margin-top: 20px; border-top: 1px solid var(--border); padding-top: 12px;
+    }
+    summary { min-height: 42px; cursor: pointer; line-height: 2.5rem; color: var(--cyan); font-weight: 600; }
+    code {
+      display: block; margin: 8px 0 12px; padding: 10px 12px;
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px;
+      font-family: var(--mono); font-size: 12px; color: var(--text);
+      overflow-wrap: anywhere; user-select: all;
+    }
   </style>
 </head>
 <body>
+  <header class="top-bar">
+    <a class="brand-link" href="/studio.html">
+      <span class="brand-mark" aria-hidden="true">Ψ</span>
+      <div>
+        <div class="brand-title">PYTHIAN STUDIO</div>
+        <div class="brand-sub">HTTPS &amp; Mobile LAN Access</div>
+      </div>
+    </a>
+    <nav class="nav-links" aria-label="Workspace">
+      <a class="nav-pill" href="/studio.html">← Studio</a>
+      <a class="nav-pill" href="/listen.html">Listen</a>
+      <a class="nav-pill" href="/index.html">Reviews</a>
+    </nav>
+  </header>
   <main>
-    <a class="back" href="/studio.html">← Back to Studio</a>
-    <h1>Record from your phone</h1>
-    <p>Open the HTTPS page, then allow microphone access.</p>
-    <ol>
-      <li><a class="action" href="@@PYTHIAN_HTTPS_URL@@">Open HTTPS Studio in Brave</a></li>
-      <li>Tap <strong>Record audio</strong>, then <strong>Start microphone</strong>
-        and allow microphone permission.</li>
-    </ol>
-    <details>
-      <summary>Optional: remove the certificate warning</summary>
-      <p>If your browser allows recording after you accept this local computer’s
-        certificate warning, no installation is needed. Otherwise:</p>
+    <section class="card">
+      <h1>HTTPS &amp; Phone Setup</h1>
+      <p>Use HTTPS on your local Wi-Fi network for secure browser audio, Web Audio playback, and microphone access.</p>
       <ol>
-        <li><a class="action" href="/phone-ca.cer">Download this computer’s certificate</a></li>
-        <li>In Android Settings, install it as a <strong>CA certificate</strong>,
-          then reopen HTTPS Studio.</li>
+        <li>
+          <a class="action" href="@@PYTHIAN_HTTPS_URL@@">Open HTTPS Studio</a>
+        </li>
+        <li>Accept this computer’s local certificate if prompted, or install the local CA certificate below to remove browser warnings permanently.</li>
       </ol>
-      <p>Match the certificate’s SHA-256 fingerprint to this computer:</p>
-      <code>@@PYTHIAN_CERT_SHA256@@</code>
-      <p>To remove this trust later, remove this certificate from Android Settings
-        under user-installed credentials or trusted certificates.</p>
-    </details>
+      <details>
+        <summary>Optional: remove the certificate warning</summary>
+        <p>If your browser works after accepting this computer’s local certificate prompt, no installation is needed. Otherwise:</p>
+        <ol>
+          <li><a class="action action-secondary" href="/phone-ca.cer">Download this computer’s CA certificate</a></li>
+          <li>In Android Settings, install it as a <strong>CA certificate</strong>, then reopen HTTPS Studio.</li>
+        </ol>
+        <p>Match the certificate’s SHA-256 fingerprint to this computer:</p>
+        <code>@@PYTHIAN_CERT_SHA256@@</code>
+        <p>To remove this trust later, delete this certificate from Android Settings under user-installed credentials or trusted certificates.</p>
+      </details>
+    </section>
   </main>
 </body>
 </html>

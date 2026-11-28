@@ -779,7 +779,7 @@ begin
     begin
       LArrow := document.createElement('div');
       LArrow.className := 'topo-arrow';
-      LArrow.textContent := '──▶';
+      LArrow.innerHTML := '<svg class="ico" aria-hidden="true"><use href="#ico-arrow-right"/></svg>';
       LHost.appendChild(LArrow);
     end;
     LP := FSolved.Topology.Passes[I];
@@ -916,7 +916,10 @@ begin
         PickStr(Pos('_rest', LTok) > 0, ' tok-rest', '') +
         PickStr(FHasSelectedCell and (FSelectedPass = LPass) and (FSelectedX = X) and
                 (FSelectedY = Y) and (FSelectedZ = LZ), ' selected', '');
-      LBtn.textContent := PickStr(LFound and LCell.Locked, '🔒 ', '') + LTok;
+      if LFound and LCell.Locked then
+        LBtn.innerHTML := '<svg class="ico ico-xs" aria-hidden="true"><use href="#ico-lock"/></svg>' + LTok
+      else
+        LBtn.textContent := LTok;
       LBtn.setAttribute('data-p', IntToStr(LPass));
       LBtn.setAttribute('data-x', IntToStr(X));
       LBtn.setAttribute('data-y', IntToStr(Y));

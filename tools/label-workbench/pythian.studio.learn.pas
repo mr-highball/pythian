@@ -89,8 +89,10 @@ type
     function CanvasEl(const AId: String): TJSHTMLCanvasElement;
     procedure Listen(const ATarget: TJSEventTarget; const AEvent: String; const AFn: TLearnEventProc);
     procedure ShowToast(const AText: String; const AIsError: Boolean = False);
-    procedure SetLearnStatus(const AText: String; const AIsError: Boolean = False);
+    procedure SetLearnStatus(const AText: String; const AIsError: Boolean = False;
+      const AToast: Boolean = False);
     procedure SetSlicerNotice(const AText: String; const AShowRediscover: Boolean = False);
+    procedure SwitchSubTab(const ASubTab: String);
     function ApiFetch(const AUrl, AMethod, ABody: String): TJSPromise;
     procedure LoadAudioViaFetch(const AIsResult: Boolean; const AUrl, ALabel: String;
       const AAutoPlay: Boolean); async;
@@ -232,6 +234,11 @@ begin
   end;
 end;
 
+function SvgIcon(const AId: String): String;
+begin
+  Result := '<svg class="ico ico-sm" aria-hidden="true"><use href="#ico-' + AId + '"></use></svg>';
+end;
+
 function SingleIntArray(const AValue: Integer): TJSArray;
 begin
   Result := TJSArray.new;
@@ -330,7 +337,8 @@ begin
   end, 5200);
 end;
 
-procedure TStudioLearnWorkbench.SetLearnStatus(const AText: String; const AIsError: Boolean);
+procedure TStudioLearnWorkbench.SetLearnStatus(const AText: String;
+  const AIsError: Boolean; const AToast: Boolean);
 var
   LEl: TJSElement;
 begin
@@ -343,7 +351,48 @@ begin
     else
       LEl.classList.remove('is-error');
   end;
-  ShowToast(AText, AIsError);
+  if AToast or AIsError then
+    ShowToast(AText, AIsError);
+end;
+
+procedure TStudioLearnWorkbench.SwitchSubTab(const ASubTab: String);
+const
+  CTabs: array[0..3] of String = ('lib', 'gen', 'styles', 'jobs');
+var
+  LNodes: TJSNodeList;
+  I: Integer;
+  LB, LP: TJSElement;
+begin
+  LNodes := document.querySelectorAll('.subtab-btn');
+  for I := 0 to LNodes.length - 1 do
+  begin
+    LB := TJSElement(LNodes.item(I));
+    if LB.getAttribute('data-subtab') = ASubTab then
+    begin
+      LB.classList.add('active');
+      LB.setAttribute('aria-selected', 'true');
+    end
+    else
+    begin
+      LB.classList.remove('active');
+      LB.setAttribute('aria-selected', 'false');
+    end;
+  end;
+  for I := 0 to High(CTabs) do
+  begin
+    LP := El('subtab-' + CTabs[I]);
+    if LP = nil then Continue;
+    if CTabs[I] = ASubTab then
+    begin
+      LP.classList.add('active');
+      LP.removeAttribute('hidden');
+    end
+    else
+    begin
+      LP.classList.remove('active');
+      LP.setAttribute('hidden', 'hidden');
+    end;
+  end;
 end;
 
 procedure TStudioLearnWorkbench.SetSlicerNotice(const AText: String; const AShowRediscover: Boolean);
@@ -600,7 +649,7 @@ begin
     LBtn := TJSHTMLButtonElement(document.createElement('button'));
     LBtn.setAttribute('type', 'button');
     LBtn.className := 'btn btn-accent';
-    LBtn.textContent := '✂ Slice / Audition';
+    LBtn.innerHTML := SvgIcon('scissors') + ' Slice';
     LBtn.setAttribute('data-idx', IntToStr(I));
     Listen(LBtn, 'click', procedure(AE: TJSEvent)
     var
@@ -819,7 +868,7 @@ begin
   FQueue[LIdx] := LEnt;
   DrawQueueList;
   SetLearnStatus('Added ' + LRange + ' [' + LEnt.Categories + '] · Queue: ' +
-    IntToStr(Length(FQueue)) + ' selected.');
+    IntToStr(Length(FQueue)) + ' selected.', False, True);
 end;
 
 procedure TStudioLearnWorkbench.DrawSavedClipsList;
@@ -867,7 +916,7 @@ begin
     LBtn := TJSHTMLButtonElement(document.createElement('button'));
     LBtn.setAttribute('type', 'button');
     LBtn.className := 'btn';
-    LBtn.textContent := '▶ Play';
+    LBtn.innerHTML := SvgIcon('play') + ' Play';
     LBtn.setAttribute('data-clip-id', JStr(LClip, 'clip_id'));
     Listen(LBtn, 'click', procedure(AE: TJSEvent)
     var
@@ -889,7 +938,7 @@ begin
     LBtn := TJSHTMLButtonElement(document.createElement('button'));
     LBtn.setAttribute('type', 'button');
     LBtn.className := 'btn btn-accent';
-    LBtn.textContent := '+ Queue';
+    LBtn.innerHTML := SvgIcon('plus') + ' Queue';
     LBtn.setAttribute('data-idx', IntToStr(I));
     Listen(LBtn, 'click', procedure(AE: TJSEvent)
     var
@@ -933,7 +982,7 @@ begin
   SetLength(FQueue, LIdx + 1);
   FQueue[LIdx] := LEnt;
   DrawQueueList;
-  SetLearnStatus('Queued saved lossless clip: ' + LEnt.Title + ' [' + LEnt.Categories + '].');
+  SetLearnStatus('Queued saved clip: ' + LEnt.Title + ' [' + LEnt.Categories + '].', False, True);
 end;
 
 procedure TStudioLearnWorkbench.RemoveQueueItem(const AIdx: Integer);
@@ -949,7 +998,7 @@ end;
 
 procedure TStudioLearnWorkbench.DrawQueueList;
 var
-  LHost, LRow, LInfo: TJSElement;
+  LHost, LRow, LInfo, LBadge, LGoBtn: TJSElement;
   LBtn: TJSHTMLButtonElement;
   I: Integer;
   LRange: String;
@@ -958,9 +1007,23 @@ begin
   if LHost = nil then Exit;
   LHost.innerHTML := '';
   El('queue-count').textContent := IntToStr(Length(FQueue)) + ' selected';
+  LBadge := El('subtab-queue-badge');
+  if LBadge <> nil then LBadge.textContent := IntToStr(Length(FQueue));
+  LGoBtn := El('btn-slicer-go-queue');
+  if LGoBtn <> nil then
+  begin
+    if Length(FQueue) > 0 then
+    begin
+      LGoBtn.removeAttribute('hidden');
+      LGoBtn.innerHTML := '<span>Queue &amp; Generate (' + IntToStr(Length(FQueue)) + ')</span>' +
+        SvgIcon('arrow-right');
+    end
+    else
+      LGoBtn.setAttribute('hidden', 'hidden');
+  end;
   if Length(FQueue) = 0 then
   begin
-    LHost.innerHTML := '<p class="muted">Queue is empty. Pick a recording above to slice a 1-minute clip (or whole track), classify it (e.g. "stoner rock", "lofi"), or queue a Saved Clip.</p>';
+    LHost.innerHTML := '<p class="muted">Queue is empty. Slice a recording in Library &amp; Slicer or queue a Saved Clip.</p>';
     Exit;
   end;
   for I := 0 to High(FQueue) do
@@ -983,7 +1046,8 @@ begin
     LBtn := TJSHTMLButtonElement(document.createElement('button'));
     LBtn.setAttribute('type', 'button');
     LBtn.className := 'mini-btn';
-    LBtn.textContent := '×';
+    LBtn.setAttribute('aria-label', 'Remove from queue');
+    LBtn.innerHTML := SvgIcon('close');
     LBtn.setAttribute('data-idx', IntToStr(I));
     Listen(LBtn, 'click', procedure(AE: TJSEvent)
     begin
@@ -1071,7 +1135,7 @@ begin
     Exit;
   end;
   SetSlicerNotice('Refreshing local-audio/collections/ metadata…', False);
-  SetLearnStatus('Scanning local-audio/collections/ for recordings…');
+  SetLearnStatus('Scanning local-audio/collections/ for recordings…', False, True);
   LWrite := TJSObject.new;
   LWrite['format'] := 'pythian.studio.job.write.v1';
   LWrite['job_id'] := 'discover-' + IntToStr(Round(TJSDate.now));
@@ -1180,6 +1244,7 @@ begin
     SetLearnStatus('Add at least one clip slice or recording to the Learning Queue first.', True);
     Exit;
   end;
+  SwitchSubTab('gen');
   SetLearnStatus('Saving classified clip selection & launching native WFC learner…');
   LProjId := 'learn-' + IntToStr(Round(TJSDate.now));
   LProjWrite := TJSObject.new;
@@ -1261,6 +1326,7 @@ begin
     SetLearnStatus('Choose a saved style while connected to the native server.', True);
     Exit;
   end;
+  SwitchSubTab('gen');
   SetLearnStatus('Launching WFC synthesis from saved learned style…');
   LProjId := 'style-run-' + IntToStr(Round(TJSDate.now));
   LProjWrite := TJSObject.new;
@@ -1425,7 +1491,7 @@ begin
     El('btn-cancel-learn').setAttribute('hidden', 'hidden');
     if LStatus = 'completed' then
     begin
-      SetLearnStatus('Completed ' + LKind + ' (' + FActiveJobId + ')!');
+      SetLearnStatus('Completed ' + LKind + ' (' + FActiveJobId + ')!', False, True);
       if Pos('instrumental_', LKind) = 1 then
         ShowJobResult(FActiveJobId);
       FActiveJobId := '';
@@ -1448,6 +1514,7 @@ var
   LBox: TJSElement;
 begin
   FResultJobId := AJobId;
+  SwitchSubTab('gen');
   LBox := El('learn-result-box');
   if LBox <> nil then
   begin
@@ -1513,7 +1580,7 @@ begin
       Exit;
     end;
     InputEl('save-style-name').value := '';
-    SetLearnStatus('Saved reusable learned style "' + LName + '"!');
+    SetLearnStatus('Saved reusable learned style "' + LName + '"!', False, True);
     RefreshAll;
   except
     on E: Exception do SetLearnStatus('Save style error: ' + E.Message, True);
@@ -1539,6 +1606,8 @@ begin
   if LSelB <> nil then LSelB.innerHTML := '';
 
   El('styles-count').textContent := IntToStr(FStyles.length) + ' styles';
+  if El('subtab-styles-badge') <> nil then
+    El('subtab-styles-badge').textContent := IntToStr(FStyles.length);
   if FStyles.length = 0 then
   begin
     LHost.innerHTML := '<p class="muted">No saved learned styles yet. Learn from a recording above and click Save Style.</p>';
@@ -1577,7 +1646,7 @@ begin
     LBtn := TJSHTMLButtonElement(document.createElement('button'));
     LBtn.setAttribute('type', 'button');
     LBtn.className := 'btn btn-accent';
-    LBtn.textContent := '⚡ Generate';
+    LBtn.innerHTML := SvgIcon('spark') + ' Generate';
     LBtn.setAttribute('data-style-id', LId);
     Listen(LBtn, 'click', procedure(AE: TJSEvent)
     begin
@@ -1602,6 +1671,8 @@ begin
   if LHost = nil then Exit;
   LHost.innerHTML := '';
   El('jobs-count').textContent := IntToStr(FJobs.length) + ' jobs';
+  if El('subtab-jobs-badge') <> nil then
+    El('subtab-jobs-badge').textContent := IntToStr(FJobs.length);
   if FJobs.length = 0 then
   begin
     LHost.innerHTML := '<p class="muted">No durable multi-pass worker jobs recorded yet.</p>';
@@ -1631,7 +1702,7 @@ begin
       LBtn := TJSHTMLButtonElement(document.createElement('button'));
       LBtn.setAttribute('type', 'button');
       LBtn.className := 'btn';
-      LBtn.textContent := '▶ Listen / Save Style';
+      LBtn.innerHTML := SvgIcon('play') + ' Listen / Save';
       LBtn.setAttribute('data-job-id', LId);
       Listen(LBtn, 'click', procedure(AE: TJSEvent)
       begin
@@ -1654,6 +1725,14 @@ begin
   Listen(El('btn-slicer-audition'), 'click', procedure(AE: TJSEvent) begin AuditionSlicerRange; end);
   Listen(El('btn-slicer-add-clip'), 'click', procedure(AE: TJSEvent) begin AddSlicerToQueue(False); end);
   Listen(El('btn-slicer-add-whole'), 'click', procedure(AE: TJSEvent) begin AddSlicerToQueue(True); end);
+  Listen(El('btn-slicer-go-queue'), 'click', procedure(AE: TJSEvent) begin SwitchSubTab('gen'); end);
+
+  LNodes := document.querySelectorAll('.subtab-btn');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes.item(I)), 'click', procedure(AE: TJSEvent)
+    begin
+      SwitchSubTab(TJSElement(AE.currentTarget).getAttribute('data-subtab'));
+    end);
 
   Listen(El('slicer-pos-slider'), 'input', procedure(AE: TJSEvent)
   var

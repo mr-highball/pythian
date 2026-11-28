@@ -112,7 +112,7 @@ implementation
 const
   CPages: array[0..2] of String = ('studio', 'source', 'listening');
   CTitles: array[0..2] of String = ('Studio', 'Source reviews', 'Listening reviews');
-  CPaths: array[0..2] of String = ('/studio.html', '/', '/listen.html');
+  CPaths: array[0..2] of String = ('/studio.html', '/index.html', '/listen.html');
   CApis: array[0..2] of String =
     ('/api/studio/reviews', '/api/review-queue', '/api/listen-queue');
   CIcons: array[0..2] of String = (
@@ -406,7 +406,7 @@ begin
       LText := IntToStr(FCounts[1].Attention) + ' source reviews need attention.';
     end;
     LLabel := 'Open source reviews';
-    LPath := '/';
+    LPath := '/index.html';
   end
   else if (FCounts[0].State = 'ready') and (FCounts[0].Count > 0) then
   begin
@@ -445,7 +445,7 @@ begin
       LText := IntToStr(FCounts[1].Count) + ' source reviews are waiting.';
     end;
     LLabel := 'Open source reviews';
-    LPath := '/';
+    LPath := '/index.html';
   end
   else if (FCounts[0].State = 'ready') and (FCounts[0].Attention > 0) then
   begin
@@ -484,7 +484,7 @@ begin
     end;
     FNextLink.textContent := LLabel;
     FNextLink.setAttribute('href', LPath);
-    if ((FCurrentPage = 'source') and (LPath = '/')) or
+    if ((FCurrentPage = 'source') and (LPath = '/index.html')) or
       ((FCurrentPage = 'listening') and (LPath = '/listen.html')) then
       FNextLink.setAttribute('hidden', '')
     else

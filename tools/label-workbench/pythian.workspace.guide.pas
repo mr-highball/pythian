@@ -437,7 +437,7 @@ begin
     end
     else if CLessons[FTopic].Page = 'source' then
     begin
-      LPath := '/';
+      LPath := '/index.html';
     end
     else
     begin

@@ -30,115 +30,210 @@ SOFTWARE.
   <link rel="stylesheet" href="studio.css">
 </head>
 <body>
+  <!-- Custom Pythian Studio vector glyph sprite -->
+  <svg class="icon-sprite" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="ico-play" viewBox="0 0 24 24">
+        <polygon points="6.5,4.5 19.5,12 6.5,19.5" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ico-stop" viewBox="0 0 24 24">
+        <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ico-loop" viewBox="0 0 24 24">
+        <path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/>
+        <path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>
+      </symbol>
+      <symbol id="ico-spark" viewBox="0 0 24 24">
+        <path d="M12 2.5L14.6 9.4 21.5 12 14.6 14.6 12 21.5 9.4 14.6 2.5 12 9.4 9.4z"/>
+      </symbol>
+      <symbol id="ico-shuffle" viewBox="0 0 24 24">
+        <path d="M16 3h5v5"/><path d="M4 20L21 3"/>
+        <path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/>
+      </symbol>
+      <symbol id="ico-download" viewBox="0 0 24 24">
+        <path d="M12 3v12"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/>
+      </symbol>
+      <symbol id="ico-waveform" viewBox="0 0 24 24">
+        <path d="M3 12h2M7 8v8M11 4v16M15 7v10M19 10v4M21 12h0"/>
+      </symbol>
+      <symbol id="ico-layers" viewBox="0 0 24 24">
+        <polygon points="12 3 21 8 12 13 3 8 12 3"/>
+        <polyline points="3 13 12 18 21 13"/>
+        <polyline points="3 17.5 12 22 21 17.5"/>
+      </symbol>
+      <symbol id="ico-sliders" viewBox="0 0 24 24">
+        <line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/>
+        <line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/>
+        <line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/>
+        <line x1="2" y1="14" x2="6" y2="14"/><line x1="10" y1="8" x2="14" y2="8"/><line x1="18" y1="16" x2="22" y2="16"/>
+      </symbol>
+      <symbol id="ico-library" viewBox="0 0 24 24">
+        <path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>
+      </symbol>
+      <symbol id="ico-scan" viewBox="0 0 24 24">
+        <circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>
+      </symbol>
+      <symbol id="ico-refresh" viewBox="0 0 24 24">
+        <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+      </symbol>
+      <symbol id="ico-scissors" viewBox="0 0 24 24">
+        <circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/>
+        <line x1="20" y1="4" x2="8.12" y2="15.88"/>
+        <line x1="14.47" y1="14.48" x2="20" y2="20"/>
+        <line x1="8.12" y1="8.12" x2="12" y2="12"/>
+      </symbol>
+      <symbol id="ico-plus" viewBox="0 0 24 24">
+        <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
+      </symbol>
+      <symbol id="ico-save" viewBox="0 0 24 24">
+        <path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/>
+        <polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/>
+      </symbol>
+      <symbol id="ico-blend" viewBox="0 0 24 24">
+        <circle cx="9.5" cy="12" r="5.5"/><circle cx="14.5" cy="12" r="5.5"/>
+      </symbol>
+      <symbol id="ico-lock" viewBox="0 0 24 24">
+        <rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+      </symbol>
+      <symbol id="ico-headphones" viewBox="0 0 24 24">
+        <path d="M3 18v-6a9 9 0 0 1 18 0v6"/>
+        <path d="M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3z"/>
+        <path d="M3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z"/>
+      </symbol>
+      <symbol id="ico-check" viewBox="0 0 24 24">
+        <polyline points="20 6 9 17 4 12"/>
+      </symbol>
+      <symbol id="ico-arrow-right" viewBox="0 0 24 24">
+        <line x1="5" y1="12" x2="19" y2="12"/><polyline points="13 6 19 12 13 18"/>
+      </symbol>
+      <symbol id="ico-close" viewBox="0 0 24 24">
+        <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+      </symbol>
+    </defs>
+  </svg>
+
   <header class="transport-bar" role="banner">
-    <div class="brand-block">
-      <div class="brand-mark" aria-hidden="true">Ψ</div>
-      <div>
-        <div class="brand-title">PYTHIAN STUDIO</div>
-        <div class="brand-sub">Pascal Synthesis &amp; 3D WFC Music Lattice</div>
+    <div class="transport-top">
+      <div class="brand-block">
+        <div class="brand-mark" aria-hidden="true">Ψ</div>
+        <div>
+          <div class="brand-title">PYTHIAN STUDIO</div>
+          <div class="brand-sub">Pascal Synthesis &amp; 3D WFC Lattice</div>
+        </div>
+      </div>
+
+      <div class="status-cluster">
+        <div class="compare-group" role="group" aria-label="A/B Snapshot Compare">
+          <button id="cmp-original" type="button" class="cmp-btn" title="Switch to initial solve">Original</button>
+          <button id="cmp-before" type="button" class="cmp-btn" title="Switch to previous solve">Before</button>
+          <button id="cmp-after" type="button" class="cmp-btn active" title="Switch to latest solve">After</button>
+        </div>
+        <span id="server-pill" class="status-pill pill-local">Local Engine</span>
       </div>
     </div>
 
-    <div class="transport-controls" aria-label="Transport">
-      <button id="btn-play" type="button" class="btn btn-primary" title="Play or stop synthesized audio (Space)">
-        <span class="icon">▶</span> <span id="play-label">Play</span>
-      </button>
-      <button id="btn-loop" type="button" class="btn btn-toggle active" aria-pressed="true" title="Loop playback">
-        ↻ Loop
-      </button>
-      <button id="btn-solve" type="button" class="btn btn-accent" title="Solve 3D WFC lattice with current settings">
-        ⚡ Solve
-      </button>
-      <button id="btn-reroll" type="button" class="btn" title="Advance seed and solve a fresh composition">
-        🎲 Reroll
-      </button>
-      <button id="btn-wav" type="button" class="btn" title="Export 44.1 kHz stereo WAV">
-        ↓ WAV
-      </button>
-      <button id="btn-midi" type="button" class="btn" title="Export Standard MIDI File (.mid)">
-        ↓ MIDI
-      </button>
-    </div>
-
-    <div class="musical-strip" aria-label="Global musical parameters">
-      <label class="ctrl-pill">
-        <span>BPM</span>
-        <input id="ctrl-bpm" type="number" min="60" max="200" step="1" value="116">
-      </label>
-      <label class="ctrl-pill">
-        <span>Key</span>
-        <select id="ctrl-tonic">
-          <option value="0">C</option>
-          <option value="1">C♯</option>
-          <option value="2">D</option>
-          <option value="3">E♭</option>
-          <option value="4">E</option>
-          <option value="5">F</option>
-          <option value="6">F♯</option>
-          <option value="7">G</option>
-          <option value="8">A♭</option>
-          <option value="9">A</option>
-          <option value="10">B♭</option>
-          <option value="11">B</option>
-        </select>
-      </label>
-      <label class="ctrl-pill">
-        <span>Scale</span>
-        <select id="ctrl-scale">
-          <option value="minor" selected>Minor</option>
-          <option value="major">Major</option>
-          <option value="dorian">Dorian</option>
-          <option value="mixolydian">Mixolydian</option>
-          <option value="pentatonic">Pentatonic</option>
-        </select>
-      </label>
-      <label class="ctrl-pill">
-        <span>Steps</span>
-        <select id="ctrl-steps">
-          <option value="8">8</option>
-          <option value="16" selected>16</option>
-          <option value="32">32</option>
-        </select>
-      </label>
-      <label class="ctrl-pill">
-        <span>Seed</span>
-        <input id="ctrl-seed" type="number" min="1" max="9999999" value="2026">
-      </label>
-      <label class="ctrl-pill ctrl-check" title="WFC WrapX cyclic bar boundary">
-        <input id="ctrl-cyclic" type="checkbox" checked>
-        <span>Wrap X</span>
-      </label>
-    </div>
-
-    <div class="status-cluster">
-      <div class="compare-group" role="group" aria-label="A/B Snapshot Compare">
-        <button id="cmp-original" type="button" class="cmp-btn" title="Switch to initial solve">Original</button>
-        <button id="cmp-before" type="button" class="cmp-btn" title="Switch to previous solve">Before</button>
-        <button id="cmp-after" type="button" class="cmp-btn active" title="Switch to latest solve">After</button>
+    <div class="transport-row">
+      <div class="transport-controls" aria-label="Transport">
+        <button id="btn-play" type="button" class="btn btn-primary" title="Play or stop synthesized audio (Space)">
+          <svg class="ico ico-play" aria-hidden="true"><use href="#ico-play"/></svg>
+          <svg class="ico ico-stop" aria-hidden="true"><use href="#ico-stop"/></svg>
+          <span id="play-label">Play</span>
+        </button>
+        <button id="btn-loop" type="button" class="btn btn-toggle active" aria-pressed="true" title="Loop playback">
+          <svg class="ico" aria-hidden="true"><use href="#ico-loop"/></svg> Loop
+        </button>
+        <button id="btn-solve" type="button" class="btn btn-accent" title="Solve 3D WFC lattice with current settings">
+          <svg class="ico" aria-hidden="true"><use href="#ico-spark"/></svg> Solve
+        </button>
+        <button id="btn-reroll" type="button" class="btn" title="Advance seed and solve a fresh composition">
+          <svg class="ico" aria-hidden="true"><use href="#ico-shuffle"/></svg> Reroll
+        </button>
+        <button id="btn-wav" type="button" class="btn" title="Export 44.1 kHz stereo WAV">
+          <svg class="ico" aria-hidden="true"><use href="#ico-download"/></svg> WAV
+        </button>
+        <button id="btn-midi" type="button" class="btn" title="Export Standard MIDI File (.mid)">
+          <svg class="ico" aria-hidden="true"><use href="#ico-download"/></svg> MIDI
+        </button>
       </div>
-      <span id="server-pill" class="status-pill pill-local">Local Engine</span>
+
+      <div class="musical-strip" aria-label="Global musical parameters">
+        <label class="ctrl-pill">
+          <span>BPM</span>
+          <input id="ctrl-bpm" type="number" min="60" max="200" step="1" value="116">
+        </label>
+        <label class="ctrl-pill">
+          <span>Key</span>
+          <select id="ctrl-tonic">
+            <option value="0">C</option>
+            <option value="1">C♯</option>
+            <option value="2">D</option>
+            <option value="3">E♭</option>
+            <option value="4">E</option>
+            <option value="5">F</option>
+            <option value="6">F♯</option>
+            <option value="7">G</option>
+            <option value="8">A♭</option>
+            <option value="9">A</option>
+            <option value="10">B♭</option>
+            <option value="11">B</option>
+          </select>
+        </label>
+        <label class="ctrl-pill">
+          <span>Scale</span>
+          <select id="ctrl-scale">
+            <option value="minor" selected>Minor</option>
+            <option value="major">Major</option>
+            <option value="dorian">Dorian</option>
+            <option value="mixolydian">Mixolydian</option>
+            <option value="pentatonic">Pentatonic</option>
+          </select>
+        </label>
+        <label class="ctrl-pill">
+          <span>Steps</span>
+          <select id="ctrl-steps">
+            <option value="8">8</option>
+            <option value="16" selected>16</option>
+            <option value="32">32</option>
+          </select>
+        </label>
+        <label class="ctrl-pill">
+          <span>Seed</span>
+          <input id="ctrl-seed" type="number" min="1" max="9999999" value="2026">
+        </label>
+        <label class="ctrl-pill ctrl-check" title="WFC WrapX cyclic bar boundary">
+          <input id="ctrl-cyclic" type="checkbox" checked>
+          <span>Wrap X</span>
+        </label>
+      </div>
     </div>
   </header>
 
   <nav class="workspace-tabs" role="tablist" aria-label="Studio views">
     <div class="tab-group">
       <button type="button" class="tab-btn active" data-tab="compose" role="tab" aria-selected="true">
-        1. Compose &amp; Piano Roll
+        <svg class="ico" aria-hidden="true"><use href="#ico-waveform"/></svg>
+        <span>Compose</span>
       </button>
       <button type="button" class="tab-btn" data-tab="graph" role="tab" aria-selected="false">
-        2. 3D WFC Graph Lab
+        <svg class="ico" aria-hidden="true"><use href="#ico-layers"/></svg>
+        <span>3D Graph</span>
       </button>
       <button type="button" class="tab-btn" data-tab="synth" role="tab" aria-selected="false">
-        3. Synth &amp; FX Rack
+        <svg class="ico" aria-hidden="true"><use href="#ico-sliders"/></svg>
+        <span>Synth Rack</span>
       </button>
       <button type="button" class="tab-btn" data-tab="library" role="tab" aria-selected="false">
-        4. Learn, Clips &amp; Styles
+        <svg class="ico" aria-hidden="true"><use href="#ico-library"/></svg>
+        <span>Learn &amp; Styles</span>
       </button>
     </div>
     <div class="nav-meta">
       <span id="status-line" class="status-line" role="status" aria-live="polite">Initializing Pascal synthesis &amp; 3D WFC engine…</span>
-      <a class="nav-link" href="listen.html">Listen</a>
-      <a class="nav-link" href="phone-setup.html">HTTPS</a>
+      <div class="nav-links">
+        <a class="nav-link" href="listen.html"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-headphones"/></svg> Listen</a>
+        <a class="nav-link" href="index.html"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg> Reviews</a>
+        <a class="nav-link" href="phone-setup.html"><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-lock"/></svg> HTTPS</a>
+      </div>
     </div>
   </nav>
 
@@ -256,7 +351,9 @@ SOFTWARE.
           </div>
           <div class="graph-actions">
             <button id="btn-clear-locks" type="button" class="btn">Clear All Locks</button>
-            <button id="btn-graph-solve" type="button" class="btn btn-accent">⚡ Re-Solve Graph</button>
+            <button id="btn-graph-solve" type="button" class="btn btn-accent">
+              <svg class="ico" aria-hidden="true"><use href="#ico-spark"/></svg> Re-Solve Graph
+            </button>
           </div>
         </div>
         <div id="topology-cards" class="topology-cards"></div>
@@ -309,9 +406,9 @@ SOFTWARE.
             </div>
             <div class="patch-bar">
               <select id="rack-patch" aria-label="Built-in patch"></select>
-              <button id="btn-apply-bass" type="button" class="btn">→ Bass</button>
-              <button id="btn-apply-harmony" type="button" class="btn">→ Harmony</button>
-              <button id="btn-apply-lead" type="button" class="btn">→ Lead</button>
+              <button id="btn-apply-bass" type="button" class="btn">Assign Bass</button>
+              <button id="btn-apply-harmony" type="button" class="btn">Assign Harmony</button>
+              <button id="btn-apply-lead" type="button" class="btn">Assign Lead</button>
             </div>
           </div>
 
@@ -410,7 +507,7 @@ SOFTWARE.
           <div class="keyboard-section">
             <div class="card-head">
               <h3>Live Audition Keyboard (C3 – B4)</h3>
-              <span class="muted">Click keys to synthesize immediately through Pythian</span>
+              <span class="muted">Tap keys to synthesize immediately through Pythian</span>
             </div>
             <div id="synth-keyboard" class="keyboard"></div>
           </div>
@@ -428,7 +525,7 @@ SOFTWARE.
           <div class="card">
             <div class="card-head">
               <h2>8-Piece Synth Percussion Kit</h2>
-              <span class="muted">Click any pad</span>
+              <span class="muted">Tap any pad</span>
             </div>
             <div id="drum-pads" class="drum-pads">
               <button type="button" class="drum-pad" data-drum="0"><strong>Kick</strong><span>Sub + Pitch Sweep</span></button>
@@ -447,170 +544,272 @@ SOFTWARE.
 
     <!-- ==================== TAB 4: LEARN, CLIPS & STYLES ==================== -->
     <section id="tab-library" class="tab-panel" role="tabpanel" hidden>
-      <div class="card learn-banner">
-        <div class="card-head">
-          <div>
-            <h2>Learn from Recordings → WFC Graph → Reusable Styles</h2>
-            <p class="muted">Sample any 1-minute clip out of multi-hour local recordings, classify it (e.g. <code>stoner rock</code>, <code>lofi</code>, <code>chillwave</code>), learn through Pythian's WFC graph, solo synthesized parts, save named styles, and blend styles.</p>
-          </div>
-          <div class="graph-actions">
-            <button id="btn-discover-lib" type="button" class="btn">🔍 Discover Library</button>
-            <button id="btn-refresh-native" type="button" class="btn">↻ Refresh</button>
-            <button id="btn-native-solve" type="button" class="btn">Verify 3D Parity</button>
-          </div>
+      <!-- Compact Connection Header & Sub-Navigation -->
+      <div class="learn-topbar">
+        <div class="subtab-bar" role="tablist" aria-label="Learning workflow">
+          <button type="button" class="subtab-btn active" data-subtab="lib" role="tab" aria-selected="true">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-scissors"/></svg>
+            <span>Library &amp; Slicer</span>
+          </button>
+          <button type="button" class="subtab-btn" data-subtab="gen" role="tab" aria-selected="false">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
+            <span>Generate</span>
+            <span id="subtab-queue-badge" class="subtab-badge">0</span>
+          </button>
+          <button type="button" class="subtab-btn" data-subtab="styles" role="tab" aria-selected="false">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg>
+            <span>Styles &amp; Blend</span>
+            <span id="subtab-styles-badge" class="subtab-badge">0</span>
+          </button>
+          <button type="button" class="subtab-btn" data-subtab="jobs" role="tab" aria-selected="false">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-layers"/></svg>
+            <span>Jobs &amp; Parity</span>
+            <span id="subtab-jobs-badge" class="subtab-badge">0</span>
+          </button>
         </div>
-        <div id="native-status" class="native-status">Checking native server session…</div>
-        <div id="lan-key-bar" class="lan-key-bar" hidden>
-          <input id="lan-key-input" type="password" placeholder="Enter LAN access key (from catalog .access-key)" autocomplete="off">
-          <button id="btn-lan-unlock" type="button" class="btn btn-primary">Unlock LAN Session</button>
-        </div>
-        <div id="native-verify-box" class="native-verify" hidden></div>
-      </div>
-
-      <!-- Inline Multi-Hour Track Clip Slicer -->
-      <div id="slicer-box" class="card slicer-card" hidden>
-        <div class="card-head">
-          <div>
-            <h2>✂ Clip Slicer &amp; Category Classifier — <span id="slicer-title" class="accent-text">Select a recording</span></h2>
-            <p id="slicer-meta" class="muted">Click anywhere on the waveform or scrub below to pick a passage from a multi-hour recording.</p>
-          </div>
-          <div class="graph-actions">
-            <button type="button" class="mini-btn" data-slice-sec="15">15s</button>
-            <button type="button" class="mini-btn" data-slice-sec="30">30s</button>
-            <button type="button" class="mini-btn" data-slice-sec="60">60s</button>
-            <button type="button" class="mini-btn" data-slice-sec="120">2m</button>
-            <button id="btn-slicer-zoom" type="button" class="mini-btn">Zoom In</button>
-            <button id="btn-slicer-full" type="button" class="mini-btn">Full Track</button>
-          </div>
-        </div>
-        <canvas id="slicer-waveform" class="slicer-canvas" width="1100" height="96"></canvas>
-        <div class="slicer-controls">
-          <label class="ctrl-pill">
-            <span>Scrub</span>
-            <input id="slicer-pos-slider" type="range" min="0" max="1000" value="0" style="width:150px">
-          </label>
-          <label class="ctrl-pill">
-            <span>Start</span>
-            <input id="slicer-start" type="text" value="00:00" style="width:72px">
-          </label>
-          <label class="ctrl-pill">
-            <span>End</span>
-            <input id="slicer-end" type="text" value="01:00" style="width:72px">
-          </label>
-          <label class="ctrl-pill" style="flex:1 1 200px">
-            <span>Category Tags</span>
-            <input id="slicer-tags" type="text" placeholder="stoner rock, fuzzy riff" style="width:100%">
-          </label>
-          <label class="ctrl-pill">
-            <span>Influence</span>
-            <input id="slicer-influence" type="number" min="1" max="16" value="4" style="width:48px">
-          </label>
-          <button id="btn-slicer-audition" type="button" class="btn">▶ Audition (≤28s)</button>
-          <button id="btn-slicer-add-clip" type="button" class="btn btn-primary">+ Add Clip Slice</button>
-          <button id="btn-slicer-add-whole" type="button" class="btn">+ Add Whole Track</button>
-        </div>
-        <audio id="slicer-audio" class="inline-audio" controls preload="none"></audio>
-        <div id="slicer-status-row" class="slicer-status-row" hidden>
-          <span id="slicer-status"></span>
-          <button id="btn-slicer-rediscover" type="button" class="btn btn-accent" hidden>↻ Refresh Library Metadata Now</button>
+        <div class="learn-top-actions">
+          <button id="btn-discover-lib" type="button" class="btn">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-scan"/></svg> Discover Library
+          </button>
+          <button id="btn-refresh-native" type="button" class="btn">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"/></svg> Refresh
+          </button>
         </div>
       </div>
 
-      <div class="library-grid">
-        <div class="card">
+      <div id="lan-key-bar" class="lan-key-bar card" hidden>
+        <input id="lan-key-input" type="password" placeholder="Enter LAN access key (from catalog .access-key)" autocomplete="off">
+        <button id="btn-lan-unlock" type="button" class="btn btn-primary">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-lock"/></svg> Unlock LAN Session
+        </button>
+      </div>
+
+      <!-- SUB-TAB 1: LIBRARY & CLIP SLICER -->
+      <div id="subtab-lib" class="subtab-panel active">
+        <div id="slicer-box" class="card slicer-card" hidden>
           <div class="card-head">
-            <h2>1. Local Music Library</h2>
-            <span id="library-count" class="badge">0 tracks</span>
+            <div>
+              <h2>Clip Slicer — <span id="slicer-title" class="accent-text">Select a recording</span></h2>
+              <p id="slicer-meta" class="muted">Tap anywhere on the waveform or scrub below to pick a passage.</p>
+            </div>
+            <div class="graph-actions">
+              <button type="button" class="mini-btn" data-slice-sec="15">15s</button>
+              <button type="button" class="mini-btn" data-slice-sec="30">30s</button>
+              <button type="button" class="mini-btn" data-slice-sec="60">60s</button>
+              <button type="button" class="mini-btn" data-slice-sec="120">2m</button>
+              <button id="btn-slicer-zoom" type="button" class="mini-btn">Zoom In</button>
+              <button id="btn-slicer-full" type="button" class="mini-btn">Full</button>
+            </div>
           </div>
-          <div id="library-list" class="item-list">
-            <p class="muted">Loading discovered local-audio collections…</p>
+
+          <canvas id="slicer-waveform" class="slicer-canvas" width="1100" height="96"></canvas>
+
+          <div class="slicer-scrub-row">
+            <span class="field-k">Scrub Position</span>
+            <input id="slicer-pos-slider" type="range" min="0" max="1000" value="0">
           </div>
-          <div class="sub-head">
-            <h3>Saved Lossless Clips</h3>
-            <span id="saved-clips-count" class="badge">0 clips</span>
+
+          <div class="slicer-form-grid">
+            <label class="field">
+              <span>Start</span>
+              <input id="slicer-start" type="text" value="00:00">
+            </label>
+            <label class="field">
+              <span>End</span>
+              <input id="slicer-end" type="text" value="01:00">
+            </label>
+            <label class="field field-wide">
+              <span>Category Tags</span>
+              <input id="slicer-tags" type="text" placeholder="stoner rock, fuzzy riff">
+            </label>
+            <label class="field">
+              <span>Influence (1–16)</span>
+              <input id="slicer-influence" type="number" min="1" max="16" value="4">
+            </label>
           </div>
-          <div id="saved-clips-list" class="item-list">
-            <p class="muted">Loading saved clips…</p>
+
+          <div class="slicer-action-bar">
+            <button id="btn-slicer-audition" type="button" class="btn">
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-play"/></svg> Audition (≤28s)
+            </button>
+            <button id="btn-slicer-add-clip" type="button" class="btn btn-primary">
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"/></svg> Add Clip Slice
+            </button>
+            <button id="btn-slicer-add-whole" type="button" class="btn">
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"/></svg> Add Whole Track
+            </button>
+            <button id="btn-slicer-go-queue" type="button" class="btn btn-accent" hidden>
+              <span>Queue &amp; Generate</span>
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-arrow-right"/></svg>
+            </button>
+          </div>
+
+          <audio id="slicer-audio" class="inline-audio" controls preload="none"></audio>
+
+          <div id="slicer-status-row" class="slicer-status-row" hidden>
+            <span id="slicer-status"></span>
+            <button id="btn-slicer-rediscover" type="button" class="btn btn-accent" hidden>
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"/></svg> Refresh Library Metadata
+            </button>
           </div>
         </div>
 
-        <div id="learning-queue-card" class="card">
-          <div class="card-head">
-            <h2>2. Learning Queue → WFC Synthesis</h2>
-            <span id="queue-count" class="badge">0 selected</span>
+        <div class="library-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>Local Music Library</h2>
+              <span id="library-count" class="badge">0 tracks</span>
+            </div>
+            <div id="library-list" class="item-list">
+              <p class="muted">Loading discovered local-audio collections…</p>
+            </div>
           </div>
-          <div id="learning-queue-list" class="item-list">
-            <p class="muted">Queue is empty. Slice a track on the left or queue a Saved Clip.</p>
-          </div>
-          <div class="learn-run-bar">
-            <label class="ctrl-pill" style="flex:1 1 160px">
-              <span>Filter Category</span>
-              <input id="learn-category-filter" type="text" placeholder="optional (e.g. stoner rock)" style="width:100%">
-            </label>
-            <label class="ctrl-pill">
-              <span>Length</span>
-              <select id="learn-duration">
-                <option value="16">16s</option>
-                <option value="32" selected>32s</option>
-                <option value="60">60s</option>
-                <option value="120">2 min</option>
-              </select>
-            </label>
-            <button id="btn-save-clips" type="button" class="btn" title="Save queued slices as standalone lossless clips">💾 Save Clips</button>
-            <button id="btn-learn-generate" type="button" class="btn btn-primary">⚡ Learn &amp; Synthesize</button>
-            <button id="btn-cancel-learn" type="button" class="btn" hidden>■ Cancel</button>
-          </div>
-          <div id="learn-status" class="native-status" style="margin-top:8px">Ready to learn from selected recordings/clips or generate from a saved style.</div>
-          <div id="learn-progress-box" class="learn-progress-box" hidden></div>
 
-          <div id="learn-result-box" class="learn-result-box" hidden>
-            <div class="card-head" style="margin-bottom:8px">
-              <h3>Synthesized Output (<span id="learn-result-id" class="accent-text"></span>)</h3>
+          <div class="card">
+            <div class="card-head">
+              <h2>Saved Lossless Clips</h2>
+              <span id="saved-clips-count" class="badge">0 clips</span>
             </div>
-            <div class="part-solo-bar">
-              <button type="button" class="mini-btn part-play-btn active" data-part="0">Full Mix</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="1">Bass</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="2">Chords</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="3">Lead</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="4">Kick</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="5">Snare</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="6">Hat</button>
-            </div>
-            <audio id="learn-result-audio" class="inline-audio" controls preload="none"></audio>
-            <div class="save-style-row">
-              <input id="save-style-name" type="text" placeholder="Save learned model as style (e.g. Stoner Rock v1)">
-              <button id="btn-save-style" type="button" class="btn btn-accent">Save Reusable Style</button>
+            <div id="saved-clips-list" class="item-list">
+              <p class="muted">Loading saved clips…</p>
             </div>
           </div>
         </div>
+      </div>
 
-        <div class="card">
-          <div class="card-head">
-            <h2>3. Reusable Learned Styles &amp; Blender</h2>
-            <span id="styles-count" class="badge">0 styles</span>
+      <!-- SUB-TAB 2: LEARNING QUEUE, PROGRESS & SYNTHESIZED OUTPUT -->
+      <div id="subtab-gen" class="subtab-panel" hidden>
+        <div class="library-grid">
+          <div id="learning-queue-card" class="card">
+            <div class="card-head">
+              <h2>Learning Queue</h2>
+              <span id="queue-count" class="badge">0 selected</span>
+            </div>
+            <div id="learning-queue-list" class="item-list">
+              <p class="muted">Queue is empty. Slice a track in Library &amp; Slicer or queue a Saved Clip.</p>
+            </div>
+
+            <div class="learn-form-grid">
+              <label class="field field-wide">
+                <span>Filter Category (optional)</span>
+                <input id="learn-category-filter" type="text" placeholder="e.g. stoner rock, lofi">
+              </label>
+              <label class="field">
+                <span>Output Length</span>
+                <select id="learn-duration">
+                  <option value="16">16s</option>
+                  <option value="32" selected>32s</option>
+                  <option value="60">60s</option>
+                  <option value="120">2 min</option>
+                </select>
+              </label>
+            </div>
+
+            <div class="slicer-action-bar">
+              <button id="btn-save-clips" type="button" class="btn" title="Save queued slices as standalone lossless clips">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"/></svg> Save Clips
+              </button>
+              <button id="btn-learn-generate" type="button" class="btn btn-primary">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> Learn &amp; Synthesize
+              </button>
+              <button id="btn-cancel-learn" type="button" class="btn btn-danger" hidden>
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-stop"/></svg> Cancel
+              </button>
+            </div>
           </div>
-          <div id="styles-list" class="item-list">
-            <p class="muted">No saved styles yet.</p>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>WFC Synthesis &amp; Output</h2>
+              <span id="learn-result-id" class="badge">Idle</span>
+            </div>
+            <div id="learn-status" class="native-status">Ready to learn from queued clips or generate from a saved style.</div>
+            <div id="learn-progress-box" class="learn-progress-box" hidden></div>
+
+            <div id="learn-result-box" class="learn-result-box" hidden>
+              <div class="part-solo-bar" role="group" aria-label="Solo synthesized parts">
+                <button type="button" class="mini-btn part-play-btn active" data-part="0">Full Mix</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="1">Bass</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="2">Chords</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="3">Lead</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="4">Kick</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="5">Snare</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="6">Hat</button>
+              </div>
+              <audio id="learn-result-audio" class="inline-audio" controls preload="none"></audio>
+              <div class="save-style-row">
+                <input id="save-style-name" type="text" placeholder="Name this learned style (e.g. Stoner Rock v1)">
+                <button id="btn-save-style" type="button" class="btn btn-accent">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"/></svg> Save Style
+                </button>
+              </div>
+            </div>
           </div>
-          <div class="blend-box">
-            <h3>Blend Two Learned Styles (A × B)</h3>
+        </div>
+      </div>
+
+      <!-- SUB-TAB 3: REUSABLE STYLES & BLENDER -->
+      <div id="subtab-styles" class="subtab-panel" hidden>
+        <div class="library-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>Reusable Learned Styles</h2>
+              <span id="styles-count" class="badge">0 styles</span>
+            </div>
+            <div id="styles-list" class="item-list">
+              <p class="muted">No saved styles yet.</p>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Style Blender (A × B)</h2>
+              <span class="badge">Multi-Pass WFC</span>
+            </div>
             <div class="blend-controls">
               <label class="field"><span>Style A</span><select id="blend-style-a"></select></label>
               <label class="field"><span>Style B</span><select id="blend-style-b"></select></label>
-              <label class="field"><span>Mix Balance <strong id="blend-mix-val">50% A / 50% B</strong></span><input id="blend-mix" type="range" min="0" max="100" value="50"></label>
-              <label class="field"><span>Sound &amp; FX Parent</span><select id="blend-sound-parent"><option value="0">Style A</option><option value="1">Style B</option></select></label>
+              <label class="field field-wide">
+                <span>Mix Balance <strong id="blend-mix-val">50% A / 50% B</strong></span>
+                <input id="blend-mix" type="range" min="0" max="100" value="50">
+              </label>
+              <label class="field field-wide">
+                <span>Sound &amp; FX Parent</span>
+                <select id="blend-sound-parent">
+                  <option value="0">Style A</option>
+                  <option value="1">Style B</option>
+                </select>
+              </label>
             </div>
-            <button id="btn-blend-generate" type="button" class="btn btn-accent">⚡ Blend &amp; Synthesize</button>
+            <button id="btn-blend-generate" type="button" class="btn btn-primary">
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg> Blend &amp; Synthesize
+            </button>
           </div>
         </div>
+      </div>
 
-        <div class="card">
-          <div class="card-head">
-            <h2>4. Durable Multi-Pass Worker Jobs</h2>
-            <span id="jobs-count" class="badge">0 jobs</span>
+      <!-- SUB-TAB 4: JOBS HISTORY & NATIVE PARITY -->
+      <div id="subtab-jobs" class="subtab-panel" hidden>
+        <div class="library-grid">
+          <div class="card">
+            <div class="card-head">
+              <h2>Durable Worker Jobs</h2>
+              <span id="jobs-count" class="badge">0 jobs</span>
+            </div>
+            <div id="jobs-list" class="item-list">
+              <p class="muted">No worker jobs recorded in this catalog.</p>
+            </div>
           </div>
-          <div id="jobs-list" class="item-list">
-            <p class="muted">No worker jobs recorded in this catalog.</p>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Native FPC Service &amp; 3D Parity</h2>
+              <button id="btn-native-solve" type="button" class="btn btn-accent">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg> Verify 3D Parity
+              </button>
+            </div>
+            <div id="native-status" class="native-status">Checking native server session…</div>
+            <div id="native-verify-box" class="native-verify" hidden></div>
           </div>
         </div>
       </div>
