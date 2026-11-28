@@ -87,6 +87,10 @@ type
     FActiveCompare: String; // 'after' | 'before' | 'orig'
     FActiveXRay: TJSObject;
     FActiveScore: TJSObject;
+    FFitRating: String;     // 'unreviewed' | 'fits' | 'close' | 'miss'
+    FJobsStyleFilter: String;
+    FJobsFitFilter: String;
+    FJobsSearchFilter: String;
 
     function El(const AId: String): TJSElement;
     function InputEl(const AId: String): TJSHTMLInputElement;
@@ -114,6 +118,9 @@ type
     procedure DrawReviewsList;
     procedure DrawSlicerWaveform;
     procedure DrawXRayViews;
+    procedure RenderProvenanceBar(const AProv: TJSObject);
+    procedure SetFitDraft(const ARating: String);
+    procedure SaveJobFitMeta; async;
     procedure UpdateSlicerReadouts;
 
     function MakeSlicerQueueEntry(const AWholeTrack: Boolean): TQueueEntry;
@@ -127,6 +134,8 @@ type
     procedure TriggerLibraryDiscover; async;
     function BuildPlaylistFromEntries(const AItems: array of TQueueEntry;
       const AFilterLabel: String): TJSObject;
+    procedure ResolveStartingPalette(const AItems: array of TQueueEntry;
+      out ABass, AChords, ALead: String; out ALevels: TJSArray);
     procedure DispatchPlaylistLearn(const AItems: array of TQueueEntry;
       const AFilterLabel: String); async;
     procedure LearnCurrentSlicerSlice;
@@ -308,6 +317,30 @@ begin
   else Result := 'OK';
 end;
 
+function FitRatingLabel(const ARating: String): String;
+begin
+  if ARating = 'fits' then Result := 'Fits Style'
+  else if ARating = 'close' then Result := 'Close'
+  else if ARating = 'miss' then Result := 'Off-Style'
+  else Result := 'Unreviewed';
+end;
+
+function FitPillClass(const ARating: String): String;
+begin
+  if ARating = 'fits' then Result := 'fit-pill fit-fits'
+  else if ARating = 'close' then Result := 'fit-pill fit-close'
+  else if ARating = 'miss' then Result := 'fit-pill fit-miss'
+  else Result := 'fit-pill fit-unreviewed';
+end;
+
+function EscapeHtml(const AStr: String): String;
+begin
+  Result := StringReplace(AStr, '&', '&amp;', [rfReplaceAll]);
+  Result := StringReplace(Result, '<', '&lt;', [rfReplaceAll]);
+  Result := StringReplace(Result, '>', '&gt;', [rfReplaceAll]);
+  Result := StringReplace(Result, '"', '&quot;', [rfReplaceAll]);
+end;
+
 constructor TStudioLearnWorkbench.Create(const APatchProvider: TLearnPatchProvider;
   const ATabSwitcher: TLearnTabSwitcher);
 begin
@@ -334,6 +367,10 @@ begin
   FResultJobId := '';
   FResultPart := 6; // Full Mix
   FActiveCompare := 'after';
+  FFitRating := 'unreviewed';
+  FJobsStyleFilter := '';
+  FJobsFitFilter := '';
+  FJobsSearchFilter := '';
 end;
 
 function TStudioLearnWorkbench.El(const AId: String): TJSElement;
@@ -1326,10 +1363,77 @@ begin
   end;
 end;
 
+procedure TStudioLearnWorkbench.ResolveStartingPalette(const AItems: array of TQueueEntry;
+  out ABass, AChords, ALead: String; out ALevels: TJSArray);
+var
+  LPal, LHint: String;
+  LSel: TJSHTMLSelectElement;
+begin
+  LPal := 'auto';
+  LSel := SelectEl('learn-sound-palette');
+  if (LSel <> nil) and (Trim(LSel.value) <> '') then
+    LPal := LowerCase(Trim(LSel.value));
+
+  if LPal = 'auto' then
+  begin
+    LHint := '';
+    if Length(AItems) > 0 then
+      LHint := LowerCase(AItems[0].Categories + ' ' + AItems[0].Title);
+    if (Pos('chill', LHint) > 0) or (Pos('synthwave', LHint) > 0) or
+       (Pos('dream', LHint) > 0) or (Pos('vapor', LHint) > 0) then
+      LPal := 'chillwave'
+    else if (Pos('lofi', LHint) > 0) or (Pos('lo-fi', LHint) > 0) or
+            (Pos('chillhop', LHint) > 0) or (Pos('jazz', LHint) > 0) then
+      LPal := 'lofi'
+    else if (Pos('stoner', LHint) > 0) or (Pos('rock', LHint) > 0) or
+            (Pos('metal', LHint) > 0) or (Pos('fuzz', LHint) > 0) or
+            (Pos('doom', LHint) > 0) then
+      LPal := 'stoner'
+    else if (Pos('ambient', LHint) > 0) or (Pos('drone', LHint) > 0) or
+            (Pos('pad', LHint) > 0) or (Pos('space', LHint) > 0) then
+      LPal := 'ambient'
+    else
+      LPal := 'mixer';
+  end;
+
+  if LPal = 'chillwave' then
+  begin
+    ABass := 'sub-bass'; AChords := 'unison-pad'; ALead := 'soft-lead';
+    ALevels := TJSArray.new(78, 88, 54, 46, 36, 22);
+  end
+  else if LPal = 'lofi' then
+  begin
+    ABass := 'sub-bass'; AChords := 'lofi-keys'; ALead := 'electric-piano';
+    ALevels := TJSArray.new(82, 84, 58, 62, 52, 28);
+  end
+  else if LPal = 'stoner' then
+  begin
+    ABass := 'analog-bass'; AChords := 'unison-pad'; ALead := 'acid-lead';
+    ALevels := TJSArray.new(88, 76, 66, 82, 72, 46);
+  end
+  else if LPal = 'ambient' then
+  begin
+    ABass := 'sub-bass'; AChords := 'moving-pad'; ALead := 'electric-piano';
+    ALevels := TJSArray.new(76, 88, 48, 34, 26, 18);
+  end
+  else
+  begin
+    ABass := 'analog-bass'; AChords := 'unison-pad'; ALead := 'soft-lead';
+    if Assigned(FPatchProvider) then
+    begin
+      ABass := FPatchProvider(0);
+      AChords := FPatchProvider(1);
+      ALead := FPatchProvider(2);
+    end;
+    ALevels := TJSArray.new(76, 74, 58, 64, 54, 42);
+  end;
+end;
+
 procedure TStudioLearnWorkbench.DispatchPlaylistLearn(const AItems: array of TQueueEntry;
   const AFilterLabel: String);
 var
   LProjWrite, LSavedProj, LJobWrite, LInst, LRespObj: TJSObject;
+  LLevels: TJSArray;
   LResp: TJSResponse;
   LProjId, LJobId, LP0, LP1, LP2: String;
   LDurSec, LSeed: Integer;
@@ -1353,7 +1457,7 @@ begin
   LProjWrite['project_id'] := LProjId;
   LProjWrite['expected_revision'] := 0;
   LProjWrite['name'] := Trim(AItems[0].Categories + ' study');
-  LProjWrite['style_intent'] := '';
+  LProjWrite['style_intent'] := Trim(AItems[0].Categories);
   LProjWrite['learning_mode'] := 'instrumental';
   LProjWrite['sources'] := TJSArray.new;
   LProjWrite['playlist'] := BuildPlaylistFromEntries(AItems, AFilterLabel);
@@ -1371,13 +1475,7 @@ begin
 
     LDurSec := Max(8, Min(300, StrToIntDef(SelectEl('learn-duration').value, 32)));
     LSeed := StrToIntDef(InputEl('ctrl-seed').value, 2026);
-    LP0 := 'analog-bass'; LP1 := 'unison-pad'; LP2 := 'acid-lead';
-    if Assigned(FPatchProvider) then
-    begin
-      LP0 := FPatchProvider(0);
-      LP1 := FPatchProvider(1);
-      LP2 := FPatchProvider(2);
-    end;
+    ResolveStartingPalette(AItems, LP0, LP1, LP2, LLevels);
 
     LJobId := 'music-' + IntToStr(Round(TJSDate.now)) + '-' + IntToStr(Random(999999));
     LJobWrite := TJSObject.new;
@@ -1395,7 +1493,7 @@ begin
     LInst['tonic'] := Max(0, Min(11, StrToIntDef(SelectEl('ctrl-tonic').value, 0)));
     LInst['cells'] := 16;
     LInst['instruments'] := TJSArray.new(LP0, LP1, LP2);
-    LInst['levels'] := TJSArray.new(75, 65, 60, 80, 65, 50);
+    LInst['levels'] := LLevels;
     LJobWrite['instrumental'] := LInst;
 
     LResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LJobWrite)));
@@ -1921,6 +2019,124 @@ begin
   end;
 end;
 
+procedure TStudioLearnWorkbench.SetFitDraft(const ARating: String);
+var
+  LNodes: TJSNodeList;
+  I: Integer;
+  LB: TJSElement;
+begin
+  FFitRating := LowerCase(Trim(ARating));
+  if (FFitRating <> 'fits') and (FFitRating <> 'close') and (FFitRating <> 'miss') then
+    FFitRating := 'unreviewed';
+  LNodes := document.querySelectorAll('.fit-btn');
+  for I := 0 to LNodes.length - 1 do
+  begin
+    LB := TJSElement(LNodes.item(I));
+    if LB.getAttribute('data-fit') = FFitRating then
+      LB.classList.add('active')
+    else
+      LB.classList.remove('active');
+  end;
+end;
+
+procedure TStudioLearnWorkbench.RenderProvenanceBar(const AProv: TJSObject);
+var
+  LStyle, LSrc, LSlice, LFit, LNote: String;
+  LBpm: Integer;
+begin
+  if AProv = nil then Exit;
+  LStyle := Trim(JStr(AProv, 'style_name', ''));
+  LSrc := Trim(JStr(AProv, 'source_title', ''));
+  LSlice := Trim(JStr(AProv, 'slice_label', ''));
+  LFit := JStr(AProv, 'fit_rating', 'unreviewed');
+  LNote := JStr(AProv, 'fit_note', '');
+  LBpm := Trunc(JNum(AProv, 'tempo_bpm', 0));
+  if (LBpm <= 0) and (FActiveXRay <> nil) then
+    LBpm := Trunc(JNum(FActiveXRay, 'tempo_bpm', 0));
+
+  if El('prov-style-badge') <> nil then
+    El('prov-style-badge').textContent := IfThen(LStyle <> '', LStyle, 'Unlabeled');
+  if El('prov-source-text') <> nil then
+    El('prov-source-text').textContent := IfThen(LSrc <> '', 'Source: ' + LSrc, 'Source: Saved style / direct synthesis');
+  if El('prov-slice-badge') <> nil then
+  begin
+    if LSlice <> '' then
+    begin
+      El('prov-slice-badge').textContent := 'Slice ' + LSlice;
+      El('prov-slice-badge').removeAttribute('hidden');
+    end
+    else
+      El('prov-slice-badge').setAttribute('hidden', 'hidden');
+  end;
+  if El('prov-bpm-badge') <> nil then
+    El('prov-bpm-badge').textContent := IfThen(LBpm > 0, IntToStr(LBpm) + ' BPM', '— BPM');
+  if El('prov-fit-pill') <> nil then
+  begin
+    El('prov-fit-pill').className := FitPillClass(LFit);
+    El('prov-fit-pill').textContent := FitRatingLabel(LFit);
+  end;
+  SetFitDraft(LFit);
+  if InputEl('fit-style-input') <> nil then
+    InputEl('fit-style-input').value := LStyle;
+  if InputEl('fit-note-input') <> nil then
+    InputEl('fit-note-input').value := LNote;
+end;
+
+procedure TStudioLearnWorkbench.SaveJobFitMeta;
+var
+  LBody, LProv, LRow: TJSObject;
+  LResp: TJSResponse;
+  LStyle, LNote: String;
+  I: Integer;
+begin
+  if (not FOnline) or (FResultJobId = '') then
+  begin
+    SetLearnStatus('Open a completed track on Stage before saving a style-fit review.', True);
+    Exit;
+  end;
+  LStyle := '';
+  if InputEl('fit-style-input') <> nil then
+    LStyle := Trim(InputEl('fit-style-input').value);
+  LNote := '';
+  if InputEl('fit-note-input') <> nil then
+    LNote := Trim(InputEl('fit-note-input').value);
+
+  LBody := TJSObject.new;
+  LBody['job_id'] := FResultJobId;
+  LBody['fit_rating'] := FFitRating;
+  LBody['style_label'] := LStyle;
+  LBody['fit_note'] := LNote;
+
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/job-meta', 'POST', TJSJSON.stringify(LBody)));
+    if not LResp.ok then
+    begin
+      SetLearnStatus('Save fit review failed (HTTP ' + IntToStr(LResp.status) + '): ' +
+        Trim(String(await(JSValue, LResp.text))), True);
+      Exit;
+    end;
+    LProv := TJSObject(await(JSValue, LResp.json));
+    if FActiveXRay <> nil then
+      FActiveXRay['provenance'] := LProv;
+    for I := 0 to FJobs.length - 1 do
+    begin
+      LRow := TJSObject(FJobs[I]);
+      if JStr(LRow, 'job_id') = FResultJobId then
+      begin
+        LRow['provenance'] := LProv;
+        Break;
+      end;
+    end;
+    RenderProvenanceBar(LProv);
+    DrawJobsList;
+    ShowToast('Saved fit review (' + FitRatingLabel(JStr(LProv, 'fit_rating', 'unreviewed')) +
+      ') for ' + JStr(LProv, 'display_title', FResultJobId));
+  except
+    on E: Exception do
+      SetLearnStatus('Save fit review error: ' + E.Message, True);
+  end;
+end;
+
 procedure TStudioLearnWorkbench.DrawXRayViews;
 var
   LExt, LGraph, LProv: TJSObject;
@@ -1932,6 +2148,10 @@ var
   LBeforeId: String;
 begin
   if FActiveXRay = nil then Exit;
+
+  // 0. Source Clip, Slice, Style & Fit Provenance Bar
+  if isObject(FActiveXRay['provenance']) then
+    RenderProvenanceBar(TJSObject(FActiveXRay['provenance']));
 
   // 1. Update Original / Before / After compare buttons
   LHasOrig := JBool(FActiveXRay, 'has_original_reference', False);
@@ -2260,53 +2480,168 @@ procedure TStudioLearnWorkbench.DrawJobsList;
 var
   LHost, LRow, LInfo, LActions: TJSElement;
   LBtn: TJSHTMLButtonElement;
-  LSel: TJSHTMLSelectElement;
+  LSel, LStyleSel: TJSHTMLSelectElement;
   LOpt: TJSHTMLOptionElement;
-  LItem: TJSObject;
-  I: Integer;
-  LKind, LStatus, LDetail, LId: String;
+  LItem, LProv, LSeenStyles: TJSObject;
+  LTags: TJSArray;
+  I, J, LShown: Integer;
+  LKind, LStatus, LDetail, LId, LDisp, LSrc, LSlice, LStyle, LFit, LNote, LInstStr, LHay, LQ: String;
+  LIsInst, LStyleMatch, LHasFilter: Boolean;
+  procedure CollectStyle(const AStr: String);
+  var
+    S, LK: String;
+    LO: TJSHTMLOptionElement;
+  begin
+    S := Trim(AStr);
+    if (S = '') or (LStyleSel = nil) then Exit;
+    LK := LowerCase(S);
+    if isBoolean(LSeenStyles[LK]) then Exit;
+    LSeenStyles[LK] := True;
+    LO := TJSHTMLOptionElement(document.createElement('option'));
+    LO.value := LK;
+    LO.textContent := S;
+    LStyleSel.appendChild(LO);
+  end;
 begin
   LHost := El('jobs-list');
   LSel := SelectEl('stage-job-select');
+  LStyleSel := SelectEl('jobs-filter-style');
   if LSel <> nil then LSel.innerHTML := '';
   if LHost <> nil then LHost.innerHTML := '';
-  if El('jobs-count') <> nil then
-    El('jobs-count').textContent := IntToStr(FJobs.length) + ' jobs';
+
+  // Populate Style filter dropdown from all discovered job styles
+  if LStyleSel <> nil then
+  begin
+    LStyleSel.innerHTML := '<option value="">All Styles</option>';
+    LSeenStyles := TJSObject.new;
+    for I := FJobs.length - 1 downto 0 do
+    begin
+      LItem := TJSObject(FJobs[I]);
+      if isObject(LItem['provenance']) then
+      begin
+        LProv := TJSObject(LItem['provenance']);
+        CollectStyle(JStr(LProv, 'style_name', ''));
+        if isArray(LProv['style_tags']) then
+        begin
+          LTags := TJSArray(LProv['style_tags']);
+          for J := 0 to LTags.length - 1 do
+            if isString(LTags[J]) then CollectStyle(String(LTags[J]));
+        end;
+      end;
+    end;
+    LStyleSel.value := FJobsStyleFilter;
+  end;
+
   if FJobs.length = 0 then
   begin
+    if El('jobs-count') <> nil then El('jobs-count').textContent := '0 jobs';
     if LHost <> nil then LHost.innerHTML := '<p class="muted">No worker jobs recorded yet.</p>';
     Exit;
   end;
-  for I := FJobs.length - 1 downto Max(0, FJobs.length - 25) do
+
+  LHasFilter := (FJobsStyleFilter <> '') or (FJobsFitFilter <> '') or (FJobsSearchFilter <> '');
+  LQ := LowerCase(FJobsSearchFilter);
+  LShown := 0;
+
+  for I := FJobs.length - 1 downto Max(0, FJobs.length - 50) do
   begin
     LItem := TJSObject(FJobs[I]);
     LId := JStr(LItem, 'job_id');
     LKind := JStr(LItem, 'kind', 'job');
     LStatus := JStr(LItem, 'status', '');
     LDetail := StudioOperationDetail(LItem);
+    LIsInst := Pos('instrumental_', LKind) = 1;
 
-    if (LSel <> nil) and (LStatus = 'completed') and (Pos('instrumental_', LKind) = 1) then
+    LProv := nil;
+    if isObject(LItem['provenance']) then
+      LProv := TJSObject(LItem['provenance']);
+
+    LDisp := JStr(LProv, 'display_title', LKind + ' · ' + LId);
+    LSrc := JStr(LProv, 'source_title', '');
+    LSlice := JStr(LProv, 'slice_label', '');
+    LStyle := JStr(LProv, 'style_name', '');
+    LFit := JStr(LProv, 'fit_rating', 'unreviewed');
+    LNote := JStr(LProv, 'fit_note', '');
+    LInstStr := '';
+    if (LProv <> nil) and isArray(LProv['instruments']) then
+      LInstStr := JoinJsonStrings(LProv['instruments']);
+
+    // Stage track picker always shows every completed instrumental track with human-readable title
+    if (LSel <> nil) and (LStatus = 'completed') and LIsInst then
     begin
       LOpt := TJSHTMLOptionElement(document.createElement('option'));
       LOpt.value := LId;
-      LOpt.textContent := LKind + ' · ' + LId;
+      if LFit <> 'unreviewed' then
+        LOpt.textContent := LDisp + ' · ' + FitRatingLabel(LFit)
+      else
+        LOpt.textContent := LDisp;
       LSel.appendChild(LOpt);
     end;
 
+    // Apply Reviews & Jobs organization filters
+    if FJobsStyleFilter <> '' then
+    begin
+      if not LIsInst then Continue;
+      LStyleMatch := SameText(LStyle, FJobsStyleFilter);
+      if (not LStyleMatch) and (LProv <> nil) and isArray(LProv['style_tags']) then
+      begin
+        LTags := TJSArray(LProv['style_tags']);
+        for J := 0 to LTags.length - 1 do
+          if isString(LTags[J]) and SameText(String(LTags[J]), FJobsStyleFilter) then
+          begin
+            LStyleMatch := True;
+            Break;
+          end;
+      end;
+      if not LStyleMatch then Continue;
+    end;
+
+    if FJobsFitFilter <> '' then
+    begin
+      if (not LIsInst) or (LFit <> FJobsFitFilter) then Continue;
+    end;
+
+    if LQ <> '' then
+    begin
+      LHay := LowerCase(LDisp + ' ' + LSrc + ' ' + LSlice + ' ' + LStyle + ' ' +
+        LNote + ' ' + LInstStr + ' ' + LId + ' ' + LKind);
+      if (LProv <> nil) and isArray(LProv['style_tags']) then
+        LHay := LHay + ' ' + LowerCase(JoinJsonStrings(LProv['style_tags']));
+      if Pos(LQ, LHay) = 0 then Continue;
+    end;
+
+    Inc(LShown);
     if LHost <> nil then
     begin
       LRow := document.createElement('div');
       LRow.className := 'list-row';
       LInfo := document.createElement('div');
-      LInfo.innerHTML :=
-        '<div class="list-row-title">' + LKind + ' · <span class="cat-badge">' + LStatus + '</span></div>' +
-        '<div class="list-row-meta">' + LId + ' · ' + StudioStageText(JStr(LItem, 'stage')) +
-        IfThen(LDetail <> '', ' · ' + LDetail, '') + '</div>';
+      if LIsInst and (LProv <> nil) then
+      begin
+        LInfo.innerHTML :=
+          '<div class="list-row-title">' + EscapeHtml(LDisp) + ' ' +
+          '<span class="' + FitPillClass(LFit) + '">' + FitRatingLabel(LFit) + '</span>' +
+          IfThen(LStatus <> 'completed', ' <span class="cat-badge">' + EscapeHtml(LStatus) + '</span>', '') +
+          '</div>' +
+          '<div class="list-row-meta">' +
+          IfThen(LSrc <> '', EscapeHtml(LSrc) + ' · ', '') +
+          IfThen(LSlice <> '', 'Slice ' + EscapeHtml(LSlice) + ' · ', '') +
+          IfThen(LInstStr <> '', EscapeHtml(LInstStr) + ' · ', '') +
+          EscapeHtml(LId) + '</div>' +
+          IfThen(LNote <> '', '<div class="job-note-line">“' + EscapeHtml(LNote) + '”</div>', '');
+      end
+      else
+      begin
+        LInfo.innerHTML :=
+          '<div class="list-row-title">' + EscapeHtml(LKind) + ' · <span class="cat-badge">' + EscapeHtml(LStatus) + '</span></div>' +
+          '<div class="list-row-meta">' + EscapeHtml(LId) + ' · ' + EscapeHtml(StudioStageText(JStr(LItem, 'stage'))) +
+          IfThen(LDetail <> '', ' · ' + EscapeHtml(LDetail), '') + '</div>';
+      end;
       LRow.appendChild(LInfo);
 
       LActions := document.createElement('div');
       LActions.className := 'row-actions';
-      if (LStatus = 'completed') and (Pos('instrumental_', LKind) = 1) then
+      if (LStatus = 'completed') and LIsInst then
       begin
         LBtn := TJSHTMLButtonElement(document.createElement('button'));
         LBtn.setAttribute('type', 'button');
@@ -2323,6 +2658,16 @@ begin
       LHost.appendChild(LRow);
     end;
   end;
+
+  if El('jobs-count') <> nil then
+  begin
+    if LHasFilter then
+      El('jobs-count').textContent := IntToStr(LShown) + ' / ' + IntToStr(FJobs.length) + ' shown'
+    else
+      El('jobs-count').textContent := IntToStr(FJobs.length) + ' jobs';
+  end;
+  if (LHost <> nil) and (LShown = 0) then
+    LHost.innerHTML := '<p class="muted">No generations match the active style/fit filters.</p>';
   if (LSel <> nil) and (FResultJobId <> '') then
     LSel.value := FResultJobId;
 end;
@@ -2565,6 +2910,31 @@ begin
     begin
       PlayResultPart(StrToIntDef(TJSElement(AE.currentTarget).getAttribute('data-part'), 6), True);
     end);
+
+  // Style-Fit Assessment & Reviews/Jobs Organization Filters
+  LNodes := document.querySelectorAll('.fit-btn');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes.item(I)), 'click', procedure(AE: TJSEvent)
+    begin
+      SetFitDraft(TJSElement(AE.currentTarget).getAttribute('data-fit'));
+    end);
+  Listen(El('btn-save-fit-meta'), 'click', procedure(AE: TJSEvent) begin SaveJobFitMeta; end);
+
+  Listen(El('jobs-filter-style'), 'change', procedure(AE: TJSEvent)
+  begin
+    FJobsStyleFilter := SelectEl('jobs-filter-style').value;
+    DrawJobsList;
+  end);
+  Listen(El('jobs-filter-fit'), 'change', procedure(AE: TJSEvent)
+  begin
+    FJobsFitFilter := SelectEl('jobs-filter-fit').value;
+    DrawJobsList;
+  end);
+  Listen(El('jobs-filter-search'), 'input', procedure(AE: TJSEvent)
+  begin
+    FJobsSearchFilter := Trim(InputEl('jobs-filter-search').value);
+    DrawJobsList;
+  end);
 end;
 
 end.

@@ -1577,6 +1577,7 @@ begin
       (ARequest.Path = '/api/studio/jobs') then
     begin
       LReport := ListStudioJobs(ACatalogRoot);
+      EnrichStudioJobsWithProvenance(ACatalogRoot, LReport);
       LReport.Add('worker_available', GStudioSupervisor <> nil);
       if GStudioSupervisor <> nil then
       begin
@@ -1592,6 +1593,12 @@ begin
       (ARequest.Path = '/api/studio/job-xray') then
     begin
       LReport := ReadStudioJobXRay(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/job-meta') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := SaveStudioJobMeta(ACatalogRoot, LBody);
     end
     else if (ARequest.Method = 'POST') and
       (ARequest.Path = '/api/studio/preflight') then

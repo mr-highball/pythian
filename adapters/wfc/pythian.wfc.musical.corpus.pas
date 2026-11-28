@@ -478,6 +478,16 @@ begin
           Continue;
         end;
         LFrame := ImportWfcChordFrame(LRun.Grid.Frames[C]);
+        if (not LInSample) or (AOrder <= 1) then
+        begin
+          for LRole := 0 to LRoleCount - 1 do
+          begin
+            if Length(LFrame.Voices[LRole].Tones) > 0 then
+            begin
+              LFrame.Voices[LRole].Action := wmcaAttack;
+            end;
+          end;
+        end;
         if not LInSample then
         begin
           for P := 0 to LProviderCount - 1 do
@@ -485,13 +495,6 @@ begin
             LSample := Length(LSamples[P]);
             SetLength(LSamples[P], LSample + 1);
             LSamples[P][LSample].Weight := FSources[LSourceIndex].TrainingWeight;
-          end;
-          for LRole := 0 to LRoleCount - 1 do
-          begin
-            if Length(LFrame.Voices[LRole].Tones) > 0 then
-            begin
-              LFrame.Voices[LRole].Action := wmcaAttack;
-            end;
           end;
           Inc(FCoverage[LSourceIndex].Samples);
           Inc(FCoverage[LSourceIndex].WeightedSamples, FSources[LSourceIndex].TrainingWeight);

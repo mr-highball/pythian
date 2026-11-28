@@ -34,7 +34,7 @@ uses fpjson, pythian.progress, pythian.wfc.musical.corpus,
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  StudioPlaylistAnalysisPolicy = 'window-pulse-periodic-bands-first8-v1';
+  StudioPlaylistAnalysisPolicy = 'window-pulse-periodic-bands-v2';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 
@@ -258,9 +258,30 @@ begin
       begin
         LScore := LMeasured.ChannelBeats[I].Grid.Candidates[0].Score;
         LBestChannel := I;
-        LTempo := Round(60000000 / Max(40, Min(240,
-          LMeasured.ChannelBeats[I].Grid.Candidates[0].Bpm)));
       end;
+    end;
+    if (LScore >= 0) and (Length(LMeasured.ChannelBeats[LBestChannel].Grid.Candidates) > 0) then
+    begin
+      { Octave disambiguation: phase-concentration beat grids strongly favor 2x
+        harmonics (170-235 BPM) on sustained pads and mid-tempo grooves. Prefer
+        a supported half-time candidate or fold >152 BPM into human musical pulse. }
+      LScore := LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[0].Bpm;
+      if LScore > 144.0 then
+      begin
+        for I := 1 to High(LMeasured.ChannelBeats[LBestChannel].Grid.Candidates) do
+        begin
+          if (Abs(LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[I].Bpm - LScore * 0.5) <= 4.5) and
+            (LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[I].Score >=
+              LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[0].Score * 0.40) then
+          begin
+            LScore := LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[I].Bpm;
+            Break;
+          end;
+        end;
+        if LScore > 152.0 then
+          LScore := LScore * 0.5;
+      end;
+      LTempo := Round(60000000 / Max(40.0, Min(240.0, LScore)));
     end;
     LProposal := Default(TBoundMusicalProposal);
     LProposal.SourceSha256 := AHash;

@@ -50,7 +50,7 @@ function DecodeStudioPercussionSettings(const ARow: TJSONObject;
 
 implementation
 
-uses SysUtils, pythian.audio, pythian.synth, pythian.svf,
+uses SysUtils, Math, pythian.audio, pythian.synth, pythian.svf,
   pythian.instrument.catalog, pythian.tools.studio.sounds;
 
 procedure Need(const ACondition: Boolean; const AMessage: String);
@@ -131,8 +131,18 @@ begin
     begin
       LRecipe.Zones[I].MinimumKey := 0;
       LRecipe.Zones[I].MaximumKey := 127;
-      if AApplySound and (Length(LRecipe.Zones[I].Controls) = 0) then
-        LRecipe.Zones[I].Voice := ApplyMusicalSound(LRecipe.Zones[I].Voice, ASound, ASampleRate);
+      { Preserve the built-in recipe's filter topology (SVF/Ladder) and ADSR
+        sustain so fade-in dynamics never crush pad sustain to single-digit %.
+        Gently tilt cutoff toward source brightness when the patch has no
+        cutoff automation controls. }
+      if AApplySound and (Length(LRecipe.Zones[I].Controls) = 0) and
+        (ASound.CutoffHz >= 100) and (ASound.CutoffHz < ASampleRate * 0.45) then
+      begin
+        LRecipe.Zones[I].Voice.CutoffHz :=
+          Max(LRecipe.Zones[I].Voice.CutoffHz * 0.65,
+            Min(Min(LRecipe.Zones[I].Voice.CutoffHz * 1.60, ASampleRate * 0.45),
+              LRecipe.Zones[I].Voice.CutoffHz * 0.70 + ASound.CutoffHz * 0.30));
+      end;
     end;
   end
   else

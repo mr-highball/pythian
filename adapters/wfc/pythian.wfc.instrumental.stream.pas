@@ -100,6 +100,8 @@ type
     FPolicyKeys: TLayerNames;
     FExpression: TMusicalExpressions;
     FDensityProfiles: array of TObject;
+    FContinuations: array of TWfcModelIntegerArray;
+    FHasFiniteContinuation: Boolean;
     FVoiceProgress: TWorkProgressCallback;
     FDrumModelIndices: array of Integer;
     FDrums: array of TPercussionInstrument;
@@ -196,7 +198,7 @@ implementation
 uses SysUtils, Math, pythian.synth, pythian.wfc.music,
   pythian.wfc.musical.context, pythian.wfc.instrumental.controls,
   pythian.wfc.providers, pythian.wfc.progress,
-  wfc_music_arrangement;
+  wfc_sequence_analyze, wfc_music_arrangement;
 
 type
   TInstrumentalDensityKind = (idkRhythm, idkContext, idkPercussion);
@@ -462,8 +464,19 @@ begin
     FOptions.SegmentCells := MusicFormLookahead(AForm, AOptions.SegmentCells);
   end;
   LStates := 0;
+  SetLength(FContinuations, WfcMusicVoicesModelCount(FConfig));
+  FHasFiniteContinuation := False;
   for LIndex := 0 to WfcMusicVoicesModelCount(FConfig) - 1 do
+  begin
     Inc(LStates, WfcMusicVoicesModelAt(FConfig, LIndex).StateCount);
+    FContinuations[LIndex] := AnalyzeSequenceContinuation(WfcMusicVoicesModelAt(FConfig, LIndex));
+    for LProvider := 0 to High(FContinuations[LIndex]) do
+      if FContinuations[LIndex][LProvider] >= 0 then
+      begin
+        FHasFiniteContinuation := True;
+        Break;
+      end;
+  end;
   if LStates * FOptions.SegmentCells > MaximumLayerStateCells then
     raise EAudio.Create('Instrumental lookahead exceeds its explicit state-cell budget');
   FVoiceLookaheadCells := FOptions.SegmentCells;
@@ -471,6 +484,16 @@ begin
   begin
     FVoiceLookaheadCells := Min(MaximumMusicDecisionCells, MaximumLayerStateCells div LStates);
     FVoiceLookaheadCells := (FVoiceLookaheadCells div FOptions.SegmentCells) * FOptions.SegmentCells;
+  end
+  else if FHasFiniteContinuation and (LStates > 0) then
+  begin
+    { Plan up to 2x segment lookahead only when a learned model has finite
+      end-of-window tails, so streaming segments steer past acyclic dead-ends
+      while keeping cyclic models bit-exact. }
+    FVoiceLookaheadCells := Min(FOptions.SegmentCells * 2,
+      Min(MaximumMusicDecisionCells, MaximumLayerStateCells div LStates));
+    FVoiceLookaheadCells := Max(FOptions.SegmentCells,
+      (FVoiceLookaheadCells div FOptions.SegmentCells) * FOptions.SegmentCells);
   end;
   FContextLookaheadCells := FVoiceLookaheadCells;
   LStreamConfig := DefaultWfcMusicVoicesStreamConfig(FConfig, AOptions.StepTicks,
@@ -601,11 +624,65 @@ var
   LOther: Integer;
   LProvider: Integer;
   LFound: Boolean;
+  LModel: TWfcSequenceModel;
+  LCell, LState, LTokIdx, LAllowCount: Integer;
+  LFirstCell, LNeeded: Int64;
+  LTokOk: array of Boolean;
+  LAllowed: TWfcModelTokens;
+  LHasDeadEnd: Boolean;
 begin
-  { Big Boss: one application per provider combines saved global controls with
-    positioned form controls. Reapplying weights would overwrite the first set. }
+  { Big Boss: prune states whose structural continuation cannot reach the
+    requested duration before PrepareProjectedDomains runs, and apply one
+    combined preference set per provider. }
+  LFirstCell := AStartTick div FOptions.StepTicks;
   for LIndex := 0 to WfcMusicVoicesModelCount(FConfig) - 1 do
   begin
+    if FHasFiniteContinuation and (LIndex < Length(FContinuations)) then
+    begin
+      LModel := WfcMusicVoicesModelAt(FConfig, LIndex);
+      LHasDeadEnd := False;
+      for LState := 0 to High(FContinuations[LIndex]) do
+        if FContinuations[LIndex][LState] >= 0 then
+        begin
+          LHasDeadEnd := True;
+          Break;
+        end;
+      if LHasDeadEnd then
+      begin
+        SetLength(LTokOk, LModel.PublicTokenCount);
+        for LCell := 0 to ACellCount - 1 do
+        begin
+          LNeeded := FTotalCells - (LFirstCell + LCell) - 1;
+          if LNeeded <= 0 then Break;
+          for LTokIdx := 0 to High(LTokOk) do LTokOk[LTokIdx] := False;
+          for LState := 0 to LModel.StateCount - 1 do
+          begin
+            if (FContinuations[LIndex][LState] < 0) or
+              (FContinuations[LIndex][LState] >= LNeeded) then
+            begin
+              LTokIdx := LModel.FindPublicToken(LModel.ProjectStateToken(LState));
+              if (LTokIdx >= 0) and (LTokIdx < Length(LTokOk)) then
+                LTokOk[LTokIdx] := True;
+            end;
+          end;
+          LAllowCount := 0;
+          for LTokIdx := 0 to High(LTokOk) do
+            if LTokOk[LTokIdx] then Inc(LAllowCount);
+          if LAllowCount < LModel.PublicTokenCount then
+          begin
+            SetLength(LAllowed, LAllowCount);
+            LAllowCount := 0;
+            for LTokIdx := 0 to High(LTokOk) do
+              if LTokOk[LTokIdx] then
+              begin
+                LAllowed[LAllowCount] := LModel.PublicTokenAt(LTokIdx);
+                Inc(LAllowCount);
+              end;
+            IntersectSequenceAllowedTokens(LModel, AGraph.PassGraph[LIndex], LCell, LAllowed);
+          end;
+        end;
+      end;
+    end;
     LRows := nil;
     if FHasDensity and (LIndex = FContextIndex) then
       LRows := DensityRows(0, AStartTick div FOptions.StepTicks, ACellCount, FVoiceProgress)
@@ -709,7 +786,7 @@ begin
   LCellCount := Min(Int64(FOptions.SegmentCells), FTotalCells - FPlannedCells);
   ReportWork(AProgress, 'instrumental_stream_plan', wuItems, FPlannedCells, FTotalCells);
   LPlanningCells := LCellCount;
-  if Length(FPolicies) > 0 then
+  if (Length(FPolicies) > 0) or FHasFiniteContinuation then
     LPlanningCells := Min(Int64(FVoiceLookaheadCells), FTotalCells - FPlannedCells);
   if FForm <> nil then
     LPlanningCells := FForm.ReadyLookaheadCells(FVoiceLookaheadCells);

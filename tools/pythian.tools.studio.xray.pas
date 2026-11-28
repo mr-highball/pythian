@@ -33,10 +33,22 @@ uses
   fpjson;
 
 { Read-only diagnostic X-Ray for any Studio instrumental job (completed, running,
-  or failed). Surfaces actual extraction evidence, 9-provider WFC graph density
-  and bottlenecks, bounded cell-by-cell decoded score for Piano Roll display,
-  and parent lineage for direct Re-Perform and Passage Re-Solve actions. }
+  or failed). Surfaces actual extraction evidence, hold/rest articulation ratios,
+  9-provider WFC graph density and bottlenecks, bounded cell-by-cell decoded score
+  for Piano Roll display, source/style provenance, and parent lineage. }
 function ReadStudioJobXRay(const ACatalogRoot, AJobId: String): TJSONObject;
+{ Builds detached source/clip/style/fit provenance metadata for any job by
+  inspecting its results, request snapshot, parent chain, and optional operator
+  metadata checkpoint (operator-meta.json). Never mutates immutable receipts. }
+function ReadStudioJobProvenance(const ACatalogRoot, AJobId: String): TJSONObject;
+{ Persists operator style-fit assessment (fit_rating, style_label, fit_note)
+  beside a Studio job in operator-meta.json without altering audio/job receipts
+  or triggering retraining. Returns updated provenance. }
+function SaveStudioJobMeta(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+{ Attaches provenance metadata to instrumental rows in a ListStudioJobs report. }
+procedure EnrichStudioJobsWithProvenance(const ACatalogRoot: String;
+  const AJobsReport: TJSONObject);
 
 implementation
 
@@ -46,6 +58,7 @@ uses
   Math,
   StrUtils,
   pythian.audio,
+  pythian.text,
   pythian.chord,
   pythian.music.decisions,
   pythian.tools.studio.jobs,
@@ -53,6 +66,408 @@ uses
 
 const
   CMaxPreviewCells = 128;
+
+function FormatSliceTime(const ASec: Int64): String;
+var
+  LH, LM, LS: Int64;
+begin
+  if ASec < 0 then Exit('00:00');
+  LH := ASec div 3600;
+  LM := (ASec mod 3600) div 60;
+  LS := ASec mod 60;
+  if LH > 0 then
+    Result := IntToStr(LH) + ':' + Format('%.2d:%.2d', [LM, LS])
+  else
+    Result := Format('%.2d:%.2d', [LM, LS]);
+end;
+
+procedure AppendUniqueTag(const AArr: TJSONArray; const ATag: String);
+var
+  S: String;
+  I: Integer;
+begin
+  S := Trim(ATag);
+  if S = '' then Exit;
+  for I := 0 to AArr.Count - 1 do
+    if SameText(AArr.Strings[I], S) then Exit;
+  AArr.Add(S);
+end;
+
+function ExtractShortFileLabel(const ATitle: String): String;
+var
+  P: Integer;
+begin
+  Result := Trim(ATitle);
+  P := LastDelimiter('/', Result);
+  if P > 0 then
+    Result := Trim(Copy(Result, P + 1, Length(Result)));
+end;
+
+function InferStyleFromTitle(const ATitle: String): String;
+var
+  P: Integer;
+begin
+  Result := '';
+  P := Pos('/', ATitle);
+  if P > 1 then
+    Result := Trim(Copy(ATitle, 1, P - 1));
+end;
+
+function ReadOperatorMeta(const ACatalogRoot, AJobId: String): TJSONObject;
+var
+  LPath: String;
+begin
+  Result := nil;
+  try
+    LPath := StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'operator-meta.json';
+    if FileExists(LPath) then
+      Result := ReadStudioJSON(LPath);
+  except
+    FreeAndNil(Result);
+  end;
+end;
+
+function ReadStudioJobProvenance(const ACatalogRoot, AJobId: String): TJSONObject;
+var
+  LCurId, LNextId, LSourceTitle, LClipId, LStyleName, LCustomStyle: String;
+  LFitRating, LFitNote, LSliceLabel, LDisplayTitle, LKind: String;
+  LStartSec, LEndSec, LRate, LDurSec, LBpm: Int64;
+  LHops, I, J, K: Integer;
+  LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc: TJSONObject;
+  LTags, LInsts, LAudSrcs, LClips, LCls: TJSONArray;
+  LHasSlice: Boolean;
+  function PickParent(const Rq, Rs: TJSONObject; const Excl: String): String;
+  begin
+    Result := '';
+    if Rq <> nil then
+    begin
+      Result := Rq.Get('replay_source_job_id', '');
+      if (Result <> '') and (Result <> Excl) then Exit;
+      Result := Rq.Get('parent_job_id', '');
+      if (Result <> '') and (Result <> Excl) then Exit;
+    end;
+    if Rs <> nil then
+    begin
+      Result := Rs.Get('replay_source_job_id', '');
+      if (Result <> '') and (Result <> Excl) then Exit;
+      Result := Rs.Get('parent_job_id', '');
+      if (Result <> '') and (Result <> Excl) then Exit;
+      if (Rs.Find('before') <> nil) and (Rs.Find('before').JSONType = jtObject) then
+      begin
+        Result := Rs.Objects['before'].Get('job_id', '');
+        if (Result <> '') and (Result <> Excl) then Exit;
+      end;
+    end;
+    Result := '';
+  end;
+begin
+  Result := TJSONObject.Create;
+  LTags := TJSONArray.Create;
+  LInsts := TJSONArray.Create;
+  LSourceTitle := '';
+  LClipId := '';
+  LStyleName := '';
+  LCustomStyle := '';
+  LFitRating := 'unreviewed';
+  LFitNote := '';
+  LKind := '';
+  LStartSec := -1;
+  LEndSec := -1;
+  LDurSec := 0;
+  LBpm := 0;
+  LHasSlice := False;
+
+  // Read operator metadata saved on this job
+  LOpMeta := ReadOperatorMeta(ACatalogRoot, AJobId);
+  try
+    if LOpMeta <> nil then
+    begin
+      LFitRating := LOpMeta.Get('fit_rating', 'unreviewed');
+      LCustomStyle := Trim(LOpMeta.Get('style_label', ''));
+      LFitNote := Trim(LOpMeta.Get('fit_note', ''));
+    end;
+  finally
+    LOpMeta.Free;
+  end;
+
+  LCurId := AJobId;
+  for LHops := 0 to 7 do
+  begin
+    if LCurId = '' then Break;
+    LCurJob := nil;
+    LCurReq := nil;
+    LCurRes := nil;
+    try
+      try LCurJob := ReadStudioJob(ACatalogRoot, LCurId); except LCurJob := nil; end;
+      try LCurReq := ReadStudioJobRequest(ACatalogRoot, LCurId); except LCurReq := nil; end;
+      if (LCurJob <> nil) and (LCurJob.Find('results') <> nil) and
+        (LCurJob.Find('results').JSONType = jtObject) then
+        LCurRes := LCurJob.Objects['results'];
+
+      if LHops = 0 then
+      begin
+        if LCurJob <> nil then LKind := LCurJob.Get('kind', '');
+        if LCurReq <> nil then
+          LDurSec := LCurReq.Get('duration_ms', Int64(0)) div 1000;
+        if (LCurRes <> nil) and (LCurRes.Find('settings') <> nil) and
+          (LCurRes.Find('settings').JSONType = jtObject) then
+        begin
+          LBpm := LCurRes.Objects['settings'].Get('tempo_bpm', 0);
+          if LCurRes.Objects['settings'].Find('instruments') <> nil then
+            for I := 0 to LCurRes.Objects['settings'].Arrays['instruments'].Count - 1 do
+              LInsts.Add(LCurRes.Objects['settings'].Arrays['instruments'].Strings[I]);
+        end;
+        if (LDurSec = 0) and (LCurRes <> nil) and (LCurRes.Find('decisions') <> nil) and
+          (LCurRes.Find('decisions').JSONType = jtObject) then
+        begin
+          LRate := 24000;
+          if (LCurRes.Find('outputs') <> nil) and (LCurRes.Arrays['outputs'].Count > 0) then
+            LRate := Max(1, LCurRes.Arrays['outputs'].Objects[0].Get('sample_rate', 24000));
+          LDurSec := Round(LCurRes.Objects['decisions'].Get('music_frames', Int64(0)) / LRate);
+        end;
+      end;
+
+      // Saved style / blend source
+      if (LCurRes <> nil) and (LCurRes.Find('style_source') <> nil) and
+        (LCurRes.Find('style_source').JSONType = jtObject) then
+      begin
+        LStyleSrc := LCurRes.Objects['style_source'];
+        if LStyleName = '' then
+          LStyleName := Trim(LStyleSrc.Get('name', ''));
+        if (LStyleSrc.Find('parents') <> nil) and (LStyleSrc.Find('parents').JSONType = jtArray) then
+        begin
+          for I := 0 to LStyleSrc.Arrays['parents'].Count - 1 do
+            if LStyleSrc.Arrays['parents'][I].JSONType = jtObject then
+              AppendUniqueTag(LTags, LStyleSrc.Arrays['parents'].Objects[I].Get('name', ''));
+        end;
+      end;
+
+      // Playlist learning sources (exact clip ranges & classifications!)
+      if (LCurRes <> nil) and (LCurRes.Find('playlist_learning') <> nil) and
+        (LCurRes.Find('playlist_learning').JSONType = jtObject) then
+      begin
+        if (LCurRes.Objects['playlist_learning'].Find('classification_selection') <> nil) and
+          (LCurRes.Objects['playlist_learning'].Objects['classification_selection'].Find('label') <> nil) then
+          AppendUniqueTag(LTags, LCurRes.Objects['playlist_learning'].Objects['classification_selection'].Get('label', ''));
+
+        if LCurRes.Objects['playlist_learning'].Find('audio_sources') <> nil then
+        begin
+          LAudSrcs := LCurRes.Objects['playlist_learning'].Arrays['audio_sources'];
+          for I := 0 to LAudSrcs.Count - 1 do
+          begin
+            if LAudSrcs[I].JSONType <> jtObject then Continue;
+            LSrcObj := LAudSrcs.Objects[I];
+            if (LSrcObj.Find('playlist_item') <> nil) and (LSrcObj.Find('playlist_item').JSONType = jtObject) then
+            begin
+              LPlItem := LSrcObj.Objects['playlist_item'];
+              if LSourceTitle = '' then
+                LSourceTitle := Trim(LPlItem.Get('title', ''));
+              if LPlItem.Find('classifications') <> nil then
+              begin
+                LCls := LPlItem.Arrays['classifications'];
+                for J := 0 to LCls.Count - 1 do
+                  AppendUniqueTag(LTags, LCls.Strings[J]);
+              end;
+              if (not LHasSlice) and (LPlItem.Find('clips') <> nil) then
+              begin
+                LClips := LPlItem.Arrays['clips'];
+                LRate := Max(1, LPlItem.Get('sample_rate', 48000));
+                for J := 0 to LClips.Count - 1 do
+                  if (LClips[J].JSONType = jtObject) and LClips.Objects[J].Get('included', False) then
+                  begin
+                    LStartSec := LClips.Objects[J].Get('start_frame', Int64(0)) div LRate;
+                    LEndSec := LClips.Objects[J].Get('end_frame', Int64(0)) div LRate;
+                    LHasSlice := LEndSec > LStartSec;
+                    if LClips.Objects[J].Find('classifications') <> nil then
+                      for K := 0 to LClips.Objects[J].Arrays['classifications'].Count - 1 do
+                        AppendUniqueTag(LTags, LClips.Objects[J].Arrays['classifications'].Strings[K]);
+                    Break;
+                  end;
+              end;
+            end;
+            if (LClipId = '') and (LSrcObj.Find('clip_receipt') <> nil) and
+              (LSrcObj.Find('clip_receipt').JSONType = jtObject) then
+              LClipId := LSrcObj.Objects['clip_receipt'].Get('clip_id', '');
+          end;
+        end;
+      end;
+
+      // Fallback: original_reference receipt
+      if (LCurRes <> nil) and (LCurRes.Find('original_reference') <> nil) and
+        (LCurRes.Find('original_reference').JSONType = jtObject) then
+      begin
+        LOrigRef := LCurRes.Objects['original_reference'];
+        if LSourceTitle = '' then
+          LSourceTitle := Trim(LOrigRef.Get('title', ''));
+        if LClipId = '' then
+          LClipId := LOrigRef.Get('clip_id', '');
+        if not LHasSlice then
+        begin
+          if (LOrigRef.Find('parent') <> nil) and (LOrigRef.Find('parent').JSONType = jtObject) then
+          begin
+            LRate := Max(1, LOrigRef.Objects['parent'].Get('sample_rate', 48000));
+            LStartSec := LOrigRef.Objects['parent'].Get('start_frame', Int64(0)) div LRate;
+            LEndSec := LOrigRef.Objects['parent'].Get('end_frame', Int64(0)) div LRate;
+            LHasSlice := LEndSec > LStartSec;
+          end
+          else if LOrigRef.Get('end_frame', Int64(0)) > LOrigRef.Get('start_frame', Int64(0)) then
+          begin
+            LRate := Max(1, LOrigRef.Get('sample_rate', 48000));
+            LStartSec := LOrigRef.Get('start_frame', Int64(0)) div LRate;
+            LEndSec := LOrigRef.Get('end_frame', Int64(0)) div LRate;
+            LHasSlice := LEndSec > LStartSec;
+          end;
+        end;
+      end;
+
+      // Also check request.project_snapshot.playlist for queued/running/failed jobs
+      if (LCurReq <> nil) and (LCurReq.Find('project_snapshot') <> nil) and
+        (LCurReq.Objects['project_snapshot'].Find('playlist') <> nil) and
+        (LCurReq.Objects['project_snapshot'].Objects['playlist'].Find('items') <> nil) then
+      begin
+        LAudSrcs := LCurReq.Objects['project_snapshot'].Objects['playlist'].Arrays['items'];
+        for I := 0 to LAudSrcs.Count - 1 do
+        begin
+          if LAudSrcs[I].JSONType <> jtObject then Continue;
+          LPlItem := LAudSrcs.Objects[I];
+          if LSourceTitle = '' then
+            LSourceTitle := Trim(LPlItem.Get('title', ''));
+          if LPlItem.Find('classifications') <> nil then
+            for J := 0 to LPlItem.Arrays['classifications'].Count - 1 do
+              AppendUniqueTag(LTags, LPlItem.Arrays['classifications'].Strings[J]);
+        end;
+      end;
+
+      LNextId := PickParent(LCurReq, LCurRes, LCurId);
+      LCurId := LNextId;
+      if (LSourceTitle <> '') and (LHasSlice or (LStyleName <> '')) and (LTags.Count > 0) then
+        Break;
+    finally
+      LCurJob.Free;
+      LCurReq.Free;
+    end;
+  end;
+
+  if (LTags.Count = 0) and (LSourceTitle <> '') then
+    AppendUniqueTag(LTags, InferStyleFromTitle(LSourceTitle));
+  if LCustomStyle <> '' then
+  begin
+    LStyleName := LCustomStyle;
+    AppendUniqueTag(LTags, LCustomStyle);
+  end
+  else if (LStyleName = '') and (LTags.Count > 0) then
+    LStyleName := LTags.Strings[0];
+
+  if LHasSlice then
+    LSliceLabel := FormatSliceTime(LStartSec) + '-' + FormatSliceTime(LEndSec)
+  else
+    LSliceLabel := '';
+
+  LDisplayTitle := '';
+  if LStyleName <> '' then
+    LDisplayTitle := '[' + LStyleName + '] ';
+  if LSourceTitle <> '' then
+    LDisplayTitle := LDisplayTitle + ExtractShortFileLabel(LSourceTitle)
+  else if LKind <> '' then
+    LDisplayTitle := LDisplayTitle + LKind
+  else
+    LDisplayTitle := LDisplayTitle + AJobId;
+  if LSliceLabel <> '' then
+    LDisplayTitle := LDisplayTitle + ' (' + LSliceLabel + ')';
+  if LBpm > 0 then
+    LDisplayTitle := LDisplayTitle + ' - ' + IntToStr(LBpm) + ' BPM';
+
+  Result.Add('format', 'pythian.studio.job.provenance.v1');
+  Result.Add('job_id', AJobId);
+  Result.Add('source_title', LSourceTitle);
+  Result.Add('source_clip_id', LClipId);
+  Result.Add('slice_start_sec', LStartSec);
+  Result.Add('slice_end_sec', LEndSec);
+  Result.Add('slice_label', LSliceLabel);
+  Result.Add('style_name', LStyleName);
+  Result.Add('style_tags', LTags);
+  Result.Add('tempo_bpm', LBpm);
+  Result.Add('duration_sec', LDurSec);
+  Result.Add('instruments', LInsts);
+  Result.Add('fit_rating', LFitRating);
+  Result.Add('fit_note', LFitNote);
+  Result.Add('display_title', LDisplayTitle);
+end;
+
+function SaveStudioJobMeta(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LJobId, LFitRating, LStyleLabel, LFitNote, LPath: String;
+  LMeta: TJSONObject;
+begin
+  if ABody = nil then
+    raise EAudio.Create('Job metadata payload is required');
+  LJobId := Trim(ABody.Get('job_id', ''));
+  if LJobId = '' then
+    raise EAudio.Create('Job identifier is required');
+  LPath := StudioJobDirectory(ACatalogRoot, LJobId);
+  if not FileExists(LPath + PathDelim + 'request.json') then
+    raise EAudio.Create('Job does not exist in catalog');
+
+  LFitRating := LowerCase(Trim(ABody.Get('fit_rating', 'unreviewed')));
+  if (LFitRating <> 'unreviewed') and (LFitRating <> 'fits') and
+    (LFitRating <> 'close') and (LFitRating <> 'miss') then
+    raise EAudio.Create('Fit rating must be unreviewed, fits, close, or miss');
+
+  LStyleLabel := Trim(ABody.Get('style_label', ''));
+  if Length(LStyleLabel) > 80 then
+    raise EAudio.Create('Style label exceeds 80 characters');
+  if LStyleLabel <> '' then
+    ValidateScalarText(LStyleLabel, 80, False);
+
+  LFitNote := Trim(ABody.Get('fit_note', ''));
+  if Length(LFitNote) > 512 then
+    raise EAudio.Create('Fit note exceeds 512 characters');
+  if LFitNote <> '' then
+    ValidateScalarText(LFitNote, 512, True);
+
+  LMeta := TJSONObject.Create;
+  try
+    LMeta.Add('format', 'pythian.studio.job.meta.v1');
+    LMeta.Add('job_id', LJobId);
+    LMeta.Add('fit_rating', LFitRating);
+    LMeta.Add('style_label', LStyleLabel);
+    LMeta.Add('fit_note', LFitNote);
+    ReplaceStudioJSON(LPath + PathDelim + 'operator-meta.json', LMeta);
+  finally
+    LMeta.Free;
+  end;
+  Result := ReadStudioJobProvenance(ACatalogRoot, LJobId);
+end;
+
+procedure EnrichStudioJobsWithProvenance(const ACatalogRoot: String;
+  const AJobsReport: TJSONObject);
+var
+  LJobs: TJSONArray;
+  LRow, LProv: TJSONObject;
+  LKind, LJobId: String;
+  I: Integer;
+begin
+  if (AJobsReport = nil) or (AJobsReport.Find('jobs') = nil) or
+    (AJobsReport.Find('jobs').JSONType <> jtArray) then
+    Exit;
+  LJobs := AJobsReport.Arrays['jobs'];
+  for I := 0 to LJobs.Count - 1 do
+  begin
+    if LJobs[I].JSONType <> jtObject then Continue;
+    LRow := LJobs.Objects[I];
+    LKind := LRow.Get('kind', '');
+    if not IsStudioInstrumentalJob(LKind) then Continue;
+    LJobId := LRow.Get('job_id', '');
+    if LJobId = '' then Continue;
+    try
+      LProv := ReadStudioJobProvenance(ACatalogRoot, LJobId);
+      LRow.Add('provenance', LProv);
+    except
+      // Never break job listing if one historical job has incomplete metadata
+    end;
+  end;
+end;
 
 function MidiNoteLabel(const AMidi: Integer): String;
 const
@@ -235,9 +650,10 @@ var
   LChunk: TMusicDecisionChunk;
   LCellIdx, I, J, K, LRate, LTotTokens, LTotStates, LWeakCount, LSingleCount: Integer;
   LTokCnt, LStateCnt, LStartCnt, LEndCnt, LMinP, LMaxP: Integer;
-  LMinPitch, LMaxPitch, LAttackCounts: array[0..5] of Integer;
+  LMinPitch, LMaxPitch, LAttackCounts, LHoldCounts, LRestCounts: array[0..5] of Integer;
+  LChordHoldPct, LTotalPitchedCells: Integer;
   LTimeFrames, LMusicFrames, LTotalCells: Int64;
-  LVocabPath, LStreamPath, LMetaPath, LKey, LHealth, LWeakName, LDiag, LStatus, LErr: String;
+  LVocabPath, LStreamPath, LKey, LHealth, LWeakName, LDiag, LStatus, LErr: String;
   LModelStr: String;
   LHasOrig, LStyleReady: Boolean;
   LBeforeId, LPlanSha: String;
@@ -364,7 +780,10 @@ begin
       LMinPitch[I] := 999;
       LMaxPitch[I] := -1;
       LAttackCounts[I] := 0;
+      LHoldCounts[I] := 0;
+      LRestCounts[I] := 0;
     end;
+    LTotalPitchedCells := 0;
     LCellsArr := TJSONArray.Create;
     LScore := TJSONObject.Create;
     LScore.Add('preview_cells', 0);
@@ -387,19 +806,24 @@ begin
         begin
           for I := 0 to High(LChunk.Cells) do
           begin
-            // Tally full-track attack/pitch statistics across every cell
+            Inc(LTotalPitchedCells);
+            // Tally full-track attack/hold/rest/pitch statistics across every cell
             for J := 0 to Min(5, High(LChunk.Cells[I].Parts)) do
             begin
-              if LChunk.Cells[I].Parts[J].Action = caAttack then
-              begin
-                Inc(LAttackCounts[J]);
-                for K := 0 to High(LChunk.Cells[I].Parts[J].Tones) do
+              case LChunk.Cells[I].Parts[J].Action of
+                caAttack:
                 begin
-                  if LChunk.Cells[I].Parts[J].Tones[K].Pitch < LMinPitch[J] then
-                    LMinPitch[J] := LChunk.Cells[I].Parts[J].Tones[K].Pitch;
-                  if LChunk.Cells[I].Parts[J].Tones[K].Pitch > LMaxPitch[J] then
-                    LMaxPitch[J] := LChunk.Cells[I].Parts[J].Tones[K].Pitch;
+                  Inc(LAttackCounts[J]);
+                  for K := 0 to High(LChunk.Cells[I].Parts[J].Tones) do
+                  begin
+                    if LChunk.Cells[I].Parts[J].Tones[K].Pitch < LMinPitch[J] then
+                      LMinPitch[J] := LChunk.Cells[I].Parts[J].Tones[K].Pitch;
+                    if LChunk.Cells[I].Parts[J].Tones[K].Pitch > LMaxPitch[J] then
+                      LMaxPitch[J] := LChunk.Cells[I].Parts[J].Tones[K].Pitch;
+                  end;
                 end;
+                caHold: Inc(LHoldCounts[J]);
+                caRest: Inc(LRestCounts[J]);
               end;
             end;
 
@@ -473,6 +897,17 @@ begin
     LExtract.Add('bass_attacks', LAttackCounts[0]);
     LExtract.Add('harmony_attacks', LAttackCounts[1]);
     LExtract.Add('lead_attacks', LAttackCounts[2]);
+    LExtract.Add('bass_holds', LHoldCounts[0]);
+    LExtract.Add('harmony_holds', LHoldCounts[1]);
+    LExtract.Add('lead_holds', LHoldCounts[2]);
+    LExtract.Add('bass_rests', LRestCounts[0]);
+    LExtract.Add('harmony_rests', LRestCounts[1]);
+    LExtract.Add('lead_rests', LRestCounts[2]);
+    if (LAttackCounts[1] + LHoldCounts[1]) > 0 then
+      LChordHoldPct := Round(100.0 * LHoldCounts[1] / (LAttackCounts[1] + LHoldCounts[1]))
+    else
+      LChordHoldPct := 0;
+    LExtract.Add('chord_hold_pct', LChordHoldPct);
     LExtract.Add('kick_hits', LAttackCounts[3]);
     LExtract.Add('snare_hits', LAttackCounts[4]);
     LExtract.Add('hat_hits', LAttackCounts[5]);
@@ -502,22 +937,22 @@ begin
     else
     begin
       LDiag := IntToStr(LAttackCounts[0]) + ' bass (' + LExtract.Strings['bass_range'] + '), ' +
-        IntToStr(LAttackCounts[1]) + ' chords, ' + IntToStr(LAttackCounts[2]) + ' lead (' +
-        LExtract.Strings['lead_range'] + '), ' +
-        IntToStr(LAttackCounts[3] + LAttackCounts[4] + LAttackCounts[5]) + ' drum hits.';
-      if (LAttackCounts[0] = 0) or (LAttackCounts[3] + LAttackCounts[4] + LAttackCounts[5] = 0) then
+        IntToStr(LAttackCounts[1]) + ' chords (' + IntToStr(LChordHoldPct) + '% held), ' +
+        IntToStr(LAttackCounts[2]) + ' lead (' + LExtract.Strings['lead_range'] + '), ' +
+        IntToStr(LAttackCounts[3] + LAttackCounts[4] + LAttackCounts[5]) + ' drums (K:' +
+        IntToStr(LAttackCounts[3]) + ' S:' + IntToStr(LAttackCounts[4]) + ' H:' +
+        IntToStr(LAttackCounts[5]) + ').';
+      if LAttackCounts[0] = 0 then
       begin
         LExtract.Add('health', 'warn');
-        if LAttackCounts[0] = 0 then
-          LDiag := LDiag + ' Bass had 0 attacks (source may lack low-end energy).';
-        if LAttackCounts[3] + LAttackCounts[4] + LAttackCounts[5] = 0 then
-          LDiag := LDiag + ' Drums silent (low percussive transients detected).';
+        LDiag := LDiag + ' Bass had 0 attacks.';
       end
       else
         LExtract.Add('health', 'ok');
       LExtract.Add('diagnosis', LDiag);
     end;
     Result.Add('extraction', LExtract);
+    Result.Add('provenance', ReadStudioJobProvenance(ACatalogRoot, AJobId));
 
     // 3. Stage 2 - WFC Graph 9-Provider X-Ray
     LGraph := TJSONObject.Create;

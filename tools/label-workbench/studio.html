@@ -228,6 +228,15 @@ SOFTWARE.
               <span id="learn-result-id" class="badge">Ready</span>
             </div>
 
+            <!-- Source Clip, Slice & Style Provenance Strip -->
+            <div id="stage-provenance-bar" class="provenance-bar">
+              <span id="prov-style-badge" class="cat-badge">Unlabeled</span>
+              <span id="prov-source-text" class="prov-item">Source: —</span>
+              <span id="prov-slice-badge" class="badge" hidden>00:00-01:00</span>
+              <span id="prov-bpm-badge" class="badge">— BPM</span>
+              <span id="prov-fit-pill" class="fit-pill fit-unreviewed">Unreviewed</span>
+            </div>
+
             <!-- 6-Part Stem Switcher (exact backend indices: 6=Mix, 0=Bass, 1=Chords, 2=Lead, 3=Kick, 4=Snare, 5=Hat) -->
             <div class="part-solo-bar" role="group" aria-label="Solo synthesized stems">
               <button type="button" class="mini-btn part-play-btn active" data-part="6">Full Mix</button>
@@ -264,6 +273,26 @@ SOFTWARE.
                   <span id="xray-perf-badge" class="health-dot dot-ok">OK</span>
                 </div>
                 <div id="xray-perf-text" class="xray-v">6 stems rendered at 24 kHz</div>
+              </div>
+            </div>
+
+            <!-- Style-Fit Assessment & Organization Strip -->
+            <div id="fit-review-bar" class="fit-review-bar">
+              <div class="fit-verdict-row">
+                <span class="field-k">Style Fit</span>
+                <div class="fit-btn-group" role="group" aria-label="Does this track fit its source style">
+                  <button type="button" class="fit-btn" data-fit="fits">Fits Style</button>
+                  <button type="button" class="fit-btn" data-fit="close">Close</button>
+                  <button type="button" class="fit-btn" data-fit="miss">Off-Style</button>
+                  <button type="button" class="fit-btn active" data-fit="unreviewed">Unreviewed</button>
+                </div>
+              </div>
+              <div class="fit-meta-inputs">
+                <input id="fit-style-input" type="text" placeholder="Style tag (e.g. chillwave, lofi, stoner-rock)" aria-label="Style tag">
+                <input id="fit-note-input" type="text" placeholder="Review note (e.g. smooth pad hold, drums sit gently)" aria-label="Fit review note">
+                <button id="btn-save-fit-meta" type="button" class="btn btn-accent">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg> Save Fit
+                </button>
               </div>
             </div>
           </div>
@@ -547,6 +576,17 @@ SOFTWARE.
               <option value="32" selected>32s</option>
               <option value="60">60s</option>
               <option value="120">2 min</option>
+            </select>
+          </label>
+          <label class="field field-wide">
+            <span>Starting Synth Palette (Authored, editable after via Re-Perform)</span>
+            <select id="learn-sound-palette">
+              <option value="auto" selected>Auto from Style Tag (Recommended)</option>
+              <option value="chillwave">Chillwave Lush (sub-bass · unison-pad · soft-lead)</option>
+              <option value="lofi">Lo-Fi Warm (sub-bass · lofi-keys · electric-piano)</option>
+              <option value="stoner">Stoner Heavy (analog-bass · unison-pad · acid-lead)</option>
+              <option value="ambient">Ambient Pad (sub-bass · moving-pad · electric-piano)</option>
+              <option value="mixer">Use Live Sandbox Mixer Patches</option>
             </select>
           </label>
         </div>
@@ -958,8 +998,24 @@ SOFTWARE.
 
           <div class="card">
             <div class="card-head">
-              <h2>Durable Worker Jobs</h2>
+              <div>
+                <h2>Generations &amp; Style Organization</h2>
+                <p class="muted">Filter your generated tracks by source style, clip, or fit verdict.</p>
+              </div>
               <span id="jobs-count" class="badge">0 jobs</span>
+            </div>
+            <div class="jobs-filter-bar">
+              <select id="jobs-filter-style" aria-label="Filter by style">
+                <option value="">All Styles</option>
+              </select>
+              <select id="jobs-filter-fit" aria-label="Filter by fit rating">
+                <option value="">All Fit Ratings</option>
+                <option value="fits">Fits Style</option>
+                <option value="close">Close</option>
+                <option value="miss">Off-Style</option>
+                <option value="unreviewed">Unreviewed</option>
+              </select>
+              <input id="jobs-filter-search" type="text" placeholder="Filter by clip, slice, or note…" aria-label="Search generations">
             </div>
             <div id="jobs-list" class="item-list">
               <p class="muted">No worker jobs recorded in this catalog.</p>
