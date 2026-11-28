@@ -29,10 +29,10 @@ unit pythian.music.stream;
 interface
 
 uses pythian.audio, pythian.chord, pythian.instrument, pythian.bus,
-  pythian.schedule, pythian.progress, pythian.music.controls;
+  pythian.schedule, pythian.progress, pythian.music.controls, pythian.music.articulation;
 
 const
-  InstrumentMusicStreamVersion = 2;
+  InstrumentMusicStreamVersion = 3;
   InstrumentStreamBlockFrames = 2048;
 
 type
@@ -73,6 +73,7 @@ type
     FBindings: TInstrumentStreamBindings;
     FCapacities: TChordCapacities;
     FPrevious: TChordFrame;
+    FNoteEnds: TMusicGateEnds;
     FOptions: TInstrumentStreamOptions;
     FGraph: TBusGraph;
     FSynth: TScheduledSynth;
@@ -97,10 +98,13 @@ type
     { Optional role expression is copied before callbacks, consumed here and
       never retained. Only new attacks change. Logical frames/frontiers stay
       exact and held voices keep their original velocity.
-      GatePercent must be100: an open held note has no known finite gate yet. }
+      Shortened sustained attacks require explicit complete-span/gate timing.
+      Fixed one-shots already have known default spans. Timing is copied before
+      callbacks; declared logical ends must agree with subsequent input. }
     procedure AdmitFrame(const AFrame: TChordFrame; const AFrameCount: Int64;
       const AProgress: TWorkProgressCallback = nil;
-      const AExpression: TMusicalExpressions = nil);
+      const AExpression: TMusicalExpressions = nil;
+      const AGates: TMusicAttackGates = nil);
     { At most2048 frames and the primary weighted-work bound. False/nil means
       input is needed, paused/stopped, or complete; inspect State/NeedsInput.
       The final input automatically releases held notes before TailFrames. }
@@ -225,7 +229,7 @@ end;
 
 procedure TInstrumentMusicStream.AdmitFrame(const AFrame: TChordFrame;
   const AFrameCount: Int64; const AProgress: TWorkProgressCallback;
-  const AExpression: TMusicalExpressions);
+  const AExpression: TMusicalExpressions; const AGates: TMusicAttackGates);
 var
   LPrepared: TScheduledTones;
   LPart: TFrameTones;
@@ -240,6 +244,9 @@ var
   LSeed: Cardinal;
   LVelocity: Integer;
   LExpression: TMusicalExpressions;
+  LGates: TMusicAttackGates;
+  LNoteEnds: TMusicGateEnds;
+  LPercent: Integer;
   LResult: TScheduleResult;
 begin
   RequireReady;
@@ -257,10 +264,12 @@ begin
   for LVoice := 0 to High(AExpression) do
   begin
     ValidateMusicalExpression(AExpression[LVoice]);
-    if AExpression[LVoice].GatePercent <> 100 then
-      raise EAudio.Create('Stream expression cannot shorten an unknown held-note gate');
   end;
   LExpression := Copy(AExpression);
+  if (Length(AGates) <> 0) and (Length(AGates) <> Length(FBindings)) then
+    raise EAudio.Create('Attack gate timings require one entry per instrument');
+  LGates := Copy(AGates);
+  if Length(LGates) = 0 then SetLength(LGates, Length(FBindings));
   FBusy := True;
   LPrepared := nil;
   LRelease := nil;
@@ -268,6 +277,29 @@ begin
     try
       ValidateChordTransition(AFrame, FPrevious, FCapacities);
       LFrame := CopyChordFrame(AFrame);
+      for LVoice := 0 to High(LFrame) do
+      begin
+        LPercent := 100;
+        if Length(LExpression) > 0 then LPercent := LExpression[LVoice].GatePercent;
+        if (LFrame[LVoice].Action = caAttack) and (LPercent <> 100) and
+          (LGates[LVoice].Mode = mgUnspecified) and (FBindings[LVoice].GateFrames > 0) then
+          LGates[LVoice] := MakeMusicAttackGate(FBindings[LVoice].GateFrames,
+            LPercent, mgOneShot);
+        ValidateMusicAttackGate(LGates[LVoice], LFrame[LVoice].Action, LPercent);
+        if LGates[LVoice].Mode = mgSustained then
+        begin
+          if (FBindings[LVoice].GateFrames <> 0) or
+            (LGates[LVoice].SpanFrames > FOptions.MusicFrames - FAdmittedFrames) then
+            raise EAudio.Create('Sustained attack span exceeds its binding or music extent');
+        end
+        else if LGates[LVoice].Mode = mgOneShot then
+        begin
+          if (FBindings[LVoice].GateFrames = 0) or
+            (LGates[LVoice].SpanFrames > Int64(SampleRate) * 86400) then
+            raise EAudio.Create('One-shot attack needs a fixed bounded binding');
+        end;
+      end;
+      LNoteEnds := NextMusicGateEnds(LFrame, FAdmittedFrames, AFrameCount, LGates, FNoteEnds);
       for LVoice := 0 to High(LFrame) do
       begin
         ReportWork(AProgress, 'instrument_stream_prepare', wuItems, LVoice, Length(LFrame));
@@ -280,6 +312,7 @@ begin
         end;
         if LFrame[LVoice].Action <> caAttack then Continue;
         LGate := FBindings[LVoice].GateFrames;
+        if LGates[LVoice].Mode <> mgUnspecified then LGate := LGates[LVoice].GateFrames;
         if LGate = 0 then LGate := FOptions.MusicFrames - FAdmittedFrames;
         for LTone := 0 to High(LFrame[LVoice].Tones) do
         begin
@@ -311,6 +344,7 @@ begin
         raise EAudio.Create('Instrument frame exceeds its active voice or work budget');
       end;
       FPrevious := LFrame;
+      FNoteEnds := LNoteEnds;
       Inc(FAdmittedFrames, AFrameCount);
       FRemainingFrames := AFrameCount;
       FPeakVoices := Max(FPeakVoices, FSynth.ScheduledCount);

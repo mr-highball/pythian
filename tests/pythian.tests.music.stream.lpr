@@ -28,7 +28,8 @@ program InstrumentMusicStreamConformance;
 
 uses SysUtils, Math, pythian.audio, pythian.source, pythian.synth,
   pythian.instrument, pythian.bus, pythian.echo, pythian.chord,
-  pythian.music.stream, pythian.progress, pythian.music.controls;
+  pythian.music.stream, pythian.progress, pythian.music.controls,
+  pythian.music.articulation;
 
 type
   TProbeFactory = class;
@@ -59,6 +60,7 @@ type
     Reenter: Boolean;
     Rejected: Integer;
     Expression: TMusicalExpressions;
+    Gates: TMusicAttackGates;
     procedure Receive(const AProgress: TWorkProgress);
   end;
 
@@ -126,6 +128,11 @@ procedure TObserver.Receive(const AProgress: TWorkProgress);
 begin
   if (AProgress.Stage = 'instrument_stream_prepare') and (Length(Expression) > 0) then
     Expression[0].VelocityPercent := 200;
+  if (AProgress.Stage = 'instrument_stream_prepare') and (Length(Gates) > 0) then
+  begin
+    Gates[0].SpanFrames := 1;
+    Gates[0].GateFrames := 1;
+  end;
   if Reenter then
   begin
     try
@@ -195,7 +202,7 @@ end;
 
 function Render(const ASplit: Boolean; const APull: Integer;
   const AAttackPercent: Integer = 100; const AHoldPercent: Integer = 100;
-  const AChangeInput: Boolean = False): TAudioSamples;
+  const AChangeInput: Boolean = False; const AKnownGatePercent: Integer = 0): TAudioSamples;
 var
   LInstrument: TInstrument;
   LGraph: TBusGraph;
@@ -207,6 +214,7 @@ var
   LExpression: TMusicalExpressions;
   LObserver: TObserver;
   LProgress: TWorkProgressCallback;
+  LGates: TMusicAttackGates;
 begin
   Result := nil;
   LInstrument := Instrument;
@@ -235,8 +243,14 @@ begin
         begin
           LFrame := Frame(caAttack);
           LExpression[0].VelocityPercent := AAttackPercent;
-          if ASplit then LStream.AdmitFrame(LFrame, 320, LProgress, LExpression)
-          else LStream.AdmitFrame(LFrame, 1600, LProgress, LExpression);
+          if AKnownGatePercent > 0 then
+          begin
+            LExpression[0].GatePercent := AKnownGatePercent;
+            SetLength(LGates, 1);
+            LGates[0] := MakeMusicAttackGate(1600, AKnownGatePercent);
+          end;
+          if ASplit then LStream.AdmitFrame(LFrame, 320, LProgress, LExpression, LGates)
+          else LStream.AdmitFrame(LFrame, 1600, LProgress, LExpression, LGates);
           { Caller-owned nested arrays must not become retained stream state. }
           LFrame[0].Tones[0].Pitch := 72;
         end
@@ -556,6 +570,94 @@ begin
   end;
 end;
 
+procedure KnownArticulation;
+var
+  LFactory: TProbeFactory;
+  LInstrument: TInstrument;
+  LGraph: TBusGraph;
+  LStream: TInstrumentMusicStream;
+  LOptions: TInstrumentStreamOptions;
+  LExpression: TMusicalExpressions;
+  LGates: TMusicAttackGates;
+  LObserver: TObserver;
+  LSamples, LNeutral, LKnown, LShort: TAudioSamples;
+  LRejected, LDifferent: Boolean;
+  I: Integer;
+begin
+  LNeutral := Render(False, 2048);
+  LKnown := Render(True, 17, 100, 100, False, 100);
+  LShort := Render(True, 31, 100, 100, False, 75);
+  LDifferent := False;
+  for I := 0 to High(LNeutral) do
+  begin
+    Check(LNeutral[I] = LKnown[I], 'Known neutral span preserves exact PCM and effect state');
+    LDifferent := LDifferent or (LNeutral[I] <> LShort[I]);
+  end;
+  Check(LDifferent, 'Shortened held attack changes actual synthesized PCM');
+  LFactory := TProbeFactory.Create;
+  LInstrument := Instrument(LFactory);
+  LGraph := Graph(8000);
+  LOptions := DefaultInstrumentStreamOptions(1000);
+  LOptions.TailFrames := 80;
+  LStream := TInstrumentMusicStream.Create([Binding(LInstrument)], LGraph, LOptions);
+  LObserver := TObserver.Create;
+  SetLength(LExpression, 1);
+  LExpression[0] := DefaultMusicalExpression;
+  LExpression[0].GatePercent := 75;
+  SetLength(LGates, 1);
+  LGates[0] := MakeMusicAttackGate(600, 75);
+  try
+    LRejected := False;
+    try LStream.AdmitFrame(Frame(caAttack), 200, nil, LExpression);
+    except on EAudio do LRejected := True end;
+    Check(LRejected and (LStream.AdmittedFrames = 0) and (LFactory.Created = 0),
+      'Unknown shortened span rejects before scheduler or clock publication');
+    LObserver.Gates := LGates;
+    LStream.AdmitFrame(Frame(caAttack), 200, LObserver.Receive, LExpression, LGates);
+    while LStream.ReadSamples(13, LSamples) do ;
+    LRejected := False;
+    try LStream.AdmitFrame(Frame(caRest), 400);
+    except on EAudio do LRejected := True end;
+    Check(LRejected and (LStream.AdmittedFrames = 200) and (LFactory.OffCount = 0),
+      'Early rest preserves the declared note, scheduler and cursor');
+    LStream.AdmitFrame(Frame(caHold), 400, nil, LExpression);
+    while LStream.ReadSamples(19, LSamples) do ;
+    Check((LFactory.OffCount = 1) and (LFactory.OffFrame = 450) and (LFactory.Created = 1),
+      'Real source releases at450 across held intervals; callback mutation stays detached');
+    LRejected := False;
+    try LStream.AdmitFrame(Frame(caHold), 100);
+    except on EAudio do LRejected := True end;
+    Check(LRejected and (LStream.AdmittedFrames = 600), 'Hold cannot exceed its declared end');
+    LStream.AdmitFrame(Frame(caRest), 400);
+    while LStream.ReadSamples(17, LSamples) do ;
+    Check((LStream.State = issCompleted) and (LStream.Position = 1080) and
+      (LFactory.OffCount = 1), 'Logical rest/end keeps the already released tail and exact clock');
+  finally
+    LObserver.Free;
+    LStream.Free;
+    LGraph.Free;
+    LInstrument.Free;
+    LFactory.Free;
+  end;
+  LFactory := TProbeFactory.Create;
+  LInstrument := Instrument(LFactory);
+  LGraph := Graph(8000);
+  LStream := TInstrumentMusicStream.Create([Binding(LInstrument, 600)], LGraph, LOptions);
+  try
+    LStream.AdmitFrame(Frame(caAttack), 200, nil, LExpression);
+    while LStream.ReadSamples(17, LSamples) do ;
+    LStream.AdmitFrame(Frame(caRest), 800);
+    while LStream.ReadSamples(17, LSamples) do ;
+    Check((LFactory.OffFrame = 450) and (LFactory.OffCount = 1),
+      'Known one-shot shortening ignores a later logical rest');
+  finally
+    LStream.Free;
+    LGraph.Free;
+    LInstrument.Free;
+    LFactory.Free;
+  end;
+end;
+
 procedure MultiOutput;
 var
   LOne, LSplit: TBusSampleBlocks;
@@ -575,6 +677,7 @@ begin
 end;
 
 begin
+  KnownArticulation;
   MultiOutput;
   Continuity;
   OneShots;

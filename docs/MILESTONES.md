@@ -24,6 +24,11 @@ their criteria, including the discovered live-cancellation prerequisite.
 
 **Current snapshot: 188 / 217 effort units accepted (86.64%); five open, forty-six current-goal DONE.**
 
+The operator-requested2026-11-27 WIP checkpoint preserves unfinished articulation
+and Studio consolidation. Core consumer checks pass; combined Studio compilation
+fails on missing stream-control fields. Both tasks remain open, with no change
+to accepted effort or deployment. See the current [handoff](WORK.md).
+
 [Review entry — DONE](TODO/DONE/NS-6_review-entry_01.md) and
 [visible retry — DONE](TODO/DONE/NS-6_generation-retry_01.md) close two units after
 actual queue/result/return, frozen settings, lost-response reuse, Stop, normal

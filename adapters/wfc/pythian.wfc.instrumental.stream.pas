@@ -30,7 +30,7 @@ interface
 
 uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
   pythian.music.decisions, pythian.music.form,
-  pythian.music.controls,
+  pythian.music.controls, pythian.music.articulation,
   pythian.percussion, pythian.music.stream, pythian.wfc.instrumental,
   pythian.wfc.percussion, pythian.wfc.stream, pythian.wfc.voices,
   pythian.wfc.layers, wfc, wfc_model, wfc_sequence,
@@ -39,7 +39,7 @@ uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
   wfc_music_voices_stream;
 
 const
-  InstrumentalStreamVersion = 5;
+  InstrumentalStreamVersion = 6;
 
 type
   { Borrowed immutable authored/caller domain source. Positions in returned
@@ -62,7 +62,15 @@ type
     VoiceLimit: Integer;
     WorkLimit: Integer;
     ContextBinding: TInstrumentalContextBinding;
+    { Maximum actual committed cells retained to find complete shortened notes.
+      This is separate from the provisional WFC solver window. }
+    ArticulationLookaheadCells: Integer;
   end;
+  TInstrumentalPendingSegment = record
+    Frames: TWfcMusicEnsembleFrames;
+    Decisions: TMusicDecisionChunk;
+  end;
+  TInstrumentalPendingSegments = array of TInstrumentalPendingSegment;
 
   { Big Boss: context, pitched roles and percussion share one primary WFC
     transaction, validated future window and prefix frontier. Musical maps stay
@@ -85,6 +93,7 @@ type
     FDomainProvider: TInstrumentalDomainProvider;
     FForm: TMusicFormCursor;
     FHasExpression: Boolean;
+    FHasArticulation: Boolean;
     FHasDensity: Boolean;
     FProviderPreferences: TVoicePreferences;
     FPolicies: TInstrumentalProviderPolicies;
@@ -99,11 +108,16 @@ type
     FClock: TIncrementalTempoClock;
     FFrames: TWfcMusicEnsembleFrames;
     FDecisions: TMusicDecisionChunk;
-    FPreviousDecision: TChordFrame;
+    FPlanningPrevious: TChordFrame;
+    FQueue: TInstrumentalPendingSegments;
+    FQueuedCells: Integer;
+    FMaximumQueuedCells: Integer;
+    FGatePercents: array of Integer;
+    FOneShotFrames: TMusicGateEnds;
     FRoleNames: TMusicDecisionTokens;
     FDecisionSink: TMusicDecisionSink;
     FCell: Integer;
-    FCells: Int64;
+    FPlannedCells: Int64;
     FTotalCells: Int64;
     FSegments: Int64;
     FPercussionHits: Int64;
@@ -115,6 +129,8 @@ type
     procedure ConfigureVoiceDensity(const AStartTick: Int64;
       const ACellCount: Integer; const AGraph: TGraph);
     procedure PlanSegment(const AProgress: TWorkProgressCallback);
+    function PlanNextSegment(const AProgress: TWorkProgressCallback): TInstrumentalPendingSegment;
+    procedure QueueSegment(const AProgress: TWorkProgressCallback);
     procedure AdmitCell(const AProgress: TWorkProgressCallback);
     function FormProviderIndex(const AKey: String): Integer;
     function GetPosition: Int64;
@@ -132,8 +148,9 @@ type
       const ADomainProvider: TInstrumentalDomainProvider = nil;
       { Detached global controls in actual composed model order: H/R/roles,
         optional context, then drums/other auxiliaries. Empty vectors mean none.
-        Expression follows performed part order. Gate editing remains unsupported
-        here and rejects rather than silently changing the held-note clock. }
+        Expression follows performed part order. Shortened sustained notes are
+        resolved from actual committed prefixes within ArticulationLookaheadCells;
+        an unknown end at that bound rejects instead of guessing a note length. }
       const AMasks: TVoiceMasks = nil;
       const APreferences: TVoicePreferences = nil;
       const AExpression: TMusicalExpressions = nil;
@@ -167,6 +184,7 @@ type
     property ContextLookaheadCells: Integer read FContextLookaheadCells;
     property VoiceLookaheadCells: Integer read FVoiceLookaheadCells;
     property LastVoicePlanningCells: Integer read FLastVoicePlanningCells;
+    property MaximumQueuedCells: Integer read FMaximumQueuedCells;
   end;
 
 function DefaultInstrumentalStreamOptions(const AMusicFrames: Int64): TInstrumentalStreamOptions;
@@ -281,6 +299,7 @@ begin
   Result.VoiceLimit := 128;
   Result.WorkLimit := 1000000;
   Result.ContextBinding := icbAllRoles;
+  Result.ArticulationLookaheadCells := MaximumMusicArticulationCells;
 end;
 
 constructor TInstrumentalMusicStream.Create(const AConfig: TWfcMusicVoicesGraphConfig;
@@ -325,9 +344,14 @@ begin
   end;
   SetLength(FRoleNames, Length(ARoles));
   for LIndex := 0 to High(ARoles) do FRoleNames[LIndex] := ARoles[LIndex].Name;
-  SetLength(FPreviousDecision, Length(ARoles) + Length(APercussion));
-  for LIndex := 0 to High(FPreviousDecision) do
-    FPreviousDecision[LIndex] := Default(TChordVoice);
+  SetLength(FPlanningPrevious, Length(ARoles) + Length(APercussion));
+  SetLength(FGatePercents, Length(FPlanningPrevious));
+  SetLength(FOneShotFrames, Length(FPlanningPrevious));
+  for LIndex := 0 to High(FPlanningPrevious) do
+  begin
+    FPlanningPrevious[LIndex] := Default(TChordVoice);
+    FGatePercents[LIndex] := 100;
+  end;
   FConfig := CopyWfcMusicVoicesGraphConfig(AConfig);
   if AContext <> nil then
   begin
@@ -371,12 +395,15 @@ begin
   for LIndex := 0 to High(FExpression) do
   begin
     ValidateMusicalExpression(FExpression[LIndex]);
-    if FExpression[LIndex].GatePercent <> 100 then
-    begin
-      raise EAudio.Create('Stream articulation currently requires a 100 percent gate');
-    end;
-    FHasExpression := FHasExpression or (FExpression[LIndex].VelocityPercent <> 100);
+    FGatePercents[LIndex] := FExpression[LIndex].GatePercent;
+    FHasArticulation := FHasArticulation or (FGatePercents[LIndex] <> 100);
+    FHasExpression := FHasExpression or (FExpression[LIndex].VelocityPercent <> 100) or
+      (FGatePercents[LIndex] <> 100);
   end;
+  if FHasArticulation and ((FOptions.ArticulationLookaheadCells < FOptions.SegmentCells) or
+    (FOptions.ArticulationLookaheadCells <> Trunc(FOptions.ArticulationLookaheadCells)) or
+    (FOptions.ArticulationLookaheadCells > MaximumMusicArticulationCells)) then
+    raise EAudio.Create('Shortened notes need one prefix through512 committed lookahead cells');
   FClock := TIncrementalTempoClock.Create(AOptions.TicksPerQuarter, AGraph.SampleRate);
   if FClock.Advance(AOptions.StepTicks, AOptions.TempoMicroseconds) < 1 then
     raise EAudio.Create('Musical stream cells must span at least one sample frame');
@@ -488,6 +515,7 @@ begin
     LBindings[Length(ARoles) + LIndex].MaximumTones := 1;
     LBindings[Length(ARoles) + LIndex].GateFrames :=
       SampleFramesFromSeconds(APercussion[LIndex].Settings.GateSeconds, AGraph.SampleRate);
+    FOneShotFrames[Length(ARoles) + LIndex] := LBindings[Length(ARoles) + LIndex].GateFrames;
   end;
   LOptions := DefaultInstrumentStreamOptions(AOptions.MusicFrames);
   LOptions.TailFrames := AOptions.TailFrames;
@@ -621,7 +649,8 @@ begin
   raise EAudio.Create('Retained motif refers to an unknown musical provider');
 end;
 
-procedure TInstrumentalMusicStream.PlanSegment(const AProgress: TWorkProgressCallback);
+function TInstrumentalMusicStream.PlanNextSegment(
+  const AProgress: TWorkProgressCallback): TInstrumentalPendingSegment;
 var
   LBridge: TWfcSolveProgressBridge;
   LVoiceReport: TGraphNegotiationReport;
@@ -633,9 +662,10 @@ var
   LFrames: TWfcMusicEnsembleFrames;
   LDrumCellTokens: TWfcModelTokens;
   LDrumTokens: TInstrumentalTokenStreams;
-  LDecisions, LSinkCopy: TMusicDecisionChunk;
+  LDecisions: TMusicDecisionChunk;
   LFutureRetained: TMusicDecisionProviders;
   LClock: TIncrementalTempoClock;
+  LClockState: TTempoClockSnapshot;
   LFrame: TChordFrame;
   LCell: Integer;
   LFrameCount, LFrameAt: Int64;
@@ -657,24 +687,24 @@ begin
   LDecisions := Default(TMusicDecisionChunk);
   LDecisions.Version := MusicDecisionVersion;
   if FHasExpression then LDecisions.Version := MusicDecisionExpressionVersion;
-  LDecisions.FirstCell := FCells;
-  LDecisions.StartFrame := FMusic.AdmittedFrames;
-  LDecisions.Previous := CopyChordFrame(FPreviousDecision);
-  LCellCount := Min(Int64(FOptions.SegmentCells), FTotalCells - FCells);
-  ReportWork(AProgress, 'instrumental_stream_plan', wuItems, FCells, FTotalCells);
+  LDecisions.FirstCell := FPlannedCells;
+  LDecisions.StartFrame := Min(FClock.Snapshot.FrameCount, FOptions.MusicFrames);
+  LDecisions.Previous := CopyChordFrame(FPlanningPrevious);
+  LCellCount := Min(Int64(FOptions.SegmentCells), FTotalCells - FPlannedCells);
+  ReportWork(AProgress, 'instrumental_stream_plan', wuItems, FPlannedCells, FTotalCells);
   LPlanningCells := LCellCount;
   if Length(FPolicies) > 0 then
-    LPlanningCells := Min(Int64(FVoiceLookaheadCells), FTotalCells - FCells);
+    LPlanningCells := Min(Int64(FVoiceLookaheadCells), FTotalCells - FPlannedCells);
   if FForm <> nil then
     LPlanningCells := FForm.ReadyLookaheadCells(FVoiceLookaheadCells);
   if FForm <> nil then
   begin
     if LPlanningCells < LCellCount then
       raise EAudio.Create('Known future domains do not span the current musical prefix');
-    LBindCell := Max(FCells, FFormBoundCells);
-    while LBindCell < FCells + LPlanningCells do
+    LBindCell := Max(FPlannedCells, FFormBoundCells);
+    while LBindCell < FPlannedCells + LPlanningCells do
     begin
-      LWindowCells := FForm.WindowCellsAt(LBindCell, FCells + LPlanningCells - LBindCell);
+      LWindowCells := FForm.WindowCellsAt(LBindCell, FPlannedCells + LPlanningCells - LBindCell);
       if not FForm.TryCopyLocksAt(LBindCell, LWindowCells, LFutureRetained) then
         raise EAudio.Create('Known future motif has no completed source decisions');
       for I := 0 to High(LFutureRetained) do
@@ -690,10 +720,10 @@ begin
   end;
   if Assigned(FDomainProvider) or (Length(FPolicies) > 0) then
   begin
-    LBindCell := Max(FCells, FDomainBoundCells);
-    if LBindCell < FCells + LPlanningCells then
+    LBindCell := Max(FPlannedCells, FDomainBoundCells);
+    if LBindCell < FPlannedCells + LPlanningCells then
     begin
-      LWindowCells := FCells + LPlanningCells - LBindCell;
+      LWindowCells := FPlannedCells + LPlanningCells - LBindCell;
       if Length(FPolicies) > 0 then
       begin
         LMasks := InstrumentalPolicyMasks(FPolicies, FPolicyKeys, LBindCell, LWindowCells, AProgress);
@@ -710,7 +740,7 @@ begin
             raise EAudio.Create('Authored domain lies outside its requested musical window');
           FVoices.IntersectAllowedTokens(LProvider, LBindCell + LMask.Position, LMask.AllowedTokens);
         end;
-      FDomainBoundCells := FCells + LPlanningCells;
+      FDomainBoundCells := FPlannedCells + LPlanningCells;
     end;
   end;
   LSegment := nil;
@@ -721,7 +751,7 @@ begin
     LBridge := TWfcSolveProgressBridge.Create(AProgress);
     if FVoices.Next(LSegment, LVoiceReport, LPlanningCells,
         WfcSolveObserver(LBridge)) <> wmaspProduced then
-      raise EAudio.Create('Musical frontier cannot continue at cell ' + IntToStr(FCells) +
+      raise EAudio.Create('Musical frontier cannot continue at cell ' + IntToStr(FPlannedCells) +
         ', negotiation ' + IntToStr(Ord(LVoiceReport.Status)) + ', pass ' +
         IntToStr(LVoiceReport.FinalReport.FailedPassIndex) + ': ' + FVoices.Failure);
     FLastVoicePlanningCells := LSegment.PlanningCellCount;
@@ -750,10 +780,10 @@ begin
     LBridge.Free;
     LSegment.Free;
   end;
-  ReportWork(AProgress, 'instrumental_stream_voices', wuItems, FCells, FTotalCells);
-  { Retain the exact performed cell clock, including fractional tempo carry and
-    the clipped last cell. This uses the same primary frame projection and clock;
-    AdmitCell below consumes this candidate instead of projecting a second copy. }
+  ReportWork(AProgress, 'instrumental_stream_voices', wuItems, FPlannedCells, FTotalCells);
+  { Retain exact committed cell clocks, including fractional tempo carry and
+    the clipped last cell. Planning may lead performance during articulation;
+    AdmitCell consumes these same intervals rather than advancing another clock. }
   SetLength(LDecisions.Cells, Length(LFrames));
   LFrameAt := LDecisions.StartFrame;
   LClock := TIncrementalTempoClock.Create(FOptions.TicksPerQuarter, FMusic.SampleRate);
@@ -781,41 +811,94 @@ begin
           if Length(FExpression) > 0 then
           begin
             LDecisions.Cells[LCell].Expression[I] := FExpression[I];
+            { A logical prefix has no performed gate yet. Resolve shortened
+              attacks only after their actual ending prefix is committed. }
+            LDecisions.Cells[LCell].Expression[I].GatePercent := 100;
           end;
           if FForm <> nil then
           begin
             LDecisions.Cells[LCell].Expression[I].VelocityPercent :=
               Min(200, (LDecisions.Cells[LCell].Expression[I].VelocityPercent *
-              MapMusicalAffect(50 + FForm.EnergyOffsetAt(FCells + LCell),
+              MapMusicalAffect(50 + FForm.EnergyOffsetAt(FPlannedCells + LCell),
                 50, 50).VelocityPercent + 50) div 100);
           end;
         end;
       end;
       Inc(LFrameAt, LFrameCount);
     end;
+    LClockState := LClock.Snapshot;
   finally
     LClock.Free;
   end;
   ValidateMusicDecisionChunk(LDecisions, AProgress);
   ReportWork(AProgress, 'instrumental_stream_ready', wuItems,
-    FCells + Length(LFrames), FTotalCells);
+    FPlannedCells + Length(LFrames), FTotalCells);
   if FForm <> nil then FForm.Append(LDecisions);
+  FClock.Restore(LClockState);
+  FPlanningPrevious := CopyChordFrame(LDecisions.Cells[High(LDecisions.Cells)].Parts);
+  Inc(FPlannedCells, Length(LFrames));
+  Result.Frames := LFrames;
+  Result.Decisions := LDecisions;
+  Inc(FSegments);
+end;
+
+procedure TInstrumentalMusicStream.QueueSegment(const AProgress: TWorkProgressCallback);
+var
+  LNext: TInstrumentalPendingSegment;
+  LCount: Integer;
+begin
+  LCount := Min(Int64(FOptions.SegmentCells), FTotalCells - FPlannedCells);
+  if (LCount <= 0) or (LCount > FOptions.ArticulationLookaheadCells - FQueuedCells) then
+    raise EAudio.Create('Shortened note has no known end within ' +
+      IntToStr(FQueuedCells) + ' committed cells; next prefix exceeds the ' +
+      IntToStr(FOptions.ArticulationLookaheadCells) + '-cell articulation bound');
+  LNext := PlanNextSegment(AProgress);
+  SetLength(FQueue, Length(FQueue) + 1);
+  FQueue[High(FQueue)] := LNext;
+  Inc(FQueuedCells, Length(LNext.Decisions.Cells));
+  FMaximumQueuedCells := Max(FMaximumQueuedCells, FQueuedCells);
+end;
+
+procedure TInstrumentalMusicStream.PlanSegment(const AProgress: TWorkProgressCallback);
+var
+  LNext: TInstrumentalPendingSegment;
+  LChunks: TMusicDecisionChunks;
+  LResolved, LSinkCopy: TMusicDecisionChunk;
+  I: Integer;
+begin
+  if FHasArticulation then
+  begin
+    if Length(FQueue) = 0 then QueueSegment(AProgress);
+    while True do
+    begin
+      SetLength(LChunks, Length(FQueue));
+      for I := 0 to High(FQueue) do LChunks[I] := FQueue[I].Decisions;
+      if TryArticulateMusicDecisions(LChunks, FGatePercents, FOneShotFrames,
+        FPlannedCells = FTotalCells, LResolved, AProgress) then Break;
+      QueueSegment(AProgress);
+    end;
+    LNext := FQueue[0];
+    LNext.Decisions := LResolved;
+    Dec(FQueuedCells, Length(LResolved.Cells));
+    for I := 1 to High(FQueue) do FQueue[I - 1] := FQueue[I];
+    SetLength(FQueue, Length(FQueue) - 1);
+  end
+  else LNext := PlanNextSegment(AProgress);
   if Assigned(FDecisionSink) then
   begin
-    LSinkCopy := CopyMusicDecisionChunk(LDecisions);
+    LSinkCopy := CopyMusicDecisionChunk(LNext.Decisions);
     FDecisionSink(LSinkCopy);
   end;
-  FFrames := LFrames;
-  FDecisions := LDecisions;
+  FFrames := LNext.Frames;
+  FDecisions := LNext.Decisions;
   FCell := 0;
-  Inc(FSegments);
 end;
 
 procedure TInstrumentalMusicStream.AdmitCell(const AProgress: TWorkProgressCallback);
 var
   LFrame: TChordFrame;
   I, LHits: Integer;
-  LFrames: Int64;
+  LFrames, LFrameAt: Int64;
 begin
   if FCell = Length(FFrames) then PlanSegment(AProgress);
   LFrame := FDecisions.Cells[FCell].Parts;
@@ -824,15 +907,15 @@ begin
   begin
     if LFrame[Length(FRoleNames) + I].Action = caAttack then Inc(LHits);
   end;
-  LFrames := FClock.Advance(FOptions.StepTicks, FOptions.TempoMicroseconds);
-  LFrames := Min(LFrames, FOptions.MusicFrames - FMusic.AdmittedFrames);
-  if LFrames <> FDecisions.Cells[FCell].FrameCount then
+  LFrames := FDecisions.Cells[FCell].FrameCount;
+  LFrameAt := FDecisions.StartFrame;
+  for I := 0 to FCell - 1 do Inc(LFrameAt, FDecisions.Cells[I].FrameCount);
+  if LFrameAt <> FMusic.AdmittedFrames then
     raise EAudio.Create('Decision capture differs from the performed clock');
-  FMusic.AdmitFrame(LFrame, LFrames, AProgress, FDecisions.Cells[FCell].Expression);
-  FPreviousDecision := CopyChordFrame(LFrame);
+  FMusic.AdmitFrame(LFrame, LFrames, AProgress, FDecisions.Cells[FCell].Expression,
+    FDecisions.Cells[FCell].Gates);
   Inc(FPercussionHits, LHits);
   Inc(FCell);
-  Inc(FCells);
 end;
 
 function TInstrumentalMusicStream.ReadSamples(const AMaximumFrames: Integer;
@@ -891,7 +974,7 @@ end;
 
 function TInstrumentalMusicStream.GetPlannedCells: Int64;
 begin
-  Result := FCells + Length(FFrames) - FCell;
+  Result := FPlannedCells;
 end;
 
 procedure TInstrumentalMusicStream.Pause;

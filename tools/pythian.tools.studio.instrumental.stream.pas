@@ -45,6 +45,8 @@ type
     TempoMicroseconds: Integer;
     Origin: String;
     Reference: TJSONObject;
+    Material: TJSONObject;
+    RecipeHash: String;
     HasSound: Boolean;
     Sound: TMusicalSound;
     SoundPart: Integer;
@@ -67,7 +69,7 @@ function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
   const ACheck: TInstrumentalWorkCheck; const AProgress: TWorkProgressCallback): TJSONObject;
 
 implementation
-uses SysUtils, pythian.audio, pythian.bus,
+uses SysUtils, pythian.audio, pythian.bus, pythian.time, pythian.music.controls,
   pythian.music.stream,
   pythian.tools.studio.jobs, pythian.tools.studio.projects,
   pythian.tools.studio.instrumental.output, pythian.tools.studio.instrumental.config,
@@ -101,6 +103,8 @@ var
   LPairs, LDrumRecipes: TJSONArray;
   I, J, K, LDrumWidth: Integer;
   LTailFrames: Int64;
+  LClock: TIncrementalTempoClock;
+  LExpression: TMusicalExpressions;
 begin
   Result := nil;
   LStream := nil;
@@ -123,8 +127,18 @@ begin
     LEstimate := StudioInstrumentalOutputEstimateFrames(StudioFormFramesAtTempo(AMaterial.Form,
       AMaterial.TempoMicroseconds, StudioInstrumentalRate),
       LTailFrames)
-  else LEstimate := StudioInstrumentalOutputEstimate(ARequest.Int64s['duration_ms'],
-    LTailFrames);
+  else if ARequest.Find('duration_ms') <> nil then
+    LEstimate := StudioInstrumentalOutputEstimate(ARequest.Int64s['duration_ms'], LTailFrames)
+  else
+  begin
+    LClock := TIncrementalTempoClock.Create(480, StudioInstrumentalRate);
+    try
+      LEstimate := StudioInstrumentalOutputEstimateFrames(LClock.Advance(
+        ASettings.Integers['cells'] * 240, AMaterial.TempoMicroseconds), LTailFrames);
+    finally
+      LClock.Free;
+    end;
+  end;
   LMeta := TJSONObject.Create;
   try
     LDirectory := StudioJobDirectory(ACatalogRoot, AJobId);
@@ -135,11 +149,24 @@ begin
     LOptions.TailFrames := LEstimate.Int64s['tail_frames'];
     LOptions.TempoMicroseconds := AMaterial.TempoMicroseconds;
     LOptions.ContextBinding := AMaterial.ContextBinding;
+    LExpression := nil;
+    if (AMaterial.Style = nil) and (ASettings.Find('controls') <> nil) then
+    begin
+      LOptions.Controls := DecodeStudioMusicalControls(ASettings.Objects['controls']);
+      LOptions.Tonic := ASettings.Integers['tonic'];
+      LOptions.TonicBias := ASettings.Objects['controls'].Integers['tonic_bias'];
+      SetLength(LExpression, Length(ARoles) + Length(ADrums));
+      for I := 0 to High(LExpression) do
+      begin
+        LExpression[I] := DefaultMusicalExpression;
+        if I < Length(LOptions.Controls) then
+          LExpression[I] := LOptions.Controls[I].Expression;
+      end;
+    end;
     if Length(AMaterial.Form) > 0 then
       LOptions.SegmentCells := MusicFormLookahead(AMaterial.Form, LOptions.SegmentCells);
     LEstimate.Integers['lookahead_cells'] := LOptions.SegmentCells;
-    AdmitStudioInstrumentalOutput(ACatalogRoot,
-      (LOptions.MusicFrames * 1000 + StudioInstrumentalRate - 1) div StudioInstrumentalRate,
+    AdmitStudioInstrumentalOutputFrames(ACatalogRoot, LOptions.MusicFrames,
       LOptions.TailFrames);
     LOptions.Seed := ARequest.Arrays['seeds'].Int64s[0];
     LConfig := AMaterial.Config;
@@ -160,6 +187,13 @@ begin
     LMeta.Add('instrument_template', 'primary-synth-v1');
     LMeta.Add('model_sha256', LModelHash);
     LMeta.Add('settings', ASettings.Clone);
+    if AMaterial.Material <> nil then
+    begin
+      LMeta.Add('musical_material', AMaterial.Material.Clone);
+      LMeta.Add('recipe_sha256', AMaterial.RecipeHash);
+      if (AMaterial.Material.Integers['part'] >= 0) and (AMaterial.Context <> nil) then
+        LMeta.Add('context_role', ARoles[AMaterial.Material.Integers['part']].Name);
+    end;
     if (ALearning <> nil) or (AMaterial.Style <> nil) then
     begin
       LMeta.Objects['settings'].Delete('tonic');
@@ -174,6 +208,7 @@ begin
     else LMeta.Add('context_binding', 'driven_role');
     LMeta.Add('continuation_policy', 'require_structural_support_for_remaining_cells');
     LMeta.Add('lookahead_cells', LOptions.SegmentCells);
+    LMeta.Add('articulation_lookahead_cells', LOptions.ArticulationLookaheadCells);
     LMeta.Add('voice_limit', LOptions.VoiceLimit);
     LMeta.Add('work_limit', LOptions.WorkLimit);
     LMeta.Add('max_backtracks', LOptions.MaxBacktracks);
@@ -258,18 +293,20 @@ begin
     else
       LStream := TInstrumentalMusicStream.Create(LConfig, ARoles, ADrums,
         LOutput.Graph, LOptions, AMaterial.Context, LDecisions.Append,
-        AMaterial.Form, AMaterial.DomainProvider);
+        AMaterial.Form, AMaterial.DomainProvider, nil, nil, LExpression);
     LMeta.Add('voice_lookahead_cells', LStream.VoiceLookaheadCells);
     LMeta.Add('context_lookahead_cells', LStream.ContextLookaheadCells);
     LMeta.Add('total_cells', LStream.TotalCells);
     LGraph := TJSONArray.Create;
     LMeta.Add('graph', LGraph);
     if (AMaterial.Context <> nil) or (AMaterial.Style <> nil) then
-      LGraph.Add(TJSONObject.Create(['name', 'Musical context', 'kind', 'sequence',
+      LGraph.Add(TJSONObject.Create(['name', 'musical-context', 'kind', 'sequence',
+        'binding', LMeta.Strings['context_binding'],
         'transaction', 0,
         'maximum_width', LStream.ContextLookaheadCells, 'height', 1, 'depth', 1]));
     LGraph.Add(TJSONObject.Create(['name', 'Joint harmony, rhythm and pitched roles',
-      'kind', 'joint_voices_graph_with_coverage', 'providers', 2 + Length(ARoles),
+      'kind', 'joint_voices_graph_with_auxiliary_and_coverage',
+      'providers', Length(LModels), 'model_labels', LModelNames.Clone,
       'transaction', 0,
       'maximum_width', LStream.VoiceLookaheadCells, 'height', 1, 'depth', 1]));
     LDrumWidth := LStream.VoiceLookaheadCells;
@@ -294,6 +331,7 @@ begin
     LMeta.Add('planned_segments', LStream.PlannedSegments);
     LMeta.Add('peak_voices', LStream.PeakVoices);
     LMeta.Add('percussion_hits', LStream.PercussionHits);
+    LMeta.Add('maximum_queued_cells', LStream.MaximumQueuedCells);
     if AMaterial.SavedStyle <> nil then
       LMeta.Add('style_candidate', TJSONObject.Create(['status', 'ready',
         'sha256', AMaterial.SavedStyle.Strings['sha256'],
@@ -315,6 +353,7 @@ begin
       LStyleRecipe.Mix := LOutput.CopyMixRecipe;
       LStyleRecipe.Percussion := ADrums;
       LStyleRecipe.Form := AMaterial.Form;
+      LStyleRecipe.Expression := LExpression;
       if Assigned(AMaterial.DomainProvider) then
         LMeta.Add('style_candidate', TJSONObject.Create(['status', 'unavailable',
           'reason', 'The caller-defined domain callback needs a serializable graph recipe']))
@@ -337,6 +376,20 @@ begin
       Result.Add('experimental', True);
       Result.Add('material_origin', AMaterial.Origin);
       Result.Add('settings', LMeta.Objects['settings'].Clone);
+      if AMaterial.Material <> nil then
+      begin
+        Result.Add('musical_material', AMaterial.Material.Clone);
+        Result.Add('recipe_sha256', AMaterial.RecipeHash);
+      end;
+      if LMeta.Find('context_role') <> nil then
+        Result.Add('context_role', LMeta.Strings['context_role']);
+      if AMaterial.HasSound then
+      begin
+        if AMaterial.Material <> nil then
+          Result.Add('applied_sound', AMaterial.Material.Objects['sound'].Clone)
+        else
+          Result.Add('applied_sound', LMeta.Objects['applied_sound'].Clone);
+      end;
       LRecipeRows := TJSONArray.Create;
       Result.Add('instrument_recipes', LRecipeRows);
       for I := 0 to High(AMaterial.SoundRecipes) do
@@ -368,6 +421,8 @@ begin
       Result.Add('stream', TJSONObject.Create(['version', InstrumentalStreamVersion,
         'lookahead_cells', LOptions.SegmentCells, 'total_cells', LStream.TotalCells,
         'planned_segments', LStream.PlannedSegments, 'peak_voices', LStream.PeakVoices,
+        'articulation_lookahead_cells', LOptions.ArticulationLookaheadCells,
+        'maximum_queued_cells', LStream.MaximumQueuedCells,
         'percussion_hits', LStream.PercussionHits, 'frame_count', LStream.FrameCount,
         'replay_artifact', 'instrumental-stream.json',
         'completed_artifact', 'instrumental-stream-completed.json']));

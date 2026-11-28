@@ -28,7 +28,8 @@ program pythian_tests_music_decisions;
 
 uses SysUtils, Classes, pythian.audio, pythian.chord, pythian.text,
   pythian.progress, pythian.hash, pythian.binary, pythian.time, pythian.stream.bytes,
-  pythian.music.decisions, pythian.music.replay, pythian.music.controls;
+  pythian.music.decisions, pythian.music.replay, pythian.music.controls,
+  pythian.music.articulation;
 
 type
   TObserver = class
@@ -206,6 +207,118 @@ begin
     (MusicalExpressionVelocity(127, 200) = 127), 'Primary velocity rounds and saturates');
 end;
 
+procedure CheckArticulation;
+var
+  LChunks: TMusicDecisionChunks;
+  LHead, LNext, LRead, LBad: TMusicDecisionChunk;
+  LStorage: TAudioBytesStream;
+  LWriter: TMusicDecisionWriter;
+  LReader: TMusicDecisionReader;
+  LObserver: TObserver;
+  LRejected: Boolean;
+  LBefore: Int64;
+  I: Integer;
+begin
+  SetLength(LChunks, 1);
+  LChunks[0] := Chunk;
+  LHead := Chunk;
+  Check(not TryArticulateMusicDecisions(LChunks, [75], [0], False, LHead) and
+    (LHead.Version = 1), 'Unknown held span waits without publishing a guessed gate');
+  Check(TryArticulateMusicDecisions(LChunks, [75], [0], True, LHead),
+    'Only true music end can close an otherwise open held note');
+  Check((LHead.Cells[0].Gates[0].SpanFrames = 4001) and
+    (LHead.Cells[0].Gates[0].GateFrames = 3000), 'Unequal final cell keeps its exact complete span');
+  SetLength(LChunks, 2);
+  LChunks[1] := Chunk;
+  LChunks[1].FirstCell := 2;
+  LChunks[1].StartFrame := 4001;
+  LChunks[1].Previous := CopyChordFrame(LChunks[0].Cells[1].Parts);
+  LChunks[1].Cells[0].FrameCount := 1000;
+  LChunks[1].Cells[0].Parts[0].Action := caHold;
+  LChunks[1].Cells[1].FrameCount := 1999;
+  LChunks[1].Cells[1].Parts[0] := Default(TChordVoice);
+  Check(TryArticulateMusicDecisions(LChunks, [75], [0], False, LHead) and
+    (LHead.Version = 3) and (LHead.Cells[0].Gates[0].SpanFrames = 5001) and
+    (LHead.Cells[0].Gates[0].GateFrames = 3750),
+    'Actual committed future rest resolves a held note across prefixes');
+  LRead := DecodeMusicDecisions(EncodeMusicDecisions(LHead));
+  Check((LRead.Cells[0].Expression[0].GatePercent = 75) and
+    (LRead.Cells[0].Gates[0].GateFrames = 3750), 'V3 retains exact release and its control lineage');
+  LRead.Cells[0].Gates[0].GateFrames := 1;
+  Check(LHead.Cells[0].Gates[0].GateFrames = 3750, 'Decoded timing arrays are detached');
+  LRead := SliceMusicDecisionChunk(LHead, 0, 1);
+  LRead.Cells[0].Gates[0].GateFrames := 1;
+  Check(LHead.Cells[0].Gates[0].GateFrames = 3750, 'Sliced timing arrays are detached');
+  LBad := CopyMusicDecisionChunk(LHead);
+  Inc(LBad.Cells[0].Gates[0].GateFrames);
+  RejectChunk(LBad);
+  LBad := CopyMusicDecisionChunk(LHead);
+  LBad.Version := 2;
+  RejectChunk(LBad);
+  LChunks[0] := LChunks[1];
+  SetLength(LChunks, 1);
+  Check(TryArticulateMusicDecisions(LChunks, [75], [0], True, LNext),
+    'Continuation holds carry no new attack gate');
+  LStorage := TAudioBytesStream.Create(65536);
+  LWriter := TMusicDecisionWriter.Create(LStorage);
+  LReader := nil;
+  try
+    LWriter.Append(LHead);
+    LRejected := False;
+    try LWriter.Seal; except on EAudio do LRejected := True end;
+    Check(LRejected, 'A journal cannot seal before its declared logical note ends');
+    LBad := CopyMusicDecisionChunk(LNext);
+    Inc(LBad.Cells[0].FrameCount);
+    LBefore := LStorage.Size;
+    LRejected := False;
+    try LWriter.Append(LBad); except on EAudio do LRejected := True end;
+    Check(LRejected and (LStorage.Size = LBefore) and (LWriter.FrameCount = 4001),
+      'Contradictory cross-record hold rejects without publishing bytes or clocks');
+    LWriter.Append(LNext);
+    Check(Length(LWriter.Seal) = 64, 'Complete cross-prefix note seals normally');
+    LStorage.Position := 0;
+    LReader := TMusicDecisionReader.Create(LStorage);
+    Check(LReader.TryNext(LRead) and (LRead.Cells[0].Gates[0].GateFrames = 3750),
+      'Journal reader retains performed gate');
+    Check(LReader.TryNext(LRead) and LReader.AtEnd and (LReader.FrameCount = 7000),
+      'Journal reader validates the real cross-record note end');
+  finally
+    LReader.Free;
+    LWriter.Free;
+    LStorage.Free;
+  end;
+  LChunks[0] := Chunk;
+  LHead := Chunk;
+  LObserver := TObserver.Create;
+  try
+    LObserver.CancelStage := 'music_articulation';
+    LRejected := False;
+    try TryArticulateMusicDecisions(LChunks, [75], [0], True, LHead, LObserver.Observe);
+    except on EAudio do LRejected := True end;
+    Check(LRejected and (LHead.Version = 1), 'Cancelled resolution leaves its output unchanged');
+  finally
+    LObserver.Free;
+  end;
+  Check((MusicalExpressionGateLength(1, 1) = 1) and
+    (MusicalExpressionGateLength(Int64(9007199254740991), 75) = Int64(6755399441055743)),
+    'Percentage mapping retains one frame and avoids unsafe wide products');
+  Check(TryArticulateMusicDecisions(LChunks, [75], [600], False, LHead) and
+    (LHead.Cells[0].Gates[0].Mode = mgOneShot) and
+    (LHead.Cells[0].Gates[0].GateFrames = 450), 'One-shot default span needs no guessed logical end');
+  SetLength(LChunks, MaximumMusicArticulationCells div 2 + 1);
+  for I := 0 to High(LChunks) do
+  begin
+    LChunks[I] := Chunk;
+    LChunks[I].FirstCell := I * 2;
+    LChunks[I].StartFrame := I * 4001;
+    if I > 0 then LChunks[I].Previous := CopyChordFrame(LChunks[I - 1].Cells[1].Parts);
+  end;
+  LRejected := False;
+  try TryArticulateMusicDecisions(LChunks, [75], [0], True, LHead);
+  except on EAudio do LRejected := True end;
+  Check(LRejected, 'Articulation cannot buffer beyond its explicit committed-cell bound');
+end;
+
 procedure Run;
 var
   A, B, C: TMusicDecisionChunk;
@@ -218,6 +331,7 @@ var
   LHash: String;
   I: Integer;
 begin
+  CheckArticulation;
   CheckExpression;
   CheckViews;
   A := Chunk;

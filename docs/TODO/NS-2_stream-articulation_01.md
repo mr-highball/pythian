@@ -4,7 +4,7 @@
 
 **Goal:** instrumental-exploration-2026-10-29
 **Effort:** 4/10
-**Status:** Ready
+**Status:** In progress
 **Owner:** Big Boss (single agent)
 
 **Description:**
@@ -34,6 +34,19 @@ This is the actual prerequisite to removing Studio's finite performance path.
 - [Musical controls — DONE](DONE/NS-4_graph-controls_01.md)
 
 **Dev Notes:**
+
+- 2026-11-02, Big Boss: select after delivered review-entry/retry; prior goal turn
+  is progress and consecutive nonclosing count0. Criterion: real shortened
+  attacks in persistent synthesis, including holds across actual committed WFC
+  prefixes, with exact replay and no whole-track buffering. Deliver one portable
+  explicit known-span/gate contract, versioned retained timings and bounded
+  committed-prefix resolution. Neutral performance keeps its current behavior;
+  unknown spans beyond the declared bound reject. Close this batch through
+  native/actual pas2js scheduler, journal/replay and generated-prefix consumers,
+  fractional/clipped clocks, percussion tails, cancellation and detached input.
+  Then exercise the linked ordinary Studio consolidation consumer before task
+  acceptance. Stop on a distinct required gap and link it before scope expands.
+  No generic WFC source change is demonstrated or authorized by this selection.
 
 - 2026-11-01, Big Boss: consolidation candidate01 completes ordinary four-second
   generation, replay and hard-pitch/strength changes, then the existing saved

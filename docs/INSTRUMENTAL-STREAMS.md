@@ -26,7 +26,7 @@ flowchart LR
 ```
 
 Each musical window defaults to **16 time cells**, each half a quarter note.
-Version5 puts context, harmony, rhythm, ordered pitched roles, percussion and
+Version5 put context, harmony, rhythm, ordered pitched roles, percussion and
 harmonic coverage proofs in the companion's primary joint voices graph.
 Each pass has the current window's `N × 1 × 1` shape; vocabulary sizes and
 coverage-pass counts come from the actual models. Each drum is a named auxiliary
@@ -35,15 +35,49 @@ Known full-window restrictions propagate backward and forward before upstream
 choices. Temporal propagation, graph compilation and binary arc support are
 owned by primary WFC. There is no source-grain renderer or copied solver.
 
-`TInstrumentalMusicStream` in `pythian.wfc.instrumental.stream` reuses the
-companion's composed voices stream. Models and pitched
-instruments are borrowed; the stream owns its percussion recipes. Only one
-private planning window, one shared model frontier and explicit future constraints
-are retained. Only the returned prefix commits; all provisional suffix choices
-are discarded together. Sparse future edits cannot change committed cells.
+`TInstrumentalMusicStream` in `pythian.wfc.instrumental.stream` uses the
+companion's primary joint musical graph. Models and pitched instruments are
+borrowed; the stream owns its percussion recipes. Neutral articulation retains
+one private planning window, the shared model frontier and explicit future
+constraints. Only the returned prefix commits; provisional suffix choices are
+discarded together. Sparse future edits cannot change committed cells.
 The runtime/schema version, seed, segmentation, clock, context binding, models
 and recipes define replay. Fresh choices can change across runtime versions;
 previous recordings, decision journals and their actual lineage remain preserved.
+
+## Known note spans and articulation
+
+The version6 development runtime adds an explicit bounded articulation contract.
+Its primary implementation is `pythian.music.articulation`, shared by the
+portable performance stream and retained decision journal. Ordinary Studio's
+finite-path removal remains in the open
+[generation consolidation task](TODO/NS-6_generation-unification_01.md); this
+contract is not a claim that the new runtime is already deployed there.
+
+Gate percentage shortens a **complete note**, including actual following holds.
+The performed gate is `max(1, floor(span × percent / 100))` sample frames. A
+sustained attack's logical span ends at its next actual attack/rest or the true
+music end. A one-shot instrument instead uses its known recipe gate, independent
+of later logical rests. Subsequent holds retain the attack's frozen timing and
+do not restart a released envelope. Effects and release tails continue normally.
+
+The WFC adapter commits real planning prefixes until each shortened attack in
+the head prefix has a known end. These are actual frozen future decisions, not
+the solver's disposable suffix. `ArticulationLookaheadCells` defaults to512 and
+must be at least `SegmentCells`, at most512. The limit bounds committed queued
+cells, not the solver window or all transient copies. An unresolved note whose
+next prefix exceeds that limit fails explicitly before publishing the head;
+it never guesses the note length or buffers a whole requested track. Neutral100%
+does not need this extra queue. `PlannedCells` includes all frozen prefixes;
+`MaximumQueuedCells` reports the actual peak and queued cells cannot be edited.
+
+Decision records v3 retain each attack's mode, full span and exact gate offset,
+alongside expression, provider tokens and frame lengths. Journal framing remains
+v1; older v1/v2 decision records retain their original semantics. Reader/writer
+continuity checks reject contradictory holds/rests or an incomplete declared
+span. Replay passes these exact saved offsets to the primary scheduler, without
+solving or inferring a new duration. Unknown shortened sustained attacks reject;
+callers with a complete span can supply `MakeMusicAttackGate` explicitly.
 
 The new integration passes the original192cell free-form request on native and
 actual pas2js with unchanged seed and search limits. Ordinary Studio qualification,

@@ -30,7 +30,7 @@ uses SysUtils, Math, pythian.audio, pythian.chord, pythian.time, pythian.progres
   pythian.bus, pythian.echo, pythian.instrument, pythian.percussion, pythian.synth,
   pythian.oscillator, pythian.music.stream, pythian.music.decisions,
   pythian.music.replay, pythian.music.pattern, pythian.pitch.track, pythian.music.form,
-  pythian.stream.bytes, pythian.hash,
+  pythian.stream.bytes, pythian.hash, pythian.music.controls, pythian.music.articulation,
   pythian.wfc.instrumental, pythian.wfc.instrumental.starter,
   pythian.wfc.instrumental.stream, pythian.wfc.percussion,
   pythian.wfc.musical.context, wfc_sequence, wfc_music_voices_graph;
@@ -44,6 +44,7 @@ type
     Holds: Integer;
     Chunks: Integer;
     Abort: Boolean;
+    Energy: Boolean;
     procedure Capture(const AChunk: TMusicDecisionChunk);
     constructor Create(const AStarter: TInstrumentalStarter);
     destructor Destroy; override;
@@ -99,13 +100,24 @@ begin
   if AChunk.FirstCell > 0 then
     for K := 0 to High(AChunk.Cells[0].Parts) do
       if AChunk.Cells[0].Parts[K].Action = caHold then Inc(Holds);
-  if AChunk.Version = MusicDecisionExpressionVersion then
+  if Energy and (AChunk.Version >= MusicDecisionExpressionVersion) then
     for J := 0 to High(AChunk.Cells) do
       for K := 0 to High(AChunk.Cells[J].Parts) do
         Check(AChunk.Cells[J].Expression[K].VelocityPercent =
           50 + 100 * Ord(AChunk.FirstCell + J >= 12) -
           50 * Ord(AChunk.FirstCell + J >= 24),
           'Every actual pitched/drum cell retains its section-specific attack expression');
+  if AChunk.Version = MusicDecisionGateVersion then
+    for J := 0 to High(AChunk.Cells) do
+      for K := 0 to High(AChunk.Cells[J].Parts) do
+      begin
+        Check(AChunk.Cells[J].Expression[K].GatePercent = 75,
+          'Each pitched/drum part retains its requested articulation');
+        if AChunk.Cells[J].Parts[K].Action = caAttack then
+          Check((AChunk.Cells[J].Gates[K].Mode <> mgUnspecified) and
+            (AChunk.Cells[J].Gates[K].GateFrames < AChunk.Cells[J].Gates[K].SpanFrames),
+            'Actual attacks retain a shorter performed gate and complete span');
+      end;
   Writer.Append(AChunk);
   Inc(Chunks);
 end;
@@ -223,7 +235,7 @@ begin
   Result := TInstrumentalStarter.Create(0, False, LPattern);
 end;
 
-procedure Run(const AEnergy: Boolean = False);
+procedure Run(const AEnergy: Boolean = False; const AArticulation: Boolean = False);
 var
   LStarter: TInstrumentalStarter;
   LGraph: TBusGraph;
@@ -239,16 +251,28 @@ var
   LAt, I, J: Integer;
   LEqual, LDifferent, LRejected: Boolean;
   LForm: TMusicForm;
+  LExpression: TMusicalExpressions;
 begin
   LStarter := Starter;
   LGraph := Graph;
   LCaptured := TCaptured.Create(LStarter);
+  LCaptured.Energy := AEnergy;
   LStream := nil;
   LOptions := DefaultInstrumentalStreamOptions(72017);
   LOptions.TailFrames := 800;
   LOptions.TempoMicroseconds := 500003;
   LOptions.SegmentCells := 15;
   LForm := nil;
+  LExpression := nil;
+  if AArticulation then
+  begin
+    SetLength(LExpression, 6);
+    for I := 0 to High(LExpression) do
+    begin
+      LExpression[I] := DefaultMusicalExpression;
+      LExpression[I].GatePercent := 75;
+    end;
+  end;
   if AEnergy then
   begin
     LOptions.MusicFrames := 72000;
@@ -266,7 +290,8 @@ begin
   end;
   try
     LStream := TInstrumentalMusicStream.Create(LStarter.Config, LStarter.CopyRoles,
-      LStarter.CopyPercussion(8000), LGraph, LOptions, LStarter.ContextModel, LCaptured.Capture, LForm);
+      LStarter.CopyPercussion(8000), LGraph, LOptions, LStarter.ContextModel,
+      LCaptured.Capture, LForm, nil, nil, nil, LExpression);
     SetLength(LOriginal, 7);
     for I := 0 to 6 do SetLength(LOriginal[I], LStream.FrameCount * 2);
     LAt := 0;
@@ -280,10 +305,19 @@ begin
       'Actual WFC performance saves bounded decisions and its partial final cell');
     Check(LCaptured.Holds > 0, 'Actual continuation holds survive chunk boundaries');
     LChunk := LStream.CopyLastDecisions;
-    if AEnergy then
+    if AEnergy and not AArticulation then
       Check((LChunk.Version = MusicDecisionExpressionVersion) and
         (LChunk.Cells[0].Expression[0].VelocityPercent = 100),
         'The last section records its own neutral performance after soft and strong sections');
+    if AArticulation then
+    begin
+      Check((LChunk.Version = MusicDecisionGateVersion) and
+        (LStream.MaximumQueuedCells <= LOptions.ArticulationLookaheadCells),
+        'Shortened performance retains V3 gates with bounded committed lookahead');
+      if not AEnergy then
+        Check(LStream.MaximumQueuedCells > LOptions.SegmentCells,
+          'The real generated hold requires and uses another committed prefix');
+    end;
     LChunk.Cells[0].FrameCount := 1;
     Check(LStream.CopyLastDecisions.Cells[0].FrameCount <> 1,
       'Public stream chunk copies are detached');
@@ -322,7 +356,8 @@ begin
     LGraph := Graph;
     LCaptured.Abort := True;
     LStream := TInstrumentalMusicStream.Create(LStarter.Config, LStarter.CopyRoles,
-      LStarter.CopyPercussion(8000), LGraph, LOptions, LStarter.ContextModel, LCaptured.Capture);
+      LStarter.CopyPercussion(8000), LGraph, LOptions, LStarter.ContextModel,
+      LCaptured.Capture, LForm, nil, nil, nil, LExpression);
     LRejected := False;
     try LStream.ReadOutputs(511, [], LSamples, LBlock);
     except on EAudio do LRejected := True; end;
@@ -339,7 +374,7 @@ begin
 end;
 
 begin
-  try Run; Run(True);
+  try Run; Run(True); Run(False, True); Run(True, True);
   except
     on E: Exception do
     begin

@@ -259,8 +259,8 @@ continuity experiments are selected.
 | [NS-6_instrumental-artifacts_01 — DONE](DONE/NS-6_instrumental-artifacts_01.md) — one generated-audio store and responsive verified access | 5 | Accepted; actual native/browser jobs, shared review playback, ownership and legacy reads |
 | [NS-4_context-continuation_01 — DONE](DONE/NS-4_context-continuation_01.md) — supported learned contexts across long output | 6 | Accepted; original failed provider/seed continues through14400cells and actual hour render |
 | [NS-6_instrumental-streams_01 — DONE](DONE/NS-6_instrumental-streams_01.md) — efficient long instrumental jobs | 8 | Accepted; one performance/seven outputs, duration estimates, actual browser long playback/reconnect/Stop |
-| [NS-6_generation-unification_01](NS-6_generation-unification_01.md) — one Studio instrumental stream | 3 | Shared controls/streams/projected domains accepted; Blocked by explicit streamed note-gate contract; failed consolidation preserved |
-| [NS-2_stream-articulation_01](NS-2_stream-articulation_01.md) — explicit streamed note articulation | 4 | Open held notes need a supported bounded gate contract and replay |
+| [NS-6_generation-unification_01](NS-6_generation-unification_01.md) — one Studio instrumental stream | 3 | In progress; WIP checkpoint has missing stream-control fields and fails Studio compilation; integration/delivery open |
+| [NS-2_stream-articulation_01](NS-2_stream-articulation_01.md) — explicit streamed note articulation | 4 | In progress; core/generated/replay consumers pass, ordinary Studio integration remains unqualified |
 | [NS-6_native-reuse_01 — DONE](DONE/NS-6_native-reuse_01.md) — finish full native qualification within the existing budget | 3 | Accepted; complete CI547 in25m56s, all consumers retained, fresh option/source contexts |
 | [NS-6_scalar-fixture_01 — DONE](DONE/NS-6_scalar-fixture_01.md) — preserve encoded Unicode in JSON test fixtures | 1 | Accepted; preserved original failures, native full/reused and actual pas2js consumers, complete CI547 |
 

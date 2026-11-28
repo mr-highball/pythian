@@ -3,7 +3,56 @@
 [Home](../README.md) · [Project](../PROJECT.md) · [Assessment](ASSESSMENT-2026-10-29.md) ·
 [Tasks](TODO/README.md) · [Historical evidence](WORK-HISTORY.md)
 
-## Current focus: feedback bridge delivered; articulation next — 2026-11-02
+## Unfinished checkpoint for handoff — 2026-11-27
+
+Big Boss: the operator requested committing and pushing the current worktree.
+This checkpoint preserves the articulation implementation and the unfinished
+Studio consolidation; it is not a qualified release. The last Studio native
+compile fails in `pythian.tools.studio.instrumental.stream` because it references
+`Controls`, `Tonic` and `TonicBias` absent from `TInstrumentalStreamOptions`.
+Evidence: E/tests/stream-articulation-studio01/studio.instrumental-build.log.
+Complete the shared control integration, then requalify native/pas2js, full CI
+and the actual Studio consumer before accepting or deploying either task.
+Core checks below precede this incomplete Studio integration and do not prove
+that the complete checkpoint builds. Both tasks remain In progress; accounting
+stays188/217, with no acceptance or counter reset. Skip CI for this explicitly
+unfinished snapshot to avoid a predictable failure notification. The deployed
+review service is not replaced by this commit.
+
+## Prior implementation focus — 2026-11-02
+
+Operator clip follow-up is verified against the live service in a genuinely fresh
+desktop/390px profile: two lofi clips, one chillwave clip, zero errors, real
+independent17.878second preview, original Dreamy range/labels and restored parent/
+child choices. All browser requests are GET, zero writes/errors/remaining owned
+processes/audio. E/runs/clip-visibility-20261102-bb01 retains proof. This changes
+the next action back to core work; no task is reopened or effort accepted.
+
+Articulation core/generated tests now pass native Win64/Win32 and actual JS:
+music stream29428, decisions73, bounded instrumental stream4043529 and four
+generated mix/stem replay cases2483. Existing streamed Lead edits pass neutral
+and75% gates,3065 checks with clean native heap. The additional all-part rhythm
+probe rejects at the same128cell boundary with or without articulation; it is
+an infeasible retained-boundary request, not evidence of a new timing defect.
+Preserve its source/logs under E/tests/stream-articulation-edit02/probe/neutral01.
+The initial probe's ParamStr did not distinguish Node arguments; the separate
+literal-neutral compilation establishes the actual comparison.
+
+Select the linked NS-6 generation-unification consumer alongside articulation:
+one ordinary authored/proposed/playlist stream, preserving current recipes,
+source lineage, controls and exact clocks. Native/actual JS, complete CI and
+actual fixed-slot Studio delivery are still required; no new effort accepted.
+The old candidate is stale against current sound/review code; its patch-check
+fails without changing files. Port relevant shared orchestration instead.
+
+Active batch: NS-2 stream-articulation, Big Boss SOLO. Previous goal turn closes
+real authoritative tasks and is progress; current count0. Deliver explicit
+known-span/gate timing, retained exact releases and bounded actual committed
+prefixes for shortened notes. Verify native/actual JS hold/rest/retrigger,
+fractional/final clocks, replay, neutral PCM, one-shot tails, ownership and
+cancellation. Stop at that core/generated consumer or a distinct linked gap;
+ordinary Studio consolidation remains its downstream acceptance consumer.
+Do not weaken75% shortening or claim a provisional solver suffix is committed.
 
 Big Boss SOLO. [Review entry — DONE](TODO/DONE/NS-6_review-entry_01.md) and
 [frozen retry — DONE](TODO/DONE/NS-6_generation-retry_01.md) close two effort units.

@@ -26,6 +26,7 @@ program InstrumentalStreamConformance;
 {$H+}
 uses SysUtils, Math, pythian.audio, pythian.progress, pythian.bus, pythian.echo,
   pythian.music.stream, pythian.music.pattern, pythian.pitch.track,
+  pythian.music.controls,
   pythian.wfc.instrumental.starter, pythian.wfc.instrumental.stream,
   wfc_music_ensemble, wfc_music_sequence;
 
@@ -256,8 +257,79 @@ begin
   end;
 end;
 
+procedure BoundedArticulation;
+var
+  LStarter: TInstrumentalStarter;
+  LGraph: TBusGraph;
+  LStream: TInstrumentalMusicStream;
+  LOptions: TInstrumentalStreamOptions;
+  LExpression: TMusicalExpressions;
+  LObserver: TObserver;
+  LSamples: TAudioSamples;
+  LRejected: Boolean;
+  LError: String;
+  I: Integer;
+begin
+  LStarter := MakeStarter;
+  LGraph := MakeGraph;
+  LObserver := TObserver.Create;
+  LStream := nil;
+  LOptions := DefaultInstrumentalStreamOptions(Int64(8000) * 86400);
+  LOptions.SegmentCells := 15;
+  SetLength(LExpression, 6);
+  for I := 0 to High(LExpression) do LExpression[I] := DefaultMusicalExpression;
+  LExpression[2].GatePercent := 75;
+  try
+    LStream := TInstrumentalMusicStream.Create(LStarter.Config, LStarter.CopyRoles,
+      LStarter.CopyPercussion(8000), LGraph, LOptions, LStarter.ContextModel,
+      nil, nil, nil, nil, nil, LExpression);
+    Check(LStream.ReadSamples(1, LSamples) and (LStream.TotalCells = 345600) and
+      (LStream.MaximumQueuedCells > LOptions.SegmentCells) and
+      (LStream.MaximumQueuedCells <= LOptions.ArticulationLookaheadCells) and
+      (LStream.PlannedCells <= LOptions.ArticulationLookaheadCells),
+      'A24-hour shortened plan commits only bounded real future prefixes before its first sample');
+    LRejected := False;
+    try LStream.IntersectFutureTokens(0, LStream.PlannedCells - 1, []);
+    except on EAudio do LRejected := True end;
+    Check(LRejected, 'Articulation lookahead exposes its actual immutable planned extent');
+    LStream.Stop;
+    Check(not LStream.ReadSamples(1, LSamples) and (LStream.State = issStopped),
+      'Stop discards future articulation work');
+    FreeAndNil(LStream);
+    LOptions.ArticulationLookaheadCells := LOptions.SegmentCells;
+    LStream := TInstrumentalMusicStream.Create(LStarter.Config, LStarter.CopyRoles,
+      LStarter.CopyPercussion(8000), LGraph, LOptions, LStarter.ContextModel,
+      nil, nil, nil, nil, nil, LExpression);
+    LError := '';
+    try LStream.ReadSamples(1, LSamples);
+    except on E: EAudio do LError := E.Message end;
+    Check((Pos('articulation bound', LError) > 0) and (LStream.State = issFailed) and
+      (LStream.Position = 0) and (LSamples = nil) and
+      (LStream.MaximumQueuedCells = LOptions.ArticulationLookaheadCells),
+      'Unresolved hold rejects at its real committed bound without guessed or partial audio');
+    FreeAndNil(LStream);
+    LOptions.ArticulationLookaheadCells := 512;
+    LObserver.Abort := True;
+    LObserver.AbortStage := 'music_articulation';
+    LStream := TInstrumentalMusicStream.Create(LStarter.Config, LStarter.CopyRoles,
+      LStarter.CopyPercussion(8000), LGraph, LOptions, LStarter.ContextModel,
+      nil, nil, nil, nil, nil, LExpression);
+    LRejected := False;
+    try LStream.ReadSamples(1, LSamples, LObserver.Observe);
+    except on EAudio do LRejected := True end;
+    Check(LRejected and (LStream.State = issFailed) and (LStream.Position = 0) and
+      (LSamples = nil), 'Cancellation inside committed gate resolution publishes no PCM');
+  finally
+    LStream.Free;
+    LObserver.Free;
+    LGraph.Free;
+    LStarter.Free;
+  end;
+end;
+
 begin
   try
+    BoundedArticulation;
     Replay;
     LongPlanAndCancel;
     WriteLn('PASS ', GChecks, ' bounded WFC instrumental stream checks');

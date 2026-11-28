@@ -24,7 +24,7 @@ recordings; automatic recording-based learning remains in the main Generate step
 | Attack preference | Biases the upstream joint rhythm; positive favors attacks, negative favors holds/rests |
 | Chord-root preference | Positive favors harmony containing the current key root; negative favors other harmony |
 | Velocity | Performed note velocity in percent, rounded and saturated to 1–127 |
-| Gate length | Shortens performed note gates in ticks; retains at least one tick |
+| Gate length | Shortens the complete known note span; retains at least one timing unit |
 
 Soft preferences multiply favored choice weights by
 `1 + ceil(30 × abs(bias) / 100)` for bias−100..100; other choices retain weight1.
@@ -40,6 +40,13 @@ do not transpose or invent notes. Incompatible choices fail explicitly.
 These controls currently address the three pitched parts. Percussion keeps its
 own explicit rhythm-dependent provider, velocity vocabulary and sound recipes.
 Sounds/mix and saved sound starting points remain separate controls.
+
+Finite performance applies gate percentage in score ticks. The primary
+[streamed articulation contract](INSTRUMENTAL-STREAMS.md#known-note-spans-and-articulation)
+applies the same integer percentage to complete sample-frame spans, including
+holds across committed planning prefixes. Ordinary Studio consolidation must
+preserve that audible control; an unknown held-note span cannot be shortened by
+assuming that its first cell is the whole note.
 
 ## Positioned library preferences
 

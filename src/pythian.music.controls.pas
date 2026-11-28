@@ -62,6 +62,9 @@ procedure ValidateMusicalExpression(const AExpression: TMusicalExpression);
 { Primary saturating attack-velocity mapping, shared by finite and streamed
   performance. A hold retains its already playing attack's expression. }
 function MusicalExpressionVelocity(const AVelocity, APercent: Integer): Integer;
+{ Positive complete durations, in caller units (ticks or sample frames).
+  Floor the percentage and retain at least one unit without wide multiplication. }
+function MusicalExpressionGateLength(const ALength: Int64; const APercent: Integer): Int64;
 procedure ValidateMusicalPartControl(const AControl: TMusicalPartControl);
 { Explicit editable hypotheses, not learned mood semantics:
   energy -> 50..150% velocity; density -> -100..100 attack preference;
@@ -114,6 +117,21 @@ procedure ValidateMusicalExpression(const AExpression: TMusicalExpression);
 begin
   IntegerRange(AExpression.VelocityPercent, 1, 200, 'velocity percent');
   IntegerRange(AExpression.GatePercent, 1, 100, 'gate percent');
+end;
+
+function MusicalExpressionGateLength(const ALength: Int64; const APercent: Integer): Int64;
+begin
+  RequireExactTimingCounter(ALength, 'Complete musical note length');
+  if ALength < 1 then
+  begin
+    raise EAudio.Create('Musical articulation needs a positive complete note length');
+  end;
+  IntegerRange(APercent, 1, 100, 'gate percent');
+  Result := (ALength div 100) * APercent + ((ALength mod 100) * APercent) div 100;
+  if Result < 1 then
+  begin
+    Result := 1;
+  end;
 end;
 
 function MusicalExpressionVelocity(const AVelocity, APercent: Integer): Integer;
@@ -217,8 +235,7 @@ begin
     LVelocity := MusicalExpressionVelocity(LGates[LIndex].Velocity, LControl.VelocityPercent);
     LGates[LIndex].Velocity := LVelocity;
     LDuration := (LGates[LIndex].EndTick - LGates[LIndex].StartTick);
-    LDuration := Integer(Int64(LDuration) * LControl.GatePercent div 100);
-    if LDuration < 1 then LDuration := 1;
+    LDuration := Integer(MusicalExpressionGateLength(LDuration, LControl.GatePercent));
     LGates[LIndex].EndTick := LGates[LIndex].StartTick + LDuration;
   end;
   ReportWork(AProgress, 'musical_expression', wuItems, Length(LGates), Length(LGates));

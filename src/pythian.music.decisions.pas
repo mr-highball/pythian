@@ -29,7 +29,7 @@ unit pythian.music.decisions;
 interface
 
 uses Classes, pythian.audio, pythian.chord, pythian.progress, pythian.hash, pythian.text,
-  pythian.music.controls;
+  pythian.music.controls, pythian.music.articulation;
 
 const
   MusicDecisionVersion = 1;
@@ -37,7 +37,9 @@ const
   { Framing and original records remain v1. V2 cells explicitly retain the
     performed attack expression separately from the model's logical tokens. }
   MusicDecisionExpressionVersion = 2;
+  MusicDecisionGateVersion = 3;
   MaximumMusicDecisionCells = 256;
+  MaximumMusicArticulationCells = 512;
   MaximumMusicDecisionParts = 12;
   MaximumMusicDecisionProviders = 16;
   MaximumMusicDecisionBytes = 2097152;
@@ -56,6 +58,7 @@ type
     { Logical graph projection and separately performed attack expression. }
     Parts: TChordFrame;
     Expression: TMusicalExpressions;
+    Gates: TMusicAttackGates;
   end;
   TMusicDecisionCells = array of TMusicDecisionCell;
   TMusicDecisionChunk = record
@@ -66,6 +69,7 @@ type
     Cells: TMusicDecisionCells;
     Providers: TMusicDecisionProviders;
   end;
+  TMusicDecisionChunks = array of TMusicDecisionChunk;
   { Borrowed synchronous sink. May abort, but must not mutate/free inputs or
     reenter its producer. A completed journal is accepted only with its owning
     generation's completion receipt. Planned chunks alone do not prove rendering. }
@@ -82,6 +86,7 @@ type
     FFrames: Int64;
     FPrevious: TChordFrame;
     FKeys: TMusicDecisionTokens;
+    FGateEnds: TMusicGateEnds;
   protected
     procedure CheckNext(const AChunk: TMusicDecisionChunk);
     procedure Commit(const AChunk: TMusicDecisionChunk);
@@ -134,6 +139,16 @@ function EncodeMusicDecisions(const AChunk: TMusicDecisionChunk;
   const AProgress: TWorkProgressCallback = nil): TAudioBytes;
 function DecodeMusicDecisions(const ABytes: TAudioBytes;
   const AProgress: TWorkProgressCallback = nil): TMusicDecisionChunk;
+{ Resolve only the first committed chunk. Following chunks must be actual
+  adjacent committed logical decisions, not a disposable solver suffix.
+  Returns False with AResult unchanged if a shortened attack has no known end.
+  At true music end the final (possibly clipped) cell closes the note.
+  Percussion one-shots use their known default spans. Memory is explicitly
+  bounded by MaximumMusicArticulationCells, independently of track length. }
+function TryArticulateMusicDecisions(const AChunks: TMusicDecisionChunks;
+  const APercent: array of Integer; const AOneShotFrames: array of Int64;
+  const AEndOfMusic: Boolean; var AResult: TMusicDecisionChunk;
+  const AProgress: TWorkProgressCallback = nil): Boolean;
 
 implementation
 
@@ -185,6 +200,8 @@ procedure ValidateMusicDecisionChunk(const AChunk: TMusicDecisionChunk;
 var
   LCaps: TChordCapacities;
   LPrevious: TChordFrame;
+  LNoteEnds: TMusicGateEnds;
+  LFrameAt: Int64;
   I, J: Integer;
   procedure CheckFrame(const AFrame: TChordFrame);
   var LPart: Integer;
@@ -197,8 +214,8 @@ var
     ValidateChordTransition(AFrame, LPrevious, LCaps);
   end;
 begin
-  Need((AChunk.Version = MusicDecisionVersion) or
-    (AChunk.Version = MusicDecisionExpressionVersion), 'Unsupported music decision version');
+  Need((AChunk.Version >= MusicDecisionVersion) and
+    (AChunk.Version <= MusicDecisionGateVersion), 'Unsupported music decision version');
   RequireExactTimingCounter(AChunk.FirstCell, 'Decision first cell');
   RequireExactTimingCounter(AChunk.StartFrame, 'Decision first frame');
   Need((Length(AChunk.Cells) > 0) and
@@ -214,6 +231,8 @@ begin
   SetLength(LCaps, Length(AChunk.Previous));
   for I := 0 to High(LCaps) do LCaps[I] := 128;
   LPrevious := AChunk.Previous;
+  LNoteEnds := nil;
+  LFrameAt := AChunk.StartFrame;
   CheckFrame(AChunk.Previous);
   if AChunk.FirstCell = 0 then
   begin
@@ -234,10 +253,24 @@ begin
       for J := 0 to High(AChunk.Cells[I].Expression) do
       begin
         ValidateMusicalExpression(AChunk.Cells[I].Expression[J]);
-        Need(AChunk.Cells[I].Expression[J].GatePercent = 100,
-          'Decision expression cannot shorten an unknown held-note gate');
+        if AChunk.Version < MusicDecisionGateVersion then
+          Need(AChunk.Cells[I].Expression[J].GatePercent = 100,
+            'Decision expression cannot shorten an unknown held-note gate');
       end;
     end;
+    if AChunk.Version < MusicDecisionGateVersion then
+      Need(Length(AChunk.Cells[I].Gates) = 0, 'Old decisions cannot hide attack gate timing')
+    else
+    begin
+      Need(Length(AChunk.Cells[I].Gates) = Length(AChunk.Previous),
+        'Gate decisions require one timing per part');
+      for J := 0 to High(AChunk.Previous) do
+        ValidateMusicAttackGate(AChunk.Cells[I].Gates[J], AChunk.Cells[I].Parts[J].Action,
+          AChunk.Cells[I].Expression[J].GatePercent);
+    end;
+    LNoteEnds := NextMusicGateEnds(AChunk.Cells[I].Parts, LFrameAt,
+      AChunk.Cells[I].FrameCount, AChunk.Cells[I].Gates, LNoteEnds);
+    Inc(LFrameAt, AChunk.Cells[I].FrameCount);
     LPrevious := AChunk.Cells[I].Parts;
   end;
   for I := 0 to High(AChunk.Providers) do
@@ -268,6 +301,7 @@ begin
   begin
     LCopy.Cells[I].Parts := CopyChordFrame(AChunk.Cells[I].Parts);
     LCopy.Cells[I].Expression := Copy(AChunk.Cells[I].Expression);
+    LCopy.Cells[I].Gates := Copy(AChunk.Cells[I].Gates);
   end;
   LCopy.Providers := Copy(AChunk.Providers);
   for I := 0 to High(LCopy.Providers) do
@@ -276,6 +310,20 @@ begin
     LCopy.Providers[I].States := Copy(AChunk.Providers[I].States);
   end;
   Result := LCopy;
+end;
+
+procedure RequireAdjacentMusicDecisions(const AFirst, ASecond: TMusicDecisionChunk);
+var I: Integer;
+begin
+  Need((ASecond.FirstCell = AFirst.FirstCell + Length(AFirst.Cells)) and
+    (ASecond.StartFrame = AFirst.StartFrame + MusicDecisionFrameCount(AFirst)) and
+    SameMusicDecisionFrame(ASecond.Previous, AFirst.Cells[High(AFirst.Cells)].Parts),
+    'Combined musical view needs actual adjacent clocks and predecessor');
+  Need(Length(AFirst.Providers) = Length(ASecond.Providers),
+    'Combined musical view provider layout differs');
+  for I := 0 to High(AFirst.Providers) do
+    Need(AFirst.Providers[I].Key = ASecond.Providers[I].Key,
+      'Combined musical view provider order differs');
 end;
 
 function AppendMusicDecisionChunk(const AFirst, ASecond: TMusicDecisionChunk;
@@ -291,15 +339,7 @@ begin
   LFirstCount := Length(AFirst.Cells);
   Need(Length(ASecond.Cells) <= MaximumMusicDecisionCells - LFirstCount,
     'Combined musical view exceeds the bounded cell limit');
-  Need((ASecond.FirstCell = AFirst.FirstCell + LFirstCount) and
-    (ASecond.StartFrame = AFirst.StartFrame + MusicDecisionFrameCount(AFirst)) and
-    SameMusicDecisionFrame(ASecond.Previous, AFirst.Cells[LFirstCount - 1].Parts),
-    'Combined musical view needs actual adjacent clocks and predecessor');
-  Need(Length(AFirst.Providers) = Length(ASecond.Providers),
-    'Combined musical view provider layout differs');
-  for I := 0 to High(AFirst.Providers) do
-    Need(AFirst.Providers[I].Key = ASecond.Providers[I].Key,
-      'Combined musical view provider order differs');
+  RequireAdjacentMusicDecisions(AFirst, ASecond);
   LResult := CopyMusicDecisionChunk(AFirst);
   if ASecond.Version > LResult.Version then LResult.Version := ASecond.Version;
   SetLength(LResult.Cells, LFirstCount + Length(ASecond.Cells));
@@ -308,8 +348,9 @@ begin
     LResult.Cells[LFirstCount + I].FrameCount := ASecond.Cells[I].FrameCount;
     LResult.Cells[LFirstCount + I].Parts := CopyChordFrame(ASecond.Cells[I].Parts);
     LResult.Cells[LFirstCount + I].Expression := Copy(ASecond.Cells[I].Expression);
+    LResult.Cells[LFirstCount + I].Gates := Copy(ASecond.Cells[I].Gates);
   end;
-  if LResult.Version = MusicDecisionExpressionVersion then
+  if LResult.Version >= MusicDecisionExpressionVersion then
     for I := 0 to High(LResult.Cells) do
       if Length(LResult.Cells[I].Expression) = 0 then
       begin
@@ -317,6 +358,10 @@ begin
         for J := 0 to High(LResult.Previous) do
           LResult.Cells[I].Expression[J] := DefaultMusicalExpression;
       end;
+  if LResult.Version = MusicDecisionGateVersion then
+    for I := 0 to High(LResult.Cells) do
+      if Length(LResult.Cells[I].Gates) = 0 then
+        SetLength(LResult.Cells[I].Gates, Length(LResult.Previous));
   for I := 0 to High(LResult.Providers) do
   begin
     SetLength(LResult.Providers[I].Tokens, Length(LResult.Cells));
@@ -356,6 +401,7 @@ begin
     LResult.Cells[I].FrameCount := AChunk.Cells[AFirstCell + I].FrameCount;
     LResult.Cells[I].Parts := CopyChordFrame(AChunk.Cells[AFirstCell + I].Parts);
     LResult.Cells[I].Expression := Copy(AChunk.Cells[AFirstCell + I].Expression);
+    LResult.Cells[I].Gates := Copy(AChunk.Cells[AFirstCell + I].Gates);
   end;
   SetLength(LResult.Providers, Length(AChunk.Providers));
   for I := 0 to High(LResult.Providers) do
@@ -426,9 +472,18 @@ begin
     begin
       Wide(AChunk.Cells[I].FrameCount);
       Frame(AChunk.Cells[I].Parts);
-      if AChunk.Version = MusicDecisionExpressionVersion then
+      if AChunk.Version >= MusicDecisionExpressionVersion then
         for J := 0 to High(AChunk.Cells[I].Expression) do
+        begin
           Number(AChunk.Cells[I].Expression[J].VelocityPercent);
+          if AChunk.Version = MusicDecisionGateVersion then
+          begin
+            Number(AChunk.Cells[I].Expression[J].GatePercent);
+            Number(Ord(AChunk.Cells[I].Gates[J].Mode));
+            Wide(AChunk.Cells[I].Gates[J].SpanFrames);
+            Wide(AChunk.Cells[I].Gates[J].GateFrames);
+          end;
+        end;
     end;
     Number(Length(AChunk.Providers));
     for I := 0 to High(AChunk.Providers) do
@@ -506,7 +561,7 @@ begin
   LAt := 0;
   Number(CMagic, CMagic);
   LChunk := Default(TMusicDecisionChunk);
-  LChunk.Version := Number(MusicDecisionVersion, MusicDecisionExpressionVersion);
+  LChunk.Version := Number(MusicDecisionVersion, MusicDecisionGateVersion);
   LChunk.FirstCell := Wide;
   LChunk.StartFrame := Wide;
   LChunk.Previous := Frame;
@@ -516,13 +571,21 @@ begin
   begin
     LChunk.Cells[I].FrameCount := Wide;
     LChunk.Cells[I].Parts := Frame;
-    if LChunk.Version = MusicDecisionExpressionVersion then
+    if LChunk.Version >= MusicDecisionExpressionVersion then
     begin
       SetLength(LChunk.Cells[I].Expression, Length(LChunk.Previous));
       for J := 0 to High(LChunk.Cells[I].Expression) do
       begin
         LChunk.Cells[I].Expression[J] := DefaultMusicalExpression;
         LChunk.Cells[I].Expression[J].VelocityPercent := Number(1, 200);
+        if LChunk.Version = MusicDecisionGateVersion then
+        begin
+          if J = 0 then SetLength(LChunk.Cells[I].Gates, Length(LChunk.Previous));
+          LChunk.Cells[I].Expression[J].GatePercent := Number(1, 100);
+          LChunk.Cells[I].Gates[J].Mode := TMusicGateMode(Number(0, 2));
+          LChunk.Cells[I].Gates[J].SpanFrames := Wide;
+          LChunk.Cells[I].Gates[J].GateFrames := Wide;
+        end;
       end;
     end;
   end;
@@ -545,6 +608,24 @@ begin
   Result := LChunk;
 end;
 
+function DecisionGateEnds(const AChunk: TMusicDecisionChunk;
+  const APrevious: TMusicGateEnds): TMusicGateEnds;
+var
+  LEnds: TMusicGateEnds;
+  LAt: Int64;
+  I: Integer;
+begin
+  LEnds := Copy(APrevious);
+  LAt := AChunk.StartFrame;
+  for I := 0 to High(AChunk.Cells) do
+  begin
+    LEnds := NextMusicGateEnds(AChunk.Cells[I].Parts, LAt,
+      AChunk.Cells[I].FrameCount, AChunk.Cells[I].Gates, LEnds);
+    Inc(LAt, AChunk.Cells[I].FrameCount);
+  end;
+  Result := LEnds;
+end;
+
 procedure TMusicDecisionCursor.CheckNext(const AChunk: TMusicDecisionChunk);
 var I: Integer;
 begin
@@ -556,11 +637,13 @@ begin
   Need(Length(FKeys) = Length(AChunk.Providers), 'Music decision provider layout differs');
   for I := 0 to High(FKeys) do
     Need(FKeys[I] = AChunk.Providers[I].Key, 'Music decision provider order differs');
+  DecisionGateEnds(AChunk, FGateEnds);
 end;
 
 procedure TMusicDecisionCursor.Commit(const AChunk: TMusicDecisionChunk);
 var I: Integer;
 begin
+  FGateEnds := DecisionGateEnds(AChunk, FGateEnds);
   Inc(FCells, Length(AChunk.Cells));
   Inc(FFrames, MusicDecisionFrameCount(AChunk));
   FPrevious := CopyChordFrame(AChunk.Cells[High(AChunk.Cells)].Parts);
@@ -611,9 +694,12 @@ begin
 end;
 
 function TMusicDecisionWriter.Seal: String;
+var I: Integer;
 begin
   Need(not FFailed and not FBusy and (CellCount > 0),
     'Cannot seal an empty, busy or failed decision journal');
+  for I := 0 to High(FGateEnds) do
+    Need(FGateEnds[I] <= FrameCount, 'Cannot seal before a declared logical note end');
   Result := FHash.Finish;
   FSealed := True;
 end;
@@ -626,8 +712,12 @@ begin
 end;
 
 function TMusicDecisionReader.GetAtEnd: Boolean;
+var I: Integer;
 begin
   Result := FStream.Position = FStream.Size;
+  if Result then
+    for I := 0 to High(FGateEnds) do
+      Need(FGateEnds[I] <= FrameCount, 'Decision journal ended before a declared logical note end');
 end;
 
 function TMusicDecisionReader.TryNext(var AChunk: TMusicDecisionChunk;
@@ -663,6 +753,106 @@ begin
   finally
     FBusy := False;
   end;
+end;
+
+function TryArticulateMusicDecisions(const AChunks: TMusicDecisionChunks;
+  const APercent: array of Integer; const AOneShotFrames: array of Int64;
+  const AEndOfMusic: Boolean; var AResult: TMusicDecisionChunk;
+  const AProgress: TWorkProgressCallback): Boolean;
+var
+  LResult: TMusicDecisionChunk;
+  LSpan: Int64;
+  LCount: Integer;
+  LChunk: Integer;
+  LCell: Integer;
+  LPart: Integer;
+  LFutureChunk: Integer;
+  LFutureCell: Integer;
+  LFound: Boolean;
+  LChunks: TMusicDecisionChunks;
+  LPercents: array of Integer;
+  LOneShotFrames: TMusicGateEnds;
+begin
+  Need(Length(AChunks) > 0, 'Articulation needs an actual committed prefix');
+  Need((Length(APercent) = Length(AChunks[0].Previous)) and
+    (Length(AOneShotFrames) = Length(APercent)), 'Articulation must match every performed part');
+  LCount := 0;
+  Need(Length(AChunks) <= MaximumMusicArticulationCells,
+    'Too many committed articulation prefixes');
+  SetLength(LChunks, Length(AChunks));
+  for LChunk := 0 to High(AChunks) do
+  begin
+    ValidateMusicDecisionChunk(AChunks[LChunk]);
+    Need(AChunks[LChunk].Version < MusicDecisionGateVersion,
+      'Articulation resolves logical prefixes, not already performed gates');
+    Need(Length(AChunks[LChunk].Cells) <= MaximumMusicArticulationCells - LCount,
+      'Committed articulation lookahead exceeds its bounded cell limit');
+    Inc(LCount, Length(AChunks[LChunk].Cells));
+    if LChunk > 0 then RequireAdjacentMusicDecisions(AChunks[LChunk - 1], AChunks[LChunk]);
+    LChunks[LChunk] := CopyMusicDecisionChunk(AChunks[LChunk]);
+  end;
+  SetLength(LPercents, Length(APercent));
+  SetLength(LOneShotFrames, Length(APercent));
+  for LPart := 0 to High(APercent) do
+  begin
+    MusicalExpressionGateLength(1, APercent[LPart]);
+    RequireExactTimingCounter(AOneShotFrames[LPart], 'Articulation one-shot span');
+    LPercents[LPart] := APercent[LPart];
+    LOneShotFrames[LPart] := AOneShotFrames[LPart];
+  end;
+  LResult := CopyMusicDecisionChunk(LChunks[0]);
+  LResult.Version := MusicDecisionGateVersion;
+  for LCell := 0 to High(LResult.Cells) do
+  begin
+    ReportWork(AProgress, 'music_articulation', wuItems, LCell, Length(LResult.Cells));
+    if Length(LResult.Cells[LCell].Expression) = 0 then
+    begin
+      SetLength(LResult.Cells[LCell].Expression, Length(APercent));
+      for LPart := 0 to High(APercent) do
+        LResult.Cells[LCell].Expression[LPart] := DefaultMusicalExpression;
+    end;
+    SetLength(LResult.Cells[LCell].Gates, Length(APercent));
+    for LPart := 0 to High(LPercents) do
+    begin
+      LResult.Cells[LCell].Expression[LPart].GatePercent := LPercents[LPart];
+      if (LResult.Cells[LCell].Parts[LPart].Action <> caAttack) or
+        (LPercents[LPart] = 100) then Continue;
+      if LOneShotFrames[LPart] > 0 then
+      begin
+        LResult.Cells[LCell].Gates[LPart] := MakeMusicAttackGate(
+          LOneShotFrames[LPart], LPercents[LPart], mgOneShot);
+        Continue;
+      end;
+      LSpan := LChunks[0].Cells[LCell].FrameCount;
+      LFound := False;
+      for LFutureChunk := 0 to High(LChunks) do
+      begin
+        LFutureCell := 0;
+        if LFutureChunk = 0 then LFutureCell := LCell + 1;
+        while LFutureCell < Length(LChunks[LFutureChunk].Cells) do
+        begin
+          if LChunks[LFutureChunk].Cells[LFutureCell].Parts[LPart].Action <> caHold then
+          begin
+            LFound := True;
+            Break;
+          end;
+          Inc(LSpan, LChunks[LFutureChunk].Cells[LFutureCell].FrameCount);
+          Inc(LFutureCell);
+          if LFutureCell mod 32 = 0 then
+            ReportWork(AProgress, 'music_articulation_span', wuItems,
+              LFutureCell, Length(LChunks[LFutureChunk].Cells));
+        end;
+        if LFound then Break;
+      end;
+      if not LFound and not AEndOfMusic then Exit(False);
+      LResult.Cells[LCell].Gates[LPart] := MakeMusicAttackGate(LSpan, LPercents[LPart]);
+    end;
+  end;
+  ValidateMusicDecisionChunk(LResult, AProgress);
+  ReportWork(AProgress, 'music_articulation', wuItems,
+    Length(LResult.Cells), Length(LResult.Cells));
+  AResult := LResult;
+  Result := True;
 end;
 
 end.

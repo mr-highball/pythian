@@ -75,6 +75,8 @@ function StudioInstrumentalOutputEstimateFrames(const AMusicFrames: Int64;
   against other writers; later I/O failures remain normal terminal job errors. }
 procedure AdmitStudioInstrumentalOutput(const ACatalogRoot: String;
   const ADurationMs: Int64; const ATailFrames: Int64 = -1);
+procedure AdmitStudioInstrumentalOutputFrames(const ACatalogRoot: String;
+  const AMusicFrames: Int64; const ATailFrames: Int64 = -1);
 
 implementation
 
@@ -99,9 +101,9 @@ function StudioInstrumentalOutputEstimateFrames(const AMusicFrames: Int64;
 var
   LFrames, LBytes, LTailFrames: Int64;
 begin
-  if (AMusicFrames < Int64(2) * StudioInstrumentalRate) or
+  if (AMusicFrames < 1) or
     (AMusicFrames > Int64(86400) * StudioInstrumentalRate) then
-    raise EAudio.Create('Track length must be2seconds to24hours');
+    raise EAudio.Create('Musical clock must span1frame to24hours');
   LTailFrames := ATailFrames;
   if LTailFrames = -1 then
   begin
@@ -133,6 +135,20 @@ procedure AdmitStudioInstrumentalOutput(const ACatalogRoot: String;
   const ADurationMs: Int64; const ATailFrames: Int64);
 var
   LEstimate: TJSONObject;
+begin
+  LEstimate := StudioInstrumentalOutputEstimate(ADurationMs, ATailFrames);
+  try
+    AdmitStudioInstrumentalOutputFrames(ACatalogRoot, LEstimate.Int64s['music_frames'],
+      LEstimate.Int64s['tail_frames']);
+  finally
+    LEstimate.Free;
+  end;
+end;
+
+procedure AdmitStudioInstrumentalOutputFrames(const ACatalogRoot: String;
+  const AMusicFrames: Int64; const ATailFrames: Int64);
+var
+  LEstimate: TJSONObject;
   LRoot: String;
   LFree: Int64;
   {$IFDEF MSWINDOWS}
@@ -142,7 +158,7 @@ var
   LInfo: TStatfs;
   {$ENDIF}
 begin
-  LEstimate := StudioInstrumentalOutputEstimate(ADurationMs, ATailFrames);
+  LEstimate := StudioInstrumentalOutputEstimateFrames(AMusicFrames, ATailFrames);
   try
     EnsureListeningAssetStorage(ACatalogRoot);
     LRoot := ListeningAssetDirectory(ACatalogRoot);

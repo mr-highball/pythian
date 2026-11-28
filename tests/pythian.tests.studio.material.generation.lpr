@@ -171,8 +171,9 @@ begin
         LResult := LJob.Objects['results'];
         Check(LResult.Arrays['parts'].Count = 6, 'Actual six-part synthesis');
         Check(LResult.Arrays['graph'].Objects[0].Strings['name'] = 'musical-context', 'Paired context is actually used');
-        Check(LResult.Arrays['graph'].Objects[LResult.Arrays['graph'].Count-1].Integers['graph_group'] = 2,
-          'Real three conditional groups');
+        Check((LResult.Arrays['graph'].Objects[0].Integers['transaction'] = 0) and
+          (LResult.Arrays['graph'].Objects[LResult.Arrays['graph'].Count-1].Integers['transaction'] = 0),
+          'Context, pitched roles and drums share one transaction');
         Check(LResult.Objects['musical_material'].AsJSON = LProject.Objects['musical_material'].AsJSON,
           'Actual applied choices retain the immutable project recipe');
         Check((LResult.Objects['original_reference'].Int64s['start_frame'] = 8000) and
@@ -292,11 +293,10 @@ begin
       LResult := LJob.Objects['results'];
       Check(LResult.Arrays['parts'].Count = 6, 'Manual melody is actually synthesized as six parts');
       Check(LResult.Strings['context_role'] = 'lead', 'Job exposes explicit driven role');
-      Check(LResult.Arrays['graph'].Objects[5].Integers['pinned_input_from'] = 0,
-        'Selected lead has actual context input lineage');
-      Check((LResult.Arrays['graph'].Objects[3].Find('pinned_input_from') = nil) and
-        (LResult.Arrays['graph'].Objects[4].Find('pinned_input_from') = nil),
-        'Other pitched roles remain independently generated');
+      Check(LResult.Arrays['graph'].Objects[0].Strings['binding'] = 'driven_role',
+        'Context binds harmony, rhythm and the explicitly selected lead');
+      Check(LResult.Strings['runtime'] = 'bounded_instrumental_stream',
+        'Manual melody uses the same primary stream without binding other pitched parts');
       Check(LResult.Find('original_reference') = nil, 'Manual input cannot invent an Original reference');
       Check((LResult.Objects['settings'].Integers['tempo_bpm'] = 98) and
         (LResult.Objects['settings'].Strings['mode'] = 'natural_minor'), 'Actual minor clock retained');

@@ -4,7 +4,7 @@
 
 **Goal:** instrumental-exploration-2026-10-29
 **Effort:** 3/10
-**Status:** Dependency-blocked
+**Status:** In progress
 **Owner:** Big Boss (single agent)
 
 **Description:**
@@ -37,6 +37,23 @@ the stream rather than disappear during consolidation.
 - [Known projected domains — DONE](DONE/NS-4_projected-domains_01.md)
 
 **Dev Notes:**
+
+- 2026-11-27, Big Boss: operator-requested WIP checkpoint. The current Studio
+  compile rejects runner references to absent stream-options fields `Controls`,
+  `Tonic` and `TonicBias`. Preserve the failure in
+  E/tests/stream-articulation-studio01/studio.instrumental-build.log. Shared
+  control integration is incomplete; earlier core checks do not qualify this
+  combined source. No acceptance, deployment or completion credit follows.
+
+- 2026-11-02, Big Boss: the linked articulation candidate now passes real
+  generated-prefix, exact mix/stem replay and bounded24hour first-pull consumers
+  on native/actual pas2js; its existing retained Lead edit also passes with75%
+  gates. Select the ordinary Studio consumer in the same integration batch;
+  neither task is accepted yet. Deliver one stream path with existing source,
+  sound, guide, expression and exact clock behavior. Preserve the old candidate,
+  port only its relevant orchestration into current code, then qualify native,
+  actual JS, complete CI and fixed-slot Studio before accepting either task.
+  Stop and link a distinct demonstrated required gap before expanding scope.
 
 - The attempted consolidation reaches the second nonclosing batch and is stopped.
   Ordinary generation/replay/hard pitch/strength complete, but the saved75%-gate

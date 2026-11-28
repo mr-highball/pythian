@@ -43,18 +43,16 @@ function RunStudioInstrumental(const ACatalogRoot, AJobId: String;
 
 implementation
 
-uses Classes, SysUtils, Math,
-  pythian.audio, pythian.time, pythian.bus,
-  pythian.instrument, pythian.instrument.recipe, pythian.synth, pythian.oscillator, pythian.schedule,
-  pythian.music.pattern, pythian.music.sound, pythian.music.controls, pythian.music.form,
-  pythian.wfc.instrumental.controls,
+uses SysUtils,
+  pythian.audio, pythian.instrument, pythian.instrument.recipe,
+  pythian.music.pattern, pythian.music.sound, pythian.music.form,
   pythian.wfc.instrumental, pythian.wfc.instrumental.starter,
-  pythian.wfc.percussion, pythian.wfc.voices, pythian.wfc.musical.context,
+  pythian.wfc.percussion, pythian.wfc.musical.context,
   pythian.wfc.musical.corpus, wfc_music_voices_graph,
-  wfc_model, wfc_sequence, wfc_sequence_text,
+  wfc_sequence, wfc_sequence_text,
   pythian.tools.studio.jobs, pythian.tools.studio.instrumental.config,
   pythian.tools.studio.instrumental.settings,
-  pythian.tools.studio.material, pythian.tools.studio.material.reference,
+  pythian.tools.studio.material,
   pythian.tools.studio.playlist.learning,
   pythian.tools.studio.instrumental.output,
   pythian.tools.studio.instrumental.stream, pythian.tools.studio.form,
@@ -228,34 +226,16 @@ function RunStudioInstrumental(const ACatalogRoot, AJobId: String;
   ACacheRoot: String; const ALibraryProgress: TStudioLibraryProgress): TJSONObject;
 var
   LStarter: TInstrumentalStarter;
-  LPlan: TInstrumentalPlan;
-  LOptions: TInstrumentalOptions;
-  LReport: TInstrumentalReport;
   LRoles: TInstrumentalRoles;
   LInstruments: array[0..2] of TRecipeInstrument;
   LSoundRecipes: TInstrumentRecipes;
   LZones: TInstrumentZones;
   LDrums: TPercussionDefinitions;
-  LConfig, LMeta, LRow: TJSONObject;
-  LPasses, LDependencies: TJSONArray;
-  LRecipeRows: TJSONArray;
-  LGraphInfo: TVoiceGraphPasses;
-  LModel: TWfcSequenceModel;
-  LTokens: TWfcModelTokens;
-  LTokenArray: TJSONArray;
-  LModelText, LDirectory, LModelHash, LMaterialHash: String;
-  LSeed: Cardinal;
-  LRole, LIndex, LPass, LCount: Integer;
-  LDone: Int64;
-  LPlayer: TScheduledSynth;
-  LOutputWriter: TStudioInstrumentalOutput;
-  LStored: TJSONObject;
-  LStems: TBusSampleBlocks;
-  LFrame: TStereoFrame;
-  LSamples: TAudioSamples;
-  LLeft, LRight: Double;
+  LConfig: TJSONObject;
+  LRow: TJSONObject;
+  LDirectory: String;
+  LRole: Integer;
   LMaterial: TJSONObject;
-  LReference: TJSONObject;
   LPattern: TPitchPattern;
   LOrigin: String;
   LMode: String;
@@ -263,12 +243,6 @@ var
   LPatternRole: Integer;
   LSoundRole: Integer;
   LSound: TMusicalSound;
-  LMusicalControls: TMusicalPartControls;
-  LCompiled: TInstrumentalGraphControls;
-  LBaseMasks: TVoiceMasks;
-  LTonicBias: Integer;
-  LHasExpression: Boolean;
-  LHasGraphControls: Boolean;
   LIsPlaylist: Boolean;
   LPlaylistHasSound: Boolean;
   LCorpus: TMusicalCorpus;
@@ -312,12 +286,9 @@ begin
   LHasForm := LConfig.Find('form') <> nil;
   LForm := DecodeStudioForm(LConfig.Find('form'));
   LSound := Default(TMusicalSound);
-  LSeed := ARequest.Arrays['seeds'].Integers[0];
   LDirectory := StudioJobDirectory(ACatalogRoot, AJobId);
-  LStarter := nil; LPlan := nil; LModel := nil;
-  LMeta := nil;
+  LStarter := nil;
   LMaterial := nil;
-  LReference := nil;
   LCorpus := nil;
   LLearning := nil;
   LWorkingConfig := nil;
@@ -436,319 +407,58 @@ begin
         LRoles[LRole].InstrumentId := LRoles[LRole].InstrumentId + '-cutoff' +
           IntToStr(LSound.CutoffHz) + '-sustain' + IntToStr(LSound.SustainPercent);
     end;
-    LOptions := DefaultInstrumentalOptions;
-    LOptions.SampleRate := StudioInstrumentalRate;
-    if LConfig.Find('sound_design') <> nil then
-    begin
-      LOptions.EffectTailFrames := StudioSoundTailFrames(LConfig, StudioInstrumentalRate);
-    end;
-    LOptions.Session.CellCount := LConfig.Integers['cells'];
-    LOptions.Session.Seed := LSeed;
-    LOptions.PercussionSeed := LSeed xor Cardinal($50455243);
-    LOptions.Session.RequireObservedEnd := False;
-    LOptions.Tempos[0] := MakeTempoChange(0, Round(60000000 / LConfig.Integers['tempo_bpm']));
-    LOptions.MaterialOrigin := LOrigin;
+    LStreamMaterial := Default(TStudioStreamMaterial);
+    LStreamMaterial.SoundRecipes := LSoundRecipes;
+    LStreamMaterial.Config := CopyWfcMusicVoicesGraphConfig(LGraphConfig);
+    LStreamMaterial.Context := LContextModel;
+    LStreamMaterial.ContextBinding := icbDrivenRole;
+    LStreamMaterial.Form := LForm;
+    LStreamMaterial.TempoMicroseconds := Round(60000000 / LConfig.Integers['tempo_bpm']);
+    LStreamMaterial.Origin := LOrigin;
+    LStreamMaterial.Reference := LMaterial;
+    LStreamMaterial.Material := LMaterial;
+    LStreamMaterial.RecipeHash := LRecipeHash;
+    LStreamMaterial.HasSound := LSoundRole >= 0;
+    LStreamMaterial.Sound := LSound;
+    LStreamMaterial.SoundPart := LSoundRole;
     if LIsPlaylist then
     begin
-      LOptions.Tempos[0] := MakeTempoChange(0, LTempo);
-      LDrums := LCorpus.CopyPercussion(LOptions.SampleRate);
+      LDrums := LCorpus.CopyPercussion(StudioInstrumentalRate);
       for LRole := 0 to 2 do LDrums[LRole].OutputBus := LRole + 3;
-      LBaseMasks := nil;
-      FreeAndNil(Result);
-      LStreamMaterial := Default(TStudioStreamMaterial);
       LStreamMaterial.Corpus := LCorpus;
-      LStreamMaterial.SoundRecipes := LSoundRecipes;
-      LStreamMaterial.Config := CopyWfcMusicVoicesGraphConfig(LGraphConfig);
-      LStreamMaterial.Context := LContextModel;
       LStreamMaterial.ContextBinding := icbAllRoles;
-      LStreamMaterial.Models := LCorpus.CopyModelTexts(AProgress);
-      LStreamMaterial.Labels := LCorpus.CopyProviderNames;
-      LStreamMaterial.Form := LForm;
       LStreamMaterial.TempoMicroseconds := LTempo;
-      LStreamMaterial.Origin := LOrigin;
       LStreamMaterial.Reference := LReferenceMaterial;
       LStreamMaterial.HasSound := LPlaylistHasSound;
-      LStreamMaterial.Sound := LSound;
       LStreamMaterial.SoundPart := -1;
-      Result := RunStudioInstrumentalStream(ACatalogRoot, AJobId, ARequest, LConfig,
-        LLearning, LStreamMaterial, LRoles, LDrums, ACheck, AProgress);
-      Exit;
     end
     else
     begin
-      LDrums := LStarter.CopyPercussion(LOptions.SampleRate);
-      if not LHasForm then LBaseMasks := LStarter.GuideMasks(LOptions.Session.CellCount);
-    end;
-    if LHasForm then
-    begin
-      LStreamMaterial := Default(TStudioStreamMaterial);
-      LStreamMaterial.SoundRecipes := LSoundRecipes;
-      LStreamMaterial.Config := CopyWfcMusicVoicesGraphConfig(LGraphConfig);
-      LStreamMaterial.Context := LContextModel;
-      LStreamMaterial.ContextBinding := icbDrivenRole;
-      LStreamMaterial.Form := LForm;
-      LStreamMaterial.TempoMicroseconds := Round(60000000 / LConfig.Integers['tempo_bpm']);
-      LStreamMaterial.Origin := LOrigin + '; caller-authored section structure';
-      LStreamMaterial.Reference := LMaterial;
-      LStreamMaterial.HasSound := LSoundRole >= 0;
-      LStreamMaterial.Sound := LSound;
-      LStreamMaterial.SoundPart := LSoundRole;
-      if LConfig.Find('controls') <> nil then
-      begin
-        LMusicalControls := DecodeStudioMusicalControls(LConfig.Objects['controls']);
-        for LRole := 0 to 2 do
-        begin
-          LStreamMaterial.Config.Voices[LRole].MinPitch := Max(LGraphConfig.Voices[LRole].MinPitch,
-            LMusicalControls[LRole].MinimumPitch);
-          LStreamMaterial.Config.Voices[LRole].MaxPitch := Min(LGraphConfig.Voices[LRole].MaxPitch,
-            LMusicalControls[LRole].MaximumPitch);
-        end;
-      end;
+      LDrums := LStarter.CopyPercussion(StudioInstrumentalRate);
+      if LHasForm then
+        LStreamMaterial.Origin := LOrigin + '; caller-authored section structure';
       if (LConfig.Find('controls') = nil) or LConfig.Objects['controls'].Booleans['guide'] then
       begin
         LStreamMaterial.DomainProvider := LStarter.GuideMasksRange;
-        LStreamMaterial.ContextBinding := icbAllRoles;
+        { Big Boss: actual authored domains already bind all parts. The paired
+          context remains only when it carries the operator's selected notes. }
         if Length(LPattern) = 0 then LStreamMaterial.Context := nil;
       end;
-      SetStreamModels;
-      FreeAndNil(Result);
-      Result := RunStudioInstrumentalStream(ACatalogRoot, AJobId, ARequest, LConfig,
-        nil, LStreamMaterial, LRoles, LDrums, ACheck, AProgress);
-      Exit;
     end;
-    LCompiled := Default(TInstrumentalGraphControls);
-    LCompiled.Masks := LBaseMasks;
-    LTonicBias := 0;
-    if LConfig.Find('controls') <> nil then
-    begin
-      LMusicalControls := DecodeStudioMusicalControls(LConfig.Objects['controls']);
-      LTonicBias := LConfig.Objects['controls'].Integers['tonic_bias'];
-      if not LConfig.Objects['controls'].Booleans['guide'] then LBaseMasks := nil;
-      LCompiled.Masks := LBaseMasks;
-      LHasGraphControls := LTonicBias <> 0;
-      LHasExpression := False;
-      for LRole := 0 to High(LMusicalControls) do
-      begin
-        LHasGraphControls := LHasGraphControls or
-          (LMusicalControls[LRole].MinimumPitch <> 0) or
-          (LMusicalControls[LRole].MaximumPitch <> 127) or
-          (LMusicalControls[LRole].ActivityBias <> 0);
-        LHasExpression := LHasExpression or
-          (LMusicalControls[LRole].Expression.VelocityPercent <> 100) or
-          (LMusicalControls[LRole].Expression.GatePercent <> 100);
-      end;
-      { Big Boss: absent/neutral controls do not stage empty edits or duplicate
-        mask-copy progress. Expression alone does not need graph compilation. }
-      if LHasGraphControls then
-      begin
-        try
-          LCompiled := CompileInstrumentalControls(LGraphConfig, LOptions.Session.CellCount,
-            LConfig.Integers['tonic'], LTonicBias, LMusicalControls, LBaseMasks, AProgress);
-        except
-          on E: EAudio do
-            raise EAudio.Create('Musical controls rejected: ' + E.Message);
-        end;
-      end;
-      if LHasExpression then
-      begin
-        SetLength(LOptions.Expression, Length(LMusicalControls));
-        for LRole := 0 to High(LMusicalControls) do
-          LOptions.Expression[LRole] := LMusicalControls[LRole].Expression;
-      end;
-    end;
-    ReportWork(AProgress, 'instrumental_plan_begin', wuItems, 0, 1);
-    if not TryCreateInstrumentalPlan(LGraphConfig, LRoles, LOptions,
-      LCompiled.Masks, LCompiled.Preferences, LPlan, LReport,
-      AProgress, LDrums, LContextModel) then
-      raise EAudio.Create('Instrumental graph rejected: ' + LReport.Detail);
-    LMeta := TJSONObject.Create;
-    LMeta.Add('material_origin', LOrigin);
-    LMeta.Add('settings', LConfig.Clone);
-    if not LIsPlaylist then LMeta.Objects['settings'].Strings['mode'] := LMode;
-    if LLearning <> nil then
-    begin
-      LMeta.Add('playlist_learning', LLearning.Clone);
-      Result.Add('playlist_learning', LLearning.Clone);
-      LMeta.Add('pitch_policy', 'Source-derived proposed absolute pitches; no authored key/scale imposed');
-      LMeta.Objects['settings'].Delete('tonic');
-      LMeta.Objects['settings'].Delete('mode');
-      LMeta.Objects['settings'].Add('tempo_microseconds', LTempo);
-    end;
-    if LMaterial <> nil then
-    begin
-      LMeta.Add('musical_material', LMaterial.Clone);
-      LMeta.Add('recipe_sha256', LRecipeHash);
-      if LSoundRole >= 0 then
-      begin
-        LMeta.Add('applied_sound', LMaterial.Objects['sound'].Clone);
-        Result.Add('applied_sound', LMaterial.Objects['sound'].Clone);
-        LMeta.Add('sound_policy', 'Experimental controls: twice centroid -> low-pass cutoff 100..10000 Hz; quiet/peak window RMS -> ADSR sustain 0..100 percent. Operator-selected/corrected target; not instrument identification or envelope reconstruction.');
-      end;
-      LMeta.Add('context_policy', 'Saved cells retain absolute MIDI notes. Context jointly decides harmony, rhythm and the selected part; other parts stay independently solved. Current tempo/root/sounds are explicit generation controls.');
-      if LContextModel <> nil then
-      begin
-        LMeta.Add('context_role', LPlan.CopyProvider(MusicalContextPassName).RoleId);
-        Result.Add('context_role', LMeta.Strings['context_role']);
-      end;
-    end;
-    LMeta.Add('seed', Int64(LSeed));
-    LMeta.Add('percussion_seed', Int64(LOptions.PercussionSeed));
-    LMeta.Add('ticks_per_quarter', LOptions.Session.TicksPerQuarter);
-    LMeta.Add('ticks_per_cell', LOptions.Session.StepTicks);
-    LMeta.Add('sample_rate', LPlan.SampleRate);
-    LMeta.Add('frame_count', LPlan.FrameCount);
-    LPasses := TJSONArray.Create;
-    LMeta.Add('passes', LPasses);
-    LGraphInfo := LPlan.CopyGraph;
-    LModelText := '';
-    for LPass := 0 to High(LGraphInfo) do
-    begin
-      if Assigned(ACheck) then ACheck;
-      LRow := TJSONObject.Create;
-      LPasses.Add(LRow);
-      LRow.Add('name', LGraphInfo[LPass].Name);
-      LRow.Add('width', LGraphInfo[LPass].Width);
-      LRow.Add('height', LGraphInfo[LPass].Height);
-      LRow.Add('depth', LGraphInfo[LPass].Depth);
-      LRow.Add('graph_group', LGraphInfo[LPass].GroupIndex);
-      LRow.Add('proof', LGraphInfo[LPass].IsProof);
-      LRow.Add('public_tokens', LGraphInfo[LPass].PublicTokenCount);
-      LRow.Add('latent_states', LGraphInfo[LPass].StateCount);
-      if LGraphInfo[LPass].InputSourcePassIndex >= 0 then
-        LRow.Add('pinned_input_from', LGraphInfo[LPass].InputSourcePassIndex);
-      LDependencies := TJSONArray.Create;
-      LRow.Add('depends_on', LDependencies);
-      for LIndex := 0 to High(LGraphInfo[LPass].Dependencies) do
-        LDependencies.Add(LGraphInfo[LPass].Dependencies[LIndex]);
-      if not LGraphInfo[LPass].IsProof then
-      begin
-        LModel := LPlan.CopyModel(LGraphInfo[LPass].Name);
-        LModelText := LModelText + EncodeWfcSequenceText(LModel);
-        LModelArtifact := TJSONObject.Create;
-        try
-          LModelArtifact.Add('format', 'pythian.studio.instrumental.provider.v1');
-          LModelArtifact.Add('pass', LGraphInfo[LPass].Name);
-          LModelArtifact.Add('model_text', EncodeWfcSequenceText(LModel));
-          LRow.Add('model_artifact', 'provider-' + IntToStr(LPass) + '.json');
-          WriteStudioJSONNew(LDirectory + PathDelim + LRow.Strings['model_artifact'], LModelArtifact);
-        finally LModelArtifact.Free end;
-        FreeAndNil(LModel);
-      end;
-    end;
-    LModelHash := StudioTextHash(LModelText);
-    LMaterialHash := StudioTextHash(LOrigin + LRecipeHash + LModelText);
-    Result.Add('kind', 'instrumental');
-    Result.Add('completed_render_count', 1);
-    Result.Add('expected_render_count', 1);
-    Result.Add('experimental', True);
-    Result.Add('material_origin', LOrigin);
-    Result.Add('settings', LMeta.Objects['settings'].Clone);
-    LRecipeRows := TJSONArray.Create;
-    Result.Add('instrument_recipes', LRecipeRows);
-    for LRole := 0 to 2 do
-    begin
-      LRecipeRows.Add(EncodeStudioInstrumentRecipe(LSoundRecipes[LRole]));
-    end;
-    if LConfig.Find('sound_design') <> nil then
-    begin
-      Result.Add('sound_design_origin', 'operator_selected');
-    end;
-    if LMaterial <> nil then
-    begin
-      Result.Add('musical_material', LMaterial.Clone);
-      Result.Add('recipe_sha256', LRecipeHash);
-    end;
-    Result.Add('model_sha256', LModelHash);
-    Result.Add('material_sha256', LMaterialHash);
-    Result.Add('graph', LPasses.Clone);
-    Result.Add('project_id', ARequest.Strings['project_id']);
-    Result.Add('project_revision', ARequest.Int64s['project_revision']);
-    Result.Add('project_snapshot_sha256', ARequest.Strings['project_snapshot_sha256']);
-    Result.Add('request_sha256', ARequest.Strings['request_sha256']);
-    if ARequest.Find('comparison_before') <> nil then
-      Result.Add('before', ARequest.Objects['comparison_before'].Clone);
-    Result.Add('sources', TJSONArray.Create);
-    Result.Add('used_sources', TJSONArray.Create);
-    if LIsPlaylist then
-      LReference := StageStudioMaterialReference(ACatalogRoot, AJobId, LReferenceMaterial, AProgress)
-    else LReference := StageStudioMaterialReference(ACatalogRoot, AJobId, LMaterial, AProgress);
-    if LReference <> nil then
-    begin
-      Result.Add('original_reference', LReference.Clone);
-      if LIsPlaylist then
-        Result.Arrays['sources'].Add(LReferenceMaterial.Objects['source'].Clone)
-      else Result.Arrays['sources'].Add(LMaterial.Objects['source'].Clone);
-    end;
-    { Big Boss: one native performance supplies independently processed stems
-      and the master through the same output owner as long playlist jobs. }
-    LOutputWriter := TStudioInstrumentalOutput.Create(ACatalogRoot, AJobId,
-      LPlan.SampleRate, LPlan.FrameCount, LConfig.Arrays['levels'], LSeed,
-      StudioSoundMix(LConfig, StudioInstrumentalRate));
-    LPlayer := nil;
-    LStored := nil;
-    try
-      LPlayer := LPlan.CreatePlayer(LOutputWriter.Graph);
-      LDone := 0;
-      SetLength(LStems, 6);
-      while LDone < LPlan.FrameCount do
-      begin
-        if Assigned(ACheck) then ACheck;
-        LCount := Min(Int64(2048), LPlan.FrameCount - LDone);
-        SetLength(LSamples, LCount * 2);
-        for LRole := 0 to 5 do SetLength(LStems[LRole], LCount * 2);
-        for LIndex := 0 to LCount - 1 do
-        begin
-          LPlayer.Process(LLeft, LRight);
-          LSamples[LIndex * 2] := LLeft;
-          LSamples[LIndex * 2 + 1] := LRight;
-          for LRole := 0 to 5 do
-          begin
-            LFrame := LOutputWriter.Graph.LastOutput(StudioInstrumentalStemBuses[LRole]);
-            LStems[LRole][LIndex * 2] := LFrame.Left;
-            LStems[LRole][LIndex * 2 + 1] := LFrame.Right;
-          end;
-        end;
-        LOutputWriter.Append(LSamples, LStems);
-        Inc(LDone, LCount);
-        ReportWork(AProgress, 'instrumental_render', wuFrames, LDone, LPlan.FrameCount);
-      end;
-      ReportWork(AProgress, 'instrumental_save', wuItems, 0, 1);
-      LStored := LOutputWriter.Finish(AProgress);
-      Result.Add('parts', LStored.Arrays['parts'].Clone);
-      Result.Add('outputs', LStored.Arrays['outputs'].Clone);
-    finally
-      LStored.Free;
-      LPlayer.Free;
-      LOutputWriter.Free;
-    end;
-    { Persist actual per-pass symbolic decisions separately from the small API
-      summary; model text and settings identify the authored material honestly. }
-    for LPass := 0 to High(LGraphInfo) do
-      if not LGraphInfo[LPass].IsProof then
-      begin
-        LTokens := LPlan.CopyPassTokens(LPass);
-        LTokenArray := TJSONArray.Create;
-        LPasses.Objects[LPass].Add('tokens', LTokenArray);
-        for LIndex := 0 to High(LTokens) do LTokenArray.Add(LTokens[LIndex]);
-      end;
-    LMeta.Add('models_sha256', LModelHash);
-    LMeta.Add('model_storage', 'Canonical provider text in each pass model_artifact');
-    WriteStudioJSONNew(LDirectory + PathDelim + 'instrumental-plan.json', LMeta);
-    Result.Add('plan_sha256', StudioTextHash(LMeta.AsJSON));
-    PublishStudioInstrumental(ACatalogRoot, AJobId, ARequest, Result, LReference,
-      LIsPlaylist, ACheck, AProgress);
+    SetStreamModels;
+    FreeAndNil(Result);
+    Result := RunStudioInstrumentalStream(ACatalogRoot, AJobId, ARequest, LConfig,
+      LLearning, LStreamMaterial, LRoles, LDrums, ACheck, AProgress);
   except
-    Result.Free;
-    Result := nil;
+    FreeAndNil(Result);
     raise;
     end;
   finally
-    LReference.Free;
     LReferenceMaterial.Free;
     LLearning.Free;
     LWorkingConfig.Free;
     LMaterial.Free;
-    LModel.Free; LMeta.Free; LPlan.Free; LStarter.Free;
+    LStarter.Free;
     LCorpus.Free;
     for LRole := 0 to 2 do LInstruments[LRole].Free;
   end;

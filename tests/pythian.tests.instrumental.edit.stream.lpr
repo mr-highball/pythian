@@ -57,12 +57,20 @@ procedure TObserver.Keep(const AChunk: TMusicDecisionChunk);
 var
   LNormalized: TMusicDecisionChunk;
   I: Integer;
+  J: Integer;
 begin
   Writer.Append(AChunk);
   LNormalized := CopyMusicDecisionChunk(AChunk);
   LNormalized.StartFrame := LNormalized.StartFrame * 3;
   for I := 0 to High(LNormalized.Cells) do
+  begin
     LNormalized.Cells[I].FrameCount := LNormalized.Cells[I].FrameCount * 3;
+    for J := 0 to High(LNormalized.Cells[I].Gates) do
+    begin
+      LNormalized.Cells[I].Gates[J].SpanFrames := LNormalized.Cells[I].Gates[J].SpanFrames * 3;
+      LNormalized.Cells[I].Gates[J].GateFrames := LNormalized.Cells[I].Gates[J].GateFrames * 3;
+    end;
+  end;
   Normalized.Append(LNormalized);
 end;
 
@@ -92,7 +100,7 @@ begin
   for I := 0 to 5 do Result.AddSend(I, 6, stPostFader, 1, 0);
 end;
 
-procedure Run;
+procedure Run(const AArticulation: Boolean = False);
 var
   LStarter: TInstrumentalStarter;
   LGraph: TBusGraph;
@@ -118,6 +126,7 @@ var
   LBlock: TAudioSamples;
   LOutputs: TBusSampleBlocks;
   LRoles: TInstrumentalRoles;
+  LExpression: TMusicalExpressions;
   LFrame: Int64;
   LSourceHash: String;
   LNormalizedHash: String;
@@ -170,8 +179,19 @@ begin
     LForm[2].Keep := ['harmony', 'rhythm', 'bass', 'harmony-voice', 'lead', 'kick', 'snare', 'hat'];
     LOptions := DefaultInstrumentalStreamOptions(8000 * 48);
     LOptions.Seed := 623803102;
+    LExpression := nil;
+    if AArticulation then
+    begin
+      SetLength(LExpression, 6);
+      for I := 0 to High(LExpression) do
+      begin
+        LExpression[I] := DefaultMusicalExpression;
+      end;
+      LExpression[2].GatePercent := 75;
+    end;
     LSource := TInstrumentalMusicStream.Create(LStarter.Config, LRoles, LDrums,
-      LGraph, LOptions, nil, LObserver.Keep, LForm, LStarter.GuideMasksRange);
+      LGraph, LOptions, nil, LObserver.Keep, LForm, LStarter.GuideMasksRange,
+      nil, nil, LExpression);
     while LSource.ReadOutputs(2048, [], LBlock, LOutputs) do begin end;
     Check(LSource.PlannedCells = 192, 'Actual original 48 second arrangement completes');
     LSourceHash := LWriter.Seal;
@@ -182,8 +202,9 @@ begin
       that fresh generation recreates a historical journal. }
     LNormalizedHash := LNormWriter.Seal;
     WriteLn('Normalized joint source digest: ', LNormalizedHash);
-    Check(LNormalizedHash = '4ad6aa2cbd2dd8d5554b66cc359c666bca7a4a899c94401ae29572e4c5eafa46',
-      'Current-runtime normalized source matches its cross-target regression digest');
+    if not AArticulation then
+      Check(LNormalizedHash = '4ad6aa2cbd2dd8d5554b66cc359c666bca7a4a899c94401ae29572e4c5eafa46',
+        'Current-runtime normalized source matches its cross-target regression digest');
     LModelsBefore := Models;
     LEdit := Default(TInstrumentalPassageEdit);
     LEdit.StartFrame := 8000 * 32;
@@ -285,6 +306,9 @@ begin
 end;
 
 begin
-  try Run except on E: Exception do
+  try
+    Run;
+    Run(True);
+  except on E: Exception do
   begin WriteLn('FAIL ', E.ClassName, ': ', E.Message); ExitCode := 1 end end;
 end.
