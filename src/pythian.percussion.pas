@@ -34,7 +34,8 @@ uses
   pythian.automation;
 
 type
-  TPercussionKind = (pkKick, pkSnare, pkClosedHat);
+  TPercussionKind = (pkKick, pkSnare, pkClosedHat, pkOpenHat, pkClap,
+    pkTom, pkRim, pkRide);
   TPercussionSettings = record
     Kind: TPercussionKind;
     Gain: Double;
@@ -89,6 +90,11 @@ begin
     pkKick: Result := 36;
     pkSnare: Result := 38;
     pkClosedHat: Result := 42;
+    pkOpenHat: Result := 46;
+    pkClap: Result := 39;
+    pkTom: Result := 45;
+    pkRim: Result := 37;
+    pkRide: Result := 51;
   else
     raise EAudio.Create('Unsupported percussion kind');
   end;
@@ -127,6 +133,51 @@ begin
       Result.CutoffHz := Min(7000, ASampleRate * 0.4);
       Result.Pan := -0.15;
     end;
+    pkOpenHat:
+    begin
+      Result.Gain := 0.22;
+      Result.GateSeconds := 0.24;
+      Result.ReleaseSeconds := 0.14;
+      Result.ToneHz := 180;
+      Result.CutoffHz := Min(6200, ASampleRate * 0.4);
+      Result.Pan := -0.18;
+    end;
+    pkClap:
+    begin
+      Result.Gain := 0.34;
+      Result.GateSeconds := 0.12;
+      Result.ReleaseSeconds := 0.08;
+      Result.ToneHz := 340;
+      Result.CutoffHz := Min(1550, ASampleRate * 0.4);
+      Result.Pan := 0.14;
+    end;
+    pkTom:
+    begin
+      Result.Gain := 0.42;
+      Result.GateSeconds := 0.18;
+      Result.ReleaseSeconds := 0.08;
+      Result.ToneHz := 115;
+      Result.CutoffHz := Min(1400, ASampleRate * 0.4);
+      Result.Pan := -0.22;
+    end;
+    pkRim:
+    begin
+      Result.Gain := 0.30;
+      Result.GateSeconds := 0.032;
+      Result.ReleaseSeconds := 0.015;
+      Result.ToneHz := 480;
+      Result.CutoffHz := Min(2400, ASampleRate * 0.4);
+      Result.Pan := 0.20;
+    end;
+    pkRide:
+    begin
+      Result.Gain := 0.20;
+      Result.GateSeconds := 0.42;
+      Result.ReleaseSeconds := 0.28;
+      Result.ToneHz := 320;
+      Result.CutoffHz := Min(5200, ASampleRate * 0.4);
+      Result.Pan := 0.24;
+    end;
   end;
 end;
 
@@ -164,7 +215,7 @@ begin
   FRate := ASampleRate;
   FSettings := ASettings;
   SetLength(LZones, 1);
-  if ASettings.Kind = pkSnare then
+  if ASettings.Kind in [pkSnare, pkClap, pkRim, pkRide] then
   begin
     SetLength(LZones, 2);
   end;
@@ -180,7 +231,8 @@ begin
     LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.8;
     LVoice.Envelope.SustainLevel := 0.01;
     LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds;
-    if (ASettings.Kind = pkKick) or (LIndex = 1) then
+    if (ASettings.Kind in [pkKick, pkTom]) or
+      ((ASettings.Kind in [pkSnare, pkRim]) and (LIndex = 1)) then
     begin
       LVoice.Shape := wsSine;
       SetLength(LPoints, 1);
@@ -197,6 +249,20 @@ begin
         LPoints[2].Frame := Max(LPoints[1].Frame + 1, Round(ASampleRate * 0.075));
         LPoints[2].Value := ASettings.ToneHz;
       end
+      else if ASettings.Kind = pkTom then
+      begin
+        SetLength(LPoints, 2);
+        LPoints[0].Value := ASettings.ToneHz * 1.75;
+        LPoints[0].Transition := atExponential;
+        LPoints[1].Frame := Max(1, Round(ASampleRate * 0.06));
+        LPoints[1].Value := ASettings.ToneHz;
+      end
+      else if ASettings.Kind = pkRim then
+      begin
+        LVoice.Shape := wsTriangle;
+        LVoice.Gain := ASettings.Gain * 0.55;
+        LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.55;
+      end
       else
       begin
         LVoice.Gain := ASettings.Gain * 0.3;
@@ -204,17 +270,63 @@ begin
       FCurves[LIndex] := TAutomationCurve.Create(LPoints);
       LVoice.Automation.FrequencyHz := FCurves[LIndex];
     end
-    else if ASettings.Kind = pkClosedHat then
+    else if ASettings.Kind in [pkClosedHat, pkOpenHat] then
     begin
       LVoice.FilterKind := fkHighPass;
       LVoice.FilterModel := vfmBiquad;
       LVoice.BiquadKind := bkHighPass;
+      if ASettings.Kind = pkOpenHat then
+        LVoice.BiquadQ := 1.1;
+    end
+    else if ASettings.Kind = pkClap then
+    begin
+      LVoice.FilterModel := vfmBiquad;
+      LVoice.BiquadKind := bkBandPass;
+      if LIndex = 0 then
+      begin
+        LVoice.BiquadQ := 1.4;
+        LVoice.Envelope.DecaySeconds := 0.028;
+        LVoice.Gain := ASettings.Gain * 0.85;
+      end
+      else
+      begin
+        LVoice.BiquadQ := 0.85;
+        LVoice.Envelope.AttackSeconds := 0.012;
+        LVoice.Envelope.DecaySeconds := ASettings.GateSeconds;
+        LVoice.Gain := ASettings.Gain * 0.72;
+      end;
+    end
+    else if ASettings.Kind = pkRide then
+    begin
+      LVoice.FilterModel := vfmBiquad;
+      if LIndex = 0 then
+      begin
+        LVoice.BiquadKind := bkHighPass;
+        LVoice.BiquadQ := 0.9;
+        LVoice.Gain := ASettings.Gain * 0.78;
+      end
+      else
+      begin
+        LVoice.Shape := wsSquare;
+        LVoice.OscillatorQuality := oqPolynomial;
+        LVoice.BiquadKind := bkBandPass;
+        LVoice.BiquadQ := 3.2;
+        LVoice.Gain := ASettings.Gain * 0.28;
+        LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.65;
+        SetLength(LPoints, 1);
+        LPoints[0] := Default(TAutomationPoint);
+        LPoints[0].Value := Min(ASampleRate * 0.2, ASettings.ToneHz * 2.41);
+        FCurves[LIndex] := TAutomationCurve.Create(LPoints);
+        LVoice.Automation.FrequencyHz := FCurves[LIndex];
+      end;
     end
     else
     begin
       LVoice.FilterModel := vfmBiquad;
       LVoice.BiquadKind := bkBandPass;
       LVoice.BiquadQ := 0.7;
+      if ASettings.Kind = pkRim then
+        LVoice.BiquadQ := 2.4;
     end;
     LZones[LIndex] := Default(TInstrumentZone);
     LZones[LIndex].MinimumKey := LKey;

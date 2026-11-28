@@ -36,7 +36,8 @@ uses
 
 procedure Run;
 const
-  CNames: array[TPercussionKind] of String = ('kick', 'snare', 'hat');
+  CNames: array[TPercussionKind] of String = ('kick', 'snare', 'closed-hat',
+    'open-hat', 'clap', 'tom', 'rim', 'ride');
   CRate = 44100;
 var
   LKind: TPercussionKind;

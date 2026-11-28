@@ -112,6 +112,24 @@ type
     function FrameCost: Integer; override;
   end;
 
+  { Warm analog tanh saturation with post-saturation low-pass tone shaping,
+    auto output level compensation, and dry/wet mix. }
+  TDriveEffect = class(TAudioEffect)
+  private
+    FDriveGain: Double;
+    FOutputTrim: Double;
+    FMix: Double;
+    FToneCoeff: Double;
+    FStateLeft: Double;
+    FStateRight: Double;
+  public
+    constructor Create(const ASampleRate: Integer; const ADriveDb, AToneHz, AMix: Double);
+    procedure Reset; override;
+    procedure Process(const ALeft, ARight: Double;
+      out AOutputLeft, AOutputRight: Double); override;
+    function FrameCost: Integer; override;
+  end;
+
   { Owns effects after successful Add. Processing failure poisons the chain:
     earlier stages may have advanced, so Reset is required before reuse.
     Invalid input rejected before stages does not poison. Calls are not reentrant. }
@@ -316,6 +334,64 @@ end;
 function TStereoBalanceEffect.FrameCost: Integer;
 begin
   Result := 2;
+end;
+
+function SoftSatTanh(const X: Double): Double; inline;
+var
+  LExp: Double;
+begin
+  if X >= 10.0 then Exit(1.0);
+  if X <= -10.0 then Exit(-1.0);
+  LExp := Exp(2.0 * X);
+  Result := (LExp - 1.0) / (LExp + 1.0);
+end;
+
+constructor TDriveEffect.Create(const ASampleRate: Integer;
+  const ADriveDb, AToneHz, AMix: Double);
+var
+  LClampedHz: Double;
+begin
+  inherited Create(ASampleRate);
+  RequireFinite(ADriveDb, 'Drive dB');
+  RequireFinite(AToneHz, 'Drive tone Hz');
+  RequireFinite(AMix, 'Drive mix');
+  if (ADriveDb < 0) or (ADriveDb > 30) or (AToneHz < 100) or
+    (AToneHz >= ASampleRate * 0.5) or (AMix < 0) or (AMix > 1) then
+    raise EAudio.Create('Drive parameters outside bounds');
+  FDriveGain := Power(10.0, ADriveDb / 20.0);
+  FOutputTrim := 1.0 / Max(1.0, Sqrt(FDriveGain));
+  FMix := AMix;
+  LClampedHz := Min(AToneHz, ASampleRate * 0.45);
+  FToneCoeff := 1.0 - Exp(-2.0 * Pi * LClampedHz / ASampleRate);
+  Reset;
+end;
+
+procedure TDriveEffect.Reset;
+begin
+  FStateLeft := 0;
+  FStateRight := 0;
+end;
+
+procedure TDriveEffect.Process(const ALeft, ARight: Double;
+  out AOutputLeft, AOutputRight: Double);
+var
+  LWetL, LWetR: Double;
+begin
+  RequireFinite(ALeft, 'Drive input');
+  RequireFinite(ARight, 'Drive input');
+  LWetL := SoftSatTanh(ALeft * FDriveGain) * FOutputTrim;
+  LWetR := SoftSatTanh(ARight * FDriveGain) * FOutputTrim;
+  FStateLeft := FStateLeft + FToneCoeff * (LWetL - FStateLeft);
+  FStateRight := FStateRight + FToneCoeff * (LWetR - FStateRight);
+  if Abs(FStateLeft) < 1e-24 then FStateLeft := 0;
+  if Abs(FStateRight) < 1e-24 then FStateRight := 0;
+  AOutputLeft := ALeft * (1.0 - FMix) + FStateLeft * FMix;
+  AOutputRight := ARight * (1.0 - FMix) + FStateRight * FMix;
+end;
+
+function TDriveEffect.FrameCost: Integer;
+begin
+  Result := 4;
 end;
 
 constructor TEffectChain.Create(const ASampleRate: Integer);

@@ -70,7 +70,8 @@ function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
 
 implementation
 uses SysUtils, pythian.audio, pythian.bus, pythian.time, pythian.music.controls,
-  pythian.music.stream,
+  pythian.music.stream, pythian.wfc.instrumental.controls,
+  pythian.wfc.instrumental.policy,
   pythian.tools.studio.jobs, pythian.tools.studio.projects,
   pythian.tools.studio.instrumental.output, pythian.tools.studio.instrumental.config,
   pythian.tools.studio.form,
@@ -105,6 +106,12 @@ var
   LTailFrames: Int64;
   LClock: TIncrementalTempoClock;
   LExpression: TMusicalExpressions;
+  LControls: TMusicalPartControls;
+  LPolicies: TInstrumentalProviderPolicies;
+  LRoleNames: TLayerNames;
+  LTonic, LTonicBias: Integer;
+  LHasGraphControls, LHasExpression: Boolean;
+  LTotalCells: Int64;
 begin
   Result := nil;
   LStream := nil;
@@ -150,17 +157,52 @@ begin
     LOptions.TempoMicroseconds := AMaterial.TempoMicroseconds;
     LOptions.ContextBinding := AMaterial.ContextBinding;
     LExpression := nil;
+    LPolicies := nil;
+    LConfig := AMaterial.Config;
     if (AMaterial.Style = nil) and (ASettings.Find('controls') <> nil) then
     begin
-      LOptions.Controls := DecodeStudioMusicalControls(ASettings.Objects['controls']);
-      LOptions.Tonic := ASettings.Integers['tonic'];
-      LOptions.TonicBias := ASettings.Objects['controls'].Integers['tonic_bias'];
-      SetLength(LExpression, Length(ARoles) + Length(ADrums));
-      for I := 0 to High(LExpression) do
+      LControls := DecodeStudioMusicalControls(ASettings.Objects['controls']);
+      LTonic := ASettings.Get('tonic', 0);
+      LTonicBias := ASettings.Objects['controls'].Integers['tonic_bias'];
+      LHasGraphControls := LTonicBias <> 0;
+      LHasExpression := False;
+      for I := 0 to High(LControls) do
       begin
-        LExpression[I] := DefaultMusicalExpression;
-        if I < Length(LOptions.Controls) then
-          LExpression[I] := LOptions.Controls[I].Expression;
+        LHasGraphControls := LHasGraphControls or
+          (LControls[I].MinimumPitch <> 0) or
+          (LControls[I].MaximumPitch <> 127) or
+          (LControls[I].ActivityBias <> 0);
+        LHasExpression := LHasExpression or
+          (LControls[I].Expression.VelocityPercent <> 100) or
+          (LControls[I].Expression.GatePercent <> 100);
+      end;
+      if LHasExpression then
+      begin
+        SetLength(LExpression, Length(ARoles) + Length(ADrums));
+        for I := 0 to High(LExpression) do
+        begin
+          LExpression[I] := DefaultMusicalExpression;
+          if I < Length(LControls) then
+            LExpression[I] := LControls[I].Expression;
+        end;
+      end;
+      if LHasGraphControls then
+      begin
+        SetLength(LRoleNames, Length(ARoles));
+        for I := 0 to High(ARoles) do
+          LRoleNames[I] := ARoles[I].Name;
+        LTotalCells := InstrumentalStreamTotalCells(LOptions.MusicFrames,
+          StudioInstrumentalRate, LOptions.TicksPerQuarter, LOptions.StepTicks,
+          LOptions.TempoMicroseconds);
+        try
+          LPolicies := CompileInstrumentalScopedControls(LConfig, LRoleNames,
+            AMaterial.Context, 0, LTotalCells * LOptions.StepTicks,
+            LOptions.TicksPerQuarter, LOptions.StepTicks,
+            LTonic, LTonicBias, LControls, 'studio_controls', AProgress);
+        except
+          on E: EAudio do
+            raise EAudio.Create('Musical controls rejected: ' + E.Message);
+        end;
       end;
     end;
     if Length(AMaterial.Form) > 0 then
@@ -169,7 +211,6 @@ begin
     AdmitStudioInstrumentalOutputFrames(ACatalogRoot, LOptions.MusicFrames,
       LOptions.TailFrames);
     LOptions.Seed := ARequest.Arrays['seeds'].Int64s[0];
-    LConfig := AMaterial.Config;
     LModels := AMaterial.Models;
     LModelsJson := TJSONArray.Create;
     LMeta.Add('models', LModelsJson);
@@ -293,7 +334,8 @@ begin
     else
       LStream := TInstrumentalMusicStream.Create(LConfig, ARoles, ADrums,
         LOutput.Graph, LOptions, AMaterial.Context, LDecisions.Append,
-        AMaterial.Form, AMaterial.DomainProvider, nil, nil, LExpression);
+        AMaterial.Form, AMaterial.DomainProvider, nil, nil, LExpression,
+        LPolicies, AProgress);
     LMeta.Add('voice_lookahead_cells', LStream.VoiceLookaheadCells);
     LMeta.Add('context_lookahead_cells', LStream.ContextLookaheadCells);
     LMeta.Add('total_cells', LStream.TotalCells);

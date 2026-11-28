@@ -73,6 +73,7 @@ uses
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.jobs,
   pythian.tools.studio.live,
+  pythian.tools.studio.lattice,
   pythian.tools.studio.supervisor
   {$IFDEF MSWINDOWS}, Windows, WinSock2{$ELSE}, BaseUnix{$ENDIF};
 
@@ -926,7 +927,11 @@ end;
 
 function StaticAssetName(const APath: String): String;
 begin
-  if (APath = '/') or (APath = '/index.html') then
+  if APath = '/' then
+  begin
+    Exit('studio.html');
+  end;
+  if APath = '/index.html' then
   begin
     Exit('index.html');
   end;
@@ -1485,6 +1490,28 @@ begin
     begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := SaveStudioSong(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/lattice/solve') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := SolveStudioLatticeJSON(LBody);
+    end
+    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/lattice/render') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      RenderStudioLatticeWav(LBody, LJsonText, LHash);
+      SendResponse(ASocket, 200, 'audio/wav', LJsonText,
+        'Content-Disposition: attachment; filename="pythian-lattice.wav"'#13#10 +
+        'X-Pythian-Audio-Sha256: ' + LHash + #13#10);
+      Exit;
+    end
+    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/lattice/midi') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      ExportStudioLatticeMidi(LBody, LJsonText);
+      SendResponse(ASocket, 200, 'audio/midi', LJsonText,
+        'Content-Disposition: attachment; filename="pythian-lattice.mid"'#13#10);
+      Exit;
     end
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/clips') then
     begin

@@ -188,6 +188,8 @@ type
   end;
 
 function DefaultInstrumentalStreamOptions(const AMusicFrames: Int64): TInstrumentalStreamOptions;
+function InstrumentalStreamTotalCells(const AMusicFrames: Int64;
+  const ASampleRate, ATicksPerQuarter, AStepTicks, ATempoMicroseconds: Integer): Int64;
 
 implementation
 
@@ -302,6 +304,39 @@ begin
   Result.ArticulationLookaheadCells := MaximumMusicArticulationCells;
 end;
 
+function InstrumentalStreamTotalCells(const AMusicFrames: Int64;
+  const ASampleRate, ATicksPerQuarter, AStepTicks, ATempoMicroseconds: Integer): Int64;
+var
+  LMap: TTempoMap;
+  LTicks, LMaximumTicks: Integer;
+begin
+  ValidateAudioFormat(ASampleRate, 2);
+  if (ATicksPerQuarter < 1) or (AStepTicks < 1) or (ATempoMicroseconds < 1) or
+    (AMusicFrames < 0) then
+    raise EAudio.Create('Instrumental stream cell clock requires positive tempo/grid and nonnegative frames');
+  LMap := nil;
+  try
+    { Bracket only the requested clock span. A map extending to High(Integer)
+      ticks can overflow exact frame arithmetic for otherwise valid short plans. }
+    LMaximumTicks := (High(Integer) div AStepTicks) * AStepTicks;
+    LTicks := AStepTicks;
+    while True do
+    begin
+      FreeAndNil(LMap);
+      LMap := TTempoMap.Create(ATicksPerQuarter, LTicks,
+        [MakeTempoChange(0, ATempoMicroseconds)]);
+      if LMap.FrameAtTick(LTicks, ASampleRate) >= AMusicFrames then Break;
+      if LTicks = LMaximumTicks then
+        raise EAudio.Create('Requested music exceeds the supported tick extent');
+      LTicks := Min(Int64(LMaximumTicks), Int64(LTicks) * 2);
+    end;
+    LTicks := LMap.NextGridTick(AMusicFrames, ASampleRate, AStepTicks);
+    Result := LTicks div AStepTicks;
+  finally
+    LMap.Free;
+  end;
+end;
+
 constructor TInstrumentalMusicStream.Create(const AConfig: TWfcMusicVoicesGraphConfig;
   const ARoles: TInstrumentalRoles; const APercussion: TPercussionDefinitions;
   const AGraph: TBusGraph; const AOptions: TInstrumentalStreamOptions;
@@ -315,8 +350,7 @@ var
   LBindings: TInstrumentStreamBindings;
   LOptions: TInstrumentStreamOptions;
   LStreamConfig: TWfcMusicVoicesStreamConfig;
-  LMap: TTempoMap;
-  LTicks, LMaximumTicks: Integer;
+  LTicks: Integer;
   LIndex: Integer;
   LStates: Int64;
   LConstraint: TWfcSequenceTokenConstraint;
@@ -408,27 +442,9 @@ begin
   if FClock.Advance(AOptions.StepTicks, AOptions.TempoMicroseconds) < 1 then
     raise EAudio.Create('Musical stream cells must span at least one sample frame');
   FClock.Reset;
-  LMap := nil;
-  try
-    { Bracket only the requested clock span. A map extending to High(Integer)
-      ticks can overflow exact frame arithmetic for otherwise valid short plans. }
-    LMaximumTicks := (High(Integer) div AOptions.StepTicks) * AOptions.StepTicks;
-    LTicks := AOptions.StepTicks;
-    while True do
-    begin
-      FreeAndNil(LMap);
-      LMap := TTempoMap.Create(AOptions.TicksPerQuarter, LTicks,
-        [MakeTempoChange(0, AOptions.TempoMicroseconds)]);
-      if LMap.FrameAtTick(LTicks, AGraph.SampleRate) >= AOptions.MusicFrames then Break;
-      if LTicks = LMaximumTicks then
-        raise EAudio.Create('Requested music exceeds the supported tick extent');
-      LTicks := Min(Int64(LMaximumTicks), Int64(LTicks) * 2);
-    end;
-    LTicks := LMap.NextGridTick(AOptions.MusicFrames, AGraph.SampleRate, AOptions.StepTicks);
-    FTotalCells := LTicks div AOptions.StepTicks;
-  finally
-    LMap.Free;
-  end;
+  FTotalCells := InstrumentalStreamTotalCells(AOptions.MusicFrames, AGraph.SampleRate,
+    AOptions.TicksPerQuarter, AOptions.StepTicks, AOptions.TempoMicroseconds);
+  LTicks := FTotalCells * AOptions.StepTicks;
   if Length(FPolicies) > 0 then
     ValidateInstrumentalPolicies(FPolicies, FPolicyKeys, LPolicyModels, FTotalCells,
       FOptions.TicksPerQuarter, FOptions.StepTicks, AProgress);

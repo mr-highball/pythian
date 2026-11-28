@@ -187,7 +187,9 @@ var
   LIndex: Integer;
   LChannel: Integer;
 begin
-  FillChar(LActive, SizeOf(LActive), 0);
+  for LChannel := 0 to 15 do
+    for LIndex := 0 to 127 do
+      LActive[LChannel, LIndex] := False;
   for LIndex := 0 to High(FRows) do
   begin
     if FRows[LIndex].Priority = PriorityTempo then
@@ -356,6 +358,8 @@ var
   LOutput: TMidiBytes;
 
   procedure Drain;
+  var
+    LByteIndex: Integer;
   begin
     while LWriter.ReadBytes(MidiStreamBlockBytes, LBytes) do
     begin
@@ -363,7 +367,13 @@ var
       begin
         ExportError('stream exceeded the planned output length');
       end;
-      Move(LBytes[0], LOutput[LOffset], Length(LBytes));
+      {$ifdef pas2js}
+      for LByteIndex := 0 to High(LBytes) do
+        LOutput[LOffset + LByteIndex] := LBytes[LByteIndex];
+      {$else}
+      if Length(LBytes) > 0 then
+        Move(LBytes[0], LOutput[LOffset], Length(LBytes));
+      {$endif}
       Inc(LOffset, Length(LBytes));
     end;
   end;

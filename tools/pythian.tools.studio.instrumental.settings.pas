@@ -59,6 +59,7 @@ function CanonicalStudioInstrumentalConfig(const AConfig: TJSONObject): TJSONObj
 implementation
 
 uses SysUtils, pythian.audio, pythian.music.form, pythian.music.decisions,
+  pythian.instrument.recipe, pythian.instrument.catalog,
   pythian.tools.studio.form, pythian.tools.studio.sounds,
   pythian.tools.studio.instrumental.config;
 procedure Need(const ACondition: Boolean; const AMessage: String);
@@ -129,15 +130,26 @@ begin
 end;
 
 procedure ValidateStudioInstrumentNames(const ANames: TJSONArray);
-var I: Integer;
+var
+  I, J: Integer;
+  LCatalog: TInstrumentRecipes;
+  LOk: Boolean;
 begin
   Need((ANames <> nil) and (ANames.Count = 3), 'Choose three pitched instruments');
+  LCatalog := BuiltInInstrumentRecipes;
   for I := 0 to 2 do
   begin
     Need(ANames[I].JSONType = jtString, 'Instrument name must be text');
-    Need((ANames.Strings[I] = 'sine') or (ANames.Strings[I] = 'triangle') or
-      (ANames.Strings[I] = 'square') or (ANames.Strings[I] = 'saw'),
-      'Choose a supported instrument sound');
+    LOk := (ANames.Strings[I] = 'sine') or (ANames.Strings[I] = 'triangle') or
+      (ANames.Strings[I] = 'square') or (ANames.Strings[I] = 'saw');
+    if not LOk then
+      for J := 0 to High(LCatalog) do
+        if LCatalog[J].Id = ANames.Strings[I] then
+        begin
+          LOk := True;
+          Break;
+        end;
+    Need(LOk, 'Choose a supported instrument sound');
   end;
 end;
 

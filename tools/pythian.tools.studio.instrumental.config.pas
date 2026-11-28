@@ -50,7 +50,8 @@ function DecodeStudioPercussionSettings(const ARow: TJSONObject;
 
 implementation
 
-uses SysUtils, pythian.audio, pythian.synth, pythian.tools.studio.sounds;
+uses SysUtils, pythian.audio, pythian.synth, pythian.svf,
+  pythian.instrument.catalog, pythian.tools.studio.sounds;
 
 procedure Need(const ACondition: Boolean; const AMessage: String);
 begin
@@ -87,8 +88,28 @@ begin
   LZones[0].MinimumVelocity := 1;
   LZones[0].MaximumVelocity := 127;
   LZones[0].Voice := DefaultSynthVoice;
-  LZones[0].Voice.Gain := 0.14;
+  LZones[0].Voice.OscillatorQuality := oqPolynomial;
+  LZones[0].Voice.FilterModel := vfmSvf;
+  LZones[0].Voice.SvfKind := svfLowPass;
+  LZones[0].Voice.CutoffHz := 2200;
+  LZones[0].Voice.BiquadQ := 0.85;
+  LZones[0].Voice.Gain := 0.16;
   Result := LZones;
+end;
+
+function TryFindBuiltInPatch(const AName: String; out ARecipe: TInstrumentRecipe): Boolean;
+var
+  LCatalog: TInstrumentRecipes;
+  I: Integer;
+begin
+  LCatalog := BuiltInInstrumentRecipes;
+  for I := 0 to High(LCatalog) do
+    if LCatalog[I].Id = AName then
+    begin
+      ARecipe := CopyInstrumentRecipe(LCatalog[I]);
+      Exit(True);
+    end;
+  Result := False;
 end;
 
 function CreateStudioRecipeInstrument(const ATemplate: TInstrumentZones;
@@ -103,6 +124,16 @@ begin
   begin
     Need((APart >= 0) and (APart < 3), 'Choose a pitched part for its sound recipe');
     LRecipe := DecodeStudioInstrumentRecipe(ASettings.Objects['sound_design'].Arrays['instruments'][APart]);
+  end
+  else if TryFindBuiltInPatch(AName, LRecipe) then
+  begin
+    for I := 0 to High(LRecipe.Zones) do
+    begin
+      LRecipe.Zones[I].MinimumKey := 0;
+      LRecipe.Zones[I].MaximumKey := 127;
+      if AApplySound and (Length(LRecipe.Zones[I].Controls) = 0) then
+        LRecipe.Zones[I].Voice := ApplyMusicalSound(LRecipe.Zones[I].Voice, ASound, ASampleRate);
+    end;
   end
   else
   begin

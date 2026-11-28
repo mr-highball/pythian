@@ -53,7 +53,8 @@ implementation
 
 uses pythian.tools.effects.json, SysUtils, pythian.audio, pythian.text,
   pythian.automation, pythian.additive,
-  pythian.synth, pythian.source.wavetable, pythian.source.sample,
+  pythian.synth, pythian.svf, pythian.source.wavetable, pythian.source.sample,
+  pythian.source.karplus, pythian.source.unison,
   pythian.oscillator, pythian.biquad, pythian.filter,
   pythian.instrument.catalog, pythian.effects.catalog, pythian.effects,
   pythian.tools.json, pythian.time;
@@ -262,6 +263,19 @@ begin
       Result.Add('quality', Ord(ASource.SampleQuality));
       Result.Add('maximum_step', ASource.SampleMaximumStep);
     end;
+    iskKarplus:
+    begin
+      Result.Add('decay', ASource.Karplus.Decay);
+      Result.Add('brightness', ASource.Karplus.Brightness);
+      Result.Add('pluck_position', ASource.Karplus.PluckPosition);
+    end;
+    iskUnison:
+    begin
+      Result.Add('shape', Ord(ASource.Unison.Shape));
+      Result.Add('voices', ASource.Unison.Voices);
+      Result.Add('detune_cents', ASource.Unison.DetuneCents);
+      Result.Add('stereo_spread', ASource.Unison.StereoSpread);
+    end;
   else
     Result.Free;
     raise EAudio.Create('Unsupported sound source');
@@ -281,7 +295,7 @@ begin
   LObject := TJSONObject(AValue);
   LZone := DefaultInstrumentZoneRecipe;
   Result := LZone.Source;
-  Result.Kind := TInstrumentSourceKind(WholeValue(LObject.Find('kind'), 0, 5));
+  Result.Kind := TInstrumentSourceKind(WholeValue(LObject.Find('kind'), 0, Ord(High(TInstrumentSourceKind))));
   case Result.Kind of
     iskOscillator:
       ObjectValue(LObject, '|kind|', 1);
@@ -342,6 +356,21 @@ begin
       Result.SampleQuality := TSampleQuality(WholeValue(LObject.Find('quality'), 0, Ord(High(TSampleQuality))));
       Result.SampleMaximumStep := NumericValue(LObject.Find('maximum_step'), 0.001, 128);
     end;
+    iskKarplus:
+    begin
+      ObjectValue(LObject, '|kind|decay|brightness|pluck_position|', 4);
+      Result.Karplus.Decay := NumericValue(LObject.Find('decay'), 0.85, 0.9998);
+      Result.Karplus.Brightness := NumericValue(LObject.Find('brightness'), 0, 1);
+      Result.Karplus.PluckPosition := NumericValue(LObject.Find('pluck_position'), 0.05, 0.5);
+    end;
+    iskUnison:
+    begin
+      ObjectValue(LObject, '|kind|shape|voices|detune_cents|stereo_spread|', 5);
+      Result.Unison.Shape := TWaveShape(WholeValue(LObject.Find('shape'), 0, Ord(wsSquare)));
+      Result.Unison.Voices := WholeValue(LObject.Find('voices'), 1, MaximumUnisonVoices);
+      Result.Unison.DetuneCents := NumericValue(LObject.Find('detune_cents'), 0, 100);
+      Result.Unison.StereoSpread := NumericValue(LObject.Find('stereo_spread'), 0, 1);
+    end;
   end;
 end;
 
@@ -381,6 +410,11 @@ begin
             LZone.Voice.Envelope.ReleaseSeconds])]),
         'controls', LControls, 'gate', LGate]));
       LRows.Objects[I].Add('source', EncodeSource(LZone.Source));
+      if LZone.Voice.FilterModel in [vfmSvf, vfmLadder] then
+      begin
+        LRows.Objects[I].Objects['voice'].Add('svf_kind', Ord(LZone.Voice.SvfKind));
+        LRows.Objects[I].Objects['voice'].Add('ladder_drive', LZone.Voice.LadderDrive);
+      end;
       for J := 0 to High(LZone.Controls) do
       begin
         LControls.Add(TJSONObject.Create(['target', Ord(LZone.Controls[J].Target),
@@ -438,8 +472,17 @@ begin
     LArray := ArrayValue(LZone.Find('velocity'), 2, 2);
     Result.Zones[I].MinimumVelocity := WholeValue(LArray[0], 1, 127);
     Result.Zones[I].MaximumVelocity := WholeValue(LArray[1], Result.Zones[I].MinimumVelocity, 127);
-    LVoice := ObjectValue(LZone.Find('voice'),
-      '|shape|quality|gain|pan|cutoff_hz|filter_model|filter_kind|biquad_kind|q|gain_db|envelope|', 11);
+    Need((LZone.Find('voice') <> nil) and (LZone.Find('voice').JSONType = jtObject), 'Voice settings need an object');
+    if TJSONObject(LZone.Find('voice')).Count = 13 then
+    begin
+      LVoice := ObjectValue(LZone.Find('voice'),
+        '|shape|quality|gain|pan|cutoff_hz|filter_model|filter_kind|biquad_kind|q|gain_db|envelope|svf_kind|ladder_drive|', 13);
+      Result.Zones[I].Voice.SvfKind := TSvfKind(WholeValue(LVoice.Find('svf_kind'), 0, Ord(High(TSvfKind))));
+      Result.Zones[I].Voice.LadderDrive := NumericValue(LVoice.Find('ladder_drive'), MinimumLadderDrive, MaximumLadderDrive);
+    end
+    else
+      LVoice := ObjectValue(LZone.Find('voice'),
+        '|shape|quality|gain|pan|cutoff_hz|filter_model|filter_kind|biquad_kind|q|gain_db|envelope|', 11);
     Result.Zones[I].Voice.Shape := TWaveShape(WholeValue(LVoice.Find('shape'), 0, Ord(High(TWaveShape))));
     Result.Zones[I].Voice.OscillatorQuality := TOscillatorQuality(WholeValue(LVoice.Find('quality'), 0, Ord(High(TOscillatorQuality))));
     Result.Zones[I].Voice.Gain := NumericValue(LVoice.Find('gain'), 0, 1);

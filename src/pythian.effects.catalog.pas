@@ -34,7 +34,7 @@ uses
 type
   TCatalogEffect = (ceGain, ceLowPass, ceHighPass, ceBandPass, ceNotch,
     ceAllPass, cePeak, ceLowShelf, ceHighShelf, ceCompressor, ceLimiter,
-    ceDelay, ceReverb, ceBalance);
+    ceDelay, ceReverb, ceBalance, ceDrive, ceChorus);
   TEffectParameter = record
     Key: String;
     Caption: String;
@@ -81,11 +81,12 @@ function EffectDefinition(const AKind: TCatalogEffect): TEffectDefinition;
 const
   CKeys: array[TCatalogEffect] of String = ('gain', 'lowpass', 'highpass',
     'bandpass', 'notch', 'allpass', 'peak', 'lowshelf', 'highshelf',
-    'compressor', 'limiter', 'delay', 'reverb', 'balance');
+    'compressor', 'limiter', 'delay', 'reverb', 'balance', 'drive', 'chorus');
   CCaptions: array[TCatalogEffect] of String = ('Gain', 'Low-pass filter',
     'High-pass filter', 'Band-pass filter', 'Notch filter', 'All-pass filter',
     'Peaking EQ', 'Low shelf', 'High shelf', 'Compressor', 'Limiter',
-    'Echo / modulated delay', 'Reverb', 'Stereo balance');
+    'Echo / modulated delay', 'Reverb', 'Stereo balance', 'Warm drive',
+    'Stereo chorus');
   CPurposes: array[TCatalogEffect] of String = (
     'Make the passage louder or quieter.', 'Soften highs above the cutoff.',
     'Remove lows below the cutoff.', 'Keep a band around the chosen frequency.',
@@ -96,7 +97,9 @@ const
     'Keep peaks below a chosen ceiling.',
     'Add echoes. Modulation gently moves their timing; zero depth keeps it steady.',
     'Add a diffuse room-like tail. Decay controls its feedback, not a measured room.',
-    'Balance existing stereo channels: -1 left, 0 unchanged, 1 right. No boost or mono fold.');
+    'Balance existing stereo channels: -1 left, 0 unchanged, 1 right. No boost or mono fold.',
+    'Add warm harmonic saturation with post-drive tone softening.',
+    'Thicken and widen stereo space using opposed modulated short delays.');
   CFilters: array[ceLowPass..ceHighShelf] of TBiquadKind = (bkLowPass,
     bkHighPass, bkBandPass, bkNotch, bkAllPass, bkPeak, bkLowShelf, bkHighShelf);
 var
@@ -189,6 +192,18 @@ begin
           Parameter('width', 'Stereo width (0–1)', 0, 1, 1);
           Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.3);
         end;
+      ceDrive:
+        begin
+          Parameter('drive_db', 'Drive (0–30 dB)', 0, 30, 8);
+          Parameter('tone_hz', 'Tone cutoff (Hz)', 300, 18000, 3200);
+          Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.6);
+        end;
+      ceChorus:
+        begin
+          Parameter('rate_hz', 'LFO speed (Hz)', 0.05, 6, 0.55);
+          Parameter('depth_ms', 'Modulation depth (ms)', 0.5, 10, 3.2);
+          Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.45);
+        end;
     end;
   end;
   Result := LDefinition;
@@ -216,7 +231,7 @@ var
   LMaximumHz: Double;
 begin
   Result := AParameter.Maximum;
-  if (AParameter.Key = 'frequency_hz') and (ASampleRate > 0) then
+  if ((AParameter.Key = 'frequency_hz') or (AParameter.Key = 'tone_hz')) and (ASampleRate > 0) then
   begin
     BiquadFrequencyBounds(ASampleRate, LMinimumHz, LMaximumHz);
     Result := Min(Result, LMaximumHz);

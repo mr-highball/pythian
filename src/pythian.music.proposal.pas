@@ -285,8 +285,11 @@ var
   LPattern: TPitchPattern;
   LFrame: TChordFrame;
   LClasses: TPitchClassWeights;
+  LBassClasses: TPitchClassWeights;
   LBandMax, LBandCell: array[0..2] of Double;
   LFeature: TAudioFeature;
+  LHarmFeat, LBassFeat: TAudioFeature;
+  LUseSep: Boolean;
   LFirst: Integer;
   LLast: Integer;
   LCell: Integer;
@@ -296,6 +299,8 @@ var
   LCount: Integer;
   LChosen: Integer;
   LBest: Integer;
+  LBassBest: Integer;
+  LLeadBest: Integer;
   LStart: Integer;
   LEnd: Integer;
   LOwnedStart: Integer;
@@ -303,18 +308,26 @@ var
   LOverlap: Integer;
   LWeight: Double;
   LPower: Double;
+  LBassPower: Double;
   LMaximumRms: Double;
   LRms: Double;
   LFlux: Double;
+  LBassFlux: Double;
   LTotal: Double;
   LMaximum: Double;
+  LBassTotal: Double;
+  LBassMax: Double;
   LVelocity: Integer;
+  LBassVel: Integer;
   LLead: Integer;
   LBass: Integer;
   LSelected: array[0..11] of Boolean;
   LOnset: Boolean;
+  LBassOnset: Boolean;
   LPeriodic: Boolean;
-  procedure Voice(const AIndex: Integer; const APitches: array of Integer);
+  LDrumRatio: Double;
+  procedure Voice(const AIndex: Integer; const APitches: array of Integer;
+    const AVel: Integer; const ARoleOnset: Boolean);
   var
     P: Integer;
   begin
@@ -323,9 +336,9 @@ var
     for P := 0 to High(APitches) do
     begin
       LFrame[AIndex].Tones[P].Pitch := APitches[P];
-      LFrame[AIndex].Tones[P].Velocity := LVelocity;
+      LFrame[AIndex].Tones[P].Velocity := AVel;
     end;
-    if (LCell > 0) and LResult.Known[LCell - 1] and not LOnset and
+    if (LCell > 0) and LResult.Known[LCell - 1] and not ARoleOnset and
       SameTones(LFrame[AIndex].Tones, LResult.Frames[LCell - 1][AIndex].Tones) then
     begin
       LFrame[AIndex].Action := caHold;
@@ -349,6 +362,11 @@ begin
   begin
     LMaximumRms := Max(LMaximumRms, AObservations.Features[I].Rms);
   end;
+  LUseSep := AObservations.HasSeparatedFeatures and
+    (AObservations.PercussiveRatio >= 0.10) and
+    (Length(AObservations.HarmonicFeatures) = Length(AObservations.Features)) and
+    (Length(AObservations.BassFeatures) = Length(AObservations.Features)) and
+    (Length(AObservations.PercussiveBands) = 3);
   for J := 0 to 2 do
   begin
     LBandMax[J] := 0;
@@ -357,7 +375,10 @@ begin
     begin
       RequireFinite(AObservations.Bands[J].PositiveFlux[I], 'Band flux');
       Need(AObservations.Bands[J].PositiveFlux[I] >= 0, 'Band flux must be nonnegative');
-      LBandMax[J] := Max(LBandMax[J], AObservations.Bands[J].PositiveFlux[I]);
+      if LUseSep and (Length(AObservations.PercussiveBands[J].PositiveFlux) = Length(AObservations.Features)) then
+        LBandMax[J] := Max(LBandMax[J], AObservations.PercussiveBands[J].PositiveFlux[I])
+      else
+        LBandMax[J] := Max(LBandMax[J], AObservations.Bands[J].PositiveFlux[I]);
     end;
   end;
   Need((AObservations.Bands[0].LowerHz = 0) and (AObservations.Bands[0].UpperHz = 200) and
@@ -400,9 +421,12 @@ begin
       LStart := LClock.FrameAtTick(LCell * PitchPatternStepTicks, ASampleRate, frCeiling);
       LEnd := LClock.FrameAtTick((LCell + 1) * PitchPatternStepTicks, ASampleRate, frCeiling);
       LClasses := Default(TPitchClassWeights);
+      LBassClasses := Default(TPitchClassWeights);
       LPower := 0;
+      LBassPower := 0;
       LWeight := 0;
       LFlux := 0;
+      LBassFlux := 0;
       for J := 0 to 2 do
       begin
         LBandCell[J] := 0;
@@ -412,20 +436,36 @@ begin
       for I := LFirst to LLast do
       begin
         LFeature := AObservations.Features[I];
+        if LUseSep then
+        begin
+          LHarmFeat := AObservations.HarmonicFeatures[I];
+          LBassFeat := AObservations.BassFeatures[I];
+        end
+        else
+        begin
+          LHarmFeat := LFeature;
+          LBassFeat := LFeature;
+        end;
         LOwnedStart := Max(LStart, LFeature.StartFrame);
         LOwnedEnd := Min(LEnd, Min(ASourceFrames,
           LFeature.StartFrame + AObservations.AnalysisOptions.HopFrames));
         LOverlap := Max(0, LOwnedEnd - LOwnedStart);
         LWeight := LWeight + LOverlap;
         LPower := LPower + Sqr(LFeature.Rms) * LOverlap;
+        LBassPower := LBassPower + Sqr(LBassFeat.Rms) * LOverlap;
         for J := 0 to 11 do
         begin
-          LClasses[J] := LClasses[J] + LFeature.Chroma[J] * LOverlap;
+          LClasses[J] := LClasses[J] + LHarmFeat.Chroma[J] * LOverlap;
+          LBassClasses[J] := LBassClasses[J] + LBassFeat.Chroma[J] * LOverlap;
         end;
-        LFlux := Max(LFlux, LFeature.Flux);
+        LFlux := Max(LFlux, LHarmFeat.Flux);
+        LBassFlux := Max(LBassFlux, LBassFeat.Flux);
         for J := 0 to 2 do
         begin
-          LBandCell[J] := Max(LBandCell[J], AObservations.Bands[J].PositiveFlux[I]);
+          if LUseSep and (Length(AObservations.PercussiveBands[J].PositiveFlux) = Length(AObservations.Features)) then
+            LBandCell[J] := Max(LBandCell[J], AObservations.PercussiveBands[J].PositiveFlux[I])
+          else
+            LBandCell[J] := Max(LBandCell[J], AObservations.Bands[J].PositiveFlux[I]);
         end;
       end;
       LRms := 0;
@@ -443,6 +483,9 @@ begin
       LTotal := 0;
       LMaximum := 0;
       LBest := 0;
+      LBassTotal := 0;
+      LBassMax := 0;
+      LBassBest := 0;
       for J := 0 to 11 do
       begin
         LTotal := LTotal + LClasses[J];
@@ -451,11 +494,20 @@ begin
           LMaximum := LClasses[J];
           LBest := J;
         end;
+        LBassTotal := LBassTotal + LBassClasses[J];
+        if LBassClasses[J] > LBassMax then
+        begin
+          LBassMax := LBassClasses[J];
+          LBassBest := J;
+        end;
       end;
       if (LTotal <= 0) or (LMaximum / LTotal < 0.12) then
       begin
         Continue;
       end;
+      if (not LUseSep) or (LBassTotal <= 0) or (LBassMax / LBassTotal < 0.16) or
+        (LBassPower < LPower * 0.08) then
+        LBassBest := LBest;
       LVelocity := 48;
       if LRms >= LMaximumRms * 0.35 then
       begin
@@ -465,8 +517,30 @@ begin
       begin
         LVelocity := 112;
       end;
+      LBassVel := LVelocity;
+      if LUseSep and (LMaximumRms > 0) and (LWeight > 0) then
+      begin
+        if Sqrt(LBassPower / LWeight) >= LMaximumRms * 0.55 then
+          LBassVel := 112
+        else if Sqrt(LBassPower / LWeight) >= LMaximumRms * 0.25 then
+          LBassVel := 80
+        else
+          LBassVel := 48;
+      end;
       LOnset := LFlux >= 0.12;
-      LLead := 72 + LBest;
+      LBassOnset := LOnset;
+      if LUseSep and (LBassPower >= LPower * 0.08) then
+        LBassOnset := LBassFlux >= 0.14;
+      // Distinct spectral lead tone if a strong upper pitch class differs from bass root
+      LLeadBest := LBest;
+      if LUseSep then
+      begin
+        for J := 0 to 11 do
+          if (J <> LBassBest) and (LClasses[J] >= LMaximum * 0.55) and
+            ((LLeadBest = LBassBest) or (LClasses[J] > LClasses[LLeadBest])) then
+            LLeadBest := J;
+      end;
+      LLead := 72 + LLeadBest;
       LPeriodic := (LCell < Length(LPattern)) and (LPattern[LCell].Kind = pskPitch);
       LResult.PitchOrigins[LCell] := mppSpectral;
       if LPeriodic then
@@ -475,11 +549,11 @@ begin
         LOnset := LOnset or LPattern[LCell].Attack;
         LResult.PitchOrigins[LCell] := mppPeriodic;
       end;
-      LBass := 36 + LBest;
+      LBass := 36 + LBassBest;
       LFrame := nil;
       SetLength(LFrame, 3);
-      Voice(0, [LBass]);
-      Voice(2, [LLead]);
+      Voice(0, [LBass], LBassVel, LBassOnset);
+      Voice(2, [LLead], LVelocity, LOnset);
       for J := 0 to 11 do
       begin
         LSelected[J] := False;
@@ -521,7 +595,13 @@ begin
       begin
         if (LBandMax[J] > 0) and (LBandCell[J] >= LBandMax[J] * 0.2) then
         begin
-          LResult.Drums[LCell][J] := 80;
+          LDrumRatio := Min(1.0, LBandCell[J] / LBandMax[J]);
+          if LDrumRatio >= 0.72 then
+            LResult.Drums[LCell][J] := 112
+          else if LDrumRatio >= 0.38 then
+            LResult.Drums[LCell][J] := 84
+          else
+            LResult.Drums[LCell][J] := 56;
         end;
       end;
     end;

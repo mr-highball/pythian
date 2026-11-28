@@ -38,7 +38,8 @@ function FindInstrumentRecipe(const ARecipes: TInstrumentRecipes;
 
 implementation
 
-uses pythian.audio, pythian.oscillator;
+uses pythian.audio, pythian.oscillator, pythian.synth, pythian.svf,
+  pythian.automation;
 
 function NewRecipe(const AId, ACaption: String): TInstrumentRecipe;
 begin
@@ -55,7 +56,7 @@ function BuiltInInstrumentRecipes: TInstrumentRecipes;
 var I: Integer;
 begin
   Result := nil;
-  SetLength(Result, 8);
+  SetLength(Result, 14);
   Result[0] := NewRecipe('sub-bass', 'Sub bass');
   with Result[0].Zones[0] do
   begin
@@ -162,6 +163,160 @@ begin
     Zones[2].MinimumVelocity := 96;
     Zones[2].Voice.Shape := wsSine;
     Zones[2].Voice.Pan := 0.2;
+  end;
+  // 8: Analog Bass (PolyBLEP Saw + 4-Pole Resonant Ladder + Filter Pluck Envelope)
+  Result[8] := NewRecipe('analog-bass', 'Warm analog bass');
+  with Result[8].Zones[0] do
+  begin
+    Voice.Shape := wsSaw;
+    Voice.OscillatorQuality := oqPolynomial;
+    Voice.Gain := 0.24;
+    Voice.FilterModel := vfmLadder;
+    Voice.CutoffHz := 780;
+    Voice.BiquadQ := 3.6;
+    Voice.LadderDrive := 1.9;
+    Voice.Envelope.AttackSeconds := 0.005;
+    Voice.Envelope.DecaySeconds := 0.24;
+    Voice.Envelope.SustainLevel := 0.55;
+    Voice.Envelope.ReleaseSeconds := 0.11;
+    SetLength(Controls, 1);
+    Controls[0].Target := ictCutoffHz;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 3);
+    Controls[0].Curve.Points[0].Seconds := 0.0;
+    Controls[0].Curve.Points[0].Value := 2400;
+    Controls[0].Curve.Points[0].Transition := atExponential;
+    Controls[0].Curve.Points[1].Seconds := 0.16;
+    Controls[0].Curve.Points[1].Value := 620;
+    Controls[0].Curve.Points[1].Transition := atLinear;
+    Controls[0].Curve.Points[2].Seconds := 0.80;
+    Controls[0].Curve.Points[2].Value := 420;
+    Controls[0].Curve.Points[2].Transition := atHold;
+  end;
+  // 9: Warm Unison Pad (5-voice stereo PolyBLEP supersaw + SVF LP + slow filter LFO)
+  Result[9] := NewRecipe('unison-pad', 'Warm unison pad');
+  with Result[9].Zones[0] do
+  begin
+    Source.Kind := iskUnison;
+    Source.Unison.Shape := wsSaw;
+    Source.Unison.Voices := 5;
+    Source.Unison.DetuneCents := 20;
+    Source.Unison.StereoSpread := 0.82;
+    Voice.Gain := 0.16;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 1650;
+    Voice.BiquadQ := 1.25;
+    Voice.Envelope.AttackSeconds := 0.14;
+    Voice.Envelope.DecaySeconds := 0.40;
+    Voice.Envelope.SustainLevel := 0.72;
+    Voice.Envelope.ReleaseSeconds := 0.45;
+    SetLength(Controls, 1);
+    Controls[0].Target := ictCutoffHz;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickLfo;
+    Controls[0].Curve.LfoHz := 0.35;
+    Controls[0].Curve.Scale := 650;
+    Controls[0].Curve.Offset := 1650;
+  end;
+  // 10: Plucked String (Karplus-Strong physical model + gentle SVF body warmth)
+  Result[10] := NewRecipe('plucked-string', 'Acoustic plucked string');
+  with Result[10].Zones[0] do
+  begin
+    Source.Kind := iskKarplus;
+    Source.Karplus.Decay := 0.995;
+    Source.Karplus.Brightness := 0.62;
+    Source.Karplus.PluckPosition := 0.26;
+    Voice.Gain := 0.28;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 5400;
+    Voice.BiquadQ := 0.75;
+    Voice.Envelope.AttackSeconds := 0.002;
+    Voice.Envelope.DecaySeconds := 0.45;
+    Voice.Envelope.SustainLevel := 0.65;
+    Voice.Envelope.ReleaseSeconds := 0.22;
+  end;
+  // 11: Electric Piano (PM bell tine + gentle stereo vibrato + warm SVF)
+  Result[11] := NewRecipe('electric-piano', 'Electric piano');
+  with Result[11].Zones[0] do
+  begin
+    Source.Kind := iskPm;
+    Source.ModulatorRatio := 1.0;
+    Source.ModulationDepth := 1.15;
+    Voice.Gain := 0.21;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 2600;
+    Voice.BiquadQ := 0.85;
+    Voice.Envelope.AttackSeconds := 0.004;
+    Voice.Envelope.DecaySeconds := 0.45;
+    Voice.Envelope.SustainLevel := 0.32;
+    Voice.Envelope.ReleaseSeconds := 0.28;
+    SetLength(Controls, 1);
+    Controls[0].Target := ictPan;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickLfo;
+    Controls[0].Curve.LfoHz := 3.2;
+    Controls[0].Curve.Scale := 0.28;
+    Controls[0].Curve.Offset := 0;
+  end;
+  // 12: Acid Lead (3-voice PolyBLEP unison square/saw + resonant Ladder sweep)
+  Result[12] := NewRecipe('acid-lead', 'Resonant analog lead');
+  with Result[12].Zones[0] do
+  begin
+    Source.Kind := iskUnison;
+    Source.Unison.Shape := wsSaw;
+    Source.Unison.Voices := 3;
+    Source.Unison.DetuneCents := 11;
+    Source.Unison.StereoSpread := 0.55;
+    Voice.Gain := 0.19;
+    Voice.FilterModel := vfmLadder;
+    Voice.CutoffHz := 1400;
+    Voice.BiquadQ := 5.8;
+    Voice.LadderDrive := 1.65;
+    Voice.Envelope.AttackSeconds := 0.008;
+    Voice.Envelope.DecaySeconds := 0.22;
+    Voice.Envelope.SustainLevel := 0.58;
+    Voice.Envelope.ReleaseSeconds := 0.16;
+    SetLength(Controls, 1);
+    Controls[0].Target := ictCutoffHz;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 2);
+    Controls[0].Curve.Points[0].Seconds := 0.0;
+    Controls[0].Curve.Points[0].Value := 3600;
+    Controls[0].Curve.Points[0].Transition := atExponential;
+    Controls[0].Curve.Points[1].Seconds := 0.24;
+    Controls[0].Curve.Points[1].Value := 950;
+    Controls[0].Curve.Points[1].Transition := atHold;
+  end;
+  // 13: Lo-Fi Keys (3-voice detuned triangle unison + warm SVF LP + subtle tape pitch drift)
+  Result[13] := NewRecipe('lofi-keys', 'Lo-fi tape keys');
+  with Result[13].Zones[0] do
+  begin
+    Source.Kind := iskUnison;
+    Source.Unison.Shape := wsTriangle;
+    Source.Unison.Voices := 3;
+    Source.Unison.DetuneCents := 14;
+    Source.Unison.StereoSpread := 0.65;
+    Voice.Gain := 0.22;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 1350;
+    Voice.BiquadQ := 0.95;
+    Voice.Envelope.AttackSeconds := 0.012;
+    Voice.Envelope.DecaySeconds := 0.36;
+    Voice.Envelope.SustainLevel := 0.42;
+    Voice.Envelope.ReleaseSeconds := 0.30;
+    SetLength(Controls, 1);
+    Controls[0].Target := ictPitchCents;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickLfo;
+    Controls[0].Curve.LfoHz := 1.6;
+    Controls[0].Curve.Scale := 14;
+    Controls[0].Curve.Offset := 0;
   end;
 end;
 

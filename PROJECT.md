@@ -47,7 +47,14 @@ either precursor source directory. Phanes was removed after the
 [extraction and consumer audit](docs/REFERENCE-REMOVAL.md); its application assets
 are not library inputs. WFC and Athena remain pinned submodules.
 
-Current accepted WFC pin: `d0c04d2756c9ea1f0e4cc057a1d9d73b633d2bc2`, on separate
+Current accepted WFC pin: `f82b07dba385444e3be1ef062323795584bed3fa` on reconciled
+upstream `master` (`https://github.com/mr-highball/wfc`). Upstream `master` now
+integrates all prior `codex/pythian-*` commits plus generic per-axis wrapping
+(`WrapX`/`WrapY`/`WrapZ`, `SetWrapAxes`), semantic axis names (`SetAxisNames`),
+`PassLabelAt`, and read-only topology/cell introspection (`src/wfc_inspect.pas`).
+No dependency source is edited inside Pythian's checkout.
+
+Previous accepted WFC pin: `d0c04d2756c9ea1f0e4cc057a1d9d73b633d2bc2`, on separate
 unmerged branch `codex/pythian-projected-domains`. It adds opt-in known-domain
 preparation through shared primary graph compilation, temporal propagation and
 binary arc support. All five [upstream CI67 jobs](https://github.com/mr-highball/wfc/actions/runs/41284525161)

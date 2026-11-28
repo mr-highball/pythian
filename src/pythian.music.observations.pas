@@ -57,6 +57,13 @@ type
     MeanCentroidHz: Double;
     MinimumRms: Double;
     MaximumRms: Double;
+    { Optional HPSS-separated harmonic/bass/percussive feature streams for
+      role-aware proposal extraction without mix cross-talk. }
+    HasSeparatedFeatures: Boolean;
+    PercussiveRatio: Double;
+    HarmonicFeatures: TAudioFeatures;
+    BassFeatures: TAudioFeatures;
+    PercussiveBands: TAudioBandSeriesArray;
   end;
 
 { Experimental measurements, never admitted notes, roles or key truth.
@@ -69,7 +76,37 @@ function MeasureMusicalObservations(const AClip: TAudioClip;
 
 implementation
 
-uses Math, pythian.onset, pythian.resample, pythian.beat;
+uses Math, pythian.onset, pythian.resample, pythian.beat,
+  pythian.separation, pythian.biquad;
+
+function LowPassBassClip(const ASource: TAudioClip): TAudioClip;
+var
+  LFilter: TBiquadFilter;
+  LSet: TBiquadSettings;
+  LSamples: TAudioSamples;
+  I: Integer;
+  LVal: Double;
+begin
+  LSet := DefaultBiquadSettings;
+  LSet.Kind := bkLowPass;
+  LSet.FrequencyHz := Min(260.0, ASource.SampleRate * 0.4);
+  LSet.Q := 0.707;
+  LFilter := TBiquadFilter.Create(ASource.SampleRate, LSet, 1);
+  try
+    SetLength(LSamples, ASource.FrameCount);
+    for I := 0 to ASource.FrameCount - 1 do
+    begin
+      if ASource.Channels = 2 then
+        LVal := 0.5 * (ASource.SampleAt(I, 0) + ASource.SampleAt(I, 1))
+      else
+        LVal := ASource.SampleAt(I, 0);
+      LSamples[I] := LFilter.Process(LVal);
+    end;
+    Result := TAudioClip.Create(ASource.SampleRate, 1, LSamples);
+  finally
+    LFilter.Free;
+  end;
+end;
 
 function MeasureMusicalObservations(const AClip: TAudioClip;
   const AProgress: TWorkProgressCallback): TMusicalObservations;
@@ -87,6 +124,13 @@ var
   LWeight: Double;
   LWeightSum: Double;
   LBandAnalysis: TAudioBandAnalysis;
+  LHpssOpts: THarmonicPercussiveOptions;
+  LHpss: THarmonicPercussive;
+  LBassClip: TAudioClip;
+  LPercBands: TAudioBandAnalysis;
+  LPercEnergy, LHarmEnergy: Double;
+  LHpssFrame: Integer;
+  LPlanOk: Boolean;
 begin
   if (AClip = nil) then
   begin
@@ -122,6 +166,52 @@ begin
   if LWeightSum > 0 then
   begin
     LResult.MeanCentroidHz := LResult.MeanCentroidHz / LWeightSum;
+  end;
+  // Run HPSS + low-band bass separation for role-clean harmony, bass & drums
+  if AClip.FrameCount >= 4096 then
+  begin
+    LHpssOpts := DefaultHarmonicPercussiveOptions;
+    LHpssOpts.WindowFrames := 1024;
+    LHpssOpts.HopFrames := 512;
+    LHpssOpts.HarmonicMedianFrames := 9;
+    LHpssOpts.PercussiveMedianBins := 9;
+    LPlanOk := True;
+    try
+      PlanHarmonicPercussive(AClip.FrameCount, AClip.Channels, LHpssOpts);
+    except
+      on EAudio do LPlanOk := False;
+    end;
+    if LPlanOk then
+    begin
+      LHpss := THarmonicPercussive.Create(AClip, LHpssOpts, AProgress);
+      LBassClip := nil;
+      try
+        LHarmEnergy := 0;
+        LPercEnergy := 0;
+        for LHpssFrame := 0 to LHpss.Harmonic.FrameCount - 1 do
+        begin
+          LHarmEnergy := LHarmEnergy + Sqr(LHpss.Harmonic.SampleAt(LHpssFrame, 0));
+          LPercEnergy := LPercEnergy + Sqr(LHpss.Percussive.SampleAt(LHpssFrame, 0));
+        end;
+        if (LHarmEnergy + LPercEnergy) > 1e-12 then
+          LResult.PercussiveRatio := Sqrt(LPercEnergy / (LHarmEnergy + LPercEnergy))
+        else
+          LResult.PercussiveRatio := 0;
+        LResult.HarmonicFeatures := AnalyzeAudio(LHpss.Harmonic, LResult.AnalysisOptions, AProgress);
+        LBassClip := LowPassBassClip(LHpss.Harmonic);
+        LResult.BassFeatures := AnalyzeAudio(LBassClip, LResult.AnalysisOptions, AProgress);
+        LPercBands := AnalyzeAudioBands(LHpss.Percussive, LResult.AnalysisOptions,
+          [0, 200, 2000, AClip.SampleRate / 2], AProgress);
+        LResult.PercussiveBands := LPercBands.Bands;
+        LResult.HasSeparatedFeatures :=
+          (Length(LResult.HarmonicFeatures) = Length(LResult.Features)) and
+          (Length(LResult.BassFeatures) = Length(LResult.Features)) and
+          (Length(LResult.PercussiveBands) = 3);
+      finally
+        LBassClip.Free;
+        LHpss.Free;
+      end;
+    end;
   end;
   LFrames := Min(AClip.FrameCount, AClip.SampleRate * MusicalPitchSeconds);
   SetLength(LResult.ChannelPitches, AClip.Channels);

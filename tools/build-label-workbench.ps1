@@ -95,7 +95,10 @@ $studioScriptPath = Join-Path $webRoot 'studio.js'
 Remove-Item -LiteralPath $studioScriptPath -Force -ErrorAction SilentlyContinue
 $studioCompilerArguments = @(
   '-B', '-Tbrowser', '-Mdelphi', '-Jc', "-Ji$RtlJavascript",
-  "-Fu$RtlSource", "-Fu$(Join-Path $repositoryRoot 'src')", "-Fu$(Join-Path $repositoryRoot 'tools')", "-FU$unitRoot", "-FE$webRoot", $studioProgram
+  "-Fu$RtlSource", "-Fu$(Join-Path $repositoryRoot 'src')",
+  "-Fu$(Join-Path $repositoryRoot 'adapters/wfc')",
+  "-Fu$(Join-Path $repositoryRoot 'vendor/wfc/src')",
+  "-Fu$(Join-Path $repositoryRoot 'tools')", "-FU$unitRoot", "-FE$webRoot", $studioProgram
 )
 & $Compiler @studioCompilerArguments
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

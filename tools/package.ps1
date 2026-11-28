@@ -87,6 +87,7 @@ Copy-Item -LiteralPath (Join-Path $projectRoot 'packaging/PROVENANCE.md') -Desti
 $exampleRoot = Join-Path $stage 'examples'
 New-Item -ItemType Directory -Path $exampleRoot | Out-Null
 Copy-Item -LiteralPath (Join-Path $projectRoot 'examples/pythian.example.core.lpr') -Destination $exampleRoot
+Copy-Item -LiteralPath (Join-Path $projectRoot 'examples/pythian.example.synth.lpr') -Destination $exampleRoot
 Copy-Item -LiteralPath (Join-Path $projectRoot 'examples/pythian.example.notes.lpr') -Destination $exampleRoot
 Copy-Item -LiteralPath (Join-Path $projectRoot 'examples/pythian.example.midi.stream.lpr') -Destination $exampleRoot
 Copy-Item -LiteralPath (Join-Path $projectRoot 'examples/pythian.example.instrument.lpr') -Destination $exampleRoot
@@ -126,6 +127,7 @@ if ($WithWfc) {
   Copy-Item -LiteralPath (Join-Path $projectRoot 'tests/pythian.tests.musical.composition.lpr') -Destination $testRoot
   Copy-Item -LiteralPath (Join-Path $projectRoot 'tests/pythian.tests.instrumental.unguided.lpr') -Destination $testRoot
   Copy-Item -LiteralPath (Join-Path $projectRoot 'tests/pythian.tests.instrumental.density.lpr') -Destination $testRoot
+  Copy-Item -LiteralPath (Join-Path $projectRoot 'tests/pythian.tests.wfc.lattice.music.lpr') -Destination $testRoot
   Copy-Item -LiteralPath (Join-Path $projectRoot 'docs/CALLER-PROVIDERS.md') -Destination $docRoot
   Copy-Item -LiteralPath (Join-Path $projectRoot 'examples/pythian.example.events.lpr') -Destination $exampleRoot
   $toolRoot = Join-Path $stage 'tools'
@@ -226,8 +228,15 @@ function Test-NativeConsumer([string]$Name, [string]$Prefix, [string]$BaseGain,
   )
   for ($case = 0; $case -lt $failures.Count; $case++) {
     $arguments = $failures[$case].Arguments
-    & $consumer @arguments > ($Prefix + '-reject-' + $case + '.log') 2>&1
-    if ($LASTEXITCODE -eq 0) { throw "Bad input/output accepted: $Prefix case $case" }
+    $savedEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+      & $consumer @arguments > ($Prefix + '-reject-' + $case + '.log') 2>&1
+      $rejectExit = $LASTEXITCODE
+    } finally {
+      $ErrorActionPreference = $savedEap
+    }
+    if ($rejectExit -eq 0) { throw "Bad input/output accepted: $Prefix case $case" }
     if ($failures[$case].Output -ne '' -and (Test-Path -LiteralPath $failures[$case].Output)) {
       throw "Rejected native consumer published an output: $Prefix case $case"
     }
@@ -237,6 +246,8 @@ function Test-NativeConsumer([string]$Name, [string]$Prefix, [string]$BaseGain,
   }
 }
 Push-Location $checkRoot
+$savedCheckEap = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
 try {
   Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @compilerArgs 'pythian.package.units.lpr' > 'units-build.log' 2>&1
   if ($LASTEXITCODE -ne 0) { throw "Package unit closure failed; see $checkRoot/units-build.log" }
@@ -244,6 +255,11 @@ try {
   if ($LASTEXITCODE -ne 0) { throw "Core consumer build failed; see $checkRoot/core-build.log" }
   & (Join-Path $binRoot "pythian.example.core$executableSuffix") 'core.wav' > 'core-run.log'
   if ($LASTEXITCODE -ne 0) { throw 'Core consumer failed' }
+  Copy-Item -LiteralPath (Join-Path $exampleRoot 'pythian.example.synth.lpr') -Destination $checkRoot
+  Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @coreCompilerArgs '-gh' 'pythian.example.synth.lpr' > 'synth-build.log' 2>&1
+  if ($LASTEXITCODE -ne 0) { throw 'Extracted synth engine example compilation failed' }
+  & (Join-Path $binRoot "pythian.example.synth$executableSuffix") 'synth-demo.wav' > 'synth-run.log'
+  if ($LASTEXITCODE -ne 0) { throw 'Extracted synth engine example failed' }
   Copy-Item -LiteralPath (Join-Path $exampleRoot 'pythian.example.percussion.lpr') -Destination $checkRoot
   Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @coreCompilerArgs 'pythian.example.percussion.lpr' > 'percussion-core-build.log' 2>&1
   if ($LASTEXITCODE -ne 0) { throw 'Extracted core percussion compilation failed' }
@@ -300,6 +316,10 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Extracted instrumental density consumer compilation failed' }
     & (Join-Path $binRoot "pythian.tests.instrumental.density$executableSuffix") > 'instrumental-density-run.log' 2>&1
     if ($LASTEXITCODE -ne 0) { throw 'Extracted instrumental density consumer failed' }
+    Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @cellConsumerArgs (Join-Path $stage 'tests/pythian.tests.wfc.lattice.music.lpr') > 'wfc-lattice-music-build.log' 2>&1
+    if ($LASTEXITCODE -ne 0) { throw 'Extracted 3D WFC music lattice compilation failed' }
+    & (Join-Path $binRoot "pythian.tests.wfc.lattice.music$executableSuffix") > 'wfc-lattice-music-run.log' 2>&1
+    if ($LASTEXITCODE -ne 0) { throw 'Extracted 3D WFC music lattice failed' }
     $callerProviderArgs = $compilerArgs + @('-gh', ('-Fu' + $exampleRoot))
     Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @callerProviderArgs (Join-Path $exampleRoot 'pythian.example.provider.extensions.lpr') > 'caller-provider-build.log' 2>&1
     if ($LASTEXITCODE -ne 0) { throw 'Extracted caller codec consumer compilation failed' }
@@ -385,6 +405,7 @@ try {
   & (Join-Path $binRoot "pythian.example.processing$executableSuffix") 'core.wav' 'processed.wav' > 'processing-run.log'
   if ($LASTEXITCODE -ne 0) { throw 'Processing consumer failed' }
 } finally {
+  $ErrorActionPreference = $savedCheckEap
   Pop-Location
 }
 Write-Output "Verified $($unitNames.Count) owned units and external consumers with $compilerVersion $compilerCpu-$compilerOs"

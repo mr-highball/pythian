@@ -217,6 +217,32 @@ begin
         LReverb.DryGain := 1 - LReverb.WetGain;
         Result := TReverbEffect.Create(ASampleRate, LReverb);
       end;
+    ceDrive:
+      Result := TDriveEffect.Create(ASampleRate, Value('drive_db'),
+        Value('tone_hz'), Value('mix'));
+    ceChorus:
+      begin
+        LBase := 14.0 * ASampleRate / 1000;
+        LDepth := Value('depth_ms') * ASampleRate / 1000;
+        LPeriod := Max(16, Round(ASampleRate / Value('rate_hz')));
+        LDelay.MaximumDelayFrames := Ceil(LBase + LDepth + 2.0 * ASampleRate / 1000) + 4;
+        LDelay.Feedback := 0.14;
+        LDelay.WetGain := Value('mix');
+        LDelay.DryGain := 1 - LDelay.WetGain;
+        LLfo := nil;
+        LLeft := nil;
+        LRight := nil;
+        try
+          LLfo := TAutomationCurve.CreateLfo(LPeriod, alsSine);
+          LLeft := TAutomationCurve.CreateAffine(LLfo, LDepth, LBase);
+          LRight := TAutomationCurve.CreateAffine(LLfo, -LDepth, LBase + 2.0 * ASampleRate / 1000);
+          Result := TModulatedDelayEffect.Create(ASampleRate, LDelay, LLeft, LRight);
+        finally
+          LRight.Free;
+          LLeft.Free;
+          LLfo.Free;
+        end;
+      end;
   else
     raise EAudio.Create('Unsupported catalog effect');
   end;

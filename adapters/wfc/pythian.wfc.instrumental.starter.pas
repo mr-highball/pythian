@@ -52,7 +52,7 @@ type
     FMinor: Boolean;
     FPattern: TPitchPattern;
     FContextModel: TWfcSequenceModel;
-    FDrumModels: array[TPercussionKind] of TWfcSequenceModel;
+    FDrumModels: array[pkKick..pkClosedHat] of TWfcSequenceModel;
   public
     constructor Create(const ATonic: Integer = 0; const AMinor: Boolean = False;
       const APattern: TPitchPattern = nil; const APatternRole: Integer = 2;
@@ -396,7 +396,7 @@ var
   LKind: TPercussionKind;
 begin
   FContextModel.Free;
-  for LKind := Low(TPercussionKind) to High(TPercussionKind) do
+  for LKind := pkKick to pkClosedHat do
   begin
     FDrumModels[LKind].Free;
   end;
@@ -469,7 +469,7 @@ end;
 
 function TInstrumentalStarter.CopyPercussion(const ASampleRate: Integer): TPercussionDefinitions;
 const
-  CNames: array[TPercussionKind] of String = ('kick', 'snare', 'hat');
+  CNames: array[pkKick..pkClosedHat] of String = ('kick', 'snare', 'hat');
 var
   LKind: TPercussionKind;
   LIndex: Integer;
@@ -481,7 +481,7 @@ var
 begin
   Result := nil;
   SetLength(Result, 3);
-  for LKind := Low(TPercussionKind) to High(TPercussionKind) do
+  for LKind := pkKick to pkClosedHat do
   begin
     LIndex := Ord(LKind);
     Result[LIndex].Settings := DefaultPercussionSettings(LKind, ASampleRate);

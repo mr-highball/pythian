@@ -34,6 +34,7 @@ uses
   pythian.automation,
   pythian.source,
   pythian.biquad,
+  pythian.svf,
   pythian.oscillator,
   pythian.envelope,
   pythian.filter;
@@ -44,7 +45,7 @@ const
   MaximumToneEvents = 65536;
 
 type
-  TVoiceFilterModel = (vfmOnePole, vfmBiquad);
+  TVoiceFilterModel = (vfmOnePole, vfmBiquad, vfmSvf, vfmLadder);
   { Optional immutable curves borrowed for synchronous rendering. Frame zero is
     note-on. Nil uses the voice/tone value; gain is a multiplier and cents add
     to the selected base frequency. Pan/cutoff/frequency curves are absolute. }
@@ -68,6 +69,8 @@ type
     BiquadKind: TBiquadKind;
     BiquadQ: Double;
     BiquadGainDb: Double;
+    SvfKind: TSvfKind;
+    LadderDrive: Double;
     Pan: Double;
     Gain: Double;
     Automation: TVoiceAutomation;
@@ -104,6 +107,8 @@ type
       private
         FOnePole: TOnePoleFilter;
         FBiquad: TBiquadFilter;
+        FSvf: TSvfFilter;
+        FLadder: TLadderFilter;
       public
         constructor Create(const ASampleRate: Integer; const AVoice: TSynthVoice);
         destructor Destroy; override;
@@ -180,6 +185,8 @@ begin
   Result.BiquadKind := bkLowPass;
   Result.BiquadQ := Sqrt(0.5);
   Result.BiquadGainDb := 0;
+  Result.SvfKind := svfLowPass;
+  Result.LadderDrive := 1.25;
   Result.Pan := 0;
   Result.Gain := 0.32;
   Result.Automation.FrequencyHz := nil;
@@ -207,21 +214,42 @@ begin
   Result.FrequencyHz := AFrequency;
 end;
 
+function VoiceSvfSettings(const AVoice: TSynthVoice; const AFrequency: Double): TSvfSettings;
+begin
+  Result.Kind := AVoice.SvfKind;
+  Result.CutoffHz := AFrequency;
+  Result.ResonanceQ := Max(MinimumSvfQ, Min(MaximumSvfQ, AVoice.BiquadQ));
+end;
+
+function VoiceLadderSettings(const AVoice: TSynthVoice; const AFrequency: Double): TLadderSettings;
+begin
+  Result.CutoffHz := AFrequency;
+  Result.Resonance := Max(0.0, Min(0.98, (AVoice.BiquadQ - 0.5) / 10.0));
+  if AVoice.LadderDrive <= 0 then
+    Result.Drive := 1.25
+  else
+    Result.Drive := Max(MinimumLadderDrive, Min(MaximumLadderDrive, AVoice.LadderDrive));
+end;
+
 constructor TPlayingTone.TFilter.Create(const ASampleRate: Integer; const AVoice: TSynthVoice);
 begin
   inherited Create;
-  if AVoice.FilterModel = vfmBiquad then
-  begin
-    FBiquad := TBiquadFilter.Create(ASampleRate, VoiceBiquadSettings(AVoice, AVoice.CutoffHz));
-  end
+  case AVoice.FilterModel of
+    vfmBiquad:
+      FBiquad := TBiquadFilter.Create(ASampleRate, VoiceBiquadSettings(AVoice, AVoice.CutoffHz));
+    vfmSvf:
+      FSvf := TSvfFilter.Create(ASampleRate, VoiceSvfSettings(AVoice, AVoice.CutoffHz));
+    vfmLadder:
+      FLadder := TLadderFilter.Create(ASampleRate, VoiceLadderSettings(AVoice, AVoice.CutoffHz));
   else
-  begin
     FOnePole := TOnePoleFilter.Create(ASampleRate, AVoice.CutoffHz, AVoice.FilterKind);
   end;
 end;
 
 destructor TPlayingTone.TFilter.Destroy;
 begin
+  FLadder.Free;
+  FSvf.Free;
   FBiquad.Free;
   FOnePole.Free;
   inherited;
@@ -229,26 +257,26 @@ end;
 
 procedure TPlayingTone.TFilter.SetCutoff(const ACutoffHz: Double);
 begin
-  if FBiquad <> nil then
-  begin
-    FBiquad.SetFrequency(ACutoffHz);
-  end
+  if FLadder <> nil then
+    FLadder.SetCutoff(ACutoffHz)
+  else if FSvf <> nil then
+    FSvf.SetCutoff(ACutoffHz)
+  else if FBiquad <> nil then
+    FBiquad.SetFrequency(ACutoffHz)
   else
-  begin
     FOnePole.SetCutoff(ACutoffHz);
-  end;
 end;
 
 function TPlayingTone.TFilter.Process(const AInput: Double): Double;
 begin
-  if FBiquad <> nil then
-  begin
-    Result := FBiquad.Process(AInput);
-  end
+  if FLadder <> nil then
+    Result := FLadder.Process(AInput)
+  else if FSvf <> nil then
+    Result := FSvf.Process(AInput)
+  else if FBiquad <> nil then
+    Result := FBiquad.Process(AInput)
   else
-  begin
     Result := FOnePole.Process(AInput);
-  end;
 end;
 
 procedure ValidateCurve(const ACurve: TAutomationCurve; const AMinimum, AMaximum: Double;
@@ -312,7 +340,7 @@ begin
   ValidateCurve(ATone.Voice.Automation.Pan, -1, 1, False, False, 'Pan');
   ValidateCurve(ATone.Voice.Automation.CutoffHz, 0, ASampleRate * 0.5,
     True, True, 'Cutoff');
-  if not (ATone.Voice.FilterModel in [vfmOnePole, vfmBiquad]) then
+  if not (ATone.Voice.FilterModel in [vfmOnePole, vfmBiquad, vfmSvf, vfmLadder]) then
   begin
     raise EAudio.Create('Unknown voice filter model');
   end;
@@ -324,6 +352,28 @@ begin
       DesignBiquad(ASampleRate, VoiceBiquadSettings(ATone.Voice,
         ATone.Voice.Automation.CutoffHz.Minimum));
       DesignBiquad(ASampleRate, VoiceBiquadSettings(ATone.Voice,
+        ATone.Voice.Automation.CutoffHz.Maximum));
+    end;
+  end
+  else if ATone.Voice.FilterModel = vfmSvf then
+  begin
+    ValidateSvfSettings(ASampleRate, VoiceSvfSettings(ATone.Voice, ATone.Voice.CutoffHz));
+    if ATone.Voice.Automation.CutoffHz <> nil then
+    begin
+      ValidateSvfSettings(ASampleRate, VoiceSvfSettings(ATone.Voice,
+        ATone.Voice.Automation.CutoffHz.Minimum));
+      ValidateSvfSettings(ASampleRate, VoiceSvfSettings(ATone.Voice,
+        ATone.Voice.Automation.CutoffHz.Maximum));
+    end;
+  end
+  else if ATone.Voice.FilterModel = vfmLadder then
+  begin
+    ValidateLadderSettings(ASampleRate, VoiceLadderSettings(ATone.Voice, ATone.Voice.CutoffHz));
+    if ATone.Voice.Automation.CutoffHz <> nil then
+    begin
+      ValidateLadderSettings(ASampleRate, VoiceLadderSettings(ATone.Voice,
+        ATone.Voice.Automation.CutoffHz.Minimum));
+      ValidateLadderSettings(ASampleRate, VoiceLadderSettings(ATone.Voice,
         ATone.Voice.Automation.CutoffHz.Maximum));
     end;
   end;

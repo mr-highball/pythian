@@ -41,6 +41,7 @@ uses Classes, SysUtils, Math, fpjson, pythian.audio, pythian.wave, pythian.progr
   pythian.tools.studio.styles,
   pythian.tools.studio.blend,
   pythian.tools.studio.references,
+  pythian.tools.studio.instrumental.config,
   wfc_sequence, wfc_sequence_text;
 var GChecks: Integer;
 type
@@ -1145,14 +1146,7 @@ begin
     SetLength(LBindings, 6);
     for I := 0 to 2 do
     begin
-      LZones := nil;
-      SetLength(LZones, 1);
-      LZones[0].MinimumKey := 0;
-      LZones[0].MaximumKey := 127;
-      LZones[0].MinimumVelocity := 1;
-      LZones[0].MaximumVelocity := 127;
-      LZones[0].Voice := DefaultSynthVoice;
-      LZones[0].Voice.Gain := 0.14;
+      LZones := StudioPlaylistInstrumentZones;
       LName := LMeta.Objects['settings'].Arrays['instruments'].Strings[I];
       if LName = 'sine' then LZones[0].Voice.Shape := wsSine
       else if LName = 'triangle' then LZones[0].Voice.Shape := wsTriangle

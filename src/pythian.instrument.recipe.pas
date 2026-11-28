@@ -28,14 +28,15 @@ unit pythian.instrument.recipe;
 interface
 
 uses pythian.audio, pythian.text, pythian.source, pythian.source.oscillator,
-  pythian.source.wavetable, pythian.source.sample, pythian.additive,
+  pythian.source.wavetable, pythian.source.sample, pythian.source.karplus,
+  pythian.source.unison, pythian.additive,
   pythian.automation, pythian.synth, pythian.instrument;
 
 const InstrumentRecipeVersion = 1;
 
 type
   TInstrumentSourceKind = (iskOscillator, iskAdditive, iskWavetable,
-    iskFm, iskPm, iskSample);
+    iskFm, iskPm, iskSample, iskKarplus, iskUnison);
   TInstrumentCurveKind = (ickPoints, ickLfo);
   TInstrumentControlTarget = (ictFrequencyHz, ictPitchCents,
     ictGainMultiplier, ictPan, ictCutoffHz);
@@ -79,6 +80,8 @@ type
     SamplePlayback: TSamplePlayback;
     SampleQuality: TSampleQuality;
     SampleMaximumStep: Double;
+    Karplus: TKarplusSettings;
+    Unison: TUnisonSettings;
   end;
   TInstrumentGateRecipe = record
     Enabled: Boolean;
@@ -162,6 +165,8 @@ begin
   Result.Source.SampleRootHz := 440;
   Result.Source.SampleQuality := sqSinc;
   Result.Source.SampleMaximumStep := 8;
+  Result.Source.Karplus := DefaultKarplusSettings;
+  Result.Source.Unison := DefaultUnisonSettings;
   Result.Source.TableMotion := DefaultInstrumentCurve;
   Result.Gate.Held := DefaultInstrumentCurve;
   Result.Gate.Release := DefaultInstrumentCurve;
@@ -286,6 +291,8 @@ begin
           AZone.Source.SamplePlayback, AZone.Source.SampleQuality,
           AZone.Source.SampleMaximumStep);
       end;
+    iskKarplus: Result := TKarplusSourceFactory.Create(AZone.Source.Karplus);
+    iskUnison: Result := TUnisonSourceFactory.Create(AZone.Source.Unison);
   else raise EAudio.Create('Unsupported instrument source kind');
   end;
 end;

@@ -26,213 +26,600 @@ SOFTWARE.
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101719">
-  <title>Pythian · Studio</title>
-  <link rel="stylesheet" href="studio.css?v=reviews-20261102">
-  <link rel="stylesheet" href="workspace-nav.css">
+  <title>Pythian Studio — Synthesis &amp; 3D WFC Workbench</title>
+  <link rel="stylesheet" href="studio.css">
 </head>
-<body class="studio-page">
-<a class="skip-link" href="#main-content">Skip to music</a>
-<header class="masthead">
-  <a class="brand" href="studio.html" aria-label="Pythian Studio">◈ <strong>Pythian</strong> <span>Studio</span></a>
-  <button type="button" data-dialog="playlists-dialog" class="quiet">Playlists</button>
-  <button id="open-songs" type="button" data-studio-action class="quiet">♫ Songs</button>
-  <button id="studio-help" type="button" class="quiet" aria-label="Help" aria-haspopup="dialog" aria-controls="guide-panel">?</button>
-</header>
-<div id="workspace-navigation"></div>
-<main id="main-content">
-  <nav class="steps" role="tablist" aria-label="Make music">
-    <button id="tab-library" role="tab" aria-controls="step-library" data-step="library">1 <span>Library</span></button>
-    <button id="tab-selection" role="tab" aria-controls="step-selection" data-step="selection">2 <span>Selection</span> <b id="selection-count" class="badge">0</b></button>
-    <button id="tab-generate" role="tab" aria-controls="step-generate" data-step="generate">3 <span>Generate</span></button>
+<body>
+  <header class="transport-bar" role="banner">
+    <div class="brand-block">
+      <div class="brand-mark" aria-hidden="true">Ψ</div>
+      <div>
+        <div class="brand-title">PYTHIAN STUDIO</div>
+        <div class="brand-sub">Pascal Synthesis &amp; 3D WFC Music Lattice</div>
+      </div>
+    </div>
+
+    <div class="transport-controls" aria-label="Transport">
+      <button id="btn-play" type="button" class="btn btn-primary" title="Play or stop synthesized audio (Space)">
+        <span class="icon">▶</span> <span id="play-label">Play</span>
+      </button>
+      <button id="btn-loop" type="button" class="btn btn-toggle active" aria-pressed="true" title="Loop playback">
+        ↻ Loop
+      </button>
+      <button id="btn-solve" type="button" class="btn btn-accent" title="Solve 3D WFC lattice with current settings">
+        ⚡ Solve
+      </button>
+      <button id="btn-reroll" type="button" class="btn" title="Advance seed and solve a fresh composition">
+        🎲 Reroll
+      </button>
+      <button id="btn-wav" type="button" class="btn" title="Export 44.1 kHz stereo WAV">
+        ↓ WAV
+      </button>
+      <button id="btn-midi" type="button" class="btn" title="Export Standard MIDI File (.mid)">
+        ↓ MIDI
+      </button>
+    </div>
+
+    <div class="musical-strip" aria-label="Global musical parameters">
+      <label class="ctrl-pill">
+        <span>BPM</span>
+        <input id="ctrl-bpm" type="number" min="60" max="200" step="1" value="116">
+      </label>
+      <label class="ctrl-pill">
+        <span>Key</span>
+        <select id="ctrl-tonic">
+          <option value="0">C</option>
+          <option value="1">C♯</option>
+          <option value="2">D</option>
+          <option value="3">E♭</option>
+          <option value="4">E</option>
+          <option value="5">F</option>
+          <option value="6">F♯</option>
+          <option value="7">G</option>
+          <option value="8">A♭</option>
+          <option value="9">A</option>
+          <option value="10">B♭</option>
+          <option value="11">B</option>
+        </select>
+      </label>
+      <label class="ctrl-pill">
+        <span>Scale</span>
+        <select id="ctrl-scale">
+          <option value="minor" selected>Minor</option>
+          <option value="major">Major</option>
+          <option value="dorian">Dorian</option>
+          <option value="mixolydian">Mixolydian</option>
+          <option value="pentatonic">Pentatonic</option>
+        </select>
+      </label>
+      <label class="ctrl-pill">
+        <span>Steps</span>
+        <select id="ctrl-steps">
+          <option value="8">8</option>
+          <option value="16" selected>16</option>
+          <option value="32">32</option>
+        </select>
+      </label>
+      <label class="ctrl-pill">
+        <span>Seed</span>
+        <input id="ctrl-seed" type="number" min="1" max="9999999" value="2026">
+      </label>
+      <label class="ctrl-pill ctrl-check" title="WFC WrapX cyclic bar boundary">
+        <input id="ctrl-cyclic" type="checkbox" checked>
+        <span>Wrap X</span>
+      </label>
+    </div>
+
+    <div class="status-cluster">
+      <div class="compare-group" role="group" aria-label="A/B Snapshot Compare">
+        <button id="cmp-original" type="button" class="cmp-btn" title="Switch to initial solve">Original</button>
+        <button id="cmp-before" type="button" class="cmp-btn" title="Switch to previous solve">Before</button>
+        <button id="cmp-after" type="button" class="cmp-btn active" title="Switch to latest solve">After</button>
+      </div>
+      <span id="server-pill" class="status-pill pill-local">Local Engine</span>
+    </div>
+  </header>
+
+  <nav class="workspace-tabs" role="tablist" aria-label="Studio views">
+    <div class="tab-group">
+      <button type="button" class="tab-btn active" data-tab="compose" role="tab" aria-selected="true">
+        1. Compose &amp; Piano Roll
+      </button>
+      <button type="button" class="tab-btn" data-tab="graph" role="tab" aria-selected="false">
+        2. 3D WFC Graph Lab
+      </button>
+      <button type="button" class="tab-btn" data-tab="synth" role="tab" aria-selected="false">
+        3. Synth &amp; FX Rack
+      </button>
+      <button type="button" class="tab-btn" data-tab="library" role="tab" aria-selected="false">
+        4. Learn, Clips &amp; Styles
+      </button>
+    </div>
+    <div class="nav-meta">
+      <span id="status-line" class="status-line" role="status" aria-live="polite">Initializing Pascal synthesis &amp; 3D WFC engine…</span>
+      <a class="nav-link" href="listen.html">Listen</a>
+      <a class="nav-link" href="phone-setup.html">HTTPS</a>
+    </div>
   </nav>
-  <aside id="workspace-next-action" aria-label="Listening questions"></aside>
-  <aside id="active-generation" class="active-generation" hidden aria-label="Active generation">
-    <p id="active-generation-status" role="status" aria-live="polite"></p>
-    <div class="row-actions"><button type="button" data-step="generate">View progress</button><button id="stop-active-generation" data-studio-action type="button">■ Stop generation</button></div>
-  </aside>
-  <p id="connection-state" class="hint" role="status" aria-live="polite">Opening your music…</p>
-  <button id="retry-connection" data-studio-action type="button" hidden>Reconnect</button>
-  <section id="step-library" role="tabpanel" aria-labelledby="tab-library">
-    <div class="page-heading"><div><p class="eyebrow">YOUR MUSIC, YOUR STARTING POINT</p><h1>Find your sound.</h1><p class="hint">Add tracks to your playlist. Choose clips in the next step.</p></div></div>
-    <div class="library-actions">
-      <button id="import-audio" data-studio-action type="button"><span aria-hidden="true">＋</span> Add music</button>
-      <button id="record-audio" data-studio-action type="button"><span aria-hidden="true">◉</span> Record</button>
-      <button data-dialog="folder-dialog" type="button"><span aria-hidden="true">▱</span> Music folder</button>
-    </div>
-    <div class="library-filters">
-      <label class="search"><span class="sr-only">Search music</span><input id="track-search" type="search" placeholder="Search tracks or styles" disabled></label>
-      <label><span class="sr-only">Collection</span><select id="collection-filter"><option value="">All music</option></select></label>
-    </div>
-    <div id="tracks" class="tracks" aria-label="Music library"></div>
-    <div class="next-action"><button class="primary" data-step="selection" type="button">Next: choose what to learn →</button></div>
-  </section>
-  <section id="step-selection" role="tabpanel" aria-labelledby="tab-selection" hidden>
-    <div class="page-heading"><p class="eyebrow">YOUR PLAYLIST</p><h1>Whole tracks or clips?</h1><p class="hint">Everything shown as selected will teach Pythian. Playing a track does not select it.</p></div>
-    <label class="playlist-name"><span class="sr-only">Playlist name</span><input id="playlist-name" type="text" value="My playlist" maxlength="128" aria-label="Playlist name"></label>
-    <p id="selection-summary" class="summary" role="status">Your playlist is empty.</p>
-    <div class="library-actions"><button id="choose-by-label" data-studio-action type="button">Choose by label</button><span id="learning-label-state" class="hint" role="status"></span></div>
-    <p id="collection-choice-notice" class="hint" role="status"></p>
-    <div id="clip-storage" hidden><p id="clip-storage-status" class="hint" role="status"></p><div id="clip-storage-progress"></div><button id="save-clips" data-studio-action type="button" hidden>Save clip files</button><button id="cancel-clips" data-studio-action type="button" hidden>Stop saving clips</button></div>
-    <div id="playlist-tracks" class="tracks" aria-label="Selected music"></div>
-    <div class="next-action"><button data-step="library" type="button">＋ Add more music</button><button class="primary" data-step="generate" type="button">Next: generate →</button></div>
-  </section>
-  <section id="step-generate" role="tabpanel" aria-labelledby="tab-generate" hidden>
-    <div class="page-heading"><p class="eyebrow">MAKE SOMETHING NEW</p><h1 id="generate-heading">Let it play.</h1><p id="generate-summary" class="summary"></p></div>
-    <div id="experiment-actions" class="library-actions" hidden><button id="edit-experiment" data-studio-action type="button">Experiment settings</button><button id="exit-experiment" data-studio-action type="button">Back to playlist</button></div>
-    <div id="playlist-generation-controls">
-      <div class="library-actions"><button id="open-styles" data-studio-action type="button">Use a saved style</button><button id="edit-style-blend" data-studio-action type="button" hidden>Edit blend</button><button id="use-selected-music" data-studio-action type="button" hidden>Learn from my selection</button></div>
-      <p id="generation-style-source" class="hint" role="status" hidden></p>
-      <div class="duration-controls">
-        <label class="duration-control" for="output-duration">Track length<input id="output-duration" type="number" min="0.001" step="any" value="2" inputmode="decimal"></label>
-        <label class="duration-control" for="output-duration-unit">Unit<select id="output-duration-unit"><option value="seconds">Seconds</option><option value="minutes" selected>Minutes</option><option value="hours">Hours</option></select></label>
+
+  <main class="workspace">
+    <!-- ==================== TAB 1: COMPOSE & PIANO ROLL ==================== -->
+    <section id="tab-compose" class="tab-panel active" role="tabpanel">
+      <div class="compose-grid">
+        <div class="card piano-card">
+          <div class="card-head">
+            <div>
+              <h2>Piano Roll &amp; Chord Timeline</h2>
+              <p id="compose-summary" class="muted">Pass 0 harmony + Pass 1 3D lattice events (Bass, Harmony, Lead, Drums)</p>
+            </div>
+            <div class="legend">
+              <span class="dot dot-bass"></span>Bass
+              <span class="dot dot-harmony"></span>Harmony
+              <span class="dot dot-lead"></span>Lead
+              <span class="dot dot-drums"></span>Drums
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="piano-roll-canvas" width="960" height="360"></canvas>
+          </div>
+          <div id="event-inspector" class="event-inspector">
+            Click any note or drum hit on the piano roll to inspect its step, MIDI pitch, velocity, Z=1 expression, and Z=2 space send.
+          </div>
+        </div>
+
+        <aside class="compose-side">
+          <div class="card">
+            <div class="card-head">
+              <h2>Master Scope</h2>
+              <span id="telemetry-badge" class="badge">44.1 kHz · Stereo</span>
+            </div>
+            <canvas id="compose-scope-canvas" class="scope-canvas" width="380" height="110"></canvas>
+            <div class="quick-metrics">
+              <div class="metric">
+                <span class="metric-k">WFC Grid</span>
+                <strong id="metric-grid">—</strong>
+              </div>
+              <div class="metric">
+                <span class="metric-k">Events</span>
+                <strong id="metric-events">—</strong>
+              </div>
+              <div class="metric">
+                <span class="metric-k">Locks</span>
+                <strong id="metric-locks">0</strong>
+              </div>
+              <div class="metric">
+                <span class="metric-k">Render</span>
+                <strong id="metric-render">—</strong>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Parts &amp; Mixer</h2>
+              <label class="inline-range">
+                <span>Density</span>
+                <input id="ctrl-density" type="range" min="15" max="100" value="65">
+                <strong id="density-val">65%</strong>
+              </label>
+            </div>
+            <div id="mixer-strip" class="mixer-strip">
+              <div class="mix-row role-bass">
+                <div class="mix-label"><span class="dot dot-bass"></span>Bass</div>
+                <select id="patch-bass" class="patch-select" aria-label="Bass patch"></select>
+                <div class="mix-actions">
+                  <button type="button" class="mini-btn" data-mute="0" title="Mute Bass">M</button>
+                  <button type="button" class="mini-btn" data-solo="0" title="Solo Bass">S</button>
+                </div>
+                <input id="gain-0" type="range" min="0" max="150" value="100" class="gain-slider" aria-label="Bass level">
+              </div>
+              <div class="mix-row role-harmony">
+                <div class="mix-label"><span class="dot dot-harmony"></span>Harmony</div>
+                <select id="patch-harmony" class="patch-select" aria-label="Harmony patch"></select>
+                <div class="mix-actions">
+                  <button type="button" class="mini-btn" data-mute="1" title="Mute Harmony">M</button>
+                  <button type="button" class="mini-btn" data-solo="1" title="Solo Harmony">S</button>
+                </div>
+                <input id="gain-1" type="range" min="0" max="150" value="95" class="gain-slider" aria-label="Harmony level">
+              </div>
+              <div class="mix-row role-lead">
+                <div class="mix-label"><span class="dot dot-lead"></span>Lead</div>
+                <select id="patch-lead" class="patch-select" aria-label="Lead patch"></select>
+                <div class="mix-actions">
+                  <button type="button" class="mini-btn" data-mute="2" title="Mute Lead">M</button>
+                  <button type="button" class="mini-btn" data-solo="2" title="Solo Lead">S</button>
+                </div>
+                <input id="gain-2" type="range" min="0" max="150" value="100" class="gain-slider" aria-label="Lead level">
+              </div>
+              <div class="mix-row role-drums">
+                <div class="mix-label"><span class="dot dot-drums"></span>Drums</div>
+                <span class="drum-kit-label">8-Piece Synth Kit</span>
+                <div class="mix-actions">
+                  <button type="button" class="mini-btn" data-mute="3" title="Mute Drums">M</button>
+                  <button type="button" class="mini-btn" data-solo="3" title="Solo Drums">S</button>
+                </div>
+                <input id="gain-3" type="range" min="0" max="150" value="105" class="gain-slider" aria-label="Drums level">
+              </div>
+            </div>
+          </div>
+        </aside>
       </div>
-      <p id="output-estimate" class="hint" aria-live="polite"></p>
-    <details id="track-influence-controls"><summary>Track influence <span class="hint">optional</span></summary><p class="hint">Higher influence gives a track more weight in learning. This does not change its playback volume.</p><div id="track-influences"></div></details>
-      <p class="hint">Experimental · 2 seconds to 24 hours of music, plus its sound tail.</p>
-    <button id="generate-music" data-studio-action type="button" class="primary generate-button" disabled>Generate music</button>
-    </div>
-    <p id="generation-status" class="hint" role="status" aria-live="polite">Choose your music, then Generate.</p>
-    <div id="generation-progress"></div>
-    <button id="cancel-generation" data-studio-action type="button" hidden>Stop generation</button>
-    <button id="reconnect-generation" data-studio-action type="button" hidden>Reconnect to this run</button>
-    <button id="retry-generation" data-studio-action type="button" hidden>Retry these settings</button>
-    <p id="retry-generation-note" class="hint" hidden>Uses this run’s saved music, seed and settings. Your newer playlist choices are kept for a separate Generate.</p>
-    <section id="generation-result" class="generation-result" hidden aria-label="Your generated music">
-      <h2 id="generation-title">Your new track</h2><p id="generation-revision-note" class="hint" role="status"></p>
-      <a id="result-review" class="button-link" hidden>Give feedback on this track →</a>
-      <div class="library-actions"><button id="save-song" data-studio-action class="primary" type="button">＋ Save to playlist</button><a id="download-generated" class="button-link" download="pythian-track.wav">↓ Download WAV</a></div>
-      <button id="save-style" data-studio-action type="button" hidden>Save style</button><p id="save-style-availability" class="hint"></p>
-      <p class="hint">Audio is kept on this computer. Save to a playlist to name it and find it in Songs.</p>
-      <div id="version-comparison" class="version-comparison">
-        <section id="generation-before" hidden aria-label="Before"><h3>Before</h3><audio id="generated-before-audio" controls preload="none"></audio></section>
-        <section aria-label="Current version"><h3 id="generation-after-label" hidden>After</h3><audio id="generated-audio" controls preload="none"></audio></section>
-      </div>
-      <div id="result-sections" hidden>
-        <label for="result-section">Section<select id="result-section"></select></label>
-        <p id="result-section-range" class="hint"></p>
-        <div class="library-actions"><button id="play-section" data-studio-action type="button">▶ Hear section</button><button id="change-section" data-studio-action type="button">Change this section</button><button id="play-full-track" data-studio-action type="button">▶ Hear whole track</button></div>
-        <p id="result-section-status" class="hint" role="status"></p>
-      </div>
-      <div class="library-actions"><button id="change-notes" data-studio-action type="button" hidden>Change notes</button><button id="change-sounds" data-studio-action type="button" hidden>Sounds &amp; effects</button></div>
-      <p id="sound-availability" class="hint"></p>
-      <details id="part-comparison"><summary>Hear individual parts</summary>
-        <label for="result-part">Part<select id="result-part"><option value="0">Bass</option><option value="1">Harmony</option><option value="2" selected>Lead</option><option value="3">Kick</option><option value="4">Snare</option><option value="5">Hat</option></select></label>
-        <section id="part-before" hidden aria-label="Part before"><h3>Before</h3><audio id="part-before-audio" controls preload="none"></audio></section>
-        <section aria-label="Current part"><h3 id="part-current-label">Current version</h3><audio id="part-after-audio" controls preload="none"></audio></section>
-      </details>
-      <details id="generation-original"><summary>Compare an original excerpt</summary><p id="generation-original-title" class="hint"></p><audio id="generated-original-audio" controls preload="none"></audio></details>
-      <details id="generation-learning-panel"><summary>What Pythian learned from</summary><div id="generation-learning"></div></details>
     </section>
-    <button id="previous-version" data-studio-action type="button" hidden>Back to previous version</button>
-    <details class="optional-experiments"><summary>More music controls · optional</summary><p class="hint">Edit notes, key, tempo and song sections. Use authored examples or try recording ideas. Your selected music stays saved.</p><button id="open-laboratory" type="button" data-studio-action disabled>Open musical experiments</button></details>
-  </section>
-  <div class="save-status"><span id="save-state" role="status" aria-live="polite">Changes save automatically</span><button id="retry-save" type="button" data-studio-action hidden>Retry save</button><button id="save-copy" type="button" data-studio-action hidden>Save a new copy</button></div>
-</main>
-<footer id="now-playing" class="now-playing" hidden aria-label="Music player">
-  <audio id="source-audio" preload="none" hidden></audio>
-  <div class="player-heading"><strong id="player-title"></strong><button id="source-play" type="button" class="primary"><span id="source-play-label">Play</span></button></div>
-  <input id="source-seek" type="range" min="0" max="0" step="0.01" value="0" aria-label="Position in track">
-  <output id="source-time">0:00 / 0:00</output><p id="source-playback-status" class="hint" role="status"></p><button id="source-reconnect" type="button" hidden>Reconnect</button>
-</footer>
-<dialog id="songs-dialog" aria-labelledby="songs-title"><header class="dialog-heading"><h2 id="songs-title">Your generated songs</h2><button type="button" data-close="songs-dialog">Done</button></header><p class="hint">Saved playlists and recent finished tracks. Audio stays on this computer; Download WAV saves a copy to your device.</p><label for="song-filter">Playlist<select id="song-filter"><option value="">All songs</option></select></label><p id="songs-status" role="status"></p><button id="refresh-songs" data-studio-action type="button">Refresh songs</button><div id="songs-list" class="tracks"></div></dialog>
-<dialog id="save-song-dialog" aria-labelledby="save-song-title"><header class="dialog-heading"><h2 id="save-song-title">Save your song</h2><button id="save-song-close" type="button" data-close="save-song-dialog">Cancel</button></header><label for="song-name">Song name<input id="song-name" type="text" maxlength="160"></label><label for="song-playlist">Output playlist<input id="song-playlist" type="text" maxlength="160" list="song-playlist-names" value="My songs"></label><datalist id="song-playlist-names"></datalist><p class="hint">Keeps this exact generation. No new learning or audio copy.</p><p id="save-song-status" role="status"></p><button id="confirm-save-song" data-studio-action class="primary" type="button">Save song</button></dialog>
-<dialog id="styles-dialog" aria-labelledby="styles-title"><header class="dialog-heading"><h2 id="styles-title">Your saved styles</h2><button type="button" data-close="styles-dialog">Done</button></header><p class="hint">Reuse one style, or combine the musical ideas and sounds of two. Then Generate.</p><p id="styles-status" role="status"></p><div class="library-actions"><button id="open-style-blend" type="button" disabled>Blend styles</button><button id="refresh-styles" type="button">Refresh styles</button></div><div id="styles-list" class="tracks"></div></dialog>
-<dialog id="blend-style-dialog" aria-labelledby="blend-title">
-  <header class="dialog-heading"><h2 id="blend-title">Blend two styles</h2><button type="button" data-close="blend-style-dialog">Cancel</button></header>
-  <div class="blend-parents"><label for="blend-style-0">Style A<select id="blend-style-0"></select></label><label for="blend-style-1">Style B<select id="blend-style-1"></select></label></div>
-  <details id="blend-previews" class="blend-previews"><summary>Hear their saved songs</summary><label for="blend-parent-audio-0">Style A<audio id="blend-parent-audio-0" controls preload="none"></audio></label><label for="blend-parent-audio-1">Style B<audio id="blend-parent-audio-1" controls preload="none"></audio></label></details>
-  <div class="blend-tabs" role="tablist" aria-label="Blend choices">
-    <button id="blend-tab-0" type="button" role="tab" aria-controls="blend-panel-0">Music</button>
-    <button id="blend-tab-1" type="button" role="tab" aria-controls="blend-panel-1">Sounds</button>
-    <button id="blend-tab-2" type="button" role="tab" aria-controls="blend-panel-2">Timing</button>
-  </div>
-  <div class="blend-body"><section id="blend-panel-0" role="tabpanel" aria-labelledby="blend-tab-0"></section><section id="blend-panel-1" role="tabpanel" aria-labelledby="blend-tab-1" hidden></section><section id="blend-panel-2" role="tabpanel" aria-labelledby="blend-tab-2" hidden></section></div>
-  <p class="hint">Uses saved examples; no recording scan. Shared evidence counts once. Before plays A’s saved song.</p>
-  <p id="blend-status" role="status"></p><button id="confirm-blend-style" type="button" class="primary">Use this blend →</button>
-</dialog>
-<dialog id="save-style-dialog" aria-labelledby="save-style-title"><header class="dialog-heading"><h2 id="save-style-title">Save this style</h2><button id="save-style-close" type="button" data-close="save-style-dialog">Cancel</button></header><label for="style-name">Style name<input id="style-name" type="text" maxlength="128"></label><p class="hint">Keeps the musical ideas, controls and sounds. Exact notes stay with this song. Saving does not learn or generate again.</p><p id="save-style-status" role="status"></p><button id="confirm-save-style" type="button" class="primary">Save style</button></dialog>
-<dialog id="saved-clips-dialog" aria-labelledby="saved-clips-title"><header class="dialog-heading"><h2 id="saved-clips-title">Saved clips</h2><button type="button" data-close="saved-clips-dialog">Done</button></header><p class="hint">Clips belong to this track and can be used in any playlist. Removing a clip from Selection keeps its saved audio here.</p><p id="saved-clips-status" role="status"></p><div id="saved-clips-list" class="tracks"></div></dialog>
-<dialog id="source-inspector" aria-labelledby="source-title" hidden>
-  <header class="dialog-heading"><div><p class="eyebrow">CHOOSE A CLIP</p><h2 id="source-title" tabindex="-1"></h2></div><button type="button" data-guide-topic="clips">Help</button><button id="source-close" type="button">Done</button></header>
-  <canvas id="source-waveform" width="900" height="180" aria-label="Track waveform. Tap to seek, drag to choose a clip. Time fields are below."></canvas>
-  <p id="source-waveform-state" class="hint" role="status"></p><button id="source-waveform-retry" type="button" hidden>Retry waveform</button>
-  <div class="source-toolbar view-controls" role="group" aria-label="Waveform view">
-    <button id="source-prev" type="button" aria-label="Previous view">‹</button><button id="source-zoom-in" type="button" aria-label="Zoom in">＋</button><button id="source-zoom-out" type="button" aria-label="Zoom out">−</button><button id="source-view-whole" type="button">↔ Whole track</button><button id="source-next" type="button" aria-label="Next view">›</button>
-  </div>
-  <output id="source-window" class="hint"></output>
-  <div class="range-fields"><label>Start <small>min:sec</small><input id="source-start" type="text" inputmode="decimal" value="0:00.000"></label><label>End <small>min:sec</small><input id="source-end" type="text" inputmode="decimal" value="0:30.000"></label></div>
-  <label for="source-classifications">Labels <small>optional, comma separated</small></label><input id="source-classifications" type="text" maxlength="520" placeholder="warm, guitar, intro"><p class="hint">Choose by label can select matching clips later.</p>
-  <div class="source-toolbar"><button id="source-mark-in" type="button">⇥ Start here</button><button id="source-mark-out" type="button">⇤ End here</button><button id="source-play-range" type="button">▶ Hear clip</button></div>
-  <div class="source-toolbar"><button id="source-use-range" class="primary" type="button">Use this clip</button><button id="source-use-whole" type="button">Use whole track</button></div>
-  <p id="source-notice" class="hint" role="status"></p>
-  <details><summary>More tools</summary>
-    <div class="source-jump"><label for="source-position">Go to <small>min:sec</small></label><input id="source-position" type="text" value="0:00.000" inputmode="decimal"><button id="source-go" type="button">Go</button></div>
-    <div class="source-jump"><label for="source-view-length">View length</label><input id="source-view-length" type="text" value="0:30.000" inputmode="decimal"><button id="source-view-apply" type="button">Apply</button></div>
-    <p id="source-preparation-purpose" class="hint"></p><button id="source-prepare" type="button" hidden>Prepare analysis &amp; effects</button><div id="studio-source-prepare"></div>
-    <button id="source-analyze" type="button">Analyze at playhead · Experimental</button><p id="source-analysis-status" class="hint"></p><section id="source-musical-observations"></section>
-    <label for="source-beat-layer">Beat overlay</label><select id="source-beat-layer"><option value="-1">No beat overlay</option></select>
-    <details><summary>Effects</summary><div id="studio-effects"></div></details>
-  </details>
-</dialog>
-<dialog id="capture-panel" aria-label="Add or record music"><header class="dialog-heading"><h2>Add a sound</h2><button type="button" data-guide-topic="record">Help</button><button type="button" data-close="capture-panel">Done</button></header><div id="studio-capture"></div></dialog>
-<dialog id="folder-dialog" aria-labelledby="folder-title"><header class="dialog-heading"><h2 id="folder-title">Your music folder</h2><button type="button" data-close="folder-dialog">Done</button></header><p>Put WAV files in a folder for each style:</p><code>local-audio/collections/lofi/</code><p class="hint">Or use your configured audio-library folder. Folder names become collections. Your music stays local and outside Git.</p><div id="studio-library-refresh"></div><p class="hint">Refresh reads the track list and metadata. Adding to a playlist does not load the full audio.</p></dialog>
-<dialog id="playlists-dialog" aria-labelledby="playlists-title">
-  <header class="dialog-heading"><h2 id="playlists-title">Your playlists</h2><button type="button" data-close="playlists-dialog">Done</button></header>
-  <button id="new-playlist" data-studio-action type="button">＋ New playlist</button>
-  <p id="playlist-dialog-status" class="hint" role="status" aria-live="polite"></p>
-  <div id="playlist-list" class="playlist-list"></div>
-  <p class="hint">Earlier saved projects open as new playlists. Their originals and review history stay saved.</p>
-</dialog>
-<dialog id="learning-label-dialog" aria-labelledby="learning-label-title">
-  <header class="dialog-heading"><h2 id="learning-label-title">Choose music by label</h2><button type="button" data-close="learning-label-dialog">Cancel</button></header>
-  <p>Choose a collection name or a saved clip label. Only matching music will teach Pythian.</p>
-  <label for="learning-label-choice">Label</label><select id="learning-label-choice"></select>
-  <p id="learning-label-preview" class="hint" role="status" aria-live="polite"></p>
-  <div id="learning-label-matches" aria-label="Matching music"></div>
-  <p class="hint">A matching whole track takes priority over its clips. Other tracks and clips stay saved.</p>
-  <button id="apply-learning-label" data-studio-action class="primary" type="button">Use matching music</button>
-</dialog>
-<dialog id="note-dialog" aria-labelledby="note-dialog-title">
-  <header class="dialog-heading"><h2 id="note-dialog-title">Change a passage</h2><button type="button" data-close="note-dialog">Cancel</button></header>
-  <p>Choose what to change. Keep the other parts and sounds.</p>
-  <p id="note-length" class="hint"></p>
-  <div class="note-range">
-    <label for="note-start">Start · min:sec<input id="note-start" type="text" inputmode="decimal" value="0:00.000"></label>
-    <label for="note-end">End · min:sec<input id="note-end" type="text" inputmode="decimal"></label>
-  </div>
-  <fieldset class="note-parts"><legend>Parts to change</legend>
-    <label><input id="note-part-0" type="checkbox">Bass</label>
-    <label><input id="note-part-1" type="checkbox">Harmony</label>
-    <label><input id="note-part-2" type="checkbox" checked>Lead</label>
-    <label><input id="note-part-3" type="checkbox">Kick</label>
-    <label><input id="note-part-4" type="checkbox">Snare</label>
-    <label><input id="note-part-5" type="checkbox">Hat</label>
-  </fieldset>
-  <details class="note-tuning"><summary>More choices</summary>
-    <div id="note-range-0" class="note-range">
-      <label for="note-low-0">Bass lowest · MIDI<input id="note-low-0" type="number" min="0" max="127" step="1" value="0"></label>
-      <label for="note-high-0">Bass highest · MIDI<input id="note-high-0" type="number" min="0" max="127" step="1" value="127"></label>
-    </div>
-    <div id="note-range-1" class="note-range">
-      <label for="note-low-1">Harmony lowest · MIDI<input id="note-low-1" type="number" min="0" max="127" step="1" value="0"></label>
-      <label for="note-high-1">Harmony highest · MIDI<input id="note-high-1" type="number" min="0" max="127" step="1" value="127"></label>
-    </div>
-    <div id="note-range-2" class="note-range">
-      <label for="note-low-2">Lead lowest · MIDI<input id="note-low-2" type="number" min="0" max="127" step="1" value="0"></label>
-      <label for="note-high-2">Lead highest · MIDI<input id="note-high-2" type="number" min="0" max="127" step="1" value="127"></label>
-    </div>
-    <p class="hint">Uses notes already in the saved model. MIDI 60 is middle C.</p>
-    <label class="note-toggle"><input id="note-rhythm" type="checkbox">Allow rhythm changes</label>
-    <label for="note-activity">Note activity · fewer to more<input id="note-activity" type="range" min="-100" max="100" step="10" value="0" disabled></label>
-    <label class="note-toggle"><input id="note-harmony" type="checkbox">Allow chord changes</label>
-    <label for="note-tonic">Favor this key root<select id="note-tonic" disabled><option value="0">C</option><option value="1">C♯</option><option value="2">D</option><option value="3">E♭</option><option value="4">E</option><option value="5">F</option><option value="6">F♯</option><option value="7">G</option><option value="8">A♭</option><option value="9">A</option><option value="10">B♭</option><option value="11">B</option></select></label>
-    <label for="note-root-bias">Root preference · none to strong<input id="note-root-bias" type="range" min="0" max="100" step="10" value="0" disabled></label>
-  </details>
-  <p class="hint">Experimental. Changes must fit the retained music. Your current version stays saved. No new learning.</p>
-  <p id="note-choice-status" class="hint" role="status"></p>
-  <button id="apply-notes" data-studio-action class="primary" type="button" disabled>Create new version</button>
-</dialog>
-<script src="studio.js?v=reviews-20261102"></script><script>rtl.run();</script>
+
+    <!-- ==================== TAB 2: 3D WFC GRAPH LAB ==================== -->
+    <section id="tab-graph" class="tab-panel" role="tabpanel" hidden>
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Executed WFC Multi-Pass Topology (wfc_inspect)</h2>
+            <p class="muted">Real dimensions, semantic axes, per-axis wrap modes, and pass dependencies directly from WFC proper.</p>
+          </div>
+          <div class="graph-actions">
+            <button id="btn-clear-locks" type="button" class="btn">Clear All Locks</button>
+            <button id="btn-graph-solve" type="button" class="btn btn-accent">⚡ Re-Solve Graph</button>
+          </div>
+        </div>
+        <div id="topology-cards" class="topology-cards"></div>
+      </div>
+
+      <div class="graph-split">
+        <div class="card lattice-card">
+          <div class="card-head">
+            <div>
+              <h2>3D Lattice Slice Matrix (X = Step × Y = Role)</h2>
+              <p class="muted">Select any Z dimension plane or Pass 0 harmony rail. Click any cell to inspect or pin constraints.</p>
+            </div>
+            <div class="z-switcher" role="group" aria-label="Lattice slice">
+              <button type="button" class="z-btn active" data-slice="z0">Z=0 Gesture</button>
+              <button type="button" class="z-btn" data-slice="z1">Z=1 Expression</button>
+              <button type="button" class="z-btn" data-slice="z2">Z=2 Space/FX</button>
+              <button type="button" class="z-btn" data-slice="p0">Pass 0 Harmony</button>
+            </div>
+          </div>
+          <div id="lattice-grid" class="lattice-grid"></div>
+        </div>
+
+        <aside class="card inspector-card">
+          <div class="card-head">
+            <h2>Cell Inspector &amp; Constraint Pin</h2>
+            <span id="cell-coord-badge" class="badge">Select a cell</span>
+          </div>
+          <div id="cell-detail" class="cell-detail">
+            <p class="muted">Click any cell in the 3D WFC matrix to inspect its coordinates, current collapsed token, lock status, and domain vocabulary.</p>
+          </div>
+          <div id="cell-tokens" class="token-palette"></div>
+          <div class="locks-section">
+            <h3>Active Cell Locks</h3>
+            <div id="locks-list" class="locks-list">
+              <span class="muted">No locked cells — solver is unconstrained.</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: SYNTH & FX RACK ==================== -->
+    <section id="tab-synth" class="tab-panel" role="tabpanel" hidden>
+      <div class="synth-grid">
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Sound Designer (TPythianSynthEngine)</h2>
+              <p class="muted">Real Pascal synthesis running live in browser Web Audio — PolyBLEP, Unison, Karplus-Strong, FM/PM, TPT SVF &amp; 4-Pole Ladder.</p>
+            </div>
+            <div class="patch-bar">
+              <select id="rack-patch" aria-label="Built-in patch"></select>
+              <button id="btn-apply-bass" type="button" class="btn">→ Bass</button>
+              <button id="btn-apply-harmony" type="button" class="btn">→ Harmony</button>
+              <button id="btn-apply-lead" type="button" class="btn">→ Lead</button>
+            </div>
+          </div>
+
+          <div class="rack-modules">
+            <div class="module">
+              <h3>Oscillator / Source</h3>
+              <label class="field">
+                <span>Source Model</span>
+                <select id="rack-source">
+                  <option value="osc">PolyBLEP Oscillator</option>
+                  <option value="unison">Stereo Unison (PolyBLEP)</option>
+                  <option value="karplus">Karplus-Strong Plucked String</option>
+                  <option value="fm">FM Synthesis</option>
+                  <option value="pm">PM Tine / Electric Piano</option>
+                  <option value="additive">Additive Harmonics</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Waveform</span>
+                <select id="rack-wave">
+                  <option value="saw">Sawtooth</option>
+                  <option value="square">Square</option>
+                  <option value="triangle">Triangle</option>
+                  <option value="sine">Sine</option>
+                  <option value="noise">Noise</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Unison Detune / Mod Depth <strong id="val-detune">18</strong></span>
+                <input id="rack-detune" type="range" min="0" max="60" value="18">
+              </label>
+            </div>
+
+            <div class="module">
+              <h3>Filter (TPT SVF / 4-Pole Ladder)</h3>
+              <label class="field">
+                <span>Filter Model</span>
+                <select id="rack-filter">
+                  <option value="svf">TPT Zero-Delay SVF</option>
+                  <option value="ladder">4-Pole Nonlinear Ladder</option>
+                  <option value="biquad">Biquad Resonant</option>
+                  <option value="onepole">One-Pole Analog</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Cutoff Frequency <strong id="val-cutoff">1650 Hz</strong></span>
+                <input id="rack-cutoff" type="range" min="120" max="12000" step="10" value="1650">
+              </label>
+              <label class="field">
+                <span>Resonance (Q) <strong id="val-q">1.4</strong></span>
+                <input id="rack-q" type="range" min="5" max="90" value="14">
+              </label>
+              <label class="field">
+                <span>Ladder Drive <strong id="val-drive">1.5×</strong></span>
+                <input id="rack-drive" type="range" min="10" max="45" value="15">
+              </label>
+            </div>
+
+            <div class="module">
+              <h3>ADSR Envelope</h3>
+              <canvas id="adsr-canvas" width="260" height="72" class="adsr-canvas"></canvas>
+              <label class="field">
+                <span>Attack <strong id="val-a">12 ms</strong></span>
+                <input id="rack-a" type="range" min="1" max="500" value="12">
+              </label>
+              <label class="field">
+                <span>Decay <strong id="val-d">260 ms</strong></span>
+                <input id="rack-d" type="range" min="10" max="1000" value="260">
+              </label>
+              <label class="field">
+                <span>Sustain <strong id="val-s">60%</strong></span>
+                <input id="rack-s" type="range" min="0" max="100" value="60">
+              </label>
+              <label class="field">
+                <span>Release <strong id="val-r">240 ms</strong></span>
+                <input id="rack-r" type="range" min="15" max="1200" value="240">
+              </label>
+            </div>
+
+            <div class="module">
+              <h3>Master Effects Bus</h3>
+              <label class="fx-toggle"><input id="fx-drive" type="checkbox"> <span>Warm Tube Drive (ceDrive)</span></label>
+              <label class="fx-toggle"><input id="fx-chorus" type="checkbox" checked> <span>Stereo Chorus (ceChorus)</span></label>
+              <label class="fx-toggle"><input id="fx-delay" type="checkbox"> <span>Stereo Ping-Pong Delay</span></label>
+              <label class="fx-toggle"><input id="fx-reverb" type="checkbox" checked> <span>Stereo Hall Reverb</span></label>
+              <div class="chord-audition">
+                <span class="muted">Audition Chord:</span>
+                <button type="button" class="mini-btn chord-btn" data-chord="C">Cmaj</button>
+                <button type="button" class="mini-btn chord-btn" data-chord="Am">Am</button>
+                <button type="button" class="mini-btn chord-btn" data-chord="F">Fmaj7</button>
+                <button type="button" class="mini-btn chord-btn" data-chord="G">G7</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="keyboard-section">
+            <div class="card-head">
+              <h3>Live Audition Keyboard (C3 – B4)</h3>
+              <span class="muted">Click keys to synthesize immediately through Pythian</span>
+            </div>
+            <div id="synth-keyboard" class="keyboard"></div>
+          </div>
+        </div>
+
+        <aside class="synth-side">
+          <div class="card">
+            <div class="card-head">
+              <h2>Live Oscilloscope</h2>
+              <span id="rack-note-badge" class="badge">Ready</span>
+            </div>
+            <canvas id="rack-scope-canvas" class="scope-canvas scope-tall" width="380" height="170"></canvas>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>8-Piece Synth Percussion Kit</h2>
+              <span class="muted">Click any pad</span>
+            </div>
+            <div id="drum-pads" class="drum-pads">
+              <button type="button" class="drum-pad" data-drum="0"><strong>Kick</strong><span>Sub + Pitch Sweep</span></button>
+              <button type="button" class="drum-pad" data-drum="1"><strong>Snare</strong><span>Body + Wire Noise</span></button>
+              <button type="button" class="drum-pad" data-drum="2"><strong>Closed Hat</strong><span>Metallic HP Noise</span></button>
+              <button type="button" class="drum-pad" data-drum="3"><strong>Open Hat</strong><span>Sizzle Decay</span></button>
+              <button type="button" class="drum-pad" data-drum="4"><strong>Clap</strong><span>Multi-Burst Noise</span></button>
+              <button type="button" class="drum-pad" data-drum="5"><strong>Tom</strong><span>Resonant Membrane</span></button>
+              <button type="button" class="drum-pad" data-drum="6"><strong>Rimshot</strong><span>Woody Click</span></button>
+              <button type="button" class="drum-pad" data-drum="7"><strong>Ride</strong><span>Shimmer Bell</span></button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 4: LEARN, CLIPS & STYLES ==================== -->
+    <section id="tab-library" class="tab-panel" role="tabpanel" hidden>
+      <div class="card learn-banner">
+        <div class="card-head">
+          <div>
+            <h2>Learn from Recordings → WFC Graph → Reusable Styles</h2>
+            <p class="muted">Sample any 1-minute clip out of multi-hour local recordings, classify it (e.g. <code>stoner rock</code>, <code>lofi</code>, <code>chillwave</code>), learn through Pythian's WFC graph, solo synthesized parts, save named styles, and blend styles.</p>
+          </div>
+          <div class="graph-actions">
+            <button id="btn-discover-lib" type="button" class="btn">🔍 Discover Library</button>
+            <button id="btn-refresh-native" type="button" class="btn">↻ Refresh</button>
+            <button id="btn-native-solve" type="button" class="btn">Verify 3D Parity</button>
+          </div>
+        </div>
+        <div id="native-status" class="native-status">Checking native server session…</div>
+        <div id="lan-key-bar" class="lan-key-bar" hidden>
+          <input id="lan-key-input" type="password" placeholder="Enter LAN access key (from catalog .access-key)" autocomplete="off">
+          <button id="btn-lan-unlock" type="button" class="btn btn-primary">Unlock LAN Session</button>
+        </div>
+        <div id="native-verify-box" class="native-verify" hidden></div>
+      </div>
+
+      <!-- Inline Multi-Hour Track Clip Slicer -->
+      <div id="slicer-box" class="card slicer-card" hidden>
+        <div class="card-head">
+          <div>
+            <h2>✂ Clip Slicer &amp; Category Classifier — <span id="slicer-title" class="accent-text">Select a recording</span></h2>
+            <p id="slicer-meta" class="muted">Click anywhere on the waveform or scrub below to pick a passage from a multi-hour recording.</p>
+          </div>
+          <div class="graph-actions">
+            <button type="button" class="mini-btn" data-slice-sec="15">15s</button>
+            <button type="button" class="mini-btn" data-slice-sec="30">30s</button>
+            <button type="button" class="mini-btn" data-slice-sec="60">60s</button>
+            <button type="button" class="mini-btn" data-slice-sec="120">2m</button>
+            <button id="btn-slicer-zoom" type="button" class="mini-btn">Zoom In</button>
+            <button id="btn-slicer-full" type="button" class="mini-btn">Full Track</button>
+          </div>
+        </div>
+        <canvas id="slicer-waveform" class="slicer-canvas" width="1100" height="96"></canvas>
+        <div class="slicer-controls">
+          <label class="ctrl-pill">
+            <span>Scrub</span>
+            <input id="slicer-pos-slider" type="range" min="0" max="1000" value="0" style="width:150px">
+          </label>
+          <label class="ctrl-pill">
+            <span>Start</span>
+            <input id="slicer-start" type="text" value="00:00" style="width:72px">
+          </label>
+          <label class="ctrl-pill">
+            <span>End</span>
+            <input id="slicer-end" type="text" value="01:00" style="width:72px">
+          </label>
+          <label class="ctrl-pill" style="flex:1 1 200px">
+            <span>Category Tags</span>
+            <input id="slicer-tags" type="text" placeholder="stoner rock, fuzzy riff" style="width:100%">
+          </label>
+          <label class="ctrl-pill">
+            <span>Influence</span>
+            <input id="slicer-influence" type="number" min="1" max="16" value="4" style="width:48px">
+          </label>
+          <button id="btn-slicer-audition" type="button" class="btn">▶ Audition (≤28s)</button>
+          <button id="btn-slicer-add-clip" type="button" class="btn btn-primary">+ Add Clip Slice</button>
+          <button id="btn-slicer-add-whole" type="button" class="btn">+ Add Whole Track</button>
+        </div>
+        <audio id="slicer-audio" class="inline-audio" controls preload="none"></audio>
+        <div id="slicer-status-row" class="slicer-status-row" hidden>
+          <span id="slicer-status"></span>
+          <button id="btn-slicer-rediscover" type="button" class="btn btn-accent" hidden>↻ Refresh Library Metadata Now</button>
+        </div>
+      </div>
+
+      <div class="library-grid">
+        <div class="card">
+          <div class="card-head">
+            <h2>1. Local Music Library</h2>
+            <span id="library-count" class="badge">0 tracks</span>
+          </div>
+          <div id="library-list" class="item-list">
+            <p class="muted">Loading discovered local-audio collections…</p>
+          </div>
+          <div class="sub-head">
+            <h3>Saved Lossless Clips</h3>
+            <span id="saved-clips-count" class="badge">0 clips</span>
+          </div>
+          <div id="saved-clips-list" class="item-list">
+            <p class="muted">Loading saved clips…</p>
+          </div>
+        </div>
+
+        <div id="learning-queue-card" class="card">
+          <div class="card-head">
+            <h2>2. Learning Queue → WFC Synthesis</h2>
+            <span id="queue-count" class="badge">0 selected</span>
+          </div>
+          <div id="learning-queue-list" class="item-list">
+            <p class="muted">Queue is empty. Slice a track on the left or queue a Saved Clip.</p>
+          </div>
+          <div class="learn-run-bar">
+            <label class="ctrl-pill" style="flex:1 1 160px">
+              <span>Filter Category</span>
+              <input id="learn-category-filter" type="text" placeholder="optional (e.g. stoner rock)" style="width:100%">
+            </label>
+            <label class="ctrl-pill">
+              <span>Length</span>
+              <select id="learn-duration">
+                <option value="16">16s</option>
+                <option value="32" selected>32s</option>
+                <option value="60">60s</option>
+                <option value="120">2 min</option>
+              </select>
+            </label>
+            <button id="btn-save-clips" type="button" class="btn" title="Save queued slices as standalone lossless clips">💾 Save Clips</button>
+            <button id="btn-learn-generate" type="button" class="btn btn-primary">⚡ Learn &amp; Synthesize</button>
+            <button id="btn-cancel-learn" type="button" class="btn" hidden>■ Cancel</button>
+          </div>
+          <div id="learn-status" class="native-status" style="margin-top:8px">Ready to learn from selected recordings/clips or generate from a saved style.</div>
+          <div id="learn-progress-box" class="learn-progress-box" hidden></div>
+
+          <div id="learn-result-box" class="learn-result-box" hidden>
+            <div class="card-head" style="margin-bottom:8px">
+              <h3>Synthesized Output (<span id="learn-result-id" class="accent-text"></span>)</h3>
+            </div>
+            <div class="part-solo-bar">
+              <button type="button" class="mini-btn part-play-btn active" data-part="0">Full Mix</button>
+              <button type="button" class="mini-btn part-play-btn" data-part="1">Bass</button>
+              <button type="button" class="mini-btn part-play-btn" data-part="2">Chords</button>
+              <button type="button" class="mini-btn part-play-btn" data-part="3">Lead</button>
+              <button type="button" class="mini-btn part-play-btn" data-part="4">Kick</button>
+              <button type="button" class="mini-btn part-play-btn" data-part="5">Snare</button>
+              <button type="button" class="mini-btn part-play-btn" data-part="6">Hat</button>
+            </div>
+            <audio id="learn-result-audio" class="inline-audio" controls preload="none"></audio>
+            <div class="save-style-row">
+              <input id="save-style-name" type="text" placeholder="Save learned model as style (e.g. Stoner Rock v1)">
+              <button id="btn-save-style" type="button" class="btn btn-accent">Save Reusable Style</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>3. Reusable Learned Styles &amp; Blender</h2>
+            <span id="styles-count" class="badge">0 styles</span>
+          </div>
+          <div id="styles-list" class="item-list">
+            <p class="muted">No saved styles yet.</p>
+          </div>
+          <div class="blend-box">
+            <h3>Blend Two Learned Styles (A × B)</h3>
+            <div class="blend-controls">
+              <label class="field"><span>Style A</span><select id="blend-style-a"></select></label>
+              <label class="field"><span>Style B</span><select id="blend-style-b"></select></label>
+              <label class="field"><span>Mix Balance <strong id="blend-mix-val">50% A / 50% B</strong></span><input id="blend-mix" type="range" min="0" max="100" value="50"></label>
+              <label class="field"><span>Sound &amp; FX Parent</span><select id="blend-sound-parent"><option value="0">Style A</option><option value="1">Style B</option></select></label>
+            </div>
+            <button id="btn-blend-generate" type="button" class="btn btn-accent">⚡ Blend &amp; Synthesize</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>4. Durable Multi-Pass Worker Jobs</h2>
+            <span id="jobs-count" class="badge">0 jobs</span>
+          </div>
+          <div id="jobs-list" class="item-list">
+            <p class="muted">No worker jobs recorded in this catalog.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="studio.js"></script>
+  <script>rtl.run();</script>
 </body>
 </html>
