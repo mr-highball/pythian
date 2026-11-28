@@ -1398,13 +1398,13 @@ begin
 
   if LPal = 'chillwave' then
   begin
-    ABass := 'sub-bass'; AChords := 'unison-pad'; ALead := 'soft-lead';
-    ALevels := TJSArray.new(78, 88, 54, 46, 36, 22);
+    ABass := 'analog-bass'; AChords := 'unison-pad'; ALead := 'soft-lead';
+    ALevels := TJSArray.new(84, 84, 62, 86, 78, 38);
   end
   else if LPal = 'lofi' then
   begin
     ABass := 'sub-bass'; AChords := 'lofi-keys'; ALead := 'electric-piano';
-    ALevels := TJSArray.new(82, 84, 58, 62, 52, 28);
+    ALevels := TJSArray.new(82, 86, 60, 70, 64, 34);
   end
   else if LPal = 'stoner' then
   begin

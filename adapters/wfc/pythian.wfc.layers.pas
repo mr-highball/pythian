@@ -275,6 +275,12 @@ procedure ApplySequencePositionPreferences(const AModel: TWfcSequenceModel;
   const AGraph: TGraph; const APreferences: TLayerPositionPreferences;
   const AGlobalPreferences: TLayerTokenPreferences = nil;
   const AProgress: TWorkProgressCallback = nil);
+{ Install an opt-in WFC whole-pass upper cardinality quota on one public token's
+  latent states in the caller's private planning graph, using the public domain
+  API. Keeps multi-pass negotiation and independent proof intact. }
+procedure ApplySequenceTokenMaxCount(const AModel: TWfcSequenceModel;
+  const AGraph: TGraph; const AToken: String; const AMaximumCount: Integer;
+  const ALabel: String);
 function MakeLayerScope(const ACellCount: Integer;
   const AExtent: TWfcSequenceExtent): TLayerScope;
 function MakeLayerTimeGrid(const AOriginTick, ATicksPerCell: Integer): TLayerTimeGrid;
@@ -1854,6 +1860,28 @@ begin
   finally
     LScope.Free;
   end;
+end;
+
+procedure ApplySequenceTokenMaxCount(const AModel: TWfcSequenceModel;
+  const AGraph: TGraph; const AToken: String; const AMaximumCount: Integer;
+  const ALabel: String);
+var
+  LPass: TGraph;
+  LTokenIdx: Integer;
+  LDomains: TLayerDomains;
+  LReq: TLayerTokenPreferences;
+begin
+  if (AModel = nil) or (AGraph = nil) or (AMaximumCount < 0) then Exit;
+  LTokenIdx := AModel.FindPublicToken(AToken);
+  if LTokenIdx < 0 then Exit;
+  LPass := AGraph.PassGraph[AGraph.CurrentPassIndex];
+  if (LPass.Dimension.Height <> 1) or (LPass.Dimension.Depth <> 1) then Exit;
+  SetLength(LReq, 1);
+  LReq[0] := MakeLayerTokenPreference(AToken, 2);
+  LDomains := CopyTokenDomains(AModel, LPass, nil, LReq);
+  if (LTokenIdx < Length(LDomains)) and (Length(LDomains[LTokenIdx]) > 0) then
+    LPass.RequireValueQuota(MakeGraphValueQuotaConstraint(ALabel,
+      LDomains[LTokenIdx], 0, AMaximumCount));
 end;
 
 constructor TLayerPreferenceScope.Create(const ALayers: TLearnedLayers;

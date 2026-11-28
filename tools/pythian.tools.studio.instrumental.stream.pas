@@ -156,6 +156,8 @@ begin
     LOptions.TailFrames := LEstimate.Int64s['tail_frames'];
     LOptions.TempoMicroseconds := AMaterial.TempoMicroseconds;
     LOptions.ContextBinding := AMaterial.ContextBinding;
+    if (AMaterial.Style = nil) and (ALearning <> nil) then
+      LOptions.MaxSingleHarmonySharePercent := 68;
     LExpression := nil;
     LPolicies := nil;
     LConfig := AMaterial.Config;

@@ -65,6 +65,10 @@ type
     { Maximum actual committed cells retained to find complete shortened notes.
       This is separate from the provisional WFC solver window. }
     ArticulationLookaheadCells: Integer;
+    { Opt-in WFC whole-pass harmony quota (0 = disabled, preserves historical
+      replay; 25..95 caps any single harmony token's share inside a >=16-cell
+      planning window when alternate continuing chords exist in the model). }
+    MaxSingleHarmonySharePercent: Integer;
   end;
   TInstrumentalPendingSegment = record
     Frames: TWfcMusicEnsembleFrames;
@@ -485,11 +489,11 @@ begin
     FVoiceLookaheadCells := Min(MaximumMusicDecisionCells, MaximumLayerStateCells div LStates);
     FVoiceLookaheadCells := (FVoiceLookaheadCells div FOptions.SegmentCells) * FOptions.SegmentCells;
   end
-  else if FHasFiniteContinuation and (LStates > 0) then
+  else if (FHasFiniteContinuation or (FOptions.MaxSingleHarmonySharePercent > 0)) and (LStates > 0) then
   begin
-    { Plan up to 2x segment lookahead only when a learned model has finite
-      end-of-window tails, so streaming segments steer past acyclic dead-ends
-      while keeping cyclic models bit-exact. }
+    { Plan up to 2x segment lookahead when a learned model has finite
+      end-of-window tails or an active harmony-progression quota, so WFC
+      multi-pass negotiation steers past dead-ends and monotone drone loops. }
     FVoiceLookaheadCells := Min(FOptions.SegmentCells * 2,
       Min(MaximumMusicDecisionCells, MaximumLayerStateCells div LStates));
     FVoiceLookaheadCells := Max(FOptions.SegmentCells,
@@ -625,15 +629,16 @@ var
   LProvider: Integer;
   LFound: Boolean;
   LModel: TWfcSequenceModel;
-  LCell, LState, LTokIdx, LAllowCount: Integer;
+  LCell, LState, LNextState, LTokIdx, LAllowCount, LMaxHarmCells: Integer;
   LFirstCell, LNeeded: Int64;
   LTokOk: array of Boolean;
   LAllowed: TWfcModelTokens;
-  LHasDeadEnd: Boolean;
+  LHasDeadEnd, LCanExit: Boolean;
 begin
   { Big Boss: prune states whose structural continuation cannot reach the
-    requested duration before PrepareProjectedDomains runs, and apply one
-    combined preference set per provider. }
+    requested duration before PrepareProjectedDomains runs, apply opt-in WFC
+    whole-pass harmony progression quotas, and apply one combined preference set
+    per provider. }
   LFirstCell := AStartTick div FOptions.StepTicks;
   for LIndex := 0 to WfcMusicVoicesModelCount(FConfig) - 1 do
   begin
@@ -679,6 +684,42 @@ begin
                 Inc(LAllowCount);
               end;
             IntersectSequenceAllowedTokens(LModel, AGraph.PassGraph[LIndex], LCell, LAllowed);
+          end;
+        end;
+      end;
+    end;
+    if (LIndex = 0) and (FOptions.MaxSingleHarmonySharePercent >= 25) and
+      (FOptions.MaxSingleHarmonySharePercent <= 95) and (ACellCount >= 16) then
+    begin
+      LModel := WfcMusicVoicesModelAt(FConfig, 0);
+      if LModel.PublicTokenCount >= 3 then
+      begin
+        LMaxHarmCells := Max(16, (ACellCount * FOptions.MaxSingleHarmonySharePercent) div 100);
+        if LMaxHarmCells < ACellCount then
+        begin
+          LNeeded := Max(0, FTotalCells - (LFirstCell + ACellCount));
+          for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
+          begin
+            LCanExit := False;
+            for LState := 0 to LModel.StateCount - 1 do
+            begin
+              if LModel.StateEmittedTokenIndexAt(LState) <> LTokIdx then Continue;
+              for LNextState := 0 to LModel.StateCount - 1 do
+              begin
+                if (LModel.StateEmittedTokenIndexAt(LNextState) <> LTokIdx) and
+                  LModel.StatesCompatible(LState, LNextState) and
+                  ((FContinuations[0][LNextState] < 0) or (FContinuations[0][LNextState] >= LNeeded)) then
+                begin
+                  LCanExit := True;
+                  Break;
+                end;
+              end;
+              if LCanExit then Break;
+            end;
+            if LCanExit then
+              ApplySequenceTokenMaxCount(LModel, AGraph.PassGraph[0],
+                LModel.PublicTokenAt(LTokIdx), LMaxHarmCells,
+                'harmony_progression_quota_' + IntToStr(LTokIdx));
           end;
         end;
       end;
@@ -786,7 +827,8 @@ begin
   LCellCount := Min(Int64(FOptions.SegmentCells), FTotalCells - FPlannedCells);
   ReportWork(AProgress, 'instrumental_stream_plan', wuItems, FPlannedCells, FTotalCells);
   LPlanningCells := LCellCount;
-  if (Length(FPolicies) > 0) or FHasFiniteContinuation then
+  if (Length(FPolicies) > 0) or FHasFiniteContinuation or
+    (FOptions.MaxSingleHarmonySharePercent > 0) then
     LPlanningCells := Min(Int64(FVoiceLookaheadCells), FTotalCells - FPlannedCells);
   if FForm <> nil then
     LPlanningCells := FForm.ReadyLookaheadCells(FVoiceLookaheadCells);

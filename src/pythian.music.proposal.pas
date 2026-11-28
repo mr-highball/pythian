@@ -34,7 +34,7 @@ uses pythian.audio, pythian.chord, pythian.music.pattern,
 
 const
   MusicalProposalVersion = 1;
-  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v3';
+  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v5';
 
 type
   TMusicalProposalPitchOrigin = (mppUnknown, mppSilence, mppPeriodic, mppSpectral);
@@ -317,6 +317,135 @@ begin
     Result := 0;
 end;
 
+procedure SortThreePitches(var P0, P1, P2: Integer);
+var
+  T: Integer;
+begin
+  if P0 > P1 then begin T := P0; P0 := P1; P1 := T; end;
+  if P1 > P2 then begin T := P1; P1 := P2; P2 := T; end;
+  if P0 > P1 then begin T := P0; P0 := P1; P1 := T; end;
+end;
+
+function InDiatonicScale(const APc, AKeyRoot: Integer; const AKeyMode: TDiatonicMode): Boolean;
+const
+  CMaj: array[0..6] of Integer = (0, 2, 4, 5, 7, 9, 11);
+  CMin: array[0..6] of Integer = (0, 2, 3, 5, 7, 8, 10);
+var
+  I, LRel: Integer;
+begin
+  LRel := ((APc - AKeyRoot) mod 12 + 12) mod 12;
+  for I := 0 to 6 do
+    if AKeyMode = dmMajor then
+    begin
+      if LRel = CMaj[I] then Exit(True);
+    end
+    else
+    begin
+      if LRel = CMin[I] then Exit(True);
+    end;
+  Result := False;
+end;
+
+function SnapMidiToScale(const AMidi, AKeyRoot: Integer; const AKeyMode: TDiatonicMode): Integer;
+begin
+  if InDiatonicScale(AMidi mod 12, AKeyRoot, AKeyMode) then Exit(AMidi);
+  if (AMidi > 0) and InDiatonicScale((AMidi - 1) mod 12, AKeyRoot, AKeyMode) then Exit(AMidi - 1);
+  if (AMidi < 127) and InDiatonicScale((AMidi + 1) mod 12, AKeyRoot, AKeyMode) then Exit(AMidi + 1);
+  Result := AMidi;
+end;
+
+function SelectConsonantTriad(const AClasses: TPitchClassWeights;
+  const ABassPc, AVelocity: Integer; const AHasKey: Boolean;
+  const AKeyRoot: Integer; const AKeyMode: TDiatonicMode;
+  out AScore: Double): TChordTones;
+const
+  { Major, Minor, Sus4, Sus2 interval templates }
+  CThirds: array[0..3] of Integer = (4, 3, 5, 2);
+  CWeights: array[0..3] of Double = (1.00, 1.00, 0.88, 0.87);
+var
+  LRoot, LKind, LT3, LT5, LBestRoot, LBestKind: Integer;
+  LScore, LBestScore: Double;
+  P0, P1, P2: Integer;
+begin
+  LBestRoot := 0;
+  LBestKind := 0;
+  LBestScore := -1.0;
+  for LRoot := 0 to 11 do
+  begin
+    for LKind := 0 to 3 do
+    begin
+      LT3 := (LRoot + CThirds[LKind]) mod 12;
+      LT5 := (LRoot + 7) mod 12;
+      LScore := (1.15 * AClasses[LRoot] + 1.00 * AClasses[LT3] + 0.95 * AClasses[LT5]) *
+        CWeights[LKind];
+      if ABassPc = LRoot then
+        LScore := LScore + 0.28 * AClasses[LRoot]
+      else if ABassPc = LT5 then
+        LScore := LScore + 0.08 * AClasses[LT5];
+      if AHasKey and
+        InDiatonicScale(LRoot, AKeyRoot, AKeyMode) and
+        InDiatonicScale(LT3, AKeyRoot, AKeyMode) and
+        InDiatonicScale(LT5, AKeyRoot, AKeyMode) then
+        LScore := LScore * 1.16;
+      if LScore > LBestScore then
+      begin
+        LBestScore := LScore;
+        LBestRoot := LRoot;
+        LBestKind := LKind;
+      end;
+    end;
+  end;
+  AScore := LBestScore;
+  Result := nil;
+  // Voice triad smoothly inside warm mid register F3..B4 (MIDI 53..71)
+  P0 := 53 + ((LBestRoot - 5 + 12) mod 12);
+  P1 := P0 + CThirds[LBestKind];
+  P2 := P0 + 7;
+  if P2 > 71 then Dec(P2, 12);
+  if P1 > 71 then Dec(P1, 12);
+  SortThreePitches(P0, P1, P2);
+  SetLength(Result, 3);
+  Result[0].Pitch := P0; Result[0].Velocity := AVelocity;
+  Result[1].Pitch := P1; Result[1].Velocity := AVelocity;
+  Result[2].Pitch := P2; Result[2].Velocity := AVelocity;
+end;
+
+function ScoreExistingChord(const ATones: TChordTones;
+  const AClasses: TPitchClassWeights; const ABassPc: Integer;
+  const AHasKey: Boolean; const AKeyRoot: Integer;
+  const AKeyMode: TDiatonicMode): Double;
+var
+  I, LPc: Integer;
+  LHasBass, LAllDiatonic: Boolean;
+begin
+  Result := 0;
+  LHasBass := False;
+  LAllDiatonic := True;
+  for I := 0 to High(ATones) do
+  begin
+    LPc := ATones[I].Pitch mod 12;
+    if I = 0 then Result := Result + 1.05 * AClasses[LPc]
+    else Result := Result + 1.00 * AClasses[LPc];
+    if LPc = ABassPc then LHasBass := True;
+    if AHasKey and not InDiatonicScale(LPc, AKeyRoot, AKeyMode) then
+      LAllDiatonic := False;
+  end;
+  if LHasBass and (ABassPc >= 0) and (ABassPc <= 11) then
+    Result := Result + 0.24 * AClasses[ABassPc];
+  if AHasKey and LAllDiatonic then
+    Result := Result * 1.16;
+end;
+
+function SamePitchSet(const ALeft, ARight: TChordTones): Boolean;
+var
+  I: Integer;
+begin
+  if Length(ALeft) <> Length(ARight) then Exit(False);
+  for I := 0 to High(ALeft) do
+    if ALeft[I].Pitch <> ARight[I].Pitch then Exit(False);
+  Result := True;
+end;
+
 function ProposeMusicalGrid(const AObservations: TMusicalObservations;
   const ASampleRate, ASourceFrames, ATempoMicroseconds, AChannel: Integer;
   const AProgress: TWorkProgressCallback): TProposedMusicalGrid;
@@ -389,14 +518,26 @@ var
   LCellBassChroma: array of TPitchClassWeights;
   LCellBandPeak: array of array[0..2] of Double;
   LCellBandMean: array of array[0..2] of Double;
+  LCellLeadMidi: array of Integer;
+  LLeadVotes: array[0..127] of Integer;
+  LLeadHits, LLeadBestMidi, LLeadBestVotes, LMidiVal: Integer;
   LBandSamples: array of Double;
   LFluxSamples: array of Double;
   LBassFluxSamples: array of Double;
   LActiveCount: Integer;
   LPrevActiveCell: Integer;
   LPrevBassBest: Integer;
+  LHarmHoldRun, LBassHoldRun, LLeadHoldRun: Integer;
   LCanHoldPrev: Boolean;
   LWideBand: Boolean;
+  LUseHiResLead: Boolean;
+  LCandChord: TChordTones;
+  LCandScore, LPrevChordScore: Double;
+  LChordChanged: Boolean;
+  LHasKey: Boolean;
+  LKeyRoot: Integer;
+  LKeyMode: TDiatonicMode;
+  LSmoothChroma: TPitchClassWeights;
   LMinPeak, LMinCrest, LMinSharp, LMinRelMax: Double;
   procedure Voice(const AIndex: Integer; const APitches: array of Integer;
     const AVel: Integer; const ARoleOnset: Boolean; const AAllowHysteresisHold: Boolean);
@@ -520,9 +661,12 @@ begin
     SetLength(LCellBassChroma, LCount);
     SetLength(LCellBandPeak, LCount);
     SetLength(LCellBandMean, LCount);
+    SetLength(LCellLeadMidi, LCount);
     SetLength(LFluxSamples, LCount);
     SetLength(LBassFluxSamples, LCount);
     LActiveCount := 0;
+    LUseHiResLead := AObservations.HasHiResChroma and
+      (Length(AObservations.LeadSpectralMidi) = Length(AObservations.Features));
 
     for LCell := 0 to LCount - 1 do
     begin
@@ -536,6 +680,9 @@ begin
       LFlux := 0;
       LBassFlux := 0;
       LBandHops := 0;
+      LLeadHits := 0;
+      if LUseHiResLead then
+        FillChar(LLeadVotes, SizeOf(LLeadVotes), 0);
       for J := 0 to 2 do
       begin
         LCellBandPeak[LCell][J] := 0;
@@ -570,6 +717,17 @@ begin
         end;
         LFlux := Max(LFlux, LHarmFeat.Flux);
         LBassFlux := Max(LBassFlux, LBassFeat.Flux);
+        if LUseHiResLead then
+        begin
+          LMidiVal := AObservations.LeadSpectralMidi[I];
+          if (LMidiVal >= 0) and (LMidiVal <= 127) then
+          begin
+            while LMidiVal < 60 do Inc(LMidiVal, 12);
+            while LMidiVal > 79 do Dec(LMidiVal, 12);
+            Inc(LLeadVotes[LMidiVal]);
+            Inc(LLeadHits);
+          end;
+        end;
         Inc(LBandHops);
         for J := 0 to 2 do
         begin
@@ -584,6 +742,19 @@ begin
             LCellBandMean[LCell][J] := LCellBandMean[LCell][J] + AObservations.Bands[J].PositiveFlux[I];
           end;
         end;
+      end;
+      LCellLeadMidi[LCell] := -1;
+      if LUseHiResLead and (LBandHops > 0) and (LLeadHits * 100 >= LBandHops * 35) then
+      begin
+        LLeadBestMidi := -1;
+        LLeadBestVotes := 0;
+        for J := 60 to 79 do
+          if LLeadVotes[J] > LLeadBestVotes then
+          begin
+            LLeadBestVotes := LLeadVotes[J];
+            LLeadBestMidi := J;
+          end;
+        LCellLeadMidi[LCell] := LLeadBestMidi;
       end;
       if LBandHops > 0 then
         for J := 0 to 2 do
@@ -618,8 +789,22 @@ begin
 
     // Pass 2: Role articulation (Attack / Hold / Rest) and crest-gated percussion
     LWideBand := LUseSep and (ASampleRate >= 16000);
+    LHasKey := (AObservations.Tonal.CandidateCount > 0) and (AObservations.Tonal.ScoreGap >= 0.015);
+    if LHasKey then
+    begin
+      LKeyRoot := AObservations.Tonal.Fits[0].Root;
+      LKeyMode := AObservations.Tonal.Fits[0].Mode;
+    end
+    else
+    begin
+      LKeyRoot := 0;
+      LKeyMode := dmMajor;
+    end;
     LPrevActiveCell := -1;
     LPrevBassBest := -1;
+    LHarmHoldRun := 0;
+    LBassHoldRun := 0;
+    LLeadHoldRun := 0;
     for LCell := 0 to LCount - 1 do
     begin
       ReportWork(AProgress, 'musical_propose_cells', wuItems, LCell, LCount);
@@ -639,6 +824,9 @@ begin
         SetLength(LResult.Frames[LCell], 3);
         LPrevActiveCell := -1;
         LPrevBassBest := -1;
+        LHarmHoldRun := 0;
+        LBassHoldRun := 0;
+        LLeadHoldRun := 0;
         Continue;
       end;
       LTotal := 0;
@@ -666,21 +854,30 @@ begin
       begin
         LPrevActiveCell := -1;
         LPrevBassBest := -1;
+        LHarmHoldRun := 0;
+        LBassHoldRun := 0;
+        LLeadHoldRun := 0;
         Continue;
       end;
       if (not LUseSep) or (LBassTotal <= 0) or (LBassMax / LBassTotal < 0.16) or
-        (LBassPower < LPower * 0.08) then
+        (LBassPower < LPower * 0.04) then
         LBassBest := LBest;
 
-      if LWideBand then
+      if LWideBand and AObservations.HasHiResChroma then
       begin
-        // Two clean musical dynamic tiers on wide-band recordings: preserves dynamic
-        // contrast & healthy output RMS while avoiding sparse context-token fragmentation.
+        // Canonical pitched velocities prevent 4x joint-context state explosion
+        // across multi-minute recordings while preserving rich WFC recombination
+        // and expressive drum/envelope dynamics.
+        LVelocity := 96;
+        LBassVel := 104;
+      end
+      else if LWideBand then
+      begin
         if LRms >= LMaximumRms * 0.58 then
           LVelocity := 112
         else
           LVelocity := 80;
-        if LBassRms >= LMaximumRms * 0.48 then
+        if LBassRms >= LMaximumRms * 0.42 then
           LBassVel := 112
         else
           LBassVel := 80;
@@ -720,21 +917,67 @@ begin
         LBassRmsRise := 2.0;
       end;
 
+      // On wide-band recordings with high-res chroma, evaluate 3-cell smoothed
+      // diatonic-guided triads so chord progressions sustain cleanly (1-2 bars)
+      // instead of flickering on passing notes.
+      LChordChanged := False;
+      LCandChord := nil;
+      if LWideBand and AObservations.HasHiResChroma then
+      begin
+        for J := 0 to 11 do
+        begin
+          LSmoothChroma[J] := 0.54 * LClasses[J];
+          if LCell > 0 then LSmoothChroma[J] := LSmoothChroma[J] + 0.23 * LCellChroma[LCell - 1][J]
+          else LSmoothChroma[J] := LSmoothChroma[J] + 0.23 * LClasses[J];
+          if LCell + 1 < LCount then LSmoothChroma[J] := LSmoothChroma[J] + 0.23 * LCellChroma[LCell + 1][J]
+          else LSmoothChroma[J] := LSmoothChroma[J] + 0.23 * LClasses[J];
+        end;
+        LCandChord := SelectConsonantTriad(LSmoothChroma, LBassBest, LVelocity,
+          LHasKey, LKeyRoot, LKeyMode, LCandScore);
+        if LCanHoldPrev and (LResult.Frames[LCell - 1][1].Action <> caRest) then
+        begin
+          if not SamePitchSet(LCandChord, LResult.Frames[LCell - 1][1].Tones) then
+          begin
+            LPrevChordScore := ScoreExistingChord(LResult.Frames[LCell - 1][1].Tones,
+              LSmoothChroma, LBassBest, LHasKey, LKeyRoot, LKeyMode);
+            if ((LHarmHoldRun >= 3) and (LCandScore > LPrevChordScore * 1.15)) or
+              ((LHarmHoldRun >= 2) and (LBassBest <> LPrevBassBest) and (LCandScore > LPrevChordScore * 1.12)) or
+              (LChromaSim < 0.78) then
+              LChordChanged := True;
+          end;
+        end
+        else
+          LChordChanged := True;
+      end;
+
       if LUseSep then
       begin
-        // Real polyphonic recording: trigger harmonic attack on genuine spectral change or transient spike,
-        // allowing sustained chords and pads to emit caHold across steady harmonic spans.
-        LOnset := (not LCanHoldPrev) or
-          (LChromaSim < 0.86) or
-          ((LFlux >= Max(0.24, LHarmFluxMed * 1.45)) and (LRmsRise >= 1.15)) or
-          (LFlux >= Max(0.36, LHarmFluxMed * 1.95));
-        if LWideBand then
-          LBassOnset := LOnset or (LBassBest <> LPrevBassBest) or (LBassRmsRise >= 1.38)
-        else
-          LBassOnset := (not LCanHoldPrev) or
-            (LChromaSim < 0.84) or
+        if LWideBand and AObservations.HasHiResChroma then
+        begin
+          LOnset := (not LCanHoldPrev) or LChordChanged or
+            (LHarmHoldRun >= 16) or
+            ((LHarmHoldRun >= 4) and (LFlux >= Max(0.32, LHarmFluxMed * 1.85)) and (LRmsRise >= 1.22));
+          LBassOnset := LOnset or (LBassBest <> LPrevBassBest) or
+            (LBassHoldRun >= 8) or
             (LBassRmsRise >= 1.24) or
-            (LBassFlux >= Max(0.28, LBassFluxMed * 1.55));
+            (LBassFlux >= Max(0.28, LBassFluxMed * 1.50));
+        end
+        else
+        begin
+          // Real polyphonic recording: trigger harmonic attack on genuine spectral change or transient spike,
+          // allowing sustained chords and pads to emit caHold across steady harmonic spans.
+          LOnset := (not LCanHoldPrev) or
+            (LChromaSim < 0.86) or
+            ((LFlux >= Max(0.24, LHarmFluxMed * 1.45)) and (LRmsRise >= 1.15)) or
+            (LFlux >= Max(0.36, LHarmFluxMed * 1.95));
+          if LWideBand then
+            LBassOnset := LOnset or (LBassBest <> LPrevBassBest) or (LBassRmsRise >= 1.38)
+          else
+            LBassOnset := (not LCanHoldPrev) or
+              (LChromaSim < 0.84) or
+              (LBassRmsRise >= 1.24) or
+              (LBassFlux >= Max(0.28, LBassFluxMed * 1.55));
+        end;
       end
       else
       begin
@@ -764,12 +1007,18 @@ begin
         LLead := LPattern[LCell].Note;
         if LWideBand then
         begin
-          while LLead < 55 do Inc(LLead, 12);
-          while LLead > 76 do Dec(LLead, 12);
+          while LLead < 60 do Inc(LLead, 12);
+          while LLead > 79 do Dec(LLead, 12);
         end;
         if LPattern[LCell].Attack then
           LOnset := True;
         LResult.PitchOrigins[LCell] := mppPeriodic;
+      end
+      else if LWideBand and LUseHiResLead and (LCellLeadMidi[LCell] >= 0) then
+      begin
+        LLead := LCellLeadMidi[LCell];
+        if LHasKey then
+          LLead := SnapMidiToScale(LLead, LKeyRoot, LKeyMode);
       end;
       LBass := 36 + LBassBest;
       LFrame := nil;
@@ -777,16 +1026,48 @@ begin
 
       // Voice 0: Bass (may rest cleanly during bassless airy pad intros on wide-band mixes)
       if LWideBand and
-        (LBassPower < LPower * 0.025) and (LBassRms < LMaximumRms * 0.06) then
+        (LBassPower < LPower * 0.020) and (LBassRms < LMaximumRms * 0.05) then
       begin
         LFrame[0].Action := caRest;
         LFrame[0].Tones := nil;
+        LBassHoldRun := 0;
       end
       else
+      begin
         Voice(0, [LBass], LBassVel, LBassOnset, LUseSep);
+        if LFrame[0].Action = caHold then Inc(LBassHoldRun) else LBassHoldRun := 1;
+      end;
 
-      // Voice 2: Lead (rests when warm polyphonic pad lacks a distinct lead contour)
-      if LUseSep and (not LPeriodic) and (AObservations.MeanCentroidHz < 950.0) and
+      // Voice 2: Lead (phrases with real melodic contour across full 30s window, resting when no peak rises)
+      if LWideBand and LUseHiResLead and (not LPeriodic) then
+      begin
+        if LCellLeadMidi[LCell] < 0 then
+        begin
+          if LCanHoldPrev and (LResult.Frames[LCell - 1][2].Action <> caRest) and
+            (not LChordChanged) and (LLeadHoldRun < 4) then
+          begin
+            LFrame[2].Tones := Copy(LResult.Frames[LCell - 1][2].Tones);
+            LFrame[2].Action := caHold;
+            Inc(LLeadHoldRun);
+          end
+          else
+          begin
+            LFrame[2].Action := caRest;
+            LFrame[2].Tones := nil;
+            LLeadHoldRun := 0;
+          end;
+        end
+        else
+        begin
+          Voice(2, [LLead], LVelocity,
+            LOnset or (LLeadHoldRun >= 8) or (LRmsRise >= 1.18) or
+            (not LCanHoldPrev) or (LResult.Frames[LCell - 1][2].Action = caRest) or
+            (LResult.Frames[LCell - 1][2].Tones[0].Pitch <> LLead),
+            True);
+          if LFrame[2].Action = caHold then Inc(LLeadHoldRun) else LLeadHoldRun := 1;
+        end;
+      end
+      else if LUseSep and (not LPeriodic) and (AObservations.MeanCentroidHz < 950.0) and
         ((LLeadBest = LBassBest) or (LClasses[LLeadBest] < LMaximum * 0.60)) and
         (not LOnset) then
       begin
@@ -808,10 +1089,37 @@ begin
         LFrame[2].Action := caHold;
       end
       else
+      begin
         Voice(2, [LLead], LVelocity, LOnset and (LPeriodic or (LChromaSim < 0.88) or (LRmsRise >= 1.18)), LUseSep);
+        if LFrame[2].Action = caHold then Inc(LLeadHoldRun) else LLeadHoldRun := 1;
+      end;
 
-      // Voice 1: Harmony / Chords (sustains cleanly via chroma stability hysteresis)
-      if LUseSep and LCanHoldPrev and (not LOnset) and (LChromaSim >= 0.86) and
+      // Voice 1: Harmony / Chords (consonant triads on wide-band high-res chroma, sustained cleanly across steady spans)
+      if LWideBand and AObservations.HasHiResChroma then
+      begin
+        if LCanHoldPrev and (not LChordChanged) and (not LOnset) and
+          (LResult.Frames[LCell - 1][1].Action <> caRest) then
+        begin
+          LFrame[1].Tones := Copy(LResult.Frames[LCell - 1][1].Tones);
+          LFrame[1].Action := caHold;
+          Inc(LHarmHoldRun);
+        end
+        else
+        begin
+          LFrame[1].Tones := LCandChord;
+          LFrame[1].Action := caAttack;
+          if LCanHoldPrev and (not LOnset) and (LHarmHoldRun < 16) and
+            SamePitchSet(LFrame[1].Tones, LResult.Frames[LCell - 1][1].Tones) then
+          begin
+            LFrame[1].Tones := Copy(LResult.Frames[LCell - 1][1].Tones);
+            LFrame[1].Action := caHold;
+            Inc(LHarmHoldRun);
+          end
+          else
+            LHarmHoldRun := 1;
+        end;
+      end
+      else if LUseSep and LCanHoldPrev and (not LOnset) and (LChromaSim >= 0.86) and
         (LResult.Frames[LCell - 1][1].Action <> caRest) then
       begin
         LFrame[1].Tones := Copy(LResult.Frames[LCell - 1][1].Tones);
@@ -852,7 +1160,7 @@ begin
       LPrevBassBest := LBassBest;
 
       // Percussion: within-cell impulse sharpness & window crest-gated on real polyphonic audio
-      // (preserves steady 8th-note hats and 4-on-the-floor kicks while suppressing flat synth pads)
+      // (preserves steady 8th-note hats and 4-on-the-floor kicks + reverbed snares while suppressing flat synth pads)
       for J := 0 to 2 do
       begin
         if LUseSep then
@@ -860,7 +1168,15 @@ begin
           if LWideBand then
           begin
             if J = 0 then begin LMinPeak := 0.14; LMinCrest := 5.0; LMinSharp := 4.4; LMinRelMax := 0.42; end
-            else if J = 1 then begin LMinPeak := 0.16; LMinCrest := 5.0; LMinSharp := 4.0; LMinRelMax := 0.42; end
+            else if J = 1 then
+            begin
+              // Reverbed chillwave/rock snares have wider decay than dry snares;
+              // gate cleanly for authentic beats 2 & 4 backbeat without off-beat clutter
+              if (LBandMax[0] >= 0.14) and (LBandCrest[0] >= 5.0) then
+                begin LMinPeak := 0.13; LMinCrest := 3.9; LMinSharp := 3.25; LMinRelMax := 0.43; end
+              else
+                begin LMinPeak := 0.16; LMinCrest := 5.0; LMinSharp := 4.0; LMinRelMax := 0.42; end;
+            end
             else begin LMinPeak := 0.14; LMinCrest := 6.0; LMinSharp := 4.2; LMinRelMax := 0.48; end;
           end
           else

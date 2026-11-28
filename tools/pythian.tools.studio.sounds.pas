@@ -48,6 +48,12 @@ function StudioSoundTailFrames(const ASettings: TJSONObject;
   const ASampleRate: Integer): Int64;
 function StudioFollowupSoundSettings(const AParent, ARequest: TJSONObject;
   const ASampleRate: Integer): TJSONObject;
+{ Detached authored style starting mix (instruments + per-stem/master effects)
+  for built-in catalog recipes. Returns nil for legacy raw oscillator names.
+  Always authored starting points, never claimed as learned source timbre. }
+function StudioStyleDefaultSoundDesign(const AStyleHint: String;
+  const AInstrument0, AInstrument1, AInstrument2: String;
+  const ASampleRate: Integer): TJSONObject;
 
 implementation
 
@@ -56,7 +62,7 @@ uses pythian.tools.effects.json, SysUtils, pythian.audio, pythian.text,
   pythian.synth, pythian.svf, pythian.source.wavetable, pythian.source.sample,
   pythian.source.karplus, pythian.source.unison,
   pythian.oscillator, pythian.biquad, pythian.filter,
-  pythian.instrument.catalog, pythian.effects.catalog, pythian.effects,
+  pythian.instrument.catalog, pythian.effects.catalog, pythian.effects.rack, pythian.effects,
   pythian.tools.json, pythian.time;
 
 type
@@ -707,6 +713,211 @@ begin
     begin
       Need(ARequest.Strings['kind'] = 'instrumental_regenerate', 'Unsupported sound follow-up');
     end;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function StudioStyleDefaultSoundDesign(const AStyleHint: String;
+  const AInstrument0, AInstrument1, AInstrument2: String;
+  const ASampleRate: Integer): TJSONObject;
+var
+  LCatalog: TInstrumentRecipes;
+  LNames: array[0..2] of String;
+  LRecipes: array[0..2] of TInstrumentRecipe;
+  LMix: TStemMixRecipe;
+  LHint: String;
+  LKind: String;
+  I, J: Integer;
+  LFound: Boolean;
+  LInstArr: TJSONArray;
+
+  procedure AddFx(var AList: TEffectRecipes; const AEffect: TCatalogEffect;
+    const AKeys: array of String; const AVals: array of Double);
+  var
+    LRec: TCatalogEffectRecipe;
+    LDef: TEffectDefinition;
+    K, P, LAt: Integer;
+  begin
+    LRec := DefaultEffectRecipe(AEffect);
+    LDef := EffectDefinition(AEffect);
+    for K := 0 to High(AKeys) do
+      for P := 0 to High(LDef.Parameters) do
+        if LDef.Parameters[P].Key = AKeys[K] then
+          LRec.Settings.Values[P] := AVals[K];
+    LAt := Length(AList);
+    SetLength(AList, LAt + 1);
+    AList[LAt] := LRec;
+  end;
+begin
+  Result := nil;
+  LCatalog := BuiltInInstrumentRecipes;
+  LNames[0] := AInstrument0;
+  LNames[1] := AInstrument1;
+  LNames[2] := AInstrument2;
+  for I := 0 to 2 do
+  begin
+    LFound := False;
+    for J := 0 to High(LCatalog) do
+      if LCatalog[J].Id = LNames[I] then
+      begin
+        LRecipes[I] := CopyInstrumentRecipe(LCatalog[J]);
+        LFound := True;
+        Break;
+      end;
+    if not LFound then Exit(nil); // Keep legacy raw oscillator recipes untouched
+  end;
+
+  LHint := LowerCase(Trim(AStyleHint));
+  if (Pos('stoner', LHint) > 0) or (Pos('rock', LHint) > 0) or
+     (Pos('metal', LHint) > 0) or (Pos('fuzz', LHint) > 0) or
+     (Pos('doom', LHint) > 0) then
+    LKind := 'stoner'
+  else if (Pos('lofi', LHint) > 0) or (Pos('lo-fi', LHint) > 0) or
+          (Pos('chillhop', LHint) > 0) or (Pos('jazz', LHint) > 0) or
+          (LNames[1] = 'lofi-keys') then
+    LKind := 'lofi'
+  else if (Pos('ambient', LHint) > 0) or (Pos('drone', LHint) > 0) or
+          (Pos('space', LHint) > 0) or (LNames[1] = 'moving-pad') then
+    LKind := 'ambient'
+  else
+    LKind := 'chillwave';
+
+  LMix := DefaultStemMixRecipe(6);
+  if LKind = 'chillwave' then
+  begin
+    LMix.TailSeconds := 2.5;
+    // Slightly smooth unison-pad & analog-bass envelopes for lush chillwave blend
+    if (LRecipes[0].Id = 'analog-bass') and (Length(LRecipes[0].Zones) > 0) then
+    begin
+      LRecipes[0].Zones[0].Voice.CutoffHz := 680;
+      LRecipes[0].Zones[0].Voice.BiquadQ := 2.4;
+      LRecipes[0].Zones[0].Voice.LadderDrive := 1.45;
+      LRecipes[0].Zones[0].Voice.Envelope.SustainLevel := 0.65;
+    end;
+    if (LRecipes[1].Id = 'unison-pad') and (Length(LRecipes[1].Zones) > 0) then
+    begin
+      LRecipes[1].Zones[0].Voice.CutoffHz := 1480;
+      LRecipes[1].Zones[0].Voice.Envelope.AttackSeconds := 0.16;
+      LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds := 0.55;
+    end;
+    // Part 0: Bass
+    AddFx(LMix.Parts[0].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [85, 3.5]);
+    AddFx(LMix.Parts[0].Effects, ceLowPass, ['frequency_hz', 'q'], [1280, 0.78]);
+    AddFx(LMix.Parts[0].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'], [0.35, 1.8, 0.14]);
+    // Part 1: Harmony / Pads (wide dreamy stereo chorus + lush hall reverb balanced with beat)
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [135, 0.707]);
+    AddFx(LMix.Parts[1].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'], [0.42, 3.8, 0.42]);
+    AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [2.6, 0.48, 0.78, 1.0, 0.34]);
+    // Part 2: Lead (dreamy stereo echo + hall reverb)
+    AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [240, 0.707]);
+    AddFx(LMix.Parts[2].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
+      [326, 2.0, 0.45, 0.38, 0.34]);
+    AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [2.6, 0.44, 0.75, 1.0, 0.38]);
+    // Part 3: Kick (warm round punch)
+    AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [70, 4.5]);
+    AddFx(LMix.Parts[3].Effects, ceLowPass, ['frequency_hz', 'q'], [2200, 0.707]);
+    AddFx(LMix.Parts[3].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [4.5, 1800, 0.30]);
+    // Part 4: Snare (signature lush reverberant chillwave snare)
+    AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'], [4800, 0.707]);
+    AddFx(LMix.Parts[4].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [5.0, 3600, 0.32]);
+    AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [1.75, 0.36, 0.82, 0.95, 0.48]);
+    // Part 5: Hat (warm soft shimmer, zero harsh white noise)
+    AddFx(LMix.Parts[5].Effects, ceLowPass, ['frequency_hz', 'q'], [6400, 0.707]);
+    AddFx(LMix.Parts[5].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [0.95, 0.50, 0.65, 0.85, 0.20]);
+    // Master glue
+    AddFx(LMix.MasterEffects, ceLowShelf, ['frequency_hz', 'gain_db'], [90, 1.8]);
+    AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
+      [-15, 2.6, 18, 150, 4.5]);
+  end
+  else if LKind = 'lofi' then
+  begin
+    LMix.TailSeconds := 2.0;
+    AddFx(LMix.Parts[0].Effects, ceLowPass, ['frequency_hz', 'q'], [680, 0.707]);
+    AddFx(LMix.Parts[0].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [5.0, 900, 0.35]);
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [140, 0.707]);
+    AddFx(LMix.Parts[1].Effects, ceLowPass, ['frequency_hz', 'q'], [2700, 0.707]);
+    AddFx(LMix.Parts[1].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'], [0.32, 2.4, 0.28]);
+    AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [1.9, 0.64, 0.72, 0.90, 0.32]);
+    AddFx(LMix.Parts[2].Effects, ceLowPass, ['frequency_hz', 'q'], [3200, 0.707]);
+    AddFx(LMix.Parts[2].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
+      [360, 2.5, 0.35, 0.30, 0.24]);
+    AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [2.0, 0.58, 0.70, 0.90, 0.30]);
+    AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [75, 3.5]);
+    AddFx(LMix.Parts[3].Effects, ceLowPass, ['frequency_hz', 'q'], [1600, 0.707]);
+    AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'], [3200, 0.707]);
+    AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [0.95, 0.65, 0.68, 0.80, 0.26]);
+    AddFx(LMix.Parts[5].Effects, ceLowPass, ['frequency_hz', 'q'], [4600, 0.707]);
+    AddFx(LMix.MasterEffects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [3.5, 5600, 0.25]);
+    AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
+      [-16, 2.4, 20, 160, 4.0]);
+  end
+  else if LKind = 'stoner' then
+  begin
+    LMix.TailSeconds := 1.8;
+    if (LRecipes[1].Id = 'unison-pad') and (Length(LRecipes[1].Zones) > 0) then
+    begin
+      LRecipes[1].Zones[0].Voice.Envelope.AttackSeconds := 0.025;
+      LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds := 0.22;
+    end;
+    AddFx(LMix.Parts[0].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [14.0, 1400, 0.72]);
+    AddFx(LMix.Parts[0].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [80, 4.0]);
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [120, 0.707]);
+    AddFx(LMix.Parts[1].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [17.0, 2900, 0.82]);
+    AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [1.3, 0.52, 0.65, 0.88, 0.22]);
+    AddFx(LMix.Parts[2].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [16.0, 2900, 0.78]);
+    AddFx(LMix.Parts[2].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
+      [240, 0.8, 0.40, 0.28, 0.22]);
+    AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [1.4, 0.48, 0.68, 0.90, 0.24]);
+    AddFx(LMix.Parts[3].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [6.0, 2200, 0.38]);
+    AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [70, 4.5]);
+    AddFx(LMix.Parts[4].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [7.0, 3800, 0.42]);
+    AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [1.1, 0.42, 0.72, 0.90, 0.34]);
+    AddFx(LMix.Parts[5].Effects, ceLowPass, ['frequency_hz', 'q'], [7500, 0.707]);
+    AddFx(LMix.Parts[5].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [0.80, 0.45, 0.60, 0.80, 0.16]);
+    AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
+      [-13, 3.0, 12, 120, 4.5]);
+  end
+  else
+  begin
+    // Ambient / Space
+    LMix.TailSeconds := 3.0;
+    AddFx(LMix.Parts[0].Effects, ceLowPass, ['frequency_hz', 'q'], [700, 0.707]);
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [120, 0.707]);
+    AddFx(LMix.Parts[1].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'], [0.30, 4.2, 0.48]);
+    AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [3.8, 0.40, 0.82, 1.0, 0.50]);
+    AddFx(LMix.Parts[2].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
+      [420, 2.5, 0.30, 0.42, 0.36]);
+    AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [3.5, 0.42, 0.80, 1.0, 0.46]);
+    AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [2.2, 0.45, 0.78, 0.95, 0.45]);
+    AddFx(LMix.Parts[5].Effects, ceLowPass, ['frequency_hz', 'q'], [5400, 0.707]);
+    AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
+      [-16, 2.2, 24, 180, 3.8]);
+  end;
+
+  ValidateStemMixRecipe(LMix, ASampleRate);
+  Result := TJSONObject.Create(['version', 1]);
+  try
+    LInstArr := TJSONArray.Create;
+    Result.Add('instruments', LInstArr);
+    for I := 0 to 2 do
+      LInstArr.Add(EncodeStudioInstrumentRecipe(LRecipes[I]));
+    Result.Add('mix', EncodeStudioMixRecipe(LMix));
   except
     Result.Free;
     raise;

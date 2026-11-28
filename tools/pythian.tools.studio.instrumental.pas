@@ -257,6 +257,10 @@ var
   LStreamMaterial: TStudioStreamMaterial;
   LHasForm: Boolean;
   LForm: TMusicForm;
+  LStyleHint: String;
+  LAutoDesign: TJSONObject;
+  LSnap, LPlObj, LPlItem: TJSONObject;
+  LTagIdx: Integer;
   procedure SetStreamModels;
   var
     I, LAt: Integer;
@@ -333,6 +337,34 @@ begin
       LTempo := LLearning.Integers['output_tempo_microseconds'];
       LConfig.Integers['tempo_bpm'] := Round(60000000 / LTempo);
       if not LHasForm then LConfig.Integers['cells'] := 16;
+      { Attach an authored, operator-editable starting effects/sound-design rack
+        when built-in synth recipes are selected and no explicit sound_design
+        was provided. Legacy raw oscillator tests stay dry and bit-exact. }
+      if LConfig.Find('sound_design') = nil then
+      begin
+        LSnap := ARequest.Objects['project_snapshot'];
+        LStyleHint := LSnap.Get('style_intent', '') + ' ' + LSnap.Get('name', '');
+        if (LSnap.Find('playlist') <> nil) and (LSnap.Objects['playlist'].Find('items') <> nil) and
+          (LSnap.Objects['playlist'].Arrays['items'].Count > 0) then
+        begin
+          LPlObj := LSnap.Objects['playlist'];
+          LPlItem := LPlObj.Arrays['items'].Objects[0];
+          LStyleHint := LStyleHint + ' ' + LPlItem.Get('title', '');
+          if LPlItem.Find('classifications') <> nil then
+            for LTagIdx := 0 to LPlItem.Arrays['classifications'].Count - 1 do
+              LStyleHint := LStyleHint + ' ' + LPlItem.Arrays['classifications'].Strings[LTagIdx];
+        end;
+        LAutoDesign := StudioStyleDefaultSoundDesign(LStyleHint,
+          LConfig.Arrays['instruments'].Strings[0],
+          LConfig.Arrays['instruments'].Strings[1],
+          LConfig.Arrays['instruments'].Strings[2], StudioInstrumentalRate);
+        if LAutoDesign <> nil then
+        begin
+          LConfig.Add('sound_design', LAutoDesign);
+          AdmitStudioInstrumentalOutput(ACatalogRoot, ARequest.Int64s['duration_ms'],
+            StudioSoundTailFrames(LConfig, StudioInstrumentalRate));
+        end;
+      end;
       ValidateStudioInstrumentalConfig(LConfig);
       LGraphConfig := LCorpus.Config;
       LContextModel := LCorpus.ContextModel;

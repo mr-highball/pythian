@@ -42,6 +42,7 @@ const
 type
   TChannelPitchSpans = array of TPitchSpans;
   TChannelBeatEvidence = array of TWaveBeatEvidence;
+  TLeadMidiSeries = array of Integer;
   TMusicalObservations = record
     AnalysisOptions: TAnalysisOptions;
     Features: TAudioFeatures;
@@ -60,9 +61,11 @@ type
     { Optional HPSS-separated harmonic/bass/percussive feature streams for
       role-aware proposal extraction without mix cross-talk. }
     HasSeparatedFeatures: Boolean;
+    HasHiResChroma: Boolean;
     PercussiveRatio: Double;
     HarmonicFeatures: TAudioFeatures;
     BassFeatures: TAudioFeatures;
+    LeadSpectralMidi: TLeadMidiSeries;
     PercussiveBands: TAudioBandSeriesArray;
   end;
 
@@ -77,7 +80,7 @@ function MeasureMusicalObservations(const AClip: TAudioClip;
 implementation
 
 uses Math, pythian.onset, pythian.resample, pythian.beat,
-  pythian.separation, pythian.biquad;
+  pythian.separation, pythian.biquad, pythian.fourier;
 
 function LowPassBassClip(const ASource: TAudioClip): TAudioClip;
 var
@@ -105,6 +108,247 @@ begin
     Result := TAudioClip.Create(ASource.SampleRate, 1, LSamples);
   finally
     LFilter.Free;
+  end;
+end;
+
+{ High-resolution band-separated harmonic/bass/lead spectrum at 8 kHz with a
+  4096-point Hann FFT (1.953 Hz bin spacing, <0.3 semitone accuracy down to E1).
+  Avoids the 46.875 Hz bin aliasing of 1024-point onset FFTs at 48 kHz while
+  mapping aligned feature entries back onto the base observation grid. }
+procedure ComputeHiResHarmonicStreams(const AHarmonic: TAudioClip;
+  const ABaseFeatures: TAudioFeatures; const AOptions: TAnalysisOptions;
+  out AHarmonicFeatures, ABassFeatures: TAudioFeatures;
+  out ALeadMidi: TLeadMidiSeries;
+  const AProgress: TWorkProgressCallback);
+const
+  CHiResRate = 8000;
+  CHiResFft = 4096;
+  CHiResHop = 512; // 64 ms
+var
+  LMonoSamples: TAudioSamples;
+  LMonoClip, LMono8k: TAudioClip;
+  I, H, B, LHiCount, LHalf, LStart8k, LSrcIdx, LBestLeadBin, LNbStart, LNbEnd, LNbCount, K: Integer;
+  LReal, LImag, LWin, LMag, LPrevHarmMag, LPrevBassMag: TFourierValues;
+  LBinFreq, LBinSemiWeight, LBinBassScale, LBinHarmScale: array of Double;
+  LBinMidi, LBinPc: array of Integer;
+  LHiHarmChroma, LHiBassChroma: array of TPitchClassWeights;
+  LHiHarmRms, LHiBassRms, LHiHarmFlux, LHiBassFlux: array of Double;
+  LHiLeadMidi: array of Integer;
+  LFreq, LMidiF, LFrac, LPeakFactor, LW, LParsevalScale: Double;
+  LBassPow, LHarmPow, LBassSum, LHarmSum, LBassMagTot, LHarmMagTot: Double;
+  LPrevBassTot, LPrevHarmTot, LBassFluxVal, LHarmFluxVal: Double;
+  LLeadMax, LNbSum, LCenter8k: Double;
+  LMidiNote: Integer;
+begin
+  AHarmonicFeatures := nil;
+  ABassFeatures := nil;
+  ALeadMidi := nil;
+  SetLength(LMonoSamples, AHarmonic.FrameCount);
+  for I := 0 to AHarmonic.FrameCount - 1 do
+    if AHarmonic.Channels = 2 then
+      LMonoSamples[I] := 0.5 * (AHarmonic.SampleAt(I, 0) + AHarmonic.SampleAt(I, 1))
+    else
+      LMonoSamples[I] := AHarmonic.SampleAt(I, 0);
+  LMonoClip := TAudioClip.Create(AHarmonic.SampleRate, 1, LMonoSamples);
+  LMono8k := nil;
+  try
+    LMono8k := ResampleClip(LMonoClip, CHiResRate, AProgress);
+    LHalf := CHiResFft div 2;
+    LHiCount := Max(1, (LMono8k.FrameCount + CHiResHop - 1) div CHiResHop);
+    SetLength(LWin, CHiResFft);
+    for I := 0 to CHiResFft - 1 do
+      LWin[I] := 0.5 * (1.0 - Cos(2.0 * Pi * I / CHiResFft));
+    SetLength(LReal, CHiResFft);
+    SetLength(LImag, CHiResFft);
+    SetLength(LMag, LHalf + 1);
+    SetLength(LPrevHarmMag, LHalf + 1);
+    SetLength(LPrevBassMag, LHalf + 1);
+    SetLength(LBinFreq, LHalf + 1);
+    SetLength(LBinMidi, LHalf + 1);
+    SetLength(LBinPc, LHalf + 1);
+    SetLength(LBinSemiWeight, LHalf + 1);
+    SetLength(LBinBassScale, LHalf + 1);
+    SetLength(LBinHarmScale, LHalf + 1);
+
+    for B := 0 to LHalf do
+    begin
+      LFreq := (B * 1.0) * CHiResRate / CHiResFft;
+      LBinFreq[B] := LFreq;
+      LBinMidi[B] := -1;
+      LBinPc[B] := -1;
+      LBinSemiWeight[B] := 0;
+      LBinBassScale[B] := 0;
+      LBinHarmScale[B] := 0;
+      if (LFreq >= 36.0) and (LFreq <= 2400.0) then
+      begin
+        LMidiF := 69.0 + 12.0 * Log2(LFreq / 440.0);
+        LMidiNote := Floor(LMidiF + 0.5);
+        LFrac := LMidiF - LMidiNote;
+        LBinMidi[B] := LMidiNote;
+        LBinPc[B] := ((LMidiNote mod 12) + 12) mod 12;
+        // Gaussian semitone-center taper suppresses inter-semitone sidelobe leakage
+        LBinSemiWeight[B] := Exp(-Sqr(LFrac / 0.34));
+        if LFreq <= 220.0 then
+          LBinBassScale[B] := 1.0 / Max(1.0, LFreq / 55.0);
+        if (LFreq >= 130.0) and (LFreq <= 2200.0) then
+          LBinHarmScale[B] := 1.0 / Sqrt(Max(1.0, LFreq / 220.0));
+      end;
+    end;
+
+    SetLength(LHiHarmChroma, LHiCount);
+    SetLength(LHiBassChroma, LHiCount);
+    SetLength(LHiHarmRms, LHiCount);
+    SetLength(LHiBassRms, LHiCount);
+    SetLength(LHiHarmFlux, LHiCount);
+    SetLength(LHiBassFlux, LHiCount);
+    SetLength(LHiLeadMidi, LHiCount);
+    // Hann window Parseval factor: RMS = Sqrt(2 * Sum(|Y[k]|^2) / (0.375 * N^2))
+    LParsevalScale := 2.0 / (0.375 * (CHiResFft * 1.0) * (CHiResFft * 1.0));
+    LPrevBassTot := 0;
+    LPrevHarmTot := 0;
+
+    for H := 0 to LHiCount - 1 do
+    begin
+      if (H mod 64 = 0) and (H > 0) then
+        ReportWork(AProgress, 'musical_hires_chroma', wuObservations, H, LHiCount);
+      LStart8k := H * CHiResHop + (CHiResHop div 2) - (CHiResFft div 2);
+      for I := 0 to CHiResFft - 1 do
+      begin
+        LSrcIdx := LStart8k + I;
+        if (LSrcIdx >= 0) and (LSrcIdx < LMono8k.FrameCount) then
+          LReal[I] := LMono8k.SampleAt(LSrcIdx, 0) * LWin[I]
+        else
+          LReal[I] := 0;
+        LImag[I] := 0;
+      end;
+      Fourier(LReal, LImag);
+      for B := 0 to LHalf do
+        LMag[B] := Sqrt(Sqr(LReal[B]) + Sqr(LImag[B]));
+
+      LHiHarmChroma[H] := Default(TPitchClassWeights);
+      LHiBassChroma[H] := Default(TPitchClassWeights);
+      LBassPow := 0;
+      LHarmPow := 0;
+      LBassSum := 0;
+      LHarmSum := 0;
+      LBassMagTot := 0;
+      LHarmMagTot := 0;
+      LBassFluxVal := 0;
+      LHarmFluxVal := 0;
+      LLeadMax := 0;
+      LBestLeadBin := -1;
+
+      for B := 1 to LHalf - 1 do
+      begin
+        if LBinPc[B] < 0 then Continue;
+        if (LMag[B] >= LMag[B - 1]) and (LMag[B] >= LMag[B + 1]) then
+          LPeakFactor := 1.0
+        else
+          LPeakFactor := 0.16;
+
+        if LBinBassScale[B] > 0 then
+        begin
+          LBassPow := LBassPow + Sqr(LMag[B]);
+          LBassMagTot := LBassMagTot + LMag[B];
+          LBassFluxVal := LBassFluxVal + Max(0.0, LMag[B] - LPrevBassMag[B]);
+          LPrevBassMag[B] := LMag[B];
+          LW := LMag[B] * LPeakFactor * LBinSemiWeight[B] * LBinBassScale[B];
+          LHiBassChroma[H][LBinPc[B]] := LHiBassChroma[H][LBinPc[B]] + LW;
+          LBassSum := LBassSum + LW;
+        end;
+
+        if LBinHarmScale[B] > 0 then
+        begin
+          LHarmPow := LHarmPow + Sqr(LMag[B]);
+          LHarmMagTot := LHarmMagTot + LMag[B];
+          LHarmFluxVal := LHarmFluxVal + Max(0.0, LMag[B] - LPrevHarmMag[B]);
+          LPrevHarmMag[B] := LMag[B];
+          LW := LMag[B] * LPeakFactor * LBinSemiWeight[B] * LBinHarmScale[B];
+          LHiHarmChroma[H][LBinPc[B]] := LHiHarmChroma[H][LBinPc[B]] + LW;
+          LHarmSum := LHarmSum + LW;
+        end;
+
+        if (LBinFreq[B] >= 280.0) and (LBinFreq[B] <= 2000.0) and
+          (LPeakFactor >= 0.99) and (LMag[B] > LLeadMax) then
+        begin
+          LLeadMax := LMag[B];
+          LBestLeadBin := B;
+        end;
+      end;
+
+      LHiBassRms[H] := Sqrt(LBassPow * LParsevalScale);
+      LHiHarmRms[H] := Sqrt(LHarmPow * LParsevalScale);
+      if Max(LBassMagTot, LPrevBassTot) > 1E-12 then
+        LHiBassFlux[H] := LBassFluxVal / Max(LBassMagTot, LPrevBassTot)
+      else
+        LHiBassFlux[H] := 0;
+      if Max(LHarmMagTot, LPrevHarmTot) > 1E-12 then
+        LHiHarmFlux[H] := LHarmFluxVal / Max(LHarmMagTot, LPrevHarmTot)
+      else
+        LHiHarmFlux[H] := 0;
+      LPrevBassTot := LBassMagTot;
+      LPrevHarmTot := LHarmMagTot;
+
+      if (LHiBassRms[H] <= AOptions.SilenceRms) or (LBassSum <= 1E-12) then
+        LHiBassChroma[H] := Default(TPitchClassWeights)
+      else
+        for I := 0 to 11 do
+          LHiBassChroma[H][I] := LHiBassChroma[H][I] / LBassSum;
+
+      if (LHiHarmRms[H] <= AOptions.SilenceRms) or (LHarmSum <= 1E-12) then
+        LHiHarmChroma[H] := Default(TPitchClassWeights)
+      else
+        for I := 0 to 11 do
+          LHiHarmChroma[H][I] := LHiHarmChroma[H][I] / LHarmSum;
+
+      // Require clear upper melodic prominence above local spectral floor before proposing a lead peak
+      LHiLeadMidi[H] := -1;
+      if (LBestLeadBin > 0) and (LHiHarmRms[H] > AOptions.SilenceRms) then
+      begin
+        LNbStart := Max(1, LBestLeadBin - 16);
+        LNbEnd := Min(LHalf - 1, LBestLeadBin + 16);
+        LNbSum := 0;
+        LNbCount := 0;
+        for K := LNbStart to LNbEnd do
+          if Abs(K - LBestLeadBin) > 2 then
+          begin
+            LNbSum := LNbSum + LMag[K];
+            Inc(LNbCount);
+          end;
+        if (LNbCount > 0) and (LBinFreq[LBestLeadBin] >= 350.0) and
+          (LLeadMax >= (LNbSum / LNbCount) * 3.1) then
+          LHiLeadMidi[H] := LBinMidi[LBestLeadBin];
+      end;
+    end;
+
+    SetLength(AHarmonicFeatures, Length(ABaseFeatures));
+    SetLength(ABassFeatures, Length(ABaseFeatures));
+    SetLength(ALeadMidi, Length(ABaseFeatures));
+    for I := 0 to High(ABaseFeatures) do
+    begin
+      LCenter8k := (ABaseFeatures[I].StartFrame + ABaseFeatures[I].ValidFrames * 0.5) *
+        (CHiResRate * 1.0 / AHarmonic.SampleRate);
+      H := Min(LHiCount - 1, Max(0, Round((LCenter8k - (CHiResHop * 0.5)) / CHiResHop)));
+
+      AHarmonicFeatures[I] := ABaseFeatures[I];
+      AHarmonicFeatures[I].Rms := LHiHarmRms[H];
+      AHarmonicFeatures[I].Flux := LHiHarmFlux[H];
+      for K := 0 to 11 do
+        AHarmonicFeatures[I].Chroma[K] := LHiHarmChroma[H][K];
+      AHarmonicFeatures[I].Silent := LHiHarmRms[H] <= AOptions.SilenceRms;
+
+      ABassFeatures[I] := ABaseFeatures[I];
+      ABassFeatures[I].Rms := LHiBassRms[H];
+      ABassFeatures[I].Flux := LHiBassFlux[H];
+      for K := 0 to 11 do
+        ABassFeatures[I].Chroma[K] := LHiBassChroma[H][K];
+      ABassFeatures[I].Silent := LHiBassRms[H] <= AOptions.SilenceRms;
+
+      ALeadMidi[I] := LHiLeadMidi[H];
+    end;
+  finally
+    LMono8k.Free;
+    LMonoClip.Free;
   end;
 end;
 
@@ -197,9 +441,25 @@ begin
           LResult.PercussiveRatio := Sqrt(LPercEnergy / (LHarmEnergy + LPercEnergy))
         else
           LResult.PercussiveRatio := 0;
-        LResult.HarmonicFeatures := AnalyzeAudio(LHpss.Harmonic, LResult.AnalysisOptions, AProgress);
-        LBassClip := LowPassBassClip(LHpss.Harmonic);
-        LResult.BassFeatures := AnalyzeAudio(LBassClip, LResult.AnalysisOptions, AProgress);
+        if AClip.SampleRate >= 16000 then
+        begin
+          ComputeHiResHarmonicStreams(LHpss.Harmonic, LResult.Features,
+            LResult.AnalysisOptions, LResult.HarmonicFeatures, LResult.BassFeatures,
+            LResult.LeadSpectralMidi, AProgress);
+          LResult.HasHiResChroma :=
+            (Length(LResult.HarmonicFeatures) = Length(LResult.Features)) and
+            (Length(LResult.BassFeatures) = Length(LResult.Features)) and
+            (Length(LResult.LeadSpectralMidi) = Length(LResult.Features));
+          if LResult.HasHiResChroma then
+            LResult.Tonal := RankDiatonicFits(FeaturePitchClassWeights(LResult.HarmonicFeatures,
+              LResult.AnalysisOptions, AClip.FrameCount, True));
+        end
+        else
+        begin
+          LResult.HarmonicFeatures := AnalyzeAudio(LHpss.Harmonic, LResult.AnalysisOptions, AProgress);
+          LBassClip := LowPassBassClip(LHpss.Harmonic);
+          LResult.BassFeatures := AnalyzeAudio(LBassClip, LResult.AnalysisOptions, AProgress);
+        end;
         LPercBands := AnalyzeAudioBands(LHpss.Percussive, LResult.AnalysisOptions,
           [0, 200, 2000, AClip.SampleRate / 2], AProgress);
         LResult.PercussiveBands := LPercBands.Bands;
