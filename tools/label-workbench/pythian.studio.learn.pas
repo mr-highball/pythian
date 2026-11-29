@@ -99,6 +99,8 @@ type
     function CanvasEl(const AId: String): TJSHTMLCanvasElement;
     procedure Listen(const ATarget: TJSEventTarget; const AEvent: String; const AFn: TLearnEventProc);
     procedure ShowToast(const AText: String; const AIsError: Boolean = False);
+    procedure ShowErrorBanner(const AHeading, AText: String);
+    procedure ClearErrorBanner;
     procedure SetLearnStatus(const AText: String; const AIsError: Boolean = False;
       const AToast: Boolean = False);
     procedure SetSlicerNotice(const AText: String; const AShowRediscover: Boolean = False);
@@ -434,6 +436,30 @@ begin
   end, 4400);
 end;
 
+procedure TStudioLearnWorkbench.ShowErrorBanner(const AHeading, AText: String);
+var
+  LBar, LHead, LMsg: TJSElement;
+begin
+  LBar := El('global-error-bar');
+  if LBar = nil then Exit;
+  LHead := El('global-error-heading');
+  LMsg := El('global-error-text');
+  if LHead <> nil then
+    LHead.textContent := IfThen(Trim(AHeading) <> '', AHeading, 'Studio Error');
+  if LMsg <> nil then
+    LMsg.textContent := AText;
+  LBar.removeAttribute('hidden');
+end;
+
+procedure TStudioLearnWorkbench.ClearErrorBanner;
+var
+  LBar: TJSElement;
+begin
+  LBar := El('global-error-bar');
+  if LBar <> nil then
+    LBar.setAttribute('hidden', 'hidden');
+end;
+
 procedure TStudioLearnWorkbench.SetLearnStatus(const AText: String;
   const AIsError: Boolean; const AToast: Boolean);
 var
@@ -450,8 +476,10 @@ begin
   end;
   if El('global-job-label') <> nil then
     El('global-job-label').textContent := AText;
-  if AToast or AIsError then
-    ShowToast(AText, AIsError);
+  if AIsError then
+    ShowErrorBanner('Studio Error', AText)
+  else if AToast then
+    ShowToast(AText, False);
 end;
 
 procedure TStudioLearnWorkbench.SetSlicerNotice(const AText: String; const AShowRediscover: Boolean);
@@ -1448,6 +1476,7 @@ begin
     SetLearnStatus('Select a recording slice or saved clip first.', True);
     Exit;
   end;
+  ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
   SetLearnStatus('Analyzing slice & building 9-provider WFC model…', False, True);
 
@@ -1587,6 +1616,7 @@ begin
     SetLearnStatus('Add at least one clip slice to the Mix Queue before saving lossless clips.', True);
     Exit;
   end;
+  ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
   SetLearnStatus('Extracting standalone lossless clips…', False, True);
   LProjId := 'clips-' + IntToStr(Round(TJSDate.now));
@@ -1653,6 +1683,7 @@ begin
     SetLearnStatus('Choose a saved style while connected to the native server.', True);
     Exit;
   end;
+  ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
   SetLearnStatus('Synthesizing from saved WFC style…', False, True);
 
@@ -1792,6 +1823,7 @@ begin
   LP1 := SelectEl('reperf-harmony').value;
   LP2 := SelectEl('reperf-lead').value;
 
+  ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
   SetLearnStatus('Re-performing exact notes through ' + LP0 + ' / ' + LP1 + ' / ' + LP2 + '…', False, True);
 
@@ -1858,6 +1890,7 @@ begin
   LSeed := Max(1, StrToIntDef(InputEl('regen-seed').value, 2027));
   LFrames := Max(1.0, JNum(FActiveXRay, 'music_frames', 48000));
 
+  ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
   SetLearnStatus('Re-solving selected parts through learned WFC graph…', False, True);
 
@@ -1990,6 +2023,8 @@ begin
     begin
       SetLearnStatus('Job ' + LDoneId + ' ' + LStatus + ': ' +
         JStr(LJob, 'error_message', JStr(LJob, 'error', LStage)), True);
+      ShowErrorBanner('Job ' + LStatus + ' · ' + LDoneId,
+        JStr(LJob, 'error_message', JStr(LJob, 'error', LStage)));
       if Pos('instrumental_', LKind) = 1 then
         LoadJobXRay(LDoneId);
       RefreshAll;
@@ -2485,7 +2520,7 @@ var
   LItem, LProv, LSeenStyles: TJSObject;
   LTags: TJSArray;
   I, J, LShown: Integer;
-  LKind, LStatus, LDetail, LId, LDisp, LSrc, LSlice, LStyle, LFit, LNote, LInstStr, LHay, LQ: String;
+  LKind, LStatus, LDetail, LId, LDisp, LSrc, LSlice, LStyle, LFit, LNote, LInstStr, LErrMsg, LHay, LQ: String;
   LIsInst, LStyleMatch, LHasFilter: Boolean;
   procedure CollectStyle(const AStr: String);
   var
@@ -2562,6 +2597,7 @@ begin
     LStyle := JStr(LProv, 'style_name', '');
     LFit := JStr(LProv, 'fit_rating', 'unreviewed');
     LNote := JStr(LProv, 'fit_note', '');
+    LErrMsg := Trim(JStr(LItem, 'error_message', JStr(LItem, 'error', '')));
     LInstStr := '';
     if (LProv <> nil) and isArray(LProv['instruments']) then
       LInstStr := JoinJsonStrings(LProv['instruments']);
@@ -2628,14 +2664,16 @@ begin
           IfThen(LSlice <> '', 'Slice ' + EscapeHtml(LSlice) + ' · ', '') +
           IfThen(LInstStr <> '', EscapeHtml(LInstStr) + ' · ', '') +
           EscapeHtml(LId) + '</div>' +
-          IfThen(LNote <> '', '<div class="job-note-line">“' + EscapeHtml(LNote) + '”</div>', '');
+          IfThen(LNote <> '', '<div class="job-note-line">“' + EscapeHtml(LNote) + '”</div>', '') +
+          IfThen(LErrMsg <> '', '<div class="job-error-line">' + EscapeHtml(LErrMsg) + '</div>', '');
       end
       else
       begin
         LInfo.innerHTML :=
           '<div class="list-row-title">' + EscapeHtml(LKind) + ' · <span class="cat-badge">' + EscapeHtml(LStatus) + '</span></div>' +
           '<div class="list-row-meta">' + EscapeHtml(LId) + ' · ' + EscapeHtml(StudioStageText(JStr(LItem, 'stage'))) +
-          IfThen(LDetail <> '', ' · ' + EscapeHtml(LDetail), '') + '</div>';
+          IfThen(LDetail <> '', ' · ' + EscapeHtml(LDetail), '') + '</div>' +
+          IfThen(LErrMsg <> '', '<div class="job-error-line">' + EscapeHtml(LErrMsg) + '</div>', '');
       end;
       LRow.appendChild(LInfo);
 
@@ -2893,6 +2931,7 @@ begin
   Listen(El('btn-save-clips'), 'click', procedure(AE: TJSEvent) begin SaveQueuedClips; end);
   Listen(El('btn-learn-generate'), 'click', procedure(AE: TJSEvent) begin StartLearnAndSynthesize; end);
   Listen(El('btn-cancel-learn'), 'click', procedure(AE: TJSEvent) begin CancelActiveJob; end);
+  Listen(El('btn-dismiss-error'), 'click', procedure(AE: TJSEvent) begin ClearErrorBanner; end);
   Listen(El('btn-save-style'), 'click', procedure(AE: TJSEvent) begin SaveResultAsStyle; end);
   Listen(El('btn-blend-generate'), 'click', procedure(AE: TJSEvent) begin StartBlendGenerate; end);
 

@@ -65,9 +65,10 @@ type
     { Maximum actual committed cells retained to find complete shortened notes.
       This is separate from the provisional WFC solver window. }
     ArticulationLookaheadCells: Integer;
-    { Opt-in WFC whole-pass harmony quota (0 = disabled, preserves historical
-      replay; 25..95 caps any single harmony token's share inside a >=16-cell
-      planning window when alternate continuing chords exist in the model). }
+    { Opt-in WFC harmony progression soft-preference threshold (0 = disabled,
+      preserves historical replay; 25..95 softly boosts alternate harmony tokens
+      after a segment holds or dominates one chord, without adding hard domain
+      quotas that could conflict with cross-pass musical-context frontiers). }
     MaxSingleHarmonySharePercent: Integer;
   end;
   TInstrumentalPendingSegment = record
@@ -127,6 +128,10 @@ type
     FTotalCells: Int64;
     FSegments: Int64;
     FPercussionHits: Int64;
+    FLastHarmonyToken: String;
+    FLastHarmonyRun: Integer;
+    FHeldHarmonyToken: String;
+    FHeldHarmonyStrength: Integer;
     FBusy: Boolean;
     FFailed: Boolean;
     procedure RequireIdle;
@@ -629,16 +634,17 @@ var
   LProvider: Integer;
   LFound: Boolean;
   LModel: TWfcSequenceModel;
-  LCell, LState, LNextState, LTokIdx, LAllowCount, LMaxHarmCells: Integer;
+  LCell, LState, LTokIdx, LAllowCount, LBoost: Integer;
   LFirstCell, LNeeded: Int64;
   LTokOk: array of Boolean;
   LAllowed: TWfcModelTokens;
-  LHasDeadEnd, LCanExit: Boolean;
+  LHasDeadEnd: Boolean;
+  LAltToken: String;
 begin
   { Big Boss: prune states whose structural continuation cannot reach the
-    requested duration before PrepareProjectedDomains runs, apply opt-in WFC
-    whole-pass harmony progression quotas, and apply one combined preference set
-    per provider. }
+    requested duration before PrepareProjectedDomains runs, and apply one
+    combined soft preference set per provider (including optional harmony
+    progression nudges that never narrow valid cross-pass domains). }
   LFirstCell := AStartTick div FOptions.StepTicks;
   for LIndex := 0 to WfcMusicVoicesModelCount(FConfig) - 1 do
   begin
@@ -688,48 +694,43 @@ begin
         end;
       end;
     end;
-    if (LIndex = 0) and (FOptions.MaxSingleHarmonySharePercent >= 25) and
-      (FOptions.MaxSingleHarmonySharePercent <= 95) and (ACellCount >= 16) then
-    begin
-      LModel := WfcMusicVoicesModelAt(FConfig, 0);
-      if LModel.PublicTokenCount >= 3 then
-      begin
-        LMaxHarmCells := Max(16, (ACellCount * FOptions.MaxSingleHarmonySharePercent) div 100);
-        if LMaxHarmCells < ACellCount then
-        begin
-          LNeeded := Max(0, FTotalCells - (LFirstCell + ACellCount));
-          for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
-          begin
-            LCanExit := False;
-            for LState := 0 to LModel.StateCount - 1 do
-            begin
-              if LModel.StateEmittedTokenIndexAt(LState) <> LTokIdx then Continue;
-              for LNextState := 0 to LModel.StateCount - 1 do
-              begin
-                if (LModel.StateEmittedTokenIndexAt(LNextState) <> LTokIdx) and
-                  LModel.StatesCompatible(LState, LNextState) and
-                  ((FContinuations[0][LNextState] < 0) or (FContinuations[0][LNextState] >= LNeeded)) then
-                begin
-                  LCanExit := True;
-                  Break;
-                end;
-              end;
-              if LCanExit then Break;
-            end;
-            if LCanExit then
-              ApplySequenceTokenMaxCount(LModel, AGraph.PassGraph[0],
-                LModel.PublicTokenAt(LTokIdx), LMaxHarmCells,
-                'harmony_progression_quota_' + IntToStr(LTokIdx));
-          end;
-        end;
-      end;
-    end;
     LRows := nil;
     if FHasDensity and (LIndex = FContextIndex) then
       LRows := DensityRows(0, AStartTick div FOptions.StepTicks, ACellCount, FVoiceProgress)
     else if FHasDensity and (FContextIndex < 0) and (LIndex = 1) then
       LRows := DensityRows(1, AStartTick div FOptions.StepTicks, ACellCount, FVoiceProgress);
     LPreferences := Copy(FProviderPreferences[LIndex]);
+    if (LIndex = 0) and (FOptions.MaxSingleHarmonySharePercent >= 25) and
+      (FOptions.MaxSingleHarmonySharePercent <= 95) and
+      (FHeldHarmonyToken <> '') and (FHeldHarmonyStrength > 0) then
+    begin
+      LModel := WfcMusicVoicesModelAt(FConfig, 0);
+      if LModel.PublicTokenCount >= 3 then
+      begin
+        if FHeldHarmonyStrength >= 2 then LBoost := 8 else LBoost := 4;
+        for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
+        begin
+          LAltToken := LModel.PublicTokenAt(LTokIdx);
+          if LAltToken = FHeldHarmonyToken then Continue;
+          LFound := False;
+          for LProvider := 0 to High(LPreferences) do
+          begin
+            if LPreferences[LProvider].Token <> LAltToken then Continue;
+            if LPreferences[LProvider].Multiplier <= MaximumLayerPreferenceMultiplier div LBoost then
+              LPreferences[LProvider].Multiplier := LPreferences[LProvider].Multiplier * LBoost
+            else
+              LPreferences[LProvider].Multiplier := MaximumLayerPreferenceMultiplier;
+            LFound := True;
+            Break;
+          end;
+          if not LFound then
+          begin
+            SetLength(LPreferences, Length(LPreferences) + 1);
+            LPreferences[High(LPreferences)] := MakeLayerTokenPreference(LAltToken, LBoost);
+          end;
+        end;
+      end;
+    end;
     for LOther := 0 to High(FDefinitions) do
     begin
       if LIndex <> FDrumModelIndices[LOther] then Continue;
@@ -804,6 +805,9 @@ var
   LCell: Integer;
   LFrameCount, LFrameAt: Int64;
   LKnownProvider: Boolean;
+  LHarmonyGen: TWfcGeneratedSequenceSegment;
+  LDomToken: String;
+  LDomCount, LCurCount, LShareThresh: Integer;
   procedure KeepProvider(const AKey: String; const AGenerated: TWfcGeneratedSequenceSegment);
   var LAt, LCell: Integer;
   begin
@@ -827,8 +831,7 @@ begin
   LCellCount := Min(Int64(FOptions.SegmentCells), FTotalCells - FPlannedCells);
   ReportWork(AProgress, 'instrumental_stream_plan', wuItems, FPlannedCells, FTotalCells);
   LPlanningCells := LCellCount;
-  if (Length(FPolicies) > 0) or FHasFiniteContinuation or
-    (FOptions.MaxSingleHarmonySharePercent > 0) then
+  if (Length(FPolicies) > 0) or FHasFiniteContinuation then
     LPlanningCells := Min(Int64(FVoiceLookaheadCells), FTotalCells - FPlannedCells);
   if FForm <> nil then
     LPlanningCells := FForm.ReadyLookaheadCells(FVoiceLookaheadCells);
@@ -893,7 +896,59 @@ begin
     LFrames := LSegment.CopyFrames;
     if FContextIndex >= 0 then
       KeepProvider(MusicalContextPassName, LSegment.CopyGenerated(FContextIndex));
-    KeepProvider('harmony', LSegment.CopyGenerated(0));
+    LHarmonyGen := LSegment.CopyGenerated(0);
+    KeepProvider('harmony', LHarmonyGen);
+    if (FOptions.MaxSingleHarmonySharePercent >= 25) and
+      (FOptions.MaxSingleHarmonySharePercent <= 95) and
+      (Length(LHarmonyGen.Tokens) > 0) then
+    begin
+      LDomToken := '';
+      LDomCount := 0;
+      for I := 0 to High(LHarmonyGen.Tokens) do
+      begin
+        if LHarmonyGen.Tokens[I] = FLastHarmonyToken then
+          Inc(FLastHarmonyRun)
+        else
+        begin
+          FLastHarmonyToken := LHarmonyGen.Tokens[I];
+          FLastHarmonyRun := 1;
+        end;
+        LCurCount := 0;
+        for J := 0 to High(LHarmonyGen.Tokens) do
+          if LHarmonyGen.Tokens[J] = LHarmonyGen.Tokens[I] then Inc(LCurCount);
+        if LCurCount > LDomCount then
+        begin
+          LDomCount := LCurCount;
+          LDomToken := LHarmonyGen.Tokens[I];
+        end;
+      end;
+      LShareThresh := Max(1, (Length(LHarmonyGen.Tokens) * FOptions.MaxSingleHarmonySharePercent) div 100);
+      if (FLastHarmonyRun >= Max(12, LShareThresh)) then
+      begin
+        FHeldHarmonyToken := FLastHarmonyToken;
+        FHeldHarmonyStrength := 2;
+      end
+      else if LDomCount >= LShareThresh then
+      begin
+        FHeldHarmonyToken := LDomToken;
+        FHeldHarmonyStrength := 2;
+      end
+      else if (FLastHarmonyRun >= 8) then
+      begin
+        FHeldHarmonyToken := FLastHarmonyToken;
+        FHeldHarmonyStrength := 1;
+      end
+      else if LDomCount * 2 >= Length(LHarmonyGen.Tokens) then
+      begin
+        FHeldHarmonyToken := LDomToken;
+        FHeldHarmonyStrength := 1;
+      end
+      else
+      begin
+        FHeldHarmonyToken := '';
+        FHeldHarmonyStrength := 0;
+      end;
+    end;
     KeepProvider('rhythm', LSegment.CopyGenerated(1));
     for I := 0 to High(FRoleNames) do
       KeepProvider(FRoleNames[I], LSegment.CopyGenerated(I + 2));

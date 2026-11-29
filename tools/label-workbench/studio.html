@@ -162,6 +162,20 @@ SOFTWARE.
       </button>
     </div>
 
+    <!-- Persistent Global Error Alert Banner (stays visible across all tabs until dismissed) -->
+    <div id="global-error-bar" class="global-error-bar card" role="alert" aria-live="assertive" hidden>
+      <div class="global-error-head">
+        <div class="global-error-title">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-activity"/></svg>
+          <span id="global-error-heading">Studio Error</span>
+        </div>
+        <button id="btn-dismiss-error" type="button" class="btn btn-sm" aria-label="Dismiss error">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg> Dismiss
+        </button>
+      </div>
+      <p id="global-error-text" class="global-error-text"></p>
+    </div>
+
     <!-- Global Live Worker Progress Strip (visible across ALL tabs when a job runs) -->
     <div id="global-job-bar" class="global-job-bar card" hidden>
       <div class="global-job-head">
