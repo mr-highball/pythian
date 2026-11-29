@@ -1600,6 +1600,17 @@ begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := SaveStudioJobMeta(ACatalogRoot, LBody);
     end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/albums') then
+    begin
+      LReport := ReadStudioAlbums(ACatalogRoot);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/albums') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := SaveStudioAlbums(ACatalogRoot, LBody);
+    end
     else if (ARequest.Method = 'POST') and
       (ARequest.Path = '/api/studio/preflight') then
     begin

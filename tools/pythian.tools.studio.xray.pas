@@ -46,6 +46,12 @@ function ReadStudioJobProvenance(const ACatalogRoot, AJobId: String): TJSONObjec
   or triggering retraining. Returns updated provenance. }
 function SaveStudioJobMeta(const ACatalogRoot: String;
   const ABody: TJSONObject): TJSONObject;
+{ Reads operator-created custom album groupings from studio/albums.json. }
+function ReadStudioAlbums(const ACatalogRoot: String): TJSONObject;
+{ Validates and persists operator-created custom albums in studio/albums.json
+  without mutating any job receipts or triggering retraining. }
+function SaveStudioAlbums(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
 { Attaches provenance metadata to instrumental rows in a ListStudioJobs report. }
 procedure EnrichStudioJobsWithProvenance(const ACatalogRoot: String;
   const AJobsReport: TJSONObject);
@@ -391,6 +397,15 @@ begin
   Result.Add('instruments', LInsts);
   Result.Add('fit_rating', LFitRating);
   Result.Add('fit_note', LFitNote);
+  Result.Add('job_kind', LKind);
+  if LSourceTitle <> '' then
+    Result.Add('short_title', ExtractShortFileLabel(LSourceTitle))
+  else if LStyleName <> '' then
+    Result.Add('short_title', LStyleName)
+  else if LKind <> '' then
+    Result.Add('short_title', LKind)
+  else
+    Result.Add('short_title', AJobId);
   Result.Add('display_title', LDisplayTitle);
 end;
 
@@ -438,6 +453,144 @@ begin
     LMeta.Free;
   end;
   Result := ReadStudioJobProvenance(ACatalogRoot, LJobId);
+end;
+
+function StudioAlbumsPath(const ACatalogRoot: String): String;
+begin
+  Result := ACatalogRoot + PathDelim + 'studio' + PathDelim + 'albums.json';
+end;
+
+function IsSafeAlbumId(const AId: String): Boolean;
+var
+  I: Integer;
+  C: Char;
+begin
+  Result := (Length(AId) >= 1) and (Length(AId) <= 64);
+  if not Result then Exit;
+  for I := 1 to Length(AId) do
+  begin
+    C := AId[I];
+    if not (((C >= 'a') and (C <= 'z')) or ((C >= 'A') and (C <= 'Z')) or
+      ((C >= '0') and (C <= '9')) or (C = '-') or (C = '_')) then
+      Exit(False);
+  end;
+end;
+
+function ReadStudioAlbums(const ACatalogRoot: String): TJSONObject;
+var
+  LPath: String;
+  LRaw: TJSONObject;
+begin
+  LPath := StudioAlbumsPath(ACatalogRoot);
+  if FileExists(LPath) then
+  begin
+    try
+      LRaw := ReadStudioJSON(LPath);
+      if (LRaw <> nil) and (LRaw.Find('albums') <> nil) and
+        (LRaw.Find('albums').JSONType = jtArray) then
+        Exit(LRaw);
+      LRaw.Free;
+    except
+    end;
+  end;
+  Result := TJSONObject.Create;
+  Result.Add('format', 'pythian.studio.albums.v1');
+  Result.Add('albums', TJSONArray.Create);
+end;
+
+function SaveStudioAlbums(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+const
+  CMaxAlbums = 64;
+  CMaxAlbumTracks = 256;
+var
+  LInArr, LOutArr, LInJobs, LOutJobs: TJSONArray;
+  LInAlb, LOutAlb, LDoc: TJSONObject;
+  LId, LName, LDesc, LJobId: String;
+  LSeenAlb, LSeenJob: TStringList;
+  I, J: Integer;
+begin
+  if (ABody = nil) or (ABody.Find('albums') = nil) or
+    (ABody.Find('albums').JSONType <> jtArray) then
+    raise EAudio.Create('Albums payload requires an albums array');
+  LInArr := ABody.Arrays['albums'];
+  if LInArr.Count > CMaxAlbums then
+    raise EAudio.Create('Custom albums exceed the maximum of 64 albums');
+
+  LDoc := TJSONObject.Create;
+  LOutArr := TJSONArray.Create;
+  LDoc.Add('format', 'pythian.studio.albums.v1');
+  LDoc.Add('albums', LOutArr);
+  LSeenAlb := TStringList.Create;
+  LSeenAlb.Sorted := True;
+  LSeenAlb.Duplicates := dupIgnore;
+  try
+    for I := 0 to LInArr.Count - 1 do
+    begin
+      if LInArr[I].JSONType <> jtObject then
+        raise EAudio.Create('Each custom album entry must be an object');
+      LInAlb := LInArr.Objects[I];
+      LId := Trim(LInAlb.Get('id', ''));
+      if not IsSafeAlbumId(LId) then
+        raise EAudio.Create('Custom album identifier must be 1..64 ASCII letters, digits, - or _');
+      if LSeenAlb.IndexOf(LowerCase(LId)) >= 0 then
+        raise EAudio.Create('Duplicate custom album identifier: ' + LId);
+      LSeenAlb.Add(LowerCase(LId));
+
+      LName := Trim(LInAlb.Get('name', ''));
+      if (LName = '') or (Length(LName) > 80) then
+        raise EAudio.Create('Custom album name must be 1..80 characters');
+      ValidateScalarText(LName, 80, False);
+
+      LDesc := Trim(LInAlb.Get('description', ''));
+      if Length(LDesc) > 256 then
+        raise EAudio.Create('Custom album description exceeds 256 characters');
+      if LDesc <> '' then
+        ValidateScalarText(LDesc, 256, True);
+
+      LOutJobs := TJSONArray.Create;
+      try
+        if (LInAlb.Find('job_ids') <> nil) and (LInAlb.Find('job_ids').JSONType = jtArray) then
+        begin
+          LInJobs := LInAlb.Arrays['job_ids'];
+          if LInJobs.Count > CMaxAlbumTracks then
+            raise EAudio.Create('Custom album exceeds the maximum of 256 tracks');
+          LSeenJob := TStringList.Create;
+          LSeenJob.Sorted := True;
+          LSeenJob.Duplicates := dupIgnore;
+          try
+            for J := 0 to LInJobs.Count - 1 do
+            begin
+              if LInJobs[J].JSONType <> jtString then Continue;
+              LJobId := Trim(LInJobs.Strings[J]);
+              if (LJobId = '') or (not IsSafeAlbumId(LJobId)) then Continue;
+              if LSeenJob.IndexOf(LJobId) >= 0 then Continue;
+              LSeenJob.Add(LJobId);
+              LOutJobs.Add(LJobId);
+            end;
+          finally
+            LSeenJob.Free;
+          end;
+        end;
+        LOutAlb := TJSONObject.Create;
+        LOutAlb.Add('id', LId);
+        LOutAlb.Add('name', LName);
+        LOutAlb.Add('description', LDesc);
+        LOutAlb.Add('job_ids', LOutJobs);
+        LOutJobs := nil;
+        LOutArr.Add(LOutAlb);
+      finally
+        LOutJobs.Free;
+      end;
+    end;
+
+    ForceDirectories(ACatalogRoot + PathDelim + 'studio');
+    ReplaceStudioJSON(StudioAlbumsPath(ACatalogRoot), LDoc);
+    Result := ReadStudioAlbums(ACatalogRoot);
+  finally
+    LSeenAlb.Free;
+    LDoc.Free;
+  end;
 end;
 
 procedure EnrichStudioJobsWithProvenance(const ACatalogRoot: String;

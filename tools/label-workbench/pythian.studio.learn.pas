@@ -66,7 +66,28 @@ type
     FStyles: TJSArray;
     FJobs: TJSArray;
     FReviews: TJSArray;
+    FAlbums: TJSArray;
     FQueue: array of TQueueEntry;
+
+    // Spotify-style Stage library, search, play queue & progressive Studio Tools drawer
+    FPlayerShelf: String;        // 'all' | 'tags' | 'custom' | 'tracks'
+    FPlayerFitFilter: String;    // '' | 'fits' | 'close' | 'unreviewed'
+    FPlayerSearch: String;
+    FOpenAlbumKind: String;      // '' | 'tag' | 'custom'
+    FOpenAlbumKey: String;       // lowercase tag or custom album id
+    FOpenAlbumTracks: TJSArray;
+    FPlayQueue: array of String;
+    FPlayQueueIdx: Integer;
+    FIsSeeking: Boolean;
+    FToolsOpen: Boolean;
+    FActiveToolTab: String;      // 'stems' | 'xray' | 'organize' | 'remix'
+    FModalAlbumId: String;
+    FModalSeedJobId: String;
+    FPickMode: String;           // 'track' | 'album'
+    FPickTargetId: String;
+    FPickSearch: String;
+    FDeleteArmedId: String;
+    FDeleteArmTimer: NativeInt;
 
     // Active track in the inline clip slicer
     FSlicerEntry: TJSObject;
@@ -118,6 +139,38 @@ type
     procedure DrawStylesList;
     procedure DrawJobsList;
     procedure DrawReviewsList;
+    procedure DrawMusicLibrary;
+    procedure RenderTrackList(const AHost: TJSElement; const ATracks: TJSArray;
+      const ACustomAlbumId: String);
+    procedure RenderAlbumTile(const AGrid: TJSElement; const AKind, AKey, ATitle,
+      AMeta: String; const ATracks: TJSArray);
+    procedure OpenAlbumDetail(const AKind, AKey: String);
+    procedure CloseAlbumDetail;
+    procedure SetPlayerShelf(const AShelf: String);
+    procedure SetPlayerFitFilter(const AFit: String);
+    procedure SetToolsOpen(const AOpen: Boolean; const ATab: String = '');
+    procedure SwitchToolTab(const ATab: String);
+    procedure SyncNowPlayingHeader;
+    procedure SyncPlayingUI;
+    procedure ToggleNowPlayingPlay;
+    procedure PlayTrackWithQueue(const AJobId: String; const AQueueTracks: TJSArray;
+      const AShuffle: Boolean = False; const AAutoPlay: Boolean = True);
+    procedure PlayRelativeQueue(const ADelta: Integer);
+    procedure LoadAlbums; async;
+    procedure SaveAlbums; async;
+    function FindJobById(const AJobId: String): TJSObject;
+    function FindCustomAlbumById(const AAlbumId: String): TJSObject;
+    function GetCompletedTracks: TJSArray;
+    function AlbumHasJob(const AAlbum: TJSObject; const AJobId: String): Boolean;
+    procedure ToggleJobInCustomAlbum(const AAlbumId, AJobId: String);
+    procedure CreateOrUpdateCustomAlbum(const AName, ADesc: String);
+    procedure DeleteCustomAlbum(const AAlbumId: String);
+    procedure OpenAlbumModal(const AEditAlbumId: String; const ASeedJobId: String = '');
+    procedure CloseAlbumModal;
+    procedure OpenAlbumPickModal(const AMode, ATargetId: String);
+    procedure CloseAlbumPickModal;
+    procedure DrawAlbumPickList;
+    procedure DrawToolAlbumChecks;
     procedure DrawSlicerWaveform;
     procedure DrawXRayViews;
     procedure RenderProvenanceBar(const AProv: TJSObject);
@@ -151,9 +204,10 @@ type
     procedure CancelActiveJob; async;
     procedure PollActiveJob; async;
     procedure LoadJobXRay(const AJobId: String); async;
-    procedure ShowJobResult(const AJobId: String; const ASwitchToStage: Boolean = True);
+    procedure ShowJobResult(const AJobId: String; const ASwitchToStage: Boolean = True;
+      const AAutoPlay: Boolean = False);
     procedure PlayResultPart(const APart: Integer; const AAutoPlay: Boolean = False);
-    procedure PlayCompareSlot(const ASlot: String);
+    procedure PlayCompareSlot(const ASlot: String; const AAutoPlay: Boolean = False);
     procedure SaveResultAsStyle; async;
   public
     constructor Create(const APatchProvider: TLearnPatchProvider;
@@ -343,6 +397,294 @@ begin
   Result := StringReplace(Result, '"', '&quot;', [rfReplaceAll]);
 end;
 
+var
+  GSvgUid: Integer = 0;
+
+function HashStringKey(const AStr: String): Cardinal;
+var
+  I: Integer;
+  S: String;
+begin
+  S := LowerCase(Trim(AStr));
+  Result := 2166136261;
+  for I := 1 to Length(S) do
+    Result := ((Result xor Ord(S[I])) * 16777619) and $7FFFFFFF;
+end;
+
+function BuildAlbumCoverSvg(const ASeedKey: String; const AIsCustom: Boolean): String;
+const
+  CC1: array[0..5] of String = ('#0b3248', '#2a1847', '#3f1930', '#103b32', '#172554', '#3b240f');
+  CC2: array[0..5] of String = ('#0f172a', '#13162b', '#1a1224', '#0b1921', '#111827', '#1a1412');
+  CA1: array[0..5] of String = ('#22d3ee', '#a78bfa', '#fb7185', '#34d399', '#60a5fa', '#fbbf24');
+  CA2: array[0..5] of String = ('#818cf8', '#f472b6', '#fbbf24', '#22d3ee', '#c084fc', '#fb7185');
+var
+  LH: Cardinal;
+  LPal, LMotif, I, LBH: Integer;
+  LGid, LShape, LBadge: String;
+begin
+  Inc(GSvgUid);
+  LH := HashStringKey(ASeedKey);
+  LPal := LH mod 6;
+  LMotif := (LH div 7) mod 4;
+  LGid := 'pycov_' + IntToStr(GSvgUid);
+
+  if LMotif = 0 then
+  begin
+    // Concentric resonant synth rings
+    LShape :=
+      '<circle cx="80" cy="80" r="56" fill="none" stroke="' + CA1[LPal] + '" stroke-opacity="0.22" stroke-width="2"/>' +
+      '<circle cx="80" cy="80" r="40" fill="none" stroke="' + CA2[LPal] + '" stroke-opacity="0.42" stroke-width="2.5"/>' +
+      '<circle cx="80" cy="80" r="24" fill="none" stroke="' + CA1[LPal] + '" stroke-opacity="0.8" stroke-width="3"/>' +
+      '<circle cx="80" cy="80" r="8" fill="' + CA1[LPal] + '" fill-opacity="0.9"/>' +
+      '<circle cx="118" cy="64" r="5" fill="' + CA2[LPal] + '"/>';
+  end
+  else if LMotif = 1 then
+  begin
+    // Harmonic layered waves
+    LShape :=
+      '<path d="M-8 98 Q 34 46 80 86 T 168 72" fill="none" stroke="' + CA1[LPal] + '" stroke-width="4" stroke-opacity="0.88" stroke-linecap="round"/>' +
+      '<path d="M-8 114 Q 42 64 88 102 T 168 92" fill="none" stroke="' + CA2[LPal] + '" stroke-width="3" stroke-opacity="0.62" stroke-linecap="round"/>' +
+      '<path d="M-8 74 Q 40 34 86 64 T 168 50" fill="none" stroke="' + CA1[LPal] + '" stroke-width="2" stroke-opacity="0.34" stroke-linecap="round"/>' +
+      '<circle cx="44" cy="68" r="4.5" fill="' + CA2[LPal] + '"/>' +
+      '<circle cx="116" cy="84" r="4.5" fill="' + CA1[LPal] + '"/>';
+  end
+  else if LMotif = 2 then
+  begin
+    // Stylized 7-band equalizer bars
+    LShape := '';
+    for I := 0 to 6 do
+    begin
+      LBH := 24 + Integer(((LH shr (I * 2)) + Cardinal(I * 19)) mod 68);
+      LShape := LShape +
+        '<rect x="' + IntToStr(26 + I * 16) + '" y="' + IntToStr(124 - LBH) +
+        '" width="10" height="' + IntToStr(LBH) + '" rx="5" fill="' +
+        IfThen((I mod 2) = 0, CA1[LPal], CA2[LPal]) + '" fill-opacity="' +
+        IfThen((I mod 2) = 0, '0.88', '0.58') + '"/>';
+    end;
+  end
+  else
+  begin
+    // Geometric WFC diamond lattice
+    LShape :=
+      '<polygon points="80,22 138,80 80,138 22,80" fill="none" stroke="' + CA1[LPal] + '" stroke-width="2.5" stroke-opacity="0.45"/>' +
+      '<polygon points="80,40 120,80 80,120 40,80" fill="' + CA1[LPal] + '" fill-opacity="0.14" stroke="' + CA2[LPal] + '" stroke-width="2.5" stroke-opacity="0.82"/>' +
+      '<polygon points="80,58 102,80 80,102 58,80" fill="' + CA1[LPal] + '" fill-opacity="0.85"/>' +
+      '<line x1="22" y1="80" x2="138" y2="80" stroke="' + CA2[LPal] + '" stroke-opacity="0.28" stroke-width="1.5"/>';
+  end;
+
+  if AIsCustom then
+    LBadge := '<polygon points="134,18 142,26 134,34 126,26" fill="' + CA1[LPal] + '" fill-opacity="0.92"/>'
+  else
+    LBadge := '';
+
+  Result :=
+    '<svg viewBox="0 0 160 160" xmlns="http://www.w3.org/2000/svg" role="img" aria-hidden="true">' +
+    '<defs><linearGradient id="' + LGid + '" x1="0%" y1="0%" x2="100%" y2="100%">' +
+    '<stop offset="0%" stop-color="' + CC1[LPal] + '"/>' +
+    '<stop offset="100%" stop-color="' + CC2[LPal] + '"/>' +
+    '</linearGradient></defs>' +
+    '<rect width="160" height="160" fill="url(#' + LGid + ')"/>' +
+    '<circle cx="132" cy="28" r="52" fill="' + CA2[LPal] + '" fill-opacity="0.12"/>' +
+    '<circle cx="24" cy="142" r="46" fill="' + CA1[LPal] + '" fill-opacity="0.1"/>' +
+    LShape + LBadge + '</svg>';
+end;
+
+function MakeSafeAlbumId(const AName: String): String;
+var
+  I: Integer;
+  C: Char;
+  S: String;
+begin
+  S := LowerCase(Trim(AName));
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    C := S[I];
+    if ((C >= 'a') and (C <= 'z')) or ((C >= '0') and (C <= '9')) then
+      Result := Result + C
+    else if (C = ' ') or (C = '-') or (C = '_') then
+    begin
+      if (Result <> '') and (Result[Length(Result)] <> '-') then
+        Result := Result + '-';
+    end;
+    if Length(Result) >= 24 then Break;
+  end;
+  while (Result <> '') and (Result[Length(Result)] = '-') do
+    Delete(Result, Length(Result), 1);
+  if Result = '' then Result := 'album';
+  Result := 'alb-' + Result + '-' + IntToStr(Round(TJSDate.now) mod 1000000);
+end;
+
+function TrackProv(const AJob: TJSObject): TJSObject;
+begin
+  if (AJob <> nil) and isObject(AJob['provenance']) then
+    Result := TJSObject(AJob['provenance'])
+  else
+    Result := nil;
+end;
+
+function TrackShortTitle(const AJob: TJSObject): String;
+var
+  LProv: TJSObject;
+  LDisp: String;
+  LP: Integer;
+begin
+  if AJob = nil then Exit('Untitled Track');
+  LProv := TrackProv(AJob);
+  Result := Trim(JStr(LProv, 'short_title', ''));
+  if Result <> '' then Exit;
+  Result := Trim(JStr(LProv, 'source_title', ''));
+  if Result <> '' then
+  begin
+    LP := Pos(' / ', Result);
+    if LP > 0 then Result := Trim(Copy(Result, LP + 3, Length(Result)));
+    if Result <> '' then Exit;
+  end;
+  LDisp := Trim(JStr(LProv, 'display_title', ''));
+  if LDisp <> '' then
+  begin
+    if (Length(LDisp) > 2) and (LDisp[1] = '[') then
+    begin
+      LP := Pos(']', LDisp);
+      if LP > 0 then LDisp := Trim(Copy(LDisp, LP + 1, Length(LDisp)));
+    end;
+    if LDisp <> '' then Exit(LDisp);
+  end;
+  Result := JStr(AJob, 'job_id', 'Generated Track');
+end;
+
+function TrackPrimaryStyle(const AJob: TJSObject): String;
+var
+  LProv: TJSObject;
+  LTags: TJSArray;
+begin
+  LProv := TrackProv(AJob);
+  Result := Trim(JStr(LProv, 'style_name', ''));
+  if Result <> '' then Exit;
+  if (LProv <> nil) and isArray(LProv['style_tags']) then
+  begin
+    LTags := TJSArray(LProv['style_tags']);
+    if (LTags.length > 0) and isString(LTags[0]) then
+      Result := Trim(String(LTags[0]));
+  end;
+  if Result = '' then Result := 'Unlabeled';
+end;
+
+function TrackTagsArray(const AJob: TJSObject): TJSArray;
+var
+  LProv, LSeen: TJSObject;
+  LTags: TJSArray;
+  I: Integer;
+  S, LK: String;
+  procedure AddTag(const ATag: String);
+  begin
+    S := Trim(ATag);
+    if S = '' then Exit;
+    LK := LowerCase(S);
+    if isBoolean(LSeen[LK]) then Exit;
+    LSeen[LK] := True;
+    Result.push(S);
+  end;
+begin
+  Result := TJSArray.new;
+  LSeen := TJSObject.new;
+  LProv := TrackProv(AJob);
+  if LProv <> nil then
+  begin
+    AddTag(JStr(LProv, 'style_name', ''));
+    if isArray(LProv['style_tags']) then
+    begin
+      LTags := TJSArray(LProv['style_tags']);
+      for I := 0 to LTags.length - 1 do
+        if isString(LTags[I]) then AddTag(String(LTags[I]));
+    end;
+  end;
+  if Result.length = 0 then
+    Result.push('Unlabeled');
+end;
+
+function TrackDurationSeconds(const AJob: TJSObject): Double;
+var
+  LProv: TJSObject;
+begin
+  Result := JNum(AJob, 'duration_ms', 0) / 1000.0;
+  if Result <= 0 then
+  begin
+    LProv := TrackProv(AJob);
+    Result := JNum(LProv, 'duration_ms', 0) / 1000.0;
+  end;
+end;
+
+function TrackMatchesSearch(const AJob: TJSObject; const AQuery, AFitFilter: String): Boolean;
+var
+  LProv: TJSObject;
+  LFit, LQ, LHay: String;
+  LBpm: Integer;
+begin
+  Result := False;
+  if AJob = nil then Exit;
+  LProv := TrackProv(AJob);
+  LFit := JStr(LProv, 'fit_rating', 'unreviewed');
+  if (AFitFilter <> '') and (LFit <> AFitFilter) then Exit;
+  LQ := LowerCase(Trim(AQuery));
+  if LQ = '' then Exit(True);
+  LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
+  LHay := LowerCase(
+    TrackShortTitle(AJob) + ' ' +
+    JStr(LProv, 'display_title', '') + ' ' +
+    JStr(LProv, 'source_title', '') + ' ' +
+    JStr(LProv, 'slice_label', '') + ' ' +
+    JStr(LProv, 'style_name', '') + ' ' +
+    JStr(LProv, 'fit_note', '') + ' ' +
+    FitRatingLabel(LFit) + ' ' +
+    IfThen(LBpm > 0, IntToStr(LBpm) + ' bpm', '') + ' ' +
+    JStr(AJob, 'job_id', '') + ' ' +
+    JStr(AJob, 'kind', '')
+  );
+  if (LProv <> nil) and isArray(LProv['style_tags']) then
+    LHay := LHay + ' ' + LowerCase(JoinJsonStrings(LProv['style_tags']));
+  if (LProv <> nil) and isArray(LProv['instruments']) then
+    LHay := LHay + ' ' + LowerCase(JoinJsonStrings(LProv['instruments']));
+  Result := Pos(LQ, LHay) > 0;
+end;
+
+function AlbumTracksSummary(const ATracks: TJSArray): String;
+var
+  I, LBpm, LMinBpm, LMaxBpm, LFits: Integer;
+  LTotSec: Double;
+  LJob, LProv: TJSObject;
+begin
+  LMinBpm := 9999;
+  LMaxBpm := 0;
+  LTotSec := 0;
+  LFits := 0;
+  for I := 0 to ATracks.length - 1 do
+  begin
+    LJob := TJSObject(ATracks[I]);
+    LProv := TrackProv(LJob);
+    LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
+    if LBpm > 0 then
+    begin
+      if LBpm < LMinBpm then LMinBpm := LBpm;
+      if LBpm > LMaxBpm then LMaxBpm := LBpm;
+    end;
+    LTotSec := LTotSec + TrackDurationSeconds(LJob);
+    if JStr(LProv, 'fit_rating', '') = 'fits' then Inc(LFits);
+  end;
+  Result := IntToStr(ATracks.length) + IfThen(ATracks.length = 1, ' track', ' tracks');
+  if LMaxBpm > 0 then
+  begin
+    if LMinBpm = LMaxBpm then
+      Result := Result + ' · ' + IntToStr(LMinBpm) + ' BPM'
+    else
+      Result := Result + ' · ' + IntToStr(LMinBpm) + '–' + IntToStr(LMaxBpm) + ' BPM';
+  end;
+  if LTotSec > 0 then
+    Result := Result + ' · ' + FormatClock(LTotSec);
+  if LFits > 0 then
+    Result := Result + ' · ' + IntToStr(LFits) + ' Fits';
+end;
+
 constructor TStudioLearnWorkbench.Create(const APatchProvider: TLearnPatchProvider;
   const ATabSwitcher: TLearnTabSwitcher);
 begin
@@ -357,6 +699,7 @@ begin
   FStyles := TJSArray.new;
   FJobs := TJSArray.new;
   FReviews := TJSArray.new;
+  FAlbums := TJSArray.new;
   FSlicerBins := TJSArray.new;
   FQueue := nil;
   FSlicerEntry := nil;
@@ -364,6 +707,7 @@ begin
   FActiveScore := nil;
   FPollTimer := 0;
   FToastTimer := 0;
+  FDeleteArmTimer := 0;
   FSlicerBlobUrl := '';
   FResultBlobUrl := '';
   FResultJobId := '';
@@ -373,6 +717,23 @@ begin
   FJobsStyleFilter := '';
   FJobsFitFilter := '';
   FJobsSearchFilter := '';
+  FPlayerShelf := 'all';
+  FPlayerFitFilter := '';
+  FPlayerSearch := '';
+  FOpenAlbumKind := '';
+  FOpenAlbumKey := '';
+  FOpenAlbumTracks := TJSArray.new;
+  FPlayQueue := nil;
+  FPlayQueueIdx := -1;
+  FIsSeeking := False;
+  FToolsOpen := False;
+  FActiveToolTab := 'stems';
+  FModalAlbumId := '';
+  FModalSeedJobId := '';
+  FPickMode := '';
+  FPickTargetId := '';
+  FPickSearch := '';
+  FDeleteArmedId := '';
 end;
 
 function TStudioLearnWorkbench.El(const AId: String): TJSElement;
@@ -784,6 +1145,9 @@ begin
   except
   end;
 
+  // 3b. Custom Studio Albums (synced across LAN/desktop/phone)
+  LoadAlbums;
+
   // 4. Durable Worker Jobs + Auto-open latest completed track on Stage
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/jobs', 'GET', ''));
@@ -810,7 +1174,7 @@ begin
           end;
         end;
         if LLatestId <> '' then
-          ShowJobResult(LLatestId, False);
+          ShowJobResult(LLatestId, False, False);
       end;
     end;
   except
@@ -2296,7 +2660,41 @@ begin
     El('xray-perf-badge').textContent := IfThen(JStr(FActiveXRay, 'status') = 'completed', '6 STEMS', 'ERR');
   end;
 
-  // 6. Draw Unified Stage Piano Roll from real decoded decision journal!
+  // 6. Contextual X-Ray health dot on Now Playing -> Tools toggle button
+  if El('np-tools-dot') <> nil then
+  begin
+    LH := 'ok';
+    if isObject(FActiveXRay['extraction']) then
+    begin
+      LExt := TJSObject(FActiveXRay['extraction']);
+      if (JStr(LExt, 'health', 'ok') = 'error') or (JStr(LExt, 'health', 'ok') = 'err') then
+        LH := 'err'
+      else if (JStr(LExt, 'health', 'ok') = 'warn') or (JStr(LExt, 'health', 'ok') = 'sparse') then
+        LH := 'warn';
+    end;
+    if isObject(FActiveXRay['wfc_graph']) then
+    begin
+      LGraph := TJSObject(FActiveXRay['wfc_graph']);
+      if (JStr(LGraph, 'health', 'ok') = 'error') or (JStr(LGraph, 'health', 'ok') = 'err') then
+        LH := 'err'
+      else if (LH = 'ok') and ((JStr(LGraph, 'health', 'ok') = 'warn') or
+        (JStr(LGraph, 'health', 'ok') = 'single') or (JStr(LGraph, 'health', 'ok') = 'sparse')) then
+        LH := 'warn';
+    end;
+    if LH = 'ok' then
+      El('np-tools-dot').setAttribute('hidden', 'hidden')
+    else
+    begin
+      El('np-tools-dot').removeAttribute('hidden');
+      if LH = 'err' then
+        El('np-tools-dot').classList.add('is-err')
+      else
+        El('np-tools-dot').classList.remove('is-err');
+    end;
+  end;
+  SyncNowPlayingHeader;
+
+  // 7. Draw Unified Stage Piano Roll from real decoded decision journal!
   if El('learned-score-meta') <> nil then
     El('learned-score-meta').textContent :=
       'Showing ' + IntToStr(Trunc(JNum(FActiveScore, 'preview_cells', 0))) + ' of ' +
@@ -2306,9 +2704,11 @@ begin
   DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart);
 end;
 
-procedure TStudioLearnWorkbench.ShowJobResult(const AJobId: String; const ASwitchToStage: Boolean);
+procedure TStudioLearnWorkbench.ShowJobResult(const AJobId: String;
+  const ASwitchToStage: Boolean; const AAutoPlay: Boolean);
 var
   LSel: TJSHTMLSelectElement;
+  LDock: TJSElement;
 begin
   if AJobId = '' then Exit;
   FResultJobId := AJobId;
@@ -2316,6 +2716,9 @@ begin
   if El('stage-learned-empty') <> nil then El('stage-learned-empty').setAttribute('hidden', 'hidden');
   if El('learn-result-box') <> nil then El('learn-result-box').removeAttribute('hidden');
   if El('learn-result-id') <> nil then El('learn-result-id').textContent := AJobId;
+  LDock := El('now-playing-dock');
+  if LDock <> nil then LDock.removeAttribute('hidden');
+  if document.body <> nil then document.body.classList.add('has-now-playing');
   LSel := SelectEl('stage-job-select');
   if LSel <> nil then LSel.value := AJobId;
   if ASwitchToStage then
@@ -2323,11 +2726,14 @@ begin
     GoMainTab('compose');
     SwitchStageMode('learned');
   end;
-  PlayCompareSlot('after');
+  SyncNowPlayingHeader;
+  DrawToolAlbumChecks;
+  SyncPlayingUI;
+  PlayCompareSlot('after', AAutoPlay);
   LoadJobXRay(AJobId);
 end;
 
-procedure TStudioLearnWorkbench.PlayCompareSlot(const ASlot: String);
+procedure TStudioLearnWorkbench.PlayCompareSlot(const ASlot: String; const AAutoPlay: Boolean);
 var
   LBeforeId, LTargetJob, LLabel: String;
   LTargetPart: Integer;
@@ -2359,7 +2765,7 @@ begin
       'Auditioning Before parent track (' + LBeforeId + ').', True);
   end
   else
-    PlayResultPart(6, False);
+    PlayResultPart(6, AAutoPlay);
 end;
 
 procedure TStudioLearnWorkbench.PlayResultPart(const APart: Integer; const AAutoPlay: Boolean);
@@ -2395,7 +2801,7 @@ var
   LAudio: TJSHTMLAudioElement;
   LFrac: Double;
 begin
-  if FActiveScore = nil then Exit;
+  if (not FToolsOpen) or (FActiveToolTab <> 'xray') or (FActiveScore = nil) then Exit;
   LAudio := AudioEl('learn-result-audio');
   if (LAudio = nil) or LAudio.paused or (LAudio.duration <= 0) or IsNaN(LAudio.duration) then Exit;
   LFrac := LAudio.currentTime / LAudio.duration;
@@ -2571,6 +2977,7 @@ begin
   begin
     if El('jobs-count') <> nil then El('jobs-count').textContent := '0 jobs';
     if LHost <> nil then LHost.innerHTML := '<p class="muted">No worker jobs recorded yet.</p>';
+    DrawMusicLibrary;
     Exit;
   end;
 
@@ -2708,6 +3115,7 @@ begin
     LHost.innerHTML := '<p class="muted">No generations match the active style/fit filters.</p>';
   if (LSel <> nil) and (FResultJobId <> '') then
     LSel.value := FResultJobId;
+  DrawMusicLibrary;
 end;
 
 procedure TStudioLearnWorkbench.DrawReviewsList;
@@ -2764,6 +3172,1381 @@ begin
   end;
 end;
 
+function TStudioLearnWorkbench.FindJobById(const AJobId: String): TJSObject;
+var
+  I: Integer;
+  LRow: TJSObject;
+begin
+  Result := nil;
+  if AJobId = '' then Exit;
+  for I := 0 to FJobs.length - 1 do
+  begin
+    LRow := TJSObject(FJobs[I]);
+    if JStr(LRow, 'job_id') = AJobId then
+      Exit(LRow);
+  end;
+end;
+
+function TStudioLearnWorkbench.FindCustomAlbumById(const AAlbumId: String): TJSObject;
+var
+  I: Integer;
+  LAlb: TJSObject;
+begin
+  Result := nil;
+  if AAlbumId = '' then Exit;
+  for I := 0 to FAlbums.length - 1 do
+  begin
+    LAlb := TJSObject(FAlbums[I]);
+    if JStr(LAlb, 'id') = AAlbumId then
+      Exit(LAlb);
+  end;
+end;
+
+function TStudioLearnWorkbench.GetCompletedTracks: TJSArray;
+var
+  I: Integer;
+  LItem: TJSObject;
+begin
+  Result := TJSArray.new;
+  for I := FJobs.length - 1 downto 0 do
+  begin
+    LItem := TJSObject(FJobs[I]);
+    if (JStr(LItem, 'status') = 'completed') and
+       (Pos('instrumental_', JStr(LItem, 'kind')) = 1) then
+      Result.push(LItem);
+  end;
+end;
+
+function TStudioLearnWorkbench.AlbumHasJob(const AAlbum: TJSObject; const AJobId: String): Boolean;
+var
+  LArr: TJSArray;
+  I: Integer;
+begin
+  Result := False;
+  if (AAlbum = nil) or (AJobId = '') or (not isArray(AAlbum['job_ids'])) then Exit;
+  LArr := TJSArray(AAlbum['job_ids']);
+  for I := 0 to LArr.length - 1 do
+    if isString(LArr[I]) and (String(LArr[I]) = AJobId) then
+      Exit(True);
+end;
+
+procedure TStudioLearnWorkbench.LoadAlbums;
+var
+  LResp: TJSResponse;
+  LData: TJSObject;
+  LCached: String;
+  LParsed: JSValue;
+begin
+  // Hydrate quickly from localStorage fallback first
+  try
+    if window.localStorage <> nil then
+    begin
+      LCached := String(window.localStorage.getItem('pythian_studio_albums_v1'));
+      if (LCached <> '') and (LCached <> 'null') then
+      begin
+        LParsed := TJSJSON.parse(LCached);
+        if isArray(LParsed) then
+          FAlbums := TJSArray(LParsed);
+      end;
+    end;
+  except
+  end;
+
+  if not FOnline then
+  begin
+    DrawMusicLibrary;
+    DrawToolAlbumChecks;
+    Exit;
+  end;
+
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/albums', 'GET', ''));
+    if LResp.ok then
+    begin
+      LData := TJSObject(await(JSValue, LResp.json));
+      if isArray(LData['albums']) then
+      begin
+        FAlbums := TJSArray(LData['albums']);
+        try
+          if window.localStorage <> nil then
+            window.localStorage.setItem('pythian_studio_albums_v1', TJSJSON.stringify(FAlbums));
+        except
+        end;
+      end;
+      DrawMusicLibrary;
+      DrawToolAlbumChecks;
+    end;
+  except
+  end;
+end;
+
+procedure TStudioLearnWorkbench.SaveAlbums;
+var
+  LBody, LData: TJSObject;
+  LResp: TJSResponse;
+begin
+  try
+    if window.localStorage <> nil then
+      window.localStorage.setItem('pythian_studio_albums_v1', TJSJSON.stringify(FAlbums));
+  except
+  end;
+  DrawMusicLibrary;
+  DrawToolAlbumChecks;
+
+  if not FOnline then Exit;
+  LBody := TJSObject.new;
+  LBody['format'] := 'pythian.studio.albums.v1';
+  LBody['albums'] := FAlbums;
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/albums', 'POST', TJSJSON.stringify(LBody)));
+    if not LResp.ok then
+    begin
+      SetLearnStatus('Save albums failed (HTTP ' + IntToStr(LResp.status) + '): ' +
+        Trim(String(await(JSValue, LResp.text))), True);
+      Exit;
+    end;
+    LData := TJSObject(await(JSValue, LResp.json));
+    if isArray(LData['albums']) then
+    begin
+      FAlbums := TJSArray(LData['albums']);
+      try
+        if window.localStorage <> nil then
+          window.localStorage.setItem('pythian_studio_albums_v1', TJSJSON.stringify(FAlbums));
+      except
+      end;
+      DrawMusicLibrary;
+      DrawToolAlbumChecks;
+    end;
+  except
+    on E: Exception do
+      SetLearnStatus('Save albums error: ' + E.Message, True);
+  end;
+end;
+
+procedure TStudioLearnWorkbench.ToggleJobInCustomAlbum(const AAlbumId, AJobId: String);
+var
+  LAlb: TJSObject;
+  LOld, LNew: TJSArray;
+  I: Integer;
+  LFound: Boolean;
+begin
+  if (AAlbumId = '') or (AJobId = '') then Exit;
+  LAlb := FindCustomAlbumById(AAlbumId);
+  if LAlb = nil then Exit;
+  LNew := TJSArray.new;
+  LFound := False;
+  if isArray(LAlb['job_ids']) then
+  begin
+    LOld := TJSArray(LAlb['job_ids']);
+    for I := 0 to LOld.length - 1 do
+      if isString(LOld[I]) then
+      begin
+        if String(LOld[I]) = AJobId then
+          LFound := True
+        else
+          LNew.push(String(LOld[I]));
+      end;
+  end;
+  if not LFound then
+    LNew.push(AJobId);
+  LAlb['job_ids'] := LNew;
+  SaveAlbums;
+  if LFound then
+    ShowToast('Removed track from "' + JStr(LAlb, 'name', 'Album') + '"')
+  else
+    ShowToast('Added track to "' + JStr(LAlb, 'name', 'Album') + '"');
+end;
+
+procedure TStudioLearnWorkbench.CreateOrUpdateCustomAlbum(const AName, ADesc: String);
+var
+  LName, LDesc, LId: String;
+  LAlb: TJSObject;
+  LJobsArr: TJSArray;
+begin
+  LName := Trim(AName);
+  LDesc := Trim(ADesc);
+  if LName = '' then
+  begin
+    ShowToast('Enter an album name first.', True);
+    Exit;
+  end;
+
+  if FModalAlbumId <> '' then
+  begin
+    LAlb := FindCustomAlbumById(FModalAlbumId);
+    if LAlb <> nil then
+    begin
+      LAlb['name'] := LName;
+      LAlb['description'] := LDesc;
+      SaveAlbums;
+      ShowToast('Updated custom album "' + LName + '"');
+    end;
+  end
+  else
+  begin
+    LId := MakeSafeAlbumId(LName);
+    LAlb := TJSObject.new;
+    LAlb['id'] := LId;
+    LAlb['name'] := LName;
+    LAlb['description'] := LDesc;
+    LAlb['accent'] := '';
+    LJobsArr := TJSArray.new;
+    if FModalSeedJobId <> '' then
+      LJobsArr.push(FModalSeedJobId);
+    LAlb['job_ids'] := LJobsArr;
+    FAlbums.push(LAlb);
+    SaveAlbums;
+    if FModalSeedJobId <> '' then
+      ShowToast('Created "' + LName + '" with track added!')
+    else
+      ShowToast('Created custom album "' + LName + '"');
+  end;
+  CloseAlbumModal;
+end;
+
+procedure TStudioLearnWorkbench.DeleteCustomAlbum(const AAlbumId: String);
+var
+  LNew: TJSArray;
+  LAlb: TJSObject;
+  LName: String;
+  I: Integer;
+begin
+  if AAlbumId = '' then Exit;
+  LName := 'Album';
+  LNew := TJSArray.new;
+  for I := 0 to FAlbums.length - 1 do
+  begin
+    LAlb := TJSObject(FAlbums[I]);
+    if JStr(LAlb, 'id') = AAlbumId then
+      LName := JStr(LAlb, 'name', 'Album')
+    else
+      LNew.push(LAlb);
+  end;
+  FAlbums := LNew;
+  if (FOpenAlbumKind = 'custom') and (FOpenAlbumKey = AAlbumId) then
+  begin
+    FOpenAlbumKind := '';
+    FOpenAlbumKey := '';
+  end;
+  FDeleteArmedId := '';
+  SaveAlbums;
+  ShowToast('Deleted custom album "' + LName + '"');
+end;
+
+procedure TStudioLearnWorkbench.OpenAlbumModal(const AEditAlbumId: String; const ASeedJobId: String);
+var
+  LModal: TJSElement;
+  LAlb: TJSObject;
+begin
+  FModalAlbumId := AEditAlbumId;
+  FModalSeedJobId := ASeedJobId;
+  LModal := El('album-modal');
+  if LModal = nil then Exit;
+  if AEditAlbumId <> '' then
+  begin
+    LAlb := FindCustomAlbumById(AEditAlbumId);
+    if El('album-modal-title') <> nil then El('album-modal-title').textContent := 'Edit Custom Album';
+    if InputEl('album-name-input') <> nil then InputEl('album-name-input').value := JStr(LAlb, 'name', '');
+    if InputEl('album-desc-input') <> nil then InputEl('album-desc-input').value := JStr(LAlb, 'description', '');
+  end
+  else
+  begin
+    if El('album-modal-title') <> nil then El('album-modal-title').textContent := 'Create Custom Album';
+    if InputEl('album-name-input') <> nil then InputEl('album-name-input').value := '';
+    if InputEl('album-desc-input') <> nil then InputEl('album-desc-input').value := '';
+  end;
+  LModal.removeAttribute('hidden');
+  if InputEl('album-name-input') <> nil then
+    InputEl('album-name-input').focus;
+end;
+
+procedure TStudioLearnWorkbench.CloseAlbumModal;
+begin
+  FModalAlbumId := '';
+  FModalSeedJobId := '';
+  if El('album-modal') <> nil then
+    El('album-modal').setAttribute('hidden', 'hidden');
+end;
+
+procedure TStudioLearnWorkbench.OpenAlbumPickModal(const AMode, ATargetId: String);
+var
+  LModal, LSearch, LQuick: TJSElement;
+  LJob, LAlb: TJSObject;
+begin
+  FPickMode := AMode;
+  FPickTargetId := ATargetId;
+  FPickSearch := '';
+  LModal := El('album-pick-modal');
+  if LModal = nil then Exit;
+  LSearch := El('album-pick-search');
+  LQuick := El('album-pick-quick-row');
+  if InputEl('album-pick-search') <> nil then InputEl('album-pick-search').value := '';
+  if InputEl('album-pick-new-name') <> nil then InputEl('album-pick-new-name').value := '';
+
+  if AMode = 'album' then
+  begin
+    LAlb := FindCustomAlbumById(ATargetId);
+    if El('album-pick-title') <> nil then
+      El('album-pick-title').textContent := 'Add Tracks to "' + JStr(LAlb, 'name', 'Album') + '"';
+    if El('album-pick-sub') <> nil then
+      El('album-pick-sub').textContent := 'Check any generated tracks to include in this custom album';
+    if LSearch <> nil then LSearch.removeAttribute('hidden');
+    if LQuick <> nil then LQuick.setAttribute('hidden', 'hidden');
+  end
+  else
+  begin
+    LJob := FindJobById(ATargetId);
+    if El('album-pick-title') <> nil then
+      El('album-pick-title').textContent := 'Add to Custom Album';
+    if El('album-pick-sub') <> nil then
+      El('album-pick-sub').textContent := TrackShortTitle(LJob);
+    if LSearch <> nil then LSearch.setAttribute('hidden', 'hidden');
+    if LQuick <> nil then LQuick.removeAttribute('hidden');
+  end;
+  DrawAlbumPickList;
+  LModal.removeAttribute('hidden');
+end;
+
+procedure TStudioLearnWorkbench.CloseAlbumPickModal;
+begin
+  FPickMode := '';
+  FPickTargetId := '';
+  FPickSearch := '';
+  if El('album-pick-modal') <> nil then
+    El('album-pick-modal').setAttribute('hidden', 'hidden');
+end;
+
+procedure TStudioLearnWorkbench.DrawAlbumPickList;
+var
+  LHost, LRow, LCopy: TJSElement;
+  LChk: TJSHTMLInputElement;
+  LTracks: TJSArray;
+  LAlb, LJob, LProv: TJSObject;
+  I, LCount: Integer;
+  LId, LSub: String;
+begin
+  LHost := El('album-pick-list');
+  if LHost = nil then Exit;
+  LHost.innerHTML := '';
+
+  if FPickMode = 'album' then
+  begin
+    LAlb := FindCustomAlbumById(FPickTargetId);
+    if LAlb = nil then Exit;
+    LTracks := GetCompletedTracks;
+    for I := 0 to LTracks.length - 1 do
+    begin
+      LJob := TJSObject(LTracks[I]);
+      if (FPickSearch <> '') and not TrackMatchesSearch(LJob, FPickSearch, '') then Continue;
+      LId := JStr(LJob, 'job_id');
+      LProv := TrackProv(LJob);
+      LSub := TrackPrimaryStyle(LJob);
+      if JStr(LProv, 'slice_label', '') <> '' then
+        LSub := LSub + ' · ' + JStr(LProv, 'slice_label', '');
+      if JNum(LProv, 'tempo_bpm', 0) > 0 then
+        LSub := LSub + ' · ' + IntToStr(Trunc(JNum(LProv, 'tempo_bpm', 0))) + ' BPM';
+
+      LRow := document.createElement('label');
+      LRow.className := 'modal-pick-row';
+      LChk := TJSHTMLInputElement(document.createElement('input'));
+      LChk.setAttribute('type', 'checkbox');
+      LChk.checked := AlbumHasJob(LAlb, LId);
+      LChk.setAttribute('data-job-id', LId);
+      Listen(LChk, 'change', procedure(AE: TJSEvent)
+      begin
+        ToggleJobInCustomAlbum(FPickTargetId, TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+      end);
+      LRow.appendChild(LChk);
+      LCopy := document.createElement('div');
+      LCopy.className := 'modal-pick-copy';
+      LCopy.innerHTML := '<strong>' + EscapeHtml(TrackShortTitle(LJob)) + '</strong><span>' + EscapeHtml(LSub) + '</span>';
+      LRow.appendChild(LCopy);
+      LHost.appendChild(LRow);
+    end;
+    if LHost.childNodes.length = 0 then
+      LHost.innerHTML := '<p class="muted">No tracks match that filter.</p>';
+  end
+  else
+  begin
+    if FAlbums.length = 0 then
+    begin
+      LHost.innerHTML := '<p class="muted">No custom albums yet. Create one below to organize this track.</p>';
+      Exit;
+    end;
+    for I := 0 to FAlbums.length - 1 do
+    begin
+      LAlb := TJSObject(FAlbums[I]);
+      LId := JStr(LAlb, 'id');
+      LCount := 0;
+      if isArray(LAlb['job_ids']) then LCount := TJSArray(LAlb['job_ids']).length;
+      LRow := document.createElement('label');
+      LRow.className := 'modal-pick-row';
+      LChk := TJSHTMLInputElement(document.createElement('input'));
+      LChk.setAttribute('type', 'checkbox');
+      LChk.checked := AlbumHasJob(LAlb, FPickTargetId);
+      LChk.setAttribute('data-album-id', LId);
+      Listen(LChk, 'change', procedure(AE: TJSEvent)
+      begin
+        ToggleJobInCustomAlbum(TJSElement(AE.currentTarget).getAttribute('data-album-id'), FPickTargetId);
+        DrawAlbumPickList;
+      end);
+      LRow.appendChild(LChk);
+      LCopy := document.createElement('div');
+      LCopy.className := 'modal-pick-copy';
+      LCopy.innerHTML := '<strong>' + EscapeHtml(JStr(LAlb, 'name', 'Album')) + '</strong><span>' +
+        IntToStr(LCount) + IfThen(LCount = 1, ' track', ' tracks') + '</span>';
+      LRow.appendChild(LCopy);
+      LHost.appendChild(LRow);
+    end;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.DrawToolAlbumChecks;
+var
+  LHost, LPill: TJSElement;
+  LChk: TJSHTMLInputElement;
+  LSpan: TJSElement;
+  LAlb: TJSObject;
+  I: Integer;
+  LId: String;
+begin
+  LHost := El('tool-album-checks');
+  if LHost = nil then Exit;
+  LHost.innerHTML := '';
+  if FResultJobId = '' then
+  begin
+    LHost.innerHTML := '<p class="muted">Select a track first.</p>';
+    Exit;
+  end;
+  if FAlbums.length = 0 then
+  begin
+    LHost.innerHTML := '<p class="muted">No custom albums yet — click New Album to start curating.</p>';
+    Exit;
+  end;
+  for I := 0 to FAlbums.length - 1 do
+  begin
+    LAlb := TJSObject(FAlbums[I]);
+    LId := JStr(LAlb, 'id');
+    LPill := document.createElement('label');
+    LPill.className := 'album-check-pill';
+    LChk := TJSHTMLInputElement(document.createElement('input'));
+    LChk.setAttribute('type', 'checkbox');
+    LChk.checked := AlbumHasJob(LAlb, FResultJobId);
+    LChk.setAttribute('data-album-id', LId);
+    Listen(LChk, 'change', procedure(AE: TJSEvent)
+    begin
+      ToggleJobInCustomAlbum(TJSElement(AE.currentTarget).getAttribute('data-album-id'), FResultJobId);
+    end);
+    LSpan := document.createElement('span');
+    LSpan.textContent := JStr(LAlb, 'name', 'Album');
+    LPill.appendChild(LChk);
+    LPill.appendChild(LSpan);
+    LHost.appendChild(LPill);
+  end;
+end;
+
+procedure TStudioLearnWorkbench.SetToolsOpen(const AOpen: Boolean; const ATab: String);
+var
+  LDrawer, LBack, LBtn: TJSElement;
+begin
+  FToolsOpen := AOpen;
+  LDrawer := El('studio-tools-drawer');
+  LBack := El('studio-tools-backdrop');
+  LBtn := El('btn-toggle-tools');
+  if LDrawer <> nil then
+  begin
+    if AOpen then LDrawer.removeAttribute('hidden')
+    else LDrawer.setAttribute('hidden', 'hidden');
+  end;
+  if LBack <> nil then
+  begin
+    if AOpen then LBack.removeAttribute('hidden')
+    else LBack.setAttribute('hidden', 'hidden');
+  end;
+  if LBtn <> nil then
+  begin
+    if AOpen then LBtn.classList.add('is-open')
+    else LBtn.classList.remove('is-open');
+    LBtn.setAttribute('aria-expanded', IfThen(AOpen, 'true', 'false'));
+  end;
+  if ATab <> '' then
+    SwitchToolTab(ATab)
+  else if AOpen then
+  begin
+    if (FActiveToolTab = 'xray') and (FActiveScore <> nil) then
+      DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart)
+    else if FActiveToolTab = 'organize' then
+      DrawToolAlbumChecks;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.SwitchToolTab(const ATab: String);
+const
+  CTabs: array[0..3] of String = ('stems', 'xray', 'organize', 'remix');
+var
+  LNodes: TJSNodeList;
+  I: Integer;
+  LB, LP: TJSElement;
+begin
+  if (ATab <> 'stems') and (ATab <> 'xray') and (ATab <> 'organize') and (ATab <> 'remix') then
+    FActiveToolTab := 'stems'
+  else
+    FActiveToolTab := ATab;
+
+  try
+    if window.localStorage <> nil then
+      window.localStorage.setItem('pythian_studio_tool_tab', FActiveToolTab);
+  except
+  end;
+
+  LNodes := document.querySelectorAll('.tool-tab-btn');
+  for I := 0 to LNodes.length - 1 do
+  begin
+    LB := TJSElement(LNodes.item(I));
+    if LB.getAttribute('data-tool-tab') = FActiveToolTab then
+    begin
+      LB.classList.add('active');
+      LB.setAttribute('aria-selected', 'true');
+    end
+    else
+    begin
+      LB.classList.remove('active');
+      LB.setAttribute('aria-selected', 'false');
+    end;
+  end;
+
+  for I := 0 to High(CTabs) do
+  begin
+    LP := El('tool-panel-' + CTabs[I]);
+    if LP = nil then Continue;
+    if CTabs[I] = FActiveToolTab then
+      LP.removeAttribute('hidden')
+    else
+      LP.setAttribute('hidden', 'hidden');
+  end;
+
+  if (FActiveToolTab = 'xray') and (FActiveScore <> nil) then
+    DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart)
+  else if FActiveToolTab = 'organize' then
+    DrawToolAlbumChecks;
+end;
+
+procedure TStudioLearnWorkbench.SyncNowPlayingHeader;
+var
+  LJob, LProv: TJSObject;
+  LTitle, LStyle, LSlice, LSub, LArt: String;
+  LBpm: Integer;
+begin
+  LJob := FindJobById(FResultJobId);
+  LProv := TrackProv(LJob);
+  if (LProv = nil) and (FActiveXRay <> nil) and isObject(FActiveXRay['provenance']) then
+    LProv := TJSObject(FActiveXRay['provenance']);
+  if LJob <> nil then
+    LTitle := TrackShortTitle(LJob)
+  else if LProv <> nil then
+    LTitle := JStr(LProv, 'short_title', JStr(LProv, 'display_title', FResultJobId))
+  else
+    LTitle := IfThen(FResultJobId <> '', FResultJobId, 'No track selected');
+
+  LStyle := JStr(LProv, 'style_name', '');
+  if LStyle = '' then LStyle := 'Unlabeled';
+  LSlice := JStr(LProv, 'slice_label', '');
+  LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
+  if (LBpm <= 0) and (FActiveXRay <> nil) then
+    LBpm := Trunc(JNum(FActiveXRay, 'tempo_bpm', 0));
+
+  LSub := LStyle;
+  if LSlice <> '' then LSub := LSub + ' · ' + LSlice;
+  if LBpm > 0 then LSub := LSub + ' · ' + IntToStr(LBpm) + ' BPM';
+
+  LArt := BuildAlbumCoverSvg(LStyle, False);
+  if El('np-art') <> nil then El('np-art').innerHTML := LArt;
+  if El('np-title') <> nil then El('np-title').textContent := LTitle;
+  if El('np-sub') <> nil then El('np-sub').textContent := LSub;
+  if El('tools-track-art') <> nil then El('tools-track-art').innerHTML := BuildAlbumCoverSvg(LStyle, False);
+  if El('tools-track-title') <> nil then El('tools-track-title').textContent := LTitle;
+  if El('tools-track-sub') <> nil then El('tools-track-sub').textContent := LSub;
+end;
+
+procedure TStudioLearnWorkbench.SyncPlayingUI;
+var
+  LAudio: TJSHTMLAudioElement;
+  LPlaying: Boolean;
+  LPlayBtn, LRow, LCell: TJSElement;
+  LNodes: TJSNodeList;
+  I: Integer;
+  LRowJobId: String;
+begin
+  LAudio := AudioEl('learn-result-audio');
+  LPlaying := (LAudio <> nil) and (not LAudio.paused) and (not LAudio.ended) and (LAudio.src <> '');
+
+  LPlayBtn := El('btn-np-play');
+  if LPlayBtn <> nil then
+  begin
+    if LPlaying then LPlayBtn.classList.add('playing')
+    else LPlayBtn.classList.remove('playing');
+  end;
+
+  // Update active highlight & animated equalizer bars on visible track rows
+  LNodes := document.querySelectorAll('.track-row');
+  for I := 0 to LNodes.length - 1 do
+  begin
+    LRow := TJSElement(LNodes.item(I));
+    LRowJobId := LRow.getAttribute('data-job-id');
+    LCell := LRow.querySelector('.track-play-btn');
+    if (LRowJobId <> '') and (LRowJobId = FResultJobId) then
+    begin
+      LRow.classList.add('is-active');
+      if LCell <> nil then
+      begin
+        if LPlaying then
+          LCell.innerHTML := '<span class="eq-bars" aria-hidden="true"><i></i><i></i><i></i></span>'
+        else
+          LCell.innerHTML := SvgIcon('play');
+      end;
+    end
+    else
+    begin
+      LRow.classList.remove('is-active');
+      if LCell <> nil then
+        LCell.textContent := LRow.getAttribute('data-track-num');
+    end;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.ToggleNowPlayingPlay;
+var
+  LAudio: TJSHTMLAudioElement;
+  LTracks: TJSArray;
+begin
+  LAudio := AudioEl('learn-result-audio');
+  if LAudio = nil then Exit;
+  if (FResultJobId = '') or (LAudio.src = '') then
+  begin
+    LTracks := GetCompletedTracks;
+    if LTracks.length > 0 then
+      PlayTrackWithQueue(JStr(TJSObject(LTracks[0]), 'job_id'), LTracks, False, True);
+    Exit;
+  end;
+  if LAudio.paused then
+  begin
+    try
+      TLearnAudio(LAudio).play;
+    except
+    end;
+  end
+  else
+    LAudio.pause;
+end;
+
+procedure TStudioLearnWorkbench.PlayTrackWithQueue(const AJobId: String;
+  const AQueueTracks: TJSArray; const AShuffle: Boolean; const AAutoPlay: Boolean);
+var
+  I, J, K: Integer;
+  LTmp, LTarget: String;
+  LAudio: TJSHTMLAudioElement;
+begin
+  if (AQueueTracks <> nil) and (AQueueTracks.length > 0) then
+  begin
+    SetLength(FPlayQueue, AQueueTracks.length);
+    for I := 0 to AQueueTracks.length - 1 do
+      FPlayQueue[I] := JStr(TJSObject(AQueueTracks[I]), 'job_id');
+    if AShuffle and (Length(FPlayQueue) > 1) then
+    begin
+      for I := High(FPlayQueue) downto 1 do
+      begin
+        J := Random(I + 1);
+        LTmp := FPlayQueue[I];
+        FPlayQueue[I] := FPlayQueue[J];
+        FPlayQueue[J] := LTmp;
+      end;
+    end;
+  end;
+
+  LTarget := AJobId;
+  if (LTarget = '') and (Length(FPlayQueue) > 0) then
+    LTarget := FPlayQueue[0];
+  if LTarget = '' then Exit;
+
+  FPlayQueueIdx := -1;
+  for K := 0 to High(FPlayQueue) do
+    if FPlayQueue[K] = LTarget then
+    begin
+      FPlayQueueIdx := K;
+      Break;
+    end;
+
+  // Clicking the currently loaded track toggles Play/Pause seamlessly
+  LAudio := AudioEl('learn-result-audio');
+  if (not AShuffle) and (LTarget = FResultJobId) and (FActiveCompare = 'after') and
+     (FResultPart = 6) and (LAudio <> nil) and (LAudio.src <> '') then
+  begin
+    ToggleNowPlayingPlay;
+    Exit;
+  end;
+
+  ShowJobResult(LTarget, False, AAutoPlay);
+end;
+
+procedure TStudioLearnWorkbench.PlayRelativeQueue(const ADelta: Integer);
+var
+  LTracks: TJSArray;
+  I, LNext: Integer;
+begin
+  if Length(FPlayQueue) = 0 then
+  begin
+    LTracks := GetCompletedTracks;
+    if LTracks.length = 0 then Exit;
+    SetLength(FPlayQueue, LTracks.length);
+    for I := 0 to LTracks.length - 1 do
+      FPlayQueue[I] := JStr(TJSObject(LTracks[I]), 'job_id');
+  end;
+  if Length(FPlayQueue) = 0 then Exit;
+
+  if (FPlayQueueIdx < 0) or (FPlayQueueIdx > High(FPlayQueue)) then
+  begin
+    FPlayQueueIdx := 0;
+    for I := 0 to High(FPlayQueue) do
+      if FPlayQueue[I] = FResultJobId then
+      begin
+        FPlayQueueIdx := I;
+        Break;
+      end;
+  end;
+
+  LNext := FPlayQueueIdx + ADelta;
+  if LNext < 0 then LNext := High(FPlayQueue)
+  else if LNext > High(FPlayQueue) then LNext := 0;
+  FPlayQueueIdx := LNext;
+  ShowJobResult(FPlayQueue[LNext], False, True);
+end;
+
+procedure TStudioLearnWorkbench.SetPlayerShelf(const AShelf: String);
+var
+  LNodes: TJSNodeList;
+  I: Integer;
+  LB: TJSElement;
+begin
+  FPlayerShelf := AShelf;
+  FOpenAlbumKind := '';
+  FOpenAlbumKey := '';
+  FOpenAlbumTracks := TJSArray.new;
+  LNodes := document.querySelectorAll('.shelf-pill');
+  for I := 0 to LNodes.length - 1 do
+  begin
+    LB := TJSElement(LNodes.item(I));
+    if LB.getAttribute('data-shelf') = AShelf then
+    begin
+      LB.classList.add('active');
+      LB.setAttribute('aria-selected', 'true');
+    end
+    else
+    begin
+      LB.classList.remove('active');
+      LB.setAttribute('aria-selected', 'false');
+    end;
+  end;
+  DrawMusicLibrary;
+end;
+
+procedure TStudioLearnWorkbench.SetPlayerFitFilter(const AFit: String);
+var
+  LNodes: TJSNodeList;
+  I: Integer;
+  LB: TJSElement;
+begin
+  FPlayerFitFilter := AFit;
+  LNodes := document.querySelectorAll('.fit-filter-pill');
+  for I := 0 to LNodes.length - 1 do
+  begin
+    LB := TJSElement(LNodes.item(I));
+    if LB.getAttribute('data-player-fit') = AFit then
+      LB.classList.add('active')
+    else
+      LB.classList.remove('active');
+  end;
+  DrawMusicLibrary;
+end;
+
+procedure TStudioLearnWorkbench.OpenAlbumDetail(const AKind, AKey: String);
+begin
+  FOpenAlbumKind := AKind;
+  FOpenAlbumKey := AKey;
+  FDeleteArmedId := '';
+  DrawMusicLibrary;
+end;
+
+procedure TStudioLearnWorkbench.CloseAlbumDetail;
+begin
+  FOpenAlbumKind := '';
+  FOpenAlbumKey := '';
+  FOpenAlbumTracks := TJSArray.new;
+  FDeleteArmedId := '';
+  DrawMusicLibrary;
+end;
+
+procedure TStudioLearnWorkbench.RenderTrackList(const AHost: TJSElement;
+  const ATracks: TJSArray; const ACustomAlbumId: String);
+var
+  I, LBpm: Integer;
+  LJob, LProv: TJSObject;
+  LRow, LMain, LActions: TJSElement;
+  LPlayBtn, LActBtn: TJSHTMLButtonElement;
+  LId, LTitle, LStyle, LSlice, LFit, LNote, LInsts, LSubHtml: String;
+  LDurSec: Double;
+begin
+  if AHost = nil then Exit;
+  AHost.innerHTML := '';
+  if (ATracks = nil) or (ATracks.length = 0) then
+  begin
+    if ACustomAlbumId <> '' then
+      AHost.innerHTML := '<div class="card empty-filter-card"><p class="muted">This custom album is empty — click Add Tracks to curate tracks into it.</p></div>'
+    else
+      AHost.innerHTML := '<p class="muted">No tracks in this view.</p>';
+    Exit;
+  end;
+
+  for I := 0 to ATracks.length - 1 do
+  begin
+    LJob := TJSObject(ATracks[I]);
+    LProv := TrackProv(LJob);
+    LId := JStr(LJob, 'job_id');
+    LTitle := TrackShortTitle(LJob);
+    LStyle := TrackPrimaryStyle(LJob);
+    LSlice := JStr(LProv, 'slice_label', '');
+    LFit := JStr(LProv, 'fit_rating', 'unreviewed');
+    LNote := Trim(JStr(LProv, 'fit_note', ''));
+    LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
+    LDurSec := TrackDurationSeconds(LJob);
+    LInsts := '';
+    if (LProv <> nil) and isArray(LProv['instruments']) then
+      LInsts := JoinJsonStrings(LProv['instruments']);
+
+    LRow := document.createElement('div');
+    LRow.className := 'track-row';
+    LRow.setAttribute('data-job-id', LId);
+    LRow.setAttribute('data-track-num', IntToStr(I + 1));
+
+    LPlayBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LPlayBtn.setAttribute('type', 'button');
+    LPlayBtn.className := 'track-play-btn';
+    LPlayBtn.setAttribute('aria-label', 'Play ' + LTitle);
+    LPlayBtn.textContent := IntToStr(I + 1);
+    LRow.appendChild(LPlayBtn);
+
+    LSubHtml := '<span class="track-style-tag">' + EscapeHtml(LStyle) + '</span>';
+    if LBpm > 0 then LSubHtml := LSubHtml + '<span>' + IntToStr(LBpm) + ' BPM</span>';
+    if LDurSec > 0 then LSubHtml := LSubHtml + '<span>' + FormatClock(LDurSec) + '</span>';
+    if LInsts <> '' then LSubHtml := LSubHtml + '<span>' + EscapeHtml(LInsts) + '</span>';
+    if LFit <> 'unreviewed' then
+      LSubHtml := LSubHtml + '<span class="track-fit-badge fit-' + EscapeHtml(LFit) + '">' +
+        EscapeHtml(FitRatingLabel(LFit)) + '</span>';
+    if LNote <> '' then
+      LSubHtml := LSubHtml + '<span>“' + EscapeHtml(LNote) + '”</span>';
+
+    LMain := document.createElement('div');
+    LMain.className := 'track-main';
+    LMain.innerHTML :=
+      '<div class="track-title-line">' +
+      '<span class="track-title">' + EscapeHtml(LTitle) + '</span>' +
+      IfThen(LSlice <> '', '<span class="track-slice-chip">' + EscapeHtml(LSlice) + '</span>', '') +
+      '</div>' +
+      '<div class="track-sub">' + LSubHtml + '</div>';
+    LRow.appendChild(LMain);
+
+    LActions := document.createElement('div');
+    LActions.className := 'track-row-actions';
+
+    if ACustomAlbumId <> '' then
+    begin
+      LActBtn := TJSHTMLButtonElement(document.createElement('button'));
+      LActBtn.setAttribute('type', 'button');
+      LActBtn.className := 'track-act-btn is-danger';
+      LActBtn.title := 'Remove from this custom album';
+      LActBtn.setAttribute('data-job-id', LId);
+      LActBtn.setAttribute('data-album-id', ACustomAlbumId);
+      LActBtn.innerHTML := SvgIcon('close') + '<span class="track-act-label">Remove</span>';
+      Listen(LActBtn, 'click', procedure(AE: TJSEvent)
+      var
+        LB: TJSElement;
+      begin
+        AE.stopPropagation;
+        LB := TJSElement(AE.currentTarget);
+        ToggleJobInCustomAlbum(LB.getAttribute('data-album-id'), LB.getAttribute('data-job-id'));
+      end);
+      LActions.appendChild(LActBtn);
+    end
+    else
+    begin
+      LActBtn := TJSHTMLButtonElement(document.createElement('button'));
+      LActBtn.setAttribute('type', 'button');
+      LActBtn.className := 'track-act-btn';
+      LActBtn.title := 'Add to custom album';
+      LActBtn.setAttribute('data-job-id', LId);
+      LActBtn.innerHTML := SvgIcon('folder-plus') + '<span class="track-act-label">Album</span>';
+      Listen(LActBtn, 'click', procedure(AE: TJSEvent)
+      begin
+        AE.stopPropagation;
+        OpenAlbumPickModal('track', TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+      end);
+      LActions.appendChild(LActBtn);
+    end;
+
+    LActBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LActBtn.setAttribute('type', 'button');
+    LActBtn.className := 'track-act-btn';
+    LActBtn.title := 'Inspect stems, score X-Ray, and remix tools';
+    LActBtn.setAttribute('data-job-id', LId);
+    LActBtn.innerHTML := SvgIcon('sliders') + '<span class="track-act-label">Tools</span>';
+    Listen(LActBtn, 'click', procedure(AE: TJSEvent)
+    var
+      LTargetId: String;
+    begin
+      AE.stopPropagation;
+      LTargetId := TJSElement(AE.currentTarget).getAttribute('data-job-id');
+      if LTargetId <> FResultJobId then
+        ShowJobResult(LTargetId, False, False);
+      SetToolsOpen(True);
+    end);
+    LActions.appendChild(LActBtn);
+
+    LRow.appendChild(LActions);
+
+    Listen(LRow, 'click', procedure(AE: TJSEvent)
+    begin
+      PlayTrackWithQueue(TJSElement(AE.currentTarget).getAttribute('data-job-id'), ATracks, False, True);
+    end);
+    AHost.appendChild(LRow);
+  end;
+  SyncPlayingUI;
+end;
+
+procedure TStudioLearnWorkbench.RenderAlbumTile(const AGrid: TJSElement;
+  const AKind, AKey, ATitle, AMeta: String; const ATracks: TJSArray);
+var
+  LTile, LArtWrap, LBody: TJSElement;
+  LFab: TJSHTMLButtonElement;
+  I: Integer;
+  LIsPlayingHere: Boolean;
+begin
+  if AGrid = nil then Exit;
+  LIsPlayingHere := False;
+  if FResultJobId <> '' then
+    for I := 0 to ATracks.length - 1 do
+      if JStr(TJSObject(ATracks[I]), 'job_id') = FResultJobId then
+      begin
+        LIsPlayingHere := True;
+        Break;
+      end;
+
+  LTile := document.createElement('div');
+  LTile.className := 'album-tile' + IfThen(LIsPlayingHere, ' is-playing-album', '');
+  LTile.setAttribute('role', 'button');
+  LTile.setAttribute('tabindex', '0');
+  LTile.setAttribute('data-album-kind', AKind);
+  LTile.setAttribute('data-album-key', AKey);
+
+  LArtWrap := document.createElement('div');
+  LArtWrap.className := 'album-art-wrap';
+  LArtWrap.innerHTML :=
+    BuildAlbumCoverSvg(ATitle + '|' + AKind, AKind = 'custom') +
+    '<span class="album-kind-chip">' + IfThen(AKind = 'custom', 'Custom', 'Genre') + '</span>';
+
+  LFab := TJSHTMLButtonElement(document.createElement('button'));
+  LFab.setAttribute('type', 'button');
+  LFab.className := 'album-play-fab';
+  LFab.title := 'Play ' + ATitle;
+  LFab.setAttribute('aria-label', 'Play ' + ATitle);
+  LFab.innerHTML := SvgIcon('play');
+  Listen(LFab, 'click', procedure(AE: TJSEvent)
+  begin
+    AE.stopPropagation;
+    if ATracks.length > 0 then
+      PlayTrackWithQueue(JStr(TJSObject(ATracks[0]), 'job_id'), ATracks, False, True)
+    else
+    begin
+      ShowToast('This album has no tracks yet — add tracks first.', False);
+      OpenAlbumDetail(AKind, AKey);
+    end;
+  end);
+  LArtWrap.appendChild(LFab);
+  LTile.appendChild(LArtWrap);
+
+  LBody := document.createElement('div');
+  LBody.className := 'album-tile-body';
+  LBody.innerHTML :=
+    '<div class="album-tile-title">' + EscapeHtml(ATitle) + '</div>' +
+    '<div class="album-tile-meta">' + EscapeHtml(AMeta) + '</div>';
+  LTile.appendChild(LBody);
+
+  Listen(LTile, 'click', procedure(AE: TJSEvent)
+  begin
+    OpenAlbumDetail(AKind, AKey);
+  end);
+  Listen(LTile, 'keydown', procedure(AE: TJSEvent)
+  var
+    LKe: TJSKeyboardEvent;
+  begin
+    LKe := TJSKeyboardEvent(AE);
+    if (LKe.key = 'Enter') or (LKe.key = ' ') then
+    begin
+      AE.preventDefault;
+      OpenAlbumDetail(AKind, AKey);
+    end;
+  end);
+
+  AGrid.appendChild(LTile);
+end;
+
+procedure TStudioLearnWorkbench.DrawMusicLibrary;
+var
+  LAllTracks, LFilteredTracks, LTagBuckets, LAlbumTracks, LTags, LJobIds: TJSArray;
+  LTagMap, LJob, LBucket, LAlb: TJSObject;
+  I, J, K, LCustomShown, LTagShown: Integer;
+  LTagName, LTagKey, LAlbumTitle, LAlbumDesc, LQ: String;
+  LHasFilter, LMatchesAlbum: Boolean;
+  LBtnEmpty: TJSHTMLButtonElement;
+  LCardEmpty: TJSElement;
+begin
+  LAllTracks := GetCompletedTracks;
+  if LAllTracks.length = 0 then
+  begin
+    if El('stage-learned-empty') <> nil then El('stage-learned-empty').removeAttribute('hidden');
+    if El('learn-result-box') <> nil then El('learn-result-box').setAttribute('hidden', 'hidden');
+    if El('now-playing-dock') <> nil then El('now-playing-dock').setAttribute('hidden', 'hidden');
+    if document.body <> nil then document.body.classList.remove('has-now-playing');
+    SetToolsOpen(False);
+    Exit;
+  end;
+
+  if El('stage-learned-empty') <> nil then El('stage-learned-empty').setAttribute('hidden', 'hidden');
+  if El('learn-result-box') <> nil then El('learn-result-box').removeAttribute('hidden');
+
+  if El('btn-player-search-clear') <> nil then
+  begin
+    if Trim(FPlayerSearch) <> '' then
+      El('btn-player-search-clear').removeAttribute('hidden')
+    else
+      El('btn-player-search-clear').setAttribute('hidden', 'hidden');
+  end;
+
+  // Build Tag/Genre album buckets across all completed tracks
+  LTagBuckets := TJSArray.new;
+  LTagMap := TJSObject.new;
+  for I := 0 to LAllTracks.length - 1 do
+  begin
+    LJob := TJSObject(LAllTracks[I]);
+    LTags := TrackTagsArray(LJob);
+    for J := 0 to LTags.length - 1 do
+    begin
+      LTagName := String(LTags[J]);
+      LTagKey := LowerCase(LTagName);
+      if isObject(LTagMap[LTagKey]) then
+        LBucket := TJSObject(LTagMap[LTagKey])
+      else
+      begin
+        LBucket := TJSObject.new;
+        LBucket['key'] := LTagKey;
+        LBucket['title'] := LTagName;
+        LBucket['tracks'] := TJSArray.new;
+        LTagMap[LTagKey] := LBucket;
+        LTagBuckets.push(LBucket);
+      end;
+      TJSArray(LBucket['tracks']).push(LJob);
+    end;
+  end;
+
+  // Sort tag albums: Unlabeled last, otherwise largest track count first, then alphabetical
+  for I := 0 to LTagBuckets.length - 2 do
+    for J := I + 1 to LTagBuckets.length - 1 do
+    begin
+      LAlb := TJSObject(LTagBuckets[I]);
+      LBucket := TJSObject(LTagBuckets[J]);
+      if ((JStr(LAlb, 'key') = 'unlabeled') and (JStr(LBucket, 'key') <> 'unlabeled')) or
+         ((JStr(LAlb, 'key') <> 'unlabeled') and (JStr(LBucket, 'key') <> 'unlabeled') and
+          ((TJSArray(LBucket['tracks']).length > TJSArray(LAlb['tracks']).length) or
+           ((TJSArray(LBucket['tracks']).length = TJSArray(LAlb['tracks']).length) and
+            (CompareText(JStr(LBucket, 'title'), JStr(LAlb, 'title')) < 0)))) then
+      begin
+        LTagBuckets[I] := LBucket;
+        LTagBuckets[J] := LAlb;
+      end;
+    end;
+
+  // Filter tracks matching active search & fit pills
+  LFilteredTracks := TJSArray.new;
+  for I := 0 to LAllTracks.length - 1 do
+    if TrackMatchesSearch(TJSObject(LAllTracks[I]), FPlayerSearch, FPlayerFitFilter) then
+      LFilteredTracks.push(LAllTracks[I]);
+
+  LHasFilter := (Trim(FPlayerSearch) <> '') or (FPlayerFitFilter <> '');
+  LQ := LowerCase(Trim(FPlayerSearch));
+
+  // VIEW 2: Open Album Detail
+  if FOpenAlbumKind <> '' then
+  begin
+    LAlbumTracks := TJSArray.new;
+    LAlbumTitle := '';
+    LAlbumDesc := '';
+
+    if FOpenAlbumKind = 'custom' then
+    begin
+      LAlb := FindCustomAlbumById(FOpenAlbumKey);
+      if LAlb = nil then
+      begin
+        FOpenAlbumKind := '';
+        FOpenAlbumKey := '';
+      end
+      else
+      begin
+        LAlbumTitle := JStr(LAlb, 'name', 'Custom Album');
+        LAlbumDesc := Trim(JStr(LAlb, 'description', ''));
+        if isArray(LAlb['job_ids']) then
+        begin
+          LJobIds := TJSArray(LAlb['job_ids']);
+          for I := 0 to LJobIds.length - 1 do
+            if isString(LJobIds[I]) then
+            begin
+              LJob := FindJobById(String(LJobIds[I]));
+              if (LJob <> nil) and (JStr(LJob, 'status') = 'completed') and
+                 TrackMatchesSearch(LJob, FPlayerSearch, FPlayerFitFilter) then
+                LAlbumTracks.push(LJob);
+            end;
+        end;
+      end;
+    end
+    else
+    begin
+      if isObject(LTagMap[FOpenAlbumKey]) then
+      begin
+        LBucket := TJSObject(LTagMap[FOpenAlbumKey]);
+        LAlbumTitle := JStr(LBucket, 'title', FOpenAlbumKey);
+        LJobIds := TJSArray(LBucket['tracks']);
+        for I := 0 to LJobIds.length - 1 do
+          if TrackMatchesSearch(TJSObject(LJobIds[I]), FPlayerSearch, FPlayerFitFilter) then
+            LAlbumTracks.push(LJobIds[I]);
+      end
+      else
+      begin
+        FOpenAlbumKind := '';
+        FOpenAlbumKey := '';
+      end;
+    end;
+
+    if FOpenAlbumKind <> '' then
+    begin
+      if El('player-albums-view') <> nil then El('player-albums-view').setAttribute('hidden', 'hidden');
+      if El('player-tracks-view') <> nil then El('player-tracks-view').setAttribute('hidden', 'hidden');
+      if El('player-album-detail') <> nil then El('player-album-detail').removeAttribute('hidden');
+
+      if El('album-hero-art') <> nil then
+        El('album-hero-art').innerHTML := BuildAlbumCoverSvg(LAlbumTitle + '|' + FOpenAlbumKind, FOpenAlbumKind = 'custom');
+      if El('album-hero-type') <> nil then
+        El('album-hero-type').textContent := IfThen(FOpenAlbumKind = 'custom', 'CUSTOM ALBUM', 'TAG / GENRE ALBUM');
+      if El('album-hero-title') <> nil then
+        El('album-hero-title').textContent := LAlbumTitle;
+      if El('album-hero-desc') <> nil then
+      begin
+        if LAlbumDesc <> '' then
+        begin
+          El('album-hero-desc').textContent := LAlbumDesc;
+          El('album-hero-desc').removeAttribute('hidden');
+        end
+        else
+          El('album-hero-desc').setAttribute('hidden', 'hidden');
+      end;
+      if El('album-hero-meta') <> nil then
+        El('album-hero-meta').textContent := AlbumTracksSummary(LAlbumTracks);
+      if El('album-custom-actions') <> nil then
+      begin
+        if FOpenAlbumKind = 'custom' then
+          El('album-custom-actions').removeAttribute('hidden')
+        else
+          El('album-custom-actions').setAttribute('hidden', 'hidden');
+      end;
+      if El('btn-album-delete') <> nil then
+        El('btn-album-delete').innerHTML := SvgIcon('trash') +
+          IfThen((FDeleteArmedId <> '') and (FDeleteArmedId = FOpenAlbumKey), '<span>Confirm Delete?</span>', '<span>Delete</span>');
+
+      FOpenAlbumTracks := LAlbumTracks;
+      RenderTrackList(El('album-tracks-list'), LAlbumTracks,
+        IfThen(FOpenAlbumKind = 'custom', FOpenAlbumKey, ''));
+      Exit;
+    end;
+  end;
+
+  // VIEW 3: Flat All Tracks Shelf
+  if FPlayerShelf = 'tracks' then
+  begin
+    if El('player-albums-view') <> nil then El('player-albums-view').setAttribute('hidden', 'hidden');
+    if El('player-album-detail') <> nil then El('player-album-detail').setAttribute('hidden', 'hidden');
+    if El('player-tracks-view') <> nil then El('player-tracks-view').removeAttribute('hidden');
+    if El('all-tracks-count') <> nil then
+      El('all-tracks-count').textContent := IntToStr(LFilteredTracks.length) +
+        IfThen(LHasFilter, ' / ' + IntToStr(LAllTracks.length), '');
+    RenderTrackList(El('all-tracks-list'), LFilteredTracks, '');
+    Exit;
+  end;
+
+  // VIEW 1: Spotify-Style Tiled Album Shelves
+  if El('player-album-detail') <> nil then El('player-album-detail').setAttribute('hidden', 'hidden');
+  if El('player-tracks-view') <> nil then El('player-tracks-view').setAttribute('hidden', 'hidden');
+  if El('player-albums-view') <> nil then El('player-albums-view').removeAttribute('hidden');
+
+  // 1a. Custom Albums Grid
+  LCustomShown := 0;
+  if El('custom-albums-grid') <> nil then El('custom-albums-grid').innerHTML := '';
+  if (FPlayerShelf = 'all') or (FPlayerShelf = 'custom') then
+  begin
+    for I := 0 to FAlbums.length - 1 do
+    begin
+      LAlb := TJSObject(FAlbums[I]);
+      LAlbumTitle := JStr(LAlb, 'name', 'Custom Album');
+      LAlbumDesc := JStr(LAlb, 'description', '');
+      LAlbumTracks := TJSArray.new;
+      if isArray(LAlb['job_ids']) then
+      begin
+        LJobIds := TJSArray(LAlb['job_ids']);
+        for K := 0 to LJobIds.length - 1 do
+          if isString(LJobIds[K]) then
+          begin
+            LJob := FindJobById(String(LJobIds[K]));
+            if (LJob <> nil) and (JStr(LJob, 'status') = 'completed') then
+              LAlbumTracks.push(LJob);
+          end;
+      end;
+
+      LMatchesAlbum := True;
+      if FPlayerFitFilter <> '' then
+      begin
+        LMatchesAlbum := False;
+        for K := 0 to LAlbumTracks.length - 1 do
+          if TrackMatchesSearch(TJSObject(LAlbumTracks[K]), '', FPlayerFitFilter) then
+          begin
+            LMatchesAlbum := True;
+            Break;
+          end;
+      end;
+      if LMatchesAlbum and (LQ <> '') then
+      begin
+        LMatchesAlbum := (Pos(LQ, LowerCase(LAlbumTitle + ' ' + LAlbumDesc)) > 0);
+        if not LMatchesAlbum then
+          for K := 0 to LAlbumTracks.length - 1 do
+            if TrackMatchesSearch(TJSObject(LAlbumTracks[K]), LQ, FPlayerFitFilter) then
+            begin
+              LMatchesAlbum := True;
+              Break;
+            end;
+      end;
+      if not LMatchesAlbum then Continue;
+
+      Inc(LCustomShown);
+      RenderAlbumTile(El('custom-albums-grid'), 'custom', JStr(LAlb, 'id'),
+        LAlbumTitle, AlbumTracksSummary(LAlbumTracks), LAlbumTracks);
+    end;
+  end;
+
+  if El('custom-albums-count') <> nil then
+    El('custom-albums-count').textContent := IntToStr(LCustomShown);
+  if El('custom-albums-section') <> nil then
+  begin
+    if (LCustomShown > 0) or ((FPlayerShelf = 'custom') and (not LHasFilter)) then
+    begin
+      El('custom-albums-section').removeAttribute('hidden');
+      if (LCustomShown = 0) and (FPlayerShelf = 'custom') and (El('custom-albums-grid') <> nil) then
+      begin
+        LCardEmpty := document.createElement('div');
+        LCardEmpty.className := 'card album-empty-card';
+        LCardEmpty.innerHTML := '<span class="muted">Create your own custom albums to group favorite generations across genres.</span>';
+        LBtnEmpty := TJSHTMLButtonElement(document.createElement('button'));
+        LBtnEmpty.setAttribute('type', 'button');
+        LBtnEmpty.className := 'btn btn-accent';
+        LBtnEmpty.innerHTML := SvgIcon('folder-plus') + ' Create Custom Album';
+        Listen(LBtnEmpty, 'click', procedure(AE: TJSEvent) begin OpenAlbumModal(''); end);
+        LCardEmpty.appendChild(LBtnEmpty);
+        El('custom-albums-grid').appendChild(LCardEmpty);
+      end;
+    end
+    else
+      El('custom-albums-section').setAttribute('hidden', 'hidden');
+  end;
+
+  // 1b. Tag & Genre Albums Grid
+  LTagShown := 0;
+  if El('tag-albums-grid') <> nil then El('tag-albums-grid').innerHTML := '';
+  if (FPlayerShelf = 'all') or (FPlayerShelf = 'tags') then
+  begin
+    for I := 0 to LTagBuckets.length - 1 do
+    begin
+      LBucket := TJSObject(LTagBuckets[I]);
+      LAlbumTitle := JStr(LBucket, 'title', 'Unlabeled');
+      LTagKey := JStr(LBucket, 'key', 'unlabeled');
+      LAlbumTracks := TJSArray(LBucket['tracks']);
+
+      LMatchesAlbum := True;
+      if FPlayerFitFilter <> '' then
+      begin
+        LMatchesAlbum := False;
+        for K := 0 to LAlbumTracks.length - 1 do
+          if TrackMatchesSearch(TJSObject(LAlbumTracks[K]), '', FPlayerFitFilter) then
+          begin
+            LMatchesAlbum := True;
+            Break;
+          end;
+      end;
+      if LMatchesAlbum and (LQ <> '') then
+      begin
+        LMatchesAlbum := Pos(LQ, LowerCase(LAlbumTitle)) > 0;
+        if not LMatchesAlbum then
+          for K := 0 to LAlbumTracks.length - 1 do
+            if TrackMatchesSearch(TJSObject(LAlbumTracks[K]), LQ, FPlayerFitFilter) then
+            begin
+              LMatchesAlbum := True;
+              Break;
+            end;
+      end;
+      if not LMatchesAlbum then Continue;
+
+      Inc(LTagShown);
+      RenderAlbumTile(El('tag-albums-grid'), 'tag', LTagKey,
+        LAlbumTitle, AlbumTracksSummary(LAlbumTracks), LAlbumTracks);
+    end;
+  end;
+
+  if El('tag-albums-count') <> nil then
+    El('tag-albums-count').textContent := IntToStr(LTagShown);
+  if El('tag-albums-section') <> nil then
+  begin
+    if LTagShown > 0 then
+      El('tag-albums-section').removeAttribute('hidden')
+    else
+      El('tag-albums-section').setAttribute('hidden', 'hidden');
+  end;
+
+  // 1c. Live Matching Tracks Shelf (automatically appears when searching or filtering by Fit)
+  if El('search-tracks-section') <> nil then
+  begin
+    if LHasFilter and (LFilteredTracks.length > 0) then
+    begin
+      El('search-tracks-section').removeAttribute('hidden');
+      if El('search-tracks-count') <> nil then
+        El('search-tracks-count').textContent := IntToStr(LFilteredTracks.length);
+      RenderTrackList(El('search-tracks-list'), LFilteredTracks, '');
+    end
+    else
+      El('search-tracks-section').setAttribute('hidden', 'hidden');
+  end;
+
+  // 1d. Empty Search / Filter Feedback
+  if El('player-search-empty') <> nil then
+  begin
+    if LHasFilter and (LCustomShown = 0) and (LTagShown = 0) and (LFilteredTracks.length = 0) then
+      El('player-search-empty').removeAttribute('hidden')
+    else
+      El('player-search-empty').setAttribute('hidden', 'hidden');
+  end;
+end;
+
 procedure TStudioLearnWorkbench.BindUI;
 var
   LNodes: TJSNodeList;
@@ -2795,10 +4578,258 @@ begin
   Listen(El('btn-empty-go-samples'), 'click', procedure(AE: TJSEvent) begin GoMainTab('library'); end);
   Listen(El('btn-empty-go-styles'), 'click', procedure(AE: TJSEvent) begin GoMainTab('synth'); SwitchSynthSub('styles'); end);
   Listen(El('btn-empty-go-sandbox'), 'click', procedure(AE: TJSEvent) begin SwitchStageMode('sandbox'); end);
-  Listen(El('btn-stage-to-samples'), 'click', procedure(AE: TJSEvent) begin GoMainTab('library'); end);
-  Listen(El('btn-stage-to-blend'), 'click', procedure(AE: TJSEvent) begin GoMainTab('synth'); SwitchSynthSub('styles'); end);
-  Listen(El('btn-stage-to-resolve'), 'click', procedure(AE: TJSEvent) begin GoMainTab('graph'); SwitchGraphMode('xray'); end);
-  Listen(El('xray-wfc-card'), 'click', procedure(AE: TJSEvent) begin GoMainTab('graph'); SwitchGraphMode('xray'); end);
+  Listen(El('btn-stage-to-samples'), 'click', procedure(AE: TJSEvent) begin SetToolsOpen(False); GoMainTab('library'); end);
+  Listen(El('btn-stage-to-blend'), 'click', procedure(AE: TJSEvent) begin SetToolsOpen(False); GoMainTab('synth'); SwitchSynthSub('styles'); end);
+  Listen(El('btn-stage-to-resolve'), 'click', procedure(AE: TJSEvent) begin SetToolsOpen(False); GoMainTab('graph'); SwitchGraphMode('xray'); end);
+  Listen(El('xray-wfc-card'), 'click', procedure(AE: TJSEvent) begin SetToolsOpen(False); GoMainTab('graph'); SwitchGraphMode('xray'); end);
+
+  // Spotify-Style Library Search, Shelf Pills & Fit Filters
+  Listen(El('player-search-input'), 'input', procedure(AE: TJSEvent)
+  begin
+    FPlayerSearch := InputEl('player-search-input').value;
+    DrawMusicLibrary;
+  end);
+  Listen(El('btn-player-search-clear'), 'click', procedure(AE: TJSEvent)
+  begin
+    FPlayerSearch := '';
+    if InputEl('player-search-input') <> nil then
+    begin
+      InputEl('player-search-input').value := '';
+      InputEl('player-search-input').focus;
+    end;
+    DrawMusicLibrary;
+  end);
+  Listen(El('btn-player-reset-filters'), 'click', procedure(AE: TJSEvent)
+  begin
+    FPlayerSearch := '';
+    if InputEl('player-search-input') <> nil then InputEl('player-search-input').value := '';
+    SetPlayerFitFilter('');
+  end);
+
+  LNodes := document.querySelectorAll('.shelf-pill');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes.item(I)), 'click', procedure(AE: TJSEvent)
+    begin
+      SetPlayerShelf(TJSElement(AE.currentTarget).getAttribute('data-shelf'));
+    end);
+
+  LNodes := document.querySelectorAll('.fit-filter-pill');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes.item(I)), 'click', procedure(AE: TJSEvent)
+    begin
+      SetPlayerFitFilter(TJSElement(AE.currentTarget).getAttribute('data-player-fit'));
+    end);
+
+  // Album Detail Navigation & Actions
+  Listen(El('btn-album-back'), 'click', procedure(AE: TJSEvent) begin CloseAlbumDetail; end);
+  Listen(El('btn-album-play'), 'click', procedure(AE: TJSEvent)
+  begin
+    if (FOpenAlbumTracks <> nil) and (FOpenAlbumTracks.length > 0) then
+      PlayTrackWithQueue(JStr(TJSObject(FOpenAlbumTracks[0]), 'job_id'), FOpenAlbumTracks, False, True)
+    else
+      ShowToast('This album has no tracks yet.', False);
+  end);
+  Listen(El('btn-album-shuffle'), 'click', procedure(AE: TJSEvent)
+  begin
+    if (FOpenAlbumTracks <> nil) and (FOpenAlbumTracks.length > 0) then
+      PlayTrackWithQueue('', FOpenAlbumTracks, True, True)
+    else
+      ShowToast('This album has no tracks yet.', False);
+  end);
+  Listen(El('btn-album-add-tracks'), 'click', procedure(AE: TJSEvent)
+  begin
+    if (FOpenAlbumKind = 'custom') and (FOpenAlbumKey <> '') then
+      OpenAlbumPickModal('album', FOpenAlbumKey);
+  end);
+  Listen(El('btn-album-rename'), 'click', procedure(AE: TJSEvent)
+  begin
+    if (FOpenAlbumKind = 'custom') and (FOpenAlbumKey <> '') then
+      OpenAlbumModal(FOpenAlbumKey);
+  end);
+  Listen(El('btn-album-delete'), 'click', procedure(AE: TJSEvent)
+  begin
+    if (FOpenAlbumKind <> 'custom') or (FOpenAlbumKey = '') then Exit;
+    if FDeleteArmedId = FOpenAlbumKey then
+    begin
+      window.clearTimeout(FDeleteArmTimer);
+      DeleteCustomAlbum(FOpenAlbumKey);
+    end
+    else
+    begin
+      FDeleteArmedId := FOpenAlbumKey;
+      DrawMusicLibrary;
+      ShowToast('Tap "Confirm Delete?" again to remove this custom album (tracks are never deleted).');
+      window.clearTimeout(FDeleteArmTimer);
+      FDeleteArmTimer := window.setTimeout(procedure
+      begin
+        FDeleteArmedId := '';
+        DrawMusicLibrary;
+      end, 4500);
+    end;
+  end);
+
+  // Custom Album Create / Edit / Pick Modals
+  Listen(El('btn-new-album'), 'click', procedure(AE: TJSEvent) begin OpenAlbumModal(''); end);
+  Listen(El('btn-tool-new-album'), 'click', procedure(AE: TJSEvent) begin OpenAlbumModal('', FResultJobId); end);
+  Listen(El('btn-album-modal-cancel'), 'click', procedure(AE: TJSEvent) begin CloseAlbumModal; end);
+  Listen(El('btn-album-modal-close'), 'click', procedure(AE: TJSEvent) begin CloseAlbumModal; end);
+  Listen(El('btn-album-modal-save'), 'click', procedure(AE: TJSEvent)
+  begin
+    CreateOrUpdateCustomAlbum(InputEl('album-name-input').value, InputEl('album-desc-input').value);
+  end);
+  Listen(El('album-name-input'), 'keydown', procedure(AE: TJSEvent)
+  begin
+    if TJSKeyboardEvent(AE).key = 'Enter' then
+    begin
+      AE.preventDefault;
+      CreateOrUpdateCustomAlbum(InputEl('album-name-input').value, InputEl('album-desc-input').value);
+    end;
+  end);
+  Listen(El('album-modal'), 'click', procedure(AE: TJSEvent)
+  begin
+    if AE.target = El('album-modal') then CloseAlbumModal;
+  end);
+
+  Listen(El('btn-album-pick-close'), 'click', procedure(AE: TJSEvent) begin CloseAlbumPickModal; end);
+  Listen(El('btn-album-pick-done'), 'click', procedure(AE: TJSEvent) begin CloseAlbumPickModal; end);
+  Listen(El('album-pick-modal'), 'click', procedure(AE: TJSEvent)
+  begin
+    if AE.target = El('album-pick-modal') then CloseAlbumPickModal;
+  end);
+  Listen(El('album-pick-search'), 'input', procedure(AE: TJSEvent)
+  begin
+    FPickSearch := InputEl('album-pick-search').value;
+    DrawAlbumPickList;
+  end);
+  Listen(El('btn-album-pick-create'), 'click', procedure(AE: TJSEvent)
+  var
+    LName, LId: String;
+    LAlb: TJSObject;
+    LArr: TJSArray;
+  begin
+    LName := Trim(InputEl('album-pick-new-name').value);
+    if LName = '' then
+    begin
+      ShowToast('Type a custom album name first.', True);
+      Exit;
+    end;
+    LId := MakeSafeAlbumId(LName);
+    LAlb := TJSObject.new;
+    LAlb['id'] := LId;
+    LAlb['name'] := LName;
+    LAlb['description'] := '';
+    LAlb['accent'] := '';
+    LArr := TJSArray.new;
+    if (FPickMode = 'track') and (FPickTargetId <> '') then
+      LArr.push(FPickTargetId);
+    LAlb['job_ids'] := LArr;
+    FAlbums.push(LAlb);
+    InputEl('album-pick-new-name').value := '';
+    SaveAlbums;
+    DrawAlbumPickList;
+    ShowToast('Created "' + LName + '" and added track!');
+  end);
+
+  // Sticky Now Playing Dock & Collapsible Studio Tools Drawer
+  Listen(El('btn-np-play'), 'click', procedure(AE: TJSEvent) begin ToggleNowPlayingPlay; end);
+  Listen(El('btn-np-prev'), 'click', procedure(AE: TJSEvent) begin PlayRelativeQueue(-1); end);
+  Listen(El('btn-np-next'), 'click', procedure(AE: TJSEvent) begin PlayRelativeQueue(1); end);
+  Listen(El('btn-np-info'), 'click', procedure(AE: TJSEvent) begin SetToolsOpen(not FToolsOpen); end);
+  Listen(El('btn-toggle-tools'), 'click', procedure(AE: TJSEvent) begin SetToolsOpen(not FToolsOpen); end);
+  Listen(El('btn-close-tools'), 'click', procedure(AE: TJSEvent) begin SetToolsOpen(False); end);
+  Listen(El('studio-tools-backdrop'), 'click', procedure(AE: TJSEvent) begin SetToolsOpen(False); end);
+
+  LNodes := document.querySelectorAll('.tool-tab-btn');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes.item(I)), 'click', procedure(AE: TJSEvent)
+    begin
+      SwitchToolTab(TJSElement(AE.currentTarget).getAttribute('data-tool-tab'));
+    end);
+
+  // Restore preferred Tools sub-tab (but always keep Drawer cleanly hidden on initial load)
+  try
+    if (window.localStorage <> nil) and
+       isString(window.localStorage.getItem('pythian_studio_tool_tab')) then
+      SwitchToolTab(String(window.localStorage.getItem('pythian_studio_tool_tab')));
+  except
+  end;
+
+  // Bind Seek Slider & Audio Element Events to Now Playing Dock
+  Listen(El('np-seek'), 'pointerdown', procedure(AE: TJSEvent) begin FIsSeeking := True; end);
+  Listen(El('np-seek'), 'mousedown', procedure(AE: TJSEvent) begin FIsSeeking := True; end);
+  Listen(El('np-seek'), 'touchstart', procedure(AE: TJSEvent) begin FIsSeeking := True; end);
+  Listen(El('np-seek'), 'input', procedure(AE: TJSEvent)
+  var
+    LAudio: TJSHTMLAudioElement;
+    LPos: Double;
+  begin
+    FIsSeeking := True;
+    LAudio := AudioEl('learn-result-audio');
+    if (LAudio <> nil) and (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
+    begin
+      LPos := (StrToFloatDef(InputEl('np-seek').value, 0) / 1000.0) * LAudio.duration;
+      if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LPos);
+    end;
+  end);
+  Listen(El('np-seek'), 'change', procedure(AE: TJSEvent)
+  var
+    LAudio: TJSHTMLAudioElement;
+  begin
+    LAudio := AudioEl('learn-result-audio');
+    if (LAudio <> nil) and (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
+      LAudio.currentTime := (StrToFloatDef(InputEl('np-seek').value, 0) / 1000.0) * LAudio.duration;
+    FIsSeeking := False;
+  end);
+
+  Listen(El('learn-result-audio'), 'play', procedure(AE: TJSEvent) begin SyncPlayingUI; end);
+  Listen(El('learn-result-audio'), 'pause', procedure(AE: TJSEvent) begin SyncPlayingUI; end);
+  Listen(El('learn-result-audio'), 'loadedmetadata', procedure(AE: TJSEvent)
+  var
+    LAudio: TJSHTMLAudioElement;
+  begin
+    LAudio := AudioEl('learn-result-audio');
+    if (LAudio <> nil) and (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
+    begin
+      if El('np-time-dur') <> nil then El('np-time-dur').textContent := FormatClock(LAudio.duration);
+      if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LAudio.currentTime);
+      if InputEl('np-seek') <> nil then InputEl('np-seek').value := IntToStr(Round((LAudio.currentTime / LAudio.duration) * 1000.0));
+    end;
+    SyncPlayingUI;
+  end);
+  Listen(El('learn-result-audio'), 'timeupdate', procedure(AE: TJSEvent)
+  var
+    LAudio: TJSHTMLAudioElement;
+  begin
+    LAudio := AudioEl('learn-result-audio');
+    if (LAudio = nil) or FIsSeeking then Exit;
+    if (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
+    begin
+      if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LAudio.currentTime);
+      if El('np-time-dur') <> nil then El('np-time-dur').textContent := FormatClock(LAudio.duration);
+      if InputEl('np-seek') <> nil then
+        InputEl('np-seek').value := IntToStr(Round(Max(0.0, Min(1.0, LAudio.currentTime / LAudio.duration)) * 1000.0));
+    end;
+  end);
+  Listen(El('learn-result-audio'), 'ended', procedure(AE: TJSEvent)
+  begin
+    SyncPlayingUI;
+    if (Length(FPlayQueue) > 1) and (FPlayQueueIdx >= 0) and (FPlayQueueIdx < High(FPlayQueue)) then
+      PlayRelativeQueue(1);
+  end);
+
+  // Escape closes modals or hides the Studio Tools drawer cleanly
+  Listen(document, 'keydown', procedure(AE: TJSEvent)
+  begin
+    if TJSKeyboardEvent(AE).key = 'Escape' then
+    begin
+      if (El('album-modal') <> nil) and (not El('album-modal').hasAttribute('hidden')) then
+        CloseAlbumModal
+      else if (El('album-pick-modal') <> nil) and (not El('album-pick-modal').hasAttribute('hidden')) then
+        CloseAlbumPickModal
+      else if FToolsOpen then
+        SetToolsOpen(False);
+    end;
+  end);
 
   // Stage track switcher & Original/Before/After compare
   Listen(El('stage-job-select'), 'change', procedure(AE: TJSEvent)

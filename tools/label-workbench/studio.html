@@ -36,6 +36,18 @@ SOFTWARE.
       <symbol id="ico-play" viewBox="0 0 24 24">
         <polygon points="6.5,4.5 19.5,12 6.5,19.5" fill="currentColor" stroke="none"/>
       </symbol>
+      <symbol id="ico-pause" viewBox="0 0 24 24">
+        <rect x="6" y="4.5" width="4.2" height="15" rx="1.2" fill="currentColor" stroke="none"/>
+        <rect x="13.8" y="4.5" width="4.2" height="15" rx="1.2" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ico-prev" viewBox="0 0 24 24">
+        <rect x="5" y="5" width="2.4" height="14" rx="1" fill="currentColor" stroke="none"/>
+        <polygon points="18.5,5.5 8.5,12 18.5,18.5" fill="currentColor" stroke="none"/>
+      </symbol>
+      <symbol id="ico-next" viewBox="0 0 24 24">
+        <polygon points="5.5,5.5 15.5,12 5.5,18.5" fill="currentColor" stroke="none"/>
+        <rect x="16.6" y="5" width="2.4" height="14" rx="1" fill="currentColor" stroke="none"/>
+      </symbol>
       <symbol id="ico-stop" viewBox="0 0 24 24">
         <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>
       </symbol>
@@ -111,6 +123,33 @@ SOFTWARE.
       </symbol>
       <symbol id="ico-activity" viewBox="0 0 24 24">
         <polyline points="22 12 18 12 15 20 9 4 6 12 2 12"/>
+      </symbol>
+      <symbol id="ico-arrow-left" viewBox="0 0 24 24">
+        <line x1="19" y1="12" x2="5" y2="12"/><polyline points="11 18 5 12 11 6"/>
+      </symbol>
+      <symbol id="ico-folder-plus" viewBox="0 0 24 24">
+        <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+        <line x1="12" y1="11" x2="12" y2="17"/><line x1="9" y1="14" x2="15" y2="14"/>
+      </symbol>
+      <symbol id="ico-edit" viewBox="0 0 24 24">
+        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+        <path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+      </symbol>
+      <symbol id="ico-trash" viewBox="0 0 24 24">
+        <polyline points="3 6 5 6 21 6"/>
+        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>
+        <path d="M10 11v6"/><path d="M14 11v6"/>
+        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>
+      </symbol>
+      <symbol id="ico-chevron-up" viewBox="0 0 24 24">
+        <polyline points="18 15 12 9 6 15"/>
+      </symbol>
+      <symbol id="ico-chevron-down" viewBox="0 0 24 24">
+        <polyline points="6 9 12 15 18 9"/>
+      </symbol>
+      <symbol id="ico-tag" viewBox="0 0 24 24">
+        <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/>
+        <line x1="7" y1="7" x2="7.01" y2="7"/>
       </symbol>
     </defs>
   </svg>
@@ -192,26 +231,12 @@ SOFTWARE.
 
     <!-- ==================== MODE 1: UNIFIED STAGE ==================== -->
     <section id="tab-compose" class="tab-panel active" role="tabpanel">
-      <div class="stage-mode-bar">
-        <div class="segmented-group" role="tablist" aria-label="Stage mode">
-          <button type="button" class="seg-btn active" data-stage-mode="learned" role="tab" aria-selected="true">
-            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-library"/></svg>
-            <span>Learned Track</span>
-          </button>
-          <button type="button" class="seg-btn" data-stage-mode="sandbox" role="tab" aria-selected="false">
-            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
-            <span>Live 3D Sandbox</span>
-          </button>
-        </div>
-        <span id="status-line" class="status-line" role="status" aria-live="polite">Initializing Pythian engine…</span>
-      </div>
-
-      <!-- STAGE PANEL A: LEARNED / BLENDED TRACK STAGE -->
+      <!-- STAGE PANEL A: SPOTIFY-STYLE MUSIC LIBRARY -->
       <div id="stage-learned-panel" class="stage-panel active">
         <!-- Empty state call-to-action if no completed tracks yet -->
         <div id="stage-learned-empty" class="card empty-hero">
           <h2>Push Pythian with a real recording</h2>
-          <p class="muted">Slice any passage from your local music library (or pick a saved style) to learn its musical graph, inspect what Pythian extracted vs. synthesized, solo all 6 stems, and A/B compare against the original.</p>
+          <p class="muted">Slice any passage from your local music library (or pick a saved style) to learn its musical graph, listen through album tiles, solo all 6 stems, and A/B compare against the original.</p>
           <div class="slicer-action-bar">
             <button id="btn-empty-go-samples" type="button" class="btn btn-primary">
               <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-scissors"/></svg> Open Samples &amp; Slicer
@@ -225,163 +250,157 @@ SOFTWARE.
           </div>
         </div>
 
-        <!-- Active Learned Track Stage -->
-        <div id="learn-result-box" class="stage-learned-active" hidden>
-          <!-- Track Selector + A/B Compare + Stem Solo + Player -->
-          <div class="card stage-player-card">
-            <div class="stage-player-top">
-              <label class="track-picker">
-                <span>Active Track</span>
-                <select id="stage-job-select" aria-label="Select synthesized track"></select>
-              </label>
-              <div class="compare-group" role="group" aria-label="Original, Before, After compare">
-                <button id="btn-cmp-orig" type="button" class="cmp-btn" disabled title="Hear original source recording slice">Original</button>
-                <button id="btn-cmp-before" type="button" class="cmp-btn" disabled title="Hear parent track before this change">Before</button>
-                <button id="btn-cmp-after" type="button" class="cmp-btn active" title="Hear current synthesized track">After</button>
-              </div>
-              <span id="learn-result-id" class="badge">Ready</span>
-            </div>
+        <!-- Hidden accessibility/script sync select (never triggers mobile native modal) -->
+        <select id="stage-job-select" class="sr-only" aria-label="Select synthesized track" tabindex="-1"></select>
 
-            <!-- Source Clip, Slice & Style Provenance Strip -->
-            <div id="stage-provenance-bar" class="provenance-bar">
-              <span id="prov-style-badge" class="cat-badge">Unlabeled</span>
-              <span id="prov-source-text" class="prov-item">Source: —</span>
-              <span id="prov-slice-badge" class="badge" hidden>00:00-01:00</span>
-              <span id="prov-bpm-badge" class="badge">— BPM</span>
-              <span id="prov-fit-pill" class="fit-pill fit-unreviewed">Unreviewed</span>
-            </div>
-
-            <!-- 6-Part Stem Switcher (exact backend indices: 6=Mix, 0=Bass, 1=Chords, 2=Lead, 3=Kick, 4=Snare, 5=Hat) -->
-            <div class="part-solo-bar" role="group" aria-label="Solo synthesized stems">
-              <button type="button" class="mini-btn part-play-btn active" data-part="6">Full Mix</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="0">Bass</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="1">Chords</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="2">Lead</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="3">Kick</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="4">Snare</button>
-              <button type="button" class="mini-btn part-play-btn" data-part="5">Hat</button>
-            </div>
-
-            <audio id="learn-result-audio" class="inline-audio" controls preload="none"></audio>
-            <div id="learn-status" class="native-status">Ready.</div>
-
-            <!-- 3-Stage X-Ray Health Strip: Extraction -> WFC Graph -> Performance -->
-            <div id="xray-strip" class="xray-strip">
-              <div class="xray-pill" id="xray-ext-card">
-                <div class="xray-pill-head">
-                  <span class="xray-k">1. Extraction</span>
-                  <span id="xray-ext-badge" class="health-dot dot-ok">OK</span>
-                </div>
-                <div id="xray-ext-text" class="xray-v">Loading extraction X-Ray…</div>
-              </div>
-              <button type="button" class="xray-pill xray-pill-btn" id="xray-wfc-card" title="Inspect all 9 WFC providers in Graph X-Ray">
-                <div class="xray-pill-head">
-                  <span class="xray-k">2. WFC Graph</span>
-                  <span id="xray-wfc-badge" class="health-dot dot-ok">OK</span>
-                </div>
-                <div id="xray-wfc-text" class="xray-v">Inspecting 9 learned providers…</div>
+        <!-- Active Music Library (shown whenever >= 1 completed track exists) -->
+        <div id="learn-result-box" class="stage-library-shell" hidden>
+          <!-- Top Search + Quick Actions Bar -->
+          <div class="player-topbar">
+            <div class="player-search-wrap">
+              <svg class="ico ico-sm player-search-ico" aria-hidden="true"><use href="#ico-scan"/></svg>
+              <input id="player-search-input" type="search" placeholder="Search albums, genres, clips, BPM, notes…" aria-label="Search library" autocomplete="off">
+              <button id="btn-player-search-clear" type="button" class="search-clear-btn" aria-label="Clear search" hidden>
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
               </button>
-              <div class="xray-pill" id="xray-perf-card">
-                <div class="xray-pill-head">
-                  <span class="xray-k">3. Performance</span>
-                  <span id="xray-perf-badge" class="health-dot dot-ok">OK</span>
-                </div>
-                <div id="xray-perf-text" class="xray-v">6 stems rendered at 24 kHz</div>
-              </div>
             </div>
-
-            <!-- Style-Fit Assessment & Organization Strip -->
-            <div id="fit-review-bar" class="fit-review-bar">
-              <div class="fit-verdict-row">
-                <span class="field-k">Style Fit</span>
-                <div class="fit-btn-group" role="group" aria-label="Does this track fit its source style">
-                  <button type="button" class="fit-btn" data-fit="fits">Fits Style</button>
-                  <button type="button" class="fit-btn" data-fit="close">Close</button>
-                  <button type="button" class="fit-btn" data-fit="miss">Off-Style</button>
-                  <button type="button" class="fit-btn active" data-fit="unreviewed">Unreviewed</button>
-                </div>
-              </div>
-              <div class="fit-meta-inputs">
-                <input id="fit-style-input" type="text" placeholder="Style tag (e.g. chillwave, lofi, stoner-rock)" aria-label="Style tag">
-                <input id="fit-note-input" type="text" placeholder="Review note (e.g. smooth pad hold, drums sit gently)" aria-label="Fit review note">
-                <button id="btn-save-fit-meta" type="button" class="btn btn-accent">
-                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg> Save Fit
-                </button>
-              </div>
+            <div class="player-topbar-actions">
+              <button id="btn-new-album" type="button" class="btn btn-accent">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-folder-plus"/></svg>
+                <span>New Album</span>
+              </button>
+              <button type="button" class="btn" data-stage-mode="sandbox" title="Open interactive 3D WFC Sandbox">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
+                <span>3D Sandbox</span>
+              </button>
             </div>
           </div>
 
-          <!-- Unified Piano Roll for Learned Track -->
-          <div class="card piano-card">
-            <div class="card-head">
-              <div>
-                <h2>Synthesized Score &amp; Drum Timeline</h2>
-                <p id="learned-score-meta" class="muted">Actual cell-by-cell WFC decisions decoded from the completed decision journal</p>
-              </div>
-              <div class="legend">
-                <span class="dot dot-bass"></span>Bass
-                <span class="dot dot-harmony"></span>Chords
-                <span class="dot dot-lead"></span>Lead
-                <span class="dot dot-drums"></span>Drums
-              </div>
+          <!-- Shelf & Fit Filter Ribbon -->
+          <div id="player-filter-bar" class="player-filter-bar">
+            <div class="shelf-pills" role="tablist" aria-label="Library view">
+              <button type="button" class="shelf-pill active" data-shelf="all" role="tab" aria-selected="true">All Albums</button>
+              <button type="button" class="shelf-pill" data-shelf="tags" role="tab" aria-selected="false">By Tag / Genre</button>
+              <button type="button" class="shelf-pill" data-shelf="custom" role="tab" aria-selected="false">Custom Albums</button>
+              <button type="button" class="shelf-pill" data-shelf="tracks" role="tab" aria-selected="false">All Tracks</button>
             </div>
-            <div class="canvas-wrap">
-              <canvas id="learned-piano-canvas" width="960" height="300"></canvas>
+            <div class="fit-filter-pills" role="group" aria-label="Filter by style fit">
+              <button type="button" class="fit-filter-pill active" data-player-fit="">Any Fit</button>
+              <button type="button" class="fit-filter-pill" data-player-fit="fits">Fits</button>
+              <button type="button" class="fit-filter-pill" data-player-fit="close">Close</button>
+              <button type="button" class="fit-filter-pill" data-player-fit="unreviewed">Unreviewed</button>
             </div>
           </div>
 
-          <!-- Direct Iteration Dock: Re-Perform Same Notes + Save Style -->
-          <div class="library-grid">
-            <div class="card">
-              <div class="card-head">
-                <div>
-                  <h2>Swap Instruments (Keep Exact Notes)</h2>
-                  <p class="muted">Re-synthesize these exact WFC notes through different Pythian patches in seconds — no re-learning.</p>
+          <!-- VIEW 1: TILED ALBUM SHELVES (Default Spotify-like view) -->
+          <div id="player-albums-view" class="player-albums-view">
+            <!-- Custom Albums Shelf -->
+            <section id="custom-albums-section" class="album-shelf" hidden>
+              <div class="shelf-head">
+                <div class="shelf-title-wrap">
+                  <h2>Custom Albums</h2>
+                  <span id="custom-albums-count" class="badge">0</span>
                 </div>
               </div>
-              <div class="reperf-grid">
-                <label class="field"><span>Bass Patch</span><select id="reperf-bass"></select></label>
-                <label class="field"><span>Chords Patch</span><select id="reperf-harmony"></select></label>
-                <label class="field"><span>Lead Patch</span><select id="reperf-lead"></select></label>
+              <div id="custom-albums-grid" class="album-grid"></div>
+            </section>
+
+            <!-- Auto-Grouped Tag / Genre Albums Shelf -->
+            <section id="tag-albums-section" class="album-shelf">
+              <div class="shelf-head">
+                <div class="shelf-title-wrap">
+                  <h2>Tag &amp; Genre Albums</h2>
+                  <span id="tag-albums-count" class="badge">0</span>
+                </div>
               </div>
-              <div class="slicer-action-bar">
-                <button id="btn-reperform" type="button" class="btn btn-primary">
-                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg> Re-Perform Same Notes
-                </button>
-                <button id="btn-stage-to-resolve" type="button" class="btn btn-accent">
-                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-layers"/></svg> Re-Solve Notes in Graph X-Ray
-                </button>
+              <div id="tag-albums-grid" class="album-grid"></div>
+            </section>
+
+            <!-- Live Search / Filter Matching Tracks Shelf (auto-shown while searching/filtering) -->
+            <section id="search-tracks-section" class="album-shelf" hidden>
+              <div class="shelf-head">
+                <div class="shelf-title-wrap">
+                  <h2>Matching Tracks</h2>
+                  <span id="search-tracks-count" class="badge">0</span>
+                </div>
+              </div>
+              <div id="search-tracks-list" class="tracklist"></div>
+            </section>
+
+            <div id="player-search-empty" class="card empty-filter-card" hidden>
+              <p class="muted">No albums or tracks match your search or fit filter.</p>
+              <button id="btn-player-reset-filters" type="button" class="btn">Reset Search &amp; Filters</button>
+            </div>
+          </div>
+
+          <!-- VIEW 2: ALBUM DETAIL & TRACKLIST -->
+          <div id="player-album-detail" class="player-album-detail" hidden>
+            <div class="album-detail-nav">
+              <button id="btn-album-back" type="button" class="btn">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-arrow-left"/></svg>
+                <span>All Albums</span>
+              </button>
+            </div>
+
+            <div class="album-hero card">
+              <div id="album-hero-art" class="album-hero-art" aria-hidden="true"></div>
+              <div class="album-hero-copy">
+                <span id="album-hero-type" class="album-hero-eyebrow">TAG / GENRE ALBUM</span>
+                <h2 id="album-hero-title" class="album-hero-title">Album</h2>
+                <p id="album-hero-desc" class="album-hero-desc muted" hidden></p>
+                <div id="album-hero-meta" class="album-hero-meta">0 tracks</div>
+                <div class="album-hero-actions">
+                  <button id="btn-album-play" type="button" class="btn btn-primary">
+                    <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-play"/></svg>
+                    <span>Play All</span>
+                  </button>
+                  <button id="btn-album-shuffle" type="button" class="btn">
+                    <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-shuffle"/></svg>
+                    <span>Shuffle</span>
+                  </button>
+                  <div id="album-custom-actions" class="album-custom-actions" hidden>
+                    <button id="btn-album-add-tracks" type="button" class="btn btn-accent">
+                      <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"/></svg>
+                      <span>Add Tracks</span>
+                    </button>
+                    <button id="btn-album-rename" type="button" class="btn" title="Rename album">
+                      <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-edit"/></svg>
+                      <span>Edit</span>
+                    </button>
+                    <button id="btn-album-delete" type="button" class="btn btn-danger" title="Delete custom album">
+                      <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-trash"/></svg>
+                      <span>Delete</span>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
 
-            <div class="card">
-              <div class="card-head">
-                <div>
-                  <h2>Save as Reusable Style</h2>
-                  <p class="muted">Freeze this learned WFC model + instrument setup to generate unlimited tracks or blend with another style.</p>
-                </div>
-              </div>
-              <div class="save-style-row">
-                <input id="save-style-name" type="text" placeholder="Style name (e.g. Stoner Rock v1)">
-                <button id="btn-save-style" type="button" class="btn btn-accent">
-                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"/></svg> Save Style
-                </button>
-              </div>
-              <div class="slicer-action-bar">
-                <button id="btn-stage-to-samples" type="button" class="btn">
-                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-scissors"/></svg> Push Another Sample
-                </button>
-                <button id="btn-stage-to-blend" type="button" class="btn">
-                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg> Blend Styles
-                </button>
+            <div id="album-tracks-list" class="tracklist"></div>
+          </div>
+
+          <!-- VIEW 3: ALL TRACKS FLAT LIST -->
+          <div id="player-tracks-view" class="player-tracks-view" hidden>
+            <div class="shelf-head">
+              <div class="shelf-title-wrap">
+                <h2>All Generated Tracks</h2>
+                <span id="all-tracks-count" class="badge">0</span>
               </div>
             </div>
+            <div id="all-tracks-list" class="tracklist"></div>
           </div>
         </div>
       </div>
 
       <!-- STAGE PANEL B: LIVE 3D WFC SANDBOX -->
       <div id="stage-sandbox-panel" class="stage-panel" hidden>
+        <div class="sandbox-header-bar">
+          <button type="button" class="btn" data-stage-mode="learned">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-arrow-left"/></svg>
+            <span>Back to Music Library</span>
+          </button>
+          <span id="status-line" class="status-line" role="status" aria-live="polite">Initializing Pythian engine…</span>
+        </div>
         <!-- Contextual Sandbox Transport Bar (ONLY visible in Sandbox mode!) -->
         <div class="sandbox-toolbar card">
           <div class="transport-row">
@@ -1039,6 +1058,297 @@ SOFTWARE.
       </div>
     </section>
   </main>
+
+  <!-- Progressive-Disclosure Studio Tools Backdrop + Docked Drawer (Hidden by Default!) -->
+  <div id="studio-tools-backdrop" class="studio-tools-backdrop" hidden></div>
+  <section id="studio-tools-drawer" class="studio-tools-drawer" role="region" aria-label="Studio Engineering Tools" hidden>
+    <div class="tools-drawer-inner">
+      <div class="tools-drawer-head">
+        <div class="tools-drawer-track">
+          <div id="tools-track-art" class="tools-track-art" aria-hidden="true"></div>
+          <div class="tools-track-copy">
+            <div class="tools-track-row">
+              <strong id="tools-track-title">No track loaded</strong>
+              <span id="learn-result-id" class="badge">Ready</span>
+            </div>
+            <div id="tools-track-sub" class="muted">Select a track to inspect stems, WFC X-Ray, and remix controls</div>
+          </div>
+        </div>
+        <button id="btn-close-tools" type="button" class="btn btn-sm">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-chevron-down"/></svg>
+          <span>Hide Tools</span>
+        </button>
+      </div>
+
+      <div class="tools-subtab-bar" role="tablist" aria-label="Studio tools sections">
+        <button type="button" class="tool-tab-btn active" data-tool-tab="stems" role="tab" aria-selected="true">Stems &amp; A/B</button>
+        <button type="button" class="tool-tab-btn" data-tool-tab="xray" role="tab" aria-selected="false">Score &amp; X-Ray</button>
+        <button type="button" class="tool-tab-btn" data-tool-tab="organize" role="tab" aria-selected="false">Rate &amp; Albums</button>
+        <button type="button" class="tool-tab-btn" data-tool-tab="remix" role="tab" aria-selected="false">Remix &amp; Save</button>
+      </div>
+
+      <div class="tools-drawer-body">
+        <!-- TOOL TAB 1: STEMS & A/B COMPARE -->
+        <div id="tool-panel-stems" class="tool-panel active">
+          <div id="stage-provenance-bar" class="provenance-bar">
+            <span id="prov-style-badge" class="cat-badge">Unlabeled</span>
+            <span id="prov-source-text" class="prov-item">Source: —</span>
+            <span id="prov-slice-badge" class="badge" hidden>00:00-01:00</span>
+            <span id="prov-bpm-badge" class="badge">— BPM</span>
+            <span id="prov-fit-pill" class="fit-pill fit-unreviewed">Unreviewed</span>
+          </div>
+
+          <div class="tool-controls-row">
+            <div class="tool-group">
+              <span class="tool-label">A/B Compare</span>
+              <div class="compare-group" role="group" aria-label="Original, Before, After compare">
+                <button id="btn-cmp-orig" type="button" class="cmp-btn" disabled title="Hear original source recording slice">Original</button>
+                <button id="btn-cmp-before" type="button" class="cmp-btn" disabled title="Hear parent track before this change">Before</button>
+                <button id="btn-cmp-after" type="button" class="cmp-btn active" title="Hear current synthesized track">After</button>
+              </div>
+            </div>
+
+            <div class="tool-group">
+              <span class="tool-label">Solo Stems</span>
+              <div class="part-solo-bar" role="group" aria-label="Solo synthesized stems">
+                <button type="button" class="mini-btn part-play-btn active" data-part="6">Full Mix</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="0">Bass</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="1">Chords</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="2">Lead</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="3">Kick</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="4">Snare</button>
+                <button type="button" class="mini-btn part-play-btn" data-part="5">Hat</button>
+              </div>
+            </div>
+          </div>
+
+          <audio id="learn-result-audio" class="inline-audio" controls preload="none"></audio>
+          <div id="learn-status" class="native-status">Ready.</div>
+        </div>
+
+        <!-- TOOL TAB 2: SCORE & X-RAY DIAGNOSTICS -->
+        <div id="tool-panel-xray" class="tool-panel" hidden>
+          <div id="xray-strip" class="xray-strip">
+            <div class="xray-pill" id="xray-ext-card">
+              <div class="xray-pill-head">
+                <span class="xray-k">1. Extraction</span>
+                <span id="xray-ext-badge" class="health-dot dot-ok">OK</span>
+              </div>
+              <div id="xray-ext-text" class="xray-v">Loading extraction X-Ray…</div>
+            </div>
+            <button type="button" class="xray-pill xray-pill-btn" id="xray-wfc-card" title="Inspect all 9 WFC providers in Graph X-Ray">
+              <div class="xray-pill-head">
+                <span class="xray-k">2. WFC Graph</span>
+                <span id="xray-wfc-badge" class="health-dot dot-ok">OK</span>
+              </div>
+              <div id="xray-wfc-text" class="xray-v">Inspecting 9 learned providers…</div>
+            </button>
+            <div class="xray-pill" id="xray-perf-card">
+              <div class="xray-pill-head">
+                <span class="xray-k">3. Performance</span>
+                <span id="xray-perf-badge" class="health-dot dot-ok">OK</span>
+              </div>
+              <div id="xray-perf-text" class="xray-v">6 stems rendered at 24 kHz</div>
+            </div>
+          </div>
+
+          <div class="tool-piano-block">
+            <div class="card-head">
+              <div>
+                <h3>Synthesized Score &amp; Drum Timeline</h3>
+                <p id="learned-score-meta" class="muted">Actual cell-by-cell WFC decisions decoded from the completed decision journal</p>
+              </div>
+              <div class="legend">
+                <span class="dot dot-bass"></span>Bass
+                <span class="dot dot-harmony"></span>Chords
+                <span class="dot dot-lead"></span>Lead
+                <span class="dot dot-drums"></span>Drums
+              </div>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="learned-piano-canvas" width="960" height="260"></canvas>
+            </div>
+          </div>
+        </div>
+
+        <!-- TOOL TAB 3: STYLE FIT & CUSTOM ALBUMS -->
+        <div id="tool-panel-organize" class="tool-panel" hidden>
+          <div id="fit-review-bar" class="fit-review-bar">
+            <div class="fit-verdict-row">
+              <span class="field-k">Style Fit</span>
+              <div class="fit-btn-group" role="group" aria-label="Does this track fit its source style">
+                <button type="button" class="fit-btn" data-fit="fits">Fits Style</button>
+                <button type="button" class="fit-btn" data-fit="close">Close</button>
+                <button type="button" class="fit-btn" data-fit="miss">Off-Style</button>
+                <button type="button" class="fit-btn active" data-fit="unreviewed">Unreviewed</button>
+              </div>
+            </div>
+            <div class="fit-meta-inputs">
+              <input id="fit-style-input" type="text" placeholder="Style tag (e.g. chillwave, lofi, stoner-rock)" aria-label="Style tag">
+              <input id="fit-note-input" type="text" placeholder="Review note (e.g. smooth pad hold, drums sit gently)" aria-label="Fit review note">
+              <button id="btn-save-fit-meta" type="button" class="btn btn-accent">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg> Save Fit
+              </button>
+            </div>
+          </div>
+
+          <div class="tool-albums-box">
+            <div class="card-head">
+              <div>
+                <h3>Custom Albums</h3>
+                <p class="muted">Add or remove this track across your custom-made albums.</p>
+              </div>
+              <button id="btn-tool-new-album" type="button" class="btn btn-sm btn-accent">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-folder-plus"/></svg> New Album
+              </button>
+            </div>
+            <div id="tool-album-checks" class="album-check-grid">
+              <p class="muted">No custom albums yet.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- TOOL TAB 4: REMIX, RE-PERFORM & SAVE STYLE -->
+        <div id="tool-panel-remix" class="tool-panel" hidden>
+          <div class="library-grid">
+            <div class="tool-subcard">
+              <h3>Swap Instruments (Keep Exact Notes)</h3>
+              <p class="muted">Re-synthesize these exact WFC notes through different Pythian patches in seconds.</p>
+              <div class="reperf-grid">
+                <label class="field"><span>Bass Patch</span><select id="reperf-bass"></select></label>
+                <label class="field"><span>Chords Patch</span><select id="reperf-harmony"></select></label>
+                <label class="field"><span>Lead Patch</span><select id="reperf-lead"></select></label>
+              </div>
+              <div class="slicer-action-bar">
+                <button id="btn-reperform" type="button" class="btn btn-primary">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg> Re-Perform Same Notes
+                </button>
+                <button id="btn-stage-to-resolve" type="button" class="btn btn-accent">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-layers"/></svg> Re-Solve in Graph X-Ray
+                </button>
+              </div>
+            </div>
+
+            <div class="tool-subcard">
+              <h3>Save as Reusable Style</h3>
+              <p class="muted">Freeze this learned WFC model + instrument setup to generate unlimited tracks or blend styles.</p>
+              <div class="save-style-row">
+                <input id="save-style-name" type="text" placeholder="Style name (e.g. Stoner Rock v1)">
+                <button id="btn-save-style" type="button" class="btn btn-accent">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"/></svg> Save Style
+                </button>
+              </div>
+              <div class="slicer-action-bar">
+                <button id="btn-stage-to-samples" type="button" class="btn">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-scissors"/></svg> Push Another Sample
+                </button>
+                <button id="btn-stage-to-blend" type="button" class="btn">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg> Blend Styles
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Sleek Persistent Bottom Now Playing Dock (Minimal Transport + 1-Tap Studio Tools Toggle) -->
+  <aside id="now-playing-dock" class="now-playing-dock" role="region" aria-label="Now Playing" hidden>
+    <div class="np-inner">
+      <button id="btn-np-info" type="button" class="np-track-btn" title="Open Studio Tools for current track">
+        <div id="np-art" class="np-art" aria-hidden="true"></div>
+        <div class="np-meta">
+          <div id="np-title" class="np-title">No track selected</div>
+          <div id="np-sub" class="np-sub">Tap an album or track to listen</div>
+        </div>
+      </button>
+
+      <div class="np-transport">
+        <button id="btn-np-prev" type="button" class="np-icon-btn" aria-label="Previous track" title="Previous track">
+          <svg class="ico" aria-hidden="true"><use href="#ico-prev"/></svg>
+        </button>
+        <button id="btn-np-play" type="button" class="np-play-btn" aria-label="Play or pause" title="Play / Pause">
+          <svg class="ico ico-np-play" aria-hidden="true"><use href="#ico-play"/></svg>
+          <svg class="ico ico-np-pause" aria-hidden="true"><use href="#ico-pause"/></svg>
+        </button>
+        <button id="btn-np-next" type="button" class="np-icon-btn" aria-label="Next track" title="Next track">
+          <svg class="ico" aria-hidden="true"><use href="#ico-next"/></svg>
+        </button>
+      </div>
+
+      <div class="np-progress">
+        <span id="np-time-cur" class="np-clock">00:00</span>
+        <input id="np-seek" type="range" min="0" max="1000" value="0" aria-label="Track seek position">
+        <span id="np-time-dur" class="np-clock">00:00</span>
+      </div>
+
+      <div class="np-actions">
+        <button id="btn-toggle-tools" type="button" class="btn np-tools-btn" aria-expanded="false" aria-controls="studio-tools-drawer">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg>
+          <span>Tools</span>
+          <span id="np-tools-dot" class="np-health-dot" hidden title="Track has an X-Ray notice"></span>
+          <svg id="np-tools-chevron" class="ico ico-sm np-chevron" aria-hidden="true"><use href="#ico-chevron-up"/></svg>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Modal: Create / Edit Custom Album -->
+  <div id="album-modal" class="studio-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="album-modal-title" hidden>
+    <div class="studio-modal card">
+      <div class="modal-head">
+        <h2 id="album-modal-title">Create Custom Album</h2>
+        <button id="btn-album-modal-close" type="button" class="mini-btn" aria-label="Close modal">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Album Name</span>
+          <input id="album-name-input" type="text" maxlength="80" placeholder="e.g. Late Night Chill, Best Basslines, Favorites">
+        </label>
+        <label class="field">
+          <span>Description (optional)</span>
+          <input id="album-desc-input" type="text" maxlength="160" placeholder="Short note about the vibe or curation">
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-album-modal-cancel" type="button" class="btn">Cancel</button>
+        <button id="btn-album-modal-save" type="button" class="btn btn-primary">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg> Save Album
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Add Track to Albums / Add Tracks to Custom Album -->
+  <div id="album-pick-modal" class="studio-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="album-pick-title" hidden>
+    <div class="studio-modal card">
+      <div class="modal-head">
+        <div>
+          <h2 id="album-pick-title">Add to Custom Album</h2>
+          <p id="album-pick-sub" class="muted">Select albums for this track</p>
+        </div>
+        <button id="btn-album-pick-close" type="button" class="mini-btn" aria-label="Close modal">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <input id="album-pick-search" type="search" class="modal-search-input" placeholder="Filter…" hidden>
+        <div id="album-pick-list" class="modal-pick-list"></div>
+        <div id="album-pick-quick-row" class="modal-quick-create">
+          <input id="album-pick-new-name" type="text" maxlength="80" placeholder="Or type a new custom album name…">
+          <button id="btn-album-pick-create" type="button" class="btn btn-accent">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"/></svg> Create &amp; Add
+          </button>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-album-pick-done" type="button" class="btn btn-primary">Done</button>
+      </div>
+    </div>
+  </div>
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
