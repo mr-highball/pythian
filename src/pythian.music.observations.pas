@@ -268,7 +268,7 @@ begin
           LHarmSum := LHarmSum + LW;
         end;
 
-        if (LBinFreq[B] >= 280.0) and (LBinFreq[B] <= 2000.0) and
+        if (LBinFreq[B] >= 390.0) and (LBinFreq[B] <= 2200.0) and
           (LPeakFactor >= 0.99) and (LMag[B] > LLeadMax) then
         begin
           LLeadMax := LMag[B];
@@ -315,8 +315,8 @@ begin
             LNbSum := LNbSum + LMag[K];
             Inc(LNbCount);
           end;
-        if (LNbCount > 0) and (LBinFreq[LBestLeadBin] >= 350.0) and
-          (LLeadMax >= (LNbSum / LNbCount) * 3.1) then
+        if (LNbCount > 0) and (LBinFreq[LBestLeadBin] >= 390.0) and
+          (LLeadMax >= (LNbSum / LNbCount) * 3.7) then
           LHiLeadMidi[H] := LBinMidi[LBestLeadBin];
       end;
     end;

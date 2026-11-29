@@ -83,6 +83,10 @@ function CompileInstrumentalScopedControls(const AConfig: TWfcMusicVoicesGraphCo
   const AStartTick, AEndTick: Int64; const ATicksPerQuarter, AStepTicks,
   ATonic, ATonicBias: Integer; const AParts: TMusicalPartControls;
   const AOrigin: String; const AProgress: TWorkProgressCallback = nil): TInstrumentalProviderPolicies;
+function ProjectPoliciesForChordRhythm(const APolicies: TInstrumentalProviderPolicies;
+  const AOrigHarmony, AOrigContext, AQuotientHarmony, AQuotientAnchor: TWfcSequenceModel;
+  const ARoleNames: TLayerNames;
+  const AProgress: TWorkProgressCallback = nil): TInstrumentalProviderPolicies;
 
 implementation
 
@@ -130,8 +134,13 @@ begin
     if (LIndex mod 32) = 0 then
       ReportWork(AProgress, 'musical_activity_tokens', wuItems, LIndex, AModel.PublicTokenCount);
     LToken := AModel.PublicTokenAt(LIndex);
-    LChoice := DecodeStyleProviderChoice(AKind, LToken);
-    LWeight := RhythmActivityWeight(LChoice.Rhythm, LParts);
+    if (AKind = spvMusicalContext) and IsChordRhythmAnchorToken(LToken) then
+      Continue
+    else
+    begin
+      LChoice := DecodeStyleProviderChoice(AKind, LToken);
+      LWeight := RhythmActivityWeight(LChoice.Rhythm, LParts);
+    end;
     if LWeight = 1 then Continue;
     LCount := Length(LCandidate);
     if LCount >= MaximumLayerPreferences then
@@ -341,22 +350,34 @@ function ProjectInstrumentalContextControls(const AContext: TWfcSequenceModel;
   const ARoleCount: Integer; const ACompiled: TInstrumentalGraphControls;
   const AProgress: TWorkProgressCallback): TInstrumentalContextControls;
 var T, P: Integer; LMask: TWfcSequenceTokenConstraint; LPreference: TLayerTokenPreference;
-  LMasks: TVoiceMasks; LKeep: Boolean; LWeight: Integer;
+  LMasks: TVoiceMasks; LKeep, LIsAnchor: Boolean; LWeight: Integer;
 begin
   Result := Default(TInstrumentalContextControls);
   if AContext = nil then Exit;
+  LIsAnchor := IsChordRhythmAnchorModel(AContext);
   for P := 0 to High(ACompiled.Masks) do
+  begin
+    if LIsAnchor and not (P in [0, 3]) then Continue;
     Result.HasDomain := Result.HasDomain or (Length(ACompiled.Masks[P]) > 0);
+  end;
   SetLength(Result.Projections, AContext.PublicTokenCount);
   for T := 0 to AContext.PublicTokenCount - 1 do
   begin
     if (T mod 32) = 0 then
       ReportWork(AProgress, 'musical_context_controls', wuItems, T, AContext.PublicTokenCount);
-    LMasks := BindMusicalContextTokens([AContext.PublicTokenAt(T)], ARoleCount, nil, True);
+    if LIsAnchor then
+      LMasks := BindChordRhythmAnchorTokens([AContext.PublicTokenAt(T)], ARoleCount, nil)
+    else
+      LMasks := BindMusicalContextTokens([AContext.PublicTokenAt(T)], ARoleCount, nil, True);
     SetLength(Result.Projections[T], ARoleCount + 2);
     LKeep := True; LWeight := 1;
     for P := 0 to ARoleCount + 1 do
     begin
+      if Length(LMasks[P]) = 0 then
+      begin
+        Result.Projections[T][P] := '';
+        Continue;
+      end;
       Result.Projections[T][P] := LMasks[P][0].AllowedTokens[0];
       if P < Length(ACompiled.Masks) then for LMask in ACompiled.Masks[P] do
       begin
@@ -426,6 +447,297 @@ begin
   end;
   LContext := ProjectInstrumentalContextControls(AContext, Length(ARoleNames), LCompiled, AProgress);
   Add(MusicalContextPassName, LContext.HasDomain, LContext.AllowedTokens, LContext.Preferences);
+end;
+
+function ProjectPoliciesForChordRhythm(const APolicies: TInstrumentalProviderPolicies;
+  const AOrigHarmony, AOrigContext, AQuotientHarmony, AQuotientAnchor: TWfcSequenceModel;
+  const ARoleNames: TLayerNames;
+  const AProgress: TWorkProgressCallback): TInstrumentalProviderPolicies;
+var
+  LRes: TInstrumentalProviderPolicies;
+  LOrigCtxTok, LOrigHarmTok, LQuotHarmTok, LQuotAnchorTok: TWfcModelTokens;
+  LOrigHarmSize: array of Integer;
+  LAnchorHarm, LAnchorChord: TWfcModelTokens;
+  LChoice: TStyleProviderChoice;
+  LFrame: TWfcMusicEnsembleFrame;
+  LChordStr, LPartTok, LTmpH, LTmpC: String;
+  I, J, K, P, S, LHarmIdx, LChordIdx, LCtxIdx: Integer;
+  LRemappedScopes: TInstrumentalControlScopes;
+  LScope: TInstrumentalControlScope;
+  LSubScopes: array[0..2] of TInstrumentalControlScope;
+  LHasSub: array[0..2] of Boolean;
+  LMatchedAny, LKeep: Boolean;
+  LWeight, LSubWeight: Integer;
+  function FindPolicy(const AKey: String): Integer;
+  var Idx: Integer;
+  begin
+    for Idx := 0 to High(LRes) do
+      if LRes[Idx].Key = AKey then Exit(Idx);
+    Result := -1;
+  end;
+  function PrefWeight(const APrefs: TLayerTokenPreferences; const AToken: String): Integer;
+  var Idx: Integer;
+  begin
+    for Idx := 0 to High(APrefs) do
+      if APrefs[Idx].Token = AToken then Exit(APrefs[Idx].Multiplier);
+    Result := 1;
+  end;
+  function RemapHarmAllowed(const AOrig: TWfcModelTokens): TWfcModelTokens;
+  var QIdx, CIdx: Integer; QH: String; LFound: Boolean;
+  begin
+    Result := nil;
+    for QIdx := 0 to AQuotientHarmony.PublicTokenCount - 1 do
+    begin
+      QH := AQuotientHarmony.PublicTokenAt(QIdx);
+      LFound := Contains(AOrig, QH);
+      if not LFound then
+        for CIdx := 0 to High(LOrigCtxTok) do
+          if (LQuotHarmTok[CIdx] = QH) and Contains(AOrig, LOrigHarmTok[CIdx]) then
+          begin
+            LFound := True;
+            Break;
+          end;
+      if LFound then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := QH;
+      end;
+    end;
+  end;
+  function RemapHarmPrefs(const AOrig: TLayerTokenPreferences): TLayerTokenPreferences;
+  var QIdx, CIdx, LBestSize, LBestWeight, LW: Integer; QH: String;
+  begin
+    Result := nil;
+    if Length(AOrig) = 0 then Exit;
+    for QIdx := 0 to AQuotientHarmony.PublicTokenCount - 1 do
+    begin
+      QH := AQuotientHarmony.PublicTokenAt(QIdx);
+      if (AOrigHarmony <> nil) and (AOrigHarmony.FindPublicToken(QH) >= 0) then
+        LW := PrefWeight(AOrig, QH)
+      else
+      begin
+        LBestSize := High(Integer);
+        LBestWeight := 1;
+        for CIdx := 0 to High(LOrigCtxTok) do
+          if (LQuotHarmTok[CIdx] = QH) and (LOrigHarmSize[CIdx] < LBestSize) then
+          begin
+            LBestSize := LOrigHarmSize[CIdx];
+            LBestWeight := PrefWeight(AOrig, LOrigHarmTok[CIdx]);
+          end;
+        LW := LBestWeight;
+      end;
+      if LW > 1 then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := MakeLayerTokenPreference(QH, LW);
+      end;
+    end;
+  end;
+  function RemapCtxAllowed(const AOrig: TWfcModelTokens): TWfcModelTokens;
+  var QIdx, CIdx: Integer; QA: String;
+  begin
+    Result := nil;
+    for QIdx := 0 to AQuotientAnchor.PublicTokenCount - 1 do
+    begin
+      QA := AQuotientAnchor.PublicTokenAt(QIdx);
+      if Contains(AOrig, QA) then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := QA;
+        Continue;
+      end;
+      for CIdx := 0 to High(LOrigCtxTok) do
+        if (LQuotAnchorTok[CIdx] = QA) and Contains(AOrig, LOrigCtxTok[CIdx]) then
+        begin
+          SetLength(Result, Length(Result) + 1);
+          Result[High(Result)] := QA;
+          Break;
+        end;
+    end;
+  end;
+  function RemapCtxPrefs(const AOrig: TLayerTokenPreferences): TLayerTokenPreferences;
+  var QIdx, CIdx, LW, LMaxW: Integer; QA: String;
+  begin
+    Result := nil;
+    if Length(AOrig) = 0 then Exit;
+    for QIdx := 0 to AQuotientAnchor.PublicTokenCount - 1 do
+    begin
+      QA := AQuotientAnchor.PublicTokenAt(QIdx);
+      LMaxW := PrefWeight(AOrig, QA);
+      for CIdx := 0 to High(LOrigCtxTok) do
+        if LQuotAnchorTok[CIdx] = QA then
+        begin
+          LW := PrefWeight(AOrig, LOrigCtxTok[CIdx]);
+          if LW > LMaxW then LMaxW := LW;
+        end;
+      if LMaxW > 1 then
+      begin
+        SetLength(Result, Length(Result) + 1);
+        Result[High(Result)] := MakeLayerTokenPreference(QA, LMaxW);
+      end;
+    end;
+  end;
+  function MatchingScope(const APolicyIdx: Integer; const ARef: TInstrumentalControlScope;
+    out AFound: TInstrumentalControlScope): Boolean;
+  var Idx: Integer;
+  begin
+    Result := False;
+    if APolicyIdx < 0 then Exit;
+    for Idx := 0 to High(LRes[APolicyIdx].Scopes) do
+      if (LRes[APolicyIdx].Scopes[Idx].StartTick = ARef.StartTick) and
+        (LRes[APolicyIdx].Scopes[Idx].EndTick = ARef.EndTick) and
+        (LRes[APolicyIdx].Scopes[Idx].Origin = ARef.Origin) then
+      begin
+        AFound := LRes[APolicyIdx].Scopes[Idx];
+        Exit(True);
+      end;
+  end;
+begin
+  LRes := CopyInstrumentalPolicies(APolicies);
+  if (Length(LRes) = 0) or (AOrigContext = nil) or
+    (AQuotientHarmony = nil) or (AQuotientAnchor = nil) then
+  begin
+    Result := LRes;
+    Exit;
+  end;
+  SetLength(LAnchorHarm, AQuotientAnchor.PublicTokenCount);
+  SetLength(LAnchorChord, AQuotientAnchor.PublicTokenCount);
+  for I := 0 to AQuotientAnchor.PublicTokenCount - 1 do
+  begin
+    if not SplitChordRhythmAnchorToken(AQuotientAnchor.PublicTokenAt(I),
+      LTmpH, LTmpC) then
+      raise EAudio.Create('Invalid quotient anchor token during policy projection');
+    LAnchorHarm[I] := LTmpH;
+    LAnchorChord[I] := LTmpC;
+  end;
+  SetLength(LOrigCtxTok, AOrigContext.PublicTokenCount);
+  SetLength(LOrigHarmTok, AOrigContext.PublicTokenCount);
+  SetLength(LOrigHarmSize, AOrigContext.PublicTokenCount);
+  SetLength(LQuotHarmTok, AOrigContext.PublicTokenCount);
+  SetLength(LQuotAnchorTok, AOrigContext.PublicTokenCount);
+  for I := 0 to AOrigContext.PublicTokenCount - 1 do
+  begin
+    if (I mod 32) = 0 then
+      ReportWork(AProgress, 'musical_policy_quotient', wuItems, I, AOrigContext.PublicTokenCount);
+    LOrigCtxTok[I] := AOrigContext.PublicTokenAt(I);
+    LChoice := DecodeStyleProviderChoice(spvMusicalContext, LOrigCtxTok[I]);
+    LOrigHarmTok[I] := EncodeWfcMusicPitchClassSet(LChoice.Harmony);
+    LOrigHarmSize[I] := Length(LChoice.Harmony.PitchClasses);
+    SetLength(LFrame.Voices, 1);
+    LFrame.Voices[0] := LChoice.Context.Frame.Voices[1];
+    LChordStr := EncodeWfcMusicEnsembleFrame(LFrame);
+    for J := 0 to AQuotientAnchor.PublicTokenCount - 1 do
+      if LAnchorChord[J] = LChordStr then
+      begin
+        LQuotHarmTok[I] := LAnchorHarm[J];
+        LQuotAnchorTok[I] := AQuotientAnchor.PublicTokenAt(J);
+        Break;
+      end;
+  end;
+  LHarmIdx := FindPolicy('harmony');
+  if LHarmIdx >= 0 then
+  begin
+    for I := 0 to High(LRes[LHarmIdx].Constraints) do
+      LRes[LHarmIdx].Constraints[I].AllowedTokens :=
+        RemapHarmAllowed(LRes[LHarmIdx].Constraints[I].AllowedTokens);
+    LRes[LHarmIdx].Preferences := RemapHarmPrefs(LRes[LHarmIdx].Preferences);
+    LRemappedScopes := nil;
+    for S := 0 to High(LRes[LHarmIdx].Scopes) do
+    begin
+      LScope := LRes[LHarmIdx].Scopes[S];
+      if LScope.HasDomain then
+        LScope.AllowedTokens := RemapHarmAllowed(LScope.AllowedTokens);
+      LScope.Preferences := RemapHarmPrefs(LScope.Preferences);
+      if LScope.HasDomain or (Length(LScope.Preferences) > 0) then
+      begin
+        SetLength(LRemappedScopes, Length(LRemappedScopes) + 1);
+        LRemappedScopes[High(LRemappedScopes)] := LScope;
+      end;
+    end;
+    LRes[LHarmIdx].Scopes := LRemappedScopes;
+  end;
+  LChordIdx := -1;
+  if Length(ARoleNames) >= 2 then
+    LChordIdx := FindPolicy(ARoleNames[1]);
+  LCtxIdx := FindPolicy(MusicalContextPassName);
+  if LCtxIdx >= 0 then
+  begin
+    for I := 0 to High(LRes[LCtxIdx].Constraints) do
+      LRes[LCtxIdx].Constraints[I].AllowedTokens :=
+        RemapCtxAllowed(LRes[LCtxIdx].Constraints[I].AllowedTokens);
+    LRes[LCtxIdx].Preferences := RemapCtxPrefs(LRes[LCtxIdx].Preferences);
+    LRemappedScopes := nil;
+    for S := 0 to High(LRes[LCtxIdx].Scopes) do
+    begin
+      LScope := LRes[LCtxIdx].Scopes[S];
+      LHasSub[0] := MatchingScope(LHarmIdx, LScope, LSubScopes[0]);
+      LHasSub[1] := False;
+      LHasSub[2] := MatchingScope(LChordIdx, LScope, LSubScopes[2]);
+      LMatchedAny := LHasSub[0] or LHasSub[2];
+      if LMatchedAny then
+      begin
+        LScope.HasDomain := (LHasSub[0] and LSubScopes[0].HasDomain) or
+          (LHasSub[2] and LSubScopes[2].HasDomain);
+        LScope.AllowedTokens := nil;
+        LScope.Preferences := nil;
+        for J := 0 to AQuotientAnchor.PublicTokenCount - 1 do
+        begin
+          LKeep := True;
+          LWeight := 1;
+          for K := 0 to 2 do
+          begin
+            if not LHasSub[K] then Continue;
+            if K = 0 then LPartTok := LAnchorHarm[J]
+            else LPartTok := LAnchorChord[J];
+            if LSubScopes[K].HasDomain then
+              LKeep := LKeep and Contains(LSubScopes[K].AllowedTokens, LPartTok);
+            LSubWeight := PrefWeight(LSubScopes[K].Preferences, LPartTok);
+            if LSubWeight > 1 then
+            begin
+              if LWeight <= MaximumLayerPreferenceMultiplier div LSubWeight then
+                LWeight := LWeight * LSubWeight
+              else
+                LWeight := MaximumLayerPreferenceMultiplier;
+            end;
+          end;
+          if LScope.HasDomain and LKeep then
+          begin
+            SetLength(LScope.AllowedTokens, Length(LScope.AllowedTokens) + 1);
+            LScope.AllowedTokens[High(LScope.AllowedTokens)] := AQuotientAnchor.PublicTokenAt(J);
+          end;
+          if LWeight > 1 then
+          begin
+            SetLength(LScope.Preferences, Length(LScope.Preferences) + 1);
+            LScope.Preferences[High(LScope.Preferences)] :=
+              MakeLayerTokenPreference(AQuotientAnchor.PublicTokenAt(J), LWeight);
+          end;
+        end;
+      end
+      else
+      begin
+        if LScope.HasDomain then
+          LScope.AllowedTokens := RemapCtxAllowed(LScope.AllowedTokens);
+        LScope.Preferences := RemapCtxPrefs(LScope.Preferences);
+      end;
+      if LScope.HasDomain or (Length(LScope.Preferences) > 0) then
+      begin
+        SetLength(LRemappedScopes, Length(LRemappedScopes) + 1);
+        LRemappedScopes[High(LRemappedScopes)] := LScope;
+      end;
+    end;
+    LRes[LCtxIdx].Scopes := LRemappedScopes;
+  end;
+  // Remove any provider entry whose scopes, constraints and preferences all became empty
+  P := 0;
+  for I := 0 to High(LRes) do
+    if (Length(LRes[I].Constraints) > 0) or (Length(LRes[I].Preferences) > 0) or
+      (Length(LRes[I].Scopes) > 0) then
+    begin
+      if P <> I then LRes[P] := LRes[I];
+      Inc(P);
+    end;
+  SetLength(LRes, P);
+  Result := LRes;
 end;
 
 end.

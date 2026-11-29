@@ -35,6 +35,7 @@ uses pythian.progress, pythian.wfc.layers, pythian.wfc.providers,
 
 const
   MusicalContextPassName = 'musical-context';
+  ChordRhythmAnchorPrefix = 'ca1:';
 
 type
   { One actual WFC context pass retains synchronized symbolic role histories.
@@ -84,9 +85,32 @@ function ComposeMusicalContextGraph(const AConfig: TWfcMusicVoicesGraphConfig;
   const AContext: TWfcSequenceModel; const AAllRoles: Boolean = False;
   const AProgress: TWorkProgressCallback = nil): TWfcMusicVoicesGraphConfig;
 
+{ Generalized chord-rhythm quotient helpers.
+  Collapses the Cartesian (bass x chord x lead) musical-context model into an
+  exact state-lumped quotient over (chord-scale harmony, joint rhythm, chord
+  voicing) with zero invented transitions. Bass and lead stay harmonically
+  grounded via wmehmAllowed while recombining freely across the full WFC graph. }
+function IsChordRhythmAnchorToken(const AToken: String): Boolean;
+function IsChordRhythmAnchorModel(const AModel: TWfcSequenceModel): Boolean;
+function SplitChordRhythmAnchorToken(const AToken: String;
+  out AHarmony, AChordVoice: String): Boolean;
+procedure BuildChordRhythmQuotientModels(const AContext: TWfcSequenceModel;
+  out AHarmony, AAnchor: TWfcSequenceModel;
+  const AProgress: TWorkProgressCallback = nil);
+function BindChordRhythmAnchorTokens(const ATokens: TWfcModelTokens;
+  const ARoleCount: Integer; const AMasks: TVoiceMasks;
+  const AProgress: TWorkProgressCallback = nil): TVoiceMasks;
+function AttachChordRhythmAnchorGraph(const AConfig: TWfcMusicVoicesGraphConfig;
+  const AAnchor: TWfcSequenceModel;
+  const AProgress: TWorkProgressCallback = nil): TWfcMusicVoicesGraphConfig;
+function ComposeChordRhythmGraph(const AConfig: TWfcMusicVoicesGraphConfig;
+  const AContext: TWfcSequenceModel;
+  out AOwnedHarmony, AOwnedAnchor: TWfcSequenceModel;
+  const AProgress: TWorkProgressCallback = nil): TWfcMusicVoicesGraphConfig;
+
 implementation
 
-uses SysUtils, pythian.audio, wfc_music_ensemble;
+uses SysUtils, pythian.audio, wfc_music_sequence, wfc_music_ensemble, wfc_music_ensemble_graph;
 
 function TokenAllowed(const AMasks: TVoiceMasks; const AProvider, ACell: Integer;
   const AToken: String): Boolean;
@@ -507,6 +531,424 @@ begin
   ValidateWfcMusicVoicesGraphConfig(LCandidate);
   ReportWork(AProgress, 'context_compose_projection', wuItems, LDone, LTotal);
   Result := LCandidate;
+end;
+
+function IsChordRhythmAnchorToken(const AToken: String): Boolean;
+begin
+  Result := (Length(AToken) > Length(ChordRhythmAnchorPrefix)) and
+    (Copy(AToken, 1, Length(ChordRhythmAnchorPrefix)) = ChordRhythmAnchorPrefix);
+end;
+
+function IsChordRhythmAnchorModel(const AModel: TWfcSequenceModel): Boolean;
+begin
+  Result := (AModel <> nil) and (AModel.PublicTokenCount > 0) and
+    IsChordRhythmAnchorToken(AModel.PublicTokenAt(0));
+end;
+
+function SplitChordRhythmAnchorToken(const AToken: String;
+  out AHarmony, AChordVoice: String): Boolean;
+var
+  LBody: String;
+  LSep: Integer;
+begin
+  AHarmony := '';
+  AChordVoice := '';
+  Result := False;
+  if not IsChordRhythmAnchorToken(AToken) then Exit;
+  LBody := Copy(AToken, Length(ChordRhythmAnchorPrefix) + 1, Length(AToken));
+  LSep := Pos('|', LBody);
+  if LSep <= 1 then Exit;
+  AHarmony := Copy(LBody, 1, LSep - 1);
+  AChordVoice := Copy(LBody, LSep + 1, Length(LBody));
+  Result := (AHarmony <> '') and (AChordVoice <> '');
+end;
+
+function BuildLumpedSequenceModel(const ASource: TWfcSequenceModel;
+  const ATokenMap: TWfcModelTokens): TWfcSequenceModel;
+var
+  LPubTokens: TWfcModelTokens;
+  LOrigToNew: array of Integer;
+  LStates: TWfcSequenceStates;
+  LStateCounts: TWfcModelIntegerArray;
+  LStartCounts: TWfcModelIntegerArray;
+  LEndCounts: TWfcModelIntegerArray;
+  LHist: TWfcSequenceHistory;
+  LHistItem: TWfcSequenceHistoryItem;
+  I, J, K, LFound, LEmit, LHistLen, LStateCount: Integer;
+  LSame: Boolean;
+begin
+  if (ASource = nil) or (Length(ATokenMap) <> ASource.PublicTokenCount) or
+    (ASource.PublicTokenCount < 1) or (ASource.StateCount < 1) then
+    raise EAudio.Create('Quotient sequence model requires matching source tokens');
+  LPubTokens := nil;
+  SetLength(LOrigToNew, ASource.PublicTokenCount);
+  for I := 0 to ASource.PublicTokenCount - 1 do
+  begin
+    LFound := -1;
+    for J := 0 to High(LPubTokens) do
+      if LPubTokens[J] = ATokenMap[I] then
+      begin
+        LFound := J;
+        Break;
+      end;
+    if LFound < 0 then
+    begin
+      LFound := Length(LPubTokens);
+      SetLength(LPubTokens, LFound + 1);
+      LPubTokens[LFound] := ATokenMap[I];
+    end;
+    LOrigToNew[I] := LFound;
+  end;
+  LHistLen := ASource.HistorySize;
+  LStates := nil;
+  LStateCounts := nil;
+  LStartCounts := nil;
+  LEndCounts := nil;
+  LStateCount := 0;
+  for I := 0 to ASource.StateCount - 1 do
+  begin
+    SetLength(LHist, LHistLen);
+    for J := 0 to LHistLen - 1 do
+    begin
+      LHistItem := ASource.HistoryItemAt(I, J);
+      if LHistItem.Kind = wshBos then
+        LHist[J] := MakeWfcSequenceBosHistoryItem
+      else
+        LHist[J] := MakeWfcSequenceTokenHistoryItem(LOrigToNew[LHistItem.TokenIndex]);
+    end;
+    LEmit := LOrigToNew[ASource.StateEmittedTokenIndexAt(I)];
+    LFound := -1;
+    for K := 0 to LStateCount - 1 do
+    begin
+      if LStates[K].EmittedTokenIndex <> LEmit then Continue;
+      LSame := True;
+      for J := 0 to LHistLen - 1 do
+        if (LStates[K].History[J].Kind <> LHist[J].Kind) or
+          (LStates[K].History[J].TokenIndex <> LHist[J].TokenIndex) then
+        begin
+          LSame := False;
+          Break;
+        end;
+      if LSame then
+      begin
+        LFound := K;
+        Break;
+      end;
+    end;
+    if LFound >= 0 then
+    begin
+      Inc(LStateCounts[LFound], ASource.StateObservationCountAt(I));
+      Inc(LStartCounts[LFound], ASource.StartCountAt(I));
+      Inc(LEndCounts[LFound], ASource.EndCountAt(I));
+    end
+    else
+    begin
+      SetLength(LStates, LStateCount + 1);
+      SetLength(LStateCounts, LStateCount + 1);
+      SetLength(LStartCounts, LStateCount + 1);
+      SetLength(LEndCounts, LStateCount + 1);
+      LStates[LStateCount] := MakeWfcSequenceState(LHist, LEmit);
+      LStateCounts[LStateCount] := ASource.StateObservationCountAt(I);
+      LStartCounts[LStateCount] := ASource.StartCountAt(I);
+      LEndCounts[LStateCount] := ASource.EndCountAt(I);
+      Inc(LStateCount);
+    end;
+  end;
+  Result := TWfcSequenceModel.Create(ASource.Order, ASource.CopySampleLengths,
+    LPubTokens, LStates, LStateCounts, LStartCounts, LEndCounts, ASource.Boundary);
+end;
+
+procedure BuildChordRhythmQuotientModels(const AContext: TWfcSequenceModel;
+  out AHarmony, AAnchor: TWfcSequenceModel;
+  const AProgress: TWorkProgressCallback);
+var
+  I, J, K, LGroup, LCount: Integer;
+  LChoice: TStyleProviderChoice;
+  LRhythmToks, LChordToks, LHarmToks, LAnchorToks: TWfcModelTokens;
+  LChordFrame: TWfcMusicEnsembleFrame;
+  LPitchKey: String;
+  LGroupKeys: TWfcModelTokens;
+  LGroupMasks: array of Cardinal;
+  LTokenGroup: array of Integer;
+  LGroupHarm: TWfcModelTokens;
+  LPcs: TWfcMusicPitchClassSet;
+begin
+  AHarmony := nil;
+  AAnchor := nil;
+  if (AContext = nil) or (AContext.PublicTokenCount < 1) then
+    raise EAudio.Create('Chord-rhythm quotient requires a non-empty musical context model');
+  SetLength(LRhythmToks, AContext.PublicTokenCount);
+  SetLength(LChordToks, AContext.PublicTokenCount);
+  SetLength(LTokenGroup, AContext.PublicTokenCount);
+  LGroupKeys := nil;
+  LGroupMasks := nil;
+  for I := 0 to AContext.PublicTokenCount - 1 do
+  begin
+    if (I mod 32) = 0 then
+      ReportWork(AProgress, 'context_quotient_decode', wuItems, I, AContext.PublicTokenCount);
+    LChoice := DecodeStyleProviderChoice(spvMusicalContext, AContext.PublicTokenAt(I));
+    if (LChoice.Harmony.StepsPerOctave <> 12) or (Length(LChoice.Context.Frame.Voices) < 3) then
+      raise EAudio.Create('Chord-rhythm quotient requires a 12-step three-voice musical context');
+    LRhythmToks[I] := EncodeWfcMusicRhythmFrame(LChoice.Rhythm);
+    LChordToks[I] := ContextVoiceToken(LChoice, 1);
+    SetLength(LChordFrame.Voices, 1);
+    LChordFrame.Voices[0] := LChoice.Context.Frame.Voices[1];
+    if Length(LChordFrame.Voices[0].Tones) = 0 then
+      LPitchKey := 'rest'
+    else
+      LPitchKey := EncodeWfcMusicPitchClassSet(
+        ProjectWfcMusicEnsembleFrameToPitchClassSet(LChordFrame, 12));
+    LGroup := -1;
+    for J := 0 to High(LGroupKeys) do
+      if LGroupKeys[J] = LPitchKey then
+      begin
+        LGroup := J;
+        Break;
+      end;
+    if LGroup < 0 then
+    begin
+      LGroup := Length(LGroupKeys);
+      SetLength(LGroupKeys, LGroup + 1);
+      SetLength(LGroupMasks, LGroup + 1);
+      LGroupKeys[LGroup] := LPitchKey;
+      LGroupMasks[LGroup] := 0;
+    end;
+    for K := 0 to High(LChoice.Harmony.PitchClasses) do
+      LGroupMasks[LGroup] := LGroupMasks[LGroup] or (Cardinal(1) shl LChoice.Harmony.PitchClasses[K]);
+    LTokenGroup[I] := LGroup;
+  end;
+  SetLength(LGroupHarm, Length(LGroupKeys));
+  for J := 0 to High(LGroupKeys) do
+  begin
+    LPcs.StepsPerOctave := 12;
+    LPcs.PitchClasses := nil;
+    LCount := 0;
+    for K := 0 to 11 do
+      if (LGroupMasks[J] and (Cardinal(1) shl K)) <> 0 then
+      begin
+        SetLength(LPcs.PitchClasses, LCount + 1);
+        LPcs.PitchClasses[LCount] := K;
+        Inc(LCount);
+      end;
+    LGroupHarm[J] := EncodeWfcMusicPitchClassSet(LPcs);
+  end;
+  SetLength(LHarmToks, AContext.PublicTokenCount);
+  SetLength(LAnchorToks, AContext.PublicTokenCount);
+  for I := 0 to AContext.PublicTokenCount - 1 do
+  begin
+    LHarmToks[I] := LGroupHarm[LTokenGroup[I]];
+    LAnchorToks[I] := ChordRhythmAnchorPrefix + LHarmToks[I] + '|' + LChordToks[I];
+  end;
+  try
+    AHarmony := BuildLumpedSequenceModel(AContext, LHarmToks);
+    AAnchor := BuildLumpedSequenceModel(AContext, LAnchorToks);
+  except
+    FreeAndNil(AHarmony);
+    FreeAndNil(AAnchor);
+    raise;
+  end;
+  ReportWork(AProgress, 'context_quotient_decode', wuItems,
+    AContext.PublicTokenCount, AContext.PublicTokenCount);
+end;
+
+function BindChordRhythmAnchorTokens(const ATokens: TWfcModelTokens;
+  const ARoleCount: Integer; const AMasks: TVoiceMasks;
+  const AProgress: TWorkProgressCallback): TVoiceMasks;
+var
+  LProvider, LMask, LCell, LAt: Integer;
+  LHarmony, LChordVoice: String;
+  LRows: TVoiceMasks;
+  LPositions: array of array of Integer;
+  function IntersectRow(const AProvider, APosition: Integer;
+    const AAllowed: TWfcModelTokens): Integer;
+  var I, J, N: Integer; LKeep: TWfcModelTokens; LFound: Boolean;
+  begin
+    if (APosition < 0) or (APosition >= Length(ATokens)) then
+      raise EAudio.Create('Anchor input domain lies outside its musical cells');
+    Result := LPositions[AProvider][APosition] - 1;
+    if Result < 0 then
+    begin
+      Result := Length(LRows[AProvider]);
+      SetLength(LRows[AProvider], Result + 1);
+      LRows[AProvider][Result] := MakeWfcSequenceTokenConstraint(APosition, Copy(AAllowed));
+      LPositions[AProvider][APosition] := Result + 1;
+    end
+    else
+    begin
+      LKeep := nil;
+      for I := 0 to High(LRows[AProvider][Result].AllowedTokens) do
+      begin
+        LFound := False;
+        for J := 0 to High(AAllowed) do
+          LFound := LFound or (LRows[AProvider][Result].AllowedTokens[I] = AAllowed[J]);
+        if not LFound then Continue;
+        N := Length(LKeep);
+        SetLength(LKeep, N + 1);
+        LKeep[N] := LRows[AProvider][Result].AllowedTokens[I];
+      end;
+      LRows[AProvider][Result].AllowedTokens := LKeep;
+    end;
+  end;
+begin
+  if (ARoleCount < 3) or (ARoleCount > 6) or (Length(ATokens) < 1) or
+    ((Length(AMasks) <> 0) and (Length(AMasks) <> ARoleCount + 2)) then
+    raise EAudio.Create('Chord-rhythm anchor tokens require three or more ordered musical roles');
+  SetLength(LRows, ARoleCount + 2);
+  SetLength(LPositions, ARoleCount + 2);
+  for LProvider := 0 to High(LRows) do SetLength(LPositions[LProvider], Length(ATokens));
+  for LProvider := 0 to High(AMasks) do
+    for LMask := 0 to High(AMasks[LProvider]) do
+      IntersectRow(LProvider, AMasks[LProvider][LMask].Position,
+        AMasks[LProvider][LMask].AllowedTokens);
+  for LCell := 0 to High(ATokens) do
+  begin
+    if (LCell mod 32) = 0 then
+      ReportWork(AProgress, 'context_project_tokens', wuItems, LCell, Length(ATokens));
+    if not SplitChordRhythmAnchorToken(ATokens[LCell], LHarmony, LChordVoice) then
+      raise EAudio.Create('Invalid chord-rhythm anchor token');
+    LAt := IntersectRow(0, LCell, [LHarmony]);
+    if Length(LRows[0][LAt].AllowedTokens) = 0 then
+      raise EAudio.Create('Chord-rhythm anchor conflicts with harmony domain');
+    LAt := IntersectRow(3, LCell, [LChordVoice]);
+    if Length(LRows[3][LAt].AllowedTokens) = 0 then
+      raise EAudio.Create('Chord-rhythm anchor conflicts with chord-voice domain');
+  end;
+  ReportWork(AProgress, 'context_project_tokens', wuItems, Length(ATokens), Length(ATokens));
+  Result := LRows;
+end;
+
+function AttachChordRhythmAnchorGraph(const AConfig: TWfcMusicVoicesGraphConfig;
+  const AAnchor: TWfcSequenceModel;
+  const AProgress: TWorkProgressCallback): TWfcMusicVoicesGraphConfig;
+var
+  LCandidate: TWfcMusicVoicesGraphConfig;
+  LTokens: TWfcModelTokens;
+  LAllowed: TWfcModelTokens;
+  LProjection: TVoiceMasks;
+  LTarget: TWfcSequenceModel;
+  LRule: TWfcSequenceProjectionRules;
+  LAnchorChordAct: array of TWfcMusicCellAction;
+  LRhythmFrm: TWfcMusicRhythmFrame;
+  LHarmStr, LChordStr: String;
+  LSourceIndex: Integer;
+  LProvider, LToken, LContext, LCount, LAt: Integer;
+  LTotal, LDone: Int64;
+begin
+  ValidateWfcMusicVoicesGraphConfig(AConfig);
+  if (AAnchor = nil) or not IsChordRhythmAnchorModel(AAnchor) or
+    (Length(AConfig.Voices) < 3) then
+    raise EAudio.Create('Chord-rhythm graph attachment requires a chord-rhythm anchor model and three roles');
+  LCandidate := CopyWfcMusicVoicesGraphConfig(AConfig);
+  SetLength(LTokens, AAnchor.PublicTokenCount);
+  SetLength(LAnchorChordAct, AAnchor.PublicTokenCount);
+  for LContext := 0 to High(LTokens) do
+  begin
+    LTokens[LContext] := AAnchor.PublicTokenAt(LContext);
+    if not SplitChordRhythmAnchorToken(LTokens[LContext], LHarmStr, LChordStr) then
+      raise EAudio.Create('Invalid chord-rhythm anchor token');
+    LAnchorChordAct[LContext] := DecodeWfcMusicEnsembleFrame(LChordStr).Voices[0].Action;
+  end;
+  LProjection := BindChordRhythmAnchorTokens(LTokens, Length(LCandidate.Voices), nil, AProgress);
+  LTotal := WfcMusicVoicesModelAt(LCandidate, 1).PublicTokenCount;
+  for LProvider := 0 to High(LProjection) do
+    if Length(LProjection[LProvider]) > 0 then
+      Inc(LTotal, WfcMusicVoicesModelAt(LCandidate, LProvider).PublicTokenCount);
+  LTotal := LTotal * Length(LTokens);
+  if LTotal > MaximumLayerProjectionWork then
+    raise EAudio.Create('Chord-rhythm anchor composition exceeds its projection work bound');
+  LDone := 0;
+  ReportWork(AProgress, 'context_compose_projection', wuItems, LDone, LTotal);
+  LSourceIndex := WfcMusicVoicesModelCount(LCandidate);
+  LAt := Length(LCandidate.Auxiliary);
+  SetLength(LCandidate.Auxiliary, LAt + 1);
+  LCandidate.Auxiliary[LAt].Name := MusicalContextPassName;
+  LCandidate.Auxiliary[LAt].Model := AAnchor;
+  for LProvider := 0 to High(LProjection) do
+  begin
+    if Length(LProjection[LProvider]) = 0 then Continue;
+    LTarget := WfcMusicVoicesModelAt(LCandidate, LProvider);
+    LRule := nil;
+    SetLength(LRule, LTarget.PublicTokenCount);
+    for LToken := 0 to LTarget.PublicTokenCount - 1 do
+    begin
+      LAllowed := nil;
+      for LContext := 0 to High(LTokens) do
+      begin
+        if (LDone mod 256) = 0 then
+          ReportWork(AProgress, 'context_compose_projection', wuItems, LDone, LTotal);
+        if LProjection[LProvider][LContext].AllowedTokens[0] = LTarget.PublicTokenAt(LToken) then
+        begin
+          LCount := Length(LAllowed);
+          SetLength(LAllowed, LCount + 1);
+          LAllowed[LCount] := LTokens[LContext];
+        end;
+        Inc(LDone);
+      end;
+      LRule[LToken] := MakeWfcSequenceProjectionRule(LTarget.PublicTokenAt(LToken), LAllowed);
+    end;
+    LAt := Length(LCandidate.Projections);
+    SetLength(LCandidate.Projections, LAt + 1);
+    LCandidate.Projections[LAt].SourceModelIndex := LSourceIndex;
+    LCandidate.Projections[LAt].TargetModelIndex := LProvider;
+    LCandidate.Projections[LAt].Rules := LRule;
+  end;
+  // Many-to-1 chord-action projection onto rhythm (1): keeps chord attacks/holds
+  // synchronized while leaving bass/lead rhythm actions free for Pass 1 negotiation.
+  LTarget := WfcMusicVoicesModelAt(LCandidate, 1);
+  LRule := nil;
+  SetLength(LRule, LTarget.PublicTokenCount);
+  for LToken := 0 to LTarget.PublicTokenCount - 1 do
+  begin
+    LRhythmFrm := DecodeWfcMusicRhythmFrame(LTarget.PublicTokenAt(LToken));
+    LAllowed := nil;
+    for LContext := 0 to High(LTokens) do
+    begin
+      if (LDone mod 256) = 0 then
+        ReportWork(AProgress, 'context_compose_projection', wuItems, LDone, LTotal);
+      if (Length(LRhythmFrm.Actions) >= 2) and
+        (LRhythmFrm.Actions[1] = LAnchorChordAct[LContext]) then
+      begin
+        LCount := Length(LAllowed);
+        SetLength(LAllowed, LCount + 1);
+        LAllowed[LCount] := LTokens[LContext];
+      end;
+      Inc(LDone);
+    end;
+    LRule[LToken] := MakeWfcSequenceProjectionRule(LTarget.PublicTokenAt(LToken), LAllowed);
+  end;
+  LAt := Length(LCandidate.Projections);
+  SetLength(LCandidate.Projections, LAt + 1);
+  LCandidate.Projections[LAt].SourceModelIndex := LSourceIndex;
+  LCandidate.Projections[LAt].TargetModelIndex := 1;
+  LCandidate.Projections[LAt].Rules := LRule;
+  ValidateWfcMusicVoicesGraphConfig(LCandidate);
+  ReportWork(AProgress, 'context_compose_projection', wuItems, LDone, LTotal);
+  Result := LCandidate;
+end;
+
+function ComposeChordRhythmGraph(const AConfig: TWfcMusicVoicesGraphConfig;
+  const AContext: TWfcSequenceModel;
+  out AOwnedHarmony, AOwnedAnchor: TWfcSequenceModel;
+  const AProgress: TWorkProgressCallback): TWfcMusicVoicesGraphConfig;
+var
+  LCandidate: TWfcMusicVoicesGraphConfig;
+begin
+  AOwnedHarmony := nil;
+  AOwnedAnchor := nil;
+  ValidateWfcMusicVoicesGraphConfig(AConfig);
+  if Length(AConfig.Voices) < 3 then
+    raise EAudio.Create('Chord-rhythm composition requires at least three pitched roles');
+  BuildChordRhythmQuotientModels(AContext, AOwnedHarmony, AOwnedAnchor, AProgress);
+  try
+    LCandidate := CopyWfcMusicVoicesGraphConfig(AConfig);
+    LCandidate.HarmonyModel := AOwnedHarmony;
+    LCandidate.HarmonyMode := wmehmAllowed;
+    Result := AttachChordRhythmAnchorGraph(LCandidate, AOwnedAnchor, AProgress);
+  except
+    FreeAndNil(AOwnedHarmony);
+    FreeAndNil(AOwnedAnchor);
+    raise;
+  end;
 end;
 
 end.

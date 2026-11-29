@@ -34,7 +34,7 @@ uses pythian.audio, pythian.chord, pythian.music.pattern,
 
 const
   MusicalProposalVersion = 1;
-  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v5';
+  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v6';
 
 type
   TMusicalProposalPitchOrigin = (mppUnknown, mppSilence, mppPeriodic, mppSpectral);
@@ -527,7 +527,7 @@ var
   LActiveCount: Integer;
   LPrevActiveCell: Integer;
   LPrevBassBest: Integer;
-  LHarmHoldRun, LBassHoldRun, LLeadHoldRun: Integer;
+  LHarmHoldRun, LBassHoldRun, LLeadHoldRun, LLeadActiveRun: Integer;
   LCanHoldPrev: Boolean;
   LWideBand: Boolean;
   LUseHiResLead: Boolean;
@@ -744,7 +744,7 @@ begin
         end;
       end;
       LCellLeadMidi[LCell] := -1;
-      if LUseHiResLead and (LBandHops > 0) and (LLeadHits * 100 >= LBandHops * 35) then
+      if LUseHiResLead and (LBandHops > 0) and (LLeadHits * 100 >= LBandHops * 45) then
       begin
         LLeadBestMidi := -1;
         LLeadBestVotes := 0;
@@ -805,6 +805,7 @@ begin
     LHarmHoldRun := 0;
     LBassHoldRun := 0;
     LLeadHoldRun := 0;
+    LLeadActiveRun := 0;
     for LCell := 0 to LCount - 1 do
     begin
       ReportWork(AProgress, 'musical_propose_cells', wuItems, LCell, LCount);
@@ -827,6 +828,7 @@ begin
         LHarmHoldRun := 0;
         LBassHoldRun := 0;
         LLeadHoldRun := 0;
+        LLeadActiveRun := 0;
         Continue;
       end;
       LTotal := 0;
@@ -857,6 +859,7 @@ begin
         LHarmHoldRun := 0;
         LBassHoldRun := 0;
         LLeadHoldRun := 0;
+        LLeadActiveRun := 0;
         Continue;
       end;
       if (not LUseSep) or (LBassTotal <= 0) or (LBassMax / LBassTotal < 0.16) or
@@ -1044,27 +1047,41 @@ begin
         if LCellLeadMidi[LCell] < 0 then
         begin
           if LCanHoldPrev and (LResult.Frames[LCell - 1][2].Action <> caRest) and
-            (not LChordChanged) and (LLeadHoldRun < 4) then
+            (not LChordChanged) and (LLeadHoldRun < 2) and (LLeadActiveRun < 6) and
+            (LRmsRise >= 0.92) then
           begin
             LFrame[2].Tones := Copy(LResult.Frames[LCell - 1][2].Tones);
             LFrame[2].Action := caHold;
             Inc(LLeadHoldRun);
+            Inc(LLeadActiveRun);
           end
           else
           begin
             LFrame[2].Action := caRest;
             LFrame[2].Tones := nil;
             LLeadHoldRun := 0;
+            LLeadActiveRun := 0;
           end;
+        end
+        else if LCanHoldPrev and (LResult.Frames[LCell - 1][2].Action <> caRest) and
+          (LLeadActiveRun >= 8) and (LRmsRise < 0.96) and
+          (LResult.Frames[LCell - 1][2].Tones[0].Pitch = LLead) then
+        begin
+          // Natural phrase-end breathing rest when sustained lead energy settles
+          LFrame[2].Action := caRest;
+          LFrame[2].Tones := nil;
+          LLeadHoldRun := 0;
+          LLeadActiveRun := 0;
         end
         else
         begin
           Voice(2, [LLead], LVelocity,
-            LOnset or (LLeadHoldRun >= 8) or (LRmsRise >= 1.18) or
+            LChordChanged or (LLeadHoldRun >= 6) or (LRmsRise >= 1.24) or
             (not LCanHoldPrev) or (LResult.Frames[LCell - 1][2].Action = caRest) or
             (LResult.Frames[LCell - 1][2].Tones[0].Pitch <> LLead),
             True);
           if LFrame[2].Action = caHold then Inc(LLeadHoldRun) else LLeadHoldRun := 1;
+          Inc(LLeadActiveRun);
         end;
       end
       else if LUseSep and (not LPeriodic) and (AObservations.MeanCentroidHz < 950.0) and

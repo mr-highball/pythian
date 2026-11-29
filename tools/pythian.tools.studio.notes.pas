@@ -44,6 +44,8 @@ uses SysUtils, pythian.audio, pythian.music.decisions,
   pythian.wfc.layers, pythian.wfc.percussion, pythian.wfc.instrumental.edit,
   pythian.wfc.instrumental.edit.stream,
   pythian.wfc.instrumental.policy,
+  pythian.wfc.instrumental.controls,
+  pythian.wfc.musical.context,
   pythian.tools.studio.jobs, pythian.tools.studio.decisions,
   pythian.tools.studio.instrumental.config,
   pythian.tools.studio.instrumental.settings,
@@ -58,6 +60,9 @@ type
     Names: TLayerNames;
     Drums: TPercussionDefinitions;
     Context: TWfcSequenceModel;
+    OwnedHarmony: TWfcSequenceModel;
+    OwnedAnchor: TWfcSequenceModel;
+    IsChordRhythm: Boolean;
     constructor Create(const AMeta: TJSONObject; const AProgress: TWorkProgressCallback);
     destructor Destroy; override;
   end;
@@ -91,7 +96,8 @@ begin
   Need((AMeta.Arrays['roles'].Count = 3) and (AMeta.Arrays['percussion'].Count = 3) and
     (AMeta.Arrays['models'].Count = LModelCount) and
     (AMeta.Arrays['model_labels'].Count = LModelCount) and
-    ((AMeta.Strings['context_binding'] = 'all_roles') or not LHasContext),
+    ((AMeta.Strings['context_binding'] = 'all_roles') or
+     (AMeta.Strings['context_binding'] = 'chord_rhythm') or not LHasContext),
     'Saved musical graph layout is unsupported');
   SetLength(Models, 9);
   SetLength(Names, 3);
@@ -130,6 +136,14 @@ begin
   Config.StepsPerOctave := LConfig.Integers['steps_per_octave'];
   Need(LConfig.Integers['harmony_mode'] in [0, 1], 'Saved harmony mode is unsupported');
   Config.HarmonyMode := TWfcMusicEnsembleHarmonyMode(LConfig.Integers['harmony_mode']);
+  IsChordRhythm := AMeta.Strings['context_binding'] = 'chord_rhythm';
+  if IsChordRhythm then
+  begin
+    BuildChordRhythmQuotientModels(Models[5], OwnedHarmony, OwnedAnchor, AProgress);
+    Config.HarmonyModel := OwnedHarmony;
+    Config.HarmonyMode := wmehmAllowed;
+    Context := OwnedAnchor;
+  end;
   SetLength(Config.PairConstraints, LConfig.Arrays['voice_pairs'].Count);
   for I := 0 to High(Config.PairConstraints) do
   begin
@@ -173,6 +187,8 @@ destructor TStoredMusicalModels.Destroy;
 var
   I: Integer;
 begin
+  OwnedAnchor.Free;
+  OwnedHarmony.Free;
   for I := 0 to High(Models) do
     Models[I].Free;
   inherited Destroy;
@@ -245,6 +261,10 @@ begin
         Need(LDefinition.Providers[I].ModelText = AMeta.Arrays['models'].Strings[I],
           'Saved style policy models differ from the retained score');
       LPolicies := SemanticStylePolicies(LDefinition);
+      if LModels.IsChordRhythm and (Length(LPolicies) > 0) then
+        LPolicies := ProjectPoliciesForChordRhythm(LPolicies, LModels.Models[0],
+          LModels.Models[5], LModels.OwnedHarmony, LModels.OwnedAnchor,
+          LModels.Names, AProgress);
     end;
     LReader := TMusicDecisionReader.Create(ASource);
     LWriter := TStudioDecisionWriter.Create(ACatalogRoot, AJobId);

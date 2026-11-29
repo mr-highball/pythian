@@ -35,8 +35,8 @@ uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
   pythian.wfc.percussion, pythian.wfc.stream, pythian.wfc.voices,
   pythian.wfc.layers, wfc, wfc_model, wfc_sequence,
   pythian.wfc.instrumental.policy,
-  wfc_sequence_graph, wfc_music_ensemble, wfc_music_voices_graph,
-  wfc_music_voices_stream;
+  wfc_sequence_graph, wfc_solve_progress, wfc_music_sequence, wfc_music_ensemble,
+  wfc_music_voices_graph, wfc_music_voices_stream;
 
 const
   InstrumentalStreamVersion = 6;
@@ -48,7 +48,22 @@ type
   TInstrumentalDomainProvider = function(const AFirstCell: Int64;
     const ACellCount: Integer): TVoiceMasks of object;
   TInstrumentalTokenStreams = array of TWfcModelTokens;
-  TInstrumentalContextBinding = (icbDrivenRole, icbAllRoles);
+  TInstrumentalContextBinding = (icbDrivenRole, icbAllRoles, icbChordRhythm);
+  TInstrumentalAnchorTokenMeta = record
+    Token: String;
+    ChordKey: String;
+    HarmonyMask: Cardinal;
+    ChordAction: TWfcMusicCellAction;
+  end;
+  TInstrumentalRhythmTokenMeta = record
+    BassAction: TWfcMusicCellAction;
+    ChordAction: TWfcMusicCellAction;
+    LeadAction: TWfcMusicCellAction;
+  end;
+  TInstrumentalVoiceTokenMeta = record
+    Action: TWfcMusicCellAction;
+    PitchMask: Cardinal;
+  end;
   TInstrumentalStreamOptions = record
     MusicFrames: Int64;
     TailFrames: Int64;
@@ -132,13 +147,52 @@ type
     FLastHarmonyRun: Integer;
     FHeldHarmonyToken: String;
     FHeldHarmonyStrength: Integer;
+    FOwnedHarmony: TWfcSequenceModel;
+    FOwnedAnchor: TWfcSequenceModel;
+    FHasAutoArc: Boolean;
+    FAnchorMeta: array of TInstrumentalAnchorTokenMeta;
+    FRhythmTokenMeta: array of TInstrumentalRhythmTokenMeta;
+    FBassTokenMeta: array of TInstrumentalVoiceTokenMeta;
+    FLeadTokenMeta: array of TInstrumentalVoiceTokenMeta;
+    FLastAnchorState: Integer;
+    FLastRhythmState: Integer;
+    FLastBassState: Integer;
+    FLastLeadState: Integer;
+    FAnchorFrontier: array of Integer;
+    FAnchorHasPrev: Boolean;
+    FAnchorSegIndex: Int64;
+    FSoftNudgeRelaxed: Boolean;
+    FDistinctChordCount: Integer;
+    FHasLeadRestAnchor: Boolean;
+    FLastChordKey: String;
+    FLastChordRun: Integer;
+    FRecentChordKeys: array[0..2] of String;
+    FLastLeadActiveCount: Integer;
+    FBassStuck: Boolean;
+    FStuckBassTokens: array[0..1] of String;
+    FLeadStuck: Boolean;
+    FStuckLeadTokens: array[0..1] of String;
     FBusy: Boolean;
     FFailed: Boolean;
+    function SectionDensityOffsetAt(const ACell: Int64): Integer;
+    function SectionEnergyOffsetAt(const ACell: Int64): Integer;
+    procedure BuildAnchorMeta;
+    procedure PruneAnchorByVoiceReachability(const AFirstCell: Int64;
+      const ACellCount: Integer; const AGraph: TGraph);
+    function ChordRhythmAnchorRows(const AFirstCell: Int64; const ACellCount: Integer;
+      const ADensityRows: TLayerPositionPreferences;
+      const AMaxMultiplier: Integer): TLayerPositionPreferences;
     procedure RequireIdle;
     function DensityRows(const AProvider: Integer; const AFirstCell: Int64;
       const ACellCount: Integer; const AProgress: TWorkProgressCallback): TLayerPositionPreferences;
     procedure ConfigureVoiceDensity(const AStartTick: Int64;
       const ACellCount: Integer; const AGraph: TGraph);
+    function SolveAnchorSegment(const ACellCount, APlanningCells: Integer;
+      const AObserver: TWfcSolveObserver;
+      out AReport: TGraphNegotiationReport;
+      out AGenerated: TWfcMusicVoicesGenerated;
+      out AFrames: TWfcMusicEnsembleFrames;
+      out AFailure: String): Boolean;
     procedure PlanSegment(const AProgress: TWorkProgressCallback);
     function PlanNextSegment(const AProgress: TWorkProgressCallback): TInstrumentalPendingSegment;
     procedure QueueSegment(const AProgress: TWorkProgressCallback);
@@ -376,10 +430,14 @@ begin
     (AOptions.StepTicks < 1) or (AOptions.MaxBacktracks < 0) or
     (AOptions.MaxBacktracks > 65536) or (AOptions.MaxPassBacktracks < 0) or
     (AOptions.MaxPassBacktracks > 1024) or
-    not (AOptions.ContextBinding in [icbDrivenRole, icbAllRoles]) then
+    not (AOptions.ContextBinding in [icbDrivenRole, icbAllRoles, icbChordRhythm]) then
     raise EAudio.Create('Instrumental stream needs ordered roles, bounded lookahead and search');
   FOptions := AOptions;
   FContextIndex := -1;
+  FLastAnchorState := -1;
+  FLastRhythmState := -1;
+  FLastBassState := -1;
+  FLastLeadState := -1;
   FDecisionSink := ADecisionSink;
   FDomainProvider := ADomainProvider;
   for LIndex := 0 to High(AForm) do
@@ -401,8 +459,15 @@ begin
   if AContext <> nil then
   begin
     FContextIndex := WfcMusicVoicesModelCount(FConfig);
-    FConfig := ComposeMusicalContextGraph(FConfig, AContext,
-      AOptions.ContextBinding = icbAllRoles);
+    if (AOptions.ContextBinding = icbChordRhythm) and (Length(ARoles) >= 3) then
+    begin
+      FConfig := ComposeChordRhythmGraph(FConfig, AContext, FOwnedHarmony,
+        FOwnedAnchor, AProgress);
+      BuildAnchorMeta;
+    end
+    else
+      FConfig := ComposeMusicalContextGraph(FConfig, AContext,
+        AOptions.ContextBinding = icbAllRoles);
   end;
   FDefinitions := CopyPercussionDefinitions(APercussion);
   SetLength(FDrumModelIndices, Length(FDefinitions));
@@ -410,6 +475,9 @@ begin
     FDrumModelIndices[LIndex] := WfcMusicVoicesModelCount(FConfig) + LIndex;
   FConfig := ComposePercussionGraph(FConfig, FDefinitions);
   FPolicies := CopyInstrumentalPolicies(APolicies);
+  if (FOwnedAnchor <> nil) and (Length(FPolicies) > 0) then
+    FPolicies := ProjectPoliciesForChordRhythm(FPolicies, AConfig.HarmonyModel,
+      AContext, FOwnedHarmony, FOwnedAnchor, FRoleNames, AProgress);
   SetLength(FPolicyKeys, WfcMusicVoicesModelCount(FConfig));
   SetLength(LPolicyModels, Length(FPolicyKeys));
   for LProvider := 0 to High(FPolicyKeys) do
@@ -472,6 +540,12 @@ begin
       raise EAudio.Create('Musical form must span the requested cell clock exactly');
     FOptions.SegmentCells := MusicFormLookahead(AForm, AOptions.SegmentCells);
   end;
+  FHasAutoArc := (FOwnedAnchor <> nil) and (FForm = nil) and (FTotalCells >= 128);
+  if FHasAutoArc then
+  begin
+    FHasExpression := True;
+    FHasDensity := True;
+  end;
   LStates := 0;
   SetLength(FContinuations, WfcMusicVoicesModelCount(FConfig));
   FHasFiniteContinuation := False;
@@ -494,11 +568,20 @@ begin
     FVoiceLookaheadCells := Min(MaximumMusicDecisionCells, MaximumLayerStateCells div LStates);
     FVoiceLookaheadCells := (FVoiceLookaheadCells div FOptions.SegmentCells) * FOptions.SegmentCells;
   end
-  else if (FHasFiniteContinuation or (FOptions.MaxSingleHarmonySharePercent > 0)) and (LStates > 0) then
+  else if (FOwnedAnchor <> nil) and (LStates > 0) then
   begin
-    { Plan up to 2x segment lookahead when a learned model has finite
-      end-of-window tails or an active harmony-progression quota, so WFC
-      multi-pass negotiation steers past dead-ends and monotone drone loops. }
+    { Plan 4 cells (two beats) beyond the committed segment so decoupled
+      anchor/rhythm/bass/lead states never commit an Order-2 boundary whose
+      next step is jointly unsatisfiable. }
+    FVoiceLookaheadCells := Max(FOptions.SegmentCells,
+      Min(FOptions.SegmentCells + 4,
+        Min(MaximumMusicDecisionCells, MaximumLayerStateCells div LStates)));
+  end
+  else if (FOwnedAnchor = nil) and
+    (FHasFiniteContinuation or (FOptions.MaxSingleHarmonySharePercent > 0)) and (LStates > 0) then
+  begin
+    { Plan up to 2x segment lookahead when a non-quotient model has finite
+      end-of-window tails or an active harmony-progression quota. }
     FVoiceLookaheadCells := Min(FOptions.SegmentCells * 2,
       Min(MaximumMusicDecisionCells, MaximumLayerStateCells div LStates));
     FVoiceLookaheadCells := Max(FOptions.SegmentCells,
@@ -512,6 +595,13 @@ begin
   LStreamConfig.LookaheadCellCount := FVoiceLookaheadCells;
   LStreamConfig.Search.SolveOptions.MaxBacktracks := AOptions.MaxBacktracks;
   LStreamConfig.Search.MaxPassBacktracks := AOptions.MaxPassBacktracks;
+  if FOwnedAnchor <> nil then
+  begin
+    { Decoupled bass and lead negotiate freely against the chord-rhythm anchor;
+      provide headroom for cross-pass backtracking without narrowing domains. }
+    LStreamConfig.Search.SolveOptions.MaxBacktracks := Max(AOptions.MaxBacktracks, 512);
+    LStreamConfig.Search.MaxPassBacktracks := Max(AOptions.MaxPassBacktracks, 64);
+  end;
   FVoices := TInstrumentalFormVoices.Create(LStreamConfig, Self);
   for LProvider := 0 to High(AMasks) do
   begin
@@ -526,7 +616,7 @@ begin
   if FHasDensity then
   begin
     SetLength(FDensityProfiles, 2 + Length(APercussion));
-    if AContext <> nil then
+    if (AContext <> nil) and (FOwnedAnchor = nil) then
       FDensityProfiles[0] := TInstrumentalDensityProfile.Create(AContext, idkContext,
         Length(ARoles))
     else
@@ -582,8 +672,551 @@ begin
   FForm.Free;
   for I := 0 to High(FDrums) do FDrums[I].Free;
   for I := 0 to High(FDensityProfiles) do FDensityProfiles[I].Free;
+  FOwnedAnchor.Free;
+  FOwnedHarmony.Free;
   FClock.Free;
   inherited Destroy;
+end;
+
+function TInstrumentalMusicStream.SectionDensityOffsetAt(const ACell: Int64): Integer;
+var
+  LFrac: Int64;
+begin
+  if FForm <> nil then
+    Exit(FForm.DensityOffsetAt(ACell));
+  if not FHasAutoArc then Exit(0);
+  { Generalized genre-agnostic macro musical arc across long generations:
+    Intro -> Verse A -> Chorus B -> Verse A' -> Breakdown -> Peak -> Outro. }
+  LFrac := (ACell * 1000) div Max(Int64(1), FTotalCells);
+  if LFrac < 120 then Result := -22
+  else if LFrac < 320 then Result := -4
+  else if LFrac < 520 then Result := 22
+  else if LFrac < 640 then Result := 4
+  else if LFrac < 760 then Result := -34
+  else if LFrac < 920 then Result := 28
+  else Result := -24;
+end;
+
+function TInstrumentalMusicStream.SectionEnergyOffsetAt(const ACell: Int64): Integer;
+var
+  LFrac: Int64;
+begin
+  if FForm <> nil then
+    Exit(FForm.EnergyOffsetAt(ACell));
+  if not FHasAutoArc then Exit(0);
+  LFrac := (ACell * 1000) div Max(Int64(1), FTotalCells);
+  if LFrac < 120 then Result := -14
+  else if LFrac < 320 then Result := 0
+  else if LFrac < 520 then Result := 14
+  else if LFrac < 640 then Result := 4
+  else if LFrac < 760 then Result := -18
+  else if LFrac < 920 then Result := 20
+  else Result := -14;
+end;
+
+procedure TInstrumentalMusicStream.BuildAnchorMeta;
+var
+  I, J: Integer;
+  LHarmTok, LChordTok: String;
+  LHarmPcs: TWfcMusicPitchClassSet;
+  LRhythm: TWfcMusicRhythmFrame;
+  LChordFrame: TWfcMusicEnsembleFrame;
+  LUniqChords: TWfcModelTokens;
+  LFound: Boolean;
+  procedure FillVoiceMeta(const AModel: TWfcSequenceModel;
+    out AMeta: array of TInstrumentalVoiceTokenMeta);
+  var
+    VIdx, TIdx: Integer;
+    LFrm: TWfcMusicEnsembleFrame;
+  begin
+    for VIdx := 0 to AModel.PublicTokenCount - 1 do
+    begin
+      LFrm := DecodeWfcMusicEnsembleFrame(AModel.PublicTokenAt(VIdx));
+      AMeta[VIdx].Action := wmcaRest;
+      AMeta[VIdx].PitchMask := 0;
+      if Length(LFrm.Voices) > 0 then
+      begin
+        AMeta[VIdx].Action := LFrm.Voices[0].Action;
+        for TIdx := 0 to High(LFrm.Voices[0].Tones) do
+          AMeta[VIdx].PitchMask := AMeta[VIdx].PitchMask or
+            (Cardinal(1) shl (LFrm.Voices[0].Tones[TIdx].Pitch mod 12));
+      end;
+    end;
+  end;
+begin
+  FAnchorMeta := nil;
+  FRhythmTokenMeta := nil;
+  FBassTokenMeta := nil;
+  FLeadTokenMeta := nil;
+  FDistinctChordCount := 0;
+  FHasLeadRestAnchor := False;
+  if FOwnedAnchor = nil then Exit;
+  SetLength(FAnchorMeta, FOwnedAnchor.PublicTokenCount);
+  LUniqChords := nil;
+  for I := 0 to FOwnedAnchor.PublicTokenCount - 1 do
+  begin
+    FAnchorMeta[I].Token := FOwnedAnchor.PublicTokenAt(I);
+    if not SplitChordRhythmAnchorToken(FAnchorMeta[I].Token, LHarmTok, LChordTok) then
+      raise EAudio.Create('Invalid chord-rhythm anchor token metadata');
+    LHarmPcs := DecodeWfcMusicPitchClassSet(LHarmTok);
+    FAnchorMeta[I].HarmonyMask := 0;
+    for J := 0 to High(LHarmPcs.PitchClasses) do
+      FAnchorMeta[I].HarmonyMask := FAnchorMeta[I].HarmonyMask or
+        (Cardinal(1) shl (LHarmPcs.PitchClasses[J] mod 12));
+    LChordFrame := DecodeWfcMusicEnsembleFrame(LChordTok);
+    FAnchorMeta[I].ChordAction := wmcaRest;
+    if Length(LChordFrame.Voices) > 0 then
+      FAnchorMeta[I].ChordAction := LChordFrame.Voices[0].Action;
+    if (Length(LChordFrame.Voices) > 0) and (Length(LChordFrame.Voices[0].Tones) > 0) then
+      FAnchorMeta[I].ChordKey := EncodeWfcMusicPitchClassSet(
+        ProjectWfcMusicEnsembleFrameToPitchClassSet(LChordFrame, 12))
+    else
+      FAnchorMeta[I].ChordKey := '';
+    if FAnchorMeta[I].ChordKey <> '' then
+    begin
+      LFound := False;
+      for J := 0 to High(LUniqChords) do
+        if LUniqChords[J] = FAnchorMeta[I].ChordKey then
+        begin
+          LFound := True;
+          Break;
+        end;
+      if not LFound then
+      begin
+        SetLength(LUniqChords, Length(LUniqChords) + 1);
+        LUniqChords[High(LUniqChords)] := FAnchorMeta[I].ChordKey;
+      end;
+    end;
+  end;
+  FDistinctChordCount := Length(LUniqChords);
+  SetLength(FRhythmTokenMeta, FConfig.RhythmModel.PublicTokenCount);
+  for I := 0 to FConfig.RhythmModel.PublicTokenCount - 1 do
+  begin
+    LRhythm := DecodeWfcMusicRhythmFrame(FConfig.RhythmModel.PublicTokenAt(I));
+    FRhythmTokenMeta[I].BassAction := wmcaRest;
+    FRhythmTokenMeta[I].ChordAction := wmcaRest;
+    FRhythmTokenMeta[I].LeadAction := wmcaRest;
+    if Length(LRhythm.Actions) >= 1 then FRhythmTokenMeta[I].BassAction := LRhythm.Actions[0];
+    if Length(LRhythm.Actions) >= 2 then FRhythmTokenMeta[I].ChordAction := LRhythm.Actions[1];
+    if Length(LRhythm.Actions) >= 3 then FRhythmTokenMeta[I].LeadAction := LRhythm.Actions[2];
+    if FRhythmTokenMeta[I].LeadAction = wmcaRest then FHasLeadRestAnchor := True;
+  end;
+  if Length(FConfig.Voices) >= 3 then
+  begin
+    SetLength(FBassTokenMeta, FConfig.Voices[0].Model.PublicTokenCount);
+    FillVoiceMeta(FConfig.Voices[0].Model, FBassTokenMeta);
+    SetLength(FLeadTokenMeta, FConfig.Voices[2].Model.PublicTokenCount);
+    FillVoiceMeta(FConfig.Voices[2].Model, FLeadTokenMeta);
+  end;
+end;
+
+procedure TInstrumentalMusicStream.PruneAnchorByVoiceReachability(
+  const AFirstCell: Int64; const ACellCount: Integer; const AGraph: TGraph);
+var
+  LAnchorModel, LRhythmModel, LBassModel, LLeadModel: TWfcSequenceModel;
+  LAnchorReach, LRhythmReach, LBassReach, LLeadReach: array of Boolean;
+  LNextAnchor, LNextRhythm, LNextBass, LNextLead: array of Boolean;
+  LAnchorTokOk, LRhythmTokOk, LBassTokOk, LLeadTokOk: array of Boolean;
+  LNewAnchorOk, LNewRhythmOk: array of Boolean;
+  LCell, S, T, R, B, L, LAllowCount: Integer;
+  LNeeded: Int64;
+  LBassOk, LLeadOk: Boolean;
+  LAllowed: TWfcModelTokens;
+  function ContOk(const AModelIdx, AState: Integer; const ANeeded: Int64): Boolean;
+  begin
+    if (not FHasFiniteContinuation) or (ANeeded <= 0) or
+      (AModelIdx >= Length(FContinuations)) or (AState >= Length(FContinuations[AModelIdx])) then
+      Exit(True);
+    Result := (FContinuations[AModelIdx][AState] < 0) or
+      (FContinuations[AModelIdx][AState] >= ANeeded);
+  end;
+  procedure InitReach(const AModel: TWfcSequenceModel; const ALastState: Integer;
+    var AReach: array of Boolean);
+  var Idx: Integer;
+  begin
+    for Idx := 0 to AModel.StateCount - 1 do
+      if (AFirstCell = 0) and (AModel.Boundary <> wmbWrap) then
+        AReach[Idx] := AModel.StartCountAt(Idx) > 0
+      else if ALastState >= 0 then
+        AReach[Idx] := AModel.StatesCompatible(ALastState, Idx)
+      else
+        AReach[Idx] := True;
+  end;
+  procedure AdvanceReach(const AModel: TWfcSequenceModel;
+    var AReach, ANext: array of Boolean);
+  var Cur, Dst: Integer;
+  begin
+    for Dst := 0 to AModel.StateCount - 1 do ANext[Dst] := False;
+    for Cur := 0 to AModel.StateCount - 1 do
+    begin
+      if not AReach[Cur] then Continue;
+      for Dst := 0 to AModel.StateCount - 1 do
+        if (not ANext[Dst]) and AModel.StatesCompatible(Cur, Dst) then
+          ANext[Dst] := True;
+    end;
+    for Dst := 0 to AModel.StateCount - 1 do AReach[Dst] := ANext[Dst];
+  end;
+  function PairSupported(const AAnchorTok, ARhythmTok: Integer): Boolean;
+  var BIdx, LIdx: Integer; LBOk, LLOk: Boolean;
+  begin
+    if FRhythmTokenMeta[ARhythmTok].ChordAction <> FAnchorMeta[AAnchorTok].ChordAction then
+      Exit(False);
+    LBOk := False;
+    for BIdx := 0 to High(LBassTokOk) do
+      if LBassTokOk[BIdx] and
+        (FBassTokenMeta[BIdx].Action = FRhythmTokenMeta[ARhythmTok].BassAction) and
+        ((FBassTokenMeta[BIdx].PitchMask and (not FAnchorMeta[AAnchorTok].HarmonyMask)) = 0) then
+      begin
+        LBOk := True;
+        Break;
+      end;
+    if not LBOk then Exit(False);
+    LLOk := False;
+    for LIdx := 0 to High(LLeadTokOk) do
+      if LLeadTokOk[LIdx] and
+        (FLeadTokenMeta[LIdx].Action = FRhythmTokenMeta[ARhythmTok].LeadAction) and
+        ((FLeadTokenMeta[LIdx].PitchMask and (not FAnchorMeta[AAnchorTok].HarmonyMask)) = 0) then
+      begin
+        LLOk := True;
+        Break;
+      end;
+    Result := LLOk;
+  end;
+begin
+  if (FOwnedAnchor = nil) or (FContextIndex < 0) or (Length(FConfig.Voices) < 3) or
+    (Length(FRhythmTokenMeta) = 0) or (Length(FBassTokenMeta) = 0) or
+    (Length(FLeadTokenMeta) = 0) then Exit;
+  LAnchorModel := FOwnedAnchor;
+  LRhythmModel := FConfig.RhythmModel;
+  LBassModel := FConfig.Voices[0].Model;
+  LLeadModel := FConfig.Voices[2].Model;
+  SetLength(LAnchorReach, LAnchorModel.StateCount);
+  SetLength(LRhythmReach, LRhythmModel.StateCount);
+  SetLength(LBassReach, LBassModel.StateCount);
+  SetLength(LLeadReach, LLeadModel.StateCount);
+  SetLength(LNextAnchor, LAnchorModel.StateCount);
+  SetLength(LNextRhythm, LRhythmModel.StateCount);
+  SetLength(LNextBass, LBassModel.StateCount);
+  SetLength(LNextLead, LLeadModel.StateCount);
+  SetLength(LAnchorTokOk, LAnchorModel.PublicTokenCount);
+  SetLength(LRhythmTokOk, LRhythmModel.PublicTokenCount);
+  SetLength(LNewAnchorOk, LAnchorModel.PublicTokenCount);
+  SetLength(LNewRhythmOk, LRhythmModel.PublicTokenCount);
+  SetLength(LBassTokOk, LBassModel.PublicTokenCount);
+  SetLength(LLeadTokOk, LLeadModel.PublicTokenCount);
+  InitReach(LAnchorModel, FLastAnchorState, LAnchorReach);
+  InitReach(LRhythmModel, FLastRhythmState, LRhythmReach);
+  InitReach(LBassModel, FLastBassState, LBassReach);
+  InitReach(LLeadModel, FLastLeadState, LLeadReach);
+  for LCell := 0 to ACellCount - 1 do
+  begin
+    LNeeded := FTotalCells - (AFirstCell + LCell) - 1;
+    for T := 0 to High(LAnchorTokOk) do LAnchorTokOk[T] := False;
+    for R := 0 to High(LRhythmTokOk) do LRhythmTokOk[R] := False;
+    for B := 0 to High(LBassTokOk) do LBassTokOk[B] := False;
+    for L := 0 to High(LLeadTokOk) do LLeadTokOk[L] := False;
+    for S := 0 to LAnchorModel.StateCount - 1 do
+    begin
+      if LAnchorReach[S] and not ContOk(FContextIndex, S, LNeeded) then LAnchorReach[S] := False;
+      if LAnchorReach[S] then LAnchorTokOk[LAnchorModel.StateEmittedTokenIndexAt(S)] := True;
+    end;
+    for S := 0 to LRhythmModel.StateCount - 1 do
+    begin
+      if LRhythmReach[S] and not ContOk(1, S, LNeeded) then LRhythmReach[S] := False;
+      if LRhythmReach[S] then LRhythmTokOk[LRhythmModel.StateEmittedTokenIndexAt(S)] := True;
+    end;
+    for S := 0 to LBassModel.StateCount - 1 do
+    begin
+      if LBassReach[S] and not ContOk(2, S, LNeeded) then LBassReach[S] := False;
+      if LBassReach[S] then LBassTokOk[LBassModel.StateEmittedTokenIndexAt(S)] := True;
+    end;
+    for S := 0 to LLeadModel.StateCount - 1 do
+    begin
+      if LLeadReach[S] and not ContOk(4, S, LNeeded) then LLeadReach[S] := False;
+      if LLeadReach[S] then LLeadTokOk[LLeadModel.StateEmittedTokenIndexAt(S)] := True;
+    end;
+    for T := 0 to High(LNewAnchorOk) do LNewAnchorOk[T] := False;
+    for R := 0 to High(LNewRhythmOk) do LNewRhythmOk[R] := False;
+    for T := 0 to LAnchorModel.PublicTokenCount - 1 do
+    begin
+      if not LAnchorTokOk[T] then Continue;
+      for R := 0 to LRhythmModel.PublicTokenCount - 1 do
+      begin
+        if not LRhythmTokOk[R] then Continue;
+        if PairSupported(T, R) then
+        begin
+          LNewAnchorOk[T] := True;
+          LNewRhythmOk[R] := True;
+        end;
+      end;
+    end;
+    LAllowCount := 0;
+    for T := 0 to High(LNewAnchorOk) do
+    begin
+      LAnchorTokOk[T] := LNewAnchorOk[T];
+      if LAnchorTokOk[T] then Inc(LAllowCount);
+    end;
+    if LAllowCount = 0 then Exit;
+    if LAllowCount < LAnchorModel.PublicTokenCount then
+    begin
+      SetLength(LAllowed, LAllowCount);
+      LAllowCount := 0;
+      for T := 0 to High(LAnchorTokOk) do
+        if LAnchorTokOk[T] then
+        begin
+          LAllowed[LAllowCount] := LAnchorModel.PublicTokenAt(T);
+          Inc(LAllowCount);
+        end;
+      IntersectSequenceAllowedTokens(LAnchorModel, AGraph.PassGraph[FContextIndex], LCell, LAllowed);
+    end;
+    LAllowCount := 0;
+    for R := 0 to High(LNewRhythmOk) do
+    begin
+      LRhythmTokOk[R] := LNewRhythmOk[R];
+      if LRhythmTokOk[R] then Inc(LAllowCount);
+    end;
+    if LAllowCount = 0 then Exit;
+    if LAllowCount < LRhythmModel.PublicTokenCount then
+    begin
+      SetLength(LAllowed, LAllowCount);
+      LAllowCount := 0;
+      for R := 0 to High(LRhythmTokOk) do
+        if LRhythmTokOk[R] then
+        begin
+          LAllowed[LAllowCount] := LRhythmModel.PublicTokenAt(R);
+          Inc(LAllowCount);
+        end;
+      IntersectSequenceAllowedTokens(LRhythmModel, AGraph.PassGraph[1], LCell, LAllowed);
+    end;
+    // Filter reachable states to those consistent with surviving anchor & rhythm tokens
+    for S := 0 to LAnchorModel.StateCount - 1 do
+      if LAnchorReach[S] and not LAnchorTokOk[LAnchorModel.StateEmittedTokenIndexAt(S)] then
+        LAnchorReach[S] := False;
+    for S := 0 to LRhythmModel.StateCount - 1 do
+      if LRhythmReach[S] and not LRhythmTokOk[LRhythmModel.StateEmittedTokenIndexAt(S)] then
+        LRhythmReach[S] := False;
+    for S := 0 to LBassModel.StateCount - 1 do
+    begin
+      if not LBassReach[S] then Continue;
+      B := LBassModel.StateEmittedTokenIndexAt(S);
+      LBassOk := False;
+      for R := 0 to High(LRhythmTokOk) do
+      begin
+        if (not LRhythmTokOk[R]) or (FBassTokenMeta[B].Action <> FRhythmTokenMeta[R].BassAction) then Continue;
+        for T := 0 to High(LAnchorTokOk) do
+          if LAnchorTokOk[T] and
+            (FRhythmTokenMeta[R].ChordAction = FAnchorMeta[T].ChordAction) and
+            ((FBassTokenMeta[B].PitchMask and (not FAnchorMeta[T].HarmonyMask)) = 0) then
+          begin
+            LBassOk := True;
+            Break;
+          end;
+        if LBassOk then Break;
+      end;
+      LBassReach[S] := LBassOk;
+    end;
+    for S := 0 to LLeadModel.StateCount - 1 do
+    begin
+      if not LLeadReach[S] then Continue;
+      L := LLeadModel.StateEmittedTokenIndexAt(S);
+      LLeadOk := False;
+      for R := 0 to High(LRhythmTokOk) do
+      begin
+        if (not LRhythmTokOk[R]) or (FLeadTokenMeta[L].Action <> FRhythmTokenMeta[R].LeadAction) then Continue;
+        for T := 0 to High(LAnchorTokOk) do
+          if LAnchorTokOk[T] and
+            (FRhythmTokenMeta[R].ChordAction = FAnchorMeta[T].ChordAction) and
+            ((FLeadTokenMeta[L].PitchMask and (not FAnchorMeta[T].HarmonyMask)) = 0) then
+          begin
+            LLeadOk := True;
+            Break;
+          end;
+        if LLeadOk then Break;
+      end;
+      LLeadReach[S] := LLeadOk;
+    end;
+    if LCell + 1 < ACellCount then
+    begin
+      AdvanceReach(LAnchorModel, LAnchorReach, LNextAnchor);
+      AdvanceReach(LRhythmModel, LRhythmReach, LNextRhythm);
+      AdvanceReach(LBassModel, LBassReach, LNextBass);
+      AdvanceReach(LLeadModel, LLeadReach, LNextLead);
+    end;
+  end;
+end;
+
+function TInstrumentalMusicStream.ChordRhythmAnchorRows(const AFirstCell: Int64;
+  const ACellCount: Integer; const ADensityRows: TLayerPositionPreferences;
+  const AMaxMultiplier: Integer): TLayerPositionPreferences;
+var
+  LCell, I, J, LRowIdx, LBaseW, LNudge, LCombined, LCount: Integer;
+  LGlobalCell, LBarPos: Int64;
+  LCellPrefs: TLayerTokenPreferences;
+  LIsRecent, LIsBeatRow: Boolean;
+  LStates, LOrder, LBudget, LRowCost, LTokCost, LMaxToks, LUsedToks: Int64;
+  LAllowedTok: array of Boolean;
+  LTokObs: array of Integer;
+  LBestIdx, LBestObs, S, LHarmCount, LPc: Integer;
+begin
+  Result := nil;
+  if (FOwnedAnchor = nil) or (AMaxMultiplier < 2) then
+  begin
+    Result := ADensityRows;
+    Exit;
+  end;
+  LStates := FOwnedAnchor.StateCount;
+  LOrder := FOwnedAnchor.Order;
+  LRowCost := LStates * LStates;
+  LTokCost := LRowCost * (LOrder + 1);
+  // Reserve generous headroom inside MaximumLayerPreferencePreparationWork
+  LBudget := (MaximumLayerPreferencePreparationWork * 3) div 4;
+  LMaxToks := (LBudget - Int64(ACellCount) * LRowCost) div Max(Int64(1), LTokCost) - 2;
+  if LMaxToks < 2 then
+  begin
+    Result := nil;
+    Exit;
+  end;
+  SetLength(LAllowedTok, Length(FAnchorMeta));
+  SetLength(LTokObs, Length(FAnchorMeta));
+  for I := 0 to High(FAnchorMeta) do
+  begin
+    LAllowedTok[I] := False;
+    LTokObs[I] := 0;
+  end;
+  for S := 0 to FOwnedAnchor.StateCount - 1 do
+  begin
+    I := FOwnedAnchor.StateEmittedTokenIndexAt(S);
+    if (I >= 0) and (I < Length(LTokObs)) then
+      Inc(LTokObs[I], FOwnedAnchor.StateObservationCountAt(S));
+  end;
+  LUsedToks := 0;
+  for LRowIdx := 0 to High(ADensityRows) do
+    for J := 0 to High(ADensityRows[LRowIdx].Preferences) do
+    begin
+      I := FOwnedAnchor.FindPublicToken(ADensityRows[LRowIdx].Preferences[J].Token);
+      if (I >= 0) and (I < Length(LAllowedTok)) and (not LAllowedTok[I]) then
+      begin
+        LAllowedTok[I] := True;
+        Inc(LUsedToks);
+      end;
+    end;
+  if LUsedToks > LMaxToks then
+  begin
+    Result := nil;
+    Exit;
+  end;
+  while LUsedToks < LMaxToks do
+  begin
+    LBestIdx := -1;
+    LBestObs := -1;
+    for I := 0 to High(FAnchorMeta) do
+    begin
+      if LAllowedTok[I] then Continue;
+      if not ((FAnchorMeta[I].ChordAction = wmcaAttack) and (FAnchorMeta[I].ChordKey <> '')) then
+        Continue;
+      if LTokObs[I] > LBestObs then
+      begin
+        LBestObs := LTokObs[I];
+        LBestIdx := I;
+      end;
+    end;
+    if LBestIdx < 0 then Break;
+    LAllowedTok[LBestIdx] := True;
+    Inc(LUsedToks);
+  end;
+  for LCell := 0 to ACellCount - 1 do
+  begin
+    LGlobalCell := AFirstCell + LCell;
+    LBarPos := LGlobalCell mod 8;
+    LRowIdx := -1;
+    for J := 0 to High(ADensityRows) do
+      if ADensityRows[J].Position = LCell then
+      begin
+        LRowIdx := J;
+        Break;
+      end;
+    LIsBeatRow := (LGlobalCell > 0) and (
+      (LBarPos = 0) or
+      ((LBarPos = 4) and (LCell < 8) and (FLastChordRun >= 12))
+    );
+    if (LRowIdx < 0) and (not LIsBeatRow) then Continue;
+    LCellPrefs := nil;
+    for I := 0 to High(FAnchorMeta) do
+    begin
+      if not LAllowedTok[I] then Continue;
+      LBaseW := 1;
+      if LRowIdx >= 0 then
+        for J := 0 to High(ADensityRows[LRowIdx].Preferences) do
+          if ADensityRows[LRowIdx].Preferences[J].Token = FAnchorMeta[I].Token then
+          begin
+            LBaseW := ADensityRows[LRowIdx].Preferences[J].Multiplier;
+            Break;
+          end;
+      LNudge := 1;
+      if (FDistinctChordCount >= 2) and (LGlobalCell > 0) then
+      begin
+        LHarmCount := 0;
+        for LPc := 0 to 11 do
+          if (FAnchorMeta[I].HarmonyMask and (Cardinal(1) shl LPc)) <> 0 then
+            Inc(LHarmCount);
+        if LBarPos = 0 then
+        begin
+          // Bar downbeat: favor fresh chord attacks after >=1 bar on previous chord
+          if (FAnchorMeta[I].ChordAction = wmcaAttack) and (FAnchorMeta[I].ChordKey <> '') and
+            (FAnchorMeta[I].ChordKey <> FLastChordKey) then
+          begin
+            LIsRecent := (FDistinctChordCount >= 3) and
+              ((FAnchorMeta[I].ChordKey = FRecentChordKeys[1]) or
+               (FAnchorMeta[I].ChordKey = FRecentChordKeys[2]));
+            if (LCell >= 8) or (FLastChordRun >= 16) then
+            begin
+              if LIsRecent then LNudge := 8 else LNudge := 14;
+            end
+            else if FLastChordRun >= 8 then
+            begin
+              if LIsRecent then LNudge := 5 else LNudge := 10;
+            end
+            else
+            begin
+              if LIsRecent then LNudge := 2 else LNudge := 4;
+            end;
+            if LHarmCount < 5 then
+              LNudge := Min(LNudge, 2)
+            else if LHarmCount < 7 then
+              LNudge := Min(LNudge, 6);
+          end;
+        end
+        else if (LBarPos = 4) and (LCell < 8) and (FLastChordRun >= 12) then
+        begin
+          if (FAnchorMeta[I].ChordAction = wmcaAttack) and (FAnchorMeta[I].ChordKey <> '') and
+            (FAnchorMeta[I].ChordKey <> FLastChordKey) then
+          begin
+            if LHarmCount < 5 then LNudge := 2
+            else if LHarmCount < 7 then LNudge := 4
+            else LNudge := 8;
+          end;
+        end;
+      end;
+      if LBaseW > AMaxMultiplier div Max(1, LNudge) then
+        LCombined := AMaxMultiplier
+      else
+        LCombined := LBaseW * LNudge;
+      if LCombined > 1 then
+      begin
+        LCount := Length(LCellPrefs);
+        if LCount < MaximumLayerPreferences then
+        begin
+          SetLength(LCellPrefs, LCount + 1);
+          LCellPrefs[LCount] := MakeLayerTokenPreference(FAnchorMeta[I].Token, LCombined);
+        end;
+      end;
+    end;
+    if Length(LCellPrefs) > 0 then
+    begin
+      SetLength(Result, Length(Result) + 1);
+      Result[High(Result)] := MakeLayerPositionPreference(LCell, LCellPrefs);
+    end;
+  end;
 end;
 
 procedure TInstrumentalMusicStream.RequireIdle;
@@ -610,7 +1243,7 @@ begin
   begin
     if (LCell mod 32) = 0 then
       ReportWork(AProgress, 'instrumental_density_cells', wuItems, LCell, ACellCount);
-    LOffset := FForm.DensityOffsetAt(AFirstCell + LCell);
+    LOffset := SectionDensityOffsetAt(AFirstCell + LCell);
     if LOffset = 0 then Continue;
     LPreferences := TInstrumentalDensityProfile(FDensityProfiles[AProvider]).Preferences(
       LOffset, AProgress);
@@ -640,12 +1273,17 @@ var
   LAllowed: TWfcModelTokens;
   LHasDeadEnd: Boolean;
   LAltToken: String;
+  LMaxPolicyMult, LRowBudget, LPolIdx, LScopeIdx, LPrefIdx: Integer;
+  LStuckA, LStuckB: String;
+  LIsStuckVoice: Boolean;
 begin
   { Big Boss: prune states whose structural continuation cannot reach the
     requested duration before PrepareProjectedDomains runs, and apply one
     combined soft preference set per provider (including optional harmony
     progression nudges that never narrow valid cross-pass domains). }
   LFirstCell := AStartTick div FOptions.StepTicks;
+  if FOwnedAnchor <> nil then
+    PruneAnchorByVoiceReachability(LFirstCell, ACellCount, AGraph);
   for LIndex := 0 to WfcMusicVoicesModelCount(FConfig) - 1 do
   begin
     if FHasFiniteContinuation and (LIndex < Length(FContinuations)) then
@@ -695,12 +1333,82 @@ begin
       end;
     end;
     LRows := nil;
-    if FHasDensity and (LIndex = FContextIndex) then
+    if FHasDensity and (FOwnedAnchor = nil) and (LIndex = FContextIndex) then
       LRows := DensityRows(0, AStartTick div FOptions.StepTicks, ACellCount, FVoiceProgress)
-    else if FHasDensity and (FContextIndex < 0) and (LIndex = 1) then
+    else if FHasDensity and ((FContextIndex < 0) or ((FOwnedAnchor <> nil) and (not FHasAutoArc))) and (LIndex = 1) then
       LRows := DensityRows(1, AStartTick div FOptions.StepTicks, ACellCount, FVoiceProgress);
     LPreferences := Copy(FProviderPreferences[LIndex]);
-    if (LIndex = 0) and (FOptions.MaxSingleHarmonySharePercent >= 25) and
+    LMaxPolicyMult := 1;
+    for LPrefIdx := 0 to High(LPreferences) do
+      if LPreferences[LPrefIdx].Multiplier > LMaxPolicyMult then
+        LMaxPolicyMult := LPreferences[LPrefIdx].Multiplier;
+    if Length(FPolicies) > 0 then
+    begin
+      for LPolIdx := 0 to High(FPolicies) do
+        if FPolicies[LPolIdx].Key = FPolicyKeys[LIndex] then
+        begin
+          for LPrefIdx := 0 to High(FPolicies[LPolIdx].Preferences) do
+            if FPolicies[LPolIdx].Preferences[LPrefIdx].Multiplier > 1 then
+              LMaxPolicyMult := Min(MaximumLayerPreferenceMultiplier,
+                LMaxPolicyMult * FPolicies[LPolIdx].Preferences[LPrefIdx].Multiplier);
+          for LScopeIdx := 0 to High(FPolicies[LPolIdx].Scopes) do
+            for LPrefIdx := 0 to High(FPolicies[LPolIdx].Scopes[LScopeIdx].Preferences) do
+              if FPolicies[LPolIdx].Scopes[LScopeIdx].Preferences[LPrefIdx].Multiplier > 1 then
+              begin
+                LMaxPolicyMult := Min(MaximumLayerPreferenceMultiplier,
+                  LMaxPolicyMult * FPolicies[LPolIdx].Scopes[LScopeIdx].Preferences[LPrefIdx].Multiplier);
+                Break;
+              end;
+        end;
+    end;
+    LRowBudget := MaximumLayerPreferenceMultiplier div Max(1, LMaxPolicyMult);
+    if (FOwnedAnchor <> nil) and (not FSoftNudgeRelaxed) and (LIndex = FContextIndex) then
+      LRows := ChordRhythmAnchorRows(LFirstCell, ACellCount, LRows, LRowBudget);
+    if (FOwnedAnchor <> nil) and (not FSoftNudgeRelaxed) and
+      (((LIndex = 2) and FBassStuck) or ((LIndex = 4) and FLeadStuck)) and
+      (LRowBudget >= 2) then
+    begin
+      LIsStuckVoice := True;
+      if LIndex = 2 then
+      begin
+        LStuckA := FStuckBassTokens[0];
+        LStuckB := FStuckBassTokens[1];
+      end
+      else
+      begin
+        LStuckA := FStuckLeadTokens[0];
+        LStuckB := FStuckLeadTokens[1];
+      end;
+      LModel := WfcMusicVoicesModelAt(FConfig, LIndex);
+      if LIsStuckVoice and (LModel.PublicTokenCount >= 4) and
+        (Int64(LModel.StateCount) * LModel.StateCount * (LModel.Order + 1) *
+         (LModel.PublicTokenCount + 1) <= (MaximumLayerPreferencePreparationWork div 2)) then
+      begin
+        LBoost := Min(4, LRowBudget);
+        for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
+        begin
+          LAltToken := LModel.PublicTokenAt(LTokIdx);
+          if (LAltToken = LStuckA) or (LAltToken = LStuckB) then Continue;
+          LFound := False;
+          for LProvider := 0 to High(LPreferences) do
+          begin
+            if LPreferences[LProvider].Token <> LAltToken then Continue;
+            if LPreferences[LProvider].Multiplier <= LRowBudget div LBoost then
+              LPreferences[LProvider].Multiplier := LPreferences[LProvider].Multiplier * LBoost
+            else
+              LPreferences[LProvider].Multiplier := LRowBudget;
+            LFound := True;
+            Break;
+          end;
+          if not LFound then
+          begin
+            SetLength(LPreferences, Length(LPreferences) + 1);
+            LPreferences[High(LPreferences)] := MakeLayerTokenPreference(LAltToken, LBoost);
+          end;
+        end;
+      end;
+    end;
+    if (FOwnedAnchor = nil) and (LIndex = 0) and (FOptions.MaxSingleHarmonySharePercent >= 25) and
       (FOptions.MaxSingleHarmonySharePercent <= 95) and
       (FHeldHarmonyToken <> '') and (FHeldHarmonyStrength > 0) then
     begin
@@ -784,12 +1492,159 @@ begin
   raise EAudio.Create('Retained motif refers to an unknown musical provider');
 end;
 
+function TInstrumentalMusicStream.SolveAnchorSegment(const ACellCount, APlanningCells: Integer;
+  const AObserver: TWfcSolveObserver; out AReport: TGraphNegotiationReport;
+  out AGenerated: TWfcMusicVoicesGenerated; out AFrames: TWfcMusicEnsembleFrames;
+  out AFailure: String): Boolean;
+var
+  LAllConstraints: TWfcMusicVoicesStreamConstraints;
+  LBounds: TWfcMusicVoicesBoundaries;
+  LGraph: TGraph;
+  LPrepared: TGraphPreparedDomains;
+  LPrepReport: TGraphDomainPreparationReport;
+  LSearch: TGraphNegotiationOptions;
+  LCapture: TWfcMusicVoicesValidationReport;
+  LBaseSeed, LTrySeed: TGraphSeed;
+  LModelCount, LVoiceCount, LAttempt, I, J, K: Integer;
+  LLocal: TWfcMusicArrangementWide;
+  LFound: Boolean;
+  LVoice: TWfcMusicEnsembleFrame;
+begin
+  Result := False;
+  AReport := Default(TGraphNegotiationReport);
+  AGenerated := Default(TWfcMusicVoicesGenerated);
+  AFrames := nil;
+  AFailure := '';
+  if FVoices.Status = wmasCancelled then
+  begin
+    AFailure := 'cancelled';
+    Exit;
+  end;
+  LModelCount := WfcMusicVoicesModelCount(FConfig);
+  LVoiceCount := Length(FConfig.Voices);
+  if Length(FAnchorFrontier) <> LModelCount then
+    SetLength(FAnchorFrontier, LModelCount);
+  SetLength(LBounds, LModelCount);
+  for I := 0 to LModelCount - 1 do
+    if FAnchorHasPrev then
+      LBounds[I] := MakeWfcSequenceContinuingSegmentBoundary(FAnchorFrontier[I], False)
+    else
+      LBounds[I] := MakeWfcSequenceInitialSegmentBoundary(False);
+  LAllConstraints := FVoices.CopyConstraints;
+  LBaseSeed := WfcMusicArrangementSectionSeed(FOptions.Seed, FAnchorSegIndex);
+  try
+    for LAttempt := 0 to 15 do
+    begin
+      if FVoices.Status = wmasCancelled then
+      begin
+        AFailure := 'cancelled';
+        Exit;
+      end;
+      if LAttempt = 0 then
+        LTrySeed := LBaseSeed
+      else
+        LTrySeed := LBaseSeed xor Cardinal(Cardinal(LAttempt) * Cardinal($9E3779B9));
+      FSoftNudgeRelaxed := (LAttempt >= 8);
+      LGraph := BuildWfcMusicVoicesSegmentGraph(FConfig, APlanningCells, LTrySeed, LBounds);
+      try
+        for I := 0 to High(LAllConstraints) do
+        begin
+          LLocal := LAllConstraints[I].Position - FPlannedCells;
+          if (LLocal >= 0) and (LLocal < APlanningCells) then
+            IntersectSequenceAllowedTokens(
+              WfcMusicVoicesModelAt(FConfig, LAllConstraints[I].ModelIndex),
+              LGraph.PassGraph[LAllConstraints[I].ModelIndex], Integer(LLocal),
+              LAllConstraints[I].AllowedTokens);
+        end;
+        LGraph.SwitchToPass(WfcMusicVoicesPassLabel(0));
+        ConfigureVoiceDensity(FPlannedCells * FOptions.StepTicks, APlanningCells, LGraph);
+        if FVoices.Status = wmasCancelled then
+        begin
+          AFailure := 'cancelled';
+          Exit;
+        end;
+        if not LGraph.PrepareProjectedDomains(LPrepared, LPrepReport, AObserver) then
+        begin
+          AReport.Status := gnsContradiction;
+          AReport.FinalReport.Status := gssContradiction;
+          AReport.FinalReport.FailedPassIndex := LPrepReport.FailedPassIndex;
+          AFailure := 'projected-domain preparation found a contradiction in pass ' +
+            IntToStr(LPrepReport.FailedPassIndex) + ' at cell ' +
+            IntToStr(LPrepReport.FailedEntryIndex);
+          Exit;
+        end;
+        for I := 0 to High(LPrepared) do
+          for J := 0 to High(LPrepared[I].Cells) do
+            LGraph.PassGraph[I].SetAllowedValues(TGraphCoordinate(J), 0, 0,
+              LPrepared[I].Cells[J]);
+        LSearch := DefaultGraphNegotiationOptions;
+        LSearch.SolveOptions.MaxBacktracks := Max(FOptions.MaxBacktracks, 512);
+        if LAttempt < 12 then
+          LSearch.MaxPassBacktracks := Min(Max(FOptions.MaxPassBacktracks, 8), 8)
+        else
+          LSearch.MaxPassBacktracks := Max(FOptions.MaxPassBacktracks, 32);
+        if LGraph.TrySolveNegotiated(LSearch, AReport, AObserver) then
+        begin
+          if FVoices.Status = wmasCancelled then
+          begin
+            AFailure := 'cancelled';
+            Exit;
+          end;
+          if not CaptureSolvedWfcMusicVoices(FConfig, LGraph, LBounds, AGenerated, LCapture) then
+            raise EAudio.Create('invalid captured voices: ' + LCapture.Issue.Detail);
+          for I := 0 to High(LAllConstraints) do
+          begin
+            LLocal := LAllConstraints[I].Position - FPlannedCells;
+            if (LLocal < 0) or (LLocal >= APlanningCells) then Continue;
+            LFound := False;
+            for J := 0 to High(LAllConstraints[I].AllowedTokens) do
+              if LAllConstraints[I].AllowedTokens[J] =
+                  AGenerated.Layers[LAllConstraints[I].ModelIndex].Tokens[Integer(LLocal)] then
+                LFound := True;
+            if not LFound then
+              raise EAudio.Create('captured token violates a global constraint');
+          end;
+          for I := 0 to LModelCount - 1 do
+          begin
+            FAnchorFrontier[I] := AGenerated.Layers[I].StateIndices[ACellCount - 1];
+            SetLength(AGenerated.Layers[I].Tokens, ACellCount);
+            SetLength(AGenerated.Layers[I].StateIndices, ACellCount);
+          end;
+          FAnchorHasPrev := True;
+          Inc(FAnchorSegIndex);
+          SetLength(AFrames, ACellCount);
+          for I := 0 to ACellCount - 1 do
+          begin
+            SetLength(AFrames[I].Voices, LVoiceCount);
+            for K := 0 to LVoiceCount - 1 do
+            begin
+              LVoice := DecodeWfcMusicEnsembleFrame(AGenerated.Layers[K + 2].Tokens[I]);
+              AFrames[I].Voices[K] := LVoice.Voices[0];
+            end;
+          end;
+          Result := True;
+          Exit;
+        end
+        else
+          AFailure := 'finite segment search failed (status ' +
+            IntToStr(Ord(AReport.Status)) + ') at segment ' + IntToStr(FAnchorSegIndex);
+      finally
+        LGraph.Free;
+      end;
+    end;
+  finally
+    FSoftNudgeRelaxed := False;
+  end;
+end;
+
 function TInstrumentalMusicStream.PlanNextSegment(
   const AProgress: TWorkProgressCallback): TInstrumentalPendingSegment;
 var
   LBridge: TWfcSolveProgressBridge;
   LVoiceReport: TGraphNegotiationReport;
   LSegment: TWfcMusicVoicesSegment;
+  LAnchorGenerated: TWfcMusicVoicesGenerated;
+  LAnchorFailure: String;
   LMasks: TVoiceMasks;
   LMask: TWfcSequenceTokenConstraint;
   LProvider, I, J, LPlanningCells, LWindowCells, LCellCount: Integer;
@@ -806,8 +1661,74 @@ var
   LFrameCount, LFrameAt: Int64;
   LKnownProvider: Boolean;
   LHarmonyGen: TWfcGeneratedSequenceSegment;
+  LAnchorGen, LRhythmGen, LBassGen, LLeadGen: TWfcGeneratedSequenceSegment;
   LDomToken: String;
-  LDomCount, LCurCount, LShareThresh: Integer;
+  LDomCount, LCurCount, LShareThresh, LEnergyOffset: Integer;
+  LAnchorIdx, LLeadActiveInSeg: Integer;
+  procedure CheckVoicePingPong(const ATokens: TWfcModelTokens;
+    out AStuck: Boolean; var ATop0, ATop1: String);
+  var
+    U: TWfcModelTokens;
+    C: array of Integer;
+    Idx, Jdx, Best0, Best1, BestC0, BestC1, NonRest: Integer;
+    Found: Boolean;
+  begin
+    AStuck := False;
+    ATop0 := '';
+    ATop1 := '';
+    if Length(ATokens) < 8 then Exit;
+    U := nil;
+    C := nil;
+    NonRest := 0;
+    for Idx := 0 to High(ATokens) do
+    begin
+      if Pos(':r', ATokens[Idx]) > 0 then Continue;
+      Inc(NonRest);
+      Found := False;
+      for Jdx := 0 to High(U) do
+        if U[Jdx] = ATokens[Idx] then
+        begin
+          Inc(C[Jdx]);
+          Found := True;
+          Break;
+        end;
+      if not Found then
+      begin
+        SetLength(U, Length(U) + 1);
+        SetLength(C, Length(C) + 1);
+        U[High(U)] := ATokens[Idx];
+        C[High(C)] := 1;
+      end;
+    end;
+    if (NonRest < 8) or (Length(U) = 0) then Exit;
+    Best0 := -1; BestC0 := 0;
+    Best1 := -1; BestC1 := 0;
+    for Idx := 0 to High(U) do
+    begin
+      if C[Idx] > BestC0 then
+      begin
+        Best1 := Best0; BestC1 := BestC0;
+        Best0 := Idx; BestC0 := C[Idx];
+      end
+      else if C[Idx] > BestC1 then
+      begin
+        Best1 := Idx; BestC1 := C[Idx];
+      end;
+    end;
+    if (BestC0 + BestC1) * 100 >= NonRest * 75 then
+    begin
+      AStuck := True;
+      if Best0 >= 0 then ATop0 := U[Best0];
+      if Best1 >= 0 then ATop1 := U[Best1];
+    end;
+  end;
+  function LayerGenerated(const AModelIdx: Integer): TWfcGeneratedSequenceSegment;
+  begin
+    if FOwnedAnchor <> nil then
+      Result := LAnchorGenerated.Layers[AModelIdx]
+    else
+      Result := LSegment.CopyGenerated(AModelIdx);
+  end;
   procedure KeepProvider(const AKey: String; const AGenerated: TWfcGeneratedSequenceSegment);
   var LAt, LCell: Integer;
   begin
@@ -831,7 +1752,7 @@ begin
   LCellCount := Min(Int64(FOptions.SegmentCells), FTotalCells - FPlannedCells);
   ReportWork(AProgress, 'instrumental_stream_plan', wuItems, FPlannedCells, FTotalCells);
   LPlanningCells := LCellCount;
-  if (Length(FPolicies) > 0) or FHasFiniteContinuation then
+  if (Length(FPolicies) > 0) or FHasFiniteContinuation or (FOwnedAnchor <> nil) then
     LPlanningCells := Min(Int64(FVoiceLookaheadCells), FTotalCells - FPlannedCells);
   if FForm <> nil then
     LPlanningCells := FForm.ReadyLookaheadCells(FVoiceLookaheadCells);
@@ -887,18 +1808,58 @@ begin
   try
     FVoiceProgress := AProgress;
     LBridge := TWfcSolveProgressBridge.Create(AProgress);
-    if FVoices.Next(LSegment, LVoiceReport, LPlanningCells,
-        WfcSolveObserver(LBridge)) <> wmaspProduced then
-      raise EAudio.Create('Musical frontier cannot continue at cell ' + IntToStr(FPlannedCells) +
-        ', negotiation ' + IntToStr(Ord(LVoiceReport.Status)) + ', pass ' +
-        IntToStr(LVoiceReport.FinalReport.FailedPassIndex) + ': ' + FVoices.Failure);
-    FLastVoicePlanningCells := LSegment.PlanningCellCount;
-    LFrames := LSegment.CopyFrames;
+    if FOwnedAnchor <> nil then
+    begin
+      if not SolveAnchorSegment(LCellCount, LPlanningCells, WfcSolveObserver(LBridge),
+          LVoiceReport, LAnchorGenerated, LFrames, LAnchorFailure) then
+        raise EAudio.Create('Musical frontier cannot continue at cell ' + IntToStr(FPlannedCells) +
+          ', negotiation ' + IntToStr(Ord(LVoiceReport.Status)) + ', pass ' +
+          IntToStr(LVoiceReport.FinalReport.FailedPassIndex) + ': ' + LAnchorFailure);
+      FLastVoicePlanningCells := LPlanningCells;
+    end
+    else
+    begin
+      if FVoices.Next(LSegment, LVoiceReport, LPlanningCells,
+          WfcSolveObserver(LBridge)) <> wmaspProduced then
+        raise EAudio.Create('Musical frontier cannot continue at cell ' + IntToStr(FPlannedCells) +
+          ', negotiation ' + IntToStr(Ord(LVoiceReport.Status)) + ', pass ' +
+          IntToStr(LVoiceReport.FinalReport.FailedPassIndex) + ': ' + FVoices.Failure);
+      FLastVoicePlanningCells := LSegment.PlanningCellCount;
+      LFrames := LSegment.CopyFrames;
+    end;
     if FContextIndex >= 0 then
-      KeepProvider(MusicalContextPassName, LSegment.CopyGenerated(FContextIndex));
-    LHarmonyGen := LSegment.CopyGenerated(0);
+    begin
+      LAnchorGen := LayerGenerated(FContextIndex);
+      KeepProvider(MusicalContextPassName, LAnchorGen);
+      if FOwnedAnchor <> nil then
+      begin
+        if Length(LAnchorGen.StateIndices) > 0 then
+          FLastAnchorState := LAnchorGen.StateIndices[High(LAnchorGen.StateIndices)];
+        for I := 0 to High(LAnchorGen.Tokens) do
+        begin
+          LAnchorIdx := FOwnedAnchor.FindPublicToken(LAnchorGen.Tokens[I]);
+          if (LAnchorIdx >= 0) and (LAnchorIdx < Length(FAnchorMeta)) then
+          begin
+            if FAnchorMeta[LAnchorIdx].ChordKey <> '' then
+            begin
+              if FAnchorMeta[LAnchorIdx].ChordKey = FLastChordKey then
+                Inc(FLastChordRun)
+              else
+              begin
+                FRecentChordKeys[2] := FRecentChordKeys[1];
+                FRecentChordKeys[1] := FRecentChordKeys[0];
+                FRecentChordKeys[0] := FAnchorMeta[LAnchorIdx].ChordKey;
+                FLastChordKey := FAnchorMeta[LAnchorIdx].ChordKey;
+                FLastChordRun := 1;
+              end;
+            end;
+          end;
+        end;
+      end;
+    end;
+    LHarmonyGen := LayerGenerated(0);
     KeepProvider('harmony', LHarmonyGen);
-    if (FOptions.MaxSingleHarmonySharePercent >= 25) and
+    if (FOwnedAnchor = nil) and (FOptions.MaxSingleHarmonySharePercent >= 25) and
       (FOptions.MaxSingleHarmonySharePercent <= 95) and
       (Length(LHarmonyGen.Tokens) > 0) then
     begin
@@ -949,13 +1910,39 @@ begin
         FHeldHarmonyStrength := 0;
       end;
     end;
-    KeepProvider('rhythm', LSegment.CopyGenerated(1));
+    LRhythmGen := LayerGenerated(1);
+    KeepProvider('rhythm', LRhythmGen);
+    if (FOwnedAnchor <> nil) and (Length(LRhythmGen.StateIndices) > 0) then
+      FLastRhythmState := LRhythmGen.StateIndices[High(LRhythmGen.StateIndices)];
     for I := 0 to High(FRoleNames) do
-      KeepProvider(FRoleNames[I], LSegment.CopyGenerated(I + 2));
+    begin
+      if (FOwnedAnchor <> nil) and (I = 0) then
+      begin
+        LBassGen := LayerGenerated(I + 2);
+        KeepProvider(FRoleNames[I], LBassGen);
+        if Length(LBassGen.StateIndices) > 0 then
+          FLastBassState := LBassGen.StateIndices[High(LBassGen.StateIndices)];
+        CheckVoicePingPong(LBassGen.Tokens, FBassStuck, FStuckBassTokens[0], FStuckBassTokens[1]);
+      end
+      else if (FOwnedAnchor <> nil) and (I = 2) then
+      begin
+        LLeadGen := LayerGenerated(I + 2);
+        KeepProvider(FRoleNames[I], LLeadGen);
+        if Length(LLeadGen.StateIndices) > 0 then
+          FLastLeadState := LLeadGen.StateIndices[High(LLeadGen.StateIndices)];
+        LLeadActiveInSeg := 0;
+        for J := 0 to High(LLeadGen.Tokens) do
+          if Pos(':r', LLeadGen.Tokens[J]) = 0 then Inc(LLeadActiveInSeg);
+        FLastLeadActiveCount := LLeadActiveInSeg;
+        CheckVoicePingPong(LLeadGen.Tokens, FLeadStuck, FStuckLeadTokens[0], FStuckLeadTokens[1]);
+      end
+      else
+        KeepProvider(FRoleNames[I], LayerGenerated(I + 2));
+    end;
     for I := 0 to High(FDefinitions) do
     begin
-      LDrumTokens[I] := LSegment.CopyGenerated(FDrumModelIndices[I]).Tokens;
-      KeepProvider(FDefinitions[I].Name, LSegment.CopyGenerated(FDrumModelIndices[I]));
+      LDrumTokens[I] := LayerGenerated(FDrumModelIndices[I]).Tokens;
+      KeepProvider(FDefinitions[I].Name, LayerGenerated(FDrumModelIndices[I]));
     end;
     for I := 2 + Length(FRoleNames) to WfcMusicVoicesModelCount(FConfig) - 1 do
     begin
@@ -963,7 +1950,7 @@ begin
       for J := 0 to High(FDrumModelIndices) do
         LKnownProvider := LKnownProvider or (I = FDrumModelIndices[J]);
       if not LKnownProvider then
-        KeepProvider(WfcMusicVoicesPassLabel(FConfig, I), LSegment.CopyGenerated(I));
+        KeepProvider(WfcMusicVoicesPassLabel(FConfig, I), LayerGenerated(I));
     end;
   finally
     FVoiceProgress := nil;
@@ -1005,11 +1992,12 @@ begin
               attacks only after their actual ending prefix is committed. }
             LDecisions.Cells[LCell].Expression[I].GatePercent := 100;
           end;
-          if FForm <> nil then
+          LEnergyOffset := SectionEnergyOffsetAt(FPlannedCells + LCell);
+          if LEnergyOffset <> 0 then
           begin
             LDecisions.Cells[LCell].Expression[I].VelocityPercent :=
               Min(200, (LDecisions.Cells[LCell].Expression[I].VelocityPercent *
-              MapMusicalAffect(50 + FForm.EnergyOffsetAt(FPlannedCells + LCell),
+              MapMusicalAffect(50 + LEnergyOffset,
                 50, 50).VelocityPercent + 50) div 100);
           end;
         end;

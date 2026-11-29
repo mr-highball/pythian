@@ -156,8 +156,6 @@ begin
     LOptions.TailFrames := LEstimate.Int64s['tail_frames'];
     LOptions.TempoMicroseconds := AMaterial.TempoMicroseconds;
     LOptions.ContextBinding := AMaterial.ContextBinding;
-    if (AMaterial.Style = nil) and (ALearning <> nil) then
-      LOptions.MaxSingleHarmonySharePercent := 68;
     LExpression := nil;
     LPolicies := nil;
     LConfig := AMaterial.Config;
@@ -247,6 +245,7 @@ begin
     LMeta.Add('ticks_per_quarter', LOptions.TicksPerQuarter);
     LMeta.Add('step_ticks', LOptions.StepTicks);
     if (AMaterial.Context = nil) and (AMaterial.Style = nil) then LMeta.Add('context_binding', 'none')
+    else if AMaterial.ContextBinding = icbChordRhythm then LMeta.Add('context_binding', 'chord_rhythm')
     else if AMaterial.ContextBinding = icbAllRoles then LMeta.Add('context_binding', 'all_roles')
     else LMeta.Add('context_binding', 'driven_role');
     LMeta.Add('continuation_policy', 'require_structural_support_for_remaining_cells');

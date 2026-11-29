@@ -234,6 +234,13 @@ var
   LAllowed: Boolean;
   LAny: Boolean;
   LChanged: Boolean;
+  LIsAnchor: Boolean;
+  LAnchorConfig: TWfcMusicVoicesGraphConfig;
+  LPassProv, LStateIdx, LResetIdx: Integer;
+  LPassReset: Boolean;
+  LOrigStateKey: String;
+  LPassDomain, LPassVals: TGraphValues;
+  LPolicyMaskItem: TWfcSequenceTokenConstraint;
   function PolicySupportsDrumRhythm(const ADrum, ACell: Integer; const ARhythm: String): Boolean;
   var T, M, LAt: Integer; LHasDomain, LKeep: Boolean; LToken: String;
   begin
@@ -544,14 +551,21 @@ begin
   SetLength(LEditableProviders, Length(LModels));
   SetLength(LBoundaries, Length(LModels));
   SetLength(LSourceBoundaries, Length(LModels));
+  LIsAnchor := (AContext <> nil) and IsChordRhythmAnchorModel(AContext);
   if AContext <> nil then
   begin
     LModels[0] := AContext;
     LNames[0] := MusicalContextPassName;
-    LEditableProviders[0] := AEdit.Harmony or AEdit.Rhythm;
-    for LRole := 0 to High(ARoleNames) do
+    if LIsAnchor then
+      LEditableProviders[0] := AEdit.Harmony or
+        ((Length(AEdit.Parts) >= 2) and AEdit.Parts[1])
+    else
     begin
-      LEditableProviders[0] := LEditableProviders[0] or AEdit.Parts[LRole];
+      LEditableProviders[0] := AEdit.Harmony or AEdit.Rhythm;
+      for LRole := 0 to High(ARoleNames) do
+      begin
+        LEditableProviders[0] := LEditableProviders[0] or AEdit.Parts[LRole];
+      end;
     end;
   end;
   for LProvider := 0 to LNamedCount - 1 do
@@ -651,16 +665,23 @@ begin
       RequireCaptured(0, 1);
       for LCell := 0 to High(ABefore.Cells) do
       begin
-        LContextMasks := BindMusicalContextTokens([ABefore.Providers[0].Tokens[LCell]],
-          Length(ARoleNames), nil, True);
+        if LIsAnchor then
+          LContextMasks := BindChordRhythmAnchorTokens([ABefore.Providers[0].Tokens[LCell]],
+            Length(ARoleNames), nil)
+        else
+          LContextMasks := BindMusicalContextTokens([ABefore.Providers[0].Tokens[LCell]],
+            Length(ARoleNames), nil, True);
         for LIndex := 0 to LNamedCount - 1 do
         begin
+          if Length(LContextMasks[LIndex]) = 0 then Continue;
           Need(LContextMasks[LIndex][0].AllowedTokens[0] =
             ABefore.Providers[LOffset + LIndex].Tokens[LCell],
             'Recorded context differs from the accepted musical parts');
         end;
       end;
       FreeAndNil(LGraph);
+      if not LIsAnchor then
+      begin
       OpenSequence(0, True);
       LOneCellControls := CompileInstrumentalControls(AConfig, 1, AEdit.Tonic,
         AEdit.TonicBias, AEdit.Controls, nil, AProgress);
@@ -725,6 +746,7 @@ begin
       end;
       RestorePreferences;
       FreeAndNil(LGraph);
+      end;
     end;
 
     AReport.Group := 'saved pitched parts';
@@ -761,6 +783,150 @@ begin
     end;
     FreeAndNil(LGraph);
     AReport.Group := 'pitched parts';
+    if LIsAnchor then
+    begin
+      { Solve chord-rhythm anchor and all pitched voices in one joint negotiated
+        WFC graph so anchor rhythm/chord choices backtrack against bass/lead
+        boundaries instead of failing blindly in a separate upstream pass. }
+      LAnchorConfig := AttachChordRhythmAnchorGraph(AConfig, AContext, AProgress);
+      SetLength(LVoiceBoundaries, LNamedCount + 1);
+      for LIndex := 0 to LNamedCount - 1 do
+        LVoiceBoundaries[LIndex] := LBoundaries[LOffset + LIndex];
+      LVoiceBoundaries[LNamedCount] := LBoundaries[0];
+      LGraph := BuildWfcMusicVoicesSegmentGraph(LAnchorConfig, Length(ABefore.Cells), AEdit.Seed,
+        LVoiceBoundaries, WfcPreparationWorkObserver(LBridge));
+      LRoots := nil;
+      if LEditableProviders[0] then
+        AddRoot(LRoots, LGraph.PassGraph[LNamedCount].CurrentPass);
+      for LIndex := 0 to LNamedCount - 1 do
+        if LEditableProviders[LOffset + LIndex] then
+          AddRoot(LRoots, LGraph.PassGraph[LIndex].CurrentPass);
+      for LIndex := LNamedCount + 1 to LGraph.TotalPassCount - 1 do
+        AddRoot(LRoots, LGraph.PassGraph[LIndex].CurrentPass);
+      LResetPasses := nil;
+      if Length(LRoots) > 0 then
+        LGraph.ResolveRegenerationScope(LRoots, LCanonicalRoots, LResetPasses);
+      LAssignments := LGraph.CaptureAssignments(MaximumLayerStateCells,
+        MaximumSessionSnapshotTextUnits, LBridge.SolveObserver());
+      SetLength(LKeys, LNamedCount + 1);
+      for LIndex := 0 to LNamedCount do
+      begin
+        if LIndex < LNamedCount then LPassProv := LOffset + LIndex else LPassProv := 0;
+        LKeys[LIndex] := LGraph.PassGraph[LIndex].CopyRegisteredValues;
+        Need(Length(LKeys[LIndex]) = LModels[LPassProv].StateCount,
+          'Retained model differs from registered latent states');
+        LPassReset := False;
+        for LResetIdx in LResetPasses do
+          LPassReset := LPassReset or (LIndex = LResetIdx);
+        if LPassReset then Continue;
+        for LCell := 0 to High(ABefore.Cells) do
+        begin
+          LAssignments.Passes[LIndex].Cells[LCell].Value :=
+            LKeys[LIndex][ABefore.Providers[LPassProv].States[LCell]];
+          LAssignments.Passes[LIndex].Cells[LCell].Empty := False;
+          LAssignments.Passes[LIndex].Cells[LCell].Generated := True;
+        end;
+      end;
+      LGraph.RestoreAssignments(LAssignments, MaximumLayerStateCells,
+        MaximumSessionSnapshotTextUnits, LBridge.SolveObserver());
+      for LIndex := 0 to LNamedCount do
+      begin
+        if LIndex < LNamedCount then LPassProv := LOffset + LIndex else LPassProv := 0;
+        LPass := LGraph.PassGraph[LIndex];
+        if LPassProv < Length(LPolicyMasks) then
+          for LPolicyMaskItem in LPolicyMasks[LPassProv] do
+            IntersectSequenceAllowedTokens(LModels[LPassProv], LPass,
+              LPolicyMaskItem.Position, LPolicyMaskItem.AllowedTokens);
+        for LCell := 0 to High(ABefore.Cells) do
+        begin
+          if LEditableCells[LCell] and LEditableProviders[LPassProv] then Continue;
+          LOrigStateKey := LKeys[LIndex][ABefore.Providers[LPassProv].States[LCell]];
+          LPassDomain := LPass.CopyAllowedValues(LCell, 0, 0);
+          LPassVals := nil;
+          if not LPass.HasAllowedValues(LCell, 0, 0) or ContainsGraphValue(LPassDomain, LOrigStateKey) then
+            LPassVals := [LOrigStateKey];
+          LPass.SetAllowedValues(LCell, 0, 0, LPassVals);
+        end;
+        if LKeepNext then
+        begin
+          LCell := High(ABefore.Cells);
+          LPassDomain := LPass.CopyAllowedValues(LCell, 0, 0);
+          LPassVals := nil;
+          for LStateIdx := 0 to LModels[LPassProv].StateCount - 1 do
+          begin
+            if LModels[LPassProv].StatesCompatible(LStateIdx,
+              AEdges.SourceNext.Providers[LPassProv].States[0]) and
+              (not LPass.HasAllowedValues(LCell, 0, 0) or
+                ContainsGraphValue(LPassDomain, LKeys[LIndex][LStateIdx])) then
+            begin
+              SetLength(LPassVals, Length(LPassVals) + 1);
+              LPassVals[High(LPassVals)] := LKeys[LIndex][LStateIdx];
+            end;
+          end;
+          LPass.SetAllowedValues(LCell, 0, 0, LPassVals);
+        end;
+      end;
+      // Preserve drum rhythm compatibility on the shared rhythm pass (1)
+      if Length(ADrums) > 0 then
+      begin
+        for LCell := 0 to High(ABefore.Cells) do
+        begin
+          LTokens := nil;
+          for LToken := 0 to AConfig.RhythmModel.PublicTokenCount - 1 do
+          begin
+            LAllowed := True;
+            for LIndex := 0 to High(ADrums) do
+            begin
+              if not LEditableProviders[LDrumOffset + LIndex] then
+                LAllowed := LAllowed and ContainsToken(AllowedPercussionRhythms(AConfig.RhythmModel,
+                  ADrums[LIndex], ABefore.Providers[LDrumOffset + LIndex].Tokens[LCell]),
+                  AConfig.RhythmModel.PublicTokenAt(LToken))
+              else
+                LAllowed := LAllowed and PolicySupportsDrumRhythm(LIndex, LCell,
+                  AConfig.RhythmModel.PublicTokenAt(LToken));
+            end;
+            if LAllowed then AddToken(LTokens, AConfig.RhythmModel.PublicTokenAt(LToken));
+          end;
+          IntersectSequenceAllowedTokens(AConfig.RhythmModel, LGraph.PassGraph[1], LCell, LTokens);
+        end;
+      end;
+      for LIndex := 0 to LNamedCount - 1 do
+      begin
+        LPass := LGraph.PassGraph[LIndex];
+        LProvider := LOffset + LIndex;
+        for LCell := 0 to High(ABefore.Cells) do
+        begin
+          if LEditableCells[LCell] and LEditableProviders[LProvider] and
+            (LIndex < Length(LCompiled.Masks)) then
+          begin
+            LMask := LCompiled.Masks[LIndex];
+            for LCount := 0 to High(LMask) do
+              if LMask[LCount].Position = LCell then
+                IntersectSequenceAllowedTokens(LModels[LProvider], LPass, LCell,
+                  LMask[LCount].AllowedTokens);
+          end;
+        end;
+        if LIndex < Length(LCompiled.Preferences) then
+          ApplyPreferences(LIndex, LCompiled.Preferences[LIndex]);
+      end;
+      LOneCellControls := CompileInstrumentalControls(AConfig, 1, AEdit.Tonic,
+        AEdit.TonicBias, AEdit.Controls, nil, AProgress);
+      LProjected := ProjectInstrumentalContextControls(AContext, Length(ARoleNames),
+        LOneCellControls, AProgress);
+      LProvider := 0;
+      ApplyPreferences(LNamedCount, LProjected.Preferences);
+      if Length(LRoots) > 0 then
+        if not Regenerate(LRoots) then Exit;
+      RestorePreferences;
+      Need(CaptureSolvedWfcMusicVoices(LAnchorConfig, LGraph, LVoiceBoundaries, LGenerated,
+        LProof, WfcPreparationWorkObserver(LBridge)), 'Edited pitched parts failed independent musical validation');
+      KeepSequence(0, LGenerated.Layers[LNamedCount]);
+      for LIndex := 0 to LNamedCount - 1 do
+        KeepSequence(LOffset + LIndex, LGenerated.Layers[LIndex]);
+      FreeAndNil(LGraph);
+    end
+    else
+    begin
     for LIndex := 0 to LNamedCount - 1 do
       LVoiceBoundaries[LIndex] := LBoundaries[LOffset + LIndex];
     LGraph := BuildWfcMusicVoicesSegmentGraph(AConfig, Length(ABefore.Cells), AEdit.Seed,
@@ -831,6 +997,7 @@ begin
       KeepSequence(LOffset + LIndex, LGenerated.Layers[LIndex]);
     end;
     FreeAndNil(LGraph);
+    end;
 
     for LIndex := 0 to High(ADrums) do
     begin

@@ -458,7 +458,7 @@ begin
       LDrums := LCorpus.CopyPercussion(StudioInstrumentalRate);
       for LRole := 0 to 2 do LDrums[LRole].OutputBus := LRole + 3;
       LStreamMaterial.Corpus := LCorpus;
-      LStreamMaterial.ContextBinding := icbAllRoles;
+      LStreamMaterial.ContextBinding := icbChordRhythm;
       LStreamMaterial.TempoMicroseconds := LTempo;
       LStreamMaterial.Reference := LReferenceMaterial;
       LStreamMaterial.HasSound := LPlaylistHasSound;
