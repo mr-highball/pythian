@@ -104,6 +104,82 @@ begin
   Result := TAudioClip.Create(ASr, 2, S);
 end;
 
+function MakeFuzzRockRiff(const ASr, ASeconds: Integer; const ABpm: Double): TAudioClip;
+var
+  N, I, LStep: Integer;
+  S: TAudioSamples;
+  T, LBeatSec, LPhase, LEnv, LRoot, LRaw, LClip, LCym, LPink: Double;
+  LState: Cardinal;
+begin
+  N := ASr * ASeconds;
+  SetLength(S, N * 2);
+  LBeatSec := 60.0 / ABpm;
+  LState := $12345678;
+  LPink := 0.0;
+  for I := 0 to N - 1 do
+  begin
+    T := I / ASr;
+    LStep := Trunc(T / LBeatSec);
+    LPhase := (T - LStep * LBeatSec) / LBeatSec;
+    LEnv := Exp(-LPhase * 2.1);
+    case LStep mod 4 of
+      0: LRoot := 110.0;
+      1: LRoot := 130.81;
+      2: LRoot := 146.83;
+    else
+      LRoot := 98.0;
+    end;
+    { Saturated power-chord mid wall (root + 5th + octave + 2nd/3rd harmonics clipped hard) }
+    LRaw := LEnv * (
+      0.55 * Sin(2 * Pi * LRoot * 2.0 * T) +
+      0.45 * Sin(2 * Pi * LRoot * 3.0 * T) +
+      0.38 * Sin(2 * Pi * LRoot * 4.0 * T) +
+      0.30 * Sin(2 * Pi * LRoot * 6.0 * T) +
+      0.24 * Sin(2 * Pi * LRoot * 9.0 * T) +
+      0.18 * Sin(2 * Pi * LRoot * 13.0 * T));
+    LClip := (Exp(2 * LRaw * 4.5) - 1.0) / (Exp(2 * LRaw * 4.5) + 1.0);
+    { Add broadband cymbal wash noise }
+    LState := LState xor (LState shl 13);
+    LState := LState xor (LState shr 17);
+    LState := LState xor (LState shl 5);
+    LCym := ((LState / 4294967295.0) * 2.0 - 1.0) * 0.24;
+    LPink := LPink + 0.15 * (LCym - LPink);
+    LCym := LCym - LPink; // high-passed bronze cymbal wash
+    S[I * 2] := 0.55 * LClip + 0.34 * LCym;
+    S[I * 2 + 1] := 0.55 * LClip + 0.24 * LCym;
+  end;
+  Result := TAudioClip.Create(ASr, 2, S);
+end;
+
+function MakeCleanPluckedAcoustic(const ASr, ASeconds: Integer; const ABpm: Double): TAudioClip;
+const
+  CNotes: array[0..3] of Double = (220.0, 261.63, 329.63, 392.0);
+var
+  N, I, LStep: Integer;
+  S: TAudioSamples;
+  T, LBeatSec, LPhase, LEnv, LF, LPlk: Double;
+begin
+  N := ASr * ASeconds;
+  SetLength(S, N * 2);
+  LBeatSec := 60.0 / ABpm;
+  for I := 0 to N - 1 do
+  begin
+    T := I / ASr;
+    LStep := Trunc(T / LBeatSec);
+    LPhase := (T - LStep * LBeatSec) / LBeatSec;
+    { Crisp rapid pluck attack decaying sharply over 120ms }
+    LEnv := Exp(-LPhase * 7.5);
+    LF := CNotes[LStep mod 4];
+    LPlk := LEnv * (
+      0.55 * Sin(2 * Pi * LF * T) +
+      0.26 * Sin(2 * Pi * LF * 2.0 * T) * Exp(-LPhase * 3.0) +
+      0.12 * Sin(2 * Pi * LF * 3.0 * T) * Exp(-LPhase * 6.0));
+    S[I * 2] := LPlk;
+    S[I * 2 + 1] := LPlk * 0.94;
+  end;
+  Result := TAudioClip.Create(ASr, 2, S);
+end;
+
 function MakeSilence(const ASr, ASeconds: Integer): TAudioClip;
 var
   S: TAudioSamples;
@@ -113,12 +189,14 @@ begin
 end;
 
 var
-  LPad, LArp, LSil: TAudioClip;
-  PPad, PPad2, PArp, PSil, PBlend: TAcousticProfile;
+  LPad, LArp, LRock, LClean, LSil: TAudioClip;
+  PPad, PPad2, PArp, PRock, PClean, PSil, PBlend: TAcousticProfile;
   LArr: TAcousticProfiles;
 begin
   LPad := MakeDarkSlowPad(24000, 8);
   LArp := MakeBrightArp16(24000, 8, 96.0);
+  LRock := MakeFuzzRockRiff(24000, 8, 108.0);
+  LClean := MakeCleanPluckedAcoustic(24000, 8, 96.0);
   LSil := MakeSilence(24000, 4);
   try
     PSil := MeasureAcousticProfile(LSil, 500000);
@@ -133,8 +211,16 @@ begin
     PArp := MeasureAcousticProfile(LArp, Round(60000000 / 96.0));
     Require(PArp.Valid, 'Bright 16th arp must produce a valid profile');
 
+    PRock := MeasureAcousticProfile(LRock, Round(60000000 / 108.0));
+    Require(PRock.Valid, 'Fuzz rock riff must produce a valid profile');
+
+    PClean := MeasureAcousticProfile(LClean, Round(60000000 / 96.0));
+    Require(PClean.Valid, 'Clean plucked acoustic must produce a valid profile');
+
     WriteLn('DarkPad: ', AcousticProfileSummary(PPad));
     WriteLn('Arp16:   ', AcousticProfileSummary(PArp));
+    WriteLn('RockFuzz:', AcousticProfileSummary(PRock));
+    WriteLn('CleanPlk:', AcousticProfileSummary(PClean));
 
     Require(PArp.Brightness01 > PPad.Brightness01 + 0.35,
       'Bright arp must score much brighter than dark sub pad');
@@ -149,6 +235,19 @@ begin
     Require(PPad.StereoWidth01 > PArp.StereoWidth01 + 0.10,
       'Stereo detuned pad must exceed centered mono-like stereo mix');
 
+    Require(PRock.GuitarFuzz01 > PPad.GuitarFuzz01 + 0.30,
+      'Fuzz rock riff must score much higher GuitarFuzz01 than dark sub pad');
+    Require(PRock.CymbalWash01 > PPad.CymbalWash01 + 0.25,
+      'Fuzz rock riff with cymbal noise must score higher CymbalWash01 than dark pad');
+    Require(PRock.TimbreFamily = atfRockGuitar,
+      'Fuzz rock riff must propose atfRockGuitar');
+    Require(PClean.Pluckiness01 > PPad.Pluckiness01 + 0.25,
+      'Clean plucked acoustic must score much higher Pluckiness01 than sustained pad');
+    Require(PClean.TimbreFamily = atfCleanPlucked,
+      'Clean plucked acoustic must propose atfCleanPlucked');
+    Require(PArp.TimbreFamily = atfElectronicSynth,
+      'Bright 16th arp must propose atfElectronicSynth');
+
     SetLength(LArr, 2);
     LArr[0] := PPad;
     LArr[1] := PArp;
@@ -160,6 +259,8 @@ begin
     WriteLn('PASS: pythian.tests.acoustic.profile');
   finally
     LSil.Free;
+    LClean.Free;
+    LRock.Free;
     LArp.Free;
     LPad.Free;
   end;

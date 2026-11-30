@@ -36,7 +36,7 @@ uses
 type
   TPercussionKind = (pkKick, pkSnare, pkClosedHat, pkOpenHat, pkClap,
     pkTom, pkRim, pkRide);
-  TPercussionCharacter = (pcStandard, pcRichStudio);
+  TPercussionCharacter = (pcStandard, pcRichStudio, pcLiveRock);
   TPercussionSettings = record
     Kind: TPercussionKind;
     Gain: Double;
@@ -228,6 +228,17 @@ begin
       SetLength(LZones, 1);
     end;
   end
+  else if ASettings.Character = pcLiveRock then
+  begin
+    case ASettings.Kind of
+      pkKick: SetLength(LZones, 2);
+      pkSnare: SetLength(LZones, 3);
+      pkClosedHat, pkOpenHat, pkRide: SetLength(LZones, 5);
+      pkClap, pkRim: SetLength(LZones, 2);
+    else
+      SetLength(LZones, 1);
+    end;
+  end
   else if ASettings.Kind in [pkSnare, pkClap, pkRim, pkRide] then
   begin
     SetLength(LZones, 2);
@@ -244,33 +255,85 @@ begin
     LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.8;
     LVoice.Envelope.SustainLevel := 0.01;
     LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds;
-    if (ASettings.Character = pcRichStudio) and (ASettings.Kind = pkKick) and (LIndex = 1) then
+    if (ASettings.Character in [pcRichStudio, pcLiveRock]) and (ASettings.Kind = pkKick) and (LIndex = 1) then
     begin
-      { Crisp beater attack click transient layered over deep kick sub body }
+      { Beater transient: tight click for studio, punchy wooden felt slap for live rock kit }
       LVoice.Shape := wsNoise;
       LVoice.FilterModel := vfmBiquad;
       LVoice.BiquadKind := bkBandPass;
-      LVoice.BiquadQ := 1.2;
-      LVoice.CutoffHz := Min(2400, ASampleRate * 0.36);
-      LVoice.Gain := ASettings.Gain * 0.24;
-      LVoice.Envelope.AttackSeconds := 0.0005;
-      LVoice.Envelope.DecaySeconds := 0.011;
-      LVoice.Envelope.SustainLevel := 0.0;
-      LVoice.Envelope.ReleaseSeconds := 0.006;
+      if ASettings.Character = pcLiveRock then
+      begin
+        LVoice.BiquadQ := 1.05;
+        LVoice.CutoffHz := Min(2150, ASampleRate * 0.36);
+        LVoice.Gain := ASettings.Gain * 0.36;
+        LVoice.Envelope.AttackSeconds := 0.0005;
+        LVoice.Envelope.DecaySeconds := 0.016;
+        LVoice.Envelope.SustainLevel := 0.0;
+        LVoice.Envelope.ReleaseSeconds := 0.009;
+      end
+      else
+      begin
+        LVoice.BiquadQ := 1.2;
+        LVoice.CutoffHz := Min(2400, ASampleRate * 0.36);
+        LVoice.Gain := ASettings.Gain * 0.24;
+        LVoice.Envelope.AttackSeconds := 0.0005;
+        LVoice.Envelope.DecaySeconds := 0.011;
+        LVoice.Envelope.SustainLevel := 0.0;
+        LVoice.Envelope.ReleaseSeconds := 0.006;
+      end;
     end
-    else if (ASettings.Character = pcRichStudio) and (ASettings.Kind = pkSnare) and (LIndex = 2) then
+    else if (ASettings.Character in [pcRichStudio, pcLiveRock]) and (ASettings.Kind = pkSnare) and (LIndex = 2) then
     begin
-      { Crisp high-band snare wire crack/sizzle layer }
+      { Crisp high-band snare wire crack/rattle layer }
       LVoice.Shape := wsNoise;
       LVoice.FilterModel := vfmBiquad;
       LVoice.BiquadKind := bkHighPass;
-      LVoice.BiquadQ := 0.9;
-      LVoice.CutoffHz := Min(4200, ASampleRate * 0.38);
-      LVoice.Gain := ASettings.Gain * 0.34;
-      LVoice.Envelope.AttackSeconds := 0.0006;
-      LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.58;
+      LVoice.BiquadQ := 0.85;
+      if ASettings.Character = pcLiveRock then
+      begin
+        LVoice.CutoffHz := Min(3450, ASampleRate * 0.38);
+        LVoice.Gain := ASettings.Gain * 0.44;
+        LVoice.Envelope.AttackSeconds := 0.0006;
+        LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.72;
+        LVoice.Envelope.SustainLevel := 0.0;
+        LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.75;
+      end
+      else
+      begin
+        LVoice.CutoffHz := Min(4200, ASampleRate * 0.38);
+        LVoice.Gain := ASettings.Gain * 0.34;
+        LVoice.Envelope.AttackSeconds := 0.0006;
+        LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.58;
+        LVoice.Envelope.SustainLevel := 0.0;
+        LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.6;
+      end;
+    end
+    else if (ASettings.Character = pcLiveRock) and
+            (ASettings.Kind in [pkClosedHat, pkOpenHat, pkRide]) and (LIndex >= 1) then
+    begin
+      { Subtle hammered bronze cymbal overtone undertone (avoids ringing cowbell resonance) }
+      LVoice.Shape := wsSquare;
+      LVoice.OscillatorQuality := oqPolynomial;
+      LVoice.FilterModel := vfmBiquad;
+      LVoice.BiquadKind := bkHighPass;
+      LVoice.BiquadQ := 0.85;
+      LVoice.CutoffHz := Min(3800.0, ASampleRate * 0.38);
+      LVoice.Gain := ASettings.Gain * 0.042;
+      LVoice.Envelope.AttackSeconds := 0.0015;
+      LVoice.Envelope.DecaySeconds := Max(0.18, ASettings.GateSeconds * 1.25);
       LVoice.Envelope.SustainLevel := 0.0;
-      LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.6;
+      LVoice.Envelope.ReleaseSeconds := Max(0.10, ASettings.ReleaseSeconds * 1.45);
+      SetLength(LPoints, 1);
+      LPoints[0] := Default(TAutomationPoint);
+      case LIndex of
+        1: LPoints[0].Value := Min(ASampleRate * 0.30, 1485.0);
+        2: LPoints[0].Value := Min(ASampleRate * 0.33, 2218.0);
+        3: LPoints[0].Value := Min(ASampleRate * 0.36, 3384.0);
+      else
+        LPoints[0].Value := Min(ASampleRate * 0.39, 5042.0);
+      end;
+      FCurves[LIndex] := TAutomationCurve.Create(LPoints);
+      LVoice.Automation.FrequencyHz := FCurves[LIndex];
     end
     else if (ASettings.Character = pcRichStudio) and (ASettings.Kind in [pkClosedHat, pkOpenHat]) and (LIndex >= 1) then
     begin
@@ -307,27 +370,55 @@ begin
       if ASettings.Kind = pkKick then
       begin
         SetLength(LPoints, 3);
-        if ASettings.Character = pcRichStudio then
-          LPoints[0].Value := ASettings.ToneHz * 3.4
+        if ASettings.Character = pcLiveRock then
+        begin
+          { Woody acoustic kick head thump (tighter decay, natural drum pitch drop) }
+          LPoints[0].Value := ASettings.ToneHz * 2.95;
+          LPoints[0].Transition := atExponential;
+          LPoints[1].Frame := Max(1, Round(ASampleRate * 0.015));
+          LPoints[1].Value := ASettings.ToneHz * 1.28;
+          LPoints[1].Transition := atExponential;
+          LPoints[2].Frame := Max(LPoints[1].Frame + 1, Round(ASampleRate * 0.068));
+          LPoints[2].Value := ASettings.ToneHz;
+          LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.72, 0.115);
+          LVoice.Envelope.SustainLevel := 0.0;
+        end
         else
-          LPoints[0].Value := ASettings.ToneHz * 3;
-        LPoints[0].Transition := atExponential;
-        LPoints[1].Frame := Max(1, Round(ASampleRate * 0.012));
-        LPoints[1].Value := ASettings.ToneHz * 1.35;
-        LPoints[1].Transition := atExponential;
-        LPoints[2].Frame := Max(LPoints[1].Frame + 1, Round(ASampleRate * 0.075));
-        LPoints[2].Value := ASettings.ToneHz;
+        begin
+          if ASettings.Character = pcRichStudio then
+            LPoints[0].Value := ASettings.ToneHz * 3.4
+          else
+            LPoints[0].Value := ASettings.ToneHz * 3;
+          LPoints[0].Transition := atExponential;
+          LPoints[1].Frame := Max(1, Round(ASampleRate * 0.012));
+          LPoints[1].Value := ASettings.ToneHz * 1.35;
+          LPoints[1].Transition := atExponential;
+          LPoints[2].Frame := Max(LPoints[1].Frame + 1, Round(ASampleRate * 0.075));
+          LPoints[2].Value := ASettings.ToneHz;
+        end;
       end
-      else if (ASettings.Kind = pkSnare) and (ASettings.Character = pcRichStudio) then
+      else if (ASettings.Kind = pkSnare) and (ASettings.Character in [pcRichStudio, pcLiveRock]) then
       begin
-        { Tuned snare shell pitch-drop transient (head thwack -> resonant body) }
+        { Tuned snare shell pitch-drop transient (stronger maple/brass body on live rock) }
         SetLength(LPoints, 2);
-        LPoints[0].Value := Min(ASampleRate * 0.25, ASettings.ToneHz * 1.68);
-        LPoints[0].Transition := atExponential;
-        LPoints[1].Frame := Max(1, Round(ASampleRate * 0.024));
-        LPoints[1].Value := ASettings.ToneHz;
-        LVoice.Gain := ASettings.Gain * 0.42;
-        LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.62, 0.065);
+        if ASettings.Character = pcLiveRock then
+        begin
+          LPoints[0].Value := Min(ASampleRate * 0.25, ASettings.ToneHz * 1.82);
+          LPoints[0].Transition := atExponential;
+          LPoints[1].Frame := Max(1, Round(ASampleRate * 0.019));
+          LPoints[1].Value := ASettings.ToneHz;
+          LVoice.Gain := ASettings.Gain * 0.56;
+          LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.72, 0.078);
+        end
+        else
+        begin
+          LPoints[0].Value := Min(ASampleRate * 0.25, ASettings.ToneHz * 1.68);
+          LPoints[0].Transition := atExponential;
+          LPoints[1].Frame := Max(1, Round(ASampleRate * 0.024));
+          LPoints[1].Value := ASettings.ToneHz;
+          LVoice.Gain := ASettings.Gain * 0.42;
+          LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.62, 0.065);
+        end;
         LVoice.Envelope.SustainLevel := 0.0;
       end
       else if ASettings.Kind = pkTom then
@@ -356,10 +447,24 @@ begin
       LVoice.FilterKind := fkHighPass;
       LVoice.FilterModel := vfmBiquad;
       LVoice.BiquadKind := bkHighPass;
-      if ASettings.Kind = pkOpenHat then
-        LVoice.BiquadQ := 1.1;
-      if ASettings.Character = pcRichStudio then
-        LVoice.Gain := ASettings.Gain * 0.62;
+      if ASettings.Character = pcLiveRock then
+      begin
+        { Warm acoustic hammered bronze crash / ride / sloshy open-hat wash }
+        LVoice.BiquadQ := 0.65;
+        LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.62, 3400.0), ASampleRate * 0.40);
+        LVoice.Gain := ASettings.Gain * 0.82;
+        LVoice.Envelope.AttackSeconds := 0.0015;
+        LVoice.Envelope.DecaySeconds := Max(0.24, ASettings.GateSeconds * 1.65);
+        LVoice.Envelope.SustainLevel := 0.0;
+        LVoice.Envelope.ReleaseSeconds := Max(0.14, ASettings.ReleaseSeconds * 1.90);
+      end
+      else
+      begin
+        if ASettings.Kind = pkOpenHat then
+          LVoice.BiquadQ := 1.1;
+        if ASettings.Character = pcRichStudio then
+          LVoice.Gain := ASettings.Gain * 0.62;
+      end;
     end
     else if ASettings.Kind = pkClap then
     begin

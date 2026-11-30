@@ -1855,7 +1855,7 @@ end;
 procedure TStudioLearnWorkbench.ResolveStartingPalette(const AItems: array of TQueueEntry;
   out ABass, AChords, ALead: String; out ALevels: TJSArray);
 var
-  LPal, LHint: String;
+  LPal: String;
   LSel: TJSHTMLSelectElement;
 begin
   LPal := 'auto';
@@ -1865,40 +1865,32 @@ begin
 
   if LPal = 'auto' then
   begin
-    LHint := '';
-    if Length(AItems) > 0 then
-      LHint := LowerCase(AItems[0].Categories + ' ' + AItems[0].Title);
-    if (Pos('chill', LHint) > 0) or (Pos('synthwave', LHint) > 0) or
-       (Pos('dream', LHint) > 0) or (Pos('vapor', LHint) > 0) then
-      LPal := 'chillwave'
-    else if (Pos('lofi', LHint) > 0) or (Pos('lo-fi', LHint) > 0) or
-            (Pos('chillhop', LHint) > 0) or (Pos('jazz', LHint) > 0) then
-      LPal := 'lofi'
-    else if (Pos('stoner', LHint) > 0) or (Pos('rock', LHint) > 0) or
-            (Pos('metal', LHint) > 0) or (Pos('fuzz', LHint) > 0) or
-            (Pos('doom', LHint) > 0) then
-      LPal := 'stoner'
-    else if (Pos('ambient', LHint) > 0) or (Pos('drone', LHint) > 0) or
-            (Pos('pad', LHint) > 0) or (Pos('space', LHint) > 0) then
-      LPal := 'ambient'
-    else
-      LPal := 'mixer';
-  end;
-
-  if LPal = 'chillwave' then
+    { Pure-DSP Audio-Driven Instrument Proposal (Experimental):
+      Native worker measures the actual audio slice (Pluckiness, Guitar/Amp Wall,
+      Cymbal Wash, Sub-Weight, Grit, Sub-Beat Drive) and selects matching
+      instruments, drum kit, and amp/cab vs synth FX racks — zero tag guessing! }
+    ABass := 'auto'; AChords := 'auto'; ALead := 'auto';
+    ALevels := TJSArray.new(86, 82, 74, 86, 80, 56);
+  end
+  else if LPal = 'stoner' then
+  begin
+    ABass := 'picked-rock-bass'; AChords := 'crunch-guitar'; ALead := 'fuzz-guitar';
+    ALevels := TJSArray.new(88, 84, 78, 88, 84, 62);
+  end
+  else if LPal = 'clean_guitar' then
+  begin
+    ABass := 'picked-rock-bass'; AChords := 'clean-guitar'; ALead := 'plucked-string';
+    ALevels := TJSArray.new(84, 84, 72, 82, 76, 52);
+  end
+  else if LPal = 'chillwave' then
   begin
     ABass := 'analog-bass'; AChords := 'unison-pad'; ALead := 'soft-lead';
     ALevels := TJSArray.new(84, 84, 62, 86, 78, 38);
   end
   else if LPal = 'lofi' then
   begin
-    ABass := 'sub-bass'; AChords := 'lofi-keys'; ALead := 'electric-piano';
-    ALevels := TJSArray.new(82, 86, 60, 70, 64, 34);
-  end
-  else if LPal = 'stoner' then
-  begin
-    ABass := 'analog-bass'; AChords := 'unison-pad'; ALead := 'acid-lead';
-    ALevels := TJSArray.new(88, 76, 66, 82, 72, 46);
+    ABass := 'sub-bass'; AChords := 'lofi-keys'; ALead := 'clean-guitar';
+    ALevels := TJSArray.new(82, 86, 66, 70, 64, 38);
   end
   else if LPal = 'ambient' then
   begin
@@ -2456,6 +2448,12 @@ begin
   SetSlider('mg-ac-grit', JNum(LAc, 'grit', 0.25));
   SetSlider('mg-ac-drive', JNum(LAc, 'sub_beat_drive', 0.30));
   SetSlider('mg-ac-bassp', JNum(LAc, 'bass_pulse', 0.35));
+  SetSlider('mg-ac-pluck', JNum(LAc, 'pluckiness', 0.20));
+  SetSlider('mg-ac-gtrfuzz', JNum(LAc, 'guitar_fuzz', 0.20));
+  SetSlider('mg-ac-cymbal', JNum(LAc, 'cymbal_wash', 0.15));
+  if SelectEl('mg-ac-family') <> nil then SelectEl('mg-ac-family').value := '';
+  if El('mg-ac-family-val') <> nil then
+    El('mg-ac-family-val').textContent := JStr(LAc, 'timbre_family_label', 'Auto');
 end;
 
 procedure TStudioLearnWorkbench.UpdateMultiGraphSummary;
@@ -2513,7 +2511,8 @@ end;
 
 procedure TStudioLearnWorkbench.CycleBarTexPin(const ABarIdx: Integer);
 const
-  CTexs: array[0..8] of String = ('', 'tex_arp16_up', 'tex_arp16_updown', 'tex_octave_pump',
+  CTexs: array[0..12] of String = ('', 'tex_power_riff', 'tex_palm_chug', 'tex_halftime_heavy',
+    'tex_strum_groove', 'tex_arp16_up', 'tex_arp16_updown', 'tex_octave_pump',
     'tex_eighth_drive', 'tex_gated_pulse', 'tex_warm_pocket', 'tex_open_wash', 'tex_chime_eighth');
 var
   LKey, LCur, LNext: String;
@@ -2538,7 +2537,8 @@ end;
 
 procedure TStudioLearnWorkbench.CyclePhraseRolePin(const APhraseIdx: Integer);
 const
-  CRoles: array[0..6] of String = ('', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
+  CRoles: array[0..8] of String = ('', 'phr_solo_flurry', 'phr_riff_unison',
+    'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
     'phr_call_resp', 'phr_arp_counter', 'phr_breath');
 var
   LKey, LCur, LNext: String;
@@ -2670,6 +2670,15 @@ begin
     if InputEl('mg-ac-grit') <> nil then LAcOv['grit'] := StrToIntDef(InputEl('mg-ac-grit').value, 30);
     if InputEl('mg-ac-drive') <> nil then LAcOv['sub_beat_drive'] := StrToIntDef(InputEl('mg-ac-drive').value, 35);
     if InputEl('mg-ac-bassp') <> nil then LAcOv['bass_pulse'] := StrToIntDef(InputEl('mg-ac-bassp').value, 40);
+    if InputEl('mg-ac-pluck') <> nil then LAcOv['pluckiness'] := StrToIntDef(InputEl('mg-ac-pluck').value, 20);
+    if InputEl('mg-ac-gtrfuzz') <> nil then LAcOv['guitar_fuzz'] := StrToIntDef(InputEl('mg-ac-gtrfuzz').value, 20);
+    if InputEl('mg-ac-cymbal') <> nil then LAcOv['cymbal_wash'] := StrToIntDef(InputEl('mg-ac-cymbal').value, 15);
+    if (SelectEl('mg-ac-family') <> nil) and (Trim(SelectEl('mg-ac-family').value) <> '') then
+    begin
+      LAcOv['timbre_family'] := Trim(SelectEl('mg-ac-family').value);
+      if (InputEl('mg-ac-auto-inst') <> nil) and InputEl('mg-ac-auto-inst').checked then
+        LInsts := TJSArray.new('auto', 'auto', 'auto');
+    end;
     LMg['acoustic_overrides'] := LAcOv;
   end;
 
@@ -3088,7 +3097,7 @@ begin
     end;
   end;
 
-  // 4b. Source Pure-DSP Acoustic Fingerprint (Experimental)
+  // 4b. Source Pure-DSP Acoustic Fingerprint & Audio-Driven Instrument Selection (Experimental)
   LAcCard := El('xray-acoustic-card');
   if LAcCard <> nil then
   begin
@@ -3100,7 +3109,10 @@ begin
       LSubdiv := Trunc(JNum(LAcProf, 'pulse_subdivision', 2));
       if El('xray-acoustic-badge') <> nil then
       begin
-        if LSubdiv = 4 then
+        LH := Trim(JStr(LAcProf, 'timbre_family_label', ''));
+        if LH <> '' then
+          El('xray-acoustic-badge').textContent := 'Experimental DSP · ' + LH
+        else if LSubdiv = 4 then
           El('xray-acoustic-badge').textContent := 'Experimental DSP · 16th Drive'
         else if LSubdiv = 2 then
           El('xray-acoustic-badge').textContent := 'Experimental DSP · 8th Pulse'
@@ -3112,6 +3124,24 @@ begin
           JStr(LAcProf, 'summary', '') + ' · Centroid ' +
           IntToStr(Trunc(JNum(LAcProf, 'spectral_centroid_hz', 0))) + ' Hz · Rolloff85 ' +
           IntToStr(Trunc(JNum(LAcProf, 'rolloff85_hz', 0))) + ' Hz (zero ML)';
+      LCard := El('xray-inst-sel-bar');
+      if LCard <> nil then
+      begin
+        if isObject(FActiveXRay['instrument_selection']) then
+        begin
+          LProv := TJSObject(FActiveXRay['instrument_selection']);
+          LCard.removeAttribute('hidden');
+          LH := JStr(LProv, 'mode', 'operator_selected');
+          LCard.innerHTML :=
+            '<span class="xray-inst-badge">' +
+            IfThen(LH = 'audio_proposed', 'Audio-Proposed (Experimental)', 'Operator-Selected') +
+            '</span>' +
+            '<strong>' + EscapeHtml(JoinJsonStrings(LProv['instruments'])) + '</strong>' +
+            '<span class="xray-inst-reason">' + EscapeHtml(JStr(LProv, 'reason', '')) + '</span>';
+        end
+        else
+          LCard.setAttribute('hidden', 'hidden');
+      end;
       LHost := El('xray-acoustic-bars');
       if LHost <> nil then
       begin
@@ -3124,6 +3154,9 @@ begin
         AddAcMetric(LHost, 'Punch', JNum(LAcProf, 'punch', 0));
         AddAcMetric(LHost, 'Sub-Beat Drive', JNum(LAcProf, 'sub_beat_drive', 0));
         AddAcMetric(LHost, 'Bass Pulse', JNum(LAcProf, 'bass_pulse', 0));
+        AddAcMetric(LHost, 'Pluckiness', JNum(LAcProf, 'pluckiness', 0));
+        AddAcMetric(LHost, 'Guitar / Amp Wall', JNum(LAcProf, 'guitar_fuzz', 0));
+        AddAcMetric(LHost, 'Cymbal Wash', JNum(LAcProf, 'cymbal_wash', 0));
       end;
     end
     else
@@ -3175,8 +3208,11 @@ begin
           LArcName := IfThen(LPinArc <> '', LPinArc, JStr(LBarObj, 'arc', 'arc_pulse'));
           LTexName := IfThen(LPinTex <> '', LPinTex, JStr(LBarObj, 'texture', 'tex_warm_pocket'));
           LPct := Trunc(JNum(LBarObj, 'dyn_pct', 100));
-          LTotMeta := 'bass:' + JStr(LBarObj, 'bass', 'sustain') +
-            ' · arp:' + JStr(LBarObj, 'arp', 'off');
+          LTotMeta := 'bass:' + JStr(LBarObj, 'bass', 'sustain');
+          if JStr(LBarObj, 'guitar', 'none') <> 'none' then
+            LTotMeta := LTotMeta + ' · gtr:' + JStr(LBarObj, 'guitar', 'none')
+          else
+            LTotMeta := LTotMeta + ' · arp:' + JStr(LBarObj, 'arp', 'off');
           LBarEl := document.createElement('div');
           LBarEl.className := 'xray-prod-bar ' + StringReplace(LArcName, '_', '-', [rfReplaceAll]) +
             IfThen((LPinArc <> '') or (LPinTex <> '') or JBool(LBarObj, 'pinned', False), ' is-pinned', '');
@@ -5888,7 +5924,7 @@ begin
   end);
   Listen(El('btn-mg-resolve'), 'click', procedure(AE: TJSEvent) begin StartMultiGraphResolve; end);
 
-  for I := 0 to 4 do
+  for I := 0 to 7 do
   begin
     case I of
       0: Listen(El('mg-ac-brightness'), 'input', procedure(AE: TJSEvent)
@@ -5916,8 +5952,39 @@ begin
            if El('mg-ac-bassp-val') <> nil then El('mg-ac-bassp-val').textContent := InputEl('mg-ac-bassp').value + '%';
            FMgAcDirty := True; UpdateMultiGraphSummary;
          end);
+      5: Listen(El('mg-ac-pluck'), 'input', procedure(AE: TJSEvent)
+         begin
+           if El('mg-ac-pluck-val') <> nil then El('mg-ac-pluck-val').textContent := InputEl('mg-ac-pluck').value + '%';
+           FMgAcDirty := True; UpdateMultiGraphSummary;
+         end);
+      6: Listen(El('mg-ac-gtrfuzz'), 'input', procedure(AE: TJSEvent)
+         begin
+           if El('mg-ac-gtrfuzz-val') <> nil then El('mg-ac-gtrfuzz-val').textContent := InputEl('mg-ac-gtrfuzz').value + '%';
+           FMgAcDirty := True; UpdateMultiGraphSummary;
+         end);
+      7: Listen(El('mg-ac-cymbal'), 'input', procedure(AE: TJSEvent)
+         begin
+           if El('mg-ac-cymbal-val') <> nil then El('mg-ac-cymbal-val').textContent := InputEl('mg-ac-cymbal').value + '%';
+           FMgAcDirty := True; UpdateMultiGraphSummary;
+         end);
     end;
   end;
+  Listen(El('mg-ac-family'), 'change', procedure(AE: TJSEvent)
+  var
+    LV: String;
+  begin
+    LV := Trim(SelectEl('mg-ac-family').value);
+    if El('mg-ac-family-val') <> nil then
+    begin
+      if LV = 'rock_guitar' then El('mg-ac-family-val').textContent := 'Rock / Fuzz Guitar'
+      else if LV = 'clean_plucked' then El('mg-ac-family-val').textContent := 'Clean Plucked'
+      else if LV = 'electronic_synth' then El('mg-ac-family-val').textContent := 'Electronic / Synth'
+      else if LV = 'ambient_wash' then El('mg-ac-family-val').textContent := 'Ambient / Wash'
+      else El('mg-ac-family-val').textContent := 'Auto';
+    end;
+    FMgAcDirty := True;
+    UpdateMultiGraphSummary;
+  end);
 
   Listen(El('jobs-filter-style'), 'change', procedure(AE: TJSEvent)
   begin

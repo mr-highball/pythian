@@ -56,7 +56,7 @@ function BuiltInInstrumentRecipes: TInstrumentRecipes;
 var I: Integer;
 begin
   Result := nil;
-  SetLength(Result, 14);
+  SetLength(Result, 18);
   Result[0] := NewRecipe('sub-bass', 'Sub bass');
   with Result[0].Zones[0] do
   begin
@@ -317,6 +317,107 @@ begin
     Controls[0].Curve.LfoHz := 1.6;
     Controls[0].Curve.Scale := 14;
     Controls[0].Curve.Offset := 0;
+  end;
+  // 14: Picked Rock Bass (Frequency-compensated Karplus string + pick click + warm low-mid body)
+  Result[14] := NewRecipe('picked-rock-bass', 'Picked rock bass');
+  with Result[14].Zones[0] do
+  begin
+    Source.Kind := iskKarplus;
+    Source.Karplus.Decay := 0.996;
+    Source.Karplus.Brightness := 0.48;
+    Source.Karplus.PluckPosition := 0.22;
+    Source.Karplus.SustainSeconds := 1.9;
+    Source.Karplus.BodyDrive := 0.30;
+    Source.Karplus.PickAttack := 0.56;
+    Voice.Gain := 0.34;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 1450;
+    Voice.BiquadQ := 0.95;
+    Voice.Envelope.AttackSeconds := 0.002;
+    Voice.Envelope.DecaySeconds := 0.45;
+    Voice.Envelope.SustainLevel := 0.72;
+    Voice.Envelope.ReleaseSeconds := 0.14;
+  end;
+  // 15: Crunch Rhythm Guitar (Bridge humbucker Karplus string + pick bite + chunky power-chord body)
+  Result[15] := NewRecipe('crunch-guitar', 'Crunch rhythm guitar');
+  with Result[15].Zones[0] do
+  begin
+    Source.Kind := iskKarplus;
+    Source.Karplus.Decay := 0.996;
+    Source.Karplus.Brightness := 0.64;
+    Source.Karplus.PluckPosition := 0.18;
+    Source.Karplus.SustainSeconds := 2.0;
+    Source.Karplus.BodyDrive := 0.34;
+    Source.Karplus.PickAttack := 0.66;
+    Voice.Gain := 0.24;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 3200;
+    Voice.BiquadQ := 0.95;
+    Voice.Envelope.AttackSeconds := 0.002;
+    Voice.Envelope.DecaySeconds := 0.45;
+    Voice.Envelope.SustainLevel := 0.72;
+    Voice.Envelope.ReleaseSeconds := 0.16;
+  end;
+  // 16: Fuzz Lead Guitar (Feedback-sustaining Karplus electric lead + rock vibrato + wah-bite envelope)
+  Result[16] := NewRecipe('fuzz-guitar', 'Fuzz lead guitar');
+  with Result[16].Zones[0] do
+  begin
+    Source.Kind := iskKarplus;
+    Source.Karplus.Decay := 0.997;
+    Source.Karplus.Brightness := 0.72;
+    Source.Karplus.PluckPosition := 0.16;
+    Source.Karplus.SustainSeconds := 3.6;
+    Source.Karplus.BodyDrive := 0.54;
+    Source.Karplus.PickAttack := 0.72;
+    Voice.Gain := 0.25;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 3400;
+    Voice.BiquadQ := 1.12;
+    Voice.Envelope.AttackSeconds := 0.002;
+    Voice.Envelope.DecaySeconds := 0.40;
+    Voice.Envelope.SustainLevel := 0.84;
+    Voice.Envelope.ReleaseSeconds := 0.22;
+    SetLength(Controls, 2);
+    Controls[0].Target := ictPitchCents;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickLfo;
+    Controls[0].Curve.LfoHz := 5.2;
+    Controls[0].Curve.Scale := 14;
+    Controls[0].Curve.Offset := 0;
+    Controls[1].Target := ictCutoffHz;
+    Controls[1].Curve := DefaultInstrumentCurve;
+    Controls[1].Curve.Kind := ickPoints;
+    SetLength(Controls[1].Curve.Points, 2);
+    Controls[1].Curve.Points[0].Seconds := 0.0;
+    Controls[1].Curve.Points[0].Value := 3900;
+    Controls[1].Curve.Points[0].Transition := atExponential;
+    Controls[1].Curve.Points[1].Seconds := 0.36;
+    Controls[1].Curve.Points[1].Value := 2200;
+    Controls[1].Curve.Points[1].Transition := atHold;
+  end;
+  // 17: Clean Electric Guitar (Warm neck-pickup Karplus string + organic sustain for indie/funk/lofi/blues)
+  Result[17] := NewRecipe('clean-guitar', 'Clean electric guitar');
+  with Result[17].Zones[0] do
+  begin
+    Source.Kind := iskKarplus;
+    Source.Karplus.Decay := 0.995;
+    Source.Karplus.Brightness := 0.58;
+    Source.Karplus.PluckPosition := 0.33;
+    Source.Karplus.SustainSeconds := 2.8;
+    Source.Karplus.BodyDrive := 0.14;
+    Source.Karplus.PickAttack := 0.45;
+    Voice.Gain := 0.28;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 3400;
+    Voice.BiquadQ := 0.85;
+    Voice.Envelope.AttackSeconds := 0.002;
+    Voice.Envelope.DecaySeconds := 0.55;
+    Voice.Envelope.SustainLevel := 0.68;
+    Voice.Envelope.ReleaseSeconds := 0.24;
   end;
 end;
 

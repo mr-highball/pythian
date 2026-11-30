@@ -130,6 +130,35 @@ type
     function FrameCost: Integer; override;
   end;
 
+  { Pure-Pascal guitar amplifier & 4x12 speaker cabinet model:
+    Pre-clip tightening HPF + midrange push -> 2x oversampled asymmetric triode/fuzz
+    cascaded clipping -> 4-pole (24 dB/oct) speaker cabinet rolloff + cabinet thump
+    and cone presence bite. }
+  TAmpCabEffect = class(TAudioEffect)
+  private
+    FPreHpf: TBiquadFilter;
+    FPreMid: TBiquadFilter;
+    FCabLow: TBiquadFilter;
+    FCabPres: TBiquadFilter;
+    FCabLp1: TBiquadFilter;
+    FCabLp2: TBiquadFilter;
+    FDriveGain: Double;
+    FFuzz: Double;
+    FOutTrim: Double;
+    FPrevInL, FPrevInR: Double;
+    FStageLpL, FStageLpR: Double;
+    FStageCoeff: Double;
+    function ClipChannel(const X: Double; var AStageLp: Double): Double; inline;
+  public
+    constructor Create(const ASampleRate: Integer;
+      const ADriveDb, AFuzz, ACabHz, APresence: Double);
+    destructor Destroy; override;
+    procedure Reset; override;
+    procedure Process(const ALeft, ARight: Double;
+      out AOutputLeft, AOutputRight: Double); override;
+    function FrameCost: Integer; override;
+  end;
+
   { Owns effects after successful Add. Processing failure poisons the chain:
     earlier stages may have advanced, so Reset is required before reuse.
     Invalid input rejected before stages does not poison. Calls are not reentrant. }
@@ -392,6 +421,164 @@ end;
 function TDriveEffect.FrameCost: Integer;
 begin
   Result := 4;
+end;
+
+constructor TAmpCabEffect.Create(const ASampleRate: Integer;
+  const ADriveDb, AFuzz, ACabHz, APresence: Double);
+var
+  LS: TBiquadSettings;
+  LMaxHz, LClampedCab: Double;
+begin
+  inherited Create(ASampleRate);
+  RequireFinite(ADriveDb, 'AmpCab drive dB');
+  RequireFinite(AFuzz, 'AmpCab fuzz');
+  RequireFinite(ACabHz, 'AmpCab cabinet Hz');
+  RequireFinite(APresence, 'AmpCab presence');
+  if (ADriveDb < 0) or (ADriveDb > 36) or (AFuzz < 0) or (AFuzz > 1) or
+     (ACabHz < 1200) or (ACabHz >= ASampleRate * 0.5) or
+     (APresence < 0) or (APresence > 1) then
+    raise EAudio.Create('AmpCab parameters outside bounds');
+  FDriveGain := Power(10.0, ADriveDb / 20.0);
+  FFuzz := AFuzz;
+  FOutTrim := 0.56 / Max(1.0, Power(FDriveGain, 0.42));
+  LMaxHz := ASampleRate * 0.44;
+  LClampedCab := Min(ACabHz, LMaxHz);
+  FStageCoeff := 1.0 - Exp(-2.0 * Pi * Min(4600.0, LMaxHz) / (ASampleRate * 2.0));
+
+  try
+    { 1. Tighten sub-bass flub before distortion so power chords chunk cleanly }
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkHighPass;
+    LS.FrequencyHz := Min(92.0, LMaxHz);
+    LS.Q := 0.72;
+    FPreHpf := TBiquadFilter.Create(ASampleRate, LS, 2);
+
+    { 2. Pre-clip woody lower-mid push (Orange / Marshall tube growl, zero nasal honk) }
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkPeak;
+    LS.FrequencyHz := Min(580.0, LMaxHz);
+    LS.Q := 0.85;
+    LS.GainDb := 1.8 + 2.2 * (ADriveDb / 36.0);
+    FPreMid := TBiquadFilter.Create(ASampleRate, LS, 2);
+
+    { 3. 4x12 Cabinet resonant low chest thump }
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkPeak;
+    LS.FrequencyHz := Min(128.0, LMaxHz);
+    LS.Q := 1.05;
+    LS.GainDb := 2.8 + 1.8 * AFuzz;
+    FCabLow := TBiquadFilter.Create(ASampleRate, LS, 2);
+
+    { 4. Celestion 4x12 speaker cone warm presence bark }
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkPeak;
+    LS.FrequencyHz := Min(1550.0, LMaxHz);
+    LS.Q := 1.00;
+    LS.GainDb := -2.2 + 4.8 * APresence;
+    FCabPres := TBiquadFilter.Create(ASampleRate, LS, 2);
+
+    { 5. Steep 24 dB/oct (dual 2-pole Butterworth) speaker cabinet rolloff }
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkLowPass;
+    LS.FrequencyHz := LClampedCab;
+    LS.Q := 0.76;
+    FCabLp1 := TBiquadFilter.Create(ASampleRate, LS, 2);
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkLowPass;
+    LS.FrequencyHz := Min(LClampedCab * 1.12, LMaxHz);
+    LS.Q := 0.68;
+    FCabLp2 := TBiquadFilter.Create(ASampleRate, LS, 2);
+  except
+    FPreHpf.Free;
+    FPreMid.Free;
+    FCabLow.Free;
+    FCabPres.Free;
+    FCabLp1.Free;
+    FCabLp2.Free;
+    raise;
+  end;
+  Reset;
+end;
+
+destructor TAmpCabEffect.Destroy;
+begin
+  FCabLp2.Free;
+  FCabLp1.Free;
+  FCabPres.Free;
+  FCabLow.Free;
+  FPreMid.Free;
+  FPreHpf.Free;
+  inherited Destroy;
+end;
+
+procedure TAmpCabEffect.Reset;
+begin
+  FPreHpf.Reset;
+  FPreMid.Reset;
+  FCabLow.Reset;
+  FCabPres.Reset;
+  FCabLp1.Reset;
+  FCabLp2.Reset;
+  FPrevInL := 0;
+  FPrevInR := 0;
+  FStageLpL := 0;
+  FStageLpR := 0;
+end;
+
+function TAmpCabEffect.ClipChannel(const X: Double; var AStageLp: Double): Double;
+var
+  LStage1, LStage2, LBias, LFuzzDrive, LHard: Double;
+begin
+  { Stage 1: Asymmetric triode preamp (adds warm even-order 2nd harmonics) }
+  LBias := 0.16 + 0.14 * FFuzz;
+  LStage1 := SoftSatTanh(X * FDriveGain + LBias) - SoftSatTanh(LBias);
+  { Interstage coupling lowpass prevents harsh digital aliasing }
+  AStageLp := AStageLp + FStageCoeff * (LStage1 - AStageLp);
+  if Abs(AStageLp) < 1e-24 then AStageLp := 0;
+  { Stage 2: Velvety power-amp tube saturation blended with warm soft-knee fuzz }
+  LFuzzDrive := 1.12 + 2.6 * FFuzz;
+  LStage2 := SoftSatTanh(AStageLp * LFuzzDrive);
+  LHard := SoftSatTanh(AStageLp * (1.8 + 4.2 * FFuzz)) * 0.88;
+  Result := LStage2 * (1.0 - 0.22 * FFuzz) + LHard * (0.22 * FFuzz);
+end;
+
+procedure TAmpCabEffect.Process(const ALeft, ARight: Double;
+  out AOutputLeft, AOutputRight: Double);
+var
+  LPreL, LPreR, LMidInL, LMidInR: Double;
+  LOs1L, LOs2L, LOs1R, LOs2R: Double;
+  LSatL, LSatR, LCabL, LCabR: Double;
+begin
+  RequireFinite(ALeft, 'AmpCab input');
+  RequireFinite(ARight, 'AmpCab input');
+
+  FPreHpf.ProcessStereo(ALeft, ARight, LPreL, LPreR);
+  FPreMid.ProcessStereo(LPreL, LPreR, LPreL, LPreR);
+
+  { 2x oversampled waveshaping (linear midpoint + boxcar decimation) }
+  LMidInL := 0.5 * (FPrevInL + LPreL);
+  LMidInR := 0.5 * (FPrevInR + LPreR);
+  FPrevInL := LPreL;
+  FPrevInR := LPreR;
+
+  LOs1L := ClipChannel(LMidInL, FStageLpL);
+  LOs2L := ClipChannel(LPreL, FStageLpL);
+  LOs1R := ClipChannel(LMidInR, FStageLpR);
+  LOs2R := ClipChannel(LPreR, FStageLpR);
+
+  LSatL := 0.5 * (LOs1L + LOs2L) * FOutTrim;
+  LSatR := 0.5 * (LOs1R + LOs2R) * FOutTrim;
+
+  { 4x12 Speaker Cabinet Tone Stack }
+  FCabLow.ProcessStereo(LSatL, LSatR, LCabL, LCabR);
+  FCabPres.ProcessStereo(LCabL, LCabR, LCabL, LCabR);
+  FCabLp1.ProcessStereo(LCabL, LCabR, LCabL, LCabR);
+  FCabLp2.ProcessStereo(LCabL, LCabR, AOutputLeft, AOutputRight);
+end;
+
+function TAmpCabEffect.FrameCost: Integer;
+begin
+  Result := 10;
 end;
 
 constructor TEffectChain.Create(const ASampleRate: Integer);

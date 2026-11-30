@@ -59,6 +59,7 @@ function CanonicalStudioInstrumentalConfig(const AConfig: TJSONObject): TJSONObj
 implementation
 
 uses SysUtils, pythian.audio, pythian.music.form, pythian.music.decisions,
+  pythian.acoustic.profile,
   pythian.instrument.recipe, pythian.instrument.catalog,
   pythian.tools.studio.form, pythian.tools.studio.sounds,
   pythian.tools.studio.instrumental.config;
@@ -140,7 +141,8 @@ begin
   for I := 0 to 2 do
   begin
     Need(ANames[I].JSONType = jtString, 'Instrument name must be text');
-    LOk := (ANames.Strings[I] = 'sine') or (ANames.Strings[I] = 'triangle') or
+    LOk := (ANames.Strings[I] = 'auto') or
+      (ANames.Strings[I] = 'sine') or (ANames.Strings[I] = 'triangle') or
       (ANames.Strings[I] = 'square') or (ANames.Strings[I] = 'saw');
     if not LOk then
       for J := 0 to High(LCatalog) do
@@ -159,6 +161,7 @@ var
   LKey: String;
   LArr: TJSONArray;
   LRow, LAc: TJSONObject;
+  LFamily: TAcousticTimbreFamily;
 begin
   Need((AObj <> nil) and (AObj.JSONType = jtObject), 'Multi-graph overrides must be an object');
   for I := 0 to AObj.Count - 1 do
@@ -206,9 +209,19 @@ begin
     for I := 0 to LAc.Count - 1 do
     begin
       LKey := LAc.Names[I];
-      Need(Pos('|' + LKey + '|', '|brightness|sub_weight|space_tail|stereo_width|grit|punch|sub_beat_drive|bass_pulse|') > 0,
-        'Unsupported acoustic override key: ' + LKey);
-      Number(LAc, LKey, 0, 100);
+      if LKey = 'timbre_family' then
+      begin
+        Need(LAc[LKey].JSONType = jtString, 'acoustic override timbre_family must be text');
+        Need(TryParseAcousticTimbreFamily(LAc.Strings[LKey], LFamily),
+          'Unsupported acoustic override timbre_family: ' + LAc.Strings[LKey]);
+      end
+      else
+      begin
+        Need(Pos('|' + LKey + '|',
+          '|brightness|sub_weight|space_tail|stereo_width|grit|punch|sub_beat_drive|bass_pulse|pluckiness|guitar_fuzz|cymbal_wash|') > 0,
+          'Unsupported acoustic override key: ' + LKey);
+        Number(LAc, LKey, 0, 100);
+      end;
     end;
   end;
 end;

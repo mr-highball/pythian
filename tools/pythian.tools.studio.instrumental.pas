@@ -261,13 +261,17 @@ var
   LForm: TMusicForm;
   LStyleHint: String;
   LAutoDesign: TJSONObject;
-  LUseAdaptiveProduction: Boolean;
+  LInstSelection: TJSONObject;
+  LUseAdaptiveProduction, LAllAuto, LAnyAuto, LExplicitFamily, LUseLiveRockKit: Boolean;
+  LPropI0, LPropI1, LPropI2, LPropReason: String;
+  LPropLv: array[0..5] of Integer;
   LSnap, LPlObj, LPlItem: TJSONObject;
   LTagIdx, LPinIdx: Integer;
   LMgObj, LAcObj, LPinRow: TJSONObject;
   LPinArr: TJSONArray;
   LProdPins: TProductionBarPins;
   LPhrasePins: TPhrasePins;
+  LOverFamily: TAcousticTimbreFamily;
   procedure SetStreamModels;
   var
     I, LAt: Integer;
@@ -305,6 +309,7 @@ begin
   LLearning := nil;
   LWorkingConfig := nil;
   LReferenceMaterial := nil;
+  LInstSelection := nil;
   LIsPlaylist := ARequest.Objects['project_snapshot'].Find('playlist') <> nil;
   LPlaylistHasSound := False;
   LUseAdaptiveProduction := False;
@@ -362,6 +367,9 @@ begin
           if LAcObj.Find('stereo_width') <> nil then LAcousticProfile.StereoWidth01 := LAcObj.Integers['stereo_width'] / 100.0;
           if LAcObj.Find('grit') <> nil then LAcousticProfile.Grit01 := LAcObj.Integers['grit'] / 100.0;
           if LAcObj.Find('punch') <> nil then LAcousticProfile.Punch01 := LAcObj.Integers['punch'] / 100.0;
+          if LAcObj.Find('pluckiness') <> nil then LAcousticProfile.Pluckiness01 := LAcObj.Integers['pluckiness'] / 100.0;
+          if LAcObj.Find('guitar_fuzz') <> nil then LAcousticProfile.GuitarFuzz01 := LAcObj.Integers['guitar_fuzz'] / 100.0;
+          if LAcObj.Find('cymbal_wash') <> nil then LAcousticProfile.CymbalWash01 := LAcObj.Integers['cymbal_wash'] / 100.0;
           if LAcObj.Find('sub_beat_drive') <> nil then
           begin
             LAcousticProfile.SubBeatDrive01 := LAcObj.Integers['sub_beat_drive'] / 100.0;
@@ -370,6 +378,12 @@ begin
             else LAcousticProfile.PulseSubdivision := 1;
           end;
           if LAcObj.Find('bass_pulse') <> nil then LAcousticProfile.BassPulse01 := LAcObj.Integers['bass_pulse'] / 100.0;
+          LExplicitFamily := (LAcObj.Find('timbre_family') <> nil) and
+            TryParseAcousticTimbreFamily(LAcObj.Strings['timbre_family'], LOverFamily);
+          if LExplicitFamily then
+            LAcousticProfile.TimbreFamily := LOverFamily
+          else
+            LAcousticProfile.TimbreFamily := ClassifyAcousticTimbreFamily(LAcousticProfile);
           ValidateAcousticProfile(LAcousticProfile);
         end;
         if (LMgObj.Find('production_pins') <> nil) and (LMgObj.Find('production_pins').JSONType = jtArray) then
@@ -397,24 +411,68 @@ begin
           end;
         end;
       end;
+      { Gather style hint only as fallback when acoustics are unavailable }
+      LSnap := ARequest.Objects['project_snapshot'];
+      LStyleHint := LSnap.Get('style_intent', '') + ' ' + LSnap.Get('name', '');
+      if (LSnap.Find('playlist') <> nil) and (LSnap.Objects['playlist'].Find('items') <> nil) and
+        (LSnap.Objects['playlist'].Arrays['items'].Count > 0) then
+      begin
+        LPlObj := LSnap.Objects['playlist'];
+        LPlItem := LPlObj.Arrays['items'].Objects[0];
+        LStyleHint := LStyleHint + ' ' + LPlItem.Get('title', '');
+        if LPlItem.Find('classifications') <> nil then
+          for LTagIdx := 0 to LPlItem.Arrays['classifications'].Count - 1 do
+            LStyleHint := LStyleHint + ' ' + LPlItem.Arrays['classifications'].Strings[LTagIdx];
+      end;
+
+      { Resolve any 'auto' instrument slots directly from measured pure-DSP acoustics }
+      LAllAuto := True;
+      LAnyAuto := False;
+      for LRole := 0 to 2 do
+        if LConfig.Arrays['instruments'].Strings[LRole] = 'auto' then
+          LAnyAuto := True
+        else
+          LAllAuto := False;
+      if LAnyAuto then
+      begin
+        StudioProposeInstrumentsFromAcoustics(LAcousticProfile, LStyleHint,
+          LPropI0, LPropI1, LPropI2,
+          LPropLv[0], LPropLv[1], LPropLv[2], LPropLv[3], LPropLv[4], LPropLv[5],
+          LPropReason);
+        if LConfig.Arrays['instruments'].Strings[0] = 'auto' then
+          LConfig.Arrays['instruments'].Strings[0] := LPropI0;
+        if LConfig.Arrays['instruments'].Strings[1] = 'auto' then
+          LConfig.Arrays['instruments'].Strings[1] := LPropI1;
+        if LConfig.Arrays['instruments'].Strings[2] = 'auto' then
+          LConfig.Arrays['instruments'].Strings[2] := LPropI2;
+        if LAllAuto then
+          for LRole := 0 to 5 do
+            LConfig.Arrays['levels'].Integers[LRole] := LPropLv[LRole];
+        LInstSelection := TJSONObject.Create;
+        LInstSelection.Add('mode', 'audio_proposed');
+        LInstSelection.Add('experimental', True);
+        LInstSelection.Add('timbre_family', AcousticTimbreFamilyKey(LAcousticProfile.TimbreFamily));
+        LInstSelection.Add('timbre_family_label', AcousticTimbreFamilyLabel(LAcousticProfile.TimbreFamily));
+        LInstSelection.Add('reason', LPropReason);
+        LInstSelection.Add('instruments', LConfig.Arrays['instruments'].Clone);
+      end
+      else
+      begin
+        LInstSelection := TJSONObject.Create;
+        LInstSelection.Add('mode', 'operator_selected');
+        LInstSelection.Add('experimental', False);
+        LInstSelection.Add('timbre_family', AcousticTimbreFamilyKey(LAcousticProfile.TimbreFamily));
+        LInstSelection.Add('timbre_family_label', AcousticTimbreFamilyLabel(LAcousticProfile.TimbreFamily));
+        LInstSelection.Add('reason', 'Explicitly selected by operator.');
+        LInstSelection.Add('instruments', LConfig.Arrays['instruments'].Clone);
+      end;
+
       { Attach an adaptive pure-DSP effects/sound-design rack derived from the
-        measured acoustic profile + tempo when built-in synth recipes are selected
+        measured acoustic profile + tempo when built-in synth/guitar recipes are selected
         and no explicit operator sound_design override was provided. Legacy raw
         oscillator tests stay dry and bit-exact. }
       if LConfig.Find('sound_design') = nil then
       begin
-        LSnap := ARequest.Objects['project_snapshot'];
-        LStyleHint := LSnap.Get('style_intent', '') + ' ' + LSnap.Get('name', '');
-        if (LSnap.Find('playlist') <> nil) and (LSnap.Objects['playlist'].Find('items') <> nil) and
-          (LSnap.Objects['playlist'].Arrays['items'].Count > 0) then
-        begin
-          LPlObj := LSnap.Objects['playlist'];
-          LPlItem := LPlObj.Arrays['items'].Objects[0];
-          LStyleHint := LStyleHint + ' ' + LPlItem.Get('title', '');
-          if LPlItem.Find('classifications') <> nil then
-            for LTagIdx := 0 to LPlItem.Arrays['classifications'].Count - 1 do
-              LStyleHint := LStyleHint + ' ' + LPlItem.Arrays['classifications'].Strings[LTagIdx];
-        end;
         LAutoDesign := StudioAdaptiveSoundDesign(LStyleHint, LAcousticProfile, LTempo,
           LConfig.Arrays['instruments'].Strings[0],
           LConfig.Arrays['instruments'].Strings[1],
@@ -457,6 +515,21 @@ begin
     if LConfig.Find('mode') <> nil then LMode := LConfig.Strings['mode'];
     if not LIsPlaylist then
     begin
+      { Resolve any 'auto' instrument slot safely for non-playlist jobs }
+      LAnyAuto := False;
+      for LRole := 0 to 2 do
+        if LConfig.Arrays['instruments'].Strings[LRole] = 'auto' then LAnyAuto := True;
+      if LAnyAuto then
+      begin
+        LWorkingConfig := TJSONObject(LConfig.Clone);
+        LConfig := LWorkingConfig;
+        if LConfig.Arrays['instruments'].Strings[0] = 'auto' then
+          LConfig.Arrays['instruments'].Strings[0] := 'analog-bass';
+        if LConfig.Arrays['instruments'].Strings[1] = 'auto' then
+          LConfig.Arrays['instruments'].Strings[1] := 'unison-pad';
+        if LConfig.Arrays['instruments'].Strings[2] = 'auto' then
+          LConfig.Arrays['instruments'].Strings[2] := 'soft-lead';
+      end;
       LStarter := TInstrumentalStarter.Create(LConfig.Integers['tonic'],
         LMode = 'natural_minor', LPattern, LPatternRole, AProgress);
       LRoles := LStarter.CopyRoles;
@@ -521,22 +594,47 @@ begin
       for LRole := 0 to 2 do LDrums[LRole].OutputBus := LRole + 3;
       if LUseAdaptiveProduction and (Length(LDrums) = 3) then
       begin
-        { Gently tune drum synthesis voices toward the source's measured sub,
-          brightness, and spatial decay, enabling rich multi-layer studio percussion
-          (kick beater click, pitched snare shell drop, metallic TR-808 hats). }
-        LDrums[0].Settings.Character := pcRichStudio;
-        LDrums[0].Settings.ToneHz := 42.0 + (1.0 - LAcousticProfile.SubWeight01) * 14.0;
-        LDrums[0].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
-          1350.0 + LAcousticProfile.Brightness01 * 1250.0);
-        LDrums[1].Settings.Character := pcRichStudio;
-        LDrums[1].Settings.ToneHz := 162.0 + LAcousticProfile.Brightness01 * 48.0;
-        LDrums[1].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
-          1600.0 + LAcousticProfile.Brightness01 * 2400.0);
-        LDrums[1].Settings.ReleaseSeconds := 0.04 + LAcousticProfile.SpaceTail01 * 0.065;
-        LDrums[2].Settings.Character := pcRichStudio;
-        LDrums[2].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
-          4600.0 + LAcousticProfile.Brightness01 * 3200.0);
-        LDrums[2].Settings.ReleaseSeconds := 0.02 + LAcousticProfile.SpaceTail01 * 0.028;
+        LUseLiveRockKit := (LAcousticProfile.TimbreFamily = atfRockGuitar) or
+          ((LAcousticProfile.CymbalWash01 >= 0.30) and (LAcousticProfile.SubWeight01 < 0.55)) or
+          (LConfig.Arrays['instruments'].Strings[1] = 'crunch-guitar') or
+          (LConfig.Arrays['instruments'].Strings[2] = 'fuzz-guitar');
+        if LUseLiveRockKit then
+        begin
+          { Acoustic live rock drum kit: woody punchy kick, cracking maple snare,
+            and washed bronze crash/ride/open-hat cymbals. }
+          LDrums[0].Settings.Character := pcLiveRock;
+          LDrums[0].Settings.ToneHz := 52.0 + (1.0 - LAcousticProfile.SubWeight01) * 10.0;
+          LDrums[0].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
+            1900.0 + LAcousticProfile.Brightness01 * 1200.0);
+          LDrums[1].Settings.Character := pcLiveRock;
+          LDrums[1].Settings.ToneHz := 188.0 + LAcousticProfile.Brightness01 * 38.0;
+          LDrums[1].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
+            2200.0 + LAcousticProfile.Brightness01 * 2400.0);
+          LDrums[1].Settings.ReleaseSeconds := 0.045 + LAcousticProfile.SpaceTail01 * 0.045;
+          LDrums[2].Settings.Character := pcLiveRock;
+          LDrums[2].Settings.GateSeconds := 0.34 + LAcousticProfile.CymbalWash01 * 0.22;
+          LDrums[2].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
+            5200.0 + LAcousticProfile.Brightness01 * 2600.0);
+          LDrums[2].Settings.ReleaseSeconds := 0.16 + LAcousticProfile.CymbalWash01 * 0.16;
+        end
+        else
+        begin
+          { Rich studio electronic/hybrid percussion: kick beater click, pitched snare
+            shell drop, metallic TR-808/909 hats. }
+          LDrums[0].Settings.Character := pcRichStudio;
+          LDrums[0].Settings.ToneHz := 42.0 + (1.0 - LAcousticProfile.SubWeight01) * 14.0;
+          LDrums[0].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
+            1350.0 + LAcousticProfile.Brightness01 * 1250.0);
+          LDrums[1].Settings.Character := pcRichStudio;
+          LDrums[1].Settings.ToneHz := 162.0 + LAcousticProfile.Brightness01 * 48.0;
+          LDrums[1].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
+            1600.0 + LAcousticProfile.Brightness01 * 2400.0);
+          LDrums[1].Settings.ReleaseSeconds := 0.04 + LAcousticProfile.SpaceTail01 * 0.065;
+          LDrums[2].Settings.Character := pcRichStudio;
+          LDrums[2].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
+            4600.0 + LAcousticProfile.Brightness01 * 3200.0);
+          LDrums[2].Settings.ReleaseSeconds := 0.02 + LAcousticProfile.SpaceTail01 * 0.028;
+        end;
       end;
       LStreamMaterial.Corpus := LCorpus;
       LStreamMaterial.ContextBinding := icbChordRhythm;
@@ -548,6 +646,7 @@ begin
       LStreamMaterial.EnableProductionGraph := LUseAdaptiveProduction;
       LStreamMaterial.ProductionPins := LProdPins;
       LStreamMaterial.PhrasePins := LPhrasePins;
+      LStreamMaterial.InstrumentSelection := LInstSelection;
     end
     else
     begin
@@ -571,6 +670,7 @@ begin
     raise;
     end;
   finally
+    LInstSelection.Free;
     LReferenceMaterial.Free;
     LLearning.Free;
     LWorkingConfig.Free;

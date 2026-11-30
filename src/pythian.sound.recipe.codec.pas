@@ -209,7 +209,7 @@ begin
 end;
 
 procedure SourceIO(const AIO: TRecipeIO; var ASource: TInstrumentSourceRecipe;
-  const AExtended: Boolean);
+  const AVersion: Integer);
 var I: Integer;
   J: Integer;
 begin
@@ -250,11 +250,23 @@ begin
   ASource.SamplePlayback := TSamplePlayback(AIO.Count(Ord(ASource.SamplePlayback), Ord(High(TSamplePlayback))));
   ASource.SampleQuality := TSampleQuality(AIO.Count(Ord(ASource.SampleQuality), Ord(High(TSampleQuality))));
   ASource.SampleMaximumStep := AIO.R(ASource.SampleMaximumStep);
-  if AExtended then
+  if AVersion >= 2 then
   begin
     ASource.Karplus.Decay := AIO.R(ASource.Karplus.Decay);
     ASource.Karplus.Brightness := AIO.R(ASource.Karplus.Brightness);
     ASource.Karplus.PluckPosition := AIO.R(ASource.Karplus.PluckPosition);
+    if AVersion >= 3 then
+    begin
+      ASource.Karplus.SustainSeconds := AIO.R(ASource.Karplus.SustainSeconds);
+      ASource.Karplus.BodyDrive := AIO.R(ASource.Karplus.BodyDrive);
+      ASource.Karplus.PickAttack := AIO.R(ASource.Karplus.PickAttack);
+    end
+    else
+    begin
+      ASource.Karplus.SustainSeconds := 0.0;
+      ASource.Karplus.BodyDrive := 0.0;
+      ASource.Karplus.PickAttack := 0.0;
+    end;
     ASource.Unison.Shape := TWaveShape(AIO.Count(Ord(ASource.Unison.Shape), Ord(High(TWaveShape))));
     ASource.Unison.Voices := AIO.Count(ASource.Unison.Voices, MaximumUnisonVoices);
     ASource.Unison.DetuneCents := AIO.R(ASource.Unison.DetuneCents);
@@ -267,34 +279,47 @@ begin
   end;
 end;
 
-function NeedsExtendedInstrumentCodec(const ARecipe: TInstrumentRecipe): Boolean;
+function InstrumentCodecVersion(const ARecipe: TInstrumentRecipe): Integer;
 var
   I: Integer;
 begin
-  Result := False;
+  Result := 1;
   for I := 0 to High(ARecipe.Zones) do
+  begin
+    if (ARecipe.Zones[I].Source.Kind = iskKarplus) and
+       ((ARecipe.Zones[I].Source.Karplus.SustainSeconds > 0.0) or
+        (ARecipe.Zones[I].Source.Karplus.BodyDrive > 0.0) or
+        (ARecipe.Zones[I].Source.Karplus.PickAttack > 0.0)) then
+      Exit(3);
     if (ARecipe.Zones[I].Voice.FilterModel in [vfmSvf, vfmLadder]) or
       (ARecipe.Zones[I].Source.Kind in [iskKarplus, iskUnison]) then
-      Exit(True);
+      Result := 2;
+  end;
 end;
 
 procedure InstrumentIO(const AIO: TRecipeIO; var ARecipe: TInstrumentRecipe);
 var I: Integer;
   J: Integer;
   LMagic: Integer;
-  LExtended: Boolean;
+  LVersion: Integer;
 begin
   if AIO.FReading then
   begin
     LMagic := AIO.N(0);
-    if (LMagic <> $31524950) and (LMagic <> $32524950) then
-      raise EAudio.Create('Unsupported instrument recipe format');
-    LExtended := LMagic = $32524950;
+    if LMagic = $31524950 then LVersion := 1
+    else if LMagic = $32524950 then LVersion := 2
+    else if LMagic = $33524950 then LVersion := 3
+    else raise EAudio.Create('Unsupported instrument recipe format');
   end
   else
   begin
-    LExtended := NeedsExtendedInstrumentCodec(ARecipe);
-    if LExtended then LMagic := $32524950 else LMagic := $31524950;
+    LVersion := InstrumentCodecVersion(ARecipe);
+    case LVersion of
+      3: LMagic := $33524950;
+      2: LMagic := $32524950;
+    else
+      LMagic := $31524950;
+    end;
     AIO.N(LMagic);
   end;
   ARecipe.Id := AIO.Text(ARecipe.Id, 1024);
@@ -322,7 +347,7 @@ begin
       Voice.BiquadKind := TBiquadKind(AIO.Count(Ord(Voice.BiquadKind), Ord(High(TBiquadKind))));
       Voice.BiquadQ := AIO.R(Voice.BiquadQ);
       Voice.BiquadGainDb := AIO.R(Voice.BiquadGainDb);
-      if LExtended then
+      if LVersion >= 2 then
       begin
         Voice.SvfKind := TSvfKind(AIO.Count(Ord(Voice.SvfKind), Ord(High(TSvfKind))));
         Voice.LadderDrive := AIO.R(Voice.LadderDrive);
@@ -334,7 +359,7 @@ begin
       end;
       Voice.Pan := AIO.R(Voice.Pan);
       Voice.Gain := AIO.R(Voice.Gain);
-      SourceIO(AIO, Source, LExtended);
+      SourceIO(AIO, Source, LVersion);
       SetLength(Controls, AIO.Count(Length(Controls), 64));
       for J := 0 to High(Controls) do
       begin

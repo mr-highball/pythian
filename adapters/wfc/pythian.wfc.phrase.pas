@@ -41,7 +41,9 @@ type
     prMotifB,
     prCallResponse,
     prArpCounter,
-    prBreath
+    prBreath,
+    prSoloFlurry,
+    prRiffUnison
   );
 
   TPhraseContourDensity = (
@@ -117,9 +119,10 @@ uses
   Math;
 
 const
-  CRoleTokens: array[0..5] of String = (
+  CRoleTokens: array[0..7] of String = (
     'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
-    'phr_call_resp', 'phr_arp_counter', 'phr_breath'
+    'phr_call_resp', 'phr_arp_counter', 'phr_breath',
+    'phr_solo_flurry', 'phr_riff_unison'
   );
   CDensityTokens: array[0..3] of String = (
     'cd_tacet', 'cd_sparse_sing', 'cd_lyrical_hook', 'cd_driving_peak'
@@ -145,6 +148,8 @@ begin
     prMotifB:       Result := 'phr_motif_b';
     prCallResponse: Result := 'phr_call_resp';
     prArpCounter:   Result := 'phr_arp_counter';
+    prSoloFlurry:   Result := 'phr_solo_flurry';
+    prRiffUnison:   Result := 'phr_riff_unison';
   else
     Result := 'phr_breath';
   end;
@@ -170,6 +175,8 @@ begin
   else if AToken = 'phr_call_resp' then ARole := prCallResponse
   else if AToken = 'phr_arp_counter' then ARole := prArpCounter
   else if AToken = 'phr_breath' then ARole := prBreath
+  else if AToken = 'phr_solo_flurry' then ARole := prSoloFlurry
+  else if AToken = 'phr_riff_unison' then ARole := prRiffUnison
   else
   begin
     ARole := prMotifA;
@@ -216,8 +223,8 @@ begin
   ACell.Density := LDens;
   ACell.DensityToken := PhraseDensityTokenName(LDens);
   case LRole of
-    prMotifB:       ACell.RegisterShift := 2;  // gentle lift in chord degrees
-    prMotifAVar:    ACell.RegisterShift := 1;
+    prMotifB, prSoloFlurry: ACell.RegisterShift := 2;  // elevated solo/hook register
+    prMotifAVar:            ACell.RegisterShift := 1;
   else
     ACell.RegisterShift := 0;
   end;
@@ -237,9 +244,9 @@ var
   LSolveOpts: TGraphSolveOptions;
   LReport: TGraphSolveReport;
   LTrySeed: TGraphSeed;
-  LSolved, LHasDrop, LHasPeak, LHasIntro, LHasArp, LPinHit: Boolean;
-  LHasAnyArpDrive: Boolean;
-  LWA, LWAVar, LWB, LWCall, LWArp, LWBreath: Integer;
+  LSolved, LHasDrop, LHasPeak, LHasIntro, LHasArp, LHasGuitar, LPinHit: Boolean;
+  LHasAnyArpDrive, LIsRock: Boolean;
+  LWA, LWAVar, LWB, LWCall, LWArp, LWBreath, LWSolo, LWRiff: Integer;
   LWTacet, LWSparse, LWLyric, LWDrive: Integer;
   LRoleTok, LDensTok, LPrevTok, LUniqueDens: String;
   LAllRoles, LAllDens: TGraphValues;
@@ -294,6 +301,17 @@ var
         Exit(True);
   end;
 
+  function PhraseHasGuitarTexture(const APhrase: Integer): Boolean;
+  var
+    LB: Integer;
+  begin
+    Result := False;
+    if (not AOptions.ProductionPlan.Enabled) or (Length(AOptions.ProductionPlan.Bars) = 0) then Exit;
+    for LB := APhrase * 2 to Min(High(AOptions.ProductionPlan.Bars), APhrase * 2 + 1) do
+      if AOptions.ProductionPlan.Bars[LB].GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy] then
+        Exit(True);
+  end;
+
 begin
   Result := Default(TPhrasePlan);
   LBarCount := Max(1, AOptions.BarCount);
@@ -329,21 +347,25 @@ begin
     end;
   end;
 
-  LHasAnyArpDrive := AOptions.AcousticProfile.Valid and
+  LIsRock := AOptions.AcousticProfile.Valid and
+    (AOptions.AcousticProfile.TimbreFamily = atfRockGuitar);
+  LHasAnyArpDrive := AOptions.AcousticProfile.Valid and (not LIsRock) and
     ((AOptions.AcousticProfile.SubBeatDrive01 >= 0.45) or (AOptions.AcousticProfile.PulseSubdivision >= 4));
 
   // Acoustic-profile-weighted phrase & density priors (generalizes across all styles)
-  LWA := 5;
-  LWAVar := 5;
+  LWA := IfThen(LIsRock, 4, 5);
+  LWAVar := IfThen(LIsRock, 4, 5);
   LWB := 4;
   LWCall := 5;
   LWArp := IfThen(LHasAnyArpDrive, 5, 1);
   LWBreath := IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.62), 4, 2);
+  LWSolo := IfThen(LIsRock, 10, 1);
+  LWRiff := IfThen(LIsRock, 9, 1);
 
   LWTacet := 3;
   LWSparse := IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.60), 5, 3);
   LWLyric := 6;
-  LWDrive := IfThen(LHasAnyArpDrive or (AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.Grit01 >= 0.35)), 5, 3);
+  LWDrive := IfThen(LHasAnyArpDrive or LIsRock or (AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.Grit01 >= 0.35)), 6, 3);
 
   LAllRoles := MakeGV(CRoleTokens);
   LAllDens := MakeGV(CDensityTokens);
@@ -362,32 +384,38 @@ begin
       LGraph.SetAxisNames('phrase', 'y', 'z');
 
       // =====================================================================
-      // PASS 0: PHRASE_ROLE (Motif Recurrence, Call-Response & Breathing Form)
+      // PASS 0: PHRASE_ROLE (Motif Recurrence, Rock Riff/Solo & Breathing Form)
       // =====================================================================
       LGraph.CurrentPass := 'phrase_role';
       LGraph.PassMode := gpmOverlay;
 
       if LAttempt < 4 then
       begin
-        // Musical form grammar: Theme A develops into A'/Call-Resp/B, breath never stalls twice
+        // Musical form grammar: Theme A develops into A'/Call-Resp/B/Riff/Solo, breath never stalls twice
         AddRulePair('phr_motif_a', LWA,
-          ['phr_motif_a_var', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath'],
-          ['phr_breath', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_motif_a_var']);
+          ['phr_motif_a_var', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison'],
+          ['phr_breath', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_motif_a_var', 'phr_solo_flurry', 'phr_riff_unison']);
         AddRulePair('phr_motif_a_var', LWAVar,
-          ['phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_breath', 'phr_motif_a'],
-          ['phr_motif_a', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath']);
+          ['phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_breath', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison'],
+          ['phr_motif_a', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison']);
         AddRulePair('phr_motif_b', LWB,
-          ['phr_motif_a_var', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_motif_a'],
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_call_resp', 'phr_arp_counter', 'phr_breath']);
+          ['phr_motif_a_var', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_call_resp', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison']);
         AddRulePair('phr_call_resp', LWCall,
-          ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_motif_a'],
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath']);
+          ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison']);
         AddRulePair('phr_arp_counter', LWArp,
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter'],
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter']);
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison']);
         AddRulePair('phr_breath', LWBreath,
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter'],
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter']);
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison']);
+        AddRulePair('phr_solo_flurry', LWSolo,
+          ['phr_riff_unison', 'phr_call_resp', 'phr_breath', 'phr_motif_b', 'phr_motif_a', 'phr_motif_a_var', 'phr_solo_flurry'],
+          ['phr_riff_unison', 'phr_call_resp', 'phr_breath', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_solo_flurry']);
+        AddRulePair('phr_riff_unison', LWRiff,
+          ['phr_solo_flurry', 'phr_call_resp', 'phr_motif_a_var', 'phr_motif_b', 'phr_breath', 'phr_motif_a', 'phr_riff_unison'],
+          ['phr_breath', 'phr_call_resp', 'phr_solo_flurry', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_riff_unison']);
       end
       else
       begin
@@ -403,6 +431,7 @@ begin
         LHasPeak := PhraseHasArc(P, pakPeak);
         LHasIntro := PhraseHasArc(P, pakIntro);
         LHasArp := PhraseHasArpTexture(P);
+        LHasGuitar := PhraseHasGuitarTexture(P);
 
         if LPinRole[P] <> '' then
           LGraph.SetAllowedValues(P, 0, 0, [LPinRole[P]])
@@ -411,6 +440,21 @@ begin
         else if LHasDrop then
           // Breakdown bars always breathe or answer gently
           LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_call_resp'])
+        else if LIsRock then
+        begin
+          { Rock / Fuzz Guitar Band: establish unison verse riffs, unleash
+            pentatonic 16th-note solo flurries on peaks/lifts, breathe on drops! }
+          if (P = 0) and LHasIntro then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_riff_unison', 'phr_call_resp'])
+          else if (P = 0) and (LPhraseCount >= 3) then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_riff_unison', 'phr_motif_a', 'phr_call_resp'])
+          else if LHasPeak then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_solo_flurry', 'phr_motif_b', 'phr_riff_unison'])
+          else if LHasGuitar then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_riff_unison', 'phr_solo_flurry', 'phr_motif_a', 'phr_motif_a_var', 'phr_call_resp'])
+          else
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_riff_unison', 'phr_motif_a', 'phr_call_resp', 'phr_breath']);
+        end
         else if (P = 0) and LHasIntro then
           LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_motif_a', 'phr_call_resp'])
         else if (P = 0) and (LPhraseCount >= 3) then
@@ -445,13 +489,13 @@ begin
           ['phr_breath'],
           CDensityTokens);
         AddDensValue('cd_sparse_sing', LWSparse,
-          ['phr_breath', 'phr_call_resp', 'phr_motif_a', 'phr_motif_a_var'],
+          ['phr_breath', 'phr_call_resp', 'phr_motif_a', 'phr_motif_a_var', 'phr_riff_unison'],
           CDensityTokens);
         AddDensValue('cd_lyrical_hook', LWLyric,
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison'],
           CDensityTokens);
         AddDensValue('cd_driving_peak', LWDrive,
-          ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter'],
+          ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison'],
           CDensityTokens);
       end
       else

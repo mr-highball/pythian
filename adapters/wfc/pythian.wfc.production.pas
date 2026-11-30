@@ -65,6 +65,14 @@ type
     pasGatedPad
   );
 
+  TProductionGuitarStyle = (
+    pgsNone,
+    pgsPowerRiff,
+    pgsPalmChug,
+    pgsStrumGroove,
+    pgsHalfTimeHeavy
+  );
+
   TProductionTextureKind = (
     ptkOpenWash,
     ptkWarmPocket,
@@ -73,7 +81,11 @@ type
     ptkChimeEighth,
     ptkArp16Up,
     ptkArp16UpDown,
-    ptkGatedPulse
+    ptkGatedPulse,
+    ptkPowerRiff,
+    ptkPalmChug,
+    ptkStrumGroove,
+    ptkHalfTimeHeavy
   );
 
   TProductionBarPin = record
@@ -91,6 +103,7 @@ type
     TextureToken: String;
     BassStyle: TProductionBassStyle;
     ArpStyle: TProductionArpStyle;
+    GuitarStyle: TProductionGuitarStyle;
     DynamicPercent: Integer;
     DrumDensityPercent: Integer;
     ArpVelocity: Integer;
@@ -121,6 +134,7 @@ function ProductionArcToken(const AArc: TProductionArcKind): String;
 function ProductionTextureToken(const ATexture: TProductionTextureKind): String;
 function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
 function ProductionArpStyleName(const AStyle: TProductionArpStyle): String;
+function ProductionGuitarStyleName(const AStyle: TProductionGuitarStyle): String;
 function TryParseProductionArcToken(const AToken: String; out AArc: TProductionArcKind): Boolean;
 function TryParseProductionTextureToken(const AToken: String; out ATexture: TProductionTextureKind): Boolean;
 function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
@@ -145,7 +159,8 @@ const
 
   CTextureTokens: array[TProductionTextureKind] of String = (
     'tex_open_wash', 'tex_warm_pocket', 'tex_eighth_drive', 'tex_octave_pump',
-    'tex_chime_eighth', 'tex_arp16_up', 'tex_arp16_updown', 'tex_gated_pulse'
+    'tex_chime_eighth', 'tex_arp16_up', 'tex_arp16_updown', 'tex_gated_pulse',
+    'tex_power_riff', 'tex_palm_chug', 'tex_strum_groove', 'tex_halftime_heavy'
   );
 
 function ProductionArcToken(const AArc: TProductionArcKind): String;
@@ -176,6 +191,17 @@ begin
     pasSixteenthUp:     Result := '16th-up';
     pasSixteenthUpDown: Result := '16th-updown';
     pasGatedPad:        Result := 'gated-pad';
+  end;
+end;
+
+function ProductionGuitarStyleName(const AStyle: TProductionGuitarStyle): String;
+begin
+  case AStyle of
+    pgsNone:          Result := 'none';
+    pgsPowerRiff:     Result := 'power-riff';
+    pgsPalmChug:      Result := 'palm-chug';
+    pgsStrumGroove:   Result := 'strum-groove';
+    pgsHalfTimeHeavy: Result := 'halftime-heavy';
   end;
 end;
 
@@ -274,6 +300,8 @@ begin
     end;
   end;
 
+  ABar.GuitarStyle := pgsNone;
+
   case ABar.Texture of
     ptkOpenWash:
     begin
@@ -322,6 +350,30 @@ begin
       ABar.BassStyle := pbsEighthDrive;
       ABar.ArpStyle := pasGatedPad;
     end;
+    ptkPowerRiff:
+    begin
+      ABar.BassStyle := pbsSyncopated;
+      ABar.ArpStyle := pasOff;
+      ABar.GuitarStyle := pgsPowerRiff;
+    end;
+    ptkPalmChug:
+    begin
+      ABar.BassStyle := pbsEighthDrive;
+      ABar.ArpStyle := pasOff;
+      ABar.GuitarStyle := pgsPalmChug;
+    end;
+    ptkStrumGroove:
+    begin
+      ABar.BassStyle := pbsSyncopated;
+      ABar.ArpStyle := pasOff;
+      ABar.GuitarStyle := pgsStrumGroove;
+    end;
+    ptkHalfTimeHeavy:
+    begin
+      ABar.BassStyle := pbsSustain;
+      ABar.ArpStyle := pasOff;
+      ABar.GuitarStyle := pgsHalfTimeHeavy;
+    end;
   end;
 end;
 
@@ -341,7 +393,10 @@ var
   LReport: TGraphSolveReport;
   LPass0, LPass1: TGraphValues;
   LAllowArp16, LAllowOctave, LAllowDrive, LAllowGated, LAllowChime: Boolean;
+  LAllowPowerRiff, LAllowPalmChug, LAllowStrum, LAllowHalfTime: Boolean;
+  LIsRock, LIsCleanPluck: Boolean;
   LWOpen, LWWarm, LWDrive, LWOct, LWChime, LWArpUp, LWArpUD, LWGated: Integer;
+  LWPowerRiff, LWPalmChug, LWStrum, LWHalfTime: Integer;
   LAllowedTex, LAllTex, LAllArcs: TGraphValues;
   LSeenTex: array[TProductionTextureKind] of Boolean;
   LPinArc, LPinTex: array of String;
@@ -447,7 +502,7 @@ var
           G.SetAllowedValues(Idx, 0, 0, [LPinArc[Idx]]);
 
       // =======================================================================
-      // PASS 1: TEXTURE (Sub-beat articulation & arpeggio matrix)
+      // PASS 1: TEXTURE (Sub-beat articulation, guitar riff & arpeggio matrix)
       // Cross-pass constrained by Pass 0 ('macro_arc') + source TAcousticProfile
       // =======================================================================
       G.SwitchToPass('texture');
@@ -463,6 +518,10 @@ var
         G.AddValue('tex_arp16_up', LWArpUp).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
         G.AddValue('tex_arp16_updown', LWArpUD).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
         G.AddValue('tex_gated_pulse', LWGated).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_power_riff', LWPowerRiff).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_palm_chug', LWPalmChug).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_strum_groove', LWStrum).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_halftime_heavy', LWHalfTime).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
       end
       else
       begin
@@ -505,6 +564,26 @@ var
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_pulse', 'arc_lift', 'arc_peak'])
           .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_power_riff', LWPowerRiff)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_palm_chug', LWPalmChug)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_strum_groove', LWStrum)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_halftime_heavy', LWHalfTime)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
       end;
 
       for Idx := 0 to LBars - 1 do
@@ -536,26 +615,90 @@ begin
 
   { Derive style-generalized Pass 1 domain admission and weights strictly from
     measured physical acoustics (zero genre-name overfitting). }
+  LIsRock := AProfile.Valid and (AProfile.TimbreFamily = atfRockGuitar);
+  LIsCleanPluck := AProfile.Valid and (AProfile.TimbreFamily = atfCleanPlucked);
+  LAllowPowerRiff := False;
+  LAllowPalmChug := False;
+  LAllowStrum := False;
+  LAllowHalfTime := False;
+  LWPowerRiff := 2;
+  LWPalmChug := 2;
+  LWStrum := 2;
+  LWHalfTime := 2;
+
   if AProfile.Valid then
   begin
-    LAllowArp16 := (AProfile.PulseSubdivision = 4) or (AProfile.SubBeatDrive01 >= 0.42);
-    LAllowDrive := (AProfile.BassPulse01 >= 0.25) or (AProfile.Punch01 >= 0.32) or
-                   (AProfile.Grit01 >= 0.30) or (AProfile.SubBeatDrive01 >= 0.35);
-    LAllowOctave := (AProfile.SubWeight01 >= 0.48) and (AProfile.BassPulse01 >= 0.45) and
-                    (AProfile.SubBeatDrive01 >= 0.40);
-    LAllowGated := (AProfile.SpaceTail01 >= 0.50) and
-                   ((AProfile.BassPulse01 >= 0.35) or (AProfile.SubBeatDrive01 >= 0.35));
-    LAllowChime := ((AProfile.Brightness01 >= 0.22) or (AProfile.SpaceTail01 >= 0.52)) and
-                   ((AProfile.Grit01 < 0.30) or (AProfile.SubBeatDrive01 >= 0.25));
+    if LIsRock then
+    begin
+      { Rock / Fuzz Guitar Band: admit authentic power riffs, palm-muted chugs
+        and heavy half-time stomps while suppressing EDM synth 16th arps unless pinned. }
+      LAllowPowerRiff := True;
+      LAllowPalmChug := True;
+      LAllowHalfTime := True;
+      LAllowStrum := (AProfile.Pluckiness01 >= 0.30) and (AProfile.GuitarFuzz01 < 0.45);
+      LAllowDrive := True;
+      LAllowArp16 := False;
+      LAllowOctave := False;
+      LAllowGated := False;
+      LAllowChime := False;
 
-    LWOpen  := 4 + Round(AProfile.SpaceTail01 * 5.0);
-    LWWarm  := 2 + Round((1.0 - AProfile.SubBeatDrive01) * 9.0);
-    LWDrive := 2 + Round(AProfile.BassPulse01 * 7.0 + AProfile.Grit01 * 7.0);
-    LWOct   := 2 + Round(AProfile.SubWeight01 * 5.0 + AProfile.BassPulse01 * 6.0);
-    LWChime := 1 + Round((1.0 - AProfile.SubBeatDrive01) * (AProfile.SpaceTail01 * 4.0 + AProfile.Brightness01 * 3.0));
-    LWArpUp := 4 + Round(AProfile.SubBeatDrive01 * 24.0);
-    LWArpUD := 4 + Round(AProfile.SubBeatDrive01 * 22.0);
-    LWGated := 2 + Round(AProfile.SpaceTail01 * 4.0 + AProfile.BassPulse01 * 3.0);
+      LWOpen := 3 + Round(AProfile.SpaceTail01 * 3.0);
+      LWWarm := 2;
+      LWDrive := 4 + Round(AProfile.BassPulse01 * 5.0);
+      LWOct := 1;
+      LWChime := 1;
+      LWArpUp := 1;
+      LWArpUD := 1;
+      LWGated := 1;
+      LWPowerRiff := 11 + Round(AProfile.GuitarFuzz01 * 12.0 + AProfile.Grit01 * 4.0);
+      LWPalmChug := 7 + Round(AProfile.BassPulse01 * 8.0 + AProfile.Grit01 * 6.0);
+      LWStrum := 4 + Round(AProfile.Pluckiness01 * 6.0);
+      LWHalfTime := 7 + Round(AProfile.GuitarFuzz01 * 8.0 + (1.0 - AProfile.SubBeatDrive01) * 6.0);
+    end
+    else if LIsCleanPluck then
+    begin
+      { Clean Plucked / Indie / Acoustic Keys: natural strum grooves, warm pocket
+        and gentle 8th chime without synthetic 16th EDM arps or heavy fuzz riffs. }
+      LAllowStrum := True;
+      LAllowDrive := (AProfile.BassPulse01 >= 0.28) or (AProfile.Punch01 >= 0.32);
+      LAllowChime := (AProfile.Brightness01 >= 0.16) or (AProfile.SpaceTail01 >= 0.45);
+      LAllowArp16 := False;
+      LAllowOctave := False;
+      LAllowGated := False;
+
+      LWOpen := 4 + Round(AProfile.SpaceTail01 * 5.0);
+      LWWarm := 7 + Round((1.0 - AProfile.SubBeatDrive01) * 5.0);
+      LWDrive := 3 + Round(AProfile.BassPulse01 * 5.0);
+      LWOct := 1;
+      LWChime := 5 + Round(AProfile.Brightness01 * 5.0 + AProfile.SpaceTail01 * 3.0);
+      LWArpUp := 1;
+      LWArpUD := 1;
+      LWGated := 1;
+      LWStrum := 10 + Round(AProfile.Pluckiness01 * 10.0);
+    end
+    else
+    begin
+      { Electronic / Synth & Ambient / Wash: preserve full sub-beat arp, octave
+        pump, gated pad and lush wash matrix. }
+      LAllowArp16 := (AProfile.PulseSubdivision = 4) or (AProfile.SubBeatDrive01 >= 0.42);
+      LAllowDrive := (AProfile.BassPulse01 >= 0.25) or (AProfile.Punch01 >= 0.32) or
+                     (AProfile.Grit01 >= 0.30) or (AProfile.SubBeatDrive01 >= 0.35);
+      LAllowOctave := (AProfile.SubWeight01 >= 0.48) and (AProfile.BassPulse01 >= 0.45) and
+                      (AProfile.SubBeatDrive01 >= 0.40);
+      LAllowGated := (AProfile.SpaceTail01 >= 0.50) and
+                     ((AProfile.BassPulse01 >= 0.35) or (AProfile.SubBeatDrive01 >= 0.35));
+      LAllowChime := ((AProfile.Brightness01 >= 0.22) or (AProfile.SpaceTail01 >= 0.52)) and
+                     ((AProfile.Grit01 < 0.30) or (AProfile.SubBeatDrive01 >= 0.25));
+
+      LWOpen  := 4 + Round(AProfile.SpaceTail01 * 5.0);
+      LWWarm  := 2 + Round((1.0 - AProfile.SubBeatDrive01) * 9.0);
+      LWDrive := 2 + Round(AProfile.BassPulse01 * 7.0 + AProfile.Grit01 * 7.0);
+      LWOct   := 2 + Round(AProfile.SubWeight01 * 5.0 + AProfile.BassPulse01 * 6.0);
+      LWChime := 1 + Round((1.0 - AProfile.SubBeatDrive01) * (AProfile.SpaceTail01 * 4.0 + AProfile.Brightness01 * 3.0));
+      LWArpUp := 4 + Round(AProfile.SubBeatDrive01 * 24.0);
+      LWArpUD := 4 + Round(AProfile.SubBeatDrive01 * 22.0);
+      LWGated := 2 + Round(AProfile.SpaceTail01 * 4.0 + AProfile.BassPulse01 * 3.0);
+    end;
   end
   else
   begin
@@ -621,6 +764,10 @@ begin
     AddTex(LAllowedTex, 'tex_arp16_updown');
   end;
   if LAllowGated then AddTex(LAllowedTex, 'tex_gated_pulse');
+  if LAllowPowerRiff then AddTex(LAllowedTex, 'tex_power_riff');
+  if LAllowPalmChug then AddTex(LAllowedTex, 'tex_palm_chug');
+  if LAllowStrum then AddTex(LAllowedTex, 'tex_strum_groove');
+  if LAllowHalfTime then AddTex(LAllowedTex, 'tex_halftime_heavy');
   for X := 0 to LBars - 1 do
     if LPinTex[X] <> '' then
       AddTex(LAllowedTex, LPinTex[X]);

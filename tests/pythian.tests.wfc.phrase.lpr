@@ -119,5 +119,36 @@ begin
   Check(LPhrPinned.Phrases[4].Density = pcdDrivingPeak, 'Phrase 4 density pin not honored');
   Inc(LChecks, 6);
 
-  WriteLn('PASS pythian.tests.wfc.phrase: ', LChecks, ' checks (Graph 2 pins + Graph 3 2-pass phrase WFC)');
+  // 3. Validate Rock Guitar Band unlocks solo_flurry & riff_unison and honors rock pins
+  LProf := DefaultAcousticProfile;
+  LProf.Valid := True;
+  LProf.Brightness01 := 0.64;
+  LProf.SubWeight01 := 0.32;
+  LProf.SpaceTail01 := 0.50;
+  LProf.Grit01 := 0.52;
+  LProf.GuitarFuzz01 := 0.56;
+  LProf.CymbalWash01 := 0.42;
+  LProf.TimbreFamily := atfRockGuitar;
+  LProd := SolveWfcProductionPlan(24, LProf, 7777);
+  Check(LProd.Solved, 'Rock Graph 2 failed');
+  LOpts := DefaultPhraseGraphOptions(24, 7777, LProf, LProd);
+  LPhrA := SolvePhrasePlan(LOpts);
+  Check(LPhrA.Solved, 'Rock Graph 3 failed');
+  Check((Pos('solo_flurry', LPhrA.RoleSummary) > 0) or (Pos('riff_unison', LPhrA.RoleSummary) > 0),
+    'Rock Graph 3 must unlock solo_flurry or riff_unison (got: ' + LPhrA.RoleSummary + ')');
+  SetLength(LPhrPins, 2);
+  LPhrPins[0].PhraseIndex := 1;
+  LPhrPins[0].RoleToken := 'phr_riff_unison';
+  LPhrPins[0].DensityToken := 'cd_lyrical_hook';
+  LPhrPins[1].PhraseIndex := 5;
+  LPhrPins[1].RoleToken := 'phr_solo_flurry';
+  LPhrPins[1].DensityToken := 'cd_driving_peak';
+  LOpts.Pins := LPhrPins;
+  LPhrPinned := SolvePhrasePlan(LOpts);
+  Check(LPhrPinned.Solved, 'Pinned rock Graph 3 failed');
+  Check(LPhrPinned.Phrases[1].Role = prRiffUnison, 'Rock riff_unison pin not honored');
+  Check(LPhrPinned.Phrases[5].Role = prSoloFlurry, 'Rock solo_flurry pin not honored');
+  Inc(LChecks, 5);
+
+  WriteLn('PASS pythian.tests.wfc.phrase: ', LChecks, ' checks (Graph 2 pins + Graph 3 2-pass phrase WFC incl. rock solo/riff)');
 end.

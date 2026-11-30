@@ -1937,6 +1937,45 @@ html, body {
 .xray-phrase-card.role-arp-counter { border-color: rgba(251, 191, 36, 0.55); background: rgba(251, 191, 36, 0.07); }
 .xray-phrase-card.role-breath { border-color: rgba(244, 114, 182, 0.50); background: rgba(244, 114, 182, 0.07); }
 .xray-phrase-card.role-call-resp { border-color: rgba(52, 211, 153, 0.50); background: rgba(52, 211, 153, 0.06); }
+.xray-phrase-card.role-solo-flurry { border-color: rgba(251, 113, 133, 0.72); background: rgba(251, 113, 133, 0.11); }
+.xray-phrase-card.role-riff-unison { border-color: rgba(249, 115, 22, 0.65); background: rgba(249, 115, 22, 0.09); }
+.xray-inst-sel-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  background: rgba(15, 23, 42, 0.58);
+  font-size: 11.5px;
+  color: var(--text);
+}
+.xray-inst-sel-bar .xray-inst-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(34, 211, 238, 0.16);
+  border: 1px solid rgba(34, 211, 238, 0.42);
+  color: var(--cyan);
+}
+.xray-inst-sel-bar .xray-inst-reason {
+  color: var(--muted);
+  font-size: 11px;
+  flex: 1 1 220px;
+}
+.xray-ov-select {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border-hi);
+  border-radius: 6px;
+  color: var(--text);
+  padding: 5px 8px;
+  font-size: 12px;
+}
 .xray-override-details {
   margin-top: 12px;
   padding: 10px 12px;
@@ -1972,7 +2011,10 @@ html, body {
 .xray-override-foot {
   margin-top: 10px;
   display: flex;
-  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
 }
 .xray-mg-controls {
   display: flex;

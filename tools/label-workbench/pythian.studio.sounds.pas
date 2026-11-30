@@ -807,14 +807,17 @@ begin
   LVoice := TJSObject(Zone['voice']);
   LSelect := Add(Add(FBody, 'label', 'Synthesis source'), 'select', '');
   LSelect.id := 'sound-source';
-  for I := 0 to 4 do
+  for I := 0 to 7 do
   begin
+    if I = 5 then Continue; // Sampler not connected in Studio UI yet
     case I of
       0: LOption := Add(LSelect, 'option', 'Oscillator / noise');
       1: LOption := Add(LSelect, 'option', 'Additive harmonics');
       2: LOption := Add(LSelect, 'option', 'Moving wavetable');
       3: LOption := Add(LSelect, 'option', 'Frequency modulation · FM');
       4: LOption := Add(LSelect, 'option', 'Phase modulation · PM');
+      6: LOption := Add(LSelect, 'option', 'Karplus-Strong plucked string');
+      7: LOption := Add(LSelect, 'option', 'Stereo unison oscillator');
     end;
     LOption.setAttribute('value', IntToStr(I));
   end;
@@ -906,6 +909,23 @@ begin
       if StudioNumber(LSource, 'kind') = 3 then
         Number(LFields, LSource, 'depth', 'FM depth · Hz', 0, 24000)
       else Number(LFields, LSource, 'depth', 'PM depth · radians', 0, 24000);
+    end;
+    6:
+    begin
+      Number(LFields, LSource, 'decay', 'String decay · 0.9–0.9999', 0.5, 0.9999);
+      Number(LFields, LSource, 'brightness', 'String damping brightness · 0–1', 0, 1);
+      if isNumber(LSource['sustain_seconds']) then
+        Number(LFields, LSource, 'sustain_seconds', 'Compensated sustain · seconds', 0, 30);
+      if isNumber(LSource['body_drive']) then
+        Number(LFields, LSource, 'body_drive', 'Pickup & feedback drive · 0–1', 0, 1);
+      if isNumber(LSource['pick_attack']) then
+        Number(LFields, LSource, 'pick_attack', 'Plectrum pick attack · 0–1', 0, 1);
+    end;
+    7:
+    begin
+      Number(LFields, LSource, 'voices', 'Unison voices · 1–7', 1, 7, True);
+      Number(LFields, LSource, 'detune_cents', 'Detune spread · cents', 0, 100);
+      Number(LFields, LSource, 'stereo_spread', 'Stereo spread · 0–1', 0, 1);
     end;
   end;
   LFields := Add(FBody, 'div', '', 'range-fields');

@@ -243,6 +243,9 @@ begin
           LLfo.Free;
         end;
       end;
+    ceAmpCab:
+      Result := TAmpCabEffect.Create(ASampleRate, Value('drive_db'),
+        Value('fuzz'), Value('cab_hz'), Value('presence'));
   else
     raise EAudio.Create('Unsupported catalog effect');
   end;

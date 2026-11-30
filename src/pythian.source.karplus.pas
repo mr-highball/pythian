@@ -44,6 +44,13 @@ type
     Brightness: Double;
     { Pluck position along the string (0.05..0.5). 0.5 = warm center, 0.1 = nasal bridge. }
     PluckPosition: Double;
+    { Optional frequency-compensated sustain time in seconds (0 = legacy per-cycle Decay;
+      0.1..12.0 = consistent sustain across bass and high lead registers). }
+    SustainSeconds: Double;
+    { Optional magnetic pickup / tube harmonic drive & held feedback sustain (0..1). }
+    BodyDrive: Double;
+    { Optional crisp plectrum / pick attack transient intensity (0..1). }
+    PickAttack: Double;
   end;
 
   { Extended Karplus-Strong plucked string physical model. Deterministic seeded
@@ -78,6 +85,10 @@ type
     FBuffer: array of Double;
     FWritePos: Integer;
     FLastSample: Double;
+    FPickPrev: Double;
+    FPickState: Cardinal;
+    FFrameAge: Integer;
+    FRmsEnv: Double;
     FInitialized: Boolean;
     FLastFrequency: Double;
     FReleased: Boolean;
@@ -92,9 +103,13 @@ type
 
 function DefaultKarplusSettings: TKarplusSettings;
 begin
+  Result := Default(TKarplusSettings);
   Result.Decay := 0.994;
   Result.Brightness := 0.65;
   Result.PluckPosition := 0.28;
+  Result.SustainSeconds := 0.0;
+  Result.BodyDrive := 0.0;
+  Result.PickAttack := 0.0;
 end;
 
 procedure ValidateKarplusSettings(const ASettings: TKarplusSettings);
@@ -102,12 +117,21 @@ begin
   RequireFinite(ASettings.Decay, 'Karplus decay');
   RequireFinite(ASettings.Brightness, 'Karplus brightness');
   RequireFinite(ASettings.PluckPosition, 'Karplus pluck position');
+  RequireFinite(ASettings.SustainSeconds, 'Karplus sustain seconds');
+  RequireFinite(ASettings.BodyDrive, 'Karplus body drive');
+  RequireFinite(ASettings.PickAttack, 'Karplus pick attack');
   if (ASettings.Decay < MinimumKarplusDecay) or (ASettings.Decay > MaximumKarplusDecay) then
     raise EAudio.Create('Karplus decay must be between 0.85 and 0.9998');
   if (ASettings.Brightness < 0) or (ASettings.Brightness > 1) then
     raise EAudio.Create('Karplus brightness must be between 0 and 1');
   if (ASettings.PluckPosition < 0.05) or (ASettings.PluckPosition > 0.5) then
     raise EAudio.Create('Karplus pluck position must be between 0.05 and 0.5');
+  if (ASettings.SustainSeconds < 0) or (ASettings.SustainSeconds > 12.0) then
+    raise EAudio.Create('Karplus sustain seconds must be between 0 and 12');
+  if (ASettings.BodyDrive < 0) or (ASettings.BodyDrive > 1) then
+    raise EAudio.Create('Karplus body drive must be between 0 and 1');
+  if (ASettings.PickAttack < 0) or (ASettings.PickAttack > 1) then
+    raise EAudio.Create('Karplus pick attack must be between 0 and 1');
 end;
 
 function NextXorShift(var AState: Cardinal): Double; inline;
@@ -143,6 +167,10 @@ begin
     FBuffer[I] := 0;
   FWritePos := 0;
   FLastSample := 0;
+  FPickPrev := 0;
+  FPickState := FSeed xor $A5A55A5A;
+  FFrameAge := 0;
+  FRmsEnv := 0;
   FInitialized := False;
   FLastFrequency := 0;
   FReleased := False;
@@ -197,12 +225,23 @@ begin
   FLastFrequency := AFrequencyHz;
 end;
 
+function FastTanh(const X: Double): Double; inline;
+var
+  LExp: Double;
+begin
+  if X >= 8.0 then Exit(1.0);
+  if X <= -8.0 then Exit(-1.0);
+  LExp := Exp(2.0 * X);
+  Result := (LExp - 1.0) / (LExp + 1.0);
+end;
+
 function TKarplusSource.ReadFrame(const AFrequencyHz: Double; out ALeft, ARight: Double): Boolean;
 var
-  LBufLen: Integer;
+  LBufLen, LPickFrames: Integer;
   LDelay, LFrac, LReadF: Double;
   LIdx0, LIdx1: Integer;
-  LSample, LFiltered, LDecay, LBlend: Double;
+  LSample, LFiltered, LDecay, LBlend, LOut, LPickEnv, LPickNoise, LPickHp: Double;
+  LGain, LBias, LTargetRms, LFeedBoost: Double;
 begin
   RequireFinite(AFrequencyHz, 'Karplus frequency');
   if AFrequencyHz <= 0 then
@@ -236,18 +275,70 @@ begin
   LFiltered := LBlend * LSample + (1.0 - LBlend) * FLastSample;
   FLastSample := LSample;
 
-  LDecay := FSettings.Decay;
+  if FSettings.SustainSeconds > 0.0 then
+  begin
+    { Frequency-compensated physical decay: high solo notes sustain as naturally as low riffs }
+    LDecay := Power(0.001, 1.0 / Max(4.0, Max(20.0, AFrequencyHz) * FSettings.SustainSeconds));
+    if LDecay > 0.99985 then LDecay := 0.99985;
+  end
+  else
+    LDecay := FSettings.Decay;
+
   if FReleased then
-    LDecay := LDecay * 0.94;
+    LDecay := LDecay * 0.94
+  else if FSettings.BodyDrive >= 0.40 then
+  begin
+    { Amp-to-string acoustic feedback sustain for howling held electric lead notes }
+    FRmsEnv := FRmsEnv + 0.006 * (Abs(LSample) - FRmsEnv);
+    LTargetRms := 0.14 + 0.18 * FSettings.BodyDrive;
+    if (FRmsEnv > 0.002) and (FRmsEnv < LTargetRms) then
+    begin
+      LFeedBoost := 1.0 + (FSettings.BodyDrive - 0.35) * 0.009 * (1.0 - FRmsEnv / LTargetRms);
+      LDecay := Min(1.0003, LDecay * LFeedBoost);
+    end;
+  end;
+
   LFiltered := LFiltered * LDecay;
+  { Gentle internal loop limiter prevents runaway under feedback sustain }
+  if FSettings.BodyDrive >= 0.40 then
+  begin
+    if LFiltered > 0.92 then LFiltered := 0.92 + 0.08 * FastTanh((LFiltered - 0.92) * 4.0)
+    else if LFiltered < -0.92 then LFiltered := -0.92 + 0.08 * FastTanh((LFiltered + 0.92) * 4.0);
+  end;
   if Abs(LFiltered) < 1e-24 then
     LFiltered := 0;
 
   FBuffer[FWritePos] := LFiltered;
   FWritePos := (FWritePos + 1) mod LBufLen;
 
-  ALeft := LSample;
-  ARight := LSample;
+  LOut := LSample;
+
+  { Crisp plectrum / pick attack transient on the opening 4.5 ms of the note }
+  if FSettings.PickAttack > 0.0 then
+  begin
+    LPickFrames := Max(8, Round(FSampleRate * 0.0045));
+    if FFrameAge < LPickFrames then
+    begin
+      LPickEnv := 1.0 - (FFrameAge / LPickFrames);
+      LPickEnv := LPickEnv * LPickEnv;
+      LPickNoise := NextXorShift(FPickState);
+      LPickHp := LPickNoise - 0.72 * FPickPrev;
+      FPickPrev := LPickNoise;
+      LOut := LOut + LPickHp * LPickEnv * (0.28 * FSettings.PickAttack);
+    end;
+  end;
+
+  { Magnetic humbucker pickup / pre-amp asymmetric saturation }
+  if FSettings.BodyDrive > 0.0 then
+  begin
+    LGain := 1.0 + 3.4 * FSettings.BodyDrive;
+    LBias := 0.16 * FSettings.BodyDrive;
+    LOut := (FastTanh(LOut * LGain + LBias) - FastTanh(LBias)) / Max(1.0, Sqrt(LGain) * 0.88);
+  end;
+
+  if FFrameAge < 1000000 then Inc(FFrameAge);
+  ALeft := LOut;
+  ARight := LOut;
   Result := True;
 end;
 

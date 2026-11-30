@@ -108,17 +108,21 @@ begin
   WriteLn('Lofi24 Tex: ', PlanLofi.TextureSummary);
   Require(LLofiArp16 = 0, 'Mellow lofi profile must have 0 16th-note synthwave arp bars');
 
-  { 3. Gritty Stoner-Rock profile (must NEVER select 16th synthwave arps, allows 8th drive) }
+  { 3. Gritty Stoner-Rock profile (must NEVER select 16th synthwave arps, unlocks guitar riff/chug/halftime) }
   PRock := DefaultAcousticProfile;
   PRock.Valid := True;
-  PRock.Brightness01 := 0.42;
-  PRock.SubWeight01 := 0.42;
-  PRock.SpaceTail01 := 0.48;
+  PRock.Brightness01 := 0.62;
+  PRock.SubWeight01 := 0.34;
+  PRock.SpaceTail01 := 0.50;
   PRock.Grit01 := 0.55;
   PRock.Punch01 := 0.35;
-  PRock.SubBeatDrive01 := 0.0;
-  PRock.BassPulse01 := 0.10;
-  PRock.PulseSubdivision := 1;
+  PRock.Pluckiness01 := 0.25;
+  PRock.GuitarFuzz01 := 0.58;
+  PRock.CymbalWash01 := 0.44;
+  PRock.SubBeatDrive01 := 0.12;
+  PRock.BassPulse01 := 0.32;
+  PRock.PulseSubdivision := 2;
+  PRock.TimbreFamily := atfRockGuitar;
 
   PlanRock := SolveWfcProductionPlan(24, PRock, 2026);
   Require(PlanRock.Solved, 'Rock production plan must solve cleanly');
@@ -127,10 +131,12 @@ begin
   begin
     Require(not (PlanRock.Bars[I].ArpStyle in [pasSixteenthUp, pasSixteenthUpDown]),
       'Rock profile must not select 16th synthwave arps');
-    if PlanRock.Bars[I].BassStyle = pbsEighthDrive then Inc(LRockDrive);
+    if PlanRock.Bars[I].GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy] then
+      Inc(LRockDrive);
   end;
   WriteLn('Rock24 Arc: ', PlanRock.ArcSummary);
-  WriteLn('Rock24 Tex: ', PlanRock.TextureSummary, ' (8th-drive bars=', LRockDrive, ')');
+  WriteLn('Rock24 Tex: ', PlanRock.TextureSummary, ' (guitar-riff/chug/halftime bars=', LRockDrive, ')');
+  Require(LRockDrive >= 6, 'Rock guitar profile must unlock power-riff, palm-chug or halftime-heavy bars');
 
   { 4. Edge-case bar counts (1..32 bars across multiple seeds) }
   for I := 1 to 32 do

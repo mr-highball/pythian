@@ -652,12 +652,13 @@ SOFTWARE.
             </select>
           </label>
           <label class="field field-wide">
-            <span>Starting Synth Palette (Authored, editable after via Re-Perform)</span>
+            <span>Starting Instrument Palette (Auto measures from audio · editable via Re-Perform)</span>
             <select id="learn-sound-palette">
-              <option value="auto" selected>Auto from Style Tag (Recommended)</option>
-              <option value="chillwave">Chillwave Lush (sub-bass · unison-pad · soft-lead)</option>
-              <option value="lofi">Lo-Fi Warm (sub-bass · lofi-keys · electric-piano)</option>
-              <option value="stoner">Stoner Heavy (analog-bass · unison-pad · acid-lead)</option>
+              <option value="auto" selected>Auto · Measure from Audio (Experimental · Recommended)</option>
+              <option value="stoner">Rock / Fuzz Guitar Band (picked-rock-bass · crunch-guitar · fuzz-guitar)</option>
+              <option value="clean_guitar">Clean Indie / Plucked Guitar (picked-rock-bass · clean-guitar · plucked-string)</option>
+              <option value="chillwave">Chillwave / Synthwave (analog-bass · unison-pad · soft-lead)</option>
+              <option value="lofi">Lo-Fi Warm Keys (sub-bass · lofi-keys · clean-guitar)</option>
               <option value="ambient">Ambient Pad (sub-bass · moving-pad · electric-piano)</option>
               <option value="mixer">Use Live Sandbox Mixer Patches</option>
             </select>
@@ -777,10 +778,21 @@ SOFTWARE.
             </div>
             <span id="xray-acoustic-badge" class="badge">Experimental DSP</span>
           </div>
+          <div id="xray-inst-sel-bar" class="xray-inst-sel-bar" hidden></div>
           <div id="xray-acoustic-bars" class="xray-acoustic-grid"></div>
           <details id="xray-ac-override-box" class="xray-override-details">
-            <summary>Tune Experimental DSP Overrides (Re-Solve Sound &amp; Texture Weights)</summary>
+            <summary>Tune Experimental DSP Overrides (Re-Solve Instruments, Amp/FX &amp; Texture Weights)</summary>
             <div class="xray-override-grid">
+              <label class="xray-ov-slider xray-ov-select-wrap">
+                <span class="xray-ov-head"><span>Timbre Family</span><strong id="mg-ac-family-val">Auto</strong></span>
+                <select id="mg-ac-family" class="xray-ov-select">
+                  <option value="">Auto (Measured DSP)</option>
+                  <option value="rock_guitar">Rock / Fuzz Guitar Band</option>
+                  <option value="clean_plucked">Clean Plucked / Keys</option>
+                  <option value="electronic_synth">Electronic / Synth</option>
+                  <option value="ambient_wash">Ambient / Wash</option>
+                </select>
+              </label>
               <label class="xray-ov-slider">
                 <span class="xray-ov-head"><span>Brightness</span><strong id="mg-ac-brightness-val">50%</strong></span>
                 <input id="mg-ac-brightness" type="range" min="0" max="100" value="50">
@@ -801,8 +813,21 @@ SOFTWARE.
                 <span class="xray-ov-head"><span>Bass Pulse</span><strong id="mg-ac-bassp-val">40%</strong></span>
                 <input id="mg-ac-bassp" type="range" min="0" max="100" value="40">
               </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Pluckiness</span><strong id="mg-ac-pluck-val">20%</strong></span>
+                <input id="mg-ac-pluck" type="range" min="0" max="100" value="20">
+              </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Guitar / Amp Wall</span><strong id="mg-ac-gtrfuzz-val">20%</strong></span>
+                <input id="mg-ac-gtrfuzz" type="range" min="0" max="100" value="20">
+              </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Cymbal Wash</span><strong id="mg-ac-cymbal-val">15%</strong></span>
+                <input id="mg-ac-cymbal" type="range" min="0" max="100" value="15">
+              </label>
             </div>
             <div class="xray-override-foot">
+              <label class="fx-toggle"><input id="mg-ac-auto-inst" type="checkbox" checked> <span>Re-propose instruments when overriding Timbre Family</span></label>
               <button id="btn-mg-reset-ac" type="button" class="btn">Reset to Measured DSP</button>
             </div>
           </details>
@@ -826,7 +851,7 @@ SOFTWARE.
           <div class="card-head">
             <div>
               <h2>Linked Melodic Motif &amp; Phrase Graph (Graph 3)</h2>
-              <p id="xray-phrase-summary" class="muted">2-pass phrase-level WFC (phrase_role → contour_density, 2 bars per cell). Tap any phrase to pin Motif A, A', B, Call-Response, Arp, or Breath.</p>
+              <p id="xray-phrase-summary" class="muted">2-pass phrase-level WFC (phrase_role → contour_density, 2 bars per cell). Tap any phrase to pin Motif A, A', B, Call-Response, Solo Flurry, Riff Unison, Arp, or Breath.</p>
             </div>
             <span id="xray-phrase-badge" class="badge">2-Pass Phrase WFC</span>
           </div>

@@ -66,6 +66,7 @@ type
     FSidechainPadDepth: Double;
     FBasePadCutoffHz: Double;
     FBaseLeadCutoffHz: Double;
+    FBypassFilterSweep: Boolean;
   public
     constructor Create(const ACatalogRoot, AJobId: String; const ASampleRate: Integer;
       const AFrames: Int64; const ALevels: TJSONArray; const ASeed: Cardinal); overload;
@@ -271,12 +272,38 @@ begin
   FPadLpR := 0.0;
   FLeadLpL := 0.0;
   FLeadLpR := 0.0;
+  FBypassFilterSweep := False;
   if AProfile.Valid then
   begin
-    FSidechainBassDepth := 0.16 + 0.18 * AProfile.SubWeight01;
-    FSidechainPadDepth := 0.18 + 0.26 * Max(AProfile.SpaceTail01, AProfile.SubWeight01);
-    FBasePadCutoffHz := 2200.0 + AProfile.Brightness01 * 3800.0;
-    FBaseLeadCutoffHz := 3400.0 + AProfile.Brightness01 * 4800.0;
+    if (AProfile.TimbreFamily = atfRockGuitar) or (AProfile.GuitarFuzz01 >= 0.42) then
+    begin
+      { Rock / Fuzz Guitar Band: preserve raw 4x12 amp/cab tone and organic band
+        dynamics — ZERO EDM pad pumping and ZERO synthwave low-pass sweeps!
+        Only a transparent 6% kick-to-bass pocket tuck keeps low-end crisp. }
+      FSidechainBassDepth := 0.06;
+      FSidechainPadDepth := 0.0;
+      FBasePadCutoffHz := FSampleRate * 0.45;
+      FBaseLeadCutoffHz := FSampleRate * 0.45;
+      FBypassFilterSweep := True;
+    end
+    else if AProfile.TimbreFamily = atfCleanPlucked then
+    begin
+      { Clean Plucked / Indie / Acoustic Keys: natural open dynamics with gentle
+        kick-bass pocket and wide warm upper headroom. }
+      FSidechainBassDepth := 0.08;
+      FSidechainPadDepth := 0.05;
+      FBasePadCutoffHz := 6800.0 + AProfile.Brightness01 * 3200.0;
+      FBaseLeadCutoffHz := 7600.0 + AProfile.Brightness01 * 3200.0;
+    end
+    else
+    begin
+      { Electronic / Synth & Ambient / Wash: preserve lush macro-arc filter
+        sweeps and rhythmic kick sidechain pumping. }
+      FSidechainBassDepth := 0.16 + 0.18 * AProfile.SubWeight01;
+      FSidechainPadDepth := 0.18 + 0.26 * Max(AProfile.SpaceTail01, AProfile.SubWeight01);
+      FBasePadCutoffHz := 2200.0 + AProfile.Brightness01 * 3800.0;
+      FBaseLeadCutoffHz := 3400.0 + AProfile.Brightness01 * 4800.0;
+    end;
   end
   else
   begin
@@ -369,23 +396,40 @@ begin
       LStems[0][2 * F] := LNewBL;
       LStems[0][2 * F + 1] := LNewBR;
 
-      { Part 1: Harmony / Pad — macro-arc dynamic filter sweep + kick sidechain breathing }
+      { Part 1: Harmony / Pad — macro-arc dynamic filter sweep + kick sidechain breathing
+        (bypassed on organic rock guitar bands so 4x12 amp/cab tone stays vivid) }
       LOldPL := LStems[1][2 * F];
       LOldPR := LStems[1][2 * F + 1];
-      FPadLpL := FPadLpL + LaPad * (LOldPL - FPadLpL);
-      FPadLpR := FPadLpR + LaPad * (LOldPR - FPadLpR);
-      LNewPL := FPadLpL * LPadGain;
-      LNewPR := FPadLpR * LPadGain;
+      if FBypassFilterSweep then
+      begin
+        LNewPL := LOldPL * LPadGain;
+        LNewPR := LOldPR * LPadGain;
+      end
+      else
+      begin
+        FPadLpL := FPadLpL + LaPad * (LOldPL - FPadLpL);
+        FPadLpR := FPadLpR + LaPad * (LOldPR - FPadLpR);
+        LNewPL := FPadLpL * LPadGain;
+        LNewPR := FPadLpR * LPadGain;
+      end;
       LStems[1][2 * F] := LNewPL;
       LStems[1][2 * F + 1] := LNewPR;
 
-      { Part 2: Lead / Arp — gentle macro-arc air bloom }
+      { Part 2: Lead / Arp — gentle macro-arc air bloom (bypassed on raw guitar solo rigs) }
       LOldLL := LStems[2][2 * F];
       LOldLR := LStems[2][2 * F + 1];
-      FLeadLpL := FLeadLpL + LaLead * (LOldLL - FLeadLpL);
-      FLeadLpR := FLeadLpR + LaLead * (LOldLR - FLeadLpR);
-      LNewLL := FLeadLpL;
-      LNewLR := FLeadLpR;
+      if FBypassFilterSweep then
+      begin
+        LNewLL := LOldLL;
+        LNewLR := LOldLR;
+      end
+      else
+      begin
+        FLeadLpL := FLeadLpL + LaLead * (LOldLL - FLeadLpL);
+        FLeadLpR := FLeadLpR + LaLead * (LOldLR - FLeadLpR);
+        LNewLL := FLeadLpL;
+        LNewLR := FLeadLpR;
+      end;
       LStems[2][2 * F] := LNewLL;
       LStems[2][2 * F + 1] := LNewLR;
 

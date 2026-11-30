@@ -64,6 +64,7 @@ type
     AcousticProfile: TAcousticProfile;
     ProductionPins: TProductionBarPins;
     PhrasePins: TPhrasePins;
+    InstrumentSelection: TJSONObject;
   end;
 
 { Borrows explicit musical providers, instruments and percussion models. The ordinary
@@ -280,6 +281,8 @@ begin
       LMeta.Add('applied_sound', TJSONObject.Create(['cutoff_hz', AMaterial.Sound.CutoffHz,
         'sustain_percent', AMaterial.Sound.SustainPercent, 'part', AMaterial.SoundPart,
         'origin', 'Experimental brightness/dynamics mapping']));
+    if AMaterial.InstrumentSelection <> nil then
+      LMeta.Add('instrument_selection', AMaterial.InstrumentSelection.Clone);
     LProviders := TJSONArray.Create;
     LMeta.Add('roles', LProviders);
     LModelNames := TJSONArray.Create;
@@ -403,6 +406,7 @@ begin
         LBarJson.Add('texture', LProdPlan.Bars[I].TextureToken);
         LBarJson.Add('bass', ProductionBassStyleName(LProdPlan.Bars[I].BassStyle));
         LBarJson.Add('arp', ProductionArpStyleName(LProdPlan.Bars[I].ArpStyle));
+        LBarJson.Add('guitar', ProductionGuitarStyleName(LProdPlan.Bars[I].GuitarStyle));
         LBarJson.Add('dyn_pct', LProdPlan.Bars[I].DynamicPercent);
         LBarJson.Add('drum_pct', LProdPlan.Bars[I].DrumDensityPercent);
         LBarJson.Add('cutoff_scale', Round(LProdPlan.Bars[I].FilterCutoffScale * 100) / 100);
@@ -542,6 +546,7 @@ begin
       end;
       if LMeta.Find('sections') <> nil then Result.Add('sections', LMeta.Arrays['sections'].Clone);
       if LMeta.Find('acoustic_profile') <> nil then Result.Add('acoustic_profile', LMeta.Objects['acoustic_profile'].Clone);
+      if LMeta.Find('instrument_selection') <> nil then Result.Add('instrument_selection', LMeta.Objects['instrument_selection'].Clone);
       if LMeta.Find('production_graph') <> nil then Result.Add('production_graph', LMeta.Objects['production_graph'].Clone);
       if LMeta.Find('phrase_graph') <> nil then Result.Add('phrase_graph', LMeta.Objects['phrase_graph'].Clone);
       if ALearning <> nil then Result.Add('playlist_learning', ALearning.Clone);

@@ -1317,6 +1317,13 @@ begin
       (LStreamObj.Find('phrase_graph').JSONType = jtObject) then
       Result.Add('phrase_graph', LStreamObj.Objects['phrase_graph'].Clone);
 
+    if (LResults <> nil) and (LResults.Find('instrument_selection') <> nil) and
+      (LResults.Find('instrument_selection').JSONType = jtObject) then
+      Result.Add('instrument_selection', LResults.Objects['instrument_selection'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('instrument_selection') <> nil) and
+      (LStreamObj.Find('instrument_selection').JSONType = jtObject) then
+      Result.Add('instrument_selection', LStreamObj.Objects['instrument_selection'].Clone);
+
     { Backfill project binding metadata from results/stream if request metadata was absent }
     if (Result.Get('project_id', '') = '') and (LResults <> nil) and
       (LResults.Find('project_id') <> nil) then

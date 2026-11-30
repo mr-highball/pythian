@@ -34,7 +34,7 @@ uses
 type
   TCatalogEffect = (ceGain, ceLowPass, ceHighPass, ceBandPass, ceNotch,
     ceAllPass, cePeak, ceLowShelf, ceHighShelf, ceCompressor, ceLimiter,
-    ceDelay, ceReverb, ceBalance, ceDrive, ceChorus);
+    ceDelay, ceReverb, ceBalance, ceDrive, ceChorus, ceAmpCab);
   TEffectParameter = record
     Key: String;
     Caption: String;
@@ -81,12 +81,12 @@ function EffectDefinition(const AKind: TCatalogEffect): TEffectDefinition;
 const
   CKeys: array[TCatalogEffect] of String = ('gain', 'lowpass', 'highpass',
     'bandpass', 'notch', 'allpass', 'peak', 'lowshelf', 'highshelf',
-    'compressor', 'limiter', 'delay', 'reverb', 'balance', 'drive', 'chorus');
+    'compressor', 'limiter', 'delay', 'reverb', 'balance', 'drive', 'chorus', 'ampcab');
   CCaptions: array[TCatalogEffect] of String = ('Gain', 'Low-pass filter',
     'High-pass filter', 'Band-pass filter', 'Notch filter', 'All-pass filter',
     'Peaking EQ', 'Low shelf', 'High shelf', 'Compressor', 'Limiter',
     'Echo / modulated delay', 'Reverb', 'Stereo balance', 'Warm drive',
-    'Stereo chorus');
+    'Stereo chorus', 'Guitar amp & 4x12 cab');
   CPurposes: array[TCatalogEffect] of String = (
     'Make the passage louder or quieter.', 'Soften highs above the cutoff.',
     'Remove lows below the cutoff.', 'Keep a band around the chosen frequency.',
@@ -99,7 +99,8 @@ const
     'Add a diffuse room-like tail. Decay controls its feedback, not a measured room.',
     'Balance existing stereo channels: -1 left, 0 unchanged, 1 right. No boost or mono fold.',
     'Add warm harmonic saturation with post-drive tone softening.',
-    'Thicken and widen stereo space using opposed modulated short delays.');
+    'Thicken and widen stereo space using opposed modulated short delays.',
+    'Two-stage tube/fuzz guitar amplifier feeding a 24 dB/oct 4x12 speaker cabinet.');
   CFilters: array[ceLowPass..ceHighShelf] of TBiquadKind = (bkLowPass,
     bkHighPass, bkBandPass, bkNotch, bkAllPass, bkPeak, bkLowShelf, bkHighShelf);
 var
@@ -204,6 +205,13 @@ begin
           Parameter('depth_ms', 'Modulation depth (ms)', 0.5, 10, 3.2);
           Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.45);
         end;
+      ceAmpCab:
+        begin
+          Parameter('drive_db', 'Tube drive (0–36 dB)', 0, 36, 18);
+          Parameter('fuzz', 'Fuzz saturation (0–1)', 0, 1, 0.45);
+          Parameter('cab_hz', '4x12 cab cutoff (Hz)', 1800, 7500, 3600);
+          Parameter('presence', 'Speaker bite (0–1)', 0, 1, 0.55);
+        end;
     end;
   end;
   Result := LDefinition;
@@ -231,7 +239,8 @@ var
   LMaximumHz: Double;
 begin
   Result := AParameter.Maximum;
-  if ((AParameter.Key = 'frequency_hz') or (AParameter.Key = 'tone_hz')) and (ASampleRate > 0) then
+  if ((AParameter.Key = 'frequency_hz') or (AParameter.Key = 'tone_hz') or
+      (AParameter.Key = 'cab_hz')) and (ASampleRate > 0) then
   begin
     BiquadFrequencyBounds(ASampleRate, LMinimumHz, LMaximumHz);
     Result := Min(Result, LMaximumHz);
