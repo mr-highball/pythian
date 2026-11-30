@@ -1244,19 +1244,34 @@ begin
           if (LBandMax[J] >= LMinPeak) and (LBandCrest[J] >= LMinCrest) then
           begin
             LEffSharp := LMinSharp;
-            if LWideBand and (J = 1) and (LBandMax[0] >= 0.14) and (LBandCrest[0] >= 5.0) then
+            LSnareCrack := False;
+            if LWideBand and (J = 1) then
             begin
               { Dual-band snare wire crack confirmation (high band transient coincident with mid body) }
               LSnareCrack := (LCellBandMean[LCell][2] > 0) and
                 (LCellBandPeak[LCell][2] >= LCellBandMean[LCell][2] * 3.0) and
                 (LCellBandPeak[LCell][2] >= LBandMed[2] * 2.2);
-              if LSnareCrack then
+              if (LBandMax[0] >= 0.14) and (LBandCrest[0] >= 5.0) and LSnareCrack then
                 LEffSharp := Min(LEffSharp, 2.85);
+              { Low-percussive / pad-heavy passages: reject tonal synth chord swells unless
+                they exhibit sharp percussive impulse or coincident snare wire crack. }
+              if (AObservations.PercussiveRatio < 0.18) and (not LSnareCrack) then
+              begin
+                LEffSharp := LEffSharp * 1.28;
+                LMinRelMax := Max(LMinRelMax, 0.58);
+              end
+              else if LChordChanged and (not LSnareCrack) and
+                (LCellBandPeak[LCell][1] < LBandRefPeak * 0.68) then
+                LEffSharp := LEffSharp * 1.22;
             end;
             if (LCellBandPeak[LCell][J] >= LBandRefPeak * LMinRelMax) and
               (LCellBandPeak[LCell][J] >= LBandMed[J] * 2.2) and
               (LCellBandPeak[LCell][J] >= LCellBandMean[LCell][J] * LEffSharp) then
             begin
+              { Suppress consecutive 8th-note snare reverb smear unless the new cell is a sharper hit }
+              if LWideBand and (J = 1) and (LCell > 0) and (LResult.Drums[LCell - 1][1] > 0) and
+                (LCellBandPeak[LCell][1] < LCellBandPeak[LCell - 1][1] * 1.15) then
+                Continue;
               LDrumRatio := Min(1.0, LCellBandPeak[LCell][J] / Max(1E-6, LBandRefPeak));
               if LDrumRatio >= 0.78 then
                 LResult.Drums[LCell][J] := 112

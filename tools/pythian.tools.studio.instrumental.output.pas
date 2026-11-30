@@ -28,6 +28,7 @@ unit pythian.tools.studio.instrumental.output;
 interface
 
 uses fpjson, pythian.audio, pythian.bus, pythian.mix.recipe, pythian.wave.stream,
+  pythian.acoustic.profile, pythian.wfc.production,
   pythian.tools.listen.assets, pythian.progress;
 
 const
@@ -49,7 +50,22 @@ type
     FFailed: Boolean;
     FFinished: Boolean;
     FSeed: Cardinal;
+    FSampleRate: Integer;
     FRecipe: TStemMixRecipe;
+    { Opt-in macro-arc continuous filter sweep + kick-to-bass/pad sidechain ducking }
+    FDynamicEnabled: Boolean;
+    FDynamicPlan: TProductionPlan;
+    FDynamicProfile: TAcousticProfile;
+    FFramesPerBar: Int64;
+    FProcessedFrames: Int64;
+    FKickEnv: Double;
+    FSmoothCutoffScale: Double;
+    FPadLpL, FPadLpR: Double;
+    FLeadLpL, FLeadLpR: Double;
+    FSidechainBassDepth: Double;
+    FSidechainPadDepth: Double;
+    FBasePadCutoffHz: Double;
+    FBaseLeadCutoffHz: Double;
   public
     constructor Create(const ACatalogRoot, AJobId: String; const ASampleRate: Integer;
       const AFrames: Int64; const ALevels: TJSONArray; const ASeed: Cardinal); overload;
@@ -57,6 +73,8 @@ type
       const AFrames: Int64; const ALevels: TJSONArray; const ASeed: Cardinal;
       const AMix: TStemMixRecipe); overload;
     destructor Destroy; override;
+    procedure ConfigureDynamicMix(const APlan: TProductionPlan;
+      const AProfile: TAcousticProfile; const AFramesPerBar: Int64);
     procedure Append(const AMaster: TAudioSamples; const AStems: TBusSampleBlocks);
     function Finish(const AProgress: TWorkProgressCallback = nil): TJSONObject;
     function CopyMixRecipe: TStemMixRecipe;
@@ -80,9 +98,10 @@ procedure AdmitStudioInstrumentalOutputFrames(const ACatalogRoot: String;
 
 implementation
 
-uses Classes, SysUtils, pythian.tools.studio.instrumental.config
-  {$IFDEF MSWINDOWS}, Windows{$ENDIF}
-  {$IFDEF UNIX}, Unix, BaseUnix{$ENDIF};
+uses Classes, SysUtils,
+  {$IFDEF MSWINDOWS}Windows,{$ENDIF}
+  {$IFDEF UNIX}Unix, BaseUnix,{$ENDIF}
+  Math, pythian.tools.studio.instrumental.config;
 
 const
   CPartNames: array[0..5] of String = ('Bass', 'Harmony', 'Lead', 'Kick', 'Snare', 'Hat');
@@ -198,6 +217,8 @@ begin
   if (ALevels = nil) or (ALevels.Count <> 6) then
     raise EAudio.Create('Instrumental output requires six part levels');
   FSeed := ASeed;
+  FSampleRate := ASampleRate;
+  FDynamicEnabled := False;
   LRecipe := CopyStemMixRecipe(AMix);
   if Length(LRecipe.Parts) <> 6 then
   begin
@@ -234,10 +255,64 @@ begin
   inherited Destroy;
 end;
 
+procedure TStudioInstrumentalOutput.ConfigureDynamicMix(const APlan: TProductionPlan;
+  const AProfile: TAcousticProfile; const AFramesPerBar: Int64);
+begin
+  FDynamicEnabled := APlan.Enabled and APlan.Solved and
+    (Length(APlan.Bars) > 0) and (AFramesPerBar > 0) and (FSampleRate >= 8000);
+  if not FDynamicEnabled then Exit;
+  FDynamicPlan := CopyProductionPlan(APlan);
+  FDynamicProfile := AProfile;
+  FFramesPerBar := AFramesPerBar;
+  FProcessedFrames := 0;
+  FKickEnv := 0.0;
+  FSmoothCutoffScale := Max(0.45, Min(1.60, FDynamicPlan.Bars[0].FilterCutoffScale));
+  FPadLpL := 0.0;
+  FPadLpR := 0.0;
+  FLeadLpL := 0.0;
+  FLeadLpR := 0.0;
+  if AProfile.Valid then
+  begin
+    FSidechainBassDepth := 0.16 + 0.18 * AProfile.SubWeight01;
+    FSidechainPadDepth := 0.18 + 0.26 * Max(AProfile.SpaceTail01, AProfile.SubWeight01);
+    FBasePadCutoffHz := 2200.0 + AProfile.Brightness01 * 3800.0;
+    FBaseLeadCutoffHz := 3400.0 + AProfile.Brightness01 * 4800.0;
+  end
+  else
+  begin
+    FSidechainBassDepth := 0.18;
+    FSidechainPadDepth := 0.24;
+    FBasePadCutoffHz := 3400.0;
+    FBaseLeadCutoffHz := 5200.0;
+  end;
+end;
+
 procedure TStudioInstrumentalOutput.Append(const AMaster: TAudioSamples;
   const AStems: TBusSampleBlocks);
 var
-  I: Integer;
+  I, F, LFrameCount, LBarIdx: Integer;
+  LMaster: TAudioSamples;
+  LStems: TBusSampleBlocks;
+  LAtkAlpha, LRelAlpha, LCutAlpha: Double;
+  LTargetScale, LK, LDuck, LBassGain, LPadGain: Double;
+  LPadCutHz, LLeadCutHz, LaPad, LaLead: Double;
+  LOldBL, LOldBR, LOldPL, LOldPR, LOldLL, LOldLR: Double;
+  LNewBL, LNewBR, LNewPL, LNewPR, LNewLL, LNewLR: Double;
+  LMid, LSide, LML, LMR: Double;
+
+  function SoftLimit(const X: Double): Double;
+  const
+    CThresh = 0.86;
+    CCeil = 0.945;
+  var
+    A, Ex: Double;
+  begin
+    A := Abs(X);
+    if A <= CThresh then Exit(X);
+    Ex := (A - CThresh) / (CCeil - CThresh);
+    Result := Sign(X) * (CThresh + (CCeil - CThresh) * (Ex / (1.0 + Ex)));
+  end;
+
 begin
   if FFailed or FFinished then raise EAudio.Create('Instrumental output is closed or failed');
   if (Length(AStems) <> 6) or (Length(AMaster) = 0) then
@@ -246,8 +321,84 @@ begin
     if Length(AStems[I]) <> Length(AMaster) then
       raise EAudio.Create('Instrumental output blocks have different clocks');
   try
-    for I := 0 to 5 do FWriters[I].AppendSamples(AStems[I]);
-    FWriters[6].AppendSamples(AMaster);
+    if not FDynamicEnabled then
+    begin
+      for I := 0 to 5 do FWriters[I].AppendSamples(AStems[I]);
+      FWriters[6].AppendSamples(AMaster);
+      Exit;
+    end;
+
+    LMaster := Copy(AMaster);
+    SetLength(LStems, 6);
+    for I := 0 to 5 do LStems[I] := Copy(AStems[I]);
+
+    LFrameCount := Length(LMaster) div 2;
+    LAtkAlpha := 1.0 - Exp(-1.0 / Max(1.0, 0.003 * FSampleRate));
+    LRelAlpha := 1.0 - Exp(-1.0 / Max(1.0, 0.145 * FSampleRate));
+    LCutAlpha := 1.0 - Exp(-1.0 / Max(1.0, 0.55 * FSampleRate));
+
+    for F := 0 to LFrameCount - 1 do
+    begin
+      LBarIdx := Min(High(FDynamicPlan.Bars), Max(0, Integer((FProcessedFrames + F) div FFramesPerBar)));
+      LTargetScale := Max(0.45, Min(1.60, FDynamicPlan.Bars[LBarIdx].FilterCutoffScale));
+      FSmoothCutoffScale := FSmoothCutoffScale + LCutAlpha * (LTargetScale - FSmoothCutoffScale);
+
+      { Envelope follower on Kick stem (Part 3) }
+      LK := Max(Abs(LStems[3][2 * F]), Abs(LStems[3][2 * F + 1]));
+      if LK > FKickEnv then
+        FKickEnv := FKickEnv + LAtkAlpha * (LK - FKickEnv)
+      else
+        FKickEnv := FKickEnv + LRelAlpha * (LK - FKickEnv);
+      LDuck := Min(1.0, FKickEnv * 2.15);
+      LBassGain := 1.0 - FSidechainBassDepth * LDuck;
+      LPadGain := 1.0 - FSidechainPadDepth * LDuck;
+
+      { Smooth macro-arc low-pass coefficients (Harmony & Lead) }
+      LPadCutHz := Max(420.0, Min(FSampleRate * 0.44, FBasePadCutoffHz * FSmoothCutoffScale));
+      LLeadCutHz := Max(900.0, Min(FSampleRate * 0.45, FBaseLeadCutoffHz * FSmoothCutoffScale));
+      LaPad := 1.0 - Exp(-2.0 * Pi * LPadCutHz / FSampleRate);
+      LaLead := 1.0 - Exp(-2.0 * Pi * LLeadCutHz / FSampleRate);
+
+      { Part 0: Bass — sidechain pocket + tight mono-focused sub center }
+      LOldBL := LStems[0][2 * F];
+      LOldBR := LStems[0][2 * F + 1];
+      LMid := 0.5 * (LOldBL + LOldBR);
+      LSide := 0.25 * 0.5 * (LOldBL - LOldBR);
+      LNewBL := (LMid + LSide) * LBassGain;
+      LNewBR := (LMid - LSide) * LBassGain;
+      LStems[0][2 * F] := LNewBL;
+      LStems[0][2 * F + 1] := LNewBR;
+
+      { Part 1: Harmony / Pad — macro-arc dynamic filter sweep + kick sidechain breathing }
+      LOldPL := LStems[1][2 * F];
+      LOldPR := LStems[1][2 * F + 1];
+      FPadLpL := FPadLpL + LaPad * (LOldPL - FPadLpL);
+      FPadLpR := FPadLpR + LaPad * (LOldPR - FPadLpR);
+      LNewPL := FPadLpL * LPadGain;
+      LNewPR := FPadLpR * LPadGain;
+      LStems[1][2 * F] := LNewPL;
+      LStems[1][2 * F + 1] := LNewPR;
+
+      { Part 2: Lead / Arp — gentle macro-arc air bloom }
+      LOldLL := LStems[2][2 * F];
+      LOldLR := LStems[2][2 * F + 1];
+      FLeadLpL := FLeadLpL + LaLead * (LOldLL - FLeadLpL);
+      FLeadLpR := FLeadLpR + LaLead * (LOldLR - FLeadLpR);
+      LNewLL := FLeadLpL;
+      LNewLR := FLeadLpR;
+      LStems[2][2 * F] := LNewLL;
+      LStems[2][2 * F + 1] := LNewLR;
+
+      { Preserve Master bus compression/EQ glue while applying exact sculpted stem deltas }
+      LML := LMaster[2 * F] + 0.90 * ((LNewBL - LOldBL) + (LNewPL - LOldPL) + (LNewLL - LOldLL));
+      LMR := LMaster[2 * F + 1] + 0.90 * ((LNewBR - LOldBR) + (LNewPR - LOldPR) + (LNewLR - LOldLR));
+      LMaster[2 * F] := SoftLimit(LML);
+      LMaster[2 * F + 1] := SoftLimit(LMR);
+    end;
+
+    Inc(FProcessedFrames, LFrameCount);
+    for I := 0 to 5 do FWriters[I].AppendSamples(LStems[I]);
+    FWriters[6].AppendSamples(LMaster);
   except
     FFailed := True;
     raise;

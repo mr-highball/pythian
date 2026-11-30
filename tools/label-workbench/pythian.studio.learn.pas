@@ -117,6 +117,11 @@ type
     FJobsStyleFilter: String;
     FJobsFitFilter: String;
     FJobsSearchFilter: String;
+    FMgTrackId: String;
+    FMgBarArcPins: TJSObject;
+    FMgBarTexPins: TJSObject;
+    FMgPhrasePins: TJSObject;
+    FMgAcDirty: Boolean;
 
     function El(const AId: String): TJSElement;
     function InputEl(const AId: String): TJSHTMLInputElement;
@@ -210,6 +215,13 @@ type
     procedure StartBlendGenerate;
     procedure StartReperform; async;
     procedure StartPassageRegenerate; async;
+    procedure ResetMultiGraphPins(const AResyncSliders: Boolean = True);
+    procedure SyncAcousticSlidersFromXRay;
+    procedure UpdateMultiGraphSummary;
+    procedure CycleBarArcPin(const ABarIdx: Integer);
+    procedure CycleBarTexPin(const ABarIdx: Integer);
+    procedure CyclePhraseRolePin(const APhraseIdx: Integer);
+    procedure StartMultiGraphResolve; async;
     procedure CancelActiveJob; async;
     procedure PollActiveJob; async;
     procedure LoadJobXRay(const AJobId: String); async;
@@ -2412,6 +2424,303 @@ begin
   end;
 end;
 
+procedure TStudioLearnWorkbench.ResetMultiGraphPins(const AResyncSliders: Boolean);
+begin
+  FMgBarArcPins := TJSObject.new;
+  FMgBarTexPins := TJSObject.new;
+  FMgPhrasePins := TJSObject.new;
+  if AResyncSliders then
+  begin
+    FMgAcDirty := False;
+    SyncAcousticSlidersFromXRay;
+  end;
+  UpdateMultiGraphSummary;
+end;
+
+procedure TStudioLearnWorkbench.SyncAcousticSlidersFromXRay;
+var
+  LAc: TJSObject;
+  procedure SetSlider(const AId: String; const AVal01: Double);
+  var
+    LP: Integer;
+  begin
+    LP := Max(0, Min(100, Round(AVal01 * 100.0)));
+    if InputEl(AId) <> nil then InputEl(AId).value := IntToStr(LP);
+    if El(AId + '-val') <> nil then El(AId + '-val').textContent := IntToStr(LP) + '%';
+  end;
+begin
+  if (FActiveXRay = nil) or (not isObject(FActiveXRay['acoustic_profile'])) then Exit;
+  LAc := TJSObject(FActiveXRay['acoustic_profile']);
+  SetSlider('mg-ac-brightness', JNum(LAc, 'brightness', 0.45));
+  SetSlider('mg-ac-space', JNum(LAc, 'space_tail', 0.50));
+  SetSlider('mg-ac-grit', JNum(LAc, 'grit', 0.25));
+  SetSlider('mg-ac-drive', JNum(LAc, 'sub_beat_drive', 0.30));
+  SetSlider('mg-ac-bassp', JNum(LAc, 'bass_pulse', 0.35));
+end;
+
+procedure TStudioLearnWorkbench.UpdateMultiGraphSummary;
+var
+  LArcKeys, LTexKeys, LPhrKeys: TJSStringDynArray;
+  LBarPins, LPhrPins: Integer;
+  LTxt: String;
+begin
+  if FMgBarArcPins = nil then FMgBarArcPins := TJSObject.new;
+  if FMgBarTexPins = nil then FMgBarTexPins := TJSObject.new;
+  if FMgPhrasePins = nil then FMgPhrasePins := TJSObject.new;
+  LArcKeys := TJSObject.keys(FMgBarArcPins);
+  LTexKeys := TJSObject.keys(FMgBarTexPins);
+  LPhrKeys := TJSObject.keys(FMgPhrasePins);
+  LBarPins := Length(LArcKeys) + Length(LTexKeys);
+  LPhrPins := Length(LPhrKeys);
+  LTxt := IntToStr(LBarPins + LPhrPins) + ' pin' + IfThen(LBarPins + LPhrPins = 1, '', 's');
+  if FMgAcDirty then LTxt := LTxt + ' · custom DSP';
+  if El('mg-pins-badge') <> nil then
+    El('mg-pins-badge').textContent := LTxt;
+  if El('mg-pins-summary') <> nil then
+  begin
+    if (LBarPins = 0) and (LPhrPins = 0) and (not FMgAcDirty) then
+      El('mg-pins-summary').textContent := 'Tap any Graph 2 bar or Graph 3 phrase to pin constraints, or tune DSP overrides above, then re-solve cleanly using cached audio proposals.'
+    else
+      El('mg-pins-summary').textContent := 'Active constraints: ' + IntToStr(LBarPins) + ' Graph 2 bar pin(s), ' +
+        IntToStr(LPhrPins) + ' Graph 3 phrase pin(s)' +
+        IfThen(FMgAcDirty, ', plus custom Experimental DSP overrides', '') + '.';
+  end;
+end;
+
+procedure TStudioLearnWorkbench.CycleBarArcPin(const ABarIdx: Integer);
+const
+  CArcs: array[0..6] of String = ('', 'arc_drop', 'arc_peak', 'arc_lift', 'arc_pulse', 'arc_intro', 'arc_resolve');
+var
+  LKey, LCur, LNext: String;
+  I: Integer;
+begin
+  if FMgBarArcPins = nil then FMgBarArcPins := TJSObject.new;
+  LKey := IntToStr(ABarIdx);
+  LCur := JStr(FMgBarArcPins, LKey, '');
+  LNext := CArcs[1];
+  for I := 0 to High(CArcs) do
+    if CArcs[I] = LCur then
+    begin
+      LNext := CArcs[(I + 1) mod Length(CArcs)];
+      Break;
+    end;
+  if LNext = '' then
+    jsDelete(FMgBarArcPins, LKey)
+  else
+    FMgBarArcPins[LKey] := LNext;
+  DrawXRayViews;
+end;
+
+procedure TStudioLearnWorkbench.CycleBarTexPin(const ABarIdx: Integer);
+const
+  CTexs: array[0..8] of String = ('', 'tex_arp16_up', 'tex_arp16_updown', 'tex_octave_pump',
+    'tex_eighth_drive', 'tex_gated_pulse', 'tex_warm_pocket', 'tex_open_wash', 'tex_chime_eighth');
+var
+  LKey, LCur, LNext: String;
+  I: Integer;
+begin
+  if FMgBarTexPins = nil then FMgBarTexPins := TJSObject.new;
+  LKey := IntToStr(ABarIdx);
+  LCur := JStr(FMgBarTexPins, LKey, '');
+  LNext := CTexs[1];
+  for I := 0 to High(CTexs) do
+    if CTexs[I] = LCur then
+    begin
+      LNext := CTexs[(I + 1) mod Length(CTexs)];
+      Break;
+    end;
+  if LNext = '' then
+    jsDelete(FMgBarTexPins, LKey)
+  else
+    FMgBarTexPins[LKey] := LNext;
+  DrawXRayViews;
+end;
+
+procedure TStudioLearnWorkbench.CyclePhraseRolePin(const APhraseIdx: Integer);
+const
+  CRoles: array[0..6] of String = ('', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
+    'phr_call_resp', 'phr_arp_counter', 'phr_breath');
+var
+  LKey, LCur, LNext: String;
+  I: Integer;
+begin
+  if FMgPhrasePins = nil then FMgPhrasePins := TJSObject.new;
+  LKey := IntToStr(APhraseIdx);
+  LCur := JStr(FMgPhrasePins, LKey, '');
+  LNext := CRoles[1];
+  for I := 0 to High(CRoles) do
+    if CRoles[I] = LCur then
+    begin
+      LNext := CRoles[(I + 1) mod Length(CRoles)];
+      Break;
+    end;
+  if LNext = '' then
+    jsDelete(FMgPhrasePins, LKey)
+  else
+    FMgPhrasePins[LKey] := LNext;
+  DrawXRayViews;
+end;
+
+procedure TStudioLearnWorkbench.StartMultiGraphResolve;
+var
+  LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LRole: String;
+  LProjRev, LSeed, LTempo, I, LBarIdx, LPhrIdx: Integer;
+  LDurMs: Double;
+  LWrite, LInst, LMg, LAcOv, LPinRow: TJSObject;
+  LProdArr, LPhrArr, LInsts, LLevels, LSeeds, LParts: TJSArray;
+  LKeys: TJSStringDynArray;
+  LSeenBars: TJSObject;
+  LResp: TJSResponse;
+  LRespObj: TJSObject;
+begin
+  if (not FOnline) or (FActiveXRay = nil) then
+  begin
+    ShowToast('Open a completed track first to re-solve with multi-graph pins.', True);
+    Exit;
+  end;
+  LProjId := JStr(FActiveXRay, 'project_id', '');
+  LProjRev := Trunc(JNum(FActiveXRay, 'project_revision', 0));
+  LSnapHash := JStr(FActiveXRay, 'project_snapshot_sha256', '');
+  if (LProjId = '') or (LProjRev < 1) or (LSnapHash = '') then
+  begin
+    ShowToast('This track does not carry a saved project binding for multi-graph re-solve.', True);
+    Exit;
+  end;
+
+  LSeed := StrToIntDef(InputEl('mg-seed').value, 2027);
+  if LSeed < 1 then LSeed := 2027;
+  LTempo := Max(40, Min(240, Trunc(JNum(FActiveXRay, 'tempo_bpm', 100))));
+  LDurMs := Round((Max(48000.0, JNum(FActiveXRay, 'music_frames', 720000)) /
+    Max(8000.0, JNum(FActiveXRay, 'sample_rate', 24000))) * 1000.0);
+  LDurMs := Max(4000.0, Min(600000.0, LDurMs));
+
+  LInsts := TJSArray.new('analog-bass', 'unison-pad', 'soft-lead');
+  if isArray(FActiveXRay['instruments']) and (TJSArray(FActiveXRay['instruments']).length = 3) then
+    LInsts := TJSArray.new(
+      String(TJSArray(FActiveXRay['instruments'])[0]),
+      String(TJSArray(FActiveXRay['instruments'])[1]),
+      String(TJSArray(FActiveXRay['instruments'])[2]));
+
+  LLevels := TJSArray.new(82, 74, 72, 86, 82, 66);
+  if isArray(FActiveXRay['parts']) then
+  begin
+    LParts := TJSArray(FActiveXRay['parts']);
+    if LParts.length = 6 then
+    begin
+      LLevels := TJSArray.new;
+      for I := 0 to 5 do
+        LLevels.push(Max(0, Min(100, Trunc(JNum(TJSObject(LParts[I]), 'level', 75)))));
+    end;
+  end;
+
+  // Build multi_graph override payload
+  LMg := TJSObject.new;
+  LProdArr := TJSArray.new;
+  LSeenBars := TJSObject.new;
+  if FMgBarArcPins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarArcPins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
+  if FMgBarTexPins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarTexPins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
+  LKeys := TJSObject.keys(LSeenBars);
+  for I := 0 to High(LKeys) do
+  begin
+    LKey := LKeys[I];
+    LBarIdx := StrToIntDef(LKey, -1);
+    if LBarIdx < 0 then Continue;
+    LArc := JStr(FMgBarArcPins, LKey, '');
+    LTex := JStr(FMgBarTexPins, LKey, '');
+    if (LArc = '') and (LTex = '') then Continue;
+    LPinRow := TJSObject.new;
+    LPinRow['bar'] := LBarIdx;
+    if LArc <> '' then LPinRow['arc'] := LArc;
+    if LTex <> '' then LPinRow['texture'] := LTex;
+    LProdArr.push(LPinRow);
+  end;
+  if LProdArr.length > 0 then LMg['production_pins'] := LProdArr;
+
+  LPhrArr := TJSArray.new;
+  if FMgPhrasePins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgPhrasePins);
+    for I := 0 to High(LKeys) do
+    begin
+      LKey := LKeys[I];
+      LPhrIdx := StrToIntDef(LKey, -1);
+      LRole := JStr(FMgPhrasePins, LKey, '');
+      if (LPhrIdx < 0) or (LRole = '') then Continue;
+      LPinRow := TJSObject.new;
+      LPinRow['phrase'] := LPhrIdx;
+      LPinRow['role'] := LRole;
+      LPhrArr.push(LPinRow);
+    end;
+  end;
+  if LPhrArr.length > 0 then LMg['phrase_pins'] := LPhrArr;
+
+  if FMgAcDirty then
+  begin
+    LAcOv := TJSObject.new;
+    if InputEl('mg-ac-brightness') <> nil then LAcOv['brightness'] := StrToIntDef(InputEl('mg-ac-brightness').value, 50);
+    if InputEl('mg-ac-space') <> nil then LAcOv['space_tail'] := StrToIntDef(InputEl('mg-ac-space').value, 50);
+    if InputEl('mg-ac-grit') <> nil then LAcOv['grit'] := StrToIntDef(InputEl('mg-ac-grit').value, 30);
+    if InputEl('mg-ac-drive') <> nil then LAcOv['sub_beat_drive'] := StrToIntDef(InputEl('mg-ac-drive').value, 35);
+    if InputEl('mg-ac-bassp') <> nil then LAcOv['bass_pulse'] := StrToIntDef(InputEl('mg-ac-bassp').value, 40);
+    LMg['acoustic_overrides'] := LAcOv;
+  end;
+
+  LInst := TJSObject.new;
+  LInst['tempo_bpm'] := LTempo;
+  LInst['tonic'] := Trunc(JNum(FActiveXRay, 'tonic', 0));
+  LInst['cells'] := 16;
+  LInst['instruments'] := LInsts;
+  LInst['levels'] := LLevels;
+  LInst['multi_graph'] := LMg;
+
+  LSeeds := TJSArray.new;
+  LSeeds.push(LSeed);
+  LJobId := 'mg-' + IntToStr(Round(TJSDate.now)) + '-' + IntToStr(Random(999999));
+  LWrite := TJSObject.new;
+  LWrite['format'] := 'pythian.studio.job.write.v1';
+  LWrite['job_id'] := LJobId;
+  LWrite['kind'] := 'instrumental_generate';
+  LWrite['project_id'] := LProjId;
+  LWrite['project_revision'] := LProjRev;
+  LWrite['project_snapshot_sha256'] := LSnapHash;
+  LWrite['duration_ms'] := Trunc(LDurMs);
+  LWrite['seeds'] := LSeeds;
+  LWrite['instrumental'] := LInst;
+
+  ClearErrorBanner;
+  if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
+  SetLearnStatus('Re-solving linked Graph 1 <-> Graph 2 -> Graph 3 with your constraints…', False, True);
+
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LWrite)));
+    if not LResp.ok then
+    begin
+      if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
+      SetLearnStatus('Multi-Graph Re-Solve rejected (HTTP ' + IntToStr(LResp.status) + '): ' +
+        Trim(String(await(JSValue, LResp.text))), True);
+      Exit;
+    end;
+    LRespObj := TJSObject(await(JSValue, LResp.json));
+    FActiveJobId := JStr(LRespObj, 'job_id');
+    if InputEl('mg-seed') <> nil then InputEl('mg-seed').value := IntToStr(LSeed + 1);
+    PollActiveJob;
+  except
+    on E: Exception do
+    begin
+      if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
+      SetLearnStatus('Multi-Graph Re-Solve error: ' + E.Message, True);
+    end;
+  end;
+end;
+
 procedure TStudioLearnWorkbench.CancelActiveJob;
 var
   LBody: TJSObject;
@@ -2639,13 +2948,30 @@ end;
 
 procedure TStudioLearnWorkbench.DrawXRayViews;
 var
-  LExt, LGraph, LProv, LAcProf, LProd, LBarObj: TJSObject;
-  LProvs, LInsts, LSamps, LBars: TJSArray;
-  LHost, LCard, LAcCard, LProdCard, LBarEl: TJSElement;
-  I, J, LPct, LSubdiv: Integer;
-  LH, LChips, LPerfTxt, LArcName, LTotMeta: String;
-  LHasOrig: Boolean;
+  LExt, LGraph, LProv, LAcProf, LProd, LBarObj, LPhrase, LPhrObj: TJSObject;
+  LProvs, LInsts, LSamps, LBars, LPhrases: TJSArray;
+  LHost, LCard, LAcCard, LProdCard, LPhraseCard, LMgCard, LBarEl, LTexBtn: TJSElement;
+  I, J, LPct, LSubdiv, LBarIdxCap, LPhrIdxCap: Integer;
+  LH, LChips, LPerfTxt, LArcName, LTexName, LPinArc, LPinTex, LTotMeta: String;
+  LRoleName, LPinRole, LDensName, LTrackKey: String;
+  LHasOrig, LHasAnyMg: Boolean;
   LBeforeId: String;
+  procedure BindBarClick(const AEl: TJSElement; const AIdx: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent) begin CycleBarArcPin(AIdx); end);
+  end;
+  procedure BindTexClick(const AEl: TJSElement; const AIdx: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      CycleBarTexPin(AIdx);
+    end);
+  end;
+  procedure BindPhraseClick(const AEl: TJSElement; const AIdx: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent) begin CyclePhraseRolePin(AIdx); end);
+  end;
   procedure AddAcMetric(const AContainer: TJSElement; const ALabel: String; const AVal01: Double);
   var
     LItem, LTrack, LFill: TJSElement;
@@ -2804,13 +3130,26 @@ begin
       LAcCard.setAttribute('hidden', 'hidden');
   end;
 
-  // 4c. Linked Multi-Graph WFC Production & Sub-Beat Texture (Graph 2)
+  // Reset multi-graph interactive pins whenever switching to a different track
+  LTrackKey := JStr(FActiveXRay, 'job_id', '');
+  if LTrackKey <> FMgTrackId then
+  begin
+    FMgTrackId := LTrackKey;
+    ResetMultiGraphPins(True);
+    if (InputEl('mg-seed') <> nil) and (JNum(FActiveXRay, 'seed', 0) > 0) then
+      InputEl('mg-seed').value := IntToStr(Trunc(JNum(FActiveXRay, 'seed', 2026)) + 1);
+  end;
+
+  LHasAnyMg := False;
+
+  // 4c. Linked Multi-Graph WFC Production & Sub-Beat Texture (Graph 2 — Interactive Pins!)
   LProdCard := El('xray-prod-card');
   if LProdCard <> nil then
   begin
     if isObject(FActiveXRay['production_graph']) and
        JBool(TJSObject(FActiveXRay['production_graph']), 'enabled', False) then
     begin
+      LHasAnyMg := True;
       LProd := TJSObject(FActiveXRay['production_graph']);
       LProdCard.removeAttribute('hidden');
       if El('xray-prod-badge') <> nil then
@@ -2819,7 +3158,7 @@ begin
         El('xray-prod-summary').textContent :=
           'Textures: ' + JStr(LProd, 'texture_summary', 'warm_pocket') +
           ' · Seed ' + IntToStr(Trunc(JNum(LProd, 'seed', 0))) +
-          ' · Linked bidirectionally to Graph 1 harmony & bass';
+          ' · Tap a bar to pin macro_arc or tap its texture chip to pin texture';
       if El('xray-prod-arc-flow') <> nil then
         El('xray-prod-arc-flow').textContent := 'Pass 0 (macro_arc): ' + JStr(LProd, 'arc_summary', '');
       LHost := El('xray-prod-bars');
@@ -2829,25 +3168,105 @@ begin
         LBars := TJSArray(LProd['bars']);
         for I := 0 to LBars.length - 1 do
         begin
+          LBarIdxCap := I;
           LBarObj := TJSObject(LBars[I]);
-          LArcName := JStr(LBarObj, 'arc', 'arc_pulse');
+          LPinArc := JStr(FMgBarArcPins, IntToStr(I), '');
+          LPinTex := JStr(FMgBarTexPins, IntToStr(I), '');
+          LArcName := IfThen(LPinArc <> '', LPinArc, JStr(LBarObj, 'arc', 'arc_pulse'));
+          LTexName := IfThen(LPinTex <> '', LPinTex, JStr(LBarObj, 'texture', 'tex_warm_pocket'));
           LPct := Trunc(JNum(LBarObj, 'dyn_pct', 100));
           LTotMeta := 'bass:' + JStr(LBarObj, 'bass', 'sustain') +
             ' · arp:' + JStr(LBarObj, 'arp', 'off');
           LBarEl := document.createElement('div');
-          LBarEl.className := 'xray-prod-bar ' + StringReplace(LArcName, '_', '-', [rfReplaceAll]);
+          LBarEl.className := 'xray-prod-bar ' + StringReplace(LArcName, '_', '-', [rfReplaceAll]) +
+            IfThen((LPinArc <> '') or (LPinTex <> '') or JBool(LBarObj, 'pinned', False), ' is-pinned', '');
+          LBarEl.setAttribute('role', 'button');
+          LBarEl.setAttribute('title', 'Tap to cycle macro_arc pin for Bar ' + IntToStr(I + 1));
           LBarEl.innerHTML :=
-            '<div class="xray-prod-bar-top"><span>Bar ' + IntToStr(I + 1) + '</span><span>' +
-            IntToStr(LPct) + '%</span></div>' +
-            '<div class="xray-prod-bar-meta">' + StringReplace(LArcName, 'arc_', '', []) +
-            ' · ' + StringReplace(JStr(LBarObj, 'texture', ''), 'tex_', '', []) + '</div>' +
+            '<div class="xray-prod-bar-top"><span>Bar ' + IntToStr(I + 1) +
+            IfThen((LPinArc <> '') or (LPinTex <> ''), ' <span class="xray-pin-tag">PIN</span>', '') +
+            '</span><span>' + IntToStr(LPct) + '%</span></div>' +
+            '<div class="xray-prod-bar-meta">' + StringReplace(LArcName, 'arc_', '', []) + '</div>' +
             '<div class="xray-prod-bar-meta">' + LTotMeta + '</div>';
+          LTexBtn := document.createElement('button');
+          LTexBtn.setAttribute('type', 'button');
+          LTexBtn.className := 'xray-pin-chip' + IfThen(LPinTex <> '', ' is-pinned', '');
+          LTexBtn.textContent := IfThen(LPinTex <> '', 'pin:', '') + StringReplace(LTexName, 'tex_', '', []);
+          LTexBtn.setAttribute('title', 'Tap to cycle texture pin for Bar ' + IntToStr(I + 1));
+          BindTexClick(LTexBtn, LBarIdxCap);
+          LBarEl.appendChild(LTexBtn);
+          BindBarClick(LBarEl, LBarIdxCap);
           LHost.appendChild(LBarEl);
         end;
       end;
     end
     else
       LProdCard.setAttribute('hidden', 'hidden');
+  end;
+
+  // 4d. Linked Melodic Motif & Phrase Graph (Graph 3 — Interactive Pins!)
+  LPhraseCard := El('xray-phrase-card');
+  if LPhraseCard <> nil then
+  begin
+    if isObject(FActiveXRay['phrase_graph']) and
+       JBool(TJSObject(FActiveXRay['phrase_graph']), 'enabled', False) then
+    begin
+      LHasAnyMg := True;
+      LPhrase := TJSObject(FActiveXRay['phrase_graph']);
+      LPhraseCard.removeAttribute('hidden');
+      if El('xray-phrase-badge') <> nil then
+        El('xray-phrase-badge').textContent := JStr(LPhrase, 'shape', '2-Pass Phrase WFC');
+      if El('xray-phrase-summary') <> nil then
+        El('xray-phrase-summary').textContent :=
+          'Densities: ' + JStr(LPhrase, 'density_summary', 'lyrical_hook') +
+          ' · Linked to Graph 2 arcs & Graph 1 chords · Tap any 2-bar phrase to pin its motif role';
+      if El('xray-phrase-flow') <> nil then
+        El('xray-phrase-flow').textContent := 'Pass 0 (phrase_role): ' + JStr(LPhrase, 'role_summary', '');
+      LHost := El('xray-phrase-cells');
+      if (LHost <> nil) and isArray(LPhrase['phrases']) then
+      begin
+        LHost.innerHTML := '';
+        LPhrases := TJSArray(LPhrase['phrases']);
+        for I := 0 to LPhrases.length - 1 do
+        begin
+          LPhrIdxCap := I;
+          LPhrObj := TJSObject(LPhrases[I]);
+          LPinRole := JStr(FMgPhrasePins, IntToStr(I), '');
+          LRoleName := IfThen(LPinRole <> '', LPinRole, JStr(LPhrObj, 'role', 'phr_motif_a'));
+          LDensName := JStr(LPhrObj, 'density', 'cd_lyrical_hook');
+          LBarEl := document.createElement('div');
+          LBarEl.className := 'xray-phrase-card role-' +
+            StringReplace(StringReplace(LRoleName, 'phr_', '', []), '_', '-', [rfReplaceAll]) +
+            IfThen((LPinRole <> '') or JBool(LPhrObj, 'pinned', False), ' is-pinned', '');
+          LBarEl.setAttribute('role', 'button');
+          LBarEl.setAttribute('title', 'Tap to cycle melodic motif role pin for Phrase ' + IntToStr(I + 1));
+          LBarEl.innerHTML :=
+            '<div class="xray-prod-bar-top"><span>Phrase ' + IntToStr(I + 1) +
+            IfThen(LPinRole <> '', ' <span class="xray-pin-tag">PIN</span>', '') +
+            '</span><span>Bars ' + IntToStr(Trunc(JNum(LPhrObj, 'start_bar', I * 2)) + 1) + '–' +
+            IntToStr(Trunc(JNum(LPhrObj, 'end_bar', I * 2 + 1)) + 1) + '</span></div>' +
+            '<div class="xray-prod-bar-meta">role: ' + StringReplace(LRoleName, 'phr_', '', []) + '</div>' +
+            '<div class="xray-prod-bar-meta">contour: ' + StringReplace(LDensName, 'cd_', '', []) +
+            ' · breath ' + IntToStr(Trunc(JNum(LPhrObj, 'breath_pct', 30))) + '%</div>';
+          BindPhraseClick(LBarEl, LPhrIdxCap);
+          LHost.appendChild(LBarEl);
+        end;
+      end;
+    end
+    else
+      LPhraseCard.setAttribute('hidden', 'hidden');
+  end;
+
+  LMgCard := El('xray-mg-card');
+  if LMgCard <> nil then
+  begin
+    if LHasAnyMg and (JStr(FActiveXRay, 'project_id', '') <> '') then
+    begin
+      LMgCard.removeAttribute('hidden');
+      UpdateMultiGraphSummary;
+    end
+    else
+      LMgCard.setAttribute('hidden', 'hidden');
   end;
 
   // 5. Performance summary pill
@@ -5452,6 +5871,53 @@ begin
       SetFitDraft(TJSElement(AE.currentTarget).getAttribute('data-fit'));
     end);
   Listen(El('btn-save-fit-meta'), 'click', procedure(AE: TJSEvent) begin SaveJobFitMeta; end);
+
+  // Interactive Multi-Graph (Graph 2 / Graph 3) Pins & Experimental DSP Override Sliders
+  Listen(El('btn-mg-clear-pins'), 'click', procedure(AE: TJSEvent)
+  begin
+    ResetMultiGraphPins(True);
+    DrawXRayViews;
+    ShowToast('Cleared all Graph 2/3 pins and DSP overrides.');
+  end);
+  Listen(El('btn-mg-reset-ac'), 'click', procedure(AE: TJSEvent)
+  begin
+    FMgAcDirty := False;
+    SyncAcousticSlidersFromXRay;
+    UpdateMultiGraphSummary;
+    ShowToast('Reset DSP overrides to measured source values.');
+  end);
+  Listen(El('btn-mg-resolve'), 'click', procedure(AE: TJSEvent) begin StartMultiGraphResolve; end);
+
+  for I := 0 to 4 do
+  begin
+    case I of
+      0: Listen(El('mg-ac-brightness'), 'input', procedure(AE: TJSEvent)
+         begin
+           if El('mg-ac-brightness-val') <> nil then El('mg-ac-brightness-val').textContent := InputEl('mg-ac-brightness').value + '%';
+           FMgAcDirty := True; UpdateMultiGraphSummary;
+         end);
+      1: Listen(El('mg-ac-space'), 'input', procedure(AE: TJSEvent)
+         begin
+           if El('mg-ac-space-val') <> nil then El('mg-ac-space-val').textContent := InputEl('mg-ac-space').value + '%';
+           FMgAcDirty := True; UpdateMultiGraphSummary;
+         end);
+      2: Listen(El('mg-ac-grit'), 'input', procedure(AE: TJSEvent)
+         begin
+           if El('mg-ac-grit-val') <> nil then El('mg-ac-grit-val').textContent := InputEl('mg-ac-grit').value + '%';
+           FMgAcDirty := True; UpdateMultiGraphSummary;
+         end);
+      3: Listen(El('mg-ac-drive'), 'input', procedure(AE: TJSEvent)
+         begin
+           if El('mg-ac-drive-val') <> nil then El('mg-ac-drive-val').textContent := InputEl('mg-ac-drive').value + '%';
+           FMgAcDirty := True; UpdateMultiGraphSummary;
+         end);
+      4: Listen(El('mg-ac-bassp'), 'input', procedure(AE: TJSEvent)
+         begin
+           if El('mg-ac-bassp-val') <> nil then El('mg-ac-bassp-val').textContent := InputEl('mg-ac-bassp').value + '%';
+           FMgAcDirty := True; UpdateMultiGraphSummary;
+         end);
+    end;
+  end;
 
   Listen(El('jobs-filter-style'), 'change', procedure(AE: TJSEvent)
   begin

@@ -153,6 +153,66 @@ begin
   end;
 end;
 
+procedure ValidateStudioMultiGraphOverrides(const AObj: TJSONObject);
+var
+  I: Integer;
+  LKey: String;
+  LArr: TJSONArray;
+  LRow, LAc: TJSONObject;
+begin
+  Need((AObj <> nil) and (AObj.JSONType = jtObject), 'Multi-graph overrides must be an object');
+  for I := 0 to AObj.Count - 1 do
+  begin
+    LKey := AObj.Names[I];
+    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|') > 0,
+      'Unsupported multi-graph override key: ' + LKey);
+  end;
+  if AObj.Find('production_pins') <> nil then
+  begin
+    Need(AObj.Find('production_pins').JSONType = jtArray, 'production_pins must be an array');
+    LArr := AObj.Arrays['production_pins'];
+    Need(LArr.Count <= 256, 'Too many production pins');
+    for I := 0 to LArr.Count - 1 do
+    begin
+      Need(LArr[I].JSONType = jtObject, 'production_pins item must be an object');
+      LRow := LArr.Objects[I];
+      Number(LRow, 'bar', 0, 255);
+      if LRow.Find('arc') <> nil then
+        Need(LRow.Find('arc').JSONType = jtString, 'production pin arc must be text');
+      if LRow.Find('texture') <> nil then
+        Need(LRow.Find('texture').JSONType = jtString, 'production pin texture must be text');
+    end;
+  end;
+  if AObj.Find('phrase_pins') <> nil then
+  begin
+    Need(AObj.Find('phrase_pins').JSONType = jtArray, 'phrase_pins must be an array');
+    LArr := AObj.Arrays['phrase_pins'];
+    Need(LArr.Count <= 128, 'Too many phrase pins');
+    for I := 0 to LArr.Count - 1 do
+    begin
+      Need(LArr[I].JSONType = jtObject, 'phrase_pins item must be an object');
+      LRow := LArr.Objects[I];
+      Number(LRow, 'phrase', 0, 127);
+      if LRow.Find('role') <> nil then
+        Need(LRow.Find('role').JSONType = jtString, 'phrase pin role must be text');
+      if LRow.Find('density') <> nil then
+        Need(LRow.Find('density').JSONType = jtString, 'phrase pin density must be text');
+    end;
+  end;
+  if AObj.Find('acoustic_overrides') <> nil then
+  begin
+    Need(AObj.Find('acoustic_overrides').JSONType = jtObject, 'acoustic_overrides must be an object');
+    LAc := AObj.Objects['acoustic_overrides'];
+    for I := 0 to LAc.Count - 1 do
+    begin
+      LKey := LAc.Names[I];
+      Need(Pos('|' + LKey + '|', '|brightness|sub_weight|space_tail|stereo_width|grit|punch|sub_beat_drive|bass_pulse|') > 0,
+        'Unsupported acoustic override key: ' + LKey);
+      Number(LAc, LKey, 0, 100);
+    end;
+  end;
+end;
+
 procedure ValidateStudioInstrumentalConfig(const AConfig: TJSONObject);
 var LIndex, LMaximumCells: Integer; LValue: TJSONData; LForm: TMusicForm;
   LControls: TMusicalPartControls;
@@ -160,11 +220,16 @@ var LIndex, LMaximumCells: Integer; LValue: TJSONData; LForm: TMusicForm;
 begin
   Need((AConfig <> nil) and (AConfig.Count = 5 + Ord(AConfig.Find('mode') <> nil) +
     Ord(AConfig.Find('controls') <> nil) + Ord(AConfig.Find('form') <> nil) +
-    Ord(AConfig.Find('sound_design') <> nil)),
+    Ord(AConfig.Find('sound_design') <> nil) + Ord(AConfig.Find('multi_graph') <> nil)),
     'Instrumental settings require tempo_bpm, tonic, cells, instruments and levels');
   for LIndex := 0 to AConfig.Count - 1 do
     Need(Pos('|' + AConfig.Names[LIndex] + '|',
-      '|tempo_bpm|tonic|cells|instruments|levels|mode|controls|form|sound_design|') > 0, 'Unsupported instrumental setting');
+      '|tempo_bpm|tonic|cells|instruments|levels|mode|controls|form|sound_design|multi_graph|') > 0, 'Unsupported instrumental setting');
+  if AConfig.Find('multi_graph') <> nil then
+  begin
+    Need(AConfig.Find('multi_graph').JSONType = jtObject, 'multi_graph must be an object');
+    ValidateStudioMultiGraphOverrides(AConfig.Objects['multi_graph']);
+  end;
   if AConfig.Find('sound_design') <> nil then
   begin
     LSoundDesign := CanonicalStudioSoundDesign(AConfig.Find('sound_design'), StudioInstrumentalRate);
@@ -276,6 +341,8 @@ begin
     begin
       Result.Add('sound_design', CanonicalStudioSoundDesign(AConfig.Find('sound_design'), StudioInstrumentalRate));
     end;
+    if AConfig.Find('multi_graph') <> nil then
+      Result.Add('multi_graph', AConfig.Objects['multi_graph'].Clone);
     LLevels := TJSONArray.Create;
     Result.Add('levels', LLevels);
     for I := 0 to 5 do LLevels.Add(AConfig.Arrays['levels'].Integers[I]);

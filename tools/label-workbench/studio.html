@@ -773,11 +773,39 @@ SOFTWARE.
           <div class="card-head">
             <div>
               <h2>Source Acoustic &amp; Pulse Fingerprint</h2>
-              <p id="xray-acoustic-summary" class="muted">Pure-DSP measurements driving adaptive synth/FX racks and Graph 2 weights (zero ML inference).</p>
+              <p id="xray-acoustic-summary" class="muted">Pure-DSP measurements driving adaptive synth/FX racks and Graph 2/3 weights (zero ML inference).</p>
             </div>
             <span id="xray-acoustic-badge" class="badge">Experimental DSP</span>
           </div>
           <div id="xray-acoustic-bars" class="xray-acoustic-grid"></div>
+          <details id="xray-ac-override-box" class="xray-override-details">
+            <summary>Tune Experimental DSP Overrides (Re-Solve Sound &amp; Texture Weights)</summary>
+            <div class="xray-override-grid">
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Brightness</span><strong id="mg-ac-brightness-val">50%</strong></span>
+                <input id="mg-ac-brightness" type="range" min="0" max="100" value="50">
+              </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Space / Reverb</span><strong id="mg-ac-space-val">50%</strong></span>
+                <input id="mg-ac-space" type="range" min="0" max="100" value="50">
+              </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Grit / Drive</span><strong id="mg-ac-grit-val">30%</strong></span>
+                <input id="mg-ac-grit" type="range" min="0" max="100" value="30">
+              </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>16th Sub-Beat Drive</span><strong id="mg-ac-drive-val">35%</strong></span>
+                <input id="mg-ac-drive" type="range" min="0" max="100" value="35">
+              </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Bass Pulse</span><strong id="mg-ac-bassp-val">40%</strong></span>
+                <input id="mg-ac-bassp" type="range" min="0" max="100" value="40">
+              </label>
+            </div>
+            <div class="xray-override-foot">
+              <button id="btn-mg-reset-ac" type="button" class="btn">Reset to Measured DSP</button>
+            </div>
+          </details>
         </div>
 
         <!-- Linked Multi-Graph WFC Production & Sub-Beat Texture (Graph 2) -->
@@ -785,12 +813,45 @@ SOFTWARE.
           <div class="card-head">
             <div>
               <h2>Linked WFC Production Graph (Graph 2)</h2>
-              <p id="xray-prod-summary" class="muted">2-pass bar-level WFC (macro_arc → texture) linked bidirectionally to Graph 1's harmony &amp; bass.</p>
+              <p id="xray-prod-summary" class="muted">2-pass bar-level WFC (macro_arc → texture). Tap a bar to pin its macro arc, or tap its texture chip to pin texture.</p>
             </div>
             <span id="xray-prod-badge" class="badge">2-Pass WFC</span>
           </div>
           <div id="xray-prod-arc-flow" class="xray-prod-arc-flow"></div>
           <div id="xray-prod-bars" class="xray-prod-bars"></div>
+        </div>
+
+        <!-- Linked Melodic Motif & Phrase Graph (Graph 3) -->
+        <div id="xray-phrase-card" class="card slicer-card" hidden>
+          <div class="card-head">
+            <div>
+              <h2>Linked Melodic Motif &amp; Phrase Graph (Graph 3)</h2>
+              <p id="xray-phrase-summary" class="muted">2-pass phrase-level WFC (phrase_role → contour_density, 2 bars per cell). Tap any phrase to pin Motif A, A', B, Call-Response, Arp, or Breath.</p>
+            </div>
+            <span id="xray-phrase-badge" class="badge">2-Pass Phrase WFC</span>
+          </div>
+          <div id="xray-phrase-flow" class="xray-prod-arc-flow"></div>
+          <div id="xray-phrase-cells" class="xray-phrase-grid"></div>
+        </div>
+
+        <!-- Interactive Multi-Graph Re-Solve Controls -->
+        <div id="xray-mg-card" class="card" hidden>
+          <div class="card-head">
+            <div>
+              <h2>Steer Multi-Graph Solve (Graph 1 ↔ Graph 2 → Graph 3)</h2>
+              <p id="mg-pins-summary" class="muted">Tap bars in Graph 2, phrases in Graph 3, or tune DSP overrides above, then re-solve cleanly using cached audio proposals.</p>
+            </div>
+            <span id="mg-pins-badge" class="badge">0 pins</span>
+          </div>
+          <div class="xray-mg-controls">
+            <label class="field"><span>Multi-Graph Seed</span><input id="mg-seed" type="number" min="1" max="9999999" value="2027"></label>
+            <div class="slicer-action-bar">
+              <button id="btn-mg-clear-pins" type="button" class="btn">Clear All Pins</button>
+              <button id="btn-mg-resolve" type="button" class="btn btn-primary">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> Re-Solve Multi-Graph Track
+              </button>
+            </div>
+          </div>
         </div>
 
         <!-- Passage Re-Solve (instrumental_regenerate) -->

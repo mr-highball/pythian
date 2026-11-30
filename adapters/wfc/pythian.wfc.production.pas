@@ -76,6 +76,13 @@ type
     ptkGatedPulse
   );
 
+  TProductionBarPin = record
+    BarIndex: Integer;
+    ArcToken: String;     // '' = unconstrained
+    TextureToken: String; // '' = unconstrained
+  end;
+  TProductionBarPins = array of TProductionBarPin;
+
   TProductionBarPlan = record
     BarIndex: Integer;
     Arc: TProductionArcKind;
@@ -87,6 +94,8 @@ type
     DynamicPercent: Integer;
     DrumDensityPercent: Integer;
     ArpVelocity: Integer;
+    FilterCutoffScale: Double;
+    Pinned: Boolean;
   end;
   TProductionBarPlans = array of TProductionBarPlan;
 
@@ -112,12 +121,17 @@ function ProductionArcToken(const AArc: TProductionArcKind): String;
 function ProductionTextureToken(const ATexture: TProductionTextureKind): String;
 function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
 function ProductionArpStyleName(const AStyle: TProductionArpStyle): String;
+function TryParseProductionArcToken(const AToken: String; out AArc: TProductionArcKind): Boolean;
+function TryParseProductionTextureToken(const AToken: String; out ATexture: TProductionTextureKind): Boolean;
 function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
 
 { Solves the 2-pass bar-level WFC production graph deterministically for
   ABarCount bars, shaped by AProfile and seeded from ASeed. Portable native + pas2js. }
 function SolveWfcProductionPlan(const ABarCount: Integer;
-  const AProfile: TAcousticProfile; const ASeed: TGraphSeed): TProductionPlan;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed): TProductionPlan; overload;
+function SolveWfcProductionPlan(const ABarCount: Integer;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
+  const APins: TProductionBarPins): TProductionPlan; overload;
 
 implementation
 
@@ -165,22 +179,42 @@ begin
   end;
 end;
 
-function ParseArcToken(const AToken: String): TProductionArcKind;
+function TryParseProductionArcToken(const AToken: String; out AArc: TProductionArcKind): Boolean;
 var
   A: TProductionArcKind;
 begin
   for A := Low(TProductionArcKind) to High(TProductionArcKind) do
-    if CArcTokens[A] = AToken then Exit(A);
-  Result := pakPulse;
+    if CArcTokens[A] = AToken then
+    begin
+      AArc := A;
+      Exit(True);
+    end;
+  AArc := pakPulse;
+  Result := False;
 end;
 
-function ParseTextureToken(const AToken: String): TProductionTextureKind;
+function TryParseProductionTextureToken(const AToken: String; out ATexture: TProductionTextureKind): Boolean;
 var
   T: TProductionTextureKind;
 begin
   for T := Low(TProductionTextureKind) to High(TProductionTextureKind) do
-    if CTextureTokens[T] = AToken then Exit(T);
-  Result := ptkWarmPocket;
+    if CTextureTokens[T] = AToken then
+    begin
+      ATexture := T;
+      Exit(True);
+    end;
+  ATexture := ptkWarmPocket;
+  Result := False;
+end;
+
+function ParseArcToken(const AToken: String): TProductionArcKind;
+begin
+  TryParseProductionArcToken(AToken, Result);
+end;
+
+function ParseTextureToken(const AToken: String): TProductionTextureKind;
+begin
+  TryParseProductionTextureToken(AToken, Result);
 end;
 
 function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
@@ -201,36 +235,42 @@ begin
       ABar.DynamicPercent := 78;
       ABar.DrumDensityPercent := 55;
       ABar.ArpVelocity := 66;
+      ABar.FilterCutoffScale := 0.72;
     end;
     pakPulse:
     begin
       ABar.DynamicPercent := 95;
       ABar.DrumDensityPercent := 95;
       ABar.ArpVelocity := 76;
+      ABar.FilterCutoffScale := 1.00;
     end;
     pakLift:
     begin
       ABar.DynamicPercent := 104;
       ABar.DrumDensityPercent := 100;
       ABar.ArpVelocity := 82;
+      ABar.FilterCutoffScale := 1.18;
     end;
     pakPeak:
     begin
       ABar.DynamicPercent := 112;
       ABar.DrumDensityPercent := 105;
       ABar.ArpVelocity := 88;
+      ABar.FilterCutoffScale := 1.38;
     end;
     pakDrop:
     begin
       ABar.DynamicPercent := 72;
       ABar.DrumDensityPercent := 35;
       ABar.ArpVelocity := 64;
+      ABar.FilterCutoffScale := 0.62;
     end;
     pakResolve:
     begin
       ABar.DynamicPercent := 84;
       ABar.DrumDensityPercent := 65;
       ABar.ArpVelocity := 70;
+      ABar.FilterCutoffScale := 0.78;
     end;
   end;
 
@@ -287,30 +327,43 @@ end;
 
 function SolveWfcProductionPlan(const ABarCount: Integer;
   const AProfile: TAcousticProfile; const ASeed: TGraphSeed): TProductionPlan;
+begin
+  Result := SolveWfcProductionPlan(ABarCount, AProfile, ASeed, nil);
+end;
+
+function SolveWfcProductionPlan(const ABarCount: Integer;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
+  const APins: TProductionBarPins): TProductionPlan;
 var
-  LBars, X, LDropBar, LPeakBar: Integer;
+  LBars, X, LDropBar, LPeakBar, I: Integer;
   LGraph: TGraph;
   LOpts: TGraphSolveOptions;
   LReport: TGraphSolveReport;
   LPass0, LPass1: TGraphValues;
   LAllowArp16, LAllowOctave, LAllowDrive, LAllowGated, LAllowChime: Boolean;
   LWOpen, LWWarm, LWDrive, LWOct, LWChime, LWArpUp, LWArpUD, LWGated: Integer;
-  LAllowedTex: TGraphValues;
+  LAllowedTex, LAllTex, LAllArcs: TGraphValues;
   LSeenTex: array[TProductionTextureKind] of Boolean;
+  LPinArc, LPinTex: array of String;
+  LIsPinned: array of Boolean;
+  LArcTmp: TProductionArcKind;
+  LTexTmp: TProductionTextureKind;
   LPrevArc: String;
   LAttempt: Integer;
   LSolved: Boolean;
 
   procedure AddTex(var ADst: TGraphValues; const ATok: String);
   var
-    N: Integer;
+    K, N: Integer;
   begin
+    for K := 0 to High(ADst) do
+      if ADst[K] = ATok then Exit;
     N := Length(ADst);
     SetLength(ADst, N + 1);
     ADst[N] := ATok;
   end;
 
-  function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones: Boolean): TGraph;
+  function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones, ARelaxRules: Boolean): TGraph;
   var
     G: TGraph;
     Idx: Integer;
@@ -330,28 +383,39 @@ var
       G.CurrentPass := 'macro_arc';
       G.PassMode := gpmOverlay;
 
-      G.AddValue('arc_intro', 2)
-        .NewRule([gdWest], ['arc_intro', 'arc_pulse', 'arc_lift'])
-        .NewRule([gdEast], ['arc_intro', 'arc_resolve']);
-      G.AddValue('arc_pulse', 6)
-        .NewRule([gdWest], ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
-        .NewRule([gdEast], ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve']);
-      G.AddValue('arc_lift', 5)
-        .NewRule([gdWest], ['arc_lift', 'arc_peak', 'arc_pulse'])
-        .NewRule([gdEast], ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_drop']);
-      G.AddValue('arc_peak', 6)
-        .NewRule([gdWest], ['arc_peak', 'arc_drop', 'arc_pulse', 'arc_resolve'])
-        .NewRule([gdEast], ['arc_pulse', 'arc_lift', 'arc_peak']);
-      G.AddValue('arc_drop', 3)
-        .NewRule([gdWest], ['arc_drop', 'arc_lift', 'arc_pulse', 'arc_resolve'])
-        .NewRule([gdEast], ['arc_pulse', 'arc_peak', 'arc_drop']);
-      G.AddValue('arc_resolve', 2)
-        .NewRule([gdWest], ['arc_resolve', 'arc_intro', 'arc_pulse'])
-        .NewRule([gdEast], ['arc_pulse', 'arc_peak', 'arc_drop', 'arc_resolve']);
+      if ARelaxRules then
+      begin
+        G.AddValue('arc_intro', 2).NewRule([gdWest, gdEast], LAllArcs);
+        G.AddValue('arc_pulse', 6).NewRule([gdWest, gdEast], LAllArcs);
+        G.AddValue('arc_lift', 5).NewRule([gdWest, gdEast], LAllArcs);
+        G.AddValue('arc_peak', 6).NewRule([gdWest, gdEast], LAllArcs);
+        G.AddValue('arc_drop', 3).NewRule([gdWest, gdEast], LAllArcs);
+        G.AddValue('arc_resolve', 2).NewRule([gdWest, gdEast], LAllArcs);
+      end
+      else
+      begin
+        G.AddValue('arc_intro', 2)
+          .NewRule([gdWest], ['arc_intro', 'arc_pulse', 'arc_lift'])
+          .NewRule([gdEast], ['arc_intro', 'arc_resolve']);
+        G.AddValue('arc_pulse', 6)
+          .NewRule([gdWest], ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast], ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve']);
+        G.AddValue('arc_lift', 5)
+          .NewRule([gdWest], ['arc_lift', 'arc_peak', 'arc_pulse'])
+          .NewRule([gdEast], ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_drop']);
+        G.AddValue('arc_peak', 6)
+          .NewRule([gdWest], ['arc_peak', 'arc_drop', 'arc_pulse', 'arc_resolve'])
+          .NewRule([gdEast], ['arc_pulse', 'arc_lift', 'arc_peak']);
+        G.AddValue('arc_drop', 3)
+          .NewRule([gdWest], ['arc_drop', 'arc_lift', 'arc_pulse', 'arc_resolve'])
+          .NewRule([gdEast], ['arc_pulse', 'arc_peak', 'arc_drop']);
+        G.AddValue('arc_resolve', 2)
+          .NewRule([gdWest], ['arc_resolve', 'arc_intro', 'arc_pulse'])
+          .NewRule([gdEast], ['arc_pulse', 'arc_peak', 'arc_drop', 'arc_resolve']);
+      end;
 
       for Idx := 0 to LBars - 1 do
-        G.SetAllowedValues(Idx, 0, 0,
-          ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve']);
+        G.SetAllowedValues(Idx, 0, 0, LAllArcs);
 
       if AForceMilestones and (LBars >= 6) then
       begin
@@ -377,6 +441,11 @@ var
         end;
       end;
 
+      // Apply operator Pass 0 bar pins directly as hard WFC domain constraints
+      for Idx := 0 to LBars - 1 do
+        if LPinArc[Idx] <> '' then
+          G.SetAllowedValues(Idx, 0, 0, [LPinArc[Idx]]);
+
       // =======================================================================
       // PASS 1: TEXTURE (Sub-beat articulation & arpeggio matrix)
       // Cross-pass constrained by Pass 0 ('macro_arc') + source TAcousticProfile
@@ -384,48 +453,67 @@ var
       G.SwitchToPass('texture');
       G.PassMode := gpmOverlay;
 
-      G.AddValue('tex_open_wash', LWOpen)
-        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-          ['arc_intro', 'arc_drop', 'arc_resolve'])
-        .NewRule([gdEast, gdWest], LAllowedTex);
+      if ARelaxRules then
+      begin
+        G.AddValue('tex_open_wash', LWOpen).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_warm_pocket', LWWarm).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_eighth_drive', LWDrive).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_octave_pump', LWOct).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_chime_eighth', LWChime).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_arp16_up', LWArpUp).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_arp16_updown', LWArpUD).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_gated_pulse', LWGated).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+      end
+      else
+      begin
+        G.AddValue('tex_open_wash', LWOpen)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
 
-      G.AddValue('tex_warm_pocket', LWWarm)
-        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-          ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
-        .NewRule([gdEast, gdWest], LAllowedTex);
+        G.AddValue('tex_warm_pocket', LWWarm)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
 
-      G.AddValue('tex_eighth_drive', LWDrive)
-        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-          ['arc_pulse', 'arc_lift', 'arc_peak'])
-        .NewRule([gdEast, gdWest], LAllowedTex);
+        G.AddValue('tex_eighth_drive', LWDrive)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
 
-      G.AddValue('tex_octave_pump', LWOct)
-        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-          ['arc_pulse', 'arc_lift', 'arc_peak'])
-        .NewRule([gdEast, gdWest], LAllowedTex);
+        G.AddValue('tex_octave_pump', LWOct)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
 
-      G.AddValue('tex_chime_eighth', LWChime)
-        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-          ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
-        .NewRule([gdEast, gdWest], LAllowedTex);
+        G.AddValue('tex_chime_eighth', LWChime)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
 
-      G.AddValue('tex_arp16_up', LWArpUp)
-        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-          ['arc_pulse', 'arc_lift', 'arc_peak'])
-        .NewRule([gdEast, gdWest], LAllowedTex);
+        G.AddValue('tex_arp16_up', LWArpUp)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
 
-      G.AddValue('tex_arp16_updown', LWArpUD)
-        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-          ['arc_lift', 'arc_peak'])
-        .NewRule([gdEast, gdWest], LAllowedTex);
+        G.AddValue('tex_arp16_updown', LWArpUD)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_lift', 'arc_peak'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
 
-      G.AddValue('tex_gated_pulse', LWGated)
-        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-          ['arc_pulse', 'arc_lift', 'arc_peak'])
-        .NewRule([gdEast, gdWest], LAllowedTex);
+        G.AddValue('tex_gated_pulse', LWGated)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
+      end;
 
       for Idx := 0 to LBars - 1 do
-        G.SetAllowedValues(Idx, 0, 0, LAllowedTex);
+      begin
+        if LPinTex[Idx] <> '' then
+          G.SetAllowedValues(Idx, 0, 0, [LPinTex[Idx]])
+        else
+          G.SetAllowedValues(Idx, 0, 0, LAllowedTex);
+      end;
 
       Result := G;
     except
@@ -486,6 +574,41 @@ begin
     LWGated := 2;
   end;
 
+  LAllArcs := nil;
+  SetLength(LAllArcs, Length(CArcTokens));
+  for LArcTmp := Low(TProductionArcKind) to High(TProductionArcKind) do
+    LAllArcs[Ord(LArcTmp)] := CArcTokens[LArcTmp];
+
+  LAllTex := nil;
+  SetLength(LAllTex, Length(CTextureTokens));
+  for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+    LAllTex[Ord(LTexTmp)] := CTextureTokens[LTexTmp];
+
+  SetLength(LPinArc, LBars);
+  SetLength(LPinTex, LBars);
+  SetLength(LIsPinned, LBars);
+  for X := 0 to LBars - 1 do
+  begin
+    LPinArc[X] := '';
+    LPinTex[X] := '';
+    LIsPinned[X] := False;
+  end;
+  for I := 0 to High(APins) do
+  begin
+    X := APins[I].BarIndex;
+    if (X < 0) or (X >= LBars) then Continue;
+    if (APins[I].ArcToken <> '') and TryParseProductionArcToken(APins[I].ArcToken, LArcTmp) then
+    begin
+      LPinArc[X] := CArcTokens[LArcTmp];
+      LIsPinned[X] := True;
+    end;
+    if (APins[I].TextureToken <> '') and TryParseProductionTextureToken(APins[I].TextureToken, LTexTmp) then
+    begin
+      LPinTex[X] := CTextureTokens[LTexTmp];
+      LIsPinned[X] := True;
+    end;
+  end;
+
   LAllowedTex := nil;
   AddTex(LAllowedTex, 'tex_open_wash');
   AddTex(LAllowedTex, 'tex_warm_pocket');
@@ -498,6 +621,9 @@ begin
     AddTex(LAllowedTex, 'tex_arp16_updown');
   end;
   if LAllowGated then AddTex(LAllowedTex, 'tex_gated_pulse');
+  for X := 0 to LBars - 1 do
+    if LPinTex[X] <> '' then
+      AddTex(LAllowedTex, LPinTex[X]);
 
   LOpts := DefaultGraphSolveOptions;
   LOpts.MaxBacktracks := 2048;
@@ -505,9 +631,10 @@ begin
   LSolved := False;
   LPass0 := nil;
   LPass1 := nil;
-  for LAttempt := 0 to 5 do
+  for LAttempt := 0 to 7 do
   begin
-    LGraph := BuildGraph(Result.Seed + Cardinal(LAttempt * 7919), LAttempt < 4);
+    LGraph := BuildGraph(Result.Seed + Cardinal(LAttempt * 7919),
+      (LAttempt < 3) and (Length(APins) = 0), LAttempt >= 5);
     try
       if LGraph.TrySolve(LOpts, LReport) then
       begin
@@ -535,6 +662,7 @@ begin
   for X := 0 to LBars - 1 do
   begin
     Result.Bars[X].BarIndex := X;
+    Result.Bars[X].Pinned := LIsPinned[X];
     if LSolved then
     begin
       Result.Bars[X].Arc := ParseArcToken(LPass0[X]);
@@ -542,8 +670,10 @@ begin
     end
     else
     begin
-      Result.Bars[X].Arc := pakPulse;
-      Result.Bars[X].Texture := ptkWarmPocket;
+      if LPinArc[X] <> '' then Result.Bars[X].Arc := ParseArcToken(LPinArc[X])
+      else Result.Bars[X].Arc := pakPulse;
+      if LPinTex[X] <> '' then Result.Bars[X].Texture := ParseTextureToken(LPinTex[X])
+      else Result.Bars[X].Texture := ptkWarmPocket;
     end;
     PopulateBarParameters(Result.Bars[X], AProfile);
 

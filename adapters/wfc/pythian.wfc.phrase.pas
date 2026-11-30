@@ -1,0 +1,544 @@
+(*
+MIT License
+
+Copyright (c) 2026 mr-highball
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*)
+unit pythian.wfc.phrase;
+
+{$mode delphi}
+{$H+}
+
+interface
+
+uses
+  SysUtils,
+  wfc,
+  pythian.acoustic.profile,
+  pythian.wfc.production;
+
+type
+  TPhraseRoleKind = (
+    prMotifA,
+    prMotifAVar,
+    prMotifB,
+    prCallResponse,
+    prArpCounter,
+    prBreath
+  );
+
+  TPhraseContourDensity = (
+    pcdTacet,
+    pcdSparseSing,
+    pcdLyricalHook,
+    pcdDrivingPeak
+  );
+
+  TPhrasePin = record
+    PhraseIndex: Integer;
+    RoleToken: String;    // '' = unconstrained
+    DensityToken: String; // '' = unconstrained
+  end;
+  TPhrasePins = array of TPhrasePin;
+
+  TPhraseGraphOptions = record
+    BarCount: Integer;
+    Seed: Cardinal;
+    AcousticProfile: TAcousticProfile;
+    ProductionPlan: TProductionPlan;
+    Pins: TPhrasePins;
+  end;
+
+  TPhraseCellPlan = record
+    PhraseIndex: Integer;
+    StartBar: Integer;
+    EndBar: Integer;
+    Role: TPhraseRoleKind;
+    RoleToken: String;
+    Density: TPhraseContourDensity;
+    DensityToken: String;
+    RegisterShift: Integer; // -12..+12 semitone suggestion (0, +12)
+    BreathPct: Integer;     // 0..100 target breathing rest share
+    Pinned: Boolean;
+  end;
+  TPhraseCellPlans = array of TPhraseCellPlan;
+
+  TPhrasePlan = record
+    Enabled: Boolean;
+    Solved: Boolean;
+    PhraseCount: Integer;
+    BarCount: Integer;
+    Seed: Cardinal;
+    GraphShape: String;
+    RoleSummary: String;
+    DensitySummary: String;
+    Phrases: TPhraseCellPlans;
+  end;
+
+function DefaultPhraseGraphOptions(const ABarCount: Integer; const ASeed: Cardinal;
+  const AProfile: TAcousticProfile;
+  const AProductionPlan: TProductionPlan): TPhraseGraphOptions;
+function PhraseRoleTokenName(const ARole: TPhraseRoleKind): String;
+function PhraseDensityTokenName(const ADensity: TPhraseContourDensity): String;
+function ParsePhraseRoleToken(const AToken: String; out ARole: TPhraseRoleKind): Boolean;
+function ParsePhraseDensityToken(const AToken: String; out ADensity: TPhraseContourDensity): Boolean;
+
+{ Solves Graph 3 — a genuine 2-pass multi-graph WFC lattice of shape
+  PhraseCount x 1 (each cell = 2 musical bars, linked directly to Graph 2's
+  BarCount x 1 production arcs & textures and Graph 1's harmony):
+    Pass 0 ('phrase_role'):     phr_motif_a, phr_motif_a_var, phr_motif_b,
+                                phr_call_resp, phr_arp_counter, phr_breath
+    Pass 1 ('contour_density'): cd_tacet, cd_sparse_sing, cd_lyrical_hook,
+                                cd_driving_peak
+  Deterministic, pure Pascal, zero ML. }
+function SolvePhrasePlan(const AOptions: TPhraseGraphOptions): TPhrasePlan;
+function CopyPhrasePlan(const APlan: TPhrasePlan): TPhrasePlan;
+
+implementation
+
+uses
+  Math;
+
+const
+  CRoleTokens: array[0..5] of String = (
+    'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
+    'phr_call_resp', 'phr_arp_counter', 'phr_breath'
+  );
+  CDensityTokens: array[0..3] of String = (
+    'cd_tacet', 'cd_sparse_sing', 'cd_lyrical_hook', 'cd_driving_peak'
+  );
+
+function DefaultPhraseGraphOptions(const ABarCount: Integer; const ASeed: Cardinal;
+  const AProfile: TAcousticProfile;
+  const AProductionPlan: TProductionPlan): TPhraseGraphOptions;
+begin
+  Result := Default(TPhraseGraphOptions);
+  Result.BarCount := Max(1, ABarCount);
+  Result.Seed := ASeed;
+  Result.AcousticProfile := AProfile;
+  Result.ProductionPlan := CopyProductionPlan(AProductionPlan);
+  Result.Pins := nil;
+end;
+
+function PhraseRoleTokenName(const ARole: TPhraseRoleKind): String;
+begin
+  case ARole of
+    prMotifA:       Result := 'phr_motif_a';
+    prMotifAVar:    Result := 'phr_motif_a_var';
+    prMotifB:       Result := 'phr_motif_b';
+    prCallResponse: Result := 'phr_call_resp';
+    prArpCounter:   Result := 'phr_arp_counter';
+  else
+    Result := 'phr_breath';
+  end;
+end;
+
+function PhraseDensityTokenName(const ADensity: TPhraseContourDensity): String;
+begin
+  case ADensity of
+    pcdTacet:       Result := 'cd_tacet';
+    pcdSparseSing:  Result := 'cd_sparse_sing';
+    pcdLyricalHook: Result := 'cd_lyrical_hook';
+  else
+    Result := 'cd_driving_peak';
+  end;
+end;
+
+function ParsePhraseRoleToken(const AToken: String; out ARole: TPhraseRoleKind): Boolean;
+begin
+  Result := True;
+  if AToken = 'phr_motif_a' then ARole := prMotifA
+  else if AToken = 'phr_motif_a_var' then ARole := prMotifAVar
+  else if AToken = 'phr_motif_b' then ARole := prMotifB
+  else if AToken = 'phr_call_resp' then ARole := prCallResponse
+  else if AToken = 'phr_arp_counter' then ARole := prArpCounter
+  else if AToken = 'phr_breath' then ARole := prBreath
+  else
+  begin
+    ARole := prMotifA;
+    Result := False;
+  end;
+end;
+
+function ParsePhraseDensityToken(const AToken: String; out ADensity: TPhraseContourDensity): Boolean;
+begin
+  Result := True;
+  if AToken = 'cd_tacet' then ADensity := pcdTacet
+  else if AToken = 'cd_sparse_sing' then ADensity := pcdSparseSing
+  else if AToken = 'cd_lyrical_hook' then ADensity := pcdLyricalHook
+  else if AToken = 'cd_driving_peak' then ADensity := pcdDrivingPeak
+  else
+  begin
+    ADensity := pcdLyricalHook;
+    Result := False;
+  end;
+end;
+
+function CopyPhrasePlan(const APlan: TPhrasePlan): TPhrasePlan;
+begin
+  Result := APlan;
+  Result.Phrases := Copy(APlan.Phrases);
+end;
+
+procedure PopulatePhraseCell(var ACell: TPhraseCellPlan;
+  const APhraseIdx, AStartBar, AEndBar: Integer;
+  const ARoleTok, ADensTok: String; const APinned: Boolean);
+var
+  LRole: TPhraseRoleKind;
+  LDens: TPhraseContourDensity;
+begin
+  ACell := Default(TPhraseCellPlan);
+  ACell.PhraseIndex := APhraseIdx;
+  ACell.StartBar := AStartBar;
+  ACell.EndBar := AEndBar;
+  ACell.Pinned := APinned;
+  if not ParsePhraseRoleToken(ARoleTok, LRole) then LRole := prMotifA;
+  if not ParsePhraseDensityToken(ADensTok, LDens) then LDens := pcdLyricalHook;
+  ACell.Role := LRole;
+  ACell.RoleToken := PhraseRoleTokenName(LRole);
+  ACell.Density := LDens;
+  ACell.DensityToken := PhraseDensityTokenName(LDens);
+  case LRole of
+    prMotifB:       ACell.RegisterShift := 2;  // gentle lift in chord degrees
+    prMotifAVar:    ACell.RegisterShift := 1;
+  else
+    ACell.RegisterShift := 0;
+  end;
+  case LDens of
+    pcdTacet:       ACell.BreathPct := 90;
+    pcdSparseSing:  ACell.BreathPct := 55;
+    pcdLyricalHook: ACell.BreathPct := 32;
+  else
+    ACell.BreathPct := 16;
+  end;
+end;
+
+function SolvePhrasePlan(const AOptions: TPhraseGraphOptions): TPhrasePlan;
+var
+  LPhraseCount, LBarCount, P, B0, B1, LAttempt, I: Integer;
+  LGraph: TGraph;
+  LSolveOpts: TGraphSolveOptions;
+  LReport: TGraphSolveReport;
+  LTrySeed: TGraphSeed;
+  LSolved, LHasDrop, LHasPeak, LHasIntro, LHasArp, LPinHit: Boolean;
+  LHasAnyArpDrive: Boolean;
+  LWA, LWAVar, LWB, LWCall, LWArp, LWBreath: Integer;
+  LWTacet, LWSparse, LWLyric, LWDrive: Integer;
+  LRoleTok, LDensTok, LPrevTok, LUniqueDens: String;
+  LAllRoles, LAllDens: TGraphValues;
+  LPinRole, LPinDens: array of String;
+  LIsPinned: array of Boolean;
+  LRoleTmp: TPhraseRoleKind;
+  LDensTmp: TPhraseContourDensity;
+
+  function MakeGV(const AItems: array of String): TGraphValues;
+  var
+    K: Integer;
+  begin
+    SetLength(Result, Length(AItems));
+    for K := 0 to High(AItems) do Result[K] := AItems[K];
+  end;
+
+  procedure AddRulePair(const AFrom: String; const AWeight: Integer;
+    const ANextAllowed: array of String; const APrevAllowed: array of String);
+  begin
+    LGraph.AddValue(AFrom, Max(1, AWeight))
+      .NewRule([gdWest], MakeGV(ANextAllowed))
+      .NewRule([gdEast], MakeGV(APrevAllowed));
+  end;
+
+  procedure AddDensValue(const AName: String; const AWeight: Integer;
+    const AReqRoles: array of String; const ANeighbors: array of String);
+  begin
+    LGraph.AddValue(AName, Max(1, AWeight))
+      .RequireFromPassAt('phrase_role', MakeGraphOffset(0, 0, 0), MakeGV(AReqRoles))
+      .NewRule([gdWest], MakeGV(ANeighbors))
+      .NewRule([gdEast], MakeGV(ANeighbors));
+  end;
+
+  function PhraseHasArc(const APhrase: Integer; const AArc: TProductionArcKind): Boolean;
+  var
+    LB: Integer;
+  begin
+    Result := False;
+    if (not AOptions.ProductionPlan.Enabled) or (Length(AOptions.ProductionPlan.Bars) = 0) then Exit;
+    for LB := APhrase * 2 to Min(High(AOptions.ProductionPlan.Bars), APhrase * 2 + 1) do
+      if AOptions.ProductionPlan.Bars[LB].Arc = AArc then Exit(True);
+  end;
+
+  function PhraseHasArpTexture(const APhrase: Integer): Boolean;
+  var
+    LB: Integer;
+  begin
+    Result := False;
+    if (not AOptions.ProductionPlan.Enabled) or (Length(AOptions.ProductionPlan.Bars) = 0) then Exit;
+    for LB := APhrase * 2 to Min(High(AOptions.ProductionPlan.Bars), APhrase * 2 + 1) do
+      if AOptions.ProductionPlan.Bars[LB].ArpStyle in [pasSixteenthUp, pasSixteenthUpDown] then
+        Exit(True);
+  end;
+
+begin
+  Result := Default(TPhrasePlan);
+  LBarCount := Max(1, AOptions.BarCount);
+  LPhraseCount := Max(1, (LBarCount + 1) div 2);
+  Result.Enabled := True;
+  Result.BarCount := LBarCount;
+  Result.PhraseCount := LPhraseCount;
+  Result.Seed := AOptions.Seed xor Cardinal($5B8C2F17);
+  Result.GraphShape := IntToStr(LPhraseCount) + 'x1 (2-pass WFC: phrase_role -> contour_density)';
+
+  SetLength(LPinRole, LPhraseCount);
+  SetLength(LPinDens, LPhraseCount);
+  SetLength(LIsPinned, LPhraseCount);
+  for P := 0 to LPhraseCount - 1 do
+  begin
+    LPinRole[P] := '';
+    LPinDens[P] := '';
+    LIsPinned[P] := False;
+  end;
+  for I := 0 to High(AOptions.Pins) do
+  begin
+    P := AOptions.Pins[I].PhraseIndex;
+    if (P < 0) or (P >= LPhraseCount) then Continue;
+    if (AOptions.Pins[I].RoleToken <> '') and ParsePhraseRoleToken(AOptions.Pins[I].RoleToken, LRoleTmp) then
+    begin
+      LPinRole[P] := PhraseRoleTokenName(LRoleTmp);
+      LIsPinned[P] := True;
+    end;
+    if (AOptions.Pins[I].DensityToken <> '') and ParsePhraseDensityToken(AOptions.Pins[I].DensityToken, LDensTmp) then
+    begin
+      LPinDens[P] := PhraseDensityTokenName(LDensTmp);
+      LIsPinned[P] := True;
+    end;
+  end;
+
+  LHasAnyArpDrive := AOptions.AcousticProfile.Valid and
+    ((AOptions.AcousticProfile.SubBeatDrive01 >= 0.45) or (AOptions.AcousticProfile.PulseSubdivision >= 4));
+
+  // Acoustic-profile-weighted phrase & density priors (generalizes across all styles)
+  LWA := 5;
+  LWAVar := 5;
+  LWB := 4;
+  LWCall := 5;
+  LWArp := IfThen(LHasAnyArpDrive, 5, 1);
+  LWBreath := IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.62), 4, 2);
+
+  LWTacet := 3;
+  LWSparse := IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.60), 5, 3);
+  LWLyric := 6;
+  LWDrive := IfThen(LHasAnyArpDrive or (AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.Grit01 >= 0.35)), 5, 3);
+
+  LAllRoles := MakeGV(CRoleTokens);
+  LAllDens := MakeGV(CDensityTokens);
+
+  LSolved := False;
+  SetLength(Result.Phrases, LPhraseCount);
+
+  for LAttempt := 0 to 7 do
+  begin
+    LTrySeed := TGraphSeed(Max(1, Integer((Result.Seed xor (Cardinal(LAttempt) * Cardinal(2654435761))) and $7FFFFFFF)));
+    LGraph := TGraph.Create;
+    try
+      LGraph.Seed := LTrySeed;
+      LGraph.Reshape(LPhraseCount, 1, 1);
+      LGraph.SetWrapAxes(False, False, False);
+      LGraph.SetAxisNames('phrase', 'y', 'z');
+
+      // =====================================================================
+      // PASS 0: PHRASE_ROLE (Motif Recurrence, Call-Response & Breathing Form)
+      // =====================================================================
+      LGraph.CurrentPass := 'phrase_role';
+      LGraph.PassMode := gpmOverlay;
+
+      if LAttempt < 4 then
+      begin
+        // Musical form grammar: Theme A develops into A'/Call-Resp/B, breath never stalls twice
+        AddRulePair('phr_motif_a', LWA,
+          ['phr_motif_a_var', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath'],
+          ['phr_breath', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_motif_a_var']);
+        AddRulePair('phr_motif_a_var', LWAVar,
+          ['phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_breath', 'phr_motif_a'],
+          ['phr_motif_a', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath']);
+        AddRulePair('phr_motif_b', LWB,
+          ['phr_motif_a_var', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_motif_a'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_call_resp', 'phr_arp_counter', 'phr_breath']);
+        AddRulePair('phr_call_resp', LWCall,
+          ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_motif_a'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath']);
+        AddRulePair('phr_arp_counter', LWArp,
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter']);
+        AddRulePair('phr_breath', LWBreath,
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter']);
+      end
+      else
+      begin
+        // Relaxed fallback for arbitrary operator pin combinations
+        for I := 0 to High(CRoleTokens) do
+          AddRulePair(CRoleTokens[I], 3, CRoleTokens, CRoleTokens);
+      end;
+
+      // Cross-graph linkage from Graph 2 (BarCount x 1) -> Graph 3 (PhraseCount x 1)
+      for P := 0 to LPhraseCount - 1 do
+      begin
+        LHasDrop := PhraseHasArc(P, pakDrop);
+        LHasPeak := PhraseHasArc(P, pakPeak);
+        LHasIntro := PhraseHasArc(P, pakIntro);
+        LHasArp := PhraseHasArpTexture(P);
+
+        if LPinRole[P] <> '' then
+          LGraph.SetAllowedValues(P, 0, 0, [LPinRole[P]])
+        else if LAttempt >= 4 then
+          LGraph.SetAllowedValues(P, 0, 0, LAllRoles)
+        else if LHasDrop then
+          // Breakdown bars always breathe or answer gently
+          LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_call_resp'])
+        else if (P = 0) and LHasIntro then
+          LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_motif_a', 'phr_call_resp'])
+        else if (P = 0) and (LPhraseCount >= 3) then
+        begin
+          if LHasArp and LHasAnyArpDrive then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_motif_a', 'phr_arp_counter'])
+          else
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_motif_a', 'phr_call_resp']);
+        end
+        else if LHasPeak then
+        begin
+          if LHasArp then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter'])
+          else
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_motif_a_var', 'phr_motif_b']);
+        end
+        else if LHasArp then
+          LGraph.SetAllowedValues(P, 0, 0, ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter'])
+        else
+          LGraph.SetAllowedValues(P, 0, 0, ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath']);
+      end;
+
+      // =====================================================================
+      // PASS 1: CONTOUR_DENSITY (Cross-pass constrained on phrase_role!)
+      // =====================================================================
+      LGraph.SwitchToPass('contour_density');
+      LGraph.PassMode := gpmOverlay;
+
+      if LAttempt < 4 then
+      begin
+        AddDensValue('cd_tacet', LWTacet,
+          ['phr_breath'],
+          CDensityTokens);
+        AddDensValue('cd_sparse_sing', LWSparse,
+          ['phr_breath', 'phr_call_resp', 'phr_motif_a', 'phr_motif_a_var'],
+          CDensityTokens);
+        AddDensValue('cd_lyrical_hook', LWLyric,
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter'],
+          CDensityTokens);
+        AddDensValue('cd_driving_peak', LWDrive,
+          ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter'],
+          CDensityTokens);
+      end
+      else
+      begin
+        for I := 0 to High(CDensityTokens) do
+          AddDensValue(CDensityTokens[I], 3, CRoleTokens, CDensityTokens);
+      end;
+
+      for P := 0 to LPhraseCount - 1 do
+      begin
+        if LPinDens[P] <> '' then
+          LGraph.SetAllowedValues(P, 0, 0, [LPinDens[P]])
+        else if (LAttempt < 4) and PhraseHasArc(P, pakDrop) then
+          LGraph.SetAllowedValues(P, 0, 0, ['cd_tacet', 'cd_sparse_sing'])
+        else if (LAttempt < 4) and PhraseHasArc(P, pakPeak) then
+          LGraph.SetAllowedValues(P, 0, 0, ['cd_lyrical_hook', 'cd_driving_peak'])
+        else
+          LGraph.SetAllowedValues(P, 0, 0, LAllDens);
+      end;
+
+      LSolveOpts := DefaultGraphSolveOptions;
+      LSolveOpts.MaxBacktracks := 256;
+      if LGraph.TrySolve(LSolveOpts, LReport) then
+      begin
+        for P := 0 to LPhraseCount - 1 do
+        begin
+          B0 := P * 2;
+          B1 := Min(LBarCount - 1, P * 2 + 1);
+          LRoleTok := LGraph.PassGraph[0].Entry[P, 0, 0].Value;
+          LDensTok := LGraph.PassGraph[1].Entry[P, 0, 0].Value;
+          LPinHit := LIsPinned[P];
+          PopulatePhraseCell(Result.Phrases[P], P, B0, B1, LRoleTok, LDensTok, LPinHit);
+        end;
+        LSolved := True;
+        Break;
+      end;
+    finally
+      LGraph.Free;
+    end;
+  end;
+
+  if not LSolved then
+  begin
+    // Safe deterministic musical form fallback
+    for P := 0 to LPhraseCount - 1 do
+    begin
+      B0 := P * 2;
+      B1 := Min(LBarCount - 1, P * 2 + 1);
+      if LPinRole[P] <> '' then LRoleTok := LPinRole[P]
+      else if PhraseHasArc(P, pakDrop) then LRoleTok := 'phr_breath'
+      else if (P mod 4) = 0 then LRoleTok := 'phr_motif_a'
+      else if (P mod 4) = 1 then LRoleTok := 'phr_motif_a_var'
+      else if (P mod 4) = 2 then LRoleTok := 'phr_motif_b'
+      else LRoleTok := 'phr_call_resp';
+
+      if LPinDens[P] <> '' then LDensTok := LPinDens[P]
+      else if LRoleTok = 'phr_breath' then LDensTok := 'cd_tacet'
+      else if PhraseHasArc(P, pakPeak) then LDensTok := 'cd_driving_peak'
+      else LDensTok := 'cd_lyrical_hook';
+
+      PopulatePhraseCell(Result.Phrases[P], P, B0, B1, LRoleTok, LDensTok, LIsPinned[P]);
+    end;
+    LSolved := True;
+  end;
+
+  Result.Solved := LSolved;
+  Result.RoleSummary := '';
+  LPrevTok := '';
+  LUniqueDens := '|';
+  Result.DensitySummary := '';
+  for P := 0 to LPhraseCount - 1 do
+  begin
+    LRoleTok := StringReplace(Result.Phrases[P].RoleToken, 'phr_', '', []);
+    if LRoleTok <> LPrevTok then
+    begin
+      if Result.RoleSummary <> '' then Result.RoleSummary := Result.RoleSummary + ' -> ';
+      Result.RoleSummary := Result.RoleSummary + LRoleTok;
+      LPrevTok := LRoleTok;
+    end;
+    LDensTok := StringReplace(Result.Phrases[P].DensityToken, 'cd_', '', []);
+    if Pos('|' + LDensTok + '|', LUniqueDens) = 0 then
+    begin
+      LUniqueDens := LUniqueDens + LDensTok + '|';
+      if Result.DensitySummary <> '' then Result.DensitySummary := Result.DensitySummary + ', ';
+      Result.DensitySummary := Result.DensitySummary + LDensTok;
+    end;
+  end;
+end;
+
+end.

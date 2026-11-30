@@ -27,7 +27,7 @@ unit pythian.tools.studio.instrumental.stream;
 
 interface
 uses fpjson, pythian.progress, pythian.music.form, pythian.music.sound, pythian.instrument.recipe,
-  pythian.acoustic.profile, pythian.wfc.production,
+  pythian.acoustic.profile, pythian.wfc.production, pythian.wfc.phrase,
   pythian.wfc.layers, pythian.wfc.voices, pythian.wfc.instrumental.stream,
   wfc_sequence, wfc_music_voices_graph,
   pythian.wfc.instrumental, pythian.wfc.percussion,
@@ -59,9 +59,11 @@ type
     Style: TSemanticStyle;
     StyleOptions: TInstrumentalStreamOptions;
     SavedStyle: TJSONObject;
-    { Opt-in Linked Multi-Graph WFC Production Engine (Graph 2) & DSP Profile }
+    { Opt-in Linked Multi-Graph WFC Production (Graph 2), Phrase (Graph 3) & DSP Profile }
     EnableProductionGraph: Boolean;
     AcousticProfile: TAcousticProfile;
+    ProductionPins: TProductionBarPins;
+    PhrasePins: TPhrasePins;
   end;
 
 { Borrows explicit musical providers, instruments and percussion models. The ordinary
@@ -117,8 +119,10 @@ var
   LHasGraphControls, LHasExpression: Boolean;
   LTotalCells: Int64;
   LProdPlan: TProductionPlan;
-  LProdJson, LBarJson: TJSONObject;
-  LBarsArr: TJSONArray;
+  LPhrasePlan: TPhrasePlan;
+  LProdJson, LBarJson, LPhraseJson, LPhraseCellJson: TJSONObject;
+  LBarsArr, LPhrasesArr: TJSONArray;
+  LFramesPerBar: Int64;
 begin
   Result := nil;
   LStream := nil;
@@ -165,6 +169,8 @@ begin
     LOptions.ContextBinding := AMaterial.ContextBinding;
     LOptions.EnableProductionGraph := AMaterial.EnableProductionGraph;
     LOptions.AcousticProfile := AMaterial.AcousticProfile;
+    LOptions.ProductionPins := Copy(AMaterial.ProductionPins);
+    LOptions.PhrasePins := Copy(AMaterial.PhrasePins);
     LExpression := nil;
     LPolicies := nil;
     LConfig := AMaterial.Config;
@@ -311,7 +317,8 @@ begin
         'kind', Ord(ADrums[I].Settings.Kind), 'gain', ADrums[I].Settings.Gain,
         'pan', ADrums[I].Settings.Pan, 'gate_seconds', ADrums[I].Settings.GateSeconds,
         'release_seconds', ADrums[I].Settings.ReleaseSeconds, 'tone_hz', ADrums[I].Settings.ToneHz,
-        'cutoff_hz', ADrums[I].Settings.CutoffHz, 'output_bus', ADrums[I].OutputBus,
+        'cutoff_hz', ADrums[I].Settings.CutoffHz, 'character', Ord(ADrums[I].Settings.Character),
+        'output_bus', ADrums[I].OutputBus,
         'enabled', ADrums[I].Enabled, 'hit_weight', ADrums[I].HitWeight]);
       LDrumRecipes.Add(LRow);
       LRhythms := TJSONArray.Create;
@@ -398,10 +405,53 @@ begin
         LBarJson.Add('arp', ProductionArpStyleName(LProdPlan.Bars[I].ArpStyle));
         LBarJson.Add('dyn_pct', LProdPlan.Bars[I].DynamicPercent);
         LBarJson.Add('drum_pct', LProdPlan.Bars[I].DrumDensityPercent);
+        LBarJson.Add('cutoff_scale', Round(LProdPlan.Bars[I].FilterCutoffScale * 100) / 100);
+        LBarJson.Add('pinned', LProdPlan.Bars[I].Pinned);
         LBarsArr.Add(LBarJson);
       end;
       LProdJson.Add('bars', LBarsArr);
       LMeta.Add('production_graph', LProdJson);
+
+      { Activate macro-arc dynamic filter sweeps + kick sidechain ducking on the stem mix }
+      LFramesPerBar := (Int64(LOptions.TempoMicroseconds) * Int64(StudioInstrumentalRate) * 4) div 1000000;
+      if LFramesPerBar < 1024 then LFramesPerBar := StudioInstrumentalRate * 2;
+      LOutput.ConfigureDynamicMix(LProdPlan, AMaterial.AcousticProfile, LFramesPerBar);
+    end;
+    LPhrasePlan := LStream.CopyPhrasePlan;
+    if LPhrasePlan.Enabled then
+    begin
+      LGraph.Add(TJSONObject.Create([
+        'name', 'Linked melodic motif & phrase form (Graph 3)',
+        'kind', 'multi_pass_phrase_wfc_linked',
+        'passes', TJSONArray.Create(['phrase_role', 'contour_density']),
+        'transaction', 2,
+        'maximum_width', LPhrasePlan.PhraseCount, 'height', 1, 'depth', 1]));
+      LPhraseJson := TJSONObject.Create;
+      LPhraseJson.Add('format', 'pythian.wfc.phrase.v1');
+      LPhraseJson.Add('enabled', LPhrasePlan.Enabled);
+      LPhraseJson.Add('solved', LPhrasePlan.Solved);
+      LPhraseJson.Add('shape', LPhrasePlan.GraphShape);
+      LPhraseJson.Add('passes', TJSONArray.Create(['phrase_role', 'contour_density']));
+      LPhraseJson.Add('phrase_count', LPhrasePlan.PhraseCount);
+      LPhraseJson.Add('bar_count', LPhrasePlan.BarCount);
+      LPhraseJson.Add('seed', Int64(LPhrasePlan.Seed));
+      LPhraseJson.Add('role_summary', LPhrasePlan.RoleSummary);
+      LPhraseJson.Add('density_summary', LPhrasePlan.DensitySummary);
+      LPhrasesArr := TJSONArray.Create;
+      for I := 0 to High(LPhrasePlan.Phrases) do
+      begin
+        LPhraseCellJson := TJSONObject.Create;
+        LPhraseCellJson.Add('phrase', LPhrasePlan.Phrases[I].PhraseIndex);
+        LPhraseCellJson.Add('start_bar', LPhrasePlan.Phrases[I].StartBar);
+        LPhraseCellJson.Add('end_bar', LPhrasePlan.Phrases[I].EndBar);
+        LPhraseCellJson.Add('role', LPhrasePlan.Phrases[I].RoleToken);
+        LPhraseCellJson.Add('density', LPhrasePlan.Phrases[I].DensityToken);
+        LPhraseCellJson.Add('breath_pct', LPhrasePlan.Phrases[I].BreathPct);
+        LPhraseCellJson.Add('pinned', LPhrasePlan.Phrases[I].Pinned);
+        LPhrasesArr.Add(LPhraseCellJson);
+      end;
+      LPhraseJson.Add('phrases', LPhrasesArr);
+      LMeta.Add('phrase_graph', LPhraseJson);
     end;
     WriteStudioJSONNew(LDirectory + PathDelim + 'instrumental-stream.json', LMeta);
     ReportWork(AProgress, 'instrumental_render', wuFrames, 0, LStream.FrameCount);
@@ -493,6 +543,7 @@ begin
       if LMeta.Find('sections') <> nil then Result.Add('sections', LMeta.Arrays['sections'].Clone);
       if LMeta.Find('acoustic_profile') <> nil then Result.Add('acoustic_profile', LMeta.Objects['acoustic_profile'].Clone);
       if LMeta.Find('production_graph') <> nil then Result.Add('production_graph', LMeta.Objects['production_graph'].Clone);
+      if LMeta.Find('phrase_graph') <> nil then Result.Add('phrase_graph', LMeta.Objects['phrase_graph'].Clone);
       if ALearning <> nil then Result.Add('playlist_learning', ALearning.Clone);
       if AMaterial.SavedStyle <> nil then
       begin

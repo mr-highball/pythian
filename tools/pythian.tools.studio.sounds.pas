@@ -1095,10 +1095,19 @@ begin
     LRecipes[0].Zones[0].Voice.CutoffHz := SafeHz(Lerp(440.0, 1480.0, 0.55 * LB + 0.45 * LGrit));
     if LRecipes[0].Zones[0].Voice.FilterModel = vfmLadder then
       LRecipes[0].Zones[0].Voice.LadderDrive := Lerp(1.25, 2.4, LGrit);
+    { Scale analog-bass filter pluck curve continuously with source brightness & grit }
+    if (LRecipes[0].Id = 'analog-bass') and (Length(LRecipes[0].Zones[0].Controls) > 0) and
+       (LRecipes[0].Zones[0].Controls[0].Target = ictCutoffHz) and
+       (Length(LRecipes[0].Zones[0].Controls[0].Curve.Points) >= 3) then
+    begin
+      LRecipes[0].Zones[0].Controls[0].Curve.Points[0].Value := SafeHz(Lerp(1450.0, 3200.0, 0.5 * LB + 0.5 * LGrit));
+      LRecipes[0].Zones[0].Controls[0].Curve.Points[1].Value := SafeHz(Lerp(460.0, 1180.0, 0.55 * LB + 0.45 * LGrit));
+      LRecipes[0].Zones[0].Controls[0].Curve.Points[2].Value := SafeHz(Lerp(340.0, 820.0, 0.55 * LB + 0.45 * LGrit));
+    end;
     if (LBassP >= 0.40) or (LDrive >= 0.45) then
     begin
       { Crisp punchy 8th-note driving bass articulation }
-      LRecipes[0].Zones[0].Voice.Envelope.AttackSeconds := 0.008;
+      LRecipes[0].Zones[0].Voice.Envelope.AttackSeconds := 0.006;
       LRecipes[0].Zones[0].Voice.Envelope.DecaySeconds := 0.16;
       LRecipes[0].Zones[0].Voice.Envelope.SustainLevel := 0.52;
       LRecipes[0].Zones[0].Voice.Envelope.ReleaseSeconds := 0.11;
@@ -1115,6 +1124,22 @@ begin
   if Length(LRecipes[1].Zones) > 0 then
   begin
     LRecipes[1].Zones[0].Voice.CutoffHz := SafeHz(Lerp(920.0, 2950.0, 0.70 * LB + 0.30 * LDrive));
+    if (LRecipes[1].Id = 'unison-pad') and (LRecipes[1].Zones[0].Source.Kind = iskUnison) then
+    begin
+      { Breathe stereo width, analog detune, and tempo-coupled filter LFO with source space }
+      LRecipes[1].Zones[0].Source.Unison.DetuneCents := Lerp(15.0, 25.0, LSpace);
+      LRecipes[1].Zones[0].Source.Unison.StereoSpread := Lerp(0.62, 0.94, LWidth);
+      if (Length(LRecipes[1].Zones[0].Controls) > 0) and
+         (LRecipes[1].Zones[0].Controls[0].Target = ictCutoffHz) and
+         (LRecipes[1].Zones[0].Controls[0].Curve.Kind = ickLfo) then
+      begin
+        LRecipes[1].Zones[0].Controls[0].Curve.LfoHz := Max(0.18, Min(0.65, 1000.0 / Max(1600.0, LBeatMs * 8.0)));
+        LRecipes[1].Zones[0].Controls[0].Curve.Offset := SafeHz(Lerp(1150.0, 2650.0, 0.65 * LB + 0.35 * LDrive));
+        LRecipes[1].Zones[0].Controls[0].Curve.Scale := Min(
+          LRecipes[1].Zones[0].Controls[0].Curve.Offset * 0.42,
+          Lerp(380.0, 920.0, 0.5 * LSpace + 0.5 * LB));
+      end;
+    end;
     if LGrit >= 0.48 then
     begin
       LRecipes[1].Zones[0].Voice.Envelope.AttackSeconds := 0.025;
@@ -1129,20 +1154,56 @@ begin
 
   if Length(LRecipes[2].Zones) > 0 then
   begin
+    { Upgrade plain single-oscillator soft-lead into an expressive 3-voice stereo
+      unison lead with resonant SVF low-pass, singing vibrato, and attack filter bloom }
+    if LRecipes[2].Id = 'soft-lead' then
+    begin
+      LRecipes[2].Zones[0].Source.Kind := iskUnison;
+      if LGrit >= 0.42 then
+        LRecipes[2].Zones[0].Source.Unison.Shape := wsSaw
+      else
+        LRecipes[2].Zones[0].Source.Unison.Shape := wsTriangle;
+      LRecipes[2].Zones[0].Source.Unison.Voices := 3;
+      LRecipes[2].Zones[0].Source.Unison.DetuneCents := Lerp(8.0, 14.5, LSpace);
+      LRecipes[2].Zones[0].Source.Unison.StereoSpread := Lerp(0.38, 0.66, LWidth);
+      LRecipes[2].Zones[0].Voice.FilterModel := vfmSvf;
+      LRecipes[2].Zones[0].Voice.SvfKind := svfLowPass;
+      LRecipes[2].Zones[0].Voice.BiquadQ := Lerp(1.05, 1.85, 0.5 * LB + 0.5 * LGrit);
+      LRecipes[2].Zones[0].Voice.Gain := 0.19;
+      SetLength(LRecipes[2].Zones[0].Controls, 2);
+      LRecipes[2].Zones[0].Controls[0].Target := ictPitchCents;
+      LRecipes[2].Zones[0].Controls[0].Curve := DefaultInstrumentCurve;
+      LRecipes[2].Zones[0].Controls[0].Curve.Kind := ickLfo;
+      LRecipes[2].Zones[0].Controls[0].Curve.LfoHz := Lerp(4.6, 5.4, LB);
+      LRecipes[2].Zones[0].Controls[0].Curve.Scale := Lerp(9.0, 14.5, LSpace);
+      LRecipes[2].Zones[0].Controls[0].Curve.Offset := 0.0;
+      LRecipes[2].Zones[0].Controls[1].Target := ictCutoffHz;
+      LRecipes[2].Zones[0].Controls[1].Curve := DefaultInstrumentCurve;
+      LRecipes[2].Zones[0].Controls[1].Curve.Kind := ickPoints;
+      SetLength(LRecipes[2].Zones[0].Controls[1].Curve.Points, 2);
+      LRecipes[2].Zones[0].Controls[1].Curve.Points[0].Seconds := 0.0;
+      LRecipes[2].Zones[0].Controls[1].Curve.Points[0].Value := SafeHz(Lerp(2400.0, 5200.0, Max(LB, 0.35)));
+      LRecipes[2].Zones[0].Controls[1].Curve.Points[0].Transition := atExponential;
+      LRecipes[2].Zones[0].Controls[1].Curve.Points[1].Seconds := 0.28;
+      LRecipes[2].Zones[0].Controls[1].Curve.Points[1].Value := SafeHz(Lerp(1350.0, 3200.0, LB));
+      LRecipes[2].Zones[0].Controls[1].Curve.Points[1].Transition := atHold;
+    end;
     { Crisp expressive lead/arp attack when 16th sub-beat drive is active! }
     if LDrive >= 0.40 then
     begin
       LRecipes[2].Zones[0].Voice.CutoffHz := SafeHz(Lerp(2100.0, 4400.0, Max(LB, 0.45)));
-      LRecipes[2].Zones[0].Voice.Envelope.AttackSeconds := 0.007;
-      LRecipes[2].Zones[0].Voice.Envelope.DecaySeconds := 0.14;
-      LRecipes[2].Zones[0].Voice.Envelope.SustainLevel := 0.34;
-      LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := 0.14;
+      LRecipes[2].Zones[0].Voice.Envelope.AttackSeconds := 0.008;
+      LRecipes[2].Zones[0].Voice.Envelope.DecaySeconds := 0.16;
+      LRecipes[2].Zones[0].Voice.Envelope.SustainLevel := 0.46;
+      LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := 0.18;
     end
     else
     begin
-      LRecipes[2].Zones[0].Voice.CutoffHz := SafeHz(Lerp(1350.0, 3600.0, LB));
-      LRecipes[2].Zones[0].Voice.Envelope.AttackSeconds := Lerp(0.012, 0.045, LSpace);
-      LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.18, 0.42, LSpace);
+      LRecipes[2].Zones[0].Voice.CutoffHz := SafeHz(Lerp(1450.0, 3600.0, LB));
+      LRecipes[2].Zones[0].Voice.Envelope.AttackSeconds := Lerp(0.016, 0.045, LSpace);
+      LRecipes[2].Zones[0].Voice.Envelope.DecaySeconds := 0.30;
+      LRecipes[2].Zones[0].Voice.Envelope.SustainLevel := 0.62;
+      LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.22, 0.46, LSpace);
     end;
   end;
 

@@ -188,6 +188,8 @@ begin
   Result.ReleaseSeconds := ARow.Floats['release_seconds'];
   Result.ToneHz := ARow.Floats['tone_hz'];
   Result.CutoffHz := ARow.Floats['cutoff_hz'];
+  if ARow.Find('character') <> nil then
+    Result.Character := TPercussionCharacter(Number(ARow, 'character', 0, Ord(High(TPercussionCharacter))));
 end;
 
 end.

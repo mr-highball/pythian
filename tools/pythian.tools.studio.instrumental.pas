@@ -44,8 +44,8 @@ function RunStudioInstrumental(const ACatalogRoot, AJobId: String;
 implementation
 
 uses SysUtils, Math,
-  pythian.audio, pythian.instrument, pythian.instrument.recipe,
-  pythian.acoustic.profile,
+  pythian.audio, pythian.instrument, pythian.instrument.recipe, pythian.percussion,
+  pythian.acoustic.profile, pythian.wfc.production, pythian.wfc.phrase,
   pythian.music.pattern, pythian.music.sound, pythian.music.form,
   pythian.wfc.instrumental, pythian.wfc.instrumental.starter,
   pythian.wfc.percussion, pythian.wfc.musical.context,
@@ -263,7 +263,11 @@ var
   LAutoDesign: TJSONObject;
   LUseAdaptiveProduction: Boolean;
   LSnap, LPlObj, LPlItem: TJSONObject;
-  LTagIdx: Integer;
+  LTagIdx, LPinIdx: Integer;
+  LMgObj, LAcObj, LPinRow: TJSONObject;
+  LPinArr: TJSONArray;
+  LProdPins: TProductionBarPins;
+  LPhrasePins: TPhrasePins;
   procedure SetStreamModels;
   var
     I, LAt: Integer;
@@ -343,6 +347,56 @@ begin
       LConfig.Integers['tempo_bpm'] := Round(60000000 / LTempo);
       if not LHasForm then LConfig.Integers['cells'] := 16;
       LAcousticProfile := DecodeStudioAcousticProfile(LLearning.Find('acoustic_profile'));
+      LProdPins := nil;
+      LPhrasePins := nil;
+      if (LConfig.Find('multi_graph') <> nil) and (LConfig.Find('multi_graph').JSONType = jtObject) then
+      begin
+        LMgObj := LConfig.Objects['multi_graph'];
+        if (LMgObj.Find('acoustic_overrides') <> nil) and (LMgObj.Find('acoustic_overrides').JSONType = jtObject) then
+        begin
+          LAcObj := LMgObj.Objects['acoustic_overrides'];
+          LAcousticProfile.Valid := True;
+          if LAcObj.Find('brightness') <> nil then LAcousticProfile.Brightness01 := LAcObj.Integers['brightness'] / 100.0;
+          if LAcObj.Find('sub_weight') <> nil then LAcousticProfile.SubWeight01 := LAcObj.Integers['sub_weight'] / 100.0;
+          if LAcObj.Find('space_tail') <> nil then LAcousticProfile.SpaceTail01 := LAcObj.Integers['space_tail'] / 100.0;
+          if LAcObj.Find('stereo_width') <> nil then LAcousticProfile.StereoWidth01 := LAcObj.Integers['stereo_width'] / 100.0;
+          if LAcObj.Find('grit') <> nil then LAcousticProfile.Grit01 := LAcObj.Integers['grit'] / 100.0;
+          if LAcObj.Find('punch') <> nil then LAcousticProfile.Punch01 := LAcObj.Integers['punch'] / 100.0;
+          if LAcObj.Find('sub_beat_drive') <> nil then
+          begin
+            LAcousticProfile.SubBeatDrive01 := LAcObj.Integers['sub_beat_drive'] / 100.0;
+            if LAcousticProfile.SubBeatDrive01 >= 0.45 then LAcousticProfile.PulseSubdivision := 4
+            else if LAcousticProfile.SubBeatDrive01 >= 0.22 then LAcousticProfile.PulseSubdivision := 2
+            else LAcousticProfile.PulseSubdivision := 1;
+          end;
+          if LAcObj.Find('bass_pulse') <> nil then LAcousticProfile.BassPulse01 := LAcObj.Integers['bass_pulse'] / 100.0;
+          ValidateAcousticProfile(LAcousticProfile);
+        end;
+        if (LMgObj.Find('production_pins') <> nil) and (LMgObj.Find('production_pins').JSONType = jtArray) then
+        begin
+          LPinArr := LMgObj.Arrays['production_pins'];
+          SetLength(LProdPins, LPinArr.Count);
+          for LPinIdx := 0 to LPinArr.Count - 1 do
+          begin
+            LPinRow := LPinArr.Objects[LPinIdx];
+            LProdPins[LPinIdx].BarIndex := LPinRow.Get('bar', 0);
+            LProdPins[LPinIdx].ArcToken := LPinRow.Get('arc', '');
+            LProdPins[LPinIdx].TextureToken := LPinRow.Get('texture', '');
+          end;
+        end;
+        if (LMgObj.Find('phrase_pins') <> nil) and (LMgObj.Find('phrase_pins').JSONType = jtArray) then
+        begin
+          LPinArr := LMgObj.Arrays['phrase_pins'];
+          SetLength(LPhrasePins, LPinArr.Count);
+          for LPinIdx := 0 to LPinArr.Count - 1 do
+          begin
+            LPinRow := LPinArr.Objects[LPinIdx];
+            LPhrasePins[LPinIdx].PhraseIndex := LPinRow.Get('phrase', 0);
+            LPhrasePins[LPinIdx].RoleToken := LPinRow.Get('role', '');
+            LPhrasePins[LPinIdx].DensityToken := LPinRow.Get('density', '');
+          end;
+        end;
+      end;
       { Attach an adaptive pure-DSP effects/sound-design rack derived from the
         measured acoustic profile + tempo when built-in synth recipes are selected
         and no explicit operator sound_design override was provided. Legacy raw
@@ -468,14 +522,18 @@ begin
       if LUseAdaptiveProduction and (Length(LDrums) = 3) then
       begin
         { Gently tune drum synthesis voices toward the source's measured sub,
-          brightness, and spatial decay without altering symbolic WFC hits. }
+          brightness, and spatial decay, enabling rich multi-layer studio percussion
+          (kick beater click, pitched snare shell drop, metallic TR-808 hats). }
+        LDrums[0].Settings.Character := pcRichStudio;
         LDrums[0].Settings.ToneHz := 42.0 + (1.0 - LAcousticProfile.SubWeight01) * 14.0;
         LDrums[0].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
           1350.0 + LAcousticProfile.Brightness01 * 1250.0);
+        LDrums[1].Settings.Character := pcRichStudio;
         LDrums[1].Settings.ToneHz := 162.0 + LAcousticProfile.Brightness01 * 48.0;
         LDrums[1].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
           1600.0 + LAcousticProfile.Brightness01 * 2400.0);
         LDrums[1].Settings.ReleaseSeconds := 0.04 + LAcousticProfile.SpaceTail01 * 0.065;
+        LDrums[2].Settings.Character := pcRichStudio;
         LDrums[2].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
           4600.0 + LAcousticProfile.Brightness01 * 3200.0);
         LDrums[2].Settings.ReleaseSeconds := 0.02 + LAcousticProfile.SpaceTail01 * 0.028;
@@ -488,6 +546,8 @@ begin
       LStreamMaterial.SoundPart := -1;
       LStreamMaterial.AcousticProfile := LAcousticProfile;
       LStreamMaterial.EnableProductionGraph := LUseAdaptiveProduction;
+      LStreamMaterial.ProductionPins := LProdPins;
+      LStreamMaterial.PhrasePins := LPhrasePins;
     end
     else
     begin

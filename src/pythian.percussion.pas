@@ -36,6 +36,7 @@ uses
 type
   TPercussionKind = (pkKick, pkSnare, pkClosedHat, pkOpenHat, pkClap,
     pkTom, pkRim, pkRide);
+  TPercussionCharacter = (pcStandard, pcRichStudio);
   TPercussionSettings = record
     Kind: TPercussionKind;
     Gain: Double;
@@ -44,6 +45,7 @@ type
     ReleaseSeconds: Double;
     ToneHz: Double;
     CutoffHz: Double;
+    Character: TPercussionCharacter;
   end;
 
   { Big Boss: primary source-free percussion recipes. Noise/oscillators, curves,
@@ -215,7 +217,18 @@ begin
   FRate := ASampleRate;
   FSettings := ASettings;
   SetLength(LZones, 1);
-  if ASettings.Kind in [pkSnare, pkClap, pkRim, pkRide] then
+  if ASettings.Character = pcRichStudio then
+  begin
+    case ASettings.Kind of
+      pkKick: SetLength(LZones, 2);
+      pkSnare: SetLength(LZones, 3);
+      pkClosedHat, pkOpenHat: SetLength(LZones, 4);
+      pkClap, pkRim, pkRide: SetLength(LZones, 2);
+    else
+      SetLength(LZones, 1);
+    end;
+  end
+  else if ASettings.Kind in [pkSnare, pkClap, pkRim, pkRide] then
   begin
     SetLength(LZones, 2);
   end;
@@ -231,7 +244,60 @@ begin
     LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.8;
     LVoice.Envelope.SustainLevel := 0.01;
     LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds;
-    if (ASettings.Kind in [pkKick, pkTom]) or
+    if (ASettings.Character = pcRichStudio) and (ASettings.Kind = pkKick) and (LIndex = 1) then
+    begin
+      { Crisp beater attack click transient layered over deep kick sub body }
+      LVoice.Shape := wsNoise;
+      LVoice.FilterModel := vfmBiquad;
+      LVoice.BiquadKind := bkBandPass;
+      LVoice.BiquadQ := 1.2;
+      LVoice.CutoffHz := Min(2400, ASampleRate * 0.36);
+      LVoice.Gain := ASettings.Gain * 0.24;
+      LVoice.Envelope.AttackSeconds := 0.0005;
+      LVoice.Envelope.DecaySeconds := 0.011;
+      LVoice.Envelope.SustainLevel := 0.0;
+      LVoice.Envelope.ReleaseSeconds := 0.006;
+    end
+    else if (ASettings.Character = pcRichStudio) and (ASettings.Kind = pkSnare) and (LIndex = 2) then
+    begin
+      { Crisp high-band snare wire crack/sizzle layer }
+      LVoice.Shape := wsNoise;
+      LVoice.FilterModel := vfmBiquad;
+      LVoice.BiquadKind := bkHighPass;
+      LVoice.BiquadQ := 0.9;
+      LVoice.CutoffHz := Min(4200, ASampleRate * 0.38);
+      LVoice.Gain := ASettings.Gain * 0.34;
+      LVoice.Envelope.AttackSeconds := 0.0006;
+      LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.58;
+      LVoice.Envelope.SustainLevel := 0.0;
+      LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.6;
+    end
+    else if (ASettings.Character = pcRichStudio) and (ASettings.Kind in [pkClosedHat, pkOpenHat]) and (LIndex >= 1) then
+    begin
+      { Classic TR-808/909 metallic inharmonic oscillator cluster for authentic cymbal shimmer }
+      LVoice.Shape := wsSquare;
+      LVoice.OscillatorQuality := oqPolynomial;
+      LVoice.FilterModel := vfmBiquad;
+      LVoice.BiquadKind := bkHighPass;
+      LVoice.BiquadQ := 1.4;
+      LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.92, 4200), ASampleRate * 0.42);
+      LVoice.Gain := ASettings.Gain * 0.14;
+      LVoice.Envelope.AttackSeconds := 0.0005;
+      LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.72;
+      LVoice.Envelope.SustainLevel := 0.0;
+      LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.85;
+      SetLength(LPoints, 1);
+      LPoints[0] := Default(TAutomationPoint);
+      case LIndex of
+        1: LPoints[0].Value := Min(ASampleRate * 0.34, 2940.0);
+        2: LPoints[0].Value := Min(ASampleRate * 0.36, 4255.0);
+      else
+        LPoints[0].Value := Min(ASampleRate * 0.38, 6124.0);
+      end;
+      FCurves[LIndex] := TAutomationCurve.Create(LPoints);
+      LVoice.Automation.FrequencyHz := FCurves[LIndex];
+    end
+    else if (ASettings.Kind in [pkKick, pkTom]) or
       ((ASettings.Kind in [pkSnare, pkRim]) and (LIndex = 1)) then
     begin
       LVoice.Shape := wsSine;
@@ -241,13 +307,28 @@ begin
       if ASettings.Kind = pkKick then
       begin
         SetLength(LPoints, 3);
-        LPoints[0].Value := ASettings.ToneHz * 3;
+        if ASettings.Character = pcRichStudio then
+          LPoints[0].Value := ASettings.ToneHz * 3.4
+        else
+          LPoints[0].Value := ASettings.ToneHz * 3;
         LPoints[0].Transition := atExponential;
         LPoints[1].Frame := Max(1, Round(ASampleRate * 0.012));
         LPoints[1].Value := ASettings.ToneHz * 1.35;
         LPoints[1].Transition := atExponential;
         LPoints[2].Frame := Max(LPoints[1].Frame + 1, Round(ASampleRate * 0.075));
         LPoints[2].Value := ASettings.ToneHz;
+      end
+      else if (ASettings.Kind = pkSnare) and (ASettings.Character = pcRichStudio) then
+      begin
+        { Tuned snare shell pitch-drop transient (head thwack -> resonant body) }
+        SetLength(LPoints, 2);
+        LPoints[0].Value := Min(ASampleRate * 0.25, ASettings.ToneHz * 1.68);
+        LPoints[0].Transition := atExponential;
+        LPoints[1].Frame := Max(1, Round(ASampleRate * 0.024));
+        LPoints[1].Value := ASettings.ToneHz;
+        LVoice.Gain := ASettings.Gain * 0.42;
+        LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.62, 0.065);
+        LVoice.Envelope.SustainLevel := 0.0;
       end
       else if ASettings.Kind = pkTom then
       begin
@@ -277,6 +358,8 @@ begin
       LVoice.BiquadKind := bkHighPass;
       if ASettings.Kind = pkOpenHat then
         LVoice.BiquadQ := 1.1;
+      if ASettings.Character = pcRichStudio then
+        LVoice.Gain := ASettings.Gain * 0.62;
     end
     else if ASettings.Kind = pkClap then
     begin

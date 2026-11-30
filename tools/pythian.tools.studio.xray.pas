@@ -1310,6 +1310,26 @@ begin
       (LStreamObj.Find('production_graph').JSONType = jtObject) then
       Result.Add('production_graph', LStreamObj.Objects['production_graph'].Clone);
 
+    if (LResults <> nil) and (LResults.Find('phrase_graph') <> nil) and
+      (LResults.Find('phrase_graph').JSONType = jtObject) then
+      Result.Add('phrase_graph', LResults.Objects['phrase_graph'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('phrase_graph') <> nil) and
+      (LStreamObj.Find('phrase_graph').JSONType = jtObject) then
+      Result.Add('phrase_graph', LStreamObj.Objects['phrase_graph'].Clone);
+
+    { Backfill project binding metadata from results/stream if request metadata was absent }
+    if (Result.Get('project_id', '') = '') and (LResults <> nil) and
+      (LResults.Find('project_id') <> nil) then
+      Result.Strings['project_id'] := LResults.Strings['project_id'];
+    if (LResults <> nil) and (LResults.Find('project_revision') <> nil) and
+      (LReq = nil) then
+      Result.Integers['project_revision'] := LResults.Integers['project_revision'];
+    if (Result.Get('project_snapshot_sha256', '') = '') and (LResults <> nil) and
+      (LResults.Find('project_snapshot_sha256') <> nil) then
+      Result.Strings['project_snapshot_sha256'] := LResults.Strings['project_snapshot_sha256'];
+    if (LReq = nil) and (LStreamObj <> nil) and (LStreamObj.Find('seed') <> nil) then
+      Result.Int64s['seed'] := LStreamObj.Int64s['seed'];
+
     // 4. Stage 3 — Parts / Performance Summary
     LPartsArr := TJSONArray.Create;
     for I := 0 to 5 do
