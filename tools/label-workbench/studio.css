@@ -2304,6 +2304,7 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   cursor: pointer;
 }
 .np-icon-btn:hover { color: var(--text); background: var(--surface-2); }
+.np-icon-btn:active { color: var(--cyan); background: var(--surface-3); transform: scale(0.92); }
 .np-play-btn {
   width: 40px;
   height: 40px;
@@ -2755,8 +2756,8 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   .np-progress { grid-column: 1; grid-row: 2; }
   .np-actions { grid-column: 2; grid-row: 2; }
   .np-art { width: 38px; height: 38px; }
-  .np-icon-btn { width: 30px; height: 30px; }
-  .np-play-btn { width: 34px; height: 34px; }
+  .np-icon-btn { width: 38px; height: 38px; }
+  .np-play-btn { width: 40px; height: 40px; }
   .np-clock { font-size: 10px; min-width: 31px; }
   .np-tools-btn { padding: 5px 9px; font-size: 12px; }
 

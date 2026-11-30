@@ -106,6 +106,8 @@ type
     FToastTimer: NativeInt;
     FSlicerBlobUrl: String;
     FResultBlobUrl: String;
+    FResultAudioSeq: Integer;
+    FSlicerAudioSeq: Integer;
     FResultJobId: String;
     FResultPart: Integer;   // 6=Full Mix, 0..5=Stems, 7=Original Reference
     FActiveCompare: String; // 'after' | 'before' | 'orig'
@@ -755,6 +757,8 @@ begin
   FDeleteArmTimer := 0;
   FSlicerBlobUrl := '';
   FResultBlobUrl := '';
+  FResultAudioSeq := 0;
+  FSlicerAudioSeq := 0;
   FResultJobId := '';
   FResultPart := 6; // Full Mix
   FActiveCompare := 'after';
@@ -1051,6 +1055,12 @@ var
   LBlob: JSValue;
   LObjUrl, LErr: String;
   LAudio: TJSHTMLAudioElement;
+  LSeq, LAttempt: Integer;
+  function IsStale: Boolean;
+  begin
+    if AIsResult then Result := LSeq <> FResultAudioSeq
+    else Result := LSeq <> FSlicerAudioSeq;
+  end;
 begin
   if not FOnline then
   begin
@@ -1058,18 +1068,43 @@ begin
     Exit;
   end;
   if AIsResult then
-    LAudio := AudioEl('learn-result-audio')
+  begin
+    Inc(FResultAudioSeq);
+    LSeq := FResultAudioSeq;
+    LAudio := AudioEl('learn-result-audio');
+  end
   else
+  begin
+    Inc(FSlicerAudioSeq);
+    LSeq := FSlicerAudioSeq;
     LAudio := AudioEl('slicer-audio');
+  end;
   if LAudio = nil then Exit;
 
   if not AIsResult then
     SetSlicerNotice('Loading audio preview…', False);
   try
-    LResp := await(TJSResponse, ApiFetch(AUrl, 'GET', ''));
+    LResp := nil;
+    for LAttempt := 0 to 1 do
+    begin
+      LResp := await(TJSResponse, ApiFetch(AUrl, 'GET', ''));
+      if IsStale then Exit;
+      if (LResp.status = 503) and (LAttempt = 0) then
+      begin
+        await(JSValue, TJSPromise.new(procedure(AResolve, AReject: TJSPromiseResolver)
+        begin
+          window.setTimeout(procedure begin AResolve(0); end, 400);
+        end));
+        if IsStale then Exit;
+        Continue;
+      end;
+      Break;
+    end;
+    if IsStale or (LResp = nil) then Exit;
     if not LResp.ok then
     begin
       LErr := Trim(String(await(JSValue, LResp.text)));
+      if IsStale then Exit;
       if LErr = '' then LErr := 'HTTP ' + IntToStr(LResp.status);
       if not AIsResult then
         SetSlicerNotice('Audio preview failed (HTTP ' + IntToStr(LResp.status) + '): ' + LErr,
@@ -1078,11 +1113,13 @@ begin
       Exit;
     end;
     LBlob := await(JSValue, TLearnResponse(LResp).blob);
+    if IsStale then Exit;
     LObjUrl := TLearnURL.createObjectURL(LBlob);
     if AIsResult then
     begin
       if FResultBlobUrl <> '' then TLearnURL.revokeObjectURL(FResultBlobUrl);
       FResultBlobUrl := LObjUrl;
+      ClearErrorBanner;
     end
     else
     begin
@@ -1103,6 +1140,7 @@ begin
   except
     on E: Exception do
     begin
+      if IsStale then Exit;
       if not AIsResult then
         SetSlicerNotice('Audio load error: ' + E.Message, False);
       SetLearnStatus('Audio load error: ' + E.Message, True);
@@ -3975,19 +4013,39 @@ end;
 procedure TStudioLearnWorkbench.PlayRelativeQueue(const ADelta: Integer);
 var
   LTracks: TJSArray;
+  LAudio: TJSHTMLAudioElement;
   I, LNext: Integer;
 begin
-  if Length(FPlayQueue) = 0 then
+  // If queue is empty OR only holds a single-track album, expand seamlessly to the full library
+  // so Prev/Next navigation always advances to another track instead of looping onto itself!
+  if Length(FPlayQueue) <= 1 then
   begin
     LTracks := GetCompletedTracks;
     if LTracks.length = 0 then Exit;
     SetLength(FPlayQueue, LTracks.length);
     for I := 0 to LTracks.length - 1 do
       FPlayQueue[I] := JStr(TJSObject(LTracks[I]), 'job_id');
+    FPlayQueueIdx := -1;
   end;
   if Length(FPlayQueue) = 0 then Exit;
 
-  if (FPlayQueueIdx < 0) or (FPlayQueueIdx > High(FPlayQueue)) then
+  if Length(FPlayQueue) = 1 then
+  begin
+    LAudio := AudioEl('learn-result-audio');
+    if LAudio <> nil then
+    begin
+      LAudio.currentTime := 0;
+      try
+        TLearnAudio(LAudio).play;
+      except
+      end;
+    end;
+    ShowToast('Only 1 completed track in library.');
+    Exit;
+  end;
+
+  if (FPlayQueueIdx < 0) or (FPlayQueueIdx > High(FPlayQueue)) or
+     ((FResultJobId <> '') and (FPlayQueue[FPlayQueueIdx] <> FResultJobId)) then
   begin
     FPlayQueueIdx := 0;
     for I := 0 to High(FPlayQueue) do
@@ -4002,6 +4060,7 @@ begin
   if LNext < 0 then LNext := High(FPlayQueue)
   else if LNext > High(FPlayQueue) then LNext := 0;
   FPlayQueueIdx := LNext;
+  ClearErrorBanner;
   ShowJobResult(FPlayQueue[LNext], False, True);
 end;
 
