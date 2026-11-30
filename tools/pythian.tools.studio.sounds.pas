@@ -1025,7 +1025,8 @@ begin
   Result.CymbalWash01 := Clamp01(LObj.Get('cymbal_wash', 0.20));
   Result.PulseSubdivision := LObj.Get('pulse_subdivision', 2);
   if not (Result.PulseSubdivision in [1, 2, 4]) then Result.PulseSubdivision := 2;
-  if not TryParseAcousticTimbreFamily(LObj.Get('timbre_family', ''), Result.TimbreFamily) then
+  if (LObj.Get('policy', '') <> AcousticProfilePolicy) or
+     (not TryParseAcousticTimbreFamily(LObj.Get('timbre_family', ''), Result.TimbreFamily)) then
     Result.TimbreFamily := ClassifyAcousticTimbreFamily(Result);
   Result.SpectralCentroidHz := Max(0.0, LObj.Get('spectral_centroid_hz', 1400.0));
   Result.Rolloff85Hz := Max(0.0, LObj.Get('rolloff85_hz', 2800.0));
@@ -1068,6 +1069,7 @@ begin
     atfRockGuitar:
     begin
       LIsSpaciousBlues := AProfile.Valid and
+        (AProfile.Grit01 < 0.40) and
         (AProfile.SpaceTail01 >= 0.50) and
         (AProfile.SubBeatDrive01 < 0.25) and
         (AProfile.Punch01 < 0.42);
@@ -1078,18 +1080,18 @@ begin
         AInst2 := 'fuzz-guitar';
         ALevel0 := 78; ALevel1 := 58; ALevel2 := 80;
         ALevel3 := 86; ALevel4 := 86; ALevel5 := 54;
-        AReason := Format('Experimental pure-DSP proposal (%s - Spacious Blues-Psych): atmospheric guitar space (Sp %d%%, Punch %d%%, Gtr %d%%) -> edge-of-breakup tube rhythm guitar + expressive bending lead guitar + picked bass + live acoustic kit.',
+        AReason := Format('Experimental pure-DSP proposal (%s - Spacious Blues-Psych): atmospheric guitar space (Sp %d%%, Grit %d%%, Gtr %d%%) -> edge-of-breakup tube rhythm guitar + expressive bending lead guitar + picked bass + live acoustic kit.',
           [AcousticTimbreFamilyLabel(LFamily),
-           Round(AProfile.SpaceTail01 * 100), Round(AProfile.Punch01 * 100), Round(AProfile.GuitarFuzz01 * 100)]);
+           Round(AProfile.SpaceTail01 * 100), Round(AProfile.Grit01 * 100), Round(AProfile.GuitarFuzz01 * 100)]);
       end
       else
       begin
         AInst0 := 'picked-rock-bass';
         AInst1 := 'crunch-guitar';
         AInst2 := 'fuzz-guitar';
-        ALevel0 := 82; ALevel1 := 60; ALevel2 := 76;
-        ALevel3 := 90; ALevel4 := 90; ALevel5 := 58;
-        AReason := Format('Experimental pure-DSP proposal (%s): mid-wall guitar saturation (Gtr %d%%, Grit %d%%, Cym %d%%) -> physical Karplus guitars + picked rock bass + 4x12 amp/cab stack.',
+        ALevel0 := 80; ALevel1 := 62; ALevel2 := 78;
+        ALevel3 := 88; ALevel4 := 88; ALevel5 := 56;
+        AReason := Format('Experimental pure-DSP proposal (%s): saturated guitar wall (Gtr %d%%, Grit %d%%, Cym %d%%) -> crunch 4x12 rhythm guitar + expressive bending fuzz lead + picked rock bass + live acoustic kit.',
           [AcousticTimbreFamilyLabel(LFamily),
            Round(AProfile.GuitarFuzz01 * 100), Round(AProfile.Grit01 * 100), Round(AProfile.CymbalWash01 * 100)]);
       end;
@@ -1226,7 +1228,7 @@ begin
   LIsCleanGuitarRhythm := (LNames[1] = 'clean-guitar') or (LNames[1] = 'plucked-string');
   LIsCleanGuitarLead := (LNames[2] = 'clean-guitar') or (LNames[2] = 'plucked-string');
   LIsRockBand := (AProfile.TimbreFamily = atfRockGuitar) or LIsGuitarRhythm or LIsGuitarLead;
-  LIsSpaciousBlues := LIsRockBand and (LSpace >= 0.50) and (LDrive < 0.25) and (LPunch < 0.42);
+  LIsSpaciousBlues := LIsRockBand and (LGrit < 0.40) and (LSpace >= 0.50) and (LDrive < 0.25) and (LPunch < 0.42);
 
   if ATempoMicroseconds > 0 then
     LBeatMs := ATempoMicroseconds / 1000.0

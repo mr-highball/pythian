@@ -256,6 +256,45 @@ begin
     Require(Abs(PBlend.Brightness01 - (PPad.Brightness01 * 0.25 + PArp.Brightness01 * 0.75)) < 1E-9,
       'BlendAcousticProfiles must compute exact weighted average');
 
+    { Dark downtuned doom/stoner rock must classify as atfRockGuitar, not fall back to synth }
+    PBlend := DefaultAcousticProfile;
+    PBlend.Valid := True;
+    PBlend.Brightness01 := 0.30;
+    PBlend.SubWeight01 := 0.36;
+    PBlend.SpaceTail01 := 0.74;
+    PBlend.Grit01 := 0.43;
+    PBlend.Punch01 := 0.32;
+    PBlend.SubBeatDrive01 := 0.08;
+    PBlend.Pluckiness01 := 0.12;
+    PBlend.GuitarFuzz01 := 0.30;
+    PBlend.CymbalWash01 := 0.23;
+    Require(ClassifyAcousticTimbreFamily(PBlend) = atfRockGuitar,
+      'Dark downtuned doom/stoner rock must classify as atfRockGuitar');
+
+    { Verify chillwave, lo-fi and ambient stay cleanly separated }
+    PBlend := DefaultAcousticProfile;
+    PBlend.Valid := True;
+    PBlend.Brightness01 := 0.09; PBlend.SubWeight01 := 0.63; PBlend.SpaceTail01 := 0.75;
+    PBlend.Grit01 := 0.17; PBlend.SubBeatDrive01 := 0.52; PBlend.GuitarFuzz01 := 0.01; PBlend.CymbalWash01 := 0.01;
+    Require(ClassifyAcousticTimbreFamily(PBlend) = atfElectronicSynth,
+      'Sub-heavy pulsing chillwave must remain atfElectronicSynth');
+
+    PBlend := DefaultAcousticProfile;
+    PBlend.Valid := True;
+    PBlend.Brightness01 := 0.03; PBlend.SubWeight01 := 0.38; PBlend.SpaceTail01 := 0.69;
+    PBlend.Grit01 := 0.18; PBlend.SubBeatDrive01 := 0.0; PBlend.Pluckiness01 := 0.14;
+    PBlend.GuitarFuzz01 := 0.06; PBlend.CymbalWash01 := 0.02;
+    Require(ClassifyAcousticTimbreFamily(PBlend) = atfCleanPlucked,
+      'Dark warm lo-fi keys/guitar must remain atfCleanPlucked');
+
+    PBlend := DefaultAcousticProfile;
+    PBlend.Valid := True;
+    PBlend.Brightness01 := 0.15; PBlend.SubWeight01 := 0.30; PBlend.SpaceTail01 := 0.80;
+    PBlend.Grit01 := 0.12; PBlend.SubBeatDrive01 := 0.0; PBlend.Pluckiness01 := 0.02;
+    PBlend.GuitarFuzz01 := 0.04; PBlend.CymbalWash01 := 0.02;
+    Require(ClassifyAcousticTimbreFamily(PBlend) = atfAmbientWash,
+      'Cavernous low-grit wash must remain atfAmbientWash');
+
     WriteLn('PASS: pythian.tests.acoustic.profile');
   finally
     LSil.Free;

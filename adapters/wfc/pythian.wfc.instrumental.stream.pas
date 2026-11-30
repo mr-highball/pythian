@@ -2508,6 +2508,23 @@ var
     LV, LR: Integer;
   begin
     LR := ARoot;
+    if FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.Grit01 >= 0.40) then
+    begin
+      { Heavy stoner/doom fuzz voicing: clean low root-5th-octave power stack avoids
+        high-gain 3rd/7th intermodulation mud while keeping rich open guitar weight }
+      while LR < 40 do Inc(LR, 12);
+      while LR > 51 do Dec(LR, 12);
+      LV := Max(36, Min(110, (AVel * LBarPlan.DynamicPercent) div 100));
+      LFrame[1].Action := AAction;
+      SetLength(LFrame[1].Tones, 3);
+      LFrame[1].Tones[0].Pitch := LR;
+      LFrame[1].Tones[0].Velocity := LV;
+      LFrame[1].Tones[1].Pitch := LR + 7;
+      LFrame[1].Tones[1].Velocity := Max(34, LV - 4);
+      LFrame[1].Tones[2].Pitch := LR + 12;
+      LFrame[1].Tones[2].Velocity := Max(30, LV - 10);
+      Exit;
+    end;
     while LR < 43 do Inc(LR, 12);
     while LR > 54 do Dec(LR, 12);
     LV := Max(34, Min(108, (AVel * LBarPlan.DynamicPercent) div 100));
@@ -3431,7 +3448,9 @@ begin
            (FOptions.AcousticProfile.SubBeatDrive01 < 0.30)) then
     LSwingMs := 11.0
   else if LIsRockTrack and
-          ((not FOptions.AcousticProfile.Valid) or (FOptions.AcousticProfile.SubBeatDrive01 < 0.30)) then
+          ((not FOptions.AcousticProfile.Valid) or (FOptions.AcousticProfile.SubBeatDrive01 < 0.25)) then
+    LSwingMs := 10.0
+  else if LIsRockTrack and (FOptions.AcousticProfile.SubBeatDrive01 < 0.35) then
     LSwingMs := 6.0
   else
     LSwingMs := 0.0;

@@ -35,7 +35,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-envelope-pulse-v2';
+  AcousticProfilePolicy = 'pure-dsp-spectral-envelope-pulse-v3';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -193,10 +193,16 @@ function ClassifyAcousticTimbreFamily(const AProfile: TAcousticProfile): TAcoust
 begin
   if not AProfile.Valid then
     Exit(atfElectronicSynth);
-  { Saturated mid-wall amp/guitar dominance (rock, blues-rock, stoner, metal, punk) }
+  { Saturated amp/guitar dominance: covers bright classic/blues-rock, metal, punk,
+    AND dark downtuned stoner/doom/sludge (warm 4x12 cabs + gritty wall + live cymbals). }
   if (AProfile.GuitarFuzz01 >= 0.34) or
-     ((AProfile.Grit01 >= 0.32) and (AProfile.Brightness01 >= 0.32) and
-      (AProfile.SubWeight01 <= 0.54) and (AProfile.SubBeatDrive01 < 0.50)) then
+     ((AProfile.GuitarFuzz01 >= 0.24) and (AProfile.SubWeight01 <= 0.54) and
+      (AProfile.SubBeatDrive01 < 0.45)) or
+     ((AProfile.Grit01 >= 0.34) and (AProfile.Brightness01 >= 0.16) and
+      (AProfile.SubWeight01 <= 0.54) and (AProfile.SubBeatDrive01 < 0.42) and
+      ((AProfile.GuitarFuzz01 >= 0.18) or (AProfile.CymbalWash01 >= 0.14))) or
+     ((AProfile.CymbalWash01 >= 0.18) and (AProfile.Grit01 >= 0.28) and
+      (AProfile.SubWeight01 <= 0.52) and (AProfile.SubBeatDrive01 < 0.40)) then
     Exit(atfRockGuitar);
   { Sub-heavy or tightly sequenced 16th-note pulse -> electronic / synthwave }
   if (AProfile.SubBeatDrive01 >= 0.42) or

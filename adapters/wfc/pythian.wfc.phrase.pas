@@ -353,6 +353,7 @@ begin
   LIsRock := AOptions.AcousticProfile.Valid and
     (AOptions.AcousticProfile.TimbreFamily = atfRockGuitar);
   LIsSpaciousBlues := LIsRock and
+    (AOptions.AcousticProfile.Grit01 < 0.40) and
     (AOptions.AcousticProfile.SpaceTail01 >= 0.50) and
     (AOptions.AcousticProfile.SubBeatDrive01 < 0.25) and
     (AOptions.AcousticProfile.Punch01 < 0.42);
@@ -367,8 +368,8 @@ begin
   LWArp := IfThen(LHasAnyArpDrive, 5, 1);
   LWBreath := IfThen(LIsSpaciousBlues, 6, IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.62), 4, 2));
   LWSolo := IfThen(LIsSpaciousBlues, 7, IfThen(LIsRock, 10, 1));
-  LWRiff := IfThen(LIsSpaciousBlues, 2, IfThen(LIsRock, 9, 1));
-  LWBluesVocal := IfThen(LIsSpaciousBlues, 15, IfThen(LIsRock, 5, 1));
+  LWRiff := IfThen(LIsSpaciousBlues, 2, IfThen(LIsRock, 10, 1));
+  LWBluesVocal := IfThen(LIsSpaciousBlues, 15, IfThen(LIsRock, 9, 1));
 
   LWTacet := 3;
   LWSparse := IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.60), 5, 3);

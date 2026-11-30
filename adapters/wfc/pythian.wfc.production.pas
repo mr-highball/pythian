@@ -632,7 +632,7 @@ begin
   { Derive style-generalized Pass 1 domain admission and weights strictly from
     measured physical acoustics (zero genre-name overfitting). }
   LIsRock := AProfile.Valid and (AProfile.TimbreFamily = atfRockGuitar);
-  LIsSpaciousBlues := LIsRock and (AProfile.SpaceTail01 >= 0.50) and
+  LIsSpaciousBlues := LIsRock and (AProfile.Grit01 < 0.40) and (AProfile.SpaceTail01 >= 0.50) and
     (AProfile.SubBeatDrive01 < 0.25) and (AProfile.Punch01 < 0.42);
   LIsCleanPluck := AProfile.Valid and (AProfile.TimbreFamily = atfCleanPlucked);
   LAllowPowerRiff := False;
@@ -679,32 +679,33 @@ begin
     end
     else if LIsRock then
     begin
-      { Heavy Rock / Fuzz Guitar Band: admit authentic power riffs, palm-muted chugs
-        and heavy half-time stomps while suppressing EDM synth 16th arps unless pinned. }
+      { Heavy Rock / Stoner / Doom Fuzz Guitar Band: crushing power riffs, half-time
+        stomps and soulful blues-pocket breathing; admit tight palm-muted chugs only
+        when the recording shows fast driving pulse (BassPulse >= 30% or Drive >= 25%). }
       LAllowPowerRiff := True;
-      LAllowPalmChug := True;
+      LAllowPalmChug := (AProfile.BassPulse01 >= 0.30) or (AProfile.SubBeatDrive01 >= 0.25);
       LAllowHalfTime := True;
-      LAllowBluesPocket := (AProfile.SpaceTail01 >= 0.42);
+      LAllowBluesPocket := (AProfile.SpaceTail01 >= 0.42) or (AProfile.SubBeatDrive01 < 0.25);
       LAllowStrum := (AProfile.Pluckiness01 >= 0.30) and (AProfile.GuitarFuzz01 < 0.45);
-      LAllowDrive := True;
+      LAllowDrive := (AProfile.BassPulse01 >= 0.25) or (AProfile.SubBeatDrive01 >= 0.25);
       LAllowArp16 := False;
       LAllowOctave := False;
       LAllowGated := False;
       LAllowChime := False;
 
-      LWOpen := 3 + Round(AProfile.SpaceTail01 * 3.0);
+      LWOpen := 4 + Round(AProfile.SpaceTail01 * 4.0);
       LWWarm := 2;
-      LWDrive := 4 + Round(AProfile.BassPulse01 * 5.0);
+      LWDrive := 3 + Round(AProfile.BassPulse01 * 5.0);
       LWOct := 1;
       LWChime := 1;
       LWArpUp := 1;
       LWArpUD := 1;
       LWGated := 1;
-      LWPowerRiff := 11 + Round(AProfile.GuitarFuzz01 * 12.0 + AProfile.Grit01 * 4.0);
-      LWPalmChug := 7 + Round(AProfile.BassPulse01 * 8.0 + AProfile.Grit01 * 6.0);
+      LWPowerRiff := 12 + Round(AProfile.GuitarFuzz01 * 10.0 + AProfile.Grit01 * 4.0);
+      LWPalmChug := 6 + Round(AProfile.BassPulse01 * 8.0 + AProfile.SubBeatDrive01 * 6.0);
       LWStrum := 4 + Round(AProfile.Pluckiness01 * 6.0);
-      LWHalfTime := 7 + Round(AProfile.GuitarFuzz01 * 8.0 + (1.0 - AProfile.SubBeatDrive01) * 6.0);
-      LWBluesPocket := 3 + Round(AProfile.SpaceTail01 * 4.0);
+      LWHalfTime := 10 + Round(AProfile.GuitarFuzz01 * 6.0 + (1.0 - AProfile.SubBeatDrive01) * 6.0);
+      LWBluesPocket := 8 + Round(AProfile.SpaceTail01 * 6.0);
     end
     else if LIsCleanPluck then
     begin
