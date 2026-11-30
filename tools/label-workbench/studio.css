@@ -1939,6 +1939,7 @@ html, body {
 .xray-phrase-card.role-call-resp { border-color: rgba(52, 211, 153, 0.50); background: rgba(52, 211, 153, 0.06); }
 .xray-phrase-card.role-solo-flurry { border-color: rgba(251, 113, 133, 0.72); background: rgba(251, 113, 133, 0.11); }
 .xray-phrase-card.role-riff-unison { border-color: rgba(249, 115, 22, 0.65); background: rgba(249, 115, 22, 0.09); }
+.xray-phrase-card.role-blues-vocal { border-color: rgba(192, 132, 252, 0.74); background: rgba(192, 132, 252, 0.11); }
 .xray-inst-sel-bar {
   display: flex;
   flex-wrap: wrap;

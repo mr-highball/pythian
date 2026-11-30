@@ -52,6 +52,14 @@ begin
   Result.Zones[0].Voice.Gain := 0.18;
 end;
 
+procedure SetPoint(var APoints: TInstrumentCurvePoints; const AIndex: Integer;
+  const ASeconds, AValue: Double; const ATransition: TAutomationTransition);
+begin
+  APoints[AIndex].Seconds := ASeconds;
+  APoints[AIndex].Value := AValue;
+  APoints[AIndex].Transition := ATransition;
+end;
+
 function BuiltInInstrumentRecipes: TInstrumentRecipes;
 var I: Integer;
 begin
@@ -360,10 +368,15 @@ begin
     Voice.Envelope.SustainLevel := 0.72;
     Voice.Envelope.ReleaseSeconds := 0.16;
   end;
-  // 16: Fuzz Lead Guitar (Feedback-sustaining Karplus electric lead + rock vibrato + wah-bite envelope)
+  // 16: Fuzz Lead Guitar (2 velocity zones: 1..111 clean runs + delayed hand vibrato;
+  //     112..127 expressive whole-step vocal blues string bend + blooming vibrato)
   Result[16] := NewRecipe('fuzz-guitar', 'Fuzz lead guitar');
+  SetLength(Result[16].Zones, 2);
+  Result[16].Zones[0] := DefaultInstrumentZoneRecipe;
   with Result[16].Zones[0] do
   begin
+    MinimumVelocity := 1;
+    MaximumVelocity := 111;
     Source.Kind := iskKarplus;
     Source.Karplus.Decay := 0.997;
     Source.Karplus.Brightness := 0.72;
@@ -371,7 +384,7 @@ begin
     Source.Karplus.SustainSeconds := 3.6;
     Source.Karplus.BodyDrive := 0.54;
     Source.Karplus.PickAttack := 0.72;
-    Voice.Gain := 0.25;
+    Voice.Gain := 0.28;
     Voice.FilterModel := vfmSvf;
     Voice.SvfKind := svfLowPass;
     Voice.CutoffHz := 3400;
@@ -383,41 +396,134 @@ begin
     SetLength(Controls, 2);
     Controls[0].Target := ictPitchCents;
     Controls[0].Curve := DefaultInstrumentCurve;
-    Controls[0].Curve.Kind := ickLfo;
-    Controls[0].Curve.LfoHz := 5.2;
-    Controls[0].Curve.Scale := 14;
-    Controls[0].Curve.Offset := 0;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 10);
+    SetPoint(Controls[0].Curve.Points, 0, 0.00,   0.0, atHold);
+    SetPoint(Controls[0].Curve.Points, 1, 0.18,   0.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 2, 0.32,  11.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 3, 0.46,  -9.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 4, 0.60,  12.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 5, 0.74,  -9.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 6, 0.88,  10.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 7, 1.02,  -8.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 8, 1.18,   8.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 9, 1.36,   0.0, atHold);
     Controls[1].Target := ictCutoffHz;
     Controls[1].Curve := DefaultInstrumentCurve;
     Controls[1].Curve.Kind := ickPoints;
     SetLength(Controls[1].Curve.Points, 2);
-    Controls[1].Curve.Points[0].Seconds := 0.0;
-    Controls[1].Curve.Points[0].Value := 3900;
-    Controls[1].Curve.Points[0].Transition := atExponential;
-    Controls[1].Curve.Points[1].Seconds := 0.36;
-    Controls[1].Curve.Points[1].Value := 2200;
-    Controls[1].Curve.Points[1].Transition := atHold;
+    SetPoint(Controls[1].Curve.Points, 0, 0.00, 3900.0, atExponential);
+    SetPoint(Controls[1].Curve.Points, 1, 0.36, 2200.0, atHold);
   end;
-  // 17: Clean Electric Guitar (Warm neck-pickup Karplus string + organic sustain for indie/funk/lofi/blues)
+  Result[16].Zones[1] := DefaultInstrumentZoneRecipe;
+  with Result[16].Zones[1] do
+  begin
+    MinimumVelocity := 112;
+    MaximumVelocity := 127;
+    Source.Kind := iskKarplus;
+    Source.Karplus.Decay := 0.997;
+    Source.Karplus.Brightness := 0.76;
+    Source.Karplus.PluckPosition := 0.15;
+    Source.Karplus.SustainSeconds := 4.2;
+    Source.Karplus.BodyDrive := 0.58;
+    Source.Karplus.PickAttack := 0.76;
+    Voice.Gain := 0.31;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 3600;
+    Voice.BiquadQ := 1.18;
+    Voice.Envelope.AttackSeconds := 0.003;
+    Voice.Envelope.DecaySeconds := 0.42;
+    Voice.Envelope.SustainLevel := 0.88;
+    Voice.Envelope.ReleaseSeconds := 0.26;
+    SetLength(Controls, 2);
+    Controls[0].Target := ictPitchCents;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 14);
+    SetPoint(Controls[0].Curve.Points,  0, 0.000, -175.0, atLinear);
+    SetPoint(Controls[0].Curve.Points,  1, 0.032, -135.0, atLinear);
+    SetPoint(Controls[0].Curve.Points,  2, 0.072,  -70.0, atLinear);
+    SetPoint(Controls[0].Curve.Points,  3, 0.112,  -18.0, atLinear);
+    SetPoint(Controls[0].Curve.Points,  4, 0.145,    0.0, atHold);
+    SetPoint(Controls[0].Curve.Points,  5, 0.240,    0.0, atLinear);
+    SetPoint(Controls[0].Curve.Points,  6, 0.360,   14.0, atLinear);
+    SetPoint(Controls[0].Curve.Points,  7, 0.480,  -10.0, atLinear);
+    SetPoint(Controls[0].Curve.Points,  8, 0.600,   13.0, atLinear);
+    SetPoint(Controls[0].Curve.Points,  9, 0.720,   -9.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 10, 0.840,   11.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 11, 0.960,   -8.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 12, 1.100,    9.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 13, 1.280,    0.0, atHold);
+    Controls[1].Target := ictCutoffHz;
+    Controls[1].Curve := DefaultInstrumentCurve;
+    Controls[1].Curve.Kind := ickPoints;
+    SetLength(Controls[1].Curve.Points, 2);
+    SetPoint(Controls[1].Curve.Points, 0, 0.00, 4150.0, atExponential);
+    SetPoint(Controls[1].Curve.Points, 1, 0.42, 2350.0, atHold);
+  end;
+  // 17: Clean Electric Guitar (2 velocity zones: 1..111 warm neck-pickup comping;
+  //     112..127 expressive bluesy slide/bend + gentle late shimmer)
   Result[17] := NewRecipe('clean-guitar', 'Clean electric guitar');
+  SetLength(Result[17].Zones, 2);
+  Result[17].Zones[0] := DefaultInstrumentZoneRecipe;
   with Result[17].Zones[0] do
   begin
+    MinimumVelocity := 1;
+    MaximumVelocity := 111;
     Source.Kind := iskKarplus;
     Source.Karplus.Decay := 0.995;
-    Source.Karplus.Brightness := 0.58;
-    Source.Karplus.PluckPosition := 0.33;
-    Source.Karplus.SustainSeconds := 2.8;
-    Source.Karplus.BodyDrive := 0.14;
-    Source.Karplus.PickAttack := 0.45;
+    Source.Karplus.Brightness := 0.56;
+    Source.Karplus.PluckPosition := 0.34;
+    Source.Karplus.SustainSeconds := 2.9;
+    Source.Karplus.BodyDrive := 0.16;
+    Source.Karplus.PickAttack := 0.42;
     Voice.Gain := 0.28;
     Voice.FilterModel := vfmSvf;
     Voice.SvfKind := svfLowPass;
-    Voice.CutoffHz := 3400;
+    Voice.CutoffHz := 3200;
     Voice.BiquadQ := 0.85;
     Voice.Envelope.AttackSeconds := 0.002;
     Voice.Envelope.DecaySeconds := 0.55;
-    Voice.Envelope.SustainLevel := 0.68;
-    Voice.Envelope.ReleaseSeconds := 0.24;
+    Voice.Envelope.SustainLevel := 0.70;
+    Voice.Envelope.ReleaseSeconds := 0.26;
+  end;
+  Result[17].Zones[1] := DefaultInstrumentZoneRecipe;
+  with Result[17].Zones[1] do
+  begin
+    MinimumVelocity := 112;
+    MaximumVelocity := 127;
+    Source.Kind := iskKarplus;
+    Source.Karplus.Decay := 0.996;
+    Source.Karplus.Brightness := 0.62;
+    Source.Karplus.PluckPosition := 0.30;
+    Source.Karplus.SustainSeconds := 3.3;
+    Source.Karplus.BodyDrive := 0.22;
+    Source.Karplus.PickAttack := 0.50;
+    Voice.Gain := 0.30;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 3450;
+    Voice.BiquadQ := 0.92;
+    Voice.Envelope.AttackSeconds := 0.003;
+    Voice.Envelope.DecaySeconds := 0.52;
+    Voice.Envelope.SustainLevel := 0.76;
+    Voice.Envelope.ReleaseSeconds := 0.28;
+    SetLength(Controls, 1);
+    Controls[0].Target := ictPitchCents;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 10);
+    SetPoint(Controls[0].Curve.Points, 0, 0.000, -135.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 1, 0.036,  -95.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 2, 0.082,  -40.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 3, 0.132,    0.0, atHold);
+    SetPoint(Controls[0].Curve.Points, 4, 0.260,    0.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 5, 0.400,    9.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 6, 0.540,   -7.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 7, 0.680,    8.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 8, 0.840,   -6.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 9, 1.020,    0.0, atHold);
   end;
 end;
 

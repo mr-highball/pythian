@@ -232,8 +232,11 @@ begin
   begin
     case ASettings.Kind of
       pkKick: SetLength(LZones, 2);
-      pkSnare: SetLength(LZones, 3);
-      pkClosedHat, pkOpenHat, pkRide: SetLength(LZones, 5);
+      { Snare: 2 ghost wire-brush zones (vel 1..64) + 3 cracking maple backbeat zones (vel 65..127) }
+      pkSnare: SetLength(LZones, 5);
+      { Cymbals/Hat: 3 tight closed-hat zones (vel 1..78) + 4 sloshy half-open/ride zones (79..114)
+        + 5 hammered bronze crash zones (vel 115..127) }
+      pkClosedHat, pkOpenHat, pkRide: SetLength(LZones, 12);
       pkClap, pkRim: SetLength(LZones, 2);
     else
       SetLength(LZones, 1);
@@ -255,6 +258,237 @@ begin
     LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.8;
     LVoice.Envelope.SustainLevel := 0.01;
     LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds;
+    LZones[LIndex] := Default(TInstrumentZone);
+    LZones[LIndex].MinimumKey := LKey;
+    LZones[LIndex].MaximumKey := LKey;
+    LZones[LIndex].MinimumVelocity := 1;
+    LZones[LIndex].MaximumVelocity := 127;
+    if (ASettings.Character = pcLiveRock) and (ASettings.Kind = pkSnare) then
+    begin
+      case LIndex of
+        0: begin
+          { Tier A (vel 1..64): Soft left-hand ghost wire brush tap }
+          LZones[LIndex].MinimumVelocity := 1;
+          LZones[LIndex].MaximumVelocity := 64;
+          LVoice.Shape := wsNoise;
+          LVoice.FilterModel := vfmBiquad;
+          LVoice.BiquadKind := bkBandPass;
+          LVoice.BiquadQ := 0.90;
+          LVoice.CutoffHz := Min(2100.0, ASampleRate * 0.35);
+          LVoice.Gain := ASettings.Gain * 0.56;
+          LVoice.Envelope.AttackSeconds := 0.0012;
+          LVoice.Envelope.DecaySeconds := 0.052;
+          LVoice.Envelope.SustainLevel := 0.0;
+          LVoice.Envelope.ReleaseSeconds := 0.036;
+        end;
+        1: begin
+          { Tier A (vel 1..64): Soft warm maple shell ghost body }
+          LZones[LIndex].MinimumVelocity := 1;
+          LZones[LIndex].MaximumVelocity := 64;
+          LVoice.Shape := wsSine;
+          LVoice.Gain := ASettings.Gain * 0.30;
+          LVoice.Envelope.AttackSeconds := 0.001;
+          LVoice.Envelope.DecaySeconds := 0.044;
+          LVoice.Envelope.SustainLevel := 0.0;
+          LVoice.Envelope.ReleaseSeconds := 0.025;
+          SetLength(LPoints, 2);
+          LPoints[0] := Default(TAutomationPoint);
+          LPoints[0].Value := Min(ASampleRate * 0.25, ASettings.ToneHz * 1.38);
+          LPoints[0].Transition := atExponential;
+          LPoints[1] := Default(TAutomationPoint);
+          LPoints[1].Frame := Max(1, Round(ASampleRate * 0.013));
+          LPoints[1].Value := ASettings.ToneHz;
+          FCurves[LIndex] := TAutomationCurve.Create(LPoints);
+          LVoice.Automation.FrequencyHz := FCurves[LIndex];
+        end;
+        2: begin
+          { Tier B (vel 65..127): Full cracking live rock snare body }
+          LZones[LIndex].MinimumVelocity := 65;
+          LZones[LIndex].MaximumVelocity := 127;
+          LVoice.Shape := wsNoise;
+          LVoice.FilterModel := vfmBiquad;
+          LVoice.BiquadKind := bkBandPass;
+          LVoice.BiquadQ := 0.72;
+          LVoice.CutoffHz := ASettings.CutoffHz;
+          LVoice.Gain := ASettings.Gain * 0.96;
+          LVoice.Envelope.AttackSeconds := 0.0008;
+          LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.85;
+          LVoice.Envelope.SustainLevel := 0.06;
+          LVoice.Envelope.ReleaseSeconds := Min(2.0, ASettings.ReleaseSeconds * 1.15);
+        end;
+        3: begin
+          { Tier B (vel 65..127): Tuned maple shell pitch-drop backbeat punch }
+          LZones[LIndex].MinimumVelocity := 65;
+          LZones[LIndex].MaximumVelocity := 127;
+          LVoice.Shape := wsSine;
+          LVoice.Gain := ASettings.Gain * 0.60;
+          LVoice.Envelope.AttackSeconds := 0.0006;
+          LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.76, 0.084);
+          LVoice.Envelope.SustainLevel := 0.0;
+          LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.75;
+          SetLength(LPoints, 2);
+          LPoints[0] := Default(TAutomationPoint);
+          LPoints[0].Value := Min(ASampleRate * 0.25, ASettings.ToneHz * 1.85);
+          LPoints[0].Transition := atExponential;
+          LPoints[1] := Default(TAutomationPoint);
+          LPoints[1].Frame := Max(1, Round(ASampleRate * 0.019));
+          LPoints[1].Value := ASettings.ToneHz;
+          FCurves[LIndex] := TAutomationCurve.Create(LPoints);
+          LVoice.Automation.FrequencyHz := FCurves[LIndex];
+        end;
+      else
+        begin
+          { Tier B (vel 65..127): Crisp high snare wire crack/rattle }
+          LZones[LIndex].MinimumVelocity := 65;
+          LZones[LIndex].MaximumVelocity := 127;
+          LVoice.Shape := wsNoise;
+          LVoice.FilterModel := vfmBiquad;
+          LVoice.BiquadKind := bkHighPass;
+          LVoice.BiquadQ := 0.85;
+          LVoice.CutoffHz := Min(3450.0, ASampleRate * 0.38);
+          LVoice.Gain := ASettings.Gain * 0.48;
+          LVoice.Envelope.AttackSeconds := 0.0006;
+          LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.74;
+          LVoice.Envelope.SustainLevel := 0.04;
+          LVoice.Envelope.ReleaseSeconds := Min(2.0, ASettings.ReleaseSeconds * 0.90);
+        end;
+      end;
+      LZones[LIndex].Voice := LVoice;
+      Continue;
+    end
+    else if (ASettings.Character = pcLiveRock) and (ASettings.Kind in [pkClosedHat, pkOpenHat, pkRide]) then
+    begin
+      if LIndex <= 2 then
+      begin
+        { Tier A (vel 1..78): Tight closed hi-hat chick / crisp ride stick tip }
+        LZones[LIndex].MinimumVelocity := 1;
+        LZones[LIndex].MaximumVelocity := 78;
+        if LIndex = 0 then
+        begin
+          LVoice.Shape := wsNoise;
+          LVoice.FilterModel := vfmBiquad;
+          LVoice.BiquadKind := bkHighPass;
+          LVoice.BiquadQ := 0.92;
+          LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.90, 5200.0), ASampleRate * 0.41);
+          LVoice.Gain := ASettings.Gain * 0.70;
+          LVoice.Envelope.AttackSeconds := 0.0007;
+          LVoice.Envelope.DecaySeconds := 0.052;
+          LVoice.Envelope.SustainLevel := 0.0;
+          LVoice.Envelope.ReleaseSeconds := 0.024;
+        end
+        else
+        begin
+          LVoice.Shape := wsSquare;
+          LVoice.OscillatorQuality := oqPolynomial;
+          LVoice.FilterModel := vfmBiquad;
+          LVoice.BiquadKind := bkHighPass;
+          LVoice.BiquadQ := 0.90;
+          LVoice.CutoffHz := Min(4600.0, ASampleRate * 0.40);
+          LVoice.Gain := ASettings.Gain * 0.034;
+          LVoice.Envelope.AttackSeconds := 0.0006;
+          LVoice.Envelope.DecaySeconds := 0.036;
+          LVoice.Envelope.SustainLevel := 0.0;
+          LVoice.Envelope.ReleaseSeconds := 0.020;
+          SetLength(LPoints, 1);
+          LPoints[0] := Default(TAutomationPoint);
+          if LIndex = 1 then
+            LPoints[0].Value := Min(ASampleRate * 0.34, 3120.0)
+          else
+            LPoints[0].Value := Min(ASampleRate * 0.39, 5140.0);
+          FCurves[LIndex] := TAutomationCurve.Create(LPoints);
+          LVoice.Automation.FrequencyHz := FCurves[LIndex];
+        end;
+      end
+      else if LIndex <= 6 then
+      begin
+        { Tier B (vel 79..114): Sloshy half-open rock hi-hat / warm bronze ride wash }
+        LZones[LIndex].MinimumVelocity := 79;
+        LZones[LIndex].MaximumVelocity := 114;
+        if LIndex = 3 then
+        begin
+          LVoice.Shape := wsNoise;
+          LVoice.FilterModel := vfmBiquad;
+          LVoice.BiquadKind := bkHighPass;
+          LVoice.BiquadQ := 0.68;
+          LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.64, 3450.0), ASampleRate * 0.40);
+          LVoice.Gain := ASettings.Gain * 0.80;
+          LVoice.Envelope.AttackSeconds := 0.0014;
+          LVoice.Envelope.DecaySeconds := Max(0.18, ASettings.GateSeconds * 1.40);
+          LVoice.Envelope.SustainLevel := 0.22;
+          LVoice.Envelope.ReleaseSeconds := Min(2.0, Max(0.22, ASettings.ReleaseSeconds * 2.2));
+        end
+        else
+        begin
+          LVoice.Shape := wsSquare;
+          LVoice.OscillatorQuality := oqPolynomial;
+          LVoice.FilterModel := vfmBiquad;
+          LVoice.BiquadKind := bkHighPass;
+          LVoice.BiquadQ := 0.85;
+          LVoice.CutoffHz := Min(3600.0, ASampleRate * 0.38);
+          LVoice.Gain := ASettings.Gain * 0.038;
+          LVoice.Envelope.AttackSeconds := 0.0015;
+          LVoice.Envelope.DecaySeconds := 0.16;
+          LVoice.Envelope.SustainLevel := 0.14;
+          LVoice.Envelope.ReleaseSeconds := 0.18;
+          SetLength(LPoints, 1);
+          LPoints[0] := Default(TAutomationPoint);
+          case LIndex of
+            4: LPoints[0].Value := Min(ASampleRate * 0.30, 1620.0);
+            5: LPoints[0].Value := Min(ASampleRate * 0.34, 2485.0);
+          else
+            LPoints[0].Value := Min(ASampleRate * 0.38, 3890.0);
+          end;
+          FCurves[LIndex] := TAutomationCurve.Create(LPoints);
+          LVoice.Automation.FrequencyHz := FCurves[LIndex];
+        end;
+      end
+      else
+      begin
+        { Tier C (vel 115..127): Massive hammered bronze crash cymbal with shimmering tail }
+        LZones[LIndex].MinimumVelocity := 115;
+        LZones[LIndex].MaximumVelocity := 127;
+        if LIndex = 7 then
+        begin
+          LVoice.Shape := wsNoise;
+          LVoice.FilterModel := vfmBiquad;
+          LVoice.BiquadKind := bkHighPass;
+          LVoice.BiquadQ := 0.58;
+          LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.46, 2450.0), ASampleRate * 0.38);
+          LVoice.Gain := ASettings.Gain * 1.04;
+          LVoice.Envelope.AttackSeconds := 0.003;
+          LVoice.Envelope.DecaySeconds := 0.28;
+          LVoice.Envelope.SustainLevel := 0.54;
+          LVoice.Envelope.ReleaseSeconds := 0.88;
+        end
+        else
+        begin
+          LVoice.Shape := wsSquare;
+          LVoice.OscillatorQuality := oqPolynomial;
+          LVoice.FilterModel := vfmBiquad;
+          LVoice.BiquadKind := bkHighPass;
+          LVoice.BiquadQ := 0.78;
+          LVoice.CutoffHz := Min(2600.0, ASampleRate * 0.36);
+          LVoice.Gain := ASettings.Gain * 0.044;
+          LVoice.Envelope.AttackSeconds := 0.003;
+          LVoice.Envelope.DecaySeconds := 0.24;
+          LVoice.Envelope.SustainLevel := 0.42;
+          LVoice.Envelope.ReleaseSeconds := 0.68;
+          SetLength(LPoints, 1);
+          LPoints[0] := Default(TAutomationPoint);
+          case LIndex of
+            8:  LPoints[0].Value := Min(ASampleRate * 0.26, 1185.0);
+            9:  LPoints[0].Value := Min(ASampleRate * 0.31, 1892.0);
+            10: LPoints[0].Value := Min(ASampleRate * 0.35, 2974.0);
+          else
+            LPoints[0].Value := Min(ASampleRate * 0.39, 4682.0);
+          end;
+          FCurves[LIndex] := TAutomationCurve.Create(LPoints);
+          LVoice.Automation.FrequencyHz := FCurves[LIndex];
+        end;
+      end;
+      LZones[LIndex].Voice := LVoice;
+      Continue;
+    end;
     if (ASettings.Character in [pcRichStudio, pcLiveRock]) and (ASettings.Kind = pkKick) and (LIndex = 1) then
     begin
       { Beater transient: tight click for studio, punchy wooden felt slap for live rock kit }
@@ -516,11 +750,6 @@ begin
       if ASettings.Kind = pkRim then
         LVoice.BiquadQ := 2.4;
     end;
-    LZones[LIndex] := Default(TInstrumentZone);
-    LZones[LIndex].MinimumKey := LKey;
-    LZones[LIndex].MaximumKey := LKey;
-    LZones[LIndex].MinimumVelocity := 1;
-    LZones[LIndex].MaximumVelocity := 127;
     LZones[LIndex].Voice := LVoice;
   end;
   FInstrument := TInstrument.Create(LZones);

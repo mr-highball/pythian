@@ -1042,6 +1042,7 @@ procedure StudioProposeInstrumentsFromAcoustics(const AProfile: TAcousticProfile
 var
   LHint: String;
   LFamily: TAcousticTimbreFamily;
+  LIsSpaciousBlues: Boolean;
 begin
   if AProfile.Valid then
     LFamily := AProfile.TimbreFamily
@@ -1066,14 +1067,32 @@ begin
   case LFamily of
     atfRockGuitar:
     begin
-      AInst0 := 'picked-rock-bass';
-      AInst1 := 'crunch-guitar';
-      AInst2 := 'fuzz-guitar';
-      ALevel0 := 94; ALevel1 := 56; ALevel2 := 60;
-      ALevel3 := 100; ALevel4 := 98; ALevel5 := 66;
-      AReason := Format('Experimental pure-DSP proposal (%s): mid-wall guitar saturation (Gtr %d%%, Grit %d%%, Cym %d%%) -> physical Karplus guitars + picked rock bass + 4x12 amp/cab stack.',
-        [AcousticTimbreFamilyLabel(LFamily),
-         Round(AProfile.GuitarFuzz01 * 100), Round(AProfile.Grit01 * 100), Round(AProfile.CymbalWash01 * 100)]);
+      LIsSpaciousBlues := AProfile.Valid and
+        (AProfile.SpaceTail01 >= 0.50) and
+        (AProfile.SubBeatDrive01 < 0.25) and
+        (AProfile.Punch01 < 0.42);
+      if LIsSpaciousBlues then
+      begin
+        AInst0 := 'picked-rock-bass';
+        AInst1 := 'clean-guitar';
+        AInst2 := 'fuzz-guitar';
+        ALevel0 := 78; ALevel1 := 58; ALevel2 := 80;
+        ALevel3 := 86; ALevel4 := 86; ALevel5 := 54;
+        AReason := Format('Experimental pure-DSP proposal (%s - Spacious Blues-Psych): atmospheric guitar space (Sp %d%%, Punch %d%%, Gtr %d%%) -> edge-of-breakup tube rhythm guitar + expressive bending lead guitar + picked bass + live acoustic kit.',
+          [AcousticTimbreFamilyLabel(LFamily),
+           Round(AProfile.SpaceTail01 * 100), Round(AProfile.Punch01 * 100), Round(AProfile.GuitarFuzz01 * 100)]);
+      end
+      else
+      begin
+        AInst0 := 'picked-rock-bass';
+        AInst1 := 'crunch-guitar';
+        AInst2 := 'fuzz-guitar';
+        ALevel0 := 82; ALevel1 := 60; ALevel2 := 76;
+        ALevel3 := 90; ALevel4 := 90; ALevel5 := 58;
+        AReason := Format('Experimental pure-DSP proposal (%s): mid-wall guitar saturation (Gtr %d%%, Grit %d%%, Cym %d%%) -> physical Karplus guitars + picked rock bass + 4x12 amp/cab stack.',
+          [AcousticTimbreFamilyLabel(LFamily),
+           Round(AProfile.GuitarFuzz01 * 100), Round(AProfile.Grit01 * 100), Round(AProfile.CymbalWash01 * 100)]);
+      end;
     end;
     atfCleanPlucked:
     begin
@@ -1134,8 +1153,8 @@ var
   LNames: array[0..2] of String;
   LRecipes: array[0..2] of TInstrumentRecipe;
   LMix: TStemMixRecipe;
-  LIsRockBand, LIsGuitarRhythm, LIsGuitarLead, LIsCleanGuitarRhythm, LIsCleanGuitarLead, LFound: Boolean;
-  I, J: Integer;
+  LIsRockBand, LIsSpaciousBlues, LIsGuitarRhythm, LIsGuitarLead, LIsCleanGuitarRhythm, LIsCleanGuitarLead, LFound: Boolean;
+  I, J, Z: Integer;
   LInstArr: TJSONArray;
   LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP, LGFuzz, LCym: Double;
   LBeatMs, LDelayMs, LNyquistSafe: Double;
@@ -1207,6 +1226,7 @@ begin
   LIsCleanGuitarRhythm := (LNames[1] = 'clean-guitar') or (LNames[1] = 'plucked-string');
   LIsCleanGuitarLead := (LNames[2] = 'clean-guitar') or (LNames[2] = 'plucked-string');
   LIsRockBand := (AProfile.TimbreFamily = atfRockGuitar) or LIsGuitarRhythm or LIsGuitarLead;
+  LIsSpaciousBlues := LIsRockBand and (LSpace >= 0.50) and (LDrive < 0.25) and (LPunch < 0.42);
 
   if ATempoMicroseconds > 0 then
     LBeatMs := ATempoMicroseconds / 1000.0
@@ -1258,16 +1278,31 @@ begin
   begin
     if LRecipes[1].Zones[0].Source.Kind = iskKarplus then
     begin
-      { Physical rhythm guitar: crisp pick attack, warm woody body drive, tight release }
-      LRecipes[1].Zones[0].Source.Karplus.Brightness := Lerp(0.50, 0.76, 0.6 * LB + 0.4 * Max(LGrit, LGFuzz));
-      if LIsGuitarRhythm then
+      { Physical rhythm guitar: adapt ALL velocity zones consistently }
+      for Z := 0 to High(LRecipes[1].Zones) do
       begin
-        LRecipes[1].Zones[0].Source.Karplus.BodyDrive := Lerp(0.28, 0.48, Max(LGrit, LGFuzz));
-        LRecipes[1].Zones[0].Source.Karplus.PickAttack := Lerp(0.58, 0.80, Max(LPunch, LGrit));
-        LRecipes[1].Zones[0].Voice.CutoffHz := SafeHz(Lerp(2600.0, 3800.0, LB));
-      end
-      else
-        LRecipes[1].Zones[0].Voice.CutoffHz := SafeHz(Lerp(2600.0, 4600.0, LB));
+        if LRecipes[1].Zones[Z].Source.Kind <> iskKarplus then Continue;
+        if LIsGuitarRhythm then
+        begin
+          LRecipes[1].Zones[Z].Source.Karplus.Brightness := Min(0.95, Lerp(0.50, 0.74, 0.6 * LB + 0.4 * Max(LGrit, LGFuzz)) + 0.04 * Ord(Z > 0));
+          LRecipes[1].Zones[Z].Source.Karplus.BodyDrive := Min(0.95, Lerp(0.28, 0.46, Max(LGrit, LGFuzz)) + 0.04 * Ord(Z > 0));
+          LRecipes[1].Zones[Z].Source.Karplus.PickAttack := Min(0.95, Lerp(0.52, 0.74, Max(LPunch, LGrit)) + 0.04 * Ord(Z > 0));
+          LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2550.0, 3700.0, LB) + 200.0 * Ord(Z > 0));
+        end
+        else if LIsSpaciousBlues and (LNames[1] = 'clean-guitar') then
+        begin
+          LRecipes[1].Zones[Z].Source.Karplus.Brightness := Min(0.95, Lerp(0.46, 0.64, LB) + 0.05 * Ord(Z > 0));
+          LRecipes[1].Zones[Z].Source.Karplus.BodyDrive := Min(0.95, Lerp(0.18, 0.30, Max(LGrit, LGFuzz)) + 0.05 * Ord(Z > 0));
+          LRecipes[1].Zones[Z].Source.Karplus.PickAttack := Min(0.95, Lerp(0.36, 0.54, Max(LPunch, LGrit)) + 0.05 * Ord(Z > 0));
+          LRecipes[1].Zones[Z].Source.Karplus.SustainSeconds := Lerp(2.8, 3.6, LSpace) + 0.3 * Ord(Z > 0);
+          LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2600.0, 3650.0, LB) + 220.0 * Ord(Z > 0));
+        end
+        else
+        begin
+          LRecipes[1].Zones[Z].Source.Karplus.Brightness := Min(0.95, Lerp(0.50, 0.74, 0.6 * LB + 0.4 * Max(LGrit, LGFuzz)) + 0.04 * Ord(Z > 0));
+          LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2600.0, 4400.0, LB) + 200.0 * Ord(Z > 0));
+        end;
+      end;
     end
     else
     begin
@@ -1304,16 +1339,29 @@ begin
   begin
     if LRecipes[2].Zones[0].Source.Kind = iskKarplus then
     begin
-      { Expressive lead guitar: sustaining feedback string + singing vibrato }
-      LRecipes[2].Zones[0].Source.Karplus.Brightness := Lerp(0.58, 0.82, 0.6 * LB + 0.4 * Max(LGrit, LGFuzz));
-      if LIsGuitarLead then
+      { Expressive lead guitar: adapt ALL velocity zones (normal + whole-step vocal bend zone) }
+      for Z := 0 to High(LRecipes[2].Zones) do
       begin
-        LRecipes[2].Zones[0].Source.Karplus.BodyDrive := Lerp(0.46, 0.68, Max(LGrit, LGFuzz));
-        LRecipes[2].Zones[0].Source.Karplus.SustainSeconds := Lerp(2.8, 4.2, Max(LSpace, LGrit));
-        LRecipes[2].Zones[0].Voice.CutoffHz := SafeHz(Lerp(2800.0, 4100.0, LB));
-      end
-      else
-        LRecipes[2].Zones[0].Voice.CutoffHz := SafeHz(Lerp(2800.0, 4800.0, LB));
+        if LRecipes[2].Zones[Z].Source.Kind <> iskKarplus then Continue;
+        LRecipes[2].Zones[Z].Source.Karplus.Brightness := Min(0.95, Lerp(0.56, 0.80, 0.6 * LB + 0.4 * Max(LGrit, LGFuzz)) + 0.04 * Ord(Z > 0));
+        if LIsGuitarLead then
+        begin
+          if LIsSpaciousBlues then
+          begin
+            LRecipes[2].Zones[Z].Source.Karplus.BodyDrive := Min(0.95, Lerp(0.38, 0.56, Max(LGrit, LGFuzz)) + 0.05 * Ord(Z > 0));
+            LRecipes[2].Zones[Z].Source.Karplus.SustainSeconds := Lerp(3.2, 4.4, LSpace) + 0.5 * Ord(Z > 0);
+            LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2800.0, 3850.0, LB) + 220.0 * Ord(Z > 0));
+          end
+          else
+          begin
+            LRecipes[2].Zones[Z].Source.Karplus.BodyDrive := Min(0.95, Lerp(0.46, 0.68, Max(LGrit, LGFuzz)) + 0.05 * Ord(Z > 0));
+            LRecipes[2].Zones[Z].Source.Karplus.SustainSeconds := Lerp(2.8, 4.2, Max(LSpace, LGrit)) + 0.5 * Ord(Z > 0);
+            LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2800.0, 4100.0, LB) + 220.0 * Ord(Z > 0));
+          end;
+        end
+        else
+          LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2800.0, 4600.0, LB) + 220.0 * Ord(Z > 0));
+      end;
     end
     else
     begin
@@ -1371,7 +1419,7 @@ begin
   { ---- Build Adaptive Per-Stem & Master Pure-DSP Effects Rack ---- }
   LMix := DefaultStemMixRecipe(6);
   if LIsRockBand then
-    LMix.TailSeconds := Lerp(1.2, 2.0, LSpace)
+    LMix.TailSeconds := Lerp(1.6, 2.7, LSpace)
   else
     LMix.TailSeconds := Lerp(1.6, 3.2, LSpace);
 
@@ -1401,9 +1449,24 @@ begin
   end;
 
   { Part 1: Harmony / Rhythm Guitar Bus }
-  if LIsGuitarRhythm or (LIsRockBand and (LNames[1] <> 'unison-pad') and (LNames[1] <> 'moving-pad')) then
+  if LIsSpaciousBlues and LIsCleanGuitarRhythm then
   begin
-    { Authentic warm Celestion 4x12 rhythm stack + double-track stereo width + tight live room (ZERO synth chorus!) }
+    { Spacious blues-psych sweet edge-of-breakup Fender/Vox tube amp + low-mid carve + lush room }
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [148.0, 0.72]);
+    AddFx(LMix.Parts[1].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
+      [Lerp(6.5, 10.5, Max(LGrit, LGFuzz)),
+       Lerp(0.06, 0.14, Max(LGrit, LGFuzz)),
+       SafeHz(Lerp(2950.0, 3850.0, LB)),
+       Lerp(0.45, 0.64, LB)]);
+    AddFx(LMix.Parts[1].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
+      [14.0, 0.35, 0.22, 0.0, 0.24]);
+    AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [Lerp(1.30, 2.10, LSpace), 0.48, 0.70, Lerp(0.78, 0.94, LWidth), Lerp(0.24, 0.36, LSpace)]);
+  end
+  else if LIsGuitarRhythm or (LIsRockBand and (LNames[1] <> 'unison-pad') and (LNames[1] <> 'moving-pad')) then
+  begin
+    { Authentic warm Celestion 4x12 rhythm stack + 148 Hz low-mid carve + double-track stereo width }
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [148.0, 0.72]);
     AddFx(LMix.Parts[1].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
       [Lerp(15.5, 22.5, Max(LGrit, LGFuzz)),
        Lerp(0.28, 0.56, Max(LGrit, LGFuzz)),
@@ -1412,11 +1475,12 @@ begin
     AddFx(LMix.Parts[1].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
       [14.0, 0.35, 0.25, 0.0, 0.30]);
     AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [Lerp(0.55, 1.00, LSpace), 0.56, 0.64, Lerp(0.76, 0.94, LWidth), Lerp(0.10, 0.18, LSpace)]);
+      [Lerp(0.55, 1.05, LSpace), 0.56, 0.64, Lerp(0.76, 0.94, LWidth), Lerp(0.10, 0.20, LSpace)]);
   end
   else if LIsCleanGuitarRhythm then
   begin
-    { Clean Fender-style tube breakup cabinet + warm spring-room reverb }
+    { Clean Fender-style tube breakup cabinet + low-mid carve + warm spring-room reverb }
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [140.0, 0.72]);
     AddFx(LMix.Parts[1].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
       [Lerp(4.0, 10.5, LGrit), Lerp(0.06, 0.20, LGrit),
        SafeHz(Lerp(3800.0, 5400.0, LB)), Lerp(0.42, 0.64, LB)]);
@@ -1444,17 +1508,35 @@ begin
   { Part 2: Lead Guitar / Lead Synth Bus }
   if LIsGuitarLead then
   begin
-    { Warm molten fuzz/tube lead stack + psychedelic tape echo + spring/room space }
-    AddFx(LMix.Parts[2].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
-      [Lerp(19.5, 27.5, Max(LGrit, LGFuzz)),
-       Lerp(0.44, 0.74, Max(LGrit, LGFuzz)),
-       SafeHz(Lerp(2650.0, 3500.0, LB)),
-       Lerp(0.46, 0.70, LB)]);
-    AddFx(LMix.Parts[2].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
-      [Max(160.0, Min(420.0, LBeatMs * 0.5)), 0.6, 0.35,
-       Lerp(0.18, 0.28, LSpace), Lerp(0.14, 0.24, LSpace)]);
-    AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [Lerp(0.85, 1.60, LSpace), 0.50, 0.68, Lerp(0.76, 0.92, LWidth), Lerp(0.16, 0.26, LSpace)]);
+    AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [180.0, 0.72]);
+    if LIsSpaciousBlues then
+    begin
+      { Singing dynamic blues-psych tube overdrive + spacious psychedelic tape echo & hall }
+      AddFx(LMix.Parts[2].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
+        [Lerp(17.0, 23.0, Max(LGrit, LGFuzz)),
+         Lerp(0.36, 0.58, Max(LGrit, LGFuzz)),
+         SafeHz(Lerp(2650.0, 3450.0, LB)),
+         Lerp(0.54, 0.72, LB)]);
+      AddFx(LMix.Parts[2].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
+        [Max(160.0, Min(480.0, LBeatMs * 0.5)), 0.7, 0.32,
+         Lerp(0.22, 0.34, LSpace), Lerp(0.20, 0.30, LSpace)]);
+      AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+        [Lerp(1.45, 2.35, LSpace), 0.46, 0.72, Lerp(0.80, 0.95, LWidth), Lerp(0.24, 0.36, LSpace)]);
+    end
+    else
+    begin
+      { Warm molten fuzz/tube lead stack + psychedelic tape echo + spring/room space }
+      AddFx(LMix.Parts[2].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
+        [Lerp(19.5, 27.5, Max(LGrit, LGFuzz)),
+         Lerp(0.44, 0.74, Max(LGrit, LGFuzz)),
+         SafeHz(Lerp(2650.0, 3500.0, LB)),
+         Lerp(0.46, 0.70, LB)]);
+      AddFx(LMix.Parts[2].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
+        [Max(160.0, Min(420.0, LBeatMs * 0.5)), 0.6, 0.35,
+         Lerp(0.18, 0.28, LSpace), Lerp(0.14, 0.24, LSpace)]);
+      AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+        [Lerp(0.85, 1.60, LSpace), 0.50, 0.68, Lerp(0.76, 0.92, LWidth), Lerp(0.16, 0.26, LSpace)]);
+    end;
   end
   else if LIsCleanGuitarLead then
   begin
@@ -1537,9 +1619,12 @@ begin
       [Lerp(0.55, 1.35, LSpace), 0.48, 0.65, 0.85, Lerp(0.10, 0.28, LSpace)]);
   end;
 
-  { Master Bus: gentle tonal glue + bus compression + clean safety limiter }
+  { Master Bus: gentle tonal glue + optional shared live-room glue + bus compression + safety limiter }
   AddFx(LMix.MasterEffects, ceLowShelf, ['frequency_hz', 'gain_db'],
     [84.0, Lerp(0.8, 2.2, LSub)]);
+  if LIsRockBand or (AProfile.TimbreFamily = atfCleanPlucked) then
+    AddFx(LMix.MasterEffects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [Lerp(0.54, 0.90, LSpace), 0.60, 0.72, 0.84, Lerp(0.07, 0.12, LSpace)]);
   AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
     [Lerp(-16.0, -12.8, 0.5 * LPunch + 0.5 * LGrit),
      Lerp(2.3, 3.0, 0.5 * LPunch + 0.5 * LGrit),

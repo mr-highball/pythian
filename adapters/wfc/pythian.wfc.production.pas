@@ -70,7 +70,8 @@ type
     pgsPowerRiff,
     pgsPalmChug,
     pgsStrumGroove,
-    pgsHalfTimeHeavy
+    pgsHalfTimeHeavy,
+    pgsBluesComp
   );
 
   TProductionTextureKind = (
@@ -85,7 +86,8 @@ type
     ptkPowerRiff,
     ptkPalmChug,
     ptkStrumGroove,
-    ptkHalfTimeHeavy
+    ptkHalfTimeHeavy,
+    ptkBluesPocket
   );
 
   TProductionBarPin = record
@@ -160,7 +162,8 @@ const
   CTextureTokens: array[TProductionTextureKind] of String = (
     'tex_open_wash', 'tex_warm_pocket', 'tex_eighth_drive', 'tex_octave_pump',
     'tex_chime_eighth', 'tex_arp16_up', 'tex_arp16_updown', 'tex_gated_pulse',
-    'tex_power_riff', 'tex_palm_chug', 'tex_strum_groove', 'tex_halftime_heavy'
+    'tex_power_riff', 'tex_palm_chug', 'tex_strum_groove', 'tex_halftime_heavy',
+    'tex_blues_pocket'
   );
 
 function ProductionArcToken(const AArc: TProductionArcKind): String;
@@ -202,6 +205,7 @@ begin
     pgsPalmChug:      Result := 'palm-chug';
     pgsStrumGroove:   Result := 'strum-groove';
     pgsHalfTimeHeavy: Result := 'halftime-heavy';
+    pgsBluesComp:     Result := 'blues-comp';
   end;
 end;
 
@@ -374,6 +378,12 @@ begin
       ABar.ArpStyle := pasOff;
       ABar.GuitarStyle := pgsHalfTimeHeavy;
     end;
+    ptkBluesPocket:
+    begin
+      ABar.BassStyle := pbsSustain;
+      ABar.ArpStyle := pasOff;
+      ABar.GuitarStyle := pgsBluesComp;
+    end;
   end;
 end;
 
@@ -393,10 +403,10 @@ var
   LReport: TGraphSolveReport;
   LPass0, LPass1: TGraphValues;
   LAllowArp16, LAllowOctave, LAllowDrive, LAllowGated, LAllowChime: Boolean;
-  LAllowPowerRiff, LAllowPalmChug, LAllowStrum, LAllowHalfTime: Boolean;
-  LIsRock, LIsCleanPluck: Boolean;
+  LAllowPowerRiff, LAllowPalmChug, LAllowStrum, LAllowHalfTime, LAllowBluesPocket: Boolean;
+  LIsRock, LIsSpaciousBlues, LIsCleanPluck: Boolean;
   LWOpen, LWWarm, LWDrive, LWOct, LWChime, LWArpUp, LWArpUD, LWGated: Integer;
-  LWPowerRiff, LWPalmChug, LWStrum, LWHalfTime: Integer;
+  LWPowerRiff, LWPalmChug, LWStrum, LWHalfTime, LWBluesPocket: Integer;
   LAllowedTex, LAllTex, LAllArcs: TGraphValues;
   LSeenTex: array[TProductionTextureKind] of Boolean;
   LPinArc, LPinTex: array of String;
@@ -522,6 +532,7 @@ var
         G.AddValue('tex_palm_chug', LWPalmChug).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
         G.AddValue('tex_strum_groove', LWStrum).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
         G.AddValue('tex_halftime_heavy', LWHalfTime).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        G.AddValue('tex_blues_pocket', LWBluesPocket).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
       end
       else
       begin
@@ -584,6 +595,11 @@ var
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
           .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_blues_pocket', LWBluesPocket)
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
       end;
 
       for Idx := 0 to LBars - 1 do
@@ -616,25 +632,59 @@ begin
   { Derive style-generalized Pass 1 domain admission and weights strictly from
     measured physical acoustics (zero genre-name overfitting). }
   LIsRock := AProfile.Valid and (AProfile.TimbreFamily = atfRockGuitar);
+  LIsSpaciousBlues := LIsRock and (AProfile.SpaceTail01 >= 0.50) and
+    (AProfile.SubBeatDrive01 < 0.25) and (AProfile.Punch01 < 0.42);
   LIsCleanPluck := AProfile.Valid and (AProfile.TimbreFamily = atfCleanPlucked);
   LAllowPowerRiff := False;
   LAllowPalmChug := False;
   LAllowStrum := False;
   LAllowHalfTime := False;
+  LAllowBluesPocket := False;
   LWPowerRiff := 2;
   LWPalmChug := 2;
   LWStrum := 2;
   LWHalfTime := 2;
+  LWBluesPocket := 2;
 
   if AProfile.Valid then
   begin
-    if LIsRock then
+    if LIsSpaciousBlues then
     begin
-      { Rock / Fuzz Guitar Band: admit authentic power riffs, palm-muted chugs
+      { Spacious Blues-Psych / Atmospheric Desert Rock: favor open swung blues
+        comping and half-time groove over relentless palm-muted metal chugs. }
+      LAllowBluesPocket := True;
+      LAllowHalfTime := True;
+      LAllowPowerRiff := True;
+      LAllowStrum := True;
+      LAllowPalmChug := False;
+      LAllowDrive := False;
+      LAllowArp16 := False;
+      LAllowOctave := False;
+      LAllowGated := False;
+      LAllowChime := False;
+
+      LWOpen := 6 + Round(AProfile.SpaceTail01 * 5.0);
+      LWWarm := 4;
+      LWDrive := 1;
+      LWOct := 1;
+      LWChime := 1;
+      LWArpUp := 1;
+      LWArpUD := 1;
+      LWGated := 1;
+      LWBluesPocket := 16 + Round(AProfile.SpaceTail01 * 10.0);
+      LWHalfTime := 8 + Round((1.0 - AProfile.Punch01) * 5.0);
+      LWPowerRiff := 4 + Round(AProfile.GuitarFuzz01 * 4.0);
+      LWPalmChug := 1;
+      LWStrum := 5 + Round(AProfile.Pluckiness01 * 4.0);
+    end
+    else if LIsRock then
+    begin
+      { Heavy Rock / Fuzz Guitar Band: admit authentic power riffs, palm-muted chugs
         and heavy half-time stomps while suppressing EDM synth 16th arps unless pinned. }
       LAllowPowerRiff := True;
       LAllowPalmChug := True;
       LAllowHalfTime := True;
+      LAllowBluesPocket := (AProfile.SpaceTail01 >= 0.42);
       LAllowStrum := (AProfile.Pluckiness01 >= 0.30) and (AProfile.GuitarFuzz01 < 0.45);
       LAllowDrive := True;
       LAllowArp16 := False;
@@ -654,6 +704,7 @@ begin
       LWPalmChug := 7 + Round(AProfile.BassPulse01 * 8.0 + AProfile.Grit01 * 6.0);
       LWStrum := 4 + Round(AProfile.Pluckiness01 * 6.0);
       LWHalfTime := 7 + Round(AProfile.GuitarFuzz01 * 8.0 + (1.0 - AProfile.SubBeatDrive01) * 6.0);
+      LWBluesPocket := 3 + Round(AProfile.SpaceTail01 * 4.0);
     end
     else if LIsCleanPluck then
     begin
@@ -768,6 +819,7 @@ begin
   if LAllowPalmChug then AddTex(LAllowedTex, 'tex_palm_chug');
   if LAllowStrum then AddTex(LAllowedTex, 'tex_strum_groove');
   if LAllowHalfTime then AddTex(LAllowedTex, 'tex_halftime_heavy');
+  if LAllowBluesPocket then AddTex(LAllowedTex, 'tex_blues_pocket');
   for X := 0 to LBars - 1 do
     if LPinTex[X] <> '' then
       AddTex(LAllowedTex, LPinTex[X]);

@@ -2511,7 +2511,7 @@ end;
 
 procedure TStudioLearnWorkbench.CycleBarTexPin(const ABarIdx: Integer);
 const
-  CTexs: array[0..12] of String = ('', 'tex_power_riff', 'tex_palm_chug', 'tex_halftime_heavy',
+  CTexs: array[0..13] of String = ('', 'tex_blues_pocket', 'tex_power_riff', 'tex_palm_chug', 'tex_halftime_heavy',
     'tex_strum_groove', 'tex_arp16_up', 'tex_arp16_updown', 'tex_octave_pump',
     'tex_eighth_drive', 'tex_gated_pulse', 'tex_warm_pocket', 'tex_open_wash', 'tex_chime_eighth');
 var
@@ -2537,7 +2537,7 @@ end;
 
 procedure TStudioLearnWorkbench.CyclePhraseRolePin(const APhraseIdx: Integer);
 const
-  CRoles: array[0..8] of String = ('', 'phr_solo_flurry', 'phr_riff_unison',
+  CRoles: array[0..9] of String = ('', 'phr_blues_vocal', 'phr_solo_flurry', 'phr_riff_unison',
     'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
     'phr_call_resp', 'phr_arp_counter', 'phr_breath');
 var

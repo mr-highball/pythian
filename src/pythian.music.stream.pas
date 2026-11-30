@@ -46,6 +46,14 @@ type
     GateFrames: Int64;
   end;
   TInstrumentStreamBindings = array of TInstrumentStreamBinding;
+  { Optional per-part micro-timing & guitar chord strum spread for AdmitFrame.
+    DelayFrames shifts attack start forward within the current interval;
+    StrumStepFrames staggers multi-tone chord attacks (>0 downstroke, <0 upstroke). }
+  TMusicMicroTiming = record
+    DelayFrames: Integer;
+    StrumStepFrames: Integer;
+  end;
+  TMusicMicroTimings = array of TMusicMicroTiming;
   TInstrumentStreamOptions = record
     MusicFrames: Int64;
     TailFrames: Int64;
@@ -104,7 +112,8 @@ type
     procedure AdmitFrame(const AFrame: TChordFrame; const AFrameCount: Int64;
       const AProgress: TWorkProgressCallback = nil;
       const AExpression: TMusicalExpressions = nil;
-      const AGates: TMusicAttackGates = nil);
+      const AGates: TMusicAttackGates = nil;
+      const AMicroTimings: TMusicMicroTimings = nil);
     { At most2048 frames and the primary weighted-work bound. False/nil means
       input is needed, paused/stopped, or complete; inspect State/NeedsInput.
       The final input automatically releases held notes before TailFrames. }
@@ -229,7 +238,8 @@ end;
 
 procedure TInstrumentMusicStream.AdmitFrame(const AFrame: TChordFrame;
   const AFrameCount: Int64; const AProgress: TWorkProgressCallback;
-  const AExpression: TMusicalExpressions; const AGates: TMusicAttackGates);
+  const AExpression: TMusicalExpressions; const AGates: TMusicAttackGates;
+  const AMicroTimings: TMusicMicroTimings);
 var
   LPrepared: TScheduledTones;
   LPart: TFrameTones;
@@ -237,14 +247,22 @@ var
   LRelease: array of Integer;
   LVoice: Integer;
   LTone: Integer;
+  LToneCount: Integer;
   LLayer: Integer;
   LCount: Integer;
   LGate: Int64;
+  LToneGate: Int64;
+  LStartFrame: Int64;
+  LMaxOffset: Int64;
+  LToneOffset: Int64;
+  LBaseDelay: Int64;
+  LStrumStep: Int64;
   LId: Int64;
   LSeed: Cardinal;
   LVelocity: Integer;
   LExpression: TMusicalExpressions;
   LGates: TMusicAttackGates;
+  LMicro: TMusicMicroTimings;
   LNoteEnds: TMusicGateEnds;
   LPercent: Integer;
   LResult: TScheduleResult;
@@ -270,6 +288,9 @@ begin
     raise EAudio.Create('Attack gate timings require one entry per instrument');
   LGates := Copy(AGates);
   if Length(LGates) = 0 then SetLength(LGates, Length(FBindings));
+  if (Length(AMicroTimings) <> 0) and (Length(AMicroTimings) <> Length(FBindings)) then
+    raise EAudio.Create('Micro timings require one entry per instrument');
+  LMicro := Copy(AMicroTimings);
   FBusy := True;
   LPrepared := nil;
   LRelease := nil;
@@ -314,7 +335,20 @@ begin
         LGate := FBindings[LVoice].GateFrames;
         if LGates[LVoice].Mode <> mgUnspecified then LGate := LGates[LVoice].GateFrames;
         if LGate = 0 then LGate := FOptions.MusicFrames - FAdmittedFrames;
-        for LTone := 0 to High(LFrame[LVoice].Tones) do
+        LToneCount := Length(LFrame[LVoice].Tones);
+        if AFrameCount > 32 then
+          LMaxOffset := Min(AFrameCount - 16, FOptions.MusicFrames - FAdmittedFrames - 1)
+        else
+          LMaxOffset := Min(AFrameCount - 1, FOptions.MusicFrames - FAdmittedFrames - 1);
+        if LMaxOffset < 0 then LMaxOffset := 0;
+        LBaseDelay := 0;
+        LStrumStep := 0;
+        if Length(LMicro) > 0 then
+        begin
+          LBaseDelay := Max(0, LMicro[LVoice].DelayFrames);
+          LStrumStep := LMicro[LVoice].StrumStepFrames;
+        end;
+        for LTone := 0 to LToneCount - 1 do
         begin
           { Absolute musical time/role/tone identity, independent of PCM pulls. }
           LSeed := FOptions.Seed xor Cardinal(FAdmittedFrames mod Int64(4294967296)) xor
@@ -322,8 +356,18 @@ begin
           LVelocity := LFrame[LVoice].Tones[LTone].Velocity;
           if Length(LExpression) > 0 then
             LVelocity := MusicalExpressionVelocity(LVelocity, LExpression[LVoice].VelocityPercent);
+          if LStrumStep >= 0 then
+            LToneOffset := LBaseDelay + Int64(LTone) * LStrumStep
+          else
+            LToneOffset := LBaseDelay + Int64(LToneCount - 1 - LTone) * (-LStrumStep);
+          if LToneOffset < 0 then LToneOffset := 0
+          else if LToneOffset > LMaxOffset then LToneOffset := LMaxOffset;
+          LStartFrame := FAdmittedFrames + LToneOffset;
+          LToneGate := LGate;
+          if (LToneOffset > 0) and (FBindings[LVoice].GateFrames = 0) then
+            LToneGate := Max(Int64(1), Min(LGate, FOptions.MusicFrames - LStartFrame));
           LPart := FBindings[LVoice].Instrument.PlanNote(LFrame[LVoice].Tones[LTone].Pitch,
-            LVelocity, SampleRate, FAdmittedFrames, LGate, LSeed);
+            LVelocity, SampleRate, LStartFrame, LToneGate, LSeed);
           LCount := Length(LPrepared);
           if Length(LPart) > MaximumScheduledVoices - LCount then
           begin

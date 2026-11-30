@@ -181,6 +181,27 @@ begin
     Check(Length(LBank.Instrument.SelectZones(72, 110)) = 2, 'Upper key layer missing');
     Check(Length(LBank.Instrument.SelectZones(36, 110)) = 1, 'Layer extends below its key range');
   finally LBank.Free end;
+  LRecipe := FindInstrumentRecipe(LCatalog, 'fuzz-guitar');
+  LBank := TRecipeInstrument.Create(LRecipe, CRate);
+  try
+    Check(Length(LRecipe.Zones) = 2, 'Fuzz guitar multi-velocity bend zone missing');
+    LA := RenderFrameTones(LBank.Instrument.PlanNote(69, 92, CRate, 0, 4800, 731), CRate);
+    LB := nil;
+    try
+      LB := RenderFrameTones(LBank.Instrument.PlanNote(69, 120, CRate, 0, 4800, 731), CRate);
+      LDifferent := False;
+      for K := 0 to Min(LA.FrameCount, LB.FrameCount) - 1 do
+        if Abs(LA.SampleAt(K, 0) - LB.SampleAt(K, 0)) > 0.01 then
+        begin
+          LDifferent := True;
+          Break;
+        end;
+      Check(LDifferent, 'Fuzz guitar vocal bend velocity zone did not alter pitch/timbre');
+    finally
+      LB.Free;
+      LA.Free;
+    end;
+  finally LBank.Free end;
   SetLength(LCatalog, Length(LCatalog) + 1);
   LCatalog[High(LCatalog)] := CopyInstrumentRecipe(LCatalog[0]);
   LCatalog[High(LCatalog)].Id := 'caller-patch';

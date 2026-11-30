@@ -155,10 +155,60 @@ begin
   end;
 end;
 
+procedure CheckLiveRockArticulations;
+const
+  CRate = 24000;
+var
+  LSettings: TPercussionSettings;
+  LHat, LSnare: TPercussionInstrument;
+  LClosed, LOpen, LCrash, LGhost, LCrack: TFrameTones;
+  LC1, LC2, LC3, LS1, LS2: TAudioClip;
+  I: Integer;
+  ETailClosed, ETailCrash: Double;
+begin
+  LSettings := DefaultPercussionSettings(pkClosedHat, CRate);
+  LSettings.Character := pcLiveRock;
+  LHat := TPercussionInstrument.Create(CRate, LSettings);
+  LSettings := DefaultPercussionSettings(pkSnare, CRate);
+  LSettings.Character := pcLiveRock;
+  LSnare := TPercussionInstrument.Create(CRate, LSettings);
+  LC1 := nil; LC2 := nil; LC3 := nil; LS1 := nil; LS2 := nil;
+  try
+    LClosed := LHat.PlanHit(0, 62, 101);
+    LOpen := LHat.PlanHit(0, 96, 101);
+    LCrash := LHat.PlanHit(0, 124, 101);
+    Check((Length(LClosed) = 3) and (Length(LOpen) = 4) and (Length(LCrash) = 5),
+      'pcLiveRock cymbal 3-tier velocity zoning count mismatch');
+    LC1 := RenderFrameTones(LClosed, CRate, 18000);
+    LC2 := RenderFrameTones(LOpen, CRate, 18000);
+    LC3 := RenderFrameTones(LCrash, CRate, 18000);
+    ETailClosed := 0;
+    ETailCrash := 0;
+    for I := 6000 to 16000 do
+    begin
+      ETailClosed := ETailClosed + Abs(LC1.SampleAt(I, 0));
+      ETailCrash := ETailCrash + Abs(LC3.SampleAt(I, 0));
+    end;
+    Check(ETailCrash > ETailClosed * 10.0, 'pcLiveRock hammered bronze crash must sustain far longer than tight closed hat');
+    LGhost := LSnare.PlanHit(0, 48, 202);
+    LCrack := LSnare.PlanHit(0, 108, 202);
+    Check((Length(LGhost) = 2) and (Length(LCrack) = 3),
+      'pcLiveRock snare ghost vs maple backbeat zoning count mismatch');
+    LS1 := RenderFrameTones(LGhost, CRate, 8000);
+    LS2 := RenderFrameTones(LCrack, CRate, 8000);
+    Check(Abs(LS1.SampleAt(200, 0) - LS2.SampleAt(200, 0)) > 1e-6,
+      'pcLiveRock snare ghost and backbeat must sound distinct');
+  finally
+    LS2.Free; LS1.Free; LC3.Free; LC2.Free; LC1.Free;
+    LSnare.Free; LHat.Free;
+  end;
+end;
+
 begin
   RunKind(pkKick);
   RunKind(pkSnare);
   RunKind(pkClosedHat);
+  CheckLiveRockArticulations;
   Reject;
-  WriteLn('Core percussion: ', Checks, ' checks; source-free kick/snare/hat, gain, overlap and releases');
+  WriteLn('Core percussion: ', Checks, ' checks; source-free kick/snare/hat, gain, overlap, live rock zones and releases');
 end.

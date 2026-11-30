@@ -198,6 +198,8 @@ type
     FLastPerformedFrame: TChordFrame;
     FLastChordPitches: array of Integer;
     FLastBassPitch: Integer;
+    FBarAnchorRoot: Integer;
+    FBarAnchorMajor: Boolean;
     FHasPendingSubStep: Boolean;
     FPendingSubFrame: TChordFrame;
     FPendingSubFrames: Int64;
@@ -581,6 +583,8 @@ begin
   FHasAutoArc := (FOwnedAnchor <> nil) and (FForm = nil) and (FTotalCells >= 128);
   FProductionPlan := Default(TProductionPlan);
   FLastBassPitch := -1;
+  FBarAnchorRoot := -1;
+  FBarAnchorMajor := False;
   FLastChordPitches := nil;
   FHasPendingSubStep := False;
   FProductionPlan := Default(TProductionPlan);
@@ -2405,22 +2409,24 @@ const
 var
   LFrame, LSubFrame: TChordFrame;
   LExpr: TMusicalExpressions;
+  LMicro: TMusicMicroTimings;
   LBarPlan: TProductionBarPlan;
   LNextArc: TProductionArcKind;
   LPhraseCell: TPhraseCellPlan;
   LHasPhrase, LHasNextBar, LIsFillBar, LLeadIsRest: Boolean;
-  LIsRockTrack, LIsStrumTrack, LDoSoloSplit16: Boolean;
-  I, LHits, LBarIdx, LStepInBar, LPhraseIdx, LStepInPhrase: Integer;
+  LIsRockTrack, LIsBluesPocket, LIsStrumTrack, LDoSoloSplit16, LIsMajChord: Boolean;
+  I, K, LHits, LBarIdx, LStepInBar, LPhraseIdx, LStepInPhrase: Integer;
   LArpCount, LArpIdx0, LArpIdx1, LDeg, LPitch, LDrumBase: Integer;
-  LScaleCount, LGtrRoot, LRiffRoot, LRiffPitch, LSoloVar: Integer;
-  LSoloP0, LSoloP1, LSoloVel0, LSoloVel1, LStrumCount: Integer;
+  LScaleCount, LGtrRoot, LNewChordRoot, LRiffRoot, LRiffPitch, LSoloVar: Integer;
+  LSoloP0, LSoloP1, LSoloVel0, LSoloVel1, LStrumCount, LSwingFrames, LRawVel: Integer;
+  LSwingMs, LStrumStepMs: Double;
   LArpPitches: array[0..7] of Integer;
   LScalePitches: array[0..7] of Integer;
   LChordPool: array[0..3] of Integer;
   LFrames, LFrameAt, LHalf0, LHalf1, LAbsCell: Int64;
   LHash: Cardinal;
   LVel, LHumOffset, LRootPitch: Integer;
-  LDoSplit16, LCanSplit, LWeaveGapArp: Boolean;
+  LDoSplit16, LCanSplit, LWeaveGapArp, LChordChangedMidBar: Boolean;
   LMotifStep: TMotifStep;
 
   procedure SetDrumHit(const ADrumIdx, AVel: Integer);
@@ -2496,6 +2502,58 @@ var
     end;
   end;
 
+  procedure SetBluesChord(const ARoot, AVel: Integer; const AAction: TChordAction;
+    const AMajor: Boolean);
+  var
+    LV, LR: Integer;
+  begin
+    LR := ARoot;
+    while LR < 43 do Inc(LR, 12);
+    while LR > 54 do Dec(LR, 12);
+    LV := Max(34, Min(108, (AVel * LBarPlan.DynamicPercent) div 100));
+    LFrame[1].Action := AAction;
+    SetLength(LFrame[1].Tones, 4);
+    LFrame[1].Tones[0].Pitch := LR;
+    LFrame[1].Tones[0].Velocity := LV;
+    LFrame[1].Tones[1].Pitch := LR + 7;
+    LFrame[1].Tones[1].Velocity := Max(32, LV - 4);
+    if AMajor then
+    begin
+      LFrame[1].Tones[2].Pitch := LR + 12;
+      LFrame[1].Tones[2].Velocity := Max(30, LV - 8);
+      LFrame[1].Tones[3].Pitch := LR + 16;
+      LFrame[1].Tones[3].Velocity := Max(28, LV - 12);
+    end
+    else
+    begin
+      { Open psychedelic blues minor-7th voicing (R, 5, b7, m3+oct) }
+      LFrame[1].Tones[2].Pitch := LR + 10;
+      LFrame[1].Tones[2].Velocity := Max(30, LV - 8);
+      LFrame[1].Tones[3].Pitch := LR + 15;
+      LFrame[1].Tones[3].Velocity := Max(28, LV - 12);
+    end;
+  end;
+
+  procedure TriggerVocalBend(const APitch, AVel: Integer);
+  begin
+    LFrame[2].Action := caAttack;
+    SetLength(LFrame[2].Tones, 1);
+    LFrame[2].Tones[0].Pitch := APitch;
+    LFrame[2].Tones[0].Velocity := Max(116, Min(126, AVel));
+    if (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent < 100) then
+      LExpr[2].VelocityPercent := 100;
+  end;
+
+  procedure TriggerCleanLead(const APitch, AVel: Integer; const AAction: TChordAction);
+  begin
+    LFrame[2].Action := AAction;
+    SetLength(LFrame[2].Tones, 1);
+    LFrame[2].Tones[0].Pitch := APitch;
+    LFrame[2].Tones[0].Velocity := Max(42, Min(104, AVel));
+    if (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
+      LExpr[2].VelocityPercent := 100;
+  end;
+
 begin
   { Emit second 16th-note sub-step first when a cell was split by Graph 2/3 }
   if FHasPendingSubStep then
@@ -2531,9 +2589,12 @@ begin
      ((LBarPlan.Arc in [pakPulse, pakLift]) and (LNextArc = pakPeak)) or
      ((LBarPlan.Arc = pakIntro) and (LNextArc <> pakIntro)));
 
+  LIsBluesPocket := (LBarPlan.GuitarStyle = pgsBluesComp);
   LIsRockTrack := (FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.TimbreFamily = atfRockGuitar)) or
-                  (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy]);
+                  (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy, pgsBluesComp]);
   LIsStrumTrack := (LBarPlan.GuitarStyle = pgsStrumGroove);
+  LStrumStepMs := 0.0;
+  LChordChangedMidBar := False;
 
   LHasPhrase := FPhrasePlan.Enabled and FPhrasePlan.Solved and (Length(FPhrasePlan.Phrases) > 0);
   if LHasPhrase then
@@ -2605,23 +2666,73 @@ begin
     end;
   end;
 
-  { 2. Rhythm Guitar Power-Chord / Chug / Strum Realization OR Synth Gated Pulse }
+  { 2. Bar-Anchored Rhythm Guitar Power-Chord / Blues Comp / Chug / Strum OR Synth Gated Pulse }
   if LIsRockTrack and (Length(LFrame) >= 2) and (LFrame[1].Action <> caRest) and
      ((Length(LFrame[1].Tones) > 0) or (FLastBassPitch >= 0)) then
   begin
-    { Fold active root into heavy low-mid electric guitar power-chord register (E2..Eb3 = 40..51) }
-    if FLastBassPitch >= 0 then LGtrRoot := FLastBassPitch
-    else LGtrRoot := LFrame[1].Tones[0].Pitch;
-    while LGtrRoot < 40 do Inc(LGtrRoot, 12);
-    while LGtrRoot > 51 do Dec(LGtrRoot, 12);
+    { Determine current Graph 1 harmony root & major/minor quality }
+    if FLastBassPitch >= 0 then LNewChordRoot := FLastBassPitch
+    else LNewChordRoot := LFrame[1].Tones[0].Pitch;
+    while LNewChordRoot < 40 do Inc(LNewChordRoot, 12);
+    while LNewChordRoot > 51 do Dec(LNewChordRoot, 12);
+
+    LIsMajChord := False;
+    for K := 0 to High(FLastChordPitches) do
+      if ((FLastChordPitches[K] - LNewChordRoot + 120) mod 12) = 4 then
+        LIsMajChord := True;
+    for K := 0 to High(FLastChordPitches) do
+      if ((FLastChordPitches[K] - LNewChordRoot + 120) mod 12) = 3 then
+        LIsMajChord := False;
+
+    { Bar-anchored harmonic stability: lock rhythm guitar root at bar downbeat,
+      updating mid-bar (step 4) ONLY when Graph 1 genuinely changes chord! }
+    if (LStepInBar = 0) or (FBarAnchorRoot < 0) then
+    begin
+      FBarAnchorRoot := LNewChordRoot;
+      FBarAnchorMajor := LIsMajChord;
+    end
+    else if (LStepInBar = 4) and (LFrame[1].Action = caAttack) and
+            ((LNewChordRoot mod 12) <> (FBarAnchorRoot mod 12)) then
+    begin
+      FBarAnchorRoot := LNewChordRoot;
+      FBarAnchorMajor := LIsMajChord;
+      LChordChangedMidBar := True;
+    end;
+    LGtrRoot := FBarAnchorRoot;
 
     case LBarPlan.GuitarStyle of
+      pgsBluesComp:
+      begin
+        if LStepInBar = 0 then
+        begin
+          SetBluesChord(LGtrRoot, 94, caAttack, FBarAnchorMajor);
+          LStrumStepMs := 22.0; // lush low-to-high blues downstroke
+        end
+        else if (LStepInBar = 3) and (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]) then
+        begin
+          SetBluesChord(LGtrRoot, 68, caAttack, FBarAnchorMajor);
+          LStrumStepMs := -16.0; // soft syncopated high-to-low upstroke brush
+        end
+        else if (LStepInBar = 4) and (LChordChangedMidBar or (LBarPlan.Arc = pakPeak)) then
+        begin
+          SetBluesChord(LGtrRoot, 86, caAttack, FBarAnchorMajor);
+          LStrumStepMs := 18.0;
+        end
+        else if (LStepInBar = 6) and ((LBarIdx and 1) = 1) and (LBarPlan.Arc in [pakLift, pakPeak]) then
+        begin
+          SetBluesChord(LGtrRoot, 74, caAttack, FBarAnchorMajor);
+          LStrumStepMs := 15.0;
+        end
+        else
+          SetBluesChord(LGtrRoot, 82, caHold, FBarAnchorMajor);
+      end;
       pgsPowerRiff:
       begin
+        LStrumStepMs := 9.0;
         if ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
           SetPowerChord(Max(38, LGtrRoot - 2), 104, caAttack, False)
         else if LStepInBar in [0, 3] then
-          SetPowerChord(LGtrRoot, 110, caAttack, False)
+          SetPowerChord(LGtrRoot, 108, caAttack, False)
         else if LStepInBar in [2, 5, 6] then
           SetPowerChord(LGtrRoot, 94, caAttack, False)
         else if ((LBarIdx and 1) = 1) and (LStepInBar = 7) then
@@ -2632,26 +2743,34 @@ begin
       pgsPalmChug:
       begin
         if LStepInBar in [0, 3, 4] then
-          SetPowerChord(LGtrRoot, 112, caAttack, False)
+        begin
+          SetPowerChord(LGtrRoot, 108, caAttack, False);
+          LStrumStepMs := 6.0;
+        end
         else
+        begin
           { Tighter palm-muted 2-note dyad chug on off-beats lets amp crunch breathe }
           SetPowerChord(LGtrRoot, 68, caAttack, True);
+          LStrumStepMs := 0.0;
+        end;
       end;
       pgsHalfTimeHeavy:
       begin
+        LStrumStepMs := 12.0;
         if LStepInBar = 0 then
-          SetPowerChord(LGtrRoot, 116, caAttack, False)
+          SetPowerChord(LGtrRoot, 110, caAttack, False)
         else if LStepInBar = 4 then
-          SetPowerChord(LGtrRoot, 108, caAttack, False)
+          SetPowerChord(LGtrRoot, 104, caAttack, False)
         else
-          SetPowerChord(LGtrRoot, 108, caHold, False);
+          SetPowerChord(LGtrRoot, 104, caHold, False);
       end;
     else
-      { Open warm rock power chord ringing on Intro / Drop / Resolve }
-      if LStepInBar in [0, 4] then
-        SetPowerChord(LGtrRoot, 82, caAttack, False)
+      { Open warm rock chord ringing on Intro / Drop / Resolve }
+      LStrumStepMs := 18.0;
+      if (LStepInBar = 0) or ((LStepInBar = 4) and LChordChangedMidBar) then
+        SetBluesChord(LGtrRoot, 82, caAttack, FBarAnchorMajor)
       else
-        SetPowerChord(LGtrRoot, 80, caHold, False);
+        SetBluesChord(LGtrRoot, 80, caHold, FBarAnchorMajor);
     end;
   end
   else if LIsStrumTrack and (Length(LFrame) >= 2) and (LFrame[1].Action <> caRest) and
@@ -2671,13 +2790,13 @@ begin
     begin
       LFrame[1].Action := caAttack;
       case LStepInBar of
-        0: LVel := 96;
-        3: LVel := 92;
-        2, 5: LVel := 82;
+        0: begin LVel := 96; LStrumStepMs := 18.0; end;
+        3: begin LVel := 90; LStrumStepMs := 16.0; end;
+        2, 5: begin LVel := 80; LStrumStepMs := 15.0; end;
       else
-        LVel := 70; // lighter upstroke on step 6
+        begin LVel := 68; LStrumStepMs := -14.0; end; // lighter upstroke on step 6
       end;
-      LVel := Max(38, Min(114, (LVel * LBarPlan.DynamicPercent) div 100));
+      LVel := Max(38, Min(106, (LVel * LBarPlan.DynamicPercent) div 100));
     end
     else
     begin
@@ -2756,13 +2875,61 @@ begin
           if FHasLearnedKick then SetDrumHit(0, 96);
         end;
       end;
-      { Bronze crash on bar downbeat, steady washed ride/open-hat pulse }
+      { Bronze crash on bar downbeat, tight closed-hat off-beats & half-open quarter pulse }
       if (LStepInBar = 0) and (LBarPlan.Arc in [pakLift, pakPeak]) then
         SetDrumHit(2, 124)
       else if ((LStepInBar and 1) = 0) or (LBarPlan.Arc = pakPeak) then
-        SetDrumHit(2, IfThen((LStepInBar and 1) = 0, 86, 66))
+        SetDrumHit(2, IfThen((LStepInBar and 1) = 0, 92, 62))
       else
         ClearDrumHit(2);
+    end
+    else if LBarPlan.GuitarStyle = pgsBluesComp then
+    begin
+      { Spacious Blues-Psych Acoustic Drum Pocket:
+        Warm breathing kick, laid-back maple snare with soft ghost wire taps (vel 46),
+        tight closed hi-hat (vel 60..68), sloshy half-open lift (vel 92),
+        and hammered bronze crash (vel 124) only on section downbeats! }
+      ClearDrumHit(0);
+      ClearDrumHit(1);
+      ClearDrumHit(2);
+      if FHasLearnedKick then
+      begin
+        if LStepInBar = 0 then SetDrumHit(0, IfThen(LBarPlan.Arc = pakPeak, 102, 94))
+        else if ((LBarIdx and 1) = 0) and (LStepInBar = 3) and (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]) then
+          SetDrumHit(0, 76)
+        else if ((LBarIdx and 1) = 1) and (LStepInBar = 5) and (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]) then
+          SetDrumHit(0, 80)
+        else if (LStepInBar = 4) and (LBarPlan.Arc = pakPeak) then
+          SetDrumHit(0, 84);
+      end;
+      if FHasLearnedSnare or FHasLearnedKick then
+      begin
+        if (LStepInBar = 2) and (LBarPlan.Arc <> pakResolve) then
+          SetDrumHit(1, IfThen(LBarPlan.Arc = pakPeak, 100, 92))
+        else if LStepInBar = 6 then
+        begin
+          if LIsFillBar then SetDrumHit(1, 86)
+          else SetDrumHit(1, IfThen(LBarPlan.Arc = pakPeak, 104, 96));
+        end
+        else if LIsFillBar and (LStepInBar = 7) then
+        begin
+          SetDrumHit(1, 106);
+          if FHasLearnedKick then SetDrumHit(0, 88);
+        end
+        else if (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]) and
+                ((((LBarIdx and 1) = 0) and (LStepInBar = 5)) or
+                 (((LBarIdx and 1) = 1) and (LStepInBar = 7))) then
+          SetDrumHit(1, 46); // soft left-hand ghost wire brush tap (Tier A!)
+      end;
+      if (LStepInBar = 0) and (LBarPlan.Arc in [pakLift, pakPeak]) and
+         ((LBarIdx = 0) or ((LBarIdx mod 4) = 0) or (FProductionPlan.Bars[LBarIdx - 1].Arc <> LBarPlan.Arc)) then
+        SetDrumHit(2, 124) // hammered bronze crash (Tier C!)
+      else if (LStepInBar = 7) and (LBarPlan.Arc in [pakLift, pakPeak]) and (not LIsFillBar) then
+        SetDrumHit(2, 94)  // sloshy half-open hi-hat lift into next bar (Tier B!)
+      else if (LStepInBar = 4) and (LBarPlan.Arc = pakPeak) then
+        SetDrumHit(2, 90)  // warm half-open ride/hat wash (Tier B!)
+      else if ((LStepInBar and 1) = 0) or (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]) then
+        SetDrumHit(2, IfThen((LStepInBar and 1) = 0, 68, 56)); // tight closed hi-hat (Tier A!)
     end
     else
     begin
@@ -2852,6 +3019,31 @@ begin
     if LFrame[LDrumBase + I].Action <> caAttack then Continue;
     if Length(LFrame[LDrumBase + I].Tones) > 0 then
     begin
+      if LIsRockTrack then
+      begin
+        { Preserve multi-articulation rock drum velocity tiers cleanly during humanization:
+          Snare: 1..64 ghost wire brush, 65..127 maple backbeat
+          Cymbals: 1..78 closed hat, 79..114 half-open/ride wash, 115..127 bronze crash }
+        LRawVel := LFrame[LDrumBase + I].Tones[0].Velocity;
+        if (I = 2) and (LRawVel >= 115) then
+          Continue;
+        LHash := (Cardinal(FOptions.Seed) xor Cardinal(LAbsCell * 2654435761) xor Cardinal((I + 1) * 4099));
+        LHash := (LHash xor (LHash shr 13)) * 1274126177;
+        LHumOffset := Integer((LHash shr 16) mod 11) - 5;
+        LVel := (LRawVel * LBarPlan.DynamicPercent) div 100 + LHumOffset;
+        if (I = 1) and (LRawVel <= 64) then
+          LVel := Max(34, Min(58, LVel))
+        else if (I = 1) and (LRawVel >= 65) then
+          LVel := Max(72, Min(124, LVel))
+        else if (I = 2) and (LRawVel <= 78) then
+          LVel := Max(40, Min(74, LVel))
+        else if (I = 2) and (LRawVel >= 79) then
+          LVel := Max(84, Min(110, LVel))
+        else
+          LVel := Max(32, Min(126, LVel));
+        LFrame[LDrumBase + I].Tones[0].Velocity := LVel;
+        Continue;
+      end;
       { Preserve intentional rock crash cymbal hits (>= 120) so they trigger full crash wash }
       if (I = 2) and (LFrame[LDrumBase + I].Tones[0].Velocity >= 120) then
         Continue;
@@ -2889,12 +3081,98 @@ begin
   if LHasPhrase and (Length(LFrame) >= 3) and (LArpCount >= 2) then
   begin
     case LPhraseCell.Role of
+      prBluesVocal:
+      begin
+        { Soulful Human-Paced Blues-Psych Vocal Lead Phrasing:
+          3-to-5 note statements with deliberate whole-step string bends (vel >= 116),
+          delayed-onset vibrato bloom on sustained notes, liquid 16th blues pickup bursts,
+          and generous breathing air so chords, bass & drums shine through! }
+        LHash := (Cardinal(FOptions.Seed) xor Cardinal((LPhraseIdx + 1) * 2654435761));
+        LHash := (LHash xor (LHash shr 13)) * 1274126177;
+        LSoloVar := Integer((LHash shr 16) mod 3);
+
+        case LStepInPhrase of
+          0:
+          begin
+            { Opening soulful whole-step string bend cry! }
+            TriggerVocalBend(ScalePitchAt(4 + (LSoloVar and 1)), 120);
+          end;
+          1, 2:
+          begin
+            { Sustain the bent note into natural delayed hand vibrato bloom }
+            TriggerCleanLead(ScalePitchAt(4 + (LSoloVar and 1)), 96, caHold);
+          end;
+          3:
+          begin
+            { Gentle lyrical descending step }
+            TriggerCleanLead(ScalePitchAt(3), (90 * LBarPlan.DynamicPercent) div 100, caAttack);
+          end;
+          4:
+          begin
+            { Warm blues root / minor-3rd resolution }
+            TriggerCleanLead(ScalePitchAt(IfThen(LSoloVar = 0, 2, 0)), (86 * LBarPlan.DynamicPercent) div 100, caAttack);
+          end;
+          5:
+          begin
+            TriggerCleanLead(ScalePitchAt(IfThen(LSoloVar = 0, 2, 0)), 84, caHold);
+          end;
+          6, 7, 8:
+          begin
+            { Generous breathing space: let staggered chords, bass & swung kit breathe! }
+            LFrame[2].Action := caRest;
+            LFrame[2].Tones := nil;
+          end;
+          9:
+          begin
+            if (LPhraseCell.Density <> pcdSparseSing) and ((LSoloVar = 1) or (LBarPlan.Arc = pakPeak)) and LCanSplit then
+            begin
+              { Liquid 16th-note blues-scale turnaround flourish leading into the climax bend }
+              LDoSoloSplit16 := True;
+              LSoloP0 := ScalePitchAt(2);
+              LSoloP1 := ScalePitchAt(4);
+              LSoloVel0 := 94;
+              LSoloVel1 := 86;
+              if (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
+                LExpr[2].VelocityPercent := 100;
+            end
+            else if LPhraseCell.Density <> pcdSparseSing then
+              TriggerCleanLead(ScalePitchAt(2), (86 * LBarPlan.DynamicPercent) div 100, caAttack)
+            else
+            begin
+              LFrame[2].Action := caRest;
+              LFrame[2].Tones := nil;
+            end;
+          end;
+          10:
+          begin
+            { Soaring vocal climax bend! }
+            TriggerVocalBend(ScalePitchAt(Min(7, 5 + Ord(LSoloVar = 2))), 124);
+          end;
+          11:
+          begin
+            TriggerCleanLead(ScalePitchAt(Min(7, 5 + Ord(LSoloVar = 2))), 98, caHold);
+          end;
+          12:
+          begin
+            { Tender downward vocal cadence }
+            TriggerCleanLead(ScalePitchAt(IfThen(LSoloVar = 2, 3, 0)), (86 * LBarPlan.DynamicPercent) div 100, caAttack);
+          end;
+          13:
+          begin
+            TriggerCleanLead(ScalePitchAt(IfThen(LSoloVar = 2, 3, 0)), 82, caHold);
+          end;
+        else
+          { Steps 14..15: clean breathing tail }
+          LFrame[2].Action := caRest;
+          LFrame[2].Tones := nil;
+        end;
+      end;
       prSoloFlurry:
       begin
         { Psychedelic / Classic Rock Electric Guitar Solo:
           Deterministic phrase-level motif variation across a 2-bar (16-step) arc
-          combining screaming sustained notes, 16th-note pentatonic/blues flurries,
-          and natural breathing rests! }
+          combining whole-step vocal string bends, crisp 16th-note pentatonic flurries
+          (kept <= 104 vel for razor-clean intonation), and natural breathing rests! }
         LHash := (Cardinal(FOptions.Seed) xor Cardinal((LPhraseIdx + 1) * 2654435761));
         LHash := (LHash xor (LHash shr 13)) * 1274126177;
         LSoloVar := Integer((LHash shr 16) mod 3); // 0, 1 or 2 lick variation per solo phrase
@@ -2902,43 +3180,28 @@ begin
         case LStepInPhrase of
           0:
           begin
-            { Opening howling wail note }
-            LFrame[2].Action := caAttack;
-            SetLength(LFrame[2].Tones, 1);
-            LFrame[2].Tones[0].Pitch := ScalePitchAt(4 + (LSoloVar and 1));
-            LFrame[2].Tones[0].Velocity := Max(72, Min(122, (110 * LBarPlan.DynamicPercent) div 100));
+            { Opening howling wail with whole-step vocal blues bend! }
+            TriggerVocalBend(ScalePitchAt(4 + (LSoloVar and 1)), 120);
           end;
           1, 2:
           begin
-            LFrame[2].Action := caHold;
-            SetLength(LFrame[2].Tones, 1);
-            LFrame[2].Tones[0].Pitch := ScalePitchAt(4 + (LSoloVar and 1));
-            LFrame[2].Tones[0].Velocity := Max(72, Min(122, (110 * LBarPlan.DynamicPercent) div 100));
+            TriggerCleanLead(ScalePitchAt(4 + (LSoloVar and 1)), 98, caHold);
           end;
           3:
           begin
             { Expressive blues grace pickup }
-            LFrame[2].Action := caAttack;
-            SetLength(LFrame[2].Tones, 1);
-            LFrame[2].Tones[0].Pitch := ScalePitchAt(3);
-            LFrame[2].Tones[0].Velocity := Max(60, Min(112, (94 * LBarPlan.DynamicPercent) div 100));
+            TriggerCleanLead(ScalePitchAt(3), (92 * LBarPlan.DynamicPercent) div 100, caAttack);
           end;
           4, 5, 6:
           begin
-            { Climbing 16th-note alternate-picked pentatonic guitar flurry }
+            { Climbing 16th-note alternate-picked pentatonic guitar flurry (clean Zone 0 pitch!) }
             if (LPhraseCell.Density = pcdLyricalHook) and (LStepInPhrase = 4) then
-            begin
-              LFrame[2].Action := caHold;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := ScalePitchAt(3);
-              LFrame[2].Tones[0].Velocity := 90;
-            end
+              TriggerCleanLead(ScalePitchAt(3), 88, caHold)
             else if LCanSplit then
             begin
               LDoSoloSplit16 := True;
               if LSoloVar = 2 then
               begin
-                { Weaving rock blues triplet-like turnaround lick }
                 LSoloP0 := ScalePitchAt(Min(7, CFlurryUp1[LStepInPhrase - 4]));
                 LSoloP1 := ScalePitchAt(Max(0, CFlurryUp0[LStepInPhrase - 4]));
               end
@@ -2947,65 +3210,47 @@ begin
                 LSoloP0 := ScalePitchAt(Min(7, CFlurryUp0[LStepInPhrase - 4] + (LSoloVar and 1)));
                 LSoloP1 := ScalePitchAt(Min(7, CFlurryUp1[LStepInPhrase - 4] + (LSoloVar and 1)));
               end;
-              LSoloVel0 := Max(68, Min(118, (104 * LBarPlan.DynamicPercent) div 100));
-              LSoloVel1 := Max(60, Min(112, (92 * LBarPlan.DynamicPercent) div 100));
+              LSoloVel0 := Max(68, Min(102, (96 * LBarPlan.DynamicPercent) div 100));
+              LSoloVel1 := Max(60, Min(96, (86 * LBarPlan.DynamicPercent) div 100));
+              if (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
+                LExpr[2].VelocityPercent := 100;
             end
             else
-            begin
-              LFrame[2].Action := caAttack;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := ScalePitchAt(Min(7, CFlurryUp1[LStepInPhrase - 4]));
-              LFrame[2].Tones[0].Velocity := Max(68, Min(118, (102 * LBarPlan.DynamicPercent) div 100));
-            end;
+              TriggerCleanLead(ScalePitchAt(Min(7, CFlurryUp1[LStepInPhrase - 4])), 96, caAttack);
           end;
           7:
           begin
-            { Screaming climax sustain peak — lets Karplus BodyDrive feedback sing! }
-            LFrame[2].Action := caAttack;
-            SetLength(LFrame[2].Tones, 1);
-            LFrame[2].Tones[0].Pitch := ScalePitchAt(IfThen(LSoloVar = 1, 7, 6));
-            LFrame[2].Tones[0].Velocity := Max(80, Min(126, (118 * LBarPlan.DynamicPercent) div 100));
+            { Screaming climax whole-step bend — lets Karplus BodyDrive feedback sing! }
+            TriggerVocalBend(ScalePitchAt(IfThen(LSoloVar = 1, 7, 6)), 124);
           end;
           8, 9:
           begin
-            LFrame[2].Action := caHold;
-            SetLength(LFrame[2].Tones, 1);
-            LFrame[2].Tones[0].Pitch := ScalePitchAt(IfThen(LSoloVar = 1, 7, 6));
-            LFrame[2].Tones[0].Velocity := Max(80, Min(126, (118 * LBarPlan.DynamicPercent) div 100));
+            TriggerCleanLead(ScalePitchAt(IfThen(LSoloVar = 1, 7, 6)), 102, caHold);
           end;
           10, 11:
           begin
-            { Descending 16th-note blues cascade back toward root }
+            { Descending 16th-note blues cascade back toward root (clean Zone 0 pitch!) }
             if LCanSplit then
             begin
               LDoSoloSplit16 := True;
               LSoloP0 := ScalePitchAt(CFlurryDn0[LStepInPhrase - 10] + IfThen(LSoloVar = 2, 1, 0));
               LSoloP1 := ScalePitchAt(CFlurryDn1[LStepInPhrase - 10] + IfThen(LSoloVar = 2, 1, 0));
-              LSoloVel0 := Max(66, Min(116, (102 * LBarPlan.DynamicPercent) div 100));
-              LSoloVel1 := Max(58, Min(110, (90 * LBarPlan.DynamicPercent) div 100));
+              LSoloVel0 := Max(66, Min(100, (94 * LBarPlan.DynamicPercent) div 100));
+              LSoloVel1 := Max(58, Min(94, (84 * LBarPlan.DynamicPercent) div 100));
+              if (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
+                LExpr[2].VelocityPercent := 100;
             end
             else
-            begin
-              LFrame[2].Action := caAttack;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := ScalePitchAt(CFlurryDn0[LStepInPhrase - 10]);
-              LFrame[2].Tones[0].Velocity := 98;
-            end;
+              TriggerCleanLead(ScalePitchAt(CFlurryDn0[LStepInPhrase - 10]), 94, caAttack);
           end;
           12:
           begin
             { Strong resolving guitar sustain landing on root or 5th }
-            LFrame[2].Action := caAttack;
-            SetLength(LFrame[2].Tones, 1);
-            LFrame[2].Tones[0].Pitch := ScalePitchAt(IfThen(LSoloVar = 0, 0, 4));
-            LFrame[2].Tones[0].Velocity := Max(72, Min(120, (108 * LBarPlan.DynamicPercent) div 100));
+            TriggerCleanLead(ScalePitchAt(IfThen(LSoloVar = 0, 0, 4)), (98 * LBarPlan.DynamicPercent) div 100, caAttack);
           end;
           13:
           begin
-            LFrame[2].Action := caHold;
-            SetLength(LFrame[2].Tones, 1);
-            LFrame[2].Tones[0].Pitch := ScalePitchAt(IfThen(LSoloVar = 0, 0, 4));
-            LFrame[2].Tones[0].Velocity := Max(72, Min(120, (108 * LBarPlan.DynamicPercent) div 100));
+            TriggerCleanLead(ScalePitchAt(IfThen(LSoloVar = 0, 0, 4)), 96, caHold);
           end;
         else
           { Steps 14..15: clean breathing rest so drums & rhythm wall slam forward }
@@ -3015,8 +3260,9 @@ begin
       end;
       prRiffUnison:
       begin
-        { Gutsy mid-register fuzz/crunch unison riff locked one octave above rhythm power chord }
-        if FLastBassPitch >= 0 then LRiffRoot := FLastBassPitch
+        { Gutsy mid-register fuzz/crunch unison riff locked one octave above bar-anchored root }
+        if FBarAnchorRoot >= 0 then LRiffRoot := FBarAnchorRoot
+        else if FLastBassPitch >= 0 then LRiffRoot := FLastBassPitch
         else if LScaleCount > 0 then LRiffRoot := LScalePitches[0] - 12
         else LRiffRoot := 40;
         while LRiffRoot < 52 do Inc(LRiffRoot, 12);
@@ -3031,68 +3277,28 @@ begin
         begin
           case LStepInPhrase of
             0, 2, 8, 10:
-            begin
-              LRiffPitch := LRiffRoot;
-              LFrame[2].Action := caAttack;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := LRiffPitch;
-              LFrame[2].Tones[0].Velocity := Max(68, Min(118, (108 * LBarPlan.DynamicPercent) div 100));
-            end;
+              TriggerCleanLead(LRiffRoot, (100 * LBarPlan.DynamicPercent) div 100, caAttack);
             3:
-            begin
               { Minor 3rd blues riff stab }
-              LFrame[2].Action := caAttack;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := LRiffRoot + 3;
-              LFrame[2].Tones[0].Velocity := Max(66, Min(116, (102 * LBarPlan.DynamicPercent) div 100));
-            end;
+              TriggerCleanLead(LRiffRoot + 3, (96 * LBarPlan.DynamicPercent) div 100, caAttack);
             5:
-            begin
               { 4th / 5th riff lift }
-              LFrame[2].Action := caAttack;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := LRiffRoot + 5;
-              LFrame[2].Tones[0].Velocity := Max(64, Min(114, (98 * LBarPlan.DynamicPercent) div 100));
-            end;
+              TriggerCleanLead(LRiffRoot + 5, (94 * LBarPlan.DynamicPercent) div 100, caAttack);
             6:
-            begin
-              LFrame[2].Action := caAttack;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := LRiffRoot + 7;
-              LFrame[2].Tones[0].Velocity := Max(66, Min(116, (104 * LBarPlan.DynamicPercent) div 100));
-            end;
+              TriggerCleanLead(LRiffRoot + 7, (98 * LBarPlan.DynamicPercent) div 100, caAttack);
             11:
-            begin
-              { Heavy stoner flat-5th / blue note bend turnaround }
-              LFrame[2].Action := caAttack;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := LRiffRoot + 6;
-              LFrame[2].Tones[0].Velocity := Max(68, Min(118, (106 * LBarPlan.DynamicPercent) div 100));
-            end;
+              { Heavy stoner flat-5th / blue note vocal bend turnaround! }
+              TriggerVocalBend(LRiffRoot + 6, 118);
             12:
-            begin
-              LFrame[2].Action := caAttack;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := LRiffRoot + 3;
-              LFrame[2].Tones[0].Velocity := Max(64, Min(112, (98 * LBarPlan.DynamicPercent) div 100));
-            end;
+              TriggerCleanLead(LRiffRoot + 3, (94 * LBarPlan.DynamicPercent) div 100, caAttack);
             13:
-            begin
-              LFrame[2].Action := caAttack;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := LRiffRoot - 2; // classic b7 turnaround into next bar!
-              LFrame[2].Tones[0].Velocity := Max(66, Min(114, (102 * LBarPlan.DynamicPercent) div 100));
-            end;
+              TriggerCleanLead(LRiffRoot - 2, (98 * LBarPlan.DynamicPercent) div 100, caAttack);
             1, 4, 7, 9:
             begin
-              { Hold previous unison note for thick amp sustain }
               if LStepInPhrase = 4 then LRiffPitch := LRiffRoot + 3
               else if LStepInPhrase = 7 then LRiffPitch := LRiffRoot + 7
               else LRiffPitch := LRiffRoot;
-              LFrame[2].Action := caHold;
-              SetLength(LFrame[2].Tones, 1);
-              LFrame[2].Tones[0].Pitch := LRiffPitch;
-              LFrame[2].Tones[0].Velocity := 98;
+              TriggerCleanLead(LRiffPitch, 94, caHold);
             end;
           else
             LFrame[2].Action := caRest;
@@ -3177,7 +3383,10 @@ begin
             else if LStepInPhrase >= 12 then LDeg := 0; // resolving cadence
           end;
           LPitch := DegreeToPitch(LDeg, LPhraseCell.RegisterShift);
-          LVel := Max(48, Min(116, (LMotifStep.Accent * LBarPlan.DynamicPercent) div 100));
+          if LIsRockTrack then
+            LVel := Max(48, Min(104, (LMotifStep.Accent * LBarPlan.DynamicPercent) div 100))
+          else
+            LVel := Max(48, Min(116, (LMotifStep.Accent * LBarPlan.DynamicPercent) div 100));
           if LMotifStep.Action = msaHold then
           begin
             LFrame[2].Action := caHold;
@@ -3187,10 +3396,17 @@ begin
           end
           else
           begin
-            LFrame[2].Action := caAttack;
-            SetLength(LFrame[2].Tones, 1);
-            LFrame[2].Tones[0].Pitch := LPitch;
-            LFrame[2].Tones[0].Velocity := LVel;
+            if LIsRockTrack and (LPhraseCell.Role in [prMotifB, prCallResponse]) and (LStepInPhrase = 0) then
+              TriggerVocalBend(LPitch, 118)
+            else
+            begin
+              LFrame[2].Action := caAttack;
+              SetLength(LFrame[2].Tones, 1);
+              LFrame[2].Tones[0].Pitch := LPitch;
+              LFrame[2].Tones[0].Velocity := LVel;
+              if LIsRockTrack and (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
+                LExpr[2].VelocityPercent := 100;
+            end;
           end;
         end;
       end;
@@ -3199,6 +3415,39 @@ begin
   else
     LDoSplit16 := LCanSplit and (LArpCount >= 2) and
                   (LBarPlan.ArpStyle in [pasSixteenthUp, pasSixteenthUpDown]);
+
+  { 5. Deterministic Swing Micro-Timing, Laid-Back Snare & Per-String Guitar Strum Stagger }
+  SetLength(LMicro, Length(LFrame));
+  for K := 0 to High(LMicro) do
+  begin
+    LMicro[K].DelayFrames := 0;
+    LMicro[K].StrumStepFrames := 0;
+  end;
+  if LIsBluesPocket then
+    LSwingMs := 15.0
+  else if LIsStrumTrack or
+          ((FOptions.AcousticProfile.Valid) and
+           (FOptions.AcousticProfile.TimbreFamily = atfCleanPlucked) and
+           (FOptions.AcousticProfile.SubBeatDrive01 < 0.30)) then
+    LSwingMs := 11.0
+  else if LIsRockTrack and
+          ((not FOptions.AcousticProfile.Valid) or (FOptions.AcousticProfile.SubBeatDrive01 < 0.30)) then
+    LSwingMs := 6.0
+  else
+    LSwingMs := 0.0;
+
+  if (LSwingMs > 0.0) and ((LStepInBar and 1) = 1) then
+  begin
+    LSwingFrames := Round(FMusic.SampleRate * (LSwingMs / 1000.0));
+    for K := 0 to High(LMicro) do
+      LMicro[K].DelayFrames := LSwingFrames;
+  end;
+  if (LIsRockTrack or LIsStrumTrack) and (LDrumBase + 1 <= High(LMicro)) and
+     (LFrame[LDrumBase + 1].Action = caAttack) and (LStepInBar in [2, 4, 6]) then
+    Inc(LMicro[LDrumBase + 1].DelayFrames, Round(FMusic.SampleRate * 0.006));
+  if (Length(LFrame) >= 2) and (LFrame[1].Action = caAttack) and
+     (Length(LFrame[1].Tones) >= 2) and (LStrumStepMs <> 0.0) then
+    LMicro[1].StrumStepFrames := Round(FMusic.SampleRate * (LStrumStepMs / 1000.0));
 
   if LDoSplit16 or LWeaveGapArp or LDoSoloSplit16 then
   begin
@@ -3256,7 +3505,7 @@ begin
     end;
 
     SanitizePerformedFrame(LFrame);
-    FMusic.AdmitFrame(LFrame, LHalf0, AProgress, LExpr, nil);
+    FMusic.AdmitFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
     FPendingSubFrame := LSubFrame;
     FPendingSubFrames := LHalf1;
     FPendingSubExpr := Copy(LExpr);
@@ -3276,7 +3525,7 @@ begin
   end;
 
   SanitizePerformedFrame(LFrame);
-  FMusic.AdmitFrame(LFrame, LFrames, AProgress, LExpr, FDecisions.Cells[FCell].Gates);
+  FMusic.AdmitFrame(LFrame, LFrames, AProgress, LExpr, FDecisions.Cells[FCell].Gates, LMicro);
   Inc(FPercussionHits, LHits);
   Inc(FCell);
 end;

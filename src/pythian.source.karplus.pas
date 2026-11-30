@@ -86,7 +86,11 @@ type
     FWritePos: Integer;
     FLastSample: Double;
     FPickPrev: Double;
+    FPickLp: Double;
     FPickState: Cardinal;
+    FPickupLp1: Double;
+    FPickupLp2: Double;
+    FBodyLp: Double;
     FFrameAge: Integer;
     FRmsEnv: Double;
     FInitialized: Boolean;
@@ -168,7 +172,11 @@ begin
   FWritePos := 0;
   FLastSample := 0;
   FPickPrev := 0;
+  FPickLp := 0;
   FPickState := FSeed xor $A5A55A5A;
+  FPickupLp1 := 0;
+  FPickupLp2 := 0;
+  FBodyLp := 0;
   FFrameAge := 0;
   FRmsEnv := 0;
   FInitialized := False;
@@ -208,6 +216,17 @@ begin
     LSmooth := LSmooth + (0.25 + 0.75 * FSettings.Brightness) * (LVal - LSmooth);
     LNoise[I] := LSmooth;
   end;
+  // Electric string model: round out harpsichordy white-noise grit and add warm string displacement
+  if (FSettings.BodyDrive > 0.0) or (FSettings.PickAttack > 0.0) or (FSettings.SustainSeconds > 0.0) then
+  begin
+    LSmooth := 0;
+    for I := 0 to LCount - 1 do
+    begin
+      LSmooth := LSmooth + (0.22 + 0.42 * FSettings.Brightness) * (LNoise[I] - LSmooth);
+      LVal := 0.36 * Sin(2.0 * Pi * I / LCount) + 0.14 * Sin(4.0 * Pi * I / LCount);
+      LNoise[I] := LSmooth * 0.68 + LVal;
+    end;
+  end;
   // Pluck-position comb filter simulates plucking point along string
   LPickDelay := Max(1, Min(LCount - 1, Round(LCount * FSettings.PluckPosition)));
   for I := 0 to High(FBuffer) do
@@ -241,7 +260,7 @@ var
   LDelay, LFrac, LReadF: Double;
   LIdx0, LIdx1: Integer;
   LSample, LFiltered, LDecay, LBlend, LOut, LPickEnv, LPickNoise, LPickHp: Double;
-  LGain, LBias, LTargetRms, LFeedBoost: Double;
+  LGain, LBias, LTargetRms, LFeedBoost, LPickupAlpha, LBodyAlpha, LPickupPeak: Double;
 begin
   RequireFinite(AFrequencyHz, 'Karplus frequency');
   if AFrequencyHz <= 0 then
@@ -313,22 +332,35 @@ begin
 
   LOut := LSample;
 
-  { Crisp plectrum / pick attack transient on the opening 4.5 ms of the note }
+  { Band-shaped plectrum / pick attack transient on the opening 5 ms of the note }
   if FSettings.PickAttack > 0.0 then
   begin
-    LPickFrames := Max(8, Round(FSampleRate * 0.0045));
+    LPickFrames := Max(8, Round(FSampleRate * 0.005));
     if FFrameAge < LPickFrames then
     begin
       LPickEnv := 1.0 - (FFrameAge / LPickFrames);
       LPickEnv := LPickEnv * LPickEnv;
       LPickNoise := NextXorShift(FPickState);
-      LPickHp := LPickNoise - 0.72 * FPickPrev;
+      LPickHp := LPickNoise - 0.76 * FPickPrev;
       FPickPrev := LPickNoise;
-      LOut := LOut + LPickHp * LPickEnv * (0.28 * FSettings.PickAttack);
+      FPickLp := FPickLp + 0.34 * (LPickHp - FPickLp);
+      LOut := LOut + FPickLp * LPickEnv * (0.26 * FSettings.PickAttack);
     end;
   end;
 
-  { Magnetic humbucker pickup / pre-amp asymmetric saturation }
+  { Magnetic pickup inductive resonance + warm wood body + pre-amp asymmetric saturation }
+  if (FSettings.BodyDrive > 0.0) or (FSettings.PickAttack > 0.0) or (FSettings.SustainSeconds > 0.0) then
+  begin
+    LPickupAlpha := Min(0.78, Max(0.10,
+      2.0 * Pi * (2100.0 + 1850.0 * FSettings.Brightness) / Max(8000.0, Double(FSampleRate))));
+    FPickupLp1 := FPickupLp1 + LPickupAlpha * (LOut - FPickupLp1);
+    FPickupLp2 := FPickupLp2 + LPickupAlpha * (FPickupLp1 - FPickupLp2);
+    LPickupPeak := (FPickupLp1 - FPickupLp2) * (0.30 + 0.25 * FSettings.BodyDrive);
+    LBodyAlpha := Min(0.25, Max(0.005, 2.0 * Pi * 230.0 / Max(8000.0, Double(FSampleRate))));
+    FBodyLp := FBodyLp + LBodyAlpha * (LOut - FBodyLp);
+    LOut := FPickupLp2 + LPickupPeak + FBodyLp * (0.18 + 0.14 * FSettings.BodyDrive);
+  end;
+
   if FSettings.BodyDrive > 0.0 then
   begin
     LGain := 1.0 + 3.4 * FSettings.BodyDrive;
