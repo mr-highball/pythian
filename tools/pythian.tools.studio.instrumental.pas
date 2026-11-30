@@ -43,8 +43,9 @@ function RunStudioInstrumental(const ACatalogRoot, AJobId: String;
 
 implementation
 
-uses SysUtils,
+uses SysUtils, Math,
   pythian.audio, pythian.instrument, pythian.instrument.recipe,
+  pythian.acoustic.profile,
   pythian.music.pattern, pythian.music.sound, pythian.music.form,
   pythian.wfc.instrumental, pythian.wfc.instrumental.starter,
   pythian.wfc.percussion, pythian.wfc.musical.context,
@@ -243,6 +244,7 @@ var
   LPatternRole: Integer;
   LSoundRole: Integer;
   LSound: TMusicalSound;
+  LAcousticProfile: TAcousticProfile;
   LIsPlaylist: Boolean;
   LPlaylistHasSound: Boolean;
   LCorpus: TMusicalCorpus;
@@ -259,6 +261,7 @@ var
   LForm: TMusicForm;
   LStyleHint: String;
   LAutoDesign: TJSONObject;
+  LUseAdaptiveProduction: Boolean;
   LSnap, LPlObj, LPlItem: TJSONObject;
   LTagIdx: Integer;
   procedure SetStreamModels;
@@ -290,6 +293,7 @@ begin
   LHasForm := LConfig.Find('form') <> nil;
   LForm := DecodeStudioForm(LConfig.Find('form'));
   LSound := Default(TMusicalSound);
+  LAcousticProfile := DefaultAcousticProfile;
   LDirectory := StudioJobDirectory(ACatalogRoot, AJobId);
   LStarter := nil;
   LMaterial := nil;
@@ -299,6 +303,7 @@ begin
   LReferenceMaterial := nil;
   LIsPlaylist := ARequest.Objects['project_snapshot'].Find('playlist') <> nil;
   LPlaylistHasSound := False;
+  LUseAdaptiveProduction := False;
   for LRole := 0 to 2 do LInstruments[LRole] := nil;
   Result := TJSONObject.Create;
   try
@@ -337,9 +342,11 @@ begin
       LTempo := LLearning.Integers['output_tempo_microseconds'];
       LConfig.Integers['tempo_bpm'] := Round(60000000 / LTempo);
       if not LHasForm then LConfig.Integers['cells'] := 16;
-      { Attach an authored, operator-editable starting effects/sound-design rack
-        when built-in synth recipes are selected and no explicit sound_design
-        was provided. Legacy raw oscillator tests stay dry and bit-exact. }
+      LAcousticProfile := DecodeStudioAcousticProfile(LLearning.Find('acoustic_profile'));
+      { Attach an adaptive pure-DSP effects/sound-design rack derived from the
+        measured acoustic profile + tempo when built-in synth recipes are selected
+        and no explicit operator sound_design override was provided. Legacy raw
+        oscillator tests stay dry and bit-exact. }
       if LConfig.Find('sound_design') = nil then
       begin
         LSnap := ARequest.Objects['project_snapshot'];
@@ -354,13 +361,14 @@ begin
             for LTagIdx := 0 to LPlItem.Arrays['classifications'].Count - 1 do
               LStyleHint := LStyleHint + ' ' + LPlItem.Arrays['classifications'].Strings[LTagIdx];
         end;
-        LAutoDesign := StudioStyleDefaultSoundDesign(LStyleHint,
+        LAutoDesign := StudioAdaptiveSoundDesign(LStyleHint, LAcousticProfile, LTempo,
           LConfig.Arrays['instruments'].Strings[0],
           LConfig.Arrays['instruments'].Strings[1],
           LConfig.Arrays['instruments'].Strings[2], StudioInstrumentalRate);
         if LAutoDesign <> nil then
         begin
           LConfig.Add('sound_design', LAutoDesign);
+          LUseAdaptiveProduction := LAcousticProfile.Valid;
           AdmitStudioInstrumentalOutput(ACatalogRoot, ARequest.Int64s['duration_ms'],
             StudioSoundTailFrames(LConfig, StudioInstrumentalRate));
         end;
@@ -457,12 +465,29 @@ begin
     begin
       LDrums := LCorpus.CopyPercussion(StudioInstrumentalRate);
       for LRole := 0 to 2 do LDrums[LRole].OutputBus := LRole + 3;
+      if LUseAdaptiveProduction and (Length(LDrums) = 3) then
+      begin
+        { Gently tune drum synthesis voices toward the source's measured sub,
+          brightness, and spatial decay without altering symbolic WFC hits. }
+        LDrums[0].Settings.ToneHz := 42.0 + (1.0 - LAcousticProfile.SubWeight01) * 14.0;
+        LDrums[0].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
+          1350.0 + LAcousticProfile.Brightness01 * 1250.0);
+        LDrums[1].Settings.ToneHz := 162.0 + LAcousticProfile.Brightness01 * 48.0;
+        LDrums[1].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
+          1600.0 + LAcousticProfile.Brightness01 * 2400.0);
+        LDrums[1].Settings.ReleaseSeconds := 0.04 + LAcousticProfile.SpaceTail01 * 0.065;
+        LDrums[2].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
+          4600.0 + LAcousticProfile.Brightness01 * 3200.0);
+        LDrums[2].Settings.ReleaseSeconds := 0.02 + LAcousticProfile.SpaceTail01 * 0.028;
+      end;
       LStreamMaterial.Corpus := LCorpus;
       LStreamMaterial.ContextBinding := icbChordRhythm;
       LStreamMaterial.TempoMicroseconds := LTempo;
       LStreamMaterial.Reference := LReferenceMaterial;
       LStreamMaterial.HasSound := LPlaylistHasSound;
       LStreamMaterial.SoundPart := -1;
+      LStreamMaterial.AcousticProfile := LAcousticProfile;
+      LStreamMaterial.EnableProductionGraph := LUseAdaptiveProduction;
     end
     else
     begin

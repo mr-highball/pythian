@@ -1787,9 +1787,92 @@ html, body {
   border-color: rgba(52, 211, 153, 0.65);
   color: #a7f3d0;
 }
+.xray-acoustic-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 10px;
+  margin-top: 8px;
+}
+.xray-ac-metric {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px;
+}
+.xray-ac-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.xray-ac-head strong {
+  font-family: var(--mono);
+  color: var(--text);
+}
+.xray-ac-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+.xray-ac-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--cyan), var(--indigo));
+}
+.xray-prod-arc-flow {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--cyan);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 8px 0 10px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.xray-prod-bars {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+}
+.xray-prod-bar {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+}
+.xray-prod-bar.arc-peak { border-color: rgba(34, 211, 238, 0.65); background: rgba(34, 211, 238, 0.08); }
+.xray-prod-bar.arc-lift { border-color: rgba(129, 140, 248, 0.55); background: rgba(129, 140, 248, 0.07); }
+.xray-prod-bar.arc-drop { border-color: rgba(244, 114, 182, 0.55); background: rgba(244, 114, 182, 0.08); }
+.xray-prod-bar.arc-intro,
+.xray-prod-bar.arc-resolve { border-color: rgba(52, 211, 153, 0.45); background: rgba(52, 211, 153, 0.06); }
+.xray-prod-bar-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--mono);
+  font-weight: 700;
+  color: var(--text);
+}
+.xray-prod-bar-meta {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
 .album-hero-art-wrap {
   position: relative;
   flex-shrink: 0;
+  align-self: flex-start;
+  width: fit-content;
 }
 .album-art-reroll-btn {
   position: absolute;

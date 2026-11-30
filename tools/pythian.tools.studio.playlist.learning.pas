@@ -34,7 +34,7 @@ uses fpjson, pythian.progress, pythian.wfc.musical.corpus,
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  StudioPlaylistAnalysisPolicy = 'window-pulse-periodic-bands-v2';
+  StudioPlaylistAnalysisPolicy = 'window-pulse-periodic-bands-v3';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 
@@ -59,6 +59,7 @@ implementation
 
 uses Classes, SysUtils, Math, pythian.audio, pythian.time, pythian.wave.read,
   pythian.hash, pythian.stream.bytes, pythian.music.observations, pythian.music.selection,
+  pythian.acoustic.profile, pythian.tools.studio.sounds,
   pythian.tools.path,
   pythian.music.proposal, pythian.music.proposal.codec, pythian.music.pattern, pythian.wfc.layers,
   pythian.tools.studio.projects, pythian.tools.studio.jobs,
@@ -195,24 +196,40 @@ end;
 
 function CachedWindow(const ACacheDirectory, AHash: String;
   const AReader: TWaveFrameReader; const AStart: Int64; const AFrames: Integer;
-  var AStats: TSourceMeasurement; const AProgress: TWorkProgressCallback): TBoundMusicalProposal;
+  var AStats: TSourceMeasurement; out AProfile: TAcousticProfile;
+  const AProgress: TWorkProgressCallback): TBoundMusicalProposal;
 var
   LKey: String;
-  LPath: String;
+  LPath, LProfilePath: String;
   LFile: TFileStream;
   LBytes: TAudioBytes;
   LClip: TAudioClip;
   LMeasured: TMusicalObservations;
   LProposal: TBoundMusicalProposal;
+  LProfJson: TJSONObject;
   LTempo: Integer;
   LBestChannel: Integer;
   I: Integer;
   LScore: Double;
   LCacheValid: Boolean;
+  procedure SaveProfileCache(const AP: TAcousticProfile);
+  var LJ: TJSONObject;
+  begin
+    if not AP.Valid then Exit;
+    LJ := EncodeStudioAcousticProfile(AP);
+    try
+      Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
+      ReplaceStudioJSON(LProfilePath, LJ);
+    finally
+      LJ.Free;
+    end;
+  end;
 begin
+  AProfile := DefaultAcousticProfile;
   LKey := StudioTextHash(StudioPlaylistAnalysisPolicy + '|' + MusicalProposalPolicy + '|' +
     AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames));
   LPath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pmp';
+  LProfilePath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pap.json';
   LCacheValid := False;
   ReportWork(AProgress, 'playlist_analysis_cache', wuItems, AStats.Windows, 0);
   if FileExists(NativeFilePath(LPath)) then
@@ -238,6 +255,29 @@ begin
     finally LFile.Free end;
     if LCacheValid then
     begin
+      if FileExists(NativeFilePath(LProfilePath)) then
+      begin
+        try
+          LProfJson := ReadStudioJSON(LProfilePath);
+          try
+            AProfile := DecodeStudioAcousticProfile(LProfJson);
+          finally
+            LProfJson.Free;
+          end;
+        except
+          AProfile := DefaultAcousticProfile;
+        end;
+      end;
+      if not AProfile.Valid then
+      begin
+        LClip := AReader.ReadClip(AStart, AFrames, AProgress);
+        try
+          AProfile := MeasureAcousticProfile(LClip, LProposal.Grid.TempoMicroseconds, AProgress);
+          SaveProfileCache(AProfile);
+        finally
+          LClip.Free;
+        end;
+      end;
       Inc(AStats.CacheHits);
       Exit(LProposal);
     end;
@@ -283,6 +323,7 @@ begin
       end;
       LTempo := Round(60000000 / Max(40.0, Min(240.0, LScore)));
     end;
+    AProfile := MeasureAcousticProfile(LClip, LTempo, AProgress);
     LProposal := Default(TBoundMusicalProposal);
     LProposal.SourceSha256 := AHash;
     LProposal.StartFrame := AStart;
@@ -292,6 +333,7 @@ begin
   LBytes := EncodeMusicalProposal(LProposal, AProgress);
   Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
   ReplaceStudioBinary(LPath, LBytes);
+  SaveProfileCache(AProfile);
   Inc(AStats.MeasuredWindows);
   ReportWork(AProgress, 'playlist_measure_window', wuFrames, AFrames, AFrames);
   Result := LProposal;
@@ -328,6 +370,9 @@ var
   LReader: TWaveFrameReader;
   LClock: TTempoMap;
   LBound: TBoundMusicalProposal;
+  LWinProfile, LBlendedProfile: TAcousticProfile;
+  LRunProfiles: TAcousticProfiles;
+  LRunWeights: array of Double;
   LBlock: TProposedMusicalBlock;
   LMask: TMusicalProposalFlags;
   LCandidate: TMusicalCorpus;
@@ -446,6 +491,8 @@ begin
   LSourceMetadata := nil;
   LSelections := nil;
   LRuns := nil;
+  LRunProfiles := nil;
+  LRunWeights := nil;
   LExcludedRows := nil;
   try
     LParents := LPlaylist.Arrays['items'];
@@ -624,7 +671,7 @@ begin
                 LFrames := LRemaining - (Int64(LReader.SampleRate) * 3 + 3) div 4;
               LWindowEnd := LPosition + LFrames;
               LBound := CachedWindow(LSourceCache, LHash, LReader, LPosition, LFrames,
-                LStats[I], AProgress);
+                LStats[I], LWinProfile, AProgress);
               Inc(LStats[I].Windows);
               Inc(LStats[I].AnalyzedFrames, LFrames);
               ReportWork(AProgress, 'playlist_selection_progress', wuMilliseconds,
@@ -667,6 +714,10 @@ begin
                   LRuns[R].StartFrame := LPosition;
                   LRuns[R].Grid := LBound.Grid;
                   LRuns[R].AdmittedCells := LMask;
+                  SetLength(LRunProfiles, R + 1);
+                  SetLength(LRunWeights, R + 1);
+                  LRunProfiles[R] := LWinProfile;
+                  LRunWeights[R] := LAdmitted * LSources[I].TrainingWeight;
                   LProviderWindow := TJSONObject.Create;
                   LProviderWindow.Add('source_index', I);
                   LProviderWindow.Add('parent_index', LParentIndex);
@@ -738,6 +789,9 @@ begin
       LTempoTotal := LTempoTotal + LRuns[R].Grid.TempoMicroseconds * LWeight;
     end;
     LReceipt.Add('output_tempo_microseconds', Round(LTempoTotal / LTempoWeight));
+    LBlendedProfile := BlendAcousticProfiles(LRunProfiles, LRunWeights);
+    if LBlendedProfile.Valid then
+      LReceipt.Add('acoustic_profile', EncodeStudioAcousticProfile(LBlendedProfile));
     for I := 0 to High(LSources) do
     begin
       LRow := LRows.Objects[I];

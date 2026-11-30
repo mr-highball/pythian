@@ -297,6 +297,28 @@ begin
   Result := LSorted[N div 2];
 end;
 
+function PercentileDouble(const AValues: array of Double; const AFrac: Double): Double;
+var
+  LSorted: array of Double;
+  I, J, N, LIdx: Integer;
+  LTmp: Double;
+begin
+  N := Length(AValues);
+  if N = 0 then Exit(0);
+  SetLength(LSorted, N);
+  for I := 0 to N - 1 do LSorted[I] := AValues[I];
+  for I := 0 to N - 2 do
+    for J := I + 1 to N - 1 do
+      if LSorted[J] < LSorted[I] then
+      begin
+        LTmp := LSorted[I];
+        LSorted[I] := LSorted[J];
+        LSorted[J] := LTmp;
+      end;
+  LIdx := Max(0, Min(N - 1, Round(Max(0.0, Min(1.0, AFrac)) * (N - 1))));
+  Result := LSorted[LIdx];
+end;
+
 function ChromaCosineSimilarity(const A, B: TPitchClassWeights): Double;
 var
   I: Integer;
@@ -538,7 +560,12 @@ var
   LKeyRoot: Integer;
   LKeyMode: TDiatonicMode;
   LSmoothChroma: TPitchClassWeights;
-  LMinPeak, LMinCrest, LMinSharp, LMinRelMax: Double;
+  LMinPeak, LMinCrest, LMinSharp, LMinRelMax, LBandRefPeak, LEffSharp: Double;
+  LCellPeakRef: array[0..2] of Double;
+  LCellPeaksTmp: array of Double;
+  LSnareCrack, LIsLocalSnarePeak: Boolean;
+  LKickHits, LSnareHits: Integer;
+  LSnareP75, LSnareRef: Double;
   procedure Voice(const AIndex: Integer; const APitches: array of Integer;
     const AVel: Integer; const ARoleOnset: Boolean; const AAllowHysteresisHold: Boolean);
   var
@@ -786,6 +813,17 @@ begin
     SetLength(LBassFluxSamples, LActiveCount);
     LHarmFluxMed := MedianDouble(LFluxSamples);
     LBassFluxMed := MedianDouble(LBassFluxSamples);
+    { Compute robust 96th-percentile cell peak reference per percussion band so
+      a single loud fill or crash transient cannot suppress normal backbeat hits. }
+    SetLength(LCellPeaksTmp, LCount);
+    for J := 0 to 2 do
+    begin
+      for LCell := 0 to LCount - 1 do
+        LCellPeaksTmp[LCell] := LCellBandPeak[LCell][J];
+      LCellPeakRef[J] := Max(LBandMax[J] * 0.58, PercentileDouble(LCellPeaksTmp, 0.96));
+      if LCellPeakRef[J] <= 0 then
+        LCellPeakRef[J] := LBandMax[J];
+    end;
 
     // Pass 2: Role articulation (Attack / Hold / Rest) and crest-gated percussion
     LWideBand := LUseSep and (ASampleRate >= 16000);
@@ -1176,21 +1214,20 @@ begin
       LPrevActiveCell := LCell;
       LPrevBassBest := LBassBest;
 
-      // Percussion: within-cell impulse sharpness & window crest-gated on real polyphonic audio
-      // (preserves steady 8th-note hats and 4-on-the-floor kicks + reverbed snares while suppressing flat synth pads)
+      // Percussion: within-cell impulse sharpness & robust P96 window crest-gated on real polyphonic audio
+      // (preserves steady 8th-note hats, kicks & backbeat snares while suppressing flat synth pads)
       for J := 0 to 2 do
       begin
         if LUseSep then
         begin
           if LWideBand then
           begin
+            LBandRefPeak := LCellPeakRef[J];
             if J = 0 then begin LMinPeak := 0.14; LMinCrest := 5.0; LMinSharp := 4.4; LMinRelMax := 0.42; end
             else if J = 1 then
             begin
-              // Reverbed chillwave/rock snares have wider decay than dry snares;
-              // gate cleanly for authentic beats 2 & 4 backbeat without off-beat clutter
               if (LBandMax[0] >= 0.14) and (LBandCrest[0] >= 5.0) then
-                begin LMinPeak := 0.13; LMinCrest := 3.9; LMinSharp := 3.25; LMinRelMax := 0.43; end
+                begin LMinPeak := 0.13; LMinCrest := 3.8; LMinSharp := 3.15; LMinRelMax := 0.44; end
               else
                 begin LMinPeak := 0.16; LMinCrest := 5.0; LMinSharp := 4.0; LMinRelMax := 0.42; end;
             end
@@ -1198,6 +1235,7 @@ begin
           end
           else
           begin
+            LBandRefPeak := LBandMax[J];
             LMinPeak := CMinBandPeak[J];
             LMinCrest := CMinBandCrest[J];
             LMinSharp := 1.65;
@@ -1205,11 +1243,21 @@ begin
           end;
           if (LBandMax[J] >= LMinPeak) and (LBandCrest[J] >= LMinCrest) then
           begin
-            if (LCellBandPeak[LCell][J] >= LBandMax[J] * LMinRelMax) and
-              (LCellBandPeak[LCell][J] >= LBandMed[J] * 2.2) and
-              (LCellBandPeak[LCell][J] >= LCellBandMean[LCell][J] * LMinSharp) then
+            LEffSharp := LMinSharp;
+            if LWideBand and (J = 1) and (LBandMax[0] >= 0.14) and (LBandCrest[0] >= 5.0) then
             begin
-              LDrumRatio := Min(1.0, LCellBandPeak[LCell][J] / LBandMax[J]);
+              { Dual-band snare wire crack confirmation (high band transient coincident with mid body) }
+              LSnareCrack := (LCellBandMean[LCell][2] > 0) and
+                (LCellBandPeak[LCell][2] >= LCellBandMean[LCell][2] * 3.0) and
+                (LCellBandPeak[LCell][2] >= LBandMed[2] * 2.2);
+              if LSnareCrack then
+                LEffSharp := Min(LEffSharp, 2.85);
+            end;
+            if (LCellBandPeak[LCell][J] >= LBandRefPeak * LMinRelMax) and
+              (LCellBandPeak[LCell][J] >= LBandMed[J] * 2.2) and
+              (LCellBandPeak[LCell][J] >= LCellBandMean[LCell][J] * LEffSharp) then
+            begin
+              LDrumRatio := Min(1.0, LCellBandPeak[LCell][J] / Max(1E-6, LBandRefPeak));
               if LDrumRatio >= 0.78 then
                 LResult.Drums[LCell][J] := 112
               else if LDrumRatio >= 0.58 then
@@ -1228,6 +1276,50 @@ begin
             LResult.Drums[LCell][J] := 84
           else
             LResult.Drums[LCell][J] := 56;
+        end;
+      end;
+    end;
+
+    // Pass 3: Reverberant / gated-snare rescue (wide-band grooves only).
+    // When a real kick groove is clearly present (>= 15% of cells) yet heavily
+    // reverbed snares caused the strict impulse gate to starve (< 14% of cells),
+    // recover local-peak mid-band snare attacks without double-triggering on
+    // adjacent reverb-tail cells.
+    if LWideBand and (LCount >= 16) and (LBandMax[1] >= 0.11) and (LBandCrest[1] >= 2.8) then
+    begin
+      LKickHits := 0;
+      LSnareHits := 0;
+      for LCell := 0 to LCount - 1 do
+      begin
+        if LResult.Drums[LCell][0] > 0 then Inc(LKickHits);
+        if LResult.Drums[LCell][1] > 0 then Inc(LSnareHits);
+      end;
+      if (LKickHits * 100 >= LCount * 15) and (LSnareHits * 100 < LCount * 14) then
+      begin
+        for LCell := 0 to LCount - 1 do
+          LCellPeaksTmp[LCell] := LCellBandPeak[LCell][1];
+        LSnareP75 := PercentileDouble(LCellPeaksTmp, 0.74);
+        LSnareRef := Max(LSnareP75, PercentileDouble(LCellPeaksTmp, 0.94));
+        for LCell := 0 to LCount - 1 do
+        begin
+          if (not LResult.Known[LCell]) or (LResult.Drums[LCell][1] > 0) then Continue;
+          if LCellBandPeak[LCell][1] < Max(LSnareP75, LBandMed[1] * 2.15) then Continue;
+          if LCellBandPeak[LCell][1] < LCellBandMean[LCell][1] * 2.35 then Continue;
+          { Require true local peak across adjacent 8th-note cells so reverb tail
+            wash in the next cell never double-triggers a ghost snare. }
+          LIsLocalSnarePeak := True;
+          if (LCell > 0) and (LCellBandPeak[LCell][1] < LCellBandPeak[LCell - 1][1] * 1.04) then
+            LIsLocalSnarePeak := False;
+          if (LCell + 1 < LCount) and (LCellBandPeak[LCell][1] < LCellBandPeak[LCell + 1][1] * 1.04) then
+            LIsLocalSnarePeak := False;
+          if not LIsLocalSnarePeak then Continue;
+          LDrumRatio := Min(1.0, LCellBandPeak[LCell][1] / Max(1E-6, LSnareRef));
+          if LDrumRatio >= 0.80 then
+            LResult.Drums[LCell][1] := 112
+          else if LDrumRatio >= 0.60 then
+            LResult.Drums[LCell][1] := 84
+          else
+            LResult.Drums[LCell][1] := 56;
         end;
       end;
     end;

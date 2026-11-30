@@ -1,0 +1,771 @@
+(*
+MIT License
+
+Copyright (c) 2026 mr-highball
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*)
+
+unit pythian.acoustic.profile;
+
+{$mode delphi}
+{$H+}
+
+interface
+
+uses
+  pythian.audio,
+  pythian.progress;
+
+const
+  AcousticProfileVersion = 1;
+  AcousticProfilePolicy = 'pure-dsp-spectral-envelope-pulse-v1';
+
+type
+  { Deterministic pure-DSP acoustic & rhythmic pulse fingerprint measured from a
+    recording window. Experimental control signals for adaptive sound/FX mapping
+    and linked WFC production texture weighting — never claimed as instrument
+    identification, stem separation, or source timbre cloning. }
+  TAcousticProfile = record
+    Valid: Boolean;
+    Version: Integer;
+    { Normalized 0..1 descriptors }
+    Brightness01: Double;
+    SubWeight01: Double;
+    SpaceTail01: Double;
+    StereoWidth01: Double;
+    Grit01: Double;
+    Punch01: Double;
+    SubBeatDrive01: Double;
+    BassPulse01: Double;
+    { Dominant rhythmic subdivision: 1 = quarter/open, 2 = 8th pulse, 4 = 16th arp/drive }
+    PulseSubdivision: Integer;
+    { Physical spectral anchors (Hz) }
+    SpectralCentroidHz: Double;
+    Rolloff85Hz: Double;
+    { Diagnostic coherence ratios (on-grid vs off-grid modulation SNR) }
+    EighthCoherence: Double;
+    SixteenthCoherence: Double;
+    BassEighthCoherence: Double;
+  end;
+
+  TAcousticProfiles = array of TAcousticProfile;
+
+function DefaultAcousticProfile: TAcousticProfile;
+procedure ValidateAcousticProfile(const AProfile: TAcousticProfile);
+{ Measures deterministic spectral, spatial, saturation, transient, and sub-beat
+  modulation features from any mono or stereo recording slice at 8..192 kHz.
+  ATempoMicroseconds supplies the beat period (e.g. 500000 = 120 BPM) for
+  phase-invariant 8th- and 16th-note modulation coherence checks. }
+function MeasureAcousticProfile(const AClip: TAudioClip;
+  const ATempoMicroseconds: Integer;
+  const AProgress: TWorkProgressCallback = nil): TAcousticProfile;
+{ Weighted average across multiple windows/clips (positive weights only).
+  Silent/invalid entries are skipped; returns DefaultAcousticProfile if none. }
+function BlendAcousticProfiles(const AProfiles: TAcousticProfiles;
+  const AWeights: array of Double): TAcousticProfile;
+function AcousticProfileSummary(const AProfile: TAcousticProfile): String;
+
+implementation
+
+uses
+  SysUtils,
+  Math,
+  pythian.fourier;
+
+function Clamp01(const AValue: Double): Double;
+begin
+  if AValue <= 0.0 then Result := 0.0
+  else if AValue >= 1.0 then Result := 1.0
+  else Result := AValue;
+end;
+
+function DefaultAcousticProfile: TAcousticProfile;
+begin
+  Result := Default(TAcousticProfile);
+  Result.Valid := False;
+  Result.Version := AcousticProfileVersion;
+  Result.Brightness01 := 0.50;
+  Result.SubWeight01 := 0.45;
+  Result.SpaceTail01 := 0.45;
+  Result.StereoWidth01 := 0.50;
+  Result.Grit01 := 0.30;
+  Result.Punch01 := 0.50;
+  Result.SubBeatDrive01 := 0.25;
+  Result.BassPulse01 := 0.35;
+  Result.PulseSubdivision := 2;
+  Result.SpectralCentroidHz := 1400.0;
+  Result.Rolloff85Hz := 2800.0;
+end;
+
+procedure ValidateAcousticProfile(const AProfile: TAcousticProfile);
+  procedure Check01(const AVal: Double; const AName: String);
+  begin
+    RequireFinite(AVal, AName);
+    if (AVal < 0.0) or (AVal > 1.0) then
+      raise EAudio.Create(AName + ' must be within 0..1');
+  end;
+begin
+  if AProfile.Version <> AcousticProfileVersion then
+    raise EAudio.Create('Unsupported acoustic profile version');
+  Check01(AProfile.Brightness01, 'Brightness01');
+  Check01(AProfile.SubWeight01, 'SubWeight01');
+  Check01(AProfile.SpaceTail01, 'SpaceTail01');
+  Check01(AProfile.StereoWidth01, 'StereoWidth01');
+  Check01(AProfile.Grit01, 'Grit01');
+  Check01(AProfile.Punch01, 'Punch01');
+  Check01(AProfile.SubBeatDrive01, 'SubBeatDrive01');
+  Check01(AProfile.BassPulse01, 'BassPulse01');
+  if not (AProfile.PulseSubdivision in [1, 2, 4]) then
+    raise EAudio.Create('PulseSubdivision must be 1, 2, or 4');
+  RequireFinite(AProfile.SpectralCentroidHz, 'SpectralCentroidHz');
+  RequireFinite(AProfile.Rolloff85Hz, 'Rolloff85Hz');
+  RequireFinite(AProfile.EighthCoherence, 'EighthCoherence');
+  RequireFinite(AProfile.SixteenthCoherence, 'SixteenthCoherence');
+  RequireFinite(AProfile.BassEighthCoherence, 'BassEighthCoherence');
+  if (AProfile.SpectralCentroidHz < 0.0) or (AProfile.Rolloff85Hz < 0.0) then
+    raise EAudio.Create('Spectral profile frequencies must be nonnegative');
+end;
+
+procedure SortDoubles(var AValues: array of Double; const ACount: Integer);
+var
+  I, J, LGap: Integer;
+  LTmp: Double;
+begin
+  LGap := ACount div 2;
+  while LGap > 0 do
+  begin
+    for I := LGap to ACount - 1 do
+    begin
+      LTmp := AValues[I];
+      J := I;
+      while (J >= LGap) and (AValues[J - LGap] > LTmp) do
+      begin
+        AValues[J] := AValues[J - LGap];
+        Dec(J, LGap);
+      end;
+      AValues[J] := LTmp;
+    end;
+    LGap := LGap div 2;
+  end;
+end;
+
+function PercentileSorted(const ASorted: array of Double; const ACount: Integer;
+  const AFraction: Double): Double;
+var
+  LPos: Double;
+  LIdx: Integer;
+  LFrac: Double;
+begin
+  if ACount <= 0 then Exit(0.0);
+  if ACount = 1 then Exit(ASorted[0]);
+  LPos := Clamp01(AFraction) * (ACount - 1);
+  LIdx := Trunc(LPos);
+  if LIdx >= ACount - 1 then Exit(ASorted[ACount - 1]);
+  LFrac := LPos - LIdx;
+  Result := ASorted[LIdx] * (1.0 - LFrac) + ASorted[LIdx + 1] * LFrac;
+end;
+
+{ Phase-invariant modulation energy of a mean-removed nonnegative envelope/flux
+  series at frequency AFreqHz, normalized as fraction of total AC variance (0..1),
+  completely invariant to clip duration ACount. }
+function ModulationEnergyAt(const ASeries: array of Double; const ACount: Integer;
+  const AEnvRateHz, AFreqHz: Double): Double;
+var
+  I: Integer;
+  LMean, LVar, LVal, LW, LSumCos, LSumSin: Double;
+begin
+  Result := 0.0;
+  if (ACount < 16) or (AFreqHz <= 0.1) or (AFreqHz >= AEnvRateHz * 0.48) then Exit;
+  LMean := 0.0;
+  for I := 0 to ACount - 1 do
+    LMean := LMean + ASeries[I];
+  LMean := LMean / ACount;
+
+  LVar := 0.0;
+  LSumCos := 0.0;
+  LSumSin := 0.0;
+  LW := 2.0 * Pi * AFreqHz / AEnvRateHz;
+  for I := 0 to ACount - 1 do
+  begin
+    LVal := ASeries[I] - LMean;
+    LVar := LVar + LVal * LVal;
+    LSumCos := LSumCos + LVal * Cos(LW * I);
+    LSumSin := LSumSin + LVal * Sin(LW * I);
+  end;
+  if LVar <= 1E-12 then Exit(0.0);
+  { For a pure cosine of amplitude A: Sum(Val^2) = N*A^2/2, SumCos = N*A/2 ->
+    2 * (SumCos^2 + SumSin^2) / (N * LVar) = 1.0 exactly, independent of N. }
+  Result := Clamp01(2.0 * (LSumCos * LSumCos + LSumSin * LSumSin) / (ACount * LVar));
+end;
+
+{ Searches ±3.2% around target modulation frequency to accommodate small tempo
+  rounding between beat-grid estimation and true recording clock. }
+function LocalPeakModulation(const ASeries: array of Double; const ACount: Integer;
+  const AEnvRateHz, ATargetHz: Double): Double;
+const
+  COffsets: array[0..4] of Double = (-0.032, -0.016, 0.0, 0.016, 0.032);
+var
+  K: Integer;
+  LProbe: Double;
+begin
+  Result := 0.0;
+  for K := 0 to High(COffsets) do
+  begin
+    LProbe := ModulationEnergyAt(ASeries, ACount, AEnvRateHz, ATargetHz * (1.0 + COffsets[K]));
+    if LProbe > Result then Result := LProbe;
+  end;
+end;
+
+{ Computes length-invariant on-grid vs off-grid modulation prominence for a target
+  beat multiple (e.g. 2x = 8th, 4x = 16th). Scales prominence by absolute periodic
+  power fraction so weak coincidental ripples stay near 0 while true grooves soar. }
+function SubdivisionCoherence(const ASeries: array of Double; const ACount: Integer;
+  const AEnvRateHz, ABeatHz, AMult: Double): Double;
+var
+  LOnGrid, LOff1, LOff2, LOff3, LBase, LNoiseFloor: Double;
+begin
+  if (ACount < 24) or (ABeatHz <= 0.3) then Exit(0.0);
+  if ABeatHz * AMult >= AEnvRateHz * 0.46 then Exit(0.0);
+  LOnGrid := LocalPeakModulation(ASeries, ACount, AEnvRateHz, ABeatHz * AMult);
+  LOff1 := ModulationEnergyAt(ASeries, ACount, AEnvRateHz, ABeatHz * (AMult * 0.77));
+  LOff2 := ModulationEnergyAt(ASeries, ACount, AEnvRateHz, ABeatHz * (AMult * 0.87));
+  LOff3 := ModulationEnergyAt(ASeries, ACount, AEnvRateHz,
+    Min(AEnvRateHz * 0.45, ABeatHz * (AMult * 1.15)));
+  LNoiseFloor := 4.0 / Max(32, ACount);
+  LBase := Max(LNoiseFloor, (LOff1 + LOff2 + LOff3) / 3.0);
+  { Require meaningful absolute periodic power fraction (> ~3..8% of AC variance)
+    AND strong on-grid vs off-grid ratio }
+  Result := (LOnGrid / LBase) * Clamp01(LOnGrid / 0.045);
+end;
+
+function MeasureAcousticProfile(const AClip: TAudioClip;
+  const ATempoMicroseconds: Integer;
+  const AProgress: TWorkProgressCallback): TAcousticProfile;
+var
+  LSr, LCh, LFrames, LWin, LHop, LHalf, LNumHops: Integer;
+  LHann: array of Double;
+  LRe, LIm, LPrevMag: TFourierValues;
+  LAvgSpecMag: array of Double;
+  LBassEnv, LMidEnv, LMidFlux, LFullFlux, LFullRms: array of Double;
+  LFlatnessVals, LActiveMidEnv, LActiveFlux, LCrestVals: array of Double;
+  LFrameIdx, H, I, B, LActiveCount, LCrestCount: Integer;
+  LLeft, LRight, LMono, LMidS, LSideS: Double;
+  LMidEnergy, LSideEnergy, LTotalAbsPeak, LTotalSq: Double;
+  LFramePeak, LFrameSq, LFrameRms: Double;
+  LSubPow, LLowBodyPow, LMidPow, LHighMidPow, LAirPow: Double;
+  LSubRms, LLowBodyRms, LMidRms, LHighMidRms, LAirRms, LBandTotalRms: Double;
+  LFreq, LBinHz, LPow, LMag, LFrameMagSum, LFrameCentroidNum: Double;
+  LUpperMagSum, LUpperCentroidNum: Double;
+  LWeightSum, LCentroidSum, LUpperCentSum: Double;
+  LBassPowF, LMidPowF, LMidFluxF, LFullFluxF, LMidMagSum, LFullMagSum: Double;
+  LGeoLogSum, LArithSum, LFlatCount: Double;
+  LSubRatio, LUpperRatio, LSpecCum, LSpecTotMag, LRolloff85, LMeanCentroid, LUpperCentroid: Double;
+  LSideRatio, LMedFlatness, LMedCrest, LFluxMed, LFluxP95, LP20Mid, LP85Mid: Double;
+  LTailSum, LPeakAfter, LTailRatio: Double;
+  LTailCount, LOffset200, LOffset320: Integer;
+  LBeatHz, LEnvRateHz: Double;
+  LCoh2Mid, LCoh4Mid, LCoh2Bass, LCoh4Env: Double;
+  LSubBeatScore, LBassPulseScore: Double;
+  LBrightNorm, LRolloffNorm, LCentroidNorm: Double;
+  LGritFlat, LGritDens, LGritComp: Double;
+  LPunchFlux, LPunchCrest: Double;
+  LSpaceFloor, LSpaceTail, LSpaceWidth: Double;
+begin
+  Result := DefaultAcousticProfile;
+  if AClip = nil then
+    raise EAudio.Create('Acoustic profile measurement requires audio');
+  LSr := AClip.SampleRate;
+  LCh := AClip.Channels;
+  LFrames := AClip.FrameCount;
+  if (LSr < 8000) or (LSr > 192000) or not (LCh in [1, 2]) or (LFrames < 1) then
+    raise EAudio.Create('Acoustic profile supports mono/stereo audio at 8..192 kHz');
+  if (ATempoMicroseconds < 200000) or (ATempoMicroseconds > 2000000) then
+    raise EAudio.Create('Acoustic profile tempo must be 30..300 BPM');
+
+  { Choose window ~32..43 ms and hop ~16..21 ms (~46..62 Hz envelope rate) so
+    even 16th-note modulation at 160 BPM (10.7 Hz) sits comfortably below Nyquist. }
+  if LSr > 32000 then
+    LWin := 2048
+  else if LSr > 16000 then
+    LWin := 1024
+  else
+    LWin := 512;
+  LHop := LWin div 2;
+  if LFrames < LWin then Exit;
+
+  LHalf := LWin div 2;
+  LBinHz := LSr / LWin;
+  LEnvRateHz := LSr / LHop;
+  LBeatHz := 1000000.0 / ATempoMicroseconds;
+  LNumHops := (LFrames - LWin) div LHop + 1;
+  if LNumHops < 4 then Exit;
+
+  ReportWork(AProgress, 'acoustic_profile_measure', wuItems, 0, LNumHops);
+
+  { 1. Stereo Mid-Side width & global RMS pass }
+  LMidEnergy := 0.0;
+  LSideEnergy := 0.0;
+  LTotalSq := 0.0;
+  LTotalAbsPeak := 0.0;
+  for I := 0 to LFrames - 1 do
+  begin
+    LLeft := AClip.SampleAt(I, 0);
+    if LCh = 2 then
+    begin
+      LRight := AClip.SampleAt(I, 1);
+      LMidS := 0.5 * (LLeft + LRight);
+      LSideS := 0.5 * (LLeft - LRight);
+      LMidEnergy := LMidEnergy + LMidS * LMidS;
+      LSideEnergy := LSideEnergy + LSideS * LSideS;
+      LMono := LMidS;
+    end
+    else
+      LMono := LLeft;
+    LTotalSq := LTotalSq + LMono * LMono;
+    if Abs(LMono) > LTotalAbsPeak then LTotalAbsPeak := Abs(LMono);
+  end;
+  if (LTotalSq / LFrames) < 1E-10 then
+    Exit; // Silence -> Valid remains False
+
+  if LCh = 2 then
+  begin
+    LSideRatio := Sqrt(LSideEnergy / Max(1E-12, LMidEnergy + LSideEnergy));
+    Result.StereoWidth01 := Clamp01(LSideRatio / 0.50);
+  end
+  else
+    Result.StereoWidth01 := 0.50;
+
+  { 2. Precompute Hann window and allocate FFT / time-series buffers }
+  SetLength(LHann, LWin);
+  for I := 0 to LWin - 1 do
+    LHann[I] := PeriodicHannWeight(I, LWin);
+
+  SetLength(LRe, LWin);
+  SetLength(LIm, LWin);
+  SetLength(LPrevMag, LHalf + 1);
+  SetLength(LAvgSpecMag, LHalf + 1);
+  for B := 0 to LHalf do
+  begin
+    LPrevMag[B] := 0.0;
+    LAvgSpecMag[B] := 0.0;
+  end;
+
+  SetLength(LBassEnv, LNumHops);
+  SetLength(LMidEnv, LNumHops);
+  SetLength(LMidFlux, LNumHops);
+  SetLength(LFullFlux, LNumHops);
+  SetLength(LFullRms, LNumHops);
+  SetLength(LFlatnessVals, LNumHops);
+  SetLength(LActiveMidEnv, LNumHops);
+  SetLength(LActiveFlux, LNumHops);
+  SetLength(LCrestVals, LNumHops);
+
+  LSubPow := 0.0;
+  LLowBodyPow := 0.0;
+  LMidPow := 0.0;
+  LHighMidPow := 0.0;
+  LAirPow := 0.0;
+  LCentroidSum := 0.0;
+  LUpperCentSum := 0.0;
+  LWeightSum := 0.0;
+  LActiveCount := 0;
+  LCrestCount := 0;
+
+  { 3. STFT frame loop }
+  for H := 0 to LNumHops - 1 do
+  begin
+    if (H and 63) = 0 then
+      ReportWork(AProgress, 'acoustic_profile_measure', wuItems, H, LNumHops);
+    LFrameIdx := H * LHop;
+    LFrameSq := 0.0;
+    LFramePeak := 0.0;
+    for I := 0 to LWin - 1 do
+    begin
+      if LCh = 2 then
+        LMono := 0.5 * (AClip.SampleAt(LFrameIdx + I, 0) + AClip.SampleAt(LFrameIdx + I, 1))
+      else
+        LMono := AClip.SampleAt(LFrameIdx + I, 0);
+      LFrameSq := LFrameSq + LMono * LMono;
+      if Abs(LMono) > LFramePeak then LFramePeak := Abs(LMono);
+      LRe[I] := LMono * LHann[I];
+      LIm[I] := 0.0;
+    end;
+    LFrameRms := Sqrt(LFrameSq / LWin);
+    LFullRms[H] := LFrameRms;
+
+    Fourier(LRe, LIm, False);
+
+    LBassPowF := 0.0;
+    LMidPowF := 0.0;
+    LMidFluxF := 0.0;
+    LFullFluxF := 0.0;
+    LMidMagSum := 0.0;
+    LFullMagSum := 0.0;
+    LFrameMagSum := 0.0;
+    LFrameCentroidNum := 0.0;
+    LUpperMagSum := 0.0;
+    LUpperCentroidNum := 0.0;
+    LGeoLogSum := 0.0;
+    LArithSum := 0.0;
+    LFlatCount := 0.0;
+
+    for B := 1 to LHalf do
+    begin
+      LFreq := B * LBinHz;
+      LPow := LRe[B] * LRe[B] + LIm[B] * LIm[B];
+      LMag := Sqrt(LPow);
+
+      if LFreq <= 10000.0 then
+      begin
+        LAvgSpecMag[B] := LAvgSpecMag[B] + LMag;
+        LFrameMagSum := LFrameMagSum + LMag;
+        LFrameCentroidNum := LFrameCentroidNum + LFreq * LMag;
+        LFullMagSum := LFullMagSum + LMag;
+        if LFreq >= 180.0 then
+        begin
+          LUpperMagSum := LUpperMagSum + LMag;
+          LUpperCentroidNum := LUpperCentroidNum + LFreq * LMag;
+        end;
+        if (H > 0) and (LMag > LPrevMag[B]) then
+          LFullFluxF := LFullFluxF + (LMag - LPrevMag[B]);
+      end;
+
+      if (LFreq >= 30.0) and (LFreq < 140.0) then
+        LSubPow := LSubPow + LPow
+      else if (LFreq >= 140.0) and (LFreq < 450.0) then
+        LLowBodyPow := LLowBodyPow + LPow
+      else if (LFreq >= 450.0) and (LFreq < 1800.0) then
+        LMidPow := LMidPow + LPow
+      else if (LFreq >= 1800.0) and (LFreq < 5000.0) then
+        LHighMidPow := LHighMidPow + LPow
+      else if (LFreq >= 5000.0) and (LFreq <= 10000.0) then
+        LAirPow := LAirPow + LPow;
+
+      if (LFreq >= 40.0) and (LFreq <= 220.0) then
+        LBassPowF := LBassPowF + LPow;
+
+      { Keep melodic arp/chord flux strictly in 280..2400 Hz so 3.5..10 kHz
+        hi-hats and cymbals do not trigger false 16th-note arpeggio detection. }
+      if (LFreq >= 280.0) and (LFreq <= 2400.0) then
+      begin
+        LMidPowF := LMidPowF + LPow;
+        LMidMagSum := LMidMagSum + LMag;
+        if (H > 0) and (LMag > LPrevMag[B]) then
+          LMidFluxF := LMidFluxF + (LMag - LPrevMag[B]);
+      end;
+
+      { Magnitude spectral flatness in 400..4500 Hz separates saturated fuzz/rock
+        distortion from clean harmonic synth tones. }
+      if (LFreq >= 400.0) and (LFreq <= 4500.0) then
+      begin
+        LGeoLogSum := LGeoLogSum + Ln(LMag + 1E-9);
+        LArithSum := LArithSum + LMag;
+        LFlatCount := LFlatCount + 1.0;
+      end;
+
+      LPrevMag[B] := LMag;
+    end;
+
+    LBassEnv[H] := Sqrt(LBassPowF);
+    LMidEnv[H] := Sqrt(LMidPowF);
+    if LMidMagSum > 1E-9 then
+      LMidFlux[H] := LMidFluxF / LMidMagSum
+    else
+      LMidFlux[H] := 0.0;
+    if LFullMagSum > 1E-9 then
+      LFullFlux[H] := LFullFluxF / LFullMagSum
+    else
+      LFullFlux[H] := 0.0;
+
+    if LFrameRms > 0.002 then
+    begin
+      if LFrameMagSum > 1E-9 then
+      begin
+        LCentroidSum := LCentroidSum + (LFrameCentroidNum / LFrameMagSum) * LFrameRms;
+        if LUpperMagSum > 1E-9 then
+          LUpperCentSum := LUpperCentSum + (LUpperCentroidNum / LUpperMagSum) * LFrameRms
+        else
+          LUpperCentSum := LUpperCentSum + 300.0 * LFrameRms;
+        LWeightSum := LWeightSum + LFrameRms;
+      end;
+      LActiveMidEnv[LActiveCount] := LMidEnv[H];
+      LActiveFlux[LActiveCount] := LFullFlux[H];
+      if (LFlatCount > 0.5) and (LArithSum > 1E-9) then
+        LFlatnessVals[LActiveCount] := Clamp01(Exp(LGeoLogSum / LFlatCount) / (LArithSum / LFlatCount))
+      else
+        LFlatnessVals[LActiveCount] := 0.0;
+      Inc(LActiveCount);
+
+      if LFrameRms > 0.005 then
+      begin
+        LCrestVals[LCrestCount] := LFramePeak / LFrameRms;
+        Inc(LCrestCount);
+      end;
+    end;
+  end;
+
+  if LActiveCount < 4 then Exit;
+
+  { 4. Perceptual Band-RMS Spectral Balance, Centroid, and 85% Magnitude Rolloff }
+  LSubRms := Sqrt(Max(0.0, LSubPow));
+  LLowBodyRms := Sqrt(Max(0.0, LLowBodyPow));
+  LMidRms := Sqrt(Max(0.0, LMidPow));
+  LHighMidRms := Sqrt(Max(0.0, LHighMidPow));
+  LAirRms := Sqrt(Max(0.0, LAirPow));
+  LBandTotalRms := Max(1E-12, LSubRms + LLowBodyRms + LMidRms + LHighMidRms + LAirRms);
+  LSubRatio := LSubRms / LBandTotalRms;
+  { Evaluate upper-band brightness strictly above sub-bass (140..10000 Hz) so a
+    sub-heavy bright synthwave mix is not falsely labeled dark. }
+  LUpperRatio := (LHighMidRms + LAirRms) /
+    Max(1E-12, LLowBodyRms + LMidRms + LHighMidRms + LAirRms);
+
+  LSpecCum := 0.0;
+  LSpecTotMag := 0.0;
+  for B := 1 to LHalf do
+    if (B * LBinHz >= 180.0) and (B * LBinHz <= 10000.0) then
+      LSpecTotMag := LSpecTotMag + LAvgSpecMag[B];
+  LRolloff85 := 1200.0;
+  if LSpecTotMag > 1E-12 then
+  begin
+    for B := 1 to LHalf do
+    begin
+      if B * LBinHz < 180.0 then Continue;
+      if B * LBinHz > 10000.0 then Break;
+      LSpecCum := LSpecCum + LAvgSpecMag[B];
+      if LSpecCum >= LSpecTotMag * 0.85 then
+      begin
+        LRolloff85 := B * LBinHz;
+        Break;
+      end;
+    end;
+  end;
+  if LWeightSum > 1E-12 then
+  begin
+    LMeanCentroid := LCentroidSum / LWeightSum;
+    LUpperCentroid := LUpperCentSum / LWeightSum;
+  end
+  else
+  begin
+    LMeanCentroid := 1200.0;
+    LUpperCentroid := 1400.0;
+  end;
+
+  Result.SpectralCentroidHz := LMeanCentroid;
+  Result.Rolloff85Hz := LRolloff85;
+
+  { SubWeight01 using band RMS (pink-spectrum resilient): 0.16 thin -> 0.56 sub-heavy }
+  Result.SubWeight01 := Clamp01((LSubRatio - 0.16) / 0.40);
+
+  { Brightness01: sub-independent upper-band presence + 85% rolloff + upper centroid }
+  LBrightNorm := Clamp01((LUpperRatio - 0.06) / 0.42);
+  LRolloffNorm := Clamp01((LRolloff85 - 1100.0) / 4800.0);
+  LCentroidNorm := Clamp01((LUpperCentroid - 950.0) / 2600.0);
+  Result.Brightness01 := Clamp01(0.42 * LBrightNorm + 0.33 * LRolloffNorm + 0.25 * LCentroidNorm);
+
+  { 5. Sort active distributions for robust percentiles (outlier-proof) }
+  SortDoubles(LActiveMidEnv, LActiveCount);
+  SortDoubles(LActiveFlux, LActiveCount);
+  SortDoubles(LFlatnessVals, LActiveCount);
+  if LCrestCount > 0 then
+    SortDoubles(LCrestVals, LCrestCount);
+
+  LMedFlatness := PercentileSorted(LFlatnessVals, LActiveCount, 0.50);
+  if LCrestCount > 0 then
+    LMedCrest := PercentileSorted(LCrestVals, LCrestCount, 0.50)
+  else
+    LMedCrest := 3.0;
+  LFluxMed := Max(1E-6, PercentileSorted(LActiveFlux, LActiveCount, 0.50));
+  LFluxP95 := PercentileSorted(LActiveFlux, LActiveCount, 0.95);
+  LP20Mid := PercentileSorted(LActiveMidEnv, LActiveCount, 0.20);
+  LP85Mid := Max(1E-6, PercentileSorted(LActiveMidEnv, LActiveCount, 0.85));
+
+  { 6. Grit01: magnitude flatness (distortion fill) + mid-high wall density + crest compression }
+  LGritFlat := Clamp01((LMedFlatness - 0.26) / 0.36);
+  LGritDens := Clamp01(((LMidRms + LHighMidRms) / LBandTotalRms - 0.24) / 0.34);
+  LGritComp := Clamp01((3.5 - LMedCrest) / 1.7);
+  Result.Grit01 := Clamp01(0.45 * LGritFlat + 0.35 * LGritDens + 0.20 * LGritComp);
+
+  { 7. Punch01: onset sharpness (P95 flux / median flux + transient crest headroom) }
+  LPunchFlux := Clamp01((LFluxP95 / LFluxMed - 1.55) / 3.2);
+  LPunchCrest := Clamp01((LMedCrest - 1.7) / 2.6);
+  Result.Punch01 := Clamp01(0.72 * LPunchFlux + 0.28 * LPunchCrest);
+
+  { 8. SpaceTail01: inter-onset sustained reverb floor + post-onset tail retention + stereo bloom }
+  LOffset200 := Max(2, Round(0.20 * LEnvRateHz));
+  LOffset320 := Max(LOffset200 + 1, Round(0.32 * LEnvRateHz));
+  LTailSum := 0.0;
+  LTailCount := 0;
+  for H := 2 to LNumHops - LOffset320 - 1 do
+  begin
+    if (LMidFlux[H] > LMidFlux[H - 1]) and (LMidFlux[H] >= LMidFlux[H + 1]) and
+       (LMidFlux[H] >= LFluxP95 * 0.55) and (LMidEnv[H] > LP20Mid * 0.8) then
+    begin
+      LPeakAfter := Max(LMidEnv[H], LMidEnv[H + 1]);
+      if LPeakAfter > 1E-6 then
+      begin
+        LTailRatio := Clamp01(0.5 * (LMidEnv[H + LOffset200] + LMidEnv[H + LOffset320]) / LPeakAfter);
+        LTailSum := LTailSum + LTailRatio;
+        Inc(LTailCount);
+      end;
+    end;
+  end;
+  if LTailCount >= 3 then
+    LSpaceTail := Clamp01(((LTailSum / LTailCount) - 0.32) / 0.55)
+  else
+    LSpaceTail := Clamp01((LP20Mid / LP85Mid - 0.25) / 0.55);
+
+  LSpaceFloor := Clamp01((LP20Mid / LP85Mid - 0.22) / 0.58);
+  LSpaceWidth := Result.StereoWidth01;
+  { Penalize raw fuzzy distortion masquerading as reverb tail }
+  Result.SpaceTail01 := Clamp01(
+    (0.45 * LSpaceTail + 0.35 * LSpaceFloor + 0.20 * LSpaceWidth) *
+    (1.0 - 0.45 * Max(0.0, Result.Grit01 - 0.42)));
+
+  { 9. Sub-Beat Pulse & Arpeggio Modulation Coherence (2x = 8th, 4x = 16th) }
+  LCoh2Mid := SubdivisionCoherence(LMidFlux, LNumHops, LEnvRateHz, LBeatHz, 2.0);
+  LCoh4Mid := SubdivisionCoherence(LMidFlux, LNumHops, LEnvRateHz, LBeatHz, 4.0);
+  LCoh4Env := SubdivisionCoherence(LMidEnv, LNumHops, LEnvRateHz, LBeatHz, 4.0);
+  LCoh2Bass := SubdivisionCoherence(LBassEnv, LNumHops, LEnvRateHz, LBeatHz, 2.0);
+
+  Result.EighthCoherence := LCoh2Mid;
+  Result.SixteenthCoherence := Max(LCoh4Mid, LCoh4Env * 0.85);
+  Result.BassEighthCoherence := LCoh2Bass;
+
+  { Scale length-invariant coherence SNR smoothly without early saturation }
+  LSubBeatScore := Clamp01((Result.SixteenthCoherence - 2.5) / 36.0);
+  LSubBeatScore := Max(LSubBeatScore, Clamp01((LCoh2Mid - 2.0) / 14.0) * 0.48);
+  Result.SubBeatDrive01 := Clamp01(LSubBeatScore);
+
+  LBassPulseScore := Clamp01((LCoh2Bass - 2.0) / 30.0);
+  Result.BassPulse01 := Clamp01(LBassPulseScore);
+
+  if (Result.SixteenthCoherence >= 16.0) and (Result.SubBeatDrive01 >= 0.38) then
+    Result.PulseSubdivision := 4
+  else if (Result.EighthCoherence >= 2.2) or (Result.BassEighthCoherence >= 5.0) or
+          (Result.BassPulse01 >= 0.25) then
+    Result.PulseSubdivision := 2
+  else
+    Result.PulseSubdivision := 1;
+
+  Result.Valid := True;
+  ValidateAcousticProfile(Result);
+  ReportWork(AProgress, 'acoustic_profile_measure', wuItems, LNumHops, LNumHops);
+end;
+
+function BlendAcousticProfiles(const AProfiles: TAcousticProfiles;
+  const AWeights: array of Double): TAcousticProfile;
+var
+  I: Integer;
+  LW, LSumW: Double;
+  LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP: Double;
+  LCent, LRoll, LC2, LC4, LCB2: Double;
+begin
+  Result := DefaultAcousticProfile;
+  if Length(AProfiles) = 0 then Exit;
+  LSumW := 0.0;
+  LB := 0.0; LSub := 0.0; LSpace := 0.0; LWidth := 0.0;
+  LGrit := 0.0; LPunch := 0.0; LDrive := 0.0; LBassP := 0.0;
+  LCent := 0.0; LRoll := 0.0; LC2 := 0.0; LC4 := 0.0; LCB2 := 0.0;
+
+  for I := 0 to High(AProfiles) do
+  begin
+    if not AProfiles[I].Valid then Continue;
+    if I <= High(AWeights) then
+      LW := AWeights[I]
+    else
+      LW := 1.0;
+    if LW <= 0.0 then Continue;
+    LSumW := LSumW + LW;
+    LB := LB + AProfiles[I].Brightness01 * LW;
+    LSub := LSub + AProfiles[I].SubWeight01 * LW;
+    LSpace := LSpace + AProfiles[I].SpaceTail01 * LW;
+    LWidth := LWidth + AProfiles[I].StereoWidth01 * LW;
+    LGrit := LGrit + AProfiles[I].Grit01 * LW;
+    LPunch := LPunch + AProfiles[I].Punch01 * LW;
+    LDrive := LDrive + AProfiles[I].SubBeatDrive01 * LW;
+    LBassP := LBassP + AProfiles[I].BassPulse01 * LW;
+    LCent := LCent + AProfiles[I].SpectralCentroidHz * LW;
+    LRoll := LRoll + AProfiles[I].Rolloff85Hz * LW;
+    LC2 := LC2 + AProfiles[I].EighthCoherence * LW;
+    LC4 := LC4 + AProfiles[I].SixteenthCoherence * LW;
+    LCB2 := LCB2 + AProfiles[I].BassEighthCoherence * LW;
+  end;
+
+  if LSumW <= 1E-12 then Exit;
+  Result.Valid := True;
+  Result.Version := AcousticProfileVersion;
+  Result.Brightness01 := Clamp01(LB / LSumW);
+  Result.SubWeight01 := Clamp01(LSub / LSumW);
+  Result.SpaceTail01 := Clamp01(LSpace / LSumW);
+  Result.StereoWidth01 := Clamp01(LWidth / LSumW);
+  Result.Grit01 := Clamp01(LGrit / LSumW);
+  Result.Punch01 := Clamp01(LPunch / LSumW);
+  Result.SubBeatDrive01 := Clamp01(LDrive / LSumW);
+  Result.BassPulse01 := Clamp01(LBassP / LSumW);
+  Result.SpectralCentroidHz := LCent / LSumW;
+  Result.Rolloff85Hz := LRoll / LSumW;
+  Result.EighthCoherence := LC2 / LSumW;
+  Result.SixteenthCoherence := LC4 / LSumW;
+  Result.BassEighthCoherence := LCB2 / LSumW;
+
+  if (Result.SixteenthCoherence >= 16.0) and (Result.SubBeatDrive01 >= 0.38) then
+    Result.PulseSubdivision := 4
+  else if (Result.EighthCoherence >= 2.2) or (Result.BassEighthCoherence >= 5.0) or
+          (Result.BassPulse01 >= 0.25) then
+    Result.PulseSubdivision := 2
+  else
+    Result.PulseSubdivision := 1;
+  ValidateAcousticProfile(Result);
+end;
+
+function AcousticProfileSummary(const AProfile: TAcousticProfile): String;
+var
+  LTone, LSpace, LDrive: String;
+begin
+  if not AProfile.Valid then
+    Exit('No acoustic profile measured (authored or silent source)');
+  if AProfile.Brightness01 >= 0.62 then LTone := 'bright'
+  else if AProfile.Brightness01 <= 0.36 then LTone := 'dark'
+  else LTone := 'warm';
+  if AProfile.Grit01 >= 0.55 then LTone := LTone + '/gritty'
+  else if AProfile.SubWeight01 >= 0.58 then LTone := LTone + '/sub-heavy';
+
+  if AProfile.SpaceTail01 >= 0.62 then LSpace := 'cavernous space'
+  else if AProfile.SpaceTail01 <= 0.38 then LSpace := 'tight dry room'
+  else LSpace := 'medium space';
+
+  case AProfile.PulseSubdivision of
+    4: LDrive := '16th sub-beat drive';
+    2: LDrive := '8th groove pulse';
+  else
+    LDrive := 'open sustained pulse';
+  end;
+
+  Result := Format('%s | %s | %s (B:%d%% Sub:%d%% Sp:%d%% Grit:%d%% Drive:%d%% BassP:%d%%)',
+    [LTone, LSpace, LDrive,
+     Round(AProfile.Brightness01 * 100),
+     Round(AProfile.SubWeight01 * 100),
+     Round(AProfile.SpaceTail01 * 100),
+     Round(AProfile.Grit01 * 100),
+     Round(AProfile.SubBeatDrive01 * 100),
+     Round(AProfile.BassPulse01 * 100)]);
+end;
+
+end.

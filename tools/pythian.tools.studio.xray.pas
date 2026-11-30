@@ -1291,6 +1291,25 @@ begin
     end;
     Result.Add('wfc_graph', LGraph);
 
+    // 3b. Source Pure-DSP Acoustic Profile & Linked Multi-Graph Production (Graph 2)
+    if (LResults <> nil) and (LResults.Find('acoustic_profile') <> nil) and
+      (LResults.Find('acoustic_profile').JSONType = jtObject) then
+      Result.Add('acoustic_profile', LResults.Objects['acoustic_profile'].Clone)
+    else if (LResults <> nil) and (LResults.Find('playlist_learning') <> nil) and
+      (LResults.Objects['playlist_learning'].Find('acoustic_profile') <> nil) and
+      (LResults.Objects['playlist_learning'].Find('acoustic_profile').JSONType = jtObject) then
+      Result.Add('acoustic_profile', LResults.Objects['playlist_learning'].Objects['acoustic_profile'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('acoustic_profile') <> nil) and
+      (LStreamObj.Find('acoustic_profile').JSONType = jtObject) then
+      Result.Add('acoustic_profile', LStreamObj.Objects['acoustic_profile'].Clone);
+
+    if (LResults <> nil) and (LResults.Find('production_graph') <> nil) and
+      (LResults.Find('production_graph').JSONType = jtObject) then
+      Result.Add('production_graph', LResults.Objects['production_graph'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('production_graph') <> nil) and
+      (LStreamObj.Find('production_graph').JSONType = jtObject) then
+      Result.Add('production_graph', LStreamObj.Objects['production_graph'].Clone);
+
     // 4. Stage 3 — Parts / Performance Summary
     LPartsArr := TJSONArray.Create;
     for I := 0 to 5 do

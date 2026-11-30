@@ -1,0 +1,568 @@
+(*
+MIT License
+
+Copyright (c) 2026 mr-highball
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*)
+
+unit pythian.wfc.production;
+
+{$mode delphi}
+{$H+}
+
+interface
+
+uses
+  SysUtils,
+  wfc,
+  pythian.acoustic.profile;
+
+const
+  WfcProductionPlanVersion = 1;
+  WfcProductionPassCount = 2;
+  WfcProductionCellsPerBar = 8;
+  MaximumProductionBars = 256;
+
+type
+  TProductionArcKind = (
+    pakIntro,
+    pakPulse,
+    pakLift,
+    pakPeak,
+    pakDrop,
+    pakResolve
+  );
+
+  TProductionBassStyle = (
+    pbsSustain,
+    pbsEighthDrive,
+    pbsOctavePump,
+    pbsSyncopated
+  );
+
+  TProductionArpStyle = (
+    pasOff,
+    pasEighthChime,
+    pasSixteenthUp,
+    pasSixteenthUpDown,
+    pasGatedPad
+  );
+
+  TProductionTextureKind = (
+    ptkOpenWash,
+    ptkWarmPocket,
+    ptkEighthDrive,
+    ptkOctavePump,
+    ptkChimeEighth,
+    ptkArp16Up,
+    ptkArp16UpDown,
+    ptkGatedPulse
+  );
+
+  TProductionBarPlan = record
+    BarIndex: Integer;
+    Arc: TProductionArcKind;
+    ArcToken: String;
+    Texture: TProductionTextureKind;
+    TextureToken: String;
+    BassStyle: TProductionBassStyle;
+    ArpStyle: TProductionArpStyle;
+    DynamicPercent: Integer;
+    DrumDensityPercent: Integer;
+    ArpVelocity: Integer;
+  end;
+  TProductionBarPlans = array of TProductionBarPlan;
+
+  { Solved bar-level Linked WFC Production & Sub-Beat Texture Graph (Graph 2).
+    Operates on a coarser bar-level shape (BarCount x 1 across 2 WFC passes:
+    'macro_arc' -> 'texture') and links directly to Graph 1's 8th-note solved
+    harmony/bass/chords plus the measured TAcousticProfile at performance time. }
+  TProductionPlan = record
+    Enabled: Boolean;
+    Solved: Boolean;
+    Version: Integer;
+    Seed: TGraphSeed;
+    BarCount: Integer;
+    PassCount: Integer;
+    GraphShape: String;
+    Profile: TAcousticProfile;
+    Bars: TProductionBarPlans;
+    ArcSummary: String;
+    TextureSummary: String;
+  end;
+
+function ProductionArcToken(const AArc: TProductionArcKind): String;
+function ProductionTextureToken(const ATexture: TProductionTextureKind): String;
+function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
+function ProductionArpStyleName(const AStyle: TProductionArpStyle): String;
+function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
+
+{ Solves the 2-pass bar-level WFC production graph deterministically for
+  ABarCount bars, shaped by AProfile and seeded from ASeed. Portable native + pas2js. }
+function SolveWfcProductionPlan(const ABarCount: Integer;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed): TProductionPlan;
+
+implementation
+
+uses
+  Math;
+
+const
+  CArcTokens: array[TProductionArcKind] of String = (
+    'arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'
+  );
+
+  CTextureTokens: array[TProductionTextureKind] of String = (
+    'tex_open_wash', 'tex_warm_pocket', 'tex_eighth_drive', 'tex_octave_pump',
+    'tex_chime_eighth', 'tex_arp16_up', 'tex_arp16_updown', 'tex_gated_pulse'
+  );
+
+function ProductionArcToken(const AArc: TProductionArcKind): String;
+begin
+  Result := CArcTokens[AArc];
+end;
+
+function ProductionTextureToken(const ATexture: TProductionTextureKind): String;
+begin
+  Result := CTextureTokens[ATexture];
+end;
+
+function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
+begin
+  case AStyle of
+    pbsSustain:     Result := 'sustain';
+    pbsEighthDrive: Result := '8th-drive';
+    pbsOctavePump:  Result := 'octave-pump';
+    pbsSyncopated:  Result := 'syncopated';
+  end;
+end;
+
+function ProductionArpStyleName(const AStyle: TProductionArpStyle): String;
+begin
+  case AStyle of
+    pasOff:             Result := 'off';
+    pasEighthChime:     Result := '8th-chime';
+    pasSixteenthUp:     Result := '16th-up';
+    pasSixteenthUpDown: Result := '16th-updown';
+    pasGatedPad:        Result := 'gated-pad';
+  end;
+end;
+
+function ParseArcToken(const AToken: String): TProductionArcKind;
+var
+  A: TProductionArcKind;
+begin
+  for A := Low(TProductionArcKind) to High(TProductionArcKind) do
+    if CArcTokens[A] = AToken then Exit(A);
+  Result := pakPulse;
+end;
+
+function ParseTextureToken(const AToken: String): TProductionTextureKind;
+var
+  T: TProductionTextureKind;
+begin
+  for T := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+    if CTextureTokens[T] = AToken then Exit(T);
+  Result := ptkWarmPocket;
+end;
+
+function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
+begin
+  Result := APlan;
+  Result.Bars := Copy(APlan.Bars);
+end;
+
+procedure PopulateBarParameters(var ABar: TProductionBarPlan;
+  const AProfile: TAcousticProfile);
+begin
+  ABar.ArcToken := CArcTokens[ABar.Arc];
+  ABar.TextureToken := CTextureTokens[ABar.Texture];
+
+  case ABar.Arc of
+    pakIntro:
+    begin
+      ABar.DynamicPercent := 78;
+      ABar.DrumDensityPercent := 55;
+      ABar.ArpVelocity := 66;
+    end;
+    pakPulse:
+    begin
+      ABar.DynamicPercent := 95;
+      ABar.DrumDensityPercent := 95;
+      ABar.ArpVelocity := 76;
+    end;
+    pakLift:
+    begin
+      ABar.DynamicPercent := 104;
+      ABar.DrumDensityPercent := 100;
+      ABar.ArpVelocity := 82;
+    end;
+    pakPeak:
+    begin
+      ABar.DynamicPercent := 112;
+      ABar.DrumDensityPercent := 105;
+      ABar.ArpVelocity := 88;
+    end;
+    pakDrop:
+    begin
+      ABar.DynamicPercent := 72;
+      ABar.DrumDensityPercent := 35;
+      ABar.ArpVelocity := 64;
+    end;
+    pakResolve:
+    begin
+      ABar.DynamicPercent := 84;
+      ABar.DrumDensityPercent := 65;
+      ABar.ArpVelocity := 70;
+    end;
+  end;
+
+  case ABar.Texture of
+    ptkOpenWash:
+    begin
+      ABar.BassStyle := pbsSustain;
+      ABar.ArpStyle := pasOff;
+      ABar.DrumDensityPercent := Min(ABar.DrumDensityPercent, 60);
+    end;
+    ptkWarmPocket:
+    begin
+      ABar.BassStyle := pbsSustain;
+      ABar.ArpStyle := pasOff;
+    end;
+    ptkEighthDrive:
+    begin
+      ABar.BassStyle := pbsEighthDrive;
+      ABar.ArpStyle := pasOff;
+    end;
+    ptkOctavePump:
+    begin
+      ABar.BassStyle := pbsOctavePump;
+      ABar.ArpStyle := pasOff;
+    end;
+    ptkChimeEighth:
+    begin
+      if AProfile.Valid and (AProfile.BassPulse01 >= 0.45) then
+        ABar.BassStyle := pbsEighthDrive
+      else
+        ABar.BassStyle := pbsSyncopated;
+      ABar.ArpStyle := pasEighthChime;
+    end;
+    ptkArp16Up:
+    begin
+      ABar.BassStyle := pbsEighthDrive;
+      ABar.ArpStyle := pasSixteenthUp;
+    end;
+    ptkArp16UpDown:
+    begin
+      if AProfile.Valid and (AProfile.SubWeight01 >= 0.45) then
+        ABar.BassStyle := pbsOctavePump
+      else
+        ABar.BassStyle := pbsEighthDrive;
+      ABar.ArpStyle := pasSixteenthUpDown;
+    end;
+    ptkGatedPulse:
+    begin
+      ABar.BassStyle := pbsEighthDrive;
+      ABar.ArpStyle := pasGatedPad;
+    end;
+  end;
+end;
+
+function SolveWfcProductionPlan(const ABarCount: Integer;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed): TProductionPlan;
+var
+  LBars, X, LDropBar, LPeakBar: Integer;
+  LGraph: TGraph;
+  LOpts: TGraphSolveOptions;
+  LReport: TGraphSolveReport;
+  LPass0, LPass1: TGraphValues;
+  LAllowArp16, LAllowOctave, LAllowDrive, LAllowGated, LAllowChime: Boolean;
+  LWOpen, LWWarm, LWDrive, LWOct, LWChime, LWArpUp, LWArpUD, LWGated: Integer;
+  LAllowedTex: TGraphValues;
+  LSeenTex: array[TProductionTextureKind] of Boolean;
+  LPrevArc: String;
+  LAttempt: Integer;
+  LSolved: Boolean;
+
+  procedure AddTex(var ADst: TGraphValues; const ATok: String);
+  var
+    N: Integer;
+  begin
+    N := Length(ADst);
+    SetLength(ADst, N + 1);
+    ADst[N] := ATok;
+  end;
+
+  function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones: Boolean): TGraph;
+  var
+    G: TGraph;
+    Idx: Integer;
+  begin
+    G := TGraph.Create;
+    try
+      G.Seed := ARunSeed;
+      G.Reshape(LBars, 1, 1);
+      G.SetWrapAxes(False, False, False);
+      G.SetAxisNames('bar', 'lane', 'depth');
+
+      // =======================================================================
+      // PASS 0: MACRO_ARC (Bar-by-bar musical arrangement & dynamic contour)
+      // Note: in vendor/wfc/src/wfc.pas, A.NewRule([gdWest], [B]) allows A->B
+      // moving left-to-right (+X) and A.NewRule([gdEast], [B]) allows B->A.
+      // =======================================================================
+      G.CurrentPass := 'macro_arc';
+      G.PassMode := gpmOverlay;
+
+      G.AddValue('arc_intro', 2)
+        .NewRule([gdWest], ['arc_intro', 'arc_pulse', 'arc_lift'])
+        .NewRule([gdEast], ['arc_intro', 'arc_resolve']);
+      G.AddValue('arc_pulse', 6)
+        .NewRule([gdWest], ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+        .NewRule([gdEast], ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve']);
+      G.AddValue('arc_lift', 5)
+        .NewRule([gdWest], ['arc_lift', 'arc_peak', 'arc_pulse'])
+        .NewRule([gdEast], ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_drop']);
+      G.AddValue('arc_peak', 6)
+        .NewRule([gdWest], ['arc_peak', 'arc_drop', 'arc_pulse', 'arc_resolve'])
+        .NewRule([gdEast], ['arc_pulse', 'arc_lift', 'arc_peak']);
+      G.AddValue('arc_drop', 3)
+        .NewRule([gdWest], ['arc_drop', 'arc_lift', 'arc_pulse', 'arc_resolve'])
+        .NewRule([gdEast], ['arc_pulse', 'arc_peak', 'arc_drop']);
+      G.AddValue('arc_resolve', 2)
+        .NewRule([gdWest], ['arc_resolve', 'arc_intro', 'arc_pulse'])
+        .NewRule([gdEast], ['arc_pulse', 'arc_peak', 'arc_drop', 'arc_resolve']);
+
+      for Idx := 0 to LBars - 1 do
+        G.SetAllowedValues(Idx, 0, 0,
+          ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve']);
+
+      if AForceMilestones and (LBars >= 6) then
+      begin
+        { Section-aware bar domains prevent 1-bar energy whiplash and sculpt a
+          real musical macro form: intro/groove -> build/peak -> atmospheric
+          mid-track breakdown -> soaring lift/climax -> resolving cadence. }
+        LDropBar := LBars div 2;
+        LPeakBar := Max(LDropBar + 2, (LBars * 3) div 4);
+        for Idx := 0 to LBars - 1 do
+        begin
+          if Idx <= Min(1, (LBars - 1) div 6) then
+            G.SetAllowedValues(Idx, 0, 0, ['arc_intro', 'arc_pulse'])
+          else if Idx >= LBars - Max(1, Min(2, LBars div 8)) then
+            G.SetAllowedValues(Idx, 0, 0, ['arc_pulse', 'arc_resolve'])
+          else if (LBars >= 10) and ((Idx = LDropBar) or (Idx = LDropBar + 1)) then
+            G.SetAllowedValues(Idx, 0, 0, ['arc_drop'])
+          else if (LBars >= 10) and (Idx = LDropBar + 2) and (Idx < LBars - 1) then
+            G.SetAllowedValues(Idx, 0, 0, ['arc_lift'])
+          else if (LBars >= 12) and (Idx >= LPeakBar) and (Idx < LBars - Max(1, Min(2, LBars div 8))) then
+            G.SetAllowedValues(Idx, 0, 0, ['arc_lift', 'arc_peak'])
+          else
+            G.SetAllowedValues(Idx, 0, 0, ['arc_pulse', 'arc_lift', 'arc_peak']);
+        end;
+      end;
+
+      // =======================================================================
+      // PASS 1: TEXTURE (Sub-beat articulation & arpeggio matrix)
+      // Cross-pass constrained by Pass 0 ('macro_arc') + source TAcousticProfile
+      // =======================================================================
+      G.SwitchToPass('texture');
+      G.PassMode := gpmOverlay;
+
+      G.AddValue('tex_open_wash', LWOpen)
+        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+          ['arc_intro', 'arc_drop', 'arc_resolve'])
+        .NewRule([gdEast, gdWest], LAllowedTex);
+
+      G.AddValue('tex_warm_pocket', LWWarm)
+        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+          ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+        .NewRule([gdEast, gdWest], LAllowedTex);
+
+      G.AddValue('tex_eighth_drive', LWDrive)
+        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+          ['arc_pulse', 'arc_lift', 'arc_peak'])
+        .NewRule([gdEast, gdWest], LAllowedTex);
+
+      G.AddValue('tex_octave_pump', LWOct)
+        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+          ['arc_pulse', 'arc_lift', 'arc_peak'])
+        .NewRule([gdEast, gdWest], LAllowedTex);
+
+      G.AddValue('tex_chime_eighth', LWChime)
+        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+          ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
+        .NewRule([gdEast, gdWest], LAllowedTex);
+
+      G.AddValue('tex_arp16_up', LWArpUp)
+        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+          ['arc_pulse', 'arc_lift', 'arc_peak'])
+        .NewRule([gdEast, gdWest], LAllowedTex);
+
+      G.AddValue('tex_arp16_updown', LWArpUD)
+        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+          ['arc_lift', 'arc_peak'])
+        .NewRule([gdEast, gdWest], LAllowedTex);
+
+      G.AddValue('tex_gated_pulse', LWGated)
+        .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+          ['arc_pulse', 'arc_lift', 'arc_peak'])
+        .NewRule([gdEast, gdWest], LAllowedTex);
+
+      for Idx := 0 to LBars - 1 do
+        G.SetAllowedValues(Idx, 0, 0, LAllowedTex);
+
+      Result := G;
+    except
+      G.Free;
+      raise;
+    end;
+  end;
+
+begin
+  Result := Default(TProductionPlan);
+  Result.Version := WfcProductionPlanVersion;
+  Result.PassCount := WfcProductionPassCount;
+  Result.Profile := AProfile;
+  Result.Seed := ASeed xor $50524F44;
+
+  LBars := Max(1, Min(MaximumProductionBars, ABarCount));
+  Result.BarCount := LBars;
+  Result.GraphShape := Format('%dx1 (%d-pass WFC: macro_arc -> texture)',
+    [LBars, WfcProductionPassCount]);
+
+  { Derive style-generalized Pass 1 domain admission and weights strictly from
+    measured physical acoustics (zero genre-name overfitting). }
+  if AProfile.Valid then
+  begin
+    LAllowArp16 := (AProfile.PulseSubdivision = 4) or (AProfile.SubBeatDrive01 >= 0.42);
+    LAllowDrive := (AProfile.BassPulse01 >= 0.25) or (AProfile.Punch01 >= 0.32) or
+                   (AProfile.Grit01 >= 0.30) or (AProfile.SubBeatDrive01 >= 0.35);
+    LAllowOctave := (AProfile.SubWeight01 >= 0.48) and (AProfile.BassPulse01 >= 0.45) and
+                    (AProfile.SubBeatDrive01 >= 0.40);
+    LAllowGated := (AProfile.SpaceTail01 >= 0.50) and
+                   ((AProfile.BassPulse01 >= 0.35) or (AProfile.SubBeatDrive01 >= 0.35));
+    LAllowChime := ((AProfile.Brightness01 >= 0.22) or (AProfile.SpaceTail01 >= 0.52)) and
+                   ((AProfile.Grit01 < 0.30) or (AProfile.SubBeatDrive01 >= 0.25));
+
+    LWOpen  := 4 + Round(AProfile.SpaceTail01 * 5.0);
+    LWWarm  := 2 + Round((1.0 - AProfile.SubBeatDrive01) * 9.0);
+    LWDrive := 2 + Round(AProfile.BassPulse01 * 7.0 + AProfile.Grit01 * 7.0);
+    LWOct   := 2 + Round(AProfile.SubWeight01 * 5.0 + AProfile.BassPulse01 * 6.0);
+    LWChime := 1 + Round((1.0 - AProfile.SubBeatDrive01) * (AProfile.SpaceTail01 * 4.0 + AProfile.Brightness01 * 3.0));
+    LWArpUp := 4 + Round(AProfile.SubBeatDrive01 * 24.0);
+    LWArpUD := 4 + Round(AProfile.SubBeatDrive01 * 22.0);
+    LWGated := 2 + Round(AProfile.SpaceTail01 * 4.0 + AProfile.BassPulse01 * 3.0);
+  end
+  else
+  begin
+    LAllowArp16 := False;
+    LAllowDrive := True;
+    LAllowOctave := False;
+    LAllowGated := False;
+    LAllowChime := True;
+    LWOpen := 5;
+    LWWarm := 8;
+    LWDrive := 4;
+    LWOct := 2;
+    LWChime := 3;
+    LWArpUp := 1;
+    LWArpUD := 1;
+    LWGated := 2;
+  end;
+
+  LAllowedTex := nil;
+  AddTex(LAllowedTex, 'tex_open_wash');
+  AddTex(LAllowedTex, 'tex_warm_pocket');
+  if LAllowDrive then AddTex(LAllowedTex, 'tex_eighth_drive');
+  if LAllowOctave then AddTex(LAllowedTex, 'tex_octave_pump');
+  if LAllowChime then AddTex(LAllowedTex, 'tex_chime_eighth');
+  if LAllowArp16 then
+  begin
+    AddTex(LAllowedTex, 'tex_arp16_up');
+    AddTex(LAllowedTex, 'tex_arp16_updown');
+  end;
+  if LAllowGated then AddTex(LAllowedTex, 'tex_gated_pulse');
+
+  LOpts := DefaultGraphSolveOptions;
+  LOpts.MaxBacktracks := 2048;
+
+  LSolved := False;
+  LPass0 := nil;
+  LPass1 := nil;
+  for LAttempt := 0 to 5 do
+  begin
+    LGraph := BuildGraph(Result.Seed + Cardinal(LAttempt * 7919), LAttempt < 4);
+    try
+      if LGraph.TrySolve(LOpts, LReport) then
+      begin
+        SetLength(LPass0, LBars);
+        SetLength(LPass1, LBars);
+        for X := 0 to LBars - 1 do
+        begin
+          LPass0[X] := LGraph.PassGraph[0].Entry[X, 0, 0].Value;
+          LPass1[X] := LGraph.PassGraph[1].Entry[X, 0, 0].Value;
+        end;
+        LSolved := True;
+        Break;
+      end;
+    finally
+      LGraph.Free;
+    end;
+  end;
+
+  SetLength(Result.Bars, LBars);
+  FillChar(LSeenTex, SizeOf(LSeenTex), 0);
+  LPrevArc := '';
+  Result.ArcSummary := '';
+  Result.TextureSummary := '';
+
+  for X := 0 to LBars - 1 do
+  begin
+    Result.Bars[X].BarIndex := X;
+    if LSolved then
+    begin
+      Result.Bars[X].Arc := ParseArcToken(LPass0[X]);
+      Result.Bars[X].Texture := ParseTextureToken(LPass1[X]);
+    end
+    else
+    begin
+      Result.Bars[X].Arc := pakPulse;
+      Result.Bars[X].Texture := ptkWarmPocket;
+    end;
+    PopulateBarParameters(Result.Bars[X], AProfile);
+
+    if Result.Bars[X].ArcToken <> LPrevArc then
+    begin
+      if Result.ArcSummary <> '' then Result.ArcSummary := Result.ArcSummary + ' -> ';
+      Result.ArcSummary := Result.ArcSummary + Copy(Result.Bars[X].ArcToken, 5, 32);
+      LPrevArc := Result.Bars[X].ArcToken;
+    end;
+    if not LSeenTex[Result.Bars[X].Texture] then
+    begin
+      LSeenTex[Result.Bars[X].Texture] := True;
+      if Result.TextureSummary <> '' then Result.TextureSummary := Result.TextureSummary + ', ';
+      Result.TextureSummary := Result.TextureSummary + Copy(Result.Bars[X].TextureToken, 5, 32);
+    end;
+  end;
+
+  Result.Solved := LSolved;
+  Result.Enabled := True;
+end;
+
+end.

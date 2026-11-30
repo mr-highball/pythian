@@ -2639,13 +2639,32 @@ end;
 
 procedure TStudioLearnWorkbench.DrawXRayViews;
 var
-  LExt, LGraph, LProv: TJSObject;
-  LProvs, LInsts, LSamps: TJSArray;
-  LHost, LCard: TJSElement;
-  I, J: Integer;
-  LH, LChips, LPerfTxt: String;
+  LExt, LGraph, LProv, LAcProf, LProd, LBarObj: TJSObject;
+  LProvs, LInsts, LSamps, LBars: TJSArray;
+  LHost, LCard, LAcCard, LProdCard, LBarEl: TJSElement;
+  I, J, LPct, LSubdiv: Integer;
+  LH, LChips, LPerfTxt, LArcName, LTotMeta: String;
   LHasOrig: Boolean;
   LBeforeId: String;
+  procedure AddAcMetric(const AContainer: TJSElement; const ALabel: String; const AVal01: Double);
+  var
+    LItem, LTrack, LFill: TJSElement;
+    LP: Integer;
+  begin
+    LP := Max(0, Min(100, Round(AVal01 * 100.0)));
+    LItem := document.createElement('div');
+    LItem.className := 'xray-ac-metric';
+    LItem.innerHTML := '<div class="xray-ac-head"><span>' + ALabel + '</span><strong>' +
+      IntToStr(LP) + '%</strong></div>';
+    LTrack := document.createElement('div');
+    LTrack.className := 'xray-ac-track';
+    LFill := document.createElement('div');
+    LFill.className := 'xray-ac-fill';
+    TJSHTMLElement(LFill).style.setProperty('width', IntToStr(LP) + '%');
+    LTrack.appendChild(LFill);
+    LItem.appendChild(LTrack);
+    AContainer.appendChild(LItem);
+  end;
 begin
   if FActiveXRay = nil then Exit;
 
@@ -2741,6 +2760,94 @@ begin
           LHost.appendChild(LCard);
         end;
     end;
+  end;
+
+  // 4b. Source Pure-DSP Acoustic Fingerprint (Experimental)
+  LAcCard := El('xray-acoustic-card');
+  if LAcCard <> nil then
+  begin
+    if isObject(FActiveXRay['acoustic_profile']) and
+       JBool(TJSObject(FActiveXRay['acoustic_profile']), 'valid', False) then
+    begin
+      LAcProf := TJSObject(FActiveXRay['acoustic_profile']);
+      LAcCard.removeAttribute('hidden');
+      LSubdiv := Trunc(JNum(LAcProf, 'pulse_subdivision', 2));
+      if El('xray-acoustic-badge') <> nil then
+      begin
+        if LSubdiv = 4 then
+          El('xray-acoustic-badge').textContent := 'Experimental DSP · 16th Drive'
+        else if LSubdiv = 2 then
+          El('xray-acoustic-badge').textContent := 'Experimental DSP · 8th Pulse'
+        else
+          El('xray-acoustic-badge').textContent := 'Experimental DSP · Open Sustain';
+      end;
+      if El('xray-acoustic-summary') <> nil then
+        El('xray-acoustic-summary').textContent :=
+          JStr(LAcProf, 'summary', '') + ' · Centroid ' +
+          IntToStr(Trunc(JNum(LAcProf, 'spectral_centroid_hz', 0))) + ' Hz · Rolloff85 ' +
+          IntToStr(Trunc(JNum(LAcProf, 'rolloff85_hz', 0))) + ' Hz (zero ML)';
+      LHost := El('xray-acoustic-bars');
+      if LHost <> nil then
+      begin
+        LHost.innerHTML := '';
+        AddAcMetric(LHost, 'Brightness', JNum(LAcProf, 'brightness', 0));
+        AddAcMetric(LHost, 'Sub-Weight', JNum(LAcProf, 'sub_weight', 0));
+        AddAcMetric(LHost, 'Space / Reverb', JNum(LAcProf, 'space_tail', 0));
+        AddAcMetric(LHost, 'Stereo Width', JNum(LAcProf, 'stereo_width', 0));
+        AddAcMetric(LHost, 'Grit / Drive', JNum(LAcProf, 'grit', 0));
+        AddAcMetric(LHost, 'Punch', JNum(LAcProf, 'punch', 0));
+        AddAcMetric(LHost, 'Sub-Beat Drive', JNum(LAcProf, 'sub_beat_drive', 0));
+        AddAcMetric(LHost, 'Bass Pulse', JNum(LAcProf, 'bass_pulse', 0));
+      end;
+    end
+    else
+      LAcCard.setAttribute('hidden', 'hidden');
+  end;
+
+  // 4c. Linked Multi-Graph WFC Production & Sub-Beat Texture (Graph 2)
+  LProdCard := El('xray-prod-card');
+  if LProdCard <> nil then
+  begin
+    if isObject(FActiveXRay['production_graph']) and
+       JBool(TJSObject(FActiveXRay['production_graph']), 'enabled', False) then
+    begin
+      LProd := TJSObject(FActiveXRay['production_graph']);
+      LProdCard.removeAttribute('hidden');
+      if El('xray-prod-badge') <> nil then
+        El('xray-prod-badge').textContent := JStr(LProd, 'shape', '2-Pass WFC');
+      if El('xray-prod-summary') <> nil then
+        El('xray-prod-summary').textContent :=
+          'Textures: ' + JStr(LProd, 'texture_summary', 'warm_pocket') +
+          ' · Seed ' + IntToStr(Trunc(JNum(LProd, 'seed', 0))) +
+          ' · Linked bidirectionally to Graph 1 harmony & bass';
+      if El('xray-prod-arc-flow') <> nil then
+        El('xray-prod-arc-flow').textContent := 'Pass 0 (macro_arc): ' + JStr(LProd, 'arc_summary', '');
+      LHost := El('xray-prod-bars');
+      if (LHost <> nil) and isArray(LProd['bars']) then
+      begin
+        LHost.innerHTML := '';
+        LBars := TJSArray(LProd['bars']);
+        for I := 0 to LBars.length - 1 do
+        begin
+          LBarObj := TJSObject(LBars[I]);
+          LArcName := JStr(LBarObj, 'arc', 'arc_pulse');
+          LPct := Trunc(JNum(LBarObj, 'dyn_pct', 100));
+          LTotMeta := 'bass:' + JStr(LBarObj, 'bass', 'sustain') +
+            ' · arp:' + JStr(LBarObj, 'arp', 'off');
+          LBarEl := document.createElement('div');
+          LBarEl.className := 'xray-prod-bar ' + StringReplace(LArcName, '_', '-', [rfReplaceAll]);
+          LBarEl.innerHTML :=
+            '<div class="xray-prod-bar-top"><span>Bar ' + IntToStr(I + 1) + '</span><span>' +
+            IntToStr(LPct) + '%</span></div>' +
+            '<div class="xray-prod-bar-meta">' + StringReplace(LArcName, 'arc_', '', []) +
+            ' · ' + StringReplace(JStr(LBarObj, 'texture', ''), 'tex_', '', []) + '</div>' +
+            '<div class="xray-prod-bar-meta">' + LTotMeta + '</div>';
+          LHost.appendChild(LBarEl);
+        end;
+      end;
+    end
+    else
+      LProdCard.setAttribute('hidden', 'hidden');
   end;
 
   // 5. Performance summary pill

@@ -27,7 +27,7 @@ unit pythian.tools.studio.sounds;
 
 interface
 
-uses fpjson, pythian.instrument.recipe, pythian.mix.recipe;
+uses fpjson, pythian.instrument.recipe, pythian.mix.recipe, pythian.acoustic.profile;
 
 const
   StudioSoundMaximumZones = 16;
@@ -54,10 +54,19 @@ function StudioFollowupSoundSettings(const AParent, ARequest: TJSONObject;
 function StudioStyleDefaultSoundDesign(const AStyleHint: String;
   const AInstrument0, AInstrument1, AInstrument2: String;
   const ASampleRate: Integer): TJSONObject;
+{ Adaptive pure-DSP sound design derived from measured TAcousticProfile and
+  tempo, mapped onto Pythian's built-in synth recipes and FX rack. Falls back
+  cleanly to StudioStyleDefaultSoundDesign when AProfile.Valid is False. }
+function StudioAdaptiveSoundDesign(const AStyleHint: String;
+  const AProfile: TAcousticProfile; const ATempoMicroseconds: Integer;
+  const AInstrument0, AInstrument1, AInstrument2: String;
+  const ASampleRate: Integer): TJSONObject;
+function EncodeStudioAcousticProfile(const AProfile: TAcousticProfile): TJSONObject;
+function DecodeStudioAcousticProfile(const AValue: TJSONData): TAcousticProfile;
 
 implementation
 
-uses pythian.tools.effects.json, SysUtils, pythian.audio, pythian.text,
+uses pythian.tools.effects.json, SysUtils, Math, pythian.audio, pythian.text,
   pythian.automation, pythian.additive,
   pythian.synth, pythian.svf, pythian.source.wavetable, pythian.source.sample,
   pythian.source.karplus, pythian.source.unison,
@@ -909,6 +918,315 @@ begin
     AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
       [-16, 2.2, 24, 180, 3.8]);
   end;
+
+  ValidateStemMixRecipe(LMix, ASampleRate);
+  Result := TJSONObject.Create(['version', 1]);
+  try
+    LInstArr := TJSONArray.Create;
+    Result.Add('instruments', LInstArr);
+    for I := 0 to 2 do
+      LInstArr.Add(EncodeStudioInstrumentRecipe(LRecipes[I]));
+    Result.Add('mix', EncodeStudioMixRecipe(LMix));
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function EncodeStudioAcousticProfile(const AProfile: TAcousticProfile): TJSONObject;
+  function R3(const V: Double): Double;
+  begin
+    Result := Round(V * 1000.0) / 1000.0;
+  end;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('format', 'pythian.acoustic.profile.v1');
+  Result.Add('policy', AcousticProfilePolicy);
+  Result.Add('experimental', True);
+  Result.Add('valid', AProfile.Valid);
+  Result.Add('version', AProfile.Version);
+  Result.Add('brightness', R3(AProfile.Brightness01));
+  Result.Add('sub_weight', R3(AProfile.SubWeight01));
+  Result.Add('space_tail', R3(AProfile.SpaceTail01));
+  Result.Add('stereo_width', R3(AProfile.StereoWidth01));
+  Result.Add('grit', R3(AProfile.Grit01));
+  Result.Add('punch', R3(AProfile.Punch01));
+  Result.Add('sub_beat_drive', R3(AProfile.SubBeatDrive01));
+  Result.Add('bass_pulse', R3(AProfile.BassPulse01));
+  Result.Add('pulse_subdivision', AProfile.PulseSubdivision);
+  Result.Add('spectral_centroid_hz', Round(AProfile.SpectralCentroidHz));
+  Result.Add('rolloff85_hz', Round(AProfile.Rolloff85Hz));
+  Result.Add('coherence_8th', R3(AProfile.EighthCoherence));
+  Result.Add('coherence_16th', R3(AProfile.SixteenthCoherence));
+  Result.Add('coherence_bass_8th', R3(AProfile.BassEighthCoherence));
+  Result.Add('summary', AcousticProfileSummary(AProfile));
+end;
+
+function DecodeStudioAcousticProfile(const AValue: TJSONData): TAcousticProfile;
+var
+  LObj: TJSONObject;
+  function Clamp01(const V: Double): Double;
+  begin
+    if V < 0.0 then Result := 0.0
+    else if V > 1.0 then Result := 1.0
+    else Result := V;
+  end;
+begin
+  Result := DefaultAcousticProfile;
+  if (AValue = nil) or (AValue.JSONType <> jtObject) then Exit;
+  LObj := TJSONObject(AValue);
+  if not LObj.Get('valid', False) then Exit;
+  Result.Valid := True;
+  Result.Version := LObj.Get('version', AcousticProfileVersion);
+  Result.Brightness01 := Clamp01(LObj.Get('brightness', 0.50));
+  Result.SubWeight01 := Clamp01(LObj.Get('sub_weight', 0.45));
+  Result.SpaceTail01 := Clamp01(LObj.Get('space_tail', 0.45));
+  Result.StereoWidth01 := Clamp01(LObj.Get('stereo_width', 0.50));
+  Result.Grit01 := Clamp01(LObj.Get('grit', 0.30));
+  Result.Punch01 := Clamp01(LObj.Get('punch', 0.50));
+  Result.SubBeatDrive01 := Clamp01(LObj.Get('sub_beat_drive', 0.25));
+  Result.BassPulse01 := Clamp01(LObj.Get('bass_pulse', 0.35));
+  Result.PulseSubdivision := LObj.Get('pulse_subdivision', 2);
+  if not (Result.PulseSubdivision in [1, 2, 4]) then Result.PulseSubdivision := 2;
+  Result.SpectralCentroidHz := Max(0.0, LObj.Get('spectral_centroid_hz', 1400.0));
+  Result.Rolloff85Hz := Max(0.0, LObj.Get('rolloff85_hz', 2800.0));
+  Result.EighthCoherence := Max(0.0, LObj.Get('coherence_8th', 0.0));
+  Result.SixteenthCoherence := Max(0.0, LObj.Get('coherence_16th', 0.0));
+  Result.BassEighthCoherence := Max(0.0, LObj.Get('coherence_bass_8th', 0.0));
+  ValidateAcousticProfile(Result);
+end;
+
+function StudioAdaptiveSoundDesign(const AStyleHint: String;
+  const AProfile: TAcousticProfile; const ATempoMicroseconds: Integer;
+  const AInstrument0, AInstrument1, AInstrument2: String;
+  const ASampleRate: Integer): TJSONObject;
+var
+  LCatalog: TInstrumentRecipes;
+  LNames: array[0..2] of String;
+  LRecipes: array[0..2] of TInstrumentRecipe;
+  LMix: TStemMixRecipe;
+  LHint: String;
+  LIsRock, LFound: Boolean;
+  I, J: Integer;
+  LInstArr: TJSONArray;
+  LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP: Double;
+  LBeatMs, LDelayMs, LNyquistSafe: Double;
+  LPadRevDecay, LPadRevMix, LSnareRevDecay, LSnareRevMix: Double;
+
+  function Lerp(const AMin, AMax, T: Double): Double;
+  begin
+    Result := AMin + (AMax - AMin) * Max(0.0, Min(1.0, T));
+  end;
+
+  function SafeHz(const AHz: Double): Double;
+  begin
+    Result := Max(40.0, Min(LNyquistSafe, AHz));
+  end;
+
+  procedure AddFx(var AList: TEffectRecipes; const AEffect: TCatalogEffect;
+    const AKeys: array of String; const AVals: array of Double);
+  var
+    LRec: TCatalogEffectRecipe;
+    LDef: TEffectDefinition;
+    K, P, LAt: Integer;
+  begin
+    LRec := DefaultEffectRecipe(AEffect);
+    LDef := EffectDefinition(AEffect);
+    for K := 0 to High(AKeys) do
+      for P := 0 to High(LDef.Parameters) do
+        if LDef.Parameters[P].Key = AKeys[K] then
+          LRec.Settings.Values[P] := AVals[K];
+    LAt := Length(AList);
+    SetLength(AList, LAt + 1);
+    AList[LAt] := LRec;
+  end;
+begin
+  if not AProfile.Valid then
+    Exit(StudioStyleDefaultSoundDesign(AStyleHint, AInstrument0, AInstrument1, AInstrument2, ASampleRate));
+
+  Result := nil;
+  LCatalog := BuiltInInstrumentRecipes;
+  LNames[0] := AInstrument0;
+  LNames[1] := AInstrument1;
+  LNames[2] := AInstrument2;
+  for I := 0 to 2 do
+  begin
+    LFound := False;
+    for J := 0 to High(LCatalog) do
+      if LCatalog[J].Id = LNames[I] then
+      begin
+        LRecipes[I] := CopyInstrumentRecipe(LCatalog[J]);
+        LFound := True;
+        Break;
+      end;
+    if not LFound then Exit(nil);
+  end;
+
+  LNyquistSafe := ASampleRate * 0.44;
+  LB := AProfile.Brightness01;
+  LSub := AProfile.SubWeight01;
+  LSpace := AProfile.SpaceTail01;
+  LWidth := AProfile.StereoWidth01;
+  LGrit := AProfile.Grit01;
+  LPunch := AProfile.Punch01;
+  LDrive := AProfile.SubBeatDrive01;
+  LBassP := AProfile.BassPulse01;
+
+  LHint := LowerCase(Trim(AStyleHint));
+  LIsRock := (Pos('stoner', LHint) > 0) or (Pos('rock', LHint) > 0) or
+             (Pos('metal', LHint) > 0) or (Pos('fuzz', LHint) > 0) or
+             (Pos('doom', LHint) > 0);
+  if LIsRock then
+  begin
+    LGrit := Max(LGrit, 0.58);
+    LSpace := Min(LSpace, 0.42);
+  end;
+
+  if ATempoMicroseconds > 0 then
+    LBeatMs := ATempoMicroseconds / 1000.0
+  else
+    LBeatMs := 500.0;
+  { Tempo-locked dotted-eighth stereo echo for sparkling leads & 16th arps }
+  LDelayMs := Max(95.0, Min(680.0, LBeatMs * 0.75));
+
+  { ---- Adapt Instrument Recipes directly to source acoustics ---- }
+  if Length(LRecipes[0].Zones) > 0 then
+  begin
+    LRecipes[0].Zones[0].Voice.CutoffHz := SafeHz(Lerp(440.0, 1480.0, 0.55 * LB + 0.45 * LGrit));
+    if LRecipes[0].Zones[0].Voice.FilterModel = vfmLadder then
+      LRecipes[0].Zones[0].Voice.LadderDrive := Lerp(1.25, 2.4, LGrit);
+    if (LBassP >= 0.40) or (LDrive >= 0.45) then
+    begin
+      { Crisp punchy 8th-note driving bass articulation }
+      LRecipes[0].Zones[0].Voice.Envelope.AttackSeconds := 0.008;
+      LRecipes[0].Zones[0].Voice.Envelope.DecaySeconds := 0.16;
+      LRecipes[0].Zones[0].Voice.Envelope.SustainLevel := 0.52;
+      LRecipes[0].Zones[0].Voice.Envelope.ReleaseSeconds := 0.11;
+    end
+    else
+    begin
+      { Smooth resonant sustained bass }
+      LRecipes[0].Zones[0].Voice.Envelope.AttackSeconds := 0.014;
+      LRecipes[0].Zones[0].Voice.Envelope.SustainLevel := 0.72;
+      LRecipes[0].Zones[0].Voice.Envelope.ReleaseSeconds := 0.22;
+    end;
+  end;
+
+  if Length(LRecipes[1].Zones) > 0 then
+  begin
+    LRecipes[1].Zones[0].Voice.CutoffHz := SafeHz(Lerp(920.0, 2950.0, 0.70 * LB + 0.30 * LDrive));
+    if LGrit >= 0.48 then
+    begin
+      LRecipes[1].Zones[0].Voice.Envelope.AttackSeconds := 0.025;
+      LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds := 0.22;
+    end
+    else
+    begin
+      LRecipes[1].Zones[0].Voice.Envelope.AttackSeconds := Lerp(0.055, 0.18, LSpace * (1.0 - 0.5 * LDrive));
+      LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.28, 0.65, LSpace);
+    end;
+  end;
+
+  if Length(LRecipes[2].Zones) > 0 then
+  begin
+    { Crisp expressive lead/arp attack when 16th sub-beat drive is active! }
+    if LDrive >= 0.40 then
+    begin
+      LRecipes[2].Zones[0].Voice.CutoffHz := SafeHz(Lerp(2100.0, 4400.0, Max(LB, 0.45)));
+      LRecipes[2].Zones[0].Voice.Envelope.AttackSeconds := 0.007;
+      LRecipes[2].Zones[0].Voice.Envelope.DecaySeconds := 0.14;
+      LRecipes[2].Zones[0].Voice.Envelope.SustainLevel := 0.34;
+      LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := 0.14;
+    end
+    else
+    begin
+      LRecipes[2].Zones[0].Voice.CutoffHz := SafeHz(Lerp(1350.0, 3600.0, LB));
+      LRecipes[2].Zones[0].Voice.Envelope.AttackSeconds := Lerp(0.012, 0.045, LSpace);
+      LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.18, 0.42, LSpace);
+    end;
+  end;
+
+  { ---- Build Adaptive Per-Stem & Master Pure-DSP Effects Rack ---- }
+  LMix := DefaultStemMixRecipe(6);
+  LMix.TailSeconds := Lerp(1.6, 3.2, LSpace);
+
+  { Part 0: Bass Bus (sub-weight warmth + grit drive + tone filter) }
+  AddFx(LMix.Parts[0].Effects, ceLowShelf, ['frequency_hz', 'gain_db'],
+    [82.0, Lerp(1.2, 5.4, LSub)]);
+  AddFx(LMix.Parts[0].Effects, ceLowPass, ['frequency_hz', 'q'],
+    [SafeHz(Lerp(680.0, 1750.0, 0.55 * LB + 0.45 * LGrit)), 0.76]);
+  if LGrit >= 0.32 then
+    AddFx(LMix.Parts[0].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+      [Lerp(4.0, 14.5, LGrit), SafeHz(Lerp(1050.0, 2200.0, LB)), Lerp(0.28, 0.72, LGrit)])
+  else
+    AddFx(LMix.Parts[0].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'],
+      [0.32, 1.6, Lerp(0.06, 0.18, LWidth)]);
+
+  { Part 1: Harmony / Pads Bus (clean 165 Hz low-mid mud cut + width + grit or lush space) }
+  AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'],
+    [Lerp(145.0, 185.0, LSub), 0.707]);
+  if LGrit >= 0.46 then
+    AddFx(LMix.Parts[1].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+      [Lerp(8.0, 16.5, LGrit), SafeHz(Lerp(2200.0, 3400.0, LB)), Lerp(0.45, 0.78, LGrit)])
+  else
+    AddFx(LMix.Parts[1].Effects, ceLowPass, ['frequency_hz', 'q'],
+      [SafeHz(Lerp(1950.0, 6200.0, Max(LB, 0.35 * LDrive))), 0.707]);
+  AddFx(LMix.Parts[1].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'],
+    [Lerp(0.28, 0.50, LSpace), Lerp(1.8, 4.2, LWidth), Lerp(0.16, 0.46, 0.5 * LWidth + 0.5 * LSpace)]);
+  LPadRevDecay := Lerp(0.95, 3.2, LSpace);
+  LPadRevMix := Lerp(0.16, 0.44, LSpace);
+  AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+    [LPadRevDecay, Lerp(0.62, 0.34, LB), 0.76, Lerp(0.75, 1.0, LWidth), LPadRevMix]);
+
+  { Part 2: Lead / Arp Bus (high-pass clarity + tempo-locked dotted-8th stereo delay + space) }
+  AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [240.0, 0.707]);
+  if LGrit >= 0.46 then
+    AddFx(LMix.Parts[2].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+      [Lerp(7.0, 15.0, LGrit), SafeHz(Lerp(2400.0, 3800.0, LB)), Lerp(0.38, 0.72, LGrit)]);
+  AddFx(LMix.Parts[2].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
+    [LDelayMs, Lerp(0.8, 2.2, LSpace), 0.42,
+     Lerp(0.22, 0.42, Max(LSpace, LDrive * 0.85)),
+     Lerp(0.18, 0.36, Max(LSpace, LDrive * 0.90))]);
+  AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+    [Lerp(1.1, 3.0, LSpace), Lerp(0.58, 0.32, LB), 0.75, Lerp(0.80, 1.0, LWidth),
+     Lerp(0.18, 0.42, LSpace)]);
+
+  { Part 3: Kick Bus (sub weight + warm saturation punch) }
+  AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'],
+    [68.0, Lerp(2.6, 5.5, LSub)]);
+  AddFx(LMix.Parts[3].Effects, ceLowPass, ['frequency_hz', 'q'],
+    [SafeHz(Lerp(1550.0, 2900.0, LB)), 0.707]);
+  AddFx(LMix.Parts[3].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+    [Lerp(3.5, 7.0, 0.5 * LPunch + 0.5 * LGrit), SafeHz(Lerp(1600.0, 2600.0, LB)),
+     Lerp(0.24, 0.44, 0.5 * LPunch + 0.5 * LGrit)]);
+
+  { Part 4: Snare Bus (adaptive body/crack + source-matched dry room vs cavernous gated plate!) }
+  AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'],
+    [SafeHz(Lerp(3000.0, 6600.0, LB)), 0.707]);
+  AddFx(LMix.Parts[4].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+    [Lerp(4.0, 7.5, 0.5 * LPunch + 0.5 * LGrit), SafeHz(Lerp(2800.0, 4400.0, LB)),
+     Lerp(0.26, 0.46, 0.5 * LPunch + 0.5 * LGrit)]);
+  LSnareRevDecay := Lerp(0.75, 2.35, LSpace);
+  LSnareRevMix := Lerp(0.18, 0.54, LSpace);
+  AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+    [LSnareRevDecay, Lerp(0.58, 0.30, LB), 0.80, Lerp(0.75, 0.98, LWidth), LSnareRevMix]);
+
+  { Part 5: Hat Bus (warm dusty vs crisp shimmering top + matched room tail) }
+  AddFx(LMix.Parts[5].Effects, ceLowPass, ['frequency_hz', 'q'],
+    [SafeHz(Lerp(4200.0, 8200.0, LB)), 0.707]);
+  AddFx(LMix.Parts[5].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+    [Lerp(0.55, 1.35, LSpace), 0.48, 0.65, 0.85, Lerp(0.10, 0.28, LSpace)]);
+
+  { Master Bus: gentle tonal glue + bus compression + clean safety limiter }
+  AddFx(LMix.MasterEffects, ceLowShelf, ['frequency_hz', 'gain_db'],
+    [88.0, Lerp(0.8, 2.4, LSub)]);
+  AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
+    [Lerp(-16.5, -13.0, 0.5 * LPunch + 0.5 * LGrit),
+     Lerp(2.3, 3.1, 0.5 * LPunch + 0.5 * LGrit),
+     Lerp(20.0, 11.0, LPunch),
+     Lerp(165.0, 115.0, LPunch),
+     Lerp(3.6, 4.8, 0.5 * LPunch + 0.5 * LGrit)]);
+  AddFx(LMix.MasterEffects, ceLimiter, ['ceiling_db', 'release_ms'], [-0.8, 80.0]);
 
   ValidateStemMixRecipe(LMix, ASampleRate);
   Result := TJSONObject.Create(['version', 1]);

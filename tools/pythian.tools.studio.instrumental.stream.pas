@@ -27,6 +27,7 @@ unit pythian.tools.studio.instrumental.stream;
 
 interface
 uses fpjson, pythian.progress, pythian.music.form, pythian.music.sound, pythian.instrument.recipe,
+  pythian.acoustic.profile, pythian.wfc.production,
   pythian.wfc.layers, pythian.wfc.voices, pythian.wfc.instrumental.stream,
   wfc_sequence, wfc_music_voices_graph,
   pythian.wfc.instrumental, pythian.wfc.percussion,
@@ -58,6 +59,9 @@ type
     Style: TSemanticStyle;
     StyleOptions: TInstrumentalStreamOptions;
     SavedStyle: TJSONObject;
+    { Opt-in Linked Multi-Graph WFC Production Engine (Graph 2) & DSP Profile }
+    EnableProductionGraph: Boolean;
+    AcousticProfile: TAcousticProfile;
   end;
 
 { Borrows explicit musical providers, instruments and percussion models. The ordinary
@@ -112,6 +116,9 @@ var
   LTonic, LTonicBias: Integer;
   LHasGraphControls, LHasExpression: Boolean;
   LTotalCells: Int64;
+  LProdPlan: TProductionPlan;
+  LProdJson, LBarJson: TJSONObject;
+  LBarsArr: TJSONArray;
 begin
   Result := nil;
   LStream := nil;
@@ -156,6 +163,8 @@ begin
     LOptions.TailFrames := LEstimate.Int64s['tail_frames'];
     LOptions.TempoMicroseconds := AMaterial.TempoMicroseconds;
     LOptions.ContextBinding := AMaterial.ContextBinding;
+    LOptions.EnableProductionGraph := AMaterial.EnableProductionGraph;
+    LOptions.AcousticProfile := AMaterial.AcousticProfile;
     LExpression := nil;
     LPolicies := nil;
     LConfig := AMaterial.Config;
@@ -357,6 +366,43 @@ begin
       LGraph.Add(TJSONObject.Create(['name', ADrums[I].Name, 'kind', 'rhythm_conditioned_sequence',
         'transaction', 0,
         'maximum_width', LDrumWidth, 'height', 1, 'depth', 1]));
+    if AMaterial.AcousticProfile.Valid then
+      LMeta.Add('acoustic_profile', EncodeStudioAcousticProfile(AMaterial.AcousticProfile));
+    LProdPlan := LStream.CopyProductionPlan;
+    if LProdPlan.Enabled then
+    begin
+      LGraph.Add(TJSONObject.Create([
+        'name', 'Linked production & sub-beat texture (Graph 2)',
+        'kind', 'multi_pass_bar_wfc_linked',
+        'passes', TJSONArray.Create(['macro_arc', 'texture']),
+        'transaction', 1,
+        'maximum_width', LProdPlan.BarCount, 'height', 1, 'depth', 1]));
+      LProdJson := TJSONObject.Create;
+      LProdJson.Add('format', 'pythian.wfc.production.v1');
+      LProdJson.Add('enabled', LProdPlan.Enabled);
+      LProdJson.Add('solved', LProdPlan.Solved);
+      LProdJson.Add('shape', LProdPlan.GraphShape);
+      LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture']));
+      LProdJson.Add('bar_count', LProdPlan.BarCount);
+      LProdJson.Add('seed', Int64(LProdPlan.Seed));
+      LProdJson.Add('arc_summary', LProdPlan.ArcSummary);
+      LProdJson.Add('texture_summary', LProdPlan.TextureSummary);
+      LBarsArr := TJSONArray.Create;
+      for I := 0 to High(LProdPlan.Bars) do
+      begin
+        LBarJson := TJSONObject.Create;
+        LBarJson.Add('bar', LProdPlan.Bars[I].BarIndex);
+        LBarJson.Add('arc', LProdPlan.Bars[I].ArcToken);
+        LBarJson.Add('texture', LProdPlan.Bars[I].TextureToken);
+        LBarJson.Add('bass', ProductionBassStyleName(LProdPlan.Bars[I].BassStyle));
+        LBarJson.Add('arp', ProductionArpStyleName(LProdPlan.Bars[I].ArpStyle));
+        LBarJson.Add('dyn_pct', LProdPlan.Bars[I].DynamicPercent);
+        LBarJson.Add('drum_pct', LProdPlan.Bars[I].DrumDensityPercent);
+        LBarsArr.Add(LBarJson);
+      end;
+      LProdJson.Add('bars', LBarsArr);
+      LMeta.Add('production_graph', LProdJson);
+    end;
     WriteStudioJSONNew(LDirectory + PathDelim + 'instrumental-stream.json', LMeta);
     ReportWork(AProgress, 'instrumental_render', wuFrames, 0, LStream.FrameCount);
     while LStream.ReadOutputs(2048, StudioInstrumentalStemBuses, LMaster, LStems, AProgress) do
@@ -445,6 +491,8 @@ begin
         else Result.Add('sound_design_origin', 'operator_selected');
       end;
       if LMeta.Find('sections') <> nil then Result.Add('sections', LMeta.Arrays['sections'].Clone);
+      if LMeta.Find('acoustic_profile') <> nil then Result.Add('acoustic_profile', LMeta.Objects['acoustic_profile'].Clone);
+      if LMeta.Find('production_graph') <> nil then Result.Add('production_graph', LMeta.Objects['production_graph'].Clone);
       if ALearning <> nil then Result.Add('playlist_learning', ALearning.Clone);
       if AMaterial.SavedStyle <> nil then
       begin
