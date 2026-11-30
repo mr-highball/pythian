@@ -61,8 +61,10 @@ implementation
 uses
   Classes,
   SysUtils,
+  DateUtils,
   Math,
   StrUtils,
+  {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   pythian.audio,
   pythian.text,
   pythian.chord,
@@ -133,11 +135,60 @@ begin
   end;
 end;
 
+function FileLastWriteUtcMs(const APath: String): Int64;
+{$IFDEF MSWINDOWS}
+var
+  LAttr: WIN32_FILE_ATTRIBUTE_DATA;
+  LFileTicks: Int64;
+begin
+  Result := 0;
+  if not FileExists(APath) then Exit;
+  if GetFileAttributesEx(PChar(APath), GetFileExInfoStandard, @LAttr) then
+  begin
+    LFileTicks := (Int64(LAttr.ftLastWriteTime.dwHighDateTime) shl 32) or
+      Int64(LAttr.ftLastWriteTime.dwLowDateTime);
+    if LFileTicks > 116444736000000000 then
+      Result := (LFileTicks - 116444736000000000) div 10000;
+  end;
+end;
+{$ELSE}
+var
+  LLocalDt, LUtcDt: TDateTime;
+begin
+  Result := 0;
+  if not FileExists(APath) then Exit;
+  if FileAge(APath, LLocalDt) then
+  begin
+    LUtcDt := LocalTimeToUniversal(LLocalDt);
+    Result := Int64(DateTimeToUnix(LUtcDt, False)) * 1000;
+  end;
+end;
+{$ENDIF}
+
+procedure ReadJobCreatedUtc(const ACatalogRoot, AJobId: String;
+  out ACreatedMs: Int64; out ACreatedIso: String);
+var
+  LDir: String;
+  LUtcDt: TDateTime;
+begin
+  ACreatedMs := 0;
+  ACreatedIso := '';
+  LDir := StudioJobDirectory(ACatalogRoot, AJobId);
+  ACreatedMs := FileLastWriteUtcMs(LDir + PathDelim + 'result.json');
+  if ACreatedMs <= 0 then
+    ACreatedMs := FileLastWriteUtcMs(LDir + PathDelim + 'request.json');
+  if ACreatedMs > 0 then
+  begin
+    LUtcDt := UnixToDateTime(ACreatedMs div 1000, True);
+    ACreatedIso := FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss"Z"', LUtcDt);
+  end;
+end;
+
 function ReadStudioJobProvenance(const ACatalogRoot, AJobId: String): TJSONObject;
 var
   LCurId, LNextId, LSourceTitle, LClipId, LStyleName, LCustomStyle: String;
-  LFitRating, LFitNote, LSliceLabel, LDisplayTitle, LKind: String;
-  LStartSec, LEndSec, LRate, LDurSec, LBpm: Int64;
+  LFitRating, LFitNote, LSliceLabel, LDisplayTitle, LKind, LCreatedIso: String;
+  LStartSec, LEndSec, LRate, LDurSec, LBpm, LCreatedMs: Int64;
   LHops, I, J, K: Integer;
   LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc: TJSONObject;
   LTags, LInsts, LAudSrcs, LClips, LCls: TJSONArray;
@@ -383,8 +434,12 @@ begin
   if LBpm > 0 then
     LDisplayTitle := LDisplayTitle + ' - ' + IntToStr(LBpm) + ' BPM';
 
+  ReadJobCreatedUtc(ACatalogRoot, AJobId, LCreatedMs, LCreatedIso);
+
   Result.Add('format', 'pythian.studio.job.provenance.v1');
   Result.Add('job_id', AJobId);
+  Result.Add('created_at_ms', LCreatedMs);
+  Result.Add('created_at_iso', LCreatedIso);
   Result.Add('source_title', LSourceTitle);
   Result.Add('source_clip_id', LClipId);
   Result.Add('slice_start_sec', LStartSec);

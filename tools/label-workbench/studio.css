@@ -1698,6 +1698,139 @@ html, body {
   background: var(--cyan-dim);
   border-color: rgba(34, 211, 238, 0.55);
 }
+.date-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding-top: 2px;
+}
+.date-filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.date-filter-pill {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+.date-filter-pill:hover {
+  color: var(--text);
+  border-color: var(--border-hi);
+  background: var(--surface-2);
+}
+.date-filter-pill.active {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.15);
+  border-color: rgba(52, 211, 153, 0.55);
+}
+.date-picker-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.date-picker-ico {
+  position: absolute;
+  left: 9px;
+  color: var(--muted);
+  pointer-events: none;
+}
+.date-picker-input {
+  color-scheme: dark;
+  background: var(--surface);
+  border: 1px solid var(--border-hi);
+  border-radius: 999px;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  padding: 4px 10px 4px 28px;
+  min-height: 29px;
+  cursor: pointer;
+}
+.date-picker-input:focus {
+  outline: none;
+  border-color: var(--emerald);
+  box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.18);
+}
+.date-clear-btn {
+  width: 24px;
+  height: 24px;
+  border: 1px solid var(--border-hi);
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.date-clear-btn:hover { color: var(--text); border-color: var(--cyan); }
+.new-live-badge {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #6ee7b7;
+}
+.album-kind-chip.is-new {
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #a7f3d0;
+}
+.album-hero-art-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+.album-art-reroll-btn {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(9, 12, 18, 0.78);
+  color: #e2e8f0;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  backdrop-filter: blur(6px);
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease;
+}
+.album-art-reroll-btn:hover {
+  border-color: var(--cyan);
+  background: rgba(11, 20, 34, 0.92);
+  color: var(--cyan);
+  transform: scale(1.04);
+}
+.album-wfc-meta {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  opacity: 0.85;
+}
+.track-date-chip {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #93c5fd;
+  background: rgba(59, 130, 246, 0.10);
+  border: 1px solid rgba(96, 165, 250, 0.24);
+  border-radius: 5px;
+  padding: 0 5px;
+}
 
 .player-albums-view {
   display: flex;
@@ -2582,7 +2715,8 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   .player-topbar-actions { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .player-filter-bar { gap: 6px; }
   .shelf-pills,
-  .fit-filter-pills {
+  .fit-filter-pills,
+  .date-filter-pills {
     width: 100%;
     flex-wrap: nowrap;
     overflow-x: auto;
@@ -2590,9 +2724,14 @@ body.has-now-playing .studio-toast { bottom: 92px; }
     -webkit-overflow-scrolling: touch;
   }
   .shelf-pills::-webkit-scrollbar,
-  .fit-filter-pills::-webkit-scrollbar { display: none; }
+  .fit-filter-pills::-webkit-scrollbar,
+  .date-filter-pills::-webkit-scrollbar { display: none; }
   .shelf-pill,
-  .fit-filter-pill { white-space: nowrap; flex-shrink: 0; }
+  .fit-filter-pill,
+  .date-filter-pill { white-space: nowrap; flex-shrink: 0; }
+  .date-filter-bar { gap: 6px; }
+  .date-picker-wrap { width: 100%; }
+  .date-picker-input { flex: 1 1 auto; min-width: 0; }
   .album-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .album-tile { padding: 9px; gap: 7px; }
   .album-play-fab { width: 34px; height: 34px; right: 7px; bottom: 7px; }

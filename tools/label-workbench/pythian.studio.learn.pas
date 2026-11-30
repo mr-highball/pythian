@@ -72,10 +72,13 @@ type
     // Spotify-style Stage library, search, play queue & progressive Studio Tools drawer
     FPlayerShelf: String;        // 'all' | 'tags' | 'custom' | 'tracks'
     FPlayerFitFilter: String;    // '' | 'fits' | 'close' | 'unreviewed'
+    FPlayerDateFilter: String;   // '' | '30m' | 'today' | '7d' | 'day:YYYY-MM-DD'
     FPlayerSearch: String;
-    FOpenAlbumKind: String;      // '' | 'tag' | 'custom'
-    FOpenAlbumKey: String;       // lowercase tag or custom album id
+    FOpenAlbumKind: String;      // '' | 'new' | 'tag' | 'custom'
+    FOpenAlbumKey: String;       // 'recent-30m' | lowercase tag | custom album id
     FOpenAlbumTracks: TJSArray;
+    FArtCache: TJSObject;        // Cached 3-pass WFC SVG & pass summary per seed/variant
+    FArtVariants: TJSObject;     // User reroll variants per album key (localStorage synced)
     FPlayQueue: array of String;
     FPlayQueueIdx: Integer;
     FIsSeeking: Boolean;
@@ -148,6 +151,10 @@ type
     procedure CloseAlbumDetail;
     procedure SetPlayerShelf(const AShelf: String);
     procedure SetPlayerFitFilter(const AFit: String);
+    procedure SetPlayerDateFilter(const ADateFilter: String);
+    function RenderWfcArt(const ASeedKey, AGenreHint, AKindTag: String;
+      out ASummary: String): String;
+    procedure RerollOpenAlbumArt;
     procedure SetToolsOpen(const AOpen: Boolean; const ATab: String = '');
     procedure SwitchToolTab(const ATab: String);
     procedure SyncNowPlayingHeader;
@@ -223,6 +230,7 @@ implementation
 uses
   Math,
   StrUtils,
+  pythian.wfc.album.art,
   pythian.studio.canvas,
   pythian.studio.progress;
 
@@ -400,95 +408,6 @@ end;
 var
   GSvgUid: Integer = 0;
 
-function HashStringKey(const AStr: String): Cardinal;
-var
-  I: Integer;
-  S: String;
-begin
-  S := LowerCase(Trim(AStr));
-  Result := 2166136261;
-  for I := 1 to Length(S) do
-    Result := ((Result xor Ord(S[I])) * 16777619) and $7FFFFFFF;
-end;
-
-function BuildAlbumCoverSvg(const ASeedKey: String; const AIsCustom: Boolean): String;
-const
-  CC1: array[0..5] of String = ('#0b3248', '#2a1847', '#3f1930', '#103b32', '#172554', '#3b240f');
-  CC2: array[0..5] of String = ('#0f172a', '#13162b', '#1a1224', '#0b1921', '#111827', '#1a1412');
-  CA1: array[0..5] of String = ('#22d3ee', '#a78bfa', '#fb7185', '#34d399', '#60a5fa', '#fbbf24');
-  CA2: array[0..5] of String = ('#818cf8', '#f472b6', '#fbbf24', '#22d3ee', '#c084fc', '#fb7185');
-var
-  LH: Cardinal;
-  LPal, LMotif, I, LBH: Integer;
-  LGid, LShape, LBadge: String;
-begin
-  Inc(GSvgUid);
-  LH := HashStringKey(ASeedKey);
-  LPal := LH mod 6;
-  LMotif := (LH div 7) mod 4;
-  LGid := 'pycov_' + IntToStr(GSvgUid);
-
-  if LMotif = 0 then
-  begin
-    // Concentric resonant synth rings
-    LShape :=
-      '<circle cx="80" cy="80" r="56" fill="none" stroke="' + CA1[LPal] + '" stroke-opacity="0.22" stroke-width="2"/>' +
-      '<circle cx="80" cy="80" r="40" fill="none" stroke="' + CA2[LPal] + '" stroke-opacity="0.42" stroke-width="2.5"/>' +
-      '<circle cx="80" cy="80" r="24" fill="none" stroke="' + CA1[LPal] + '" stroke-opacity="0.8" stroke-width="3"/>' +
-      '<circle cx="80" cy="80" r="8" fill="' + CA1[LPal] + '" fill-opacity="0.9"/>' +
-      '<circle cx="118" cy="64" r="5" fill="' + CA2[LPal] + '"/>';
-  end
-  else if LMotif = 1 then
-  begin
-    // Harmonic layered waves
-    LShape :=
-      '<path d="M-8 98 Q 34 46 80 86 T 168 72" fill="none" stroke="' + CA1[LPal] + '" stroke-width="4" stroke-opacity="0.88" stroke-linecap="round"/>' +
-      '<path d="M-8 114 Q 42 64 88 102 T 168 92" fill="none" stroke="' + CA2[LPal] + '" stroke-width="3" stroke-opacity="0.62" stroke-linecap="round"/>' +
-      '<path d="M-8 74 Q 40 34 86 64 T 168 50" fill="none" stroke="' + CA1[LPal] + '" stroke-width="2" stroke-opacity="0.34" stroke-linecap="round"/>' +
-      '<circle cx="44" cy="68" r="4.5" fill="' + CA2[LPal] + '"/>' +
-      '<circle cx="116" cy="84" r="4.5" fill="' + CA1[LPal] + '"/>';
-  end
-  else if LMotif = 2 then
-  begin
-    // Stylized 7-band equalizer bars
-    LShape := '';
-    for I := 0 to 6 do
-    begin
-      LBH := 24 + Integer(((LH shr (I * 2)) + Cardinal(I * 19)) mod 68);
-      LShape := LShape +
-        '<rect x="' + IntToStr(26 + I * 16) + '" y="' + IntToStr(124 - LBH) +
-        '" width="10" height="' + IntToStr(LBH) + '" rx="5" fill="' +
-        IfThen((I mod 2) = 0, CA1[LPal], CA2[LPal]) + '" fill-opacity="' +
-        IfThen((I mod 2) = 0, '0.88', '0.58') + '"/>';
-    end;
-  end
-  else
-  begin
-    // Geometric WFC diamond lattice
-    LShape :=
-      '<polygon points="80,22 138,80 80,138 22,80" fill="none" stroke="' + CA1[LPal] + '" stroke-width="2.5" stroke-opacity="0.45"/>' +
-      '<polygon points="80,40 120,80 80,120 40,80" fill="' + CA1[LPal] + '" fill-opacity="0.14" stroke="' + CA2[LPal] + '" stroke-width="2.5" stroke-opacity="0.82"/>' +
-      '<polygon points="80,58 102,80 80,102 58,80" fill="' + CA1[LPal] + '" fill-opacity="0.85"/>' +
-      '<line x1="22" y1="80" x2="138" y2="80" stroke="' + CA2[LPal] + '" stroke-opacity="0.28" stroke-width="1.5"/>';
-  end;
-
-  if AIsCustom then
-    LBadge := '<polygon points="134,18 142,26 134,34 126,26" fill="' + CA1[LPal] + '" fill-opacity="0.92"/>'
-  else
-    LBadge := '';
-
-  Result :=
-    '<svg viewBox="0 0 160 160" xmlns="http://www.w3.org/2000/svg" role="img" aria-hidden="true">' +
-    '<defs><linearGradient id="' + LGid + '" x1="0%" y1="0%" x2="100%" y2="100%">' +
-    '<stop offset="0%" stop-color="' + CC1[LPal] + '"/>' +
-    '<stop offset="100%" stop-color="' + CC2[LPal] + '"/>' +
-    '</linearGradient></defs>' +
-    '<rect width="160" height="160" fill="url(#' + LGid + ')"/>' +
-    '<circle cx="132" cy="28" r="52" fill="' + CA2[LPal] + '" fill-opacity="0.12"/>' +
-    '<circle cx="24" cy="142" r="46" fill="' + CA1[LPal] + '" fill-opacity="0.1"/>' +
-    LShape + LBadge + '</svg>';
-end;
-
 function MakeSafeAlbumId(const AName: String): String;
 var
   I: Integer;
@@ -612,23 +531,147 @@ begin
   begin
     LProv := TrackProv(AJob);
     Result := JNum(LProv, 'duration_ms', 0) / 1000.0;
+    if Result <= 0 then
+      Result := JNum(LProv, 'duration_sec', 0);
   end;
 end;
 
-function TrackMatchesSearch(const AJob: TJSObject; const AQuery, AFitFilter: String): Boolean;
+function TrackCreatedMs(const AJob: TJSObject): Double;
+var
+  LProv: TJSObject;
+  LId, LRun: String;
+  I: Integer;
+  LParsed: Double;
+begin
+  Result := 0;
+  if AJob = nil then Exit;
+  LProv := TrackProv(AJob);
+  Result := JNum(LProv, 'created_at_ms', 0);
+  if Result > 1000000000000.0 then Exit;
+  // Fallback: extract 13-digit epoch ms embedded in generated job IDs (e.g. music-1796001156269-...)
+  LId := JStr(AJob, 'job_id', '');
+  LRun := '';
+  for I := 1 to Length(LId) do
+  begin
+    if (LId[I] >= '0') and (LId[I] <= '9') then
+      LRun := LRun + LId[I]
+    else
+    begin
+      if Length(LRun) = 13 then Break;
+      LRun := '';
+    end;
+  end;
+  if (Length(LRun) = 13) and TryStrToFloat(LRun, LParsed) and (LParsed > 1500000000000.0) then
+    Result := LParsed;
+end;
+
+function LocalDateIsoKey(const AMs: Double): String;
+var
+  LDt: TJSDate;
+begin
+  if AMs <= 0 then Exit('');
+  LDt := TJSDate.new(Round(AMs));
+  Result := Format('%.4d-%.2d-%.2d', [LDt.FullYear, LDt.Month + 1, LDt.Date]);
+end;
+
+function FormatTime12h(const ADt: TJSDate): String;
+var
+  LH, LM: Integer;
+  LSuf: String;
+begin
+  LH := ADt.Hours;
+  LM := ADt.Minutes;
+  if LH >= 12 then LSuf := 'PM' else LSuf := 'AM';
+  LH := LH mod 12;
+  if LH = 0 then LH := 12;
+  Result := IntToStr(LH) + ':' + Format('%.2d', [LM]) + ' ' + LSuf;
+end;
+
+function FormatTrackDateShort(const AMs: Double; const ANowMs: Double): String;
+const
+  CMonths: array[0..11] of String = (
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec');
+var
+  LDiffMs: Double;
+  LMins: Integer;
+  LDt, LNowDt: TJSDate;
+begin
+  if AMs <= 0 then Exit('');
+  LDiffMs := ANowMs - AMs;
+  if (LDiffMs >= -60000.0) and (LDiffMs < 60000.0) then
+    Exit('Just now');
+  if (LDiffMs >= 60000.0) and (LDiffMs < 3600000.0) then
+  begin
+    LMins := Max(1, Trunc(LDiffMs / 60000.0));
+    Exit(IntToStr(LMins) + 'm ago');
+  end;
+  LDt := TJSDate.new(Round(AMs));
+  LNowDt := TJSDate.new(Round(ANowMs));
+  if LocalDateIsoKey(AMs) = LocalDateIsoKey(ANowMs) then
+    Exit('Today ' + FormatTime12h(LDt));
+  Result := CMonths[Max(0, Min(11, LDt.Month))] + ' ' + IntToStr(LDt.Date);
+  if LDt.FullYear <> LNowDt.FullYear then
+    Result := Result + ', ' + IntToStr(LDt.FullYear);
+  Result := Result + ' · ' + FormatTime12h(LDt);
+end;
+
+function FormatTrackDateFull(const AMs: Double): String;
+var
+  LDt: TJSDate;
+begin
+  if AMs <= 0 then Exit('');
+  LDt := TJSDate.new(Round(AMs));
+  Result := LocalDateIsoKey(AMs) + ' · ' + FormatTime12h(LDt);
+end;
+
+function IsTrackNew30m(const AJob: TJSObject; const ANowMs: Double): Boolean;
+var
+  LMs: Double;
+begin
+  LMs := TrackCreatedMs(AJob);
+  Result := (LMs > 0) and ((ANowMs - LMs) <= 30.0 * 60.0 * 1000.0);
+end;
+
+function TrackMatchesDateFilter(const AJob: TJSObject; const ADateFilter: String;
+  const ANowMs: Double): Boolean;
+var
+  LMs: Double;
+begin
+  if ADateFilter = '' then Exit(True);
+  LMs := TrackCreatedMs(AJob);
+  if LMs <= 0 then Exit(False);
+  if ADateFilter = '30m' then
+    Result := (ANowMs - LMs) <= 30.0 * 60.0 * 1000.0
+  else if ADateFilter = 'today' then
+    Result := LocalDateIsoKey(LMs) = LocalDateIsoKey(ANowMs)
+  else if ADateFilter = '7d' then
+    Result := (ANowMs - LMs) <= 7.0 * 24.0 * 60.0 * 60.0 * 1000.0
+  else if Pos('day:', ADateFilter) = 1 then
+    Result := LocalDateIsoKey(LMs) = Copy(ADateFilter, 5, 10)
+  else
+    Result := True;
+end;
+
+function TrackMatchesSearch(const AJob: TJSObject; const AQuery, AFitFilter: String;
+  const ADateFilter: String = ''; const ANowMs: Double = 0): Boolean;
 var
   LProv: TJSObject;
   LFit, LQ, LHay: String;
   LBpm: Integer;
+  LMs, LNow: Double;
 begin
   Result := False;
   if AJob = nil then Exit;
+  LNow := ANowMs;
+  if LNow <= 0 then LNow := TJSDate.now;
+  if (ADateFilter <> '') and not TrackMatchesDateFilter(AJob, ADateFilter, LNow) then Exit;
   LProv := TrackProv(AJob);
   LFit := JStr(LProv, 'fit_rating', 'unreviewed');
   if (AFitFilter <> '') and (LFit <> AFitFilter) then Exit;
   LQ := LowerCase(Trim(AQuery));
   if LQ = '' then Exit(True);
   LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
+  LMs := TrackCreatedMs(AJob);
   LHay := LowerCase(
     TrackShortTitle(AJob) + ' ' +
     JStr(LProv, 'display_title', '') + ' ' +
@@ -638,6 +681,8 @@ begin
     JStr(LProv, 'fit_note', '') + ' ' +
     FitRatingLabel(LFit) + ' ' +
     IfThen(LBpm > 0, IntToStr(LBpm) + ' bpm', '') + ' ' +
+    LocalDateIsoKey(LMs) + ' ' +
+    FormatTrackDateShort(LMs, LNow) + ' ' +
     JStr(AJob, 'job_id', '') + ' ' +
     JStr(AJob, 'kind', '')
   );
@@ -719,10 +764,20 @@ begin
   FJobsSearchFilter := '';
   FPlayerShelf := 'all';
   FPlayerFitFilter := '';
+  FPlayerDateFilter := '';
   FPlayerSearch := '';
   FOpenAlbumKind := '';
   FOpenAlbumKey := '';
   FOpenAlbumTracks := TJSArray.new;
+  FArtCache := TJSObject.new;
+  FArtVariants := TJSObject.new;
+  try
+    if window.localStorage <> nil then
+      if isString(window.localStorage.getItem('pythian_studio_art_variants_v1')) then
+        if isObject(TJSJSON.parse(String(window.localStorage.getItem('pythian_studio_art_variants_v1')))) then
+          FArtVariants := TJSObject(TJSJSON.parse(String(window.localStorage.getItem('pythian_studio_art_variants_v1'))));
+  except
+  end;
   FPlayQueue := nil;
   FPlayQueueIdx := -1;
   FIsSeeking := False;
@@ -1163,16 +1218,8 @@ begin
       if FResultJobId = '' then
       begin
         LLatestId := '';
-        for I := FJobs.length - 1 downto 0 do
-        begin
-          LCand := TJSObject(FJobs[I]);
-          if (JStr(LCand, 'status') = 'completed') and
-            (Pos('instrumental_', JStr(LCand, 'kind')) = 1) then
-          begin
-            LLatestId := JStr(LCand, 'job_id');
-            Break;
-          end;
-        end;
+        if GetCompletedTracks.length > 0 then
+          LLatestId := JStr(TJSObject(GetCompletedTracks[0]), 'job_id');
         if LLatestId <> '' then
           ShowJobResult(LLatestId, False, False);
       end;
@@ -2440,8 +2487,9 @@ end;
 
 procedure TStudioLearnWorkbench.RenderProvenanceBar(const AProv: TJSObject);
 var
-  LStyle, LSrc, LSlice, LFit, LNote: String;
+  LStyle, LSrc, LSlice, LFit, LNote, LDateTxt: String;
   LBpm: Integer;
+  LCreatedMs: Double;
 begin
   if AProv = nil then Exit;
   LStyle := Trim(JStr(AProv, 'style_name', ''));
@@ -2452,6 +2500,9 @@ begin
   LBpm := Trunc(JNum(AProv, 'tempo_bpm', 0));
   if (LBpm <= 0) and (FActiveXRay <> nil) then
     LBpm := Trunc(JNum(FActiveXRay, 'tempo_bpm', 0));
+  LCreatedMs := JNum(AProv, 'created_at_ms', 0);
+  if (LCreatedMs <= 0) and (FResultJobId <> '') then
+    LCreatedMs := TrackCreatedMs(FindJobById(FResultJobId));
 
   if El('prov-style-badge') <> nil then
     El('prov-style-badge').textContent := IfThen(LStyle <> '', LStyle, 'Unlabeled');
@@ -2469,6 +2520,18 @@ begin
   end;
   if El('prov-bpm-badge') <> nil then
     El('prov-bpm-badge').textContent := IfThen(LBpm > 0, IntToStr(LBpm) + ' BPM', '— BPM');
+  if El('prov-date-badge') <> nil then
+  begin
+    LDateTxt := FormatTrackDateShort(LCreatedMs, TJSDate.now);
+    if LDateTxt <> '' then
+    begin
+      El('prov-date-badge').textContent := LDateTxt;
+      El('prov-date-badge').setAttribute('title', 'Created ' + FormatTrackDateFull(LCreatedMs));
+      El('prov-date-badge').removeAttribute('hidden');
+    end
+    else
+      El('prov-date-badge').setAttribute('hidden', 'hidden');
+  end;
   if El('prov-fit-pill') <> nil then
   begin
     El('prov-fit-pill').className := FitPillClass(LFit);
@@ -3067,6 +3130,7 @@ begin
           IfThen(LStatus <> 'completed', ' <span class="cat-badge">' + EscapeHtml(LStatus) + '</span>', '') +
           '</div>' +
           '<div class="list-row-meta">' +
+          IfThen(TrackCreatedMs(LItem) > 0, EscapeHtml(FormatTrackDateShort(TrackCreatedMs(LItem), TJSDate.now)) + ' · ', '') +
           IfThen(LSrc <> '', EscapeHtml(LSrc) + ' · ', '') +
           IfThen(LSlice <> '', 'Slice ' + EscapeHtml(LSlice) + ' · ', '') +
           IfThen(LInstStr <> '', EscapeHtml(LInstStr) + ' · ', '') +
@@ -3204,8 +3268,9 @@ end;
 
 function TStudioLearnWorkbench.GetCompletedTracks: TJSArray;
 var
-  I: Integer;
-  LItem: TJSObject;
+  I, J: Integer;
+  LItem, LA, LB: TJSObject;
+  LMsA, LMsB: Double;
 begin
   Result := TJSArray.new;
   for I := FJobs.length - 1 downto 0 do
@@ -3215,6 +3280,20 @@ begin
        (Pos('instrumental_', JStr(LItem, 'kind')) = 1) then
       Result.push(LItem);
   end;
+  // Sort newest first by UTC creation timestamp (falls back to job_id descending)
+  for I := 0 to Result.length - 2 do
+    for J := I + 1 to Result.length - 1 do
+    begin
+      LA := TJSObject(Result[I]);
+      LB := TJSObject(Result[J]);
+      LMsA := TrackCreatedMs(LA);
+      LMsB := TrackCreatedMs(LB);
+      if (LMsB > LMsA) or ((LMsB = LMsA) and (CompareText(JStr(LB, 'job_id'), JStr(LA, 'job_id')) > 0)) then
+      begin
+        Result[I] := LB;
+        Result[J] := LA;
+      end;
+    end;
 end;
 
 function TStudioLearnWorkbench.AlbumHasJob(const AAlbum: TJSObject; const AJobId: String): Boolean;
@@ -3734,8 +3813,9 @@ end;
 procedure TStudioLearnWorkbench.SyncNowPlayingHeader;
 var
   LJob, LProv: TJSObject;
-  LTitle, LStyle, LSlice, LSub, LArt: String;
+  LTitle, LStyle, LSlice, LSub, LDateStr, LArt1, LArt2, LSum: String;
   LBpm: Integer;
+  LCreatedMs: Double;
 begin
   LJob := FindJobById(FResultJobId);
   LProv := TrackProv(LJob);
@@ -3754,16 +3834,20 @@ begin
   LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
   if (LBpm <= 0) and (FActiveXRay <> nil) then
     LBpm := Trunc(JNum(FActiveXRay, 'tempo_bpm', 0));
+  LCreatedMs := TrackCreatedMs(LJob);
+  LDateStr := FormatTrackDateShort(LCreatedMs, TJSDate.now);
 
   LSub := LStyle;
   if LSlice <> '' then LSub := LSub + ' · ' + LSlice;
   if LBpm > 0 then LSub := LSub + ' · ' + IntToStr(LBpm) + ' BPM';
+  if LDateStr <> '' then LSub := LSub + ' · ' + LDateStr;
 
-  LArt := BuildAlbumCoverSvg(LStyle, False);
-  if El('np-art') <> nil then El('np-art').innerHTML := LArt;
+  LArt1 := RenderWfcArt(LStyle + '|tag', LStyle, 'genre', LSum);
+  LArt2 := RenderWfcArt(LStyle + '|tag', LStyle, 'genre', LSum);
+  if El('np-art') <> nil then El('np-art').innerHTML := LArt1;
   if El('np-title') <> nil then El('np-title').textContent := LTitle;
   if El('np-sub') <> nil then El('np-sub').textContent := LSub;
-  if El('tools-track-art') <> nil then El('tools-track-art').innerHTML := BuildAlbumCoverSvg(LStyle, False);
+  if El('tools-track-art') <> nil then El('tools-track-art').innerHTML := LArt2;
   if El('tools-track-title') <> nil then El('tools-track-title').textContent := LTitle;
   if El('tools-track-sub') <> nil then El('tools-track-sub').textContent := LSub;
 end;
@@ -3968,6 +4052,112 @@ begin
   DrawMusicLibrary;
 end;
 
+procedure TStudioLearnWorkbench.SetPlayerDateFilter(const ADateFilter: String);
+var
+  LNodes: TJSNodeList;
+  I: Integer;
+  LB: TJSElement;
+  LInp: TJSHTMLInputElement;
+  LBtnClr: TJSElement;
+  LIsDay: Boolean;
+begin
+  FPlayerDateFilter := Trim(ADateFilter);
+  LIsDay := Pos('day:', FPlayerDateFilter) = 1;
+  LNodes := document.querySelectorAll('.date-filter-pill');
+  for I := 0 to LNodes.length - 1 do
+  begin
+    LB := TJSElement(LNodes.item(I));
+    if (not LIsDay) and (LB.getAttribute('data-player-date') = FPlayerDateFilter) then
+      LB.classList.add('active')
+    else
+      LB.classList.remove('active');
+  end;
+  LInp := InputEl('player-date-input');
+  if LInp <> nil then
+  begin
+    if LIsDay then LInp.value := Copy(FPlayerDateFilter, 5, 10)
+    else LInp.value := '';
+  end;
+  LBtnClr := El('btn-player-date-clear');
+  if LBtnClr <> nil then
+  begin
+    if LIsDay then LBtnClr.removeAttribute('hidden')
+    else LBtnClr.setAttribute('hidden', 'hidden');
+  end;
+  DrawMusicLibrary;
+end;
+
+function TStudioLearnWorkbench.RenderWfcArt(const ASeedKey, AGenreHint, AKindTag: String;
+  out ASummary: String): String;
+var
+  LVarKey, LCacheKey, LTemplate, LPrefix: String;
+  LVariant: Integer;
+  LEntry: TJSObject;
+  LArt: TWfcAlbumArtResult;
+begin
+  LVarKey := LowerCase(Trim(ASeedKey));
+  LVariant := 0;
+  if isNumber(FArtVariants[LVarKey]) then
+    LVariant := Trunc(Double(FArtVariants[LVarKey]));
+
+  LCacheKey := LVarKey + '|' + LowerCase(Trim(AKindTag)) + '#' + IntToStr(LVariant);
+  if isObject(FArtCache[LCacheKey]) then
+  begin
+    LEntry := TJSObject(FArtCache[LCacheKey]);
+    LTemplate := JStr(LEntry, 'svg', '');
+    ASummary := JStr(LEntry, 'summary', '');
+  end
+  else
+  begin
+    LArt := GenerateWfcAlbumArt(DefaultWfcAlbumArtConfig(
+      ASeedKey, AGenreHint, AKindTag, LVariant, '__PYP__'));
+    LTemplate := LArt.Svg;
+    ASummary := LArt.Summary;
+    LEntry := TJSObject.new;
+    LEntry['svg'] := LTemplate;
+    LEntry['summary'] := ASummary;
+    FArtCache[LCacheKey] := LEntry;
+  end;
+
+  Inc(GSvgUid);
+  LPrefix := 'pyw' + IntToStr(GSvgUid);
+  Result := StringReplace(LTemplate, '__PYP__', LPrefix, [rfReplaceAll]);
+end;
+
+procedure TStudioLearnWorkbench.RerollOpenAlbumArt;
+var
+  LTitle, LSeedKey, LVarKey, LSum: String;
+  LAlb: TJSObject;
+  LNextVar: Integer;
+begin
+  if FOpenAlbumKind = '' then Exit;
+  if FOpenAlbumKind = 'new' then
+    LTitle := 'New'
+  else if FOpenAlbumKind = 'custom' then
+  begin
+    LAlb := FindCustomAlbumById(FOpenAlbumKey);
+    LTitle := JStr(LAlb, 'name', FOpenAlbumKey);
+  end
+  else
+    LTitle := IfThen(El('album-hero-title') <> nil, El('album-hero-title').textContent, FOpenAlbumKey);
+
+  LSeedKey := LTitle + '|' + FOpenAlbumKind;
+  LVarKey := LowerCase(Trim(LSeedKey));
+  LNextVar := 1;
+  if isNumber(FArtVariants[LVarKey]) then
+    LNextVar := Trunc(Double(FArtVariants[LVarKey])) + 1;
+  FArtVariants[LVarKey] := LNextVar;
+  try
+    if window.localStorage <> nil then
+      window.localStorage.setItem('pythian_studio_art_variants_v1', TJSJSON.stringify(FArtVariants));
+  except
+  end;
+  RenderWfcArt(LSeedKey, LTitle, IfThen(FOpenAlbumKind = 'tag', 'genre', FOpenAlbumKind), LSum);
+  DrawMusicLibrary;
+  SyncNowPlayingHeader;
+  ShowToast('WFC Art: ' + LSum);
+end;
+
 procedure TStudioLearnWorkbench.OpenAlbumDetail(const AKind, AKey: String);
 begin
   FOpenAlbumKind := AKind;
@@ -3992,8 +4182,8 @@ var
   LJob, LProv: TJSObject;
   LRow, LMain, LActions: TJSElement;
   LPlayBtn, LActBtn: TJSHTMLButtonElement;
-  LId, LTitle, LStyle, LSlice, LFit, LNote, LInsts, LSubHtml: String;
-  LDurSec: Double;
+  LId, LTitle, LStyle, LSlice, LFit, LNote, LInsts, LDateTxt, LDateFull, LSubHtml: String;
+  LDurSec, LCreatedMs, LNowMs: Double;
 begin
   if AHost = nil then Exit;
   AHost.innerHTML := '';
@@ -4006,6 +4196,7 @@ begin
     Exit;
   end;
 
+  LNowMs := TJSDate.now;
   for I := 0 to ATracks.length - 1 do
   begin
     LJob := TJSObject(ATracks[I]);
@@ -4018,6 +4209,9 @@ begin
     LNote := Trim(JStr(LProv, 'fit_note', ''));
     LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
     LDurSec := TrackDurationSeconds(LJob);
+    LCreatedMs := TrackCreatedMs(LJob);
+    LDateTxt := FormatTrackDateShort(LCreatedMs, LNowMs);
+    LDateFull := FormatTrackDateFull(LCreatedMs);
     LInsts := '';
     if (LProv <> nil) and isArray(LProv['instruments']) then
       LInsts := JoinJsonStrings(LProv['instruments']);
@@ -4035,6 +4229,9 @@ begin
     LRow.appendChild(LPlayBtn);
 
     LSubHtml := '<span class="track-style-tag">' + EscapeHtml(LStyle) + '</span>';
+    if LDateTxt <> '' then
+      LSubHtml := LSubHtml + '<span class="track-date-chip" title="Created ' +
+        EscapeHtml(LDateFull) + '">' + EscapeHtml(LDateTxt) + '</span>';
     if LBpm > 0 then LSubHtml := LSubHtml + '<span>' + IntToStr(LBpm) + ' BPM</span>';
     if LDurSec > 0 then LSubHtml := LSubHtml + '<span>' + FormatClock(LDurSec) + '</span>';
     if LInsts <> '' then LSubHtml := LSubHtml + '<span>' + EscapeHtml(LInsts) + '</span>';
@@ -4128,6 +4325,7 @@ var
   LFab: TJSHTMLButtonElement;
   I: Integer;
   LIsPlayingHere: Boolean;
+  LArtKind, LChipCls, LChipTxt, LWfcSvg, LWfcSum: String;
 begin
   if AGrid = nil then Exit;
   LIsPlayingHere := False;
@@ -4139,18 +4337,40 @@ begin
         Break;
       end;
 
+  if AKind = 'new' then
+  begin
+    LArtKind := 'new';
+    LChipCls := 'album-kind-chip is-new';
+    LChipTxt := 'New · 30m';
+  end
+  else if AKind = 'custom' then
+  begin
+    LArtKind := 'custom';
+    LChipCls := 'album-kind-chip';
+    LChipTxt := 'Custom';
+  end
+  else
+  begin
+    LArtKind := 'genre';
+    LChipCls := 'album-kind-chip';
+    LChipTxt := 'Genre';
+  end;
+
+  LWfcSvg := RenderWfcArt(ATitle + '|' + AKind, ATitle, LArtKind, LWfcSum);
+
   LTile := document.createElement('div');
   LTile.className := 'album-tile' + IfThen(LIsPlayingHere, ' is-playing-album', '');
   LTile.setAttribute('role', 'button');
   LTile.setAttribute('tabindex', '0');
   LTile.setAttribute('data-album-kind', AKind);
   LTile.setAttribute('data-album-key', AKey);
+  LTile.setAttribute('title', ATitle + ' · ' + LWfcSum);
 
   LArtWrap := document.createElement('div');
   LArtWrap.className := 'album-art-wrap';
   LArtWrap.innerHTML :=
-    BuildAlbumCoverSvg(ATitle + '|' + AKind, AKind = 'custom') +
-    '<span class="album-kind-chip">' + IfThen(AKind = 'custom', 'Custom', 'Genre') + '</span>';
+    LWfcSvg +
+    '<span class="' + LChipCls + '">' + LChipTxt + '</span>';
 
   LFab := TJSHTMLButtonElement(document.createElement('button'));
   LFab.setAttribute('type', 'button');
@@ -4200,11 +4420,12 @@ end;
 
 procedure TStudioLearnWorkbench.DrawMusicLibrary;
 var
-  LAllTracks, LFilteredTracks, LTagBuckets, LAlbumTracks, LTags, LJobIds: TJSArray;
+  LAllTracks, LFilteredTracks, LNewTracks, LTagBuckets, LAlbumTracks, LScopedTracks, LTags, LJobIds: TJSArray;
   LTagMap, LJob, LBucket, LAlb: TJSObject;
-  I, J, K, LCustomShown, LTagShown: Integer;
-  LTagName, LTagKey, LAlbumTitle, LAlbumDesc, LQ: String;
+  I, J, K, LNewShown, LCustomShown, LTagShown: Integer;
+  LTagName, LTagKey, LAlbumTitle, LAlbumDesc, LQ, LWfcSvg, LWfcSum, LArtKind: String;
   LHasFilter, LMatchesAlbum: Boolean;
+  LNowMs: Double;
   LBtnEmpty: TJSHTMLButtonElement;
   LCardEmpty: TJSElement;
 begin
@@ -4230,7 +4451,9 @@ begin
       El('btn-player-search-clear').setAttribute('hidden', 'hidden');
   end;
 
-  // Build Tag/Genre album buckets across all completed tracks
+  LNowMs := TJSDate.now;
+
+  // Build Tag/Genre album buckets across all completed tracks (newest first)
   LTagBuckets := TJSArray.new;
   LTagMap := TJSObject.new;
   for I := 0 to LAllTracks.length - 1 do
@@ -4273,13 +4496,21 @@ begin
       end;
     end;
 
-  // Filter tracks matching active search & fit pills
+  // Collect tracks matching active search, fit & creation-date filters
   LFilteredTracks := TJSArray.new;
+  LNewTracks := TJSArray.new;
   for I := 0 to LAllTracks.length - 1 do
-    if TrackMatchesSearch(TJSObject(LAllTracks[I]), FPlayerSearch, FPlayerFitFilter) then
-      LFilteredTracks.push(LAllTracks[I]);
+  begin
+    LJob := TJSObject(LAllTracks[I]);
+    if TrackMatchesSearch(LJob, FPlayerSearch, FPlayerFitFilter, FPlayerDateFilter, LNowMs) then
+    begin
+      LFilteredTracks.push(LJob);
+      if IsTrackNew30m(LJob, LNowMs) then
+        LNewTracks.push(LJob);
+    end;
+  end;
 
-  LHasFilter := (Trim(FPlayerSearch) <> '') or (FPlayerFitFilter <> '');
+  LHasFilter := (Trim(FPlayerSearch) <> '') or (FPlayerFitFilter <> '') or (FPlayerDateFilter <> '');
   LQ := LowerCase(Trim(FPlayerSearch));
 
   // VIEW 2: Open Album Detail
@@ -4289,13 +4520,26 @@ begin
     LAlbumTitle := '';
     LAlbumDesc := '';
 
-    if FOpenAlbumKind = 'custom' then
+    if FOpenAlbumKind = 'new' then
+    begin
+      LAlbumTitle := 'New';
+      LAlbumDesc := 'Freshly generated tracks from the past 30 minutes (newest first)';
+      for I := 0 to LAllTracks.length - 1 do
+      begin
+        LJob := TJSObject(LAllTracks[I]);
+        if IsTrackNew30m(LJob, LNowMs) and
+           TrackMatchesSearch(LJob, FPlayerSearch, FPlayerFitFilter, FPlayerDateFilter, LNowMs) then
+          LAlbumTracks.push(LJob);
+      end;
+    end
+    else if FOpenAlbumKind = 'custom' then
     begin
       LAlb := FindCustomAlbumById(FOpenAlbumKey);
       if LAlb = nil then
       begin
         FOpenAlbumKind := '';
         FOpenAlbumKey := '';
+        FOpenAlbumTracks := TJSArray.new;
       end
       else
       begin
@@ -4309,7 +4553,7 @@ begin
             begin
               LJob := FindJobById(String(LJobIds[I]));
               if (LJob <> nil) and (JStr(LJob, 'status') = 'completed') and
-                 TrackMatchesSearch(LJob, FPlayerSearch, FPlayerFitFilter) then
+                 TrackMatchesSearch(LJob, FPlayerSearch, FPlayerFitFilter, FPlayerDateFilter, LNowMs) then
                 LAlbumTracks.push(LJob);
             end;
         end;
@@ -4323,13 +4567,14 @@ begin
         LAlbumTitle := JStr(LBucket, 'title', FOpenAlbumKey);
         LJobIds := TJSArray(LBucket['tracks']);
         for I := 0 to LJobIds.length - 1 do
-          if TrackMatchesSearch(TJSObject(LJobIds[I]), FPlayerSearch, FPlayerFitFilter) then
+          if TrackMatchesSearch(TJSObject(LJobIds[I]), FPlayerSearch, FPlayerFitFilter, FPlayerDateFilter, LNowMs) then
             LAlbumTracks.push(LJobIds[I]);
       end
       else
       begin
         FOpenAlbumKind := '';
         FOpenAlbumKey := '';
+        FOpenAlbumTracks := TJSArray.new;
       end;
     end;
 
@@ -4339,10 +4584,21 @@ begin
       if El('player-tracks-view') <> nil then El('player-tracks-view').setAttribute('hidden', 'hidden');
       if El('player-album-detail') <> nil then El('player-album-detail').removeAttribute('hidden');
 
+      LArtKind := IfThen(FOpenAlbumKind = 'tag', 'genre', FOpenAlbumKind);
+      LWfcSvg := RenderWfcArt(LAlbumTitle + '|' + FOpenAlbumKind, LAlbumTitle, LArtKind, LWfcSum);
       if El('album-hero-art') <> nil then
-        El('album-hero-art').innerHTML := BuildAlbumCoverSvg(LAlbumTitle + '|' + FOpenAlbumKind, FOpenAlbumKind = 'custom');
+        El('album-hero-art').innerHTML := LWfcSvg;
+      if El('album-hero-wfc-meta') <> nil then
+        El('album-hero-wfc-meta').textContent := LWfcSum;
       if El('album-hero-type') <> nil then
-        El('album-hero-type').textContent := IfThen(FOpenAlbumKind = 'custom', 'CUSTOM ALBUM', 'TAG / GENRE ALBUM');
+      begin
+        if FOpenAlbumKind = 'new' then
+          El('album-hero-type').textContent := 'NEW · LAST 30 MINUTES'
+        else if FOpenAlbumKind = 'custom' then
+          El('album-hero-type').textContent := 'CUSTOM ALBUM'
+        else
+          El('album-hero-type').textContent := 'TAG / GENRE ALBUM';
+      end;
       if El('album-hero-title') <> nil then
         El('album-hero-title').textContent := LAlbumTitle;
       if El('album-hero-desc') <> nil then
@@ -4393,6 +4649,25 @@ begin
   if El('player-tracks-view') <> nil then El('player-tracks-view').setAttribute('hidden', 'hidden');
   if El('player-albums-view') <> nil then El('player-albums-view').removeAttribute('hidden');
 
+  // 1.0 "New" Album (Past 30 Minutes — appears automatically at top while working!)
+  LNewShown := 0;
+  if El('new-albums-grid') <> nil then El('new-albums-grid').innerHTML := '';
+  if ((FPlayerShelf = 'all') or (FPlayerShelf = 'tags')) and (LNewTracks.length > 0) then
+  begin
+    LNewShown := 1;
+    RenderAlbumTile(El('new-albums-grid'), 'new', 'recent-30m',
+      'New', 'Last 30m · ' + AlbumTracksSummary(LNewTracks), LNewTracks);
+  end;
+  if El('new-album-badge') <> nil then
+    El('new-album-badge').textContent := IntToStr(LNewTracks.length) + ' · Last 30m';
+  if El('new-album-section') <> nil then
+  begin
+    if LNewShown > 0 then
+      El('new-album-section').removeAttribute('hidden')
+    else
+      El('new-album-section').setAttribute('hidden', 'hidden');
+  end;
+
   // 1a. Custom Albums Grid
   LCustomShown := 0;
   if El('custom-albums-grid') <> nil then El('custom-albums-grid').innerHTML := '';
@@ -4404,6 +4679,7 @@ begin
       LAlbumTitle := JStr(LAlb, 'name', 'Custom Album');
       LAlbumDesc := JStr(LAlb, 'description', '');
       LAlbumTracks := TJSArray.new;
+      LScopedTracks := TJSArray.new;
       if isArray(LAlb['job_ids']) then
       begin
         LJobIds := TJSArray(LAlb['job_ids']);
@@ -4412,27 +4688,23 @@ begin
           begin
             LJob := FindJobById(String(LJobIds[K]));
             if (LJob <> nil) and (JStr(LJob, 'status') = 'completed') then
+            begin
               LAlbumTracks.push(LJob);
+              if TrackMatchesSearch(LJob, '', FPlayerFitFilter, FPlayerDateFilter, LNowMs) then
+                LScopedTracks.push(LJob);
+            end;
           end;
       end;
 
       LMatchesAlbum := True;
-      if FPlayerFitFilter <> '' then
-      begin
-        LMatchesAlbum := False;
-        for K := 0 to LAlbumTracks.length - 1 do
-          if TrackMatchesSearch(TJSObject(LAlbumTracks[K]), '', FPlayerFitFilter) then
-          begin
-            LMatchesAlbum := True;
-            Break;
-          end;
-      end;
+      if (FPlayerFitFilter <> '') or (FPlayerDateFilter <> '') then
+        LMatchesAlbum := (LScopedTracks.length > 0);
       if LMatchesAlbum and (LQ <> '') then
       begin
         LMatchesAlbum := (Pos(LQ, LowerCase(LAlbumTitle + ' ' + LAlbumDesc)) > 0);
         if not LMatchesAlbum then
-          for K := 0 to LAlbumTracks.length - 1 do
-            if TrackMatchesSearch(TJSObject(LAlbumTracks[K]), LQ, FPlayerFitFilter) then
+          for K := 0 to LScopedTracks.length - 1 do
+            if TrackMatchesSearch(TJSObject(LScopedTracks[K]), LQ, FPlayerFitFilter, FPlayerDateFilter, LNowMs) then
             begin
               LMatchesAlbum := True;
               Break;
@@ -4441,8 +4713,12 @@ begin
       if not LMatchesAlbum then Continue;
 
       Inc(LCustomShown);
-      RenderAlbumTile(El('custom-albums-grid'), 'custom', JStr(LAlb, 'id'),
-        LAlbumTitle, AlbumTracksSummary(LAlbumTracks), LAlbumTracks);
+      if (FPlayerFitFilter <> '') or (FPlayerDateFilter <> '') then
+        RenderAlbumTile(El('custom-albums-grid'), 'custom', JStr(LAlb, 'id'),
+          LAlbumTitle, AlbumTracksSummary(LScopedTracks), LScopedTracks)
+      else
+        RenderAlbumTile(El('custom-albums-grid'), 'custom', JStr(LAlb, 'id'),
+          LAlbumTitle, AlbumTracksSummary(LAlbumTracks), LAlbumTracks);
     end;
   end;
 
@@ -4482,24 +4758,20 @@ begin
       LAlbumTitle := JStr(LBucket, 'title', 'Unlabeled');
       LTagKey := JStr(LBucket, 'key', 'unlabeled');
       LAlbumTracks := TJSArray(LBucket['tracks']);
+      LScopedTracks := TJSArray.new;
+      for K := 0 to LAlbumTracks.length - 1 do
+        if TrackMatchesSearch(TJSObject(LAlbumTracks[K]), '', FPlayerFitFilter, FPlayerDateFilter, LNowMs) then
+          LScopedTracks.push(LAlbumTracks[K]);
 
       LMatchesAlbum := True;
-      if FPlayerFitFilter <> '' then
-      begin
-        LMatchesAlbum := False;
-        for K := 0 to LAlbumTracks.length - 1 do
-          if TrackMatchesSearch(TJSObject(LAlbumTracks[K]), '', FPlayerFitFilter) then
-          begin
-            LMatchesAlbum := True;
-            Break;
-          end;
-      end;
+      if (FPlayerFitFilter <> '') or (FPlayerDateFilter <> '') then
+        LMatchesAlbum := (LScopedTracks.length > 0);
       if LMatchesAlbum and (LQ <> '') then
       begin
         LMatchesAlbum := Pos(LQ, LowerCase(LAlbumTitle)) > 0;
         if not LMatchesAlbum then
-          for K := 0 to LAlbumTracks.length - 1 do
-            if TrackMatchesSearch(TJSObject(LAlbumTracks[K]), LQ, FPlayerFitFilter) then
+          for K := 0 to LScopedTracks.length - 1 do
+            if TrackMatchesSearch(TJSObject(LScopedTracks[K]), LQ, FPlayerFitFilter, FPlayerDateFilter, LNowMs) then
             begin
               LMatchesAlbum := True;
               Break;
@@ -4509,7 +4781,7 @@ begin
 
       Inc(LTagShown);
       RenderAlbumTile(El('tag-albums-grid'), 'tag', LTagKey,
-        LAlbumTitle, AlbumTracksSummary(LAlbumTracks), LAlbumTracks);
+        LAlbumTitle, AlbumTracksSummary(LScopedTracks), LScopedTracks);
     end;
   end;
 
@@ -4523,7 +4795,7 @@ begin
       El('tag-albums-section').setAttribute('hidden', 'hidden');
   end;
 
-  // 1c. Live Matching Tracks Shelf (automatically appears when searching or filtering by Fit)
+  // 1c. Live Matching Tracks Shelf (automatically appears when searching or filtering by Fit / Date)
   if El('search-tracks-section') <> nil then
   begin
     if LHasFilter and (LFilteredTracks.length > 0) then
@@ -4540,7 +4812,7 @@ begin
   // 1d. Empty Search / Filter Feedback
   if El('player-search-empty') <> nil then
   begin
-    if LHasFilter and (LCustomShown = 0) and (LTagShown = 0) and (LFilteredTracks.length = 0) then
+    if LHasFilter and (LNewShown = 0) and (LCustomShown = 0) and (LTagShown = 0) and (LFilteredTracks.length = 0) then
       El('player-search-empty').removeAttribute('hidden')
     else
       El('player-search-empty').setAttribute('hidden', 'hidden');
@@ -4603,7 +4875,9 @@ begin
   begin
     FPlayerSearch := '';
     if InputEl('player-search-input') <> nil then InputEl('player-search-input').value := '';
+    FPlayerFitFilter := '';
     SetPlayerFitFilter('');
+    SetPlayerDateFilter('');
   end);
 
   LNodes := document.querySelectorAll('.shelf-pill');
@@ -4620,8 +4894,31 @@ begin
       SetPlayerFitFilter(TJSElement(AE.currentTarget).getAttribute('data-player-fit'));
     end);
 
+  LNodes := document.querySelectorAll('.date-filter-pill');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes.item(I)), 'click', procedure(AE: TJSEvent)
+    begin
+      SetPlayerDateFilter(TJSElement(AE.currentTarget).getAttribute('data-player-date'));
+    end);
+
+  Listen(El('player-date-input'), 'change', procedure(AE: TJSEvent)
+  var
+    LDay: String;
+  begin
+    LDay := Trim(InputEl('player-date-input').value);
+    if LDay <> '' then
+      SetPlayerDateFilter('day:' + LDay)
+    else
+      SetPlayerDateFilter('');
+  end);
+  Listen(El('btn-player-date-clear'), 'click', procedure(AE: TJSEvent)
+  begin
+    SetPlayerDateFilter('');
+  end);
+
   // Album Detail Navigation & Actions
   Listen(El('btn-album-back'), 'click', procedure(AE: TJSEvent) begin CloseAlbumDetail; end);
+  Listen(El('btn-album-reroll-art'), 'click', procedure(AE: TJSEvent) begin RerollOpenAlbumArt; end);
   Listen(El('btn-album-play'), 'click', procedure(AE: TJSEvent)
   begin
     if (FOpenAlbumTracks <> nil) and (FOpenAlbumTracks.length > 0) then
