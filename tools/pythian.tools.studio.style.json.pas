@@ -1,0 +1,511 @@
+(*
+MIT License
+
+Copyright (c) 2026 mr-highball
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*)
+
+unit pythian.tools.studio.style.json;
+
+{$mode delphi}
+{$H+}
+
+interface
+
+uses
+  fpjson,
+  pythian.acoustic.profile,
+  pythian.wfc.style.learner;
+
+function EncodeLearnedProductionCorpus(const ACorpus: TLearnedProductionCorpus): TJSONObject;
+function DecodeLearnedProductionCorpus(const AValue: TJSONData): TLearnedProductionCorpus;
+function EncodeLearnedMotifBank(const ABank: TLearnedMotifBank): TJSONObject;
+function DecodeLearnedMotifBank(const AValue: TJSONData): TLearnedMotifBank;
+function EncodeLearnedStyleGraph(const AStyle: TLearnedStyleGraph): TJSONObject;
+function DecodeLearnedStyleGraph(const AValue: TJSONData): TLearnedStyleGraph;
+
+{ Loads a completed Studio job's learned style graphs (ProductionCorpus,
+  MotifBank & AcousticProfile) as a Style Graph Donor for cross-song style
+  transfer and weighted blending. Gracefully reconstructs a production corpus
+  from legacy pre-v11 jobs' saved production_graph bars so existing catalog
+  tracks are immediately usable as style donors. }
+function LoadJobLearnedStyleGraph(const ACatalogRoot, AJobId: String;
+  out ADonorLabel: String): TLearnedStyleGraph;
+
+implementation
+
+uses
+  SysUtils,
+  Math,
+  pythian.audio,
+  pythian.tools.studio.jobs,
+  pythian.tools.studio.sounds;
+
+function R4(const V: Double): Double;
+begin
+  if IsNan(V) or IsInfinite(V) then Exit(0.0);
+  Result := Round(V * 10000.0) / 10000.0;
+end;
+
+function EncodeDoubleVec(const AVec: array of Double): TJSONArray;
+var
+  I: Integer;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(AVec) do
+    Result.Add(R4(AVec[I]));
+end;
+
+function EncodeDoubleMat(const AMat: array of Double; const ARows, ACols: Integer): TJSONArray;
+var
+  R, C: Integer;
+  LRow: TJSONArray;
+begin
+  Result := TJSONArray.Create;
+  for R := 0 to ARows - 1 do
+  begin
+    LRow := TJSONArray.Create;
+    for C := 0 to ACols - 1 do
+      LRow.Add(R4(AMat[R * ACols + C]));
+    Result.Add(LRow);
+  end;
+end;
+
+function EncodeLearnedProductionCorpus(const ACorpus: TLearnedProductionCorpus): TJSONObject;
+var
+  R, C: Integer;
+  LFlatArcTrans: array[0..StyleArcCount * StyleArcCount - 1] of Double;
+  LFlatArcTex: array[0..StyleArcCount * StyleTexCount - 1] of Double;
+  LFlatTexTrans: array[0..StyleTexCount * StyleTexCount - 1] of Double;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('format', 'pythian.wfc.learned-production.v1');
+  Result.Add('valid', ACorpus.Valid);
+  Result.Add('version', ACorpus.Version);
+  Result.Add('policy', ACorpus.Policy);
+  Result.Add('source_bar_count', ACorpus.SourceBarCount);
+  Result.Add('source_clip_count', ACorpus.SourceClipCount);
+  Result.Add('origin_summary', ACorpus.OriginSummary);
+  Result.Add('summary', SummarizeLearnedProductionCorpus(ACorpus));
+  if not ACorpus.Valid then Exit;
+
+  Result.Add('arc_weights', EncodeDoubleVec(ACorpus.ArcWeights));
+  Result.Add('tex_weights', EncodeDoubleVec(ACorpus.TexWeights));
+  for R := 0 to StyleArcCount - 1 do
+  begin
+    for C := 0 to StyleArcCount - 1 do
+      LFlatArcTrans[R * StyleArcCount + C] := ACorpus.ArcTrans[R, C];
+    for C := 0 to StyleTexCount - 1 do
+      LFlatArcTex[R * StyleTexCount + C] := ACorpus.ArcTexCooccur[R, C];
+  end;
+  for R := 0 to StyleTexCount - 1 do
+    for C := 0 to StyleTexCount - 1 do
+      LFlatTexTrans[R * StyleTexCount + C] := ACorpus.TexTrans[R, C];
+
+  Result.Add('arc_trans', EncodeDoubleMat(LFlatArcTrans, StyleArcCount, StyleArcCount));
+  Result.Add('arc_tex_cooccur', EncodeDoubleMat(LFlatArcTex, StyleArcCount, StyleTexCount));
+  Result.Add('tex_trans', EncodeDoubleMat(LFlatTexTrans, StyleTexCount, StyleTexCount));
+  Result.Add('avg_bass_attacks', R4(ACorpus.AvgBassAttacks));
+  Result.Add('avg_chord_attacks', R4(ACorpus.AvgChordAttacks));
+  Result.Add('avg_chord_polyphony', R4(ACorpus.AvgChordPolyphony));
+  Result.Add('avg_lead_attacks', R4(ACorpus.AvgLeadAttacks));
+  Result.Add('avg_drum_hits', R4(ACorpus.AvgDrumHits));
+  Result.Add('avg_dynamic_spread', R4(ACorpus.AvgDynamicSpread));
+end;
+
+function DecodeLearnedProductionCorpus(const AValue: TJSONData): TLearnedProductionCorpus;
+var
+  LObj: TJSONObject;
+  LArr, LRow: TJSONArray;
+  R, C: Integer;
+begin
+  Result := DefaultLearnedProductionCorpus;
+  if (AValue = nil) or (AValue.JSONType <> jtObject) then Exit;
+  LObj := TJSONObject(AValue);
+  if not LObj.Get('valid', False) then Exit;
+
+  Result.Valid := True;
+  Result.Version := LObj.Get('version', StyleLearnerVersion);
+  Result.Policy := LObj.Get('policy', StyleLearnerPolicy);
+  Result.SourceBarCount := Max(0, LObj.Get('source_bar_count', 0));
+  Result.SourceClipCount := Max(1, LObj.Get('source_clip_count', 1));
+  Result.OriginSummary := LObj.Get('origin_summary', '');
+
+  if (LObj.Find('arc_weights') <> nil) and (LObj.Find('arc_weights').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['arc_weights'];
+    for R := 0 to Min(StyleArcCount - 1, LArr.Count - 1) do
+      Result.ArcWeights[R] := Max(0.0, LArr[R].AsFloat);
+  end;
+  if (LObj.Find('tex_weights') <> nil) and (LObj.Find('tex_weights').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['tex_weights'];
+    for R := 0 to Min(StyleTexCount - 1, LArr.Count - 1) do
+      Result.TexWeights[R] := Max(0.0, LArr[R].AsFloat);
+  end;
+  if (LObj.Find('arc_trans') <> nil) and (LObj.Find('arc_trans').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['arc_trans'];
+    for R := 0 to Min(StyleArcCount - 1, LArr.Count - 1) do
+      if LArr[R].JSONType = jtArray then
+      begin
+        LRow := TJSONArray(LArr[R]);
+        for C := 0 to Min(StyleArcCount - 1, LRow.Count - 1) do
+          Result.ArcTrans[R, C] := Max(0.0, LRow[C].AsFloat);
+      end;
+  end;
+  if (LObj.Find('arc_tex_cooccur') <> nil) and (LObj.Find('arc_tex_cooccur').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['arc_tex_cooccur'];
+    for R := 0 to Min(StyleArcCount - 1, LArr.Count - 1) do
+      if LArr[R].JSONType = jtArray then
+      begin
+        LRow := TJSONArray(LArr[R]);
+        for C := 0 to Min(StyleTexCount - 1, LRow.Count - 1) do
+          Result.ArcTexCooccur[R, C] := Max(0.0, LRow[C].AsFloat);
+      end;
+  end;
+  if (LObj.Find('tex_trans') <> nil) and (LObj.Find('tex_trans').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['tex_trans'];
+    for R := 0 to Min(StyleTexCount - 1, LArr.Count - 1) do
+      if LArr[R].JSONType = jtArray then
+      begin
+        LRow := TJSONArray(LArr[R]);
+        for C := 0 to Min(StyleTexCount - 1, LRow.Count - 1) do
+          Result.TexTrans[R, C] := Max(0.0, LRow[C].AsFloat);
+      end;
+  end;
+
+  Result.AvgBassAttacks := Max(0.0, LObj.Get('avg_bass_attacks', 0.0));
+  Result.AvgChordAttacks := Max(0.0, LObj.Get('avg_chord_attacks', 0.0));
+  Result.AvgChordPolyphony := Max(0.0, LObj.Get('avg_chord_polyphony', 0.0));
+  Result.AvgLeadAttacks := Max(0.0, LObj.Get('avg_lead_attacks', 0.0));
+  Result.AvgDrumHits := Max(0.0, LObj.Get('avg_drum_hits', 0.0));
+  Result.AvgDynamicSpread := Max(0.0, LObj.Get('avg_dynamic_spread', 0.0));
+end;
+
+function EncodeLearnedMotifBank(const ABank: TLearnedMotifBank): TJSONObject;
+var
+  LMotifsArr, LPrevArr, LActArr, LRelArr, LAccArr: TJSONArray;
+  LMObj: TJSONObject;
+  I, S, R, C: Integer;
+  LFlatRoleTrans: array[0..StyleRoleCount * StyleRoleCount - 1] of Double;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('format', 'pythian.wfc.learned-motifs.v1');
+  Result.Add('valid', ABank.Valid);
+  Result.Add('version', ABank.Version);
+  Result.Add('policy', ABank.Policy);
+  Result.Add('source_phrase_count', ABank.SourcePhraseCount);
+  Result.Add('motif_count', Length(ABank.Motifs));
+  Result.Add('origin_summary', ABank.OriginSummary);
+  Result.Add('summary', SummarizeLearnedMotifBank(ABank));
+  if not ABank.Valid then Exit;
+
+  Result.Add('role_weights', EncodeDoubleVec(ABank.RoleWeights));
+  Result.Add('density_weights', EncodeDoubleVec(ABank.DensityWeights));
+  for R := 0 to StyleRoleCount - 1 do
+    for C := 0 to StyleRoleCount - 1 do
+      LFlatRoleTrans[R * StyleRoleCount + C] := ABank.RoleTrans[R, C];
+  Result.Add('role_trans', EncodeDoubleMat(LFlatRoleTrans, StyleRoleCount, StyleRoleCount));
+
+  LMotifsArr := TJSONArray.Create;
+  LPrevArr := TJSONArray.Create;
+  for I := 0 to High(ABank.Motifs) do
+  begin
+    LMObj := TJSONObject.Create;
+    LActArr := TJSONArray.Create;
+    LRelArr := TJSONArray.Create;
+    LAccArr := TJSONArray.Create;
+    for S := 0 to 15 do
+    begin
+      LActArr.Add(Ord(ABank.Motifs[I].Action[S]));
+      LRelArr.Add(ABank.Motifs[I].RelSemitone[S]);
+      LAccArr.Add(ABank.Motifs[I].Accent[S]);
+    end;
+    LMObj.Add('actions', LActArr);
+    LMObj.Add('rel_semitones', LRelArr);
+    LMObj.Add('accents', LAccArr);
+    LMObj.Add('active_steps', ABank.Motifs[I].ActiveSteps);
+    LMObj.Add('rest_steps', ABank.Motifs[I].RestSteps);
+    LMObj.Add('distinct_pitches', ABank.Motifs[I].DistinctPitches);
+    LMObj.Add('mean_interval', R4(ABank.Motifs[I].MeanInterval));
+    LMObj.Add('weight', R4(ABank.Motifs[I].Weight));
+    LMObj.Add('source_tag', ABank.Motifs[I].SourceTag);
+    LMObj.Add('preview', SummarizeMotifItem(ABank.Motifs[I]));
+    LMotifsArr.Add(LMObj);
+    LPrevArr.Add(SummarizeMotifItem(ABank.Motifs[I]));
+  end;
+  Result.Add('motifs', LMotifsArr);
+  Result.Add('motifs_preview', LPrevArr);
+end;
+
+function DecodeLearnedMotifBank(const AValue: TJSONData): TLearnedMotifBank;
+var
+  LObj, LMObj: TJSONObject;
+  LArr, LRow, LActArr, LRelArr, LAccArr: TJSONArray;
+  I, S, R, C, LCount: Integer;
+begin
+  Result := DefaultLearnedMotifBank;
+  if (AValue = nil) or (AValue.JSONType <> jtObject) then Exit;
+  LObj := TJSONObject(AValue);
+  if not LObj.Get('valid', False) then Exit;
+
+  Result.Valid := True;
+  Result.Version := LObj.Get('version', StyleLearnerVersion);
+  Result.Policy := LObj.Get('policy', StyleLearnerPolicy);
+  Result.SourcePhraseCount := Max(0, LObj.Get('source_phrase_count', 0));
+  Result.OriginSummary := LObj.Get('origin_summary', '');
+
+  if (LObj.Find('role_weights') <> nil) and (LObj.Find('role_weights').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['role_weights'];
+    for R := 0 to Min(StyleRoleCount - 1, LArr.Count - 1) do
+      Result.RoleWeights[R] := Max(0.0, LArr[R].AsFloat);
+  end;
+  if (LObj.Find('density_weights') <> nil) and (LObj.Find('density_weights').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['density_weights'];
+    for R := 0 to Min(StyleDensCount - 1, LArr.Count - 1) do
+      Result.DensityWeights[R] := Max(0.0, LArr[R].AsFloat);
+  end;
+  if (LObj.Find('role_trans') <> nil) and (LObj.Find('role_trans').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['role_trans'];
+    for R := 0 to Min(StyleRoleCount - 1, LArr.Count - 1) do
+      if LArr[R].JSONType = jtArray then
+      begin
+        LRow := TJSONArray(LArr[R]);
+        for C := 0 to Min(StyleRoleCount - 1, LRow.Count - 1) do
+          Result.RoleTrans[R, C] := Max(0.0, LRow[C].AsFloat);
+      end;
+  end;
+
+  if (LObj.Find('motifs') <> nil) and (LObj.Find('motifs').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['motifs'];
+    LCount := Min(MaximumLearnedMotifs, LArr.Count);
+    SetLength(Result.Motifs, LCount);
+    for I := 0 to LCount - 1 do
+    begin
+      Result.Motifs[I] := Default(TLearnedMotifItem);
+      if LArr[I].JSONType <> jtObject then Continue;
+      LMObj := LArr.Objects[I];
+      if (LMObj.Find('actions') <> nil) and (LMObj.Find('actions').JSONType = jtArray) then
+      begin
+        LActArr := LMObj.Arrays['actions'];
+        for S := 0 to Min(15, LActArr.Count - 1) do
+          Result.Motifs[I].Action[S] := TLearnedMotifStepAction(Max(0, Min(2, LActArr.Integers[S])));
+      end;
+      if (LMObj.Find('rel_semitones') <> nil) and (LMObj.Find('rel_semitones').JSONType = jtArray) then
+      begin
+        LRelArr := LMObj.Arrays['rel_semitones'];
+        for S := 0 to Min(15, LRelArr.Count - 1) do
+          Result.Motifs[I].RelSemitone[S] := Max(-12, Min(24, LRelArr.Integers[S]));
+      end;
+      if (LMObj.Find('accents') <> nil) and (LMObj.Find('accents').JSONType = jtArray) then
+      begin
+        LAccArr := LMObj.Arrays['accents'];
+        for S := 0 to Min(15, LAccArr.Count - 1) do
+          Result.Motifs[I].Accent[S] := Byte(Max(0, Min(127, LAccArr.Integers[S])));
+      end;
+      Result.Motifs[I].ActiveSteps := Byte(Max(0, Min(16, LMObj.Get('active_steps', 0))));
+      Result.Motifs[I].RestSteps := Byte(Max(0, Min(16, LMObj.Get('rest_steps', 0))));
+      Result.Motifs[I].DistinctPitches := Byte(Max(0, Min(16, LMObj.Get('distinct_pitches', 0))));
+      Result.Motifs[I].MeanInterval := Max(0.0, LMObj.Get('mean_interval', 0.0));
+      Result.Motifs[I].Weight := Max(0.001, LMObj.Get('weight', 0.1));
+      Result.Motifs[I].SourceTag := LMObj.Get('source_tag', Result.OriginSummary);
+    end;
+  end;
+end;
+
+function EncodeLearnedStyleGraph(const AStyle: TLearnedStyleGraph): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('format', 'pythian.wfc.learned-style-graph.v1');
+  Result.Add('valid', AStyle.Valid);
+  Result.Add('donor_label', AStyle.DonorLabel);
+  if AStyle.Profile.Valid then
+    Result.Add('acoustic_profile', EncodeStudioAcousticProfile(AStyle.Profile));
+  Result.Add('production_corpus', EncodeLearnedProductionCorpus(AStyle.ProductionCorpus));
+  Result.Add('motif_bank', EncodeLearnedMotifBank(AStyle.MotifBank));
+end;
+
+function DecodeLearnedStyleGraph(const AValue: TJSONData): TLearnedStyleGraph;
+var
+  LObj: TJSONObject;
+begin
+  Result := DefaultLearnedStyleGraph;
+  if (AValue = nil) or (AValue.JSONType <> jtObject) then Exit;
+  LObj := TJSONObject(AValue);
+  Result.DonorLabel := LObj.Get('donor_label', '');
+  if LObj.Find('acoustic_profile') <> nil then
+    Result.Profile := DecodeStudioAcousticProfile(LObj.Find('acoustic_profile'));
+  if LObj.Find('production_corpus') <> nil then
+    Result.ProductionCorpus := DecodeLearnedProductionCorpus(LObj.Find('production_corpus'));
+  if LObj.Find('motif_bank') <> nil then
+    Result.MotifBank := DecodeLearnedMotifBank(LObj.Find('motif_bank'));
+  Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or Result.Profile.Valid;
+end;
+
+function ReconstructCorpusFromProductionBars(const AProdGraph: TJSONObject;
+  const ALabel: String): TLearnedProductionCorpus;
+var
+  LBars: TJSONArray;
+  LBar: TJSONObject;
+  I, A, T, A2, T2, LPrevA, LPrevT: Integer;
+  LSumA, LSumT, LRowSum: Double;
+begin
+  Result := DefaultLearnedProductionCorpus;
+  if (AProdGraph = nil) or (AProdGraph.Find('bars') = nil) or
+     (AProdGraph.Find('bars').JSONType <> jtArray) then Exit;
+  LBars := AProdGraph.Arrays['bars'];
+  if LBars.Count < 2 then Exit;
+  LPrevA := -1;
+  LPrevT := -1;
+  for I := 0 to LBars.Count - 1 do
+  begin
+    if LBars[I].JSONType <> jtObject then Continue;
+    LBar := LBars.Objects[I];
+    A := FindStyleArcIndex(LBar.Get('arc', ''));
+    T := FindStyleTexIndex(LBar.Get('texture', ''));
+    if A < 0 then A := SL_ARC_PULSE;
+    if T < 0 then T := SL_TEX_WARM_POCKET;
+    Result.ArcWeights[A] := Result.ArcWeights[A] + 1.0;
+    Result.TexWeights[T] := Result.TexWeights[T] + 1.0;
+    Result.ArcTexCooccur[A, T] := Result.ArcTexCooccur[A, T] + 1.0;
+    if LPrevA >= 0 then Result.ArcTrans[LPrevA, A] := Result.ArcTrans[LPrevA, A] + 1.0;
+    if LPrevT >= 0 then Result.TexTrans[LPrevT, T] := Result.TexTrans[LPrevT, T] + 1.0;
+    LPrevA := A;
+    LPrevT := T;
+    Inc(Result.SourceBarCount);
+  end;
+  if Result.SourceBarCount < 2 then Exit;
+  LSumA := 0.0;
+  for A := 0 to StyleArcCount - 1 do LSumA := LSumA + Result.ArcWeights[A];
+  if LSumA > 0 then for A := 0 to StyleArcCount - 1 do Result.ArcWeights[A] := Result.ArcWeights[A] / LSumA;
+  LSumT := 0.0;
+  for T := 0 to StyleTexCount - 1 do LSumT := LSumT + Result.TexWeights[T];
+  if LSumT > 0 then for T := 0 to StyleTexCount - 1 do Result.TexWeights[T] := Result.TexWeights[T] / LSumT;
+  for A := 0 to StyleArcCount - 1 do
+  begin
+    LRowSum := 0.0;
+    for A2 := 0 to StyleArcCount - 1 do LRowSum := LRowSum + Result.ArcTrans[A, A2];
+    if LRowSum > 0 then for A2 := 0 to StyleArcCount - 1 do Result.ArcTrans[A, A2] := Result.ArcTrans[A, A2] / LRowSum;
+    LRowSum := 0.0;
+    for T2 := 0 to StyleTexCount - 1 do LRowSum := LRowSum + Result.ArcTexCooccur[A, T2];
+    if LRowSum > 0 then for T2 := 0 to StyleTexCount - 1 do Result.ArcTexCooccur[A, T2] := Result.ArcTexCooccur[A, T2] / LRowSum;
+  end;
+  for T := 0 to StyleTexCount - 1 do
+  begin
+    LRowSum := 0.0;
+    for T2 := 0 to StyleTexCount - 1 do LRowSum := LRowSum + Result.TexTrans[T, T2];
+    if LRowSum > 0 then for T2 := 0 to StyleTexCount - 1 do Result.TexTrans[T, T2] := Result.TexTrans[T, T2] / LRowSum;
+  end;
+  Result.Valid := True;
+  Result.SourceClipCount := 1;
+  Result.OriginSummary := ALabel;
+end;
+
+function LoadJobLearnedStyleGraph(const ACatalogRoot, AJobId: String;
+  out ADonorLabel: String): TLearnedStyleGraph;
+var
+  LJob, LRes, LPl, LProd: TJSONObject;
+  LTag, LTitle: String;
+  LAud: TJSONArray;
+begin
+  Result := DefaultLearnedStyleGraph;
+  ADonorLabel := AJobId;
+  LJob := ReadStudioJob(ACatalogRoot, AJobId);
+  try
+    if (LJob = nil) or (LJob.Find('results') = nil) or (LJob.Find('results').JSONType <> jtObject) then
+      raise EAudio.Create('Style donor job has no completed results: ' + AJobId);
+    LRes := LJob.Objects['results'];
+
+    // Derive clean donor display label from playlist source title & tag
+    LTag := '';
+    LTitle := '';
+    if (LRes.Find('playlist_learning') <> nil) and (LRes.Find('playlist_learning').JSONType = jtObject) then
+    begin
+      LPl := LRes.Objects['playlist_learning'];
+      if (LPl.Find('audio_sources') <> nil) and (LPl.Find('audio_sources').JSONType = jtArray) then
+      begin
+        LAud := LPl.Arrays['audio_sources'];
+        if (LAud.Count > 0) and (LAud[0].JSONType = jtObject) and
+           (LAud.Objects[0].Find('playlist_item') <> nil) and
+           (LAud.Objects[0].Find('playlist_item').JSONType = jtObject) then
+        begin
+          LTitle := Trim(LAud.Objects[0].Objects['playlist_item'].Get('title', ''));
+          if (LAud.Objects[0].Objects['playlist_item'].Find('classifications') <> nil) and
+             (LAud.Objects[0].Objects['playlist_item'].Arrays['classifications'].Count > 0) then
+            LTag := Trim(LAud.Objects[0].Objects['playlist_item'].Arrays['classifications'].Strings[0]);
+        end;
+      end;
+    end;
+    if (LTag <> '') and (LTitle <> '') then
+      ADonorLabel := LTag + ' (' + ExtractFileName(StringReplace(LTitle, '/', PathDelim, [rfReplaceAll])) + ')'
+    else if LTag <> '' then
+      ADonorLabel := LTag
+    else if LTitle <> '' then
+      ADonorLabel := ExtractFileName(StringReplace(LTitle, '/', PathDelim, [rfReplaceAll]))
+    else
+      ADonorLabel := Copy(AJobId, 1, 14);
+
+    // 1. Primary path: load v11 saved learned_style directly
+    if (LRes.Find('learned_style') <> nil) and (LRes.Find('learned_style').JSONType = jtObject) then
+      Result := DecodeLearnedStyleGraph(LRes.Find('learned_style'))
+    else if (LRes.Find('playlist_learning') <> nil) and
+            (LRes.Objects['playlist_learning'].Find('learned_style') <> nil) then
+      Result := DecodeLearnedStyleGraph(LRes.Objects['playlist_learning'].Find('learned_style'));
+
+    // 2. Load acoustic_profile if not already inside learned_style
+    if not Result.Profile.Valid then
+    begin
+      if LRes.Find('acoustic_profile') <> nil then
+        Result.Profile := DecodeStudioAcousticProfile(LRes.Find('acoustic_profile'))
+      else if (LRes.Find('playlist_learning') <> nil) and
+              (LRes.Objects['playlist_learning'].Find('acoustic_profile') <> nil) then
+        Result.Profile := DecodeStudioAcousticProfile(LRes.Objects['playlist_learning'].Find('acoustic_profile'));
+    end;
+
+    // 3. Legacy fallback: reconstruct Graph 2 production corpus from pre-v11 job's solved bars!
+    if (not Result.ProductionCorpus.Valid) and (LRes.Find('production_graph') <> nil) and
+       (LRes.Find('production_graph').JSONType = jtObject) then
+    begin
+      LProd := LRes.Objects['production_graph'];
+      Result.ProductionCorpus := ReconstructCorpusFromProductionBars(LProd, ADonorLabel);
+    end;
+
+    if Result.DonorLabel = '' then Result.DonorLabel := ADonorLabel;
+    if Result.ProductionCorpus.Valid and (Result.ProductionCorpus.OriginSummary = '') then
+      Result.ProductionCorpus.OriginSummary := ADonorLabel;
+    if Result.MotifBank.Valid and (Result.MotifBank.OriginSummary = '') then
+      Result.MotifBank.OriginSummary := ADonorLabel;
+
+    Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or Result.Profile.Valid;
+    if not Result.Valid then
+      raise EAudio.Create('Style donor job has no usable style graph or acoustic profile: ' + AJobId);
+  finally
+    LJob.Free;
+  end;
+end;
+
+end.

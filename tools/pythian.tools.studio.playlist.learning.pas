@@ -59,7 +59,8 @@ implementation
 
 uses Classes, SysUtils, Math, pythian.audio, pythian.time, pythian.wave.read,
   pythian.hash, pythian.stream.bytes, pythian.music.observations, pythian.music.selection,
-  pythian.acoustic.profile, pythian.tools.studio.sounds,
+  pythian.acoustic.profile, pythian.wfc.style.learner,
+  pythian.tools.studio.sounds, pythian.tools.studio.style.json,
   pythian.tools.path,
   pythian.music.proposal, pythian.music.proposal.codec, pythian.music.pattern, pythian.wfc.layers,
   pythian.tools.studio.projects, pythian.tools.studio.jobs,
@@ -260,7 +261,10 @@ begin
         try
           LProfJson := ReadStudioJSON(LProfilePath);
           try
-            AProfile := DecodeStudioAcousticProfile(LProfJson);
+            if LProfJson.Get('policy', '') = AcousticProfilePolicy then
+              AProfile := DecodeStudioAcousticProfile(LProfJson)
+            else
+              AProfile := DefaultAcousticProfile;
           finally
             LProfJson.Free;
           end;
@@ -324,6 +328,16 @@ begin
       LTempo := Round(60000000 / Max(40.0, Min(240.0, LScore)));
     end;
     AProfile := MeasureAcousticProfile(LClip, LTempo, AProgress);
+    { Slow drumless acoustic music (solo classical piano, chamber strings, ambient)
+      frequently locks onto 2x double-time eighth-note harmonics (124..152 BPM for
+      true 62..76 BPM rubato). Fold into human pulse before grid extraction. }
+    if (LScore > 122.0) and AProfile.Valid and
+       (AProfile.DrumPresence01 < 0.15) and (AProfile.SubBeatDrive01 < 0.15) then
+    begin
+      LScore := LScore * 0.5;
+      LTempo := Round(60000000 / Max(40.0, Min(240.0, LScore)));
+      AProfile := MeasureAcousticProfile(LClip, LTempo, AProgress);
+    end;
     LProposal := Default(TBoundMusicalProposal);
     LProposal.SourceSha256 := AHash;
     LProposal.StartFrame := AStart;
@@ -373,6 +387,10 @@ var
   LWinProfile, LBlendedProfile: TAcousticProfile;
   LRunProfiles: TAcousticProfiles;
   LRunWeights: array of Double;
+  LRunProd: array of TLearnedProductionCorpus;
+  LRunMotifs: array of TLearnedMotifBank;
+  LLearnedStyle: TLearnedStyleGraph;
+  LRunLabel: String;
   LBlock: TProposedMusicalBlock;
   LMask: TMusicalProposalFlags;
   LCandidate: TMusicalCorpus;
@@ -788,10 +806,42 @@ begin
       LTempoWeight := LTempoWeight + LWeight;
       LTempoTotal := LTempoTotal + LRuns[R].Grid.TempoMicroseconds * LWeight;
     end;
-    LReceipt.Add('output_tempo_microseconds', Round(LTempoTotal / LTempoWeight));
     LBlendedProfile := BlendAcousticProfiles(LRunProfiles, LRunWeights);
+    LTempoTotal := Round(LTempoTotal / LTempoWeight);
+    { Fold double-time slow drumless acoustic pulse (e.g. 138 BPM -> 69 BPM) even
+      when analysis windows came from the existing proposal cache. }
+    if LBlendedProfile.Valid and (LTempoTotal < 490000) and
+       (LBlendedProfile.DrumPresence01 < 0.15) and (LBlendedProfile.SubBeatDrive01 < 0.15) then
+      LTempoTotal := LTempoTotal * 2;
+    LReceipt.Add('output_tempo_microseconds', Round(LTempoTotal));
     if LBlendedProfile.Valid then
       LReceipt.Add('acoustic_profile', EncodeStudioAcousticProfile(LBlendedProfile));
+    { Data-first WFC corpus mining: extract bar-level Graph 2 arrangement/texture
+      grammars and 2-bar Graph 3 chord-relative melodic motifs across all admitted
+      windows, blended by operator clip influence weights! }
+    SetLength(LRunProd, Length(LRuns));
+    SetLength(LRunMotifs, Length(LRuns));
+    for R := 0 to High(LRuns) do
+    begin
+      LRunLabel := '';
+      if (LRuns[R].SourceIndex >= 0) and (LRuns[R].SourceIndex < LRows.Count) and
+         (LRows.Objects[LRuns[R].SourceIndex].Find('playlist_item') <> nil) then
+        LRunLabel := LRows.Objects[LRuns[R].SourceIndex].Objects['playlist_item'].Get('title', '');
+      if Pos('/', LRunLabel) > 0 then
+        LRunLabel := ExtractFileName(StringReplace(LRunLabel, '/', PathDelim, [rfReplaceAll]));
+      if LRunLabel = '' then LRunLabel := 'clip-' + IntToStr(R + 1);
+      LRunProd[R] := LearnProductionCorpusFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel);
+      LRunMotifs[R] := LearnMotifBankFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel);
+    end;
+    LLearnedStyle := DefaultLearnedStyleGraph;
+    LLearnedStyle.Profile := LBlendedProfile;
+    LLearnedStyle.ProductionCorpus := BlendProductionCorpora(LRunProd, LRunWeights);
+    LLearnedStyle.MotifBank := BlendMotifBanks(LRunMotifs, LRunWeights);
+    LLearnedStyle.Valid := LLearnedStyle.ProductionCorpus.Valid or LLearnedStyle.MotifBank.Valid or LLearnedStyle.Profile.Valid;
+    LLearnedStyle.DonorLabel := LLearnedStyle.ProductionCorpus.OriginSummary;
+    if LLearnedStyle.DonorLabel = '' then LLearnedStyle.DonorLabel := LLearnedStyle.MotifBank.OriginSummary;
+    if LLearnedStyle.Valid then
+      LReceipt.Add('learned_style', EncodeLearnedStyleGraph(LLearnedStyle));
     for I := 0 to High(LSources) do
     begin
       LRow := LRows.Objects[I];

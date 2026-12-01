@@ -29,7 +29,8 @@ unit pythian.wfc.instrumental.stream;
 interface
 
 uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
-  pythian.acoustic.profile, pythian.wfc.production, pythian.wfc.phrase,
+  pythian.acoustic.profile, pythian.wfc.style.learner,
+  pythian.wfc.production, pythian.wfc.phrase,
   pythian.music.decisions, pythian.music.form,
   pythian.music.controls, pythian.music.articulation,
   pythian.percussion, pythian.music.stream, pythian.wfc.instrumental,
@@ -98,6 +99,8 @@ type
       Engine. Default False preserves bit-identical historical replay and conformance tests. }
     EnableProductionGraph: Boolean;
     AcousticProfile: TAcousticProfile;
+    LearnedProduction: TLearnedProductionCorpus;
+    LearnedMotifs: TLearnedMotifBank;
     ProductionPins: TProductionBarPins;
     PhrasePins: TPhrasePins;
   end;
@@ -177,6 +180,7 @@ type
     FAnchorHasPrev: Boolean;
     FAnchorSegIndex: Int64;
     FSoftNudgeRelaxed: Boolean;
+    FDaCapoRelaxed: Boolean;
     FDistinctChordCount: Integer;
     FHasLeadRestAnchor: Boolean;
     FLastChordKey: String;
@@ -406,6 +410,9 @@ begin
   Result.WorkLimit := 1000000;
   Result.ContextBinding := icbAllRoles;
   Result.ArticulationLookaheadCells := MaximumMusicArticulationCells;
+  Result.AcousticProfile := DefaultAcousticProfile;
+  Result.LearnedProduction := DefaultLearnedProductionCorpus;
+  Result.LearnedMotifs := DefaultLearnedMotifBank;
 end;
 
 function InstrumentalStreamTotalCells(const AMusicFrames: Int64;
@@ -602,15 +609,25 @@ begin
           else if LIndex = 2 then FHasLearnedHat := True;
           Break;
         end;
+  if FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.DrumPresence01 < 0.20) then
+  begin
+    { Pure physical drum-presence gate: solo piano, chamber strings & drumless
+      ambient must never synthesize fake 4/4 beats from stray hammer transients! }
+    FHasLearnedKick := False;
+    FHasLearnedSnare := False;
+    FHasLearnedHat := False;
+  end;
   if FOptions.EnableProductionGraph then
   begin
     FProductionPlan := SolveWfcProductionPlan(
       Integer(Max(Int64(1), (FTotalCells + 7) div 8)),
-      FOptions.AcousticProfile, FOptions.Seed, FOptions.ProductionPins);
+      FOptions.AcousticProfile, FOptions.Seed, FOptions.ProductionPins,
+      FOptions.LearnedProduction);
     if FProductionPlan.Solved then
     begin
       LProvider := Integer(Max(Int64(1), (FTotalCells + 7) div 8));
       LPhraseOpts := DefaultPhraseGraphOptions(LProvider, FOptions.Seed, FOptions.AcousticProfile, FProductionPlan);
+      LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
       LPhraseOpts.Pins := FOptions.PhrasePins;
       FPhrasePlan := SolvePhrasePlan(LPhraseOpts);
       BuildMotifTemplates;
@@ -1016,13 +1033,26 @@ begin
   SetLength(LNewRhythmOk, LRhythmModel.PublicTokenCount);
   SetLength(LBassTokOk, LBassModel.PublicTokenCount);
   SetLength(LLeadTokOk, LLeadModel.PublicTokenCount);
-  InitReach(LAnchorModel, FLastAnchorState, LAnchorReach);
-  InitReach(LRhythmModel, FLastRhythmState, LRhythmReach);
-  InitReach(LBassModel, FLastBassState, LBassReach);
-  InitReach(LLeadModel, FLastLeadState, LLeadReach);
+  if FDaCapoRelaxed then
+  begin
+    InitReach(LAnchorModel, -1, LAnchorReach);
+    InitReach(LRhythmModel, -1, LRhythmReach);
+    InitReach(LBassModel, -1, LBassReach);
+    InitReach(LLeadModel, -1, LLeadReach);
+  end
+  else
+  begin
+    InitReach(LAnchorModel, FLastAnchorState, LAnchorReach);
+    InitReach(LRhythmModel, FLastRhythmState, LRhythmReach);
+    InitReach(LBassModel, FLastBassState, LBassReach);
+    InitReach(LLeadModel, FLastLeadState, LLeadReach);
+  end;
   for LCell := 0 to ACellCount - 1 do
   begin
-    LNeeded := FTotalCells - (AFirstCell + LCell) - 1;
+    if FDaCapoRelaxed then
+      LNeeded := Min(Int64(ACellCount - 1 - LCell), FTotalCells - (AFirstCell + LCell) - 1)
+    else
+      LNeeded := FTotalCells - (AFirstCell + LCell) - 1;
     for T := 0 to High(LAnchorTokOk) do LAnchorTokOk[T] := False;
     for R := 0 to High(LRhythmTokOk) do LRhythmTokOk[R] := False;
     for B := 0 to High(LBassTokOk) do LBassTokOk[B] := False;
@@ -1413,7 +1443,10 @@ begin
         SetLength(LTokOk, LModel.PublicTokenCount);
         for LCell := 0 to ACellCount - 1 do
         begin
-          LNeeded := FTotalCells - (LFirstCell + LCell) - 1;
+          if FDaCapoRelaxed then
+            LNeeded := Min(Int64(ACellCount - 1 - LCell), FTotalCells - (LFirstCell + LCell) - 1)
+          else
+            LNeeded := FTotalCells - (LFirstCell + LCell) - 1;
           if LNeeded <= 0 then Break;
           for LTokIdx := 0 to High(LTokOk) do LTokOk[LTokIdx] := False;
           for LState := 0 to LModel.StateCount - 1 do
@@ -1637,11 +1670,6 @@ begin
   if Length(FAnchorFrontier) <> LModelCount then
     SetLength(FAnchorFrontier, LModelCount);
   SetLength(LBounds, LModelCount);
-  for I := 0 to LModelCount - 1 do
-    if FAnchorHasPrev then
-      LBounds[I] := MakeWfcSequenceContinuingSegmentBoundary(FAnchorFrontier[I], False)
-    else
-      LBounds[I] := MakeWfcSequenceInitialSegmentBoundary(False);
   LAllConstraints := FVoices.CopyConstraints;
   LBaseSeed := WfcMusicArrangementSectionSeed(FOptions.Seed, FAnchorSegIndex);
   try
@@ -1652,11 +1680,21 @@ begin
         AFailure := 'cancelled';
         Exit;
       end;
+      { Attempts 0..11 continue strictly from the previous segment's frontier.
+        If a short through-composed recording (e.g. solo classical sonata)
+        exhausts its finite non-looping chain, attempts 12..15 perform a clean
+        learned-start cadence restart (da capo) using only actual learned states. }
+      for I := 0 to LModelCount - 1 do
+        if FAnchorHasPrev and (LAttempt < 12) then
+          LBounds[I] := MakeWfcSequenceContinuingSegmentBoundary(FAnchorFrontier[I], False)
+        else
+          LBounds[I] := MakeWfcSequenceInitialSegmentBoundary(False);
       if LAttempt = 0 then
         LTrySeed := LBaseSeed
       else
         LTrySeed := LBaseSeed xor Cardinal(Cardinal(LAttempt) * Cardinal($9E3779B9));
       FSoftNudgeRelaxed := (LAttempt >= 8);
+      FDaCapoRelaxed := (LAttempt >= 12);
       LGraph := BuildWfcMusicVoicesSegmentGraph(FConfig, APlanningCells, LTrySeed, LBounds);
       try
         for I := 0 to High(LAllConstraints) do
@@ -1683,6 +1721,7 @@ begin
           AFailure := 'projected-domain preparation found a contradiction in pass ' +
             IntToStr(LPrepReport.FailedPassIndex) + ' at cell ' +
             IntToStr(LPrepReport.FailedEntryIndex);
+          if FAnchorHasPrev and (LAttempt < 12) then Continue;
           Exit;
         end;
         for I := 0 to High(LPrepared) do
@@ -1746,6 +1785,7 @@ begin
     end;
   finally
     FSoftNudgeRelaxed := False;
+    FDaCapoRelaxed := False;
   end;
 end;
 
@@ -2415,10 +2455,12 @@ var
   LPhraseCell: TPhraseCellPlan;
   LHasPhrase, LHasNextBar, LIsFillBar, LLeadIsRest: Boolean;
   LIsRockTrack, LIsBluesPocket, LIsStrumTrack, LDoSoloSplit16, LIsMajChord: Boolean;
+  LIsChamberBar, LIsArpFlowBar, LAllowDrums: Boolean;
   I, K, LHits, LBarIdx, LStepInBar, LPhraseIdx, LStepInPhrase: Integer;
   LArpCount, LArpIdx0, LArpIdx1, LDeg, LPitch, LDrumBase: Integer;
   LScaleCount, LGtrRoot, LNewChordRoot, LRiffRoot, LRiffPitch, LSoloVar: Integer;
   LSoloP0, LSoloP1, LSoloVel0, LSoloVel1, LStrumCount, LSwingFrames, LRawVel: Integer;
+  LMotifIdx, LBaseAnchorRoot: Integer;
   LSwingMs, LStrumStepMs: Double;
   LArpPitches: array[0..7] of Integer;
   LScalePitches: array[0..7] of Integer;
@@ -2428,6 +2470,8 @@ var
   LVel, LHumOffset, LRootPitch: Integer;
   LDoSplit16, LCanSplit, LWeaveGapArp, LChordChangedMidBar: Boolean;
   LMotifStep: TMotifStep;
+  LLearnedMotif: TLearnedMotifItem;
+  LLearnedAct: TLearnedMotifStepAction;
 
   procedure SetDrumHit(const ADrumIdx, AVel: Integer);
   begin
@@ -2571,6 +2615,60 @@ var
       LExpr[2].VelocityPercent := 100;
   end;
 
+  function SelectLearnedMotifIndex(const APhrase: Integer): Integer;
+  var
+    LCount, M: Integer;
+    LH: Cardinal;
+    LU, LAcc, LSum: Double;
+  begin
+    LCount := Length(FOptions.LearnedMotifs.Motifs);
+    if LCount <= 0 then Exit(-1);
+    if LCount = 1 then Exit(0);
+    LSum := 0.0;
+    for M := 0 to LCount - 1 do
+      LSum := LSum + Max(0.01, FOptions.LearnedMotifs.Motifs[M].Weight);
+    LH := (Cardinal(FOptions.Seed) xor Cardinal((APhrase + 1) * 2654435761) xor Cardinal($3C6EF372));
+    LH := (LH xor (LH shr 13)) * 1274126177;
+    LU := ((LH shr 8) mod 10000) / 10000.0 * LSum;
+    LAcc := 0.0;
+    Result := LCount - 1;
+    for M := 0 to LCount - 1 do
+    begin
+      LAcc := LAcc + Max(0.01, FOptions.LearnedMotifs.Motifs[M].Weight);
+      if LU <= LAcc then Exit(M);
+    end;
+  end;
+
+  function SnapPitchToHarmony(const ATarget: Integer; const AStrongBeat: Boolean): Integer;
+  var
+    LBest, LBestDist, LD, J, LPC, LCand: Integer;
+  begin
+    Result := Max(55, Min(84, ATarget));
+    if (not AStrongBeat) or (Length(FLastChordPitches) = 0) then Exit;
+    // On strong beats, gently align dissonant semitone clashes (+/-1) to nearest chord/scale tone
+    // so cross-song style transfer onto Song C's Chorus ALWAYS sounds harmonically locked!
+    LPC := ((Result mod 12) + 12) mod 12;
+    for J := 0 to High(FLastChordPitches) do
+      if (((FLastChordPitches[J] mod 12) + 12) mod 12) = LPC then Exit;
+    for J := 0 to LScaleCount - 1 do
+      if (((LScalePitches[J] mod 12) + 12) mod 12) = LPC then Exit;
+    LBest := Result;
+    LBestDist := 99;
+    for J := 0 to High(FLastChordPitches) do
+    begin
+      LCand := FLastChordPitches[J];
+      while LCand < Result - 6 do Inc(LCand, 12);
+      while LCand > Result + 6 do Dec(LCand, 12);
+      LD := Abs(LCand - Result);
+      if (LD <= 2) and (LD < LBestDist) then
+      begin
+        LBestDist := LD;
+        LBest := LCand;
+      end;
+    end;
+    Result := Max(55, Min(84, LBest));
+  end;
+
 begin
   { Emit second 16th-note sub-step first when a cell was split by Graph 2/3 }
   if FHasPendingSubStep then
@@ -2607,8 +2705,14 @@ begin
      ((LBarPlan.Arc = pakIntro) and (LNextArc <> pakIntro)));
 
   LIsBluesPocket := (LBarPlan.GuitarStyle = pgsBluesComp);
-  LIsRockTrack := (FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.TimbreFamily = atfRockGuitar)) or
-                  (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy, pgsBluesComp]);
+  LIsChamberBar := (LBarPlan.Texture = ptkChamberPoly);
+  LIsArpFlowBar := (LBarPlan.ArpStyle = pasArpeggioFlow);
+  LAllowDrums := (not FOptions.AcousticProfile.Valid) or (FOptions.AcousticProfile.DrumPresence01 >= 0.20);
+  { Bar-texture-aware rock flag: allows cross-song blended tracks (e.g. 60% Lo-Fi +
+    40% Stoner Rock) to switch cleanly between warm pocket bars and rock riff bars! }
+  LIsRockTrack := (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy, pgsBluesComp]) or
+                  (FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.TimbreFamily = atfRockGuitar) and
+                   (not (LBarPlan.Texture in [ptkChamberPoly, ptkArpeggioFlow, ptkWarmPocket, ptkArp16Up, ptkArp16UpDown, ptkGatedPulse, ptkChimeEighth])));
   LIsStrumTrack := (LBarPlan.GuitarStyle = pgsStrumGroove);
   LStrumStepMs := 0.0;
   LChordChangedMidBar := False;
@@ -2826,6 +2930,47 @@ begin
       LFrame[1].Tones[I].Velocity := Max(34, LVel - I * 4);
     end;
   end
+  else if LIsChamberBar and (Length(LFrame) >= 2) then
+  begin
+    { Native Chamber / Classical Polyphony: preserve Graph 1's exact learned
+      voicings and counterpoint with expressive pp..ff dynamic arcs and gentle
+      pianist rolled-chord micro-timing on downbeat 3+ note attacks! }
+    for K := 0 to 1 do
+      if (LFrame[K].Action <> caRest) then
+        for I := 0 to High(LFrame[K].Tones) do
+          LFrame[K].Tones[I].Velocity := Max(34, Min(120, (LFrame[K].Tones[I].Velocity * LBarPlan.DynamicPercent) div 100));
+    if (LFrame[1].Action = caAttack) and (Length(LFrame[1].Tones) >= 3) and (LStepInBar in [0, 4]) then
+      LStrumStepMs := 9.0;
+  end
+  else if LIsArpFlowBar and (Length(LFrame) >= 2) and (Length(FLastChordPitches) >= 2) then
+  begin
+    { Flowing Classical / Nocturne / Chamber Broken-Chord Accompaniment:
+      ripples Graph 1's actual chord tones cleanly across the mid register }
+    LStrumCount := Min(4, Length(FLastChordPitches));
+    for I := 0 to LStrumCount - 1 do
+    begin
+      LPitch := FLastChordPitches[I];
+      while LPitch < 48 do Inc(LPitch, 12);
+      while LPitch > 71 do Dec(LPitch, 12);
+      LChordPool[I] := LPitch;
+    end;
+    { Ascending-descending broken-chord ripple (0, 1, 2, 1, 0, 1, 2, 1) }
+    case (LStepInBar and 3) of
+      0: LPitch := LChordPool[0];
+      1: LPitch := LChordPool[Min(1, LStrumCount - 1)];
+      2: LPitch := LChordPool[Min(2, LStrumCount - 1)];
+    else
+      LPitch := LChordPool[Min(1, LStrumCount - 1)];
+    end;
+    LFrame[1].Action := caAttack;
+    SetLength(LFrame[1].Tones, 1);
+    LFrame[1].Tones[0].Pitch := LPitch;
+    LVel := IfThen((LStepInBar and 3) = 0, 82, 68);
+    LFrame[1].Tones[0].Velocity := Max(34, Min(112, (LVel * LBarPlan.DynamicPercent) div 100));
+    if (LFrame[0].Action <> caRest) then
+      for I := 0 to High(LFrame[0].Tones) do
+        LFrame[0].Tones[I].Velocity := Max(34, Min(116, (LFrame[0].Tones[I].Velocity * LBarPlan.DynamicPercent) div 100));
+  end
   else if (LBarPlan.ArpStyle = pasGatedPad) and (Length(LFrame) >= 2) and
           (LFrame[1].Action = caHold) and ((LStepInBar and 1) = 0) and
           (Length(LFrame[1].Tones) > 0) then
@@ -2836,8 +2981,14 @@ begin
       LFrame[1].Tones[I].Velocity := Max(36, (LFrame[1].Tones[I].Velocity * 84) div 100);
   end;
 
-  { 3. Beat-Phase Groove Locking, Half-Time Rock Pocket, Breakdown Thinning & Crash Cymbals }
-  if FHasLearnedKick or FHasLearnedSnare or FHasLearnedHat then
+  { 3. Beat-Phase Groove Locking, Half-Time Rock Pocket, Breakdown Thinning & Drumless Gating }
+  if not LAllowDrums then
+  begin
+    ClearDrumHit(0);
+    ClearDrumHit(1);
+    ClearDrumHit(2);
+  end
+  else if FHasLearnedKick or FHasLearnedSnare or FHasLearnedHat then
   begin
     if LBarPlan.Arc = pakDrop then
     begin
@@ -3095,7 +3246,8 @@ begin
   LSoloVel0 := 96;
   LSoloVel1 := 88;
 
-  if LHasPhrase and (Length(LFrame) >= 3) and (LArpCount >= 2) then
+  if LHasPhrase and (Length(LFrame) >= 3) and
+     ((LArpCount >= 2) or (LPhraseCell.Role in [prLearnedMotif, prLearnedVar, prNativeFollow, prBluesVocal, prSoloFlurry, prRiffUnison])) then
   begin
     case LPhraseCell.Role of
       prBluesVocal:
@@ -3368,6 +3520,76 @@ begin
           end;
         end;
       end;
+      prNativeFollow:
+      begin
+        { Preserve Graph 1's native solved melody/counterpoint with dynamic arc scaling }
+        if (LFrame[2].Action <> caRest) then
+          for I := 0 to High(LFrame[2].Tones) do
+            LFrame[2].Tones[I].Velocity := Max(36, Min(122, (LFrame[2].Tones[I].Velocity * LBarPlan.DynamicPercent) div 100));
+      end;
+      prLearnedMotif, prLearnedVar:
+      begin
+        { Data-First Corpus-Mined & Weighted-Blended 2-Bar Motif Performance:
+          Selects deterministically from FOptions.LearnedMotifs.Motifs by donor
+          weight and anchors chord-relative intervals onto Graph 1's active harmony! }
+        LMotifIdx := SelectLearnedMotifIndex(LPhraseIdx);
+        if LMotifIdx >= 0 then
+        begin
+          LLearnedMotif := FOptions.LearnedMotifs.Motifs[LMotifIdx];
+          LLearnedAct := LLearnedMotif.Action[LStepInPhrase];
+          if (LPhraseCell.Density = pcdSparseSing) and (LStepInPhrase >= 12) then
+            LLearnedAct := lmsRest;
+
+          if LLearnedAct = lmsRest then
+          begin
+            LFrame[2].Action := caRest;
+            LFrame[2].Tones := nil;
+            LWeaveGapArp := LCanSplit and (LStepInPhrase >= 12) and
+              (LBarPlan.ArpStyle in [pasSixteenthUp, pasSixteenthUpDown]);
+          end
+          else
+          begin
+            if FLastBassPitch >= 0 then LBaseAnchorRoot := 60 + (((FLastBassPitch mod 12) + 12) mod 12)
+            else if Length(FLastChordPitches) > 0 then LBaseAnchorRoot := 60 + (((FLastChordPitches[0] mod 12) + 12) mod 12)
+            else LBaseAnchorRoot := 60;
+            if LBaseAnchorRoot > 67 then Dec(LBaseAnchorRoot, 12);
+
+            LPitch := LBaseAnchorRoot + LLearnedMotif.RelSemitone[LStepInPhrase];
+            if (LPhraseCell.Role = prLearnedVar) and (LStepInPhrase >= 8) then
+            begin
+              if LBarPlan.Arc in [pakLift, pakPeak] then Inc(LPitch, 2)
+              else if LStepInPhrase >= 12 then LPitch := LBaseAnchorRoot;
+            end;
+            LPitch := SnapPitchToHarmony(LPitch, (LStepInPhrase in [0, 4, 8, 12]));
+            LVel := Max(40, Min(120, (LLearnedMotif.Accent[LStepInPhrase] * LBarPlan.DynamicPercent) div 100));
+
+            if LLearnedAct = lmsHold then
+            begin
+              if LIsRockTrack then LVel := Min(104, LVel);
+              LFrame[2].Action := caHold;
+              SetLength(LFrame[2].Tones, 1);
+              LFrame[2].Tones[0].Pitch := LPitch;
+              LFrame[2].Tones[0].Velocity := LVel;
+            end
+            else if LIsRockTrack and (LLearnedMotif.Accent[LStepInPhrase] >= 102) and
+                    (LStepInPhrase in [0, 7, 10]) then
+              TriggerVocalBend(LPitch, 120)
+            else
+            begin
+              if LIsRockTrack then LVel := Min(104, LVel);
+              LFrame[2].Action := caAttack;
+              SetLength(LFrame[2].Tones, 1);
+              LFrame[2].Tones[0].Pitch := LPitch;
+              LFrame[2].Tones[0].Velocity := LVel;
+              if LIsRockTrack and (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
+                LExpr[2].VelocityPercent := 100;
+            end;
+          end;
+        end
+        else if (LFrame[2].Action <> caRest) then
+          for I := 0 to High(LFrame[2].Tones) do
+            LFrame[2].Tones[I].Velocity := Max(36, Min(120, (LFrame[2].Tones[I].Velocity * LBarPlan.DynamicPercent) div 100));
+      end;
       prMotifA, prMotifAVar, prMotifB, prCallResponse:
       begin
         if LPhraseCell.Role = prMotifB then
@@ -3458,6 +3680,13 @@ begin
   if (LSwingMs > 0.0) and ((LStepInBar and 1) = 1) then
   begin
     LSwingFrames := Round(FMusic.SampleRate * (LSwingMs / 1000.0));
+    for K := 0 to High(LMicro) do
+      LMicro[K].DelayFrames := LSwingFrames;
+  end
+  else if (LIsChamberBar or LIsArpFlowBar) and (LStepInBar = 7) and ((LBarIdx and 1) = 1) then
+  begin
+    { Subtle expressive classical phrase-end rubato breathing (+10ms ritardando) }
+    LSwingFrames := Round(FMusic.SampleRate * 0.010);
     for K := 0 to High(LMicro) do
       LMicro[K].DelayFrames := LSwingFrames;
   end;

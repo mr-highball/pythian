@@ -32,6 +32,7 @@ uses
   SysUtils,
   wfc,
   pythian.acoustic.profile,
+  pythian.wfc.style.learner,
   pythian.wfc.production;
 
 type
@@ -44,7 +45,10 @@ type
     prBreath,
     prSoloFlurry,
     prRiffUnison,
-    prBluesVocal
+    prBluesVocal,
+    prLearnedMotif,
+    prLearnedVar,
+    prNativeFollow
   );
 
   TPhraseContourDensity = (
@@ -66,6 +70,7 @@ type
     Seed: Cardinal;
     AcousticProfile: TAcousticProfile;
     ProductionPlan: TProductionPlan;
+    LearnedMotifs: TLearnedMotifBank;
     Pins: TPhrasePins;
   end;
 
@@ -92,6 +97,10 @@ type
     GraphShape: String;
     RoleSummary: String;
     DensitySummary: String;
+    LearnedFromCorpus: Boolean;
+    MinedMotifCount: Integer;
+    DonorSummary: String;
+    LearnedSummary: String;
     Phrases: TPhraseCellPlans;
   end;
 
@@ -120,10 +129,11 @@ uses
   Math;
 
 const
-  CRoleTokens: array[0..8] of String = (
+  CRoleTokens: array[0..11] of String = (
     'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
     'phr_call_resp', 'phr_arp_counter', 'phr_breath',
-    'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal'
+    'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal',
+    'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'
   );
   CDensityTokens: array[0..3] of String = (
     'cd_tacet', 'cd_sparse_sing', 'cd_lyrical_hook', 'cd_driving_peak'
@@ -138,6 +148,7 @@ begin
   Result.Seed := ASeed;
   Result.AcousticProfile := AProfile;
   Result.ProductionPlan := CopyProductionPlan(AProductionPlan);
+  Result.LearnedMotifs := DefaultLearnedMotifBank;
   Result.Pins := nil;
 end;
 
@@ -152,6 +163,9 @@ begin
     prSoloFlurry:   Result := 'phr_solo_flurry';
     prRiffUnison:   Result := 'phr_riff_unison';
     prBluesVocal:   Result := 'phr_blues_vocal';
+    prLearnedMotif: Result := 'phr_learned_motif';
+    prLearnedVar:   Result := 'phr_learned_var';
+    prNativeFollow: Result := 'phr_native_follow';
   else
     Result := 'phr_breath';
   end;
@@ -180,6 +194,9 @@ begin
   else if AToken = 'phr_solo_flurry' then ARole := prSoloFlurry
   else if AToken = 'phr_riff_unison' then ARole := prRiffUnison
   else if AToken = 'phr_blues_vocal' then ARole := prBluesVocal
+  else if AToken = 'phr_learned_motif' then ARole := prLearnedMotif
+  else if AToken = 'phr_learned_var' then ARole := prLearnedVar
+  else if AToken = 'phr_native_follow' then ARole := prNativeFollow
   else
   begin
     ARole := prMotifA;
@@ -227,7 +244,8 @@ begin
   ACell.DensityToken := PhraseDensityTokenName(LDens);
   case LRole of
     prMotifB, prSoloFlurry:    ACell.RegisterShift := 2;  // elevated solo/hook register
-    prMotifAVar, prBluesVocal: ACell.RegisterShift := 1;
+    prMotifAVar, prBluesVocal,
+    prLearnedVar:              ACell.RegisterShift := 1;
   else
     ACell.RegisterShift := 0;
   end;
@@ -248,8 +266,9 @@ var
   LReport: TGraphSolveReport;
   LTrySeed: TGraphSeed;
   LSolved, LHasDrop, LHasPeak, LHasIntro, LHasArp, LHasGuitar, LPinHit: Boolean;
-  LHasAnyArpDrive, LIsRock, LIsSpaciousBlues: Boolean;
+  LHasAnyArpDrive, LIsRock, LIsSpaciousBlues, LIsAcoustic, LHasLearnedMotifs: Boolean;
   LWA, LWAVar, LWB, LWCall, LWArp, LWBreath, LWSolo, LWRiff, LWBluesVocal: Integer;
+  LWLearned, LWLearnedVar, LWNative: Integer;
   LWTacet, LWSparse, LWLyric, LWDrive: Integer;
   LRoleTok, LDensTok, LPrevTok, LUniqueDens: String;
   LAllRoles, LAllDens: TGraphValues;
@@ -350,6 +369,8 @@ begin
     end;
   end;
 
+  LIsAcoustic := AOptions.AcousticProfile.Valid and
+    (AOptions.AcousticProfile.TimbreFamily in [atfAcousticPiano, atfChamberStrings]);
   LIsRock := AOptions.AcousticProfile.Valid and
     (AOptions.AcousticProfile.TimbreFamily = atfRockGuitar);
   LIsSpaciousBlues := LIsRock and
@@ -357,24 +378,52 @@ begin
     (AOptions.AcousticProfile.SpaceTail01 >= 0.50) and
     (AOptions.AcousticProfile.SubBeatDrive01 < 0.25) and
     (AOptions.AcousticProfile.Punch01 < 0.42);
-  LHasAnyArpDrive := AOptions.AcousticProfile.Valid and (not LIsRock) and
+  LHasAnyArpDrive := AOptions.AcousticProfile.Valid and (not LIsRock) and (not LIsAcoustic) and
     ((AOptions.AcousticProfile.SubBeatDrive01 >= 0.45) or (AOptions.AcousticProfile.PulseSubdivision >= 4));
+  LHasLearnedMotifs := AOptions.LearnedMotifs.Valid and (Length(AOptions.LearnedMotifs.Motifs) > 0);
 
-  // Acoustic-profile-weighted phrase & density priors (generalizes across all styles)
-  LWA := IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 4, 5));
-  LWAVar := IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 4, 5));
-  LWB := 4;
+  Result.LearnedFromCorpus := LHasLearnedMotifs;
+  if LHasLearnedMotifs then
+  begin
+    Result.MinedMotifCount := Length(AOptions.LearnedMotifs.Motifs);
+    Result.DonorSummary := AOptions.LearnedMotifs.OriginSummary;
+    Result.LearnedSummary := SummarizeLearnedMotifBank(AOptions.LearnedMotifs);
+  end
+  else
+  begin
+    Result.MinedMotifCount := 0;
+    Result.DonorSummary := '';
+    Result.LearnedSummary := 'Heuristic phrase templates';
+  end;
+
+  // Acoustic-profile + corpus-mined phrase & density priors
+  LWA := IfThen(LIsAcoustic, 3, IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 4, 5)));
+  LWAVar := IfThen(LIsAcoustic, 3, IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 4, 5)));
+  LWB := IfThen(LIsAcoustic, 2, 4);
   LWCall := IfThen(LIsSpaciousBlues, 8, 5);
   LWArp := IfThen(LHasAnyArpDrive, 5, 1);
   LWBreath := IfThen(LIsSpaciousBlues, 6, IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.62), 4, 2));
-  LWSolo := IfThen(LIsSpaciousBlues, 7, IfThen(LIsRock, 10, 1));
-  LWRiff := IfThen(LIsSpaciousBlues, 2, IfThen(LIsRock, 10, 1));
-  LWBluesVocal := IfThen(LIsSpaciousBlues, 15, IfThen(LIsRock, 9, 1));
+  LWSolo := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 7, IfThen(LIsRock, 10, 1)));
+  LWRiff := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 2, IfThen(LIsRock, 10, 1)));
+  LWBluesVocal := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 15, IfThen(LIsRock, 9, 1)));
+  LWLearned := IfThen(LHasLearnedMotifs, 14 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_MOTIF] * 14.0), 1);
+  LWLearnedVar := IfThen(LHasLearnedMotifs, 9 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_VAR] * 12.0), 1);
+  LWNative := IfThen(LIsAcoustic, 10, IfThen(LHasLearnedMotifs, 4 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_NATIVE_FOLLOW] * 8.0), 2));
 
-  LWTacet := 3;
-  LWSparse := IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.60), 5, 3);
-  LWLyric := 6;
-  LWDrive := IfThen(LHasAnyArpDrive or LIsRock or (AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.Grit01 >= 0.35)), 6, 3);
+  if LHasLearnedMotifs then
+  begin
+    LWTacet := Max(1, 1 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET] * 8.0));
+    LWSparse := Max(2, 2 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_SPARSE_SING] * 10.0));
+    LWLyric := Max(3, 3 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_LYRICAL_HOOK] * 12.0));
+    LWDrive := Max(2, 2 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_DRIVING_PEAK] * 10.0));
+  end
+  else
+  begin
+    LWTacet := 3;
+    LWSparse := IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.60), 5, 3);
+    LWLyric := 6;
+    LWDrive := IfThen(LHasAnyArpDrive or LIsRock or (AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.Grit01 >= 0.35)), 6, 3);
+  end;
 
   LAllRoles := MakeGV(CRoleTokens);
   LAllDens := MakeGV(CDensityTokens);
@@ -400,34 +449,43 @@ begin
 
       if LAttempt < 4 then
       begin
-        // Musical form grammar: Theme A develops into A'/Call-Resp/B/Riff/Solo/BluesVocal, breath never stalls twice
+        // Musical form grammar: corpus-mined motifs & idiomatic phrasing roles; breath never stalls twice
         AddRulePair('phr_motif_a', LWA,
-          ['phr_motif_a_var', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal'],
-          ['phr_breath', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_motif_a_var', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal']);
+          ['phr_motif_a_var', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          ['phr_breath', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_motif_a_var', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_motif_a_var', LWAVar,
-          ['phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_breath', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal'],
-          ['phr_motif_a', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal']);
+          ['phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_breath', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          ['phr_motif_a', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_motif_b', LWB,
-          ['phr_motif_a_var', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal'],
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_call_resp', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal']);
+          ['phr_motif_a_var', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_call_resp', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_call_resp', LWCall,
-          ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal'],
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal']);
+          ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_arp_counter', LWArp,
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal'],
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal']);
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_breath', LWBreath,
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal'],
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal']);
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_solo_flurry', LWSolo,
-          ['phr_riff_unison', 'phr_blues_vocal', 'phr_call_resp', 'phr_breath', 'phr_motif_b', 'phr_motif_a', 'phr_motif_a_var', 'phr_solo_flurry'],
-          ['phr_riff_unison', 'phr_blues_vocal', 'phr_call_resp', 'phr_breath', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_solo_flurry']);
+          ['phr_riff_unison', 'phr_blues_vocal', 'phr_call_resp', 'phr_breath', 'phr_motif_b', 'phr_motif_a', 'phr_motif_a_var', 'phr_solo_flurry', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          ['phr_riff_unison', 'phr_blues_vocal', 'phr_call_resp', 'phr_breath', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_solo_flurry', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_riff_unison', LWRiff,
-          ['phr_solo_flurry', 'phr_blues_vocal', 'phr_call_resp', 'phr_motif_a_var', 'phr_motif_b', 'phr_breath', 'phr_motif_a', 'phr_riff_unison'],
-          ['phr_breath', 'phr_blues_vocal', 'phr_call_resp', 'phr_solo_flurry', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_riff_unison']);
+          ['phr_solo_flurry', 'phr_blues_vocal', 'phr_call_resp', 'phr_motif_a_var', 'phr_motif_b', 'phr_breath', 'phr_motif_a', 'phr_riff_unison', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          ['phr_breath', 'phr_blues_vocal', 'phr_call_resp', 'phr_solo_flurry', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_riff_unison', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_blues_vocal', LWBluesVocal,
-          ['phr_blues_vocal', 'phr_solo_flurry', 'phr_call_resp', 'phr_breath', 'phr_motif_b', 'phr_motif_a', 'phr_riff_unison'],
-          ['phr_blues_vocal', 'phr_breath', 'phr_call_resp', 'phr_solo_flurry', 'phr_motif_a', 'phr_motif_b', 'phr_riff_unison']);
+          ['phr_blues_vocal', 'phr_solo_flurry', 'phr_call_resp', 'phr_breath', 'phr_motif_b', 'phr_motif_a', 'phr_riff_unison', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          ['phr_blues_vocal', 'phr_breath', 'phr_call_resp', 'phr_solo_flurry', 'phr_motif_a', 'phr_motif_b', 'phr_riff_unison', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
+        AddRulePair('phr_learned_motif', LWLearned,
+          ['phr_learned_var', 'phr_learned_motif', 'phr_native_follow', 'phr_call_resp', 'phr_breath', 'phr_blues_vocal', 'phr_solo_flurry', 'phr_riff_unison', 'phr_motif_a_var', 'phr_motif_b'],
+          ['phr_learned_motif', 'phr_learned_var', 'phr_native_follow', 'phr_call_resp', 'phr_breath', 'phr_blues_vocal', 'phr_solo_flurry', 'phr_riff_unison', 'phr_motif_a', 'phr_motif_b']);
+        AddRulePair('phr_learned_var', LWLearnedVar,
+          ['phr_learned_motif', 'phr_native_follow', 'phr_call_resp', 'phr_breath', 'phr_blues_vocal', 'phr_solo_flurry', 'phr_riff_unison', 'phr_motif_b', 'phr_learned_var'],
+          ['phr_learned_motif', 'phr_native_follow', 'phr_call_resp', 'phr_breath', 'phr_blues_vocal', 'phr_solo_flurry', 'phr_riff_unison', 'phr_motif_a', 'phr_learned_var']);
+        AddRulePair('phr_native_follow', LWNative,
+          ['phr_learned_motif', 'phr_learned_var', 'phr_native_follow', 'phr_call_resp', 'phr_breath', 'phr_motif_a', 'phr_motif_a_var', 'phr_blues_vocal'],
+          ['phr_learned_motif', 'phr_learned_var', 'phr_native_follow', 'phr_call_resp', 'phr_breath', 'phr_motif_a', 'phr_motif_a_var', 'phr_blues_vocal']);
       end
       else
       begin
@@ -449,39 +507,83 @@ begin
           LGraph.SetAllowedValues(P, 0, 0, [LPinRole[P]])
         else if LAttempt >= 4 then
           LGraph.SetAllowedValues(P, 0, 0, LAllRoles)
+        else if LIsAcoustic then
+        begin
+          { Acoustic Piano / Chamber Strings: pure corpus-mined motifs & native
+            Graph 1 counterpoint/melody phrasing - zero synthetic rock/EDM clichés! }
+          if LHasDrop then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_native_follow', 'phr_call_resp'])
+          else if LHasLearnedMotifs then
+          begin
+            if LHasPeak then
+              LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_var', 'phr_learned_motif', 'phr_native_follow'])
+            else
+              LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_motif', 'phr_learned_var', 'phr_native_follow', 'phr_call_resp', 'phr_breath']);
+          end
+          else
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_native_follow', 'phr_motif_a', 'phr_motif_a_var', 'phr_call_resp', 'phr_breath']);
+        end
         else if LHasDrop then
         begin
           // Breakdown bars always breathe or answer gently
           if LIsSpaciousBlues then
             LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_blues_vocal', 'phr_call_resp'])
+          else if LHasLearnedMotifs then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_call_resp', 'phr_native_follow'])
           else
             LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_call_resp']);
         end
         else if LIsSpaciousBlues then
         begin
-          { Spacious Blues-Psych Guitar Band: soulful vocal bending phrases,
-            spacious call-and-response, breathing air and occasional liquid solo flurries }
           if (P = 0) and LHasIntro then
             LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_blues_vocal', 'phr_call_resp'])
           else if LHasPeak then
-            LGraph.SetAllowedValues(P, 0, 0, ['phr_blues_vocal', 'phr_solo_flurry', 'phr_motif_b'])
+          begin
+            if LHasLearnedMotifs then
+              LGraph.SetAllowedValues(P, 0, 0, ['phr_blues_vocal', 'phr_learned_var', 'phr_solo_flurry', 'phr_learned_motif'])
+            else
+              LGraph.SetAllowedValues(P, 0, 0, ['phr_blues_vocal', 'phr_solo_flurry', 'phr_motif_b']);
+          end
+          else if LHasLearnedMotifs then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_motif', 'phr_blues_vocal', 'phr_learned_var', 'phr_call_resp', 'phr_solo_flurry', 'phr_breath'])
           else
             LGraph.SetAllowedValues(P, 0, 0, ['phr_blues_vocal', 'phr_call_resp', 'phr_solo_flurry', 'phr_breath', 'phr_motif_a']);
         end
         else if LIsRock then
         begin
-          { Heavy Rock / Fuzz Guitar Band: establish unison verse riffs, unleash
-            pentatonic 16th-note solo flurries & blues bends on peaks/lifts! }
           if (P = 0) and LHasIntro then
             LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_riff_unison', 'phr_blues_vocal', 'phr_call_resp'])
-          else if (P = 0) and (LPhraseCount >= 3) then
-            LGraph.SetAllowedValues(P, 0, 0, ['phr_riff_unison', 'phr_blues_vocal', 'phr_motif_a', 'phr_call_resp'])
           else if LHasPeak then
-            LGraph.SetAllowedValues(P, 0, 0, ['phr_solo_flurry', 'phr_blues_vocal', 'phr_motif_b', 'phr_riff_unison'])
+          begin
+            if LHasLearnedMotifs then
+              LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_var', 'phr_solo_flurry', 'phr_blues_vocal', 'phr_learned_motif', 'phr_riff_unison'])
+            else
+              LGraph.SetAllowedValues(P, 0, 0, ['phr_solo_flurry', 'phr_blues_vocal', 'phr_motif_b', 'phr_riff_unison']);
+          end
+          else if LHasLearnedMotifs then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_motif', 'phr_learned_var', 'phr_riff_unison', 'phr_blues_vocal', 'phr_solo_flurry', 'phr_call_resp'])
           else if LHasGuitar then
             LGraph.SetAllowedValues(P, 0, 0, ['phr_riff_unison', 'phr_solo_flurry', 'phr_blues_vocal', 'phr_motif_a', 'phr_call_resp'])
           else
             LGraph.SetAllowedValues(P, 0, 0, ['phr_riff_unison', 'phr_blues_vocal', 'phr_motif_a', 'phr_call_resp', 'phr_breath']);
+        end
+        else if LHasLearnedMotifs then
+        begin
+          { Corpus-Learned General / Blended Styles: perform real mined motifs &
+            variations alongside call-response & breathing across any genre! }
+          if (P = 0) and LHasIntro then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_learned_motif', 'phr_native_follow', 'phr_call_resp'])
+          else if LHasPeak then
+          begin
+            if LHasArp then
+              LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_var', 'phr_learned_motif', 'phr_arp_counter', 'phr_motif_b'])
+            else
+              LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_var', 'phr_learned_motif', 'phr_motif_b']);
+          end
+          else if LHasArp then
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_motif', 'phr_learned_var', 'phr_arp_counter', 'phr_call_resp', 'phr_native_follow'])
+          else
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_motif', 'phr_learned_var', 'phr_native_follow', 'phr_call_resp', 'phr_breath']);
         end
         else if (P = 0) and LHasIntro then
           LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_motif_a', 'phr_call_resp'])
@@ -517,13 +619,13 @@ begin
           ['phr_breath'],
           CDensityTokens);
         AddDensValue('cd_sparse_sing', LWSparse,
-          ['phr_breath', 'phr_call_resp', 'phr_motif_a', 'phr_motif_a_var', 'phr_riff_unison', 'phr_blues_vocal'],
+          ['phr_breath', 'phr_call_resp', 'phr_motif_a', 'phr_motif_a_var', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
           CDensityTokens);
         AddDensValue('cd_lyrical_hook', LWLyric,
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal'],
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
           CDensityTokens);
         AddDensValue('cd_driving_peak', LWDrive,
-          ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal'],
+          ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
           CDensityTokens);
       end
       else

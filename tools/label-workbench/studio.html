@@ -655,6 +655,8 @@ SOFTWARE.
             <span>Starting Instrument Palette (Auto measures from audio · editable via Re-Perform)</span>
             <select id="learn-sound-palette">
               <option value="auto" selected>Auto · Measure from Audio (Experimental · Recommended)</option>
+              <option value="classical_piano">Classical / Solo Grand Piano (grand-piano · drumless)</option>
+              <option value="chamber_strings">Chamber Strings &amp; Cello (cello-bass · bowed-strings · drumless)</option>
               <option value="stoner">Rock / Fuzz Guitar Band (picked-rock-bass · crunch-guitar · fuzz-guitar)</option>
               <option value="clean_guitar">Clean Indie / Plucked Guitar (picked-rock-bass · clean-guitar · plucked-string)</option>
               <option value="chillwave">Chillwave / Synthwave (analog-bass · unison-pad · soft-lead)</option>
@@ -780,6 +782,7 @@ SOFTWARE.
           </div>
           <div id="xray-inst-sel-bar" class="xray-inst-sel-bar" hidden></div>
           <div id="xray-acoustic-bars" class="xray-acoustic-grid"></div>
+          <div id="xray-family-scores" class="xray-family-scores" hidden></div>
           <details id="xray-ac-override-box" class="xray-override-details">
             <summary>Tune Experimental DSP Overrides (Re-Solve Instruments, Amp/FX &amp; Texture Weights)</summary>
             <div class="xray-override-grid">
@@ -787,6 +790,8 @@ SOFTWARE.
                 <span class="xray-ov-head"><span>Timbre Family</span><strong id="mg-ac-family-val">Auto</strong></span>
                 <select id="mg-ac-family" class="xray-ov-select">
                   <option value="">Auto (Measured DSP)</option>
+                  <option value="acoustic_piano">Acoustic Piano / Hammered Keys</option>
+                  <option value="chamber_strings">Chamber Strings / Bowed Acoustic</option>
                   <option value="rock_guitar">Rock / Fuzz Guitar Band</option>
                   <option value="clean_plucked">Clean Plucked / Keys</option>
                   <option value="electronic_synth">Electronic / Synth</option>
@@ -825,6 +830,22 @@ SOFTWARE.
                 <span class="xray-ov-head"><span>Cymbal Wash</span><strong id="mg-ac-cymbal-val">15%</strong></span>
                 <input id="mg-ac-cymbal" type="range" min="0" max="100" value="15">
               </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Harmonic Purity</span><strong id="mg-ac-purity-val">55%</strong></span>
+                <input id="mg-ac-purity" type="range" min="0" max="100" value="55">
+              </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Attack Softness</span><strong id="mg-ac-soft-val">45%</strong></span>
+                <input id="mg-ac-soft" type="range" min="0" max="100" value="45">
+              </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Drum Presence</span><strong id="mg-ac-drums-val">40%</strong></span>
+                <input id="mg-ac-drums" type="range" min="0" max="100" value="40">
+              </label>
+              <label class="xray-ov-slider">
+                <span class="xray-ov-head"><span>Dynamic Range</span><strong id="mg-ac-dyn-val">35%</strong></span>
+                <input id="mg-ac-dyn" type="range" min="0" max="100" value="35">
+              </label>
             </div>
             <div class="xray-override-foot">
               <label class="fx-toggle"><input id="mg-ac-auto-inst" type="checkbox" checked> <span>Re-propose instruments when overriding Timbre Family</span></label>
@@ -856,22 +877,45 @@ SOFTWARE.
             <span id="xray-phrase-badge" class="badge">2-Pass Phrase WFC</span>
           </div>
           <div id="xray-phrase-flow" class="xray-prod-arc-flow"></div>
+          <div id="xray-mined-motifs" class="xray-mined-motifs" hidden></div>
           <div id="xray-phrase-cells" class="xray-phrase-grid"></div>
         </div>
 
-        <!-- Interactive Multi-Graph Re-Solve Controls -->
+        <!-- Interactive Multi-Graph Re-Solve & Cross-Song Style Graph Blender -->
         <div id="xray-mg-card" class="card" hidden>
           <div class="card-head">
             <div>
-              <h2>Steer Multi-Graph Solve (Graph 1 ↔ Graph 2 → Graph 3)</h2>
-              <p id="mg-pins-summary" class="muted">Tap bars in Graph 2, phrases in Graph 3, or tune DSP overrides above, then re-solve cleanly using cached audio proposals.</p>
+              <h2>Steer Multi-Graph Solve &amp; Style Graph Blender</h2>
+              <p id="mg-pins-summary" class="muted">Tap bars in Graph 2, phrases in Graph 3, tune DSP overrides, or blend learned style graphs from other tracks onto this song's Graph 1 harmony.</p>
             </div>
             <span id="mg-pins-badge" class="badge">0 pins</span>
           </div>
+          <div id="xray-style-blend-banner" class="xray-inst-sel-bar" hidden></div>
+
+          <div class="mg-blend-box">
+            <div class="mg-blend-head">
+              <strong>Cross-Song Style Graph Blender (Experimental · Graph 2 + Graph 3 Transfer)</strong>
+              <span class="muted">Mix learned arrangement &amp; motif graphs from any completed tracks (e.g. 60% Lo-Fi + 40% Stoner Rock) and apply them onto this song's learned Graph 1 chords &amp; chorus constraints.</span>
+            </div>
+            <div class="mg-blend-picker">
+              <select id="mg-blend-donor-select" class="xray-ov-select" aria-label="Choose style donor track">
+                <option value="">Choose a completed track as Style Donor…</option>
+              </select>
+              <button id="btn-mg-add-donor" type="button" class="btn btn-accent">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"/></svg> Add Style Donor
+              </button>
+            </div>
+            <div id="mg-blend-donors-list" class="mg-blend-donors-list"></div>
+            <label class="fx-toggle mg-blend-timbre-toggle">
+              <input id="mg-blend-apply-timbre" type="checkbox" checked>
+              <span>Blend acoustic timbre &amp; re-propose instruments from donors (uncheck to keep this track's own instruments)</span>
+            </label>
+          </div>
+
           <div class="xray-mg-controls">
             <label class="field"><span>Multi-Graph Seed</span><input id="mg-seed" type="number" min="1" max="9999999" value="2027"></label>
             <div class="slicer-action-bar">
-              <button id="btn-mg-clear-pins" type="button" class="btn">Clear All Pins</button>
+              <button id="btn-mg-clear-pins" type="button" class="btn">Clear Pins &amp; Donors</button>
               <button id="btn-mg-resolve" type="button" class="btn btn-primary">
                 <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> Re-Solve Multi-Graph Track
               </button>

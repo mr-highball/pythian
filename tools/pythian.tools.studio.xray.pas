@@ -187,12 +187,12 @@ end;
 function ReadStudioJobProvenance(const ACatalogRoot, AJobId: String): TJSONObject;
 var
   LCurId, LNextId, LSourceTitle, LClipId, LStyleName, LCustomStyle: String;
-  LFitRating, LFitNote, LSliceLabel, LDisplayTitle, LKind, LCreatedIso: String;
+  LFitRating, LFitNote, LSliceLabel, LDisplayTitle, LKind, LCreatedIso, LStyleBlendSummary: String;
   LStartSec, LEndSec, LRate, LDurSec, LBpm, LCreatedMs: Int64;
   LHops, I, J, K: Integer;
   LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc: TJSONObject;
   LTags, LInsts, LAudSrcs, LClips, LCls: TJSONArray;
-  LHasSlice: Boolean;
+  LHasSlice, LIsStyleBlend: Boolean;
   function PickParent(const Rq, Rs: TJSONObject; const Excl: String): String;
   begin
     Result := '';
@@ -233,6 +233,8 @@ begin
   LDurSec := 0;
   LBpm := 0;
   LHasSlice := False;
+  LIsStyleBlend := False;
+  LStyleBlendSummary := '';
 
   // Read operator metadata saved on this job
   LOpMeta := ReadOperatorMeta(ACatalogRoot, AJobId);
@@ -264,6 +266,13 @@ begin
       if LHops = 0 then
       begin
         if LCurJob <> nil then LKind := LCurJob.Get('kind', '');
+        if (LCurRes <> nil) and (LCurRes.Find('style_blend') <> nil) and
+           (LCurRes.Find('style_blend').JSONType = jtObject) and
+           LCurRes.Objects['style_blend'].Get('applied', False) then
+        begin
+          LIsStyleBlend := True;
+          LStyleBlendSummary := Trim(LCurRes.Objects['style_blend'].Get('donor_summary', ''));
+        end;
         if LCurReq <> nil then
           LDurSec := LCurReq.Get('duration_ms', Int64(0)) div 1000;
         if (LCurRes <> nil) and (LCurRes.Find('settings') <> nil) and
@@ -452,6 +461,8 @@ begin
   Result.Add('instruments', LInsts);
   Result.Add('fit_rating', LFitRating);
   Result.Add('fit_note', LFitNote);
+  Result.Add('is_style_blend', LIsStyleBlend);
+  Result.Add('style_blend_summary', LStyleBlendSummary);
   Result.Add('job_kind', LKind);
   if LSourceTitle <> '' then
     Result.Add('short_title', ExtractShortFileLabel(LSourceTitle))
@@ -1323,6 +1334,20 @@ begin
     else if (LStreamObj <> nil) and (LStreamObj.Find('instrument_selection') <> nil) and
       (LStreamObj.Find('instrument_selection').JSONType = jtObject) then
       Result.Add('instrument_selection', LStreamObj.Objects['instrument_selection'].Clone);
+
+    if (LResults <> nil) and (LResults.Find('style_blend') <> nil) and
+      (LResults.Find('style_blend').JSONType = jtObject) then
+      Result.Add('style_blend', LResults.Objects['style_blend'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('style_blend') <> nil) and
+      (LStreamObj.Find('style_blend').JSONType = jtObject) then
+      Result.Add('style_blend', LStreamObj.Objects['style_blend'].Clone);
+
+    if (LResults <> nil) and (LResults.Find('learned_style') <> nil) and
+      (LResults.Find('learned_style').JSONType = jtObject) then
+      Result.Add('learned_style', LResults.Objects['learned_style'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('learned_style') <> nil) and
+      (LStreamObj.Find('learned_style').JSONType = jtObject) then
+      Result.Add('learned_style', LStreamObj.Objects['learned_style'].Clone);
 
     { Backfill project binding metadata from results/stream if request metadata was absent }
     if (Result.Get('project_id', '') = '') and (LResults <> nil) and

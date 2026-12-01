@@ -90,7 +90,7 @@ var LCatalog: TInstrumentRecipes; LRecipe, LCopy, LVerify: TInstrumentRecipe;
   LRejected, LDifferent: Boolean;
 begin
   LCatalog := BuiltInInstrumentRecipes;
-  Check(Length(LCatalog) = 18, 'Authored catalog entries differ');
+  Check(Length(LCatalog) = 22, 'Authored catalog entries differ');
   SetLength(LSignals, Length(LCatalog));
   for I := 0 to High(LCatalog) do
   begin

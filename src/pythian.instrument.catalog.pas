@@ -39,7 +39,7 @@ function FindInstrumentRecipe(const ARecipes: TInstrumentRecipes;
 implementation
 
 uses pythian.audio, pythian.oscillator, pythian.synth, pythian.svf,
-  pythian.automation;
+  pythian.automation, pythian.additive;
 
 function NewRecipe(const AId, ACaption: String): TInstrumentRecipe;
 begin
@@ -60,11 +60,19 @@ begin
   APoints[AIndex].Transition := ATransition;
 end;
 
+procedure SetPartial(var APartials: TAdditivePartials; const AIndex: Integer;
+  const ARatio, AGain, APhase: Double);
+begin
+  APartials[AIndex].Ratio := ARatio;
+  APartials[AIndex].Gain := AGain;
+  APartials[AIndex].PhaseCycles := APhase;
+end;
+
 function BuiltInInstrumentRecipes: TInstrumentRecipes;
 var I: Integer;
 begin
   Result := nil;
-  SetLength(Result, 18);
+  SetLength(Result, 22);
   Result[0] := NewRecipe('sub-bass', 'Sub bass');
   with Result[0].Zones[0] do
   begin
@@ -524,6 +532,291 @@ begin
     SetPoint(Controls[0].Curve.Points, 7, 0.680,    8.0, atLinear);
     SetPoint(Controls[0].Curve.Points, 8, 0.840,   -6.0, atLinear);
     SetPoint(Controls[0].Curve.Points, 9, 1.020,    0.0, atHold);
+  end;
+  // 18: Concert Grand Piano (Bi-cord inharmonic additive piano strings with
+  //     authentic string stiffness f_n = n*sqrt(1 + B*n^2), 1/7 felt hammer strike
+  //     node damping, organic non-aligned phases, and dynamic felt-to-forte SVF bloom.
+  //     2 velocity tiers: 1..88 warm felt piano/mp, 89..127 rich concert forte)
+  Result[18] := NewRecipe('grand-piano', 'Concert grand piano');
+  SetLength(Result[18].Zones, 4);
+  Result[18].Zones[0] := DefaultInstrumentZoneRecipe;
+  with Result[18].Zones[0] do
+  begin
+    MinimumVelocity := 1;
+    MaximumVelocity := 88;
+    Source.Kind := iskAdditive;
+    SetLength(Source.Partials, 9);
+    SetPartial(Source.Partials, 0, 1.0000, 0.72, 0.00);
+    SetPartial(Source.Partials, 1, 2.0007, 0.44, 0.13);
+    SetPartial(Source.Partials, 2, 3.0024, 0.24, 0.29);
+    SetPartial(Source.Partials, 3, 4.0056, 0.13, 0.47);
+    SetPartial(Source.Partials, 4, 5.0110, 0.07, 0.61);
+    SetPartial(Source.Partials, 5, 6.0190, 0.038, 0.77);
+    SetPartial(Source.Partials, 6, 7.0305, 0.014, 0.89); // 1/7 hammer strike node
+    SetPartial(Source.Partials, 7, 8.0460, 0.011, 0.19);
+    SetPartial(Source.Partials, 8, 9.0660, 0.005, 0.41);
+    Voice.Gain := 0.16;
+    Voice.Pan := -0.07;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 1100;
+    Voice.BiquadQ := 0.707;
+    Voice.Envelope.AttackSeconds := 0.007;
+    Voice.Envelope.DecaySeconds := 1.95;
+    Voice.Envelope.SustainLevel := 0.16;
+    Voice.Envelope.ReleaseSeconds := 0.62;
+    SetLength(Controls, 2);
+    Controls[0].Target := ictPitchCents;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 1);
+    SetPoint(Controls[0].Curve.Points, 0, 0.0, -2.0, atHold);
+    Controls[1].Target := ictCutoffHz;
+    Controls[1].Curve := DefaultInstrumentCurve;
+    Controls[1].Curve.Kind := ickPoints;
+    SetLength(Controls[1].Curve.Points, 3);
+    SetPoint(Controls[1].Curve.Points, 0, 0.00, 2350.0, atExponential);
+    SetPoint(Controls[1].Curve.Points, 1, 0.19, 1080.0, atExponential);
+    SetPoint(Controls[1].Curve.Points, 2, 0.90,  580.0, atHold);
+  end;
+  Result[18].Zones[1] := DefaultInstrumentZoneRecipe;
+  with Result[18].Zones[1] do
+  begin
+    MinimumVelocity := 1;
+    MaximumVelocity := 88;
+    Source.Kind := iskAdditive;
+    SetLength(Source.Partials, 8);
+    SetPartial(Source.Partials, 0, 1.0000, 0.70, 0.07);
+    SetPartial(Source.Partials, 1, 2.0008, 0.41, 0.21);
+    SetPartial(Source.Partials, 2, 3.0026, 0.21, 0.37);
+    SetPartial(Source.Partials, 3, 4.0060, 0.11, 0.53);
+    SetPartial(Source.Partials, 4, 5.0116, 0.06, 0.69);
+    SetPartial(Source.Partials, 5, 6.0198, 0.032, 0.83);
+    SetPartial(Source.Partials, 6, 7.0314, 0.012, 0.11);
+    SetPartial(Source.Partials, 7, 8.0472, 0.009, 0.31);
+    Voice.Gain := 0.15;
+    Voice.Pan := 0.07;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 1000;
+    Voice.BiquadQ := 0.707;
+    Voice.Envelope.AttackSeconds := 0.008;
+    Voice.Envelope.DecaySeconds := 2.15;
+    Voice.Envelope.SustainLevel := 0.14;
+    Voice.Envelope.ReleaseSeconds := 0.68;
+    SetLength(Controls, 2);
+    Controls[0].Target := ictPitchCents;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 1);
+    SetPoint(Controls[0].Curve.Points, 0, 0.0, 2.2, atHold);
+    Controls[1].Target := ictCutoffHz;
+    Controls[1].Curve := DefaultInstrumentCurve;
+    Controls[1].Curve.Kind := ickPoints;
+    SetLength(Controls[1].Curve.Points, 3);
+    SetPoint(Controls[1].Curve.Points, 0, 0.00, 2100.0, atExponential);
+    SetPoint(Controls[1].Curve.Points, 1, 0.20,  950.0, atExponential);
+    SetPoint(Controls[1].Curve.Points, 2, 0.95,  520.0, atHold);
+  end;
+  Result[18].Zones[2] := DefaultInstrumentZoneRecipe;
+  with Result[18].Zones[2] do
+  begin
+    MinimumVelocity := 89;
+    MaximumVelocity := 127;
+    Source.Kind := iskAdditive;
+    SetLength(Source.Partials, 11);
+    SetPartial(Source.Partials, 0,  1.0000, 0.76, 0.00);
+    SetPartial(Source.Partials, 1,  2.0007, 0.54, 0.11);
+    SetPartial(Source.Partials, 2,  3.0024, 0.34, 0.27);
+    SetPartial(Source.Partials, 3,  4.0056, 0.21, 0.43);
+    SetPartial(Source.Partials, 4,  5.0110, 0.13, 0.59);
+    SetPartial(Source.Partials, 5,  6.0190, 0.078, 0.73);
+    SetPartial(Source.Partials, 6,  7.0305, 0.030, 0.87);
+    SetPartial(Source.Partials, 7,  8.0460, 0.028, 0.17);
+    SetPartial(Source.Partials, 8,  9.0660, 0.017, 0.37);
+    SetPartial(Source.Partials, 9, 10.0900, 0.010, 0.51);
+    SetPartial(Source.Partials, 10, 11.1180, 0.006, 0.67);
+    Voice.Gain := 0.19;
+    Voice.Pan := -0.09;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 1850;
+    Voice.BiquadQ := 0.72;
+    Voice.Envelope.AttackSeconds := 0.004;
+    Voice.Envelope.DecaySeconds := 1.85;
+    Voice.Envelope.SustainLevel := 0.20;
+    Voice.Envelope.ReleaseSeconds := 0.64;
+    SetLength(Controls, 2);
+    Controls[0].Target := ictPitchCents;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 1);
+    SetPoint(Controls[0].Curve.Points, 0, 0.0, -2.4, atHold);
+    Controls[1].Target := ictCutoffHz;
+    Controls[1].Curve := DefaultInstrumentCurve;
+    Controls[1].Curve.Kind := ickPoints;
+    SetLength(Controls[1].Curve.Points, 3);
+    SetPoint(Controls[1].Curve.Points, 0, 0.00, 4100.0, atExponential);
+    SetPoint(Controls[1].Curve.Points, 1, 0.16, 1750.0, atExponential);
+    SetPoint(Controls[1].Curve.Points, 2, 0.95,  740.0, atHold);
+  end;
+  Result[18].Zones[3] := DefaultInstrumentZoneRecipe;
+  with Result[18].Zones[3] do
+  begin
+    MinimumVelocity := 89;
+    MaximumVelocity := 127;
+    Source.Kind := iskAdditive;
+    SetLength(Source.Partials, 10);
+    SetPartial(Source.Partials, 0,  1.0000, 0.74, 0.05);
+    SetPartial(Source.Partials, 1,  2.0008, 0.50, 0.19);
+    SetPartial(Source.Partials, 2,  3.0026, 0.31, 0.35);
+    SetPartial(Source.Partials, 3,  4.0060, 0.19, 0.51);
+    SetPartial(Source.Partials, 4,  5.0116, 0.11, 0.65);
+    SetPartial(Source.Partials, 5,  6.0198, 0.068, 0.81);
+    SetPartial(Source.Partials, 6,  7.0314, 0.026, 0.09);
+    SetPartial(Source.Partials, 7,  8.0472, 0.024, 0.29);
+    SetPartial(Source.Partials, 8,  9.0675, 0.014, 0.45);
+    SetPartial(Source.Partials, 9, 10.0920, 0.008, 0.63);
+    Voice.Gain := 0.18;
+    Voice.Pan := 0.09;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 1680;
+    Voice.BiquadQ := 0.72;
+    Voice.Envelope.AttackSeconds := 0.005;
+    Voice.Envelope.DecaySeconds := 2.05;
+    Voice.Envelope.SustainLevel := 0.18;
+    Voice.Envelope.ReleaseSeconds := 0.70;
+    SetLength(Controls, 2);
+    Controls[0].Target := ictPitchCents;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 1);
+    SetPoint(Controls[0].Curve.Points, 0, 0.0, 2.6, atHold);
+    Controls[1].Target := ictCutoffHz;
+    Controls[1].Curve := DefaultInstrumentCurve;
+    Controls[1].Curve.Kind := ickPoints;
+    SetLength(Controls[1].Curve.Points, 3);
+    SetPoint(Controls[1].Curve.Points, 0, 0.00, 3700.0, atExponential);
+    SetPoint(Controls[1].Curve.Points, 1, 0.18, 1580.0, atExponential);
+    SetPoint(Controls[1].Curve.Points, 2, 1.00,  670.0, atHold);
+  end;
+  // 19: Bowed Strings Ensemble (Expressive 5-voice bowed violin/viola section + delayed vibrato)
+  Result[19] := NewRecipe('bowed-strings', 'Bowed chamber strings');
+  SetLength(Result[19].Zones, 2);
+  Result[19].Zones[0] := DefaultInstrumentZoneRecipe;
+  with Result[19].Zones[0] do
+  begin
+    MinimumVelocity := 1;
+    MaximumVelocity := 94;
+    Source.Kind := iskUnison;
+    Source.Unison.Shape := wsSaw;
+    Source.Unison.Voices := 5;
+    Source.Unison.DetuneCents := 11.5;
+    Source.Unison.StereoSpread := 0.74;
+    Voice.Gain := 0.17;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 2050;
+    Voice.BiquadQ := 1.28;
+    Voice.Envelope.AttackSeconds := 0.11;
+    Voice.Envelope.DecaySeconds := 0.35;
+    Voice.Envelope.SustainLevel := 0.86;
+    Voice.Envelope.ReleaseSeconds := 0.36;
+    SetLength(Controls, 1);
+    Controls[0].Target := ictPitchCents;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 9);
+    SetPoint(Controls[0].Curve.Points, 0, 0.00,   0.0, atHold);
+    SetPoint(Controls[0].Curve.Points, 1, 0.22,   0.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 2, 0.36,  10.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 3, 0.50,  -9.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 4, 0.64,  11.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 5, 0.78,  -9.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 6, 0.92,  10.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 7, 1.08,  -8.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 8, 1.26,   0.0, atHold);
+  end;
+  Result[19].Zones[1] := DefaultInstrumentZoneRecipe;
+  with Result[19].Zones[1] do
+  begin
+    MinimumVelocity := 95;
+    MaximumVelocity := 127;
+    Source.Kind := iskUnison;
+    Source.Unison.Shape := wsSaw;
+    Source.Unison.Voices := 5;
+    Source.Unison.DetuneCents := 13.0;
+    Source.Unison.StereoSpread := 0.78;
+    Voice.Gain := 0.20;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 3150;
+    Voice.BiquadQ := 1.42;
+    Voice.Envelope.AttackSeconds := 0.048;
+    Voice.Envelope.DecaySeconds := 0.30;
+    Voice.Envelope.SustainLevel := 0.88;
+    Voice.Envelope.ReleaseSeconds := 0.34;
+    SetLength(Controls, 1);
+    Controls[0].Target := ictPitchCents;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 9);
+    SetPoint(Controls[0].Curve.Points, 0, 0.00,   0.0, atHold);
+    SetPoint(Controls[0].Curve.Points, 1, 0.16,   0.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 2, 0.30,  12.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 3, 0.44, -10.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 4, 0.58,  12.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 5, 0.72, -10.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 6, 0.86,  11.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 7, 1.02,  -9.0, atLinear);
+    SetPoint(Controls[0].Curve.Points, 8, 1.20,   0.0, atHold);
+  end;
+  // 20: Bowed Cello / Contrabass (Warm woody low-register acoustic string bass)
+  Result[20] := NewRecipe('cello-bass', 'Bowed cello bass');
+  with Result[20].Zones[0] do
+  begin
+    Source.Kind := iskUnison;
+    Source.Unison.Shape := wsSaw;
+    Source.Unison.Voices := 3;
+    Source.Unison.DetuneCents := 8.5;
+    Source.Unison.StereoSpread := 0.36;
+    Voice.Gain := 0.24;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 980;
+    Voice.BiquadQ := 1.24;
+    Voice.Envelope.AttackSeconds := 0.055;
+    Voice.Envelope.DecaySeconds := 0.40;
+    Voice.Envelope.SustainLevel := 0.84;
+    Voice.Envelope.ReleaseSeconds := 0.30;
+  end;
+  // 21: Warm Orchestral Horn / Brass (Lip-swell resonant ladder brass/woodwind voice)
+  Result[21] := NewRecipe('warm-brass', 'Warm orchestral brass');
+  with Result[21].Zones[0] do
+  begin
+    Source.Kind := iskUnison;
+    Source.Unison.Shape := wsSaw;
+    Source.Unison.Voices := 3;
+    Source.Unison.DetuneCents := 7.0;
+    Source.Unison.StereoSpread := 0.44;
+    Voice.Gain := 0.20;
+    Voice.FilterModel := vfmLadder;
+    Voice.CutoffHz := 1650;
+    Voice.BiquadQ := 1.85;
+    Voice.LadderDrive := 1.32;
+    Voice.Envelope.AttackSeconds := 0.042;
+    Voice.Envelope.DecaySeconds := 0.35;
+    Voice.Envelope.SustainLevel := 0.80;
+    Voice.Envelope.ReleaseSeconds := 0.24;
+    SetLength(Controls, 1);
+    Controls[0].Target := ictCutoffHz;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 3);
+    SetPoint(Controls[0].Curve.Points, 0, 0.00,  620.0, atExponential);
+    SetPoint(Controls[0].Curve.Points, 1, 0.11, 2550.0, atExponential);
+    SetPoint(Controls[0].Curve.Points, 2, 0.42, 1650.0, atHold);
   end;
 end;
 

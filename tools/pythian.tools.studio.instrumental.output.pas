@@ -275,7 +275,17 @@ begin
   FBypassFilterSweep := False;
   if AProfile.Valid then
   begin
-    if (AProfile.TimbreFamily = atfRockGuitar) or (AProfile.GuitarFuzz01 >= 0.42) then
+    if (AProfile.TimbreFamily in [atfAcousticPiano, atfChamberStrings]) then
+    begin
+      { Pure Concert-Hall Acoustic Piano / Chamber Strings: ZERO synthetic filter
+        sweeps and ZERO EDM sidechain ducking — preserve transparent acoustic tone! }
+      FSidechainBassDepth := 0.0;
+      FSidechainPadDepth := 0.0;
+      FBasePadCutoffHz := FSampleRate * 0.45;
+      FBaseLeadCutoffHz := FSampleRate * 0.45;
+      FBypassFilterSweep := True;
+    end
+    else if (AProfile.TimbreFamily = atfRockGuitar) or (AProfile.GuitarFuzz01 >= 0.42) then
     begin
       { Rock / Fuzz Guitar Band: preserve raw 4x12 amp/cab tone and organic band
         dynamics — ZERO EDM pad pumping and ZERO synthwave low-pass sweeps!

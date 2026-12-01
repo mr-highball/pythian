@@ -121,6 +121,7 @@ type
     FMgBarArcPins: TJSObject;
     FMgBarTexPins: TJSObject;
     FMgPhrasePins: TJSObject;
+    FMgBlendDonors: TJSArray;
     FMgAcDirty: Boolean;
 
     function El(const AId: String): TJSElement;
@@ -217,6 +218,10 @@ type
     procedure StartPassageRegenerate; async;
     procedure ResetMultiGraphPins(const AResyncSliders: Boolean = True);
     procedure SyncAcousticSlidersFromXRay;
+    procedure PopulateStyleDonorPicker;
+    procedure RenderStyleBlendDonors;
+    procedure AddStyleBlendDonor(const AJobId, ALabel: String);
+    procedure RemoveStyleBlendDonor(const AIdx: Integer);
     procedure UpdateMultiGraphSummary;
     procedure CycleBarArcPin(const ABarIdx: Integer);
     procedure CycleBarTexPin(const ABarIdx: Integer);
@@ -1872,6 +1877,16 @@ begin
     ABass := 'auto'; AChords := 'auto'; ALead := 'auto';
     ALevels := TJSArray.new(86, 82, 74, 86, 80, 56);
   end
+  else if LPal = 'classical_piano' then
+  begin
+    ABass := 'grand-piano'; AChords := 'grand-piano'; ALead := 'grand-piano';
+    ALevels := TJSArray.new(82, 78, 86, 0, 0, 0);
+  end
+  else if LPal = 'chamber_strings' then
+  begin
+    ABass := 'cello-bass'; AChords := 'bowed-strings'; ALead := 'bowed-strings';
+    ALevels := TJSArray.new(80, 82, 82, 0, 0, 0);
+  end
   else if LPal = 'stoner' then
   begin
     ABass := 'picked-rock-bass'; AChords := 'crunch-guitar'; ALead := 'fuzz-guitar';
@@ -2421,11 +2436,153 @@ begin
   FMgBarArcPins := TJSObject.new;
   FMgBarTexPins := TJSObject.new;
   FMgPhrasePins := TJSObject.new;
+  FMgBlendDonors := TJSArray.new;
   if AResyncSliders then
   begin
     FMgAcDirty := False;
     SyncAcousticSlidersFromXRay;
   end;
+  RenderStyleBlendDonors;
+  UpdateMultiGraphSummary;
+end;
+
+procedure TStudioLearnWorkbench.PopulateStyleDonorPicker;
+var
+  LSel: TJSHTMLSelectElement;
+  LTracks: TJSArray;
+  LJob, LProv: TJSObject;
+  LOpt: TJSElement;
+  I: Integer;
+  LId, LTitle, LStyle, LSlice, LLabel, LCurVal: String;
+  LBpm: Integer;
+begin
+  LSel := SelectEl('mg-blend-donor-select');
+  if LSel = nil then Exit;
+  LCurVal := LSel.value;
+  LSel.innerHTML := '<option value="">Choose a completed track as Style Donor...</option>';
+  LTracks := GetCompletedTracks;
+  if LTracks = nil then Exit;
+  for I := 0 to LTracks.length - 1 do
+  begin
+    LJob := TJSObject(LTracks[I]);
+    LId := JStr(LJob, 'job_id', '');
+    if LId = '' then Continue;
+    LStyle := '';
+    LTitle := LId;
+    LSlice := '';
+    LBpm := 0;
+    if isObject(LJob['provenance']) then
+    begin
+      LProv := TJSObject(LJob['provenance']);
+      LStyle := Trim(JStr(LProv, 'style_name', ''));
+      LTitle := Trim(JStr(LProv, 'short_title', LId));
+      LSlice := Trim(JStr(LProv, 'slice_label', ''));
+      LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
+    end;
+    LLabel := '';
+    if LStyle <> '' then LLabel := '[' + LStyle + '] ';
+    LLabel := LLabel + LTitle;
+    if LSlice <> '' then LLabel := LLabel + ' (' + LSlice + ')';
+    if LBpm > 0 then LLabel := LLabel + ' - ' + IntToStr(LBpm) + ' BPM';
+    LOpt := document.createElement('option');
+    LOpt.setAttribute('value', LId);
+    LOpt.textContent := LLabel;
+    LSel.appendChild(LOpt);
+  end;
+  if LCurVal <> '' then LSel.value := LCurVal;
+end;
+
+procedure TStudioLearnWorkbench.RenderStyleBlendDonors;
+var
+  LHost, LRow, LRange, LBtn: TJSElement;
+  LObj: TJSObject;
+  I, LTotalW, LW, LPct, LIdxCap: Integer;
+  procedure BindDonorWeight(const AEl: TJSElement; const AIdx: Integer);
+  begin
+    Listen(AEl, 'input', procedure(AE: TJSEvent)
+    var
+      LItem: TJSObject;
+    begin
+      if (FMgBlendDonors = nil) or (AIdx < 0) or (AIdx >= FMgBlendDonors.length) then Exit;
+      LItem := TJSObject(FMgBlendDonors[AIdx]);
+      LItem['weight'] := Max(1, Min(100, StrToIntDef(TJSHTMLInputElement(AEl).value, 50)));
+      RenderStyleBlendDonors;
+      UpdateMultiGraphSummary;
+    end);
+  end;
+  procedure BindDonorRemove(const AEl: TJSElement; const AIdx: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      RemoveStyleBlendDonor(AIdx);
+    end);
+  end;
+begin
+  LHost := El('mg-blend-donors-list');
+  if LHost = nil then Exit;
+  LHost.innerHTML := '';
+  if (FMgBlendDonors = nil) or (FMgBlendDonors.length = 0) then Exit;
+
+  LTotalW := 0;
+  for I := 0 to FMgBlendDonors.length - 1 do
+    Inc(LTotalW, Max(1, Trunc(JNum(TJSObject(FMgBlendDonors[I]), 'weight', 50))));
+  if LTotalW < 1 then LTotalW := 1;
+
+  for I := 0 to FMgBlendDonors.length - 1 do
+  begin
+    LIdxCap := I;
+    LObj := TJSObject(FMgBlendDonors[I]);
+    LW := Max(1, Min(100, Trunc(JNum(LObj, 'weight', 50))));
+    LPct := Round((LW * 100.0) / LTotalW);
+    LRow := document.createElement('div');
+    LRow.className := 'mg-blend-donor-row';
+    LRow.innerHTML :=
+      '<span class="mg-blend-donor-label" title="' + EscapeHtml(JStr(LObj, 'label', '')) + '">' +
+      EscapeHtml(JStr(LObj, 'label', '')) + '</span>' +
+      '<div class="mg-blend-donor-weight">' +
+      '<input type="range" min="1" max="100" value="' + IntToStr(LW) + '" aria-label="Style donor weight">' +
+      '<span class="mg-blend-donor-pct">' + IntToStr(LPct) + '%</span></div>' +
+      '<button type="button" class="btn" title="Remove donor">Remove</button>';
+    LRange := LRow.querySelector('input[type="range"]');
+    if LRange <> nil then BindDonorWeight(LRange, LIdxCap);
+    LBtn := LRow.querySelector('button');
+    if LBtn <> nil then BindDonorRemove(LBtn, LIdxCap);
+    LHost.appendChild(LRow);
+  end;
+end;
+
+procedure TStudioLearnWorkbench.AddStyleBlendDonor(const AJobId, ALabel: String);
+var
+  I: Integer;
+  LRow: TJSObject;
+begin
+  if Trim(AJobId) = '' then Exit;
+  if FMgBlendDonors = nil then FMgBlendDonors := TJSArray.new;
+  if FMgBlendDonors.length >= 6 then
+  begin
+    ShowToast('Maximum 6 style donors per blend.', True);
+    Exit;
+  end;
+  for I := 0 to FMgBlendDonors.length - 1 do
+    if JStr(TJSObject(FMgBlendDonors[I]), 'job_id', '') = AJobId then
+    begin
+      ShowToast('That track is already in the style blend.', False);
+      Exit;
+    end;
+  LRow := TJSObject.new;
+  LRow['job_id'] := AJobId;
+  LRow['label'] := ALabel;
+  LRow['weight'] := 50;
+  FMgBlendDonors.push(LRow);
+  RenderStyleBlendDonors;
+  UpdateMultiGraphSummary;
+end;
+
+procedure TStudioLearnWorkbench.RemoveStyleBlendDonor(const AIdx: Integer);
+begin
+  if (FMgBlendDonors = nil) or (AIdx < 0) or (AIdx >= FMgBlendDonors.length) then Exit;
+  FMgBlendDonors.splice(AIdx, 1);
+  RenderStyleBlendDonors;
   UpdateMultiGraphSummary;
 end;
 
@@ -2451,6 +2608,10 @@ begin
   SetSlider('mg-ac-pluck', JNum(LAc, 'pluckiness', 0.20));
   SetSlider('mg-ac-gtrfuzz', JNum(LAc, 'guitar_fuzz', 0.20));
   SetSlider('mg-ac-cymbal', JNum(LAc, 'cymbal_wash', 0.15));
+  SetSlider('mg-ac-purity', JNum(LAc, 'harmonic_purity', 0.55));
+  SetSlider('mg-ac-soft', JNum(LAc, 'attack_softness', 0.45));
+  SetSlider('mg-ac-drums', JNum(LAc, 'drum_presence', 0.40));
+  SetSlider('mg-ac-dyn', JNum(LAc, 'dynamic_range', 0.35));
   if SelectEl('mg-ac-family') <> nil then SelectEl('mg-ac-family').value := '';
   if El('mg-ac-family-val') <> nil then
     El('mg-ac-family-val').textContent := JStr(LAc, 'timbre_family_label', 'Auto');
@@ -2459,28 +2620,32 @@ end;
 procedure TStudioLearnWorkbench.UpdateMultiGraphSummary;
 var
   LArcKeys, LTexKeys, LPhrKeys: TJSStringDynArray;
-  LBarPins, LPhrPins: Integer;
+  LBarPins, LPhrPins, LDonorCnt: Integer;
   LTxt: String;
 begin
   if FMgBarArcPins = nil then FMgBarArcPins := TJSObject.new;
   if FMgBarTexPins = nil then FMgBarTexPins := TJSObject.new;
   if FMgPhrasePins = nil then FMgPhrasePins := TJSObject.new;
+  if FMgBlendDonors = nil then FMgBlendDonors := TJSArray.new;
   LArcKeys := TJSObject.keys(FMgBarArcPins);
   LTexKeys := TJSObject.keys(FMgBarTexPins);
   LPhrKeys := TJSObject.keys(FMgPhrasePins);
   LBarPins := Length(LArcKeys) + Length(LTexKeys);
   LPhrPins := Length(LPhrKeys);
+  LDonorCnt := FMgBlendDonors.length;
   LTxt := IntToStr(LBarPins + LPhrPins) + ' pin' + IfThen(LBarPins + LPhrPins = 1, '', 's');
+  if LDonorCnt > 0 then LTxt := LTxt + ' · ' + IntToStr(LDonorCnt) + ' style donor' + IfThen(LDonorCnt = 1, '', 's');
   if FMgAcDirty then LTxt := LTxt + ' · custom DSP';
   if El('mg-pins-badge') <> nil then
     El('mg-pins-badge').textContent := LTxt;
   if El('mg-pins-summary') <> nil then
   begin
-    if (LBarPins = 0) and (LPhrPins = 0) and (not FMgAcDirty) then
-      El('mg-pins-summary').textContent := 'Tap any Graph 2 bar or Graph 3 phrase to pin constraints, or tune DSP overrides above, then re-solve cleanly using cached audio proposals.'
+    if (LBarPins = 0) and (LPhrPins = 0) and (LDonorCnt = 0) and (not FMgAcDirty) then
+      El('mg-pins-summary').textContent := 'Tap any Graph 2 bar or Graph 3 phrase to pin constraints, tune DSP overrides, or add Style Donors below to transfer blended style graphs onto this song''s Graph 1 harmony.'
     else
       El('mg-pins-summary').textContent := 'Active constraints: ' + IntToStr(LBarPins) + ' Graph 2 bar pin(s), ' +
         IntToStr(LPhrPins) + ' Graph 3 phrase pin(s)' +
+        IfThen(LDonorCnt > 0, ', ' + IntToStr(LDonorCnt) + ' cross-song Style Donor(s)', '') +
         IfThen(FMgAcDirty, ', plus custom Experimental DSP overrides', '') + '.';
   end;
 end;
@@ -2511,7 +2676,8 @@ end;
 
 procedure TStudioLearnWorkbench.CycleBarTexPin(const ABarIdx: Integer);
 const
-  CTexs: array[0..13] of String = ('', 'tex_blues_pocket', 'tex_power_riff', 'tex_palm_chug', 'tex_halftime_heavy',
+  CTexs: array[0..15] of String = ('', 'tex_chamber_poly', 'tex_arpeggio_flow',
+    'tex_blues_pocket', 'tex_power_riff', 'tex_palm_chug', 'tex_halftime_heavy',
     'tex_strum_groove', 'tex_arp16_up', 'tex_arp16_updown', 'tex_octave_pump',
     'tex_eighth_drive', 'tex_gated_pulse', 'tex_warm_pocket', 'tex_open_wash', 'tex_chime_eighth');
 var
@@ -2537,7 +2703,8 @@ end;
 
 procedure TStudioLearnWorkbench.CyclePhraseRolePin(const APhraseIdx: Integer);
 const
-  CRoles: array[0..9] of String = ('', 'phr_blues_vocal', 'phr_solo_flurry', 'phr_riff_unison',
+  CRoles: array[0..12] of String = ('', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow',
+    'phr_blues_vocal', 'phr_solo_flurry', 'phr_riff_unison',
     'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
     'phr_call_resp', 'phr_arp_counter', 'phr_breath');
 var
@@ -2566,8 +2733,8 @@ var
   LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LRole: String;
   LProjRev, LSeed, LTempo, I, LBarIdx, LPhrIdx: Integer;
   LDurMs: Double;
-  LWrite, LInst, LMg, LAcOv, LPinRow: TJSObject;
-  LProdArr, LPhrArr, LInsts, LLevels, LSeeds, LParts: TJSArray;
+  LWrite, LInst, LMg, LAcOv, LPinRow, LBlendObj, LDonorItem: TJSObject;
+  LProdArr, LPhrArr, LInsts, LLevels, LSeeds, LParts, LDonorsArr: TJSArray;
   LKeys: TJSStringDynArray;
   LSeenBars: TJSObject;
   LResp: TJSResponse;
@@ -2662,6 +2829,24 @@ begin
   end;
   if LPhrArr.length > 0 then LMg['phrase_pins'] := LPhrArr;
 
+  if (FMgBlendDonors <> nil) and (FMgBlendDonors.length > 0) then
+  begin
+    LBlendObj := TJSObject.new;
+    LBlendObj['apply_timbre'] := (InputEl('mg-blend-apply-timbre') = nil) or InputEl('mg-blend-apply-timbre').checked;
+    LDonorsArr := TJSArray.new;
+    for I := 0 to FMgBlendDonors.length - 1 do
+    begin
+      LDonorItem := TJSObject.new;
+      LDonorItem['job_id'] := JStr(TJSObject(FMgBlendDonors[I]), 'job_id', '');
+      LDonorItem['weight'] := Max(1, Min(100, Trunc(JNum(TJSObject(FMgBlendDonors[I]), 'weight', 50))));
+      LDonorsArr.push(LDonorItem);
+    end;
+    LBlendObj['donors'] := LDonorsArr;
+    LMg['style_blend'] := LBlendObj;
+    if Boolean(LBlendObj['apply_timbre']) then
+      LInsts := TJSArray.new('auto', 'auto', 'auto');
+  end;
+
   if FMgAcDirty then
   begin
     LAcOv := TJSObject.new;
@@ -2673,6 +2858,10 @@ begin
     if InputEl('mg-ac-pluck') <> nil then LAcOv['pluckiness'] := StrToIntDef(InputEl('mg-ac-pluck').value, 20);
     if InputEl('mg-ac-gtrfuzz') <> nil then LAcOv['guitar_fuzz'] := StrToIntDef(InputEl('mg-ac-gtrfuzz').value, 20);
     if InputEl('mg-ac-cymbal') <> nil then LAcOv['cymbal_wash'] := StrToIntDef(InputEl('mg-ac-cymbal').value, 15);
+    if InputEl('mg-ac-purity') <> nil then LAcOv['harmonic_purity'] := StrToIntDef(InputEl('mg-ac-purity').value, 55);
+    if InputEl('mg-ac-soft') <> nil then LAcOv['attack_softness'] := StrToIntDef(InputEl('mg-ac-soft').value, 45);
+    if InputEl('mg-ac-drums') <> nil then LAcOv['drum_presence'] := StrToIntDef(InputEl('mg-ac-drums').value, 40);
+    if InputEl('mg-ac-dyn') <> nil then LAcOv['dynamic_range'] := StrToIntDef(InputEl('mg-ac-dyn').value, 35);
     if (SelectEl('mg-ac-family') <> nil) and (Trim(SelectEl('mg-ac-family').value) <> '') then
     begin
       LAcOv['timbre_family'] := Trim(SelectEl('mg-ac-family').value);
@@ -3157,6 +3346,29 @@ begin
         AddAcMetric(LHost, 'Pluckiness', JNum(LAcProf, 'pluckiness', 0));
         AddAcMetric(LHost, 'Guitar / Amp Wall', JNum(LAcProf, 'guitar_fuzz', 0));
         AddAcMetric(LHost, 'Cymbal Wash', JNum(LAcProf, 'cymbal_wash', 0));
+        AddAcMetric(LHost, 'Harmonic Purity', JNum(LAcProf, 'harmonic_purity', 0.55));
+        AddAcMetric(LHost, 'Attack Softness', JNum(LAcProf, 'attack_softness', 0.45));
+        AddAcMetric(LHost, 'Drum Presence', JNum(LAcProf, 'drum_presence', 0.40));
+        AddAcMetric(LHost, 'Dynamic Range', JNum(LAcProf, 'dynamic_range', 0.35));
+      end;
+      LCard := El('xray-family-scores');
+      if LCard <> nil then
+      begin
+        if isObject(LAcProf['family_scores']) then
+        begin
+          LProv := TJSObject(LAcProf['family_scores']);
+          LCard.removeAttribute('hidden');
+          LH := JStr(LAcProf, 'timbre_family', '');
+          LCard.innerHTML :=
+            '<span class="xray-fam-pill' + IfThen(LH = 'acoustic_piano', ' is-top', '') + '">Piano: ' + IntToStr(Round(JNum(LProv, 'acoustic_piano', 0))) + '</span>' +
+            '<span class="xray-fam-pill' + IfThen(LH = 'chamber_strings', ' is-top', '') + '">Strings: ' + IntToStr(Round(JNum(LProv, 'chamber_strings', 0))) + '</span>' +
+            '<span class="xray-fam-pill' + IfThen(LH = 'rock_guitar', ' is-top', '') + '">Rock Guitar: ' + IntToStr(Round(JNum(LProv, 'rock_guitar', 0))) + '</span>' +
+            '<span class="xray-fam-pill' + IfThen(LH = 'clean_plucked', ' is-top', '') + '">Clean Plucked: ' + IntToStr(Round(JNum(LProv, 'clean_plucked', 0))) + '</span>' +
+            '<span class="xray-fam-pill' + IfThen(LH = 'electronic_synth', ' is-top', '') + '">Synth: ' + IntToStr(Round(JNum(LProv, 'electronic_synth', 0))) + '</span>' +
+            '<span class="xray-fam-pill' + IfThen(LH = 'ambient_wash', ' is-top', '') + '">Ambient: ' + IntToStr(Round(JNum(LProv, 'ambient_wash', 0))) + '</span>';
+        end
+        else
+          LCard.setAttribute('hidden', 'hidden');
       end;
     end
     else
@@ -3186,12 +3398,14 @@ begin
       LProd := TJSObject(FActiveXRay['production_graph']);
       LProdCard.removeAttribute('hidden');
       if El('xray-prod-badge') <> nil then
-        El('xray-prod-badge').textContent := JStr(LProd, 'shape', '2-Pass WFC');
+        El('xray-prod-badge').textContent := JStr(LProd, 'shape', '2-Pass WFC') +
+          IfThen(JBool(LProd, 'learned_from_corpus', False),
+            ' · Corpus-Learned (' + IntToStr(Trunc(JNum(LProd, 'learned_bar_count', 0))) + ' bars)', '');
       if El('xray-prod-summary') <> nil then
         El('xray-prod-summary').textContent :=
+          IfThen(JStr(LProd, 'learned_summary', '') <> '', JStr(LProd, 'learned_summary', '') + ' · ', '') +
           'Textures: ' + JStr(LProd, 'texture_summary', 'warm_pocket') +
-          ' · Seed ' + IntToStr(Trunc(JNum(LProd, 'seed', 0))) +
-          ' · Tap a bar to pin macro_arc or tap its texture chip to pin texture';
+          ' · Seed ' + IntToStr(Trunc(JNum(LProd, 'seed', 0)));
       if El('xray-prod-arc-flow') <> nil then
         El('xray-prod-arc-flow').textContent := 'Pass 0 (macro_arc): ' + JStr(LProd, 'arc_summary', '');
       LHost := El('xray-prod-bars');
@@ -3251,13 +3465,31 @@ begin
       LPhrase := TJSObject(FActiveXRay['phrase_graph']);
       LPhraseCard.removeAttribute('hidden');
       if El('xray-phrase-badge') <> nil then
-        El('xray-phrase-badge').textContent := JStr(LPhrase, 'shape', '2-Pass Phrase WFC');
+        El('xray-phrase-badge').textContent := JStr(LPhrase, 'shape', '2-Pass Phrase WFC') +
+          IfThen(JBool(LPhrase, 'learned_from_corpus', False),
+            ' · ' + IntToStr(Trunc(JNum(LPhrase, 'mined_motif_count', 0))) + ' Mined Motifs', '');
       if El('xray-phrase-summary') <> nil then
         El('xray-phrase-summary').textContent :=
+          IfThen(JStr(LPhrase, 'learned_summary', '') <> '', JStr(LPhrase, 'learned_summary', '') + ' · ', '') +
           'Densities: ' + JStr(LPhrase, 'density_summary', 'lyrical_hook') +
-          ' · Linked to Graph 2 arcs & Graph 1 chords · Tap any 2-bar phrase to pin its motif role';
+          ' · Tap any 2-bar phrase to pin its motif role';
       if El('xray-phrase-flow') <> nil then
         El('xray-phrase-flow').textContent := 'Pass 0 (phrase_role): ' + JStr(LPhrase, 'role_summary', '');
+      LCard := El('xray-mined-motifs');
+      if LCard <> nil then
+      begin
+        if isArray(LPhrase['motifs_preview']) and (TJSArray(LPhrase['motifs_preview']).length > 0) then
+        begin
+          LCard.removeAttribute('hidden');
+          LSamps := TJSArray(LPhrase['motifs_preview']);
+          LChips := '<div class="xray-motif-line"><strong>Mined 2-Bar Chord-Relative Motifs (Graph 3 Bank):</strong></div>';
+          for I := 0 to Min(5, LSamps.length - 1) do
+            LChips := LChips + '<div class="xray-motif-line">' + EscapeHtml(String(LSamps[I])) + '</div>';
+          LCard.innerHTML := LChips;
+        end
+        else
+          LCard.setAttribute('hidden', 'hidden');
+      end;
       LHost := El('xray-phrase-cells');
       if (LHost <> nil) and isArray(LPhrase['phrases']) then
       begin
@@ -3299,6 +3531,26 @@ begin
     if LHasAnyMg and (JStr(FActiveXRay, 'project_id', '') <> '') then
     begin
       LMgCard.removeAttribute('hidden');
+      PopulateStyleDonorPicker;
+      RenderStyleBlendDonors;
+      LCard := El('xray-style-blend-banner');
+      if LCard <> nil then
+      begin
+        if isObject(FActiveXRay['style_blend']) and JBool(TJSObject(FActiveXRay['style_blend']), 'applied', False) then
+        begin
+          LProv := TJSObject(FActiveXRay['style_blend']);
+          LCard.removeAttribute('hidden');
+          LCard.innerHTML :=
+            '<span class="xray-inst-badge">Cross-Song Style Blend</span>' +
+            '<strong>' + EscapeHtml(JStr(LProv, 'donor_summary', '')) + '</strong>' +
+            '<span class="xray-inst-reason">Applied onto this song''s learned Graph 1 harmony (' +
+            IntToStr(Trunc(JNum(LProv, 'blended_bars', 0))) + ' corpus bars, ' +
+            IntToStr(Trunc(JNum(LProv, 'blended_motifs', 0))) + ' blended motifs' +
+            IfThen(JBool(LProv, 'apply_timbre', True), ', timbre blended', ', kept target instruments') + ').</span>';
+        end
+        else
+          LCard.setAttribute('hidden', 'hidden');
+      end;
       UpdateMultiGraphSummary;
     end
     else
@@ -5924,7 +6176,27 @@ begin
   end);
   Listen(El('btn-mg-resolve'), 'click', procedure(AE: TJSEvent) begin StartMultiGraphResolve; end);
 
-  for I := 0 to 7 do
+  Listen(El('btn-mg-add-donor'), 'click', procedure(AE: TJSEvent)
+  var
+    LSel: TJSHTMLSelectElement;
+    LId, LLabel: String;
+  begin
+    LSel := SelectEl('mg-blend-donor-select');
+    if LSel = nil then Exit;
+    LId := Trim(LSel.value);
+    if LId = '' then
+    begin
+      ShowToast('Choose a completed track from the Style Donor dropdown first.', True);
+      Exit;
+    end;
+    if (LSel.selectedIndex >= 0) and (LSel.selectedIndex < LSel.options.length) then
+      LLabel := Trim(TJSElement(LSel.options[LSel.selectedIndex]).textContent)
+    else
+      LLabel := LId;
+    AddStyleBlendDonor(LId, LLabel);
+  end);
+
+  for I := 0 to 11 do
   begin
     case I of
       0: Listen(El('mg-ac-brightness'), 'input', procedure(AE: TJSEvent)
@@ -5967,6 +6239,26 @@ begin
            if El('mg-ac-cymbal-val') <> nil then El('mg-ac-cymbal-val').textContent := InputEl('mg-ac-cymbal').value + '%';
            FMgAcDirty := True; UpdateMultiGraphSummary;
          end);
+      8: Listen(El('mg-ac-purity'), 'input', procedure(AE: TJSEvent)
+         begin
+           if El('mg-ac-purity-val') <> nil then El('mg-ac-purity-val').textContent := InputEl('mg-ac-purity').value + '%';
+           FMgAcDirty := True; UpdateMultiGraphSummary;
+         end);
+      9: Listen(El('mg-ac-soft'), 'input', procedure(AE: TJSEvent)
+         begin
+           if El('mg-ac-soft-val') <> nil then El('mg-ac-soft-val').textContent := InputEl('mg-ac-soft').value + '%';
+           FMgAcDirty := True; UpdateMultiGraphSummary;
+         end);
+      10: Listen(El('mg-ac-drums'), 'input', procedure(AE: TJSEvent)
+          begin
+            if El('mg-ac-drums-val') <> nil then El('mg-ac-drums-val').textContent := InputEl('mg-ac-drums').value + '%';
+            FMgAcDirty := True; UpdateMultiGraphSummary;
+          end);
+      11: Listen(El('mg-ac-dyn'), 'input', procedure(AE: TJSEvent)
+          begin
+            if El('mg-ac-dyn-val') <> nil then El('mg-ac-dyn-val').textContent := InputEl('mg-ac-dyn').value + '%';
+            FMgAcDirty := True; UpdateMultiGraphSummary;
+          end);
     end;
   end;
   Listen(El('mg-ac-family'), 'change', procedure(AE: TJSEvent)
@@ -5976,7 +6268,9 @@ begin
     LV := Trim(SelectEl('mg-ac-family').value);
     if El('mg-ac-family-val') <> nil then
     begin
-      if LV = 'rock_guitar' then El('mg-ac-family-val').textContent := 'Rock / Fuzz Guitar'
+      if LV = 'acoustic_piano' then El('mg-ac-family-val').textContent := 'Acoustic Piano'
+      else if LV = 'chamber_strings' then El('mg-ac-family-val').textContent := 'Chamber Strings'
+      else if LV = 'rock_guitar' then El('mg-ac-family-val').textContent := 'Rock / Fuzz Guitar'
       else if LV = 'clean_plucked' then El('mg-ac-family-val').textContent := 'Clean Plucked'
       else if LV = 'electronic_synth' then El('mg-ac-family-val').textContent := 'Electronic / Synth'
       else if LV = 'ambient_wash' then El('mg-ac-family-val').textContent := 'Ambient / Wash'

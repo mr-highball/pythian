@@ -810,6 +810,11 @@ begin
      (Pos('metal', LHint) > 0) or (Pos('fuzz', LHint) > 0) or
      (Pos('doom', LHint) > 0) then
     LKind := 'stoner'
+  else if (Pos('classic', LHint) > 0) or (Pos('piano', LHint) > 0) or
+          (Pos('chamber', LHint) > 0) or (Pos('string', LHint) > 0) or
+          (Pos('orchestr', LHint) > 0) or (Pos('sonata', LHint) > 0) or
+          (LNames[1] = 'grand-piano') or (LNames[1] = 'bowed-strings') then
+    LKind := 'acoustic'
   else if (Pos('lofi', LHint) > 0) or (Pos('lo-fi', LHint) > 0) or
           (Pos('chillhop', LHint) > 0) or (Pos('jazz', LHint) > 0) or
           (LNames[1] = 'lofi-keys') then
@@ -928,6 +933,25 @@ begin
     AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
       [-13, 2.8, 14, 115, 4.2]);
   end
+  else if LKind = 'acoustic' then
+  begin
+    // Transparent concert-hall acoustic ensemble (piano / strings / cello / brass)
+    LMix.TailSeconds := 2.6;
+    AddFx(LMix.Parts[0].Effects, ceHighPass, ['frequency_hz', 'q'], [38, 0.707]);
+    AddFx(LMix.Parts[0].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [1.85, 0.48, 0.76, 0.84, 0.16]);
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [95, 0.707]);
+    AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [2.15, 0.44, 0.78, 0.94, 0.24]);
+    AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [140, 0.707]);
+    AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [2.20, 0.42, 0.78, 0.92, 0.25]);
+    AddFx(LMix.MasterEffects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [1.65, 0.50, 0.76, 0.90, 0.08]);
+    AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
+      [-18, 1.5, 28, 220, 1.8]);
+    AddFx(LMix.MasterEffects, ceLimiter, ['ceiling_db', 'release_ms'], [-0.8, 90]);
+  end
   else
   begin
     // Ambient / Space
@@ -963,9 +987,17 @@ begin
 end;
 
 function EncodeStudioAcousticProfile(const AProfile: TAcousticProfile): TJSONObject;
+var
+  LScores: TAcousticFamilyScores;
+  LScoreObj: TJSONObject;
+  F: TAcousticTimbreFamily;
   function R3(const V: Double): Double;
   begin
     Result := Round(V * 1000.0) / 1000.0;
+  end;
+  function R1(const V: Double): Double;
+  begin
+    Result := Round(V * 10.0) / 10.0;
   end;
 begin
   Result := TJSONObject.Create;
@@ -985,9 +1017,18 @@ begin
   Result.Add('pluckiness', R3(AProfile.Pluckiness01));
   Result.Add('guitar_fuzz', R3(AProfile.GuitarFuzz01));
   Result.Add('cymbal_wash', R3(AProfile.CymbalWash01));
+  Result.Add('harmonic_purity', R3(AProfile.HarmonicPurity01));
+  Result.Add('attack_softness', R3(AProfile.AttackSoftness01));
+  Result.Add('drum_presence', R3(AProfile.DrumPresence01));
+  Result.Add('dynamic_range', R3(AProfile.DynamicRange01));
   Result.Add('pulse_subdivision', AProfile.PulseSubdivision);
   Result.Add('timbre_family', AcousticTimbreFamilyKey(AProfile.TimbreFamily));
   Result.Add('timbre_family_label', AcousticTimbreFamilyLabel(AProfile.TimbreFamily));
+  LScoreObj := TJSONObject.Create;
+  ScoreAcousticTimbreFamilies(AProfile, LScores);
+  for F := Low(TAcousticTimbreFamily) to High(TAcousticTimbreFamily) do
+    LScoreObj.Add(AcousticTimbreFamilyKey(F), R1(LScores[F]));
+  Result.Add('family_scores', LScoreObj);
   Result.Add('spectral_centroid_hz', Round(AProfile.SpectralCentroidHz));
   Result.Add('rolloff85_hz', Round(AProfile.Rolloff85Hz));
   Result.Add('coherence_8th', R3(AProfile.EighthCoherence));
@@ -1023,6 +1064,10 @@ begin
   Result.Pluckiness01 := Clamp01(LObj.Get('pluckiness', 0.35));
   Result.GuitarFuzz01 := Clamp01(LObj.Get('guitar_fuzz', 0.20));
   Result.CymbalWash01 := Clamp01(LObj.Get('cymbal_wash', 0.20));
+  Result.HarmonicPurity01 := Clamp01(LObj.Get('harmonic_purity', 0.55));
+  Result.AttackSoftness01 := Clamp01(LObj.Get('attack_softness', 0.45));
+  Result.DrumPresence01 := Clamp01(LObj.Get('drum_presence', 0.40));
+  Result.DynamicRange01 := Clamp01(LObj.Get('dynamic_range', 0.35));
   Result.PulseSubdivision := LObj.Get('pulse_subdivision', 2);
   if not (Result.PulseSubdivision in [1, 2, 4]) then Result.PulseSubdivision := 2;
   if (LObj.Get('policy', '') <> AcousticProfilePolicy) or
@@ -1042,11 +1087,29 @@ procedure StudioProposeInstrumentsFromAcoustics(const AProfile: TAcousticProfile
   out AReason: String);
 var
   LHint: String;
-  LFamily: TAcousticTimbreFamily;
-  LIsSpaciousBlues: Boolean;
+  LFamily, LSecond, LF: TAcousticTimbreFamily;
+  LScores: TAcousticFamilyScores;
+  LIsSpaciousBlues, LHasHybrid: Boolean;
+  LDr: Double;
 begin
+  LSecond := atfElectronicSynth;
+  LHasHybrid := False;
   if AProfile.Valid then
-    LFamily := AProfile.TimbreFamily
+  begin
+    LFamily := AProfile.TimbreFamily;
+    ScoreAcousticTimbreFamilies(AProfile, LScores);
+    for LF := Low(TAcousticTimbreFamily) to High(TAcousticTimbreFamily) do
+      if (LF <> LFamily) and ((not LHasHybrid) or (LScores[LF] > LScores[LSecond])) then
+      begin
+        LSecond := LF;
+        LHasHybrid := True;
+      end;
+    { Detect genuinely multi-family acoustic blends (e.g. Lo-Fi + Stoner Rock,
+      Piano + Rock, Strings + Synth) so weighted cross-song blends form true
+      hybrid ensembles rather than jumping over a binary cliff! }
+    LHasHybrid := LHasHybrid and (LScores[LSecond] >= 28.0) and
+      (LScores[LSecond] >= LScores[LFamily] * 0.58);
+  end
   else
   begin
     LHint := LowerCase(Trim(AStyleHint));
@@ -1055,6 +1118,14 @@ begin
        (Pos('doom', LHint) > 0) or (Pos('blues', LHint) > 0) or
        (Pos('guitar', LHint) > 0) then
       LFamily := atfRockGuitar
+    else if (Pos('piano', LHint) > 0) or (Pos('sonata', LHint) > 0) or
+            (Pos('chopin', LHint) > 0) or (Pos('debussy', LHint) > 0) or
+            (Pos('classical', LHint) > 0) then
+      LFamily := atfAcousticPiano
+    else if (Pos('string', LHint) > 0) or (Pos('chamber', LHint) > 0) or
+            (Pos('orchestr', LHint) > 0) or (Pos('cello', LHint) > 0) or
+            (Pos('symphon', LHint) > 0) then
+      LFamily := atfChamberStrings
     else if (Pos('lofi', LHint) > 0) or (Pos('lo-fi', LHint) > 0) or
             (Pos('jazz', LHint) > 0) or (Pos('indie', LHint) > 0) or
             (Pos('acoustic', LHint) > 0) or (Pos('folk', LHint) > 0) then
@@ -1065,7 +1136,59 @@ begin
       LFamily := atfElectronicSynth;
   end;
 
+  LDr := 0.50;
+  if AProfile.Valid then LDr := AProfile.DrumPresence01;
+
   case LFamily of
+    atfAcousticPiano:
+    begin
+      AInst0 := 'grand-piano';
+      AInst1 := 'grand-piano';
+      AInst2 := 'grand-piano';
+      ALevel0 := 82; ALevel1 := 78; ALevel2 := 86;
+      if (not AProfile.Valid) or (LDr < 0.22) then
+      begin
+        ALevel3 := 0; ALevel4 := 0; ALevel5 := 0;
+        AReason := Format('Experimental pure-DSP proposal (%s): high harmonic purity (Pur %d%%, Dyn %d%%, Dr %d%%) -> hammered grand piano ensemble with zero synthetic drums.',
+          [AcousticTimbreFamilyLabel(LFamily),
+           Round(AProfile.HarmonicPurity01 * 100), Round(AProfile.DynamicRange01 * 100), Round(LDr * 100)]);
+      end
+      else
+      begin
+        ALevel3 := Round(64.0 * Min(1.0, LDr * 1.45));
+        ALevel4 := Round(58.0 * Min(1.0, LDr * 1.45));
+        ALevel5 := Round(34.0 * Min(1.0, LDr * 1.45));
+        AReason := Format('Experimental pure-DSP proposal (%s): hammered acoustic piano with measured percussion (Pur %d%%, Dyn %d%%, Dr %d%%) -> grand piano + proportional acoustic rhythm.',
+          [AcousticTimbreFamilyLabel(LFamily),
+           Round(AProfile.HarmonicPurity01 * 100), Round(AProfile.DynamicRange01 * 100), Round(LDr * 100)]);
+      end;
+    end;
+    atfChamberStrings:
+    begin
+      AInst0 := 'cello-bass';
+      AInst1 := 'bowed-strings';
+      if AProfile.Valid and (AProfile.Brightness01 >= 0.42) and (AProfile.AttackSoftness01 < 0.72) then
+        AInst2 := 'warm-brass'
+      else
+        AInst2 := 'bowed-strings';
+      ALevel0 := 80; ALevel1 := 82; ALevel2 := 82;
+      if (not AProfile.Valid) or (LDr < 0.22) then
+      begin
+        ALevel3 := 0; ALevel4 := 0; ALevel5 := 0;
+        AReason := Format('Experimental pure-DSP proposal (%s): soft bowed sustain & high purity (Pur %d%%, Soft %d%%, Dr %d%%) -> cello bass + bowed strings chamber ensemble (drumless).',
+          [AcousticTimbreFamilyLabel(LFamily),
+           Round(AProfile.HarmonicPurity01 * 100), Round(AProfile.AttackSoftness01 * 100), Round(LDr * 100)]);
+      end
+      else
+      begin
+        ALevel3 := Round(62.0 * Min(1.0, LDr * 1.4));
+        ALevel4 := Round(54.0 * Min(1.0, LDr * 1.4));
+        ALevel5 := Round(30.0 * Min(1.0, LDr * 1.4));
+        AReason := Format('Experimental pure-DSP proposal (%s): orchestral sustain with percussion (Pur %d%%, Soft %d%%, Dr %d%%) -> cello bass + bowed strings + subtle percussion.',
+          [AcousticTimbreFamilyLabel(LFamily),
+           Round(AProfile.HarmonicPurity01 * 100), Round(AProfile.AttackSoftness01 * 100), Round(LDr * 100)]);
+      end;
+    end;
     atfRockGuitar:
     begin
       LIsSpaciousBlues := AProfile.Valid and
@@ -1080,9 +1203,9 @@ begin
         AInst2 := 'fuzz-guitar';
         ALevel0 := 78; ALevel1 := 58; ALevel2 := 80;
         ALevel3 := 86; ALevel4 := 86; ALevel5 := 54;
-        AReason := Format('Experimental pure-DSP proposal (%s - Spacious Blues-Psych): atmospheric guitar space (Sp %d%%, Grit %d%%, Gtr %d%%) -> edge-of-breakup tube rhythm guitar + expressive bending lead guitar + picked bass + live acoustic kit.',
+        AReason := Format('Experimental pure-DSP proposal (%s - Spacious Blues-Psych): atmospheric guitar space (Sp %d%%, Grit %d%%, Gtr %d%%, Dr %d%%) -> edge-of-breakup tube rhythm guitar + expressive bending lead guitar + picked bass + live acoustic kit.',
           [AcousticTimbreFamilyLabel(LFamily),
-           Round(AProfile.SpaceTail01 * 100), Round(AProfile.Grit01 * 100), Round(AProfile.GuitarFuzz01 * 100)]);
+           Round(AProfile.SpaceTail01 * 100), Round(AProfile.Grit01 * 100), Round(AProfile.GuitarFuzz01 * 100), Round(LDr * 100)]);
       end
       else
       begin
@@ -1091,9 +1214,9 @@ begin
         AInst2 := 'fuzz-guitar';
         ALevel0 := 80; ALevel1 := 62; ALevel2 := 78;
         ALevel3 := 88; ALevel4 := 88; ALevel5 := 56;
-        AReason := Format('Experimental pure-DSP proposal (%s): saturated guitar wall (Gtr %d%%, Grit %d%%, Cym %d%%) -> crunch 4x12 rhythm guitar + expressive bending fuzz lead + picked rock bass + live acoustic kit.',
+        AReason := Format('Experimental pure-DSP proposal (%s): saturated guitar wall (Gtr %d%%, Grit %d%%, Cym %d%%, Dr %d%%) -> crunch 4x12 rhythm guitar + expressive bending fuzz lead + picked rock bass + live acoustic kit.',
           [AcousticTimbreFamilyLabel(LFamily),
-           Round(AProfile.GuitarFuzz01 * 100), Round(AProfile.Grit01 * 100), Round(AProfile.CymbalWash01 * 100)]);
+           Round(AProfile.GuitarFuzz01 * 100), Round(AProfile.Grit01 * 100), Round(AProfile.CymbalWash01 * 100), Round(LDr * 100)]);
       end;
     end;
     atfCleanPlucked:
@@ -1104,10 +1227,17 @@ begin
         AInst1 := 'lofi-keys';
         AInst2 := 'clean-guitar';
         ALevel0 := 80; ALevel1 := 84; ALevel2 := 68;
-        ALevel3 := 72; ALevel4 := 66; ALevel5 := 36;
-        AReason := Format('Experimental pure-DSP proposal (%s): dark warm tone (B %d%%, Plk %d%%, Grit %d%%) -> lo-fi keys + clean electric guitar + sub bass.',
+        if LDr < 0.18 then
+        begin
+          ALevel3 := 0; ALevel4 := 0; ALevel5 := 0;
+        end
+        else
+        begin
+          ALevel3 := 72; ALevel4 := 66; ALevel5 := 36;
+        end;
+        AReason := Format('Experimental pure-DSP proposal (%s): dark warm tone (B %d%%, Plk %d%%, Dr %d%%) -> lo-fi keys + clean electric guitar + sub bass.',
           [AcousticTimbreFamilyLabel(LFamily),
-           Round(AProfile.Brightness01 * 100), Round(AProfile.Pluckiness01 * 100), Round(AProfile.Grit01 * 100)]);
+           Round(AProfile.Brightness01 * 100), Round(AProfile.Pluckiness01 * 100), Round(LDr * 100)]);
       end
       else
       begin
@@ -1115,10 +1245,17 @@ begin
         AInst1 := 'clean-guitar';
         AInst2 := 'plucked-string';
         ALevel0 := 82; ALevel1 := 80; ALevel2 := 74;
-        ALevel3 := 78; ALevel4 := 74; ALevel5 := 44;
-        AReason := Format('Experimental pure-DSP proposal (%s): bright clean plucks (B %d%%, Plk %d%%, Grit %d%%) -> clean electric guitar + plucked lead + picked bass.',
+        if LDr < 0.18 then
+        begin
+          ALevel3 := 0; ALevel4 := 0; ALevel5 := 0;
+        end
+        else
+        begin
+          ALevel3 := 78; ALevel4 := 74; ALevel5 := 44;
+        end;
+        AReason := Format('Experimental pure-DSP proposal (%s): bright clean plucks (B %d%%, Plk %d%%, Dr %d%%) -> clean electric guitar + plucked lead + picked bass.',
           [AcousticTimbreFamilyLabel(LFamily),
-           Round(AProfile.Brightness01 * 100), Round(AProfile.Pluckiness01 * 100), Round(AProfile.Grit01 * 100)]);
+           Round(AProfile.Brightness01 * 100), Round(AProfile.Pluckiness01 * 100), Round(LDr * 100)]);
       end;
     end;
     atfAmbientWash:
@@ -1127,21 +1264,126 @@ begin
       AInst1 := 'moving-pad';
       AInst2 := 'soft-lead';
       ALevel0 := 76; ALevel1 := 86; ALevel2 := 58;
-      ALevel3 := 48; ALevel4 := 40; ALevel5 := 22;
-      AReason := Format('Experimental pure-DSP proposal (%s): spacious low-grit wash (Sp %d%%, Grit %d%%, Drive %d%%) -> moving wavetable pad + soft unison lead.',
+      if AProfile.Valid and (LDr < 0.18) then
+      begin
+        ALevel3 := 0; ALevel4 := 0; ALevel5 := 0;
+      end
+      else
+      begin
+        ALevel3 := 48; ALevel4 := 40; ALevel5 := 22;
+      end;
+      AReason := Format('Experimental pure-DSP proposal (%s): spacious low-grit wash (Sp %d%%, Grit %d%%, Dr %d%%) -> moving wavetable pad + soft unison lead.',
         [AcousticTimbreFamilyLabel(LFamily),
-         Round(AProfile.SpaceTail01 * 100), Round(AProfile.Grit01 * 100), Round(AProfile.SubBeatDrive01 * 100)]);
+         Round(AProfile.SpaceTail01 * 100), Round(AProfile.Grit01 * 100), Round(LDr * 100)]);
     end;
   else
     begin
+      if AProfile.Valid and (AProfile.Brightness01 <= 0.10) and
+         (AProfile.SubBeatDrive01 <= 0.18) and (AProfile.SubWeight01 >= 0.42) then
+      begin
+        AInst0 := 'sub-bass';
+        AInst1 := 'lofi-keys';
+        AInst2 := 'soft-lead';
+        ALevel0 := 82; ALevel1 := 82; ALevel2 := 64;
+        ALevel3 := 78; ALevel4 := 70; ALevel5 := 38;
+        AReason := Format('Experimental pure-DSP proposal (%s - Warm Dark Beat): dark sub-heavy low-drive groove (B %d%%, Sub %d%%, Dr %d%%) -> sub bass + warm lo-fi keys + soft lead.',
+          [AcousticTimbreFamilyLabel(LFamily),
+           Round(AProfile.Brightness01 * 100), Round(AProfile.SubWeight01 * 100), Round(LDr * 100)]);
+      end
+      else
+      begin
+        AInst0 := 'analog-bass';
+        AInst1 := 'unison-pad';
+        AInst2 := 'soft-lead';
+        ALevel0 := 82; ALevel1 := 78; ALevel2 := 66;
+        ALevel3 := 80; ALevel4 := 72; ALevel5 := 42;
+        AReason := Format('Experimental pure-DSP proposal (%s): sub-heavy/pulsing synth profile (Sub %d%%, Drive %d%%, Sp %d%%) -> analog bass + unison pad + stereo unison lead.',
+          [AcousticTimbreFamilyLabel(LFamily),
+           Round(AProfile.SubWeight01 * 100), Round(AProfile.SubBeatDrive01 * 100), Round(AProfile.SpaceTail01 * 100)]);
+      end;
+    end;
+  end;
+
+  { Continuous Hybrid Multi-Family Ensemble: when two distinct acoustic worlds
+    score strongly together (e.g. Lo-Fi + Stoner Rock, Piano + Rock, Strings + Synth),
+    weave the secondary family's signature timbre into the ensemble! }
+  if LHasHybrid then
+  begin
+    if ((LFamily in [atfElectronicSynth, atfCleanPlucked, atfAmbientWash]) and (LSecond = atfRockGuitar)) or
+       ((LFamily = atfRockGuitar) and (LSecond in [atfElectronicSynth, atfCleanPlucked, atfAmbientWash])) then
+    begin
+      if LFamily = atfRockGuitar then
+      begin
+        AInst0 := 'sub-bass';
+        if (AProfile.Brightness01 <= 0.18) then
+          AInst1 := 'lofi-keys'
+        else
+          AInst1 := 'crunch-guitar';
+        AInst2 := 'fuzz-guitar';
+      end
+      else
+      begin
+        if AInst1 = 'moving-pad' then AInst1 := 'lofi-keys';
+        AInst2 := 'fuzz-guitar';
+      end;
+      ALevel0 := 80; ALevel1 := 74; ALevel2 := 78;
+      if LDr >= 0.18 then
+      begin
+        ALevel3 := 82; ALevel4 := 80; ALevel5 := 48;
+      end;
+      AReason := Format('Experimental pure-DSP hybrid blend (%s %.0f%% + %s %.0f%%, Dr %d%%) -> %s + %s + %s.',
+        [AcousticTimbreFamilyLabel(LFamily), LScores[LFamily],
+         AcousticTimbreFamilyLabel(LSecond), LScores[LSecond],
+         Round(LDr * 100), AInst0, AInst1, AInst2]);
+    end
+    else if ((LFamily = atfAcousticPiano) and (LSecond = atfRockGuitar)) or
+            ((LFamily = atfRockGuitar) and (LSecond = atfAcousticPiano)) then
+    begin
+      AInst0 := 'picked-rock-bass';
+      AInst1 := 'grand-piano';
+      AInst2 := 'fuzz-guitar';
+      ALevel0 := 78; ALevel1 := 76; ALevel2 := 80;
+      AReason := Format('Experimental pure-DSP hybrid blend (%s %.0f%% + %s %.0f%%) -> %s + %s + %s.',
+        [AcousticTimbreFamilyLabel(LFamily), LScores[LFamily],
+         AcousticTimbreFamilyLabel(LSecond), LScores[LSecond],
+         AInst0, AInst1, AInst2]);
+    end
+    else if ((LFamily = atfAcousticPiano) and (LSecond in [atfElectronicSynth, atfAmbientWash])) or
+            ((LFamily in [atfElectronicSynth, atfAmbientWash]) and (LSecond = atfAcousticPiano)) then
+    begin
       AInst0 := 'analog-bass';
       AInst1 := 'unison-pad';
-      AInst2 := 'soft-lead';
-      ALevel0 := 82; ALevel1 := 78; ALevel2 := 66;
-      ALevel3 := 80; ALevel4 := 72; ALevel5 := 42;
-      AReason := Format('Experimental pure-DSP proposal (%s): sub-heavy/pulsing synth profile (Sub %d%%, Drive %d%%, Sp %d%%) -> analog bass + unison pad + stereo unison lead.',
-        [AcousticTimbreFamilyLabel(LFamily),
-         Round(AProfile.SubWeight01 * 100), Round(AProfile.SubBeatDrive01 * 100), Round(AProfile.SpaceTail01 * 100)]);
+      AInst2 := 'grand-piano';
+      ALevel0 := 78; ALevel1 := 74; ALevel2 := 84;
+      AReason := Format('Experimental pure-DSP hybrid blend (%s %.0f%% + %s %.0f%%) -> %s + %s + %s.',
+        [AcousticTimbreFamilyLabel(LFamily), LScores[LFamily],
+         AcousticTimbreFamilyLabel(LSecond), LScores[LSecond],
+         AInst0, AInst1, AInst2]);
+    end
+    else if ((LFamily = atfChamberStrings) and (LSecond = atfRockGuitar)) or
+            ((LFamily = atfRockGuitar) and (LSecond = atfChamberStrings)) then
+    begin
+      AInst0 := 'picked-rock-bass';
+      AInst1 := 'bowed-strings';
+      AInst2 := 'fuzz-guitar';
+      ALevel0 := 78; ALevel1 := 76; ALevel2 := 80;
+      AReason := Format('Experimental pure-DSP hybrid blend (%s %.0f%% + %s %.0f%%) -> %s + %s + %s.',
+        [AcousticTimbreFamilyLabel(LFamily), LScores[LFamily],
+         AcousticTimbreFamilyLabel(LSecond), LScores[LSecond],
+         AInst0, AInst1, AInst2]);
+    end
+    else if (((LFamily = atfAcousticPiano) and (LSecond = atfChamberStrings)) or
+             ((LFamily = atfChamberStrings) and (LSecond = atfAcousticPiano))) and
+            (AProfile.AttackSoftness01 >= 0.58) then
+    begin
+      AInst0 := 'cello-bass';
+      AInst1 := 'bowed-strings';
+      AInst2 := 'grand-piano';
+      ALevel0 := 78; ALevel1 := 78; ALevel2 := 84;
+      AReason := Format('Experimental pure-DSP hybrid blend (%s %.0f%% + %s %.0f%%) -> %s + %s + %s.',
+        [AcousticTimbreFamilyLabel(LFamily), LScores[LFamily],
+         AcousticTimbreFamilyLabel(LSecond), LScores[LSecond],
+         AInst0, AInst1, AInst2]);
     end;
   end;
 end;
@@ -1156,9 +1398,10 @@ var
   LRecipes: array[0..2] of TInstrumentRecipe;
   LMix: TStemMixRecipe;
   LIsRockBand, LIsSpaciousBlues, LIsGuitarRhythm, LIsGuitarLead, LIsCleanGuitarRhythm, LIsCleanGuitarLead, LFound: Boolean;
+  LIsPiano0, LIsPiano1, LIsPiano2, LIsAcoustic0, LIsAcoustic1, LIsAcoustic2, LIsAcousticEnsemble: Boolean;
   I, J, Z: Integer;
   LInstArr: TJSONArray;
-  LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP, LGFuzz, LCym: Double;
+  LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP, LGFuzz, LCym, LDyn: Double;
   LBeatMs, LDelayMs, LNyquistSafe: Double;
   LPadRevDecay, LPadRevMix, LSnareRevDecay, LSnareRevMix: Double;
 
@@ -1222,12 +1465,23 @@ begin
   LBassP := AProfile.BassPulse01;
   LGFuzz := AProfile.GuitarFuzz01;
   LCym := AProfile.CymbalWash01;
+  LDyn := AProfile.DynamicRange01;
+
+  LIsPiano0 := (LNames[0] = 'grand-piano');
+  LIsPiano1 := (LNames[1] = 'grand-piano');
+  LIsPiano2 := (LNames[2] = 'grand-piano');
+  LIsAcoustic0 := LIsPiano0 or (LNames[0] = 'cello-bass');
+  LIsAcoustic1 := LIsPiano1 or (LNames[1] = 'bowed-strings') or (LNames[1] = 'warm-brass');
+  LIsAcoustic2 := LIsPiano2 or (LNames[2] = 'bowed-strings') or (LNames[2] = 'warm-brass');
+  LIsAcousticEnsemble := (AProfile.TimbreFamily in [atfAcousticPiano, atfChamberStrings]) or
+    (LIsAcoustic0 and LIsAcoustic1);
 
   LIsGuitarRhythm := (LNames[1] = 'crunch-guitar') or (LNames[1] = 'fuzz-guitar');
   LIsGuitarLead := (LNames[2] = 'fuzz-guitar') or (LNames[2] = 'crunch-guitar');
   LIsCleanGuitarRhythm := (LNames[1] = 'clean-guitar') or (LNames[1] = 'plucked-string');
   LIsCleanGuitarLead := (LNames[2] = 'clean-guitar') or (LNames[2] = 'plucked-string');
-  LIsRockBand := (AProfile.TimbreFamily = atfRockGuitar) or LIsGuitarRhythm or LIsGuitarLead;
+  LIsRockBand := (not LIsAcousticEnsemble) and
+    ((AProfile.TimbreFamily = atfRockGuitar) or LIsGuitarRhythm or LIsGuitarLead);
   LIsSpaciousBlues := LIsRockBand and (LGrit < 0.40) and (LSpace >= 0.50) and (LDrive < 0.25) and (LPunch < 0.42);
 
   if ATempoMicroseconds > 0 then
@@ -1240,7 +1494,29 @@ begin
   { ---- Adapt Instrument Recipes directly to source acoustics ---- }
   if Length(LRecipes[0].Zones) > 0 then
   begin
-    if LRecipes[0].Id = 'picked-rock-bass' then
+    if LRecipes[0].Id = 'grand-piano' then
+    begin
+      for Z := 0 to High(LRecipes[0].Zones) do
+      begin
+        LRecipes[0].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(920.0, 1480.0, LB) + 460.0 * Ord(Z >= 2));
+        LRecipes[0].Zones[Z].Voice.Envelope.ReleaseSeconds := Lerp(0.52, 0.86, LSpace);
+        if (Length(LRecipes[0].Zones[Z].Controls) > 1) and
+           (LRecipes[0].Zones[Z].Controls[1].Target = ictCutoffHz) and
+           (Length(LRecipes[0].Zones[Z].Controls[1].Curve.Points) >= 3) then
+        begin
+          LRecipes[0].Zones[Z].Controls[1].Curve.Points[0].Value := SafeHz(Lerp(1850.0, 2750.0, LB) + 1200.0 * Ord(Z >= 2));
+          LRecipes[0].Zones[Z].Controls[1].Curve.Points[1].Value := SafeHz(Lerp(860.0, 1320.0, LB) + 520.0 * Ord(Z >= 2));
+          LRecipes[0].Zones[Z].Controls[1].Curve.Points[2].Value := SafeHz(Lerp(440.0, 680.0, LB) + 140.0 * Ord(Z >= 2));
+        end;
+      end;
+    end
+    else if LRecipes[0].Id = 'cello-bass' then
+    begin
+      LRecipes[0].Zones[0].Voice.CutoffHz := SafeHz(Lerp(760.0, 1480.0, LB));
+      LRecipes[0].Zones[0].Voice.Envelope.AttackSeconds := Lerp(0.032, 0.085, AProfile.AttackSoftness01);
+      LRecipes[0].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.28, 0.52, LSpace);
+    end
+    else if LRecipes[0].Id = 'picked-rock-bass' then
     begin
       LRecipes[0].Zones[0].Source.Karplus.Brightness := Lerp(0.38, 0.66, 0.55 * LB + 0.45 * LGrit);
       LRecipes[0].Zones[0].Source.Karplus.BodyDrive := Lerp(0.22, 0.56, Max(LGrit, LGFuzz));
@@ -1278,7 +1554,37 @@ begin
 
   if Length(LRecipes[1].Zones) > 0 then
   begin
-    if LRecipes[1].Zones[0].Source.Kind = iskKarplus then
+    if LRecipes[1].Id = 'grand-piano' then
+    begin
+      for Z := 0 to High(LRecipes[1].Zones) do
+      begin
+        LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(1020.0, 1650.0, LB) + 520.0 * Ord(Z >= 2));
+        LRecipes[1].Zones[Z].Voice.Envelope.ReleaseSeconds := Lerp(0.54, 0.88, LSpace);
+        if (Length(LRecipes[1].Zones[Z].Controls) > 1) and
+           (LRecipes[1].Zones[Z].Controls[1].Target = ictCutoffHz) and
+           (Length(LRecipes[1].Zones[Z].Controls[1].Curve.Points) >= 3) then
+        begin
+          LRecipes[1].Zones[Z].Controls[1].Curve.Points[0].Value := SafeHz(Lerp(2100.0, 3100.0, LB) + 1400.0 * Ord(Z >= 2));
+          LRecipes[1].Zones[Z].Controls[1].Curve.Points[1].Value := SafeHz(Lerp(960.0, 1480.0, LB) + 580.0 * Ord(Z >= 2));
+          LRecipes[1].Zones[Z].Controls[1].Curve.Points[2].Value := SafeHz(Lerp(500.0, 760.0, LB) + 160.0 * Ord(Z >= 2));
+        end;
+      end;
+    end
+    else if LRecipes[1].Id = 'bowed-strings' then
+    begin
+      for Z := 0 to High(LRecipes[1].Zones) do
+      begin
+        LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(1450.0, 3200.0, LB) + 600.0 * Ord(Z > 0));
+        LRecipes[1].Zones[Z].Voice.Envelope.AttackSeconds := Lerp(0.055, 0.14, AProfile.AttackSoftness01) * (1.0 - 0.35 * Ord(Z > 0));
+        LRecipes[1].Zones[Z].Voice.Envelope.ReleaseSeconds := Lerp(0.32, 0.70, LSpace);
+      end;
+    end
+    else if LRecipes[1].Id = 'warm-brass' then
+    begin
+      LRecipes[1].Zones[0].Voice.CutoffHz := SafeHz(Lerp(1200.0, 2600.0, LB));
+      LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.24, 0.48, LSpace);
+    end
+    else if LRecipes[1].Zones[0].Source.Kind = iskKarplus then
     begin
       { Physical rhythm guitar: adapt ALL velocity zones consistently }
       for Z := 0 to High(LRecipes[1].Zones) do
@@ -1339,7 +1645,37 @@ begin
 
   if Length(LRecipes[2].Zones) > 0 then
   begin
-    if LRecipes[2].Zones[0].Source.Kind = iskKarplus then
+    if LRecipes[2].Id = 'grand-piano' then
+    begin
+      for Z := 0 to High(LRecipes[2].Zones) do
+      begin
+        LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(1180.0, 1920.0, LB) + 600.0 * Ord(Z >= 2));
+        LRecipes[2].Zones[Z].Voice.Envelope.ReleaseSeconds := Lerp(0.56, 0.90, LSpace);
+        if (Length(LRecipes[2].Zones[Z].Controls) > 1) and
+           (LRecipes[2].Zones[Z].Controls[1].Target = ictCutoffHz) and
+           (Length(LRecipes[2].Zones[Z].Controls[1].Curve.Points) >= 3) then
+        begin
+          LRecipes[2].Zones[Z].Controls[1].Curve.Points[0].Value := SafeHz(Lerp(2350.0, 3450.0, LB) + 1500.0 * Ord(Z >= 2));
+          LRecipes[2].Zones[Z].Controls[1].Curve.Points[1].Value := SafeHz(Lerp(1080.0, 1680.0, LB) + 640.0 * Ord(Z >= 2));
+          LRecipes[2].Zones[Z].Controls[1].Curve.Points[2].Value := SafeHz(Lerp(560.0, 860.0, LB) + 180.0 * Ord(Z >= 2));
+        end;
+      end;
+    end
+    else if LRecipes[2].Id = 'bowed-strings' then
+    begin
+      for Z := 0 to High(LRecipes[2].Zones) do
+      begin
+        LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(1700.0, 3600.0, LB) + 600.0 * Ord(Z > 0));
+        LRecipes[2].Zones[Z].Voice.Envelope.AttackSeconds := Lerp(0.045, 0.12, AProfile.AttackSoftness01) * (1.0 - 0.35 * Ord(Z > 0));
+        LRecipes[2].Zones[Z].Voice.Envelope.ReleaseSeconds := Lerp(0.32, 0.70, LSpace);
+      end;
+    end
+    else if LRecipes[2].Id = 'warm-brass' then
+    begin
+      LRecipes[2].Zones[0].Voice.CutoffHz := SafeHz(Lerp(1450.0, 2900.0, LB));
+      LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.24, 0.48, LSpace);
+    end
+    else if LRecipes[2].Zones[0].Source.Kind = iskKarplus then
     begin
       { Expressive lead guitar: adapt ALL velocity zones (normal + whole-step vocal bend zone) }
       for Z := 0 to High(LRecipes[2].Zones) do
@@ -1426,7 +1762,14 @@ begin
     LMix.TailSeconds := Lerp(1.6, 3.2, LSpace);
 
   { Part 0: Bass Bus }
-  if LIsRockBand or (LNames[0] = 'picked-rock-bass') then
+  if LIsAcoustic0 then
+  begin
+    { Pure concert-hall low register (grand piano left hand or cello bass): zero fuzz/drive }
+    AddFx(LMix.Parts[0].Effects, ceHighPass, ['frequency_hz', 'q'], [36.0, 0.707]);
+    AddFx(LMix.Parts[0].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [Lerp(1.35, 2.35, LSpace), Lerp(0.56, 0.40, LB), 0.76, Lerp(0.75, 0.90, LWidth), Lerp(0.12, 0.24, LSpace)]);
+  end
+  else if ((LIsRockBand and (LNames[0] <> 'sub-bass') and (LNames[0] <> 'analog-bass')) or (LNames[0] = 'picked-rock-bass')) then
   begin
     AddFx(LMix.Parts[0].Effects, ceLowShelf, ['frequency_hz', 'gain_db'],
       [76.0, Lerp(2.6, 4.8, Max(LSub, 0.35))]);
@@ -1451,7 +1794,14 @@ begin
   end;
 
   { Part 1: Harmony / Rhythm Guitar Bus }
-  if LIsSpaciousBlues and LIsCleanGuitarRhythm then
+  if LIsAcoustic1 then
+  begin
+    { Pure concert-hall acoustic harmony (grand piano / bowed strings / warm brass): zero distortion }
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [92.0, 0.707]);
+    AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [Lerp(1.55, 2.65, LSpace), Lerp(0.52, 0.36, LB), 0.78, Lerp(0.84, 0.98, LWidth), Lerp(0.18, 0.32, LSpace)]);
+  end
+  else if LIsSpaciousBlues and LIsCleanGuitarRhythm then
   begin
     { Spacious blues-psych sweet edge-of-breakup Fender/Vox tube amp + low-mid carve + lush room }
     AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [148.0, 0.72]);
@@ -1465,7 +1815,7 @@ begin
     AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
       [Lerp(1.30, 2.10, LSpace), 0.48, 0.70, Lerp(0.78, 0.94, LWidth), Lerp(0.24, 0.36, LSpace)]);
   end
-  else if LIsGuitarRhythm or (LIsRockBand and (LNames[1] <> 'unison-pad') and (LNames[1] <> 'moving-pad')) then
+  else if LIsGuitarRhythm or (LIsRockBand and (LNames[1] <> 'unison-pad') and (LNames[1] <> 'moving-pad') and (LNames[1] <> 'lofi-keys') and (LNames[1] <> 'electric-piano') and (LNames[1] <> 'additive-keys')) then
   begin
     { Authentic warm Celestion 4x12 rhythm stack + 148 Hz low-mid carve + double-track stereo width }
     AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [148.0, 0.72]);
@@ -1508,7 +1858,14 @@ begin
   end;
 
   { Part 2: Lead Guitar / Lead Synth Bus }
-  if LIsGuitarLead then
+  if LIsAcoustic2 then
+  begin
+    { Pure concert-hall acoustic upper voice (grand piano melody / strings / brass): clean natural hall }
+    AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [135.0, 0.707]);
+    AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [Lerp(1.60, 2.75, LSpace), Lerp(0.50, 0.34, LB), 0.78, Lerp(0.82, 0.96, LWidth), Lerp(0.18, 0.32, LSpace)]);
+  end
+  else if LIsGuitarLead then
   begin
     AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [180.0, 0.72]);
     if LIsSpaciousBlues then
@@ -1622,18 +1979,30 @@ begin
   end;
 
   { Master Bus: gentle tonal glue + optional shared live-room glue + bus compression + safety limiter }
-  AddFx(LMix.MasterEffects, ceLowShelf, ['frequency_hz', 'gain_db'],
-    [84.0, Lerp(0.8, 2.2, LSub)]);
-  if LIsRockBand or (AProfile.TimbreFamily = atfCleanPlucked) then
+  if LIsAcousticEnsemble then
+  begin
+    { Preserve expressive pp..ff acoustic dynamic range: gentle hall glue + transparent soft compression }
     AddFx(LMix.MasterEffects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [Lerp(0.54, 0.90, LSpace), 0.60, 0.72, 0.84, Lerp(0.07, 0.12, LSpace)]);
-  AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
-    [Lerp(-16.0, -12.8, 0.5 * LPunch + 0.5 * LGrit),
-     Lerp(2.3, 3.0, 0.5 * LPunch + 0.5 * LGrit),
-     Lerp(20.0, 12.0, LPunch),
-     Lerp(165.0, 115.0, LPunch),
-     Lerp(3.6, 4.6, 0.5 * LPunch + 0.5 * LGrit)]);
-  AddFx(LMix.MasterEffects, ceLimiter, ['ceiling_db', 'release_ms'], [-0.8, 80.0]);
+      [Lerp(1.30, 2.10, LSpace), 0.50, 0.76, 0.90, Lerp(0.06, 0.11, LSpace)]);
+    AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
+      [Lerp(-17.0, -19.5, LDyn), Lerp(1.8, 1.35, LDyn), 28.0, 220.0, Lerp(2.0, 1.2, LDyn)]);
+    AddFx(LMix.MasterEffects, ceLimiter, ['ceiling_db', 'release_ms'], [-0.8, 90.0]);
+  end
+  else
+  begin
+    AddFx(LMix.MasterEffects, ceLowShelf, ['frequency_hz', 'gain_db'],
+      [84.0, Lerp(0.8, 2.2, LSub)]);
+    if LIsRockBand or (AProfile.TimbreFamily = atfCleanPlucked) then
+      AddFx(LMix.MasterEffects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+        [Lerp(0.54, 0.90, LSpace), 0.60, 0.72, 0.84, Lerp(0.07, 0.12, LSpace)]);
+    AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
+      [Lerp(-16.0, -12.8, 0.5 * LPunch + 0.5 * LGrit),
+       Lerp(2.3, 3.0, 0.5 * LPunch + 0.5 * LGrit),
+       Lerp(20.0, 12.0, LPunch),
+       Lerp(165.0, 115.0, LPunch),
+       Lerp(3.6, 4.6, 0.5 * LPunch + 0.5 * LGrit)]);
+    AddFx(LMix.MasterEffects, ceLimiter, ['ceiling_db', 'release_ms'], [-0.8, 80.0]);
+  end;
 
   ValidateStemMixRecipe(LMix, ASampleRate);
   Result := TJSONObject.Create(['version', 1]);

@@ -35,18 +35,21 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-envelope-pulse-v3';
+  AcousticProfilePolicy = 'pure-dsp-spectral-envelope-pulse-v4';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
-    spectral/envelope/saturation acoustics (zero ML, never claimed as instrument
-    identification; always overridable by operator). }
+    continuous spectral/envelope/saturation/percussion acoustics (zero ML, never
+    claimed as instrument identification; always overridable by operator). }
   TAcousticTimbreFamily = (
     atfElectronicSynth,
     atfRockGuitar,
     atfCleanPlucked,
-    atfAmbientWash
+    atfAmbientWash,
+    atfAcousticPiano,
+    atfChamberStrings
   );
+  TAcousticFamilyScores = array[TAcousticTimbreFamily] of Double;
 
   { Deterministic pure-DSP acoustic & rhythmic pulse fingerprint measured from a
     recording window. Experimental control signals for adaptive sound/FX mapping
@@ -68,6 +71,11 @@ type
     Pluckiness01: Double;
     GuitarFuzz01: Double;
     CymbalWash01: Double;
+    { Universal acoustic/orchestral/percussion pure-DSP descriptors (0..1) }
+    HarmonicPurity01: Double;
+    AttackSoftness01: Double;
+    DrumPresence01: Double;
+    DynamicRange01: Double;
     { Dominant rhythmic subdivision: 1 = quarter/open, 2 = 8th pulse, 4 = 16th arp/drive }
     PulseSubdivision: Integer;
     { Proposed experimental acoustic timbre family (overridable) }
@@ -85,6 +93,8 @@ type
 
 function DefaultAcousticProfile: TAcousticProfile;
 procedure ValidateAcousticProfile(const AProfile: TAcousticProfile);
+procedure ScoreAcousticTimbreFamilies(const AProfile: TAcousticProfile;
+  out AScores: TAcousticFamilyScores);
 function ClassifyAcousticTimbreFamily(const AProfile: TAcousticProfile): TAcousticTimbreFamily;
 function AcousticTimbreFamilyKey(const AFamily: TAcousticTimbreFamily): String;
 function AcousticTimbreFamilyLabel(const AFamily: TAcousticTimbreFamily): String;
@@ -133,6 +143,10 @@ begin
   Result.Pluckiness01 := 0.35;
   Result.GuitarFuzz01 := 0.20;
   Result.CymbalWash01 := 0.20;
+  Result.HarmonicPurity01 := 0.55;
+  Result.AttackSoftness01 := 0.45;
+  Result.DrumPresence01 := 0.45;
+  Result.DynamicRange01 := 0.40;
   Result.PulseSubdivision := 2;
   Result.TimbreFamily := atfElectronicSynth;
   Result.SpectralCentroidHz := 1400.0;
@@ -143,9 +157,11 @@ function AcousticTimbreFamilyKey(const AFamily: TAcousticTimbreFamily): String;
 begin
   case AFamily of
     atfElectronicSynth: Result := 'electronic_synth';
-    atfRockGuitar: Result := 'rock_guitar';
-    atfCleanPlucked: Result := 'clean_plucked';
-    atfAmbientWash: Result := 'ambient_wash';
+    atfRockGuitar:      Result := 'rock_guitar';
+    atfCleanPlucked:    Result := 'clean_plucked';
+    atfAmbientWash:     Result := 'ambient_wash';
+    atfAcousticPiano:   Result := 'acoustic_piano';
+    atfChamberStrings:  Result := 'chamber_strings';
   end;
 end;
 
@@ -153,9 +169,11 @@ function AcousticTimbreFamilyLabel(const AFamily: TAcousticTimbreFamily): String
 begin
   case AFamily of
     atfElectronicSynth: Result := 'Electronic / Synth';
-    atfRockGuitar: Result := 'Rock / Fuzz Guitar Band';
-    atfCleanPlucked: Result := 'Clean Plucked / Keys';
-    atfAmbientWash: Result := 'Ambient / Wash';
+    atfRockGuitar:      Result := 'Rock / Fuzz Guitar Band';
+    atfCleanPlucked:    Result := 'Clean Plucked / Keys';
+    atfAmbientWash:     Result := 'Ambient / Wash';
+    atfAcousticPiano:   Result := 'Acoustic Piano / Hammered Keys';
+    atfChamberStrings:  Result := 'Bowed Strings / Chamber';
   end;
 end;
 
@@ -185,41 +203,146 @@ begin
     AFamily := atfAmbientWash;
     Exit(True);
   end;
+  if LKey = 'acoustic_piano' then
+  begin
+    AFamily := atfAcousticPiano;
+    Exit(True);
+  end;
+  if LKey = 'chamber_strings' then
+  begin
+    AFamily := atfChamberStrings;
+    Exit(True);
+  end;
   AFamily := atfElectronicSynth;
   Result := False;
 end;
 
+procedure ScoreAcousticTimbreFamilies(const AProfile: TAcousticProfile;
+  out AScores: TAcousticFamilyScores);
+var
+  F: TAcousticTimbreFamily;
+  LB, LSub, LSp, LGrit, LPunch, LDrive, LBassP, LPlk, LGtr, LCym: Double;
+  LPur, LSoft, LDrums, LDyn: Double;
+begin
+  for F := Low(TAcousticTimbreFamily) to High(TAcousticTimbreFamily) do
+    AScores[F] := 0.0;
+  if not AProfile.Valid then
+  begin
+    AScores[atfElectronicSynth] := 50.0;
+    Exit;
+  end;
+  LB := AProfile.Brightness01;
+  LSub := AProfile.SubWeight01;
+  LSp := AProfile.SpaceTail01;
+  LGrit := AProfile.Grit01;
+  LPunch := AProfile.Punch01;
+  LDrive := AProfile.SubBeatDrive01;
+  LBassP := AProfile.BassPulse01;
+  LPlk := AProfile.Pluckiness01;
+  LGtr := AProfile.GuitarFuzz01;
+  LCym := AProfile.CymbalWash01;
+  LPur := AProfile.HarmonicPurity01;
+  LSoft := AProfile.AttackSoftness01;
+  LDrums := AProfile.DrumPresence01;
+  LDyn := AProfile.DynamicRange01;
+
+  { Continuous multi-feature acoustic matching across 6 universal physical families
+    (0..100 score; eliminates brittle single-threshold cliffs across dark/bright/quiet mixes). }
+
+  { 1. Saturated Guitar / Rock Band (bright rock, blues-rock, dark doom/stoner/sludge, punk) }
+  AScores[atfRockGuitar] := Clamp01(
+    0.42 * Clamp01(LGtr / 0.40) +
+    0.34 * Clamp01((LGrit - 0.16) / 0.36) +
+    0.28 * Clamp01(LCym / 0.26) +
+    0.10 * Clamp01(LDrums / 0.35) -
+    0.35 * Clamp01((LSub - 0.52) / 0.30) -
+    0.30 * Clamp01((LDrive - 0.42) / 0.35) -
+    0.45 * Clamp01((LPur - 0.65) / 0.28)) * 100.0;
+
+  { 2. Electronic / Synth (sub-heavy or tightly sequenced sub-beat/bass pulse) }
+  AScores[atfElectronicSynth] := Clamp01(
+    0.42 * Clamp01(LDrive / 0.45) +
+    0.46 * Clamp01((LSub - 0.30) / 0.35) +
+    0.18 * Clamp01(LBassP / 0.45) +
+    0.14 * Clamp01(LDrums / 0.50) +
+    0.10 * Clamp01(1.0 - LDyn) -
+    0.42 * Clamp01((LGtr - 0.14) / 0.28) -
+    0.32 * Clamp01((LCym - 0.12) / 0.22) * (1.0 - Clamp01(LDrive / 0.50)) -
+    0.28 * Clamp01((LPlk - 0.40) / 0.35) * (1.0 - Clamp01(LDrive / 0.45))) * 100.0;
+
+  { 3. Acoustic Piano / Hammered Keys (high harmonic purity, wide dynamics, hammer impact,
+       soundboard/pedal resonance tail, minimal sub-bass/fuzz/cymbals/drum kit) }
+  AScores[atfAcousticPiano] := Clamp01(
+    0.36 * Clamp01((LPur - 0.52) / 0.36) +
+    0.20 * Clamp01((1.0 - LSoft) / 0.65) +
+    0.24 * Clamp01((LDyn - 0.24) / 0.42) +
+    0.20 * Clamp01((0.22 - LDrums) / 0.20) +
+    0.16 * Clamp01((LSp - 0.18) / 0.35) +
+    0.12 * Clamp01((0.28 - LSub) / 0.25) -
+    0.65 * Clamp01((LSub - 0.32) / 0.28) -
+    0.45 * Clamp01((0.18 - LSp) / 0.16) -
+    0.35 * Clamp01((LPlk - 0.44) / 0.24) -
+    0.48 * Clamp01((LGtr - 0.16) / 0.22) -
+    0.45 * Clamp01((LCym - 0.10) / 0.16) -
+    0.38 * Clamp01((LDrive - 0.22) / 0.26) -
+    0.35 * Clamp01((LDrums - 0.22) / 0.25)) * 100.0;
+
+  { 4. Bowed Strings / Chamber Ensemble (high harmonic purity, soft bowed attacks,
+       wide dynamic range, resonant room, low grit & low drum presence) }
+  AScores[atfChamberStrings] := Clamp01(
+    0.34 * Clamp01((LPur - 0.52) / 0.36) +
+    0.34 * Clamp01((LSoft - 0.50) / 0.38) +
+    0.22 * Clamp01((LDyn - 0.22) / 0.45) +
+    0.18 * Clamp01((0.22 - LDrums) / 0.20) +
+    0.14 * Clamp01((LSp - 0.20) / 0.35) -
+    0.60 * Clamp01((LSub - 0.36) / 0.28) -
+    0.48 * Clamp01((LPlk - 0.28) / 0.26) -
+    0.48 * Clamp01((LGtr - 0.16) / 0.22) -
+    0.45 * Clamp01((LCym - 0.10) / 0.16) -
+    0.38 * Clamp01((LDrive - 0.22) / 0.26)) * 100.0;
+
+  { 5. Clean Plucked / Electric Keys / Lo-Fi Groove (clean plucked transients OR dark warm
+       groove with gentle drums/sub without fuzz wall) }
+  AScores[atfCleanPlucked] := Clamp01(
+    0.42 * Clamp01((LPlk - 0.10) / 0.42) +
+    0.26 * Clamp01((0.28 - LB) / 0.25) * Clamp01((0.50 - LSub) / 0.30) +
+    0.20 * Clamp01((0.32 - LGrit) / 0.26) +
+    0.18 * Clamp01(LDrums / 0.32) +
+    0.16 * Clamp01((0.25 - LSp) / 0.24) * Clamp01((LPlk - 0.30) / 0.30) +
+    0.12 * Clamp01((LPunch - 0.18) / 0.40) +
+    0.10 * Clamp01((0.52 - LSub) / 0.35) -
+    0.45 * Clamp01((LGtr - 0.20) / 0.24) -
+    0.35 * Clamp01((LDrive - 0.42) / 0.30) -
+    0.28 * Clamp01((LDyn - 0.40) / 0.35) * Clamp01((0.10 - LDrums) / 0.10) * Clamp01((LSp - 0.25) / 0.30)) * 100.0;
+
+  { 6. Ambient / Atmospheric Wash (cavernous reverb floor, soft attacks, low grit,
+       low pluckiness, low drum drive, steady atmospheric swell) }
+  AScores[atfAmbientWash] := Clamp01(
+    0.38 * Clamp01((LSp - 0.48) / 0.36) +
+    0.26 * Clamp01((LSoft - 0.45) / 0.40) +
+    0.22 * Clamp01((0.22 - LDrums) / 0.20) +
+    0.18 * Clamp01((0.28 - LGrit) / 0.24) +
+    0.14 * Clamp01((0.22 - LPlk) / 0.20) +
+    0.12 * Clamp01((0.45 - LDyn) / 0.35) -
+    0.45 * Clamp01((LCym - 0.10) / 0.16) -
+    0.45 * Clamp01((LDrive - 0.25) / 0.28) -
+    0.40 * Clamp01((LGtr - 0.18) / 0.24) -
+    0.38 * Clamp01((LSub - 0.56) / 0.30)) * 100.0;
+end;
+
 function ClassifyAcousticTimbreFamily(const AProfile: TAcousticProfile): TAcousticTimbreFamily;
+var
+  LScores: TAcousticFamilyScores;
+  F, LBest: TAcousticTimbreFamily;
 begin
   if not AProfile.Valid then
     Exit(atfElectronicSynth);
-  { Saturated amp/guitar dominance: covers bright classic/blues-rock, metal, punk,
-    AND dark downtuned stoner/doom/sludge (warm 4x12 cabs + gritty wall + live cymbals). }
-  if (AProfile.GuitarFuzz01 >= 0.34) or
-     ((AProfile.GuitarFuzz01 >= 0.24) and (AProfile.SubWeight01 <= 0.54) and
-      (AProfile.SubBeatDrive01 < 0.45)) or
-     ((AProfile.Grit01 >= 0.34) and (AProfile.Brightness01 >= 0.16) and
-      (AProfile.SubWeight01 <= 0.54) and (AProfile.SubBeatDrive01 < 0.42) and
-      ((AProfile.GuitarFuzz01 >= 0.18) or (AProfile.CymbalWash01 >= 0.14))) or
-     ((AProfile.CymbalWash01 >= 0.18) and (AProfile.Grit01 >= 0.28) and
-      (AProfile.SubWeight01 <= 0.52) and (AProfile.SubBeatDrive01 < 0.40)) then
-    Exit(atfRockGuitar);
-  { Sub-heavy or tightly sequenced 16th-note pulse -> electronic / synthwave }
-  if (AProfile.SubBeatDrive01 >= 0.42) or
-     ((AProfile.SubWeight01 >= 0.54) and (AProfile.Pluckiness01 < 0.58)) then
-    Exit(atfElectronicSynth);
-  { Prominent plucked/strummed transient decay without heavy fuzz -> clean guitar/keys/lofi }
-  if (AProfile.Pluckiness01 >= 0.42) and (AProfile.SubWeight01 < 0.56) then
-    Exit(atfCleanPlucked);
-  { Dark warm non-sub-heavy acoustic/lo-fi keys or clean guitar }
-  if (AProfile.Brightness01 <= 0.24) and (AProfile.SubWeight01 <= 0.48) and
-     (AProfile.Pluckiness01 >= 0.08) then
-    Exit(atfCleanPlucked);
-  { Cavernous slow-moving non-plucked wash -> ambient / drone / shoegaze }
-  if (AProfile.SpaceTail01 >= 0.62) and (AProfile.SubBeatDrive01 < 0.25) and
-     (AProfile.Grit01 < 0.28) and (AProfile.CymbalWash01 < 0.10) then
-    Exit(atfAmbientWash);
-  Result := atfElectronicSynth;
+  ScoreAcousticTimbreFamilies(AProfile, LScores);
+  LBest := atfElectronicSynth;
+  for F := Low(TAcousticTimbreFamily) to High(TAcousticTimbreFamily) do
+    if LScores[F] > LScores[LBest] then
+      LBest := F;
+  Result := LBest;
 end;
 
 procedure ValidateAcousticProfile(const AProfile: TAcousticProfile);
@@ -243,6 +366,10 @@ begin
   Check01(AProfile.Pluckiness01, 'Pluckiness01');
   Check01(AProfile.GuitarFuzz01, 'GuitarFuzz01');
   Check01(AProfile.CymbalWash01, 'CymbalWash01');
+  Check01(AProfile.HarmonicPurity01, 'HarmonicPurity01');
+  Check01(AProfile.AttackSoftness01, 'AttackSoftness01');
+  Check01(AProfile.DrumPresence01, 'DrumPresence01');
+  Check01(AProfile.DynamicRange01, 'DynamicRange01');
   if not (AProfile.PulseSubdivision in [1, 2, 4]) then
     raise EAudio.Create('PulseSubdivision must be 1, 2, or 4');
   if not (AProfile.TimbreFamily in [Low(TAcousticTimbreFamily)..High(TAcousticTimbreFamily)]) then
@@ -376,8 +503,8 @@ var
   LHann: array of Double;
   LRe, LIm, LPrevMag: TFourierValues;
   LAvgSpecMag: array of Double;
-  LBassEnv, LMidEnv, LMidFlux, LFullFlux, LFullRms, LHighEnv: array of Double;
-  LFlatnessVals, LActiveMidEnv, LActiveFlux, LActiveMidFlux, LActiveHighEnv, LCrestVals: array of Double;
+  LBassEnv, LMidEnv, LMidFlux, LFullFlux, LFullRms, LHighEnv, LHighFlux: array of Double;
+  LFlatnessVals, LActiveMidEnv, LActiveFlux, LActiveMidFlux, LActiveHighEnv, LActiveHighFlux, LActiveRms, LCrestVals: array of Double;
   LFrameIdx, H, I, B, LActiveCount, LCrestCount: Integer;
   LLeft, LRight, LMono, LMidS, LSideS: Double;
   LMidEnergy, LSideEnergy, LTotalAbsPeak, LTotalSq: Double;
@@ -387,11 +514,11 @@ var
   LFreq, LBinHz, LPow, LMag, LFrameMagSum, LFrameCentroidNum: Double;
   LUpperMagSum, LUpperCentroidNum: Double;
   LWeightSum, LCentroidSum, LUpperCentSum: Double;
-  LBassPowF, LMidPowF, LHighPowF, LMidFluxF, LFullFluxF, LMidMagSum, LFullMagSum: Double;
+  LBassPowF, LMidPowF, LHighPowF, LMidFluxF, LFullFluxF, LHighFluxF, LMidMagSum, LFullMagSum, LHighMagSum: Double;
   LGeoLogSum, LArithSum, LFlatCount: Double;
   LSubRatio, LUpperRatio, LSpecCum, LSpecTotMag, LRolloff85, LMeanCentroid, LUpperCentroid: Double;
   LSideRatio, LMedFlatness, LMedCrest, LFluxMed, LFluxP95, LMidFluxMed, LMidFluxP90, LP20Mid, LP85Mid: Double;
-  LP30High, LP85High, LPluckDropSum, LPluckSharp, LPluckDrop: Double;
+  LP30High, LP85High, LHighFluxP95, LP15Rms, LP95Rms, LDynDb, LPluckDropSum, LPluckSharp, LPluckDrop: Double;
   LTailSum, LPeakAfter, LTailRatio: Double;
   LTailCount, LPluckCount, LOffset110, LOffset200, LOffset320: Integer;
   LBeatHz, LEnvRateHz: Double;
@@ -400,7 +527,7 @@ var
   LBrightNorm, LRolloffNorm, LCentroidNorm: Double;
   LGritFlat, LGritDens, LGritComp: Double;
   LMidWall, LSubPenalty, LDrivePenalty, LGritTerm, LBrightPresence: Double;
-  LCymFloor, LCymPres: Double;
+  LCymFloor, LCymPres, LHighPerc, LPercDrive, LBassTrans, LPurityDamp, LSharpness: Double;
   LPunchFlux, LPunchCrest: Double;
   LSpaceFloor, LSpaceTail, LSpaceWidth: Double;
 begin
@@ -486,6 +613,7 @@ begin
   SetLength(LBassEnv, LNumHops);
   SetLength(LMidEnv, LNumHops);
   SetLength(LHighEnv, LNumHops);
+  SetLength(LHighFlux, LNumHops);
   SetLength(LMidFlux, LNumHops);
   SetLength(LFullFlux, LNumHops);
   SetLength(LFullRms, LNumHops);
@@ -494,6 +622,8 @@ begin
   SetLength(LActiveFlux, LNumHops);
   SetLength(LActiveMidFlux, LNumHops);
   SetLength(LActiveHighEnv, LNumHops);
+  SetLength(LActiveHighFlux, LNumHops);
+  SetLength(LActiveRms, LNumHops);
   SetLength(LCrestVals, LNumHops);
 
   LSubPow := 0.0;
@@ -536,8 +666,10 @@ begin
     LHighPowF := 0.0;
     LMidFluxF := 0.0;
     LFullFluxF := 0.0;
+    LHighFluxF := 0.0;
     LMidMagSum := 0.0;
     LFullMagSum := 0.0;
+    LHighMagSum := 0.0;
     LFrameMagSum := 0.0;
     LFrameCentroidNum := 0.0;
     LUpperMagSum := 0.0;
@@ -600,6 +732,13 @@ begin
         LFlatCount := LFlatCount + 1.0;
       end;
 
+      if (LFreq >= 3500.0) and (LFreq <= 9500.0) then
+      begin
+        LHighMagSum := LHighMagSum + LMag;
+        if (H > 0) and (LMag > LPrevMag[B]) then
+          LHighFluxF := LHighFluxF + (LMag - LPrevMag[B]);
+      end;
+
       if (LFreq >= 4500.0) and (LFreq <= 9500.0) then
         LHighPowF := LHighPowF + LPow;
 
@@ -617,6 +756,10 @@ begin
       LFullFlux[H] := LFullFluxF / LFullMagSum
     else
       LFullFlux[H] := 0.0;
+    if LHighMagSum > 1E-9 then
+      LHighFlux[H] := LHighFluxF / LHighMagSum
+    else
+      LHighFlux[H] := 0.0;
 
     if LFrameRms > 0.002 then
     begin
@@ -633,6 +776,8 @@ begin
       LActiveFlux[LActiveCount] := LFullFlux[H];
       LActiveMidFlux[LActiveCount] := LMidFlux[H];
       LActiveHighEnv[LActiveCount] := LHighEnv[H];
+      LActiveHighFlux[LActiveCount] := LHighFlux[H];
+      LActiveRms[LActiveCount] := LFrameRms;
       if (LFlatCount > 0.5) and (LArithSum > 1E-9) then
         LFlatnessVals[LActiveCount] := Clamp01(Exp(LGeoLogSum / LFlatCount) / (LArithSum / LFlatCount))
       else
@@ -710,6 +855,8 @@ begin
   SortDoubles(LActiveFlux, LActiveCount);
   SortDoubles(LActiveMidFlux, LActiveCount);
   SortDoubles(LActiveHighEnv, LActiveCount);
+  SortDoubles(LActiveHighFlux, LActiveCount);
+  SortDoubles(LActiveRms, LActiveCount);
   SortDoubles(LFlatnessVals, LActiveCount);
   if LCrestCount > 0 then
     SortDoubles(LCrestVals, LCrestCount);
@@ -727,10 +874,17 @@ begin
   LP85Mid := Max(1E-6, PercentileSorted(LActiveMidEnv, LActiveCount, 0.85));
   LP30High := PercentileSorted(LActiveHighEnv, LActiveCount, 0.30);
   LP85High := Max(1E-6, PercentileSorted(LActiveHighEnv, LActiveCount, 0.85));
+  LHighFluxP95 := PercentileSorted(LActiveHighFlux, LActiveCount, 0.95);
+  LP15Rms := Max(1E-5, PercentileSorted(LActiveRms, LActiveCount, 0.15));
+  LP95Rms := Max(LP15Rms, PercentileSorted(LActiveRms, LActiveCount, 0.95));
+  LDynDb := 20.0 * Log10(LP95Rms / LP15Rms);
+  Result.DynamicRange01 := Clamp01((LDynDb - 5.0) / 20.0);
+  Result.HarmonicPurity01 := Clamp01(1.0 - (LMedFlatness - 0.10) / 0.42);
 
-  { 6. Grit01: magnitude flatness (distortion fill) + mid-high wall density + crest compression }
+  { 6. Grit01: magnitude flatness (distortion fill) + mid-high wall density (gated by purity) + crest compression }
   LGritFlat := Clamp01((LMedFlatness - 0.26) / 0.36);
-  LGritDens := Clamp01(((LMidRms + LHighMidRms) / LBandTotalRms - 0.24) / 0.34);
+  LGritDens := Clamp01(((LMidRms + LHighMidRms) / LBandTotalRms - 0.24) / 0.34) *
+               (1.0 - 0.72 * Clamp01((Result.HarmonicPurity01 - 0.58) / 0.38));
   LGritComp := Clamp01((3.5 - LMedCrest) / 1.7);
   Result.Grit01 := Clamp01(0.45 * LGritFlat + 0.35 * LGritDens + 0.20 * LGritComp);
 
@@ -828,7 +982,27 @@ begin
   LBrightPresence := Clamp01((Result.Brightness01 - 0.18) / 0.46);
   Result.GuitarFuzz01 := Clamp01(
     (0.42 * LGritTerm + 0.30 * LMidWall + 0.18 * LBrightPresence + 0.10 * Result.CymbalWash01) *
-    (0.38 + 0.62 * LSubPenalty) * LDrivePenalty);
+    (0.38 + 0.62 * LSubPenalty) * LDrivePenalty *
+    (1.0 - 0.76 * Clamp01((Result.HarmonicPurity01 - 0.58) / 0.36)));
+
+  { 11. Universal AttackSoftness01 (bowed/pad vs hammered/plucked) & DrumPresence01
+        (unpitched high-band snare/hat/cymbal bursts + rhythmic sub-kick pulse, attenuated for pure tonal audio) }
+  LSharpness := Clamp01(
+    0.55 * Clamp01((LMidFluxP90 / LMidFluxMed - 1.35) / 2.6) +
+    0.45 * Result.Pluckiness01);
+  Result.AttackSoftness01 := Clamp01(1.0 - LSharpness);
+
+  LHighPerc := Clamp01((LAirRms / LBandTotalRms - 0.008) / 0.065) *
+               Clamp01((LHighFluxP95 - 0.04) / 0.28);
+  LPercDrive := Max(Result.SubBeatDrive01 * 0.85, Result.BassPulse01 * 0.75);
+  LBassTrans := Clamp01((Result.SubWeight01 - 0.22) / 0.34) *
+                Clamp01((Result.Punch01 - 0.14) / 0.38);
+  LPurityDamp := (1.0 - 0.60 * Clamp01((Result.HarmonicPurity01 - 0.58) / 0.36)) *
+                 (1.0 - 0.32 * Clamp01((Result.DynamicRange01 - 0.52) / 0.40));
+  Result.DrumPresence01 := Clamp01(
+    (0.78 * Max(Result.CymbalWash01, LHighPerc) +
+     0.38 * LPercDrive +
+     0.45 * LBassTrans) * LPurityDamp);
 
   Result.Valid := True;
   Result.TimbreFamily := ClassifyAcousticTimbreFamily(Result);
@@ -842,7 +1016,8 @@ var
   I: Integer;
   LW, LSumW: Double;
   LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP: Double;
-  LPluck, LGFuzz, LCym: Double;
+  LPluck, LGFuzz, LCym, LPur, LSoft, LDrums, LDyn: Double;
+  LMaxDrums, LMaxSub: Double;
   LCent, LRoll, LC2, LC4, LCB2: Double;
 begin
   Result := DefaultAcousticProfile;
@@ -851,6 +1026,8 @@ begin
   LB := 0.0; LSub := 0.0; LSpace := 0.0; LWidth := 0.0;
   LGrit := 0.0; LPunch := 0.0; LDrive := 0.0; LBassP := 0.0;
   LPluck := 0.0; LGFuzz := 0.0; LCym := 0.0;
+  LPur := 0.0; LSoft := 0.0; LDrums := 0.0; LDyn := 0.0;
+  LMaxDrums := 0.0; LMaxSub := 0.0;
   LCent := 0.0; LRoll := 0.0; LC2 := 0.0; LC4 := 0.0; LCB2 := 0.0;
 
   for I := 0 to High(AProfiles) do
@@ -873,6 +1050,10 @@ begin
     LPluck := LPluck + AProfiles[I].Pluckiness01 * LW;
     LGFuzz := LGFuzz + AProfiles[I].GuitarFuzz01 * LW;
     LCym := LCym + AProfiles[I].CymbalWash01 * LW;
+    LPur := LPur + AProfiles[I].HarmonicPurity01 * LW;
+    LSoft := LSoft + AProfiles[I].AttackSoftness01 * LW;
+    LDrums := LDrums + AProfiles[I].DrumPresence01 * LW;
+    LDyn := LDyn + AProfiles[I].DynamicRange01 * LW;
     LCent := LCent + AProfiles[I].SpectralCentroidHz * LW;
     LRoll := LRoll + AProfiles[I].Rolloff85Hz * LW;
     LC2 := LC2 + AProfiles[I].EighthCoherence * LW;
@@ -881,10 +1062,25 @@ begin
   end;
 
   if LSumW <= 1E-12 then Exit;
+  { Preserve drum kit and sub-bass groove presence when a track opens with a quiet
+    ambient intro window followed by a full groove window (share >= 25%). }
+  for I := 0 to High(AProfiles) do
+  begin
+    if not AProfiles[I].Valid then Continue;
+    if I <= High(AWeights) then LW := AWeights[I] else LW := 1.0;
+    if (LW > 0.0) and ((LW / LSumW) >= 0.25) then
+    begin
+      if AProfiles[I].DrumPresence01 > LMaxDrums then
+        LMaxDrums := AProfiles[I].DrumPresence01;
+      if AProfiles[I].SubWeight01 > LMaxSub then
+        LMaxSub := AProfiles[I].SubWeight01;
+    end;
+  end;
+
   Result.Valid := True;
   Result.Version := AcousticProfileVersion;
   Result.Brightness01 := Clamp01(LB / LSumW);
-  Result.SubWeight01 := Clamp01(LSub / LSumW);
+  Result.SubWeight01 := Clamp01(Max(LSub / LSumW, 0.65 * (LSub / LSumW) + 0.35 * LMaxSub));
   Result.SpaceTail01 := Clamp01(LSpace / LSumW);
   Result.StereoWidth01 := Clamp01(LWidth / LSumW);
   Result.Grit01 := Clamp01(LGrit / LSumW);
@@ -894,6 +1090,10 @@ begin
   Result.Pluckiness01 := Clamp01(LPluck / LSumW);
   Result.GuitarFuzz01 := Clamp01(LGFuzz / LSumW);
   Result.CymbalWash01 := Clamp01(LCym / LSumW);
+  Result.HarmonicPurity01 := Clamp01(LPur / LSumW);
+  Result.AttackSoftness01 := Clamp01(LSoft / LSumW);
+  Result.DrumPresence01 := Clamp01(Max(LDrums / LSumW, 0.60 * (LDrums / LSumW) + 0.40 * LMaxDrums));
+  Result.DynamicRange01 := Clamp01(LDyn / LSumW);
   Result.SpectralCentroidHz := LCent / LSumW;
   Result.Rolloff85Hz := LRoll / LSumW;
   Result.EighthCoherence := LC2 / LSumW;
@@ -934,7 +1134,7 @@ begin
     LDrive := 'open sustained pulse';
   end;
 
-  Result := Format('%s | %s | %s | %s (B:%d%% Sub:%d%% Sp:%d%% Grit:%d%% Plk:%d%% Gtr:%d%% Cym:%d%% Drive:%d%%)',
+  Result := Format('%s | %s | %s | %s (B:%d%% Sub:%d%% Sp:%d%% Grit:%d%% Plk:%d%% Gtr:%d%% Cym:%d%% Pur:%d%% Soft:%d%% Dr:%d%% Dyn:%d%% Drive:%d%%)',
     [AcousticTimbreFamilyLabel(AProfile.TimbreFamily), LTone, LSpace, LDrive,
      Round(AProfile.Brightness01 * 100),
      Round(AProfile.SubWeight01 * 100),
@@ -943,6 +1143,10 @@ begin
      Round(AProfile.Pluckiness01 * 100),
      Round(AProfile.GuitarFuzz01 * 100),
      Round(AProfile.CymbalWash01 * 100),
+     Round(AProfile.HarmonicPurity01 * 100),
+     Round(AProfile.AttackSoftness01 * 100),
+     Round(AProfile.DrumPresence01 * 100),
+     Round(AProfile.DynamicRange01 * 100),
      Round(AProfile.SubBeatDrive01 * 100)]);
 end;
 

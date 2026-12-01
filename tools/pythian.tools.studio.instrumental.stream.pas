@@ -27,7 +27,8 @@ unit pythian.tools.studio.instrumental.stream;
 
 interface
 uses fpjson, pythian.progress, pythian.music.form, pythian.music.sound, pythian.instrument.recipe,
-  pythian.acoustic.profile, pythian.wfc.production, pythian.wfc.phrase,
+  pythian.acoustic.profile, pythian.wfc.style.learner,
+  pythian.wfc.production, pythian.wfc.phrase,
   pythian.wfc.layers, pythian.wfc.voices, pythian.wfc.instrumental.stream,
   wfc_sequence, wfc_music_voices_graph,
   pythian.wfc.instrumental, pythian.wfc.percussion,
@@ -62,9 +63,12 @@ type
     { Opt-in Linked Multi-Graph WFC Production (Graph 2), Phrase (Graph 3) & DSP Profile }
     EnableProductionGraph: Boolean;
     AcousticProfile: TAcousticProfile;
+    LearnedProduction: TLearnedProductionCorpus;
+    LearnedMotifs: TLearnedMotifBank;
     ProductionPins: TProductionBarPins;
     PhrasePins: TPhrasePins;
     InstrumentSelection: TJSONObject;
+    StyleBlendReceipt: TJSONObject;
   end;
 
 { Borrows explicit musical providers, instruments and percussion models. The ordinary
@@ -84,6 +88,7 @@ uses SysUtils, pythian.audio, pythian.bus, pythian.time, pythian.music.controls,
   pythian.tools.studio.form,
   pythian.tools.studio.material.reference, pythian.tools.studio.decisions,
   pythian.tools.studio.instrumental.settings, pythian.tools.studio.sounds,
+  pythian.tools.studio.style.json,
   pythian.tools.studio.style.candidate;
 
 function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
@@ -122,7 +127,8 @@ var
   LProdPlan: TProductionPlan;
   LPhrasePlan: TPhrasePlan;
   LProdJson, LBarJson, LPhraseJson, LPhraseCellJson: TJSONObject;
-  LBarsArr, LPhrasesArr: TJSONArray;
+  LBarsArr, LPhrasesArr, LMotifPrevArr: TJSONArray;
+  LActiveStyleGraph: TLearnedStyleGraph;
   LFramesPerBar: Int64;
 begin
   Result := nil;
@@ -170,6 +176,8 @@ begin
     LOptions.ContextBinding := AMaterial.ContextBinding;
     LOptions.EnableProductionGraph := AMaterial.EnableProductionGraph;
     LOptions.AcousticProfile := AMaterial.AcousticProfile;
+    LOptions.LearnedProduction := CopyLearnedProductionCorpus(AMaterial.LearnedProduction);
+    LOptions.LearnedMotifs := CopyLearnedMotifBank(AMaterial.LearnedMotifs);
     LOptions.ProductionPins := Copy(AMaterial.ProductionPins);
     LOptions.PhrasePins := Copy(AMaterial.PhrasePins);
     LExpression := nil;
@@ -283,6 +291,18 @@ begin
         'origin', 'Experimental brightness/dynamics mapping']));
     if AMaterial.InstrumentSelection <> nil then
       LMeta.Add('instrument_selection', AMaterial.InstrumentSelection.Clone);
+    if AMaterial.StyleBlendReceipt <> nil then
+      LMeta.Add('style_blend', AMaterial.StyleBlendReceipt.Clone);
+    LActiveStyleGraph := DefaultLearnedStyleGraph;
+    LActiveStyleGraph.Profile := AMaterial.AcousticProfile;
+    LActiveStyleGraph.ProductionCorpus := CopyLearnedProductionCorpus(AMaterial.LearnedProduction);
+    LActiveStyleGraph.MotifBank := CopyLearnedMotifBank(AMaterial.LearnedMotifs);
+    LActiveStyleGraph.Valid := LActiveStyleGraph.ProductionCorpus.Valid or
+      LActiveStyleGraph.MotifBank.Valid or LActiveStyleGraph.Profile.Valid;
+    LActiveStyleGraph.DonorLabel := LActiveStyleGraph.ProductionCorpus.OriginSummary;
+    if LActiveStyleGraph.DonorLabel = '' then LActiveStyleGraph.DonorLabel := LActiveStyleGraph.MotifBank.OriginSummary;
+    if LActiveStyleGraph.Valid then
+      LMeta.Add('learned_style', EncodeLearnedStyleGraph(LActiveStyleGraph));
     LProviders := TJSONArray.Create;
     LMeta.Add('roles', LProviders);
     LModelNames := TJSONArray.Create;
@@ -397,6 +417,10 @@ begin
       LProdJson.Add('seed', Int64(LProdPlan.Seed));
       LProdJson.Add('arc_summary', LProdPlan.ArcSummary);
       LProdJson.Add('texture_summary', LProdPlan.TextureSummary);
+      LProdJson.Add('learned_from_corpus', LProdPlan.LearnedFromCorpus);
+      LProdJson.Add('learned_bar_count', LProdPlan.LearnedBarCount);
+      LProdJson.Add('donor_summary', LProdPlan.DonorSummary);
+      LProdJson.Add('learned_summary', LProdPlan.LearnedSummary);
       LBarsArr := TJSONArray.Create;
       for I := 0 to High(LProdPlan.Bars) do
       begin
@@ -441,6 +465,14 @@ begin
       LPhraseJson.Add('seed', Int64(LPhrasePlan.Seed));
       LPhraseJson.Add('role_summary', LPhrasePlan.RoleSummary);
       LPhraseJson.Add('density_summary', LPhrasePlan.DensitySummary);
+      LPhraseJson.Add('learned_from_corpus', LPhrasePlan.LearnedFromCorpus);
+      LPhraseJson.Add('mined_motif_count', LPhrasePlan.MinedMotifCount);
+      LPhraseJson.Add('donor_summary', LPhrasePlan.DonorSummary);
+      LPhraseJson.Add('learned_summary', LPhrasePlan.LearnedSummary);
+      LMotifPrevArr := TJSONArray.Create;
+      for I := 0 to High(LOptions.LearnedMotifs.Motifs) do
+        LMotifPrevArr.Add(SummarizeMotifItem(LOptions.LearnedMotifs.Motifs[I]));
+      LPhraseJson.Add('motifs_preview', LMotifPrevArr);
       LPhrasesArr := TJSONArray.Create;
       for I := 0 to High(LPhrasePlan.Phrases) do
       begin
@@ -547,6 +579,8 @@ begin
       if LMeta.Find('sections') <> nil then Result.Add('sections', LMeta.Arrays['sections'].Clone);
       if LMeta.Find('acoustic_profile') <> nil then Result.Add('acoustic_profile', LMeta.Objects['acoustic_profile'].Clone);
       if LMeta.Find('instrument_selection') <> nil then Result.Add('instrument_selection', LMeta.Objects['instrument_selection'].Clone);
+      if LMeta.Find('style_blend') <> nil then Result.Add('style_blend', LMeta.Objects['style_blend'].Clone);
+      if LMeta.Find('learned_style') <> nil then Result.Add('learned_style', LMeta.Objects['learned_style'].Clone);
       if LMeta.Find('production_graph') <> nil then Result.Add('production_graph', LMeta.Objects['production_graph'].Clone);
       if LMeta.Find('phrase_graph') <> nil then Result.Add('phrase_graph', LMeta.Objects['phrase_graph'].Clone);
       if ALearning <> nil then Result.Add('playlist_learning', ALearning.Clone);

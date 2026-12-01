@@ -160,14 +160,15 @@ var
   I: Integer;
   LKey: String;
   LArr: TJSONArray;
-  LRow, LAc: TJSONObject;
+  LRow, LAc, LBlendObj: TJSONObject;
   LFamily: TAcousticTimbreFamily;
+  LJobId: String;
 begin
   Need((AObj <> nil) and (AObj.JSONType = jtObject), 'Multi-graph overrides must be an object');
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|') > 0,
+    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
   end;
   if AObj.Find('production_pins') <> nil then
@@ -218,10 +219,39 @@ begin
       else
       begin
         Need(Pos('|' + LKey + '|',
-          '|brightness|sub_weight|space_tail|stereo_width|grit|punch|sub_beat_drive|bass_pulse|pluckiness|guitar_fuzz|cymbal_wash|') > 0,
+          '|brightness|sub_weight|space_tail|stereo_width|grit|punch|sub_beat_drive|bass_pulse|pluckiness|guitar_fuzz|cymbal_wash|harmonic_purity|attack_softness|drum_presence|dynamic_range|') > 0,
           'Unsupported acoustic override key: ' + LKey);
         Number(LAc, LKey, 0, 100);
       end;
+    end;
+  end;
+  if AObj.Find('style_blend') <> nil then
+  begin
+    Need(AObj.Find('style_blend').JSONType = jtObject, 'style_blend must be an object');
+    LBlendObj := AObj.Objects['style_blend'];
+    for I := 0 to LBlendObj.Count - 1 do
+    begin
+      LKey := LBlendObj.Names[I];
+      Need(Pos('|' + LKey + '|', '|apply_timbre|donors|') > 0,
+        'Unsupported style_blend key: ' + LKey);
+    end;
+    if LBlendObj.Find('apply_timbre') <> nil then
+      Need(LBlendObj.Find('apply_timbre').JSONType = jtBoolean, 'style_blend.apply_timbre must be boolean');
+    Need((LBlendObj.Find('donors') <> nil) and (LBlendObj.Find('donors').JSONType = jtArray),
+      'style_blend requires a donors array');
+    LArr := LBlendObj.Arrays['donors'];
+    Need((LArr.Count >= 1) and (LArr.Count <= 6), 'style_blend supports 1..6 style donors');
+    for I := 0 to LArr.Count - 1 do
+    begin
+      Need(LArr[I].JSONType = jtObject, 'style_blend donor must be an object');
+      LRow := LArr.Objects[I];
+      Need((LRow.Find('job_id') <> nil) and (LRow.Find('job_id').JSONType = jtString),
+        'style_blend donor requires job_id');
+      LJobId := Trim(LRow.Strings['job_id']);
+      Need((Length(LJobId) >= 4) and (Length(LJobId) <= 128) and
+           (Pos('..', LJobId) = 0) and (Pos('/', LJobId) = 0) and (Pos('\', LJobId) = 0),
+        'Invalid style_blend donor job_id');
+      Number(LRow, 'weight', 1, 100);
     end;
   end;
 end;

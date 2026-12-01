@@ -32,7 +32,8 @@ interface
 uses
   SysUtils,
   wfc,
-  pythian.acoustic.profile;
+  pythian.acoustic.profile,
+  pythian.wfc.style.learner;
 
 const
   WfcProductionPlanVersion = 1;
@@ -62,7 +63,8 @@ type
     pasEighthChime,
     pasSixteenthUp,
     pasSixteenthUpDown,
-    pasGatedPad
+    pasGatedPad,
+    pasArpeggioFlow
   );
 
   TProductionGuitarStyle = (
@@ -87,7 +89,9 @@ type
     ptkPalmChug,
     ptkStrumGroove,
     ptkHalfTimeHeavy,
-    ptkBluesPocket
+    ptkBluesPocket,
+    ptkChamberPoly,
+    ptkArpeggioFlow
   );
 
   TProductionBarPin = record
@@ -130,6 +134,10 @@ type
     Bars: TProductionBarPlans;
     ArcSummary: String;
     TextureSummary: String;
+    LearnedFromCorpus: Boolean;
+    LearnedBarCount: Integer;
+    DonorSummary: String;
+    LearnedSummary: String;
   end;
 
 function ProductionArcToken(const AArc: TProductionArcKind): String;
@@ -142,12 +150,17 @@ function TryParseProductionTextureToken(const AToken: String; out ATexture: TPro
 function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
 
 { Solves the 2-pass bar-level WFC production graph deterministically for
-  ABarCount bars, shaped by AProfile and seeded from ASeed. Portable native + pas2js. }
+  ABarCount bars, shaped by AProfile and optional corpus-learned/blended grammar
+  ALearned, seeded from ASeed. Portable native + pas2js. }
 function SolveWfcProductionPlan(const ABarCount: Integer;
   const AProfile: TAcousticProfile; const ASeed: TGraphSeed): TProductionPlan; overload;
 function SolveWfcProductionPlan(const ABarCount: Integer;
   const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
   const APins: TProductionBarPins): TProductionPlan; overload;
+function SolveWfcProductionPlan(const ABarCount: Integer;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
+  const APins: TProductionBarPins;
+  const ALearned: TLearnedProductionCorpus): TProductionPlan; overload;
 
 implementation
 
@@ -163,7 +176,7 @@ const
     'tex_open_wash', 'tex_warm_pocket', 'tex_eighth_drive', 'tex_octave_pump',
     'tex_chime_eighth', 'tex_arp16_up', 'tex_arp16_updown', 'tex_gated_pulse',
     'tex_power_riff', 'tex_palm_chug', 'tex_strum_groove', 'tex_halftime_heavy',
-    'tex_blues_pocket'
+    'tex_blues_pocket', 'tex_chamber_poly', 'tex_arpeggio_flow'
   );
 
 function ProductionArcToken(const AArc: TProductionArcKind): String;
@@ -194,6 +207,7 @@ begin
     pasSixteenthUp:     Result := '16th-up';
     pasSixteenthUpDown: Result := '16th-updown';
     pasGatedPad:        Result := 'gated-pad';
+    pasArpeggioFlow:    Result := 'arpeggio-flow';
   end;
 end;
 
@@ -384,18 +398,57 @@ begin
       ABar.ArpStyle := pasOff;
       ABar.GuitarStyle := pgsBluesComp;
     end;
+    ptkChamberPoly:
+    begin
+      ABar.BassStyle := pbsSustain;
+      ABar.ArpStyle := pasOff;
+      ABar.GuitarStyle := pgsNone;
+    end;
+    ptkArpeggioFlow:
+    begin
+      ABar.BassStyle := pbsSustain;
+      ABar.ArpStyle := pasArpeggioFlow;
+      ABar.GuitarStyle := pgsNone;
+    end;
+  end;
+
+  { Honor measured physical DrumPresence01 & DynamicRange01: drumless recordings
+    get zero drum density, and expressive dynamic corpora expand pp..ff contrast. }
+  if AProfile.Valid then
+  begin
+    if AProfile.DrumPresence01 < 0.20 then
+      ABar.DrumDensityPercent := 0
+    else if AProfile.DrumPresence01 < 0.32 then
+      ABar.DrumDensityPercent := Round(ABar.DrumDensityPercent * (0.45 + AProfile.DrumPresence01));
+    if AProfile.DynamicRange01 >= 0.35 then
+    begin
+      case ABar.Arc of
+        pakDrop:    ABar.DynamicPercent := Max(56, ABar.DynamicPercent - Round(AProfile.DynamicRange01 * 18.0));
+        pakIntro:   ABar.DynamicPercent := Max(64, ABar.DynamicPercent - Round(AProfile.DynamicRange01 * 12.0));
+        pakResolve: ABar.DynamicPercent := Max(68, ABar.DynamicPercent - Round(AProfile.DynamicRange01 * 10.0));
+        pakPeak:    ABar.DynamicPercent := Min(122, ABar.DynamicPercent + Round(AProfile.DynamicRange01 * 10.0));
+      end;
+    end;
   end;
 end;
 
 function SolveWfcProductionPlan(const ABarCount: Integer;
   const AProfile: TAcousticProfile; const ASeed: TGraphSeed): TProductionPlan;
 begin
-  Result := SolveWfcProductionPlan(ABarCount, AProfile, ASeed, nil);
+  Result := SolveWfcProductionPlan(ABarCount, AProfile, ASeed, nil, DefaultLearnedProductionCorpus);
 end;
 
 function SolveWfcProductionPlan(const ABarCount: Integer;
   const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
   const APins: TProductionBarPins): TProductionPlan;
+begin
+  Result := SolveWfcProductionPlan(ABarCount, AProfile, ASeed, APins, DefaultLearnedProductionCorpus);
+end;
+
+function SolveWfcProductionPlan(const ABarCount: Integer;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
+  const APins: TProductionBarPins;
+  const ALearned: TLearnedProductionCorpus): TProductionPlan;
 var
   LBars, X, LDropBar, LPeakBar, I: Integer;
   LGraph: TGraph;
@@ -404,9 +457,10 @@ var
   LPass0, LPass1: TGraphValues;
   LAllowArp16, LAllowOctave, LAllowDrive, LAllowGated, LAllowChime: Boolean;
   LAllowPowerRiff, LAllowPalmChug, LAllowStrum, LAllowHalfTime, LAllowBluesPocket: Boolean;
-  LIsRock, LIsSpaciousBlues, LIsCleanPluck: Boolean;
-  LWOpen, LWWarm, LWDrive, LWOct, LWChime, LWArpUp, LWArpUD, LWGated: Integer;
-  LWPowerRiff, LWPalmChug, LWStrum, LWHalfTime, LWBluesPocket: Integer;
+  LAllowChamberPoly, LAllowArpFlow: Boolean;
+  LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAcoustic, LUseCorpus: Boolean;
+  LArcW: array[TProductionArcKind] of Integer;
+  LTexW: array[TProductionTextureKind] of Integer;
   LAllowedTex, LAllTex, LAllArcs: TGraphValues;
   LSeenTex: array[TProductionTextureKind] of Boolean;
   LPinArc, LPinTex: array of String;
@@ -428,10 +482,58 @@ var
     ADst[N] := ATok;
   end;
 
+  function LearnedArcNeighbors(const AArc: TProductionArcKind; const AOutgoing: Boolean): TGraphValues;
+  var
+    Other: TProductionArcKind;
+    LP: Double;
+  begin
+    Result := nil;
+    for Other := Low(TProductionArcKind) to High(TProductionArcKind) do
+    begin
+      if AOutgoing then LP := ALearned.ArcTrans[Ord(AArc), Ord(Other)]
+      else LP := ALearned.ArcTrans[Ord(Other), Ord(AArc)];
+      if LP >= 0.03 then
+        AddTex(Result, CArcTokens[Other]);
+    end;
+    if Length(Result) = 0 then
+      Result := Copy(LAllArcs);
+  end;
+
+  function LearnedTexArcs(const ATex: TProductionTextureKind): TGraphValues;
+  var
+    A: TProductionArcKind;
+  begin
+    Result := nil;
+    for A := Low(TProductionArcKind) to High(TProductionArcKind) do
+      if ALearned.ArcTexCooccur[Ord(A), Ord(ATex)] >= 0.03 then
+        AddTex(Result, CArcTokens[A]);
+    if Length(Result) = 0 then
+      Result := Copy(LAllArcs);
+  end;
+
+  function LearnedTexNeighbors(const ATex: TProductionTextureKind; const AOutgoing: Boolean): TGraphValues;
+  var
+    Other: TProductionTextureKind;
+    LP: Double;
+  begin
+    Result := nil;
+    for Other := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+    begin
+      if AOutgoing then LP := ALearned.TexTrans[Ord(ATex), Ord(Other)]
+      else LP := ALearned.TexTrans[Ord(Other), Ord(ATex)];
+      if LP >= 0.03 then
+        AddTex(Result, CTextureTokens[Other]);
+    end;
+    if Length(Result) = 0 then
+      Result := Copy(LAllowedTex);
+  end;
+
   function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones, ARelaxRules: Boolean): TGraph;
   var
     G: TGraph;
     Idx: Integer;
+    A: TProductionArcKind;
+    T: TProductionTextureKind;
   begin
     G := TGraph.Create;
     try
@@ -442,39 +544,40 @@ var
 
       // =======================================================================
       // PASS 0: MACRO_ARC (Bar-by-bar musical arrangement & dynamic contour)
-      // Note: in vendor/wfc/src/wfc.pas, A.NewRule([gdWest], [B]) allows A->B
-      // moving left-to-right (+X) and A.NewRule([gdEast], [B]) allows B->A.
       // =======================================================================
       G.CurrentPass := 'macro_arc';
       G.PassMode := gpmOverlay;
 
       if ARelaxRules then
       begin
-        G.AddValue('arc_intro', 2).NewRule([gdWest, gdEast], LAllArcs);
-        G.AddValue('arc_pulse', 6).NewRule([gdWest, gdEast], LAllArcs);
-        G.AddValue('arc_lift', 5).NewRule([gdWest, gdEast], LAllArcs);
-        G.AddValue('arc_peak', 6).NewRule([gdWest, gdEast], LAllArcs);
-        G.AddValue('arc_drop', 3).NewRule([gdWest, gdEast], LAllArcs);
-        G.AddValue('arc_resolve', 2).NewRule([gdWest, gdEast], LAllArcs);
+        for A := Low(TProductionArcKind) to High(TProductionArcKind) do
+          G.AddValue(CArcTokens[A], LArcW[A]).NewRule([gdWest, gdEast], LAllArcs);
+      end
+      else if LUseCorpus then
+      begin
+        for A := Low(TProductionArcKind) to High(TProductionArcKind) do
+          G.AddValue(CArcTokens[A], LArcW[A])
+            .NewRule([gdWest], LearnedArcNeighbors(A, True))
+            .NewRule([gdEast], LearnedArcNeighbors(A, False));
       end
       else
       begin
-        G.AddValue('arc_intro', 2)
+        G.AddValue('arc_intro', LArcW[pakIntro])
           .NewRule([gdWest], ['arc_intro', 'arc_pulse', 'arc_lift'])
           .NewRule([gdEast], ['arc_intro', 'arc_resolve']);
-        G.AddValue('arc_pulse', 6)
+        G.AddValue('arc_pulse', LArcW[pakPulse])
           .NewRule([gdWest], ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
           .NewRule([gdEast], ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve']);
-        G.AddValue('arc_lift', 5)
+        G.AddValue('arc_lift', LArcW[pakLift])
           .NewRule([gdWest], ['arc_lift', 'arc_peak', 'arc_pulse'])
           .NewRule([gdEast], ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_drop']);
-        G.AddValue('arc_peak', 6)
+        G.AddValue('arc_peak', LArcW[pakPeak])
           .NewRule([gdWest], ['arc_peak', 'arc_drop', 'arc_pulse', 'arc_resolve'])
           .NewRule([gdEast], ['arc_pulse', 'arc_lift', 'arc_peak']);
-        G.AddValue('arc_drop', 3)
+        G.AddValue('arc_drop', LArcW[pakDrop])
           .NewRule([gdWest], ['arc_drop', 'arc_lift', 'arc_pulse', 'arc_resolve'])
           .NewRule([gdEast], ['arc_pulse', 'arc_peak', 'arc_drop']);
-        G.AddValue('arc_resolve', 2)
+        G.AddValue('arc_resolve', LArcW[pakResolve])
           .NewRule([gdWest], ['arc_resolve', 'arc_intro', 'arc_pulse'])
           .NewRule([gdEast], ['arc_pulse', 'arc_peak', 'arc_drop', 'arc_resolve']);
       end;
@@ -484,9 +587,6 @@ var
 
       if AForceMilestones and (LBars >= 6) then
       begin
-        { Section-aware bar domains prevent 1-bar energy whiplash and sculpt a
-          real musical macro form: intro/groove -> build/peak -> atmospheric
-          mid-track breakdown -> soaring lift/climax -> resolving cadence. }
         LDropBar := LBars div 2;
         LPeakBar := Max(LDropBar + 2, (LBars * 3) div 4);
         for Idx := 0 to LBars - 1 do
@@ -512,93 +612,103 @@ var
           G.SetAllowedValues(Idx, 0, 0, [LPinArc[Idx]]);
 
       // =======================================================================
-      // PASS 1: TEXTURE (Sub-beat articulation, guitar riff & arpeggio matrix)
-      // Cross-pass constrained by Pass 0 ('macro_arc') + source TAcousticProfile
+      // PASS 1: TEXTURE (Data-First Corpus Grammar or Physical Acoustic Priors)
       // =======================================================================
       G.SwitchToPass('texture');
       G.PassMode := gpmOverlay;
 
       if ARelaxRules then
       begin
-        G.AddValue('tex_open_wash', LWOpen).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_warm_pocket', LWWarm).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_eighth_drive', LWDrive).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_octave_pump', LWOct).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_chime_eighth', LWChime).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_arp16_up', LWArpUp).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_arp16_updown', LWArpUD).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_gated_pulse', LWGated).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_power_riff', LWPowerRiff).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_palm_chug', LWPalmChug).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_strum_groove', LWStrum).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_halftime_heavy', LWHalfTime).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
-        G.AddValue('tex_blues_pocket', LWBluesPocket).RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs).NewRule([gdEast, gdWest], LAllTex);
+        for T := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+          G.AddValue(CTextureTokens[T], LTexW[T])
+            .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs)
+            .NewRule([gdEast, gdWest], LAllTex);
+      end
+      else if LUseCorpus then
+      begin
+        { Data-First Corpus WFC: cross-pass (macro_arc -> texture) co-occurrence
+          and neighbor transitions come directly from the mined / blended corpus! }
+        for T := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+          G.AddValue(CTextureTokens[T], LTexW[T])
+            .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LearnedTexArcs(T))
+            .NewRule([gdWest], LearnedTexNeighbors(T, True))
+            .NewRule([gdEast], LearnedTexNeighbors(T, False));
       end
       else
       begin
-        G.AddValue('tex_open_wash', LWOpen)
+        G.AddValue('tex_open_wash', LTexW[ptkOpenWash])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_intro', 'arc_drop', 'arc_resolve'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_warm_pocket', LWWarm)
+        G.AddValue('tex_warm_pocket', LTexW[ptkWarmPocket])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_eighth_drive', LWDrive)
+        G.AddValue('tex_eighth_drive', LTexW[ptkEighthDrive])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_pulse', 'arc_lift', 'arc_peak'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_octave_pump', LWOct)
+        G.AddValue('tex_octave_pump', LTexW[ptkOctavePump])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_pulse', 'arc_lift', 'arc_peak'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_chime_eighth', LWChime)
+        G.AddValue('tex_chime_eighth', LTexW[ptkChimeEighth])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_arp16_up', LWArpUp)
+        G.AddValue('tex_arp16_up', LTexW[ptkArp16Up])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_pulse', 'arc_lift', 'arc_peak'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_arp16_updown', LWArpUD)
+        G.AddValue('tex_arp16_updown', LTexW[ptkArp16UpDown])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_lift', 'arc_peak'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_gated_pulse', LWGated)
+        G.AddValue('tex_gated_pulse', LTexW[ptkGatedPulse])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_pulse', 'arc_lift', 'arc_peak'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_power_riff', LWPowerRiff)
+        G.AddValue('tex_power_riff', LTexW[ptkPowerRiff])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_pulse', 'arc_lift', 'arc_peak'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_palm_chug', LWPalmChug)
+        G.AddValue('tex_palm_chug', LTexW[ptkPalmChug])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_pulse', 'arc_lift', 'arc_peak'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_strum_groove', LWStrum)
+        G.AddValue('tex_strum_groove', LTexW[ptkStrumGroove])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_halftime_heavy', LWHalfTime)
+        G.AddValue('tex_halftime_heavy', LTexW[ptkHalfTimeHeavy])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
           .NewRule([gdEast, gdWest], LAllowedTex);
 
-        G.AddValue('tex_blues_pocket', LWBluesPocket)
+        G.AddValue('tex_blues_pocket', LTexW[ptkBluesPocket])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_chamber_poly', LTexW[ptkChamberPoly])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_arpeggio_flow', LTexW[ptkArpeggioFlow])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
           .NewRule([gdEast, gdWest], LAllowedTex);
       end;
 
@@ -629,145 +739,30 @@ begin
   Result.GraphShape := Format('%dx1 (%d-pass WFC: macro_arc -> texture)',
     [LBars, WfcProductionPassCount]);
 
-  { Derive style-generalized Pass 1 domain admission and weights strictly from
-    measured physical acoustics (zero genre-name overfitting). }
-  LIsRock := AProfile.Valid and (AProfile.TimbreFamily = atfRockGuitar);
-  LIsSpaciousBlues := LIsRock and (AProfile.Grit01 < 0.40) and (AProfile.SpaceTail01 >= 0.50) and
-    (AProfile.SubBeatDrive01 < 0.25) and (AProfile.Punch01 < 0.42);
-  LIsCleanPluck := AProfile.Valid and (AProfile.TimbreFamily = atfCleanPlucked);
-  LAllowPowerRiff := False;
-  LAllowPalmChug := False;
-  LAllowStrum := False;
-  LAllowHalfTime := False;
-  LAllowBluesPocket := False;
-  LWPowerRiff := 2;
-  LWPalmChug := 2;
-  LWStrum := 2;
-  LWHalfTime := 2;
-  LWBluesPocket := 2;
-
-  if AProfile.Valid then
+  LUseCorpus := ALearned.Valid and (ALearned.SourceBarCount >= 2);
+  Result.LearnedFromCorpus := LUseCorpus;
+  if LUseCorpus then
   begin
-    if LIsSpaciousBlues then
-    begin
-      { Spacious Blues-Psych / Atmospheric Desert Rock: favor open swung blues
-        comping and half-time groove over relentless palm-muted metal chugs. }
-      LAllowBluesPocket := True;
-      LAllowHalfTime := True;
-      LAllowPowerRiff := True;
-      LAllowStrum := True;
-      LAllowPalmChug := False;
-      LAllowDrive := False;
-      LAllowArp16 := False;
-      LAllowOctave := False;
-      LAllowGated := False;
-      LAllowChime := False;
-
-      LWOpen := 6 + Round(AProfile.SpaceTail01 * 5.0);
-      LWWarm := 4;
-      LWDrive := 1;
-      LWOct := 1;
-      LWChime := 1;
-      LWArpUp := 1;
-      LWArpUD := 1;
-      LWGated := 1;
-      LWBluesPocket := 16 + Round(AProfile.SpaceTail01 * 10.0);
-      LWHalfTime := 8 + Round((1.0 - AProfile.Punch01) * 5.0);
-      LWPowerRiff := 4 + Round(AProfile.GuitarFuzz01 * 4.0);
-      LWPalmChug := 1;
-      LWStrum := 5 + Round(AProfile.Pluckiness01 * 4.0);
-    end
-    else if LIsRock then
-    begin
-      { Heavy Rock / Stoner / Doom Fuzz Guitar Band: crushing power riffs, half-time
-        stomps and soulful blues-pocket breathing; admit tight palm-muted chugs only
-        when the recording shows fast driving pulse (BassPulse >= 30% or Drive >= 25%). }
-      LAllowPowerRiff := True;
-      LAllowPalmChug := (AProfile.BassPulse01 >= 0.30) or (AProfile.SubBeatDrive01 >= 0.25);
-      LAllowHalfTime := True;
-      LAllowBluesPocket := (AProfile.SpaceTail01 >= 0.42) or (AProfile.SubBeatDrive01 < 0.25);
-      LAllowStrum := (AProfile.Pluckiness01 >= 0.30) and (AProfile.GuitarFuzz01 < 0.45);
-      LAllowDrive := (AProfile.BassPulse01 >= 0.25) or (AProfile.SubBeatDrive01 >= 0.25);
-      LAllowArp16 := False;
-      LAllowOctave := False;
-      LAllowGated := False;
-      LAllowChime := False;
-
-      LWOpen := 4 + Round(AProfile.SpaceTail01 * 4.0);
-      LWWarm := 2;
-      LWDrive := 3 + Round(AProfile.BassPulse01 * 5.0);
-      LWOct := 1;
-      LWChime := 1;
-      LWArpUp := 1;
-      LWArpUD := 1;
-      LWGated := 1;
-      LWPowerRiff := 12 + Round(AProfile.GuitarFuzz01 * 10.0 + AProfile.Grit01 * 4.0);
-      LWPalmChug := 6 + Round(AProfile.BassPulse01 * 8.0 + AProfile.SubBeatDrive01 * 6.0);
-      LWStrum := 4 + Round(AProfile.Pluckiness01 * 6.0);
-      LWHalfTime := 10 + Round(AProfile.GuitarFuzz01 * 6.0 + (1.0 - AProfile.SubBeatDrive01) * 6.0);
-      LWBluesPocket := 8 + Round(AProfile.SpaceTail01 * 6.0);
-    end
-    else if LIsCleanPluck then
-    begin
-      { Clean Plucked / Indie / Acoustic Keys: natural strum grooves, warm pocket
-        and gentle 8th chime without synthetic 16th EDM arps or heavy fuzz riffs. }
-      LAllowStrum := True;
-      LAllowDrive := (AProfile.BassPulse01 >= 0.28) or (AProfile.Punch01 >= 0.32);
-      LAllowChime := (AProfile.Brightness01 >= 0.16) or (AProfile.SpaceTail01 >= 0.45);
-      LAllowArp16 := False;
-      LAllowOctave := False;
-      LAllowGated := False;
-
-      LWOpen := 4 + Round(AProfile.SpaceTail01 * 5.0);
-      LWWarm := 7 + Round((1.0 - AProfile.SubBeatDrive01) * 5.0);
-      LWDrive := 3 + Round(AProfile.BassPulse01 * 5.0);
-      LWOct := 1;
-      LWChime := 5 + Round(AProfile.Brightness01 * 5.0 + AProfile.SpaceTail01 * 3.0);
-      LWArpUp := 1;
-      LWArpUD := 1;
-      LWGated := 1;
-      LWStrum := 10 + Round(AProfile.Pluckiness01 * 10.0);
-    end
-    else
-    begin
-      { Electronic / Synth & Ambient / Wash: preserve full sub-beat arp, octave
-        pump, gated pad and lush wash matrix. }
-      LAllowArp16 := (AProfile.PulseSubdivision = 4) or (AProfile.SubBeatDrive01 >= 0.42);
-      LAllowDrive := (AProfile.BassPulse01 >= 0.25) or (AProfile.Punch01 >= 0.32) or
-                     (AProfile.Grit01 >= 0.30) or (AProfile.SubBeatDrive01 >= 0.35);
-      LAllowOctave := (AProfile.SubWeight01 >= 0.48) and (AProfile.BassPulse01 >= 0.45) and
-                      (AProfile.SubBeatDrive01 >= 0.40);
-      LAllowGated := (AProfile.SpaceTail01 >= 0.50) and
-                     ((AProfile.BassPulse01 >= 0.35) or (AProfile.SubBeatDrive01 >= 0.35));
-      LAllowChime := ((AProfile.Brightness01 >= 0.22) or (AProfile.SpaceTail01 >= 0.52)) and
-                     ((AProfile.Grit01 < 0.30) or (AProfile.SubBeatDrive01 >= 0.25));
-
-      LWOpen  := 4 + Round(AProfile.SpaceTail01 * 5.0);
-      LWWarm  := 2 + Round((1.0 - AProfile.SubBeatDrive01) * 9.0);
-      LWDrive := 2 + Round(AProfile.BassPulse01 * 7.0 + AProfile.Grit01 * 7.0);
-      LWOct   := 2 + Round(AProfile.SubWeight01 * 5.0 + AProfile.BassPulse01 * 6.0);
-      LWChime := 1 + Round((1.0 - AProfile.SubBeatDrive01) * (AProfile.SpaceTail01 * 4.0 + AProfile.Brightness01 * 3.0));
-      LWArpUp := 4 + Round(AProfile.SubBeatDrive01 * 24.0);
-      LWArpUD := 4 + Round(AProfile.SubBeatDrive01 * 22.0);
-      LWGated := 2 + Round(AProfile.SpaceTail01 * 4.0 + AProfile.BassPulse01 * 3.0);
-    end;
+    Result.LearnedBarCount := ALearned.SourceBarCount;
+    Result.DonorSummary := ALearned.OriginSummary;
+    Result.LearnedSummary := SummarizeLearnedProductionCorpus(ALearned);
   end
   else
   begin
-    LAllowArp16 := False;
-    LAllowDrive := True;
-    LAllowOctave := False;
-    LAllowGated := False;
-    LAllowChime := True;
-    LWOpen := 5;
-    LWWarm := 8;
-    LWDrive := 4;
-    LWOct := 2;
-    LWChime := 3;
-    LWArpUp := 1;
-    LWArpUD := 1;
-    LWGated := 2;
+    Result.LearnedBarCount := 0;
+    Result.DonorSummary := '';
+    Result.LearnedSummary := 'Physical acoustic priors';
   end;
+
+  // Initialize default weights
+  LArcW[pakIntro] := 2;
+  LArcW[pakPulse] := 6;
+  LArcW[pakLift] := 5;
+  LArcW[pakPeak] := 6;
+  LArcW[pakDrop] := 3;
+  LArcW[pakResolve] := 2;
+  for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+    LTexW[LTexTmp] := 1;
 
   LAllArcs := nil;
   SetLength(LAllArcs, Length(CArcTokens));
@@ -805,22 +800,150 @@ begin
   end;
 
   LAllowedTex := nil;
-  AddTex(LAllowedTex, 'tex_open_wash');
-  AddTex(LAllowedTex, 'tex_warm_pocket');
-  if LAllowDrive then AddTex(LAllowedTex, 'tex_eighth_drive');
-  if LAllowOctave then AddTex(LAllowedTex, 'tex_octave_pump');
-  if LAllowChime then AddTex(LAllowedTex, 'tex_chime_eighth');
-  if LAllowArp16 then
+
+  if LUseCorpus then
   begin
-    AddTex(LAllowedTex, 'tex_arp16_up');
-    AddTex(LAllowedTex, 'tex_arp16_updown');
+    { Data-First Corpus Mode: both Pass 0 arc weights AND Pass 1 texture domain +
+      weights come directly from the learned or multi-donor blended corpus! }
+    for LArcTmp := Low(TProductionArcKind) to High(TProductionArcKind) do
+      LArcW[LArcTmp] := Max(1, 1 + Round(ALearned.ArcWeights[Ord(LArcTmp)] * 28.0));
+    for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+    begin
+      LTexW[LTexTmp] := Max(1, Round(ALearned.TexWeights[Ord(LTexTmp)] * 42.0));
+      if ALearned.TexWeights[Ord(LTexTmp)] >= 0.03 then
+        AddTex(LAllowedTex, CTextureTokens[LTexTmp]);
+    end;
+    if Length(LAllowedTex) = 0 then
+    begin
+      AddTex(LAllowedTex, 'tex_open_wash');
+      AddTex(LAllowedTex, 'tex_warm_pocket');
+    end;
+  end
+  else
+  begin
+    { Fallback Physical Acoustic Priors when no corpus grammar was supplied }
+    LIsAcoustic := AProfile.Valid and (AProfile.TimbreFamily in [atfAcousticPiano, atfChamberStrings]);
+    LIsRock := AProfile.Valid and (AProfile.TimbreFamily = atfRockGuitar);
+    LIsSpaciousBlues := LIsRock and (AProfile.Grit01 < 0.40) and (AProfile.SpaceTail01 >= 0.50) and
+      (AProfile.SubBeatDrive01 < 0.25) and (AProfile.Punch01 < 0.42);
+    LIsCleanPluck := AProfile.Valid and (AProfile.TimbreFamily = atfCleanPlucked);
+    LAllowPowerRiff := False;
+    LAllowPalmChug := False;
+    LAllowStrum := False;
+    LAllowHalfTime := False;
+    LAllowBluesPocket := False;
+    LAllowChamberPoly := False;
+    LAllowArpFlow := False;
+    LAllowArp16 := False;
+    LAllowOctave := False;
+    LAllowDrive := False;
+    LAllowGated := False;
+    LAllowChime := False;
+
+    if AProfile.Valid then
+    begin
+      if LIsAcoustic then
+      begin
+        LAllowChamberPoly := True;
+        LAllowArpFlow := True;
+        LTexW[ptkOpenWash] := 4 + Round(AProfile.SpaceTail01 * 4.0);
+        LTexW[ptkWarmPocket] := 2;
+        LTexW[ptkChamberPoly] := 16 + Round(AProfile.HarmonicPurity01 * 8.0);
+        LTexW[ptkArpeggioFlow] := 10 + Round(AProfile.Pluckiness01 * 8.0);
+      end
+      else if LIsSpaciousBlues then
+      begin
+        LAllowBluesPocket := True;
+        LAllowHalfTime := True;
+        LAllowPowerRiff := True;
+        LAllowStrum := True;
+        LTexW[ptkOpenWash] := 6 + Round(AProfile.SpaceTail01 * 5.0);
+        LTexW[ptkWarmPocket] := 4;
+        LTexW[ptkBluesPocket] := 16 + Round(AProfile.SpaceTail01 * 10.0);
+        LTexW[ptkHalfTimeHeavy] := 8 + Round((1.0 - AProfile.Punch01) * 5.0);
+        LTexW[ptkPowerRiff] := 4 + Round(AProfile.GuitarFuzz01 * 4.0);
+        LTexW[ptkStrumGroove] := 5 + Round(AProfile.Pluckiness01 * 4.0);
+      end
+      else if LIsRock then
+      begin
+        LAllowPowerRiff := True;
+        LAllowPalmChug := (AProfile.BassPulse01 >= 0.30) or (AProfile.SubBeatDrive01 >= 0.25);
+        LAllowHalfTime := True;
+        LAllowBluesPocket := (AProfile.SpaceTail01 >= 0.42) or (AProfile.SubBeatDrive01 < 0.25);
+        LAllowStrum := (AProfile.Pluckiness01 >= 0.30) and (AProfile.GuitarFuzz01 < 0.45);
+        LAllowDrive := (AProfile.BassPulse01 >= 0.25) or (AProfile.SubBeatDrive01 >= 0.25);
+        LTexW[ptkOpenWash] := 4 + Round(AProfile.SpaceTail01 * 4.0);
+        LTexW[ptkWarmPocket] := 2;
+        LTexW[ptkEighthDrive] := 3 + Round(AProfile.BassPulse01 * 5.0);
+        LTexW[ptkPowerRiff] := 12 + Round(AProfile.GuitarFuzz01 * 10.0 + AProfile.Grit01 * 4.0);
+        LTexW[ptkPalmChug] := 6 + Round(AProfile.BassPulse01 * 8.0 + AProfile.SubBeatDrive01 * 6.0);
+        LTexW[ptkStrumGroove] := 4 + Round(AProfile.Pluckiness01 * 6.0);
+        LTexW[ptkHalfTimeHeavy] := 10 + Round(AProfile.GuitarFuzz01 * 6.0 + (1.0 - AProfile.SubBeatDrive01) * 6.0);
+        LTexW[ptkBluesPocket] := 8 + Round(AProfile.SpaceTail01 * 6.0);
+      end
+      else if LIsCleanPluck then
+      begin
+        LAllowStrum := True;
+        LAllowDrive := (AProfile.BassPulse01 >= 0.28) or (AProfile.Punch01 >= 0.32);
+        LAllowChime := (AProfile.Brightness01 >= 0.16) or (AProfile.SpaceTail01 >= 0.45);
+        LTexW[ptkOpenWash] := 4 + Round(AProfile.SpaceTail01 * 5.0);
+        LTexW[ptkWarmPocket] := 7 + Round((1.0 - AProfile.SubBeatDrive01) * 5.0);
+        LTexW[ptkEighthDrive] := 3 + Round(AProfile.BassPulse01 * 5.0);
+        LTexW[ptkChimeEighth] := 5 + Round(AProfile.Brightness01 * 5.0 + AProfile.SpaceTail01 * 3.0);
+        LTexW[ptkStrumGroove] := 10 + Round(AProfile.Pluckiness01 * 10.0);
+      end
+      else
+      begin
+        LAllowArp16 := (AProfile.PulseSubdivision = 4) or (AProfile.SubBeatDrive01 >= 0.42);
+        LAllowDrive := (AProfile.BassPulse01 >= 0.25) or (AProfile.Punch01 >= 0.32) or
+                       (AProfile.Grit01 >= 0.30) or (AProfile.SubBeatDrive01 >= 0.35);
+        LAllowOctave := (AProfile.SubWeight01 >= 0.48) and (AProfile.BassPulse01 >= 0.45) and
+                        (AProfile.SubBeatDrive01 >= 0.40);
+        LAllowGated := (AProfile.SpaceTail01 >= 0.50) and
+                       ((AProfile.BassPulse01 >= 0.35) or (AProfile.SubBeatDrive01 >= 0.35));
+        LAllowChime := ((AProfile.Brightness01 >= 0.22) or (AProfile.SpaceTail01 >= 0.52)) and
+                       ((AProfile.Grit01 < 0.30) or (AProfile.SubBeatDrive01 >= 0.25));
+        LTexW[ptkOpenWash] := 4 + Round(AProfile.SpaceTail01 * 5.0);
+        LTexW[ptkWarmPocket] := 2 + Round((1.0 - AProfile.SubBeatDrive01) * 9.0);
+        LTexW[ptkEighthDrive] := 2 + Round(AProfile.BassPulse01 * 7.0 + AProfile.Grit01 * 7.0);
+        LTexW[ptkOctavePump] := 2 + Round(AProfile.SubWeight01 * 5.0 + AProfile.BassPulse01 * 6.0);
+        LTexW[ptkChimeEighth] := 1 + Round((1.0 - AProfile.SubBeatDrive01) * (AProfile.SpaceTail01 * 4.0 + AProfile.Brightness01 * 3.0));
+        LTexW[ptkArp16Up] := 4 + Round(AProfile.SubBeatDrive01 * 24.0);
+        LTexW[ptkArp16UpDown] := 4 + Round(AProfile.SubBeatDrive01 * 22.0);
+        LTexW[ptkGatedPulse] := 2 + Round(AProfile.SpaceTail01 * 4.0 + AProfile.BassPulse01 * 3.0);
+      end;
+    end
+    else
+    begin
+      LAllowDrive := True;
+      LAllowChime := True;
+      LTexW[ptkOpenWash] := 5;
+      LTexW[ptkWarmPocket] := 8;
+      LTexW[ptkEighthDrive] := 4;
+      LTexW[ptkChimeEighth] := 3;
+      LTexW[ptkGatedPulse] := 2;
+    end;
+
+    AddTex(LAllowedTex, 'tex_open_wash');
+    AddTex(LAllowedTex, 'tex_warm_pocket');
+    if LAllowDrive then AddTex(LAllowedTex, 'tex_eighth_drive');
+    if LAllowOctave then AddTex(LAllowedTex, 'tex_octave_pump');
+    if LAllowChime then AddTex(LAllowedTex, 'tex_chime_eighth');
+    if LAllowArp16 then
+    begin
+      AddTex(LAllowedTex, 'tex_arp16_up');
+      AddTex(LAllowedTex, 'tex_arp16_updown');
+    end;
+    if LAllowGated then AddTex(LAllowedTex, 'tex_gated_pulse');
+    if LAllowPowerRiff then AddTex(LAllowedTex, 'tex_power_riff');
+    if LAllowPalmChug then AddTex(LAllowedTex, 'tex_palm_chug');
+    if LAllowStrum then AddTex(LAllowedTex, 'tex_strum_groove');
+    if LAllowHalfTime then AddTex(LAllowedTex, 'tex_halftime_heavy');
+    if LAllowBluesPocket then AddTex(LAllowedTex, 'tex_blues_pocket');
+    if LAllowChamberPoly then AddTex(LAllowedTex, 'tex_chamber_poly');
+    if LAllowArpFlow then AddTex(LAllowedTex, 'tex_arpeggio_flow');
   end;
-  if LAllowGated then AddTex(LAllowedTex, 'tex_gated_pulse');
-  if LAllowPowerRiff then AddTex(LAllowedTex, 'tex_power_riff');
-  if LAllowPalmChug then AddTex(LAllowedTex, 'tex_palm_chug');
-  if LAllowStrum then AddTex(LAllowedTex, 'tex_strum_groove');
-  if LAllowHalfTime then AddTex(LAllowedTex, 'tex_halftime_heavy');
-  if LAllowBluesPocket then AddTex(LAllowedTex, 'tex_blues_pocket');
+
   for X := 0 to LBars - 1 do
     if LPinTex[X] <> '' then
       AddTex(LAllowedTex, LPinTex[X]);
@@ -834,7 +957,7 @@ begin
   for LAttempt := 0 to 7 do
   begin
     LGraph := BuildGraph(Result.Seed + Cardinal(LAttempt * 7919),
-      (LAttempt < 3) and (Length(APins) = 0), LAttempt >= 5);
+      (LAttempt < 3) and (Length(APins) = 0) and (not LUseCorpus), LAttempt >= 4);
     try
       if LGraph.TrySolve(LOpts, LReport) then
       begin
