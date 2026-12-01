@@ -145,6 +145,7 @@ type
 
     // Native Server Integration
     procedure ConnectNativeServer; async;
+    procedure RetryConnection;
     procedure UnlockLanSession(const AAccessKey: String); async;
     procedure RefreshNativeData; async;
     procedure VerifyWithNativeServer; async;
@@ -256,6 +257,7 @@ begin
   FPlayer := TStudioAudioPlayer.Create;
   FPlayer.OnEnded := @OnPlaybackEnded;
   FLearn := TStudioLearnWorkbench.Create(@CurrentRolePatch, @SwitchTab);
+  FLearn.SetReconnectHandler(@RetryConnection);
   FConfig := DefaultLatticeMusicConfig;
   FRecipes := BuiltInInstrumentRecipes;
   FActiveTab := 'library';
@@ -1411,15 +1413,57 @@ begin
   Result := TJSJSON.stringify(LObj);
 end;
 
+procedure TStudioApp.RetryConnection;
+begin
+  ConnectNativeServer;
+end;
+
 procedure TStudioApp.ConnectNativeServer;
 var
   LResp: TJSResponse;
-  LData: TJSObject;
+  LData, LInit: TJSObject;
   LPill: TJSElement;
-  LSavedKey: String;
+  LSavedKey, LErrMsg: String;
+  LAttempt: Integer;
 begin
+  LInit := TJSObject.new;
+  LInit['credentials'] := 'same-origin';
+  LInit['cache'] := 'no-store';
+  LErrMsg := '';
+  LResp := nil;
+  for LAttempt := 1 to 2 do
+  begin
+    try
+      LResp := await(TJSResponse, TFetchWindow(window).fetch('/api/session', LInit));
+      if (LResp <> nil) and ((LResp.status < 500) or (LAttempt = 2)) then
+        Break;
+    except
+      on E: Exception do
+      begin
+        LErrMsg := E.Message;
+        LResp := nil;
+      end;
+    end;
+    if LAttempt = 1 then
+      await(JSValue, TJSPromise.new(procedure(AResolve, AReject: TJSPromiseResolver)
+      begin
+        window.setTimeout(procedure begin AResolve(True); end, 700);
+      end));
+  end;
+
+  if LResp = nil then
+  begin
+    FServerOnline := False;
+    FLearn.ReportConnectionError('Could not reach Pythian server at ' + window.location.host +
+      PickStr(LErrMsg <> '', ' (' + LErrMsg + ')', '') + '. Check Wi-Fi and tap Retry.');
+    FLearn.SetConnection(False, '');
+    if El('native-status') <> nil then
+      El('native-status').textContent :=
+        'Running in standalone browser mode (local pas2js synthesis & 3D WFC active). Launch pythian.label.catalog to connect native library & worker.';
+    Exit;
+  end;
+
   try
-    LResp := await(TJSResponse, TFetchWindow(window).fetch('/api/session'));
     if LResp.status = 403 then
     begin
       LSavedKey := '';
@@ -1438,36 +1482,52 @@ begin
       LPill := El('server-pill');
       if LPill <> nil then
         LPill.textContent := 'LAN Key Required';
-      El('lan-key-bar').removeAttribute('hidden');
-      El('native-status').textContent :=
-        'Keyed LAN server detected at ' + window.location.origin +
-        '. Enter the LAN access key below to unlock native endpoints.';
+      if El('lan-key-bar') <> nil then
+        El('lan-key-bar').removeAttribute('hidden');
+      if El('native-status') <> nil then
+        El('native-status').textContent :=
+          'Keyed LAN server detected at ' + window.location.origin +
+          '. Enter the LAN access key below to unlock native endpoints.';
+      FLearn.ReportConnectionError('LAN access key required to unlock ' + window.location.host + '. Open Stage › Sandbox to enter the key.');
       Exit;
     end;
     if not LResp.ok then
     begin
       FServerOnline := False;
+      FLearn.ReportConnectionError('Pythian server returned HTTP ' + IntToStr(LResp.status) + ' on /api/session. Tap Retry.');
       Exit;
     end;
     LData := TJSObject(await(JSValue, LResp.json));
-    if isString(LData['token']) then
+    if isString(LData['token']) and (String(LData['token']) <> '') then
     begin
       FToken := String(LData['token']);
       FServerOnline := True;
-      El('lan-key-bar').setAttribute('hidden', 'hidden');
+      if El('lan-key-bar') <> nil then
+        El('lan-key-bar').setAttribute('hidden', 'hidden');
       LPill := El('server-pill');
       if LPill <> nil then
         LPill.textContent := 'Native FPC';
-      El('native-status').textContent :=
-        'Connected to native Pythian FPC service at ' + window.location.origin +
-        ' (session authenticated). Ready for local-audio clip slicing, WFC learning, saved styles, and 3D parity.';
+      if El('native-status') <> nil then
+        El('native-status').textContent :=
+          'Connected to native Pythian FPC service at ' + window.location.origin +
+          ' (session authenticated). Ready for local-audio clip slicing, WFC learning, saved styles, and 3D parity.';
       FLearn.SetConnection(True, FToken);
+    end
+    else
+    begin
+      FServerOnline := False;
+      FLearn.ReportConnectionError('Server session response did not include an auth token. Tap Retry.');
     end;
   except
-    FServerOnline := False;
-    FLearn.SetConnection(False, '');
-    El('native-status').textContent :=
-      'Running in standalone browser mode (local pas2js synthesis & 3D WFC active). Launch pythian.label.catalog to connect native library & worker.';
+    on E: Exception do
+    begin
+      FServerOnline := False;
+      FLearn.ReportConnectionError('Session handshake failed (' + E.Message + '). Tap Retry.');
+      FLearn.SetConnection(False, '');
+      if El('native-status') <> nil then
+        El('native-status').textContent :=
+          'Running in standalone browser mode (local pas2js synthesis & 3D WFC active). Launch pythian.label.catalog to connect native library & worker.';
+    end;
   end;
 end;
 
@@ -1522,7 +1582,11 @@ end;
 
 procedure TStudioApp.RefreshNativeData;
 begin
-  if not FServerOnline then Exit;
+  if not FServerOnline then
+  begin
+    ConnectNativeServer;
+    Exit;
+  end;
   FLearn.RefreshAll;
 end;
 
@@ -1835,14 +1899,17 @@ end;
 
 procedure TStudioApp.Start;
 begin
-  PopulatePatchSelects;
-  PopulateKeyboard;
-  LoadPatchIntoRack('acid-lead');
-  BindEvents;
+  try PopulatePatchSelects; except end;
+  try PopulateKeyboard; except end;
+  try LoadPatchIntoRack('acid-lead'); except end;
+  try BindEvents; except end;
   FLearn.BindUI;
-  SolveAndRefresh(True);
-  StartAnimLoop;
+  { Kick off /api/session immediately before the synchronous 3D Sandbox lattice
+    solve so Samples, Stage and Styles load as fast as possible and are never
+    blocked by any browser-specific Canvas/Sandbox quirk. }
   ConnectNativeServer;
+  try SolveAndRefresh(True); except end;
+  try StartAnimLoop; except end;
 end;
 
 begin

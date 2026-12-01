@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css">
+  <link rel="stylesheet" href="studio.css?v=15">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -1919,7 +1919,56 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js"></script>
-  <script>rtl.run();</script>
+  <script src="studio.js?v=15"></script>
+  <script>
+    (function () {
+      window.__pythianLibraryReady = false;
+      function showBootFailure(msg) {
+        if (window.__pythianLibraryReady) return;
+        var host = document.getElementById('samples-tree-list');
+        if (!host) return;
+        host.textContent = '';
+        var wrap = document.createElement('div');
+        wrap.className = 'empty-card';
+        var p = document.createElement('p');
+        p.className = 'muted';
+        p.textContent = msg;
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn btn-accent';
+        btn.textContent = 'Reload Studio';
+        btn.addEventListener('click', function () { window.location.reload(); });
+        wrap.appendChild(p);
+        wrap.appendChild(btn);
+        host.appendChild(wrap);
+      }
+      window.addEventListener('error', function (ev) {
+        if (!window.__pythianLibraryReady) {
+          showBootFailure('Studio startup error: ' + ((ev && ev.message) || 'script failed to load') + '.');
+        }
+      });
+      window.addEventListener('unhandledrejection', function (ev) {
+        if (!window.__pythianLibraryReady) {
+          var r = ev && ev.reason;
+          showBootFailure('Studio startup error: ' + ((r && r.message) || String(r || 'network error')) + '.');
+        }
+      });
+      if (typeof rtl === 'undefined' || !rtl || typeof rtl.run !== 'function') {
+        showBootFailure('Studio script (studio.js) did not finish loading over the network. Tap Reload Studio to retry.');
+        return;
+      }
+      try {
+        rtl.run();
+      } catch (e) {
+        showBootFailure('Studio failed to initialize: ' + ((e && e.message) || String(e)) + '.');
+      }
+      window.setTimeout(function () {
+        var host = document.getElementById('samples-tree-list');
+        if (!window.__pythianLibraryReady && host && host.textContent.indexOf('Loading discovered recordings') >= 0) {
+          showBootFailure('Still waiting for the Pythian server on ' + window.location.host + '. Check Wi-Fi and tap Reload Studio.');
+        }
+      }, 12000);
+    })();
+  </script>
 </body>
 </html>

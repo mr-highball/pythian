@@ -43,6 +43,7 @@ uses
   Math,
   Sockets,
   base64,
+  zstream,
   fpjson, pythian.tools.json,
   jsonparser,
   pythian.audio,
@@ -99,8 +100,9 @@ const
   CMaximumStaticBytes = 8388608;
   CReceiveDeadlineMs = 5000;
   CReviewedImportDeadlineMs = 60000;
-  CSendDeadlineMs = 15000;
+  CSendDeadlineMs = 45000;
   CSocketBlockBytes = 65536;
+  CStaticGzipCacheSlots = 16;
   CListeningLists: array[0..1] of String = ('items', 'completed');
 
 type
@@ -117,7 +119,15 @@ type
     Range: String;
     IfRange: String;
     IfNoneMatch: String;
+    AcceptEncoding: String;
     Body: String;
+  end;
+
+  TStaticGzipCacheEntry = record
+    Path: String;
+    Size: Int64;
+    Age: LongInt;
+    Data: RawByteString;
   end;
 
   TPendingCatalogClient = record
@@ -153,6 +163,8 @@ var
   GClipsCacheRoot: String = '';
   GClipsCacheStamp: LongInt = -1;
   GClipsCacheJson: RawByteString = '';
+  GStaticGzipCache: array[0..CStaticGzipCacheSlots - 1] of TStaticGzipCacheEntry;
+  GStaticGzipNextSlot: Integer = 0;
 
 procedure Need(const ACondition: Boolean; const AMessage: String);
 begin
@@ -208,7 +220,120 @@ begin
     @LTimeout, SizeOf(LTimeout)) = 0),
     'Could not set client socket timeouts');
   fpSetSockOpt(ASocket, IPPROTO_TCP, TCP_NODELAY, @LNoDelay, SizeOf(LNoDelay));
+{$IFDEF MSWINDOWS}
+  LTimeout := 3000;
+{$ELSE}
+  LTimeout.tv_sec := 3;
+{$ENDIF}
+  fpSetSockOpt(ASocket, SOL_SOCKET, SO_SNDTIMEO, @LTimeout, SizeOf(LTimeout));
 end;
+
+function SocketErrorRetryable: Boolean;
+var
+  LError: Integer;
+begin
+  {$IFDEF MSWINDOWS}
+  LError := WSAGetLastError;
+  Result := (LError = WSAEWOULDBLOCK) or (LError = WSAETIMEDOUT) or
+    (LError = WSAEINTR);
+  {$ELSE}
+  LError := fpGetErrNo;
+  Result := (LError = ESysEAGAIN) or (LError = ESysEWOULDBLOCK) or
+    (LError = ESysEINTR);
+  {$ENDIF}
+end;
+
+function AcceptsGzip(const AAcceptEncoding: String): Boolean;
+begin
+  Result := Pos('gzip', LowerCase(AAcceptEncoding)) > 0;
+end;
+
+function GzipRawBytes(const AData: RawByteString): RawByteString;
+var
+  LOut: TMemoryStream;
+  LGz: TGZipCompressionStream;
+begin
+  Result := '';
+  if AData = '' then Exit;
+  LOut := TMemoryStream.Create;
+  try
+    LGz := TGZipCompressionStream.Create(clDefault, LOut);
+    try
+      LGz.WriteBuffer(AData[1], Length(AData));
+    finally
+      LGz.Free;
+    end;
+    SetLength(Result, LOut.Size);
+    if LOut.Size > 0 then
+      Move(LOut.Memory^, Result[1], LOut.Size);
+  finally
+    LOut.Free;
+  end;
+end;
+
+function CachedStaticGzip(const APath: String; const ASize: Int64;
+  const AAge: LongInt; const AInput: TStream): RawByteString;
+var
+  I, LSlot: Integer;
+  LRaw: RawByteString;
+begin
+  for I := 0 to CStaticGzipCacheSlots - 1 do
+    if (GStaticGzipCache[I].Path = APath) and
+       (GStaticGzipCache[I].Size = ASize) and
+       (GStaticGzipCache[I].Age = AAge) and
+       (GStaticGzipCache[I].Data <> '') then
+      Exit(GStaticGzipCache[I].Data);
+  AInput.Position := 0;
+  SetLength(LRaw, Integer(ASize));
+  if ASize > 0 then
+    AInput.ReadBuffer(LRaw[1], Integer(ASize));
+  Result := GzipRawBytes(LRaw);
+  LSlot := -1;
+  for I := 0 to CStaticGzipCacheSlots - 1 do
+    if (GStaticGzipCache[I].Path = APath) or (GStaticGzipCache[I].Path = '') then
+    begin
+      LSlot := I;
+      Break;
+    end;
+  if LSlot < 0 then
+  begin
+    LSlot := GStaticGzipNextSlot mod CStaticGzipCacheSlots;
+    Inc(GStaticGzipNextSlot);
+  end;
+  GStaticGzipCache[LSlot].Path := APath;
+  GStaticGzipCache[LSlot].Size := ASize;
+  GStaticGzipCache[LSlot].Age := AAge;
+  GStaticGzipCache[LSlot].Data := Result;
+end;
+
+function ETagMatches(const AIfNoneMatch, AETag: String): Boolean;
+var
+  LStart, LComma: Integer;
+  LItem: String;
+begin
+  Result := False;
+  if (AIfNoneMatch = '') or (AETag = '') then Exit;
+  LStart := 1;
+  while LStart <= Length(AIfNoneMatch) do
+  begin
+    LComma := Pos(',', Copy(AIfNoneMatch, LStart, MaxInt));
+    if LComma = 0 then
+    begin
+      LItem := Trim(Copy(AIfNoneMatch, LStart, MaxInt));
+      LStart := Length(AIfNoneMatch) + 1;
+    end
+    else
+    begin
+      LItem := Trim(Copy(AIfNoneMatch, LStart, LComma - 1));
+      Inc(LStart, LComma);
+    end;
+    if Copy(LItem, 1, 2) = 'W/' then
+      LItem := Trim(Copy(LItem, 3, MaxInt));
+    if (LItem = AETag) or (LItem = '*') then
+      Exit(True);
+  end;
+end;
+
 
 function SendBytes(const ASocket: Integer; const ABuffer;
   const ACount: Integer): Boolean;
@@ -229,9 +354,12 @@ begin
       Exit;
     end;
     LSent := TransportSend(ASocket, LPointer + LOffset, ACount - LOffset);
-    if LSent <= 0 then
+    if LSent = 0 then Exit;
+    if LSent < 0 then
     begin
-      Exit;
+      if not SocketErrorRetryable then Exit;
+      Sleep(10);
+      Continue;
     end;
     Inc(LOffset, LSent);
   end;
@@ -562,6 +690,13 @@ begin
       if ARequest.IfNoneMatch = '' then
         ARequest.IfNoneMatch := LValue;
     end
+    else if LName = 'accept-encoding' then
+    begin
+      if ARequest.AcceptEncoding = '' then
+        ARequest.AcceptEncoding := LValue
+      else
+        ARequest.AcceptEncoding := ARequest.AcceptEncoding + ', ' + LValue;
+    end
     else if (LName = 'transfer-encoding') or (LName = 'expect') then
     begin
       Exit;
@@ -667,6 +802,11 @@ begin
     LReceived := TransportRecv(ASocket, @LBuffer[0], SizeOf(LBuffer));
     if LReceived < 0 then
     begin
+      if not SocketErrorRetryable then
+      begin
+        AFailure := 'connection reset while reading request';
+        Exit(400);
+      end;
       Continue;
     end;
     if LReceived = 0 then
@@ -745,6 +885,11 @@ begin
       Min(SizeOf(LBuffer), LContentLength - LBodyBytes));
     if LReceived < 0 then
     begin
+      if not SocketErrorRetryable then
+      begin
+        AFailure := 'connection reset while reading request';
+        Exit(400);
+      end;
       Continue;
     end;
     if LReceived = 0 then
@@ -860,16 +1005,40 @@ begin
   Result := Result and LFound;
 end;
 
+procedure SendJsonText(const ASocket: Integer; const AText: RawByteString;
+  const AExtraHeaders: String = ''; const ACompress: Boolean = False);
+var
+  LBody: RawByteString;
+  LHeaders: String;
+begin
+  Need(Length(AText) <= CMaximumJsonResponseBytes,
+    'JSON response exceeds bound');
+  LHeaders := AExtraHeaders;
+  if ACompress and (Length(AText) >= 1024) then
+  begin
+    LBody := GzipRawBytes(AText);
+    if (LBody <> '') and (Length(LBody) < Length(AText)) then
+    begin
+      LHeaders := LHeaders + 'Content-Encoding: gzip'#13#10 +
+        'Vary: Accept-Encoding'#13#10;
+      SendResponse(ASocket, 200, 'application/json; charset=utf-8', LBody,
+        LHeaders);
+      Exit;
+    end;
+  end;
+  if ACompress then
+    LHeaders := LHeaders + 'Vary: Accept-Encoding'#13#10;
+  SendResponse(ASocket, 200, 'application/json; charset=utf-8', AText,
+    LHeaders);
+end;
+
 procedure SendJson(const ASocket: Integer; const AJson: TJSONObject;
-  const AExtraHeaders: String = '');
+  const AExtraHeaders: String = ''; const ACompress: Boolean = False);
 var
   LText: RawByteString;
 begin
   LText := AJson.AsJSON + LineEnding;
-  Need(Length(LText) <= CMaximumJsonResponseBytes,
-    'JSON response exceeds bound');
-  SendResponse(ASocket, 200, 'application/json; charset=utf-8', LText,
-    AExtraHeaders);
+  SendJsonText(ASocket, LText, AExtraHeaders, ACompress);
 end;
 
 function ParseBodyObject(const ABody: String): TJSONObject;
@@ -1009,7 +1178,8 @@ begin
 end;
 
 procedure SendStaticAsset(const ASocket: Integer;
-  const AStaticRoot, AName: String; const AIfNoneMatch: String = '');
+  const AStaticRoot, AName: String; const AIfNoneMatch: String = '';
+  const AAcceptsGzip: Boolean = False);
 var
   LPath: String;
   LContentType: String;
@@ -1018,17 +1188,26 @@ var
   LBuffer: array[0..CSocketBlockBytes - 1] of Byte;
   LRemaining: Int64;
   LWant, LRead: Integer;
+  LAge: LongInt;
+  LGz: RawByteString;
+  LUseGzip: Boolean;
 begin
   LPath := IncludeTrailingPathDelimiter(ExpandFileName(AStaticRoot)) + AName;
   LInput := TFileStream.Create(LPath, fmOpenRead or fmShareDenyWrite);
   try
     Need((LInput.Size > 0) and (LInput.Size <= CMaximumStaticBytes),
       'Static asset exceeds size bound');
-    LETag := '"' + IntToStr(LInput.Size) + '-' + IntToStr(FileAge(LPath)) + '"';
-    if (AIfNoneMatch <> '') and (Trim(AIfNoneMatch) = LETag) then
+    LAge := FileAge(LPath);
+    LUseGzip := AAcceptsGzip and (LInput.Size >= 1024);
+    if LUseGzip then
+      LETag := '"' + IntToStr(LInput.Size) + '-' + IntToStr(LAge) + '-gz"'
+    else
+      LETag := '"' + IntToStr(LInput.Size) + '-' + IntToStr(LAge) + '"';
+    if ETagMatches(AIfNoneMatch, LETag) then
     begin
       LHeader := 'HTTP/1.1 304 Not Modified'#13#10 +
         'ETag: ' + LETag + #13#10 +
+        'Vary: Accept-Encoding'#13#10 +
         'Cache-Control: no-cache'#13#10 +
         'Connection: close'#13#10 +
         'X-Content-Type-Options: nosniff'#13#10 +
@@ -1051,10 +1230,33 @@ begin
     begin
       LContentType := 'text/html; charset=utf-8';
     end;
+    if LUseGzip then
+    begin
+      LGz := CachedStaticGzip(LPath, LInput.Size, LAge, LInput);
+      if (LGz <> '') and (Length(LGz) < LInput.Size) then
+      begin
+        LHeader := 'HTTP/1.1 200 OK'#13#10 +
+          'Content-Type: ' + LContentType + #13#10 +
+          'Content-Encoding: gzip'#13#10 +
+          'Vary: Accept-Encoding'#13#10 +
+          'Content-Length: ' + IntToStr(Length(LGz)) + #13#10 +
+          'ETag: ' + LETag + #13#10 +
+          'Cache-Control: no-cache'#13#10 +
+          'Connection: close'#13#10 +
+          'X-Content-Type-Options: nosniff'#13#10 +
+          'Cross-Origin-Resource-Policy: same-origin'#13#10 +
+          'Referrer-Policy: no-referrer'#13#10#13#10;
+        Need(SendText(ASocket, LHeader), 'Client closed before static gzip response');
+        Need(SendBytes(ASocket, LGz[1], Length(LGz)), 'Client closed during static gzip response');
+        Exit;
+      end;
+      LETag := '"' + IntToStr(LInput.Size) + '-' + IntToStr(LAge) + '"';
+    end;
     LHeader := 'HTTP/1.1 200 OK'#13#10 +
       'Content-Type: ' + LContentType + #13#10 +
       'Content-Length: ' + IntToStr(LInput.Size) + #13#10 +
       'ETag: ' + LETag + #13#10 +
+      'Vary: Accept-Encoding'#13#10 +
       'Cache-Control: no-cache'#13#10 +
       'Connection: close'#13#10 +
       'X-Content-Type-Options: nosniff'#13#10 +
@@ -1194,7 +1396,8 @@ begin
   end;
   if LStaticName <> '' then
   begin
-    SendStaticAsset(ASocket, AStaticRoot, LStaticName, ARequest.IfNoneMatch);
+    SendStaticAsset(ASocket, AStaticRoot, LStaticName, ARequest.IfNoneMatch,
+      AcceptsGzip(ARequest.AcceptEncoding));
     Exit;
   end;
   if (ARequest.Path = '/api/listen-audio') or
@@ -1572,7 +1775,7 @@ begin
       LIndex := FileAge(LText);
       if (GClipsCacheJson <> '') and (GClipsCacheRoot = ACatalogRoot) and (GClipsCacheStamp = LIndex) then
       begin
-        SendResponse(ASocket, 200, 'application/json; charset=utf-8', GClipsCacheJson);
+        SendJsonText(ASocket, GClipsCacheJson, '', AcceptsGzip(ARequest.AcceptEncoding));
         Exit;
       end;
       LReport := ListStudioSavedClips(ACatalogRoot);
@@ -1714,7 +1917,7 @@ begin
          (GJobsCacheRoot = ACatalogRoot) and (GJobsCacheStamp = LIndex) and
          (LIndex > 0) then
       begin
-        SendResponse(ASocket, 200, 'application/json; charset=utf-8', GJobsCacheJson);
+        SendJsonText(ASocket, GJobsCacheJson, '', AcceptsGzip(ARequest.AcceptEncoding));
         Exit;
       end;
       LReport := ListStudioJobs(ACatalogRoot);
@@ -2028,7 +2231,7 @@ begin
         'Not Found'#10);
       Exit;
     end;
-    SendJson(ASocket, LReport, LExtraHeaders);
+    SendJson(ASocket, LReport, LExtraHeaders, AcceptsGzip(ARequest.AcceptEncoding));
   finally
     LBody.Free;
     LReport.Free;
@@ -2115,6 +2318,9 @@ begin
         WriteLn(StdErr, 'HTTP request failure: ', LError.ClassName,
           ': ', LError.Message);
       end;
+      WriteLn(StdErr, 'HTTP route error status=', LStatus,
+        ' path=', LRequest.Path, ' reason=', LError.ClassName, ': ', LError.Message);
+      Flush(StdErr);
       if (LRequest.Path = '/api/listen-review') or
         (LRequest.Path = '/api/listen-audio') or
         ((Pos('/api/studio/', LRequest.Path) = 1) and
@@ -2392,7 +2598,7 @@ begin
     begin
       LAccessKey := PersistentLanAccessKey(ACatalogRoot);
     end;
-    Need(fpListen(LListener, 8) = 0, 'Could not listen on catalog address');
+    Need(fpListen(LListener, 32) = 0, 'Could not listen on catalog address');
     if (ABindAddress <> '127.0.0.1') and (AStaticRoot <> '') then
     begin
       LLoopback := fpSocket(AF_INET, SOCK_STREAM, 0);
@@ -2400,7 +2606,7 @@ begin
       LAddress.sin_addr := StrToNetAddr('127.0.0.1');
       Need(fpBind(LLoopback, @LAddress, SizeOf(LAddress)) = 0,
         'Could not bind local Studio address');
-      Need(fpListen(LLoopback, 8) = 0, 'Could not listen on local Studio address');
+      Need(fpListen(LLoopback, 32) = 0, 'Could not listen on local Studio address');
       WriteLn('Pythian local Studio: http://127.0.0.1:', APort, '/studio.html');
     end;
     LWorkerPath := SysUtils.GetEnvironmentVariable('PYTHIAN_STUDIO_WORKER');
@@ -2445,6 +2651,7 @@ begin
           on LError: Exception do
           begin
             WriteLn(StdErr, 'HTTP connection closed: ', LError.Message);
+            Flush(StdErr);
           end;
         end;
       finally

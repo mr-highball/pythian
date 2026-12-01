@@ -737,6 +737,7 @@ begin
   finally
     LeaveCriticalSection(GRegistryLock);
   end;
+  fpShutdown(ASocket, 1);
   CloseSocket(ASocket);
   if LFree then
     LConnection.Free;
