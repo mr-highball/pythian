@@ -105,10 +105,30 @@ uses
   pythian.hash,
   pythian.wave,
   pythian.wave.read,
+  pythian.wave.stream,
   pythian.tools.annotations.media
   {$IFDEF MSWINDOWS}, Windows{$ENDIF};
 
 type
+  TWavSliceRangeStream = class(TStream)
+  private
+    FSource: TFileStream;
+    FHeader: TAudioBytes;
+    FStartOffset: Int64;
+    FPayloadBytes: Int64;
+    FPadByte: Integer;
+    FPosition: Int64;
+  protected
+    function GetSize: Int64; override;
+  public
+    constructor Create(const ASource: TFileStream; const AHeader: TAudioBytes;
+      const AStartOffset, APayloadBytes: Int64);
+    destructor Destroy; override;
+    function Read(var ABuffer; ACount: Longint): Longint; override;
+    function Write(const ABuffer; ACount: Longint): Longint; override;
+    function Seek(const AOffset: Int64; AOrigin: TSeekOrigin): Int64; override;
+  end;
+
   THeaderStream = class(TStream)
   private
     FSource: TStream;
@@ -1145,6 +1165,102 @@ begin
     LIndex.Free;
   end;
 end;
+constructor TWavSliceRangeStream.Create(const ASource: TFileStream;
+  const AHeader: TAudioBytes; const AStartOffset, APayloadBytes: Int64);
+begin
+  inherited Create;
+  FSource := ASource;
+  FHeader := Copy(AHeader);
+  FStartOffset := AStartOffset;
+  FPayloadBytes := APayloadBytes;
+  if (APayloadBytes and 1) = 1 then FPadByte := 1 else FPadByte := 0;
+  FPosition := 0;
+end;
+
+destructor TWavSliceRangeStream.Destroy;
+begin
+  FSource.Free;
+  inherited Destroy;
+end;
+
+function TWavSliceRangeStream.GetSize: Int64;
+begin
+  Result := Int64(Length(FHeader)) + FPayloadBytes + FPadByte;
+end;
+
+function TWavSliceRangeStream.Write(const ABuffer; ACount: Longint): Longint;
+begin
+  raise EAudio.Create('Slice audio stream is read-only');
+end;
+
+function TWavSliceRangeStream.Seek(const AOffset: Int64; AOrigin: TSeekOrigin): Int64;
+var
+  LNext, LTotal: Int64;
+begin
+  LTotal := GetSize;
+  case AOrigin of
+    soBeginning: LNext := AOffset;
+    soCurrent: LNext := FPosition + AOffset;
+    soEnd: LNext := LTotal + AOffset;
+  else
+    LNext := -1;
+  end;
+  if LNext < 0 then LNext := 0
+  else if LNext > LTotal then LNext := LTotal;
+  FPosition := LNext;
+  Result := FPosition;
+end;
+
+function TWavSliceRangeStream.Read(var ABuffer; ACount: Longint): Longint;
+var
+  LDst: PByte;
+  LRem, LHeaderLen, LChunk, LGot: Longint;
+  LPayloadEnd, LPayloadPos, LAvail: Int64;
+begin
+  Result := 0;
+  if ACount <= 0 then Exit;
+  LDst := @ABuffer;
+  LRem := ACount;
+  LHeaderLen := Length(FHeader);
+  LPayloadEnd := Int64(LHeaderLen) + FPayloadBytes;
+
+  if (LRem > 0) and (FPosition < LHeaderLen) then
+  begin
+    LChunk := LHeaderLen - Integer(FPosition);
+    if LChunk > LRem then LChunk := LRem;
+    Move(FHeader[Integer(FPosition)], LDst^, LChunk);
+    Inc(LDst, LChunk);
+    Inc(FPosition, LChunk);
+    Inc(Result, LChunk);
+    Dec(LRem, LChunk);
+  end;
+
+  if (LRem > 0) and (FPosition >= LHeaderLen) and (FPosition < LPayloadEnd) then
+  begin
+    LPayloadPos := FPosition - LHeaderLen;
+    LAvail := FPayloadBytes - LPayloadPos;
+    if LAvail > LRem then LChunk := LRem else LChunk := Integer(LAvail);
+    if FSource.Position <> FStartOffset + LPayloadPos then
+      FSource.Seek(FStartOffset + LPayloadPos, soBeginning);
+    LGot := FSource.Read(LDst^, LChunk);
+    if LGot > 0 then
+    begin
+      Inc(LDst, LGot);
+      Inc(FPosition, LGot);
+      Inc(Result, LGot);
+      Dec(LRem, LGot);
+    end;
+    if LGot < LChunk then Exit;
+  end;
+
+  if (LRem > 0) and (FPadByte = 1) and (FPosition = LPayloadEnd) then
+  begin
+    LDst^ := 0;
+    Inc(FPosition);
+    Inc(Result);
+  end;
+end;
+
 function OpenStudioLibraryEntryAudio(const ACatalogRoot, ALibraryRoot: String;
   const ARevision: Integer; const AEntryId, ASnapshotSha256: String;
   const AStartFrame, AEndFrame: Int64; out AMetadata: TJSONObject): TStream;
@@ -1153,75 +1269,62 @@ var
   LRow: TJSONObject;
   LStream: TFileStream;
   LWave: TWaveFrameReader;
-  LClip: TAudioClip;
-  LSamples: TAudioSamples;
-  LPart: TAudioSamples;
-  LBytes: TAudioBytes;
-  LFrames: Integer;
-  LDone: Integer;
-  LCount: Integer;
-  LMemory: TMemoryStream;
   LBounded: THeaderStream;
+  LFrames, LPayloadBytes, LStartOffset: Int64;
+  LFormat: TWaveSampleFormat;
+  LHeader: TAudioBytes;
+  LHashInput: TStringStream;
+  LPreviewHash: String;
 begin
   AMetadata := nil;
   Result := nil;
-  Need((AStartFrame >= 0) and (AEndFrame > AStartFrame) and
-    (AEndFrame - AStartFrame <= MaximumLibraryPreviewFrames), 'Preview frame bound exceeded');
+  Need((AStartFrame >= 0) and (AEndFrame > AStartFrame), 'Invalid audio range');
   LStream := OpenEntry(ACatalogRoot, ALibraryRoot, ARevision, AEntryId,
     ASnapshotSha256, LIndex, LRow);
   try
     try
-      Need((AEndFrame <= LRow.Int64s['frame_count']) and
-      (AEndFrame - AStartFrame <= Int64(LRow.Integers['sample_rate']) * 30),
-      'Preview exceeds30seconds/originalextent');
-    LBounded := THeaderStream.Create(LStream);
-    try
-      LWave := TWaveFrameReader.Create(LBounded);
+      Need(AEndFrame <= LRow.Int64s['frame_count'], 'Selection exceeds original track extent');
+      LBounded := THeaderStream.Create(LStream);
       try
-      Need(LBounded.Digest = LRow.Strings['header_sha256'],
-        'Original header changed before preview');
-      LBounded.BeginPayload((AEndFrame - AStartFrame) * LWave.Channels *
-        (LWave.BitsPerSample div 8));
-      LWave.SeekFrame(AStartFrame);
-      LFrames := AEndFrame - AStartFrame;
-      SetLength(LSamples, LFrames * LWave.Channels);
-      LDone := 0;
-      while LDone < LFrames do
-      begin
-        LCount := Min(4096, LFrames - LDone);
-        LPart := LWave.ReadFrames(LCount);
-        Need(Length(LPart) = LCount * LWave.Channels, 'Truncated original preview');
-        Move(LPart[0], LSamples[LDone * LWave.Channels], Length(LPart) * SizeOf(Single));
-        Inc(LDone, LCount);
-      end;
-      LClip := TAudioClip.Create(LWave.SampleRate, LWave.Channels, LSamples);
-      try
-        LBytes := EncodeWavePcm16(LClip);
+        LWave := TWaveFrameReader.Create(LBounded);
+        try
+          Need(LBounded.Digest = LRow.Strings['header_sha256'],
+            'Original header changed before streaming');
+          LFrames := AEndFrame - AStartFrame;
+          LFormat := LWave.SampleFormat;
+          LPayloadBytes := LFrames * Int64(LFormat.Channels) * Int64(LFormat.BitsPerSample div 8);
+          LWave.SeekFrame(AStartFrame);
+          LStartOffset := LStream.Position;
+          LHeader := WaveSampleHeader(LFormat, LFrames);
+        finally
+          LWave.Free;
+        end;
       finally
-        LClip.Free;
+        LBounded.Free;
       end;
-      LMemory := TMemoryStream.Create;
-      Result := LMemory;
-      LMemory.WriteBuffer(LBytes[0], Length(LBytes));
-      LMemory.Position := 0;
+      LHashInput := TStringStream.Create(
+        ASnapshotSha256 + '|' + IntToStr(AStartFrame) + '|' + IntToStr(AEndFrame) + '|' +
+        IntToStr(LFormat.SampleRate) + '|' + IntToStr(LFormat.Channels) + '|' + IntToStr(LFormat.BitsPerSample));
+      try
+        LPreviewHash := Sha256Stream(LHashInput, LHashInput.Size);
+      finally
+        LHashInput.Free;
+      end;
+      Result := TWavSliceRangeStream.Create(LStream, LHeader, LStartOffset, LPayloadBytes);
+      LStream := nil;
       AMetadata := AuditionMetadata(StudioLibraryPreviewFormat, ARevision, LRow,
         AStartFrame, AEndFrame);
       AMetadata.Add('preview_frame_count', LFrames);
-      AMetadata.Add('preview_sample_rate', LWave.SampleRate);
-      AMetadata.Add('preview_channels', LWave.Channels);
-      AMetadata.Add('preview_bits_per_sample', 16);
-      AMetadata.Add('preview_bytes', LMemory.Size);
-      AMetadata.Add('preview_sha256', Sha256Stream(LMemory, LMemory.Size));
-      AMetadata.Add('payload_read_bytes', LBounded.PayloadBytes);
-      LMemory.Position := 0;
-      finally
-        LWave.Free;
-      end;
-    finally
-      LBounded.Free;
-    end;
+      AMetadata.Add('preview_sample_rate', LFormat.SampleRate);
+      AMetadata.Add('preview_channels', LFormat.Channels);
+      AMetadata.Add('preview_bits_per_sample', LFormat.BitsPerSample);
+      AMetadata.Add('preview_bytes', Result.Size);
+      AMetadata.Add('preview_sha256', LPreviewHash);
+      AMetadata.Add('payload_read_bytes', Int64(0));
+      AMetadata.Add('streaming', True);
     except
       Result.Free;
+      Result := nil;
       AMetadata.Free;
       AMetadata := nil;
       raise;

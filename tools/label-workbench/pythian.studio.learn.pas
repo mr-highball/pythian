@@ -193,6 +193,16 @@ type
     function ApiFetch(const AUrl, AMethod, ABody: String): TJSPromise;
     procedure LoadAudioViaFetch(const AIsResult: Boolean; const AUrl, ALabel: String;
       const AAutoPlay: Boolean); async;
+    procedure PrimeNowPlayingMetadata(const AJobId: String);
+    procedure StreamLiveRunningJob(const AJobId: String; const ARenderedSec: Double;
+      const AChapter: Integer);
+    function ReadDurationSeconds(const ASelectId, ACustomId: String;
+      const ADefaultSec: Integer): Integer;
+    procedure LoadLibraryMetaAsync; async;
+    procedure LoadClipsMetaAsync; async;
+    procedure LoadStylesMetaAsync; async;
+    procedure LoadJobsMetaAsync; async;
+    procedure LoadReviewsMetaAsync; async;
 
     // Confirmation modal & Device WAV/Audio Uploader
     procedure ShowConfirmModal(const ATitle, AMessage, AOkLabel: String;
@@ -1500,16 +1510,8 @@ end;
 procedure TStudioLearnWorkbench.LoadAudioViaFetch(const AIsResult: Boolean;
   const AUrl, ALabel: String; const AAutoPlay: Boolean);
 var
-  LResp: TJSResponse;
-  LBlob: JSValue;
-  LObjUrl, LErr: String;
   LAudio: TJSHTMLAudioElement;
-  LSeq, LAttempt: Integer;
-  function IsStale: Boolean;
-  begin
-    if AIsResult then Result := LSeq <> FResultAudioSeq
-    else Result := LSeq <> FSlicerAudioSeq;
-  end;
+  LSeq: Integer;
 begin
   if not FOnline then
   begin
@@ -1530,81 +1532,142 @@ begin
   end;
   if LAudio = nil then Exit;
 
-  if not AIsResult then
-    SetSlicerNotice('Loading audio preview…', False);
-  try
-    LResp := nil;
-    for LAttempt := 0 to 1 do
+  { Stream directly via <audio src> using the server's HttpOnly media session
+    cookie + HTTP 206 Partial Content Range requests. Eliminates full-file Blob
+    downloads so 20-minute selections and 2-hour tracks start instantaneously
+    and scrub with O(1) browser memory! }
+  if AIsResult then
+  begin
+    if FResultBlobUrl <> '' then
     begin
-      LResp := await(TJSResponse, ApiFetch(AUrl, 'GET', ''));
-      if IsStale then Exit;
-      if (LResp.status = 503) and (LAttempt = 0) then
-      begin
-        await(JSValue, TJSPromise.new(procedure(AResolve, AReject: TJSPromiseResolver)
-        begin
-          window.setTimeout(procedure begin AResolve(0); end, 400);
-        end));
-        if IsStale then Exit;
-        Continue;
-      end;
-      Break;
+      TLearnURL.revokeObjectURL(FResultBlobUrl);
+      FResultBlobUrl := '';
     end;
-    if IsStale or (LResp = nil) then Exit;
-    if not LResp.ok then
+    ClearErrorBanner;
+  end
+  else
+  begin
+    if FSlicerBlobUrl <> '' then
     begin
-      LErr := Trim(String(await(JSValue, LResp.text)));
-      if IsStale then Exit;
-      if LErr = '' then LErr := 'HTTP ' + IntToStr(LResp.status);
-      if not AIsResult then
-        SetSlicerNotice('Audio preview failed (HTTP ' + IntToStr(LResp.status) + '): ' + LErr,
-          LResp.status = 422);
-      SetLearnStatus('Audio load failed (HTTP ' + IntToStr(LResp.status) + '): ' + LErr, True);
-      Exit;
+      TLearnURL.revokeObjectURL(FSlicerBlobUrl);
+      FSlicerBlobUrl := '';
     end;
-    LBlob := await(JSValue, TLearnResponse(LResp).blob);
-    if IsStale then Exit;
-    LObjUrl := TLearnURL.createObjectURL(LBlob);
-    if AIsResult then
-    begin
-      if FResultBlobUrl <> '' then TLearnURL.revokeObjectURL(FResultBlobUrl);
-      FResultBlobUrl := LObjUrl;
-      ClearErrorBanner;
-    end
-    else
-    begin
-      if FSlicerBlobUrl <> '' then TLearnURL.revokeObjectURL(FSlicerBlobUrl);
-      FSlicerBlobUrl := LObjUrl;
-      SetSlicerNotice('', False);
-    end;
-    LAudio.src := LObjUrl;
-    LAudio.load;
-    SetLearnStatus(ALabel, False, False);
-    if not AIsResult then
-    begin
-      FSlicerAuditionLabel := ALabel;
-      if El('slicer-audition-label') <> nil then
-        El('slicer-audition-label').textContent := ALabel;
-    end;
-    if AAutoPlay then
-    begin
-      if AIsResult then PauseSlicerAuditionIfPlaying
-      else PauseStagePlaybackIfPlaying;
-      try
-        await(JSValue, TLearnAudio(LAudio).play);
-      except
-      end;
-    end;
-    if AIsResult then SyncPlayingUI
-    else SyncSlicerAuditionUI;
-  except
-    on E: Exception do
-    begin
-      if IsStale then Exit;
-      if not AIsResult then
-        SetSlicerNotice('Audio load error: ' + E.Message, False);
-      SetLearnStatus('Audio load error: ' + E.Message, True);
+    SetSlicerNotice('', False);
+    FSlicerAuditionLabel := ALabel;
+    if El('slicer-audition-label') <> nil then
+      El('slicer-audition-label').textContent := ALabel;
+  end;
+
+  LAudio.preload := 'metadata';
+  LAudio.src := AUrl;
+  LAudio.load;
+  SetLearnStatus(ALabel, False, False);
+  if AAutoPlay then
+  begin
+    if AIsResult then PauseSlicerAuditionIfPlaying
+    else PauseStagePlaybackIfPlaying;
+    try
+      await(JSValue, TLearnAudio(LAudio).play);
+    except
     end;
   end;
+  if (AIsResult and (LSeq <> FResultAudioSeq)) or ((not AIsResult) and (LSeq <> FSlicerAudioSeq)) then Exit;
+  if AIsResult then SyncPlayingUI
+  else SyncSlicerAuditionUI;
+end;
+
+procedure TStudioLearnWorkbench.PrimeNowPlayingMetadata(const AJobId: String);
+var
+  LSel: TJSHTMLSelectElement;
+  LDock: TJSElement;
+begin
+  if AJobId = '' then Exit;
+  FResultJobId := AJobId;
+  FActiveCompare := 'after';
+  FActiveXRay := nil;
+  FActiveScore := nil;
+  if El('stage-learned-empty') <> nil then El('stage-learned-empty').setAttribute('hidden', 'hidden');
+  if El('learn-result-box') <> nil then El('learn-result-box').removeAttribute('hidden');
+  if El('learn-result-id') <> nil then El('learn-result-id').textContent := AJobId;
+  LDock := El('now-playing-dock');
+  if LDock <> nil then LDock.removeAttribute('hidden');
+  if document.body <> nil then document.body.classList.add('has-now-playing');
+  LSel := SelectEl('stage-job-select');
+  if LSel <> nil then LSel.value := AJobId;
+  SyncNowPlayingHeader;
+  DrawToolAlbumChecks;
+  SyncPlayingUI;
+end;
+
+procedure TStudioLearnWorkbench.StreamLiveRunningJob(const AJobId: String;
+  const ARenderedSec: Double; const AChapter: Integer);
+var
+  LDock: TJSElement;
+  LUrl, LLabel: String;
+begin
+  if (not FOnline) or (AJobId = '') then Exit;
+  FResultJobId := AJobId;
+  FResultPart := 6;
+  FActiveCompare := 'after';
+  LDock := El('now-playing-dock');
+  if LDock <> nil then LDock.removeAttribute('hidden');
+  if document.body <> nil then document.body.classList.add('has-now-playing');
+  SyncNowPlayingHeader;
+  LUrl := '/api/studio/instrumental-audio?job=' + encodeURIComponent(AJobId) +
+    '&part=6&live=' + IntToStr(Round(TJSDate.now));
+  LLabel := 'Streaming Live (Ch ' + IntToStr(AChapter + 1) + ' · ' + FormatClock(ARenderedSec) + ' buffered) · ' + AJobId;
+  LoadAudioViaFetch(True, LUrl, LLabel, True);
+  ShowToast('Streaming live generation (' + FormatClock(ARenderedSec) + ' buffered, Ch ' + IntToStr(AChapter + 1) + ')');
+end;
+
+function TStudioLearnWorkbench.ReadDurationSeconds(const ASelectId, ACustomId: String;
+  const ADefaultSec: Integer): Integer;
+var
+  LSel: TJSHTMLSelectElement;
+  LIn: TJSHTMLInputElement;
+  LRaw, S: String;
+  LParts: TJSStringDynArray;
+  LVal: Double;
+begin
+  Result := ADefaultSec;
+  LSel := SelectEl(ASelectId);
+  if LSel = nil then Exit;
+  LRaw := LowerCase(Trim(LSel.value));
+  if LRaw <> 'custom' then
+  begin
+    Result := Max(2, Min(86400, StrToIntDef(LRaw, ADefaultSec)));
+    Exit;
+  end;
+  LIn := InputEl(ACustomId);
+  if LIn = nil then Exit;
+  S := LowerCase(Trim(LIn.value));
+  if S = '' then Exit;
+  if Pos(':', S) > 0 then
+  begin
+    LParts := TJSString(S).split(':');
+    if Length(LParts) = 3 then
+      Result := StrToIntDef(Trim(LParts[0]), 0) * 3600 +
+        StrToIntDef(Trim(LParts[1]), 0) * 60 +
+        StrToIntDef(Trim(LParts[2]), 0)
+    else if Length(LParts) = 2 then
+      Result := StrToIntDef(Trim(LParts[0]), 0) * 60 +
+        StrToIntDef(Trim(LParts[1]), 0);
+  end
+  else if Copy(S, Length(S), 1) = 'h' then
+  begin
+    LVal := StrToFloatDef(Trim(Copy(S, 1, Length(S) - 1)), 0);
+    Result := Round(LVal * 3600.0);
+  end
+  else if Copy(S, Length(S), 1) = 'm' then
+  begin
+    LVal := StrToFloatDef(Trim(Copy(S, 1, Length(S) - 1)), 0);
+    Result := Round(LVal * 60.0);
+  end
+  else if Copy(S, Length(S), 1) = 's' then
+    Result := StrToIntDef(Trim(Copy(S, 1, Length(S) - 1)), ADefaultSec)
+  else
+    Result := StrToIntDef(S, ADefaultSec);
+  Result := Max(2, Min(86400, Result));
 end;
 
 procedure TStudioLearnWorkbench.SetConnection(const AOnline: Boolean; const AToken: String);
@@ -1617,18 +1680,15 @@ begin
     SwitchStageMode('sandbox');
 end;
 
-procedure TStudioLearnWorkbench.RefreshAll;
+procedure TStudioLearnWorkbench.LoadLibraryMetaAsync;
 var
   LResp: TJSResponse;
   LData, LCand: TJSObject;
   LAvail: TJSArray;
-  LOldId, LLatestId: String;
+  LOldId: String;
   I: Integer;
   LMatched: Boolean;
 begin
-  if not FOnline then Exit;
-
-  // 1. Local Music Library discovery
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/library-discovery', 'GET', ''));
     if LResp.ok then
@@ -1640,40 +1700,42 @@ begin
       else
         FEntries := TJSArray.new;
       LAvail := AvailableEntries;
-      if LAvail.length > 0 then
+      { Keep initial Studio load metadata-only & instant: never scan multi-hour
+        WAV waveforms until the user opens a track in the Clip Slicer! If a track
+        is already open during a refresh, keep it bound smoothly. }
+      if FSlicerEntry <> nil then
       begin
-        if FSlicerEntry = nil then
-          OpenTrackInSlicer(TJSObject(LAvail[0]))
-        else
+        LOldId := JStr(FSlicerEntry, 'entry_id');
+        LMatched := False;
+        for I := 0 to LAvail.length - 1 do
         begin
-          LOldId := JStr(FSlicerEntry, 'entry_id');
-          LMatched := False;
-          for I := 0 to LAvail.length - 1 do
+          LCand := TJSObject(LAvail[I]);
+          if JStr(LCand, 'entry_id') = LOldId then
           begin
-            LCand := TJSObject(LAvail[I]);
-            if JStr(LCand, 'entry_id') = LOldId then
-            begin
-              FSlicerEntry := LCand;
-              LMatched := True;
-              Break;
-            end;
+            FSlicerEntry := LCand;
+            LMatched := True;
+            Break;
           end;
-          if LMatched then
-            LoadSlicerWaveform
-          else
-            OpenTrackInSlicer(TJSObject(LAvail[0]));
         end;
-      end
-      else
-      begin
-        FSlicerEntry := nil;
-        if El('slicer-box') <> nil then El('slicer-box').setAttribute('hidden', 'hidden');
+        if not LMatched then
+        begin
+          FSlicerEntry := nil;
+          if El('slicer-box') <> nil then El('slicer-box').setAttribute('hidden', 'hidden');
+        end;
       end;
+      DrawSamplesTree;
+      DrawBulkSourcePicker;
+      DrawBulkBasket;
     end;
   except
   end;
+end;
 
-  // 2. Saved Lossless Clips
+procedure TStudioLearnWorkbench.LoadClipsMetaAsync;
+var
+  LResp: TJSResponse;
+  LData: TJSObject;
+begin
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/saved-clips', 'GET', ''));
     if LResp.ok then
@@ -1683,14 +1745,19 @@ begin
         FSavedClips := TJSArray(LData['clips'])
       else
         FSavedClips := TJSArray.new;
+      DrawSamplesTree;
+      DrawBulkSourcePicker;
+      DrawBulkBasket;
     end;
   except
   end;
-  DrawSamplesTree;
-  DrawBulkSourcePicker;
-  DrawBulkBasket;
+end;
 
-  // 3. Saved Reusable Styles
+procedure TStudioLearnWorkbench.LoadStylesMetaAsync;
+var
+  LResp: TJSResponse;
+  LData: TJSObject;
+begin
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/styles', 'GET', ''));
     if LResp.ok then
@@ -1704,11 +1771,14 @@ begin
     end;
   except
   end;
+end;
 
-  // 3b. Custom Studio Albums (synced across LAN/desktop/phone)
-  LoadAlbums;
-
-  // 4. Durable Worker Jobs + Auto-open latest completed track on Stage
+procedure TStudioLearnWorkbench.LoadJobsMetaAsync;
+var
+  LResp: TJSResponse;
+  LData: TJSObject;
+  LLatestId: String;
+begin
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/jobs', 'GET', ''));
     if LResp.ok then
@@ -1726,21 +1796,28 @@ begin
       end;
       DrawJobsList;
 
+      { Metadata-only boot: prime Now Playing dock title/art from listing metadata
+        without downloading audio WAV blobs or X-Ray graphs until clicked! }
       if FResultJobId = '' then
       begin
         LLatestId := '';
         if GetCompletedTracks.length > 0 then
           LLatestId := JStr(TJSObject(GetCompletedTracks[0]), 'job_id');
         if LLatestId <> '' then
-          ShowJobResult(LLatestId, False, False);
+          PrimeNowPlayingMetadata(LLatestId);
       end
       else
         SyncXRaySongHeader;
     end;
   except
   end;
+end;
 
-  // 5. Pending Listening Reviews (integrated cleanly inside Styles -> Activity)
+procedure TStudioLearnWorkbench.LoadReviewsMetaAsync;
+var
+  LResp: TJSResponse;
+  LData: TJSObject;
+begin
   try
     LResp := await(TJSResponse, ApiFetch('/api/listen-queue', 'GET', ''));
     if LResp.ok then
@@ -1754,6 +1831,18 @@ begin
     end;
   except
   end;
+end;
+
+procedure TStudioLearnWorkbench.RefreshAll;
+begin
+  if not FOnline then Exit;
+  { Fire all lightweight metadata listings in parallel for instant startup! }
+  LoadLibraryMetaAsync;
+  LoadClipsMetaAsync;
+  LoadStylesMetaAsync;
+  LoadAlbums;
+  LoadJobsMetaAsync;
+  LoadReviewsMetaAsync;
 end;
 
 { ===== UNIFIED SAFE CONFIRMATION MODAL ===== }
@@ -2795,11 +2884,17 @@ begin
   HideSlicerContextPopover;
   LFrames := Max(1.0, JNum(AEntry, 'frame_count', 48000));
   LRate := Max(1.0, JNum(AEntry, 'sample_rate', 48000));
-  FSlicerViewStart := 0;
-  FSlicerViewEnd := LFrames;
   LClipFrames := Min(LFrames, LRate * 45.0);
   FSlicerSelStart := 0;
   FSlicerSelEnd := LClipFrames;
+  { For multi-hour recordings (>4 min), start zoomed to a comfortable 3-minute window
+    so left/right touch handles start cleanly separated while the full-track minimap
+    gives instant one-tap scrubbing across the entire recording! }
+  FSlicerViewStart := 0;
+  if LFrames > LRate * 240.0 then
+    FSlicerViewEnd := Min(LFrames, LRate * 180.0)
+  else
+    FSlicerViewEnd := LFrames;
   FSlicerPlayheadFrame := 0;
   LCol := JStr(AEntry, 'collection_name', '');
   LTags := '';
@@ -3036,8 +3131,8 @@ end;
 
 procedure TStudioLearnWorkbench.SyncSlicerHandlesOverlay;
 var
-  LBody, LLH, LRH, LTipL, LTipR: TJSElement;
-  LSpan, LRate, LLPct, LRPct, LVisL, LVisR: Double;
+  LStage, LOverlay, LBody, LLH, LRH, LTipL, LTipR: TJSElement;
+  LSpan, LRate, LLPct, LRPct, LVisL, LVisR, LStageW, LLPx, LRPx: Double;
 begin
   if FSlicerEntry = nil then Exit;
   LSpan := Max(1.0, FSlicerViewEnd - FSlicerViewStart);
@@ -3046,6 +3141,21 @@ begin
   LRPct := ((FSlicerSelEnd - FSlicerViewStart) / LSpan) * 100.0;
   LVisL := Max(0.0, Min(100.0, LLPct));
   LVisR := Max(LVisL, Min(100.0, LRPct));
+
+  LStage := El('slicer-stage');
+  if (LStage <> nil) and (LStage.getBoundingClientRect.width > 0) then
+    LStageW := LStage.getBoundingClientRect.width
+  else
+    LStageW := 340.0;
+  LLPx := (LVisL / 100.0) * LStageW;
+  LRPx := (LVisR / 100.0) * LStageW;
+
+  LOverlay := El('slicer-sel-overlay');
+  if LOverlay <> nil then
+  begin
+    if (LRPx - LLPx) < 84.0 then LOverlay.classList.add('is-tight')
+    else LOverlay.classList.remove('is-tight');
+  end;
 
   LBody := El('slicer-sel-body');
   if LBody <> nil then
@@ -3069,6 +3179,8 @@ begin
     begin
       LLH.removeAttribute('hidden');
       TJSHTMLElement(LLH).style.setProperty('left', FormatFloat('0.00', Max(0.0, Min(100.0, LLPct))) + '%');
+      if LLPct < 14.0 then LLH.classList.add('tip-align-left') else LLH.classList.remove('tip-align-left');
+      if LLPct > 86.0 then LLH.classList.add('tip-align-right') else LLH.classList.remove('tip-align-right');
     end;
   end;
 
@@ -3081,6 +3193,8 @@ begin
     begin
       LRH.removeAttribute('hidden');
       TJSHTMLElement(LRH).style.setProperty('left', FormatFloat('0.00', Max(0.0, Min(100.0, LRPct))) + '%');
+      if LRPct < 14.0 then LRH.classList.add('tip-align-left') else LRH.classList.remove('tip-align-left');
+      if LRPct > 86.0 then LRH.classList.add('tip-align-right') else LRH.classList.remove('tip-align-right');
     end;
   end;
 
@@ -3136,14 +3250,16 @@ begin
   FSlicerCtxMarkerIdx := -1;
   if El('slicer-ctx-popover') <> nil then
     El('slicer-ctx-popover').setAttribute('hidden', 'hidden');
+  if El('slicer-tap-cursor') <> nil then
+    El('slicer-tap-cursor').setAttribute('hidden', 'hidden');
 end;
 
 procedure TStudioLearnWorkbench.ShowSlicerContextPopover(const AClientX, AClientY, AFrame: Double;
   const AMarkerIdx: Integer);
 var
-  LPop, LBtns, LStage: TJSElement;
-  LRect: TJSDOMRect;
-  LRate, LFrames, LX, LPct: Double;
+  LPop, LBtns, LStage, LCursor: TJSElement;
+  LRect, LPopRect: TJSDOMRect;
+  LRate, LFrames, LX, LPct, LClampedPx, LSpan: Double;
   procedure AddCtxAction(const ALabel, ACls: String; const AFn: TConfirmCallback);
   var
     LB: TJSHTMLButtonElement;
@@ -3172,9 +3288,19 @@ begin
   FSlicerCtxFrame := Max(0.0, Min(LFrames, AFrame));
   FSlicerCtxMarkerIdx := AMarkerIdx;
 
+  // Show crisp tap cursor needle at exact tapped frame on the waveform
+  LCursor := El('slicer-tap-cursor');
+  if LCursor <> nil then
+  begin
+    LSpan := Max(1.0, FSlicerViewEnd - FSlicerViewStart);
+    LPct := Max(0.0, Min(100.0, ((FSlicerCtxFrame - FSlicerViewStart) / LSpan) * 100.0));
+    TJSHTMLElement(LCursor).style.setProperty('left', FormatFloat('0.00', LPct) + '%');
+    LCursor.removeAttribute('hidden');
+  end;
+
   if El('slicer-ctx-time') <> nil then
     El('slicer-ctx-time').textContent :=
-      IfThen(AMarkerIdx >= 0, 'M' + IntToStr(AMarkerIdx + 1) + ' · ', '') +
+      IfThen(AMarkerIdx >= 0, 'Marker M' + IntToStr(AMarkerIdx + 1) + ' · ', 'At ') +
       FormatClock(FSlicerCtxFrame / LRate);
 
   LBtns.innerHTML := '';
@@ -3206,7 +3332,7 @@ begin
         FSlicerSelStart := Max(0.0, FSlicerSelEnd - LRate * 30.0);
       UpdateSlicerReadouts;
     end);
-    AddCtxAction('▶ Play', '', procedure
+    AddCtxAction('▶ Play Here', '', procedure
     begin
       ToggleAuditionSlicer(FSlicerCtxFrame);
     end);
@@ -3241,14 +3367,19 @@ begin
     end);
   end;
 
-  LRect := LStage.getBoundingClientRect;
-  if LRect.width > 0 then
-    LX := AClientX - LRect.left
-  else
-    LX := 100;
-  LPct := Max(12.0, Min(88.0, (LX / Max(1.0, LRect.width)) * 100.0));
-  TJSHTMLElement(LPop).style.setProperty('left', FormatFloat('0.0', LPct) + '%');
   LPop.removeAttribute('hidden');
+  { Clamp floating placement strictly inside #slicer-stage-wrap width on desktop;
+    on mobile (<=640px) CSS docks it full-width cleanly below the waveform! }
+  LRect := LStage.getBoundingClientRect;
+  if LRect.width <= 640.0 then
+    TJSHTMLElement(LPop).style.removeProperty('left')
+  else
+  begin
+    LPopRect := LPop.getBoundingClientRect;
+    LX := AClientX - LRect.left;
+    LClampedPx := Max(0.0, Min(Max(0.0, LRect.width - LPopRect.width), LX - LPopRect.width * 0.5));
+    TJSHTMLElement(LPop).style.setProperty('left', FormatFloat('0', LClampedPx) + 'px');
+  end;
 end;
 
 procedure TStudioLearnWorkbench.AddSlicerMarkerAt(const AFrame: Double);
@@ -3357,14 +3488,15 @@ end;
 procedure TStudioLearnWorkbench.SyncSlicerAuditionUI;
 var
   LAudio: TJSHTMLAudioElement;
-  LPlaying: Boolean;
+  LPlaying, LLoaded: Boolean;
   LBtn, LRow: TJSElement;
   LNodes: TJSNodeList;
   I: Integer;
-  LKey: String;
+  LKey, LBase: String;
 begin
   LAudio := AudioEl('slicer-audio');
-  LPlaying := (LAudio <> nil) and (not LAudio.paused) and (not LAudio.ended) and (LAudio.src <> '');
+  LLoaded := (LAudio <> nil) and (LAudio.src <> '');
+  LPlaying := LLoaded and (not LAudio.paused) and (not LAudio.ended);
 
   LBtn := El('btn-slicer-audition');
   if LBtn <> nil then
@@ -3373,6 +3505,22 @@ begin
     else LBtn.classList.remove('playing');
     if El('slicer-play-btn-text') <> nil then
       El('slicer-play-btn-text').textContent := IfThen(LPlaying, 'Pause', 'Play');
+  end;
+
+  if (El('slicer-audition-label') <> nil) and (FSlicerAuditionLabel <> '') then
+  begin
+    LBase := FSlicerAuditionLabel;
+    if Pos('Playing ', LBase) = 1 then LBase := Copy(LBase, 9, Length(LBase))
+    else if Pos('Paused ', LBase) = 1 then LBase := Copy(LBase, 8, Length(LBase))
+    else if Pos('Finished ', LBase) = 1 then LBase := Copy(LBase, 10, Length(LBase));
+    if LPlaying then
+      El('slicer-audition-label').textContent := 'Playing ' + LBase
+    else if LLoaded and LAudio.ended then
+      El('slicer-audition-label').textContent := 'Finished ' + LBase
+    else if LLoaded and (LAudio.currentTime > 0) then
+      El('slicer-audition-label').textContent := 'Paused ' + LBase
+    else
+      El('slicer-audition-label').textContent := LBase;
   end;
 
   if (LAudio <> nil) and (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
@@ -3410,7 +3558,7 @@ end;
 procedure TStudioLearnWorkbench.ToggleAuditionSlicer(const AStartFrameOverride: Double);
 var
   LAudio: TJSHTMLAudioElement;
-  LRate, LFrames, LStart, LEnd, LMaxEnd: Double;
+  LRate, LFrames, LStart, LEnd: Double;
   LUrl, LLabel, LKey, LEntryId: String;
 begin
   if (FSlicerEntry = nil) or not FOnline then Exit;
@@ -3423,21 +3571,26 @@ begin
     LStart := Max(0.0, Min(LFrames - LRate * 0.5, AStartFrameOverride))
   else
     LStart := FSlicerSelStart;
-  LMaxEnd := LStart + Min(LRate * 28.0, 1900000.0);
+  { Stream the EXACT full selection via zero-copy HTTP 206 Range streaming —
+    no arbitrary 28-second cap even for 20-minute or 2-hour selections! }
   if (AStartFrameOverride >= 0) and (AStartFrameOverride >= FSlicerSelEnd) then
-    LEnd := Min(LFrames, LMaxEnd)
+    LEnd := LFrames
   else
-    LEnd := Min(LFrames, Min(FSlicerSelEnd, LMaxEnd));
+    LEnd := Min(LFrames, FSlicerSelEnd);
   if LEnd <= LStart then
     LEnd := Min(LFrames, LStart + LRate * 10.0);
 
   LKey := 'slicer:' + LEntryId + ':' + IntToStr(Trunc(LStart)) + ':' + IntToStr(Trunc(LEnd));
 
-  // If same selection is already loaded -> clean Play / Pause toggle!
+  // If same selection is already loaded -> clean Play / Pause / Restart toggle!
   if (AStartFrameOverride < 0) and (LAudio <> nil) and (LAudio.src <> '') and (FSlicerAuditionKey = LKey) then
   begin
-    if LAudio.paused then
+    if LAudio.paused or LAudio.ended then
     begin
+      if LAudio.ended then
+      begin
+        try LAudio.currentTime := 0; except end;
+      end;
       PauseStagePlaybackIfPlaying;
       try
         TLearnAudio(LAudio).play;
@@ -3467,7 +3620,7 @@ begin
     '&snapshot=' + encodeURIComponent(JStr(FSlicerEntry, 'entry_snapshot_sha256')) +
     '&start=' + IntToStr(Trunc(LStart)) +
     '&end=' + IntToStr(Trunc(LEnd));
-  LLabel := 'Playing ' + FormatClock(LStart / LRate) + ' → ' + FormatClock(LEnd / LRate) +
+  LLabel := FormatClock(LStart / LRate) + ' → ' + FormatClock(LEnd / LRate) +
     ' · ' + EntryDisplayTitle(FSlicerEntry);
   LoadAudioViaFetch(False, LUrl, LLabel, True);
 end;
@@ -3490,8 +3643,12 @@ begin
 
   if (LAudio <> nil) and (LAudio.src <> '') and (FSlicerAuditionKey = LKey) then
   begin
-    if LAudio.paused then
+    if LAudio.paused or LAudio.ended then
     begin
+      if LAudio.ended then
+      begin
+        try LAudio.currentTime := 0; except end;
+      end;
       PauseStagePlaybackIfPlaying;
       try
         TLearnAudio(LAudio).play;
@@ -3506,7 +3663,7 @@ begin
 
   LRate := Max(1.0, JNum(AEntry, 'sample_rate', 48000));
   LFrames := Max(1.0, JNum(AEntry, 'frame_count', 48000));
-  LEnd := Min(LFrames, Min(LRate * 28.0, 1900000.0));
+  LEnd := LFrames;
   FSlicerAuditionKey := LKey;
   FSlicerAuditionEntryId := LId;
   FSlicerAuditionStartFrame := 0;
@@ -3516,7 +3673,7 @@ begin
     '&entry=' + encodeURIComponent(LId) +
     '&snapshot=' + encodeURIComponent(JStr(AEntry, 'entry_snapshot_sha256')) +
     '&start=0&end=' + IntToStr(Trunc(LEnd));
-  LLabel := 'Previewing ' + EntryDisplayTitle(AEntry) + ' (00:00 → ' + FormatClock(LEnd / LRate) + ')';
+  LLabel := EntryDisplayTitle(AEntry) + ' (00:00 → ' + FormatClock(LEnd / LRate) + ')';
   LoadAudioViaFetch(False, LUrl, LLabel, True);
 end;
 
@@ -3981,7 +4138,7 @@ begin
     end;
     LSavedProj := TJSObject(await(JSValue, LResp.json));
 
-    LDurSec := Max(8, Min(300, StrToIntDef(SelectEl('learn-duration').value, 32)));
+    LDurSec := ReadDurationSeconds('learn-duration', 'learn-duration-custom', 32);
     if (InputEl('bulk-seed') <> nil) and (StrToIntDef(InputEl('bulk-seed').value, 0) > 0) then
       LSeed := StrToIntDef(InputEl('bulk-seed').value, 2026)
     else
@@ -3996,7 +4153,7 @@ begin
     LJobWrite['project_id'] := JStr(LSavedProj, 'project_id');
     LJobWrite['project_revision'] := Trunc(JNum(LSavedProj, 'revision', 1));
     LJobWrite['project_snapshot_sha256'] := JStr(LSavedProj, 'snapshot_sha256');
-    LJobWrite['duration_ms'] := LDurSec * 1000;
+    LJobWrite['duration_ms'] := Double(LDurSec) * 1000.0;
     LJobWrite['seeds'] := SingleIntArray(LSeed);
 
     LInst := TJSObject.new;
@@ -4190,7 +4347,7 @@ begin
     end;
     LSavedProj := TJSObject(await(JSValue, LResp.json));
 
-    LDurMs := Max(8, Min(300, StrToIntDef(SelectEl('learn-duration').value, 32))) * 1000;
+    LDurMs := ReadDurationSeconds('style-gen-duration', 'style-gen-duration-custom', 60) * 1000;
     for I := 0 to FStyles.length - 1 do
     begin
       LSt := TJSObject(FStyles[I]);
@@ -6100,7 +6257,35 @@ begin
 
       LActions := document.createElement('div');
       LActions.className := 'row-actions';
-      if (LStatus = 'completed') and LIsInst then
+      if (LStatus = 'running') and LIsInst and isObject(LItem['stream_checkpoint']) and
+         JBool(TJSObject(LItem['stream_checkpoint']), 'streaming_ready', False) then
+      begin
+        LBtn := TJSHTMLButtonElement(document.createElement('button'));
+        LBtn.setAttribute('type', 'button');
+        LBtn.className := 'btn btn-live-stream';
+        LBtn.innerHTML := SvgIcon('play') + ' Stream Live (Ch ' +
+          IntToStr(Trunc(JNum(TJSObject(LItem['stream_checkpoint']), 'chapter_index', 0)) + 1) + ' · ' +
+          FormatClock(JNum(TJSObject(LItem['stream_checkpoint']), 'rendered_frames', 0) /
+            Max(1.0, JNum(TJSObject(LItem['stream_checkpoint']), 'sample_rate', 24000))) + ')';
+        LBtn.setAttribute('data-job-id', LId);
+        LBtn.setAttribute('data-stream-sec', FloatToStr(
+          JNum(TJSObject(LItem['stream_checkpoint']), 'rendered_frames', 0) /
+          Max(1.0, JNum(TJSObject(LItem['stream_checkpoint']), 'sample_rate', 24000))));
+        LBtn.setAttribute('data-stream-ch', IntToStr(
+          Trunc(JNum(TJSObject(LItem['stream_checkpoint']), 'chapter_index', 0))));
+        Listen(LBtn, 'click', procedure(AE: TJSEvent)
+        var
+          LTg: TJSElement;
+        begin
+          LTg := TJSElement(AE.currentTarget);
+          StreamLiveRunningJob(
+            LTg.getAttribute('data-job-id'),
+            StrToFloatDef(LTg.getAttribute('data-stream-sec'), 0),
+            StrToIntDef(LTg.getAttribute('data-stream-ch'), 0));
+        end);
+        LActions.appendChild(LBtn);
+      end
+      else if (LStatus = 'completed') and LIsInst then
       begin
         LBtn := TJSHTMLButtonElement(document.createElement('button'));
         LBtn.setAttribute('type', 'button');
@@ -6707,6 +6892,8 @@ begin
     else if FActiveToolTab = 'organize' then
       DrawToolAlbumChecks;
   end;
+  if AOpen and (FResultJobId <> '') and (FActiveXRay = nil) then
+    LoadJobXRay(FResultJobId);
 end;
 
 procedure TStudioLearnWorkbench.SwitchToolTab(const ATab: String);
@@ -6858,6 +7045,11 @@ var
 begin
   LAudio := AudioEl('learn-result-audio');
   if LAudio = nil then Exit;
+  if (FResultJobId <> '') and (LAudio.src = '') then
+  begin
+    PlayResultPart(6, True);
+    Exit;
+  end;
   if (FResultJobId = '') or (LAudio.src = '') then
   begin
     LTracks := GetCompletedTracks;
@@ -6865,8 +7057,12 @@ begin
       PlayTrackWithQueue(JStr(TJSObject(LTracks[0]), 'job_id'), LTracks, False, True);
     Exit;
   end;
-  if LAudio.paused then
+  if LAudio.paused or LAudio.ended then
   begin
+    if LAudio.ended then
+    begin
+      try LAudio.currentTime := 0; except end;
+    end;
     PauseSlicerAuditionIfPlaying;
     try
       TLearnAudio(LAudio).play;
@@ -9429,6 +9625,28 @@ begin
   Listen(El('btn-dismiss-error'), 'click', procedure(AE: TJSEvent) begin ClearErrorBanner; end);
   Listen(El('btn-save-style'), 'click', procedure(AE: TJSEvent) begin SaveResultAsStyle; end);
   Listen(El('btn-blend-generate'), 'click', procedure(AE: TJSEvent) begin StartBlendGenerate; end);
+
+  Listen(El('learn-duration'), 'change', procedure(AE: TJSEvent)
+  begin
+    if El('learn-duration-custom-wrap') <> nil then
+    begin
+      if SelectEl('learn-duration').value = 'custom' then
+        El('learn-duration-custom-wrap').removeAttribute('hidden')
+      else
+        El('learn-duration-custom-wrap').setAttribute('hidden', 'hidden');
+    end;
+  end);
+
+  Listen(El('style-gen-duration'), 'change', procedure(AE: TJSEvent)
+  begin
+    if El('style-gen-duration-custom-wrap') <> nil then
+    begin
+      if SelectEl('style-gen-duration').value = 'custom' then
+        El('style-gen-duration-custom-wrap').removeAttribute('hidden')
+      else
+        El('style-gen-duration-custom-wrap').setAttribute('hidden', 'hidden');
+    end;
+  end);
 
   Listen(El('blend-mix'), 'input', procedure(AE: TJSEvent)
   var

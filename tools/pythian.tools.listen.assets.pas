@@ -59,6 +59,7 @@ type
     constructor Create(const ACatalogRoot: String; const AOwnerId: String = '');
     destructor Destroy; override;
     procedure WriteBytes(const ABytes: array of Byte); override;
+    procedure FlushOutput;
     function Finish: TJSONObject;
     property StagePath: String read FStagePath;
   end;
@@ -283,9 +284,15 @@ begin
   EnsureListeningAssetStorage(ACatalogRoot);
   FRoot := ListeningAssetDirectory(ACatalogRoot);
   FStagePath := NewStagePath(FRoot, AOwnerId);
-  FFile := TFileStream.Create(FStagePath, fmCreate or fmShareExclusive);
+  FFile := TFileStream.Create(FStagePath, fmCreate or fmShareDenyWrite);
   FSink := TStreamAudioSink.Create(FFile);
   FHashSink := THashedAudioByteSink.Create(FSink);
+end;
+
+procedure TListeningAssetWriter.FlushOutput;
+begin
+  if (FFile <> nil) and (not FFailed) and (FResult = nil) then
+    FileFlush(FFile.Handle);
 end;
 
 procedure TListeningAssetWriter.CloseOutput;

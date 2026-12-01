@@ -90,6 +90,7 @@ function StudioWorkerLockDirectory(const ACatalogRoot: String;
   const AStream: Boolean = False): String;
 procedure RecoverStudioJobs(const ACatalogRoot: String; const AWorkerStopped: Boolean);
 function StudioJobDirectory(const ACatalogRoot, AJobId: String): String;
+procedure TouchStudioJobsListingStamp(const ACatalogRoot: String);
 { Creates only the private parent. The fresh leaf remains absent for importer
   and library staging; it must be outside both durable catalog and library.
   PYTHIAN_STUDIO_STAGE_ROOT optionally selects a short host staging root instead
@@ -101,7 +102,7 @@ function StudioTextHash(const AText: RawByteString): String;
 function ReadStudioJSON(const APath: String): TJSONObject;
 function OpenStudioReadStream(const APath: String): TFileStream;
 function OpenStudioInstrumentalAudio(const ACatalogRoot, AJobId: String;
-  const APart: Integer; out AHash: String): TFileStream;
+  const APart: Integer; out AHash: String): TStream;
 procedure WriteStudioJSONNew(const APath: String; const AObject: TJSONObject);
 { Mutable bounded checkpoints only; immutable job/identity records use New. }
 procedure ReplaceStudioJSON(const APath: String; const AObject: TJSONObject);
@@ -118,6 +119,7 @@ uses
   jsonparser,
   jsonscanner,
   pythian.hash,
+  pythian.wave.stream,
   pythian.tools.path,
   pythian.tools.studio.preparation,
   pythian.tools.studio.instrumental.config,
@@ -319,6 +321,37 @@ begin
   until LPath = '';
 end;
 
+procedure CheckLeafNotLink(const APath: String);
+var
+  LAttributes: LongInt;
+begin
+  LAttributes := FileGetAttr(NativeFilePath(APath));
+  if LAttributes < 0 then Exit;
+  {$IFDEF MSWINDOWS}
+  Need((LAttributes and FILE_ATTRIBUTE_REPARSE_POINT) = 0,
+    'Studio storage must not traverse links');
+  {$ELSE}
+  Need((LAttributes and faSymLink) = 0, 'Studio storage must not traverse links');
+  {$ENDIF}
+end;
+
+function ReadStudioJSONFast(const APath: String): TJSONObject;
+var
+  LStream: TFileStream;
+  LText: RawByteString;
+begin
+  CheckLeafNotLink(APath);
+  LStream := TFileStream.Create(NativeFilePath(APath), fmOpenRead or fmShareDenyWrite);
+  try
+    Need((LStream.Size > 0) and (LStream.Size <= 1048576), 'Studio record exceeds byte bound');
+    SetLength(LText, Integer(LStream.Size));
+    LStream.ReadBuffer(LText[1], Length(LText));
+  finally
+    LStream.Free;
+  end;
+  Result := ParseStudioJobWrite(LText);
+end;
+
 function JobsRoot(const ACatalogRoot: String): String;
 begin
   CheckPath(ACatalogRoot);
@@ -465,6 +498,19 @@ end;
 procedure ReplaceStudioJSON(const APath: String; const AObject: TJSONObject);
 begin
   WriteStudioData(APath, WriteNativeJSON(AObject, 1048576), True);
+end;
+
+procedure TouchStudioJobsListingStamp(const ACatalogRoot: String);
+var
+  LStamp: TJSONObject;
+begin
+  LStamp := TJSONObject.Create;
+  try
+    LStamp.Add('tick_ms', Int64(GetTickCount64));
+    ReplaceStudioJSON(JobsRoot(ACatalogRoot) + PathDelim + 'listing-stamp.json', LStamp);
+  except
+  end;
+  LStamp.Free;
 end;
 
 function StudioBinaryText(const ABytes: TAudioBytes; const AMaximumBytes: Integer): RawByteString;
@@ -631,6 +677,75 @@ begin
   LeaveCriticalSection(GJobsLock);
 end;
 
+procedure WriteStudioJobSummary(const ACatalogRoot, AJobId: String;
+  const AState: TJSONObject; const ACancelRequested: Boolean);
+var
+  LSum: TJSONObject;
+  LCompleted: Integer;
+  LResults: TJSONData;
+begin
+  if AState = nil then Exit;
+  LSum := TJSONObject(AState.Clone);
+  try
+    LCompleted := 0;
+    LResults := LSum.Find('results');
+    if (LResults <> nil) and (LResults.JSONType = jtObject) and
+      (TJSONObject(LResults).Find('completed_render_count') <> nil) then
+      LCompleted := TJSONObject(LResults).Integers['completed_render_count'];
+    LSum.Delete('results');
+    LSum.Delete('request');
+    LSum.Delete('completed_render_count');
+    LSum.Add('completed_render_count', LCompleted);
+    LSum.Booleans['cancel_requested'] := ACancelRequested;
+    if LSum.Find('maximum_worker_seconds') = nil then
+      LSum.Add('maximum_worker_seconds', MaximumStudioSessionSeconds);
+    ReplaceStudioJSON(StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'summary.json', LSum);
+  finally
+    LSum.Free;
+  end;
+end;
+
+function ReadStudioJobSummary(const ACatalogRoot, AJobId: String): TJSONObject;
+var
+  LDir, LSumPath: String;
+  LFull: TJSONObject;
+  LCompleted: Integer;
+begin
+  LDir := StudioJobDirectory(ACatalogRoot, AJobId);
+  LSumPath := LDir + PathDelim + 'summary.json';
+  if FileExists(LSumPath) then
+  begin
+    try
+      Result := ReadStudioJSON(LSumPath);
+      if (Result <> nil) and (Result.Get('job_id', '') = AJobId) and
+        (Result.Find('status') <> nil) and (Result.Find('event_revision') <> nil) then
+        Exit;
+      FreeAndNil(Result);
+    except
+      Result := nil;
+    end;
+  end;
+  { One-time lazy backfill for pre-existing jobs on disk }
+  LFull := ReadStudioJob(ACatalogRoot, AJobId);
+  try
+    LCompleted := 0;
+    if (LFull.Find('results') <> nil) and (LFull.Find('results').JSONType = jtObject) and
+      (LFull.Objects['results'].Find('completed_render_count') <> nil) then
+      LCompleted := LFull.Objects['results'].Integers['completed_render_count'];
+    LFull.Delete('results');
+    LFull.Delete('request');
+    LFull.Add('completed_render_count', LCompleted);
+    try
+      ReplaceStudioJSON(LSumPath, LFull);
+    except
+    end;
+    Result := LFull;
+    LFull := nil;
+  finally
+    LFull.Free;
+  end;
+end;
+
 procedure AddState(const ACatalogRoot, AJobId: String; const AState: TJSONObject);
 var
   LStored: TJSONObject;
@@ -641,6 +756,11 @@ begin
     LStored.Delete('maximum_worker_seconds');
     WriteStudioJSONNew(StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim +
       Format('%.8d.event.json', [AState.Integers['event_revision']]), LStored);
+    try
+      WriteStudioJobSummary(ACatalogRoot, AJobId, AState, StudioJobCancelled(ACatalogRoot, AJobId));
+      TouchStudioJobsListingStamp(ACatalogRoot);
+    except
+    end;
   finally
     LStored.Free;
   end;
@@ -1499,15 +1619,155 @@ begin
   end;
 end;
 
+type
+  TProgressiveWaveStream = class(TStream)
+  private
+    FFile: TFileStream;
+    FHeader: TAudioBytes;
+    FDataOffset: Int64;
+    FDataBytes: Int64;
+    FPosition: Int64;
+  protected
+    function GetSize: Int64; override;
+  public
+    constructor Create(const AFile: TFileStream; const AHeader: TAudioBytes;
+      const ADataOffset, ADataBytes: Int64);
+    destructor Destroy; override;
+    function Read(var ABuffer; ACount: Longint): Longint; override;
+    function Write(const ABuffer; ACount: Longint): Longint; override;
+    function Seek(const AOffset: Int64; AOrigin: TSeekOrigin): Int64; override;
+  end;
+
+constructor TProgressiveWaveStream.Create(const AFile: TFileStream;
+  const AHeader: TAudioBytes; const ADataOffset, ADataBytes: Int64);
+begin
+  inherited Create;
+  FFile := AFile;
+  FHeader := Copy(AHeader);
+  FDataOffset := ADataOffset;
+  FDataBytes := ADataBytes;
+  FPosition := 0;
+end;
+
+destructor TProgressiveWaveStream.Destroy;
+begin
+  FFile.Free;
+  inherited Destroy;
+end;
+
+function TProgressiveWaveStream.GetSize: Int64;
+begin
+  Result := Int64(Length(FHeader)) + FDataBytes;
+end;
+
+function TProgressiveWaveStream.Write(const ABuffer; ACount: Longint): Longint;
+begin
+  raise EAudio.Create('Progressive stream is read-only');
+end;
+
+function TProgressiveWaveStream.Seek(const AOffset: Int64; AOrigin: TSeekOrigin): Int64;
+var
+  LNext, LTotal: Int64;
+begin
+  LTotal := GetSize;
+  case AOrigin of
+    soBeginning: LNext := AOffset;
+    soCurrent: LNext := FPosition + AOffset;
+    soEnd: LNext := LTotal + AOffset;
+  else
+    LNext := -1;
+  end;
+  if LNext < 0 then LNext := 0
+  else if LNext > LTotal then LNext := LTotal;
+  FPosition := LNext;
+  Result := FPosition;
+end;
+
+function TProgressiveWaveStream.Read(var ABuffer; ACount: Longint): Longint;
+var
+  LDst: PByte;
+  LRem, LHeaderLen, LChunk, LGot: Longint;
+  LPayloadPos, LAvail: Int64;
+begin
+  Result := 0;
+  if ACount <= 0 then Exit;
+  LDst := @ABuffer;
+  LRem := ACount;
+  LHeaderLen := Length(FHeader);
+  if (LRem > 0) and (FPosition < LHeaderLen) then
+  begin
+    LChunk := LHeaderLen - Integer(FPosition);
+    if LChunk > LRem then LChunk := LRem;
+    Move(FHeader[Integer(FPosition)], LDst^, LChunk);
+    Inc(LDst, LChunk);
+    Inc(FPosition, LChunk);
+    Inc(Result, LChunk);
+    Dec(LRem, LChunk);
+  end;
+  if (LRem > 0) and (FPosition >= LHeaderLen) then
+  begin
+    LPayloadPos := FPosition - LHeaderLen;
+    LAvail := FDataBytes - LPayloadPos;
+    if LAvail <= 0 then Exit;
+    if LAvail > LRem then LChunk := LRem else LChunk := Integer(LAvail);
+    if FFile.Position <> FDataOffset + LPayloadPos then
+      FFile.Seek(FDataOffset + LPayloadPos, soBeginning);
+    LGot := FFile.Read(LDst^, LChunk);
+    if LGot > 0 then
+    begin
+      Inc(FPosition, LGot);
+      Inc(Result, LGot);
+    end;
+  end;
+end;
+
 function OpenStudioInstrumentalAudio(const ACatalogRoot, AJobId: String;
-  const APart: Integer; out AHash: String): TFileStream;
-var LJob, LAsset: TJSONObject; LPath: String;
+  const APart: Integer; out AHash: String): TStream;
+var
+  LJob, LAsset, LCk: TJSONObject;
+  LPath, LCkPath, LStagePath: String;
+  LFile: TFileStream;
+  LHeaderBytes, LRendFrames, LAvailFrames, LDataBytes: Int64;
+  LRate, LChans: Integer;
+  LHeader: TAudioBytes;
 begin
   Need((APart >= 0) and (APart <= 7), 'Choose a part, mix or original reference');
   LJob := ReadStudioJob(ACatalogRoot, AJobId);
   try
-    Need(IsStudioInstrumentalJob(LJob.Strings['kind']) and
-      (LJob.Strings['status'] = 'completed'), 'Select a completed instrumental job');
+    Need(IsStudioInstrumentalJob(LJob.Strings['kind']), 'Select an instrumental job');
+    { Live progressive streaming while a long/marathon track is still synthesizing! }
+    if (LJob.Strings['status'] = 'running') and (APart = 6) then
+    begin
+      LCkPath := StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'stream-checkpoint.json';
+      Need(FileExists(LCkPath), 'Track is still preparing its first streaming block');
+      LCk := ReadStudioJSON(LCkPath);
+      try
+        LStagePath := LCk.Get('progressive_path', '');
+        LRate := Max(8000, LCk.Get('sample_rate', 24000));
+        LChans := Max(1, Min(2, LCk.Get('channels', 2)));
+        LHeaderBytes := LCk.Get('header_bytes', Int64(44));
+        LRendFrames := LCk.Get('rendered_frames', Int64(0));
+        Need((LStagePath <> '') and FileExists(LStagePath) and (LRendFrames > 0),
+          'Track is still buffering initial audio');
+        LFile := TFileStream.Create(LStagePath, fmOpenRead or fmShareDenyNone);
+        try
+          LAvailFrames := Max(Int64(0), (LFile.Size - LHeaderBytes) div (LChans * 2));
+          if LRendFrames > LAvailFrames then LRendFrames := LAvailFrames;
+          Need(LRendFrames > 0, 'Track is still buffering initial audio');
+          LDataBytes := LRendFrames * LChans * 2;
+          LHeader := WavePcm16Header(LRate, LChans, LRendFrames);
+          AHash := StudioTextHash('progressive|' + AJobId + '|' + IntToStr(LRendFrames));
+          Result := TProgressiveWaveStream.Create(LFile, LHeader, LHeaderBytes, LDataBytes);
+          LFile := nil;
+        finally
+          LFile.Free;
+        end;
+      finally
+        LCk.Free;
+      end;
+      Exit;
+    end;
+    Need(LJob.Strings['status'] = 'completed', 'Select a completed instrumental job');
     if APart = 7 then
     begin
       Need(LJob.Objects['results'].Find('original_reference') <> nil,
@@ -1515,7 +1775,13 @@ begin
       LAsset := LJob.Objects['results'].Objects['original_reference'];
     end
     else if APart = 6 then LAsset := LJob.Objects['results'].Arrays['outputs'].Objects[0]
-    else LAsset := LJob.Objects['results'].Arrays['parts'].Objects[APart];
+    else
+    begin
+      Need((LJob.Objects['results'].Find('parts') <> nil) and
+        (APart < LJob.Objects['results'].Arrays['parts'].Count),
+        'Individual stems are omitted on long-form (>10 min) streaming tracks; play Full Mix');
+      LAsset := LJob.Objects['results'].Arrays['parts'].Objects[APart];
+    end;
     AHash := LAsset.Strings['wav_sha256'];
     if LAsset.Get('storage', '') = 'listening' then
     begin
@@ -1623,7 +1889,7 @@ begin
         LQueued := 0;
         for LName in LNames do
         begin
-          LExisting := ReadStudioJob(ACatalogRoot, LName);
+          LExisting := ReadStudioJobSummary(ACatalogRoot, LName);
           try
             if not Terminal(LExisting.Strings['status']) then
             begin
@@ -1696,30 +1962,52 @@ end;
 function ListStudioJobs(const ACatalogRoot: String): TJSONObject;
 var
   LNames: TStringList;
-  LName: String;
+  LName, LRoot, LDir, LMetaPath, LSumPath: String;
   LRows: TJSONArray;
-  LRow: TJSONObject;
-  LCompleted: Integer;
+  LRow, LMeta: TJSONObject;
+  LRemoved: Boolean;
 begin
   Result := TJSONObject.Create;
   try
     Result.Add('format', StudioJobsFormat);
     LRows := TJSONArray.Create;
     Result.Add('jobs', LRows);
+    LRoot := JobsRoot(ACatalogRoot);
     LNames := JobNames(ACatalogRoot);
     try
       for LName in LNames do
       begin
-        if JobMarkedRemoved(ACatalogRoot, LName) then Continue;
-        LRow := ReadStudioJob(ACatalogRoot, LName);
-        LCompleted := 0;
-        if LRow.Objects['results'].Find('completed_render_count') <> nil then
+        LDir := LRoot + PathDelim + LName;
+        CheckLeafNotLink(LDir);
+        LMetaPath := LDir + PathDelim + 'operator-meta.json';
+        LRemoved := False;
+        if FileExists(LMetaPath) then
         begin
-          LCompleted := LRow.Objects['results'].Integers['completed_render_count'];
+          LMeta := nil;
+          try
+            LMeta := ReadStudioJSONFast(LMetaPath);
+            if LMeta <> nil then LRemoved := LMeta.Get('removed', False);
+          except
+            LRemoved := False;
+          end;
+          LMeta.Free;
         end;
-        LRow.Delete('results');
-        LRow.Delete('request');
-        LRow.Add('completed_render_count', LCompleted);
+        if LRemoved then Continue;
+        LSumPath := LDir + PathDelim + 'summary.json';
+        LRow := nil;
+        if FileExists(LSumPath) then
+        begin
+          try
+            LRow := ReadStudioJSONFast(LSumPath);
+            if (LRow = nil) or (LRow.Get('job_id', '') <> LName) or
+              (LRow.Find('status') = nil) or (LRow.Find('event_revision') = nil) then
+              FreeAndNil(LRow);
+          except
+            FreeAndNil(LRow);
+          end;
+        end;
+        if LRow = nil then
+          LRow := ReadStudioJobSummary(ACatalogRoot, LName);
         LRows.Add(LRow);
       end;
     finally
@@ -1833,6 +2121,13 @@ begin
         Result.Strings['status'] := 'cancelled';
         Result.Strings['stage'] := 'cancelled_before_start';
         AddState(ACatalogRoot, AJobId, Result);
+      end
+      else
+      begin
+        try
+          WriteStudioJobSummary(ACatalogRoot, AJobId, Result, True);
+        except
+        end;
       end;
     except
       Result.Free;

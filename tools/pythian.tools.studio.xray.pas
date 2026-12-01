@@ -523,6 +523,9 @@ begin
   finally
     LMeta.Free;
   end;
+  if FileExists(LPath + PathDelim + 'provenance-cache.json') then
+    SysUtils.DeleteFile(LPath + PathDelim + 'provenance-cache.json');
+  TouchStudioJobsListingStamp(ACatalogRoot);
   Result := ReadStudioJobProvenance(ACatalogRoot, LJobId);
 end;
 
@@ -641,6 +644,7 @@ begin
         end;
       end;
 
+      TouchStudioJobsListingStamp(ACatalogRoot);
       Result.Add('removed_count', LRemovedArr.Count);
     except
       FreeAndNil(Result);
@@ -793,8 +797,10 @@ procedure EnrichStudioJobsWithProvenance(const ACatalogRoot: String;
   const AJobsReport: TJSONObject);
 var
   LJobs: TJSONArray;
-  LRow, LProv: TJSONObject;
-  LKind, LJobId: String;
+  LRow, LProv, LCached, LCacheDoc, LStreamCk: TJSONObject;
+  LKind, LJobId, LStatus, LDir, LCachePath, LMetaPath, LStreamCkPath: String;
+  LRev: Integer;
+  LMetaStamp: Int64;
   I: Integer;
 begin
   if (AJobsReport = nil) or (AJobsReport.Find('jobs') = nil) or
@@ -809,12 +815,70 @@ begin
     if not IsStudioInstrumentalJob(LKind) then Continue;
     LJobId := LRow.Get('job_id', '');
     if LJobId = '' then Continue;
-    try
-      LProv := ReadStudioJobProvenance(ACatalogRoot, LJobId);
-      LRow.Add('provenance', LProv);
-    except
-      // Never break job listing if one historical job has incomplete metadata
+    LStatus := LRow.Get('status', '');
+    LRev := LRow.Get('event_revision', 0);
+    LDir := StudioJobDirectory(ACatalogRoot, LJobId);
+    { Attach lightweight streaming checkpoint status for running jobs }
+    if LStatus = 'running' then
+    begin
+      LStreamCkPath := LDir + PathDelim + 'stream-checkpoint.json';
+      if FileExists(LStreamCkPath) then
+      begin
+        LStreamCk := nil;
+        try
+          LStreamCk := ReadStudioJSON(LStreamCkPath);
+          if LStreamCk <> nil then
+            LRow.Add('stream_checkpoint', LStreamCk.Clone);
+        except
+        end;
+        LStreamCk.Free;
+      end;
     end;
+    LCachePath := LDir + PathDelim + 'provenance-cache.json';
+    LMetaPath := LDir + PathDelim + 'operator-meta.json';
+    LMetaStamp := FileLastWriteUtcMs(LMetaPath);
+    LProv := nil;
+    if FileExists(LCachePath) then
+    begin
+      LCached := nil;
+      try
+        LCached := ReadStudioJSON(LCachePath);
+        if (LCached <> nil) and
+          (LCached.Get('cache_status', '') = LStatus) and
+          (LCached.Get('cache_rev', -1) = LRev) and
+          (LCached.Get('cache_meta_ms', Int64(-1)) = LMetaStamp) and
+          (LCached.Find('provenance') <> nil) and
+          (LCached.Find('provenance').JSONType = jtObject) then
+          LProv := TJSONObject(LCached.Objects['provenance'].Clone);
+      except
+        LProv := nil;
+      end;
+      LCached.Free;
+    end;
+    if LProv = nil then
+    begin
+      try
+        LProv := ReadStudioJobProvenance(ACatalogRoot, LJobId);
+        if (LProv <> nil) and ((LStatus = 'completed') or (LStatus = 'failed') or (LStatus = 'cancelled')) then
+        begin
+          LCacheDoc := TJSONObject.Create;
+          try
+            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v1');
+            LCacheDoc.Add('cache_status', LStatus);
+            LCacheDoc.Add('cache_rev', LRev);
+            LCacheDoc.Add('cache_meta_ms', LMetaStamp);
+            LCacheDoc.Add('provenance', LProv.Clone);
+            ReplaceStudioJSON(LCachePath, LCacheDoc);
+          except
+          end;
+          LCacheDoc.Free;
+        end;
+      except
+        FreeAndNil(LProv);
+      end;
+    end;
+    if LProv <> nil then
+      LRow.Add('provenance', LProv);
   end;
 end;
 

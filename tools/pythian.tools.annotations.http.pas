@@ -116,6 +116,7 @@ type
     Cookie: String;
     Range: String;
     IfRange: String;
+    IfNoneMatch: String;
     Body: String;
   end;
 
@@ -144,6 +145,14 @@ var
   GPhoneCaBytes: String = '';
   GPhoneCaSha256: String = '';
   GPhoneHttpsOrigin: String = '';
+  GJobsCacheRoot: String = '';
+  GJobsCacheStamp: LongInt = -1;
+  GJobsCacheDirCount: Integer = -1;
+  GJobsCacheJson: RawByteString = '';
+  GJobsCacheHasActive: Boolean = True;
+  GClipsCacheRoot: String = '';
+  GClipsCacheStamp: LongInt = -1;
+  GClipsCacheJson: RawByteString = '';
 
 procedure Need(const ACondition: Boolean; const AMessage: String);
 begin
@@ -158,6 +167,8 @@ begin
   case AStatus of
     200: Result := 'OK';
     206: Result := 'Partial Content';
+    302: Result := 'Found';
+    304: Result := 'Not Modified';
     400: Result := 'Bad Request';
     403: Result := 'Forbidden';
     404: Result := 'Not Found';
@@ -178,20 +189,25 @@ procedure SetClientTimeouts(const ASocket: Integer);
 {$IFDEF MSWINDOWS}
 var
   LTimeout: DWORD;
+  LNoDelay: Integer;
 begin
   LTimeout := 1000;
+  LNoDelay := 1;
 {$ELSE}
 var
   LTimeout: TTimeVal;
+  LNoDelay: Integer;
 begin
   LTimeout.tv_sec := 1;
   LTimeout.tv_usec := 0;
+  LNoDelay := 1;
 {$ENDIF}
   Need((fpSetSockOpt(ASocket, SOL_SOCKET, SO_RCVTIMEO,
     @LTimeout, SizeOf(LTimeout)) = 0) and
     (fpSetSockOpt(ASocket, SOL_SOCKET, SO_SNDTIMEO,
     @LTimeout, SizeOf(LTimeout)) = 0),
     'Could not set client socket timeouts');
+  fpSetSockOpt(ASocket, IPPROTO_TCP, TCP_NODELAY, @LNoDelay, SizeOf(LNoDelay));
 end;
 
 function SendBytes(const ASocket: Integer; const ABuffer;
@@ -541,6 +557,11 @@ begin
       LIfRangeSeen := True;
       ARequest.IfRange := LValue;
     end
+    else if LName = 'if-none-match' then
+    begin
+      if ARequest.IfNoneMatch = '' then
+        ARequest.IfNoneMatch := LValue;
+    end
     else if (LName = 'transfer-encoding') or (LName = 'expect') then
     begin
       Exit;
@@ -562,7 +583,10 @@ begin
   end;
   if (ARequest.Method <> 'GET') and (ARequest.Method <> 'POST') and
     not ((ARequest.Method = 'HEAD') and
-      (ARequest.Path = '/api/listen-audio')) then
+      ((ARequest.Path = '/api/listen-audio') or
+       (ARequest.Path = '/api/studio/library-audio') or
+       (ARequest.Path = '/api/studio/clip-audio') or
+       (ARequest.Path = '/api/studio/instrumental-audio'))) then
   begin
     Result := 405;
     AFailure := 'unsupported request method';
@@ -955,7 +979,7 @@ begin
   end;
   if APath = '/index.html' then
   begin
-    Exit('index.html');
+    Exit('studio.html');
   end;
   if APath = '/app.js' then
   begin
@@ -985,17 +1009,34 @@ begin
 end;
 
 procedure SendStaticAsset(const ASocket: Integer;
-  const AStaticRoot, AName: String);
+  const AStaticRoot, AName: String; const AIfNoneMatch: String = '');
 var
   LPath: String;
   LContentType: String;
+  LETag, LHeader: String;
   LInput: TFileStream;
+  LBuffer: array[0..CSocketBlockBytes - 1] of Byte;
+  LRemaining: Int64;
+  LWant, LRead: Integer;
 begin
   LPath := IncludeTrailingPathDelimiter(ExpandFileName(AStaticRoot)) + AName;
   LInput := TFileStream.Create(LPath, fmOpenRead or fmShareDenyWrite);
   try
     Need((LInput.Size > 0) and (LInput.Size <= CMaximumStaticBytes),
       'Static asset exceeds size bound');
+    LETag := '"' + IntToStr(LInput.Size) + '-' + IntToStr(FileAge(LPath)) + '"';
+    if (AIfNoneMatch <> '') and (Trim(AIfNoneMatch) = LETag) then
+    begin
+      LHeader := 'HTTP/1.1 304 Not Modified'#13#10 +
+        'ETag: ' + LETag + #13#10 +
+        'Cache-Control: no-cache'#13#10 +
+        'Connection: close'#13#10 +
+        'X-Content-Type-Options: nosniff'#13#10 +
+        'Cross-Origin-Resource-Policy: same-origin'#13#10 +
+        'Referrer-Policy: no-referrer'#13#10#13#10;
+      SendText(ASocket, LHeader);
+      Exit;
+    end;
     if (AName = 'app.js') or (AName = 'listen.js') or
       (AName = 'studio.js') or (AName = 'capture-worklet.js') then
     begin
@@ -1010,7 +1051,27 @@ begin
     begin
       LContentType := 'text/html; charset=utf-8';
     end;
-    SendStreamResponse(ASocket, LInput, LContentType);
+    LHeader := 'HTTP/1.1 200 OK'#13#10 +
+      'Content-Type: ' + LContentType + #13#10 +
+      'Content-Length: ' + IntToStr(LInput.Size) + #13#10 +
+      'ETag: ' + LETag + #13#10 +
+      'Cache-Control: no-cache'#13#10 +
+      'Connection: close'#13#10 +
+      'X-Content-Type-Options: nosniff'#13#10 +
+      'Cross-Origin-Resource-Policy: same-origin'#13#10 +
+      'Referrer-Policy: no-referrer'#13#10#13#10;
+    Need(SendText(ASocket, LHeader), 'Client closed before static response');
+    LInput.Position := 0;
+    LRemaining := LInput.Size;
+    while LRemaining > 0 do
+    begin
+      LWant := CSocketBlockBytes;
+      if LRemaining < LWant then LWant := Integer(LRemaining);
+      LRead := LInput.Read(LBuffer[0], LWant);
+      Need(LRead = LWant, 'Short static asset read');
+      Need(SendBytes(ASocket, LBuffer[0], LRead), 'Client closed during static response');
+      Dec(LRemaining, LRead);
+    end;
   finally
     LInput.Free;
   end;
@@ -1126,13 +1187,14 @@ begin
     SendPhoneSetup(ASocket, AStaticRoot, ARequest.Path);
     Exit;
   end;
+  { / and /index.html both serve studio.html directly via StaticAssetName with HTTP 200 }
   if (AStaticRoot <> '') and (ARequest.Method = 'GET') then
   begin
     LStaticName := StaticAssetName(ARequest.Path);
   end;
   if LStaticName <> '' then
   begin
-    SendStaticAsset(ASocket, AStaticRoot, LStaticName);
+    SendStaticAsset(ASocket, AStaticRoot, LStaticName, ARequest.IfNoneMatch);
     Exit;
   end;
   if (ARequest.Path = '/api/listen-audio') or
@@ -1325,14 +1387,20 @@ begin
     begin
       LText := QueryValue(ARequest.Query, 'job');
       Need(TryStrToInt(QueryValue(ARequest.Query, 'part'), LIndex), 'Invalid instrumental part');
-      LMediaStream := OpenStudioInstrumentalAudio(ACatalogRoot, LText, LIndex, LHash);
+      LLibraryAudio := OpenStudioInstrumentalAudio(ACatalogRoot, LText, LIndex, LHash);
       try
-        LText := LMediaStream.FileName;
-        AHandedOff := DispatchListeningMedia(ASocket, LMediaStream,
-          ARequest.Method, ARequest.Range, ARequest.IfRange, LHash, LText, LMediaStream.Size);
-        if AHandedOff then LMediaStream := nil;
+        if LLibraryAudio is TFileStream then
+        begin
+          LText := TFileStream(LLibraryAudio).FileName;
+          AHandedOff := DispatchListeningMedia(ASocket, LLibraryAudio,
+            ARequest.Method, ARequest.Range, ARequest.IfRange, LHash, LText, LLibraryAudio.Size);
+        end
+        else
+          AHandedOff := DispatchListeningMedia(ASocket, LLibraryAudio,
+            ARequest.Method, ARequest.Range, ARequest.IfRange, LHash);
+        if AHandedOff then LLibraryAudio := nil;
       finally
-        LMediaStream.Free;
+        LLibraryAudio.Free;
       end;
       Exit;
     end
@@ -1499,16 +1567,30 @@ begin
         QueryValue(ARequest.Query, 'id'), QueryInteger(ARequest.Query, 'revision'));
     end
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/saved-clips') then
-      LReport := ListStudioSavedClips(ACatalogRoot)
+    begin
+      LText := IncludeTrailingPathDelimiter(ExpandFileName(ACatalogRoot)) + 'studio' + PathDelim + 'jobs' + PathDelim + 'listing-stamp.json';
+      LIndex := FileAge(LText);
+      if (GClipsCacheJson <> '') and (GClipsCacheRoot = ACatalogRoot) and (GClipsCacheStamp = LIndex) then
+      begin
+        SendResponse(ASocket, 200, 'application/json; charset=utf-8', GClipsCacheJson);
+        Exit;
+      end;
+      LReport := ListStudioSavedClips(ACatalogRoot);
+      GClipsCacheRoot := ACatalogRoot;
+      GClipsCacheStamp := LIndex;
+      GClipsCacheJson := WriteNativeJSON(LReport, CMaximumJsonResponseBytes);
+    end
     else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/clip-save') then
     begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := SaveStudioSingleClip(ACatalogRoot, GStudioLibraryRoot, LBody);
+      GClipsCacheJson := '';
     end
     else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/clip-delete') then
     begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := DeleteStudioClips(ACatalogRoot, LBody);
+      GClipsCacheJson := '';
     end
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/sound-catalog') then
       LReport := StudioSoundCatalog
@@ -1626,6 +1708,15 @@ begin
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/jobs') then
     begin
+      LText := IncludeTrailingPathDelimiter(ExpandFileName(ACatalogRoot)) + 'studio' + PathDelim + 'jobs' + PathDelim + 'listing-stamp.json';
+      LIndex := FileAge(LText);
+      if (GJobsCacheJson <> '') and (not GJobsCacheHasActive) and
+         (GJobsCacheRoot = ACatalogRoot) and (GJobsCacheStamp = LIndex) and
+         (LIndex > 0) then
+      begin
+        SendResponse(ASocket, 200, 'application/json; charset=utf-8', GJobsCacheJson);
+        Exit;
+      end;
       LReport := ListStudioJobs(ACatalogRoot);
       EnrichStudioJobsWithProvenance(ACatalogRoot, LReport);
       LReport.Add('worker_available', GStudioSupervisor <> nil);
@@ -1633,6 +1724,25 @@ begin
       begin
         LReport.Add('worker_error', GStudioSupervisor.LastError);
       end;
+      GJobsCacheHasActive := False;
+      LRows := LReport.Arrays['jobs'];
+      for LIndex := 0 to LRows.Count - 1 do
+        if (LRows[LIndex].JSONType = jtObject) and
+           ((LRows.Objects[LIndex].Get('status', '') = 'running') or
+            (LRows.Objects[LIndex].Get('status', '') = 'queued')) then
+        begin
+          GJobsCacheHasActive := True;
+          Break;
+        end;
+      if not GJobsCacheHasActive then
+      begin
+        if FileAge(LText) <= 0 then TouchStudioJobsListingStamp(ACatalogRoot);
+        GJobsCacheRoot := ACatalogRoot;
+        GJobsCacheStamp := FileAge(LText);
+        GJobsCacheJson := WriteNativeJSON(LReport, CMaximumJsonResponseBytes);
+      end
+      else
+        GJobsCacheJson := '';
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/job') then
@@ -1649,12 +1759,14 @@ begin
     begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := SaveStudioJobMeta(ACatalogRoot, LBody);
+      GJobsCacheJson := '';
     end
     else if (ARequest.Method = 'POST') and
       (ARequest.Path = '/api/studio/job-delete') then
     begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := DeleteStudioJobs(ACatalogRoot, LBody);
+      GJobsCacheJson := '';
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/albums') then
@@ -1680,6 +1792,7 @@ begin
       Need(GStudioSupervisor <> nil, 'Studio worker is not installed. Stage the worker beside the service.');
       LBody := ParseStudioJobWrite(ARequest.Body);
       LReport := EnqueueStudioJob(ACatalogRoot, LBody);
+      GJobsCacheJson := '';
       GStudioSupervisor.Notify;
     end
     else if (ARequest.Method = 'POST') and

@@ -3271,12 +3271,15 @@ body.has-now-playing .studio-toast { bottom: 92px; }
 }
 
 /* Interactive Multi-Handle Waveform Stage */
+.slicer-stage-wrap {
+  position: relative;
+  margin: 28px 0 28px;
+}
 .slicer-stage {
   position: relative;
   border-radius: 10px;
   border: 1px solid var(--border-hi);
   background: #070a10;
-  margin: 18px 0 10px;
   touch-action: none;
   user-select: none;
 }
@@ -3386,7 +3389,7 @@ body.has-now-playing .studio-toast { bottom: 92px; }
 }
 .slicer-handle-tip {
   position: absolute;
-  top: -20px;
+  top: -21px;
   left: 50%;
   transform: translateX(-50%);
   font-family: var(--mono);
@@ -3400,6 +3403,25 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.55);
   pointer-events: none;
 }
+.slicer-handle.tip-align-left .slicer-handle-tip {
+  left: 50%;
+  transform: translateX(-4px);
+}
+.slicer-handle.tip-align-right .slicer-handle-tip {
+  left: auto;
+  right: 50%;
+  transform: translateX(4px);
+}
+.slicer-sel-overlay.is-tight .slicer-handle-left .slicer-handle-grip {
+  transform: translateX(-7px);
+}
+.slicer-sel-overlay.is-tight .slicer-handle-right .slicer-handle-grip {
+  transform: translateX(7px);
+}
+.slicer-sel-overlay.is-tight .slicer-handle-right .slicer-handle-tip {
+  top: auto;
+  bottom: -21px;
+}
 .slicer-handle-right .slicer-handle-tip {
   background: #a78bfa;
   color: #100726;
@@ -3407,6 +3429,17 @@ body.has-now-playing .studio-toast { bottom: 92px; }
 .slicer-handle-right::before,
 .slicer-handle-right .slicer-handle-grip {
   background: #a78bfa;
+}
+.slicer-tap-cursor {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-50%);
+  background: rgba(248, 250, 252, 0.92);
+  box-shadow: 0 0 8px rgba(34, 211, 238, 0.85);
+  pointer-events: none;
+  z-index: 7;
 }
 .slicer-playhead {
   position: absolute;
@@ -3416,40 +3449,47 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   background: var(--emerald);
   box-shadow: 0 0 8px rgba(52, 211, 153, 0.9);
   pointer-events: none;
-  z-index: 7;
+  z-index: 8;
 }
 
-/* Context-Aware Floating Action Popover */
+/* Context-Aware Action Toolbar (pixel-clamped popover on desktop, full-width touch dock on mobile) */
 .slicer-ctx-popover {
   position: absolute;
-  bottom: calc(100% + 8px);
-  transform: translateX(-50%);
-  z-index: 18;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 22;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 8px;
+  gap: 8px;
+  padding: 7px 10px;
   border-radius: 10px;
-  background: rgba(15, 22, 36, 0.97);
+  background: rgba(13, 19, 32, 0.98);
   border: 1px solid var(--cyan);
-  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.72);
-  backdrop-filter: blur(8px);
-  max-width: min(96%, 460px);
+  box-shadow: 0 14px 32px rgba(0, 0, 0, 0.78);
+  backdrop-filter: blur(10px);
+  max-width: 100%;
   flex-wrap: wrap;
+}
+.slicer-ctx-head {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .slicer-ctx-time {
   font-family: var(--mono);
   font-size: 11px;
   font-weight: 750;
   color: var(--cyan);
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 6px;
   background: rgba(34, 211, 238, 0.14);
+  white-space: nowrap;
 }
 .slicer-ctx-btns {
   display: inline-flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 5px;
 }
 .ctx-act-btn {
   border: 1px solid var(--border-hi);
@@ -3458,24 +3498,31 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   font: inherit;
   font-size: 11.5px;
   font-weight: 650;
-  padding: 4px 8px;
-  border-radius: 6px;
+  padding: 5px 9px;
+  border-radius: 7px;
   cursor: pointer;
   white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 .ctx-act-btn:hover { border-color: var(--cyan); background: var(--surface-3); }
 .ctx-act-btn.is-primary { background: var(--cyan); border-color: var(--cyan); color: #04131c; }
 .ctx-act-btn.is-danger { border-color: rgba(248, 113, 113, 0.5); color: #fca5a5; }
 .slicer-ctx-close {
-  border: none;
-  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface-2);
   color: var(--muted);
-  padding: 2px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
 }
-.slicer-ctx-close:hover { color: var(--text); }
+.slicer-ctx-close:hover { color: var(--text); border-color: var(--border-hi); }
 
 /* Unified Audition Play / Pause Transport Bar */
 .slicer-transport-bar {
@@ -4112,16 +4159,121 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   transition: width 0.2s ease;
 }
 
+.slicer-fine-inputs input[type="text"],
+.slicer-fine-inputs input[type="number"] {
+  width: 100%;
+  background: #0a0f1a;
+  color: var(--text);
+  border: 1px solid var(--border-hi);
+  border-radius: 7px;
+  padding: 7px 10px;
+  font-family: var(--mono);
+  font-size: 13px;
+}
+.slicer-fine-inputs input[type="text"]:focus,
+.slicer-fine-inputs input[type="number"]:focus {
+  outline: none;
+  border-color: var(--cyan);
+}
+
+.style-gen-bar {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.btn-live-stream {
+  background: rgba(34, 211, 238, 0.14);
+  border-color: var(--cyan);
+  color: #67e8f9;
+}
+.btn-live-stream:hover {
+  background: rgba(34, 211, 238, 0.24);
+}
+.samples-empty-slicer-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px dashed var(--border-hi);
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+
 @media (max-width: 960px) {
   .bulk-styles-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 640px) {
+  .learn-top-actions {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 44px;
+    gap: 6px;
+  }
+  .learn-top-actions .btn { justify-content: center; padding: 8px 8px; }
+  .slicer-zoom-bar {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) 1.35fr;
+    gap: 6px;
+  }
+  .slicer-zoom-bar .mini-btn {
+    min-height: 36px;
+    justify-content: center;
+    padding: 6px 4px;
+    font-size: 12px;
+  }
+  .slicer-stage-wrap { margin: 28px 0 28px; }
+  .slicer-stage .slicer-canvas { height: 116px; }
   .slicer-handle { width: 42px; }
-  .slicer-handle-grip { width: 14px; height: 44px; }
+  .slicer-handle-grip { width: 14px; height: 42px; }
+  .slicer-form-grid { align-items: end; }
+  .slicer-action-bar .btn { min-width: 0; white-space: normal; text-align: center; line-height: 1.25; }
+  .bulk-form-stack .slicer-action-bar { display: flex; flex-direction: column; width: 100%; }
+  .bulk-form-stack .slicer-action-bar .btn { width: 100%; justify-content: center; }
+  .style-gen-bar { grid-template-columns: 1fr; }
+  .slicer-ctx-popover {
+    position: static !important;
+    left: auto !important;
+    top: auto !important;
+    transform: none !important;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    margin: 26px 0 6px;
+    padding: 10px;
+    gap: 8px;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  }
+  .slicer-ctx-head { width: 100%; }
+  .slicer-ctx-btns {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    width: 100%;
+  }
+  .ctx-act-btn {
+    min-height: 38px;
+    font-size: 12.5px;
+    padding: 7px 10px;
+  }
+  .slicer-ctx-close { width: 32px; height: 32px; }
+  .slicer-range-pill { width: 100%; justify-content: center; min-height: 38px; }
   .slicer-inline-inputs { grid-template-columns: 1fr; }
   .slicer-fine-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .slicer-fine-inputs > :last-child { grid-column: 1 / -1; }
   .slicer-transport-bar { flex-wrap: wrap; }
+  .slicer-play-btn { flex: 1 1 auto; min-height: 40px; }
+  #btn-slicer-stop { min-width: 44px; min-height: 40px; justify-content: center; }
   .slicer-seek-wrap { flex: 1 1 100%; }
   .source-parent-row { flex-wrap: wrap; }
   .source-parent-actions { width: 100%; justify-content: flex-end; }

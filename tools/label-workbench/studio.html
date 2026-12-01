@@ -291,29 +291,34 @@ SOFTWARE.
         </div>
 
         <!-- Touch-First Multi-Handle Waveform Stage -->
-        <div id="slicer-stage" class="slicer-stage">
-          <canvas id="slicer-waveform" class="slicer-canvas" width="1100" height="128"></canvas>
-          <div id="slicer-markers-layer" class="slicer-markers-layer"></div>
-          <div id="slicer-sel-overlay" class="slicer-sel-overlay">
-            <div id="slicer-sel-body" class="slicer-sel-body" title="Drag to move selection window"></div>
-            <div id="slicer-handle-left" class="slicer-handle slicer-handle-left" role="slider" aria-label="Selection start handle" tabindex="0">
-              <span class="slicer-handle-grip"></span>
-              <span id="slicer-tip-left" class="slicer-handle-tip">00:00</span>
+        <div id="slicer-stage-wrap" class="slicer-stage-wrap">
+          <div id="slicer-stage" class="slicer-stage">
+            <canvas id="slicer-waveform" class="slicer-canvas" width="1100" height="128"></canvas>
+            <div id="slicer-markers-layer" class="slicer-markers-layer"></div>
+            <div id="slicer-sel-overlay" class="slicer-sel-overlay">
+              <div id="slicer-sel-body" class="slicer-sel-body" title="Drag to move selection window"></div>
+              <div id="slicer-handle-left" class="slicer-handle slicer-handle-left" role="slider" aria-label="Selection start handle" tabindex="0">
+                <span class="slicer-handle-grip"></span>
+                <span id="slicer-tip-left" class="slicer-handle-tip">00:00</span>
+              </div>
+              <div id="slicer-handle-right" class="slicer-handle slicer-handle-right" role="slider" aria-label="Selection end handle" tabindex="0">
+                <span class="slicer-handle-grip"></span>
+                <span id="slicer-tip-right" class="slicer-handle-tip">01:00</span>
+              </div>
             </div>
-            <div id="slicer-handle-right" class="slicer-handle slicer-handle-right" role="slider" aria-label="Selection end handle" tabindex="0">
-              <span class="slicer-handle-grip"></span>
-              <span id="slicer-tip-right" class="slicer-handle-tip">01:00</span>
-            </div>
+            <div id="slicer-tap-cursor" class="slicer-tap-cursor" hidden></div>
+            <div id="slicer-playhead" class="slicer-playhead" hidden></div>
           </div>
-          <div id="slicer-playhead" class="slicer-playhead" hidden></div>
 
-          <!-- Context-Aware Floating Action Popover (adapts to waveform tap or marker tap) -->
+          <!-- Context-Aware Action Bar (clamped popover on desktop, full-width docked touch bar on mobile) -->
           <div id="slicer-ctx-popover" class="slicer-ctx-popover" role="toolbar" aria-label="Waveform context actions" hidden>
-            <span id="slicer-ctx-time" class="slicer-ctx-time">00:00</span>
+            <div class="slicer-ctx-head">
+              <span id="slicer-ctx-time" class="slicer-ctx-time">00:00</span>
+              <button id="btn-slicer-ctx-close" type="button" class="slicer-ctx-close" aria-label="Close context menu">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
+              </button>
+            </div>
             <div id="slicer-ctx-btns" class="slicer-ctx-btns"></div>
-            <button id="btn-slicer-ctx-close" type="button" class="slicer-ctx-close" aria-label="Close context menu">
-              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
-            </button>
           </div>
         </div>
 
@@ -1196,14 +1201,21 @@ SOFTWARE.
 
               <div class="slicer-form-grid">
                 <label class="field">
-                  <span>Output Length</span>
+                  <span>Output Length (Streams up to 24h)</span>
                   <select id="learn-duration">
-                    <option value="16">16s</option>
-                    <option value="24">24s</option>
-                    <option value="32" selected>32s</option>
-                    <option value="60">60s</option>
-                    <option value="120">2 min</option>
+                    <option value="32" selected>32s (Quick preview)</option>
+                    <option value="60">1 min</option>
+                    <option value="180">3 min</option>
+                    <option value="600">10 min</option>
+                    <option value="1800">30 min (Streaming)</option>
+                    <option value="3600">1 hour (Streaming)</option>
+                    <option value="7200">2 hours (Streaming)</option>
+                    <option value="custom">Custom (MM:SS or HH:MM:SS)…</option>
                   </select>
+                </label>
+                <label id="learn-duration-custom-wrap" class="field" hidden>
+                  <span>Custom Duration</span>
+                  <input id="learn-duration-custom" type="text" maxlength="16" placeholder="e.g. 5:00 or 2:00:00" value="5:00">
                 </label>
                 <label class="field">
                   <span>WFC Seed</span>
@@ -1248,6 +1260,25 @@ SOFTWARE.
             <div class="card-head">
               <h2>Reusable Learned Styles</h2>
               <span id="styles-count" class="badge">0 styles</span>
+            </div>
+            <div class="style-gen-bar">
+              <label class="field">
+                <span>Generate Length (Hot-Loaded WFC Stream)</span>
+                <select id="style-gen-duration">
+                  <option value="32">32s (Preview)</option>
+                  <option value="60" selected>1 min</option>
+                  <option value="180">3 min</option>
+                  <option value="600">10 min</option>
+                  <option value="1800">30 min (Streaming)</option>
+                  <option value="3600">1 hour (Streaming)</option>
+                  <option value="7200">2 hours (Streaming)</option>
+                  <option value="custom">Custom (MM:SS or HH:MM:SS)…</option>
+                </select>
+              </label>
+              <label id="style-gen-duration-custom-wrap" class="field" hidden>
+                <span>Custom Length</span>
+                <input id="style-gen-duration-custom" type="text" maxlength="16" placeholder="e.g. 15:00 or 2:00:00" value="10:00">
+              </label>
             </div>
             <div id="styles-list" class="item-list">
               <p class="muted">No saved styles yet. Use Bulk Learn Styles or save any track from Stage.</p>

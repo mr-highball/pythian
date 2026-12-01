@@ -81,7 +81,7 @@ function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
 
 implementation
 uses SysUtils, pythian.audio, pythian.bus, pythian.time, pythian.music.controls,
-  pythian.music.stream, pythian.wfc.instrumental.controls,
+  pythian.music.stream, pythian.wave.stream, pythian.wfc.instrumental.controls,
   pythian.wfc.instrumental.policy,
   pythian.tools.studio.jobs, pythian.tools.studio.projects,
   pythian.tools.studio.instrumental.output, pythian.tools.studio.instrumental.config,
@@ -129,7 +129,11 @@ var
   LProdJson, LBarJson, LPhraseJson, LPhraseCellJson: TJSONObject;
   LBarsArr, LPhrasesArr, LMotifPrevArr: TJSONArray;
   LActiveStyleGraph: TLearnedStyleGraph;
-  LFramesPerBar: Int64;
+  LFramesPerBar, LLastFlushFrame, LHeaderBytes: Int64;
+  LLastChapter: Integer;
+  LCheckpoint: TJSONObject;
+  LStagePath, LLastArc, LLastTex: String;
+  LHotPlan: TProductionPlan;
 begin
   Result := nil;
   LStream := nil;
@@ -491,15 +495,67 @@ begin
     end;
     WriteStudioJSONNew(LDirectory + PathDelim + 'instrumental-stream.json', LMeta);
     ReportWork(AProgress, 'instrumental_render', wuFrames, 0, LStream.FrameCount);
+    LLastChapter := LStream.CurrentChapterIndex;
+    LLastFlushFrame := 0;
+    LHeaderBytes := Length(WavePcm16Header(StudioInstrumentalRate, 2, LEstimate.Int64s['frame_count']));
+    LStagePath := LOutput.MasterStagePath;
     while LStream.ReadOutputs(2048, StudioInstrumentalStemBuses, LMaster, LStems, AProgress) do
     begin
       if Assigned(ACheck) then ACheck;
+      if LStream.CurrentChapterIndex <> LLastChapter then
+      begin
+        LLastChapter := LStream.CurrentChapterIndex;
+        LHotPlan := LStream.CopyProductionPlan;
+        LOutput.UpdateDynamicMixPlan(LHotPlan, LStream.ChapterStartBar);
+      end;
       LOutput.Append(LMaster, LStems);
+      { Periodically flush master WAV & write streaming checkpoint (~every 2s of audio)
+        so long/marathon tracks (1 min -> 2 hours) can start streaming immediately while
+        WFC chapters hot-load ahead of the playhead! }
+      if (LStagePath <> '') and
+        ((LOutput.MasterFramesWritten - LLastFlushFrame >= Int64(StudioInstrumentalRate) * 2) or
+         (LOutput.MasterFramesWritten >= LStream.FrameCount)) then
+      begin
+        LLastFlushFrame := LOutput.MasterFramesWritten;
+        LOutput.FlushMaster;
+        LHotPlan := LStream.CopyProductionPlan;
+        LLastArc := '';
+        LLastTex := '';
+        if Length(LHotPlan.Bars) > 0 then
+        begin
+          LLastArc := LHotPlan.Bars[High(LHotPlan.Bars)].ArcToken;
+          LLastTex := LHotPlan.Bars[High(LHotPlan.Bars)].TextureToken;
+        end;
+        LCheckpoint := TJSONObject.Create;
+        try
+          LCheckpoint.Add('format', 'pythian.studio.stream.checkpoint.v1');
+          LCheckpoint.Add('streaming_ready', True);
+          LCheckpoint.Add('progressive_path', LStagePath);
+          LCheckpoint.Add('header_bytes', LHeaderBytes);
+          LCheckpoint.Add('sample_rate', StudioInstrumentalRate);
+          LCheckpoint.Add('channels', 2);
+          LCheckpoint.Add('rendered_frames', LOutput.MasterFramesWritten);
+          LCheckpoint.Add('total_frames', LStream.FrameCount);
+          LCheckpoint.Add('chapter_index', LStream.CurrentChapterIndex);
+          LCheckpoint.Add('chapter_start_bar', LStream.ChapterStartBar);
+          LCheckpoint.Add('total_bars', LStream.TotalBars);
+          LCheckpoint.Add('master_only', LOutput.MasterOnly);
+          LCheckpoint.Add('last_arc', LLastArc);
+          LCheckpoint.Add('last_texture', LLastTex);
+          if AMaterial.SavedStyle <> nil then
+            LCheckpoint.Add('style_sha256', AMaterial.SavedStyle.Get('sha256', ''));
+          ReplaceStudioJSON(LDirectory + PathDelim + 'stream-checkpoint.json', LCheckpoint);
+        except
+        end;
+        LCheckpoint.Free;
+      end;
       ReportWork(AProgress, 'instrumental_render', wuFrames, LStream.Position, LStream.FrameCount);
     end;
     if LStream.State <> issCompleted then raise EAudio.Create('Instrumental stream ended before the requested clock');
     ReportWork(AProgress, 'instrumental_save', wuItems, 0, 1);
     LStored := LOutput.Finish(AProgress);
+    if FileExists(LDirectory + PathDelim + 'stream-checkpoint.json') then
+      SysUtils.DeleteFile(LDirectory + PathDelim + 'stream-checkpoint.json');
     LMeta.Add('decisions', LDecisions.Finish(LStream.TotalCells,
       LOptions.MusicFrames, AProgress));
     LMeta.Add('completed_frames', LStream.Position);

@@ -174,7 +174,7 @@ end;
 procedure Run(const ARoot: String; const ASmoke: Boolean);
 var
   LWrite, LProject, LRequest, LJob, LPrepared, LQueue, LAsset: TJSONObject;
-  LHash, LFirstHash, LFirstModel: String; LStream: TFileStream; LWave: TWaveFrameReader;
+  LHash, LFirstHash, LFirstModel: String; LStream: TStream; LWave: TWaveFrameReader;
   I, LRenderCount: Integer; LRejected: Boolean;
   LCancelWorker: TInstrumentalCancelWorker;
   LStarted: QWord;

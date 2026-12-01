@@ -194,6 +194,10 @@ type
     { Linked Graph 2 (Bar-Level WFC Production) & Graph 3 (2-Bar Phrase/Motif WFC) state }
     FProductionPlan: TProductionPlan;
     FPhrasePlan: TPhrasePlan;
+    FProdWindowStartBar: Int64;
+    FProdChapterLen: Integer;
+    FProdChapterIndex: Integer;
+    FProdTotalBars: Int64;
     FThemeA: TMotifTemplate;
     FThemeB: TMotifTemplate;
     FHasLearnedKick: Boolean;
@@ -212,6 +216,7 @@ type
     FFailed: Boolean;
     function SectionDensityOffsetAt(const ACell: Int64): Integer;
     function SectionEnergyOffsetAt(const ACell: Int64): Integer;
+    procedure EnsureMacroGraphsForBar(const AGlobalBar: Int64);
     procedure BuildMotifTemplates;
     procedure SanitizePerformedFrame(var AFrame: TChordFrame);
     procedure BuildArpPalette(out APitches: array of Integer; out ACount: Integer);
@@ -293,6 +298,9 @@ type
     property VoiceLookaheadCells: Integer read FVoiceLookaheadCells;
     property LastVoicePlanningCells: Integer read FLastVoicePlanningCells;
     property MaximumQueuedCells: Integer read FMaximumQueuedCells;
+    property CurrentChapterIndex: Integer read FProdChapterIndex;
+    property ChapterStartBar: Int64 read FProdWindowStartBar;
+    property TotalBars: Int64 read FProdTotalBars;
   end;
 
 function DefaultInstrumentalStreamOptions(const AMusicFrames: Int64): TInstrumentalStreamOptions;
@@ -617,15 +625,19 @@ begin
     FHasLearnedSnare := False;
     FHasLearnedHat := False;
   end;
+  FProdWindowStartBar := 0;
+  FProdChapterLen := 64;
+  FProdChapterIndex := 0;
+  FProdTotalBars := Max(Int64(1), (FTotalCells + 7) div 8);
   if FOptions.EnableProductionGraph then
   begin
+    LProvider := Integer(Min(FProdTotalBars, Int64(FProdChapterLen)));
     FProductionPlan := SolveWfcProductionPlan(
-      Integer(Max(Int64(1), (FTotalCells + 7) div 8)),
+      LProvider,
       FOptions.AcousticProfile, FOptions.Seed, FOptions.ProductionPins,
       FOptions.LearnedProduction);
     if FProductionPlan.Solved then
     begin
-      LProvider := Integer(Max(Int64(1), (FTotalCells + 7) div 8));
       LPhraseOpts := DefaultPhraseGraphOptions(LProvider, FOptions.Seed, FOptions.AcousticProfile, FProductionPlan);
       LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
       LPhraseOpts.Pins := FOptions.PhrasePins;
@@ -781,6 +793,86 @@ begin
   inherited Destroy;
 end;
 
+procedure TInstrumentalMusicStream.EnsureMacroGraphsForBar(const AGlobalBar: Int64);
+var
+  LChapterIdx, LChapterBars, I, LPinCount: Integer;
+  LStartBar, LRemaining: Int64;
+  LChapterSeed: Cardinal;
+  LPrevArc: TProductionArcKind;
+  LSeamArcTok: String;
+  LChapterPins: TProductionBarPins;
+  LPhrasePins: TPhrasePins;
+  LPhraseOpts: TPhraseGraphOptions;
+begin
+  if (not FOptions.EnableProductionGraph) or (not FProductionPlan.Enabled) or
+    (not FProductionPlan.Solved) or (FProdChapterLen <= 0) then
+    Exit;
+  if (AGlobalBar >= FProdWindowStartBar) and
+    (AGlobalBar < FProdWindowStartBar + Length(FProductionPlan.Bars)) then
+    Exit;
+  if AGlobalBar < 0 then Exit;
+  LChapterIdx := Integer(AGlobalBar div FProdChapterLen);
+  if LChapterIdx = FProdChapterIndex then Exit;
+  LStartBar := Int64(LChapterIdx) * FProdChapterLen;
+  LRemaining := Max(Int64(1), FProdTotalBars - LStartBar);
+  LChapterBars := Integer(Min(Int64(FProdChapterLen), LRemaining));
+  LChapterSeed := FOptions.Seed xor Cardinal(LChapterIdx * $9E3779B1);
+
+  { Build chapter-relative pins, preserving smooth musical arc seam continuity
+    across hot-loaded 64-bar WFC chapters for multi-hour streaming tracks. }
+  LChapterPins := nil;
+  if (Length(FProductionPlan.Bars) > 0) and (LChapterIdx > 0) then
+  begin
+    LPrevArc := FProductionPlan.Bars[High(FProductionPlan.Bars)].Arc;
+    case LPrevArc of
+      pakPeak:    LSeamArcTok := 'arc_drop';
+      pakDrop:    LSeamArcTok := 'arc_pulse';
+      pakResolve: LSeamArcTok := 'arc_intro';
+      pakIntro:   LSeamArcTok := 'arc_pulse';
+      pakLift:    LSeamArcTok := 'arc_peak';
+    else
+      LSeamArcTok := 'arc_pulse';
+    end;
+    SetLength(LChapterPins, 1);
+    LChapterPins[0].BarIndex := 0;
+    LChapterPins[0].ArcToken := LSeamArcTok;
+    LChapterPins[0].TextureToken := '';
+  end;
+  for I := 0 to High(FOptions.ProductionPins) do
+    if (FOptions.ProductionPins[I].BarIndex >= LStartBar) and
+       (FOptions.ProductionPins[I].BarIndex < LStartBar + LChapterBars) then
+    begin
+      LPinCount := Length(LChapterPins);
+      SetLength(LChapterPins, LPinCount + 1);
+      LChapterPins[LPinCount] := FOptions.ProductionPins[I];
+      LChapterPins[LPinCount].BarIndex := Integer(FOptions.ProductionPins[I].BarIndex - LStartBar);
+    end;
+
+  FProductionPlan := SolveWfcProductionPlan(
+    LChapterBars, FOptions.AcousticProfile, LChapterSeed, LChapterPins,
+    FOptions.LearnedProduction);
+  if FProductionPlan.Solved then
+  begin
+    LPhrasePins := nil;
+    for I := 0 to High(FOptions.PhrasePins) do
+      if (FOptions.PhrasePins[I].PhraseIndex >= (LStartBar div 2)) and
+         (FOptions.PhrasePins[I].PhraseIndex < ((LStartBar + LChapterBars + 1) div 2)) then
+      begin
+        LPinCount := Length(LPhrasePins);
+        SetLength(LPhrasePins, LPinCount + 1);
+        LPhrasePins[LPinCount] := FOptions.PhrasePins[I];
+        LPhrasePins[LPinCount].PhraseIndex := Integer(FOptions.PhrasePins[I].PhraseIndex - (LStartBar div 2));
+      end;
+    LPhraseOpts := DefaultPhraseGraphOptions(LChapterBars, LChapterSeed, FOptions.AcousticProfile, FProductionPlan);
+    LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
+    LPhraseOpts.Pins := LPhrasePins;
+    FPhrasePlan := SolvePhrasePlan(LPhraseOpts);
+    BuildMotifTemplates;
+  end;
+  FProdWindowStartBar := LStartBar;
+  FProdChapterIndex := LChapterIdx;
+end;
+
 function TInstrumentalMusicStream.SectionDensityOffsetAt(const ACell: Int64): Integer;
 var
   LFrac: Int64;
@@ -790,7 +882,8 @@ begin
     Exit(FForm.DensityOffsetAt(ACell));
   if FProductionPlan.Enabled and FProductionPlan.Solved and (Length(FProductionPlan.Bars) > 0) then
   begin
-    LBarIdx := Min(High(FProductionPlan.Bars), Max(0, Integer(ACell div 8)));
+    EnsureMacroGraphsForBar(ACell div 8);
+    LBarIdx := Min(High(FProductionPlan.Bars), Max(0, Integer((ACell div 8) - FProdWindowStartBar)));
     case FProductionPlan.Bars[LBarIdx].Arc of
       pakIntro:   Exit(-18);
       pakPulse:   Exit(0);
@@ -822,7 +915,8 @@ begin
     Exit(FForm.EnergyOffsetAt(ACell));
   if FProductionPlan.Enabled and FProductionPlan.Solved and (Length(FProductionPlan.Bars) > 0) then
   begin
-    LBarIdx := Min(High(FProductionPlan.Bars), Max(0, Integer(ACell div 8)));
+    EnsureMacroGraphsForBar(ACell div 8);
+    LBarIdx := Min(High(FProductionPlan.Bars), Max(0, Integer((ACell div 8) - FProdWindowStartBar)));
     case FProductionPlan.Bars[LBarIdx].Arc of
       pakIntro:   Exit(-16);
       pakPulse:   Exit(-2);
@@ -2693,7 +2787,8 @@ begin
     raise EAudio.Create('Decision capture differs from the performed clock');
 
   LAbsCell := FDecisions.FirstCell + FCell;
-  LBarIdx := Min(High(FProductionPlan.Bars), Max(0, Integer(LAbsCell div 8)));
+  EnsureMacroGraphsForBar(LAbsCell div 8);
+  LBarIdx := Min(High(FProductionPlan.Bars), Max(0, Integer((LAbsCell div 8) - FProdWindowStartBar)));
   LStepInBar := Integer(LAbsCell mod 8);
   LBarPlan := FProductionPlan.Bars[LBarIdx];
   LHasNextBar := LBarIdx + 1 <= High(FProductionPlan.Bars);

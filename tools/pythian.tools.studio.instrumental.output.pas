@@ -35,18 +35,20 @@ const
   StudioInstrumentalOutputCount = 7;
   StudioInstrumentalTailSeconds = 1;
   StudioInstrumentalOutputReserve: Int64 = 268435456;
+  StudioMasterOnlyThresholdFrames: Int64 = 14400000; { 10 min @ 24kHz }
   StudioInstrumentalStemBuses: array[0..5] of Integer = (6, 7, 8, 9, 10, 11);
 
 type
-  { One shared graph and seven bounded PCM sinks. Sources0..5 feed their own
-    stem buses6..11 and master12. Each stem/master has its own limiter: stems
-    remain independently playable without claiming nonlinear master summation.
-    The performer borrows Graph and must be destroyed before this owner. }
+  { One shared graph and bounded PCM sinks. Tracks <=10m retain mix + 6 stems;
+    marathon streaming tracks (>10m, up to 24h) stream Master-Only to save 85%
+    disk I/O while keeping full 6-bus DSP & hot-loaded dynamic mix in RAM. }
   TStudioInstrumentalOutput = class
   private
     FGraph: TBusGraph;
     FAssets: array[0..6] of TListeningAssetWriter;
     FWriters: array[0..6] of TWavePcm16Writer;
+    FMasterOnly: Boolean;
+    FMasterFramesWritten: Int64;
     FFailed: Boolean;
     FFinished: Boolean;
     FSeed: Cardinal;
@@ -55,6 +57,7 @@ type
     { Opt-in macro-arc continuous filter sweep + kick-to-bass/pad sidechain ducking }
     FDynamicEnabled: Boolean;
     FDynamicPlan: TProductionPlan;
+    FWindowStartBar: Int64;
     FDynamicProfile: TAcousticProfile;
     FFramesPerBar: Int64;
     FProcessedFrames: Int64;
@@ -76,10 +79,16 @@ type
     destructor Destroy; override;
     procedure ConfigureDynamicMix(const APlan: TProductionPlan;
       const AProfile: TAcousticProfile; const AFramesPerBar: Int64);
+    procedure UpdateDynamicMixPlan(const APlan: TProductionPlan;
+      const AWindowStartBar: Int64);
     procedure Append(const AMaster: TAudioSamples; const AStems: TBusSampleBlocks);
+    procedure FlushMaster;
+    function MasterStagePath: String;
     function Finish(const AProgress: TWorkProgressCallback = nil): TJSONObject;
     function CopyMixRecipe: TStemMixRecipe;
     property Graph: TBusGraph read FGraph;
+    property MasterOnly: Boolean read FMasterOnly;
+    property MasterFramesWritten: Int64 read FMasterFramesWritten;
   end;
 
 { Owned estimate, no payload allocation. Includes all seven retained files,
@@ -120,6 +129,7 @@ function StudioInstrumentalOutputEstimateFrames(const AMusicFrames: Int64;
   const ATailFrames: Int64): TJSONObject;
 var
   LFrames, LBytes, LTailFrames: Int64;
+  LOutCount: Integer;
 begin
   if (AMusicFrames < 1) or
     (AMusicFrames > Int64(86400) * StudioInstrumentalRate) then
@@ -135,6 +145,8 @@ begin
   end;
   LFrames := AMusicFrames + LTailFrames;
   LBytes := WavePcm16ByteCount(StudioInstrumentalRate, 2, LFrames);
+  if AMusicFrames > StudioMasterOnlyThresholdFrames then LOutCount := 1
+  else LOutCount := StudioInstrumentalOutputCount;
   Result := TJSONObject.Create;
   Result.Add('sample_rate', StudioInstrumentalRate);
   Result.Add('channels', 2);
@@ -143,12 +155,16 @@ begin
   Result.Add('tail_frames', LTailFrames);
   Result.Add('frame_count', LFrames);
   Result.Add('wav_bytes_each', LBytes);
-  Result.Add('retained_outputs', StudioInstrumentalOutputCount);
-  Result.Add('audio_bytes', LBytes * StudioInstrumentalOutputCount);
-  Result.Add('required_free_bytes', LBytes * StudioInstrumentalOutputCount + StudioInstrumentalOutputReserve);
+  Result.Add('retained_outputs', LOutCount);
+  Result.Add('master_only', LOutCount = 1);
+  Result.Add('audio_bytes', LBytes * LOutCount);
+  Result.Add('required_free_bytes', LBytes * LOutCount + StudioInstrumentalOutputReserve);
   Result.Add('lookahead_cells', 16);
   Result.Add('pcm_block_frames', 2048);
-  Result.Add('storage_note', 'Mix plus six stems; retained musical decisions and analysis caches are additional. Space is checked again when the native job starts.');
+  if LOutCount = 1 then
+    Result.Add('storage_note', 'Long-form streaming master WAV (>10 min mode saves 85% disk space while keeping full 6-bus WFC synthesis and dynamic mixing).')
+  else
+    Result.Add('storage_note', 'Mix plus six stems; retained musical decisions and analysis caches are additional. Space is checked again when the native job starts.');
 end;
 
 procedure AdmitStudioInstrumentalOutput(const ACatalogRoot: String;
@@ -219,6 +235,9 @@ begin
     raise EAudio.Create('Instrumental output requires six part levels');
   FSeed := ASeed;
   FSampleRate := ASampleRate;
+  FMasterOnly := AFrames > (StudioMasterOnlyThresholdFrames + Int64(ASampleRate) * 15);
+  FMasterFramesWritten := 0;
+  FWindowStartBar := 0;
   FDynamicEnabled := False;
   LRecipe := CopyStemMixRecipe(AMix);
   if Length(LRecipe.Parts) <> 6 then
@@ -233,8 +252,34 @@ begin
   FRecipe := CopyStemMixRecipe(LRecipe);
   for I := 0 to 6 do
   begin
+    FAssets[I] := nil;
+    FWriters[I] := nil;
+    if FMasterOnly and (I < 6) then Continue;
     FAssets[I] := TListeningAssetWriter.Create(ACatalogRoot, AJobId + '-part-' + IntToStr(I));
     FWriters[I] := TWavePcm16Writer.Create(FAssets[I], ASampleRate, 2, AFrames);
+  end;
+end;
+
+function TStudioInstrumentalOutput.MasterStagePath: String;
+begin
+  if FAssets[6] <> nil then Result := FAssets[6].StagePath
+  else Result := '';
+end;
+
+procedure TStudioInstrumentalOutput.FlushMaster;
+begin
+  if (FAssets[6] <> nil) and (not FFailed) and (not FFinished) then
+    FAssets[6].FlushOutput;
+end;
+
+procedure TStudioInstrumentalOutput.UpdateDynamicMixPlan(const APlan: TProductionPlan;
+  const AWindowStartBar: Int64);
+begin
+  if not FDynamicEnabled then Exit;
+  if APlan.Enabled and APlan.Solved and (Length(APlan.Bars) > 0) then
+  begin
+    FDynamicPlan := CopyProductionPlan(APlan);
+    FWindowStartBar := AWindowStartBar;
   end;
 end;
 
@@ -360,8 +405,10 @@ begin
   try
     if not FDynamicEnabled then
     begin
-      for I := 0 to 5 do FWriters[I].AppendSamples(AStems[I]);
+      if not FMasterOnly then
+        for I := 0 to 5 do FWriters[I].AppendSamples(AStems[I]);
       FWriters[6].AppendSamples(AMaster);
+      Inc(FMasterFramesWritten, Length(AMaster) div 2);
       Exit;
     end;
 
@@ -376,7 +423,7 @@ begin
 
     for F := 0 to LFrameCount - 1 do
     begin
-      LBarIdx := Min(High(FDynamicPlan.Bars), Max(0, Integer((FProcessedFrames + F) div FFramesPerBar)));
+      LBarIdx := Min(High(FDynamicPlan.Bars), Max(0, Integer(((FProcessedFrames + F) div FFramesPerBar) - FWindowStartBar)));
       LTargetScale := Max(0.45, Min(1.60, FDynamicPlan.Bars[LBarIdx].FilterCutoffScale));
       FSmoothCutoffScale := FSmoothCutoffScale + LCutAlpha * (LTargetScale - FSmoothCutoffScale);
 
@@ -451,8 +498,10 @@ begin
     end;
 
     Inc(FProcessedFrames, LFrameCount);
-    for I := 0 to 5 do FWriters[I].AppendSamples(LStems[I]);
+    if not FMasterOnly then
+      for I := 0 to 5 do FWriters[I].AppendSamples(LStems[I]);
     FWriters[6].AppendSamples(LMaster);
+    Inc(FMasterFramesWritten, LFrameCount);
   except
     FFailed := True;
     raise;
@@ -469,14 +518,16 @@ begin
   Result := TJSONObject.Create;
   try
     try
-      { Validate every completed writer before publishing the first asset. }
-      for I := 0 to 6 do FWriters[I].Finish;
+      { Validate every active writer before publishing the first asset. }
+      for I := 0 to 6 do
+        if FWriters[I] <> nil then FWriters[I].Finish;
       LParts := TJSONArray.Create;
       Result.Add('parts', LParts);
       LOutputs := TJSONArray.Create;
       Result.Add('outputs', LOutputs);
       for I := 0 to 6 do
       begin
+        if FAssets[I] = nil then Continue;
         ReportWork(AProgress, 'instrumental_publish', wuItems, I, 8);
         LAsset := FAssets[I].Finish;
         try

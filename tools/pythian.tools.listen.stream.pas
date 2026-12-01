@@ -50,7 +50,7 @@ uses
 
 const
   CBlockBytes = 65536;
-  CMaximumSenders = 4;
+  CMaximumSenders = 8;
   CBlockSendDeadlineMs = 15000;
   {$IFDEF MEDIA_QA_DEADLINE}
   CResponseDeadlineMs = 1000;
