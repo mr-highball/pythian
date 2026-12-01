@@ -1674,6 +1674,25 @@ begin
   end;
 end;
 
+function JobMarkedRemoved(const ACatalogRoot, AJobId: String): Boolean;
+var
+  LMetaPath: String;
+  LMeta: TJSONObject;
+begin
+  Result := False;
+  LMetaPath := StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'operator-meta.json';
+  if not FileExists(LMetaPath) then Exit;
+  LMeta := nil;
+  try
+    LMeta := ReadStudioJSON(LMetaPath);
+    if LMeta <> nil then
+      Result := LMeta.Get('removed', False);
+  except
+    Result := False;
+  end;
+  LMeta.Free;
+end;
+
 function ListStudioJobs(const ACatalogRoot: String): TJSONObject;
 var
   LNames: TStringList;
@@ -1691,6 +1710,7 @@ begin
     try
       for LName in LNames do
       begin
+        if JobMarkedRemoved(ACatalogRoot, LName) then Continue;
         LRow := ReadStudioJob(ACatalogRoot, LName);
         LCompleted := 0;
         if LRow.Objects['results'].Find('completed_render_count') <> nil then

@@ -77,14 +77,31 @@ function OpenStudioLibraryEntryAudio(const ACatalogRoot, ALibraryRoot: String;
 function OpenStudioLibraryEntrySource(const ACatalogRoot, ALibraryRoot: String;
   const ARevision: Integer; const AEntryId, ASnapshotSha256: String;
   out AMetadata: TJSONObject): TFileStream;
+{ Validates a raw WAV upload + required operator metadata, stores atomically
+  under ALibraryRoot/collections/<collection>/<filename>.wav, writes sidecar
+  metadata under ACatalogRoot/studio/library-meta/<entry_id>.json, and runs
+  metadata discovery so the new recording is immediately available in Samples. }
+function UploadStudioLibraryWav(const ACatalogRoot, ALibraryRoot: String;
+  const AMeta: TJSONObject; const AWavBytes: RawByteString): TJSONObject;
+{ Safely deletes a library WAV inside ALibraryRoot/collections/ and its sidecar
+  metadata, then refreshes discovery so it disappears cleanly from Samples. }
+function DeleteStudioLibraryEntry(const ACatalogRoot, ALibraryRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+{ Enriches a ListStudioLibraryDiscovery response in memory with uploaded track
+  sidecar metadata (title, artist, tags, license, notes) without altering
+  immutable revision snapshots. }
+procedure EnrichStudioLibraryDiscoveryWithMeta(const ACatalogRoot: String;
+  const ADiscovery: TJSONObject);
 
 implementation
 
 uses
   SysUtils,
+  DateUtils,
   Math,
   jsonparser,
   pythian.audio,
+  pythian.text,
   pythian.hash,
   pythian.wave,
   pythian.wave.read,
@@ -1212,6 +1229,275 @@ begin
   finally
     LStream.Free;
     LIndex.Free;
+  end;
+end;
+
+function LibraryMetaRoot(const ACatalogRoot: String): String;
+begin
+  Result := RootPath(ACatalogRoot) + 'studio' + PathDelim + 'library-meta' + PathDelim;
+  CheckPath(Result);
+end;
+
+function SanitizeSlugName(const AInput: String; const AMaxLen: Integer): String;
+var
+  I: Integer;
+  C: Char;
+  LLastDash: Boolean;
+begin
+  Result := '';
+  LLastDash := False;
+  for I := 1 to Length(AInput) do
+  begin
+    C := AInput[I];
+    if (C in ['a'..'z', 'A'..'Z', '0'..'9', '_', '-']) then
+    begin
+      Result := Result + C;
+      LLastDash := False;
+    end
+    else if (C in [' ', '.', '+']) and (not LLastDash) and (Result <> '') then
+    begin
+      Result := Result + '-';
+      LLastDash := True;
+    end;
+    if Length(Result) >= AMaxLen then Break;
+  end;
+  while (Length(Result) > 0) and (Result[Length(Result)] in ['-', '.', ' ']) do
+    Delete(Result, Length(Result), 1);
+end;
+
+procedure EnrichStudioLibraryDiscoveryWithMeta(const ACatalogRoot: String;
+  const ADiscovery: TJSONObject);
+var
+  LMetaDir, LId, LPath: String;
+  LEntries: TJSONArray;
+  LRow, LMeta: TJSONObject;
+  I: Integer;
+begin
+  if (ADiscovery = nil) or (ADiscovery.Find('entries') = nil) or
+     (ADiscovery.Find('entries').JSONType <> jtArray) then
+    Exit;
+  LMetaDir := LibraryMetaRoot(ACatalogRoot);
+  if not DirectoryExists(LMetaDir) then Exit;
+  LEntries := ADiscovery.Arrays['entries'];
+  for I := 0 to LEntries.Count - 1 do
+  begin
+    if LEntries[I].JSONType <> jtObject then Continue;
+    LRow := LEntries.Objects[I];
+    LId := LRow.Get('entry_id', '');
+    if not ValidHash(LId) then Continue;
+    LPath := LMetaDir + LId + '.json';
+    if not FileExists(LPath) then Continue;
+    LMeta := nil;
+    try
+      LMeta := ReadObject(LPath);
+      if LMeta <> nil then
+      begin
+        LRow.Add('meta', LMeta);
+        LMeta := nil;
+      end;
+    except
+      LMeta.Free;
+    end;
+  end;
+end;
+
+function UploadStudioLibraryWav(const ACatalogRoot, ALibraryRoot: String;
+  const AMeta: TJSONObject; const AWavBytes: RawByteString): TJSONObject;
+var
+  LColRaw, LCol, LTitle, LArtist, LTags, LLicense, LNotes, LFileStem, LFileName: String;
+  LLibrary, LColDir, LDestPath, LPartialPath, LMetaDir, LMetaPath, LEntryId: String;
+  LMem: TMemoryStream;
+  LHeader, LDisc, LEntryObj, LMetaDoc: TJSONObject;
+  LOut: TFileStream;
+  LSuffix, I: Integer;
+  LNowIso: String;
+begin
+  Need(AMeta <> nil, 'Upload requires track metadata');
+  Need((Length(AWavBytes) >= 44) and (Length(AWavBytes) <= 67108864),
+    'Uploaded WAV audio must be between 44 bytes and 64 MiB');
+
+  LTitle := Trim(AMeta.Get('title', ''));
+  Need((LTitle <> '') and (Length(LTitle) <= 120), 'Track title (1..120 chars) is required');
+  ValidateScalarText(LTitle, 120, False);
+
+  LColRaw := Trim(AMeta.Get('collection', ''));
+  LCol := LowerCase(SanitizeSlugName(LColRaw, 60));
+  Need((LCol <> '') and SafeName(LCol), 'Collection name must contain letters or digits (1..60 chars)');
+
+  LArtist := Trim(AMeta.Get('artist', ''));
+  if LArtist <> '' then
+  begin
+    Need(Length(LArtist) <= 120, 'Artist name exceeds 120 characters');
+    ValidateScalarText(LArtist, 120, False);
+  end;
+
+  LTags := Trim(AMeta.Get('tags', ''));
+  if LTags <> '' then
+  begin
+    Need(Length(LTags) <= 200, 'Style tags exceed 200 characters');
+    ValidateScalarText(LTags, 200, False);
+  end;
+
+  LLicense := Trim(AMeta.Get('license', ''));
+  Need((LLicense <> '') and (Length(LLicense) <= 120), 'Source/license origin (1..120 chars) is required');
+  ValidateScalarText(LLicense, 120, False);
+
+  LNotes := Trim(AMeta.Get('notes', ''));
+  if LNotes <> '' then
+  begin
+    Need(Length(LNotes) <= 512, 'Notes exceed 512 characters');
+    ValidateScalarText(LNotes, 512, True);
+  end;
+
+  { Validate genuine WAV header BEFORE writing anything to disk! }
+  LMem := TMemoryStream.Create;
+  LHeader := nil;
+  try
+    LMem.WriteBuffer(AWavBytes[1], Length(AWavBytes));
+    LMem.Position := 0;
+    LHeader := InspectStudioLibraryHeader(LMem);
+    Need((LHeader.Integers['sample_rate'] >= 8000) and (LHeader.Int64s['frame_count'] > 0),
+      'Uploaded file is not a valid non-empty WAV recording');
+  finally
+    LHeader.Free;
+    LMem.Free;
+  end;
+
+  LLibrary := RootPath(ALibraryRoot);
+  LColDir := LLibrary + 'collections' + PathDelim + LCol + PathDelim;
+  CheckPath(LColDir);
+  Need(ForceDirectories(LColDir), 'Cannot create library collection folder');
+
+  LFileStem := Trim(AMeta.Get('filename', ''));
+  if LastDelimiter('.', LFileStem) > 1 then
+    LFileStem := Copy(LFileStem, 1, LastDelimiter('.', LFileStem) - 1);
+  LFileStem := SanitizeSlugName(LFileStem, 80);
+  if LFileStem = '' then
+    LFileStem := SanitizeSlugName(LTitle, 80);
+  if LFileStem = '' then
+    LFileStem := 'upload-' + Copy(HashNativeText(LTitle + IntToStr(Length(AWavBytes))), 1, 10);
+
+  LFileName := LFileStem + '.wav';
+  LSuffix := 2;
+  while FileExists(LColDir + LFileName) and (LSuffix <= 999) do
+  begin
+    LFileName := LFileStem + '-' + IntToStr(LSuffix) + '.wav';
+    Inc(LSuffix);
+  end;
+  Need(SafeName(LFileName) and (not FileExists(LColDir + LFileName)),
+    'Cannot allocate a unique filename for uploaded recording');
+
+  LDestPath := LColDir + LFileName;
+  LPartialPath := LDestPath + '.upload-tmp';
+  CheckPath(LDestPath);
+  if FileExists(LPartialPath) then SysUtils.DeleteFile(LPartialPath);
+
+  LOut := TFileStream.Create(LPartialPath, fmCreate);
+  try
+    LOut.WriteBuffer(AWavBytes[1], Length(AWavBytes));
+  finally
+    LOut.Free;
+  end;
+  if not RenameFile(LPartialPath, LDestPath) then
+  begin
+    SysUtils.DeleteFile(LPartialPath);
+    raise EAudio.Create('Could not publish uploaded WAV into library collection');
+  end;
+
+  { Run fast metadata discovery so the uploaded recording enters the library immediately }
+  LDisc := DiscoverStudioLibrary(ACatalogRoot, ALibraryRoot);
+  try
+    LEntryObj := nil;
+    for I := 0 to LDisc.Arrays['entries'].Count - 1 do
+      if (LDisc.Arrays['entries'].Objects[I].Strings['collection_name'] = LCol) and
+         (LDisc.Arrays['entries'].Objects[I].Strings['original_name'] = LFileName) and
+         (LDisc.Arrays['entries'].Objects[I].Strings['status'] = 'available') then
+      begin
+        LEntryObj := LDisc.Arrays['entries'].Objects[I];
+        Break;
+      end;
+    Need(LEntryObj <> nil, 'Uploaded file was saved but did not appear in discovery');
+    LEntryId := LEntryObj.Strings['entry_id'];
+
+    LMetaDir := LibraryMetaRoot(ACatalogRoot);
+    Need(ForceDirectories(LMetaDir), 'Cannot create library metadata directory');
+    LMetaPath := LMetaDir + LEntryId + '.json';
+    LNowIso := FormatDateTime('yyyy"-"mm"-"dd"T"hh":"nn":"ss"Z"', LocalTimeToUniversal(Now));
+    LMetaDoc := TJSONObject.Create([
+      'format', 'pythian.studio.library.meta.v1',
+      'entry_id', LEntryId,
+      'collection', LCol,
+      'original_name', LFileName,
+      'title', LTitle,
+      'artist', LArtist,
+      'tags', LTags,
+      'license', LLicense,
+      'notes', LNotes,
+      'uploaded', True,
+      'uploaded_utc', LNowIso
+    ]);
+    try
+      if FileExists(LMetaPath) then SysUtils.DeleteFile(LMetaPath);
+      WriteNew(LMetaPath, LMetaDoc.AsJSON + #10);
+      Result := TJSONObject.Create([
+        'format', 'pythian.studio.library.upload.v1',
+        'discovery_revision', LDisc.Integers['revision'],
+        'entry_id', LEntryId,
+        'collection_name', LCol,
+        'original_name', LFileName,
+        'entry', LEntryObj.Clone,
+        'meta', LMetaDoc.Clone
+      ]);
+    finally
+      LMetaDoc.Free;
+    end;
+  finally
+    LDisc.Free;
+  end;
+end;
+
+function DeleteStudioLibraryEntry(const ACatalogRoot, ALibraryRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LEntryId, LCol, LName, LLibrary, LFilePath, LMetaPath: String;
+  LIndex, LRow, LNewDisc: TJSONObject;
+begin
+  Need((ABody <> nil) and (ABody.Find('entry_id') <> nil) and
+    (ABody.Find('entry_id').JSONType = jtString), 'Choose a source recording to remove');
+  LEntryId := Trim(ABody.Strings['entry_id']);
+  Need(ValidHash(LEntryId), 'Invalid library entry identifier');
+
+  LIndex := ListStudioLibraryDiscovery(ACatalogRoot);
+  try
+    LRow := FindEntry(LIndex, LEntryId);
+    LCol := LRow.Strings['collection_name'];
+    LName := LRow.Strings['original_name'];
+    Need(SafeName(LCol) and SafeName(LName), 'Invalid library entry path');
+  finally
+    LIndex.Free;
+  end;
+
+  LLibrary := RootPath(ALibraryRoot);
+  LFilePath := LLibrary + 'collections' + PathDelim + LCol + PathDelim + LName;
+  CheckPath(LFilePath);
+  if FileExists(LFilePath) then
+    Need(SysUtils.DeleteFile(LFilePath), 'Could not delete library audio file (file may be in use)');
+
+  LMetaPath := LibraryMetaRoot(ACatalogRoot) + LEntryId + '.json';
+  if FileExists(LMetaPath) then
+    SysUtils.DeleteFile(LMetaPath);
+
+  LNewDisc := DiscoverStudioLibrary(ACatalogRoot, ALibraryRoot);
+  try
+    Result := TJSONObject.Create([
+      'format', 'pythian.studio.library.delete.v1',
+      'deleted_entry_id', LEntryId,
+      'collection_name', LCol,
+      'original_name', LName,
+      'discovery_revision', LNewDisc.Integers['revision']
+    ]);
+  finally
+    LNewDisc.Free;
   end;
 end;
 

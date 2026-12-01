@@ -258,7 +258,7 @@ begin
   FLearn := TStudioLearnWorkbench.Create(@CurrentRolePatch, @SwitchTab);
   FConfig := DefaultLatticeMusicConfig;
   FRecipes := BuiltInInstrumentRecipes;
-  FActiveTab := 'compose';
+  FActiveTab := 'library';
   FActiveSlice := 'z0';
   FSoloRole := -1;
   FLoopPlayback := True;
@@ -445,15 +445,20 @@ var
   LButtons, LPanels: TJSNodeList;
   I: Integer;
   LB: TJSElement;
-  LName: String;
+  LName, LTarget: String;
 begin
-  FActiveTab := ATab;
+  { Legacy 'graph' route now lives inside Stage ('compose') as the contextual Song X-Ray Tool! }
+  if ATab = 'graph' then
+    LTarget := 'compose'
+  else
+    LTarget := ATab;
+  FActiveTab := LTarget;
   LButtons := document.querySelectorAll('.tab-btn');
   for I := 0 to LButtons.length - 1 do
   begin
     LB := TJSElement(LButtons.item(I));
     LName := LB.getAttribute('data-tab');
-    if LName = ATab then
+    if LName = LTarget then
     begin
       LB.classList.add('active');
       LB.setAttribute('aria-selected', 'true');
@@ -468,7 +473,7 @@ begin
   for I := 0 to LPanels.length - 1 do
   begin
     LB := TJSElement(LPanels.item(I));
-    if LB.id = 'tab-' + ATab then
+    if LB.id = 'tab-' + LTarget then
     begin
       LB.removeAttribute('hidden');
       LB.classList.add('active');
@@ -479,12 +484,12 @@ begin
       LB.classList.remove('active');
     end;
   end;
-  if ATab = 'compose' then
+  if LTarget = 'compose' then
     DrawPianoRoll(CanvasEl('piano-roll-canvas'), FSolved, FMuted, FSoloRole,
       FPlayer.PlaybackFraction, FPlayer.IsPlaying, FSelectedEventIdx)
-  else if ATab = 'synth' then
+  else if LTarget = 'synth' then
     UpdateRackReadouts
-  else if ATab = 'library' then
+  else if LTarget = 'library' then
     RefreshNativeData;
 end;
 
@@ -1424,8 +1429,8 @@ begin
       end;
       FServerOnline := False;
       LPill := El('server-pill');
-      LPill.textContent := 'LAN Key Required';
-      LPill.className := 'status-pill pill-local';
+      if LPill <> nil then
+        LPill.textContent := 'LAN Key Required';
       El('lan-key-bar').removeAttribute('hidden');
       El('native-status').textContent :=
         'Keyed LAN server detected at ' + window.location.origin +
@@ -1444,8 +1449,8 @@ begin
       FServerOnline := True;
       El('lan-key-bar').setAttribute('hidden', 'hidden');
       LPill := El('server-pill');
-      LPill.textContent := 'Native FPC';
-      LPill.className := 'status-pill pill-online';
+      if LPill <> nil then
+        LPill.textContent := 'Native FPC';
       El('native-status').textContent :=
         'Connected to native Pythian FPC service at ' + window.location.origin +
         ' (session authenticated). Ready for local-audio clip slicing, WFC learning, saved styles, and 3D parity.';
@@ -1495,8 +1500,8 @@ begin
       end;
       El('lan-key-bar').setAttribute('hidden', 'hidden');
       LPill := El('server-pill');
-      LPill.textContent := 'Native FPC';
-      LPill.className := 'status-pill pill-online';
+      if LPill <> nil then
+        LPill.textContent := 'Native FPC';
       El('native-status').textContent :=
         'Unlocked keyed LAN Pythian FPC service at ' + window.location.origin +
         '. Ready for local-audio clip slicing, WFC learning, saved styles, and 3D parity.';
@@ -1580,10 +1585,11 @@ begin
     if FPlayer.IsPlaying then
       DrawPianoRoll(CanvasEl('piano-roll-canvas'), FSolved, FMuted, FSoloRole,
         FPlayer.PlaybackFraction, True, FSelectedEventIdx);
-    FLearn.TickPlayhead;
   end
   else if FActiveTab = 'synth' then
     DrawOscilloscope(CanvasEl('rack-scope-canvas'), LSamples, True);
+
+  FLearn.TickPlayhead;
 
   window.requestAnimationFrame(@OnAnimFrame);
 end;

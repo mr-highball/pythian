@@ -46,6 +46,11 @@ function ReadStudioJobProvenance(const ACatalogRoot, AJobId: String): TJSONObjec
   or triggering retraining. Returns updated provenance. }
 function SaveStudioJobMeta(const ACatalogRoot: String;
   const ABody: TJSONObject): TJSONObject;
+{ Removes 1..128 completed/failed/cancelled Studio jobs from Stage and custom
+  albums by marking operator-meta.json removed=true while preserving immutable
+  job receipts for any surviving child lineage. Refuses active running/queued jobs. }
+function DeleteStudioJobs(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
 { Reads operator-created custom album groupings from studio/albums.json. }
 function ReadStudioAlbums(const ACatalogRoot: String): TJSONObject;
 { Validates and persists operator-created custom albums in studio/albums.json
@@ -519,6 +524,131 @@ begin
     LMeta.Free;
   end;
   Result := ReadStudioJobProvenance(ACatalogRoot, LJobId);
+end;
+
+function DeleteStudioJobs(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LIds: TStringList;
+  LArr: TJSONArray;
+  LJobId, LPath, LStatus: String;
+  LJob, LExisting, LMeta, LAlbums, LAlbObj, LOutAlb: TJSONObject;
+  LRemovedArr, LJobsArr, LNewJobsArr: TJSONArray;
+  LChangedAlbums: Boolean;
+  I, J: Integer;
+begin
+  if ABody = nil then
+    raise EAudio.Create('Job removal payload is required');
+  LIds := TStringList.Create;
+  LIds.Sorted := True;
+  LIds.Duplicates := dupIgnore;
+  try
+    if (ABody.Find('job_id') <> nil) and (ABody.Find('job_id').JSONType = jtString) then
+    begin
+      LJobId := Trim(ABody.Strings['job_id']);
+      if LJobId <> '' then LIds.Add(LJobId);
+    end;
+    if (ABody.Find('job_ids') <> nil) and (ABody.Find('job_ids').JSONType = jtArray) then
+    begin
+      LArr := ABody.Arrays['job_ids'];
+      if LArr.Count > 128 then
+        raise EAudio.Create('Cannot remove more than 128 tracks in one request');
+      for I := 0 to LArr.Count - 1 do
+        if LArr[I].JSONType = jtString then
+        begin
+          LJobId := Trim(LArr.Strings[I]);
+          if LJobId <> '' then LIds.Add(LJobId);
+        end;
+    end;
+    if LIds.Count = 0 then
+      raise EAudio.Create('Choose at least one track to remove');
+
+    LRemovedArr := TJSONArray.Create;
+    Result := TJSONObject.Create;
+    Result.Add('format', 'pythian.studio.job.delete.v1');
+    Result.Add('removed', LRemovedArr);
+    try
+      for I := 0 to LIds.Count - 1 do
+      begin
+        LJobId := LIds[I];
+        LPath := StudioJobDirectory(ACatalogRoot, LJobId);
+        if not FileExists(LPath + PathDelim + 'request.json') then Continue;
+        LJob := ReadStudioJob(ACatalogRoot, LJobId);
+        try
+          LStatus := LJob.Get('status', '');
+          if (LStatus = 'running') or (LStatus = 'queued') then
+            raise EAudio.Create('Cancel active track "' + LJobId + '" before removing it');
+        finally
+          LJob.Free;
+        end;
+        LExisting := ReadOperatorMeta(ACatalogRoot, LJobId);
+        LMeta := TJSONObject.Create;
+        try
+          LMeta.Add('format', 'pythian.studio.job.meta.v1');
+          LMeta.Add('job_id', LJobId);
+          if LExisting <> nil then
+          begin
+            LMeta.Add('fit_rating', LExisting.Get('fit_rating', 'unreviewed'));
+            LMeta.Add('style_label', LExisting.Get('style_label', ''));
+            LMeta.Add('fit_note', LExisting.Get('fit_note', ''));
+          end
+          else
+          begin
+            LMeta.Add('fit_rating', 'unreviewed');
+            LMeta.Add('style_label', '');
+            LMeta.Add('fit_note', '');
+          end;
+          LMeta.Add('removed', True);
+          ReplaceStudioJSON(LPath + PathDelim + 'operator-meta.json', LMeta);
+          LRemovedArr.Add(LJobId);
+        finally
+          LMeta.Free;
+          LExisting.Free;
+        end;
+      end;
+
+      { Clean removed track IDs out of any saved custom albums }
+      if LRemovedArr.Count > 0 then
+      begin
+        LAlbums := ReadStudioAlbums(ACatalogRoot);
+        try
+          LChangedAlbums := False;
+          LArr := LAlbums.Arrays['albums'];
+          for I := 0 to LArr.Count - 1 do
+          begin
+            if LArr[I].JSONType <> jtObject then Continue;
+            LAlbObj := LArr.Objects[I];
+            if (LAlbObj.Find('job_ids') = nil) or (LAlbObj.Find('job_ids').JSONType <> jtArray) then Continue;
+            LJobsArr := LAlbObj.Arrays['job_ids'];
+            LNewJobsArr := TJSONArray.Create;
+            for J := 0 to LJobsArr.Count - 1 do
+            begin
+              if LJobsArr[J].JSONType <> jtString then Continue;
+              if LIds.IndexOf(LJobsArr.Strings[J]) >= 0 then
+                LChangedAlbums := True
+              else
+                LNewJobsArr.Add(LJobsArr.Strings[J]);
+            end;
+            LAlbObj.Elements['job_ids'] := LNewJobsArr;
+          end;
+          if LChangedAlbums then
+          begin
+            LOutAlb := SaveStudioAlbums(ACatalogRoot, LAlbums);
+            LOutAlb.Free;
+          end;
+        finally
+          LAlbums.Free;
+        end;
+      end;
+
+      Result.Add('removed_count', LRemovedArr.Count);
+    except
+      FreeAndNil(Result);
+      raise;
+    end;
+  finally
+    LIds.Free;
+  end;
 end;
 
 function StudioAlbumsPath(const ACatalogRoot: String): String;

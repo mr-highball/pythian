@@ -43,6 +43,7 @@ function ReadStudioStyleBytes(const ACatalogRoot, ASha256: String;
 function ReadStudioNamedStyle(const ACatalogRoot, AId: String): TJSONObject;
 function ListStudioStyles(const ACatalogRoot: String): TJSONObject;
 function SaveStudioStyle(const ACatalogRoot: String; const AWrite: TJSONObject): TJSONObject;
+function DeleteStudioStyle(const ACatalogRoot: String; const ABody: TJSONObject): TJSONObject;
 
 implementation
 
@@ -319,6 +320,22 @@ begin
     LRecord.Free;
     LJob.Free;
   end;
+end;
+
+function DeleteStudioStyle(const ACatalogRoot: String; const ABody: TJSONObject): TJSONObject;
+var
+  LId, LPath: String;
+begin
+  Need((ABody <> nil) and (ABody.Find('style_id') <> nil) and
+    (ABody.Find('style_id').JSONType = jtString), 'Choose a saved style to remove');
+  LId := Trim(ABody.Strings['style_id']);
+  Need((Length(LId) = 70) and (Copy(LId, 1, 6) = 'style-') and IsDigest(Copy(LId, 7, 64)),
+    'Invalid saved style identifier');
+  LPath := NativeFilePath(StyleRoot(ACatalogRoot) + LId + '.json');
+  Need(FileExists(LPath), 'Saved style does not exist');
+  Need(DeleteFile(LPath), 'Could not remove saved style');
+  Result := TJSONObject.Create(['format', 'pythian.studio.style.delete.v1',
+    'deleted_id', LId, 'deleted', True]);
 end;
 
 end.

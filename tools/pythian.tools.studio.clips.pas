@@ -65,10 +65,18 @@ function QueueStudioProjectClips(const ACatalogRoot: String;
   const AProject: TJSONObject; const ARetryOf: String = ''): TJSONObject;
 function RequestStudioProjectClips(const ACatalogRoot: String;
   const ARequest: TJSONObject): TJSONObject;
+{ Synchronous bounded lossless clip capture (<= 300s) for instant Clip Slicer
+  workflow. Writes immutable clip receipt + optional label/tag sidecar metadata. }
+function SaveStudioSingleClip(const ACatalogRoot, ALibraryRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+{ Removes 1..256 saved clip records from the reusable clips index without
+  altering immutable audio assets referenced by historical jobs. }
+function DeleteStudioClips(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
 
 implementation
 
-uses SysUtils, pythian.audio, pythian.hash, pythian.wave.read,
+uses SysUtils, Math, pythian.audio, pythian.hash, pythian.wave.read,
   pythian.tools.listen.assets, pythian.tools.studio.jobs,
   pythian.tools.studio.projects, pythian.tools.studio.&library.discovery;
 
@@ -87,6 +95,13 @@ function ClipRecordPath(const ACatalogRoot, AClipId: String): String;
 begin
   RequireHash(AClipId);
   Result := ListeningAssetDirectory(ACatalogRoot) + PathDelim + 'clips' +
+    PathDelim + AClipId + '.json';
+end;
+
+function ClipMetaPath(const ACatalogRoot, AClipId: String): String;
+begin
+  RequireHash(AClipId);
+  Result := ListeningAssetDirectory(ACatalogRoot) + PathDelim + 'clips-meta' +
     PathDelim + AClipId + '.json';
 end;
 
@@ -175,6 +190,31 @@ begin
           begin
             if LReceipt.Find('classifications') = nil then
               LReceipt.Add('classifications', TJSONArray.Create);
+            if FileExists(ClipMetaPath(ACatalogRoot, LId)) then
+            begin
+              try
+                LClip := ReadStudioJSON(ClipMetaPath(ACatalogRoot, LId));
+                try
+                  if (LClip <> nil) and (LClip.Get('label', '') <> '') then
+                    LReceipt.Strings['label'] := LClip.Strings['label'];
+                  if (LClip <> nil) and (LClip.Find('classifications') <> nil) and
+                     (LClip.Find('classifications').JSONType = jtArray) then
+                  begin
+                    LLabels := LReceipt.Arrays['classifications'];
+                    for M := 0 to LClip.Arrays['classifications'].Count - 1 do
+                    begin
+                      LFound := False;
+                      for P := 0 to LLabels.Count - 1 do
+                        if LLabels.Strings[P] = LClip.Arrays['classifications'].Strings[M] then LFound := True;
+                      if not LFound then LLabels.Add(LClip.Arrays['classifications'].Strings[M]);
+                    end;
+                  end;
+                finally
+                  LClip.Free;
+                end;
+              except
+              end;
+            end;
             LRows.Add(LReceipt);
           end;
         except
@@ -536,6 +576,158 @@ begin
       'Playlist changed before clip saving; reopen the saved selection');
     Result := QueueStudioProjectClips(ACatalogRoot, LProject, ARequest.Get('retry_of', ''));
   finally LProject.Free end;
+end;
+
+function SaveStudioSingleClip(const ACatalogRoot, ALibraryRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LItem, LClip, LMeta, LReceipt: TJSONObject;
+  LCls, LInCls: TJSONArray;
+  LKind, LId, LSnap, LTitle, LLabel, LTag, LJobId, LMetaDir: String;
+  LRate, LRev, I: Integer;
+  LFrames, LStart, LEnd: Int64;
+begin
+  Need(ABody <> nil, 'Clip save payload is required');
+  LKind := Trim(ABody.Get('kind', 'library'));
+  Need((LKind = 'library') or (LKind = 'catalog'), 'Unsupported clip parent kind');
+  LId := Trim(ABody.Get('id', ''));
+  LSnap := Trim(ABody.Get('snapshot_sha256', ''));
+  RequireHash(LId);
+  RequireHash(LSnap);
+  LRev := ABody.Get('discovery_revision', 0);
+  LTitle := Trim(ABody.Get('title', ''));
+  Need((LTitle <> '') and (Length(LTitle) <= 256), 'Clip parent title is required');
+  LRate := ABody.Get('sample_rate', 0);
+  Need((LRate > 0) and (LRate <= MaximumSampleRate), 'Invalid clip sample rate');
+  LFrames := ABody.Get('frame_count', Int64(0));
+  LStart := ABody.Get('start_frame', Int64(-1));
+  LEnd := ABody.Get('end_frame', Int64(-1));
+  Need((LStart >= 0) and (LEnd > LStart) and (LEnd <= LFrames),
+    'Clip selection lies outside the source recording');
+  Need((LEnd - LStart) <= Int64(LRate) * 300,
+    'Instant clip save supports up to 5 minutes; use shorter clips or queue larger ranges');
+  LLabel := Trim(ABody.Get('label', ''));
+  Need(Length(LLabel) <= 120, 'Clip label exceeds 120 characters');
+
+  LCls := TJSONArray.Create;
+  if (ABody.Find('classifications') <> nil) and (ABody.Find('classifications').JSONType = jtArray) then
+  begin
+    LInCls := ABody.Arrays['classifications'];
+    for I := 0 to Min(15, LInCls.Count - 1) do
+      if LInCls[I].JSONType = jtString then
+      begin
+        LTag := Trim(LInCls.Strings[I]);
+        if (LTag <> '') and (Length(LTag) <= 64) then LCls.Add(LTag);
+      end;
+  end;
+
+  LItem := TJSONObject.Create([
+    'kind', LKind,
+    'id', LId,
+    'snapshot_sha256', LSnap,
+    'discovery_revision', LRev,
+    'title', LTitle,
+    'sample_rate', LRate,
+    'frame_count', LFrames
+  ]);
+  LClip := TJSONObject.Create([
+    'start_frame', LStart,
+    'end_frame', LEnd,
+    'classifications', LCls
+  ]);
+  try
+    LJobId := 'slice-' + Copy(StudioTextHash(LId + '|' + IntToStr(LStart) + '|' + IntToStr(LEnd)), 1, 16);
+    LReceipt := PrepareStudioClip(ACatalogRoot, ALibraryRoot, LJobId, LItem, LClip);
+    try
+      if (LLabel <> '') or (LCls.Count > 0) then
+      begin
+        LMetaDir := ListeningAssetDirectory(ACatalogRoot) + PathDelim + 'clips-meta';
+        ForceDirectories(LMetaDir);
+        LMeta := TJSONObject.Create([
+          'format', 'pythian.studio.clip.meta.v1',
+          'clip_id', LReceipt.Strings['clip_id'],
+          'label', LLabel,
+          'classifications', LCls.Clone
+        ]);
+        try
+          ReplaceStudioJSON(ClipMetaPath(ACatalogRoot, LReceipt.Strings['clip_id']), LMeta);
+        finally
+          LMeta.Free;
+        end;
+        if LLabel <> '' then
+          LReceipt.Strings['label'] := LLabel;
+        if LReceipt.Find('classifications') = nil then
+          LReceipt.Add('classifications', LCls.Clone)
+        else
+          LReceipt.Elements['classifications'] := LCls.Clone;
+      end;
+      Result := LReceipt;
+      LReceipt := nil;
+    finally
+      LReceipt.Free;
+    end;
+  finally
+    LClip.Free;
+    LItem.Free;
+  end;
+end;
+
+function DeleteStudioClips(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LIds: TStringList;
+  LArr, LDeleted: TJSONArray;
+  LId, LPath, LMeta: String;
+  I: Integer;
+begin
+  Need(ABody <> nil, 'Clip removal payload is required');
+  LIds := TStringList.Create;
+  LIds.Sorted := True;
+  LIds.Duplicates := dupIgnore;
+  try
+    if (ABody.Find('clip_id') <> nil) and (ABody.Find('clip_id').JSONType = jtString) then
+    begin
+      LId := Trim(ABody.Strings['clip_id']);
+      if LId <> '' then LIds.Add(LId);
+    end;
+    if (ABody.Find('clip_ids') <> nil) and (ABody.Find('clip_ids').JSONType = jtArray) then
+    begin
+      LArr := ABody.Arrays['clip_ids'];
+      Need(LArr.Count <= 256, 'Cannot delete more than 256 clips in one request');
+      for I := 0 to LArr.Count - 1 do
+        if LArr[I].JSONType = jtString then
+        begin
+          LId := Trim(LArr.Strings[I]);
+          if LId <> '' then LIds.Add(LId);
+        end;
+    end;
+    Need(LIds.Count > 0, 'Choose at least one clip to remove');
+
+    LDeleted := TJSONArray.Create;
+    Result := TJSONObject.Create(['format', 'pythian.studio.clip.delete.v1', 'deleted', LDeleted]);
+    try
+      for I := 0 to LIds.Count - 1 do
+      begin
+        LId := LIds[I];
+        RequireHash(LId);
+        LPath := ClipRecordPath(ACatalogRoot, LId);
+        LMeta := ClipMetaPath(ACatalogRoot, LId);
+        if FileExists(LPath) then
+        begin
+          Need(DeleteFile(LPath), 'Could not remove saved clip record');
+          LDeleted.Add(LId);
+        end;
+        if FileExists(LMeta) then
+          DeleteFile(LMeta);
+      end;
+      Result.Add('deleted_count', LDeleted.Count);
+    except
+      FreeAndNil(Result);
+      raise;
+    end;
+  finally
+    LIds.Free;
+  end;
 end;
 
 end.

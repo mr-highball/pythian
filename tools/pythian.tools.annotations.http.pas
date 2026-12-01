@@ -42,6 +42,7 @@ uses
   SysUtils,
   Math,
   Sockets,
+  base64,
   fpjson, pythian.tools.json,
   jsonparser,
   pythian.audio,
@@ -111,6 +112,7 @@ type
     Origin: String;
     ContentType: String;
     Token: String;
+    UploadMeta: String;
     Cookie: String;
     Range: String;
     IfRange: String;
@@ -514,6 +516,13 @@ begin
         Exit;
       end;
     end
+    else if LName = 'x-pythian-upload-meta' then
+    begin
+      if not HeaderValue(ARequest.UploadMeta, LValue) then
+      begin
+        Exit;
+      end;
+    end
     else if LName = 'cookie' then
     begin
       if LCookieSeen then Exit;
@@ -564,16 +573,28 @@ begin
     if (LContentLengthText = '') or
       not TryStrToInt(LContentLengthText, AContentLength) or
       (AContentLength < 1) or
-      ((ARequest.Path = '/api/import-reviewed') and
+      (((ARequest.Path = '/api/import-reviewed') or
+        (ARequest.Path = '/api/studio/library-upload')) and
         (AContentLength > CMaximumReviewedImportBytes)) or
       ((ARequest.Path <> '/api/import-reviewed') and
+        (ARequest.Path <> '/api/studio/library-upload') and
         (AContentLength > CMaximumBodyBytes)) then
     begin
       Result := 413;
       AFailure := 'POST content length is missing or exceeds bound';
       Exit;
     end;
-    if (ARequest.ContentType <> 'application/json') and
+    if ARequest.Path = '/api/studio/library-upload' then
+    begin
+      if (ARequest.ContentType <> 'audio/wav') and
+        (ARequest.ContentType <> 'audio/x-wav') and
+        (ARequest.ContentType <> 'application/octet-stream') then
+      begin
+        AFailure := 'Library upload content type must be audio/wav or application/octet-stream';
+        Exit;
+      end;
+    end
+    else if (ARequest.ContentType <> 'application/json') and
       (ARequest.ContentType <> 'application/json; charset=utf-8') then
     begin
       AFailure := 'POST content type must be application/json';
@@ -671,7 +692,7 @@ begin
   begin
     Exit;
   end;
-  if (ARequest.Path = '/api/import-reviewed') and
+  if ((ARequest.Path = '/api/import-reviewed') or (ARequest.Path = '/api/studio/library-upload')) and
     (ARequest.Token <> AToken) then
   begin
     AFailure := 'reviewed import session token is invalid';
@@ -685,7 +706,7 @@ begin
     Move(LRaw[LBodyStart], ARequest.Body[1], LBodyBytes);
   end;
   LDeadline := CReceiveDeadlineMs;
-  if ARequest.Path = '/api/import-reviewed' then
+  if (ARequest.Path = '/api/import-reviewed') or (ARequest.Path = '/api/studio/library-upload') then
   begin
     LDeadline := CReviewedImportDeadlineMs;
   end;
@@ -1189,6 +1210,20 @@ begin
       (ARequest.Path = '/api/studio/library-discovery') then
     begin
       LReport := ListStudioLibraryDiscovery(ACatalogRoot);
+      EnrichStudioLibraryDiscoveryWithMeta(ACatalogRoot, LReport);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/library-upload') then
+    begin
+      Need(ARequest.UploadMeta <> '', 'Upload requires X-Pythian-Upload-Meta metadata header');
+      LBody := ParseBodyObject(DecodeStringBase64(ARequest.UploadMeta));
+      LReport := UploadStudioLibraryWav(ACatalogRoot, GStudioLibraryRoot, LBody, ARequest.Body);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/library-delete') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := DeleteStudioLibraryEntry(ACatalogRoot, GStudioLibraryRoot, LBody);
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/library-waveform') then
@@ -1465,6 +1500,16 @@ begin
     end
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/saved-clips') then
       LReport := ListStudioSavedClips(ACatalogRoot)
+    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/clip-save') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := SaveStudioSingleClip(ACatalogRoot, GStudioLibraryRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/clip-delete') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := DeleteStudioClips(ACatalogRoot, LBody);
+    end
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/sound-catalog') then
       LReport := StudioSoundCatalog
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/sound-design') then
@@ -1486,6 +1531,11 @@ begin
     begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := SaveStudioStyle(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/style-delete') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := DeleteStudioStyle(ACatalogRoot, LBody);
     end
     else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/song') then
     begin
@@ -1599,6 +1649,12 @@ begin
     begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := SaveStudioJobMeta(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/job-delete') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := DeleteStudioJobs(ACatalogRoot, LBody);
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/albums') then
