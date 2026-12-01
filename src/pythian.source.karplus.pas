@@ -200,7 +200,7 @@ begin
   LPeriod := FSampleRate / Max(20.0, AFrequencyHz);
   LCount := Max(4, Min(Length(FBuffer) - 4, Round(LPeriod)));
   SetLength(LNoise, LCount);
-  LState := FSeed xor Cardinal(LCount * 2654435761);
+  LState := FSeed xor Cardinal((QWord(Cardinal(LCount)) * QWord(2654435761)) and $FFFFFFFF);
   LMean := 0;
   for I := 0 to LCount - 1 do
   begin

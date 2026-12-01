@@ -120,7 +120,7 @@ function StudioInstrumentalOutputEstimate(const ADurationMs: Int64;
   const ATailFrames: Int64): TJSONObject;
 begin
   if (ADurationMs < 2000) or (ADurationMs > 86400000) then
-    raise EAudio.Create('Track length must be2seconds to24hours');
+    raise EAudio.Create('Track length must be 2 seconds to 24 hours');
   Result := StudioInstrumentalOutputEstimateFrames(
     ADurationMs * StudioInstrumentalRate div 1000, ATailFrames);
 end;
@@ -133,7 +133,7 @@ var
 begin
   if (AMusicFrames < 1) or
     (AMusicFrames > Int64(86400) * StudioInstrumentalRate) then
-    raise EAudio.Create('Musical clock must span1frame to24hours');
+    raise EAudio.Create('Musical clock must span 1 frame to 24 hours');
   LTailFrames := ATailFrames;
   if LTailFrames = -1 then
   begin
@@ -141,7 +141,7 @@ begin
   end;
   if (LTailFrames < 0) or (LTailFrames > Int64(86400) * StudioInstrumentalRate) then
   begin
-    raise EAudio.Create('Effect tail must be0..24hours');
+    raise EAudio.Create('Effect tail must be 0 to 24 hours');
   end;
   LFrames := AMusicFrames + LTailFrames;
   LBytes := WavePcm16ByteCount(StudioInstrumentalRate, 2, LFrames);

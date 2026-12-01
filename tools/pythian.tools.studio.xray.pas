@@ -141,47 +141,17 @@ begin
 end;
 
 function FileLastWriteUtcMs(const APath: String): Int64;
-{$IFDEF MSWINDOWS}
-var
-  LAttr: WIN32_FILE_ATTRIBUTE_DATA;
-  LFileTicks: Int64;
 begin
-  Result := 0;
-  if not FileExists(APath) then Exit;
-  if GetFileAttributesEx(PChar(APath), GetFileExInfoStandard, @LAttr) then
-  begin
-    LFileTicks := (Int64(LAttr.ftLastWriteTime.dwHighDateTime) shl 32) or
-      Int64(LAttr.ftLastWriteTime.dwLowDateTime);
-    if LFileTicks > 116444736000000000 then
-      Result := (LFileTicks - 116444736000000000) div 10000;
-  end;
+  Result := StudioFileLastWriteUtcMs(APath);
 end;
-{$ELSE}
-var
-  LLocalDt, LUtcDt: TDateTime;
-begin
-  Result := 0;
-  if not FileExists(APath) then Exit;
-  if FileAge(APath, LLocalDt) then
-  begin
-    LUtcDt := LocalTimeToUniversal(LLocalDt);
-    Result := Int64(DateTimeToUnix(LUtcDt, False)) * 1000;
-  end;
-end;
-{$ENDIF}
 
 procedure ReadJobCreatedUtc(const ACatalogRoot, AJobId: String;
   out ACreatedMs: Int64; out ACreatedIso: String);
 var
-  LDir: String;
   LUtcDt: TDateTime;
 begin
-  ACreatedMs := 0;
+  ACreatedMs := ReadStudioJobCreatedAtMs(ACatalogRoot, AJobId);
   ACreatedIso := '';
-  LDir := StudioJobDirectory(ACatalogRoot, AJobId);
-  ACreatedMs := FileLastWriteUtcMs(LDir + PathDelim + 'result.json');
-  if ACreatedMs <= 0 then
-    ACreatedMs := FileLastWriteUtcMs(LDir + PathDelim + 'request.json');
   if ACreatedMs > 0 then
   begin
     LUtcDt := UnixToDateTime(ACreatedMs div 1000, True);
@@ -193,7 +163,7 @@ function ReadStudioJobProvenance(const ACatalogRoot, AJobId: String): TJSONObjec
 var
   LCurId, LNextId, LSourceTitle, LClipId, LStyleName, LCustomStyle: String;
   LFitRating, LFitNote, LSliceLabel, LDisplayTitle, LKind, LCreatedIso, LStyleBlendSummary: String;
-  LStartSec, LEndSec, LRate, LDurSec, LBpm, LCreatedMs: Int64;
+  LStartSec, LEndSec, LRate, LDurMs, LDurSec, LBpm, LCreatedMs: Int64;
   LHops, I, J, K: Integer;
   LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc: TJSONObject;
   LTags, LInsts, LAudSrcs, LClips, LCls: TJSONArray;
@@ -235,6 +205,7 @@ begin
   LKind := '';
   LStartSec := -1;
   LEndSec := -1;
+  LDurMs := 0;
   LDurSec := 0;
   LBpm := 0;
   LHasSlice := False;
@@ -278,8 +249,7 @@ begin
           LIsStyleBlend := True;
           LStyleBlendSummary := Trim(LCurRes.Objects['style_blend'].Get('donor_summary', ''));
         end;
-        if LCurReq <> nil then
-          LDurSec := LCurReq.Get('duration_ms', Int64(0)) div 1000;
+        LDurMs := ExtractStudioJobDurationMs(LCurRes, LCurReq);
         if (LCurRes <> nil) and (LCurRes.Find('settings') <> nil) and
           (LCurRes.Find('settings').JSONType = jtObject) then
         begin
@@ -288,14 +258,8 @@ begin
             for I := 0 to LCurRes.Objects['settings'].Arrays['instruments'].Count - 1 do
               LInsts.Add(LCurRes.Objects['settings'].Arrays['instruments'].Strings[I]);
         end;
-        if (LDurSec = 0) and (LCurRes <> nil) and (LCurRes.Find('decisions') <> nil) and
-          (LCurRes.Find('decisions').JSONType = jtObject) then
-        begin
-          LRate := 24000;
-          if (LCurRes.Find('outputs') <> nil) and (LCurRes.Arrays['outputs'].Count > 0) then
-            LRate := Max(1, LCurRes.Arrays['outputs'].Objects[0].Get('sample_rate', 24000));
-          LDurSec := Round(LCurRes.Objects['decisions'].Get('music_frames', Int64(0)) / LRate);
-        end;
+        if LDurMs > 0 then
+          LDurSec := Round(Double(LDurMs) / 1000.0);
       end;
 
       // Saved style / blend source
@@ -406,6 +370,23 @@ begin
           if LPlItem.Find('classifications') <> nil then
             for J := 0 to LPlItem.Arrays['classifications'].Count - 1 do
               AppendUniqueTag(LTags, LPlItem.Arrays['classifications'].Strings[J]);
+          if (not LHasSlice) and (LPlItem.Find('clips') <> nil) and
+            (LPlItem.Find('clips').JSONType = jtArray) then
+          begin
+            LClips := LPlItem.Arrays['clips'];
+            LRate := Max(1, LPlItem.Get('sample_rate', 48000));
+            for J := 0 to LClips.Count - 1 do
+              if (LClips[J].JSONType = jtObject) and LClips.Objects[J].Get('included', False) then
+              begin
+                LStartSec := LClips.Objects[J].Get('start_frame', Int64(0)) div LRate;
+                LEndSec := LClips.Objects[J].Get('end_frame', Int64(0)) div LRate;
+                LHasSlice := LEndSec > LStartSec;
+                if LClips.Objects[J].Find('classifications') <> nil then
+                  for K := 0 to LClips.Objects[J].Arrays['classifications'].Count - 1 do
+                    AppendUniqueTag(LTags, LClips.Objects[J].Arrays['classifications'].Strings[K]);
+                Break;
+              end;
+          end;
         end;
       end;
 
@@ -462,6 +443,7 @@ begin
   Result.Add('style_name', LStyleName);
   Result.Add('style_tags', LTags);
   Result.Add('tempo_bpm', LBpm);
+  Result.Add('duration_ms', LDurMs);
   Result.Add('duration_sec', LDurSec);
   Result.Add('instruments', LInsts);
   Result.Add('fit_rating', LFitRating);
@@ -798,9 +780,9 @@ procedure EnrichStudioJobsWithProvenance(const ACatalogRoot: String;
 var
   LJobs: TJSONArray;
   LRow, LProv, LCached, LCacheDoc, LStreamCk: TJSONObject;
-  LKind, LJobId, LStatus, LDir, LCachePath, LMetaPath, LStreamCkPath: String;
+  LKind, LJobId, LStatus, LDir, LCachePath, LMetaPath, LStreamCkPath, LErr, LDetail: String;
   LRev: Integer;
-  LMetaStamp: Int64;
+  LMetaStamp, LDurMs, LCreatedMs: Int64;
   I: Integer;
 begin
   if (AJobsReport = nil) or (AJobsReport.Find('jobs') = nil) or
@@ -812,10 +794,34 @@ begin
     if LJobs[I].JSONType <> jtObject then Continue;
     LRow := LJobs.Objects[I];
     LKind := LRow.Get('kind', '');
-    if not IsStudioInstrumentalJob(LKind) then Continue;
     LJobId := LRow.Get('job_id', '');
     if LJobId = '' then Continue;
     LStatus := LRow.Get('status', '');
+    { Ensure reliable top-level created_at_ms on every job row }
+    if LRow.Get('created_at_ms', Int64(0)) <= 0 then
+    begin
+      LCreatedMs := ReadStudioJobCreatedAtMs(ACatalogRoot, LJobId);
+      if LCreatedMs > 0 then
+      begin
+        LRow.Delete('created_at_ms');
+        LRow.Add('created_at_ms', LCreatedMs);
+      end;
+    end;
+    { Read-only enrichment for historical failed jobs with empty or legacy generic errors }
+    if LStatus = 'failed' then
+    begin
+      LErr := Trim(LRow.Get('error_message', ''));
+      if (LErr = '') or (Pos(LegacyGenericStudioFailureMessage, LErr) = 1) then
+      begin
+        LDetail := ReadStudioJobFailureDetail(ACatalogRoot, LJobId);
+        if LDetail <> '' then
+        begin
+          LRow.Delete('error_message');
+          LRow.Add('error_message', LDetail);
+        end;
+      end;
+    end;
+    if not IsStudioInstrumentalJob(LKind) then Continue;
     LRev := LRow.Get('event_revision', 0);
     LDir := StudioJobDirectory(ACatalogRoot, LJobId);
     { Attach lightweight streaming checkpoint status for running jobs }
@@ -848,7 +854,10 @@ begin
           (LCached.Get('cache_rev', -1) = LRev) and
           (LCached.Get('cache_meta_ms', Int64(-1)) = LMetaStamp) and
           (LCached.Find('provenance') <> nil) and
-          (LCached.Find('provenance').JSONType = jtObject) then
+          (LCached.Find('provenance').JSONType = jtObject) and
+          (LCached.Objects['provenance'].Find('duration_ms') <> nil) and
+          ((LStatus <> 'completed') or
+           (LCached.Objects['provenance'].Get('duration_ms', Int64(0)) > 0)) then
           LProv := TJSONObject(LCached.Objects['provenance'].Clone);
       except
         LProv := nil;
@@ -878,7 +887,21 @@ begin
       end;
     end;
     if LProv <> nil then
+    begin
+      LDurMs := LProv.Get('duration_ms', Int64(0));
+      if (LDurMs > 0) and (LRow.Get('duration_ms', Int64(0)) <= 0) then
+      begin
+        LRow.Delete('duration_ms');
+        LRow.Add('duration_ms', LDurMs);
+      end;
+      LCreatedMs := LProv.Get('created_at_ms', Int64(0));
+      if (LCreatedMs > 0) and (LRow.Get('created_at_ms', Int64(0)) <= 0) then
+      begin
+        LRow.Delete('created_at_ms');
+        LRow.Add('created_at_ms', LCreatedMs);
+      end;
       LRow.Add('provenance', LProv);
+    end;
   end;
 end;
 
@@ -1085,7 +1108,13 @@ begin
     end;
 
     LStatus := LJob.Get('status', '');
-    LErr := LJob.Get('error_message', '');
+    LErr := Trim(LJob.Get('error_message', ''));
+    if (LStatus = 'failed') and
+      ((LErr = '') or (Pos(LegacyGenericStudioFailureMessage, LErr) = 1)) then
+    begin
+      LDiag := ReadStudioJobFailureDetail(ACatalogRoot, AJobId);
+      if LDiag <> '' then LErr := LDiag;
+    end;
     if LJob.Find('results') <> nil then
       LResults := LJob.Objects['results']
     else
@@ -1103,7 +1132,7 @@ begin
       Result.Add('project_id', LReq.Get('project_id', LJob.Get('project_id', '')));
       Result.Add('project_revision', LReq.Get('project_revision', 1));
       Result.Add('project_snapshot_sha256', LReq.Get('project_snapshot_sha256', ''));
-      Result.Add('duration_ms', LReq.Get('duration_ms', Int64(0)));
+      Result.Add('duration_ms', ExtractStudioJobDurationMs(LResults, LReq));
       if (LReq.Find('seeds') <> nil) and (LReq.Arrays['seeds'].Count > 0) then
         Result.Add('seed', LReq.Arrays['seeds'].Int64s[0])
       else
@@ -1114,7 +1143,7 @@ begin
       Result.Add('project_id', LJob.Get('project_id', ''));
       Result.Add('project_revision', 1);
       Result.Add('project_snapshot_sha256', '');
-      Result.Add('duration_ms', Int64(0));
+      Result.Add('duration_ms', ExtractStudioJobDurationMs(LResults, nil));
       Result.Add('seed', Int64(2026));
     end;
 

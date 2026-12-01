@@ -38,6 +38,8 @@ const
   StudioJobFormat = 'pythian.studio.job.v1';
   StudioJobsFormat = 'pythian.studio.jobs.v1';
   StudioTimeoutMessage = 'Time limit reached. Try a shorter selection or smaller operation.';
+  LegacyGenericStudioFailureMessage =
+    'Native Studio work failed; inspect retained details and correct the input';
   MaximumStudioJobs = 256;
   MaximumStudioQueuedJobs = 32;
   MaximumStudioJobSeconds = 600;
@@ -91,6 +93,13 @@ function StudioWorkerLockDirectory(const ACatalogRoot: String;
 procedure RecoverStudioJobs(const ACatalogRoot: String; const AWorkerStopped: Boolean);
 function StudioJobDirectory(const ACatalogRoot, AJobId: String): String;
 procedure TouchStudioJobsListingStamp(const ACatalogRoot: String);
+{ Safe, concise, path-redacted error text for UI display and job summaries. }
+function SanitizeStudioFailureText(const AClassName, AMessage: String): String;
+function SanitizeStudioFailureLine(const ALine: String): String;
+function ReadStudioJobFailureDetail(const ACatalogRoot, AJobId: String): String;
+function StudioFileLastWriteUtcMs(const APath: String): Int64;
+function ReadStudioJobCreatedAtMs(const ACatalogRoot, AJobId: String): Int64;
+function ExtractStudioJobDurationMs(const AResults, ARequest: TJSONObject): Int64;
 { Creates only the private parent. The fresh leaf remains absent for importer
   and library staging; it must be outside both durable catalog and library.
   PYTHIAN_STUDIO_STAGE_ROOT optionally selects a short host staging root instead
@@ -115,6 +124,7 @@ implementation
 
 uses
   SysUtils,
+  DateUtils,
   Math,
   jsonparser,
   jsonscanner,
@@ -513,6 +523,360 @@ begin
   LStamp.Free;
 end;
 
+function StudioFileLastWriteUtcMs(const APath: String): Int64;
+{$IFDEF MSWINDOWS}
+var
+  LAttr: WIN32_FILE_ATTRIBUTE_DATA;
+  LFileTicks: QWord;
+  LNative: UnicodeString;
+begin
+  Result := 0;
+  if not FileExists(APath) then Exit;
+  LNative := UnicodeString(NativeFilePath(APath));
+  if GetFileAttributesExW(PWideChar(LNative), GetFileExInfoStandard, @LAttr) then
+  begin
+    LFileTicks := (QWord(LAttr.ftLastWriteTime.dwHighDateTime) shl 32) or
+      QWord(LAttr.ftLastWriteTime.dwLowDateTime);
+    if LFileTicks > QWord(116444736000000000) then
+      Result := Int64((LFileTicks - QWord(116444736000000000)) div 10000);
+  end;
+end;
+{$ELSE}
+var
+  LLocalDt, LUtcDt: TDateTime;
+begin
+  Result := 0;
+  if not FileExists(APath) then Exit;
+  if FileAge(APath, LLocalDt) then
+  begin
+    LUtcDt := LocalTimeToUniversal(LLocalDt);
+    Result := Int64(DateTimeToUnix(LUtcDt, False)) * 1000;
+  end;
+end;
+{$ENDIF}
+
+function ReadStudioJobCreatedAtMs(const ACatalogRoot, AJobId: String): Int64;
+var
+  LDir: String;
+begin
+  Result := 0;
+  if not SafeId(AJobId) then Exit;
+  LDir := StudioJobDirectory(ACatalogRoot, AJobId);
+  Result := StudioFileLastWriteUtcMs(LDir + PathDelim + 'result.json');
+  if Result <= 0 then
+    Result := StudioFileLastWriteUtcMs(LDir + PathDelim + 'request.json');
+end;
+
+function ExtractStudioJobDurationMs(const AResults, ARequest: TJSONObject): Int64;
+var
+  LOut, LRes, LDec: TJSONObject;
+  LOutputs: TJSONData;
+  LFrames: Int64;
+  LRate: Integer;
+begin
+  Result := 0;
+  if AResults <> nil then
+  begin
+    LOutputs := AResults.Find('outputs');
+    if (LOutputs <> nil) and (LOutputs.JSONType = jtArray) and
+      (TJSONArray(LOutputs).Count > 0) and
+      (TJSONArray(LOutputs)[0].JSONType = jtObject) then
+    begin
+      LOut := TJSONArray(LOutputs).Objects[0];
+      LFrames := LOut.Get('frame_count', Int64(0));
+      LRate := LOut.Get('sample_rate', 0);
+      if (LFrames > 0) and (LRate > 0) then
+        Exit(Round((Double(LFrames) * 1000.0) / Double(LRate)));
+    end;
+    if (AResults.Find('output_resources') <> nil) and
+      (AResults.Find('output_resources').JSONType = jtObject) then
+    begin
+      LRes := AResults.Objects['output_resources'];
+      LFrames := LRes.Get('frame_count', Int64(0));
+      if LFrames <= 0 then
+        LFrames := LRes.Get('music_frames', Int64(0));
+      LRate := LRes.Get('sample_rate', StudioInstrumentalRate);
+      if (LFrames > 0) and (LRate > 0) then
+        Exit(Round((Double(LFrames) * 1000.0) / Double(LRate)));
+    end;
+    if (AResults.Find('decisions') <> nil) and
+      (AResults.Find('decisions').JSONType = jtObject) then
+    begin
+      LDec := AResults.Objects['decisions'];
+      LFrames := LDec.Get('music_frames', Int64(0));
+      if LFrames > 0 then
+        Exit(Round((Double(LFrames) * 1000.0) / Double(StudioInstrumentalRate)));
+    end;
+  end;
+  if ARequest <> nil then
+  begin
+    Result := ARequest.Get('duration_ms', Int64(0));
+    if Result < 0 then Result := 0;
+  end;
+end;
+
+function SafePathLeaf(const APath: String): String;
+var
+  S: String;
+  LPos, I: Integer;
+begin
+  S := Trim(APath);
+  while (Length(S) > 0) and (S[Length(S)] in ['\', '/']) do
+    Delete(S, Length(S), 1);
+  LPos := 0;
+  for I := 1 to Length(S) do
+    if S[I] in ['\', '/'] then
+      LPos := I;
+  if (LPos > 0) and (LPos < Length(S)) then
+    Result := Copy(S, LPos + 1, Length(S) - LPos)
+  else
+    Result := '';
+  if (Result = '') or (Result = '.') or (Result = '..') or (Pos(':', Result) > 0) then
+    Result := '<path>';
+  if Length(Result) > 64 then
+    Result := Copy(Result, 1, 61) + '...';
+end;
+
+function RedactHostPaths(const AText: String): String;
+var
+  S, LNorm, LSub: String;
+  I, J, N, LSlashes: Integer;
+  LQuote: Char;
+  LPrevSpace, LIsPath: Boolean;
+  function IsAsciiLetter(const C: Char): Boolean;
+  begin
+    Result := ((C >= 'A') and (C <= 'Z')) or ((C >= 'a') and (C <= 'z'));
+  end;
+  function IsStopChar(const C: Char): Boolean;
+  begin
+    Result := C in [' ', '"', '''', ')', ']', '}', ',', ';', ':'];
+  end;
+  function IsBoundary(const AIdx: Integer): Boolean;
+  begin
+    Result := (AIdx <= 1) or (S[AIdx - 1] in [' ', '(', '[', '{', ':', ',', ';', '=', '"', '''']);
+  end;
+  function IsUnixBoundary(const AIdx: Integer): Boolean;
+  begin
+    Result := (AIdx <= 1) or (S[AIdx - 1] in [' ', '(', '[', '{', '=', '"', '''']);
+  end;
+begin
+  LNorm := '';
+  LPrevSpace := True;
+  for I := 1 to Length(AText) do
+  begin
+    if Ord(AText[I]) <= 32 then
+    begin
+      if not LPrevSpace then
+      begin
+        LNorm := LNorm + ' ';
+        LPrevSpace := True;
+      end;
+    end
+    else
+    begin
+      LNorm := LNorm + AText[I];
+      LPrevSpace := False;
+    end;
+  end;
+  S := Trim(LNorm);
+  Result := '';
+  N := Length(S);
+  I := 1;
+  while I <= N do
+  begin
+    { Quoted Windows drive, UNC, or multi-segment Unix path }
+    if (S[I] in ['"', '''']) and (I + 3 <= N) then
+    begin
+      LQuote := S[I];
+      J := I + 1;
+      while (J <= N) and (S[J] <> LQuote) do
+        Inc(J);
+      if (J <= N) and (J > I + 2) then
+      begin
+        LSub := Copy(S, I + 1, J - I - 1);
+        LIsPath :=
+          ((Length(LSub) >= 3) and IsAsciiLetter(LSub[1]) and (LSub[2] = ':') and (LSub[3] in ['\', '/'])) or
+          ((Length(LSub) >= 3) and (LSub[1] = '\') and (LSub[2] = '\'));
+        if (not LIsPath) and (Length(LSub) >= 3) and (LSub[1] = '/') then
+          LIsPath := Pos('/', Copy(LSub, 2, Length(LSub) - 1)) > 0;
+        if LIsPath then
+        begin
+          Result := Result + LQuote + SafePathLeaf(LSub) + LQuote;
+          I := J + 1;
+          Continue;
+        end;
+      end;
+    end;
+    { Unquoted Windows drive path: C:\... or C:/... }
+    if IsBoundary(I) and (I + 2 <= N) and IsAsciiLetter(S[I]) and
+      (S[I + 1] = ':') and (S[I + 2] in ['\', '/']) then
+    begin
+      J := I + 3;
+      while (J <= N) and (not IsStopChar(S[J])) do
+        Inc(J);
+      if (J > I + 3) and (S[J - 1] = '.') then
+        Dec(J);
+      Result := Result + SafePathLeaf(Copy(S, I, J - I));
+      I := J;
+      Continue;
+    end;
+    { Unquoted UNC path: \\server\share\... }
+    if IsBoundary(I) and (I + 2 <= N) and (S[I] = '\') and (S[I + 1] = '\') and
+      (not IsStopChar(S[I + 2])) then
+    begin
+      J := I + 2;
+      while (J <= N) and (not IsStopChar(S[J])) do
+        Inc(J);
+      if (J > I + 2) and (S[J - 1] = '.') then
+        Dec(J);
+      Result := Result + SafePathLeaf(Copy(S, I, J - I));
+      I := J;
+      Continue;
+    end;
+    { Unquoted Unix absolute path with >= 2 segments: /dir/file }
+    if IsUnixBoundary(I) and (S[I] = '/') and (I + 2 <= N) and
+      (not IsStopChar(S[I + 1])) and (S[I + 1] <> '/') then
+    begin
+      J := I + 1;
+      LSlashes := 1;
+      while (J <= N) and (not IsStopChar(S[J])) do
+      begin
+        if S[J] = '/' then Inc(LSlashes);
+        Inc(J);
+      end;
+      if (J > I + 1) and (S[J - 1] = '.') then
+        Dec(J);
+      if LSlashes >= 2 then
+      begin
+        Result := Result + SafePathLeaf(Copy(S, I, J - I));
+        I := J;
+        Continue;
+      end;
+    end;
+    Result := Result + S[I];
+    Inc(I);
+  end;
+  Result := Trim(Result);
+end;
+
+function SanitizeStudioFailureText(const AClassName, AMessage: String): String;
+var
+  LClass, LDetail: String;
+begin
+  LClass := Trim(AClassName);
+  LDetail := RedactHostPaths(AMessage);
+  if (LClass <> '') and (Pos(LClass + ':', LDetail) = 1) then
+    LDetail := Trim(Copy(LDetail, Length(LClass) + 2, Length(LDetail)));
+  if SameText(LClass, 'EAudio') or SameText(LClass, 'EStudioJobTimeout') or
+    SameText(LClass, 'EStudioJobCancelled') then
+  begin
+    if LDetail <> '' then Result := LDetail
+    else Result := 'Studio audio processing failed.';
+  end
+  else if SameText(LClass, 'EOutOfMemory') then
+    Result := 'Out of memory while processing audio. Try a shorter track or smaller clip.'
+  else if SameText(LClass, 'EIntOverflow') or SameText(LClass, 'ERangeError') or
+    SameText(LClass, 'EDivByZero') or SameText(LClass, 'EZeroDivide') or
+    SameText(LClass, 'EMathError') or SameText(LClass, 'EInvalidOp') then
+  begin
+    if LDetail <> '' then
+      Result := 'Internal audio math error (' + LClass + ': ' + LDetail +
+        '). Try another seed or shorter duration.'
+    else
+      Result := 'Internal audio math error (' + LClass +
+        '). Try another seed or shorter duration.';
+  end
+  else if SameText(LClass, 'EFOpenError') or SameText(LClass, 'EFCreateError') or
+    SameText(LClass, 'EInOutError') then
+  begin
+    if LDetail <> '' then Result := 'File access failed: ' + LDetail
+    else Result := 'File access failed while reading or writing Studio data.';
+  end
+  else if SameText(LClass, 'EJSON') or SameText(LClass, 'EParserError') or
+    SameText(LClass, 'EScannerError') then
+  begin
+    if LDetail <> '' then Result := 'Invalid Studio data: ' + LDetail
+    else Result := 'Invalid Studio JSON data.';
+  end
+  else
+  begin
+    if (LClass <> '') and (LDetail <> '') then
+      Result := 'Studio worker error (' + LClass + '): ' + LDetail
+    else if LDetail <> '' then
+      Result := 'Studio worker error: ' + LDetail
+    else if LClass <> '' then
+      Result := 'Studio worker error (' + LClass + ').'
+    else
+      Result := 'Studio worker failed unexpectedly.';
+  end;
+  if Length(Result) > 256 then
+    Result := Copy(Result, 1, 253) + '...';
+end;
+
+function SanitizeStudioFailureLine(const ALine: String): String;
+var
+  S, LPrefix, LRest: String;
+  LColon, I: Integer;
+  LValidClass: Boolean;
+begin
+  S := Trim(ALine);
+  if S = '' then Exit('');
+  LColon := Pos(':', S);
+  if (LColon >= 3) and (LColon <= 40) then
+  begin
+    LPrefix := Trim(Copy(S, 1, LColon - 1));
+    LValidClass := (Length(LPrefix) >= 2) and (LPrefix[1] = 'E');
+    if LValidClass then
+      for I := 2 to Length(LPrefix) do
+        if not (LPrefix[I] in ['A'..'Z', 'a'..'z', '0'..'9', '_']) then
+        begin
+          LValidClass := False;
+          Break;
+        end;
+    if LValidClass then
+    begin
+      LRest := Trim(Copy(S, LColon + 1, Length(S)));
+      Exit(SanitizeStudioFailureText(LPrefix, LRest));
+    end;
+  end;
+  Result := SanitizeStudioFailureText('', S);
+end;
+
+function ReadStudioJobFailureDetail(const ACatalogRoot, AJobId: String): String;
+var
+  LPath, LLine: String;
+  LStream: TFileStream;
+  LBuf: RawByteString;
+  LCount, LNl: Integer;
+begin
+  Result := '';
+  if not SafeId(AJobId) then Exit;
+  LPath := StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'failure.txt';
+  if not FileExists(NativeFilePath(LPath)) then Exit;
+  LStream := nil;
+  try
+    LStream := TFileStream.Create(NativeFilePath(LPath), fmOpenRead or fmShareDenyNone);
+    try
+      LCount := Integer(Min(Int64(4096), LStream.Size));
+      if LCount <= 0 then Exit;
+      SetLength(LBuf, LCount);
+      LStream.ReadBuffer(LBuf[1], LCount);
+    finally
+      LStream.Free;
+    end;
+    LLine := Trim(String(LBuf));
+    LNl := Pos(#10, LLine);
+    if LNl > 0 then LLine := Copy(LLine, 1, LNl - 1);
+    LNl := Pos(#13, LLine);
+    if LNl > 0 then LLine := Copy(LLine, 1, LNl - 1);
+    LLine := Trim(LLine);
+    if LLine <> '' then
+      Result := SanitizeStudioFailureLine(LLine);
+  except
+    Result := '';
+  end;
+end;
+
 function StudioBinaryText(const ABytes: TAudioBytes; const AMaximumBytes: Integer): RawByteString;
 begin
   Need((AMaximumBytes > 0) and (AMaximumBytes <= 64 * 1024 * 1024) and
@@ -680,27 +1044,61 @@ end;
 procedure WriteStudioJobSummary(const ACatalogRoot, AJobId: String;
   const AState: TJSONObject; const ACancelRequested: Boolean);
 var
-  LSum: TJSONObject;
+  LSum, LReqLoaded: TJSONObject;
   LCompleted: Integer;
-  LResults: TJSONData;
+  LResults, LReqData: TJSONData;
+  LResObj, LReqObj: TJSONObject;
+  LDurMs, LCreatedMs: Int64;
 begin
   if AState = nil then Exit;
   LSum := TJSONObject(AState.Clone);
+  LReqLoaded := nil;
   try
     LCompleted := 0;
+    LResObj := nil;
+    LReqObj := nil;
     LResults := LSum.Find('results');
-    if (LResults <> nil) and (LResults.JSONType = jtObject) and
-      (TJSONObject(LResults).Find('completed_render_count') <> nil) then
-      LCompleted := TJSONObject(LResults).Integers['completed_render_count'];
+    if (LResults <> nil) and (LResults.JSONType = jtObject) then
+    begin
+      LResObj := TJSONObject(LResults);
+      if LResObj.Find('completed_render_count') <> nil then
+        LCompleted := LResObj.Integers['completed_render_count'];
+    end;
+    LReqData := LSum.Find('request');
+    if (LReqData <> nil) and (LReqData.JSONType = jtObject) then
+      LReqObj := TJSONObject(LReqData);
+    LDurMs := ExtractStudioJobDurationMs(LResObj, LReqObj);
+    if (LDurMs <= 0) and (LReqObj = nil) and
+      IsStudioInstrumentalJob(LSum.Get('kind', '')) then
+    begin
+      try
+        LReqLoaded := ReadStudioJobRequest(ACatalogRoot, AJobId);
+        LDurMs := ExtractStudioJobDurationMs(LResObj, LReqLoaded);
+      except
+        FreeAndNil(LReqLoaded);
+      end;
+    end;
+    LCreatedMs := ReadStudioJobCreatedAtMs(ACatalogRoot, AJobId);
     LSum.Delete('results');
     LSum.Delete('request');
     LSum.Delete('completed_render_count');
     LSum.Add('completed_render_count', LCompleted);
+    if LDurMs > 0 then
+    begin
+      LSum.Delete('duration_ms');
+      LSum.Add('duration_ms', LDurMs);
+    end;
+    if LCreatedMs > 0 then
+    begin
+      LSum.Delete('created_at_ms');
+      LSum.Add('created_at_ms', LCreatedMs);
+    end;
     LSum.Booleans['cancel_requested'] := ACancelRequested;
     if LSum.Find('maximum_worker_seconds') = nil then
       LSum.Add('maximum_worker_seconds', MaximumStudioSessionSeconds);
     ReplaceStudioJSON(StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'summary.json', LSum);
   finally
+    LReqLoaded.Free;
     LSum.Free;
   end;
 end;
@@ -708,8 +1106,10 @@ end;
 function ReadStudioJobSummary(const ACatalogRoot, AJobId: String): TJSONObject;
 var
   LDir, LSumPath: String;
-  LFull: TJSONObject;
+  LFull, LResObj, LReqObj: TJSONObject;
   LCompleted: Integer;
+  LDurMs, LCreatedMs: Int64;
+  LNeedsRefresh: Boolean;
 begin
   LDir := StudioJobDirectory(ACatalogRoot, AJobId);
   LSumPath := LDir + PathDelim + 'summary.json';
@@ -719,7 +1119,25 @@ begin
       Result := ReadStudioJSON(LSumPath);
       if (Result <> nil) and (Result.Get('job_id', '') = AJobId) and
         (Result.Find('status') <> nil) and (Result.Find('event_revision') <> nil) then
-        Exit;
+      begin
+        LNeedsRefresh :=
+          (IsStudioInstrumentalJob(Result.Get('kind', '')) and
+            (Result.Get('status', '') = 'completed') and
+            (Result.Get('duration_ms', Int64(0)) <= 0));
+        if not LNeedsRefresh then
+        begin
+          if Result.Get('created_at_ms', Int64(0)) <= 0 then
+          begin
+            LCreatedMs := ReadStudioJobCreatedAtMs(ACatalogRoot, AJobId);
+            if LCreatedMs > 0 then
+            begin
+              Result.Delete('created_at_ms');
+              Result.Add('created_at_ms', LCreatedMs);
+            end;
+          end;
+          Exit;
+        end;
+      end;
       FreeAndNil(Result);
     except
       Result := nil;
@@ -729,12 +1147,32 @@ begin
   LFull := ReadStudioJob(ACatalogRoot, AJobId);
   try
     LCompleted := 0;
-    if (LFull.Find('results') <> nil) and (LFull.Find('results').JSONType = jtObject) and
-      (LFull.Objects['results'].Find('completed_render_count') <> nil) then
-      LCompleted := LFull.Objects['results'].Integers['completed_render_count'];
+    LResObj := nil;
+    LReqObj := nil;
+    if (LFull.Find('results') <> nil) and (LFull.Find('results').JSONType = jtObject) then
+    begin
+      LResObj := LFull.Objects['results'];
+      if LResObj.Find('completed_render_count') <> nil then
+        LCompleted := LResObj.Integers['completed_render_count'];
+    end;
+    if (LFull.Find('request') <> nil) and (LFull.Find('request').JSONType = jtObject) then
+      LReqObj := LFull.Objects['request'];
+    LDurMs := ExtractStudioJobDurationMs(LResObj, LReqObj);
+    LCreatedMs := ReadStudioJobCreatedAtMs(ACatalogRoot, AJobId);
     LFull.Delete('results');
     LFull.Delete('request');
+    LFull.Delete('completed_render_count');
     LFull.Add('completed_render_count', LCompleted);
+    if LDurMs > 0 then
+    begin
+      LFull.Delete('duration_ms');
+      LFull.Add('duration_ms', LDurMs);
+    end;
+    if LCreatedMs > 0 then
+    begin
+      LFull.Delete('created_at_ms');
+      LFull.Add('created_at_ms', LCreatedMs);
+    end;
     try
       ReplaceStudioJSON(LSumPath, LFull);
     except
@@ -743,6 +1181,17 @@ begin
     LFull := nil;
   finally
     LFull.Free;
+  end;
+end;
+
+procedure PublishSummaryAfterUnlock(const ACatalogRoot, AJobId: String;
+  const AState: TJSONObject; const ACancelRequested: Boolean);
+begin
+  if AState = nil then Exit;
+  try
+    WriteStudioJobSummary(ACatalogRoot, AJobId, AState, ACancelRequested);
+    TouchStudioJobsListingStamp(ACatalogRoot);
+  except
   end;
 end;
 
@@ -756,11 +1205,6 @@ begin
     LStored.Delete('maximum_worker_seconds');
     WriteStudioJSONNew(StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim +
       Format('%.8d.event.json', [AState.Integers['event_revision']]), LStored);
-    try
-      WriteStudioJobSummary(ACatalogRoot, AJobId, AState, StudioJobCancelled(ACatalogRoot, AJobId));
-      TouchStudioJobsListingStamp(ACatalogRoot);
-    except
-    end;
   finally
     LStored.Free;
   end;
@@ -889,7 +1333,7 @@ begin
     begin
       Keys(AWrite, StudioInstrumentalWriteFields(LKind));
       Need((Number(AWrite, 'duration_ms') >= 2000) and
-        (Number(AWrite, 'duration_ms') <= 86400000), 'Track length must be2seconds to24hours');
+        (Number(AWrite, 'duration_ms') <= 86400000), 'Track length must be 2 seconds to 24 hours');
       Need((AWrite.Find('seeds') <> nil) and (AWrite.Find('seeds').JSONType = jtArray) and
         (AWrite.Arrays['seeds'].Count = 1) and
         (AWrite.Arrays['seeds'][0].JSONType = jtNumber) and
@@ -997,7 +1441,7 @@ begin
           Need(StudioPlaylistIncludedTrackCount(LProject.Objects['playlist']) > 0,
             'Add music to your playlist before generating');
           Need((Number(AWrite, 'duration_ms') >= 2000) and
-            (Number(AWrite, 'duration_ms') <= 86400000), 'Track length must be2seconds to24hours');
+            (Number(AWrite, 'duration_ms') <= 86400000), 'Track length must be 2 seconds to 24 hours');
           Need(AWrite.Objects['instrumental'].Find('controls') = nil,
             'Playlist streaming uses learned musical inputs. Use the authored experiment editor for graph controls.');
         end
@@ -1585,7 +2029,7 @@ begin
             'Evaluation recordings are excluded from exploratory inspection');
           Need((LRequest.Int64s['end_frame'] <= LTrack.Int64s['frame_count']) and
             (LRequest.Int64s['end_frame'] - LRequest.Int64s['start_frame'] <=
-             Int64(LTrack.Integers['sample_rate']) * 30), 'Inspection exceeds30seconds/sourceextent');
+             Int64(LTrack.Integers['sample_rate']) * 30), 'Inspection exceeds 30 seconds or source extent');
         finally
           LTrack.Free;
         end;
@@ -1935,6 +2379,7 @@ begin
     finally
       UnlockJobs(ACatalogRoot);
     end;
+    PublishSummaryAfterUnlock(ACatalogRoot, LJobId, Result, False);
   finally
     LRequest.Free;
   end;
@@ -1962,12 +2407,19 @@ end;
 function ListStudioJobs(const ACatalogRoot: String): TJSONObject;
 var
   LNames: TStringList;
-  LName, LRoot, LDir, LMetaPath, LSumPath: String;
+  LName, LRoot, LDir, LMetaPath, LSumPath, LKeyId: String;
   LRows: TJSONArray;
   LRow, LMeta: TJSONObject;
-  LRemoved: Boolean;
+  LItems: array of TJSONObject;
+  LTimes: array of Int64;
+  LIds: array of String;
+  LCount, I, J: Integer;
+  LCreatedMs, LKeyTime: Int64;
+  LRemoved, LNeedsBackfill: Boolean;
 begin
   Result := TJSONObject.Create;
+  LItems := nil;
+  LCount := 0;
   try
     Result.Add('format', StudioJobsFormat);
     LRows := TJSONArray.Create;
@@ -1975,6 +2427,9 @@ begin
     LRoot := JobsRoot(ACatalogRoot);
     LNames := JobNames(ACatalogRoot);
     try
+      SetLength(LItems, LNames.Count);
+      SetLength(LTimes, LNames.Count);
+      SetLength(LIds, LNames.Count);
       for LName in LNames do
       begin
         LDir := LRoot + PathDelim + LName;
@@ -2001,17 +2456,66 @@ begin
             LRow := ReadStudioJSONFast(LSumPath);
             if (LRow = nil) or (LRow.Get('job_id', '') <> LName) or
               (LRow.Find('status') = nil) or (LRow.Find('event_revision') = nil) then
-              FreeAndNil(LRow);
+              FreeAndNil(LRow)
+            else
+            begin
+              LNeedsBackfill :=
+                IsStudioInstrumentalJob(LRow.Get('kind', '')) and
+                (LRow.Get('status', '') = 'completed') and
+                (LRow.Get('duration_ms', Int64(0)) <= 0);
+              if LNeedsBackfill then
+                FreeAndNil(LRow);
+            end;
           except
             FreeAndNil(LRow);
           end;
         end;
         if LRow = nil then
           LRow := ReadStudioJobSummary(ACatalogRoot, LName);
-        LRows.Add(LRow);
+        LCreatedMs := LRow.Get('created_at_ms', Int64(0));
+        if LCreatedMs <= 0 then
+        begin
+          LCreatedMs := ReadStudioJobCreatedAtMs(ACatalogRoot, LName);
+          if LCreatedMs > 0 then
+          begin
+            LRow.Delete('created_at_ms');
+            LRow.Add('created_at_ms', LCreatedMs);
+          end;
+        end;
+        LItems[LCount] := LRow;
+        LTimes[LCount] := LCreatedMs;
+        LIds[LCount] := LName;
+        Inc(LCount);
       end;
     finally
       LNames.Free;
+    end;
+    { Stable chronological sort ascending (oldest -> newest; tie-break by job_id)
+      so TStudioPump FIFO polling claims oldest queued jobs first AND reverse-order
+      Studio UI lists show newest jobs first. }
+    for I := 1 to LCount - 1 do
+    begin
+      LRow := LItems[I];
+      LKeyTime := LTimes[I];
+      LKeyId := LIds[I];
+      J := I - 1;
+      while (J >= 0) and
+        ((LTimes[J] > LKeyTime) or
+         ((LTimes[J] = LKeyTime) and (CompareStr(LIds[J], LKeyId) > 0))) do
+      begin
+        LItems[J + 1] := LItems[J];
+        LTimes[J + 1] := LTimes[J];
+        LIds[J + 1] := LIds[J];
+        Dec(J);
+      end;
+      LItems[J + 1] := LRow;
+      LTimes[J + 1] := LKeyTime;
+      LIds[J + 1] := LKeyId;
+    end;
+    for I := 0 to LCount - 1 do
+    begin
+      LRows.Add(LItems[I]);
+      LItems[I] := nil;
     end;
     Result.Add('count', LRows.Count);
     Result.Add('maximum_retained', MaximumStudioJobs);
@@ -2023,6 +2527,8 @@ begin
     Result.Add('maximum_library_refresh_seconds', MaximumStudioLibrarySeconds);
     Result.Add('logical_memory_budget_bytes', MaximumStudioJobMemoryBytes);
   except
+    for I := 0 to LCount - 1 do
+      LItems[I].Free;
     Result.Free;
     raise;
   end;
@@ -2052,10 +2558,11 @@ begin
      (AProgressUnit = 'observations') or (AProgressUnit = 'frames') or
      (AProgressUnit = 'items') or (AProgressUnit = 'milliseconds')),
     'Invalid job progress units');
-  LockJobs(ACatalogRoot);
+  LJob := nil;
   try
-    LJob := ReadStudioJob(ACatalogRoot, AJobId);
+    LockJobs(ACatalogRoot);
     try
+      LJob := ReadStudioJob(ACatalogRoot, AJobId);
       Need(not Terminal(LJob.Strings['status']), 'Terminal job cannot be replaced');
       Need((AStatus <> 'completed') or not LJob.Booleans['cancel_requested'],
         'Cancelled job cannot complete');
@@ -2081,20 +2588,23 @@ begin
       end;
       AddState(ACatalogRoot, AJobId, LJob);
     finally
-      LJob.Free;
+      UnlockJobs(ACatalogRoot);
     end;
+    PublishSummaryAfterUnlock(ACatalogRoot, AJobId, LJob, StudioJobCancelled(ACatalogRoot, AJobId));
   finally
-    UnlockJobs(ACatalogRoot);
+    LJob.Free;
   end;
 end;
 
 function CancelStudioJob(const ACatalogRoot, AJobId: String): TJSONObject;
 var
   LMarker: TJSONObject;
+  LUpdated: Boolean;
 begin
   { Big Boss: a finite native progress commit can outlive the ordinary two-second
     writer wait. Cancel gets ten seconds, still inside the app's fifteen-second
     request bound. Do not remove another writer's lock or bypass its journal. }
+  LUpdated := False;
   LockJobs(ACatalogRoot, 10000);
   try
     Result := ReadStudioJob(ACatalogRoot, AJobId);
@@ -2115,19 +2625,13 @@ begin
         end;
       end;
       Result.Booleans['cancel_requested'] := True;
+      LUpdated := True;
       if Result.Strings['status'] = 'queued' then
       begin
         Result.Integers['event_revision'] := Result.Integers['event_revision'] + 1;
         Result.Strings['status'] := 'cancelled';
         Result.Strings['stage'] := 'cancelled_before_start';
         AddState(ACatalogRoot, AJobId, Result);
-      end
-      else
-      begin
-        try
-          WriteStudioJobSummary(ACatalogRoot, AJobId, Result, True);
-        except
-        end;
       end;
     except
       Result.Free;
@@ -2136,6 +2640,8 @@ begin
   finally
     UnlockJobs(ACatalogRoot);
   end;
+  if LUpdated then
+    PublishSummaryAfterUnlock(ACatalogRoot, AJobId, Result, True);
 end;
 
 function ClaimStudioJob(const ACatalogRoot, AJobId: String): TJSONObject;

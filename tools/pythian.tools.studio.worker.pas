@@ -1746,7 +1746,7 @@ begin
         LPosition := FRequest.Int64s['start_frame'];
         LEnd := FRequest.Int64s['end_frame'];
         Need((LEnd <= LWave.FrameCount) and
-          (LEnd - LPosition <= Int64(LWave.SampleRate) * 30), 'Inspection range exceeds30seconds');
+          (LEnd - LPosition <= Int64(LWave.SampleRate) * 30), 'Inspection range exceeds 30 seconds');
         LWave.SeekFrame(LPosition);
         LSum := 0;
         LPeak := 0;
@@ -1946,11 +1946,10 @@ begin
           try
             WriteStudioJSONNew(StudioJobDirectory(ACatalogRoot, AJobId) +
               PathDelim + 'attempt-result.json', LResults);
-            LMessage := 'Native Studio work failed; inspect retained details and correct the input';
-            if ((LRequest.Strings['kind'] = 'stream_generate') or
-              IsStudioInstrumentalJob(LRequest.Strings['kind']) or
-              (LRequest.Find('preparation') <> nil)) and (E is EAudio) then
-              LMessage := Copy(E.Message, 1, 256);
+            if E is EAudio then
+              LMessage := SanitizeStudioFailureText('EAudio', E.Message)
+            else
+              LMessage := SanitizeStudioFailureText(E.ClassName, E.Message);
             AdvanceStudioJob(ACatalogRoot, AJobId, 'failed', 'failed', 0, 0,
               LResults, 'worker_failure', LMessage);
           finally

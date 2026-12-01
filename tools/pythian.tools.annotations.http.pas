@@ -1748,6 +1748,19 @@ begin
       (ARequest.Path = '/api/studio/job') then
     begin
       LReport := ReadStudioJob(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
+      if (LReport <> nil) and (LReport.Get('status', '') = 'failed') then
+      begin
+        LText := Trim(LReport.Get('error_message', ''));
+        if (LText = '') or (Pos(LegacyGenericStudioFailureMessage, LText) = 1) then
+        begin
+          LText := ReadStudioJobFailureDetail(ACatalogRoot, LReport.Get('job_id', ''));
+          if LText <> '' then
+          begin
+            LReport.Delete('error_message');
+            LReport.Add('error_message', LText);
+          end;
+        end;
+      end;
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/job-xray') then

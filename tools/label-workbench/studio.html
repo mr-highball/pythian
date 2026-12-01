@@ -27,6 +27,7 @@ SOFTWARE.
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
   <link rel="stylesheet" href="studio.css">
 </head>
 <body>
@@ -257,6 +258,12 @@ SOFTWARE.
         </div>
       </div>
 
+      <!-- Slim one-line hint shown instead of an empty Clip Slicer until a recording is chosen -->
+      <div id="slicer-empty-tip" class="slicer-empty-tip" hidden>
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-scissors"/></svg>
+        <span>Tap any recording below to open it in the <strong>Clip Slicer</strong>, or press <strong>▶</strong> to preview it.</span>
+      </div>
+
       <!-- Tactile Context-Aware Clip Slicer Card -->
       <div id="slicer-box" class="card slicer-card" hidden>
         <div class="slicer-head-bar">
@@ -278,6 +285,9 @@ SOFTWARE.
             <button id="btn-slicer-full" type="button" class="mini-btn" title="Show full recording">Full</button>
             <button id="btn-slicer-add-marker" type="button" class="mini-btn mini-btn-accent" title="Drop marker at playhead">
               <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-pin"/></svg> Mark
+            </button>
+            <button id="btn-slicer-close" type="button" class="mini-btn slicer-close-btn" title="Close Clip Slicer" aria-label="Close Clip Slicer">
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
             </button>
           </div>
         </div>
@@ -379,6 +389,10 @@ SOFTWARE.
           </button>
           <button id="btn-slicer-learn-now" type="button" class="btn btn-accent">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> Quick Learn Slice
+          </button>
+          <button id="btn-slicer-learn-settings" type="button" class="settings-chip" title="Quick Learn uses these Output Length, WFC Seed and Palette settings from Styles › Bulk Learn — tap to change">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg>
+            <span id="slicer-learn-settings-text">00:32 · seed 2026 · Auto palette</span>
           </button>
           <button id="btn-slicer-add-clip" type="button" class="btn">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg> Send to Styles
@@ -487,6 +501,10 @@ SOFTWARE.
               </button>
             </div>
             <div class="player-topbar-actions">
+              <button id="btn-player-filters-toggle" type="button" class="btn player-filters-toggle" aria-expanded="false" aria-controls="player-filter-bar" title="Show fit &amp; date filters">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg>
+                <span>Filters</span>
+              </button>
               <button id="btn-new-album" type="button" class="btn btn-accent">
                 <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-folder-plus"/></svg>
                 <span>New Album</span>
@@ -519,7 +537,6 @@ SOFTWARE.
                 <button type="button" class="date-filter-pill" data-player-date="7d">7 Days</button>
               </div>
               <div class="date-picker-wrap">
-                <svg class="ico ico-sm date-picker-ico" aria-hidden="true"><use href="#ico-calendar"/></svg>
                 <input id="player-date-input" class="date-picker-input" type="date" aria-label="Filter by specific creation date" title="Filter tracks by specific creation date">
                 <button id="btn-player-date-clear" type="button" class="date-clear-btn" aria-label="Clear date filter" hidden>
                   <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
@@ -1504,9 +1521,9 @@ SOFTWARE.
           <div class="tools-track-copy">
             <div class="tools-track-row">
               <strong id="tools-track-title">No track loaded</strong>
-              <span id="learn-result-id" class="badge">Ready</span>
             </div>
             <div id="tools-track-sub" class="muted">Select a track to inspect stems, WFC X-Ray, and remix controls</div>
+            <span id="learn-result-id" class="tools-job-id" title="Job id">Ready</span>
           </div>
         </div>
         <div class="tools-drawer-head-actions">
@@ -1563,7 +1580,8 @@ SOFTWARE.
             </div>
           </div>
 
-          <audio id="learn-result-audio" class="inline-audio" controls preload="none"></audio>
+          <!-- Hidden engine: the Now Playing dock drives Play / Pause / Seek for this element -->
+          <audio id="learn-result-audio" preload="none" hidden></audio>
           <div id="learn-status" class="native-status">Ready.</div>
         </div>
 

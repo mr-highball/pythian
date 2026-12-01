@@ -680,6 +680,8 @@ var
   LBtn: TJSElement;
   LClip: TAudioClip;
   LT0, LT1: Double;
+  LMedia: TJSNodeList;
+  LIdx: Integer;
 begin
   LBtn := El('btn-play');
   if FPlayer.IsPlaying then
@@ -694,6 +696,11 @@ begin
   end;
 
   SetStatus('Synthesizing 4-part stereo audio via Pythian Pascal engine…');
+  // Mutual exclusion: silence any Samples/Stage <audio> before the sandbox speaks
+  LMedia := document.querySelectorAll('audio, video');
+  for LIdx := 0 to LMedia.length - 1 do
+    if not TJSHTMLMediaElement(LMedia.item(LIdx)).paused then
+      TJSHTMLMediaElement(LMedia.item(LIdx)).pause;
   LT0 := window.performance.now;
   LClip := RenderCurrentAudio(22050);
   LT1 := window.performance.now;
@@ -1599,8 +1606,17 @@ var
   LNodes: TJSNodeList;
   I: Integer;
   LEl: TJSElement;
+  LSandboxGuard: TStudioEventProc;
 begin
   Listen(El('btn-play'), 'click', procedure(AE: TJSEvent) begin PlayOrStop; end);
+  { Mutual exclusion: when any Samples/Stage <audio> starts, stop the 3D Sandbox
+    WebAudio mix so two tracks never play over each other. }
+  LSandboxGuard := procedure(AE: TJSEvent)
+  begin
+    if FPlayer.IsPlaying then
+      PlayOrStop;
+  end;
+  document.addEventListener('play', JSValue(LSandboxGuard), True);
   Listen(El('btn-loop'), 'click', procedure(AE: TJSEvent)
   begin
     FLoopPlayback := not FLoopPlayback;

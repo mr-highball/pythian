@@ -121,6 +121,13 @@ type
     FSlicerAuditionEntryId: String;
     FSlicerSeeking: Boolean;
     FSlicerPlayheadFrame: Double;
+    FSlicerStopped: Boolean;         // True after explicit Stop (position reset to 00:00)
+    FSlicerLoadError: Boolean;       // Last audition stream failed to load
+    FSlicerAuditionSelKey: String;   // Slicer selection key captured when the audition started
+    FSlicerAuditionSec: Double;      // Expected audition length (seconds) before metadata arrives
+    FActiveXRayJobId: String;        // Job id FActiveXRay was loaded for
+    FXRayPendingId: String;          // Latest requested X-Ray job id (drops stale responses)
+    FPendingSeekFrac: Double;        // Now Playing seek requested before audio metadata (-1 = none)
 
     // Samples parent->child collapsible tree, cleanup & device uploader
     FSamplesSearch: String;
@@ -240,6 +247,15 @@ type
     procedure ZoomSlicerBy(const AFactor: Double; const AAnchorFrac: Double = 0.5);
     procedure ScheduleSlicerWaveformReload;
     procedure StopSlicerAudition;
+    procedure ResetSlicerAudition;
+    procedure CloseSlicer;
+    procedure ScrollToSlicer;
+    function SlicerSelectionKey: String;
+    function SlicerSelectionLabel: String;
+    function SlicerSelectionSeconds: Double;
+    procedure ResetNowPlayingClock;
+    procedure SyncToolsHealthDot;
+    procedure SyncQuickLearnChip;
     procedure PauseStagePlaybackIfPlaying;
     procedure PauseSlicerAuditionIfPlaying;
     procedure SyncSlicerAuditionUI;
@@ -644,6 +660,12 @@ begin
     Result := IntToStr(LH) + ':' + Format('%.2d:%.2d', [LM, LS])
   else
     Result := Format('%.2d:%.2d', [LM, LS]);
+end;
+
+function MediaDurationOk(const ADur: Double): Boolean;
+begin
+  { Live/streaming responses report NaN or +Infinity until the length is known. }
+  Result := (not IsNaN(ADur)) and (ADur > 0) and (ADur < 1.0e7);
 end;
 
 function ParseClockSeconds(const AText: String; out ASeconds: Double): Boolean;
@@ -1108,6 +1130,13 @@ begin
   FSlicerAuditionEntryId := '';
   FSlicerSeeking := False;
   FSlicerPlayheadFrame := 0;
+  FSlicerStopped := False;
+  FSlicerLoadError := False;
+  FSlicerAuditionSelKey := '';
+  FSlicerAuditionSec := 0;
+  FActiveXRayJobId := '';
+  FXRayPendingId := '';
+  FPendingSeekFrac := -1;
 
   FSamplesSearch := '';
   FSamplesCollection := '';
@@ -1210,6 +1239,9 @@ end;
 
 procedure TStudioLearnWorkbench.GoMainTab(const ATab: String);
 begin
+  // Don't let a Samples toast linger over another tab's content
+  window.clearTimeout(FToastTimer);
+  if El('studio-toast') <> nil then El('studio-toast').setAttribute('hidden', 'hidden');
   if Assigned(FTabSwitcher) then
     FTabSwitcher(ATab);
 end;
@@ -1512,6 +1544,7 @@ procedure TStudioLearnWorkbench.LoadAudioViaFetch(const AIsResult: Boolean;
 var
   LAudio: TJSHTMLAudioElement;
   LSeq: Integer;
+  LPlayPromise: TJSPromise;
 begin
   if not FOnline then
   begin
@@ -1554,23 +1587,35 @@ begin
     end;
     SetSlicerNotice('', False);
     FSlicerAuditionLabel := ALabel;
-    if El('slicer-audition-label') <> nil then
-      El('slicer-audition-label').textContent := ALabel;
+    FSlicerAuditionSelKey := SlicerSelectionKey;
+    FSlicerStopped := False;
+    FSlicerLoadError := False;
+    if El('slicer-playhead') <> nil then
+      El('slicer-playhead').setAttribute('hidden', 'hidden');
   end;
 
   LAudio.preload := 'metadata';
   LAudio.src := AUrl;
   LAudio.load;
-  SetLearnStatus(ALabel, False, False);
+  { Never leak Samples audition text into Stage Tools' #learn-status,
+    nor overwrite the live job progress strip while a job is running. }
+  if AIsResult and (FActiveJobId = '') then
+    SetLearnStatus(ALabel, False, False);
   if AAutoPlay then
   begin
     if AIsResult then PauseSlicerAuditionIfPlaying
     else PauseStagePlaybackIfPlaying;
+    LPlayPromise := TLearnAudio(LAudio).play;
+    // Reflect the connecting/buffering state immediately while the stream opens
+    if AIsResult then SyncPlayingUI
+    else SyncSlicerAuditionUI;
     try
-      await(JSValue, TLearnAudio(LAudio).play);
+      await(JSValue, LPlayPromise);
     except
     end;
-  end;
+  end
+  else if not AIsResult then
+    SyncSlicerAuditionUI;
   if (AIsResult and (LSeq <> FResultAudioSeq)) or ((not AIsResult) and (LSeq <> FSlicerAudioSeq)) then Exit;
   if AIsResult then SyncPlayingUI
   else SyncSlicerAuditionUI;
@@ -1594,9 +1639,77 @@ begin
   if document.body <> nil then document.body.classList.add('has-now-playing');
   LSel := SelectEl('stage-job-select');
   if LSel <> nil then LSel.value := AJobId;
+  ResetNowPlayingClock;
   SyncNowPlayingHeader;
   DrawToolAlbumChecks;
   SyncPlayingUI;
+end;
+
+procedure TStudioLearnWorkbench.ResetNowPlayingClock;
+var
+  LDur: Double;
+begin
+  { Show the known track length from job metadata before any audio is fetched,
+    so the dock reads e.g. 00:00 / 00:33 instead of a meaningless 00:00 / 00:00. }
+  LDur := TrackDurationSeconds(FindJobById(FResultJobId));
+  FPendingSeekFrac := -1;
+  if El('np-time-cur') <> nil then El('np-time-cur').textContent := '00:00';
+  if El('np-time-dur') <> nil then
+    El('np-time-dur').textContent := IfThen(LDur > 0, FormatClock(LDur), '--:--');
+  if InputEl('np-seek') <> nil then InputEl('np-seek').value := '0';
+  SyncToolsHealthDot;
+end;
+
+procedure TStudioLearnWorkbench.SyncToolsHealthDot;
+var
+  LDot: TJSElement;
+  LH, LV: String;
+  LExt, LGraph: TJSObject;
+begin
+  LDot := El('np-tools-dot');
+  if LDot = nil then Exit;
+  { Neutral until this exact track's X-Ray has actually been inspected/loaded:
+    never flag an uninspected track, nor carry another job's health over. }
+  if (FActiveXRay = nil) or (FResultJobId = '') or (FActiveXRayJobId <> FResultJobId) then
+  begin
+    LDot.setAttribute('hidden', 'hidden');
+    LDot.classList.remove('is-err');
+    Exit;
+  end;
+  LH := 'ok';
+  if isObject(FActiveXRay['extraction']) then
+  begin
+    LExt := TJSObject(FActiveXRay['extraction']);
+    LV := JStr(LExt, 'health', 'ok');
+    if (LV = 'error') or (LV = 'err') then LH := 'err'
+    else if (LV = 'warn') or (LV = 'sparse') then LH := 'warn';
+  end;
+  if isObject(FActiveXRay['wfc_graph']) then
+  begin
+    LGraph := TJSObject(FActiveXRay['wfc_graph']);
+    LV := JStr(LGraph, 'health', 'ok');
+    if (LV = 'error') or (LV = 'err') then LH := 'err'
+    else if (LH = 'ok') and ((LV = 'warn') or (LV = 'single') or (LV = 'sparse')) then LH := 'warn';
+  end;
+  if LH = 'ok' then
+  begin
+    LDot.setAttribute('hidden', 'hidden');
+    LDot.classList.remove('is-err');
+  end
+  else
+  begin
+    LDot.removeAttribute('hidden');
+    if LH = 'err' then
+    begin
+      LDot.classList.add('is-err');
+      LDot.setAttribute('title', 'X-Ray found a graph error on this track — open Tools › X-Ray to inspect');
+    end
+    else
+    begin
+      LDot.classList.remove('is-err');
+      LDot.setAttribute('title', 'X-Ray notice: sparse or single-token graph — open Tools › X-Ray for details');
+    end;
+  end;
 end;
 
 procedure TStudioLearnWorkbench.StreamLiveRunningJob(const AJobId: String;
@@ -1612,6 +1725,7 @@ begin
   LDock := El('now-playing-dock');
   if LDock <> nil then LDock.removeAttribute('hidden');
   if document.body <> nil then document.body.classList.add('has-now-playing');
+  ResetNowPlayingClock;
   SyncNowPlayingHeader;
   LUrl := '/api/studio/instrumental-audio?job=' + encodeURIComponent(AJobId) +
     '&part=6&live=' + IntToStr(Round(TJSDate.now));
@@ -1718,10 +1832,7 @@ begin
           end;
         end;
         if not LMatched then
-        begin
-          FSlicerEntry := nil;
-          if El('slicer-box') <> nil then El('slicer-box').setAttribute('hidden', 'hidden');
-        end;
+          CloseSlicer;
       end;
       DrawSamplesTree;
       DrawBulkSourcePicker;
@@ -1788,6 +1899,19 @@ begin
         FJobs := TJSArray(LData['jobs'])
       else
         FJobs := TJSArray.new;
+      { Keep jobs chronological (oldest -> newest) so every newest-first view
+        (Worker Job History, Stage) shows recent music-* and failed jobs on top,
+        regardless of server listing order. }
+      FJobs.sort(function(a, b: JSValue): NativeInt
+        var
+          LMa, LMb: Double;
+        begin
+          LMa := TrackCreatedMs(TJSObject(a));
+          LMb := TrackCreatedMs(TJSObject(b));
+          if LMa < LMb then Result := -1
+          else if LMa > LMb then Result := 1
+          else Result := CompareText(JStr(TJSObject(a), 'job_id'), JStr(TJSObject(b), 'job_id'));
+        end);
       if (FResultJobId <> '') and (FindJobById(FResultJobId) = nil) then
       begin
         FResultJobId := '';
@@ -2280,7 +2404,7 @@ begin
     for I := 0 to AClipIds.length - 1 do
     begin
       LId := String(AClipIds[I]);
-      if FSlicerAuditionKey = 'clip:' + LId then StopSlicerAudition;
+      if FSlicerAuditionKey = 'clip:' + LId then ResetSlicerAudition;
       FSelectedClipIds[LId] := False;
     end;
     ShowToast('Removed ' + IntToStr(Trunc(JNum(LData, 'deleted_count', AClipIds.length))) + ' saved clip(s).');
@@ -2307,11 +2431,10 @@ begin
       ShowToast('Remove source failed: ' + IfThen(LErr <> '', LErr, 'HTTP ' + IntToStr(LResp.status)), True);
       Exit;
     end;
+    if FSlicerAuditionEntryId = AEntryId then
+      ResetSlicerAudition;
     if (FSlicerEntry <> nil) and (JStr(FSlicerEntry, 'entry_id') = AEntryId) then
-    begin
-      StopSlicerAudition;
-      FSlicerEntry := nil;
-    end;
+      CloseSlicer;
     ShowToast('Removed source recording from Samples.');
     RefreshAll;
   except
@@ -2352,8 +2475,7 @@ begin
     InputEl('slicer-tags').value := JoinJsonStrings(AClip['classifications']);
   UpdateSlicerReadouts;
   LoadSlicerWaveform;
-  LBox := El('slicer-box');
-  if LBox <> nil then TJSHTMLElement(LBox).scrollIntoView(True);
+  ScrollToSlicer;
   ShowToast('Loaded clip range into Clip Slicer.');
 end;
 
@@ -2576,7 +2698,8 @@ var
     if isBoolean(FExpandedSources[LId]) then
       LExp := Boolean(FExpandedSources[LId])
     else
-      LExp := (AChildClips.length > 0) or AAnyChildMatch;
+      // Compact first paint: auto-expand only small clip groups, search hits, or the open slicer track
+      LExp := ((AChildClips.length > 0) and (AChildClips.length <= 2)) or AAnyChildMatch or LActSl;
 
     LGrp := document.createElement('div');
     LGrp.className := 'source-group' +
@@ -2631,10 +2754,37 @@ var
       HumanFileSize(JNum(AEntry, 'source_bytes', 0)) +
       IfThen(LTg <> '', ' · ' + EscapeHtml(LTg), '') +
       '</div>';
+    LHInfo.setAttribute('title', IfThen(LActSl, 'Open in Clip Slicer (already open)', 'Tap to open in Clip Slicer'));
+    LHInfo.setAttribute('role', 'button');
+    LHInfo.setAttribute('tabindex', '0');
     Listen(LHInfo, 'click', procedure(AE: TJSEvent)
     begin
-      FExpandedSources[LId] := not LExp;
-      DrawSamplesTree;
+      // The "N clips" pill behaves like the chevron (expand / collapse)
+      if (AE.target <> nil) and (TJSElement(AE.target).closest('.clip-count-pill') <> nil) then
+      begin
+        FExpandedSources[LId] := not LExp;
+        DrawSamplesTree;
+        Exit;
+      end;
+      { One tap: open this recording in the Clip Slicer (keeping its clips
+        expanded) and glide the slicer into view. Chevron still collapses. }
+      FExpandedSources[LId] := True;
+      if not LActSl then
+      begin
+        OpenTrackInSlicer(AEntry);
+        ShowToast('Opened "' + LDispTitle + '" in Clip Slicer.');
+      end
+      else if not LExp then
+        DrawSamplesTree;
+      ScrollToSlicer;
+    end);
+    Listen(LHInfo, 'keydown', procedure(AE: TJSEvent)
+    begin
+      if (TJSKeyboardEvent(AE).key = 'Enter') or (TJSKeyboardEvent(AE).key = ' ') then
+      begin
+        AE.preventDefault;
+        TJSHTMLElement(AE.currentTarget).click;
+      end;
     end);
     LHd.appendChild(LHInfo);
 
@@ -2646,14 +2796,14 @@ var
     LPBtn.className := 'btn btn-sm btn-accent';
     LPBtn.innerHTML := SvgIcon('scissors') + '<span>Slice</span>';
     Listen(LPBtn, 'click', procedure(AE: TJSEvent)
-    var
-      LBox: TJSElement;
     begin
       AE.stopPropagation;
-      OpenTrackInSlicer(AEntry);
-      LBox := El('slicer-box');
-      if LBox <> nil then TJSHTMLElement(LBox).scrollIntoView(True);
-      ShowToast('Opened "' + LDispTitle + '" in Clip Slicer.');
+      if not LActSl then
+      begin
+        OpenTrackInSlicer(AEntry);
+        ShowToast('Opened "' + LDispTitle + '" in Clip Slicer.');
+      end;
+      ScrollToSlicer;
     end);
     LHActs.appendChild(LPBtn);
 
@@ -2732,6 +2882,14 @@ begin
   LAudio := AudioEl('slicer-audio');
 
   LAvail := AvailableEntries;
+  // Slim one-line hint replaces the empty Clip Slicer until a recording is chosen
+  if El('slicer-empty-tip') <> nil then
+  begin
+    if (FSlicerEntry = nil) and (LAvail.length > 0) then
+      El('slicer-empty-tip').removeAttribute('hidden')
+    else
+      El('slicer-empty-tip').setAttribute('hidden', 'hidden');
+  end;
   if El('library-count') <> nil then
     El('library-count').textContent := IntToStr(LAvail.length) + IfThen(LAvail.length = 1, ' source', ' sources');
   if El('saved-clips-count') <> nil then
@@ -2877,8 +3035,10 @@ var
   LMeta: TJSObject;
 begin
   if AEntry = nil then Exit;
-  if (FSlicerEntry <> nil) and (JStr(FSlicerEntry, 'entry_id') <> JStr(AEntry, 'entry_id')) then
-    StopSlicerAudition;
+  { Keep a preview of THIS recording playing (e.g. started from its source row);
+    only stop audio that belongs to some other recording. }
+  if (FSlicerAuditionKey <> '') and (FSlicerAuditionEntryId <> JStr(AEntry, 'entry_id')) then
+    ResetSlicerAudition;
   FSlicerEntry := AEntry;
   FSlicerMarkers := nil;
   HideSlicerContextPopover;
@@ -2910,12 +3070,13 @@ begin
   if El('slicer-title') <> nil then
     El('slicer-title').textContent := LCol + ' / ' + EntryDisplayTitle(AEntry);
   if El('slicer-box') <> nil then El('slicer-box').removeAttribute('hidden');
-  if El('slicer-audition-label') <> nil then
-    El('slicer-audition-label').textContent := 'Ready · ' + EntryDisplayTitle(AEntry);
+  if El('slicer-empty-tip') <> nil then El('slicer-empty-tip').setAttribute('hidden', 'hidden');
   UpdateSlicerReadouts;
   LoadSlicerOverview;
   LoadSlicerWaveform;
   DrawSamplesTree;
+  SyncSlicerAuditionUI;
+  SyncQuickLearnChip;
 end;
 
 procedure TStudioLearnWorkbench.UpdateSlicerReadouts;
@@ -2945,6 +3106,8 @@ begin
   SyncSlicerHandlesOverlay;
   DrawSlicerMinimap;
   DrawSlicerMarkers;
+  // Paused/stopped transport immediately previews the NEW selection range
+  SyncSlicerAuditionUI;
 end;
 
 procedure TStudioLearnWorkbench.LoadSlicerOverview;
@@ -3473,11 +3636,19 @@ begin
   if LAudio <> nil then
   begin
     LAudio.pause;
+    { Still connecting? Abort the stream entirely instead of leaving a dangling
+      half-open request that could start playing later. }
+    if (LAudio.src <> '') and (LAudio.readyState < 1) then
+    begin
+      ResetSlicerAudition;
+      Exit;
+    end;
     try
       LAudio.currentTime := 0;
     except
     end;
   end;
+  FSlicerStopped := (LAudio <> nil) and (LAudio.src <> '');
   if El('slicer-playhead') <> nil then
     El('slicer-playhead').setAttribute('hidden', 'hidden');
   if InputEl('slicer-audition-seek') <> nil then
@@ -3485,50 +3656,197 @@ begin
   SyncSlicerAuditionUI;
 end;
 
+procedure TStudioLearnWorkbench.ResetSlicerAudition;
+var
+  LAudio: TJSHTMLAudioElement;
+begin
+  Inc(FSlicerAudioSeq);
+  LAudio := AudioEl('slicer-audio');
+  if LAudio <> nil then
+  begin
+    LAudio.pause;
+    if LAudio.src <> '' then
+    begin
+      LAudio.removeAttribute('src');
+      try
+        LAudio.load;
+      except
+      end;
+    end;
+  end;
+  FSlicerAuditionKey := '';
+  FSlicerAuditionSelKey := '';
+  FSlicerAuditionLabel := '';
+  FSlicerAuditionEntryId := '';
+  FSlicerAuditionStartFrame := 0;
+  FSlicerAuditionEndFrame := 0;
+  FSlicerAuditionSec := 0;
+  FSlicerStopped := False;
+  FSlicerLoadError := False;
+  if El('slicer-playhead') <> nil then
+    El('slicer-playhead').setAttribute('hidden', 'hidden');
+  if InputEl('slicer-audition-seek') <> nil then
+    InputEl('slicer-audition-seek').value := '0';
+  SyncSlicerAuditionUI;
+end;
+
+procedure TStudioLearnWorkbench.CloseSlicer;
+begin
+  ResetSlicerAudition;
+  HideSlicerContextPopover;
+  FSlicerEntry := nil;
+  FSlicerMarkers := nil;
+  if El('slicer-box') <> nil then El('slicer-box').setAttribute('hidden', 'hidden');
+  DrawSamplesTree;
+end;
+
+procedure TStudioLearnWorkbench.ScrollToSlicer;
+var
+  LBox: TJSElement;
+  LOpts: TJSObject;
+begin
+  LBox := El('slicer-box');
+  if (LBox = nil) or LBox.hasAttribute('hidden') then Exit;
+  LOpts := TJSObject.new;
+  LOpts['behavior'] := 'smooth';
+  LOpts['block'] := 'start';
+  try
+    TJSHTMLElement(LBox).scrollIntoView(LOpts);
+  except
+    TJSHTMLElement(LBox).scrollIntoView(True);
+  end;
+end;
+
+function TStudioLearnWorkbench.SlicerSelectionKey: String;
+var
+  LRate, LFrames, LStart, LEnd: Double;
+begin
+  Result := '';
+  if FSlicerEntry = nil then Exit;
+  LRate := Max(1.0, JNum(FSlicerEntry, 'sample_rate', 48000));
+  LFrames := Max(1.0, JNum(FSlicerEntry, 'frame_count', 48000));
+  LStart := FSlicerSelStart;
+  LEnd := Min(LFrames, FSlicerSelEnd);
+  if LEnd <= LStart then
+    LEnd := Min(LFrames, LStart + LRate * 10.0);
+  Result := 'slicer:' + JStr(FSlicerEntry, 'entry_id') + ':' +
+    IntToStr(Trunc(LStart)) + ':' + IntToStr(Trunc(LEnd));
+end;
+
+function TStudioLearnWorkbench.SlicerSelectionSeconds: Double;
+var
+  LRate, LFrames, LEnd: Double;
+begin
+  Result := 0;
+  if FSlicerEntry = nil then Exit;
+  LRate := Max(1.0, JNum(FSlicerEntry, 'sample_rate', 48000));
+  LFrames := Max(1.0, JNum(FSlicerEntry, 'frame_count', 48000));
+  LEnd := Min(LFrames, FSlicerSelEnd);
+  if LEnd <= FSlicerSelStart then
+    LEnd := Min(LFrames, FSlicerSelStart + LRate * 10.0);
+  Result := Max(0.0, (LEnd - FSlicerSelStart) / LRate);
+end;
+
+function TStudioLearnWorkbench.SlicerSelectionLabel: String;
+var
+  LRate: Double;
+begin
+  Result := '';
+  if FSlicerEntry = nil then Exit;
+  LRate := Max(1.0, JNum(FSlicerEntry, 'sample_rate', 48000));
+  Result := FormatClock(FSlicerSelStart / LRate) + ' → ' +
+    FormatClock(FSlicerSelStart / LRate + SlicerSelectionSeconds) + ' · ' +
+    EntryDisplayTitle(FSlicerEntry);
+end;
+
 procedure TStudioLearnWorkbench.SyncSlicerAuditionUI;
 var
   LAudio: TJSHTMLAudioElement;
-  LPlaying, LLoaded: Boolean;
-  LBtn, LRow: TJSElement;
+  LPlaying, LLoaded, LLoading, LEnded, LStale, LDurOk, LIsCur: Boolean;
+  LBtn, LRow, LLabelEl, LClockEl: TJSElement;
+  LSeek: TJSHTMLInputElement;
   LNodes: TJSNodeList;
   I: Integer;
-  LKey, LBase: String;
+  LKey, LSelKey, LState, LText: String;
 begin
   LAudio := AudioEl('slicer-audio');
   LLoaded := (LAudio <> nil) and (LAudio.src <> '');
-  LPlaying := LLoaded and (not LAudio.paused) and (not LAudio.ended);
+  LPlaying := LLoaded and (not LAudio.paused) and (not LAudio.ended) and (not FSlicerLoadError);
+  LLoading := LPlaying and (LAudio.readyState < 3);
+  LEnded := LLoaded and LAudio.ended;
+  LDurOk := LLoaded and (not FSlicerLoadError) and MediaDurationOk(LAudio.duration);
+  LSelKey := SlicerSelectionKey;
+  { When nothing is playing and the selection changed since the last audition
+    (or nothing was auditioned yet), the transport previews the NEW range so
+    Play always plays exactly what the handles show. }
+  LStale := (not LPlaying) and (LSelKey <> '') and
+    ((not LLoaded) or (FSlicerAuditionKey = '') or (FSlicerAuditionSelKey <> LSelKey));
+  if (LEnded or FSlicerStopped or FSlicerLoadError) and (El('slicer-playhead') <> nil) then
+    El('slicer-playhead').setAttribute('hidden', 'hidden');
 
   LBtn := El('btn-slicer-audition');
   if LBtn <> nil then
   begin
     if LPlaying then LBtn.classList.add('playing')
     else LBtn.classList.remove('playing');
+    if LLoading then LBtn.classList.add('is-loading')
+    else LBtn.classList.remove('is-loading');
     if El('slicer-play-btn-text') <> nil then
-      El('slicer-play-btn-text').textContent := IfThen(LPlaying, 'Pause', 'Play');
+      El('slicer-play-btn-text').textContent :=
+        IfThen(LLoading, 'Loading…', IfThen(LPlaying, 'Pause', IfThen(LEnded, 'Replay', 'Play')));
   end;
+  if El('btn-slicer-stop') <> nil then
+    TJSHTMLButtonElement(El('btn-slicer-stop')).disabled :=
+      LStale or (not LLoaded) or (FSlicerStopped and not LPlaying);
 
-  if (El('slicer-audition-label') <> nil) and (FSlicerAuditionLabel <> '') then
+  LLabelEl := El('slicer-audition-label');
+  LClockEl := El('slicer-audition-clock');
+  LSeek := InputEl('slicer-audition-seek');
+  if LStale then
   begin
-    LBase := FSlicerAuditionLabel;
-    if Pos('Playing ', LBase) = 1 then LBase := Copy(LBase, 9, Length(LBase))
-    else if Pos('Paused ', LBase) = 1 then LBase := Copy(LBase, 8, Length(LBase))
-    else if Pos('Finished ', LBase) = 1 then LBase := Copy(LBase, 10, Length(LBase));
-    if LPlaying then
-      El('slicer-audition-label').textContent := 'Playing ' + LBase
-    else if LLoaded and LAudio.ended then
-      El('slicer-audition-label').textContent := 'Finished ' + LBase
-    else if LLoaded and (LAudio.currentTime > 0) then
-      El('slicer-audition-label').textContent := 'Paused ' + LBase
-    else
-      El('slicer-audition-label').textContent := LBase;
-  end;
-
-  if (LAudio <> nil) and (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
+    if LLabelEl <> nil then LLabelEl.textContent := 'Ready · ' + SlicerSelectionLabel;
+    if LClockEl <> nil then LClockEl.textContent := '00:00 / ' + FormatClock(SlicerSelectionSeconds);
+    if LSeek <> nil then
+    begin
+      LSeek.value := '0';
+      LSeek.disabled := True;
+    end;
+    if El('slicer-playhead') <> nil then El('slicer-playhead').setAttribute('hidden', 'hidden');
+  end
+  else
   begin
-    if El('slicer-audition-clock') <> nil then
-      El('slicer-audition-clock').textContent := FormatClock(LAudio.currentTime) + ' / ' + FormatClock(LAudio.duration);
-    if (not FSlicerSeeking) and (InputEl('slicer-audition-seek') <> nil) then
-      InputEl('slicer-audition-seek').value := IntToStr(Round(Max(0.0, Min(1.0, LAudio.currentTime / LAudio.duration)) * 1000.0));
+    if FSlicerLoadError then LState := 'Couldn''t load audio'
+    else if LLoading then LState := IfThen(LAudio.currentTime > 0, 'Buffering', 'Loading')
+    else if LPlaying then LState := 'Playing'
+    else if LEnded then LState := 'Finished'
+    else if FSlicerStopped then LState := 'Stopped'
+    else if LLoaded and (LAudio.currentTime > 0) then LState := 'Paused'
+    else LState := 'Ready';
+    if (LLabelEl <> nil) and (FSlicerAuditionLabel <> '') then
+    begin
+      LText := LState + ' · ' + FSlicerAuditionLabel;
+      if FSlicerLoadError then LText := LText + ' — press Play to retry';
+      LLabelEl.textContent := LText;
+    end
+    else if LLabelEl <> nil then
+      LLabelEl.textContent := 'Ready to audition selection';
+    if LClockEl <> nil then
+    begin
+      if LDurOk then
+        LClockEl.textContent := FormatClock(LAudio.currentTime) + ' / ' + FormatClock(LAudio.duration)
+      else if LLoaded and (not FSlicerLoadError) then
+        LClockEl.textContent := FormatClock(LAudio.currentTime) + ' / ' + FormatClock(FSlicerAuditionSec)
+      else
+        LClockEl.textContent := '00:00 / ' + FormatClock(FSlicerAuditionSec);
+    end;
+    if LSeek <> nil then
+    begin
+      LSeek.disabled := not LDurOk;
+      if LDurOk and (not FSlicerSeeking) then
+        LSeek.value := IntToStr(Round(Max(0.0, Min(1.0, LAudio.currentTime / LAudio.duration)) * 1000.0))
+      else if not LDurOk then
+        LSeek.value := '0';
+    end;
   end;
 
   // Sync Play/Pause icons across every Source & Child Clip row in Samples tree
@@ -3538,19 +3856,38 @@ begin
     LBtn := TJSElement(LNodes.item(I));
     LKey := LBtn.getAttribute('data-audition-key');
     LRow := LBtn.parentElement;
-    if LPlaying and (LKey <> '') and (LKey = FSlicerAuditionKey) then
+    LIsCur := LLoaded and (LKey <> '') and (LKey = FSlicerAuditionKey);
+    if LIsCur and LPlaying then
     begin
       LBtn.classList.add('is-playing');
+      if LLoading then LBtn.classList.add('is-loading') else LBtn.classList.remove('is-loading');
       LBtn.innerHTML := SvgIcon('pause');
-      LBtn.setAttribute('title', 'Pause');
-      if LRow <> nil then LRow.classList.add('is-audition-playing');
+      LBtn.setAttribute('title', IfThen(LLoading, 'Loading… (tap to cancel)', 'Pause'));
+      LBtn.setAttribute('aria-label', 'Pause');
+      if LRow <> nil then
+      begin
+        LRow.classList.add('is-audition-playing');
+        LRow.classList.remove('is-audition-paused');
+      end;
     end
     else
     begin
       LBtn.classList.remove('is-playing');
+      LBtn.classList.remove('is-loading');
       LBtn.innerHTML := SvgIcon('play');
-      LBtn.setAttribute('title', 'Play');
-      if LRow <> nil then LRow.classList.remove('is-audition-playing');
+      LBtn.setAttribute('title', IfThen(LIsCur and (not FSlicerStopped) and (not LEnded) and
+        (LAudio.currentTime > 0), 'Resume', 'Play'));
+      LBtn.setAttribute('aria-label', 'Play');
+      if LRow <> nil then
+      begin
+        LRow.classList.remove('is-audition-playing');
+        // Subtle marker for the paused (resumable) row; Stop clears it entirely
+        if LIsCur and (not FSlicerStopped) and (not LEnded) and (not FSlicerLoadError) and
+           (LAudio.currentTime > 0) then
+          LRow.classList.add('is-audition-paused')
+        else
+          LRow.classList.remove('is-audition-paused');
+      end;
     end;
   end;
 end;
@@ -3559,13 +3896,45 @@ procedure TStudioLearnWorkbench.ToggleAuditionSlicer(const AStartFrameOverride: 
 var
   LAudio: TJSHTMLAudioElement;
   LRate, LFrames, LStart, LEnd: Double;
-  LUrl, LLabel, LKey, LEntryId: String;
+  LUrl, LLabel, LKey, LEntryId, LSelKey: String;
+  LLoaded: Boolean;
 begin
   if (FSlicerEntry = nil) or not FOnline then Exit;
   LAudio := AudioEl('slicer-audio');
   LEntryId := JStr(FSlicerEntry, 'entry_id');
   LRate := Max(1.0, JNum(FSlicerEntry, 'sample_rate', 48000));
   LFrames := Max(1.0, JNum(FSlicerEntry, 'frame_count', 48000));
+  LSelKey := SlicerSelectionKey;
+  LLoaded := (LAudio <> nil) and (LAudio.src <> '') and (not FSlicerLoadError);
+
+  if AStartFrameOverride < 0 then
+  begin
+    // 1. Anything audible (or connecting) in Samples -> the main button pauses it
+    if LLoaded and (not LAudio.paused) and (not LAudio.ended) then
+    begin
+      LAudio.pause;
+      SyncSlicerAuditionUI;
+      Exit;
+    end;
+    { 2. Same audition and selection unchanged since it started -> resume from the
+         exact paused position, or restart cleanly from 00:00 after Stop/end. }
+    if LLoaded and (FSlicerAuditionKey <> '') and (FSlicerAuditionSelKey = LSelKey) then
+    begin
+      if LAudio.ended or FSlicerStopped then
+      begin
+        try LAudio.currentTime := 0; except end;
+      end;
+      FSlicerStopped := False;
+      PauseStagePlaybackIfPlaying;
+      try
+        TLearnAudio(LAudio).play;
+      except
+      end;
+      SyncSlicerAuditionUI;
+      Exit;
+    end;
+    // 3. Otherwise stream the current selection fresh
+  end;
 
   if AStartFrameOverride >= 0 then
     LStart := Max(0.0, Min(LFrames - LRate * 0.5, AStartFrameOverride))
@@ -3580,41 +3949,16 @@ begin
   if LEnd <= LStart then
     LEnd := Min(LFrames, LStart + LRate * 10.0);
 
-  LKey := 'slicer:' + LEntryId + ':' + IntToStr(Trunc(LStart)) + ':' + IntToStr(Trunc(LEnd));
-
-  // If same selection is already loaded -> clean Play / Pause / Restart toggle!
-  if (AStartFrameOverride < 0) and (LAudio <> nil) and (LAudio.src <> '') and (FSlicerAuditionKey = LKey) then
-  begin
-    if LAudio.paused or LAudio.ended then
-    begin
-      if LAudio.ended then
-      begin
-        try LAudio.currentTime := 0; except end;
-      end;
-      PauseStagePlaybackIfPlaying;
-      try
-        TLearnAudio(LAudio).play;
-      except
-      end;
-    end
-    else
-      LAudio.pause;
-    SyncSlicerAuditionUI;
-    Exit;
-  end;
-
-  // If something else in Samples is currently playing and user clicked main Play/Pause button
-  if (AStartFrameOverride < 0) and (LAudio <> nil) and (not LAudio.paused) and (FSlicerAuditionKey <> LKey) then
-  begin
-    LAudio.pause;
-    SyncSlicerAuditionUI;
-    Exit;
-  end;
+  if AStartFrameOverride >= 0 then
+    LKey := 'slicerat:' + LEntryId + ':' + IntToStr(Trunc(LStart)) + ':' + IntToStr(Trunc(LEnd))
+  else
+    LKey := LSelKey;
 
   FSlicerAuditionKey := LKey;
   FSlicerAuditionEntryId := LEntryId;
   FSlicerAuditionStartFrame := LStart;
   FSlicerAuditionEndFrame := LEnd;
+  FSlicerAuditionSec := (LEnd - LStart) / LRate;
   LUrl := '/api/studio/library-audio?revision=' + IntToStr(FDiscoveryRev) +
     '&entry=' + encodeURIComponent(LEntryId) +
     '&snapshot=' + encodeURIComponent(JStr(FSlicerEntry, 'entry_snapshot_sha256')) +
@@ -3633,22 +3977,25 @@ end;
 procedure TStudioLearnWorkbench.ToggleAuditionSource(const AEntry: TJSObject);
 var
   LAudio: TJSHTMLAudioElement;
-  LId, LKey, LUrl, LLabel: String;
-  LRate, LFrames, LEnd: Double;
+  LId, LKey, LUrl, LLabel, LSel: String;
+  LRate, LFrames, LEnd, LBeforeTop: Double;
+  LAnchor: TJSElement;
 begin
   if (AEntry = nil) or not FOnline then Exit;
   LId := JStr(AEntry, 'entry_id');
   LKey := 'source:' + LId;
   LAudio := AudioEl('slicer-audio');
 
-  if (LAudio <> nil) and (LAudio.src <> '') and (FSlicerAuditionKey = LKey) then
+  if (LAudio <> nil) and (LAudio.src <> '') and (not FSlicerLoadError) and (FSlicerAuditionKey = LKey) then
   begin
     if LAudio.paused or LAudio.ended then
     begin
-      if LAudio.ended then
+      if LAudio.ended or FSlicerStopped then
       begin
         try LAudio.currentTime := 0; except end;
       end;
+      FSlicerStopped := False;
+      FSlicerAuditionSelKey := SlicerSelectionKey;
       PauseStagePlaybackIfPlaying;
       try
         TLearnAudio(LAudio).play;
@@ -3661,6 +4008,27 @@ begin
     Exit;
   end;
 
+  { First preview with the slicer closed: open this recording in the slicer so the
+    shared Stop / Seek transport is available, while keeping the tapped row
+    pinned under the finger (no layout jump on mobile). }
+  if FSlicerEntry = nil then
+  begin
+    LSel := '[data-audition-key="' + LKey + '"]';
+    LBeforeTop := -1.0e9;
+    if Pos('"', LId) = 0 then
+    begin
+      LAnchor := document.querySelector(LSel);
+      if LAnchor <> nil then LBeforeTop := LAnchor.getBoundingClientRect.top;
+    end;
+    OpenTrackInSlicer(AEntry);
+    if LBeforeTop > -1.0e8 then
+    begin
+      LAnchor := document.querySelector(LSel);
+      if LAnchor <> nil then
+        window.scrollBy(0, Round(LAnchor.getBoundingClientRect.top - LBeforeTop));
+    end;
+  end;
+
   LRate := Max(1.0, JNum(AEntry, 'sample_rate', 48000));
   LFrames := Max(1.0, JNum(AEntry, 'frame_count', 48000));
   LEnd := LFrames;
@@ -3668,30 +4036,38 @@ begin
   FSlicerAuditionEntryId := LId;
   FSlicerAuditionStartFrame := 0;
   FSlicerAuditionEndFrame := LEnd;
-  if El('slicer-box') <> nil then El('slicer-box').removeAttribute('hidden');
+  FSlicerAuditionSec := LEnd / LRate;
   LUrl := '/api/studio/library-audio?revision=' + IntToStr(FDiscoveryRev) +
     '&entry=' + encodeURIComponent(LId) +
     '&snapshot=' + encodeURIComponent(JStr(AEntry, 'entry_snapshot_sha256')) +
     '&start=0&end=' + IntToStr(Trunc(LEnd));
-  LLabel := EntryDisplayTitle(AEntry) + ' (00:00 → ' + FormatClock(LEnd / LRate) + ')';
+  LLabel := 'Full source · ' + EntryDisplayTitle(AEntry);
   LoadAudioViaFetch(False, LUrl, LLabel, True);
 end;
 
 procedure TStudioLearnWorkbench.ToggleAuditionClip(const AClip: TJSObject);
 var
   LAudio: TJSHTMLAudioElement;
-  LRec, LMeta: TJSObject;
-  LId, LKey, LLabel, LDisp: String;
+  LRec, LMeta, LParent: TJSObject;
+  LId, LKey, LLabel, LDisp, LSel: String;
+  LRate, LBeforeTop: Double;
+  LAnchor: TJSElement;
 begin
   if (AClip = nil) or not FOnline then Exit;
   LId := JStr(AClip, 'clip_id');
   LKey := 'clip:' + LId;
   LAudio := AudioEl('slicer-audio');
 
-  if (LAudio <> nil) and (LAudio.src <> '') and (FSlicerAuditionKey = LKey) then
+  if (LAudio <> nil) and (LAudio.src <> '') and (not FSlicerLoadError) and (FSlicerAuditionKey = LKey) then
   begin
-    if LAudio.paused then
+    if LAudio.paused or LAudio.ended then
     begin
+      if LAudio.ended or FSlicerStopped then
+      begin
+        try LAudio.currentTime := 0; except end;
+      end;
+      FSlicerStopped := False;
+      FSlicerAuditionSelKey := SlicerSelectionKey;
       PauseStagePlaybackIfPlaying;
       try
         TLearnAudio(LAudio).play;
@@ -3706,14 +4082,38 @@ begin
 
   LRec := TJSObject(AClip['recipe']);
   LMeta := TJSObject(AClip['parent_metadata']);
+  // Slicer closed: open the clip's parent recording (row stays pinned in place)
+  if FSlicerEntry = nil then
+  begin
+    LParent := FindEntryById(JStr(LRec, 'parent_id', ''));
+    if LParent <> nil then
+    begin
+      LSel := '[data-audition-key="' + LKey + '"]';
+      LBeforeTop := -1.0e9;
+      if Pos('"', LId) = 0 then
+      begin
+        LAnchor := document.querySelector(LSel);
+        if LAnchor <> nil then LBeforeTop := LAnchor.getBoundingClientRect.top;
+      end;
+      OpenTrackInSlicer(LParent);
+      if LBeforeTop > -1.0e8 then
+      begin
+        LAnchor := document.querySelector(LSel);
+        if LAnchor <> nil then
+          window.scrollBy(0, Round(LAnchor.getBoundingClientRect.top - LBeforeTop));
+      end;
+    end;
+  end;
+
+  LRate := Max(1.0, JNum(LRec, 'sample_rate', 48000));
   FSlicerAuditionKey := LKey;
   FSlicerAuditionEntryId := JStr(LRec, 'parent_id', '');
   FSlicerAuditionStartFrame := JNum(LRec, 'start_frame', 0);
   FSlicerAuditionEndFrame := JNum(LRec, 'end_frame', 48000);
-  if El('slicer-box') <> nil then El('slicer-box').removeAttribute('hidden');
+  FSlicerAuditionSec := Max(0.0, (FSlicerAuditionEndFrame - FSlicerAuditionStartFrame) / LRate);
   LDisp := Trim(JStr(AClip, 'label', ''));
   if LDisp = '' then LDisp := JStr(LMeta, 'title', 'Saved clip');
-  LLabel := 'Playing clip: ' + LDisp;
+  LLabel := 'Clip · ' + LDisp;
   LoadAudioViaFetch(False, '/api/studio/clip-audio?id=' + encodeURIComponent(LId), LLabel, True);
 end;
 
@@ -4190,12 +4590,44 @@ var
 begin
   if FSlicerEntry = nil then
   begin
-    SetLearnStatus('Choose a recording in Local Music Library first.', True);
+    SetLearnStatus('Open a recording in the Clip Slicer first (tap any source in Samples).', True);
     Exit;
   end;
   SetLength(LOne, 1);
   LOne[0] := MakeSlicerQueueEntry(False);
   DispatchPlaylistLearn(LOne, '');
+end;
+
+procedure TStudioLearnWorkbench.SyncQuickLearnChip;
+var
+  LChip: TJSElement;
+  LSeed, LPal: String;
+  LPalSel: TJSHTMLSelectElement;
+  LP: Integer;
+begin
+  { Quick Learn reuses the Styles › Bulk Learn output settings: show them right
+    beside the button so nothing is applied silently. }
+  LChip := El('slicer-learn-settings-text');
+  if LChip = nil then Exit;
+  if (InputEl('bulk-seed') <> nil) and (StrToIntDef(InputEl('bulk-seed').value, 0) > 0) then
+    LSeed := InputEl('bulk-seed').value
+  else if InputEl('ctrl-seed') <> nil then
+    LSeed := InputEl('ctrl-seed').value
+  else
+    LSeed := '2026';
+  LPal := 'Auto palette';
+  LPalSel := SelectEl('learn-sound-palette');
+  if (LPalSel <> nil) and (LPalSel.value <> 'auto') and
+     (LPalSel.querySelector('option[value="' + LPalSel.value + '"]') <> nil) then
+  begin
+    LPal := LPalSel.querySelector('option[value="' + LPalSel.value + '"]').textContent;
+    LP := Pos(' (', LPal);
+    if LP > 1 then LPal := Copy(LPal, 1, LP - 1);
+    LP := Pos(' /', LPal);
+    if LP > 1 then LPal := Copy(LPal, 1, LP - 1);
+  end;
+  LChip.textContent := FormatClock(ReadDurationSeconds('learn-duration', 'learn-duration-custom', 32)) +
+    ' · seed ' + LSeed + ' · ' + LPal;
 end;
 
 procedure TStudioLearnWorkbench.LearnSavedClipNow(const AClip: TJSObject);
@@ -4316,6 +4748,7 @@ var
   LResp: TJSResponse;
   LProjId, LJobId: String;
   LDurMs, LSeed, I: Integer;
+  LFormLocked: Boolean;
 begin
   if (not FOnline) or (AStyleId = '') then
   begin
@@ -4348,17 +4781,27 @@ begin
     LSavedProj := TJSObject(await(JSValue, LResp.json));
 
     LDurMs := ReadDurationSeconds('style-gen-duration', 'style-gen-duration-custom', 60) * 1000;
+    LFormLocked := False;
     for I := 0 to FStyles.length - 1 do
     begin
       LSt := TJSObject(FStyles[I]);
       if (JStr(LSt, 'id') = AStyleId) and JBool(LSt, 'has_form', False) then
       begin
         if JNum(LSt, 'preferred_duration_ms', 0) >= 2000 then
+        begin
           LDurMs := Trunc(JNum(LSt, 'preferred_duration_ms', LDurMs));
+          LFormLocked := True;
+        end;
         Break;
       end;
     end;
-    LSeed := StrToIntDef(InputEl('ctrl-seed').value, 2026);
+    { Every Generate press is a new variation: draw a fresh seed (recorded in the
+      job request, so any result can be replayed exactly) instead of silently
+      reusing the hidden Sandbox seed and producing identical output. }
+    LSeed := 1 + Random(9999998);
+    SetLearnStatus('Synthesizing from saved style · seed ' + IntToStr(LSeed) + ' · ' +
+      FormatClock(LDurMs / 1000.0) +
+      IfThen(LFormLocked, ' (length set by the style''s learned song form)', ''), False, True);
     LJobId := 'music-' + IntToStr(Round(TJSDate.now)) + '-' + IntToStr(Random(999999));
 
     LJobWrite := TJSObject.new;
@@ -5178,8 +5621,12 @@ begin
       if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
       SetLearnStatus('Job ' + LDoneId + ' ' + LStatus + ': ' +
         JStr(LJob, 'error_message', JStr(LJob, 'error', LStage)), True);
-      ShowErrorBanner('Job ' + LStatus + ' · ' + LDoneId,
-        JStr(LJob, 'error_message', JStr(LJob, 'error', LStage)));
+      ShowErrorBanner(
+        IfThen(LStatus = 'cancelled', 'Job cancelled', IfThen(Pos('instrumental_', LKind) = 1, 'Generation failed', 'Job failed')) +
+        ' · ' + LDoneId,
+        JStr(LJob, 'error_message', JStr(LJob, 'error', LStage)) +
+        IfThen(LStatus = 'cancelled', '',
+          ' — Try a shorter output length or a different slice, then run it again. Full details stay in Styles › Activity (Worker Job History).'));
       if Pos('instrumental_', LKind) = 1 then
         LoadJobXRay(LDoneId);
       RefreshAll;
@@ -5195,11 +5642,15 @@ var
   LData: TJSObject;
 begin
   if (not FOnline) or (AJobId = '') then Exit;
+  FXRayPendingId := AJobId;
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/job-xray?id=' + encodeURIComponent(AJobId), 'GET', ''));
     if not LResp.ok then Exit;
     LData := TJSObject(await(JSValue, LResp.json));
+    // Drop out-of-order responses when the user switched tracks mid-request
+    if FXRayPendingId <> AJobId then Exit;
     FActiveXRay := LData;
+    FActiveXRayJobId := AJobId;
     if isObject(LData['score']) then
       FActiveScore := TJSObject(LData['score'])
     else
@@ -5444,8 +5895,8 @@ begin
       El('xray-graph-summary').textContent := JStr(LGraph, 'diagnosis', '');
     if El('xray-graph-badge') <> nil then
       El('xray-graph-badge').textContent :=
-        IntToStr(Trunc(JNum(LGraph, 'provider_count', 0))) + ' providers · ' +
-        IntToStr(Trunc(JNum(LGraph, 'total_tokens', 0))) + ' tokens';
+        IntToStr(Trunc(JNum(LGraph, 'provider_count', 0))) + IfThen(Trunc(JNum(LGraph, 'provider_count', 0)) = 1, ' provider · ', ' providers · ') +
+        IntToStr(Trunc(JNum(LGraph, 'total_tokens', 0))) + IfThen(Trunc(JNum(LGraph, 'total_tokens', 0)) = 1, ' token', ' tokens');
 
     // 4. Render 9-Provider WFC X-Ray Grid
     LHost := El('xray-providers-grid');
@@ -5775,37 +6226,7 @@ begin
   end;
 
   // 6. Contextual X-Ray health dot on Now Playing -> Tools toggle button
-  if El('np-tools-dot') <> nil then
-  begin
-    LH := 'ok';
-    if isObject(FActiveXRay['extraction']) then
-    begin
-      LExt := TJSObject(FActiveXRay['extraction']);
-      if (JStr(LExt, 'health', 'ok') = 'error') or (JStr(LExt, 'health', 'ok') = 'err') then
-        LH := 'err'
-      else if (JStr(LExt, 'health', 'ok') = 'warn') or (JStr(LExt, 'health', 'ok') = 'sparse') then
-        LH := 'warn';
-    end;
-    if isObject(FActiveXRay['wfc_graph']) then
-    begin
-      LGraph := TJSObject(FActiveXRay['wfc_graph']);
-      if (JStr(LGraph, 'health', 'ok') = 'error') or (JStr(LGraph, 'health', 'ok') = 'err') then
-        LH := 'err'
-      else if (LH = 'ok') and ((JStr(LGraph, 'health', 'ok') = 'warn') or
-        (JStr(LGraph, 'health', 'ok') = 'single') or (JStr(LGraph, 'health', 'ok') = 'sparse')) then
-        LH := 'warn';
-    end;
-    if LH = 'ok' then
-      El('np-tools-dot').setAttribute('hidden', 'hidden')
-    else
-    begin
-      El('np-tools-dot').removeAttribute('hidden');
-      if LH = 'err' then
-        El('np-tools-dot').classList.add('is-err')
-      else
-        El('np-tools-dot').classList.remove('is-err');
-    end;
-  end;
+  SyncToolsHealthDot;
   SyncNowPlayingHeader;
 
   // 7. Draw Unified Stage Piano Roll from real decoded decision journal!
@@ -5840,6 +6261,7 @@ begin
     GoMainTab('compose');
     SwitchStageMode('learned');
   end;
+  ResetNowPlayingClock;
   SyncNowPlayingHeader;
   DrawToolAlbumChecks;
   SyncPlayingUI;
@@ -6043,7 +6465,11 @@ begin
       '<div class="list-row-title">' + EscapeHtml(LName) + '</div>' +
       '<div class="list-row-meta">' + IntToStr(Trunc(JNum(LItem, 'provider_count', 9))) +
       ' WFC providers · ' + IntToStr(Trunc(JNum(LItem, 'source_count', 1))) + ' source(s) · ' +
-      FormatFloat('0.0', JNum(LItem, 'bytes', 0) / 1024.0) + ' KiB</div>';
+      FormatFloat('0.0', JNum(LItem, 'bytes', 0) / 1024.0) + ' KiB' +
+      IfThen(JBool(LItem, 'has_form', False) and (JNum(LItem, 'preferred_duration_ms', 0) >= 2000),
+        ' <span class="badge form-lock-badge" title="This style learned a song form, so Generate uses its own length instead of the Generate Length picker">Form length ' +
+        FormatClock(JNum(LItem, 'preferred_duration_ms', 0) / 1000.0) + '</span>', '') +
+      '</div>';
     LRow.appendChild(LInfo);
 
     LBtn := TJSHTMLButtonElement(document.createElement('button'));
@@ -6993,7 +7419,7 @@ end;
 procedure TStudioLearnWorkbench.SyncPlayingUI;
 var
   LAudio: TJSHTMLAudioElement;
-  LPlaying: Boolean;
+  LPlaying, LLoading: Boolean;
   LPlayBtn, LRow, LCell: TJSElement;
   LNodes: TJSNodeList;
   I: Integer;
@@ -7001,13 +7427,21 @@ var
 begin
   LAudio := AudioEl('learn-result-audio');
   LPlaying := (LAudio <> nil) and (not LAudio.paused) and (not LAudio.ended) and (LAudio.src <> '');
+  LLoading := LPlaying and (LAudio.readyState < 3);
 
   LPlayBtn := El('btn-np-play');
   if LPlayBtn <> nil then
   begin
     if LPlaying then LPlayBtn.classList.add('playing')
     else LPlayBtn.classList.remove('playing');
+    if LLoading then LPlayBtn.classList.add('is-loading')
+    else LPlayBtn.classList.remove('is-loading');
+    LPlayBtn.setAttribute('aria-label', IfThen(LLoading, 'Loading… (tap to cancel)', IfThen(LPlaying, 'Pause', 'Play')));
+    LPlayBtn.setAttribute('title', IfThen(LLoading, 'Loading… (tap to cancel)', IfThen(LPlaying, 'Pause', 'Play')));
   end;
+  // Seeking works once a track is selected (pre-load seeks apply on metadata)
+  if InputEl('np-seek') <> nil then
+    InputEl('np-seek').disabled := (LAudio = nil) or (FResultJobId = '');
   if El('btn-xray-play') <> nil then
     El('btn-xray-play').innerHTML := IfThen(LPlaying, SvgIcon('pause') + ' Pause', SvgIcon('play') + ' Play');
 
@@ -7048,6 +7482,15 @@ begin
   if (FResultJobId <> '') and (LAudio.src = '') then
   begin
     PlayResultPart(6, True);
+    Exit;
+  end;
+  // Last load failed (network / missing render) -> retry the same slot cleanly
+  if (FResultJobId <> '') and (LAudio.error <> nil) then
+  begin
+    if FActiveCompare = 'after' then
+      PlayResultPart(FResultPart, True)
+    else
+      PlayCompareSlot(FActiveCompare, True);
     Exit;
   end;
   if (FResultJobId = '') or (LAudio.src = '') then
@@ -7146,7 +7589,11 @@ begin
     LAudio := AudioEl('learn-result-audio');
     if LAudio <> nil then
     begin
-      LAudio.currentTime := 0;
+      try
+        LAudio.currentTime := 0;
+      except
+      end;
+      PauseSlicerAuditionIfPlaying;
       try
         TLearnAudio(LAudio).play;
       except
@@ -7778,6 +8225,9 @@ begin
 
     if FOpenAlbumKind <> '' then
     begin
+      // Album detail: library filters don't apply here, reclaim their vertical space
+      if El('player-filter-bar') <> nil then El('player-filter-bar').setAttribute('hidden', 'hidden');
+      if El('btn-player-filters-toggle') <> nil then El('btn-player-filters-toggle').setAttribute('hidden', 'hidden');
       if El('player-albums-view') <> nil then El('player-albums-view').setAttribute('hidden', 'hidden');
       if El('player-tracks-view') <> nil then El('player-tracks-view').setAttribute('hidden', 'hidden');
       if El('player-album-detail') <> nil then El('player-album-detail').removeAttribute('hidden');
@@ -7836,6 +8286,16 @@ begin
   end;
 
   // VIEW 3: Flat All Tracks Shelf
+  if El('player-filter-bar') <> nil then El('player-filter-bar').removeAttribute('hidden');
+  if El('btn-player-filters-toggle') <> nil then
+  begin
+    El('btn-player-filters-toggle').removeAttribute('hidden');
+    // Dot on the mobile Filters pill whenever a fit/date filter is active
+    if (FPlayerFitFilter <> '') or (FPlayerDateFilter <> '') then
+      El('btn-player-filters-toggle').classList.add('has-active')
+    else
+      El('btn-player-filters-toggle').classList.remove('has-active');
+  end;
   if FPlayerShelf = 'tracks' then
   begin
     if El('player-albums-view') <> nil then El('player-albums-view').setAttribute('hidden', 'hidden');
@@ -8320,6 +8780,7 @@ var
   var
     LRow, LInfo: TJSElement;
     LChk: TJSHTMLInputElement;
+    LPlay: TJSHTMLButtonElement;
     LEnt: TQueueEntry;
     LKey, LLab, LRng, LDur, LTg: String;
     LR: TJSObject;
@@ -8348,6 +8809,21 @@ var
       ToggleItemInBulkBasket(LEnt);
     end);
     LRow.appendChild(LChk);
+    // Inline audition: hear a clip before adding it to the training set
+    LPlay := TJSHTMLButtonElement(document.createElement('button'));
+    LPlay.setAttribute('type', 'button');
+    LPlay.className := 'clip-play-btn bulk-play-btn';
+    LPlay.setAttribute('data-audition-key', 'clip:' + JStr(ACl, 'clip_id'));
+    LPlay.setAttribute('title', 'Play clip');
+    LPlay.setAttribute('aria-label', 'Play clip');
+    LPlay.innerHTML := SvgIcon('play');
+    Listen(LPlay, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.preventDefault;
+      AE.stopPropagation;
+      ToggleAuditionClip(ACl);
+    end);
+    LRow.appendChild(LPlay);
     LInfo := document.createElement('div');
     LInfo.className := 'bulk-pick-copy';
     LInfo.innerHTML :=
@@ -8361,6 +8837,7 @@ var
   var
     LGrp, LHd, LChv, LInfo, LWholeLbl, LCList: TJSElement;
     LWholeChk: TJSHTMLInputElement;
+    LSrcPlay: TJSHTMLButtonElement;
     LEnt: TQueueEntry;
     LId, LColName, LDisp: String;
     LExp, LWholeSel: Boolean;
@@ -8393,6 +8870,21 @@ var
       DrawBulkSourcePicker;
     end);
     LHd.appendChild(LChv);
+
+    LSrcPlay := TJSHTMLButtonElement(document.createElement('button'));
+    LSrcPlay.setAttribute('type', 'button');
+    LSrcPlay.className := 'clip-play-btn source-play-btn bulk-play-btn';
+    LSrcPlay.setAttribute('data-audition-key', 'source:' + LId);
+    LSrcPlay.setAttribute('title', 'Play preview of source recording');
+    LSrcPlay.setAttribute('aria-label', 'Play preview');
+    LSrcPlay.innerHTML := SvgIcon('play');
+    Listen(LSrcPlay, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.preventDefault;
+      AE.stopPropagation;
+      ToggleAuditionSource(AEntry);
+    end);
+    LHd.appendChild(LSrcPlay);
 
     LWholeLbl := document.createElement('label');
     LWholeLbl.className := 'bulk-whole-pill' + IfThen(LWholeSel, ' is-selected', '');
@@ -8532,8 +9024,12 @@ begin
   begin
     Inc(LShown);
     for I := 0 to LOrphans.length - 1 do
-      AppendBulkClipRow(LHost, TJSObject(LOrphans[I]));
+      if (LQ = '') or (Pos(LQ, LowerCase(JStr(TJSObject(LOrphans[I]), 'label', '') + ' ' +
+         JoinJsonStrings(TJSObject(LOrphans[I])['classifications']))) > 0) then
+        AppendBulkClipRow(LHost, TJSObject(LOrphans[I]));
   end;
+  // Reflect any active audition on freshly rendered play buttons
+  SyncSlicerAuditionUI;
 
   if LShown = 0 then
     LHost.innerHTML := '<p class="muted">No sources or clips match your filter. Add music or slice clips in Samples first.</p>';
@@ -8762,6 +9258,7 @@ procedure TStudioLearnWorkbench.BindUI;
 var
   LNodes: TJSNodeList;
   I: Integer;
+  LPlayGuard: TLearnEventProc;
   procedure StartHandleDrag(const AMode: String; const AE: TJSEvent);
   var
     LPe: TUploadPointerEvent;
@@ -9072,16 +9569,46 @@ begin
   end);
   Listen(El('btn-bulk-select-all'), 'click', procedure(AE: TJSEvent)
   var
-    K: Integer;
-    LCl, LR, LM: TJSObject;
-    LLab, LTg: String;
+    K, LAdded: Integer;
+    LCl, LR, LM, LParent, LChildHit: TJSObject;
+    LLab, LTg, LQ, LPid: String;
     LEnt: TQueueEntry;
+    LHit: Boolean;
   begin
+    { Mirror the picker exactly: honour the active collection chip and search,
+      selecting every clip of each source group currently listed. }
+    LQ := LowerCase(Trim(FBulkPickerSearch));
+    LChildHit := TJSObject.new;
+    for K := 0 to FSavedClips.length - 1 do
+    begin
+      LCl := TJSObject(FSavedClips[K]);
+      LPid := JStr(TJSObject(LCl['recipe']), 'parent_id', '');
+      LHit := (LQ = '') or (Pos(LQ, LowerCase(JStr(LCl, 'label', '') + ' ' +
+        JoinJsonStrings(LCl['classifications']))) > 0);
+      if (LPid <> '') and LHit then LChildHit[LPid] := True;
+    end;
+    LAdded := 0;
     for K := 0 to FSavedClips.length - 1 do
     begin
       LCl := TJSObject(FSavedClips[K]);
       LR := TJSObject(LCl['recipe']);
       LM := TJSObject(LCl['parent_metadata']);
+      LPid := JStr(LR, 'parent_id', '');
+      LHit := (LQ = '') or (Pos(LQ, LowerCase(JStr(LCl, 'label', '') + ' ' +
+        JoinJsonStrings(LCl['classifications']))) > 0);
+      LParent := nil;
+      if LPid <> '' then LParent := FindEntryById(LPid);
+      if LParent = nil then
+      begin
+        if (FBulkPickerCollection <> '') or not LHit then Continue;
+      end
+      else
+      begin
+        if (FBulkPickerCollection <> '') and
+           (JStr(LParent, 'collection_name', 'general') <> FBulkPickerCollection) then Continue;
+        if (LQ <> '') and (Pos(LQ, EntrySearchText(LParent)) = 0) and
+           not isBoolean(LChildHit[LPid]) then Continue;
+      end;
       LLab := Trim(JStr(LCl, 'label', ''));
       LTg := JoinJsonStrings(LCl['classifications']);
       LEnt := Default(TQueueEntry);
@@ -9102,11 +9629,15 @@ begin
       begin
         SetLength(FBulkBasket, Length(FBulkBasket) + 1);
         FBulkBasket[High(FBulkBasket)] := LEnt;
+        Inc(LAdded);
       end;
     end;
     DrawBulkSourcePicker;
     DrawBulkBasket;
-    ShowToast('Selected ' + IntToStr(Length(FBulkBasket)) + ' clip(s) for Bulk Styles.');
+    if LAdded = 0 then
+      ShowToast('No additional clips match the current filter.')
+    else
+      ShowToast('Added ' + IntToStr(LAdded) + ' visible clip(s) · ' + IntToStr(Length(FBulkBasket)) + ' selected for Bulk Styles.');
   end);
   Listen(El('bulk-mode-unified'), 'change', procedure(AE: TJSEvent) begin DrawBulkBasket; end);
   Listen(El('bulk-mode-batch'), 'change', procedure(AE: TJSEvent) begin DrawBulkBasket; end);
@@ -9299,31 +9830,73 @@ begin
   begin
     FIsSeeking := True;
     LAudio := AudioEl('learn-result-audio');
-    if (LAudio <> nil) and (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
+    if (LAudio <> nil) and MediaDurationOk(LAudio.duration) then
     begin
       LPos := (StrToFloatDef(InputEl('np-seek').value, 0) / 1000.0) * LAudio.duration;
+      if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LPos);
+    end
+    else if TrackDurationSeconds(FindJobById(FResultJobId)) > 0 then
+    begin
+      // Not loaded yet: preview the target time against the known track length
+      LPos := (StrToFloatDef(InputEl('np-seek').value, 0) / 1000.0) * TrackDurationSeconds(FindJobById(FResultJobId));
       if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LPos);
     end;
   end);
   Listen(El('np-seek'), 'change', procedure(AE: TJSEvent)
   var
     LAudio: TJSHTMLAudioElement;
+    LFrac: Double;
   begin
     LAudio := AudioEl('learn-result-audio');
-    if (LAudio <> nil) and (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
-      LAudio.currentTime := (StrToFloatDef(InputEl('np-seek').value, 0) / 1000.0) * LAudio.duration;
+    LFrac := Max(0.0, Min(1.0, StrToFloatDef(InputEl('np-seek').value, 0) / 1000.0));
+    if (LAudio <> nil) and (LAudio.src <> '') and MediaDurationOk(LAudio.duration) then
+    begin
+      try
+        LAudio.currentTime := LFrac * LAudio.duration;
+      except
+      end;
+    end
+    else if (LAudio <> nil) and (FResultJobId <> '') then
+    begin
+      { Seek before Play (or while the stream connects): remember the target,
+        start loading, and jump there as soon as metadata arrives. }
+      FPendingSeekFrac := LFrac;
+      if (LAudio.src = '') or (LAudio.error <> nil) then
+        ToggleNowPlayingPlay;
+    end;
     FIsSeeking := False;
   end);
 
   Listen(El('learn-result-audio'), 'play', procedure(AE: TJSEvent) begin PauseSlicerAuditionIfPlaying; SyncPlayingUI; end);
   Listen(El('learn-result-audio'), 'pause', procedure(AE: TJSEvent) begin SyncPlayingUI; end);
+  Listen(El('learn-result-audio'), 'waiting', procedure(AE: TJSEvent) begin SyncPlayingUI; end);
+  Listen(El('learn-result-audio'), 'playing', procedure(AE: TJSEvent) begin SyncPlayingUI; end);
+  Listen(El('learn-result-audio'), 'canplay', procedure(AE: TJSEvent) begin SyncPlayingUI; end);
+  Listen(El('learn-result-audio'), 'error', procedure(AE: TJSEvent)
+  var
+    LAudio: TJSHTMLAudioElement;
+  begin
+    LAudio := AudioEl('learn-result-audio');
+    if (LAudio = nil) or (LAudio.src = '') then Exit;
+    LAudio.pause;
+    SyncPlayingUI;
+    ShowToast('Couldn''t load this track''s audio (the render may be missing or the server busy). Press Play to retry.', True);
+  end);
   Listen(El('learn-result-audio'), 'loadedmetadata', procedure(AE: TJSEvent)
   var
     LAudio: TJSHTMLAudioElement;
   begin
     LAudio := AudioEl('learn-result-audio');
-    if (LAudio <> nil) and (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
+    if (LAudio <> nil) and MediaDurationOk(LAudio.duration) then
     begin
+      if FPendingSeekFrac >= 0 then
+      begin
+        try
+          LAudio.currentTime := FPendingSeekFrac * LAudio.duration;
+        except
+        end;
+        FPendingSeekFrac := -1;
+      end;
       if El('np-time-dur') <> nil then El('np-time-dur').textContent := FormatClock(LAudio.duration);
       if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LAudio.currentTime);
       if InputEl('np-seek') <> nil then InputEl('np-seek').value := IntToStr(Round((LAudio.currentTime / LAudio.duration) * 1000.0));
@@ -9336,9 +9909,9 @@ begin
   begin
     LAudio := AudioEl('learn-result-audio');
     if (LAudio = nil) or FIsSeeking then Exit;
-    if (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
+    if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LAudio.currentTime);
+    if MediaDurationOk(LAudio.duration) then
     begin
-      if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LAudio.currentTime);
       if El('np-time-dur') <> nil then El('np-time-dur').textContent := FormatClock(LAudio.duration);
       if InputEl('np-seek') <> nil then
         InputEl('np-seek').value := IntToStr(Round(Max(0.0, Min(1.0, LAudio.currentTime / LAudio.duration)) * 1000.0));
@@ -9364,7 +9937,7 @@ begin
   begin
     FSlicerSeeking := True;
     LAudio := AudioEl('slicer-audio');
-    if (LAudio <> nil) and (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
+    if (LAudio <> nil) and MediaDurationOk(LAudio.duration) then
     begin
       LPos := (StrToFloatDef(InputEl('slicer-audition-seek').value, 0) / 1000.0) * LAudio.duration;
       if El('slicer-audition-clock') <> nil then
@@ -9376,15 +9949,128 @@ begin
     LAudio: TJSHTMLAudioElement;
   begin
     LAudio := AudioEl('slicer-audio');
-    if (LAudio <> nil) and (LAudio.duration > 0) and (not IsNaN(LAudio.duration)) then
-      LAudio.currentTime := (StrToFloatDef(InputEl('slicer-audition-seek').value, 0) / 1000.0) * LAudio.duration;
+    if (LAudio <> nil) and MediaDurationOk(LAudio.duration) then
+    begin
+      try
+        LAudio.currentTime := (StrToFloatDef(InputEl('slicer-audition-seek').value, 0) / 1000.0) * LAudio.duration;
+      except
+      end;
+      // Seeking after Stop turns it into a resumable pause at the new position
+      FSlicerStopped := False;
+    end;
     FSlicerSeeking := False;
+    SyncSlicerAuditionUI;
   end);
-  Listen(El('slicer-audio'), 'play', procedure(AE: TJSEvent) begin PauseStagePlaybackIfPlaying; SyncSlicerAuditionUI; end);
+  Listen(El('slicer-audio'), 'play', procedure(AE: TJSEvent)
+  begin
+    FSlicerStopped := False;
+    PauseStagePlaybackIfPlaying;
+    SyncSlicerAuditionUI;
+  end);
   Listen(El('slicer-audio'), 'pause', procedure(AE: TJSEvent) begin SyncSlicerAuditionUI; end);
   Listen(El('slicer-audio'), 'ended', procedure(AE: TJSEvent) begin SyncSlicerAuditionUI; end);
   Listen(El('slicer-audio'), 'loadedmetadata', procedure(AE: TJSEvent) begin SyncSlicerAuditionUI; end);
   Listen(El('slicer-audio'), 'timeupdate', procedure(AE: TJSEvent) begin SyncSlicerAuditionUI; end);
+  Listen(El('slicer-audio'), 'waiting', procedure(AE: TJSEvent) begin SyncSlicerAuditionUI; end);
+  Listen(El('slicer-audio'), 'playing', procedure(AE: TJSEvent) begin SyncSlicerAuditionUI; end);
+  Listen(El('slicer-audio'), 'canplay', procedure(AE: TJSEvent) begin SyncSlicerAuditionUI; end);
+  Listen(El('slicer-audio'), 'error', procedure(AE: TJSEvent)
+  var
+    LAudio: TJSHTMLAudioElement;
+  begin
+    LAudio := AudioEl('slicer-audio');
+    if (LAudio = nil) or (LAudio.src = '') then Exit;
+    FSlicerLoadError := True;
+    LAudio.pause;
+    SyncSlicerAuditionUI;
+    ShowToast('Couldn''t stream this audio (source file moved or server busy). Press Play to retry, or Refresh the library.', True);
+  end);
+
+  { Global mutual exclusion: whichever <audio>/<video> starts playing, every other
+    media element pauses, so two tracks can never talk over each other. }
+  LPlayGuard := procedure(AE: TJSEvent)
+  var
+    LMedia: TJSNodeList;
+    K: Integer;
+    LM: TJSHTMLMediaElement;
+  begin
+    LMedia := document.querySelectorAll('audio, video');
+    for K := 0 to LMedia.length - 1 do
+    begin
+      LM := TJSHTMLMediaElement(LMedia.item(K));
+      if (TJSElement(LM) <> TJSElement(AE.target)) and (not LM.paused) then
+        LM.pause;
+    end;
+  end;
+  document.addEventListener('play', JSValue(LPlayGuard), True);
+
+  // Close the Clip Slicer (stops its audition) to return focus to Source Media
+  Listen(El('btn-slicer-close'), 'click', procedure(AE: TJSEvent) begin CloseSlicer; end);
+
+  // Mobile Stage: collapse Fit / Date filter rows behind one "Filters" pill
+  Listen(El('btn-player-filters-toggle'), 'click', procedure(AE: TJSEvent)
+  var
+    LBar: TJSElement;
+  begin
+    LBar := El('player-filter-bar');
+    if LBar = nil then Exit;
+    if LBar.classList.contains('filters-open') then
+    begin
+      LBar.classList.remove('filters-open');
+      El('btn-player-filters-toggle').setAttribute('aria-expanded', 'false');
+    end
+    else
+    begin
+      LBar.classList.add('filters-open');
+      El('btn-player-filters-toggle').setAttribute('aria-expanded', 'true');
+    end;
+  end);
+
+  // Quick Learn settings chip: always shows the length/seed/palette it will use
+  Listen(El('btn-slicer-learn-settings'), 'click', procedure(AE: TJSEvent)
+  begin
+    GoMainTab('synth');
+    SwitchSynthSub('bulk');
+    if El('learn-duration') <> nil then TJSHTMLElement(El('learn-duration')).focus;
+  end);
+  Listen(El('learn-duration'), 'change', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
+  Listen(El('learn-duration-custom'), 'input', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
+  Listen(El('bulk-seed'), 'input', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
+  Listen(El('learn-sound-palette'), 'change', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
+  SyncQuickLearnChip;
+
+  { Spacebar = Play/Pause for whatever is audible (or the visible tab's player)
+    whenever focus isn't in a text field, select or button. }
+  Listen(document, 'keydown', procedure(AE: TJSEvent)
+  var
+    LTag: String;
+    LTarget: TJSElement;
+    LSl, LRes: TJSHTMLAudioElement;
+  begin
+    if TJSKeyboardEvent(AE).key <> ' ' then Exit;
+    LTarget := TJSElement(AE.target);
+    if LTarget <> nil then
+    begin
+      LTag := UpperCase(LTarget.tagName);
+      if (LTag = 'INPUT') or (LTag = 'TEXTAREA') or (LTag = 'SELECT') or (LTag = 'BUTTON') or
+         (LTag = 'A') or (LTarget.getAttribute('contenteditable') = 'true') or
+         (LTarget.getAttribute('role') = 'button') or (LTarget.getAttribute('role') = 'slider') then Exit;
+    end;
+    if (El('confirm-modal') <> nil) and not El('confirm-modal').hasAttribute('hidden') then Exit;
+    if (El('upload-modal') <> nil) and not El('upload-modal').hasAttribute('hidden') then Exit;
+    AE.preventDefault;
+    LSl := AudioEl('slicer-audio');
+    LRes := AudioEl('learn-result-audio');
+    if (LSl <> nil) and (not LSl.paused) and (not LSl.ended) then
+      LSl.pause
+    else if (LRes <> nil) and (not LRes.paused) and (not LRes.ended) then
+      LRes.pause
+    else if (El('tab-library') <> nil) and (not El('tab-library').hasAttribute('hidden')) and
+            (FSlicerEntry <> nil) then
+      ToggleAuditionSlicer(-1)
+    else if FResultJobId <> '' then
+      ToggleNowPlayingPlay;
+  end);
 
   // Escape closes modals, context popover, or hides the Studio Tools drawer cleanly
   Listen(document, 'keydown', procedure(AE: TJSEvent)
@@ -9669,6 +10355,9 @@ begin
     Listen(TJSElement(LNodes.item(I)), 'click', procedure(AE: TJSEvent)
     begin
       SetFitDraft(TJSElement(AE.currentTarget).getAttribute('data-fit'));
+      // One tap rates the track: save immediately (style tag / note still editable)
+      if FResultJobId <> '' then
+        SaveJobFitMeta;
     end);
   Listen(El('btn-save-fit-meta'), 'click', procedure(AE: TJSEvent) begin SaveJobFitMeta; end);
 

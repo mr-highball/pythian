@@ -956,7 +956,12 @@ begin
   LPass1 := nil;
   for LAttempt := 0 to 7 do
   begin
-    LGraph := BuildGraph(Result.Seed + Cardinal(LAttempt * 7919),
+    LGraph := BuildGraph(
+      {$IFDEF PAS2JS}
+      Cardinal((Int64(Result.Seed) + Int64(LAttempt) * 7919) mod Int64(4294967296)),
+      {$ELSE}
+      Cardinal((QWord(Result.Seed) + QWord(Cardinal(LAttempt)) * 7919) and $FFFFFFFF),
+      {$ENDIF}
       (LAttempt < 3) and (Length(APins) = 0) and (not LUseCorpus), LAttempt >= 4);
     try
       if LGraph.TrySolve(LOpts, LReport) then

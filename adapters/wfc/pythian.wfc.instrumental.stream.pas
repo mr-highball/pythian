@@ -343,6 +343,31 @@ type
       const AOwner: TInstrumentalMusicStream);
   end;
 
+function Mul32Wrap(const A, B: Cardinal): Cardinal; inline;
+{$IFDEF PAS2JS}
+var
+  ALo, AHi, BLo, BHi, LLow, LMid: Double;
+begin
+  ALo := A and $FFFF;
+  AHi := (A shr 16) and $FFFF;
+  BLo := B and $FFFF;
+  BHi := (B shr 16) and $FFFF;
+  LLow := ALo * BLo;
+  LMid := (ALo * BHi) + (AHi * BLo);
+  LLow := LLow + (LMid - Trunc(LMid / 65536.0) * 65536.0) * 65536.0;
+  Result := Cardinal(Trunc(LLow - Trunc(LLow / 4294967296.0) * 4294967296.0));
+end;
+{$ELSE}
+begin
+  Result := Cardinal((QWord(A) * QWord(B)) and $FFFFFFFF);
+end;
+{$ENDIF}
+
+function HashMix32(const AValue: Cardinal): Cardinal; inline;
+begin
+  Result := Mul32Wrap(AValue xor (AValue shr 13), 1274126177);
+end;
+
 constructor TInstrumentalDensityProfile.Create(const AModel: TWfcSequenceModel;
   const AKind: TInstrumentalDensityKind; const AParts: Integer);
 begin
@@ -816,7 +841,7 @@ begin
   LStartBar := Int64(LChapterIdx) * FProdChapterLen;
   LRemaining := Max(Int64(1), FProdTotalBars - LStartBar);
   LChapterBars := Integer(Min(Int64(FProdChapterLen), LRemaining));
-  LChapterSeed := FOptions.Seed xor Cardinal(LChapterIdx * $9E3779B1);
+  LChapterSeed := FOptions.Seed xor Mul32Wrap(Cardinal(LChapterIdx), $9E3779B1);
 
   { Build chapter-relative pins, preserving smooth musical arc seam continuity
     across hot-loaded 64-bar WFC chapters for multi-hour streaming tracks. }
@@ -1786,7 +1811,7 @@ begin
       if LAttempt = 0 then
         LTrySeed := LBaseSeed
       else
-        LTrySeed := LBaseSeed xor Cardinal(Cardinal(LAttempt) * Cardinal($9E3779B9));
+        LTrySeed := LBaseSeed xor Mul32Wrap(Cardinal(LAttempt), $9E3779B9);
       FSoftNudgeRelaxed := (LAttempt >= 8);
       FDaCapoRelaxed := (LAttempt >= 12);
       LGraph := BuildWfcMusicVoicesSegmentGraph(FConfig, APlanningCells, LTrySeed, LBounds);
@@ -2721,8 +2746,8 @@ var
     LSum := 0.0;
     for M := 0 to LCount - 1 do
       LSum := LSum + Max(0.01, FOptions.LearnedMotifs.Motifs[M].Weight);
-    LH := (Cardinal(FOptions.Seed) xor Cardinal((APhrase + 1) * 2654435761) xor Cardinal($3C6EF372));
-    LH := (LH xor (LH shr 13)) * 1274126177;
+    LH := Cardinal(FOptions.Seed) xor Mul32Wrap(Cardinal(APhrase + 1), 2654435761) xor Cardinal($3C6EF372);
+    LH := HashMix32(LH);
     LU := ((LH shr 8) mod 10000) / 10000.0 * LSum;
     LAcc := 0.0;
     Result := LCount - 1;
@@ -3290,8 +3315,10 @@ begin
         LRawVel := LFrame[LDrumBase + I].Tones[0].Velocity;
         if (I = 2) and (LRawVel >= 115) then
           Continue;
-        LHash := (Cardinal(FOptions.Seed) xor Cardinal(LAbsCell * 2654435761) xor Cardinal((I + 1) * 4099));
-        LHash := (LHash xor (LHash shr 13)) * 1274126177;
+        LHash := Cardinal(FOptions.Seed) xor
+          Mul32Wrap(Cardinal(QWord(LAbsCell) and $FFFFFFFF), 2654435761) xor
+          Mul32Wrap(Cardinal(I + 1), 4099);
+        LHash := HashMix32(LHash);
         LHumOffset := Integer((LHash shr 16) mod 11) - 5;
         LVel := (LRawVel * LBarPlan.DynamicPercent) div 100 + LHumOffset;
         if (I = 1) and (LRawVel <= 64) then
@@ -3310,8 +3337,10 @@ begin
       { Preserve intentional rock crash cymbal hits (>= 120) so they trigger full crash wash }
       if (I = 2) and (LFrame[LDrumBase + I].Tones[0].Velocity >= 120) then
         Continue;
-      LHash := (Cardinal(FOptions.Seed) xor Cardinal(LAbsCell * 2654435761) xor Cardinal((I + 1) * 4099));
-      LHash := (LHash xor (LHash shr 13)) * 1274126177;
+      LHash := Cardinal(FOptions.Seed) xor
+        Mul32Wrap(Cardinal(QWord(LAbsCell) and $FFFFFFFF), 2654435761) xor
+        Mul32Wrap(Cardinal(I + 1), 4099);
+      LHash := HashMix32(LHash);
       LHumOffset := Integer((LHash shr 16) mod 13) - 6; // -6..+6 deterministic humanize
       if (I = 0) and ((LStepInBar = 0) or (LStepInBar = 4)) then Inc(LHumOffset, 5);
       if (I = 1) and ((LStepInBar = 2) or (LStepInBar = 6) or ((LBarPlan.GuitarStyle = pgsHalfTimeHeavy) and (LStepInBar = 4))) then Inc(LHumOffset, 6);
@@ -3351,8 +3380,8 @@ begin
           3-to-5 note statements with deliberate whole-step string bends (vel >= 116),
           delayed-onset vibrato bloom on sustained notes, liquid 16th blues pickup bursts,
           and generous breathing air so chords, bass & drums shine through! }
-        LHash := (Cardinal(FOptions.Seed) xor Cardinal((LPhraseIdx + 1) * 2654435761));
-        LHash := (LHash xor (LHash shr 13)) * 1274126177;
+        LHash := Cardinal(FOptions.Seed) xor Mul32Wrap(Cardinal(LPhraseIdx + 1), 2654435761);
+        LHash := HashMix32(LHash);
         LSoloVar := Integer((LHash shr 16) mod 3);
 
         case LStepInPhrase of
@@ -3437,8 +3466,8 @@ begin
           Deterministic phrase-level motif variation across a 2-bar (16-step) arc
           combining whole-step vocal string bends, crisp 16th-note pentatonic flurries
           (kept <= 104 vel for razor-clean intonation), and natural breathing rests! }
-        LHash := (Cardinal(FOptions.Seed) xor Cardinal((LPhraseIdx + 1) * 2654435761));
-        LHash := (LHash xor (LHash shr 13)) * 1274126177;
+        LHash := Cardinal(FOptions.Seed) xor Mul32Wrap(Cardinal(LPhraseIdx + 1), 2654435761);
+        LHash := HashMix32(LHash);
         LSoloVar := Integer((LHash shr 16) mod 3); // 0, 1 or 2 lick variation per solo phrase
 
         case LStepInPhrase of

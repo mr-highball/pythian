@@ -152,7 +152,7 @@ begin
       (LDefinition.Instrumental.SampleRate <> StudioInstrumentalRate) or
       (Length(LDefinition.Instrumental.Instruments) <> 3) or
       (Length(LDefinition.Instrumental.Percussion) <> 3) then
-      raise EAudio.Create('This saved style needs the Studio three-voice/three-drum layout at24kHz');
+      raise EAudio.Create('This saved style needs the Studio three-voice/three-drum layout at 24 kHz');
     LSource.Integers['provider_count'] := Length(LDefinition.Providers);
     LSource.Integers['source_count'] := Length(LDefinition.Sources);
     LSource.Integers['contribution_count'] := Length(LDefinition.Runs);

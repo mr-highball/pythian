@@ -154,6 +154,26 @@ const
     'd_micro_dust'     // Detail 6
   );
 
+function Mul32Wrap(const A, B: Cardinal): Cardinal; inline;
+{$IFDEF PAS2JS}
+var
+  ALo, AHi, BLo, BHi, LLow, LMid: Double;
+begin
+  ALo := A and $FFFF;
+  AHi := (A shr 16) and $FFFF;
+  BLo := B and $FFFF;
+  BHi := (B shr 16) and $FFFF;
+  LLow := ALo * BLo;
+  LMid := (ALo * BHi) + (AHi * BLo);
+  LLow := LLow + (LMid - Trunc(LMid / 65536.0) * 65536.0) * 65536.0;
+  Result := Cardinal(Trunc(LLow - Trunc(LLow / 4294967296.0) * 4294967296.0));
+end;
+{$ELSE}
+begin
+  Result := Cardinal((QWord(A) * QWord(B)) and $FFFFFFFF);
+end;
+{$ENDIF}
+
 function HashKey32(const AStr: String): Cardinal;
 var
   I: Integer;
@@ -163,8 +183,7 @@ begin
   Result := 2166136261;
   for I := 1 to Length(S) do
   begin
-    Result := (Result xor Cardinal(Ord(S[I]))) * 16777619;
-    Result := Result and $7FFFFFFF;
+    Result := Mul32Wrap(Result xor Cardinal(Ord(S[I])), 16777619) and $7FFFFFFF;
   end;
 end;
 
@@ -172,8 +191,8 @@ function MixHash(const ASeed, AIndex: Cardinal): Cardinal;
 var
   X: Cardinal;
 begin
-  X := (ASeed xor (AIndex * 2654435761)) and $7FFFFFFF;
-  X := ((X xor (X shr 13)) * 1274126177) and $7FFFFFFF;
+  X := (ASeed xor Mul32Wrap(AIndex, 2654435761)) and $7FFFFFFF;
+  X := Mul32Wrap(X xor (X shr 13), 1274126177) and $7FFFFFFF;
   Result := (X xor (X shr 16)) and $7FFFFFFF;
 end;
 
@@ -220,7 +239,7 @@ var
   LPick: Cardinal;
 begin
   if AConfig.Variant > 0 then
-    Exit(Integer((AHash + Cardinal(AConfig.Variant) * 7) mod CPaletteCount));
+    Exit(Integer(((AHash mod CPaletteCount) + (Cardinal(AConfig.Variant) mod CPaletteCount) * 7) mod CPaletteCount));
 
   LHint := LowerCase(Trim(AConfig.GenreHint + ' ' + AConfig.SeedKey));
   LPick := MixHash(AHash, 17);

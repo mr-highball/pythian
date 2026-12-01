@@ -139,6 +139,26 @@ const
     'cd_tacet', 'cd_sparse_sing', 'cd_lyrical_hook', 'cd_driving_peak'
   );
 
+function Mul32Wrap(const A, B: Cardinal): Cardinal; inline;
+{$IFDEF PAS2JS}
+var
+  ALo, AHi, BLo, BHi, LLow, LMid: Double;
+begin
+  ALo := A and $FFFF;
+  AHi := (A shr 16) and $FFFF;
+  BLo := B and $FFFF;
+  BHi := (B shr 16) and $FFFF;
+  LLow := ALo * BLo;
+  LMid := (ALo * BHi) + (AHi * BLo);
+  LLow := LLow + (LMid - Trunc(LMid / 65536.0) * 65536.0) * 65536.0;
+  Result := Cardinal(Trunc(LLow - Trunc(LLow / 4294967296.0) * 4294967296.0));
+end;
+{$ELSE}
+begin
+  Result := Cardinal((QWord(A) * QWord(B)) and $FFFFFFFF);
+end;
+{$ENDIF}
+
 function DefaultPhraseGraphOptions(const ABarCount: Integer; const ASeed: Cardinal;
   const AProfile: TAcousticProfile;
   const AProductionPlan: TProductionPlan): TPhraseGraphOptions;
@@ -433,7 +453,7 @@ begin
 
   for LAttempt := 0 to 7 do
   begin
-    LTrySeed := TGraphSeed(Max(1, Integer((Result.Seed xor (Cardinal(LAttempt) * Cardinal(2654435761))) and $7FFFFFFF)));
+    LTrySeed := TGraphSeed(Max(1, Integer((Result.Seed xor Mul32Wrap(Cardinal(LAttempt), 2654435761)) and $7FFFFFFF)));
     LGraph := TGraph.Create;
     try
       LGraph.Seed := LTrySeed;

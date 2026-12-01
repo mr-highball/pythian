@@ -279,6 +279,7 @@ begin
     end;
   end;
   Drain;
+  ReleaseStudioWorker(FOwner.FCatalogRoot, FIsStream);
   LState := ReadStudioJob(FOwner.FCatalogRoot, FJobId);
   try
     if (LState.Strings['status'] = 'running') or (LState.Strings['status'] = 'queued') then
@@ -294,7 +295,6 @@ begin
   finally
     LState.Free;
   end;
-  ReleaseStudioWorker(FOwner.FCatalogRoot, FIsStream);
   FreeAndNil(FLog);
   FreeAndNil(FProcess);
   FJobId := '';
@@ -305,13 +305,17 @@ var
   LJobs: TJSONObject;
   LRow: TJSONObject;
   LIndex: Integer;
+  LFailDetail: String;
 begin
   if FProcess <> nil then
   begin
     Drain;
     if not FProcess.Running then
     begin
-      StopChild('worker_exit', 'Native worker stopped without a completed receipt');
+      LFailDetail := ReadStudioJobFailureDetail(FOwner.FCatalogRoot, FJobId);
+      if LFailDetail = '' then
+        LFailDetail := 'Native worker stopped without a completed receipt';
+      StopChild('worker_exit', LFailDetail);
       Exit;
     end;
     if GetTickCount64 - FStarted > QWord(FMaximumSeconds) * 1000 then
