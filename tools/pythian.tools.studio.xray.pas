@@ -78,7 +78,7 @@ uses
   pythian.tools.studio.decisions;
 
 const
-  CMaxPreviewCells = 128;
+  CMaxPreviewCells = 512;
 
 function FormatSliceTime(const ASec: Int64): String;
 var

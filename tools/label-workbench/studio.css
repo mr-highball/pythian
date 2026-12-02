@@ -4520,3 +4520,290 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   .player-filters-toggle { display: inline-flex; justify-content: center; }
   .player-topbar-actions { grid-template-columns: minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1fr); }
 }
+
+/* ===================== v17 Interactive 3D Multi-Graph Voxel Stage ===================== */
+.voxel-stage-wrap {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+  border-color: rgba(34, 211, 238, 0.34);
+  background: #060911;
+  min-height: 540px;
+  height: 68vh;
+  max-height: 740px;
+}
+.voxel-lattice-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.voxel-lattice-canvas:active { cursor: grabbing; }
+
+.voxel-hud-top {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 4;
+}
+.voxel-hud-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  pointer-events: auto;
+}
+.voxel-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(9, 14, 26, 0.78);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+.voxel-pill:hover {
+  border-color: var(--cyan);
+  color: var(--text);
+}
+.voxel-pill.active {
+  border-color: rgba(34, 211, 238, 0.65);
+  background: rgba(14, 116, 144, 0.28);
+  color: #ecfeff;
+}
+.voxel-live-pill {
+  cursor: default;
+  border-color: rgba(167, 139, 250, 0.45);
+  color: #ddd6fe;
+}
+.voxel-live-pill:hover {
+  border-color: rgba(167, 139, 250, 0.45);
+  color: #ddd6fe;
+}
+
+.voxel-popover {
+  position: absolute;
+  top: 56px;
+  left: 14px;
+  width: min(272px, calc(100% - 24px));
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(34, 211, 238, 0.55);
+  background: rgba(10, 16, 29, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  z-index: 8;
+  box-sizing: border-box;
+}
+.voxel-pop-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+.voxel-pop-head strong {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--text);
+}
+.voxel-pop-sub {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--cyan);
+  margin-top: 2px;
+}
+.voxel-pop-close {
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.8);
+  color: var(--muted);
+  border-radius: 6px;
+  width: 26px;
+  height: 26px;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.voxel-pop-close:hover { color: var(--text); border-color: var(--cyan); }
+.voxel-pop-detail {
+  margin-top: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.voxel-pop-actions {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.voxel-pop-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hi);
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.voxel-pop-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+.voxel-pop-btn.is-pinned {
+  border-color: var(--cyan);
+  background: rgba(34, 211, 238, 0.22);
+  color: #ecfeff;
+}
+.voxel-pop-btn.is-accent {
+  border-color: rgba(52, 211, 153, 0.6);
+  background: rgba(16, 185, 129, 0.18);
+  color: #a7f3d0;
+}
+
+.voxel-resolve-bar {
+  position: absolute;
+  right: 10px;
+  bottom: 62px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px 5px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 211, 238, 0.55);
+  background: rgba(9, 14, 26, 0.88);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  z-index: 6;
+}
+.voxel-pins-count {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--cyan);
+}
+
+.voxel-hud-bottom {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(9, 14, 26, 0.82);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  z-index: 5;
+}
+.voxel-step-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.voxel-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  height: 32px;
+  padding: 0 7px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.85);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.voxel-step-btn:hover { border-color: var(--cyan); color: var(--cyan); }
+.voxel-step-btn.is-play {
+  min-width: 36px;
+  border-color: rgba(34, 211, 238, 0.65);
+  background: var(--cyan);
+  color: #061018;
+}
+.voxel-scrub {
+  flex: 1 1 80px;
+  min-width: 60px;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+.voxel-step-readout {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .voxel-stage-wrap {
+    min-height: 450px;
+    height: 62vh;
+    max-height: 580px;
+  }
+  .voxel-hud-top {
+    top: 8px;
+    left: 8px;
+    right: 8px;
+    gap: 5px;
+  }
+  .voxel-pill {
+    min-height: 26px;
+    padding: 2px 7px;
+    font-size: 10px;
+  }
+  .voxel-hud-bottom {
+    left: 8px;
+    right: 8px;
+    bottom: 8px;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+  .voxel-step-btn {
+    min-width: 34px;
+    height: 34px;
+  }
+  .voxel-scrub {
+    order: 3;
+    flex: 1 1 100%;
+  }
+  .voxel-step-readout {
+    margin-left: auto;
+  }
+  .voxel-resolve-bar {
+    bottom: 98px;
+    right: 8px;
+  }
+}

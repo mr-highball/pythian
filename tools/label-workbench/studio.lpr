@@ -1598,6 +1598,7 @@ var
   LEvents: TJSArray;
 begin
   LBox := El('native-verify-box');
+  if LBox = nil then Exit;
   if not FServerOnline then
   begin
     LBox.removeAttribute('hidden');

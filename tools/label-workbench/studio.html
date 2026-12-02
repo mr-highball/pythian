@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=16">
+  <link rel="stylesheet" href="studio.css?v=17">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -903,62 +903,63 @@ SOFTWARE.
           </div>
         </div>
 
-        <!-- GRAPH PANEL B: LIVE 3D LATTICE LAB (wfc_inspect + Parity) -->
+        <!-- GRAPH PANEL B: INTERACTIVE 3D MULTI-GRAPH VOXEL STAGE -->
         <div id="graph-lattice-panel" class="stage-panel" hidden>
-          <div class="card slicer-card">
-            <div class="card-head">
-              <div>
-                <h2>Executed 3D WFC Topology (wfc_inspect)</h2>
-                <p class="muted">Real dimensions, semantic axes, per-axis wrap modes, and pass dependencies directly from WFC proper.</p>
+          <div id="voxel-stage-wrap" class="voxel-stage-wrap card">
+            <canvas id="voxel-lattice-canvas" class="voxel-lattice-canvas" aria-label="Interactive 3D Multi-Graph Voxel Lattice"></canvas>
+
+            <!-- Floating Top HUD: Stratum Toggles (left) + Live Playhead / Drag-Orbit Mode (right) -->
+            <div class="voxel-hud-top">
+              <div class="voxel-hud-group" role="group" aria-label="3D graph strata">
+                <button id="btn-vox-g1" type="button" class="voxel-pill active" title="Toggle Graph 1 Notes &amp; Drums">G1 Notes</button>
+                <button id="btn-vox-g2" type="button" class="voxel-pill active" title="Toggle Graph 2 Arc, Texture &amp; Feel Floor">G2 Arc/Feel</button>
+                <button id="btn-vox-g3" type="button" class="voxel-pill active" title="Toggle Graph 3 Phrase Canopy">G3 Phrase</button>
+                <button id="btn-vox-explode" type="button" class="voxel-pill" title="Explode vertical graph strata">Explode</button>
               </div>
-              <div class="graph-actions">
-                <button id="btn-native-solve" type="button" class="btn">
-                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg> Verify Native Parity
-                </button>
-                <button id="btn-clear-locks" type="button" class="btn">Clear Locks</button>
-                <button id="btn-graph-solve" type="button" class="btn btn-accent">
-                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> Re-Solve
-                </button>
+              <div class="voxel-hud-group">
+                <span id="voxel-live-badge" class="voxel-pill voxel-live-pill">Bar 1 · — BPM</span>
+                <button id="btn-vox-mode" type="button" class="voxel-pill active" title="Switch 1-finger drag between Timeline Drag and 3D Orbit">Drag</button>
+                <button id="btn-vox-follow" type="button" class="voxel-pill active" title="Auto-follow playhead during playback">Follow</button>
+                <button id="btn-vox-reset" type="button" class="voxel-pill" title="Reset 3D camera angle (or double-tap canvas)">Reset</button>
               </div>
             </div>
-            <div id="topology-cards" class="topology-cards"></div>
-            <div id="native-status" class="native-status" style="margin-top:10px">Checking native server session…</div>
-            <div id="native-verify-box" class="native-verify" hidden></div>
-          </div>
 
-          <div class="graph-split">
-            <div class="card lattice-card">
-              <div class="card-head">
+            <!-- Floating Context Popover (anchored directly to tapped 3D voxel!) -->
+            <div id="voxel-popover" class="voxel-popover" hidden>
+              <div class="voxel-pop-head">
                 <div>
-                  <h2>3D Lattice Slice Matrix (X = Step × Y = Role)</h2>
-                  <p class="muted">Select any Z dimension plane or Pass 0 harmony rail. Click any cell to pin constraints.</p>
+                  <strong id="voxel-pop-title">Bar 1</strong>
+                  <div id="voxel-pop-sub" class="voxel-pop-sub">pulse · steady</div>
                 </div>
-                <div class="z-switcher" role="group" aria-label="Lattice slice">
-                  <button type="button" class="z-btn active" data-slice="z0">Z=0 Gesture</button>
-                  <button type="button" class="z-btn" data-slice="z1">Z=1 Expression</button>
-                  <button type="button" class="z-btn" data-slice="z2">Z=2 Space/FX</button>
-                  <button type="button" class="z-btn" data-slice="p0">Pass 0 Harmony</button>
-                </div>
+                <button id="btn-vox-pop-close" type="button" class="voxel-pop-close" aria-label="Close voxel inspector">×</button>
               </div>
-              <div id="lattice-grid" class="lattice-grid"></div>
+              <div id="voxel-pop-detail" class="voxel-pop-detail"></div>
+              <div id="voxel-pop-actions" class="voxel-pop-actions"></div>
             </div>
 
-            <aside class="card inspector-card">
-              <div class="card-head">
-                <h2>Cell Inspector &amp; Constraint Pin</h2>
-                <span id="cell-coord-badge" class="badge">Select a cell</span>
+            <!-- Floating Pending Pins Bar (appears only when 1+ voxels are pinned) -->
+            <div id="voxel-resolve-bar" class="voxel-resolve-bar" hidden>
+              <span id="voxel-pins-count" class="voxel-pins-count">0 pins</span>
+              <button id="btn-vox-resolve" type="button" class="btn btn-primary btn-sm">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> Re-Solve
+              </button>
+              <button id="btn-vox-clear-pins" type="button" class="btn btn-sm">Clear</button>
+            </div>
+
+            <!-- Floating Bottom Transport & Cell-Stepping Strip -->
+            <div class="voxel-hud-bottom">
+              <div class="voxel-step-controls" role="group" aria-label="Step playback across 3D voxels">
+                <button id="btn-vox-prev-bar" type="button" class="voxel-step-btn" title="Previous bar">|&lt;</button>
+                <button id="btn-vox-prev-step" type="button" class="voxel-step-btn" title="Previous eighth-note step">&lt;</button>
+                <button id="btn-vox-play" type="button" class="voxel-step-btn is-play" title="Play or pause song">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-play"/></svg>
+                </button>
+                <button id="btn-vox-next-step" type="button" class="voxel-step-btn" title="Next eighth-note step">&gt;</button>
+                <button id="btn-vox-next-bar" type="button" class="voxel-step-btn" title="Next bar">&gt;|</button>
               </div>
-              <div id="cell-detail" class="cell-detail">
-                <p class="muted">Click any cell in the 3D WFC matrix to inspect its coordinates, collapsed token, and domain.</p>
-              </div>
-              <div id="cell-tokens" class="token-palette"></div>
-              <div class="locks-section">
-                <h3>Active Cell Locks</h3>
-                <div id="locks-list" class="locks-list">
-                  <span class="muted">No locked cells — solver is unconstrained.</span>
-                </div>
-              </div>
-            </aside>
+              <input id="voxel-scrub" class="voxel-scrub" type="range" min="0" max="1000" value="0" aria-label="Scrub 3D timeline">
+              <span id="voxel-step-readout" class="voxel-step-readout">Step 1 · 00:00</span>
+            </div>
           </div>
         </div>
       </div>
@@ -1922,7 +1923,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=16"></script>
+  <script src="studio.js?v=17"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

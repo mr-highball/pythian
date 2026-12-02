@@ -32,7 +32,8 @@ interface
 uses
   JS,
   Web,
-  SysUtils;
+  SysUtils,
+  pythian.studio.voxel3d;
 
 type
   TLearnEventProc = reference to procedure(AE: TJSEvent);
@@ -146,6 +147,11 @@ type
 
     // Stage view mode ('learned' | 'xray' | 'sandbox')
     FStageMode: String;
+    FGraphMode: String; // 'xray' | 'lattice'
+    FVoxelStage: TStudioVoxelLattice3D;
+    FVoxelLoadedJobId: String;
+    FVoxelScrubbing: Boolean;
+    FLastTickMs: Double;
 
     // Styles tab bulk multi-source learning & authoring
     FBulkPickerSearch: String;
@@ -198,6 +204,11 @@ type
     procedure OpenSongXRay(const AJobId: String);
     procedure SyncXRaySongHeader;
     procedure SwitchGraphMode(const AMode: String);
+    procedure EnsureVoxelStage;
+    procedure SyncVoxelStageData(const AForceReload: Boolean = False);
+    procedure RenderVoxelPopover(const ASel: TVoxelSelection);
+    procedure HandleVoxelHud(const AHud: TVoxelHudSnapshot);
+    procedure HandleVoxelSeek(const ATimeSec: Double);
     procedure SwitchSynthSub(const ASub: String);
     procedure GoMainTab(const ATab: String);
     function ApiFetch(const AUrl, AMethod, ABody: String): TJSResponse; async;
@@ -1224,6 +1235,11 @@ begin
   FActiveXRayJobId := '';
   FXRayPendingId := '';
   FPendingSeekFrac := -1;
+  FGraphMode := 'xray';
+  FVoxelStage := nil;
+  FVoxelLoadedJobId := '';
+  FVoxelScrubbing := False;
+  FLastTickMs := 0.0;
 
   FSamplesSearch := '';
   FSamplesCollection := '';
@@ -1505,6 +1521,8 @@ begin
   LPlaying := (LAudio <> nil) and (not LAudio.paused) and (not LAudio.ended) and (LAudio.src <> '');
   if El('btn-xray-play') <> nil then
     El('btn-xray-play').innerHTML := IfThen(LPlaying, SvgIcon('pause') + ' Pause', SvgIcon('play') + ' Play');
+  if El('btn-vox-play') <> nil then
+    El('btn-vox-play').innerHTML := IfThen(LPlaying, SvgIcon('pause'), SvgIcon('play'));
 end;
 
 procedure TStudioLearnWorkbench.OpenSongXRay(const AJobId: String);
@@ -1536,6 +1554,7 @@ var
   I: Integer;
   LB, LP1, LP2: TJSElement;
 begin
+  FGraphMode := AMode;
   LNodes := document.querySelectorAll('[data-graph-mode]');
   for I := 0 to LNodes.length - 1 do
   begin
@@ -1557,12 +1576,229 @@ begin
   begin
     if LP1 <> nil then LP1.setAttribute('hidden', 'hidden');
     if LP2 <> nil then LP2.removeAttribute('hidden');
+    SyncVoxelStageData(False);
+    if FVoxelStage <> nil then
+      FVoxelStage.Render;
   end
   else
   begin
     if LP2 <> nil then LP2.setAttribute('hidden', 'hidden');
     if LP1 <> nil then LP1.removeAttribute('hidden');
   end;
+end;
+
+procedure TStudioLearnWorkbench.EnsureVoxelStage;
+var
+  LCanvas: TJSHTMLCanvasElement;
+begin
+  if FVoxelStage <> nil then Exit;
+  LCanvas := CanvasEl('voxel-lattice-canvas');
+  if LCanvas = nil then Exit;
+  FVoxelStage := TStudioVoxelLattice3D.Create(LCanvas);
+  FVoxelStage.OnSelect := @RenderVoxelPopover;
+  FVoxelStage.OnHud := @HandleVoxelHud;
+  FVoxelStage.OnSeek := @HandleVoxelSeek;
+end;
+
+procedure TStudioLearnWorkbench.SyncVoxelStageData(const AForceReload: Boolean);
+var
+  LJobId: String;
+  LAudio: TJSHTMLAudioElement;
+begin
+  EnsureVoxelStage;
+  if FVoxelStage = nil then Exit;
+  LJobId := JStr(FActiveXRay, 'job_id', '');
+  if AForceReload or (LJobId <> FVoxelLoadedJobId) then
+  begin
+    FVoxelLoadedJobId := LJobId;
+    FVoxelStage.LoadFromXRay(FActiveXRay, FActiveScore,
+      FMgBarArcPins, FMgBarTexPins, FMgBarFeelPins, FMgPhrasePins);
+    if El('voxel-popover') <> nil then El('voxel-popover').setAttribute('hidden', 'hidden');
+    LAudio := AudioEl('learn-result-audio');
+    if (LAudio <> nil) and (LAudio.currentTime > 0) then
+      FVoxelStage.UpdatePlayback(LAudio.currentTime, (not LAudio.paused) and (not LAudio.ended));
+  end
+  else
+    FVoxelStage.SyncPins(FActiveXRay, FMgBarArcPins, FMgBarTexPins, FMgBarFeelPins, FMgPhrasePins);
+  if FVoxelStage.Selected.Kind <> vkNone then
+    RenderVoxelPopover(FVoxelStage.Selected);
+end;
+
+procedure TStudioLearnWorkbench.RenderVoxelPopover(const ASel: TVoxelSelection);
+var
+  LPop, LWrap, LActs: TJSElement;
+  LBtn: TJSHTMLButtonElement;
+  LWRect: TJSDOMRect;
+  LLeft, LTop, LPopW, LPopH: Double;
+  LIdxCap, LPartCap: Integer;
+  LSeekSec: Double;
+  LKey, LArcPin, LTexPin, LFeelPin, LPhrPin: String;
+
+  function AddActionBtn(const ALabel, AClass: String; const AOnClick: TLearnEventProc): TJSHTMLButtonElement;
+  begin
+    Result := TJSHTMLButtonElement(document.createElement('button'));
+    Result.setAttribute('type', 'button');
+    Result.className := 'voxel-pop-btn' + IfThen(AClass <> '', ' ' + AClass, '');
+    Result.textContent := ALabel;
+    Listen(Result, 'click', AOnClick);
+    LActs.appendChild(Result);
+  end;
+
+begin
+  LPop := El('voxel-popover');
+  LActs := El('voxel-pop-actions');
+  if (LPop = nil) or (LActs = nil) then Exit;
+  if ASel.Kind = vkNone then
+  begin
+    LPop.setAttribute('hidden', 'hidden');
+    Exit;
+  end;
+
+  if El('voxel-pop-title') <> nil then El('voxel-pop-title').textContent := ASel.Title;
+  if El('voxel-pop-sub') <> nil then El('voxel-pop-sub').textContent := ASel.Subtitle;
+  if El('voxel-pop-detail') <> nil then El('voxel-pop-detail').textContent := ASel.Detail;
+  LActs.innerHTML := '';
+
+  LIdxCap := ASel.Index;
+  LPartCap := ASel.PartIndex;
+  LSeekSec := ASel.TimeSec;
+  LKey := IntToStr(ASel.Index);
+
+  case ASel.Kind of
+    vkProdBar:
+    begin
+      LArcPin := JStr(FMgBarArcPins, LKey, '');
+      LTexPin := JStr(FMgBarTexPins, LKey, '');
+      LFeelPin := JStr(FMgBarFeelPins, LKey, '');
+      AddActionBtn(
+        IfThen(LArcPin <> '', 'Arc: ' + StringReplace(LArcPin, 'arc_', '', []), 'Pin Arc'),
+        IfThen(LArcPin <> '', 'is-pinned', ''),
+        procedure(AE: TJSEvent) begin CycleBarArcPin(LIdxCap); end);
+      AddActionBtn(
+        IfThen(LTexPin <> '', 'Tex: ' + StringReplace(LTexPin, 'tex_', '', []), 'Pin Texture'),
+        IfThen(LTexPin <> '', 'is-pinned', ''),
+        procedure(AE: TJSEvent) begin CycleBarTexPin(LIdxCap); end);
+      AddActionBtn(
+        IfThen(LFeelPin <> '', 'Feel: ' + StringReplace(LFeelPin, 'feel_', '', []), 'Pin Feel'),
+        IfThen(LFeelPin <> '', 'is-pinned', ''),
+        procedure(AE: TJSEvent) begin CycleBarFeelPin(LIdxCap); end);
+      AddActionBtn('Seek Bar', 'is-accent',
+        procedure(AE: TJSEvent) begin HandleVoxelSeek(LSeekSec); end);
+    end;
+    vkPhrase:
+    begin
+      LPhrPin := JStr(FMgPhrasePins, LKey, '');
+      AddActionBtn(
+        IfThen(LPhrPin <> '', 'Role: ' + StringReplace(LPhrPin, 'phr_', '', []), 'Pin Phrase Role'),
+        IfThen(LPhrPin <> '', 'is-pinned', ''),
+        procedure(AE: TJSEvent) begin CyclePhraseRolePin(LIdxCap); end);
+      AddActionBtn('Seek Phrase', 'is-accent',
+        procedure(AE: TJSEvent) begin HandleVoxelSeek(LSeekSec); end);
+    end;
+    vkNote, vkDrum:
+    begin
+      AddActionBtn('Seek Step', 'is-accent',
+        procedure(AE: TJSEvent) begin HandleVoxelSeek(LSeekSec); end);
+      if (LPartCap >= 0) and (LPartCap <= 5) then
+        AddActionBtn(IfThen(FResultPart = LPartCap, 'Full Mix', 'Solo Stem'),
+          IfThen(FResultPart = LPartCap, 'is-pinned', ''),
+          procedure(AE: TJSEvent)
+          begin
+            if FResultPart = LPartCap then PlayResultPart(6, True)
+            else PlayResultPart(LPartCap, True);
+            RenderVoxelPopover(ASel);
+          end);
+    end;
+  end;
+
+  LPop.removeAttribute('hidden');
+  LWrap := El('voxel-stage-wrap');
+  if LWrap <> nil then
+  begin
+    LWRect := LWrap.getBoundingClientRect;
+    LPopW := Min(272.0, Max(180.0, LWRect.width - 24.0));
+    LPopH := 154.0;
+    LLeft := ASel.ScreenX - LPopW * 0.5;
+    LTop := ASel.ScreenY - LPopH - 14.0;
+    if LTop < 56.0 then LTop := ASel.ScreenY + 18.0;
+    if LLeft < 10.0 then LLeft := 10.0;
+    if LLeft + LPopW > LWRect.width - 10.0 then LLeft := Max(10.0, LWRect.width - LPopW - 10.0);
+    if LTop + LPopH > LWRect.height - 76.0 then LTop := Max(56.0, LWRect.height - LPopH - 76.0);
+    TJSHTMLElement(LPop).style.setProperty('left', IntToStr(Round(LLeft)) + 'px');
+    TJSHTMLElement(LPop).style.setProperty('top', IntToStr(Round(LTop)) + 'px');
+  end;
+end;
+
+procedure TStudioLearnWorkbench.HandleVoxelHud(const AHud: TVoxelHudSnapshot);
+var
+  LModeBtn, LFollowBtn: TJSElement;
+  LScrub: TJSHTMLInputElement;
+  LFrac: Double;
+begin
+  if El('voxel-live-badge') <> nil then
+    El('voxel-live-badge').textContent :=
+      'Bar ' + IntToStr(AHud.BarIndex + 1) + '/' + IntToStr(Max(1, AHud.BarCount)) +
+      ' · ' + IntToStr(AHud.BarBpm) + ' BPM · ' + AHud.FeelLabel;
+  if El('voxel-step-readout') <> nil then
+    El('voxel-step-readout').textContent :=
+      'Step ' + IntToStr(AHud.CellIndex + 1) + '/' + IntToStr(Max(1, AHud.TotalCells)) +
+      ' · ' + FormatClock(AHud.TimeSec);
+  LScrub := InputEl('voxel-scrub');
+  if (LScrub <> nil) and (not FVoxelScrubbing) then
+  begin
+    if AHud.TotalCells > 1 then
+      LFrac := Max(0.0, Min(1.0, AHud.CellIndex / Double(AHud.TotalCells - 1)))
+    else
+      LFrac := 0.0;
+    LScrub.value := IntToStr(Round(LFrac * 1000.0));
+  end;
+  LModeBtn := El('btn-vox-mode');
+  if LModeBtn <> nil then
+  begin
+    if AHud.DragMode = vdmOrbit then
+    begin
+      LModeBtn.textContent := 'Orbit';
+      LModeBtn.classList.add('active');
+    end
+    else
+    begin
+      LModeBtn.textContent := 'Drag';
+      LModeBtn.classList.add('active');
+    end;
+  end;
+  LFollowBtn := El('btn-vox-follow');
+  if LFollowBtn <> nil then
+  begin
+    if AHud.FollowPlayhead then LFollowBtn.classList.add('active')
+    else LFollowBtn.classList.remove('active');
+  end;
+end;
+
+procedure TStudioLearnWorkbench.HandleVoxelSeek(const ATimeSec: Double);
+var
+  LAudio: TJSHTMLAudioElement;
+begin
+  LAudio := AudioEl('learn-result-audio');
+  if LAudio = nil then Exit;
+  if (FResultJobId <> '') and (LAudio.src = '') then
+  begin
+    if (FVoxelStage <> nil) and (FVoxelStage.CurrentHud.DurationSec > 0.1) then
+      FPendingSeekFrac := Max(0.0, Min(1.0, ATimeSec / FVoxelStage.CurrentHud.DurationSec));
+    PlayResultPart(FResultPart, False);
+    Exit;
+  end;
+  if MediaDurationOk(LAudio.duration) then
+  begin
+    try
+      LAudio.currentTime := Max(0.0, Min(LAudio.duration, ATimeSec));
+    except
+    end;
+    if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LAudio.currentTime);
+    if InputEl('np-seek') <> nil then
+      InputEl('np-seek').value := IntToStr(Round(Max(0.0, Min(1.0, LAudio.currentTime / LAudio.duration)) * 1000.0));
+  end;
+  if FVoxelStage <> nil then
+    FVoxelStage.UpdatePlayback(ATimeSec, (not LAudio.paused) and (not LAudio.ended));
 end;
 
 procedure TStudioLearnWorkbench.SwitchSynthSub(const ASub: String);
@@ -5415,6 +5651,15 @@ begin
   if FMgAcDirty then LTxt := LTxt + ' · custom DSP';
   if El('mg-pins-badge') <> nil then
     El('mg-pins-badge').textContent := LTxt;
+  if El('voxel-pins-count') <> nil then
+    El('voxel-pins-count').textContent := LTxt;
+  if El('voxel-resolve-bar') <> nil then
+  begin
+    if (LBarPins > 0) or (LPhrPins > 0) or (LDonorCnt > 0) or FMgAcDirty then
+      El('voxel-resolve-bar').removeAttribute('hidden')
+    else
+      El('voxel-resolve-bar').setAttribute('hidden', 'hidden');
+  end;
   if El('mg-pins-summary') <> nil then
   begin
     if (LBarPins = 0) and (LPhrPins = 0) and (LDonorCnt = 0) and (not FMgAcDirty) then
@@ -6477,6 +6722,7 @@ begin
         IntToStr(Trunc(JNum(FActiveXRay, 'tempo_bpm', 116))) + ' BPM') + ' · Seed ' +
       IntToStr(Trunc(JNum(FActiveXRay, 'seed', 0)));
   DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart);
+  SyncVoxelStageData(False);
 end;
 
 procedure TStudioLearnWorkbench.ShowJobResult(const AJobId: String;
@@ -6575,9 +6821,15 @@ end;
 procedure TStudioLearnWorkbench.TickPlayhead;
 var
   LAudio, LSlAudio: TJSHTMLAudioElement;
-  LFrac, LFrame, LPct, LSpan: Double;
+  LFrac, LFrame, LPct, LSpan, LNowMs, LDtSec: Double;
   LHead: TJSElement;
+  LIsPlaying: Boolean;
 begin
+  LNowMs := TJSDate.now;
+  if FLastTickMs <= 0.0 then LDtSec := 0.016
+  else LDtSec := Max(0.004, Min(0.08, (LNowMs - FLastTickMs) / 1000.0));
+  FLastTickMs := LNowMs;
+
   // 1. Stage Tools Piano Roll playhead
   if FToolsOpen and (FActiveToolTab = 'xray') and (FActiveScore <> nil) then
   begin
@@ -6587,6 +6839,16 @@ begin
       LFrac := LAudio.currentTime / LAudio.duration;
       DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, LFrac, FResultPart);
     end;
+  end;
+
+  // 1b. Interactive 3D Multi-Graph Voxel Stage 60 FPS animation & variable-tempo playhead
+  if (FStageMode = 'xray') and (FGraphMode = 'lattice') and (FVoxelStage <> nil) then
+  begin
+    LAudio := AudioEl('learn-result-audio');
+    LIsPlaying := (LAudio <> nil) and (not LAudio.paused) and (not LAudio.ended) and (LAudio.src <> '');
+    if (LAudio <> nil) and (LAudio.src <> '') and (not FVoxelScrubbing) then
+      FVoxelStage.UpdatePlayback(LAudio.currentTime, LIsPlaying);
+    FVoxelStage.Tick(LDtSec);
   end;
 
   // 2. Tactile Clip Slicer live playhead cursor
@@ -7682,6 +7944,8 @@ begin
     InputEl('np-seek').disabled := (LAudio = nil) or (FResultJobId = '');
   if El('btn-xray-play') <> nil then
     El('btn-xray-play').innerHTML := IfThen(LPlaying, SvgIcon('pause') + ' Pause', SvgIcon('play') + ' Play');
+  if El('btn-vox-play') <> nil then
+    El('btn-vox-play').innerHTML := IfThen(LPlaying, SvgIcon('pause'), SvgIcon('play'));
 
   // Update active highlight & animated equalizer bars on visible track rows
   LNodes := document.querySelectorAll('.track-row');
@@ -10750,6 +11014,110 @@ begin
   begin
     FJobsSearchFilter := Trim(InputEl('jobs-filter-search').value);
     DrawJobsList;
+  end);
+
+  // Interactive 3D Multi-Graph Voxel Stage floating HUD controls
+  Listen(El('btn-vox-g1'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage = nil then Exit;
+    FVoxelStage.ToggleStratum(1);
+    if FVoxelStage.Camera.ShowGraph1 then El('btn-vox-g1').classList.add('active')
+    else El('btn-vox-g1').classList.remove('active');
+  end);
+  Listen(El('btn-vox-g2'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage = nil then Exit;
+    FVoxelStage.ToggleStratum(2);
+    if FVoxelStage.Camera.ShowGraph2 then El('btn-vox-g2').classList.add('active')
+    else El('btn-vox-g2').classList.remove('active');
+  end);
+  Listen(El('btn-vox-g3'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage = nil then Exit;
+    FVoxelStage.ToggleStratum(3);
+    if FVoxelStage.Camera.ShowGraph3 then El('btn-vox-g3').classList.add('active')
+    else El('btn-vox-g3').classList.remove('active');
+  end);
+  Listen(El('btn-vox-explode'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage = nil then Exit;
+    FVoxelStage.ToggleExplode;
+    if FVoxelStage.Camera.TargetExplode01 > 0.5 then El('btn-vox-explode').classList.add('active')
+    else El('btn-vox-explode').classList.remove('active');
+  end);
+  Listen(El('btn-vox-mode'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage <> nil then FVoxelStage.ToggleDragMode;
+  end);
+  Listen(El('btn-vox-follow'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage <> nil then FVoxelStage.ToggleFollowPlayhead;
+  end);
+  Listen(El('btn-vox-reset'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage <> nil then FVoxelStage.ResetCamera;
+  end);
+  Listen(El('btn-vox-pop-close'), 'click', procedure(AE: TJSEvent)
+  begin
+    if FVoxelStage <> nil then FVoxelStage.ClearSelection
+    else if El('voxel-popover') <> nil then El('voxel-popover').setAttribute('hidden', 'hidden');
+  end);
+  Listen(El('btn-vox-resolve'), 'click', procedure(AE: TJSEvent)
+  begin
+    StartMultiGraphResolve;
+  end);
+  Listen(El('btn-vox-clear-pins'), 'click', procedure(AE: TJSEvent)
+  begin
+    ResetMultiGraphPins(True);
+    DrawXRayViews;
+    ShowToast('Cleared all multi-graph pins & style donors.');
+  end);
+  Listen(El('btn-vox-prev-bar'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage <> nil then FVoxelStage.StepByCells(-8);
+  end);
+  Listen(El('btn-vox-prev-step'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage <> nil then FVoxelStage.StepByCells(-1);
+  end);
+  Listen(El('btn-vox-play'), 'click', procedure(AE: TJSEvent)
+  begin
+    ToggleNowPlayingPlay;
+  end);
+  Listen(El('btn-vox-next-step'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage <> nil then FVoxelStage.StepByCells(1);
+  end);
+  Listen(El('btn-vox-next-bar'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage <> nil then FVoxelStage.StepByCells(8);
+  end);
+  Listen(El('voxel-scrub'), 'pointerdown', procedure(AE: TJSEvent) begin FVoxelScrubbing := True; end);
+  Listen(El('voxel-scrub'), 'mousedown', procedure(AE: TJSEvent) begin FVoxelScrubbing := True; end);
+  Listen(El('voxel-scrub'), 'touchstart', procedure(AE: TJSEvent) begin FVoxelScrubbing := True; end);
+  Listen(El('voxel-scrub'), 'input', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage <> nil then
+      FVoxelStage.SeekToFraction(StrToFloatDef(InputEl('voxel-scrub').value, 0) / 1000.0);
+  end);
+  Listen(El('voxel-scrub'), 'change', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage <> nil then
+      FVoxelStage.SeekToFraction(StrToFloatDef(InputEl('voxel-scrub').value, 0) / 1000.0);
+    FVoxelScrubbing := False;
   end);
 end;
 
