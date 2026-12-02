@@ -2283,8 +2283,9 @@ end;
 procedure TStudioLearnWorkbench.LoadJobsMetaAsync;
 var
   LResp: TJSResponse;
-  LData: TJSObject;
-  LLatestId: String;
+  LData, LRow: TJSObject;
+  LLatestId, LRowStatus: String;
+  I: Integer;
 begin
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/jobs', 'GET', ''));
@@ -2315,6 +2316,28 @@ begin
         FActiveScore := nil;
       end;
       DrawJobsList;
+
+      { Re-attach cleanly to any in-flight native worker job after page refresh,
+        reopened mobile browser, or another device joining the same LAN Studio. }
+      if FActiveJobId = '' then
+      begin
+        for I := FJobs.length - 1 downto 0 do
+        begin
+          LRow := TJSObject(FJobs[I]);
+          LRowStatus := JStr(LRow, 'status');
+          if (LRowStatus = 'running') or (LRowStatus = 'queued') then
+          begin
+            FActiveJobId := JStr(LRow, 'job_id');
+            if FActiveJobId <> '' then
+            begin
+              if El('global-job-bar') <> nil then
+                El('global-job-bar').removeAttribute('hidden');
+              PollActiveJob;
+              Break;
+            end;
+          end;
+        end;
+      end;
 
       { Metadata-only boot: prime Now Playing dock title/art from listing metadata
         without downloading audio WAV blobs or X-Ray graphs until clicked! }
@@ -6002,7 +6025,13 @@ begin
   window.clearTimeout(FPollTimer);
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/job?id=' + encodeURIComponent(FActiveJobId), 'GET', ''));
-    if not LResp.ok then Exit;
+    if not LResp.ok then
+    begin
+      { Transient HTTP hiccup (e.g. phone waking up): keep retrying unless 404 }
+      if (LResp.status <> 404) and (FActiveJobId <> '') then
+        FPollTimer := window.setTimeout(procedure begin PollActiveJob; end, 2500);
+      Exit;
+    end;
     LJob := TJSObject(await(JSValue, LResp.json));
     LStatus := JStr(LJob, 'status');
     LStage := StudioStageText(JStr(LJob, 'stage'));
@@ -6072,7 +6101,12 @@ begin
       RefreshAll;
     end;
   except
-    on E: Exception do SetLearnStatus('Job poll error: ' + E.Message, True);
+    on E: Exception do
+    begin
+      SetLearnStatus('Job poll retrying (' + E.Message + ')…', False, False);
+      if FActiveJobId <> '' then
+        FPollTimer := window.setTimeout(procedure begin PollActiveJob; end, 2500);
+    end;
   end;
 end;
 
@@ -10522,6 +10556,17 @@ begin
     end;
   end;
   document.addEventListener('play', JSValue(LPlayGuard), True);
+
+  // Resume active background job polling immediately when mobile tab returns to foreground
+  LPlayGuard := procedure(AE: TJSEvent)
+  begin
+    if (not document.hidden) and FOnline then
+    begin
+      if FActiveJobId <> '' then PollActiveJob
+      else LoadJobsMetaAsync;
+    end;
+  end;
+  document.addEventListener('visibilitychange', JSValue(LPlayGuard), False);
 
   // Close the Clip Slicer (stops its audition) to return focus to Source Media
   Listen(El('btn-slicer-close'), 'click', procedure(AE: TJSEvent) begin CloseSlicer; end);
