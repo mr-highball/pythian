@@ -162,12 +162,12 @@ end;
 function ReadStudioJobProvenance(const ACatalogRoot, AJobId: String): TJSONObject;
 var
   LCurId, LNextId, LSourceTitle, LClipId, LStyleName, LCustomStyle: String;
-  LFitRating, LFitNote, LSliceLabel, LDisplayTitle, LKind, LCreatedIso, LStyleBlendSummary: String;
-  LStartSec, LEndSec, LRate, LDurMs, LDurSec, LBpm, LCreatedMs: Int64;
-  LHops, I, J, K: Integer;
-  LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc: TJSONObject;
+  LFitRating, LFitNote, LSliceLabel, LDisplayTitle, LKind, LCreatedIso, LStyleBlendSummary, LFeelSummary: String;
+  LStartSec, LEndSec, LRate, LDurMs, LDurSec, LBpm, LMinBpm, LMaxBpm, LCreatedMs: Int64;
+  LHops, I, J, K, LLearnedBarCount, LMinedMotifCount: Integer;
+  LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc, LProdObj, LPhraseObj: TJSONObject;
   LTags, LInsts, LAudSrcs, LClips, LCls: TJSONArray;
-  LHasSlice, LIsStyleBlend: Boolean;
+  LHasSlice, LIsStyleBlend, LHasTempoVar, LLearnedFromCorpus: Boolean;
   function PickParent(const Rq, Rs: TJSONObject; const Excl: String): String;
   begin
     Result := '';
@@ -208,6 +208,13 @@ begin
   LDurMs := 0;
   LDurSec := 0;
   LBpm := 0;
+  LMinBpm := 0;
+  LMaxBpm := 0;
+  LHasTempoVar := False;
+  LFeelSummary := '';
+  LLearnedFromCorpus := False;
+  LLearnedBarCount := 0;
+  LMinedMotifCount := 0;
   LHasSlice := False;
   LIsStyleBlend := False;
   LStyleBlendSummary := '';
@@ -257,6 +264,25 @@ begin
           if LCurRes.Objects['settings'].Find('instruments') <> nil then
             for I := 0 to LCurRes.Objects['settings'].Arrays['instruments'].Count - 1 do
               LInsts.Add(LCurRes.Objects['settings'].Arrays['instruments'].Strings[I]);
+        end;
+        if (LCurRes <> nil) and (LCurRes.Find('production_graph') <> nil) and
+          (LCurRes.Find('production_graph').JSONType = jtObject) then
+        begin
+          LProdObj := LCurRes.Objects['production_graph'];
+          LLearnedFromCorpus := LProdObj.Get('learned_from_corpus', False);
+          LLearnedBarCount := LProdObj.Get('learned_bar_count', 0);
+          LHasTempoVar := LProdObj.Get('has_tempo_variation', False);
+          LMinBpm := LProdObj.Get('min_bpm', Int64(0));
+          LMaxBpm := LProdObj.Get('max_bpm', Int64(0));
+          LFeelSummary := Trim(LProdObj.Get('feel_summary', ''));
+        end;
+        if (LCurRes <> nil) and (LCurRes.Find('phrase_graph') <> nil) and
+          (LCurRes.Find('phrase_graph').JSONType = jtObject) then
+        begin
+          LPhraseObj := LCurRes.Objects['phrase_graph'];
+          if LPhraseObj.Get('learned_from_corpus', False) then
+            LLearnedFromCorpus := True;
+          LMinedMotifCount := LPhraseObj.Get('mined_motif_count', 0);
         end;
         if LDurMs > 0 then
           LDurSec := Round(Double(LDurMs) / 1000.0);
@@ -426,7 +452,9 @@ begin
     LDisplayTitle := LDisplayTitle + AJobId;
   if LSliceLabel <> '' then
     LDisplayTitle := LDisplayTitle + ' (' + LSliceLabel + ')';
-  if LBpm > 0 then
+  if LHasTempoVar and (LMinBpm > 0) and (LMaxBpm > LMinBpm) then
+    LDisplayTitle := LDisplayTitle + ' - ' + IntToStr(LMinBpm) + '-' + IntToStr(LMaxBpm) + ' BPM'
+  else if LBpm > 0 then
     LDisplayTitle := LDisplayTitle + ' - ' + IntToStr(LBpm) + ' BPM';
 
   ReadJobCreatedUtc(ACatalogRoot, AJobId, LCreatedMs, LCreatedIso);
@@ -443,6 +471,13 @@ begin
   Result.Add('style_name', LStyleName);
   Result.Add('style_tags', LTags);
   Result.Add('tempo_bpm', LBpm);
+  Result.Add('min_bpm', LMinBpm);
+  Result.Add('max_bpm', LMaxBpm);
+  Result.Add('has_tempo_variation', LHasTempoVar);
+  Result.Add('feel_summary', LFeelSummary);
+  Result.Add('learned_from_corpus', LLearnedFromCorpus);
+  Result.Add('learned_bar_count', LLearnedBarCount);
+  Result.Add('mined_motif_count', LMinedMotifCount);
   Result.Add('duration_ms', LDurMs);
   Result.Add('duration_sec', LDurSec);
   Result.Add('instruments', LInsts);
@@ -850,6 +885,7 @@ begin
       try
         LCached := ReadStudioJSON(LCachePath);
         if (LCached <> nil) and
+          (LCached.Get('format', '') = 'pythian.studio.provenance.cache.v2') and
           (LCached.Get('cache_status', '') = LStatus) and
           (LCached.Get('cache_rev', -1) = LRev) and
           (LCached.Get('cache_meta_ms', Int64(-1)) = LMetaStamp) and
@@ -872,7 +908,7 @@ begin
         begin
           LCacheDoc := TJSONObject.Create;
           try
-            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v1');
+            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v2');
             LCacheDoc.Add('cache_status', LStatus);
             LCacheDoc.Add('cache_rev', LRev);
             LCacheDoc.Add('cache_meta_ms', LMetaStamp);

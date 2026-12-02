@@ -185,6 +185,8 @@ begin
         Need(LRow.Find('arc').JSONType = jtString, 'production pin arc must be text');
       if LRow.Find('texture') <> nil then
         Need(LRow.Find('texture').JSONType = jtString, 'production pin texture must be text');
+      if LRow.Find('feel') <> nil then
+        Need(LRow.Find('feel').JSONType = jtString, 'production pin feel must be text');
     end;
   end;
   if AObj.Find('phrase_pins') <> nil then

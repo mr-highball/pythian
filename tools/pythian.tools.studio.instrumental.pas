@@ -470,6 +470,7 @@ begin
             LProdPins[LPinIdx].BarIndex := LPinRow.Get('bar', 0);
             LProdPins[LPinIdx].ArcToken := LPinRow.Get('arc', '');
             LProdPins[LPinIdx].TextureToken := LPinRow.Get('texture', '');
+            LProdPins[LPinIdx].FeelToken := LPinRow.Get('feel', '');
           end;
         end;
         if (LMgObj.Find('phrase_pins') <> nil) and (LMgObj.Find('phrase_pins').JSONType = jtArray) then

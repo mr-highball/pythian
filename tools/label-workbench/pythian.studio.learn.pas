@@ -177,6 +177,7 @@ type
     FMgTrackId: String;
     FMgBarArcPins: TJSObject;
     FMgBarTexPins: TJSObject;
+    FMgBarFeelPins: TJSObject;
     FMgPhrasePins: TJSObject;
     FMgBlendDonors: TJSArray;
     FMgAcDirty: Boolean;
@@ -362,6 +363,7 @@ type
     procedure UpdateMultiGraphSummary;
     procedure CycleBarArcPin(const ABarIdx: Integer);
     procedure CycleBarTexPin(const ABarIdx: Integer);
+    procedure CycleBarFeelPin(const ABarIdx: Integer);
     procedure CyclePhraseRolePin(const APhraseIdx: Integer);
     procedure StartMultiGraphResolve; async;
     procedure CancelActiveJob; async;
@@ -1023,6 +1025,86 @@ begin
     Result := True;
 end;
 
+function FormatTrackBpmLabel(const AProv, AXRay: TJSObject): String;
+var
+  LBpm, LMinBpm, LMaxBpm: Integer;
+  LVar: Boolean;
+  LProd: TJSObject;
+begin
+  LBpm := Trunc(JNum(AProv, 'tempo_bpm', 0));
+  LMinBpm := Trunc(JNum(AProv, 'min_bpm', 0));
+  LMaxBpm := Trunc(JNum(AProv, 'max_bpm', 0));
+  LVar := JBool(AProv, 'has_tempo_variation', False);
+  if (AXRay <> nil) and isObject(AXRay['production_graph']) then
+  begin
+    LProd := TJSObject(AXRay['production_graph']);
+    if not LVar then LVar := JBool(LProd, 'has_tempo_variation', False);
+    if LMinBpm <= 0 then LMinBpm := Trunc(JNum(LProd, 'min_bpm', 0));
+    if LMaxBpm <= 0 then LMaxBpm := Trunc(JNum(LProd, 'max_bpm', 0));
+    if LBpm <= 0 then LBpm := Trunc(JNum(LProd, 'base_bpm', 0));
+  end;
+  if (LBpm <= 0) and (AXRay <> nil) then
+    LBpm := Trunc(JNum(AXRay, 'tempo_bpm', 0));
+  if LVar and (LMinBpm > 0) and (LMaxBpm > LMinBpm) then
+    Result := IntToStr(LMinBpm) + '–' + IntToStr(LMaxBpm) + ' BPM'
+  else if LBpm > 0 then
+    Result := IntToStr(LBpm) + ' BPM'
+  else
+    Result := '';
+end;
+
+procedure ApplyLearnerBadgeEl(const AEl: TJSElement; const AProv, AXRay: TJSObject);
+var
+  LCorp: Boolean;
+  LBars, LMotifs: Integer;
+  LProd, LPhr: TJSObject;
+  LTxt: String;
+begin
+  if AEl = nil then Exit;
+  LCorp := JBool(AProv, 'learned_from_corpus', False);
+  LBars := Trunc(JNum(AProv, 'learned_bar_count', 0));
+  LMotifs := Trunc(JNum(AProv, 'mined_motif_count', 0));
+  if (AXRay <> nil) and isObject(AXRay['production_graph']) then
+  begin
+    LProd := TJSObject(AXRay['production_graph']);
+    if JBool(LProd, 'learned_from_corpus', False) then LCorp := True;
+    if LBars <= 0 then LBars := Trunc(JNum(LProd, 'learned_bar_count', 0));
+  end;
+  if (AXRay <> nil) and isObject(AXRay['phrase_graph']) then
+  begin
+    LPhr := TJSObject(AXRay['phrase_graph']);
+    if JBool(LPhr, 'learned_from_corpus', False) then LCorp := True;
+    if LMotifs <= 0 then LMotifs := Trunc(JNum(LPhr, 'mined_motif_count', 0));
+  end;
+  if (AProv = nil) and (AXRay = nil) then
+  begin
+    AEl.setAttribute('hidden', 'hidden');
+    Exit;
+  end;
+  AEl.removeAttribute('hidden');
+  if LCorp then
+  begin
+    LTxt := 'Universal Corpus-Learned';
+    if (LBars > 0) or (LMotifs > 0) then
+    begin
+      LTxt := LTxt + ' (';
+      if LBars > 0 then LTxt := LTxt + IntToStr(LBars) + ' bars';
+      if (LBars > 0) and (LMotifs > 0) then LTxt := LTxt + ' · ';
+      if LMotifs > 0 then LTxt := LTxt + IntToStr(LMotifs) + ' motifs';
+      LTxt := LTxt + ')';
+    end;
+    AEl.className := 'badge learner-badge is-corpus';
+    AEl.textContent := LTxt;
+    AEl.setAttribute('title', 'Graph 2 & 3 WFC weights learned directly from source corpus bars & mined motifs.');
+  end
+  else
+  begin
+    AEl.className := 'badge learner-badge is-fallback';
+    AEl.textContent := 'Acoustic Priors Fallback';
+    AEl.setAttribute('title', 'Generated with acoustic-profile priors or starter graph (not corpus-mined).');
+  end;
+end;
+
 function TrackMatchesSearch(const AJob: TJSObject; const AQuery, AFitFilter: String;
   const ADateFilter: String = ''; const ANowMs: Double = 0): Boolean;
 var
@@ -1408,17 +1490,16 @@ begin
   LStyle := JStr(LProv, 'style_name', '');
   if LStyle = '' then LStyle := 'Unlabeled';
   LSlice := JStr(LProv, 'slice_label', '');
-  LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
-  if (LBpm <= 0) and (FActiveXRay <> nil) then
-    LBpm := Trunc(JNum(FActiveXRay, 'tempo_bpm', 0));
   LSub := LStyle;
   if LSlice <> '' then LSub := LSub + ' · ' + LSlice;
-  if LBpm > 0 then LSub := LSub + ' · ' + IntToStr(LBpm) + ' BPM';
+  if FormatTrackBpmLabel(LProv, FActiveXRay) <> '' then
+    LSub := LSub + ' · ' + FormatTrackBpmLabel(LProv, FActiveXRay);
 
   LArt := RenderWfcArt(LStyle + '|tag', LStyle, 'genre', LSum);
   if El('xray-song-art') <> nil then El('xray-song-art').innerHTML := LArt;
   if El('xray-song-title') <> nil then El('xray-song-title').textContent := LTitle;
   if El('xray-song-sub') <> nil then El('xray-song-sub').textContent := LSub;
+  ApplyLearnerBadgeEl(El('xray-song-learner-badge'), LProv, FActiveXRay);
 
   LAudio := AudioEl('learn-result-audio');
   LPlaying := (LAudio <> nil) and (not LAudio.paused) and (not LAudio.ended) and (LAudio.src <> '');
@@ -5128,6 +5209,7 @@ procedure TStudioLearnWorkbench.ResetMultiGraphPins(const AResyncSliders: Boolea
 begin
   FMgBarArcPins := TJSObject.new;
   FMgBarTexPins := TJSObject.new;
+  FMgBarFeelPins := TJSObject.new;
   FMgPhrasePins := TJSObject.new;
   FMgBlendDonors := TJSArray.new;
   if AResyncSliders then
@@ -5312,18 +5394,20 @@ end;
 
 procedure TStudioLearnWorkbench.UpdateMultiGraphSummary;
 var
-  LArcKeys, LTexKeys, LPhrKeys: TJSStringDynArray;
+  LArcKeys, LTexKeys, LFeelKeys, LPhrKeys: TJSStringDynArray;
   LBarPins, LPhrPins, LDonorCnt: Integer;
   LTxt: String;
 begin
   if FMgBarArcPins = nil then FMgBarArcPins := TJSObject.new;
   if FMgBarTexPins = nil then FMgBarTexPins := TJSObject.new;
+  if FMgBarFeelPins = nil then FMgBarFeelPins := TJSObject.new;
   if FMgPhrasePins = nil then FMgPhrasePins := TJSObject.new;
   if FMgBlendDonors = nil then FMgBlendDonors := TJSArray.new;
   LArcKeys := TJSObject.keys(FMgBarArcPins);
   LTexKeys := TJSObject.keys(FMgBarTexPins);
+  LFeelKeys := TJSObject.keys(FMgBarFeelPins);
   LPhrKeys := TJSObject.keys(FMgPhrasePins);
-  LBarPins := Length(LArcKeys) + Length(LTexKeys);
+  LBarPins := Length(LArcKeys) + Length(LTexKeys) + Length(LFeelKeys);
   LPhrPins := Length(LPhrKeys);
   LDonorCnt := FMgBlendDonors.length;
   LTxt := IntToStr(LBarPins + LPhrPins) + ' pin' + IfThen(LBarPins + LPhrPins = 1, '', 's');
@@ -5394,6 +5478,31 @@ begin
   DrawXRayViews;
 end;
 
+procedure TStudioLearnWorkbench.CycleBarFeelPin(const ABarIdx: Integer);
+const
+  CFeels: array[0..7] of String = ('', 'feel_halftime', 'feel_steady',
+    'feel_doubletime', 'feel_pullback', 'feel_push', 'feel_ritard', 'feel_breakdown');
+var
+  LKey, LCur, LNext: String;
+  I: Integer;
+begin
+  if FMgBarFeelPins = nil then FMgBarFeelPins := TJSObject.new;
+  LKey := IntToStr(ABarIdx);
+  LCur := JStr(FMgBarFeelPins, LKey, '');
+  LNext := CFeels[1];
+  for I := 0 to High(CFeels) do
+    if CFeels[I] = LCur then
+    begin
+      LNext := CFeels[(I + 1) mod Length(CFeels)];
+      Break;
+    end;
+  if LNext = '' then
+    jsDelete(FMgBarFeelPins, LKey)
+  else
+    FMgBarFeelPins[LKey] := LNext;
+  DrawXRayViews;
+end;
+
 procedure TStudioLearnWorkbench.CyclePhraseRolePin(const APhraseIdx: Integer);
 const
   CRoles: array[0..12] of String = ('', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow',
@@ -5423,7 +5532,7 @@ end;
 
 procedure TStudioLearnWorkbench.StartMultiGraphResolve;
 var
-  LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LRole: String;
+  LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LFeel, LRole: String;
   LProjRev, LSeed, LTempo, I, LBarIdx, LPhrIdx: Integer;
   LDurMs: Double;
   LWrite, LInst, LMg, LAcOv, LPinRow, LBlendObj, LDonorItem: TJSObject;
@@ -5487,6 +5596,11 @@ begin
     LKeys := TJSObject.keys(FMgBarTexPins);
     for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
   end;
+  if FMgBarFeelPins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarFeelPins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
   LKeys := TJSObject.keys(LSeenBars);
   for I := 0 to High(LKeys) do
   begin
@@ -5495,11 +5609,13 @@ begin
     if LBarIdx < 0 then Continue;
     LArc := JStr(FMgBarArcPins, LKey, '');
     LTex := JStr(FMgBarTexPins, LKey, '');
-    if (LArc = '') and (LTex = '') then Continue;
+    LFeel := JStr(FMgBarFeelPins, LKey, '');
+    if (LArc = '') and (LTex = '') and (LFeel = '') then Continue;
     LPinRow := TJSObject.new;
     LPinRow['bar'] := LBarIdx;
     if LArc <> '' then LPinRow['arc'] := LArc;
     if LTex <> '' then LPinRow['texture'] := LTex;
+    if LFeel <> '' then LPinRow['feel'] := LFeel;
     LProdArr.push(LPinRow);
   end;
   if LProdArr.length > 0 then LMg['production_pins'] := LProdArr;
@@ -5761,8 +5877,7 @@ end;
 
 procedure TStudioLearnWorkbench.RenderProvenanceBar(const AProv: TJSObject);
 var
-  LStyle, LSrc, LSlice, LFit, LNote, LDateTxt: String;
-  LBpm: Integer;
+  LStyle, LSrc, LSlice, LFit, LNote, LDateTxt, LBpmTxt: String;
   LCreatedMs: Double;
 begin
   if AProv = nil then Exit;
@@ -5771,9 +5886,7 @@ begin
   LSlice := Trim(JStr(AProv, 'slice_label', ''));
   LFit := JStr(AProv, 'fit_rating', 'unreviewed');
   LNote := JStr(AProv, 'fit_note', '');
-  LBpm := Trunc(JNum(AProv, 'tempo_bpm', 0));
-  if (LBpm <= 0) and (FActiveXRay <> nil) then
-    LBpm := Trunc(JNum(FActiveXRay, 'tempo_bpm', 0));
+  LBpmTxt := FormatTrackBpmLabel(AProv, FActiveXRay);
   LCreatedMs := JNum(AProv, 'created_at_ms', 0);
   if (LCreatedMs <= 0) and (FResultJobId <> '') then
     LCreatedMs := TrackCreatedMs(FindJobById(FResultJobId));
@@ -5793,7 +5906,8 @@ begin
       El('prov-slice-badge').setAttribute('hidden', 'hidden');
   end;
   if El('prov-bpm-badge') <> nil then
-    El('prov-bpm-badge').textContent := IfThen(LBpm > 0, IntToStr(LBpm) + ' BPM', '— BPM');
+    El('prov-bpm-badge').textContent := IfThen(LBpmTxt <> '', LBpmTxt, '— BPM');
+  ApplyLearnerBadgeEl(El('prov-learner-badge'), AProv, FActiveXRay);
   if El('prov-date-badge') <> nil then
   begin
     LDateTxt := FormatTrackDateShort(LCreatedMs, TJSDate.now);
@@ -5877,11 +5991,11 @@ procedure TStudioLearnWorkbench.DrawXRayViews;
 var
   LExt, LGraph, LProv, LAcProf, LProd, LBarObj, LPhrase, LPhrObj: TJSObject;
   LProvs, LInsts, LSamps, LBars, LPhrases: TJSArray;
-  LHost, LCard, LAcCard, LProdCard, LPhraseCard, LMgCard, LBarEl, LTexBtn: TJSElement;
-  I, J, LPct, LSubdiv, LBarIdxCap, LPhrIdxCap: Integer;
-  LH, LChips, LPerfTxt, LArcName, LTexName, LPinArc, LPinTex, LTotMeta: String;
-  LRoleName, LPinRole, LDensName, LTrackKey: String;
-  LHasOrig, LHasAnyMg: Boolean;
+  LHost, LCard, LAcCard, LProdCard, LPhraseCard, LMgCard, LBarEl, LChipRow, LTexBtn, LFeelBtn: TJSElement;
+  I, J, LPct, LSubdiv, LBarIdxCap, LPhrIdxCap, LBarBpm, LMinBpm, LMaxBpm, LBaseBpm: Integer;
+  LH, LChips, LPerfTxt, LArcName, LTexName, LFeelName, LFeelShort, LPinArc, LPinTex, LPinFeel, LTotMeta: String;
+  LRoleName, LPinRole, LDensName, LTrackKey, LFeelFlow, LBpmRangeTxt: String;
+  LHasOrig, LHasAnyMg, LHasTempoVar: Boolean;
   LBeforeId: String;
   procedure BindBarClick(const AEl: TJSElement; const AIdx: Integer);
   begin
@@ -5893,6 +6007,14 @@ var
     begin
       AE.stopPropagation;
       CycleBarTexPin(AIdx);
+    end);
+  end;
+  procedure BindFeelClick(const AEl: TJSElement; const AIdx: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      CycleBarFeelPin(AIdx);
     end);
   end;
   procedure BindPhraseClick(const AEl: TJSElement; const AIdx: Integer);
@@ -6126,17 +6248,41 @@ begin
       LHasAnyMg := True;
       LProd := TJSObject(FActiveXRay['production_graph']);
       LProdCard.removeAttribute('hidden');
+      LBaseBpm := Trunc(JNum(LProd, 'base_bpm', JNum(FActiveXRay, 'tempo_bpm', 0)));
+      LMinBpm := Trunc(JNum(LProd, 'min_bpm', LBaseBpm));
+      LMaxBpm := Trunc(JNum(LProd, 'max_bpm', LBaseBpm));
+      LHasTempoVar := JBool(LProd, 'has_tempo_variation', False);
+      if LHasTempoVar and (LMinBpm > 0) and (LMaxBpm > LMinBpm) then
+        LBpmRangeTxt := IntToStr(LMinBpm) + '–' + IntToStr(LMaxBpm) + ' BPM (variable)'
+      else if LBaseBpm > 0 then
+        LBpmRangeTxt := IntToStr(LBaseBpm) + ' BPM (steady)'
+      else
+        LBpmRangeTxt := '';
       if El('xray-prod-badge') <> nil then
-        El('xray-prod-badge').textContent := JStr(LProd, 'shape', '2-Pass WFC') +
+        El('xray-prod-badge').textContent := JStr(LProd, 'shape', '3-Pass WFC') +
           IfThen(JBool(LProd, 'learned_from_corpus', False),
-            ' · Corpus-Learned (' + IntToStr(Trunc(JNum(LProd, 'learned_bar_count', 0))) + ' bars)', '');
+            ' · Corpus-Learned (' + IntToStr(Trunc(JNum(LProd, 'learned_bar_count', 0))) + ' bars)',
+            ' · Acoustic Priors Fallback');
       if El('xray-prod-summary') <> nil then
         El('xray-prod-summary').textContent :=
           IfThen(JStr(LProd, 'learned_summary', '') <> '', JStr(LProd, 'learned_summary', '') + ' · ', '') +
           'Textures: ' + JStr(LProd, 'texture_summary', 'warm_pocket') +
+          IfThen(LBpmRangeTxt <> '', ' · ' + LBpmRangeTxt, '') +
           ' · Seed ' + IntToStr(Trunc(JNum(LProd, 'seed', 0)));
       if El('xray-prod-arc-flow') <> nil then
         El('xray-prod-arc-flow').textContent := 'Pass 0 (macro_arc): ' + JStr(LProd, 'arc_summary', '');
+      if El('xray-prod-feel-flow') <> nil then
+      begin
+        LFeelFlow := Trim(JStr(LProd, 'feel_summary', ''));
+        if LFeelFlow <> '' then
+        begin
+          El('xray-prod-feel-flow').textContent := 'Pass 2 (tempo_feel): ' + LFeelFlow +
+            IfThen(LBpmRangeTxt <> '', ' · ' + LBpmRangeTxt, '');
+          El('xray-prod-feel-flow').removeAttribute('hidden');
+        end
+        else
+          El('xray-prod-feel-flow').setAttribute('hidden', 'hidden');
+      end;
       LHost := El('xray-prod-bars');
       if (LHost <> nil) and isArray(LProd['bars']) then
       begin
@@ -6148,9 +6294,13 @@ begin
           LBarObj := TJSObject(LBars[I]);
           LPinArc := JStr(FMgBarArcPins, IntToStr(I), '');
           LPinTex := JStr(FMgBarTexPins, IntToStr(I), '');
+          LPinFeel := JStr(FMgBarFeelPins, IntToStr(I), '');
           LArcName := IfThen(LPinArc <> '', LPinArc, JStr(LBarObj, 'arc', 'arc_pulse'));
           LTexName := IfThen(LPinTex <> '', LPinTex, JStr(LBarObj, 'texture', 'tex_warm_pocket'));
+          LFeelName := IfThen(LPinFeel <> '', LPinFeel, JStr(LBarObj, 'feel', 'feel_steady'));
+          LFeelShort := StringReplace(LFeelName, 'feel_', '', []);
           LPct := Trunc(JNum(LBarObj, 'dyn_pct', 100));
+          LBarBpm := Trunc(JNum(LBarObj, 'bar_bpm', LBaseBpm));
           LTotMeta := 'bass:' + JStr(LBarObj, 'bass', 'sustain');
           if JStr(LBarObj, 'guitar', 'none') <> 'none' then
             LTotMeta := LTotMeta + ' · gtr:' + JStr(LBarObj, 'guitar', 'none')
@@ -6158,22 +6308,32 @@ begin
             LTotMeta := LTotMeta + ' · arp:' + JStr(LBarObj, 'arp', 'off');
           LBarEl := document.createElement('div');
           LBarEl.className := 'xray-prod-bar ' + StringReplace(LArcName, '_', '-', [rfReplaceAll]) +
-            IfThen((LPinArc <> '') or (LPinTex <> '') or JBool(LBarObj, 'pinned', False), ' is-pinned', '');
+            IfThen((LPinArc <> '') or (LPinTex <> '') or (LPinFeel <> '') or JBool(LBarObj, 'pinned', False), ' is-pinned', '');
           LBarEl.setAttribute('role', 'button');
           LBarEl.setAttribute('title', 'Tap to cycle macro_arc pin for Bar ' + IntToStr(I + 1));
           LBarEl.innerHTML :=
             '<div class="xray-prod-bar-top"><span>Bar ' + IntToStr(I + 1) +
-            IfThen((LPinArc <> '') or (LPinTex <> ''), ' <span class="xray-pin-tag">PIN</span>', '') +
-            '</span><span>' + IntToStr(LPct) + '%</span></div>' +
-            '<div class="xray-prod-bar-meta">' + StringReplace(LArcName, 'arc_', '', []) + '</div>' +
+            IfThen((LPinArc <> '') or (LPinTex <> '') or (LPinFeel <> ''), ' <span class="xray-pin-tag">PIN</span>', '') +
+            '</span><span>' + IfThen(LBarBpm > 0, IntToStr(LBarBpm) + ' BPM', IntToStr(LPct) + '%') + '</span></div>' +
+            '<div class="xray-prod-bar-meta">' + StringReplace(LArcName, 'arc_', '', []) + ' · ' + IntToStr(LPct) + '%</div>' +
             '<div class="xray-prod-bar-meta">' + LTotMeta + '</div>';
+          LChipRow := document.createElement('div');
+          LChipRow.className := 'xray-pin-chips-row';
           LTexBtn := document.createElement('button');
           LTexBtn.setAttribute('type', 'button');
           LTexBtn.className := 'xray-pin-chip' + IfThen(LPinTex <> '', ' is-pinned', '');
           LTexBtn.textContent := IfThen(LPinTex <> '', 'pin:', '') + StringReplace(LTexName, 'tex_', '', []);
           LTexBtn.setAttribute('title', 'Tap to cycle texture pin for Bar ' + IntToStr(I + 1));
           BindTexClick(LTexBtn, LBarIdxCap);
-          LBarEl.appendChild(LTexBtn);
+          LChipRow.appendChild(LTexBtn);
+          LFeelBtn := document.createElement('button');
+          LFeelBtn.setAttribute('type', 'button');
+          LFeelBtn.className := 'xray-pin-chip xray-feel-chip feel-' + LFeelShort + IfThen(LPinFeel <> '', ' is-pinned', '');
+          LFeelBtn.textContent := IfThen(LPinFeel <> '', 'pin:', '') + LFeelShort;
+          LFeelBtn.setAttribute('title', 'Tap to cycle tempo/metric feel pin for Bar ' + IntToStr(I + 1));
+          BindFeelClick(LFeelBtn, LBarIdxCap);
+          LChipRow.appendChild(LFeelBtn);
+          LBarEl.appendChild(LChipRow);
           BindBarClick(LBarEl, LBarIdxCap);
           LHost.appendChild(LBarEl);
         end;
@@ -6313,7 +6473,8 @@ begin
     El('learned-score-meta').textContent :=
       'Showing ' + IntToStr(Trunc(JNum(FActiveScore, 'preview_cells', 0))) + ' of ' +
       IntToStr(Trunc(JNum(FActiveXRay, 'total_cells', 0))) + ' WFC cells · ' +
-      IntToStr(Trunc(JNum(FActiveXRay, 'tempo_bpm', 116))) + ' BPM · Seed ' +
+      IfThen(FormatTrackBpmLabel(nil, FActiveXRay) <> '', FormatTrackBpmLabel(nil, FActiveXRay),
+        IntToStr(Trunc(JNum(FActiveXRay, 'tempo_bpm', 116))) + ' BPM') + ' · Seed ' +
       IntToStr(Trunc(JNum(FActiveXRay, 'seed', 0)));
   DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart);
 end;
@@ -7473,15 +7634,13 @@ begin
   LStyle := JStr(LProv, 'style_name', '');
   if LStyle = '' then LStyle := 'Unlabeled';
   LSlice := JStr(LProv, 'slice_label', '');
-  LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
-  if (LBpm <= 0) and (FActiveXRay <> nil) then
-    LBpm := Trunc(JNum(FActiveXRay, 'tempo_bpm', 0));
   LCreatedMs := TrackCreatedMs(LJob);
   LDateStr := FormatTrackDateShort(LCreatedMs, TJSDate.now);
 
   LSub := LStyle;
   if LSlice <> '' then LSub := LSub + ' · ' + LSlice;
-  if LBpm > 0 then LSub := LSub + ' · ' + IntToStr(LBpm) + ' BPM';
+  if FormatTrackBpmLabel(LProv, FActiveXRay) <> '' then
+    LSub := LSub + ' · ' + FormatTrackBpmLabel(LProv, FActiveXRay);
   if LDateStr <> '' then LSub := LSub + ' · ' + LDateStr;
 
   LArt1 := RenderWfcArt(LStyle + '|tag', LStyle, 'genre', LSum);
@@ -7875,12 +8034,13 @@ end;
 procedure TStudioLearnWorkbench.RenderTrackList(const AHost: TJSElement;
   const ATracks: TJSArray; const ACustomAlbumId: String);
 var
-  I, LBpm: Integer;
+  I, LLrnBars, LMinMotifs: Integer;
   LJob, LProv: TJSObject;
   LRow, LMain, LActions: TJSElement;
   LPlayBtn, LActBtn: TJSHTMLButtonElement;
-  LId, LTitle, LStyle, LSlice, LFit, LNote, LInsts, LDateTxt, LDateFull, LSubHtml: String;
+  LId, LTitle, LStyle, LSlice, LFit, LNote, LInsts, LDateTxt, LDateFull, LSubHtml, LBpmTxt, LFeelSum: String;
   LDurSec, LCreatedMs, LNowMs: Double;
+  LIsCorp, LHasTempoVar: Boolean;
 begin
   if AHost = nil then Exit;
   AHost.innerHTML := '';
@@ -7904,7 +8064,12 @@ begin
     LSlice := JStr(LProv, 'slice_label', '');
     LFit := JStr(LProv, 'fit_rating', 'unreviewed');
     LNote := Trim(JStr(LProv, 'fit_note', ''));
-    LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
+    LBpmTxt := FormatTrackBpmLabel(LProv, nil);
+    LHasTempoVar := JBool(LProv, 'has_tempo_variation', False);
+    LFeelSum := Trim(JStr(LProv, 'feel_summary', ''));
+    LIsCorp := JBool(LProv, 'learned_from_corpus', False);
+    LLrnBars := Trunc(JNum(LProv, 'learned_bar_count', 0));
+    LMinMotifs := Trunc(JNum(LProv, 'mined_motif_count', 0));
     LDurSec := TrackDurationSeconds(LJob);
     LCreatedMs := TrackCreatedMs(LJob);
     LDateTxt := FormatTrackDateShort(LCreatedMs, LNowMs);
@@ -7926,10 +8091,21 @@ begin
     LRow.appendChild(LPlayBtn);
 
     LSubHtml := '<span class="track-style-tag">' + EscapeHtml(LStyle) + '</span>';
+    if LProv <> nil then
+    begin
+      if LIsCorp then
+        LSubHtml := LSubHtml + '<span class="track-learner-badge is-corpus" title="Universal Corpus-Learned (' +
+          IntToStr(LLrnBars) + ' bars · ' + IntToStr(LMinMotifs) + ' motifs)">Corpus</span>'
+      else
+        LSubHtml := LSubHtml + '<span class="track-learner-badge is-fallback" title="Acoustic Priors Fallback (not corpus-mined)">Priors</span>';
+    end;
     if LDateTxt <> '' then
       LSubHtml := LSubHtml + '<span class="track-date-chip" title="Created ' +
         EscapeHtml(LDateFull) + '">' + EscapeHtml(LDateTxt) + '</span>';
-    if LBpm > 0 then LSubHtml := LSubHtml + '<span>' + IntToStr(LBpm) + ' BPM</span>';
+    if LBpmTxt <> '' then
+      LSubHtml := LSubHtml + '<span' +
+        IfThen(LHasTempoVar, ' class="track-bpm-var" title="Variable tempo · feels: ' + EscapeHtml(LFeelSum) + '"', '') +
+        '>' + EscapeHtml(LBpmTxt) + '</span>';
     if LDurSec > 0 then LSubHtml := LSubHtml + '<span>' + FormatClock(LDurSec) + '</span>';
     if LInsts <> '' then LSubHtml := LSubHtml + '<span>' + EscapeHtml(LInsts) + '</span>';
     if LFit <> 'unreviewed' then

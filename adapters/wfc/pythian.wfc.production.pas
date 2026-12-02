@@ -36,8 +36,8 @@ uses
   pythian.wfc.style.learner;
 
 const
-  WfcProductionPlanVersion = 1;
-  WfcProductionPassCount = 2;
+  WfcProductionPlanVersion = 2;
+  WfcProductionPassCount = 3;
   WfcProductionCellsPerBar = 8;
   MaximumProductionBars = 256;
 
@@ -94,10 +94,21 @@ type
     ptkArpeggioFlow
   );
 
+  TProductionTempoFeelKind = (
+    pfkSteady,
+    pfkHalfTime,
+    pfkDoubleTime,
+    pfkPullback,
+    pfkPush,
+    pfkRitard,
+    pfkBreakdown
+  );
+
   TProductionBarPin = record
     BarIndex: Integer;
     ArcToken: String;     // '' = unconstrained
     TextureToken: String; // '' = unconstrained
+    FeelToken: String;    // '' = unconstrained
   end;
   TProductionBarPins = array of TProductionBarPin;
 
@@ -107,6 +118,10 @@ type
     ArcToken: String;
     Texture: TProductionTextureKind;
     TextureToken: String;
+    Feel: TProductionTempoFeelKind;
+    FeelToken: String;
+    TempoScaleStart: Double; // Local tempo multiplier at bar start (e.g. 0.88..1.12)
+    TempoScaleEnd: Double;   // Local tempo multiplier at bar end (ramps on ritard)
     BassStyle: TProductionBassStyle;
     ArpStyle: TProductionArpStyle;
     GuitarStyle: TProductionGuitarStyle;
@@ -118,10 +133,11 @@ type
   end;
   TProductionBarPlans = array of TProductionBarPlan;
 
-  { Solved bar-level Linked WFC Production & Sub-Beat Texture Graph (Graph 2).
-    Operates on a coarser bar-level shape (BarCount x 1 across 2 WFC passes:
-    'macro_arc' -> 'texture') and links directly to Graph 1's 8th-note solved
-    harmony/bass/chords plus the measured TAcousticProfile at performance time. }
+  { Solved bar-level Linked WFC Production, Texture & Tempo-Feel Graph (Graph 2).
+    Operates on a coarser bar-level shape (BarCount x 1 across 3 WFC passes:
+    'macro_arc' -> 'texture' -> 'tempo_feel') and links directly to Graph 1's
+    8th-note solved harmony/bass/chords plus the measured TAcousticProfile at
+    performance time. }
   TProductionPlan = record
     Enabled: Boolean;
     Solved: Boolean;
@@ -134,6 +150,10 @@ type
     Bars: TProductionBarPlans;
     ArcSummary: String;
     TextureSummary: String;
+    FeelSummary: String;
+    MinTempoScale: Double;
+    MaxTempoScale: Double;
+    HasTempoVariation: Boolean;
     LearnedFromCorpus: Boolean;
     LearnedBarCount: Integer;
     DonorSummary: String;
@@ -142,11 +162,13 @@ type
 
 function ProductionArcToken(const AArc: TProductionArcKind): String;
 function ProductionTextureToken(const ATexture: TProductionTextureKind): String;
+function ProductionFeelToken(const AFeel: TProductionTempoFeelKind): String;
 function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
 function ProductionArpStyleName(const AStyle: TProductionArpStyle): String;
 function ProductionGuitarStyleName(const AStyle: TProductionGuitarStyle): String;
 function TryParseProductionArcToken(const AToken: String; out AArc: TProductionArcKind): Boolean;
 function TryParseProductionTextureToken(const AToken: String; out ATexture: TProductionTextureKind): Boolean;
+function TryParseProductionFeelToken(const AToken: String; out AFeel: TProductionTempoFeelKind): Boolean;
 function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
 
 { Solves the 2-pass bar-level WFC production graph deterministically for
@@ -179,6 +201,11 @@ const
     'tex_blues_pocket', 'tex_chamber_poly', 'tex_arpeggio_flow'
   );
 
+  CFeelTokens: array[TProductionTempoFeelKind] of String = (
+    'feel_steady', 'feel_halftime', 'feel_doubletime', 'feel_pullback',
+    'feel_push', 'feel_ritard', 'feel_breakdown'
+  );
+
 function ProductionArcToken(const AArc: TProductionArcKind): String;
 begin
   Result := CArcTokens[AArc];
@@ -187,6 +214,11 @@ end;
 function ProductionTextureToken(const ATexture: TProductionTextureKind): String;
 begin
   Result := CTextureTokens[ATexture];
+end;
+
+function ProductionFeelToken(const AFeel: TProductionTempoFeelKind): String;
+begin
+  Result := CFeelTokens[AFeel];
 end;
 
 function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
@@ -251,6 +283,20 @@ begin
   Result := False;
 end;
 
+function TryParseProductionFeelToken(const AToken: String; out AFeel: TProductionTempoFeelKind): Boolean;
+var
+  F: TProductionTempoFeelKind;
+begin
+  for F := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+    if CFeelTokens[F] = AToken then
+    begin
+      AFeel := F;
+      Exit(True);
+    end;
+  AFeel := pfkSteady;
+  Result := False;
+end;
+
 function ParseArcToken(const AToken: String): TProductionArcKind;
 begin
   TryParseProductionArcToken(AToken, Result);
@@ -261,6 +307,11 @@ begin
   TryParseProductionTextureToken(AToken, Result);
 end;
 
+function ParseFeelToken(const AToken: String): TProductionTempoFeelKind;
+begin
+  TryParseProductionFeelToken(AToken, Result);
+end;
+
 function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
 begin
   Result := APlan;
@@ -268,10 +319,66 @@ begin
 end;
 
 procedure PopulateBarParameters(var ABar: TProductionBarPlan;
-  const AProfile: TAcousticProfile);
+  const AProfile: TAcousticProfile; const ATempoGain, AMinScale, AMaxScale: Double;
+  const AFeelPinned: Boolean);
+var
+  LGain: Double;
 begin
   ABar.ArcToken := CArcTokens[ABar.Arc];
   ABar.TextureToken := CTextureTokens[ABar.Texture];
+  ABar.FeelToken := CFeelTokens[ABar.Feel];
+
+  if AFeelPinned then
+    LGain := Max(0.85, ATempoGain)
+  else
+    LGain := ATempoGain;
+  case ABar.Feel of
+    pfkSteady:
+    begin
+      ABar.TempoScaleStart := 1.00;
+      ABar.TempoScaleEnd := 1.00;
+    end;
+    pfkHalfTime:
+    begin
+      ABar.TempoScaleStart := 1.00 - 0.06 * LGain;
+      ABar.TempoScaleEnd := ABar.TempoScaleStart;
+    end;
+    pfkDoubleTime:
+    begin
+      ABar.TempoScaleStart := 1.00 + 0.05 * LGain;
+      ABar.TempoScaleEnd := ABar.TempoScaleStart;
+    end;
+    pfkPullback:
+    begin
+      ABar.TempoScaleStart := 1.00 - 0.11 * LGain;
+      ABar.TempoScaleEnd := ABar.TempoScaleStart;
+    end;
+    pfkPush:
+    begin
+      ABar.TempoScaleStart := 1.00 + 0.09 * LGain;
+      ABar.TempoScaleEnd := ABar.TempoScaleStart;
+    end;
+    pfkRitard:
+    begin
+      ABar.TempoScaleStart := 1.00;
+      ABar.TempoScaleEnd := 1.00 - 0.15 * LGain;
+    end;
+    pfkBreakdown:
+    begin
+      ABar.TempoScaleStart := 1.00 - 0.08 * LGain;
+      ABar.TempoScaleEnd := ABar.TempoScaleStart;
+    end;
+  end;
+  if not AFeelPinned then
+  begin
+    ABar.TempoScaleStart := Max(AMinScale, Min(AMaxScale, ABar.TempoScaleStart));
+    ABar.TempoScaleEnd := Max(AMinScale, Min(AMaxScale, ABar.TempoScaleEnd));
+  end
+  else
+  begin
+    ABar.TempoScaleStart := Max(0.76, Min(1.24, ABar.TempoScaleStart));
+    ABar.TempoScaleEnd := Max(0.76, Min(1.24, ABar.TempoScaleEnd));
+  end;
 
   case ABar.Arc of
     pakIntro:
@@ -454,20 +561,23 @@ var
   LGraph: TGraph;
   LOpts: TGraphSolveOptions;
   LReport: TGraphSolveReport;
-  LPass0, LPass1: TGraphValues;
+  LPass0, LPass1, LPass2: TGraphValues;
   LAllowArp16, LAllowOctave, LAllowDrive, LAllowGated, LAllowChime: Boolean;
   LAllowPowerRiff, LAllowPalmChug, LAllowStrum, LAllowHalfTime, LAllowBluesPocket: Boolean;
   LAllowChamberPoly, LAllowArpFlow: Boolean;
-  LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAcoustic, LUseCorpus: Boolean;
+  LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAcoustic, LUseCorpus, LUseFeelCorpus: Boolean;
   LArcW: array[TProductionArcKind] of Integer;
   LTexW: array[TProductionTextureKind] of Integer;
-  LAllowedTex, LAllTex, LAllArcs: TGraphValues;
+  LFeelW: array[TProductionTempoFeelKind] of Integer;
+  LAllowedTex, LAllTex, LAllArcs, LAllowedFeels, LAllFeels: TGraphValues;
   LSeenTex: array[TProductionTextureKind] of Boolean;
-  LPinArc, LPinTex: array of String;
+  LPinArc, LPinTex, LPinFeel: array of String;
   LIsPinned: array of Boolean;
   LArcTmp: TProductionArcKind;
   LTexTmp: TProductionTextureKind;
-  LPrevArc: String;
+  LFeelTmp: TProductionTempoFeelKind;
+  LPrevArc, LPrevFeel: String;
+  LTempoGain, LMinScaleBound, LMaxScaleBound, LBarMinS, LBarMaxS: Double;
   LAttempt: Integer;
   LSolved: Boolean;
 
@@ -528,12 +638,54 @@ var
       Result := Copy(LAllowedTex);
   end;
 
+  function LearnedFeelArcs(const AFeel: TProductionTempoFeelKind): TGraphValues;
+  var
+    A: TProductionArcKind;
+  begin
+    Result := nil;
+    for A := Low(TProductionArcKind) to High(TProductionArcKind) do
+      if ALearned.ArcFeelCooccur[Ord(A), Ord(AFeel)] >= 0.03 then
+        AddTex(Result, CArcTokens[A]);
+    if Length(Result) = 0 then
+      Result := Copy(LAllArcs);
+  end;
+
+  function LearnedFeelTexs(const AFeel: TProductionTempoFeelKind): TGraphValues;
+  var
+    T: TProductionTextureKind;
+  begin
+    Result := nil;
+    for T := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+      if ALearned.TexFeelCooccur[Ord(T), Ord(AFeel)] >= 0.03 then
+        AddTex(Result, CTextureTokens[T]);
+    if Length(Result) = 0 then
+      Result := Copy(LAllowedTex);
+  end;
+
+  function LearnedFeelNeighbors(const AFeel: TProductionTempoFeelKind; const AOutgoing: Boolean): TGraphValues;
+  var
+    Other: TProductionTempoFeelKind;
+    LP: Double;
+  begin
+    Result := nil;
+    for Other := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+    begin
+      if AOutgoing then LP := ALearned.FeelTrans[Ord(AFeel), Ord(Other)]
+      else LP := ALearned.FeelTrans[Ord(Other), Ord(AFeel)];
+      if LP >= 0.03 then
+        AddTex(Result, CFeelTokens[Other]);
+    end;
+    if Length(Result) = 0 then
+      Result := Copy(LAllowedFeels);
+  end;
+
   function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones, ARelaxRules: Boolean): TGraph;
   var
     G: TGraph;
     Idx: Integer;
     A: TProductionArcKind;
     T: TProductionTextureKind;
+    F: TProductionTempoFeelKind;
   begin
     G := TGraph.Create;
     try
@@ -720,6 +872,66 @@ var
           G.SetAllowedValues(Idx, 0, 0, LAllowedTex);
       end;
 
+      // =======================================================================
+      // PASS 2: TEMPO_FEEL (Coupled Bar-Level Tempo Curve & Metric Feel WFC)
+      // =======================================================================
+      G.SwitchToPass('tempo_feel');
+      G.PassMode := gpmOverlay;
+
+      if ARelaxRules then
+      begin
+        for F := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+          G.AddValue(CFeelTokens[F], LFeelW[F])
+            .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs)
+            .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0), LAllTex)
+            .NewRule([gdEast, gdWest], LAllFeels);
+      end
+      else if LUseFeelCorpus then
+      begin
+        for F := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+          G.AddValue(CFeelTokens[F], LFeelW[F])
+            .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LearnedFeelArcs(F))
+            .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0), LearnedFeelTexs(F))
+            .NewRule([gdWest], LearnedFeelNeighbors(F, True))
+            .NewRule([gdEast], LearnedFeelNeighbors(F, False));
+      end
+      else
+      begin
+        G.AddValue('feel_steady', LFeelW[pfkSteady])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs)
+          .NewRule([gdEast, gdWest], LAllowedFeels);
+        G.AddValue('feel_halftime', LFeelW[pfkHalfTime])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdWest], ['feel_halftime', 'feel_steady', 'feel_pullback', 'feel_push', 'feel_breakdown', 'feel_ritard'])
+          .NewRule([gdEast], ['feel_halftime', 'feel_steady', 'feel_ritard', 'feel_breakdown', 'feel_pullback', 'feel_push']);
+        G.AddValue('feel_doubletime', LFeelW[pfkDoubleTime])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), ['arc_pulse', 'arc_lift', 'arc_peak'])
+          .NewRule([gdWest], ['feel_doubletime', 'feel_steady', 'feel_push', 'feel_ritard', 'feel_breakdown'])
+          .NewRule([gdEast], ['feel_doubletime', 'feel_steady', 'feel_push', 'feel_halftime']);
+        G.AddValue('feel_pullback', LFeelW[pfkPullback])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), ['arc_intro', 'arc_pulse', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedFeels);
+        G.AddValue('feel_push', LFeelW[pfkPush])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), ['arc_pulse', 'arc_lift', 'arc_peak'])
+          .NewRule([gdEast, gdWest], LAllowedFeels);
+        G.AddValue('feel_ritard', LFeelW[pfkRitard])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), ['arc_drop', 'arc_resolve'])
+          .NewRule([gdWest], ['feel_halftime', 'feel_breakdown', 'feel_pullback', 'feel_steady'])
+          .NewRule([gdEast], ['feel_steady', 'feel_push', 'feel_doubletime', 'feel_halftime']);
+        G.AddValue('feel_breakdown', LFeelW[pfkBreakdown])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), ['arc_intro', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedFeels);
+      end;
+
+      for Idx := 0 to LBars - 1 do
+      begin
+        if LPinFeel[Idx] <> '' then
+          G.SetAllowedValues(Idx, 0, 0, [LPinFeel[Idx]])
+        else
+          G.SetAllowedValues(Idx, 0, 0, LAllowedFeels);
+      end;
+
       Result := G;
     except
       G.Free;
@@ -736,10 +948,11 @@ begin
 
   LBars := Max(1, Min(MaximumProductionBars, ABarCount));
   Result.BarCount := LBars;
-  Result.GraphShape := Format('%dx1 (%d-pass WFC: macro_arc -> texture)',
+  Result.GraphShape := Format('%dx1 (%d-pass WFC: macro_arc -> texture -> tempo_feel)',
     [LBars, WfcProductionPassCount]);
 
   LUseCorpus := ALearned.Valid and (ALearned.SourceBarCount >= 2);
+  LUseFeelCorpus := LUseCorpus and ALearned.HasLearnedTempoFeel;
   Result.LearnedFromCorpus := LUseCorpus;
   if LUseCorpus then
   begin
@@ -763,6 +976,8 @@ begin
   LArcW[pakResolve] := 2;
   for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
     LTexW[LTexTmp] := 1;
+  for LFeelTmp := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+    LFeelW[LFeelTmp] := 1;
 
   LAllArcs := nil;
   SetLength(LAllArcs, Length(CArcTokens));
@@ -774,13 +989,20 @@ begin
   for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
     LAllTex[Ord(LTexTmp)] := CTextureTokens[LTexTmp];
 
+  LAllFeels := nil;
+  SetLength(LAllFeels, Length(CFeelTokens));
+  for LFeelTmp := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+    LAllFeels[Ord(LFeelTmp)] := CFeelTokens[LFeelTmp];
+
   SetLength(LPinArc, LBars);
   SetLength(LPinTex, LBars);
+  SetLength(LPinFeel, LBars);
   SetLength(LIsPinned, LBars);
   for X := 0 to LBars - 1 do
   begin
     LPinArc[X] := '';
     LPinTex[X] := '';
+    LPinFeel[X] := '';
     LIsPinned[X] := False;
   end;
   for I := 0 to High(APins) do
@@ -797,19 +1019,27 @@ begin
       LPinTex[X] := CTextureTokens[LTexTmp];
       LIsPinned[X] := True;
     end;
+    if (APins[I].FeelToken <> '') and TryParseProductionFeelToken(APins[I].FeelToken, LFeelTmp) then
+    begin
+      LPinFeel[X] := CFeelTokens[LFeelTmp];
+      LIsPinned[X] := True;
+    end;
   end;
 
   LAllowedTex := nil;
+  LAllowedFeels := nil;
 
   if LUseCorpus then
   begin
-    { Data-First Corpus Mode: both Pass 0 arc weights AND Pass 1 texture domain +
-      weights come directly from the learned or multi-donor blended corpus! }
+    { Data-First Corpus Mode: Pass 0 arc, Pass 1 texture, and Pass 2 tempo_feel
+      domains + weights come directly from the learned/blended corpus.
+      Sublinear exponent (0.72) keeps dominant states primary while letting
+      genuinely observed secondary feels/textures transition naturally across phrases! }
     for LArcTmp := Low(TProductionArcKind) to High(TProductionArcKind) do
-      LArcW[LArcTmp] := Max(1, 1 + Round(ALearned.ArcWeights[Ord(LArcTmp)] * 28.0));
+      LArcW[LArcTmp] := Max(1, 1 + Round(Power(Max(0.0, ALearned.ArcWeights[Ord(LArcTmp)]), 0.78) * 24.0));
     for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
     begin
-      LTexW[LTexTmp] := Max(1, Round(ALearned.TexWeights[Ord(LTexTmp)] * 42.0));
+      LTexW[LTexTmp] := Max(1, Round(Power(Max(0.0, ALearned.TexWeights[Ord(LTexTmp)]), 0.72) * 32.0));
       if ALearned.TexWeights[Ord(LTexTmp)] >= 0.03 then
         AddTex(LAllowedTex, CTextureTokens[LTexTmp]);
     end;
@@ -948,12 +1178,66 @@ begin
     if LPinTex[X] <> '' then
       AddTex(LAllowedTex, LPinTex[X]);
 
+  // Populate Pass 2 (tempo_feel) weights, allowed domain, and tempo excursion bounds
+  if LUseFeelCorpus then
+  begin
+    for LFeelTmp := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+    begin
+      LFeelW[LFeelTmp] := Max(1, Round(Power(Max(0.0, ALearned.FeelWeights[Ord(LFeelTmp)]), 0.72) * 32.0));
+      if ALearned.FeelWeights[Ord(LFeelTmp)] >= 0.03 then
+        AddTex(LAllowedFeels, CFeelTokens[LFeelTmp]);
+    end;
+    if Length(LAllowedFeels) = 0 then
+      AddTex(LAllowedFeels, 'feel_steady');
+    if ALearned.TempoSpreadRatio >= 0.025 then
+      LTempoGain := Max(0.45, Min(1.35, ALearned.TempoSpreadRatio / 0.065))
+    else
+      LTempoGain := 0.25;
+    LMinScaleBound := Max(0.80, Min(0.96, ALearned.ObservedMinTempoRatio - 0.03));
+    LMaxScaleBound := Min(1.20, Max(1.04, ALearned.ObservedMaxTempoRatio + 0.03));
+  end
+  else
+  begin
+    LFeelW[pfkSteady] := 14;
+    LFeelW[pfkHalfTime] := IfThen(AProfile.Valid and (AProfile.TimbreFamily = atfRockGuitar), 10, 4);
+    LFeelW[pfkDoubleTime] := IfThen(AProfile.Valid and (AProfile.SubBeatDrive01 >= 0.35), 7, 3);
+    LFeelW[pfkPullback] := IfThen(AProfile.Valid and (AProfile.TimbreFamily in [atfRockGuitar, atfAcousticPiano, atfChamberStrings]), 6, 2);
+    LFeelW[pfkPush] := IfThen(AProfile.Valid and (AProfile.TimbreFamily in [atfRockGuitar, atfCleanPlucked]), 6, 3);
+    LFeelW[pfkRitard] := 3;
+    LFeelW[pfkBreakdown] := 4;
+    AddTex(LAllowedFeels, 'feel_steady');
+    AddTex(LAllowedFeels, 'feel_breakdown');
+    if AProfile.Valid and (AProfile.TimbreFamily in [atfRockGuitar, atfAcousticPiano, atfChamberStrings, atfCleanPlucked]) then
+    begin
+      AddTex(LAllowedFeels, 'feel_halftime');
+      AddTex(LAllowedFeels, 'feel_pullback');
+      AddTex(LAllowedFeels, 'feel_push');
+      AddTex(LAllowedFeels, 'feel_ritard');
+      if AProfile.TimbreFamily = atfRockGuitar then
+        AddTex(LAllowedFeels, 'feel_doubletime');
+      LTempoGain := 0.70;
+    end
+    else
+    begin
+      if AProfile.Valid and (AProfile.SubBeatDrive01 >= 0.35) then
+        AddTex(LAllowedFeels, 'feel_doubletime');
+      LTempoGain := 0.25;
+    end;
+    LMinScaleBound := 0.85;
+    LMaxScaleBound := 1.15;
+  end;
+
+  for X := 0 to LBars - 1 do
+    if LPinFeel[X] <> '' then
+      AddTex(LAllowedFeels, LPinFeel[X]);
+
   LOpts := DefaultGraphSolveOptions;
   LOpts.MaxBacktracks := 2048;
 
   LSolved := False;
   LPass0 := nil;
   LPass1 := nil;
+  LPass2 := nil;
   for LAttempt := 0 to 7 do
   begin
     LGraph := BuildGraph(
@@ -968,10 +1252,12 @@ begin
       begin
         SetLength(LPass0, LBars);
         SetLength(LPass1, LBars);
+        SetLength(LPass2, LBars);
         for X := 0 to LBars - 1 do
         begin
           LPass0[X] := LGraph.PassGraph[0].Entry[X, 0, 0].Value;
           LPass1[X] := LGraph.PassGraph[1].Entry[X, 0, 0].Value;
+          LPass2[X] := LGraph.PassGraph[2].Entry[X, 0, 0].Value;
         end;
         LSolved := True;
         Break;
@@ -984,8 +1270,12 @@ begin
   SetLength(Result.Bars, LBars);
   FillChar(LSeenTex, SizeOf(LSeenTex), 0);
   LPrevArc := '';
+  LPrevFeel := '';
   Result.ArcSummary := '';
   Result.TextureSummary := '';
+  Result.FeelSummary := '';
+  Result.MinTempoScale := 1.0;
+  Result.MaxTempoScale := 1.0;
 
   for X := 0 to LBars - 1 do
   begin
@@ -995,6 +1285,7 @@ begin
     begin
       Result.Bars[X].Arc := ParseArcToken(LPass0[X]);
       Result.Bars[X].Texture := ParseTextureToken(LPass1[X]);
+      Result.Bars[X].Feel := ParseFeelToken(LPass2[X]);
     end
     else
     begin
@@ -1002,8 +1293,23 @@ begin
       else Result.Bars[X].Arc := pakPulse;
       if LPinTex[X] <> '' then Result.Bars[X].Texture := ParseTextureToken(LPinTex[X])
       else Result.Bars[X].Texture := ptkWarmPocket;
+      if LPinFeel[X] <> '' then Result.Bars[X].Feel := ParseFeelToken(LPinFeel[X])
+      else Result.Bars[X].Feel := pfkSteady;
     end;
-    PopulateBarParameters(Result.Bars[X], AProfile);
+    PopulateBarParameters(Result.Bars[X], AProfile, LTempoGain, LMinScaleBound, LMaxScaleBound, LPinFeel[X] <> '');
+
+    LBarMinS := Min(Result.Bars[X].TempoScaleStart, Result.Bars[X].TempoScaleEnd);
+    LBarMaxS := Max(Result.Bars[X].TempoScaleStart, Result.Bars[X].TempoScaleEnd);
+    if X = 0 then
+    begin
+      Result.MinTempoScale := LBarMinS;
+      Result.MaxTempoScale := LBarMaxS;
+    end
+    else
+    begin
+      if LBarMinS < Result.MinTempoScale then Result.MinTempoScale := LBarMinS;
+      if LBarMaxS > Result.MaxTempoScale then Result.MaxTempoScale := LBarMaxS;
+    end;
 
     if Result.Bars[X].ArcToken <> LPrevArc then
     begin
@@ -1017,8 +1323,15 @@ begin
       if Result.TextureSummary <> '' then Result.TextureSummary := Result.TextureSummary + ', ';
       Result.TextureSummary := Result.TextureSummary + Copy(Result.Bars[X].TextureToken, 5, 32);
     end;
+    if Result.Bars[X].FeelToken <> LPrevFeel then
+    begin
+      if Result.FeelSummary <> '' then Result.FeelSummary := Result.FeelSummary + ' -> ';
+      Result.FeelSummary := Result.FeelSummary + Copy(Result.Bars[X].FeelToken, 6, 32);
+      LPrevFeel := Result.Bars[X].FeelToken;
+    end;
   end;
 
+  Result.HasTempoVariation := (Result.MaxTempoScale - Result.MinTempoScale) >= 0.015;
   Result.Solved := LSolved;
   Result.Enabled := True;
 end;

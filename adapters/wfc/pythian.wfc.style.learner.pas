@@ -41,6 +41,7 @@ const
 
   StyleArcCount = 6;
   StyleTexCount = 15;
+  StyleFeelCount = 7;
   StyleRoleCount = 12;
   StyleDensCount = 4;
   MaximumLearnedMotifs = 12;
@@ -69,6 +70,15 @@ const
   SL_TEX_BLUES_POCKET = 12;
   SL_TEX_CHAMBER_POLY = 13;
   SL_TEX_ARPEGGIO_FLOW = 14;
+
+  { Canonical ordinal indices matching TProductionTempoFeelKind (Graph 2 Pass 2) }
+  SL_FEEL_STEADY = 0;
+  SL_FEEL_HALFTIME = 1;
+  SL_FEEL_DOUBLETIME = 2;
+  SL_FEEL_PULLBACK = 3;
+  SL_FEEL_PUSH = 4;
+  SL_FEEL_RITARD = 5;
+  SL_FEEL_BREAKDOWN = 6;
 
   { Canonical ordinal indices matching TPhraseRoleKind }
   SL_ROLE_MOTIF_A = 0;
@@ -109,6 +119,15 @@ type
     AvgLeadAttacks: Double;
     AvgDrumHits: Double;
     AvgDynamicSpread: Double;
+    { Learned per-bar tempo/feel grammar (Graph 2 Pass 2: tempo_feel) }
+    HasLearnedTempoFeel: Boolean;
+    FeelWeights: array[0..StyleFeelCount - 1] of Double;
+    FeelTrans: array[0..StyleFeelCount - 1, 0..StyleFeelCount - 1] of Double;
+    ArcFeelCooccur: array[0..StyleArcCount - 1, 0..StyleFeelCount - 1] of Double;
+    TexFeelCooccur: array[0..StyleTexCount - 1, 0..StyleFeelCount - 1] of Double;
+    TempoSpreadRatio: Double;
+    ObservedMinTempoRatio: Double;
+    ObservedMaxTempoRatio: Double;
   end;
 
   TLearnedMotifStepAction = (lmsRest, lmsAttack, lmsHold);
@@ -158,18 +177,24 @@ function CopyLearnedStyleGraph(const ASource: TLearnedStyleGraph): TLearnedStyle
 
 function StyleArcTokenAt(const AIndex: Integer): String;
 function StyleTexTokenAt(const AIndex: Integer): String;
+function StyleFeelTokenAt(const AIndex: Integer): String;
 function StyleRoleTokenAt(const AIndex: Integer): String;
 function StyleDensTokenAt(const AIndex: Integer): String;
 function FindStyleArcIndex(const AToken: String): Integer;
 function FindStyleTexIndex(const AToken: String): Integer;
+function FindStyleFeelIndex(const AToken: String): Integer;
 function FindStyleRoleIndex(const AToken: String): Integer;
 function FindStyleDensIndex(const AToken: String): Integer;
 
-{ Mines bar-by-bar Graph 2 macro_arc & texture distributions and Markov
-  transition matrices directly from an extracted TProposedMusicalGrid and its
-  measured physical TAcousticProfile. Pure Pascal, deterministic, zero ML. }
+{ Mines bar-by-bar Graph 2 macro_arc, texture & tempo_feel distributions and
+  Markov transition matrices directly from an extracted TProposedMusicalGrid,
+  its measured TAcousticProfile, and optional per-bar audio tempo observations. }
 function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
-  const AProfile: TAcousticProfile; const AOrigin: String = ''): TLearnedProductionCorpus;
+  const AProfile: TAcousticProfile; const AOrigin: String = ''): TLearnedProductionCorpus; overload;
+function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
+  const AProfile: TAcousticProfile; const AOrigin: String;
+  const ABarTempos: TBarTempoObservations;
+  const AReferenceTempoUs: Integer = 0): TLearnedProductionCorpus; overload;
 
 { Mines real 2-bar (16-step) chord-relative melodic motifs, phrase-role
   distributions and contour-density statistics directly from a TProposedMusicalGrid.
@@ -208,6 +233,10 @@ const
     'tex_power_riff', 'tex_palm_chug', 'tex_strum_groove', 'tex_halftime_heavy',
     'tex_blues_pocket', 'tex_chamber_poly', 'tex_arpeggio_flow'
   );
+  CStyleFeelTokens: array[0..StyleFeelCount - 1] of String = (
+    'feel_steady', 'feel_halftime', 'feel_doubletime', 'feel_pullback',
+    'feel_push', 'feel_ritard', 'feel_breakdown'
+  );
   CStyleRoleTokens: array[0..StyleRoleCount - 1] of String = (
     'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
     'phr_call_resp', 'phr_arp_counter', 'phr_breath',
@@ -224,6 +253,8 @@ begin
   Result.Valid := False;
   Result.Version := StyleLearnerVersion;
   Result.Policy := StyleLearnerPolicy;
+  Result.ObservedMinTempoRatio := 1.0;
+  Result.ObservedMaxTempoRatio := 1.0;
 end;
 
 function DefaultLearnedMotifBank: TLearnedMotifBank;
@@ -278,6 +309,14 @@ begin
     Result := CStyleTexTokens[SL_TEX_WARM_POCKET];
 end;
 
+function StyleFeelTokenAt(const AIndex: Integer): String;
+begin
+  if (AIndex >= 0) and (AIndex < StyleFeelCount) then
+    Result := CStyleFeelTokens[AIndex]
+  else
+    Result := CStyleFeelTokens[SL_FEEL_STEADY];
+end;
+
 function StyleRoleTokenAt(const AIndex: Integer): String;
 begin
   if (AIndex >= 0) and (AIndex < StyleRoleCount) then
@@ -309,6 +348,15 @@ var
 begin
   for I := 0 to StyleTexCount - 1 do
     if CStyleTexTokens[I] = AToken then Exit(I);
+  Result := -1;
+end;
+
+function FindStyleFeelIndex(const AToken: String): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to StyleFeelCount - 1 do
+    if CStyleFeelTokens[I] = AToken then Exit(I);
   Result := -1;
 end;
 
@@ -375,6 +423,14 @@ end;
 
 function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
   const AProfile: TAcousticProfile; const AOrigin: String): TLearnedProductionCorpus;
+begin
+  Result := LearnProductionCorpusFromGrid(AGrid, AProfile, AOrigin, nil, 0);
+end;
+
+function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
+  const AProfile: TAcousticProfile; const AOrigin: String;
+  const ABarTempos: TBarTempoObservations;
+  const AReferenceTempoUs: Integer): TLearnedProductionCorpus;
 type
   TBarStats = record
     Valid: Boolean;
@@ -387,26 +443,37 @@ type
     LeadAttacks: Integer;
     LeadActiveCells: Integer;
     DrumHits: Integer;
+    SnareBackbeatHits: Integer;
+    SnareHalfHits: Integer;
     Energy: Double;
     ArcIdx: Integer;
     TexIdx: Integer;
+    FeelIdx: Integer;
+    TempoRatio: Double;
   end;
 var
   LTotalCells, LBarCount, B, C, S, I, LPrevBassPitch, LCurBassPitch: Integer;
   LBars: array of TBarStats;
   LEnergies: array of Double;
-  LValidBars, LPrevArc, LPrevTex: Integer;
+  LValidBars, LPrevArc, LPrevTex, LPrevFeel, LTempoObsCount: Integer;
   LMedEnergy, LMinEnergy, LMaxEnergy, LPolyMean, LRatio, LPrevRatio: Double;
   LAllowDrums, LIsAcoustic, LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAmbient: Boolean;
   LFrame: TChordFrame;
   LSumBass, LSumChord, LSumPoly, LSumLead, LSumDrums: Double;
+  LWinRatio, LBarTempoR, LPrevTempoR, LHalfR, LDblR, LConf: Double;
+  LMinTempoR, LMaxTempoR, LSumTempoR, LSumTempoSq, LMeanTempoR, LVarTempoR: Double;
   LRowSum: Double;
-  A, T, A2, T2: Integer;
+  A, T, F, A2, T2, F2: Integer;
 begin
   Result := DefaultLearnedProductionCorpus;
   LTotalCells := Length(AGrid.Frames);
   LBarCount := LTotalCells div 8;
   if LBarCount < 1 then Exit;
+
+  if (AReferenceTempoUs > 0) and (AGrid.TempoMicroseconds > 0) then
+    LWinRatio := Max(0.78, Min(1.22, Double(AReferenceTempoUs) / Double(AGrid.TempoMicroseconds)))
+  else
+    LWinRatio := 1.0;
 
   LAllowDrums := (not AProfile.Valid) or (AProfile.DrumPresence01 >= 0.20);
   LIsAcoustic := AProfile.Valid and
@@ -475,6 +542,11 @@ begin
           if AGrid.Drums[C][I] > 0 then
           begin
             Inc(LBars[B].DrumHits);
+            if I = 1 then
+            begin
+              if (S = 2) or (S = 6) then Inc(LBars[B].SnareBackbeatHits)
+              else if S = 4 then Inc(LBars[B].SnareHalfHits);
+            end;
             LBars[B].Energy := LBars[B].Energy + 0.40 * (AGrid.Drums[C][I] / 127.0);
           end;
       end;
@@ -500,7 +572,14 @@ begin
   LSumDrums := 0.0;
   LPrevArc := -1;
   LPrevTex := -1;
+  LPrevFeel := -1;
   LPrevRatio := 1.0;
+  LPrevTempoR := 0.0;
+  LTempoObsCount := 0;
+  LMinTempoR := 1.0;
+  LMaxTempoR := 1.0;
+  LSumTempoR := 0.0;
+  LSumTempoSq := 0.0;
 
   for B := 0 to LBarCount - 1 do
   begin
@@ -613,16 +692,86 @@ begin
       end;
     end;
 
+    // 3) Classify observed bar-level Tempo & Metric Feel directly from physical
+    //    audio per-bar tempo/pulse observations + bar drum/chord cadence
+    LHalfR := 0.0;
+    LDblR := 0.0;
+    LConf := 0.0;
+    LBarTempoR := LWinRatio;
+    if (B <= High(ABarTempos)) and (ABarTempos[B].Confidence >= 0.10) then
+    begin
+      LBarTempoR := Max(0.78, Min(1.22, LWinRatio * ABarTempos[B].TempoRatio));
+      LHalfR := ABarTempos[B].HalfTimeRatio;
+      LDblR := ABarTempos[B].DoubleTimeRatio;
+      LConf := ABarTempos[B].Confidence;
+      if LTempoObsCount = 0 then
+      begin
+        LMinTempoR := LBarTempoR;
+        LMaxTempoR := LBarTempoR;
+      end
+      else
+      begin
+        if LBarTempoR < LMinTempoR then LMinTempoR := LBarTempoR;
+        if LBarTempoR > LMaxTempoR then LMaxTempoR := LBarTempoR;
+      end;
+      LSumTempoR := LSumTempoR + LBarTempoR;
+      LSumTempoSq := LSumTempoSq + LBarTempoR * LBarTempoR;
+      Inc(LTempoObsCount);
+    end
+    else if Abs(LWinRatio - 1.0) > 0.01 then
+    begin
+      if LTempoObsCount = 0 then
+      begin
+        LMinTempoR := LBarTempoR;
+        LMaxTempoR := LBarTempoR;
+      end
+      else
+      begin
+        if LBarTempoR < LMinTempoR then LMinTempoR := LBarTempoR;
+        if LBarTempoR > LMaxTempoR then LMaxTempoR := LBarTempoR;
+      end;
+      LSumTempoR := LSumTempoR + LBarTempoR;
+      LSumTempoSq := LSumTempoSq + LBarTempoR * LBarTempoR;
+      Inc(LTempoObsCount);
+    end;
+    LBars[B].TempoRatio := LBarTempoR;
+
+    if (LBars[B].ArcIdx = SL_ARC_DROP) or ((LRatio < 0.72) and (LBars[B].DrumHits <= 3)) then
+      LBars[B].FeelIdx := SL_FEEL_BREAKDOWN
+    else if (LHalfR >= 0.54) and (LDblR < 0.48) then
+      LBars[B].FeelIdx := SL_FEEL_HALFTIME
+    else if ((LBars[B].ArcIdx in [SL_ARC_RESOLVE, SL_ARC_DROP]) and (LBarTempoR <= 0.965)) or
+            ((LPrevTempoR > 0.0) and (LBarTempoR <= LPrevTempoR - 0.085)) then
+      LBars[B].FeelIdx := SL_FEEL_RITARD
+    else if LBarTempoR <= 0.935 then
+      LBars[B].FeelIdx := SL_FEEL_PULLBACK
+    else if (LDblR >= 0.54) or ((LBars[B].DrumHits >= 12) and (LBars[B].BassAttacks >= 5) and (LBarTempoR >= 1.01)) then
+      LBars[B].FeelIdx := SL_FEEL_DOUBLETIME
+    else if LBarTempoR >= 1.055 then
+      LBars[B].FeelIdx := SL_FEEL_PUSH
+    else if ((LBars[B].SnareHalfHits > 0) and (LBars[B].SnareBackbeatHits = 0)) or
+            ((LBars[B].TexIdx = SL_TEX_HALFTIME_HEAVY) and
+             ((LHalfR >= 0.46) or ((LConf < 0.10) and (LBars[B].ChordAttacks <= 2) and (LBars[B].DrumHits <= 7)))) then
+      LBars[B].FeelIdx := SL_FEEL_HALFTIME
+    else
+      LBars[B].FeelIdx := SL_FEEL_STEADY;
+
     // Accumulate corpus counts
     A := LBars[B].ArcIdx;
     T := LBars[B].TexIdx;
+    F := LBars[B].FeelIdx;
     Result.ArcWeights[A] := Result.ArcWeights[A] + 1.0;
     Result.TexWeights[T] := Result.TexWeights[T] + 1.0;
+    Result.FeelWeights[F] := Result.FeelWeights[F] + 1.0;
     Result.ArcTexCooccur[A, T] := Result.ArcTexCooccur[A, T] + 1.0;
+    Result.ArcFeelCooccur[A, F] := Result.ArcFeelCooccur[A, F] + 1.0;
+    Result.TexFeelCooccur[T, F] := Result.TexFeelCooccur[T, F] + 1.0;
     if LPrevArc >= 0 then
       Result.ArcTrans[LPrevArc, A] := Result.ArcTrans[LPrevArc, A] + 1.0;
     if LPrevTex >= 0 then
       Result.TexTrans[LPrevTex, T] := Result.TexTrans[LPrevTex, T] + 1.0;
+    if LPrevFeel >= 0 then
+      Result.FeelTrans[LPrevFeel, F] := Result.FeelTrans[LPrevFeel, F] + 1.0;
 
     LSumBass := LSumBass + LBars[B].BassAttacks;
     LSumChord := LSumChord + LBars[B].ChordAttacks;
@@ -632,12 +781,15 @@ begin
 
     LPrevArc := A;
     LPrevTex := T;
+    LPrevFeel := F;
     LPrevRatio := LRatio;
+    if LConf >= 0.10 then LPrevTempoR := LBarTempoR;
   end;
 
   // Normalize probability distributions
   NormalizeVector(Result.ArcWeights);
   NormalizeVector(Result.TexWeights);
+  NormalizeVector(Result.FeelWeights);
   for A := 0 to StyleArcCount - 1 do
   begin
     LRowSum := 0.0;
@@ -649,6 +801,11 @@ begin
     for T2 := 0 to StyleTexCount - 1 do LRowSum := LRowSum + Result.ArcTexCooccur[A, T2];
     if LRowSum > 1e-9 then
       for T2 := 0 to StyleTexCount - 1 do Result.ArcTexCooccur[A, T2] := Result.ArcTexCooccur[A, T2] / LRowSum;
+
+    LRowSum := 0.0;
+    for F2 := 0 to StyleFeelCount - 1 do LRowSum := LRowSum + Result.ArcFeelCooccur[A, F2];
+    if LRowSum > 1e-9 then
+      for F2 := 0 to StyleFeelCount - 1 do Result.ArcFeelCooccur[A, F2] := Result.ArcFeelCooccur[A, F2] / LRowSum;
   end;
   for T := 0 to StyleTexCount - 1 do
   begin
@@ -656,6 +813,34 @@ begin
     for T2 := 0 to StyleTexCount - 1 do LRowSum := LRowSum + Result.TexTrans[T, T2];
     if LRowSum > 1e-9 then
       for T2 := 0 to StyleTexCount - 1 do Result.TexTrans[T, T2] := Result.TexTrans[T, T2] / LRowSum;
+
+    LRowSum := 0.0;
+    for F2 := 0 to StyleFeelCount - 1 do LRowSum := LRowSum + Result.TexFeelCooccur[T, F2];
+    if LRowSum > 1e-9 then
+      for F2 := 0 to StyleFeelCount - 1 do Result.TexFeelCooccur[T, F2] := Result.TexFeelCooccur[T, F2] / LRowSum;
+  end;
+  for F := 0 to StyleFeelCount - 1 do
+  begin
+    LRowSum := 0.0;
+    for F2 := 0 to StyleFeelCount - 1 do LRowSum := LRowSum + Result.FeelTrans[F, F2];
+    if LRowSum > 1e-9 then
+      for F2 := 0 to StyleFeelCount - 1 do Result.FeelTrans[F, F2] := Result.FeelTrans[F, F2] / LRowSum;
+  end;
+
+  Result.HasLearnedTempoFeel := True;
+  if LTempoObsCount >= 2 then
+  begin
+    LMeanTempoR := LSumTempoR / LTempoObsCount;
+    LVarTempoR := Max(0.0, (LSumTempoSq / LTempoObsCount) - LMeanTempoR * LMeanTempoR);
+    Result.TempoSpreadRatio := Min(0.22, Max(Sqrt(LVarTempoR), 0.5 * (LMaxTempoR - LMinTempoR)));
+    Result.ObservedMinTempoRatio := Max(0.78, Min(1.0, LMinTempoR));
+    Result.ObservedMaxTempoRatio := Max(1.0, Min(1.22, LMaxTempoR));
+  end
+  else
+  begin
+    Result.TempoSpreadRatio := 0.0;
+    Result.ObservedMinTempoRatio := Max(0.78, Min(1.0, LMinTempoR));
+    Result.ObservedMaxTempoRatio := Max(1.0, Min(1.22, LMaxTempoR));
   end;
 
   Result.Valid := True;
@@ -999,13 +1184,14 @@ end;
 function BlendProductionCorpora(const ACorpora: array of TLearnedProductionCorpus;
   const AWeights: array of Double): TLearnedProductionCorpus;
 var
-  I, A, A2, T, T2, LCount, LIdx: Integer;
-  LW, LSumW, LRowSum: Double;
+  I, A, A2, T, T2, F, F2, LCount, LIdx: Integer;
+  LW, LSumW, LFeelSumW, LRowSum: Double;
   LLabels: array of String;
   LWts: array of Double;
 begin
   Result := DefaultLearnedProductionCorpus;
   LSumW := 0.0;
+  LFeelSumW := 0.0;
   LCount := 0;
   for I := 0 to High(ACorpora) do
   begin
@@ -1013,12 +1199,16 @@ begin
     if I <= High(AWeights) then LW := Max(0.0, AWeights[I]) else LW := 1.0;
     if LW <= 0.0 then Continue;
     LSumW := LSumW + LW;
+    if ACorpora[I].HasLearnedTempoFeel then
+      LFeelSumW := LFeelSumW + LW;
     Inc(LCount);
   end;
   if (LCount = 0) or (LSumW <= 1e-9) then Exit;
 
   SetLength(LLabels, LCount);
   SetLength(LWts, LCount);
+  Result.ObservedMinTempoRatio := 1.0;
+  Result.ObservedMaxTempoRatio := 1.0;
   LIdx := 0;
   for I := 0 to High(ACorpora) do
   begin
@@ -1047,6 +1237,26 @@ begin
       for T2 := 0 to StyleTexCount - 1 do
         Result.TexTrans[T, T2] := Result.TexTrans[T, T2] + LW * ACorpora[I].TexTrans[T, T2];
     end;
+    if ACorpora[I].HasLearnedTempoFeel and (LFeelSumW > 1e-9) then
+    begin
+      for F := 0 to StyleFeelCount - 1 do
+      begin
+        Result.FeelWeights[F] := Result.FeelWeights[F] + LW * ACorpora[I].FeelWeights[F];
+        for F2 := 0 to StyleFeelCount - 1 do
+          Result.FeelTrans[F, F2] := Result.FeelTrans[F, F2] + LW * ACorpora[I].FeelTrans[F, F2];
+      end;
+      for A := 0 to StyleArcCount - 1 do
+        for F := 0 to StyleFeelCount - 1 do
+          Result.ArcFeelCooccur[A, F] := Result.ArcFeelCooccur[A, F] + LW * ACorpora[I].ArcFeelCooccur[A, F];
+      for T := 0 to StyleTexCount - 1 do
+        for F := 0 to StyleFeelCount - 1 do
+          Result.TexFeelCooccur[T, F] := Result.TexFeelCooccur[T, F] + LW * ACorpora[I].TexFeelCooccur[T, F];
+      Result.TempoSpreadRatio := Result.TempoSpreadRatio + LW * ACorpora[I].TempoSpreadRatio;
+      if ACorpora[I].ObservedMinTempoRatio < Result.ObservedMinTempoRatio then
+        Result.ObservedMinTempoRatio := ACorpora[I].ObservedMinTempoRatio;
+      if ACorpora[I].ObservedMaxTempoRatio > Result.ObservedMaxTempoRatio then
+        Result.ObservedMaxTempoRatio := ACorpora[I].ObservedMaxTempoRatio;
+    end;
     Result.AvgBassAttacks := Result.AvgBassAttacks + LW * ACorpora[I].AvgBassAttacks;
     Result.AvgChordAttacks := Result.AvgChordAttacks + LW * ACorpora[I].AvgChordAttacks;
     Result.AvgChordPolyphony := Result.AvgChordPolyphony + LW * ACorpora[I].AvgChordPolyphony;
@@ -1057,6 +1267,13 @@ begin
 
   NormalizeVector(Result.ArcWeights);
   NormalizeVector(Result.TexWeights);
+  if LFeelSumW > 1e-9 then
+  begin
+    Result.HasLearnedTempoFeel := True;
+    NormalizeVector(Result.FeelWeights);
+    if LFeelSumW < LSumW then
+      Result.TempoSpreadRatio := Result.TempoSpreadRatio * (LSumW / LFeelSumW);
+  end;
   for A := 0 to StyleArcCount - 1 do
   begin
     LRowSum := 0.0;
@@ -1068,6 +1285,14 @@ begin
     for T := 0 to StyleTexCount - 1 do LRowSum := LRowSum + Result.ArcTexCooccur[A, T];
     if LRowSum > 1e-9 then
       for T := 0 to StyleTexCount - 1 do Result.ArcTexCooccur[A, T] := Result.ArcTexCooccur[A, T] / LRowSum;
+
+    if Result.HasLearnedTempoFeel then
+    begin
+      LRowSum := 0.0;
+      for F := 0 to StyleFeelCount - 1 do LRowSum := LRowSum + Result.ArcFeelCooccur[A, F];
+      if LRowSum > 1e-9 then
+        for F := 0 to StyleFeelCount - 1 do Result.ArcFeelCooccur[A, F] := Result.ArcFeelCooccur[A, F] / LRowSum;
+    end;
   end;
   for T := 0 to StyleTexCount - 1 do
   begin
@@ -1075,7 +1300,23 @@ begin
     for T2 := 0 to StyleTexCount - 1 do LRowSum := LRowSum + Result.TexTrans[T, T2];
     if LRowSum > 1e-9 then
       for T2 := 0 to StyleTexCount - 1 do Result.TexTrans[T, T2] := Result.TexTrans[T, T2] / LRowSum;
+
+    if Result.HasLearnedTempoFeel then
+    begin
+      LRowSum := 0.0;
+      for F := 0 to StyleFeelCount - 1 do LRowSum := LRowSum + Result.TexFeelCooccur[T, F];
+      if LRowSum > 1e-9 then
+        for F := 0 to StyleFeelCount - 1 do Result.TexFeelCooccur[T, F] := Result.TexFeelCooccur[T, F] / LRowSum;
+    end;
   end;
+  if Result.HasLearnedTempoFeel then
+    for F := 0 to StyleFeelCount - 1 do
+    begin
+      LRowSum := 0.0;
+      for F2 := 0 to StyleFeelCount - 1 do LRowSum := LRowSum + Result.FeelTrans[F, F2];
+      if LRowSum > 1e-9 then
+        for F2 := 0 to StyleFeelCount - 1 do Result.FeelTrans[F, F2] := Result.FeelTrans[F, F2] / LRowSum;
+    end;
 
   Result.Valid := True;
   Result.OriginSummary := FormatBlendedOrigin(LLabels, LWts);
@@ -1232,7 +1473,8 @@ end;
 
 function SummarizeLearnedProductionCorpus(const ACorpus: TLearnedProductionCorpus): String;
 var
-  T, LTop1, LTop2: Integer;
+  T, LTop1, LTop2, F, LF1, LF2: Integer;
+  LFeelStr: String;
 begin
   if not ACorpus.Valid then Exit('Heuristic priors (no corpus grammar)');
   LTop1 := 0;
@@ -1243,17 +1485,39 @@ begin
     if (T <> LTop1) and (ACorpus.TexWeights[T] > 0.05) and
        ((LTop2 < 0) or (ACorpus.TexWeights[T] > ACorpus.TexWeights[LTop2])) then
       LTop2 := T;
+  LFeelStr := '';
+  if ACorpus.HasLearnedTempoFeel then
+  begin
+    LF1 := 0;
+    LF2 := -1;
+    for F := 1 to StyleFeelCount - 1 do
+      if ACorpus.FeelWeights[F] > ACorpus.FeelWeights[LF1] then LF1 := F;
+    for F := 0 to StyleFeelCount - 1 do
+      if (F <> LF1) and (ACorpus.FeelWeights[F] >= 0.08) and
+         ((LF2 < 0) or (ACorpus.FeelWeights[F] > ACorpus.FeelWeights[LF2])) then
+        LF2 := F;
+    if LF2 >= 0 then
+      LFeelStr := Format(' | feel %s %d%%/%s %d%%',
+        [Copy(CStyleFeelTokens[LF1], 6, 24), Round(ACorpus.FeelWeights[LF1] * 100),
+         Copy(CStyleFeelTokens[LF2], 6, 24), Round(ACorpus.FeelWeights[LF2] * 100)])
+    else
+      LFeelStr := Format(' | feel %s %d%%',
+        [Copy(CStyleFeelTokens[LF1], 6, 24), Round(ACorpus.FeelWeights[LF1] * 100)]);
+    if ACorpus.TempoSpreadRatio >= 0.025 then
+      LFeelStr := LFeelStr + Format(' (tempo %.2fx..%.2fx)',
+        [ACorpus.ObservedMinTempoRatio, ACorpus.ObservedMaxTempoRatio]);
+  end;
   if LTop2 >= 0 then
-    Result := Format('Corpus-Learned (%d bars: %s %d%%, %s %d%%) - %s',
+    Result := Format('Corpus-Learned (%d bars: %s %d%%, %s %d%%%s) - %s',
       [ACorpus.SourceBarCount,
        Copy(CStyleTexTokens[LTop1], 5, 32), Round(ACorpus.TexWeights[LTop1] * 100),
        Copy(CStyleTexTokens[LTop2], 5, 32), Round(ACorpus.TexWeights[LTop2] * 100),
-       ACorpus.OriginSummary])
+       LFeelStr, ACorpus.OriginSummary])
   else
-    Result := Format('Corpus-Learned (%d bars: %s %d%%) - %s',
+    Result := Format('Corpus-Learned (%d bars: %s %d%%%s) - %s',
       [ACorpus.SourceBarCount,
        Copy(CStyleTexTokens[LTop1], 5, 32), Round(ACorpus.TexWeights[LTop1] * 100),
-       ACorpus.OriginSummary]);
+       LFeelStr, ACorpus.OriginSummary]);
 end;
 
 function SummarizeLearnedMotifBank(const ABank: TLearnedMotifBank): String;

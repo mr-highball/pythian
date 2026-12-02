@@ -80,7 +80,7 @@ function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
   const ACheck: TInstrumentalWorkCheck; const AProgress: TWorkProgressCallback): TJSONObject;
 
 implementation
-uses SysUtils, pythian.audio, pythian.bus, pythian.time, pythian.music.controls,
+uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.controls,
   pythian.music.stream, pythian.wave.stream, pythian.wfc.instrumental.controls,
   pythian.wfc.instrumental.policy,
   pythian.tools.studio.jobs, pythian.tools.studio.projects,
@@ -130,7 +130,7 @@ var
   LBarsArr, LPhrasesArr, LMotifPrevArr: TJSONArray;
   LActiveStyleGraph: TLearnedStyleGraph;
   LFramesPerBar, LLastFlushFrame, LHeaderBytes: Int64;
-  LLastChapter: Integer;
+  LLastChapter, LBaseBpm, LMinBpm, LMaxBpm, LBarBpm: Integer;
   LCheckpoint: TJSONObject;
   LStagePath, LLastArc, LLastTex: String;
   LHotPlan: TProductionPlan;
@@ -405,22 +405,31 @@ begin
     LProdPlan := LStream.CopyProductionPlan;
     if LProdPlan.Enabled then
     begin
+      LBaseBpm := Round(60000000.0 / Max(1, LOptions.TempoMicroseconds));
+      LMinBpm := Max(40, Min(240, Round(LBaseBpm * LProdPlan.MinTempoScale)));
+      LMaxBpm := Max(40, Min(240, Round(LBaseBpm * LProdPlan.MaxTempoScale)));
+      if LMaxBpm < LMinBpm then LMaxBpm := LMinBpm;
       LGraph.Add(TJSONObject.Create([
-        'name', 'Linked production & sub-beat texture (Graph 2)',
+        'name', 'Linked production, texture & tempo feel (Graph 2)',
         'kind', 'multi_pass_bar_wfc_linked',
-        'passes', TJSONArray.Create(['macro_arc', 'texture']),
+        'passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel']),
         'transaction', 1,
         'maximum_width', LProdPlan.BarCount, 'height', 1, 'depth', 1]));
       LProdJson := TJSONObject.Create;
-      LProdJson.Add('format', 'pythian.wfc.production.v1');
+      LProdJson.Add('format', 'pythian.wfc.production.v2');
       LProdJson.Add('enabled', LProdPlan.Enabled);
       LProdJson.Add('solved', LProdPlan.Solved);
       LProdJson.Add('shape', LProdPlan.GraphShape);
-      LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture']));
+      LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel']));
       LProdJson.Add('bar_count', LProdPlan.BarCount);
       LProdJson.Add('seed', Int64(LProdPlan.Seed));
       LProdJson.Add('arc_summary', LProdPlan.ArcSummary);
       LProdJson.Add('texture_summary', LProdPlan.TextureSummary);
+      LProdJson.Add('feel_summary', LProdPlan.FeelSummary);
+      LProdJson.Add('base_bpm', LBaseBpm);
+      LProdJson.Add('min_bpm', LMinBpm);
+      LProdJson.Add('max_bpm', LMaxBpm);
+      LProdJson.Add('has_tempo_variation', LProdPlan.HasTempoVariation);
       LProdJson.Add('learned_from_corpus', LProdPlan.LearnedFromCorpus);
       LProdJson.Add('learned_bar_count', LProdPlan.LearnedBarCount);
       LProdJson.Add('donor_summary', LProdPlan.DonorSummary);
@@ -428,10 +437,15 @@ begin
       LBarsArr := TJSONArray.Create;
       for I := 0 to High(LProdPlan.Bars) do
       begin
+        LBarBpm := Max(40, Min(240, Round(LBaseBpm * ((LProdPlan.Bars[I].TempoScaleStart + LProdPlan.Bars[I].TempoScaleEnd) * 0.5))));
         LBarJson := TJSONObject.Create;
         LBarJson.Add('bar', LProdPlan.Bars[I].BarIndex);
         LBarJson.Add('arc', LProdPlan.Bars[I].ArcToken);
         LBarJson.Add('texture', LProdPlan.Bars[I].TextureToken);
+        LBarJson.Add('feel', LProdPlan.Bars[I].FeelToken);
+        LBarJson.Add('tempo_scale_start', Round(LProdPlan.Bars[I].TempoScaleStart * 1000) / 1000);
+        LBarJson.Add('tempo_scale_end', Round(LProdPlan.Bars[I].TempoScaleEnd * 1000) / 1000);
+        LBarJson.Add('bar_bpm', LBarBpm);
         LBarJson.Add('bass', ProductionBassStyleName(LProdPlan.Bars[I].BassStyle));
         LBarJson.Add('arp', ProductionArpStyleName(LProdPlan.Bars[I].ArpStyle));
         LBarJson.Add('guitar', ProductionGuitarStyleName(LProdPlan.Bars[I].GuitarStyle));

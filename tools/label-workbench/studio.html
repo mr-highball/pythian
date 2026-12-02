@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=15">
+  <link rel="stylesheet" href="studio.css?v=16">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -676,6 +676,7 @@ SOFTWARE.
               <div class="song-xray-copy">
                 <strong id="xray-song-title">No track selected</strong>
                 <div id="xray-song-sub" class="muted">Select any track on Stage to inspect its linked WFC graphs</div>
+                <span id="xray-song-learner-badge" class="badge learner-badge" hidden></span>
               </div>
             </div>
           </div>
@@ -803,16 +804,17 @@ SOFTWARE.
             </details>
           </div>
 
-          <!-- Linked Multi-Graph WFC Production & Sub-Beat Texture (Graph 2) -->
+          <!-- Linked Multi-Graph WFC Production, Texture & Tempo Feel (Graph 2) -->
           <div id="xray-prod-card" class="card slicer-card" hidden>
             <div class="card-head">
               <div>
                 <h2>Linked WFC Production Graph (Graph 2)</h2>
-                <p id="xray-prod-summary" class="muted">2-pass bar-level WFC (macro_arc → texture). Tap a bar to pin its macro arc, or tap its texture chip to pin texture.</p>
+                <p id="xray-prod-summary" class="muted">3-pass bar-level WFC (macro_arc → texture → tempo_feel). Tap a bar to pin its macro arc, or tap its texture or feel chip to pin.</p>
               </div>
-              <span id="xray-prod-badge" class="badge">2-Pass WFC</span>
+              <span id="xray-prod-badge" class="badge">3-Pass WFC</span>
             </div>
             <div id="xray-prod-arc-flow" class="xray-prod-arc-flow"></div>
+            <div id="xray-prod-feel-flow" class="xray-prod-arc-flow xray-prod-feel-flow" hidden></div>
             <div id="xray-prod-bars" class="xray-prod-bars"></div>
           </div>
 
@@ -1552,6 +1554,7 @@ SOFTWARE.
             <span id="prov-source-text" class="prov-item">Source: —</span>
             <span id="prov-slice-badge" class="badge" hidden>00:00-01:00</span>
             <span id="prov-bpm-badge" class="badge">— BPM</span>
+            <span id="prov-learner-badge" class="badge learner-badge" hidden></span>
             <span id="prov-date-badge" class="badge" hidden></span>
             <span id="prov-fit-pill" class="fit-pill fit-unreviewed">Unreviewed</span>
           </div>
@@ -1919,7 +1922,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=15"></script>
+  <script src="studio.js?v=16"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

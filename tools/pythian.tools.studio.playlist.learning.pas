@@ -198,21 +198,24 @@ end;
 function CachedWindow(const ACacheDirectory, AHash: String;
   const AReader: TWaveFrameReader; const AStart: Int64; const AFrames: Integer;
   var AStats: TSourceMeasurement; out AProfile: TAcousticProfile;
+  out ABarTempos: TBarTempoObservations;
   const AProgress: TWorkProgressCallback): TBoundMusicalProposal;
 var
   LKey: String;
-  LPath, LProfilePath: String;
+  LPath, LProfilePath, LTempoPath: String;
   LFile: TFileStream;
   LBytes: TAudioBytes;
   LClip: TAudioClip;
   LMeasured: TMusicalObservations;
   LProposal: TBoundMusicalProposal;
-  LProfJson: TJSONObject;
+  LProfJson, LTempoJson: TJSONObject;
+  LTempoArr: TJSONArray;
+  LTempoRow: TJSONObject;
   LTempo: Integer;
-  LBestChannel: Integer;
+  LBestChannel, LExpectedBars: Integer;
   I: Integer;
   LScore: Double;
-  LCacheValid: Boolean;
+  LCacheValid, LTempoValid: Boolean;
   procedure SaveProfileCache(const AP: TAcousticProfile);
   var LJ: TJSONObject;
   begin
@@ -225,12 +228,42 @@ var
       LJ.Free;
     end;
   end;
+  procedure SaveBarTempoCache(const AObs: TBarTempoObservations; const ABaseTempo: Integer);
+  var
+    LJ, LR: TJSONObject;
+    LA: TJSONArray;
+    K: Integer;
+  begin
+    if Length(AObs) = 0 then Exit;
+    LJ := TJSONObject.Create;
+    try
+      LJ.Add('version', 1);
+      LJ.Add('base_tempo_us', ABaseTempo);
+      LA := TJSONArray.Create;
+      for K := 0 to High(AObs) do
+      begin
+        LR := TJSONObject.Create;
+        LR.Add('r', Round(AObs[K].TempoRatio * 10000.0) / 10000.0);
+        LR.Add('h', Round(AObs[K].HalfTimeRatio * 10000.0) / 10000.0);
+        LR.Add('d', Round(AObs[K].DoubleTimeRatio * 10000.0) / 10000.0);
+        LR.Add('c', Round(AObs[K].Confidence * 10000.0) / 10000.0);
+        LA.Add(LR);
+      end;
+      LJ.Add('bars', LA);
+      Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
+      ReplaceStudioJSON(LTempoPath, LJ);
+    finally
+      LJ.Free;
+    end;
+  end;
 begin
   AProfile := DefaultAcousticProfile;
+  ABarTempos := nil;
   LKey := StudioTextHash(StudioPlaylistAnalysisPolicy + '|' + MusicalProposalPolicy + '|' +
     AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames));
   LPath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pmp';
   LProfilePath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pap.json';
+  LTempoPath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pbt.json';
   LCacheValid := False;
   ReportWork(AProgress, 'playlist_analysis_cache', wuItems, AStats.Windows, 0);
   if FileExists(NativeFilePath(LPath)) then
@@ -272,12 +305,54 @@ begin
           AProfile := DefaultAcousticProfile;
         end;
       end;
-      if not AProfile.Valid then
+      LExpectedBars := Length(LProposal.Grid.Frames) div 8;
+      LTempoValid := False;
+      if (LExpectedBars > 0) and FileExists(NativeFilePath(LTempoPath)) then
+      begin
+        try
+          LTempoJson := ReadStudioJSON(LTempoPath);
+          try
+            if (LTempoJson.Get('version', 0) = 1) and
+               (LTempoJson.Get('base_tempo_us', 0) = LProposal.Grid.TempoMicroseconds) and
+               (LTempoJson.Find('bars') <> nil) and (LTempoJson.Find('bars').JSONType = jtArray) then
+            begin
+              LTempoArr := LTempoJson.Arrays['bars'];
+              if LTempoArr.Count = LExpectedBars then
+              begin
+                SetLength(ABarTempos, LExpectedBars);
+                for I := 0 to LExpectedBars - 1 do
+                begin
+                  LTempoRow := LTempoArr.Objects[I];
+                  ABarTempos[I].TempoRatio := LTempoRow.Get('r', 1.0);
+                  ABarTempos[I].HalfTimeRatio := LTempoRow.Get('h', 0.0);
+                  ABarTempos[I].DoubleTimeRatio := LTempoRow.Get('d', 0.0);
+                  ABarTempos[I].Confidence := LTempoRow.Get('c', 0.0);
+                end;
+                LTempoValid := True;
+              end;
+            end;
+          finally
+            LTempoJson.Free;
+          end;
+        except
+          ABarTempos := nil;
+          LTempoValid := False;
+        end;
+      end;
+      if (not AProfile.Valid) or ((LExpectedBars > 0) and (not LTempoValid)) then
       begin
         LClip := AReader.ReadClip(AStart, AFrames, AProgress);
         try
-          AProfile := MeasureAcousticProfile(LClip, LProposal.Grid.TempoMicroseconds, AProgress);
-          SaveProfileCache(AProfile);
+          if not AProfile.Valid then
+          begin
+            AProfile := MeasureAcousticProfile(LClip, LProposal.Grid.TempoMicroseconds, AProgress);
+            SaveProfileCache(AProfile);
+          end;
+          if (LExpectedBars > 0) and (not LTempoValid) then
+          begin
+            ABarTempos := MeasureBarTempoObservations(LClip, LProposal.Grid.TempoMicroseconds, LExpectedBars);
+            SaveBarTempoCache(ABarTempos, LProposal.Grid.TempoMicroseconds);
+          end;
         finally
           LClip.Free;
         end;
@@ -343,11 +418,15 @@ begin
     LProposal.StartFrame := AStart;
     LProposal.Grid := ProposeMusicalGrid(LMeasured, AReader.SampleRate,
       AFrames, LTempo, LBestChannel, AProgress);
+    LExpectedBars := Length(LProposal.Grid.Frames) div 8;
+    if LExpectedBars > 0 then
+      ABarTempos := MeasureBarTempoObservations(LClip, LProposal.Grid.TempoMicroseconds, LExpectedBars);
   finally LClip.Free end;
   LBytes := EncodeMusicalProposal(LProposal, AProgress);
   Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
   ReplaceStudioBinary(LPath, LBytes);
   SaveProfileCache(AProfile);
+  SaveBarTempoCache(ABarTempos, LProposal.Grid.TempoMicroseconds);
   Inc(AStats.MeasuredWindows);
   ReportWork(AProgress, 'playlist_measure_window', wuFrames, AFrames, AFrames);
   Result := LProposal;
@@ -385,7 +464,9 @@ var
   LClock: TTempoMap;
   LBound: TBoundMusicalProposal;
   LWinProfile, LBlendedProfile: TAcousticProfile;
+  LWinBarTempos: TBarTempoObservations;
   LRunProfiles: TAcousticProfiles;
+  LRunBarTempos: array of TBarTempoObservations;
   LRunWeights: array of Double;
   LRunProd: array of TLearnedProductionCorpus;
   LRunMotifs: array of TLearnedMotifBank;
@@ -689,7 +770,7 @@ begin
                 LFrames := LRemaining - (Int64(LReader.SampleRate) * 3 + 3) div 4;
               LWindowEnd := LPosition + LFrames;
               LBound := CachedWindow(LSourceCache, LHash, LReader, LPosition, LFrames,
-                LStats[I], LWinProfile, AProgress);
+                LStats[I], LWinProfile, LWinBarTempos, AProgress);
               Inc(LStats[I].Windows);
               Inc(LStats[I].AnalyzedFrames, LFrames);
               ReportWork(AProgress, 'playlist_selection_progress', wuMilliseconds,
@@ -733,8 +814,10 @@ begin
                   LRuns[R].Grid := LBound.Grid;
                   LRuns[R].AdmittedCells := LMask;
                   SetLength(LRunProfiles, R + 1);
+                  SetLength(LRunBarTempos, R + 1);
                   SetLength(LRunWeights, R + 1);
                   LRunProfiles[R] := LWinProfile;
+                  LRunBarTempos[R] := LWinBarTempos;
                   LRunWeights[R] := LAdmitted * LSources[I].TrainingWeight;
                   LProviderWindow := TJSONObject.Create;
                   LProviderWindow.Add('source_index', I);
@@ -830,7 +913,8 @@ begin
       if Pos('/', LRunLabel) > 0 then
         LRunLabel := ExtractFileName(StringReplace(LRunLabel, '/', PathDelim, [rfReplaceAll]));
       if LRunLabel = '' then LRunLabel := 'clip-' + IntToStr(R + 1);
-      LRunProd[R] := LearnProductionCorpusFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel);
+      LRunProd[R] := LearnProductionCorpusFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel,
+        LRunBarTempos[R], Round(LTempoTotal));
       LRunMotifs[R] := LearnMotifBankFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel);
     end;
     LLearnedStyle := DefaultLearnedStyleGraph;

@@ -637,6 +637,16 @@ a.btn { text-decoration: none; }
   gap: 8px 12px;
   margin-bottom: 12px;
 }
+.card-head > div {
+  min-width: 0;
+  max-width: 100%;
+}
+.card-head .badge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
 .card-head h2 {
   margin: 0;
   font-size: 15px;
@@ -1901,6 +1911,16 @@ a.btn { text-decoration: none; }
   font-size: 10px;
   color: var(--muted);
 }
+.xray-prod-feel-flow {
+  border-color: rgba(167, 139, 250, 0.35);
+  color: #ddd6fe;
+}
+.xray-pin-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 2px;
+}
 .xray-pin-chip {
   display: inline-flex;
   align-items: center;
@@ -1914,12 +1934,56 @@ a.btn { text-decoration: none; }
   color: var(--text);
   cursor: pointer;
   align-self: flex-start;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .xray-pin-chip:hover { border-color: var(--cyan); color: var(--cyan); }
 .xray-pin-chip.is-pinned {
   border-color: var(--cyan);
   background: rgba(34, 211, 238, 0.18);
   color: var(--cyan);
+}
+.xray-feel-chip {
+  border-color: rgba(167, 139, 250, 0.45);
+  color: #ddd6fe;
+}
+.xray-feel-chip.feel-halftime { border-color: rgba(244, 114, 182, 0.55); color: #fbcfe8; }
+.xray-feel-chip.feel-doubletime { border-color: rgba(251, 191, 36, 0.55); color: #fde68a; }
+.xray-feel-chip.feel-push { border-color: rgba(56, 189, 248, 0.55); color: #bae6fd; }
+.xray-feel-chip.feel-pullback,
+.xray-feel-chip.feel-ritard { border-color: rgba(52, 211, 153, 0.5); color: #a7f3d0; }
+.xray-feel-chip.feel-breakdown { border-color: rgba(248, 113, 113, 0.55); color: #fecaca; }
+.xray-feel-chip.is-pinned {
+  border-color: var(--cyan);
+  background: rgba(34, 211, 238, 0.22);
+  color: var(--cyan);
+}
+.learner-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  margin-top: 3px;
+  align-self: flex-start;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.3;
+  box-sizing: border-box;
+}
+.learner-badge.is-corpus {
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+.learner-badge.is-fallback {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fde68a;
 }
 .xray-pin-tag {
   font-size: 9px;
@@ -2569,6 +2633,28 @@ a.btn { text-decoration: none; }
   font-family: var(--mono);
   font-size: 10.5px;
   color: #c4b5fd;
+}
+.track-learner-badge {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+}
+.track-learner-badge.is-corpus {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #6ee7b7;
+}
+.track-learner-badge.is-fallback {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(251, 191, 36, 0.35);
+  color: #fde68a;
+}
+.track-bpm-var {
+  color: var(--cyan);
+  font-weight: 600;
 }
 .track-fit-badge {
   font-family: var(--mono);
@@ -3904,6 +3990,7 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   align-items: center;
   gap: 10px 12px;
   min-width: 0;
+  max-width: 100%;
   flex: 1 1 280px;
 }
 .song-xray-identity {
@@ -3911,10 +3998,13 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   align-items: center;
   gap: 10px;
   min-width: 0;
+  max-width: 100%;
   flex: 1 1 180px;
 }
 .song-xray-copy {
   min-width: 0;
+  max-width: 100%;
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -4308,6 +4398,8 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   .bulk-mode-group { grid-template-columns: 1fr; }
   .np-xray-btn span { display: none; }
   .np-xray-btn { padding: 6px 8px; }
+  .song-xray-header-left { flex: 1 1 100%; }
+  .song-xray-identity { flex: 1 1 100%; }
   .song-xray-header-actions { width: 100%; justify-content: flex-end; }
   /* Stage: Fit / Date rows collapse behind the "Filters" pill */
   .player-filter-bar:not(.filters-open) .fit-filter-pills,

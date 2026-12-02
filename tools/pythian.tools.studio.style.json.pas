@@ -94,6 +94,9 @@ var
   LFlatArcTrans: array[0..StyleArcCount * StyleArcCount - 1] of Double;
   LFlatArcTex: array[0..StyleArcCount * StyleTexCount - 1] of Double;
   LFlatTexTrans: array[0..StyleTexCount * StyleTexCount - 1] of Double;
+  LFlatFeelTrans: array[0..StyleFeelCount * StyleFeelCount - 1] of Double;
+  LFlatArcFeel: array[0..StyleArcCount * StyleFeelCount - 1] of Double;
+  LFlatTexFeel: array[0..StyleTexCount * StyleFeelCount - 1] of Double;
 begin
   Result := TJSONObject.Create;
   Result.Add('format', 'pythian.wfc.learned-production.v1');
@@ -128,6 +131,26 @@ begin
   Result.Add('avg_lead_attacks', R4(ACorpus.AvgLeadAttacks));
   Result.Add('avg_drum_hits', R4(ACorpus.AvgDrumHits));
   Result.Add('avg_dynamic_spread', R4(ACorpus.AvgDynamicSpread));
+  Result.Add('has_learned_tempo_feel', ACorpus.HasLearnedTempoFeel);
+  if ACorpus.HasLearnedTempoFeel then
+  begin
+    Result.Add('feel_weights', EncodeDoubleVec(ACorpus.FeelWeights));
+    for R := 0 to StyleFeelCount - 1 do
+      for C := 0 to StyleFeelCount - 1 do
+        LFlatFeelTrans[R * StyleFeelCount + C] := ACorpus.FeelTrans[R, C];
+    for R := 0 to StyleArcCount - 1 do
+      for C := 0 to StyleFeelCount - 1 do
+        LFlatArcFeel[R * StyleFeelCount + C] := ACorpus.ArcFeelCooccur[R, C];
+    for R := 0 to StyleTexCount - 1 do
+      for C := 0 to StyleFeelCount - 1 do
+        LFlatTexFeel[R * StyleFeelCount + C] := ACorpus.TexFeelCooccur[R, C];
+    Result.Add('feel_trans', EncodeDoubleMat(LFlatFeelTrans, StyleFeelCount, StyleFeelCount));
+    Result.Add('arc_feel_cooccur', EncodeDoubleMat(LFlatArcFeel, StyleArcCount, StyleFeelCount));
+    Result.Add('tex_feel_cooccur', EncodeDoubleMat(LFlatTexFeel, StyleTexCount, StyleFeelCount));
+    Result.Add('tempo_spread_ratio', R4(ACorpus.TempoSpreadRatio));
+    Result.Add('observed_min_tempo_ratio', R4(ACorpus.ObservedMinTempoRatio));
+    Result.Add('observed_max_tempo_ratio', R4(ACorpus.ObservedMaxTempoRatio));
+  end;
 end;
 
 function DecodeLearnedProductionCorpus(const AValue: TJSONData): TLearnedProductionCorpus;
@@ -200,6 +223,52 @@ begin
   Result.AvgLeadAttacks := Max(0.0, LObj.Get('avg_lead_attacks', 0.0));
   Result.AvgDrumHits := Max(0.0, LObj.Get('avg_drum_hits', 0.0));
   Result.AvgDynamicSpread := Max(0.0, LObj.Get('avg_dynamic_spread', 0.0));
+  Result.HasLearnedTempoFeel := LObj.Get('has_learned_tempo_feel', False);
+  if Result.HasLearnedTempoFeel then
+  begin
+    if (LObj.Find('feel_weights') <> nil) and (LObj.Find('feel_weights').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['feel_weights'];
+      for R := 0 to Min(StyleFeelCount - 1, LArr.Count - 1) do
+        Result.FeelWeights[R] := Max(0.0, LArr[R].AsFloat);
+    end;
+    if (LObj.Find('feel_trans') <> nil) and (LObj.Find('feel_trans').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['feel_trans'];
+      for R := 0 to Min(StyleFeelCount - 1, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(StyleFeelCount - 1, LRow.Count - 1) do
+            Result.FeelTrans[R, C] := Max(0.0, LRow[C].AsFloat);
+        end;
+    end;
+    if (LObj.Find('arc_feel_cooccur') <> nil) and (LObj.Find('arc_feel_cooccur').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['arc_feel_cooccur'];
+      for R := 0 to Min(StyleArcCount - 1, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(StyleFeelCount - 1, LRow.Count - 1) do
+            Result.ArcFeelCooccur[R, C] := Max(0.0, LRow[C].AsFloat);
+        end;
+    end;
+    if (LObj.Find('tex_feel_cooccur') <> nil) and (LObj.Find('tex_feel_cooccur').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['tex_feel_cooccur'];
+      for R := 0 to Min(StyleTexCount - 1, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(StyleFeelCount - 1, LRow.Count - 1) do
+            Result.TexFeelCooccur[R, C] := Max(0.0, LRow[C].AsFloat);
+        end;
+    end;
+    Result.TempoSpreadRatio := Max(0.0, Min(0.25, LObj.Get('tempo_spread_ratio', 0.0)));
+    Result.ObservedMinTempoRatio := Max(0.78, Min(1.0, LObj.Get('observed_min_tempo_ratio', 1.0)));
+    Result.ObservedMaxTempoRatio := Max(1.0, Min(1.22, LObj.Get('observed_max_tempo_ratio', 1.0)));
+  end;
 end;
 
 function EncodeLearnedMotifBank(const ABank: TLearnedMotifBank): TJSONObject;

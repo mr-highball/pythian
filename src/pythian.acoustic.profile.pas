@@ -91,6 +91,17 @@ type
 
   TAcousticProfiles = array of TAcousticProfile;
 
+  { Per-bar physical onset-periodicity observation measured directly from source
+    audio (pure DSP, zero ML). Captures local tempo drift/rubato and half-time vs
+    straight vs double-time pulse balance per bar for Graph 2 tempo_feel WFC. }
+  TBarTempoObservation = record
+    TempoRatio: Double;      // Local bar BPM / base BPM (0.80..1.20)
+    HalfTimeRatio: Double;   // 0..1 relative strength of 2-beat half-time periodicity
+    DoubleTimeRatio: Double; // 0..1 relative strength of 0.5-beat double-time periodicity
+    Confidence: Double;      // 0..1 local rhythmic periodicity confidence
+  end;
+  TBarTempoObservations = array of TBarTempoObservation;
+
 function DefaultAcousticProfile: TAcousticProfile;
 procedure ValidateAcousticProfile(const AProfile: TAcousticProfile);
 procedure ScoreAcousticTimbreFamilies(const AProfile: TAcousticProfile;
@@ -112,6 +123,12 @@ function MeasureAcousticProfile(const AClip: TAudioClip;
 function BlendAcousticProfiles(const AProfiles: TAcousticProfiles;
   const AWeights: array of Double): TAcousticProfile;
 function AcousticProfileSummary(const AProfile: TAcousticProfile): String;
+{ Measures per-bar local tempo ratio (0.80..1.20) and half-time / double-time
+  pulse periodicity directly from AClip using 10ms broadband + low-band positive
+  energy-flux autocorrelation around ABaseTempoMicroseconds. Pure Pascal DSP. }
+function MeasureBarTempoObservations(const AClip: TAudioClip;
+  const ABaseTempoMicroseconds: Integer;
+  const ABarCount: Integer): TBarTempoObservations;
 
 implementation
 
@@ -1148,6 +1165,180 @@ begin
      Round(AProfile.DrumPresence01 * 100),
      Round(AProfile.DynamicRange01 * 100),
      Round(AProfile.SubBeatDrive01 * 100)]);
+end;
+
+function MeasureBarTempoObservations(const AClip: TAudioClip;
+  const ABaseTempoMicroseconds: Integer;
+  const ABarCount: Integer): TBarTempoObservations;
+var
+  LSamples: TAudioSamples;
+  LRate, LCh, LFrames, LHop, LHops, H, I, B: Integer;
+  LFlux: array of Double;
+  LLpAlpha, LLpState, LMono, LPrevFull, LPrevLow, LFullE, LLowE, LLogF, LLogL: Double;
+  LBeatSec, LHopSec, LBaseLagHops, LBarHops: Double;
+  LWinStart, LWinEnd, LWinLen, LLagMin, LLagMax, LLag, LBestLag, LLag2, LLagHalf: Integer;
+  LMean, LVar, LCorr, LBestCorr, LBaseCorr, LCorrHalf, LCorrDouble: Double;
+  LPrevC, LNextC, LDen, LFrac, LRefinedLag, LRatio: Double;
+
+  function LocalAutocorr(const AStart, ALen, ALag: Integer; const AMean, AVar: Double): Double;
+  var
+    K, LN: Integer;
+    LSum: Double;
+  begin
+    if (ALag < 2) or (ALag >= ALen - 2) or (AVar <= 1e-12) then Exit(0.0);
+    LN := ALen - ALag;
+    LSum := 0.0;
+    for K := 0 to LN - 1 do
+      LSum := LSum + (LFlux[AStart + K] - AMean) * (LFlux[AStart + K + ALag] - AMean);
+    Result := LSum / (LN * AVar);
+  end;
+
+  function CombScore(const AStart, ALen, ALag: Integer; const AMean, AVar: Double): Double;
+  var
+    LC1, LC2: Double;
+  begin
+    LC1 := Max(0.0, LocalAutocorr(AStart, ALen, ALag, AMean, AVar));
+    LC2 := Max(0.0, LocalAutocorr(AStart, ALen, ALag * 2, AMean, AVar));
+    { Combine 1-beat + 2-beat periodicity so half-time grooves (which peak strongly
+      at 2-beat lag with sparse 1-beat energy) still lock accurately onto tempo! }
+    Result := LC1 * 0.55 + LC2 * 0.45;
+  end;
+begin
+  Result := nil;
+  if (AClip = nil) or (ABarCount < 1) or (ABaseTempoMicroseconds < 200000) or
+     (ABaseTempoMicroseconds > 1600000) then Exit;
+  LRate := AClip.SampleRate;
+  LCh := Max(1, AClip.Channels);
+  LFrames := AClip.FrameCount;
+  if (LRate < 8000) or (LFrames < LRate div 2) then Exit;
+
+  SetLength(Result, ABarCount);
+  for B := 0 to ABarCount - 1 do
+  begin
+    Result[B].TempoRatio := 1.0;
+    Result[B].HalfTimeRatio := 0.0;
+    Result[B].DoubleTimeRatio := 0.0;
+    Result[B].Confidence := 0.0;
+  end;
+
+  LHop := Max(64, LRate div 100); // ~10ms resolution
+  LHops := LFrames div LHop;
+  if LHops < 32 then Exit;
+
+  LSamples := AClip.CopySamples;
+  SetLength(LFlux, LHops);
+  // One-pole low-pass ~220 Hz to emphasize kick/bass groove transients alongside full-band flux
+  LLpAlpha := 1.0 - Exp(-2.0 * Pi * 220.0 / LRate);
+  LLpState := 0.0;
+  LPrevFull := 0.0;
+  LPrevLow := 0.0;
+
+  for H := 0 to LHops - 1 do
+  begin
+    LFullE := 0.0;
+    LLowE := 0.0;
+    for I := 0 to LHop - 1 do
+    begin
+      if LCh = 1 then
+        LMono := LSamples[H * LHop + I]
+      else
+        LMono := 0.5 * (LSamples[(H * LHop + I) * LCh] + LSamples[(H * LHop + I) * LCh + 1]);
+      LLpState := LLpState + LLpAlpha * (LMono - LLpState);
+      LFullE := LFullE + LMono * LMono;
+      LLowE := LLowE + LLpState * LLpState;
+    end;
+    LLogF := Ln(1.0 + 35.0 * Sqrt(LFullE / LHop));
+    LLogL := Ln(1.0 + 35.0 * Sqrt(LLowE / LHop));
+    LFlux[H] := Max(0.0, LLogF - LPrevFull) * 0.65 + Max(0.0, LLogL - LPrevLow) * 0.35;
+    LPrevFull := LLogF;
+    LPrevLow := LLogL;
+  end;
+
+  LHopSec := LHop / LRate;
+  LBeatSec := ABaseTempoMicroseconds / 1000000.0;
+  LBaseLagHops := LBeatSec / LHopSec;
+  LBarHops := 4.0 * LBaseLagHops;
+  if LBaseLagHops < 12.0 then Exit;
+
+  LLagMin := Max(8, Round(LBaseLagHops / 1.22));
+  LLagMax := Min(LHops div 2, Round(LBaseLagHops / 0.80));
+  if LLagMax <= LLagMin + 1 then Exit;
+
+  for B := 0 to ABarCount - 1 do
+  begin
+    // Overlapping ~2.5-bar window centered on bar B for crisp tempo + 2-beat half-time lag resolution
+    LWinStart := Max(0, Round((B - 0.75) * LBarHops));
+    LWinEnd := Min(LHops, Round((B + 1.75) * LBarHops));
+    if LWinEnd - LWinStart < Max(Round(LBarHops * 1.8), LLagMax * 2 + 12) then
+    begin
+      LWinStart := Max(0, LWinEnd - Max(Round(LBarHops * 2.2), LLagMax * 2 + 16));
+      LWinEnd := Min(LHops, LWinStart + Max(Round(LBarHops * 2.2), LLagMax * 2 + 16));
+    end;
+    LWinLen := LWinEnd - LWinStart;
+    if LWinLen < LLagMax + 6 then Continue;
+
+    LMean := 0.0;
+    for I := 0 to LWinLen - 1 do LMean := LMean + LFlux[LWinStart + I];
+    LMean := LMean / LWinLen;
+    LVar := 0.0;
+    for I := 0 to LWinLen - 1 do
+      LVar := LVar + Sqr(LFlux[LWinStart + I] - LMean);
+    LVar := LVar / LWinLen;
+    if LVar <= 1e-10 then Continue;
+
+    LBestLag := Round(LBaseLagHops);
+    LBaseCorr := CombScore(LWinStart, LWinLen, LBestLag, LMean, LVar);
+    LBestCorr := LBaseCorr;
+
+    for LLag := LLagMin to LLagMax do
+    begin
+      LCorr := CombScore(LWinStart, LWinLen, LLag, LMean, LVar);
+      // Light prior favoring proximity to base beat period unless local peak is stronger
+      LRatio := LBaseLagHops / LLag;
+      LCorr := LCorr - Abs(LRatio - 1.0) * 0.06;
+      if LCorr > LBestCorr then
+      begin
+        LBestCorr := LCorr;
+        LBestLag := LLag;
+      end;
+    end;
+
+    // Parabolic sub-hop refinement around best lag using the same comb objective
+    LRefinedLag := LBestLag;
+    if (LBestLag > LLagMin) and (LBestLag < LLagMax) then
+    begin
+      LPrevC := CombScore(LWinStart, LWinLen, LBestLag - 1, LMean, LVar);
+      LCorr := CombScore(LWinStart, LWinLen, LBestLag, LMean, LVar);
+      LNextC := CombScore(LWinStart, LWinLen, LBestLag + 1, LMean, LVar);
+      LDen := LPrevC - 2.0 * LCorr + LNextC;
+      if Abs(LDen) > 1e-9 then
+      begin
+        LFrac := 0.5 * (LPrevC - LNextC) / LDen;
+        if Abs(LFrac) <= 0.6 then
+          LRefinedLag := LBestLag + LFrac;
+      end;
+    end;
+
+    // Measure half-time (2-beat lag) vs straight (1-beat lag) vs double-time (0.5-beat lag)
+    LCorr := Max(0.0, LocalAutocorr(LWinStart, LWinLen, LBestLag, LMean, LVar));
+    LLag2 := Round(LRefinedLag * 2.0);
+    LLagHalf := Max(4, Round(LRefinedLag * 0.5));
+    LCorrHalf := Max(0.0, LocalAutocorr(LWinStart, LWinLen, LLag2, LMean, LVar));
+    LCorrDouble := Max(0.0, LocalAutocorr(LWinStart, LWinLen, LLagHalf, LMean, LVar));
+
+    Result[B].Confidence := Clamp01(Max(LCorr, Max(LCorrHalf, LCorrDouble)) * 1.8);
+    if Result[B].Confidence >= 0.08 then
+    begin
+      LRatio := LBaseLagHops / Max(8.0, LRefinedLag);
+      Result[B].TempoRatio := Max(0.80, Min(1.20, LRatio));
+      // HalfTimeRatio > 0.55 means 2-beat periodicity dominates 1-beat periodicity!
+      if LCorr + LCorrHalf > 1e-6 then
+        Result[B].HalfTimeRatio := Clamp01(LCorrHalf / (LCorr + LCorrHalf));
+      // DoubleTimeRatio > 0.52 means 0.5-beat sub-pulse rivals or exceeds 1-beat pulse!
+      if LCorr + LCorrDouble > 1e-6 then
+        Result[B].DoubleTimeRatio := Clamp01(LCorrDouble / (LCorr + LCorrDouble));
+    end;
+  end;
 end;
 
 end.

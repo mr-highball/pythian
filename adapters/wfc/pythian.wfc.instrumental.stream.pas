@@ -212,10 +212,12 @@ type
     FPendingSubFrame: TChordFrame;
     FPendingSubFrames: Int64;
     FPendingSubExpr: TMusicalExpressions;
+    FAllowVariableTempo: Boolean;
     FBusy: Boolean;
     FFailed: Boolean;
     function SectionDensityOffsetAt(const ACell: Int64): Integer;
     function SectionEnergyOffsetAt(const ACell: Int64): Integer;
+    function TempoMicrosecondsAtCell(const AAbsCell: Int64): Integer;
     procedure EnsureMacroGraphsForBar(const AGlobalBar: Int64);
     procedure BuildMotifTemplates;
     procedure SanitizePerformedFrame(var AFrame: TChordFrame);
@@ -502,6 +504,8 @@ var
   LProvider: Integer;
   LPolicyModels: TInstrumentalPolicyModels;
   LPhraseOpts: TPhraseGraphOptions;
+  LSimClock: TIncrementalTempoClock;
+  LSimFrames, LSimCells: Int64;
 begin
   inherited Create;
   if (AGraph = nil) or (Length(ARoles) < 1) or (Length(ARoles) > 6) or
@@ -654,6 +658,7 @@ begin
   FProdChapterLen := 64;
   FProdChapterIndex := 0;
   FProdTotalBars := Max(Int64(1), (FTotalCells + 7) div 8);
+  FAllowVariableTempo := (FForm = nil) and (Length(FPolicies) = 0) and (Length(AMasks) = 0);
   if FOptions.EnableProductionGraph then
   begin
     LProvider := Integer(Min(FProdTotalBars, Int64(FProdChapterLen)));
@@ -663,6 +668,27 @@ begin
       FOptions.LearnedProduction);
     if FProductionPlan.Solved then
     begin
+      if FAllowVariableTempo and FProductionPlan.HasTempoVariation and
+         (FProdTotalBars <= FProdChapterLen) then
+      begin
+        { Simulate the exact variable-tempo clock across the solved bar plan so
+          FTotalCells matches MusicFrames to the single sample frame with zero drift. }
+        LSimClock := TIncrementalTempoClock.Create(AOptions.TicksPerQuarter, AGraph.SampleRate);
+        try
+          LSimFrames := 0;
+          LSimCells := 0;
+          while LSimFrames < AOptions.MusicFrames do
+          begin
+            Inc(LSimFrames, LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LSimCells)));
+            Inc(LSimCells);
+          end;
+          FTotalCells := Max(Int64(1), LSimCells);
+          FProdTotalBars := Max(Int64(1), (FTotalCells + 7) div 8);
+          LTicks := Integer(Min(Int64(High(Integer)), FTotalCells * Int64(AOptions.StepTicks)));
+        finally
+          LSimClock.Free;
+        end;
+      end;
       LPhraseOpts := DefaultPhraseGraphOptions(LProvider, FOptions.Seed, FOptions.AcousticProfile, FProductionPlan);
       LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
       LPhraseOpts.Pins := FOptions.PhrasePins;
@@ -862,6 +888,7 @@ begin
     LChapterPins[0].BarIndex := 0;
     LChapterPins[0].ArcToken := LSeamArcTok;
     LChapterPins[0].TextureToken := '';
+    LChapterPins[0].FeelToken := '';
   end;
   for I := 0 to High(FOptions.ProductionPins) do
     if (FOptions.ProductionPins[I].BarIndex >= LStartBar) and
@@ -896,6 +923,34 @@ begin
   end;
   FProdWindowStartBar := LStartBar;
   FProdChapterIndex := LChapterIdx;
+end;
+
+function TInstrumentalMusicStream.TempoMicrosecondsAtCell(const AAbsCell: Int64): Integer;
+var
+  LBarIdx, LStepInBar: Integer;
+  LBar: TProductionBarPlan;
+  LFrac, LScale, LPrevEnd: Double;
+begin
+  Result := FOptions.TempoMicroseconds;
+  if (not FAllowVariableTempo) or
+     (not FProductionPlan.Enabled) or (not FProductionPlan.Solved) or
+     (not FProductionPlan.HasTempoVariation) or (Length(FProductionPlan.Bars) = 0) then
+    Exit;
+  EnsureMacroGraphsForBar(AAbsCell div 8);
+  LBarIdx := Min(High(FProductionPlan.Bars), Max(0, Integer((AAbsCell div 8) - FProdWindowStartBar)));
+  LStepInBar := Integer(AAbsCell mod 8);
+  LBar := FProductionPlan.Bars[LBarIdx];
+  LFrac := Double(LStepInBar) / 7.0;
+  LScale := LBar.TempoScaleStart + (LBar.TempoScaleEnd - LBar.TempoScaleStart) * LFrac;
+  if (LStepInBar = 0) and (LBarIdx > 0) then
+  begin
+    { Gentle cross-bar boundary transition so tempo shifts breathe organically }
+    LPrevEnd := FProductionPlan.Bars[LBarIdx - 1].TempoScaleEnd;
+    LScale := LPrevEnd * 0.35 + LScale * 0.65;
+  end;
+  if LScale < 0.55 then LScale := 0.55;
+  if LScale > 1.65 then LScale := 1.65;
+  Result := Max(1000, Round(Double(FOptions.TempoMicroseconds) / LScale));
 end;
 
 function TInstrumentalMusicStream.SectionDensityOffsetAt(const ACell: Int64): Integer;
@@ -1928,8 +1983,8 @@ var
   LClock: TIncrementalTempoClock;
   LClockState: TTempoClockSnapshot;
   LFrame: TChordFrame;
-  LCell: Integer;
-  LFrameCount, LFrameAt: Int64;
+  LCell, LUsedCells, LStepTempoUs: Integer;
+  LFrameCount, LFrameAt, LRemaining, LExtraCells: Int64;
   LKnownProvider: Boolean;
   LHarmonyGen: TWfcGeneratedSequenceSegment;
   LAnchorGen, LRhythmGen, LBassGen, LLeadGen: TWfcGeneratedSequenceSegment;
@@ -2237,8 +2292,10 @@ begin
   LClock := TIncrementalTempoClock.Create(FOptions.TicksPerQuarter, FMusic.SampleRate);
   try
     LClock.Restore(FClock.Snapshot);
+    LUsedCells := 0;
     for LCell := 0 to High(LFrames) do
     begin
+      if LFrameAt >= FOptions.MusicFrames then Break;
       SetLength(LDrumCellTokens, Length(FDrums));
       for I := 0 to High(FDrums) do
       begin
@@ -2246,8 +2303,24 @@ begin
       end;
       LFrame := AppendPercussionDecisions(ProjectWfcChordFrame(LFrames[LCell]),
         LDrumCellTokens, FDefinitions);
-      LFrameCount := LClock.Advance(FOptions.StepTicks, FOptions.TempoMicroseconds);
+      LStepTempoUs := TempoMicrosecondsAtCell(FPlannedCells + LCell);
+      LFrameCount := LClock.Advance(FOptions.StepTicks, LStepTempoUs);
       LFrameCount := Min(LFrameCount, FOptions.MusicFrames - LFrameAt);
+      if (FPlannedCells + LCell = FTotalCells - 1) and
+         (LFrameAt + LFrameCount < FOptions.MusicFrames) then
+      begin
+        LRemaining := FOptions.MusicFrames - (LFrameAt + LFrameCount);
+        if (FOwnedAnchor <> nil) and (LFrameCount > 0) and (LRemaining >= LFrameCount) then
+        begin
+          { Multi-chapter variable-tempo tracks whose later chapters sped up
+            cleanly extend FTotalCells so the stream finishes on MusicFrames. }
+          LExtraCells := Max(Int64(1), (LRemaining + LFrameCount - 1) div LFrameCount);
+          Inc(FTotalCells, LExtraCells);
+          FProdTotalBars := Max(FProdTotalBars, (FTotalCells + 7) div 8);
+        end
+        else
+          Inc(LFrameCount, LRemaining);
+      end;
       LDecisions.Cells[LCell].FrameCount := LFrameCount;
       LDecisions.Cells[LCell].Parts := LFrame;
       if FHasExpression then
@@ -2274,7 +2347,23 @@ begin
         end;
       end;
       Inc(LFrameAt, LFrameCount);
+      Inc(LUsedCells);
     end;
+    if LUsedCells < Length(LFrames) then
+    begin
+      SetLength(LDecisions.Cells, LUsedCells);
+      SetLength(LFrames, LUsedCells);
+      for I := 0 to High(LDecisions.Providers) do
+      begin
+        if Length(LDecisions.Providers[I].Tokens) > LUsedCells then
+          SetLength(LDecisions.Providers[I].Tokens, LUsedCells);
+        if Length(LDecisions.Providers[I].States) > LUsedCells then
+          SetLength(LDecisions.Providers[I].States, LUsedCells);
+      end;
+      FTotalCells := FPlannedCells + LUsedCells;
+    end
+    else if LFrameAt >= FOptions.MusicFrames then
+      FTotalCells := FPlannedCells + LUsedCells;
     LClockState := LClock.Snapshot;
   finally
     LClock.Free;
@@ -2571,8 +2660,9 @@ var
   LMicro: TMusicMicroTimings;
   LBarPlan: TProductionBarPlan;
   LNextArc: TProductionArcKind;
+  LNextFeel: TProductionTempoFeelKind;
   LPhraseCell: TPhraseCellPlan;
-  LHasPhrase, LHasNextBar, LIsFillBar, LLeadIsRest: Boolean;
+  LHasPhrase, LHasNextBar, LIsFillBar, LLeadIsRest, LFeelChangedIn: Boolean;
   LIsRockTrack, LIsBluesPocket, LIsStrumTrack, LDoSoloSplit16, LIsMajChord: Boolean;
   LIsChamberBar, LIsArpFlowBar, LAllowDrums: Boolean;
   I, K, LHits, LBarIdx, LStepInBar, LPhraseIdx, LStepInPhrase: Integer;
@@ -2817,12 +2907,24 @@ begin
   LStepInBar := Integer(LAbsCell mod 8);
   LBarPlan := FProductionPlan.Bars[LBarIdx];
   LHasNextBar := LBarIdx + 1 <= High(FProductionPlan.Bars);
-  if LHasNextBar then LNextArc := FProductionPlan.Bars[LBarIdx + 1].Arc
-  else LNextArc := LBarPlan.Arc;
+  if LHasNextBar then
+  begin
+    LNextArc := FProductionPlan.Bars[LBarIdx + 1].Arc;
+    LNextFeel := FProductionPlan.Bars[LBarIdx + 1].Feel;
+  end
+  else
+  begin
+    LNextArc := LBarPlan.Arc;
+    LNextFeel := LBarPlan.Feel;
+  end;
+  LFeelChangedIn := (LBarIdx > 0) and (FProductionPlan.Bars[LBarIdx - 1].Feel <> LBarPlan.Feel);
   LIsFillBar := LHasNextBar and
     (((LBarPlan.Arc = pakDrop) and (LNextArc <> pakDrop)) or
      ((LBarPlan.Arc in [pakPulse, pakLift]) and (LNextArc = pakPeak)) or
-     ((LBarPlan.Arc = pakIntro) and (LNextArc <> pakIntro)));
+     ((LBarPlan.Arc = pakIntro) and (LNextArc <> pakIntro)) or
+     ((LBarPlan.Feel <> LNextFeel) and
+      ((LBarPlan.Feel in [pfkHalfTime, pfkDoubleTime, pfkBreakdown, pfkRitard]) or
+       (LNextFeel in [pfkHalfTime, pfkDoubleTime, pfkBreakdown]))));
 
   LIsBluesPocket := (LBarPlan.GuitarStyle = pgsBluesComp);
   LIsChamberBar := (LBarPlan.Texture = ptkChamberPoly);
@@ -2969,21 +3071,52 @@ begin
       end;
       pgsPowerRiff:
       begin
-        LStrumStepMs := 9.0;
-        if ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
-          SetPowerChord(Max(38, LGtrRoot - 2), 104, caAttack, False)
-        else if LStepInBar in [0, 3] then
-          SetPowerChord(LGtrRoot, 108, caAttack, False)
-        else if LStepInBar in [2, 5, 6] then
-          SetPowerChord(LGtrRoot, 94, caAttack, False)
-        else if ((LBarIdx and 1) = 1) and (LStepInBar = 7) then
-          SetPowerChord(Max(38, LGtrRoot - 2), 96, caHold, False)
+        if LBarPlan.Feel = pfkBreakdown then
+        begin
+          LStrumStepMs := 14.0;
+          if LStepInBar = 0 then SetPowerChord(LGtrRoot, 102, caAttack, False)
+          else SetPowerChord(LGtrRoot, 90, caHold, False);
+        end
+        else if LBarPlan.Feel = pfkHalfTime then
+        begin
+          LStrumStepMs := 12.0;
+          if LStepInBar = 0 then SetPowerChord(LGtrRoot, 110, caAttack, False)
+          else if LStepInBar = 4 then SetPowerChord(LGtrRoot, 104, caAttack, False)
+          else SetPowerChord(LGtrRoot, 102, caHold, False);
+        end
         else
-          SetPowerChord(LGtrRoot, 96, caHold, False);
+        begin
+          LStrumStepMs := 9.0;
+          if ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
+            SetPowerChord(Max(38, LGtrRoot - 2), 104, caAttack, False)
+          else if LStepInBar in [0, 3] then
+            SetPowerChord(LGtrRoot, 108, caAttack, False)
+          else if LStepInBar in [2, 5, 6] then
+            SetPowerChord(LGtrRoot, 94, caAttack, False)
+          else if ((LBarIdx and 1) = 1) and (LStepInBar = 7) then
+            SetPowerChord(Max(38, LGtrRoot - 2), 96, caHold, False)
+          else
+            SetPowerChord(LGtrRoot, 96, caHold, False);
+        end;
       end;
       pgsPalmChug:
       begin
-        if LStepInBar in [0, 3, 4] then
+        if LBarPlan.Feel = pfkHalfTime then
+        begin
+          if LStepInBar in [0, 4] then
+          begin
+            SetPowerChord(LGtrRoot, 108, caAttack, False);
+            LStrumStepMs := 10.0;
+          end
+          else if LStepInBar in [2, 6] then
+          begin
+            SetPowerChord(LGtrRoot, 72, caAttack, True);
+            LStrumStepMs := 0.0;
+          end
+          else
+            SetPowerChord(LGtrRoot, 92, caHold, False);
+        end
+        else if LStepInBar in [0, 3, 4] then
         begin
           SetPowerChord(LGtrRoot, 108, caAttack, False);
           LStrumStepMs := 6.0;
@@ -2997,13 +3130,47 @@ begin
       end;
       pgsHalfTimeHeavy:
       begin
-        LStrumStepMs := 12.0;
-        if LStepInBar = 0 then
-          SetPowerChord(LGtrRoot, 110, caAttack, False)
-        else if LStepInBar = 4 then
-          SetPowerChord(LGtrRoot, 104, caAttack, False)
+        if LBarPlan.Feel = pfkDoubleTime then
+        begin
+          { Urgent driving riff when Graph 2 Pass 2 pushes into double-time! }
+          LStrumStepMs := 6.0;
+          if LStepInBar in [0, 2, 4, 6] then
+            SetPowerChord(LGtrRoot, 108, caAttack, False)
+          else
+            SetPowerChord(LGtrRoot, 78, caAttack, True);
+        end
+        else if LBarPlan.Feel in [pfkSteady, pfkPush] then
+        begin
+          { Straight driving stoner riff: unmistakable contrast with half-time bars! }
+          LStrumStepMs := 9.0;
+          if ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
+            SetPowerChord(Max(38, LGtrRoot - 2), 104, caAttack, False)
+          else if LStepInBar in [0, 3, 4] then
+            SetPowerChord(LGtrRoot, 108, caAttack, False)
+          else if LStepInBar = 6 then
+            SetPowerChord(LGtrRoot, 96, caAttack, False)
+          else
+            SetPowerChord(LGtrRoot, 96, caHold, False);
+        end
+        else if LBarPlan.Feel = pfkBreakdown then
+        begin
+          { Stop-time sludge breakdown: massive downbeat slab ring }
+          LStrumStepMs := 14.0;
+          if LStepInBar = 0 then
+            SetPowerChord(LGtrRoot, 104, caAttack, False)
+          else
+            SetPowerChord(LGtrRoot, 92, caHold, False);
+        end
         else
-          SetPowerChord(LGtrRoot, 104, caHold, False);
+        begin
+          LStrumStepMs := 12.0;
+          if LStepInBar = 0 then
+            SetPowerChord(LGtrRoot, 110, caAttack, False)
+          else if LStepInBar = 4 then
+            SetPowerChord(LGtrRoot, 104, caAttack, False)
+          else
+            SetPowerChord(LGtrRoot, 104, caHold, False);
+        end;
       end;
     else
       { Open warm rock chord ringing on Intro / Drop / Resolve }
@@ -3101,7 +3268,7 @@ begin
       LFrame[1].Tones[I].Velocity := Max(36, (LFrame[1].Tones[I].Velocity * 84) div 100);
   end;
 
-  { 3. Beat-Phase Groove Locking, Half-Time Rock Pocket, Breakdown Thinning & Drumless Gating }
+  { 3. Beat-Phase Groove Locking, Half-Time / Double-Time Metric Feel, Breakdown Thinning & Drumless Gating }
   if not LAllowDrums then
   begin
     ClearDrumHit(0);
@@ -3110,21 +3277,21 @@ begin
   end
   else if FHasLearnedKick or FHasLearnedSnare or FHasLearnedHat then
   begin
-    if LBarPlan.Arc = pakDrop then
+    if (LBarPlan.Arc = pakDrop) or (LBarPlan.Feel = pfkBreakdown) then
     begin
-      { Atmospheric breakdown: soft heartbeat kick on beat 1 of first drop bar,
-        then airy space on final drop bar culminating in a clean turnaround fill! }
+      { Atmospheric / stop-time breakdown: soft heartbeat kick on beat 1,
+        airy space culminating in a crisp turnaround fill before the groove slams back! }
       ClearDrumHit(0);
       ClearDrumHit(1);
       ClearDrumHit(2);
       if (not LIsFillBar) and FHasLearnedKick and (LStepInBar = 0) then
-        SetDrumHit(0, 68)
+        SetDrumHit(0, 72)
       else if LIsFillBar and (LStepInBar = 6) and (FHasLearnedSnare or FHasLearnedKick) then
-        SetDrumHit(1, 78)
+        SetDrumHit(1, 80)
       else if LIsFillBar and (LStepInBar = 7) and (FHasLearnedSnare or FHasLearnedKick) then
       begin
-        SetDrumHit(1, 102);
-        if FHasLearnedKick then SetDrumHit(0, 88);
+        SetDrumHit(1, 104);
+        if FHasLearnedKick then SetDrumHit(0, 90);
       end;
     end
     else if LBarPlan.Arc = pakIntro then
@@ -3138,38 +3305,64 @@ begin
         SetDrumHit(1, IfThen(LStepInBar = 6, 72, 92));
       if (LStepInBar and 1) = 1 then ClearDrumHit(2);
     end
-    else if LBarPlan.GuitarStyle = pgsHalfTimeHeavy then
+    else if LBarPlan.Feel = pfkHalfTime then
     begin
-      { Authentic Stoner / Doom Half-Time Rock Pocket:
+      { Authentic Half-Time Metric Feel (Pass 2: feel_halftime):
         Heavy kick on beat 1 (step 0) + syncopated push (step 3),
         booming acoustic snare on beat 3 (step 4), washed bronze cymbals! }
       ClearDrumHit(0);
       ClearDrumHit(1);
       if FHasLearnedKick then
       begin
-        if LStepInBar = 0 then SetDrumHit(0, 112)
+        if LStepInBar = 0 then SetDrumHit(0, 114)
         else if LStepInBar = 3 then SetDrumHit(0, 94)
         else if (LStepInBar = 6) and (LBarPlan.Arc = pakPeak) then SetDrumHit(0, 86);
       end;
       if FHasLearnedSnare or FHasLearnedKick then
       begin
         if LStepInBar = 4 then
-          SetDrumHit(1, IfThen(LBarPlan.Arc = pakPeak, 116, 106))
+          SetDrumHit(1, IfThen(LBarPlan.Arc = pakPeak, 118, 108))
         else if LIsFillBar and (LStepInBar = 6) then
           SetDrumHit(1, 90)
         else if LIsFillBar and (LStepInBar = 7) then
         begin
-          SetDrumHit(1, 112);
+          SetDrumHit(1, 114);
           if FHasLearnedKick then SetDrumHit(0, 96);
         end;
       end;
-      { Bronze crash on bar downbeat, tight closed-hat off-beats & half-open quarter pulse }
-      if (LStepInBar = 0) and (LBarPlan.Arc in [pakLift, pakPeak]) then
+      { Bronze crash on bar downbeat / feel transition, heavy quarter-note wash }
+      if (LStepInBar = 0) and (LFeelChangedIn or (LBarPlan.Arc in [pakLift, pakPeak])) then
         SetDrumHit(2, 124)
       else if ((LStepInBar and 1) = 0) or (LBarPlan.Arc = pakPeak) then
         SetDrumHit(2, IfThen((LStepInBar and 1) = 0, 92, 62))
       else
         ClearDrumHit(2);
+    end
+    else if LBarPlan.Feel = pfkDoubleTime then
+    begin
+      { Driving Double-Time Metric Feel (Pass 2: feel_doubletime):
+        Urgent 4-on-floor kick on steps 0,2,4,6 + double-time snare backbeats on 1,3,5,7! }
+      ClearDrumHit(0);
+      ClearDrumHit(1);
+      ClearDrumHit(2);
+      if FHasLearnedKick and ((LStepInBar and 1) = 0) then
+        SetDrumHit(0, IfThen((LStepInBar = 0) or (LStepInBar = 4), 110, 96));
+      if FHasLearnedSnare or FHasLearnedKick then
+      begin
+        if LIsFillBar and (LStepInBar = 6) then
+          SetDrumHit(1, 96)
+        else if LIsFillBar and (LStepInBar = 7) then
+        begin
+          SetDrumHit(1, 114);
+          if FHasLearnedKick then SetDrumHit(0, 98);
+        end
+        else if (LStepInBar and 1) = 1 then
+          SetDrumHit(1, IfThen(LBarPlan.Arc = pakPeak, 112, 102));
+      end;
+      if (LStepInBar = 0) and (LFeelChangedIn or (LBarIdx = 0) or ((LBarIdx and 1) = 0)) then
+        SetDrumHit(2, 124)
+      else
+        SetDrumHit(2, IfThen((LStepInBar and 1) = 0, 90, 72));
     end
     else if LBarPlan.GuitarStyle = pgsBluesComp then
     begin
@@ -3271,10 +3464,10 @@ begin
       end;
 
       { Hi-hat & Bronze Crash Cymbal pocket }
-      if LIsRockTrack and (LStepInBar = 0) and (LBarPlan.Arc in [pakLift, pakPeak]) and
-         ((LBarIdx = 0) or ((LBarIdx and 1) = 0) or (FProductionPlan.Bars[LBarIdx - 1].Arc <> LBarPlan.Arc)) then
+      if LIsRockTrack and (LStepInBar = 0) and (LFeelChangedIn or (LBarPlan.Arc in [pakLift, pakPeak])) and
+         (LFeelChangedIn or (LBarIdx = 0) or ((LBarIdx and 1) = 0) or (FProductionPlan.Bars[LBarIdx - 1].Arc <> LBarPlan.Arc)) then
       begin
-        { Explode into rock lifts/peaks with a washed bronze crash cymbal hit (>=115) }
+        { Explode into rock lifts/peaks/feel shifts with a washed bronze crash cymbal hit (>=115) }
         SetDrumHit(2, 124);
       end
       else if FHasLearnedHat or LIsRockTrack or
