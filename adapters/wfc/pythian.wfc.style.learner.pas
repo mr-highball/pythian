@@ -128,6 +128,13 @@ type
     TempoSpreadRatio: Double;
     ObservedMinTempoRatio: Double;
     ObservedMaxTempoRatio: Double;
+    { Universal downbeat-aligned 8-step rhythmic groove matrix learned directly
+      from source bars (Kick=0, Snare=1, Hat=2, Bass, Chord) — zero genre hardcoding }
+    HasLearnedGroove: Boolean;
+    DrumStepProb: array[0..2, 0..7] of Double;
+    DrumStepVel: array[0..2, 0..7] of Double;
+    BassStepProb: array[0..7] of Double;
+    ChordStepProb: array[0..7] of Double;
   end;
 
   TLearnedMotifStepAction = (lmsRest, lmsAttack, lmsHold);
@@ -463,7 +470,11 @@ var
   LWinRatio, LBarTempoR, LPrevTempoR, LHalfR, LDblR, LConf: Double;
   LMinTempoR, LMaxTempoR, LSumTempoR, LSumTempoSq, LMeanTempoR, LVarTempoR: Double;
   LRowSum: Double;
-  A, T, F, A2, T2, F2: Integer;
+  A, T, F, A2, T2, F2, D, LDownbeatShift, LSrcStep: Integer;
+  LStepDrumCnt: array[0..2, 0..7] of Double;
+  LStepDrumVel: array[0..2, 0..7] of Double;
+  LStepBassCnt, LStepChordCnt: array[0..7] of Double;
+  LBestAnchor, LAnchorScore: Double;
 begin
   Result := DefaultLearnedProductionCorpus;
   LTotalCells := Length(AGrid.Frames);
@@ -490,6 +501,10 @@ begin
   LValidBars := 0;
   LMinEnergy := 1e9;
   LMaxEnergy := 0.0;
+  FillChar(LStepDrumCnt, SizeOf(LStepDrumCnt), 0);
+  FillChar(LStepDrumVel, SizeOf(LStepDrumVel), 0);
+  FillChar(LStepBassCnt, SizeOf(LStepBassCnt), 0);
+  FillChar(LStepChordCnt, SizeOf(LStepChordCnt), 0);
 
   for B := 0 to LBarCount - 1 do
   begin
@@ -559,6 +574,23 @@ begin
       Inc(LValidBars);
       if LBars[B].Energy < LMinEnergy then LMinEnergy := LBars[B].Energy;
       if LBars[B].Energy > LMaxEnergy then LMaxEnergy := LBars[B].Energy;
+      { Accumulate universal 8-step bar-phase groove counts across valid bars }
+      for S := 0 to 7 do
+      begin
+        C := B * 8 + S;
+        LFrame := AGrid.Frames[C];
+        if (Length(LFrame) > 0) and (LFrame[0].Action = caAttack) and (Length(LFrame[0].Tones) > 0) then
+          LStepBassCnt[S] := LStepBassCnt[S] + 1.0;
+        if (Length(LFrame) > 1) and (LFrame[1].Action = caAttack) and (Length(LFrame[1].Tones) > 0) then
+          LStepChordCnt[S] := LStepChordCnt[S] + 1.0;
+        if LAllowDrums and (C < Length(AGrid.Drums)) then
+          for D := 0 to 2 do
+            if AGrid.Drums[C][D] > 0 then
+            begin
+              LStepDrumCnt[D, S] := LStepDrumCnt[D, S] + 1.0;
+              LStepDrumVel[D, S] := LStepDrumVel[D, S] + AGrid.Drums[C][D] / 127.0;
+            end;
+      end;
     end;
   end;
 
@@ -662,7 +694,10 @@ begin
     else
     begin
       // Electronic / Synth / Lo-Fi beat continuum driven by observed bass/chord/lead motion
-      if AProfile.Valid and ((AProfile.SubBeatDrive01 >= 0.42) or (AProfile.PulseSubdivision >= 4)) then
+      // Gate 16th-note arp classification on genuine 16th-note pulse (not 8th-note lo-fi groove!)
+      if AProfile.Valid and
+         ((AProfile.PulseSubdivision >= 4) or (AProfile.SubBeatDrive01 >= 0.52) or
+          ((AProfile.SixteenthCoherence >= 10.0) and (AProfile.SubBeatDrive01 >= 0.42))) then
       begin
         if (LBars[B].ArcIdx = SL_ARC_DROP) and (LRatio < 0.75) then
           LBars[B].TexIdx := SL_TEX_OPEN_WASH
@@ -857,6 +892,36 @@ begin
     Result.AvgDynamicSpread := Min(1.0, (LMaxEnergy - LMinEnergy) / (LMedEnergy * 1.5))
   else
     Result.AvgDynamicSpread := 0.0;
+
+  { Universal circular downbeat alignment: rotate the 8-step bar profile so the
+    strongest velocity-weighted kick/bass downbeat snaps cleanly to Step 0,
+    allowing arbitrary clip slice start times to align across windows & donors. }
+  LDownbeatShift := 0;
+  LBestAnchor := -1.0;
+  for S := 0 to 7 do
+  begin
+    LAnchorScore := LStepDrumVel[0, S] * 1.0 + LStepBassCnt[S] * 0.30 + LStepChordCnt[S] * 0.20;
+    if LAnchorScore > LBestAnchor then
+    begin
+      LBestAnchor := LAnchorScore;
+      LDownbeatShift := S;
+    end;
+  end;
+  for S := 0 to 7 do
+  begin
+    LSrcStep := (S + LDownbeatShift) mod 8;
+    Result.BassStepProb[S] := Min(1.0, LStepBassCnt[LSrcStep] / LValidBars);
+    Result.ChordStepProb[S] := Min(1.0, LStepChordCnt[LSrcStep] / LValidBars);
+    for D := 0 to 2 do
+    begin
+      Result.DrumStepProb[D, S] := Min(1.0, LStepDrumCnt[D, LSrcStep] / LValidBars);
+      if LStepDrumCnt[D, LSrcStep] > 0.0 then
+        Result.DrumStepVel[D, S] := Min(1.0, LStepDrumVel[D, LSrcStep] / LStepDrumCnt[D, LSrcStep])
+      else
+        Result.DrumStepVel[D, S] := 0.0;
+    end;
+  end;
+  Result.HasLearnedGroove := True;
 end;
 
 function MotifSimilarity(const A, B: TLearnedMotifItem): Double;
@@ -892,7 +957,7 @@ type
 var
   LTotalCells, LStart, S, C, I, J, K, LRootPC, LAnchorMidi: Integer;
   LUseSopranoFallback: Boolean;
-  LLeadCountInWin, LPrevPitch, LIntervalCount, LDistinctCount: Integer;
+  LLeadCountInWin, LPrevPitch, LIntervalCount, LDistinctCount, LAttackSteps: Integer;
   LPitch, LVel, LRel, LCurRole, LPrevRole, LDensIdx: Integer;
   LIntervalSum, LScore, LRowSum, LWeightSum: Double;
   LFrame: TChordFrame;
@@ -941,6 +1006,7 @@ begin
     LIntervalSum := 0.0;
     LIntervalCount := 0;
     LDistinctCount := 0;
+    LAttackSteps := 0;
 
     for S := 0 to 15 do
     begin
@@ -989,6 +1055,8 @@ begin
         LCand.RelSemitone[S] := LRel;
         LCand.Accent[S] := Byte(Max(36, Min(126, LVel)));
         Inc(LCand.ActiveSteps);
+        if LCand.Action[S] = lmsAttack then
+          Inc(LAttackSteps);
         if not LSeenPC[LRel] then
         begin
           LSeenPC[LRel] := True;
@@ -1017,12 +1085,14 @@ begin
       LCand.MeanInterval := 0.0;
 
     // Observe phrase density & role statistics on every 2-bar window
+    // Classify density from fresh note attacks (not held sustain tails!) so dreamy
+    // sustained Rhodes/lo-fi melodies stay lyrical/sparse instead of driving_peak.
     Inc(Result.SourcePhraseCount);
-    if LCand.ActiveSteps <= 2 then
+    if (LCand.ActiveSteps <= 2) or (LAttackSteps <= 1) then
       LDensIdx := SL_DENS_TACET
-    else if LCand.ActiveSteps <= 7 then
+    else if LAttackSteps <= 5 then
       LDensIdx := SL_DENS_SPARSE_SING
-    else if LCand.ActiveSteps <= 12 then
+    else if LAttackSteps <= 9 then
       LDensIdx := SL_DENS_LYRICAL_HOOK
     else
       LDensIdx := SL_DENS_DRIVING_PEAK;
@@ -1184,14 +1254,17 @@ end;
 function BlendProductionCorpora(const ACorpora: array of TLearnedProductionCorpus;
   const AWeights: array of Double): TLearnedProductionCorpus;
 var
-  I, A, A2, T, T2, F, F2, LCount, LIdx: Integer;
-  LW, LSumW, LFeelSumW, LRowSum: Double;
+  I, A, A2, T, T2, F, F2, D, S, LCount, LIdx: Integer;
+  LW, LSumW, LFeelSumW, LGrooveSumW, LRowSum: Double;
+  LDrumVelWeight: array[0..2, 0..7] of Double;
   LLabels: array of String;
   LWts: array of Double;
 begin
   Result := DefaultLearnedProductionCorpus;
   LSumW := 0.0;
   LFeelSumW := 0.0;
+  LGrooveSumW := 0.0;
+  FillChar(LDrumVelWeight, SizeOf(LDrumVelWeight), 0);
   LCount := 0;
   for I := 0 to High(ACorpora) do
   begin
@@ -1201,6 +1274,8 @@ begin
     LSumW := LSumW + LW;
     if ACorpora[I].HasLearnedTempoFeel then
       LFeelSumW := LFeelSumW + LW;
+    if ACorpora[I].HasLearnedGroove then
+      LGrooveSumW := LGrooveSumW + LW;
     Inc(LCount);
   end;
   if (LCount = 0) or (LSumW <= 1e-9) then Exit;
@@ -1256,6 +1331,20 @@ begin
         Result.ObservedMinTempoRatio := ACorpora[I].ObservedMinTempoRatio;
       if ACorpora[I].ObservedMaxTempoRatio > Result.ObservedMaxTempoRatio then
         Result.ObservedMaxTempoRatio := ACorpora[I].ObservedMaxTempoRatio;
+    end;
+    if ACorpora[I].HasLearnedGroove and (LGrooveSumW > 1e-9) then
+    begin
+      for S := 0 to 7 do
+      begin
+        Result.BassStepProb[S] := Result.BassStepProb[S] + LW * ACorpora[I].BassStepProb[S];
+        Result.ChordStepProb[S] := Result.ChordStepProb[S] + LW * ACorpora[I].ChordStepProb[S];
+        for D := 0 to 2 do
+        begin
+          Result.DrumStepProb[D, S] := Result.DrumStepProb[D, S] + LW * ACorpora[I].DrumStepProb[D, S];
+          Result.DrumStepVel[D, S] := Result.DrumStepVel[D, S] + LW * ACorpora[I].DrumStepProb[D, S] * ACorpora[I].DrumStepVel[D, S];
+          LDrumVelWeight[D, S] := LDrumVelWeight[D, S] + LW * ACorpora[I].DrumStepProb[D, S];
+        end;
+      end;
     end;
     Result.AvgBassAttacks := Result.AvgBassAttacks + LW * ACorpora[I].AvgBassAttacks;
     Result.AvgChordAttacks := Result.AvgChordAttacks + LW * ACorpora[I].AvgChordAttacks;
@@ -1317,6 +1406,24 @@ begin
       if LRowSum > 1e-9 then
         for F2 := 0 to StyleFeelCount - 1 do Result.FeelTrans[F, F2] := Result.FeelTrans[F, F2] / LRowSum;
     end;
+  if LGrooveSumW > 1e-9 then
+  begin
+    Result.HasLearnedGroove := True;
+    LRowSum := LSumW / LGrooveSumW;
+    for S := 0 to 7 do
+    begin
+      Result.BassStepProb[S] := Min(1.0, Result.BassStepProb[S] * LRowSum);
+      Result.ChordStepProb[S] := Min(1.0, Result.ChordStepProb[S] * LRowSum);
+      for D := 0 to 2 do
+      begin
+        Result.DrumStepProb[D, S] := Min(1.0, Result.DrumStepProb[D, S] * LRowSum);
+        if LDrumVelWeight[D, S] > 1e-9 then
+          Result.DrumStepVel[D, S] := Min(1.0, Result.DrumStepVel[D, S] / LDrumVelWeight[D, S])
+        else
+          Result.DrumStepVel[D, S] := 0.0;
+      end;
+    end;
+  end;
 
   Result.Valid := True;
   Result.OriginSummary := FormatBlendedOrigin(LLabels, LWts);

@@ -1021,6 +1021,7 @@ begin
   Result.Add('attack_softness', R3(AProfile.AttackSoftness01));
   Result.Add('drum_presence', R3(AProfile.DrumPresence01));
   Result.Add('dynamic_range', R3(AProfile.DynamicRange01));
+  Result.Add('swing_ratio', R3(AProfile.SwingRatio01));
   Result.Add('pulse_subdivision', AProfile.PulseSubdivision);
   Result.Add('timbre_family', AcousticTimbreFamilyKey(AProfile.TimbreFamily));
   Result.Add('timbre_family_label', AcousticTimbreFamilyLabel(AProfile.TimbreFamily));
@@ -1068,6 +1069,7 @@ begin
   Result.AttackSoftness01 := Clamp01(LObj.Get('attack_softness', 0.45));
   Result.DrumPresence01 := Clamp01(LObj.Get('drum_presence', 0.40));
   Result.DynamicRange01 := Clamp01(LObj.Get('dynamic_range', 0.35));
+  Result.SwingRatio01 := Clamp01(LObj.Get('swing_ratio', 0.0));
   Result.PulseSubdivision := LObj.Get('pulse_subdivision', 2);
   if not (Result.PulseSubdivision in [1, 2, 4]) then Result.PulseSubdivision := 2;
   if (LObj.Get('policy', '') <> AcousticProfilePolicy) or
@@ -1278,17 +1280,20 @@ begin
     end;
   else
     begin
-      if AProfile.Valid and (AProfile.Brightness01 <= 0.10) and
-         (AProfile.SubBeatDrive01 <= 0.18) and (AProfile.SubWeight01 >= 0.42) then
+      if AProfile.Valid and (AProfile.Brightness01 <= 0.14) and
+         (AProfile.PulseSubdivision < 4) and (AProfile.Grit01 <= 0.28) and
+         (AProfile.SubWeight01 >= 0.38) and
+         ((AProfile.SubBeatDrive01 <= 0.50) or (AProfile.AttackSoftness01 >= 0.62)) then
       begin
         AInst0 := 'sub-bass';
         AInst1 := 'lofi-keys';
         AInst2 := 'soft-lead';
-        ALevel0 := 82; ALevel1 := 82; ALevel2 := 64;
-        ALevel3 := 78; ALevel4 := 70; ALevel5 := 38;
-        AReason := Format('Experimental pure-DSP proposal (%s - Warm Dark Beat): dark sub-heavy low-drive groove (B %d%%, Sub %d%%, Dr %d%%) -> sub bass + warm lo-fi keys + soft lead.',
+        ALevel0 := 82; ALevel1 := 82; ALevel2 := 62;
+        ALevel3 := 74; ALevel4 := 68; ALevel5 := 36;
+        AReason := Format('Experimental pure-DSP proposal (%s - Warm Dark Lo-Fi Beat): dark mellow sub-weighted groove (B %d%%, Sub %d%%, Soft %d%%, Dr %d%%) -> sub bass + warm lo-fi keys + soft lead.',
           [AcousticTimbreFamilyLabel(LFamily),
-           Round(AProfile.Brightness01 * 100), Round(AProfile.SubWeight01 * 100), Round(LDr * 100)]);
+           Round(AProfile.Brightness01 * 100), Round(AProfile.SubWeight01 * 100),
+           Round(AProfile.AttackSoftness01 * 100), Round(LDr * 100)]);
       end
       else
       begin

@@ -1354,7 +1354,8 @@ begin
       end
       else
       begin
-        LAllowArp16 := (AProfile.PulseSubdivision = 4) or (AProfile.SubBeatDrive01 >= 0.42);
+        LAllowArp16 := (AProfile.PulseSubdivision >= 4) or (AProfile.SubBeatDrive01 >= 0.52) or
+                       ((AProfile.SixteenthCoherence >= 10.0) and (AProfile.SubBeatDrive01 >= 0.42));
         LAllowDrive := (AProfile.BassPulse01 >= 0.25) or (AProfile.Punch01 >= 0.32) or
                        (AProfile.Grit01 >= 0.30) or (AProfile.SubBeatDrive01 >= 0.35);
         LAllowOctave := (AProfile.SubWeight01 >= 0.48) and (AProfile.BassPulse01 >= 0.45) and

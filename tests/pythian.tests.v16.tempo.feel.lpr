@@ -285,6 +285,9 @@ begin
   LC1 := MakeTestLearnedCorpus(True);
   LC2 := MakeTestLearnedCorpus(False);
   Require(LC1.Valid and LC1.HasLearnedTempoFeel, 'Corpus must mark HasLearnedTempoFeel=True');
+  Require(LC1.HasLearnedGroove, 'Corpus must mark HasLearnedGroove=True');
+  Require(LC1.DrumStepProb[0, 0] > 0.80, 'Aligned downbeat step 0 must capture primary kick anchor');
+  Require(LC1.BassStepProb[0] > 0.80, 'Aligned downbeat step 0 must capture primary bass attack');
   Require(LC1.TempoSpreadRatio > 0.08, 'Corpus must record non-trivial tempo spread');
   Require(LC1.ObservedMinTempoRatio < 0.92, 'Corpus must record slower min tempo ratio');
   Require(LC1.ObservedMaxTempoRatio > 1.05, 'Corpus must record faster max tempo ratio');
@@ -295,19 +298,24 @@ begin
   LJson := EncodeLearnedProductionCorpus(LC1);
   try
     LDec := DecodeLearnedProductionCorpus(LJson);
-    Require(LDec.Valid and LDec.HasLearnedTempoFeel, 'JSON round-trip must preserve HasLearnedTempoFeel');
+    Require(LDec.Valid and LDec.HasLearnedTempoFeel and LDec.HasLearnedGroove,
+      'JSON round-trip must preserve HasLearnedTempoFeel and HasLearnedGroove');
+    Require(Abs(LDec.DrumStepProb[0, 0] - LC1.DrumStepProb[0, 0]) < 0.002, 'JSON round-trip drum_step_prob');
+    Require(Abs(LDec.BassStepProb[0] - LC1.BassStepProb[0]) < 0.002, 'JSON round-trip bass_step_prob');
     Require(Abs(LDec.TempoSpreadRatio - LC1.TempoSpreadRatio) < 0.002, 'JSON round-trip tempo_spread_ratio');
     Require(Abs(LDec.FeelWeights[SL_FEEL_HALFTIME] - LC1.FeelWeights[SL_FEEL_HALFTIME]) < 0.002,
       'JSON round-trip feel_weights');
-    { Backward compatibility: strip v16 feel fields and verify safe decode }
+    { Backward compatibility: strip v16 feel + groove fields and verify safe decode }
     LLegacyJson := TJSONObject(LJson.Clone);
     try
       LLegacyJson.Delete('has_learned_tempo_feel');
       LLegacyJson.Delete('feel_weights');
       LLegacyJson.Delete('feel_trans');
+      LLegacyJson.Delete('has_learned_groove');
+      LLegacyJson.Delete('drum_step_prob');
       LLegacy := DecodeLearnedProductionCorpus(LLegacyJson);
-      Require(LLegacy.Valid and (not LLegacy.HasLearnedTempoFeel),
-        'Pre-v16 JSON without feel fields must decode cleanly with HasLearnedTempoFeel=False');
+      Require(LLegacy.Valid and (not LLegacy.HasLearnedTempoFeel) and (not LLegacy.HasLearnedGroove),
+        'Pre-v16 JSON without feel/groove fields must decode cleanly');
     finally
       LLegacyJson.Free;
     end;
@@ -317,7 +325,8 @@ begin
 
   { Multi-donor blending }
   LBlend := BlendProductionCorpora([LC1, LC2], [60.0, 40.0]);
-  Require(LBlend.Valid and LBlend.HasLearnedTempoFeel, 'Blended corpus must preserve learned tempo feel');
+  Require(LBlend.Valid and LBlend.HasLearnedTempoFeel and LBlend.HasLearnedGroove,
+    'Blended corpus must preserve learned tempo feel and learned groove matrix');
   Require((LBlend.FeelWeights[SL_FEEL_HALFTIME] > 0.02) and (LBlend.FeelWeights[SL_FEEL_DOUBLETIME] > 0.02),
     'Blended corpus must combine both halftime and doubletime donors');
   WriteLn('Blended Corpus: ', SummarizeLearnedProductionCorpus(LBlend));

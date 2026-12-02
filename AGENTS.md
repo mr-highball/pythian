@@ -14,6 +14,17 @@ Start with [principles](vendor/athena/docs/principles.md),
 - Source recordings teach or provide reference. Do not select further full-mix
   grain reconstruction, microclip labeling or acoustic join experiments as a
   proxy for instrumental progress. Preserve their historical evidence and answers.
+- **Universal learner first — no genre-hardcoded groove shortcuts.** Musical
+  rhythm, meter/feel, drum/bass/harmony step pockets, swing/micro-timing,
+  melodic motifs, dynamics and transitions must be measured and learned from the
+  source audio into Pythian's universal data-first WFC corpora and continuous
+  acoustic profiles — never patched around by adding canned genre branches
+  (e.g. hardcoded lo-fi, rock, blues or EDM beat/swing/bass patterns in the
+  stream renderer). Authored priors exist strictly as fallback when no corpus
+  observation is available and must never silently override learned corpus
+  structure. When a recording's feel is missed, fix the universal DSP
+  measurement, alignment, or corpus-to-WFC learning/playback path rather than
+  special-casing that genre.
 - Studio is the experimental proving ground. Authored, MIDI, operator-supplied
   and uncertain recording-derived proposals may bootstrap instrumental generation.
   Mark uncertain capabilities Experimental, expose correction/override, and retain

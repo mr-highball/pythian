@@ -97,6 +97,8 @@ var
   LFlatFeelTrans: array[0..StyleFeelCount * StyleFeelCount - 1] of Double;
   LFlatArcFeel: array[0..StyleArcCount * StyleFeelCount - 1] of Double;
   LFlatTexFeel: array[0..StyleTexCount * StyleFeelCount - 1] of Double;
+  LFlatDrumProb: array[0..23] of Double;
+  LFlatDrumVel: array[0..23] of Double;
 begin
   Result := TJSONObject.Create;
   Result.Add('format', 'pythian.wfc.learned-production.v1');
@@ -150,6 +152,20 @@ begin
     Result.Add('tempo_spread_ratio', R4(ACorpus.TempoSpreadRatio));
     Result.Add('observed_min_tempo_ratio', R4(ACorpus.ObservedMinTempoRatio));
     Result.Add('observed_max_tempo_ratio', R4(ACorpus.ObservedMaxTempoRatio));
+  end;
+  Result.Add('has_learned_groove', ACorpus.HasLearnedGroove);
+  if ACorpus.HasLearnedGroove then
+  begin
+    for R := 0 to 2 do
+      for C := 0 to 7 do
+      begin
+        LFlatDrumProb[R * 8 + C] := ACorpus.DrumStepProb[R, C];
+        LFlatDrumVel[R * 8 + C] := ACorpus.DrumStepVel[R, C];
+      end;
+    Result.Add('drum_step_prob', EncodeDoubleMat(LFlatDrumProb, 3, 8));
+    Result.Add('drum_step_vel', EncodeDoubleMat(LFlatDrumVel, 3, 8));
+    Result.Add('bass_step_prob', EncodeDoubleVec(ACorpus.BassStepProb));
+    Result.Add('chord_step_prob', EncodeDoubleVec(ACorpus.ChordStepProb));
   end;
 end;
 
@@ -268,6 +284,44 @@ begin
     Result.TempoSpreadRatio := Max(0.0, Min(0.25, LObj.Get('tempo_spread_ratio', 0.0)));
     Result.ObservedMinTempoRatio := Max(0.78, Min(1.0, LObj.Get('observed_min_tempo_ratio', 1.0)));
     Result.ObservedMaxTempoRatio := Max(1.0, Min(1.22, LObj.Get('observed_max_tempo_ratio', 1.0)));
+  end;
+  Result.HasLearnedGroove := LObj.Get('has_learned_groove', False);
+  if Result.HasLearnedGroove then
+  begin
+    if (LObj.Find('drum_step_prob') <> nil) and (LObj.Find('drum_step_prob').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['drum_step_prob'];
+      for R := 0 to Min(2, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(7, LRow.Count - 1) do
+            Result.DrumStepProb[R, C] := Max(0.0, Min(1.0, LRow[C].AsFloat));
+        end;
+    end;
+    if (LObj.Find('drum_step_vel') <> nil) and (LObj.Find('drum_step_vel').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['drum_step_vel'];
+      for R := 0 to Min(2, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(7, LRow.Count - 1) do
+            Result.DrumStepVel[R, C] := Max(0.0, Min(1.0, LRow[C].AsFloat));
+        end;
+    end;
+    if (LObj.Find('bass_step_prob') <> nil) and (LObj.Find('bass_step_prob').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['bass_step_prob'];
+      for C := 0 to Min(7, LArr.Count - 1) do
+        Result.BassStepProb[C] := Max(0.0, Min(1.0, LArr[C].AsFloat));
+    end;
+    if (LObj.Find('chord_step_prob') <> nil) and (LObj.Find('chord_step_prob').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['chord_step_prob'];
+      for C := 0 to Min(7, LArr.Count - 1) do
+        Result.ChordStepProb[C] := Max(0.0, Min(1.0, LArr[C].AsFloat));
+    end;
   end;
 end;
 

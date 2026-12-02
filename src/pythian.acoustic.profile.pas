@@ -35,7 +35,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-envelope-pulse-v4';
+  AcousticProfilePolicy = 'pure-dsp-spectral-envelope-pulse-v5';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -76,6 +76,8 @@ type
     AttackSoftness01: Double;
     DrumPresence01: Double;
     DynamicRange01: Double;
+    { Universal physical beat-phase swing ratio: 0.0 = straight 50/50, 1.0 = triplet 67/33 }
+    SwingRatio01: Double;
     { Dominant rhythmic subdivision: 1 = quarter/open, 2 = 8th pulse, 4 = 16th arp/drive }
     PulseSubdivision: Integer;
     { Proposed experimental acoustic timbre family (overridable) }
@@ -164,6 +166,7 @@ begin
   Result.AttackSoftness01 := 0.45;
   Result.DrumPresence01 := 0.45;
   Result.DynamicRange01 := 0.40;
+  Result.SwingRatio01 := 0.0;
   Result.PulseSubdivision := 2;
   Result.TimbreFamily := atfElectronicSynth;
   Result.SpectralCentroidHz := 1400.0;
@@ -387,6 +390,7 @@ begin
   Check01(AProfile.AttackSoftness01, 'AttackSoftness01');
   Check01(AProfile.DrumPresence01, 'DrumPresence01');
   Check01(AProfile.DynamicRange01, 'DynamicRange01');
+  Check01(AProfile.SwingRatio01, 'SwingRatio01');
   if not (AProfile.PulseSubdivision in [1, 2, 4]) then
     raise EAudio.Create('PulseSubdivision must be 1, 2, or 4');
   if not (AProfile.TimbreFamily in [Low(TAcousticTimbreFamily)..High(TAcousticTimbreFamily)]) then
@@ -547,6 +551,9 @@ var
   LCymFloor, LCymPres, LHighPerc, LPercDrive, LBassTrans, LPurityDamp, LSharpness: Double;
   LPunchFlux, LPunchCrest: Double;
   LSpaceFloor, LSpaceTail, LSpaceWidth: Double;
+  LSwingBins: array[0..23] of Double;
+  LBeatHops, LPhasePos, LPhaseFrac, LPeakVal, LMeanBin, LOffPeakVal, LOffSum, LOffW, LEx: Double;
+  LBin0, LBin1, LPeakBin, LOffPeak, LAligned: Integer;
 begin
   Result := DefaultAcousticProfile;
   if AClip = nil then
@@ -986,6 +993,70 @@ begin
   else
     Result.PulseSubdivision := 1;
 
+  { 9b. Universal physical off-beat swing ratio (0.0 = straight 50/50, 1.0 = triplet 67/33):
+        fold broadband onset flux modulo 1 beat into 24 phase bins, align strongest beat
+        peak to bin 0, and measure whether the off-beat transient peak sits delayed past 50% (bin 12). }
+  Result.SwingRatio01 := 0.0;
+  if (LBeatHz >= 0.6) and (LBeatHz <= 4.0) and (LNumHops >= 48) then
+  begin
+    LBeatHops := LEnvRateHz / LBeatHz;
+    if LBeatHops >= 6.0 then
+    begin
+      for I := 0 to 23 do LSwingBins[I] := 0.0;
+      for H := 0 to LNumHops - 1 do
+      begin
+        LPhasePos := Frac(H / LBeatHops) * 24.0;
+        LBin0 := Floor(LPhasePos) mod 24;
+        if LBin0 < 0 then Inc(LBin0, 24);
+        LBin1 := (LBin0 + 1) mod 24;
+        LPhaseFrac := LPhasePos - Floor(LPhasePos);
+        LSwingBins[LBin0] := LSwingBins[LBin0] + LFullFlux[H] * (1.0 - LPhaseFrac);
+        LSwingBins[LBin1] := LSwingBins[LBin1] + LFullFlux[H] * LPhaseFrac;
+      end;
+      LPeakBin := 0;
+      LPeakVal := -1.0;
+      LMeanBin := 0.0;
+      for I := 0 to 23 do
+      begin
+        LMeanBin := LMeanBin + LSwingBins[I];
+        if LSwingBins[I] > LPeakVal then
+        begin
+          LPeakVal := LSwingBins[I];
+          LPeakBin := I;
+        end;
+      end;
+      LMeanBin := LMeanBin / 24.0;
+      if (LMeanBin > 1E-9) and (LPeakVal > LMeanBin * 1.25) then
+      begin
+        LOffPeak := 12;
+        LOffPeakVal := -1.0;
+        for I := 12 to 17 do
+        begin
+          LAligned := (LPeakBin + I) mod 24;
+          if LSwingBins[LAligned] > LOffPeakVal then
+          begin
+            LOffPeakVal := LSwingBins[LAligned];
+            LOffPeak := I;
+          end;
+        end;
+        if (LOffPeak > 12) and (LOffPeakVal > LMeanBin * 1.10) and
+           (LOffPeakVal > LSwingBins[(LPeakBin + 12) mod 24] * 1.12) then
+        begin
+          LOffSum := 0.0;
+          LOffW := 0.0;
+          for I := Max(12, LOffPeak - 1) to Min(17, LOffPeak + 1) do
+          begin
+            LEx := Max(0.0, LSwingBins[(LPeakBin + I) mod 24] - LMeanBin * 0.90);
+            LOffSum := LOffSum + I * LEx;
+            LOffW := LOffW + LEx;
+          end;
+          if LOffW > 1E-9 then
+            Result.SwingRatio01 := Clamp01(((LOffSum / LOffW) - 12.0) / 4.0);
+        end;
+      end;
+    end;
+  end;
+
   { 10. GuitarFuzz01 (amp-cab mid-wall saturation) & CymbalWash01 (acoustic bronze wash) }
   LCymFloor := Clamp01((LP30High / LP85High - 0.12) / 0.44);
   LCymPres := Clamp01((LAirRms / LBandTotalRms - 0.015) / 0.095);
@@ -1033,7 +1104,7 @@ var
   I: Integer;
   LW, LSumW: Double;
   LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP: Double;
-  LPluck, LGFuzz, LCym, LPur, LSoft, LDrums, LDyn: Double;
+  LPluck, LGFuzz, LCym, LPur, LSoft, LDrums, LDyn, LSwing: Double;
   LMaxDrums, LMaxSub: Double;
   LCent, LRoll, LC2, LC4, LCB2: Double;
 begin
@@ -1043,7 +1114,7 @@ begin
   LB := 0.0; LSub := 0.0; LSpace := 0.0; LWidth := 0.0;
   LGrit := 0.0; LPunch := 0.0; LDrive := 0.0; LBassP := 0.0;
   LPluck := 0.0; LGFuzz := 0.0; LCym := 0.0;
-  LPur := 0.0; LSoft := 0.0; LDrums := 0.0; LDyn := 0.0;
+  LPur := 0.0; LSoft := 0.0; LDrums := 0.0; LDyn := 0.0; LSwing := 0.0;
   LMaxDrums := 0.0; LMaxSub := 0.0;
   LCent := 0.0; LRoll := 0.0; LC2 := 0.0; LC4 := 0.0; LCB2 := 0.0;
 
@@ -1071,6 +1142,7 @@ begin
     LSoft := LSoft + AProfiles[I].AttackSoftness01 * LW;
     LDrums := LDrums + AProfiles[I].DrumPresence01 * LW;
     LDyn := LDyn + AProfiles[I].DynamicRange01 * LW;
+    LSwing := LSwing + AProfiles[I].SwingRatio01 * LW;
     LCent := LCent + AProfiles[I].SpectralCentroidHz * LW;
     LRoll := LRoll + AProfiles[I].Rolloff85Hz * LW;
     LC2 := LC2 + AProfiles[I].EighthCoherence * LW;
@@ -1111,6 +1183,7 @@ begin
   Result.AttackSoftness01 := Clamp01(LSoft / LSumW);
   Result.DrumPresence01 := Clamp01(Max(LDrums / LSumW, 0.60 * (LDrums / LSumW) + 0.40 * LMaxDrums));
   Result.DynamicRange01 := Clamp01(LDyn / LSumW);
+  Result.SwingRatio01 := Clamp01(LSwing / LSumW);
   Result.SpectralCentroidHz := LCent / LSumW;
   Result.Rolloff85Hz := LRoll / LSumW;
   Result.EighthCoherence := LC2 / LSumW;
@@ -1176,8 +1249,8 @@ var
   LFlux: array of Double;
   LLpAlpha, LLpState, LMono, LPrevFull, LPrevLow, LFullE, LLowE, LLogF, LLogL: Double;
   LBeatSec, LHopSec, LBaseLagHops, LBarHops: Double;
-  LWinStart, LWinEnd, LWinLen, LLagMin, LLagMax, LLag, LBestLag, LLag2, LLagHalf: Integer;
-  LMean, LVar, LCorr, LBestCorr, LBaseCorr, LCorrHalf, LCorrDouble: Double;
+  LWinStart, LWinEnd, LWinLen, LLagMin, LLagMax, LLag, LBestLag, LLag2, LLag4, LLagHalf: Integer;
+  LMean, LVar, LCorr, LBestCorr, LBaseCorr, LCorrHalf, LCorrBar4, LCorrDouble: Double;
   LPrevC, LNextC, LDen, LFrac, LRefinedLag, LRatio, LConfBlend: Double;
   LRawTempo, LRawHalf, LRawDbl: array of Double;
   LM0, LM1, LM2: Integer;
@@ -1337,14 +1410,19 @@ begin
       end;
     end;
 
-    // Measure half-time (2-beat lag) vs straight (1-beat lag) vs double-time (0.5-beat lag)
+    // Measure half-time (2-beat / 4-beat boom-bap lag) vs straight (1-beat) vs double-time (0.5-beat)
     LCorr := Max(0.0, LocalAutocorr(LWinStart, LWinLen, LBestLag, LMean, LVar));
     LLag2 := Round(LRefinedLag * 2.0);
+    LLag4 := Round(LRefinedLag * 4.0);
     LLagHalf := Max(4, Round(LRefinedLag * 0.5));
     LCorrHalf := Max(0.0, LocalAutocorr(LWinStart, LWinLen, LLag2, LMean, LVar));
+    { Search +/-2 hops (+/-20ms) around 4*LRefinedLag to absorb 4x rounding error on crisp kick/snare transients }
+    LCorrBar4 := 0.0;
+    for I := -2 to 2 do
+      LCorrBar4 := Max(LCorrBar4, LocalAutocorr(LWinStart, LWinLen, LLag4 + I, LMean, LVar));
     LCorrDouble := Max(0.0, LocalAutocorr(LWinStart, LWinLen, LLagHalf, LMean, LVar));
 
-    Result[B].Confidence := Clamp01(Max(LCorr, Max(LCorrHalf, LCorrDouble)) * 1.8);
+    Result[B].Confidence := Clamp01(Max(LCorr, Max(LCorrHalf, Max(LCorrDouble, LCorrBar4 * 0.90))) * 1.8);
     if Result[B].Confidence >= 0.08 then
     begin
       LRatio := LBaseLagHops / Max(8.0, LRefinedLag);
@@ -1356,9 +1434,17 @@ begin
         LRatio := 1.0 + (LRatio - 1.0) * LConfBlend;
       end;
       Result[B].TempoRatio := Max(0.84, Min(1.18, LRatio));
-      // HalfTimeRatio > 0.55 means 2-beat periodicity dominates 1-beat periodicity!
+      // HalfTimeRatio > 0.55 means 2-beat periodicity dominates 1-beat periodicity, OR
+      // at double-time BPM (>= 104 BPM) a boom-bap/half-time bar peaks at 4 beats while
+      // 1-beat and 2-beat lags are weak (e.g. kick on beats 1 & 2, snare on beat 3)!
       if LCorr + LCorrHalf > 1e-6 then
         Result[B].HalfTimeRatio := Clamp01(LCorrHalf / (LCorr + LCorrHalf));
+      if (ABaseTempoMicroseconds <= 575000) and
+         (LCorrBar4 >= 0.16) and
+         (LCorrBar4 > LCorr * 1.05) and
+         (LCorrHalf < LCorrBar4 * 0.45) then
+        Result[B].HalfTimeRatio := Max(Result[B].HalfTimeRatio,
+          Clamp01(LCorrBar4 / Max(1e-6, LCorrHalf + LCorrBar4)));
       // DoubleTimeRatio > 0.52 means 0.5-beat sub-pulse rivals or exceeds 1-beat pulse!
       if LCorr + LCorrDouble > 1e-6 then
         Result[B].DoubleTimeRatio := Clamp01(LCorrDouble / (LCorr + LCorrDouble));

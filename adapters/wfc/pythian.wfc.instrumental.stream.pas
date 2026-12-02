@@ -2659,12 +2659,13 @@ var
   LHasPhrase, LHasNextBar, LIsFillBar, LLeadIsRest, LFeelChangedIn: Boolean;
   LIsRockTrack, LIsBluesPocket, LIsStrumTrack, LDoSoloSplit16, LIsMajChord: Boolean;
   LIsChamberBar, LIsArpFlowBar, LAllowDrums: Boolean;
-  I, K, LHits, LBarIdx, LStepInBar, LPhraseIdx, LStepInPhrase: Integer;
+  LHasLearnedGroove, LCorpusIsHalfTime, LAllowCrash, LUseCorpusGroove: Boolean;
+  I, K, D, LHits, LBarIdx, LStepInBar, LPhraseIdx, LStepInPhrase: Integer;
   LArpCount, LArpIdx0, LArpIdx1, LDeg, LPitch, LDrumBase: Integer;
   LScaleCount, LGtrRoot, LNewChordRoot, LRiffRoot, LRiffPitch, LSoloVar: Integer;
   LSoloP0, LSoloP1, LSoloVel0, LSoloVel1, LStrumCount, LSwingFrames, LRawVel: Integer;
   LMotifIdx, LBaseAnchorRoot: Integer;
-  LSwingMs, LStrumStepMs: Double;
+  LSwingMs, LStrumStepMs, LDrumScale, LStepMs, LProb, LVelNorm, LBassP, LKickP: Double;
   LArpPitches: array[0..7] of Integer;
   LScalePitches: array[0..7] of Integer;
   LChordPool: array[0..3] of Integer;
@@ -2928,6 +2929,19 @@ begin
                   (FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.TimbreFamily = atfRockGuitar) and
                    (not (LBarPlan.Texture in [ptkChamberPoly, ptkArpeggioFlow, ptkWarmPocket, ptkArp16Up, ptkArp16UpDown, ptkGatedPulse, ptkChimeEighth])));
   LIsStrumTrack := (LBarPlan.GuitarStyle = pgsStrumGroove);
+  LHasLearnedGroove := FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove;
+  LCorpusIsHalfTime := LHasLearnedGroove and
+    ((FOptions.LearnedProduction.FeelWeights[SL_FEEL_HALFTIME] >= 0.20) or
+     (FOptions.LearnedProduction.DrumStepProb[1, 4] >= FOptions.LearnedProduction.DrumStepProb[1, 2]));
+  LAllowCrash := LIsRockTrack or (not FOptions.AcousticProfile.Valid) or
+    (FOptions.AcousticProfile.CymbalWash01 >= 0.14);
+  if FOptions.AcousticProfile.Valid then
+    LDrumScale := 0.72 + 0.30 * Max(0.0, Min(1.0,
+      0.45 * FOptions.AcousticProfile.Punch01 +
+      0.35 * FOptions.AcousticProfile.Grit01 +
+      0.20 * FOptions.AcousticProfile.DrumPresence01))
+  else
+    LDrumScale := 1.0;
   LStrumStepMs := 0.0;
   LChordChangedMidBar := False;
 
@@ -2971,9 +2985,22 @@ begin
     end
     else if LBarPlan.Feel = pfkHalfTime then
     begin
-      { Half-time rhythm-section pocket: heavy downbeat root (0), syncopated kick lock (3),
-        booming Beat-3 slab (4), sustaining cleanly while Lead floats above at full subdivision! }
-      if (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsHalfTimeHeavy]) and ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
+      if LHasLearnedGroove and LCorpusIsHalfTime and (LBarPlan.GuitarStyle = pgsNone) then
+      begin
+        { Universal corpus-learned bass pocket: follow the recording's own aligned
+          8-step bass & kick attack probabilities instead of any hardcoded pattern! }
+        LBassP := FOptions.LearnedProduction.BassStepProb[LStepInBar];
+        LKickP := FOptions.LearnedProduction.DrumStepProb[0, LStepInBar];
+        if (LStepInBar = 0) or (LBassP >= 0.45) or (LKickP >= 0.42) then
+        begin
+          LFrame[0].Action := caAttack;
+          LFrame[0].Tones[0].Velocity := Max(38, Min(116,
+            Round(LFrame[0].Tones[0].Velocity * (0.78 + 0.22 * Max(LBassP, LKickP)))));
+        end
+        else if (LBassP < 0.20) and (LKickP < 0.20) then
+          LFrame[0].Action := caHold;
+      end
+      else if (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsHalfTimeHeavy]) and ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
       begin
         LFrame[0].Action := caAttack;
         LFrame[0].Tones[0].Pitch := Max(28, LRootPitch - 2);
@@ -3032,7 +3059,18 @@ begin
           else if LStepInBar in [0, 3, 4, 6] then
             LFrame[0].Action := caAttack;
         end;
-        pbsSustain: ;
+        pbsSustain:
+        begin
+          if LHasLearnedGroove and (LBarPlan.GuitarStyle = pgsNone) then
+          begin
+            LBassP := FOptions.LearnedProduction.BassStepProb[LStepInBar];
+            LKickP := FOptions.LearnedProduction.DrumStepProb[0, LStepInBar];
+            if (LStepInBar = 0) or (LBassP >= 0.45) or (LKickP >= 0.48) then
+              LFrame[0].Action := caAttack
+            else if (LBassP < 0.18) and (LKickP < 0.20) then
+              LFrame[0].Action := caHold;
+          end;
+        end;
       end;
     end;
   end;
@@ -3329,6 +3367,16 @@ begin
     LFrame[1].Action := caAttack;
     for I := 0 to High(LFrame[1].Tones) do
       LFrame[1].Tones[I].Velocity := Max(36, (LFrame[1].Tones[I].Velocity * 84) div 100);
+  end
+  else if (not LIsRockTrack) and (not LIsStrumTrack) and (not LIsChamberBar) and
+          (not LIsArpFlowBar) and FOptions.AcousticProfile.Valid and
+          (FOptions.AcousticProfile.AttackSoftness01 >= 0.52) and
+          (FOptions.AcousticProfile.Grit01 <= 0.30) and
+          (Length(LFrame) >= 2) and (LFrame[1].Action = caAttack) and
+          (Length(LFrame[1].Tones) >= 2) then
+  begin
+    { Continuous acoustic-derived soft keyboard chord roll (purely from AttackSoftness01) }
+    LStrumStepMs := 8.0 + FOptions.AcousticProfile.AttackSoftness01 * 9.0;
   end;
 
   { 3. Beat-Phase Groove Locking, Half-Time / Double-Time Metric Feel, Breakdown Thinning & Drumless Gating }
@@ -3340,6 +3388,11 @@ begin
   end
   else if FHasLearnedKick or FHasLearnedSnare or FHasLearnedHat then
   begin
+    LUseCorpusGroove := LHasLearnedGroove and (not LIsRockTrack) and
+      (not (LBarPlan.Arc in [pakDrop, pakIntro])) and
+      (LBarPlan.Feel <> pfkBreakdown) and (LBarPlan.Feel <> pfkDoubleTime) and
+      ((LBarPlan.Feel <> pfkHalfTime) or LCorpusIsHalfTime);
+
     if (LBarPlan.Arc = pakDrop) or (LBarPlan.Feel = pfkBreakdown) then
     begin
       { Atmospheric / stop-time breakdown: soft heartbeat kick on beat 1,
@@ -3348,84 +3401,123 @@ begin
       ClearDrumHit(1);
       ClearDrumHit(2);
       if (not LIsFillBar) and FHasLearnedKick and (LStepInBar = 0) then
-        SetDrumHit(0, 72)
+        SetDrumHit(0, Round(72 * LDrumScale))
       else if LIsFillBar and (LStepInBar = 6) and (FHasLearnedSnare or FHasLearnedKick) then
-        SetDrumHit(1, 80)
+        SetDrumHit(1, Round(80 * LDrumScale))
       else if LIsFillBar and (LStepInBar = 7) and (FHasLearnedSnare or FHasLearnedKick) then
       begin
-        SetDrumHit(1, 104);
-        if FHasLearnedKick then SetDrumHit(0, 90);
+        SetDrumHit(1, Round(104 * LDrumScale));
+        if FHasLearnedKick then SetDrumHit(0, Round(90 * LDrumScale));
       end;
     end
     else if LBarPlan.Arc = pakIntro then
     begin
       { Sparse opening groove: hold heavy snares back until main groove enters }
       if LStepInBar <> 0 then ClearDrumHit(0)
-      else if FHasLearnedKick then SetDrumHit(0, 76);
+      else if FHasLearnedKick then SetDrumHit(0, Round(76 * LDrumScale));
       if not (LIsFillBar and (LStepInBar in [6, 7])) then
         ClearDrumHit(1)
       else if FHasLearnedSnare or FHasLearnedKick then
-        SetDrumHit(1, IfThen(LStepInBar = 6, 72, 92));
+        SetDrumHit(1, Round(IfThen(LStepInBar = 6, 72, 92) * LDrumScale));
       if (LStepInBar and 1) = 1 then ClearDrumHit(2);
+    end
+    else if LUseCorpusGroove then
+    begin
+      { UNIVERSAL LEARNER FIRST: realize the recording's own downbeat-aligned 8-step
+        Kick / Snare / Hat probabilities & accents combined with Graph 1 WFC —
+        zero genre hardcoding; reproduces boom-bap, reggae one-drop, bossa, dembow,
+        shuffle, or straight grooves directly from source evidence! }
+      for D := 0 to 2 do
+      begin
+        if (D = 0) and (not FHasLearnedKick) then
+        begin
+          ClearDrumHit(0);
+          Continue;
+        end;
+        if (D = 1) and (not (FHasLearnedSnare or FHasLearnedKick)) then
+        begin
+          ClearDrumHit(1);
+          Continue;
+        end;
+        LProb := FOptions.LearnedProduction.DrumStepProb[D, LStepInBar];
+        LVelNorm := FOptions.LearnedProduction.DrumStepVel[D, LStepInBar];
+        LVel := Max(34, Min(118, Round((46.0 + LVelNorm * 68.0) * LDrumScale)));
+        if (D = 2) and (not LAllowCrash) then
+          LVel := Min(LVel, 62);
+        if (D = 1) and LIsFillBar and (LStepInBar in [6, 7]) then
+          SetDrumHit(1, Max(46, Min(112, Round(IfThen(LStepInBar = 6, 74.0, 94.0) * LDrumScale))))
+        else if LProb >= 0.42 then
+          SetDrumHit(D, LVel)
+        else if LProb >= 0.16 then
+        begin
+          if HasDrumHit(D) then
+            SetDrumHit(D, LVel)
+          else if (LProb >= 0.28) and (((LBarIdx + D) and 1) = 1) and
+                  (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]) then
+            SetDrumHit(D, Max(34, (LVel * 86) div 100));
+        end
+        else
+          ClearDrumHit(D);
+      end;
+      if LAllowCrash and (LStepInBar = 0) and (LFeelChangedIn or (LBarPlan.Arc = pakPeak)) then
+        SetDrumHit(2, 124);
     end
     else if LBarPlan.Feel = pfkHalfTime then
     begin
-      { Authentic Half-Time Metric Feel (Pass 2: feel_halftime):
-        Heavy kick on beat 1 (step 0) + syncopated push (step 3),
-        booming acoustic snare on beat 3 (step 4), washed bronze cymbals! }
+      { Explicit Half-Time Metric Transform (rock band or operator-pinned feel_halftime):
+        kick on beat 1 (0) + syncopated push (3), snare on beat 3 (4), physical cymbal gating }
       ClearDrumHit(0);
       ClearDrumHit(1);
       if FHasLearnedKick then
       begin
-        if LStepInBar = 0 then SetDrumHit(0, 114)
-        else if LStepInBar = 3 then SetDrumHit(0, 94)
-        else if (LStepInBar = 6) and (LBarPlan.Arc = pakPeak) then SetDrumHit(0, 86);
+        if LStepInBar = 0 then SetDrumHit(0, Round(114 * LDrumScale))
+        else if LStepInBar = 3 then SetDrumHit(0, Round(94 * LDrumScale))
+        else if (LStepInBar = 6) and (LBarPlan.Arc = pakPeak) then SetDrumHit(0, Round(86 * LDrumScale));
       end;
       if FHasLearnedSnare or FHasLearnedKick then
       begin
         if LStepInBar = 4 then
-          SetDrumHit(1, IfThen(LBarPlan.Arc = pakPeak, 118, 108))
+          SetDrumHit(1, Round(IfThen(LBarPlan.Arc = pakPeak, 118, 108) * LDrumScale))
         else if LIsFillBar and (LStepInBar = 6) then
-          SetDrumHit(1, 90)
+          SetDrumHit(1, Round(90 * LDrumScale))
         else if LIsFillBar and (LStepInBar = 7) then
         begin
-          SetDrumHit(1, 114);
-          if FHasLearnedKick then SetDrumHit(0, 96);
+          SetDrumHit(1, Round(114 * LDrumScale));
+          if FHasLearnedKick then SetDrumHit(0, Round(96 * LDrumScale));
         end;
       end;
-      { Bronze crash on bar downbeat / feel transition, heavy quarter-note wash }
-      if (LStepInBar = 0) and (LFeelChangedIn or (LBarPlan.Arc in [pakLift, pakPeak])) then
+      if LAllowCrash and (LStepInBar = 0) and (LFeelChangedIn or (LBarPlan.Arc in [pakLift, pakPeak])) then
         SetDrumHit(2, 124)
       else if ((LStepInBar and 1) = 0) or (LBarPlan.Arc = pakPeak) then
-        SetDrumHit(2, IfThen((LStepInBar and 1) = 0, 92, 62))
+        SetDrumHit(2, Min(IfThen(LAllowCrash, 92, 60), Round(IfThen((LStepInBar and 1) = 0, 92, 62) * LDrumScale)))
       else
         ClearDrumHit(2);
     end
     else if LBarPlan.Feel = pfkDoubleTime then
     begin
-      { Driving Double-Time Metric Feel (Pass 2: feel_doubletime):
-        Urgent 4-on-floor kick on steps 0,2,4,6 + double-time snare backbeats on 1,3,5,7! }
+      { Driving Double-Time Metric Transform (Pass 2: feel_doubletime):
+        4-on-floor kick on steps 0,2,4,6 + double-time snare backbeats on 1,3,5,7, physical cymbal gating }
       ClearDrumHit(0);
       ClearDrumHit(1);
       ClearDrumHit(2);
       if FHasLearnedKick and ((LStepInBar and 1) = 0) then
-        SetDrumHit(0, IfThen((LStepInBar = 0) or (LStepInBar = 4), 110, 96));
+        SetDrumHit(0, Round(IfThen((LStepInBar = 0) or (LStepInBar = 4), 110, 96) * LDrumScale));
       if FHasLearnedSnare or FHasLearnedKick then
       begin
         if LIsFillBar and (LStepInBar = 6) then
-          SetDrumHit(1, 96)
+          SetDrumHit(1, Round(96 * LDrumScale))
         else if LIsFillBar and (LStepInBar = 7) then
         begin
-          SetDrumHit(1, 114);
-          if FHasLearnedKick then SetDrumHit(0, 98);
+          SetDrumHit(1, Round(114 * LDrumScale));
+          if FHasLearnedKick then SetDrumHit(0, Round(98 * LDrumScale));
         end
         else if (LStepInBar and 1) = 1 then
-          SetDrumHit(1, IfThen(LBarPlan.Arc = pakPeak, 112, 102));
+          SetDrumHit(1, Round(IfThen(LBarPlan.Arc = pakPeak, 112, 102) * LDrumScale));
       end;
-      if (LStepInBar = 0) and (LFeelChangedIn or (LBarIdx = 0) or ((LBarIdx and 1) = 0)) then
+      if LAllowCrash and (LStepInBar = 0) and (LFeelChangedIn or (LBarIdx = 0) or ((LBarIdx and 1) = 0)) then
         SetDrumHit(2, 124)
       else
-        SetDrumHit(2, IfThen((LStepInBar and 1) = 0, 90, 72));
+        SetDrumHit(2, Min(IfThen(LAllowCrash, 90, 62), Round(IfThen((LStepInBar and 1) = 0, 90, 72) * LDrumScale)));
     end
     else if LBarPlan.GuitarStyle = pgsBluesComp then
     begin
@@ -3477,7 +3569,7 @@ begin
     end
     else
     begin
-      { Locked pocket on Pulse / Lift / Peak / Resolve: eliminates Markov phase drift }
+      { Fallback locked pocket (when no learned groove matrix was supplied) }
       if FHasLearnedKick then
       begin
         if (LStepInBar = 0) and (not HasDrumHit(0)) then
@@ -4042,7 +4134,12 @@ begin
     LMicro[K].DelayFrames := 0;
     LMicro[K].StrumStepFrames := 0;
   end;
-  if LIsBluesPocket then
+  { Universal measured physical swing micro-timing (derived directly from
+    TAcousticProfile.SwingRatio01; falls back to priors only when unmeasured). }
+  LStepMs := (FOptions.TempoMicroseconds / 1000.0) * 0.5;
+  if FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.SwingRatio01 >= 0.05) then
+    LSwingMs := Min(26.0, LStepMs * 0.32 * FOptions.AcousticProfile.SwingRatio01)
+  else if LIsBluesPocket then
     LSwingMs := 15.0
   else if LIsStrumTrack or
           ((FOptions.AcousticProfile.Valid) and
@@ -4070,7 +4167,13 @@ begin
     for K := 0 to High(LMicro) do
       LMicro[K].DelayFrames := LSwingFrames;
   end;
-  if (LIsRockTrack or LIsStrumTrack) and (LDrumBase + 1 <= High(LMicro)) and
+  if FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.SwingRatio01 >= 0.08) and
+     (LDrumBase + 1 <= High(LMicro)) and
+     (LFrame[LDrumBase + 1].Action = caAttack) and (LStepInBar in [2, 4, 6]) then
+    { Universal laid-back snare pocket derived continuously from measured swing }
+    Inc(LMicro[LDrumBase + 1].DelayFrames,
+      Round(FMusic.SampleRate * (0.004 + 0.010 * Min(1.0, FOptions.AcousticProfile.SwingRatio01 * 2.5))))
+  else if (LIsRockTrack or LIsStrumTrack) and (LDrumBase + 1 <= High(LMicro)) and
      (LFrame[LDrumBase + 1].Action = caAttack) and (LStepInBar in [2, 4, 6]) then
     Inc(LMicro[LDrumBase + 1].DelayFrames, Round(FMusic.SampleRate * 0.006));
   if (Length(LFrame) >= 2) and (LFrame[1].Action = caAttack) and

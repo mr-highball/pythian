@@ -237,7 +237,7 @@ var
     if Length(AObs) = 0 then Exit;
     LJ := TJSONObject.Create;
     try
-      LJ.Add('version', 2);
+      LJ.Add('version', 3);
       LJ.Add('base_tempo_us', ABaseTempo);
       LA := TJSONArray.Create;
       for K := 0 to High(AObs) do
@@ -312,7 +312,7 @@ begin
         try
           LTempoJson := ReadStudioJSON(LTempoPath);
           try
-            if (LTempoJson.Get('version', 0) = 2) and
+            if (LTempoJson.Get('version', 0) = 3) and
                (LTempoJson.Get('base_tempo_us', 0) = LProposal.Grid.TempoMicroseconds) and
                (LTempoJson.Find('bars') <> nil) and (LTempoJson.Find('bars').JSONType = jtArray) then
             begin
@@ -490,6 +490,13 @@ var
   LTempoTotal: Double;
   LTempoWeight: Double;
   LWeight: Double;
+  LWinTempos: array of Double;
+  LWinWeights: array of Double;
+  LClusterWeight: Double;
+  LBestClusterWeight: Double;
+  LBestClusterTempo: Double;
+  LClusterSum: Double;
+  R2: Integer;
   I: Integer;
   J: Integer;
   K: Integer;
@@ -880,17 +887,49 @@ begin
     LProviderNames := LCandidate.CopyProviderNames;
     LTempoTotal := 0;
     LTempoWeight := 0;
+    SetLength(LWinTempos, Length(LRuns));
+    SetLength(LWinWeights, Length(LRuns));
     for R := 0 to High(LRuns) do
     begin
       LAdmitted := 0;
       for K := 0 to High(LRuns[R].AdmittedCells) do
         if LRuns[R].AdmittedCells[K] then Inc(LAdmitted);
       LWeight := LAdmitted * LSources[LRuns[R].SourceIndex].TrainingWeight;
+      LWinTempos[R] := LRuns[R].Grid.TempoMicroseconds;
+      LWinWeights[R] := LWeight;
       LTempoWeight := LTempoWeight + LWeight;
-      LTempoTotal := LTempoTotal + LRuns[R].Grid.TempoMicroseconds * LWeight;
+      LTempoTotal := LTempoTotal + LWinTempos[R] * LWeight;
     end;
     LBlendedProfile := BlendAcousticProfiles(LRunProfiles, LRunWeights);
-    LTempoTotal := Round(LTempoTotal / LTempoWeight);
+    { Use dominant-cluster weighted tempo (+/-7% window consensus) so a quiet
+      sparse intro or short outro tail at a different harmonic multiple does not
+      drag the main groove tempo into a fake in-between BPM. }
+    LBestClusterWeight := -1.0;
+    LBestClusterTempo := 0.0;
+    for R := 0 to High(LRuns) do
+    begin
+      if LWinWeights[R] <= 0.0 then Continue;
+      LClusterWeight := 0.0;
+      LClusterSum := 0.0;
+      for R2 := 0 to High(LRuns) do
+      begin
+        if (LWinWeights[R2] > 0.0) and
+           (Abs(LWinTempos[R2] - LWinTempos[R]) <= LWinTempos[R] * 0.07) then
+        begin
+          LClusterWeight := LClusterWeight + LWinWeights[R2];
+          LClusterSum := LClusterSum + LWinTempos[R2] * LWinWeights[R2];
+        end;
+      end;
+      if LClusterWeight > LBestClusterWeight then
+      begin
+        LBestClusterWeight := LClusterWeight;
+        LBestClusterTempo := LClusterSum / LClusterWeight;
+      end;
+    end;
+    if LBestClusterWeight > 0.0 then
+      LTempoTotal := Round(LBestClusterTempo)
+    else
+      LTempoTotal := Round(LTempoTotal / LTempoWeight);
     { Fold double-time slow drumless acoustic pulse (e.g. 138 BPM -> 69 BPM) even
       when analysis windows came from the existing proposal cache. }
     if LBlendedProfile.Valid and (LTempoTotal < 490000) and
