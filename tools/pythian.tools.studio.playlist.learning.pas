@@ -237,7 +237,7 @@ var
     if Length(AObs) = 0 then Exit;
     LJ := TJSONObject.Create;
     try
-      LJ.Add('version', 1);
+      LJ.Add('version', 2);
       LJ.Add('base_tempo_us', ABaseTempo);
       LA := TJSONArray.Create;
       for K := 0 to High(AObs) do
@@ -312,7 +312,7 @@ begin
         try
           LTempoJson := ReadStudioJSON(LTempoPath);
           try
-            if (LTempoJson.Get('version', 0) = 1) and
+            if (LTempoJson.Get('version', 0) = 2) and
                (LTempoJson.Get('base_tempo_us', 0) = LProposal.Grid.TempoMicroseconds) and
                (LTempoJson.Find('bars') <> nil) and (LTempoJson.Find('bars').JSONType = jtArray) then
             begin

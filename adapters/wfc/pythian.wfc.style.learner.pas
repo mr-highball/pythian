@@ -740,8 +740,8 @@ begin
       LBars[B].FeelIdx := SL_FEEL_BREAKDOWN
     else if (LHalfR >= 0.54) and (LDblR < 0.48) then
       LBars[B].FeelIdx := SL_FEEL_HALFTIME
-    else if ((LBars[B].ArcIdx in [SL_ARC_RESOLVE, SL_ARC_DROP]) and (LBarTempoR <= 0.965)) or
-            ((LPrevTempoR > 0.0) and (LBarTempoR <= LPrevTempoR - 0.085)) then
+    else if ((B >= LBarCount - 2) or (LBars[B].ArcIdx in [SL_ARC_RESOLVE, SL_ARC_DROP])) and
+            ((LBarTempoR <= 0.960) or ((LPrevTempoR > 0.0) and (LBarTempoR <= LPrevTempoR - 0.070))) then
       LBars[B].FeelIdx := SL_FEEL_RITARD
     else if LBarTempoR <= 0.935 then
       LBars[B].FeelIdx := SL_FEEL_PULLBACK

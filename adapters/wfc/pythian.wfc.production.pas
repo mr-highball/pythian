@@ -319,19 +319,22 @@ begin
 end;
 
 procedure PopulateBarParameters(var ABar: TProductionBarPlan;
-  const AProfile: TAcousticProfile; const ATempoGain, AMinScale, AMaxScale: Double;
-  const AFeelPinned: Boolean);
+  const AProfile: TAcousticProfile; const ATempoGain, AMinScale, AMaxScale,
+  APrevTempoScaleEnd: Double; const AFeelPinned: Boolean);
 var
-  LGain: Double;
+  LGain, LStart: Double;
 begin
   ABar.ArcToken := CArcTokens[ABar.Arc];
   ABar.TextureToken := CTextureTokens[ABar.Texture];
   ABar.FeelToken := CFeelTokens[ABar.Feel];
 
   if AFeelPinned then
-    LGain := Max(0.85, ATempoGain)
+    LGain := Max(0.95, ATempoGain)
   else
     LGain := ATempoGain;
+  { Separate master clock from metric layer feel: half-time and double-time
+    keep a tight human pulse (+/-3..3.5%) while drums, bass, rhythm guitar, and
+    lead carry contrasting rhythmic subdivisions. }
   case ABar.Feel of
     pfkSteady:
     begin
@@ -340,32 +343,38 @@ begin
     end;
     pfkHalfTime:
     begin
-      ABar.TempoScaleStart := 1.00 - 0.06 * LGain;
+      ABar.TempoScaleStart := 1.00 - 0.030 * LGain;
       ABar.TempoScaleEnd := ABar.TempoScaleStart;
     end;
     pfkDoubleTime:
     begin
-      ABar.TempoScaleStart := 1.00 + 0.05 * LGain;
+      ABar.TempoScaleStart := 1.00 + 0.035 * LGain;
       ABar.TempoScaleEnd := ABar.TempoScaleStart;
     end;
     pfkPullback:
     begin
-      ABar.TempoScaleStart := 1.00 - 0.11 * LGain;
+      ABar.TempoScaleStart := 1.00 - 0.065 * LGain;
       ABar.TempoScaleEnd := ABar.TempoScaleStart;
     end;
     pfkPush:
     begin
-      ABar.TempoScaleStart := 1.00 + 0.09 * LGain;
+      ABar.TempoScaleStart := 1.00 + 0.060 * LGain;
       ABar.TempoScaleEnd := ABar.TempoScaleStart;
     end;
     pfkRitard:
     begin
-      ABar.TempoScaleStart := 1.00;
-      ABar.TempoScaleEnd := 1.00 - 0.15 * LGain;
+      { Begin ritardando seamlessly from the previous bar's exact ending tempo }
+      LStart := APrevTempoScaleEnd;
+      if (LStart < 0.75) or (LStart > 1.25) then LStart := 1.00;
+      ABar.TempoScaleStart := LStart;
+      if AFeelPinned then
+        ABar.TempoScaleEnd := Min(LStart - 0.095 * LGain, 1.00 - 0.130 * LGain)
+      else
+        ABar.TempoScaleEnd := Min(LStart - 0.060 * LGain, 1.00 - 0.075 * LGain);
     end;
     pfkBreakdown:
     begin
-      ABar.TempoScaleStart := 1.00 - 0.08 * LGain;
+      ABar.TempoScaleStart := 1.00 - 0.035 * LGain;
       ABar.TempoScaleEnd := ABar.TempoScaleStart;
     end;
   end;
@@ -373,11 +382,15 @@ begin
   begin
     ABar.TempoScaleStart := Max(AMinScale, Min(AMaxScale, ABar.TempoScaleStart));
     ABar.TempoScaleEnd := Max(AMinScale, Min(AMaxScale, ABar.TempoScaleEnd));
+    if (ABar.Feel = pfkRitard) and (ABar.TempoScaleEnd > ABar.TempoScaleStart - 0.03) then
+      ABar.TempoScaleEnd := Max(0.84, ABar.TempoScaleStart - 0.045);
   end
   else
   begin
-    ABar.TempoScaleStart := Max(0.76, Min(1.24, ABar.TempoScaleStart));
-    ABar.TempoScaleEnd := Max(0.76, Min(1.24, ABar.TempoScaleEnd));
+    ABar.TempoScaleStart := Max(0.80, Min(1.20, ABar.TempoScaleStart));
+    ABar.TempoScaleEnd := Max(0.80, Min(1.20, ABar.TempoScaleEnd));
+    if (ABar.Feel = pfkRitard) and (ABar.TempoScaleEnd > ABar.TempoScaleStart - 0.04) then
+      ABar.TempoScaleEnd := Max(0.78, ABar.TempoScaleStart - 0.08);
   end;
 
   case ABar.Arc of
@@ -569,7 +582,7 @@ var
   LArcW: array[TProductionArcKind] of Integer;
   LTexW: array[TProductionTextureKind] of Integer;
   LFeelW: array[TProductionTempoFeelKind] of Integer;
-  LAllowedTex, LAllTex, LAllArcs, LAllowedFeels, LAllFeels: TGraphValues;
+  LAllowedTex, LAllTex, LAllArcs, LAllowedFeels, LAllFeels, LNonRitardFeels: TGraphValues;
   LSeenTex: array[TProductionTextureKind] of Boolean;
   LPinArc, LPinTex, LPinFeel: array of String;
   LIsPinned: array of Boolean;
@@ -577,9 +590,9 @@ var
   LTexTmp: TProductionTextureKind;
   LFeelTmp: TProductionTempoFeelKind;
   LPrevArc, LPrevFeel: String;
-  LTempoGain, LMinScaleBound, LMaxScaleBound, LBarMinS, LBarMaxS: Double;
+  LTempoGain, LMinScaleBound, LMaxScaleBound, LBarMinS, LBarMaxS, LPrevEndScale: Double;
   LAttempt: Integer;
-  LSolved: Boolean;
+  LSolved, LAllowFinalRitard: Boolean;
 
   procedure AddTex(var ADst: TGraphValues; const ATok: String);
   var
@@ -590,6 +603,22 @@ var
     N := Length(ADst);
     SetLength(ADst, N + 1);
     ADst[N] := ATok;
+  end;
+
+  function HasTex(const ASrc: TGraphValues; const ATok: String): Boolean;
+  var
+    K: Integer;
+  begin
+    for K := 0 to High(ASrc) do
+      if ASrc[K] = ATok then Exit(True);
+    Result := False;
+  end;
+
+  function IsWhiplashFeelPair(const AFrom, ATo: TProductionTempoFeelKind): Boolean;
+  begin
+    Result :=
+      ((AFrom in [pfkPullback, pfkBreakdown]) and (ATo in [pfkPush, pfkDoubleTime])) or
+      ((AFrom in [pfkPush, pfkDoubleTime]) and (ATo in [pfkPullback, pfkBreakdown]));
   end;
 
   function LearnedArcNeighbors(const AArc: TProductionArcKind; const AOutgoing: Boolean): TGraphValues;
@@ -670,6 +699,7 @@ var
     Result := nil;
     for Other := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
     begin
+      if IsWhiplashFeelPair(AFeel, Other) then Continue;
       if AOutgoing then LP := ALearned.FeelTrans[Ord(AFeel), Ord(Other)]
       else LP := ALearned.FeelTrans[Ord(Other), Ord(AFeel)];
       if LP >= 0.03 then
@@ -677,6 +707,206 @@ var
     end;
     if Length(Result) = 0 then
       Result := Copy(LAllowedFeels);
+  end;
+
+  procedure SolveSectionLockedFeels;
+  var
+    LSecLen, LSecCount, LSecIdx, X0, X1, LX, LSecTry: Integer;
+    LSecGraph: TGraph;
+    LSecRep: TGraphSolveReport;
+    LSecFeels, LSecAllowed, LNeighbors, LEastNeighbors: TGraphValues;
+    F, Other: TProductionTempoFeelKind;
+    LUseTrans, LForbidSelf, LRelax, LSecSolved, LCompat: Boolean;
+    LScore, LP: Double;
+    LArcK: TProductionArcKind;
+    LTexK: TProductionTextureKind;
+  begin
+    if (not LSolved) or (LBars < 1) then Exit;
+    if LBars >= 8 then LSecLen := 4
+    else if LBars >= 4 then LSecLen := 2
+    else LSecLen := 1;
+    LSecCount := (LBars + LSecLen - 1) div LSecLen;
+    LSecSolved := False;
+    LSecFeels := nil;
+
+    for LSecTry := 0 to 3 do
+    begin
+      LUseTrans := (LSecTry = 0) and LUseFeelCorpus;
+      LForbidSelf := (LSecTry <= 1) and (LSecCount >= 2) and (Length(LNonRitardFeels) >= 2) and
+        ((LUseFeelCorpus and (ALearned.TempoSpreadRatio >= 0.035)) or (not LUseFeelCorpus));
+      LRelax := (LSecTry >= 3);
+
+      LSecGraph := TGraph.Create;
+      try
+        LSecGraph.Seed :=
+          {$IFDEF PAS2JS}
+          Cardinal((Int64(Result.Seed xor $4645454C) + Int64(LSecTry) * 4099) mod Int64(4294967296));
+          {$ELSE}
+          Cardinal((QWord(Result.Seed xor $4645454C) + QWord(Cardinal(LSecTry)) * 4099) and $FFFFFFFF);
+          {$ENDIF}
+        LSecGraph.Reshape(LSecCount, 1, 1);
+        LSecGraph.SetWrapAxes(False, False, False);
+        LSecGraph.SetAxisNames('section', 'lane', 'depth');
+        LSecGraph.CurrentPass := 'section_feel';
+        LSecGraph.PassMode := gpmOverlay;
+
+        for F := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+        begin
+          if F = pfkRitard then Continue;
+          if not HasTex(LNonRitardFeels, CFeelTokens[F]) then Continue;
+          if LRelax then
+          begin
+            LNeighbors := Copy(LNonRitardFeels);
+            LSecGraph.AddValue(CFeelTokens[F], LFeelW[F])
+              .NewRule([gdWest, gdEast], LNeighbors);
+          end
+          else
+          begin
+            LNeighbors := nil;
+            for Other := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+            begin
+              if Other = pfkRitard then Continue;
+              if not HasTex(LNonRitardFeels, CFeelTokens[Other]) then Continue;
+              if IsWhiplashFeelPair(F, Other) then Continue;
+              if LForbidSelf and (Other = F) then Continue;
+              if LUseTrans then
+              begin
+                LP := ALearned.FeelTrans[Ord(F), Ord(Other)];
+                if LP < 0.03 then Continue;
+              end;
+              AddTex(LNeighbors, CFeelTokens[Other]);
+            end;
+            if Length(LNeighbors) = 0 then
+            begin
+              for Other := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+              begin
+                if (Other = pfkRitard) or (not HasTex(LNonRitardFeels, CFeelTokens[Other])) then Continue;
+                if not IsWhiplashFeelPair(F, Other) then
+                  AddTex(LNeighbors, CFeelTokens[Other]);
+              end;
+            end;
+            if Length(LNeighbors) = 0 then LNeighbors := Copy(LNonRitardFeels);
+
+            LEastNeighbors := nil;
+            for Other := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+            begin
+              if Other = pfkRitard then Continue;
+              if not HasTex(LNonRitardFeels, CFeelTokens[Other]) then Continue;
+              if IsWhiplashFeelPair(Other, F) then Continue;
+              if LForbidSelf and (Other = F) then Continue;
+              if LUseTrans then
+              begin
+                LP := ALearned.FeelTrans[Ord(Other), Ord(F)];
+                if LP < 0.03 then Continue;
+              end;
+              AddTex(LEastNeighbors, CFeelTokens[Other]);
+            end;
+            if Length(LEastNeighbors) = 0 then
+            begin
+              for Other := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+              begin
+                if (Other = pfkRitard) or (not HasTex(LNonRitardFeels, CFeelTokens[Other])) then Continue;
+                if not IsWhiplashFeelPair(Other, F) then
+                  AddTex(LEastNeighbors, CFeelTokens[Other]);
+              end;
+            end;
+            if Length(LEastNeighbors) = 0 then LEastNeighbors := Copy(LNonRitardFeels);
+            LSecGraph.AddValue(CFeelTokens[F], LFeelW[F])
+              .NewRule([gdWest], LNeighbors)
+              .NewRule([gdEast], LEastNeighbors);
+          end;
+        end;
+
+        for LSecIdx := 0 to LSecCount - 1 do
+        begin
+          X0 := LSecIdx * LSecLen;
+          X1 := Min(LBars - 1, X0 + LSecLen - 1);
+          LSecAllowed := nil;
+          if not LRelax then
+          begin
+            for F := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+            begin
+              if (F = pfkRitard) or (not HasTex(LNonRitardFeels, CFeelTokens[F])) then Continue;
+              LCompat := False;
+              if LUseFeelCorpus then
+              begin
+                LScore := 0.0;
+                for LX := X0 to X1 do
+                begin
+                  LArcK := ParseArcToken(LPass0[LX]);
+                  LTexK := ParseTextureToken(LPass1[LX]);
+                  LScore := LScore + ALearned.ArcFeelCooccur[Ord(LArcK), Ord(F)] +
+                    ALearned.TexFeelCooccur[Ord(LTexK), Ord(F)];
+                end;
+                LCompat := (LScore >= 0.03 * (X1 - X0 + 1));
+              end
+              else
+              begin
+                { Priors compatibility across the 4-bar section }
+                LCompat := True;
+                if F = pfkDoubleTime then
+                begin
+                  LCompat := False;
+                  for LX := X0 to X1 do
+                    if ParseArcToken(LPass0[LX]) in [pakPulse, pakLift, pakPeak] then LCompat := True;
+                end
+                else if F = pfkBreakdown then
+                begin
+                  LCompat := False;
+                  for LX := X0 to X1 do
+                    if ParseArcToken(LPass0[LX]) in [pakIntro, pakDrop, pakResolve] then LCompat := True;
+                end;
+              end;
+              if LCompat then
+                AddTex(LSecAllowed, CFeelTokens[F]);
+            end;
+          end;
+          if Length(LSecAllowed) = 0 then
+            LSecAllowed := Copy(LNonRitardFeels);
+          LSecGraph.SetAllowedValues(LSecIdx, 0, 0, LSecAllowed);
+        end;
+
+        if LSecGraph.TrySolve(LOpts, LSecRep) then
+        begin
+          SetLength(LSecFeels, LSecCount);
+          for LSecIdx := 0 to LSecCount - 1 do
+            LSecFeels[LSecIdx] := LSecGraph.PassGraph[0].Entry[LSecIdx, 0, 0].Value;
+          LSecSolved := True;
+          Break;
+        end;
+      finally
+        LSecGraph.Free;
+      end;
+    end;
+
+    if LSecSolved then
+    begin
+      for LSecIdx := 0 to LSecCount - 1 do
+      begin
+        X0 := LSecIdx * LSecLen;
+        X1 := Min(LBars - 1, X0 + LSecLen - 1);
+        for LX := X0 to X1 do
+          LPass2[LX] := LSecFeels[LSecIdx];
+      end;
+    end
+    else
+    begin
+      { Fallback if section graph failed: sanitize any mid-song ritard }
+      for LX := 0 to LBars - 1 do
+        if (LX < LBars - 1) and (LPass2[LX] = 'feel_ritard') then
+          LPass2[LX] := LNonRitardFeels[0];
+    end;
+
+    { Optional natural cadential ritardando ONLY on the final bar }
+    if (LBars >= 8) and (LPinFeel[LBars - 1] = '') and LAllowFinalRitard and
+       ((ParseArcToken(LPass0[LBars - 1]) = pakResolve) or
+        (LUseFeelCorpus and (ALearned.FeelWeights[SL_FEEL_RITARD] >= 0.06))) then
+      LPass2[LBars - 1] := 'feel_ritard';
+
+    { Re-apply explicit operator per-bar feel pins unconditionally }
+    for LX := 0 to LBars - 1 do
+      if LPinFeel[LX] <> '' then
+        LPass2[LX] := LPinFeel[LX];
   end;
 
   function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones, ARelaxRules: Boolean): TGraph;
@@ -1178,7 +1408,7 @@ begin
     if LPinTex[X] <> '' then
       AddTex(LAllowedTex, LPinTex[X]);
 
-  // Populate Pass 2 (tempo_feel) weights, allowed domain, and tempo excursion bounds
+  // Populate Pass 2 (tempo_feel) weights, allowed domain, and tight human tempo bounds
   if LUseFeelCorpus then
   begin
     for LFeelTmp := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
@@ -1190,11 +1420,11 @@ begin
     if Length(LAllowedFeels) = 0 then
       AddTex(LAllowedFeels, 'feel_steady');
     if ALearned.TempoSpreadRatio >= 0.025 then
-      LTempoGain := Max(0.45, Min(1.35, ALearned.TempoSpreadRatio / 0.065))
+      LTempoGain := Max(0.45, Min(1.00, ALearned.TempoSpreadRatio / 0.075))
     else
       LTempoGain := 0.25;
-    LMinScaleBound := Max(0.80, Min(0.96, ALearned.ObservedMinTempoRatio - 0.03));
-    LMaxScaleBound := Min(1.20, Max(1.04, ALearned.ObservedMaxTempoRatio + 0.03));
+    LMinScaleBound := Max(0.89, Min(0.96, ALearned.ObservedMinTempoRatio));
+    LMaxScaleBound := Min(1.09, Max(1.04, ALearned.ObservedMaxTempoRatio));
   end
   else
   begin
@@ -1215,7 +1445,7 @@ begin
       AddTex(LAllowedFeels, 'feel_ritard');
       if AProfile.TimbreFamily = atfRockGuitar then
         AddTex(LAllowedFeels, 'feel_doubletime');
-      LTempoGain := 0.70;
+      LTempoGain := 0.65;
     end
     else
     begin
@@ -1223,9 +1453,17 @@ begin
         AddTex(LAllowedFeels, 'feel_doubletime');
       LTempoGain := 0.25;
     end;
-    LMinScaleBound := 0.85;
-    LMaxScaleBound := 1.15;
+    LMinScaleBound := 0.90;
+    LMaxScaleBound := 1.09;
   end;
+
+  LAllowFinalRitard := HasTex(LAllowedFeels, 'feel_ritard');
+  LNonRitardFeels := nil;
+  for I := 0 to High(LAllowedFeels) do
+    if LAllowedFeels[I] <> 'feel_ritard' then
+      AddTex(LNonRitardFeels, LAllowedFeels[I]);
+  if Length(LNonRitardFeels) = 0 then
+    AddTex(LNonRitardFeels, 'feel_steady');
 
   for X := 0 to LBars - 1 do
     if LPinFeel[X] <> '' then
@@ -1267,10 +1505,16 @@ begin
     end;
   end;
 
+  { Lock unpinned tempo feels into coherent 4-bar musical sections (eliminating
+    drunk 1-bar tempo whiplash and mid-song ritards) while preserving exact pins. }
+  if LSolved then
+    SolveSectionLockedFeels;
+
   SetLength(Result.Bars, LBars);
   FillChar(LSeenTex, SizeOf(LSeenTex), 0);
   LPrevArc := '';
   LPrevFeel := '';
+  LPrevEndScale := 1.0;
   Result.ArcSummary := '';
   Result.TextureSummary := '';
   Result.FeelSummary := '';
@@ -1296,7 +1540,9 @@ begin
       if LPinFeel[X] <> '' then Result.Bars[X].Feel := ParseFeelToken(LPinFeel[X])
       else Result.Bars[X].Feel := pfkSteady;
     end;
-    PopulateBarParameters(Result.Bars[X], AProfile, LTempoGain, LMinScaleBound, LMaxScaleBound, LPinFeel[X] <> '');
+    PopulateBarParameters(Result.Bars[X], AProfile, LTempoGain, LMinScaleBound,
+      LMaxScaleBound, LPrevEndScale, LPinFeel[X] <> '');
+    LPrevEndScale := Result.Bars[X].TempoScaleEnd;
 
     LBarMinS := Min(Result.Bars[X].TempoScaleStart, Result.Bars[X].TempoScaleEnd);
     LBarMaxS := Max(Result.Bars[X].TempoScaleStart, Result.Bars[X].TempoScaleEnd);

@@ -1178,7 +1178,25 @@ var
   LBeatSec, LHopSec, LBaseLagHops, LBarHops: Double;
   LWinStart, LWinEnd, LWinLen, LLagMin, LLagMax, LLag, LBestLag, LLag2, LLagHalf: Integer;
   LMean, LVar, LCorr, LBestCorr, LBaseCorr, LCorrHalf, LCorrDouble: Double;
-  LPrevC, LNextC, LDen, LFrac, LRefinedLag, LRatio: Double;
+  LPrevC, LNextC, LDen, LFrac, LRefinedLag, LRatio, LConfBlend: Double;
+  LRawTempo, LRawHalf, LRawDbl: array of Double;
+  LM0, LM1, LM2: Integer;
+
+  function Median3(const A, B, C: Double): Double;
+  begin
+    if A <= B then
+    begin
+      if B <= C then Result := B
+      else if A <= C then Result := C
+      else Result := A;
+    end
+    else
+    begin
+      if A <= C then Result := A
+      else if B <= C then Result := C
+      else Result := B;
+    end;
+  end;
 
   function LocalAutocorr(const AStart, ALen, ALag: Integer; const AMean, AVar: Double): Double;
   var
@@ -1330,13 +1348,53 @@ begin
     if Result[B].Confidence >= 0.08 then
     begin
       LRatio := LBaseLagHops / Max(8.0, LRefinedLag);
-      Result[B].TempoRatio := Max(0.80, Min(1.20, LRatio));
+      { Damp uncertain low-confidence fuzz/wash bars smoothly toward 1.00 so single-bar
+        autocorrelation jitter never injects spurious +/-20% tempo swings. }
+      if Result[B].Confidence < 0.18 then
+      begin
+        LConfBlend := (Result[B].Confidence - 0.08) / 0.10;
+        LRatio := 1.0 + (LRatio - 1.0) * LConfBlend;
+      end;
+      Result[B].TempoRatio := Max(0.84, Min(1.18, LRatio));
       // HalfTimeRatio > 0.55 means 2-beat periodicity dominates 1-beat periodicity!
       if LCorr + LCorrHalf > 1e-6 then
         Result[B].HalfTimeRatio := Clamp01(LCorrHalf / (LCorr + LCorrHalf));
       // DoubleTimeRatio > 0.52 means 0.5-beat sub-pulse rivals or exceeds 1-beat pulse!
       if LCorr + LCorrDouble > 1e-6 then
         Result[B].DoubleTimeRatio := Clamp01(LCorrDouble / (LCorr + LCorrDouble));
+    end;
+  end;
+
+  { 3-bar median filter preserves clean multi-bar section boundaries (e.g. 4-bar straight
+    into 4-bar half-time) while eliminating isolated single-bar harmonic-jump outliers. }
+  if ABarCount >= 3 then
+  begin
+    SetLength(LRawTempo, ABarCount);
+    SetLength(LRawHalf, ABarCount);
+    SetLength(LRawDbl, ABarCount);
+    for B := 0 to ABarCount - 1 do
+    begin
+      LRawTempo[B] := Result[B].TempoRatio;
+      LRawHalf[B] := Result[B].HalfTimeRatio;
+      LRawDbl[B] := Result[B].DoubleTimeRatio;
+    end;
+    for B := 0 to ABarCount - 1 do
+    begin
+      if B = 0 then
+      begin
+        LM0 := 0; LM1 := 1; LM2 := 2;
+      end
+      else if B = ABarCount - 1 then
+      begin
+        LM0 := ABarCount - 3; LM1 := ABarCount - 2; LM2 := ABarCount - 1;
+      end
+      else
+      begin
+        LM0 := B - 1; LM1 := B; LM2 := B + 1;
+      end;
+      Result[B].TempoRatio := Median3(LRawTempo[LM0], LRawTempo[LM1], LRawTempo[LM2]);
+      Result[B].HalfTimeRatio := Median3(LRawHalf[LM0], LRawHalf[LM1], LRawHalf[LM2]);
+      Result[B].DoubleTimeRatio := Median3(LRawDbl[LM0], LRawDbl[LM1], LRawDbl[LM2]);
     end;
   end;
 end;

@@ -929,7 +929,7 @@ function TInstrumentalMusicStream.TempoMicrosecondsAtCell(const AAbsCell: Int64)
 var
   LBarIdx, LStepInBar: Integer;
   LBar: TProductionBarPlan;
-  LFrac, LScale, LPrevEnd: Double;
+  LFrac, LScale: Double;
 begin
   Result := FOptions.TempoMicroseconds;
   if (not FAllowVariableTempo) or
@@ -942,12 +942,6 @@ begin
   LBar := FProductionPlan.Bars[LBarIdx];
   LFrac := Double(LStepInBar) / 7.0;
   LScale := LBar.TempoScaleStart + (LBar.TempoScaleEnd - LBar.TempoScaleStart) * LFrac;
-  if (LStepInBar = 0) and (LBarIdx > 0) then
-  begin
-    { Gentle cross-bar boundary transition so tempo shifts breathe organically }
-    LPrevEnd := FProductionPlan.Bars[LBarIdx - 1].TempoScaleEnd;
-    LScale := LPrevEnd * 0.35 + LScale * 0.65;
-  end;
   if LScale < 0.55 then LScale := 0.55;
   if LScale > 1.65 then LScale := 1.65;
   Result := Max(1000, Round(Double(FOptions.TempoMicroseconds) / LScale));
@@ -2922,9 +2916,7 @@ begin
     (((LBarPlan.Arc = pakDrop) and (LNextArc <> pakDrop)) or
      ((LBarPlan.Arc in [pakPulse, pakLift]) and (LNextArc = pakPeak)) or
      ((LBarPlan.Arc = pakIntro) and (LNextArc <> pakIntro)) or
-     ((LBarPlan.Feel <> LNextFeel) and
-      ((LBarPlan.Feel in [pfkHalfTime, pfkDoubleTime, pfkBreakdown, pfkRitard]) or
-       (LNextFeel in [pfkHalfTime, pfkDoubleTime, pfkBreakdown]))));
+     ((LBarPlan.Feel <> LNextFeel) and (LNextFeel <> pfkRitard)));
 
   LIsBluesPocket := (LBarPlan.GuitarStyle = pgsBluesComp);
   LIsChamberBar := (LBarPlan.Texture = ptkChamberPoly);
@@ -2965,11 +2957,47 @@ begin
   if (Length(LFrame) >= 1) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
     FLastBassPitch := LFrame[0].Tones[0].Pitch;
 
-  { 1. Cross-graph Bass Articulation (locked strictly to Graph 1's bass root) }
+  { 1. Cross-graph Bass Articulation (locked to Graph 1 root + Graph 2 metric feel layer) }
   if (Length(LFrame) >= 1) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
   begin
     LRootPitch := LFrame[0].Tones[0].Pitch;
-    if (LBarPlan.GuitarStyle = pgsPowerRiff) and ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
+    if LBarPlan.Feel = pfkBreakdown then
+    begin
+      { Breakdown sub-anchor: massive ringing root on beat 1 }
+      if LStepInBar = 0 then
+        LFrame[0].Action := caAttack
+      else
+        LFrame[0].Action := caHold;
+    end
+    else if LBarPlan.Feel = pfkHalfTime then
+    begin
+      { Half-time rhythm-section pocket: heavy downbeat root (0), syncopated kick lock (3),
+        booming Beat-3 slab (4), sustaining cleanly while Lead floats above at full subdivision! }
+      if (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsHalfTimeHeavy]) and ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
+      begin
+        LFrame[0].Action := caAttack;
+        LFrame[0].Tones[0].Pitch := Max(28, LRootPitch - 2);
+        LFrame[0].Tones[0].Velocity := Max(52, Min(114, (96 * LBarPlan.DynamicPercent) div 100));
+      end
+      else if LStepInBar in [0, 4] then
+        LFrame[0].Action := caAttack
+      else if LStepInBar = 3 then
+      begin
+        LFrame[0].Action := caAttack;
+        LFrame[0].Tones[0].Velocity := Max(42, (LFrame[0].Tones[0].Velocity * 88) div 100);
+      end
+      else
+        LFrame[0].Action := caHold;
+    end
+    else if LBarPlan.Feel = pfkDoubleTime then
+    begin
+      { Double-time driving engine: tight 8th-note bass sprint locking with double-time kick
+        underneath broad ringing rhythm guitar chords! }
+      LFrame[0].Action := caAttack;
+      if (LStepInBar and 1) = 1 then
+        LFrame[0].Tones[0].Velocity := Max(38, (LFrame[0].Tones[0].Velocity * 82) div 100);
+    end
+    else if (LBarPlan.GuitarStyle = pgsPowerRiff) and ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
     begin
       { Classic flat-7th turnaround riff lock between picked bass & rhythm guitar }
       LFrame[0].Action := caAttack;
@@ -3046,7 +3074,22 @@ begin
     case LBarPlan.GuitarStyle of
       pgsBluesComp:
       begin
-        if LStepInBar = 0 then
+        if LBarPlan.Feel = pfkBreakdown then
+        begin
+          LStrumStepMs := 22.0;
+          if LStepInBar = 0 then SetBluesChord(LGtrRoot, 92, caAttack, FBarAnchorMajor)
+          else SetBluesChord(LGtrRoot, 82, caHold, FBarAnchorMajor);
+        end
+        else if LBarPlan.Feel in [pfkHalfTime, pfkDoubleTime] then
+        begin
+          { Multi-layer stratification: wide half-bar blues chord slabs let half-time
+            heavy drums OR double-time sprinting drums/bass breathe with crisp separation! }
+          LStrumStepMs := 18.0;
+          if LStepInBar = 0 then SetBluesChord(LGtrRoot, 96, caAttack, FBarAnchorMajor)
+          else if LStepInBar = 4 then SetBluesChord(LGtrRoot, 90, caAttack, FBarAnchorMajor)
+          else SetBluesChord(LGtrRoot, 84, caHold, FBarAnchorMajor);
+        end
+        else if LStepInBar = 0 then
         begin
           SetBluesChord(LGtrRoot, 94, caAttack, FBarAnchorMajor);
           LStrumStepMs := 22.0; // lush low-to-high blues downstroke
@@ -3084,6 +3127,16 @@ begin
           else if LStepInBar = 4 then SetPowerChord(LGtrRoot, 104, caAttack, False)
           else SetPowerChord(LGtrRoot, 102, caHold, False);
         end
+        else if LBarPlan.Feel = pfkDoubleTime then
+        begin
+          { Layer contrast: broad ringing power-chord wall over double-time drums & 8th bass }
+          LStrumStepMs := 10.0;
+          if ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
+            SetPowerChord(Max(38, LGtrRoot - 2), 104, caAttack, False)
+          else if LStepInBar = 0 then SetPowerChord(LGtrRoot, 110, caAttack, False)
+          else if LStepInBar = 4 then SetPowerChord(LGtrRoot, 104, caAttack, False)
+          else SetPowerChord(LGtrRoot, 98, caHold, False);
+        end
         else
         begin
           LStrumStepMs := 9.0;
@@ -3101,7 +3154,13 @@ begin
       end;
       pgsPalmChug:
       begin
-        if LBarPlan.Feel = pfkHalfTime then
+        if LBarPlan.Feel = pfkBreakdown then
+        begin
+          LStrumStepMs := 14.0;
+          if LStepInBar = 0 then SetPowerChord(LGtrRoot, 102, caAttack, False)
+          else SetPowerChord(LGtrRoot, 90, caHold, False);
+        end
+        else if LBarPlan.Feel in [pfkHalfTime, pfkDoubleTime] then
         begin
           if LStepInBar in [0, 4] then
           begin
@@ -3132,22 +3191,26 @@ begin
       begin
         if LBarPlan.Feel = pfkDoubleTime then
         begin
-          { Urgent driving riff when Graph 2 Pass 2 pushes into double-time! }
-          LStrumStepMs := 6.0;
-          if LStepInBar in [0, 2, 4, 6] then
-            SetPowerChord(LGtrRoot, 108, caAttack, False)
+          { Towering half-bar power-chord anchors underneath double-time drums & 8th bass! }
+          LStrumStepMs := 10.0;
+          if ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
+            SetPowerChord(Max(38, LGtrRoot - 2), 104, caAttack, False)
+          else if LStepInBar = 0 then
+            SetPowerChord(LGtrRoot, 110, caAttack, False)
+          else if LStepInBar = 4 then
+            SetPowerChord(LGtrRoot, 104, caAttack, False)
           else
-            SetPowerChord(LGtrRoot, 78, caAttack, True);
+            SetPowerChord(LGtrRoot, 98, caHold, False);
         end
-        else if LBarPlan.Feel in [pfkSteady, pfkPush] then
+        else if LBarPlan.Feel in [pfkSteady, pfkPush, pfkPullback] then
         begin
-          { Straight driving stoner riff: unmistakable contrast with half-time bars! }
-          LStrumStepMs := 9.0;
+          { Straight driving / laid-back stoner riff: unmistakable contrast with half-time slabs! }
+          LStrumStepMs := IfThen(LBarPlan.Feel = pfkPullback, 11.0, 9.0);
           if ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
             SetPowerChord(Max(38, LGtrRoot - 2), 104, caAttack, False)
           else if LStepInBar in [0, 3, 4] then
             SetPowerChord(LGtrRoot, 108, caAttack, False)
-          else if LStepInBar = 6 then
+          else if (LStepInBar = 6) and (LBarPlan.Feel <> pfkPullback) then
             SetPowerChord(LGtrRoot, 96, caAttack, False)
           else
             SetPowerChord(LGtrRoot, 96, caHold, False);

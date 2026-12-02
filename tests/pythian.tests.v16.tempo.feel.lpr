@@ -279,7 +279,8 @@ var
   LProf: TAcousticProfile;
   LPlan1, LPlan2, LPinned: TProductionPlan;
   LPins: TProductionBarPins;
-  I: Integer;
+  I, LFeelChanges: Integer;
+  LMaxBarJump, LJump: Double;
 begin
   LC1 := MakeTestLearnedCorpus(True);
   LC2 := MakeTestLearnedCorpus(False);
@@ -335,12 +336,32 @@ begin
   Require(LPlan1.HasTempoVariation, 'Corpus with tempo spread must enable HasTempoVariation');
   Require(LPlan1.MinTempoScale < LPlan1.MaxTempoScale - 0.05, 'Solved plan must carry tempo scale spread');
   Require(LPlan1.FeelSummary = LPlan2.FeelSummary, '3-pass Graph 2 feel solve must be deterministic');
+  LFeelChanges := 0;
+  LMaxBarJump := 0.0;
   for I := 0 to 15 do
+  begin
     Require((LPlan1.Bars[I].Feel = LPlan2.Bars[I].Feel) and
             (Abs(LPlan1.Bars[I].TempoScaleStart - LPlan2.Bars[I].TempoScaleStart) < 1e-6),
       'Per-bar feel & tempo scale must replay deterministically');
-  WriteLn(Format('3-Pass Plan: scale %.3f..%.3f | feels: %s',
-    [LPlan1.MinTempoScale, LPlan1.MaxTempoScale, LPlan1.FeelSummary]));
+    if I < 15 then
+      Require(LPlan1.Bars[I].Feel <> pfkRitard,
+        'Unpinned mid-song bars must never trigger feel_ritard');
+    if I > 0 then
+    begin
+      if LPlan1.Bars[I].Feel <> LPlan1.Bars[I - 1].Feel then
+        Inc(LFeelChanges);
+      LJump := Abs(LPlan1.Bars[I].TempoScaleStart - LPlan1.Bars[I - 1].TempoScaleEnd);
+      if LJump > LMaxBarJump then LMaxBarJump := LJump;
+      if LPlan1.Bars[I].Feel = pfkRitard then
+        Require(LJump <= 0.02, 'feel_ritard must begin seamlessly from previous bar ending tempo');
+    end;
+  end;
+  Require(LFeelChanges <= 4,
+    Format('Unpinned 16-bar plan must stay section-locked (<=4 feel shifts, got %d)', [LFeelChanges]));
+  Require(LMaxBarJump <= 0.125,
+    Format('Adjacent unpinned bars must not whiplash tempo (>12.5%% jump, got %.3f)', [LMaxBarJump]));
+  WriteLn(Format('3-Pass Plan: scale %.3f..%.3f | shifts=%d | maxJump=%.3f | feels: %s',
+    [LPlan1.MinTempoScale, LPlan1.MaxTempoScale, LFeelChanges, LMaxBarJump, LPlan1.FeelSummary]));
 
   { Explicit operator feel pinning }
   SetLength(LPins, 4);
