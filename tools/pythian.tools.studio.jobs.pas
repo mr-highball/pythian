@@ -131,7 +131,6 @@ uses
   pythian.hash,
   pythian.wave.stream,
   pythian.tools.path,
-  pythian.tools.studio.preparation,
   pythian.tools.studio.instrumental.config,
   pythian.tools.studio.instrumental.settings,
   pythian.tools.studio.instrumental.output,
@@ -163,13 +162,10 @@ end;
 
 function StudioJobRuntimeSeconds(const AKind: String): Integer;
 begin
-  if (AKind = 'stream_generate') or (AKind = 'instrumental_style') or
-    IsStudioInstrumentalFollowup(AKind) then
+  if (AKind = 'instrumental_style') or IsStudioInstrumentalFollowup(AKind) then
     Result := MaximumStudioSessionSeconds
   else if (AKind = 'library_refresh') or (AKind = 'library_prepare') or (AKind = 'clip_save') then
     Result := MaximumStudioLibrarySeconds
-  else if AKind = 'train_generate' then
-    Result := MaximumStudioTrainingSeconds
   else
     Result := MaximumStudioJobSeconds;
 end;
@@ -1281,12 +1277,9 @@ var
   LJobId: String;
   LKind: String;
   LName: String;
-  LQueued: Integer;
   LIndex: Integer;
   LClipIndex: Integer;
   LReplayRate: Integer;
-  LSeeds: TJSONArray;
-  LPreparation: TJSONObject;
   LParentRequest: TJSONObject;
   LParentResult: TJSONObject;
   LExperiment: TJSONObject;
@@ -1297,19 +1290,14 @@ var
 begin
   Need(AWrite <> nil, 'Job write is required');
   Keys(AWrite, '|format|job_id|kind|project_id|project_revision|project_snapshot_sha256|' +
-    'duration_ms|seeds|maximum_tokens|model_order|source_weights|generation_weights|resolve_unassigned|' +
-    'parent_job_id|retry_of|source_sha256|start_frame|end_frame|effects|tail_seconds|' +
-    'preview_job_id|collection_name|title|capture_id|mode|channel|tempo_bpm|' +
-    'discovery_revision|entries|reconstruction|preparation|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|style_id|style_blend|multi_graph|auto_save_style_name|');
+    'duration_ms|seeds|parent_job_id|retry_of|' +
+    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|style_id|style_blend|multi_graph|auto_save_style_name|');
   Need(Text(AWrite, 'format') = StudioJobWriteFormat, 'Unsupported Studio job format');
   LJobId := Text(AWrite, 'job_id');
   Need(SafeId(LJobId), 'Invalid job identifier');
   LKind := Text(AWrite, 'kind');
-  Need((LKind = 'train_generate') or (LKind = 'stream_generate') or (LKind = 'library_refresh') or
+  Need((LKind = 'library_refresh') or
     (LKind = 'library_discover') or (LKind = 'library_prepare') or
-    (LKind = 'inspect_source') or (LKind = 'effect_preview') or
-    (LKind = 'effect_save') or (LKind = 'capture_inspect') or
-    (LKind = 'capture_save') or (LKind = 'capture_pitch') or
     (LKind = 'clip_save') or
     IsStudioInstrumentalJob(LKind), 'Unsupported Studio job kind');
   LRequest := TJSONObject(AWrite.Clone);
@@ -1545,144 +1533,6 @@ begin
         LExisting.Free;
       end;
     end
-    else if (LKind = 'train_generate') or (LKind = 'stream_generate') then
-    begin
-      Keys(AWrite, '|format|job_id|kind|project_id|project_revision|project_snapshot_sha256|' +
-        'duration_ms|seeds|maximum_tokens|model_order|source_weights|generation_weights|resolve_unassigned|' +
-        'parent_job_id|retry_of|reconstruction|preparation|');
-      if AWrite.Find('preparation') <> nil then
-      begin
-        Need(AWrite.Find('preparation').JSONType = jtObject,
-          'Preparation must be a configuration object');
-        LPreparation := CanonicalStudioPreparationConfig(AWrite.Objects['preparation']);
-        LRequest.Delete('preparation');
-        LRequest.Add('preparation', LPreparation);
-      end;
-      if AWrite.Find('reconstruction') <> nil then
-      begin
-        Need((Text(AWrite, 'reconstruction') = 'sparse') or
-          (Text(AWrite, 'reconstruction') = 'source_successor'), 'Unsupported reconstruction policy');
-      end;
-      if LKind = 'stream_generate' then
-        Need((Number(AWrite, 'duration_ms') >= 1000) and
-          (Number(AWrite, 'duration_ms') <= 86400000), 'Live duration must be 1 second to 24 hours')
-      else
-        Need((Number(AWrite, 'duration_ms') >= 20000) and
-          (Number(AWrite, 'duration_ms') <= 40000), 'Review auditions must be 20..40 seconds');
-      Need((Number(AWrite, 'maximum_tokens') >= 2) and
-        (Number(AWrite, 'maximum_tokens') <= 16), 'Palette must contain 2..16 tokens');
-      Need((Number(AWrite, 'model_order') >= 1) and
-        (Number(AWrite, 'model_order') <= 3), 'Model order must be 1..3');
-      Need((Text(AWrite, 'resolve_unassigned') = 'development') or
-        (Text(AWrite, 'resolve_unassigned') = 'training'), 'Explicit training split is required');
-      Need((AWrite.Find('seeds') <> nil) and (AWrite.Find('seeds').JSONType = jtArray),
-        'Seeds must be an array');
-      LSeeds := AWrite.Arrays['seeds'];
-      Need((LSeeds.Count >= 1) and (LSeeds.Count <= 3), 'Batch requires 1..3 seeds');
-      Need((LKind <> 'stream_generate') or (LSeeds.Count = 1), 'Live playback requires one seed');
-      for LIndex := 0 to LSeeds.Count - 1 do
-      begin
-        Need((LSeeds[LIndex].JSONType = jtNumber) and
-          (TJSONNumber(LSeeds[LIndex]).NumberType in [ntInteger, ntInt64]) and
-          (LSeeds[LIndex].AsInt64 >= 0) and (LSeeds[LIndex].AsInt64 <= 2147483000),
-          'Seed is outside the supported range');
-        for LQueued := 0 to LIndex - 1 do
-        begin
-          Need(LSeeds[LQueued].AsInt64 <> LSeeds[LIndex].AsInt64, 'Duplicate seed');
-        end;
-      end;
-      LProject := ReadStudioProjectRevision(ACatalogRoot, Text(AWrite, 'project_id'),
-        Number(AWrite, 'project_revision'));
-      try
-        Need((LProject.Int64s['revision'] = Number(AWrite, 'project_revision')) and
-          (LProject.Strings['snapshot_sha256'] = Text(AWrite, 'project_snapshot_sha256')),
-          'Project revision or snapshot differs; reopen the saved project');
-        Need(LProject.Strings['learning_mode'] = 'raw_acoustic',
-          'Only raw acoustic recombination is currently runnable');
-        Need((LProject.Arrays['sources'].Count >= 1) and
-          (LProject.Arrays['sources'].Count <= 64), 'Project range count exceeds bound');
-        ValidateWeightVector(AWrite, 'source_weights');
-        if AWrite.Find('generation_weights') <> nil then
-        begin
-          ValidateWeightVector(AWrite, 'generation_weights');
-        end;
-        LRequest.Add('project_snapshot', LProject.Clone);
-      finally
-        LProject.Free;
-      end;
-    end
-    else if (LKind = 'inspect_source') or (LKind = 'effect_preview') then
-    begin
-      Keys(AWrite, '|format|job_id|kind|source_sha256|start_frame|end_frame|' +
-        'parent_job_id|retry_of|effects|tail_seconds|');
-      Need(ValidHash(Text(AWrite, 'source_sha256')) and
-        (Number(AWrite, 'start_frame') >= 0) and
-        (Number(AWrite, 'end_frame') > Number(AWrite, 'start_frame')) and
-        (Number(AWrite, 'end_frame') - Number(AWrite, 'start_frame') <= 2000000),
-        'Inspection requires one bounded original source range');
-      if LKind = 'effect_preview' then
-      begin
-        if AWrite.Find('tail_seconds') <> nil then
-        begin
-          Need((AWrite.Find('tail_seconds').JSONType = jtNumber) and
-            (AWrite.Floats['tail_seconds'] >= 0) and
-            (AWrite.Floats['tail_seconds'] <= 10), 'Effect tail must be 0..10 seconds');
-        end;
-        Need((AWrite.Find('effects') <> nil) and
-          (AWrite.Find('effects').JSONType = jtArray) and
-          (AWrite.Arrays['effects'].Count <= 8), 'Effects require at most eight ordered stages');
-        for LIndex := 0 to AWrite.Arrays['effects'].Count - 1 do
-        begin
-          Need(AWrite.Arrays['effects'][LIndex].JSONType = jtObject, 'Invalid effect stage');
-        end;
-      end
-      else
-      begin
-        Need(AWrite.Find('effects') = nil, 'Inspection does not accept effects');
-        Need(AWrite.Find('tail_seconds') = nil, 'Inspection does not accept an effect tail');
-      end;
-    end
-    else if (LKind = 'effect_save') or (LKind = 'capture_save') then
-    begin
-      Keys(AWrite, '|format|job_id|kind|preview_job_id|capture_id|collection_name|title|' +
-        'parent_job_id|retry_of|');
-      Need((Length(Text(AWrite, 'collection_name')) >= 1) and
-        (Length(Text(AWrite, 'collection_name')) <= 128), 'Collection name exceeds bound');
-      Need((Length(Text(AWrite, 'title')) >= 1) and
-        (Length(Text(AWrite, 'title')) <= 256), 'Clip title exceeds bound');
-      if LKind = 'effect_save' then
-      begin
-        Need(AWrite.Find('capture_id') = nil, 'Effect save does not accept a capture identity');
-        Need(SafeId(Text(AWrite, 'preview_job_id')), 'Invalid effect preview identity');
-        LExisting := ReadStudioJob(ACatalogRoot, Text(AWrite, 'preview_job_id'));
-        try
-          Need((LExisting.Strings['kind'] = 'effect_preview') and
-            (LExisting.Strings['status'] = 'completed'), 'Save requires a completed effect preview');
-        finally
-          LExisting.Free;
-        end;
-      end
-      else
-      begin
-        Need(AWrite.Find('preview_job_id') = nil, 'Capture save does not accept an effect preview identity');
-        Need(SafeId(Text(AWrite, 'capture_id')), 'Invalid capture identity');
-      end;
-    end
-    else if LKind = 'capture_inspect' then
-    begin
-      Keys(AWrite, '|format|job_id|kind|capture_id|parent_job_id|retry_of|');
-      Need(SafeId(Text(AWrite, 'capture_id')), 'Invalid capture identity');
-    end
-    else if LKind = 'capture_pitch' then
-    begin
-      Keys(AWrite, '|format|job_id|kind|capture_id|mode|channel|tempo_bpm|parent_job_id|retry_of|');
-      Need(SafeId(Text(AWrite, 'capture_id')) and (Text(AWrite, 'mode') = 'single_pitch'),
-        'Choose the supported single-pitch candidate preview');
-      Need((Number(AWrite, 'channel') >= 0) and (Number(AWrite, 'channel') <= 1),
-        'Pitch preview channel must be zero or one');
-      Need((Number(AWrite, 'tempo_bpm') >= 40) and (Number(AWrite, 'tempo_bpm') <= 240),
-        'MIDI clock tempo must be 40..240 BPM');
-    end
     else if LKind = 'library_prepare' then
     begin
       Keys(AWrite, '|format|job_id|kind|discovery_revision|entries|parent_job_id|retry_of|');
@@ -1732,31 +1582,10 @@ function PrepareStudioJob(const ACatalogRoot: String;
   const AWrite: TJSONObject): TJSONObject;
 var
   LRequest: TJSONObject;
-  LRows: TJSONArray;
-  LRow: TJSONObject;
   LTrack: TJSONObject;
   LIndex: Integer;
   LClipIndex: Integer;
-  LSelectedFrames: Int64;
-  LEstimatedFeatures: Int64;
-  LRate: Integer;
-  LChannels: Integer;
-  LNames: TStringList;
-  LBytes: Int64;
-  LOutputFrames: Int64;
-  LOutputGrains: Int64;
   LLimits: TJSONObject;
-  LPreparation: TJSONObject;
-  LRecipe: TJSONObject;
-  LGeometry: TJSONObject;
-  LGeometries: TJSONArray;
-  LFrames: Int64;
-  LPreparedFrames: Int64;
-  LPreparedBytes: Int64;
-  LVisits: Int64;
-  LPlan: TStudioPreparationPlan;
-  LSelectedSeconds: Double;
-  LPreparing: Boolean;
   LSoundParent: TJSONObject;
   LSoundSettings: TJSONObject;
 begin
@@ -1853,200 +1682,6 @@ begin
           Result.Add('output_resources', StudioInstrumentalOutputEstimate(LRequest.Int64s['duration_ms'],
             StudioSoundTailFrames(LRequest.Objects['instrumental'], StudioInstrumentalRate)));
           Result.Add('analysis_coverage', 'All included time; bounded representative musical cells enter providers');
-        end;
-        if LRequest.Objects['project_snapshot'].Find('musical_material') <> nil then
-        begin
-          LRecipe := LRequest.Objects['project_snapshot'].Objects['musical_material'];
-          Result.Strings['material_origin'] := 'Saved operator musical choices with authored accompaniment';
-          Result.Strings['source_validation'] := 'saved_symbolic_choices_and_bounded_original_reference';
-          Result.Add('musical_material', LRecipe.Clone);
-          if LRecipe.Objects['source'].Strings['kind'] <> 'manual' then
-          begin
-            Result.Integers['source_count'] := 1;
-            Result.Add('reference_frames_to_read', LRecipe.Objects['source'].Int64s['end_frame'] -
-              LRecipe.Objects['source'].Int64s['start_frame']);
-          end;
-        end;
-      end
-      else if (LRequest.Strings['kind'] = 'train_generate') or
-        (LRequest.Strings['kind'] = 'stream_generate') then
-      begin
-        LRows := LRequest.Objects['project_snapshot'].Arrays['sources'];
-        LNames := TStringList.Create;
-        try
-          LSelectedFrames := 0;
-          LEstimatedFeatures := 0;
-          LBytes := 0;
-          LPreparing := LRequest.Find('preparation') <> nil;
-          LPreparedFrames := 0;
-          LPreparedBytes := 0;
-          LVisits := 0;
-          LSelectedSeconds := 0;
-          LGeometries := nil;
-          if LPreparing then
-          begin
-            LPreparation := LRequest.Objects['preparation'];
-            LRate := LPreparation.Integers['sample_rate'];
-            LChannels := LPreparation.Integers['channels'];
-            LGeometries := TJSONArray.Create;
-            Result.Add('prepared_ranges', LGeometries);
-            Result.Add('preparation', LPreparation.Clone);
-          end
-          else
-          begin
-            LRate := LRows.Objects[0].Integers['sample_rate'];
-            LChannels := LRows.Objects[0].Integers['channels'];
-          end;
-          Need(LChannels <= 2, 'Raw Studio supports mono or stereo recordings');
-          for LIndex := 0 to LRows.Count - 1 do
-          begin
-            LRow := LRows.Objects[LIndex];
-            Need((LRow.Integers['sample_rate'] > 0) and
-              (LRow.Integers['channels'] in [1, 2]) and
-              (LRow.Int64s['start_frame'] >= 0) and
-              (LRow.Int64s['end_frame'] > LRow.Int64s['start_frame']) and
-              (LRow.Int64s['end_frame'] <= LRow.Int64s['frame_count']),
-              'Selected source geometry is unsupported');
-            if not LPreparing then
-            begin
-              Need((LRow.Integers['sample_rate'] = LRate) and
-                (LRow.Integers['channels'] = LChannels),
-                'Selected recordings require matching rate/channels; prepare conversion separately');
-            end;
-            LFrames := LRow.Int64s['end_frame'] - LRow.Int64s['start_frame'];
-            Inc(LSelectedFrames, LFrames);
-            LSelectedSeconds := LSelectedSeconds + LFrames / LRow.Integers['sample_rate'];
-            if LPreparing then
-            begin
-              LPlan := PlanStudioPreparation(LFrames, LRow.Integers['sample_rate'],
-                LRow.Integers['channels'], LPreparation);
-              LFrames := LPlan.OutputFrames;
-              Need(LPreparedBytes <= MaximumStudioPreparedBytes - LPlan.OutputBytesUpperBound,
-                'Prepared ranges exceed storage budget');
-              Inc(LPreparedBytes, LPlan.OutputBytesUpperBound);
-              Need(LVisits <= MaximumStudioPreparationVisits - LPlan.VisitsUpperBound,
-                'Preparation exceeds work budget');
-              Inc(LVisits, LPlan.VisitsUpperBound);
-              LRecipe := BuildStudioPreparationRecipe(LRow, LPreparation);
-              try
-                LGeometry := TJSONObject.Create;
-                LGeometries.Add(LGeometry);
-                LGeometry.Add('source_sha256', LRow.Strings['source_sha256']);
-                LGeometry.Add('original_start_frame', LRow.Int64s['start_frame']);
-                LGeometry.Add('original_end_frame', LRow.Int64s['end_frame']);
-                LGeometry.Add('original_sample_rate', LRow.Integers['sample_rate']);
-                LGeometry.Add('original_channels', LRow.Integers['channels']);
-                LGeometry.Add('prepared_frames', LFrames);
-                LGeometry.Add('prepared_sample_rate', LRate);
-                LGeometry.Add('prepared_channels', LChannels);
-                LGeometry.Add('mapping', 'range-relative rational; output count ceiling');
-                LGeometry.Add('recipe_sha256', StudioTextHash(LRecipe.AsJSON));
-              finally
-                LRecipe.Free;
-              end;
-            end;
-            Inc(LPreparedFrames, LFrames);
-            Inc(LEstimatedFeatures, (LFrames + 1023) div 1024);
-            if LNames.IndexOf(LRow.Strings['source_sha256']) < 0 then
-            begin
-              LNames.Add(LRow.Strings['source_sha256']);
-              Inc(LBytes, LRow.Int64s['source_bytes']);
-            end;
-          end;
-          Need((LEstimatedFeatures <= MaximumStudioJobFeatures) and
-            (LBytes <= MaximumStudioJobSourceBytes), 'Selection exceeds worker analysis/source budget');
-          Need(LRequest.Arrays['source_weights'].Count = LNames.Count,
-            'Provide one weight for each unique selected recording');
-          for LIndex := 0 to LRequest.Arrays['source_weights'].Count - 1 do
-          begin
-            Need(LNames.IndexOf(LRequest.Arrays['source_weights'].Objects[LIndex].
-              Strings['source_sha256']) >= 0, 'Source weight does not match the selected recordings');
-          end;
-          if LRequest.Find('generation_weights') <> nil then
-          begin
-            Need(LRequest.Arrays['generation_weights'].Count = LNames.Count,
-              'Provide one generation preference for each selected recording');
-            for LIndex := 0 to LRequest.Arrays['generation_weights'].Count - 1 do
-            begin
-              Need(LNames.IndexOf(LRequest.Arrays['generation_weights'].Objects[LIndex].
-                Strings['source_sha256']) >= 0,
-                'Generation preference does not match the selected recordings');
-            end;
-            Result.Add('generation_weights', LRequest.Arrays['generation_weights'].Clone);
-            Result.Add('generation_preference_policy', 'explicit');
-          end
-          else
-          begin
-            Result.Add('generation_weights', LRequest.Arrays['source_weights'].Clone);
-            Result.Add('generation_preference_policy', 'inherited_training_weights');
-          end;
-          Result.Add('training_weights', LRequest.Arrays['source_weights'].Clone);
-          Result.Add('generation_preference_note',
-            'Preferences affect eligible candidate choices, not learning or guaranteed recording shares.');
-          Result.Add('source_count', LNames.Count);
-          Result.Add('range_count', LRows.Count);
-          Result.Add('sample_rate', LRate);
-          Result.Add('selected_frames', LSelectedFrames);
-          Result.Add('estimated_analyzed_frames', LPreparedFrames);
-          Result.Add('estimated_analyzed_features', LEstimatedFeatures);
-          if LPreparing then
-            Result.Add('selected_seconds', LSelectedSeconds)
-          else
-            Result.Add('selected_seconds', LSelectedFrames / LRate);
-          if LPreparing then
-          begin
-            Result.Add('prepared_frames', LPreparedFrames);
-            Result.Add('prepared_seconds', LPreparedFrames / LRate);
-            Result.Add('prepared_channels', LChannels);
-            Result.Add('prepared_bytes_upper_bound', LPreparedBytes);
-            Result.Add('preparation_visits_upper_bound', LVisits);
-            LLimits.Add('prepared_bytes', MaximumStudioPreparedBytes);
-            LLimits.Add('preparation_visits', MaximumStudioPreparationVisits);
-          end;
-          Result.Add('unique_source_bytes_to_verify', LBytes);
-          Result.Add('expected_used_status', 'All selected ranges or explicit failure; no silent truncation');
-          Result.Add('duration_ms', LRequest.Integers['duration_ms']);
-          Result.Add('output_count', LRequest.Arrays['seeds'].Count);
-          LOutputFrames := Int64(LRequest.Integers['duration_ms']) * LRate div 1000;
-          LOutputGrains := (Max(Int64(0), LOutputFrames - 4096) + 1023) div 1024 + 1;
-          if LRequest.Strings['kind'] = 'train_generate' then
-          begin
-            Need(LOutputGrains <= 6000, 'Output clock exceeds the bounded grain receipt; reduce duration or prepare a lower rate');
-            LLimits.Add('grain_rows_per_output', 6000);
-          end
-          else
-          begin
-            LLimits.Add('buffered_pcm_frames', 131072);
-            LLimits.Add('pull_frames', 65536);
-            LLimits.Add('review_excerpt_seconds', 20);
-            LLimits.Add('whole_output_retained', False);
-          end;
-          Result.Add('estimated_grains_per_output', LOutputGrains);
-          Result.Add('learning_mode', 'raw_acoustic');
-          Result.Add('reconstruction', LRequest.Get('reconstruction', 'sparse'));
-          if LRequest.Get('reconstruction', 'sparse') = 'source_successor' then
-          begin
-            LLimits.Add('successor_index_bytes', LEstimatedFeatures * 16);
-            LLimits.Add('successor_index_budget_bytes', MaximumStudioJobMemoryBytes div 4);
-            LLimits.Add('successor_observations_upper_bound', LEstimatedFeatures);
-            Result.Add('reconstruction_note', 'Experimental source continuity uses complete verified feature journals. A reused model requires its retained journals; a cold job prepares its own. No note or style learning is implied.');
-          end;
-        finally
-          LNames.Free;
-        end;
-      end
-      else if (LRequest.Strings['kind'] = 'inspect_source') or
-        (LRequest.Strings['kind'] = 'effect_preview') then
-      begin
-        LTrack := ReadCatalogTrack(ACatalogRoot, LRequest.Strings['source_sha256']);
-        try
-          Need(LTrack.Strings['partition'] <> 'evaluation',
-            'Evaluation recordings are excluded from exploratory inspection');
-          Need((LRequest.Int64s['end_frame'] <= LTrack.Int64s['frame_count']) and
-            (LRequest.Int64s['end_frame'] - LRequest.Int64s['start_frame'] <=
-             Int64(LTrack.Integers['sample_rate']) * 30), 'Inspection exceeds 30 seconds or source extent');
-        finally
-          LTrack.Free;
         end;
       end
       else if LRequest.Strings['kind'] = 'library_prepare' then
@@ -2266,8 +1901,6 @@ var
   LRequest: TJSONObject;
   LExisting: TJSONObject;
   LPrepared: TJSONObject;
-  LCanonicalWrite: TJSONObject;
-  LCanonicalPreparation: TJSONObject;
   LJob: TJSONObject;
   LNames: TStringList;
   LJobId: String;
@@ -2296,22 +1929,9 @@ begin
         LExisting.Delete('replay_source_job_id');
         LExisting.Delete('replay_source_plan_sha256');
       end;
-      LCanonicalWrite := TJSONObject(AWrite.Clone);
-      try
-        if LCanonicalWrite.Find('preparation') <> nil then
-        begin
-          Need(LCanonicalWrite.Find('preparation').JSONType = jtObject,
-            'Preparation must be a configuration object');
-          LCanonicalPreparation := CanonicalStudioPreparationConfig(LCanonicalWrite.Objects['preparation']);
-          LCanonicalWrite.Delete('preparation');
-          LCanonicalWrite.Add('preparation', LCanonicalPreparation);
-        end;
-        if LExisting.AsJSON <> LCanonicalWrite.AsJSON then
-        begin
-          raise EStudioConflict.Create('Job identifier already binds different settings');
-        end;
-      finally
-        LCanonicalWrite.Free;
+      if LExisting.AsJSON <> AWrite.AsJSON then
+      begin
+        raise EStudioConflict.Create('Job identifier already binds different settings');
       end;
       Result := ReadStudioJob(ACatalogRoot, LJobId);
       Result.Add('already_queued', True);

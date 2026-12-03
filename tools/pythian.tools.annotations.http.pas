@@ -62,16 +62,11 @@ uses
   pythian.tools.listen.stream,
   pythian.tools.studio.projects,
   pythian.tools.studio.clips,
-  pythian.tools.studio.sounds,
-  pythian.tools.studio.sound.patches,
   pythian.tools.studio.styles,
-  pythian.tools.studio.material,
-  pythian.tools.studio.reviews,
   pythian.tools.studio.references,
   pythian.tools.studio.&library,
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.jobs,
-  pythian.tools.studio.live,
   pythian.tools.studio.xray,
   pythian.tools.studio.supervisor
   {$IFDEF MSWINDOWS}, Windows, WinSock2{$ELSE}, BaseUnix{$ENDIF};
@@ -99,7 +94,6 @@ const
   CSendDeadlineMs = 45000;
   CSocketBlockBytes = 65536;
   CStaticGzipCacheSlots = 16;
-  CListeningLists: array[0..1] of String = ('items', 'completed');
 
 type
   TCatalogHttpRequest = record
@@ -1366,7 +1360,6 @@ var
   LLibraryPreview: TJSONObject;
   LRows: TJSONArray;
   LIndex: Integer;
-  LRowName: String;
   LClipReceipt: TJSONObject;
   LClipReader: TWaveFrameReader;
   LClip: TAudioClip;
@@ -1399,9 +1392,7 @@ begin
     (ARequest.Path = '/api/studio/library-audio') or
     (ARequest.Path = '/api/studio/clip-audio') or
     (ARequest.Path = '/api/studio/source-audio') or
-    (ARequest.Path = '/api/studio/instrumental-audio') or
-    (ARequest.Path = '/api/studio/live-audio') or
-    (ARequest.Path = '/api/studio/review-audio') then
+    (ARequest.Path = '/api/studio/instrumental-audio') then
   begin
     Need((ARequest.Token = AToken) or
       MediaCookieValid(ARequest.Cookie, AToken, ASocket),
@@ -1597,75 +1588,6 @@ begin
       end;
       Exit;
     end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/reviews') then
-    begin
-      LReport := ListStudioReviews(ACatalogRoot);
-    end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/review') then
-    begin
-      LReport := ReadStudioReview(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/review') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      LReport := CreateStudioReview(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/review/response') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      LReport := CommitStudioReview(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/review/pin') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      Need((LBody.Count = 3) and (LBody.Find('review_id') <> nil) and
-        (LBody.Find('expected_revision') <> nil) and (LBody.Find('pinned') <> nil) and
-        (LBody.Find('pinned').JSONType = jtBoolean), 'Choose a review and explicit pin state');
-      LReport := PinStudioReview(ACatalogRoot, LBody.Strings['review_id'],
-        LBody.Int64s['expected_revision'], LBody.Booleans['pinned']);
-    end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/review/next-batch') then
-    begin
-      LReport := PrepareStudioNextBatch(ACatalogRoot, QueryValue(ARequest.Query, 'id'),
-        QueryValue(ARequest.Query, 'sample'));
-    end
-    else if ((ARequest.Method = 'GET') or (ARequest.Method = 'HEAD')) and
-      (ARequest.Path = '/api/studio/review-audio') then
-    begin
-      LAsset := ResolveStudioReviewAsset(ACatalogRoot, QueryValue(ARequest.Query, 'id'),
-        QueryValue(ARequest.Query, 'sample'));
-      try
-        LMediaStream := TFileStream.Create(LAsset.Strings['path'], fmOpenRead or fmShareDenyWrite);
-        try
-          Need(LMediaStream.Size = LAsset.Int64s['bytes'], 'Review audio size changed');
-          LHash := StudioTextHash('review-media:' + QueryValue(ARequest.Query, 'id') + ':' +
-            QueryValue(ARequest.Query, 'sample'));
-          AHandedOff := DispatchListeningMedia(ASocket, LMediaStream,
-            ARequest.Method, ARequest.Range, ARequest.IfRange, LHash,
-            LAsset.Strings['path'], LAsset.Int64s['bytes'], LAsset.Strings['sha256']);
-          if AHandedOff then
-          begin
-            LMediaStream := nil;
-          end;
-        finally
-          LMediaStream.Free;
-        end;
-      finally
-        LAsset.Free;
-      end;
-      Exit;
-    end
-    else if (ARequest.Method = 'GET') and
-      (ARequest.Path = '/api/studio/projects') then
-    begin
-      LReport := ListStudioProjects(ACatalogRoot);
-    end
-    else if (ARequest.Method = 'GET') and
-      (ARequest.Path = '/api/studio/project-revision') then
-    begin
-      LReport := ReadStudioProjectRevision(ACatalogRoot,
-        QueryValue(ARequest.Query, 'id'), QueryInteger(ARequest.Query, 'revision'));
-    end
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/saved-clips') then
     begin
       LText := IncludeTrailingPathDelimiter(ExpandFileName(ACatalogRoot)) + 'studio' + PathDelim + 'jobs' + PathDelim + 'listing-stamp.json';
@@ -1692,21 +1614,6 @@ begin
       LReport := DeleteStudioClips(ACatalogRoot, LBody);
       GClipsCacheJson := '';
     end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/sound-catalog') then
-      LReport := StudioSoundCatalog
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/sound-design') then
-      LReport := ReadStudioJobSoundDesign(ACatalogRoot, QueryValue(ARequest.Query, 'job'))
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/sound-patches') then
-      LReport := ListStudioSoundPatches(ACatalogRoot)
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/sound-patch') then
-      LReport := ReadStudioSoundPatch(ACatalogRoot, QueryValue(ARequest.Query, 'id'))
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/sound-patch') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      LReport := SaveStudioSoundPatch(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/songs') then
-      LReport := ListStudioSongs(ACatalogRoot)
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/styles') then
       LReport := ListStudioStyles(ACatalogRoot)
     else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/style') then
@@ -1718,32 +1625,6 @@ begin
     begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := DeleteStudioStyle(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/song') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      LReport := SaveStudioSong(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/clips') then
-    begin
-      LClipReceipt := ReadStudioProjectRevision(ACatalogRoot,
-        QueryValue(ARequest.Query, 'project'), QueryInteger(ARequest.Query, 'revision'));
-      try LReport := StudioProjectClipState(ACatalogRoot, LClipReceipt)
-      finally LClipReceipt.Free end;
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/clips') then
-    begin
-      LBody := ParseStudioJobWrite(ARequest.Body);
-      LReport := RequestStudioProjectClips(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'GET') and
-      (ARequest.Path = '/api/studio/musical-material') then
-    begin
-      if QueryValue(ARequest.Query, 'id') = '' then
-        LReport := DefaultStudioMaterial
-      else
-        LReport := ProposeStudioMaterial(ACatalogRoot, QueryValue(ARequest.Query, 'id'),
-          QueryInt64(ARequest.Query, 'tempo'), QueryInt64(ARequest.Query, 'channel'));
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/project') then
@@ -1766,22 +1647,6 @@ begin
         on E: EOutOfMemory do raise;
         on E: Exception do WriteLn(StdErr, 'Clip save queue: ', E.Message);
       end;
-    end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/live') then
-    begin
-      LReport := ReadStudioLiveState(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/live') then
-    begin
-      LBody := ParseStudioJobWrite(ARequest.Body);
-      LReport := RequestStudioLive(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/live-audio') then
-    begin
-      LText := ReadStudioLiveAudio(ACatalogRoot, QueryValue(ARequest.Query, 'id'),
-        QueryInt64(ARequest.Query, 'sequence'));
-      SendResponse(ASocket, 200, 'audio/wav', LText);
-      Exit;
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/jobs') then
@@ -1925,17 +1790,6 @@ begin
     begin
       LReport := ReadListeningQueue(ACatalogRoot);
       ProjectListeningExperiments(LReport);
-      for LRowName in CListeningLists do
-      begin
-        LRows := LReport.Arrays[LRowName];
-        for LIndex := LRows.Count - 1 downto 0 do
-        begin
-          if IsStudioReviewListeningItem(ACatalogRoot, LRows.Objects[LIndex].Strings['id']) then
-          begin
-            LRows.Delete(LIndex);
-          end;
-        end;
-      end;
       LReport.Integers['waiting_count'] := LReport.Arrays['items'].Count;
       LReport.Integers['completed_count'] := LReport.Arrays['completed'].Count;
     end
@@ -2012,8 +1866,6 @@ begin
       (ARequest.Method = 'HEAD')) and
       (ARequest.Path = '/api/listen-audio') then
     begin
-      Need(not IsStudioReviewListeningItemHidden(ACatalogRoot,
-        QueryValue(ARequest.Query, 'request')), 'Use the masked review player for this sample');
       LAsset := ResolveListeningAsset(ACatalogRoot,
         QueryValue(ARequest.Query, 'request'),
         QueryValue(ARequest.Query, 'asset'));

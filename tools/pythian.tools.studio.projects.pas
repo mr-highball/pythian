@@ -96,7 +96,6 @@ uses
   pythian.hash, pythian.text,
   pythian.wave.read,
   pythian.tools.annotations.catalog,
-  pythian.tools.studio.material,
   pythian.tools.studio.instrumental.settings,
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.&library,
@@ -1054,10 +1053,6 @@ begin
   begin
     LFields := LFields + ',parked_sources';
   end;
-  if AProject.Find('musical_material') <> nil then
-  begin
-    LFields := LFields + ',musical_material';
-  end;
   if AProject.Find('playlist') <> nil then LFields := LFields + ',playlist';
   if AProject.Find('instrumental') <> nil then LFields := LFields + ',instrumental';
   Fields(AProject, LFields);
@@ -1068,17 +1063,6 @@ begin
     LMaterial := CanonicalStudioPlaylist(TJSONObject(LValue));
     try
       Need(LMaterial.AsJSON = LValue.AsJSON, 'Stored playlist is not canonical');
-    finally
-      LMaterial.Free;
-    end;
-  end;
-  LValue := AProject.Find('musical_material');
-  if LValue <> nil then
-  begin
-    Need(LValue.JSONType = jtObject, 'Musical input must be a choices object');
-    LMaterial := CanonicalStudioMaterial(TJSONObject(LValue));
-    try
-      Need(LMaterial.AsJSON = LValue.AsJSON, 'Stored musical input is not canonical');
     finally
       LMaterial.Free;
     end;
@@ -1109,8 +1093,7 @@ begin
   Need(((LTotal >= 1) or (LUsage = 'instrumental')) and
     (LTotal <= MaximumStudioSelections), 'Save up to 64 selections; instrumental projects may start empty');
   if AProject.Find('playlist') <> nil then
-    Need((LUsage = 'instrumental') and (LTotal = 0) and
-      (AProject.Find('musical_material') = nil), 'Playlist owns instrumental training selection');
+    Need((LUsage = 'instrumental') and (LTotal = 0), 'Playlist owns instrumental training selection');
   if AProject.Find('instrumental') <> nil then
   begin
     Need((LUsage = 'instrumental') and (LTotal = 0) and
@@ -1405,13 +1388,6 @@ begin
       Result.Add('parked_sources', CandidateSources(ACatalogRoot,
         ArrayField(AWrite, 'parked_sources')));
     end;
-    if AWrite.Find('musical_material') <> nil then
-    begin
-      Need(LMode = 'instrumental', 'Musical choices require Instrumental experiment');
-      Need(AWrite.Find('musical_material').JSONType = jtObject,
-        'Musical input must be a choices object');
-      Result.Add('musical_material', CanonicalStudioMaterial(AWrite.Objects['musical_material']));
-    end;
     if AWrite.Find('instrumental') <> nil then
     begin
       Need((LMode = 'instrumental') and (LTotal = 0) and
@@ -1423,8 +1399,7 @@ begin
     end;
     if AWrite.Find('playlist') <> nil then
     begin
-      Need((LMode = 'instrumental') and (LTotal = 0) and
-        (AWrite.Find('musical_material') = nil), 'Playlist owns instrumental training selection');
+      Need((LMode = 'instrumental') and (LTotal = 0), 'Playlist owns instrumental training selection');
       Need(AWrite.Find('playlist').JSONType = jtObject, 'Playlist must be an object');
       Result.Add('playlist', CanonicalStudioPlaylist(AWrite.Objects['playlist']));
       BindPlaylistSources(ACatalogRoot, Result.Objects['playlist']);
@@ -1484,10 +1459,6 @@ begin
   if AWrite.Find('parked_sources') <> nil then
   begin
     LFields := LFields + ',parked_sources';
-  end;
-  if AWrite.Find('musical_material') <> nil then
-  begin
-    LFields := LFields + ',musical_material';
   end;
   if AWrite.Find('playlist') <> nil then LFields := LFields + ',playlist';
   if AWrite.Find('instrumental') <> nil then LFields := LFields + ',instrumental';
@@ -1578,18 +1549,8 @@ end;
 
 function SaveStudioProject(const ACatalogRoot: String;
   const AWrite: TJSONObject): TJSONObject;
-var
-  LMaterial: TJSONData;
 begin
   Need(AWrite <> nil, 'Studio project write is required');
-  LMaterial := AWrite.Find('musical_material');
-  if LMaterial <> nil then
-  begin
-    Need(LMaterial.JSONType = jtObject, 'Musical input must be a choices object');
-    { Big Boss: complete immutable analysis reads before taking the project
-      writer lock. Job admission takes the jobs lock before reading a project. }
-    ValidateStudioMaterialBinding(ACatalogRoot, TJSONObject(LMaterial));
-  end;
   EnterCriticalSection(GStudioLock);
   try
     Result := SaveStudioProjectLocked(ACatalogRoot, AWrite);

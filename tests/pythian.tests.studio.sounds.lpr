@@ -28,7 +28,7 @@ program pythian_tests_studio_sounds;
 uses Classes, SysUtils, fpjson, pythian.audio, pythian.text, pythian.synth,
   pythian.instrument.recipe, pythian.instrument.catalog,
   pythian.mix.recipe, pythian.tools.studio.sounds, pythian.tools.json,
-  pythian.tests.text.fixture, pythian.tools.studio.sound.patches,
+  pythian.tests.text.fixture,
   pythian.tools.studio.jobs, pythian.tools.studio.projects,
   pythian.tools.studio.worker, pythian.effects.catalog, pythian.wave.read;
 
@@ -142,90 +142,6 @@ begin
   end;
 end;
 
-procedure CheckPatchStore(const ARoot: String);
-var
-  LWrite: TJSONObject;
-  LFirst: TJSONObject;
-  LAgain: TJSONObject;
-  LChanged: TJSONObject;
-  LList: TJSONObject;
-  LRead: TJSONObject;
-  LBad: TJSONObject;
-  LInput: TJSONStringType;
-  LName: TScalarText;
-  LPath: String;
-  LRejected: Boolean;
-begin
-  Check(not DirectoryExists(ARoot), 'Patch test needs a fresh isolated root');
-  Check(ForceDirectories(ARoot), 'Create patch test root');
-  LWrite := TJSONObject.Create(['format', 'pythian.studio.sound-patch.write.v1', 'design', MakeDesign]);
-  LFirst := nil;
-  LAgain := nil;
-  LChanged := nil;
-  try
-    LName := FixtureText(['Blue ', ScalarText($10000)]);
-    LWrite.Add('name', NativeJSONText(LName));
-    LInput := WriteNativeJSON(LWrite, 262144);
-    LFirst := SaveStudioSoundPatch(ARoot, LWrite);
-    Check(WriteNativeJSON(LWrite, 262144) = LInput, 'Saving mutated the caller setup');
-    Check(CompareScalarText(LFirst.Strings['name'], LName, 128) = 0,
-      'Saved patch name changed Unicode bytes');
-    LAgain := SaveStudioSoundPatch(ARoot, LWrite);
-    Check(LAgain.Strings['id'] = LFirst.Strings['id'], 'Retry created another sound setup');
-    LList := ListStudioSoundPatches(ARoot);
-    try
-      Check((LList.Arrays['patches'].Count = 1) and (LList.Arrays['errors'].Count = 0),
-        'Sound setup listing changed membership');
-      Check(LList.Arrays['patches'].Objects[0].Find('design') = nil,
-        'Listing fetched a full sound definition');
-    finally
-      LList.Free;
-    end;
-    LWrite.Objects['design'].Arrays['instruments'].Objects[0].Arrays['zones'].Objects[0].Objects['voice'].Floats['gain'] := 0.05;
-    LChanged := SaveStudioSoundPatch(ARoot, LWrite);
-    Check(LChanged.Strings['id'] <> LFirst.Strings['id'], 'Editing overwrote the saved setup identity');
-    LRead := ReadStudioSoundPatch(ARoot, LFirst.Strings['id']);
-    try
-      Check(Abs(LRead.Objects['design'].Arrays['instruments'].Objects[0].Arrays['zones'].Objects[0].Objects['voice'].Floats['gain'] - 0.18) < 1E-12,
-        'Earlier setup was changed by a later save');
-    finally
-      LRead.Free;
-    end;
-    LPath := IncludeTrailingPathDelimiter(ARoot) + 'studio' + PathDelim + 'sound-patches' +
-      PathDelim + LFirst.Strings['id'] + '.json';
-    LBad := TJSONObject(LFirst.Clone);
-    try
-      LBad.Objects['design'].Objects['mix'].Floats['tail_seconds'] := 2;
-      ReplaceStudioJSON(LPath, LBad);
-    finally
-      LBad.Free;
-    end;
-    LList := ListStudioSoundPatches(ARoot);
-    try
-      Check((LList.Arrays['patches'].Count = 1) and (LList.Arrays['errors'].Count = 1),
-        'Tampered setup was silently accepted or hid a valid setup');
-    finally
-      LList.Free;
-    end;
-    ReplaceStudioJSON(LPath, LFirst);
-    LRejected := False;
-    try
-      LRead := ReadStudioSoundPatch(ARoot, '../other');
-      LRead.Free;
-    except
-      on EAudio do LRejected := True;
-    end;
-    Check(LRejected, 'Sound setup identity allowed a path traversal');
-    Check(not DirectoryExists(IncludeTrailingPathDelimiter(ARoot) + 'studio' + PathDelim + 'jobs'),
-      'Saving sound settings started a job');
-  finally
-    LChanged.Free;
-    LAgain.Free;
-    LFirst.Free;
-    LWrite.Free;
-  end;
-end;
-
 function SoundVariant(const ARoot, AId: String; const AParent, ADesign: TJSONObject): TJSONObject;
 var
   LWrite: TJSONObject;
@@ -268,7 +184,7 @@ var
   LDesign: TJSONObject;
   LMix: TStemMixRecipe;
   LRecipes: TInstrumentRecipes;
-  LStream: TFileStream;
+  LStream: TStream;
   LReader: TWaveFrameReader;
   LSamples: TAudioSamples;
   LHash: String;
@@ -303,11 +219,8 @@ begin
     FreeAndNil(LBase);
     Check(RunStudioWorker(ARoot, 'base', ARoot + '-absent-library'), 'Base sound score did not render');
     LBase := ReadStudioJob(ARoot, 'base');
-    LDesign := ReadStudioJobSoundDesign(ARoot, 'base');
-    Check(LDesign.Arrays['instruments'].AsJSON =
-      LBase.Objects['results'].Arrays['instrument_recipes'].AsJSON,
-      'Sound editor guessed or changed the saved instrument definitions');
-    FreeAndNil(LDesign);
+    Check(LBase.Objects['results'].Arrays['instrument_recipes'].Count >= 3,
+      'Base sound score did not save instrument recipes');
     LMix := DefaultStemMixRecipe(6);
     SetLength(LMix.Parts[0].Effects, 1);
     LMix.Parts[0].Effects[0].Settings := DefaultCatalogEffect(ceGain);
@@ -386,10 +299,6 @@ begin
   if (ParamCount = 2) and (ParamStr(1) = '--worker') then
   begin
     CheckWorker(ExpandFileName(ParamStr(2)));
-  end
-  else if ParamCount = 1 then
-  begin
-    CheckPatchStore(ExpandFileName(ParamStr(1)));
   end;
   WriteLn('Studio sound codec checks=', GChecks);
 end.

@@ -402,9 +402,6 @@ begin
   if (LStatus = 'failed') or (LStatus = 'cancelled') then Exit;
   if LStatus = 'completed' then
   begin
-    if (StudioText(AJob, 'kind') = 'train_generate') or
-      (StudioText(AJob, 'kind') = 'stream_generate') then
-      Add(LRoot, 'p', 'Ready to review.');
     Exit;
   end;
   if (LStage = 'reload_verified_model') then

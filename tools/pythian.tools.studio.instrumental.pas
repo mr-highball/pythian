@@ -54,7 +54,6 @@ uses SysUtils, Math,
   wfc_sequence, wfc_sequence_text,
   pythian.tools.studio.jobs, pythian.tools.studio.instrumental.config,
   pythian.tools.studio.instrumental.settings,
-  pythian.tools.studio.material,
   pythian.tools.studio.playlist.learning,
   pythian.tools.studio.instrumental.output,
   pythian.tools.studio.instrumental.stream, pythian.tools.studio.form,
@@ -760,24 +759,6 @@ begin
       LPlaylistHasSound := LCorpus.ProposedSound(LSound);
       LReferenceMaterial := TJSONObject.Create;
       LReferenceMaterial.Add('source', LLearning.Objects['reference_source'].Clone);
-    end
-    else if ARequest.Objects['project_snapshot'].Find('musical_material') <> nil then
-    begin
-      LMaterial := CanonicalStudioMaterial(ARequest.Objects['project_snapshot'].Objects['musical_material']);
-      LRecipeHash := StudioTextHash(LMaterial.AsJSON);
-      LMode := LMaterial.Strings['mode'];
-      if (LMaterial.Find('sound') <> nil) and
-        (LMaterial.Objects['sound'].Strings['decision'] <> 'bypassed') then
-      begin
-        LSoundRole := LMaterial.Objects['sound'].Integers['part'];
-        LSound := DecodeStudioSound(LMaterial.Objects['sound']);
-      end;
-      if LMaterial.Integers['part'] >= 0 then
-      begin
-        LPatternRole := LMaterial.Integers['part'];
-        LPattern := DecodeStudioPitchPattern(LMaterial.Arrays['pattern']);
-      end;
-      LOrigin := 'Operator musical choices with authored accompaniment; experimental pitch cells, explicit part assignment and WFC decisions; no source-audio grains';
     end;
     if LConfig.Find('mode') <> nil then LMode := LConfig.Strings['mode'];
     if not LIsPlaylist then

@@ -40,7 +40,7 @@ implementation
 uses Classes, SysUtils, Math, pythian.audio, pythian.wave.read,
   pythian.wave.stream, pythian.tools.studio.projects,
   pythian.tools.studio.clips,
-  pythian.tools.studio.capture, pythian.tools.listen.assets;
+  pythian.tools.listen.assets;
 
 function StageStudioMaterialReference(const ACatalogRoot, AJobId: String;
   const AMaterial: TJSONObject; const AProgress: TWorkProgressCallback): TJSONObject;
@@ -52,8 +52,6 @@ var
   LWriter: TWavePcm16Writer;
   LStaged: TJSONObject;
   LClipReceipt: TJSONObject;
-  LPath: String;
-  LHash: String;
   LFrames: Int64;
   LDone: Int64;
   LCount: Integer;
@@ -76,11 +74,7 @@ begin
     else if LSource.Strings['kind'] = 'catalog' then
       LInput := OpenStudioSourceAudio(ACatalogRoot, LSource.Strings['source_sha256'])
     else
-    begin
-      LInput := OpenStudioCapture(ACatalogRoot, LSource.Strings['id'], LHash, LPath);
-      if LHash <> LSource.Strings['source_sha256'] then
-        raise EAudio.Create('Retained reference differs from the saved analysis source');
-    end;
+      raise EAudio.Create('Unsupported reference source kind: ' + LSource.Strings['kind']);
     LReader := TWaveFrameReader.Create(LInput);
     LFrames := LSource.Int64s['end_frame'] - LSource.Int64s['start_frame'];
     if (LReader.SampleRate <> LSource.Integers['sample_rate']) or

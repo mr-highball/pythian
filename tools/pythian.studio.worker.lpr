@@ -29,8 +29,7 @@ program StudioWorker;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   SysUtils,
-  pythian.tools.studio.worker,
-  pythian.tools.studio.effects.worker;
+  pythian.tools.studio.worker;
 
 begin
   try
@@ -38,7 +37,7 @@ begin
     begin
       raise Exception.Create('Usage: pythian.studio.worker CATALOG_ROOT JOB_ID LIBRARY_ROOT');
     end;
-    if not RunStudioWorker(ParamStr(1), ParamStr(2), ParamStr(3), RunStudioEffectJob) then
+    if not RunStudioWorker(ParamStr(1), ParamStr(2), ParamStr(3)) then
     begin
       ExitCode := 1;
     end;

@@ -114,7 +114,7 @@ const
   CTitles: array[0..2] of String = ('Studio', 'Source reviews', 'Listening reviews');
   CPaths: array[0..2] of String = ('/studio.html', '/index.html', '/listen.html');
   CApis: array[0..2] of String =
-    ('/api/studio/reviews', '/api/review-queue', '/api/listen-queue');
+    ('/api/studio/jobs', '/api/review-queue', '/api/listen-queue');
   CIcons: array[0..2] of String = (
     'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
     'M3 12h2l2-6 3 12 3-15 3 18 2-9h3',
@@ -344,11 +344,11 @@ begin
       LBadge := IntToStr(LCount);
       if LIndex = 0 then
       begin
-        LDetail := IntToStr(LCount) + ' awaiting feedback';
+        LDetail := IntToStr(LCount) + ' tracks';
         if FCounts[LIndex].Attention > 0 then
         begin
           LDetail := LDetail + ' · ' + IntToStr(FCounts[LIndex].Attention) +
-            ' awaiting publication';
+            ' active';
         end;
       end
       else
@@ -408,18 +408,14 @@ begin
     LLabel := 'Open source reviews';
     LPath := '/index.html';
   end
-  else if (FCounts[0].State = 'ready') and (FCounts[0].Count > 0) then
+  else if (FCounts[0].State = 'ready') and (FCounts[0].Attention > 0) then
   begin
-    if FCounts[0].Count = 1 then
-    begin
-      LText := '1 comparison is waiting for your feedback.';
-    end
+    if FCounts[0].Attention = 1 then
+      LText := '1 Studio job is currently running.'
     else
-    begin
-      LText := IntToStr(FCounts[0].Count) + ' comparisons are waiting for your feedback.';
-    end;
-    LLabel := 'Listen and compare';
-    LPath := '/studio.html#listen';
+      LText := IntToStr(FCounts[0].Attention) + ' Studio jobs are currently running.';
+    LLabel := 'Open Studio';
+    LPath := '/studio.html';
   end
   else if (FCounts[2].State = 'ready') and (FCounts[2].Count > 0) then
   begin
@@ -447,15 +443,9 @@ begin
     LLabel := 'Open source reviews';
     LPath := '/index.html';
   end
-  else if (FCounts[0].State = 'ready') and (FCounts[0].Attention > 0) then
-  begin
-    LText := 'A comparison is waiting to be published.';
-    LLabel := 'Open comparisons';
-    LPath := '/studio.html#listen';
-  end
   else if LAllReady then
   begin
-    LText := 'Reviews are up to date. Record audio or choose music in Studio.';
+    LText := 'Reviews are up to date. Open Studio to learn or generate instrumental tracks.';
   end
   else if not FConnected then
   begin
@@ -510,7 +500,7 @@ begin
   LKey := 'items';
   if ARoute = 0 then
   begin
-    LKey := 'reviews';
+    LKey := 'jobs';
   end;
   if not isArray(AData[LKey]) then
   begin
@@ -534,22 +524,19 @@ begin
       SourceQuestionIsAppCheck(String(LRow['question'])) then Continue;
     if ARoute = 0 then
     begin
-      if not isString(LRow['status']) then
-      begin
-        raise Exception.Create('Comparison status is unavailable');
-      end;
+      if not isString(LRow['status']) then Continue;
       LStatus := String(LRow['status']);
-      if (LStatus = 'waiting') or (LStatus = 'withdrawn') then
-      begin
-        Inc(LCount);
-      end
-      else if LStatus = 'pending_publication' then
+      if (LStatus = 'queued') or (LStatus = 'running') then
       begin
         Inc(LAttention);
       end
-      else if LStatus <> 'submitted' then
+      else if (LStatus = 'completed') and isString(LRow['kind']) and
+        ((String(LRow['kind']) = 'instrumental_generate') or
+         (String(LRow['kind']) = 'instrumental_style') or
+         (String(LRow['kind']) = 'instrumental_reperform') or
+         (String(LRow['kind']) = 'instrumental_regenerate')) then
       begin
-        raise Exception.Create('Comparison status is unsupported');
+        Inc(LCount);
       end;
     end
     else

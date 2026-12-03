@@ -42,7 +42,7 @@ function ReadListeningPerformance(const ACatalogRoot, ARequestId,
 implementation
 
 uses SysUtils, pythian.audio, pythian.tools.listen.catalog,
-  pythian.tools.studio.jobs, pythian.tools.studio.reviews;
+  pythian.tools.studio.jobs;
 
 const
   CListeningLists: array[0..1] of String = ('items', 'completed');
@@ -55,8 +55,6 @@ var
   LList: String;
   I, J, K: Integer;
 begin
-  if IsStudioReviewListeningItemHidden(ACatalogRoot, ARequestId) then
-    raise EAudio.Create('Performance details are hidden until this blind comparison is submitted');
   LBound := ResolveListeningAsset(ACatalogRoot, ARequestId, AAssetId);
   LBound.Free;
   Result := TJSONObject.Create;
@@ -162,8 +160,6 @@ var
   I, J, K: Integer;
   LMatched: Boolean;
 begin
-  if IsStudioReviewListeningItemHidden(ACatalogRoot, ARequestId) then
-    raise EAudio.Create('Originals are hidden until this blind comparison is submitted');
   LBound := ResolveListeningAsset(ACatalogRoot, ARequestId, AAssetId);
   LBound.Free;
   Result := TJSONObject.Create;

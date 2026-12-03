@@ -26,7 +26,7 @@ program ListeningReferences;
 {$mode delphi}
 {$H+}
 
-uses JS, Web, SysUtils, pythian.listening.references, pythian.studio.reviews;
+uses JS, Web, SysUtils, pythian.listening.references;
 
 type
   TChecks = class
@@ -87,7 +87,6 @@ var
   LSelect: TJSHTMLSelectElement;
   LButtons: TJSNodeList;
   LBefore: Integer;
-  LReview: TStudioReviews;
 begin
   try
     LRoot := document.createElement('div');
@@ -172,13 +171,6 @@ begin
     Pending(Reply);
     await(WaitTurn);
     Check(not LDetails.querySelector('audio').hasAttribute('src'), 'Late response cannot revive a closed review');
-    LReview := TStudioReviews.Create(@Fetch, nil);
-    try
-      Check(not TJSHTMLInputElement(document.getElementById('review-blind')).checked,
-        'Ordinary comparison allows originals before feedback; blind mode is explicit');
-    finally
-      LReview.Free;
-    end;
     document.body.setAttribute('data-test-result', 'PASS ' + IntToStr(GChecks) + ' original-reference checks');
   except
     on E: Exception do document.body.setAttribute('data-test-result', 'FAIL ' + E.Message);
