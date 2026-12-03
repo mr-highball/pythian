@@ -35,10 +35,14 @@ uses fpjson, pythian.music.controls, pythian.instrument, pythian.music.sound,
 const
   StudioInstrumentalOrigin =
     'Authored symbolic starter v1; operator tempo/key/sounds; WFC pitched and drum decisions; no WAV learning';
-  StudioInstrumentalRate = 24000;
+  StudioInstrumentalRate = 48000;
+  StudioLegacyInstrumentalRate = 24000;
   StudioPlaylistOrigin =
     'Experimental recording-derived musical providers; primary synthesized instruments; no original-audio reconstruction';
 
+function IsSupportedStudioInstrumentalRate(const ASampleRate: Integer): Boolean;
+function ScaleStudioFrames(const AFrames: Int64;
+  const AFromRate, AToRate: Integer): Int64;
 function StudioInstrumentShape(const AName: String): TWaveShape;
 function StudioPlaylistInstrumentZones: TInstrumentZones;
 function CreateStudioRecipeInstrument(const ATemplate: TInstrumentZones;
@@ -68,6 +72,20 @@ begin
   Need((LValue.AsFloat = LValue.AsInt64) and (LValue.AsInt64 >= AMinimum) and
     (LValue.AsInt64 <= AMaximum), 'Instrumental setting is out of range: ' + AName);
   Result := LValue.AsInteger;
+end;
+
+function IsSupportedStudioInstrumentalRate(const ASampleRate: Integer): Boolean;
+begin
+  Result := (ASampleRate = StudioInstrumentalRate) or
+    (ASampleRate = StudioLegacyInstrumentalRate);
+end;
+
+function ScaleStudioFrames(const AFrames: Int64;
+  const AFromRate, AToRate: Integer): Int64;
+begin
+  if (AFrames <= 0) or (AFromRate <= 0) or (AToRate <= 0) or (AFromRate = AToRate) then
+    Exit(AFrames);
+  Result := Round(Double(AFrames) * Double(AToRate) / Double(AFromRate));
 end;
 
 function StudioInstrumentShape(const AName: String): TWaveShape;

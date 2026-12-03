@@ -1494,13 +1494,15 @@ begin
       LExisting := ReadStudioInstrumentalParent(ACatalogRoot, AWrite);
       try
         LParentResult := LExisting.Objects['results'];
+        LReplayRate := LParentResult.Arrays['outputs'].Objects[0].Integers['sample_rate'];
+        Need(IsSupportedStudioInstrumentalRate(LReplayRate), 'Saved musical clock is unsupported');
         if LKind = 'instrumental_reperform' then
         begin
           Need(AWrite.Find('note_edit') = nil, 'Sound changes keep the saved notes');
           if AWrite.Find('sound_design') <> nil then
           begin
             Need(AWrite.Find('instruments') = nil, 'Choose recipes or basic sounds, not both');
-            LSoundDesign := CanonicalStudioSoundDesign(AWrite.Find('sound_design'), StudioInstrumentalRate);
+            LSoundDesign := CanonicalStudioSoundDesign(AWrite.Find('sound_design'), LReplayRate);
             try
               LChanged := LParentResult.Objects['settings'].Find('sound_design') = nil;
               if not LChanged then
@@ -1621,6 +1623,7 @@ var
   LLimits: TJSONObject;
   LSoundParent: TJSONObject;
   LSoundSettings: TJSONObject;
+  LReplayRate: Integer;
 begin
   LRequest := BuildJobRequest(ACatalogRoot, AWrite);
   try
@@ -1667,7 +1670,8 @@ begin
         Result.Add('style_source', LRequest.Objects['style_source'].Clone);
         Result.Add('requested_duration_ms', LRequest.Int64s['duration_ms']);
         Result.Add('output_resources', StudioInstrumentalOutputEstimate(LRequest.Int64s['duration_ms'],
-          LRequest.Objects['style_source'].Int64s['tail_frames']));
+          ScaleStudioFrames(LRequest.Objects['style_source'].Int64s['tail_frames'],
+            LRequest.Objects['style_source'].Integers['sample_rate'], StudioInstrumentalRate)));
       end
       else if IsStudioInstrumentalFollowup(LRequest.Strings['kind']) then
       begin
@@ -1684,11 +1688,13 @@ begin
         LSoundParent := ReadStudioInstrumentalParent(ACatalogRoot, LRequest);
         LSoundSettings := nil;
         try
+          LReplayRate := LSoundParent.Objects['results'].Arrays['outputs'].Objects[0].Integers['sample_rate'];
+          Need(IsSupportedStudioInstrumentalRate(LReplayRate), 'Saved musical clock is unsupported');
           LSoundSettings := StudioFollowupSoundSettings(LSoundParent.Objects['results'].Objects['settings'],
-            LRequest, StudioInstrumentalRate);
+            LRequest, LReplayRate);
           Result.Add('output_resources', StudioInstrumentalOutputEstimateFrames(
             LSoundParent.Objects['results'].Objects['decisions'].Int64s['music_frames'],
-            StudioSoundTailFrames(LSoundSettings, StudioInstrumentalRate)));
+            StudioSoundTailFrames(LSoundSettings, LReplayRate), LReplayRate));
         finally
           LSoundSettings.Free;
           LSoundParent.Free;
@@ -1717,7 +1723,8 @@ begin
             Result.Add('base_style_source', LRequest.Objects['base_style_source'].Clone);
             Result.Add('output_resources', StudioInstrumentalOutputEstimate(LRequest.Int64s['duration_ms'],
               Max(StudioSoundTailFrames(LRequest.Objects['instrumental'], StudioInstrumentalRate),
-                LRequest.Objects['base_style_source'].Int64s['tail_frames'])));
+                ScaleStudioFrames(LRequest.Objects['base_style_source'].Int64s['tail_frames'],
+                  LRequest.Objects['base_style_source'].Integers['sample_rate'], StudioInstrumentalRate))));
           end
           else
             Result.Add('output_resources', StudioInstrumentalOutputEstimate(LRequest.Int64s['duration_ms'],
@@ -1878,7 +1885,7 @@ begin
       LCk := ReadStudioJSON(LCkPath);
       try
         LStagePath := LCk.Get('progressive_path', '');
-        LRate := Max(8000, LCk.Get('sample_rate', 24000));
+        LRate := Max(8000, LCk.Get('sample_rate', StudioInstrumentalRate));
         LChans := Max(1, Min(2, LCk.Get('channels', 2)));
         LHeaderBytes := LCk.Get('header_bytes', Int64(44));
         LRendFrames := LCk.Get('rendered_frames', Int64(0));

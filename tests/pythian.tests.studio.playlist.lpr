@@ -551,7 +551,7 @@ begin
       Check((not LStatus.Objects['results'].Booleans['learning_performed']) and
         (LStatus.Objects['results'].Find('playlist_learning') = nil) and
         (LStatus.Objects['results'].Objects['style_source'].Strings['sha256'] = LSaved.Strings['sha256']) and
-        (LStatus.Objects['results'].Objects['decisions'].Int64s['music_frames'] = (2 + I) * 24000),
+        (LStatus.Objects['results'].Objects['decisions'].Int64s['music_frames'] = (2 + I) * Int64(StudioInstrumentalRate)),
         'Actual saved-style job keeps source lineage, frozen learning and requested performance duration');
       if I = 0 then CheckSavedStyle(ACatalog, LJob.Strings['job_id'], LStatus.Objects['results']);
       CheckStyleRetry(ACatalog, LJob);
@@ -566,8 +566,8 @@ begin
       begin
         LJob := NoteWrite('named-style-1', 'style-note-edit', LParent.Objects['results']);
         LJob.Objects['note_edit'].Booleans['rhythm'] := True;
-        LJob.Objects['note_edit'].Int64s['start_frame'] := 12000;
-        LJob.Objects['note_edit'].Int64s['end_frame'] := 48000;
+        LJob.Objects['note_edit'].Int64s['start_frame'] := StudioInstrumentalRate div 2;
+        LJob.Objects['note_edit'].Int64s['end_frame'] := Int64(StudioInstrumentalRate) * 2;
         LJob.Objects['note_edit'].Objects['controls'].Arrays['parts'].Objects[0].Integers['activity_bias'] := 1;
       end;
       LStatus := EnqueueStudioJob(ACatalog, LJob);
@@ -1019,7 +1019,7 @@ begin
       LModels[I] := LStatus.Objects['results'].Strings['model_sha256'];
       LAudio := OpenStudioInstrumentalAudio(ACatalog, LId, 6, LHash);
       try
-        Check(LAudio.Size = 288044, 'Both classification experiments keep the same declared PCM clock');
+        Check(LAudio.Size = Int64(StudioInstrumentalRate) * 3 * 4 + 44, 'Both classification experiments keep the same declared PCM clock');
         LHashes[I] := Sha256Stream(LAudio, LAudio.Size);
         Check(LHashes[I] = LHash, 'Actual generated WAV matches its published identity');
       finally
@@ -1157,29 +1157,29 @@ begin
       begin
         LSound.CutoffHz := LMeta.Objects['applied_sound'].Integers['cutoff_hz'];
         LSound.SustainPercent := LMeta.Objects['applied_sound'].Integers['sustain_percent'];
-        LZones[0].Voice := ApplyMusicalSound(LZones[0].Voice, LSound, 24000);
+        LZones[0].Voice := ApplyMusicalSound(LZones[0].Voice, LSound, StudioInstrumentalRate);
       end;
       LInstruments[I] := TInstrument.Create(LZones);
       LBindings[I].Instrument := LInstruments[I];
       LBindings[I].Bus := I;
       LBindings[I].MaximumTones := 128;
-      LSettings := DefaultPercussionSettings(TPercussionKind(I), 24000);
+      LSettings := DefaultPercussionSettings(TPercussionKind(I), StudioInstrumentalRate);
       LSettings.Gain := LMeta.Arrays['percussion'].Objects[I].Floats['gain'];
       LSettings.Pan := LMeta.Arrays['percussion'].Objects[I].Floats['pan'];
       LSettings.GateSeconds := LMeta.Arrays['percussion'].Objects[I].Floats['gate_seconds'];
       LSettings.ReleaseSeconds := LMeta.Arrays['percussion'].Objects[I].Floats['release_seconds'];
       LSettings.ToneHz := LMeta.Arrays['percussion'].Objects[I].Floats['tone_hz'];
       LSettings.CutoffHz := LMeta.Arrays['percussion'].Objects[I].Floats['cutoff_hz'];
-      LDrums[I] := TPercussionInstrument.Create(24000, LSettings);
+      LDrums[I] := TPercussionInstrument.Create(StudioInstrumentalRate, LSettings);
       LBindings[I + 3].Instrument := LDrums[I].Instrument;
       LBindings[I + 3].Bus := I + 3;
       LBindings[I + 3].MaximumTones := 1;
-      LBindings[I + 3].GateFrames := SampleFramesFromSeconds(LSettings.GateSeconds, 24000);
+      LBindings[I + 3].GateFrames := SampleFramesFromSeconds(LSettings.GateSeconds, StudioInstrumentalRate);
     end;
     LOptions := DefaultInstrumentStreamOptions(AResult.Objects['decisions'].Int64s['music_frames']);
     LOptions.TailFrames := AResult.Objects['output_resources'].Int64s['tail_frames'];
     LOptions.Seed := LMeta.Int64s['seed'];
-    LOutput := TStudioInstrumentalOutput.Create(ACatalog, AJobId + '-replay', 24000,
+    LOutput := TStudioInstrumentalOutput.Create(ACatalog, AJobId + '-replay', StudioInstrumentalRate,
       AResult.Objects['output_resources'].Int64s['frame_count'],
       LMeta.Objects['settings'].Arrays['levels'], LOptions.Seed);
     LReplay := TMusicDecisionReplay.Create(LFile, LBindings, LOutput.Graph, LOptions);
@@ -1282,8 +1282,8 @@ begin
     Check(RunStudioWorker(ACatalog, 'tail-parent-song', ALibrary), 'Actual longer-tail song completes');
     LSaved := SaveStudioStyle(ACatalog, LName);
     LRightId := LSaved.Strings['id'];
-    Check((LSaved.Integers['sample_rate'] = 24000) and
-      (LSaved.Int64s['tail_frames'] = 48000), 'Named style loses its actual performed tail');
+    Check((LSaved.Integers['sample_rate'] = StudioInstrumentalRate) and
+      (LSaved.Int64s['tail_frames'] = Int64(StudioInstrumentalRate) * 2), 'Named style loses its actual performed tail');
     FreeAndNil(LWrite);
     for I := 0 to 1 do
     begin
@@ -1301,8 +1301,8 @@ begin
       try
         LPrepared := PrepareStudioJob(ACatalog, LWrite);
         LExpected := TJSONObject(LPrepared.Objects['output_resources'].Clone);
-        Check((LExpected.Int64s['tail_frames'] = 48000) and
-          (LExpected.Int64s['frame_count'] = 96000),
+        Check((LExpected.Int64s['tail_frames'] = Int64(StudioInstrumentalRate) * 2) and
+          (LExpected.Int64s['frame_count'] = Int64(StudioInstrumentalRate) * 4),
           'Metadata-only blend/reuse estimate loses a selected part tail with a shorter master');
       finally LModelGuard.Free end;
       FreeAndNil(LPrepared);
@@ -1321,7 +1321,7 @@ begin
       LName.Strings['job_id'] := LWrite.Strings['job_id'];
       FreeAndNil(LSaved);
       LSaved := SaveStudioStyle(ACatalog, LName);
-      Check(LSaved.Int64s['tail_frames'] = 48000, 'Saved blend flattens its tail to master settings');
+      Check(LSaved.Int64s['tail_frames'] = Int64(StudioInstrumentalRate) * 2, 'Saved blend flattens its tail to master settings');
       LLeftId := LSaved.Strings['id'];
       FreeAndNil(LState);
       FreeAndNil(LExpected);
@@ -1862,15 +1862,15 @@ begin
             (LResult.Objects['limits'].Integers['worker_seconds'] = MaximumStudioSessionSeconds),
             'Playlist preflight declares actual source learning and its durable runtime budget');
           Check((LResult.Objects['output_resources'].Integers['retained_outputs'] = 7) and
-            (LResult.Objects['output_resources'].Int64s['music_frames'] = 48000),
+            (LResult.Objects['output_resources'].Int64s['music_frames'] = Int64(StudioInstrumentalRate) * 2),
             'Preflight counts mix and six stems on the native output clock');
         finally LResult.Free end;
         LJob.Int64s['duration_ms'] := 86400000;
         LResult := PrepareStudioJob(LCatalog, LJob);
         try
-          Check((LResult.Objects['output_resources'].Int64s['frame_count'] = 2073624000) and
-            (LResult.Objects['output_resources'].Int64s['wav_bytes_each'] = 8294496080) and
-            (LResult.Objects['output_resources'].Int64s['audio_bytes'] = 8294496080) and LResult.Objects['output_resources'].Booleans['master_only'] and (LResult.Objects['output_resources'].Integers['retained_outputs'] = 1),
+          Check((LResult.Objects['output_resources'].Int64s['frame_count'] = Int64(86401) * StudioInstrumentalRate) and
+            (LResult.Objects['output_resources'].Int64s['wav_bytes_each'] = Int64(86401) * StudioInstrumentalRate * 4 + 80) and
+            (LResult.Objects['output_resources'].Int64s['audio_bytes'] = Int64(86401) * StudioInstrumentalRate * 4 + 80) and LResult.Objects['output_resources'].Booleans['master_only'] and (LResult.Objects['output_resources'].Integers['retained_outputs'] = 1),
             '24-hour admission uses wide RF64 bytes without allocating score or PCM');
         finally LResult.Free end;
         LJob.Int64s['duration_ms'] := 2000;

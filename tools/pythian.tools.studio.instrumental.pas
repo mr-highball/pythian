@@ -44,7 +44,8 @@ function RunStudioInstrumental(const ACatalogRoot, AJobId: String;
 implementation
 
 uses SysUtils, Math,
-  pythian.audio, pythian.instrument, pythian.instrument.recipe, pythian.percussion,
+  pythian.audio, pythian.time, pythian.instrument, pythian.instrument.recipe,
+  pythian.mix.recipe, pythian.percussion,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.wfc.production, pythian.wfc.phrase,
   pythian.music.pattern, pythian.music.sound, pythian.music.form, pythian.music.blend,
@@ -311,6 +312,43 @@ begin
   end;
 end;
 
+function UpgradeLegacyStyleToStudioRate(var AStyle: TSemanticStyle;
+  const AProgress: TWorkProgressCallback): Boolean;
+var
+  LDef: TSemanticStyleDefinition;
+  LRecipe: TSemanticInstrumentalRecipe;
+  LLegacyRate: Integer;
+  LUpgraded: TSemanticStyle;
+  LMinTail: Int64;
+begin
+  Result := False;
+  if AStyle = nil then Exit;
+  LDef := AStyle.CopyDefinition(AProgress);
+  if (not LDef.Instrumental.Enabled) or
+     (LDef.Instrumental.SampleRate = StudioInstrumentalRate) or
+     (not IsSupportedStudioInstrumentalRate(LDef.Instrumental.SampleRate)) then
+    Exit;
+  LLegacyRate := LDef.Instrumental.SampleRate;
+  LRecipe := LDef.Instrumental;
+  LRecipe.SampleRate := StudioInstrumentalRate;
+  LRecipe.Options.MusicFrames := ScaleStudioFrames(LRecipe.Options.MusicFrames,
+    LLegacyRate, StudioInstrumentalRate);
+  LRecipe.Options.TailFrames := ScaleStudioFrames(LRecipe.Options.TailFrames,
+    LLegacyRate, StudioInstrumentalRate);
+  LMinTail := SampleFramesFromSeconds(LRecipe.Mix.TailSeconds,
+    StudioInstrumentalRate, frCeiling);
+  if LRecipe.Options.TailFrames < LMinTail then
+    LRecipe.Options.TailFrames := LMinTail;
+  ValidateStemMixRecipe(LRecipe.Mix, StudioInstrumentalRate);
+  LRecipe.Origin := LRecipe.Origin + '; upgraded to ' +
+    IntToStr(StudioInstrumentalRate) + ' Hz Studio clock';
+  LUpgraded := TSemanticStyle.CreateInstrumentalVariant(AStyle, LRecipe,
+    nil, nil, AProgress);
+  AStyle.Free;
+  AStyle := LUpgraded;
+  Result := True;
+end;
+
 function RunSavedStyle(const ACatalogRoot, AJobId: String;
   const ARequest: TJSONObject; const ACheck: TStudioInstrumentalCheck;
   const AProgress: TWorkProgressCallback): TJSONObject;
@@ -355,6 +393,18 @@ begin
     begin
       LStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
         LSource.Strings['sha256'], AProgress), nil, nil, AProgress);
+      LBlendWork := TStyleBlendWork.Create;
+      LBlendWork.Check := ACheck;
+      LBlendWork.Callback := AProgress;
+      if UpgradeLegacyStyleToStudioRate(LStyle, LBlendWork.Observe) then
+      begin
+        LArchive := LStyle.Encode(LBlendWork.Observe);
+        RetainStudioStyleBytes(ACatalogRoot, LStyle.Identity, LArchive, LBlendWork.Observe);
+        LSource.Strings['sha256'] := LStyle.Identity;
+        LSource.Int64s['bytes'] := Length(LArchive);
+        LSource.Integers['sample_rate'] := StudioInstrumentalRate;
+        LArchive := nil;
+      end;
       LoadSavedStyleLearnedGraph(ACatalogRoot, LSource, LEnableProd, LLearnedStyle);
     end
     else
@@ -366,10 +416,12 @@ begin
       LLeftStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
         LSource.Arrays['parents'].Objects[0].Strings['sha256'], LBlendWork.Observe),
         nil, nil, LBlendWork.Observe);
+      UpgradeLegacyStyleToStudioRate(LLeftStyle, LBlendWork.Observe);
       ReportWork(LBlendWork.Observe, 'studio_style_open', wuItems, 1, 2);
       LRightStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
         LSource.Arrays['parents'].Objects[1].Strings['sha256'], LBlendWork.Observe),
         nil, nil, LBlendWork.Observe);
+      UpgradeLegacyStyleToStudioRate(LRightStyle, LBlendWork.Observe);
       ReportWork(LBlendWork.Observe, 'studio_style_open', wuItems, 2, 2);
       ReportWork(LBlendWork.Observe, 'studio_style_blend', wuItems, 0, 1);
       LBlendPlan := DecodeStudioBlend(ARequest.Find('style_blend'));
@@ -379,6 +431,7 @@ begin
       RetainStudioStyleBytes(ACatalogRoot, LStyle.Identity, LArchive, LBlendWork.Observe);
       LSource.Strings['sha256'] := LStyle.Identity;
       LSource.Int64s['bytes'] := Length(LArchive);
+      LSource.Integers['sample_rate'] := StudioInstrumentalRate;
       LArchive := nil;
       FreeAndNil(LLeftStyle);
       FreeAndNil(LRightStyle);
@@ -435,7 +488,8 @@ begin
       (LDefinition.Instrumental.SampleRate <> StudioInstrumentalRate) or
       (Length(LDefinition.Instrumental.Instruments) <> 3) or
       (Length(LDefinition.Instrumental.Percussion) <> 3) then
-      raise EAudio.Create('This saved style needs the Studio three-voice/three-drum layout at 24 kHz');
+      raise EAudio.Create('This saved style needs the Studio three-voice/three-drum layout at 48 kHz (or legacy 24 kHz)');
+    LSource.Int64s['tail_frames'] := LDefinition.Instrumental.Options.TailFrames;
     LSource.Integers['provider_count'] := Length(LDefinition.Providers);
     LSource.Integers['source_count'] := Length(LDefinition.Sources);
     LSource.Integers['contribution_count'] := Length(LDefinition.Runs);
@@ -693,12 +747,13 @@ begin
         ReportWork(AProgress, 'studio_style_open', wuItems, 0, 1);
         LPriorStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
           LBaseStyleSrc.Strings['sha256'], AProgress), nil, nil, AProgress);
+        UpgradeLegacyStyleToStudioRate(LPriorStyle, AProgress);
         LPriorDef := LPriorStyle.CopyDefinition(AProgress);
         if not LPriorDef.Instrumental.Enabled or
           (LPriorDef.Instrumental.SampleRate <> StudioInstrumentalRate) or
           (Length(LPriorDef.Instrumental.Instruments) <> 3) or
           (Length(LPriorDef.Instrumental.Percussion) <> 3) then
-          raise EAudio.Create('This saved style needs the Studio three-voice/three-drum layout at 24 kHz');
+          raise EAudio.Create('This saved style needs the Studio three-voice/three-drum layout at 48 kHz (or legacy 24 kHz)');
         ReportWork(AProgress, 'studio_style_open', wuItems, 1, 1);
         LoadSavedStyleLearnedGraph(ACatalogRoot, LBaseStyleSrc, LPriorProdEnabled, LPriorLearnedStyle);
         if LPriorLearnedStyle.Valid and LLearnedStyle.Valid then

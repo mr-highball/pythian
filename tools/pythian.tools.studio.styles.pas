@@ -144,15 +144,19 @@ procedure ValidateStyleClock(const ARecord: TJSONObject);
 var
   LRate: TJSONData;
   LTail: TJSONData;
+  LRateInt: Integer;
 begin
   LRate := ARecord.Find('sample_rate');
   LTail := ARecord.Find('tail_frames');
   Need((LRate <> nil) and (LTail <> nil) and
     (LRate.JSONType = jtNumber) and (LTail.JSONType = jtNumber),
     'Saved style needs its performed sample clock and sound tail');
-  Need((LRate.AsFloat = StudioInstrumentalRate) and
-    (LTail.AsFloat = LTail.AsInt64) and (LTail.AsInt64 >= 0) and
-    (LTail.AsInt64 <= Int64(86400) * StudioInstrumentalRate),
+  Need((LRate.AsFloat = LRate.AsInt64) and
+    IsSupportedStudioInstrumentalRate(LRate.AsInteger),
+    'Saved style sound clock is out of range');
+  LRateInt := LRate.AsInteger;
+  Need((LTail.AsFloat = LTail.AsInt64) and (LTail.AsInt64 >= 0) and
+    (LTail.AsInt64 <= Int64(86400) * LRateInt),
     'Saved style sound clock is out of range');
 end;
 

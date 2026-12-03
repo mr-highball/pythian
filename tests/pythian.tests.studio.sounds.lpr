@@ -42,20 +42,22 @@ begin
 end;
 
 procedure CheckRoundTrip;
+const
+  CRates: array[0..1] of Integer = (48000, 24000);
 var
   LRecipes: TInstrumentRecipes;
   LRecipe: TInstrumentRecipe;
   LJSON: TJSONObject;
+  LLegacyJSON: TJSONObject;
   LParsed: TJSONData;
   LBank: TRecipeInstrument;
   LDecodedBank: TRecipeInstrument;
   LA: TAudioClip;
   LB: TAudioClip;
-  I: Integer;
-  J: Integer;
-  K: Integer;
+  I, J, K, R, LRate: Integer;
 begin
   LRecipes := BuiltInInstrumentRecipes;
+  Check(Length(LRecipes) = 22, 'Expected all 22 built-in instrument recipes');
   for I := 0 to High(LRecipes) do
   begin
     LRecipe := CopyInstrumentRecipe(LRecipes[I]);
@@ -71,27 +73,61 @@ begin
       Check(CompareScalarText(LRecipe.Caption,
         FixtureText(['Sound ', ScalarText($E000), ScalarText($10000)]), 128) = 0,
         'Sound caption changed through the host code page');
-      LBank := TRecipeInstrument.Create(LRecipes[I], 24000);
-      LDecodedBank := nil;
+      for J := 0 to High(LRecipes[I].Zones) do
+      begin
+        Check(Abs(LRecipe.Zones[J].Voice.VelocityCutoffAmount -
+            LRecipes[I].Zones[J].Voice.VelocityCutoffAmount) <= 1e-12,
+          'VelocityCutoffAmount lost in Studio JSON round-trip: ' + String(LRecipes[I].Id));
+        Check(Abs(LRecipe.Zones[J].Voice.KeyTrackAmount -
+            LRecipes[I].Zones[J].Voice.KeyTrackAmount) <= 1e-12,
+          'KeyTrackAmount lost in Studio JSON round-trip: ' + String(LRecipes[I].Id));
+      end;
+      { Verify legacy 11-key and 13-key JSON voice objects (without expressive fields)
+        still decode cleanly with 0.0 defaults. }
+      LLegacyJSON := TJSONObject(LJSON.Clone);
       try
-        LDecodedBank := TRecipeInstrument.Create(LRecipe, 24000);
-        LA := RenderFrameTones(LBank.Instrument.PlanNote(69, 110, 24000, 0, 1200, 731), 24000);
-        LB := nil;
-        try
-          LB := RenderFrameTones(LDecodedBank.Instrument.PlanNote(69, 110, 24000, 0, 1200, 731), 24000);
-          Check(LA.FrameCount = LB.FrameCount, 'Saved recipe changed its release extent');
-          for J := 0 to LA.FrameCount - 1 do
-            for K := 0 to 1 do
-              if Abs(LA.SampleAt(J, K) - LB.SampleAt(J, K)) > 0.000001 then
-                raise Exception.Create('Saved recipe changed the performed samples');
-          Check(True, 'All saved recipe PCM matches');
-        finally
-          LA.Free;
-          LB.Free;
+        for J := 0 to LLegacyJSON.Arrays['zones'].Count - 1 do
+        begin
+          if LLegacyJSON.Arrays['zones'].Objects[J].Objects['voice'].Find('velocity_cutoff_amount') <> nil then
+            LLegacyJSON.Arrays['zones'].Objects[J].Objects['voice'].Delete('velocity_cutoff_amount');
+          if LLegacyJSON.Arrays['zones'].Objects[J].Objects['voice'].Find('key_track_amount') <> nil then
+            LLegacyJSON.Arrays['zones'].Objects[J].Objects['voice'].Delete('key_track_amount');
         end;
+        LRecipe := DecodeStudioInstrumentRecipe(LLegacyJSON);
+        for J := 0 to High(LRecipe.Zones) do
+          Check((LRecipe.Zones[J].Voice.VelocityCutoffAmount = 0) and
+            (LRecipe.Zones[J].Voice.KeyTrackAmount = 0),
+            'Legacy JSON voice did not default expressive fields to 0');
       finally
-        LBank.Free;
-        LDecodedBank.Free;
+        LLegacyJSON.Free;
+      end;
+      { Re-decode full v4 JSON and prove exact PCM parity at both 48000 and 24000 Hz. }
+      LRecipe := DecodeStudioInstrumentRecipe(LJSON);
+      for R := 0 to High(CRates) do
+      begin
+        LRate := CRates[R];
+        LBank := TRecipeInstrument.Create(LRecipes[I], LRate);
+        LDecodedBank := nil;
+        try
+          LDecodedBank := TRecipeInstrument.Create(LRecipe, LRate);
+          LA := RenderFrameTones(LBank.Instrument.PlanNote(69, 110, LRate, 0, LRate div 20, 731), LRate);
+          LB := nil;
+          try
+            LB := RenderFrameTones(LDecodedBank.Instrument.PlanNote(69, 110, LRate, 0, LRate div 20, 731), LRate);
+            Check(LA.FrameCount = LB.FrameCount, 'Saved recipe changed its release extent');
+            for J := 0 to LA.FrameCount - 1 do
+              for K := 0 to 1 do
+                if Abs(LA.SampleAt(J, K) - LB.SampleAt(J, K)) > 0.000001 then
+                  raise Exception.Create('Saved recipe changed the performed samples: ' + String(LRecipes[I].Id));
+            Check(True, 'All saved recipe PCM matches');
+          finally
+            LA.Free;
+            LB.Free;
+          end;
+        finally
+          LBank.Free;
+          LDecodedBank.Free;
+        end;
       end;
     finally
       LJSON.Free;
@@ -125,9 +161,9 @@ var
 begin
   LDesign := MakeDesign;
   try
-    LFirst := CanonicalStudioSoundDesign(LDesign, 24000);
+    LFirst := CanonicalStudioSoundDesign(LDesign, 48000);
     try
-      LSecond := CanonicalStudioSoundDesign(LFirst, 24000);
+      LSecond := CanonicalStudioSoundDesign(LFirst, 48000);
       try
         Check(WriteNativeJSON(LFirst, 262144) = WriteNativeJSON(LSecond, 262144),
           'Sound design canonicalization is unstable');
@@ -260,7 +296,7 @@ begin
     LDesign.Arrays['instruments'].Objects[2].Arrays['zones'].Objects[0].Objects['voice'].Arrays['envelope'].Floats[3] := 8;
     LDesign.Objects['mix'].Floats['tail_seconds'] := 0.05;
     LTail := SoundVariant(ARoot, 'release', LTimbre, LDesign);
-    Check(LTail.Objects['results'].Objects['output_resources'].Int64s['tail_frames'] = 192000,
+    Check(LTail.Objects['results'].Objects['output_resources'].Int64s['tail_frames'] = 384000,
       'Actual output admission truncated the declared note release');
     LStream := OpenStudioInstrumentalAudio(ARoot, 'release', 2, LHash);
     LReader := nil;
@@ -268,7 +304,7 @@ begin
       LReader := TWaveFrameReader.Create(LStream);
       Check(LReader.FrameCount = LTail.Objects['results'].Objects['output_resources'].Int64s['frame_count'],
         'Saved audio has a different resource clock');
-      LReader.SeekFrame(LTail.Objects['results'].Objects['decisions'].Int64s['music_frames'] + 24000);
+      LReader.SeekFrame(LTail.Objects['results'].Objects['decisions'].Int64s['music_frames'] + 48000);
       LSamples := LReader.ReadFrames(4096);
       LEnergy := 0;
       for I := 0 to High(LSamples) do

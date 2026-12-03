@@ -42,7 +42,7 @@ function StudioBlendSource(const ALeft, ARight, ABlend: TJSONObject): TJSONObjec
 
 implementation
 
-uses SysUtils, pythian.audio;
+uses SysUtils, pythian.audio, pythian.tools.studio.instrumental.config;
 
 procedure Need(const ACondition: Boolean; const AMessage: String);
 begin
@@ -126,11 +126,17 @@ function StudioBlendSource(const ALeft, ARight, ABlend: TJSONObject): TJSONObjec
 var
   LPlan: TMusicBlendPlan;
   LParents: array[0..1] of TJSONObject;
+  LLeftRate, LRightRate: Integer;
+  LLeftTail, LRightTail: Int64;
 begin
   LPlan := DecodeStudioBlend(ABlend);
   LParents[0] := ALeft;
   LParents[1] := ARight;
-  Need(ALeft.Integers['sample_rate'] = ARight.Integers['sample_rate'],
+  LLeftRate := ALeft.Integers['sample_rate'];
+  LRightRate := ARight.Integers['sample_rate'];
+  Need((LLeftRate = LRightRate) or
+    (IsSupportedStudioInstrumentalRate(LLeftRate) and
+     IsSupportedStudioInstrumentalRate(LRightRate)),
     'Blend parents need the same sound sample clock');
   Result := TJSONObject(LParents[LPlan.BaseParent].Clone);
   try
@@ -140,8 +146,18 @@ begin
     Result.Strings['name'] := ALeft.Strings['name'] + ' + ' + ARight.Strings['name'];
     Result.Strings['left_style_id'] := ALeft.Strings['id'];
     Result.Booleans['has_form'] := LParents[LPlan.FormParent].Booleans['has_form'];
-    Result.Int64s['tail_frames'] := MusicBlendSoundTailFrames(LPlan.BaseParent,
-      LPlan.MasterParent, LPlan.Parts, ALeft.Int64s['tail_frames'], ARight.Int64s['tail_frames']);
+    if IsSupportedStudioInstrumentalRate(LLeftRate) and
+       IsSupportedStudioInstrumentalRate(LRightRate) then
+    begin
+      LLeftTail := ScaleStudioFrames(ALeft.Int64s['tail_frames'], LLeftRate, StudioInstrumentalRate);
+      LRightTail := ScaleStudioFrames(ARight.Int64s['tail_frames'], LRightRate, StudioInstrumentalRate);
+      Result.Integers['sample_rate'] := StudioInstrumentalRate;
+      Result.Int64s['tail_frames'] := MusicBlendSoundTailFrames(LPlan.BaseParent,
+        LPlan.MasterParent, LPlan.Parts, LLeftTail, LRightTail);
+    end
+    else
+      Result.Int64s['tail_frames'] := MusicBlendSoundTailFrames(LPlan.BaseParent,
+        LPlan.MasterParent, LPlan.Parts, ALeft.Int64s['tail_frames'], ARight.Int64s['tail_frames']);
     Result.Add('blend', ABlend.Clone);
     Result.Add('parents', TJSONArray.Create([ALeft.Clone, ARight.Clone]));
   except

@@ -35,7 +35,7 @@ const
   StudioInstrumentalOutputCount = 7;
   StudioInstrumentalTailSeconds = 1;
   StudioInstrumentalOutputReserve: Int64 = 268435456;
-  StudioMasterOnlyThresholdFrames: Int64 = 14400000; { 10 min @ 24kHz }
+  StudioMasterOnlyThresholdFrames: Int64 = 28800000; { 10 min @ 48kHz }
   StudioInstrumentalStemBuses: array[0..5] of Integer = (6, 7, 8, 9, 10, 11);
 
 type
@@ -60,6 +60,8 @@ type
     FWindowStartBar: Int64;
     FDynamicProfile: TAcousticProfile;
     FFramesPerBar: Int64;
+    FBarStartFrames: array of Int64;
+    FBarCursor: Integer;
     FProcessedFrames: Int64;
     FKickEnv: Double;
     FSmoothCutoffScale: Double;
@@ -70,6 +72,7 @@ type
     FBasePadCutoffHz: Double;
     FBaseLeadCutoffHz: Double;
     FBypassFilterSweep: Boolean;
+    procedure AssignBarStartFrames(const ABarStartFrames: array of Int64);
   public
     constructor Create(const ACatalogRoot, AJobId: String; const ASampleRate: Integer;
       const AFrames: Int64; const ALevels: TJSONArray; const ASeed: Cardinal); overload;
@@ -78,9 +81,14 @@ type
       const AMix: TStemMixRecipe); overload;
     destructor Destroy; override;
     procedure ConfigureDynamicMix(const APlan: TProductionPlan;
-      const AProfile: TAcousticProfile; const AFramesPerBar: Int64);
+      const AProfile: TAcousticProfile; const AFramesPerBar: Int64); overload;
+    procedure ConfigureDynamicMix(const APlan: TProductionPlan;
+      const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
+      const ABarStartFrames: array of Int64); overload;
     procedure UpdateDynamicMixPlan(const APlan: TProductionPlan;
-      const AWindowStartBar: Int64);
+      const AWindowStartBar: Int64); overload;
+    procedure UpdateDynamicMixPlan(const APlan: TProductionPlan;
+      const AWindowStartBar: Int64; const ABarStartFrames: array of Int64); overload;
     procedure Append(const AMaster: TAudioSamples; const AStems: TBusSampleBlocks);
     procedure FlushMaster;
     function MasterStagePath: String;
@@ -98,13 +106,14 @@ function StudioInstrumentalOutputEstimate(const ADurationMs: Int64;
 { Exact musical clocks, including section lengths at fractional BPM, reuse the
   same resource accounting without rounding through milliseconds. }
 function StudioInstrumentalOutputEstimateFrames(const AMusicFrames: Int64;
-  const ATailFrames: Int64 = -1): TJSONObject;
+  const ATailFrames: Int64 = -1; const ASampleRate: Integer = 0): TJSONObject;
 { Native host volume check, before learning/rendering. Does not reserve space
   against other writers; later I/O failures remain normal terminal job errors. }
 procedure AdmitStudioInstrumentalOutput(const ACatalogRoot: String;
   const ADurationMs: Int64; const ATailFrames: Int64 = -1);
 procedure AdmitStudioInstrumentalOutputFrames(const ACatalogRoot: String;
-  const AMusicFrames: Int64; const ATailFrames: Int64 = -1);
+  const AMusicFrames: Int64; const ATailFrames: Int64 = -1;
+  const ASampleRate: Integer = 0);
 
 implementation
 
@@ -126,29 +135,32 @@ begin
 end;
 
 function StudioInstrumentalOutputEstimateFrames(const AMusicFrames: Int64;
-  const ATailFrames: Int64): TJSONObject;
+  const ATailFrames: Int64; const ASampleRate: Integer): TJSONObject;
 var
-  LFrames, LBytes, LTailFrames: Int64;
-  LOutCount: Integer;
+  LFrames, LBytes, LTailFrames, LThreshold: Int64;
+  LOutCount, LRate: Integer;
 begin
+  LRate := ASampleRate;
+  if LRate <= 0 then LRate := StudioInstrumentalRate;
   if (AMusicFrames < 1) or
-    (AMusicFrames > Int64(86400) * StudioInstrumentalRate) then
+    (AMusicFrames > Int64(86400) * LRate) then
     raise EAudio.Create('Musical clock must span 1 frame to 24 hours');
   LTailFrames := ATailFrames;
   if LTailFrames = -1 then
   begin
-    LTailFrames := Int64(StudioInstrumentalTailSeconds) * StudioInstrumentalRate;
+    LTailFrames := Int64(StudioInstrumentalTailSeconds) * LRate;
   end;
-  if (LTailFrames < 0) or (LTailFrames > Int64(86400) * StudioInstrumentalRate) then
+  if (LTailFrames < 0) or (LTailFrames > Int64(86400) * LRate) then
   begin
     raise EAudio.Create('Effect tail must be 0 to 24 hours');
   end;
   LFrames := AMusicFrames + LTailFrames;
-  LBytes := WavePcm16ByteCount(StudioInstrumentalRate, 2, LFrames);
-  if AMusicFrames > StudioMasterOnlyThresholdFrames then LOutCount := 1
+  LBytes := WavePcm16ByteCount(LRate, 2, LFrames);
+  LThreshold := Int64(600) * Int64(LRate);
+  if AMusicFrames > LThreshold then LOutCount := 1
   else LOutCount := StudioInstrumentalOutputCount;
   Result := TJSONObject.Create;
-  Result.Add('sample_rate', StudioInstrumentalRate);
+  Result.Add('sample_rate', LRate);
   Result.Add('channels', 2);
   Result.Add('bits_per_sample', 16);
   Result.Add('music_frames', AMusicFrames);
@@ -175,14 +187,15 @@ begin
   LEstimate := StudioInstrumentalOutputEstimate(ADurationMs, ATailFrames);
   try
     AdmitStudioInstrumentalOutputFrames(ACatalogRoot, LEstimate.Int64s['music_frames'],
-      LEstimate.Int64s['tail_frames']);
+      LEstimate.Int64s['tail_frames'], LEstimate.Integers['sample_rate']);
   finally
     LEstimate.Free;
   end;
 end;
 
 procedure AdmitStudioInstrumentalOutputFrames(const ACatalogRoot: String;
-  const AMusicFrames: Int64; const ATailFrames: Int64);
+  const AMusicFrames: Int64; const ATailFrames: Int64;
+  const ASampleRate: Integer);
 var
   LEstimate: TJSONObject;
   LRoot: String;
@@ -194,7 +207,7 @@ var
   LInfo: TStatfs;
   {$ENDIF}
 begin
-  LEstimate := StudioInstrumentalOutputEstimateFrames(AMusicFrames, ATailFrames);
+  LEstimate := StudioInstrumentalOutputEstimateFrames(AMusicFrames, ATailFrames, ASampleRate);
   try
     EnsureListeningAssetStorage(ACatalogRoot);
     LRoot := ListeningAssetDirectory(ACatalogRoot);
@@ -235,9 +248,11 @@ begin
     raise EAudio.Create('Instrumental output requires six part levels');
   FSeed := ASeed;
   FSampleRate := ASampleRate;
-  FMasterOnly := AFrames > (StudioMasterOnlyThresholdFrames + Int64(ASampleRate) * 15);
+  FMasterOnly := AFrames > (Int64(600) * Int64(ASampleRate) + Int64(ASampleRate) * 15);
   FMasterFramesWritten := 0;
   FWindowStartBar := 0;
+  FBarStartFrames := nil;
+  FBarCursor := 0;
   FDynamicEnabled := False;
   LRecipe := CopyStemMixRecipe(AMix);
   if Length(LRecipe.Parts) <> 6 then
@@ -248,6 +263,11 @@ begin
   begin
     LRecipe.Parts[I].Gain := LRecipe.Parts[I].Gain * ALevels.Integers[I] / 100;
   end;
+  { When a real mastering chain is active, let the master bus limiter's -1.0 dB
+    ceiling own true peak output rather than attenuating another -3.1 dB after it.
+    Dry/bypassed legacy oscillator mixes retain the historical 0.7 master gain. }
+  if (not LRecipe.BypassEffects) and (Length(LRecipe.MasterEffects) > 0) then
+    LRecipe.MasterGain := 1.0;
   FGraph := CreateStemMixGraph(LRecipe, ASampleRate);
   FRecipe := CopyStemMixRecipe(LRecipe);
   for I := 0 to 6 do
@@ -272,14 +292,40 @@ begin
     FAssets[6].FlushOutput;
 end;
 
+procedure TStudioInstrumentalOutput.AssignBarStartFrames(
+  const ABarStartFrames: array of Int64);
+var
+  I, LCount: Integer;
+begin
+  FBarStartFrames := nil;
+  FBarCursor := 0;
+  if Length(ABarStartFrames) = 0 then Exit;
+  LCount := 1;
+  for I := 1 to High(ABarStartFrames) do
+  begin
+    if ABarStartFrames[I] <= ABarStartFrames[I - 1] then Break;
+    Inc(LCount);
+  end;
+  SetLength(FBarStartFrames, LCount);
+  for I := 0 to LCount - 1 do
+    FBarStartFrames[I] := ABarStartFrames[I];
+end;
+
 procedure TStudioInstrumentalOutput.UpdateDynamicMixPlan(const APlan: TProductionPlan;
   const AWindowStartBar: Int64);
+begin
+  UpdateDynamicMixPlan(APlan, AWindowStartBar, []);
+end;
+
+procedure TStudioInstrumentalOutput.UpdateDynamicMixPlan(const APlan: TProductionPlan;
+  const AWindowStartBar: Int64; const ABarStartFrames: array of Int64);
 begin
   if not FDynamicEnabled then Exit;
   if APlan.Enabled and APlan.Solved and (Length(APlan.Bars) > 0) then
   begin
     FDynamicPlan := CopyProductionPlan(APlan);
     FWindowStartBar := AWindowStartBar;
+    AssignBarStartFrames(ABarStartFrames);
   end;
 end;
 
@@ -304,12 +350,20 @@ end;
 procedure TStudioInstrumentalOutput.ConfigureDynamicMix(const APlan: TProductionPlan;
   const AProfile: TAcousticProfile; const AFramesPerBar: Int64);
 begin
+  ConfigureDynamicMix(APlan, AProfile, AFramesPerBar, []);
+end;
+
+procedure TStudioInstrumentalOutput.ConfigureDynamicMix(const APlan: TProductionPlan;
+  const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
+  const ABarStartFrames: array of Int64);
+begin
   FDynamicEnabled := APlan.Enabled and APlan.Solved and
     (Length(APlan.Bars) > 0) and (AFramesPerBar > 0) and (FSampleRate >= 8000);
   if not FDynamicEnabled then Exit;
   FDynamicPlan := CopyProductionPlan(APlan);
   FDynamicProfile := AProfile;
   FFramesPerBar := AFramesPerBar;
+  AssignBarStartFrames(ABarStartFrames);
   FProcessedFrames := 0;
   FKickEnv := 0.0;
   FSmoothCutoffScale := Max(0.45, Min(1.60, FDynamicPlan.Bars[0].FilterCutoffScale));
@@ -347,25 +401,25 @@ begin
         kick-bass pocket and wide warm upper headroom. }
       FSidechainBassDepth := 0.08;
       FSidechainPadDepth := 0.05;
-      FBasePadCutoffHz := 6800.0 + AProfile.Brightness01 * 3200.0;
-      FBaseLeadCutoffHz := 7600.0 + AProfile.Brightness01 * 3200.0;
+      FBasePadCutoffHz := 7600.0 + AProfile.Brightness01 * 4400.0;
+      FBaseLeadCutoffHz := 8800.0 + AProfile.Brightness01 * 4400.0;
     end
     else
     begin
       { Electronic / Synth & Ambient / Wash: preserve lush macro-arc filter
-        sweeps and rhythmic kick sidechain pumping. }
-      FSidechainBassDepth := 0.16 + 0.18 * AProfile.SubWeight01;
-      FSidechainPadDepth := 0.18 + 0.26 * Max(AProfile.SpaceTail01, AProfile.SubWeight01);
-      FBasePadCutoffHz := 2200.0 + AProfile.Brightness01 * 3800.0;
-      FBaseLeadCutoffHz := 3400.0 + AProfile.Brightness01 * 4800.0;
+        sweeps and rhythmic kick sidechain pumping without crushing upper air. }
+      FSidechainBassDepth := 0.16 + 0.16 * AProfile.SubWeight01;
+      FSidechainPadDepth := 0.16 + 0.22 * Max(AProfile.SpaceTail01, AProfile.SubWeight01);
+      FBasePadCutoffHz := 4200.0 + AProfile.Brightness01 * 4800.0;
+      FBaseLeadCutoffHz := 5600.0 + AProfile.Brightness01 * 5600.0;
     end;
   end
   else
   begin
-    FSidechainBassDepth := 0.18;
-    FSidechainPadDepth := 0.24;
-    FBasePadCutoffHz := 3400.0;
-    FBaseLeadCutoffHz := 5200.0;
+    FSidechainBassDepth := 0.16;
+    FSidechainPadDepth := 0.20;
+    FBasePadCutoffHz := 5200.0;
+    FBaseLeadCutoffHz := 7200.0;
   end;
 end;
 
@@ -373,6 +427,7 @@ procedure TStudioInstrumentalOutput.Append(const AMaster: TAudioSamples;
   const AStems: TBusSampleBlocks);
 var
   I, F, LFrameCount, LBarIdx: Integer;
+  LAbsFrame: Int64;
   LMaster: TAudioSamples;
   LStems: TBusSampleBlocks;
   LAtkAlpha, LRelAlpha, LCutAlpha: Double;
@@ -423,7 +478,16 @@ begin
 
     for F := 0 to LFrameCount - 1 do
     begin
-      LBarIdx := Min(High(FDynamicPlan.Bars), Max(0, Integer(((FProcessedFrames + F) div FFramesPerBar) - FWindowStartBar)));
+      LAbsFrame := FProcessedFrames + F;
+      if Length(FBarStartFrames) > 0 then
+      begin
+        while (FBarCursor + 1 < Length(FBarStartFrames)) and
+          (LAbsFrame >= FBarStartFrames[FBarCursor + 1]) do
+          Inc(FBarCursor);
+        LBarIdx := Min(High(FDynamicPlan.Bars), Max(0, FBarCursor));
+      end
+      else
+        LBarIdx := Min(High(FDynamicPlan.Bars), Max(0, Integer((LAbsFrame div FFramesPerBar) - FWindowStartBar)));
       LTargetScale := Max(0.45, Min(1.60, FDynamicPlan.Bars[LBarIdx].FilterCutoffScale));
       FSmoothCutoffScale := FSmoothCutoffScale + LCutAlpha * (LTargetScale - FSmoothCutoffScale);
 
@@ -438,8 +502,8 @@ begin
       LPadGain := 1.0 - FSidechainPadDepth * LDuck;
 
       { Smooth macro-arc low-pass coefficients (Harmony & Lead) }
-      LPadCutHz := Max(420.0, Min(FSampleRate * 0.44, FBasePadCutoffHz * FSmoothCutoffScale));
-      LLeadCutHz := Max(900.0, Min(FSampleRate * 0.45, FBaseLeadCutoffHz * FSmoothCutoffScale));
+      LPadCutHz := Max(1200.0, Min(FSampleRate * 0.44, FBasePadCutoffHz * FSmoothCutoffScale));
+      LLeadCutHz := Max(1800.0, Min(FSampleRate * 0.45, FBaseLeadCutoffHz * FSmoothCutoffScale));
       LaPad := 1.0 - Exp(-2.0 * Pi * LPadCutHz / FSampleRate);
       LaLead := 1.0 - Exp(-2.0 * Pi * LLeadCutHz / FSampleRate);
 

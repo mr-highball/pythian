@@ -460,10 +460,12 @@ begin
       LProdJson.Add('bars', LBarsArr);
       LMeta.Add('production_graph', LProdJson);
 
-      { Activate macro-arc dynamic filter sweeps + kick sidechain ducking on the stem mix }
+      { Activate macro-arc dynamic filter sweeps + kick sidechain ducking on the stem mix,
+        locked sample-accurately to the stream's exact variable-tempo bar downbeats. }
       LFramesPerBar := (Int64(LOptions.TempoMicroseconds) * Int64(StudioInstrumentalRate) * 4) div 1000000;
       if LFramesPerBar < 1024 then LFramesPerBar := StudioInstrumentalRate * 2;
-      LOutput.ConfigureDynamicMix(LProdPlan, AMaterial.AcousticProfile, LFramesPerBar);
+      LOutput.ConfigureDynamicMix(LProdPlan, AMaterial.AcousticProfile, LFramesPerBar,
+        LStream.CopyBarStartFrames);
     end;
     LPhrasePlan := LStream.CopyPhrasePlan;
     if LPhrasePlan.Enabled then
@@ -522,7 +524,8 @@ begin
       begin
         LLastChapter := LStream.CurrentChapterIndex;
         LHotPlan := LStream.CopyProductionPlan;
-        LOutput.UpdateDynamicMixPlan(LHotPlan, LStream.ChapterStartBar);
+        LOutput.UpdateDynamicMixPlan(LHotPlan, LStream.ChapterStartBar,
+          LStream.CopyBarStartFrames);
       end;
       LOutput.Append(LMaster, LStems);
       { Periodically flush master WAV & write streaming checkpoint (~every 2s of audio)

@@ -78,6 +78,7 @@ var
   LHasSound: Boolean;
   LNoteEdit: Boolean;
   LNotesChanged: Boolean;
+  LReplayRate: Integer;
   I: Integer;
 begin
   Result := nil;
@@ -122,11 +123,17 @@ begin
     Need((LMeta.Strings['model_sha256'] = LParentResult.Strings['model_sha256']) and
       (LMeta.Objects['decisions'].AsJSON = LParentResult.Objects['decisions'].AsJSON),
       'Saved model or notes differ from the previous track');
+    { Saved decision journals store exact per-cell FrameCount at the parent job's
+      sample rate. Replay and edit at the parent's recorded clock (48 kHz for new
+      jobs, 24 kHz for legacy jobs) so tempo and pitch stay 1:1 exact. }
+    LReplayRate := LParentResult.Arrays['outputs'].Objects[0].Integers['sample_rate'];
+    Need(IsSupportedStudioInstrumentalRate(LReplayRate),
+      'Saved track sample clock is unsupported');
     LSettings := StudioFollowupSoundSettings(LParentResult.Objects['settings'],
-      ARequest, StudioInstrumentalRate);
-    AdmitStudioInstrumentalOutput(ACatalogRoot, ARequest.Int64s['duration_ms'],
-      StudioSoundTailFrames(LSettings, StudioInstrumentalRate));
+      ARequest, LReplayRate);
     LDecisions := LParentResult.Objects['decisions'];
+    AdmitStudioInstrumentalOutputFrames(ACatalogRoot, LDecisions.Int64s['music_frames'],
+      StudioSoundTailFrames(LSettings, LReplayRate), LReplayRate);
     LFile := OpenStudioDecisionJournal(ACatalogRoot, LDecisions, AProgress);
     ReportWork(AProgress, 'instrumental_plan_begin', wuItems, 0, 1);
     if LNoteEdit then
@@ -170,7 +177,7 @@ begin
         LSettings.Arrays['instruments'].Strings[I], LSound,
         LHasSound and ((LMeta.Objects['applied_sound'].Find('part') = nil) or
           (LMeta.Objects['applied_sound'].Integers['part'] < 0) or
-          (LMeta.Objects['applied_sound'].Integers['part'] = I)), StudioInstrumentalRate,
+          (LMeta.Objects['applied_sound'].Integers['part'] = I)), LReplayRate,
         LSettings, I);
       LBindings[I].Instrument := LInstruments[I].Instrument;
       LRecipeJSON := EncodeStudioInstrumentRecipe(LInstruments[I].CopyRecipe);
@@ -187,25 +194,25 @@ begin
       LBindings[I].Bus := LMeta.Arrays['roles'].Objects[I].Integers['output_bus'];
       LBindings[I].MaximumTones := 128;
       LRow := LMeta.Arrays['percussion'].Objects[I];
-      LDrumSettings := DecodeStudioPercussionSettings(LRow, StudioInstrumentalRate);
-      LDrums[I] := TPercussionInstrument.Create(StudioInstrumentalRate, LDrumSettings);
+      LDrumSettings := DecodeStudioPercussionSettings(LRow, LReplayRate);
+      LDrums[I] := TPercussionInstrument.Create(LReplayRate, LDrumSettings);
       LBindings[I + 3].Instrument := LDrums[I].Instrument;
       LBindings[I + 3].Bus := LRow.Integers['output_bus'];
       LBindings[I + 3].MaximumTones := 1;
       LBindings[I + 3].GateFrames :=
-        SampleFramesFromSeconds(LDrumSettings.GateSeconds, StudioInstrumentalRate);
+        SampleFramesFromSeconds(LDrumSettings.GateSeconds, LReplayRate);
     end;
     LOptions := DefaultInstrumentStreamOptions(LDecisions.Int64s['music_frames']);
     LResources := StudioInstrumentalOutputEstimateFrames(LOptions.MusicFrames,
-      StudioSoundTailFrames(LSettings, StudioInstrumentalRate));
+      StudioSoundTailFrames(LSettings, LReplayRate), LReplayRate);
     LOptions.TailFrames := LResources.Int64s['tail_frames'];
     LOptions.Seed := LMeta.Int64s['seed'];
     LOptions.VoiceLimit := LMeta.Integers['voice_limit'];
     LOptions.WorkLimit := LMeta.Integers['work_limit'];
     LOutput := TStudioInstrumentalOutput.Create(ACatalogRoot, AJobId,
-      StudioInstrumentalRate, LResources.Int64s['frame_count'],
+      LReplayRate, LResources.Int64s['frame_count'],
       LSettings.Arrays['levels'], LOptions.Seed,
-      StudioSoundMix(LSettings, StudioInstrumentalRate));
+      StudioSoundMix(LSettings, LReplayRate));
     LReplay := TMusicDecisionReplay.Create(LFile, LBindings, LOutput.Graph, LOptions);
     ReportWork(AProgress, 'instrumental_render', wuFrames, 0,
       LResources.Int64s['frame_count']);
