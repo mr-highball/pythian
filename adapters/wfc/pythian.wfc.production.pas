@@ -965,6 +965,126 @@ var
         LPass2[LX] := LPinFeel[LX];
   end;
 
+  procedure SmoothUnpinnedArcAndTextureIslands;
+  var
+    LPassIdx, LX, LPeakCount, LLeftRun, LRightRun, LK: Integer;
+    LLeftOk, LRightOk, LChanged: Boolean;
+    function TexCompatibleWithArc(const ATex, AArc: String): Boolean;
+    begin
+      Result := True;
+      if AArc = 'arc_drop' then
+      begin
+        if (ATex = 'tex_arp16_up') or (ATex = 'tex_arp16_updown') or
+           (ATex = 'tex_eighth_drive') or (ATex = 'tex_octave_pump') or
+           (ATex = 'tex_gated_pulse') then
+          Exit(False);
+      end;
+    end;
+    function TexRunLength(const AIdx: Integer): Integer;
+    var
+      LJ: Integer;
+    begin
+      Result := 1;
+      LJ := AIdx - 1;
+      while (LJ >= 0) and (LPass1[LJ] = LPass1[AIdx]) do
+      begin
+        Inc(Result);
+        Dec(LJ);
+      end;
+      LJ := AIdx + 1;
+      while (LJ < LBars) and (LPass1[LJ] = LPass1[AIdx]) do
+      begin
+        Inc(Result);
+        Inc(LJ);
+      end;
+    end;
+  begin
+    if (not LSolved) or (LBars < 3) then Exit;
+
+    { Step 1: Smooth isolated 1-bar unpinned non-milestone arc islands
+      (preserve intro, drop, resolve, pinned bars, and at least one peak). }
+    LPeakCount := 0;
+    for LX := 0 to LBars - 1 do
+      if LPass0[LX] = 'arc_peak' then Inc(LPeakCount);
+    for LX := 1 to LBars - 2 do
+    begin
+      if LPinArc[LX] <> '' then Continue;
+      if (LPass0[LX] = 'arc_drop') or (LPass0[LX] = 'arc_intro') or
+         (LPass0[LX] = 'arc_resolve') then
+        Continue;
+      if (LPass0[LX - 1] = LPass0[LX + 1]) and (LPass0[LX] <> LPass0[LX - 1]) then
+      begin
+        if (LPass0[LX] = 'arc_peak') and (LPeakCount <= 1) then Continue;
+        if LPass0[LX] = 'arc_peak' then Dec(LPeakCount);
+        if LPass0[LX - 1] = 'arc_peak' then Inc(LPeakCount);
+        LPass0[LX] := LPass0[LX - 1];
+      end;
+    end;
+
+    { Step 2: Eliminate isolated 1-bar unpinned texture flips (both A-B-A sandwiches,
+      A-B-C heterogeneous singletons, and edge singletons) without blocking on
+      Pass 0 arc equality while preserving cross-pass arc_drop safety and pins. }
+    for LPassIdx := 0 to 2 do
+    begin
+      LChanged := False;
+      for LX := 1 to LBars - 2 do
+      begin
+        if LPinTex[LX] <> '' then Continue;
+        if (LPass1[LX - 1] = LPass1[LX + 1]) and (LPass1[LX] <> LPass1[LX - 1]) then
+        begin
+          if TexCompatibleWithArc(LPass1[LX - 1], LPass0[LX]) then
+          begin
+            LPass1[LX] := LPass1[LX - 1];
+            LChanged := True;
+          end;
+        end
+        else if (LPass1[LX] <> LPass1[LX - 1]) and (LPass1[LX] <> LPass1[LX + 1]) then
+        begin
+          LLeftOk := TexCompatibleWithArc(LPass1[LX - 1], LPass0[LX]);
+          LRightOk := TexCompatibleWithArc(LPass1[LX + 1], LPass0[LX]);
+          if LLeftOk and LRightOk then
+          begin
+            LLeftRun := TexRunLength(LX - 1);
+            LRightRun := TexRunLength(LX + 1);
+            if LRightRun > LLeftRun then
+              LPass1[LX] := LPass1[LX + 1]
+            else if LLeftRun > LRightRun then
+              LPass1[LX] := LPass1[LX - 1]
+            else if (LPass0[LX] = LPass0[LX + 1]) and (LPass0[LX] <> LPass0[LX - 1]) then
+              LPass1[LX] := LPass1[LX + 1]
+            else
+              LPass1[LX] := LPass1[LX - 1];
+            LChanged := True;
+          end
+          else if LLeftOk then
+          begin
+            LPass1[LX] := LPass1[LX - 1];
+            LChanged := True;
+          end
+          else if LRightOk then
+          begin
+            LPass1[LX] := LPass1[LX + 1];
+            LChanged := True;
+          end;
+        end;
+      end;
+      if (LPinTex[0] = '') and (LPass1[0] <> LPass1[1]) and
+         TexCompatibleWithArc(LPass1[1], LPass0[0]) then
+      begin
+        LPass1[0] := LPass1[1];
+        LChanged := True;
+      end;
+      LK := LBars - 1;
+      if (LPinTex[LK] = '') and (LPass1[LK] <> LPass1[LK - 1]) and
+         TexCompatibleWithArc(LPass1[LK - 1], LPass0[LK]) then
+      begin
+        LPass1[LK] := LPass1[LK - 1];
+        LChanged := True;
+      end;
+      if not LChanged then Break;
+    end;
+  end;
+
   function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones, ARelaxRules: Boolean): TGraph;
   var
     G: TGraph;
@@ -1562,18 +1682,10 @@ begin
     end;
   end;
 
-  { Smooth isolated single-bar unpinned texture islands (e.g. a stray 1-bar
-    chime sandwiched between matching neighboring textures on the same macro arc). }
+  { Smooth isolated single-bar unpinned arc & texture islands while preserving
+    cross-pass arc_drop safety and explicit operator bar pins. }
   if LSolved and (LBars >= 3) then
-  begin
-    for X := 1 to LBars - 2 do
-    begin
-      if LPinTex[X] <> '' then Continue;
-      if (LPass1[X - 1] = LPass1[X + 1]) and (LPass1[X] <> LPass1[X - 1]) and
-         ((LPass0[X] = LPass0[X - 1]) or (LPass0[X] = LPass0[X + 1])) then
-        LPass1[X] := LPass1[X - 1];
-    end;
-  end;
+    SmoothUnpinnedArcAndTextureIslands;
 
   { Lock unpinned tempo feels into coherent 4-bar musical sections (eliminating
     drunk 1-bar tempo whiplash and mid-song ritards) while preserving exact pins. }

@@ -531,8 +531,9 @@ begin
     ADrums[1].Settings.Character := pcLiveRock;
     ADrums[1].Settings.ToneHz := 188.0 + AProfile.Brightness01 * 38.0;
     ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4,
-      2200.0 + AProfile.Brightness01 * 2400.0);
-    ADrums[1].Settings.ReleaseSeconds := 0.045 + AProfile.SpaceTail01 * 0.045;
+      3600.0 + AProfile.Brightness01 * 3800.0);
+    ADrums[1].Settings.GateSeconds := 0.16 + AProfile.SpaceTail01 * 0.08;
+    ADrums[1].Settings.ReleaseSeconds := 0.16 + AProfile.SpaceTail01 * 0.14;
     ADrums[2].Settings.Character := pcLiveRock;
     ADrums[2].Settings.GateSeconds := 0.34 + AProfile.CymbalWash01 * 0.22;
     ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4,
@@ -584,9 +585,10 @@ var
   LPhraseOpts: TPhraseGraphOptions;
   LSimClock: TIncrementalTempoClock;
   LSimFrames, LPrevFrames, LStepFrames, LPrevStepFrames, LRemFrames, LSimCells: Int64;
-  LSimPass, LPlayedLastBar, LPlayedBars: Integer;
-  LOrigHadFinalRitard, LLastBarFeelPinned: Boolean;
-  LOrigRitDelta: Double;
+  LStubCells, LTargetCells, LCheckFrames, LCheckLastStep, LCheckIdx: Int64;
+  LSimPass, LPlayedLastBar, LPlayedBars, LBisectIter: Integer;
+  LOrigHadFinalRitard, LLastBarFeelPinned, LPrevBarFeelPinned, LSnapOk: Boolean;
+  LOrigRitDelta, LLoScale, LHiScale, LMidScale, LSavedEndScale, LSavedPrevEnd, LSavedStartScale: Double;
 begin
   inherited Create;
   FOwnedHarmony := APrebuiltHarmony;
@@ -797,6 +799,134 @@ begin
               if (LRemFrames > 0) and (LRemFrames < (LStepFrames * 45) div 100) and
                  (LRemFrames < LPrevStepFrames) then
                 Dec(LSimCells);
+            end;
+            { Whole-bar ending alignment: if variable tempo leaves a tiny 1..3 cell
+              trailing stub bar (e.g. 129 = 16*8 + 1), absorb it cleanly into the
+              preceding full 8-cell closing bar by smoothly easing the final ritard
+              so total_cells lands on an exact bar boundary with zero tempo cliff. }
+            LStubCells := LSimCells mod 8;
+            if (LSimCells > 8) and (LStubCells >= 1) and (LStubCells <= 3) then
+            begin
+              LTargetCells := LSimCells - LStubCells;
+              LPlayedLastBar := Integer((LTargetCells - 1) div 8);
+              LPlayedBars := LPlayedLastBar + 1;
+              LLastBarFeelPinned := False;
+              LPrevBarFeelPinned := False;
+              for LIndex := 0 to High(FOptions.ProductionPins) do
+              begin
+                if (FOptions.ProductionPins[LIndex].BarIndex = LPlayedLastBar) and
+                   (FOptions.ProductionPins[LIndex].FeelToken <> '') then
+                  LLastBarFeelPinned := True;
+                if (FOptions.ProductionPins[LIndex].BarIndex = LPlayedLastBar - 1) and
+                   (FOptions.ProductionPins[LIndex].FeelToken <> '') then
+                  LPrevBarFeelPinned := True;
+              end;
+              if (not LLastBarFeelPinned) and (LPlayedLastBar >= 1) and
+                 (LPlayedBars <= FProductionPlan.BarCount) then
+              begin
+                if LPlayedBars < FProductionPlan.BarCount then
+                begin
+                  SetLength(FProductionPlan.Bars, LPlayedBars);
+                  FProductionPlan.BarCount := LPlayedBars;
+                end;
+                LSavedStartScale := FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart;
+                LSavedEndScale := FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd;
+                LSavedPrevEnd := FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd;
+                FProductionPlan.Bars[LPlayedLastBar].Feel := pfkRitard;
+                FProductionPlan.Bars[LPlayedLastBar].FeelToken := ProductionFeelToken(pfkRitard);
+                FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart :=
+                  FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd;
+                LHiScale := FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart;
+                LLoScale := 0.56;
+                if LLoScale > LHiScale then LLoScale := LHiScale;
+                { Check if slowing the final closing bar reaches MusicFrames }
+                FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LLoScale;
+                LSimClock.Reset;
+                LCheckFrames := 0;
+                LCheckLastStep := 0;
+                LCheckIdx := 0;
+                while LCheckIdx < LTargetCells do
+                begin
+                  LCheckLastStep := LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LCheckIdx));
+                  Inc(LCheckFrames, LCheckLastStep);
+                  Inc(LCheckIdx);
+                end;
+                { If a 3-cell stub exceeds single-bar ritard reach, gently ease the
+                  penultimate bar's end scale together with the final bar's start scale
+                  (preserving 0.0000 boundary continuity). }
+                if (LCheckFrames < AOptions.MusicFrames) and
+                   (AOptions.MusicFrames - LCheckFrames >= LCheckLastStep) and
+                   (LPlayedLastBar >= 2) and (not LPrevBarFeelPinned) then
+                begin
+                  LMidScale := Max(0.64, Min(LSavedPrevEnd, LSavedPrevEnd - 0.14));
+                  FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd := LMidScale;
+                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart := LMidScale;
+                  LHiScale := LMidScale;
+                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LLoScale;
+                  LSimClock.Reset;
+                  LCheckFrames := 0;
+                  LCheckLastStep := 0;
+                  LCheckIdx := 0;
+                  while LCheckIdx < LTargetCells do
+                  begin
+                    LCheckLastStep := LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LCheckIdx));
+                    Inc(LCheckFrames, LCheckLastStep);
+                    Inc(LCheckIdx);
+                  end;
+                end;
+                LSnapOk := (LCheckFrames >= AOptions.MusicFrames) or
+                  ((LCheckLastStep > 0) and (AOptions.MusicFrames - LCheckFrames < LCheckLastStep));
+                if LSnapOk then
+                begin
+                  if LCheckFrames >= AOptions.MusicFrames then
+                  begin
+                    for LBisectIter := 0 to 23 do
+                    begin
+                      LMidScale := 0.5 * (LLoScale + LHiScale);
+                      FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LMidScale;
+                      LSimClock.Reset;
+                      LCheckFrames := 0;
+                      LCheckLastStep := 0;
+                      LCheckIdx := 0;
+                      while LCheckIdx < LTargetCells do
+                      begin
+                        LCheckLastStep := LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LCheckIdx));
+                        Inc(LCheckFrames, LCheckLastStep);
+                        Inc(LCheckIdx);
+                      end;
+                      if LCheckFrames > AOptions.MusicFrames then
+                        LLoScale := LMidScale
+                      else
+                        LHiScale := LMidScale;
+                    end;
+                    { Pick LHiScale so simulated frames <= MusicFrames with tiny positive
+                      residual absorbed cleanly on the final step (preserving monotonic ritard). }
+                    FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LHiScale;
+                    LSimClock.Reset;
+                    LCheckFrames := 0;
+                    LCheckLastStep := 0;
+                    LCheckIdx := 0;
+                    while LCheckIdx < LTargetCells do
+                    begin
+                      LCheckLastStep := LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LCheckIdx));
+                      Inc(LCheckFrames, LCheckLastStep);
+                      Inc(LCheckIdx);
+                    end;
+                    if (LCheckLastStep > 0) and (AOptions.MusicFrames - LCheckFrames >= LCheckLastStep) then
+                      FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LLoScale;
+                  end;
+                  FTotalCells := LTargetCells;
+                  RebuildProductionPlanSummaries;
+                  LProvider := FProductionPlan.BarCount;
+                  Break;
+                end
+                else
+                begin
+                  FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd := LSavedPrevEnd;
+                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart := LSavedStartScale;
+                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LSavedEndScale;
+                end;
+              end;
             end;
             FTotalCells := Max(Int64(1), LSimCells);
             LPlayedLastBar := Max(0, Integer((FTotalCells - 1) div 8));

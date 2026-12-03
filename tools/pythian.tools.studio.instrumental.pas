@@ -313,13 +313,19 @@ begin
 end;
 
 function UpgradeLegacyStyleToStudioRate(var AStyle: TSemanticStyle;
+  const AProfile: TAcousticProfile; const AStyleHint: String;
   const AProgress: TWorkProgressCallback): Boolean;
 var
   LDef: TSemanticStyleDefinition;
   LRecipe: TSemanticInstrumentalRecipe;
-  LLegacyRate: Integer;
+  LLegacyRate, I: Integer;
   LUpgraded: TSemanticStyle;
   LMinTail: Int64;
+  LDesign: TJSONObject;
+  LPropI0, LPropI1, LPropI2, LPropReason: String;
+  LPropLv: array[0..5] of Integer;
+  LReleaseSec, LMaxReleaseSec: Double;
+  Z: Integer;
 begin
   Result := False;
   if AStyle = nil then Exit;
@@ -335,6 +341,59 @@ begin
     LLegacyRate, StudioInstrumentalRate);
   LRecipe.Options.TailFrames := ScaleStudioFrames(LRecipe.Options.TailFrames,
     LLegacyRate, StudioInstrumentalRate);
+  { When upgrading a legacy 24 kHz saved style to the 48 kHz studio engine,
+    refresh built-in instrument recipes, adaptive FX rack, calibrated part levels
+    and adaptive percussion so existing saved styles immediately benefit from
+    48 kHz stereo staging and open cutoffs. Dry oscillator styles (returns nil)
+    and fresh 48 kHz saved styles remain verbatim. }
+  if Length(LRecipe.Instruments) = 3 then
+  begin
+    LDesign := StudioAdaptiveSoundDesign(AStyleHint, AProfile,
+      LRecipe.Options.TempoMicroseconds,
+      String(LRecipe.Instruments[0].Id),
+      String(LRecipe.Instruments[1].Id),
+      String(LRecipe.Instruments[2].Id),
+      StudioInstrumentalRate);
+    if LDesign <> nil then
+    begin
+      try
+        for I := 0 to 2 do
+          LRecipe.Instruments[I] := DecodeStudioInstrumentRecipe(
+            LDesign.Arrays['instruments'].Objects[I]);
+        LRecipe.Mix := DecodeStudioMixRecipe(LDesign.Objects['mix'], StudioInstrumentalRate);
+        StudioProposeInstrumentsFromAcoustics(AProfile, AStyleHint,
+          LPropI0, LPropI1, LPropI2,
+          LPropLv[0], LPropLv[1], LPropLv[2], LPropLv[3], LPropLv[4], LPropLv[5],
+          LPropReason);
+        for I := 0 to 5 do
+        begin
+          if (I < Length(LDef.Instrumental.Mix.Parts)) and
+             (LDef.Instrumental.Mix.Parts[I].Gain <= 0.001) then
+            LRecipe.Mix.Parts[I].Gain := 0.0
+          else
+            LRecipe.Mix.Parts[I].Gain := LRecipe.Mix.Parts[I].Gain * (LPropLv[I] / 100.0);
+        end;
+        if (Length(LRecipe.Percussion) = 3) and AProfile.Valid then
+          ApplyAdaptivePercussionProfile(LRecipe.Percussion, AProfile,
+            StudioInstrumentalRate,
+            String(LRecipe.Instruments[1].Id),
+            String(LRecipe.Instruments[2].Id));
+        LMaxReleaseSec := LRecipe.Mix.TailSeconds;
+        for I := 0 to 2 do
+          for Z := 0 to High(LRecipe.Instruments[I].Zones) do
+          begin
+            LReleaseSec := LRecipe.Instruments[I].Zones[Z].Voice.Envelope.ReleaseSeconds;
+            if LReleaseSec > LMaxReleaseSec then
+              LMaxReleaseSec := LReleaseSec;
+          end;
+        LMinTail := SampleFramesFromSeconds(LMaxReleaseSec, StudioInstrumentalRate, frCeiling);
+        if LRecipe.Options.TailFrames < LMinTail then
+          LRecipe.Options.TailFrames := LMinTail;
+      finally
+        LDesign.Free;
+      end;
+    end;
+  end;
   LMinTail := SampleFramesFromSeconds(LRecipe.Mix.TailSeconds,
     StudioInstrumentalRate, frCeiling);
   if LRecipe.Options.TailFrames < LMinTail then
@@ -393,10 +452,12 @@ begin
     begin
       LStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
         LSource.Strings['sha256'], AProgress), nil, nil, AProgress);
+      LoadSavedStyleLearnedGraph(ACatalogRoot, LSource, LEnableProd, LLearnedStyle);
       LBlendWork := TStyleBlendWork.Create;
       LBlendWork.Check := ACheck;
       LBlendWork.Callback := AProgress;
-      if UpgradeLegacyStyleToStudioRate(LStyle, LBlendWork.Observe) then
+      if UpgradeLegacyStyleToStudioRate(LStyle, LLearnedStyle.Profile,
+           LSource.Get('name', ''), LBlendWork.Observe) then
       begin
         LArchive := LStyle.Encode(LBlendWork.Observe);
         RetainStudioStyleBytes(ACatalogRoot, LStyle.Identity, LArchive, LBlendWork.Observe);
@@ -405,23 +466,28 @@ begin
         LSource.Integers['sample_rate'] := StudioInstrumentalRate;
         LArchive := nil;
       end;
-      LoadSavedStyleLearnedGraph(ACatalogRoot, LSource, LEnableProd, LLearnedStyle);
     end
     else
     begin
       LBlendWork := TStyleBlendWork.Create;
       LBlendWork.Check := ACheck;
       LBlendWork.Callback := AProgress;
+      LoadSavedStyleLearnedGraph(ACatalogRoot, LSource.Arrays['parents'].Objects[0],
+        LLeftProd, LLeftGraph);
+      LoadSavedStyleLearnedGraph(ACatalogRoot, LSource.Arrays['parents'].Objects[1],
+        LRightProd, LRightGraph);
       ReportWork(LBlendWork.Observe, 'studio_style_open', wuItems, 0, 2);
       LLeftStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
         LSource.Arrays['parents'].Objects[0].Strings['sha256'], LBlendWork.Observe),
         nil, nil, LBlendWork.Observe);
-      UpgradeLegacyStyleToStudioRate(LLeftStyle, LBlendWork.Observe);
+      UpgradeLegacyStyleToStudioRate(LLeftStyle, LLeftGraph.Profile,
+        LSource.Arrays['parents'].Objects[0].Get('name', ''), LBlendWork.Observe);
       ReportWork(LBlendWork.Observe, 'studio_style_open', wuItems, 1, 2);
       LRightStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
         LSource.Arrays['parents'].Objects[1].Strings['sha256'], LBlendWork.Observe),
         nil, nil, LBlendWork.Observe);
-      UpgradeLegacyStyleToStudioRate(LRightStyle, LBlendWork.Observe);
+      UpgradeLegacyStyleToStudioRate(LRightStyle, LRightGraph.Profile,
+        LSource.Arrays['parents'].Objects[1].Get('name', ''), LBlendWork.Observe);
       ReportWork(LBlendWork.Observe, 'studio_style_open', wuItems, 2, 2);
       ReportWork(LBlendWork.Observe, 'studio_style_blend', wuItems, 0, 1);
       LBlendPlan := DecodeStudioBlend(ARequest.Find('style_blend'));
@@ -435,10 +501,6 @@ begin
       LArchive := nil;
       FreeAndNil(LLeftStyle);
       FreeAndNil(LRightStyle);
-      LoadSavedStyleLearnedGraph(ACatalogRoot, LSource.Arrays['parents'].Objects[0],
-        LLeftProd, LLeftGraph);
-      LoadSavedStyleLearnedGraph(ACatalogRoot, LSource.Arrays['parents'].Objects[1],
-        LRightProd, LRightGraph);
       LEnableProd := LLeftProd or LRightProd;
       LLeftW := 0.0;
       LRightW := 0.0;
@@ -745,9 +807,13 @@ begin
         LWeightPrior := LBaseStyleWeightPct / 100.0;
         LWeightClip := 1.0 - LWeightPrior;
         ReportWork(AProgress, 'studio_style_open', wuItems, 0, 1);
+        LoadSavedStyleLearnedGraph(ACatalogRoot, LBaseStyleSrc, LPriorProdEnabled, LPriorLearnedStyle);
         LPriorStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
           LBaseStyleSrc.Strings['sha256'], AProgress), nil, nil, AProgress);
-        UpgradeLegacyStyleToStudioRate(LPriorStyle, AProgress);
+        if LPriorLearnedStyle.Profile.Valid then
+          UpgradeLegacyStyleToStudioRate(LPriorStyle, LPriorLearnedStyle.Profile, LBaseStyleName, AProgress)
+        else
+          UpgradeLegacyStyleToStudioRate(LPriorStyle, LAcousticProfile, LBaseStyleName, AProgress);
         LPriorDef := LPriorStyle.CopyDefinition(AProgress);
         if not LPriorDef.Instrumental.Enabled or
           (LPriorDef.Instrumental.SampleRate <> StudioInstrumentalRate) or
@@ -755,7 +821,6 @@ begin
           (Length(LPriorDef.Instrumental.Percussion) <> 3) then
           raise EAudio.Create('This saved style needs the Studio three-voice/three-drum layout at 48 kHz (or legacy 24 kHz)');
         ReportWork(AProgress, 'studio_style_open', wuItems, 1, 1);
-        LoadSavedStyleLearnedGraph(ACatalogRoot, LBaseStyleSrc, LPriorProdEnabled, LPriorLearnedStyle);
         if LPriorLearnedStyle.Valid and LLearnedStyle.Valid then
           LLearnedStyle := BlendStyleGraphs([LPriorLearnedStyle, LLearnedStyle],
             [LWeightPrior, LWeightClip], True)

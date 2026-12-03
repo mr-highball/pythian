@@ -267,7 +267,10 @@ begin
     ceiling own true peak output rather than attenuating another -3.1 dB after it.
     Dry/bypassed legacy oscillator mixes retain the historical 0.7 master gain. }
   if (not LRecipe.BypassEffects) and (Length(LRecipe.MasterEffects) > 0) then
+  begin
     LRecipe.MasterGain := 1.0;
+    LRecipe.StemGain := 1.0;
+  end;
   FGraph := CreateStemMixGraph(LRecipe, ASampleRate);
   FRecipe := CopyStemMixRecipe(LRecipe);
   for I := 0 to 6 do
