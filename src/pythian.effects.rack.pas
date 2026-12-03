@@ -133,12 +133,14 @@ var
   LFilter: TBiquadSettings;
   LCompressor: TCompressorSettings;
   LDelay: TModulatedDelaySettings;
-  LReverb: TReverbSettings;
+  LReverb: TFdnReverbSettings;
   LLfo: TAutomationCurve;
+  LLfoRight: TAutomationCurve;
   LLeft: TAutomationCurve;
   LRight: TAutomationCurve;
   LPeriod: Int64;
   LBase: Double;
+  LRightBase: Double;
   LDepth: Double;
 
   function Value(const AKey: String): Double;
@@ -208,38 +210,42 @@ begin
       end;
     ceReverb:
       begin
-        LReverb := DefaultReverbSettings(ASampleRate);
+        LReverb := DefaultFdnReverbSettings(ASampleRate);
         LReverb.DecaySeconds := Value('decay_seconds');
         LReverb.Damping := Value('damping');
         LReverb.Diffusion := Value('diffusion');
         LReverb.Width := Value('width');
         LReverb.WetGain := Value('mix');
         LReverb.DryGain := 1 - LReverb.WetGain;
-        Result := TReverbEffect.Create(ASampleRate, LReverb);
+        Result := TFdnReverbEffect.Create(ASampleRate, LReverb);
       end;
     ceDrive:
       Result := TDriveEffect.Create(ASampleRate, Value('drive_db'),
         Value('tone_hz'), Value('mix'));
     ceChorus:
       begin
-        LBase := 14.0 * ASampleRate / 1000;
         LDepth := Value('depth_ms') * ASampleRate / 1000;
+        LBase := Max(11.5 * ASampleRate / 1000, LDepth + 1.0);
+        LRightBase := Max(16.2 * ASampleRate / 1000, LDepth + 1.0);
         LPeriod := Max(16, Round(ASampleRate / Value('rate_hz')));
-        LDelay.MaximumDelayFrames := Ceil(LBase + LDepth + 2.0 * ASampleRate / 1000) + 4;
-        LDelay.Feedback := 0.14;
+        LDelay.MaximumDelayFrames := Ceil(Max(LBase, LRightBase) + LDepth) + 4;
+        LDelay.Feedback := 0.08;
         LDelay.WetGain := Value('mix');
         LDelay.DryGain := 1 - LDelay.WetGain;
         LLfo := nil;
+        LLfoRight := nil;
         LLeft := nil;
         LRight := nil;
         try
-          LLfo := TAutomationCurve.CreateLfo(LPeriod, alsSine);
+          LLfo := TAutomationCurve.CreateLfo(LPeriod, alsSine, 0);
+          LLfoRight := TAutomationCurve.CreateLfo(LPeriod, alsSine, LPeriod div 4);
           LLeft := TAutomationCurve.CreateAffine(LLfo, LDepth, LBase);
-          LRight := TAutomationCurve.CreateAffine(LLfo, -LDepth, LBase + 2.0 * ASampleRate / 1000);
+          LRight := TAutomationCurve.CreateAffine(LLfoRight, LDepth, LRightBase);
           Result := TModulatedDelayEffect.Create(ASampleRate, LDelay, LLeft, LRight);
         finally
           LRight.Free;
           LLeft.Free;
+          LLfoRight.Free;
           LLfo.Free;
         end;
       end;

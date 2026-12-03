@@ -31,6 +31,7 @@ interface
 uses
   pythian.audio,
   pythian.biquad,
+  pythian.delay,
   pythian.dynamics;
 
 const
@@ -112,14 +113,23 @@ type
     function FrameCost: Integer; override;
   end;
 
-  { Warm analog tanh saturation with post-saturation low-pass tone shaping,
-    auto output level compensation, and dry/wet mix. }
+  { 2x oversampled warm asymmetric tube saturation with DC blocking, post-saturation
+    low-pass tone shaping, auto output level compensation, and dry/wet mix. }
   TDriveEffect = class(TAudioEffect)
   private
     FDriveGain: Double;
     FOutputTrim: Double;
+    FBiasOffset: Double;
     FMix: Double;
     FToneCoeff: Double;
+    FDcPole: Double;
+    FDcGain: Double;
+    FPrevLeft: Double;
+    FPrevRight: Double;
+    FDcPrevInL: Double;
+    FDcPrevInR: Double;
+    FDcStateL: Double;
+    FDcStateR: Double;
     FStateLeft: Double;
     FStateRight: Double;
   public
@@ -131,24 +141,48 @@ type
   end;
 
   { Pure-Pascal guitar amplifier & 4x12 speaker cabinet model:
-    Pre-clip tightening HPF + midrange push -> 2x oversampled asymmetric triode/fuzz
-    cascaded clipping -> 4-pole (24 dB/oct) speaker cabinet rolloff + cabinet thump
-    and cone presence bite. }
+    Pre-clip tightening HPF + midrange push -> 4x oversampled (Catmull-Rom cubic
+    interpolation + 4th-order Butterworth anti-aliasing decimation) asymmetric
+    triode/fuzz cascaded clipping -> Celestion V30/Greenback 4x12 multi-band EQ
+    stack + dual-mic subtle stereo dimension. }
   TAmpCabEffect = class(TAudioEffect)
   private
     FPreHpf: TBiquadFilter;
     FPreMid: TBiquadFilter;
     FCabLow: TBiquadFilter;
+    FCabScoop: TBiquadFilter;
     FCabPres: TBiquadFilter;
+    FCabFizz: TBiquadFilter;
     FCabLp1: TBiquadFilter;
     FCabLp2: TBiquadFilter;
+    FMicL: TBiquadFilter;
+    FMicR: TBiquadFilter;
+    FMicDelayR: TFractionalDelayLine;
+    FMicDelayFrames: Double;
     FDriveGain: Double;
     FFuzz: Double;
+    FStage1Bias: Double;
+    FStage1BiasOffset: Double;
     FOutTrim: Double;
-    FPrevInL, FPrevInR: Double;
-    FStageLpL, FStageLpR: Double;
     FStageCoeff: Double;
+    FHistL0, FHistL1, FHistL2: Double;
+    FHistR0, FHistR1, FHistR2: Double;
+    FStageLpL, FStageLpR: Double;
+    FDecim1: TBiquadCoefficients;
+    FDecim2: TBiquadCoefficients;
+    FDecim1StateL, FDecim1StateR: TBiquadState;
+    FDecim2StateL, FDecim2StateR: TBiquadState;
+    FDcPole: Double;
+    FDcGain: Double;
+    FDcPrevInL, FDcPrevInR: Double;
+    FDcStateL, FDcStateR: Double;
+    FMicSidePole: Double;
+    FMicSideGain: Double;
+    FMicSidePrevIn: Double;
+    FMicSideState: Double;
     function ClipChannel(const X: Double; var AStageLp: Double): Double; inline;
+    function DecimateStep(const X: Double;
+      var AState1, AState2: TBiquadState): Double; inline;
   public
     constructor Create(const ASampleRate: Integer;
       const ADriveDb, AFuzz, ACabHz, APresence: Double);
@@ -375,10 +409,14 @@ begin
   Result := (LExp - 1.0) / (LExp + 1.0);
 end;
 
+const
+  CDriveAsymBias = 0.12;
+
 constructor TDriveEffect.Create(const ASampleRate: Integer;
   const ADriveDb, AToneHz, AMix: Double);
 var
   LClampedHz: Double;
+  LDcHz: Double;
 begin
   inherited Create(ASampleRate);
   RequireFinite(ADriveDb, 'Drive dB');
@@ -388,15 +426,26 @@ begin
     (AToneHz >= ASampleRate * 0.5) or (AMix < 0) or (AMix > 1) then
     raise EAudio.Create('Drive parameters outside bounds');
   FDriveGain := Power(10.0, ADriveDb / 20.0);
-  FOutputTrim := 1.0 / Max(1.0, Sqrt(FDriveGain));
+  FOutputTrim := 1.0 / Max(1.0, Power(FDriveGain, 0.38));
+  FBiasOffset := SoftSatTanh(CDriveAsymBias);
   FMix := AMix;
   LClampedHz := Min(AToneHz, ASampleRate * 0.45);
   FToneCoeff := 1.0 - Exp(-2.0 * Pi * LClampedHz / ASampleRate);
+  { Gentle 10 Hz one-pole DC blocker strips asymmetric saturation DC shift }
+  LDcHz := Min(10.0, ASampleRate * 0.05);
+  FDcPole := Exp(-2.0 * Pi * LDcHz / ASampleRate);
+  FDcGain := 0.5 * (1.0 + FDcPole);
   Reset;
 end;
 
 procedure TDriveEffect.Reset;
 begin
+  FPrevLeft := 0;
+  FPrevRight := 0;
+  FDcPrevInL := 0;
+  FDcPrevInR := 0;
+  FDcStateL := 0;
+  FDcStateR := 0;
   FStateLeft := 0;
   FStateRight := 0;
 end;
@@ -404,14 +453,41 @@ end;
 procedure TDriveEffect.Process(const ALeft, ARight: Double;
   out AOutputLeft, AOutputRight: Double);
 var
+  LMidL, LMidR: Double;
+  LOs1L, LOs2L, LOs1R, LOs2R: Double;
   LWetL, LWetR: Double;
+  LDcL, LDcR: Double;
 begin
   RequireFinite(ALeft, 'Drive input');
   RequireFinite(ARight, 'Drive input');
-  LWetL := SoftSatTanh(ALeft * FDriveGain) * FOutputTrim;
-  LWetR := SoftSatTanh(ARight * FDriveGain) * FOutputTrim;
-  FStateLeft := FStateLeft + FToneCoeff * (LWetL - FStateLeft);
-  FStateRight := FStateRight + FToneCoeff * (LWetR - FStateRight);
+  if (Abs(ALeft) > MaximumDynamicsMagnitude) or (Abs(ARight) > MaximumDynamicsMagnitude) then
+    raise EAudio.Create('Drive input exceeds magnitude bound');
+
+  { 2x oversampled warm asymmetric tube saturation (linear midpoint + averaged decimation) }
+  LMidL := 0.5 * (FPrevLeft + ALeft);
+  LMidR := 0.5 * (FPrevRight + ARight);
+  FPrevLeft := ALeft;
+  FPrevRight := ARight;
+
+  LOs1L := SoftSatTanh(LMidL * FDriveGain + CDriveAsymBias) - FBiasOffset;
+  LOs2L := SoftSatTanh(ALeft * FDriveGain + CDriveAsymBias) - FBiasOffset;
+  LOs1R := SoftSatTanh(LMidR * FDriveGain + CDriveAsymBias) - FBiasOffset;
+  LOs2R := SoftSatTanh(ARight * FDriveGain + CDriveAsymBias) - FBiasOffset;
+
+  LWetL := 0.5 * (LOs1L + LOs2L) * FOutputTrim;
+  LWetR := 0.5 * (LOs1R + LOs2R) * FOutputTrim;
+
+  LDcL := FDcGain * (LWetL - FDcPrevInL) + FDcPole * FDcStateL;
+  LDcR := FDcGain * (LWetR - FDcPrevInR) + FDcPole * FDcStateR;
+  FDcPrevInL := LWetL;
+  FDcPrevInR := LWetR;
+  if Abs(LDcL) < 1e-24 then LDcL := 0;
+  if Abs(LDcR) < 1e-24 then LDcR := 0;
+  FDcStateL := LDcL;
+  FDcStateR := LDcR;
+
+  FStateLeft := FStateLeft + FToneCoeff * (LDcL - FStateLeft);
+  FStateRight := FStateRight + FToneCoeff * (LDcR - FStateRight);
   if Abs(FStateLeft) < 1e-24 then FStateLeft := 0;
   if Abs(FStateRight) < 1e-24 then FStateRight := 0;
   AOutputLeft := ALeft * (1.0 - FMix) + FStateLeft * FMix;
@@ -420,14 +496,14 @@ end;
 
 function TDriveEffect.FrameCost: Integer;
 begin
-  Result := 4;
+  Result := 6;
 end;
 
 constructor TAmpCabEffect.Create(const ASampleRate: Integer;
   const ADriveDb, AFuzz, ACabHz, APresence: Double);
 var
   LS: TBiquadSettings;
-  LMaxHz, LClampedCab: Double;
+  LMaxHz, LClampedCab, LDcHz: Double;
 begin
   inherited Create(ASampleRate);
   RequireFinite(ADriveDb, 'AmpCab drive dB');
@@ -440,44 +516,85 @@ begin
     raise EAudio.Create('AmpCab parameters outside bounds');
   FDriveGain := Power(10.0, ADriveDb / 20.0);
   FFuzz := AFuzz;
-  FOutTrim := 0.56 / Max(1.0, Power(FDriveGain, 0.42));
+  FStage1Bias := 0.16 + 0.14 * FFuzz;
+  FStage1BiasOffset := SoftSatTanh(FStage1Bias);
+  FOutTrim := 0.65 / Max(1.0, Power(FDriveGain, 0.24));
   LMaxHz := ASampleRate * 0.44;
   LClampedCab := Min(ACabHz, LMaxHz);
-  FStageCoeff := 1.0 - Exp(-2.0 * Pi * Min(4600.0, LMaxHz) / (ASampleRate * 2.0));
+  FStageCoeff := 1.0 - Exp(-2.0 * Pi * Min(7200.0, LMaxHz) / (ASampleRate * 4.0));
+
+  { 4th-order Butterworth anti-aliasing decimation filter at 0.42 * SampleRate
+    (normalized to 4x rate -> fc / Fs4 = 0.105, identical across all sample rates). }
+  LS := DefaultBiquadSettings;
+  LS.Kind := bkLowPass;
+  LS.FrequencyHz := 4200.0;
+  LS.Q := 0.5411961001461970;
+  FDecim1 := DesignBiquad(40000, LS);
+  LS.Q := 1.3065629648763766;
+  FDecim2 := DesignBiquad(40000, LS);
+
+  { Gentle post-clip DC blocker (20 Hz) prevents asymmetric bias DC shift }
+  LDcHz := Min(20.0, ASampleRate * 0.05);
+  FDcPole := Exp(-2.0 * Pi * LDcHz / ASampleRate);
+  FDcGain := 0.5 * (1.0 + FDcPole);
+
+  { 420 Hz one-pole HPF on the 0.55 ms dual-mic side reflection keeps bass dead-center }
+  FMicDelayFrames := Max(1.0, 0.55 * ASampleRate / 1000.0);
+  FMicSidePole := Exp(-2.0 * Pi * Min(420.0, LMaxHz) / ASampleRate);
+  FMicSideGain := 0.5 * (1.0 + FMicSidePole);
 
   try
     { 1. Tighten sub-bass flub before distortion so power chords chunk cleanly }
     LS := DefaultBiquadSettings;
     LS.Kind := bkHighPass;
-    LS.FrequencyHz := Min(92.0, LMaxHz);
+    LS.FrequencyHz := Min(95.0, LMaxHz);
     LS.Q := 0.72;
     FPreHpf := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 2. Pre-clip woody lower-mid push (Orange / Marshall tube growl, zero nasal honk) }
+    { 2. Pre-clip warm mid push (680 Hz, +2.0..+3.5 dB) }
     LS := DefaultBiquadSettings;
     LS.Kind := bkPeak;
-    LS.FrequencyHz := Min(580.0, LMaxHz);
+    LS.FrequencyHz := Min(680.0, LMaxHz);
     LS.Q := 0.85;
-    LS.GainDb := 1.8 + 2.2 * (ADriveDb / 36.0);
+    LS.GainDb := 2.0 + 1.5 * (ADriveDb / 36.0);
     FPreMid := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 3. 4x12 Cabinet resonant low chest thump }
+    { 3. Tight 4x12 cabinet chest resonance (115 Hz, Q=1.1, +2.5..+3.8 dB) }
     LS := DefaultBiquadSettings;
     LS.Kind := bkPeak;
-    LS.FrequencyHz := Min(128.0, LMaxHz);
-    LS.Q := 1.05;
-    LS.GainDb := 2.8 + 1.8 * AFuzz;
+    LS.FrequencyHz := Min(115.0, LMaxHz);
+    LS.Q := 1.10;
+    LS.GainDb := 2.5 + 1.3 * AFuzz;
     FCabLow := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 4. Celestion 4x12 speaker cone warm presence bark }
+    { 4. Lower-mid mud scoop (380 Hz, Q=0.95, -3.2..-4.2 dB) }
     LS := DefaultBiquadSettings;
     LS.Kind := bkPeak;
-    LS.FrequencyHz := Min(1550.0, LMaxHz);
-    LS.Q := 1.00;
-    LS.GainDb := -2.2 + 4.8 * APresence;
+    LS.FrequencyHz := Min(380.0, LMaxHz);
+    LS.Q := 0.95;
+    LS.GainDb := -3.2 - 1.0 * AFuzz;
+    FCabScoop := TBiquadFilter.Create(ASampleRate, LS, 2);
+
+    { 5. Celestion V30/Greenback upper-mid cone presence bark (2450 Hz, Q=1.05) }
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkPeak;
+    LS.FrequencyHz := Min(2450.0, LMaxHz);
+    LS.Q := 1.05;
+    LS.GainDb := -1.5 + 6.5 * APresence;
     FCabPres := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 5. Steep 24 dB/oct (dual 2-pole Butterworth) speaker cabinet rolloff }
+    { 6. Speaker fizz notch (4800 Hz, Q=2.2, -4.0 dB when SampleRate >= 24000) }
+    if ASampleRate >= 24000 then
+    begin
+      LS := DefaultBiquadSettings;
+      LS.Kind := bkPeak;
+      LS.FrequencyHz := Min(4800.0, LMaxHz);
+      LS.Q := 2.20;
+      LS.GainDb := -4.0;
+      FCabFizz := TBiquadFilter.Create(ASampleRate, LS, 2);
+    end;
+
+    { 7. Smooth 24 dB/oct dual-biquad speaker cabinet rolloff }
     LS := DefaultBiquadSettings;
     LS.Kind := bkLowPass;
     LS.FrequencyHz := LClampedCab;
@@ -485,16 +602,33 @@ begin
     FCabLp1 := TBiquadFilter.Create(ASampleRate, LS, 2);
     LS := DefaultBiquadSettings;
     LS.Kind := bkLowPass;
-    LS.FrequencyHz := Min(LClampedCab * 1.12, LMaxHz);
+    LS.FrequencyHz := Min(LClampedCab * 1.15, LMaxHz);
     LS.Q := 0.68;
     FCabLp2 := TBiquadFilter.Create(ASampleRate, LS, 2);
+
+    { 8. Dual-mic stereo voicing: L on-axis dynamic (+0.8 dB @ 2.6 kHz),
+         R off-axis ribbon (-0.8 dB @ 2.6 kHz) + 0.55 ms micro-decorrelation blend }
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkPeak;
+    LS.FrequencyHz := Min(2600.0, LMaxHz);
+    LS.Q := 1.10;
+    LS.GainDb := 0.8;
+    FMicL := TBiquadFilter.Create(ASampleRate, LS, 1);
+    LS.GainDb := -0.8;
+    FMicR := TBiquadFilter.Create(ASampleRate, LS, 1);
+    FMicDelayR := TFractionalDelayLine.Create(Ceil(FMicDelayFrames) + 1);
   except
-    FPreHpf.Free;
-    FPreMid.Free;
-    FCabLow.Free;
-    FCabPres.Free;
-    FCabLp1.Free;
+    FMicDelayR.Free;
+    FMicR.Free;
+    FMicL.Free;
     FCabLp2.Free;
+    FCabLp1.Free;
+    FCabFizz.Free;
+    FCabPres.Free;
+    FCabScoop.Free;
+    FCabLow.Free;
+    FPreMid.Free;
+    FPreHpf.Free;
     raise;
   end;
   Reset;
@@ -502,9 +636,14 @@ end;
 
 destructor TAmpCabEffect.Destroy;
 begin
+  FMicDelayR.Free;
+  FMicR.Free;
+  FMicL.Free;
   FCabLp2.Free;
   FCabLp1.Free;
+  FCabFizz.Free;
   FCabPres.Free;
+  FCabScoop.Free;
   FCabLow.Free;
   FPreMid.Free;
   FPreHpf.Free;
@@ -516,23 +655,42 @@ begin
   FPreHpf.Reset;
   FPreMid.Reset;
   FCabLow.Reset;
+  FCabScoop.Reset;
   FCabPres.Reset;
+  if FCabFizz <> nil then
+    FCabFizz.Reset;
   FCabLp1.Reset;
   FCabLp2.Reset;
-  FPrevInL := 0;
-  FPrevInR := 0;
+  FMicL.Reset;
+  FMicR.Reset;
+  FMicDelayR.Reset;
+  FHistL0 := 0;
+  FHistL1 := 0;
+  FHistL2 := 0;
+  FHistR0 := 0;
+  FHistR1 := 0;
+  FHistR2 := 0;
   FStageLpL := 0;
   FStageLpR := 0;
+  FDecim1StateL := Default(TBiquadState);
+  FDecim1StateR := Default(TBiquadState);
+  FDecim2StateL := Default(TBiquadState);
+  FDecim2StateR := Default(TBiquadState);
+  FDcPrevInL := 0;
+  FDcPrevInR := 0;
+  FDcStateL := 0;
+  FDcStateR := 0;
+  FMicSidePrevIn := 0;
+  FMicSideState := 0;
 end;
 
 function TAmpCabEffect.ClipChannel(const X: Double; var AStageLp: Double): Double;
 var
-  LStage1, LStage2, LBias, LFuzzDrive, LHard: Double;
+  LStage1, LStage2, LFuzzDrive, LHard: Double;
 begin
   { Stage 1: Asymmetric triode preamp (adds warm even-order 2nd harmonics) }
-  LBias := 0.16 + 0.14 * FFuzz;
-  LStage1 := SoftSatTanh(X * FDriveGain + LBias) - SoftSatTanh(LBias);
-  { Interstage coupling lowpass prevents harsh digital aliasing }
+  LStage1 := SoftSatTanh(X * FDriveGain + FStage1Bias) - FStage1BiasOffset;
+  { Interstage coupling lowpass prevents harsh intermodulation aliasing }
   AStageLp := AStageLp + FStageCoeff * (LStage1 - AStageLp);
   if Abs(AStageLp) < 1e-24 then AStageLp := 0;
   { Stage 2: Velvety power-amp tube saturation blended with warm soft-knee fuzz }
@@ -542,43 +700,116 @@ begin
   Result := LStage2 * (1.0 - 0.22 * FFuzz) + LHard * (0.22 * FFuzz);
 end;
 
+function TAmpCabEffect.DecimateStep(const X: Double;
+  var AState1, AState2: TBiquadState): Double;
+var
+  LY1, LY2: Double;
+begin
+  LY1 := FDecim1.B0 * X + FDecim1.B1 * AState1.X1 + FDecim1.B2 * AState1.X2 -
+    FDecim1.A1 * AState1.Y1 - FDecim1.A2 * AState1.Y2;
+  if Abs(LY1) < 1e-24 then LY1 := 0;
+  AState1.X2 := AState1.X1;
+  AState1.X1 := X;
+  AState1.Y2 := AState1.Y1;
+  AState1.Y1 := LY1;
+
+  LY2 := FDecim2.B0 * LY1 + FDecim2.B1 * AState2.X1 + FDecim2.B2 * AState2.X2 -
+    FDecim2.A1 * AState2.Y1 - FDecim2.A2 * AState2.Y2;
+  if Abs(LY2) < 1e-24 then LY2 := 0;
+  AState2.X2 := AState2.X1;
+  AState2.X1 := LY1;
+  AState2.Y2 := AState2.Y1;
+  AState2.Y1 := LY2;
+
+  Result := LY2;
+end;
+
 procedure TAmpCabEffect.Process(const ALeft, ARight: Double;
   out AOutputLeft, AOutputRight: Double);
 var
-  LPreL, LPreR, LMidInL, LMidInR: Double;
-  LOs1L, LOs2L, LOs1R, LOs2R: Double;
+  LPreL, LPreR: Double;
+  LSub1, LSub2, LSub3, LSub4: Double;
+  LDecL, LDecR: Double;
+  LDcL, LDcR: Double;
   LSatL, LSatR, LCabL, LCabR: Double;
+  LMicOutL, LMicOutR, LDelayR, LSideHp: Double;
 begin
   RequireFinite(ALeft, 'AmpCab input');
   RequireFinite(ARight, 'AmpCab input');
+  if (Abs(ALeft) > MaximumDynamicsMagnitude) or (Abs(ARight) > MaximumDynamicsMagnitude) then
+    raise EAudio.Create('AmpCab input exceeds magnitude bound');
 
   FPreHpf.ProcessStereo(ALeft, ARight, LPreL, LPreR);
   FPreMid.ProcessStereo(LPreL, LPreR, LPreL, LPreR);
 
-  { 2x oversampled waveshaping (linear midpoint + boxcar decimation) }
-  LMidInL := 0.5 * (FPrevInL + LPreL);
-  LMidInR := 0.5 * (FPrevInR + LPreR);
-  FPrevInL := LPreL;
-  FPrevInR := LPreR;
+  { 4x oversampled waveshaping (Catmull-Rom cubic interpolation + 4th-order
+    Butterworth anti-aliasing decimation at 0.42 * SampleRate) }
+  LSub1 := -0.0703125 * FHistL0 + 0.8671875 * FHistL1 + 0.2265625 * FHistL2 - 0.0234375 * LPreL;
+  LSub2 := -0.0625 * FHistL0 + 0.5625 * FHistL1 + 0.5625 * FHistL2 - 0.0625 * LPreL;
+  LSub3 := -0.0234375 * FHistL0 + 0.2265625 * FHistL1 + 0.8671875 * FHistL2 - 0.0703125 * LPreL;
+  LSub4 := FHistL2;
+  FHistL0 := FHistL1;
+  FHistL1 := FHistL2;
+  FHistL2 := LPreL;
 
-  LOs1L := ClipChannel(LMidInL, FStageLpL);
-  LOs2L := ClipChannel(LPreL, FStageLpL);
-  LOs1R := ClipChannel(LMidInR, FStageLpR);
-  LOs2R := ClipChannel(LPreR, FStageLpR);
+  DecimateStep(ClipChannel(LSub1, FStageLpL), FDecim1StateL, FDecim2StateL);
+  DecimateStep(ClipChannel(LSub2, FStageLpL), FDecim1StateL, FDecim2StateL);
+  DecimateStep(ClipChannel(LSub3, FStageLpL), FDecim1StateL, FDecim2StateL);
+  LDecL := DecimateStep(ClipChannel(LSub4, FStageLpL), FDecim1StateL, FDecim2StateL);
 
-  LSatL := 0.5 * (LOs1L + LOs2L) * FOutTrim;
-  LSatR := 0.5 * (LOs1R + LOs2R) * FOutTrim;
+  LSub1 := -0.0703125 * FHistR0 + 0.8671875 * FHistR1 + 0.2265625 * FHistR2 - 0.0234375 * LPreR;
+  LSub2 := -0.0625 * FHistR0 + 0.5625 * FHistR1 + 0.5625 * FHistR2 - 0.0625 * LPreR;
+  LSub3 := -0.0234375 * FHistR0 + 0.2265625 * FHistR1 + 0.8671875 * FHistR2 - 0.0703125 * LPreR;
+  LSub4 := FHistR2;
+  FHistR0 := FHistR1;
+  FHistR1 := FHistR2;
+  FHistR2 := LPreR;
 
-  { 4x12 Speaker Cabinet Tone Stack }
+  DecimateStep(ClipChannel(LSub1, FStageLpR), FDecim1StateR, FDecim2StateR);
+  DecimateStep(ClipChannel(LSub2, FStageLpR), FDecim1StateR, FDecim2StateR);
+  DecimateStep(ClipChannel(LSub3, FStageLpR), FDecim1StateR, FDecim2StateR);
+  LDecR := DecimateStep(ClipChannel(LSub4, FStageLpR), FDecim1StateR, FDecim2StateR);
+
+  { Strip asymmetric preamp DC shift before cabinet EQ }
+  LDcL := FDcGain * (LDecL - FDcPrevInL) + FDcPole * FDcStateL;
+  LDcR := FDcGain * (LDecR - FDcPrevInR) + FDcPole * FDcStateR;
+  FDcPrevInL := LDecL;
+  FDcPrevInR := LDecR;
+  if Abs(LDcL) < 1e-24 then LDcL := 0;
+  if Abs(LDcR) < 1e-24 then LDcR := 0;
+  FDcStateL := LDcL;
+  FDcStateR := LDcR;
+
+  LSatL := LDcL * FOutTrim;
+  LSatR := LDcR * FOutTrim;
+
+  { Celestion V30/Greenback 4x12 Speaker Cabinet Tone Stack }
   FCabLow.ProcessStereo(LSatL, LSatR, LCabL, LCabR);
+  FCabScoop.ProcessStereo(LCabL, LCabR, LCabL, LCabR);
   FCabPres.ProcessStereo(LCabL, LCabR, LCabL, LCabR);
+  if FCabFizz <> nil then
+    FCabFizz.ProcessStereo(LCabL, LCabR, LCabL, LCabR);
   FCabLp1.ProcessStereo(LCabL, LCabR, LCabL, LCabR);
-  FCabLp2.ProcessStereo(LCabL, LCabR, AOutputLeft, AOutputRight);
+  FCabLp2.ProcessStereo(LCabL, LCabR, LCabL, LCabR);
+
+  { Dual-mic subtle stereo dimension: complementary Lauridsen +/-0.28 high-passed
+    0.55 ms micro-reflection cancels cleanly in mono (zero mono comb filtering),
+    keeps bass dead-center, balances L/R levels, and maintains >0.7 correlation }
+  LMicOutL := FMicL.Process(LCabL);
+  LMicOutR := FMicR.Process(LCabR);
+  LDelayR := FMicDelayR.Read(FMicDelayFrames);
+  FMicDelayR.Push(LMicOutR);
+  LSideHp := FMicSideGain * (LDelayR - FMicSidePrevIn) + FMicSidePole * FMicSideState;
+  FMicSidePrevIn := LDelayR;
+  if Abs(LSideHp) < 1e-24 then LSideHp := 0;
+  FMicSideState := LSideHp;
+  AOutputLeft := (LMicOutL + 0.28 * LSideHp) * 0.96;
+  AOutputRight := (LMicOutR - 0.28 * LSideHp) * 0.96;
 end;
 
 function TAmpCabEffect.FrameCost: Integer;
 begin
-  Result := 10;
+  Result := 16;
 end;
 
 constructor TEffectChain.Create(const ASampleRate: Integer);
