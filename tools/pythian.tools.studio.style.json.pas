@@ -43,9 +43,7 @@ function DecodeLearnedStyleGraph(const AValue: TJSONData): TLearnedStyleGraph;
 
 { Loads a completed Studio job's learned style graphs (ProductionCorpus,
   MotifBank & AcousticProfile) as a Style Graph Donor for cross-song style
-  transfer and weighted blending. Gracefully reconstructs a production corpus
-  from legacy pre-v11 jobs' saved production_graph bars so existing catalog
-  tracks are immediately usable as style donors. }
+  transfer and weighted blending. }
 function LoadJobLearnedStyleGraph(const ACatalogRoot, AJobId: String;
   out ADonorLabel: String): TLearnedStyleGraph;
 
@@ -489,69 +487,10 @@ begin
   Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or Result.Profile.Valid;
 end;
 
-function ReconstructCorpusFromProductionBars(const AProdGraph: TJSONObject;
-  const ALabel: String): TLearnedProductionCorpus;
-var
-  LBars: TJSONArray;
-  LBar: TJSONObject;
-  I, A, T, A2, T2, LPrevA, LPrevT: Integer;
-  LSumA, LSumT, LRowSum: Double;
-begin
-  Result := DefaultLearnedProductionCorpus;
-  if (AProdGraph = nil) or (AProdGraph.Find('bars') = nil) or
-     (AProdGraph.Find('bars').JSONType <> jtArray) then Exit;
-  LBars := AProdGraph.Arrays['bars'];
-  if LBars.Count < 2 then Exit;
-  LPrevA := -1;
-  LPrevT := -1;
-  for I := 0 to LBars.Count - 1 do
-  begin
-    if LBars[I].JSONType <> jtObject then Continue;
-    LBar := LBars.Objects[I];
-    A := FindStyleArcIndex(LBar.Get('arc', ''));
-    T := FindStyleTexIndex(LBar.Get('texture', ''));
-    if A < 0 then A := SL_ARC_PULSE;
-    if T < 0 then T := SL_TEX_WARM_POCKET;
-    Result.ArcWeights[A] := Result.ArcWeights[A] + 1.0;
-    Result.TexWeights[T] := Result.TexWeights[T] + 1.0;
-    Result.ArcTexCooccur[A, T] := Result.ArcTexCooccur[A, T] + 1.0;
-    if LPrevA >= 0 then Result.ArcTrans[LPrevA, A] := Result.ArcTrans[LPrevA, A] + 1.0;
-    if LPrevT >= 0 then Result.TexTrans[LPrevT, T] := Result.TexTrans[LPrevT, T] + 1.0;
-    LPrevA := A;
-    LPrevT := T;
-    Inc(Result.SourceBarCount);
-  end;
-  if Result.SourceBarCount < 2 then Exit;
-  LSumA := 0.0;
-  for A := 0 to StyleArcCount - 1 do LSumA := LSumA + Result.ArcWeights[A];
-  if LSumA > 0 then for A := 0 to StyleArcCount - 1 do Result.ArcWeights[A] := Result.ArcWeights[A] / LSumA;
-  LSumT := 0.0;
-  for T := 0 to StyleTexCount - 1 do LSumT := LSumT + Result.TexWeights[T];
-  if LSumT > 0 then for T := 0 to StyleTexCount - 1 do Result.TexWeights[T] := Result.TexWeights[T] / LSumT;
-  for A := 0 to StyleArcCount - 1 do
-  begin
-    LRowSum := 0.0;
-    for A2 := 0 to StyleArcCount - 1 do LRowSum := LRowSum + Result.ArcTrans[A, A2];
-    if LRowSum > 0 then for A2 := 0 to StyleArcCount - 1 do Result.ArcTrans[A, A2] := Result.ArcTrans[A, A2] / LRowSum;
-    LRowSum := 0.0;
-    for T2 := 0 to StyleTexCount - 1 do LRowSum := LRowSum + Result.ArcTexCooccur[A, T2];
-    if LRowSum > 0 then for T2 := 0 to StyleTexCount - 1 do Result.ArcTexCooccur[A, T2] := Result.ArcTexCooccur[A, T2] / LRowSum;
-  end;
-  for T := 0 to StyleTexCount - 1 do
-  begin
-    LRowSum := 0.0;
-    for T2 := 0 to StyleTexCount - 1 do LRowSum := LRowSum + Result.TexTrans[T, T2];
-    if LRowSum > 0 then for T2 := 0 to StyleTexCount - 1 do Result.TexTrans[T, T2] := Result.TexTrans[T, T2] / LRowSum;
-  end;
-  Result.Valid := True;
-  Result.SourceClipCount := 1;
-  Result.OriginSummary := ALabel;
-end;
-
 function LoadJobLearnedStyleGraph(const ACatalogRoot, AJobId: String;
   out ADonorLabel: String): TLearnedStyleGraph;
 var
-  LJob, LRes, LPl, LProd: TJSONObject;
+  LJob, LRes, LPl: TJSONObject;
   LTag, LTitle: String;
   LAud: TJSONArray;
 begin
@@ -592,7 +531,7 @@ begin
     else
       ADonorLabel := Copy(AJobId, 1, 14);
 
-    // 1. Primary path: load v11 saved learned_style directly
+    // 1. Primary path: load saved learned_style directly
     if (LRes.Find('learned_style') <> nil) and (LRes.Find('learned_style').JSONType = jtObject) then
       Result := DecodeLearnedStyleGraph(LRes.Find('learned_style'))
     else if (LRes.Find('playlist_learning') <> nil) and
@@ -607,14 +546,6 @@ begin
       else if (LRes.Find('playlist_learning') <> nil) and
               (LRes.Objects['playlist_learning'].Find('acoustic_profile') <> nil) then
         Result.Profile := DecodeStudioAcousticProfile(LRes.Objects['playlist_learning'].Find('acoustic_profile'));
-    end;
-
-    // 3. Legacy fallback: reconstruct Graph 2 production corpus from pre-v11 job's solved bars!
-    if (not Result.ProductionCorpus.Valid) and (LRes.Find('production_graph') <> nil) and
-       (LRes.Find('production_graph').JSONType = jtObject) then
-    begin
-      LProd := LRes.Objects['production_graph'];
-      Result.ProductionCorpus := ReconstructCorpusFromProductionBars(LProd, ADonorLabel);
     end;
 
     if Result.DonorLabel = '' then Result.DonorLabel := ADonorLabel;

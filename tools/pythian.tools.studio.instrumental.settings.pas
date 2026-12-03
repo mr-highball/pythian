@@ -50,6 +50,7 @@ type
 { Big Boss: one native JSON boundary for saved experiment settings and jobs.
   No WFC/model construction, source access or inference occurs here. }
 procedure ValidateStudioInstrumentalConfig(const AConfig: TJSONObject);
+procedure ValidateStudioMultiGraphOverrides(const AObj: TJSONObject);
 procedure ValidateStudioInstrumentNames(const ANames: TJSONArray);
 function DecodeStudioMusicalControls(const AControls: TJSONObject): TMusicalPartControls;
 function DecodeStudioPassageEdit(const AEdit: TJSONObject;
@@ -221,7 +222,7 @@ begin
       else
       begin
         Need(Pos('|' + LKey + '|',
-          '|brightness|sub_weight|space_tail|stereo_width|grit|punch|sub_beat_drive|bass_pulse|pluckiness|guitar_fuzz|cymbal_wash|harmonic_purity|attack_softness|drum_presence|dynamic_range|') > 0,
+          '|brightness|sub_weight|space_tail|stereo_width|grit|punch|sub_beat_drive|bass_pulse|pluckiness|guitar_fuzz|cymbal_wash|harmonic_purity|attack_softness|drum_presence|dynamic_range|swing_ratio|') > 0,
           'Unsupported acoustic override key: ' + LKey);
         Number(LAc, LKey, 0, 100);
       end;

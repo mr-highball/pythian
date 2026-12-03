@@ -228,8 +228,6 @@ type
     procedure Finish(const ADefinition: TSemanticStyleDefinition; const AParent, AOther: TSemanticStyle;
       const ARegistry: TProviderCodecRegistry; const AAdmission: TProviderCodecAdmission;
       const AProgress: TWorkProgressCallback; const AWork: TSemanticArchiveWork);
-    procedure UseLegacyEncoding(const AFormat: Integer; const AWork: TSemanticArchiveWork;
-      const AProgress: TWorkProgressCallback);
   public
     destructor Destroy; override;
     constructor CreateSource(const ADefinition: TSemanticStyleDefinition;
@@ -1310,6 +1308,7 @@ var
   LPreferences: TVoicePreferences;
   LContextIndex: Integer;
   LPolicies: TInstrumentalProviderPolicies;
+  LHarmonyInstId, LLeadInstId: String;
   I: Integer;
 begin
   inherited Create;
@@ -1365,6 +1364,16 @@ begin
       (LDrums[I].Name = ADefinition.Providers[LContextIndex + 1 + I].Contract.Name),
       'Instrumental drum name or output bus differs from its provider/part order');
     LDrums[I].Model := FLayers[LContextIndex + 1 + I].Model;
+  end;
+  if LRecipe.Options.EnableProductionGraph and LRecipe.Options.AcousticProfile.Valid and
+    (Length(LDrums) = 3) and (LDrums[0].Settings.Character = pcStandard) then
+  begin
+    LHarmonyInstId := '';
+    LLeadInstId := '';
+    if Length(LRecipe.Instruments) > 1 then LHarmonyInstId := String(LRecipe.Instruments[1].Id);
+    if Length(LRecipe.Instruments) > 2 then LLeadInstId := String(LRecipe.Instruments[2].Id);
+    ApplyAdaptivePercussionProfile(LDrums, LRecipe.Options.AcousticProfile,
+      LRecipe.SampleRate, LHarmonyInstId, LLeadInstId);
   end;
   SetLength(LMasks, Length(FLayers));
   SetLength(LPreferences, Length(FLayers));
@@ -2575,18 +2584,6 @@ begin
   end;
 end;
 
-procedure TSemanticStyle.UseLegacyEncoding(const AFormat: Integer;
-  const AWork: TSemanticArchiveWork; const AProgress: TWorkProgressCallback);
-begin
-  Require((AFormat in [4, 5, 6]) and
-    ((AFormat = 6) = DefinitionHasScopes(FDefinition)) and
-    ((AFormat = 6) or ((AFormat = 5) = (FKind = 4))),
-    'Imported semantic format differs from its actual recipe/controls');
-  FArchive.SetRootFormat(AFormat);
-  FBytes := FArchive.Encode(FArchive.Count - 1, AWork, AProgress);
-  FIdentity := Sha256Bytes(FBytes, AProgress); FArchive.SealRoot(FIdentity);
-end;
-
 constructor TSemanticStyle.CreateSource(const ADefinition: TSemanticStyleDefinition;
   const ARegistry: TProviderCodecRegistry; const AAdmission: TProviderCodecAdmission;
   const AProgress: TWorkProgressCallback; const AWork: TSemanticArchiveWork);
@@ -3482,94 +3479,6 @@ begin
   end;
 end;
 
-function DecodeLegacyAt(const ABytes: TAudioBytes; const ADepth: Integer;
-  const ARegistry: TProviderCodecRegistry; const AAdmission: TProviderCodecAdmission;
-  const AProgress: TWorkProgressCallback; const AWork: TSemanticArchiveWork): TSemanticStyle;
-var
-  LIO: TStyleIO;
-  LParentBytes: TAudioBytes;
-  LDefinitionBytes: TAudioBytes;
-  LDefinition: TSemanticStyleDefinition;
-  LHash, LFormat: String;
-  LBodyLength: Integer;
-  LParent: TSemanticStyle;
-  LOtherParent: TSemanticStyle;
-  LOtherBytes: TAudioBytes;
-  LKind: Integer;
-  LRecipe: TSemanticBlendRecipe;
-  LResult: TSemanticStyle;
-begin
-  Require(ADepth <= 8, 'Semantic ancestry exceeds eight nodes');
-  ReportWork(AProgress, 'semantic_ancestry_node', wuItems, 0, 1, ADepth);
-  LIO := TStyleIO.Create(ABytes, True, AProgress);
-  LParent := nil;
-  LOtherParent := nil;
-  LRecipe := Default(TSemanticBlendRecipe);
-  LResult := nil;
-  try
-    LFormat := LIO.Text;
-    Require((LFormat = 'pythian.semantic.style.v4') or (LFormat = 'pythian.semantic.style.v5') or
-      (LFormat = 'pythian.semantic.style.v6'),
-      'Unsupported semantic format; regenerate development artifact');
-    LKind := LIO.Count(0, 4);
-    Require((LFormat = 'pythian.semantic.style.v6') or
-      ((LFormat = 'pythian.semantic.style.v5') and (LKind = 4)) or
-      ((LFormat = 'pythian.semantic.style.v4') and (LKind <> 4)),
-      'Semantic format differs from its declared recipe kind');
-    LParentBytes := LIO.Blob(nil);
-    LOtherBytes := LIO.Blob(nil);
-    BlendRecipeIO(LIO, LRecipe, LKind = 3);
-    LDefinitionBytes := LIO.Blob(nil);
-    LBodyLength := LIO.Position;
-    LHash := LIO.Text;
-    LIO.EndOfInput;
-    Require(LHash = Sha256Bytes(Copy(ABytes, 0, LBodyLength), AProgress), 'Semantic payload digest mismatch');
-    LDefinition := ReadDefinition(LDefinitionBytes, AProgress);
-    Require((LFormat = 'pythian.semantic.style.v6') = DefinitionHasScopes(LDefinition),
-      'Semantic scope format differs from its actual controls');
-    if LKind = 0 then
-    begin
-      Require((Length(LParentBytes) = 0) and (Length(LOtherBytes) = 0), 'Source cannot carry parent bytes');
-      LResult := TSemanticStyle.CreateSource(LDefinition, ARegistry, AAdmission, AProgress, AWork);
-    end
-    else
-    begin
-      LParent := DecodeLegacyAt(LParentBytes, ADepth + 1, ARegistry, AAdmission, AProgress, AWork);
-      if LKind in [1, 4] then
-      begin
-        Require(Length(LOtherBytes) = 0, 'Control derivation has one parent');
-        if LKind = 1 then
-          LResult := TSemanticStyle.CreateDerived(LParent, LDefinition, ARegistry, AAdmission, AProgress, AWork)
-        else
-        begin
-          LResult := TSemanticStyle.CreateInstrumentalVariant(LParent, LDefinition.Instrumental,
-            ARegistry, AAdmission, AProgress, AWork);
-          Require(Sha256Bytes(DefinitionBytes(LResult.FDefinition, AProgress), AProgress) =
-            Sha256Bytes(LDefinitionBytes, AProgress),
-            'Instrumental variant cannot rewrite frozen models, observations, schema or provider controls');
-        end;
-      end
-      else
-      begin
-        LOtherParent := DecodeLegacyAt(LOtherBytes, ADepth + 1, ARegistry, AAdmission, AProgress, AWork);
-        LResult := TSemanticStyle.CreateBlend(LParent, LOtherParent, LRecipe, ARegistry, AAdmission, AProgress, AWork);
-        Require(Sha256Bytes(DefinitionBytes(LResult.FDefinition, AProgress), AProgress) =
-          Sha256Bytes(LDefinitionBytes, AProgress), 'Blend does not reconstruct exact retained recipe and contributions');
-      end;
-    end;
-    LResult.UseLegacyEncoding(StrToInt(Copy(LFormat, Length(LFormat), 1)), AWork, AProgress);
-    Require(Sha256Bytes(LResult.Encode(AProgress), AProgress) = Sha256Bytes(ABytes, AProgress), 'Noncanonical semantic archive or ancestry');
-    ReportWork(AProgress, 'semantic_ancestry_node', wuItems, 1, 1, ADepth);
-    Result := LResult;
-    LResult := nil;
-  finally
-    LResult.Free;
-    LParent.Free;
-    LOtherParent.Free;
-    LIO.Free;
-  end;
-end;
-
 function DecodeSharedStyle(const ABytes: TAudioBytes;
   const ARegistry: TProviderCodecRegistry; const AAdmission: TProviderCodecAdmission;
   const AProgress: TWorkProgressCallback; const AWork: TSemanticArchiveWork): TSemanticStyle;
@@ -3631,7 +3540,7 @@ begin
       else raise EAudio.Create('Unsupported semantic ancestry kind') end;
       Require(Sha256Bytes(DefinitionBytes(LStyles[I].FDefinition, AProgress), AProgress) =
         Sha256Bytes(LDefinitionBytes, AProgress), 'Semantic ancestry cannot rewrite its canonical model/evidence recipe');
-      if LNodes[I].Format <> 7 then LStyles[I].UseLegacyEncoding(LNodes[I].Format, AWork, AProgress);
+      Require(LNodes[I].Format = 7, 'Unsupported legacy semantic archive node format; only v7 is supported');
       Require(LStyles[I].Identity = LNodes[I].Identity,
         'Semantic ancestor digest differs from its complete validated parents and recipe');
       ReleaseParent(LNodes[I].Parent); ReleaseParent(LNodes[I].OtherParent);
@@ -3662,9 +3571,9 @@ begin
     LAdmission := BorrowProviderCodecAdmission(ARegistry, AAdmission, LOwned);
     LIO := TStyleIO.Create(ABytes, True, AProgress);
     try LFormat := LIO.Text finally LIO.Free end;
-    if LFormat = 'pythian.semantic.style.v7' then
-      Result := DecodeSharedStyle(ABytes, ARegistry, LAdmission, AProgress, LWork)
-    else Result := DecodeLegacyAt(ABytes, 1, ARegistry, LAdmission, AProgress, LWork);
+    Require(LFormat = 'pythian.semantic.style.v7',
+      'Unsupported semantic format; only pythian.semantic.style.v7 is supported');
+    Result := DecodeSharedStyle(ABytes, ARegistry, LAdmission, AProgress, LWork);
   finally
     if LOwned then
     begin

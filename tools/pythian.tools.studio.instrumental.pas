@@ -47,7 +47,7 @@ uses SysUtils, Math,
   pythian.audio, pythian.instrument, pythian.instrument.recipe, pythian.percussion,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.wfc.production, pythian.wfc.phrase,
-  pythian.music.pattern, pythian.music.sound, pythian.music.form,
+  pythian.music.pattern, pythian.music.sound, pythian.music.form, pythian.music.blend,
   pythian.wfc.instrumental, pythian.wfc.instrumental.starter,
   pythian.wfc.percussion, pythian.wfc.musical.context,
   pythian.wfc.musical.corpus, wfc_music_voices_graph,
@@ -91,6 +91,226 @@ begin
   end;
 end;
 
+procedure ApplyMultiGraphStyleBlend(const ACatalogRoot, AProjectId: String;
+  const AMgObj: TJSONObject; var ALearnedStyle: TLearnedStyleGraph;
+  var AAcousticProfile: TAcousticProfile; out AReceipt: TJSONObject);
+var
+  LBlendObj, LDonorRow: TJSONObject;
+  LDonorArr, LBlendDonorsOut: TJSONArray;
+  LDonorStyles: array of TLearnedStyleGraph;
+  LDonorWeights: array of Double;
+  LDonorLabels: array of String;
+  LBlendedStyle: TLearnedStyleGraph;
+  LDonorId, LDonorLbl: String;
+  LApplyBlendTimbre: Boolean;
+  LWeightSum: Double;
+  LPinIdx: Integer;
+begin
+  AReceipt := nil;
+  if (AMgObj = nil) or (AMgObj.Find('style_blend') = nil) or
+    (AMgObj.Find('style_blend').JSONType <> jtObject) then Exit;
+  LBlendObj := AMgObj.Objects['style_blend'];
+  LApplyBlendTimbre := LBlendObj.Get('apply_timbre', True);
+  LDonorArr := LBlendObj.Arrays['donors'];
+  SetLength(LDonorStyles, LDonorArr.Count);
+  SetLength(LDonorWeights, LDonorArr.Count);
+  SetLength(LDonorLabels, LDonorArr.Count);
+  LWeightSum := 0.0;
+  for LPinIdx := 0 to LDonorArr.Count - 1 do
+  begin
+    LDonorId := Trim(LDonorArr.Objects[LPinIdx].Strings['job_id']);
+    LDonorWeights[LPinIdx] := Max(1, LDonorArr.Objects[LPinIdx].Integers['weight']);
+    LWeightSum := LWeightSum + LDonorWeights[LPinIdx];
+    LDonorStyles[LPinIdx] := LoadJobLearnedStyleGraph(ACatalogRoot, LDonorId, LDonorLbl);
+    LDonorLabels[LPinIdx] := LDonorLbl;
+  end;
+  LBlendedStyle := BlendStyleGraphs(LDonorStyles, LDonorWeights, LApplyBlendTimbre);
+  if LBlendedStyle.ProductionCorpus.Valid then
+    ALearnedStyle.ProductionCorpus := CopyLearnedProductionCorpus(LBlendedStyle.ProductionCorpus);
+  if LBlendedStyle.MotifBank.Valid then
+    ALearnedStyle.MotifBank := CopyLearnedMotifBank(LBlendedStyle.MotifBank);
+  if LApplyBlendTimbre and LBlendedStyle.Profile.Valid then
+  begin
+    AAcousticProfile := LBlendedStyle.Profile;
+    ALearnedStyle.Profile := LBlendedStyle.Profile;
+  end;
+  ALearnedStyle.DonorLabel := LBlendedStyle.DonorLabel;
+  ALearnedStyle.Valid := ALearnedStyle.ProductionCorpus.Valid or ALearnedStyle.MotifBank.Valid or AAcousticProfile.Valid;
+
+  AReceipt := TJSONObject.Create;
+  AReceipt.Add('applied', True);
+  AReceipt.Add('experimental', True);
+  AReceipt.Add('apply_timbre', LApplyBlendTimbre);
+  AReceipt.Add('donor_summary', LBlendedStyle.DonorLabel);
+  AReceipt.Add('harmony_source_project', AProjectId);
+  AReceipt.Add('blended_bars', ALearnedStyle.ProductionCorpus.SourceBarCount);
+  AReceipt.Add('blended_motifs', Length(ALearnedStyle.MotifBank.Motifs));
+  LBlendDonorsOut := TJSONArray.Create;
+  for LPinIdx := 0 to LDonorArr.Count - 1 do
+  begin
+    LDonorRow := TJSONObject.Create;
+    LDonorRow.Add('job_id', Trim(LDonorArr.Objects[LPinIdx].Strings['job_id']));
+    LDonorRow.Add('label', LDonorLabels[LPinIdx]);
+    LDonorRow.Add('weight', Round(LDonorWeights[LPinIdx]));
+    LDonorRow.Add('share_pct', Round(100.0 * LDonorWeights[LPinIdx] / Max(1.0, LWeightSum)));
+    LDonorRow.Add('bars', LDonorStyles[LPinIdx].ProductionCorpus.SourceBarCount);
+    LDonorRow.Add('motifs', Length(LDonorStyles[LPinIdx].MotifBank.Motifs));
+    if LDonorStyles[LPinIdx].Profile.Valid then
+      LDonorRow.Add('timbre_family', AcousticTimbreFamilyKey(LDonorStyles[LPinIdx].Profile.TimbreFamily));
+    LBlendDonorsOut.Add(LDonorRow);
+  end;
+  AReceipt.Add('donors', LBlendDonorsOut);
+end;
+
+procedure DecodeMultiGraphOverridesAndPins(const AMgObj: TJSONObject;
+  var AAcousticProfile: TAcousticProfile;
+  var AProdPins: TProductionBarPins;
+  var APhrasePins: TPhrasePins;
+  out AHasOverridesOrPins: Boolean;
+  out AHasAcousticOverrides: Boolean);
+var
+  LAcObj, LPinRow: TJSONObject;
+  LPinArr: TJSONArray;
+  LPinIdx: Integer;
+  LExplicitFamily: Boolean;
+  LOverFamily: TAcousticTimbreFamily;
+begin
+  AHasOverridesOrPins := False;
+  AHasAcousticOverrides := False;
+  if AMgObj = nil then Exit;
+  if (AMgObj.Find('acoustic_overrides') <> nil) and
+    (AMgObj.Find('acoustic_overrides').JSONType = jtObject) then
+  begin
+    LAcObj := AMgObj.Objects['acoustic_overrides'];
+    if not AAcousticProfile.Valid then
+      AAcousticProfile := DefaultAcousticProfile;
+    AAcousticProfile.Valid := True;
+    if LAcObj.Find('brightness') <> nil then AAcousticProfile.Brightness01 := LAcObj.Integers['brightness'] / 100.0;
+    if LAcObj.Find('sub_weight') <> nil then AAcousticProfile.SubWeight01 := LAcObj.Integers['sub_weight'] / 100.0;
+    if LAcObj.Find('space_tail') <> nil then AAcousticProfile.SpaceTail01 := LAcObj.Integers['space_tail'] / 100.0;
+    if LAcObj.Find('stereo_width') <> nil then AAcousticProfile.StereoWidth01 := LAcObj.Integers['stereo_width'] / 100.0;
+    if LAcObj.Find('grit') <> nil then AAcousticProfile.Grit01 := LAcObj.Integers['grit'] / 100.0;
+    if LAcObj.Find('punch') <> nil then AAcousticProfile.Punch01 := LAcObj.Integers['punch'] / 100.0;
+    if LAcObj.Find('pluckiness') <> nil then AAcousticProfile.Pluckiness01 := LAcObj.Integers['pluckiness'] / 100.0;
+    if LAcObj.Find('guitar_fuzz') <> nil then AAcousticProfile.GuitarFuzz01 := LAcObj.Integers['guitar_fuzz'] / 100.0;
+    if LAcObj.Find('cymbal_wash') <> nil then AAcousticProfile.CymbalWash01 := LAcObj.Integers['cymbal_wash'] / 100.0;
+    if LAcObj.Find('harmonic_purity') <> nil then AAcousticProfile.HarmonicPurity01 := LAcObj.Integers['harmonic_purity'] / 100.0;
+    if LAcObj.Find('attack_softness') <> nil then AAcousticProfile.AttackSoftness01 := LAcObj.Integers['attack_softness'] / 100.0;
+    if LAcObj.Find('drum_presence') <> nil then AAcousticProfile.DrumPresence01 := LAcObj.Integers['drum_presence'] / 100.0;
+    if LAcObj.Find('dynamic_range') <> nil then AAcousticProfile.DynamicRange01 := LAcObj.Integers['dynamic_range'] / 100.0;
+    if LAcObj.Find('swing_ratio') <> nil then AAcousticProfile.SwingRatio01 := LAcObj.Integers['swing_ratio'] / 100.0;
+    if LAcObj.Find('sub_beat_drive') <> nil then
+    begin
+      AAcousticProfile.SubBeatDrive01 := LAcObj.Integers['sub_beat_drive'] / 100.0;
+      if AAcousticProfile.SubBeatDrive01 >= 0.45 then AAcousticProfile.PulseSubdivision := 4
+      else if AAcousticProfile.SubBeatDrive01 >= 0.22 then AAcousticProfile.PulseSubdivision := 2
+      else AAcousticProfile.PulseSubdivision := 1;
+    end;
+    if LAcObj.Find('bass_pulse') <> nil then AAcousticProfile.BassPulse01 := LAcObj.Integers['bass_pulse'] / 100.0;
+    LExplicitFamily := (LAcObj.Find('timbre_family') <> nil) and
+      TryParseAcousticTimbreFamily(LAcObj.Strings['timbre_family'], LOverFamily);
+    if LExplicitFamily then
+      AAcousticProfile.TimbreFamily := LOverFamily
+    else
+      AAcousticProfile.TimbreFamily := ClassifyAcousticTimbreFamily(AAcousticProfile);
+    ValidateAcousticProfile(AAcousticProfile);
+    if LAcObj.Count > 0 then
+    begin
+      AHasOverridesOrPins := True;
+      AHasAcousticOverrides := True;
+    end;
+  end;
+  if (AMgObj.Find('production_pins') <> nil) and
+    (AMgObj.Find('production_pins').JSONType = jtArray) then
+  begin
+    LPinArr := AMgObj.Arrays['production_pins'];
+    SetLength(AProdPins, LPinArr.Count);
+    for LPinIdx := 0 to LPinArr.Count - 1 do
+    begin
+      LPinRow := LPinArr.Objects[LPinIdx];
+      AProdPins[LPinIdx].BarIndex := LPinRow.Get('bar', 0);
+      AProdPins[LPinIdx].ArcToken := LPinRow.Get('arc', '');
+      AProdPins[LPinIdx].TextureToken := LPinRow.Get('texture', '');
+      AProdPins[LPinIdx].FeelToken := LPinRow.Get('feel', '');
+    end;
+    if LPinArr.Count > 0 then
+      AHasOverridesOrPins := True;
+  end;
+  if (AMgObj.Find('phrase_pins') <> nil) and
+    (AMgObj.Find('phrase_pins').JSONType = jtArray) then
+  begin
+    LPinArr := AMgObj.Arrays['phrase_pins'];
+    SetLength(APhrasePins, LPinArr.Count);
+    for LPinIdx := 0 to LPinArr.Count - 1 do
+    begin
+      LPinRow := LPinArr.Objects[LPinIdx];
+      APhrasePins[LPinIdx].PhraseIndex := LPinRow.Get('phrase', 0);
+      APhrasePins[LPinIdx].RoleToken := LPinRow.Get('role', '');
+      APhrasePins[LPinIdx].DensityToken := LPinRow.Get('density', '');
+    end;
+    if LPinArr.Count > 0 then
+      AHasOverridesOrPins := True;
+  end;
+end;
+
+procedure LoadSavedStyleLearnedGraph(const ACatalogRoot: String;
+  const AStyleObj: TJSONObject; out AEnableProd: Boolean;
+  out AGraph: TLearnedStyleGraph);
+var
+  LSourceJobId, LDonorLbl: String;
+  LJob, LRes: TJSONObject;
+  LHasExplicitProdFlag: Boolean;
+begin
+  AEnableProd := False;
+  AGraph := DefaultLearnedStyleGraph;
+  if AStyleObj = nil then Exit;
+
+  LHasExplicitProdFlag := (AStyleObj.Find('production_enabled') <> nil) and
+    (AStyleObj.Find('production_enabled').JSONType = jtBoolean);
+  if LHasExplicitProdFlag then
+    AEnableProd := AStyleObj.Booleans['production_enabled'];
+
+  if (AStyleObj.Find('learned_style') <> nil) and
+    (AStyleObj.Find('learned_style').JSONType = jtObject) then
+    AGraph := DecodeLearnedStyleGraph(AStyleObj.Find('learned_style'));
+
+  { Pre-v22 saved styles omit production_enabled and learned_style in their style JSON.
+    Recover them read-only from the originating completed source_job_id without mutating
+    existing saved style files on disk. }
+  if (not LHasExplicitProdFlag) or (AEnableProd and not AGraph.Valid) then
+  begin
+    LSourceJobId := Trim(AStyleObj.Get('source_job_id', ''));
+    if LSourceJobId <> '' then
+    begin
+      LJob := nil;
+      try
+        LJob := ReadStudioJob(ACatalogRoot, LSourceJobId);
+        if (LJob <> nil) and (LJob.Get('status', '') = 'completed') and
+          (LJob.Find('results') <> nil) and (LJob.Find('results').JSONType = jtObject) then
+        begin
+          LRes := LJob.Objects['results'];
+          if (not LHasExplicitProdFlag) and
+            (LRes.Find('production_graph') <> nil) and
+            (LRes.Find('production_graph').JSONType = jtObject) and
+            LRes.Objects['production_graph'].Get('enabled', False) then
+            AEnableProd := True;
+          if not AGraph.Valid then
+          begin
+            try
+              AGraph := LoadJobLearnedStyleGraph(ACatalogRoot, LSourceJobId, LDonorLbl);
+            except
+              { Non-fatal when source job had no universal corpus (e.g. dry-oscillator tests) }
+            end;
+          end;
+        end;
+      except
+        { Non-fatal if source job is absent or unreadable }
+      end;
+      LJob.Free;
+    end;
+  end;
+end;
+
 function RunSavedStyle(const ACatalogRoot, AJobId: String;
   const ARequest: TJSONObject; const ACheck: TStudioInstrumentalCheck;
   const AProgress: TWorkProgressCallback): TJSONObject;
@@ -99,12 +319,19 @@ var
   LLeftStyle: TSemanticStyle;
   LRightStyle: TSemanticStyle;
   LBlendWork: TStyleBlendWork;
+  LBlendPlan: TMusicBlendPlan;
   LArchive: TAudioBytes;
   LDefinition: TSemanticStyleDefinition;
   LMaterial: TStudioStreamMaterial;
   LRoles: TInstrumentalRoles;
-  LSettings, LDesign, LSource: TJSONObject;
+  LDrums: TPercussionDefinitions;
+  LSettings, LDesign, LSource, LStyleBlendReceipt: TJSONObject;
   LRecipes: TJSONArray;
+  LLearnedStyle, LLeftGraph, LRightGraph: TLearnedStyleGraph;
+  LProdPins: TProductionBarPins;
+  LPhrasePins: TPhrasePins;
+  LEnableProd, LLeftProd, LRightProd, LApplyTimbre, LHasMultiGraph, LHasMgPins, LHasAcousticOverrides: Boolean;
+  LLeftW, LRightW: Double;
   I: Integer;
 begin
   LStyle := nil;
@@ -112,6 +339,14 @@ begin
   LRightStyle := nil;
   LBlendWork := nil;
   LSettings := nil;
+  LStyleBlendReceipt := nil;
+  LLearnedStyle := DefaultLearnedStyleGraph;
+  LProdPins := nil;
+  LPhrasePins := nil;
+  LEnableProd := False;
+  LHasMultiGraph := False;
+  LHasMgPins := False;
+  LHasAcousticOverrides := False;
   LSource := TJSONObject(ARequest.Objects['style_source'].Clone);
   try
     if Assigned(ACheck) then ACheck;
@@ -120,6 +355,7 @@ begin
     begin
       LStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
         LSource.Strings['sha256'], AProgress), nil, nil, AProgress);
+      LoadSavedStyleLearnedGraph(ACatalogRoot, LSource, LEnableProd, LLearnedStyle);
     end
     else
     begin
@@ -136,8 +372,9 @@ begin
         nil, nil, LBlendWork.Observe);
       ReportWork(LBlendWork.Observe, 'studio_style_open', wuItems, 2, 2);
       ReportWork(LBlendWork.Observe, 'studio_style_blend', wuItems, 0, 1);
+      LBlendPlan := DecodeStudioBlend(ARequest.Find('style_blend'));
       LStyle := BlendInstrumentalStyles(LLeftStyle, LRightStyle,
-        DecodeStudioBlend(ARequest.Find('style_blend')), 'Studio blend', LBlendWork.Observe);
+        LBlendPlan, 'Studio blend', LBlendWork.Observe);
       LArchive := LStyle.Encode(LBlendWork.Observe);
       RetainStudioStyleBytes(ACatalogRoot, LStyle.Identity, LArchive, LBlendWork.Observe);
       LSource.Strings['sha256'] := LStyle.Identity;
@@ -145,8 +382,54 @@ begin
       LArchive := nil;
       FreeAndNil(LLeftStyle);
       FreeAndNil(LRightStyle);
+      LoadSavedStyleLearnedGraph(ACatalogRoot, LSource.Arrays['parents'].Objects[0],
+        LLeftProd, LLeftGraph);
+      LoadSavedStyleLearnedGraph(ACatalogRoot, LSource.Arrays['parents'].Objects[1],
+        LRightProd, LRightGraph);
+      LEnableProd := LLeftProd or LRightProd;
+      LLeftW := 0.0;
+      LRightW := 0.0;
+      for I := 0 to High(LBlendPlan.Providers) do
+      begin
+        LLeftW := LLeftW + LBlendPlan.Providers[I].LeftWeight;
+        LRightW := LRightW + LBlendPlan.Providers[I].RightWeight;
+      end;
+      if (LLeftW <= 0.0) and (LRightW <= 0.0) then
+      begin
+        LLeftW := 1.0;
+        LRightW := 1.0;
+      end;
+      LApplyTimbre := LLeftGraph.Profile.Valid or LRightGraph.Profile.Valid;
+      if LLeftGraph.Valid and LRightGraph.Valid then
+        LLearnedStyle := BlendStyleGraphs([LLeftGraph, LRightGraph], [LLeftW, LRightW], LApplyTimbre)
+      else if LLeftGraph.Valid then
+        LLearnedStyle := LLeftGraph
+      else if LRightGraph.Valid then
+        LLearnedStyle := LRightGraph;
       ReportWork(LBlendWork.Observe, 'studio_style_blend', wuItems, 1, 1);
     end;
+    { Avoid duplicating bulky corpus arrays inside style_source receipts; active
+      universal learner state is emitted cleanly once at top-level learned_style. }
+    if LSource.Find('learned_style') <> nil then
+      LSource.Delete('learned_style');
+    if (LSource.Find('parents') <> nil) and (LSource.Find('parents').JSONType = jtArray) then
+      for I := 0 to LSource.Arrays['parents'].Count - 1 do
+        if (LSource.Arrays['parents'][I].JSONType = jtObject) and
+          (LSource.Arrays['parents'].Objects[I].Find('learned_style') <> nil) then
+          LSource.Arrays['parents'].Objects[I].Delete('learned_style');
+
+    if (ARequest.Find('multi_graph') <> nil) and
+      (ARequest.Find('multi_graph').JSONType = jtObject) then
+    begin
+      ApplyMultiGraphStyleBlend(ACatalogRoot, ARequest.Get('project_id', ''),
+        ARequest.Objects['multi_graph'], LLearnedStyle, LLearnedStyle.Profile, LStyleBlendReceipt);
+      if LStyleBlendReceipt <> nil then
+        LHasMultiGraph := True;
+      DecodeMultiGraphOverridesAndPins(ARequest.Objects['multi_graph'],
+        LLearnedStyle.Profile, LProdPins, LPhrasePins, LHasMgPins, LHasAcousticOverrides);
+      LHasMultiGraph := LHasMultiGraph or LHasMgPins;
+    end;
+
     LDefinition := LStyle.CopyDefinition(AProgress);
     if not LDefinition.Instrumental.Enabled or
       (LDefinition.Instrumental.SampleRate <> StudioInstrumentalRate) or
@@ -194,6 +477,16 @@ begin
     LMaterial.TempoMicroseconds := LDefinition.Instrumental.Options.TempoMicroseconds;
     LMaterial.Origin := 'Saved style: ' + LSource.Strings['name'] + '; ' + LDefinition.Instrumental.Origin;
     LMaterial.SoundRecipes := LDefinition.Instrumental.Instruments;
+    if LEnableProd or LHasMultiGraph then
+    begin
+      LMaterial.EnableProductionGraph := True;
+      LMaterial.AcousticProfile := LLearnedStyle.Profile;
+      LMaterial.LearnedProduction := CopyLearnedProductionCorpus(LLearnedStyle.ProductionCorpus);
+      LMaterial.LearnedMotifs := CopyLearnedMotifBank(LLearnedStyle.MotifBank);
+      LMaterial.ProductionPins := LProdPins;
+      LMaterial.PhrasePins := LPhrasePins;
+      LMaterial.StyleBlendReceipt := LStyleBlendReceipt;
+    end;
     SetLength(LMaterial.Models, Length(LDefinition.Providers));
     SetLength(LMaterial.Labels, Length(LDefinition.Providers));
     for I := 0 to High(LDefinition.Providers) do
@@ -210,10 +503,19 @@ begin
       LRoles[I].InstrumentId := String(LDefinition.Instrumental.Instruments[I].Id);
       LRoles[I].OutputBus := I;
     end;
+    LDrums := CopyPercussionDefinitions(LDefinition.Instrumental.Percussion);
+    if LMaterial.EnableProductionGraph and LMaterial.AcousticProfile.Valid and
+      (Length(LDrums) = 3) and
+      ((LDrums[0].Settings.Character = pcStandard) or LHasAcousticOverrides) then
+      ApplyAdaptivePercussionProfile(LDrums, LMaterial.AcousticProfile,
+        StudioInstrumentalRate,
+        String(LDefinition.Instrumental.Instruments[1].Id),
+        String(LDefinition.Instrumental.Instruments[2].Id));
     if Assigned(ACheck) then ACheck;
     Result := RunStudioInstrumentalStream(ACatalogRoot, AJobId, ARequest,
-      LSettings, nil, LMaterial, LRoles, LDefinition.Instrumental.Percussion, ACheck, AProgress);
+      LSettings, nil, LMaterial, LRoles, LDrums, ACheck, AProgress);
   finally
+    LStyleBlendReceipt.Free;
     LSettings.Free;
     LStyle.Free;
     LLeftStyle.Free;
@@ -264,23 +566,15 @@ var
   LStyleHint: String;
   LAutoDesign: TJSONObject;
   LInstSelection: TJSONObject;
-  LUseAdaptiveProduction, LAllAuto, LAnyAuto, LExplicitFamily, LUseLiveRockKit: Boolean;
+  LUseAdaptiveProduction, LAllAuto, LAnyAuto, LHasMgOverrides, LHasAcousticOverrides: Boolean;
   LPropI0, LPropI1, LPropI2, LPropReason: String;
   LPropLv: array[0..5] of Integer;
   LSnap, LPlObj, LPlItem: TJSONObject;
-  LTagIdx, LPinIdx: Integer;
-  LMgObj, LAcObj, LPinRow, LBlendObj, LStyleBlendReceipt, LDonorRow: TJSONObject;
-  LPinArr, LDonorArr, LBlendDonorsOut: TJSONArray;
+  LTagIdx: Integer;
+  LMgObj, LStyleBlendReceipt: TJSONObject;
   LProdPins: TProductionBarPins;
   LPhrasePins: TPhrasePins;
-  LOverFamily: TAcousticTimbreFamily;
-  LLearnedStyle, LBlendedStyle: TLearnedStyleGraph;
-  LDonorStyles: array of TLearnedStyleGraph;
-  LDonorWeights: array of Double;
-  LDonorLabels: array of String;
-  LDonorId, LDonorLbl: String;
-  LApplyBlendTimbre: Boolean;
-  LWeightSum: Double;
+  LLearnedStyle: TLearnedStyleGraph;
   procedure SetStreamModels;
   var
     I, LAt: Integer;
@@ -366,125 +660,15 @@ begin
       LLearnedStyle := DecodeLearnedStyleGraph(LLearning.Find('learned_style'));
       LProdPins := nil;
       LPhrasePins := nil;
+      LHasMgOverrides := False;
+      LHasAcousticOverrides := False;
       if (LConfig.Find('multi_graph') <> nil) and (LConfig.Find('multi_graph').JSONType = jtObject) then
       begin
         LMgObj := LConfig.Objects['multi_graph'];
-        { Cross-Song Multi-Graph WFC Style Transfer & Weighted Donor Blending:
-          Blends Graph 2 (ProductionCorpus) + Graph 3 (MotifBank) + optional
-          AcousticProfile from 1..6 donor tracks and applies them onto THIS
-          project's learned Graph 1 Harmony / Chord / Section constraints! }
-        if (LMgObj.Find('style_blend') <> nil) and (LMgObj.Find('style_blend').JSONType = jtObject) then
-        begin
-          LBlendObj := LMgObj.Objects['style_blend'];
-          LApplyBlendTimbre := LBlendObj.Get('apply_timbre', True);
-          LDonorArr := LBlendObj.Arrays['donors'];
-          SetLength(LDonorStyles, LDonorArr.Count);
-          SetLength(LDonorWeights, LDonorArr.Count);
-          SetLength(LDonorLabels, LDonorArr.Count);
-          LWeightSum := 0.0;
-          for LPinIdx := 0 to LDonorArr.Count - 1 do
-          begin
-            LDonorId := Trim(LDonorArr.Objects[LPinIdx].Strings['job_id']);
-            LDonorWeights[LPinIdx] := Max(1, LDonorArr.Objects[LPinIdx].Integers['weight']);
-            LWeightSum := LWeightSum + LDonorWeights[LPinIdx];
-            LDonorStyles[LPinIdx] := LoadJobLearnedStyleGraph(ACatalogRoot, LDonorId, LDonorLbl);
-            LDonorLabels[LPinIdx] := LDonorLbl;
-          end;
-          LBlendedStyle := BlendStyleGraphs(LDonorStyles, LDonorWeights, LApplyBlendTimbre);
-          if LBlendedStyle.ProductionCorpus.Valid then
-            LLearnedStyle.ProductionCorpus := CopyLearnedProductionCorpus(LBlendedStyle.ProductionCorpus);
-          if LBlendedStyle.MotifBank.Valid then
-            LLearnedStyle.MotifBank := CopyLearnedMotifBank(LBlendedStyle.MotifBank);
-          if LApplyBlendTimbre and LBlendedStyle.Profile.Valid then
-          begin
-            LAcousticProfile := LBlendedStyle.Profile;
-            LLearnedStyle.Profile := LBlendedStyle.Profile;
-          end;
-          LLearnedStyle.DonorLabel := LBlendedStyle.DonorLabel;
-          LLearnedStyle.Valid := LLearnedStyle.ProductionCorpus.Valid or LLearnedStyle.MotifBank.Valid or LAcousticProfile.Valid;
-
-          LStyleBlendReceipt := TJSONObject.Create;
-          LStyleBlendReceipt.Add('applied', True);
-          LStyleBlendReceipt.Add('experimental', True);
-          LStyleBlendReceipt.Add('apply_timbre', LApplyBlendTimbre);
-          LStyleBlendReceipt.Add('donor_summary', LBlendedStyle.DonorLabel);
-          LStyleBlendReceipt.Add('harmony_source_project', ARequest.Get('project_id', ''));
-          LStyleBlendReceipt.Add('blended_bars', LLearnedStyle.ProductionCorpus.SourceBarCount);
-          LStyleBlendReceipt.Add('blended_motifs', Length(LLearnedStyle.MotifBank.Motifs));
-          LBlendDonorsOut := TJSONArray.Create;
-          for LPinIdx := 0 to LDonorArr.Count - 1 do
-          begin
-            LDonorRow := TJSONObject.Create;
-            LDonorRow.Add('job_id', Trim(LDonorArr.Objects[LPinIdx].Strings['job_id']));
-            LDonorRow.Add('label', LDonorLabels[LPinIdx]);
-            LDonorRow.Add('weight', Round(LDonorWeights[LPinIdx]));
-            LDonorRow.Add('share_pct', Round(100.0 * LDonorWeights[LPinIdx] / Max(1.0, LWeightSum)));
-            LDonorRow.Add('bars', LDonorStyles[LPinIdx].ProductionCorpus.SourceBarCount);
-            LDonorRow.Add('motifs', Length(LDonorStyles[LPinIdx].MotifBank.Motifs));
-            if LDonorStyles[LPinIdx].Profile.Valid then
-              LDonorRow.Add('timbre_family', AcousticTimbreFamilyKey(LDonorStyles[LPinIdx].Profile.TimbreFamily));
-            LBlendDonorsOut.Add(LDonorRow);
-          end;
-          LStyleBlendReceipt.Add('donors', LBlendDonorsOut);
-        end;
-        if (LMgObj.Find('acoustic_overrides') <> nil) and (LMgObj.Find('acoustic_overrides').JSONType = jtObject) then
-        begin
-          LAcObj := LMgObj.Objects['acoustic_overrides'];
-          LAcousticProfile.Valid := True;
-          if LAcObj.Find('brightness') <> nil then LAcousticProfile.Brightness01 := LAcObj.Integers['brightness'] / 100.0;
-          if LAcObj.Find('sub_weight') <> nil then LAcousticProfile.SubWeight01 := LAcObj.Integers['sub_weight'] / 100.0;
-          if LAcObj.Find('space_tail') <> nil then LAcousticProfile.SpaceTail01 := LAcObj.Integers['space_tail'] / 100.0;
-          if LAcObj.Find('stereo_width') <> nil then LAcousticProfile.StereoWidth01 := LAcObj.Integers['stereo_width'] / 100.0;
-          if LAcObj.Find('grit') <> nil then LAcousticProfile.Grit01 := LAcObj.Integers['grit'] / 100.0;
-          if LAcObj.Find('punch') <> nil then LAcousticProfile.Punch01 := LAcObj.Integers['punch'] / 100.0;
-          if LAcObj.Find('pluckiness') <> nil then LAcousticProfile.Pluckiness01 := LAcObj.Integers['pluckiness'] / 100.0;
-          if LAcObj.Find('guitar_fuzz') <> nil then LAcousticProfile.GuitarFuzz01 := LAcObj.Integers['guitar_fuzz'] / 100.0;
-          if LAcObj.Find('cymbal_wash') <> nil then LAcousticProfile.CymbalWash01 := LAcObj.Integers['cymbal_wash'] / 100.0;
-          if LAcObj.Find('harmonic_purity') <> nil then LAcousticProfile.HarmonicPurity01 := LAcObj.Integers['harmonic_purity'] / 100.0;
-          if LAcObj.Find('attack_softness') <> nil then LAcousticProfile.AttackSoftness01 := LAcObj.Integers['attack_softness'] / 100.0;
-          if LAcObj.Find('drum_presence') <> nil then LAcousticProfile.DrumPresence01 := LAcObj.Integers['drum_presence'] / 100.0;
-          if LAcObj.Find('dynamic_range') <> nil then LAcousticProfile.DynamicRange01 := LAcObj.Integers['dynamic_range'] / 100.0;
-          if LAcObj.Find('sub_beat_drive') <> nil then
-          begin
-            LAcousticProfile.SubBeatDrive01 := LAcObj.Integers['sub_beat_drive'] / 100.0;
-            if LAcousticProfile.SubBeatDrive01 >= 0.45 then LAcousticProfile.PulseSubdivision := 4
-            else if LAcousticProfile.SubBeatDrive01 >= 0.22 then LAcousticProfile.PulseSubdivision := 2
-            else LAcousticProfile.PulseSubdivision := 1;
-          end;
-          if LAcObj.Find('bass_pulse') <> nil then LAcousticProfile.BassPulse01 := LAcObj.Integers['bass_pulse'] / 100.0;
-          LExplicitFamily := (LAcObj.Find('timbre_family') <> nil) and
-            TryParseAcousticTimbreFamily(LAcObj.Strings['timbre_family'], LOverFamily);
-          if LExplicitFamily then
-            LAcousticProfile.TimbreFamily := LOverFamily
-          else
-            LAcousticProfile.TimbreFamily := ClassifyAcousticTimbreFamily(LAcousticProfile);
-          ValidateAcousticProfile(LAcousticProfile);
-        end;
-        if (LMgObj.Find('production_pins') <> nil) and (LMgObj.Find('production_pins').JSONType = jtArray) then
-        begin
-          LPinArr := LMgObj.Arrays['production_pins'];
-          SetLength(LProdPins, LPinArr.Count);
-          for LPinIdx := 0 to LPinArr.Count - 1 do
-          begin
-            LPinRow := LPinArr.Objects[LPinIdx];
-            LProdPins[LPinIdx].BarIndex := LPinRow.Get('bar', 0);
-            LProdPins[LPinIdx].ArcToken := LPinRow.Get('arc', '');
-            LProdPins[LPinIdx].TextureToken := LPinRow.Get('texture', '');
-            LProdPins[LPinIdx].FeelToken := LPinRow.Get('feel', '');
-          end;
-        end;
-        if (LMgObj.Find('phrase_pins') <> nil) and (LMgObj.Find('phrase_pins').JSONType = jtArray) then
-        begin
-          LPinArr := LMgObj.Arrays['phrase_pins'];
-          SetLength(LPhrasePins, LPinArr.Count);
-          for LPinIdx := 0 to LPinArr.Count - 1 do
-          begin
-            LPinRow := LPinArr.Objects[LPinIdx];
-            LPhrasePins[LPinIdx].PhraseIndex := LPinRow.Get('phrase', 0);
-            LPhrasePins[LPinIdx].RoleToken := LPinRow.Get('role', '');
-            LPhrasePins[LPinIdx].DensityToken := LPinRow.Get('density', '');
-          end;
-        end;
+        ApplyMultiGraphStyleBlend(ACatalogRoot, ARequest.Get('project_id', ''),
+          LMgObj, LLearnedStyle, LAcousticProfile, LStyleBlendReceipt);
+        DecodeMultiGraphOverridesAndPins(LMgObj, LAcousticProfile, LProdPins, LPhrasePins,
+          LHasMgOverrides, LHasAcousticOverrides);
       end;
       { Gather style hint only as fallback when acoustics are unavailable }
       LSnap := ARequest.Objects['project_snapshot'];
@@ -555,10 +739,18 @@ begin
         if LAutoDesign <> nil then
         begin
           LConfig.Add('sound_design', LAutoDesign);
-          LUseAdaptiveProduction := LAcousticProfile.Valid;
+          LUseAdaptiveProduction := LAcousticProfile.Valid or LHasMgOverrides or (LStyleBlendReceipt <> nil);
           AdmitStudioInstrumentalOutput(ACatalogRoot, ARequest.Int64s['duration_ms'],
             StudioSoundTailFrames(LConfig, StudioInstrumentalRate));
-        end;
+        end
+        else if LHasMgOverrides or (LStyleBlendReceipt <> nil) then
+          LUseAdaptiveProduction := True;
+      end
+      else
+      begin
+        { Explicit sound_design must never silently disable Graph 2/3, learned corpus,
+          pins, or adaptive percussion. }
+        LUseAdaptiveProduction := LAcousticProfile.Valid or LHasMgOverrides or LHasAcousticOverrides or (LStyleBlendReceipt <> nil);
       end;
       ValidateStudioInstrumentalConfig(LConfig);
       LGraphConfig := LCorpus.Config;
@@ -668,49 +860,8 @@ begin
       LDrums := LCorpus.CopyPercussion(StudioInstrumentalRate);
       for LRole := 0 to 2 do LDrums[LRole].OutputBus := LRole + 3;
       if LUseAdaptiveProduction and (Length(LDrums) = 3) then
-      begin
-        LUseLiveRockKit := (LAcousticProfile.TimbreFamily = atfRockGuitar) or
-          ((LAcousticProfile.CymbalWash01 >= 0.30) and (LAcousticProfile.SubWeight01 < 0.55)) or
-          (LConfig.Arrays['instruments'].Strings[1] = 'crunch-guitar') or
-          (LConfig.Arrays['instruments'].Strings[2] = 'fuzz-guitar');
-        if LUseLiveRockKit then
-        begin
-          { Acoustic live rock drum kit: woody punchy kick, cracking maple snare,
-            and washed bronze crash/ride/open-hat cymbals. }
-          LDrums[0].Settings.Character := pcLiveRock;
-          LDrums[0].Settings.ToneHz := 52.0 + (1.0 - LAcousticProfile.SubWeight01) * 10.0;
-          LDrums[0].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
-            1900.0 + LAcousticProfile.Brightness01 * 1200.0);
-          LDrums[1].Settings.Character := pcLiveRock;
-          LDrums[1].Settings.ToneHz := 188.0 + LAcousticProfile.Brightness01 * 38.0;
-          LDrums[1].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
-            2200.0 + LAcousticProfile.Brightness01 * 2400.0);
-          LDrums[1].Settings.ReleaseSeconds := 0.045 + LAcousticProfile.SpaceTail01 * 0.045;
-          LDrums[2].Settings.Character := pcLiveRock;
-          LDrums[2].Settings.GateSeconds := 0.34 + LAcousticProfile.CymbalWash01 * 0.22;
-          LDrums[2].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
-            5200.0 + LAcousticProfile.Brightness01 * 2600.0);
-          LDrums[2].Settings.ReleaseSeconds := 0.16 + LAcousticProfile.CymbalWash01 * 0.16;
-        end
-        else
-        begin
-          { Rich studio electronic/hybrid percussion: kick beater click, pitched snare
-            shell drop, metallic TR-808/909 hats. }
-          LDrums[0].Settings.Character := pcRichStudio;
-          LDrums[0].Settings.ToneHz := 42.0 + (1.0 - LAcousticProfile.SubWeight01) * 14.0;
-          LDrums[0].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
-            1350.0 + LAcousticProfile.Brightness01 * 1250.0);
-          LDrums[1].Settings.Character := pcRichStudio;
-          LDrums[1].Settings.ToneHz := 162.0 + LAcousticProfile.Brightness01 * 48.0;
-          LDrums[1].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
-            1600.0 + LAcousticProfile.Brightness01 * 2400.0);
-          LDrums[1].Settings.ReleaseSeconds := 0.04 + LAcousticProfile.SpaceTail01 * 0.065;
-          LDrums[2].Settings.Character := pcRichStudio;
-          LDrums[2].Settings.CutoffHz := Min(StudioInstrumentalRate * 0.4,
-            4600.0 + LAcousticProfile.Brightness01 * 3200.0);
-          LDrums[2].Settings.ReleaseSeconds := 0.02 + LAcousticProfile.SpaceTail01 * 0.028;
-        end;
-      end;
+        ApplyAdaptivePercussionProfile(LDrums, LAcousticProfile, StudioInstrumentalRate,
+          LConfig.Arrays['instruments'].Strings[1], LConfig.Arrays['instruments'].Strings[2]);
       LStreamMaterial.Corpus := LCorpus;
       LStreamMaterial.ContextBinding := icbChordRhythm;
       LStreamMaterial.TempoMicroseconds := LTempo;

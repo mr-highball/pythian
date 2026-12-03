@@ -162,12 +162,13 @@ end;
 function ReadStudioJobProvenance(const ACatalogRoot, AJobId: String): TJSONObject;
 var
   LCurId, LNextId, LSourceTitle, LClipId, LStyleName, LCustomStyle: String;
-  LFitRating, LFitNote, LSliceLabel, LDisplayTitle, LKind, LCreatedIso, LStyleBlendSummary, LFeelSummary: String;
-  LStartSec, LEndSec, LRate, LDurMs, LDurSec, LBpm, LMinBpm, LMaxBpm, LCreatedMs: Int64;
+  LFitRating, LFitNote, LSliceLabel, LStoredSliceLabel, LFallbackTitle, LFallbackClipId: String;
+  LDisplayTitle, LKind, LCreatedIso, LStyleBlendSummary, LFeelSummary: String;
+  LStartSec, LEndSec, LFallbackStartSec, LFallbackEndSec, LRate, LDurMs, LDurSec, LBpm, LMinBpm, LMaxBpm, LCreatedMs: Int64;
   LHops, I, J, K, LLearnedBarCount, LMinedMotifCount: Integer;
-  LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc, LProdObj, LPhraseObj: TJSONObject;
+  LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc, LStyleProv, LProdObj, LPhraseObj: TJSONObject;
   LTags, LInsts, LAudSrcs, LClips, LCls: TJSONArray;
-  LHasSlice, LIsWholeTrack, LIsStyleBlend, LHasTempoVar, LLearnedFromCorpus: Boolean;
+  LHasSlice, LIsWholeTrack, LHasAuthoritativeExtent, LFallbackHasSlice, LIsStyleBlend, LHasTempoVar, LLearnedFromCorpus: Boolean;
   function PickParent(const Rq, Rs: TJSONObject; const Excl: String): String;
   begin
     Result := '';
@@ -189,6 +190,17 @@ var
         Result := Rs.Objects['before'].Get('job_id', '');
         if (Result <> '') and (Result <> Excl) then Exit;
       end;
+      if (Rs.Find('style_source') <> nil) and (Rs.Find('style_source').JSONType = jtObject) then
+      begin
+        Result := Rs.Objects['style_source'].Get('source_job_id', '');
+        if (Result <> '') and (Result <> Excl) then Exit;
+      end;
+    end;
+    if (Rq <> nil) and (Rq.Find('style_source') <> nil) and
+      (Rq.Find('style_source').JSONType = jtObject) then
+    begin
+      Result := Rq.Objects['style_source'].Get('source_job_id', '');
+      if (Result <> '') and (Result <> Excl) then Exit;
     end;
     Result := '';
   end;
@@ -203,8 +215,13 @@ begin
   LFitRating := 'unreviewed';
   LFitNote := '';
   LKind := '';
+  LStoredSliceLabel := '';
+  LFallbackTitle := '';
+  LFallbackClipId := '';
   LStartSec := -1;
   LEndSec := -1;
+  LFallbackStartSec := -1;
+  LFallbackEndSec := -1;
   LDurMs := 0;
   LDurSec := 0;
   LBpm := 0;
@@ -212,6 +229,8 @@ begin
   LMaxBpm := 0;
   LHasTempoVar := False;
   LIsWholeTrack := False;
+  LHasAuthoritativeExtent := False;
+  LFallbackHasSlice := False;
   LFeelSummary := '';
   LLearnedFromCorpus := False;
   LLearnedBarCount := 0;
@@ -290,12 +309,42 @@ begin
       end;
 
       // Saved style / blend source
+      LStyleSrc := nil;
       if (LCurRes <> nil) and (LCurRes.Find('style_source') <> nil) and
         (LCurRes.Find('style_source').JSONType = jtObject) then
+        LStyleSrc := LCurRes.Objects['style_source']
+      else if (LCurReq <> nil) and (LCurReq.Find('style_source') <> nil) and
+        (LCurReq.Find('style_source').JSONType = jtObject) then
+        LStyleSrc := LCurReq.Objects['style_source'];
+      if LStyleSrc <> nil then
       begin
-        LStyleSrc := LCurRes.Objects['style_source'];
         if LStyleName = '' then
           LStyleName := Trim(LStyleSrc.Get('name', ''));
+        if (LStyleSrc.Find('source_provenance') <> nil) and
+          (LStyleSrc.Find('source_provenance').JSONType = jtObject) then
+        begin
+          LStyleProv := LStyleSrc.Objects['source_provenance'];
+          if LSourceTitle = '' then
+            LSourceTitle := Trim(LStyleProv.Get('source_title', ''));
+          if (LStyleProv.Find('style_tags') <> nil) and
+            (LStyleProv.Find('style_tags').JSONType = jtArray) then
+            for I := 0 to LStyleProv.Arrays['style_tags'].Count - 1 do
+              if LStyleProv.Arrays['style_tags'][I].JSONType = jtString then
+                AppendUniqueTag(LTags, LStyleProv.Arrays['style_tags'].Strings[I]);
+          if not LHasAuthoritativeExtent then
+          begin
+            if LStyleProv.Get('is_whole_track', False) then
+            begin
+              LIsWholeTrack := True;
+              LHasAuthoritativeExtent := True;
+            end
+            else if Trim(LStyleProv.Get('slice_label', '')) <> '' then
+            begin
+              LStoredSliceLabel := Trim(LStyleProv.Get('slice_label', ''));
+              LHasAuthoritativeExtent := True;
+            end;
+          end;
+        end;
         if (LStyleSrc.Find('parents') <> nil) and (LStyleSrc.Find('parents').JSONType = jtArray) then
         begin
           for I := 0 to LStyleSrc.Arrays['parents'].Count - 1 do
@@ -330,9 +379,10 @@ begin
                 for J := 0 to LCls.Count - 1 do
                   AppendUniqueTag(LTags, LCls.Strings[J]);
               end;
-              if (not LHasSlice) and (LPlItem.Get('extent', '') = 'whole') then
+              if (not LHasAuthoritativeExtent) and (LPlItem.Get('extent', '') = 'whole') then
               begin
                 LIsWholeTrack := True;
+                LHasAuthoritativeExtent := True;
                 LRate := Max(1, LPlItem.Get('sample_rate', 48000));
                 if LPlItem.Get('frame_count', Int64(0)) > 0 then
                 begin
@@ -340,7 +390,7 @@ begin
                   LEndSec := LPlItem.Get('frame_count', Int64(0)) div LRate;
                 end;
               end
-              else if (not LHasSlice) and (LPlItem.Find('clips') <> nil) then
+              else if (not LHasAuthoritativeExtent) and (LPlItem.Find('clips') <> nil) then
               begin
                 LClips := LPlItem.Arrays['clips'];
                 LRate := Max(1, LPlItem.Get('sample_rate', 48000));
@@ -349,7 +399,11 @@ begin
                   begin
                     LStartSec := LClips.Objects[J].Get('start_frame', Int64(0)) div LRate;
                     LEndSec := LClips.Objects[J].Get('end_frame', Int64(0)) div LRate;
-                    LHasSlice := LEndSec > LStartSec;
+                    if LEndSec > LStartSec then
+                    begin
+                      LHasSlice := True;
+                      LHasAuthoritativeExtent := True;
+                    end;
                     if LClips.Objects[J].Find('classifications') <> nil then
                       for K := 0 to LClips.Objects[J].Arrays['classifications'].Count - 1 do
                         AppendUniqueTag(LTags, LClips.Objects[J].Arrays['classifications'].Strings[K]);
@@ -364,30 +418,30 @@ begin
         end;
       end;
 
-      // Fallback: original_reference receipt
+      // Deferred fallback: original_reference receipt (never overrides parent whole-track extent)
       if (LCurRes <> nil) and (LCurRes.Find('original_reference') <> nil) and
         (LCurRes.Find('original_reference').JSONType = jtObject) then
       begin
         LOrigRef := LCurRes.Objects['original_reference'];
-        if LSourceTitle = '' then
-          LSourceTitle := Trim(LOrigRef.Get('title', ''));
-        if LClipId = '' then
-          LClipId := LOrigRef.Get('clip_id', '');
-        if (not LHasSlice) and (not LIsWholeTrack) then
+        if LFallbackTitle = '' then
+          LFallbackTitle := Trim(LOrigRef.Get('title', ''));
+        if LFallbackClipId = '' then
+          LFallbackClipId := LOrigRef.Get('clip_id', '');
+        if not LFallbackHasSlice then
         begin
           if (LOrigRef.Find('parent') <> nil) and (LOrigRef.Find('parent').JSONType = jtObject) then
           begin
             LRate := Max(1, LOrigRef.Objects['parent'].Get('sample_rate', 48000));
-            LStartSec := LOrigRef.Objects['parent'].Get('start_frame', Int64(0)) div LRate;
-            LEndSec := LOrigRef.Objects['parent'].Get('end_frame', Int64(0)) div LRate;
-            LHasSlice := LEndSec > LStartSec;
+            LFallbackStartSec := LOrigRef.Objects['parent'].Get('start_frame', Int64(0)) div LRate;
+            LFallbackEndSec := LOrigRef.Objects['parent'].Get('end_frame', Int64(0)) div LRate;
+            LFallbackHasSlice := LFallbackEndSec > LFallbackStartSec;
           end
           else if LOrigRef.Get('end_frame', Int64(0)) > LOrigRef.Get('start_frame', Int64(0)) then
           begin
             LRate := Max(1, LOrigRef.Get('sample_rate', 48000));
-            LStartSec := LOrigRef.Get('start_frame', Int64(0)) div LRate;
-            LEndSec := LOrigRef.Get('end_frame', Int64(0)) div LRate;
-            LHasSlice := LEndSec > LStartSec;
+            LFallbackStartSec := LOrigRef.Get('start_frame', Int64(0)) div LRate;
+            LFallbackEndSec := LOrigRef.Get('end_frame', Int64(0)) div LRate;
+            LFallbackHasSlice := LFallbackEndSec > LFallbackStartSec;
           end;
         end;
       end;
@@ -407,9 +461,10 @@ begin
           if LPlItem.Find('classifications') <> nil then
             for J := 0 to LPlItem.Arrays['classifications'].Count - 1 do
               AppendUniqueTag(LTags, LPlItem.Arrays['classifications'].Strings[J]);
-          if (not LHasSlice) and (LPlItem.Get('extent', '') = 'whole') then
+          if (not LHasAuthoritativeExtent) and (LPlItem.Get('extent', '') = 'whole') then
           begin
             LIsWholeTrack := True;
+            LHasAuthoritativeExtent := True;
             LRate := Max(1, LPlItem.Get('sample_rate', 48000));
             if LPlItem.Get('frame_count', Int64(0)) > 0 then
             begin
@@ -417,7 +472,7 @@ begin
               LEndSec := LPlItem.Get('frame_count', Int64(0)) div LRate;
             end;
           end
-          else if (not LHasSlice) and (LPlItem.Find('clips') <> nil) and
+          else if (not LHasAuthoritativeExtent) and (LPlItem.Find('clips') <> nil) and
             (LPlItem.Find('clips').JSONType = jtArray) then
           begin
             LClips := LPlItem.Arrays['clips'];
@@ -427,7 +482,11 @@ begin
               begin
                 LStartSec := LClips.Objects[J].Get('start_frame', Int64(0)) div LRate;
                 LEndSec := LClips.Objects[J].Get('end_frame', Int64(0)) div LRate;
-                LHasSlice := LEndSec > LStartSec;
+                if LEndSec > LStartSec then
+                begin
+                  LHasSlice := True;
+                  LHasAuthoritativeExtent := True;
+                end;
                 if LClips.Objects[J].Find('classifications') <> nil then
                   for K := 0 to LClips.Objects[J].Arrays['classifications'].Count - 1 do
                     AppendUniqueTag(LTags, LClips.Objects[J].Arrays['classifications'].Strings[K]);
@@ -439,12 +498,23 @@ begin
 
       LNextId := PickParent(LCurReq, LCurRes, LCurId);
       LCurId := LNextId;
-      if (LSourceTitle <> '') and (LHasSlice or (LStyleName <> '')) and (LTags.Count > 0) then
+      if (LSourceTitle <> '') and LHasAuthoritativeExtent and (LTags.Count > 0) then
         Break;
     finally
       LCurJob.Free;
       LCurReq.Free;
     end;
+  end;
+
+  if (LSourceTitle = '') and (LFallbackTitle <> '') then
+    LSourceTitle := LFallbackTitle;
+  if (LClipId = '') and (LFallbackClipId <> '') then
+    LClipId := LFallbackClipId;
+  if (not LHasAuthoritativeExtent) and LFallbackHasSlice then
+  begin
+    LStartSec := LFallbackStartSec;
+    LEndSec := LFallbackEndSec;
+    LHasSlice := True;
   end;
 
   if (LTags.Count = 0) and (LSourceTitle <> '') then
@@ -461,6 +531,8 @@ begin
     LSliceLabel := FormatSliceTime(LStartSec) + '-' + FormatSliceTime(LEndSec)
   else if LIsWholeTrack then
     LSliceLabel := 'Full Track'
+  else if LStoredSliceLabel <> '' then
+    LSliceLabel := LStoredSliceLabel
   else
     LSliceLabel := '';
 
@@ -908,7 +980,7 @@ begin
       try
         LCached := ReadStudioJSON(LCachePath);
         if (LCached <> nil) and
-          (LCached.Get('format', '') = 'pythian.studio.provenance.cache.v3') and
+          (LCached.Get('format', '') = 'pythian.studio.provenance.cache.v4') and
           (LCached.Get('cache_status', '') = LStatus) and
           (LCached.Get('cache_rev', -1) = LRev) and
           (LCached.Get('cache_meta_ms', Int64(-1)) = LMetaStamp) and
@@ -931,7 +1003,7 @@ begin
         begin
           LCacheDoc := TJSONObject.Create;
           try
-            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v3');
+            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v4');
             LCacheDoc.Add('cache_status', LStatus);
             LCacheDoc.Add('cache_rev', LRev);
             LCacheDoc.Add('cache_meta_ms', LMetaStamp);
@@ -1137,7 +1209,7 @@ const
     'musical-context', 'percussion:kick', 'percussion:snare', 'percussion:hat');
   CPartLabels: array[0..5] of String = ('Bass', 'Chords', 'Lead', 'Kick', 'Snare', 'Hat');
 var
-  LJob, LReq, LResults, LSettings, LMeta, LVocab, LStreamObj: TJSONObject;
+  LJob, LReq, LResults, LSettings, LMeta, LVocab, LStreamObj, LStyleSrcObj, LTopStyleSrc: TJSONObject;
   LExtract, LGraph, LScore, LProvRow, LCellObj, LNoteObj, LDrumObj, LPartObj: TJSONObject;
   LProvsArr, LSamplesArr, LCellsArr, LNotesArr, LDrumsArr, LPartsArr, LSourcesArr: TJSONArray;
   LJournalStream: TFileStream;
@@ -1630,6 +1702,40 @@ begin
     else if (LStreamObj <> nil) and (LStreamObj.Find('learned_style') <> nil) and
       (LStreamObj.Find('learned_style').JSONType = jtObject) then
       Result.Add('learned_style', LStreamObj.Objects['learned_style'].Clone);
+
+    LStyleSrcObj := nil;
+    if (LResults <> nil) and (LResults.Find('style_source') <> nil) and
+      (LResults.Find('style_source').JSONType = jtObject) then
+      LStyleSrcObj := LResults.Objects['style_source']
+    else if (LStreamObj <> nil) and (LStreamObj.Find('style_source') <> nil) and
+      (LStreamObj.Find('style_source').JSONType = jtObject) then
+      LStyleSrcObj := LStreamObj.Objects['style_source']
+    else if (LReq <> nil) and (LReq.Find('style_source') <> nil) and
+      (LReq.Find('style_source').JSONType = jtObject) then
+      LStyleSrcObj := LReq.Objects['style_source'];
+    if LStyleSrcObj <> nil then
+    begin
+      LTopStyleSrc := TJSONObject.Create;
+      LTopStyleSrc.Add('id', LStyleSrcObj.Get('id', ''));
+      LTopStyleSrc.Add('name', LStyleSrcObj.Get('name', ''));
+      LTopStyleSrc.Add('sha256', LStyleSrcObj.Get('sha256', ''));
+      LTopStyleSrc.Add('source_job_id', LStyleSrcObj.Get('source_job_id', ''));
+      if LStyleSrcObj.Get('kind', '') <> '' then
+        LTopStyleSrc.Add('kind', LStyleSrcObj.Get('kind', ''));
+      if LStyleSrcObj.Get('left_style_id', '') <> '' then
+        LTopStyleSrc.Add('left_style_id', LStyleSrcObj.Get('left_style_id', ''));
+      if (LStyleSrcObj.Find('blend') <> nil) and
+        (LStyleSrcObj.Find('blend').JSONType = jtObject) then
+        LTopStyleSrc.Add('blend', LStyleSrcObj.Objects['blend'].Clone);
+      if LStyleSrcObj.Find('has_form') <> nil then
+        LTopStyleSrc.Add('has_form', LStyleSrcObj.Get('has_form', False));
+      if LStyleSrcObj.Find('preferred_duration_ms') <> nil then
+        LTopStyleSrc.Add('preferred_duration_ms', LStyleSrcObj.Get('preferred_duration_ms', Int64(0)));
+      if (LStyleSrcObj.Find('source_provenance') <> nil) and
+        (LStyleSrcObj.Find('source_provenance').JSONType = jtObject) then
+        LTopStyleSrc.Add('source_provenance', LStyleSrcObj.Objects['source_provenance'].Clone);
+      Result.Add('style_source', LTopStyleSrc);
+    end;
 
     { Backfill project binding metadata from results/stream if request metadata was absent }
     if (Result.Get('project_id', '') = '') and (LResults <> nil) and

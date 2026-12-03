@@ -58,9 +58,13 @@ type
     TotalCells: Integer;
     BarIndex: Integer;
     BarCount: Integer;
+    BaseBpm: Integer;
     BarBpm: Integer;
     FeelLabel: String;
+    FeelColor: String;
     ArcLabel: String;
+    HasGraph2: Boolean;
+    HasGraph3: Boolean;
     TimeSec: Double;
     DurationSec: Double;
     FollowPlayhead: Boolean;
@@ -207,6 +211,9 @@ type
     procedure DrawCouplingBeams(const ACtx: TJSCanvasRenderingContext2D;
       const AOriginX, AOriginY, ABaseScale: Double;
       const AG1BaseZ, AG3BaseZ: Double);
+    procedure DrawGraph2PacingCues(const ACtx: TJSCanvasRenderingContext2D;
+      const AOriginX, AOriginY, ABaseScale: Double;
+      const AMinBar, AMaxBar, AActiveBar: Integer);
     function HitTest(const ALocalX, ALocalY: Double; out ASel: TVoxelSelection): Boolean;
     procedure EmitHud(const AForce: Boolean = False);
     procedure HandlePointerDown(const AE: TJSEvent);
@@ -240,6 +247,9 @@ type
     property Camera: TVoxelCamera read FCam;
     property DragMode: TVoxelDragMode read FDragMode;
     property Selected: TVoxelSelection read FSelected;
+    property HasGraph2: Boolean read FHasGraph2;
+    property HasGraph3: Boolean read FHasGraph3;
+    property BaseBpm: Integer read FBaseBpm;
     property OnSelect: TVoxelSelectCallback read FOnSelect write FOnSelect;
     property OnHud: TVoxelHudCallback read FOnHud write FOnHud;
     property OnSeek: TVoxelSeekCallback read FOnSeek write FOnSeek;
@@ -676,6 +686,7 @@ begin
   end;
 
   FDirty := True;
+  EmitHud(True);
 end;
 
 procedure TStudioVoxelLattice3D.UpdatePlayback(const ATimeSec: Double;
@@ -972,6 +983,383 @@ begin
   ACtx.restore;
 end;
 
+function FormatBpmDeltaText(const ABarBpm, ABaseBpm: Integer): String;
+var
+  LDelta: Integer;
+begin
+  LDelta := ABarBpm - ABaseBpm;
+  if LDelta > 0 then
+    Result := ' (+' + IntToStr(LDelta) + ')'
+  else if LDelta < 0 then
+    Result := ' (' + IntToStr(LDelta) + ')'
+  else
+    Result := '';
+end;
+
+procedure TStudioVoxelLattice3D.DrawGraph2PacingCues(const ACtx: TJSCanvasRenderingContext2D;
+  const AOriginX, AOriginY, ABaseScale: Double;
+  const AMinBar, AMaxBar, AActiveBar: Integer);
+const
+  CRailY = 5.46;
+  CRailBaseZ = 0.62;
+var
+  I, LBoxCount: Integer;
+  LBar: TVoxelBarData;
+  LX0, LX1, LZ0, LZ1, LPrevEndZ, LTopZ, LSize: Double;
+  LFeelCol: String;
+  LIsSel, LIsActive, LShift: Boolean;
+  PH0, PH1, PB0, PB1, PT0, PT1, LPrevEndP, LPrevBotP, PBot, PTop: TVoxelProjected;
+  LBoxX0, LBoxY0, LBoxX1, LBoxY1: array of Double;
+
+  function BarRailZ(const ABar: TVoxelBarData; const AIsEnd: Boolean): Double;
+  var
+    LDelta: Integer;
+  begin
+    LDelta := ABar.BarBpm - FBaseBpm;
+    Result := CRailBaseZ + Max(-0.50, Min(0.72, LDelta * 0.075));
+    if ABar.Feel = 'feel_ritard' then
+    begin
+      if AIsEnd then
+        Result := Max(0.10, Result - 0.10)
+      else
+        Result := Min(1.34, Result + 0.08);
+    end;
+  end;
+
+  procedure TracePillPath(const AX, AY, AW, AH, AR: Double);
+  var
+    LR: Double;
+  begin
+    LR := Min(AR, Min(AW * 0.5, AH * 0.5));
+    ACtx.beginPath;
+    ACtx.moveTo(AX + LR, AY);
+    ACtx.lineTo(AX + AW - LR, AY);
+    ACtx.quadraticCurveTo(AX + AW, AY, AX + AW, AY + LR);
+    ACtx.lineTo(AX + AW, AY + AH - LR);
+    ACtx.quadraticCurveTo(AX + AW, AY + AH, AX + AW - LR, AY + AH);
+    ACtx.lineTo(AX + LR, AY + AH);
+    ACtx.quadraticCurveTo(AX, AY + AH, AX, AY + AH - LR);
+    ACtx.lineTo(AX, AY + LR);
+    ACtx.quadraticCurveTo(AX, AY, AX + LR, AY);
+    ACtx.closePath;
+  end;
+
+  procedure TryDrawBarTag(const ABarIdx: Integer; const AForceActive: Boolean);
+  var
+    LB: TVoxelBarData;
+    LFeelName, LCol, LText: String;
+    LAnchorP, LTagP: TVoxelProjected;
+    LTW, LPillW, LPillH, LPadX, LDotSpace, LRx, LRy: Double;
+    J: Integer;
+    LOverlap: Boolean;
+  begin
+    if (ABarIdx < AMinBar) or (ABarIdx > AMaxBar) then Exit;
+    LB := FBars[ABarIdx];
+    LFeelName := StringReplace(LB.Feel, 'feel_', '', []);
+    LCol := FeelAccentColor(LB.Feel);
+    LText := 'B' + IntToStr(LB.BarIndex + 1) + ' · ' + IntToStr(LB.BarBpm) +
+      FormatBpmDeltaText(LB.BarBpm, FBaseBpm) + ' ' + LFeelName;
+
+    ACtx.font := 'bold 9.5px ui-monospace, Consolas, monospace';
+    LTW := ACtx.measureText(LText).width;
+    LPadX := 6.0;
+    LDotSpace := 9.0;
+    LPillW := LTW + LPadX * 2.0 + LDotSpace;
+    LPillH := 17.0;
+
+    LAnchorP := ProjectVoxelPoint(ABarIdx * 8.0 + 4.0, CRailY, 0.02,
+      FCam, AOriginX, AOriginY, ABaseScale);
+    LTagP := ProjectVoxelPoint(ABarIdx * 8.0 + 4.0, 6.35, 0.02,
+      FCam, AOriginX, AOriginY, ABaseScale);
+    if LTagP.Y < LAnchorP.Y + 15.0 then
+      LTagP.Y := LAnchorP.Y + 15.0;
+    LRx := LTagP.X - LPillW * 0.5;
+    LRy := LTagP.Y - LPillH * 0.5;
+
+    LOverlap := False;
+    for J := 0 to LBoxCount - 1 do
+    begin
+      if (LRx - 3.0 < LBoxX1[J]) and (LRx + LPillW + 3.0 > LBoxX0[J]) and
+         (LRy - 2.0 < LBoxY1[J]) and (LRy + LPillH + 2.0 > LBoxY0[J]) then
+      begin
+        LOverlap := True;
+        Break;
+      end;
+    end;
+    if LOverlap then Exit;
+
+    if LBoxCount >= Length(LBoxX0) then
+    begin
+      SetLength(LBoxX0, Max(16, Length(LBoxX0) * 2));
+      SetLength(LBoxY0, Length(LBoxX0));
+      SetLength(LBoxX1, Length(LBoxX0));
+      SetLength(LBoxY1, Length(LBoxX0));
+    end;
+    LBoxX0[LBoxCount] := LRx;
+    LBoxY0[LBoxCount] := LRy;
+    LBoxX1[LBoxCount] := LRx + LPillW;
+    LBoxY1[LBoxCount] := LRy + LPillH;
+    Inc(LBoxCount);
+
+    ACtx.save;
+    // Subtle anchor tick from front edge to pill
+    ACtx.strokeStyle := LCol;
+    ACtx.globalAlpha := IfThen(AForceActive, 0.72, 0.38);
+    ACtx.lineWidth := 1.0;
+    ACtx.beginPath;
+    ACtx.moveTo(LAnchorP.X, LAnchorP.Y);
+    ACtx.lineTo(LTagP.X, LRy);
+    ACtx.stroke();
+
+    // Subtle dark pill backing for crisp legibility on mobile at any zoom
+    ACtx.globalAlpha := 1.0;
+    TracePillPath(LRx, LRy, LPillW, LPillH, 8.5);
+    ACtx.fillStyle := IfThen(AForceActive, 'rgba(8, 22, 38, 0.94)', 'rgba(6, 10, 20, 0.86)');
+    ACtx.fill();
+    ACtx.strokeStyle := IfThen(AForceActive, '#67e8f9', LCol);
+    ACtx.globalAlpha := IfThen(AForceActive, 1.0, 0.72);
+    ACtx.lineWidth := IfThen(AForceActive, 1.4, 0.95);
+    ACtx.stroke();
+
+    // Feel-colored indicator dot inside pill
+    ACtx.globalAlpha := 1.0;
+    ACtx.beginPath;
+    ACtx.arc(LRx + LPadX + 2.5, LTagP.Y, 2.6, 0.0, Pi * 2.0);
+    ACtx.fillStyle := LCol;
+    ACtx.fill();
+
+    // Crisp un-truncated pacing label
+    ACtx.textAlign := 'left';
+    ACtx.textBaseline := 'middle';
+    if AForceActive then
+      ACtx.fillStyle := '#ecfeff'
+    else if LB.Feel = 'feel_steady' then
+      ACtx.fillStyle := '#cbd5e1'
+    else
+      ACtx.fillStyle := LCol;
+    ACtx.fillText(LText, LRx + LPadX + LDotSpace, LTagP.Y + 0.5);
+    ACtx.restore;
+  end;
+
+begin
+  if (AMinBar > AMaxBar) or (AMinBar < 0) or (AMaxBar > High(FBars)) then Exit;
+
+  // 1. Subtle Base-BPM reference horizon along front face (y = 5.46)
+  ACtx.save;
+  PH0 := ProjectVoxelPoint(AMinBar * 8.0 + 0.14, CRailY, CRailBaseZ,
+    FCam, AOriginX, AOriginY, ABaseScale);
+  PH1 := ProjectVoxelPoint((AMaxBar + 1) * 8.0 - 0.14, CRailY, CRailBaseZ,
+    FCam, AOriginX, AOriginY, ABaseScale);
+  ACtx.setLineDash([4, 4]);
+  ACtx.strokeStyle := 'rgba(148,163,184,0.28)';
+  ACtx.lineWidth := 1.0;
+  ACtx.beginPath;
+  ACtx.moveTo(PH0.X, PH0.Y);
+  ACtx.lineTo(PH1.X, PH1.Y);
+  ACtx.stroke();
+  ACtx.restore;
+
+  // 2. 3D BPM Pacing Wave Curtain + Glowing 3D Contour Polyline
+  ACtx.save;
+  ACtx.lineCap := 'round';
+  ACtx.lineJoin := 'round';
+  for I := AMinBar to AMaxBar do
+  begin
+    LBar := FBars[I];
+    LX0 := I * 8.0 + 0.14;
+    LX1 := (I + 1) * 8.0 - 0.14;
+    LZ0 := BarRailZ(LBar, False);
+    LZ1 := BarRailZ(LBar, True);
+    LFeelCol := FeelAccentColor(LBar.Feel);
+    LIsSel := (FSelected.Kind = vkProdBar) and (FSelected.Index = I);
+    LIsActive := (I = AActiveBar) or LIsSel;
+    LShift := (I > 0) and ((FBars[I].Feel <> FBars[I - 1].Feel) or (FBars[I].BarBpm <> FBars[I - 1].BarBpm));
+
+    PB0 := ProjectVoxelPoint(LX0, CRailY, 0.04, FCam, AOriginX, AOriginY, ABaseScale);
+    PB1 := ProjectVoxelPoint(LX1, CRailY, 0.04, FCam, AOriginX, AOriginY, ABaseScale);
+    PT0 := ProjectVoxelPoint(LX0, CRailY, LZ0, FCam, AOriginX, AOriginY, ABaseScale);
+    PT1 := ProjectVoxelPoint(LX1, CRailY, LZ1, FCam, AOriginX, AOriginY, ABaseScale);
+
+    // Connect seamlessly from previous bar's contour endpoint
+    if I > AMinBar then
+    begin
+      LPrevEndZ := BarRailZ(FBars[I - 1], True);
+      LPrevEndP := ProjectVoxelPoint(I * 8.0 - 0.14, CRailY, LPrevEndZ,
+        FCam, AOriginX, AOriginY, ABaseScale);
+      LPrevBotP := ProjectVoxelPoint(I * 8.0 - 0.14, CRailY, 0.04,
+        FCam, AOriginX, AOriginY, ABaseScale);
+
+      ACtx.globalAlpha := 0.14;
+      ACtx.fillStyle := LFeelCol;
+      ACtx.beginPath;
+      ACtx.moveTo(LPrevBotP.X, LPrevBotP.Y);
+      ACtx.lineTo(PB0.X, PB0.Y);
+      ACtx.lineTo(PT0.X, PT0.Y);
+      ACtx.lineTo(LPrevEndP.X, LPrevEndP.Y);
+      ACtx.closePath;
+      ACtx.fill();
+
+      ACtx.globalAlpha := 0.30;
+      ACtx.strokeStyle := LFeelCol;
+      ACtx.lineWidth := 4.8;
+      ACtx.beginPath;
+      ACtx.moveTo(LPrevEndP.X, LPrevEndP.Y);
+      ACtx.lineTo(PT0.X, PT0.Y);
+      ACtx.stroke();
+
+      ACtx.globalAlpha := 0.96;
+      ACtx.strokeStyle := IfThen(LShift, '#f8fafc', LFeelCol);
+      ACtx.lineWidth := 2.2;
+      ACtx.beginPath;
+      ACtx.moveTo(LPrevEndP.X, LPrevEndP.Y);
+      ACtx.lineTo(PT0.X, PT0.Y);
+      ACtx.stroke();
+    end;
+
+    // Translucent vertical 3D pacing wave curtain under the rail
+    ACtx.globalAlpha := IfThen(LIsActive, 0.30, 0.16);
+    ACtx.fillStyle := LFeelCol;
+    ACtx.beginPath;
+    ACtx.moveTo(PB0.X, PB0.Y);
+    ACtx.lineTo(PB1.X, PB1.Y);
+    ACtx.lineTo(PT1.X, PT1.Y);
+    ACtx.lineTo(PT0.X, PT0.Y);
+    ACtx.closePath;
+    ACtx.fill();
+
+    // Subtle bottom floor edge accent
+    ACtx.globalAlpha := IfThen(LIsActive, 0.68, 0.36);
+    ACtx.strokeStyle := LFeelCol;
+    ACtx.lineWidth := 1.2;
+    ACtx.beginPath;
+    ACtx.moveTo(PB0.X, PB0.Y);
+    ACtx.lineTo(PB1.X, PB1.Y);
+    ACtx.stroke();
+
+    // Outer glowing halo on top wave rail
+    ACtx.globalAlpha := IfThen(LIsActive, 0.42, 0.24);
+    ACtx.strokeStyle := LFeelCol;
+    ACtx.lineWidth := IfThen(LIsActive, 6.4, 4.6);
+    ACtx.beginPath;
+    ACtx.moveTo(PT0.X, PT0.Y);
+    ACtx.lineTo(PT1.X, PT1.Y);
+    ACtx.stroke();
+
+    // Crisp luminous core wave rail
+    ACtx.globalAlpha := 1.0;
+    ACtx.strokeStyle := IfThen(LIsActive, '#ecfeff', LFeelCol);
+    ACtx.lineWidth := IfThen(LIsActive, 3.0, 2.2);
+    ACtx.beginPath;
+    ACtx.moveTo(PT0.X, PT0.Y);
+    ACtx.lineTo(PT1.X, PT1.Y);
+    ACtx.stroke();
+
+    // Contour vertex node on active bar or tempo/feel shift
+    if LIsActive or LShift or (LBar.BarBpm <> FBaseBpm) then
+    begin
+      ACtx.beginPath;
+      ACtx.arc(PT0.X, PT0.Y, IfThen(LIsActive, 3.0, 2.1), 0.0, Pi * 2.0);
+      ACtx.fillStyle := IfThen(LIsActive, '#ecfeff', LFeelCol);
+      ACtx.fill();
+    end;
+  end;
+  ACtx.restore;
+
+  // 3. Glowing Vertical Section-Shift Beacons & Directional Chevrons
+  ACtx.save;
+  for I := Max(1, AMinBar) to AMaxBar do
+  begin
+    LShift := (FBars[I].Feel <> FBars[I - 1].Feel) or (FBars[I].BarBpm <> FBars[I - 1].BarBpm);
+    if not LShift then Continue;
+
+    LPrevEndZ := BarRailZ(FBars[I - 1], True);
+    LZ0 := BarRailZ(FBars[I], False);
+    LTopZ := Max(Max(LPrevEndZ, LZ0), CRailBaseZ) + 0.46;
+    LFeelCol := FeelAccentColor(FBars[I].Feel);
+
+    PBot := ProjectVoxelPoint(I * 8.0, CRailY, 0.0, FCam, AOriginX, AOriginY, ABaseScale);
+    PTop := ProjectVoxelPoint(I * 8.0, CRailY, LTopZ, FCam, AOriginX, AOriginY, ABaseScale);
+
+    // Outer vertical beacon glow
+    ACtx.globalAlpha := 0.30;
+    ACtx.strokeStyle := LFeelCol;
+    ACtx.lineWidth := 5.2;
+    ACtx.beginPath;
+    ACtx.moveTo(PBot.X, PBot.Y);
+    ACtx.lineTo(PTop.X, PTop.Y);
+    ACtx.stroke();
+
+    // Crisp inner beacon beam
+    ACtx.globalAlpha := 0.94;
+    ACtx.strokeStyle := '#f8fafc';
+    ACtx.lineWidth := 1.5;
+    ACtx.beginPath;
+    ACtx.moveTo(PBot.X, PBot.Y);
+    ACtx.lineTo(PTop.X, PTop.Y);
+    ACtx.stroke();
+
+    // Directional chevron / diamond head at beacon top
+    LSize := 5.2;
+    ACtx.globalAlpha := 0.98;
+    ACtx.beginPath;
+    if FBars[I].BarBpm > FBars[I - 1].BarBpm then
+    begin
+      // Upward chevron (tempo acceleration / push / doubletime)
+      ACtx.moveTo(PTop.X, PTop.Y - LSize);
+      ACtx.lineTo(PTop.X + LSize, PTop.Y + LSize * 0.72);
+      ACtx.lineTo(PTop.X, PTop.Y + LSize * 0.22);
+      ACtx.lineTo(PTop.X - LSize, PTop.Y + LSize * 0.72);
+    end
+    else if FBars[I].BarBpm < FBars[I - 1].BarBpm then
+    begin
+      // Downward chevron (tempo deceleration / pullback / halftime / ritard)
+      ACtx.moveTo(PTop.X, PTop.Y + LSize);
+      ACtx.lineTo(PTop.X + LSize, PTop.Y - LSize * 0.72);
+      ACtx.lineTo(PTop.X, PTop.Y - LSize * 0.22);
+      ACtx.lineTo(PTop.X - LSize, PTop.Y - LSize * 0.72);
+    end
+    else
+    begin
+      // Diamond beacon (metric/feel shift at constant BPM)
+      ACtx.moveTo(PTop.X, PTop.Y - LSize * 0.85);
+      ACtx.lineTo(PTop.X + LSize * 0.85, PTop.Y);
+      ACtx.lineTo(PTop.X, PTop.Y + LSize * 0.85);
+      ACtx.lineTo(PTop.X - LSize * 0.85, PTop.Y);
+    end;
+    ACtx.closePath;
+    ACtx.fillStyle := LFeelCol;
+    ACtx.fill();
+    ACtx.strokeStyle := '#f8fafc';
+    ACtx.lineWidth := 1.1;
+    ACtx.stroke();
+  end;
+  ACtx.restore;
+
+  // 4. Crisp Un-truncated Pacing Tags with Dark Pill Backing (priority: active/selected -> shifts -> rest)
+  LBoxCount := 0;
+  SetLength(LBoxX0, 16);
+  SetLength(LBoxY0, 16);
+  SetLength(LBoxX1, 16);
+  SetLength(LBoxY1, 16);
+
+  if (FSelected.Kind = vkProdBar) and (FSelected.Index >= AMinBar) and (FSelected.Index <= AMaxBar) then
+    TryDrawBarTag(FSelected.Index, True);
+  if (AActiveBar >= AMinBar) and (AActiveBar <= AMaxBar) and
+     not ((FSelected.Kind = vkProdBar) and (FSelected.Index = AActiveBar)) then
+    TryDrawBarTag(AActiveBar, True);
+
+  for I := AMinBar to AMaxBar do
+  begin
+    LShift := (I = AMinBar) or ((I > 0) and
+      ((FBars[I].Feel <> FBars[I - 1].Feel) or (FBars[I].BarBpm <> FBars[I - 1].BarBpm)));
+    if LShift then
+      TryDrawBarTag(I, (I = AActiveBar) or ((FSelected.Kind = vkProdBar) and (FSelected.Index = I)));
+  end;
+
+  for I := AMinBar to AMaxBar do
+    TryDrawBarTag(I, (I = AActiveBar) or ((FSelected.Kind = vkProdBar) and (FSelected.Index = I)));
+end;
+
 procedure TStudioVoxelLattice3D.Render;
 const
   CLaneLabels: array[0..5] of String = ('BASS', 'CHRD', 'LEAD', 'KICK', 'SNR', 'HAT');
@@ -985,7 +1373,7 @@ var
   LG1BaseZ, LG3BaseZ, LMaxZ: Double;
   LBarQueue, LVoxQueue, LPhrQueue: array of TVoxelDrawItem;
   I, J, K, LBarCount, LVoxCount, LPhrCount, LHarmIdx: Integer;
-  LItem, LTmp: TVoxelDrawItem;
+  LItem: TVoxelDrawItem;
   LBar: TVoxelBarData;
   LPhr: TVoxelPhraseData;
   LCell: TVoxelCellData;
@@ -1084,7 +1472,8 @@ begin
         LItem.Sel.Kind := vkProdBar;
         LItem.Sel.Index := I;
         LItem.Sel.SubIndex := 0;
-        LItem.Sel.Title := 'Bar ' + IntToStr(I + 1) + ' · ' + IntToStr(LBar.BarBpm) + ' BPM';
+        LItem.Sel.Title := 'Bar ' + IntToStr(I + 1) + ' · ' + IntToStr(LBar.BarBpm) + ' BPM' +
+          FormatBpmDeltaText(LBar.BarBpm, FBaseBpm);
         LItem.Sel.Subtitle := StringReplace(LBar.Arc, 'arc_', '', []) + ' · ' +
           StringReplace(LBar.Feel, 'feel_', '', []);
         LItem.Sel.Detail := 'Texture: ' + StringReplace(LBar.Texture, 'tex_', '', []) +
@@ -1099,29 +1488,9 @@ begin
       end;
       SortByDepth(LBarQueue, K);
       for I := 0 to K - 1 do
-      begin
         DrawPrism(LCtx, LBarQueue[I], LOriginX, LOriginY, LBaseScale, LFaces, True);
-        // Front-edge tempo_feel ribbon + crisp bar/BPM label on the front face
-        LBar := FBars[LBarQueue[I].Sel.Index];
-        LP0 := ProjectVoxelPoint(LBarQueue[I].X0 + 0.15, 5.44, 0.22, FCam, LOriginX, LOriginY, LBaseScale);
-        LP1 := ProjectVoxelPoint(LBarQueue[I].X1 - 0.15, 5.44, 0.22, FCam, LOriginX, LOriginY, LBaseScale);
-        LCtx.save;
-        LCtx.strokeStyle := FeelAccentColor(LBar.Feel);
-        LCtx.lineWidth := IfThen(LBarQueue[I].IsActive, 3.2, 2.2);
-        LCtx.beginPath;
-        LCtx.moveTo(LP0.X, LP0.Y);
-        LCtx.lineTo(LP1.X, LP1.Y);
-        LCtx.stroke();
-        LTagP := ProjectVoxelPoint((LBarQueue[I].X0 + LBarQueue[I].X1) * 0.5, 5.95, 0.15,
-          FCam, LOriginX, LOriginY, LBaseScale);
-        LCtx.font := 'bold 9.5px ui-monospace, Consolas, monospace';
-        LCtx.textAlign := 'center';
-        LCtx.textBaseline := 'middle';
-        LCtx.fillStyle := IfThen(LBarQueue[I].IsActive, '#ecfeff', FeelAccentColor(LBar.Feel));
-        LCtx.fillText('B' + IntToStr(LBar.BarIndex + 1) + ' ' + IntToStr(LBar.BarBpm) + ' ' +
-          Copy(StringReplace(LBar.Feel, 'feel_', '', []), 1, 6), LTagP.X, LTagP.Y);
-        LCtx.restore;
-      end;
+      // 3D BPM Pacing Wave Rail, Section-Shift Beacons/Chevrons & Un-truncated Pacing Tags
+      DrawGraph2PacingCues(LCtx, LOriginX, LOriginY, LBaseScale, LMinBar, LMaxBar, LActiveBar);
     end
     else
     begin
@@ -1669,6 +2038,7 @@ begin
     3: FCam.ShowGraph3 := not FCam.ShowGraph3;
   end;
   FDirty := True;
+  EmitHud(True);
 end;
 
 procedure TStudioVoxelLattice3D.ClearSelection;
@@ -1682,21 +2052,36 @@ end;
 
 function TStudioVoxelLattice3D.CurrentHud: TVoxelHudSnapshot;
 var
-  LBarIdx: Integer;
+  LBarIdx, LClampedBar: Integer;
 begin
   Result.CellIndex := FPlayCell;
   Result.TotalCells := Max(Length(FCells), FTotalCells);
   LBarIdx := FPlayCell div 8;
   Result.BarIndex := LBarIdx;
   Result.BarCount := Max(Length(FBars), (Result.TotalCells + 7) div 8);
+  Result.BaseBpm := FBaseBpm;
   Result.BarBpm := FBaseBpm;
-  Result.FeelLabel := 'steady';
-  Result.ArcLabel := 'pulse';
-  if (LBarIdx >= 0) and (LBarIdx <= High(FBars)) then
+  Result.HasGraph2 := FHasGraph2;
+  Result.HasGraph3 := FHasGraph3;
+  if not FHasGraph2 then
   begin
-    Result.BarBpm := FBars[LBarIdx].BarBpm;
-    Result.FeelLabel := StringReplace(FBars[LBarIdx].Feel, 'feel_', '', []);
-    Result.ArcLabel := StringReplace(FBars[LBarIdx].Arc, 'arc_', '', []);
+    Result.FeelLabel := 'fixed (no G2)';
+    Result.FeelColor := '#64748b';
+    Result.ArcLabel := 'fixed';
+  end
+  else
+  begin
+    Result.FeelLabel := 'steady';
+    Result.FeelColor := FeelAccentColor('feel_steady');
+    Result.ArcLabel := 'pulse';
+    if Length(FBars) > 0 then
+    begin
+      LClampedBar := Max(0, Min(High(FBars), LBarIdx));
+      Result.BarBpm := FBars[LClampedBar].BarBpm;
+      Result.FeelLabel := StringReplace(FBars[LClampedBar].Feel, 'feel_', '', []);
+      Result.FeelColor := FeelAccentColor(FBars[LClampedBar].Feel);
+      Result.ArcLabel := StringReplace(FBars[LClampedBar].Arc, 'arc_', '', []);
+    end;
   end;
   Result.TimeSec := FPlayTimeSec;
   Result.DurationSec := FDurationSec;

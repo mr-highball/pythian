@@ -305,6 +305,8 @@ begin
       LActiveStyleGraph.MotifBank.Valid or LActiveStyleGraph.Profile.Valid;
     LActiveStyleGraph.DonorLabel := LActiveStyleGraph.ProductionCorpus.OriginSummary;
     if LActiveStyleGraph.DonorLabel = '' then LActiveStyleGraph.DonorLabel := LActiveStyleGraph.MotifBank.OriginSummary;
+    if (LActiveStyleGraph.DonorLabel = '') and (AMaterial.SavedStyle <> nil) then
+      LActiveStyleGraph.DonorLabel := AMaterial.SavedStyle.Get('name', '');
     if LActiveStyleGraph.Valid then
       LMeta.Add('learned_style', EncodeLearnedStyleGraph(LActiveStyleGraph));
     LProviders := TJSONArray.Create;

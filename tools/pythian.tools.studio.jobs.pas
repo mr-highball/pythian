@@ -1300,7 +1300,7 @@ begin
     'duration_ms|seeds|maximum_tokens|model_order|source_weights|generation_weights|resolve_unassigned|' +
     'parent_job_id|retry_of|source_sha256|start_frame|end_frame|effects|tail_seconds|' +
     'preview_job_id|collection_name|title|capture_id|mode|channel|tempo_bpm|' +
-    'discovery_revision|entries|reconstruction|preparation|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|style_id|style_blend|auto_save_style_name|');
+    'discovery_revision|entries|reconstruction|preparation|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|style_id|style_blend|multi_graph|auto_save_style_name|');
   Need(Text(AWrite, 'format') = StudioJobWriteFormat, 'Unsupported Studio job format');
   LJobId := Text(AWrite, 'job_id');
   Need(SafeId(LJobId), 'Invalid job identifier');
@@ -1340,6 +1340,16 @@ begin
         (AWrite.Arrays['seeds'][0].AsFloat = AWrite.Arrays['seeds'][0].AsInt64) and
         (AWrite.Arrays['seeds'][0].AsInt64 >= 0) and
         (AWrite.Arrays['seeds'][0].AsInt64 <= 2147483000), 'Choose one valid instrumental seed');
+      if AWrite.Find('multi_graph') <> nil then
+      begin
+        Need(AWrite.Find('multi_graph').JSONType = jtObject, 'multi_graph must be an object');
+        ValidateStudioMultiGraphOverrides(AWrite.Objects['multi_graph']);
+      end;
+      if AWrite.Find('auto_save_style_name') <> nil then
+      begin
+        Need(AWrite.Find('auto_save_style_name').JSONType = jtString, 'Auto-save style name must be text');
+        Need(Length(Trim(AWrite.Strings['auto_save_style_name'])) <= 128, 'Auto-save style name is too long');
+      end;
       LProject := ReadStudioProjectRevision(ACatalogRoot, Text(AWrite, 'project_id'),
         Number(AWrite, 'project_revision'));
       try

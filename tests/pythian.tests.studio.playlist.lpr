@@ -323,7 +323,7 @@ end;
 procedure CheckSavedStyle(const ACatalog, AJobId: String; const AResults: TJSONObject);
 var
   LReceipt, LMeta: TJSONObject;
-  LFile: TFileStream;
+  LFile: TStream;
   LBytes: TAudioBytes;
   LStyle: TSemanticStyle;
   LStream: TSemanticInstrumentalStream;
@@ -934,7 +934,7 @@ var
   LUnicode: TJSONObject;
   LCorpus: TMusicalCorpus;
   LGuard: TFileStream;
-  LAudio: TFileStream;
+  LAudio: TStream;
   LHashes: array[0..1] of String;
   LModels: array[0..1] of String;
   LHash: String;
@@ -1870,7 +1870,7 @@ begin
         try
           Check((LResult.Objects['output_resources'].Int64s['frame_count'] = 2073624000) and
             (LResult.Objects['output_resources'].Int64s['wav_bytes_each'] = 8294496080) and
-            (LResult.Objects['output_resources'].Int64s['audio_bytes'] = 58061472560),
+            (LResult.Objects['output_resources'].Int64s['audio_bytes'] = 8294496080) and LResult.Objects['output_resources'].Booleans['master_only'] and (LResult.Objects['output_resources'].Integers['retained_outputs'] = 1),
             '24-hour admission uses wide RF64 bytes without allocating score or PCM');
         finally LResult.Free end;
         LJob.Int64s['duration_ms'] := 2000;

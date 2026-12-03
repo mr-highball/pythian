@@ -34,7 +34,6 @@ uses
   StrUtils,
   Math,
   wfc,
-  wfc_inspect,
   pythian.audio,
   pythian.time,
   pythian.music,
@@ -63,7 +62,6 @@ type
   end;
 
   TStudioEventProc = reference to procedure(AE: TJSEvent);
-  TTokenList = array of String;
 
   TStudioSnapshot = record
     Valid: Boolean;
@@ -88,12 +86,6 @@ type
     FCustomRecipes: array[0..2] of TInstrumentRecipe;
     FRecipes: TInstrumentRecipes;
     FActiveTab: String;
-    FActiveSlice: String; // 'z0', 'z1', 'z2', 'p0'
-    FSelectedPass: Integer;
-    FSelectedX: Integer;
-    FSelectedY: Integer;
-    FSelectedZ: Integer;
-    FHasSelectedCell: Boolean;
     FSelectedEventIdx: Integer;
     FLoopPlayback: Boolean;
     FAnimRunning: Boolean;
@@ -124,16 +116,6 @@ type
     procedure DownloadWav;
     procedure DownloadMidi;
 
-    // Graph Lab UI
-    procedure RenderTopologyCards;
-    procedure RenderLatticeGrid;
-    procedure SelectLatticeCell(const APass, AX, AY, AZ: Integer);
-    procedure RenderCellInspector;
-    procedure RenderLocksList;
-    procedure ToggleLock(const APass, AX, AY, AZ: Integer; const AToken: String);
-    procedure RemoveLockAt(const AIndex: Integer);
-    procedure ClearAllLocks;
-
     // Synth & FX Rack UI
     procedure LoadPatchIntoRack(const APatchId: String);
     function BuildRackRecipe: TInstrumentRecipe;
@@ -148,9 +130,7 @@ type
     procedure RetryConnection;
     procedure UnlockLanSession(const AAccessKey: String); async;
     procedure RefreshNativeData; async;
-    procedure VerifyWithNativeServer; async;
     function CurrentRolePatch(const ARole: Integer): String;
-    function BuildLatticePayloadJson: String;
 
     // Animation loop (Playhead + Live Oscilloscope)
     procedure StartAnimLoop;
@@ -204,11 +184,6 @@ begin
   if ACond then Result := AT else Result := AF;
 end;
 
-function PickInt(const ACond: Boolean; const AT, AF: Integer): Integer;
-begin
-  if ACond then Result := AT else Result := AF;
-end;
-
 procedure SetClass(const AEl: TJSElement; const AClass: String; const AOn: Boolean);
 begin
   if AEl = nil then Exit;
@@ -220,33 +195,6 @@ procedure Listen(const ATarget: TJSEventTarget; const AEvent: String;
 begin
   if ATarget <> nil then
     ATarget.addEventListener(AEvent, JSValue(AFn));
-end;
-
-function MakeTokens(const AItems: array of String): TTokenList;
-var
-  I: Integer;
-begin
-  SetLength(Result, Length(AItems));
-  for I := 0 to High(AItems) do
-    Result[I] := AItems[I];
-end;
-
-function DomainForSlice(const APass, AY, AZ: Integer): TTokenList;
-begin
-  if APass = 0 then
-    Exit(MakeTokens(['I', 'ii', 'IV', 'V', 'vi', 'VII']));
-  if AZ = 1 then
-    Exit(MakeTokens(['fx_norm', 'fx_bright', 'fx_dark', 'fx_accent', 'fx_swell']));
-  if AZ = 2 then
-    Exit(MakeTokens(['sp_dry', 'sp_echo', 'sp_verb', 'sp_chorus']));
-  case AY of
-    0: Result := MakeTokens(['b_rest', 'b_root', 'b_fifth', 'b_oct', 'b_walk']);
-    1: Result := MakeTokens(['h_rest', 'h_triad', 'h_sev', 'h_sus', 'h_arp']);
-    2: Result := MakeTokens(['l_rest', 'l_root', 'l_third', 'l_fifth', 'l_sev', 'l_ninth']);
-    3: Result := MakeTokens(['d_rest', 'd_kick', 'd_snare', 'd_hat', 'd_openhat', 'd_clap', 'd_kickhat']);
-  else
-    Result := MakeTokens(['b_rest']);
-  end;
 end;
 
 constructor TStudioApp.Create;
@@ -261,11 +209,9 @@ begin
   FConfig := DefaultLatticeMusicConfig;
   FRecipes := BuiltInInstrumentRecipes;
   FActiveTab := 'library';
-  FActiveSlice := 'z0';
   FSoloRole := -1;
   FLoopPlayback := True;
   FSelectedEventIdx := -1;
-  FHasSelectedCell := False;
   FActiveSnap := 2;
   FServerOnline := False;
   FRackDrive := False;
@@ -447,20 +393,15 @@ var
   LButtons, LPanels: TJSNodeList;
   I: Integer;
   LB: TJSElement;
-  LName, LTarget: String;
+  LName: String;
 begin
-  { Legacy 'graph' route now lives inside Stage ('compose') as the contextual Song X-Ray Tool! }
-  if ATab = 'graph' then
-    LTarget := 'compose'
-  else
-    LTarget := ATab;
-  FActiveTab := LTarget;
+  FActiveTab := ATab;
   LButtons := document.querySelectorAll('.tab-btn');
   for I := 0 to LButtons.length - 1 do
   begin
     LB := TJSElement(LButtons.item(I));
     LName := LB.getAttribute('data-tab');
-    if LName = LTarget then
+    if LName = ATab then
     begin
       LB.classList.add('active');
       LB.setAttribute('aria-selected', 'true');
@@ -475,7 +416,7 @@ begin
   for I := 0 to LPanels.length - 1 do
   begin
     LB := TJSElement(LPanels.item(I));
-    if LB.id = 'tab-' + LTarget then
+    if LB.id = 'tab-' + ATab then
     begin
       LB.removeAttribute('hidden');
       LB.classList.add('active');
@@ -486,12 +427,12 @@ begin
       LB.classList.remove('active');
     end;
   end;
-  if LTarget = 'compose' then
+  if ATab = 'compose' then
     DrawPianoRoll(CanvasEl('piano-roll-canvas'), FSolved, FMuted, FSoloRole,
       FPlayer.PlaybackFraction, FPlayer.IsPlaying, FSelectedEventIdx)
-  else if LTarget = 'synth' then
+  else if ATab = 'synth' then
     UpdateRackReadouts
-  else if LTarget = 'library' then
+  else if ATab = 'library' then
     RefreshNativeData;
 end;
 
@@ -526,10 +467,6 @@ begin
   FSelectedEventIdx := -1;
   WriteConfigIntoControls;
   UpdateCompareButtons;
-  RenderTopologyCards;
-  RenderLatticeGrid;
-  RenderLocksList;
-  RenderCellInspector;
   DrawPianoRoll(CanvasEl('piano-roll-canvas'), FSolved, FMuted, FSoloRole,
     0, False, FSelectedEventIdx);
   LWasPlaying := FPlayer.IsPlaying;
@@ -595,10 +532,6 @@ begin
 
   DrawPianoRoll(CanvasEl('piano-roll-canvas'), FSolved, FMuted, FSoloRole,
     FPlayer.PlaybackFraction, FPlayer.IsPlaying, FSelectedEventIdx);
-  RenderTopologyCards;
-  RenderLatticeGrid;
-  RenderLocksList;
-  RenderCellInspector;
 
   SetStatus('Solved 2-pass 3D WFC lattice (' + IntToStr(FSolved.Steps) + '×4×3) in ' +
     IntToStr(Round(LT1 - LT0)) + ' ms · ' + IntToStr(Length(FSolved.Events)) + ' musical events');
@@ -782,348 +715,6 @@ begin
   TriggerBinaryDownload(LBytes, 'audio/midi',
     'pythian-lattice-seed' + IntToStr(FSolved.Seed) + '.mid');
   SetStatus('Exported Standard MIDI File (' + IntToStr(Length(LBytes)) + ' bytes).');
-end;
-
-procedure TStudioApp.RenderTopologyCards;
-var
-  LHost, LCard, LHead, LBadges, LPill, LArrow: TJSElement;
-  I, D: Integer;
-  LP: TWfcInspectPassInfo;
-begin
-  LHost := El('topology-cards');
-  if LHost = nil then Exit;
-  LHost.innerHTML := '';
-  for I := 0 to High(FSolved.Topology.Passes) do
-  begin
-    if I > 0 then
-    begin
-      LArrow := document.createElement('div');
-      LArrow.className := 'topo-arrow';
-      LArrow.innerHTML := '<svg class="ico" aria-hidden="true"><use href="#ico-arrow-right"/></svg>';
-      LHost.appendChild(LArrow);
-    end;
-    LP := FSolved.Topology.Passes[I];
-    LCard := document.createElement('div');
-    LCard.className := 'topo-card';
-
-    LHead := document.createElement('div');
-    LHead.className := 'topo-head';
-    LHead.innerHTML := '<span class="topo-title">Pass ' + IntToStr(LP.PassIndex) +
-      ': ' + LP.LabelText + '</span><span class="topo-dims">' +
-      IntToStr(LP.Width) + ' × ' + IntToStr(LP.Height) + ' × ' + IntToStr(LP.Depth) + '</span>';
-    LCard.appendChild(LHead);
-
-    LBadges := document.createElement('div');
-    LBadges.className := 'topo-badges';
-
-    LPill := document.createElement('span');
-    LPill.className := 'topo-pill' + PickStr(LP.WrapX, ' wrap-on', '');
-    LPill.textContent := 'X:' + LP.AxisX + PickStr(LP.WrapX, ' (wrap)', ' (open)');
-    LBadges.appendChild(LPill);
-
-    LPill := document.createElement('span');
-    LPill.className := 'topo-pill' + PickStr(LP.WrapY, ' wrap-on', '');
-    LPill.textContent := 'Y:' + LP.AxisY + PickStr(LP.WrapY, ' (wrap)', ' (open)');
-    LBadges.appendChild(LPill);
-
-    LPill := document.createElement('span');
-    LPill.className := 'topo-pill' + PickStr(LP.WrapZ, ' wrap-on', '');
-    LPill.textContent := 'Z:' + LP.AxisZ + PickStr(LP.WrapZ, ' (wrap)', ' (open)');
-    LBadges.appendChild(LPill);
-
-    LPill := document.createElement('span');
-    LPill.className := 'topo-pill';
-    LPill.textContent := 'cells:' + IntToStr(LP.CellCount) +
-      ' locked:' + IntToStr(LP.LockedCount) + ' vocab:' + IntToStr(Length(LP.Values));
-    LBadges.appendChild(LPill);
-
-    for D := 0 to High(LP.Dependencies) do
-    begin
-      LPill := document.createElement('span');
-      LPill.className := 'topo-pill wrap-on';
-      LPill.textContent := 'depends: pass ' + IntToStr(LP.Dependencies[D]);
-      LBadges.appendChild(LPill);
-    end;
-
-    LCard.appendChild(LBadges);
-    LHost.appendChild(LCard);
-  end;
-end;
-
-procedure TStudioApp.RenderLatticeGrid;
-var
-  LHost, LTable, LThead, LTr, LTh, LTbody, LTd: TJSElement;
-  LBtn: TJSHTMLButtonElement;
-  LPass, LZ, X, Y, LIdx: Integer;
-  LCell: TWfcInspectCellInfo;
-  LFound: Boolean;
-  LTok: String;
-  LRowNames: array[0..3] of String;
-begin
-  LHost := El('lattice-grid');
-  if LHost = nil then Exit;
-  LHost.innerHTML := '';
-
-  LPass := 1; LZ := 0;
-  if FActiveSlice = 'z1' then LZ := 1
-  else if FActiveSlice = 'z2' then LZ := 2
-  else if FActiveSlice = 'p0' then begin LPass := 0; LZ := 0; end;
-
-  LTable := document.createElement('table');
-  LTable.className := 'lattice-table';
-  LThead := document.createElement('thead');
-  LTr := document.createElement('tr');
-  LTh := document.createElement('th');
-  LTh.className := 'row-head';
-  LTh.textContent := PickStr(LPass = 0, 'Pass 0', 'Role / Step');
-  LTr.appendChild(LTh);
-  for X := 0 to FSolved.Steps - 1 do
-  begin
-    LTh := document.createElement('th');
-    LTh.textContent := IntToStr(X + 1);
-    LTr.appendChild(LTh);
-  end;
-  LThead.appendChild(LTr);
-  LTable.appendChild(LThead);
-
-  LTbody := document.createElement('tbody');
-  LRowNames[0] := 'Y=0 Bass';
-  LRowNames[1] := 'Y=1 Harmony';
-  LRowNames[2] := 'Y=2 Lead';
-  LRowNames[3] := 'Y=3 Drums';
-
-  for Y := 0 to PickInt(LPass = 0, 0, 3) do
-  begin
-    LTr := document.createElement('tr');
-    LTh := document.createElement('th');
-    LTh.className := 'row-head';
-    LTh.textContent := PickStr(LPass = 0, 'Chord Rail', LRowNames[Y]);
-    LTr.appendChild(LTh);
-    for X := 0 to FSolved.Steps - 1 do
-    begin
-      LTd := document.createElement('td');
-      LFound := False;
-      LCell := Default(TWfcInspectCellInfo);
-      if LPass = 0 then
-      begin
-        for LIdx := 0 to High(FSolved.HarmonyCells) do
-          if (FSolved.HarmonyCells[LIdx].X = X) then
-          begin
-            LCell := FSolved.HarmonyCells[LIdx];
-            LFound := True;
-            Break;
-          end;
-      end
-      else
-      begin
-        for LIdx := 0 to High(FSolved.LatticeCells) do
-          if (FSolved.LatticeCells[LIdx].X = X) and
-             (FSolved.LatticeCells[LIdx].Y = Y) and
-             (FSolved.LatticeCells[LIdx].Z = LZ) then
-          begin
-            LCell := FSolved.LatticeCells[LIdx];
-            LFound := True;
-            Break;
-          end;
-      end;
-
-      LTok := PickStr(LFound, LCell.Value, '—');
-      LBtn := TJSHTMLButtonElement(document.createElement('button'));
-      LBtn.setAttribute('type', 'button');
-      LBtn.className := 'cell-btn' +
-        PickStr(LPass = 1, ' role-' + IntToStr(Y), '') +
-        PickStr(LFound and LCell.Locked, ' locked', '') +
-        PickStr(Pos('_rest', LTok) > 0, ' tok-rest', '') +
-        PickStr(FHasSelectedCell and (FSelectedPass = LPass) and (FSelectedX = X) and
-                (FSelectedY = Y) and (FSelectedZ = LZ), ' selected', '');
-      if LFound and LCell.Locked then
-        LBtn.innerHTML := '<svg class="ico ico-xs" aria-hidden="true"><use href="#ico-lock"/></svg>' + LTok
-      else
-        LBtn.textContent := LTok;
-      LBtn.setAttribute('data-p', IntToStr(LPass));
-      LBtn.setAttribute('data-x', IntToStr(X));
-      LBtn.setAttribute('data-y', IntToStr(Y));
-      LBtn.setAttribute('data-z', IntToStr(LZ));
-      Listen(LBtn, 'click', procedure(AE: TJSEvent)
-      var
-        T: TJSElement;
-      begin
-        T := TJSElement(AE.currentTarget);
-        SelectLatticeCell(
-          StrToIntDef(T.getAttribute('data-p'), 1),
-          StrToIntDef(T.getAttribute('data-x'), 0),
-          StrToIntDef(T.getAttribute('data-y'), 0),
-          StrToIntDef(T.getAttribute('data-z'), 0));
-      end);
-      LTd.appendChild(LBtn);
-      LTr.appendChild(LTd);
-    end;
-    LTbody.appendChild(LTr);
-  end;
-  LTable.appendChild(LTbody);
-  LHost.appendChild(LTable);
-end;
-
-procedure TStudioApp.SelectLatticeCell(const APass, AX, AY, AZ: Integer);
-begin
-  FHasSelectedCell := True;
-  FSelectedPass := APass;
-  FSelectedX := AX;
-  FSelectedY := AY;
-  FSelectedZ := AZ;
-  RenderLatticeGrid;
-  RenderCellInspector;
-end;
-
-procedure TStudioApp.RenderCellInspector;
-var
-  LDetail, LPalette: TJSElement;
-  LBtn: TJSHTMLButtonElement;
-  LCell: TWfcInspectCellInfo;
-  LDomain: TTokenList;
-  I: Integer;
-  LFound: Boolean;
-begin
-  LDetail := El('cell-detail');
-  LPalette := El('cell-tokens');
-  if (LDetail = nil) or (LPalette = nil) then Exit;
-  LPalette.innerHTML := '';
-  if not FHasSelectedCell then
-  begin
-    El('cell-coord-badge').textContent := 'Select a cell';
-    Exit;
-  end;
-
-  LFound := False;
-  LCell := Default(TWfcInspectCellInfo);
-  if FSelectedPass = 0 then
-  begin
-    for I := 0 to High(FSolved.HarmonyCells) do
-      if FSolved.HarmonyCells[I].X = FSelectedX then
-      begin LCell := FSolved.HarmonyCells[I]; LFound := True; Break; end;
-  end
-  else
-  begin
-    for I := 0 to High(FSolved.LatticeCells) do
-      if (FSolved.LatticeCells[I].X = FSelectedX) and
-         (FSolved.LatticeCells[I].Y = FSelectedY) and
-         (FSolved.LatticeCells[I].Z = FSelectedZ) then
-      begin LCell := FSolved.LatticeCells[I]; LFound := True; Break; end;
-  end;
-
-  El('cell-coord-badge').textContent :=
-    'P' + IntToStr(FSelectedPass) + ' (' + IntToStr(FSelectedX) + ',' +
-    IntToStr(FSelectedY) + ',' + IntToStr(FSelectedZ) + ')';
-
-  LDetail.innerHTML :=
-    '<div><strong>Current Token:</strong> <code>' + PickStr(LFound, LCell.Value, '—') + '</code></div>' +
-    '<div class="muted">Axis: step ' + IntToStr(FSelectedX + 1) +
-    PickStr(FSelectedPass = 1, ' · ' + LatticeRoleName(FSelectedY) + ' · ' +
-      LatticeZLayerName(FSelectedZ), ' · chord progression') +
-    PickStr(LFound and LCell.Locked, ' · LOCKED by operator', ' · solved by WFC') + '</div>' +
-    '<div class="muted" style="margin-top:6px">Click any domain token below to lock this cell and re-solve:</div>';
-
-  LDomain := DomainForSlice(FSelectedPass, FSelectedY, FSelectedZ);
-  for I := 0 to High(LDomain) do
-  begin
-    LBtn := TJSHTMLButtonElement(document.createElement('button'));
-    LBtn.setAttribute('type', 'button');
-    LBtn.className := 'tok-pill' + PickStr(LFound and (LCell.Value = LDomain[I]), ' active-tok', '');
-    LBtn.textContent := LDomain[I];
-    LBtn.setAttribute('data-tok', LDomain[I]);
-    Listen(LBtn, 'click', procedure(AE: TJSEvent)
-    begin
-      ToggleLock(FSelectedPass, FSelectedX, FSelectedY, FSelectedZ,
-        TJSElement(AE.currentTarget).getAttribute('data-tok'));
-    end);
-    LPalette.appendChild(LBtn);
-  end;
-end;
-
-procedure TStudioApp.ToggleLock(const APass, AX, AY, AZ: Integer; const AToken: String);
-var
-  I, LFound: Integer;
-begin
-  LFound := -1;
-  for I := 0 to High(FConfig.Locks) do
-    if (FConfig.Locks[I].PassIndex = APass) and (FConfig.Locks[I].X = AX) and
-       (FConfig.Locks[I].Y = AY) and (FConfig.Locks[I].Z = AZ) then
-    begin
-      LFound := I;
-      Break;
-    end;
-
-  if LFound >= 0 then
-  begin
-    if FConfig.Locks[LFound].Token = AToken then
-      RemoveLockAt(LFound)
-    else
-    begin
-      FConfig.Locks[LFound].Token := AToken;
-      SolveAndRefresh(True);
-    end;
-    Exit;
-  end;
-
-  I := Length(FConfig.Locks);
-  SetLength(FConfig.Locks, I + 1);
-  FConfig.Locks[I].PassIndex := APass;
-  FConfig.Locks[I].X := AX;
-  FConfig.Locks[I].Y := AY;
-  FConfig.Locks[I].Z := AZ;
-  FConfig.Locks[I].Token := AToken;
-  SolveAndRefresh(True);
-end;
-
-procedure TStudioApp.RemoveLockAt(const AIndex: Integer);
-var
-  I: Integer;
-begin
-  if (AIndex < 0) or (AIndex > High(FConfig.Locks)) then Exit;
-  for I := AIndex to High(FConfig.Locks) - 1 do
-    FConfig.Locks[I] := FConfig.Locks[I + 1];
-  SetLength(FConfig.Locks, Length(FConfig.Locks) - 1);
-  SolveAndRefresh(True);
-end;
-
-procedure TStudioApp.ClearAllLocks;
-begin
-  FConfig.Locks := nil;
-  SolveAndRefresh(True);
-end;
-
-procedure TStudioApp.RenderLocksList;
-var
-  LHost, LChip: TJSElement;
-  LBtn: TJSHTMLButtonElement;
-  I: Integer;
-begin
-  LHost := El('locks-list');
-  if LHost = nil then Exit;
-  LHost.innerHTML := '';
-  if Length(FConfig.Locks) = 0 then
-  begin
-    LHost.innerHTML := '<span class="muted">No locked cells — solver is unconstrained.</span>';
-    Exit;
-  end;
-  for I := 0 to High(FConfig.Locks) do
-  begin
-    LChip := document.createElement('span');
-    LChip.className := 'lock-chip';
-    LChip.textContent := 'P' + IntToStr(FConfig.Locks[I].PassIndex) + '(' +
-      IntToStr(FConfig.Locks[I].X) + ',' + IntToStr(FConfig.Locks[I].Y) + ',' +
-      IntToStr(FConfig.Locks[I].Z) + ')=' + FConfig.Locks[I].Token + ' ';
-    LBtn := TJSHTMLButtonElement(document.createElement('button'));
-    LBtn.setAttribute('type', 'button');
-    LBtn.textContent := '×';
-    LBtn.setAttribute('data-idx', IntToStr(I));
-    Listen(LBtn, 'click', procedure(AE: TJSEvent)
-    begin
-      RemoveLockAt(StrToIntDef(TJSElement(AE.currentTarget).getAttribute('data-idx'), -1));
-    end);
-    LChip.appendChild(LBtn);
-    LHost.appendChild(LChip);
-  end;
 end;
 
 procedure TStudioApp.LoadPatchIntoRack(const APatchId: String);
@@ -1381,38 +972,6 @@ begin
   El('rack-note-badge').textContent := 'Drum: ' + DrumNameByKind(LKind);
 end;
 
-function TStudioApp.BuildLatticePayloadJson: String;
-var
-  LObj, LLockObj: TJSObject;
-  LLocks: TJSArray;
-  I: Integer;
-begin
-  LObj := TJSObject.new;
-  LObj['steps'] := FConfig.Steps;
-  LObj['tempo_bpm'] := FConfig.TempoBpm;
-  LObj['tonic'] := FConfig.Tonic;
-  LObj['scale'] := LatticeScaleName(FConfig.Scale);
-  LObj['cyclic_loop'] := FConfig.CyclicLoop;
-  LObj['seed'] := FConfig.Seed;
-  LObj['density'] := FConfig.Density;
-  LObj['bass_patch'] := FConfig.BassPatch;
-  LObj['harmony_patch'] := FConfig.HarmonyPatch;
-  LObj['lead_patch'] := FConfig.LeadPatch;
-  LLocks := TJSArray.new;
-  for I := 0 to High(FConfig.Locks) do
-  begin
-    LLockObj := TJSObject.new;
-    LLockObj['pass'] := FConfig.Locks[I].PassIndex;
-    LLockObj['x'] := FConfig.Locks[I].X;
-    LLockObj['y'] := FConfig.Locks[I].Y;
-    LLockObj['z'] := FConfig.Locks[I].Z;
-    LLockObj['token'] := FConfig.Locks[I].Token;
-    LLocks.push(LLockObj);
-  end;
-  LObj['locks'] := LLocks;
-  Result := TJSJSON.stringify(LObj);
-end;
-
 procedure TStudioApp.RetryConnection;
 begin
   ConnectNativeServer;
@@ -1457,9 +1016,6 @@ begin
     FLearn.ReportConnectionError('Could not reach Pythian server at ' + window.location.host +
       PickStr(LErrMsg <> '', ' (' + LErrMsg + ')', '') + '. Check Wi-Fi and tap Retry.');
     FLearn.SetConnection(False, '');
-    if El('native-status') <> nil then
-      El('native-status').textContent :=
-        'Running in standalone browser mode (local pas2js synthesis & 3D WFC active). Launch pythian.label.catalog to connect native library & worker.';
     Exit;
   end;
 
@@ -1484,11 +1040,7 @@ begin
         LPill.textContent := 'LAN Key Required';
       if El('lan-key-bar') <> nil then
         El('lan-key-bar').removeAttribute('hidden');
-      if El('native-status') <> nil then
-        El('native-status').textContent :=
-          'Keyed LAN server detected at ' + window.location.origin +
-          '. Enter the LAN access key below to unlock native endpoints.';
-      FLearn.ReportConnectionError('LAN access key required to unlock ' + window.location.host + '. Open Stage › Sandbox to enter the key.');
+      FLearn.ReportConnectionError('LAN access key required to unlock ' + window.location.host + '. Enter the key above to unlock native endpoints.');
       Exit;
     end;
     if not LResp.ok then
@@ -1507,10 +1059,6 @@ begin
       LPill := El('server-pill');
       if LPill <> nil then
         LPill.textContent := 'Native FPC';
-      if El('native-status') <> nil then
-        El('native-status').textContent :=
-          'Connected to native Pythian FPC service at ' + window.location.origin +
-          ' (session authenticated). Ready for local-audio clip slicing, WFC learning, saved styles, and 3D parity.';
       FLearn.SetConnection(True, FToken);
     end
     else
@@ -1524,9 +1072,6 @@ begin
       FServerOnline := False;
       FLearn.ReportConnectionError('Session handshake failed (' + E.Message + '). Tap Retry.');
       FLearn.SetConnection(False, '');
-      if El('native-status') <> nil then
-        El('native-status').textContent :=
-          'Running in standalone browser mode (local pas2js synthesis & 3D WFC active). Launch pythian.label.catalog to connect native library & worker.';
     end;
   end;
 end;
@@ -1550,9 +1095,8 @@ begin
     LResp := await(TJSResponse, TFetchWindow(window).fetch('/api/session', LInit));
     if not LResp.ok then
     begin
-      El('lan-key-bar').removeAttribute('hidden');
-      El('native-status').textContent :=
-        'LAN access key rejected (HTTP ' + IntToStr(LResp.status) + ') at ' + window.location.origin + '.';
+      if El('lan-key-bar') <> nil then El('lan-key-bar').removeAttribute('hidden');
+      FLearn.ReportConnectionError('LAN access key rejected (HTTP ' + IntToStr(LResp.status) + ') at ' + window.location.origin + '.');
       Exit;
     end;
     LData := TJSObject(await(JSValue, LResp.json));
@@ -1565,18 +1109,15 @@ begin
           window.sessionStorage.setItem('pythian_lan_key', Trim(AAccessKey));
       except
       end;
-      El('lan-key-bar').setAttribute('hidden', 'hidden');
+      if El('lan-key-bar') <> nil then El('lan-key-bar').setAttribute('hidden', 'hidden');
       LPill := El('server-pill');
       if LPill <> nil then
         LPill.textContent := 'Native FPC';
-      El('native-status').textContent :=
-        'Unlocked keyed LAN Pythian FPC service at ' + window.location.origin +
-        '. Ready for local-audio clip slicing, WFC learning, saved styles, and 3D parity.';
       FLearn.SetConnection(True, FToken);
     end;
   except
     on E: Exception do
-      El('native-status').textContent := 'LAN unlock error: ' + E.Message;
+      FLearn.ReportConnectionError('LAN unlock error: ' + E.Message);
   end;
 end;
 
@@ -1588,55 +1129,6 @@ begin
     Exit;
   end;
   FLearn.RefreshAll;
-end;
-
-procedure TStudioApp.VerifyWithNativeServer;
-var
-  LInit, LHdr, LData, LTopo: TJSObject;
-  LResp: TJSResponse;
-  LBox: TJSElement;
-  LEvents: TJSArray;
-begin
-  LBox := El('native-verify-box');
-  if LBox = nil then Exit;
-  if not FServerOnline then
-  begin
-    LBox.removeAttribute('hidden');
-    LBox.textContent := 'Native FPC server is offline; local pas2js engine is active.';
-    Exit;
-  end;
-  try
-    LHdr := TJSObject.new;
-    LHdr['Content-Type'] := 'application/json; charset=utf-8';
-    LHdr['X-Pythian-Token'] := FToken;
-    LInit := TJSObject.new;
-    LInit['method'] := 'POST';
-    LInit['headers'] := LHdr;
-    LInit['body'] := BuildLatticePayloadJson;
-    LResp := await(TJSResponse, TFetchWindow(window).fetch('/api/studio/lattice/solve', LInit));
-    if not LResp.ok then
-    begin
-      LBox.removeAttribute('hidden');
-      LBox.textContent := 'Native /api/studio/lattice/solve returned HTTP ' + IntToStr(LResp.status);
-      Exit;
-    end;
-    LData := TJSObject(await(JSValue, LResp.json));
-    LTopo := TJSObject(LData['topology']);
-    LEvents := TJSArray(LData['events']);
-    LBox.removeAttribute('hidden');
-    LBox.textContent :=
-      'Native FPC Parity Verified: solved=' + BoolToStr(Boolean(LData['solved']), True) +
-      ' · passes=' + IntToStr(Integer(LTopo['pass_count'])) +
-      ' · native_events=' + IntToStr(LEvents.length) +
-      ' vs browser_events=' + IntToStr(Length(FSolved.Events)) +
-      PickStr(LEvents.length = Length(FSolved.Events), ' (EXACT MATCH)', ' (DIFFER)');
-  except
-    on E: Exception do
-    begin
-      LBox.removeAttribute('hidden');
-      LBox.textContent := 'Native verification error: ' + E.Message;
-    end;
-  end;
 end;
 
 procedure TStudioApp.StartAnimLoop;
@@ -1690,7 +1182,6 @@ begin
     FPlayer.SetLoop(FLoopPlayback);
   end);
   Listen(El('btn-solve'), 'click', procedure(AE: TJSEvent) begin SolveAndRefresh(True); end);
-  Listen(El('btn-graph-solve'), 'click', procedure(AE: TJSEvent) begin SolveAndRefresh(True); end);
   Listen(El('btn-reroll'), 'click', procedure(AE: TJSEvent)
   begin
     InputEl('ctrl-seed').value := IntToStr(StrToIntDef(InputEl('ctrl-seed').value, 2026) + 17);
@@ -1698,7 +1189,6 @@ begin
   end);
   Listen(El('btn-wav'), 'click', procedure(AE: TJSEvent) begin DownloadWav; end);
   Listen(El('btn-midi'), 'click', procedure(AE: TJSEvent) begin DownloadMidi; end);
-  Listen(El('btn-clear-locks'), 'click', procedure(AE: TJSEvent) begin ClearAllLocks; end);
   Listen(El('cmp-original'), 'click', procedure(AE: TJSEvent) begin ActivateSnapshot(0); end);
   Listen(El('cmp-before'), 'click', procedure(AE: TJSEvent) begin ActivateSnapshot(1); end);
   Listen(El('cmp-after'), 'click', procedure(AE: TJSEvent) begin ActivateSnapshot(2); end);
@@ -1829,24 +1319,6 @@ begin
       SwitchTab(TJSElement(AE.currentTarget).getAttribute('data-tab'));
     end);
 
-  // Graph Z-Slice switcher
-  LNodes := document.querySelectorAll('.z-btn');
-  for I := 0 to LNodes.length - 1 do
-    Listen(TJSElement(LNodes.item(I)), 'click', procedure(AE: TJSEvent)
-    var
-      K: Integer;
-      LAll: TJSNodeList;
-      LB: TJSElement;
-    begin
-      LB := TJSElement(AE.currentTarget);
-      FActiveSlice := LB.getAttribute('data-slice');
-      LAll := document.querySelectorAll('.z-btn');
-      for K := 0 to LAll.length - 1 do
-        SetClass(TJSElement(LAll.item(K)), 'active',
-          TJSElement(LAll.item(K)).getAttribute('data-slice') = FActiveSlice);
-      RenderLatticeGrid;
-    end);
-
   // Synth Rack controls
   Listen(El('rack-patch'), 'change', procedure(AE: TJSEvent)
   begin
@@ -1891,7 +1363,6 @@ begin
 
   // Native server controls
   Listen(El('btn-refresh-native'), 'click', procedure(AE: TJSEvent) begin RefreshNativeData; end);
-  Listen(El('btn-native-solve'), 'click', procedure(AE: TJSEvent) begin VerifyWithNativeServer; end);
   Listen(El('btn-lan-unlock'), 'click', procedure(AE: TJSEvent)
   begin
     UnlockLanSession(InputEl('lan-key-input').value);

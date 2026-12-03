@@ -308,6 +308,11 @@ type
 function DefaultInstrumentalStreamOptions(const AMusicFrames: Int64): TInstrumentalStreamOptions;
 function InstrumentalStreamTotalCells(const AMusicFrames: Int64;
   const ASampleRate, ATicksPerQuarter, AStepTicks, ATempoMicroseconds: Integer): Int64;
+{ Consolidates adaptive percussion character (pcLiveRock vs pcRichStudio) and
+  acoustic drum voicing derived from TAcousticProfile and pitched instrument IDs. }
+procedure ApplyAdaptivePercussionProfile(var ADrums: TPercussionDefinitions;
+  const AProfile: TAcousticProfile; const ASampleRate: Integer;
+  const AHarmonyInstrumentId, ALeadInstrumentId: String);
 
 implementation
 
@@ -480,6 +485,66 @@ begin
     Result := LTicks div AStepTicks;
   finally
     LMap.Free;
+  end;
+end;
+
+function HasAnyVoiceMask(const AMasks: TVoiceMasks): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to High(AMasks) do
+    if Length(AMasks[I]) > 0 then
+      Exit(True);
+  Result := False;
+end;
+
+procedure ApplyAdaptivePercussionProfile(var ADrums: TPercussionDefinitions;
+  const AProfile: TAcousticProfile; const ASampleRate: Integer;
+  const AHarmonyInstrumentId, ALeadInstrumentId: String);
+var
+  LUseLiveRockKit: Boolean;
+begin
+  if (not AProfile.Valid) or (Length(ADrums) <> 3) or (ASampleRate <= 0) then Exit;
+  LUseLiveRockKit := (AProfile.TimbreFamily = atfRockGuitar) or
+    ((AProfile.CymbalWash01 >= 0.30) and (AProfile.SubWeight01 < 0.55)) or
+    (AHarmonyInstrumentId = 'crunch-guitar') or
+    (ALeadInstrumentId = 'fuzz-guitar');
+  if LUseLiveRockKit then
+  begin
+    { Acoustic live rock drum kit: woody punchy kick, cracking maple snare,
+      and washed bronze crash/ride/open-hat cymbals. }
+    ADrums[0].Settings.Character := pcLiveRock;
+    ADrums[0].Settings.ToneHz := 52.0 + (1.0 - AProfile.SubWeight01) * 10.0;
+    ADrums[0].Settings.CutoffHz := Min(ASampleRate * 0.4,
+      1900.0 + AProfile.Brightness01 * 1200.0);
+    ADrums[1].Settings.Character := pcLiveRock;
+    ADrums[1].Settings.ToneHz := 188.0 + AProfile.Brightness01 * 38.0;
+    ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4,
+      2200.0 + AProfile.Brightness01 * 2400.0);
+    ADrums[1].Settings.ReleaseSeconds := 0.045 + AProfile.SpaceTail01 * 0.045;
+    ADrums[2].Settings.Character := pcLiveRock;
+    ADrums[2].Settings.GateSeconds := 0.34 + AProfile.CymbalWash01 * 0.22;
+    ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4,
+      5200.0 + AProfile.Brightness01 * 2600.0);
+    ADrums[2].Settings.ReleaseSeconds := 0.16 + AProfile.CymbalWash01 * 0.16;
+  end
+  else
+  begin
+    { Rich studio electronic/hybrid percussion: kick beater click, pitched snare
+      shell drop, metallic TR-808/909 hats. }
+    ADrums[0].Settings.Character := pcRichStudio;
+    ADrums[0].Settings.ToneHz := 42.0 + (1.0 - AProfile.SubWeight01) * 14.0;
+    ADrums[0].Settings.CutoffHz := Min(ASampleRate * 0.4,
+      1350.0 + AProfile.Brightness01 * 1250.0);
+    ADrums[1].Settings.Character := pcRichStudio;
+    ADrums[1].Settings.ToneHz := 162.0 + AProfile.Brightness01 * 48.0;
+    ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4,
+      1600.0 + AProfile.Brightness01 * 2400.0);
+    ADrums[1].Settings.ReleaseSeconds := 0.04 + AProfile.SpaceTail01 * 0.065;
+    ADrums[2].Settings.Character := pcRichStudio;
+    ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4,
+      4600.0 + AProfile.Brightness01 * 3200.0);
+    ADrums[2].Settings.ReleaseSeconds := 0.02 + AProfile.SpaceTail01 * 0.028;
   end;
 end;
 
@@ -658,7 +723,7 @@ begin
   FProdChapterLen := 64;
   FProdChapterIndex := 0;
   FProdTotalBars := Max(Int64(1), (FTotalCells + 7) div 8);
-  FAllowVariableTempo := (FForm = nil) and (Length(FPolicies) = 0) and (Length(AMasks) = 0);
+  FAllowVariableTempo := (FForm = nil) and (Length(FPolicies) = 0) and (not HasAnyVoiceMask(AMasks));
   if FOptions.EnableProductionGraph then
   begin
     LProvider := Integer(Min(FProdTotalBars, Int64(FProdChapterLen)));
@@ -2665,7 +2730,8 @@ var
   LScaleCount, LGtrRoot, LNewChordRoot, LRiffRoot, LRiffPitch, LSoloVar: Integer;
   LSoloP0, LSoloP1, LSoloVel0, LSoloVel1, LStrumCount, LSwingFrames, LRawVel: Integer;
   LMotifIdx, LBaseAnchorRoot: Integer;
-  LSwingMs, LStrumStepMs, LDrumScale, LStepMs, LProb, LVelNorm, LBassP, LKickP: Double;
+  LSwingMs, LStrumStepMs, LDrumScale, LStepMs, LProb, LVelNorm, LBassP, LKickP, LChordP: Double;
+  LUseCorpusChord: Boolean;
   LArpPitches: array[0..7] of Integer;
   LScalePitches: array[0..7] of Integer;
   LChordPool: array[0..3] of Integer;
@@ -2985,19 +3051,28 @@ begin
     end
     else if LBarPlan.Feel = pfkHalfTime then
     begin
-      if LHasLearnedGroove and LCorpusIsHalfTime and (LBarPlan.GuitarStyle = pgsNone) then
+      if LHasLearnedGroove and LCorpusIsHalfTime then
       begin
         { Universal corpus-learned bass pocket: follow the recording's own aligned
-          8-step bass & kick attack probabilities instead of any hardcoded pattern! }
+          8-step bass & kick attack probabilities across all styles instead of hardcoded patterns. }
         LBassP := FOptions.LearnedProduction.BassStepProb[LStepInBar];
         LKickP := FOptions.LearnedProduction.DrumStepProb[0, LStepInBar];
-        if (LStepInBar = 0) or (LBassP >= 0.45) or (LKickP >= 0.42) then
+        if (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsHalfTimeHeavy]) and
+           ((LBarIdx and 1) = 1) and (LStepInBar = 6) and
+           ((LBassP >= 0.25) or (LKickP >= 0.25)) then
+        begin
+          LFrame[0].Action := caAttack;
+          LFrame[0].Tones[0].Pitch := Max(28, LRootPitch - 2);
+          LFrame[0].Tones[0].Velocity := Max(48, Min(114,
+            Round(((96 * LBarPlan.DynamicPercent) / 100.0) * (0.78 + 0.22 * Max(LBassP, LKickP)))));
+        end
+        else if (LStepInBar = 0) or (LBassP >= 0.40) or (LKickP >= 0.42) then
         begin
           LFrame[0].Action := caAttack;
           LFrame[0].Tones[0].Velocity := Max(38, Min(116,
             Round(LFrame[0].Tones[0].Velocity * (0.78 + 0.22 * Max(LBassP, LKickP)))));
         end
-        else if (LBassP < 0.20) and (LKickP < 0.20) then
+        else if (LBassP < 0.18) and (LKickP < 0.20) then
           LFrame[0].Action := caHold;
       end
       else if (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsHalfTimeHeavy]) and ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
@@ -3024,12 +3099,61 @@ begin
       if (LStepInBar and 1) = 1 then
         LFrame[0].Tones[0].Velocity := Max(38, (LFrame[0].Tones[0].Velocity * 82) div 100);
     end
-    else if (LBarPlan.GuitarStyle = pgsPowerRiff) and ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
+    else if (not LHasLearnedGroove) and (LBarPlan.GuitarStyle = pgsPowerRiff) and ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
     begin
-      { Classic flat-7th turnaround riff lock between picked bass & rhythm guitar }
+      { Fallback flat-7th turnaround riff lock when no corpus groove matrix is present }
       LFrame[0].Action := caAttack;
       LFrame[0].Tones[0].Pitch := Max(28, LRootPitch - 2);
       LFrame[0].Tones[0].Velocity := Max(52, Min(116, (100 * LBarPlan.DynamicPercent) div 100));
+    end
+    else if LHasLearnedGroove then
+    begin
+      { Universal corpus-learned bass pocket across all styles & bass articulations }
+      LBassP := FOptions.LearnedProduction.BassStepProb[LStepInBar];
+      LKickP := FOptions.LearnedProduction.DrumStepProb[0, LStepInBar];
+      case LBarPlan.BassStyle of
+        pbsEighthDrive:
+        begin
+          if (LStepInBar = 0) or (LBassP >= 0.22) or (LKickP >= 0.35) then
+          begin
+            LFrame[0].Action := caAttack;
+            LFrame[0].Tones[0].Velocity := Max(36, Min(116,
+              Round(LFrame[0].Tones[0].Velocity * (0.76 + 0.24 * Max(LBassP, LKickP)))));
+          end
+          else
+            LFrame[0].Action := caHold;
+        end;
+        pbsOctavePump:
+        begin
+          if (LStepInBar = 0) or (LBassP >= 0.22) or (LKickP >= 0.35) then
+          begin
+            LFrame[0].Action := caAttack;
+            if (LStepInBar and 1) = 1 then
+              LFrame[0].Tones[0].Pitch := Min(62, LRootPitch + 12);
+            LFrame[0].Tones[0].Velocity := Max(36, Min(116,
+              Round(LFrame[0].Tones[0].Velocity * (0.76 + 0.24 * Max(LBassP, LKickP)))));
+          end
+          else
+            LFrame[0].Action := caHold;
+        end;
+      else
+        if (LBarPlan.GuitarStyle = pgsPowerRiff) and ((LBarIdx and 1) = 1) and
+           (LStepInBar = 6) and ((LBassP >= 0.25) or (LKickP >= 0.25)) then
+        begin
+          LFrame[0].Action := caAttack;
+          LFrame[0].Tones[0].Pitch := Max(28, LRootPitch - 2);
+          LFrame[0].Tones[0].Velocity := Max(48, Min(116,
+            Round(((100 * LBarPlan.DynamicPercent) / 100.0) * (0.76 + 0.24 * Max(LBassP, LKickP)))));
+        end
+        else if (LStepInBar = 0) or (LBassP >= 0.38) or (LKickP >= 0.42) then
+        begin
+          LFrame[0].Action := caAttack;
+          LFrame[0].Tones[0].Velocity := Max(36, Min(116,
+            Round(LFrame[0].Tones[0].Velocity * (0.76 + 0.24 * Max(LBassP, LKickP)))));
+        end
+        else if (LBassP < 0.18) and (LKickP < 0.20) then
+          LFrame[0].Action := caHold;
+      end;
     end
     else
     begin
@@ -3061,21 +3185,22 @@ begin
         end;
         pbsSustain:
         begin
-          if LHasLearnedGroove and (LBarPlan.GuitarStyle = pgsNone) then
-          begin
-            LBassP := FOptions.LearnedProduction.BassStepProb[LStepInBar];
-            LKickP := FOptions.LearnedProduction.DrumStepProb[0, LStepInBar];
-            if (LStepInBar = 0) or (LBassP >= 0.45) or (LKickP >= 0.48) then
-              LFrame[0].Action := caAttack
-            else if (LBassP < 0.18) and (LKickP < 0.20) then
-              LFrame[0].Action := caHold;
-          end;
+          { Hold Graph 1 bass phrasing when no learned groove matrix exists }
         end;
       end;
     end;
   end;
 
-  { 2. Bar-Anchored Rhythm Guitar Power-Chord / Blues Comp / Chug / Strum OR Synth Gated Pulse }
+  { 2. Bar-Anchored Harmony / Chord Articulation (Universal Learned ChordStepProb + Voicing Priors) }
+  LChordP := 0.0;
+  LUseCorpusChord := False;
+  if LHasLearnedGroove then
+  begin
+    LChordP := FOptions.LearnedProduction.ChordStepProb[LStepInBar];
+    LUseCorpusChord := (not (LBarPlan.Arc in [pakIntro, pakDrop])) and
+      (LBarPlan.Feel <> pfkBreakdown) and (LBarPlan.Feel <> pfkDoubleTime) and
+      ((LBarPlan.Feel <> pfkHalfTime) or LCorpusIsHalfTime);
+  end;
   if LIsRockTrack and (Length(LFrame) >= 2) and (LFrame[1].Action <> caRest) and
      ((Length(LFrame[1].Tones) > 0) or (FLastBassPitch >= 0)) then
   begin
@@ -3109,7 +3234,51 @@ begin
     end;
     LGtrRoot := FBarAnchorRoot;
 
-    case LBarPlan.GuitarStyle of
+    if LUseCorpusChord and (LBarPlan.GuitarStyle in [pgsBluesComp, pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy]) then
+    begin
+      { Universal corpus-learned chord articulation: honor source ChordStepProb
+        rather than hardcoded guitar riff/chug/blues strumming templates. }
+      if LBarPlan.GuitarStyle = pgsBluesComp then
+      begin
+        if (LStepInBar = 0) or LChordChangedMidBar or (LChordP >= 0.36) then
+        begin
+          LVel := Round((74.0 + 24.0 * LChordP));
+          SetBluesChord(LGtrRoot, LVel, caAttack, FBarAnchorMajor);
+          if (LStepInBar and 1) = 1 then LStrumStepMs := -15.0 else LStrumStepMs := 20.0;
+        end
+        else if (LChordP >= 0.20) and (LBarPlan.Arc in [pakLift, pakPeak]) then
+        begin
+          LVel := Round((62.0 + 20.0 * LChordP));
+          SetBluesChord(LGtrRoot, LVel, caAttack, FBarAnchorMajor);
+          LStrumStepMs := -14.0;
+        end
+        else
+          SetBluesChord(LGtrRoot, 82, caHold, FBarAnchorMajor);
+      end
+      else
+      begin
+        if (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsHalfTimeHeavy]) and
+           ((LBarIdx and 1) = 1) and (LStepInBar = 6) and (LChordP >= 0.24) then
+        begin
+          LStrumStepMs := 9.0;
+          SetPowerChord(Max(38, LGtrRoot - 2), Round(84.0 + 22.0 * LChordP), caAttack, False);
+        end
+        else if (LStepInBar = 0) or LChordChangedMidBar or (LChordP >= 0.36) then
+        begin
+          LStrumStepMs := IfThen(LBarPlan.GuitarStyle = pgsHalfTimeHeavy, 11.0, 8.5);
+          SetPowerChord(LGtrRoot, Round(86.0 + 24.0 * LChordP), caAttack, False);
+        end
+        else if (LChordP >= 0.20) and
+                ((LBarPlan.GuitarStyle = pgsPalmChug) or (LBarPlan.Arc in [pakLift, pakPeak])) then
+        begin
+          LStrumStepMs := IfThen(LBarPlan.GuitarStyle = pgsPalmChug, 0.0, 6.0);
+          SetPowerChord(LGtrRoot, Round(64.0 + 22.0 * LChordP), caAttack, LBarPlan.GuitarStyle = pgsPalmChug);
+        end
+        else
+          SetPowerChord(LGtrRoot, 96, caHold, False);
+      end;
+    end
+    else case LBarPlan.GuitarStyle of
       pgsBluesComp:
       begin
         if LBarPlan.Feel = pfkBreakdown then
@@ -3295,7 +3464,21 @@ begin
       LChordPool[I] := LPitch;
     end;
     SetLength(LFrame[1].Tones, LStrumCount);
-    if LStepInBar in [0, 2, 3, 5, 6] then
+    if LUseCorpusChord then
+    begin
+      if (LStepInBar = 0) or (LChordP >= 0.34) then
+      begin
+        LFrame[1].Action := caAttack;
+        if (LStepInBar and 1) = 1 then LStrumStepMs := -14.0 else LStrumStepMs := 16.0;
+        LVel := Max(38, Min(106, Round(((72.0 + 28.0 * LChordP) * LBarPlan.DynamicPercent) / 100.0)));
+      end
+      else
+      begin
+        LFrame[1].Action := caHold;
+        LVel := 80;
+      end;
+    end
+    else if LStepInBar in [0, 2, 3, 5, 6] then
     begin
       LFrame[1].Action := caAttack;
       case LStepInBar of
@@ -3368,12 +3551,32 @@ begin
     for I := 0 to High(LFrame[1].Tones) do
       LFrame[1].Tones[I].Velocity := Max(36, (LFrame[1].Tones[I].Velocity * 84) div 100);
   end
-  else if (not LIsRockTrack) and (not LIsStrumTrack) and (not LIsChamberBar) and
-          (not LIsArpFlowBar) and FOptions.AcousticProfile.Valid and
-          (FOptions.AcousticProfile.AttackSoftness01 >= 0.52) and
-          (FOptions.AcousticProfile.Grit01 <= 0.30) and
-          (Length(LFrame) >= 2) and (LFrame[1].Action = caAttack) and
-          (Length(LFrame[1].Tones) >= 2) then
+  else if LUseCorpusChord and (not LIsChamberBar) and (not LIsArpFlowBar) and
+          (Length(LFrame) >= 2) and (LFrame[1].Action <> caRest) and
+          (Length(LFrame[1].Tones) > 0) then
+  begin
+    { Universal learned chord-step pocket for synth / keyboard / pad tracks }
+    if (LFrame[1].Action = caHold) and (LChordP >= 0.45) then
+    begin
+      LFrame[1].Action := caAttack;
+      for I := 0 to High(LFrame[1].Tones) do
+        LFrame[1].Tones[I].Velocity := Max(34, Min(116,
+          Round(LFrame[1].Tones[I].Velocity * (0.74 + 0.26 * LChordP))));
+    end
+    else if (LFrame[1].Action = caAttack) and (LStepInBar > 0) and
+            (not LChordChangedMidBar) and (LChordP < 0.14) then
+      LFrame[1].Action := caHold
+    else if LFrame[1].Action = caAttack then
+      for I := 0 to High(LFrame[1].Tones) do
+        LFrame[1].Tones[I].Velocity := Max(34, Min(118,
+          Round(LFrame[1].Tones[I].Velocity * (0.82 + 0.18 * LChordP))));
+  end;
+  if (not LIsRockTrack) and (not LIsStrumTrack) and (not LIsChamberBar) and
+     (not LIsArpFlowBar) and FOptions.AcousticProfile.Valid and
+     (FOptions.AcousticProfile.AttackSoftness01 >= 0.52) and
+     (FOptions.AcousticProfile.Grit01 <= 0.30) and
+     (Length(LFrame) >= 2) and (LFrame[1].Action = caAttack) and
+     (Length(LFrame[1].Tones) >= 2) then
   begin
     { Continuous acoustic-derived soft keyboard chord roll (purely from AttackSoftness01) }
     LStrumStepMs := 8.0 + FOptions.AcousticProfile.AttackSoftness01 * 9.0;
@@ -3388,7 +3591,7 @@ begin
   end
   else if FHasLearnedKick or FHasLearnedSnare or FHasLearnedHat then
   begin
-    LUseCorpusGroove := LHasLearnedGroove and (not LIsRockTrack) and
+    LUseCorpusGroove := LHasLearnedGroove and
       (not (LBarPlan.Arc in [pakDrop, pakIntro])) and
       (LBarPlan.Feel <> pfkBreakdown) and (LBarPlan.Feel <> pfkDoubleTime) and
       ((LBarPlan.Feel <> pfkHalfTime) or LCorpusIsHalfTime);
@@ -4136,7 +4339,7 @@ begin
   end;
   { Universal measured physical swing micro-timing (derived directly from
     TAcousticProfile.SwingRatio01; falls back to priors only when unmeasured). }
-  LStepMs := (FOptions.TempoMicroseconds / 1000.0) * 0.5;
+  LStepMs := (TempoMicrosecondsAtCell(LAbsCell) / 1000.0) * 0.5;
   if FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.SwingRatio01 >= 0.05) then
     LSwingMs := Min(26.0, LStepMs * 0.32 * FOptions.AcousticProfile.SwingRatio01)
   else if LIsBluesPocket then

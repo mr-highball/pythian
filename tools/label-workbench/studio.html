@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=19">
+  <link rel="stylesheet" href="studio.css?v=20">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -450,20 +450,6 @@ SOFTWARE.
 
         <div id="samples-tree-list" class="samples-tree-list">
           <p class="muted">Loading discovered recordings and clips…</p>
-        </div>
-
-        <!-- Hidden legacy compatibility containers -->
-        <div id="library-list" hidden></div>
-        <div id="saved-clips-list" hidden></div>
-        <div id="learning-queue-card" hidden>
-          <span id="queue-count"></span>
-          <span id="subtab-queue-badge"></span>
-          <div id="learning-queue-list"></div>
-          <input id="learn-category-filter" type="text" value="">
-          <input id="slicer-influence" type="number" value="4">
-          <button id="btn-toggle-queue" type="button"></button>
-          <button id="btn-learn-generate" type="button"></button>
-          <button id="btn-save-clips" type="button"></button>
         </div>
       </div>
     </section>
@@ -1923,7 +1909,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=19"></script>
+  <script src="studio.js?v=20"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

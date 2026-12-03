@@ -47,7 +47,7 @@ function DeleteStudioStyle(const ACatalogRoot: String; const ABody: TJSONObject)
 
 implementation
 
-uses Classes, SysUtils, pythian.text, pythian.hash,
+uses Classes, SysUtils, Math, pythian.text, pythian.hash,
   pythian.tools.json, pythian.tools.path,
   pythian.tools.studio.jobs, pythian.tools.listen.assets,
   pythian.tools.studio.instrumental.config;
@@ -219,13 +219,330 @@ begin
   end;
 end;
 
+function FormatStyleSliceTime(const ASec: Int64): String;
+var
+  LH, LM, LS: Int64;
+begin
+  if ASec < 0 then Exit('00:00');
+  LH := ASec div 3600;
+  LM := (ASec mod 3600) div 60;
+  LS := ASec mod 60;
+  if LH > 0 then
+    Result := IntToStr(LH) + ':' + Format('%.2d:%.2d', [LM, LS])
+  else
+    Result := Format('%.2d:%.2d', [LM, LS]);
+end;
+
+procedure AppendUniqueStyleTag(const AArr: TJSONArray; const ATag: String);
+var
+  S: String;
+  I: Integer;
+begin
+  S := Trim(ATag);
+  if S = '' then Exit;
+  for I := 0 to AArr.Count - 1 do
+    if SameText(AArr.Strings[I], S) then Exit;
+  AArr.Add(S);
+end;
+
+function InferStyleTagFromTitle(const ATitle: String): String;
+var
+  P: Integer;
+begin
+  Result := '';
+  P := Pos('/', ATitle);
+  if P > 1 then
+    Result := Trim(Copy(ATitle, 1, P - 1));
+end;
+
+function ExtractStyleLearnedGraphJSON(const AResults: TJSONObject;
+  const AStyleName: TScalarText): TJSONObject;
+var
+  LAcObj: TJSONObject;
+begin
+  Result := nil;
+  if AResults = nil then Exit;
+  if (AResults.Find('learned_style') <> nil) and
+    (AResults.Find('learned_style').JSONType = jtObject) then
+    Result := TJSONObject(AResults.Objects['learned_style'].Clone)
+  else if (AResults.Find('playlist_learning') <> nil) and
+    (AResults.Find('playlist_learning').JSONType = jtObject) and
+    (AResults.Objects['playlist_learning'].Find('learned_style') <> nil) and
+    (AResults.Objects['playlist_learning'].Find('learned_style').JSONType = jtObject) then
+    Result := TJSONObject(AResults.Objects['playlist_learning'].Objects['learned_style'].Clone)
+  else if (AResults.Find('style_source') <> nil) and
+    (AResults.Find('style_source').JSONType = jtObject) and
+    (AResults.Objects['style_source'].Find('learned_style') <> nil) and
+    (AResults.Objects['style_source'].Find('learned_style').JSONType = jtObject) then
+    Result := TJSONObject(AResults.Objects['style_source'].Objects['learned_style'].Clone);
+
+  LAcObj := nil;
+  if (AResults.Find('acoustic_profile') <> nil) and
+    (AResults.Find('acoustic_profile').JSONType = jtObject) then
+    LAcObj := AResults.Objects['acoustic_profile']
+  else if (AResults.Find('playlist_learning') <> nil) and
+    (AResults.Find('playlist_learning').JSONType = jtObject) and
+    (AResults.Objects['playlist_learning'].Find('acoustic_profile') <> nil) and
+    (AResults.Objects['playlist_learning'].Find('acoustic_profile').JSONType = jtObject) then
+    LAcObj := AResults.Objects['playlist_learning'].Objects['acoustic_profile'];
+
+  if (Result = nil) and (LAcObj <> nil) then
+  begin
+    Result := TJSONObject.Create;
+    Result.Add('format', 'pythian.wfc.learned-style-graph.v1');
+    Result.Add('valid', True);
+    Result.Add('donor_label', NativeJSONText(AStyleName));
+    Result.Add('acoustic_profile', LAcObj.Clone);
+  end
+  else if (Result <> nil) and (Result.Find('acoustic_profile') = nil) and (LAcObj <> nil) then
+    Result.Add('acoustic_profile', LAcObj.Clone);
+end;
+
+function ExtractStyleSourceProvenance(const ACatalogRoot: String;
+  const AJob: TJSONObject): TJSONObject;
+var
+  LCurId, LNextId, LSourceTitle, LSliceLabel, LStoredSliceLabel, LFallbackTitle: String;
+  LStartSec, LEndSec, LFallbackStartSec, LFallbackEndSec, LRate: Int64;
+  LIsWholeTrack, LHasSlice, LHasAuthoritativeExtent, LFallbackHasSlice: Boolean;
+  LHops, I, J, K: Integer;
+  LCurJob, LCurRes, LStyleSrc, LStyleProv, LSrcObj, LPlItem, LOrigRef, LParentObj: TJSONObject;
+  LTags, LAudSrcs, LClips, LCls, LParents: TJSONArray;
+  function PickSourceParent(const Rs: TJSONObject; const Excl: String): String;
+  begin
+    Result := '';
+    if Rs = nil then Exit;
+    Result := Rs.Get('replay_source_job_id', '');
+    if (Result <> '') and (Result <> Excl) then Exit;
+    Result := Rs.Get('parent_job_id', '');
+    if (Result <> '') and (Result <> Excl) then Exit;
+    if (Rs.Find('style_source') <> nil) and (Rs.Find('style_source').JSONType = jtObject) then
+    begin
+      Result := Rs.Objects['style_source'].Get('source_job_id', '');
+      if (Result <> '') and (Result <> Excl) then Exit;
+    end;
+    Result := '';
+  end;
+begin
+  Result := nil;
+  if (AJob = nil) or (AJob.Find('results') = nil) or
+    (AJob.Find('results').JSONType <> jtObject) then Exit;
+  LTags := TJSONArray.Create;
+  try
+    LSourceTitle := '';
+    LSliceLabel := '';
+    LStoredSliceLabel := '';
+    LFallbackTitle := '';
+    LStartSec := -1;
+    LEndSec := -1;
+    LFallbackStartSec := -1;
+    LFallbackEndSec := -1;
+    LIsWholeTrack := False;
+    LHasSlice := False;
+    LHasAuthoritativeExtent := False;
+    LFallbackHasSlice := False;
+
+    LCurId := AJob.Get('job_id', '');
+    for LHops := 0 to 4 do
+    begin
+      LCurJob := nil;
+      LCurRes := nil;
+      try
+        if LHops = 0 then
+          LCurRes := AJob.Objects['results']
+        else
+        begin
+          if LCurId = '' then Break;
+          try LCurJob := ReadStudioJob(ACatalogRoot, LCurId); except LCurJob := nil; end;
+          if (LCurJob <> nil) and (LCurJob.Find('results') <> nil) and
+            (LCurJob.Find('results').JSONType = jtObject) then
+            LCurRes := LCurJob.Objects['results'];
+        end;
+        if LCurRes = nil then Break;
+
+        if (LCurRes.Find('style_source') <> nil) and
+          (LCurRes.Find('style_source').JSONType = jtObject) then
+        begin
+          LStyleSrc := LCurRes.Objects['style_source'];
+          if (LStyleSrc.Find('source_provenance') <> nil) and
+            (LStyleSrc.Find('source_provenance').JSONType = jtObject) then
+          begin
+            LStyleProv := LStyleSrc.Objects['source_provenance'];
+            if LSourceTitle = '' then
+              LSourceTitle := Trim(LStyleProv.Get('source_title', ''));
+            if (LStyleProv.Find('style_tags') <> nil) and
+              (LStyleProv.Find('style_tags').JSONType = jtArray) then
+              for I := 0 to LStyleProv.Arrays['style_tags'].Count - 1 do
+                if LStyleProv.Arrays['style_tags'][I].JSONType = jtString then
+                  AppendUniqueStyleTag(LTags, LStyleProv.Arrays['style_tags'].Strings[I]);
+            if not LHasAuthoritativeExtent then
+            begin
+              if LStyleProv.Get('is_whole_track', False) then
+              begin
+                LIsWholeTrack := True;
+                LHasAuthoritativeExtent := True;
+              end
+              else if Trim(LStyleProv.Get('slice_label', '')) <> '' then
+              begin
+                LStoredSliceLabel := Trim(LStyleProv.Get('slice_label', ''));
+                LHasAuthoritativeExtent := True;
+              end;
+            end;
+          end;
+          if (LStyleSrc.Find('parents') <> nil) and
+            (LStyleSrc.Find('parents').JSONType = jtArray) then
+          begin
+            LParents := LStyleSrc.Arrays['parents'];
+            for I := 0 to LParents.Count - 1 do
+              if LParents[I].JSONType = jtObject then
+              begin
+                LParentObj := LParents.Objects[I];
+                AppendUniqueStyleTag(LTags, LParentObj.Get('name', ''));
+                if (LParentObj.Find('source_provenance') <> nil) and
+                  (LParentObj.Find('source_provenance').JSONType = jtObject) and
+                  (LParentObj.Objects['source_provenance'].Find('style_tags') <> nil) and
+                  (LParentObj.Objects['source_provenance'].Find('style_tags').JSONType = jtArray) then
+                  for J := 0 to LParentObj.Objects['source_provenance'].Arrays['style_tags'].Count - 1 do
+                    if LParentObj.Objects['source_provenance'].Arrays['style_tags'][J].JSONType = jtString then
+                      AppendUniqueStyleTag(LTags, LParentObj.Objects['source_provenance'].Arrays['style_tags'].Strings[J]);
+              end;
+          end;
+        end;
+
+        if (LCurRes.Find('playlist_learning') <> nil) and
+          (LCurRes.Find('playlist_learning').JSONType = jtObject) then
+        begin
+          if (LCurRes.Objects['playlist_learning'].Find('classification_selection') <> nil) and
+            (LCurRes.Objects['playlist_learning'].Objects['classification_selection'].Find('label') <> nil) then
+            AppendUniqueStyleTag(LTags,
+              LCurRes.Objects['playlist_learning'].Objects['classification_selection'].Get('label', ''));
+          if (LCurRes.Objects['playlist_learning'].Find('audio_sources') <> nil) and
+            (LCurRes.Objects['playlist_learning'].Find('audio_sources').JSONType = jtArray) then
+          begin
+            LAudSrcs := LCurRes.Objects['playlist_learning'].Arrays['audio_sources'];
+            for I := 0 to LAudSrcs.Count - 1 do
+            begin
+              if LAudSrcs[I].JSONType <> jtObject then Continue;
+              LSrcObj := LAudSrcs.Objects[I];
+              if (LSrcObj.Find('playlist_item') <> nil) and
+                (LSrcObj.Find('playlist_item').JSONType = jtObject) then
+              begin
+                LPlItem := LSrcObj.Objects['playlist_item'];
+                if LSourceTitle = '' then
+                  LSourceTitle := Trim(LPlItem.Get('title', ''));
+                if (LPlItem.Find('classifications') <> nil) and
+                  (LPlItem.Find('classifications').JSONType = jtArray) then
+                begin
+                  LCls := LPlItem.Arrays['classifications'];
+                  for J := 0 to LCls.Count - 1 do
+                    if LCls[J].JSONType = jtString then
+                      AppendUniqueStyleTag(LTags, LCls.Strings[J]);
+                end;
+                if (not LHasAuthoritativeExtent) and (LPlItem.Get('extent', '') = 'whole') then
+                begin
+                  LIsWholeTrack := True;
+                  LHasAuthoritativeExtent := True;
+                end
+                else if (not LHasAuthoritativeExtent) and
+                  (LPlItem.Find('clips') <> nil) and (LPlItem.Find('clips').JSONType = jtArray) then
+                begin
+                  LClips := LPlItem.Arrays['clips'];
+                  LRate := Max(1, LPlItem.Get('sample_rate', 48000));
+                  for J := 0 to LClips.Count - 1 do
+                    if (LClips[J].JSONType = jtObject) and LClips.Objects[J].Get('included', False) then
+                    begin
+                      LStartSec := LClips.Objects[J].Get('start_frame', Int64(0)) div LRate;
+                      LEndSec := LClips.Objects[J].Get('end_frame', Int64(0)) div LRate;
+                      if LEndSec > LStartSec then
+                      begin
+                        LHasSlice := True;
+                        LHasAuthoritativeExtent := True;
+                      end;
+                      if (LClips.Objects[J].Find('classifications') <> nil) and
+                        (LClips.Objects[J].Find('classifications').JSONType = jtArray) then
+                        for K := 0 to LClips.Objects[J].Arrays['classifications'].Count - 1 do
+                          if LClips.Objects[J].Arrays['classifications'][K].JSONType = jtString then
+                            AppendUniqueStyleTag(LTags, LClips.Objects[J].Arrays['classifications'].Strings[K]);
+                      Break;
+                    end;
+                end;
+              end;
+            end;
+          end;
+        end;
+
+        if (LCurRes.Find('original_reference') <> nil) and
+          (LCurRes.Find('original_reference').JSONType = jtObject) then
+        begin
+          LOrigRef := LCurRes.Objects['original_reference'];
+          if LFallbackTitle = '' then
+            LFallbackTitle := Trim(LOrigRef.Get('title', ''));
+          if not LFallbackHasSlice then
+          begin
+            if (LOrigRef.Find('parent') <> nil) and
+              (LOrigRef.Find('parent').JSONType = jtObject) then
+            begin
+              LRate := Max(1, LOrigRef.Objects['parent'].Get('sample_rate', 48000));
+              LFallbackStartSec := LOrigRef.Objects['parent'].Get('start_frame', Int64(0)) div LRate;
+              LFallbackEndSec := LOrigRef.Objects['parent'].Get('end_frame', Int64(0)) div LRate;
+              LFallbackHasSlice := LFallbackEndSec > LFallbackStartSec;
+            end
+            else if LOrigRef.Get('end_frame', Int64(0)) > LOrigRef.Get('start_frame', Int64(0)) then
+            begin
+              LRate := Max(1, LOrigRef.Get('sample_rate', 48000));
+              LFallbackStartSec := LOrigRef.Get('start_frame', Int64(0)) div LRate;
+              LFallbackEndSec := LOrigRef.Get('end_frame', Int64(0)) div LRate;
+              LFallbackHasSlice := LFallbackEndSec > LFallbackStartSec;
+            end;
+          end;
+        end;
+
+        if (LSourceTitle <> '') and LHasAuthoritativeExtent and (LTags.Count > 0) then Break;
+        LNextId := PickSourceParent(LCurRes, LCurId);
+        if LNextId = '' then Break;
+        LCurId := LNextId;
+      finally
+        LCurJob.Free;
+      end;
+    end;
+
+    if (LSourceTitle = '') and (LFallbackTitle <> '') then
+      LSourceTitle := LFallbackTitle;
+    if (not LHasAuthoritativeExtent) and LFallbackHasSlice then
+    begin
+      LStartSec := LFallbackStartSec;
+      LEndSec := LFallbackEndSec;
+      LHasSlice := True;
+    end;
+    if (LTags.Count = 0) and (LSourceTitle <> '') then
+      AppendUniqueStyleTag(LTags, InferStyleTagFromTitle(LSourceTitle));
+    if LHasSlice then
+      LSliceLabel := FormatStyleSliceTime(LStartSec) + '-' + FormatStyleSliceTime(LEndSec)
+    else if LIsWholeTrack then
+      LSliceLabel := 'Full Track'
+    else if LStoredSliceLabel <> '' then
+      LSliceLabel := LStoredSliceLabel
+    else
+      LSliceLabel := '';
+
+    Result := TJSONObject.Create;
+    Result.Add('is_whole_track', LIsWholeTrack);
+    Result.Add('slice_label', LSliceLabel);
+    Result.Add('source_title', LSourceTitle);
+    Result.Add('style_tags', LTags);
+    LTags := nil;
+  finally
+    LTags.Free;
+  end;
+end;
+
 function ListStudioStyles(const ACatalogRoot: String): TJSONObject;
 var
   LSearch: TSearchRec;
   LRows, LErrors: TJSONArray;
-  LRecord: TJSONObject;
+  LRecord, LRow, LLearnedObj: TJSONObject;
   LId: String;
-  LCount: Integer;
+  LCount, LBarCount, LMotifCount: Integer;
+  LHasLearned: Boolean;
 begin
   Result := TJSONObject.Create(['format', 'pythian.studio.styles.v1']);
   LRows := TJSONArray.Create;
@@ -245,7 +562,22 @@ begin
             Need((LSearch.Attr and faDirectory) = 0, 'Unexpected directory in saved styles');
             LRecord := ReadStudioNamedStyle(ACatalogRoot, LId);
             try
-              LRows.Add(TJSONObject.Create(['id', LId, 'name', LRecord.Find('name').Clone,
+              LHasLearned := False;
+              LBarCount := 0;
+              LMotifCount := 0;
+              if (LRecord.Find('learned_style') <> nil) and
+                (LRecord.Find('learned_style').JSONType = jtObject) then
+              begin
+                LLearnedObj := LRecord.Objects['learned_style'];
+                LHasLearned := LLearnedObj.Get('valid', False);
+                if (LLearnedObj.Find('production_corpus') <> nil) and
+                  (LLearnedObj.Find('production_corpus').JSONType = jtObject) then
+                  LBarCount := LLearnedObj.Objects['production_corpus'].Get('source_bar_count', 0);
+                if (LLearnedObj.Find('motif_bank') <> nil) and
+                  (LLearnedObj.Find('motif_bank').JSONType = jtObject) then
+                  LMotifCount := LLearnedObj.Objects['motif_bank'].Get('motif_count', 0);
+              end;
+              LRow := TJSONObject.Create(['id', LId, 'name', LRecord.Find('name').Clone,
                 'sha256', LRecord.Strings['sha256'], 'bytes', LRecord.Int64s['bytes'],
                 'provider_count', LRecord.Integers['provider_count'],
                 'source_count', LRecord.Integers['source_count'],
@@ -253,7 +585,12 @@ begin
                 'sample_rate', LRecord.Integers['sample_rate'],
                 'tail_frames', LRecord.Int64s['tail_frames'],
                 'preferred_duration_ms', LRecord.Int64s['preferred_duration_ms'],
-                'has_form', LRecord.Booleans['has_form']]));
+                'has_form', LRecord.Booleans['has_form'],
+                'production_enabled', LRecord.Get('production_enabled', False),
+                'has_learned_style', LHasLearned,
+                'learned_bar_count', LBarCount,
+                'mined_motif_count', LMotifCount]);
+              LRows.Add(LRow);
             finally LRecord.Free end;
           except
             on E: Exception do LErrors.Add(TJSONObject.Create(['id', LId, 'error', E.Message]));
@@ -269,10 +606,11 @@ end;
 
 function SaveStudioStyle(const ACatalogRoot: String; const AWrite: TJSONObject): TJSONObject;
 var
-  LJob, LCandidate, LRecord, LList: TJSONObject;
+  LJob, LResults, LCandidate, LRecord, LList, LLearnedStyle, LSrcProv: TJSONObject;
   LName: TScalarText;
   LId, LPath, LHash: String;
   LBytes: TAudioBytes;
+  LProductionEnabled: Boolean;
 begin
   Need((AWrite <> nil) and (AWrite.Count = 3) and
     (AWrite.Strings['format'] = 'pythian.studio.style.write.v1') and
@@ -286,7 +624,8 @@ begin
     Need((LJob.Strings['status'] = 'completed') and
       (LJob.Objects['results'].Find('style_candidate') <> nil),
       'This track has no saved model. Generate a new track to save its style.');
-    LCandidate := LJob.Objects['results'].Objects['style_candidate'];
+    LResults := LJob.Objects['results'];
+    LCandidate := LResults.Objects['style_candidate'];
     Need(LCandidate.Strings['status'] = 'ready', LCandidate.Get('reason', 'This style is unavailable'));
     LHash := LCandidate.Strings['sha256'];
     LBytes := ReadStudioStyleBytes(ACatalogRoot, LHash);
@@ -299,6 +638,9 @@ begin
       Need(LList.Arrays['styles'].Count + LList.Arrays['errors'].Count < CMaximumStyles,
         'Saved style catalog is full');
     finally LList.Free end;
+    LProductionEnabled := (LResults.Find('production_graph') <> nil) and
+      (LResults.Find('production_graph').JSONType = jtObject) and
+      LResults.Objects['production_graph'].Get('enabled', False);
     LRecord := TJSONObject.Create(['format', CFormat, 'id', LId,
       'name', NativeJSONText(LName), 'sha256', LHash, 'bytes', Length(LBytes),
       'source_job_id', LJob.Strings['job_id'],
@@ -306,13 +648,20 @@ begin
       'source_count', LCandidate.Integers['source_count'],
       'contribution_count', LCandidate.Integers['contribution_count'],
       'corpus_revision', LCandidate.Strings['corpus_revision'],
-      'preferred_duration_ms', LJob.Objects['results'].Objects['decisions'].Int64s['music_frames'] *
-        1000 div LJob.Objects['results'].Arrays['outputs'].Objects[0].Integers['sample_rate'],
-      'has_form', LJob.Objects['results'].Find('sections') <> nil]);
+      'preferred_duration_ms', LResults.Objects['decisions'].Int64s['music_frames'] *
+        1000 div LResults.Arrays['outputs'].Objects[0].Integers['sample_rate'],
+      'has_form', LResults.Find('sections') <> nil,
+      'production_enabled', LProductionEnabled]);
     AddPerformedClock(LRecord, LJob);
-    LRecord.Add('settings', LJob.Objects['results'].Objects['settings'].Clone);
-    if LJob.Objects['results'].Find('original_reference') <> nil then
-      LRecord.Add('original_reference', LJob.Objects['results'].Objects['original_reference'].Clone);
+    LRecord.Add('settings', LResults.Objects['settings'].Clone);
+    if LResults.Find('original_reference') <> nil then
+      LRecord.Add('original_reference', LResults.Objects['original_reference'].Clone);
+    LLearnedStyle := ExtractStyleLearnedGraphJSON(LResults, LName);
+    if LLearnedStyle <> nil then
+      LRecord.Add('learned_style', LLearnedStyle);
+    LSrcProv := ExtractStyleSourceProvenance(ACatalogRoot, LJob);
+    if LSrcProv <> nil then
+      LRecord.Add('source_provenance', LSrcProv);
     try WriteStudioJSONNew(LPath, LRecord);
     except if not FileExists(NativeFilePath(LPath)) then raise end;
     Result := ReadStudioNamedStyle(ACatalogRoot, LId);

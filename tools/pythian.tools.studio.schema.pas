@@ -48,7 +48,7 @@ begin
   end
   else if AKind = 'instrumental_style' then
   begin
-    Result := CIdentity + 'style_id|style_blend|duration_ms|seeds|retry_of|auto_save_style_name|';
+    Result := CIdentity + 'style_id|style_blend|duration_ms|seeds|multi_graph|retry_of|auto_save_style_name|';
   end
   else if (AKind = 'instrumental_reperform') or (AKind = 'instrumental_regenerate') then
   begin

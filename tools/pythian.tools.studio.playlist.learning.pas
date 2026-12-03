@@ -931,10 +931,16 @@ begin
     else
       LTempoTotal := Round(LTempoTotal / LTempoWeight);
     { Fold double-time slow drumless acoustic pulse (e.g. 138 BPM -> 69 BPM) even
-      when analysis windows came from the existing proposal cache. }
+      when analysis windows came from the existing proposal cache, keeping per-run
+      grid tempos synchronized with AReferenceTempoUs so LWinRatio stays accurate. }
     if LBlendedProfile.Valid and (LTempoTotal < 490000) and
        (LBlendedProfile.DrumPresence01 < 0.15) and (LBlendedProfile.SubBeatDrive01 < 0.15) then
+    begin
       LTempoTotal := LTempoTotal * 2;
+      for R := 0 to High(LRuns) do
+        if (LRuns[R].Grid.TempoMicroseconds > 0) and (LRuns[R].Grid.TempoMicroseconds < 490000) then
+          LRuns[R].Grid.TempoMicroseconds := LRuns[R].Grid.TempoMicroseconds * 2;
+    end;
     LReceipt.Add('output_tempo_microseconds', Round(LTempoTotal));
     if LBlendedProfile.Valid then
       LReceipt.Add('acoustic_profile', EncodeStudioAcousticProfile(LBlendedProfile));

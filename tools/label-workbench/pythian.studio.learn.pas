@@ -72,7 +72,6 @@ type
     FJobs: TJSArray;
     FReviews: TJSArray;
     FAlbums: TJSArray;
-    FQueue: array of TQueueEntry;
 
     // Spotify-style Stage library, search, play queue & progressive Studio Tools drawer
     FPlayerShelf: String;        // 'all' | 'tags' | 'custom' | 'tracks'
@@ -205,6 +204,7 @@ type
     procedure SyncXRaySongHeader;
     procedure SwitchGraphMode(const AMode: String);
     procedure EnsureVoxelStage;
+    procedure SyncVoxelStratumPills;
     procedure SyncVoxelStageData(const AForceReload: Boolean = False);
     procedure RenderVoxelPopover(const ASel: TVoxelSelection);
     procedure HandleVoxelHud(const AHud: TVoxelHudSnapshot);
@@ -295,7 +295,6 @@ type
 
     procedure DrawLibraryList;
     procedure DrawSavedClipsList;
-    procedure DrawQueueList;
     procedure DrawStylesList;
     procedure DrawJobsList;
     procedure DrawReviewsList;
@@ -347,8 +346,6 @@ type
     procedure LoadSlicerWaveform; async;
     procedure AuditionSlicerRange;
     procedure AddSlicerToQueue(const AWholeTrack: Boolean);
-    procedure AddSavedClipToQueue(const AClip: TJSObject);
-    procedure RemoveQueueItem(const AIdx: Integer);
 
     procedure TriggerLibraryDiscover; async;
     function BuildPlaylistFromEntries(const AItems: array of TQueueEntry;
@@ -359,8 +356,6 @@ type
       const AFilterLabel: String); async;
     procedure LearnCurrentSlicerSlice;
     procedure LearnSavedClipNow(const AClip: TJSObject);
-    procedure SaveQueuedClips; async;
-    procedure StartLearnAndSynthesize;
     procedure StartStyleGenerate(const AStyleId: String; const ABlendObj: TJSObject); async;
     procedure StartBlendGenerate;
     procedure StartReperform; async;
@@ -1261,7 +1256,6 @@ begin
   FBatchLearnDone := 0;
   FAutoSaveStyleName := '';
 
-  FQueue := nil;
   FSlicerEntry := nil;
   FActiveXRay := nil;
   FActiveScore := nil;
@@ -1600,6 +1594,55 @@ begin
   FVoxelStage.OnSeek := @HandleVoxelSeek;
 end;
 
+procedure TStudioLearnWorkbench.SyncVoxelStratumPills;
+var
+  LG2Btn, LG3Btn: TJSElement;
+  LHasG2, LHasG3: Boolean;
+begin
+  LHasG2 := (FVoxelStage <> nil) and FVoxelStage.HasGraph2;
+  LHasG3 := (FVoxelStage <> nil) and FVoxelStage.HasGraph3;
+
+  LG2Btn := El('btn-vox-g2');
+  if LG2Btn <> nil then
+  begin
+    if LHasG2 then
+    begin
+      LG2Btn.classList.remove('is-unavailable');
+      LG2Btn.setAttribute('aria-disabled', 'false');
+      LG2Btn.setAttribute('title', 'Toggle Graph 2 Arc, Texture & Feel Floor');
+      if FVoxelStage.Camera.ShowGraph2 then LG2Btn.classList.add('active')
+      else LG2Btn.classList.remove('active');
+    end
+    else
+    begin
+      LG2Btn.classList.remove('active');
+      LG2Btn.classList.add('is-unavailable');
+      LG2Btn.setAttribute('aria-disabled', 'true');
+      LG2Btn.setAttribute('title', 'Graph 2 (Arc, Texture & Tempo Feel) is unavailable on this track');
+    end;
+  end;
+
+  LG3Btn := El('btn-vox-g3');
+  if LG3Btn <> nil then
+  begin
+    if LHasG3 then
+    begin
+      LG3Btn.classList.remove('is-unavailable');
+      LG3Btn.setAttribute('aria-disabled', 'false');
+      LG3Btn.setAttribute('title', 'Toggle Graph 3 Phrase Canopy');
+      if FVoxelStage.Camera.ShowGraph3 then LG3Btn.classList.add('active')
+      else LG3Btn.classList.remove('active');
+    end
+    else
+    begin
+      LG3Btn.classList.remove('active');
+      LG3Btn.classList.add('is-unavailable');
+      LG3Btn.setAttribute('aria-disabled', 'true');
+      LG3Btn.setAttribute('title', 'Graph 3 (Phrase & Motif Canopy) is unavailable on this track');
+    end;
+  end;
+end;
+
 procedure TStudioLearnWorkbench.SyncVoxelStageData(const AForceReload: Boolean);
 var
   LJobId: String;
@@ -1620,6 +1663,7 @@ begin
   end
   else
     FVoxelStage.SyncPins(FActiveXRay, FMgBarArcPins, FMgBarTexPins, FMgBarFeelPins, FMgPhrasePins);
+  SyncVoxelStratumPills;
   if FVoxelStage.Selected.Kind <> vkNone then
     RenderVoxelPopover(FVoxelStage.Selected);
 end;
@@ -1731,14 +1775,42 @@ end;
 
 procedure TStudioLearnWorkbench.HandleVoxelHud(const AHud: TVoxelHudSnapshot);
 var
-  LModeBtn, LFollowBtn: TJSElement;
+  LModeBtn, LFollowBtn, LLiveBadge: TJSElement;
   LScrub: TJSHTMLInputElement;
   LFrac: Double;
+  LDelta: Integer;
+  LDeltaTxt, LLiveTxt, LFeelColor: String;
 begin
-  if El('voxel-live-badge') <> nil then
-    El('voxel-live-badge').textContent :=
-      'Bar ' + IntToStr(AHud.BarIndex + 1) + '/' + IntToStr(Max(1, AHud.BarCount)) +
-      ' · ' + IntToStr(AHud.BarBpm) + ' BPM · ' + AHud.FeelLabel;
+  SyncVoxelStratumPills;
+  LLiveBadge := El('voxel-live-badge');
+  if LLiveBadge <> nil then
+  begin
+    LDelta := AHud.BarBpm - AHud.BaseBpm;
+    if AHud.HasGraph2 and (LDelta > 0) then
+      LDeltaTxt := ' (+' + IntToStr(LDelta) + ')'
+    else if AHud.HasGraph2 and (LDelta < 0) then
+      LDeltaTxt := ' (' + IntToStr(LDelta) + ')'
+    else
+      LDeltaTxt := '';
+    LLiveTxt := 'Bar ' + IntToStr(AHud.BarIndex + 1) + '/' + IntToStr(Max(1, AHud.BarCount)) +
+      ' · ' + IntToStr(AHud.BarBpm) + ' BPM' + LDeltaTxt + ' · ' + AHud.FeelLabel;
+    LFeelColor := IfThen(AHud.FeelColor <> '', AHud.FeelColor, '#64748b');
+    LLiveBadge.innerHTML :=
+      '<span class="voxel-feel-dot" style="background:' + EscapeHtml(LFeelColor) +
+      ';box-shadow:0 0 6px ' + EscapeHtml(LFeelColor) + '"></span>' +
+      '<span>' + EscapeHtml(LLiveTxt) + '</span>';
+    TJSHTMLElement(LLiveBadge).style.setProperty('border-color', LFeelColor);
+    if AHud.HasGraph2 then
+    begin
+      LLiveBadge.classList.remove('is-fixed');
+      TJSHTMLElement(LLiveBadge).style.setProperty('color', '#f1f5f9');
+    end
+    else
+    begin
+      LLiveBadge.classList.add('is-fixed');
+      TJSHTMLElement(LLiveBadge).style.setProperty('color', '#94a3b8');
+    end;
+  end;
   if El('voxel-step-readout') <> nil then
     El('voxel-step-readout').textContent :=
       'Step ' + IntToStr(AHud.CellIndex + 1) + '/' + IntToStr(Max(1, AHud.TotalCells)) +
@@ -4650,100 +4722,6 @@ begin
   AddItemToBulkBasket(LEnt, False);
 end;
 
-procedure TStudioLearnWorkbench.AddSavedClipToQueue(const AClip: TJSObject);
-var
-  LRec, LMeta: TJSObject;
-  LEnt: TQueueEntry;
-  LIdx: Integer;
-begin
-  if AClip = nil then Exit;
-  LRec := TJSObject(AClip['recipe']);
-  LMeta := TJSObject(AClip['parent_metadata']);
-  LEnt.Kind := JStr(LRec, 'parent_kind', 'library');
-  LEnt.Id := JStr(LRec, 'parent_id');
-  LEnt.SnapshotSha := JStr(LRec, 'parent_snapshot_sha256');
-  LEnt.DiscoveryRev := Trunc(JNum(LRec, 'discovery_revision', 0));
-  LEnt.Title := JStr(LMeta, 'title', 'Saved clip');
-  LEnt.SampleRate := Trunc(JNum(LRec, 'sample_rate', 48000));
-  LEnt.FrameCount := JNum(LRec, 'parent_frame_count', 48000);
-  LEnt.Influence := 4;
-  LEnt.WholeTrack := False;
-  LEnt.StartFrame := JNum(LRec, 'start_frame', 0);
-  LEnt.EndFrame := JNum(LRec, 'end_frame', LEnt.SampleRate);
-  LEnt.Categories := JoinJsonStrings(AClip['classifications']);
-  if LEnt.Categories = '' then LEnt.Categories := 'Saved clip';
-
-  LIdx := Length(FQueue);
-  SetLength(FQueue, LIdx + 1);
-  FQueue[LIdx] := LEnt;
-  DrawQueueList;
-  if El('learning-queue-card') <> nil then
-    El('learning-queue-card').removeAttribute('hidden');
-  ShowToast('Queued saved clip: ' + LEnt.Title + ' [' + LEnt.Categories + ']');
-end;
-
-procedure TStudioLearnWorkbench.RemoveQueueItem(const AIdx: Integer);
-var
-  I: Integer;
-begin
-  if (AIdx < 0) or (AIdx > High(FQueue)) then Exit;
-  for I := AIdx to High(FQueue) - 1 do
-    FQueue[I] := FQueue[I + 1];
-  SetLength(FQueue, Length(FQueue) - 1);
-  DrawQueueList;
-end;
-
-procedure TStudioLearnWorkbench.DrawQueueList;
-var
-  LHost, LRow, LInfo, LBadge: TJSElement;
-  LBtn: TJSHTMLButtonElement;
-  I: Integer;
-  LRange: String;
-begin
-  LHost := El('learning-queue-list');
-  if LHost = nil then Exit;
-  LHost.innerHTML := '';
-  if El('queue-count') <> nil then
-    El('queue-count').textContent := IntToStr(Length(FQueue)) + ' selected';
-  LBadge := El('subtab-queue-badge');
-  if LBadge <> nil then LBadge.textContent := IntToStr(Length(FQueue));
-  if Length(FQueue) = 0 then
-  begin
-    LHost.innerHTML := '<p class="muted">Mix Queue is empty. Use "Learn This Slice" for 1-tap learning, or "+ Add to Mix Queue" to combine multiple clips.</p>';
-    Exit;
-  end;
-  for I := 0 to High(FQueue) do
-  begin
-    if FQueue[I].WholeTrack then
-      LRange := 'Whole recording'
-    else
-      LRange := FormatClock(FQueue[I].StartFrame / Max(1, FQueue[I].SampleRate)) + ' → ' +
-        FormatClock(FQueue[I].EndFrame / Max(1, FQueue[I].SampleRate));
-
-    LRow := document.createElement('div');
-    LRow.className := 'list-row';
-    LInfo := document.createElement('div');
-    LInfo.innerHTML :=
-      '<div class="list-row-title"><span class="cat-badge">' + FQueue[I].Categories + '</span> ' +
-      FQueue[I].Title + '</div>' +
-      '<div class="list-row-meta">' + LRange + ' · Influence ' + IntToStr(FQueue[I].Influence) + '/16</div>';
-    LRow.appendChild(LInfo);
-
-    LBtn := TJSHTMLButtonElement(document.createElement('button'));
-    LBtn.setAttribute('type', 'button');
-    LBtn.className := 'mini-btn';
-    LBtn.setAttribute('aria-label', 'Remove from queue');
-    LBtn.innerHTML := SvgIcon('close');
-    LBtn.setAttribute('data-idx', IntToStr(I));
-    Listen(LBtn, 'click', procedure(AE: TJSEvent)
-    begin
-      RemoveQueueItem(StrToIntDef(TJSElement(AE.currentTarget).getAttribute('data-idx'), -1));
-    end);
-    LRow.appendChild(LBtn);
-    LHost.appendChild(LRow);
-  end;
-end;
-
 function TStudioLearnWorkbench.BuildPlaylistFromEntries(const AItems: array of TQueueEntry;
   const AFilterLabel: String): TJSObject;
 var
@@ -5076,92 +5054,6 @@ begin
   DispatchPlaylistLearn(LOne, '');
 end;
 
-procedure TStudioLearnWorkbench.StartLearnAndSynthesize;
-begin
-  if Length(FQueue) = 0 then
-  begin
-    SetLearnStatus('Mix Queue is empty — add clips or tap Learn This Slice.', True);
-    Exit;
-  end;
-  DispatchPlaylistLearn(FQueue, InputEl('learn-category-filter').value);
-end;
-
-procedure TStudioLearnWorkbench.SaveQueuedClips;
-var
-  LProjWrite, LSavedProj, LJobWrite, LRespObj: TJSObject;
-  LResp: TJSResponse;
-  LProjId, LJobId: String;
-  I: Integer;
-  LHasClip: Boolean;
-begin
-  if not FOnline then
-  begin
-    SetLearnStatus('Native server not connected.', True);
-    Exit;
-  end;
-  LHasClip := False;
-  for I := 0 to High(FQueue) do
-    if not FQueue[I].WholeTrack then
-      LHasClip := True;
-  if not LHasClip then
-  begin
-    SetLearnStatus('Add at least one clip slice to the Mix Queue before saving lossless clips.', True);
-    Exit;
-  end;
-  ClearErrorBanner;
-  if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
-  SetLearnStatus('Extracting standalone lossless clips…', False, True);
-  LProjId := 'clips-' + IntToStr(Round(TJSDate.now));
-  LProjWrite := TJSObject.new;
-  LProjWrite['format'] := 'pythian.studio.project.write.v1';
-  LProjWrite['project_id'] := LProjId;
-  LProjWrite['expected_revision'] := 0;
-  LProjWrite['name'] := Trim(FQueue[0].Categories + ' clips');
-  LProjWrite['style_intent'] := '';
-  LProjWrite['learning_mode'] := 'instrumental';
-  LProjWrite['sources'] := TJSArray.new;
-  LProjWrite['playlist'] := BuildPlaylistFromEntries(FQueue, '');
-
-  try
-    LResp := await(TJSResponse, ApiFetch('/api/studio/project', 'POST', TJSJSON.stringify(LProjWrite)));
-    if not LResp.ok then
-    begin
-      if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
-      SetLearnStatus('Clip project save failed (HTTP ' + IntToStr(LResp.status) + '): ' +
-        Trim(String(await(JSValue, LResp.text))), True);
-      Exit;
-    end;
-    LSavedProj := TJSObject(await(JSValue, LResp.json));
-
-    LJobId := 'clip-' + IntToStr(Round(TJSDate.now)) + '-' + IntToStr(Random(999999));
-    LJobWrite := TJSObject.new;
-    LJobWrite['format'] := 'pythian.studio.job.write.v1';
-    LJobWrite['job_id'] := LJobId;
-    LJobWrite['kind'] := 'clip_save';
-    LJobWrite['project_id'] := JStr(LSavedProj, 'project_id');
-    LJobWrite['project_revision'] := Trunc(JNum(LSavedProj, 'revision', 1));
-    LJobWrite['project_snapshot_sha256'] := JStr(LSavedProj, 'snapshot_sha256');
-
-    LResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LJobWrite)));
-    if not LResp.ok then
-    begin
-      if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
-      SetLearnStatus('Clip extraction rejected (HTTP ' + IntToStr(LResp.status) + '): ' +
-        Trim(String(await(JSValue, LResp.text))), True);
-      Exit;
-    end;
-    LRespObj := TJSObject(await(JSValue, LResp.json));
-    FActiveJobId := JStr(LRespObj, 'job_id');
-    PollActiveJob;
-  except
-    on E: Exception do
-    begin
-      if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
-      SetLearnStatus('Save clips error: ' + E.Message, True);
-    end;
-  end;
-end;
-
 procedure TStudioLearnWorkbench.StartStyleGenerate(const AStyleId: String;
   const ABlendObj: TJSObject);
 var
@@ -5488,44 +5380,56 @@ var
   LTracks: TJSArray;
   LJob, LProv: TJSObject;
   LOpt: TJSElement;
-  I: Integer;
+  I, LBpm, LCorpBars, LMotifs, LAdded: Integer;
   LId, LTitle, LStyle, LSlice, LLabel, LCurVal: String;
-  LBpm: Integer;
+  LHasCorpus, LFoundCur: Boolean;
 begin
   LSel := SelectEl('mg-blend-donor-select');
   if LSel = nil then Exit;
   LCurVal := LSel.value;
-  LSel.innerHTML := '<option value="">Choose a completed track as Style Donor...</option>';
+  LSel.innerHTML := '<option value="">Choose a corpus-learned track as Style Donor…</option>';
   LTracks := GetCompletedTracks;
   if LTracks = nil then Exit;
+  LAdded := 0;
+  LFoundCur := False;
   for I := 0 to LTracks.length - 1 do
   begin
     LJob := TJSObject(LTracks[I]);
     LId := JStr(LJob, 'job_id', '');
     if LId = '' then Continue;
-    LStyle := '';
-    LTitle := LId;
-    LSlice := '';
-    LBpm := 0;
+    LProv := nil;
     if isObject(LJob['provenance']) then
-    begin
       LProv := TJSObject(LJob['provenance']);
-      LStyle := Trim(JStr(LProv, 'style_name', ''));
-      LTitle := Trim(JStr(LProv, 'short_title', LId));
-      LSlice := Trim(JStr(LProv, 'slice_label', ''));
-      LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
-    end;
+    LCorpBars := Trunc(JNum(LProv, 'learned_bar_count', 0));
+    LMotifs := Trunc(JNum(LProv, 'mined_motif_count', 0));
+    LHasCorpus := JBool(LProv, 'learned_from_corpus', False) or (LCorpBars > 0);
+    if not LHasCorpus then Continue;
+
+    LStyle := Trim(JStr(LProv, 'style_name', ''));
+    LTitle := Trim(JStr(LProv, 'short_title', LId));
+    LSlice := Trim(JStr(LProv, 'slice_label', ''));
+    LBpm := Trunc(JNum(LProv, 'tempo_bpm', 0));
     LLabel := '';
     if LStyle <> '' then LLabel := '[' + LStyle + '] ';
     LLabel := LLabel + LTitle;
     if LSlice <> '' then LLabel := LLabel + ' (' + LSlice + ')';
     if LBpm > 0 then LLabel := LLabel + ' - ' + IntToStr(LBpm) + ' BPM';
+    if LCorpBars > 0 then
+      LLabel := LLabel + ' · ' + IntToStr(LCorpBars) + ' bars';
+    if LMotifs > 0 then
+      LLabel := LLabel + ', ' + IntToStr(LMotifs) + ' motifs';
     LOpt := document.createElement('option');
     LOpt.setAttribute('value', LId);
     LOpt.textContent := LLabel;
     LSel.appendChild(LOpt);
+    Inc(LAdded);
+    if (LCurVal <> '') and (LId = LCurVal) then
+      LFoundCur := True;
   end;
-  if LCurVal <> '' then LSel.value := LCurVal;
+  if LAdded = 0 then
+    LSel.innerHTML := '<option value="">No corpus-learned tracks available yet as Style Donors</option>'
+  else if LFoundCur then
+    LSel.value := LCurVal;
 end;
 
 procedure TStudioLearnWorkbench.RenderStyleBlendDonors;
@@ -5802,25 +5706,53 @@ end;
 
 procedure TStudioLearnWorkbench.StartMultiGraphResolve;
 var
-  LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LFeel, LRole: String;
+  LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LFeel, LRole, LStyleId: String;
   LProjRev, LSeed, LTempo, I, LBarIdx, LPhrIdx: Integer;
   LDurMs: Double;
   LWrite, LInst, LMg, LAcOv, LPinRow, LBlendObj, LDonorItem: TJSObject;
+  LStyleSrc, LStyleBlend, LProjWrite, LSavedProj: TJSObject;
   LProdArr, LPhrArr, LInsts, LLevels, LSeeds, LParts, LDonorsArr: TJSArray;
   LKeys: TJSStringDynArray;
   LSeenBars: TJSObject;
   LResp: TJSResponse;
   LRespObj: TJSObject;
+  LHasPlaylist, LIsSavedStyle: Boolean;
 begin
   if (not FOnline) or (FActiveXRay = nil) then
   begin
     ShowToast('Open a completed track first to re-solve with multi-graph pins.', True);
     Exit;
   end;
+
+  // Detect Saved-Style tracks (top-level or extraction.style_source with no project playlist)
+  LStyleSrc := nil;
+  if isObject(FActiveXRay['style_source']) then
+    LStyleSrc := TJSObject(FActiveXRay['style_source'])
+  else if isObject(FActiveXRay['extraction']) and
+          isObject(TJSObject(FActiveXRay['extraction'])['style_source']) then
+    LStyleSrc := TJSObject(TJSObject(FActiveXRay['extraction'])['style_source']);
+
+  LStyleId := '';
+  LStyleBlend := nil;
+  if LStyleSrc <> nil then
+  begin
+    LStyleId := Trim(JStr(LStyleSrc, 'id', ''));
+    if (LStyleId = '') and (Trim(JStr(LStyleSrc, 'left_style_id', '')) <> '') and
+       isObject(LStyleSrc['blend']) then
+    begin
+      LStyleId := Trim(JStr(LStyleSrc, 'left_style_id', ''));
+      LStyleBlend := TJSObject(LStyleSrc['blend']);
+    end;
+  end;
+  LHasPlaylist := isObject(FActiveXRay['extraction']) and
+    isArray(TJSObject(FActiveXRay['extraction'])['sources']) and
+    (TJSArray(TJSObject(FActiveXRay['extraction'])['sources']).length > 0);
+  LIsSavedStyle := (LStyleId <> '') and (not LHasPlaylist);
+
   LProjId := JStr(FActiveXRay, 'project_id', '');
   LProjRev := Trunc(JNum(FActiveXRay, 'project_revision', 0));
   LSnapHash := JStr(FActiveXRay, 'project_snapshot_sha256', '');
-  if (LProjId = '') or (LProjRev < 1) or (LSnapHash = '') then
+  if (not LIsSavedStyle) and ((LProjId = '') or (LProjRev < 1) or (LSnapHash = '')) then
   begin
     ShowToast('This track does not carry a saved project binding for multi-graph re-solve.', True);
     Exit;
@@ -5950,33 +5882,87 @@ begin
     LMg['acoustic_overrides'] := LAcOv;
   end;
 
-  LInst := TJSObject.new;
-  LInst['tempo_bpm'] := LTempo;
-  LInst['tonic'] := Trunc(JNum(FActiveXRay, 'tonic', 0));
-  LInst['cells'] := 16;
-  LInst['instruments'] := LInsts;
-  LInst['levels'] := LLevels;
-  LInst['multi_graph'] := LMg;
-
   LSeeds := TJSArray.new;
   LSeeds.push(LSeed);
   LJobId := 'mg-' + IntToStr(Round(TJSDate.now)) + '-' + IntToStr(Random(999999));
-  LWrite := TJSObject.new;
-  LWrite['format'] := 'pythian.studio.job.write.v1';
-  LWrite['job_id'] := LJobId;
-  LWrite['kind'] := 'instrumental_generate';
-  LWrite['project_id'] := LProjId;
-  LWrite['project_revision'] := LProjRev;
-  LWrite['project_snapshot_sha256'] := LSnapHash;
-  LWrite['duration_ms'] := Trunc(LDurMs);
-  LWrite['seeds'] := LSeeds;
-  LWrite['instrumental'] := LInst;
 
   ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
-  SetLearnStatus('Re-solving linked Graph 1 <-> Graph 2 -> Graph 3 with your constraints…', False, True);
+  if LIsSavedStyle then
+    SetLearnStatus('Re-solving saved style with your Graph 2 / Graph 3 constraints…', False, True)
+  else
+    SetLearnStatus('Re-solving linked Graph 1 <-> Graph 2 -> Graph 3 with your constraints…', False, True);
 
   try
+    if LIsSavedStyle then
+    begin
+      if (LProjId = '') or (LProjRev < 1) or (LSnapHash = '') then
+      begin
+        LProjId := 'style-run-' + IntToStr(Round(TJSDate.now));
+        LProjWrite := TJSObject.new;
+        LProjWrite['format'] := 'pythian.studio.project.write.v1';
+        LProjWrite['project_id'] := LProjId;
+        LProjWrite['expected_revision'] := 0;
+        LProjWrite['name'] := 'Saved style re-solve';
+        LProjWrite['style_intent'] := '';
+        LProjWrite['learning_mode'] := 'instrumental';
+        LProjWrite['sources'] := TJSArray.new;
+        LResp := await(TJSResponse, ApiFetch('/api/studio/project', 'POST', TJSJSON.stringify(LProjWrite)));
+        if not LResp.ok then
+        begin
+          if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
+          SetLearnStatus('Saved-style session creation failed (HTTP ' + IntToStr(LResp.status) + '): ' +
+            Trim(String(await(JSValue, LResp.text))), True);
+          Exit;
+        end;
+        LSavedProj := TJSObject(await(JSValue, LResp.json));
+        LProjId := JStr(LSavedProj, 'project_id');
+        LProjRev := Trunc(JNum(LSavedProj, 'revision', 1));
+        LSnapHash := JStr(LSavedProj, 'snapshot_sha256');
+      end;
+
+      if JBool(LStyleSrc, 'has_form', False) and (JNum(LStyleSrc, 'preferred_duration_ms', 0) >= 2000) then
+        LDurMs := Trunc(JNum(LStyleSrc, 'preferred_duration_ms', LDurMs))
+      else if JNum(FActiveXRay, 'duration_ms', 0) >= 2000 then
+        LDurMs := Max(2000.0, Min(86400000.0, Trunc(JNum(FActiveXRay, 'duration_ms', LDurMs))));
+
+      LWrite := TJSObject.new;
+      LWrite['format'] := 'pythian.studio.job.write.v1';
+      LWrite['job_id'] := LJobId;
+      LWrite['kind'] := 'instrumental_style';
+      LWrite['project_id'] := LProjId;
+      LWrite['project_revision'] := LProjRev;
+      LWrite['project_snapshot_sha256'] := LSnapHash;
+      LWrite['style_id'] := LStyleId;
+      if LStyleBlend <> nil then
+        LWrite['style_blend'] := LStyleBlend;
+      LWrite['duration_ms'] := Trunc(LDurMs);
+      LWrite['seeds'] := LSeeds;
+      if Length(TJSObject.keys(LMg)) > 0 then
+        LWrite['multi_graph'] := LMg;
+    end
+    else
+    begin
+      LInst := TJSObject.new;
+      LInst['tempo_bpm'] := LTempo;
+      LInst['tonic'] := Trunc(JNum(FActiveXRay, 'tonic', 0));
+      LInst['cells'] := 16;
+      LInst['instruments'] := LInsts;
+      LInst['levels'] := LLevels;
+      LInst['multi_graph'] := LMg;
+
+      LWrite := TJSObject.new;
+      LWrite['format'] := 'pythian.studio.job.write.v1';
+      LWrite['job_id'] := LJobId;
+      LWrite['kind'] := 'instrumental_generate';
+      LWrite['project_id'] := LProjId;
+      LWrite['project_revision'] := LProjRev;
+      LWrite['project_snapshot_sha256'] := LSnapHash;
+      LWrite['duration_ms'] := Trunc(LDurMs);
+      LWrite['seeds'] := LSeeds;
+      LWrite['instrumental'] := LInst;
+    end;
+
     LResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LWrite)));
     if not LResp.ok then
     begin
@@ -10871,8 +10857,6 @@ begin
       UpdateSlicerReadouts;
     end);
 
-  Listen(El('btn-save-clips'), 'click', procedure(AE: TJSEvent) begin SaveQueuedClips; end);
-  Listen(El('btn-learn-generate'), 'click', procedure(AE: TJSEvent) begin StartLearnAndSynthesize; end);
   Listen(El('btn-cancel-learn'), 'click', procedure(AE: TJSEvent) begin CancelActiveJob; end);
   Listen(El('btn-dismiss-error'), 'click', procedure(AE: TJSEvent) begin ClearErrorBanner; end);
   Listen(El('btn-save-style'), 'click', procedure(AE: TJSEvent) begin SaveResultAsStyle; end);
@@ -11076,17 +11060,27 @@ begin
   begin
     EnsureVoxelStage;
     if FVoxelStage = nil then Exit;
+    if not FVoxelStage.HasGraph2 then
+    begin
+      SyncVoxelStratumPills;
+      ShowToast('Graph 2 (Arc / Texture / Tempo Feel) is unavailable on this track.');
+      Exit;
+    end;
     FVoxelStage.ToggleStratum(2);
-    if FVoxelStage.Camera.ShowGraph2 then El('btn-vox-g2').classList.add('active')
-    else El('btn-vox-g2').classList.remove('active');
+    SyncVoxelStratumPills;
   end);
   Listen(El('btn-vox-g3'), 'click', procedure(AE: TJSEvent)
   begin
     EnsureVoxelStage;
     if FVoxelStage = nil then Exit;
+    if not FVoxelStage.HasGraph3 then
+    begin
+      SyncVoxelStratumPills;
+      ShowToast('Graph 3 (Phrase & Motif Canopy) is unavailable on this track.');
+      Exit;
+    end;
     FVoxelStage.ToggleStratum(3);
-    if FVoxelStage.Camera.ShowGraph3 then El('btn-vox-g3').classList.add('active')
-    else El('btn-vox-g3').classList.remove('active');
+    SyncVoxelStratumPills;
   end);
   Listen(El('btn-vox-explode'), 'click', procedure(AE: TJSEvent)
   begin

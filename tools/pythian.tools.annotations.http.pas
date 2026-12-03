@@ -66,9 +66,6 @@ uses
   pythian.tools.studio.sound.patches,
   pythian.tools.studio.styles,
   pythian.tools.studio.material,
-  pythian.tools.studio.effects,
-  pythian.tools.studio.capture,
-  pythian.tools.studio.pitch,
   pythian.tools.studio.reviews,
   pythian.tools.studio.references,
   pythian.tools.studio.&library,
@@ -76,7 +73,6 @@ uses
   pythian.tools.studio.jobs,
   pythian.tools.studio.live,
   pythian.tools.studio.xray,
-  pythian.tools.studio.lattice,
   pythian.tools.studio.supervisor
   {$IFDEF MSWINDOWS}, Windows, WinSock2{$ELSE}, BaseUnix{$ENDIF};
 
@@ -1170,8 +1166,6 @@ begin
     Exit('studio.js');
   if APath = '/studio.css' then
     Exit('studio.css');
-  if APath = '/capture-worklet.js' then
-    Exit('capture-worklet.js');
   if APath = '/workspace-nav.css' then
     Exit('workspace-nav.css');
   Result := '';
@@ -1217,7 +1211,7 @@ begin
       Exit;
     end;
     if (AName = 'app.js') or (AName = 'listen.js') or
-      (AName = 'studio.js') or (AName = 'capture-worklet.js') then
+      (AName = 'studio.js') then
     begin
       LContentType := 'text/javascript; charset=utf-8';
     end
@@ -1405,11 +1399,7 @@ begin
     (ARequest.Path = '/api/studio/library-audio') or
     (ARequest.Path = '/api/studio/clip-audio') or
     (ARequest.Path = '/api/studio/source-audio') or
-    (ARequest.Path = '/api/studio/effect-audio') or
     (ARequest.Path = '/api/studio/instrumental-audio') or
-    (ARequest.Path = '/api/studio/capture-audio') or
-    (ARequest.Path = '/api/studio/pitch-audio') or
-    (ARequest.Path = '/api/studio/pitch-midi') or
     (ARequest.Path = '/api/studio/live-audio') or
     (ARequest.Path = '/api/studio/review-audio') then
   begin
@@ -1607,99 +1597,6 @@ begin
       end;
       Exit;
     end
-    else if ((ARequest.Method = 'GET') or (ARequest.Method = 'HEAD')) and
-      (ARequest.Path = '/api/studio/effect-audio') then
-    begin
-      LText := QueryValue(ARequest.Query, 'job');
-      LMediaStream := OpenStudioEffectPreview(ACatalogRoot, LText, LHash);
-      try
-        LText := StudioJobDirectory(ACatalogRoot, LText) + PathDelim + 'effect.wav';
-        AHandedOff := DispatchListeningMedia(ASocket, LMediaStream,
-          ARequest.Method, ARequest.Range, ARequest.IfRange, LHash,
-          LText, LMediaStream.Size);
-        if AHandedOff then
-        begin
-          LMediaStream := nil;
-        end;
-      finally
-        LMediaStream.Free;
-      end;
-      Exit;
-    end
-    else if ((ARequest.Method = 'GET') or (ARequest.Method = 'HEAD')) and
-      (ARequest.Path = '/api/studio/capture-audio') then
-    begin
-      LMediaStream := OpenStudioCapture(ACatalogRoot, QueryValue(ARequest.Query, 'id'),
-        LHash, LText);
-      try
-        AHandedOff := DispatchListeningMedia(ASocket, LMediaStream,
-          ARequest.Method, ARequest.Range, ARequest.IfRange, LHash);
-        if AHandedOff then
-        begin
-          LMediaStream := nil;
-        end;
-      finally
-        LMediaStream.Free;
-      end;
-      Exit;
-    end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/pitch-midi') then
-    begin
-      LMediaStream := OpenStudioPitchArtifact(ACatalogRoot, QueryValue(ARequest.Query, 'job'),
-        'midi', LHash);
-      try
-        SendStreamResponse(ASocket, LMediaStream, 'audio/midi');
-      finally
-        LMediaStream.Free;
-      end;
-      Exit;
-    end
-    else if ((ARequest.Method = 'GET') or (ARequest.Method = 'HEAD')) and
-      (ARequest.Path = '/api/studio/pitch-audio') then
-    begin
-      LMediaStream := OpenStudioPitchArtifact(ACatalogRoot, QueryValue(ARequest.Query, 'job'),
-        'audio', LHash);
-      try
-        AHandedOff := DispatchListeningMedia(ASocket, LMediaStream,
-          ARequest.Method, ARequest.Range, ARequest.IfRange, LHash);
-        if AHandedOff then
-        begin
-          LMediaStream := nil;
-        end;
-      finally
-        LMediaStream.Free;
-      end;
-      Exit;
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/exploration-feedback') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      LReport := SaveStudioExplorationFeedback(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/captures') then
-    begin
-      LReport := ListStudioCaptures(ACatalogRoot);
-    end
-    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/capture') then
-    begin
-      LReport := ReadStudioCapture(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/capture/start') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      LReport := StartStudioCapture(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/capture/chunk') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      LReport := AppendStudioCapture(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/capture/discard') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      Need((LBody.Count = 1) and (LBody.Find('capture_id') <> nil), 'Choose one temporary input');
-      LReport := DiscardStudioCapture(ACatalogRoot, LBody.Strings['capture_id']);
-    end
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/reviews') then
     begin
       LReport := ListStudioReviews(ACatalogRoot);
@@ -1826,28 +1723,6 @@ begin
     begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := SaveStudioSong(ACatalogRoot, LBody);
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/lattice/solve') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      LReport := SolveStudioLatticeJSON(LBody);
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/lattice/render') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      RenderStudioLatticeWav(LBody, LJsonText, LHash);
-      SendResponse(ASocket, 200, 'audio/wav', LJsonText,
-        'Content-Disposition: attachment; filename="pythian-lattice.wav"'#13#10 +
-        'X-Pythian-Audio-Sha256: ' + LHash + #13#10);
-      Exit;
-    end
-    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/lattice/midi') then
-    begin
-      LBody := ParseBodyObject(ARequest.Body);
-      ExportStudioLatticeMidi(LBody, LJsonText);
-      SendResponse(ASocket, 200, 'audio/midi', LJsonText,
-        'Content-Disposition: attachment; filename="pythian-lattice.mid"'#13#10);
-      Exit;
     end
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/clips') then
     begin
@@ -2573,7 +2448,6 @@ begin
       FileExists(IncludeTrailingPathDelimiter(AStaticRoot) + 'studio.html') and
       FileExists(IncludeTrailingPathDelimiter(AStaticRoot) + 'studio.js') and
       FileExists(IncludeTrailingPathDelimiter(AStaticRoot) + 'studio.css') and
-      FileExists(IncludeTrailingPathDelimiter(AStaticRoot) + 'capture-worklet.js') and
       FileExists(IncludeTrailingPathDelimiter(AStaticRoot) + 'workspace-nav.css') and
       FileExists(IncludeTrailingPathDelimiter(AStaticRoot) + 'phone-setup.html'),
       'Configured browser assets are incomplete');
