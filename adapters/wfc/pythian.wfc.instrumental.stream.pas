@@ -268,7 +268,9 @@ type
       const APreferences: TVoicePreferences = nil;
       const AExpression: TMusicalExpressions = nil;
       const APolicies: TInstrumentalProviderPolicies = nil;
-      const AProgress: TWorkProgressCallback = nil);
+      const AProgress: TWorkProgressCallback = nil;
+      const APrebuiltHarmony: TWfcSequenceModel = nil;
+      const APrebuiltAnchor: TWfcSequenceModel = nil);
     destructor Destroy; override;
     function ReadSamples(const AMaximumFrames: Integer; out ASamples: TAudioSamples;
       const AProgress: TWorkProgressCallback = nil): Boolean;
@@ -556,7 +558,9 @@ constructor TInstrumentalMusicStream.Create(const AConfig: TWfcMusicVoicesGraphC
   const AMasks: TVoiceMasks; const APreferences: TVoicePreferences;
   const AExpression: TMusicalExpressions;
   const APolicies: TInstrumentalProviderPolicies;
-  const AProgress: TWorkProgressCallback);
+  const AProgress: TWorkProgressCallback;
+  const APrebuiltHarmony: TWfcSequenceModel;
+  const APrebuiltAnchor: TWfcSequenceModel);
 var
   LBindings: TInstrumentStreamBindings;
   LOptions: TInstrumentStreamOptions;
@@ -573,6 +577,8 @@ var
   LSimFrames, LSimCells: Int64;
 begin
   inherited Create;
+  FOwnedHarmony := APrebuiltHarmony;
+  FOwnedAnchor := APrebuiltAnchor;
   if (AGraph = nil) or (Length(ARoles) < 1) or (Length(ARoles) > 6) or
     (Length(ARoles) <> Length(AConfig.Voices)) or (Length(APercussion) > 6) or
     (AOptions.SegmentCells < 1) or (AOptions.SegmentCells > 256) or
@@ -610,8 +616,12 @@ begin
     FContextIndex := WfcMusicVoicesModelCount(FConfig);
     if (AOptions.ContextBinding = icbChordRhythm) and (Length(ARoles) >= 3) then
     begin
-      FConfig := ComposeChordRhythmGraph(FConfig, AContext, FOwnedHarmony,
-        FOwnedAnchor, AProgress);
+      if (FOwnedHarmony <> nil) and (FOwnedAnchor <> nil) then
+        FConfig := ComposeChordRhythmGraphWithModels(FConfig, FOwnedHarmony,
+          FOwnedAnchor, AProgress)
+      else
+        FConfig := ComposeChordRhythmGraph(FConfig, AContext, FOwnedHarmony,
+          FOwnedAnchor, AProgress);
       BuildAnchorMeta;
     end
     else

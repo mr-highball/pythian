@@ -1309,6 +1309,8 @@ var
   LContextIndex: Integer;
   LPolicies: TInstrumentalProviderPolicies;
   LHarmonyInstId, LLeadInstId: String;
+  LContextSamples: TWeightedSequenceSamples;
+  LPreHarmony, LPreAnchor: TWfcSequenceModel;
   I: Integer;
 begin
   inherited Create;
@@ -1388,9 +1390,38 @@ begin
     LPolicies := SemanticStylePolicies(ADefinition);
     LMasks := nil; LPreferences := nil;
   end;
-  FStream := TInstrumentalMusicStream.Create(LConfig, LRoles, LDrums, FGraph,
-    LRecipe.Options, FLayers[LContextIndex].Model, ADecisionSink, LRecipe.Form, nil,
-    LMasks, LPreferences, LRecipe.Expression, LPolicies, AProgress);
+  { If a dense blended corpus stepped the 5-way Cartesian musical-context model
+    down to Order 1 while harmony/voices remain Order >= 2, project the retained
+    weighted context runs into the smaller (harmony, chord-voice) quotient BEFORE
+    Order-2 Markov learning so both AOwnedHarmony and AOwnedAnchor stay at full
+    Order 2 with zero state overflow and 100% cross-pass consistency! }
+  LPreHarmony := nil;
+  LPreAnchor := nil;
+  if (LRecipe.Options.ContextBinding = icbChordRhythm) and (Length(LRoles) >= 3) and
+    (FLayers[LContextIndex].Model.Order < LConfig.HarmonyModel.Order) and
+    (Length(ADefinition.Runs) > 0) then
+  begin
+    SetLength(LContextSamples, Length(ADefinition.Runs));
+    for I := 0 to High(ADefinition.Runs) do
+    begin
+      LContextSamples[I].Tokens := ADefinition.Runs[I].Tokens[LContextIndex];
+      LContextSamples[I].Weight := ADefinition.Runs[I].Weights[LContextIndex];
+    end;
+    BuildChordRhythmQuotientModelsFromSamples(LContextSamples, LConfig.HarmonyModel.Order,
+      MaximumSemanticStyleObservations, LPreHarmony, LPreAnchor, AProgress);
+  end;
+  try
+    FStream := TInstrumentalMusicStream.Create(LConfig, LRoles, LDrums, FGraph,
+      LRecipe.Options, FLayers[LContextIndex].Model, ADecisionSink, LRecipe.Form, nil,
+      LMasks, LPreferences, LRecipe.Expression, LPolicies, AProgress,
+      LPreHarmony, LPreAnchor);
+    LPreHarmony := nil;
+    LPreAnchor := nil;
+  except
+    LPreAnchor.Free;
+    LPreHarmony.Free;
+    raise;
+  end;
   ReportWork(AProgress, 'semantic_instrumental_ready', wuItems, 1, 1);
 end;
 
@@ -2278,6 +2309,7 @@ begin
       end;
     end;
   end;
+  if not ((AStyle.FKind in [2, 3]) and (AStyle.FRecipe.RepeatPolicy = srpAddExplicit)) then
   for LRun := 0 to High(LDefinition.Runs) do
   begin
     LSource := LDefinition.Runs[LRun].SourceIndex;
@@ -2786,11 +2818,21 @@ begin
         end;
         Require(SameOrigin(ADefinition.Sources[LSource], ADefinition.Sources[LOtherSource]),
           'Overlapping metadata-only parent origins remain unresolved; choose one contribution or supply the actual parent binding');
-        Require(SameOriginPosition(LStarts[LRun], LStarts[LOther]) and
+        if not (SameOriginPosition(LStarts[LRun], LStarts[LOther]) and
           SameOriginPosition(LEnds[LRun], LEnds[LOther]) and
           (ADefinition.Runs[LRun].ProviderEvidence[LProvider] =
-          ADefinition.Runs[LOther].ProviderEvidence[LProvider]),
-          'Overlapping provider evidence has partial intervals, different annotations or clocks');
+          ADefinition.Runs[LOther].ProviderEvidence[LProvider])) then
+        begin
+          if APolicy = srpAddExplicit then
+          begin
+            { Operator explicitly requested additive emphasis (e.g. a whole-track
+              saved style prior combined with a focused sub-clip from the same
+              source recording). Keep both weighted runs with exact original bounds. }
+            Continue;
+          end;
+          Require(False,
+            'Overlapping provider evidence has partial intervals, different annotations or clocks');
+        end;
         if APolicy = srpAddExplicit then
         begin
           LTotal := Int64(ADefinition.Runs[LOther].Weights[LProvider]) +
@@ -2891,6 +2933,7 @@ var
   LModel: TWfcSequenceModel;
   LSamples: TWeightedSequenceSamples;
   LReuse: Integer;
+  LTargetOrder: Integer;
   LMemo: TWfcSequenceModel;
   LText: String;
 begin
@@ -2932,8 +2975,32 @@ begin
       end
       else
       begin
-        LModel := LearnWeightedSequenceModel(LSamples, LOriginal.Order,
-          MaximumSemanticStyleObservations, AProgress, MaximumSemanticStyleLearningWork, ASharedWork);
+        LTargetOrder := LOriginal.Order;
+        while True do
+        begin
+          try
+            LModel := LearnWeightedSequenceModel(LSamples, LTargetOrder,
+              MaximumSemanticStyleObservations, AProgress, MaximumSemanticStyleLearningWork, ASharedWork);
+            Break;
+          except
+            on E: EWfcSequence do
+            begin
+              { When combining rich instrumental styles pushes a dense context
+                provider past WFC_SEQUENCE_MAX_STATE_COUNT (1024), step down
+                that provider's Markov order (e.g. 2 -> 1) while keeping voice
+                providers at Order >= 2 so hold-continuation history stays valid. }
+              if AUnionVocabulary and (LTargetOrder > 1) and
+                (ADefinition.Providers[LProvider].Contract.Vocabulary <> spvVoice) and
+                (Pos('state count exceeds', E.Message) > 0) then
+              begin
+                FreeAndNil(LModel);
+                Dec(LTargetOrder);
+              end
+              else
+                raise;
+            end;
+          end;
+        end;
         ADefinition.Providers[LProvider].ModelText := EncodeWfcSequenceText(LModel);
       end;
       if AUnionVocabulary then
@@ -3312,7 +3379,8 @@ begin
     LModels[1] := nil;
     try
       LModels[1] := DecodeWfcSequenceText(LDefinitions[1].Providers[LProvider].ModelText);
-      Require(LModels[0].Order = LModels[1].Order, 'Blend model history orders differ');
+      if not LInstrumental then
+        Require(LModels[0].Order = LModels[1].Order, 'Blend model history orders differ');
     finally
       LModels[1].Free;
       LModels[0].Free;
@@ -3368,6 +3436,23 @@ begin
         Require(LFound < MaximumSemanticStyleSources, 'Blend exceeds retained exposure ledger bound');
         SetLength(LDefinition.Sources, LFound + 1);
         LDefinition.Sources[LFound] := LDefinitions[LSide].Sources[LSource];
+        if LInstrumental and (FRecipe.RepeatPolicy = srpAddExplicit) then
+        begin
+          for LOther := 0 to LFound - 1 do
+          begin
+            if SameOrigin(LDefinition.Sources[LOther], LDefinition.Sources[LFound]) and
+              (LDefinition.Sources[LOther].OriginSampleRate = LDefinition.Sources[LFound].OriginSampleRate) and
+              (LDefinition.Sources[LOther].OriginFrameCount = LDefinition.Sources[LFound].OriginFrameCount) and
+              (LDefinition.Sources[LOther].Split = LDefinition.Sources[LFound].Split) and
+              (LDefinition.Sources[LOther].Exposure = LDefinition.Sources[LFound].Exposure) then
+            begin
+              { Unify local source_group aliases (e.g. whole-track vs saved-clip
+                metadata labels) when both refer to the exact same physical parent. }
+              LDefinition.Sources[LFound].GroupId := LDefinition.Sources[LOther].GroupId;
+              Break;
+            end;
+          end;
+        end;
       end;
       LSourceMaps[LSide][LSource] := LFound;
     end;

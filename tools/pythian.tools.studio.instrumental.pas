@@ -60,7 +60,8 @@ uses SysUtils, Math,
   pythian.wfc.instrumental.stream, pythian.tools.studio.sounds,
   pythian.tools.studio.style.json,
   pythian.tools.json, pythian.wfc.semantic.style, pythian.tools.studio.styles,
-  pythian.tools.studio.blend, pythian.wfc.instrumental.blend;
+  pythian.tools.studio.blend, pythian.wfc.instrumental.blend,
+  pythian.tools.studio.style.candidate;
 
 type
   TStyleBlendWork = class
@@ -573,7 +574,18 @@ var
   LMgObj, LStyleBlendReceipt: TJSONObject;
   LProdPins: TProductionBarPins;
   LPhrasePins: TPhrasePins;
-  LLearnedStyle: TLearnedStyleGraph;
+  LLearnedStyle, LPriorLearnedStyle: TLearnedStyleGraph;
+  LPriorStyle, LClipStyle, LMergedStyle: TSemanticStyle;
+  LPriorDef, LMergedDef: TSemanticStyleDefinition;
+  LBaseStyleSrc, LMergedStyleSource, LMergedDesign, LEstClip: TJSONObject;
+  LMergedRecipes: TJSONArray;
+  LBaseStyleName: String;
+  LBaseStyleWeightPct, LWeightIntPrior, LWeightIntClip, I: Integer;
+  LBaseStyleSound, LPriorProdEnabled: Boolean;
+  LWeightPrior, LWeightClip: Double;
+  LPriorPlan: TMusicBlendPlan;
+  LClipRecipe: TSemanticInstrumentalRecipe;
+  LMergedArchive: TAudioBytes;
   procedure SetStreamModels;
   var
     I, LAt: Integer;
@@ -614,6 +626,18 @@ begin
   LInstSelection := nil;
   LStyleBlendReceipt := nil;
   LLearnedStyle := DefaultLearnedStyleGraph;
+  LPriorLearnedStyle := DefaultLearnedStyleGraph;
+  LPriorStyle := nil;
+  LClipStyle := nil;
+  LMergedStyle := nil;
+  LMergedStyleSource := nil;
+  LBaseStyleSrc := nil;
+  LBaseStyleName := '';
+  LBaseStyleWeightPct := 50;
+  LBaseStyleSound := True;
+  LPriorProdEnabled := False;
+  LWeightPrior := 0.5;
+  LWeightClip := 0.5;
   LIsPlaylist := ARequest.Objects['project_snapshot'].Find('playlist') <> nil;
   LPlaylistHasSound := False;
   LUseAdaptiveProduction := False;
@@ -657,6 +681,42 @@ begin
       if not LHasForm then LConfig.Integers['cells'] := 16;
       LAcousticProfile := DecodeStudioAcousticProfile(LLearning.Find('acoustic_profile'));
       LLearnedStyle := DecodeLearnedStyleGraph(LLearning.Find('learned_style'));
+      if (ARequest.Find('base_style_source') <> nil) and
+         (ARequest.Find('base_style_source').JSONType = jtObject) then
+      begin
+        LBaseStyleSrc := ARequest.Objects['base_style_source'];
+        LBaseStyleName := Trim(LBaseStyleSrc.Get('name', 'Saved style'));
+        LBaseStyleWeightPct := Max(10, Min(90, ARequest.Get('base_style_weight', 50)));
+        LBaseStyleSound := ARequest.Get('base_style_sound', True);
+        LWeightPrior := LBaseStyleWeightPct / 100.0;
+        LWeightClip := 1.0 - LWeightPrior;
+        ReportWork(AProgress, 'studio_style_open', wuItems, 0, 1);
+        LPriorStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
+          LBaseStyleSrc.Strings['sha256'], AProgress), nil, nil, AProgress);
+        LPriorDef := LPriorStyle.CopyDefinition(AProgress);
+        if not LPriorDef.Instrumental.Enabled or
+          (LPriorDef.Instrumental.SampleRate <> StudioInstrumentalRate) or
+          (Length(LPriorDef.Instrumental.Instruments) <> 3) or
+          (Length(LPriorDef.Instrumental.Percussion) <> 3) then
+          raise EAudio.Create('This saved style needs the Studio three-voice/three-drum layout at 24 kHz');
+        ReportWork(AProgress, 'studio_style_open', wuItems, 1, 1);
+        LoadSavedStyleLearnedGraph(ACatalogRoot, LBaseStyleSrc, LPriorProdEnabled, LPriorLearnedStyle);
+        if LPriorLearnedStyle.Valid and LLearnedStyle.Valid then
+          LLearnedStyle := BlendStyleGraphs([LPriorLearnedStyle, LLearnedStyle],
+            [LWeightPrior, LWeightClip], True)
+        else if LPriorLearnedStyle.Valid then
+          LLearnedStyle := LPriorLearnedStyle;
+        if LLearnedStyle.Profile.Valid then
+          LAcousticProfile := LLearnedStyle.Profile;
+        if LPriorDef.Instrumental.Options.TempoMicroseconds > 0 then
+        begin
+          LTempo := Round(LPriorDef.Instrumental.Options.TempoMicroseconds * LWeightPrior +
+            LTempo * LWeightClip);
+          LConfig.Integers['tempo_bpm'] := Max(40, Min(240, Round(60000000.0 / Max(1, LTempo))));
+        end;
+        if LPriorProdEnabled or LLearnedStyle.Valid then
+          LUseAdaptiveProduction := True;
+      end;
       LProdPins := nil;
       LPhrasePins := nil;
       LHasMgOverrides := False;
@@ -857,6 +917,160 @@ begin
       LStreamMaterial.PhrasePins := LPhrasePins;
       LStreamMaterial.InstrumentSelection := LInstSelection;
       LStreamMaterial.StyleBlendReceipt := LStyleBlendReceipt;
+      if LPriorStyle <> nil then
+      begin
+        ReportWork(AProgress, 'studio_style_blend', wuItems, 0, 1);
+        LEstClip := StudioInstrumentalOutputEstimate(ARequest.Int64s['duration_ms'],
+          StudioSoundTailFrames(LConfig, StudioInstrumentalRate));
+        try
+          LClipRecipe := Default(TSemanticInstrumentalRecipe);
+          LClipRecipe.Enabled := True;
+          LClipRecipe.LabelText := 'Clip learn';
+          LClipRecipe.Origin := LOrigin;
+          LClipRecipe.SampleRate := StudioInstrumentalRate;
+          LClipRecipe.Options := DefaultInstrumentalStreamOptions(LEstClip.Int64s['music_frames']);
+          LClipRecipe.Options.TempoMicroseconds := LTempo;
+          LClipRecipe.Options.ContextBinding := icbChordRhythm;
+          LClipRecipe.Options.TailFrames := StudioSoundTailFrames(LConfig, StudioInstrumentalRate);
+          LClipRecipe.Instruments := LSoundRecipes;
+          LClipRecipe.Mix := StudioSoundMix(LConfig, StudioInstrumentalRate);
+          for LRole := 0 to 5 do
+            LClipRecipe.Mix.Parts[LRole].Gain := LClipRecipe.Mix.Parts[LRole].Gain *
+              LConfig.Arrays['levels'].Integers[LRole] / 100;
+          LClipRecipe.Percussion := LDrums;
+          LClipRecipe.Form := LForm;
+        finally
+          LEstClip.Free;
+        end;
+        LClipStyle := BuildStudioCorpusStyle(LCorpus, LLearning.Arrays['audio_sources'],
+          LClipRecipe, AProgress);
+        LPriorPlan := Default(TMusicBlendPlan);
+        if LBaseStyleSound then
+        begin
+          LPriorPlan.BaseParent := 0;
+          LPriorPlan.MasterParent := 0;
+        end
+        else
+        begin
+          LPriorPlan.BaseParent := 1;
+          LPriorPlan.MasterParent := 1;
+        end;
+        LPriorPlan.FormParent := 1;
+        LPriorPlan.Context := mbcKeepBase;
+        LPriorPlan.UnionPitchRanges := True;
+        LWeightIntPrior := Max(1, Min(MaximumMusicBlendWeight, Round(LWeightPrior * 10)));
+        LWeightIntClip := Max(1, Min(MaximumMusicBlendWeight, Round(LWeightClip * 10)));
+        SetLength(LPriorPlan.Providers, StudioBlendProviders);
+        for I := 0 to StudioBlendProviders - 1 do
+        begin
+          LPriorPlan.Providers[I].LeftWeight := LWeightIntPrior;
+          LPriorPlan.Providers[I].RightWeight := LWeightIntClip;
+          if LBaseStyleWeightPct >= 50 then
+            LPriorPlan.Providers[I].ControlParent := 0
+          else
+            LPriorPlan.Providers[I].ControlParent := 1;
+        end;
+        SetLength(LPriorPlan.Parts, StudioBlendParts);
+        for I := 0 to StudioBlendParts - 1 do
+        begin
+          if LBaseStyleSound then
+          begin
+            LPriorPlan.Parts[I].InstrumentParent := 0;
+            LPriorPlan.Parts[I].EffectsParent := 0;
+            LPriorPlan.Parts[I].ExpressionParent := 0;
+          end
+          else
+          begin
+            LPriorPlan.Parts[I].InstrumentParent := 1;
+            LPriorPlan.Parts[I].EffectsParent := 1;
+            LPriorPlan.Parts[I].ExpressionParent := 1;
+          end;
+        end;
+        LMergedStyle := BlendInstrumentalStyles(LPriorStyle, LClipStyle, LPriorPlan,
+          'Prior style: ' + LBaseStyleName + ' + clip learn', AProgress, True);
+        LMergedArchive := LMergedStyle.Encode(AProgress);
+        RetainStudioStyleBytes(ACatalogRoot, LMergedStyle.Identity, LMergedArchive, AProgress);
+        LMergedDef := LMergedStyle.CopyDefinition(AProgress);
+        { Sync settings levels & sound_design to the merged semantic mix so output
+          gains are applied once and Sound Editor reflects the actual performed mix. }
+        LConfig.Delete('levels');
+        LConfig.Add('levels', TJSONArray.Create([100, 100, 100, 100, 100, 100]));
+        LConfig.Delete('sound_design');
+        LMergedDesign := TJSONObject.Create(['version', 1]);
+        LConfig.Add('sound_design', LMergedDesign);
+        LMergedRecipes := TJSONArray.Create;
+        LMergedDesign.Add('instruments', LMergedRecipes);
+        for I := 0 to High(LMergedDef.Instrumental.Instruments) do
+          LMergedRecipes.Add(EncodeStudioInstrumentRecipe(LMergedDef.Instrumental.Instruments[I]));
+        LMergedDesign.Add('mix', EncodeStudioMixRecipe(LMergedDef.Instrumental.Mix));
+
+        LMergedStyleSource := TJSONObject.Create;
+        LMergedStyleSource.Add('format', 'pythian.studio.prior-learn-source.v1');
+        LMergedStyleSource.Add('kind', 'prior_learn');
+        LMergedStyleSource.Add('id', LBaseStyleSrc.Get('id', ''));
+        LMergedStyleSource.Add('name', LBaseStyleName + ' (' + IntToStr(LBaseStyleWeightPct) + '% prior)');
+        LMergedStyleSource.Add('base_style_id', LBaseStyleSrc.Get('id', ''));
+        LMergedStyleSource.Add('base_style_name', LBaseStyleName);
+        LMergedStyleSource.Add('base_style_weight', LBaseStyleWeightPct);
+        LMergedStyleSource.Add('base_style_sound', LBaseStyleSound);
+        LMergedStyleSource.Add('sha256', LMergedStyle.Identity);
+        LMergedStyleSource.Add('bytes', Int64(Length(LMergedArchive)));
+        LMergedStyleSource.Add('provider_count', Length(LMergedDef.Providers));
+        LMergedStyleSource.Add('source_count', Length(LMergedDef.Sources));
+        LMergedStyleSource.Add('contribution_count', Length(LMergedDef.Runs));
+        LMergedStyleSource.Add('corpus_revision', LMergedDef.Corpus.RevisionIdentity);
+        LMergedArchive := nil;
+
+        LStreamMaterial.Style := LMergedStyle;
+        LStreamMaterial.SavedStyle := LMergedStyleSource;
+        LStreamMaterial.StyleOptions := LMergedDef.Instrumental.Options;
+        LStreamMaterial.Config := SemanticStyleVoiceLayout(LMergedDef);
+        LStreamMaterial.ContextBinding := LMergedDef.Instrumental.Options.ContextBinding;
+        LStreamMaterial.Form := LMergedDef.Instrumental.Form;
+        LStreamMaterial.TempoMicroseconds := LTempo;
+        LStreamMaterial.Origin := 'Saved style prior (' + LBaseStyleName + ', ' +
+          IntToStr(LBaseStyleWeightPct) + '%) + ' + LOrigin;
+        LStreamMaterial.SoundRecipes := LMergedDef.Instrumental.Instruments;
+        SetLength(LStreamMaterial.Models, Length(LMergedDef.Providers));
+        SetLength(LStreamMaterial.Labels, Length(LMergedDef.Providers));
+        for I := 0 to High(LMergedDef.Providers) do
+        begin
+          LStreamMaterial.Models[I] := LMergedDef.Providers[I].ModelText;
+          LStreamMaterial.Labels[I] := LMergedDef.Providers[I].Contract.Name;
+          if I >= Length(LStreamMaterial.Config.Voices) + 3 then
+            LStreamMaterial.Labels[I] := 'percussion:' + LStreamMaterial.Labels[I];
+        end;
+        SetLength(LRoles, Length(LStreamMaterial.Config.Voices));
+        for I := 0 to High(LRoles) do
+        begin
+          LRoles[I].Name := LMergedDef.Providers[I + 2].Contract.RoleId;
+          LRoles[I].InstrumentId := String(LMergedDef.Instrumental.Instruments[I].Id);
+          LRoles[I].OutputBus := I;
+        end;
+        LDrums := CopyPercussionDefinitions(LMergedDef.Instrumental.Percussion);
+        if LStreamMaterial.EnableProductionGraph and LStreamMaterial.AcousticProfile.Valid and
+          (Length(LDrums) = 3) and
+          ((LDrums[0].Settings.Character = pcStandard) or (not LBaseStyleSound)) then
+          ApplyAdaptivePercussionProfile(LDrums, LStreamMaterial.AcousticProfile,
+            StudioInstrumentalRate,
+            String(LMergedDef.Instrumental.Instruments[1].Id),
+            String(LMergedDef.Instrumental.Instruments[2].Id));
+        if LStyleBlendReceipt = nil then
+        begin
+          LStyleBlendReceipt := TJSONObject.Create;
+          LStyleBlendReceipt.Add('applied', True);
+          LStyleBlendReceipt.Add('mode', 'saved_style_prior');
+          LStyleBlendReceipt.Add('base_style_id', LBaseStyleSrc.Get('id', ''));
+          LStyleBlendReceipt.Add('base_style_name', LBaseStyleName);
+          LStyleBlendReceipt.Add('base_style_weight', LBaseStyleWeightPct);
+          LStyleBlendReceipt.Add('base_style_sound', LBaseStyleSound);
+          LStyleBlendReceipt.Add('donor_summary', LBaseStyleName + ' (' +
+            IntToStr(LBaseStyleWeightPct) + '% prior) + Clip (' +
+            IntToStr(100 - LBaseStyleWeightPct) + '%)');
+          LStreamMaterial.StyleBlendReceipt := LStyleBlendReceipt;
+        end;
+        ReportWork(AProgress, 'studio_style_blend', wuItems, 1, 1);
+      end;
     end
     else
     begin
@@ -871,7 +1085,8 @@ begin
         if Length(LPattern) = 0 then LStreamMaterial.Context := nil;
       end;
     end;
-    SetStreamModels;
+    if LMergedStyle = nil then
+      SetStreamModels;
     FreeAndNil(Result);
     Result := RunStudioInstrumentalStream(ACatalogRoot, AJobId, ARequest, LConfig,
       LLearning, LStreamMaterial, LRoles, LDrums, ACheck, AProgress);
@@ -880,6 +1095,10 @@ begin
     raise;
     end;
   finally
+    LMergedStyleSource.Free;
+    LMergedStyle.Free;
+    LClipStyle.Free;
+    LPriorStyle.Free;
     LStyleBlendReceipt.Free;
     LInstSelection.Free;
     LReferenceMaterial.Free;

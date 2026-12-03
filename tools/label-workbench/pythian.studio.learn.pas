@@ -161,6 +161,11 @@ type
     FBatchLearnTotal: Integer;
     FBatchLearnDone: Integer;
     FAutoSaveStyleName: String;
+    FLearnPopItems: array of TQueueEntry;
+    FLearnPopBaseStyleId: String;
+    FLearnPopBaseStyleName: String;
+    FLearnPopBaseWeight: Integer;
+    FLearnPopBaseSound: Boolean;
 
     // Active durable job polling, X-Ray inspection & Stage audition
     FActiveJobId: String;
@@ -353,9 +358,16 @@ type
     procedure ResolveStartingPalette(const AItems: array of TQueueEntry;
       out ABass, AChords, ALead: String; out ALevels: TJSArray);
     procedure DispatchPlaylistLearn(const AItems: array of TQueueEntry;
-      const AFilterLabel: String); async;
-    procedure LearnCurrentSlicerSlice;
-    procedure LearnSavedClipNow(const AClip: TJSObject);
+      const AFilterLabel: String; const ABaseStyleId: String = '';
+      const ABaseStyleWeight: Integer = 50;
+      const ABaseStyleSound: Boolean = True); async;
+    procedure OpenLearnStylePopover(const AAnchor: TJSElement;
+      const AItems: array of TQueueEntry; const ATargetLabel: String);
+    procedure HideLearnStylePopover;
+    procedure RenderLearnStylePopoverStyles;
+    procedure UpdateLearnPopControls;
+    procedure LearnCurrentSlicerSlice(const AAnchor: TJSElement = nil);
+    procedure LearnSavedClipNow(const AClip: TJSObject; const AAnchor: TJSElement = nil);
     procedure StartStyleGenerate(const AStyleId: String; const ABlendObj: TJSObject); async;
     procedure StartBlendGenerate;
     procedure StartReperform; async;
@@ -1255,6 +1267,11 @@ begin
   FBatchLearnTotal := 0;
   FBatchLearnDone := 0;
   FAutoSaveStyleName := '';
+  FLearnPopItems := nil;
+  FLearnPopBaseStyleId := '';
+  FLearnPopBaseStyleName := '';
+  FLearnPopBaseWeight := 50;
+  FLearnPopBaseSound := True;
 
   FSlicerEntry := nil;
   FActiveXRay := nil;
@@ -3094,12 +3111,12 @@ var
     LCBtn := TJSHTMLButtonElement(document.createElement('button'));
     LCBtn.setAttribute('type', 'button');
     LCBtn.className := 'mini-btn mini-btn-accent';
-    LCBtn.title := 'Quick learn & generate track from this clip';
+    LCBtn.title := 'Learn from this clip (fresh or with a saved style prior)';
     LCBtn.innerHTML := SvgIcon('spark') + '<span>Learn</span>';
     Listen(LCBtn, 'click', procedure(AE: TJSEvent)
     begin
       AE.stopPropagation;
-      LearnSavedClipNow(AC);
+      LearnSavedClipNow(AC, TJSElement(AE.currentTarget));
     end);
     LCActs.appendChild(LCBtn);
 
@@ -4891,13 +4908,14 @@ begin
 end;
 
 procedure TStudioLearnWorkbench.DispatchPlaylistLearn(const AItems: array of TQueueEntry;
-  const AFilterLabel: String);
+  const AFilterLabel: String; const ABaseStyleId: String;
+  const ABaseStyleWeight: Integer; const ABaseStyleSound: Boolean);
 var
   LProjWrite, LSavedProj, LJobWrite, LInst, LRespObj: TJSObject;
   LLevels: TJSArray;
   LResp: TJSResponse;
-  LProjId, LJobId, LP0, LP1, LP2: String;
-  LDurSec, LSeed: Integer;
+  LProjId, LJobId, LP0, LP1, LP2, LTrimBase: String;
+  LDurSec, LSeed, LBaseWeight: Integer;
 begin
   if not FOnline then
   begin
@@ -4909,9 +4927,14 @@ begin
     SetLearnStatus('Select a recording slice or saved clip first.', True);
     Exit;
   end;
+  LTrimBase := Trim(ABaseStyleId);
+  LBaseWeight := Max(10, Min(90, ABaseStyleWeight));
   ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
-  SetLearnStatus('Analyzing slice & building 9-provider WFC model…', False, True);
+  if LTrimBase <> '' then
+    SetLearnStatus('Applying saved style prior (' + IntToStr(LBaseWeight) + '%) & learning clip…', False, True)
+  else
+    SetLearnStatus('Analyzing slice & building 9-provider WFC model…', False, True);
 
   LProjId := 'learn-' + IntToStr(Round(TJSDate.now));
   LProjWrite := TJSObject.new;
@@ -4962,6 +4985,12 @@ begin
     LJobWrite['instrumental'] := LInst;
     if Trim(FAutoSaveStyleName) <> '' then
       LJobWrite['auto_save_style_name'] := Trim(FAutoSaveStyleName);
+    if LTrimBase <> '' then
+    begin
+      LJobWrite['base_style_id'] := LTrimBase;
+      LJobWrite['base_style_weight'] := LBaseWeight;
+      LJobWrite['base_style_sound'] := ABaseStyleSound;
+    end;
 
     LResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LJobWrite)));
     if not LResp.ok then
@@ -4983,9 +5012,213 @@ begin
   end;
 end;
 
-procedure TStudioLearnWorkbench.LearnCurrentSlicerSlice;
+procedure TStudioLearnWorkbench.HideLearnStylePopover;
+begin
+  if El('learn-style-popover') <> nil then
+    El('learn-style-popover').setAttribute('hidden', 'hidden');
+  if El('learn-menu-backdrop') <> nil then
+    El('learn-menu-backdrop').setAttribute('hidden', 'hidden');
+end;
+
+procedure TStudioLearnWorkbench.UpdateLearnPopControls;
+var
+  LNodes: TJSNodeList;
+  LBtn: TJSElement;
+  I, LPreset: Integer;
+  LLabel, LApply: String;
+begin
+  FLearnPopBaseWeight := Max(10, Min(90, FLearnPopBaseWeight));
+  if InputEl('learn-pop-weight') <> nil then
+    InputEl('learn-pop-weight').value := IntToStr(FLearnPopBaseWeight);
+  if El('learn-pop-weight-label') <> nil then
+    El('learn-pop-weight-label').textContent :=
+      IntToStr(FLearnPopBaseWeight) + '% Style · ' +
+      IntToStr(100 - FLearnPopBaseWeight) + '% Clip';
+  LNodes := document.querySelectorAll('#learn-style-popover .learn-pop-preset');
+  for I := 0 to LNodes.length - 1 do
+  begin
+    LBtn := TJSElement(LNodes[I]);
+    LPreset := StrToIntDef(LBtn.getAttribute('data-weight'), -1);
+    if LPreset = FLearnPopBaseWeight then LBtn.classList.add('is-active')
+    else LBtn.classList.remove('is-active');
+  end;
+  if El('btn-learn-pop-sound-style') <> nil then
+  begin
+    if FLearnPopBaseSound then El('btn-learn-pop-sound-style').classList.add('is-active')
+    else El('btn-learn-pop-sound-style').classList.remove('is-active');
+  end;
+  if El('btn-learn-pop-sound-clip') <> nil then
+  begin
+    if not FLearnPopBaseSound then El('btn-learn-pop-sound-clip').classList.add('is-active')
+    else El('btn-learn-pop-sound-clip').classList.remove('is-active');
+  end;
+  if El('btn-learn-pop-with-style') <> nil then
+    TJSHTMLButtonElement(El('btn-learn-pop-with-style')).disabled := (Trim(FLearnPopBaseStyleId) = '');
+  if El('learn-pop-apply-text') <> nil then
+  begin
+    LLabel := Trim(FLearnPopBaseStyleName);
+    if Length(LLabel) > 26 then LLabel := Copy(LLabel, 1, 25) + '…';
+    if LLabel <> '' then
+      LApply := 'Apply "' + LLabel + '" & Learn'
+    else
+      LApply := 'Apply Style & Learn Clip';
+    El('learn-pop-apply-text').textContent := LApply;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.RenderLearnStylePopoverStyles;
+var
+  LHost, LOpts: TJSElement;
+  LBtn: TJSHTMLButtonElement;
+  LItem: TJSObject;
+  I, LBars: Integer;
+  LId, LName, LMeta: String;
+  LFound: Boolean;
+  procedure BindStylePick(const AEl: TJSElement; const AId, AName: String);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      FLearnPopBaseStyleId := AId;
+      FLearnPopBaseStyleName := AName;
+      RenderLearnStylePopoverStyles;
+    end);
+  end;
+begin
+  LHost := El('learn-pop-styles');
+  LOpts := El('learn-pop-prior-opts');
+  if LHost = nil then Exit;
+  LHost.innerHTML := '';
+  if (FStyles = nil) or (FStyles.length = 0) then
+  begin
+    FLearnPopBaseStyleId := '';
+    FLearnPopBaseStyleName := '';
+    LHost.innerHTML :=
+      '<div class="learn-pop-empty">No saved styles yet. Learn a track and tap ' +
+      '<strong>Save as Style</strong> on Stage to reuse it as a starting prior here.</div>';
+    if LOpts <> nil then LOpts.setAttribute('hidden', 'hidden');
+    Exit;
+  end;
+
+  LFound := False;
+  for I := 0 to FStyles.length - 1 do
+  begin
+    LItem := TJSObject(FStyles[I]);
+    if JStr(LItem, 'id') = FLearnPopBaseStyleId then
+    begin
+      FLearnPopBaseStyleName := JStr(LItem, 'name', 'Saved style');
+      LFound := True;
+      Break;
+    end;
+  end;
+  if not LFound then
+  begin
+    LItem := TJSObject(FStyles[0]);
+    FLearnPopBaseStyleId := JStr(LItem, 'id');
+    FLearnPopBaseStyleName := JStr(LItem, 'name', 'Saved style');
+  end;
+
+  for I := 0 to FStyles.length - 1 do
+  begin
+    LItem := TJSObject(FStyles[I]);
+    LId := JStr(LItem, 'id');
+    LName := JStr(LItem, 'name', 'Saved style');
+    LBars := Trunc(JNum(LItem, 'learned_bar_count', 0));
+    LMeta := IntToStr(Trunc(JNum(LItem, 'provider_count', 9))) + ' WFC providers';
+    if LBars > 0 then
+      LMeta := LMeta + ' · ' + IntToStr(LBars) + ' learned bars'
+    else if JBool(LItem, 'has_learned_style', False) then
+      LMeta := LMeta + ' · universal feel';
+    if JBool(LItem, 'has_form', False) then
+      LMeta := LMeta + ' · form';
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.setAttribute('role', 'radio');
+    LBtn.setAttribute('aria-checked', IfThen(LId = FLearnPopBaseStyleId, 'true', 'false'));
+    LBtn.className := 'learn-pop-style-item' + IfThen(LId = FLearnPopBaseStyleId, ' is-selected', '');
+    LBtn.innerHTML :=
+      '<span class="learn-pop-radio" aria-hidden="true"></span>' +
+      '<span class="learn-pop-style-copy">' +
+      '<div class="learn-pop-style-name">' + EscapeHtml(LName) + '</div>' +
+      '<div class="learn-pop-style-meta">' + EscapeHtml(LMeta) + '</div>' +
+      '</span>';
+    BindStylePick(LBtn, LId, LName);
+    LHost.appendChild(LBtn);
+  end;
+
+  if LOpts <> nil then LOpts.removeAttribute('hidden');
+  UpdateLearnPopControls;
+end;
+
+procedure TStudioLearnWorkbench.OpenLearnStylePopover(const AAnchor: TJSElement;
+  const AItems: array of TQueueEntry; const ATargetLabel: String);
+var
+  LPop, LBack: TJSElement;
+  LRect, LPopRect: TJSDOMRect;
+  I: Integer;
+  LVw, LVh, LPopW, LPopH, LLeft, LTop, LMaxBottom: Double;
+begin
+  if Length(AItems) = 0 then Exit;
+  SetLength(FLearnPopItems, Length(AItems));
+  for I := 0 to High(AItems) do
+    FLearnPopItems[I] := AItems[I];
+
+  LPop := El('learn-style-popover');
+  LBack := El('learn-menu-backdrop');
+  if LPop = nil then
+  begin
+    FAutoSaveStyleName := '';
+    DispatchPlaylistLearn(FLearnPopItems, '');
+    Exit;
+  end;
+
+  if El('learn-pop-target') <> nil then
+    El('learn-pop-target').textContent := IfThen(Trim(ATargetLabel) <> '', Trim(ATargetLabel), AItems[0].Title);
+  if InputEl('learn-pop-save-name') <> nil then
+    InputEl('learn-pop-save-name').value := '';
+
+  RenderLearnStylePopoverStyles;
+  if LBack <> nil then LBack.removeAttribute('hidden');
+  LPop.removeAttribute('hidden');
+
+  // Anchor cleanly beside the tapped Learn button, flipping above if near the sticky player
+  LVw := window.innerWidth;
+  LVh := window.innerHeight;
+  LPopRect := LPop.getBoundingClientRect;
+  LPopW := Max(280.0, LPopRect.width);
+  LPopH := Max(180.0, LPopRect.height);
+  LMaxBottom := LVh - 94.0;
+  if AAnchor <> nil then
+  begin
+    LRect := AAnchor.getBoundingClientRect;
+    LLeft := LRect.left + (LRect.width - LPopW) * 0.5;
+    if LRect.bottom + 8.0 + LPopH <= LMaxBottom then
+      LTop := LRect.bottom + 8.0
+    else if LRect.top - 8.0 - LPopH >= 12.0 then
+      LTop := LRect.top - 8.0 - LPopH
+    else
+      LTop := Max(12.0, (LMaxBottom - LPopH) * 0.5);
+  end
+  else
+  begin
+    LLeft := (LVw - LPopW) * 0.5;
+    LTop := Max(12.0, (LMaxBottom - LPopH) * 0.5);
+  end;
+  LLeft := Max(10.0, Min(LVw - LPopW - 10.0, LLeft));
+  LTop := Max(12.0, Min(Max(12.0, LMaxBottom - LPopH), LTop));
+  TJSHTMLElement(LPop).style.setProperty('left', IntToStr(Round(LLeft)) + 'px');
+  TJSHTMLElement(LPop).style.setProperty('top', IntToStr(Round(LTop)) + 'px');
+
+  if FOnline and ((FStyles = nil) or (FStyles.length = 0)) then
+    LoadStylesMetaAsync;
+end;
+
+procedure TStudioLearnWorkbench.LearnCurrentSlicerSlice(const AAnchor: TJSElement);
 var
   LOne: array of TQueueEntry;
+  LRate: Double;
+  LLabel: String;
 begin
   if FSlicerEntry = nil then
   begin
@@ -4994,7 +5227,12 @@ begin
   end;
   SetLength(LOne, 1);
   LOne[0] := MakeSlicerQueueEntry(False);
-  DispatchPlaylistLearn(LOne, '');
+  LRate := Max(1.0, LOne[0].SampleRate);
+  LLabel := FormatClock(LOne[0].StartFrame / LRate) + ' → ' + FormatClock(LOne[0].EndFrame / LRate) +
+    ' · ' + FormatClock((LOne[0].EndFrame - LOne[0].StartFrame) / LRate);
+  if Trim(LOne[0].Title) <> '' then
+    LLabel := LLabel + ' · ' + Trim(LOne[0].Title);
+  OpenLearnStylePopover(AAnchor, LOne, LLabel);
 end;
 
 procedure TStudioLearnWorkbench.SyncQuickLearnChip;
@@ -5029,10 +5267,13 @@ begin
     ' · seed ' + LSeed + ' · ' + LPal;
 end;
 
-procedure TStudioLearnWorkbench.LearnSavedClipNow(const AClip: TJSObject);
+procedure TStudioLearnWorkbench.LearnSavedClipNow(const AClip: TJSObject;
+  const AAnchor: TJSElement);
 var
   LRec, LMeta: TJSObject;
   LOne: array of TQueueEntry;
+  LRate: Double;
+  LLab, LTarget: String;
 begin
   if AClip = nil then Exit;
   LRec := TJSObject(AClip['recipe']);
@@ -5051,7 +5292,13 @@ begin
   LOne[0].EndFrame := JNum(LRec, 'end_frame', LOne[0].SampleRate);
   LOne[0].Categories := JoinJsonStrings(AClip['classifications']);
   if LOne[0].Categories = '' then LOne[0].Categories := 'Saved clip';
-  DispatchPlaylistLearn(LOne, '');
+  LRate := Max(1.0, LOne[0].SampleRate);
+  LLab := Trim(JStr(AClip, 'label', ''));
+  LTarget := FormatClock(LOne[0].StartFrame / LRate) + ' → ' + FormatClock(LOne[0].EndFrame / LRate) +
+    ' (' + FormatClock((LOne[0].EndFrame - LOne[0].StartFrame) / LRate) + ')';
+  if LLab <> '' then LTarget := LLab + ' · ' + LTarget
+  else if LOne[0].Categories <> '' then LTarget := LTarget + ' · ' + LOne[0].Categories;
+  OpenLearnStylePopover(AAnchor, LOne, LTarget);
 end;
 
 procedure TStudioLearnWorkbench.StartStyleGenerate(const AStyleId: String;
@@ -6940,17 +7187,24 @@ procedure TStudioLearnWorkbench.DrawStylesList;
 var
   LHost, LRow, LInfo: TJSElement;
   LBtn: TJSHTMLButtonElement;
-  LSelA, LSelB: TJSHTMLSelectElement;
+  LSelA, LSelB, LBulkBase: TJSHTMLSelectElement;
   LOpt: TJSHTMLOptionElement;
   LItem: TJSObject;
   I: Integer;
-  LId, LName: String;
+  LId, LName, LPrevBulkBase: String;
 begin
   LHost := El('styles-list');
   if LHost = nil then Exit;
   LHost.innerHTML := '';
   LSelA := SelectEl('blend-style-a');
   LSelB := SelectEl('blend-style-b');
+  LBulkBase := SelectEl('bulk-base-style');
+  LPrevBulkBase := '';
+  if LBulkBase <> nil then
+  begin
+    LPrevBulkBase := LBulkBase.value;
+    LBulkBase.innerHTML := '<option value="">None · Learn fresh from selected audio only</option>';
+  end;
   if LSelA <> nil then LSelA.innerHTML := '';
   if LSelB <> nil then LSelB.innerHTML := '';
 
@@ -6960,6 +7214,8 @@ begin
   if FStyles.length = 0 then
   begin
     LHost.innerHTML := '<p class="muted">No saved learned styles yet. Learn from a recording in Samples and save it from Stage.</p>';
+    if (El('learn-style-popover') <> nil) and (not El('learn-style-popover').hasAttribute('hidden')) then
+      RenderLearnStylePopoverStyles;
     Exit;
   end;
 
@@ -6969,6 +7225,12 @@ begin
     LId := JStr(LItem, 'id');
     LName := JStr(LItem, 'name', 'Saved style');
 
+    if LBulkBase <> nil then
+    begin
+      LOpt := TJSHTMLOptionElement(document.createElement('option'));
+      LOpt.value := LId; LOpt.textContent := LName;
+      LBulkBase.appendChild(LOpt);
+    end;
     if LSelA <> nil then
     begin
       LOpt := TJSHTMLOptionElement(document.createElement('option'));
@@ -7035,6 +7297,10 @@ begin
   end;
   if (LSelB <> nil) and (FStyles.length > 1) then
     LSelB.selectedIndex := 1;
+  if (LBulkBase <> nil) and (LPrevBulkBase <> '') then
+    LBulkBase.value := LPrevBulkBase;
+  if (El('learn-style-popover') <> nil) and (not El('learn-style-popover').hasAttribute('hidden')) then
+    RenderLearnStylePopoverStyles;
 end;
 
 procedure TStudioLearnWorkbench.DrawJobsList;
@@ -9741,12 +10007,16 @@ begin
   else
     FAutoSaveStyleName := '';
 
-  DispatchPlaylistLearn(LOne, IfThen(LBaseName <> '', LBaseName, LOne[0].Categories));
+  DispatchPlaylistLearn(LOne, IfThen(LBaseName <> '', LBaseName, LOne[0].Categories),
+    IfThen(SelectEl('bulk-base-style') <> nil, Trim(SelectEl('bulk-base-style').value), ''),
+    IfThen(InputEl('bulk-base-weight') <> nil, StrToIntDef(InputEl('bulk-base-weight').value, 50), 50),
+    True);
 end;
 
 procedure TStudioLearnWorkbench.StartBulkStyleLearn;
 var
-  LStyleName: String;
+  LStyleName, LBulkBaseId: String;
+  LBulkBaseW: Integer;
   LIsBatch, LAutoSave: Boolean;
   LItems: array of TQueueEntry;
   I: Integer;
@@ -9758,6 +10028,10 @@ begin
   end;
   LStyleName := '';
   if InputEl('bulk-style-name') <> nil then LStyleName := Trim(InputEl('bulk-style-name').value);
+  LBulkBaseId := '';
+  if SelectEl('bulk-base-style') <> nil then LBulkBaseId := Trim(SelectEl('bulk-base-style').value);
+  LBulkBaseW := 50;
+  if InputEl('bulk-base-weight') <> nil then LBulkBaseW := StrToIntDef(InputEl('bulk-base-weight').value, 50);
   LIsBatch := (InputEl('bulk-mode-batch') <> nil) and InputEl('bulk-mode-batch').checked;
   LAutoSave := (InputEl('bulk-auto-save-style') <> nil) and InputEl('bulk-auto-save-style').checked;
 
@@ -9791,7 +10065,7 @@ begin
     end
     else
       FAutoSaveStyleName := '';
-    DispatchPlaylistLearn(LItems, LStyleName);
+    DispatchPlaylistLearn(LItems, LStyleName, LBulkBaseId, LBulkBaseW, True);
   end;
 end;
 
@@ -10664,7 +10938,83 @@ begin
   Listen(El('btn-discover-lib'), 'click', procedure(AE: TJSEvent) begin TriggerLibraryDiscover; end);
   Listen(El('btn-slicer-rediscover'), 'click', procedure(AE: TJSEvent) begin TriggerLibraryDiscover; end);
   Listen(El('btn-slicer-save-clip'), 'click', procedure(AE: TJSEvent) begin SaveCurrentSlicerClip; end);
-  Listen(El('btn-slicer-learn-now'), 'click', procedure(AE: TJSEvent) begin LearnCurrentSlicerSlice; end);
+  Listen(El('btn-slicer-learn-now'), 'click', procedure(AE: TJSEvent)
+  begin
+    LearnCurrentSlicerSlice(TJSElement(AE.currentTarget));
+  end);
+
+  // Floating Learn Options Popup Menu (Fresh vs Apply Saved Style First)
+  Listen(El('learn-menu-backdrop'), 'click', procedure(AE: TJSEvent) begin HideLearnStylePopover; end);
+  Listen(El('btn-learn-pop-close'), 'click', procedure(AE: TJSEvent) begin HideLearnStylePopover; end);
+  Listen(El('btn-learn-pop-fresh'), 'click', procedure(AE: TJSEvent)
+  begin
+    HideLearnStylePopover;
+    FAutoSaveStyleName := '';
+    if Length(FLearnPopItems) > 0 then
+      DispatchPlaylistLearn(FLearnPopItems, '');
+  end);
+  Listen(El('learn-pop-weight'), 'input', procedure(AE: TJSEvent)
+  begin
+    FLearnPopBaseWeight := StrToIntDef(InputEl('learn-pop-weight').value, 50);
+    UpdateLearnPopControls;
+  end);
+  LNodes := document.querySelectorAll('#learn-style-popover .learn-pop-preset');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
+    begin
+      FLearnPopBaseWeight := StrToIntDef(TJSElement(AE.currentTarget).getAttribute('data-weight'), 50);
+      UpdateLearnPopControls;
+    end);
+  Listen(El('btn-learn-pop-sound-style'), 'click', procedure(AE: TJSEvent)
+  begin
+    FLearnPopBaseSound := True;
+    UpdateLearnPopControls;
+  end);
+  Listen(El('btn-learn-pop-sound-clip'), 'click', procedure(AE: TJSEvent)
+  begin
+    FLearnPopBaseSound := False;
+    UpdateLearnPopControls;
+  end);
+  Listen(El('btn-learn-pop-with-style'), 'click', procedure(AE: TJSEvent)
+  var
+    LSaveName: String;
+  begin
+    if Trim(FLearnPopBaseStyleId) = '' then Exit;
+    LSaveName := '';
+    if InputEl('learn-pop-save-name') <> nil then
+      LSaveName := Trim(InputEl('learn-pop-save-name').value);
+    HideLearnStylePopover;
+    FAutoSaveStyleName := LSaveName;
+    if Length(FLearnPopItems) > 0 then
+      DispatchPlaylistLearn(FLearnPopItems, '', FLearnPopBaseStyleId,
+        FLearnPopBaseWeight, FLearnPopBaseSound);
+  end);
+  Listen(SelectEl('bulk-base-style'), 'change', procedure(AE: TJSEvent)
+  var
+    LWrap: TJSElement;
+  begin
+    LWrap := El('bulk-base-weight-wrap');
+    if LWrap = nil then Exit;
+    if Trim(SelectEl('bulk-base-style').value) <> '' then
+      LWrap.removeAttribute('hidden')
+    else
+      LWrap.setAttribute('hidden', 'hidden');
+  end);
+  Listen(InputEl('bulk-base-weight'), 'input', procedure(AE: TJSEvent)
+  var
+    LW: Integer;
+  begin
+    LW := Max(10, Min(90, StrToIntDef(InputEl('bulk-base-weight').value, 50)));
+    if El('bulk-base-weight-label') <> nil then
+      El('bulk-base-weight-label').textContent := IntToStr(LW) + '% Style · ' + IntToStr(100 - LW) + '% Audio';
+  end);
+  Listen(document, 'keydown', procedure(AE: TJSEvent)
+  begin
+    if (TJSKeyboardEvent(AE).key = 'Escape') and
+       (El('learn-style-popover') <> nil) and
+       (not El('learn-style-popover').hasAttribute('hidden')) then
+      HideLearnStylePopover;
+  end);
   Listen(El('btn-slicer-add-clip'), 'click', procedure(AE: TJSEvent) begin AddSlicerToQueue(False); end);
   Listen(El('btn-slicer-add-whole'), 'click', procedure(AE: TJSEvent) begin AddSlicerToQueue(True); end);
   Listen(El('btn-slicer-ctx-close'), 'click', procedure(AE: TJSEvent) begin HideSlicerContextPopover; end);

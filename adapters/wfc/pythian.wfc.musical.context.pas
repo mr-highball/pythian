@@ -29,7 +29,7 @@ unit pythian.wfc.musical.context;
 
 interface
 
-uses pythian.progress, pythian.wfc.layers, pythian.wfc.providers,
+uses pythian.progress, pythian.wfc.layers, pythian.wfc.learning, pythian.wfc.providers,
   pythian.wfc.voices, wfc, wfc_model, wfc_sequence, wfc_sequence_graph,
   wfc_music_voices_graph;
 
@@ -107,10 +107,17 @@ function ComposeChordRhythmGraph(const AConfig: TWfcMusicVoicesGraphConfig;
   const AContext: TWfcSequenceModel;
   out AOwnedHarmony, AOwnedAnchor: TWfcSequenceModel;
   const AProgress: TWorkProgressCallback = nil): TWfcMusicVoicesGraphConfig;
+function ComposeChordRhythmGraphWithModels(const AConfig: TWfcMusicVoicesGraphConfig;
+  const AHarmony, AAnchor: TWfcSequenceModel;
+  const AProgress: TWorkProgressCallback = nil): TWfcMusicVoicesGraphConfig;
+procedure BuildChordRhythmQuotientModelsFromSamples(
+  const ASamples: TWeightedSequenceSamples; const AOrder, AMaximumObservations: Integer;
+  out AHarmony, AAnchor: TWfcSequenceModel;
+  const AProgress: TWorkProgressCallback = nil);
 
 implementation
 
-uses SysUtils, pythian.audio, wfc_music_sequence, wfc_music_ensemble, wfc_music_ensemble_graph;
+uses Classes, SysUtils, pythian.audio, wfc_music_sequence, wfc_music_ensemble, wfc_music_ensemble_graph;
 
 function TokenAllowed(const AMasks: TVoiceMasks; const AProvider, ACell: Integer;
   const AToken: String): Boolean;
@@ -924,6 +931,148 @@ begin
   ValidateWfcMusicVoicesGraphConfig(LCandidate);
   ReportWork(AProgress, 'context_compose_projection', wuItems, LDone, LTotal);
   Result := LCandidate;
+end;
+
+function ComposeChordRhythmGraphWithModels(const AConfig: TWfcMusicVoicesGraphConfig;
+  const AHarmony, AAnchor: TWfcSequenceModel;
+  const AProgress: TWorkProgressCallback): TWfcMusicVoicesGraphConfig;
+var
+  LCandidate: TWfcMusicVoicesGraphConfig;
+begin
+  ValidateWfcMusicVoicesGraphConfig(AConfig);
+  if (AHarmony = nil) or (AAnchor = nil) or (Length(AConfig.Voices) < 3) then
+    raise EAudio.Create('Chord-rhythm composition requires harmony, anchor and three pitched roles');
+  LCandidate := CopyWfcMusicVoicesGraphConfig(AConfig);
+  LCandidate.HarmonyModel := AHarmony;
+  LCandidate.HarmonyMode := wmehmAllowed;
+  Result := AttachChordRhythmAnchorGraph(LCandidate, AAnchor, AProgress);
+end;
+
+procedure BuildChordRhythmQuotientModelsFromSamples(
+  const ASamples: TWeightedSequenceSamples; const AOrder, AMaximumObservations: Integer;
+  out AHarmony, AAnchor: TWfcSequenceModel;
+  const AProgress: TWorkProgressCallback);
+var
+  LUniq: TStringList;
+  LRun, K, I, J, LGroup, LCount, LTokIdx: Integer;
+  LChoice: TStyleProviderChoice;
+  LChordToks, LHarmToks, LAnchorToks: TWfcModelTokens;
+  LChordFrame: TWfcMusicEnsembleFrame;
+  LPitchKey: String;
+  LGroupKeys, LGroupHarm: TWfcModelTokens;
+  LGroupMasks: array of Cardinal;
+  LTokenGroup: array of Integer;
+  LPcs: TWfcMusicPitchClassSet;
+  LHarmSamples, LAnchorSamples: TWeightedSequenceSamples;
+  LActiveRuns: Integer;
+begin
+  AHarmony := nil;
+  AAnchor := nil;
+  LUniq := TStringList.Create;
+  try
+    LUniq.Sorted := True;
+    LUniq.Duplicates := dupIgnore;
+    LUniq.CaseSensitive := True;
+    LActiveRuns := 0;
+    for LRun := 0 to High(ASamples) do
+    begin
+      if (ASamples[LRun].Weight <= 0) or (Length(ASamples[LRun].Tokens) = 0) then Continue;
+      Inc(LActiveRuns);
+      for K := 0 to High(ASamples[LRun].Tokens) do
+        LUniq.Add(ASamples[LRun].Tokens[K]);
+    end;
+    if (LActiveRuns < 1) or (LUniq.Count < 1) then
+      raise EAudio.Create('Chord-rhythm quotient requires non-empty weighted context samples');
+    SetLength(LChordToks, LUniq.Count);
+    SetLength(LTokenGroup, LUniq.Count);
+    LGroupKeys := nil;
+    LGroupMasks := nil;
+    for I := 0 to LUniq.Count - 1 do
+    begin
+      if (I mod 32) = 0 then
+        ReportWork(AProgress, 'context_quotient_decode', wuItems, I, LUniq.Count);
+      LChoice := DecodeStyleProviderChoice(spvMusicalContext, LUniq[I]);
+      if (LChoice.Harmony.StepsPerOctave <> 12) or (Length(LChoice.Context.Frame.Voices) < 3) then
+        raise EAudio.Create('Chord-rhythm quotient requires a 12-step three-voice musical context');
+      LChordToks[I] := ContextVoiceToken(LChoice, 1);
+      SetLength(LChordFrame.Voices, 1);
+      LChordFrame.Voices[0] := LChoice.Context.Frame.Voices[1];
+      if Length(LChordFrame.Voices[0].Tones) = 0 then
+        LPitchKey := 'rest'
+      else
+        LPitchKey := EncodeWfcMusicPitchClassSet(
+          ProjectWfcMusicEnsembleFrameToPitchClassSet(LChordFrame, 12));
+      LGroup := -1;
+      for J := 0 to High(LGroupKeys) do
+        if LGroupKeys[J] = LPitchKey then
+        begin
+          LGroup := J;
+          Break;
+        end;
+      if LGroup < 0 then
+      begin
+        LGroup := Length(LGroupKeys);
+        SetLength(LGroupKeys, LGroup + 1);
+        SetLength(LGroupMasks, LGroup + 1);
+        LGroupKeys[LGroup] := LPitchKey;
+        LGroupMasks[LGroup] := 0;
+      end;
+      for K := 0 to High(LChoice.Harmony.PitchClasses) do
+        LGroupMasks[LGroup] := LGroupMasks[LGroup] or (Cardinal(1) shl LChoice.Harmony.PitchClasses[K]);
+      LTokenGroup[I] := LGroup;
+    end;
+    SetLength(LGroupHarm, Length(LGroupKeys));
+    for J := 0 to High(LGroupKeys) do
+    begin
+      LPcs.StepsPerOctave := 12;
+      LPcs.PitchClasses := nil;
+      LCount := 0;
+      for K := 0 to 11 do
+        if (LGroupMasks[J] and (Cardinal(1) shl K)) <> 0 then
+        begin
+          SetLength(LPcs.PitchClasses, LCount + 1);
+          LPcs.PitchClasses[LCount] := K;
+          Inc(LCount);
+        end;
+      LGroupHarm[J] := EncodeWfcMusicPitchClassSet(LPcs);
+    end;
+    SetLength(LHarmToks, LUniq.Count);
+    SetLength(LAnchorToks, LUniq.Count);
+    for I := 0 to LUniq.Count - 1 do
+    begin
+      LHarmToks[I] := LGroupHarm[LTokenGroup[I]];
+      LAnchorToks[I] := ChordRhythmAnchorPrefix + LHarmToks[I] + '|' + LChordToks[I];
+    end;
+    SetLength(LHarmSamples, Length(ASamples));
+    SetLength(LAnchorSamples, Length(ASamples));
+    for LRun := 0 to High(ASamples) do
+    begin
+      LHarmSamples[LRun].Weight := ASamples[LRun].Weight;
+      LAnchorSamples[LRun].Weight := ASamples[LRun].Weight;
+      if (ASamples[LRun].Weight <= 0) or (Length(ASamples[LRun].Tokens) = 0) then Continue;
+      SetLength(LHarmSamples[LRun].Tokens, Length(ASamples[LRun].Tokens));
+      SetLength(LAnchorSamples[LRun].Tokens, Length(ASamples[LRun].Tokens));
+      for K := 0 to High(ASamples[LRun].Tokens) do
+      begin
+        LTokIdx := LUniq.IndexOf(ASamples[LRun].Tokens[K]);
+        if LTokIdx < 0 then
+          raise EAudio.Create('Context quotient sample token lookup failed');
+        LHarmSamples[LRun].Tokens[K] := LHarmToks[LTokIdx];
+        LAnchorSamples[LRun].Tokens[K] := LAnchorToks[LTokIdx];
+      end;
+    end;
+    try
+      AHarmony := LearnWeightedSequenceModel(LHarmSamples, AOrder, AMaximumObservations, AProgress);
+      AAnchor := LearnWeightedSequenceModel(LAnchorSamples, AOrder, AMaximumObservations, AProgress);
+    except
+      FreeAndNil(AHarmony);
+      FreeAndNil(AAnchor);
+      raise;
+    end;
+    ReportWork(AProgress, 'context_quotient_decode', wuItems, LUniq.Count, LUniq.Count);
+  finally
+    LUniq.Free;
+  end;
 end;
 
 function ComposeChordRhythmGraph(const AConfig: TWfcMusicVoicesGraphConfig;

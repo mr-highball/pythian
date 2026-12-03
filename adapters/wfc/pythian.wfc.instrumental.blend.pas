@@ -34,7 +34,8 @@ uses pythian.music.blend, pythian.progress, pythian.wfc.semantic.style;
   Repeated source evidence keeps the primary maximum policy, not double counts. }
 function BlendInstrumentalStyles(const ALeft, ARight: TSemanticStyle;
   const APlan: TMusicBlendPlan; const ALabel: String;
-  const AProgress: TWorkProgressCallback = nil): TSemanticStyle;
+  const AProgress: TWorkProgressCallback = nil;
+  const AAllowExplicitOverlap: Boolean = False): TSemanticStyle;
 
 implementation
 
@@ -42,7 +43,8 @@ uses pythian.audio, pythian.wfc.instrumental.stream;
 
 function BlendInstrumentalStyles(const ALeft, ARight: TSemanticStyle;
   const APlan: TMusicBlendPlan; const ALabel: String;
-  const AProgress: TWorkProgressCallback): TSemanticStyle;
+  const AProgress: TWorkProgressCallback;
+  const AAllowExplicitOverlap: Boolean): TSemanticStyle;
 var
   LRecipe: TSemanticBlendRecipe;
   I: Integer;
@@ -55,6 +57,10 @@ begin
     choices here without cloning every model/evidence row a second time. }
   ValidateMusicBlendPlan(APlan, Length(APlan.Providers), Length(APlan.Parts));
   LRecipe := Default(TSemanticBlendRecipe);
+  if AAllowExplicitOverlap then
+    LRecipe.RepeatPolicy := srpAddExplicit
+  else
+    LRecipe.RepeatPolicy := srpMaximum;
   SetLength(LRecipe.Providers, Length(APlan.Providers));
   for I := 0 to High(APlan.Providers) do
   begin

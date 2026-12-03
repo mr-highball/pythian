@@ -44,7 +44,7 @@ begin
   Result := '';
   if AKind = 'instrumental_generate' then
   begin
-    Result := CIdentity + 'seeds|instrumental|duration_ms|parent_job_id|retry_of|auto_save_style_name|';
+    Result := CIdentity + 'seeds|instrumental|duration_ms|parent_job_id|retry_of|auto_save_style_name|base_style_id|base_style_weight|base_style_sound|';
   end
   else if AKind = 'instrumental_style' then
   begin

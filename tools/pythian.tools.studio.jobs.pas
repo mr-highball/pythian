@@ -1291,7 +1291,7 @@ begin
   Need(AWrite <> nil, 'Job write is required');
   Keys(AWrite, '|format|job_id|kind|project_id|project_revision|project_snapshot_sha256|' +
     'duration_ms|seeds|parent_job_id|retry_of|' +
-    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|style_id|style_blend|multi_graph|auto_save_style_name|');
+    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|style_id|style_blend|multi_graph|auto_save_style_name|base_style_id|base_style_weight|base_style_sound|');
   Need(Text(AWrite, 'format') = StudioJobWriteFormat, 'Unsupported Studio job format');
   LJobId := Text(AWrite, 'job_id');
   Need(SafeId(LJobId), 'Invalid job identifier');
@@ -1447,9 +1447,42 @@ begin
             (Number(AWrite, 'duration_ms') <= 86400000), 'Track length must be 2 seconds to 24 hours');
           Need(AWrite.Objects['instrumental'].Find('controls') = nil,
             'Playlist streaming uses learned musical inputs. Use the authored experiment editor for graph controls.');
+          if AWrite.Find('base_style_id') <> nil then
+          begin
+            if AWrite.Find('base_style_weight') <> nil then
+            begin
+              Need((Number(AWrite, 'base_style_weight') >= 10) and
+                (Number(AWrite, 'base_style_weight') <= 90),
+                'Base style weight must be between 10 and 90 percent');
+            end;
+            if AWrite.Find('base_style_sound') <> nil then
+            begin
+              Need(AWrite.Find('base_style_sound').JSONType = jtBoolean,
+                'Base style sound choice must be true or false');
+            end;
+            LSavedStyle := ReadStudioNamedStyle(ACatalogRoot, Text(AWrite, 'base_style_id'));
+            try
+              LRequest.Add('base_style_source', LSavedStyle.Clone);
+            finally
+              LSavedStyle.Free;
+            end;
+          end
+          else
+          begin
+            Need((AWrite.Find('base_style_weight') = nil) and
+              (AWrite.Find('base_style_sound') = nil),
+              'Choose a saved style before setting base style weight or sound');
+          end;
         end
-        else Need(AWrite.Find('duration_ms') = nil,
-          'Duration in seconds belongs to playlist learning; authored experiments use cells');
+        else
+        begin
+          Need(AWrite.Find('duration_ms') = nil,
+            'Duration in seconds belongs to playlist learning; authored experiments use cells');
+          Need((AWrite.Find('base_style_id') = nil) and
+            (AWrite.Find('base_style_weight') = nil) and
+            (AWrite.Find('base_style_sound') = nil),
+            'Applying a saved style prior requires playlist or clip learning');
+        end;
         LRequest.Add('project_snapshot', LProject.Clone);
       finally
         LProject.Free;
@@ -1679,8 +1712,16 @@ begin
             LRequest.Objects['project_snapshot'].Objects['playlist']);
           Result.Delete('unique_source_bytes_to_verify');
           Result.Add('requested_duration_ms', LRequest.Int64s['duration_ms']);
-          Result.Add('output_resources', StudioInstrumentalOutputEstimate(LRequest.Int64s['duration_ms'],
-            StudioSoundTailFrames(LRequest.Objects['instrumental'], StudioInstrumentalRate)));
+          if LRequest.Find('base_style_source') <> nil then
+          begin
+            Result.Add('base_style_source', LRequest.Objects['base_style_source'].Clone);
+            Result.Add('output_resources', StudioInstrumentalOutputEstimate(LRequest.Int64s['duration_ms'],
+              Max(StudioSoundTailFrames(LRequest.Objects['instrumental'], StudioInstrumentalRate),
+                LRequest.Objects['base_style_source'].Int64s['tail_frames'])));
+          end
+          else
+            Result.Add('output_resources', StudioInstrumentalOutputEstimate(LRequest.Int64s['duration_ms'],
+              StudioSoundTailFrames(LRequest.Objects['instrumental'], StudioInstrumentalRate)));
           Result.Add('analysis_coverage', 'All included time; bounded representative musical cells enter providers');
         end;
       end
@@ -1918,10 +1959,11 @@ begin
       LExisting.Delete('project_snapshot');
       LExisting.Delete('worker_seconds');
       LExisting.Delete('comparison_before');
-      { Big Boss: style_source is a native immutable snapshot, never a field
-        accepted in the submitted write. Retry compares the submitted payload;
+      { Big Boss: style_source and base_style_source are native immutable snapshots,
+        never fields accepted in the submitted write. Retry compares the submitted payload;
         the stored snapshot and request identity remain untouched. }
       LExisting.Delete('style_source');
+      LExisting.Delete('base_style_source');
       if IsStudioInstrumentalFollowup(LExisting.Strings['kind']) then
       begin
         LExisting.Delete('duration_ms');

@@ -610,7 +610,9 @@ begin
     end;
     { Requested replay metadata is immutable; completion is a separate receipt. }
     WriteStudioJSONNew(LDirectory + PathDelim + 'instrumental-stream-completed.json', LMeta);
-    if (AMaterial.SavedStyle <> nil) and (AMaterial.SavedStyle.Find('original_reference') <> nil) then
+    if (ALearning <> nil) and (AMaterial.Reference <> nil) then
+      LReference := StageStudioMaterialReference(ACatalogRoot, AJobId, AMaterial.Reference, AProgress)
+    else if (AMaterial.SavedStyle <> nil) and (AMaterial.SavedStyle.Find('original_reference') <> nil) then
       LReference := TJSONObject(AMaterial.SavedStyle.Objects['original_reference'].Clone)
     else if AMaterial.Reference <> nil then
       LReference := StageStudioMaterialReference(ACatalogRoot, AJobId, AMaterial.Reference, AProgress);
@@ -659,9 +661,9 @@ begin
       if AMaterial.SavedStyle <> nil then
       begin
         Result.Add('style_source', AMaterial.SavedStyle.Clone);
-        Result.Add('learning_performed', AMaterial.SavedStyle.Get('kind', '') = 'blend');
-        Result.Add('recording_analysis_performed', False);
-        Result.Add('model_recombination_performed', AMaterial.SavedStyle.Get('kind', '') = 'blend');
+        Result.Add('learning_performed', (ALearning <> nil) or (AMaterial.SavedStyle.Get('kind', '') = 'blend'));
+        Result.Add('recording_analysis_performed', ALearning <> nil);
+        Result.Add('model_recombination_performed', (ALearning <> nil) or (AMaterial.SavedStyle.Get('kind', '') = 'blend'));
       end;
       if ARequest.Find('comparison_before') <> nil then
       begin

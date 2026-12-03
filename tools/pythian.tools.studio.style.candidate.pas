@@ -31,6 +31,12 @@ uses fpjson, pythian.progress, pythian.instrument.recipe, pythian.mix.recipe,
   pythian.wfc.musical.corpus,
   pythian.wfc.semantic.style, pythian.tools.studio.instrumental.publication;
 
+{ Builds a semantic style directly from a learned corpus and instrumental recipe
+  without encoding or writing to disk (used for prior-style + clip recombination). }
+function BuildStudioCorpusStyle(const ACorpus: TMusicalCorpus;
+  const AAudioSources: TJSONArray; const ARecipe: TSemanticInstrumentalRecipe;
+  const AProgress: TWorkProgressCallback): TSemanticStyle;
+
 { Native I/O only. Capture actual admitted corpus models/evidence and the exact
   performed sound recipe through the shared semantic archive. No PCM is read.
   Optional snapshot failure returns an explicit unavailable receipt; callback
@@ -181,6 +187,18 @@ begin
   AResult.Add('provider_count', Length(LDefinition.Providers));
   AResult.Add('source_count', Length(LDefinition.Sources));
   AResult.Add('contribution_count', Length(LDefinition.Runs));
+end;
+
+function BuildStudioCorpusStyle(const ACorpus: TMusicalCorpus;
+  const AAudioSources: TJSONArray; const ARecipe: TSemanticInstrumentalRecipe;
+  const AProgress: TWorkProgressCallback): TSemanticStyle;
+var
+  LDefinition: TSemanticStyleDefinition;
+begin
+  Need(ACorpus <> nil, 'This generation has no learned musical corpus');
+  LDefinition := MusicalCorpusStyleDefinition(ACorpus,
+    CorpusSources(ACorpus, AAudioSources), ARecipe, AProgress);
+  Result := TSemanticStyle.CreateSource(LDefinition, nil, nil, AProgress);
 end;
 
 function RetainStudioStyleCandidate(const ACatalogRoot: String;

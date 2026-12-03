@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=20">
+  <link rel="stylesheet" href="studio.css?v=21">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -1241,6 +1241,16 @@ SOFTWARE.
                     <option value="mixer">Use Live Synth &amp; FX Patches</option>
                   </select>
                 </label>
+                <label class="field field-wide">
+                  <span>Start from Saved Style (Optional · applies prior WFC graphs before learning)</span>
+                  <select id="bulk-base-style">
+                    <option value="">None · Learn fresh from selected audio only</option>
+                  </select>
+                </label>
+                <label id="bulk-base-weight-wrap" class="field field-wide" hidden>
+                  <span>Prior Style vs Audio Balance (<strong id="bulk-base-weight-label">50% Style · 50% Audio</strong>)</span>
+                  <input id="bulk-base-weight" type="range" min="10" max="90" step="10" value="50">
+                </label>
               </div>
 
               <label class="fx-toggle">
@@ -1907,9 +1917,69 @@ SOFTWARE.
     </div>
   </div>
 
+  <!-- Floating Popup Menu: Learn Fresh or Apply Saved Style First -->
+  <div id="learn-menu-backdrop" class="learn-menu-backdrop" hidden></div>
+  <div id="learn-style-popover" class="learn-style-popover card" role="dialog" aria-modal="true" aria-labelledby="learn-pop-title" hidden>
+    <div class="learn-pop-head">
+      <div class="learn-pop-head-copy">
+        <div class="learn-pop-kicker">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
+          <span id="learn-pop-title">Learn Options</span>
+        </div>
+        <div id="learn-pop-target" class="learn-pop-target muted">Selected clip</div>
+      </div>
+      <button id="btn-learn-pop-close" type="button" class="mini-btn" aria-label="Close learn menu">
+        <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
+      </button>
+    </div>
+
+    <div class="learn-pop-body">
+      <button id="btn-learn-pop-fresh" type="button" class="learn-pop-fresh-btn">
+        <span class="learn-pop-fresh-top">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
+          <strong>Learn Fresh (Clip Only)</strong>
+        </span>
+        <span class="learn-pop-fresh-sub">Learn purely from this clip with no saved style applied</span>
+      </button>
+
+      <div class="learn-pop-divider"><span>or apply a saved style first</span></div>
+
+      <div id="learn-pop-styles" class="learn-pop-styles" role="radiogroup" aria-label="Saved styles"></div>
+
+      <div id="learn-pop-prior-opts" class="learn-pop-prior-opts" hidden>
+        <div class="learn-pop-weight-head">
+          <span>Influence Balance</span>
+          <strong id="learn-pop-weight-label" class="learn-pop-weight-badge">50% Style · 50% Clip</strong>
+        </div>
+        <input id="learn-pop-weight" type="range" min="10" max="90" step="10" value="50" aria-label="Saved style prior weight">
+        <div class="learn-pop-presets" role="group" aria-label="Weight presets">
+          <button type="button" class="learn-pop-preset" data-weight="70">70/30 Style</button>
+          <button type="button" class="learn-pop-preset is-active" data-weight="50">50/50 Even</button>
+          <button type="button" class="learn-pop-preset" data-weight="30">30/70 Clip</button>
+        </div>
+
+        <div class="learn-pop-sound-row">
+          <span class="learn-pop-sound-label">Instrument &amp; Mix Sound</span>
+          <div class="learn-pop-seg" role="group" aria-label="Sound source">
+            <button id="btn-learn-pop-sound-style" type="button" class="learn-pop-seg-btn is-active">Style Sound</button>
+            <button id="btn-learn-pop-sound-clip" type="button" class="learn-pop-seg-btn">Clip Auto</button>
+          </div>
+        </div>
+
+        <input id="learn-pop-save-name" type="text" class="learn-pop-save-input" maxlength="80"
+          placeholder="Optional: auto-save combined result as new style…">
+
+        <button id="btn-learn-pop-with-style" type="button" class="btn btn-primary learn-pop-apply-btn">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg>
+          <span id="learn-pop-apply-text">Apply Style &amp; Learn Clip</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=20"></script>
+  <script src="studio.js?v=21"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;
