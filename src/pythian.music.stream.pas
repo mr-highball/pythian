@@ -245,6 +245,9 @@ var
   LPart: TFrameTones;
   LFrame: TChordFrame;
   LRelease: array of Integer;
+  LDeferredReleases: TScheduledGroupReleases;
+  LHasDeferredRelease: Boolean;
+  LReleaseDelay: Int64;
   LVoice: Integer;
   LTone: Integer;
   LToneCount: Integer;
@@ -294,6 +297,8 @@ begin
   FBusy := True;
   LPrepared := nil;
   LRelease := nil;
+  LDeferredReleases := nil;
+  LHasDeferredRelease := False;
   try
     try
       ValidateChordTransition(AFrame, FPrevious, FCapacities);
@@ -325,13 +330,19 @@ begin
       begin
         ReportWork(AProgress, 'instrument_stream_prepare', wuItems, LVoice, Length(LFrame));
         if LFrame[LVoice].Action = caHold then Continue;
-        if FBindings[LVoice].GateFrames = 0 then
+        if LFrame[LVoice].Action <> caAttack then
         begin
-          LCount := Length(LRelease);
-          SetLength(LRelease, LCount + 1);
-          LRelease[LCount] := LVoice;
+          if FBindings[LVoice].GateFrames = 0 then
+          begin
+            LCount := Length(LRelease);
+            SetLength(LRelease, LCount + 1);
+            LRelease[LCount] := LVoice;
+            SetLength(LDeferredReleases, LCount + 1);
+            LDeferredReleases[LCount].Group := LVoice;
+            LDeferredReleases[LCount].ReleaseFrame := FAdmittedFrames;
+          end;
+          Continue;
         end;
-        if LFrame[LVoice].Action <> caAttack then Continue;
         LGate := FBindings[LVoice].GateFrames;
         if LGates[LVoice].Mode <> mgUnspecified then LGate := LGates[LVoice].GateFrames;
         if LGate = 0 then LGate := FOptions.MusicFrames - FAdmittedFrames;
@@ -347,6 +358,18 @@ begin
         begin
           LBaseDelay := Max(0, LMicro[LVoice].DelayFrames);
           LStrumStep := LMicro[LVoice].StrumStepFrames;
+        end;
+        if FBindings[LVoice].GateFrames = 0 then
+        begin
+          LReleaseDelay := Min(LBaseDelay, LMaxOffset);
+          if LReleaseDelay < 0 then LReleaseDelay := 0;
+          if LReleaseDelay > 0 then LHasDeferredRelease := True;
+          LCount := Length(LRelease);
+          SetLength(LRelease, LCount + 1);
+          LRelease[LCount] := LVoice;
+          SetLength(LDeferredReleases, LCount + 1);
+          LDeferredReleases[LCount].Group := LVoice;
+          LDeferredReleases[LCount].ReleaseFrame := FAdmittedFrames + LReleaseDelay;
         end;
         for LTone := 0 to LToneCount - 1 do
         begin
@@ -382,7 +405,10 @@ begin
           end;
         end;
       end;
-      LResult := FSynth.TryScheduleBatch(LPrepared, LRelease, LId, AProgress);
+      if LHasDeferredRelease then
+        LResult := FSynth.TryScheduleBatchDeferred(LPrepared, LDeferredReleases, LId, AProgress)
+      else
+        LResult := FSynth.TryScheduleBatch(LPrepared, LRelease, LId, AProgress);
       if LResult <> srScheduled then
       begin
         raise EAudio.Create('Instrument frame exceeds its active voice or work budget');

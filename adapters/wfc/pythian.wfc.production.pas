@@ -711,12 +711,12 @@ var
 
   procedure SolveSectionLockedFeels;
   var
-    LSecLen, LSecCount, LSecIdx, X0, X1, LX, LSecTry: Integer;
+    LSecLen, LSecCount, LSecIdx, X0, X1, LX, LSecTry, LDistinctFeels, K: Integer;
     LSecGraph: TGraph;
     LSecRep: TGraphSolveReport;
-    LSecFeels, LSecAllowed, LNeighbors, LEastNeighbors: TGraphValues;
+    LSecFeels, LFallbackFeels, LSecAllowed, LNeighbors, LEastNeighbors: TGraphValues;
     F, Other: TProductionTempoFeelKind;
-    LUseTrans, LForbidSelf, LRelax, LSecSolved, LCompat: Boolean;
+    LUseTrans, LForbidAllSelf, LRelax, LSecSolved, LCompat, LNeedVariety, LHasFallback, LSeenF: Boolean;
     LScore, LP: Double;
     LArcK: TProductionArcKind;
     LTexK: TProductionTextureKind;
@@ -727,14 +727,45 @@ var
     else LSecLen := 1;
     LSecCount := (LBars + LSecLen - 1) div LSecLen;
     LSecSolved := False;
+    LHasFallback := False;
     LSecFeels := nil;
+    LFallbackFeels := nil;
+    LNeedVariety := LUseFeelCorpus and (ALearned.TempoSpreadRatio >= 0.035) and
+      (LSecCount >= 2) and (Length(LNonRitardFeels) >= 2);
 
     for LSecTry := 0 to 3 do
     begin
-      LUseTrans := (LSecTry = 0) and LUseFeelCorpus;
-      LForbidSelf := (LSecTry <= 1) and (LSecCount >= 2) and (Length(LNonRitardFeels) >= 2) and
-        ((LUseFeelCorpus and (ALearned.TempoSpreadRatio >= 0.035)) or (not LUseFeelCorpus));
       LRelax := (LSecTry >= 3);
+      if LSecTry = 0 then
+      begin
+        LUseTrans := LUseFeelCorpus;
+        LForbidAllSelf := False;
+      end
+      else if LSecTry = 1 then
+      begin
+        if LHasFallback then
+        begin
+          { Natural solve collapsed to 1 single feel despite corpus tempo spread >= 3.5%:
+            retry with self-transitions disallowed while keeping corpus transition grammar. }
+          LUseTrans := LUseFeelCorpus;
+          LForbidAllSelf := True;
+        end
+        else
+        begin
+          LUseTrans := False;
+          LForbidAllSelf := False;
+        end;
+      end
+      else if LSecTry = 2 then
+      begin
+        LUseTrans := False;
+        LForbidAllSelf := LNeedVariety;
+      end
+      else
+      begin
+        LUseTrans := False;
+        LForbidAllSelf := False;
+      end;
 
       LSecGraph := TGraph.Create;
       try
@@ -768,7 +799,7 @@ var
               if Other = pfkRitard then Continue;
               if not HasTex(LNonRitardFeels, CFeelTokens[Other]) then Continue;
               if IsWhiplashFeelPair(F, Other) then Continue;
-              if LForbidSelf and (Other = F) then Continue;
+              if (Other = F) and (LForbidAllSelf or (LUseFeelCorpus and (ALearned.FeelTrans[Ord(F), Ord(F)] < 0.25))) then Continue;
               if LUseTrans then
               begin
                 LP := ALearned.FeelTrans[Ord(F), Ord(Other)];
@@ -793,7 +824,7 @@ var
               if Other = pfkRitard then Continue;
               if not HasTex(LNonRitardFeels, CFeelTokens[Other]) then Continue;
               if IsWhiplashFeelPair(Other, F) then Continue;
-              if LForbidSelf and (Other = F) then Continue;
+              if (Other = F) and (LForbidAllSelf or (LUseFeelCorpus and (ALearned.FeelTrans[Ord(F), Ord(F)] < 0.25))) then Continue;
               if LUseTrans then
               begin
                 LP := ALearned.FeelTrans[Ord(Other), Ord(F)];
@@ -869,14 +900,39 @@ var
         if LSecGraph.TrySolve(LOpts, LSecRep) then
         begin
           SetLength(LSecFeels, LSecCount);
+          LDistinctFeels := 0;
           for LSecIdx := 0 to LSecCount - 1 do
+          begin
             LSecFeels[LSecIdx] := LSecGraph.PassGraph[0].Entry[LSecIdx, 0, 0].Value;
-          LSecSolved := True;
-          Break;
+            LSeenF := False;
+            for K := 0 to LSecIdx - 1 do
+              if LSecFeels[K] = LSecFeels[LSecIdx] then
+              begin
+                LSeenF := True;
+                Break;
+              end;
+            if not LSeenF then Inc(LDistinctFeels);
+          end;
+          if (not LNeedVariety) or (LDistinctFeels >= 2) or LRelax then
+          begin
+            LSecSolved := True;
+            Break;
+          end
+          else if not LHasFallback then
+          begin
+            LFallbackFeels := Copy(LSecFeels);
+            LHasFallback := True;
+          end;
         end;
       finally
         LSecGraph.Free;
       end;
+    end;
+
+    if (not LSecSolved) and LHasFallback then
+    begin
+      LSecFeels := LFallbackFeels;
+      LSecSolved := True;
     end;
 
     if LSecSolved then
@@ -1506,13 +1562,27 @@ begin
     end;
   end;
 
+  { Smooth isolated single-bar unpinned texture islands (e.g. a stray 1-bar
+    chime sandwiched between matching neighboring textures on the same macro arc). }
+  if LSolved and (LBars >= 3) then
+  begin
+    for X := 1 to LBars - 2 do
+    begin
+      if LPinTex[X] <> '' then Continue;
+      if (LPass1[X - 1] = LPass1[X + 1]) and (LPass1[X] <> LPass1[X - 1]) and
+         ((LPass0[X] = LPass0[X - 1]) or (LPass0[X] = LPass0[X + 1])) then
+        LPass1[X] := LPass1[X - 1];
+    end;
+  end;
+
   { Lock unpinned tempo feels into coherent 4-bar musical sections (eliminating
     drunk 1-bar tempo whiplash and mid-song ritards) while preserving exact pins. }
   if LSolved then
     SolveSectionLockedFeels;
 
   SetLength(Result.Bars, LBars);
-  FillChar(LSeenTex, SizeOf(LSeenTex), 0);
+  for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+    LSeenTex[LTexTmp] := False;
   LPrevArc := '';
   LPrevFeel := '';
   LPrevEndScale := 1.0;
@@ -1544,7 +1614,21 @@ begin
     PopulateBarParameters(Result.Bars[X], AProfile, LTempoGain, LMinScaleBound,
       LMaxScaleBound, LPrevEndScale, LPinFeel[X] <> '');
     LPrevEndScale := Result.Bars[X].TempoScaleEnd;
+  end;
 
+  { Smooth pre-boundary tempo transition ramps: keep bars 0..2 of a feel section
+    rock-solid in pocket, and glide the turnaround bar Bar[X-1] smoothly into a
+    differing unpinned feel section Bar[X] so beat 1 never hits an instant BPM cliff. }
+  for X := 1 to LBars - 1 do
+  begin
+    if (LPinFeel[X - 1] <> '') or (LPinFeel[X] <> '') then Continue;
+    if (Result.Bars[X - 1].Feel = pfkRitard) or (Result.Bars[X].Feel = pfkRitard) then Continue;
+    if Abs(Result.Bars[X].TempoScaleStart - Result.Bars[X - 1].TempoScaleEnd) > 0.004 then
+      Result.Bars[X - 1].TempoScaleEnd := Result.Bars[X].TempoScaleStart;
+  end;
+
+  for X := 0 to LBars - 1 do
+  begin
     LBarMinS := Min(Result.Bars[X].TempoScaleStart, Result.Bars[X].TempoScaleEnd);
     LBarMaxS := Max(Result.Bars[X].TempoScaleStart, Result.Bars[X].TempoScaleEnd);
     if X = 0 then

@@ -31,7 +31,13 @@ uses
   Math,
   fpjson,
   pythian.audio,
+  pythian.time,
+  pythian.envelope,
+  pythian.oscillator,
+  pythian.synth,
+  pythian.instrument,
   pythian.bus,
+  pythian.schedule,
   pythian.chord,
   pythian.music.stream,
   pythian.music.pattern,
@@ -367,10 +373,54 @@ begin
   end;
   Require(LFeelChanges <= 4,
     Format('Unpinned 16-bar plan must stay section-locked (<=4 feel shifts, got %d)', [LFeelChanges]));
-  Require(LMaxBarJump <= 0.125,
-    Format('Adjacent unpinned bars must not whiplash tempo (>12.5%% jump, got %.3f)', [LMaxBarJump]));
-  WriteLn(Format('3-Pass Plan: scale %.3f..%.3f | shifts=%d | maxJump=%.3f | feels: %s',
+  Require(LMaxBarJump <= 0.005,
+    Format('Adjacent unpinned bars must glide smoothly with <=0.005 boundary jump (got %.4f)', [LMaxBarJump]));
+  WriteLn(Format('3-Pass Plan: scale %.3f..%.3f | shifts=%d | maxJump=%.4f | feels: %s',
     [LPlan1.MinTempoScale, LPlan1.MaxTempoScale, LFeelChanges, LMaxBarJump, LPlan1.FeelSummary]));
+
+  { Steady-groove corpus (low tempo spread, strong self-transition) must NOT suffer forced every-4-bar whiplash }
+  LC2 := LC1;
+  LC2.TempoSpreadRatio := 0.01;
+  LC2.ObservedMinTempoRatio := 0.99;
+  LC2.ObservedMaxTempoRatio := 1.01;
+  for I := 0 to StyleFeelCount - 1 do
+    LC2.FeelWeights[I] := 0.0;
+  LC2.FeelWeights[SL_FEEL_STEADY] := 0.80;
+  LC2.FeelWeights[SL_FEEL_HALFTIME] := 0.20;
+  LC2.FeelTrans[SL_FEEL_STEADY, SL_FEEL_STEADY] := 0.85;
+  LC2.FeelTrans[SL_FEEL_STEADY, SL_FEEL_HALFTIME] := 0.15;
+  LC2.FeelTrans[SL_FEEL_HALFTIME, SL_FEEL_STEADY] := 0.30;
+  LC2.FeelTrans[SL_FEEL_HALFTIME, SL_FEEL_HALFTIME] := 0.70;
+  LPlan2 := SolveWfcProductionPlan(16, LProf, 4242, nil, LC2);
+  Require(LPlan2.Solved, 'Steady-groove corpus plan must solve cleanly');
+  LFeelChanges := 0;
+  for I := 1 to 15 do
+  begin
+    if LPlan2.Bars[I].Feel <> LPlan2.Bars[I - 1].Feel then Inc(LFeelChanges);
+    Require(Abs(LPlan2.Bars[I].TempoScaleStart - LPlan2.Bars[I - 1].TempoScaleEnd) <= 0.005,
+      'Steady corpus adjacent unpinned bars must remain <= 0.005');
+  end;
+  Require(LFeelChanges <= 2,
+    Format('Steady corpus must hold groove without artificial every-4-bar whiplash (got %d shifts)', [LFeelChanges]));
+  WriteLn(Format('Steady Corpus Plan: shifts=%d | feels: %s', [LFeelChanges, LPlan2.FeelSummary]));
+
+  { Isolated 1-bar unpinned texture blip check across rock seeds }
+  for I := 0 to 7 do
+  begin
+    LPlan2 := SolveWfcProductionPlan(16, LProf, Cardinal(5100 + I * 97), nil, LC1);
+    Require(LPlan2.Solved, 'Multi-seed rock plan must solve cleanly');
+    for LFeelChanges := 1 to 14 do
+    begin
+      if (LPlan2.Bars[LFeelChanges].Arc = LPlan2.Bars[LFeelChanges - 1].Arc) or
+         (LPlan2.Bars[LFeelChanges].Arc = LPlan2.Bars[LFeelChanges + 1].Arc) then
+        Require(not ((LPlan2.Bars[LFeelChanges - 1].Texture = LPlan2.Bars[LFeelChanges + 1].Texture) and
+                     (LPlan2.Bars[LFeelChanges].Texture <> LPlan2.Bars[LFeelChanges - 1].Texture)),
+          Format('Seed %d bar %d must not leave an unpinned 1-bar texture island', [5100 + I * 97, LFeelChanges]));
+    end;
+    for LFeelChanges := 1 to 15 do
+      Require(Abs(LPlan2.Bars[LFeelChanges].TempoScaleStart - LPlan2.Bars[LFeelChanges - 1].TempoScaleEnd) <= 0.005,
+        Format('Seed %d bar %d unpinned boundary jump must be <= 0.005', [5100 + I * 97, LFeelChanges]));
+  end;
 
   { Explicit operator feel pinning }
   SetLength(LPins, 4);
@@ -396,18 +446,22 @@ type
     TotalFrames: Int64;
     MinCellFrames: Int64;
     MaxCellFrames: Int64;
+    CellFrames: array of Int64;
     procedure Sink(const AChunk: TMusicDecisionChunk);
   end;
 
 procedure TDecisionCollector.Sink(const AChunk: TMusicDecisionChunk);
 var
-  I: Integer;
+  I, LIdx: Integer;
   LF: Int64;
 begin
   for I := 0 to High(AChunk.Cells) do
   begin
     LF := AChunk.Cells[I].FrameCount;
     Require(LF > 0, 'Every variable-tempo decision cell must have FrameCount > 0');
+    LIdx := Length(CellFrames);
+    SetLength(CellFrames, LIdx + 1);
+    CellFrames[LIdx] := LF;
     Inc(TotalCells);
     Inc(TotalFrames, LF);
     if (MinCellFrames = 0) or (LF < MinCellFrames) then MinCellFrames := LF;
@@ -458,6 +512,7 @@ begin
     LOpts.AcousticProfile.Grit01 := 0.65;
     LOpts.AcousticProfile.GuitarFuzz01 := 0.78;
     LOpts.AcousticProfile.DrumPresence01 := 0.72;
+    LOpts.AcousticProfile.SwingRatio01 := 0.28; // exercises swung 16th splits (FPendingSubMicro) + deferred releases
     LOpts.LearnedProduction := MakeTestLearnedCorpus(True);
     LOpts.ProductionPins := LPins;
 
@@ -504,9 +559,348 @@ begin
   end;
 end;
 
+procedure TestSmoothCosineGlideBarStartFramesAndAlignedEnding;
+var
+  LStarter: TInstrumentalStarter;
+  LGraph: TBusGraph;
+  LOpts: TInstrumentalStreamOptions;
+  LStream: TInstrumentalMusicStream;
+  LCol: TDecisionCollector;
+  LPlan: TProductionPlan;
+  LBarStarts: TInt64Array;
+  LBlock: TAudioSamples;
+  LTaps: TBusSampleBlocks;
+  LCum: Int64;
+  LBar, LStep, LIdx, LRampBarsChecked, LTempoUs: Integer;
+  LFrac, LScale: Double;
+  LSimClock: TIncrementalTempoClock;
+  LExpectedFrames: Int64;
+  LDecel: Boolean;
+begin
+  LStarter := MakeStarter;
+  LGraph := MakeGraph(8000);
+  LCol := TDecisionCollector.Create;
+  LStream := nil;
+  try
+    { Choose MusicFrames slightly past 16.05 nominal bars (256400 frames at 8 kHz, 120 BPM):
+      nominal cells = 129 (17 bars), slower half-time/pullback feels cause actual played
+      bars to be < 17 AND leave a small trailing remainder that must be absorbed without
+      a tiny (<45%) chopped final cell, while aligning final-bar feel_ritard cleanly! }
+    LOpts := DefaultInstrumentalStreamOptions(256400);
+    LOpts.TempoMicroseconds := 500000;
+    LOpts.StepTicks := 240;
+    LOpts.TicksPerQuarter := 480;
+    LOpts.TailFrames := 400;
+    LOpts.SegmentCells := 16;
+    LOpts.Seed := 4242;
+    LOpts.EnableProductionGraph := True;
+    LOpts.AcousticProfile := DefaultAcousticProfile;
+    LOpts.AcousticProfile.Valid := True;
+    LOpts.AcousticProfile.TimbreFamily := atfRockGuitar;
+    LOpts.AcousticProfile.Grit01 := 0.65;
+    LOpts.AcousticProfile.GuitarFuzz01 := 0.78;
+    LOpts.AcousticProfile.DrumPresence01 := 0.72;
+    LOpts.AcousticProfile.SwingRatio01 := 0.28; // exercises swung 16th splits (FPendingSubMicro) + deferred releases
+    LOpts.LearnedProduction := MakeTestLearnedCorpus(True);
+
+    LStream := TInstrumentalMusicStream.Create(LStarter.Config, LStarter.CopyRoles,
+      LStarter.CopyPercussion(8000), LGraph, LOpts, LStarter.ContextModel, LCol.Sink);
+    LPlan := LStream.CopyProductionPlan;
+    LBarStarts := LStream.CopyBarStartFrames;
+
+    while LStream.ReadOutputs(2048, [6], LBlock, LTaps) do ;
+
+    Require(LStream.State = issCompleted, 'Aligned variable-tempo stream must complete cleanly');
+    Require(LCol.TotalFrames = LOpts.MusicFrames, 'Aligned stream frames must equal MusicFrames exactly');
+    Require(LCol.TotalCells = LStream.TotalCells, 'Aligned stream cells must equal TotalCells');
+    Require(LPlan.BarCount = Integer((LStream.TotalCells + 7) div 8),
+      Format('Aligned BarCount (%d) must match actual played bar count (%d)',
+        [LPlan.BarCount, Integer((LStream.TotalCells + 7) div 8)]));
+    Require(LPlan.Bars[High(LPlan.Bars)].Feel = pfkRitard,
+      'Aligned final played bar must reach feel_ritard');
+    Require(LCol.CellFrames[High(LCol.CellFrames)] >= 900,
+      Format('Final cell must not be a tiny (<45%%) chopped fragment (got %d frames)',
+        [LCol.CellFrames[High(LCol.CellFrames)]]));
+
+    { Verify CopyBarStartFrames matches actual cumulative cell frame sum to the single sample frame }
+    Require(Length(LBarStarts) = LPlan.BarCount,
+      Format('CopyBarStartFrames length (%d) must equal BarCount (%d)',
+        [Length(LBarStarts), LPlan.BarCount]));
+    Require(LBarStarts[0] = 0, 'Bar 0 must start at frame 0');
+    LCum := 0;
+    for LIdx := 0 to High(LCol.CellFrames) do
+    begin
+      if (LIdx mod 8) = 0 then
+      begin
+        LBar := LIdx div 8;
+        if LBar < Length(LBarStarts) then
+          Require(LBarStarts[LBar] = LCum,
+            Format('CopyBarStartFrames[%d]=%d must equal cumulative cell frame sum %d',
+              [LBar, LBarStarts[LBar], LCum]));
+      end;
+      Inc(LCum, LCol.CellFrames[LIdx]);
+    end;
+
+    { Verify smooth cosine S-curve glide across step 0..7 toward next bar downbeat }
+    LRampBarsChecked := 0;
+    LSimClock := TIncrementalTempoClock.Create(LOpts.TicksPerQuarter, 8000);
+    try
+      for LBar := 0 to High(LPlan.Bars) do
+      begin
+        for LStep := 0 to 7 do
+        begin
+          LIdx := LBar * 8 + LStep;
+          if LIdx >= High(LCol.CellFrames) then Break; // skip final remainder-adjusted cell
+          if LPlan.Bars[LBar].TempoScaleStart = LPlan.Bars[LBar].TempoScaleEnd then
+            LScale := LPlan.Bars[LBar].TempoScaleStart
+          else
+          begin
+            LFrac := Double(LStep) / 8.0;
+            LFrac := 0.5 - 0.5 * Cos(Pi * LFrac);
+            LScale := LPlan.Bars[LBar].TempoScaleStart +
+              (LPlan.Bars[LBar].TempoScaleEnd - LPlan.Bars[LBar].TempoScaleStart) * LFrac;
+          end;
+          LTempoUs := Max(1000, Round(Double(LOpts.TempoMicroseconds) / LScale));
+          LExpectedFrames := LSimClock.Advance(LOpts.StepTicks, LTempoUs);
+          Require(LCol.CellFrames[LIdx] = LExpectedFrames,
+            Format('Bar %d step %d cell frames (%d) must match cosine S-curve clock (%d)',
+              [LBar, LStep, LCol.CellFrames[LIdx], LExpectedFrames]));
+        end;
+
+        if Abs(LPlan.Bars[LBar].TempoScaleEnd - LPlan.Bars[LBar].TempoScaleStart) >= 0.02 then
+        begin
+          if (LBar * 8 + 7) < High(LCol.CellFrames) then
+          begin
+            LDecel := LPlan.Bars[LBar].TempoScaleEnd < LPlan.Bars[LBar].TempoScaleStart;
+            for LStep := 1 to 7 do
+            begin
+              if LDecel then
+                Require(LCol.CellFrames[LBar * 8 + LStep] >= LCol.CellFrames[LBar * 8 + LStep - 1] - 1,
+                  Format('Decelerating cosine ramp bar %d step %d must increase monotonically', [LBar, LStep]))
+              else
+                Require(LCol.CellFrames[LBar * 8 + LStep] <= LCol.CellFrames[LBar * 8 + LStep - 1] + 1,
+                  Format('Accelerating cosine ramp bar %d step %d must decrease monotonically', [LBar, LStep]));
+            end;
+            if (LBar + 1 < LPlan.BarCount) and ((LBar + 1) * 8 < High(LCol.CellFrames)) then
+            begin
+              if LDecel then
+                Require((LCol.CellFrames[LBar * 8 + 7] > LCol.CellFrames[LBar * 8]) and
+                        (LCol.CellFrames[LBar * 8 + 7] <= LCol.CellFrames[(LBar + 1) * 8]),
+                  Format('Bar %d step 7 must approach next downbeat monotonically without overshoot', [LBar]))
+              else
+                Require((LCol.CellFrames[LBar * 8 + 7] < LCol.CellFrames[LBar * 8]) and
+                        (LCol.CellFrames[LBar * 8 + 7] >= LCol.CellFrames[(LBar + 1) * 8]),
+                  Format('Bar %d step 7 must approach next downbeat monotonically without overshoot', [LBar]));
+            end;
+            Inc(LRampBarsChecked);
+          end;
+        end;
+      end;
+    finally
+      LSimClock.Free;
+    end;
+    Require(LRampBarsChecked >= 1, 'Expected at least 1 ramping transition bar to verify cosine S-curve');
+    WriteLn(Format('Cosine S-Curve + BarStartFrames + Aligned Ending OK: bars=%d, cells=%d, rampBars=%d, lastCell=%d frames',
+      [LPlan.BarCount, LStream.TotalCells, LRampBarsChecked, LCol.CellFrames[High(LCol.CellFrames)]]));
+  finally
+    LStream.Free;
+    LCol.Free;
+    LGraph.Free;
+    LStarter.Free;
+  end;
+end;
+
+procedure TestDeferredReleaseSwungMicroTiming;
+const
+  CSr = 8000;
+  CCellFrames = 800; // 100 ms per cell
+  CSwingDelay = 160; // 20 ms swing delay
+var
+  LZone: TInstrumentZone;
+  LInst: TInstrument;
+  LGraphA, LGraphB, LGraphSwing, LGraphRest, LGraphErr: TBusGraph;
+  LBusCfg: array[0..0] of TBusSettings;
+  LBindings: TInstrumentStreamBindings;
+  LOpts: TInstrumentStreamOptions;
+  LStreamA, LStreamB, LStreamSwing, LStreamRest: TInstrumentMusicStream;
+  LSynth: TScheduledSynth;
+  LFrame0, LFrame1, LFrameRest: TChordFrame;
+  LMicroZero, LMicroSwing: TMusicMicroTimings;
+  LOutA, LOutB, LOutSwing, LOutRest: TAudioSamples;
+  LBadRel: TScheduledGroupReleases;
+  LFirstId: Int64;
+  LRejected: Boolean;
+  I, LPos: Integer;
+  LSustainSumSq, LPreSwingSumSq, LRestSumSq, LSustainRms, LPreSwingRms, LRestRms: Double;
+
+  function RenderAll(const AStream: TInstrumentMusicStream; const AFrame1: TChordFrame;
+    const AMicro1: TMusicMicroTimings): TAudioSamples;
+  var
+    LStepIdx, LWrite, K: Integer;
+    LChunk: TAudioSamples;
+  begin
+    Result := nil;
+    SetLength(Result, AStream.FrameCount * 2);
+    LWrite := 0;
+    LStepIdx := 0;
+    while True do
+    begin
+      if AStream.NeedsInput then
+      begin
+        if LStepIdx = 0 then
+          AStream.AdmitFrame(LFrame0, CCellFrames)
+        else
+          AStream.AdmitFrame(AFrame1, CCellFrames, nil, nil, nil, AMicro1);
+        Inc(LStepIdx);
+      end;
+      if not AStream.ReadSamples(512, LChunk) then Break;
+      for K := 0 to High(LChunk) do
+      begin
+        Result[LWrite] := LChunk[K];
+        Inc(LWrite);
+      end;
+    end;
+    Require(LWrite = Length(Result), 'Rendered stream must produce exact sample count');
+  end;
+
+begin
+  LZone := Default(TInstrumentZone);
+  LZone.MinimumKey := 0;
+  LZone.MaximumKey := 127;
+  LZone.MinimumVelocity := 1;
+  LZone.MaximumVelocity := 127;
+  LZone.Voice := DefaultSynthVoice;
+  LZone.Voice.Shape := wsSine;
+  LZone.Voice.Gain := 0.5;
+  LZone.Voice.CutoffHz := 3500.0;
+  LZone.Voice.Envelope.AttackSeconds := 0.0;
+  LZone.Voice.Envelope.DecaySeconds := 0.0;
+  LZone.Voice.Envelope.SustainLevel := 1.0;
+  { Fast 2 ms (16-frame) release: immediate release at frame 800 would decay to
+    total silence by frame 816, leaving 144 frames of dead air before frame 960! }
+  LZone.Voice.Envelope.ReleaseSeconds := 0.002;
+  LInst := TInstrument.Create([LZone]);
+
+  LBusCfg[0] := DefaultBusSettings;
+  LBusCfg[0].Gain := 1.0;
+  LGraphA := TBusGraph.Create(CSr, LBusCfg);
+  LGraphB := TBusGraph.Create(CSr, LBusCfg);
+  LGraphSwing := TBusGraph.Create(CSr, LBusCfg);
+  LGraphRest := TBusGraph.Create(CSr, LBusCfg);
+  LGraphErr := TBusGraph.Create(CSr, LBusCfg);
+  LStreamA := nil;
+  LStreamB := nil;
+  LStreamSwing := nil;
+  LStreamRest := nil;
+  LSynth := nil;
+  try
+    SetLength(LBindings, 1);
+    LBindings[0].Instrument := LInst;
+    LBindings[0].Bus := 0;
+    LBindings[0].MaximumTones := 4;
+    LBindings[0].GateFrames := 0; // sustained voice
+
+    LOpts := DefaultInstrumentStreamOptions(CCellFrames * 2);
+    LOpts.TailFrames := 64;
+    LOpts.Seed := 12345;
+
+    SetLength(LFrame0, 1);
+    LFrame0[0].Action := caAttack;
+    SetLength(LFrame0[0].Tones, 1);
+    LFrame0[0].Tones[0].Pitch := 60;
+    LFrame0[0].Tones[0].Velocity := 110;
+
+    SetLength(LFrame1, 1);
+    LFrame1[0].Action := caAttack;
+    SetLength(LFrame1[0].Tones, 1);
+    LFrame1[0].Tones[0].Pitch := 67;
+    LFrame1[0].Tones[0].Velocity := 110;
+
+    SetLength(LFrameRest, 1);
+    LFrameRest[0].Action := caRest;
+    LFrameRest[0].Tones := nil;
+
+    SetLength(LMicroZero, 1);
+    LMicroZero[0].DelayFrames := 0;
+    LMicroZero[0].StrumStepFrames := 0;
+
+    SetLength(LMicroSwing, 1);
+    LMicroSwing[0].DelayFrames := CSwingDelay;
+    LMicroSwing[0].StrumStepFrames := 0;
+
+    { 1. Bit-exact parity when DelayFrames = 0 vs nil micro-timings }
+    LStreamA := TInstrumentMusicStream.Create(LBindings, LGraphA, LOpts);
+    LStreamB := TInstrumentMusicStream.Create(LBindings, LGraphB, LOpts);
+    LOutA := RenderAll(LStreamA, LFrame1, nil);
+    LOutB := RenderAll(LStreamB, LFrame1, LMicroZero);
+    Require(Length(LOutA) = Length(LOutB), 'Zero-delay stream lengths must match');
+    for I := 0 to High(LOutA) do
+      Require(LOutA[I] = LOutB[I], 'DelayFrames = 0 must remain bit-identical to nil micro-timings');
+
+    { 2. Zero silence gap during swung pre-attack window (frames 840..955) }
+    LStreamSwing := TInstrumentMusicStream.Create(LBindings, LGraphSwing, LOpts);
+    LOutSwing := RenderAll(LStreamSwing, LFrame1, LMicroSwing);
+
+    LSustainSumSq := 0.0;
+    for LPos := 400 to 780 do
+      LSustainSumSq := LSustainSumSq + Sqr(Double(LOutSwing[LPos * 2]));
+    LSustainRms := Sqrt(LSustainSumSq / 381.0);
+
+    LPreSwingSumSq := 0.0;
+    for LPos := 840 to 955 do
+      LPreSwingSumSq := LPreSwingSumSq + Sqr(Double(LOutSwing[LPos * 2]));
+    LPreSwingRms := Sqrt(LPreSwingSumSq / 116.0);
+
+    Require(LSustainRms > 0.10, 'Baseline sustained note must have strong RMS');
+    Require(LPreSwingRms > LSustainRms * 0.85,
+      Format('Swung pre-attack window (840..955) must sustain cleanly without silence gap (sustain=%.4f, preSwing=%.4f)',
+        [LSustainRms, LPreSwingRms]));
+
+    { 3. Explicit caRest still releases immediately at frame 800 }
+    LStreamRest := TInstrumentMusicStream.Create(LBindings, LGraphRest, LOpts);
+    LOutRest := RenderAll(LStreamRest, LFrameRest, LMicroSwing);
+    LRestSumSq := 0.0;
+    for LPos := 840 to 955 do
+      LRestSumSq := LRestSumSq + Sqr(Double(LOutRest[LPos * 2]));
+    LRestRms := Sqrt(LRestSumSq / 116.0);
+    Require(LRestRms < 0.001,
+      Format('caRest must still release immediately at cell start (restWindowRms=%.6f)', [LRestRms]));
+
+    { 4. TScheduledSynth.TryScheduleBatchDeferred rejects past ReleaseFrame cleanly without poisoning }
+    LSynth := TScheduledSynth.Create(LGraphErr, 16, 100000, 100);
+    SetLength(LBadRel, 1);
+    LBadRel[0].Group := 0;
+    LBadRel[0].ReleaseFrame := 50; // < NextFrame (100)
+    LRejected := False;
+    try
+      LSynth.TryScheduleBatchDeferred(nil, LBadRel, LFirstId);
+    except
+      on EAudio do LRejected := True;
+    end;
+    Require(LRejected and (not LSynth.Failed),
+      'TryScheduleBatchDeferred must reject ReleaseFrame < NextFrame without poisoning scheduler');
+    WriteLn(Format('Deferred Release Swung Micro-Timing OK: sustainRMS=%.4f, preSwingRMS=%.4f, restRMS=%.6f (Delay=0 bit-exact)',
+      [LSustainRms, LPreSwingRms, LRestRms]));
+  finally
+    LSynth.Free;
+    LStreamA.Free;
+    LStreamB.Free;
+    LStreamSwing.Free;
+    LStreamRest.Free;
+    LGraphA.Free;
+    LGraphB.Free;
+    LGraphSwing.Free;
+    LGraphRest.Free;
+    LGraphErr.Free;
+    LInst.Free;
+  end;
+end;
+
 begin
   TestBarTempoMeasurement;
   TestLearnerJsonBlendAnd3PassPlan;
   TestVariableTempoStreamAndReplay;
+  TestSmoothCosineGlideBarStartFramesAndAlignedEnding;
+  TestDeferredReleaseSwungMicroTiming;
   WriteLn('PASS: pythian.tests.v16.tempo.feel');
 end.

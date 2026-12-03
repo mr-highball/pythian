@@ -46,6 +46,11 @@ type
     Group: Integer;
   end;
   TScheduledTones = array of TScheduledTone;
+  TScheduledGroupRelease = record
+    Group: Integer;
+    ReleaseFrame: Int64;
+  end;
+  TScheduledGroupReleases = array of TScheduledGroupRelease;
 
   { Owns admitted voices; borrows graph and factories. NextFrame is the next
     unrendered absolute frame. Pending starts >= NextFrame are cancellable.
@@ -56,6 +61,8 @@ type
       TSlot = record
         Id: Int64;
         StartFrame: Int64;
+        ReleaseFrame: Int64;
+        HasReleaseFrame: Boolean;
         Bus: Integer;
         Group: Integer;
         Cost: Integer;
@@ -96,6 +103,14 @@ type
     function TryScheduleBatch(const ATones: TScheduledTones;
       const AReleaseGroups: array of Integer; out AFirstId: Int64;
       const AProgress: TWorkProgressCallback = nil): TScheduleResult;
+    { Like TryScheduleBatch, but each group release may occur at an explicit
+      ReleaseFrame >= NextFrame (e.g. aligned to a swung or delayed attack).
+      Existing voices in Group with StartFrame >= ReleaseFrame are dropped;
+      existing voices with StartFrame < ReleaseFrame sustain until ReleaseFrame
+      and release cleanly right at ReleaseFrame before rendering that frame. }
+    function TryScheduleBatchDeferred(const ATones: TScheduledTones;
+      const AReleases: TScheduledGroupReleases; out AFirstId: Int64;
+      const AProgress: TWorkProgressCallback = nil): TScheduleResult;
     function CancelFuture(const AGroup: Integer; const AFromFrame: Int64): Integer;
     { Big Boss: build a complete future replacement before publishing. Failed
       admission, source construction or the optional borrowed work callback
@@ -135,6 +150,7 @@ implementation
 
 uses
   Math,
+  pythian.time,
   pythian.dynamics,
   pythian.effects,
   pythian.ieee754;
@@ -184,6 +200,8 @@ var
 begin
   LVoice := FSlots[AIndex].Voice;
   FSlots[AIndex].Voice := nil;
+  FSlots[AIndex].HasReleaseFrame := False;
+  FSlots[AIndex].ReleaseFrame := 0;
   Dec(FReservedWork, FSlots[AIndex].Cost);
   LVoice.Free;
 end;
@@ -243,6 +261,23 @@ function TScheduledSynth.TryScheduleBatch(const ATones: TScheduledTones;
   const AReleaseGroups: array of Integer; out AFirstId: Int64;
   const AProgress: TWorkProgressCallback): TScheduleResult;
 var
+  LReleases: TScheduledGroupReleases;
+  LIndex: Integer;
+begin
+  RequireReady;
+  SetLength(LReleases, Length(AReleaseGroups));
+  for LIndex := 0 to High(AReleaseGroups) do
+  begin
+    LReleases[LIndex].Group := AReleaseGroups[LIndex];
+    LReleases[LIndex].ReleaseFrame := FNextFrame;
+  end;
+  Result := TryScheduleBatchDeferred(ATones, LReleases, AFirstId, AProgress);
+end;
+
+function TScheduledSynth.TryScheduleBatchDeferred(const ATones: TScheduledTones;
+  const AReleases: TScheduledGroupReleases; out AFirstId: Int64;
+  const AProgress: TWorkProgressCallback): TScheduleResult;
+var
   LVoices: array of TPlayingTone;
   LCosts: array of Integer;
   LIndex: Integer;
@@ -254,6 +289,14 @@ var
   LPublishing: Boolean;
 begin
   RequireReady;
+  for LGroupIndex := 0 to High(AReleases) do
+  begin
+    RequireExactTimingCounter(AReleases[LGroupIndex].ReleaseFrame, 'Scheduled release frame');
+    if AReleases[LGroupIndex].ReleaseFrame < FNextFrame then
+    begin
+      raise EAudio.Create('Scheduled release is outside the unrendered timeline');
+    end;
+  end;
   if Length(ATones) > Length(FSlots) then
   begin
     Exit(srVoiceLimit);
@@ -269,9 +312,14 @@ begin
         LRetired := False;
         if FSlots[LIndex].StartFrame >= FNextFrame then
         begin
-          for LGroupIndex := 0 to High(AReleaseGroups) do
+          for LGroupIndex := 0 to High(AReleases) do
           begin
-            LRetired := LRetired or (FSlots[LIndex].Group = AReleaseGroups[LGroupIndex]);
+            if (FSlots[LIndex].Group = AReleases[LGroupIndex].Group) and
+              (FSlots[LIndex].StartFrame >= AReleases[LGroupIndex].ReleaseFrame) then
+            begin
+              LRetired := True;
+              Break;
+            end;
           end;
         end;
         if not LRetired then
@@ -317,15 +365,41 @@ begin
       end;
       ReportWork(AProgress, 'schedule_batch_ready', wuItems, Length(ATones), Length(ATones));
       LPublishing := True;
-      for LGroupIndex := 0 to High(AReleaseGroups) do
+      for LGroupIndex := 0 to High(AReleases) do
       begin
-        StopSelectedInside(AReleaseGroups[LGroupIndex], 0, False);
+        if AReleases[LGroupIndex].ReleaseFrame <= FNextFrame then
+        begin
+          StopSelectedInside(AReleases[LGroupIndex].Group, 0, False);
+        end
+        else
+        begin
+          for LIndex := 0 to FCount - 1 do
+          begin
+            if (FSlots[LIndex].Voice <> nil) and
+              (FSlots[LIndex].Group = AReleases[LGroupIndex].Group) then
+            begin
+              if FSlots[LIndex].StartFrame >= AReleases[LGroupIndex].ReleaseFrame then
+              begin
+                Drop(LIndex);
+              end
+              else if (not FSlots[LIndex].HasReleaseFrame) or
+                (AReleases[LGroupIndex].ReleaseFrame < FSlots[LIndex].ReleaseFrame) then
+              begin
+                FSlots[LIndex].HasReleaseFrame := True;
+                FSlots[LIndex].ReleaseFrame := AReleases[LGroupIndex].ReleaseFrame;
+              end;
+            end;
+          end;
+          Compact;
+        end;
       end;
       for LIndex := 0 to High(ATones) do
       begin
         Inc(FLastId);
         FSlots[FCount].Id := FLastId;
         FSlots[FCount].StartFrame := ATones[LIndex].Tone.StartFrame;
+        FSlots[FCount].ReleaseFrame := 0;
+        FSlots[FCount].HasReleaseFrame := False;
         FSlots[FCount].Bus := ATones[LIndex].Bus;
         FSlots[FCount].Group := ATones[LIndex].Group;
         FSlots[FCount].Cost := LCosts[LIndex];
@@ -478,6 +552,8 @@ begin
     begin
       LCandidate[LCount].Id := FLastId + LIndex + 1;
       LCandidate[LCount].StartFrame := ATones[LIndex].StartFrame;
+      LCandidate[LCount].ReleaseFrame := 0;
+      LCandidate[LCount].HasReleaseFrame := False;
       LCandidate[LCount].Bus := ABus;
       LCandidate[LCount].Group := AGroup;
       LCandidate[LCount].Cost := LCosts[LIndex];
@@ -558,6 +634,8 @@ begin
           end
           else
           begin
+            FSlots[LIndex].HasReleaseFrame := False;
+            FSlots[LIndex].ReleaseFrame := 0;
             FSlots[LIndex].Voice.Release;
           end;
           Inc(Result);
@@ -613,6 +691,12 @@ begin
       begin
         if FSlots[LIndex].StartFrame <= FNextFrame then
         begin
+          if FSlots[LIndex].HasReleaseFrame and (FSlots[LIndex].ReleaseFrame <= FNextFrame) then
+          begin
+            FSlots[LIndex].HasReleaseFrame := False;
+            FSlots[LIndex].ReleaseFrame := 0;
+            FSlots[LIndex].Voice.Release;
+          end;
           FSlots[LIndex].Voice.ReadFrame(LLeft, LRight);
           CheckSample(LLeft);
           CheckSample(LRight);

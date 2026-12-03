@@ -50,6 +50,7 @@ type
   TInstrumentalDomainProvider = function(const AFirstCell: Int64;
     const ACellCount: Integer): TVoiceMasks of object;
   TInstrumentalTokenStreams = array of TWfcModelTokens;
+  TInt64Array = array of Int64;
   TInstrumentalContextBinding = (icbDrivenRole, icbAllRoles, icbChordRhythm);
   TInstrumentalAnchorTokenMeta = record
     Token: String;
@@ -212,12 +213,17 @@ type
     FPendingSubFrame: TChordFrame;
     FPendingSubFrames: Int64;
     FPendingSubExpr: TMusicalExpressions;
+    FPendingSubMicro: TMusicMicroTimings;
     FAllowVariableTempo: Boolean;
+    FSimulatingTempo: Boolean;
+    FBarStartFrames: TInt64Array;
     FBusy: Boolean;
     FFailed: Boolean;
     function SectionDensityOffsetAt(const ACell: Int64): Integer;
     function SectionEnergyOffsetAt(const ACell: Int64): Integer;
     function TempoMicrosecondsAtCell(const AAbsCell: Int64): Integer;
+    procedure RebuildProductionPlanSummaries;
+    procedure ComputeChapterBarStartFrames(const ASampleRate: Integer; const ABaseFrame: Int64);
     procedure EnsureMacroGraphsForBar(const AGlobalBar: Int64);
     procedure BuildMotifTemplates;
     procedure SanitizePerformedFrame(var AFrame: TChordFrame);
@@ -288,6 +294,9 @@ type
     function CopyLastDecisions: TMusicDecisionChunk;
     function CopyProductionPlan: TProductionPlan;
     function CopyPhrasePlan: TPhrasePlan;
+    { Returns the exact cumulative sample frame of each bar's downbeat under
+      the actual variable-tempo clock for the active plan/chapter. }
+    function CopyBarStartFrames: TInt64Array;
     property Position: Int64 read GetPosition;
     property FrameCount: Int64 read GetFrameCount;
     property State: TInstrumentStreamState read GetState;
@@ -574,7 +583,10 @@ var
   LPolicyModels: TInstrumentalPolicyModels;
   LPhraseOpts: TPhraseGraphOptions;
   LSimClock: TIncrementalTempoClock;
-  LSimFrames, LSimCells: Int64;
+  LSimFrames, LPrevFrames, LStepFrames, LPrevStepFrames, LRemFrames, LSimCells: Int64;
+  LSimPass, LPlayedLastBar, LPlayedBars: Integer;
+  LOrigHadFinalRitard, LLastBarFeelPinned: Boolean;
+  LOrigRitDelta: Double;
 begin
   inherited Create;
   FOwnedHarmony := APrebuiltHarmony;
@@ -706,6 +718,9 @@ begin
   FBarAnchorMajor := False;
   FLastChordPitches := nil;
   FHasPendingSubStep := False;
+  FPendingSubMicro := nil;
+  FBarStartFrames := nil;
+  FSimulatingTempo := False;
   FProductionPlan := Default(TProductionPlan);
   FPhrasePlan := Default(TPhrasePlan);
   FHasLearnedKick := False;
@@ -747,23 +762,82 @@ begin
          (FProdTotalBars <= FProdChapterLen) then
       begin
         { Simulate the exact variable-tempo clock across the solved bar plan so
-          FTotalCells matches MusicFrames to the single sample frame with zero drift. }
+          FTotalCells matches MusicFrames to the single sample frame with zero drift.
+          Also align the solved bar count & final-bar feel_ritard onto the actual
+          played last bar and absorb any tiny (<45%) chopped final fragment cell. }
+        LOrigHadFinalRitard := (Length(FProductionPlan.Bars) > 0) and
+          (FProductionPlan.Bars[High(FProductionPlan.Bars)].Feel = pfkRitard);
+        LOrigRitDelta := 0.045;
+        if LOrigHadFinalRitard then
+          LOrigRitDelta := Max(0.045,
+            FProductionPlan.Bars[High(FProductionPlan.Bars)].TempoScaleStart -
+            FProductionPlan.Bars[High(FProductionPlan.Bars)].TempoScaleEnd);
+        FSimulatingTempo := True;
         LSimClock := TIncrementalTempoClock.Create(AOptions.TicksPerQuarter, AGraph.SampleRate);
         try
-          LSimFrames := 0;
-          LSimCells := 0;
-          while LSimFrames < AOptions.MusicFrames do
+          for LSimPass := 0 to 1 do
           begin
-            Inc(LSimFrames, LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LSimCells)));
-            Inc(LSimCells);
+            LSimClock.Reset;
+            LSimFrames := 0;
+            LPrevFrames := 0;
+            LStepFrames := 0;
+            LPrevStepFrames := 0;
+            LSimCells := 0;
+            while LSimFrames < AOptions.MusicFrames do
+            begin
+              LPrevFrames := LSimFrames;
+              LPrevStepFrames := LStepFrames;
+              LStepFrames := LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LSimCells));
+              Inc(LSimFrames, LStepFrames);
+              Inc(LSimCells);
+            end;
+            if (LSimCells > 1) and (LStepFrames > 0) and (LPrevStepFrames > 0) then
+            begin
+              LRemFrames := AOptions.MusicFrames - LPrevFrames;
+              if (LRemFrames > 0) and (LRemFrames < (LStepFrames * 45) div 100) and
+                 (LRemFrames < LPrevStepFrames) then
+                Dec(LSimCells);
+            end;
+            FTotalCells := Max(Int64(1), LSimCells);
+            LPlayedLastBar := Max(0, Integer((FTotalCells - 1) div 8));
+            LPlayedBars := LPlayedLastBar + 1;
+            if (LSimPass = 0) and (LPlayedBars < FProductionPlan.BarCount) then
+            begin
+              LLastBarFeelPinned := False;
+              for LIndex := 0 to High(FOptions.ProductionPins) do
+                if (FOptions.ProductionPins[LIndex].BarIndex = LPlayedLastBar) and
+                   (FOptions.ProductionPins[LIndex].FeelToken <> '') then
+                begin
+                  LLastBarFeelPinned := True;
+                  Break;
+                end;
+              SetLength(FProductionPlan.Bars, LPlayedBars);
+              FProductionPlan.BarCount := LPlayedBars;
+              if LOrigHadFinalRitard and (LPlayedLastBar >= 1) and
+                 (not LLastBarFeelPinned) and
+                 (FProductionPlan.Bars[LPlayedLastBar].Feel <> pfkRitard) then
+              begin
+                FProductionPlan.Bars[LPlayedLastBar].Feel := pfkRitard;
+                FProductionPlan.Bars[LPlayedLastBar].FeelToken := ProductionFeelToken(pfkRitard);
+                FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart :=
+                  FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd;
+                FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd :=
+                  Max(0.84, FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart - LOrigRitDelta);
+              end;
+              RebuildProductionPlanSummaries;
+              LProvider := FProductionPlan.BarCount;
+              Continue;
+            end;
+            Break;
           end;
-          FTotalCells := Max(Int64(1), LSimCells);
           FProdTotalBars := Max(Int64(1), (FTotalCells + 7) div 8);
           LTicks := Integer(Min(Int64(High(Integer)), FTotalCells * Int64(AOptions.StepTicks)));
         finally
           LSimClock.Free;
+          FSimulatingTempo := False;
         end;
       end;
+      ComputeChapterBarStartFrames(AGraph.SampleRate, 0);
       LPhraseOpts := DefaultPhraseGraphOptions(LProvider, FOptions.Seed, FOptions.AcousticProfile, FProductionPlan);
       LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
       LPhraseOpts.Pins := FOptions.PhrasePins;
@@ -1000,9 +1074,109 @@ begin
   FProdChapterIndex := LChapterIdx;
 end;
 
+procedure TInstrumentalMusicStream.RebuildProductionPlanSummaries;
+var
+  X: Integer;
+  LTex: TProductionTextureKind;
+  LSeenTex: array[TProductionTextureKind] of Boolean;
+  LPrevArc, LPrevFeel: String;
+  LBarMinS, LBarMaxS: Double;
+begin
+  if Length(FProductionPlan.Bars) = 0 then Exit;
+  FProductionPlan.BarCount := Length(FProductionPlan.Bars);
+  FProductionPlan.GraphShape := Format('%dx1 (%d-pass WFC: macro_arc -> texture -> tempo_feel)',
+    [FProductionPlan.BarCount, WfcProductionPassCount]);
+  for LTex := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+    LSeenTex[LTex] := False;
+  LPrevArc := '';
+  LPrevFeel := '';
+  FProductionPlan.ArcSummary := '';
+  FProductionPlan.TextureSummary := '';
+  FProductionPlan.FeelSummary := '';
+  FProductionPlan.MinTempoScale := 1.0;
+  FProductionPlan.MaxTempoScale := 1.0;
+  for X := 0 to High(FProductionPlan.Bars) do
+  begin
+    LBarMinS := Min(FProductionPlan.Bars[X].TempoScaleStart, FProductionPlan.Bars[X].TempoScaleEnd);
+    LBarMaxS := Max(FProductionPlan.Bars[X].TempoScaleStart, FProductionPlan.Bars[X].TempoScaleEnd);
+    if X = 0 then
+    begin
+      FProductionPlan.MinTempoScale := LBarMinS;
+      FProductionPlan.MaxTempoScale := LBarMaxS;
+    end
+    else
+    begin
+      if LBarMinS < FProductionPlan.MinTempoScale then FProductionPlan.MinTempoScale := LBarMinS;
+      if LBarMaxS > FProductionPlan.MaxTempoScale then FProductionPlan.MaxTempoScale := LBarMaxS;
+    end;
+    if FProductionPlan.Bars[X].ArcToken <> LPrevArc then
+    begin
+      if FProductionPlan.ArcSummary <> '' then FProductionPlan.ArcSummary := FProductionPlan.ArcSummary + ' -> ';
+      FProductionPlan.ArcSummary := FProductionPlan.ArcSummary + Copy(FProductionPlan.Bars[X].ArcToken, 5, 32);
+      LPrevArc := FProductionPlan.Bars[X].ArcToken;
+    end;
+    if not LSeenTex[FProductionPlan.Bars[X].Texture] then
+    begin
+      LSeenTex[FProductionPlan.Bars[X].Texture] := True;
+      if FProductionPlan.TextureSummary <> '' then FProductionPlan.TextureSummary := FProductionPlan.TextureSummary + ', ';
+      FProductionPlan.TextureSummary := FProductionPlan.TextureSummary + Copy(FProductionPlan.Bars[X].TextureToken, 5, 32);
+    end;
+    if FProductionPlan.Bars[X].FeelToken <> LPrevFeel then
+    begin
+      if FProductionPlan.FeelSummary <> '' then FProductionPlan.FeelSummary := FProductionPlan.FeelSummary + ' -> ';
+      FProductionPlan.FeelSummary := FProductionPlan.FeelSummary + Copy(FProductionPlan.Bars[X].FeelToken, 6, 32);
+      LPrevFeel := FProductionPlan.Bars[X].FeelToken;
+    end;
+  end;
+  FProductionPlan.HasTempoVariation := (FProductionPlan.MaxTempoScale - FProductionPlan.MinTempoScale) >= 0.015;
+end;
+
+procedure TInstrumentalMusicStream.ComputeChapterBarStartFrames(
+  const ASampleRate: Integer; const ABaseFrame: Int64);
+var
+  LSimClock: TIncrementalTempoClock;
+  LSimFrames, LCell, LStartCell, LEndCell, LStep: Int64;
+  LBarCount, LBar: Integer;
+begin
+  FBarStartFrames := nil;
+  if (not FProductionPlan.Enabled) or (not FProductionPlan.Solved) or
+     (Length(FProductionPlan.Bars) = 0) then
+    Exit;
+  LStartCell := FProdWindowStartBar * 8;
+  LEndCell := Min(FTotalCells, LStartCell + Int64(Length(FProductionPlan.Bars)) * 8);
+  if LEndCell <= LStartCell then Exit;
+  LBarCount := Max(1, Integer(((LEndCell - LStartCell) + 7) div 8));
+  SetLength(FBarStartFrames, LBarCount);
+  for LBar := 0 to LBarCount - 1 do
+    FBarStartFrames[LBar] := ABaseFrame;
+  FSimulatingTempo := True;
+  LSimClock := TIncrementalTempoClock.Create(FOptions.TicksPerQuarter, ASampleRate);
+  try
+    LSimFrames := ABaseFrame;
+    LCell := LStartCell;
+    while LCell < LEndCell do
+    begin
+      if LSimFrames >= FOptions.MusicFrames then Break;
+      if ((LCell - LStartCell) mod 8) = 0 then
+      begin
+        LBar := Integer((LCell - LStartCell) div 8);
+        if LBar < Length(FBarStartFrames) then
+          FBarStartFrames[LBar] := LSimFrames;
+      end;
+      LStep := LSimClock.Advance(FOptions.StepTicks, TempoMicrosecondsAtCell(LCell));
+      LStep := Min(LStep, FOptions.MusicFrames - LSimFrames);
+      Inc(LSimFrames, LStep);
+      Inc(LCell);
+    end;
+  finally
+    LSimClock.Free;
+    FSimulatingTempo := False;
+  end;
+end;
+
 function TInstrumentalMusicStream.TempoMicrosecondsAtCell(const AAbsCell: Int64): Integer;
 var
-  LBarIdx, LStepInBar: Integer;
+  LRelBar, LBarIdx, LStepInBar: Integer;
   LBar: TProductionBarPlan;
   LFrac, LScale: Double;
 begin
@@ -1011,12 +1185,25 @@ begin
      (not FProductionPlan.Enabled) or (not FProductionPlan.Solved) or
      (not FProductionPlan.HasTempoVariation) or (Length(FProductionPlan.Bars) = 0) then
     Exit;
-  EnsureMacroGraphsForBar(AAbsCell div 8);
-  LBarIdx := Min(High(FProductionPlan.Bars), Max(0, Integer((AAbsCell div 8) - FProdWindowStartBar)));
-  LStepInBar := Integer(AAbsCell mod 8);
-  LBar := FProductionPlan.Bars[LBarIdx];
-  LFrac := Double(LStepInBar) / 7.0;
-  LScale := LBar.TempoScaleStart + (LBar.TempoScaleEnd - LBar.TempoScaleStart) * LFrac;
+  if not FSimulatingTempo then
+    EnsureMacroGraphsForBar(AAbsCell div 8);
+  LRelBar := Integer((AAbsCell div 8) - FProdWindowStartBar);
+  if LRelBar > High(FProductionPlan.Bars) then
+    LScale := FProductionPlan.Bars[High(FProductionPlan.Bars)].TempoScaleEnd
+  else
+  begin
+    LBarIdx := Max(0, LRelBar);
+    LStepInBar := Integer(AAbsCell mod 8);
+    LBar := FProductionPlan.Bars[LBarIdx];
+    if LBar.TempoScaleStart = LBar.TempoScaleEnd then
+      LScale := LBar.TempoScaleStart
+    else
+    begin
+      LFrac := Double(LStepInBar) / 8.0;
+      LFrac := 0.5 - 0.5 * Cos(Pi * LFrac);
+      LScale := LBar.TempoScaleStart + (LBar.TempoScaleEnd - LBar.TempoScaleStart) * LFrac;
+    end;
+  end;
   if LScale < 0.55 then LScale := 0.55;
   if LScale > 1.65 then LScale := 1.65;
   Result := Max(1000, Round(Double(FOptions.TempoMicroseconds) / LScale));
@@ -2738,7 +2925,7 @@ var
   I, K, D, LHits, LBarIdx, LStepInBar, LPhraseIdx, LStepInPhrase: Integer;
   LArpCount, LArpIdx0, LArpIdx1, LDeg, LPitch, LDrumBase: Integer;
   LScaleCount, LGtrRoot, LNewChordRoot, LRiffRoot, LRiffPitch, LSoloVar: Integer;
-  LSoloP0, LSoloP1, LSoloVel0, LSoloVel1, LStrumCount, LSwingFrames, LRawVel: Integer;
+  LSoloP0, LSoloP1, LSoloVel0, LSoloVel1, LStrumCount, LSwingFrames, LSubSwingFrames, LRawVel: Integer;
   LMotifIdx, LBaseAnchorRoot: Integer;
   LSwingMs, LStrumStepMs, LDrumScale, LStepMs, LProb, LVelNorm, LBassP, LKickP, LChordP: Double;
   LUseCorpusChord: Boolean;
@@ -2949,16 +3136,28 @@ var
     Result := Max(55, Min(84, LBest));
   end;
 
+  function IsBarRock(const AIdx: Integer): Boolean;
+  var
+    LB: TProductionBarPlan;
+  begin
+    if (AIdx < 0) or (AIdx > High(FProductionPlan.Bars)) then Exit(False);
+    LB := FProductionPlan.Bars[AIdx];
+    Result := (LB.GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy, pgsBluesComp]) or
+              (FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.TimbreFamily = atfRockGuitar) and
+               (not (LB.Texture in [ptkChamberPoly, ptkArpeggioFlow, ptkWarmPocket, ptkArp16Up, ptkArp16UpDown, ptkGatedPulse, ptkChimeEighth])));
+  end;
+
 begin
   { Emit second 16th-note sub-step first when a cell was split by Graph 2/3 }
   if FHasPendingSubStep then
   begin
     LSubFrame := CopyChordFrame(FPendingSubFrame);
     SanitizePerformedFrame(LSubFrame);
-    FMusic.AdmitFrame(LSubFrame, FPendingSubFrames, AProgress, FPendingSubExpr, nil);
+    FMusic.AdmitFrame(LSubFrame, FPendingSubFrames, AProgress, FPendingSubExpr, nil, FPendingSubMicro);
     FHasPendingSubStep := False;
     FPendingSubFrame := nil;
     FPendingSubExpr := nil;
+    FPendingSubMicro := nil;
     Inc(FCell);
     Exit;
   end;
@@ -3000,10 +3199,15 @@ begin
   LIsArpFlowBar := (LBarPlan.ArpStyle = pasArpeggioFlow);
   LAllowDrums := (not FOptions.AcousticProfile.Valid) or (FOptions.AcousticProfile.DrumPresence01 >= 0.20);
   { Bar-texture-aware rock flag: allows cross-song blended tracks (e.g. 60% Lo-Fi +
-    40% Stoner Rock) to switch cleanly between warm pocket bars and rock riff bars! }
-  LIsRockTrack := (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy, pgsBluesComp]) or
-                  (FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.TimbreFamily = atfRockGuitar) and
-                   (not (LBarPlan.Texture in [ptkChamberPoly, ptkArpeggioFlow, ptkWarmPocket, ptkArp16Up, ptkArp16UpDown, ptkGatedPulse, ptkChimeEighth])));
+    40% Stoner Rock) to switch cleanly between warm pocket bars and rock riff bars,
+    while preventing single-bar rock dropouts when surrounding bars are rock! }
+  LIsRockTrack := IsBarRock(LBarIdx);
+  if (not LIsRockTrack) and
+     FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.TimbreFamily = atfRockGuitar) and
+     (not (LBarPlan.Texture in [ptkChamberPoly, ptkArpeggioFlow])) and
+     (LBarIdx > 0) and (LBarIdx < High(FProductionPlan.Bars)) and
+     IsBarRock(LBarIdx - 1) and IsBarRock(LBarIdx + 1) then
+    LIsRockTrack := True;
   LIsStrumTrack := (LBarPlan.GuitarStyle = pgsStrumGroove);
   LHasLearnedGroove := FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove;
   LCorpusIsHalfTime := LHasLearnedGroove and
@@ -4367,16 +4571,23 @@ begin
   else
     LSwingMs := 0.0;
 
-  if (LSwingMs > 0.0) and ((LStepInBar and 1) = 1) then
+  LSwingFrames := 0;
+  LSubSwingFrames := 0;
+  if LSwingMs > 0.0 then
   begin
-    LSwingFrames := Round(FMusic.SampleRate * (LSwingMs / 1000.0));
-    for K := 0 to High(LMicro) do
-      LMicro[K].DelayFrames := LSwingFrames;
+    LSubSwingFrames := Round(FMusic.SampleRate * (LSwingMs / 1000.0)) div 2;
+    if (LStepInBar and 1) = 1 then
+    begin
+      LSwingFrames := Round(FMusic.SampleRate * (LSwingMs / 1000.0));
+      for K := 0 to High(LMicro) do
+        LMicro[K].DelayFrames := LSwingFrames;
+    end;
   end
   else if (LIsChamberBar or LIsArpFlowBar) and (LStepInBar = 7) and ((LBarIdx and 1) = 1) then
   begin
     { Subtle expressive classical phrase-end rubato breathing (+10ms ritardando) }
     LSwingFrames := Round(FMusic.SampleRate * 0.010);
+    LSubSwingFrames := LSwingFrames div 2;
     for K := 0 to High(LMicro) do
       LMicro[K].DelayFrames := LSwingFrames;
   end;
@@ -4453,6 +4664,17 @@ begin
     FPendingSubFrame := LSubFrame;
     FPendingSubFrames := LHalf1;
     FPendingSubExpr := Copy(LExpr);
+    if LSubSwingFrames > 0 then
+    begin
+      SetLength(FPendingSubMicro, Length(LSubFrame));
+      for K := 0 to High(FPendingSubMicro) do
+      begin
+        FPendingSubMicro[K].DelayFrames := LSubSwingFrames;
+        FPendingSubMicro[K].StrumStepFrames := 0;
+      end;
+    end
+    else
+      FPendingSubMicro := nil;
     FHasPendingSubStep := True;
     Inc(FPercussionHits, LHits);
     Exit; // FCell advances when Sub-step 1 completes!
@@ -4613,6 +4835,45 @@ end;
 function TInstrumentalMusicStream.CopyPhrasePlan: TPhrasePlan;
 begin
   Result := pythian.wfc.phrase.CopyPhrasePlan(FPhrasePlan);
+end;
+
+function TInstrumentalMusicStream.CopyBarStartFrames: TInt64Array;
+var
+  LSimClock: TIncrementalTempoClock;
+  LSimFrames, LCell, LMaxCells, LStep: Int64;
+  LBarCount, LBar: Integer;
+begin
+  if Length(FBarStartFrames) > 0 then
+  begin
+    Result := Copy(FBarStartFrames);
+    Exit;
+  end;
+  LMaxCells := Min(FTotalCells, Int64(MaximumProductionBars) * 8);
+  LBarCount := Max(1, Integer((LMaxCells + 7) div 8));
+  SetLength(Result, LBarCount);
+  for LBar := 0 to LBarCount - 1 do
+    Result[LBar] := 0;
+  LSimClock := TIncrementalTempoClock.Create(FOptions.TicksPerQuarter, FClock.Snapshot.SampleRate);
+  try
+    LSimFrames := 0;
+    LCell := 0;
+    while LCell < LMaxCells do
+    begin
+      if LSimFrames >= FOptions.MusicFrames then Break;
+      if (LCell mod 8) = 0 then
+      begin
+        LBar := Integer(LCell div 8);
+        if LBar < Length(Result) then
+          Result[LBar] := LSimFrames;
+      end;
+      LStep := LSimClock.Advance(FOptions.StepTicks, FOptions.TempoMicroseconds);
+      LStep := Min(LStep, FOptions.MusicFrames - LSimFrames);
+      Inc(LSimFrames, LStep);
+      Inc(LCell);
+    end;
+  finally
+    LSimClock.Free;
+  end;
 end;
 
 end.
