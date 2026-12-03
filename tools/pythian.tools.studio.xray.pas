@@ -167,7 +167,7 @@ var
   LHops, I, J, K, LLearnedBarCount, LMinedMotifCount: Integer;
   LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc, LProdObj, LPhraseObj: TJSONObject;
   LTags, LInsts, LAudSrcs, LClips, LCls: TJSONArray;
-  LHasSlice, LIsStyleBlend, LHasTempoVar, LLearnedFromCorpus: Boolean;
+  LHasSlice, LIsWholeTrack, LIsStyleBlend, LHasTempoVar, LLearnedFromCorpus: Boolean;
   function PickParent(const Rq, Rs: TJSONObject; const Excl: String): String;
   begin
     Result := '';
@@ -211,6 +211,7 @@ begin
   LMinBpm := 0;
   LMaxBpm := 0;
   LHasTempoVar := False;
+  LIsWholeTrack := False;
   LFeelSummary := '';
   LLearnedFromCorpus := False;
   LLearnedBarCount := 0;
@@ -329,7 +330,17 @@ begin
                 for J := 0 to LCls.Count - 1 do
                   AppendUniqueTag(LTags, LCls.Strings[J]);
               end;
-              if (not LHasSlice) and (LPlItem.Find('clips') <> nil) then
+              if (not LHasSlice) and (LPlItem.Get('extent', '') = 'whole') then
+              begin
+                LIsWholeTrack := True;
+                LRate := Max(1, LPlItem.Get('sample_rate', 48000));
+                if LPlItem.Get('frame_count', Int64(0)) > 0 then
+                begin
+                  LStartSec := 0;
+                  LEndSec := LPlItem.Get('frame_count', Int64(0)) div LRate;
+                end;
+              end
+              else if (not LHasSlice) and (LPlItem.Find('clips') <> nil) then
               begin
                 LClips := LPlItem.Arrays['clips'];
                 LRate := Max(1, LPlItem.Get('sample_rate', 48000));
@@ -362,7 +373,7 @@ begin
           LSourceTitle := Trim(LOrigRef.Get('title', ''));
         if LClipId = '' then
           LClipId := LOrigRef.Get('clip_id', '');
-        if not LHasSlice then
+        if (not LHasSlice) and (not LIsWholeTrack) then
         begin
           if (LOrigRef.Find('parent') <> nil) and (LOrigRef.Find('parent').JSONType = jtObject) then
           begin
@@ -396,7 +407,17 @@ begin
           if LPlItem.Find('classifications') <> nil then
             for J := 0 to LPlItem.Arrays['classifications'].Count - 1 do
               AppendUniqueTag(LTags, LPlItem.Arrays['classifications'].Strings[J]);
-          if (not LHasSlice) and (LPlItem.Find('clips') <> nil) and
+          if (not LHasSlice) and (LPlItem.Get('extent', '') = 'whole') then
+          begin
+            LIsWholeTrack := True;
+            LRate := Max(1, LPlItem.Get('sample_rate', 48000));
+            if LPlItem.Get('frame_count', Int64(0)) > 0 then
+            begin
+              LStartSec := 0;
+              LEndSec := LPlItem.Get('frame_count', Int64(0)) div LRate;
+            end;
+          end
+          else if (not LHasSlice) and (LPlItem.Find('clips') <> nil) and
             (LPlItem.Find('clips').JSONType = jtArray) then
           begin
             LClips := LPlItem.Arrays['clips'];
@@ -438,6 +459,8 @@ begin
 
   if LHasSlice then
     LSliceLabel := FormatSliceTime(LStartSec) + '-' + FormatSliceTime(LEndSec)
+  else if LIsWholeTrack then
+    LSliceLabel := 'Full Track'
   else
     LSliceLabel := '';
 
@@ -885,7 +908,7 @@ begin
       try
         LCached := ReadStudioJSON(LCachePath);
         if (LCached <> nil) and
-          (LCached.Get('format', '') = 'pythian.studio.provenance.cache.v2') and
+          (LCached.Get('format', '') = 'pythian.studio.provenance.cache.v3') and
           (LCached.Get('cache_status', '') = LStatus) and
           (LCached.Get('cache_rev', -1) = LRev) and
           (LCached.Get('cache_meta_ms', Int64(-1)) = LMetaStamp) and
@@ -908,7 +931,7 @@ begin
         begin
           LCacheDoc := TJSONObject.Create;
           try
-            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v2');
+            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v3');
             LCacheDoc.Add('cache_status', LStatus);
             LCacheDoc.Add('cache_rev', LRev);
             LCacheDoc.Add('cache_meta_ms', LMetaStamp);

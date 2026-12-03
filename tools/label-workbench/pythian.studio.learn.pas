@@ -4982,6 +4982,8 @@ begin
     LInst['instruments'] := TJSArray.new(LP0, LP1, LP2);
     LInst['levels'] := LLevels;
     LJobWrite['instrumental'] := LInst;
+    if Trim(FAutoSaveStyleName) <> '' then
+      LJobWrite['auto_save_style_name'] := Trim(FAutoSaveStyleName);
 
     LResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LJobWrite)));
     if not LResp.ok then

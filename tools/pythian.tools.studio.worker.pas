@@ -75,6 +75,7 @@ uses
   pythian.tools.annotations.proposal,
   pythian.tools.listen.catalog,
   pythian.tools.studio.jobs,
+  pythian.tools.studio.styles,
   pythian.tools.studio.instrumental,
   pythian.tools.studio.followup,
   pythian.tools.studio.clips,
@@ -1893,6 +1894,8 @@ var
   LResults: TJSONObject;
   LWork: TStudioWork;
   LWorkflow: TJSONObject;
+  LStyleWrite, LSavedStyle: TJSONObject;
+  LAutoStyleName: String;
   LMessage: String;
 begin
   Result := False;
@@ -1912,6 +1915,25 @@ begin
           end;
           AdvanceStudioJob(ACatalogRoot, AJobId, 'completed', 'completed', 1, 1,
             LResults, '', '', '', 0, LWorkflow);
+          { Durable server-side style auto-save: persists the learned style right upon
+            job completion even if the operator closed their browser during a long run. }
+          LAutoStyleName := Trim(LRequest.Get('auto_save_style_name', ''));
+          if (LAutoStyleName <> '') and (LResults <> nil) and
+             (LResults.Find('style_candidate') <> nil) then
+          begin
+            LStyleWrite := TJSONObject.Create(['format', 'pythian.studio.style.write.v1',
+              'name', LAutoStyleName, 'job_id', AJobId]);
+            try
+              try
+                LSavedStyle := SaveStudioStyle(ACatalogRoot, LStyleWrite);
+                LSavedStyle.Free;
+              except
+                { Non-fatal: the completed job and its model remain retained in catalog }
+              end;
+            finally
+              LStyleWrite.Free;
+            end;
+          end;
           Result := True;
         finally
           LWorkflow.Free;

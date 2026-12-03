@@ -44,11 +44,11 @@ begin
   Result := '';
   if AKind = 'instrumental_generate' then
   begin
-    Result := CIdentity + 'seeds|instrumental|duration_ms|parent_job_id|retry_of|';
+    Result := CIdentity + 'seeds|instrumental|duration_ms|parent_job_id|retry_of|auto_save_style_name|';
   end
   else if AKind = 'instrumental_style' then
   begin
-    Result := CIdentity + 'style_id|style_blend|duration_ms|seeds|retry_of|';
+    Result := CIdentity + 'style_id|style_blend|duration_ms|seeds|retry_of|auto_save_style_name|';
   end
   else if (AKind = 'instrumental_reperform') or (AKind = 'instrumental_regenerate') then
   begin
