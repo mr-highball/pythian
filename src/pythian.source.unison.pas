@@ -82,6 +82,9 @@ type
     FRatios: array of Double;
     FLeftGains: array of Double;
     FRightGains: array of Double;
+    FDriftPhases: array of Double;
+    FDriftSteps: array of Double;
+    FUseDrift: Boolean;
     FNormGain: Double;
     procedure InitVoices;
   public
@@ -132,6 +135,27 @@ begin
   Result := 0;
 end;
 
+{ Two-sample polynomial ramp residual (PolyBLAMP) for triangle corners,
+  matching pythian.oscillator.RampResidual. }
+function PolyBlamp(const APhase, AStep: Double): Double; inline;
+var
+  LX: Double;
+begin
+  if AStep <= 0 then
+    Exit(0);
+  if APhase < AStep then
+  begin
+    LX := 1.0 - APhase / AStep;
+    Exit(AStep * LX * LX * LX / 3.0);
+  end;
+  if APhase > 1.0 - AStep then
+  begin
+    LX := 1.0 + (APhase - 1.0) / AStep;
+    Exit(AStep * LX * LX * LX / 3.0);
+  end;
+  Result := 0;
+end;
+
 function NextSeedUnit(var AState: Cardinal): Double; inline;
 begin
   if AState = 0 then
@@ -153,6 +177,9 @@ begin
   SetLength(FRatios, FSettings.Voices);
   SetLength(FLeftGains, FSettings.Voices);
   SetLength(FRightGains, FSettings.Voices);
+  SetLength(FDriftPhases, FSettings.Voices);
+  SetLength(FDriftSteps, FSettings.Voices);
+  FUseDrift := (FSettings.Voices >= 2) and (FSettings.DetuneCents > 0);
   FNormGain := 1.0 / Sqrt(FSettings.Voices);
   InitVoices;
 end;
@@ -160,7 +187,7 @@ end;
 procedure TUnisonSource.InitVoices;
 var
   I, N: Integer;
-  LPos, LCents, LPan: Double;
+  LPos, LDetunePos, LCents, LPan, LDriftHz: Double;
   LState: Cardinal;
 begin
   N := FSettings.Voices;
@@ -171,7 +198,12 @@ begin
       LPos := 0
     else
       LPos := (2.0 * I / (N - 1)) - 1.0; // -1..+1 symmetric spread
-    LCents := LPos * (FSettings.DetuneCents * 0.5);
+    // Non-linear JP-8000-style detune distribution: clustered warm core + wider outer wings
+    if LPos < 0 then
+      LDetunePos := -(0.55 * Abs(LPos) + 0.45 * Sqr(LPos))
+    else
+      LDetunePos := 0.55 * LPos + 0.45 * Sqr(LPos);
+    LCents := LDetunePos * (FSettings.DetuneCents * 0.5);
     FRatios[I] := Power(2.0, LCents / 1200.0);
     // Alternate left/right pan polarity so inner and outer voices balance in stereo
     if (I mod 2) = 0 then
@@ -185,6 +217,10 @@ begin
       FPhases[I] := 0
     else
       FPhases[I] := NextSeedUnit(LState);
+    // Subtle deterministic seeded per-voice slow analog VCO drift (0.25..0.85 Hz)
+    LDriftHz := 0.25 + 0.60 * NextSeedUnit(LState);
+    FDriftSteps[I] := LDriftHz / FSampleRate;
+    FDriftPhases[I] := NextSeedUnit(LState);
   end;
 end;
 
@@ -194,9 +230,12 @@ begin
 end;
 
 function TUnisonSource.ReadFrame(const AFrequencyHz: Double; out ALeft, ARight: Double): Boolean;
+const
+  CCentsToLn = 0.0005776226504666211; // Ln(2) / 1200
 var
   I: Integer;
-  LFreq, LStep, LPhase, LSample, LHalf: Double;
+  LFreq, LStep, LPhase, LSample, LHalf, LPeakPhase, LTroughPhase: Double;
+  LDriftRad, LDriftPhase: Double;
 begin
   RequireFinite(AFrequencyHz, 'Unison frequency');
   ALeft := 0;
@@ -207,6 +246,17 @@ begin
   for I := 0 to High(FPhases) do
   begin
     LFreq := AFrequencyHz * FRatios[I];
+    if FUseDrift then
+    begin
+      LDriftPhase := FDriftPhases[I];
+      // ±1.8 cents smooth organic analog VCO drift per voice
+      LDriftRad := (1.8 * Sin(2.0 * Pi * LDriftPhase)) * CCentsToLn;
+      LFreq := LFreq * (1.0 + LDriftRad + 0.5 * LDriftRad * LDriftRad);
+      LDriftPhase := LDriftPhase + FDriftSteps[I];
+      if LDriftPhase >= 1.0 then
+        LDriftPhase := LDriftPhase - 1.0;
+      FDriftPhases[I] := LDriftPhase;
+    end;
     LStep := LFreq / FSampleRate;
     if LStep >= 0.495 then
       LStep := 0.495;
@@ -215,12 +265,23 @@ begin
       wsSine:
         LSample := Sin(2.0 * Pi * LPhase);
       wsTriangle:
-        if LPhase < 0.25 then
-          LSample := 4.0 * LPhase
-        else if LPhase < 0.75 then
-          LSample := 2.0 - 4.0 * LPhase
-        else
-          LSample := -4.0 + 4.0 * LPhase;
+        begin
+          if LPhase < 0.25 then
+            LSample := 4.0 * LPhase
+          else if LPhase < 0.75 then
+            LSample := 2.0 - 4.0 * LPhase
+          else
+            LSample := -4.0 + 4.0 * LPhase;
+          // PolyBLAMP corner anti-aliasing at peak (0.25) and trough (0.75)
+          LPeakPhase := LPhase - 0.25;
+          if LPeakPhase < 0 then
+            LPeakPhase := LPeakPhase + 1.0;
+          LTroughPhase := LPhase + 0.25;
+          if LTroughPhase >= 1.0 then
+            LTroughPhase := LTroughPhase - 1.0;
+          LSample := LSample + 4.0 * (PolyBlamp(LTroughPhase, LStep) -
+            PolyBlamp(LPeakPhase, LStep));
+        end;
       wsSaw:
         LSample := (2.0 * LPhase - 1.0) - PolyBlep(LPhase, LStep);
       wsSquare:

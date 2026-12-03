@@ -74,6 +74,7 @@ type
 implementation
 
 uses
+  Math,
   pythian.audio,
   pythian.modulation;
 
@@ -94,6 +95,11 @@ type
   TAdditiveSource = class(TAudioSource)
   private
     FOscillator: TAdditiveOscillator;
+    FUseAcousticDecay: Boolean;
+    FStepDecay: array of Double;
+    FFloors: array of Double;
+    FEnvStates: array of Double;
+    FMultipliers: array of Double;
   public
     constructor Create(const ARate: Integer; const APartials: TAdditivePartials);
     destructor Destroy; override;
@@ -107,6 +113,8 @@ type
     FMode: TFmSourceMode;
     FRatio: Double;
     FDepth: Double;
+    FStepDecay: Double;
+    FEnvState: Double;
   public
     constructor Create(const ARate: Integer; const AMode: TFmSourceMode;
       const ARatio, ADepth: Double);
@@ -172,9 +180,39 @@ begin
 end;
 
 constructor TAdditiveSource.Create(const ARate: Integer; const APartials: TAdditivePartials);
+var
+  I: Integer;
+  LDecayRate: Double;
 begin
   inherited Create;
   FOscillator := TAdditiveOscillator.Create(ARate, APartials);
+  { Multi-partial acoustic voices (6+ partials, e.g. concert grand piano) apply
+    natural frequency-dependent upper-partial decay so hammer overtones bloom on
+    attack and melt into warm woody fundamental sustain. }
+  FUseAcousticDecay := Length(APartials) >= 6;
+  if FUseAcousticDecay then
+  begin
+    SetLength(FStepDecay, Length(APartials));
+    SetLength(FFloors, Length(APartials));
+    SetLength(FEnvStates, Length(APartials));
+    SetLength(FMultipliers, Length(APartials));
+    for I := 0 to High(APartials) do
+    begin
+      if APartials[I].Ratio <= 1.02 then
+      begin
+        FStepDecay[I] := 1.0;
+        FFloors[I] := 1.0;
+      end
+      else
+      begin
+        LDecayRate := 0.85 * Power(APartials[I].Ratio - 1.0, 1.35);
+        FStepDecay[I] := Exp(-LDecayRate / ARate);
+        FFloors[I] := 0.12 / (1.0 + 0.35 * (APartials[I].Ratio - 1.0));
+      end;
+      FEnvStates[I] := 1.0;
+      FMultipliers[I] := 1.0;
+    end;
+  end;
 end;
 
 destructor TAdditiveSource.Destroy;
@@ -184,13 +222,34 @@ begin
 end;
 
 procedure TAdditiveSource.Reset;
+var
+  I: Integer;
 begin
   FOscillator.Reset;
+  for I := 0 to High(FEnvStates) do
+    FEnvStates[I] := 1.0;
 end;
 
 function TAdditiveSource.ReadFrame(const AFrequencyHz: Double; out ALeft, ARight: Double): Boolean;
+var
+  I: Integer;
 begin
-  ALeft := FOscillator.Next(AFrequencyHz);
+  if not FUseAcousticDecay then
+  begin
+    ALeft := FOscillator.Next(AFrequencyHz);
+  end
+  else
+  begin
+    for I := 0 to High(FMultipliers) do
+      FMultipliers[I] := FFloors[I] + (1.0 - FFloors[I]) * FEnvStates[I];
+    ALeft := FOscillator.Next(AFrequencyHz, FMultipliers);
+    for I := 0 to High(FEnvStates) do
+    begin
+      FEnvStates[I] := FEnvStates[I] * FStepDecay[I];
+      if FEnvStates[I] < 1e-24 then
+        FEnvStates[I] := 0;
+    end;
+  end;
   ARight := ALeft;
   Result := True;
 end;
@@ -230,6 +289,8 @@ begin
   FMode := AMode;
   FRatio := ARatio;
   FDepth := ADepth;
+  FStepDecay := Exp(-1.0 / (0.42 * ARate));
+  FEnvState := 1.0;
 end;
 
 destructor TFmSource.Destroy;
@@ -241,9 +302,12 @@ end;
 procedure TFmSource.Reset;
 begin
   FOscillator.Reset;
+  FEnvState := 1.0;
 end;
 
 function TFmSource.ReadFrame(const AFrequencyHz: Double; out ALeft, ARight: Double): Boolean;
+var
+  LEffDepth: Double;
 begin
   RequireFinite(AFrequencyHz, 'Source frequency');
   if AFrequencyHz < 0 then
@@ -256,7 +320,13 @@ begin
   end
   else
   begin
-    ALeft := FOscillator.NextPm(AFrequencyHz, AFrequencyHz * FRatio, FDepth);
+    { Electric-piano / bell PM tine: bright modulation index on strike decaying
+      smoothly over ~0.42 s toward 38% warm harmonic sustain. }
+    LEffDepth := FDepth * (0.38 + 0.62 * FEnvState);
+    ALeft := FOscillator.NextPm(AFrequencyHz, AFrequencyHz * FRatio, LEffDepth);
+    FEnvState := FEnvState * FStepDecay;
+    if FEnvState < 1e-24 then
+      FEnvState := 0;
   end;
   ARight := ALeft;
   Result := True;

@@ -198,6 +198,12 @@ begin
     LS2 := RenderFrameTones(LCrack, CRate, 8000);
     Check(Abs(LS1.SampleAt(200, 0) - LS2.SampleAt(200, 0)) > 1e-6,
       'pcLiveRock snare ghost and backbeat must sound distinct');
+    { Deterministic per-hit micro-variation check across distinct seeds }
+    LOpen := LHat.PlanHit(0, 96, 101);
+    Check(LOpen[0].Voice.CutoffHz = LHat.PlanHit(0, 96, 101)[0].Voice.CutoffHz,
+      'pcLiveRock identical seed replays identically');
+    Check(LOpen[0].Voice.CutoffHz <> LHat.PlanHit(0, 96, 102)[0].Voice.CutoffHz,
+      'pcLiveRock distinct seeds apply subtle per-hit cutoff micro-variation');
   finally
     LS2.Free; LS1.Free; LC3.Free; LC2.Free; LC1.Free;
     LSnare.Free; LHat.Free;

@@ -286,13 +286,17 @@ begin
   Result := 1;
   for I := 0 to High(ARecipe.Zones) do
   begin
+    if (ARecipe.Zones[I].Voice.VelocityCutoffAmount <> 0.0) or
+       (ARecipe.Zones[I].Voice.KeyTrackAmount <> 0.0) then
+      Exit(4);
     if (ARecipe.Zones[I].Source.Kind = iskKarplus) and
        ((ARecipe.Zones[I].Source.Karplus.SustainSeconds > 0.0) or
         (ARecipe.Zones[I].Source.Karplus.BodyDrive > 0.0) or
         (ARecipe.Zones[I].Source.Karplus.PickAttack > 0.0)) then
-      Exit(3);
-    if (ARecipe.Zones[I].Voice.FilterModel in [vfmSvf, vfmLadder]) or
-      (ARecipe.Zones[I].Source.Kind in [iskKarplus, iskUnison]) then
+      Result := 3
+    else if (Result < 2) and
+      ((ARecipe.Zones[I].Voice.FilterModel in [vfmSvf, vfmLadder]) or
+       (ARecipe.Zones[I].Source.Kind in [iskKarplus, iskUnison])) then
       Result := 2;
   end;
 end;
@@ -309,12 +313,14 @@ begin
     if LMagic = $31524950 then LVersion := 1
     else if LMagic = $32524950 then LVersion := 2
     else if LMagic = $33524950 then LVersion := 3
+    else if LMagic = $34524950 then LVersion := 4
     else raise EAudio.Create('Unsupported instrument recipe format');
   end
   else
   begin
     LVersion := InstrumentCodecVersion(ARecipe);
     case LVersion of
+      4: LMagic := $34524950;
       3: LMagic := $33524950;
       2: LMagic := $32524950;
     else
@@ -359,6 +365,16 @@ begin
       end;
       Voice.Pan := AIO.R(Voice.Pan);
       Voice.Gain := AIO.R(Voice.Gain);
+      if LVersion >= 4 then
+      begin
+        Voice.VelocityCutoffAmount := AIO.R(Voice.VelocityCutoffAmount);
+        Voice.KeyTrackAmount := AIO.R(Voice.KeyTrackAmount);
+      end
+      else
+      begin
+        Voice.VelocityCutoffAmount := 0.0;
+        Voice.KeyTrackAmount := 0.0;
+      end;
       SourceIO(AIO, Source, LVersion);
       SetLength(Controls, AIO.Count(Length(Controls), 64));
       for J := 0 to High(Controls) do

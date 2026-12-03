@@ -59,7 +59,7 @@ type
     function CopyZones: TInstrumentZones;
     function SelectZones(const AKey, AVelocity: Integer): TInstrumentZoneIndices;
     function PlanNote(const AKey, AVelocity, ASampleRate: Integer;
-      const AStartFrame, AGateFrames: Int64; const ASeed: Cardinal): TFrameTones;
+      const AStartFrame, AGateFrames: Int64; const ASeed: Cardinal): TFrameTones; virtual;
   end;
 
 implementation

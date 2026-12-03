@@ -73,6 +73,10 @@ type
     LadderDrive: Double;
     Pan: Double;
     Gain: Double;
+    { Optional velocity-to-cutoff timbre sensitivity (0..1; 0 preserves legacy static cutoff). }
+    VelocityCutoffAmount: Double;
+    { Optional pitch-to-cutoff key tracking relative to C4 (0..1; 0 preserves legacy static cutoff). }
+    KeyTrackAmount: Double;
     Automation: TVoiceAutomation;
     { Borrowed reusable definition; nil uses Shape/OscillatorQuality. }
     SourceFactory: TAudioSourceFactory;
@@ -129,6 +133,7 @@ type
     FLeft: Double;
     FRight: Double;
     FCutoff: Double;
+    FCutoffMult: Double;
     FNoteOff: Boolean;
     FFailed: Boolean;
     procedure Initialize(const ASampleRate: Integer; const ATone: TTone;
@@ -189,6 +194,8 @@ begin
   Result.LadderDrive := 1.25;
   Result.Pan := 0;
   Result.Gain := 0.32;
+  Result.VelocityCutoffAmount := 0;
+  Result.KeyTrackAmount := 0;
   Result.Automation.FrequencyHz := nil;
   Result.Automation.PitchCents := nil;
   Result.Automation.GainMultiplier := nil;
@@ -323,11 +330,15 @@ begin
   RequireFinite(ATone.Voice.CutoffHz, 'Cutoff');
   RequireFinite(ATone.Voice.Pan, 'Pan');
   RequireFinite(ATone.Voice.Gain, 'Gain');
+  RequireFinite(ATone.Voice.VelocityCutoffAmount, 'Velocity cutoff amount');
+  RequireFinite(ATone.Voice.KeyTrackAmount, 'Key track amount');
   if (ATone.FrequencyHz < 0) or (ATone.FrequencyHz >= ASampleRate * 0.5) or
     (ATone.Velocity < 0) or (ATone.Velocity > 1) or
     (Abs(ATone.Voice.Pan) > 1) or (ATone.Voice.Gain < 0) or
     (ATone.Voice.Gain > 1) or (ATone.Voice.CutoffHz <= 0) or
-    (ATone.Voice.CutoffHz >= ASampleRate * 0.5) then
+    (ATone.Voice.CutoffHz >= ASampleRate * 0.5) or
+    (ATone.Voice.VelocityCutoffAmount < 0) or (ATone.Voice.VelocityCutoffAmount > 1) or
+    (ATone.Voice.KeyTrackAmount < 0) or (ATone.Voice.KeyTrackAmount > 1) then
   begin
     raise EAudio.Create('Tone parameters outside synthesis contract');
   end;
@@ -506,10 +517,38 @@ begin
   end;
 end;
 
+function EffectiveToneCutoff(const ABaseCutoff, ACutoffMult: Double;
+  const ASampleRate: Integer; const AFilterModel: TVoiceFilterModel): Double;
+var
+  LMinHz, LMaxHz: Double;
+begin
+  if ACutoffMult = 1.0 then
+    Exit(ABaseCutoff);
+  Result := ABaseCutoff * ACutoffMult;
+  LMaxHz := ASampleRate * 0.44;
+  if AFilterModel = vfmBiquad then
+  begin
+    BiquadFrequencyBounds(ASampleRate, LMinHz, LMaxHz);
+    if LMaxHz > ASampleRate * 0.44 then
+      LMaxHz := ASampleRate * 0.44;
+  end
+  else
+  begin
+    LMinHz := Min(LMaxHz * 0.5, Max(1.0, ASampleRate * MinimumBiquadFrequencyRatio));
+  end;
+  if Result < LMinHz then
+    Result := LMinHz
+  else if Result > LMaxHz then
+    Result := LMaxHz;
+end;
+
 procedure TPlayingTone.Initialize(const ASampleRate: Integer; const ATone: TTone;
   const AGateFrames, AFrameCount: Int64);
 var
   LChannels: Integer;
+  LVelFactor: Double;
+  LKeyFactor: Double;
+  LFilterVoice: TSynthVoice;
 begin
   FSampleRate := ASampleRate;
   FTone := ATone;
@@ -540,14 +579,30 @@ begin
       raise EAudio.Create('Source factory returned no playback instance');
     end;
   end;
-  FFilter := TFilter.Create(ASampleRate, ATone.Voice);
+  LVelFactor := 1.0;
+  if FTone.Voice.VelocityCutoffAmount > 0 then
+  begin
+    LVelFactor := (1.0 - 0.55 * FTone.Voice.VelocityCutoffAmount) +
+      (1.40 * FTone.Voice.VelocityCutoffAmount) * FTone.Velocity;
+  end;
+  LKeyFactor := 1.0;
+  if (FTone.Voice.KeyTrackAmount > 0) and (FTone.FrequencyHz > 0) then
+  begin
+    LKeyFactor := Power(Max(0.25, Min(8.0, FTone.FrequencyHz / 261.63)),
+      FTone.Voice.KeyTrackAmount * 0.75);
+  end;
+  FCutoffMult := LVelFactor * LKeyFactor;
+  LFilterVoice := ATone.Voice;
+  LFilterVoice.CutoffHz := EffectiveToneCutoff(ATone.Voice.CutoffHz,
+    FCutoffMult, ASampleRate, ATone.Voice.FilterModel);
+  FFilter := TFilter.Create(ASampleRate, LFilterVoice);
   if LChannels = 2 then
   begin
-    FRightFilter := TFilter.Create(ASampleRate, ATone.Voice);
+    FRightFilter := TFilter.Create(ASampleRate, LFilterVoice);
   end;
   FLeft := Cos((FTone.Voice.Pan + 1) * Pi / 4);
   FRight := Sin((FTone.Voice.Pan + 1) * Pi / 4);
-  FCutoff := FTone.Voice.CutoffHz;
+  FCutoff := LFilterVoice.CutoffHz;
 end;
 
 constructor TPlayingTone.CreatePrepared(const ASampleRate: Integer; const ATone: TTone;
@@ -672,7 +727,8 @@ begin
     end;
     if FTone.Voice.Automation.CutoffHz <> nil then
     begin
-      LNextCutoff := FTone.Voice.Automation.CutoffHz.ValueAt(FFrame);
+      LNextCutoff := EffectiveToneCutoff(FTone.Voice.Automation.CutoffHz.ValueAt(FFrame),
+        FCutoffMult, FSampleRate, FTone.Voice.FilterModel);
       if LNextCutoff <> FCutoff then
       begin
         FFilter.SetCutoff(LNextCutoff);

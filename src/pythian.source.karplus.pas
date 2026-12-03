@@ -85,17 +85,27 @@ type
     FBuffer: array of Double;
     FWritePos: Integer;
     FLastSample: Double;
-    FPickPrev: Double;
-    FPickLp: Double;
+    FApX1: Double;
+    FApY1: Double;
     FPickState: Cardinal;
-    FPickupLp1: Double;
-    FPickupLp2: Double;
-    FBodyLp: Double;
+    FPickHpPrev: Double;
+    FPickHpOut: Double;
+    FPickLpOut: Double;
+    FPickChirpPhase: Double;
+    { 2nd-order resonant pickup RLC inductance filter coefficients and state }
+    FPickupB0, FPickupB1, FPickupB2, FPickupA1, FPickupA2: Double;
+    FPickupZ1, FPickupZ2: Double;
+    { 2nd-order warm wooden body resonance bandpass filter coefficients and state }
+    FBodyB0, FBodyB1, FBodyB2, FBodyA1, FBodyA2: Double;
+    FBodyZ1, FBodyZ2: Double;
+    FPickHpAlpha: Double;
+    FPickLpAlpha: Double;
     FFrameAge: Integer;
     FRmsEnv: Double;
     FInitialized: Boolean;
     FLastFrequency: Double;
     FReleased: Boolean;
+    procedure InitFilters;
     procedure ExciteString(const AFrequencyHz: Double);
   public
     constructor Create(const ASampleRate: Integer; const ASeed: Cardinal;
@@ -160,7 +170,47 @@ begin
   // Support fundamentals down to ~16 Hz (MIDI 12) cleanly with bounded buffer
   LMaxLen := Max(64, Min(32768, Round(ASampleRate / 15.0) + 16));
   SetLength(FBuffer, LMaxLen);
+  InitFilters;
   Reset;
+end;
+
+procedure TKarplusSource.InitFilters;
+var
+  LPickupHz, LPickupQ, LW0, LCosW0, LSinW0, LAlpha, LA0: Double;
+  LBodyHz, LBodyQ: Double;
+begin
+  { 2nd-order resonant pickup RLC inductance filter: flat bass/mids + crisp
+    2.6..4.4 kHz presence chime scaled by Brightness instead of dark double LPF. }
+  LPickupHz := Min(FSampleRate * 0.42, 2600.0 + 1800.0 * FSettings.Brightness);
+  LPickupQ := 1.45 + 0.50 * FSettings.Brightness;
+  LW0 := 2.0 * Pi * LPickupHz / FSampleRate;
+  LCosW0 := Cos(LW0);
+  LSinW0 := Sin(LW0);
+  LAlpha := LSinW0 / (2.0 * LPickupQ);
+  LA0 := 1.0 + LAlpha;
+  FPickupB0 := ((1.0 - LCosW0) * 0.5) / LA0;
+  FPickupB1 := (1.0 - LCosW0) / LA0;
+  FPickupB2 := FPickupB0;
+  FPickupA1 := (-2.0 * LCosW0) / LA0;
+  FPickupA2 := (1.0 - LAlpha) / LA0;
+
+  { Warm wooden body resonance (198..213 Hz constant-peak bandpass). }
+  LBodyHz := Min(FSampleRate * 0.38, 198.0 + 30.0 * FSettings.PluckPosition);
+  LBodyQ := 1.65;
+  LW0 := 2.0 * Pi * LBodyHz / FSampleRate;
+  LCosW0 := Cos(LW0);
+  LSinW0 := Sin(LW0);
+  LAlpha := LSinW0 / (2.0 * LBodyQ);
+  LA0 := 1.0 + LAlpha;
+  FBodyB0 := LAlpha / LA0;
+  FBodyB1 := 0.0;
+  FBodyB2 := -LAlpha / LA0;
+  FBodyA1 := (-2.0 * LCosW0) / LA0;
+  FBodyA2 := (1.0 - LAlpha) / LA0;
+
+  { Sample-rate-scaled pick scrape bandpass alphas (1.8..5.5 kHz). }
+  FPickHpAlpha := Exp(-2.0 * Pi * Min(FSampleRate * 0.35, 1800.0) / FSampleRate);
+  FPickLpAlpha := 1.0 - Exp(-2.0 * Pi * Min(FSampleRate * 0.42, 5500.0) / FSampleRate);
 end;
 
 procedure TKarplusSource.Reset;
@@ -171,12 +221,17 @@ begin
     FBuffer[I] := 0;
   FWritePos := 0;
   FLastSample := 0;
-  FPickPrev := 0;
-  FPickLp := 0;
+  FApX1 := 0;
+  FApY1 := 0;
   FPickState := FSeed xor $A5A55A5A;
-  FPickupLp1 := 0;
-  FPickupLp2 := 0;
-  FBodyLp := 0;
+  FPickHpPrev := 0;
+  FPickHpOut := 0;
+  FPickLpOut := 0;
+  FPickChirpPhase := 0;
+  FPickupZ1 := 0;
+  FPickupZ2 := 0;
+  FBodyZ1 := 0;
+  FBodyZ2 := 0;
   FFrameAge := 0;
   FRmsEnv := 0;
   FInitialized := False;
@@ -195,7 +250,7 @@ var
   LCount, LPickDelay, I: Integer;
   LState: Cardinal;
   LNoise: array of Double;
-  LMean, LVal, LSmooth: Double;
+  LMean, LVal, LSmooth, LPreAlpha, LElecAlpha: Double;
 begin
   LPeriod := FSampleRate / Max(20.0, AFrequencyHz);
   LCount := Max(4, Min(Length(FBuffer) - 4, Round(LPeriod)));
@@ -208,23 +263,32 @@ begin
     LMean := LMean + LNoise[I];
   end;
   LMean := LMean / LCount;
-  // Remove DC and apply gentle one-pole brightness pre-shape to pluck burst
+  // Remove DC and apply sample-rate-scaled brightness pre-shape to pluck burst
+  LPreAlpha := 1.0 - Exp(-2.0 * Pi * Min(FSampleRate * 0.44,
+    2200.0 + 8800.0 * FSettings.Brightness) / FSampleRate);
+  if LPreAlpha < 0.18 then LPreAlpha := 0.18
+  else if LPreAlpha > 0.98 then LPreAlpha := 0.98;
   LSmooth := 0;
   for I := 0 to LCount - 1 do
   begin
     LVal := LNoise[I] - LMean;
-    LSmooth := LSmooth + (0.25 + 0.75 * FSettings.Brightness) * (LVal - LSmooth);
+    LSmooth := LSmooth + LPreAlpha * (LVal - LSmooth);
     LNoise[I] := LSmooth;
   end;
-  // Electric string model: round out harpsichordy white-noise grit and add warm string displacement
+  // Electric string model: add warm string displacement while preserving crisp harmonics
   if (FSettings.BodyDrive > 0.0) or (FSettings.PickAttack > 0.0) or (FSettings.SustainSeconds > 0.0) then
   begin
+    LElecAlpha := 1.0 - Exp(-2.0 * Pi * Min(FSampleRate * 0.44,
+      3600.0 + 7200.0 * FSettings.Brightness) / FSampleRate);
+    if LElecAlpha < 0.25 then LElecAlpha := 0.25
+    else if LElecAlpha > 0.98 then LElecAlpha := 0.98;
     LSmooth := 0;
     for I := 0 to LCount - 1 do
     begin
-      LSmooth := LSmooth + (0.22 + 0.42 * FSettings.Brightness) * (LNoise[I] - LSmooth);
-      LVal := 0.36 * Sin(2.0 * Pi * I / LCount) + 0.14 * Sin(4.0 * Pi * I / LCount);
-      LNoise[I] := LSmooth * 0.68 + LVal;
+      LSmooth := LSmooth + LElecAlpha * (LNoise[I] - LSmooth);
+      LVal := 0.28 * Sin(2.0 * Pi * I / LCount) + 0.14 * Sin(4.0 * Pi * I / LCount) +
+        0.06 * Sin(6.0 * Pi * I / LCount);
+      LNoise[I] := LSmooth * 0.76 + LVal;
     end;
   end;
   // Pluck-position comb filter simulates plucking point along string
@@ -240,6 +304,8 @@ begin
   end;
   FWritePos := LCount mod Length(FBuffer);
   FLastSample := 0;
+  FApX1 := 0;
+  FApY1 := 0;
   FInitialized := True;
   FLastFrequency := AFrequencyHz;
 end;
@@ -256,11 +322,11 @@ end;
 
 function TKarplusSource.ReadFrame(const AFrequencyHz: Double; out ALeft, ARight: Double): Boolean;
 var
-  LBufLen, LPickFrames: Integer;
-  LDelay, LFrac, LReadF: Double;
-  LIdx0, LIdx1: Integer;
-  LSample, LFiltered, LDecay, LBlend, LOut, LPickEnv, LPickNoise, LPickHp: Double;
-  LGain, LBias, LTargetRms, LFeedBoost, LPickupAlpha, LBodyAlpha, LPickupPeak: Double;
+  LBufLen, LPickFrames, LIntDelay, LReadIdx, LPickupTap, LCombIdx: Integer;
+  LPeriod, LBlend, LDampDelay, LTotalDelay, LFracDelay, LApCoeff, LRaw: Double;
+  LSample, LFiltered, LDecay, LOut, LCombK: Double;
+  LPickTime, LPickEnv, LChirpEnv, LChirpHz, LChirp, LPickNoise: Double;
+  LPickupOut, LBodyOut, LGain, LBias, LTargetRms, LFeedBoost: Double;
 begin
   RequireFinite(AFrequencyHz, 'Karplus frequency');
   if AFrequencyHz <= 0 then
@@ -273,24 +339,42 @@ begin
     ExciteString(AFrequencyHz);
 
   LBufLen := Length(FBuffer);
-  // Compensate ~0.5-sample phase delay from the two-point averaging damping filter
-  LDelay := (FSampleRate / Max(20.0, AFrequencyHz)) - 0.5;
-  if LDelay < 2.0 then
-    LDelay := 2.0
-  else if LDelay > LBufLen - 3 then
-    LDelay := LBufLen - 3;
+  // Brightness controls blend between bright steel and warm nylon loop damping
+  LBlend := 0.50 + 0.48 * FSettings.Brightness;
+  // Exact low-frequency phase delay of the two-point loop damping filter
+  LDampDelay := 1.0 - LBlend;
+  LPeriod := FSampleRate / Max(20.0, AFrequencyHz);
+  LTotalDelay := LPeriod - LDampDelay;
+  if LTotalDelay < 2.15 then
+    LTotalDelay := 2.15
+  else if LTotalDelay > LBufLen - 4.0 then
+    LTotalDelay := LBufLen - 4.0;
 
-  LReadF := FWritePos - LDelay;
-  while LReadF < 0 do
-    LReadF := LReadF + LBufLen;
-  LIdx0 := Trunc(LReadF) mod LBufLen;
-  LIdx1 := (LIdx0 + 1) mod LBufLen;
-  LFrac := LReadF - Trunc(LReadF);
+  LIntDelay := Trunc(LTotalDelay);
+  LFracDelay := LTotalDelay - LIntDelay;
+  // Keep Thiran allpass fractional delay in [0.15..1.15] for crisp stability
+  if (LFracDelay < 0.15) and (LIntDelay > 2) then
+  begin
+    Dec(LIntDelay);
+    LFracDelay := LFracDelay + 1.0;
+  end;
+  if LFracDelay < 0.15 then LFracDelay := 0.15
+  else if LFracDelay > 1.15 then LFracDelay := 1.15;
 
-  LSample := FBuffer[LIdx0] * (1.0 - LFrac) + FBuffer[LIdx1] * LFrac;
+  LReadIdx := FWritePos - LIntDelay;
+  while LReadIdx < 0 do
+    Inc(LReadIdx, LBufLen);
+  LReadIdx := LReadIdx mod LBufLen;
 
-  // Brightness controls blend between bright (mostly raw) and warm (two-point average)
-  LBlend := 0.5 + 0.45 * FSettings.Brightness;
+  LRaw := FBuffer[LReadIdx];
+  // 1st-order Thiran Allpass fractional delay: unity loop magnitude at all harmonics
+  LApCoeff := (1.0 - LFracDelay) / (1.0 + LFracDelay);
+  LSample := LApCoeff * (LRaw - FApY1) + FApX1;
+  FApX1 := LRaw;
+  FApY1 := LSample;
+  if Abs(FApY1) < 1e-24 then
+    FApY1 := 0;
+
   LFiltered := LBlend * LSample + (1.0 - LBlend) * FLastSample;
   FLastSample := LSample;
 
@@ -332,40 +416,67 @@ begin
 
   LOut := LSample;
 
-  { Band-shaped plectrum / pick attack transient on the opening 5 ms of the note }
-  if FSettings.PickAttack > 0.0 then
-  begin
-    LPickFrames := Max(8, Round(FSampleRate * 0.005));
-    if FFrameAge < LPickFrames then
-    begin
-      LPickEnv := 1.0 - (FFrameAge / LPickFrames);
-      LPickEnv := LPickEnv * LPickEnv;
-      LPickNoise := NextXorShift(FPickState);
-      LPickHp := LPickNoise - 0.76 * FPickPrev;
-      FPickPrev := LPickNoise;
-      FPickLp := FPickLp + 0.34 * (LPickHp - FPickLp);
-      LOut := LOut + FPickLp * LPickEnv * (0.26 * FSettings.PickAttack);
-    end;
-  end;
-
-  { Magnetic pickup inductive resonance + warm wood body + pre-amp asymmetric saturation }
+  { Magnetic pickup comb tap + multi-stage pick transient + resonant RLC peak + wood body }
   if (FSettings.BodyDrive > 0.0) or (FSettings.PickAttack > 0.0) or (FSettings.SustainSeconds > 0.0) then
   begin
-    LPickupAlpha := Min(0.78, Max(0.10,
-      2.0 * Pi * (2100.0 + 1850.0 * FSettings.Brightness) / Max(8000.0, Double(FSampleRate))));
-    FPickupLp1 := FPickupLp1 + LPickupAlpha * (LOut - FPickupLp1);
-    FPickupLp2 := FPickupLp2 + LPickupAlpha * (FPickupLp1 - FPickupLp2);
-    LPickupPeak := (FPickupLp1 - FPickupLp2) * (0.30 + 0.25 * FSettings.BodyDrive);
-    LBodyAlpha := Min(0.25, Max(0.005, 2.0 * Pi * 230.0 / Max(8000.0, Double(FSampleRate))));
-    FBodyLp := FBodyLp + LBodyAlpha * (LOut - FBodyLp);
-    LOut := FPickupLp2 + LPickupPeak + FBodyLp * (0.18 + 0.14 * FSettings.BodyDrive);
+    if LIntDelay >= 4 then
+    begin
+      LPickupTap := Max(1, Min(LIntDelay - 1,
+        Round(LPeriod * (0.11 + 0.34 * FSettings.PluckPosition))));
+      LCombIdx := (LReadIdx + LPickupTap) mod LBufLen;
+      LCombK := 0.38 + 0.14 * (1.0 - FSettings.PluckPosition);
+      LOut := (LSample - LCombK * FBuffer[LCombIdx]) * 0.94;
+    end;
+
+    { Multi-stage plectrum / pick attack transient over opening 7.5 ms }
+    if FSettings.PickAttack > 0.0 then
+    begin
+      LPickFrames := Max(12, Round(FSampleRate * 0.0075));
+      if FFrameAge < LPickFrames then
+      begin
+        LPickTime := FFrameAge / Double(FSampleRate);
+        LPickEnv := 1.0 - (FFrameAge / Double(LPickFrames));
+        LPickEnv := LPickEnv * LPickEnv;
+        // Stage 1: fast downward plectrum chirp (4.8..5.5 kHz -> 1.9..2.2 kHz)
+        LChirpEnv := Exp(-LPickTime / 0.00095);
+        LChirpHz := Min(FSampleRate * 0.40,
+          (1900.0 + 300.0 * FSettings.Brightness) +
+          (2900.0 + 400.0 * FSettings.Brightness) * LChirpEnv);
+        FPickChirpPhase := FPickChirpPhase + LChirpHz / FSampleRate;
+        if FPickChirpPhase >= 1.0 then
+          FPickChirpPhase := FPickChirpPhase - Trunc(FPickChirpPhase);
+        LChirp := Sin(2.0 * Pi * FPickChirpPhase) * LChirpEnv;
+        // Stage 2: sample-rate-scaled 1.8..5.5 kHz wound-string scrape burst
+        LPickNoise := NextXorShift(FPickState);
+        FPickHpOut := FPickHpAlpha * (FPickHpOut + LPickNoise - FPickHpPrev);
+        FPickHpPrev := LPickNoise;
+        FPickLpOut := FPickLpOut + FPickLpAlpha * (FPickHpOut - FPickLpOut);
+        LOut := LOut + (0.42 * LChirp + 0.58 * FPickLpOut * LPickEnv) * (0.30 * FSettings.PickAttack);
+      end;
+    end;
+
+    // 2nd-order resonant magnetic pickup RLC inductance peak (DF-II Transposed)
+    LPickupOut := FPickupB0 * LOut + FPickupZ1;
+    FPickupZ1 := FPickupB1 * LOut - FPickupA1 * LPickupOut + FPickupZ2;
+    FPickupZ2 := FPickupB2 * LOut - FPickupA2 * LPickupOut;
+    if Abs(FPickupZ1) < 1e-24 then FPickupZ1 := 0;
+    if Abs(FPickupZ2) < 1e-24 then FPickupZ2 := 0;
+
+    // Warm wooden body resonance (~198..213 Hz bandpass)
+    LBodyOut := FBodyB0 * LOut + FBodyZ1;
+    FBodyZ1 := FBodyB1 * LOut - FBodyA1 * LBodyOut + FBodyZ2;
+    FBodyZ2 := FBodyB2 * LOut - FBodyA2 * LBodyOut;
+    if Abs(FBodyZ1) < 1e-24 then FBodyZ1 := 0;
+    if Abs(FBodyZ2) < 1e-24 then FBodyZ2 := 0;
+
+    LOut := LPickupOut * 0.90 + LBodyOut * (0.18 + 0.12 * FSettings.BodyDrive);
   end;
 
   if FSettings.BodyDrive > 0.0 then
   begin
-    LGain := 1.0 + 3.4 * FSettings.BodyDrive;
-    LBias := 0.16 * FSettings.BodyDrive;
-    LOut := (FastTanh(LOut * LGain + LBias) - FastTanh(LBias)) / Max(1.0, Sqrt(LGain) * 0.88);
+    LGain := 1.0 + 3.0 * FSettings.BodyDrive;
+    LBias := 0.14 * FSettings.BodyDrive;
+    LOut := (FastTanh(LOut * LGain + LBias) - FastTanh(LBias)) / Max(1.0, Power(LGain, 0.42) * 0.90);
   end;
 
   if FFrameAge < 1000000 then Inc(FFrameAge);
@@ -391,7 +502,7 @@ end;
 function TKarplusSourceFactory.FrameCost(const ASampleRate: Integer): Integer;
 begin
   ValidateAudioFormat(ASampleRate, 1);
-  Result := 4;
+  Result := 6;
 end;
 
 function TKarplusSourceFactory.Channels: Integer;
