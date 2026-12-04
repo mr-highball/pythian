@@ -63,6 +63,7 @@ uses
   pythian.biquad,
   pythian.dynamics,
   pythian.delay.modulated,
+  pythian.effects.studio,
   pythian.reverb;
 
 function DefaultEffectRecipe(const AKind: TCatalogEffect): TCatalogEffectRecipe;
@@ -252,6 +253,46 @@ begin
     ceAmpCab:
       Result := TAmpCabEffect.Create(ASampleRate, Value('drive_db'),
         Value('fuzz'), Value('cab_hz'), Value('presence'));
+    ceBloomReverb:
+      Result := TBloomReverbEffect.Create(ASampleRate,
+        Value('decay_seconds'), Value('pre_delay_ms'), Value('damping'),
+        Value('low_cut_hz'), Value('duck_depth'), Value('duck_release_ms'),
+        Value('shimmer'), Value('width'), Value('mix'));
+    ceTapeEcho:
+      Result := TTapeEchoEffect.Create(ASampleRate,
+        Value('delay_ms'), Value('feedback'), Value('ping_pong'),
+        Value('tone_hz'), Value('low_cut_hz'), Value('wow_depth'),
+        Value('drive'), Value('mix'));
+    ceGatedReverb:
+      Result := TGatedReverbEffect.Create(ASampleRate,
+        Value('decay_seconds'), Value('damping'), Value('hold_ms'),
+        Value('release_ms'), Value('gate_amount'), Value('mix'));
+    cePhaser:
+      Result := TPhaserEffect.Create(ASampleRate,
+        Value('stages'), Value('rate_hz'), Value('depth'),
+        Value('center_hz'), Value('feedback'), Value('mix'));
+    ceFlanger:
+      Result := TFlangerEffect.Create(ASampleRate,
+        Value('rate_hz'), Value('depth_ms'), Value('feedback'),
+        Value('stereo_phase'), Value('mix'));
+    ceTremolo:
+      Result := TTremoloEffect.Create(ASampleRate,
+        Value('rate_hz'), Value('depth'), Value('stereo_phase'),
+        Value('shape'));
+    ceAutoFilter:
+      Result := TAutoFilterEffect.Create(ASampleRate,
+        Value('cutoff_hz'), Value('resonance'), Value('env_depth'),
+        Value('lfo_hz'), Value('lfo_depth'), Value('mix'));
+    ceStereoWidth:
+      Result := TStereoWidthEffect.Create(ASampleRate,
+        Value('mono_below_hz'), Value('width'));
+    ceTransient:
+      Result := TTransientShaperEffect.Create(ASampleRate,
+        Value('attack_db'), Value('sustain_db'));
+    ceTapeWarmth:
+      Result := TTapeWarmthEffect.Create(ASampleRate,
+        Value('warmth'), Value('wow_flutter'), Value('hf_rolloff_hz'),
+        Value('mix'));
   else
     raise EAudio.Create('Unsupported catalog effect');
   end;

@@ -34,7 +34,9 @@ uses
 type
   TCatalogEffect = (ceGain, ceLowPass, ceHighPass, ceBandPass, ceNotch,
     ceAllPass, cePeak, ceLowShelf, ceHighShelf, ceCompressor, ceLimiter,
-    ceDelay, ceReverb, ceBalance, ceDrive, ceChorus, ceAmpCab);
+    ceDelay, ceReverb, ceBalance, ceDrive, ceChorus, ceAmpCab,
+    ceBloomReverb, ceTapeEcho, ceGatedReverb, cePhaser, ceFlanger,
+    ceTremolo, ceAutoFilter, ceStereoWidth, ceTransient, ceTapeWarmth);
   TEffectParameter = record
     Key: String;
     Caption: String;
@@ -81,12 +83,16 @@ function EffectDefinition(const AKind: TCatalogEffect): TEffectDefinition;
 const
   CKeys: array[TCatalogEffect] of String = ('gain', 'lowpass', 'highpass',
     'bandpass', 'notch', 'allpass', 'peak', 'lowshelf', 'highshelf',
-    'compressor', 'limiter', 'delay', 'reverb', 'balance', 'drive', 'chorus', 'ampcab');
+    'compressor', 'limiter', 'delay', 'reverb', 'balance', 'drive', 'chorus',
+    'ampcab', 'bloom_reverb', 'tape_echo', 'gated_reverb', 'phaser', 'flanger',
+    'tremolo', 'auto_filter', 'stereo_width', 'transient', 'tape_warmth');
   CCaptions: array[TCatalogEffect] of String = ('Gain', 'Low-pass filter',
     'High-pass filter', 'Band-pass filter', 'Notch filter', 'All-pass filter',
     'Peaking EQ', 'Low shelf', 'High shelf', 'Compressor', 'Limiter',
     'Echo / modulated delay', 'Reverb', 'Stereo balance', 'Warm drive',
-    'Stereo chorus', 'Guitar amp & 4x12 cab');
+    'Stereo chorus', 'Guitar amp & 4x12 cab', 'Bloom reverb', 'Tape echo',
+    'Gated reverb', 'Stereo phaser', 'Stereo flanger', 'Stereo tremolo',
+    'Auto filter', 'Stereo width', 'Transient shaper', 'Tape warmth');
   CPurposes: array[TCatalogEffect] of String = (
     'Make the passage louder or quieter.', 'Soften highs above the cutoff.',
     'Remove lows below the cutoff.', 'Keep a band around the chosen frequency.',
@@ -100,7 +106,17 @@ const
     'Balance existing stereo channels: -1 left, 0 unchanged, 1 right. No boost or mono fold.',
     'Add warm harmonic saturation with post-drive tone softening.',
     'Thicken and widen stereo space using opposed modulated short delays.',
-    'Two-stage tube/fuzz guitar amplifier feeding a 24 dB/oct 4x12 speaker cabinet.');
+    'Two-stage tube/fuzz guitar amplifier feeding a 24 dB/oct 4x12 speaker cabinet.',
+    'Pre-delayed lush 8-line shimmer reverb with real-time key-down ducking bloom.',
+    'Cross-coupled stereo ping-pong analog tape echo with wow, tone filters and saturation.',
+    'Dense studio plate reverb with input-triggered hold and gated tail truncation.',
+    'Multi-stage cascaded all-pass notch network with quadrature stereo LFO sweep.',
+    'Short modulated feedback comb delay with adjustable stereo phase offset.',
+    'Stereo amplitude modulation and auto-panner with morphable LFO shape.',
+    'Envelope and LFO modulated resonant 2-pole state-variable low-pass filter.',
+    'Frequency-split Mid-Side stereo imager with pure mono sub-bass crossover.',
+    'Dual-envelope fast/slow studio transient designer for attack and sustain.',
+    'Analog tape hysteresis saturation, subtle wow/flutter and smooth HF head rolloff.');
   CFilters: array[ceLowPass..ceHighShelf] of TBiquadKind = (bkLowPass,
     bkHighPass, bkBandPass, bkNotch, bkAllPass, bkPeak, bkLowShelf, bkHighShelf);
 var
@@ -212,6 +228,90 @@ begin
           Parameter('cab_hz', '4x12 cab cutoff (Hz)', 1800, 7500, 3600);
           Parameter('presence', 'Speaker bite (0–1)', 0, 1, 0.55);
         end;
+      ceBloomReverb:
+        begin
+          Parameter('decay_seconds', 'Decay (seconds)', 0.2, 12, 2.8);
+          Parameter('pre_delay_ms', 'Pre-delay (ms)', 0, 120, 28);
+          Parameter('damping', 'High-frequency damping (0–0.95)', 0, 0.95, 0.35);
+          Parameter('low_cut_hz', 'Low-cut (Hz)', 40, 600, 180);
+          Parameter('duck_depth', 'Key-down duck depth (0–0.85)', 0, 0.85, 0.45);
+          Parameter('duck_release_ms', 'Bloom release (ms)', 40, 800, 220);
+          Parameter('shimmer', 'Harmonic shimmer (0–1)', 0, 1, 0.15);
+          Parameter('width', 'Stereo width (0–1)', 0, 1, 1.0);
+          Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.38);
+        end;
+      ceTapeEcho:
+        begin
+          Parameter('delay_ms', 'Echo delay (ms)', 20, 2000, 375);
+          Parameter('feedback', 'Feedback (0–0.9)', 0, 0.90, 0.42);
+          Parameter('ping_pong', 'Stereo ping-pong (0–1)', 0, 1, 0.85);
+          Parameter('tone_hz', 'Tape tone LP (Hz)', 600, 16000, 4200);
+          Parameter('low_cut_hz', 'Low-cut HP (Hz)', 40, 800, 180);
+          Parameter('wow_depth', 'Wow & flutter (0–1)', 0, 1, 0.25);
+          Parameter('drive', 'Tape drive (0–1)', 0, 1, 0.25);
+          Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.32);
+        end;
+      ceGatedReverb:
+        begin
+          Parameter('decay_seconds', 'Decay (seconds)', 0.3, 4.0, 1.6);
+          Parameter('damping', 'High-frequency damping (0–0.95)', 0, 0.95, 0.32);
+          Parameter('hold_ms', 'Gate hold (ms)', 20, 500, 160);
+          Parameter('release_ms', 'Gate release (ms)', 15, 400, 110);
+          Parameter('gate_amount', 'Gate amount (0–1)', 0, 1, 0.75);
+          Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.36);
+        end;
+      cePhaser:
+        begin
+          Parameter('stages', 'All-pass stages (4–8)', 4, 8, 6);
+          Parameter('rate_hz', 'LFO speed (Hz)', 0.05, 6.0, 0.45);
+          Parameter('depth', 'Sweep depth (0–1)', 0, 1, 0.65);
+          Parameter('center_hz', 'Center frequency (Hz)', 150, 4500, 900);
+          Parameter('feedback', 'Feedback (−0.85 to +0.85)', -0.85, 0.85, 0.35);
+          Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.45);
+        end;
+      ceFlanger:
+        begin
+          Parameter('rate_hz', 'LFO speed (Hz)', 0.05, 5.0, 0.35);
+          Parameter('depth_ms', 'Sweep depth (ms)', 0.2, 8.0, 2.8);
+          Parameter('feedback', 'Feedback (−0.88 to +0.88)', -0.88, 0.88, 0.45);
+          Parameter('stereo_phase', 'Stereo phase (deg)', 0, 180, 90);
+          Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.40);
+        end;
+      ceTremolo:
+        begin
+          Parameter('rate_hz', 'LFO speed (Hz)', 0.1, 16.0, 4.0);
+          Parameter('depth', 'Modulation depth (0–1)', 0, 1, 0.55);
+          Parameter('stereo_phase', 'Stereo phase (deg)', 0, 180, 120);
+          Parameter('shape', 'Wave shape (0 sine – 1 square)', 0, 1, 0.25);
+        end;
+      ceAutoFilter:
+        begin
+          Parameter('cutoff_hz', 'Base cutoff (Hz)', 120, 12000, 1200);
+          Parameter('resonance', 'Resonance Q (0.5–6)', 0.5, 6.0, 1.6);
+          Parameter('env_depth', 'Envelope depth (−1 to +1)', -1, 1, 0.55);
+          Parameter('lfo_hz', 'LFO speed (Hz)', 0.05, 8.0, 0.40);
+          Parameter('lfo_depth', 'LFO depth (0–1)', 0, 1, 0.25);
+          Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.75);
+        end;
+      ceStereoWidth:
+        begin
+          Parameter('mono_below_hz', 'Mono crossover (Hz)', 20, 400, 150);
+          Parameter('width', 'High-band width (0–2)', 0, 2.0, 1.25);
+        end;
+      ceTransient:
+        begin
+          Parameter('attack_db', 'Attack (−12 to +12 dB)', -12, 12, 3.0);
+          Parameter('sustain_db', 'Sustain (−12 to +12 dB)', -12, 12, 0.0);
+        end;
+      ceTapeWarmth:
+        begin
+          Parameter('warmth', 'Tape warmth (0–1)', 0, 1, 0.35);
+          Parameter('wow_flutter', 'Wow & flutter (0–1)', 0, 1, 0.20);
+          Parameter('hf_rolloff_hz', 'HF head rolloff (Hz)', 3000, 18000, 11000);
+          Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.50);
+        end;
+    else
+      raise EAudio.Create('Unsupported catalog effect');
     end;
   end;
   Result := LDefinition;
@@ -240,7 +340,10 @@ var
 begin
   Result := AParameter.Maximum;
   if ((AParameter.Key = 'frequency_hz') or (AParameter.Key = 'tone_hz') or
-      (AParameter.Key = 'cab_hz')) and (ASampleRate > 0) then
+      (AParameter.Key = 'cab_hz') or (AParameter.Key = 'low_cut_hz') or
+      (AParameter.Key = 'center_hz') or (AParameter.Key = 'cutoff_hz') or
+      (AParameter.Key = 'mono_below_hz') or (AParameter.Key = 'hf_rolloff_hz')) and
+     (ASampleRate > 0) then
   begin
     BiquadFrequencyBounds(ASampleRate, LMinimumHz, LMaximumHz);
     Result := Min(Result, LMaximumHz);
