@@ -204,6 +204,9 @@ type
     FHasLearnedKick: Boolean;
     FHasLearnedSnare: Boolean;
     FHasLearnedHat: Boolean;
+    FMaxDrumStepProb: array[0..2] of Double;
+    FMaxBassStepProb: Double;
+    FMaxChordStepProb: Double;
     FLastPerformedFrame: TChordFrame;
     FLastChordPitches: array of Integer;
     FLastBassPitch: Integer;
@@ -551,8 +554,8 @@ begin
     ADrums[1].Settings.Character := pcRichStudio;
     ADrums[1].Settings.ToneHz := 162.0 + AProfile.Brightness01 * 48.0;
     ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4,
-      1600.0 + AProfile.Brightness01 * 2400.0);
-    ADrums[1].Settings.ReleaseSeconds := 0.04 + AProfile.SpaceTail01 * 0.065;
+      2600.0 + AProfile.Brightness01 * 3200.0);
+    ADrums[1].Settings.ReleaseSeconds := 0.065 + AProfile.SpaceTail01 * 0.085;
     ADrums[2].Settings.Character := pcRichStudio;
     ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4,
       4600.0 + AProfile.Brightness01 * 3200.0);
@@ -585,10 +588,44 @@ var
   LPhraseOpts: TPhraseGraphOptions;
   LSimClock: TIncrementalTempoClock;
   LSimFrames, LPrevFrames, LStepFrames, LPrevStepFrames, LRemFrames, LSimCells: Int64;
-  LStubCells, LTargetCells, LCheckFrames, LCheckLastStep, LCheckIdx: Int64;
-  LSimPass, LPlayedLastBar, LPlayedBars, LBisectIter: Integer;
-  LOrigHadFinalRitard, LLastBarFeelPinned, LPrevBarFeelPinned, LSnapOk: Boolean;
-  LOrigRitDelta, LLoScale, LHiScale, LMidScale, LSavedEndScale, LSavedPrevEnd, LSavedStartScale: Double;
+  LStubCells, LTargetCells, LCheckFrames, LCheckLastStep: Int64;
+  LFramesAtLo, LFramesAtHi, LLastStepLo, LLastStepHi: Int64;
+  LSimPass, LPlayedLastBar, LPlayedBars, LBisectIter, LBarIdxSnap, LOldLastBar: Integer;
+  LOrigHadFinalRitard, LLastBarFeelPinned, LHasAnyFeelPin, LSnapOk: Boolean;
+  LOrigRitDelta, LLoScale, LHiScale, LMidScale: Double;
+  LAlphaLo, LAlphaHi, LAlphaMid: Double;
+  LSavedBars: TProductionBarPlans;
+  LBaseStarts, LBaseEnds: array of Double;
+
+  function SimTargetFrames(const ATargetCells: Int64; out ALastStep: Int64): Int64;
+  var
+    LIdx: Int64;
+  begin
+    LSimClock.Reset;
+    Result := 0;
+    ALastStep := 0;
+    LIdx := 0;
+    while LIdx < ATargetCells do
+    begin
+      ALastStep := LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LIdx));
+      Inc(Result, ALastStep);
+      Inc(LIdx);
+    end;
+  end;
+
+  procedure ApplyUniformAlpha(const ALastBar: Integer; const AAlpha: Double);
+  var
+    LB: Integer;
+  begin
+    for LB := 0 to ALastBar do
+    begin
+      FProductionPlan.Bars[LB].TempoScaleStart :=
+        Max(0.88, Min(1.15, LBaseStarts[LB] * AAlpha));
+      FProductionPlan.Bars[LB].TempoScaleEnd :=
+        Max(0.88, Min(1.15, LBaseEnds[LB] * AAlpha));
+    end;
+  end;
+
 begin
   inherited Create;
   FOwnedHarmony := APrebuiltHarmony;
@@ -746,6 +783,23 @@ begin
     FHasLearnedSnare := False;
     FHasLearnedHat := False;
   end;
+  for LIndex := 0 to 2 do
+    FMaxDrumStepProb[LIndex] := 0.0;
+  FMaxBassStepProb := 0.0;
+  FMaxChordStepProb := 0.0;
+  if FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove then
+  begin
+    for LProvider := 0 to 7 do
+    begin
+      if FOptions.LearnedProduction.BassStepProb[LProvider] > FMaxBassStepProb then
+        FMaxBassStepProb := FOptions.LearnedProduction.BassStepProb[LProvider];
+      if FOptions.LearnedProduction.ChordStepProb[LProvider] > FMaxChordStepProb then
+        FMaxChordStepProb := FOptions.LearnedProduction.ChordStepProb[LProvider];
+      for LIndex := 0 to 2 do
+        if FOptions.LearnedProduction.DrumStepProb[LIndex, LProvider] > FMaxDrumStepProb[LIndex] then
+          FMaxDrumStepProb[LIndex] := FOptions.LearnedProduction.DrumStepProb[LIndex, LProvider];
+    end;
+  end;
   FProdWindowStartBar := 0;
   FProdChapterLen := 64;
   FProdChapterIndex := 0;
@@ -800,121 +854,164 @@ begin
                  (LRemFrames < LPrevStepFrames) then
                 Dec(LSimCells);
             end;
-            { Whole-bar ending alignment: if variable tempo leaves a tiny 1..3 cell
-              trailing stub bar (e.g. 129 = 16*8 + 1), absorb it cleanly into the
-              preceding full 8-cell closing bar by smoothly easing the final ritard
-              so total_cells lands on an exact bar boundary with zero tempo cliff. }
+            { Bounded musical whole-bar ending alignment:
+              1) First try an imperceptible uniform global tempo micro-trim
+                 alpha in [0.965, 1.035] across all unpinned bars (exact relative
+                 feel contrast, maxJump = 0.0000, zero artificial last-bar slam).
+              2) Only if LOrigHadFinalRitard or tiny residual (<= 3%) remains,
+                 apply a bounded final-bar ritard with hard floor >= 0.88. }
             LStubCells := LSimCells mod 8;
+            LTargetCells := 0;
             if (LSimCells > 8) and (LStubCells >= 1) and (LStubCells <= 3) then
+              LTargetCells := LSimCells - LStubCells
+            else if (LSimCells > 8) and (LStubCells >= 5) and (LStubCells <= 7) then
+              LTargetCells := LSimCells + (8 - LStubCells)
+            else if (LSimCells >= 120) and (LStubCells = 4) then
+              LTargetCells := LSimCells - 4;
+
+            if LTargetCells >= 8 then
             begin
-              LTargetCells := LSimCells - LStubCells;
-              LPlayedLastBar := Integer((LTargetCells - 1) div 8);
-              LPlayedBars := LPlayedLastBar + 1;
-              LLastBarFeelPinned := False;
-              LPrevBarFeelPinned := False;
+              LPlayedBars := Integer(LTargetCells div 8);
+              LPlayedLastBar := LPlayedBars - 1;
+              LHasAnyFeelPin := False;
               for LIndex := 0 to High(FOptions.ProductionPins) do
-              begin
-                if (FOptions.ProductionPins[LIndex].BarIndex = LPlayedLastBar) and
+                if (FOptions.ProductionPins[LIndex].BarIndex >= 0) and
+                   (FOptions.ProductionPins[LIndex].BarIndex <= Max(LPlayedLastBar, High(FProductionPlan.Bars))) and
                    (FOptions.ProductionPins[LIndex].FeelToken <> '') then
-                  LLastBarFeelPinned := True;
-                if (FOptions.ProductionPins[LIndex].BarIndex = LPlayedLastBar - 1) and
-                   (FOptions.ProductionPins[LIndex].FeelToken <> '') then
-                  LPrevBarFeelPinned := True;
-              end;
-              if (not LLastBarFeelPinned) and (LPlayedLastBar >= 1) and
-                 (LPlayedBars <= FProductionPlan.BarCount) then
-              begin
-                if LPlayedBars < FProductionPlan.BarCount then
                 begin
+                  LHasAnyFeelPin := True;
+                  Break;
+                end;
+              if (not LHasAnyFeelPin) and (LPlayedLastBar >= 1) and
+                 (LPlayedBars <= FProdChapterLen) and
+                 (LPlayedBars <= Length(FProductionPlan.Bars) + 1) then
+              begin
+                LSavedBars := Copy(FProductionPlan.Bars);
+                if LPlayedBars < Length(FProductionPlan.Bars) then
+                  SetLength(FProductionPlan.Bars, LPlayedBars)
+                else if LPlayedBars = Length(FProductionPlan.Bars) + 1 then
+                begin
+                  LOldLastBar := High(FProductionPlan.Bars);
                   SetLength(FProductionPlan.Bars, LPlayedBars);
-                  FProductionPlan.BarCount := LPlayedBars;
-                end;
-                LSavedStartScale := FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart;
-                LSavedEndScale := FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd;
-                LSavedPrevEnd := FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd;
-                FProductionPlan.Bars[LPlayedLastBar].Feel := pfkRitard;
-                FProductionPlan.Bars[LPlayedLastBar].FeelToken := ProductionFeelToken(pfkRitard);
-                FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart :=
-                  FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd;
-                LHiScale := FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart;
-                LLoScale := 0.56;
-                if LLoScale > LHiScale then LLoScale := LHiScale;
-                { Check if slowing the final closing bar reaches MusicFrames }
-                FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LLoScale;
-                LSimClock.Reset;
-                LCheckFrames := 0;
-                LCheckLastStep := 0;
-                LCheckIdx := 0;
-                while LCheckIdx < LTargetCells do
-                begin
-                  LCheckLastStep := LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LCheckIdx));
-                  Inc(LCheckFrames, LCheckLastStep);
-                  Inc(LCheckIdx);
-                end;
-                { If a 3-cell stub exceeds single-bar ritard reach, gently ease the
-                  penultimate bar's end scale together with the final bar's start scale
-                  (preserving 0.0000 boundary continuity). }
-                if (LCheckFrames < AOptions.MusicFrames) and
-                   (AOptions.MusicFrames - LCheckFrames >= LCheckLastStep) and
-                   (LPlayedLastBar >= 2) and (not LPrevBarFeelPinned) then
-                begin
-                  LMidScale := Max(0.64, Min(LSavedPrevEnd, LSavedPrevEnd - 0.14));
-                  FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd := LMidScale;
-                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart := LMidScale;
-                  LHiScale := LMidScale;
-                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LLoScale;
-                  LSimClock.Reset;
-                  LCheckFrames := 0;
-                  LCheckLastStep := 0;
-                  LCheckIdx := 0;
-                  while LCheckIdx < LTargetCells do
+                  FProductionPlan.Bars[LPlayedLastBar] := FProductionPlan.Bars[LOldLastBar];
+                  FProductionPlan.Bars[LPlayedLastBar].BarIndex := LPlayedLastBar;
+                  if (FProductionPlan.Bars[LOldLastBar].Feel = pfkRitard) and (LOldLastBar >= 1) then
                   begin
-                    LCheckLastStep := LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LCheckIdx));
-                    Inc(LCheckFrames, LCheckLastStep);
-                    Inc(LCheckIdx);
+                    FProductionPlan.Bars[LOldLastBar].Feel := FProductionPlan.Bars[LOldLastBar - 1].Feel;
+                    FProductionPlan.Bars[LOldLastBar].FeelToken := FProductionPlan.Bars[LOldLastBar - 1].FeelToken;
+                    FProductionPlan.Bars[LOldLastBar].TempoScaleStart := FProductionPlan.Bars[LOldLastBar - 1].TempoScaleEnd;
+                    FProductionPlan.Bars[LOldLastBar].TempoScaleEnd := FProductionPlan.Bars[LOldLastBar - 1].TempoScaleEnd;
+                    FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart := FProductionPlan.Bars[LOldLastBar].TempoScaleEnd;
                   end;
                 end;
-                LSnapOk := (LCheckFrames >= AOptions.MusicFrames) or
-                  ((LCheckLastStep > 0) and (AOptions.MusicFrames - LCheckFrames < LCheckLastStep));
+                FProductionPlan.BarCount := Length(FProductionPlan.Bars);
+                if LOrigHadFinalRitard and (FProductionPlan.Bars[LPlayedLastBar].Feel <> pfkRitard) then
+                begin
+                  FProductionPlan.Bars[LPlayedLastBar].Feel := pfkRitard;
+                  FProductionPlan.Bars[LPlayedLastBar].FeelToken := ProductionFeelToken(pfkRitard);
+                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart :=
+                    FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd;
+                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd :=
+                    Max(0.88, FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart - Min(0.09, LOrigRitDelta));
+                end
+                else if FProductionPlan.Bars[LPlayedLastBar].Feel = pfkRitard then
+                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd :=
+                    Max(0.88, FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd);
+
+                SetLength(LBaseStarts, LPlayedBars);
+                SetLength(LBaseEnds, LPlayedBars);
+                for LBarIdxSnap := 0 to LPlayedLastBar do
+                begin
+                  LBaseStarts[LBarIdxSnap] := FProductionPlan.Bars[LBarIdxSnap].TempoScaleStart;
+                  LBaseEnds[LBarIdxSnap] := FProductionPlan.Bars[LBarIdxSnap].TempoScaleEnd;
+                end;
+
+                LSnapOk := False;
+                LAlphaLo := 0.965;
+                LAlphaHi := 1.035;
+                ApplyUniformAlpha(LPlayedLastBar, LAlphaLo);
+                LFramesAtLo := SimTargetFrames(LTargetCells, LLastStepLo);
+                ApplyUniformAlpha(LPlayedLastBar, LAlphaHi);
+                LFramesAtHi := SimTargetFrames(LTargetCells, LLastStepHi);
+
+                if (LFramesAtLo >= AOptions.MusicFrames) and (LFramesAtHi <= AOptions.MusicFrames) then
+                begin
+                  for LBisectIter := 0 to 23 do
+                  begin
+                    LAlphaMid := 0.5 * (LAlphaLo + LAlphaHi);
+                    ApplyUniformAlpha(LPlayedLastBar, LAlphaMid);
+                    LCheckFrames := SimTargetFrames(LTargetCells, LCheckLastStep);
+                    if LCheckFrames > AOptions.MusicFrames then
+                      LAlphaLo := LAlphaMid
+                    else
+                      LAlphaHi := LAlphaMid;
+                  end;
+                  ApplyUniformAlpha(LPlayedLastBar, LAlphaHi);
+                  LCheckFrames := SimTargetFrames(LTargetCells, LCheckLastStep);
+                  if (LCheckLastStep > 0) and (AOptions.MusicFrames - LCheckFrames >= LCheckLastStep) then
+                  begin
+                    ApplyUniformAlpha(LPlayedLastBar, LAlphaLo);
+                    LCheckFrames := SimTargetFrames(LTargetCells, LCheckLastStep);
+                  end;
+                  LSnapOk := (LCheckFrames >= AOptions.MusicFrames) or
+                    ((LCheckLastStep > 0) and (AOptions.MusicFrames - LCheckFrames < LCheckLastStep));
+                end
+                else if (LFramesAtLo < AOptions.MusicFrames) and (LLastStepLo > 0) and
+                        (AOptions.MusicFrames - LFramesAtLo < LLastStepLo) then
+                begin
+                  ApplyUniformAlpha(LPlayedLastBar, LAlphaLo);
+                  LSnapOk := True;
+                end
+                else if (LFramesAtHi > AOptions.MusicFrames) and (LLastStepHi > 0) and
+                        (LFramesAtHi - LLastStepHi < AOptions.MusicFrames) and
+                        ((AOptions.MusicFrames - (LFramesAtHi - LLastStepHi)) >= (LLastStepHi * 55) div 100) then
+                begin
+                  ApplyUniformAlpha(LPlayedLastBar, LAlphaHi);
+                  LSnapOk := True;
+                end;
+
+                { Step 2: Bounded final-bar ritard ONLY if naturally present or
+                  tiny residual (<= 3%) remains, with hard musical floor >= 0.88. }
+                if (not LSnapOk) and (LFramesAtLo < AOptions.MusicFrames) and
+                   (LOrigHadFinalRitard or
+                    ((AOptions.MusicFrames - LFramesAtLo) <= (AOptions.MusicFrames * 3) div 100)) then
+                begin
+                  ApplyUniformAlpha(LPlayedLastBar, 0.965);
+                  LHiScale := FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart;
+                  LLoScale := Max(0.88, LHiScale - 0.09);
+                  if LLoScale < LHiScale - 0.005 then
+                  begin
+                    FProductionPlan.Bars[LPlayedLastBar].Feel := pfkRitard;
+                    FProductionPlan.Bars[LPlayedLastBar].FeelToken := ProductionFeelToken(pfkRitard);
+                    FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LLoScale;
+                    LCheckFrames := SimTargetFrames(LTargetCells, LCheckLastStep);
+                    if (LCheckFrames >= AOptions.MusicFrames) or
+                       ((LCheckLastStep > 0) and (AOptions.MusicFrames - LCheckFrames < LCheckLastStep)) then
+                    begin
+                      if LCheckFrames >= AOptions.MusicFrames then
+                      begin
+                        for LBisectIter := 0 to 23 do
+                        begin
+                          LMidScale := 0.5 * (LLoScale + LHiScale);
+                          FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LMidScale;
+                          LCheckFrames := SimTargetFrames(LTargetCells, LCheckLastStep);
+                          if LCheckFrames > AOptions.MusicFrames then
+                            LLoScale := LMidScale
+                          else
+                            LHiScale := LMidScale;
+                        end;
+                        FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LHiScale;
+                        LCheckFrames := SimTargetFrames(LTargetCells, LCheckLastStep);
+                        if (LCheckLastStep > 0) and (AOptions.MusicFrames - LCheckFrames >= LCheckLastStep) then
+                          FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LLoScale;
+                      end;
+                      LSnapOk := True;
+                    end;
+                  end;
+                end;
+
                 if LSnapOk then
                 begin
-                  if LCheckFrames >= AOptions.MusicFrames then
-                  begin
-                    for LBisectIter := 0 to 23 do
-                    begin
-                      LMidScale := 0.5 * (LLoScale + LHiScale);
-                      FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LMidScale;
-                      LSimClock.Reset;
-                      LCheckFrames := 0;
-                      LCheckLastStep := 0;
-                      LCheckIdx := 0;
-                      while LCheckIdx < LTargetCells do
-                      begin
-                        LCheckLastStep := LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LCheckIdx));
-                        Inc(LCheckFrames, LCheckLastStep);
-                        Inc(LCheckIdx);
-                      end;
-                      if LCheckFrames > AOptions.MusicFrames then
-                        LLoScale := LMidScale
-                      else
-                        LHiScale := LMidScale;
-                    end;
-                    { Pick LHiScale so simulated frames <= MusicFrames with tiny positive
-                      residual absorbed cleanly on the final step (preserving monotonic ritard). }
-                    FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LHiScale;
-                    LSimClock.Reset;
-                    LCheckFrames := 0;
-                    LCheckLastStep := 0;
-                    LCheckIdx := 0;
-                    while LCheckIdx < LTargetCells do
-                    begin
-                      LCheckLastStep := LSimClock.Advance(AOptions.StepTicks, TempoMicrosecondsAtCell(LCheckIdx));
-                      Inc(LCheckFrames, LCheckLastStep);
-                      Inc(LCheckIdx);
-                    end;
-                    if (LCheckLastStep > 0) and (AOptions.MusicFrames - LCheckFrames >= LCheckLastStep) then
-                      FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LLoScale;
-                  end;
                   FTotalCells := LTargetCells;
                   RebuildProductionPlanSummaries;
                   LProvider := FProductionPlan.BarCount;
@@ -922,9 +1019,8 @@ begin
                 end
                 else
                 begin
-                  FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd := LSavedPrevEnd;
-                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart := LSavedStartScale;
-                  FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd := LSavedEndScale;
+                  FProductionPlan.Bars := LSavedBars;
+                  FProductionPlan.BarCount := Length(FProductionPlan.Bars);
                 end;
               end;
             end;
@@ -952,7 +1048,7 @@ begin
                 FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart :=
                   FProductionPlan.Bars[LPlayedLastBar - 1].TempoScaleEnd;
                 FProductionPlan.Bars[LPlayedLastBar].TempoScaleEnd :=
-                  Max(0.84, FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart - LOrigRitDelta);
+                  Max(0.88, FProductionPlan.Bars[LPlayedLastBar].TempoScaleStart - Min(0.09, LOrigRitDelta));
               end;
               RebuildProductionPlanSummaries;
               LProvider := FProductionPlan.BarCount;
@@ -1258,7 +1354,10 @@ begin
       LPrevFeel := FProductionPlan.Bars[X].FeelToken;
     end;
   end;
-  FProductionPlan.HasTempoVariation := (FProductionPlan.MaxTempoScale - FProductionPlan.MinTempoScale) >= 0.015;
+  FProductionPlan.HasTempoVariation :=
+    ((FProductionPlan.MaxTempoScale - FProductionPlan.MinTempoScale) >= 0.015) or
+    (Abs(FProductionPlan.MinTempoScale - 1.0) >= 0.005) or
+    (Abs(FProductionPlan.MaxTempoScale - 1.0) >= 0.005);
 end;
 
 procedure TInstrumentalMusicStream.ComputeChapterBarStartFrames(
@@ -3058,7 +3157,10 @@ var
   LSoloP0, LSoloP1, LSoloVel0, LSoloVel1, LStrumCount, LSwingFrames, LSubSwingFrames, LRawVel: Integer;
   LMotifIdx, LBaseAnchorRoot: Integer;
   LSwingMs, LStrumStepMs, LDrumScale, LStepMs, LProb, LVelNorm, LBassP, LKickP, LChordP: Double;
-  LUseCorpusChord: Boolean;
+  LBassSustainThresh, LBassDriveThresh, LBassHoldThresh, LKickLockThresh, LKickHoldThresh: Double;
+  LChordPrimaryThresh, LChordSecondaryThresh, LChordHoldThresh: Double;
+  LPrimDrumThresh, LSecDrumThresh, LRelProb: Double;
+  LUseCorpusChord, LOddStepIsPrimarySnare: Boolean;
   LArpPitches: array[0..7] of Integer;
   LScalePitches: array[0..7] of Integer;
   LChordPool: array[0..3] of Integer;
@@ -3340,6 +3442,14 @@ begin
     LIsRockTrack := True;
   LIsStrumTrack := (LBarPlan.GuitarStyle = pgsStrumGroove);
   LHasLearnedGroove := FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove;
+  LBassSustainThresh := Max(0.26, FMaxBassStepProb * 0.58);
+  LBassDriveThresh := Max(0.18, FMaxBassStepProb * 0.42);
+  LBassHoldThresh := Max(0.12, FMaxBassStepProb * 0.25);
+  LKickLockThresh := Max(0.26, FMaxDrumStepProb[0] * 0.66);
+  LKickHoldThresh := Max(0.14, FMaxDrumStepProb[0] * 0.34);
+  LChordPrimaryThresh := Max(0.28, FMaxChordStepProb * 0.62);
+  LChordSecondaryThresh := Max(0.16, FMaxChordStepProb * 0.36);
+  LChordHoldThresh := Max(0.10, FMaxChordStepProb * 0.22);
   LCorpusIsHalfTime := LHasLearnedGroove and
     ((FOptions.LearnedProduction.FeelWeights[SL_FEEL_HALFTIME] >= 0.20) or
      (FOptions.LearnedProduction.DrumStepProb[1, 4] >= FOptions.LearnedProduction.DrumStepProb[1, 2]));
@@ -3403,20 +3513,21 @@ begin
         LKickP := FOptions.LearnedProduction.DrumStepProb[0, LStepInBar];
         if (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsHalfTimeHeavy]) and
            ((LBarIdx and 1) = 1) and (LStepInBar = 6) and
-           ((LBassP >= 0.25) or (LKickP >= 0.25)) then
+           ((LBassP >= LBassDriveThresh) or ((FMaxDrumStepProb[0] >= 0.16) and (LKickP >= LKickLockThresh))) then
         begin
           LFrame[0].Action := caAttack;
           LFrame[0].Tones[0].Pitch := Max(28, LRootPitch - 2);
           LFrame[0].Tones[0].Velocity := Max(48, Min(114,
             Round(((96 * LBarPlan.DynamicPercent) / 100.0) * (0.78 + 0.22 * Max(LBassP, LKickP)))));
         end
-        else if (LStepInBar = 0) or (LBassP >= 0.40) or (LKickP >= 0.42) then
+        else if (LStepInBar = 0) or (LBassP >= LBassSustainThresh) or
+                ((FMaxDrumStepProb[0] >= 0.16) and (LKickP >= LKickLockThresh)) then
         begin
           LFrame[0].Action := caAttack;
           LFrame[0].Tones[0].Velocity := Max(38, Min(116,
             Round(LFrame[0].Tones[0].Velocity * (0.78 + 0.22 * Max(LBassP, LKickP)))));
         end
-        else if (LBassP < 0.18) and (LKickP < 0.20) then
+        else if (LBassP < LBassHoldThresh) and (LKickP < LKickHoldThresh) then
           LFrame[0].Action := caHold;
       end
       else if (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsHalfTimeHeavy]) and ((LBarIdx and 1) = 1) and (LStepInBar = 6) then
@@ -3458,7 +3569,8 @@ begin
       case LBarPlan.BassStyle of
         pbsEighthDrive:
         begin
-          if (LStepInBar = 0) or (LBassP >= 0.22) or (LKickP >= 0.35) then
+          if (LStepInBar = 0) or (LBassP >= LBassDriveThresh) or
+             ((FMaxDrumStepProb[0] >= 0.16) and (LKickP >= Max(0.22, FMaxDrumStepProb[0] * 0.55))) then
           begin
             LFrame[0].Action := caAttack;
             LFrame[0].Tones[0].Velocity := Max(36, Min(116,
@@ -3469,7 +3581,8 @@ begin
         end;
         pbsOctavePump:
         begin
-          if (LStepInBar = 0) or (LBassP >= 0.22) or (LKickP >= 0.35) then
+          if (LStepInBar = 0) or (LBassP >= LBassDriveThresh) or
+             ((FMaxDrumStepProb[0] >= 0.16) and (LKickP >= Max(0.22, FMaxDrumStepProb[0] * 0.55))) then
           begin
             LFrame[0].Action := caAttack;
             if (LStepInBar and 1) = 1 then
@@ -3482,20 +3595,22 @@ begin
         end;
       else
         if (LBarPlan.GuitarStyle = pgsPowerRiff) and ((LBarIdx and 1) = 1) and
-           (LStepInBar = 6) and ((LBassP >= 0.25) or (LKickP >= 0.25)) then
+           (LStepInBar = 6) and
+           ((LBassP >= LBassDriveThresh) or ((FMaxDrumStepProb[0] >= 0.16) and (LKickP >= LKickLockThresh))) then
         begin
           LFrame[0].Action := caAttack;
           LFrame[0].Tones[0].Pitch := Max(28, LRootPitch - 2);
           LFrame[0].Tones[0].Velocity := Max(48, Min(116,
             Round(((100 * LBarPlan.DynamicPercent) / 100.0) * (0.76 + 0.24 * Max(LBassP, LKickP)))));
         end
-        else if (LStepInBar = 0) or (LBassP >= 0.38) or (LKickP >= 0.42) then
+        else if (LStepInBar = 0) or (LBassP >= LBassSustainThresh) or
+                ((FMaxDrumStepProb[0] >= 0.16) and (LKickP >= LKickLockThresh)) then
         begin
           LFrame[0].Action := caAttack;
           LFrame[0].Tones[0].Velocity := Max(36, Min(116,
             Round(LFrame[0].Tones[0].Velocity * (0.76 + 0.24 * Max(LBassP, LKickP)))));
         end
-        else if (LBassP < 0.18) and (LKickP < 0.20) then
+        else if (LBassP < LBassHoldThresh) and (LKickP < LKickHoldThresh) then
           LFrame[0].Action := caHold;
       end;
     end
@@ -3584,13 +3699,13 @@ begin
         rather than hardcoded guitar riff/chug/blues strumming templates. }
       if LBarPlan.GuitarStyle = pgsBluesComp then
       begin
-        if (LStepInBar = 0) or LChordChangedMidBar or (LChordP >= 0.36) then
+        if (LStepInBar = 0) or LChordChangedMidBar or (LChordP >= LChordPrimaryThresh) then
         begin
           LVel := Round((74.0 + 24.0 * LChordP));
           SetBluesChord(LGtrRoot, LVel, caAttack, FBarAnchorMajor);
           if (LStepInBar and 1) = 1 then LStrumStepMs := -15.0 else LStrumStepMs := 20.0;
         end
-        else if (LChordP >= 0.20) and (LBarPlan.Arc in [pakLift, pakPeak]) then
+        else if (LChordP >= LChordSecondaryThresh) and (LBarPlan.Arc in [pakLift, pakPeak]) then
         begin
           LVel := Round((62.0 + 20.0 * LChordP));
           SetBluesChord(LGtrRoot, LVel, caAttack, FBarAnchorMajor);
@@ -3602,17 +3717,17 @@ begin
       else
       begin
         if (LBarPlan.GuitarStyle in [pgsPowerRiff, pgsHalfTimeHeavy]) and
-           ((LBarIdx and 1) = 1) and (LStepInBar = 6) and (LChordP >= 0.24) then
+           ((LBarIdx and 1) = 1) and (LStepInBar = 6) and (LChordP >= LChordSecondaryThresh) then
         begin
           LStrumStepMs := 9.0;
           SetPowerChord(Max(38, LGtrRoot - 2), Round(84.0 + 22.0 * LChordP), caAttack, False);
         end
-        else if (LStepInBar = 0) or LChordChangedMidBar or (LChordP >= 0.36) then
+        else if (LStepInBar = 0) or LChordChangedMidBar or (LChordP >= LChordPrimaryThresh) then
         begin
           LStrumStepMs := IfThen(LBarPlan.GuitarStyle = pgsHalfTimeHeavy, 11.0, 8.5);
           SetPowerChord(LGtrRoot, Round(86.0 + 24.0 * LChordP), caAttack, False);
         end
-        else if (LChordP >= 0.20) and
+        else if (LChordP >= LChordSecondaryThresh) and
                 ((LBarPlan.GuitarStyle = pgsPalmChug) or (LBarPlan.Arc in [pakLift, pakPeak])) then
         begin
           LStrumStepMs := IfThen(LBarPlan.GuitarStyle = pgsPalmChug, 0.0, 6.0);
@@ -3810,7 +3925,7 @@ begin
     SetLength(LFrame[1].Tones, LStrumCount);
     if LUseCorpusChord then
     begin
-      if (LStepInBar = 0) or (LChordP >= 0.34) then
+      if (LStepInBar = 0) or (LChordP >= LChordPrimaryThresh) then
       begin
         LFrame[1].Action := caAttack;
         if (LStepInBar and 1) = 1 then LStrumStepMs := -14.0 else LStrumStepMs := 16.0;
@@ -3900,7 +4015,7 @@ begin
           (Length(LFrame[1].Tones) > 0) then
   begin
     { Universal learned chord-step pocket for synth / keyboard / pad tracks }
-    if (LFrame[1].Action = caHold) and (LChordP >= 0.45) then
+    if (LFrame[1].Action = caHold) and (LChordP >= LChordPrimaryThresh) then
     begin
       LFrame[1].Action := caAttack;
       for I := 0 to High(LFrame[1].Tones) do
@@ -3908,7 +4023,7 @@ begin
           Round(LFrame[1].Tones[I].Velocity * (0.74 + 0.26 * LChordP))));
     end
     else if (LFrame[1].Action = caAttack) and (LStepInBar > 0) and
-            (not LChordChangedMidBar) and (LChordP < 0.14) then
+            (not LChordChangedMidBar) and (LChordP < LChordHoldThresh) then
       LFrame[1].Action := caHold
     else if LFrame[1].Action = caAttack then
       for I := 0 to High(LFrame[1].Tones) do
@@ -3960,13 +4075,14 @@ begin
     else if LBarPlan.Arc = pakIntro then
     begin
       { Sparse opening groove: hold heavy snares back until main groove enters }
-      if LStepInBar <> 0 then ClearDrumHit(0)
+      if (LStepInBar <> 0) or (LHasLearnedGroove and (FMaxDrumStepProb[0] < 0.16)) then ClearDrumHit(0)
       else if FHasLearnedKick then SetDrumHit(0, Round(76 * LDrumScale));
-      if not (LIsFillBar and (LStepInBar in [6, 7])) then
+      if (not (LIsFillBar and (LStepInBar in [6, 7]))) or (LHasLearnedGroove and (FMaxDrumStepProb[1] < 0.16)) then
         ClearDrumHit(1)
       else if FHasLearnedSnare or FHasLearnedKick then
         SetDrumHit(1, Round(IfThen(LStepInBar = 6, 72, 92) * LDrumScale));
-      if (LStepInBar and 1) = 1 then ClearDrumHit(2);
+      if ((LStepInBar and 1) = 1) or (LHasLearnedGroove and (FMaxDrumStepProb[2] < 0.16)) then
+        ClearDrumHit(2);
     end
     else if LUseCorpusGroove then
     begin
@@ -3986,27 +4102,39 @@ begin
           ClearDrumHit(1);
           Continue;
         end;
+        if FMaxDrumStepProb[D] < 0.16 then
+        begin
+          ClearDrumHit(D);
+          Continue;
+        end;
         LProb := FOptions.LearnedProduction.DrumStepProb[D, LStepInBar];
         LVelNorm := FOptions.LearnedProduction.DrumStepVel[D, LStepInBar];
         LVel := Max(34, Min(118, Round((46.0 + LVelNorm * 68.0) * LDrumScale)));
         if (D = 2) and (not LAllowCrash) then
           LVel := Min(LVel, 62);
+        LPrimDrumThresh := Max(0.26, FMaxDrumStepProb[D] * 0.66);
+        LSecDrumThresh := Max(0.14, FMaxDrumStepProb[D] * 0.34);
+        LRelProb := LProb / FMaxDrumStepProb[D];
         if (D = 1) and LIsFillBar and (LStepInBar in [6, 7]) then
           SetDrumHit(1, Max(46, Min(112, Round(IfThen(LStepInBar = 6, 74.0, 94.0) * LDrumScale))))
-        else if LProb >= 0.42 then
+        else if LProb >= LPrimDrumThresh then
           SetDrumHit(D, LVel)
-        else if LProb >= 0.16 then
+        else if LProb >= LSecDrumThresh then
         begin
           if HasDrumHit(D) then
-            SetDrumHit(D, LVel)
-          else if (LProb >= 0.28) and (((LBarIdx + D) and 1) = 1) and
-                  (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]) then
-            SetDrumHit(D, Max(34, (LVel * 86) div 100));
+            SetDrumHit(D, Max(34, Round(LVel * (0.78 + 0.12 * LRelProb))))
+          else if (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]) and
+                  (((LRelProb >= 0.52) and (((LBarIdx + D) and 1) = 1)) or
+                   ((LRelProb < 0.52) and (((LBarIdx + D + LStepInBar) and 3) = 1))) then
+            SetDrumHit(D, Max(34, Round(LVel * (0.78 + 0.12 * LRelProb))))
+          else
+            ClearDrumHit(D);
         end
         else
           ClearDrumHit(D);
       end;
-      if LAllowCrash and (LStepInBar = 0) and (LFeelChangedIn or (LBarPlan.Arc = pakPeak)) then
+      if LAllowCrash and (FMaxDrumStepProb[2] >= 0.16) and
+         (LStepInBar = 0) and (LFeelChangedIn or (LBarPlan.Arc = pakPeak)) then
         SetDrumHit(2, 124);
     end
     else if LBarPlan.Feel = pfkHalfTime then
@@ -4685,7 +4813,7 @@ begin
     TAcousticProfile.SwingRatio01; falls back to priors only when unmeasured). }
   LStepMs := (TempoMicrosecondsAtCell(LAbsCell) / 1000.0) * 0.5;
   if FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.SwingRatio01 >= 0.05) then
-    LSwingMs := Min(26.0, LStepMs * 0.32 * FOptions.AcousticProfile.SwingRatio01)
+    LSwingMs := Min(22.0, LStepMs * 0.30 * FOptions.AcousticProfile.SwingRatio01)
   else if LIsBluesPocket then
     LSwingMs := 15.0
   else if LIsStrumTrack or
@@ -4701,12 +4829,14 @@ begin
   else
     LSwingMs := 0.0;
 
+  LOddStepIsPrimarySnare := ((LStepInBar and 1) = 1) and LHasLearnedGroove and
+    (FOptions.LearnedProduction.DrumStepProb[1, LStepInBar] >= Max(0.45, FMaxDrumStepProb[1] * 0.85));
   LSwingFrames := 0;
   LSubSwingFrames := 0;
   if LSwingMs > 0.0 then
   begin
     LSubSwingFrames := Round(FMusic.SampleRate * (LSwingMs / 1000.0)) div 2;
-    if (LStepInBar and 1) = 1 then
+    if ((LStepInBar and 1) = 1) and (not LOddStepIsPrimarySnare) then
     begin
       LSwingFrames := Round(FMusic.SampleRate * (LSwingMs / 1000.0));
       for K := 0 to High(LMicro) do

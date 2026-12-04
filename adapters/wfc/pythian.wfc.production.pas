@@ -588,9 +588,10 @@ var
   LIsPinned: array of Boolean;
   LArcTmp: TProductionArcKind;
   LTexTmp: TProductionTextureKind;
-  LFeelTmp: TProductionTempoFeelKind;
+  LFeelTmp, LDomFeel: TProductionTempoFeelKind;
   LPrevArc, LPrevFeel: String;
   LTempoGain, LMinScaleBound, LMaxScaleBound, LBarMinS, LBarMaxS, LPrevEndScale: Double;
+  LDomW, LMinFeelThresh: Double;
   LAttempt: Integer;
   LSolved, LAllowFinalRitard: Boolean;
 
@@ -700,9 +701,18 @@ var
     for Other := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
     begin
       if IsWhiplashFeelPair(AFeel, Other) then Continue;
-      if AOutgoing then LP := ALearned.FeelTrans[Ord(AFeel), Ord(Other)]
-      else LP := ALearned.FeelTrans[Ord(Other), Ord(AFeel)];
-      if LP >= 0.03 then
+      if (AFeel = LDomFeel) or (Other = LDomFeel) then
+      begin
+        AddTex(Result, CFeelTokens[Other]);
+        Continue;
+      end;
+      if AOutgoing then
+        LP := Max(ALearned.FeelTrans[Ord(AFeel), Ord(Other)],
+                  0.5 * ALearned.FeelTrans[Ord(Other), Ord(AFeel)])
+      else
+        LP := Max(ALearned.FeelTrans[Ord(Other), Ord(AFeel)],
+                  0.5 * ALearned.FeelTrans[Ord(AFeel), Ord(Other)]);
+      if LP >= 0.04 then
         AddTex(Result, CFeelTokens[Other]);
     end;
     if Length(Result) = 0 then
@@ -711,7 +721,7 @@ var
 
   procedure SolveSectionLockedFeels;
   var
-    LSecLen, LSecCount, LSecIdx, X0, X1, LX, LSecTry, LDistinctFeels, K: Integer;
+    LSecLen, LSecCount, LSecIdx, X0, X1, LX, LSecTry, LDistinctFeels, LStrongFeelCount, K: Integer;
     LSecGraph: TGraph;
     LSecRep: TGraphSolveReport;
     LSecFeels, LFallbackFeels, LSecAllowed, LNeighbors, LEastNeighbors: TGraphValues;
@@ -730,8 +740,14 @@ var
     LHasFallback := False;
     LSecFeels := nil;
     LFallbackFeels := nil;
-    LNeedVariety := LUseFeelCorpus and (ALearned.TempoSpreadRatio >= 0.035) and
-      (LSecCount >= 2) and (Length(LNonRitardFeels) >= 2);
+    LStrongFeelCount := 0;
+    if LUseFeelCorpus then
+      for F := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+        if (F <> pfkRitard) and HasTex(LNonRitardFeels, CFeelTokens[F]) and
+           (ALearned.FeelWeights[Ord(F)] >= 0.15) then
+          Inc(LStrongFeelCount);
+    LNeedVariety := LUseFeelCorpus and (ALearned.TempoSpreadRatio >= 0.055) and
+      (LSecCount >= 2) and (LStrongFeelCount >= 2);
 
     for LSecTry := 0 to 3 do
     begin
@@ -745,8 +761,9 @@ var
       begin
         if LHasFallback then
         begin
-          { Natural solve collapsed to 1 single feel despite corpus tempo spread >= 3.5%:
-            retry with self-transitions disallowed while keeping corpus transition grammar. }
+          { Natural solve collapsed to 1 single feel despite corpus tempo spread >= 5.5%
+            and >= 2 strong feels: retry with self-transitions disallowed while keeping
+            corpus transition grammar. }
           LUseTrans := LUseFeelCorpus;
           LForbidAllSelf := True;
         end
@@ -799,11 +816,14 @@ var
               if Other = pfkRitard then Continue;
               if not HasTex(LNonRitardFeels, CFeelTokens[Other]) then Continue;
               if IsWhiplashFeelPair(F, Other) then Continue;
-              if (Other = F) and (LForbidAllSelf or (LUseFeelCorpus and (ALearned.FeelTrans[Ord(F), Ord(F)] < 0.25))) then Continue;
-              if LUseTrans then
+              if (Other = F) and
+                 (LForbidAllSelf or (LUseFeelCorpus and (F <> LDomFeel) and (ALearned.FeelTrans[Ord(F), Ord(F)] < 0.25))) then
+                Continue;
+              if LUseTrans and (F <> LDomFeel) and (Other <> LDomFeel) then
               begin
-                LP := ALearned.FeelTrans[Ord(F), Ord(Other)];
-                if LP < 0.03 then Continue;
+                LP := Max(ALearned.FeelTrans[Ord(F), Ord(Other)],
+                          0.5 * ALearned.FeelTrans[Ord(Other), Ord(F)]);
+                if LP < 0.04 then Continue;
               end;
               AddTex(LNeighbors, CFeelTokens[Other]);
             end;
@@ -824,11 +844,14 @@ var
               if Other = pfkRitard then Continue;
               if not HasTex(LNonRitardFeels, CFeelTokens[Other]) then Continue;
               if IsWhiplashFeelPair(Other, F) then Continue;
-              if (Other = F) and (LForbidAllSelf or (LUseFeelCorpus and (ALearned.FeelTrans[Ord(F), Ord(F)] < 0.25))) then Continue;
-              if LUseTrans then
+              if (Other = F) and
+                 (LForbidAllSelf or (LUseFeelCorpus and (F <> LDomFeel) and (ALearned.FeelTrans[Ord(F), Ord(F)] < 0.25))) then
+                Continue;
+              if LUseTrans and (Other <> LDomFeel) and (F <> LDomFeel) then
               begin
-                LP := ALearned.FeelTrans[Ord(Other), Ord(F)];
-                if LP < 0.03 then Continue;
+                LP := Max(ALearned.FeelTrans[Ord(Other), Ord(F)],
+                          0.5 * ALearned.FeelTrans[Ord(F), Ord(Other)]);
+                if LP < 0.04 then Continue;
               end;
               AddTex(LEastNeighbors, CFeelTokens[Other]);
             end;
@@ -1586,16 +1609,35 @@ begin
       AddTex(LAllowedTex, LPinTex[X]);
 
   // Populate Pass 2 (tempo_feel) weights, allowed domain, and tight human tempo bounds
+  LDomFeel := pfkSteady;
+  LDomW := 0.0;
   if LUseFeelCorpus then
   begin
+    LDomW := -1.0;
     for LFeelTmp := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
     begin
-      LFeelW[LFeelTmp] := Max(1, Round(Power(Max(0.0, ALearned.FeelWeights[Ord(LFeelTmp)]), 0.72) * 32.0));
-      if ALearned.FeelWeights[Ord(LFeelTmp)] >= 0.03 then
+      if LFeelTmp = pfkRitard then Continue;
+      if ALearned.FeelWeights[Ord(LFeelTmp)] > LDomW then
+      begin
+        LDomW := ALearned.FeelWeights[Ord(LFeelTmp)];
+        LDomFeel := LFeelTmp;
+      end;
+    end;
+    if LDomW < 0.0 then LDomW := 0.0;
+    LMinFeelThresh := IfThen(LDomW >= 0.50, 0.12, 0.08);
+    for LFeelTmp := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+    begin
+      LFeelW[LFeelTmp] := Max(1, Round(Power(Max(0.0, ALearned.FeelWeights[Ord(LFeelTmp)]), 0.95) * 40.0));
+      if LFeelTmp = pfkRitard then
+      begin
+        if ALearned.FeelWeights[Ord(LFeelTmp)] >= 0.06 then
+          AddTex(LAllowedFeels, CFeelTokens[LFeelTmp]);
+      end
+      else if (LFeelTmp = LDomFeel) or (ALearned.FeelWeights[Ord(LFeelTmp)] >= LMinFeelThresh) then
         AddTex(LAllowedFeels, CFeelTokens[LFeelTmp]);
     end;
     if Length(LAllowedFeels) = 0 then
-      AddTex(LAllowedFeels, 'feel_steady');
+      AddTex(LAllowedFeels, CFeelTokens[LDomFeel]);
     if ALearned.TempoSpreadRatio >= 0.025 then
       LTempoGain := Max(0.45, Min(1.00, ALearned.TempoSpreadRatio / 0.075))
     else
