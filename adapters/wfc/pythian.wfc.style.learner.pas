@@ -42,6 +42,7 @@ const
   StyleArcCount = 6;
   StyleTexCount = 15;
   StyleFeelCount = 7;
+  StyleFxCount = 7;
   StyleRoleCount = 12;
   StyleDensCount = 4;
   MaximumLearnedMotifs = 12;
@@ -79,6 +80,15 @@ const
   SL_FEEL_PUSH = 4;
   SL_FEEL_RITARD = 5;
   SL_FEEL_BREAKDOWN = 6;
+
+  { Canonical ordinal indices matching TProductionFxSpaceKind (Graph 2 Pass 3) }
+  SL_FX_DRY_INTIMATE = 0;
+  SL_FX_WARM_ROOM = 1;
+  SL_FX_KEY_BLOOM = 2;
+  SL_FX_DUB_ECHO = 3;
+  SL_FX_WIDE_CHORUS = 4;
+  SL_FX_CAVERN_WASH = 5;
+  SL_FX_GATED_HALL = 6;
 
   { Canonical ordinal indices matching TPhraseRoleKind }
   SL_ROLE_MOTIF_A = 0;
@@ -135,6 +145,15 @@ type
     DrumStepVel: array[0..2, 0..7] of Double;
     BassStepProb: array[0..7] of Double;
     ChordStepProb: array[0..7] of Double;
+    { Learned per-bar spatial & FX atmosphere grammar (Graph 2 Pass 3: fx_space) }
+    HasLearnedFxSpace: Boolean;
+    FxWeights: array[0..StyleFxCount - 1] of Double;
+    FxTrans: array[0..StyleFxCount - 1, 0..StyleFxCount - 1] of Double;
+    ArcFxCooccur: array[0..StyleArcCount - 1, 0..StyleFxCount - 1] of Double;
+    TexFxCooccur: array[0..StyleTexCount - 1, 0..StyleFxCount - 1] of Double;
+    ObservedEchoBeatRatio: Double;
+    ObservedKeyBloom01: Double;
+    ObservedModDepth01: Double;
   end;
 
   TLearnedMotifStepAction = (lmsRest, lmsAttack, lmsHold);
@@ -185,11 +204,13 @@ function CopyLearnedStyleGraph(const ASource: TLearnedStyleGraph): TLearnedStyle
 function StyleArcTokenAt(const AIndex: Integer): String;
 function StyleTexTokenAt(const AIndex: Integer): String;
 function StyleFeelTokenAt(const AIndex: Integer): String;
+function StyleFxTokenAt(const AIndex: Integer): String;
 function StyleRoleTokenAt(const AIndex: Integer): String;
 function StyleDensTokenAt(const AIndex: Integer): String;
 function FindStyleArcIndex(const AToken: String): Integer;
 function FindStyleTexIndex(const AToken: String): Integer;
 function FindStyleFeelIndex(const AToken: String): Integer;
+function FindStyleFxIndex(const AToken: String): Integer;
 function FindStyleRoleIndex(const AToken: String): Integer;
 function FindStyleDensIndex(const AToken: String): Integer;
 
@@ -200,15 +221,20 @@ function FindStyleDensIndex(const AToken: String): Integer;
 function ComputeMusicalGridDownbeatShift(const AGrid: TProposedMusicalGrid;
   const AAllowDrums: Boolean = True): Integer;
 
-{ Mines bar-by-bar Graph 2 macro_arc, texture & tempo_feel distributions and
-  Markov transition matrices directly from an extracted TProposedMusicalGrid,
-  its measured TAcousticProfile, and optional per-bar audio tempo observations. }
+{ Mines bar-by-bar Graph 2 macro_arc, texture, tempo_feel & fx_space distributions
+  and Markov transition matrices directly from an extracted TProposedMusicalGrid,
+  its measured TAcousticProfile, and optional per-bar tempo & FX observations. }
 function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
   const AProfile: TAcousticProfile; const AOrigin: String = ''): TLearnedProductionCorpus; overload;
 function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
   const AProfile: TAcousticProfile; const AOrigin: String;
   const ABarTempos: TBarTempoObservations;
   const AReferenceTempoUs: Integer = 0): TLearnedProductionCorpus; overload;
+function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
+  const AProfile: TAcousticProfile; const AOrigin: String;
+  const ABarTempos: TBarTempoObservations;
+  const AReferenceTempoUs: Integer;
+  const ABarFx: TBarFxObservations): TLearnedProductionCorpus; overload;
 
 { Mines real 2-bar (16-step) chord-relative melodic motifs, phrase-role
   distributions and contour-density statistics directly from a TProposedMusicalGrid.
@@ -251,6 +277,10 @@ const
     'feel_steady', 'feel_halftime', 'feel_doubletime', 'feel_pullback',
     'feel_push', 'feel_ritard', 'feel_breakdown'
   );
+  CStyleFxTokens: array[0..StyleFxCount - 1] of String = (
+    'fx_dry_intimate', 'fx_warm_room', 'fx_key_bloom', 'fx_dub_echo',
+    'fx_wide_chorus', 'fx_cavern_wash', 'fx_gated_hall'
+  );
   CStyleRoleTokens: array[0..StyleRoleCount - 1] of String = (
     'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
     'phr_call_resp', 'phr_arp_counter', 'phr_breath',
@@ -261,6 +291,13 @@ const
     'cd_tacet', 'cd_sparse_sing', 'cd_lyrical_hook', 'cd_driving_peak'
   );
 
+function Clamp01(const AValue: Double): Double;
+begin
+  if (AValue <= 0.0) or IsNan(AValue) then Result := 0.0
+  else if (AValue >= 1.0) or IsInfinite(AValue) then Result := 1.0
+  else Result := AValue;
+end;
+
 function DefaultLearnedProductionCorpus: TLearnedProductionCorpus;
 begin
   Result := Default(TLearnedProductionCorpus);
@@ -269,6 +306,10 @@ begin
   Result.Policy := StyleLearnerPolicy;
   Result.ObservedMinTempoRatio := 1.0;
   Result.ObservedMaxTempoRatio := 1.0;
+  Result.HasLearnedFxSpace := False;
+  Result.ObservedEchoBeatRatio := 0.75;
+  Result.ObservedKeyBloom01 := 0.0;
+  Result.ObservedModDepth01 := 0.0;
 end;
 
 function DefaultLearnedMotifBank: TLearnedMotifBank;
@@ -331,6 +372,14 @@ begin
     Result := CStyleFeelTokens[SL_FEEL_STEADY];
 end;
 
+function StyleFxTokenAt(const AIndex: Integer): String;
+begin
+  if (AIndex >= 0) and (AIndex < StyleFxCount) then
+    Result := CStyleFxTokens[AIndex]
+  else
+    Result := CStyleFxTokens[SL_FX_WARM_ROOM];
+end;
+
 function StyleRoleTokenAt(const AIndex: Integer): String;
 begin
   if (AIndex >= 0) and (AIndex < StyleRoleCount) then
@@ -371,6 +420,15 @@ var
 begin
   for I := 0 to StyleFeelCount - 1 do
     if CStyleFeelTokens[I] = AToken then Exit(I);
+  Result := -1;
+end;
+
+function FindStyleFxIndex(const AToken: String): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to StyleFxCount - 1 do
+    if CStyleFxTokens[I] = AToken then Exit(I);
   Result := -1;
 end;
 
@@ -605,13 +663,22 @@ end;
 function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
   const AProfile: TAcousticProfile; const AOrigin: String): TLearnedProductionCorpus;
 begin
-  Result := LearnProductionCorpusFromGrid(AGrid, AProfile, AOrigin, nil, 0);
+  Result := LearnProductionCorpusFromGrid(AGrid, AProfile, AOrigin, nil, 0, nil);
 end;
 
 function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
   const AProfile: TAcousticProfile; const AOrigin: String;
   const ABarTempos: TBarTempoObservations;
   const AReferenceTempoUs: Integer): TLearnedProductionCorpus;
+begin
+  Result := LearnProductionCorpusFromGrid(AGrid, AProfile, AOrigin, ABarTempos, AReferenceTempoUs, nil);
+end;
+
+function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
+  const AProfile: TAcousticProfile; const AOrigin: String;
+  const ABarTempos: TBarTempoObservations;
+  const AReferenceTempoUs: Integer;
+  const ABarFx: TBarFxObservations): TLearnedProductionCorpus;
 type
   TBarStats = record
     Valid: Boolean;
@@ -630,13 +697,16 @@ type
     ArcIdx: Integer;
     TexIdx: Integer;
     FeelIdx: Integer;
+    FxIdx: Integer;
+    HasFx: Boolean;
     TempoRatio: Double;
   end;
 var
   LTotalCells, LBarCount, B, C, S, I, LPrevBassPitch, LCurBassPitch: Integer;
   LBars: array of TBarStats;
   LEnergies: array of Double;
-  LValidBars, LPrevArc, LPrevTex, LPrevFeel, LTempoObsCount, LTempoBarIdx: Integer;
+  LValidBars, LPrevArc, LPrevTex, LPrevFeel, LPrevFx: Integer;
+  LTempoObsCount, LTempoBarIdx, LFxObsCount, LFxBarIdx: Integer;
   LMedEnergy, LMinEnergy, LMaxEnergy, LPolyMean, LRatio, LPrevRatio: Double;
   LAllowDrums, LIsAcoustic, LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAmbient: Boolean;
   LTrustTempoObs: Boolean;
@@ -645,10 +715,19 @@ var
   LWinRatio, LBarTempoR, LPrevTempoR, LHalfR, LDblR, LConf: Double;
   LMinTempoR, LMaxTempoR, LSumTempoR, LSumTempoSq, LMeanTempoR, LVarTempoR: Double;
   LRowSum: Double;
-  A, T, F, A2, T2, F2, D, LDownbeatShift: Integer;
+  A, T, F, X, A2, T2, F2, X2, D, LDownbeatShift: Integer;
   LStepDrumCnt: array[0..2, 0..7] of Double;
   LStepDrumVel: array[0..2, 0..7] of Double;
   LStepBassCnt, LStepChordCnt: array[0..7] of Double;
+  LProfFuzz, LProfGrit, LProfBloom, LProfEcho, LProfSpace, LProfMidW: Double;
+  LProfMod, LProfDrums, LProfPunch, LCleanSpaceFactor: Double;
+  LMeanWet, LMeanBloom, LMeanEcho, LMeanMod, LMeanSnHall, LMeanGrit: Double;
+  LBarFx: TBarFxObservation;
+  LWetC, LBloomC, LModC, LEchoB, LSnHallB, LGritB: Double;
+  LDeltaWet, LDeltaBloom, LDeltaEcho, LDeltaMod, LDeltaSnHall, LDeltaGrit: Double;
+  LChordAct, LHighEnergy, LBestFxScore: Double;
+  LFxScore: array[0..StyleFxCount - 1] of Double;
+  LBestFx: Integer;
 begin
   Result := DefaultLearnedProductionCorpus;
   LTotalCells := Length(AGrid.Frames);
@@ -796,6 +875,7 @@ begin
   LPrevArc := -1;
   LPrevTex := -1;
   LPrevFeel := -1;
+  LPrevFx := -1;
   LPrevRatio := 1.0;
   LPrevTempoR := 0.0;
   LTempoObsCount := 0;
@@ -803,6 +883,72 @@ begin
   LMaxTempoR := 1.0;
   LSumTempoR := 0.0;
   LSumTempoSq := 0.0;
+
+  { Pre-pass over valid Bar-FX observations to compute universal clip means for
+    bar-relative contrast scoring alongside absolute physical thresholds. }
+  LFxObsCount := 0;
+  LMeanWet := 0.0;
+  LMeanBloom := 0.0;
+  LMeanEcho := 0.0;
+  LMeanMod := 0.0;
+  LMeanSnHall := 0.0;
+  LMeanGrit := 0.0;
+  if Length(ABarFx) > 0 then
+  begin
+    for B := 0 to LBarCount - 1 do
+    begin
+      if not LBars[B].Valid then Continue;
+      LFxBarIdx := B + Ord((LDownbeatShift >= 5) and (B + 1 <= High(ABarFx)));
+      if (LFxBarIdx <= High(ABarFx)) and (ABarFx[LFxBarIdx].Confidence >= 0.15) then
+      begin
+        LBarFx := ABarFx[LFxBarIdx];
+        LMeanWet := LMeanWet + Clamp01(LBarFx.WetTail01);
+        LMeanBloom := LMeanBloom + Clamp01(LBarFx.KeyBloom01);
+        LMeanEcho := LMeanEcho + Clamp01(LBarFx.EchoReturn01);
+        LMeanMod := LMeanMod + Clamp01(LBarFx.StereoMod01);
+        LMeanSnHall := LMeanSnHall + Clamp01(LBarFx.SnareHall01);
+        LMeanGrit := LMeanGrit + Clamp01(LBarFx.Grit01);
+        Inc(LFxObsCount);
+      end;
+    end;
+    if LFxObsCount > 0 then
+    begin
+      LMeanWet := LMeanWet / LFxObsCount;
+      LMeanBloom := LMeanBloom / LFxObsCount;
+      LMeanEcho := LMeanEcho / LFxObsCount;
+      LMeanMod := LMeanMod / LFxObsCount;
+      LMeanSnHall := LMeanSnHall / LFxObsCount;
+      LMeanGrit := LMeanGrit / LFxObsCount;
+    end;
+  end;
+
+  if AProfile.Valid then
+  begin
+    LProfFuzz := Clamp01(AProfile.GuitarFuzz01);
+    LProfGrit := Clamp01(AProfile.Grit01);
+    LProfBloom := Clamp01(AProfile.KeyDownBloom01);
+    LProfEcho := Clamp01(AProfile.EchoStrength01);
+    LProfSpace := Clamp01(Max(AProfile.SpaceTail01, AProfile.MidSpaceTail01));
+    LProfMidW := Clamp01(AProfile.MidStereoWidth01);
+    LProfMod := Clamp01(AProfile.ModulationDepth01);
+    LProfDrums := Clamp01(AProfile.DrumPresence01);
+    LProfPunch := Clamp01(AProfile.Punch01);
+  end
+  else
+  begin
+    LProfFuzz := 0.0;
+    LProfGrit := LMeanGrit;
+    LProfBloom := LMeanBloom;
+    LProfEcho := LMeanEcho;
+    LProfSpace := LMeanWet;
+    LProfMidW := LMeanMod;
+    LProfMod := LMeanMod;
+    LProfDrums := 0.45;
+    LProfPunch := 0.45;
+  end;
+  { Physical fuzz/distortion-wall guard: sustained distortion inflates raw mid-band
+    envelope tails without true clean reverb space. }
+  LCleanSpaceFactor := Clamp01(1.0 - Max(LProfFuzz * 1.65, Max(0.0, LProfGrit - 0.38) * 1.45));
 
   for B := 0 to LBarCount - 1 do
   begin
@@ -980,6 +1126,129 @@ begin
     else
       LBars[B].FeelIdx := SL_FEEL_STEADY;
 
+    // 4) Classify observed bar-level Spatial & FX Atmosphere (Graph 2 Pass 3)
+    //    purely from physical per-bar stereo/FX measurements + acoustic profile.
+    LBars[B].HasFx := False;
+    LBars[B].FxIdx := SL_FX_WARM_ROOM;
+    if LFxObsCount >= 2 then
+    begin
+      LFxBarIdx := B + Ord((LDownbeatShift >= 5) and (B + 1 <= High(ABarFx)));
+      if (LFxBarIdx <= High(ABarFx)) and (ABarFx[LFxBarIdx].Confidence >= 0.15) then
+      begin
+        LBarFx := ABarFx[LFxBarIdx];
+        LWetC := Clamp01(LBarFx.WetTail01) * LCleanSpaceFactor;
+        LBloomC := Clamp01(LBarFx.KeyBloom01) * LCleanSpaceFactor;
+        LModC := Clamp01(LBarFx.StereoMod01) * LCleanSpaceFactor;
+        LEchoB := Clamp01(LBarFx.EchoReturn01);
+        LSnHallB := Clamp01(LBarFx.SnareHall01);
+        LGritB := Clamp01(LBarFx.Grit01);
+
+        LDeltaWet := (Clamp01(LBarFx.WetTail01) - LMeanWet) * LCleanSpaceFactor;
+        LDeltaBloom := (Clamp01(LBarFx.KeyBloom01) - LMeanBloom) * LCleanSpaceFactor;
+        LDeltaEcho := LEchoB - LMeanEcho;
+        LDeltaMod := (Clamp01(LBarFx.StereoMod01) - LMeanMod) * LCleanSpaceFactor;
+        LDeltaSnHall := LSnHallB - LMeanSnHall;
+        LDeltaGrit := LGritB - LMeanGrit;
+
+        LChordAct := Min(1.0, LBars[B].ChordActiveCells / 6.0);
+        LHighEnergy := Clamp01((LRatio - 0.85) / 0.45);
+
+        // SL_FX_KEY_BLOOM: clean post-attack stereo swell & blooming chords/keys
+        LFxScore[SL_FX_KEY_BLOOM] :=
+          0.52 * LBloomC +
+          0.42 * (LProfBloom * LCleanSpaceFactor) +
+          0.14 * LWetC +
+          0.12 * LChordAct * LCleanSpaceFactor +
+          0.85 * Max(-0.18, LDeltaBloom);
+        if LBars[B].ArcIdx in [SL_ARC_PULSE, SL_ARC_LIFT] then
+          LFxScore[SL_FX_KEY_BLOOM] := LFxScore[SL_FX_KEY_BLOOM] + 0.05 * LCleanSpaceFactor;
+        if (LBloomC < 0.16) and (LProfBloom * LCleanSpaceFactor < 0.22) then
+          LFxScore[SL_FX_KEY_BLOOM] := LFxScore[SL_FX_KEY_BLOOM] * 0.45;
+
+        // SL_FX_DUB_ECHO: prominent tempo-synced mid/side echo returns
+        LFxScore[SL_FX_DUB_ECHO] :=
+          0.62 * LEchoB +
+          0.38 * LProfEcho +
+          0.10 * IfThen(LEchoB >= 0.32, 1.0, 0.0) +
+          0.95 * Max(-0.18, LDeltaEcho);
+        if (LEchoB < 0.24) and (LProfEcho < 0.25) then
+          LFxScore[SL_FX_DUB_ECHO] := LFxScore[SL_FX_DUB_ECHO] * 0.40;
+
+        // SL_FX_WIDE_CHORUS: clean stereo modulation / chorus / phaser width
+        LFxScore[SL_FX_WIDE_CHORUS] :=
+          0.50 * LModC +
+          0.28 * (LProfMidW * LCleanSpaceFactor) +
+          0.30 * (LProfMod * (0.25 + 0.75 * LCleanSpaceFactor)) +
+          0.85 * Max(-0.18, LDeltaMod);
+        if (LModC < 0.22) and (LProfMod * LCleanSpaceFactor < 0.25) then
+          LFxScore[SL_FX_WIDE_CHORUS] := LFxScore[SL_FX_WIDE_CHORUS] * 0.45;
+
+        // SL_FX_CAVERN_WASH: deep clean spatial tail, especially on drops/intros/drumless bars
+        LFxScore[SL_FX_CAVERN_WASH] :=
+          0.48 * LWetC +
+          0.30 * (LProfSpace * LCleanSpaceFactor) +
+          0.55 * Max(-0.15, LDeltaWet) -
+          0.14 * LHighEnergy * IfThen(LProfDrums >= 0.30, 1.0, 0.0);
+        if LBars[B].ArcIdx in [SL_ARC_DROP, SL_ARC_INTRO, SL_ARC_RESOLVE] then
+          LFxScore[SL_FX_CAVERN_WASH] := LFxScore[SL_FX_CAVERN_WASH] + 0.18 * LCleanSpaceFactor;
+        if LProfDrums < 0.25 then
+          LFxScore[SL_FX_CAVERN_WASH] := LFxScore[SL_FX_CAVERN_WASH] + 0.16 * LCleanSpaceFactor;
+        if LWetC < 0.45 then
+          LFxScore[SL_FX_CAVERN_WASH] := LFxScore[SL_FX_CAVERN_WASH] * 0.45;
+
+        // SL_FX_GATED_HALL: percussive snare hall + punch/grit/fuzz energy
+        if (LProfDrums >= 0.35) or (LBars[B].DrumHits >= 4) then
+        begin
+          LFxScore[SL_FX_GATED_HALL] :=
+            0.38 * LSnHallB +
+            0.24 * (1.0 - LCleanSpaceFactor) +
+            0.20 * Max(LGritB, LProfGrit) +
+            0.14 * LHighEnergy +
+            0.10 * LProfPunch +
+            0.75 * Max(-0.15, LDeltaSnHall) +
+            0.45 * Max(-0.12, LDeltaGrit);
+          if LBars[B].ArcIdx in [SL_ARC_PEAK, SL_ARC_LIFT] then
+            LFxScore[SL_FX_GATED_HALL] := LFxScore[SL_FX_GATED_HALL] + 0.12;
+          if LSnHallB < 0.22 then
+            LFxScore[SL_FX_GATED_HALL] := LFxScore[SL_FX_GATED_HALL] * 0.55;
+        end
+        else
+          LFxScore[SL_FX_GATED_HALL] := 0.05;
+
+        // SL_FX_DRY_INTIMATE: tight low-wash / low-echo / dry bars
+        LFxScore[SL_FX_DRY_INTIMATE] :=
+          0.30 * (1.0 - LWetC) +
+          0.18 * (1.0 - Max(LEchoB, LProfEcho)) +
+          0.14 * (1.0 - LBloomC) +
+          0.24 * (1.0 - LSnHallB) -
+          0.12 * Clamp01(LBarFx.WetTail01) * (1.0 - LCleanSpaceFactor) +
+          0.50 * Max(-0.15, -LDeltaWet) +
+          0.55 * Max(-0.15, -LDeltaSnHall);
+        if (LWetC >= 0.55) or (LEchoB >= 0.45) then
+          LFxScore[SL_FX_DRY_INTIMATE] := LFxScore[SL_FX_DRY_INTIMATE] * 0.45;
+
+        // SL_FX_WARM_ROOM: balanced room foundation when no extreme FX state dominates
+        LFxScore[SL_FX_WARM_ROOM] :=
+          0.42 +
+          0.20 * Max(0.0, 1.0 - Abs(LWetC - 0.35) * 1.4) +
+          0.12 * Max(0.0, 1.0 - Abs(LSnHallB - 0.45) * 1.4) -
+          0.18 * Max(0.0, LEchoB - 0.38) -
+          0.18 * Max(0.0, LBloomC - 0.36) -
+          0.18 * Max(0.0, LWetC - 0.68);
+
+        LBestFx := SL_FX_WARM_ROOM;
+        LBestFxScore := LFxScore[SL_FX_WARM_ROOM];
+        for X := 0 to StyleFxCount - 1 do
+          if LFxScore[X] > LBestFxScore + 1e-9 then
+          begin
+            LBestFxScore := LFxScore[X];
+            LBestFx := X;
+          end;
+        LBars[B].FxIdx := LBestFx;
+        LBars[B].HasFx := True;
+      end;
+    end;
+
     // Accumulate corpus counts
     A := LBars[B].ArcIdx;
     T := LBars[B].TexIdx;
@@ -996,6 +1265,16 @@ begin
       Result.TexTrans[LPrevTex, T] := Result.TexTrans[LPrevTex, T] + 1.0;
     if LPrevFeel >= 0 then
       Result.FeelTrans[LPrevFeel, F] := Result.FeelTrans[LPrevFeel, F] + 1.0;
+    if LBars[B].HasFx then
+    begin
+      X := LBars[B].FxIdx;
+      Result.FxWeights[X] := Result.FxWeights[X] + 1.0;
+      Result.ArcFxCooccur[A, X] := Result.ArcFxCooccur[A, X] + 1.0;
+      Result.TexFxCooccur[T, X] := Result.TexFxCooccur[T, X] + 1.0;
+      if LPrevFx >= 0 then
+        Result.FxTrans[LPrevFx, X] := Result.FxTrans[LPrevFx, X] + 1.0;
+      LPrevFx := X;
+    end;
 
     LSumBass := LSumBass + LBars[B].BassAttacks;
     LSumChord := LSumChord + LBars[B].ChordAttacks;
@@ -1049,6 +1328,54 @@ begin
     for F2 := 0 to StyleFeelCount - 1 do LRowSum := LRowSum + Result.FeelTrans[F, F2];
     if LRowSum > 1e-9 then
       for F2 := 0 to StyleFeelCount - 1 do Result.FeelTrans[F, F2] := Result.FeelTrans[F, F2] / LRowSum;
+  end;
+
+  if LFxObsCount >= 2 then
+  begin
+    NormalizeVector(Result.FxWeights);
+    for A := 0 to StyleArcCount - 1 do
+    begin
+      LRowSum := 0.0;
+      for X2 := 0 to StyleFxCount - 1 do LRowSum := LRowSum + Result.ArcFxCooccur[A, X2];
+      if LRowSum > 1e-9 then
+        for X2 := 0 to StyleFxCount - 1 do Result.ArcFxCooccur[A, X2] := Result.ArcFxCooccur[A, X2] / LRowSum;
+    end;
+    for T := 0 to StyleTexCount - 1 do
+    begin
+      LRowSum := 0.0;
+      for X2 := 0 to StyleFxCount - 1 do LRowSum := LRowSum + Result.TexFxCooccur[T, X2];
+      if LRowSum > 1e-9 then
+        for X2 := 0 to StyleFxCount - 1 do Result.TexFxCooccur[T, X2] := Result.TexFxCooccur[T, X2] / LRowSum;
+    end;
+    for X := 0 to StyleFxCount - 1 do
+    begin
+      LRowSum := 0.0;
+      for X2 := 0 to StyleFxCount - 1 do LRowSum := LRowSum + Result.FxTrans[X, X2];
+      if LRowSum > 1e-9 then
+        for X2 := 0 to StyleFxCount - 1 do Result.FxTrans[X, X2] := Result.FxTrans[X, X2] / LRowSum;
+    end;
+    if AProfile.Valid and (AProfile.EchoDelayBeatRatio > 0.1) then
+      Result.ObservedEchoBeatRatio := AProfile.EchoDelayBeatRatio
+    else
+      Result.ObservedEchoBeatRatio := 0.75;
+    if AProfile.Valid then
+    begin
+      Result.ObservedKeyBloom01 := Clamp01(AProfile.KeyDownBloom01);
+      Result.ObservedModDepth01 := Clamp01(AProfile.ModulationDepth01);
+    end
+    else
+    begin
+      Result.ObservedKeyBloom01 := Clamp01(LMeanBloom);
+      Result.ObservedModDepth01 := Clamp01(LMeanMod);
+    end;
+    Result.HasLearnedFxSpace := True;
+  end
+  else
+  begin
+    Result.HasLearnedFxSpace := False;
+    Result.ObservedEchoBeatRatio := 0.75;
+    Result.ObservedKeyBloom01 := 0.0;
+    Result.ObservedModDepth01 := 0.0;
   end;
 
   Result.HasLearnedTempoFeel := True;
@@ -1449,10 +1776,13 @@ end;
 
 function BlendProductionCorpora(const ACorpora: array of TLearnedProductionCorpus;
   const AWeights: array of Double): TLearnedProductionCorpus;
+const
+  CEchoTaps: array[0..3] of Double = (0.50, 0.75, 1.00, 1.50);
 var
-  I, A, A2, T, T2, F, F2, D, S, LCount, LIdx: Integer;
-  LW, LSumW, LFeelSumW, LGrooveSumW, LRowSum: Double;
+  I, A, A2, T, T2, F, F2, X, X2, D, S, K, LBestTap, LCount, LIdx: Integer;
+  LW, LSumW, LFeelSumW, LGrooveSumW, LFxSumW, LRowSum, LBestDist, LDist, LR, LBestVote: Double;
   LDrumVelWeight: array[0..2, 0..7] of Double;
+  LEchoTapVotes: array[0..3] of Double;
   LLabels: array of String;
   LWts: array of Double;
 begin
@@ -1460,6 +1790,8 @@ begin
   LSumW := 0.0;
   LFeelSumW := 0.0;
   LGrooveSumW := 0.0;
+  LFxSumW := 0.0;
+  for K := 0 to 3 do LEchoTapVotes[K] := 0.0;
   for D := 0 to 2 do
     for S := 0 to 7 do
       LDrumVelWeight[D, S] := 0.0;
@@ -1474,6 +1806,8 @@ begin
       LFeelSumW := LFeelSumW + LW;
     if ACorpora[I].HasLearnedGroove then
       LGrooveSumW := LGrooveSumW + LW;
+    if ACorpora[I].HasLearnedFxSpace then
+      LFxSumW := LFxSumW + LW;
     Inc(LCount);
   end;
   if (LCount = 0) or (LSumW <= 1e-9) then Exit;
@@ -1530,6 +1864,37 @@ begin
       if ACorpora[I].ObservedMaxTempoRatio > Result.ObservedMaxTempoRatio then
         Result.ObservedMaxTempoRatio := ACorpora[I].ObservedMaxTempoRatio;
     end;
+    if ACorpora[I].HasLearnedFxSpace and (LFxSumW > 1e-9) then
+    begin
+      for X := 0 to StyleFxCount - 1 do
+      begin
+        Result.FxWeights[X] := Result.FxWeights[X] + LW * ACorpora[I].FxWeights[X];
+        for X2 := 0 to StyleFxCount - 1 do
+          Result.FxTrans[X, X2] := Result.FxTrans[X, X2] + LW * ACorpora[I].FxTrans[X, X2];
+      end;
+      for A := 0 to StyleArcCount - 1 do
+        for X := 0 to StyleFxCount - 1 do
+          Result.ArcFxCooccur[A, X] := Result.ArcFxCooccur[A, X] + LW * ACorpora[I].ArcFxCooccur[A, X];
+      for T := 0 to StyleTexCount - 1 do
+        for X := 0 to StyleFxCount - 1 do
+          Result.TexFxCooccur[T, X] := Result.TexFxCooccur[T, X] + LW * ACorpora[I].TexFxCooccur[T, X];
+      Result.ObservedKeyBloom01 := Result.ObservedKeyBloom01 + LW * Clamp01(ACorpora[I].ObservedKeyBloom01);
+      Result.ObservedModDepth01 := Result.ObservedModDepth01 + LW * Clamp01(ACorpora[I].ObservedModDepth01);
+      LR := ACorpora[I].ObservedEchoBeatRatio;
+      if (LR <= 0.1) or IsNan(LR) or IsInfinite(LR) then LR := 0.75;
+      LBestTap := 1;
+      LBestDist := 1e9;
+      for K := 0 to 3 do
+      begin
+        LDist := Abs(LR - CEchoTaps[K]);
+        if LDist < LBestDist then
+        begin
+          LBestDist := LDist;
+          LBestTap := K;
+        end;
+      end;
+      LEchoTapVotes[LBestTap] := LEchoTapVotes[LBestTap] + LW * (0.35 + Clamp01(ACorpora[I].FxWeights[SL_FX_DUB_ECHO]));
+    end;
     if ACorpora[I].HasLearnedGroove and (LGrooveSumW > 1e-9) then
     begin
       for S := 0 to 7 do
@@ -1561,6 +1926,30 @@ begin
     if LFeelSumW < LSumW then
       Result.TempoSpreadRatio := Result.TempoSpreadRatio * (LSumW / LFeelSumW);
   end;
+  if LFxSumW > 1e-9 then
+  begin
+    Result.HasLearnedFxSpace := True;
+    NormalizeVector(Result.FxWeights);
+    if LFxSumW < LSumW then
+    begin
+      Result.ObservedKeyBloom01 := Clamp01(Result.ObservedKeyBloom01 * (LSumW / LFxSumW));
+      Result.ObservedModDepth01 := Clamp01(Result.ObservedModDepth01 * (LSumW / LFxSumW));
+    end
+    else
+    begin
+      Result.ObservedKeyBloom01 := Clamp01(Result.ObservedKeyBloom01);
+      Result.ObservedModDepth01 := Clamp01(Result.ObservedModDepth01);
+    end;
+    LBestTap := 1;
+    LBestVote := -1.0;
+    for K := 0 to 3 do
+      if LEchoTapVotes[K] > LBestVote then
+      begin
+        LBestVote := LEchoTapVotes[K];
+        LBestTap := K;
+      end;
+    Result.ObservedEchoBeatRatio := CEchoTaps[LBestTap];
+  end;
   for A := 0 to StyleArcCount - 1 do
   begin
     LRowSum := 0.0;
@@ -1580,6 +1969,14 @@ begin
       if LRowSum > 1e-9 then
         for F := 0 to StyleFeelCount - 1 do Result.ArcFeelCooccur[A, F] := Result.ArcFeelCooccur[A, F] / LRowSum;
     end;
+
+    if Result.HasLearnedFxSpace then
+    begin
+      LRowSum := 0.0;
+      for X := 0 to StyleFxCount - 1 do LRowSum := LRowSum + Result.ArcFxCooccur[A, X];
+      if LRowSum > 1e-9 then
+        for X := 0 to StyleFxCount - 1 do Result.ArcFxCooccur[A, X] := Result.ArcFxCooccur[A, X] / LRowSum;
+    end;
   end;
   for T := 0 to StyleTexCount - 1 do
   begin
@@ -1595,6 +1992,14 @@ begin
       if LRowSum > 1e-9 then
         for F := 0 to StyleFeelCount - 1 do Result.TexFeelCooccur[T, F] := Result.TexFeelCooccur[T, F] / LRowSum;
     end;
+
+    if Result.HasLearnedFxSpace then
+    begin
+      LRowSum := 0.0;
+      for X := 0 to StyleFxCount - 1 do LRowSum := LRowSum + Result.TexFxCooccur[T, X];
+      if LRowSum > 1e-9 then
+        for X := 0 to StyleFxCount - 1 do Result.TexFxCooccur[T, X] := Result.TexFxCooccur[T, X] / LRowSum;
+    end;
   end;
   if Result.HasLearnedTempoFeel then
     for F := 0 to StyleFeelCount - 1 do
@@ -1603,6 +2008,14 @@ begin
       for F2 := 0 to StyleFeelCount - 1 do LRowSum := LRowSum + Result.FeelTrans[F, F2];
       if LRowSum > 1e-9 then
         for F2 := 0 to StyleFeelCount - 1 do Result.FeelTrans[F, F2] := Result.FeelTrans[F, F2] / LRowSum;
+    end;
+  if Result.HasLearnedFxSpace then
+    for X := 0 to StyleFxCount - 1 do
+    begin
+      LRowSum := 0.0;
+      for X2 := 0 to StyleFxCount - 1 do LRowSum := LRowSum + Result.FxTrans[X, X2];
+      if LRowSum > 1e-9 then
+        for X2 := 0 to StyleFxCount - 1 do Result.FxTrans[X, X2] := Result.FxTrans[X, X2] / LRowSum;
     end;
   if LGrooveSumW > 1e-9 then
   begin
@@ -1778,8 +2191,8 @@ end;
 
 function SummarizeLearnedProductionCorpus(const ACorpus: TLearnedProductionCorpus): String;
 var
-  T, LTop1, LTop2, F, LF1, LF2: Integer;
-  LFeelStr: String;
+  T, LTop1, LTop2, F, LF1, LF2, X, LX1, LX2: Integer;
+  LFeelStr, LFxStr: String;
 begin
   if not ACorpus.Valid then Exit('Heuristic priors (no corpus grammar)');
   LTop1 := 0;
@@ -1812,17 +2225,36 @@ begin
       LFeelStr := LFeelStr + Format(' (tempo %.2fx..%.2fx)',
         [ACorpus.ObservedMinTempoRatio, ACorpus.ObservedMaxTempoRatio]);
   end;
+  LFxStr := '';
+  if ACorpus.HasLearnedFxSpace then
+  begin
+    LX1 := 0;
+    LX2 := -1;
+    for X := 1 to StyleFxCount - 1 do
+      if ACorpus.FxWeights[X] > ACorpus.FxWeights[LX1] then LX1 := X;
+    for X := 0 to StyleFxCount - 1 do
+      if (X <> LX1) and (ACorpus.FxWeights[X] >= 0.08) and
+         ((LX2 < 0) or (ACorpus.FxWeights[X] > ACorpus.FxWeights[LX2])) then
+        LX2 := X;
+    if LX2 >= 0 then
+      LFxStr := Format(' | fx %s %d%%/%s %d%%',
+        [Copy(CStyleFxTokens[LX1], 4, 24), Round(ACorpus.FxWeights[LX1] * 100),
+         Copy(CStyleFxTokens[LX2], 4, 24), Round(ACorpus.FxWeights[LX2] * 100)])
+    else
+      LFxStr := Format(' | fx %s %d%%',
+        [Copy(CStyleFxTokens[LX1], 4, 24), Round(ACorpus.FxWeights[LX1] * 100)]);
+  end;
   if LTop2 >= 0 then
-    Result := Format('Corpus-Learned (%d bars: %s %d%%, %s %d%%%s) - %s',
+    Result := Format('Corpus-Learned (%d bars: %s %d%%, %s %d%%%s%s) - %s',
       [ACorpus.SourceBarCount,
        Copy(CStyleTexTokens[LTop1], 5, 32), Round(ACorpus.TexWeights[LTop1] * 100),
        Copy(CStyleTexTokens[LTop2], 5, 32), Round(ACorpus.TexWeights[LTop2] * 100),
-       LFeelStr, ACorpus.OriginSummary])
+       LFeelStr, LFxStr, ACorpus.OriginSummary])
   else
-    Result := Format('Corpus-Learned (%d bars: %s %d%%%s) - %s',
+    Result := Format('Corpus-Learned (%d bars: %s %d%%%s%s) - %s',
       [ACorpus.SourceBarCount,
        Copy(CStyleTexTokens[LTop1], 5, 32), Round(ACorpus.TexWeights[LTop1] * 100),
-       LFeelStr, ACorpus.OriginSummary]);
+       LFeelStr, LFxStr, ACorpus.OriginSummary]);
 end;
 
 function SummarizeLearnedMotifBank(const ABank: TLearnedMotifBank): String;
