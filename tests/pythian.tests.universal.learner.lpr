@@ -633,6 +633,60 @@ begin
   Check((LHalfMean >= 0.52) and (LStdMean <= 0.48) and (LHalfMean > LStdMean + 0.14),
     Format('Snare half-time must clearly separate from standard 4/4 (half=%.3f std=%.3f)',
       [LHalfMean, LStdMean]));
+
+  { 3D: Half-time boom-bap 124 BPM octave-trap regression (Beat 1 kick, Beat 2 kick,
+        Beat 3 snare, Beat 4 empty + strong bar-downbeat chord -> weak 62 BPM R1 vs
+        strong 124 BPM R1; must promote to 124 BPM even against a high-scored 62 BPM cand!) }
+  SetLength(LSamples, 30 * CSr);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeed := 3006;
+  for B := 0 to 14 do
+  begin
+    AddWarmChord(LSamples, CSr, Round((B * 1.935484) * CSr), Round(1.85 * CSr),
+      [57, 60, 64], 0.28);
+    AddKick(LSamples, CSr, Round((B * 1.935484) * CSr), 0.72);
+    AddKick(LSamples, CSr, Round((B * 1.935484 + 0.483871) * CSr), 0.55);
+    AddSnare(LSamples, CSr, Round((B * 1.935484 + 0.967742) * CSr), 0.68, LSeed);
+  end;
+  NormalizePeak(LSamples, 0.90);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    SetLength(LBogusBpms, 2);
+    SetLength(LBogusScores, 2);
+    LBogusBpms[0] := 62.0;  LBogusScores[0] := 0.95;
+    LBogusBpms[1] := 124.0; LBogusScores[1] := 0.50;
+    LBpm := EstimateWindowTempoConsensusBpm(LClip, LBogusBpms, LBogusScores, LConf);
+    WriteLn(Format('  3D Boom-Bap Octave Guard (124 BPM w/ 62 BPM cand): %.2f BPM (conf=%.3f)', [LBpm, LConf]));
+    Check((Abs(LBpm - 124.0) <= 2.0) and (LConf >= 0.25),
+      Format('Half-time 124 BPM groove must NOT collapse to 62 BPM subharmonic (got %.2f)', [LBpm]));
+  finally
+    LClip.Free;
+  end;
+
+  { 3E: True slow 80 BPM ballad/piano control (strict 0.750s beat pulse, zero 2x hits ->
+        must remain at 80 BPM and NEVER falsely double to 160 BPM!) }
+  SetLength(LSamples, 24 * CSr);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 31 do
+  begin
+    if (B mod 4) = 0 then
+      AddWarmChord(LSamples, CSr, Round(B * 0.750 * CSr), Round(0.68 * CSr), [57, 60, 64], 0.50)
+    else
+      AddWarmChord(LSamples, CSr, Round(B * 0.750 * CSr), Round(0.60 * CSr), [60, 64, 67], 0.34);
+  end;
+  NormalizePeak(LSamples, 0.85);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    SetLength(LBogusBpms, 1);
+    SetLength(LBogusScores, 1);
+    LBogusBpms[0] := 160.0; LBogusScores[0] := 0.85;
+    LBpm := EstimateWindowTempoConsensusBpm(LClip, LBogusBpms, LBogusScores, LConf);
+    WriteLn(Format('  3E True Slow 80 BPM Control (w/ 160 BPM cand): %.2f BPM (conf=%.3f)', [LBpm, LConf]));
+    Check((Abs(LBpm - 80.0) <= 2.0) and (LConf >= 0.25),
+      Format('True slow 80 BPM pulse must remain at 80 BPM (got %.2f)', [LBpm]));
+  finally
+    LClip.Free;
+  end;
 end;
 
 { ============================================================================
@@ -875,20 +929,40 @@ begin
     Result.AddSend(I, 6, stPostFader, 1.0, 0.0);
 end;
 
+type
+  TDecisionFrameCounter = class
+    TotalFrames: Int64;
+    TotalCells: Int64;
+    procedure Sink(const AChunk: TMusicDecisionChunk);
+  end;
+
+procedure TDecisionFrameCounter.Sink(const AChunk: TMusicDecisionChunk);
+var
+  I: Integer;
+begin
+  for I := 0 to High(AChunk.Cells) do
+  begin
+    Inc(TotalFrames, AChunk.Cells[I].FrameCount);
+    Inc(TotalCells);
+  end;
+end;
+
 procedure Test5Graph2FeelTrapSnapAndRelativeDrums;
 var
-  LCorp: TLearnedProductionCorpus;
+  LCorp, LSteadyCorp: TLearnedProductionCorpus;
   LProf: TAcousticProfile;
   LPlan: TProductionPlan;
-  LSeed, I, B, LPullCount, LHalfCount: Integer;
+  LSeed, I, B, LPullCount, LHalfCount, LCase: Integer;
   LStarter: TInstrumentalStarter;
   LGraph: TBusGraph;
   LOpts: TInstrumentalStreamOptions;
   LStream: TInstrumentalMusicStream;
+  LCounter: TDecisionFrameCounter;
   LBlock: TAudioSamples;
   LTaps: TBusSampleBlocks;
   LMaxJump, LJump, LKickSq, LSnareSq, LKickRms, LSnareRms: Double;
-  LFrames: Int64;
+  LFrames, LTargetFrames: Int64;
+  LCaseTempoUs, LExpectedCells: Integer;
 begin
   WriteLn('--- Test 5: Graph 2 Feel-Trap, Bounded Whole-Bar Snap & Relative Drums ---');
 
@@ -1042,6 +1116,98 @@ begin
     LStream.Free;
     LGraph.Free;
     LStarter.Free;
+  end;
+
+  { 5C: Steady-tempo whole-bar snap (HasTempoVariation=False):
+        Case 0: 32.0s @ 124 BPM (132 nominal cells, stub=4 -> snaps cleanly to 128)
+        Case 1: 23.25s @ 120 BPM (93 nominal cells, stub=5 -> snaps cleanly to 96) }
+  LSteadyCorp := DefaultLearnedProductionCorpus;
+  LSteadyCorp.Valid := True;
+  LSteadyCorp.SourceBarCount := 64;
+  LSteadyCorp.SourceClipCount := 1;
+  LSteadyCorp.OriginSummary := 'steady-snap-test';
+  LSteadyCorp.ArcWeights[SL_ARC_PULSE] := 1.0;
+  LSteadyCorp.TexWeights[SL_TEX_WARM_POCKET] := 1.0;
+  LSteadyCorp.HasLearnedTempoFeel := True;
+  LSteadyCorp.FeelWeights[SL_FEEL_STEADY] := 1.0;
+  LSteadyCorp.FeelTrans[SL_FEEL_STEADY, SL_FEEL_STEADY] := 1.0;
+  LSteadyCorp.TempoSpreadRatio := 0.01;
+  LSteadyCorp.ObservedMinTempoRatio := 0.99;
+  LSteadyCorp.ObservedMaxTempoRatio := 1.01;
+  for I := 0 to StyleArcCount - 1 do
+  begin
+    LSteadyCorp.ArcTexCooccur[I, SL_TEX_WARM_POCKET] := 1.0;
+    LSteadyCorp.ArcFeelCooccur[I, SL_FEEL_STEADY] := 1.0;
+  end;
+  for I := 0 to StyleTexCount - 1 do
+    LSteadyCorp.TexFeelCooccur[I, SL_FEEL_STEADY] := 1.0;
+
+  for LCase := 0 to 1 do
+  begin
+    if LCase = 0 then
+    begin
+      LTargetFrames := 256000; // 32.0s @ 8kHz, 124 BPM -> 132 cells (stub=4) -> 128
+      LCaseTempoUs := 483871;
+      LExpectedCells := 128;
+    end
+    else
+    begin
+      LTargetFrames := 186000; // 23.25s @ 8kHz, 120 BPM -> 93 cells (stub=5) -> 96
+      LCaseTempoUs := 500000;
+      LExpectedCells := 96;
+    end;
+    LStarter := MakeStarter;
+    LGraph := MakeSimpleGraph(8000);
+    LCounter := TDecisionFrameCounter.Create;
+    LStream := nil;
+    try
+      LOpts := DefaultInstrumentalStreamOptions(LTargetFrames);
+      LOpts.TempoMicroseconds := LCaseTempoUs;
+      LOpts.StepTicks := 240;
+      LOpts.TicksPerQuarter := 480;
+      LOpts.TailFrames := 400;
+      LOpts.SegmentCells := 16;
+      LOpts.Seed := Cardinal(5800 + LCase);
+      LOpts.EnableProductionGraph := True;
+      LOpts.AcousticProfile := LProf;
+      LOpts.LearnedProduction := LSteadyCorp;
+
+      LStream := TInstrumentalMusicStream.Create(LStarter.Config, LStarter.CopyRoles,
+        LStarter.CopyPercussion(8000), LGraph, LOpts, LStarter.ContextModel, LCounter.Sink);
+      LPlan := LStream.CopyProductionPlan;
+      while LStream.ReadOutputs(2048, [6], LBlock, LTaps) do ;
+
+      LMaxJump := 0.0;
+      for B := 1 to High(LPlan.Bars) do
+      begin
+        LJump := Abs(LPlan.Bars[B].TempoScaleStart - LPlan.Bars[B - 1].TempoScaleEnd);
+        if LJump > LMaxJump then LMaxJump := LJump;
+      end;
+      WriteLn(Format('  5C Steady Snap #%d: cells=%d (mod8=%d), decFrames=%d/%d, scale=%.4f..%.4f, var=%s, maxJump=%.5f',
+        [LCase, LStream.TotalCells, LStream.TotalCells mod 8, LCounter.TotalFrames, LTargetFrames,
+         LPlan.MinTempoScale, LPlan.MaxTempoScale, BoolToStr(LPlan.HasTempoVariation, True), LMaxJump]));
+
+      Check((LStream.TotalCells = LExpectedCells) and ((LStream.TotalCells mod 8) = 0),
+        Format('Steady snap #%d expected %d cells (got %d)', [LCase, LExpectedCells, LStream.TotalCells]));
+      Check(LCounter.TotalCells = LStream.TotalCells,
+        'Steady snap decision cell count must match TotalCells');
+      Check(LCounter.TotalFrames = LTargetFrames,
+        Format('Steady snap #%d must sum to exact MusicFrames (%d vs %d)',
+          [LCase, LCounter.TotalFrames, LTargetFrames]));
+      Check(not LPlan.HasTempoVariation,
+        Format('Uniform steady snap #%d must keep HasTempoVariation=False', [LCase]));
+      Check((LPlan.MinTempoScale >= 0.964) and (LPlan.MaxTempoScale <= 1.036) and
+            (Abs(LPlan.MaxTempoScale - LPlan.MinTempoScale) <= 0.0002),
+        Format('Steady snap #%d must use uniform alpha in [0.965, 1.035] (got %.4f..%.4f)',
+          [LCase, LPlan.MinTempoScale, LPlan.MaxTempoScale]));
+      Check(LMaxJump <= 0.0001,
+        Format('Steady snap #%d must have 0.00000 boundary jump (got %.5f)', [LCase, LMaxJump]));
+    finally
+      LStream.Free;
+      LCounter.Free;
+      LGraph.Free;
+      LStarter.Free;
+    end;
   end;
 end;
 

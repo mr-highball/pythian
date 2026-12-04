@@ -814,8 +814,9 @@ begin
       FOptions.LearnedProduction);
     if FProductionPlan.Solved then
     begin
-      if FAllowVariableTempo and FProductionPlan.HasTempoVariation and
-         (FProdTotalBars <= FProdChapterLen) then
+      if FAllowVariableTempo and (FProdTotalBars <= FProdChapterLen) and
+         (FProductionPlan.HasTempoVariation or
+          ((FProdTotalBars >= 4) and ((FTotalCells mod 8) <> 0))) then
       begin
         { Simulate the exact variable-tempo clock across the solved bar plan so
           FTotalCells matches MusicFrames to the single sample frame with zero drift.
@@ -866,7 +867,7 @@ begin
               LTargetCells := LSimCells - LStubCells
             else if (LSimCells > 8) and (LStubCells >= 5) and (LStubCells <= 7) then
               LTargetCells := LSimCells + (8 - LStubCells)
-            else if (LSimCells >= 120) and (LStubCells = 4) then
+            else if (LSimCells >= 116) and (LStubCells = 4) then
               LTargetCells := LSimCells - 4;
 
             if LTargetCells >= 8 then
@@ -1355,9 +1356,7 @@ begin
     end;
   end;
   FProductionPlan.HasTempoVariation :=
-    ((FProductionPlan.MaxTempoScale - FProductionPlan.MinTempoScale) >= 0.015) or
-    (Abs(FProductionPlan.MinTempoScale - 1.0) >= 0.005) or
-    (Abs(FProductionPlan.MaxTempoScale - 1.0) >= 0.005);
+    (FProductionPlan.MaxTempoScale - FProductionPlan.MinTempoScale) >= 0.015;
 end;
 
 procedure TInstrumentalMusicStream.ComputeChapterBarStartFrames(
@@ -1412,7 +1411,12 @@ begin
   Result := FOptions.TempoMicroseconds;
   if (not FAllowVariableTempo) or
      (not FProductionPlan.Enabled) or (not FProductionPlan.Solved) or
-     (not FProductionPlan.HasTempoVariation) or (Length(FProductionPlan.Bars) = 0) then
+     (Length(FProductionPlan.Bars) = 0) then
+    Exit;
+  if (not FSimulatingTempo) and
+     (not FProductionPlan.HasTempoVariation) and
+     (Abs(FProductionPlan.MinTempoScale - 1.0) < 1e-6) and
+     (Abs(FProductionPlan.MaxTempoScale - 1.0) < 1e-6) then
     Exit;
   if not FSimulatingTempo then
     EnsureMacroGraphsForBar(AAbsCell div 8);

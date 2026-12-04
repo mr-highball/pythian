@@ -1905,8 +1905,15 @@ begin
     LR1Main := Max(0.0, InterpCorr(60.0 / (LPeakBpm * LHopSec)));
     LR1Double := Max(0.0, InterpCorr(60.0 / (LDoubleBpm * LHopSec)));
     LCombDouble := EvalRawComb(LDoubleBpm);
-    if (LR1Double >= 0.16) and (LR1Double >= LR1Main * 0.62) and
-       (LCombDouble >= LPeakRaw * 0.72) then
+    { Promote < 84 BPM subharmonics to 2x either when 2x dominates a weak/absent
+      1-beat pulse (half-time boom-bap where 62 BPM wins comb solely from bar/2-bar
+      lags while R1Main ~ 0 and R1Double >> R1Main), or when 2x has strong pulse and
+      competitive comb. True slow 60..80 BPM ballads/piano have strong R1Main and
+      near-zero R1Double so neither branch triggers. }
+    if ((LR1Double >= 0.12) and (LR1Double >= LR1Main * 1.50) and
+        (LCombDouble >= LPeakRaw * 0.50)) or
+       ((LR1Double >= 0.16) and (LR1Double >= LR1Main * 0.62) and
+        (LCombDouble >= LPeakRaw * 0.65)) then
     begin
       RefineAround(LDoubleBpm, LRefineBpm, LRefineRaw, LRefineWeighted);
       LPeakBpm := LRefineBpm;
