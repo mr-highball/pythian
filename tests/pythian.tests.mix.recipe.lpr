@@ -83,6 +83,9 @@ begin
       begin
         LRecipe.Parts[0].Effects[0].Settings.Values[J] := -0.5;
       end;
+      LRecipe.Parts[0].Effects[0].Settings.Values[J] := Min(
+        LRecipe.Parts[0].Effects[0].Settings.Values[J],
+        EffectParameterMaximum(LDefinition.Parameters[J], 8000));
     end;
     LWet := CreateStemMixGraph(LRecipe, 8000);
     LDry := nil;
