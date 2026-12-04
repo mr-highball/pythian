@@ -34,7 +34,7 @@ uses fpjson, pythian.progress, pythian.wfc.musical.corpus,
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  StudioPlaylistAnalysisPolicy = 'window-pulse-periodic-bands-v7';
+  StudioPlaylistAnalysisPolicy = 'window-pulse-fx-isolated-v8';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 
@@ -86,6 +86,7 @@ type
     Bound: TBoundMusicalProposal;
     Profile: TAcousticProfile;
     BarTempos: TBarTempoObservations;
+    BarFx: TBarFxObservations;
     WindowRms: Double;
     WindowTempoConf: Double;
     ValidBars: Integer;
@@ -355,6 +356,7 @@ function CachedWindow(const ACacheDirectory, AHash: String;
   const AReader: TWaveFrameReader; const AStart: Int64; const AFrames: Integer;
   var AStats: TSourceMeasurement; out AProfile: TAcousticProfile;
   out ABarTempos: TBarTempoObservations;
+  out ABarFx: TBarFxObservations;
   out AWindowRms, AWindowTempoConf: Double;
   const AProgress: TWorkProgressCallback;
   const AForcedTempoUs: Integer = 0): TBoundMusicalProposal;
@@ -367,14 +369,14 @@ var
   LMeasured: TMusicalObservations;
   LProposal: TBoundMusicalProposal;
   LProfJson, LTempoJson: TJSONObject;
-  LTempoArr: TJSONArray;
-  LTempoRow: TJSONObject;
+  LTempoArr, LFxArr: TJSONArray;
+  LTempoRow, LFxRow: TJSONObject;
   LTempo, LClampedForcedTempo: Integer;
   LBestChannel, LExpectedBars: Integer;
   I: Integer;
   LScore, LConsensusBpm: Double;
   LCandBpms, LCandScores: array of Double;
-  LCacheValid, LTempoValid: Boolean;
+  LCacheValid, LTempoValid, LFxValid: Boolean;
   procedure SaveProfileCache(const AP: TAcousticProfile);
   var LJ: TJSONObject;
   begin
@@ -387,11 +389,12 @@ var
       LJ.Free;
     end;
   end;
-  procedure SaveBarTempoCache(const AObs: TBarTempoObservations; const ABaseTempo: Integer;
+  procedure SaveBarTempoCache(const AObs: TBarTempoObservations;
+    const AFxObs: TBarFxObservations; const ABaseTempo: Integer;
     const AWinRms, AWinTempoConf: Double);
   var
     LJ, LR: TJSONObject;
-    LA: TJSONArray;
+    LA, LFxA: TJSONArray;
     K: Integer;
   begin
     LJ := TJSONObject.Create;
@@ -411,6 +414,20 @@ var
         LA.Add(LR);
       end;
       LJ.Add('bars', LA);
+      LFxA := TJSONArray.Create;
+      for K := 0 to High(AFxObs) do
+      begin
+        LR := TJSONObject.Create;
+        LR.Add('wt', Round(AFxObs[K].WetTail01 * 10000.0) / 10000.0);
+        LR.Add('kb', Round(AFxObs[K].KeyBloom01 * 10000.0) / 10000.0);
+        LR.Add('er', Round(AFxObs[K].EchoReturn01 * 10000.0) / 10000.0);
+        LR.Add('sm', Round(AFxObs[K].StereoMod01 * 10000.0) / 10000.0);
+        LR.Add('sh', Round(AFxObs[K].SnareHall01 * 10000.0) / 10000.0);
+        LR.Add('gr', Round(AFxObs[K].Grit01 * 10000.0) / 10000.0);
+        LR.Add('c', Round(AFxObs[K].Confidence * 10000.0) / 10000.0);
+        LFxA.Add(LR);
+      end;
+      LJ.Add('bar_fx', LFxA);
       Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
       ReplaceStudioJSON(LTempoPath, LJ);
     finally
@@ -420,6 +437,7 @@ var
 begin
   AProfile := DefaultAcousticProfile;
   ABarTempos := nil;
+  ABarFx := nil;
   AWindowRms := 0.0;
   AWindowTempoConf := 0.0;
   LCandBpms := nil;
@@ -480,6 +498,7 @@ begin
       end;
       LExpectedBars := Length(LProposal.Grid.Frames) div 8;
       LTempoValid := False;
+      LFxValid := (LExpectedBars = 0);
       if FileExists(NativeFilePath(LTempoPath)) then
       begin
         try
@@ -506,6 +525,27 @@ begin
                 AWindowRms := Max(0.0, LTempoJson.Get('window_rms', 0.0));
                 AWindowTempoConf := Max(0.0, Min(1.0, LTempoJson.Get('tempo_conf', 0.0)));
                 LTempoValid := True;
+                if (LTempoJson.Find('bar_fx') <> nil) and
+                   (LTempoJson.Find('bar_fx').JSONType = jtArray) then
+                begin
+                  LFxArr := LTempoJson.Arrays['bar_fx'];
+                  if LFxArr.Count = LExpectedBars then
+                  begin
+                    SetLength(ABarFx, LExpectedBars);
+                    for I := 0 to LExpectedBars - 1 do
+                    begin
+                      LFxRow := LFxArr.Objects[I];
+                      ABarFx[I].WetTail01 := Max(0.0, Min(1.0, LFxRow.Get('wt', 0.0)));
+                      ABarFx[I].KeyBloom01 := Max(0.0, Min(1.0, LFxRow.Get('kb', 0.0)));
+                      ABarFx[I].EchoReturn01 := Max(0.0, Min(1.0, LFxRow.Get('er', 0.0)));
+                      ABarFx[I].StereoMod01 := Max(0.0, Min(1.0, LFxRow.Get('sm', 0.0)));
+                      ABarFx[I].SnareHall01 := Max(0.0, Min(1.0, LFxRow.Get('sh', 0.0)));
+                      ABarFx[I].Grit01 := Max(0.0, Min(1.0, LFxRow.Get('gr', 0.0)));
+                      ABarFx[I].Confidence := Max(0.0, Min(1.0, LFxRow.Get('c', 0.0)));
+                    end;
+                    LFxValid := True;
+                  end;
+                end;
               end;
             end;
           finally
@@ -513,10 +553,12 @@ begin
           end;
         except
           ABarTempos := nil;
+          ABarFx := nil;
           LTempoValid := False;
+          LFxValid := False;
         end;
       end;
-      if (not AProfile.Valid) or (not LTempoValid) then
+      if (not AProfile.Valid) or (not LTempoValid) or (not LFxValid) then
       begin
         LClip := AReader.ReadClip(AStart, AFrames, AProgress);
         try
@@ -533,8 +575,17 @@ begin
               ABarTempos := MeasureBarTempoObservations(LClip, LProposal.Grid.TempoMicroseconds, LExpectedBars)
             else
               ABarTempos := nil;
-            SaveBarTempoCache(ABarTempos, LProposal.Grid.TempoMicroseconds, AWindowRms, AWindowTempoConf);
           end;
+          if not LFxValid then
+          begin
+            if LExpectedBars > 0 then
+              ABarFx := MeasureBarFxObservations(LClip, LProposal.Grid.TempoMicroseconds,
+                LExpectedBars, AProfile.EchoDelayBeatRatio)
+            else
+              ABarFx := nil;
+          end;
+          if (not LTempoValid) or (not LFxValid) then
+            SaveBarTempoCache(ABarTempos, ABarFx, LProposal.Grid.TempoMicroseconds, AWindowRms, AWindowTempoConf);
         finally
           LClip.Free;
         end;
@@ -600,13 +651,17 @@ begin
       AFrames, LTempo, LBestChannel, AProgress);
     LExpectedBars := Length(LProposal.Grid.Frames) div 8;
     if LExpectedBars > 0 then
+    begin
       ABarTempos := MeasureBarTempoObservations(LClip, LProposal.Grid.TempoMicroseconds, LExpectedBars);
+      ABarFx := MeasureBarFxObservations(LClip, LProposal.Grid.TempoMicroseconds,
+        LExpectedBars, AProfile.EchoDelayBeatRatio);
+    end;
   finally LClip.Free end;
   LBytes := EncodeMusicalProposal(LProposal, AProgress);
   Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
   ReplaceStudioBinary(LPath, LBytes);
   SaveProfileCache(AProfile);
-  SaveBarTempoCache(ABarTempos, LProposal.Grid.TempoMicroseconds, AWindowRms, AWindowTempoConf);
+  SaveBarTempoCache(ABarTempos, ABarFx, LProposal.Grid.TempoMicroseconds, AWindowRms, AWindowTempoConf);
   Inc(AStats.MeasuredWindows);
   ReportWork(AProgress, 'playlist_measure_window', wuFrames, AFrames, AFrames);
   Result := LProposal;
@@ -645,8 +700,10 @@ var
   LBound: TBoundMusicalProposal;
   LWinProfile, LBlendedProfile: TAcousticProfile;
   LWinBarTempos: TBarTempoObservations;
+  LWinBarFx: TBarFxObservations;
   LRunProfiles: TAcousticProfiles;
   LRunBarTempos: array of TBarTempoObservations;
+  LRunBarFx: array of TBarFxObservations;
   LRunWeights: array of Double;
   LRunProd: array of TLearnedProductionCorpus;
   LRunMotifs: array of TLearnedMotifBank;
@@ -787,6 +844,8 @@ begin
   LSelections := nil;
   LRuns := nil;
   LRunProfiles := nil;
+  LRunBarTempos := nil;
+  LRunBarFx := nil;
   LRunWeights := nil;
   LExcludedRows := nil;
   try
@@ -971,7 +1030,7 @@ begin
                 LFrames := LRemaining - (Int64(LReader.SampleRate) * 3 + 3) div 4;
               LWindowEnd := LPosition + LFrames;
               LBound := CachedWindow(LSourceCache, LHash, LReader, LPosition, LFrames,
-                LStats[I], LWinProfile, LWinBarTempos, LWinRms, LWinTempoConf, AProgress, 0);
+                LStats[I], LWinProfile, LWinBarTempos, LWinBarFx, LWinRms, LWinTempoConf, AProgress, 0);
               Inc(LStats[I].Windows);
               Inc(LStats[I].AnalyzedFrames, LFrames);
               ReportWork(AProgress, 'playlist_selection_progress', wuMilliseconds,
@@ -987,6 +1046,7 @@ begin
               LSourceWindows[W].Bound := LBound;
               LSourceWindows[W].Profile := LWinProfile;
               LSourceWindows[W].BarTempos := LWinBarTempos;
+              LSourceWindows[W].BarFx := LWinBarFx;
               LSourceWindows[W].WindowRms := LWinRms;
               LSourceWindows[W].WindowTempoConf := LWinTempoConf;
               LSourceWindows[W].ValidBars := CountValidGridBars(LBound.Grid);
@@ -1089,6 +1149,7 @@ begin
                     LSourceWindows[W].Bound := CachedWindow(LSourceCache, LHash, LReader,
                       LSourceWindows[W].StartFrame, LSourceWindows[W].Frames,
                       LRegridStats, LSourceWindows[W].Profile, LSourceWindows[W].BarTempos,
+                      LSourceWindows[W].BarFx,
                       LRegridRms, LRegridConf, AProgress, LConsensusTempoUs);
                     Inc(LStats[I].RejectedCaches, LRegridStats.RejectedCaches);
                     if LRegridRms > 0.0 then
@@ -1141,6 +1202,7 @@ begin
             LBound := LSourceWindows[W].Bound;
             LWinProfile := LSourceWindows[W].Profile;
             LWinBarTempos := LSourceWindows[W].BarTempos;
+            LWinBarFx := LSourceWindows[W].BarFx;
             LPosition := LSourceWindows[W].StartFrame;
             LWindowEnd := LSourceWindows[W].EndFrame;
             LWinSelStart := LSourceWindows[W].SelectionBefore +
@@ -1192,9 +1254,11 @@ begin
                 LRuns[R].AdmittedCells := LMask;
                 SetLength(LRunProfiles, R + 1);
                 SetLength(LRunBarTempos, R + 1);
+                SetLength(LRunBarFx, R + 1);
                 SetLength(LRunWeights, R + 1);
                 LRunProfiles[R] := LWinProfile;
                 LRunBarTempos[R] := LWinBarTempos;
+                LRunBarFx[R] := LWinBarFx;
                 LRunWeights[R] := LAdmitted * LSources[I].TrainingWeight;
                 LProviderWindow := TJSONObject.Create;
                 LProviderWindow.Add('source_index', I);
@@ -1329,7 +1393,7 @@ begin
         LRunLabel := ExtractFileName(StringReplace(LRunLabel, '/', PathDelim, [rfReplaceAll]));
       if LRunLabel = '' then LRunLabel := 'clip-' + IntToStr(R + 1);
       LRunProd[R] := LearnProductionCorpusFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel,
-        LRunBarTempos[R], Round(LTempoTotal));
+        LRunBarTempos[R], Round(LTempoTotal), LRunBarFx[R]);
       LRunMotifs[R] := LearnMotifBankFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel);
     end;
     LLearnedStyle := DefaultLearnedStyleGraph;

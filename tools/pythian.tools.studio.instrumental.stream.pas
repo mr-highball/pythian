@@ -412,22 +412,23 @@ begin
       LMaxBpm := Max(40, Min(240, Round(LBaseBpm * LProdPlan.MaxTempoScale)));
       if LMaxBpm < LMinBpm then LMaxBpm := LMinBpm;
       LGraph.Add(TJSONObject.Create([
-        'name', 'Linked production, texture & tempo feel (Graph 2)',
+        'name', 'Linked production, texture, tempo feel & fx space (Graph 2)',
         'kind', 'multi_pass_bar_wfc_linked',
-        'passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel']),
+        'passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space']),
         'transaction', 1,
         'maximum_width', LProdPlan.BarCount, 'height', 1, 'depth', 1]));
       LProdJson := TJSONObject.Create;
-      LProdJson.Add('format', 'pythian.wfc.production.v2');
+      LProdJson.Add('format', 'pythian.wfc.production.v3');
       LProdJson.Add('enabled', LProdPlan.Enabled);
       LProdJson.Add('solved', LProdPlan.Solved);
       LProdJson.Add('shape', LProdPlan.GraphShape);
-      LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel']));
+      LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space']));
       LProdJson.Add('bar_count', LProdPlan.BarCount);
       LProdJson.Add('seed', Int64(LProdPlan.Seed));
       LProdJson.Add('arc_summary', LProdPlan.ArcSummary);
       LProdJson.Add('texture_summary', LProdPlan.TextureSummary);
       LProdJson.Add('feel_summary', LProdPlan.FeelSummary);
+      LProdJson.Add('fx_summary', LProdPlan.FxSummary);
       LProdJson.Add('base_bpm', LBaseBpm);
       LProdJson.Add('min_bpm', LMinBpm);
       LProdJson.Add('max_bpm', LMaxBpm);
@@ -445,6 +446,7 @@ begin
         LBarJson.Add('arc', LProdPlan.Bars[I].ArcToken);
         LBarJson.Add('texture', LProdPlan.Bars[I].TextureToken);
         LBarJson.Add('feel', LProdPlan.Bars[I].FeelToken);
+        LBarJson.Add('fx', LProdPlan.Bars[I].FxSpaceToken);
         LBarJson.Add('tempo_scale_start', Round(LProdPlan.Bars[I].TempoScaleStart * 1000) / 1000);
         LBarJson.Add('tempo_scale_end', Round(LProdPlan.Bars[I].TempoScaleEnd * 1000) / 1000);
         LBarJson.Add('bar_bpm', LBarBpm);
@@ -454,18 +456,24 @@ begin
         LBarJson.Add('dyn_pct', LProdPlan.Bars[I].DynamicPercent);
         LBarJson.Add('drum_pct', LProdPlan.Bars[I].DrumDensityPercent);
         LBarJson.Add('cutoff_scale', Round(LProdPlan.Bars[I].FilterCutoffScale * 100) / 100);
+        LBarJson.Add('bloom_send', Round(LProdPlan.Bars[I].BloomSend01 * 100));
+        LBarJson.Add('echo_send', Round(LProdPlan.Bars[I].EchoSend01 * 100));
+        LBarJson.Add('chorus_send', Round(LProdPlan.Bars[I].ChorusSend01 * 100));
+        LBarJson.Add('phaser_send', Round(LProdPlan.Bars[I].PhaserSend01 * 100));
+        LBarJson.Add('drum_hall_send', Round(LProdPlan.Bars[I].DrumHallSend01 * 100));
+        LBarJson.Add('bloom_duck', Round(LProdPlan.Bars[I].BloomDuck01 * 100));
         LBarJson.Add('pinned', LProdPlan.Bars[I].Pinned);
         LBarsArr.Add(LBarJson);
       end;
       LProdJson.Add('bars', LBarsArr);
       LMeta.Add('production_graph', LProdJson);
 
-      { Activate macro-arc dynamic filter sweeps + kick sidechain ducking on the stem mix,
-        locked sample-accurately to the stream's exact variable-tempo bar downbeats. }
+      { Activate macro-arc dynamic filter sweeps, kick sidechain ducking, and Pass 3
+        per-stem parallel dynamic FX sends locked sample-accurately to bar downbeats. }
       LFramesPerBar := (Int64(LOptions.TempoMicroseconds) * Int64(StudioInstrumentalRate) * 4) div 1000000;
       if LFramesPerBar < 1024 then LFramesPerBar := StudioInstrumentalRate * 2;
       LOutput.ConfigureDynamicMix(LProdPlan, AMaterial.AcousticProfile, LFramesPerBar,
-        LStream.CopyBarStartFrames);
+        LStream.CopyBarStartFrames, LOptions.TempoMicroseconds);
     end;
     LPhrasePlan := LStream.CopyPhrasePlan;
     if LPhrasePlan.Enabled then
@@ -525,7 +533,7 @@ begin
         LLastChapter := LStream.CurrentChapterIndex;
         LHotPlan := LStream.CopyProductionPlan;
         LOutput.UpdateDynamicMixPlan(LHotPlan, LStream.ChapterStartBar,
-          LStream.CopyBarStartFrames);
+          LStream.CopyBarStartFrames, LOptions.TempoMicroseconds);
       end;
       LOutput.Append(LMaster, LStems);
       { Periodically flush master WAV & write streaming checkpoint (~every 2s of audio)

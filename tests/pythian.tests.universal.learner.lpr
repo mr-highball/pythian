@@ -45,22 +45,28 @@ uses
   pythian.instrument.recipe,
   pythian.instrument.catalog,
   pythian.percussion,
+  pythian.effects.catalog,
   pythian.mix.recipe,
   pythian.bus,
   pythian.music.stream,
   pythian.music.decisions,
   pythian.wfc.style.learner,
   pythian.wfc.production,
+  pythian.wfc.phrase,
   pythian.wfc.musical.corpus,
   pythian.wfc.instrumental,
   pythian.wfc.instrumental.starter,
   pythian.wfc.instrumental.stream,
   pythian.wfc.percussion,
+  pythian.tools.listen.assets,
   pythian.tools.studio.sounds,
   pythian.tools.studio.style.json,
   pythian.tools.studio.projects,
   pythian.tools.studio.&library.discovery,
-  pythian.tools.studio.playlist.learning;
+  pythian.tools.studio.playlist.learning,
+  pythian.tools.studio.instrumental.settings,
+  pythian.tools.studio.instrumental.output,
+  pythian.tools.studio.instrumental;
 
 var
   GChecks: Integer = 0;
@@ -1702,6 +1708,638 @@ begin
   WriteLn('  OK: End-to-end LearnStudioPlaylist (7A + 7B) passed cleanly.');
 end;
 
+{ ============================================================================
+  TEST 8: Defects A/B/C, Pass 3 fx_space, .pysg JSON, Pins & Dynamic FX Sends
+  ============================================================================ }
+procedure Test8DefectsPass3FxSpaceAndDynamicSends(const ARoot: String);
+const
+  CSr = 24000;
+var
+  { 8A }
+  LCorpTrap: TLearnedProductionCorpus;
+  LProf, LProfPad, LProfRock, LProfRt, LProfLeg, LOverProf: TAcousticProfile;
+  LPlan: TProductionPlan;
+  LSeed, B, I, J, LPulseCount, LMidIntroCount, LDropRun, LMaxDropRun: Integer;
+  { 8B }
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LDesign: TJSONObject;
+  LMix: TStemMixRecipe;
+  LRec1: TInstrumentRecipe;
+  LHasLp, LHasHs, LHasDrive, LHasTapeWarm, LHasTapeEcho, LHasPlainDelay, LHasWidth, LHasAmpCab: Boolean;
+  LEchoDelayMs, LMonoBelowHz: Double;
+  { 8C }
+  LCandBpms, LCandScores: array of Double;
+  LBpm, LConf: Double;
+  LSeedRng: Cardinal;
+  LFrame: Integer;
+  { 8D }
+  LGrid: TProposedMusicalGrid;
+  LBarTempos: TBarTempoObservations;
+  LBarFx: TBarFxObservations;
+  LCorpFx, LCorpRt, LCorpLeg: TLearnedProductionCorpus;
+  LProfJson, LCorpJson: TJSONObject;
+  { 8E }
+  LMgObj, LAcObj, LPinRow: TJSONObject;
+  LPinsArr: TJSONArray;
+  LProdPins: TProductionBarPins;
+  LPhrasePins: TPhrasePins;
+  LHasMg, LHasAc, LRejectedBadFx: Boolean;
+  { 8F }
+  LFxCatalog: String;
+  LLevels: TJSONArray;
+  LDryMix: TStemMixRecipe;
+  LOut: TStudioInstrumentalOutput;
+  LOutRes: TJSONObject;
+  LBlkMaster: TAudioSamples;
+  LBlkStems: TBusSampleBlocks;
+  LStemClips: array[0..5] of TAudioClip;
+  LMasterClip: TAudioClip;
+  LPos, LChunk, F, LGlobalF: Integer;
+  LV, LBassTailPeak, LKickTailPeak, LHarmTailSq, LLeadEchoSq, LLeadEarlyPeak, LSnareTailSq, LMaxSumDiff, LSumL, LSumR: Double;
+
+  function HasEffectKind(const AEffects: TEffectRecipes; const AKind: TCatalogEffect;
+    out AIdx: Integer): Boolean;
+  var
+    K: Integer;
+  begin
+    Result := False;
+    AIdx := -1;
+    for K := 0 to High(AEffects) do
+      if AEffects[K].Settings.Kind = AKind then
+      begin
+        AIdx := K;
+        Exit(True);
+      end;
+  end;
+
+begin
+  WriteLn('--- Test 8: Defects A/B/C, Pass 3 fx_space, .pysg JSON, Pins & Dynamic FX Sends ---');
+
+  { 8A: Defect A — 20-seed Pass 0 (macro_arc) absorbing-trap regression }
+  LCorpTrap := DefaultLearnedProductionCorpus;
+  LCorpTrap.Valid := True;
+  LCorpTrap.SourceBarCount := 64;
+  LCorpTrap.SourceClipCount := 1;
+  LCorpTrap.OriginSummary := 'defect-a-trap';
+  LCorpTrap.ArcWeights[SL_ARC_INTRO] := 0.05;
+  LCorpTrap.ArcWeights[SL_ARC_PULSE] := 0.56;
+  LCorpTrap.ArcWeights[SL_ARC_LIFT] := 0.14;
+  LCorpTrap.ArcWeights[SL_ARC_PEAK] := 0.12;
+  LCorpTrap.ArcWeights[SL_ARC_DROP] := 0.08;
+  LCorpTrap.ArcWeights[SL_ARC_RESOLVE] := 0.05;
+  LCorpTrap.ArcTrans[SL_ARC_PULSE, SL_ARC_PULSE] := 0.72;
+  LCorpTrap.ArcTrans[SL_ARC_PULSE, SL_ARC_LIFT] := 0.18;
+  LCorpTrap.ArcTrans[SL_ARC_PULSE, SL_ARC_PEAK] := 0.08;
+  LCorpTrap.ArcTrans[SL_ARC_PULSE, SL_ARC_DROP] := 0.02;
+  LCorpTrap.ArcTrans[SL_ARC_DROP, SL_ARC_DROP] := 0.85;
+  LCorpTrap.ArcTrans[SL_ARC_DROP, SL_ARC_INTRO] := 0.15;
+  LCorpTrap.ArcTrans[SL_ARC_INTRO, SL_ARC_INTRO] := 0.90;
+  LCorpTrap.ArcTrans[SL_ARC_INTRO, SL_ARC_PULSE] := 0.10;
+  LCorpTrap.TexWeights[SL_TEX_WARM_POCKET] := 0.75;
+  LCorpTrap.TexWeights[SL_TEX_OPEN_WASH] := 0.25;
+  for I := 0 to StyleArcCount - 1 do
+  begin
+    LCorpTrap.ArcTexCooccur[I, SL_TEX_WARM_POCKET] := 0.75;
+    LCorpTrap.ArcTexCooccur[I, SL_TEX_OPEN_WASH] := 0.25;
+  end;
+  LProf := DefaultAcousticProfile;
+  LProf.Valid := True;
+  LProf.SpaceTail01 := 0.55;
+  LProf.DrumPresence01 := 0.55;
+  for LSeed := 8000 to 8019 do
+  begin
+    LPlan := SolveWfcProductionPlan(24, LProf, Cardinal(LSeed), nil, LCorpTrap);
+    Check(LPlan.Solved and (Length(LPlan.Bars) = 24) and (LPlan.PassCount = 4),
+      Format('8A seed %d must solve 4-pass 24-bar plan', [LSeed]));
+    LPulseCount := 0;
+    LMidIntroCount := 0;
+    LDropRun := 0;
+    LMaxDropRun := 0;
+    for B := 0 to 23 do
+    begin
+      if LPlan.Bars[B].Arc = pakPulse then Inc(LPulseCount);
+      if (B >= 4) and (LPlan.Bars[B].Arc = pakIntro) then Inc(LMidIntroCount);
+      if LPlan.Bars[B].Arc = pakDrop then
+      begin
+        Inc(LDropRun);
+        if LDropRun > LMaxDropRun then LMaxDropRun := LDropRun;
+      end
+      else
+        LDropRun := 0;
+    end;
+    Check(LMidIntroCount = 0,
+      Format('8A seed %d emitted %d mid-song arc_intro bars', [LSeed, LMidIntroCount]));
+    Check(LMaxDropRun <= 2,
+      Format('8A seed %d emitted %d consecutive unpinned arc_drop bars', [LSeed, LMaxDropRun]));
+    Check(LPulseCount >= 8,
+      Format('8A seed %d dominant arc_pulse collapsed (%d/24 bars)', [LSeed, LPulseCount]));
+  end;
+  WriteLn('  8A Defect A (20-seed Pass 0 trap): 0 mid-song intro, <=2 drop runs, dominant pulse preserved.');
+
+  { 8B: Defect B — clean stereo pad Grit01 + StudioAdaptiveSoundDesign clean pad vs rock amp }
+  SetLength(LSamples, 8 * CSr * 2);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for I := 0 to 8 * CSr - 1 do
+  begin
+    LV := I / Double(CSr);
+    LSumL := (0.24 * Sin(2.0 * Pi * 220.0 * LV) + 0.18 * Sin(2.0 * Pi * 261.63 * LV) +
+              0.15 * Sin(2.0 * Pi * 329.63 * LV)) * Min(1.0, LV / 0.35);
+    LSumR := (0.24 * Sin(2.0 * Pi * 220.6 * LV + 0.7) + 0.18 * Sin(2.0 * Pi * 262.2 * LV + 1.1) +
+              0.15 * Sin(2.0 * Pi * 330.3 * LV + 0.5)) * Min(1.0, LV / 0.35);
+    LSamples[2 * I] := Single(LSumL);
+    LSamples[2 * I + 1] := Single(LSumR);
+  end;
+  LClip := TAudioClip.Create(CSr, 2, LSamples);
+  try
+    LProfPad := MeasureAcousticProfile(LClip, 500000);
+  finally
+    LClip.Free;
+  end;
+  WriteLn(Format('  8B Clean stereo pad Grit01=%.3f (GuitarFuzz01=%.3f, SpaceTail01=%.3f)',
+    [LProfPad.Grit01, LProfPad.GuitarFuzz01, LProfPad.SpaceTail01]));
+  Check(LProfPad.Grit01 < 0.40,
+    Format('8B Clean stereo pad must not trigger high Grit01 (got %.3f)', [LProfPad.Grit01]));
+
+  { Verify StudioAdaptiveSoundDesign gates synth drive on LEffectiveSynthGrit >= 0.48,
+    uses ceTapeWarmth on warm low-brightness/low-fuzz synth, locks ceTapeEcho to
+    EchoDelayBeatRatio, adds ceStereoWidth(135 Hz) on Master, and keeps TailSeconds >= 2.8..3.6 }
+  LProfPad := DefaultAcousticProfile;
+  LProfPad.Valid := True;
+  LProfPad.Brightness01 := 0.24;
+  LProfPad.SpaceTail01 := 0.80;
+  LProfPad.StereoWidth01 := 0.72;
+  LProfPad.Grit01 := 0.52;        // High raw grit, but clean spacious synth (LGFuzz=0.05 -> EffGrit ~ 0.24)
+  LProfPad.GuitarFuzz01 := 0.05;
+  LProfPad.KeyDownBloom01 := 0.65;
+  LProfPad.EchoStrength01 := 0.55;
+  LProfPad.EchoDelayBeatRatio := 1.00;
+  LProfPad.ModulationDepth01 := 0.48;
+  LProfPad.TimbreFamily := atfElectronicSynth;
+  LDesign := StudioAdaptiveSoundDesign('', LProfPad, 500000, 'analog-bass', 'unison-pad', 'soft-lead', 48000);
+  try
+    Check(LDesign <> nil, '8B clean synth adaptive design must build');
+    LRec1 := DecodeStudioInstrumentRecipe(LDesign.Arrays['instruments'].Objects[1]);
+    LMix := DecodeStudioMixRecipe(LDesign.Objects['mix'], 48000);
+    Check(LRec1.Zones[0].Voice.Envelope.AttackSeconds > 0.05,
+      Format('8B clean unison-pad attack must stay lush (>0.05s, got %.3f)', [LRec1.Zones[0].Voice.Envelope.AttackSeconds]));
+    LHasLp := HasEffectKind(LMix.Parts[1].Effects, ceLowPass, I);
+    LHasHs := HasEffectKind(LMix.Parts[1].Effects, ceHighShelf, I);
+    LHasDrive := HasEffectKind(LMix.Parts[1].Effects, ceDrive, I);
+    LHasTapeWarm := HasEffectKind(LMix.Parts[1].Effects, ceTapeWarmth, I);
+    Check(LHasLp and LHasHs and (not LHasDrive) and LHasTapeWarm,
+      '8B clean warm synth pad must keep ceLowPass + ceHighShelf + ceTapeWarmth and skip harsh ceDrive');
+    LHasDrive := HasEffectKind(LMix.Parts[2].Effects, ceDrive, I);
+    LHasTapeWarm := HasEffectKind(LMix.Parts[2].Effects, ceTapeWarmth, I);
+    LHasTapeEcho := HasEffectKind(LMix.Parts[2].Effects, ceTapeEcho, J);
+    LHasPlainDelay := HasEffectKind(LMix.Parts[2].Effects, ceDelay, I);
+    Check((not LHasDrive) and LHasTapeWarm and LHasTapeEcho and (not LHasPlainDelay),
+      '8B clean warm synth lead must use ceTapeWarmth + ceTapeEcho (not ceDrive / plain ceDelay)');
+    LEchoDelayMs := CatalogEffectValue(LMix.Parts[2].Effects[J].Settings, 'delay_ms');
+    Check(Abs(LEchoDelayMs - 500.0) <= 1.0,
+      Format('8B lead ceTapeEcho delay_ms must lock to 1.00 * 500ms (got %.1f)', [LEchoDelayMs]));
+    LHasWidth := HasEffectKind(LMix.MasterEffects, ceStereoWidth, J);
+    Check(LHasWidth, '8B non-acoustic Master bus must include ceStereoWidth');
+    LMonoBelowHz := CatalogEffectValue(LMix.MasterEffects[J].Settings, 'mono_below_hz');
+    Check(Abs(LMonoBelowHz - 135.0) <= 0.5,
+      Format('8B Master ceStereoWidth mono_below_hz must be 135 Hz (got %.1f)', [LMonoBelowHz]));
+    Check(LMix.TailSeconds >= 3.1,
+      Format('8B spacious/blooming mix TailSeconds must be >= 3.1s (got %.2f)', [LMix.TailSeconds]));
+  finally
+    LDesign.Free;
+  end;
+
+  { Verify Rock Band still gets fierce ceAmpCab untouched }
+  LProfRock := DefaultAcousticProfile;
+  LProfRock.Valid := True;
+  LProfRock.Brightness01 := 0.58;
+  LProfRock.SpaceTail01 := 0.28;
+  LProfRock.Grit01 := 0.72;
+  LProfRock.GuitarFuzz01 := 0.78;
+  LProfRock.CymbalWash01 := 0.52;
+  LProfRock.DrumPresence01 := 0.75;
+  LProfRock.EchoDelayBeatRatio := 0.50;
+  LProfRock.TimbreFamily := atfRockGuitar;
+  LDesign := StudioAdaptiveSoundDesign('stoner rock', LProfRock, 500000, 'picked-rock-bass', 'crunch-guitar', 'fuzz-guitar', 48000);
+  try
+    Check(LDesign <> nil, '8B rock adaptive design must build');
+    LMix := DecodeStudioMixRecipe(LDesign.Objects['mix'], 48000);
+    LHasAmpCab := HasEffectKind(LMix.Parts[1].Effects, ceAmpCab, I) and
+                  HasEffectKind(LMix.Parts[2].Effects, ceAmpCab, J);
+    Check(LHasAmpCab, '8B rock band rhythm & lead guitars must preserve fierce ceAmpCab');
+    LHasTapeEcho := HasEffectKind(LMix.Parts[2].Effects, ceTapeEcho, J);
+    Check(LHasTapeEcho, '8B rock lead must use ceTapeEcho');
+    LEchoDelayMs := CatalogEffectValue(LMix.Parts[2].Effects[J].Settings, 'delay_ms');
+    Check(Abs(LEchoDelayMs - 250.0) <= 1.0,
+      Format('8B rock lead ceTapeEcho must lock to 0.50 * 500ms = 250ms (got %.1f)', [LEchoDelayMs]));
+    Check(LMix.TailSeconds >= 2.8,
+      Format('8B rock mix TailSeconds must be >= 2.8s (got %.2f)', [LMix.TailSeconds]));
+  finally
+    LDesign.Free;
+  end;
+  WriteLn('  8B Defect B: clean synth pad/lead stay lush (ceTapeWarmth/ceTapeEcho/ceStereoWidth), rock ceAmpCab fierce.');
+
+  { 8C: Defect C — 4:3 polymetric 120 BPM vs true 90 BPM control }
+  SetLength(LSamples, 24 * CSr);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeedRng := 8301;
+  { 12 bars at 120 BPM (bar = 2.000 s): strong 4-beat bar-locked kick/snare/chord + 3-per-bar (90 BPM) pluck }
+  for B := 0 to 11 do
+  begin
+    AddWarmChord(LSamples, CSr, Round(B * 2.0 * CSr), Round(1.90 * CSr), [57, 60, 64], 0.24);
+    for I := 0 to 3 do
+      AddKick(LSamples, CSr, Round((B * 2.0 + I * 0.500) * CSr), IfThen(I = 0, 0.85, 0.72));
+    AddSnare(LSamples, CSr, Round((B * 2.0 + 0.500) * CSr), 0.62, LSeedRng);
+    AddSnare(LSamples, CSr, Round((B * 2.0 + 1.500) * CSr), 0.62, LSeedRng);
+    { 4:3 polymetric overlay: 3 bright plucks per 2.000 s bar (= 90 BPM period 0.6667 s) }
+    for I := 0 to 2 do
+    begin
+      LFrame := Round((B * 2.0 + I * (2.0 / 3.0)) * CSr);
+      AddPulsedBass(LSamples, CSr, LFrame, Round(0.18 * CSr), MidiToHz(64 + (I mod 2) * 3), 0.34);
+    end;
+  end;
+  NormalizePeak(LSamples, 0.90);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    SetLength(LCandBpms, 2);
+    SetLength(LCandScores, 2);
+    LCandBpms[0] := 90.0;  LCandScores[0] := 0.90;
+    LCandBpms[1] := 120.0; LCandScores[1] := 0.75;
+    LBpm := EstimateWindowTempoConsensusBpm(LClip, LCandBpms, LCandScores, LConf);
+    WriteLn(Format('  8C Polymetric 4:3 (true 120 BPM + 90 BPM 3-per-bar overlay): %.2f BPM (conf=%.3f)', [LBpm, LConf]));
+    Check((Abs(LBpm - 120.0) <= 2.5) and (LConf >= 0.20),
+      Format('8C 4:3 polymetric 120 BPM groove must NOT alias to 90 BPM (got %.2f)', [LBpm]));
+  finally
+    LClip.Free;
+  end;
+
+  { True 90 BPM control groove }
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeedRng := 8302;
+  RenderGrooveSegment(LSamples, CSr, 0.0, 24.0, 90.0, False, False, 0.0, 1.0, LSeedRng);
+  NormalizePeak(LSamples, 0.90);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    SetLength(LCandBpms, 2);
+    SetLength(LCandScores, 2);
+    LCandBpms[0] := 120.0; LCandScores[0] := 0.85;
+    LCandBpms[1] := 90.0;  LCandScores[1] := 0.75;
+    LBpm := EstimateWindowTempoConsensusBpm(LClip, LCandBpms, LCandScores, LConf);
+    WriteLn(Format('  8C True 90 BPM control (w/ 120 BPM cand): %.2f BPM (conf=%.3f)', [LBpm, LConf]));
+    Check((Abs(LBpm - 90.0) <= 2.5) and (LConf >= 0.20),
+      Format('8C true 90 BPM groove must stay at ~90 BPM (got %.2f)', [LBpm]));
+  finally
+    LClip.Free;
+  end;
+
+  { 8D: Pass 3 fx_space + .pysg JSON round-trip + legacy .pysg compatibility }
+  SetLength(LSamples, 16 * CSr * 2);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeedRng := 8401;
+  for B := 0 to 7 do
+  begin
+    { Beat 1 chord attack in center, followed by stereo bloom & 0.75x echo return }
+    for I := 0 to Round(1.85 * CSr) - 1 do
+    begin
+      LFrame := B * 2 * CSr + I;
+      if LFrame >= 16 * CSr then Break;
+      LV := I / Double(CSr);
+      LSumL := 0.22 * Exp(-LV * 1.4) * (Sin(2.0 * Pi * 261.63 * LV) + Sin(2.0 * Pi * 329.63 * LV));
+      LSumR := 0.22 * Exp(-LV * 1.4) * (Sin(2.0 * Pi * 262.1 * LV + 0.4) + Sin(2.0 * Pi * 330.2 * LV + 0.8));
+      { Swelling stereo side bloom 0.20..0.90s after key-down }
+      if LV >= 0.18 then
+      begin
+        LSumL := LSumL + 0.14 * Sin(Min(Pi, (LV - 0.18) * 2.2)) * Sin(2.0 * Pi * 523.25 * LV);
+        LSumR := LSumR - 0.14 * Sin(Min(Pi, (LV - 0.18) * 2.2)) * Sin(2.0 * Pi * 523.25 * LV);
+      end;
+      { Dotted-eighth (0.375s) echo burst }
+      if (LV >= 0.375) and (LV < 0.65) then
+        LSumR := LSumR + 0.18 * Exp(-(LV - 0.375) * 9.0) * Sin(2.0 * Pi * 659.25 * LV);
+      LSamples[2 * LFrame] := LSamples[2 * LFrame] + Single(LSumL);
+      LSamples[2 * LFrame + 1] := LSamples[2 * LFrame + 1] + Single(LSumR);
+    end;
+  end;
+  NormalizePeak(LSamples, 0.88);
+  LClip := TAudioClip.Create(CSr, 2, LSamples);
+  try
+    LProf := MeasureAcousticProfile(LClip, 500000);
+    LBarTempos := MeasureBarTempoObservations(LClip, 500000, 8);
+    LBarFx := MeasureBarFxObservations(LClip, 500000, 8, LProf.EchoDelayBeatRatio);
+  finally
+    LClip.Free;
+  end;
+  LGrid := MakeRotatedGrid(0, 0);
+  LCorpFx := LearnProductionCorpusFromGrid(LGrid, LProf, 'fx-space-8d', LBarTempos, 500000, LBarFx);
+  Check(LCorpFx.Valid and LCorpFx.HasLearnedFxSpace,
+    '8D 6-arg LearnProductionCorpusFromGrid must learn Pass 3 fx_space');
+  LPlan := SolveWfcProductionPlan(16, LProf, 8888, nil, LCorpFx);
+  Check(LPlan.Solved and (LPlan.PassCount = 4) and (Trim(LPlan.FxSummary) <> ''),
+    '8D 4-pass Graph 2 plan must solve with non-empty FxSummary');
+
+  { AcousticProfile + LearnedProductionCorpus JSON round-trip }
+  LProf.LowWidth01 := 0.12;
+  LProf.MidStereoWidth01 := 0.64;
+  LProf.HighAirWidth01 := 0.78;
+  LProf.MidSpaceTail01 := 0.58;
+  LProf.KeyDownBloom01 := 0.66;
+  LProf.EchoStrength01 := 0.52;
+  LProf.EchoDelayBeatRatio := 1.50;
+  LProf.ModulationDepth01 := 0.44;
+  LProfJson := EncodeStudioAcousticProfile(LProf);
+  LCorpJson := EncodeLearnedProductionCorpus(LCorpFx);
+  try
+    LProfRt := DecodeStudioAcousticProfile(LProfJson);
+    Check(LProfRt.Valid and
+          (Abs(LProfRt.LowWidth01 - 0.12) <= 0.002) and
+          (Abs(LProfRt.MidStereoWidth01 - 0.64) <= 0.002) and
+          (Abs(LProfRt.HighAirWidth01 - 0.78) <= 0.002) and
+          (Abs(LProfRt.MidSpaceTail01 - 0.58) <= 0.002) and
+          (Abs(LProfRt.KeyDownBloom01 - 0.66) <= 0.002) and
+          (Abs(LProfRt.EchoStrength01 - 0.52) <= 0.002) and
+          (Abs(LProfRt.EchoDelayBeatRatio - 1.50) <= 0.001) and
+          (Abs(LProfRt.ModulationDepth01 - 0.44) <= 0.002),
+      '8D AcousticProfile 8 new FX descriptors must JSON round-trip accurately');
+
+    LCorpRt := DecodeLearnedProductionCorpus(LCorpJson);
+    Check(LCorpRt.Valid and LCorpRt.HasLearnedFxSpace and
+          (Abs(LCorpRt.ObservedEchoBeatRatio - LCorpFx.ObservedEchoBeatRatio) <= 0.002) and
+          (Abs(LCorpRt.ObservedKeyBloom01 - LCorpFx.ObservedKeyBloom01) <= 0.002) and
+          (Abs(LCorpRt.ObservedModDepth01 - LCorpFx.ObservedModDepth01) <= 0.002),
+      '8D LearnedProductionCorpus fx_space fields must JSON round-trip accurately');
+    for I := 0 to StyleFxCount - 1 do
+      Check(Abs(LCorpRt.FxWeights[I] - LCorpFx.FxWeights[I]) <= 0.002,
+        '8D FxWeights must round-trip accurately');
+
+    { Legacy .pysg compatibility: strip all new FX keys from both JSON objects }
+    LProfJson.Delete('low_width');
+    LProfJson.Delete('mid_stereo_width');
+    LProfJson.Delete('high_air_width');
+    LProfJson.Delete('mid_space_tail');
+    LProfJson.Delete('key_down_bloom');
+    LProfJson.Delete('echo_strength');
+    LProfJson.Delete('echo_delay_beat_ratio');
+    LProfJson.Delete('modulation_depth');
+    LProfLeg := DecodeStudioAcousticProfile(LProfJson);
+    Check(LProfLeg.Valid and (Abs(LProfLeg.EchoDelayBeatRatio - 0.75) <= 1E-6) and
+          (LProfLeg.KeyDownBloom01 = 0.0) and (LProfLeg.EchoStrength01 = 0.0) and
+          (LProfLeg.ModulationDepth01 = 0.0) and (LProfLeg.LowWidth01 = 0.0),
+      '8D legacy AcousticProfile JSON without FX keys must decode with clean defaults');
+
+    LCorpJson.Delete('has_learned_fx_space');
+    LCorpJson.Delete('fx_weights');
+    LCorpJson.Delete('fx_trans');
+    LCorpJson.Delete('arc_fx_cooccur');
+    LCorpJson.Delete('tex_fx_cooccur');
+    LCorpJson.Delete('observed_echo_beat_ratio');
+    LCorpJson.Delete('observed_key_bloom');
+    LCorpJson.Delete('observed_mod_depth');
+    LCorpLeg := DecodeLearnedProductionCorpus(LCorpJson);
+    Check(LCorpLeg.Valid and (not LCorpLeg.HasLearnedFxSpace),
+      '8D legacy LearnedProductionCorpus JSON without fx_space must decode HasLearnedFxSpace=False');
+  finally
+    LCorpJson.Free;
+    LProfJson.Free;
+  end;
+  WriteLn('  8D Pass 3 fx_space learning, .pysg JSON round-trip, and legacy .pysg decode passed.');
+
+  { 8E: production_pins[].fx & FX acoustic_overrides decoding + WFC pin enforcement }
+  LMgObj := TJSONObject.Create;
+  try
+    LPinsArr := TJSONArray.Create;
+    LPinRow := TJSONObject.Create(['bar', 2, 'fx', 'fx_key_bloom']);
+    LPinsArr.Add(LPinRow);
+    LPinRow := TJSONObject.Create(['bar', 5, 'arc', 'arc_peak', 'fx', 'fx_dub_echo']);
+    LPinsArr.Add(LPinRow);
+    LMgObj.Add('production_pins', LPinsArr);
+    LAcObj := TJSONObject.Create([
+      'key_down_bloom', 72, 'echo_strength', 64, 'modulation_depth', 55,
+      'mid_stereo_width', 68, 'mid_space_tail', 60]);
+    LMgObj.Add('acoustic_overrides', LAcObj);
+
+    ValidateStudioMultiGraphOverrides(LMgObj);
+    LOverProf := DefaultAcousticProfile;
+    LProdPins := nil;
+    LPhrasePins := nil;
+    DecodeMultiGraphOverridesAndPins(LMgObj, LOverProf, LProdPins, LPhrasePins, LHasMg, LHasAc);
+    Check(LHasMg and LHasAc and (Length(LProdPins) = 2),
+      '8E DecodeMultiGraphOverridesAndPins must decode fx pins and acoustic_overrides');
+    Check((LProdPins[0].BarIndex = 2) and (LProdPins[0].FxToken = 'fx_key_bloom') and
+          (LProdPins[1].BarIndex = 5) and (LProdPins[1].ArcToken = 'arc_peak') and
+          (LProdPins[1].FxToken = 'fx_dub_echo'),
+      '8E production_pins[].fx tokens must decode accurately');
+    Check((Abs(LOverProf.KeyDownBloom01 - 0.72) <= 0.002) and
+          (Abs(LOverProf.EchoStrength01 - 0.64) <= 0.002) and
+          (Abs(LOverProf.ModulationDepth01 - 0.55) <= 0.002) and
+          (Abs(LOverProf.MidStereoWidth01 - 0.68) <= 0.002) and
+          (Abs(LOverProf.MidSpaceTail01 - 0.60) <= 0.002),
+      '8E FX acoustic_overrides must apply to TAcousticProfile');
+
+    LPlan := SolveWfcProductionPlan(8, LOverProf, 8421, LProdPins, LCorpFx);
+    Check(LPlan.Solved and (LPlan.Bars[2].FxSpace = pfxKeyBloom) and LPlan.Bars[2].Pinned and
+          (LPlan.Bars[5].FxSpace = pfxDubEcho) and (LPlan.Bars[5].Arc = pakPeak) and LPlan.Bars[5].Pinned,
+      '8E SolveWfcProductionPlan must enforce decoded production_pins[].fx');
+
+    { Verify invalid fx pin token is cleanly rejected }
+    LPinsArr.Objects[0].Strings['fx'] := 'fx_invalid_token';
+    LRejectedBadFx := False;
+    try
+      DecodeMultiGraphOverridesAndPins(LMgObj, LOverProf, LProdPins, LPhrasePins, LHasMg, LHasAc);
+    except
+      on E: EAudio do LRejectedBadFx := True;
+    end;
+    Check(LRejectedBadFx, '8E invalid production_pins[].fx token must raise EAudio');
+  finally
+    LMgObj.Free;
+  end;
+  WriteLn('  8E production_pins[].fx & FX acoustic_overrides validation, decoding & WFC pinning passed.');
+
+  { 8F: TStudioInstrumentalOutput dynamic per-stem FX render (Bass/Kick 100% dry,
+        isolated Chords bloom & Lead echo & Snare hall, Sum(Stems)==Pre-Master, 0 leaks) }
+  LFxCatalog := IncludeTrailingPathDelimiter(ARoot) + 'fx-output-test';
+  Check(ForceDirectories(LFxCatalog), '8F create fx output test dir');
+  LDryMix := DefaultStemMixRecipe(6);
+  LDryMix.BypassEffects := True;
+  LDryMix.MasterGain := 1.0;
+  LDryMix.StemGain := 1.0;
+  LDryMix.LimitOutputs := False;
+  LLevels := TJSONArray.Create([100, 100, 100, 100, 100, 100]);
+  LOut := nil;
+  LOutRes := nil;
+  LMasterClip := nil;
+  for I := 0 to 5 do LStemClips[I] := nil;
+  try
+    LOut := TStudioInstrumentalOutput.Create(LFxCatalog, 'fx-iso-8f', CSr, 3 * 48000, LLevels, 8888, LDryMix);
+    LPlan := Default(TProductionPlan);
+    LPlan.Enabled := True;
+    LPlan.Solved := True;
+    LPlan.Version := WfcProductionPlanVersion;
+    LPlan.BarCount := 3;
+    LPlan.PassCount := 4;
+    LPlan.Profile := DefaultAcousticProfile;
+    LPlan.Profile.Valid := True;
+    LPlan.Profile.EchoDelayBeatRatio := 0.75;
+    LPlan.Profile.TimbreFamily := atfAcousticPiano; // Bypass LP sweep & sidechain so dry isolation is exact
+    SetLength(LPlan.Bars, 3);
+    for B := 0 to 2 do
+    begin
+      LPlan.Bars[B] := Default(TProductionBarPlan);
+      LPlan.Bars[B].BarIndex := B;
+      LPlan.Bars[B].TempoScaleStart := 1.0;
+      LPlan.Bars[B].TempoScaleEnd := 1.0;
+      LPlan.Bars[B].FilterCutoffScale := 1.0;
+      LPlan.Bars[B].StereoWidth := 1.15;
+      LPlan.Bars[B].FxWetScale01 := 1.0;
+    end;
+    { Bar 0: Harmony Bloom + Snare Gated Hall }
+    LPlan.Bars[0].FxSpace := pfxKeyBloom;
+    LPlan.Bars[0].FxSpaceToken := 'fx_key_bloom';
+    LPlan.Bars[0].BloomSend01 := 0.85;
+    LPlan.Bars[0].BloomDuck01 := 0.45;
+    LPlan.Bars[0].BloomShimmer01 := 0.30;
+    LPlan.Bars[0].DrumHallSend01 := 0.70;
+    LPlan.Bars[0].SnareGate01 := 0.65;
+    { Bar 1 & 2: Lead Tape Echo }
+    for B := 1 to 2 do
+    begin
+      LPlan.Bars[B].FxSpace := pfxDubEcho;
+      LPlan.Bars[B].FxSpaceToken := 'fx_dub_echo';
+      LPlan.Bars[B].EchoSend01 := 0.85;
+    end;
+
+    LOut.ConfigureDynamicMix(LPlan, LPlan.Profile, 48000, [0, 48000, 96000], 500000);
+
+    SetLength(LBlkStems, 6);
+    LPos := 0;
+    LSeedRng := 8601;
+    while LPos < 3 * 48000 do
+    begin
+      LChunk := Min(2048, 3 * 48000 - LPos);
+      SetLength(LBlkMaster, LChunk * 2);
+      for I := 0 to 5 do
+      begin
+        SetLength(LBlkStems[I], LChunk * 2);
+        FillChar(LBlkStems[I][0], LChunk * 2 * SizeOf(Single), 0);
+      end;
+      for F := 0 to LChunk - 1 do
+      begin
+        LGlobalF := LPos + F;
+        LV := LGlobalF / Double(CSr);
+        { Part 0 (Bass): 100 Hz burst ONLY in [0..6000) }
+        if LGlobalF < 6000 then
+        begin
+          LBlkStems[0][2 * F] := Single(0.25 * Sin(2.0 * Pi * 100.0 * LV));
+          LBlkStems[0][2 * F + 1] := LBlkStems[0][2 * F];
+        end;
+        { Part 1 (Harmony): 440+660 Hz burst ONLY in [0..6000) }
+        if LGlobalF < 6000 then
+        begin
+          LBlkStems[1][2 * F] := Single(0.22 * Sin(2.0 * Pi * 440.0 * LV));
+          LBlkStems[1][2 * F + 1] := Single(0.22 * Sin(2.0 * Pi * 660.0 * LV));
+        end;
+        { Part 2 (Lead): 880 Hz burst ONLY in [48000..52000) }
+        if (LGlobalF >= 48000) and (LGlobalF < 52000) then
+        begin
+          LBlkStems[2][2 * F] := Single(0.22 * Sin(2.0 * Pi * 880.0 * LV));
+          LBlkStems[2][2 * F + 1] := LBlkStems[2][2 * F];
+        end;
+        { Part 3 (Kick): 70 Hz burst ONLY in [0..3000) }
+        if LGlobalF < 3000 then
+        begin
+          LBlkStems[3][2 * F] := Single(0.25 * Sin(2.0 * Pi * 70.0 * LV));
+          LBlkStems[3][2 * F + 1] := LBlkStems[3][2 * F];
+        end;
+        { Part 4 (Snare): burst ONLY in [4000..6000) }
+        if (LGlobalF >= 4000) and (LGlobalF < 6000) then
+        begin
+          LBlkStems[4][2 * F] := Single(0.20 * (NextRand01(LSeedRng) * 2.0 - 1.0));
+          LBlkStems[4][2 * F + 1] := LBlkStems[4][2 * F];
+        end;
+        { Pre-master sum }
+        LSumL := 0.0;
+        LSumR := 0.0;
+        for I := 0 to 5 do
+        begin
+          LSumL := LSumL + LBlkStems[I][2 * F];
+          LSumR := LSumR + LBlkStems[I][2 * F + 1];
+        end;
+        LBlkMaster[2 * F] := Single(LSumL);
+        LBlkMaster[2 * F + 1] := Single(LSumR);
+      end;
+      LOut.Append(LBlkMaster, LBlkStems);
+      Inc(LPos, LChunk);
+    end;
+
+    LOutRes := LOut.Finish;
+    for I := 0 to 5 do
+      LStemClips[I] := LoadWave(ListeningAssetPath(LFxCatalog,
+        LOutRes.Arrays['parts'].Objects[I].Strings['wav_sha256']));
+    LMasterClip := LoadWave(ListeningAssetPath(LFxCatalog,
+      LOutRes.Arrays['outputs'].Objects[0].Strings['wav_sha256']));
+
+    LBassTailPeak := 0.0;
+    LKickTailPeak := 0.0;
+    LHarmTailSq := 0.0;
+    LLeadEchoSq := 0.0;
+    LLeadEarlyPeak := 0.0;
+    LSnareTailSq := 0.0;
+    LMaxSumDiff := 0.0;
+    for F := 0 to LMasterClip.FrameCount - 1 do
+    begin
+      if F >= 12000 then
+      begin
+        LBassTailPeak := Max(LBassTailPeak, Max(Abs(LStemClips[0].SampleAt(F, 0)), Abs(LStemClips[0].SampleAt(F, 1))));
+        LKickTailPeak := Max(LKickTailPeak, Max(Abs(LStemClips[3].SampleAt(F, 0)), Abs(LStemClips[3].SampleAt(F, 1))));
+      end;
+      if (F >= 12000) and (F < 46000) then
+        LHarmTailSq := LHarmTailSq + Sqr(Double(LStemClips[1].SampleAt(F, 0))) + Sqr(Double(LStemClips[1].SampleAt(F, 1)));
+      if F < 47999 then
+        LLeadEarlyPeak := Max(LLeadEarlyPeak, Max(Abs(LStemClips[2].SampleAt(F, 0)), Abs(LStemClips[2].SampleAt(F, 1))));
+      if (F >= 58000) and (F < 94000) then
+        LLeadEchoSq := LLeadEchoSq + Sqr(Double(LStemClips[2].SampleAt(F, 0))) + Sqr(Double(LStemClips[2].SampleAt(F, 1)));
+      if (F >= 8000) and (F < 24000) then
+        LSnareTailSq := LSnareTailSq + Sqr(Double(LStemClips[4].SampleAt(F, 0))) + Sqr(Double(LStemClips[4].SampleAt(F, 1)));
+
+      LSumL := 0.0;
+      LSumR := 0.0;
+      for I := 0 to 5 do
+      begin
+        LSumL := LSumL + LStemClips[I].SampleAt(F, 0);
+        LSumR := LSumR + LStemClips[I].SampleAt(F, 1);
+      end;
+      if (Abs(LSumL) < 0.80) and (Abs(LSumR) < 0.80) then
+        LMaxSumDiff := Max(LMaxSumDiff, Max(Abs(LSumL - LMasterClip.SampleAt(F, 0)),
+                                            Abs(LSumR - LMasterClip.SampleAt(F, 1))));
+    end;
+    LHarmTailSq := Sqrt(LHarmTailSq / (2.0 * 34000));
+    LLeadEchoSq := Sqrt(LLeadEchoSq / (2.0 * 36000));
+    LSnareTailSq := Sqrt(LSnareTailSq / (2.0 * 16000));
+
+    WriteLn(Format('  8F Dynamic FX Stems: BassTail=%.5f KickTail=%.5f HarmBloom=%.4f LeadEcho=%.4f LeadEarly=%.5f SnareHall=%.4f MaxSumDiff=%.5f',
+      [LBassTailPeak, LKickTailPeak, LHarmTailSq, LLeadEchoSq, LLeadEarlyPeak, LSnareTailSq, LMaxSumDiff]));
+    Check(LBassTailPeak <= 1E-5,
+      Format('8F Bass stem must stay 100%% dry with zero tail bleed (got %.5f)', [LBassTailPeak]));
+    Check(LKickTailPeak <= 1E-5,
+      Format('8F Kick stem must stay 100%% dry with zero tail bleed (got %.5f)', [LKickTailPeak]));
+    Check(LLeadEarlyPeak <= 1E-5,
+      Format('8F Lead stem must have zero bleed from Harmony/Snare (got %.5f)', [LLeadEarlyPeak]));
+    Check(LHarmTailSq >= 0.005,
+      Format('8F Harmony stem must exhibit bloom tail in Bar 0 (got %.4f)', [LHarmTailSq]));
+    Check(LLeadEchoSq >= 0.005,
+      Format('8F Lead stem must exhibit tempo-synced echo tail in Bar 1 (got %.4f)', [LLeadEchoSq]));
+    Check(LSnareTailSq >= 0.003,
+      Format('8F Snare stem must exhibit gated hall tail in Bar 0 (got %.4f)', [LSnareTailSq]));
+    Check(LMaxSumDiff <= 0.001,
+      Format('8F Sum(Stems 0..5) must match pre-master mix (maxDiff=%.5f)', [LMaxSumDiff]));
+  finally
+    LMasterClip.Free;
+    for I := 0 to 5 do LStemClips[I].Free;
+    LOutRes.Free;
+    LOut.Free;
+    LLevels.Free;
+  end;
+  WriteLn('  OK: Test 8 (Defects A/B/C, Pass 3 fx_space, .pysg JSON, Pins & Dynamic FX Sends) passed cleanly.');
+end;
+
 var
   LRoot: String;
 begin
@@ -1719,8 +2357,9 @@ begin
     Test5Graph2FeelTrapSnapAndRelativeDrums;
     Test6MultiProfileMixCalibration;
     Test7LearnStudioPlaylistEndToEnd(LRoot);
+    Test8DefectsPass3FxSpaceAndDynamicSends(LRoot);
 
-    WriteLn(Format('PASS: pythian.tests.universal.learner (%d checks passed across all 5 stages)', [GChecks]));
+    WriteLn(Format('PASS: pythian.tests.universal.learner (%d checks passed across all 8 suites)', [GChecks]));
   except
     on E: Exception do
     begin

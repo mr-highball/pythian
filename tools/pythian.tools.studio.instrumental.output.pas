@@ -28,7 +28,7 @@ unit pythian.tools.studio.instrumental.output;
 interface
 
 uses fpjson, pythian.audio, pythian.bus, pythian.mix.recipe, pythian.wave.stream,
-  pythian.acoustic.profile, pythian.wfc.production,
+  pythian.acoustic.profile, pythian.fx.sends, pythian.wfc.production,
   pythian.tools.listen.assets, pythian.progress;
 
 const
@@ -54,14 +54,18 @@ type
     FSeed: Cardinal;
     FSampleRate: Integer;
     FRecipe: TStemMixRecipe;
-    { Opt-in macro-arc continuous filter sweep + kick-to-bass/pad sidechain ducking }
+    { Opt-in macro-arc continuous filter sweep, kick-to-bass/pad sidechain ducking
+      & Graph 2 Pass 3 per-stem isolated parallel dynamic FX send rack }
     FDynamicEnabled: Boolean;
     FDynamicPlan: TProductionPlan;
     FWindowStartBar: Int64;
     FDynamicProfile: TAcousticProfile;
     FFramesPerBar: Int64;
+    FBaseTempoUs: Integer;
     FBarStartFrames: array of Int64;
     FBarCursor: Integer;
+    FLastFxBarIdx: Integer;
+    FFxSendRack: TDynamicFxSendRack;
     FProcessedFrames: Int64;
     FKickEnv: Double;
     FSmoothCutoffScale: Double;
@@ -73,6 +77,7 @@ type
     FBaseLeadCutoffHz: Double;
     FBypassFilterSweep: Boolean;
     procedure AssignBarStartFrames(const ABarStartFrames: array of Int64);
+    function BuildBarFxTarget(const ABar: TProductionBarPlan): TDynamicFxBarTarget;
   public
     constructor Create(const ACatalogRoot, AJobId: String; const ASampleRate: Integer;
       const AFrames: Int64; const ALevels: TJSONArray; const ASeed: Cardinal); overload;
@@ -81,14 +86,18 @@ type
       const AMix: TStemMixRecipe); overload;
     destructor Destroy; override;
     procedure ConfigureDynamicMix(const APlan: TProductionPlan;
-      const AProfile: TAcousticProfile; const AFramesPerBar: Int64); overload;
+      const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
+      const ABaseTempoUs: Integer = 500000); overload;
     procedure ConfigureDynamicMix(const APlan: TProductionPlan;
       const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
-      const ABarStartFrames: array of Int64); overload;
+      const ABarStartFrames: array of Int64;
+      const ABaseTempoUs: Integer = 500000); overload;
     procedure UpdateDynamicMixPlan(const APlan: TProductionPlan;
-      const AWindowStartBar: Int64); overload;
+      const AWindowStartBar: Int64;
+      const ABaseTempoUs: Integer = 0); overload;
     procedure UpdateDynamicMixPlan(const APlan: TProductionPlan;
-      const AWindowStartBar: Int64; const ABarStartFrames: array of Int64); overload;
+      const AWindowStartBar: Int64; const ABarStartFrames: array of Int64;
+      const ABaseTempoUs: Integer = 0); overload;
     procedure Append(const AMaster: TAudioSamples; const AStems: TBusSampleBlocks);
     procedure FlushMaster;
     function MasterStagePath: String;
@@ -251,8 +260,11 @@ begin
   FMasterOnly := AFrames > (Int64(600) * Int64(ASampleRate) + Int64(ASampleRate) * 15);
   FMasterFramesWritten := 0;
   FWindowStartBar := 0;
+  FBaseTempoUs := 500000;
   FBarStartFrames := nil;
   FBarCursor := 0;
+  FLastFxBarIdx := -1;
+  FFxSendRack := nil;
   FDynamicEnabled := False;
   LRecipe := CopyStemMixRecipe(AMix);
   if Length(LRecipe.Parts) <> 6 then
@@ -314,21 +326,66 @@ begin
     FBarStartFrames[I] := ABarStartFrames[I];
 end;
 
-procedure TStudioInstrumentalOutput.UpdateDynamicMixPlan(const APlan: TProductionPlan;
-  const AWindowStartBar: Int64);
+function TStudioInstrumentalOutput.BuildBarFxTarget(
+  const ABar: TProductionBarPlan): TDynamicFxBarTarget;
+var
+  LBarTempoUs: Double;
+  LEchoRatio: Double;
 begin
-  UpdateDynamicMixPlan(APlan, AWindowStartBar, []);
+  Result := DefaultDynamicFxBarTarget;
+  LEchoRatio := FDynamicPlan.Profile.EchoDelayBeatRatio;
+  if (not FDynamicPlan.Profile.Valid) or IsNan(LEchoRatio) or IsInfinite(LEchoRatio) or
+     (LEchoRatio < 0.25) or (LEchoRatio > 2.0) then
+  begin
+    if FDynamicProfile.Valid and (not IsNan(FDynamicProfile.EchoDelayBeatRatio)) and
+       (not IsInfinite(FDynamicProfile.EchoDelayBeatRatio)) and
+       (FDynamicProfile.EchoDelayBeatRatio >= 0.25) and
+       (FDynamicProfile.EchoDelayBeatRatio <= 2.0) then
+      LEchoRatio := FDynamicProfile.EchoDelayBeatRatio
+    else
+      LEchoRatio := 0.75;
+  end;
+  LBarTempoUs := Round(FBaseTempoUs / Max(0.65, ABar.TempoScaleStart));
+  Result.HarmonyBloomSend := ABar.BloomSend01;
+  Result.LeadBloomSend := ABar.BloomSend01 * 0.72;
+  Result.BloomDuckDepth := ABar.BloomDuck01;
+  Result.BloomShimmer := ABar.BloomShimmer01;
+  Result.HarmonyEchoSend := ABar.EchoSend01 * 0.55;
+  Result.LeadEchoSend := ABar.EchoSend01;
+  Result.EchoFeedback := Max(0.18, Min(0.58, 0.22 + 0.34 * ABar.EchoSend01));
+  Result.EchoDelaySeconds := Max(0.08, Min(1.35, (LBarTempoUs / 1000000.0) * LEchoRatio));
+  Result.HarmonyChorusSend := ABar.ChorusSend01;
+  Result.LeadChorusSend := ABar.ChorusSend01 * 0.55;
+  Result.HarmonyPhaserSend := ABar.PhaserSend01;
+  Result.LeadPhaserSend := ABar.PhaserSend01 * 0.50;
+  Result.StereoWidth := ABar.StereoWidth;
+  Result.SnareHallSend := ABar.DrumHallSend01;
+  Result.HatAirSend := ABar.DrumHallSend01 * 0.22;
+  Result.SnareGateAmount := ABar.SnareGate01;
+  Result.WetMasterGain := ABar.FxWetScale01;
 end;
 
 procedure TStudioInstrumentalOutput.UpdateDynamicMixPlan(const APlan: TProductionPlan;
-  const AWindowStartBar: Int64; const ABarStartFrames: array of Int64);
+  const AWindowStartBar: Int64; const ABaseTempoUs: Integer);
+begin
+  UpdateDynamicMixPlan(APlan, AWindowStartBar, [], ABaseTempoUs);
+end;
+
+procedure TStudioInstrumentalOutput.UpdateDynamicMixPlan(const APlan: TProductionPlan;
+  const AWindowStartBar: Int64; const ABarStartFrames: array of Int64;
+  const ABaseTempoUs: Integer);
 begin
   if not FDynamicEnabled then Exit;
+  if ABaseTempoUs > 0 then
+    FBaseTempoUs := Max(100000, Min(2000000, ABaseTempoUs));
   if APlan.Enabled and APlan.Solved and (Length(APlan.Bars) > 0) then
   begin
     FDynamicPlan := CopyProductionPlan(APlan);
     FWindowStartBar := AWindowStartBar;
     AssignBarStartFrames(ABarStartFrames);
+    if FFxSendRack = nil then
+      FFxSendRack := TDynamicFxSendRack.Create(FSampleRate);
+    FLastFxBarIdx := -1;
   end;
 end;
 
@@ -346,19 +403,21 @@ begin
     FWriters[I].Free;
     FAssets[I].Free;
   end;
+  FFxSendRack.Free;
   FGraph.Free;
   inherited Destroy;
 end;
 
 procedure TStudioInstrumentalOutput.ConfigureDynamicMix(const APlan: TProductionPlan;
-  const AProfile: TAcousticProfile; const AFramesPerBar: Int64);
+  const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
+  const ABaseTempoUs: Integer);
 begin
-  ConfigureDynamicMix(APlan, AProfile, AFramesPerBar, []);
+  ConfigureDynamicMix(APlan, AProfile, AFramesPerBar, [], ABaseTempoUs);
 end;
 
 procedure TStudioInstrumentalOutput.ConfigureDynamicMix(const APlan: TProductionPlan;
   const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
-  const ABarStartFrames: array of Int64);
+  const ABarStartFrames: array of Int64; const ABaseTempoUs: Integer);
 var
   LPulse: Double;
 begin
@@ -368,7 +427,16 @@ begin
   FDynamicPlan := CopyProductionPlan(APlan);
   FDynamicProfile := AProfile;
   FFramesPerBar := AFramesPerBar;
+  if ABaseTempoUs > 0 then
+    FBaseTempoUs := Max(100000, Min(2000000, ABaseTempoUs))
+  else
+    FBaseTempoUs := 500000;
   AssignBarStartFrames(ABarStartFrames);
+  if FFxSendRack = nil then
+    FFxSendRack := TDynamicFxSendRack.Create(FSampleRate)
+  else
+    FFxSendRack.Reset;
+  FLastFxBarIdx := -1;
   FProcessedFrames := 0;
   FKickEnv := 0.0;
   FSmoothCutoffScale := Max(0.45, Min(1.60, FDynamicPlan.Bars[0].FilterCutoffScale));
@@ -441,7 +509,10 @@ var
   LTargetScale, LK, LDuck, LBassGain, LPadGain: Double;
   LPadCutHz, LLeadCutHz, LaPad, LaLead: Double;
   LOldBL, LOldBR, LOldPL, LOldPR, LOldLL, LOldLR: Double;
+  LOldKL, LOldKR, LOldSL, LOldSR, LOldHL, LOldHR: Double;
   LNewBL, LNewBR, LNewPL, LNewPR, LNewLL, LNewLR: Double;
+  LNewKL, LNewKR, LNewSL, LNewSR, LNewHL, LNewHR: Double;
+  LDeltaL, LDeltaR, LDeltaScale: Double;
   LMid, LSide, LML, LMR: Double;
 
   function SoftLimit(const X: Double): Double;
@@ -482,6 +553,12 @@ begin
     LAtkAlpha := 1.0 - Exp(-1.0 / Max(1.0, 0.003 * FSampleRate));
     LRelAlpha := 1.0 - Exp(-1.0 / Max(1.0, 0.145 * FSampleRate));
     LCutAlpha := 1.0 - Exp(-1.0 / Max(1.0, 0.55 * FSampleRate));
+    if (not FRecipe.BypassEffects) and (Length(FRecipe.MasterEffects) > 0) then
+      LDeltaScale := 0.90
+    else if FRecipe.StemGain > 1E-6 then
+      LDeltaScale := FRecipe.MasterGain / FRecipe.StemGain
+    else
+      LDeltaScale := 1.0;
 
     for F := 0 to LFrameCount - 1 do
     begin
@@ -495,11 +572,18 @@ begin
       end
       else
         LBarIdx := Min(High(FDynamicPlan.Bars), Max(0, Integer((LAbsFrame div FFramesPerBar) - FWindowStartBar)));
+      if (FFxSendRack <> nil) and (LBarIdx <> FLastFxBarIdx) then
+      begin
+        FLastFxBarIdx := LBarIdx;
+        FFxSendRack.SetBarTarget(BuildBarFxTarget(FDynamicPlan.Bars[LBarIdx]));
+      end;
       LTargetScale := Max(0.45, Min(1.60, FDynamicPlan.Bars[LBarIdx].FilterCutoffScale));
       FSmoothCutoffScale := FSmoothCutoffScale + LCutAlpha * (LTargetScale - FSmoothCutoffScale);
 
       { Envelope follower on Kick stem (Part 3) }
-      LK := Max(Abs(LStems[3][2 * F]), Abs(LStems[3][2 * F + 1]));
+      LOldKL := LStems[3][2 * F];
+      LOldKR := LStems[3][2 * F + 1];
+      LK := Max(Abs(LOldKL), Abs(LOldKR));
       if LK > FKickEnv then
         FKickEnv := FKickEnv + LAtkAlpha * (LK - FKickEnv)
       else
@@ -521,8 +605,6 @@ begin
       LSide := 0.25 * 0.5 * (LOldBL - LOldBR);
       LNewBL := (LMid + LSide) * LBassGain;
       LNewBR := (LMid - LSide) * LBassGain;
-      LStems[0][2 * F] := LNewBL;
-      LStems[0][2 * F + 1] := LNewBR;
 
       { Part 1: Harmony / Pad — macro-arc dynamic filter sweep + kick sidechain breathing
         (bypassed on organic rock guitar bands so 4x12 amp/cab tone stays vivid) }
@@ -540,8 +622,6 @@ begin
         LNewPL := FPadLpL * LPadGain;
         LNewPR := FPadLpR * LPadGain;
       end;
-      LStems[1][2 * F] := LNewPL;
-      LStems[1][2 * F + 1] := LNewPR;
 
       { Part 2: Lead / Arp — gentle macro-arc air bloom (bypassed on raw guitar solo rigs) }
       LOldLL := LStems[2][2 * F];
@@ -558,12 +638,53 @@ begin
         LNewLL := FLeadLpL;
         LNewLR := FLeadLpR;
       end;
+
+      { Part 3..5: Kick, Snare, Hat }
+      LNewKL := LOldKL;
+      LNewKR := LOldKR;
+      LOldSL := LStems[4][2 * F];
+      LOldSR := LStems[4][2 * F + 1];
+      LNewSL := LOldSL;
+      LNewSR := LOldSR;
+      LOldHL := LStems[5][2 * F];
+      LOldHR := LStems[5][2 * F + 1];
+      LNewHL := LOldHL;
+      LNewHR := LOldHR;
+
+      { Graph 2 Pass 3 per-stem isolated parallel dynamic FX send rack:
+        Bass (0) and Kick (3) stay 100% dry passthrough; Harmony (1), Lead (2),
+        Snare (4), and Hat (5) receive isolated wet tails BEFORE stem writing
+        and summing into the master mix. }
+      if FFxSendRack <> nil then
+      begin
+        FFxSendRack.ProcessStemPair(0, LNewBL, LNewBR, LNewBL, LNewBR);
+        FFxSendRack.ProcessStemPair(1, LNewPL, LNewPR, LNewPL, LNewPR);
+        FFxSendRack.ProcessStemPair(2, LNewLL, LNewLR, LNewLL, LNewLR);
+        FFxSendRack.ProcessStemPair(3, LNewKL, LNewKR, LNewKL, LNewKR);
+        FFxSendRack.ProcessStemPair(4, LNewSL, LNewSR, LNewSL, LNewSR);
+        FFxSendRack.ProcessStemPair(5, LNewHL, LNewHR, LNewHL, LNewHR);
+      end;
+
+      LStems[0][2 * F] := LNewBL;
+      LStems[0][2 * F + 1] := LNewBR;
+      LStems[1][2 * F] := LNewPL;
+      LStems[1][2 * F + 1] := LNewPR;
       LStems[2][2 * F] := LNewLL;
       LStems[2][2 * F + 1] := LNewLR;
+      LStems[3][2 * F] := LNewKL;
+      LStems[3][2 * F + 1] := LNewKR;
+      LStems[4][2 * F] := LNewSL;
+      LStems[4][2 * F + 1] := LNewSR;
+      LStems[5][2 * F] := LNewHL;
+      LStems[5][2 * F + 1] := LNewHR;
 
       { Preserve Master bus compression/EQ glue while applying exact sculpted stem deltas }
-      LML := LMaster[2 * F] + 0.90 * ((LNewBL - LOldBL) + (LNewPL - LOldPL) + (LNewLL - LOldLL));
-      LMR := LMaster[2 * F + 1] + 0.90 * ((LNewBR - LOldBR) + (LNewPR - LOldPR) + (LNewLR - LOldLR));
+      LDeltaL := (LNewBL - LOldBL) + (LNewPL - LOldPL) + (LNewLL - LOldLL) +
+                 (LNewKL - LOldKL) + (LNewSL - LOldSL) + (LNewHL - LOldHL);
+      LDeltaR := (LNewBR - LOldBR) + (LNewPR - LOldPR) + (LNewLR - LOldLR) +
+                 (LNewKR - LOldKR) + (LNewSR - LOldSR) + (LNewHR - LOldHR);
+      LML := LMaster[2 * F] + LDeltaScale * LDeltaL;
+      LMR := LMaster[2 * F + 1] + LDeltaScale * LDeltaR;
       LMaster[2 * F] := SoftLimit(LML);
       LMaster[2 * F + 1] := SoftLimit(LMR);
     end;

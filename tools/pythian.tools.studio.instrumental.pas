@@ -29,11 +29,20 @@ unit pythian.tools.studio.instrumental;
 
 interface
 
-uses fpjson, pythian.progress, pythian.tools.studio.&library,
+uses fpjson, pythian.progress, pythian.acoustic.profile,
+  pythian.wfc.production, pythian.wfc.phrase,
+  pythian.tools.studio.&library,
   pythian.tools.studio.instrumental.publication;
 
 type
   TStudioInstrumentalCheck = TInstrumentalWorkCheck;
+
+procedure DecodeMultiGraphOverridesAndPins(const AMgObj: TJSONObject;
+  var AAcousticProfile: TAcousticProfile;
+  var AProdPins: TProductionBarPins;
+  var APhrasePins: TPhrasePins;
+  out AHasOverridesOrPins: Boolean;
+  out AHasAcousticOverrides: Boolean);
 
 function RunStudioInstrumental(const ACatalogRoot, AJobId: String;
   const ARequest: TJSONObject; const ACheck: TStudioInstrumentalCheck;
@@ -46,8 +55,7 @@ implementation
 uses SysUtils, Math,
   pythian.audio, pythian.time, pythian.instrument, pythian.instrument.recipe,
   pythian.mix.recipe, pythian.percussion,
-  pythian.acoustic.profile, pythian.wfc.style.learner,
-  pythian.wfc.production, pythian.wfc.phrase,
+  pythian.wfc.style.learner,
   pythian.music.pattern, pythian.music.sound, pythian.music.form, pythian.music.blend,
   pythian.wfc.instrumental, pythian.wfc.instrumental.starter,
   pythian.wfc.percussion, pythian.wfc.musical.context,
@@ -175,6 +183,8 @@ var
   LPinIdx: Integer;
   LExplicitFamily: Boolean;
   LOverFamily: TAcousticTimbreFamily;
+  LFxRaw: String;
+  LFxKind: TProductionFxSpaceKind;
 begin
   AHasOverridesOrPins := False;
   AHasAcousticOverrides := False;
@@ -200,6 +210,11 @@ begin
     if LAcObj.Find('drum_presence') <> nil then AAcousticProfile.DrumPresence01 := LAcObj.Integers['drum_presence'] / 100.0;
     if LAcObj.Find('dynamic_range') <> nil then AAcousticProfile.DynamicRange01 := LAcObj.Integers['dynamic_range'] / 100.0;
     if LAcObj.Find('swing_ratio') <> nil then AAcousticProfile.SwingRatio01 := LAcObj.Integers['swing_ratio'] / 100.0;
+    if LAcObj.Find('key_down_bloom') <> nil then AAcousticProfile.KeyDownBloom01 := LAcObj.Integers['key_down_bloom'] / 100.0;
+    if LAcObj.Find('echo_strength') <> nil then AAcousticProfile.EchoStrength01 := LAcObj.Integers['echo_strength'] / 100.0;
+    if LAcObj.Find('modulation_depth') <> nil then AAcousticProfile.ModulationDepth01 := LAcObj.Integers['modulation_depth'] / 100.0;
+    if LAcObj.Find('mid_stereo_width') <> nil then AAcousticProfile.MidStereoWidth01 := LAcObj.Integers['mid_stereo_width'] / 100.0;
+    if LAcObj.Find('mid_space_tail') <> nil then AAcousticProfile.MidSpaceTail01 := LAcObj.Integers['mid_space_tail'] / 100.0;
     if LAcObj.Find('sub_beat_drive') <> nil then
     begin
       AAcousticProfile.SubBeatDrive01 := LAcObj.Integers['sub_beat_drive'] / 100.0;
@@ -233,6 +248,15 @@ begin
       AProdPins[LPinIdx].ArcToken := LPinRow.Get('arc', '');
       AProdPins[LPinIdx].TextureToken := LPinRow.Get('texture', '');
       AProdPins[LPinIdx].FeelToken := LPinRow.Get('feel', '');
+      LFxRaw := Trim(LPinRow.Get('fx', ''));
+      if LFxRaw <> '' then
+      begin
+        if not TryParseProductionFxSpaceToken(LFxRaw, LFxKind) then
+          raise EAudio.Create('Unsupported production pin fx token: ' + LFxRaw);
+        AProdPins[LPinIdx].FxToken := ProductionFxSpaceToken(LFxKind);
+      end
+      else
+        AProdPins[LPinIdx].FxToken := '';
     end;
     if LPinArr.Count > 0 then
       AHasOverridesOrPins := True;

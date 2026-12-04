@@ -188,6 +188,8 @@ begin
         Need(LRow.Find('texture').JSONType = jtString, 'production pin texture must be text');
       if LRow.Find('feel') <> nil then
         Need(LRow.Find('feel').JSONType = jtString, 'production pin feel must be text');
+      if LRow.Find('fx') <> nil then
+        Need(LRow.Find('fx').JSONType = jtString, 'production pin fx must be text');
     end;
   end;
   if AObj.Find('phrase_pins') <> nil then
@@ -222,7 +224,7 @@ begin
       else
       begin
         Need(Pos('|' + LKey + '|',
-          '|brightness|sub_weight|space_tail|stereo_width|grit|punch|sub_beat_drive|bass_pulse|pluckiness|guitar_fuzz|cymbal_wash|harmonic_purity|attack_softness|drum_presence|dynamic_range|swing_ratio|') > 0,
+          '|brightness|sub_weight|space_tail|stereo_width|grit|punch|sub_beat_drive|bass_pulse|pluckiness|guitar_fuzz|cymbal_wash|harmonic_purity|attack_softness|drum_presence|dynamic_range|swing_ratio|key_down_bloom|echo_strength|modulation_depth|mid_stereo_width|mid_space_tail|') > 0,
           'Unsupported acoustic override key: ' + LKey);
         Number(LAc, LKey, 0, 100);
       end;

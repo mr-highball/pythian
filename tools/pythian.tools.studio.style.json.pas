@@ -95,6 +95,9 @@ var
   LFlatFeelTrans: array[0..StyleFeelCount * StyleFeelCount - 1] of Double;
   LFlatArcFeel: array[0..StyleArcCount * StyleFeelCount - 1] of Double;
   LFlatTexFeel: array[0..StyleTexCount * StyleFeelCount - 1] of Double;
+  LFlatFxTrans: array[0..StyleFxCount * StyleFxCount - 1] of Double;
+  LFlatArcFx: array[0..StyleArcCount * StyleFxCount - 1] of Double;
+  LFlatTexFx: array[0..StyleTexCount * StyleFxCount - 1] of Double;
   LFlatDrumProb: array[0..23] of Double;
   LFlatDrumVel: array[0..23] of Double;
 begin
@@ -164,6 +167,26 @@ begin
     Result.Add('drum_step_vel', EncodeDoubleMat(LFlatDrumVel, 3, 8));
     Result.Add('bass_step_prob', EncodeDoubleVec(ACorpus.BassStepProb));
     Result.Add('chord_step_prob', EncodeDoubleVec(ACorpus.ChordStepProb));
+  end;
+  Result.Add('has_learned_fx_space', ACorpus.HasLearnedFxSpace);
+  if ACorpus.HasLearnedFxSpace then
+  begin
+    Result.Add('fx_weights', EncodeDoubleVec(ACorpus.FxWeights));
+    for R := 0 to StyleFxCount - 1 do
+      for C := 0 to StyleFxCount - 1 do
+        LFlatFxTrans[R * StyleFxCount + C] := ACorpus.FxTrans[R, C];
+    for R := 0 to StyleArcCount - 1 do
+      for C := 0 to StyleFxCount - 1 do
+        LFlatArcFx[R * StyleFxCount + C] := ACorpus.ArcFxCooccur[R, C];
+    for R := 0 to StyleTexCount - 1 do
+      for C := 0 to StyleFxCount - 1 do
+        LFlatTexFx[R * StyleFxCount + C] := ACorpus.TexFxCooccur[R, C];
+    Result.Add('fx_trans', EncodeDoubleMat(LFlatFxTrans, StyleFxCount, StyleFxCount));
+    Result.Add('arc_fx_cooccur', EncodeDoubleMat(LFlatArcFx, StyleArcCount, StyleFxCount));
+    Result.Add('tex_fx_cooccur', EncodeDoubleMat(LFlatTexFx, StyleTexCount, StyleFxCount));
+    Result.Add('observed_echo_beat_ratio', R4(ACorpus.ObservedEchoBeatRatio));
+    Result.Add('observed_key_bloom', R4(ACorpus.ObservedKeyBloom01));
+    Result.Add('observed_mod_depth', R4(ACorpus.ObservedModDepth01));
   end;
 end;
 
@@ -320,6 +343,52 @@ begin
       for C := 0 to Min(7, LArr.Count - 1) do
         Result.ChordStepProb[C] := Max(0.0, Min(1.0, LArr[C].AsFloat));
     end;
+  end;
+  Result.HasLearnedFxSpace := LObj.Get('has_learned_fx_space', False);
+  if Result.HasLearnedFxSpace then
+  begin
+    if (LObj.Find('fx_weights') <> nil) and (LObj.Find('fx_weights').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['fx_weights'];
+      for R := 0 to Min(StyleFxCount - 1, LArr.Count - 1) do
+        Result.FxWeights[R] := Max(0.0, LArr[R].AsFloat);
+    end;
+    if (LObj.Find('fx_trans') <> nil) and (LObj.Find('fx_trans').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['fx_trans'];
+      for R := 0 to Min(StyleFxCount - 1, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(StyleFxCount - 1, LRow.Count - 1) do
+            Result.FxTrans[R, C] := Max(0.0, LRow[C].AsFloat);
+        end;
+    end;
+    if (LObj.Find('arc_fx_cooccur') <> nil) and (LObj.Find('arc_fx_cooccur').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['arc_fx_cooccur'];
+      for R := 0 to Min(StyleArcCount - 1, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(StyleFxCount - 1, LRow.Count - 1) do
+            Result.ArcFxCooccur[R, C] := Max(0.0, LRow[C].AsFloat);
+        end;
+    end;
+    if (LObj.Find('tex_fx_cooccur') <> nil) and (LObj.Find('tex_fx_cooccur').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['tex_fx_cooccur'];
+      for R := 0 to Min(StyleTexCount - 1, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(StyleFxCount - 1, LRow.Count - 1) do
+            Result.TexFxCooccur[R, C] := Max(0.0, LRow[C].AsFloat);
+        end;
+    end;
+    Result.ObservedEchoBeatRatio := Max(0.25, Min(2.0, LObj.Get('observed_echo_beat_ratio', 0.75)));
+    Result.ObservedKeyBloom01 := Max(0.0, Min(1.0, LObj.Get('observed_key_bloom', 0.0)));
+    Result.ObservedModDepth01 := Max(0.0, Min(1.0, LObj.Get('observed_mod_depth', 0.0)));
   end;
 end;
 
