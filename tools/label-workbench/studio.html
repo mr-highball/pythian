@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=21">
+  <link rel="stylesheet" href="studio.css?v=22">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -718,6 +718,7 @@ SOFTWARE.
             </div>
             <div id="xray-inst-sel-bar" class="xray-inst-sel-bar" hidden></div>
             <div id="xray-acoustic-bars" class="xray-acoustic-grid"></div>
+            <div id="xray-fx-telemetry" class="xray-fx-telemetry" hidden></div>
             <div id="xray-family-scores" class="xray-family-scores" hidden></div>
             <details id="xray-ac-override-box" class="xray-override-details">
               <summary>Tune Experimental DSP Overrides (Re-Solve Instruments, Amp/FX &amp; Texture Weights)</summary>
@@ -795,12 +796,13 @@ SOFTWARE.
             <div class="card-head">
               <div>
                 <h2>Linked WFC Production Graph (Graph 2)</h2>
-                <p id="xray-prod-summary" class="muted">3-pass bar-level WFC (macro_arc → texture → tempo_feel). Tap a bar to pin its macro arc, or tap its texture or feel chip to pin.</p>
+                <p id="xray-prod-summary" class="muted">4-pass bar-level WFC (macro_arc → texture → tempo_feel → fx_space). Tap a bar to pin its macro arc, or tap its texture, feel, or FX chip to pin.</p>
               </div>
               <span id="xray-prod-badge" class="badge">3-Pass WFC</span>
             </div>
             <div id="xray-prod-arc-flow" class="xray-prod-arc-flow"></div>
             <div id="xray-prod-feel-flow" class="xray-prod-arc-flow xray-prod-feel-flow" hidden></div>
+            <div id="xray-prod-fx-flow" class="xray-prod-arc-flow xray-prod-flow xray-prod-fx-flow" hidden></div>
             <div id="xray-prod-bars" class="xray-prod-bars"></div>
           </div>
 
@@ -898,7 +900,7 @@ SOFTWARE.
             <div class="voxel-hud-top">
               <div class="voxel-hud-group" role="group" aria-label="3D graph strata">
                 <button id="btn-vox-g1" type="button" class="voxel-pill active" title="Toggle Graph 1 Notes &amp; Drums">G1 Notes</button>
-                <button id="btn-vox-g2" type="button" class="voxel-pill active" title="Toggle Graph 2 Arc, Texture &amp; Feel Floor">G2 Arc/Feel</button>
+                <button id="btn-vox-g2" type="button" class="voxel-pill active" title="Toggle Graph 2 Arc, Texture, Feel &amp; FX Floor">G2 Arc/Feel</button>
                 <button id="btn-vox-g3" type="button" class="voxel-pill active" title="Toggle Graph 3 Phrase Canopy">G3 Phrase</button>
                 <button id="btn-vox-explode" type="button" class="voxel-pill" title="Explode vertical graph strata">Explode</button>
               </div>
@@ -1979,7 +1981,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=21"></script>
+  <script src="studio.js?v=22"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

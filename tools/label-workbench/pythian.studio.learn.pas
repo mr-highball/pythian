@@ -188,6 +188,7 @@ type
     FMgBarArcPins: TJSObject;
     FMgBarTexPins: TJSObject;
     FMgBarFeelPins: TJSObject;
+    FMgBarFxPins: TJSObject;
     FMgPhrasePins: TJSObject;
     FMgBlendDonors: TJSArray;
     FMgAcDirty: Boolean;
@@ -382,6 +383,7 @@ type
     procedure CycleBarArcPin(const ABarIdx: Integer);
     procedure CycleBarTexPin(const ABarIdx: Integer);
     procedure CycleBarFeelPin(const ABarIdx: Integer);
+    procedure CycleBarFxPin(const ABarIdx: Integer);
     procedure CyclePhraseRolePin(const APhraseIdx: Integer);
     procedure StartMultiGraphResolve; async;
     procedure CancelActiveJob; async;
@@ -408,6 +410,7 @@ implementation
 uses
   Math,
   StrUtils,
+  pythian.effects.catalog,
   pythian.wfc.album.art,
   pythian.studio.canvas,
   pythian.studio.progress;
@@ -753,6 +756,76 @@ begin
       if Result <> '' then Result := Result + ', ';
       Result := Result + String(LA[I]);
     end;
+end;
+
+function NormalizeFxSendPct(const AVal: Double): Integer;
+begin
+  if AVal <= 0.0 then Exit(0);
+  if AVal <= 1.0 then Result := Round(AVal * 100.0)
+  else Result := Round(AVal);
+  Result := Max(0, Min(100, Result));
+end;
+
+function FormatCatalogEffectLabel(const AKey: String): String;
+var
+  LKey: String;
+  LDef: TEffectDefinition;
+begin
+  LKey := LowerCase(Trim(AKey));
+  if LKey = '' then Exit('');
+  if FindEffectDefinition(LKey, LDef) and (Trim(LDef.Caption) <> '') then
+    Exit(LDef.Caption);
+  Result := StringReplace(LKey, '_', ' ', [rfReplaceAll]);
+  if Length(Result) > 0 then
+    Result[1] := UpCase(Result[1]);
+end;
+
+function FormatCatalogEffectsList(const AArr: JSValue): String;
+var
+  LA: TJSArray;
+  I: Integer;
+  LKey, LLabel: String;
+begin
+  Result := '';
+  if not isArray(AArr) then Exit;
+  LA := TJSArray(AArr);
+  for I := 0 to LA.length - 1 do
+  begin
+    LKey := '';
+    if isString(LA[I]) then
+      LKey := String(LA[I])
+    else if isObject(LA[I]) then
+    begin
+      LKey := JStr(TJSObject(LA[I]), 'kind', '');
+      if LKey = '' then LKey := JStr(TJSObject(LA[I]), 'key', '');
+    end;
+    LLabel := FormatCatalogEffectLabel(LKey);
+    if LLabel <> '' then
+    begin
+      if Result <> '' then Result := Result + ', ';
+      Result := Result + LLabel;
+    end;
+  end;
+end;
+
+function FormatBarFxTooltip(const ABarIdx: Integer; const ABarObj: TJSObject): String;
+var
+  LBloom, LEcho, LChorus, LHall: Integer;
+  LSends: String;
+begin
+  Result := 'Tap to cycle fx_space pin for Bar ' + IntToStr(ABarIdx + 1);
+  if ABarObj = nil then Exit;
+  LBloom := NormalizeFxSendPct(JNum(ABarObj, 'bloom_send', 0));
+  LEcho := NormalizeFxSendPct(JNum(ABarObj, 'echo_send', 0));
+  LChorus := NormalizeFxSendPct(JNum(ABarObj, 'chorus_send', 0));
+  LHall := NormalizeFxSendPct(JNum(ABarObj, 'drum_hall_send', 0));
+  LSends := '';
+  if LBloom > 0 then LSends := LSends + IfThen(LSends <> '', ' · ', '') + 'Bloom ' + IntToStr(LBloom) + '%';
+  if LEcho > 0 then LSends := LSends + IfThen(LSends <> '', ' · ', '') + 'Echo ' + IntToStr(LEcho) + '%';
+  if LChorus > 0 then LSends := LSends + IfThen(LSends <> '', ' · ', '') + 'Chorus ' + IntToStr(LChorus) + '%';
+  if LHall > 0 then LSends := LSends + IfThen(LSends <> '', ' · ', '') + 'Hall ' + IntToStr(LHall) + '%';
+  if LSends <> '' then
+    Result := Result + ' (' + LSends + ')';
 end;
 
 function HealthDotClass(const AHealth: String): String;
@@ -1290,6 +1363,14 @@ begin
   FJobsStyleFilter := '';
   FJobsFitFilter := '';
   FJobsSearchFilter := '';
+  FMgTrackId := '';
+  FMgBarArcPins := TJSObject.new;
+  FMgBarTexPins := TJSObject.new;
+  FMgBarFeelPins := TJSObject.new;
+  FMgBarFxPins := TJSObject.new;
+  FMgPhrasePins := TJSObject.new;
+  FMgBlendDonors := TJSArray.new;
+  FMgAcDirty := False;
   FPlayerShelf := 'all';
   FPlayerFitFilter := '';
   FPlayerDateFilter := '';
@@ -1626,7 +1707,7 @@ begin
     begin
       LG2Btn.classList.remove('is-unavailable');
       LG2Btn.setAttribute('aria-disabled', 'false');
-      LG2Btn.setAttribute('title', 'Toggle Graph 2 Arc, Texture & Feel Floor');
+      LG2Btn.setAttribute('title', 'Toggle Graph 2 Arc, Texture, Feel & FX Floor');
       if FVoxelStage.Camera.ShowGraph2 then LG2Btn.classList.add('active')
       else LG2Btn.classList.remove('active');
     end
@@ -1635,7 +1716,7 @@ begin
       LG2Btn.classList.remove('active');
       LG2Btn.classList.add('is-unavailable');
       LG2Btn.setAttribute('aria-disabled', 'true');
-      LG2Btn.setAttribute('title', 'Graph 2 (Arc, Texture & Tempo Feel) is unavailable on this track');
+      LG2Btn.setAttribute('title', 'Graph 2 (Arc, Texture, Tempo Feel & FX Space) is unavailable on this track');
     end;
   end;
 
@@ -1672,14 +1753,15 @@ begin
   begin
     FVoxelLoadedJobId := LJobId;
     FVoxelStage.LoadFromXRay(FActiveXRay, FActiveScore,
-      FMgBarArcPins, FMgBarTexPins, FMgBarFeelPins, FMgPhrasePins);
+      FMgBarArcPins, FMgBarTexPins, FMgBarFeelPins, FMgBarFxPins, FMgPhrasePins);
     if El('voxel-popover') <> nil then El('voxel-popover').setAttribute('hidden', 'hidden');
     LAudio := AudioEl('learn-result-audio');
     if (LAudio <> nil) and (LAudio.currentTime > 0) then
       FVoxelStage.UpdatePlayback(LAudio.currentTime, (not LAudio.paused) and (not LAudio.ended));
   end
   else
-    FVoxelStage.SyncPins(FActiveXRay, FMgBarArcPins, FMgBarTexPins, FMgBarFeelPins, FMgPhrasePins);
+    FVoxelStage.SyncPins(FActiveXRay, FMgBarArcPins, FMgBarTexPins, FMgBarFeelPins,
+      FMgBarFxPins, FMgPhrasePins);
   SyncVoxelStratumPills;
   if FVoxelStage.Selected.Kind <> vkNone then
     RenderVoxelPopover(FVoxelStage.Selected);
@@ -1693,7 +1775,7 @@ var
   LLeft, LTop, LPopW, LPopH: Double;
   LIdxCap, LPartCap: Integer;
   LSeekSec: Double;
-  LKey, LArcPin, LTexPin, LFeelPin, LPhrPin: String;
+  LKey, LArcPin, LTexPin, LFeelPin, LFxPin, LPhrPin: String;
 
   function AddActionBtn(const ALabel, AClass: String; const AOnClick: TLearnEventProc): TJSHTMLButtonElement;
   begin
@@ -1726,11 +1808,13 @@ begin
   LKey := IntToStr(ASel.Index);
 
   case ASel.Kind of
+    vkNone: ;
     vkProdBar:
     begin
       LArcPin := JStr(FMgBarArcPins, LKey, '');
       LTexPin := JStr(FMgBarTexPins, LKey, '');
       LFeelPin := JStr(FMgBarFeelPins, LKey, '');
+      LFxPin := JStr(FMgBarFxPins, LKey, '');
       AddActionBtn(
         IfThen(LArcPin <> '', 'Arc: ' + StringReplace(LArcPin, 'arc_', '', []), 'Pin Arc'),
         IfThen(LArcPin <> '', 'is-pinned', ''),
@@ -1743,6 +1827,10 @@ begin
         IfThen(LFeelPin <> '', 'Feel: ' + StringReplace(LFeelPin, 'feel_', '', []), 'Pin Feel'),
         IfThen(LFeelPin <> '', 'is-pinned', ''),
         procedure(AE: TJSEvent) begin CycleBarFeelPin(LIdxCap); end);
+      AddActionBtn(
+        IfThen(LFxPin <> '', 'FX: ' + StringReplace(LFxPin, 'fx_', '', []), 'Pin FX'),
+        IfThen(LFxPin <> '', 'is-pinned', ''),
+        procedure(AE: TJSEvent) begin CycleBarFxPin(LIdxCap); end);
       AddActionBtn('Seek Bar', 'is-accent',
         procedure(AE: TJSEvent) begin HandleVoxelSeek(LSeekSec); end);
     end;
@@ -1778,7 +1866,7 @@ begin
   begin
     LWRect := LWrap.getBoundingClientRect;
     LPopW := Min(272.0, Max(180.0, LWRect.width - 24.0));
-    LPopH := 154.0;
+    LPopH := 174.0;
     LLeft := ASel.ScreenX - LPopW * 0.5;
     LTop := ASel.ScreenY - LPopH - 14.0;
     if LTop < 56.0 then LTop := ASel.ScreenY + 18.0;
@@ -1810,7 +1898,8 @@ begin
     else
       LDeltaTxt := '';
     LLiveTxt := 'Bar ' + IntToStr(AHud.BarIndex + 1) + '/' + IntToStr(Max(1, AHud.BarCount)) +
-      ' · ' + IntToStr(AHud.BarBpm) + ' BPM' + LDeltaTxt + ' · ' + AHud.FeelLabel;
+      ' · ' + IntToStr(AHud.BarBpm) + ' BPM' + LDeltaTxt + ' · ' + AHud.FeelLabel +
+      IfThen(AHud.HasGraph2 and (AHud.FxLabel <> ''), ' · ' + AHud.FxLabel, '');
     LFeelColor := IfThen(AHud.FeelColor <> '', AHud.FeelColor, '#64748b');
     LLiveBadge.innerHTML :=
       '<span class="voxel-feel-dot" style="background:' + EscapeHtml(LFeelColor) +
@@ -5610,6 +5699,7 @@ begin
   FMgBarArcPins := TJSObject.new;
   FMgBarTexPins := TJSObject.new;
   FMgBarFeelPins := TJSObject.new;
+  FMgBarFxPins := TJSObject.new;
   FMgPhrasePins := TJSObject.new;
   FMgBlendDonors := TJSArray.new;
   if AResyncSliders then
@@ -5806,20 +5896,22 @@ end;
 
 procedure TStudioLearnWorkbench.UpdateMultiGraphSummary;
 var
-  LArcKeys, LTexKeys, LFeelKeys, LPhrKeys: TJSStringDynArray;
+  LArcKeys, LTexKeys, LFeelKeys, LFxKeys, LPhrKeys: TJSStringDynArray;
   LBarPins, LPhrPins, LDonorCnt: Integer;
   LTxt: String;
 begin
   if FMgBarArcPins = nil then FMgBarArcPins := TJSObject.new;
   if FMgBarTexPins = nil then FMgBarTexPins := TJSObject.new;
   if FMgBarFeelPins = nil then FMgBarFeelPins := TJSObject.new;
+  if FMgBarFxPins = nil then FMgBarFxPins := TJSObject.new;
   if FMgPhrasePins = nil then FMgPhrasePins := TJSObject.new;
   if FMgBlendDonors = nil then FMgBlendDonors := TJSArray.new;
   LArcKeys := TJSObject.keys(FMgBarArcPins);
   LTexKeys := TJSObject.keys(FMgBarTexPins);
   LFeelKeys := TJSObject.keys(FMgBarFeelPins);
+  LFxKeys := TJSObject.keys(FMgBarFxPins);
   LPhrKeys := TJSObject.keys(FMgPhrasePins);
-  LBarPins := Length(LArcKeys) + Length(LTexKeys) + Length(LFeelKeys);
+  LBarPins := Length(LArcKeys) + Length(LTexKeys) + Length(LFeelKeys) + Length(LFxKeys);
   LPhrPins := Length(LPhrKeys);
   LDonorCnt := FMgBlendDonors.length;
   LTxt := IntToStr(LBarPins + LPhrPins) + ' pin' + IfThen(LBarPins + LPhrPins = 1, '', 's');
@@ -5924,6 +6016,31 @@ begin
   DrawXRayViews;
 end;
 
+procedure TStudioLearnWorkbench.CycleBarFxPin(const ABarIdx: Integer);
+const
+  CFxSpaces: array[0..7] of String = ('', 'fx_dry_intimate', 'fx_warm_room',
+    'fx_key_bloom', 'fx_dub_echo', 'fx_wide_chorus', 'fx_cavern_wash', 'fx_gated_hall');
+var
+  LKey, LCur, LNext: String;
+  I: Integer;
+begin
+  if FMgBarFxPins = nil then FMgBarFxPins := TJSObject.new;
+  LKey := IntToStr(ABarIdx);
+  LCur := JStr(FMgBarFxPins, LKey, '');
+  LNext := CFxSpaces[1];
+  for I := 0 to High(CFxSpaces) do
+    if CFxSpaces[I] = LCur then
+    begin
+      LNext := CFxSpaces[(I + 1) mod Length(CFxSpaces)];
+      Break;
+    end;
+  if LNext = '' then
+    jsDelete(FMgBarFxPins, LKey)
+  else
+    FMgBarFxPins[LKey] := LNext;
+  DrawXRayViews;
+end;
+
 procedure TStudioLearnWorkbench.CyclePhraseRolePin(const APhraseIdx: Integer);
 const
   CRoles: array[0..12] of String = ('', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow',
@@ -5953,7 +6070,7 @@ end;
 
 procedure TStudioLearnWorkbench.StartMultiGraphResolve;
 var
-  LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LFeel, LRole, LStyleId: String;
+  LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LFeel, LFx, LRole, LStyleId: String;
   LProjRev, LSeed, LTempo, I, LBarIdx, LPhrIdx: Integer;
   LDurMs: Double;
   LWrite, LInst, LMg, LAcOv, LPinRow, LBlendObj, LDonorItem: TJSObject;
@@ -6050,6 +6167,11 @@ begin
     LKeys := TJSObject.keys(FMgBarFeelPins);
     for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
   end;
+  if FMgBarFxPins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarFxPins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
   LKeys := TJSObject.keys(LSeenBars);
   for I := 0 to High(LKeys) do
   begin
@@ -6059,12 +6181,14 @@ begin
     LArc := JStr(FMgBarArcPins, LKey, '');
     LTex := JStr(FMgBarTexPins, LKey, '');
     LFeel := JStr(FMgBarFeelPins, LKey, '');
-    if (LArc = '') and (LTex = '') and (LFeel = '') then Continue;
+    LFx := JStr(FMgBarFxPins, LKey, '');
+    if (LArc = '') and (LTex = '') and (LFeel = '') and (LFx = '') then Continue;
     LPinRow := TJSObject.new;
     LPinRow['bar'] := LBarIdx;
     if LArc <> '' then LPinRow['arc'] := LArc;
     if LTex <> '' then LPinRow['texture'] := LTex;
     if LFeel <> '' then LPinRow['feel'] := LFeel;
+    if LFx <> '' then LPinRow['fx'] := LFx;
     LProdArr.push(LPinRow);
   end;
   if LProdArr.length > 0 then LMg['production_pins'] := LProdArr;
@@ -6504,13 +6628,15 @@ end;
 procedure TStudioLearnWorkbench.DrawXRayViews;
 var
   LExt, LGraph, LProv, LAcProf, LProd, LBarObj, LPhrase, LPhrObj: TJSObject;
-  LProvs, LInsts, LSamps, LBars, LPhrases: TJSArray;
-  LHost, LCard, LAcCard, LProdCard, LPhraseCard, LMgCard, LBarEl, LChipRow, LTexBtn, LFeelBtn: TJSElement;
+  LProvs, LInsts, LSamps, LBars, LPhrases, LPasses: TJSArray;
+  LHost, LCard, LAcCard, LProdCard, LPhraseCard, LMgCard, LBarEl, LChipRow, LTexBtn, LFeelBtn, LFxBtn: TJSElement;
   I, J, LPct, LSubdiv, LBarIdxCap, LPhrIdxCap, LBarBpm, LMinBpm, LMaxBpm, LBaseBpm: Integer;
-  LH, LChips, LPerfTxt, LArcName, LTexName, LFeelName, LFeelShort, LPinArc, LPinTex, LPinFeel, LTotMeta: String;
-  LRoleName, LPinRole, LDensName, LTrackKey, LFeelFlow, LBpmRangeTxt: String;
-  LHasOrig, LHasAnyMg, LHasTempoVar: Boolean;
+  LH, LChips, LPerfTxt, LArcName, LTexName, LFeelName, LFeelShort, LFxName, LFxShort, LBarFx: String;
+  LPinArc, LPinTex, LPinFeel, LPinFx, LTotMeta, LFxClass, LFxTelHtml, LEffTxt: String;
+  LRoleName, LPinRole, LDensName, LTrackKey, LFeelFlow, LFxFlow, LBpmRangeTxt: String;
+  LHasOrig, LHasAnyMg, LHasTempoVar, LHasFxPass, LHasUserPin: Boolean;
   LBeforeId: String;
+  LRatio: Double;
   procedure BindBarClick(const AEl: TJSElement; const AIdx: Integer);
   begin
     Listen(AEl, 'click', procedure(AE: TJSEvent) begin CycleBarArcPin(AIdx); end);
@@ -6531,9 +6657,22 @@ var
       CycleBarFeelPin(AIdx);
     end);
   end;
+  procedure BindFxClick(const AEl: TJSElement; const AIdx: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      CycleBarFxPin(AIdx);
+    end);
+  end;
   procedure BindPhraseClick(const AEl: TJSElement; const AIdx: Integer);
   begin
     Listen(AEl, 'click', procedure(AE: TJSEvent) begin CyclePhraseRolePin(AIdx); end);
+  end;
+  procedure AddFxTelPill(const AClass, AText: String);
+  begin
+    LFxTelHtml := LFxTelHtml + '<span class="xray-fx-tel-pill' +
+      IfThen(AClass <> '', ' ' + AClass, '') + '">' + EscapeHtml(AText) + '</span>';
   end;
   procedure AddAcMetric(const AContainer: TJSElement; const ALabel: String; const AVal01: Double);
   var
@@ -6686,11 +6825,15 @@ begin
           LProv := TJSObject(FActiveXRay['instrument_selection']);
           LCard.removeAttribute('hidden');
           LH := JStr(LProv, 'mode', 'operator_selected');
+          LEffTxt := FormatCatalogEffectsList(LProv['effects']);
+          if (LEffTxt = '') and isArray(FActiveXRay['effects']) then
+            LEffTxt := FormatCatalogEffectsList(FActiveXRay['effects']);
           LCard.innerHTML :=
             '<span class="xray-inst-badge">' +
             IfThen(LH = 'audio_proposed', 'Audio-Proposed (Experimental)', 'Operator-Selected') +
             '</span>' +
             '<strong>' + EscapeHtml(JoinJsonStrings(LProv['instruments'])) + '</strong>' +
+            IfThen(LEffTxt <> '', '<span class="xray-inst-reason">FX: ' + EscapeHtml(LEffTxt) + '</span>', '') +
             '<span class="xray-inst-reason">' + EscapeHtml(JStr(LProv, 'reason', '')) + '</span>';
         end
         else
@@ -6715,6 +6858,39 @@ begin
         AddAcMetric(LHost, 'Attack Softness', JNum(LAcProf, 'attack_softness', 0.45));
         AddAcMetric(LHost, 'Drum Presence', JNum(LAcProf, 'drum_presence', 0.40));
         AddAcMetric(LHost, 'Dynamic Range', JNum(LAcProf, 'dynamic_range', 0.35));
+      end;
+      LCard := El('xray-fx-telemetry');
+      if LCard <> nil then
+      begin
+        LFxTelHtml := '';
+        if isNumber(LAcProf['key_down_bloom']) then
+          AddFxTelPill('is-bloom', 'Key Bloom ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'key_down_bloom', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['echo_strength']) then
+        begin
+          LPct := Max(0, Min(100, Round(JNum(LAcProf, 'echo_strength', 0) * 100.0)));
+          LRatio := JNum(LAcProf, 'echo_delay_beat_ratio', 0);
+          if isNumber(LAcProf['echo_delay_beat_ratio']) and (LRatio > 0.05) then
+            AddFxTelPill('is-echo', 'Echo ' + IntToStr(LPct) + '% @ ' + FormatFloat('0.00', LRatio) + '×')
+          else
+            AddFxTelPill('is-echo', 'Echo ' + IntToStr(LPct) + '%');
+        end;
+        if isNumber(LAcProf['mid_stereo_width']) then
+          AddFxTelPill('is-width', 'Mid Width ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'mid_stereo_width', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['modulation_depth']) then
+          AddFxTelPill('is-mod', 'Mod ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'modulation_depth', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['low_width']) then
+          AddFxTelPill('', 'Low Width ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'low_width', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['high_air_width']) then
+          AddFxTelPill('', 'Air Width ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'high_air_width', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['mid_space_tail']) then
+          AddFxTelPill('', 'Mid Tail ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'mid_space_tail', 0) * 100.0)))) + '%');
+        if LFxTelHtml <> '' then
+        begin
+          LCard.innerHTML := '<span class="xray-fx-tel-label">FX Isolation</span>' + LFxTelHtml;
+          LCard.removeAttribute('hidden');
+        end
+        else
+          LCard.setAttribute('hidden', 'hidden');
       end;
       LCard := El('xray-family-scores');
       if LCard <> nil then
@@ -6797,6 +6973,28 @@ begin
         else
           El('xray-prod-feel-flow').setAttribute('hidden', 'hidden');
       end;
+      LFxFlow := Trim(JStr(LProd, 'fx_summary', ''));
+      if El('xray-prod-fx-flow') <> nil then
+      begin
+        if LFxFlow <> '' then
+        begin
+          El('xray-prod-fx-flow').textContent := 'Pass 3 (fx_space): ' + LFxFlow;
+          El('xray-prod-fx-flow').removeAttribute('hidden');
+        end
+        else
+          El('xray-prod-fx-flow').setAttribute('hidden', 'hidden');
+      end;
+      LHasFxPass := LFxFlow <> '';
+      if (not LHasFxPass) and isArray(LProd['passes']) then
+      begin
+        LPasses := TJSArray(LProd['passes']);
+        for I := 0 to LPasses.length - 1 do
+          if isString(LPasses[I]) and (String(LPasses[I]) = 'fx_space') then
+          begin
+            LHasFxPass := True;
+            Break;
+          end;
+      end;
       LHost := El('xray-prod-bars');
       if (LHost <> nil) and isArray(LProd['bars']) then
       begin
@@ -6809,10 +7007,15 @@ begin
           LPinArc := JStr(FMgBarArcPins, IntToStr(I), '');
           LPinTex := JStr(FMgBarTexPins, IntToStr(I), '');
           LPinFeel := JStr(FMgBarFeelPins, IntToStr(I), '');
+          LPinFx := JStr(FMgBarFxPins, IntToStr(I), '');
           LArcName := IfThen(LPinArc <> '', LPinArc, JStr(LBarObj, 'arc', 'arc_pulse'));
           LTexName := IfThen(LPinTex <> '', LPinTex, JStr(LBarObj, 'texture', 'tex_warm_pocket'));
           LFeelName := IfThen(LPinFeel <> '', LPinFeel, JStr(LBarObj, 'feel', 'feel_steady'));
           LFeelShort := StringReplace(LFeelName, 'feel_', '', []);
+          LBarFx := Trim(JStr(LBarObj, 'fx', ''));
+          LFxName := IfThen(LPinFx <> '', LPinFx, LBarFx);
+          LFxShort := StringReplace(LFxName, 'fx_', '', []);
+          LHasUserPin := (LPinArc <> '') or (LPinTex <> '') or (LPinFeel <> '') or (LPinFx <> '');
           LPct := Trunc(JNum(LBarObj, 'dyn_pct', 100));
           LBarBpm := Trunc(JNum(LBarObj, 'bar_bpm', LBaseBpm));
           LTotMeta := 'bass:' + JStr(LBarObj, 'bass', 'sustain');
@@ -6822,12 +7025,12 @@ begin
             LTotMeta := LTotMeta + ' · arp:' + JStr(LBarObj, 'arp', 'off');
           LBarEl := document.createElement('div');
           LBarEl.className := 'xray-prod-bar ' + StringReplace(LArcName, '_', '-', [rfReplaceAll]) +
-            IfThen((LPinArc <> '') or (LPinTex <> '') or (LPinFeel <> '') or JBool(LBarObj, 'pinned', False), ' is-pinned', '');
+            IfThen(LHasUserPin or JBool(LBarObj, 'pinned', False), ' is-pinned', '');
           LBarEl.setAttribute('role', 'button');
           LBarEl.setAttribute('title', 'Tap to cycle macro_arc pin for Bar ' + IntToStr(I + 1));
           LBarEl.innerHTML :=
             '<div class="xray-prod-bar-top"><span>Bar ' + IntToStr(I + 1) +
-            IfThen((LPinArc <> '') or (LPinTex <> '') or (LPinFeel <> ''), ' <span class="xray-pin-tag">PIN</span>', '') +
+            IfThen(LHasUserPin, ' <span class="xray-pin-tag">PIN</span>', '') +
             '</span><span>' + IfThen(LBarBpm > 0, IntToStr(LBarBpm) + ' BPM', IntToStr(LPct) + '%') + '</span></div>' +
             '<div class="xray-prod-bar-meta">' + StringReplace(LArcName, 'arc_', '', []) + ' · ' + IntToStr(LPct) + '%</div>' +
             '<div class="xray-prod-bar-meta">' + LTotMeta + '</div>';
@@ -6847,6 +7050,24 @@ begin
           LFeelBtn.setAttribute('title', 'Tap to cycle tempo/metric feel pin for Bar ' + IntToStr(I + 1));
           BindFeelClick(LFeelBtn, LBarIdxCap);
           LChipRow.appendChild(LFeelBtn);
+          if (LBarFx <> '') or (LFxFlow <> '') or (LPinFx <> '') or LHasFxPass then
+          begin
+            LFxBtn := document.createElement('button');
+            LFxBtn.setAttribute('type', 'button');
+            LFxClass := 'xray-pin-chip xray-fx-chip';
+            if LFxShort <> '' then
+              LFxClass := LFxClass + ' fx-' + StringReplace(LFxShort, '_', '-', [rfReplaceAll]);
+            if LPinFx <> '' then
+              LFxClass := LFxClass + ' is-pinned';
+            LFxBtn.className := LFxClass;
+            if LFxShort <> '' then
+              LFxBtn.textContent := IfThen(LPinFx <> '', 'pin:', '') + LFxShort
+            else
+              LFxBtn.textContent := 'fx:auto';
+            LFxBtn.setAttribute('title', FormatBarFxTooltip(I, LBarObj));
+            BindFxClick(LFxBtn, LBarIdxCap);
+            LChipRow.appendChild(LFxBtn);
+          end;
           LBarEl.appendChild(LChipRow);
           BindBarClick(LBarEl, LBarIdxCap);
           LHost.appendChild(LBarEl);
@@ -11413,7 +11634,7 @@ begin
     if not FVoxelStage.HasGraph2 then
     begin
       SyncVoxelStratumPills;
-      ShowToast('Graph 2 (Arc / Texture / Tempo Feel) is unavailable on this track.');
+      ShowToast('Graph 2 (Arc / Texture / Tempo Feel / FX Space) is unavailable on this track.');
       Exit;
     end;
     FVoxelStage.ToggleStratum(2);

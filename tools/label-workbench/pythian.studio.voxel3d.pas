@@ -63,6 +63,8 @@ type
     FeelLabel: String;
     FeelColor: String;
     ArcLabel: String;
+    FxLabel: String;
+    FxColor: String;
     HasGraph2: Boolean;
     HasGraph3: Boolean;
     TimeSec: Double;
@@ -77,7 +79,7 @@ type
 
   { Pure-Pascal Canvas 2D interactive 3D isometric / voxel visualizer for
     Pythian's 3-stratum Multi-Graph WFC architecture:
-      - Stratum 0 (Floor):  Graph 2 (macro_arc -> texture -> tempo_feel) bar slabs
+      - Stratum 0 (Floor):  Graph 2 (macro_arc -> texture -> tempo_feel -> fx_space) bar slabs
       - Stratum 1 (Middle): Graph 1 (9-provider decoded bass/chords/lead/drums)
       - Stratum 2 (Canopy): Graph 3 (phrase_role -> contour_density) 2-bar arches
     Supports direct drag-to-pan (default) & orbit toggle, pinch/wheel zoom,
@@ -116,6 +118,11 @@ type
         Arc: String;
         Texture: String;
         Feel: String;
+        FxSpace: String;
+        BloomPct: Integer;
+        EchoPct: Integer;
+        ChorusPct: Integer;
+        HallPct: Integer;
         BarBpm: Integer;
         DynPct: Integer;
         Pinned: Boolean;
@@ -211,6 +218,9 @@ type
     procedure DrawCouplingBeams(const ACtx: TJSCanvasRenderingContext2D;
       const AOriginX, AOriginY, ABaseScale: Double;
       const AG1BaseZ, AG3BaseZ: Double);
+    procedure DrawGraph2FxRibbons(const ACtx: TJSCanvasRenderingContext2D;
+      const AOriginX, AOriginY, ABaseScale: Double;
+      const AMinBar, AMaxBar, AActiveBar: Integer);
     procedure DrawGraph2PacingCues(const ACtx: TJSCanvasRenderingContext2D;
       const AOriginX, AOriginY, ABaseScale: Double;
       const AMinBar, AMaxBar, AActiveBar: Integer);
@@ -228,8 +238,9 @@ type
   public
     constructor Create(const ACanvas: TJSHTMLCanvasElement);
     procedure LoadFromXRay(const AXRay, AScore, AArcPins, ATexPins, AFeelPins,
+      AFxPins, APhrasePins: TJSObject);
+    procedure SyncPins(const AXRay, AArcPins, ATexPins, AFeelPins, AFxPins,
       APhrasePins: TJSObject);
-    procedure SyncPins(const AXRay, AArcPins, ATexPins, AFeelPins, APhrasePins: TJSObject);
     procedure UpdatePlayback(const ATimeSec: Double; const APlaying: Boolean);
     procedure Tick(const ADtSec: Double);
     procedure Render;
@@ -329,6 +340,46 @@ begin
   if (AFeel = 'feel_pullback') or (AFeel = 'feel_ritard') then Exit('#34d399');
   if AFeel = 'feel_breakdown' then Exit('#f87171');
   Result := '#94a3b8';
+end;
+
+function NormalizeFxSendPct(const AVal: Double): Integer;
+begin
+  if AVal <= 0.0 then Exit(0);
+  if AVal <= 1.0 then Result := Round(AVal * 100.0)
+  else Result := Round(AVal);
+  Result := Max(0, Min(100, Result));
+end;
+
+function FxAccentColor(const AFx: String): String;
+begin
+  if AFx = 'fx_key_bloom' then Exit('#22d3ee');
+  if AFx = 'fx_dub_echo' then Exit('#fbbf24');
+  if AFx = 'fx_wide_chorus' then Exit('#c084fc');
+  if AFx = 'fx_cavern_wash' then Exit('#4fd1c5');
+  if AFx = 'fx_gated_hall' then Exit('#fb7185');
+  if AFx = 'fx_warm_room' then Exit('#eac570');
+  if AFx = 'fx_dry_intimate' then Exit('#94a3b8');
+  Result := '';
+end;
+
+function FormatBarFxDetail(const AFxSpace: String;
+  const ABloomPct, AEchoPct, AChorusPct, AHallPct: Integer): String;
+var
+  LSends: String;
+begin
+  if AFxSpace = '' then Exit('');
+  Result := ' · FX: ' + StringReplace(AFxSpace, 'fx_', '', []);
+  LSends := '';
+  if ABloomPct > 0 then
+    LSends := LSends + IfThen(LSends <> '', ' · ', '') + 'Bloom ' + IntToStr(ABloomPct) + '%';
+  if AEchoPct > 0 then
+    LSends := LSends + IfThen(LSends <> '', ' · ', '') + 'Echo ' + IntToStr(AEchoPct) + '%';
+  if AChorusPct > 0 then
+    LSends := LSends + IfThen(LSends <> '', ' · ', '') + 'Chorus ' + IntToStr(AChorusPct) + '%';
+  if AHallPct > 0 then
+    LSends := LSends + IfThen(LSends <> '', ' · ', '') + 'Hall ' + IntToStr(AHallPct) + '%';
+  if LSends <> '' then
+    Result := Result + ' (' + LSends + ')';
 end;
 
 function NoteFaceColors(const ARole: Integer; const AAttack, AActive: Boolean): TStudioVoxelLattice3D.TVoxelFaceColors;
@@ -502,7 +553,7 @@ begin
 end;
 
 procedure TStudioVoxelLattice3D.LoadFromXRay(const AXRay, AScore, AArcPins,
-  ATexPins, AFeelPins, APhrasePins: TJSObject);
+  ATexPins, AFeelPins, AFxPins, APhrasePins: TJSObject);
 var
   LCellsArr, LNotesArr, LDrumsArr, LBarsArr, LPhrArr: TJSArray;
   LCellObj, LNoteObj, LDrumObj, LProdObj, LBarObj, LPhrObj, LPhrGraph: TJSObject;
@@ -595,6 +646,11 @@ begin
         FBars[I].Arc := JStr(LBarObj, 'arc', 'arc_pulse');
         FBars[I].Texture := JStr(LBarObj, 'texture', 'tex_warm_pocket');
         FBars[I].Feel := JStr(LBarObj, 'feel', 'feel_steady');
+        FBars[I].FxSpace := JStr(LBarObj, 'fx', '');
+        FBars[I].BloomPct := NormalizeFxSendPct(JNum(LBarObj, 'bloom_send', 0));
+        FBars[I].EchoPct := NormalizeFxSendPct(JNum(LBarObj, 'echo_send', 0));
+        FBars[I].ChorusPct := NormalizeFxSendPct(JNum(LBarObj, 'chorus_send', 0));
+        FBars[I].HallPct := NormalizeFxSendPct(JNum(LBarObj, 'drum_hall_send', 0));
         FBars[I].BarBpm := Trunc(JNum(LBarObj, 'bar_bpm', FBaseBpm));
         FBars[I].DynPct := Trunc(JNum(LBarObj, 'dyn_pct', 100));
         FBars[I].Pinned := JBool(LBarObj, 'pinned', False);
@@ -626,7 +682,7 @@ begin
     end;
   end;
 
-  SyncPins(AXRay, AArcPins, ATexPins, AFeelPins, APhrasePins);
+  SyncPins(AXRay, AArcPins, ATexPins, AFeelPins, AFxPins, APhrasePins);
 
   FPlayTimeSec := 0.0;
   FPlayCell := 0;
@@ -638,10 +694,10 @@ begin
 end;
 
 procedure TStudioVoxelLattice3D.SyncPins(const AXRay, AArcPins, ATexPins,
-  AFeelPins, APhrasePins: TJSObject);
+  AFeelPins, AFxPins, APhrasePins: TJSObject);
 var
   I: Integer;
-  LKey, LArc, LTex, LFeel, LRole: String;
+  LKey, LArc, LTex, LFeel, LFx, LRole: String;
   LProdObj, LBarObj, LPhrGraph, LPhrObj: TJSObject;
   LBarsArr, LPhrArr: TJSArray;
 begin
@@ -661,10 +717,17 @@ begin
     LArc := JStr(AArcPins, LKey, '');
     LTex := JStr(ATexPins, LKey, '');
     LFeel := JStr(AFeelPins, LKey, '');
+    LFx := JStr(AFxPins, LKey, '');
     FBars[I].Arc := IfThen(LArc <> '', LArc, JStr(LBarObj, 'arc', FBars[I].Arc));
     FBars[I].Texture := IfThen(LTex <> '', LTex, JStr(LBarObj, 'texture', FBars[I].Texture));
     FBars[I].Feel := IfThen(LFeel <> '', LFeel, JStr(LBarObj, 'feel', FBars[I].Feel));
-    FBars[I].Pinned := (LArc <> '') or (LTex <> '') or (LFeel <> '') or JBool(LBarObj, 'pinned', False);
+    if LFx <> '' then
+      FBars[I].FxSpace := LFx
+    else if LBarObj <> nil then
+      FBars[I].FxSpace := JStr(LBarObj, 'fx', '')
+    else
+      FBars[I].FxSpace := '';
+    FBars[I].Pinned := (LArc <> '') or (LTex <> '') or (LFeel <> '') or (LFx <> '') or JBool(LBarObj, 'pinned', False);
   end;
 
   LPhrGraph := nil;
@@ -994,6 +1057,122 @@ begin
     Result := ' (' + IntToStr(LDelta) + ')'
   else
     Result := '';
+end;
+
+procedure TStudioVoxelLattice3D.DrawGraph2FxRibbons(const ACtx: TJSCanvasRenderingContext2D;
+  const AOriginX, AOriginY, ABaseScale: Double;
+  const AMinBar, AMaxBar, AActiveBar: Integer);
+var
+  I, LMaxSend: Integer;
+  LBar: TVoxelBarData;
+  LX0, LX1, LIntensity01, LHaze, LEdgePx, LMidX, LMidY: Double;
+  LFxCol, LFxShort: String;
+  LIsSel, LIsActive: Boolean;
+  P00, P10, P11, P01, V00, V10, V11, V01: TVoxelProjected;
+  LGrad: TJSCanvasGradient;
+begin
+  if (AMinBar > AMaxBar) or (AMinBar < 0) or (AMaxBar > High(FBars)) then Exit;
+
+  ACtx.save;
+  ACtx.lineCap := 'round';
+  ACtx.lineJoin := 'round';
+  for I := AMinBar to AMaxBar do
+  begin
+    LBar := FBars[I];
+    if LBar.FxSpace = '' then Continue;
+    LFxCol := FxAccentColor(LBar.FxSpace);
+    if LFxCol = '' then Continue;
+
+    LX0 := I * 8.0 + 0.16;
+    LX1 := (I + 1) * 8.0 - 0.16;
+    LIsSel := (FSelected.Kind = vkProdBar) and (FSelected.Index = I);
+    LIsActive := (I = AActiveBar) or LIsSel;
+    LMaxSend := Max(Max(LBar.BloomPct, LBar.EchoPct), Max(LBar.ChorusPct, LBar.HallPct));
+    LIntensity01 := 0.35 + (LMaxSend / 100.0) * 0.65;
+
+    // 1. Translucent top-front FX atmosphere ribbon across Stratum 0 slab lip
+    P00 := ProjectVoxelPoint(LX0, 4.86, 0.425, FCam, AOriginX, AOriginY, ABaseScale);
+    P10 := ProjectVoxelPoint(LX1, 4.86, 0.425, FCam, AOriginX, AOriginY, ABaseScale);
+    P11 := ProjectVoxelPoint(LX1, 5.40, 0.425, FCam, AOriginX, AOriginY, ABaseScale);
+    P01 := ProjectVoxelPoint(LX0, 5.40, 0.425, FCam, AOriginX, AOriginY, ABaseScale);
+
+    ACtx.beginPath;
+    ACtx.moveTo(P00.X, P00.Y);
+    ACtx.lineTo(P10.X, P10.Y);
+    ACtx.lineTo(P11.X, P11.Y);
+    ACtx.lineTo(P01.X, P01.Y);
+    ACtx.closePath;
+    ACtx.globalAlpha := IfThen(LIsActive, 0.34 + 0.22 * LIntensity01, 0.16 + 0.18 * LIntensity01);
+    if LBar.FxSpace = 'fx_cavern_wash' then
+    begin
+      LGrad := ACtx.createLinearGradient(P01.X, P01.Y, P11.X, P11.Y);
+      LGrad.addColorStop(0.0, '#6366f1');
+      LGrad.addColorStop(1.0, '#2dd4bf');
+      ACtx.fillStyle := LGrad;
+    end
+    else
+      ACtx.fillStyle := LFxCol;
+    ACtx.fill();
+
+    // 2. Subtle atmospheric shimmer veil rising on back slab rim for lush FX spaces
+    if (LBar.FxSpace <> 'fx_dry_intimate') and (LMaxSend >= 20) then
+    begin
+      LHaze := 0.16 + (LMaxSend / 100.0) * 0.36;
+      V00 := ProjectVoxelPoint(LX0, -0.40, 0.425, FCam, AOriginX, AOriginY, ABaseScale);
+      V10 := ProjectVoxelPoint(LX1, -0.40, 0.425, FCam, AOriginX, AOriginY, ABaseScale);
+      V11 := ProjectVoxelPoint(LX1, -0.40, 0.425 + LHaze, FCam, AOriginX, AOriginY, ABaseScale);
+      V01 := ProjectVoxelPoint(LX0, -0.40, 0.425 + LHaze, FCam, AOriginX, AOriginY, ABaseScale);
+      LGrad := ACtx.createLinearGradient(
+        (V00.X + V10.X) * 0.5, (V00.Y + V10.Y) * 0.5,
+        (V01.X + V11.X) * 0.5, (V01.Y + V11.Y) * 0.5);
+      LGrad.addColorStop(0.0, IfThen(LBar.FxSpace = 'fx_cavern_wash', '#6366f1', LFxCol));
+      LGrad.addColorStop(1.0, 'rgba(6, 9, 17, 0.0)');
+      ACtx.beginPath;
+      ACtx.moveTo(V00.X, V00.Y);
+      ACtx.lineTo(V10.X, V10.Y);
+      ACtx.lineTo(V11.X, V11.Y);
+      ACtx.lineTo(V01.X, V01.Y);
+      ACtx.closePath;
+      ACtx.globalAlpha := IfThen(LIsActive, 0.24 * LIntensity01, 0.14 * LIntensity01);
+      ACtx.fillStyle := LGrad;
+      ACtx.fill();
+    end;
+
+    // 3. Glowing front-edge FX ribbon lip
+    ACtx.globalAlpha := IfThen(LIsActive, 0.42, 0.24);
+    ACtx.strokeStyle := LFxCol;
+    ACtx.lineWidth := IfThen(LIsActive, 5.2, 3.6);
+    ACtx.beginPath;
+    ACtx.moveTo(P01.X, P01.Y);
+    ACtx.lineTo(P11.X, P11.Y);
+    ACtx.stroke();
+
+    ACtx.globalAlpha := IfThen(LIsActive, 0.96, 0.78);
+    ACtx.strokeStyle := IfThen(LIsActive, '#ecfeff', LFxCol);
+    ACtx.lineWidth := IfThen(LIsActive, 2.2, 1.5);
+    ACtx.beginPath;
+    ACtx.moveTo(P01.X, P01.Y);
+    ACtx.lineTo(P11.X, P11.Y);
+    ACtx.stroke();
+
+    // 4. Compact FX label tucked onto the ribbon when zoomed in comfortably
+    LEdgePx := Hypot(P11.X - P01.X, P11.Y - P01.Y);
+    if LEdgePx >= 58.0 then
+    begin
+      LFxShort := StringReplace(LBar.FxSpace, 'fx_', '', []);
+      LMidX := (P00.X + P10.X + P11.X + P01.X) * 0.25;
+      LMidY := (P00.Y + P10.Y + P11.Y + P01.Y) * 0.25;
+      ACtx.font := 'bold 8.5px ui-monospace, Consolas, monospace';
+      ACtx.textAlign := 'center';
+      ACtx.textBaseline := 'middle';
+      ACtx.globalAlpha := IfThen(LIsActive, 0.94, 0.76);
+      ACtx.fillStyle := 'rgba(2, 6, 23, 0.82)';
+      ACtx.fillText(LFxShort, LMidX + 0.8, LMidY + 0.8);
+      ACtx.fillStyle := IfThen(LIsActive, '#ecfeff', LFxCol);
+      ACtx.fillText(LFxShort, LMidX, LMidY);
+    end;
+  end;
+  ACtx.restore;
 end;
 
 procedure TStudioVoxelLattice3D.DrawGraph2PacingCues(const ACtx: TJSCanvasRenderingContext2D;
@@ -1477,7 +1656,8 @@ begin
         LItem.Sel.Subtitle := StringReplace(LBar.Arc, 'arc_', '', []) + ' · ' +
           StringReplace(LBar.Feel, 'feel_', '', []);
         LItem.Sel.Detail := 'Texture: ' + StringReplace(LBar.Texture, 'tex_', '', []) +
-          ' · Dyn ' + IntToStr(LBar.DynPct) + '%';
+          ' · Dyn ' + IntToStr(LBar.DynPct) + '%' +
+          FormatBarFxDetail(LBar.FxSpace, LBar.BloomPct, LBar.EchoPct, LBar.ChorusPct, LBar.HallPct);
         if (I * 8 >= 0) and (I * 8 <= High(FCells)) then
           LItem.Sel.TimeSec := FCells[I * 8].StartSec
         else
@@ -1489,6 +1669,8 @@ begin
       SortByDepth(LBarQueue, K);
       for I := 0 to K - 1 do
         DrawPrism(LCtx, LBarQueue[I], LOriginX, LOriginY, LBaseScale, LFaces, True);
+      // Pass 3 (fx_space) glowing front-edge FX atmosphere ribbons on Stratum 0 slabs
+      DrawGraph2FxRibbons(LCtx, LOriginX, LOriginY, LBaseScale, LMinBar, LMaxBar, LActiveBar);
       // 3D BPM Pacing Wave Rail, Section-Shift Beacons/Chevrons & Un-truncated Pacing Tags
       DrawGraph2PacingCues(LCtx, LOriginX, LOriginY, LBaseScale, LMinBar, LMaxBar, LActiveBar);
     end
@@ -2068,12 +2250,16 @@ begin
     Result.FeelLabel := 'fixed (no G2)';
     Result.FeelColor := '#64748b';
     Result.ArcLabel := 'fixed';
+    Result.FxLabel := '';
+    Result.FxColor := '';
   end
   else
   begin
     Result.FeelLabel := 'steady';
     Result.FeelColor := FeelAccentColor('feel_steady');
     Result.ArcLabel := 'pulse';
+    Result.FxLabel := '';
+    Result.FxColor := '';
     if Length(FBars) > 0 then
     begin
       LClampedBar := Max(0, Min(High(FBars), LBarIdx));
@@ -2081,6 +2267,11 @@ begin
       Result.FeelLabel := StringReplace(FBars[LClampedBar].Feel, 'feel_', '', []);
       Result.FeelColor := FeelAccentColor(FBars[LClampedBar].Feel);
       Result.ArcLabel := StringReplace(FBars[LClampedBar].Arc, 'arc_', '', []);
+      if FBars[LClampedBar].FxSpace <> '' then
+      begin
+        Result.FxLabel := StringReplace(FBars[LClampedBar].FxSpace, 'fx_', '', []);
+        Result.FxColor := FxAccentColor(FBars[LClampedBar].FxSpace);
+      end;
     end;
   end;
   Result.TimeSec := FPlayTimeSec;

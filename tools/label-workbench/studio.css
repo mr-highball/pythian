@@ -1915,6 +1915,22 @@ a.btn { text-decoration: none; }
   border-color: rgba(167, 139, 250, 0.35);
   color: #ddd6fe;
 }
+.xray-prod-flow {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--cyan);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 8px 0 10px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.xray-prod-fx-flow {
+  border-color: rgba(34, 211, 238, 0.38);
+  color: #a5f3fc;
+}
 .xray-pin-chips-row {
   display: flex;
   flex-wrap: wrap;
@@ -1959,6 +1975,51 @@ a.btn { text-decoration: none; }
   border-color: var(--cyan);
   background: rgba(34, 211, 238, 0.22);
   color: var(--cyan);
+}
+.xray-fx-chip {
+  border-color: rgba(148, 163, 184, 0.44);
+  color: #cbd5e1;
+}
+.xray-fx-chip.fx-key-bloom {
+  border-color: rgba(34, 211, 238, 0.58);
+  background: rgba(34, 211, 238, 0.11);
+  color: #a5f3fc;
+}
+.xray-fx-chip.fx-dub-echo {
+  border-color: rgba(251, 191, 36, 0.58);
+  background: rgba(245, 158, 11, 0.11);
+  color: #fde68a;
+}
+.xray-fx-chip.fx-wide-chorus {
+  border-color: rgba(192, 132, 252, 0.58);
+  background: rgba(168, 85, 247, 0.12);
+  color: #e9d5ff;
+}
+.xray-fx-chip.fx-cavern-wash {
+  border-color: rgba(99, 102, 241, 0.60);
+  background: linear-gradient(90deg, rgba(99, 102, 241, 0.16), rgba(45, 212, 191, 0.16));
+  color: #99f6e4;
+}
+.xray-fx-chip.fx-gated-hall {
+  border-color: rgba(251, 113, 133, 0.58);
+  background: rgba(244, 63, 94, 0.12);
+  color: #fecdd3;
+}
+.xray-fx-chip.fx-warm-room {
+  border-color: rgba(234, 197, 112, 0.54);
+  background: rgba(234, 197, 112, 0.10);
+  color: #fef08a;
+}
+.xray-fx-chip.fx-dry-intimate {
+  border-color: rgba(148, 163, 184, 0.46);
+  background: rgba(100, 116, 139, 0.12);
+  color: #cbd5e1;
+}
+.xray-fx-chip.is-pinned {
+  border-color: var(--cyan);
+  background: rgba(34, 211, 238, 0.24);
+  color: #ecfeff;
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.28);
 }
 .learner-badge {
   display: inline-flex;
@@ -2028,6 +2089,51 @@ a.btn { text-decoration: none; }
 .xray-phrase-card.role-learned-motif { border-color: rgba(45, 212, 191, 0.78); background: rgba(45, 212, 191, 0.11); }
 .xray-phrase-card.role-learned-var { border-color: rgba(56, 189, 248, 0.78); background: rgba(56, 189, 248, 0.11); }
 .xray-phrase-card.role-native-follow { border-color: rgba(163, 230, 53, 0.65); background: rgba(163, 230, 53, 0.08); }
+.xray-fx-telemetry {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(34, 211, 238, 0.24);
+  background: rgba(15, 23, 42, 0.52);
+}
+.xray-fx-tel-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--cyan);
+  margin-right: 2px;
+}
+.xray-fx-tel-pill {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hi);
+  background: rgba(15, 23, 42, 0.72);
+  color: var(--text);
+}
+.xray-fx-tel-pill.is-bloom {
+  border-color: rgba(34, 211, 238, 0.55);
+  color: #a5f3fc;
+}
+.xray-fx-tel-pill.is-echo {
+  border-color: rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+.xray-fx-tel-pill.is-width {
+  border-color: rgba(99, 102, 241, 0.55);
+  color: #c7d2fe;
+}
+.xray-fx-tel-pill.is-mod {
+  border-color: rgba(192, 132, 252, 0.55);
+  color: #e9d5ff;
+}
 .xray-family-scores {
   display: flex;
   flex-wrap: wrap;
