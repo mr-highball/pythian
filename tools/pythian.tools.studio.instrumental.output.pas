@@ -359,6 +359,8 @@ end;
 procedure TStudioInstrumentalOutput.ConfigureDynamicMix(const APlan: TProductionPlan;
   const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
   const ABarStartFrames: array of Int64);
+var
+  LPulse: Double;
 begin
   FDynamicEnabled := APlan.Enabled and APlan.Solved and
     (Length(APlan.Bars) > 0) and (AFramesPerBar > 0) and (FSampleRate >= 8000);
@@ -409,10 +411,12 @@ begin
     end
     else
     begin
-      { Electronic / Synth & Ambient / Wash: preserve lush macro-arc filter
-        sweeps and rhythmic kick sidechain pumping without crushing upper air. }
-      FSidechainBassDepth := 0.16 + 0.16 * AProfile.SubWeight01;
-      FSidechainPadDepth := 0.16 + 0.22 * Max(AProfile.SpaceTail01, AProfile.SubWeight01);
+      { Electronic / Synth & Ambient / Wash: scale kick sidechain depth smoothly
+        by measured rhythmic driving pulse so mellow low-drive grooves stay open
+        while driving synthwave/EDM preserves rhythmic ducking. }
+      LPulse := Max(0.0, Min(1.0, Max(AProfile.SubBeatDrive01, AProfile.BassPulse01)));
+      FSidechainBassDepth := 0.08 + 0.18 * LPulse + 0.06 * AProfile.SubWeight01 * LPulse;
+      FSidechainPadDepth := 0.05 + 0.23 * LPulse;
       FBasePadCutoffHz := 4200.0 + AProfile.Brightness01 * 4800.0;
       FBaseLeadCutoffHz := 5600.0 + AProfile.Brightness01 * 5600.0;
     end;

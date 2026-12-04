@@ -347,33 +347,54 @@ begin
     Controls[0].Curve.Points[1].Value := 1450;
     Controls[0].Curve.Points[1].Transition := atHold;
   end;
-  // 13: Lo-Fi Keys (3-voice PolyBLAMP triangle unison + warm SVF LP + subtle tape pitch drift)
+  // 13: Lo-Fi Keys (2-zone warm electric tape-keys: PolyBLAMP triangle unison body + PM bell tine attack)
   Result[13] := NewRecipe('lofi-keys', 'Lo-fi tape keys');
+  SetLength(Result[13].Zones, 2);
+  Result[13].Zones[0] := DefaultInstrumentZoneRecipe;
   with Result[13].Zones[0] do
   begin
     Source.Kind := iskUnison;
     Source.Unison.Shape := wsTriangle;
     Source.Unison.Voices := 3;
-    Source.Unison.DetuneCents := 14;
-    Source.Unison.StereoSpread := 0.65;
-    Voice.Gain := 0.32;
+    Source.Unison.DetuneCents := 8.5;
+    Source.Unison.StereoSpread := 0.58;
+    Voice.Gain := 0.34;
     Voice.FilterModel := vfmSvf;
     Voice.SvfKind := svfLowPass;
-    Voice.CutoffHz := 2400;
-    Voice.BiquadQ := 0.90;
+    Voice.CutoffHz := 2100;
+    Voice.BiquadQ := 0.82;
     Voice.VelocityCutoffAmount := 0.55;
     Voice.KeyTrackAmount := 0.45;
-    Voice.Envelope.AttackSeconds := 0.012;
-    Voice.Envelope.DecaySeconds := 0.36;
-    Voice.Envelope.SustainLevel := 0.46;
-    Voice.Envelope.ReleaseSeconds := 0.30;
+    Voice.Envelope.AttackSeconds := 0.008;
+    Voice.Envelope.DecaySeconds := 0.65;
+    Voice.Envelope.SustainLevel := 0.44;
+    Voice.Envelope.ReleaseSeconds := 0.36;
     SetLength(Controls, 1);
     Controls[0].Target := ictPitchCents;
     Controls[0].Curve := DefaultInstrumentCurve;
     Controls[0].Curve.Kind := ickLfo;
-    Controls[0].Curve.LfoHz := 1.6;
-    Controls[0].Curve.Scale := 14;
+    Controls[0].Curve.LfoHz := 0.85;
+    Controls[0].Curve.Scale := 6.5;
     Controls[0].Curve.Offset := 0;
+  end;
+  Result[13].Zones[1] := DefaultInstrumentZoneRecipe;
+  with Result[13].Zones[1] do
+  begin
+    { Tactile Rhodes/felt bell tine transient layer }
+    Source.Kind := iskPm;
+    Source.ModulatorRatio := 2.0;
+    Source.ModulationDepth := 0.85;
+    Voice.Gain := 0.13;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 2800;
+    Voice.BiquadQ := 0.78;
+    Voice.VelocityCutoffAmount := 0.60;
+    Voice.KeyTrackAmount := 0.45;
+    Voice.Envelope.AttackSeconds := 0.003;
+    Voice.Envelope.DecaySeconds := 0.14;
+    Voice.Envelope.SustainLevel := 0.0;
+    Voice.Envelope.ReleaseSeconds := 0.08;
   end;
   // 14: Picked Rock Bass (Allpass Karplus string + crisp pick attack + punchy low-mid body)
   Result[14] := NewRecipe('picked-rock-bass', 'Picked rock bass');

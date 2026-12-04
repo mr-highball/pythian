@@ -934,34 +934,59 @@ begin
   else if LKind = 'lofi' then
   begin
     LMix.TailSeconds := 2.0;
-    LMix.Parts[1].Pan := -0.10;
+    LMix.Parts[1].Pan := -0.08;
     LMix.Parts[2].Pan := 0.14;
-    AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [6.0]);
-    AddFx(LMix.Parts[0].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(1100), 0.707]);
-    AddFx(LMix.Parts[0].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [4.8, Min(18000.0, SafeHz(1500)), 0.32]);
-    AddFx(LMix.Parts[1].Effects, ceGain, ['gain_db'], [8.5]);
-    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [140, 0.707]);
-    AddFx(LMix.Parts[1].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(4400), 0.707]);
-    AddFx(LMix.Parts[1].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'], [0.32, 2.4, 0.30]);
+    if LNames[0] = 'sub-bass' then
+    begin
+      AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [1.2]);
+      AddFx(LMix.Parts[0].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [78, 0.7]);
+      AddFx(LMix.Parts[0].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(1100), 0.76]);
+      AddFx(LMix.Parts[0].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+        [3.2, Max(300.0, Min(18000.0, SafeHz(800))), 0.20]);
+    end
+    else
+    begin
+      AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [5.5]);
+      AddFx(LMix.Parts[0].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(1100), 0.707]);
+      AddFx(LMix.Parts[0].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+        [4.8, Min(18000.0, SafeHz(1500)), 0.32]);
+    end;
+    AddFx(LMix.Parts[1].Effects, ceGain, ['gain_db'], [10.5]);
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [110, 0.707]);
+    AddFx(LMix.Parts[1].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [380, 0.85, 2.0]);
+    AddFx(LMix.Parts[1].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(4200), 0.707]);
+    AddFx(LMix.Parts[1].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'], [0.30, 2.2, 0.22]);
     AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [1.8, 0.54, 0.72, 0.94, 0.30]);
-    AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [9.5]);
-    AddFx(LMix.Parts[2].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(5200), 0.707]);
+      [1.45, 0.52, 0.76, 0.92, 0.20]);
+    AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [7.8]);
+    AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [220, 0.707]);
+    AddFx(LMix.Parts[2].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(4600), 0.707]);
     AddFx(LMix.Parts[2].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
-      [360, 2.5, 0.35, 0.28, 0.24]);
+      [360, 2.0, 0.35, 0.24, 0.18]);
     AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [1.9, 0.50, 0.70, 0.94, 0.28]);
-    AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [75, 1.8]);
-    AddFx(LMix.Parts[3].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(2200), 0.707]);
-    AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'], [4.5]);
-    AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(6800), 0.707]);
+      [1.55, 0.50, 0.74, 0.92, 0.22]);
+    AddFx(LMix.Parts[3].Effects, ceGain, ['gain_db'], [3.8]);
+    AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [66, 1.2]);
+    AddFx(LMix.Parts[3].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [1800, 1.1, 1.6]);
+    AddFx(LMix.Parts[3].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(2800), 0.707]);
+    AddFx(LMix.Parts[3].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+      [3.4, Min(18000.0, SafeHz(2600)), 0.24]);
+    AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'], [7.6]);
+    AddFx(LMix.Parts[4].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [220, 1.2, 2.0]);
+    AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(6200), 0.707]);
+    AddFx(LMix.Parts[4].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+      [5.0, Min(18000.0, SafeHz(5800)), 0.30]);
     AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [0.95, 0.54, 0.68, 0.88, 0.24]);
-    AddFx(LMix.Parts[5].Effects, ceGain, ['gain_db'], [9.5]);
-    AddFx(LMix.Parts[5].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(9600), 0.707]);
-    AddFx(LMix.MasterEffects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [3.2, Min(18000.0, SafeHz(8400)), 0.22]);
+      [1.05, 0.50, 0.78, 0.90, 0.22]);
+    AddFx(LMix.Parts[5].Effects, ceGain, ['gain_db'], [8.8]);
+    AddFx(LMix.Parts[5].Effects, ceHighPass, ['frequency_hz', 'q'], [1100, 0.707]);
+    AddFx(LMix.Parts[5].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(7200), 0.707]);
+    AddFx(LMix.Parts[5].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [0.75, 0.46, 0.68, 0.90, 0.16]);
+    AddFx(LMix.MasterEffects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+      [2.4, Min(18000.0, SafeHz(8400)), 0.16]);
     AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
-      [-15.5, 2.4, 22, 160, 7.4]);
+      [-14.3, 1.85, 26, 185, 3.0]);
   end
   else if LKind = 'stoner' then
   begin
@@ -1517,16 +1542,21 @@ var
   LRecipes: array[0..2] of TInstrumentRecipe;
   LMix: TStemMixRecipe;
   LIsRockBand, LIsSpaciousBlues, LIsGuitarRhythm, LIsGuitarLead, LIsCleanGuitarRhythm, LIsCleanGuitarLead, LFound: Boolean;
-  LIsPiano0, LIsPiano1, LIsPiano2, LIsAcoustic0, LIsAcoustic1, LIsAcoustic2, LIsAcousticEnsemble: Boolean;
+  LIsPiano0, LIsPiano1, LIsPiano2, LIsAcoustic0, LIsAcoustic1, LIsAcoustic2, LIsAcousticEnsemble, LIsKeysHarmony: Boolean;
   I, J, Z: Integer;
   LInstArr: TJSONArray;
   LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP, LGFuzz, LCym, LDyn: Double;
-  LBeatMs, LDelayMs, LNyquistSafe: Double;
+  LBeatMs, LDelayMs, LNyquistSafe, LIntensity, LSmoothInt, LLeadPresence: Double;
   LPadRevDecay, LPadRevMix, LSnareRevDecay, LSnareRevMix: Double;
+
+  function Clamp01(const V: Double): Double;
+  begin
+    Result := Max(0.0, Min(1.0, V));
+  end;
 
   function Lerp(const AMin, AMax, T: Double): Double;
   begin
-    Result := AMin + (AMax - AMin) * Max(0.0, Min(1.0, T));
+    Result := AMin + (AMax - AMin) * Clamp01(T);
   end;
 
   function SafeHz(const AHz: Double): Double;
@@ -1594,6 +1624,7 @@ begin
   LIsAcoustic2 := LIsPiano2 or (LNames[2] = 'bowed-strings') or (LNames[2] = 'warm-brass');
   LIsAcousticEnsemble := (AProfile.TimbreFamily in [atfAcousticPiano, atfChamberStrings]) or
     (LIsAcoustic0 and LIsAcoustic1);
+  LIsKeysHarmony := (LNames[1] = 'lofi-keys') or (LNames[1] = 'electric-piano') or (LNames[1] = 'additive-keys');
 
   LIsGuitarRhythm := (LNames[1] = 'crunch-guitar') or (LNames[1] = 'fuzz-guitar');
   LIsGuitarLead := (LNames[2] = 'fuzz-guitar') or (LNames[2] = 'crunch-guitar');
@@ -1737,6 +1768,28 @@ begin
         end;
       end;
     end
+    else if LIsKeysHarmony then
+    begin
+      { Electric/tape keys: preserve crisp percussive keystroke attack while
+        tracking source brightness & room tail across all zones (body + tine). }
+      LRecipes[1].Zones[0].Voice.CutoffHz := SafeHz(Lerp(1800.0, 4400.0, LB));
+      LRecipes[1].Zones[0].Voice.Envelope.AttackSeconds := Lerp(0.008, 0.014, AProfile.AttackSoftness01);
+      LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.26, 0.48, LSpace);
+      if (LRecipes[1].Id = 'lofi-keys') and (LRecipes[1].Zones[0].Source.Kind = iskUnison) then
+      begin
+        LRecipes[1].Zones[0].Source.Unison.DetuneCents := Lerp(7.5, 10.5, LSpace);
+        LRecipes[1].Zones[0].Source.Unison.StereoSpread := Lerp(0.48, 0.68, LWidth);
+      end;
+      for Z := 1 to High(LRecipes[1].Zones) do
+      begin
+        LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2400.0, 5200.0, LB));
+        if LRecipes[1].Id = 'lofi-keys' then
+        begin
+          LRecipes[1].Zones[Z].Voice.Envelope.AttackSeconds := 0.003;
+          LRecipes[1].Zones[Z].Voice.Envelope.ReleaseSeconds := Lerp(0.06, 0.12, LSpace);
+        end;
+      end;
+    end
     else
     begin
       LRecipes[1].Zones[0].Voice.CutoffHz := SafeHz(Lerp(1800.0, 4800.0, 0.70 * LB + 0.30 * LDrive));
@@ -1849,25 +1902,34 @@ begin
         LRecipes[2].Zones[0].Source.Unison.StereoSpread := Lerp(0.42, 0.72, LWidth);
         LRecipes[2].Zones[0].Voice.FilterModel := vfmSvf;
         LRecipes[2].Zones[0].Voice.SvfKind := svfLowPass;
-        LRecipes[2].Zones[0].Voice.BiquadQ := Lerp(1.05, 1.80, 0.5 * LB + 0.5 * LGrit);
+        LRecipes[2].Zones[0].Voice.BiquadQ := Lerp(0.95, 1.80, 0.5 * LB + 0.5 * LGrit);
         LRecipes[2].Zones[0].Voice.Gain := 0.36;
         SetLength(LRecipes[2].Zones[0].Controls, 2);
         LRecipes[2].Zones[0].Controls[0].Target := ictPitchCents;
         LRecipes[2].Zones[0].Controls[0].Curve := DefaultInstrumentCurve;
         LRecipes[2].Zones[0].Controls[0].Curve.Kind := ickLfo;
-        LRecipes[2].Zones[0].Controls[0].Curve.LfoHz := Lerp(4.6, 5.4, LB);
-        LRecipes[2].Zones[0].Controls[0].Curve.Scale := Lerp(9.0, 14.5, LSpace);
+        LRecipes[2].Zones[0].Controls[0].Curve.LfoHz := Lerp(4.4, 5.4, LB);
         LRecipes[2].Zones[0].Controls[0].Curve.Offset := 0.0;
         LRecipes[2].Zones[0].Controls[1].Target := ictCutoffHz;
         LRecipes[2].Zones[0].Controls[1].Curve := DefaultInstrumentCurve;
         LRecipes[2].Zones[0].Controls[1].Curve.Kind := ickPoints;
         SetLength(LRecipes[2].Zones[0].Controls[1].Curve.Points, 2);
         LRecipes[2].Zones[0].Controls[1].Curve.Points[0].Seconds := 0.0;
-        LRecipes[2].Zones[0].Controls[1].Curve.Points[0].Value := SafeHz(Lerp(3600.0, 7600.0, Max(LB, 0.35)));
         LRecipes[2].Zones[0].Controls[1].Curve.Points[0].Transition := atExponential;
         LRecipes[2].Zones[0].Controls[1].Curve.Points[1].Seconds := 0.28;
-        LRecipes[2].Zones[0].Controls[1].Curve.Points[1].Value := SafeHz(Lerp(2200.0, 5200.0, LB));
         LRecipes[2].Zones[0].Controls[1].Curve.Points[1].Transition := atHold;
+        if (LB < 0.25) and (LDrive < 0.30) then
+        begin
+          LRecipes[2].Zones[0].Controls[0].Curve.Scale := Lerp(6.0, 9.5, 0.5 * LSpace + 0.5 * Max(LB * 4.0, LGrit));
+          LRecipes[2].Zones[0].Controls[1].Curve.Points[0].Value := SafeHz(Lerp(1800.0, 3200.0, LB));
+          LRecipes[2].Zones[0].Controls[1].Curve.Points[1].Value := SafeHz(Lerp(1200.0, 2200.0, LB));
+        end
+        else
+        begin
+          LRecipes[2].Zones[0].Controls[0].Curve.Scale := Lerp(9.0, 14.5, 0.6 * LSpace + 0.4 * Max(LB, LGrit));
+          LRecipes[2].Zones[0].Controls[1].Curve.Points[0].Value := SafeHz(Lerp(3600.0, 7600.0, Max(LB, 0.35 * Max(LDrive, LGrit))));
+          LRecipes[2].Zones[0].Controls[1].Curve.Points[1].Value := SafeHz(Lerp(2200.0, 5200.0, LB));
+        end;
       end;
       if LDrive >= 0.40 then
       begin
@@ -1876,6 +1938,14 @@ begin
         LRecipes[2].Zones[0].Voice.Envelope.DecaySeconds := 0.16;
         LRecipes[2].Zones[0].Voice.Envelope.SustainLevel := 0.48;
         LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := 0.18;
+      end
+      else if (LRecipes[2].Id = 'soft-lead') and (LB < 0.25) and (LDrive < 0.30) then
+      begin
+        LRecipes[2].Zones[0].Voice.CutoffHz := SafeHz(Lerp(1600.0, 2800.0, LB));
+        LRecipes[2].Zones[0].Voice.Envelope.AttackSeconds := Lerp(0.018, 0.032, LSpace);
+        LRecipes[2].Zones[0].Voice.Envelope.DecaySeconds := 0.30;
+        LRecipes[2].Zones[0].Voice.Envelope.SustainLevel := 0.60;
+        LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.22, 0.42, LSpace);
       end
       else
       begin
@@ -1938,11 +2008,26 @@ begin
        Min(7500.0, SafeHz(Lerp(2600.0, 3800.0, LB))),
        Lerp(0.42, 0.64, LB)]);
   end
+  else if LNames[0] = 'sub-bass' then
+  begin
+    { Pure sine sub-bass carries ~7 dB higher RMS per peak than saw/plucked bass;
+      calibrate gain staging and add warm low-mid harmonic translation so sub
+      stays rich on small speakers without hogging <250 Hz energy. }
+    AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [Lerp(0.5, 2.0, LSub)]);
+    AddFx(LMix.Parts[0].Effects, ceLowShelf, ['frequency_hz', 'gain_db'],
+      [78.0, Lerp(0.0, 1.4, LSub)]);
+    AddFx(LMix.Parts[0].Effects, ceLowPass, ['frequency_hz', 'q'],
+      [SafeHz(Lerp(900.0, 1800.0, 0.55 * LB + 0.45 * LGrit)), 0.76]);
+    AddFx(LMix.Parts[0].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+      [Lerp(2.6, 4.5, Max(LGrit, 0.25)),
+       Max(300.0, Min(18000.0, SafeHz(Lerp(680.0, 1200.0, LB)))),
+       0.20]);
+  end
   else
   begin
-    AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [6.5]);
+    AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [6.0]);
     AddFx(LMix.Parts[0].Effects, ceLowShelf, ['frequency_hz', 'gain_db'],
-      [82.0, Lerp(1.0, 3.6, LSub)]);
+      [82.0, Lerp(0.8, 3.0, LSub)]);
     AddFx(LMix.Parts[0].Effects, ceLowPass, ['frequency_hz', 'q'],
       [SafeHz(Lerp(1400.0, 3200.0, 0.55 * LB + 0.45 * LGrit)), 0.76]);
     if LGrit >= 0.32 then
@@ -2026,6 +2111,28 @@ begin
     AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
       [Lerp(0.85, 1.85, LSpace), 0.46, 0.70, Lerp(0.84, 0.96, LWidth), Lerp(0.16, 0.28, LSpace)]);
   end
+  else if LIsKeysHarmony then
+  begin
+    { Electric/tape keys harmony: seat warm chords upfront, protect 150-400 Hz
+      body warmth, track Brightness01 smoothly without artificially brightening
+      dark sources, and keep stereo width/room clear rather than washed out. }
+    LMix.Parts[1].Pan := -0.08;
+    AddFx(LMix.Parts[1].Effects, ceGain, ['gain_db'], [10.5]);
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'],
+      [Lerp(95.0, 130.0, LSub), 0.707]);
+    AddFx(LMix.Parts[1].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
+      [380.0, 0.85, Lerp(2.4, 0.0, LB)]);
+    AddFx(LMix.Parts[1].Effects, ceLowPass, ['frequency_hz', 'q'],
+      [SafeHz(Lerp(3400.0, 11000.0, Max(LB, 0.25 * LDrive))), 0.707]);
+    AddFx(LMix.Parts[1].Effects, ceHighShelf, ['frequency_hz', 'gain_db'],
+      [SafeHz(2400.0), Lerp(-1.2, 3.4, LB)]);
+    AddFx(LMix.Parts[1].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'],
+      [Lerp(0.24, 0.42, LSpace), Lerp(1.6, 3.0, LWidth), Lerp(0.14, 0.30, 0.5 * LWidth + 0.5 * LSpace)]);
+    LPadRevDecay := Lerp(0.95, 2.10, LSpace);
+    LPadRevMix := Lerp(0.14, 0.28, LSpace);
+    AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+      [LPadRevDecay, Lerp(0.58, 0.30, LB), 0.76, Lerp(0.86, 0.98, LWidth), LPadRevMix]);
+  end
   else
   begin
     LMix.Parts[1].Pan := -0.10;
@@ -2040,7 +2147,7 @@ begin
       AddFx(LMix.Parts[1].Effects, ceLowPass, ['frequency_hz', 'q'],
         [SafeHz(Lerp(4600.0, 11500.0, Max(LB, 0.35 * LDrive))), 0.707]);
       AddFx(LMix.Parts[1].Effects, ceHighShelf, ['frequency_hz', 'gain_db'],
-        [SafeHz(2200.0), Lerp(2.6, 4.4, LB)]);
+        [SafeHz(2200.0), Lerp(0.0, 4.2, LB)]);
     end;
     AddFx(LMix.Parts[1].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'],
       [Lerp(0.28, 0.50, LSpace), Lerp(2.2, 4.4, LWidth), Lerp(0.26, 0.48, 0.5 * LWidth + 0.5 * LSpace)]);
@@ -2126,20 +2233,21 @@ begin
   else
   begin
     LMix.Parts[2].Pan := 0.16;
-    AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [11.5]);
+    LLeadPresence := Clamp01(0.55 * LB + 0.45 * Max(LDrive, LGrit));
+    AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [Lerp(7.0, 10.8, LLeadPresence)]);
     AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [220.0, 0.707]);
     AddFx(LMix.Parts[2].Effects, ceHighShelf, ['frequency_hz', 'gain_db'],
-      [SafeHz(3000.0), Lerp(2.2, 4.0, LB)]);
+      [SafeHz(3000.0), Lerp(-0.6, 3.6, LB)]);
     if LGrit >= 0.46 then
       AddFx(LMix.Parts[2].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
         [Lerp(7.0, 14.0, LGrit), Min(18000.0, SafeHz(Lerp(4200.0, 7200.0, LB))), Lerp(0.36, 0.68, LGrit)]);
     AddFx(LMix.Parts[2].Effects, ceDelay, ['delay_ms', 'depth_ms', 'rate_hz', 'feedback', 'mix'],
       [LDelayMs, Lerp(1.4, 2.8, LSpace), 0.42,
-       Lerp(0.22, 0.40, Max(LSpace, LDrive * 0.85)),
-       Lerp(0.20, 0.34, Max(LSpace, LDrive * 0.90))]);
+       Lerp(0.18, 0.38, Max(LSpace * 0.7, LDrive * 0.85)),
+       Lerp(0.14, 0.32, Max(LSpace * 0.7, LDrive))]);
     AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [Lerp(1.1, 2.9, LSpace), Lerp(0.46, 0.26, LB), 0.76, Lerp(0.88, 1.0, LWidth),
-       Lerp(0.20, 0.38, LSpace)]);
+      [Lerp(1.0, 2.7, LSpace), Lerp(0.48, 0.26, LB), 0.76, Lerp(0.88, 1.0, LWidth),
+       Lerp(0.16, 0.34, LSpace)]);
   end;
 
   { Part 3: Kick Bus }
@@ -2151,10 +2259,14 @@ begin
   end
   else
   begin
+    AddFx(LMix.Parts[3].Effects, ceGain, ['gain_db'],
+      [Lerp(3.2, 4.8, LPunch)]);
     AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'],
-      [68.0, Lerp(0.8, 2.2, LSub)]);
+      [66.0, Lerp(0.6, 2.0, LSub)]);
+    AddFx(LMix.Parts[3].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
+      [1800.0, 1.1, Lerp(1.0, 2.4, LPunch)]);
     AddFx(LMix.Parts[3].Effects, ceLowPass, ['frequency_hz', 'q'],
-      [SafeHz(Lerp(2400.0, 4200.0, LB)), 0.707]);
+      [SafeHz(Lerp(2600.0, 4600.0, LB)), 0.707]);
     AddFx(LMix.Parts[3].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
       [Lerp(2.8, 5.5, 0.5 * LPunch + 0.5 * LGrit), Min(18000.0, SafeHz(Lerp(2400.0, 3800.0, LB))),
        Lerp(0.20, 0.36, 0.5 * LPunch + 0.5 * LGrit)]);
@@ -2173,16 +2285,20 @@ begin
   end
   else
   begin
-    AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'], [4.5]);
+    AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'],
+      [Lerp(7.0, 8.8, LPunch)]);
+    AddFx(LMix.Parts[4].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
+      [220.0, 1.2, 2.0]);
     AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'],
-      [SafeHz(Lerp(7200.0, 13000.0, LB)), 0.707]);
+      [SafeHz(Lerp(4800.0, 12500.0, LB)), 0.707]);
     AddFx(LMix.Parts[4].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
-      [Lerp(3.8, 6.8, 0.5 * LPunch + 0.5 * LGrit), Min(18000.0, SafeHz(Lerp(5500.0, 9500.0, LB))),
-       Lerp(0.24, 0.42, 0.5 * LPunch + 0.5 * LGrit)]);
-    LSnareRevDecay := Lerp(0.75, 2.25, LSpace);
-    LSnareRevMix := Lerp(0.20, 0.46, LSpace);
+      [Lerp(4.2, 7.2, 0.5 * LPunch + 0.5 * LGrit),
+       Min(18000.0, SafeHz(Lerp(4500.0, 9500.0, LB))),
+       Lerp(0.26, 0.44, 0.5 * LPunch + 0.5 * LGrit)]);
+    LSnareRevDecay := Lerp(0.65, 1.65, LSpace);
+    LSnareRevMix := Lerp(0.16, 0.36, LSpace);
     AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [LSnareRevDecay, Lerp(0.46, 0.28, LB), 0.80, Lerp(0.84, 0.98, LWidth), LSnareRevMix]);
+      [LSnareRevDecay, Lerp(0.52, 0.28, LB), 0.78, Lerp(0.84, 0.96, LWidth), LSnareRevMix]);
   end;
 
   { Part 5: Hat / Bronze Cymbal Bus }
@@ -2196,12 +2312,13 @@ begin
   end
   else
   begin
-    AddFx(LMix.Parts[5].Effects, ceGain, ['gain_db'], [10.5]);
+    AddFx(LMix.Parts[5].Effects, ceGain, ['gain_db'],
+      [Lerp(8.5, 10.5, LB)]);
     AddFx(LMix.Parts[5].Effects, ceHighPass, ['frequency_hz', 'q'], [1100.0, 0.707]);
     AddFx(LMix.Parts[5].Effects, ceLowPass, ['frequency_hz', 'q'],
-      [SafeHz(Lerp(9600.0, 15500.0, LB)), 0.707]);
+      [SafeHz(Lerp(5800.0, 14800.0, LB)), 0.707]);
     AddFx(LMix.Parts[5].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [Lerp(0.55, 1.35, LSpace), 0.40, 0.68, 0.90, Lerp(0.14, 0.28, LSpace)]);
+      [Lerp(0.50, 1.25, LSpace), Lerp(0.50, 0.32, LB), 0.68, 0.90, Lerp(0.12, 0.24, LSpace)]);
   end;
 
   { Master Bus: gentle tonal glue + optional shared live-room glue + bus compression
@@ -2216,8 +2333,9 @@ begin
   end
   else
   begin
-    AddFx(LMix.MasterEffects, ceLowShelf, ['frequency_hz', 'gain_db'],
-      [84.0, Lerp(0.0, 1.0, LSub)]);
+    if LIsRockBand or (LNames[0] <> 'sub-bass') then
+      AddFx(LMix.MasterEffects, ceLowShelf, ['frequency_hz', 'gain_db'],
+        [84.0, Lerp(0.0, 1.0, LSub)]);
     if LIsRockBand then
     begin
       AddFx(LMix.MasterEffects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
@@ -2234,12 +2352,14 @@ begin
       if AProfile.TimbreFamily = atfCleanPlucked then
         AddFx(LMix.MasterEffects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
           [Lerp(0.56, 0.92, LSpace), 0.50, 0.74, 0.95, Lerp(0.10, 0.16, LSpace)]);
+      LIntensity := Clamp01(0.40 * LGrit + 0.35 * LDrive + 0.25 * (1.0 - LDyn));
+      LSmoothInt := LIntensity * LIntensity * (3.0 - 2.0 * LIntensity);
       AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
-        [Lerp(-16.5, -14.5, 0.5 * LPunch + 0.5 * LGrit),
-         Lerp(2.4, 2.8, 0.5 * LPunch + 0.5 * LGrit),
-         Lerp(22.0, 16.0, LPunch),
-         Lerp(165.0, 125.0, LPunch),
-         Lerp(7.8, 9.0, 0.5 * LPunch + 0.5 * LGrit)]);
+        [Lerp(-13.8, -16.2, LSmoothInt),
+         Lerp(1.60, 2.70, LSmoothInt),
+         Lerp(28.0, 15.0, LSmoothInt),
+         Lerp(200.0, 125.0, LSmoothInt),
+         Lerp(1.4, 9.2, LSmoothInt)]);
     end;
   end;
 
