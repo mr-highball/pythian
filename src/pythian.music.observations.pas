@@ -128,12 +128,14 @@ var
   LMonoSamples: TAudioSamples;
   LMonoClip, LMono8k: TAudioClip;
   I, H, B, LHiCount, LHalf, LStart8k, LSrcIdx, LBestLeadBin, LNbStart, LNbEnd, LNbCount, K: Integer;
+  LSubStart, LSubEnd, LPrevLead, LCurLead, LNextLead: Integer;
+  LIsOvertone: Boolean;
   LReal, LImag, LWin, LMag, LPrevHarmMag, LPrevBassMag: TFourierValues;
   LBinFreq, LBinSemiWeight, LBinBassScale, LBinHarmScale: array of Double;
   LBinMidi, LBinPc: array of Integer;
   LHiHarmChroma, LHiBassChroma: array of TPitchClassWeights;
   LHiHarmRms, LHiBassRms, LHiHarmFlux, LHiBassFlux: array of Double;
-  LHiLeadMidi: array of Integer;
+  LHiLeadMidi, LRawLeadMidi: array of Integer;
   LFreq, LMidiF, LFrac, LPeakFactor, LW, LParsevalScale: Double;
   LBassPow, LHarmPow, LBassSum, LHarmSum, LBassMagTot, LHarmMagTot: Double;
   LPrevBassTot, LPrevHarmTot, LBassFluxVal, LHarmFluxVal: Double;
@@ -301,24 +303,77 @@ begin
         for I := 0 to 11 do
           LHiHarmChroma[H][I] := LHiHarmChroma[H][I] / LHarmSum;
 
-      // Require clear upper melodic prominence above local spectral floor before proposing a lead peak
+      // Require clear upper melodic prominence above local spectral floor, harmonic-overtone
+      // rejection (f/2 & f/3 subharmonics), and minimum share of harmonic energy before proposing lead
       LHiLeadMidi[H] := -1;
-      if (LBestLeadBin > 0) and (LHiHarmRms[H] > AOptions.SilenceRms) then
+      if (LBestLeadBin > 0) and (LHiHarmRms[H] > AOptions.SilenceRms) and
+        (LHarmMagTot > 1E-12) and (LLeadMax >= LHarmMagTot * 0.032) then
       begin
-        LNbStart := Max(1, LBestLeadBin - 16);
-        LNbEnd := Min(LHalf - 1, LBestLeadBin + 16);
-        LNbSum := 0;
-        LNbCount := 0;
-        for K := LNbStart to LNbEnd do
-          if Abs(K - LBestLeadBin) > 2 then
+        LIsOvertone := False;
+        LSubStart := Max(1, (LBestLeadBin div 2) - 1);
+        LSubEnd := Min(LHalf - 1, ((LBestLeadBin + 1) div 2) + 1);
+        for K := LSubStart to LSubEnd do
+          if LMag[K] >= LLeadMax * 1.15 then
           begin
-            LNbSum := LNbSum + LMag[K];
-            Inc(LNbCount);
+            LIsOvertone := True;
+            Break;
           end;
-        if (LNbCount > 0) and (LBinFreq[LBestLeadBin] >= 390.0) and
-          (LLeadMax >= (LNbSum / LNbCount) * 3.7) then
-          LHiLeadMidi[H] := LBinMidi[LBestLeadBin];
+        if not LIsOvertone then
+        begin
+          LSubStart := Max(1, (LBestLeadBin div 3) - 1);
+          LSubEnd := Min(LHalf - 1, ((LBestLeadBin + 2) div 3) + 1);
+          for K := LSubStart to LSubEnd do
+            if LMag[K] >= LLeadMax * 1.15 then
+            begin
+              LIsOvertone := True;
+              Break;
+            end;
+        end;
+        if not LIsOvertone then
+        begin
+          LNbStart := Max(1, LBestLeadBin - 16);
+          LNbEnd := Min(LHalf - 1, LBestLeadBin + 16);
+          LNbSum := 0;
+          LNbCount := 0;
+          for K := LNbStart to LNbEnd do
+            if Abs(K - LBestLeadBin) > 2 then
+            begin
+              LNbSum := LNbSum + LMag[K];
+              Inc(LNbCount);
+            end;
+          if (LNbCount > 0) and (LBinFreq[LBestLeadBin] >= 390.0) and
+            (LLeadMax >= (LNbSum / LNbCount) * 3.7) then
+            LHiLeadMidi[H] := LBinMidi[LBestLeadBin];
+        end;
       end;
+    end;
+
+    // 3-hop temporal debounce filter: reject isolated 1-hop (~64 ms) pitch flickers
+    if LHiCount >= 3 then
+    begin
+      SetLength(LRawLeadMidi, LHiCount);
+      for H := 0 to LHiCount - 1 do
+        LRawLeadMidi[H] := LHiLeadMidi[H];
+      if (LRawLeadMidi[0] >= 0) and (LRawLeadMidi[1] < 0) then
+        LHiLeadMidi[0] := -1;
+      for H := 1 to LHiCount - 2 do
+      begin
+        LPrevLead := LRawLeadMidi[H - 1];
+        LCurLead := LRawLeadMidi[H];
+        LNextLead := LRawLeadMidi[H + 1];
+        if (LCurLead <> LPrevLead) and (LCurLead <> LNextLead) then
+        begin
+          if LPrevLead = LNextLead then
+            LHiLeadMidi[H] := LPrevLead
+          else if (LPrevLead >= 0) and (LNextLead >= 0) and
+            (Abs(LCurLead - LPrevLead) <= 2) and (Abs(LCurLead - LNextLead) <= 2) then
+            LHiLeadMidi[H] := LCurLead
+          else
+            LHiLeadMidi[H] := -1;
+        end;
+      end;
+      if (LRawLeadMidi[LHiCount - 1] >= 0) and (LRawLeadMidi[LHiCount - 2] < 0) then
+        LHiLeadMidi[LHiCount - 1] := -1;
     end;
 
     SetLength(AHarmonicFeatures, Length(ABaseFeatures));

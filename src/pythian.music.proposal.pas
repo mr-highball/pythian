@@ -34,7 +34,7 @@ uses pythian.audio, pythian.chord, pythian.music.pattern,
 
 const
   MusicalProposalVersion = 1;
-  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v6';
+  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v7';
 
 type
   TMusicalProposalPitchOrigin = (mppUnknown, mppSilence, mppPeriodic, mppSpectral);
@@ -540,12 +540,18 @@ var
   LCellBassChroma: array of TPitchClassWeights;
   LCellBandPeak: array of array[0..2] of Double;
   LCellBandMean: array of array[0..2] of Double;
-  LCellLeadMidi: array of Integer;
+  LCellLeadMidi, LRawCellLead: array of Integer;
   LLeadVotes: array[0..127] of Integer;
   LLeadHits, LLeadBestMidi, LLeadBestVotes, LMidiVal: Integer;
   LBandSamples: array of Double;
   LFluxSamples: array of Double;
   LBassFluxSamples: array of Double;
+  LPhaseFlux: array of Double;
+  LPhaseScore: array[0..23] of Double;
+  LPhaseOffsetFrames, LBestPhase, LActivePhaseHops, LPitchShift, LPitchRem, LPrevSpanEnd, LNewSpanStart, LNewSpanEnd: Integer;
+  LStepFrames, LMaxFeatFlux, LPhaseF, LPhaseFloor, LPhi, LHopFrame, LPhasePos, LPhaseFrac, LPhaseDist, LMeanPhaseScore, LZeroPhaseScore: Double;
+  LShiftedSpans: TPitchSpans;
+  LSpan: TPitchSpan;
   LActiveCount: Integer;
   LPrevActiveCell: Integer;
   LPrevBassBest: Integer;
@@ -656,12 +662,6 @@ begin
   LResult.RoleOrigins := ['Arranged bass from spectral pitch class',
     'Spectral harmony candidates', 'Periodic pitch or marked spectral lead candidate'];
   LPattern := nil;
-  if (AObservations.PitchFrames > 0) and
-    (Int64(AObservations.PitchFrames) * 2000000 >= Int64(MusicalPitchRate) * ATempoMicroseconds) then
-  begin
-    LPattern := QuantizePitchPattern(AObservations.ChannelPitches[AChannel], MusicalPitchRate,
-      AObservations.PitchFrames, ATempoMicroseconds);
-  end;
   LClock := TTempoMap.Create(PitchPatternPpq, MaximumPitchPatternCells * PitchPatternStepTicks,
     [MakeTempoChange(0, ATempoMicroseconds)]);
   try
@@ -672,6 +672,153 @@ begin
       Dec(LCount);
     end;
     Need(LCount > 0, 'Audio does not contain one complete musical cell');
+
+    // Sub-Beat Fractional Grid Phase Alignment: before Pass 1 cell aggregation, when LCount >= 16,
+    // search 24 fractional phase offsets phi in [0, StepFrames) so rhythmic transients land cleanly
+    // near frac = 0.08 inside each 8th-note cell rather than straddling cell boundaries.
+    LPhaseOffsetFrames := 0;
+    if ((LCount > 16) or ((LCount = 16) and (ASampleRate >= 16000))) and
+       (Length(AObservations.Features) >= 16) then
+    begin
+      LStepFrames := (ASampleRate * 0.5) * (ATempoMicroseconds / 1000000.0);
+      if LStepFrames >= 64.0 then
+      begin
+        LMaxFeatFlux := 0.0;
+        for I := 2 to High(AObservations.Features) do
+          if AObservations.Features[I].Flux > LMaxFeatFlux then
+            LMaxFeatFlux := AObservations.Features[I].Flux;
+        SetLength(LPhaseFlux, Length(AObservations.Features));
+        LPhaseFlux[0] := 0.0;
+        LPhaseFlux[1] := 0.0;
+        LActivePhaseHops := 0;
+        for I := 2 to High(AObservations.Features) do
+        begin
+          LPhaseF := 0.0;
+          if LUseSep and (ASampleRate >= 16000) and (Length(AObservations.PercussiveBands) = 3) and
+            (Length(AObservations.PercussiveBands[0].PositiveFlux) = Length(AObservations.Features)) and
+            (Length(AObservations.PercussiveBands[1].PositiveFlux) = Length(AObservations.Features)) and
+            (Length(AObservations.PercussiveBands[2].PositiveFlux) = Length(AObservations.Features)) then
+          begin
+            if LBandMax[0] > 1E-6 then
+              LPhaseF := LPhaseF + 0.40 * (AObservations.PercussiveBands[0].PositiveFlux[I] / LBandMax[0]);
+            if LBandMax[1] > 1E-6 then
+              LPhaseF := LPhaseF + 0.35 * (AObservations.PercussiveBands[1].PositiveFlux[I] / LBandMax[1]);
+            if LBandMax[2] > 1E-6 then
+              LPhaseF := LPhaseF + 0.15 * (AObservations.PercussiveBands[2].PositiveFlux[I] / LBandMax[2]);
+            if LMaxFeatFlux > 1E-6 then
+              LPhaseF := LPhaseF + 0.10 * (AObservations.Features[I].Flux / LMaxFeatFlux);
+            if (AObservations.PercussiveBands[0].PositiveFlux[I] >= 0.02) or
+               (AObservations.PercussiveBands[1].PositiveFlux[I] >= 0.02) or
+               (AObservations.PercussiveBands[2].PositiveFlux[I] >= 0.02) or
+               (AObservations.Features[I].Flux >= 0.02) then
+              Inc(LActivePhaseHops);
+          end
+          else
+          begin
+            if LBandMax[0] > 1E-6 then
+              LPhaseF := LPhaseF + 0.35 * (AObservations.Bands[0].PositiveFlux[I] / LBandMax[0]);
+            if LBandMax[1] > 1E-6 then
+              LPhaseF := LPhaseF + 0.35 * (AObservations.Bands[1].PositiveFlux[I] / LBandMax[1]);
+            if LBandMax[2] > 1E-6 then
+              LPhaseF := LPhaseF + 0.15 * (AObservations.Bands[2].PositiveFlux[I] / LBandMax[2]);
+            if LMaxFeatFlux > 1E-6 then
+              LPhaseF := LPhaseF + 0.15 * (AObservations.Features[I].Flux / LMaxFeatFlux);
+            if (AObservations.Bands[0].PositiveFlux[I] >= 0.02) or
+               (AObservations.Bands[1].PositiveFlux[I] >= 0.02) or
+               (AObservations.Bands[2].PositiveFlux[I] >= 0.02) or
+               (AObservations.Features[I].Flux >= 0.02) then
+              Inc(LActivePhaseHops);
+          end;
+          LPhaseFlux[I] := LPhaseF;
+        end;
+
+        if LActivePhaseHops >= 8 then
+        begin
+          { Subtract steady sustain/decay/reverb pedestal so only genuine onset
+            transients drive the 24-phase concentration score (O(N), zero sort). }
+          LPhaseFloor := 0.0;
+          for I := 2 to High(AObservations.Features) do
+            LPhaseFloor := LPhaseFloor + LPhaseFlux[I];
+          LPhaseFloor := (LPhaseFloor / Max(1, Length(AObservations.Features) - 2)) * 1.15;
+          for I := 2 to High(AObservations.Features) do
+            LPhaseFlux[I] := Max(0.0, LPhaseFlux[I] - LPhaseFloor);
+
+          LMeanPhaseScore := 0.0;
+          LBestPhase := 0;
+          for J := 0 to 23 do
+          begin
+            LPhi := (J * LStepFrames) / 24.0;
+            LPhaseScore[J] := 0.0;
+            for I := 2 to High(AObservations.Features) do
+            begin
+              if LPhaseFlux[I] <= 1E-9 then Continue;
+              LHopFrame := AObservations.Features[I].StartFrame + AObservations.AnalysisOptions.HopFrames * 0.5;
+              LPhasePos := (LHopFrame - LPhi) / LStepFrames;
+              LPhaseFrac := LPhasePos - Floor(LPhasePos);
+              LPhaseDist := Abs(LPhaseFrac - 0.08);
+              if LPhaseDist > 0.5 then LPhaseDist := 1.0 - LPhaseDist;
+              LPhaseScore[J] := LPhaseScore[J] + LPhaseFlux[I] * (0.5 * (1.0 + Cos(2.0 * Pi * LPhaseDist)));
+            end;
+            LMeanPhaseScore := LMeanPhaseScore + LPhaseScore[J];
+            if LPhaseScore[J] > LPhaseScore[LBestPhase] then
+              LBestPhase := J;
+          end;
+          LMeanPhaseScore := LMeanPhaseScore / 24.0;
+          LZeroPhaseScore := LPhaseScore[0];
+          if (LMeanPhaseScore > 1E-9) and
+             (LPhaseScore[LBestPhase] > LMeanPhaseScore * 1.18) and
+             (LBestPhase > 0) and
+             ((LCount > 16) or (LPhaseScore[LBestPhase] > LZeroPhaseScore * 1.16)) then
+          begin
+            LPhaseOffsetFrames := Round((LBestPhase * LStepFrames) / 24.0);
+            if LPhaseOffsetFrames >= Trunc(LStepFrames) then
+              LPhaseOffsetFrames := Max(0, Trunc(LStepFrames) - 1);
+            while (LCount > 1) and
+              (LClock.FrameAtTick(LCount * PitchPatternStepTicks, ASampleRate, frCeiling) + LPhaseOffsetFrames > ASourceFrames) do
+              Dec(LCount);
+          end;
+        end;
+      end;
+    end;
+
+    if (AObservations.PitchFrames > 0) then
+    begin
+      if LPhaseOffsetFrames = 0 then
+      begin
+        if Int64(AObservations.PitchFrames) * 2000000 >= Int64(MusicalPitchRate) * ATempoMicroseconds then
+          LPattern := QuantizePitchPattern(AObservations.ChannelPitches[AChannel], MusicalPitchRate,
+            AObservations.PitchFrames, ATempoMicroseconds);
+      end
+      else
+      begin
+        LPitchShift := Round(LPhaseOffsetFrames * (MusicalPitchRate / Double(ASampleRate)));
+        LPitchRem := AObservations.PitchFrames - LPitchShift;
+        if (LPitchRem > 0) and
+          (Int64(LPitchRem) * 2000000 >= Int64(MusicalPitchRate) * ATempoMicroseconds) then
+        begin
+          LShiftedSpans := nil;
+          LPrevSpanEnd := 0;
+          for I := 0 to High(AObservations.ChannelPitches[AChannel]) do
+          begin
+            LSpan := AObservations.ChannelPitches[AChannel][I];
+            LNewSpanStart := Max(LPrevSpanEnd, Max(0, LSpan.StartFrame - LPitchShift));
+            LNewSpanEnd := Min(LPitchRem, LSpan.EndFrame - LPitchShift);
+            if LNewSpanEnd > LNewSpanStart then
+            begin
+              J := Length(LShiftedSpans);
+              SetLength(LShiftedSpans, J + 1);
+              LShiftedSpans[J] := LSpan;
+              LShiftedSpans[J].StartFrame := LNewSpanStart;
+              LShiftedSpans[J].EndFrame := LNewSpanEnd;
+              LPrevSpanEnd := LNewSpanEnd;
+            end;
+          end;
+          LPattern := QuantizePitchPattern(LShiftedSpans, MusicalPitchRate,
+            LPitchRem, ATempoMicroseconds);
+        end;
+      end;
+    end;
+
     SetLength(LResult.Frames, LCount);
     SetLength(LResult.Known, LCount);
     SetLength(LResult.PitchOrigins, LCount);
@@ -697,8 +844,8 @@ begin
 
     for LCell := 0 to LCount - 1 do
     begin
-      LStart := LClock.FrameAtTick(LCell * PitchPatternStepTicks, ASampleRate, frCeiling);
-      LEnd := LClock.FrameAtTick((LCell + 1) * PitchPatternStepTicks, ASampleRate, frCeiling);
+      LStart := LClock.FrameAtTick(LCell * PitchPatternStepTicks, ASampleRate, frCeiling) + LPhaseOffsetFrames;
+      LEnd := LClock.FrameAtTick((LCell + 1) * PitchPatternStepTicks, ASampleRate, frCeiling) + LPhaseOffsetFrames;
       LClasses := Default(TPitchClassWeights);
       LBassClasses := Default(TPitchClassWeights);
       LPower := 0;
@@ -709,14 +856,15 @@ begin
       LBandHops := 0;
       LLeadHits := 0;
       if LUseHiResLead then
-        FillChar(LLeadVotes, SizeOf(LLeadVotes), 0);
+        for J := 0 to 127 do
+          LLeadVotes[J] := 0;
       for J := 0 to 2 do
       begin
         LCellBandPeak[LCell][J] := 0;
         LCellBandMean[LCell][J] := 0;
       end;
-      LFirst := LStart div AObservations.AnalysisOptions.HopFrames;
-      LLast := Min(High(AObservations.Features), (LEnd - 1) div AObservations.AnalysisOptions.HopFrames);
+      LFirst := Min(High(AObservations.Features), Max(0, LStart div AObservations.AnalysisOptions.HopFrames));
+      LLast := Min(High(AObservations.Features), Max(LFirst, (LEnd - 1) div AObservations.AnalysisOptions.HopFrames));
       for I := LFirst to LLast do
       begin
         LFeature := AObservations.Features[I];
@@ -823,6 +971,31 @@ begin
       LCellPeakRef[J] := Max(LBandMax[J] * 0.58, PercentileDouble(LCellPeaksTmp, 0.96));
       if LCellPeakRef[J] <= 0 then
         LCellPeakRef[J] := LBandMax[J];
+    end;
+
+    // 1-cell isolated lead glitch debounce: suppress isolated single-cell >7 semitone spikes
+    // where adjacent cells agree (or both rest) before Pass 2 emits lead notes.
+    if LUseHiResLead and (LCount >= 3) then
+    begin
+      SetLength(LRawCellLead, LCount);
+      for LCell := 0 to LCount - 1 do
+        LRawCellLead[LCell] := LCellLeadMidi[LCell];
+      for LCell := 1 to LCount - 2 do
+      begin
+        if LRawCellLead[LCell] < 0 then Continue;
+        if (LRawCellLead[LCell - 1] < 0) and (LRawCellLead[LCell + 1] < 0) then
+          LCellLeadMidi[LCell] := -1
+        else if (LRawCellLead[LCell - 1] >= 0) and (LRawCellLead[LCell + 1] >= 0) and
+          (Abs(LRawCellLead[LCell - 1] - LRawCellLead[LCell + 1]) <= 2) and
+          (Abs(LRawCellLead[LCell] - LRawCellLead[LCell - 1]) > 7) and
+          (Abs(LRawCellLead[LCell] - LRawCellLead[LCell + 1]) > 7) then
+        begin
+          if LRawCellLead[LCell - 1] = LRawCellLead[LCell + 1] then
+            LCellLeadMidi[LCell] := LRawCellLead[LCell - 1]
+          else
+            LCellLeadMidi[LCell] := -1;
+        end;
+      end;
     end;
 
     // Pass 2: Role articulation (Attack / Hold / Rest) and crest-gated percussion
@@ -1000,8 +1173,8 @@ begin
             ((LHarmHoldRun >= 4) and (LFlux >= Max(0.32, LHarmFluxMed * 1.85)) and (LRmsRise >= 1.22));
           LBassOnset := LOnset or (LBassBest <> LPrevBassBest) or
             (LBassHoldRun >= 8) or
-            (LBassRmsRise >= 1.24) or
-            (LBassFlux >= Max(0.28, LBassFluxMed * 1.50));
+            ((LBassRmsRise >= 1.48) and (LBassFlux >= Max(0.32, LBassFluxMed * 1.65))) or
+            ((LBassFlux >= Max(0.48, LBassFluxMed * 2.25)) and (LBassRmsRise >= 1.18));
         end
         else
         begin

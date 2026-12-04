@@ -35,7 +35,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-envelope-pulse-v5';
+  AcousticProfilePolicy = 'pure-dsp-spectral-envelope-pulse-v6';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -126,11 +126,21 @@ function BlendAcousticProfiles(const AProfiles: TAcousticProfiles;
   const AWeights: array of Double): TAcousticProfile;
 function AcousticProfileSummary(const AProfile: TAcousticProfile): String;
 { Measures per-bar local tempo ratio (0.80..1.20) and half-time / double-time
-  pulse periodicity directly from AClip using 10ms broadband + low-band positive
-  energy-flux autocorrelation around ABaseTempoMicroseconds. Pure Pascal DSP. }
+  pulse periodicity directly from AClip using 10ms broadband, low-band and
+  high/mid snare-band positive energy-flux autocorrelation around
+  ABaseTempoMicroseconds. Pure Pascal DSP. }
 function MeasureBarTempoObservations(const AClip: TAudioClip;
   const ABaseTempoMicroseconds: Integer;
   const ABarCount: Integer): TBarTempoObservations;
+{ Estimates full-window (up to 30 s) consensus BPM from 10 ms multi-band positive
+  log-energy flux (Full, Low <= 160 Hz, High >= 1800 Hz) comb autocorrelation
+  (0.50*r(lag) + 0.35*r(2*lag) + 0.15*r(4*lag)) over 55..175 BPM, scoring optional
+  beat-tracker candidates (and their 0.5x/2x octave partners) against the full-window
+  curve so quiet/ambient intros cannot hijack a steady groove. Returns consensus BPM
+  and AConfidence (0..1). Pure Pascal DSP with no beat-unit dependency. }
+function EstimateWindowTempoConsensusBpm(const AClip: TAudioClip;
+  const ACandidateBpms, ACandidateScores: array of Double;
+  out AConfidence: Double): Double;
 
 implementation
 
@@ -551,9 +561,10 @@ var
   LCymFloor, LCymPres, LHighPerc, LPercDrive, LBassTrans, LPurityDamp, LSharpness: Double;
   LPunchFlux, LPunchCrest: Double;
   LSpaceFloor, LSpaceTail, LSpaceWidth: Double;
-  LSwingBins: array[0..23] of Double;
+  LSwingBins, LSwingBinW: array[0..23] of Double;
   LBeatHops, LPhasePos, LPhaseFrac, LPeakVal, LMeanBin, LOffPeakVal, LOffSum, LOffW, LEx: Double;
-  LBin0, LBin1, LPeakBin, LOffPeak, LAligned: Integer;
+  LSwRateHz, LSwE, LSwLogE, LSwPrevLogE, LSwFlux, LBin12, LPeakW, LPeakOffSum, LPeakSubOff: Double;
+  LBin0, LBin1, LPeakBin, LOffPeak, LAligned, LSwHop, LSwHops, LSwBase: Integer;
 begin
   Result := DefaultAcousticProfile;
   if AClip = nil then
@@ -994,25 +1005,57 @@ begin
     Result.PulseSubdivision := 1;
 
   { 9b. Universal physical off-beat swing ratio (0.0 = straight 50/50, 1.0 = triplet 67/33):
-        fold broadband onset flux modulo 1 beat into 24 phase bins, align strongest beat
-        peak to bin 0, and measure whether the off-beat transient peak sits delayed past 50% (bin 12). }
+        compute a fast 5 ms time-domain positive log-energy flux series (~4x finer than one
+        swing bin), fold modulo 1 beat into 24 phase bins, align strongest beat peak to bin 0,
+        and gate non-zero swing on genuine off-beat prominence. }
   Result.SwingRatio01 := 0.0;
-  if (LBeatHz >= 0.6) and (LBeatHz <= 4.0) and (LNumHops >= 48) then
+  LSwHop := Max(32, LSr div 200);
+  LSwHops := LFrames div LSwHop;
+  if (LBeatHz >= 0.6) and (LBeatHz <= 4.0) and (LSwHops >= 120) then
   begin
-    LBeatHops := LEnvRateHz / LBeatHz;
-    if LBeatHops >= 6.0 then
+    LSwRateHz := LSr / LSwHop;
+    LBeatHops := LSwRateHz / LBeatHz;
+    if LBeatHops >= 24.0 then
     begin
-      for I := 0 to 23 do LSwingBins[I] := 0.0;
-      for H := 0 to LNumHops - 1 do
+      for I := 0 to 23 do
       begin
+        LSwingBins[I] := 0.0;
+        LSwingBinW[I] := 0.0;
+      end;
+      LSwPrevLogE := 0.0;
+      for H := 0 to LSwHops - 1 do
+      begin
+        LSwBase := H * LSwHop;
+        LSwE := 0.0;
+        for I := 0 to LSwHop - 1 do
+        begin
+          if LCh = 2 then
+            LMono := 0.5 * (AClip.SampleAt(LSwBase + I, 0) + AClip.SampleAt(LSwBase + I, 1))
+          else
+            LMono := AClip.SampleAt(LSwBase + I, 0);
+          LSwE := LSwE + LMono * LMono;
+        end;
+        LSwLogE := Ln(1.0 + 35.0 * Sqrt(LSwE / LSwHop));
+        if H = 0 then
+          LSwFlux := 0.0
+        else
+          LSwFlux := Max(0.0, LSwLogE - LSwPrevLogE);
+        LSwPrevLogE := LSwLogE;
+
         LPhasePos := Frac(H / LBeatHops) * 24.0;
         LBin0 := Floor(LPhasePos) mod 24;
         if LBin0 < 0 then Inc(LBin0, 24);
         LBin1 := (LBin0 + 1) mod 24;
         LPhaseFrac := LPhasePos - Floor(LPhasePos);
-        LSwingBins[LBin0] := LSwingBins[LBin0] + LFullFlux[H] * (1.0 - LPhaseFrac);
-        LSwingBins[LBin1] := LSwingBins[LBin1] + LFullFlux[H] * LPhaseFrac;
+        LSwingBins[LBin0] := LSwingBins[LBin0] + LSwFlux * (1.0 - LPhaseFrac);
+        LSwingBinW[LBin0] := LSwingBinW[LBin0] + (1.0 - LPhaseFrac);
+        LSwingBins[LBin1] := LSwingBins[LBin1] + LSwFlux * LPhaseFrac;
+        LSwingBinW[LBin1] := LSwingBinW[LBin1] + LPhaseFrac;
       end;
+      for I := 0 to 23 do
+        if LSwingBinW[I] > 1E-9 then
+          LSwingBins[I] := LSwingBins[I] / LSwingBinW[I];
+
       LPeakBin := 0;
       LPeakVal := -1.0;
       LMeanBin := 0.0;
@@ -1028,9 +1071,27 @@ begin
       LMeanBin := LMeanBin / 24.0;
       if (LMeanBin > 1E-9) and (LPeakVal > LMeanBin * 1.25) then
       begin
+        LPeakOffSum := 0.0;
+        LPeakW := 0.0;
+        for I := -1 to 1 do
+        begin
+          LAligned := (LPeakBin + I + 24) mod 24;
+          LEx := Max(0.0, LSwingBins[LAligned] - LMeanBin * 0.90);
+          LPeakOffSum := LPeakOffSum + I * LEx;
+          LPeakW := LPeakW + LEx;
+        end;
+        if LPeakW > 1E-9 then
+          LPeakSubOff := Max(-0.5, Min(0.5, LPeakOffSum / LPeakW))
+        else
+          LPeakSubOff := 0.0;
+
+        LBin12 := LSwingBins[(LPeakBin + 12) mod 24];
         LOffPeak := 12;
         LOffPeakVal := -1.0;
-        for I := 12 to 17 do
+        { Search symmetric off-beat window 7..17 around straight 50% (bin 12) so swing
+          is invariant to whether the on-beat or swung off-beat transient has the larger
+          5 ms flux peak (a 60/40 groove places the companion at +14.4 or +9.6 = 24 - 14.4). }
+        for I := 7 to 17 do
         begin
           LAligned := (LPeakBin + I) mod 24;
           if LSwingBins[LAligned] > LOffPeakVal then
@@ -1039,19 +1100,23 @@ begin
             LOffPeak := I;
           end;
         end;
-        if (LOffPeak > 12) and (LOffPeakVal > LMeanBin * 1.10) and
-           (LOffPeakVal > LSwingBins[(LPeakBin + 12) mod 24] * 1.12) then
+        if (LOffPeak <> 12) and
+           (LOffPeakVal > LMeanBin * 1.28) and
+           (LOffPeakVal > LBin12 * 1.15) and
+           (LOffPeakVal >= LPeakVal * 0.18) and
+           ((LOffPeak > 7) or (LSwingBins[(LPeakBin + 6) mod 24] <= LOffPeakVal * 1.05)) and
+           ((LOffPeak < 17) or (LSwingBins[(LPeakBin + 18) mod 24] <= LOffPeakVal * 1.05)) then
         begin
           LOffSum := 0.0;
           LOffW := 0.0;
-          for I := Max(12, LOffPeak - 1) to Min(17, LOffPeak + 1) do
+          for I := Max(7, LOffPeak - 1) to Min(17, LOffPeak + 1) do
           begin
             LEx := Max(0.0, LSwingBins[(LPeakBin + I) mod 24] - LMeanBin * 0.90);
             LOffSum := LOffSum + I * LEx;
             LOffW := LOffW + LEx;
           end;
           if LOffW > 1E-9 then
-            Result.SwingRatio01 := Clamp01(((LOffSum / LOffW) - 12.0) / 4.0);
+            Result.SwingRatio01 := Clamp01(Abs(((LOffSum / LOffW) - LPeakSubOff) - 12.0) / 4.0);
         end;
       end;
     end;
@@ -1246,11 +1311,14 @@ function MeasureBarTempoObservations(const AClip: TAudioClip;
 var
   LSamples: TAudioSamples;
   LRate, LCh, LFrames, LHop, LHops, H, I, B: Integer;
-  LFlux: array of Double;
-  LLpAlpha, LLpState, LMono, LPrevFull, LPrevLow, LFullE, LLowE, LLogF, LLogL: Double;
+  LFlux, LLowFlux, LHiFlux: array of Double;
+  LLpAlpha, LLpState, LLpMidAlpha, LLpMidState, LLpHiAlpha, LLpHiState, LMono, LHiS: Double;
+  LPrevFull, LPrevLow, LPrevHi, LFullE, LLowE, LHiE, LLogF, LLogL, LLogH: Double;
   LBeatSec, LHopSec, LBaseLagHops, LBarHops: Double;
   LWinStart, LWinEnd, LWinLen, LLagMin, LLagMax, LLag, LBestLag, LLag2, LLag4, LLagHalf: Integer;
-  LMean, LVar, LCorr, LBestCorr, LBaseCorr, LCorrHalf, LCorrBar4, LCorrDouble: Double;
+  LMean, LVar, LLowMean, LLowVar, LHiMean, LHiVar: Double;
+  LCorr, LBestCorr, LBaseCorr, LCorrHalf, LCorrBar4, LCorrDouble: Double;
+  LLowCorr1, LLowCorr2, LHiCorr1, LHiCorr2, LHiCorr4, LHiExcess2, LHiExcess4, LBaseHalf: Double;
   LPrevC, LNextC, LDen, LFrac, LRefinedLag, LRatio, LConfBlend: Double;
   LRawTempo, LRawHalf, LRawDbl: array of Double;
   LM0, LM1, LM2: Integer;
@@ -1271,7 +1339,8 @@ var
     end;
   end;
 
-  function LocalAutocorr(const AStart, ALen, ALag: Integer; const AMean, AVar: Double): Double;
+  function LocalAutocorr(const ASeries: array of Double;
+    const AStart, ALen, ALag: Integer; const AMean, AVar: Double): Double;
   var
     K, LN: Integer;
     LSum: Double;
@@ -1280,7 +1349,7 @@ var
     LN := ALen - ALag;
     LSum := 0.0;
     for K := 0 to LN - 1 do
-      LSum := LSum + (LFlux[AStart + K] - AMean) * (LFlux[AStart + K + ALag] - AMean);
+      LSum := LSum + (ASeries[AStart + K] - AMean) * (ASeries[AStart + K + ALag] - AMean);
     Result := LSum / (LN * AVar);
   end;
 
@@ -1288,8 +1357,8 @@ var
   var
     LC1, LC2: Double;
   begin
-    LC1 := Max(0.0, LocalAutocorr(AStart, ALen, ALag, AMean, AVar));
-    LC2 := Max(0.0, LocalAutocorr(AStart, ALen, ALag * 2, AMean, AVar));
+    LC1 := Max(0.0, LocalAutocorr(LFlux, AStart, ALen, ALag, AMean, AVar));
+    LC2 := Max(0.0, LocalAutocorr(LFlux, AStart, ALen, ALag * 2, AMean, AVar));
     { Combine 1-beat + 2-beat periodicity so half-time grooves (which peak strongly
       at 2-beat lag with sparse 1-beat energy) still lock accurately onto tempo! }
     Result := LC1 * 0.55 + LC2 * 0.45;
@@ -1318,16 +1387,25 @@ begin
 
   LSamples := AClip.CopySamples;
   SetLength(LFlux, LHops);
-  // One-pole low-pass ~220 Hz to emphasize kick/bass groove transients alongside full-band flux
+  SetLength(LLowFlux, LHops);
+  SetLength(LHiFlux, LHops);
+  // One-pole low-pass ~220 Hz (kick/bass) and band-limited snare-crack band ~1400..5000 Hz
+  // (suppresses >6 kHz closed hi-hat sizzle so 8th-note hats cannot mask 4-beat snare half-time)
   LLpAlpha := 1.0 - Exp(-2.0 * Pi * 220.0 / LRate);
+  LLpMidAlpha := 1.0 - Exp(-2.0 * Pi * 1400.0 / LRate);
+  LLpHiAlpha := 1.0 - Exp(-2.0 * Pi * Min(5000.0, LRate * 0.42) / LRate);
   LLpState := 0.0;
+  LLpMidState := 0.0;
+  LLpHiState := 0.0;
   LPrevFull := 0.0;
   LPrevLow := 0.0;
+  LPrevHi := 0.0;
 
   for H := 0 to LHops - 1 do
   begin
     LFullE := 0.0;
     LLowE := 0.0;
+    LHiE := 0.0;
     for I := 0 to LHop - 1 do
     begin
       if LCh = 1 then
@@ -1335,14 +1413,25 @@ begin
       else
         LMono := 0.5 * (LSamples[(H * LHop + I) * LCh] + LSamples[(H * LHop + I) * LCh + 1]);
       LLpState := LLpState + LLpAlpha * (LMono - LLpState);
+      LLpMidState := LLpMidState + LLpMidAlpha * (LMono - LLpMidState);
+      LHiS := LMono - LLpMidState;
+      LLpHiState := LLpHiState + LLpHiAlpha * (LHiS - LLpHiState);
       LFullE := LFullE + LMono * LMono;
       LLowE := LLowE + LLpState * LLpState;
+      LHiE := LHiE + LLpHiState * LLpHiState;
     end;
     LLogF := Ln(1.0 + 35.0 * Sqrt(LFullE / LHop));
     LLogL := Ln(1.0 + 35.0 * Sqrt(LLowE / LHop));
-    LFlux[H] := Max(0.0, LLogF - LPrevFull) * 0.65 + Max(0.0, LLogL - LPrevLow) * 0.35;
+    { Linear RMS flux on 1400..5000 Hz snare-crack band preserves snare-over-hat
+      amplitude contrast (14x variance advantage) so steady 8th-note hi-hats never
+      wash out 4-beat vs 2-beat snare periodicity. }
+    LLogH := Sqrt(LHiE / LHop);
+    LLowFlux[H] := Max(0.0, LLogL - LPrevLow);
+    LHiFlux[H] := Max(0.0, LLogH - LPrevHi);
+    LFlux[H] := Max(0.0, LLogF - LPrevFull) * 0.65 + LLowFlux[H] * 0.35;
     LPrevFull := LLogF;
     LPrevLow := LLogL;
+    LPrevHi := LLogH;
   end;
 
   LHopSec := LHop / LRate;
@@ -1357,7 +1446,7 @@ begin
 
   for B := 0 to ABarCount - 1 do
   begin
-    // Overlapping ~2.5-bar window centered on bar B for crisp tempo + 2-beat half-time lag resolution
+    // Overlapping ~2.5-bar window centered on bar B for crisp tempo + 2-beat/4-beat lag resolution
     LWinStart := Max(0, Round((B - 0.75) * LBarHops));
     LWinEnd := Min(LHops, Round((B + 1.75) * LBarHops));
     if LWinEnd - LWinStart < Max(Round(LBarHops * 1.8), LLagMax * 2 + 12) then
@@ -1369,12 +1458,29 @@ begin
     if LWinLen < LLagMax + 6 then Continue;
 
     LMean := 0.0;
-    for I := 0 to LWinLen - 1 do LMean := LMean + LFlux[LWinStart + I];
-    LMean := LMean / LWinLen;
-    LVar := 0.0;
+    LLowMean := 0.0;
+    LHiMean := 0.0;
     for I := 0 to LWinLen - 1 do
+    begin
+      LMean := LMean + LFlux[LWinStart + I];
+      LLowMean := LLowMean + LLowFlux[LWinStart + I];
+      LHiMean := LHiMean + LHiFlux[LWinStart + I];
+    end;
+    LMean := LMean / LWinLen;
+    LLowMean := LLowMean / LWinLen;
+    LHiMean := LHiMean / LWinLen;
+    LVar := 0.0;
+    LLowVar := 0.0;
+    LHiVar := 0.0;
+    for I := 0 to LWinLen - 1 do
+    begin
       LVar := LVar + Sqr(LFlux[LWinStart + I] - LMean);
+      LLowVar := LLowVar + Sqr(LLowFlux[LWinStart + I] - LLowMean);
+      LHiVar := LHiVar + Sqr(LHiFlux[LWinStart + I] - LHiMean);
+    end;
     LVar := LVar / LWinLen;
+    LLowVar := LLowVar / LWinLen;
+    LHiVar := LHiVar / LWinLen;
     if LVar <= 1e-10 then Continue;
 
     LBestLag := Round(LBaseLagHops);
@@ -1410,19 +1516,44 @@ begin
       end;
     end;
 
-    // Measure half-time (2-beat / 4-beat boom-bap lag) vs straight (1-beat) vs double-time (0.5-beat)
-    LCorr := Max(0.0, LocalAutocorr(LWinStart, LWinLen, LBestLag, LMean, LVar));
+    // Measure full, low-kick, and high/mid snare-band periodicities (1-beat, 2-beat, 4-beat, 0.5-beat)
+    LCorr := Max(0.0, LocalAutocorr(LFlux, LWinStart, LWinLen, LBestLag, LMean, LVar));
     LLag2 := Round(LRefinedLag * 2.0);
     LLag4 := Round(LRefinedLag * 4.0);
     LLagHalf := Max(4, Round(LRefinedLag * 0.5));
-    LCorrHalf := Max(0.0, LocalAutocorr(LWinStart, LWinLen, LLag2, LMean, LVar));
+    LCorrHalf := Max(0.0, LocalAutocorr(LFlux, LWinStart, LWinLen, LLag2, LMean, LVar));
     { Search +/-2 hops (+/-20ms) around 4*LRefinedLag to absorb 4x rounding error on crisp kick/snare transients }
     LCorrBar4 := 0.0;
     for I := -2 to 2 do
-      LCorrBar4 := Max(LCorrBar4, LocalAutocorr(LWinStart, LWinLen, LLag4 + I, LMean, LVar));
-    LCorrDouble := Max(0.0, LocalAutocorr(LWinStart, LWinLen, LLagHalf, LMean, LVar));
+      LCorrBar4 := Max(LCorrBar4, LocalAutocorr(LFlux, LWinStart, LWinLen, LLag4 + I, LMean, LVar));
+    LCorrDouble := Max(0.0, LocalAutocorr(LFlux, LWinStart, LWinLen, LLagHalf, LMean, LVar));
 
-    Result[B].Confidence := Clamp01(Max(LCorr, Max(LCorrHalf, Max(LCorrDouble, LCorrBar4 * 0.90))) * 1.8);
+    LLowCorr1 := 0.0;
+    LLowCorr2 := 0.0;
+    if LLowVar > 1e-10 then
+    begin
+      LLowCorr1 := Max(0.0, LocalAutocorr(LLowFlux, LWinStart, LWinLen, LBestLag, LLowMean, LLowVar));
+      for I := -1 to 1 do
+        LLowCorr2 := Max(LLowCorr2, LocalAutocorr(LLowFlux, LWinStart, LWinLen, LLag2 + I, LLowMean, LLowVar));
+    end;
+
+    LHiCorr1 := 0.0;
+    LHiCorr2 := 0.0;
+    LHiCorr4 := 0.0;
+    if LHiVar > 1e-10 then
+    begin
+      for I := -1 to 1 do
+        LHiCorr1 := Max(LHiCorr1, LocalAutocorr(LHiFlux, LWinStart, LWinLen, LBestLag + I, LHiMean, LHiVar));
+      for I := -1 to 1 do
+        LHiCorr2 := Max(LHiCorr2, LocalAutocorr(LHiFlux, LWinStart, LWinLen, LLag2 + I, LHiMean, LHiVar));
+      for I := -3 to 3 do
+        LHiCorr4 := Max(LHiCorr4, LocalAutocorr(LHiFlux, LWinStart, LWinLen, LLag4 + I, LHiMean, LHiVar));
+    end;
+    LHiExcess2 := Max(0.0, LHiCorr2 - LHiCorr1);
+    LHiExcess4 := Max(0.0, LHiCorr4 - Max(LHiCorr1, LHiCorr2));
+
+    Result[B].Confidence := Clamp01(
+      Max(LCorr, Max(LCorrHalf, Max(LCorrDouble, Max(LCorrBar4, LHiCorr4) * 0.90))) * 1.8);
     if Result[B].Confidence >= 0.08 then
     begin
       LRatio := LBaseLagHops / Max(8.0, LRefinedLag);
@@ -1434,17 +1565,51 @@ begin
         LRatio := 1.0 + (LRatio - 1.0) * LConfBlend;
       end;
       Result[B].TempoRatio := Max(0.84, Min(1.18, LRatio));
-      // HalfTimeRatio > 0.55 means 2-beat periodicity dominates 1-beat periodicity, OR
-      // at double-time BPM (>= 104 BPM) a boom-bap/half-time bar peaks at 4 beats while
-      // 1-beat and 2-beat lags are weak (e.g. kick on beats 1 & 2, snare on beat 3)!
-      if LCorr + LCorrHalf > 1e-6 then
-        Result[B].HalfTimeRatio := Clamp01(LCorrHalf / (LCorr + LCorrHalf));
-      if (ABaseTempoMicroseconds <= 575000) and
-         (LCorrBar4 >= 0.16) and
-         (LCorrBar4 > LCorr * 1.05) and
-         (LCorrHalf < LCorrBar4 * 0.45) then
-        Result[B].HalfTimeRatio := Max(Result[B].HalfTimeRatio,
-          Clamp01(LCorrBar4 / Max(1e-6, LCorrHalf + LCorrBar4)));
+
+      { Snare-aware true half-time discrimination (hat-invariant via excess above 1-beat):
+        1) True half-time (boom-bap/doom/lo-fi): snare repeats once per 4-beat bar
+           (HiCorr4 > HiCorr2 * 1.25 and HiCorr4 >= 0.14, OR clear 4-beat excess above
+           steady 1-beat/2-beat hi-hats).
+        2) Standard 4/4 backbeat (snare every 2 beats: strong HiCorr2 rising clearly above
+           1-beat hat floor with no 4-beat snare excess): keep HalfTimeRatio damped!
+        3) Weak 2-beat snare (dark/drumless/low-kick half-time): allow strong 2-beat
+           low-kick or full-band half-time dominance when 1-beat pulse is clearly weaker. }
+      if ((LHiCorr4 >= 0.14) and (LHiCorr4 > LHiCorr2 * 1.25)) or
+         ((LHiCorr4 >= 0.20) and (LHiExcess4 >= 0.06) and (LHiExcess4 > LHiExcess2 * 1.5)) then
+      begin
+        Result[B].HalfTimeRatio := Max(
+          Clamp01(LHiCorr4 / Max(1e-6, LHiCorr4 + LHiCorr2 * 0.75)),
+          Clamp01(LHiExcess4 / Max(1e-6, LHiExcess4 + LHiExcess2 + 0.025)));
+      end
+      else if (LHiCorr2 >= 0.16) and (LHiExcess2 >= 0.08) and
+              (LHiCorr4 <= LHiCorr2 * 1.20) and (LHiExcess4 < 0.08) then
+      begin
+        if LCorr + LCorrHalf > 1e-6 then
+          Result[B].HalfTimeRatio := Clamp01(0.35 * (LCorrHalf / (LCorr + LCorrHalf)))
+        else
+          Result[B].HalfTimeRatio := 0.0;
+      end
+      else
+      begin
+        LBaseHalf := 0.0;
+        if LCorr + LCorrHalf > 1e-6 then
+        begin
+          if LCorrHalf > LCorr * 1.15 then
+            LBaseHalf := Clamp01(LCorrHalf / (LCorr + LCorrHalf))
+          else
+            LBaseHalf := Clamp01(0.50 * (LCorrHalf / (LCorr + LCorrHalf)));
+        end;
+        if (LLowCorr2 >= 0.18) and (LLowCorr2 > LLowCorr1 * 1.35) and
+           (LCorr < LCorrHalf * 0.85) then
+          LBaseHalf := Max(LBaseHalf, Clamp01(LLowCorr2 / Max(1e-6, LLowCorr1 + LLowCorr2)));
+        if (ABaseTempoMicroseconds <= 575000) and
+           (LCorrBar4 >= 0.16) and
+           (LCorrBar4 > LCorr * 1.05) and
+           (LCorrHalf < LCorrBar4 * 0.45) then
+          LBaseHalf := Max(LBaseHalf, Clamp01(LCorrBar4 / Max(1e-6, LCorrHalf + LCorrBar4)));
+        Result[B].HalfTimeRatio := LBaseHalf;
+      end;
+
       // DoubleTimeRatio > 0.52 means 0.5-beat sub-pulse rivals or exceeds 1-beat pulse!
       if LCorr + LCorrDouble > 1e-6 then
         Result[B].DoubleTimeRatio := Clamp01(LCorrDouble / (LCorr + LCorrDouble));
@@ -1483,6 +1648,340 @@ begin
       Result[B].DoubleTimeRatio := Median3(LRawDbl[LM0], LRawDbl[LM1], LRawDbl[LM2]);
     end;
   end;
+end;
+
+function EstimateWindowTempoConsensusBpm(const AClip: TAudioClip;
+  const ACandidateBpms, ACandidateScores: array of Double;
+  out AConfidence: Double): Double;
+const
+  CMinBpm = 55.0;
+  CMaxBpm = 175.0;
+var
+  LRate, LCh, LFrames, LHop, LWin, LHops, H, I, LMaxLag, L, LSteps, S, M, LH0, LH1: Integer;
+  LLowAlpha, LHighAlpha, LLowState, LHighLpState, LMono, LHighS, LW2: Double;
+  LLogF, LLogL, LLogH, LMonoSq, LLowSq, LHighSq: Double;
+  LPrevFull, LPrevLow, LPrevHigh: Double;
+  LFlux, LAutoCorr, LHannSq, LFullEArr, LLowEArr, LHighEArr: array of Double;
+  LMean, LVar, LSum, LHopSec, LFluxActivity: Double;
+  LBpm, LPeakBpm, LPeakWeighted, LPeakRaw, LRaw, LWeighted, LBaseSum, LBaseMean: Double;
+  LRefineStart, LRefineBpm, LRefineWeighted, LRefineRaw: Double;
+  LBestCandBpm, LBestCandScore, LBestCandRaw, LMaxCandScore, LCScoreNorm: Double;
+  LFallbackBpm, LFallbackScore, LCandBpm, LCandScore, LTestBpm: Double;
+  LDoubleBpm, LHalfBpm, LR1Main, LR1Double, LR1Half, LCombDouble, LCombHalf: Double;
+  LMult: array[0..2] of Double;
+
+  function InterpCorr(const ALagF: Double): Double;
+  var
+    LIdx: Integer;
+    LFrac: Double;
+  begin
+    if (ALagF < 1.0) or (ALagF >= LMaxLag) then Exit(0.0);
+    LIdx := Floor(ALagF);
+    LFrac := ALagF - LIdx;
+    Result := LAutoCorr[LIdx] * (1.0 - LFrac) + LAutoCorr[LIdx + 1] * LFrac;
+  end;
+
+  function EvalRawComb(const ABpm: Double): Double;
+  var
+    LLag1, LR1, LR2, LR4: Double;
+  begin
+    if (ABpm < 30.0) or (ABpm > 300.0) then Exit(0.0);
+    LLag1 := 60.0 / (ABpm * LHopSec);
+    LR1 := Max(0.0, InterpCorr(LLag1));
+    if LLag1 * 2.0 < LMaxLag then
+      LR2 := Max(0.0, InterpCorr(LLag1 * 2.0))
+    else
+      LR2 := LR1;
+    if LLag1 * 4.0 < LMaxLag then
+      LR4 := Max(0.0, InterpCorr(LLag1 * 4.0))
+    else
+      LR4 := LR2;
+    Result := 0.50 * LR1 + 0.35 * LR2 + 0.15 * LR4;
+  end;
+
+  function TempoPrior(const ABpm: Double): Double;
+  var
+    LOct: Double;
+  begin
+    LOct := Log2(Max(30.0, ABpm) / 118.0);
+    Result := 0.82 + 0.18 * Exp(-0.5 * Sqr(LOct / 0.55));
+  end;
+
+  function FoldFallbackBpm(const ABpm: Double): Double;
+  begin
+    Result := ABpm;
+    while Result > 152.0 do Result := Result * 0.5;
+    while Result < 55.0 do Result := Result * 2.0;
+  end;
+
+  procedure RefineAround(const ACenterBpm: Double; out AOutBpm, AOutRaw, AOutWeighted: Double);
+  var
+    K: Integer;
+    LProbe, LPRaw, LPW: Double;
+  begin
+    AOutBpm := Max(CMinBpm, Min(CMaxBpm, ACenterBpm));
+    AOutRaw := EvalRawComb(AOutBpm);
+    AOutWeighted := AOutRaw * TempoPrior(AOutBpm);
+    LRefineStart := Max(CMinBpm, ACenterBpm - 0.5);
+    for K := 0 to 10 do
+    begin
+      LProbe := Min(CMaxBpm, LRefineStart + K * 0.1);
+      LPRaw := EvalRawComb(LProbe);
+      LPW := LPRaw * TempoPrior(LProbe);
+      if LPW > AOutWeighted then
+      begin
+        AOutWeighted := LPW;
+        AOutRaw := LPRaw;
+        AOutBpm := LProbe;
+      end;
+    end;
+  end;
+begin
+  AConfidence := 0.0;
+  LFallbackBpm := 120.0;
+  LFallbackScore := -1.0;
+  LMaxCandScore := 0.0;
+  for I := 0 to High(ACandidateBpms) do
+  begin
+    LCandBpm := ACandidateBpms[I];
+    if IsNan(LCandBpm) or IsInfinite(LCandBpm) or (LCandBpm < 30.0) or (LCandBpm > 300.0) then
+      Continue;
+    if I <= High(ACandidateScores) then
+    begin
+      LCandScore := ACandidateScores[I];
+      if IsNan(LCandScore) or IsInfinite(LCandScore) or (LCandScore < 0.0) then
+        LCandScore := 0.0;
+    end
+    else
+      LCandScore := 1.0;
+    if LCandScore > LMaxCandScore then
+      LMaxCandScore := LCandScore;
+    if LCandScore > LFallbackScore then
+    begin
+      LFallbackScore := LCandScore;
+      LFallbackBpm := FoldFallbackBpm(LCandBpm);
+    end;
+  end;
+  Result := LFallbackBpm;
+
+  if (AClip = nil) or (AClip.SampleRate < 8000) or (AClip.SampleRate > 192000) or
+     (AClip.FrameCount < 1) or not (AClip.Channels in [1, 2]) then
+    Exit;
+
+  LRate := AClip.SampleRate;
+  LCh := AClip.Channels;
+  if AClip.FrameCount > LRate * 30 then
+    LFrames := LRate * 30
+  else
+    LFrames := AClip.FrameCount;
+
+  LHop := Max(64, LRate div 100); // ~10 ms hop, 40 ms Hann window suppresses >50 Hz chord-beating ripple
+  LWin := LHop * 4;
+  if LFrames < LWin then Exit;
+  LHops := (LFrames - LWin) div LHop + 1;
+  if LHops < 48 then Exit;
+  LHopSec := LHop / LRate;
+
+  SetLength(LHannSq, LWin);
+  for I := 0 to LWin - 1 do
+    LHannSq[I] := Sqr(PeriodicHannWeight(I, LWin));
+
+  SetLength(LFullEArr, LHops);
+  SetLength(LLowEArr, LHops);
+  SetLength(LHighEArr, LHops);
+  for H := 0 to LHops - 1 do
+  begin
+    LFullEArr[H] := 0.0;
+    LLowEArr[H] := 0.0;
+    LHighEArr[H] := 0.0;
+  end;
+
+  LLowAlpha := 1.0 - Exp(-2.0 * Pi * 160.0 / LRate);
+  LHighAlpha := 1.0 - Exp(-2.0 * Pi * 1800.0 / LRate);
+  LLowState := 0.0;
+  LHighLpState := 0.0;
+  for I := 0 to LFrames - 1 do
+  begin
+    if LCh = 2 then
+      LMono := 0.5 * (AClip.SampleAt(I, 0) + AClip.SampleAt(I, 1))
+    else
+      LMono := AClip.SampleAt(I, 0);
+    LLowState := LLowState + LLowAlpha * (LMono - LLowState);
+    LHighLpState := LHighLpState + LHighAlpha * (LMono - LHighLpState);
+    LHighS := LMono - LHighLpState;
+    LMonoSq := LMono * LMono;
+    LLowSq := LLowState * LLowState;
+    LHighSq := LHighS * LHighS;
+    LH1 := I div LHop;
+    LH0 := LH1 - 3;
+    if LH0 < 0 then LH0 := 0;
+    if LH1 >= LHops then LH1 := LHops - 1;
+    for H := LH0 to LH1 do
+    begin
+      LW2 := LHannSq[I - H * LHop];
+      LFullEArr[H] := LFullEArr[H] + LMonoSq * LW2;
+      LLowEArr[H] := LLowEArr[H] + LLowSq * LW2;
+      LHighEArr[H] := LHighEArr[H] + LHighSq * LW2;
+    end;
+  end;
+
+  SetLength(LFlux, LHops);
+  LPrevFull := 0.0;
+  LPrevLow := 0.0;
+  LPrevHigh := 0.0;
+  for H := 0 to LHops - 1 do
+  begin
+    LLogF := Ln(1.0 + 35.0 * Sqrt(2.0 * LFullEArr[H] / LWin));
+    LLogL := Ln(1.0 + 35.0 * Sqrt(2.0 * LLowEArr[H] / LWin));
+    LLogH := Ln(1.0 + 35.0 * Sqrt(2.0 * LHighEArr[H] / LWin));
+    if H = 0 then
+      LFlux[0] := 0.0
+    else
+      LFlux[H] := 0.50 * Max(0.0, LLogF - LPrevFull) +
+                  0.30 * Max(0.0, LLogL - LPrevLow) +
+                  0.20 * Max(0.0, LLogH - LPrevHigh);
+    LPrevFull := LLogF;
+    LPrevLow := LLogL;
+    LPrevHigh := LLogH;
+  end;
+
+  LMaxLag := Min(LHops - 4, Ceil(4.0 * 60.0 / (CMinBpm * LHopSec)) + 4);
+  if LMaxLag < 20 then Exit;
+
+  LMean := 0.0;
+  for H := 0 to LHops - 1 do
+    LMean := LMean + LFlux[H];
+  LMean := LMean / LHops;
+
+  LVar := 0.0;
+  for H := 0 to LHops - 1 do
+  begin
+    LFlux[H] := LFlux[H] - LMean;
+    LVar := LVar + LFlux[H] * LFlux[H];
+  end;
+  LVar := LVar / LHops;
+  { Require meaningful transient flux variance so continuous pads/drones with
+    microscopic window ripple never claim high rhythmic confidence. }
+  LFluxActivity := Clamp01((Sqrt(Max(0.0, LVar)) - 0.018) / 0.055);
+  if (LVar <= 1E-10) or (LFluxActivity <= 0.01) then Exit;
+
+  SetLength(LAutoCorr, LMaxLag + 1);
+  LAutoCorr[0] := 1.0;
+  for L := 1 to LMaxLag do
+  begin
+    LSum := 0.0;
+    for H := 0 to LHops - L - 1 do
+      LSum := LSum + LFlux[H] * LFlux[H + L];
+    LAutoCorr[L] := LSum / ((LHops - L) * LVar);
+  end;
+
+  LSteps := Round((CMaxBpm - CMinBpm) * 2.0); // 0.5 BPM grid over 55..175 BPM
+  LPeakBpm := 120.0;
+  LPeakWeighted := -1.0;
+  LPeakRaw := 0.0;
+  LBaseSum := 0.0;
+  for S := 0 to LSteps do
+  begin
+    LBpm := CMinBpm + S * 0.5;
+    LRaw := EvalRawComb(LBpm);
+    LBaseSum := LBaseSum + LRaw;
+    LWeighted := LRaw * TempoPrior(LBpm);
+    if LWeighted > LPeakWeighted then
+    begin
+      LPeakWeighted := LWeighted;
+      LPeakRaw := LRaw;
+      LPeakBpm := LBpm;
+    end;
+  end;
+  LBaseMean := LBaseSum / (LSteps + 1);
+  RefineAround(LPeakBpm, LPeakBpm, LPeakRaw, LPeakWeighted);
+
+  { Octave disambiguation: promote subharmonic < 84 BPM to 2x when 1-beat correlation
+    at 2x is genuinely strong (prevents 124 BPM grooves from halving to 62 BPM while
+    preserving true slow ballads whose 2x beat lag is empty). }
+  if (LPeakBpm < 84.0) and (LPeakBpm * 2.0 <= CMaxBpm) then
+  begin
+    LDoubleBpm := LPeakBpm * 2.0;
+    LR1Main := Max(0.0, InterpCorr(60.0 / (LPeakBpm * LHopSec)));
+    LR1Double := Max(0.0, InterpCorr(60.0 / (LDoubleBpm * LHopSec)));
+    LCombDouble := EvalRawComb(LDoubleBpm);
+    if (LR1Double >= 0.16) and (LR1Double >= LR1Main * 0.62) and
+       (LCombDouble >= LPeakRaw * 0.72) then
+    begin
+      RefineAround(LDoubleBpm, LRefineBpm, LRefineRaw, LRefineWeighted);
+      LPeakBpm := LRefineBpm;
+      LPeakRaw := LRefineRaw;
+      LPeakWeighted := LRefineWeighted;
+    end;
+  end
+  else if (LPeakBpm > 148.0) and (LPeakBpm * 0.5 >= CMinBpm) then
+  begin
+    LHalfBpm := LPeakBpm * 0.5;
+    LR1Main := Max(0.0, InterpCorr(60.0 / (LPeakBpm * LHopSec)));
+    LR1Half := Max(0.0, InterpCorr(60.0 / (LHalfBpm * LHopSec)));
+    LCombHalf := EvalRawComb(LHalfBpm);
+    if (LCombHalf >= LPeakRaw * 0.96) and (LR1Main < LR1Half * 0.70) then
+    begin
+      RefineAround(LHalfBpm, LRefineBpm, LRefineRaw, LRefineWeighted);
+      LPeakBpm := LRefineBpm;
+      LPeakRaw := LRefineRaw;
+      LPeakWeighted := LRefineWeighted;
+    end;
+  end;
+
+  AConfidence := Clamp01((LPeakRaw - Max(0.0, LBaseMean)) * 1.85) * LFluxActivity;
+  if (LPeakRaw < 0.08) or (AConfidence < 0.08) then
+  begin
+    Result := LFallbackBpm;
+    Exit;
+  end;
+
+  { Score external beat candidates (and their 0.5x/2x octave partners) against the
+    full-window curve; only candidates genuinely supported across the full window
+    can refine or win over the full-window autocorrelation peak. }
+  LBestCandBpm := LPeakBpm;
+  LBestCandScore := LPeakWeighted;
+  LBestCandRaw := LPeakRaw;
+  LMult[0] := 1.0;
+  LMult[1] := 0.5;
+  LMult[2] := 2.0;
+  for I := 0 to High(ACandidateBpms) do
+  begin
+    LCandBpm := ACandidateBpms[I];
+    if IsNan(LCandBpm) or IsInfinite(LCandBpm) or (LCandBpm < 30.0) or (LCandBpm > 300.0) then
+      Continue;
+    if I <= High(ACandidateScores) then
+    begin
+      LCandScore := ACandidateScores[I];
+      if IsNan(LCandScore) or IsInfinite(LCandScore) or (LCandScore < 0.0) then
+        LCandScore := 0.0;
+    end
+    else
+      LCandScore := 1.0;
+    if LMaxCandScore > 1E-6 then
+      LCScoreNorm := Clamp01(LCandScore / LMaxCandScore)
+    else
+      LCScoreNorm := 0.5;
+
+    for M := 0 to 2 do
+    begin
+      LTestBpm := LCandBpm * LMult[M];
+      if (LTestBpm < CMinBpm) or (LTestBpm > CMaxBpm) then Continue;
+      if (LTestBpm < 84.0) and (Abs(LPeakBpm - LTestBpm * 2.0) <= 6.0) then Continue;
+      LRaw := EvalRawComb(LTestBpm);
+      if LRaw < LPeakRaw * 0.80 then Continue;
+      LWeighted := LRaw * TempoPrior(LTestBpm) * (1.0 + 0.12 * LCScoreNorm);
+      if LWeighted > LBestCandScore then
+      begin
+        LBestCandScore := LWeighted;
+        LBestCandBpm := LTestBpm;
+        LBestCandRaw := LRaw;
+      end;
+    end;
+  end;
+
+  Result := LBestCandBpm;
+  AConfidence := Clamp01((Max(LPeakRaw, LBestCandRaw) - Max(0.0, LBaseMean)) * 1.85) * LFluxActivity;
 end;
 
 end.
