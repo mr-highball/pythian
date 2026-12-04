@@ -427,8 +427,8 @@ var
   LHpss: THarmonicPercussive;
   LBassClip: TAudioClip;
   LPercBands: TAudioBandAnalysis;
-  LPercEnergy, LHarmEnergy: Double;
-  LHpssFrame: Integer;
+  LPercEnergy, LHarmEnergy, LMaxPercRms, LPercGate: Double;
+  LHpssFrame, LBandIdx: Integer;
   LPlanOk: Boolean;
 begin
   if (AClip = nil) then
@@ -517,6 +517,25 @@ begin
         end;
         LPercBands := AnalyzeAudioBands(LHpss.Percussive, LResult.AnalysisOptions,
           [0, 200, 2000, AClip.SampleRate / 2], AProgress);
+        LMaxPercRms := 0.0;
+        for LHpssFrame := 0 to High(LPercBands.Features) do
+          if LPercBands.Features[LHpssFrame].Rms > LMaxPercRms then
+            LMaxPercRms := LPercBands.Features[LHpssFrame].Rms;
+        if (AClip.SampleRate >= 16000) and (LMaxPercRms > 1E-6) then
+        begin
+          { Attenuate low-level HPSS harmonic-leakage ripple between drum hits:
+            AnalyzeAudioBands normalizes PositiveFlux by local frame magnitude,
+            so -25 dB STFT bleed emits 0.30+ phantom flux unless gated smoothly
+            by percussive RMS prominence. }
+          for LHpssFrame := 0 to High(LPercBands.Features) do
+          begin
+            LPercGate := Min(1.0, LPercBands.Features[LHpssFrame].Rms / (LMaxPercRms * 0.22));
+            LPercGate := LPercGate * LPercGate;
+            for LBandIdx := 0 to High(LPercBands.Bands) do
+              LPercBands.Bands[LBandIdx].PositiveFlux[LHpssFrame] :=
+                LPercBands.Bands[LBandIdx].PositiveFlux[LHpssFrame] * LPercGate;
+          end;
+        end;
         LResult.PercussiveBands := LPercBands.Bands;
         LResult.HasSeparatedFeatures :=
           (Length(LResult.HarmonicFeatures) = Length(LResult.Features)) and

@@ -755,7 +755,7 @@ begin
               LHopFrame := AObservations.Features[I].StartFrame + AObservations.AnalysisOptions.HopFrames * 0.5;
               LPhasePos := (LHopFrame - LPhi) / LStepFrames;
               LPhaseFrac := LPhasePos - Floor(LPhasePos);
-              LPhaseDist := Abs(LPhaseFrac - 0.08);
+              LPhaseDist := Abs(LPhaseFrac - 0.16);
               if LPhaseDist > 0.5 then LPhaseDist := 1.0 - LPhaseDist;
               LPhaseScore[J] := LPhaseScore[J] + LPhaseFlux[I] * (0.5 * (1.0 + Cos(2.0 * Pi * LPhaseDist)));
             end;

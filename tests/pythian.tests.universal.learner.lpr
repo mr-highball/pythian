@@ -1,0 +1,1565 @@
+(*
+MIT License
+
+Copyright (c) 2026 mr-highball
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*)
+program pythian.tests.universal.learner;
+
+{$mode delphi}
+{$H+}
+
+uses
+  Classes,
+  SysUtils,
+  Math,
+  fpjson,
+  pythian.audio,
+  pythian.wave,
+  pythian.time,
+  pythian.fourier,
+  pythian.chord,
+  pythian.pitch.track,
+  pythian.music.pattern,
+  pythian.music.observations,
+  pythian.music.proposal,
+  pythian.acoustic.profile,
+  pythian.instrument,
+  pythian.instrument.recipe,
+  pythian.instrument.catalog,
+  pythian.percussion,
+  pythian.mix.recipe,
+  pythian.bus,
+  pythian.music.stream,
+  pythian.music.decisions,
+  pythian.wfc.style.learner,
+  pythian.wfc.production,
+  pythian.wfc.musical.corpus,
+  pythian.wfc.instrumental,
+  pythian.wfc.instrumental.starter,
+  pythian.wfc.instrumental.stream,
+  pythian.wfc.percussion,
+  pythian.tools.studio.sounds,
+  pythian.tools.studio.style.json,
+  pythian.tools.studio.projects,
+  pythian.tools.studio.&library.discovery,
+  pythian.tools.studio.playlist.learning;
+
+var
+  GChecks: Integer = 0;
+
+procedure Check(const ACond: Boolean; const AMsg: String);
+begin
+  Inc(GChecks);
+  if not ACond then
+    raise Exception.Create('FAIL: ' + AMsg);
+end;
+
+function NextRand01(var ASeed: Cardinal): Double;
+begin
+  ASeed := Cardinal((QWord(ASeed) * 1664525 + 1013904223) and $FFFFFFFF);
+  Result := (ASeed and $FFFFFF) / 16777216.0;
+end;
+
+function MidiToHz(const AMidi: Integer): Double;
+begin
+  Result := 440.0 * Power(2.0, (AMidi - 69) / 12.0);
+end;
+
+procedure AddKick(var ASamples: TAudioSamples; const ASr, AStart: Integer; const AGain: Double);
+var
+  K, LLen: Integer;
+  LT, LPhase, LFreq, LEnv, LSamp: Double;
+begin
+  LLen := Round(0.095 * ASr);
+  LPhase := 0.0;
+  for K := 0 to LLen - 1 do
+  begin
+    if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
+    LT := K / Double(ASr);
+    { Clean studio sub-kick (112 Hz -> 48 Hz, smooth 3.5 ms attack) so its energy
+      stays cleanly inside 0..200 Hz without mid-band 200..2000 Hz chirp bleed. }
+    LFreq := 48.0 + 64.0 * Exp(-LT * 42.0);
+    LPhase := LPhase + 2.0 * Pi * LFreq / ASr;
+    LEnv := Exp(-LT * 32.0) * Min(1.0, LT / 0.0035);
+    LSamp := AGain * LEnv * Sin(LPhase);
+    ASamples[AStart + K] := ASamples[AStart + K] + Single(LSamp);
+  end;
+end;
+
+procedure AddSnare(var ASamples: TAudioSamples; const ASr, AStart: Integer;
+  const AGain: Double; var ASeed: Cardinal);
+var
+  K, LLen: Integer;
+  LT, LBody, LNoise, LPrevHp, LPrevLp, LAlphaHp, LAlphaLp, LBand, LEnv: Double;
+begin
+  LLen := Round(0.080 * ASr);
+  LPrevHp := 0.0;
+  LPrevLp := 0.0;
+  { Real studio snare body+crack spans 320..3400 Hz (dominant 200..2000 Hz body + crisp wire snap) }
+  LAlphaHp := 1.0 - Exp(-2.0 * Pi * 340.0 / ASr);
+  LAlphaLp := 1.0 - Exp(-2.0 * Pi * 3200.0 / ASr);
+  for K := 0 to LLen - 1 do
+  begin
+    if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
+    LT := K / Double(ASr);
+    LBody := Exp(-LT * 44.0) * (Sin(2.0 * Pi * 315.0 * LT) + 0.55 * Sin(2.0 * Pi * 610.0 * LT));
+    LNoise := NextRand01(ASeed) * 2.0 - 1.0;
+    LPrevHp := LPrevHp + LAlphaHp * (LNoise - LPrevHp);
+    LBand := LNoise - LPrevHp;
+    LPrevLp := LPrevLp + LAlphaLp * (LBand - LPrevLp);
+    LEnv := Exp(-LT * 36.0) * Min(1.0, LT / 0.0012);
+    ASamples[AStart + K] := ASamples[AStart + K] +
+      Single(AGain * (0.48 * LBody + 1.15 * LEnv * LPrevLp));
+  end;
+end;
+
+procedure AddHat(var ASamples: TAudioSamples; const ASr, AStart: Integer;
+  const AGain: Double; var ASeed: Cardinal);
+var
+  K, LLen: Integer;
+  LT, LNoise, LPrevN, LHigh, LEnv: Double;
+begin
+  LLen := Round(0.045 * ASr);
+  LPrevN := 0.0;
+  for K := 0 to LLen - 1 do
+  begin
+    if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
+    LT := K / Double(ASr);
+    LNoise := NextRand01(ASeed) * 2.0 - 1.0;
+    LHigh := LNoise - LPrevN;
+    LPrevN := LNoise;
+    LEnv := Exp(-LT * 80.0) * Min(1.0, LT / 0.001);
+    ASamples[AStart + K] := ASamples[AStart + K] + Single(AGain * LEnv * LHigh * 0.65);
+  end;
+end;
+
+procedure AddSustainedBass(var ASamples: TAudioSamples; const ASr, AStart, ALen: Integer;
+  const AFreqHz, AGain: Double);
+var
+  K: Integer;
+  LT, LFade, LDur: Double;
+begin
+  if ALen <= 0 then Exit;
+  LDur := ALen / Double(ASr);
+  for K := 0 to ALen - 1 do
+  begin
+    if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
+    LT := K / Double(ASr);
+    LFade := Min(1.0, LT / 0.015) * Min(1.0, (LDur - LT) / 0.020);
+    ASamples[AStart + K] := ASamples[AStart + K] +
+      Single(AGain * LFade * (0.86 * Sin(2.0 * Pi * AFreqHz * LT) +
+                              0.14 * Sin(4.0 * Pi * AFreqHz * LT)));
+  end;
+end;
+
+procedure AddPulsedBass(var ASamples: TAudioSamples; const ASr, AStart, ALen: Integer;
+  const AFreqHz, AGain: Double);
+var
+  K: Integer;
+  LT, LEnv: Double;
+begin
+  for K := 0 to ALen - 1 do
+  begin
+    if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
+    LT := K / Double(ASr);
+    LEnv := Exp(-LT * 18.0) * Min(1.0, LT / 0.003);
+    ASamples[AStart + K] := ASamples[AStart + K] +
+      Single(AGain * LEnv * (0.68 * Sin(2.0 * Pi * AFreqHz * LT) +
+                             0.24 * Sin(4.0 * Pi * AFreqHz * LT) +
+                             0.12 * Sin(6.0 * Pi * AFreqHz * LT)));
+  end;
+end;
+
+procedure AddWarmChord(var ASamples: TAudioSamples; const ASr, AStart, ALen: Integer;
+  const AMidis: array of Integer; const AGain: Double;
+  const AH2: Double = 0.28; const AH3: Double = 0.10);
+var
+  K, M: Integer;
+  LT, LDur, LEnv, LSum, LF: Double;
+begin
+  if (ALen <= 0) or (Length(AMidis) = 0) then Exit;
+  LDur := ALen / Double(ASr);
+  for K := 0 to ALen - 1 do
+  begin
+    if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
+    LT := K / Double(ASr);
+    LEnv := Min(1.0, LT / 0.035) * Min(1.0, (LDur - LT) / 0.035) * (0.58 + 0.42 * Exp(-LT * 2.0));
+    LSum := 0.0;
+    for M := 0 to High(AMidis) do
+    begin
+      LF := MidiToHz(AMidis[M]);
+      LSum := LSum + Sin(2.0 * Pi * LF * LT) +
+        AH2 * Sin(4.0 * Pi * LF * LT) +
+        AH3 * Sin(6.0 * Pi * LF * LT);
+    end;
+    ASamples[AStart + K] := ASamples[AStart + K] + Single(AGain * LEnv * LSum / Length(AMidis));
+  end;
+end;
+
+procedure NormalizePeak(var ASamples: TAudioSamples; const ATargetPeak: Double);
+var
+  I: Integer;
+  LPeak, LScale: Double;
+begin
+  LPeak := 0.0;
+  for I := 0 to High(ASamples) do
+    if Abs(ASamples[I]) > LPeak then LPeak := Abs(ASamples[I]);
+  if LPeak > ATargetPeak then
+  begin
+    LScale := ATargetPeak / LPeak;
+    for I := 0 to High(ASamples) do
+      ASamples[I] := Single(ASamples[I] * LScale);
+  end;
+end;
+
+procedure RenderGrooveSegment(var ASamples: TAudioSamples; const ASr: Integer;
+  const AStartSec, AEndSec, ABpm: Double; const AHalfTime, ADriveBass: Boolean;
+  const ASwingRatio: Double; const AGainScale: Double; var ASeed: Cardinal);
+const
+  CChords: array[0..3, 0..2] of Integer = (
+    (57, 60, 64), // Am
+    (53, 57, 60), // F
+    (60, 64, 67), // C
+    (55, 59, 62)  // G
+  );
+  CBass: array[0..3] of Integer = (45, 41, 48, 43);
+var
+  LStepSec, LBarSec, LT, LBarT, LStepT, LSwingDelay: Double;
+  LBarIdx, S, LFrame, LStepFrames, LBarFrames, LChordIdx: Integer;
+  LMidis: array[0..2] of Integer;
+begin
+  LStepSec := 30.0 / ABpm; // 1 eighth-note cell
+  LBarSec := LStepSec * 8.0;
+  LStepFrames := Round(LStepSec * ASr);
+  LBarFrames := Round(LBarSec * ASr);
+  LT := AStartSec;
+  LBarIdx := 0;
+  while LT < AEndSec - 0.02 do
+  begin
+    LBarT := LT;
+    LChordIdx := LBarIdx mod 4;
+    LMidis[0] := CChords[LChordIdx, 0];
+    LMidis[1] := CChords[LChordIdx, 1];
+    LMidis[2] := CChords[LChordIdx, 2];
+
+    LFrame := Round(LBarT * ASr);
+    if LBarT + LBarSec <= AEndSec + 0.1 then
+      AddWarmChord(ASamples, ASr, LFrame, LBarFrames, LMidis, 0.16 * AGainScale);
+
+    if not ADriveBass then
+      AddSustainedBass(ASamples, ASr, LFrame, LBarFrames, MidiToHz(CBass[LChordIdx]), 0.17 * AGainScale);
+
+    for S := 0 to 7 do
+    begin
+      LSwingDelay := 0.0;
+      if (S and 1) = 1 then
+        LSwingDelay := ASwingRatio * (LStepSec * 0.3333);
+      LStepT := LBarT + S * LStepSec + LSwingDelay;
+      if LStepT >= AEndSec then Break;
+      LFrame := Round(LStepT * ASr);
+
+      if ADriveBass then
+      begin
+        { Driving 8th-note melodic/rock bassline (root-5th-root-3rd-root-5th-4th-5th) }
+        case S of
+          0, 2, 4: AddPulsedBass(ASamples, ASr, LFrame, Round(LStepFrames * 0.72),
+            MidiToHz(CBass[LChordIdx]), 0.36 * AGainScale);
+          1, 5, 7: AddPulsedBass(ASamples, ASr, LFrame, Round(LStepFrames * 0.72),
+            MidiToHz(CBass[LChordIdx] + 7), 0.36 * AGainScale);
+          3: AddPulsedBass(ASamples, ASr, LFrame, Round(LStepFrames * 0.72),
+            MidiToHz(CBass[LChordIdx] + 3), 0.36 * AGainScale);
+        else
+          AddPulsedBass(ASamples, ASr, LFrame, Round(LStepFrames * 0.72),
+            MidiToHz(CBass[LChordIdx] + 5), 0.36 * AGainScale);
+        end;
+      end;
+
+      if AHalfTime then
+      begin
+        if (S = 0) or (S = 2) then
+          AddKick(ASamples, ASr, LFrame, 0.85 * AGainScale);
+        if S = 4 then
+          AddSnare(ASamples, ASr, LFrame, 0.65 * AGainScale, ASeed);
+        if (S and 1) = 0 then
+          AddHat(ASamples, ASr, LFrame, 0.04 * AGainScale, ASeed);
+      end
+      else
+      begin
+        if (S = 0) or (S = 4) then
+          AddKick(ASamples, ASr, LFrame, 0.85 * AGainScale);
+        if (S = 2) or (S = 6) then
+          AddSnare(ASamples, ASr, LFrame, 0.62 * AGainScale, ASeed);
+        if (S and 1) = 0 then
+          AddHat(ASamples, ASr, LFrame, 0.04 * AGainScale, ASeed)
+        else if ASwingRatio > 0.05 then
+          AddHat(ASamples, ASr, LFrame, 0.24 * AGainScale, ASeed);
+      end;
+    end;
+    LT := LT + LBarSec;
+    Inc(LBarIdx);
+  end;
+end;
+
+{ ============================================================================
+  TEST 1: Sub-Beat Phase Invariance (0, +60, +120, +180 ms)
+  ============================================================================ }
+procedure Test1SubBeatPhaseInvariance;
+const
+  CSr = 24000;
+  CShiftsMs: array[0..3] of Integer = (0, 60, 120, 180);
+var
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LObs: TMusicalObservations;
+  LGrid: TProposedMusicalGrid;
+  LProf: TAcousticProfile;
+  LCorp: TLearnedProductionCorpus;
+  LRefKick, LRefSnare: array[0..7] of Double;
+  LSeed: Cardinal;
+  K, S: Integer;
+  LMaxDiff, LD: Double;
+begin
+  WriteLn('--- Test 1: Sub-Beat Phase Invariance (0, +60, +120, +180 ms) ---');
+  for K := 0 to High(CShiftsMs) do
+  begin
+    SetLength(LSamples, Round(17.0 * CSr));
+    FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+    LSeed := 1001 + Cardinal(K) * 17;
+    RenderGrooveSegment(LSamples, CSr, CShiftsMs[K] / 1000.0, 16.0 + CShiftsMs[K] / 1000.0,
+      120.0, False, False, 0.0, 1.0, LSeed);
+    NormalizePeak(LSamples, 0.90);
+    LClip := TAudioClip.Create(CSr, 1, LSamples);
+    try
+      LObs := MeasureMusicalObservations(LClip);
+      LGrid := ProposeMusicalGrid(LObs, CSr, LClip.FrameCount, 500000, 0);
+      LProf := MeasureAcousticProfile(LClip, 500000);
+      LCorp := LearnProductionCorpusFromGrid(LGrid, LProf, 'phase-' + IntToStr(CShiftsMs[K]));
+      Check(LCorp.Valid and LCorp.HasLearnedGroove,
+        'Phase shift ' + IntToStr(CShiftsMs[K]) + 'ms must produce valid groove');
+      WriteLn(Format('  Shift +%3dms (shift=%d): Kick[0]=%.2f [4]=%.2f | Snare[2]=%.2f [6]=%.2f | SnareOdd=%.2f',
+        [CShiftsMs[K], ComputeMusicalGridDownbeatShift(LGrid, True),
+         LCorp.DrumStepProb[0, 0], LCorp.DrumStepProb[0, 4],
+         LCorp.DrumStepProb[1, 2], LCorp.DrumStepProb[1, 6],
+         Max(Max(LCorp.DrumStepProb[1, 1], LCorp.DrumStepProb[1, 3]),
+             Max(LCorp.DrumStepProb[1, 5], LCorp.DrumStepProb[1, 7]))]));
+      Check((LCorp.DrumStepProb[0, 0] >= 0.70) and (LCorp.DrumStepProb[0, 4] >= 0.70),
+        'Kick must remain locked to steps 0 & 4 at shift +' + IntToStr(CShiftsMs[K]) + 'ms');
+      Check((LCorp.DrumStepProb[1, 2] >= 0.70) and (LCorp.DrumStepProb[1, 6] >= 0.70),
+        'Snare must remain locked to steps 2 & 6 at shift +' + IntToStr(CShiftsMs[K]) + 'ms');
+      Check((LCorp.DrumStepProb[1, 1] <= 0.25) and (LCorp.DrumStepProb[1, 3] <= 0.25) and
+            (LCorp.DrumStepProb[1, 5] <= 0.25) and (LCorp.DrumStepProb[1, 7] <= 0.25),
+        'Snare must not smear onto odd steps at shift +' + IntToStr(CShiftsMs[K]) + 'ms');
+      if K = 0 then
+      begin
+        for S := 0 to 7 do
+        begin
+          LRefKick[S] := LCorp.DrumStepProb[0, S];
+          LRefSnare[S] := LCorp.DrumStepProb[1, S];
+        end;
+      end
+      else
+      begin
+        LMaxDiff := 0.0;
+        for S := 0 to 7 do
+        begin
+          LD := Abs(LCorp.DrumStepProb[0, S] - LRefKick[S]);
+          if LD > LMaxDiff then LMaxDiff := LD;
+          if S in [1, 2, 3, 5, 6, 7] then
+          begin
+            LD := Abs(LCorp.DrumStepProb[1, S] - LRefSnare[S]);
+            if LD > LMaxDiff then LMaxDiff := LD;
+          end;
+        end;
+        Check(LMaxDiff <= 0.15,
+          Format('Aligned DrumStepProb diverged by %.2f at +%dms', [LMaxDiff, CShiftsMs[K]]));
+      end;
+    finally
+      LClip.Free;
+    end;
+  end;
+  WriteLn('  OK: Sub-beat phase invariance passed across all 4 offsets.');
+end;
+
+{ ============================================================================
+  TEST 2: Joint Downbeat Alignment Across All 8 Circular Rotations
+  ============================================================================ }
+function MakeRotatedGrid(const AKind, ARot: Integer): TProposedMusicalGrid;
+var
+  LCells, C, LLogical, B, S: Integer;
+begin
+  Result := Default(TProposedMusicalGrid);
+  Result.Version := MusicalProposalVersion;
+  Result.Policy := MusicalProposalPolicy;
+  Result.SampleRate := 24000;
+  Result.TempoMicroseconds := 500000;
+  LCells := 10 * 8;
+  SetLength(Result.Frames, LCells);
+  SetLength(Result.Known, LCells);
+  SetLength(Result.Drums, LCells);
+  for C := 0 to LCells - 1 do
+  begin
+    LLogical := (C - ARot + 800) mod 80;
+    B := LLogical div 8;
+    S := LLogical mod 8;
+    Result.Known[C] := True;
+    SetLength(Result.Frames[C], 3);
+
+    { Bass: root changes per bar on step 0 }
+    if (S = 0) or ((AKind = 0) and (S = 4)) then
+      Result.Frames[C][0].Action := caAttack
+    else
+      Result.Frames[C][0].Action := caHold;
+    SetLength(Result.Frames[C][0].Tones, 1);
+    Result.Frames[C][0].Tones[0].Pitch := 36 + ((B mod 4) * 2);
+    Result.Frames[C][0].Tones[0].Velocity := 90;
+
+    { Harmony: chord changes cleanly on Beat 1 (step 0) }
+    if S = 0 then
+    begin
+      Result.Frames[C][1].Action := caAttack;
+      SetLength(Result.Frames[C][1].Tones, 3);
+      Result.Frames[C][1].Tones[0].Pitch := 48 + ((B mod 4) * 2);
+      Result.Frames[C][1].Tones[0].Velocity := 84;
+      Result.Frames[C][1].Tones[1].Pitch := 52 + ((B mod 4) * 2);
+      Result.Frames[C][1].Tones[1].Velocity := 84;
+      Result.Frames[C][1].Tones[2].Pitch := 55 + ((B mod 4) * 2);
+      Result.Frames[C][1].Tones[2].Velocity := 84;
+    end
+    else
+    begin
+      Result.Frames[C][1].Action := caHold;
+      SetLength(Result.Frames[C][1].Tones, 3);
+      Result.Frames[C][1].Tones[0].Pitch := 48 + ((B mod 4) * 2);
+      Result.Frames[C][1].Tones[0].Velocity := 84;
+      Result.Frames[C][1].Tones[1].Pitch := 52 + ((B mod 4) * 2);
+      Result.Frames[C][1].Tones[1].Velocity := 84;
+      Result.Frames[C][1].Tones[2].Pitch := 55 + ((B mod 4) * 2);
+      Result.Frames[C][1].Tones[2].Velocity := 84;
+    end;
+
+    Result.Frames[C][2].Action := caRest;
+
+    case AKind of
+      0: // Standard 4/4 rock/pop
+      begin
+        Result.Drums[C][0] := IfThen((S = 0) or (S = 4), 108, 0);
+        Result.Drums[C][1] := IfThen((S = 2) or (S = 6), 110, 0);
+        Result.Drums[C][2] := IfThen((S and 1) = 0, 76, 52);
+      end;
+      1: // Half-time boom-bap (Kick 0, 2, 7; Snare Beat 3 = 4)
+      begin
+        Result.Drums[C][0] := IfThen((S = 0) or (S = 2), 104, IfThen(S = 7, 72, 0));
+        Result.Drums[C][1] := IfThen(S = 4, 112, 0);
+        Result.Drums[C][2] := IfThen((S and 1) = 0, 68, 0);
+      end;
+    else
+      // Drumless chords
+      Result.Drums[C][0] := 0;
+      Result.Drums[C][1] := 0;
+      Result.Drums[C][2] := 0;
+    end;
+  end;
+end;
+
+procedure Test2JointDownbeatRotations;
+var
+  R, LShift: Integer;
+  LGrid: TProposedMusicalGrid;
+  LProf: TAcousticProfile;
+  LCorp: TLearnedProductionCorpus;
+begin
+  WriteLn('--- Test 2: Joint Downbeat Alignment (24 circular rotations) ---');
+  LProf := DefaultAcousticProfile;
+  LProf.Valid := True;
+  LProf.DrumPresence01 := 0.65;
+
+  for R := 0 to 7 do
+  begin
+    { Standard 4/4 }
+    LGrid := MakeRotatedGrid(0, R);
+    LShift := ComputeMusicalGridDownbeatShift(LGrid, True);
+    Check(LShift = R, Format('Standard 4/4 rot=%d got shift=%d', [R, LShift]));
+    LCorp := LearnProductionCorpusFromGrid(LGrid, LProf, 'std44');
+    Check((LCorp.DrumStepProb[1, 2] >= 0.90) and (LCorp.DrumStepProb[1, 6] >= 0.90) and
+          (LCorp.DrumStepProb[1, 3] < 0.05) and (LCorp.DrumStepProb[1, 7] < 0.05),
+      Format('Standard 4/4 rot=%d snare must align to 2 & 6', [R]));
+
+    { Half-time boom-bap }
+    LGrid := MakeRotatedGrid(1, R);
+    LShift := ComputeMusicalGridDownbeatShift(LGrid, True);
+    Check(LShift = R, Format('Half-time boom-bap rot=%d got shift=%d', [R, LShift]));
+    LCorp := LearnProductionCorpusFromGrid(LGrid, LProf, 'boombap');
+    Check((LCorp.DrumStepProb[1, 4] >= 0.90) and (LCorp.DrumStepProb[0, 0] >= 0.90),
+      Format('Half-time boom-bap rot=%d snare must align to step 4 & kick to step 0', [R]));
+
+    { Drumless chords }
+    LGrid := MakeRotatedGrid(2, R);
+    LShift := ComputeMusicalGridDownbeatShift(LGrid, False);
+    Check(LShift = R, Format('Drumless chords rot=%d got shift=%d', [R, LShift]));
+  end;
+  WriteLn('  OK: All 24/24 rotations (Standard 4/4, Half-Time Boom-Bap, Drumless) aligned exactly.');
+end;
+
+{ ============================================================================
+  TEST 3: Full-Window Tempo Consensus + 5ms Swing + Snare Half-Time Separation
+  ============================================================================ }
+procedure Test3TempoConsensusSwingAndHalfTime;
+const
+  CSr = 24000;
+var
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LBogusBpms, LBogusScores: array of Double;
+  LBpm, LConf: Double;
+  LProfStraight, LProfSwung: TAcousticProfile;
+  LObsHalf, LObsStd: TBarTempoObservations;
+  LHalfMean, LStdMean: Double;
+  LSeed: Cardinal;
+  B: Integer;
+begin
+  WriteLn('--- Test 3: Full-Window Tempo Consensus, 5ms Swing & Snare Half-Time ---');
+
+  { 3A: 30s clip = 8s quiet ambient intro + 22s 124 BPM half-time groove }
+  SetLength(LSamples, 30 * CSr);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  AddWarmChord(LSamples, CSr, 0, 8 * CSr, [57, 60, 64], 0.04);
+  LSeed := 3001;
+  RenderGrooveSegment(LSamples, CSr, 8.0, 30.0, 124.0, True, False, 0.0, 1.0, LSeed);
+  NormalizePeak(LSamples, 0.90);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    SetLength(LBogusBpms, 2);
+    SetLength(LBogusScores, 2);
+    LBogusBpms[0] := 150.0; LBogusScores[0] := 0.95;
+    LBogusBpms[1] := 88.9;  LBogusScores[1] := 0.80;
+    LBpm := EstimateWindowTempoConsensusBpm(LClip, LBogusBpms, LBogusScores, LConf);
+    WriteLn(Format('  3A TempoConsensus (8s intro + 22s 124 BPM, bogus 150/88.9): %.2f BPM (conf=%.3f)',
+      [LBpm, LConf]));
+    Check((Abs(LBpm - 124.0) <= 2.0) and (LConf >= 0.30),
+      Format('Full-window tempo consensus must recover ~124 BPM (got %.2f, conf=%.3f)', [LBpm, LConf]));
+  finally
+    LClip.Free;
+  end;
+
+  { 3B: 5ms SwingRatio01 (straight vs triplet swung groove at 100 BPM — identical
+        hits on off-beats, 50% straight vs 65% triplet shuffle) }
+  SetLength(LSamples, 12 * CSr);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeed := 3002;
+  RenderGrooveSegment(LSamples, CSr, 0.0, 12.0, 100.0, False, False, 0.0, 1.0, LSeed);
+  for B := 0 to 19 do
+    AddSnare(LSamples, CSr, Round((B * 0.600 + 0.300) * CSr), 0.36, LSeed);
+  NormalizePeak(LSamples, 0.90);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    LProfStraight := MeasureAcousticProfile(LClip, 600000);
+  finally
+    LClip.Free;
+  end;
+
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeed := 3003;
+  RenderGrooveSegment(LSamples, CSr, 0.0, 12.0, 100.0, False, False, 0.0, 1.0, LSeed);
+  for B := 0 to 19 do
+    AddSnare(LSamples, CSr, Round((B * 0.600 + 0.390) * CSr), 0.36, LSeed);
+  NormalizePeak(LSamples, 0.90);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    LProfSwung := MeasureAcousticProfile(LClip, 600000);
+  finally
+    LClip.Free;
+  end;
+  WriteLn(Format('  3B 5ms SwingRatio01: straight=%.3f, swung=%.3f',
+    [LProfStraight.SwingRatio01, LProfSwung.SwingRatio01]));
+  Check(LProfStraight.SwingRatio01 <= 0.18,
+    Format('Straight groove swing must stay low (got %.3f)', [LProfStraight.SwingRatio01]));
+  Check((LProfSwung.SwingRatio01 >= 0.40) and
+        (LProfSwung.SwingRatio01 > LProfStraight.SwingRatio01 + 0.30),
+    Format('Swung triplet groove must show high swing (straight=%.3f swung=%.3f)',
+      [LProfStraight.SwingRatio01, LProfSwung.SwingRatio01]));
+
+  { 3C: Snare-aware Half-Time vs Standard 4/4 separation in MeasureBarTempoObservations }
+  SetLength(LSamples, Round(16.0 * CSr));
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeed := 3004;
+  RenderGrooveSegment(LSamples, CSr, 0.0, 15.5, 124.0, True, False, 0.0, 1.0, LSeed);
+  NormalizePeak(LSamples, 0.90);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    LObsHalf := MeasureBarTempoObservations(LClip, 483871, 8);
+  finally
+    LClip.Free;
+  end;
+
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeed := 3005;
+  RenderGrooveSegment(LSamples, CSr, 0.0, 15.5, 124.0, False, False, 0.0, 1.0, LSeed);
+  NormalizePeak(LSamples, 0.90);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    LObsStd := MeasureBarTempoObservations(LClip, 483871, 8);
+  finally
+    LClip.Free;
+  end;
+
+  LHalfMean := 0.0;
+  LStdMean := 0.0;
+  for B := 1 to 6 do
+  begin
+    LHalfMean := LHalfMean + LObsHalf[B].HalfTimeRatio;
+    LStdMean := LStdMean + LObsStd[B].HalfTimeRatio;
+  end;
+  LHalfMean := LHalfMean / 6.0;
+  LStdMean := LStdMean / 6.0;
+  WriteLn(Format('  3C Snare HalfTimeRatio: boom-bap=%.3f, standard44=%.3f', [LHalfMean, LStdMean]));
+  Check((LHalfMean >= 0.52) and (LStdMean <= 0.48) and (LHalfMean > LStdMean + 0.14),
+    Format('Snare half-time must clearly separate from standard 4/4 (half=%.3f std=%.3f)',
+      [LHalfMean, LStdMean]));
+end;
+
+{ ============================================================================
+  TEST 4: Bass Sustain vs 8th-Drive + Lead Overtone Rejection & Motif Ranking
+  ============================================================================ }
+procedure Test4BassSustainAndLeadMotifHygiene;
+const
+  CSr = 24000;
+var
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LObs: TMusicalObservations;
+  LGrid: TProposedMusicalGrid;
+  LProf: TAcousticProfile;
+  LCorpSust, LCorpDrive: TLearnedProductionCorpus;
+  LMotifGrid: TProposedMusicalGrid;
+  LBank: TLearnedMotifBank;
+  LSeed: Cardinal;
+  I, C, B, S, LActiveHops, LTotalHops: Integer;
+  LFreq: Double;
+  LLeadRatio: Double;
+begin
+  WriteLn('--- Test 4: Bass Sustain vs 8th-Drive & Lead/Motif Hygiene ---');
+
+  { 4A: Sustained sub-bass vs driving 8th-note bass }
+  SetLength(LSamples, 16 * CSr);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeed := 4001;
+  RenderGrooveSegment(LSamples, CSr, 0.0, 16.0, 120.0, True, False, 0.0, 1.0, LSeed);
+  NormalizePeak(LSamples, 0.90);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    LObs := MeasureMusicalObservations(LClip);
+    LGrid := ProposeMusicalGrid(LObs, CSr, LClip.FrameCount, 500000, 0);
+    LProf := MeasureAcousticProfile(LClip, 500000);
+    { Force mellow electronic profile envelope to test learner texture gate directly }
+    LProf.PulseSubdivision := 2;
+    LProf.SubBeatDrive01 := 0.14;
+    LProf.BassPulse01 := 0.12;
+    LProf.BassEighthCoherence := 1.4;
+    LCorpSust := LearnProductionCorpusFromGrid(LGrid, LProf, 'sustained-bass');
+  finally
+    LClip.Free;
+  end;
+
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeed := 4002;
+  RenderGrooveSegment(LSamples, CSr, 0.0, 16.0, 120.0, False, True, 0.0, 1.0, LSeed);
+  NormalizePeak(LSamples, 0.90);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    LObs := MeasureMusicalObservations(LClip);
+    LGrid := ProposeMusicalGrid(LObs, CSr, LClip.FrameCount, 500000, 0);
+    LProf := MeasureAcousticProfile(LClip, 500000);
+    LProf.PulseSubdivision := 2;
+    LProf.SubBeatDrive01 := Min(0.38, LProf.SubBeatDrive01);
+    LCorpDrive := LearnProductionCorpusFromGrid(LGrid, LProf, 'driving-8th-bass');
+  finally
+    LClip.Free;
+  end;
+
+  WriteLn(Format('  4A Bass: sustained=%.2f atk/bar (8th=%.2f, pocket=%.2f) | drive=%.2f atk/bar (8th=%.2f, BassPulse=%.2f)',
+    [LCorpSust.AvgBassAttacks, LCorpSust.TexWeights[SL_TEX_EIGHTH_DRIVE],
+     LCorpSust.TexWeights[SL_TEX_WARM_POCKET],
+     LCorpDrive.AvgBassAttacks, LCorpDrive.TexWeights[SL_TEX_EIGHTH_DRIVE], LProf.BassPulse01]));
+  Check((LCorpSust.AvgBassAttacks <= 2.5) and
+        (LCorpSust.TexWeights[SL_TEX_EIGHTH_DRIVE] < 0.15) and
+        (LCorpSust.TexWeights[SL_TEX_WARM_POCKET] >= 0.50),
+    Format('Sustained bass must classify into warm_pocket, not eighth_drive (atk=%.2f 8th=%.2f pocket=%.2f)',
+      [LCorpSust.AvgBassAttacks, LCorpSust.TexWeights[SL_TEX_EIGHTH_DRIVE],
+       LCorpSust.TexWeights[SL_TEX_WARM_POCKET]]));
+  Check((LCorpDrive.AvgBassAttacks >= 5.0) and
+        (LCorpDrive.AvgBassAttacks > LCorpSust.AvgBassAttacks + 3.0) and
+        (LCorpDrive.TexWeights[SL_TEX_EIGHTH_DRIVE] >= 0.50),
+    Format('Driving 8th bass must trigger >=5 attacks/bar & eighth_drive (drive=%.2f 8th=%.2f)',
+      [LCorpDrive.AvgBassAttacks, LCorpDrive.TexWeights[SL_TEX_EIGHTH_DRIVE]]));
+
+  { 4B: Lead harmonic-overtone rejection on rich chord progression (no lead melody!) }
+  SetLength(LSamples, 16 * CSr);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 7 do
+  begin
+    case B mod 4 of
+      0: begin
+           AddWarmChord(LSamples, CSr, B * 2 * CSr, 2 * CSr, [57, 60, 64], 0.42, 0.55, 0.35);
+           AddSustainedBass(LSamples, CSr, B * 2 * CSr, 2 * CSr, MidiToHz(45), 0.28);
+         end;
+      1: begin
+           AddWarmChord(LSamples, CSr, B * 2 * CSr, 2 * CSr, [53, 57, 60], 0.42, 0.55, 0.35);
+           AddSustainedBass(LSamples, CSr, B * 2 * CSr, 2 * CSr, MidiToHz(41), 0.28);
+         end;
+      2: begin
+           AddWarmChord(LSamples, CSr, B * 2 * CSr, 2 * CSr, [60, 64, 67], 0.42, 0.55, 0.35);
+           AddSustainedBass(LSamples, CSr, B * 2 * CSr, 2 * CSr, MidiToHz(48), 0.28);
+         end;
+    else
+      begin
+        AddWarmChord(LSamples, CSr, B * 2 * CSr, 2 * CSr, [55, 59, 62], 0.42, 0.55, 0.35);
+        AddSustainedBass(LSamples, CSr, B * 2 * CSr, 2 * CSr, MidiToHz(43), 0.28);
+      end;
+    end;
+  end;
+  NormalizePeak(LSamples, 0.85);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    LObs := MeasureMusicalObservations(LClip);
+    LTotalHops := Length(LObs.LeadSpectralMidi);
+    LActiveHops := 0;
+    for I := 0 to LTotalHops - 1 do
+      if LObs.LeadSpectralMidi[I] >= 0 then Inc(LActiveHops);
+    if LTotalHops > 0 then LLeadRatio := LActiveHops / Double(LTotalHops) else LLeadRatio := 0.0;
+    WriteLn(Format('  4B Lead Overtone Rejection (harmonic-rich chords, no lead): activeLeadHops=%.1f%%',
+      [LLeadRatio * 100.0]));
+    Check(LLeadRatio <= 0.25,
+      Format('Overtone rejection must suppress upper chord partials as false lead (got %.1f%%)',
+        [LLeadRatio * 100.0]));
+  finally
+    LClip.Free;
+  end;
+
+  { 4C: Singable lyrical motif outranks hyperactive chord-hopping chatter }
+  LMotifGrid := Default(TProposedMusicalGrid);
+  LMotifGrid.Version := MusicalProposalVersion;
+  LMotifGrid.Policy := MusicalProposalPolicy;
+  LMotifGrid.SampleRate := CSr;
+  LMotifGrid.TempoMicroseconds := 500000;
+  SetLength(LMotifGrid.Frames, 12 * 8);
+  SetLength(LMotifGrid.Known, 12 * 8);
+  SetLength(LMotifGrid.Drums, 12 * 8);
+  for B := 0 to 11 do
+  begin
+    for S := 0 to 7 do
+    begin
+      C := B * 8 + S;
+      LMotifGrid.Known[C] := True;
+      SetLength(LMotifGrid.Frames[C], 3);
+      if S = 0 then LMotifGrid.Frames[C][0].Action := caAttack
+      else LMotifGrid.Frames[C][0].Action := caHold;
+      SetLength(LMotifGrid.Frames[C][0].Tones, 1);
+      LMotifGrid.Frames[C][0].Tones[0].Pitch := 45;
+      LMotifGrid.Frames[C][0].Tones[0].Velocity := 86;
+
+      if S = 0 then LMotifGrid.Frames[C][1].Action := caAttack
+      else LMotifGrid.Frames[C][1].Action := caHold;
+      SetLength(LMotifGrid.Frames[C][1].Tones, 3);
+      LMotifGrid.Frames[C][1].Tones[0].Pitch := 57; LMotifGrid.Frames[C][1].Tones[0].Velocity := 82;
+      LMotifGrid.Frames[C][1].Tones[1].Pitch := 60; LMotifGrid.Frames[C][1].Tones[1].Velocity := 82;
+      LMotifGrid.Frames[C][1].Tones[2].Pitch := 64; LMotifGrid.Frames[C][1].Tones[2].Velocity := 82;
+
+      if B < 6 then
+      begin
+        { Lyrical 2-bar singable motif with sustained holds & breathing rests }
+        case (B mod 2) * 8 + S of
+          0: begin LMotifGrid.Frames[C][2].Action := caAttack; LFreq := 69; end;
+          1: begin LMotifGrid.Frames[C][2].Action := caHold;   LFreq := 69; end;
+          2: begin LMotifGrid.Frames[C][2].Action := caAttack; LFreq := 72; end;
+          3: begin LMotifGrid.Frames[C][2].Action := caHold;   LFreq := 72; end;
+          4: begin LMotifGrid.Frames[C][2].Action := caAttack; LFreq := 74; end;
+          5: begin LMotifGrid.Frames[C][2].Action := caHold;   LFreq := 74; end;
+          6, 7: begin LMotifGrid.Frames[C][2].Action := caRest; LFreq := 0; end;
+          8: begin LMotifGrid.Frames[C][2].Action := caAttack; LFreq := 72; end;
+          9: begin LMotifGrid.Frames[C][2].Action := caAttack; LFreq := 71; end;
+          10: begin LMotifGrid.Frames[C][2].Action := caAttack; LFreq := 69; end;
+          11: begin LMotifGrid.Frames[C][2].Action := caHold;  LFreq := 69; end;
+        else
+          begin LMotifGrid.Frames[C][2].Action := caRest; LFreq := 0; end;
+        end;
+        if LMotifGrid.Frames[C][2].Action <> caRest then
+        begin
+          SetLength(LMotifGrid.Frames[C][2].Tones, 1);
+          LMotifGrid.Frames[C][2].Tones[0].Pitch := Round(LFreq);
+          LMotifGrid.Frames[C][2].Tones[0].Velocity := 90;
+        end;
+      end
+      else
+      begin
+        { Hyperactive 14-attack jagged chord-hopping chatter with huge leaps }
+        if (S <> 7) then
+        begin
+          LMotifGrid.Frames[C][2].Action := caAttack;
+          SetLength(LMotifGrid.Frames[C][2].Tones, 1);
+          if (S and 1) = 0 then
+            LMotifGrid.Frames[C][2].Tones[0].Pitch := 60 + (S mod 3)
+          else
+            LMotifGrid.Frames[C][2].Tones[0].Pitch := 76 + (S mod 4);
+          LMotifGrid.Frames[C][2].Tones[0].Velocity := 90;
+        end
+        else
+          LMotifGrid.Frames[C][2].Action := caRest;
+      end;
+    end;
+  end;
+  LProf := DefaultAcousticProfile;
+  LProf.Valid := True;
+  LProf.DrumPresence01 := 0.0;
+  LBank := LearnMotifBankFromGrid(LMotifGrid, LProf, 'motif-rank');
+  Check(LBank.Valid and (Length(LBank.Motifs) >= 1), 'Motif bank must mine candidate motifs');
+  WriteLn(Format('  4C Top Motif: active=%d, rests=%d, meanInt=%.2f, weight=%.2f',
+    [LBank.Motifs[0].ActiveSteps, LBank.Motifs[0].RestSteps,
+     LBank.Motifs[0].MeanInterval, LBank.Motifs[0].Weight]));
+  Check((LBank.Motifs[0].MeanInterval <= 5.5) and (LBank.Motifs[0].RestSteps >= 3),
+    Format('Singable motif must outrank jagged chatter (meanInt=%.2f rests=%d)',
+      [LBank.Motifs[0].MeanInterval, LBank.Motifs[0].RestSteps]));
+end;
+
+{ ============================================================================
+  TEST 5: Graph 2 Minority-Feel Trap + Bounded Whole-Bar Snap + Relative Drums
+  ============================================================================ }
+function MakeStarter: TInstrumentalStarter;
+var
+  LPattern: TPitchPattern;
+  I: Integer;
+begin
+  LPattern := nil;
+  SetLength(LPattern, 8);
+  for I := 0 to High(LPattern) do
+  begin
+    LPattern[I] := Default(TPitchPatternCell);
+    LPattern[I].Kind := pskPitch;
+    LPattern[I].Note := 57 + (I div 2) * 2;
+    LPattern[I].Velocity := 88;
+    LPattern[I].Attack := (I mod 2) = 0;
+  end;
+  Result := TInstrumentalStarter.Create(0, True, LPattern);
+end;
+
+function MakeSimpleGraph(const ARate: Integer): TBusGraph;
+var
+  LSettings: array[0..6] of TBusSettings;
+  I: Integer;
+begin
+  for I := 0 to 6 do
+  begin
+    LSettings[I] := DefaultBusSettings;
+    LSettings[I].Gain := 0.28;
+  end;
+  LSettings[6].Gain := 1.0;
+  Result := TBusGraph.Create(ARate, LSettings);
+  for I := 0 to 5 do
+    Result.AddSend(I, 6, stPostFader, 1.0, 0.0);
+end;
+
+procedure Test5Graph2FeelTrapSnapAndRelativeDrums;
+var
+  LCorp: TLearnedProductionCorpus;
+  LProf: TAcousticProfile;
+  LPlan: TProductionPlan;
+  LSeed, I, B, LPullCount, LHalfCount: Integer;
+  LStarter: TInstrumentalStarter;
+  LGraph: TBusGraph;
+  LOpts: TInstrumentalStreamOptions;
+  LStream: TInstrumentalMusicStream;
+  LBlock: TAudioSamples;
+  LTaps: TBusSampleBlocks;
+  LMaxJump, LJump, LKickSq, LSnareSq, LKickRms, LSnareRms: Double;
+  LFrames: Int64;
+begin
+  WriteLn('--- Test 5: Graph 2 Feel-Trap, Bounded Whole-Bar Snap & Relative Drums ---');
+
+  { 5A: Lo-Fi minority-feel trap (63% halftime, 20% steady, 8% pullback w/ asymmetric trans) }
+  LCorp := DefaultLearnedProductionCorpus;
+  LCorp.Valid := True;
+  LCorp.SourceBarCount := 73;
+  LCorp.SourceClipCount := 1;
+  LCorp.OriginSummary := 'lofi-trap-test';
+  LCorp.ArcWeights[SL_ARC_INTRO] := 0.08;
+  LCorp.ArcWeights[SL_ARC_PULSE] := 0.56;
+  LCorp.ArcWeights[SL_ARC_LIFT] := 0.14;
+  LCorp.ArcWeights[SL_ARC_PEAK] := 0.10;
+  LCorp.ArcWeights[SL_ARC_DROP] := 0.06;
+  LCorp.ArcWeights[SL_ARC_RESOLVE] := 0.06;
+  LCorp.TexWeights[SL_TEX_WARM_POCKET] := 0.72;
+  LCorp.TexWeights[SL_TEX_OPEN_WASH] := 0.28;
+  LCorp.HasLearnedTempoFeel := True;
+  LCorp.FeelWeights[SL_FEEL_HALFTIME] := 0.63;
+  LCorp.FeelWeights[SL_FEEL_STEADY] := 0.20;
+  LCorp.FeelWeights[SL_FEEL_PULLBACK] := 0.08;
+  LCorp.FeelWeights[SL_FEEL_BREAKDOWN] := 0.06;
+  LCorp.FeelWeights[SL_FEEL_RITARD] := 0.03;
+  LCorp.FeelTrans[SL_FEEL_HALFTIME, SL_FEEL_HALFTIME] := 0.80;
+  LCorp.FeelTrans[SL_FEEL_HALFTIME, SL_FEEL_STEADY] := 0.16;
+  LCorp.FeelTrans[SL_FEEL_HALFTIME, SL_FEEL_PULLBACK] := 0.018; // asymmetric trap!
+  LCorp.FeelTrans[SL_FEEL_STEADY, SL_FEEL_STEADY] := 0.60;
+  LCorp.FeelTrans[SL_FEEL_STEADY, SL_FEEL_HALFTIME] := 0.35;
+  LCorp.FeelTrans[SL_FEEL_PULLBACK, SL_FEEL_PULLBACK] := 0.75;
+  LCorp.FeelTrans[SL_FEEL_PULLBACK, SL_FEEL_HALFTIME] := 0.25;
+  LCorp.TempoSpreadRatio := 0.04;
+  LCorp.ObservedMinTempoRatio := 0.96;
+  LCorp.ObservedMaxTempoRatio := 1.04;
+  for I := 0 to StyleArcCount - 1 do
+  begin
+    LCorp.ArcTexCooccur[I, SL_TEX_WARM_POCKET] := 0.75;
+    LCorp.ArcTexCooccur[I, SL_TEX_OPEN_WASH] := 0.25;
+    LCorp.ArcFeelCooccur[I, SL_FEEL_HALFTIME] := 0.65;
+    LCorp.ArcFeelCooccur[I, SL_FEEL_STEADY] := 0.25;
+    LCorp.ArcFeelCooccur[I, SL_FEEL_PULLBACK] := 0.10;
+  end;
+  for I := 0 to StyleTexCount - 1 do
+  begin
+    LCorp.TexFeelCooccur[I, SL_FEEL_HALFTIME] := 0.65;
+    LCorp.TexFeelCooccur[I, SL_FEEL_STEADY] := 0.25;
+    LCorp.TexFeelCooccur[I, SL_FEEL_PULLBACK] := 0.10;
+  end;
+
+  LProf := DefaultAcousticProfile;
+  LProf.Valid := True;
+  LProf.Brightness01 := 0.05;
+  LProf.SubWeight01 := 0.45;
+  LProf.SpaceTail01 := 0.48;
+  LProf.Grit01 := 0.11;
+  LProf.Punch01 := 0.38;
+  LProf.SubBeatDrive01 := 0.12;
+  LProf.BassPulse01 := 0.15;
+  LProf.DrumPresence01 := 0.42;
+
+  for LSeed := 2026 to 2033 do
+  begin
+    LPlan := SolveWfcProductionPlan(16, LProf, Cardinal(LSeed), nil, LCorp);
+    Check(LPlan.Solved and (Length(LPlan.Bars) = 16), 'Graph 2 feel-trap plan must solve');
+    LPullCount := 0;
+    LHalfCount := 0;
+    for B := 0 to 15 do
+    begin
+      if LPlan.Bars[B].Feel = pfkPullback then Inc(LPullCount);
+      if LPlan.Bars[B].Feel = pfkHalfTime then Inc(LHalfCount);
+    end;
+    Check(LPullCount = 0,
+      Format('Minority 8%% feel_pullback hijacked %d/16 bars on seed %d', [LPullCount, LSeed]));
+    Check(LHalfCount >= 8,
+      Format('Dominant 63%% feel_halftime under-represented (%d/16 bars) on seed %d', [LHalfCount, LSeed]));
+  end;
+  WriteLn('  5A Minority-feel trap: 0/16 pullback hijack across all 8 seeds (halftime dominant).');
+
+  { 5B: Bounded whole-bar snap (MinTempoScale >= 0.88, maxJump=0, total_cells mod 8 = 0)
+        + Adaptive relative drum thresholds (all probs < 0.42 yet kick & snare still groove!) }
+  LCorp.FeelWeights[SL_FEEL_HALFTIME] := 0.55;
+  LCorp.FeelWeights[SL_FEEL_STEADY] := 0.30;
+  LCorp.FeelWeights[SL_FEEL_RITARD] := 0.15;
+  LCorp.FeelWeights[SL_FEEL_PULLBACK] := 0.0;
+  LCorp.FeelWeights[SL_FEEL_BREAKDOWN] := 0.0;
+  LCorp.TempoSpreadRatio := 0.07;
+  LCorp.ObservedMinTempoRatio := 0.92;
+  LCorp.ObservedMaxTempoRatio := 1.04;
+  LCorp.HasLearnedGroove := True;
+  LCorp.DrumStepProb[0, 0] := 0.38; LCorp.DrumStepVel[0, 0] := 0.82;
+  LCorp.DrumStepProb[0, 4] := 0.35; LCorp.DrumStepVel[0, 4] := 0.78;
+  LCorp.DrumStepProb[1, 4] := 0.32; LCorp.DrumStepVel[1, 4] := 0.85;
+  LCorp.DrumStepProb[2, 0] := 0.30; LCorp.DrumStepVel[2, 0] := 0.65;
+  LCorp.DrumStepProb[2, 2] := 0.28; LCorp.DrumStepVel[2, 2] := 0.62;
+  LCorp.DrumStepProb[2, 4] := 0.30; LCorp.DrumStepVel[2, 4] := 0.65;
+  LCorp.DrumStepProb[2, 6] := 0.28; LCorp.DrumStepVel[2, 6] := 0.62;
+  LCorp.BassStepProb[0] := 0.36;
+  LCorp.ChordStepProb[0] := 0.36;
+
+  LStarter := MakeStarter;
+  LGraph := MakeSimpleGraph(8000);
+  LStream := nil;
+  try
+    { 31.65s at 8 kHz, 124 BPM (~16.35 nominal bars -> 131 cells, stub=3 -> must snap cleanly!) }
+    LOpts := DefaultInstrumentalStreamOptions(253200);
+    LOpts.TempoMicroseconds := 483871;
+    LOpts.StepTicks := 240;
+    LOpts.TicksPerQuarter := 480;
+    LOpts.TailFrames := 800;
+    LOpts.SegmentCells := 16;
+    LOpts.Seed := 5555;
+    LOpts.EnableProductionGraph := True;
+    LOpts.AcousticProfile := LProf;
+    LOpts.LearnedProduction := LCorp;
+
+    LStream := TInstrumentalMusicStream.Create(LStarter.Config, LStarter.CopyRoles,
+      LStarter.CopyPercussion(8000), LGraph, LOpts, LStarter.ContextModel);
+    LPlan := LStream.CopyProductionPlan;
+
+    LKickSq := 0.0;
+    LSnareSq := 0.0;
+    LFrames := 0;
+    while LStream.ReadOutputs(2048, [3, 4], LBlock, LTaps) do
+    begin
+      for I := 0 to High(LTaps[0]) do LKickSq := LKickSq + Sqr(Double(LTaps[0][I]));
+      for I := 0 to High(LTaps[1]) do LSnareSq := LSnareSq + Sqr(Double(LTaps[1][I]));
+      Inc(LFrames, Length(LBlock) div 2);
+    end;
+    LKickRms := Sqrt(LKickSq / Max(Int64(1), LFrames * 2));
+    LSnareRms := Sqrt(LSnareSq / Max(Int64(1), LFrames * 2));
+
+    LMaxJump := 0.0;
+    for B := 1 to High(LPlan.Bars) do
+    begin
+      LJump := Abs(LPlan.Bars[B].TempoScaleStart - LPlan.Bars[B - 1].TempoScaleEnd);
+      if LJump > LMaxJump then LMaxJump := LJump;
+    end;
+    WriteLn(Format('  5B Snap & RelDrums: cells=%d (mod8=%d), minScale=%.4f, maxJump=%.5f, hits=%d, kickRms=%.4f, snareRms=%.4f',
+      [LStream.TotalCells, LStream.TotalCells mod 8, LPlan.MinTempoScale, LMaxJump,
+       LStream.PercussionHits, LKickRms, LSnareRms]));
+
+    Check((LStream.TotalCells mod 8) = 0,
+      Format('Whole-bar snap must yield total_cells mod 8 = 0 (got %d)', [LStream.TotalCells]));
+    Check(LPlan.MinTempoScale >= 0.879,
+      Format('Bounded whole-bar snap must enforce MinTempoScale >= 0.88 (got %.4f)', [LPlan.MinTempoScale]));
+    Check(LMaxJump <= 0.0002,
+      Format('Bar tempo boundary jump must be 0.0000 (got %.5f)', [LMaxJump]));
+    Check((LStream.PercussionHits >= 48) and (LKickRms > 0.004) and (LSnareRms > 0.001),
+      Format('Relative drum thresholds must fire <0.42 probs (hits=%d kick=%.4f snare=%.4f)',
+        [LStream.PercussionHits, LKickRms, LSnareRms]));
+  finally
+    LStream.Free;
+    LGraph.Free;
+    LStarter.Free;
+  end;
+end;
+
+{ ============================================================================
+  TEST 6: Multi-Profile Instrument & Mix Calibration (48 kHz)
+  ============================================================================ }
+procedure MeasureSpectralBands(const AMasterStereo: TAudioSamples; const ASr: Integer;
+  out ALowPct, AMidPct, AHighPct: Double);
+const
+  CN = 4096;
+  CHop = 2048;
+var
+  LRe, LIm: TFourierValues;
+  LFrames, LPos, I, LBin: Integer;
+  LFreq, LMagSq, LLowE, LMidE, LHighE, LTotE: Double;
+begin
+  LFrames := Length(AMasterStereo) div 2;
+  LLowE := 0.0;
+  LMidE := 0.0;
+  LHighE := 0.0;
+  SetLength(LRe, CN);
+  SetLength(LIm, CN);
+  LPos := 0;
+  while LPos + CN <= LFrames do
+  begin
+    for I := 0 to CN - 1 do
+    begin
+      LRe[I] := 0.5 * (AMasterStereo[(LPos + I) * 2] + AMasterStereo[(LPos + I) * 2 + 1]) *
+                PeriodicHannWeight(I, CN);
+      LIm[I] := 0.0;
+    end;
+    Fourier(LRe, LIm, False);
+    for LBin := 1 to CN div 2 do
+    begin
+      LFreq := LBin * Double(ASr) / CN;
+      LMagSq := LRe[LBin] * LRe[LBin] + LIm[LBin] * LIm[LBin];
+      if LFreq < 250.0 then LLowE := LLowE + LMagSq
+      else if LFreq < 800.0 then LMidE := LMidE + LMagSq
+      else LHighE := LHighE + LMagSq;
+    end;
+    Inc(LPos, CHop);
+  end;
+  LTotE := Max(1E-12, LLowE + LMidE + LHighE);
+  ALowPct := 100.0 * LLowE / LTotE;
+  AMidPct := 100.0 * LMidE / LTotE;
+  AHighPct := 100.0 * LHighE / LTotE;
+end;
+
+function LinearToDb(const AVal: Double): Double;
+begin
+  if AVal <= 1E-9 then Result := -180.0
+  else Result := 20.0 * Log10(AVal);
+end;
+
+procedure RenderProfileMix(const AProfile: TAcousticProfile;
+  const AInst0, AInst1, AInst2: String; const ATempoUs: Integer;
+  const AHalfTime: Boolean;
+  out AMasterRmsDb, AMasterPeakDb, ACrestDb, ALowPct, AMidPct: Double;
+  out AStemDb: array of Double);
+const
+  CSr = 48000;
+var
+  LDesign: TJSONObject;
+  LMix: TStemMixRecipe;
+  LGraph: TBusGraph;
+  LStarter: TInstrumentalStarter;
+  LInsts: array[0..2] of TRecipeInstrument;
+  LRoles: TInstrumentalRoles;
+  LDrums: TPercussionDefinitions;
+  LOpts: TInstrumentalStreamOptions;
+  LStream: TInstrumentalMusicStream;
+  LCorp: TLearnedProductionCorpus;
+  LBlock, LMasterAll: TAudioSamples;
+  LTaps: TBusSampleBlocks;
+  LStemSq: array[0..5] of Double;
+  LMasterSq, LMasterPeak: Double;
+  LTotalSamples, LWritePos, I, S: Integer;
+begin
+  LDesign := StudioAdaptiveSoundDesign('', AProfile, ATempoUs, AInst0, AInst1, AInst2, CSr);
+  LStarter := MakeStarter;
+  LGraph := nil;
+  LStream := nil;
+  LInsts[0] := nil; LInsts[1] := nil; LInsts[2] := nil;
+  try
+    LMix := DecodeStudioMixRecipe(LDesign.Objects['mix'], CSr);
+    LGraph := CreateStemMixGraph(LMix, CSr);
+    LRoles := LStarter.CopyRoles;
+    for I := 0 to 2 do
+    begin
+      LInsts[I] := TRecipeInstrument.Create(
+        DecodeStudioInstrumentRecipe(LDesign.Arrays['instruments'].Objects[I]), CSr);
+      LRoles[I].Instrument := LInsts[I].Instrument;
+      if I = 0 then LRoles[I].InstrumentId := AInst0
+      else if I = 1 then LRoles[I].InstrumentId := AInst1
+      else LRoles[I].InstrumentId := AInst2;
+      LRoles[I].OutputBus := I;
+    end;
+    LDrums := LStarter.CopyPercussion(CSr);
+    ApplyAdaptivePercussionProfile(LDrums, AProfile, CSr, AInst1, AInst2);
+
+    LCorp := DefaultLearnedProductionCorpus;
+    LCorp.Valid := True;
+    LCorp.SourceBarCount := 16;
+    LCorp.HasLearnedGroove := True;
+    if AHalfTime then
+    begin
+      LCorp.ArcWeights[SL_ARC_PULSE] := 1.0;
+      LCorp.TexWeights[SL_TEX_WARM_POCKET] := 1.0;
+      LCorp.DrumStepProb[0, 0] := 0.85; LCorp.DrumStepVel[0, 0] := 0.85;
+      LCorp.DrumStepProb[0, 2] := 0.65; LCorp.DrumStepVel[0, 2] := 0.72;
+      LCorp.DrumStepProb[1, 4] := 0.90; LCorp.DrumStepVel[1, 4] := 0.88;
+      LCorp.DrumStepProb[2, 0] := 0.60; LCorp.DrumStepVel[2, 0] := 0.55;
+      LCorp.DrumStepProb[2, 2] := 0.60; LCorp.DrumStepVel[2, 2] := 0.52;
+      LCorp.DrumStepProb[2, 4] := 0.60; LCorp.DrumStepVel[2, 4] := 0.55;
+      LCorp.DrumStepProb[2, 6] := 0.60; LCorp.DrumStepVel[2, 6] := 0.52;
+      LCorp.BassStepProb[0] := 0.80;
+      LCorp.ChordStepProb[0] := 0.85;
+    end
+    else
+    begin
+      LCorp.ArcWeights[SL_ARC_PEAK] := 0.5;
+      LCorp.ArcWeights[SL_ARC_PULSE] := 0.5;
+      LCorp.TexWeights[SL_TEX_EIGHTH_DRIVE] := 0.6;
+      LCorp.TexWeights[SL_TEX_ARP16_UP] := 0.4;
+      for S := 0 to 7 do
+      begin
+        LCorp.BassStepProb[S] := 0.85;
+        LCorp.DrumStepProb[2, S] := 0.75; LCorp.DrumStepVel[2, S] := 0.65;
+      end;
+      LCorp.DrumStepProb[0, 0] := 0.95; LCorp.DrumStepVel[0, 0] := 0.92;
+      LCorp.DrumStepProb[0, 2] := 0.85; LCorp.DrumStepVel[0, 2] := 0.86;
+      LCorp.DrumStepProb[0, 4] := 0.95; LCorp.DrumStepVel[0, 4] := 0.92;
+      LCorp.DrumStepProb[0, 6] := 0.85; LCorp.DrumStepVel[0, 6] := 0.86;
+      LCorp.DrumStepProb[1, 2] := 0.92; LCorp.DrumStepVel[1, 2] := 0.90;
+      LCorp.DrumStepProb[1, 6] := 0.92; LCorp.DrumStepVel[1, 6] := 0.90;
+      LCorp.ChordStepProb[0] := 0.90;
+      LCorp.ChordStepProb[4] := 0.80;
+    end;
+
+    { 8 bars at 48 kHz (~15.5s for 124 BPM, 16.0s for 120 BPM) }
+    LOpts := DefaultInstrumentalStreamOptions(Round(8.0 * 4.0 * (ATempoUs / 1000000.0) * CSr));
+    LOpts.TempoMicroseconds := ATempoUs;
+    LOpts.StepTicks := 240;
+    LOpts.TicksPerQuarter := 480;
+    LOpts.TailFrames := CSr;
+    LOpts.SegmentCells := 16;
+    LOpts.Seed := 6060;
+    LOpts.EnableProductionGraph := True;
+    LOpts.AcousticProfile := AProfile;
+    LOpts.LearnedProduction := LCorp;
+
+    LStream := TInstrumentalMusicStream.Create(LStarter.Config, LRoles, LDrums, LGraph, LOpts,
+      LStarter.ContextModel);
+
+    SetLength(LMasterAll, (LOpts.MusicFrames + LOpts.TailFrames + 4096) * 2);
+    LWritePos := 0;
+    LMasterSq := 0.0;
+    LMasterPeak := 0.0;
+    for S := 0 to 5 do LStemSq[S] := 0.0;
+
+    while LStream.ReadOutputs(2048, [6, 7, 8, 9, 10, 11], LBlock, LTaps) do
+    begin
+      for I := 0 to High(LBlock) do
+      begin
+        if LWritePos < Length(LMasterAll) then
+        begin
+          LMasterAll[LWritePos] := LBlock[I];
+          Inc(LWritePos);
+        end;
+        if LWritePos <= LOpts.MusicFrames * 2 then
+        begin
+          LMasterSq := LMasterSq + Sqr(Double(LBlock[I]));
+          if Abs(LBlock[I]) > LMasterPeak then LMasterPeak := Abs(LBlock[I]);
+        end;
+      end;
+      if LWritePos <= LOpts.MusicFrames * 2 then
+        for S := 0 to 5 do
+          for I := 0 to High(LTaps[S]) do
+            LStemSq[S] := LStemSq[S] + Sqr(Double(LTaps[S][I]));
+    end;
+    LTotalSamples := Min(LWritePos, Integer(LOpts.MusicFrames * 2));
+    SetLength(LMasterAll, LTotalSamples);
+
+    AMasterRmsDb := LinearToDb(Sqrt(LMasterSq / Max(1, LTotalSamples)));
+    AMasterPeakDb := LinearToDb(LMasterPeak);
+    ACrestDb := AMasterPeakDb - AMasterRmsDb;
+    for S := 0 to 5 do
+      if S <= High(AStemDb) then
+        AStemDb[S] := LinearToDb(Sqrt(LStemSq[S] / Max(1, LTotalSamples)));
+    MeasureSpectralBands(LMasterAll, CSr, ALowPct, AMidPct, LMasterPeak);
+  finally
+    LStream.Free;
+    LGraph.Free;
+    for I := 0 to 2 do LInsts[I].Free;
+    LStarter.Free;
+    LDesign.Free;
+  end;
+end;
+
+procedure Test6MultiProfileMixCalibration;
+var
+  LLofiRecipe: TInstrumentRecipe;
+  LProfLofi, LProfSynth: TAcousticProfile;
+  LLofiRms, LLofiPeak, LLofiCrest, LLofiLow, LLofiMid: Double;
+  LSynthRms, LSynthPeak, LSynthCrest, LSynthLow, LSynthMid: Double;
+  LLofiStems, LSynthStems: array[0..5] of Double;
+begin
+  WriteLn('--- Test 6: Multi-Profile Instrument & Mix Calibration (48 kHz) ---');
+
+  { Verify 2-zone lofi-keys recipe structure }
+  LLofiRecipe := FindInstrumentRecipe(BuiltInInstrumentRecipes, 'lofi-keys');
+  Check((Length(LLofiRecipe.Zones) = 2) and
+        (LLofiRecipe.Zones[0].Source.Kind = iskUnison) and
+        (LLofiRecipe.Zones[1].Source.Kind = iskPm),
+    'lofi-keys must be upgraded 2-zone (Unison body + PM Rhodes tine)');
+
+  { Dark Mellow Profile: sub-bass + lofi-keys + soft-lead }
+  LProfLofi := DefaultAcousticProfile;
+  LProfLofi.Valid := True;
+  LProfLofi.Brightness01 := 0.04;
+  LProfLofi.SubWeight01 := 0.45;
+  LProfLofi.SpaceTail01 := 0.48;
+  LProfLofi.StereoWidth01 := 0.55;
+  LProfLofi.Grit01 := 0.11;
+  LProfLofi.Punch01 := 0.38;
+  LProfLofi.SubBeatDrive01 := 0.12;
+  LProfLofi.BassPulse01 := 0.15;
+  LProfLofi.DynamicRange01 := 0.25;
+  LProfLofi.DrumPresence01 := 0.45;
+  LProfLofi.PulseSubdivision := 2;
+  LProfLofi.TimbreFamily := atfElectronicSynth;
+
+  RenderProfileMix(LProfLofi, 'sub-bass', 'lofi-keys', 'soft-lead', 483871, True,
+    LLofiRms, LLofiPeak, LLofiCrest, LLofiLow, LLofiMid, LLofiStems);
+  WriteLn(Format('  6A Dark Mellow: RMS=%.1fdB Peak=%.1fdB Crest=%.1fdB | <250Hz=%.1f%% 250-800Hz=%.1f%%',
+    [LLofiRms, LLofiPeak, LLofiCrest, LLofiLow, LLofiMid]));
+  WriteLn(Format('     Stems(dB): Bass=%.1f Keys=%.1f Lead=%.1f Kick=%.1f Snare=%.1f Hat=%.1f',
+    [LLofiStems[0], LLofiStems[1], LLofiStems[2], LLofiStems[3], LLofiStems[4], LLofiStems[5]]));
+
+  Check(LLofiPeak <= -0.1, Format('Dark mellow mix must not clip (peak=%.2fdB)', [LLofiPeak]));
+  Check(LLofiLow < 60.0, Format('Dark mellow <250Hz energy must stay < 60%% (got %.1f%%)', [LLofiLow]));
+  Check(LLofiMid >= 30.0, Format('Dark mellow 250-800Hz energy must be >= 30%% (got %.1f%%)', [LLofiMid]));
+  Check(LLofiCrest >= 12.0, Format('Dark mellow crest must stay airy >= 12.0 dB (got %.1f dB)', [LLofiCrest]));
+  Check(LLofiStems[1] >= LLofiStems[0] - 4.0,
+    Format('lofi-keys (%.1fdB) must stay balanced with sub-bass (%.1fdB)', [LLofiStems[1], LLofiStems[0]]));
+  Check((LLofiStems[3] >= LLofiStems[0] - 7.5) and (LLofiStems[4] >= LLofiStems[0] - 8.5),
+    Format('Kick (%.1fdB) & Snare (%.1fdB) must not be buried under sub-bass (%.1fdB)',
+      [LLofiStems[3], LLofiStems[4], LLofiStems[0]]));
+
+  { Driving Synthwave Profile: analog-bass + unison-pad + soft-lead }
+  LProfSynth := DefaultAcousticProfile;
+  LProfSynth.Valid := True;
+  LProfSynth.Brightness01 := 0.55;
+  LProfSynth.SubWeight01 := 0.72;
+  LProfSynth.SpaceTail01 := 0.62;
+  LProfSynth.StereoWidth01 := 0.75;
+  LProfSynth.Grit01 := 0.45;
+  LProfSynth.Punch01 := 0.65;
+  LProfSynth.SubBeatDrive01 := 0.88;
+  LProfSynth.BassPulse01 := 0.85;
+  LProfSynth.DynamicRange01 := 0.16;
+  LProfSynth.DrumPresence01 := 0.68;
+  LProfSynth.PulseSubdivision := 4;
+  LProfSynth.TimbreFamily := atfElectronicSynth;
+
+  RenderProfileMix(LProfSynth, 'analog-bass', 'unison-pad', 'soft-lead', 500000, False,
+    LSynthRms, LSynthPeak, LSynthCrest, LSynthLow, LSynthMid, LSynthStems);
+  WriteLn(Format('  6B Synthwave:   RMS=%.1fdB Peak=%.1fdB Crest=%.1fdB | <250Hz=%.1f%% 250-800Hz=%.1f%%',
+    [LSynthRms, LSynthPeak, LSynthCrest, LSynthLow, LSynthMid]));
+  Check(LSynthPeak <= -0.1, Format('Synthwave mix must not clip (peak=%.2fdB)', [LSynthPeak]));
+  Check((LSynthRms >= -14.5) and (LSynthRms <= -9.5),
+    Format('Synthwave RMS must stay punchy in -14.5..-9.5 dB (got %.1fdB)', [LSynthRms]));
+  Check(LSynthRms > LLofiRms + 1.0,
+    Format('Driving Synthwave (%.1fdB) must master louder than airy Lo-Fi (%.1fdB)',
+      [LSynthRms, LLofiRms]));
+end;
+
+{ ============================================================================
+  TEST 7: End-to-End LearnStudioPlaylist (Quiet-Tail, Tempo Lock & Beat-1)
+  ============================================================================ }
+procedure BuildPlaylistItem(const AEntry: TJSONObject; const ADiscRev: Integer;
+  out APlaylist: TJSONObject);
+var
+  LItems: TJSONArray;
+  LItem: TJSONObject;
+begin
+  APlaylist := TJSONObject.Create;
+  APlaylist.Add('format', StudioPlaylistFormat);
+  LItems := TJSONArray.Create;
+  APlaylist.Add('items', LItems);
+  LItem := TJSONObject.Create;
+  LItems.Add(LItem);
+  LItem.Add('kind', 'library');
+  LItem.Add('id', AEntry.Strings['entry_id']);
+  LItem.Add('snapshot_sha256', AEntry.Strings['entry_snapshot_sha256']);
+  LItem.Add('discovery_revision', ADiscRev);
+  LItem.Add('title', AEntry.Strings['original_name']);
+  LItem.Add('sample_rate', AEntry.Int64s['sample_rate']);
+  LItem.Add('frame_count', AEntry.Int64s['frame_count']);
+  LItem.Add('influence', 1);
+  LItem.Add('extent', 'whole');
+  LItem.Add('clips', TJSONArray.Create);
+end;
+
+procedure Test7LearnStudioPlaylistEndToEnd(const ARoot: String);
+const
+  CSr = 24000;
+var
+  LCatalog, LLibrary, LCache, LWavPath, LOutlierPath, LOldDir: String;
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LDiscovery, LPlaylist, LReceipt, LWarmReceipt, LWinObj: TJSONObject;
+  LEntries, LProvWins: TJSONArray;
+  LCold, LWarm: TMusicalCorpus;
+  LStyle: TLearnedStyleGraph;
+  LContribs: TMusicalCorpusContributions;
+  LSeed: Cardinal;
+  LOutBpm, LWinBpm, LMinWinBpm, LMaxWinBpm: Double;
+  I, LShift: Integer;
+begin
+  WriteLn('--- Test 7: End-to-End LearnStudioPlaylist (Multi-Window, Tail Guard, Consensus & Beat-1) ---');
+  LCatalog := IncludeTrailingPathDelimiter(ARoot) + 'catalog';
+  LLibrary := IncludeTrailingPathDelimiter(ARoot) + 'library';
+  LCache := IncludeTrailingPathDelimiter(ARoot) + 'cache';
+  Check(ForceDirectories(LLibrary + PathDelim + 'collections' + PathDelim + 'DeepDive'),
+    'Create test library dir');
+
+  { 7A: 66s WAV (3 windows: 30s + 30s + 6s)
+        Win0 (0..30s): 8s quiet intro + 22s 124 BPM half-time boom-bap
+        Win1 (30..60s): 30s 124 BPM half-time boom-bap (naturally +4 steps shifted!)
+        Win2 (60..66s): -24 dB quiet fade-out outro tail (gain=0.06, ~2-3 bars) }
+  SetLength(LSamples, 66 * CSr);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  AddWarmChord(LSamples, CSr, 0, 8 * CSr, [57, 60, 64], 0.035);
+  LSeed := 7001;
+  RenderGrooveSegment(LSamples, CSr, 8.0, 60.0, 124.0, True, False, 0.0, 1.0, LSeed);
+  AddWarmChord(LSamples, CSr, 60 * CSr, 6 * CSr, [53, 57, 60], 0.025);
+  NormalizePeak(LSamples, 0.90);
+  LWavPath := LLibrary + PathDelim + 'collections' + PathDelim + 'DeepDive' + PathDelim + 'LofiMultiWin.wav';
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    SaveWavePcm16(LWavPath, LClip);
+  finally
+    LClip.Free;
+  end;
+
+  { 7B: 90s WAV (3 windows: 30s + 30s + 30s) for Cross-Window Consensus Outlier Re-Grid
+        Win0 (0..30s): sparse 84 BPM pulse (near 2/3 subharmonic of 124 BPM!)
+        Win1 (30..60s): strong 124 BPM groove
+        Win2 (60..90s): strong 124 BPM groove }
+  SetLength(LSamples, 90 * CSr);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeed := 7002;
+  RenderGrooveSegment(LSamples, CSr, 0.0, 30.0, 84.0, False, False, 0.0, 0.45, LSeed);
+  RenderGrooveSegment(LSamples, CSr, 30.0, 90.0, 124.0, True, False, 0.0, 1.0, LSeed);
+  NormalizePeak(LSamples, 0.90);
+  LOutlierPath := LLibrary + PathDelim + 'collections' + PathDelim + 'DeepDive' + PathDelim + 'OutlierRegrid.wav';
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    SaveWavePcm16(LOutlierPath, LClip);
+  finally
+    LClip.Free;
+  end;
+
+  LOldDir := GetCurrentDir;
+  LDiscovery := nil;
+  LPlaylist := nil;
+  LReceipt := nil;
+  LWarmReceipt := nil;
+  LCold := nil;
+  LWarm := nil;
+  try
+    SetCurrentDir(ARoot);
+    LDiscovery := DiscoverStudioLibrary(LCatalog, LLibrary);
+    LEntries := LDiscovery.Arrays['entries'];
+    Check(LEntries.Count = 2, 'Expected 2 discovered synthetic fixtures');
+
+    { Find LofiMultiWin.wav entry }
+    I := 0;
+    if Pos('LofiMultiWin', LEntries.Objects[1].Strings['original_name']) > 0 then I := 1;
+    BuildPlaylistItem(LEntries.Objects[I], LDiscovery.Integers['revision'], LPlaylist);
+
+    { Cold run 7A }
+    LCold := LearnStudioPlaylist(LCatalog, LLibrary, LCache, 'universal-7a-cold', LPlaylist, LReceipt);
+    Check(LReceipt.Strings['analysis_policy'] = StudioPlaylistAnalysisPolicy,
+      'Receipt must record updated v6 analysis_policy');
+    Check(LReceipt.Arrays['sources'].Objects[0].Int64s['analyzed_frames'] = Int64(66) * CSr,
+      'Quiet tail must remain honestly counted in analyzed_frames');
+    Check((LReceipt.Arrays['sources'].Objects[0].Integers['windows'] = 3) and
+          (LReceipt.Arrays['sources'].Objects[0].Integers['measured_windows'] = 3) and
+          (LReceipt.Arrays['sources'].Objects[0].Integers['cache_hits'] = 0),
+      'Cold 66s clip must measure all 3 windows');
+
+    LProvWins := LReceipt.Arrays['provider_windows'];
+    Check(LProvWins.Count = 2,
+      Format('Quiet -24 dB tail Win2 must be excluded from admitted windows (got %d)', [LProvWins.Count]));
+    LOutBpm := 60000000.0 / LReceipt.Integers['output_tempo_microseconds'];
+    WriteLn(Format('  7A Multi-Window: outBpm=%.2f, admittedWins=%d/3 (Win0=%.2f Win1=%.2f)',
+      [LOutBpm, LProvWins.Count,
+       60000000.0 / LProvWins.Objects[0].Integers['tempo_microseconds'],
+       60000000.0 / LProvWins.Objects[1].Integers['tempo_microseconds']]));
+    Check(Abs(LOutBpm - 124.0) <= 2.5,
+      Format('Consensus output tempo must lock onto ~124 BPM (got %.2f)', [LOutBpm]));
+
+    { Verify Beat-1 Graph-1 block snapping on every admitted contribution }
+    LContribs := LCold.CopyContributions;
+    Check(Length(LContribs) >= 2, 'Corpus must contain admitted Beat-1 blocks');
+    for I := 0 to High(LContribs) do
+    begin
+      LWinObj := LProvWins.Objects[LContribs[I].RunIndex];
+      LShift := LWinObj.Integers['downbeat_shift'];
+      Check(((LContribs[I].FirstCell - LShift) mod 8) = 0,
+        Format('Graph-1 block %d FirstCell=%d must align to downbeat_shift=%d',
+          [I, LContribs[I].FirstCell, LShift]));
+      Check((LContribs[I].CellCount mod 8) = 0,
+        Format('Graph-1 block %d CellCount=%d must be exact multiple of 8',
+          [I, LContribs[I].CellCount]));
+    end;
+
+    { Verify Beat-1 aligned DrumStepProb in learned_style }
+    LStyle := DecodeLearnedStyleGraph(LReceipt.Objects['learned_style']);
+    Check(LStyle.Valid and LStyle.ProductionCorpus.Valid and LStyle.ProductionCorpus.HasLearnedGroove,
+      'Learned style must carry valid aligned groove');
+    WriteLn(Format('  7A Aligned Groove: Kick[0]=%.2f [2]=%.2f | Snare[4]=%.2f | Snare[3]=%.2f [7]=%.2f',
+      [LStyle.ProductionCorpus.DrumStepProb[0, 0], LStyle.ProductionCorpus.DrumStepProb[0, 2],
+       LStyle.ProductionCorpus.DrumStepProb[1, 4],
+       LStyle.ProductionCorpus.DrumStepProb[1, 3], LStyle.ProductionCorpus.DrumStepProb[1, 7]]));
+    Check(LStyle.ProductionCorpus.DrumStepProb[0, 0] >= 0.55,
+      Format('Aligned Kick[0] must peak strongly (got %.2f)', [LStyle.ProductionCorpus.DrumStepProb[0, 0]]));
+    Check((LStyle.ProductionCorpus.DrumStepProb[1, 4] >= 0.55) and
+          (LStyle.ProductionCorpus.DrumStepProb[1, 3] < 0.25) and
+          (LStyle.ProductionCorpus.DrumStepProb[1, 7] < 0.25),
+      Format('Aligned Snare must peak on even step 4, never 3 or 7 (s4=%.2f s3=%.2f s7=%.2f)',
+        [LStyle.ProductionCorpus.DrumStepProb[1, 4],
+         LStyle.ProductionCorpus.DrumStepProb[1, 3],
+         LStyle.ProductionCorpus.DrumStepProb[1, 7]]));
+
+    { Warm run 7A: verify v4 .pbt.json cache hits & exact revision parity }
+    LWarm := LearnStudioPlaylist(LCatalog, LLibrary, LCache, 'universal-7a-warm', LPlaylist, LWarmReceipt);
+    Check((LWarmReceipt.Arrays['sources'].Objects[0].Integers['measured_windows'] = 0) and
+          (LWarmReceipt.Arrays['sources'].Objects[0].Integers['cache_hits'] = 3),
+      'Warm run must hit v4 caches for all 3 windows with 0 WAV re-measures');
+    Check(LWarm.RevisionIdentity = LCold.RevisionIdentity,
+      'Warm cache reuse must produce bit-identical corpus revision');
+
+    FreeAndNil(LCold);
+    FreeAndNil(LWarm);
+    FreeAndNil(LReceipt);
+    FreeAndNil(LWarmReceipt);
+    FreeAndNil(LPlaylist);
+
+    { 7B: Cross-Window Consensus Outlier Re-Gridding (84 BPM Win0 + 124 BPM Win1 & Win2) }
+    I := 0;
+    if Pos('OutlierRegrid', LEntries.Objects[1].Strings['original_name']) > 0 then I := 1;
+    BuildPlaylistItem(LEntries.Objects[I], LDiscovery.Integers['revision'], LPlaylist);
+
+    LCold := LearnStudioPlaylist(LCatalog, LLibrary, LCache, 'universal-7b-cold', LPlaylist, LReceipt);
+    LProvWins := LReceipt.Arrays['provider_windows'];
+    Check(LProvWins.Count = 3,
+      Format('OutlierRegrid must admit all 3 non-quiet windows (got %d)', [LProvWins.Count]));
+    LMinWinBpm := 1e9;
+    LMaxWinBpm := 0.0;
+    for I := 0 to LProvWins.Count - 1 do
+    begin
+      LWinBpm := 60000000.0 / LProvWins.Objects[I].Integers['tempo_microseconds'];
+      if LWinBpm < LMinWinBpm then LMinWinBpm := LWinBpm;
+      if LWinBpm > LMaxWinBpm then LMaxWinBpm := LWinBpm;
+    end;
+    LOutBpm := 60000000.0 / LReceipt.Integers['output_tempo_microseconds'];
+    WriteLn(Format('  7B Outlier Re-Grid: outBpm=%.2f, winBpmRange=%.2f..%.2f',
+      [LOutBpm, LMinWinBpm, LMaxWinBpm]));
+    Check((Abs(LOutBpm - 124.0) <= 2.5) and ((LMaxWinBpm - LMinWinBpm) <= 4.0),
+      Format('Pass-2 consensus re-grid must lock outlier Win0 to ~124 BPM (range=%.2f..%.2f)',
+        [LMinWinBpm, LMaxWinBpm]));
+
+    { Warm run 7B: verify locked |tempo= cache key hits cleanly }
+    LWarm := LearnStudioPlaylist(LCatalog, LLibrary, LCache, 'universal-7b-warm', LPlaylist, LWarmReceipt);
+    Check((LWarmReceipt.Arrays['sources'].Objects[0].Integers['measured_windows'] = 0) and
+          (LWarmReceipt.Arrays['sources'].Objects[0].Integers['cache_hits'] = 3),
+      'Warm run of re-gridded clip must reuse both default and |tempo= caches');
+    Check(LWarm.RevisionIdentity = LCold.RevisionIdentity,
+      'Warm re-grid run must preserve exact revision identity');
+  finally
+    SetCurrentDir(LOldDir);
+    LCold.Free;
+    LWarm.Free;
+    LReceipt.Free;
+    LWarmReceipt.Free;
+    LPlaylist.Free;
+    LDiscovery.Free;
+  end;
+  WriteLn('  OK: End-to-end LearnStudioPlaylist (7A + 7B) passed cleanly.');
+end;
+
+var
+  LRoot: String;
+begin
+  try
+    if ParamCount >= 1 then
+      LRoot := ExpandFileName(ParamStr(1))
+    else
+      LRoot := 'E:\CodexWork\pythian\tests\ul';
+    Check(ForceDirectories(LRoot), 'Create universal learner test root');
+
+    Test1SubBeatPhaseInvariance;
+    Test2JointDownbeatRotations;
+    Test3TempoConsensusSwingAndHalfTime;
+    Test4BassSustainAndLeadMotifHygiene;
+    Test5Graph2FeelTrapSnapAndRelativeDrums;
+    Test6MultiProfileMixCalibration;
+    Test7LearnStudioPlaylistEndToEnd(LRoot);
+
+    WriteLn(Format('PASS: pythian.tests.universal.learner (%d checks passed across all 5 stages)', [GChecks]));
+  except
+    on E: Exception do
+    begin
+      WriteLn(StdErr, E.ClassName, ': ', E.Message);
+      ExitCode := 1;
+    end;
+  end;
+end.

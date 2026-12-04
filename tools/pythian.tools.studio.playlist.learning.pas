@@ -34,7 +34,7 @@ uses fpjson, pythian.progress, pythian.wfc.musical.corpus,
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  StudioPlaylistAnalysisPolicy = 'window-pulse-periodic-bands-v5';
+  StudioPlaylistAnalysisPolicy = 'window-pulse-periodic-bands-v6';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 
@@ -76,6 +76,20 @@ type
     MeasuredWindows: Integer;
     RejectedCaches: Integer;
     Windows: Integer;
+  end;
+  TCollectedSourceWindow = record
+    SelectionIndex: Integer;
+    SelectionBefore: Int64;
+    StartFrame: Int64;
+    EndFrame: Int64;
+    Frames: Integer;
+    Bound: TBoundMusicalProposal;
+    Profile: TAcousticProfile;
+    BarTempos: TBarTempoObservations;
+    WindowRms: Double;
+    WindowTempoConf: Double;
+    ValidBars: Integer;
+    ExcludedTail: Boolean;
   end;
 
 function StudioMusicalVocabulary(const ACorpus: TMusicalCorpus;
@@ -195,13 +209,157 @@ begin
   end;
 end;
 
+function ComputeClipRms(const AClip: TAudioClip): Double;
+var
+  I, C, LFrames, LCh: Integer;
+  LSumSq, LVal: Double;
+begin
+  Result := 0.0;
+  if (AClip = nil) or (AClip.FrameCount <= 0) or (AClip.Channels <= 0) then Exit;
+  LFrames := AClip.FrameCount;
+  LCh := AClip.Channels;
+  LSumSq := 0.0;
+  if LCh = 1 then
+  begin
+    for I := 0 to LFrames - 1 do
+    begin
+      LVal := AClip.SampleAt(I, 0);
+      LSumSq := LSumSq + LVal * LVal;
+    end;
+    Result := Sqrt(LSumSq / LFrames);
+  end
+  else if LCh = 2 then
+  begin
+    for I := 0 to LFrames - 1 do
+      LSumSq := LSumSq + Sqr(Double(AClip.SampleAt(I, 0))) + Sqr(Double(AClip.SampleAt(I, 1)));
+    Result := Sqrt(LSumSq / (2.0 * LFrames));
+  end
+  else
+  begin
+    for I := 0 to LFrames - 1 do
+      for C := 0 to LCh - 1 do
+        LSumSq := LSumSq + Sqr(Double(AClip.SampleAt(I, C)));
+    Result := Sqrt(LSumSq / (Double(LCh) * LFrames));
+  end;
+end;
+
+function CountValidGridBars(const AGrid: TProposedMusicalGrid): Integer;
+var
+  LBarCount, B, P, C, LKnown: Integer;
+begin
+  Result := 0;
+  LBarCount := Length(AGrid.Frames) div 8;
+  for B := 0 to LBarCount - 1 do
+  begin
+    LKnown := 0;
+    for P := 0 to 7 do
+    begin
+      C := B * 8 + P;
+      if (C < Length(AGrid.Known)) and AGrid.Known[C] then
+        Inc(LKnown);
+    end;
+    if LKnown >= 3 then
+      Inc(Result);
+  end;
+end;
+
+function IsNearHarmonicRatio(const ARatio: Double): Boolean;
+const
+  CTargets: array[0..5] of Double = (0.5, 2.0 / 3.0, 0.75, 4.0 / 3.0, 1.5, 2.0);
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(CTargets) do
+    if Abs(ARatio - CTargets[I]) <= CTargets[I] * 0.08 then
+      Exit(True);
+end;
+
+function ChooseBeatAlignedBlock(const AGrid: TProposedMusicalGrid;
+  const APreferredCell, ABlockCells, ADownbeatShift: Integer;
+  const AMask: TMusicalProposalFlags;
+  const AAlreadyAdmitted: Integer): TProposedMusicalBlock;
+var
+  LAlignedCell, LBestStart, LBestDist, LCandStart, LDist, K, LMaxBars, B: Integer;
+  LOk: Boolean;
+begin
+  Result := Default(TProposedMusicalBlock);
+  if (ABlockCells = 8) and (Length(AGrid.Frames) >= 16) then
+  begin
+    LAlignedCell := ((Max(0, APreferredCell - ADownbeatShift) + 4) div 8) * 8 + ADownbeatShift;
+    if LAlignedCell < ADownbeatShift then
+      LAlignedCell := ADownbeatShift;
+    while (LAlignedCell + 8 > Length(AGrid.Frames)) and (LAlignedCell >= ADownbeatShift + 8) do
+      Dec(LAlignedCell, 8);
+
+    { First try the exact snapped Beat-1 bar }
+    if (LAlignedCell >= 0) and (LAlignedCell + 8 <= Length(AGrid.Frames)) then
+    begin
+      LOk := True;
+      for K := LAlignedCell to LAlignedCell + 7 do
+        if (not AGrid.Known[K]) or ((Length(AMask) > K) and AMask[K]) then
+        begin
+          LOk := False;
+          Break;
+        end;
+      if LOk then
+      begin
+        Result.FirstCell := LAlignedCell;
+        Result.CellCount := 8;
+        Exit;
+      end;
+    end;
+
+    { Otherwise pick the nearest unadmitted complete Beat-1 bar in this window }
+    LBestStart := -1;
+    LBestDist := High(Integer);
+    LMaxBars := (Length(AGrid.Frames) - ADownbeatShift) div 8;
+    for B := 0 to LMaxBars - 1 do
+    begin
+      LCandStart := ADownbeatShift + B * 8;
+      if LCandStart + 8 > Length(AGrid.Frames) then Break;
+      LOk := True;
+      for K := LCandStart to LCandStart + 7 do
+        if (not AGrid.Known[K]) or ((Length(AMask) > K) and AMask[K]) then
+        begin
+          LOk := False;
+          Break;
+        end;
+      if LOk then
+      begin
+        LDist := Abs(LCandStart - LAlignedCell);
+        if LDist < LBestDist then
+        begin
+          LBestDist := LDist;
+          LBestStart := LCandStart;
+        end;
+      end;
+    end;
+    if LBestStart >= 0 then
+    begin
+      Result.FirstCell := LBestStart;
+      Result.CellCount := 8;
+      Exit;
+    end;
+
+    { All complete Beat-1 bars in this window are already admitted; do not
+      contaminate Graph 1 by admitting off-beat leading/trailing fragments. }
+    if AAlreadyAdmitted > 0 then
+      Exit;
+  end;
+
+  Result := ChooseProposedMusicalBlock(AGrid, APreferredCell, ABlockCells, AMask);
+end;
+
 function CachedWindow(const ACacheDirectory, AHash: String;
   const AReader: TWaveFrameReader; const AStart: Int64; const AFrames: Integer;
   var AStats: TSourceMeasurement; out AProfile: TAcousticProfile;
   out ABarTempos: TBarTempoObservations;
-  const AProgress: TWorkProgressCallback): TBoundMusicalProposal;
+  out AWindowRms, AWindowTempoConf: Double;
+  const AProgress: TWorkProgressCallback;
+  const AForcedTempoUs: Integer = 0): TBoundMusicalProposal;
 var
-  LKey: String;
+  LKeyInput, LKey: String;
   LPath, LProfilePath, LTempoPath: String;
   LFile: TFileStream;
   LBytes: TAudioBytes;
@@ -211,10 +369,11 @@ var
   LProfJson, LTempoJson: TJSONObject;
   LTempoArr: TJSONArray;
   LTempoRow: TJSONObject;
-  LTempo: Integer;
+  LTempo, LClampedForcedTempo: Integer;
   LBestChannel, LExpectedBars: Integer;
   I: Integer;
-  LScore: Double;
+  LScore, LConsensusBpm: Double;
+  LCandBpms, LCandScores: array of Double;
   LCacheValid, LTempoValid: Boolean;
   procedure SaveProfileCache(const AP: TAcousticProfile);
   var LJ: TJSONObject;
@@ -228,17 +387,19 @@ var
       LJ.Free;
     end;
   end;
-  procedure SaveBarTempoCache(const AObs: TBarTempoObservations; const ABaseTempo: Integer);
+  procedure SaveBarTempoCache(const AObs: TBarTempoObservations; const ABaseTempo: Integer;
+    const AWinRms, AWinTempoConf: Double);
   var
     LJ, LR: TJSONObject;
     LA: TJSONArray;
     K: Integer;
   begin
-    if Length(AObs) = 0 then Exit;
     LJ := TJSONObject.Create;
     try
-      LJ.Add('version', 3);
+      LJ.Add('version', 4);
       LJ.Add('base_tempo_us', ABaseTempo);
+      LJ.Add('window_rms', Round(Max(0.0, AWinRms) * 1000000.0) / 1000000.0);
+      LJ.Add('tempo_conf', Round(Max(0.0, Min(1.0, AWinTempoConf)) * 10000.0) / 10000.0);
       LA := TJSONArray.Create;
       for K := 0 to High(AObs) do
       begin
@@ -259,8 +420,18 @@ var
 begin
   AProfile := DefaultAcousticProfile;
   ABarTempos := nil;
-  LKey := StudioTextHash(StudioPlaylistAnalysisPolicy + '|' + MusicalProposalPolicy + '|' +
-    AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames));
+  AWindowRms := 0.0;
+  AWindowTempoConf := 0.0;
+  LCandBpms := nil;
+  LCandScores := nil;
+  LClampedForcedTempo := 0;
+  if AForcedTempoUs > 0 then
+    LClampedForcedTempo := Max(250000, Min(1500000, AForcedTempoUs));
+  LKeyInput := StudioPlaylistAnalysisPolicy + '|' + MusicalProposalPolicy + '|' +
+    AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames);
+  if LClampedForcedTempo > 0 then
+    LKeyInput := LKeyInput + '|tempo=' + IntToStr(LClampedForcedTempo);
+  LKey := StudioTextHash(LKeyInput);
   LPath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pmp';
   LProfilePath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pap.json';
   LTempoPath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pbt.json';
@@ -281,7 +452,9 @@ begin
           LCacheValid := (LProposal.SourceSha256 = AHash) and
             (LProposal.StartFrame = AStart) and (LProposal.Grid.SourceFrames = AFrames) and
             (LProposal.Grid.SampleRate = AReader.SampleRate) and
-            (LProposal.Grid.Policy = MusicalProposalPolicy);
+            (LProposal.Grid.Policy = MusicalProposalPolicy) and
+            ((LClampedForcedTempo <= 0) or
+             (LProposal.Grid.TempoMicroseconds = LClampedForcedTempo));
         except
           on E: EAudio do LCacheValid := False;
         end;
@@ -307,13 +480,15 @@ begin
       end;
       LExpectedBars := Length(LProposal.Grid.Frames) div 8;
       LTempoValid := False;
-      if (LExpectedBars > 0) and FileExists(NativeFilePath(LTempoPath)) then
+      if FileExists(NativeFilePath(LTempoPath)) then
       begin
         try
           LTempoJson := ReadStudioJSON(LTempoPath);
           try
-            if (LTempoJson.Get('version', 0) = 3) and
+            if (LTempoJson.Get('version', 0) = 4) and
                (LTempoJson.Get('base_tempo_us', 0) = LProposal.Grid.TempoMicroseconds) and
+               (LTempoJson.Find('window_rms') <> nil) and
+               (LTempoJson.Find('tempo_conf') <> nil) and
                (LTempoJson.Find('bars') <> nil) and (LTempoJson.Find('bars').JSONType = jtArray) then
             begin
               LTempoArr := LTempoJson.Arrays['bars'];
@@ -328,6 +503,8 @@ begin
                   ABarTempos[I].DoubleTimeRatio := LTempoRow.Get('d', 0.0);
                   ABarTempos[I].Confidence := LTempoRow.Get('c', 0.0);
                 end;
+                AWindowRms := Max(0.0, LTempoJson.Get('window_rms', 0.0));
+                AWindowTempoConf := Max(0.0, Min(1.0, LTempoJson.Get('tempo_conf', 0.0)));
                 LTempoValid := True;
               end;
             end;
@@ -339,7 +516,7 @@ begin
           LTempoValid := False;
         end;
       end;
-      if (not AProfile.Valid) or ((LExpectedBars > 0) and (not LTempoValid)) then
+      if (not AProfile.Valid) or (not LTempoValid) then
       begin
         LClip := AReader.ReadClip(AStart, AFrames, AProgress);
         try
@@ -348,10 +525,15 @@ begin
             AProfile := MeasureAcousticProfile(LClip, LProposal.Grid.TempoMicroseconds, AProgress);
             SaveProfileCache(AProfile);
           end;
-          if (LExpectedBars > 0) and (not LTempoValid) then
+          if not LTempoValid then
           begin
-            ABarTempos := MeasureBarTempoObservations(LClip, LProposal.Grid.TempoMicroseconds, LExpectedBars);
-            SaveBarTempoCache(ABarTempos, LProposal.Grid.TempoMicroseconds);
+            AWindowRms := ComputeClipRms(LClip);
+            EstimateWindowTempoConsensusBpm(LClip, LCandBpms, LCandScores, AWindowTempoConf);
+            if LExpectedBars > 0 then
+              ABarTempos := MeasureBarTempoObservations(LClip, LProposal.Grid.TempoMicroseconds, LExpectedBars)
+            else
+              ABarTempos := nil;
+            SaveBarTempoCache(ABarTempos, LProposal.Grid.TempoMicroseconds, AWindowRms, AWindowTempoConf);
           end;
         finally
           LClip.Free;
@@ -366,8 +548,8 @@ begin
   LClip := AReader.ReadClip(AStart, AFrames, AProgress);
   try
     Need(LClip.FrameCount = AFrames, 'Selected music ended before its saved source extent');
+    AWindowRms := ComputeClipRms(LClip);
     LMeasured := MeasureMusicalObservations(LClip, AProgress);
-    LTempo := 500000;
     LBestChannel := 0;
     LScore := -1;
     for I := 0 to High(LMeasured.ChannelBeats) do
@@ -379,39 +561,37 @@ begin
         LBestChannel := I;
       end;
     end;
-    if (LScore >= 0) and (Length(LMeasured.ChannelBeats[LBestChannel].Grid.Candidates) > 0) then
+    if (LScore >= 0) and (LBestChannel <= High(LMeasured.ChannelBeats)) and
+       (Length(LMeasured.ChannelBeats[LBestChannel].Grid.Candidates) > 0) then
     begin
-      { Octave disambiguation: phase-concentration beat grids strongly favor 2x
-        harmonics (170-235 BPM) on sustained pads and mid-tempo grooves. Prefer
-        a supported half-time candidate or fold >152 BPM into human musical pulse. }
-      LScore := LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[0].Bpm;
-      if LScore > 144.0 then
+      SetLength(LCandBpms, Length(LMeasured.ChannelBeats[LBestChannel].Grid.Candidates));
+      SetLength(LCandScores, Length(LMeasured.ChannelBeats[LBestChannel].Grid.Candidates));
+      for I := 0 to High(LCandBpms) do
       begin
-        for I := 1 to High(LMeasured.ChannelBeats[LBestChannel].Grid.Candidates) do
-        begin
-          if (Abs(LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[I].Bpm - LScore * 0.5) <= 4.5) and
-            (LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[I].Score >=
-              LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[0].Score * 0.40) then
-          begin
-            LScore := LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[I].Bpm;
-            Break;
-          end;
-        end;
-        if LScore > 152.0 then
-          LScore := LScore * 0.5;
+        LCandBpms[I] := LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[I].Bpm;
+        LCandScores[I] := LMeasured.ChannelBeats[LBestChannel].Grid.Candidates[I].Score;
       end;
-      LTempo := Round(60000000 / Max(40.0, Min(240.0, LScore)));
     end;
-    AProfile := MeasureAcousticProfile(LClip, LTempo, AProgress);
-    { Slow drumless acoustic music (solo classical piano, chamber strings, ambient)
-      frequently locks onto 2x double-time eighth-note harmonics (124..152 BPM for
-      true 62..76 BPM rubato). Fold into human pulse before grid extraction. }
-    if (LScore > 122.0) and AProfile.Valid and
-       (AProfile.DrumPresence01 < 0.15) and (AProfile.SubBeatDrive01 < 0.15) then
+    LConsensusBpm := EstimateWindowTempoConsensusBpm(LClip, LCandBpms, LCandScores, AWindowTempoConf);
+    if LClampedForcedTempo > 0 then
     begin
-      LScore := LScore * 0.5;
-      LTempo := Round(60000000 / Max(40.0, Min(240.0, LScore)));
+      LTempo := LClampedForcedTempo;
       AProfile := MeasureAcousticProfile(LClip, LTempo, AProgress);
+    end
+    else
+    begin
+      LTempo := Round(60000000 / Max(40.0, Min(240.0, LConsensusBpm)));
+      AProfile := MeasureAcousticProfile(LClip, LTempo, AProgress);
+      { Slow drumless acoustic music (solo classical piano, chamber strings, ambient)
+        frequently locks onto 2x double-time eighth-note harmonics (124..152 BPM for
+        true 62..76 BPM rubato). Fold into human pulse before grid extraction. }
+      if (LConsensusBpm > 122.0) and AProfile.Valid and
+         (AProfile.DrumPresence01 < 0.15) and (AProfile.SubBeatDrive01 < 0.15) then
+      begin
+        LConsensusBpm := LConsensusBpm * 0.5;
+        LTempo := Round(60000000 / Max(40.0, Min(240.0, LConsensusBpm)));
+        AProfile := MeasureAcousticProfile(LClip, LTempo, AProgress);
+      end;
     end;
     LProposal := Default(TBoundMusicalProposal);
     LProposal.SourceSha256 := AHash;
@@ -426,7 +606,7 @@ begin
   Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
   ReplaceStudioBinary(LPath, LBytes);
   SaveProfileCache(AProfile);
-  SaveBarTempoCache(ABarTempos, LProposal.Grid.TempoMicroseconds);
+  SaveBarTempoCache(ABarTempos, LProposal.Grid.TempoMicroseconds, AWindowRms, AWindowTempoConf);
   Inc(AStats.MeasuredWindows);
   ReportWork(AProgress, 'playlist_measure_window', wuFrames, AFrames, AFrames);
   Result := LProposal;
@@ -470,6 +650,8 @@ var
   LRunWeights: array of Double;
   LRunProd: array of TLearnedProductionCorpus;
   LRunMotifs: array of TLearnedMotifBank;
+  LSourceWindows: array of TCollectedSourceWindow;
+  LRegridStats: TSourceMeasurement;
   LLearnedStyle: TLearnedStyleGraph;
   LRunLabel: String;
   LBlock: TProposedMusicalBlock;
@@ -485,11 +667,16 @@ var
   LPosition: Int64;
   LRemaining: Int64;
   LWindowEnd: Int64;
+  LWinSelStart: Int64;
+  LWinSelEnd: Int64;
   LUsedFrame: Int64;
   LTotalSourceBytes: Int64;
   LTempoTotal: Double;
   LTempoWeight: Double;
   LWeight: Double;
+  LWinRms, LWinTempoConf, LRegridRms, LRegridConf: Double;
+  LPeakSourceRms, LSrcClusterW, LSrcBestW, LSrcBestTempo, LSrcClusterSum, LSrcWinW: Double;
+  LTempoDiff, LAvgBarConf, LTempoRatio: Double;
   LWinTempos: array of Double;
   LWinWeights: array of Double;
   LClusterWeight: Double;
@@ -501,6 +688,8 @@ var
   J: Integer;
   K: Integer;
   R: Integer;
+  W, W2, LMainValidBars, LActiveWinCount, LConsensusTempoUs, LDownbeatShift: Integer;
+  LTargetsInActive, LLoudestWin: Integer;
   LStartSelection: Integer;
   LSlots: Integer;
   LTarget: Integer;
@@ -648,7 +837,7 @@ begin
         'effect', 'Select teaching recordings/clips; no genre or instrument inference']));
     LReceipt.Add('model_cell_budget', StudioPlaylistModelCells);
     LReceipt.Add('musical_block_cells', StudioPlaylistBlockCells);
-    LReceipt.Add('tempo_policy', 'First-eight-second per-window pulse proposal; explicit120BPM when unavailable. Not whole-track tempo/downbeat truth.');
+    LReceipt.Add('tempo_policy', 'Full-window multi-band tempo consensus with cross-window outlier re-gridding and Beat-1 alignment; explicit 120 BPM fallback when unavailable.');
     LRows := TJSONArray.Create;
     LReceipt.Add('audio_sources', LRows);
     LReceipt.Add('source_clock_policy', 'Actual independent audio hashes and local clocks; parent ranges retained separately');
@@ -760,6 +949,11 @@ begin
           LWindowLimit := Min(MaximumMusicalObservationFrames,
             LReader.SampleRate * MusicalObservationSeconds);
           LSourceCache := LCacheBase + PathDelim + LHash;
+          LSourceWindows := nil;
+
+          { Pass 1 (Measure/Collect): measure or load every bounded window of
+            this source while preserving full analyzed_frames and monotonic
+            selection progress across all windows. }
           for J := LStartSelection to High(LSelections) do
           begin
             LPosition := LSelections[J].StartFrame;
@@ -768,7 +962,7 @@ begin
               ReportWork(AProgress, 'playlist_analyze_music', wuFrames,
                 LStats[I].AnalyzedFrames, LSelectedFrames, I);
               LRemaining := LSelections[J].EndFrame - LPosition;
-              { Every possible40..240BPM clock needs at most0.75s per eighth.
+              { Every possible 40..240 BPM clock needs at most 0.75s per eighth.
                 Keep a final short remainder in a complete observation window. }
               if LRemaining < (Int64(LReader.SampleRate) * 3 + 3) div 4 then Break;
               LFrames := Min(LWindowLimit, LRemaining);
@@ -777,98 +971,274 @@ begin
                 LFrames := LRemaining - (Int64(LReader.SampleRate) * 3 + 3) div 4;
               LWindowEnd := LPosition + LFrames;
               LBound := CachedWindow(LSourceCache, LHash, LReader, LPosition, LFrames,
-                LStats[I], LWinProfile, LWinBarTempos, AProgress);
+                LStats[I], LWinProfile, LWinBarTempos, LWinRms, LWinTempoConf, AProgress, 0);
               Inc(LStats[I].Windows);
               Inc(LStats[I].AnalyzedFrames, LFrames);
               ReportWork(AProgress, 'playlist_selection_progress', wuMilliseconds,
                 LSelectionBefore + Milliseconds(LStats[I].AnalyzedFrames,
                   LSources[I].SampleRate), LSelectionTotal, I + 1);
-              LClock := TTempoMap.Create(PitchPatternPpq,
-                Length(LBound.Grid.Frames) * PitchPatternStepTicks,
-                [MakeTempoChange(0, LBound.Grid.TempoMicroseconds)]);
-              try
-                for K := 0 to High(LBound.Grid.Frames) do
-                  if LBound.Grid.Known[K] then
-                    Inc(LStats[I].ProposedFrames,
-                      LClock.FrameAtTick((K + 1) * PitchPatternStepTicks, LReader.SampleRate, frCeiling) -
-                      LClock.FrameAtTick(K * PitchPatternStepTicks, LReader.SampleRate, frCeiling));
-                LMask := nil;
-                SetLength(LMask, Length(LBound.Grid.Frames));
-                LAdmitted := 0;
-                while (LTarget < Length(LTargets)) and
-                  (LTargets[LTarget] < LBefore + LWindowEnd - LSelections[J].StartFrame) do
-                begin
-                  LUsedFrame := Max(0, LTargets[LTarget] - LBefore -
-                    (LPosition - LSelections[J].StartFrame));
-                  LUsedFrame := Min(LUsedFrame,
-                    LClock.FrameAtTick(LClock.LengthTicks, LReader.SampleRate) - 1);
-                  LCell := Max(0, LClock.NextGridTick(LUsedFrame, LReader.SampleRate,
-                    PitchPatternStepTicks) div PitchPatternStepTicks - 1);
-                  LBlock := ChooseProposedMusicalBlock(LBound.Grid, LCell,
-                    StudioPlaylistBlockCells, LMask);
-                  for K := LBlock.FirstCell to LBlock.FirstCell + LBlock.CellCount - 1 do
-                    LMask[K] := True;
-                  Inc(LAdmitted, LBlock.CellCount);
-                  Inc(LTarget);
-                end;
-                if LAdmitted > 0 then
-                begin
-                  R := Length(LRuns);
-                  Need(R < MaximumMusicalCorpusRuns, 'Representative provider window limit exceeded');
-                  SetLength(LRuns, R + 1);
-                  LRuns[R].SourceIndex := I;
-                  LRuns[R].StartFrame := LPosition;
-                  LRuns[R].Grid := LBound.Grid;
-                  LRuns[R].AdmittedCells := LMask;
-                  SetLength(LRunProfiles, R + 1);
-                  SetLength(LRunBarTempos, R + 1);
-                  SetLength(LRunWeights, R + 1);
-                  LRunProfiles[R] := LWinProfile;
-                  LRunBarTempos[R] := LWinBarTempos;
-                  LRunWeights[R] := LAdmitted * LSources[I].TrainingWeight;
-                  LProviderWindow := TJSONObject.Create;
-                  LProviderWindow.Add('source_index', I);
-                  LProviderWindow.Add('parent_index', LParentIndex);
-                  LProviderWindow.Add('original_start_frame', LItem.Int64s['original_start_frame'] + LPosition);
-                  LProviderWindow.Add('original_end_frame', LItem.Int64s['original_start_frame'] + LWindowEnd);
-                  LProviderWindow.Add('start_frame', LPosition);
-                  LProviderWindow.Add('end_frame', LWindowEnd);
-                  LProviderWindow.Add('proposal_sha256', Sha256Bytes(EncodeMusicalProposal(LBound)));
-                  LCells := TJSONArray.Create;
-                  for K := 0 to High(LMask) do
-                    if LMask[K] then LCells.Add(K);
-                  LProviderWindow.Add('admitted_cells', LCells);
-                  LProviderWindows.Add(LProviderWindow);
-                  if LReceipt.Find('reference_source') = nil then
-                  begin
-                    LReference := TJSONObject.Create;
-                    if LItem.Strings['kind'] = 'saved_clip' then
-                    begin
-                      LReference.Add('kind', 'saved_clip');
-                      LReference.Add('clip_id', LItem.Objects['clip_receipt'].Strings['clip_id']);
-                      LReference.Add('parent', LItem.Objects['clip_receipt'].Objects['recipe'].Clone);
-                      LReference.Add('original_start_frame', LItem.Int64s['original_start_frame'] + LPosition);
-                      LReference.Add('original_end_frame', LItem.Int64s['original_start_frame'] + LWindowEnd);
-                    end
-                    else LReference.Add('kind', 'catalog');
-                    LReference.Add('source_sha256', LHash);
-                    LReference.Add('id', LHash);
-                    LReference.Add('title', LItem.Strings['title']);
-                    LReference.Add('source_group', LSourceMetadata.Strings['source_group']);
-                    LReference.Add('clock_id', LSourceMetadata.Strings['clock_id']);
-                    LReference.Add('partition', LSourceMetadata.Strings['partition']);
-                    LReference.Add('license', LSourceMetadata.Strings['license']);
-                    LReference.Add('provenance', LSourceMetadata.Strings['provenance']);
-                    LReference.Add('sample_rate', LReader.SampleRate);
-                    LReference.Add('start_frame', LPosition);
-                    LReference.Add('end_frame', LWindowEnd);
-                    LReceipt.Add('reference_source', LReference);
-                  end;
-                end;
-              finally LClock.Free end;
+              W := Length(LSourceWindows);
+              SetLength(LSourceWindows, W + 1);
+              LSourceWindows[W].SelectionIndex := J;
+              LSourceWindows[W].SelectionBefore := LBefore;
+              LSourceWindows[W].StartFrame := LPosition;
+              LSourceWindows[W].EndFrame := LWindowEnd;
+              LSourceWindows[W].Frames := LFrames;
+              LSourceWindows[W].Bound := LBound;
+              LSourceWindows[W].Profile := LWinProfile;
+              LSourceWindows[W].BarTempos := LWinBarTempos;
+              LSourceWindows[W].WindowRms := LWinRms;
+              LSourceWindows[W].WindowTempoConf := LWinTempoConf;
+              LSourceWindows[W].ValidBars := CountValidGridBars(LBound.Grid);
+              LSourceWindows[W].ExcludedTail := False;
               LPosition := LWindowEnd;
             end;
             Inc(LBefore, LSelections[J].EndFrame - LSelections[J].StartFrame);
+          end;
+
+          { Quiet / Tiny Tail Exclusion (multi-window clips only):
+            When a source has >= 2 windows and non-tail main windows supply
+            >= 8 valid bars, exclude quiet (< -14 dB below peak window RMS) or
+            tiny (< 3 valid bars) windows from profile/tempo/corpus learning
+            while preserving them honestly in analyzed_frames. }
+          if Length(LSourceWindows) >= 2 then
+          begin
+            LPeakSourceRms := 0.0;
+            for W := 0 to High(LSourceWindows) do
+              if LSourceWindows[W].WindowRms > LPeakSourceRms then
+                LPeakSourceRms := LSourceWindows[W].WindowRms;
+            LMainValidBars := 0;
+            for W := 0 to High(LSourceWindows) do
+            begin
+              if not (((LPeakSourceRms > 1E-6) and
+                       (LSourceWindows[W].WindowRms < 0.20 * LPeakSourceRms)) or
+                      (LSourceWindows[W].ValidBars < 3)) then
+                Inc(LMainValidBars, LSourceWindows[W].ValidBars);
+            end;
+            if LMainValidBars >= 8 then
+            begin
+              for W := 0 to High(LSourceWindows) do
+                LSourceWindows[W].ExcludedTail :=
+                  ((LPeakSourceRms > 1E-6) and
+                   (LSourceWindows[W].WindowRms < 0.20 * LPeakSourceRms)) or
+                  (LSourceWindows[W].ValidBars < 3);
+            end;
+          end;
+
+          { Cross-Window Consensus Tempo Re-Gridding:
+            Compute dominant-cluster consensus tempo (+/-7%) across non-excluded
+            windows of this source. Re-grid any outlier window (> 12% off consensus
+            with low bar confidence or near a harmonic/subharmonic multiple) locked
+            to the source consensus clock so all windows share one musical grid. }
+          LActiveWinCount := 0;
+          for W := 0 to High(LSourceWindows) do
+            if not LSourceWindows[W].ExcludedTail then Inc(LActiveWinCount);
+          if LActiveWinCount >= 2 then
+          begin
+            LSrcBestW := -1.0;
+            LSrcBestTempo := 0.0;
+            for W := 0 to High(LSourceWindows) do
+            begin
+              if LSourceWindows[W].ExcludedTail then Continue;
+              LSrcClusterW := 0.0;
+              LSrcClusterSum := 0.0;
+              for W2 := 0 to High(LSourceWindows) do
+              begin
+                if LSourceWindows[W2].ExcludedTail then Continue;
+                if Abs(Double(LSourceWindows[W2].Bound.Grid.TempoMicroseconds) -
+                       Double(LSourceWindows[W].Bound.Grid.TempoMicroseconds)) <=
+                   Double(LSourceWindows[W].Bound.Grid.TempoMicroseconds) * 0.07 then
+                begin
+                  LSrcWinW := Max(1.0, Double(LSourceWindows[W2].ValidBars)) *
+                    (0.35 + 0.65 * Max(0.0, Min(1.0, LSourceWindows[W2].WindowTempoConf)));
+                  LSrcClusterW := LSrcClusterW + LSrcWinW;
+                  LSrcClusterSum := LSrcClusterSum +
+                    Double(LSourceWindows[W2].Bound.Grid.TempoMicroseconds) * LSrcWinW;
+                end;
+              end;
+              if LSrcClusterW > LSrcBestW then
+              begin
+                LSrcBestW := LSrcClusterW;
+                LSrcBestTempo := LSrcClusterSum / LSrcClusterW;
+              end;
+            end;
+            if LSrcBestW > 0.0 then
+            begin
+              LConsensusTempoUs := Max(250000, Min(1500000, Round(LSrcBestTempo)));
+              for W := 0 to High(LSourceWindows) do
+              begin
+                if LSourceWindows[W].ExcludedTail then Continue;
+                LTempoDiff := Abs(Double(LSourceWindows[W].Bound.Grid.TempoMicroseconds) -
+                  Double(LConsensusTempoUs)) / Max(1.0, Double(LConsensusTempoUs));
+                if LTempoDiff > 0.12 then
+                begin
+                  if Length(LSourceWindows[W].BarTempos) > 0 then
+                  begin
+                    LAvgBarConf := 0.0;
+                    for K := 0 to High(LSourceWindows[W].BarTempos) do
+                      LAvgBarConf := LAvgBarConf + LSourceWindows[W].BarTempos[K].Confidence;
+                    LAvgBarConf := LAvgBarConf / Length(LSourceWindows[W].BarTempos);
+                  end
+                  else
+                    LAvgBarConf := LSourceWindows[W].WindowTempoConf;
+                  LTempoRatio := Double(LConsensusTempoUs) /
+                    Max(1.0, Double(LSourceWindows[W].Bound.Grid.TempoMicroseconds));
+                  if (LAvgBarConf < 0.25) or IsNearHarmonicRatio(LTempoRatio) then
+                  begin
+                    LRegridStats := Default(TSourceMeasurement);
+                    LSourceWindows[W].Bound := CachedWindow(LSourceCache, LHash, LReader,
+                      LSourceWindows[W].StartFrame, LSourceWindows[W].Frames,
+                      LRegridStats, LSourceWindows[W].Profile, LSourceWindows[W].BarTempos,
+                      LRegridRms, LRegridConf, AProgress, LConsensusTempoUs);
+                    Inc(LStats[I].RejectedCaches, LRegridStats.RejectedCaches);
+                    if LRegridRms > 0.0 then
+                      LSourceWindows[W].WindowRms := LRegridRms;
+                    LSourceWindows[W].WindowTempoConf := LRegridConf;
+                    LSourceWindows[W].ValidBars := CountValidGridBars(LSourceWindows[W].Bound.Grid);
+                  end;
+                end;
+              end;
+            end;
+          end;
+
+          { Guard sparse-slot edge case: if a playlist has very few slots per
+            source and every target happened to fall inside excluded quiet windows,
+            redirect the first target to the loudest active window midpoint. }
+          if (Length(LTargets) > 0) and (LActiveWinCount > 0) then
+          begin
+            LTargetsInActive := 0;
+            LLoudestWin := -1;
+            LPeakSourceRms := -1.0;
+            for W := 0 to High(LSourceWindows) do
+            begin
+              if LSourceWindows[W].ExcludedTail then Continue;
+              if LSourceWindows[W].WindowRms > LPeakSourceRms then
+              begin
+                LPeakSourceRms := LSourceWindows[W].WindowRms;
+                LLoudestWin := W;
+              end;
+              LWinSelStart := LSourceWindows[W].SelectionBefore +
+                (LSourceWindows[W].StartFrame - LSelections[LSourceWindows[W].SelectionIndex].StartFrame);
+              LWinSelEnd := LWinSelStart + LSourceWindows[W].Frames;
+              for K := 0 to High(LTargets) do
+                if (LTargets[K] >= LWinSelStart) and (LTargets[K] < LWinSelEnd) then
+                  Inc(LTargetsInActive);
+            end;
+            if (LTargetsInActive = 0) and (LLoudestWin >= 0) then
+            begin
+              LWinSelStart := LSourceWindows[LLoudestWin].SelectionBefore +
+                (LSourceWindows[LLoudestWin].StartFrame -
+                 LSelections[LSourceWindows[LLoudestWin].SelectionIndex].StartFrame);
+              LTargets[0] := LWinSelStart + (LSourceWindows[LLoudestWin].Frames div 2);
+            end;
+          end;
+
+          { Pass 2 (Beat-1 Aligned Admission): record proposed_frames across all
+            windows, exclude quiet/tiny tails from learning, and snap every
+            8-cell Graph-1 block onto Beat 1 via ComputeMusicalGridDownbeatShift. }
+          for W := 0 to High(LSourceWindows) do
+          begin
+            LBound := LSourceWindows[W].Bound;
+            LWinProfile := LSourceWindows[W].Profile;
+            LWinBarTempos := LSourceWindows[W].BarTempos;
+            LPosition := LSourceWindows[W].StartFrame;
+            LWindowEnd := LSourceWindows[W].EndFrame;
+            LWinSelStart := LSourceWindows[W].SelectionBefore +
+              (LPosition - LSelections[LSourceWindows[W].SelectionIndex].StartFrame);
+            LWinSelEnd := LWinSelStart + LSourceWindows[W].Frames;
+            LClock := TTempoMap.Create(PitchPatternPpq,
+              Length(LBound.Grid.Frames) * PitchPatternStepTicks,
+              [MakeTempoChange(0, LBound.Grid.TempoMicroseconds)]);
+            try
+              for K := 0 to High(LBound.Grid.Frames) do
+                if LBound.Grid.Known[K] then
+                  Inc(LStats[I].ProposedFrames,
+                    LClock.FrameAtTick((K + 1) * PitchPatternStepTicks, LReader.SampleRate, frCeiling) -
+                    LClock.FrameAtTick(K * PitchPatternStepTicks, LReader.SampleRate, frCeiling));
+              if LSourceWindows[W].ExcludedTail then
+              begin
+                while (LTarget < Length(LTargets)) and (LTargets[LTarget] < LWinSelEnd) do
+                  Inc(LTarget);
+                Continue;
+              end;
+              LDownbeatShift := ComputeMusicalGridDownbeatShift(LBound.Grid,
+                (not LWinProfile.Valid) or (LWinProfile.DrumPresence01 >= 0.20));
+              LMask := nil;
+              SetLength(LMask, Length(LBound.Grid.Frames));
+              LAdmitted := 0;
+              while (LTarget < Length(LTargets)) and (LTargets[LTarget] < LWinSelEnd) do
+              begin
+                LUsedFrame := Max(0, LTargets[LTarget] - LWinSelStart);
+                LUsedFrame := Min(LUsedFrame,
+                  LClock.FrameAtTick(LClock.LengthTicks, LReader.SampleRate) - 1);
+                LCell := Min(High(LBound.Grid.Frames),
+                  Max(0, LClock.NextGridTick(LUsedFrame, LReader.SampleRate,
+                    PitchPatternStepTicks) div PitchPatternStepTicks - 1));
+                LBlock := ChooseBeatAlignedBlock(LBound.Grid, LCell,
+                  StudioPlaylistBlockCells, LDownbeatShift, LMask, LAdmitted);
+                for K := LBlock.FirstCell to LBlock.FirstCell + LBlock.CellCount - 1 do
+                  LMask[K] := True;
+                Inc(LAdmitted, LBlock.CellCount);
+                Inc(LTarget);
+              end;
+              if LAdmitted > 0 then
+              begin
+                R := Length(LRuns);
+                Need(R < MaximumMusicalCorpusRuns, 'Representative provider window limit exceeded');
+                SetLength(LRuns, R + 1);
+                LRuns[R].SourceIndex := I;
+                LRuns[R].StartFrame := LPosition;
+                LRuns[R].Grid := LBound.Grid;
+                LRuns[R].AdmittedCells := LMask;
+                SetLength(LRunProfiles, R + 1);
+                SetLength(LRunBarTempos, R + 1);
+                SetLength(LRunWeights, R + 1);
+                LRunProfiles[R] := LWinProfile;
+                LRunBarTempos[R] := LWinBarTempos;
+                LRunWeights[R] := LAdmitted * LSources[I].TrainingWeight;
+                LProviderWindow := TJSONObject.Create;
+                LProviderWindow.Add('source_index', I);
+                LProviderWindow.Add('parent_index', LParentIndex);
+                LProviderWindow.Add('original_start_frame', LItem.Int64s['original_start_frame'] + LPosition);
+                LProviderWindow.Add('original_end_frame', LItem.Int64s['original_start_frame'] + LWindowEnd);
+                LProviderWindow.Add('start_frame', LPosition);
+                LProviderWindow.Add('end_frame', LWindowEnd);
+                LProviderWindow.Add('tempo_microseconds', LBound.Grid.TempoMicroseconds);
+                LProviderWindow.Add('downbeat_shift', LDownbeatShift);
+                LProviderWindow.Add('window_rms', Round(LSourceWindows[W].WindowRms * 1000000.0) / 1000000.0);
+                LProviderWindow.Add('proposal_sha256', Sha256Bytes(EncodeMusicalProposal(LBound)));
+                LCells := TJSONArray.Create;
+                for K := 0 to High(LMask) do
+                  if LMask[K] then LCells.Add(K);
+                LProviderWindow.Add('admitted_cells', LCells);
+                LProviderWindows.Add(LProviderWindow);
+                if LReceipt.Find('reference_source') = nil then
+                begin
+                  LReference := TJSONObject.Create;
+                  if LItem.Strings['kind'] = 'saved_clip' then
+                  begin
+                    LReference.Add('kind', 'saved_clip');
+                    LReference.Add('clip_id', LItem.Objects['clip_receipt'].Strings['clip_id']);
+                    LReference.Add('parent', LItem.Objects['clip_receipt'].Objects['recipe'].Clone);
+                    LReference.Add('original_start_frame', LItem.Int64s['original_start_frame'] + LPosition);
+                    LReference.Add('original_end_frame', LItem.Int64s['original_start_frame'] + LWindowEnd);
+                  end
+                  else LReference.Add('kind', 'catalog');
+                  LReference.Add('source_sha256', LHash);
+                  LReference.Add('id', LHash);
+                  LReference.Add('title', LItem.Strings['title']);
+                  LReference.Add('source_group', LSourceMetadata.Strings['source_group']);
+                  LReference.Add('clock_id', LSourceMetadata.Strings['clock_id']);
+                  LReference.Add('partition', LSourceMetadata.Strings['partition']);
+                  LReference.Add('license', LSourceMetadata.Strings['license']);
+                  LReference.Add('provenance', LSourceMetadata.Strings['provenance']);
+                  LReference.Add('sample_rate', LReader.SampleRate);
+                  LReference.Add('start_frame', LPosition);
+                  LReference.Add('end_frame', LWindowEnd);
+                  LReceipt.Add('reference_source', LReference);
+                end;
+              end;
+            finally LClock.Free end;
           end;
         finally FreeAndNil(LReader) end;
       finally FreeAndNil(LInput) end;
