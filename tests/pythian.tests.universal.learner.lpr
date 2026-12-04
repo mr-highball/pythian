@@ -1932,6 +1932,10 @@ begin
     LEchoDelayMs := CatalogEffectValue(LMix.Parts[2].Effects[J].Settings, 'delay_ms');
     Check(Abs(LEchoDelayMs - 250.0) <= 1.0,
       Format('8B rock lead ceTapeEcho must lock to 0.50 * 500ms = 250ms (got %.1f)', [LEchoDelayMs]));
+    Check((Length(LMix.Parts[4].Effects) > 0) and
+          (LMix.Parts[4].Effects[High(LMix.Parts[4].Effects)].Settings.Kind = ceGain) and
+          (CatalogEffectValue(LMix.Parts[4].Effects[High(LMix.Parts[4].Effects)].Settings, 'gain_db') <= 1.5),
+      '8B rock snare trailing makeup ceGain must stay <= 1.5 dB for parallel gated hall headroom');
     Check(LMix.TailSeconds >= 2.8,
       Format('8B rock mix TailSeconds must be >= 2.8s (got %.2f)', [LMix.TailSeconds]));
   finally
@@ -2330,6 +2334,16 @@ begin
       Format('8F Snare stem must exhibit gated hall tail in Bar 0 (got %.4f)', [LSnareTailSq]));
     Check(LMaxSumDiff <= 0.001,
       Format('8F Sum(Stems 0..5) must match pre-master mix (maxDiff=%.5f)', [LMaxSumDiff]));
+    { Verify post-FX SoftLimit ceiling protects Master and solo stems <= 0.892 (-1.0 dBFS) }
+    LV := 0.0;
+    for F := 0 to LMasterClip.FrameCount - 1 do
+    begin
+      LV := Max(LV, Max(Abs(LMasterClip.SampleAt(F, 0)), Abs(LMasterClip.SampleAt(F, 1))));
+      for I := 0 to 5 do
+        LV := Max(LV, Max(Abs(LStemClips[I].SampleAt(F, 0)), Abs(LStemClips[I].SampleAt(F, 1))));
+    end;
+    Check(LV <= 0.892,
+      Format('8F Master & post-FX solo stem peaks must stay <= -1.0 dBFS (got %.4f)', [LV]));
   finally
     LMasterClip.Free;
     for I := 0 to 5 do LStemClips[I].Free;

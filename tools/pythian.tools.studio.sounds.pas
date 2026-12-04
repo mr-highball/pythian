@@ -2342,7 +2342,7 @@ begin
       [Lerp(15.0, 19.0, Max(LPunch, LGrit)), Min(18000.0, SafeHz(Lerp(7500.0, 11500.0, LB))), 1.0]);
     AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
       [Lerp(1.40, 2.05, LSpace), 0.30, 0.80, Lerp(0.88, 0.98, LWidth), Lerp(0.16, 0.22, LSpace)]);
-    AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'], [5.5]);
+    AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'], [1.2]);
   end
   else
   begin

@@ -517,8 +517,8 @@ var
 
   function SoftLimit(const X: Double): Double;
   const
-    CThresh = 0.86;
-    CCeil = 0.945;
+    CThresh = 0.81;
+    CCeil = 0.891;
   var
     A, Ex: Double;
   begin
@@ -663,6 +663,16 @@ begin
         FFxSendRack.ProcessStemPair(3, LNewKL, LNewKR, LNewKL, LNewKR);
         FFxSendRack.ProcessStemPair(4, LNewSL, LNewSR, LNewSL, LNewSR);
         FFxSendRack.ProcessStemPair(5, LNewHL, LNewHR, LNewHL, LNewHR);
+        { Protect post-FX wet solo stems against > -1.0 dBFS clipping while
+          staying 100% linear below 0.81 (-1.83 dBFS). }
+        LNewPL := SoftLimit(LNewPL);
+        LNewPR := SoftLimit(LNewPR);
+        LNewLL := SoftLimit(LNewLL);
+        LNewLR := SoftLimit(LNewLR);
+        LNewSL := SoftLimit(LNewSL);
+        LNewSR := SoftLimit(LNewSR);
+        LNewHL := SoftLimit(LNewHL);
+        LNewHR := SoftLimit(LNewHR);
       end;
 
       LStems[0][2 * F] := LNewBL;

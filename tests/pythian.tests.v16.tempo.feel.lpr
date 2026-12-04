@@ -346,8 +346,8 @@ begin
   LProf.DrumPresence01 := 0.70;
   LPlan1 := SolveWfcProductionPlan(16, LProf, 4242, nil, LC1);
   LPlan2 := SolveWfcProductionPlan(16, LProf, 4242, nil, LC1);
-  Require(LPlan1.Solved and (Length(LPlan1.Bars) = 16), '3-pass Graph 2 must solve 16 bars');
-  Require(WfcProductionPassCount = 3, 'WfcProductionPassCount must be 3');
+  Require(LPlan1.Solved and (Length(LPlan1.Bars) = 16), '4-pass Graph 2 must solve 16 bars');
+  Require(WfcProductionPassCount = 4, 'WfcProductionPassCount must be 4');
   Require(LPlan1.HasTempoVariation, 'Corpus with tempo spread must enable HasTempoVariation');
   Require(LPlan1.MinTempoScale < LPlan1.MaxTempoScale - 0.05, 'Solved plan must carry tempo scale spread');
   Require(LPlan1.FeelSummary = LPlan2.FeelSummary, '3-pass Graph 2 feel solve must be deterministic');
