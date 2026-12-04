@@ -36,8 +36,8 @@ uses
   pythian.wfc.style.learner;
 
 const
-  WfcProductionPlanVersion = 2;
-  WfcProductionPassCount = 3;
+  WfcProductionPlanVersion = 3;
+  WfcProductionPassCount = 4;
   WfcProductionCellsPerBar = 8;
   MaximumProductionBars = 256;
 
@@ -104,11 +104,22 @@ type
     pfkBreakdown
   );
 
+  TProductionFxSpaceKind = (
+    pfxDryIntimate,
+    pfxWarmRoom,
+    pfxKeyBloom,
+    pfxDubEcho,
+    pfxWideChorus,
+    pfxCavernWash,
+    pfxGatedHall
+  );
+
   TProductionBarPin = record
     BarIndex: Integer;
     ArcToken: String;     // '' = unconstrained
     TextureToken: String; // '' = unconstrained
     FeelToken: String;    // '' = unconstrained
+    FxToken: String;      // '' = unconstrained
   end;
   TProductionBarPins = array of TProductionBarPin;
 
@@ -120,6 +131,8 @@ type
     TextureToken: String;
     Feel: TProductionTempoFeelKind;
     FeelToken: String;
+    FxSpace: TProductionFxSpaceKind;
+    FxSpaceToken: String;
     TempoScaleStart: Double; // Local tempo multiplier at bar start (e.g. 0.88..1.12)
     TempoScaleEnd: Double;   // Local tempo multiplier at bar end (ramps on ritard)
     BassStyle: TProductionBassStyle;
@@ -129,15 +142,25 @@ type
     DrumDensityPercent: Integer;
     ArpVelocity: Integer;
     FilterCutoffScale: Double;
+    BloomSend01: Double;
+    EchoSend01: Double;
+    ChorusSend01: Double;
+    PhaserSend01: Double;
+    DrumHallSend01: Double;
+    BloomDuck01: Double;
+    BloomShimmer01: Double;
+    SnareGate01: Double;
+    StereoWidth: Double;
+    FxWetScale01: Double;
     Pinned: Boolean;
   end;
   TProductionBarPlans = array of TProductionBarPlan;
 
-  { Solved bar-level Linked WFC Production, Texture & Tempo-Feel Graph (Graph 2).
-    Operates on a coarser bar-level shape (BarCount x 1 across 3 WFC passes:
-    'macro_arc' -> 'texture' -> 'tempo_feel') and links directly to Graph 1's
-    8th-note solved harmony/bass/chords plus the measured TAcousticProfile at
-    performance time. }
+  { Solved bar-level Linked WFC Production, Texture, Tempo-Feel & FX-Space Graph
+    (Graph 2). Operates on a coarser bar-level shape (BarCount x 1 across 4 WFC
+    passes: 'macro_arc' -> 'texture' -> 'tempo_feel' -> 'fx_space') and links
+    directly to Graph 1's 8th-note solved harmony/bass/chords plus the measured
+    TAcousticProfile at performance time. }
   TProductionPlan = record
     Enabled: Boolean;
     Solved: Boolean;
@@ -151,6 +174,7 @@ type
     ArcSummary: String;
     TextureSummary: String;
     FeelSummary: String;
+    FxSummary: String;
     MinTempoScale: Double;
     MaxTempoScale: Double;
     HasTempoVariation: Boolean;
@@ -163,12 +187,14 @@ type
 function ProductionArcToken(const AArc: TProductionArcKind): String;
 function ProductionTextureToken(const ATexture: TProductionTextureKind): String;
 function ProductionFeelToken(const AFeel: TProductionTempoFeelKind): String;
+function ProductionFxSpaceToken(const AFx: TProductionFxSpaceKind): String;
 function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
 function ProductionArpStyleName(const AStyle: TProductionArpStyle): String;
 function ProductionGuitarStyleName(const AStyle: TProductionGuitarStyle): String;
 function TryParseProductionArcToken(const AToken: String; out AArc: TProductionArcKind): Boolean;
 function TryParseProductionTextureToken(const AToken: String; out ATexture: TProductionTextureKind): Boolean;
 function TryParseProductionFeelToken(const AToken: String; out AFeel: TProductionTempoFeelKind): Boolean;
+function TryParseProductionFxSpaceToken(const AToken: String; out AFx: TProductionFxSpaceKind): Boolean;
 function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
 
 { Solves the 2-pass bar-level WFC production graph deterministically for
@@ -206,6 +232,18 @@ const
     'feel_push', 'feel_ritard', 'feel_breakdown'
   );
 
+  CFxSpaceTokens: array[TProductionFxSpaceKind] of String = (
+    'fx_dry_intimate', 'fx_warm_room', 'fx_key_bloom', 'fx_dub_echo',
+    'fx_wide_chorus', 'fx_cavern_wash', 'fx_gated_hall'
+  );
+
+function Clamp01(const AValue: Double): Double;
+begin
+  if (AValue <= 0.0) or IsNan(AValue) then Result := 0.0
+  else if (AValue >= 1.0) or IsInfinite(AValue) then Result := 1.0
+  else Result := AValue;
+end;
+
 function ProductionArcToken(const AArc: TProductionArcKind): String;
 begin
   Result := CArcTokens[AArc];
@@ -219,6 +257,11 @@ end;
 function ProductionFeelToken(const AFeel: TProductionTempoFeelKind): String;
 begin
   Result := CFeelTokens[AFeel];
+end;
+
+function ProductionFxSpaceToken(const AFx: TProductionFxSpaceKind): String;
+begin
+  Result := CFxSpaceTokens[AFx];
 end;
 
 function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
@@ -297,6 +340,20 @@ begin
   Result := False;
 end;
 
+function TryParseProductionFxSpaceToken(const AToken: String; out AFx: TProductionFxSpaceKind): Boolean;
+var
+  X: TProductionFxSpaceKind;
+begin
+  for X := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+    if CFxSpaceTokens[X] = AToken then
+    begin
+      AFx := X;
+      Exit(True);
+    end;
+  AFx := pfxWarmRoom;
+  Result := False;
+end;
+
 function ParseArcToken(const AToken: String): TProductionArcKind;
 begin
   TryParseProductionArcToken(AToken, Result);
@@ -310,6 +367,11 @@ end;
 function ParseFeelToken(const AToken: String): TProductionTempoFeelKind;
 begin
   TryParseProductionFeelToken(AToken, Result);
+end;
+
+function ParseFxSpaceToken(const AToken: String): TProductionFxSpaceKind;
+begin
+  TryParseProductionFxSpaceToken(AToken, Result);
 end;
 
 function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
@@ -547,9 +609,190 @@ begin
         pakIntro:   ABar.DynamicPercent := Max(64, ABar.DynamicPercent - Round(AProfile.DynamicRange01 * 12.0));
         pakResolve: ABar.DynamicPercent := Max(68, ABar.DynamicPercent - Round(AProfile.DynamicRange01 * 10.0));
         pakPeak:    ABar.DynamicPercent := Min(122, ABar.DynamicPercent + Round(AProfile.DynamicRange01 * 10.0));
+        pakPulse, pakLift: ;
       end;
     end;
   end;
+end;
+
+procedure PopulateBarFxSendParameters(var ABar: TProductionBarPlan;
+  const AProfile: TAcousticProfile);
+var
+  LBloom, LEcho, LChorus, LPhaser, LDrumHall: Double;
+  LDuck, LShimmer, LSnareGate, LWidth, LWetScale: Double;
+  LClean, LSpace, LProfWidth, LDrumGate: Double;
+begin
+  ABar.FxSpaceToken := CFxSpaceTokens[ABar.FxSpace];
+
+  case ABar.FxSpace of
+    pfxDryIntimate:
+    begin
+      LBloom := 0.06;
+      LEcho := 0.04;
+      LChorus := 0.05;
+      LPhaser := 0.00;
+      LDrumHall := 0.08;
+      LDuck := 0.35;
+      LShimmer := 0.00;
+      LSnareGate := 0.80;
+      LWidth := 0.88;
+      LWetScale := 0.38;
+    end;
+    pfxWarmRoom:
+    begin
+      LBloom := 0.22;
+      LEcho := 0.12;
+      LChorus := 0.16;
+      LPhaser := 0.04;
+      LDrumHall := 0.24;
+      LDuck := 0.42;
+      LShimmer := 0.06;
+      LSnareGate := 0.65;
+      LWidth := 1.02;
+      LWetScale := 0.62;
+    end;
+    pfxKeyBloom:
+    begin
+      LBloom := 0.68;
+      LEcho := 0.24;
+      LChorus := 0.28;
+      LPhaser := 0.10;
+      LDrumHall := 0.28;
+      LDuck := 0.62;
+      LShimmer := 0.30;
+      LSnareGate := 0.55;
+      LWidth := 1.24;
+      LWetScale := 0.88;
+    end;
+    pfxDubEcho:
+    begin
+      LBloom := 0.34;
+      LEcho := 0.72;
+      LChorus := 0.20;
+      LPhaser := 0.14;
+      LDrumHall := 0.26;
+      LDuck := 0.52;
+      LShimmer := 0.14;
+      LSnareGate := 0.62;
+      LWidth := 1.18;
+      LWetScale := 0.86;
+    end;
+    pfxWideChorus:
+    begin
+      LBloom := 0.36;
+      LEcho := 0.22;
+      LChorus := 0.70;
+      LPhaser := 0.34;
+      LDrumHall := 0.24;
+      LDuck := 0.46;
+      LShimmer := 0.18;
+      LSnareGate := 0.58;
+      LWidth := 1.38;
+      LWetScale := 0.84;
+    end;
+    pfxCavernWash:
+    begin
+      LBloom := 0.84;
+      LEcho := 0.42;
+      LChorus := 0.34;
+      LPhaser := 0.16;
+      LDrumHall := 0.48;
+      LDuck := 0.34;
+      LShimmer := 0.42;
+      LSnareGate := 0.30;
+      LWidth := 1.32;
+      LWetScale := 0.96;
+    end;
+    pfxGatedHall:
+    begin
+      LBloom := 0.14;
+      LEcho := 0.10;
+      LChorus := 0.10;
+      LPhaser := 0.05;
+      LDrumHall := 0.68;
+      LDuck := 0.55;
+      LShimmer := 0.04;
+      LSnareGate := 0.86;
+      LWidth := 1.06;
+      LWetScale := 0.74;
+    end;
+  end;
+
+  { Smooth musical contour scaling by Pass 0 macro_arc }
+  case ABar.Arc of
+    pakIntro:
+    begin
+      LBloom := LBloom * 1.12;
+      LDrumHall := LDrumHall * 0.82;
+      LWetScale := LWetScale * 1.06;
+    end;
+    pakPulse: ;
+    pakLift:
+    begin
+      LEcho := LEcho * 1.10;
+      LChorus := LChorus * 1.08;
+      LWidth := LWidth + 0.04;
+    end;
+    pakPeak:
+    begin
+      LDrumHall := LDrumHall * 1.16;
+      LChorus := LChorus * 1.10;
+      LWidth := LWidth + 0.06;
+      LWetScale := LWetScale * 1.05;
+    end;
+    pakDrop:
+    begin
+      LBloom := LBloom * 1.22;
+      LEcho := LEcho * 1.15;
+      LDrumHall := LDrumHall * 0.60;
+      LShimmer := LShimmer + 0.08;
+      LWetScale := LWetScale * 1.08;
+    end;
+    pakResolve:
+    begin
+      LBloom := LBloom * 1.16;
+      LEcho := LEcho * 1.08;
+      LDrumHall := LDrumHall * 0.75;
+      LWetScale := LWetScale * 1.04;
+    end;
+  end;
+
+  { Continuous scaling from measured physical acoustics }
+  if AProfile.Valid then
+  begin
+    LClean := Clamp01(1.0 - Max(Clamp01(AProfile.GuitarFuzz01) * 1.65,
+      Max(0.0, Clamp01(AProfile.Grit01) - 0.38) * 1.45));
+    LSpace := Clamp01(Max(AProfile.SpaceTail01, AProfile.MidSpaceTail01));
+    LBloom := LBloom * (0.65 + 0.55 * Clamp01(AProfile.KeyDownBloom01) + 0.20 * LSpace);
+    if (LClean < 0.45) and (not (ABar.FxSpace in [pfxKeyBloom, pfxCavernWash])) then
+    begin
+      LBloom := LBloom * (0.45 + 0.55 * LClean);
+      LShimmer := LShimmer * LClean;
+    end;
+    LEcho := LEcho * (0.62 + 0.68 * Clamp01(AProfile.EchoStrength01));
+    LChorus := LChorus * (0.62 + 0.65 * Clamp01(AProfile.ModulationDepth01));
+    LPhaser := LPhaser * (0.60 + 0.70 * Clamp01(AProfile.ModulationDepth01));
+    LProfWidth := 0.78 + 0.68 * Clamp01(Max(AProfile.MidStereoWidth01, AProfile.StereoWidth01 * 0.75));
+    LWidth := 0.65 * LWidth + 0.35 * LProfWidth;
+    if AProfile.DrumPresence01 < 0.20 then
+      LDrumHall := 0.0
+    else if AProfile.DrumPresence01 < 0.35 then
+    begin
+      LDrumGate := Clamp01((AProfile.DrumPresence01 - 0.18) / 0.17);
+      LDrumHall := LDrumHall * LDrumGate;
+    end;
+  end;
+
+  ABar.BloomSend01 := Clamp01(LBloom);
+  ABar.EchoSend01 := Clamp01(LEcho);
+  ABar.ChorusSend01 := Clamp01(LChorus);
+  ABar.PhaserSend01 := Clamp01(LPhaser);
+  ABar.DrumHallSend01 := Clamp01(LDrumHall);
+  ABar.BloomDuck01 := Clamp01(LDuck);
+  ABar.BloomShimmer01 := Clamp01(LShimmer);
+  ABar.SnareGate01 := Clamp01(LSnareGate);
+  ABar.StereoWidth := Max(0.50, Min(1.60, LWidth));
+  ABar.FxWetScale01 := Clamp01(LWetScale);
 end;
 
 function SolveWfcProductionPlan(const ABarCount: Integer;
@@ -574,24 +817,30 @@ var
   LGraph: TGraph;
   LOpts: TGraphSolveOptions;
   LReport: TGraphSolveReport;
-  LPass0, LPass1, LPass2: TGraphValues;
+  LPass0, LPass1, LPass2, LPass3: TGraphValues;
   LAllowArp16, LAllowOctave, LAllowDrive, LAllowGated, LAllowChime: Boolean;
   LAllowPowerRiff, LAllowPalmChug, LAllowStrum, LAllowHalfTime, LAllowBluesPocket: Boolean;
   LAllowChamberPoly, LAllowArpFlow: Boolean;
-  LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAcoustic, LUseCorpus, LUseFeelCorpus: Boolean;
+  LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAcoustic: Boolean;
+  LUseCorpus, LUseFeelCorpus, LUseFxCorpus, LHasMidIntroPin: Boolean;
   LArcW: array[TProductionArcKind] of Integer;
   LTexW: array[TProductionTextureKind] of Integer;
   LFeelW: array[TProductionTempoFeelKind] of Integer;
-  LAllowedTex, LAllTex, LAllArcs, LAllowedFeels, LAllFeels, LNonRitardFeels: TGraphValues;
+  LFxW: array[TProductionFxSpaceKind] of Integer;
+  LAllowedTex, LAllTex, LAllArcs, LCorpusArcs: TGraphValues;
+  LAllowedFeels, LAllFeels, LNonRitardFeels: TGraphValues;
+  LAllowedFx, LAllFx: TGraphValues;
   LSeenTex: array[TProductionTextureKind] of Boolean;
-  LPinArc, LPinTex, LPinFeel: array of String;
+  LPinArc, LPinTex, LPinFeel, LPinFx: array of String;
   LIsPinned: array of Boolean;
-  LArcTmp: TProductionArcKind;
+  LArcTmp, LDomArc: TProductionArcKind;
   LTexTmp: TProductionTextureKind;
   LFeelTmp, LDomFeel: TProductionTempoFeelKind;
-  LPrevArc, LPrevFeel: String;
+  LFxTmp, LDomFx: TProductionFxSpaceKind;
+  LPrevArc, LPrevFeel, LPrevFx: String;
   LTempoGain, LMinScaleBound, LMaxScaleBound, LBarMinS, LBarMaxS, LPrevEndScale: Double;
-  LDomW, LMinFeelThresh: Double;
+  LDomW, LMinFeelThresh, LActiveArcShare, LDomArcW, LDomFxW, LMinFxThresh: Double;
+  LCleanSpace, LSpace, LMidW: Double;
   LAttempt: Integer;
   LSolved, LAllowFinalRitard: Boolean;
 
@@ -625,18 +874,60 @@ var
   function LearnedArcNeighbors(const AArc: TProductionArcKind; const AOutgoing: Boolean): TGraphValues;
   var
     Other: TProductionArcKind;
-    LP: Double;
+    LP, LTransMass: Double;
   begin
     Result := nil;
+    LTransMass := 0.0;
+    for Other := Low(TProductionArcKind) to High(TProductionArcKind) do
+      LTransMass := LTransMass + ALearned.ArcTrans[Ord(AArc), Ord(Other)] +
+        ALearned.ArcTrans[Ord(Other), Ord(AArc)];
+
     for Other := Low(TProductionArcKind) to High(TProductionArcKind) do
     begin
-      if AOutgoing then LP := ALearned.ArcTrans[Ord(AArc), Ord(Other)]
-      else LP := ALearned.ArcTrans[Ord(Other), Ord(AArc)];
-      if LP >= 0.03 then
+      { Never allow non-intro bars to transition forward into arc_intro (nor
+        allow arc_intro to follow a non-intro bar) unless an explicit mid-song
+        operator intro pin demands it. }
+      if (not LHasMidIntroPin) then
+      begin
+        if AOutgoing and (AArc <> pakIntro) and (Other = pakIntro) then Continue;
+        if (not AOutgoing) and (AArc = pakIntro) and (Other <> pakIntro) then Continue;
+      end;
+      { When a corpus specifies arc weights without populating ArcTrans for
+        this state, allow transitions among all active corpus arcs cleanly. }
+      if LTransMass < 1e-6 then
+      begin
+        if HasTex(LCorpusArcs, CArcTokens[Other]) then
+          AddTex(Result, CArcTokens[Other]);
+        Continue;
+      end;
+      { Allow intro to sustain cleanly across opening bars }
+      if (AArc = pakIntro) and (Other = pakIntro) then
+      begin
+        AddTex(Result, CArcTokens[Other]);
+        Continue;
+      end;
+      { Bidirectional hub connection with LDomArc eliminates absorbing traps }
+      if (AArc = LDomArc) or (Other = LDomArc) then
+      begin
+        AddTex(Result, CArcTokens[Other]);
+        Continue;
+      end;
+      if AOutgoing then
+        LP := Max(ALearned.ArcTrans[Ord(AArc), Ord(Other)],
+                  0.5 * ALearned.ArcTrans[Ord(Other), Ord(AArc)])
+      else
+        LP := Max(ALearned.ArcTrans[Ord(Other), Ord(AArc)],
+                  0.5 * ALearned.ArcTrans[Ord(AArc), Ord(Other)]);
+      if LP >= 0.04 then
         AddTex(Result, CArcTokens[Other]);
     end;
     if Length(Result) = 0 then
-      Result := Copy(LAllArcs);
+    begin
+      if (not AOutgoing) and (AArc = pakIntro) and (not LHasMidIntroPin) then
+        AddTex(Result, CArcTokens[pakIntro])
+      else
+        AddTex(Result, CArcTokens[LDomArc]);
+    end;
   end;
 
   function LearnedTexArcs(const ATex: TProductionTextureKind): TGraphValues;
@@ -717,6 +1008,97 @@ var
     end;
     if Length(Result) = 0 then
       Result := Copy(LAllowedFeels);
+  end;
+
+  function LearnedFxArcs(const AFx: TProductionFxSpaceKind): TGraphValues;
+  var
+    A: TProductionArcKind;
+    Other: TProductionFxSpaceKind;
+    LRowHasAny: Boolean;
+  begin
+    Result := nil;
+    for A := Low(TProductionArcKind) to High(TProductionArcKind) do
+    begin
+      if ALearned.ArcFxCooccur[Ord(A), Ord(AFx)] >= 0.03 then
+        AddTex(Result, CArcTokens[A])
+      else if AFx = LDomFx then
+      begin
+        LRowHasAny := False;
+        for Other := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+          if HasTex(LAllowedFx, CFxSpaceTokens[Other]) and
+             (ALearned.ArcFxCooccur[Ord(A), Ord(Other)] >= 0.03) then
+          begin
+            LRowHasAny := True;
+            Break;
+          end;
+        if not LRowHasAny then
+          AddTex(Result, CArcTokens[A]);
+      end;
+    end;
+    if Length(Result) = 0 then
+      Result := Copy(LAllArcs);
+  end;
+
+  function LearnedFxTexs(const AFx: TProductionFxSpaceKind): TGraphValues;
+  var
+    T: TProductionTextureKind;
+    Other: TProductionFxSpaceKind;
+    LRowHasAny: Boolean;
+  begin
+    Result := nil;
+    for T := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+    begin
+      if ALearned.TexFxCooccur[Ord(T), Ord(AFx)] >= 0.03 then
+        AddTex(Result, CTextureTokens[T])
+      else if AFx = LDomFx then
+      begin
+        LRowHasAny := False;
+        for Other := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+          if HasTex(LAllowedFx, CFxSpaceTokens[Other]) and
+             (ALearned.TexFxCooccur[Ord(T), Ord(Other)] >= 0.03) then
+          begin
+            LRowHasAny := True;
+            Break;
+          end;
+        if not LRowHasAny then
+          AddTex(Result, CTextureTokens[T]);
+      end;
+    end;
+    if Length(Result) = 0 then
+      Result := Copy(LAllowedTex);
+  end;
+
+  function LearnedFxNeighbors(const AFx: TProductionFxSpaceKind; const AOutgoing: Boolean): TGraphValues;
+  var
+    Other: TProductionFxSpaceKind;
+    LP, LTransMass: Double;
+  begin
+    Result := nil;
+    LTransMass := 0.0;
+    for Other := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+      LTransMass := LTransMass + ALearned.FxTrans[Ord(AFx), Ord(Other)] +
+        ALearned.FxTrans[Ord(Other), Ord(AFx)];
+    if LTransMass < 1e-6 then
+      Exit(Copy(LAllowedFx));
+
+    for Other := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+    begin
+      if (Other = AFx) or (AFx = LDomFx) or (Other = LDomFx) then
+      begin
+        AddTex(Result, CFxSpaceTokens[Other]);
+        Continue;
+      end;
+      if AOutgoing then
+        LP := Max(ALearned.FxTrans[Ord(AFx), Ord(Other)],
+                  0.5 * ALearned.FxTrans[Ord(Other), Ord(AFx)])
+      else
+        LP := Max(ALearned.FxTrans[Ord(Other), Ord(AFx)],
+                  0.5 * ALearned.FxTrans[Ord(AFx), Ord(Other)]);
+      if LP >= 0.04 then
+        AddTex(Result, CFxSpaceTokens[Other]);
+    end;
+    if Length(Result) = 0 then
+      Result := Copy(LAllowedFx);
   end;
 
   procedure SolveSectionLockedFeels;
@@ -990,9 +1372,13 @@ var
 
   procedure SmoothUnpinnedArcAndTextureIslands;
   var
-    LPassIdx, LX, LPeakCount, LLeftRun, LRightRun, LK: Integer;
+    LPassIdx, LX, LPeakCount, LLeftRun, LRightRun, LK, LDropRun: Integer;
     LLeftOk, LRightOk, LChanged: Boolean;
     function TexCompatibleWithArc(const ATex, AArc: String): Boolean;
+    var
+      LArcK: TProductionArcKind;
+      LTexK, LOtherT: TProductionTextureKind;
+      LRowHasAny: Boolean;
     begin
       Result := True;
       if AArc = 'arc_drop' then
@@ -1002,6 +1388,46 @@ var
            (ATex = 'tex_gated_pulse') then
           Exit(False);
       end;
+      if LUseCorpus then
+      begin
+        LArcK := ParseArcToken(AArc);
+        LTexK := ParseTextureToken(ATex);
+        if ALearned.ArcTexCooccur[Ord(LArcK), Ord(LTexK)] >= 0.03 then
+          Exit(True);
+        LRowHasAny := False;
+        for LOtherT := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+          if HasTex(LAllowedTex, CTextureTokens[LOtherT]) and
+             (ALearned.ArcTexCooccur[Ord(LArcK), Ord(LOtherT)] >= 0.03) then
+          begin
+            LRowHasAny := True;
+            Break;
+          end;
+        if LRowHasAny then
+          Exit(False);
+      end
+      else if (ATex = 'tex_open_wash') and
+              ((AArc = 'arc_pulse') or (AArc = 'arc_lift') or (AArc = 'arc_peak')) then
+        Exit(False);
+    end;
+    function PickCompatibleTexForArc(const AIdx: Integer; const AArc: String): String;
+    var
+      LT: TProductionTextureKind;
+      LBestW: Integer;
+    begin
+      if (AIdx > 0) and TexCompatibleWithArc(LPass1[AIdx - 1], AArc) then
+        Exit(LPass1[AIdx - 1]);
+      if (AIdx + 1 < LBars) and TexCompatibleWithArc(LPass1[AIdx + 1], AArc) then
+        Exit(LPass1[AIdx + 1]);
+      Result := LPass1[AIdx];
+      LBestW := -1;
+      for LT := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+        if HasTex(LAllowedTex, CTextureTokens[LT]) and
+           TexCompatibleWithArc(CTextureTokens[LT], AArc) and
+           (LTexW[LT] > LBestW) then
+        begin
+          LBestW := LTexW[LT];
+          Result := CTextureTokens[LT];
+        end;
     end;
     function TexRunLength(const AIdx: Integer): Integer;
     var
@@ -1025,7 +1451,9 @@ var
     if (not LSolved) or (LBars < 3) then Exit;
 
     { Step 1: Smooth isolated 1-bar unpinned non-milestone arc islands
-      (preserve intro, drop, resolve, pinned bars, and at least one peak). }
+      (preserve intro, drop, resolve, pinned bars, and at least one peak).
+      Never collapse an active bar between two drops into a 3-bar drop run
+      when drops do not dominate the corpus. }
     LPeakCount := 0;
     for LX := 0 to LBars - 1 do
       if LPass0[LX] = 'arc_peak' then Inc(LPeakCount);
@@ -1037,10 +1465,36 @@ var
         Continue;
       if (LPass0[LX - 1] = LPass0[LX + 1]) and (LPass0[LX] <> LPass0[LX - 1]) then
       begin
+        if (LPass0[LX - 1] = 'arc_drop') and
+           ((not LUseCorpus) or (ALearned.ArcWeights[SL_ARC_DROP] < 0.45)) then
+          Continue;
         if (LPass0[LX] = 'arc_peak') and (LPeakCount <= 1) then Continue;
         if LPass0[LX] = 'arc_peak' then Dec(LPeakCount);
         if LPass0[LX - 1] = 'arc_peak' then Inc(LPeakCount);
         LPass0[LX] := LPass0[LX - 1];
+      end;
+    end;
+
+    { Step 1b: Cap consecutive unpinned arc_drop runs to <= 2 bars whenever drops
+      do not dominate the corpus, restoring LDomArc and a compatible texture. }
+    if (not LUseCorpus) or (ALearned.ArcWeights[SL_ARC_DROP] < 0.45) then
+    begin
+      LDropRun := 0;
+      for LX := 0 to LBars - 1 do
+      begin
+        if LPass0[LX] = 'arc_drop' then
+        begin
+          Inc(LDropRun);
+          if (LDropRun > 2) and (LPinArc[LX] = '') then
+          begin
+            LPass0[LX] := CArcTokens[LDomArc];
+            if (LPinTex[LX] = '') and (not TexCompatibleWithArc(LPass1[LX], LPass0[LX])) then
+              LPass1[LX] := PickCompatibleTexForArc(LX, LPass0[LX]);
+            LDropRun := 0;
+          end;
+        end
+        else
+          LDropRun := 0;
       end;
     end;
 
@@ -1106,15 +1560,29 @@ var
       end;
       if not LChanged then Break;
     end;
+
+    { Step 3: Smooth isolated 1-bar unpinned A-B-A fx_space flips while
+      strictly preserving explicit operator FX pins. }
+    if Length(LPass3) = LBars then
+      for LX := 1 to LBars - 2 do
+      begin
+        if LPinFx[LX] <> '' then Continue;
+        if (LPass3[LX - 1] = LPass3[LX + 1]) and (LPass3[LX] <> LPass3[LX - 1]) then
+          LPass3[LX] := LPass3[LX - 1];
+      end;
   end;
 
   function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones, ARelaxRules: Boolean): TGraph;
   var
     G: TGraph;
-    Idx: Integer;
+    Idx, K: Integer;
     A: TProductionArcKind;
     T: TProductionTextureKind;
     F: TProductionTempoFeelKind;
+    FX: TProductionFxSpaceKind;
+    LBaseArcs, LBarArcs: TGraphValues;
+    LIntroMaxBar, LResolveMinBar: Integer;
+    LAllowResolveAnywhere: Boolean;
   begin
     G := TGraph.Create;
     try
@@ -1163,8 +1631,29 @@ var
           .NewRule([gdEast], ['arc_pulse', 'arc_peak', 'arc_drop', 'arc_resolve']);
       end;
 
+      { Structural bar-domain hygiene on unpinned bars (even in corpus mode):
+        restrict arc_intro to opening bars and arc_resolve to closing bars
+        unless the corpus itself is overwhelmingly resolving. }
+      if LUseCorpus and (not ARelaxRules) then
+        LBaseArcs := LCorpusArcs
+      else
+        LBaseArcs := LAllArcs;
+      LIntroMaxBar := Min(1, LBars div 6);
+      LResolveMinBar := LBars - Max(2, LBars div 5);
+      LAllowResolveAnywhere := LUseCorpus and (ALearned.ArcWeights[SL_ARC_RESOLVE] >= 0.45);
       for Idx := 0 to LBars - 1 do
-        G.SetAllowedValues(Idx, 0, 0, LAllArcs);
+      begin
+        LBarArcs := nil;
+        for K := 0 to High(LBaseArcs) do
+        begin
+          if (LBaseArcs[K] = 'arc_intro') and (Idx > LIntroMaxBar) then Continue;
+          if (LBaseArcs[K] = 'arc_resolve') and (Idx < LResolveMinBar) and (not LAllowResolveAnywhere) then Continue;
+          AddTex(LBarArcs, LBaseArcs[K]);
+        end;
+        if Length(LBarArcs) = 0 then
+          AddTex(LBarArcs, CArcTokens[LDomArc]);
+        G.SetAllowedValues(Idx, 0, 0, LBarArcs);
+      end;
 
       if AForceMilestones and (LBars >= 6) then
       begin
@@ -1361,6 +1850,68 @@ var
           G.SetAllowedValues(Idx, 0, 0, LAllowedFeels);
       end;
 
+      // =======================================================================
+      // PASS 3: FX_SPACE (Coupled Bar-Level Spatial & FX Atmosphere WFC)
+      // =======================================================================
+      G.SwitchToPass('fx_space');
+      G.PassMode := gpmOverlay;
+
+      if ARelaxRules then
+      begin
+        for FX := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+          G.AddValue(CFxSpaceTokens[FX], LFxW[FX])
+            .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs)
+            .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0), LAllTex)
+            .NewRule([gdEast, gdWest], LAllFx);
+      end
+      else if LUseFxCorpus then
+      begin
+        for FX := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+          G.AddValue(CFxSpaceTokens[FX], LFxW[FX])
+            .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LearnedFxArcs(FX))
+            .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0), LearnedFxTexs(FX))
+            .NewRule([gdWest], LearnedFxNeighbors(FX, True))
+            .NewRule([gdEast], LearnedFxNeighbors(FX, False));
+      end
+      else
+      begin
+        G.AddValue('fx_dry_intimate', LFxW[pfxDryIntimate])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedFx);
+        G.AddValue('fx_warm_room', LFxW[pfxWarmRoom])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs)
+          .NewRule([gdEast, gdWest], LAllowedFx);
+        G.AddValue('fx_key_bloom', LFxW[pfxKeyBloom])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedFx);
+        G.AddValue('fx_dub_echo', LFxW[pfxDubEcho])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedFx);
+        G.AddValue('fx_wide_chorus', LFxW[pfxWideChorus])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedFx);
+        G.AddValue('fx_cavern_wash', LFxW[pfxCavernWash])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_drop', 'arc_resolve', 'arc_pulse'])
+          .NewRule([gdEast, gdWest], LAllowedFx);
+        G.AddValue('fx_gated_hall', LFxW[pfxGatedHall])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak'])
+          .NewRule([gdEast, gdWest], LAllowedFx);
+      end;
+
+      for Idx := 0 to LBars - 1 do
+      begin
+        if LPinFx[Idx] <> '' then
+          G.SetAllowedValues(Idx, 0, 0, [LPinFx[Idx]])
+        else
+          G.SetAllowedValues(Idx, 0, 0, LAllowedFx);
+      end;
+
       Result := G;
     except
       G.Free;
@@ -1377,11 +1928,11 @@ begin
 
   LBars := Max(1, Min(MaximumProductionBars, ABarCount));
   Result.BarCount := LBars;
-  Result.GraphShape := Format('%dx1 (%d-pass WFC: macro_arc -> texture -> tempo_feel)',
-    [LBars, WfcProductionPassCount]);
+  Result.GraphShape := Format('%dx1 · 4-pass WFC (arc→tex→feel→fx)', [LBars]);
 
   LUseCorpus := ALearned.Valid and (ALearned.SourceBarCount >= 2);
   LUseFeelCorpus := LUseCorpus and ALearned.HasLearnedTempoFeel;
+  LUseFxCorpus := LUseCorpus and ALearned.HasLearnedFxSpace;
   Result.LearnedFromCorpus := LUseCorpus;
   if LUseCorpus then
   begin
@@ -1407,6 +1958,8 @@ begin
     LTexW[LTexTmp] := 1;
   for LFeelTmp := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
     LFeelW[LFeelTmp] := 1;
+  for LFxTmp := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+    LFxW[LFxTmp] := 1;
 
   LAllArcs := nil;
   SetLength(LAllArcs, Length(CArcTokens));
@@ -1423,17 +1976,25 @@ begin
   for LFeelTmp := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
     LAllFeels[Ord(LFeelTmp)] := CFeelTokens[LFeelTmp];
 
+  LAllFx := nil;
+  SetLength(LAllFx, Length(CFxSpaceTokens));
+  for LFxTmp := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+    LAllFx[Ord(LFxTmp)] := CFxSpaceTokens[LFxTmp];
+
   SetLength(LPinArc, LBars);
   SetLength(LPinTex, LBars);
   SetLength(LPinFeel, LBars);
+  SetLength(LPinFx, LBars);
   SetLength(LIsPinned, LBars);
   for X := 0 to LBars - 1 do
   begin
     LPinArc[X] := '';
     LPinTex[X] := '';
     LPinFeel[X] := '';
+    LPinFx[X] := '';
     LIsPinned[X] := False;
   end;
+  LHasMidIntroPin := False;
   for I := 0 to High(APins) do
   begin
     X := APins[I].BarIndex;
@@ -1442,6 +2003,8 @@ begin
     begin
       LPinArc[X] := CArcTokens[LArcTmp];
       LIsPinned[X] := True;
+      if (LArcTmp = pakIntro) and (X > Min(1, LBars div 6)) then
+        LHasMidIntroPin := True;
     end;
     if (APins[I].TextureToken <> '') and TryParseProductionTextureToken(APins[I].TextureToken, LTexTmp) then
     begin
@@ -1453,19 +2016,66 @@ begin
       LPinFeel[X] := CFeelTokens[LFeelTmp];
       LIsPinned[X] := True;
     end;
+    if (APins[I].FxToken <> '') and TryParseProductionFxSpaceToken(APins[I].FxToken, LFxTmp) then
+    begin
+      LPinFx[X] := CFxSpaceTokens[LFxTmp];
+      LIsPinned[X] := True;
+    end;
   end;
 
   LAllowedTex := nil;
   LAllowedFeels := nil;
+  LAllowedFx := nil;
+  LCorpusArcs := nil;
+  LDomArc := pakPulse;
+  LActiveArcShare := 0.70;
 
   if LUseCorpus then
   begin
-    { Data-First Corpus Mode: Pass 0 arc, Pass 1 texture, and Pass 2 tempo_feel
-      domains + weights come directly from the learned/blended corpus.
-      Sublinear exponent (0.72) keeps dominant states primary while letting
-      genuinely observed secondary feels/textures transition naturally across phrases! }
+    { Determine dominant arc hub LDomArc: when active groove share >= 0.48,
+      anchor on the strongest active groove state (pulse/lift/peak) so minority
+      drops/intros can never hijack a steady groove corpus. }
+    LActiveArcShare := ALearned.ArcWeights[SL_ARC_PULSE] +
+      ALearned.ArcWeights[SL_ARC_LIFT] + ALearned.ArcWeights[SL_ARC_PEAK];
+    LDomArcW := -1.0;
+    if LActiveArcShare >= 0.48 then
+    begin
+      for LArcTmp := pakPulse to pakPeak do
+        if ALearned.ArcWeights[Ord(LArcTmp)] > LDomArcW then
+        begin
+          LDomArcW := ALearned.ArcWeights[Ord(LArcTmp)];
+          LDomArc := LArcTmp;
+        end;
+    end
+    else
+    begin
+      for LArcTmp := Low(TProductionArcKind) to High(TProductionArcKind) do
+        if ALearned.ArcWeights[Ord(LArcTmp)] > LDomArcW then
+        begin
+          LDomArcW := ALearned.ArcWeights[Ord(LArcTmp)];
+          LDomArc := LArcTmp;
+        end;
+    end;
+
+    { Data-First Corpus Mode: dominance-faithful Pass 0 arc weights parallel to
+      Pass 2 LFeelW, plus Pass 1 texture domains + weights from learned corpus. }
     for LArcTmp := Low(TProductionArcKind) to High(TProductionArcKind) do
-      LArcW[LArcTmp] := Max(1, 1 + Round(Power(Max(0.0, ALearned.ArcWeights[Ord(LArcTmp)]), 0.78) * 24.0));
+    begin
+      if (LActiveArcShare >= 0.48) and (LArcTmp in [pakPulse, pakLift, pakPeak]) then
+        LArcW[LArcTmp] := Max(1, Round(Power(Max(0.0, ALearned.ArcWeights[Ord(LArcTmp)]), 0.95) * 48.0))
+      else if (LActiveArcShare >= 0.48) and (ALearned.ArcWeights[Ord(LArcTmp)] < 0.35) then
+        LArcW[LArcTmp] := Max(1, Round(Power(Max(0.0, ALearned.ArcWeights[Ord(LArcTmp)]), 1.05) * 32.0))
+      else
+        LArcW[LArcTmp] := Max(1, Round(Power(Max(0.0, ALearned.ArcWeights[Ord(LArcTmp)]), 0.95) * 44.0));
+      if (LArcTmp = LDomArc) or (ALearned.ArcWeights[Ord(LArcTmp)] >= 0.02) then
+        AddTex(LCorpusArcs, CArcTokens[LArcTmp]);
+    end;
+    if Length(LCorpusArcs) = 0 then
+      AddTex(LCorpusArcs, CArcTokens[LDomArc]);
+    for X := 0 to LBars - 1 do
+      if LPinArc[X] <> '' then
+        AddTex(LCorpusArcs, LPinArc[X]);
+
     for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
     begin
       LTexW[LTexTmp] := Max(1, Round(Power(Max(0.0, ALearned.TexWeights[Ord(LTexTmp)]), 0.72) * 32.0));
@@ -1688,6 +2298,93 @@ begin
     if LPinFeel[X] <> '' then
       AddTex(LAllowedFeels, LPinFeel[X]);
 
+  // Populate Pass 3 (fx_space) weights, allowed domain, and dominant hub LDomFx
+  LDomFx := pfxWarmRoom;
+  if LUseFxCorpus then
+  begin
+    LDomFxW := -1.0;
+    for LFxTmp := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+      if ALearned.FxWeights[Ord(LFxTmp)] > LDomFxW then
+      begin
+        LDomFxW := ALearned.FxWeights[Ord(LFxTmp)];
+        LDomFx := LFxTmp;
+      end;
+    if LDomFxW < 0.0 then LDomFxW := 0.0;
+    LMinFxThresh := IfThen(LDomFxW >= 0.50, 0.10, 0.06);
+    for LFxTmp := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+    begin
+      LFxW[LFxTmp] := Max(1, Round(Power(Max(0.0, ALearned.FxWeights[Ord(LFxTmp)]), 0.85) * 40.0));
+      if (LFxTmp = LDomFx) or (ALearned.FxWeights[Ord(LFxTmp)] >= LMinFxThresh) then
+        AddTex(LAllowedFx, CFxSpaceTokens[LFxTmp]);
+    end;
+    if Length(LAllowedFx) = 0 then
+      AddTex(LAllowedFx, CFxSpaceTokens[LDomFx]);
+  end
+  else if AProfile.Valid then
+  begin
+    { Universal physical acoustic prior fallback (legacy .pysg or unlearned corpus) }
+    LCleanSpace := Clamp01(1.0 - Max(Clamp01(AProfile.GuitarFuzz01) * 1.65,
+      Max(0.0, Clamp01(AProfile.Grit01) - 0.38) * 1.45));
+    LSpace := Clamp01(Max(AProfile.SpaceTail01, AProfile.MidSpaceTail01));
+    LMidW := Clamp01(Max(AProfile.MidStereoWidth01, AProfile.StereoWidth01 * 0.75));
+
+    LFxW[pfxKeyBloom] := 1 + Round((Clamp01(AProfile.KeyDownBloom01) * 28.0 + LSpace * 8.0) * LCleanSpace);
+    LFxW[pfxDubEcho] := 1 + Round(Clamp01(AProfile.EchoStrength01) * 32.0 * (0.40 + 0.60 * LCleanSpace));
+    LFxW[pfxWideChorus] := 1 + Round((Clamp01(AProfile.ModulationDepth01) * 24.0 + LMidW * 12.0) * LCleanSpace);
+    LFxW[pfxCavernWash] := 1 + Round((LSpace * 22.0 + IfThen(AProfile.DrumPresence01 < 0.25, 10.0, 0.0)) * LCleanSpace);
+    if AProfile.DrumPresence01 >= 0.30 then
+      LFxW[pfxGatedHall] := 1 + Round((1.0 - LCleanSpace) * 20.0 + Clamp01(AProfile.DrumPresence01) * 12.0 + Clamp01(AProfile.Punch01) * 6.0)
+    else
+      LFxW[pfxGatedHall] := 1;
+    LFxW[pfxDryIntimate] := 1 + Round((1.0 - LSpace * LCleanSpace) * 18.0 + (1.0 - Clamp01(AProfile.EchoStrength01)) * 6.0);
+    LFxW[pfxWarmRoom] := 6 + Round(Max(0.0, 1.0 - Abs(LSpace * LCleanSpace - 0.40) * 1.2) * 12.0);
+
+    AddTex(LAllowedFx, 'fx_warm_room');
+    if (LSpace * LCleanSpace < 0.42) or (LCleanSpace < 0.45) then
+      AddTex(LAllowedFx, 'fx_dry_intimate');
+    if (AProfile.KeyDownBloom01 * LCleanSpace >= 0.18) or
+       ((LSpace * LCleanSpace >= 0.50) and (AProfile.Grit01 < 0.36)) then
+      AddTex(LAllowedFx, 'fx_key_bloom');
+    if AProfile.EchoStrength01 >= 0.22 then
+      AddTex(LAllowedFx, 'fx_dub_echo');
+    if (AProfile.ModulationDepth01 * LCleanSpace >= 0.20) or
+       ((LMidW * LCleanSpace >= 0.52) and (AProfile.Grit01 < 0.38)) then
+      AddTex(LAllowedFx, 'fx_wide_chorus');
+    if LSpace * LCleanSpace >= 0.55 then
+      AddTex(LAllowedFx, 'fx_cavern_wash');
+    if (AProfile.DrumPresence01 >= 0.35) and
+       ((LCleanSpace < 0.55) or ((AProfile.Punch01 >= 0.52) and (AProfile.Grit01 >= 0.35))) then
+      AddTex(LAllowedFx, 'fx_gated_hall');
+
+    LDomFxW := -1.0;
+    for LFxTmp := Low(TProductionFxSpaceKind) to High(TProductionFxSpaceKind) do
+      if HasTex(LAllowedFx, CFxSpaceTokens[LFxTmp]) and (LFxW[LFxTmp] > LDomFxW) then
+      begin
+        LDomFxW := LFxW[LFxTmp];
+        LDomFx := LFxTmp;
+      end;
+  end
+  else
+  begin
+    LFxW[pfxDryIntimate] := 8;
+    LFxW[pfxWarmRoom] := 16;
+    LFxW[pfxKeyBloom] := 6;
+    LFxW[pfxDubEcho] := 3;
+    LFxW[pfxWideChorus] := 6;
+    LFxW[pfxCavernWash] := 4;
+    LFxW[pfxGatedHall] := 3;
+    AddTex(LAllowedFx, 'fx_dry_intimate');
+    AddTex(LAllowedFx, 'fx_warm_room');
+    AddTex(LAllowedFx, 'fx_key_bloom');
+    AddTex(LAllowedFx, 'fx_wide_chorus');
+    AddTex(LAllowedFx, 'fx_cavern_wash');
+    LDomFx := pfxWarmRoom;
+  end;
+
+  for X := 0 to LBars - 1 do
+    if LPinFx[X] <> '' then
+      AddTex(LAllowedFx, LPinFx[X]);
+
   LOpts := DefaultGraphSolveOptions;
   LOpts.MaxBacktracks := 2048;
 
@@ -1695,6 +2392,7 @@ begin
   LPass0 := nil;
   LPass1 := nil;
   LPass2 := nil;
+  LPass3 := nil;
   for LAttempt := 0 to 7 do
   begin
     LGraph := BuildGraph(
@@ -1710,11 +2408,13 @@ begin
         SetLength(LPass0, LBars);
         SetLength(LPass1, LBars);
         SetLength(LPass2, LBars);
+        SetLength(LPass3, LBars);
         for X := 0 to LBars - 1 do
         begin
           LPass0[X] := LGraph.PassGraph[0].Entry[X, 0, 0].Value;
           LPass1[X] := LGraph.PassGraph[1].Entry[X, 0, 0].Value;
           LPass2[X] := LGraph.PassGraph[2].Entry[X, 0, 0].Value;
+          LPass3[X] := LGraph.PassGraph[3].Entry[X, 0, 0].Value;
         end;
         LSolved := True;
         Break;
@@ -1724,8 +2424,8 @@ begin
     end;
   end;
 
-  { Smooth isolated single-bar unpinned arc & texture islands while preserving
-    cross-pass arc_drop safety and explicit operator bar pins. }
+  { Smooth isolated single-bar unpinned arc, texture & fx_space islands while
+    preserving cross-pass arc_drop safety and explicit operator bar pins. }
   if LSolved and (LBars >= 3) then
     SmoothUnpinnedArcAndTextureIslands;
 
@@ -1739,10 +2439,12 @@ begin
     LSeenTex[LTexTmp] := False;
   LPrevArc := '';
   LPrevFeel := '';
+  LPrevFx := '';
   LPrevEndScale := 1.0;
   Result.ArcSummary := '';
   Result.TextureSummary := '';
   Result.FeelSummary := '';
+  Result.FxSummary := '';
   Result.MinTempoScale := 1.0;
   Result.MaxTempoScale := 1.0;
 
@@ -1755,18 +2457,22 @@ begin
       Result.Bars[X].Arc := ParseArcToken(LPass0[X]);
       Result.Bars[X].Texture := ParseTextureToken(LPass1[X]);
       Result.Bars[X].Feel := ParseFeelToken(LPass2[X]);
+      Result.Bars[X].FxSpace := ParseFxSpaceToken(LPass3[X]);
     end
     else
     begin
       if LPinArc[X] <> '' then Result.Bars[X].Arc := ParseArcToken(LPinArc[X])
-      else Result.Bars[X].Arc := pakPulse;
+      else Result.Bars[X].Arc := LDomArc;
       if LPinTex[X] <> '' then Result.Bars[X].Texture := ParseTextureToken(LPinTex[X])
       else Result.Bars[X].Texture := ptkWarmPocket;
       if LPinFeel[X] <> '' then Result.Bars[X].Feel := ParseFeelToken(LPinFeel[X])
       else Result.Bars[X].Feel := pfkSteady;
+      if LPinFx[X] <> '' then Result.Bars[X].FxSpace := ParseFxSpaceToken(LPinFx[X])
+      else Result.Bars[X].FxSpace := LDomFx;
     end;
     PopulateBarParameters(Result.Bars[X], AProfile, LTempoGain, LMinScaleBound,
       LMaxScaleBound, LPrevEndScale, LPinFeel[X] <> '');
+    PopulateBarFxSendParameters(Result.Bars[X], AProfile);
     LPrevEndScale := Result.Bars[X].TempoScaleEnd;
   end;
 
@@ -1813,6 +2519,12 @@ begin
       if Result.FeelSummary <> '' then Result.FeelSummary := Result.FeelSummary + ' -> ';
       Result.FeelSummary := Result.FeelSummary + Copy(Result.Bars[X].FeelToken, 6, 32);
       LPrevFeel := Result.Bars[X].FeelToken;
+    end;
+    if Result.Bars[X].FxSpaceToken <> LPrevFx then
+    begin
+      if Result.FxSummary <> '' then Result.FxSummary := Result.FxSummary + ' -> ';
+      Result.FxSummary := Result.FxSummary + Copy(Result.Bars[X].FxSpaceToken, 4, 32);
+      LPrevFx := Result.Bars[X].FxSpaceToken;
     end;
   end;
 

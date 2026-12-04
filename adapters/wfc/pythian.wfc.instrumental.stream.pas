@@ -1265,6 +1265,7 @@ begin
     LChapterPins[0].ArcToken := LSeamArcTok;
     LChapterPins[0].TextureToken := '';
     LChapterPins[0].FeelToken := '';
+    LChapterPins[0].FxToken := '';
   end;
   for I := 0 to High(FOptions.ProductionPins) do
     if (FOptions.ProductionPins[I].BarIndex >= LStartBar) and
@@ -1306,20 +1307,22 @@ var
   X: Integer;
   LTex: TProductionTextureKind;
   LSeenTex: array[TProductionTextureKind] of Boolean;
-  LPrevArc, LPrevFeel: String;
+  LPrevArc, LPrevFeel, LPrevFx: String;
   LBarMinS, LBarMaxS: Double;
 begin
   if Length(FProductionPlan.Bars) = 0 then Exit;
   FProductionPlan.BarCount := Length(FProductionPlan.Bars);
-  FProductionPlan.GraphShape := Format('%dx1 (%d-pass WFC: macro_arc -> texture -> tempo_feel)',
-    [FProductionPlan.BarCount, WfcProductionPassCount]);
+  FProductionPlan.GraphShape := Format('%dx1 · 4-pass WFC (arc→tex→feel→fx)',
+    [FProductionPlan.BarCount]);
   for LTex := Low(TProductionTextureKind) to High(TProductionTextureKind) do
     LSeenTex[LTex] := False;
   LPrevArc := '';
   LPrevFeel := '';
+  LPrevFx := '';
   FProductionPlan.ArcSummary := '';
   FProductionPlan.TextureSummary := '';
   FProductionPlan.FeelSummary := '';
+  FProductionPlan.FxSummary := '';
   FProductionPlan.MinTempoScale := 1.0;
   FProductionPlan.MaxTempoScale := 1.0;
   for X := 0 to High(FProductionPlan.Bars) do
@@ -1353,6 +1356,12 @@ begin
       if FProductionPlan.FeelSummary <> '' then FProductionPlan.FeelSummary := FProductionPlan.FeelSummary + ' -> ';
       FProductionPlan.FeelSummary := FProductionPlan.FeelSummary + Copy(FProductionPlan.Bars[X].FeelToken, 6, 32);
       LPrevFeel := FProductionPlan.Bars[X].FeelToken;
+    end;
+    if FProductionPlan.Bars[X].FxSpaceToken <> LPrevFx then
+    begin
+      if FProductionPlan.FxSummary <> '' then FProductionPlan.FxSummary := FProductionPlan.FxSummary + ' -> ';
+      FProductionPlan.FxSummary := FProductionPlan.FxSummary + Copy(FProductionPlan.Bars[X].FxSpaceToken, 4, 32);
+      LPrevFx := FProductionPlan.Bars[X].FxSpaceToken;
     end;
   end;
   FProductionPlan.HasTempoVariation :=
