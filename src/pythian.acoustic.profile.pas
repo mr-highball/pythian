@@ -35,7 +35,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-envelope-pulse-v6';
+  AcousticProfilePolicy = 'pure-dsp-spectral-fx-isolated-v7';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -89,6 +89,15 @@ type
     EighthCoherence: Double;
     SixteenthCoherence: Double;
     BassEighthCoherence: Double;
+    { Pure-DSP band-isolated spatial & FX isolation descriptors }
+    LowWidth01: Double;
+    MidStereoWidth01: Double;
+    HighAirWidth01: Double;
+    MidSpaceTail01: Double;
+    KeyDownBloom01: Double;
+    EchoStrength01: Double;
+    EchoDelayBeatRatio: Double;
+    ModulationDepth01: Double;
   end;
 
   TAcousticProfiles = array of TAcousticProfile;
@@ -103,6 +112,21 @@ type
     Confidence: Double;      // 0..1 local rhythmic periodicity confidence
   end;
   TBarTempoObservations = array of TBarTempoObservation;
+
+  { Per-bar pure-DSP spatial & FX observation measured directly from source audio
+    over 10 ms stereo M/S band envelopes. Captures bar-to-bar reverb tail, key-down
+    stereo bloom, tempo-synced echo return, stereo/LFO modulation, snare hall tail,
+    and local saturation/grit without any ML runtime or genre shortcuts. }
+  TBarFxObservation = record
+    WetTail01: Double;     // 0..1 mid-band reverb/wash tail density in this bar
+    KeyBloom01: Double;    // 0..1 post-key-down stereo bloom swell in this bar
+    EchoReturn01: Double;  // 0..1 tempo-synced mid/side echo energy in this bar
+    StereoMod01: Double;   // 0..1 stereo width & chorus/phaser modulation in this bar
+    SnareHall01: Double;   // 0..1 upper-mid/high percussive hall/plate tail in this bar
+    Grit01: Double;        // 0..1 local distortion/saturation density in this bar
+    Confidence: Double;    // 0..1 bar audio activity confidence (0 on silence)
+  end;
+  TBarFxObservations = array of TBarFxObservation;
 
 function DefaultAcousticProfile: TAcousticProfile;
 procedure ValidateAcousticProfile(const AProfile: TAcousticProfile);
@@ -141,6 +165,14 @@ function MeasureBarTempoObservations(const AClip: TAudioClip;
 function EstimateWindowTempoConsensusBpm(const AClip: TAudioClip;
   const ACandidateBpms, ACandidateScores: array of Double;
   out AConfidence: Double): Double;
+{ Measures per-bar spatial & FX observations (wet tail, key-down stereo bloom,
+  tempo-synced echo return, stereo/LFO modulation, snare hall tail, and local grit)
+  over 10 ms stereo M/S band envelopes in O(N) pure Pascal DSP. Mono clips degrade
+  width/bloom cleanly to 0 without NaNs; silent bars report Confidence = 0. }
+function MeasureBarFxObservations(const AClip: TAudioClip;
+  const ABaseTempoMicroseconds: Integer;
+  const ABarCount: Integer;
+  const AEchoDelayBeatRatio: Double = 0.75): TBarFxObservations;
 
 implementation
 
@@ -181,6 +213,14 @@ begin
   Result.TimbreFamily := atfElectronicSynth;
   Result.SpectralCentroidHz := 1400.0;
   Result.Rolloff85Hz := 2800.0;
+  Result.LowWidth01 := 0.0;
+  Result.MidStereoWidth01 := 0.35;
+  Result.HighAirWidth01 := 0.40;
+  Result.MidSpaceTail01 := 0.40;
+  Result.KeyDownBloom01 := 0.0;
+  Result.EchoStrength01 := 0.0;
+  Result.EchoDelayBeatRatio := 0.75;
+  Result.ModulationDepth01 := 0.0;
 end;
 
 function AcousticTimbreFamilyKey(const AFamily: TAcousticTimbreFamily): String;
@@ -401,6 +441,19 @@ begin
   Check01(AProfile.DrumPresence01, 'DrumPresence01');
   Check01(AProfile.DynamicRange01, 'DynamicRange01');
   Check01(AProfile.SwingRatio01, 'SwingRatio01');
+  Check01(AProfile.LowWidth01, 'LowWidth01');
+  Check01(AProfile.MidStereoWidth01, 'MidStereoWidth01');
+  Check01(AProfile.HighAirWidth01, 'HighAirWidth01');
+  Check01(AProfile.MidSpaceTail01, 'MidSpaceTail01');
+  Check01(AProfile.KeyDownBloom01, 'KeyDownBloom01');
+  Check01(AProfile.EchoStrength01, 'EchoStrength01');
+  Check01(AProfile.ModulationDepth01, 'ModulationDepth01');
+  RequireFinite(AProfile.EchoDelayBeatRatio, 'EchoDelayBeatRatio');
+  if (Abs(AProfile.EchoDelayBeatRatio - 0.50) > 1E-6) and
+     (Abs(AProfile.EchoDelayBeatRatio - 0.75) > 1E-6) and
+     (Abs(AProfile.EchoDelayBeatRatio - 1.00) > 1E-6) and
+     (Abs(AProfile.EchoDelayBeatRatio - 1.50) > 1E-6) then
+    raise EAudio.Create('EchoDelayBeatRatio must be 0.50, 0.75, 1.00, or 1.50');
   if not (AProfile.PulseSubdivision in [1, 2, 4]) then
     raise EAudio.Create('PulseSubdivision must be 1, 2, or 4');
   if not (AProfile.TimbreFamily in [Low(TAcousticTimbreFamily)..High(TAcousticTimbreFamily)]) then
@@ -526,9 +579,82 @@ begin
   Result := (LOnGrid / LBase) * Clamp01(LOnGrid / 0.045);
 end;
 
+{ Mean-removed normalized autocorrelation on ASeries[AStart .. AStart+ALen-1]
+  at integer lag ALag. Returns 0.0 on insufficient length or near-zero variance. }
+function WindowedAutocorr(const ASeries: array of Double;
+  const AStart, ALen, ALag: Integer): Double;
+var
+  K, LN: Integer;
+  LMean, LVar, LSum, LD: Double;
+begin
+  if (ALen < 8) or (ALag < 1) or (ALag >= ALen - 3) then Exit(0.0);
+  LMean := 0.0;
+  for K := 0 to ALen - 1 do
+    LMean := LMean + ASeries[AStart + K];
+  LMean := LMean / ALen;
+  LVar := 0.0;
+  for K := 0 to ALen - 1 do
+  begin
+    LD := ASeries[AStart + K] - LMean;
+    LVar := LVar + LD * LD;
+  end;
+  LVar := LVar / ALen;
+  if LVar <= 1E-12 then Exit(0.0);
+  LN := ALen - ALag;
+  LSum := 0.0;
+  for K := 0 to LN - 1 do
+    LSum := LSum + (ASeries[AStart + K] - LMean) * (ASeries[AStart + K + ALag] - LMean);
+  Result := LSum / (LN * LVar);
+end;
+
+{ Computes 10 ms positive log-compressed onset flux Max(0, LogEnv[k] - LogEnv[k-1]).
+  Produces crisp impulse peaks at both note attacks and tempo-synced echo repeats
+  without slow phrase-fade plateaus or negative periodic envelope troughs. }
+procedure BuildPositiveLogFlux(const AEnv: array of Double; const ALen: Integer;
+  var AOut: array of Double);
+var
+  K: Integer;
+  LLogV, LPrev: Double;
+begin
+  if ALen <= 0 then Exit;
+  LPrev := Ln(1.0 + 35.0 * Max(0.0, AEnv[0]));
+  AOut[0] := 0.0;
+  for K := 1 to ALen - 1 do
+  begin
+    LLogV := Ln(1.0 + 35.0 * Max(0.0, AEnv[K]));
+    AOut[K] := Max(0.0, LLogV - LPrev);
+    LPrev := LLogV;
+  end;
+end;
+
+{ Maps any echo beat ratio to the nearest supported musical tap bucket (0.50, 0.75,
+  1.00, 1.50). Defaults to 0.75 on non-finite or non-positive input. }
+function NearestEchoBeatRatioIndex(const ARatio: Double): Integer;
+const
+  CBuckets: array[0..3] of Double = (0.50, 0.75, 1.00, 1.50);
+var
+  K: Integer;
+  LBestD, LD: Double;
+begin
+  if IsNan(ARatio) or IsInfinite(ARatio) or (ARatio <= 0.0) then Exit(1);
+  Result := 1;
+  LBestD := Abs(ARatio - CBuckets[1]);
+  for K := 0 to 3 do
+  begin
+    LD := Abs(ARatio - CBuckets[K]);
+    if LD < LBestD then
+    begin
+      LBestD := LD;
+      Result := K;
+    end;
+  end;
+end;
+
 function MeasureAcousticProfile(const AClip: TAudioClip;
   const ATempoMicroseconds: Integer;
   const AProgress: TWorkProgressCallback): TAcousticProfile;
+const
+  CEchoRatios: array[0..3] of Double = (0.50, 0.75, 1.00, 1.50);
 var
   LSr, LCh, LFrames, LWin, LHop, LHalf, LNumHops: Integer;
   LHann: array of Double;
@@ -536,6 +662,24 @@ var
   LAvgSpecMag: array of Double;
   LBassEnv, LMidEnv, LMidFlux, LFullFlux, LFullRms, LHighEnv, LHighFlux: array of Double;
   LFlatnessVals, LActiveMidEnv, LActiveFlux, LActiveMidFlux, LActiveHighEnv, LActiveHighFlux, LActiveRms, LCrestVals: array of Double;
+  { 10 ms stereo M/S band-isolated FX analysis buffers }
+  LFxHop, LFxHops, LFxH, LFxCnt, LFxPeakCnt, LFxActCnt, LFxWarmup, K, LLagC, LLagProbe, LLagOffLo, LLagOffHi: Integer;
+  LFxHopSec, LFxRateHz, LA180, LA250, LA2500, LA3500, LM180a, LM180b, LM250, LM2500, LM3500, LS250, LS2500, LS3500: Double;
+  LMLow, LMMid, LMHigh, LSLow, LSMid, LSHigh, LMEcho, LSEcho: Double;
+  LELowM, LELowS, LEMidM, LEMidS, LEHighM, LEHighS, LELow180M, LEEchoM, LEEchoS: Double;
+  LHopLowM, LHopMidM, LHopMidS, LHopEchoM, LHopEchoS: Double;
+  LFxMidM, LFxMidS, LFxMidTot, LFxSideRatio, LFxMidFlux: array of Double;
+  LFxEchoM, LFxEchoS, LFxLowM, LEchoMFlx, LEchoSFlx, LLowFlx: array of Double;
+  LFxActiveMid, LFxActiveFlux: array of Double;
+  LPrevLogFxMid, LFxLogMid, LFxMidP20, LFxMidP85, LFxFluxP90: Double;
+  LOnM, LOnS, LOnTot, LTlM, LTlS, LTlTot, LOnSR, LTlSR: Double;
+  LFxTailSum, LFxBloomSum, LMidTailRet, LMidFloor, LRawKeyBloom: Double;
+  LBloomTailSide, LBloomWidthSwell, LBloomSustain: Double;
+  LLowDom, LKickLeak, LFxBeatHops, LRMid, LRSide, LRLow, LRBaseM, LRBaseS, LMidEcho, LSideEcho, LMidClean: Double;
+  LTapScore, LBestTapScore, LBestTapRatio, LMidPresence: Double;
+  LAModFast, LAModSlow, LSRFast, LSRSlow, LAmpFast, LAmpSlow, LDiff: Double;
+  LSRModSum, LSRModSq, LAmpModSum, LAmpModSq, LSRModRms, LAmpModRms: Double;
+  LModCnt: Integer;
   LFrameIdx, H, I, B, LActiveCount, LCrestCount: Integer;
   LLeft, LRight, LMono, LMidS, LSideS: Double;
   LMidEnergy, LSideEnergy, LTotalAbsPeak, LTotalSq: Double;
@@ -556,8 +700,9 @@ var
   LCoh2Mid, LCoh4Mid, LCoh2Bass, LCoh4Env: Double;
   LSubBeatScore, LBassPulseScore: Double;
   LBrightNorm, LRolloffNorm, LCentroidNorm: Double;
-  LGritFlat, LGritDens, LGritComp: Double;
-  LMidWall, LSubPenalty, LDrivePenalty, LGritTerm, LBrightPresence: Double;
+  LGritFlat, LGritDens, LGritComp, LRawGrit, LRawPurity: Double;
+  LMidWall, LSubPenalty, LDrivePenalty, LGritTerm, LBrightPresence, LGtrWall: Double;
+  LHeadroomCrest, LCleanSpatialWash: Double;
   LCymFloor, LCymPres, LHighPerc, LPercDrive, LBassTrans, LPurityDamp, LSharpness: Double;
   LPunchFlux, LPunchCrest: Double;
   LSpaceFloor, LSpaceTail, LSpaceWidth: Double;
@@ -597,11 +742,41 @@ begin
 
   ReportWork(AProgress, 'acoustic_profile_measure', wuItems, 0, LNumHops);
 
-  { 1. Stereo Mid-Side width & global RMS pass }
+  { 1. Unified stereo M/S band-split (<250 Hz, 250-2500 Hz, >2500 Hz, 250-3500 Hz)
+       + global RMS + 10 ms M/S envelope pass (single O(N) traversal). }
+  LFxHop := Max(64, LSr div 100);
+  LFxHops := LFrames div LFxHop;
+  LFxHopSec := LFxHop / LSr;
+  LFxRateHz := LSr / LFxHop;
+  SetLength(LFxMidM, LFxHops);
+  SetLength(LFxMidS, LFxHops);
+  SetLength(LFxMidTot, LFxHops);
+  SetLength(LFxSideRatio, LFxHops);
+  SetLength(LFxMidFlux, LFxHops);
+  SetLength(LFxEchoM, LFxHops);
+  SetLength(LFxEchoS, LFxHops);
+  SetLength(LFxLowM, LFxHops);
+
+  LA180 := 1.0 - Exp(-2.0 * Pi * Min(180.0, LSr * 0.44) / LSr);
+  LA250 := 1.0 - Exp(-2.0 * Pi * Min(250.0, LSr * 0.44) / LSr);
+  LA2500 := 1.0 - Exp(-2.0 * Pi * Min(2500.0, LSr * 0.44) / LSr);
+  LA3500 := 1.0 - Exp(-2.0 * Pi * Min(3500.0, LSr * 0.44) / LSr);
+  LM180a := 0.0; LM180b := 0.0;
+  LM250 := 0.0; LM2500 := 0.0; LM3500 := 0.0;
+  LS250 := 0.0; LS2500 := 0.0; LS3500 := 0.0;
+  LELowM := 0.0; LELowS := 0.0;
+  LEMidM := 0.0; LEMidS := 0.0;
+  LEHighM := 0.0; LEHighS := 0.0;
+  LELow180M := 0.0; LEEchoM := 0.0; LEEchoS := 0.0;
   LMidEnergy := 0.0;
   LSideEnergy := 0.0;
   LTotalSq := 0.0;
   LTotalAbsPeak := 0.0;
+
+  LFxH := 0;
+  LFxCnt := 0;
+  LHopLowM := 0.0; LHopMidM := 0.0; LHopMidS := 0.0;
+  LHopEchoM := 0.0; LHopEchoS := 0.0;
   for I := 0 to LFrames - 1 do
   begin
     LLeft := AClip.SampleAt(I, 0);
@@ -615,9 +790,75 @@ begin
       LMono := LMidS;
     end
     else
+    begin
+      LMidS := LLeft;
+      LSideS := 0.0;
       LMono := LLeft;
+    end;
     LTotalSq := LTotalSq + LMono * LMono;
     if Abs(LMono) > LTotalAbsPeak then LTotalAbsPeak := Abs(LMono);
+
+    LM180a := LM180a + LA180 * (LMidS - LM180a);
+    LM180b := LM180b + LA180 * (LM180a - LM180b);
+    LM250 := LM250 + LA250 * (LMidS - LM250);
+    LM2500 := LM2500 + LA2500 * (LMidS - LM2500);
+    LM3500 := LM3500 + LA3500 * (LMidS - LM3500);
+    LMLow := LM250;
+    LMMid := LM2500 - LM250;
+    LMHigh := LMidS - LM2500;
+    LMEcho := LM3500 - LM250;
+    LELowM := LELowM + LMLow * LMLow;
+    LEMidM := LEMidM + LMMid * LMMid;
+    LEHighM := LEHighM + LMHigh * LMHigh;
+    LELow180M := LELow180M + LM180b * LM180b;
+    LEEchoM := LEEchoM + LMEcho * LMEcho;
+
+    if LCh = 2 then
+    begin
+      LS250 := LS250 + LA250 * (LSideS - LS250);
+      LS2500 := LS2500 + LA2500 * (LSideS - LS2500);
+      LS3500 := LS3500 + LA3500 * (LSideS - LS3500);
+      LSLow := LS250;
+      LSMid := LS2500 - LS250;
+      LSHigh := LSideS - LS2500;
+      LSEcho := LS3500 - LS250;
+      LELowS := LELowS + LSLow * LSLow;
+      LEMidS := LEMidS + LSMid * LSMid;
+      LEHighS := LEHighS + LSHigh * LSHigh;
+      LEEchoS := LEEchoS + LSEcho * LSEcho;
+    end
+    else
+    begin
+      LSMid := 0.0;
+      LSEcho := 0.0;
+    end;
+
+    if LFxH < LFxHops then
+    begin
+      LHopLowM := LHopLowM + LM180b * LM180b;
+      LHopMidM := LHopMidM + LMMid * LMMid;
+      LHopMidS := LHopMidS + LSMid * LSMid;
+      LHopEchoM := LHopEchoM + LMEcho * LMEcho;
+      LHopEchoS := LHopEchoS + LSEcho * LSEcho;
+      Inc(LFxCnt);
+      if LFxCnt = LFxHop then
+      begin
+        LFxLowM[LFxH] := Sqrt(LHopLowM / LFxHop);
+        LFxMidM[LFxH] := Sqrt(LHopMidM / LFxHop);
+        LFxMidS[LFxH] := Sqrt(LHopMidS / LFxHop);
+        LFxEchoM[LFxH] := Sqrt(LHopEchoM / LFxHop);
+        LFxEchoS[LFxH] := Sqrt(LHopEchoS / LFxHop);
+        LFxMidTot[LFxH] := Sqrt((LHopMidM + LHopMidS) / LFxHop);
+        if (LCh = 2) and (LHopMidM + LHopMidS > 1E-12) then
+          LFxSideRatio[LFxH] := Sqrt(LHopMidS / (LHopMidM + LHopMidS))
+        else
+          LFxSideRatio[LFxH] := 0.0;
+        Inc(LFxH);
+        LFxCnt := 0;
+        LHopLowM := 0.0; LHopMidM := 0.0; LHopMidS := 0.0;
+        LHopEchoM := 0.0; LHopEchoS := 0.0;
+      end;
+    end;
   end;
   if (LTotalSq / LFrames) < 1E-10 then
     Exit; // Silence -> Valid remains False
@@ -626,9 +867,28 @@ begin
   begin
     LSideRatio := Sqrt(LSideEnergy / Max(1E-12, LMidEnergy + LSideEnergy));
     Result.StereoWidth01 := Clamp01(LSideRatio / 0.50);
+    { Canonical stereo decorrelation width per band: Sqrt(2*S/(M+S)) = Sqrt(1 - r_LR),
+      0.0 = mono, 1.0 = uncorrelated stereo reverb/chorus. Zero on negligible bands. }
+    if LELowM + LELowS > LTotalSq * 1E-6 then
+      Result.LowWidth01 := Clamp01(Sqrt(2.0 * LELowS / Max(1E-12, LELowM + LELowS)))
+    else
+      Result.LowWidth01 := 0.0;
+    if LEMidM + LEMidS > LTotalSq * 1E-6 then
+      Result.MidStereoWidth01 := Clamp01(Sqrt(2.0 * LEMidS / Max(1E-12, LEMidM + LEMidS)))
+    else
+      Result.MidStereoWidth01 := 0.0;
+    if LEHighM + LEHighS > LTotalSq * 1E-6 then
+      Result.HighAirWidth01 := Clamp01(Sqrt(2.0 * LEHighS / Max(1E-12, LEHighM + LEHighS)))
+    else
+      Result.HighAirWidth01 := 0.0;
   end
   else
+  begin
     Result.StereoWidth01 := 0.50;
+    Result.LowWidth01 := 0.0;
+    Result.MidStereoWidth01 := 0.0;
+    Result.HighAirWidth01 := 0.0;
+  end;
 
   { 2. Precompute Hann window and allocate FFT / time-series buffers }
   SetLength(LHann, LWin);
@@ -914,14 +1174,18 @@ begin
   LP95Rms := Max(LP15Rms, PercentileSorted(LActiveRms, LActiveCount, 0.95));
   LDynDb := 20.0 * Log10(LP95Rms / LP15Rms);
   Result.DynamicRange01 := Clamp01((LDynDb - 5.0) / 20.0);
-  Result.HarmonicPurity01 := Clamp01(1.0 - (LMedFlatness - 0.10) / 0.42);
+  LRawPurity := Clamp01(1.0 - (LMedFlatness - 0.10) / 0.42);
+  Result.HarmonicPurity01 := LRawPurity;
 
-  { 6. Grit01: magnitude flatness (distortion fill) + mid-high wall density (gated by purity) + crest compression }
+  { 6. Preliminary raw Grit: magnitude flatness + mid-high wall density (gated by purity)
+       + crest compression. Final Grit01 is damped in Step 10 by universal clean spatial wash
+       once MidSpaceTail01 & non-flatness guitar wall are computed. }
   LGritFlat := Clamp01((LMedFlatness - 0.26) / 0.36);
   LGritDens := Clamp01(((LMidRms + LHighMidRms) / LBandTotalRms - 0.24) / 0.34) *
-               (1.0 - 0.72 * Clamp01((Result.HarmonicPurity01 - 0.58) / 0.38));
+               (1.0 - 0.72 * Clamp01((LRawPurity - 0.58) / 0.38));
   LGritComp := Clamp01((3.5 - LMedCrest) / 1.7);
-  Result.Grit01 := Clamp01(0.45 * LGritFlat + 0.35 * LGritDens + 0.20 * LGritComp);
+  LRawGrit := Clamp01(0.45 * LGritFlat + 0.35 * LGritDens + 0.20 * LGritComp);
+  Result.Grit01 := LRawGrit;
 
   { 7. Punch01: onset sharpness (P95 flux / median flux + transient crest headroom) }
   LPunchFlux := Clamp01((LFluxP95 / LFluxMed - 1.55) / 3.2);
@@ -973,10 +1237,233 @@ begin
 
   LSpaceFloor := Clamp01((LP20Mid / LP85Mid - 0.22) / 0.58);
   LSpaceWidth := Result.StereoWidth01;
-  { Penalize raw fuzzy distortion masquerading as reverb tail }
-  Result.SpaceTail01 := Clamp01(
-    (0.45 * LSpaceTail + 0.35 * LSpaceFloor + 0.20 * LSpaceWidth) *
-    (1.0 - 0.45 * Max(0.0, Result.Grit01 - 0.42)));
+
+  { 8b. Band-isolated 250-2500 Hz MidSpaceTail01, post-key-down stereo KeyDownBloom01,
+        tempo-aligned EchoStrength01 / EchoDelayBeatRatio, and 0.2-6.0 Hz ModulationDepth01 }
+  LRawKeyBloom := 0.0;
+  Result.MidSpaceTail01 := 0.0;
+  Result.EchoStrength01 := 0.0;
+  Result.EchoDelayBeatRatio := 0.75;
+  Result.ModulationDepth01 := 0.0;
+  if LFxHops >= 8 then
+  begin
+    SetLength(LFxActiveMid, LFxHops);
+    SetLength(LFxActiveFlux, LFxHops);
+    LPrevLogFxMid := 0.0;
+    LFxActCnt := 0;
+    for H := 0 to LFxHops - 1 do
+    begin
+      LFxLogMid := Ln(1.0 + 35.0 * LFxMidTot[H]);
+      if H = 0 then
+        LFxMidFlux[0] := 0.0
+      else
+        LFxMidFlux[H] := Max(0.0, LFxLogMid - LPrevLogFxMid);
+      LPrevLogFxMid := LFxLogMid;
+      if LFxMidTot[H] > 0.0015 then
+      begin
+        LFxActiveMid[LFxActCnt] := LFxMidTot[H];
+        LFxActiveFlux[LFxActCnt] := LFxMidFlux[H];
+        Inc(LFxActCnt);
+      end;
+    end;
+
+    if LFxActCnt >= 4 then
+    begin
+      SortDoubles(LFxActiveMid, LFxActCnt);
+      SortDoubles(LFxActiveFlux, LFxActCnt);
+      LFxMidP20 := PercentileSorted(LFxActiveMid, LFxActCnt, 0.20);
+      LFxMidP85 := Max(1E-6, PercentileSorted(LFxActiveMid, LFxActCnt, 0.85));
+      LFxFluxP90 := PercentileSorted(LFxActiveFlux, LFxActCnt, 0.90);
+
+      LMidFloor := Clamp01((LFxMidP20 / LFxMidP85 - 0.16) / 0.56);
+      LFxTailSum := 0.0;
+      LFxBloomSum := 0.0;
+      LFxPeakCnt := 0;
+      if LFxHops >= 42 then
+      begin
+        H := 3;
+        while H <= LFxHops - 38 do
+        begin
+          if (LFxMidFlux[H] >= Max(0.030, LFxFluxP90 * 0.50)) and
+             (LFxMidFlux[H] >= LFxMidFlux[H - 1]) and (LFxMidFlux[H] >= LFxMidFlux[H + 1]) and
+             (LFxMidTot[H] >= Max(0.003, LFxMidP20 * 0.75)) then
+          begin
+            LOnM := 0.0; LOnS := 0.0;
+            for K := 0 to 6 do
+            begin
+              LOnM := LOnM + LFxMidM[H + K];
+              LOnS := LOnS + LFxMidS[H + K];
+            end;
+            LOnM := LOnM / 7.0;
+            LOnS := LOnS / 7.0;
+            LOnTot := Sqrt(LOnM * LOnM + LOnS * LOnS);
+
+            LTlM := 0.0; LTlS := 0.0;
+            for K := 12 to 36 do
+            begin
+              LTlM := LTlM + LFxMidM[H + K];
+              LTlS := LTlS + LFxMidS[H + K];
+            end;
+            LTlM := LTlM / 25.0;
+            LTlS := LTlS / 25.0;
+            LTlTot := Sqrt(LTlM * LTlM + LTlS * LTlS);
+
+            if LOnTot > 1E-5 then
+            begin
+              LFxTailSum := LFxTailSum + Clamp01(LTlTot / LOnTot);
+              if LCh = 2 then
+              begin
+                LOnSR := LOnS / LOnTot;
+                LTlSR := LTlS / Max(1E-6, LTlTot);
+                LBloomTailSide := Clamp01((LTlS / LOnTot - 0.14) / 0.34);
+                LBloomWidthSwell := Clamp01((LTlSR - LOnSR + 0.01) / 0.11);
+                LBloomSustain := Clamp01((LTlTot / LOnTot - 0.25) / 0.55);
+                LFxBloomSum := LFxBloomSum + LBloomSustain *
+                  (0.55 * LBloomTailSide + 0.45 * LBloomWidthSwell);
+              end;
+              Inc(LFxPeakCnt);
+            end;
+            Inc(H, 10); // 100 ms refractory period between distinct key-down attacks
+          end
+          else
+            Inc(H);
+        end;
+      end;
+
+      if LFxPeakCnt >= 2 then
+      begin
+        LMidTailRet := Clamp01(((LFxTailSum / LFxPeakCnt) - 0.28) / 0.54);
+        LRawKeyBloom := Clamp01(LFxBloomSum / LFxPeakCnt);
+      end
+      else
+      begin
+        LMidTailRet := LMidFloor;
+        LRawKeyBloom := 0.0;
+      end;
+      Result.MidSpaceTail01 := Clamp01(0.55 * LMidTailRet + 0.45 * LMidFloor);
+
+      { Tempo-aligned mid-band (250-3500 Hz) + stereo-side positive log-flux echo
+        autocorrelation across musical beat tap ratios (0.50, 0.75, 1.00, 1.50).
+        Positive onset flux removes slow phrase fades and negative envelope troughs;
+        2-pole <180 Hz low-band discounting weighted by sub/mid energy balance keeps
+        raw kick loops from mimicking synth/lead echo repeats without cancelling
+        mid-band synth echoes. }
+      LMidPresence := Clamp01(((LMidRms + LHighMidRms) / LBandTotalRms - 0.06) / 0.16);
+      if (LFxHops >= 48) and (LMidPresence > 0.02) then
+      begin
+        SetLength(LEchoMFlx, LFxHops);
+        SetLength(LEchoSFlx, LFxHops);
+        SetLength(LLowFlx, LFxHops);
+        BuildPositiveLogFlux(LFxEchoM, LFxHops, LEchoMFlx);
+        if LCh = 2 then
+          BuildPositiveLogFlux(LFxEchoS, LFxHops, LEchoSFlx);
+        BuildPositiveLogFlux(LFxLowM, LFxHops, LLowFlx);
+        LLowDom := Clamp01((LELow180M / Max(1E-12, LELow180M + LEEchoM + LEEchoS)) / 0.55);
+
+        LFxBeatHops := (ATempoMicroseconds / 1000000.0) / LFxHopSec;
+        LBestTapScore := 0.0;
+        LBestTapRatio := 0.75;
+        for K := 0 to 3 do
+        begin
+          LLagC := Round(LFxBeatHops * CEchoRatios[K]);
+          if (LLagC < 6) or (LLagC + 2 >= LFxHops div 2) then Continue;
+          LRMid := -1.0;
+          LRSide := -1.0;
+          LRLow := 0.0;
+          for LLagProbe := LLagC - 2 to LLagC + 2 do
+          begin
+            if (LLagProbe < 4) or (LLagProbe >= LFxHops - 4) then Continue;
+            LRMid := Max(LRMid, WindowedAutocorr(LEchoMFlx, 0, LFxHops, LLagProbe));
+            if LCh = 2 then
+              LRSide := Max(LRSide, WindowedAutocorr(LEchoSFlx, 0, LFxHops, LLagProbe));
+            LRLow := Max(LRLow, WindowedAutocorr(LLowFlx, 0, LFxHops, LLagProbe));
+          end;
+          if LRMid < 0.0 then LRMid := 0.0;
+          if LRSide < 0.0 then LRSide := 0.0;
+
+          LLagOffLo := Max(4, Round(LLagC * 0.84));
+          LLagOffHi := Min(LFxHops - 5, Round(LLagC * 1.16));
+          LRBaseM := 0.5 * (Max(0.0, WindowedAutocorr(LEchoMFlx, 0, LFxHops, LLagOffLo)) +
+                            Max(0.0, WindowedAutocorr(LEchoMFlx, 0, LFxHops, LLagOffHi)));
+          LMidEcho := 0.50 * LRMid + 0.50 * Max(0.0, LRMid - LRBaseM);
+
+          if LCh = 2 then
+          begin
+            LRBaseS := 0.5 * (Max(0.0, WindowedAutocorr(LEchoSFlx, 0, LFxHops, LLagOffLo)) +
+                              Max(0.0, WindowedAutocorr(LEchoSFlx, 0, LFxHops, LLagOffHi)));
+            LSideEcho := 0.50 * LRSide + 0.50 * Max(0.0, LRSide - LRBaseS);
+          end
+          else
+            LSideEcho := 0.0;
+
+          LKickLeak := LRLow * LLowDom;
+          LMidClean := Max(0.0, LMidEcho - 0.50 * LKickLeak) + 0.25 * Min(LMidEcho, LKickLeak);
+          if (LCh = 2) and (LRMid > 0.04) then
+            LTapScore := (0.72 * LMidClean + 0.28 * LSideEcho) * LMidPresence
+          else if LCh = 2 then
+            LTapScore := (0.72 * LMidClean + 0.12 * LSideEcho) * LMidPresence
+          else
+            LTapScore := LMidClean * LMidPresence;
+
+          if LTapScore > LBestTapScore then
+          begin
+            LBestTapScore := LTapScore;
+            LBestTapRatio := CEchoRatios[K];
+          end;
+        end;
+        Result.EchoStrength01 := Clamp01((LBestTapScore - 0.03) / 0.35);
+        if Result.EchoStrength01 >= 0.14 then
+          Result.EchoDelayBeatRatio := LBestTapRatio
+        else
+          Result.EchoDelayBeatRatio := 0.75;
+      end;
+
+      { Slow 0.2-6.0 Hz LFO modulation depth of mid-band stereo side-ratio &
+        log-amplitude envelope (isolates chorus, phaser, and tremolo movement). }
+      if LFxHops >= 32 then
+      begin
+        LAModFast := 1.0 - Exp(-2.0 * Pi * Min(6.0, LFxRateHz * 0.42) / LFxRateHz);
+        LAModSlow := 1.0 - Exp(-2.0 * Pi * 0.20 / LFxRateHz);
+        LSRFast := LFxSideRatio[0];
+        LSRSlow := LFxSideRatio[0];
+        LAmpFast := Ln(1.0 + 35.0 * LFxMidTot[0]);
+        LAmpSlow := LAmpFast;
+        LFxWarmup := Min(25, LFxHops div 4);
+        LSRModSum := 0.0; LSRModSq := 0.0;
+        LAmpModSum := 0.0; LAmpModSq := 0.0;
+        LModCnt := 0;
+        for H := 0 to LFxHops - 1 do
+        begin
+          LSRFast := LSRFast + LAModFast * (LFxSideRatio[H] - LSRFast);
+          LSRSlow := LSRSlow + LAModSlow * (LFxSideRatio[H] - LSRSlow);
+          LFxLogMid := Ln(1.0 + 35.0 * LFxMidTot[H]);
+          LAmpFast := LAmpFast + LAModFast * (LFxLogMid - LAmpFast);
+          LAmpSlow := LAmpSlow + LAModSlow * (LFxLogMid - LAmpSlow);
+          if (H >= LFxWarmup) and (LFxMidTot[H] > Max(0.0015, LFxMidP20 * 0.35)) then
+          begin
+            LDiff := LSRFast - LSRSlow;
+            LSRModSum := LSRModSum + LDiff;
+            LSRModSq := LSRModSq + LDiff * LDiff;
+            LDiff := LAmpFast - LAmpSlow;
+            LAmpModSum := LAmpModSum + LDiff;
+            LAmpModSq := LAmpModSq + LDiff * LDiff;
+            Inc(LModCnt);
+          end;
+        end;
+        if LModCnt >= 8 then
+        begin
+          LSRModRms := Sqrt(Max(0.0, LSRModSq / LModCnt - Sqr(LSRModSum / LModCnt)));
+          LAmpModRms := Sqrt(Max(0.0, LAmpModSq / LModCnt - Sqr(LAmpModSum / LModCnt)));
+          if LCh = 2 then
+            Result.ModulationDepth01 := Clamp01(
+              0.65 * Clamp01((LSRModRms - 0.025) / 0.115) +
+              0.35 * Clamp01((LAmpModRms - 0.08) / 0.36))
+          else
+            Result.ModulationDepth01 := Clamp01((LAmpModRms - 0.10) / 0.38) * 0.75;
+        end;
+      end;
+    end;
+  end;
 
   { 9. Sub-Beat Pulse & Arpeggio Modulation Coherence (2x = 8th, 4x = 16th) }
   LCoh2Mid := SubdivisionCoherence(LMidFlux, LNumHops, LEnvRateHz, LBeatHz, 2.0);
@@ -1122,7 +1609,8 @@ begin
     end;
   end;
 
-  { 10. GuitarFuzz01 (amp-cab mid-wall saturation) & CymbalWash01 (acoustic bronze wash) }
+  { 10. GuitarFuzz01 (amp-cab mid-wall saturation), CymbalWash01 (acoustic bronze wash),
+        and universal CleanSpatialWash vs Distortion Grit01 discrimination }
   LCymFloor := Clamp01((LP30High / LP85High - 0.12) / 0.44);
   LCymPres := Clamp01((LAirRms / LBandTotalRms - 0.015) / 0.095);
   Result.CymbalWash01 := Clamp01(0.55 * LCymPres + 0.45 * LCymFloor * Clamp01(LCymPres * 1.8 + 0.10));
@@ -1131,12 +1619,43 @@ begin
     ((LMidRms + LHighMidRms) / Max(1E-12, LSubRms + LLowBodyRms + LMidRms + LHighMidRms) - 0.28) / 0.36);
   LSubPenalty := Clamp01((0.68 - Result.SubWeight01) / 0.42);
   LDrivePenalty := 1.0 - 0.55 * Clamp01((Result.SubBeatDrive01 - 0.50) / 0.45);
-  LGritTerm := Clamp01((Result.Grit01 - 0.16) / 0.42);
   LBrightPresence := Clamp01((Result.Brightness01 - 0.18) / 0.46);
+
+  { Compute preliminary GuitarFuzz01 BEFORE final Grit01 so genuine amp-cab fuzz
+    walls (>= 0.32, e.g. stoner/doom rock) are never damped by LCleanSpatialWash,
+    while wide clean stereo reverb/supersaw mixes (< 0.28) are cleanly protected. }
+  LGritTerm := Clamp01((LRawGrit - 0.16) / 0.42);
+  LGtrWall := Clamp01(
+    (0.42 * LGritTerm + 0.30 * LMidWall + 0.18 * LBrightPresence + 0.10 * Result.CymbalWash01) *
+    (0.38 + 0.62 * LSubPenalty) * LDrivePenalty *
+    (1.0 - 0.76 * Clamp01((LRawPurity - 0.58) / 0.36)));
+
+  { Universal clean spatial wash detector: wide mid stereo + sustained mid reverb tail +
+    low guitar-amp wall + healthy crest/dynamic headroom. }
+  LHeadroomCrest := Max(LMedCrest, 2.0 + 3.0 * Result.DynamicRange01);
+  LCleanSpatialWash :=
+    Clamp01((Result.MidStereoWidth01 - 0.34) / 0.34) *
+    Clamp01((Result.MidSpaceTail01 - 0.36) / 0.34) *
+    Clamp01((0.32 - LGtrWall) / 0.12) *
+    Clamp01((LHeadroomCrest - 2.2) / 1.4);
+
+  { Damp flatness-induced false distortion in Grit01 & restore HarmonicPurity01 when
+    clean wide stereo reverb/supersaw wash is present (leaving real guitar fuzz untouched). }
+  Result.Grit01 := Clamp01(LRawGrit * (1.0 - 0.60 * LCleanSpatialWash));
+  Result.HarmonicPurity01 := Clamp01(LRawPurity + 0.48 * LCleanSpatialWash * (1.0 - LRawPurity));
+
+  LGritTerm := Clamp01((Result.Grit01 - 0.16) / 0.42);
   Result.GuitarFuzz01 := Clamp01(
     (0.42 * LGritTerm + 0.30 * LMidWall + 0.18 * LBrightPresence + 0.10 * Result.CymbalWash01) *
     (0.38 + 0.62 * LSubPenalty) * LDrivePenalty *
     (1.0 - 0.76 * Clamp01((Result.HarmonicPurity01 - 0.58) / 0.36)));
+
+  { Penalize raw fuzzy distortion masquerading as reverb tail or synth bloom }
+  Result.SpaceTail01 := Clamp01(
+    (0.45 * LSpaceTail + 0.35 * LSpaceFloor + 0.20 * LSpaceWidth) *
+    (1.0 - 0.45 * Max(0.0, Result.Grit01 - 0.42)));
+  Result.KeyDownBloom01 := Clamp01(
+    LRawKeyBloom * (1.0 - 0.65 * Clamp01((Result.GuitarFuzz01 - 0.24) / 0.32)));
 
   { 11. Universal AttackSoftness01 (bowed/pad vs hammered/plucked) & DrumPresence01
         (unpitched high-band snare/hat/cymbal bursts + rhythmic sub-kick pulse, attenuated for pure tonal audio) }
@@ -1165,11 +1684,15 @@ end;
 
 function BlendAcousticProfiles(const AProfiles: TAcousticProfiles;
   const AWeights: array of Double): TAcousticProfile;
+const
+  CEchoBuckets: array[0..3] of Double = (0.50, 0.75, 1.00, 1.50);
 var
-  I: Integer;
-  LW, LSumW: Double;
+  I, K, LBestBucket: Integer;
+  LW, LSumW, LBestBucketW: Double;
   LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP: Double;
   LPluck, LGFuzz, LCym, LPur, LSoft, LDrums, LDyn, LSwing: Double;
+  LLowW, LMidW, LHighW, LMidSp, LBloom, LEchoS, LModD: Double;
+  LEchoBucketW: array[0..3] of Double;
   LMaxDrums, LMaxSub: Double;
   LCent, LRoll, LC2, LC4, LCB2: Double;
 begin
@@ -1180,6 +1703,9 @@ begin
   LGrit := 0.0; LPunch := 0.0; LDrive := 0.0; LBassP := 0.0;
   LPluck := 0.0; LGFuzz := 0.0; LCym := 0.0;
   LPur := 0.0; LSoft := 0.0; LDrums := 0.0; LDyn := 0.0; LSwing := 0.0;
+  LLowW := 0.0; LMidW := 0.0; LHighW := 0.0; LMidSp := 0.0;
+  LBloom := 0.0; LEchoS := 0.0; LModD := 0.0;
+  for K := 0 to 3 do LEchoBucketW[K] := 0.0;
   LMaxDrums := 0.0; LMaxSub := 0.0;
   LCent := 0.0; LRoll := 0.0; LC2 := 0.0; LC4 := 0.0; LCB2 := 0.0;
 
@@ -1208,6 +1734,15 @@ begin
     LDrums := LDrums + AProfiles[I].DrumPresence01 * LW;
     LDyn := LDyn + AProfiles[I].DynamicRange01 * LW;
     LSwing := LSwing + AProfiles[I].SwingRatio01 * LW;
+    LLowW := LLowW + AProfiles[I].LowWidth01 * LW;
+    LMidW := LMidW + AProfiles[I].MidStereoWidth01 * LW;
+    LHighW := LHighW + AProfiles[I].HighAirWidth01 * LW;
+    LMidSp := LMidSp + AProfiles[I].MidSpaceTail01 * LW;
+    LBloom := LBloom + AProfiles[I].KeyDownBloom01 * LW;
+    LEchoS := LEchoS + AProfiles[I].EchoStrength01 * LW;
+    LModD := LModD + AProfiles[I].ModulationDepth01 * LW;
+    K := NearestEchoBeatRatioIndex(AProfiles[I].EchoDelayBeatRatio);
+    LEchoBucketW[K] := LEchoBucketW[K] + LW * Max(0.05, AProfiles[I].EchoStrength01);
     LCent := LCent + AProfiles[I].SpectralCentroidHz * LW;
     LRoll := LRoll + AProfiles[I].Rolloff85Hz * LW;
     LC2 := LC2 + AProfiles[I].EighthCoherence * LW;
@@ -1249,6 +1784,27 @@ begin
   Result.DrumPresence01 := Clamp01(Max(LDrums / LSumW, 0.60 * (LDrums / LSumW) + 0.40 * LMaxDrums));
   Result.DynamicRange01 := Clamp01(LDyn / LSumW);
   Result.SwingRatio01 := Clamp01(LSwing / LSumW);
+  Result.LowWidth01 := Clamp01(LLowW / LSumW);
+  Result.MidStereoWidth01 := Clamp01(LMidW / LSumW);
+  Result.HighAirWidth01 := Clamp01(LHighW / LSumW);
+  Result.MidSpaceTail01 := Clamp01(LMidSp / LSumW);
+  Result.KeyDownBloom01 := Clamp01(LBloom / LSumW);
+  Result.EchoStrength01 := Clamp01(LEchoS / LSumW);
+  Result.ModulationDepth01 := Clamp01(LModD / LSumW);
+  if Result.EchoStrength01 < 0.14 then
+    Result.EchoDelayBeatRatio := 0.75
+  else
+  begin
+    LBestBucket := 1;
+    LBestBucketW := LEchoBucketW[1];
+    for K := 0 to 3 do
+      if LEchoBucketW[K] > LBestBucketW then
+      begin
+        LBestBucketW := LEchoBucketW[K];
+        LBestBucket := K;
+      end;
+    Result.EchoDelayBeatRatio := CEchoBuckets[LBestBucket];
+  end;
   Result.SpectralCentroidHz := LCent / LSumW;
   Result.Rolloff85Hz := LRoll / LSumW;
   Result.EighthCoherence := LC2 / LSumW;
@@ -1289,7 +1845,7 @@ begin
     LDrive := 'open sustained pulse';
   end;
 
-  Result := Format('%s | %s | %s | %s (B:%d%% Sub:%d%% Sp:%d%% Grit:%d%% Plk:%d%% Gtr:%d%% Cym:%d%% Pur:%d%% Soft:%d%% Dr:%d%% Dyn:%d%% Drive:%d%%)',
+  Result := Format('%s | %s | %s | %s (B:%d%% Sub:%d%% Sp:%d%% Grit:%d%% Plk:%d%% Gtr:%d%% Cym:%d%% Pur:%d%% Soft:%d%% Dr:%d%% Dyn:%d%% Drive:%d%% MidW:%d%% MidSp:%d%% Blm:%d%% Echo:%d%%@%.2f Mod:%d%%)',
     [AcousticTimbreFamilyLabel(AProfile.TimbreFamily), LTone, LSpace, LDrive,
      Round(AProfile.Brightness01 * 100),
      Round(AProfile.SubWeight01 * 100),
@@ -1302,7 +1858,13 @@ begin
      Round(AProfile.AttackSoftness01 * 100),
      Round(AProfile.DrumPresence01 * 100),
      Round(AProfile.DynamicRange01 * 100),
-     Round(AProfile.SubBeatDrive01 * 100)]);
+     Round(AProfile.SubBeatDrive01 * 100),
+     Round(AProfile.MidStereoWidth01 * 100),
+     Round(AProfile.MidSpaceTail01 * 100),
+     Round(AProfile.KeyDownBloom01 * 100),
+     Round(AProfile.EchoStrength01 * 100),
+     AProfile.EchoDelayBeatRatio,
+     Round(AProfile.ModulationDepth01 * 100)]);
 end;
 
 function MeasureBarTempoObservations(const AClip: TAudioClip;
@@ -1656,21 +2218,60 @@ function EstimateWindowTempoConsensusBpm(const AClip: TAudioClip;
 const
   CMinBpm = 55.0;
   CMaxBpm = 175.0;
+  CPolyMinBpm = 68.0;
+  CPolyMaxBpm = 178.0;
 var
   LRate, LCh, LFrames, LHop, LWin, LHops, H, I, LMaxLag, L, LSteps, S, M, LH0, LH1: Integer;
-  LLowAlpha, LHighAlpha, LLowState, LHighLpState, LMono, LHighS, LW2: Double;
-  LLogF, LLogL, LLogH, LMonoSq, LLowSq, LHighSq: Double;
-  LPrevFull, LPrevLow, LPrevHigh: Double;
-  LFlux, LAutoCorr, LHannSq, LFullEArr, LLowEArr, LHighEArr: array of Double;
+  LLowAlpha, LHighAlpha, LLow250Alpha, LHigh1400Alpha: Double;
+  LLowState, LHighLpState, LLow250State, LHigh1400LpState, LMono, LHighS, LHigh1400S, LW2: Double;
+  LLogF, LLogL, LLogH, LLogL250, LLogH1400: Double;
+  LMonoSq, LLowSq, LHighSq, LLow250Sq, LHigh1400Sq: Double;
+  LPrevFull, LPrevLow, LPrevHigh, LPrevLow250, LPrevHigh1400: Double;
+  LFlux, LFullFlux, LLow250Flux, LHigh1400Flux: array of Double;
+  LAutoCorr, LAutoFull, LAutoLow, LAutoHigh: array of Double;
+  LHannSq, LFullEArr, LLowEArr, LHighEArr, LLow250EArr, LHigh1400EArr: array of Double;
   LMean, LVar, LSum, LHopSec, LFluxActivity: Double;
   LBpm, LPeakBpm, LPeakWeighted, LPeakRaw, LRaw, LWeighted, LBaseSum, LBaseMean: Double;
   LRefineStart, LRefineBpm, LRefineWeighted, LRefineRaw: Double;
   LBestCandBpm, LBestCandScore, LBestCandRaw, LMaxCandScore, LCScoreNorm: Double;
   LFallbackBpm, LFallbackScore, LCandBpm, LCandScore, LTestBpm: Double;
   LDoubleBpm, LHalfBpm, LR1Main, LR1Double, LR1Half, LCombDouble, LCombHalf: Double;
+  LPeakBarLock, LTestBarLock: Double;
   LMult: array[0..2] of Double;
 
-  function InterpCorr(const ALagF: Double): Double;
+  procedure ComputeBandAutocorr(var ASeries: array of Double; var AOut: array of Double);
+  var
+    K, Lg: Integer;
+    LMn, LVr, LSm: Double;
+  begin
+    AOut[0] := 1.0;
+    LMn := 0.0;
+    for K := 0 to LHops - 1 do
+      LMn := LMn + ASeries[K];
+    LMn := LMn / LHops;
+    LVr := 0.0;
+    for K := 0 to LHops - 1 do
+    begin
+      ASeries[K] := ASeries[K] - LMn;
+      LVr := LVr + ASeries[K] * ASeries[K];
+    end;
+    LVr := LVr / LHops;
+    if LVr <= 1E-12 then
+    begin
+      for Lg := 1 to LMaxLag do
+        AOut[Lg] := 0.0;
+      Exit;
+    end;
+    for Lg := 1 to LMaxLag do
+    begin
+      LSm := 0.0;
+      for K := 0 to LHops - Lg - 1 do
+        LSm := LSm + ASeries[K] * ASeries[K + Lg];
+      AOut[Lg] := LSm / ((LHops - Lg) * LVr);
+    end;
+  end;
+
+  function InterpArr(const AArr: array of Double; const ALagF: Double): Double;
   var
     LIdx: Integer;
     LFrac: Double;
@@ -1678,7 +2279,40 @@ var
     if (ALagF < 1.0) or (ALagF >= LMaxLag) then Exit(0.0);
     LIdx := Floor(ALagF);
     LFrac := ALagF - LIdx;
-    Result := LAutoCorr[LIdx] * (1.0 - LFrac) + LAutoCorr[LIdx + 1] * LFrac;
+    Result := AArr[LIdx] * (1.0 - LFrac) + AArr[LIdx + 1] * LFrac;
+  end;
+
+  function InterpCorr(const ALagF: Double): Double;
+  begin
+    Result := InterpArr(LAutoCorr, ALagF);
+  end;
+
+  { Universal 4-beat bar-lock score combining 4-beat bar repetition R4 and 2-beat
+    half-bar repetition R2 across Full, Low (<250 Hz), and High/Snare (>1.4 kHz)
+    bands, modulated by 4-beat vs 3-beat bar-closure contrast so true 4-beat bars
+    dominate 3:4 / 4:3 polymetric subharmonics without genre assumptions. }
+  function BarLockScore(const ABpm: Double): Double;
+  var
+    LLag1, LR4F, LR4L, LR4H, LR2F, LR2L, LR2H, LR3F, LR3L, LR3H: Double;
+    LR4, LR2, LR3, LBarContrast: Double;
+  begin
+    if (ABpm < 45.0) or (ABpm > 200.0) then Exit(0.0);
+    LLag1 := 60.0 / (ABpm * LHopSec);
+    if LLag1 * 4.0 >= LMaxLag then Exit(0.0);
+    LR4F := Max(0.0, InterpArr(LAutoFull, LLag1 * 4.0));
+    LR4L := Max(0.0, InterpArr(LAutoLow,  LLag1 * 4.0));
+    LR4H := Max(0.0, InterpArr(LAutoHigh, LLag1 * 4.0));
+    LR2F := Max(0.0, InterpArr(LAutoFull, LLag1 * 2.0));
+    LR2L := Max(0.0, InterpArr(LAutoLow,  LLag1 * 2.0));
+    LR2H := Max(0.0, InterpArr(LAutoHigh, LLag1 * 2.0));
+    LR3F := Max(0.0, InterpArr(LAutoFull, LLag1 * 3.0));
+    LR3L := Max(0.0, InterpArr(LAutoLow,  LLag1 * 3.0));
+    LR3H := Max(0.0, InterpArr(LAutoHigh, LLag1 * 3.0));
+    LR4 := 0.35 * LR4F + 0.30 * LR4L + 0.35 * LR4H;
+    LR2 := 0.35 * LR2F + 0.30 * LR2L + 0.35 * LR2H;
+    LR3 := 0.35 * LR3F + 0.30 * LR3L + 0.35 * LR3H;
+    LBarContrast := Clamp01((LR4 - LR3 + 0.04) / 0.22);
+    Result := (0.72 * LR4 + 0.28 * LR2) * (0.22 + 0.78 * LBarContrast);
   end;
 
   function EvalRawComb(const ABpm: Double): Double;
@@ -1714,18 +2348,19 @@ var
     while Result < 55.0 do Result := Result * 2.0;
   end;
 
-  procedure RefineAround(const ACenterBpm: Double; out AOutBpm, AOutRaw, AOutWeighted: Double);
+  procedure RefineAround(const ACenterBpm: Double; out AOutBpm, AOutRaw, AOutWeighted: Double;
+    const AMaxCap: Double = CMaxBpm);
   var
     K: Integer;
     LProbe, LPRaw, LPW: Double;
   begin
-    AOutBpm := Max(CMinBpm, Min(CMaxBpm, ACenterBpm));
+    AOutBpm := Max(CMinBpm, Min(AMaxCap, ACenterBpm));
     AOutRaw := EvalRawComb(AOutBpm);
     AOutWeighted := AOutRaw * TempoPrior(AOutBpm);
     LRefineStart := Max(CMinBpm, ACenterBpm - 0.5);
     for K := 0 to 10 do
     begin
-      LProbe := Min(CMaxBpm, LRefineStart + K * 0.1);
+      LProbe := Min(AMaxCap, LRefineStart + K * 0.1);
       LPRaw := EvalRawComb(LProbe);
       LPW := LPRaw * TempoPrior(LProbe);
       if LPW > AOutWeighted then
@@ -1733,6 +2368,35 @@ var
         AOutWeighted := LPW;
         AOutRaw := LPRaw;
         AOutBpm := LProbe;
+      end;
+    end;
+  end;
+
+  function TryPromotePolymetricCandidate(var ABpm, ARaw, AWeighted: Double;
+    const ARatio: Double): Boolean;
+  var
+    LAltBpm, LLagAlt, LR1Alt, LR2Alt, LBarMain, LBarAlt: Double;
+    LRefB, LRefR, LRefW: Double;
+  begin
+    Result := False;
+    LAltBpm := ABpm * ARatio;
+    if (LAltBpm < CPolyMinBpm) or (LAltBpm > CPolyMaxBpm) then Exit;
+    LLagAlt := 60.0 / (LAltBpm * LHopSec);
+    if LLagAlt * 4.0 >= LMaxLag then Exit;
+    LR1Alt := Max(0.0, InterpCorr(LLagAlt));
+    LR2Alt := Max(0.0, InterpCorr(LLagAlt * 2.0));
+    if (LR1Alt < 0.14) or (LR2Alt < 0.16) then Exit;
+    LBarMain := BarLockScore(ABpm);
+    LBarAlt := BarLockScore(LAltBpm);
+    if (LBarAlt >= 0.26) and (LBarAlt >= LBarMain * 1.40) then
+    begin
+      RefineAround(LAltBpm, LRefB, LRefR, LRefW, CPolyMaxBpm);
+      if (BarLockScore(LRefB) >= 0.26) and (BarLockScore(LRefB) >= LBarMain * 1.40) then
+      begin
+        ABpm := LRefB;
+        ARaw := LRefR;
+        AWeighted := LRefW;
+        Result := True;
       end;
     end;
   end;
@@ -1789,17 +2453,25 @@ begin
   SetLength(LFullEArr, LHops);
   SetLength(LLowEArr, LHops);
   SetLength(LHighEArr, LHops);
+  SetLength(LLow250EArr, LHops);
+  SetLength(LHigh1400EArr, LHops);
   for H := 0 to LHops - 1 do
   begin
     LFullEArr[H] := 0.0;
     LLowEArr[H] := 0.0;
     LHighEArr[H] := 0.0;
+    LLow250EArr[H] := 0.0;
+    LHigh1400EArr[H] := 0.0;
   end;
 
-  LLowAlpha := 1.0 - Exp(-2.0 * Pi * 160.0 / LRate);
-  LHighAlpha := 1.0 - Exp(-2.0 * Pi * 1800.0 / LRate);
+  LLowAlpha := 1.0 - Exp(-2.0 * Pi * Min(160.0, LRate * 0.44) / LRate);
+  LHighAlpha := 1.0 - Exp(-2.0 * Pi * Min(1800.0, LRate * 0.44) / LRate);
+  LLow250Alpha := 1.0 - Exp(-2.0 * Pi * Min(250.0, LRate * 0.44) / LRate);
+  LHigh1400Alpha := 1.0 - Exp(-2.0 * Pi * Min(1400.0, LRate * 0.44) / LRate);
   LLowState := 0.0;
   LHighLpState := 0.0;
+  LLow250State := 0.0;
+  LHigh1400LpState := 0.0;
   for I := 0 to LFrames - 1 do
   begin
     if LCh = 2 then
@@ -1808,10 +2480,15 @@ begin
       LMono := AClip.SampleAt(I, 0);
     LLowState := LLowState + LLowAlpha * (LMono - LLowState);
     LHighLpState := LHighLpState + LHighAlpha * (LMono - LHighLpState);
+    LLow250State := LLow250State + LLow250Alpha * (LMono - LLow250State);
+    LHigh1400LpState := LHigh1400LpState + LHigh1400Alpha * (LMono - LHigh1400LpState);
     LHighS := LMono - LHighLpState;
+    LHigh1400S := LMono - LHigh1400LpState;
     LMonoSq := LMono * LMono;
     LLowSq := LLowState * LLowState;
     LHighSq := LHighS * LHighS;
+    LLow250Sq := LLow250State * LLow250State;
+    LHigh1400Sq := LHigh1400S * LHigh1400S;
     LH1 := I div LHop;
     LH0 := LH1 - 3;
     if LH0 < 0 then LH0 := 0;
@@ -1822,30 +2499,53 @@ begin
       LFullEArr[H] := LFullEArr[H] + LMonoSq * LW2;
       LLowEArr[H] := LLowEArr[H] + LLowSq * LW2;
       LHighEArr[H] := LHighEArr[H] + LHighSq * LW2;
+      LLow250EArr[H] := LLow250EArr[H] + LLow250Sq * LW2;
+      LHigh1400EArr[H] := LHigh1400EArr[H] + LHigh1400Sq * LW2;
     end;
   end;
 
   SetLength(LFlux, LHops);
+  SetLength(LFullFlux, LHops);
+  SetLength(LLow250Flux, LHops);
+  SetLength(LHigh1400Flux, LHops);
   LPrevFull := 0.0;
   LPrevLow := 0.0;
   LPrevHigh := 0.0;
+  LPrevLow250 := 0.0;
+  LPrevHigh1400 := 0.0;
   for H := 0 to LHops - 1 do
   begin
     LLogF := Ln(1.0 + 35.0 * Sqrt(2.0 * LFullEArr[H] / LWin));
     LLogL := Ln(1.0 + 35.0 * Sqrt(2.0 * LLowEArr[H] / LWin));
     LLogH := Ln(1.0 + 35.0 * Sqrt(2.0 * LHighEArr[H] / LWin));
+    LLogL250 := Ln(1.0 + 35.0 * Sqrt(2.0 * LLow250EArr[H] / LWin));
+    LLogH1400 := Ln(1.0 + 35.0 * Sqrt(2.0 * LHigh1400EArr[H] / LWin));
     if H = 0 then
-      LFlux[0] := 0.0
+    begin
+      LFlux[0] := 0.0;
+      LFullFlux[0] := 0.0;
+      LLow250Flux[0] := 0.0;
+      LHigh1400Flux[0] := 0.0;
+    end
     else
-      LFlux[H] := 0.50 * Max(0.0, LLogF - LPrevFull) +
+    begin
+      LFullFlux[H] := Max(0.0, LLogF - LPrevFull);
+      LLow250Flux[H] := Max(0.0, LLogL250 - LPrevLow250);
+      LHigh1400Flux[H] := Max(0.0, LLogH1400 - LPrevHigh1400);
+      LFlux[H] := 0.50 * LFullFlux[H] +
                   0.30 * Max(0.0, LLogL - LPrevLow) +
                   0.20 * Max(0.0, LLogH - LPrevHigh);
+    end;
     LPrevFull := LLogF;
     LPrevLow := LLogL;
     LPrevHigh := LLogH;
+    LPrevLow250 := LLogL250;
+    LPrevHigh1400 := LLogH1400;
   end;
 
-  LMaxLag := Min(LHops - 4, Ceil(4.0 * 60.0 / (CMinBpm * LHopSec)) + 4);
+  { Extend autocorrelation horizon cleanly to >= 380 hops (3.80 s) so full 4-beat
+    bar periods down to 63 BPM (and 55 BPM when clip is long enough) resolve cleanly. }
+  LMaxLag := Min(LHops - 4, Max(380, Ceil(4.0 * 60.0 / (CMinBpm * LHopSec)) + 4));
   if LMaxLag < 20 then Exit;
 
   LMean := 0.0;
@@ -1874,6 +2574,12 @@ begin
       LSum := LSum + LFlux[H] * LFlux[H + L];
     LAutoCorr[L] := LSum / ((LHops - L) * LVar);
   end;
+  SetLength(LAutoFull, LMaxLag + 1);
+  SetLength(LAutoLow, LMaxLag + 1);
+  SetLength(LAutoHigh, LMaxLag + 1);
+  ComputeBandAutocorr(LFullFlux, LAutoFull);
+  ComputeBandAutocorr(LLow250Flux, LAutoLow);
+  ComputeBandAutocorr(LHigh1400Flux, LAutoHigh);
 
   LSteps := Round((CMaxBpm - CMinBpm) * 2.0); // 0.5 BPM grid over 55..175 BPM
   LPeakBpm := 120.0;
@@ -1936,6 +2642,13 @@ begin
     end;
   end;
 
+  { 4:3 / 3:4 polymetric bar-period arbiter: when a 3-over-4 pulse (e.g. 90 BPM)
+    splits a true 4-beat bar (e.g. 2.000 s = 4 x 500 ms at 120 BPM = 3 x 667 ms at
+    90 BPM), promote the true 4-beat bar-locked tempo when BarLockScore dominates
+    by >= 1.40x with verified 1-beat & 2-beat pulse support. }
+  if not TryPromotePolymetricCandidate(LPeakBpm, LPeakRaw, LPeakWeighted, 4.0 / 3.0) then
+    TryPromotePolymetricCandidate(LPeakBpm, LPeakRaw, LPeakWeighted, 3.0 / 4.0);
+
   AConfidence := Clamp01((LPeakRaw - Max(0.0, LBaseMean)) * 1.85) * LFluxActivity;
   if (LPeakRaw < 0.08) or (AConfidence < 0.08) then
   begin
@@ -1945,10 +2658,12 @@ begin
 
   { Score external beat candidates (and their 0.5x/2x octave partners) against the
     full-window curve; only candidates genuinely supported across the full window
-    can refine or win over the full-window autocorrelation peak. }
+    can refine or win over the full-window autocorrelation peak, and never by
+    reverting a strongly bar-locked 4:3/3:4 resolution back to its polymetric alias. }
   LBestCandBpm := LPeakBpm;
   LBestCandScore := LPeakWeighted;
   LBestCandRaw := LPeakRaw;
+  LPeakBarLock := BarLockScore(LPeakBpm);
   LMult[0] := 1.0;
   LMult[1] := 0.5;
   LMult[2] := 2.0;
@@ -1973,8 +2688,15 @@ begin
     for M := 0 to 2 do
     begin
       LTestBpm := LCandBpm * LMult[M];
-      if (LTestBpm < CMinBpm) or (LTestBpm > CMaxBpm) then Continue;
+      if (LTestBpm < CMinBpm) or (LTestBpm > CPolyMaxBpm) then Continue;
       if (LTestBpm < 84.0) and (Abs(LPeakBpm - LTestBpm * 2.0) <= 6.0) then Continue;
+      if ((Abs(LTestBpm - LPeakBpm * 0.75) <= 4.5) or
+          (Abs(LTestBpm - LPeakBpm * (4.0 / 3.0)) <= 4.5)) and
+         (LPeakBarLock >= 0.26) then
+      begin
+        LTestBarLock := BarLockScore(LTestBpm);
+        if LPeakBarLock >= LTestBarLock * 1.40 then Continue;
+      end;
       LRaw := EvalRawComb(LTestBpm);
       if LRaw < LPeakRaw * 0.80 then Continue;
       LWeighted := LRaw * TempoPrior(LTestBpm) * (1.0 + 0.12 * LCScoreNorm);
@@ -1987,8 +2709,559 @@ begin
     end;
   end;
 
+  { Re-check polymetric bar lock if an external candidate overrode LPeakBpm }
+  if Abs(LBestCandBpm - LPeakBpm) > 1.0 then
+  begin
+    if not TryPromotePolymetricCandidate(LBestCandBpm, LBestCandRaw, LBestCandScore, 4.0 / 3.0) then
+      TryPromotePolymetricCandidate(LBestCandBpm, LBestCandRaw, LBestCandScore, 3.0 / 4.0);
+  end;
+
   Result := LBestCandBpm;
   AConfidence := Clamp01((Max(LPeakRaw, LBestCandRaw) - Max(0.0, LBaseMean)) * 1.85) * LFluxActivity;
+end;
+
+function MeasureBarFxObservations(const AClip: TAudioClip;
+  const ABaseTempoMicroseconds: Integer;
+  const ABarCount: Integer;
+  const AEchoDelayBeatRatio: Double): TBarFxObservations;
+var
+  LRate, LCh, LFrames, LHop, LHops, H, I, B, K, LBarStart, LBarEnd, LBarLen: Integer;
+  LHopSec, LEnvRateHz, LBeatSec, LBeatHops, LBarHops, LEchoRatio: Double;
+  LA180, LA250, LA800, LA1400, LA2500, LA3500, LA4500, LA6000: Double;
+  LM180a, LM180b, LM250, LM800a, LM800b, LM1400, LM2500, LM3500, LM4500, LM6000: Double;
+  LS250, LS1400, LS2500, LS3500, LS6000: Double;
+  LLeft, LRight, LMidS, LSideS, LMMid, LSMid, LMEcho, LSEcho: Double;
+  LSnareM, LSnareS, LHiMid, LHiMidHp: Double;
+  LHopFullE, LHopLowE, LHopMidME, LHopMidSE, LHopEchoME, LHopEchoSE: Double;
+  LHopSnareME, LHopSnareSE, LHopHiMidE, LHopPeak: Double;
+  LFullEnv, LLowEnv, LMidM, LMidSArr, LMidTot, LSideRatio: array of Double;
+  LEchoM, LEchoS, LSnareM_Arr, LSnareS_Arr, LSnareTot, LHiMidEnv: array of Double;
+  LHopPeakArr, LMidFlux, LSnareFlux: array of Double;
+  LEchoMFlx, LEchoSFlx, LLowFlx, LSRModBP, LAmpModBP: array of Double;
+  LGlobalRmsSorted, LBarMidSorted, LBarRmsSorted, LBarCrestSorted, LBarMidFluxSorted, LBarSnareFluxSorted: array of Double;
+  LGlobalActCnt, LBarActCnt, LBarCrestCnt, LBarPeakCnt, LBarSnareCnt, LPad, LWinStart, LWinEnd, LWinLen: Integer;
+  LGlobalP85Rms, LPrevLogMid, LPrevLogSnare, LLogM, LLogS: Double;
+  LAModFast, LAModSlow, LSRFast, LSRSlow, LAmpFast, LAmpSlow: Double;
+  LBarFullSq, LBarLowSq, LBarMidMSq, LBarMidSSq, LBarEchoMSq, LBarEchoSSq, LBarHiMidSq, LBarSnareMSq, LBarSnareSSq: Double;
+  LBarRms, LBarMidWidth, LBarSnareWidth, LBarMidP20, LBarMidP85, LBarMidFluxP90, LBarSnareFluxP90: Double;
+  LBarMidFloor, LBarMidTailSum, LBarBloomSum, LBarMidTailRet, LBarRawBloom: Double;
+  LOnM, LOnS, LOnTot, LTlM, LTlS, LTlTot, LOnSR, LTlSR, LBloomSide, LBloomSwell, LBloomSust: Double;
+  LBarSnareTailSum, LBarSnareDropSum, LSnOn, LSnTl, LSnTailAvg, LSnDropAvg: Double;
+  LWinPeak40, LWinSq40, LWinRms40, LBarMedCrest, LBarRmsP15, LBarRmsP95, LBarDynDb, LBarDynComp: Double;
+  LBarHiMidRatio, LBarSubRatio, LBarMidWall, LBarGritDens, LBarGritComp, LBarRawGrit, LBarFuzzWall: Double;
+  LBarCleanWash, LBarHeadroomCrest: Double;
+  LBarModSRSq, LBarModAmpSq, LBarModSRSum, LBarModAmpSum: Double;
+  LBarModSRRms, LBarModAmpRms, LBarMod01: Double;
+  LLagC, LLagProbe, LLagOffLo, LLagOffHi, LModCnt, LTailEnd: Integer;
+  LRMid, LRSide, LRLow, LRBaseM, LRBaseS, LMidEcho, LSideEcho, LMidClean, LMidPres, LLowDom, LKickLeak: Double;
+begin
+  Result := nil;
+  if (AClip = nil) or (ABarCount < 1) or (ABaseTempoMicroseconds < 200000) or
+     (ABaseTempoMicroseconds > 2000000) then
+    Exit;
+  LRate := AClip.SampleRate;
+  LCh := AClip.Channels;
+  LFrames := AClip.FrameCount;
+  if (LRate < 8000) or (LRate > 192000) or not (LCh in [1, 2]) or (LFrames < 1) then
+    Exit;
+
+  SetLength(Result, ABarCount);
+  for B := 0 to ABarCount - 1 do
+    Result[B] := Default(TBarFxObservation);
+
+  if IsNan(AEchoDelayBeatRatio) or IsInfinite(AEchoDelayBeatRatio) or
+     (AEchoDelayBeatRatio < 0.25) or (AEchoDelayBeatRatio > 2.0) then
+    LEchoRatio := 0.75
+  else
+    LEchoRatio := AEchoDelayBeatRatio;
+
+  LHop := Max(64, LRate div 100); // ~10 ms resolution
+  LHops := LFrames div LHop;
+  if LHops < 8 then Exit;
+  LHopSec := LHop / LRate;
+  LEnvRateHz := LRate / LHop;
+  LBeatSec := ABaseTempoMicroseconds / 1000000.0;
+  LBeatHops := LBeatSec / LHopSec;
+  LBarHops := 4.0 * LBeatHops;
+  if LBarHops < 8.0 then Exit;
+
+  SetLength(LFullEnv, LHops);
+  SetLength(LLowEnv, LHops);
+  SetLength(LMidM, LHops);
+  SetLength(LMidSArr, LHops);
+  SetLength(LMidTot, LHops);
+  SetLength(LSideRatio, LHops);
+  SetLength(LEchoM, LHops);
+  SetLength(LEchoS, LHops);
+  SetLength(LSnareM_Arr, LHops);
+  SetLength(LSnareS_Arr, LHops);
+  SetLength(LSnareTot, LHops);
+  SetLength(LHiMidEnv, LHops);
+  SetLength(LHopPeakArr, LHops);
+  SetLength(LMidFlux, LHops);
+  SetLength(LSnareFlux, LHops);
+  SetLength(LGlobalRmsSorted, LHops);
+
+  LA180 := 1.0 - Exp(-2.0 * Pi * Min(180.0, LRate * 0.44) / LRate);
+  LA250 := 1.0 - Exp(-2.0 * Pi * Min(250.0, LRate * 0.44) / LRate);
+  LA800 := 1.0 - Exp(-2.0 * Pi * Min(800.0, LRate * 0.44) / LRate);
+  LA1400 := 1.0 - Exp(-2.0 * Pi * Min(1400.0, LRate * 0.44) / LRate);
+  LA2500 := 1.0 - Exp(-2.0 * Pi * Min(2500.0, LRate * 0.44) / LRate);
+  LA3500 := 1.0 - Exp(-2.0 * Pi * Min(3500.0, LRate * 0.44) / LRate);
+  LA4500 := 1.0 - Exp(-2.0 * Pi * Min(4500.0, LRate * 0.44) / LRate);
+  LA6000 := 1.0 - Exp(-2.0 * Pi * Min(6000.0, LRate * 0.44) / LRate);
+
+  LM180a := 0.0; LM180b := 0.0;
+  LM250 := 0.0; LM800a := 0.0; LM800b := 0.0; LM1400 := 0.0; LM2500 := 0.0;
+  LM3500 := 0.0; LM4500 := 0.0; LM6000 := 0.0;
+  LS250 := 0.0; LS1400 := 0.0; LS2500 := 0.0; LS3500 := 0.0; LS6000 := 0.0;
+  LPrevLogMid := 0.0;
+  LPrevLogSnare := 0.0;
+  LGlobalActCnt := 0;
+
+  { Single O(N) sample pass generating 10 ms stereo M/S multi-band envelopes }
+  for H := 0 to LHops - 1 do
+  begin
+    LHopFullE := 0.0; LHopLowE := 0.0;
+    LHopMidME := 0.0; LHopMidSE := 0.0;
+    LHopEchoME := 0.0; LHopEchoSE := 0.0;
+    LHopSnareME := 0.0; LHopSnareSE := 0.0;
+    LHopHiMidE := 0.0;
+    LHopPeak := 0.0;
+    for I := 0 to LHop - 1 do
+    begin
+      LLeft := AClip.SampleAt(H * LHop + I, 0);
+      if LCh = 2 then
+      begin
+        LRight := AClip.SampleAt(H * LHop + I, 1);
+        LMidS := 0.5 * (LLeft + LRight);
+        LSideS := 0.5 * (LLeft - LRight);
+      end
+      else
+      begin
+        LMidS := LLeft;
+        LSideS := 0.0;
+      end;
+
+      if Abs(LMidS) > LHopPeak then LHopPeak := Abs(LMidS);
+      LHopFullE := LHopFullE + LMidS * LMidS;
+
+      LM180a := LM180a + LA180 * (LMidS - LM180a);
+      LM180b := LM180b + LA180 * (LM180a - LM180b);
+      LM250 := LM250 + LA250 * (LMidS - LM250);
+      LM1400 := LM1400 + LA1400 * (LMidS - LM1400);
+      LM2500 := LM2500 + LA2500 * (LMidS - LM2500);
+      LM3500 := LM3500 + LA3500 * (LMidS - LM3500);
+      LM4500 := LM4500 + LA4500 * (LMidS - LM4500);
+      LM6000 := LM6000 + LA6000 * (LMidS - LM6000);
+      { 2-pole high-pass at 800 Hz on <4500 Hz band suppresses dark <300 Hz warmth
+        at 12 dB/oct so clean dark keys/bass never register as upper-mid saturation. }
+      LM800a := LM800a + LA800 * (LM4500 - LM800a);
+      LHiMidHp := LM4500 - LM800a;
+      LM800b := LM800b + LA800 * (LHiMidHp - LM800b);
+      LHiMid := LHiMidHp - LM800b;
+
+      LMMid := LM2500 - LM250;
+      LMEcho := LM3500 - LM250;
+      LSnareM := LM6000 - LM1400;
+
+      LHopLowE := LHopLowE + LM180b * LM180b;
+      LHopMidME := LHopMidME + LMMid * LMMid;
+      LHopEchoME := LHopEchoME + LMEcho * LMEcho;
+      LHopSnareME := LHopSnareME + LSnareM * LSnareM;
+      LHopHiMidE := LHopHiMidE + LHiMid * LHiMid;
+
+      if LCh = 2 then
+      begin
+        LS250 := LS250 + LA250 * (LSideS - LS250);
+        LS1400 := LS1400 + LA1400 * (LSideS - LS1400);
+        LS2500 := LS2500 + LA2500 * (LSideS - LS2500);
+        LS3500 := LS3500 + LA3500 * (LSideS - LS3500);
+        LS6000 := LS6000 + LA6000 * (LSideS - LS6000);
+        LSMid := LS2500 - LS250;
+        LSEcho := LS3500 - LS250;
+        LSnareS := LS6000 - LS1400;
+        LHopMidSE := LHopMidSE + LSMid * LSMid;
+        LHopEchoSE := LHopEchoSE + LSEcho * LSEcho;
+        LHopSnareSE := LHopSnareSE + LSnareS * LSnareS;
+      end;
+    end;
+
+    LFullEnv[H] := Sqrt(LHopFullE / LHop);
+    LLowEnv[H] := Sqrt(LHopLowE / LHop);
+    LMidM[H] := Sqrt(LHopMidME / LHop);
+    LMidSArr[H] := Sqrt(LHopMidSE / LHop);
+    LMidTot[H] := Sqrt((LHopMidME + LHopMidSE) / LHop);
+    if (LCh = 2) and (LHopMidME + LHopMidSE > 1E-12) then
+      LSideRatio[H] := Sqrt(LHopMidSE / (LHopMidME + LHopMidSE))
+    else
+      LSideRatio[H] := 0.0;
+    LEchoM[H] := Sqrt(LHopEchoME / LHop);
+    LEchoS[H] := Sqrt(LHopEchoSE / LHop);
+    LSnareM_Arr[H] := Sqrt(LHopSnareME / LHop);
+    LSnareS_Arr[H] := Sqrt(LHopSnareSE / LHop);
+    LSnareTot[H] := Sqrt((LHopSnareME + LHopSnareSE) / LHop);
+    LHiMidEnv[H] := Sqrt(LHopHiMidE / LHop);
+    LHopPeakArr[H] := LHopPeak;
+
+    if LFullEnv[H] > 0.002 then
+    begin
+      LGlobalRmsSorted[LGlobalActCnt] := LFullEnv[H];
+      Inc(LGlobalActCnt);
+    end;
+
+    LLogM := Ln(1.0 + 35.0 * LMidTot[H]);
+    LLogS := Ln(1.0 + 35.0 * LSnareTot[H]);
+    if H = 0 then
+    begin
+      LMidFlux[0] := 0.0;
+      LSnareFlux[0] := 0.0;
+    end
+    else
+    begin
+      LMidFlux[H] := Max(0.0, LLogM - LPrevLogMid);
+      LSnareFlux[H] := Max(0.0, LLogS - LPrevLogSnare);
+    end;
+    LPrevLogMid := LLogM;
+    LPrevLogSnare := LLogS;
+  end;
+
+  if LGlobalActCnt < 4 then Exit; // Silent clip -> all bars remain Confidence=0
+  SortDoubles(LGlobalRmsSorted, LGlobalActCnt);
+  LGlobalP85Rms := Max(0.005, PercentileSorted(LGlobalRmsSorted, LGlobalActCnt, 0.85));
+
+  { Precompute positive log-flux (echo) and 0.2-6.0 Hz LFO bandpass (modulation) }
+  SetLength(LEchoMFlx, LHops);
+  SetLength(LEchoSFlx, LHops);
+  SetLength(LLowFlx, LHops);
+  BuildPositiveLogFlux(LEchoM, LHops, LEchoMFlx);
+  if LCh = 2 then
+    BuildPositiveLogFlux(LEchoS, LHops, LEchoSFlx);
+  BuildPositiveLogFlux(LLowEnv, LHops, LLowFlx);
+
+  SetLength(LSRModBP, LHops);
+  SetLength(LAmpModBP, LHops);
+  LAModFast := 1.0 - Exp(-2.0 * Pi * Min(6.0, LEnvRateHz * 0.42) / LEnvRateHz);
+  LAModSlow := 1.0 - Exp(-2.0 * Pi * 0.20 / LEnvRateHz);
+  LSRFast := LSideRatio[0]; LSRSlow := LSideRatio[0];
+  LAmpFast := Ln(1.0 + 35.0 * LMidTot[0]); LAmpSlow := LAmpFast;
+  for H := 0 to LHops - 1 do
+  begin
+    LSRFast := LSRFast + LAModFast * (LSideRatio[H] - LSRFast);
+    LSRSlow := LSRSlow + LAModSlow * (LSideRatio[H] - LSRSlow);
+    LSRModBP[H] := LSRFast - LSRSlow;
+    LLogM := Ln(1.0 + 35.0 * LMidTot[H]);
+    LAmpFast := LAmpFast + LAModFast * (LLogM - LAmpFast);
+    LAmpSlow := LAmpSlow + LAModSlow * (LLogM - LAmpSlow);
+    LAmpModBP[H] := LAmpFast - LAmpSlow;
+  end;
+
+  { Per-bar FX measurement pass }
+  LPad := Max(8, Round(0.35 * LBarHops));
+  LLagC := Round(LBeatHops * LEchoRatio);
+  for B := 0 to ABarCount - 1 do
+  begin
+    LBarStart := Max(0, Round(B * LBarHops));
+    LBarEnd := Min(LHops, Round((B + 1) * LBarHops));
+    LBarLen := LBarEnd - LBarStart;
+    if LBarLen < 4 then Continue;
+
+    LBarFullSq := 0.0; LBarLowSq := 0.0; LBarMidMSq := 0.0; LBarMidSSq := 0.0;
+    LBarEchoMSq := 0.0; LBarEchoSSq := 0.0;
+    LBarHiMidSq := 0.0; LBarSnareMSq := 0.0; LBarSnareSSq := 0.0;
+    LBarActCnt := 0;
+    LBarCrestCnt := 0;
+    SetLength(LBarMidSorted, LBarLen);
+    SetLength(LBarRmsSorted, LBarLen);
+    SetLength(LBarCrestSorted, LBarLen);
+    SetLength(LBarMidFluxSorted, LBarLen);
+    SetLength(LBarSnareFluxSorted, LBarLen);
+
+    for H := LBarStart to LBarEnd - 1 do
+    begin
+      LBarFullSq := LBarFullSq + LFullEnv[H] * LFullEnv[H];
+      LBarLowSq := LBarLowSq + LLowEnv[H] * LLowEnv[H];
+      LBarMidMSq := LBarMidMSq + LMidM[H] * LMidM[H];
+      LBarMidSSq := LBarMidSSq + LMidSArr[H] * LMidSArr[H];
+      LBarEchoMSq := LBarEchoMSq + LEchoM[H] * LEchoM[H];
+      LBarEchoSSq := LBarEchoSSq + LEchoS[H] * LEchoS[H];
+      LBarHiMidSq := LBarHiMidSq + LHiMidEnv[H] * LHiMidEnv[H];
+      LBarSnareMSq := LBarSnareMSq + LSnareM_Arr[H] * LSnareM_Arr[H];
+      LBarSnareSSq := LBarSnareSSq + LSnareS_Arr[H] * LSnareS_Arr[H];
+      LBarMidFluxSorted[H - LBarStart] := LMidFlux[H];
+      LBarSnareFluxSorted[H - LBarStart] := LSnareFlux[H];
+      if LFullEnv[H] > 0.002 then
+      begin
+        LBarMidSorted[LBarActCnt] := LMidTot[H];
+        LBarRmsSorted[LBarActCnt] := LFullEnv[H];
+        Inc(LBarActCnt);
+      end;
+      { 40 ms sliding window crest (4 hops = 40 ms) spans multiple low-frequency
+        cycles so bass sine waves are never misread as clipped saturation. }
+      if H + 3 < LBarEnd then
+      begin
+        LWinPeak40 := Max(Max(LHopPeakArr[H], LHopPeakArr[H + 1]),
+                          Max(LHopPeakArr[H + 2], LHopPeakArr[H + 3]));
+        LWinSq40 := 0.25 * (Sqr(LFullEnv[H]) + Sqr(LFullEnv[H + 1]) +
+                            Sqr(LFullEnv[H + 2]) + Sqr(LFullEnv[H + 3]));
+        LWinRms40 := Sqrt(LWinSq40);
+        if LWinRms40 > 0.005 then
+        begin
+          LBarCrestSorted[LBarCrestCnt] := LWinPeak40 / LWinRms40;
+          Inc(LBarCrestCnt);
+        end;
+      end;
+    end;
+
+    LBarRms := Sqrt(LBarFullSq / LBarLen);
+    if (LBarRms < 0.002) or (LBarActCnt < 3) then Continue;
+
+    Result[B].Confidence :=
+      Clamp01(LBarRms / Max(0.015, LGlobalP85Rms * 0.35)) *
+      Clamp01((LBarRms - 0.0015) / 0.012);
+
+    SortDoubles(LBarMidSorted, LBarActCnt);
+    SortDoubles(LBarRmsSorted, LBarActCnt);
+    if LBarCrestCnt > 0 then
+      SortDoubles(LBarCrestSorted, LBarCrestCnt);
+    SortDoubles(LBarMidFluxSorted, LBarLen);
+    SortDoubles(LBarSnareFluxSorted, LBarLen);
+    LBarMidP20 := PercentileSorted(LBarMidSorted, LBarActCnt, 0.20);
+    LBarMidP85 := Max(1E-6, PercentileSorted(LBarMidSorted, LBarActCnt, 0.85));
+    LBarRmsP15 := Max(1E-5, PercentileSorted(LBarRmsSorted, LBarActCnt, 0.15));
+    LBarRmsP95 := Max(LBarRmsP15, PercentileSorted(LBarRmsSorted, LBarActCnt, 0.95));
+    LBarDynDb := 20.0 * Log10(LBarRmsP95 / LBarRmsP15);
+    if LBarCrestCnt > 0 then
+      LBarMedCrest := PercentileSorted(LBarCrestSorted, LBarCrestCnt, 0.50)
+    else
+      LBarMedCrest := 3.0;
+    LBarMidFluxP90 := PercentileSorted(LBarMidFluxSorted, LBarLen, 0.90);
+    LBarSnareFluxP90 := PercentileSorted(LBarSnareFluxSorted, LBarLen, 0.90);
+
+    if (LCh = 2) and (LBarMidMSq + LBarMidSSq > LBarFullSq * 1E-5) then
+      LBarMidWidth := Clamp01(Sqrt(2.0 * LBarMidSSq / Max(1E-12, LBarMidMSq + LBarMidSSq)))
+    else
+      LBarMidWidth := 0.0;
+    if (LCh = 2) and (LBarSnareMSq + LBarSnareSSq > LBarFullSq * 1E-6) then
+      LBarSnareWidth := Clamp01(Sqrt(2.0 * LBarSnareSSq / Max(1E-12, LBarSnareMSq + LBarSnareSSq)))
+    else
+      LBarSnareWidth := 0.0;
+
+    { 1. WetTail01 & KeyBloom01 from mid-band (250-2500 Hz) key-down attacks in bar B }
+    LBarMidFloor := Clamp01((LBarMidP20 / LBarMidP85 - 0.16) / 0.56);
+    LBarMidTailSum := 0.0;
+    LBarBloomSum := 0.0;
+    LBarPeakCnt := 0;
+    H := Max(1, LBarStart);
+    while H < Min(LHops - 14, LBarEnd) do
+    begin
+      if (LMidFlux[H] >= Max(0.030, LBarMidFluxP90 * 0.50)) and
+         (LMidFlux[H] >= LMidFlux[H - 1]) and (LMidFlux[H] >= LMidFlux[H + 1]) and
+         (LMidTot[H] >= Max(0.003, LBarMidP20 * 0.70)) then
+      begin
+        LOnM := 0.0; LOnS := 0.0;
+        LTailEnd := Min(LHops - 1, H + 6);
+        for K := H to LTailEnd do
+        begin
+          LOnM := LOnM + LMidM[K];
+          LOnS := LOnS + LMidSArr[K];
+        end;
+        LOnM := LOnM / (LTailEnd - H + 1);
+        LOnS := LOnS / (LTailEnd - H + 1);
+        LOnTot := Sqrt(LOnM * LOnM + LOnS * LOnS);
+
+        LTlM := 0.0; LTlS := 0.0;
+        LTailEnd := Min(LHops - 1, H + 36);
+        if LTailEnd >= H + 12 then
+        begin
+          for K := H + 12 to LTailEnd do
+          begin
+            LTlM := LTlM + LMidM[K];
+            LTlS := LTlS + LMidSArr[K];
+          end;
+          LTlM := LTlM / (LTailEnd - (H + 12) + 1);
+          LTlS := LTlS / (LTailEnd - (H + 12) + 1);
+          LTlTot := Sqrt(LTlM * LTlM + LTlS * LTlS);
+          if LOnTot > 1E-5 then
+          begin
+            LBarMidTailSum := LBarMidTailSum + Clamp01(LTlTot / LOnTot);
+            if LCh = 2 then
+            begin
+              LOnSR := LOnS / LOnTot;
+              LTlSR := LTlS / Max(1E-6, LTlTot);
+              LBloomSide := Clamp01((LTlS / LOnTot - 0.14) / 0.34);
+              LBloomSwell := Clamp01((LTlSR - LOnSR + 0.01) / 0.11);
+              LBloomSust := Clamp01((LTlTot / LOnTot - 0.25) / 0.55);
+              LBarBloomSum := LBarBloomSum + LBloomSust * (0.55 * LBloomSide + 0.45 * LBloomSwell);
+            end;
+            Inc(LBarPeakCnt);
+          end;
+        end;
+        Inc(H, 10);
+      end
+      else
+        Inc(H);
+    end;
+    if LBarPeakCnt >= 1 then
+    begin
+      LBarMidTailRet := Clamp01(((LBarMidTailSum / LBarPeakCnt) - 0.28) / 0.54);
+      LBarRawBloom := Clamp01(LBarBloomSum / LBarPeakCnt);
+    end
+    else
+    begin
+      LBarMidTailRet := LBarMidFloor;
+      LBarRawBloom := 0.0;
+    end;
+    Result[B].WetTail01 := Clamp01(0.55 * LBarMidTailRet + 0.45 * LBarMidFloor);
+
+    { 2. Sample-rate-independent local Grit01: stereo M+S upper-mid (800-4500 Hz) + high
+         saturation wall density + 40 ms crest compression + within-bar dynamic brickwalling,
+         protected by universal CleanSpatialWash guard (never damping brickwalled
+         mid-dominant guitar fuzz walls). }
+    LBarHiMidRatio := Sqrt((LBarHiMidSq + LBarSnareMSq + LBarSnareSSq) /
+      Max(1E-12, LBarFullSq + LBarMidSSq + LBarSnareSSq));
+    LBarSubRatio := Sqrt(LBarLowSq / Max(1E-12, LBarFullSq + LBarMidSSq + LBarSnareSSq));
+    LBarMidWall := Clamp01((Sqrt((LBarMidMSq + LBarMidSSq + LBarHiMidSq + LBarSnareSSq) /
+      Max(1E-12, LBarFullSq + LBarMidSSq + LBarSnareSSq)) - 0.34) / 0.42);
+    LBarGritDens := Clamp01((LBarHiMidRatio - 0.14) / 0.36);
+    LBarGritComp := Clamp01((3.4 - LBarMedCrest) / 1.6);
+    LBarDynComp := Clamp01((10.5 - LBarDynDb) / 7.5);
+    { Fuzz wall indicator: dense M+S mid/upper-mid wall + low sub weight + crushed dynamics }
+    LBarFuzzWall := Clamp01(
+      (0.38 * LBarGritDens + 0.34 * LBarMidWall + 0.28 * LBarDynComp) *
+      (0.28 + 0.72 * Clamp01((0.58 - LBarSubRatio) / 0.34)));
+    LBarRawGrit := Clamp01(
+      Max(0.45 * LBarGritDens +
+          0.28 * LBarGritComp * (0.15 + 0.85 * LBarGritDens) +
+          0.27 * LBarDynComp * (0.15 + 0.85 * LBarGritDens),
+          0.95 * LBarFuzzWall));
+    LBarHeadroomCrest := Max(LBarMedCrest, 2.0 + 3.0 * Clamp01((LBarDynDb - 5.0) / 18.0));
+    LBarCleanWash :=
+      Clamp01((LBarMidWidth - 0.34) / 0.34) *
+      Clamp01((Result[B].WetTail01 - 0.36) / 0.34) *
+      Clamp01((0.42 - LBarFuzzWall) / 0.18) *
+      Clamp01((LBarHeadroomCrest - 2.2) / 1.4);
+    Result[B].Grit01 := Clamp01(LBarRawGrit * (1.0 - 0.60 * LBarCleanWash));
+    Result[B].KeyBloom01 := Clamp01(
+      LBarRawBloom * (1.0 - 0.65 * Clamp01((LBarFuzzWall - 0.36) / 0.30)));
+
+    { 3. StereoMod01: local mid stereo width + 0.2-6.0 Hz LFO modulation depth }
+    LBarModSRSum := 0.0; LBarModSRSq := 0.0;
+    LBarModAmpSum := 0.0; LBarModAmpSq := 0.0;
+    LModCnt := 0;
+    for H := LBarStart to LBarEnd - 1 do
+    begin
+      if LMidTot[H] > Max(0.0015, LBarMidP20 * 0.35) then
+      begin
+        LBarModSRSum := LBarModSRSum + LSRModBP[H];
+        LBarModSRSq := LBarModSRSq + LSRModBP[H] * LSRModBP[H];
+        LBarModAmpSum := LBarModAmpSum + LAmpModBP[H];
+        LBarModAmpSq := LBarModAmpSq + LAmpModBP[H] * LAmpModBP[H];
+        Inc(LModCnt);
+      end;
+    end;
+    if LModCnt >= 4 then
+    begin
+      LBarModSRRms := Sqrt(Max(0.0, LBarModSRSq / LModCnt - Sqr(LBarModSRSum / LModCnt)));
+      LBarModAmpRms := Sqrt(Max(0.0, LBarModAmpSq / LModCnt - Sqr(LBarModAmpSum / LModCnt)));
+      if LCh = 2 then
+        LBarMod01 := Clamp01(
+          0.65 * Clamp01((LBarModSRRms - 0.025) / 0.115) +
+          0.35 * Clamp01((LBarModAmpRms - 0.08) / 0.36))
+      else
+        LBarMod01 := Clamp01((LBarModAmpRms - 0.10) / 0.38) * 0.75;
+    end
+    else
+      LBarMod01 := 0.0;
+    if LCh = 2 then
+      Result[B].StereoMod01 := Clamp01(0.50 * LBarMidWidth + 0.50 * LBarMod01)
+    else
+      Result[B].StereoMod01 := Clamp01(0.55 * LBarMod01);
+
+    { 4. SnareHall01: upper-mid/high (1400-6000 Hz) percussive plate/hall tail }
+    LBarSnareTailSum := 0.0;
+    LBarSnareDropSum := 0.0;
+    LBarSnareCnt := 0;
+    H := Max(1, LBarStart);
+    while H < Min(LHops - 12, LBarEnd) do
+    begin
+      if (LSnareFlux[H] >= Max(0.040, LBarSnareFluxP90 * 0.55)) and
+         (LSnareFlux[H] >= LSnareFlux[H - 1]) and (LSnareFlux[H] >= LSnareFlux[H + 1]) and
+         (LSnareTot[H] > 0.002) then
+      begin
+        LSnOn := 0.0;
+        LTailEnd := Min(LHops - 1, H + 3);
+        for K := H to LTailEnd do
+          if LSnareTot[K] > LSnOn then LSnOn := LSnareTot[K];
+        LSnTl := 0.0;
+        LTailEnd := Min(LHops - 1, H + 26);
+        if (LSnOn > 1E-5) and (LTailEnd >= H + 10) then
+        begin
+          for K := H + 10 to LTailEnd do
+            LSnTl := LSnTl + LSnareTot[K];
+          LSnTl := LSnTl / (LTailEnd - (H + 10) + 1);
+          LBarSnareTailSum := LBarSnareTailSum + Clamp01(LSnTl / LSnOn);
+          LBarSnareDropSum := LBarSnareDropSum + Clamp01(LSnareFlux[H] / 0.25);
+          Inc(LBarSnareCnt);
+        end;
+        Inc(H, 8);
+      end
+      else
+        Inc(H);
+    end;
+    if LBarSnareCnt >= 1 then
+    begin
+      LSnTailAvg := Clamp01(((LBarSnareTailSum / LBarSnareCnt) - 0.14) / 0.52);
+      LSnDropAvg := Clamp01(LBarSnareDropSum / LBarSnareCnt);
+      if LCh = 2 then
+        Result[B].SnareHall01 := Clamp01((0.72 * LSnTailAvg + 0.28 * LBarSnareWidth * LSnTailAvg) *
+          (0.45 + 0.55 * LSnDropAvg))
+      else
+        Result[B].SnareHall01 := Clamp01(LSnTailAvg * (0.45 + 0.55 * LSnDropAvg));
+    end;
+
+    { 5. EchoReturn01: tempo-synced positive log-flux mid/side echo autocorrelation in bar B }
+    LWinStart := Max(0, LBarStart - LPad);
+    LWinEnd := Min(LHops, LBarEnd + LPad);
+    LWinLen := LWinEnd - LWinStart;
+    LMidPres := Clamp01((Sqrt((LBarMidMSq + LBarMidSSq) / Max(1E-12, LBarFullSq)) - 0.10) / 0.24);
+    LLowDom := Clamp01((LBarLowSq / Max(1E-12, LBarLowSq + LBarEchoMSq + LBarEchoSSq)) / 0.55);
+    if (LLagC >= 6) and (LWinLen >= LLagC * 2 + 8) and (LMidPres > 0.02) then
+    begin
+      LRMid := 0.0;
+      LRSide := 0.0;
+      LRLow := 0.0;
+      for LLagProbe := LLagC - 2 to LLagC + 2 do
+      begin
+        if (LLagProbe < 4) or (LLagProbe >= LWinLen - 4) then Continue;
+        LRMid := Max(LRMid, WindowedAutocorr(LEchoMFlx, LWinStart, LWinLen, LLagProbe));
+        if LCh = 2 then
+          LRSide := Max(LRSide, WindowedAutocorr(LEchoSFlx, LWinStart, LWinLen, LLagProbe));
+        LRLow := Max(LRLow, WindowedAutocorr(LLowFlx, LWinStart, LWinLen, LLagProbe));
+      end;
+      LLagOffLo := Max(4, Round(LLagC * 0.84));
+      LLagOffHi := Min(LWinLen - 5, Round(LLagC * 1.16));
+      LRBaseM := 0.5 * (Max(0.0, WindowedAutocorr(LEchoMFlx, LWinStart, LWinLen, LLagOffLo)) +
+                        Max(0.0, WindowedAutocorr(LEchoMFlx, LWinStart, LWinLen, LLagOffHi)));
+      LMidEcho := 0.50 * LRMid + 0.50 * Max(0.0, LRMid - LRBaseM);
+      if LCh = 2 then
+      begin
+        LRBaseS := 0.5 * (Max(0.0, WindowedAutocorr(LEchoSFlx, LWinStart, LWinLen, LLagOffLo)) +
+                          Max(0.0, WindowedAutocorr(LEchoSFlx, LWinStart, LWinLen, LLagOffHi)));
+        LSideEcho := 0.50 * LRSide + 0.50 * Max(0.0, LRSide - LRBaseS);
+      end
+      else
+        LSideEcho := 0.0;
+      LKickLeak := LRLow * LLowDom;
+      LMidClean := Max(0.0, LMidEcho - 0.50 * LKickLeak) + 0.25 * Min(LMidEcho, LKickLeak);
+      if (LCh = 2) and (LRMid > 0.04) then
+        Result[B].EchoReturn01 := Clamp01(((0.72 * LMidClean + 0.28 * LSideEcho) * LMidPres - 0.03) / 0.35)
+      else if LCh = 2 then
+        Result[B].EchoReturn01 := Clamp01(((0.72 * LMidClean + 0.12 * LSideEcho) * LMidPres - 0.03) / 0.35)
+      else
+        Result[B].EchoReturn01 := Clamp01((LMidClean * LMidPres - 0.03) / 0.35);
+    end;
+  end;
 end;
 
 end.
