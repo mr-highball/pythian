@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=24">
+  <link rel="stylesheet" href="studio.css?v=25">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -1987,7 +1987,10 @@ SOFTWARE.
   <div id="clip-xray-backdrop" class="clip-xray-backdrop" role="dialog" aria-modal="true" aria-labelledby="clip-xray-title" hidden>
     <div class="clip-xray-dialog">
       <div class="clip-xray-head">
-        <h3 id="clip-xray-title">Clip X-Ray</h3>
+        <div class="clip-xray-title-row">
+          <h3 id="clip-xray-title">Clip X-Ray</h3>
+          <button id="btn-clip-xray-close" type="button" class="mini-btn clip-xray-close-btn" aria-label="Close Clip X-Ray">✕ Close</button>
+        </div>
         <div class="clip-xray-probe-bar">
           <span class="muted">Grid Probe:</span>
           <button id="btn-xray-bpm-auto" type="button" class="mini-btn">Auto</button>
@@ -1996,54 +1999,59 @@ SOFTWARE.
           <input id="xray-bpm-input" type="number" min="40" max="240" value="120" aria-label="Probe BPM">
           <button id="btn-xray-bpm-probe" type="button" class="mini-btn mini-btn-accent">Re-Analyze</button>
           <button id="btn-xray-apply-bpm" type="button" class="mini-btn" title="Use this verified BPM as Studio tempo">Use BPM</button>
-          <button id="btn-clip-xray-close" type="button" class="mini-btn" aria-label="Close Clip X-Ray">✕</button>
         </div>
       </div>
 
-      <div id="clip-xray-status" class="clip-xray-status" hidden></div>
+      <div id="clip-xray-body" class="clip-xray-body">
+        <div id="clip-xray-status" class="clip-xray-status" hidden></div>
 
-      <div id="clip-xray-summary"></div>
+        <div id="clip-xray-summary"></div>
 
-      <div class="clip-xray-transport">
-        <div class="clip-xray-modes" role="group" aria-label="X-Ray audition source">
-          <button id="btn-xray-play" type="button" class="btn btn-sm btn-primary">Play</button>
-          <button id="btn-xray-stop" type="button" class="btn btn-sm">Stop</button>
-          <span id="clip-xray-clock" class="badge">00:00 / 00:00</span>
-          <button id="btn-xray-mode-original" type="button" class="mini-btn active">Original WAV</button>
-          <button id="btn-xray-mode-harmonic" type="button" class="mini-btn">HPSS Harm</button>
-          <button id="btn-xray-mode-percussive" type="button" class="mini-btn">HPSS Perc</button>
-          <button id="btn-xray-mode-transcribed" type="button" class="mini-btn">Transcribed MIDI</button>
+        <div class="clip-xray-transport">
+          <div class="clip-xray-modes" role="group" aria-label="X-Ray audition source">
+            <button id="btn-xray-play" type="button" class="btn btn-sm btn-primary">Play</button>
+            <button id="btn-xray-stop" type="button" class="btn btn-sm">Stop</button>
+            <span id="clip-xray-clock" class="badge">00:00 / 00:00</span>
+            <button id="btn-xray-mode-original" type="button" class="mini-btn active">Original WAV</button>
+            <button id="btn-xray-mode-harmonic" type="button" class="mini-btn">HPSS Harm</button>
+            <button id="btn-xray-mode-percussive" type="button" class="mini-btn">HPSS Perc</button>
+            <button id="btn-xray-mode-transcribed" type="button" class="mini-btn">Transcribed MIDI</button>
+          </div>
+          <div id="clip-xray-voice-mutes" class="clip-xray-voice-mutes" hidden>
+            <span class="muted">Voices:</span>
+            <button id="btn-xray-mute-bass" type="button" class="mini-btn">Bass</button>
+            <button id="btn-xray-mute-chord" type="button" class="mini-btn">Chords</button>
+            <button id="btn-xray-mute-lead" type="button" class="mini-btn">Lead</button>
+            <button id="btn-xray-mute-drums" type="button" class="mini-btn">Drums</button>
+          </div>
         </div>
-        <div id="clip-xray-voice-mutes" class="clip-xray-voice-mutes" hidden>
-          <span class="muted">Voices:</span>
-          <button id="btn-xray-mute-bass" type="button" class="mini-btn">Bass</button>
-          <button id="btn-xray-mute-chord" type="button" class="mini-btn">Chords</button>
-          <button id="btn-xray-mute-lead" type="button" class="mini-btn">Lead</button>
-          <button id="btn-xray-mute-drums" type="button" class="mini-btn">Drums</button>
+        <audio id="clip-xray-audio" preload="none" hidden></audio>
+
+        <div class="clip-xray-canvas-wrap">
+          <canvas id="clip-xray-canvas" class="clip-xray-canvas" width="1120" height="360"></canvas>
+        </div>
+        <div class="xray-legend">
+          <span>Tap anywhere on timeline to scrub &amp; inspect bar</span>
+          <span>■ <span style="color:#a78bfa">HPSS Harmonic</span></span>
+          <span>■ <span style="color:#fb923c">HPSS Percussive</span></span>
+          <span>■ <span style="color:#fb7185">Bass</span></span>
+          <span>■ <span style="color:#22d3ee">Lead (solid=YIN, box=Spectral)</span></span>
+          <span>● <span style="color:#f97316">Kick</span> / <span style="color:#f43f5e">Snare</span> / <span style="color:#eab308">Hat</span></span>
+        </div>
+
+        <div id="clip-xray-bar-detail" class="xray-bar-detail"></div>
+        <div id="clip-xray-patterns" class="xray-patterns-grid"></div>
+
+        <div class="clip-xray-foot">
+          <button id="btn-clip-xray-close-foot" type="button" class="btn btn-sm">Close Clip X-Ray</button>
         </div>
       </div>
-      <audio id="clip-xray-audio" preload="none" hidden></audio>
-
-      <div class="clip-xray-canvas-wrap">
-        <canvas id="clip-xray-canvas" class="clip-xray-canvas" width="1120" height="360"></canvas>
-      </div>
-      <div class="xray-legend">
-        <span>Tap anywhere on timeline to scrub &amp; inspect bar</span>
-        <span>■ <span style="color:#a78bfa">HPSS Harmonic</span></span>
-        <span>■ <span style="color:#fb923c">HPSS Percussive</span></span>
-        <span>■ <span style="color:#fb7185">Bass</span></span>
-        <span>■ <span style="color:#22d3ee">Lead (solid=YIN, box=Spectral)</span></span>
-        <span>● <span style="color:#f97316">Kick</span> / <span style="color:#f43f5e">Snare</span> / <span style="color:#eab308">Hat</span></span>
-      </div>
-
-      <div id="clip-xray-bar-detail" class="xray-bar-detail"></div>
-      <div id="clip-xray-patterns" class="xray-patterns-grid"></div>
     </div>
   </div>
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=24"></script>
+  <script src="studio.js?v=25"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

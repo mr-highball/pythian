@@ -129,7 +129,7 @@ begin
     if ABassMidi >= 0 then
       Exit(CNoteNames[((ABassMidi mod 12) + 12) mod 12])
     else
-      Exit('—');
+      Exit('-');
   end;
   if ABassMidi >= 0 then
     LRootPc := ((ABassMidi mod 12) + 12) mod 12
@@ -669,7 +669,7 @@ begin
               else
                 LFxLbl := 'warm_room';
 
-              LChordLbl := '—';
+              LChordLbl := '-';
               LBarDrumHits := 0;
               LStepsArr := TJSONArray.Create;
               for LStep := 0 to 7 do
@@ -707,7 +707,7 @@ begin
                 begin
                   for I := 0 to High(LWinGrids[W].Frames[LCellIdx][1].Tones) do
                     LChordArr.Add(LWinGrids[W].Frames[LCellIdx][1].Tones[I].Pitch);
-                  if (LChordLbl = '—') and (Length(LWinGrids[W].Frames[LCellIdx][1].Tones) > 0) then
+                  if (LChordLbl = '-') and (Length(LWinGrids[W].Frames[LCellIdx][1].Tones) > 0) then
                     LChordLbl := FormatChordLabel(LWinGrids[W].Frames[LCellIdx][1].Tones, LBassMidi);
                 end;
 
@@ -828,16 +828,16 @@ begin
 
           LWarnArr := TJSONArray.Create;
           if LWConf < 0.32 then
-            LWarnArr.Add('Weak beat pulse confidence — try testing 0.5x or 2x Forced BPM to check grid lock');
+            LWarnArr.Add('Weak beat pulse confidence - try testing 0.5x or 2x Forced BPM to check grid lock');
           if LKeyConf < 0.48 then
-            LWarnArr.Add('Ambiguous key center — chroma energy spreads across multiple keys');
+            LWarnArr.Add('Ambiguous key center - chroma energy spreads across multiple keys');
           if (LTotalCells > 0) and (LUnknownCells * 100 > LTotalCells * 20) then
-            LWarnArr.Add(Format('%d%% of cells marked unknown — dense noise or very quiet passages',
+            LWarnArr.Add(Format('%d%% of cells marked unknown - dense noise or very quiet passages',
               [Round((LUnknownCells * 100.0) / LTotalCells)]));
           if (LBlendedProfile.DrumPresence01 >= 0.30) and (LPercShare < 0.15) then
             LWarnArr.Add('Heavy sustain/fuzz may be masking HPSS percussive separation');
           if LBarGlobalIdx < 4 then
-            LWarnArr.Add('Very short clip (<4 bars) — learner has limited pattern variety');
+            LWarnArr.Add('Very short clip (<4 bars) - learner has limited pattern variety');
           LSummaryObj.Add('warnings', LWarnArr);
 
           Result.Add('summary', LSummaryObj);

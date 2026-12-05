@@ -5244,43 +5244,91 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   position: fixed;
   inset: 0;
   z-index: 1200;
-  background: rgba(4, 8, 16, 0.82);
+  background: rgba(4, 8, 16, 0.84);
   backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 14px;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 .clip-xray-backdrop[hidden] { display: none; }
 .clip-xray-dialog {
   width: min(1160px, 100%);
-  max-height: calc(100vh - 28px);
-  overflow-y: auto;
+  max-height: 100%;
+  overflow: hidden;
   background: var(--surface-2, #0d1320);
   border: 1px solid var(--border, #243049);
   border-radius: 14px;
-  padding: 16px;
+  padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 12px;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
 }
 .clip-xray-head {
+  flex: 0 0 auto;
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border, #243049);
+  background: var(--surface-2, #0d1320);
+  z-index: 2;
+}
+.clip-xray-title-row {
+  display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  min-width: 0;
 }
 .clip-xray-head h3 {
   margin: 0;
-  font-size: 16px;
+  font-size: 15px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.clip-xray-close-btn {
+  flex: 0 0 auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  border-color: rgba(244, 63, 94, 0.45);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fecdd3;
+}
+.clip-xray-close-btn:hover {
+  background: rgba(244, 63, 94, 0.28);
+  border-color: rgba(244, 63, 94, 0.72);
 }
 .clip-xray-probe-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
+}
+.clip-xray-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  padding: 14px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.clip-xray-body > * {
+  flex-shrink: 0;
+}
+.clip-xray-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
 }
 .clip-xray-probe-bar input[type="number"] {
   width: 72px;
@@ -5422,7 +5470,9 @@ body.has-now-playing .studio-toast { bottom: 92px; }
 }
 .clip-xray-canvas-wrap {
   width: 100%;
+  flex-shrink: 0;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
   border-radius: 10px;
   border: 1px solid var(--border, #243049);
   background: #070a10;
@@ -5430,7 +5480,7 @@ body.has-now-playing .studio-toast { bottom: 92px; }
 .clip-xray-canvas {
   width: 100%;
   min-width: 680px;
-  height: auto;
+  height: 340px;
   display: block;
   cursor: crosshair;
 }
@@ -5534,4 +5584,51 @@ body.has-now-playing .studio-toast { bottom: 92px; }
 }
 .xray-pat-dot.is-hit {
   background: #f97316;
+}
+@media (max-width: 720px) {
+  .clip-xray-backdrop {
+    padding: 0;
+    align-items: stretch;
+    justify-content: stretch;
+  }
+  .clip-xray-dialog {
+    width: 100%;
+    height: 100%;
+    max-height: 100%;
+    border-radius: 0;
+    border: none;
+  }
+  .clip-xray-head {
+    padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px;
+    gap: 8px;
+  }
+  .clip-xray-close-btn {
+    min-height: 40px;
+    min-width: 80px;
+    font-size: 13px;
+  }
+  .clip-xray-probe-bar {
+    gap: 5px;
+  }
+  .clip-xray-probe-bar .mini-btn {
+    min-height: 32px;
+    padding: 4px 8px;
+    font-size: 11.5px;
+  }
+  .clip-xray-probe-bar input[type="number"] {
+    width: 60px;
+    min-height: 32px;
+  }
+  .clip-xray-body {
+    padding: 12px 12px calc(24px + env(safe-area-inset-bottom, 0px));
+    gap: 10px;
+  }
+  .clip-xray-canvas {
+    min-width: 640px;
+    height: 290px;
+  }
+  .clip-xray-foot .btn {
+    width: 100%;
+    min-height: 42px;
+  }
 }

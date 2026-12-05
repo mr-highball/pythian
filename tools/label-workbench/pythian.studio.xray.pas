@@ -231,12 +231,23 @@ begin
   end);
 
   Listen(El('btn-clip-xray-close'), 'click', procedure(AE: TJSEvent) begin Close; end);
+  Listen(El('btn-clip-xray-close-foot'), 'click', procedure(AE: TJSEvent) begin Close; end);
 
   LBack := El('clip-xray-backdrop');
   Listen(LBack, 'click', procedure(AE: TJSEvent)
   begin
     if AE.target = LBack then Close;
   end);
+
+  asm
+    var self = this;
+    document.addEventListener('keydown', function(e) {
+      if (LBack && !LBack.hidden && e && e.key === 'Escape') {
+        e.preventDefault();
+        self.Close();
+      }
+    });
+  end;
 
   Listen(El('btn-xray-play'), 'click', procedure(AE: TJSEvent) begin StartOrTogglePlay; end);
   Listen(El('btn-xray-stop'), 'click', procedure(AE: TJSEvent) begin StopPlayback(True); end);
@@ -1454,7 +1465,7 @@ procedure TStudioClipXRay.OpenForSlice(const ARevision: Integer;
   const AEntryId, ASnapshot: String; const AStartFrame, AEndFrame: Double;
   const AOriginalUrl, ATitle: String);
 var
-  LModal: TJSHTMLElement;
+  LModal, LBodyEl: TJSHTMLElement;
 begin
   FLastRequest := TJSObject.new;
   FLastRequest['revision'] := ARevision;
@@ -1467,12 +1478,15 @@ begin
   FAuditionMode := 'original';
   LModal := El('clip-xray-backdrop');
   if LModal <> nil then LModal.hidden := False;
+  asm if (document.body) { document.body.style.overflow = 'hidden'; } end;
+  LBodyEl := El('clip-xray-body');
+  if LBodyEl <> nil then LBodyEl.scrollTop := 0;
   RunInspect(0);
 end;
 
 procedure TStudioClipXRay.OpenForSavedClip(const AClipId, AOriginalUrl, ATitle: String);
 var
-  LModal: TJSHTMLElement;
+  LModal, LBodyEl: TJSHTMLElement;
 begin
   FLastRequest := TJSObject.new;
   FLastRequest['clip_id'] := AClipId;
@@ -1481,6 +1495,9 @@ begin
   FAuditionMode := 'original';
   LModal := El('clip-xray-backdrop');
   if LModal <> nil then LModal.hidden := False;
+  asm if (document.body) { document.body.style.overflow = 'hidden'; } end;
+  LBodyEl := El('clip-xray-body');
+  if LBodyEl <> nil then LBodyEl.scrollTop := 0;
   RunInspect(0);
 end;
 
@@ -1492,6 +1509,7 @@ begin
   ClearBlobUrl;
   LModal := El('clip-xray-backdrop');
   if LModal <> nil then LModal.hidden := True;
+  asm if (document.body) { document.body.style.overflow = ''; } end;
 end;
 
 end.
