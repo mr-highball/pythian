@@ -291,8 +291,14 @@ begin
   LDir := IncludeTrailingPathDelimiter(ExpandFileName(AStageRoot)) + 'xray-preview' + PathDelim;
   LPath := LDir + AHash + '_' + AStem + '.wav';
   Need(FileExists(NativeFilePath(LPath)), 'X-Ray HPSS audio preview expired or unavailable; re-run X-Ray');
-  AAssetSha256 := AHash;
   Result := TFileStream.Create(NativeFilePath(LPath), fmOpenRead or fmShareDenyNone);
+  try
+    AAssetSha256 := Sha256Stream(Result, Result.Size);
+    Result.Position := 0;
+  except
+    Result.Free;
+    raise;
+  end;
 end;
 
 function InspectStudioClipXRay(const ACatalogRoot, ALibraryRoot, AStageRoot: String;

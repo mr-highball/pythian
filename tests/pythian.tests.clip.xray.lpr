@@ -34,6 +34,7 @@ uses
   DateUtils,
   fpjson,
   pythian.audio,
+  pythian.hash,
   pythian.resample,
   pythian.wave,
   pythian.music.observations,
@@ -300,11 +301,12 @@ begin
         [LSummary.Get('tempo_bpm', 0), LSummary.Get('key_label', '?'),
          LSummary.Get('bar_count', 0), LRes.Arrays['drum_patterns'].Count, Copy(LHarmHash, 1, 12)]));
 
-      // Verify both Harmonic and Percussive preview WAV streams open cleanly
+      // Verify both Harmonic and Percussive preview WAV streams open cleanly & SHA256 matches WAV bytes
       LStream := OpenStudioXRayAudio(LStageDir, LHarmHash, 'harmonic', LAssetSha);
       try
         Require(LStream.Size > 44, 'Harmonic preview WAV must be non-empty');
-        Require(Length(LAssetSha) = 64, 'Harmonic asset sha256 valid');
+        Require(LAssetSha = Sha256Stream(LStream, LStream.Size),
+          'Harmonic asset sha256 must match actual WAV bytes for DispatchListeningMedia');
       finally
         LStream.Free;
       end;
@@ -312,6 +314,8 @@ begin
       LStream := OpenStudioXRayAudio(LStageDir, LHarmHash, 'percussive', LAssetSha);
       try
         Require(LStream.Size > 44, 'Percussive preview WAV must be non-empty');
+        Require(LAssetSha = Sha256Stream(LStream, LStream.Size),
+          'Percussive asset sha256 must match actual WAV bytes for DispatchListeningMedia');
       finally
         LStream.Free;
       end;
