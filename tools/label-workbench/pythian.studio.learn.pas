@@ -5089,11 +5089,11 @@ procedure TStudioLearnWorkbench.DispatchPlaylistLearn(const AItems: array of TQu
   const AFilterLabel: String; const ABaseStyleId: String;
   const ABaseStyleWeight: Integer; const ABaseStyleSound: Boolean);
 var
-  LProjWrite, LSavedProj, LJobWrite, LInst, LRespObj: TJSObject;
+  LProjWrite, LSavedProj, LJobWrite, LInst, LRespObj, LEvoMg: TJSObject;
   LLevels: TJSArray;
   LResp: TJSResponse;
   LProjId, LJobId, LP0, LP1, LP2, LTrimBase: String;
-  LDurSec, LSeed, LBaseWeight: Integer;
+  LDurSec, LSeed, LBaseWeight, LEvoSteps: Integer;
 begin
   if not FOnline then
   begin
@@ -5160,6 +5160,15 @@ begin
     LInst['cells'] := 16;
     LInst['instruments'] := TJSArray.new(LP0, LP1, LP2);
     LInst['levels'] := LLevels;
+    LEvoSteps := 0;
+    if InputEl('bulk-evolution') <> nil then
+      LEvoSteps := Max(0, Min(10, StrToIntDef(InputEl('bulk-evolution').value, 0)));
+    if LEvoSteps > 0 then
+    begin
+      LEvoMg := TJSObject.new;
+      LEvoMg['evolution_steps'] := LEvoSteps;
+      LInst['multi_graph'] := LEvoMg;
+    end;
     LJobWrite['instrumental'] := LInst;
     if Trim(FAutoSaveStyleName) <> '' then
       LJobWrite['auto_save_style_name'] := Trim(FAutoSaveStyleName);
@@ -5413,12 +5422,122 @@ begin
   OpenLearnStylePopover(AAnchor, LOne, LLabel);
 end;
 
+function FormatEvolutionHint(const ASteps: Integer): String;
+var
+  S: Integer;
+begin
+  S := Max(0, Min(10, ASteps));
+  case S of
+    0: Result := '0 · Off (1-pass)';
+    1: Result := '1 · 3 slices (~20%)';
+    2: Result := '2 · 3→6 (~10%)';
+    3: Result := '3 · 3→6→12 (~5%)';
+    4: Result := '4 · up to 24 (~2.5%)';
+    5: Result := '5 · up to 48 (~1.25%)';
+  else
+    Result := IntToStr(S) + ' · ' + IntToStr(S) + '-round multi-scale';
+  end;
+end;
+
+procedure SyncEvolutionLabel(const AInputId, ALabelId: String);
+var
+  LIn: TJSHTMLInputElement;
+  LLbl: TJSElement;
+  LV: Integer;
+begin
+  LIn := TJSHTMLInputElement(document.getElementById(AInputId));
+  LLbl := document.getElementById(ALabelId);
+  if (LIn = nil) or (LLbl = nil) then Exit;
+  LV := Max(0, Min(10, StrToIntDef(LIn.value, 0)));
+  LLbl.textContent := FormatEvolutionHint(LV);
+end;
+
+procedure RenderEvolutionXRayCard(const AXRay: TJSObject);
+var
+  LCard, LRibbons, LSum, LBadge: TJSElement;
+  LEvo, LRndObj: TJSObject;
+  LRounds, LSlices, LPair: TJSArray;
+  I, J, LSteps, LTotCells, LMut, LSolved, LPres, LG2, LG3, LG4, LMs: Integer;
+  LS, LE, LCnt, LChg: Integer;
+  LPctL, LPctW: Double;
+  LH, LCls: String;
+begin
+  LCard := document.getElementById('xray-evolution-card');
+  if LCard = nil then Exit;
+  if (AXRay = nil) or (not isObject(AXRay['evolution'])) or
+     (not JBool(TJSObject(AXRay['evolution']), 'enabled', False)) then
+  begin
+    LCard.setAttribute('hidden', 'hidden');
+    Exit;
+  end;
+  LEvo := TJSObject(AXRay['evolution']);
+  LCard.removeAttribute('hidden');
+  LSteps := Trunc(JNum(LEvo, 'steps_completed', JNum(LEvo, 'steps_requested', 0)));
+  LTotCells := Max(1, Trunc(JNum(LEvo, 'total_cells', 128)));
+  LMut := Trunc(JNum(LEvo, 'total_cells_mutated', 0));
+  LSolved := Trunc(JNum(LEvo, 'total_holes_solved', 0));
+  LPres := Trunc(JNum(LEvo, 'total_holes_preserved', 0));
+  LG2 := Trunc(JNum(LEvo, 'graph2_bars_mutated', 0));
+  LG3 := Trunc(JNum(LEvo, 'graph3_phrases_mutated', 0));
+  LG4 := Trunc(JNum(LEvo, 'graph4_bars_mutated', 0));
+  LMs := Trunc(JNum(LEvo, 'elapsed_ms', 0));
+
+  LBadge := document.getElementById('xray-evo-badge');
+  if LBadge <> nil then
+    LBadge.textContent := IntToStr(LSteps) + ' Evo ' + IfThen(LSteps = 1, 'round', 'rounds') +
+      ' · ' + IntToStr(LMs) + ' ms';
+
+  LSum := document.getElementById('xray-evo-summary');
+  if LSum <> nil then
+    LSum.textContent := IntToStr(LSolved) + ' WFC holes solved' +
+      IfThen(LPres > 0, ' (' + IntToStr(LPres) + ' preserved)', '') +
+      ' · ' + IntToStr(LMut) + ' cell mutations · Graph 2: ' + IntToStr(LG2) +
+      ' bars · Graph 3: ' + IntToStr(LG3) + ' phrases · Graph 4: ' + IntToStr(LG4) + ' bars';
+
+  LRibbons := document.getElementById('xray-evo-ribbons');
+  if LRibbons = nil then Exit;
+  LH := '';
+  if isArray(LEvo['rounds']) then
+  begin
+    LRounds := TJSArray(LEvo['rounds']);
+    for I := 0 to LRounds.length - 1 do
+    begin
+      LRndObj := TJSObject(LRounds[I]);
+      LCnt := Trunc(JNum(LRndObj, 'slice_count', 0));
+      LChg := Trunc(JNum(LRndObj, 'changed_cells', 0));
+      if ((I + 1) and 1) = 1 then LCls := 'is-odd' else LCls := 'is-even';
+      LH := LH + '<div class="xray-evo-row"><span class="xray-evo-lbl">R' + IntToStr(I + 1) +
+        '</span><div class="xray-evo-track">';
+      if isArray(LRndObj['slices']) then
+      begin
+        LSlices := TJSArray(LRndObj['slices']);
+        for J := 0 to LSlices.length - 1 do
+        begin
+          if not isArray(LSlices[J]) then Continue;
+          LPair := TJSArray(LSlices[J]);
+          if LPair.length < 2 then Continue;
+          LS := Trunc(Double(LPair[0]));
+          LE := Trunc(Double(LPair[1]));
+          LPctL := (Double(LS) / Double(LTotCells)) * 100.0;
+          LPctW := (Double(LE - LS + 1) / Double(LTotCells)) * 100.0;
+          LH := LH + '<span class="xray-evo-band ' + LCls + '" style="left:' +
+            Format('%.2f', [LPctL]) + '%;width:' + Format('%.2f', [LPctW]) +
+            '%" title="Round ' + IntToStr(I + 1) + ': cells ' + IntToStr(LS) + '-' + IntToStr(LE) + '"></span>';
+        end;
+      end;
+      LH := LH + '</div><span class="xray-evo-stats">' + IntToStr(LCnt) + '× · Δ' +
+        IntToStr(LChg) + ' cells</span></div>';
+    end;
+  end;
+  LRibbons.innerHTML := LH;
+end;
+
 procedure TStudioLearnWorkbench.SyncQuickLearnChip;
 var
   LChip: TJSElement;
-  LSeed, LPal: String;
+  LSeed, LPal, LEvoTxt: String;
   LPalSel: TJSHTMLSelectElement;
-  LP: Integer;
+  LP, LEvoSteps: Integer;
 begin
   { Quick Learn reuses the Styles › Bulk Learn output settings: show them right
     beside the button so nothing is applied silently. }
@@ -5441,8 +5560,12 @@ begin
     LP := Pos(' /', LPal);
     if LP > 1 then LPal := Copy(LPal, 1, LP - 1);
   end;
+  LEvoSteps := 0;
+  if InputEl('bulk-evolution') <> nil then
+    LEvoSteps := Max(0, Min(10, StrToIntDef(InputEl('bulk-evolution').value, 0)));
+  if LEvoSteps > 0 then LEvoTxt := ' · Evo ' + IntToStr(LEvoSteps) else LEvoTxt := '';
   LChip.textContent := FormatClock(ReadDurationSeconds('learn-duration', 'learn-duration-custom', 32)) +
-    ' · seed ' + LSeed + ' · ' + LPal;
+    ' · seed ' + LSeed + LEvoTxt + ' · ' + LPal;
 end;
 
 procedure TStudioLearnWorkbench.LearnSavedClipNow(const AClip: TJSObject;
@@ -5482,10 +5605,10 @@ end;
 procedure TStudioLearnWorkbench.StartStyleGenerate(const AStyleId: String;
   const ABlendObj: TJSObject);
 var
-  LProjWrite, LSavedProj, LJobWrite, LRespObj, LSt: TJSObject;
+  LProjWrite, LSavedProj, LJobWrite, LRespObj, LSt, LEvoMg: TJSObject;
   LResp: TJSResponse;
   LProjId, LJobId: String;
-  LDurMs, LSeed, I: Integer;
+  LDurMs, LSeed, I, LEvoSteps: Integer;
   LFormLocked: Boolean;
 begin
   if (not FOnline) or (AStyleId = '') then
@@ -5554,6 +5677,15 @@ begin
       LJobWrite['style_blend'] := ABlendObj;
     LJobWrite['duration_ms'] := LDurMs;
     LJobWrite['seeds'] := SingleIntArray(LSeed);
+    LEvoSteps := 0;
+    if InputEl('style-gen-evolution') <> nil then
+      LEvoSteps := Max(0, Min(10, StrToIntDef(InputEl('style-gen-evolution').value, 0)));
+    if LEvoSteps > 0 then
+    begin
+      LEvoMg := TJSObject.new;
+      LEvoMg['evolution_steps'] := LEvoSteps;
+      LJobWrite['multi_graph'] := LEvoMg;
+    end;
 
     LResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LJobWrite)));
     if not LResp.ok then
@@ -6449,6 +6581,9 @@ begin
     end;
     LMg['acoustic_overrides'] := LAcOv;
   end;
+  if (InputEl('mg-evolution') <> nil) and
+     (StrToIntDef(InputEl('mg-evolution').value, 0) > 0) then
+    LMg['evolution_steps'] := Max(0, Min(10, StrToIntDef(InputEl('mg-evolution').value, 0)));
 
   LSeeds := TJSArray.new;
   LSeeds.push(LSeed);
@@ -7154,7 +7289,17 @@ begin
     ResetMultiGraphPins(True);
     if (InputEl('mg-seed') <> nil) and (JNum(FActiveXRay, 'seed', 0) > 0) then
       InputEl('mg-seed').value := IntToStr(Trunc(JNum(FActiveXRay, 'seed', 2026)) + 1);
+    if InputEl('mg-evolution') <> nil then
+    begin
+      if isObject(FActiveXRay['evolution']) then
+        InputEl('mg-evolution').value := IntToStr(Max(0, Min(10,
+          Trunc(JNum(TJSObject(FActiveXRay['evolution']), 'steps_requested', 0)))))
+      else
+        InputEl('mg-evolution').value := '0';
+      SyncEvolutionLabel('mg-evolution', 'mg-evolution-label');
+    end;
   end;
+  RenderEvolutionXRayCard(FActiveXRay);
 
   LHasAnyMg := False;
 
@@ -11379,6 +11524,22 @@ begin
   Listen(El('learn-duration'), 'change', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
   Listen(El('learn-duration-custom'), 'input', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
   Listen(El('bulk-seed'), 'input', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
+  Listen(El('bulk-evolution'), 'input', procedure(AE: TJSEvent)
+  begin
+    SyncEvolutionLabel('bulk-evolution', 'bulk-evolution-label');
+    SyncQuickLearnChip;
+  end);
+  Listen(El('style-gen-evolution'), 'input', procedure(AE: TJSEvent)
+  begin
+    SyncEvolutionLabel('style-gen-evolution', 'style-gen-evolution-label');
+  end);
+  Listen(El('mg-evolution'), 'input', procedure(AE: TJSEvent)
+  begin
+    SyncEvolutionLabel('mg-evolution', 'mg-evolution-label');
+  end);
+  SyncEvolutionLabel('bulk-evolution', 'bulk-evolution-label');
+  SyncEvolutionLabel('style-gen-evolution', 'style-gen-evolution-label');
+  SyncEvolutionLabel('mg-evolution', 'mg-evolution-label');
   Listen(El('learn-sound-palette'), 'change', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
   SyncQuickLearnChip;
 

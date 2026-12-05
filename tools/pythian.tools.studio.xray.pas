@@ -1682,6 +1682,20 @@ begin
       (LStreamObj.Find('phrase_graph').JSONType = jtObject) then
       Result.Add('phrase_graph', LStreamObj.Objects['phrase_graph'].Clone);
 
+    if (LResults <> nil) and (LResults.Find('rhythm_lattice') <> nil) and
+      (LResults.Find('rhythm_lattice').JSONType = jtObject) then
+      Result.Add('rhythm_lattice', LResults.Objects['rhythm_lattice'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('rhythm_lattice') <> nil) and
+      (LStreamObj.Find('rhythm_lattice').JSONType = jtObject) then
+      Result.Add('rhythm_lattice', LStreamObj.Objects['rhythm_lattice'].Clone);
+
+    if (LResults <> nil) and (LResults.Find('evolution') <> nil) and
+      (LResults.Find('evolution').JSONType = jtObject) then
+      Result.Add('evolution', LResults.Objects['evolution'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('evolution') <> nil) and
+      (LStreamObj.Find('evolution').JSONType = jtObject) then
+      Result.Add('evolution', LStreamObj.Objects['evolution'].Clone);
+
     if (LResults <> nil) and (LResults.Find('instrument_selection') <> nil) and
       (LResults.Find('instrument_selection').JSONType = jtObject) then
       Result.Add('instrument_selection', LResults.Objects['instrument_selection'].Clone)

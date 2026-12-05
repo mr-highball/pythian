@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=25">
+  <link rel="stylesheet" href="studio.css?v=26">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -794,6 +794,18 @@ SOFTWARE.
             </details>
           </div>
 
+          <!-- Multi-Scale WFC Evolution Slice Map (hidden when Evolution = 0) -->
+          <div id="xray-evolution-card" class="card slicer-card" hidden>
+            <div class="card-head">
+              <div>
+                <h2>Multi-Scale WFC Evolution Map</h2>
+                <p id="xray-evo-summary" class="muted">Alternating-phase bidirectional WFC inpainting rounds run before final WAV rendering.</p>
+              </div>
+              <span id="xray-evo-badge" class="badge">0 rounds</span>
+            </div>
+            <div id="xray-evo-ribbons" class="xray-evo-ribbons"></div>
+          </div>
+
           <!-- Linked Multi-Graph WFC Production, Texture, Tempo Feel, FX, Groove & Voicing (Graph 2 + Graph 4) -->
           <div id="xray-prod-card" class="card slicer-card" hidden>
             <div class="card-head">
@@ -857,6 +869,10 @@ SOFTWARE.
 
             <div class="xray-mg-controls">
               <label class="field"><span>Multi-Graph Seed</span><input id="mg-seed" type="number" min="1" max="9999999" value="2027"></label>
+              <label class="field evo-slider-field">
+                <span class="evo-slider-head"><span>WFC Evolution</span><strong id="mg-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong></span>
+                <input id="mg-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="Multi-graph WFC evolution steps">
+              </label>
               <div class="slicer-action-bar">
                 <button id="btn-mg-clear-pins" type="button" class="btn">Clear Pins &amp; Donors</button>
                 <button id="btn-mg-resolve" type="button" class="btn btn-primary">
@@ -1233,6 +1249,10 @@ SOFTWARE.
                   <span>WFC Seed</span>
                   <input id="bulk-seed" type="number" min="1" max="9999999" value="2026">
                 </label>
+                <label class="field field-wide evo-slider-field">
+                  <span class="evo-slider-head"><span>WFC Evolution (Multi-Scale Hole Inpainting)</span><strong id="bulk-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong></span>
+                  <input id="bulk-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="WFC Evolution steps (0 to 10)">
+                </label>
                 <label class="field field-wide">
                   <span>Instrument Palette (Auto measures from audio via Pure-DSP)</span>
                   <select id="learn-sound-palette">
@@ -1300,6 +1320,10 @@ SOFTWARE.
               <label id="style-gen-duration-custom-wrap" class="field" hidden>
                 <span>Custom Length</span>
                 <input id="style-gen-duration-custom" type="text" maxlength="16" placeholder="e.g. 15:00 or 2:00:00" value="10:00">
+              </label>
+              <label class="field evo-slider-field">
+                <span class="evo-slider-head"><span>WFC Evolution</span><strong id="style-gen-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong></span>
+                <input id="style-gen-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="Saved style WFC Evolution steps">
               </label>
             </div>
             <div id="styles-list" class="item-list">
@@ -2051,7 +2075,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=25"></script>
+  <script src="studio.js?v=26"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

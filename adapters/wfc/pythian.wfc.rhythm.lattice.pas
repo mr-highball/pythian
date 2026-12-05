@@ -99,6 +99,16 @@ type
     DrumScale: Double;
     Graph1DrumVotes: array[0..2, 0..7] of Boolean;
     Graph1BassVotes: array[0..7] of Boolean;
+    { Optional sub-bar column pins for Multi-Scale WFC Evolution:
+      when HasPinnedSteps is True, any step SX with PinnedSteps[SX]=True locks
+      all 4 vertical lanes (Bass, Kick, Snare/Tom, Hat) to Pinned*[SX], letting
+      vendor/wfc 2D propagation fill only the carved/unpinned columns cleanly. }
+    HasPinnedSteps: Boolean;
+    PinnedSteps: array[0..7] of Boolean;
+    PinnedBass: array[0..7] of TRhythmBassToken;
+    PinnedKick: array[0..7] of TRhythmKickToken;
+    PinnedSnare: array[0..7] of TRhythmSnareToken;
+    PinnedHat: array[0..7] of TRhythmHatToken;
   end;
 
   TRhythmBarSolution = record
@@ -123,6 +133,8 @@ type
   end;
 
 function DefaultRhythmBarRequest: TRhythmBarRequest;
+procedure PopulateRhythmBarPins(var AReq: TRhythmBarRequest;
+  const ASol: TRhythmBarSolution; const APinSteps: array of Boolean);
 function RhythmBassTokenName(const AToken: TRhythmBassToken): String;
 function RhythmKickTokenName(const AToken: TRhythmKickToken): String;
 function RhythmSnareTokenName(const AToken: TRhythmSnareToken): String;
@@ -212,6 +224,30 @@ begin
   Result.AllowHat := True;
   Result.AllowCrash := True;
   Result.AllowToms := True;
+end;
+
+procedure PopulateRhythmBarPins(var AReq: TRhythmBarRequest;
+  const ASol: TRhythmBarSolution; const APinSteps: array of Boolean);
+var
+  S: Integer;
+  LAny: Boolean;
+begin
+  LAny := False;
+  for S := 0 to 7 do
+  begin
+    if (S <= High(APinSteps)) and APinSteps[S] then
+    begin
+      AReq.PinnedSteps[S] := True;
+      LAny := True;
+    end
+    else
+      AReq.PinnedSteps[S] := False;
+    AReq.PinnedBass[S] := ASol.Bass[S];
+    AReq.PinnedKick[S] := ASol.Kick[S];
+    AReq.PinnedSnare[S] := ASol.Snare[S];
+    AReq.PinnedHat[S] := ASol.Hat[S];
+  end;
+  AReq.HasPinnedSteps := LAny;
 end;
 
 function RhythmBassTokenName(const AToken: TRhythmBassToken): String;
@@ -995,6 +1031,15 @@ var
 
       for SX := 0 to 7 do
       begin
+        if AReq.HasPinnedSteps and AReq.PinnedSteps[SX] then
+        begin
+          G.SetAllowedValues(SX, 0, 0, MakeGV([CBassTokens[AReq.PinnedBass[SX]]]));
+          G.SetAllowedValues(SX, 1, 0, MakeGV([CKickTokens[AReq.PinnedKick[SX]]]));
+          G.SetAllowedValues(SX, 2, 0, MakeGV([CSnareTokens[AReq.PinnedSnare[SX]]]));
+          G.SetAllowedValues(SX, 3, 0, MakeGV([CHatTokens[AReq.PinnedHat[SX]]]));
+          Continue;
+        end;
+
         // --- Y=0: Bass Rhythm ---
         if not AReq.AllowBass then
           G.SetAllowedValues(SX, 0, 0, MakeGV(['b_rest']))
@@ -1162,6 +1207,12 @@ var
       // Open hi-hat ceiling ALWAYS <= 1 per bar (eliminates cymbal-clapping monkey wash!)
       G.RequireValueQuota(MakeGraphValueQuotaConstraint('max_open_hat', MakeGV(['h_open']), 0, 1));
 
+      if AReq.HasPinnedSteps then
+      begin
+        LUseStrictQuotas := False;
+        LUseLooseQuotas := (AAttemptIdx = 0);
+      end;
+
       if LUseStrictQuotas or LUseLooseQuotas then
       begin
         // Kick hit quota
@@ -1232,6 +1283,14 @@ var
   begin
     for SX := 0 to 7 do
     begin
+      if AReq.HasPinnedSteps and AReq.PinnedSteps[SX] then
+      begin
+        Result.Bass[SX] := AReq.PinnedBass[SX];
+        Result.Kick[SX] := AReq.PinnedKick[SX];
+        Result.Snare[SX] := AReq.PinnedSnare[SX];
+        Result.Hat[SX] := AReq.PinnedHat[SX];
+        Continue;
+      end;
       if AReq.AllowBass and ((SX = 0) or (LBassScore[SX] >= 0.55)) then
         Result.Bass[SX] := rbtRoot
       else if AReq.AllowBass and (SX > 0) then

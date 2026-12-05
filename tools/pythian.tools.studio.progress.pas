@@ -109,6 +109,11 @@ begin
     LPhase := 2;
     LUnits := 'cells';
   end
+  else if AStage = 'instrumental_evolve' then
+  begin
+    LPhase := 2;
+    LUnits := 'rounds';
+  end
   else if AStage = 'instrumental_render' then
   begin
     LPhase := 3;
@@ -129,6 +134,12 @@ begin
     Units := '';
   end;
   if LUnits = '' then Exit;
+  if (Units <> '') and (Units <> LUnits) then
+  begin
+    Done := 0;
+    Total := 0;
+    Units := '';
+  end;
   if (ADone < 0) or (ATotal <= 0) or (ADone > ATotal) or
     ((Total > 0) and ((ATotal <> Total) or (ADone < Done))) then
     raise EAudio.Create('Invalid cumulative Generate progress');

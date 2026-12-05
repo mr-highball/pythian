@@ -48,6 +48,11 @@ type
     StartFrame: Int64;
     EndFrame: Int64;
     Parts: TInstrumentalPartSelection;
+    { Optional per-cell editable mask matching Length(ABefore.Cells). When empty,
+      every cell overlapping [StartFrame..EndFrame) is editable (default). When
+      populated, only cells with CellMask[C]=True are solved while False cells
+      inside the chunk act as pinned bidirectional WFC anchors. }
+    CellMask: TInstrumentalPartSelection;
     Harmony: Boolean;
     Rhythm: Boolean;
     Controls: TMusicalPartControls;
@@ -519,13 +524,18 @@ begin
       (AEdit.Controls[LRole].Expression.GatePercent = 100),
       'Passage graph edits keep performed expression; use the performance controls separately');
   end;
+  Need((Length(AEdit.CellMask) = 0) or (Length(AEdit.CellMask) = Length(ABefore.Cells)),
+    'Passage cell mask length must be empty or match chunk cell count');
   SetLength(LEditableCells, Length(ABefore.Cells));
   LPosition := ABefore.StartFrame;
   LAny := False;
   for LCell := 0 to High(ABefore.Cells) do
   begin
-    LEditableCells[LCell] := (LPosition < AEdit.EndFrame) and
-      (LPosition + ABefore.Cells[LCell].FrameCount > AEdit.StartFrame);
+    if Length(AEdit.CellMask) = Length(ABefore.Cells) then
+      LEditableCells[LCell] := AEdit.CellMask[LCell]
+    else
+      LEditableCells[LCell] := (LPosition < AEdit.EndFrame) and
+        (LPosition + ABefore.Cells[LCell].FrameCount > AEdit.StartFrame);
     if LEditableCells[LCell] then
     begin
       if not LAny then

@@ -31,6 +31,7 @@ interface
 uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.rhythm.lattice,
+  pythian.wfc.evolution,
   pythian.music.decisions, pythian.music.form,
   pythian.music.controls, pythian.music.articulation,
   pythian.percussion, pythian.music.stream, pythian.wfc.instrumental,
@@ -104,6 +105,12 @@ type
     LearnedMotifs: TLearnedMotifBank;
     ProductionPins: TProductionBarPins;
     PhrasePins: TPhrasePins;
+    { Multi-scale alternating-phase WFC evolution rounds (0 = off / default
+      1-pass streaming, 1..10 = erase opposing slices & bidirectionally re-solve
+      Graphs 1-4 before single final WAV synthesis). }
+    EvolutionSteps: Integer;
+    Tonic: Integer;
+    TonicBias: Integer;
   end;
   TInstrumentalPendingSegment = record
     Frames: TWfcMusicEnsembleFrames;
@@ -233,8 +240,16 @@ type
     FAllowVariableTempo: Boolean;
     FSimulatingTempo: Boolean;
     FBarStartFrames: TInt64Array;
+    FEditBaseConfig: TWfcMusicVoicesGraphConfig;
+    FEditContext: TWfcSequenceModel;
+    FEvolutionActive: Boolean;
+    FEvolutionChunks: TMusicDecisionChunks;
+    FEvolutionChunkCursor: Integer;
+    FEvolutionRhythmBars: TRhythmBarSolutions;
+    FEvolutionReport: TWfcEvolutionReport;
     FBusy: Boolean;
     FFailed: Boolean;
+    procedure RunInitialEvolutionIfNeeded(const AProgress: TWorkProgressCallback);
     function SectionDensityOffsetAt(const ACell: Int64): Integer;
     function SectionEnergyOffsetAt(const ACell: Int64): Integer;
     function TempoMicrosecondsAtCell(const AAbsCell: Int64): Integer;
@@ -314,6 +329,7 @@ type
     function CopyLastDecisions: TMusicDecisionChunk;
     function CopyProductionPlan: TProductionPlan;
     function CopyPhrasePlan: TPhrasePlan;
+    function CopyEvolutionReport: TWfcEvolutionReport;
     { Returns the exact cumulative sample frame of each bar's downbeat under
       the actual variable-tempo clock for the active plan/chapter. }
     function CopyBarStartFrames: TInt64Array;
@@ -686,6 +702,8 @@ begin
     FPlanningPrevious[LIndex] := Default(TChordVoice);
     FGatePercents[LIndex] := 100;
   end;
+  FEditBaseConfig := CopyWfcMusicVoicesGraphConfig(AConfig);
+  FEditContext := AContext;
   FConfig := CopyWfcMusicVoicesGraphConfig(AConfig);
   if AContext <> nil then
   begin
@@ -698,6 +716,9 @@ begin
       else
         FConfig := ComposeChordRhythmGraph(FConfig, AContext, FOwnedHarmony,
           FOwnedAnchor, AProgress);
+      FEditBaseConfig.HarmonyModel := FOwnedHarmony;
+      FEditBaseConfig.HarmonyMode := FConfig.HarmonyMode;
+      FEditContext := FOwnedAnchor;
       BuildAnchorMeta;
     end
     else
@@ -861,6 +882,8 @@ begin
   FProdChapterLen := 64;
   FProdChapterIndex := 0;
   FProdTotalBars := Max(Int64(1), (FTotalCells + 7) div 8);
+  if (FOptions.EvolutionSteps > 0) and (FProdTotalBars > FProdChapterLen) and (FProdTotalBars <= 128) then
+    FProdChapterLen := Integer(FProdTotalBars);
   FAllowVariableTempo := (FForm = nil) and (Length(FPolicies) = 0) and (not HasAnyVoiceMask(AMasks));
   if FOptions.EnableProductionGraph then
   begin
@@ -1267,6 +1290,11 @@ begin
   LOptions.VoiceLimit := AOptions.VoiceLimit;
   LOptions.WorkLimit := AOptions.WorkLimit;
   FMusic := TInstrumentMusicStream.Create(LBindings, AGraph, LOptions);
+  FEvolutionActive := False;
+  FEvolutionChunkCursor := 0;
+  FEvolutionReport := Default(TWfcEvolutionReport);
+  if FOptions.EvolutionSteps > 0 then
+    RunInitialEvolutionIfNeeded(AProgress);
 end;
 
 destructor TInstrumentalMusicStream.Destroy;
@@ -2959,6 +2987,179 @@ begin
   FMaximumQueuedCells := Max(FMaximumQueuedCells, FQueuedCells);
 end;
 
+procedure TInstrumentalMusicStream.RunInitialEvolutionIfNeeded(const AProgress: TWorkProgressCallback);
+var
+  LTargetCells: Int64;
+  LChunks: TMusicDecisionChunks;
+  LNext: TInstrumentalPendingSegment;
+  LQueueChunks: TMusicDecisionChunks;
+  LResolved: TMusicDecisionChunk;
+  LRhythmBars: TRhythmBarSolutions;
+  LTemplate, LBarReq: TRhythmBarRequest;
+  LEvoReq: TWfcEvolutionRequest;
+  LBarCount, B, S, D, I, LDrumBase, LCellIdx, LChunkIdx, LLocalIdx: Integer;
+  LAllowDrums, LIsRockTrack, LAllowCrash, LHasLearnedGroove, LCorpusIsHalfTime, LCanUseToms: Boolean;
+  LDrumScale: Double;
+  LParts: TChordFrame;
+  function FindCellParts(const AGlobalCell: Integer; out AOutParts: TChordFrame): Boolean;
+  var
+    CI, LOff: Integer;
+  begin
+    Result := False;
+    AOutParts := nil;
+    LOff := 0;
+    for CI := 0 to High(LChunks) do
+    begin
+      if (AGlobalCell >= LOff) and (AGlobalCell < LOff + Length(LChunks[CI].Cells)) then
+      begin
+        AOutParts := LChunks[CI].Cells[AGlobalCell - LOff].Parts;
+        Exit(True);
+      end;
+      Inc(LOff, Length(LChunks[CI].Cells));
+    end;
+  end;
+begin
+  if (FOptions.EvolutionSteps <= 0) or (FTotalCells < 4) then Exit;
+
+  { Phase A: Pre-solve initial full symbolic score (Graph 1 chunks + Graph 4 rhythm bars)
+    for the active track/chapter BEFORE synthesizing any audio samples. }
+  LTargetCells := Min(FTotalCells, Int64(FProdChapterLen) * 8);
+  LChunks := nil;
+  while FPlannedCells < LTargetCells do
+  begin
+    if FHasArticulation then
+    begin
+      if Length(FQueue) = 0 then QueueSegment(AProgress);
+      while True do
+      begin
+        SetLength(LQueueChunks, Length(FQueue));
+        for I := 0 to High(FQueue) do LQueueChunks[I] := FQueue[I].Decisions;
+        if TryArticulateMusicDecisions(LQueueChunks, FGatePercents, FOneShotFrames,
+          FPlannedCells = FTotalCells, LResolved, AProgress) then Break;
+        QueueSegment(AProgress);
+      end;
+      LNext := FQueue[0];
+      LNext.Decisions := LResolved;
+      Dec(FQueuedCells, Length(LResolved.Cells));
+      for I := 1 to High(FQueue) do FQueue[I - 1] := FQueue[I];
+      SetLength(FQueue, Length(FQueue) - 1);
+    end
+    else
+      LNext := PlanNextSegment(AProgress);
+
+    LChunkIdx := Length(LChunks);
+    SetLength(LChunks, LChunkIdx + 1);
+    LChunks[LChunkIdx] := LNext.Decisions;
+    if FPlannedCells >= FTotalCells then Break;
+  end;
+  if Length(LChunks) = 0 then Exit;
+
+  { Build Graph 4 template & initial 2D 8x4 rhythm lattice solutions per bar }
+  LAllowDrums := (not FOptions.AcousticProfile.Valid) or (FOptions.AcousticProfile.DrumPresence01 >= 0.20);
+  LIsRockTrack := FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.TimbreFamily = atfRockGuitar);
+  LHasLearnedGroove := FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove;
+  LCorpusIsHalfTime := LHasLearnedGroove and
+    ((FOptions.LearnedProduction.FeelWeights[SL_FEEL_HALFTIME] >= 0.20) or
+     (FOptions.LearnedProduction.DrumStepProb[1, 4] >= FOptions.LearnedProduction.DrumStepProb[1, 2]));
+  LAllowCrash := LIsRockTrack or (not FOptions.AcousticProfile.Valid) or
+    (FOptions.AcousticProfile.CymbalWash01 >= 0.14);
+  if FOptions.AcousticProfile.Valid then
+    LDrumScale := 0.72 + 0.30 * Max(0.0, Min(1.0,
+      0.45 * FOptions.AcousticProfile.Punch01 +
+      0.35 * FOptions.AcousticProfile.Grit01 +
+      0.20 * FOptions.AcousticProfile.DrumPresence01))
+  else
+    LDrumScale := 1.0;
+  LCanUseToms := (Length(FDefinitions) > 1) and (FDefinitions[1].Settings.Kind = pkSnare);
+  LDrumBase := Length(FRoleNames);
+
+  LTemplate := DefaultRhythmBarRequest;
+  LTemplate.Seed := Cardinal(FOptions.Seed);
+  LTemplate.Profile := FOptions.AcousticProfile;
+  LTemplate.Learned := FOptions.LearnedProduction;
+  LTemplate.HasLearnedGroove := LHasLearnedGroove;
+  LTemplate.CorpusIsHalfTime := LCorpusIsHalfTime;
+  LTemplate.AllowBass := Length(FRoleNames) >= 1;
+  LTemplate.AllowKick := LAllowDrums and FHasLearnedKick;
+  LTemplate.AllowSnare := LAllowDrums and (FHasLearnedSnare or FHasLearnedKick);
+  LTemplate.AllowHat := LAllowDrums and (FHasLearnedHat or LIsRockTrack);
+  LTemplate.AllowCrash := LAllowCrash;
+  LTemplate.AllowToms := LCanUseToms;
+  LTemplate.IsRockTrack := LIsRockTrack;
+  LTemplate.DrumScale := LDrumScale;
+
+  LRhythmBars := nil;
+  LBarCount := Length(FProductionPlan.Bars);
+  if FProductionPlan.Enabled and FProductionPlan.Solved and (LBarCount > 0) and
+     LAllowDrums and (FHasLearnedKick or FHasLearnedSnare or FHasLearnedHat) then
+  begin
+    SetLength(LRhythmBars, LBarCount);
+    for B := 0 to LBarCount - 1 do
+    begin
+      LBarReq := LTemplate;
+      LBarReq.GlobalBarIndex := FProdWindowStartBar + B;
+      LBarReq.BarIndex := B;
+      LBarReq.BarPlan := FProductionPlan.Bars[B];
+      LBarReq.PrevBarWasFillBig := (B > 0) and (FProductionPlan.Bars[B - 1].DrumPhrase = dprFillBig);
+      LBarReq.SectionEntry := (B = 0) or
+        (FProductionPlan.Bars[B].Arc <> FProductionPlan.Bars[B - 1].Arc) or
+        (FProductionPlan.Bars[B].Feel <> FProductionPlan.Bars[B - 1].Feel) or
+        LBarReq.PrevBarWasFillBig;
+      for S := 0 to 7 do
+      begin
+        LCellIdx := B * 8 + S;
+        if FindCellParts(LCellIdx, LParts) then
+        begin
+          if (Length(LParts) >= 1) and (LParts[0].Action = caAttack) then
+            LBarReq.Graph1BassVotes[S] := True;
+          for D := 0 to Min(2, High(FDrums)) do
+            if (LDrumBase + D <= High(LParts)) and (LParts[LDrumBase + D].Action = caAttack) then
+              LBarReq.Graph1DrumVotes[D, S] := True;
+        end;
+      end;
+      LRhythmBars[B] := SolveWfcRhythmBar(LBarReq);
+    end;
+  end;
+
+  { Phase B: Multi-Scale Alternating-Phase Bidirectional WFC Evolution (1..Steps) }
+  LEvoReq := DefaultWfcEvolutionRequest;
+  LEvoReq.Steps := Min(WfcEvolutionMaxSteps, FOptions.EvolutionSteps);
+  LEvoReq.BaseSeed := Cardinal(FOptions.Seed);
+  LEvoReq.Config := FEditBaseConfig;
+  LEvoReq.RoleNames := FRoleNames;
+  LEvoReq.Drums := FDefinitions;
+  LEvoReq.ContextModel := FEditContext;
+  SetLength(LEvoReq.Controls, Length(FRoleNames));
+  for LLocalIdx := 0 to High(LEvoReq.Controls) do
+    LEvoReq.Controls[LLocalIdx] := DefaultMusicalPartControl;
+  LEvoReq.Policies := FPolicies;
+  LEvoReq.Tonic := FOptions.Tonic;
+  LEvoReq.TonicBias := FOptions.TonicBias;
+  LEvoReq.TicksPerQuarter := FOptions.TicksPerQuarter;
+  LEvoReq.StepTicks := FOptions.StepTicks;
+  LEvoReq.MaxBacktracks := FOptions.MaxBacktracks;
+  LEvoReq.MaxPassBacktracks := FOptions.MaxPassBacktracks;
+  LEvoReq.EnableProductionGraph := FProductionPlan.Enabled and FProductionPlan.Solved;
+  LEvoReq.AcousticProfile := FOptions.AcousticProfile;
+  LEvoReq.LearnedProduction := FOptions.LearnedProduction;
+  LEvoReq.LearnedMotifs := FOptions.LearnedMotifs;
+  LEvoReq.OperatorProductionPins := FOptions.ProductionPins;
+  LEvoReq.OperatorPhrasePins := FOptions.PhrasePins;
+  LEvoReq.RhythmTemplate := LTemplate;
+  LEvoReq.ChapterStartBar := FProdWindowStartBar;
+
+  RunWfcMultiGraphEvolution(LEvoReq, LChunks, FProductionPlan, FPhrasePlan,
+    LRhythmBars, FEvolutionReport, AProgress);
+
+  if FProductionPlan.Enabled and FProductionPlan.Solved then
+    BuildMotifTemplates;
+
+  FEvolutionChunks := LChunks;
+  FEvolutionRhythmBars := LRhythmBars;
+  FEvolutionChunkCursor := 0;
+  FEvolutionActive := True;
+end;
+
 procedure TInstrumentalMusicStream.PlanSegment(const AProgress: TWorkProgressCallback);
 var
   LNext: TInstrumentalPendingSegment;
@@ -2966,6 +3167,21 @@ var
   LResolved, LSinkCopy: TMusicDecisionChunk;
   I: Integer;
 begin
+  if FEvolutionActive and (FEvolutionChunkCursor <= High(FEvolutionChunks)) then
+  begin
+    LNext.Decisions := FEvolutionChunks[FEvolutionChunkCursor];
+    Inc(FEvolutionChunkCursor);
+    SetLength(LNext.Frames, Length(LNext.Decisions.Cells));
+    if Assigned(FDecisionSink) then
+    begin
+      LSinkCopy := CopyMusicDecisionChunk(LNext.Decisions);
+      FDecisionSink(LSinkCopy);
+    end;
+    FFrames := LNext.Frames;
+    FDecisions := LNext.Decisions;
+    FCell := 0;
+    Exit;
+  end;
   if FHasArticulation then
   begin
     if Length(FQueue) = 0 then QueueSegment(AProgress);
@@ -3313,7 +3529,12 @@ begin
 
   { 2. Solve Graph 4 — genuine 2D Linked Rhythm-Section WFC Lattice (8x4):
        BassRhythm(Y=0) <-> Kick(Y=1) <-> Snare/Tom(Y=2) <-> Hat/Cymbal(Y=3) }
-  FLastRhythmBar := SolveWfcRhythmBar(LReq);
+  if FEvolutionActive and (FProdChapterIndex = 0) and
+     (ABarIdx >= 0) and (ABarIdx <= High(FEvolutionRhythmBars)) and
+     FEvolutionRhythmBars[ABarIdx].Solved then
+    FLastRhythmBar := FEvolutionRhythmBars[ABarIdx]
+  else
+    FLastRhythmBar := SolveWfcRhythmBar(LReq);
   if FLastRhythmBar.Solved then Inc(FRhythmLatticeBarsSolved);
   Inc(FRhythmLatticeLimbCollisions, FLastRhythmBar.LimbCollisions);
   Inc(FRhythmLatticeBassLockedHits, FLastRhythmBar.BassKickLockedCount);
@@ -5337,6 +5558,11 @@ end;
 function TInstrumentalMusicStream.CopyPhrasePlan: TPhrasePlan;
 begin
   Result := pythian.wfc.phrase.CopyPhrasePlan(FPhrasePlan);
+end;
+
+function TInstrumentalMusicStream.CopyEvolutionReport: TWfcEvolutionReport;
+begin
+  Result := CopyWfcEvolutionReport(FEvolutionReport);
 end;
 
 function TInstrumentalMusicStream.CopyBarStartFrames: TInt64Array;

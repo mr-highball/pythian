@@ -169,9 +169,11 @@ begin
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|') > 0,
+    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
   end;
+  if AObj.Find('evolution_steps') <> nil then
+    Number(AObj, 'evolution_steps', 0, 10);
   if AObj.Find('production_pins') <> nil then
   begin
     Need(AObj.Find('production_pins').JSONType = jtArray, 'production_pins must be an array');
@@ -190,6 +192,14 @@ begin
         Need(LRow.Find('feel').JSONType = jtString, 'production pin feel must be text');
       if LRow.Find('fx') <> nil then
         Need(LRow.Find('fx').JSONType = jtString, 'production pin fx must be text');
+      if LRow.Find('drum_phrase') <> nil then
+        Need(LRow.Find('drum_phrase').JSONType = jtString, 'production pin drum_phrase must be text');
+      if LRow.Find('groove_pattern') <> nil then
+        Need(LRow.Find('groove_pattern').JSONType = jtString, 'production pin groove_pattern must be text');
+      if LRow.Find('voicing_role') <> nil then
+        Need(LRow.Find('voicing_role').JSONType = jtString, 'production pin voicing_role must be text');
+      if LRow.Find('voicing') <> nil then
+        Need(LRow.Find('voicing').JSONType = jtString, 'production pin voicing must be text');
     end;
   end;
   if AObj.Find('phrase_pins') <> nil then

@@ -660,6 +660,8 @@ begin
       LMaterial.PhrasePins := LPhrasePins;
       LMaterial.StyleBlendReceipt := LStyleBlendReceipt;
     end;
+    if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
+      LMaterial.EvolutionSteps := Max(0, Min(10, ARequest.Objects['multi_graph'].Get('evolution_steps', 0)));
     SetLength(LMaterial.Models, Length(LDefinition.Providers));
     SetLength(LMaterial.Labels, Length(LDefinition.Providers));
     for I := 0 to High(LDefinition.Providers) do
@@ -1073,6 +1075,10 @@ begin
     LStreamMaterial.HasSound := LSoundRole >= 0;
     LStreamMaterial.Sound := LSound;
     LStreamMaterial.SoundPart := LSoundRole;
+    if (LConfig.Find('multi_graph') <> nil) and (LConfig.Find('multi_graph').JSONType = jtObject) then
+      LStreamMaterial.EvolutionSteps := Max(0, Min(10, LConfig.Objects['multi_graph'].Get('evolution_steps', 0)))
+    else if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
+      LStreamMaterial.EvolutionSteps := Max(0, Min(10, ARequest.Objects['multi_graph'].Get('evolution_steps', 0)));
     if LIsPlaylist then
     begin
       LDrums := LCorpus.CopyPercussion(StudioInstrumentalRate);

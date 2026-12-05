@@ -28,7 +28,7 @@ unit pythian.tools.studio.instrumental.stream;
 interface
 uses fpjson, pythian.progress, pythian.music.form, pythian.music.sound, pythian.instrument.recipe,
   pythian.acoustic.profile, pythian.wfc.style.learner,
-  pythian.wfc.production, pythian.wfc.phrase,
+  pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.evolution,
   pythian.wfc.layers, pythian.wfc.voices, pythian.wfc.instrumental.stream,
   wfc_sequence, wfc_music_voices_graph,
   pythian.wfc.instrumental, pythian.wfc.percussion,
@@ -67,6 +67,7 @@ type
     LearnedMotifs: TLearnedMotifBank;
     ProductionPins: TProductionBarPins;
     PhrasePins: TPhrasePins;
+    EvolutionSteps: Integer;
     InstrumentSelection: TJSONObject;
     StyleBlendReceipt: TJSONObject;
   end;
@@ -90,6 +91,53 @@ uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.con
   pythian.tools.studio.instrumental.settings, pythian.tools.studio.sounds,
   pythian.tools.studio.style.json,
   pythian.tools.studio.style.candidate;
+
+function EncodeWfcEvolutionReport(const ARep: TWfcEvolutionReport): TJSONObject;
+var
+  LRoundsArr, LSlicesArr, LPairArr: TJSONArray;
+  LRndObj: TJSONObject;
+  I, J: Integer;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('version', WfcEvolutionVersion);
+  Result.Add('enabled', ARep.Enabled);
+  Result.Add('steps_requested', ARep.StepsRequested);
+  Result.Add('steps_completed', ARep.StepsCompleted);
+  Result.Add('total_cells', ARep.TotalCells);
+  Result.Add('total_cells_mutated', ARep.TotalCellsMutated);
+  Result.Add('total_holes_solved', ARep.TotalHolesSolved);
+  Result.Add('total_holes_preserved', ARep.TotalHolesPreserved);
+  Result.Add('graph2_bars_mutated', ARep.Graph2BarsMutated);
+  Result.Add('graph3_phrases_mutated', ARep.Graph3PhrasesMutated);
+  Result.Add('graph4_bars_mutated', ARep.Graph4BarsMutated);
+  Result.Add('elapsed_ms', ARep.ElapsedMs);
+  LRoundsArr := TJSONArray.Create;
+  for I := 0 to High(ARep.Rounds) do
+  begin
+    LRndObj := TJSONObject.Create;
+    LRndObj.Add('round', ARep.Rounds[I].RoundIndex);
+    LRndObj.Add('slice_count', ARep.Rounds[I].SliceCount);
+    LRndObj.Add('target_width_cells', ARep.Rounds[I].TargetWidthCells);
+    LRndObj.Add('erased_cells', ARep.Rounds[I].ErasedCells);
+    LRndObj.Add('changed_cells', ARep.Rounds[I].ChangedCells);
+    LRndObj.Add('holes_solved', ARep.Rounds[I].HolesSolved);
+    LRndObj.Add('holes_preserved', ARep.Rounds[I].HolesPreserved);
+    LRndObj.Add('graph2_bars_changed', ARep.Rounds[I].Graph2BarsChanged);
+    LRndObj.Add('graph3_phrases_changed', ARep.Rounds[I].Graph3PhrasesChanged);
+    LRndObj.Add('graph4_bars_changed', ARep.Rounds[I].Graph4BarsChanged);
+    LSlicesArr := TJSONArray.Create;
+    for J := 0 to High(ARep.Rounds[I].Slices) do
+    begin
+      LPairArr := TJSONArray.Create;
+      LPairArr.Add(ARep.Rounds[I].Slices[J].StartCell);
+      LPairArr.Add(ARep.Rounds[I].Slices[J].EndCell);
+      LSlicesArr.Add(LPairArr);
+    end;
+    LRndObj.Add('slices', LSlicesArr);
+    LRoundsArr.Add(LRndObj);
+  end;
+  Result.Add('rounds', LRoundsArr);
+end;
 
 function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
   const ARequest, ASettings, ALearning: TJSONObject; const AMaterial: TStudioStreamMaterial;
@@ -134,6 +182,7 @@ var
   LCheckpoint: TJSONObject;
   LStagePath, LLastArc, LLastTex: String;
   LHotPlan: TProductionPlan;
+  LEvoRep: TWfcEvolutionReport;
 begin
   Result := nil;
   LStream := nil;
@@ -184,6 +233,11 @@ begin
     LOptions.LearnedMotifs := CopyLearnedMotifBank(AMaterial.LearnedMotifs);
     LOptions.ProductionPins := Copy(AMaterial.ProductionPins);
     LOptions.PhrasePins := Copy(AMaterial.PhrasePins);
+    LOptions.EvolutionSteps := AMaterial.EvolutionSteps;
+    LOptions.Tonic := ASettings.Get('tonic', 0);
+    LOptions.TonicBias := 0;
+    if (ASettings.Find('controls') <> nil) and (ASettings.Find('controls').JSONType = jtObject) then
+      LOptions.TonicBias := ASettings.Objects['controls'].Get('tonic_bias', 0);
     LExpression := nil;
     LPolicies := nil;
     LConfig := AMaterial.Config;
@@ -615,6 +669,9 @@ begin
         'passes', TJSONArray.Create(['rhythm_2d']),
         'transaction', 1,
         'maximum_width', 8, 'height', 4, 'depth', 1]));
+    LEvoRep := LStream.CopyEvolutionReport;
+    if LEvoRep.Enabled then
+      LMeta.Add('evolution', EncodeWfcEvolutionReport(LEvoRep));
     if AMaterial.SavedStyle <> nil then
       LMeta.Add('style_candidate', TJSONObject.Create(['status', 'ready',
         'sha256', AMaterial.SavedStyle.Strings['sha256'],
@@ -694,6 +751,7 @@ begin
       if LMeta.Find('production_graph') <> nil then Result.Add('production_graph', LMeta.Objects['production_graph'].Clone);
       if LMeta.Find('phrase_graph') <> nil then Result.Add('phrase_graph', LMeta.Objects['phrase_graph'].Clone);
       if LMeta.Find('rhythm_lattice') <> nil then Result.Add('rhythm_lattice', LMeta.Objects['rhythm_lattice'].Clone);
+      if LMeta.Find('evolution') <> nil then Result.Add('evolution', LMeta.Objects['evolution'].Clone);
       if ALearning <> nil then Result.Add('playlist_learning', ALearning.Clone);
       if AMaterial.SavedStyle <> nil then
       begin

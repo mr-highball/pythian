@@ -109,6 +109,10 @@ begin
     'instrumental_density_cells_ready':
       Result := '2 · Apply musical limits and preferences';
     'musical_expression': Result := '2 · Shape note strength and length';
+    'instrumental_edit_progress', 'instrumental_edit_prefix':
+      Result := '2 · Re-solve musical passage';
+    'instrumental_evolve':
+      Result := '2 · Evolve WFC slices (bidirectional inpainting)';
     'instrumental_render': Result := '3 · Synthesize mix and parts';
     'instrumental_publish': Result := '4 · Save audio parts';
     'instrumental_save': Result := '4 · Finish your track';
@@ -338,6 +342,9 @@ begin
   else if (LTotal > 0) and (LPhase = 3) then
     Add(LRoot, 'p', IntToStr(Trunc(100 * LDone / LTotal)) +
       '% of mix and instrument audio synthesized');
+  if (LPhase = 2) and (StudioText(LWorkflow, 'unit') = 'rounds') and (LTotal > 0) then
+    Add(LRoot, 'p', 'WFC Evolution round ' + IntToStr(Trunc(LDone)) + ' of ' +
+      IntToStr(Trunc(LTotal)) + ' (multi-scale hole inpainting)');
   if (LPhase = 4) and (StudioText(LWorkflow, 'unit') = 'save_steps') then
   begin
     if LDone < 7 then Add(LRoot, 'p', IntToStr(Trunc(LDone)) + ' of 7 audio outputs saved')
