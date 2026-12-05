@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=26">
+  <link rel="stylesheet" href="studio.css?v=27">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -1964,6 +1964,14 @@ SOFTWARE.
     </div>
 
     <div class="learn-pop-body">
+      <div class="learn-pop-evo-box">
+        <div class="learn-pop-weight-head">
+          <span>WFC Evolution (Multi-Scale Inpainting)</span>
+          <strong id="learn-pop-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong>
+        </div>
+        <input id="learn-pop-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="WFC Evolution steps (0 to 10)">
+      </div>
+
       <button id="btn-learn-pop-fresh" type="button" class="learn-pop-fresh-btn">
         <span class="learn-pop-fresh-top">
           <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
@@ -2075,7 +2083,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=26"></script>
+  <script src="studio.js?v=27"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

@@ -5338,6 +5338,8 @@ begin
   UpdateLearnPopControls;
 end;
 
+procedure SyncEvolutionLabel(const AInputId, ALabelId: String); forward;
+
 procedure TStudioLearnWorkbench.OpenLearnStylePopover(const AAnchor: TJSElement;
   const AItems: array of TQueueEntry; const ATargetLabel: String);
 var
@@ -5362,6 +5364,11 @@ begin
 
   if El('learn-pop-target') <> nil then
     El('learn-pop-target').textContent := IfThen(Trim(ATargetLabel) <> '', Trim(ATargetLabel), AItems[0].Title);
+  if (InputEl('learn-pop-evolution') <> nil) and (InputEl('bulk-evolution') <> nil) then
+  begin
+    InputEl('learn-pop-evolution').value := InputEl('bulk-evolution').value;
+    SyncEvolutionLabel('learn-pop-evolution', 'learn-pop-evolution-label');
+  end;
   if InputEl('learn-pop-save-name') <> nil then
     InputEl('learn-pop-save-name').value := '';
 
@@ -11527,6 +11534,21 @@ begin
   Listen(El('bulk-evolution'), 'input', procedure(AE: TJSEvent)
   begin
     SyncEvolutionLabel('bulk-evolution', 'bulk-evolution-label');
+    if InputEl('learn-pop-evolution') <> nil then
+    begin
+      InputEl('learn-pop-evolution').value := InputEl('bulk-evolution').value;
+      SyncEvolutionLabel('learn-pop-evolution', 'learn-pop-evolution-label');
+    end;
+    SyncQuickLearnChip;
+  end);
+  Listen(El('learn-pop-evolution'), 'input', procedure(AE: TJSEvent)
+  begin
+    SyncEvolutionLabel('learn-pop-evolution', 'learn-pop-evolution-label');
+    if InputEl('bulk-evolution') <> nil then
+    begin
+      InputEl('bulk-evolution').value := InputEl('learn-pop-evolution').value;
+      SyncEvolutionLabel('bulk-evolution', 'bulk-evolution-label');
+    end;
     SyncQuickLearnChip;
   end);
   Listen(El('style-gen-evolution'), 'input', procedure(AE: TJSEvent)
@@ -11538,6 +11560,7 @@ begin
     SyncEvolutionLabel('mg-evolution', 'mg-evolution-label');
   end);
   SyncEvolutionLabel('bulk-evolution', 'bulk-evolution-label');
+  SyncEvolutionLabel('learn-pop-evolution', 'learn-pop-evolution-label');
   SyncEvolutionLabel('style-gen-evolution', 'style-gen-evolution-label');
   SyncEvolutionLabel('mg-evolution', 'mg-evolution-label');
   Listen(El('learn-sound-palette'), 'change', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
