@@ -46,6 +46,7 @@ const
   StyleRoleCount = 12;
   StyleDensCount = 4;
   MaximumLearnedMotifs = 12;
+  MaximumLearnedDrumPatterns = 8;
 
   { Canonical ordinal indices matching TProductionArcKind }
   SL_ARC_INTRO = 0;
@@ -111,6 +112,17 @@ const
   SL_DENS_DRIVING_PEAK = 3;
 
 type
+  { Real 1-bar (8-step) multi-band drum velocity pattern mined directly from the
+    source recording's cleanest high-contrast bars (Kick=0, Snare=1, Hat=2). }
+  TLearnedDrumPattern = record
+    Steps: array[0..2, 0..7] of Byte; // 0 = rest, 1..127 = measured velocity
+    IsFill: Boolean;
+    Energy01: Double;
+    Weight: Double;
+    HitCount: Byte;
+  end;
+  TLearnedDrumPatterns = array of TLearnedDrumPattern;
+
   TLearnedProductionCorpus = record
     Valid: Boolean;
     Version: Integer;
@@ -145,6 +157,9 @@ type
     DrumStepVel: array[0..2, 0..7] of Double;
     BassStepProb: array[0..7] of Double;
     ChordStepProb: array[0..7] of Double;
+    DrumGhostProb: array[0..2, 0..7] of Double;
+    DrumBarDensity: array[0..2] of Double;
+    DrumPatterns: TLearnedDrumPatterns;
     { Learned per-bar spatial & FX atmosphere grammar (Graph 2 Pass 3: fx_space) }
     HasLearnedFxSpace: Boolean;
     FxWeights: array[0..StyleFxCount - 1] of Double;
@@ -310,6 +325,7 @@ begin
   Result.ObservedEchoBeatRatio := 0.75;
   Result.ObservedKeyBloom01 := 0.0;
   Result.ObservedModDepth01 := 0.0;
+  Result.DrumPatterns := nil;
 end;
 
 function DefaultLearnedMotifBank: TLearnedMotifBank;
@@ -333,6 +349,7 @@ end;
 function CopyLearnedProductionCorpus(const ASource: TLearnedProductionCorpus): TLearnedProductionCorpus;
 begin
   Result := ASource;
+  Result.DrumPatterns := Copy(ASource.DrumPatterns);
 end;
 
 function CopyLearnedMotifBank(const ASource: TLearnedMotifBank): TLearnedMotifBank;
@@ -674,6 +691,41 @@ begin
   Result := LearnProductionCorpusFromGrid(AGrid, AProfile, AOrigin, ABarTempos, AReferenceTempoUs, nil);
 end;
 
+function DrumPatternSimilarity(const A, B: TLearnedDrumPattern): Double;
+const
+  CBandWeight: array[0..2] of Double = (1.40, 1.30, 0.80);
+var
+  D, S: Integer;
+  LScore, LTotal, LW: Double;
+  LA, LB: Byte;
+begin
+  LScore := 0.0;
+  LTotal := 0.0;
+  for D := 0 to 2 do
+  begin
+    LW := CBandWeight[D];
+    for S := 0 to 7 do
+    begin
+      LA := A.Steps[D, S];
+      LB := B.Steps[D, S];
+      LTotal := LTotal + LW;
+      if (LA = 0) and (LB = 0) then
+        LScore := LScore + LW
+      else if (LA > 0) and (LB > 0) then
+      begin
+        if ((LA <= 64) and (LB <= 64)) or ((LA >= 65) and (LB >= 65)) then
+          LScore := LScore + LW
+        else
+          LScore := LScore + LW * 0.58;
+      end;
+    end;
+  end;
+  if LTotal > 1e-9 then
+    Result := LScore / LTotal
+  else
+    Result := 0.0;
+end;
+
 function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
   const AProfile: TAcousticProfile; const AOrigin: String;
   const ABarTempos: TBarTempoObservations;
@@ -691,6 +743,8 @@ type
     LeadAttacks: Integer;
     LeadActiveCells: Integer;
     DrumHits: Integer;
+    DrumBarHits: array[0..2] of Byte;
+    DrumVelBar: array[0..2, 0..7] of Byte;
     SnareBackbeatHits: Integer;
     SnareHalfHits: Integer;
     Energy: Double;
@@ -701,8 +755,12 @@ type
     HasFx: Boolean;
     TempoRatio: Double;
   end;
+  TCandidateDrumPattern = record
+    Pattern: TLearnedDrumPattern;
+    Score: Double;
+  end;
 var
-  LTotalCells, LBarCount, B, C, S, I, LPrevBassPitch, LCurBassPitch: Integer;
+  LTotalCells, LBarCount, B, C, S, I, J, K, LPrevBassPitch, LCurBassPitch: Integer;
   LBars: array of TBarStats;
   LEnergies: array of Double;
   LValidBars, LPrevArc, LPrevTex, LPrevFeel, LPrevFx: Integer;
@@ -718,7 +776,15 @@ var
   A, T, F, X, A2, T2, F2, X2, D, LDownbeatShift: Integer;
   LStepDrumCnt: array[0..2, 0..7] of Double;
   LStepDrumVel: array[0..2, 0..7] of Double;
+  LStepDrumGhostCnt: array[0..2, 0..7] of Double;
+  LBarDrumDensitySum: array[0..2] of Double;
   LStepBassCnt, LStepChordCnt: array[0..7] of Double;
+  LCandPats: array of TCandidateDrumPattern;
+  LPat: TLearnedDrumPattern;
+  LTmpPat: TCandidateDrumPattern;
+  LPatScore, LPatWeightSum: Double;
+  LPatMinVel, LPatMaxVel, LLateHits, LLateSnareHits, LCoreKept, LFillKept, LTotalKept: Integer;
+  LPatMerged, LNextDiffSection: Boolean;
   LProfFuzz, LProfGrit, LProfBloom, LProfEcho, LProfSpace, LProfMidW: Double;
   LProfMod, LProfDrums, LProfPunch, LCleanSpaceFactor: Double;
   LMeanWet, LMeanBloom, LMeanEcho, LMeanMod, LMeanSnHall, LMeanGrit: Double;
@@ -765,6 +831,8 @@ begin
   LValidBars := 0;
   LMinEnergy := 1e9;
   LMaxEnergy := 0.0;
+  for D := 0 to 2 do
+    LBarDrumDensitySum[D] := 0.0;
   for S := 0 to 7 do
   begin
     LStepBassCnt[S] := 0.0;
@@ -773,6 +841,7 @@ begin
     begin
       LStepDrumCnt[D, S] := 0.0;
       LStepDrumVel[D, S] := 0.0;
+      LStepDrumGhostCnt[D, S] := 0.0;
     end;
   end;
 
@@ -859,6 +928,11 @@ begin
             begin
               LStepDrumCnt[D, S] := LStepDrumCnt[D, S] + 1.0;
               LStepDrumVel[D, S] := LStepDrumVel[D, S] + AGrid.Drums[C][D] / 127.0;
+              if AGrid.Drums[C][D] <= 64 then
+                LStepDrumGhostCnt[D, S] := LStepDrumGhostCnt[D, S] + 1.0;
+              LBarDrumDensitySum[D] := LBarDrumDensitySum[D] + 1.0;
+              LBars[B].DrumVelBar[D, S] := Byte(Min(127, AGrid.Drums[C][D]));
+              Inc(LBars[B].DrumBarHits[D]);
             end;
       end;
     end;
@@ -1411,6 +1485,8 @@ begin
 
   { Bars were already iterated natively from LDownbeatShift in Beat-1 coordinates,
     so the 8-step bass/chord/drum groove profile needs direct normalization only. }
+  for D := 0 to 2 do
+    Result.DrumBarDensity[D] := LBarDrumDensitySum[D] / LValidBars;
   for S := 0 to 7 do
   begin
     Result.BassStepProb[S] := Min(1.0, LStepBassCnt[S] / LValidBars);
@@ -1418,12 +1494,179 @@ begin
     for D := 0 to 2 do
     begin
       Result.DrumStepProb[D, S] := Min(1.0, LStepDrumCnt[D, S] / LValidBars);
+      Result.DrumGhostProb[D, S] := Min(1.0, LStepDrumGhostCnt[D, S] / LValidBars);
       if LStepDrumCnt[D, S] > 0.0 then
         Result.DrumStepVel[D, S] := Min(1.0, LStepDrumVel[D, S] / LStepDrumCnt[D, S])
       else
         Result.DrumStepVel[D, S] := 0.0;
     end;
   end;
+
+  { Mine up to MaximumLearnedDrumPatterns (<=6 core pockets + <=2 turnaround fills)
+    directly from the cleanest, highest-contrast individual bars of the recording. }
+  LCandPats := nil;
+  if LAllowDrums and (Result.AvgDrumHits >= 1.5) then
+  begin
+    for B := 0 to LBarCount - 1 do
+    begin
+      if (not LBars[B].Valid) or (LBars[B].DrumHits < 3) then Continue;
+      if (LBars[B].DrumBarHits[0] = 0) and (LBars[B].DrumBarHits[1] = 0) and
+         (LBars[B].DrumBarHits[2] < 3) then Continue;
+
+      LPat := Default(TLearnedDrumPattern);
+      LPatMinVel := 127;
+      LPatMaxVel := 0;
+      LLateHits := 0;
+      LLateSnareHits := 0;
+      for D := 0 to 2 do
+        for S := 0 to 7 do
+        begin
+          LPat.Steps[D, S] := LBars[B].DrumVelBar[D, S];
+          if LPat.Steps[D, S] > 0 then
+          begin
+            if LPat.Steps[D, S] < LPatMinVel then LPatMinVel := LPat.Steps[D, S];
+            if LPat.Steps[D, S] > LPatMaxVel then LPatMaxVel := LPat.Steps[D, S];
+            if (S >= 5) and (D <= 1) then Inc(LLateHits);
+            if (S >= 4) and (D = 1) then Inc(LLateSnareHits);
+          end;
+        end;
+      LPat.HitCount := Byte(Min(255, LBars[B].DrumHits));
+      if LMaxEnergy > 1e-6 then
+        LPat.Energy01 := Clamp01(LBars[B].Energy / LMaxEnergy)
+      else
+        LPat.Energy01 := 0.5;
+      LPat.Weight := 1.0;
+
+      LNextDiffSection := (B + 1 < LBarCount) and LBars[B + 1].Valid and
+        ((LBars[B + 1].ArcIdx <> LBars[B].ArcIdx) or (LBars[B + 1].FeelIdx <> LBars[B].FeelIdx));
+      LPat.IsFill :=
+        ((((B + 1) mod 4 = 0) or LNextDiffSection) and
+         ((LBars[B].DrumHits >= Round(Result.AvgDrumHits * 1.15)) or (LLateHits >= 3))) or
+        ((LLateSnareHits >= 2) and (LBars[B].DrumHits >= Round(Result.AvgDrumHits * 1.30)));
+
+      { Score bar pattern cleanliness & musicality (reward crisp rhythm & velocity contrast,
+        penalize smeared wall-of-20+ bars where every single slot fired indiscriminately). }
+      LPatScore := 1.0;
+      if (LBars[B].DrumHits >= 4) and (LBars[B].DrumHits <= 14) then
+        LPatScore := LPatScore + 2.2
+      else if LBars[B].DrumHits <= 16 then
+        LPatScore := LPatScore + 1.0
+      else
+        LPatScore := LPatScore - 1.5;
+      if LPatMaxVel - LPatMinVel >= 25 then
+        LPatScore := LPatScore + 1.4
+      else if LPatMaxVel - LPatMinVel >= 12 then
+        LPatScore := LPatScore + 0.6;
+      if (LPat.Steps[0, 0] > 0) or (LPat.Steps[0, 4] > 0) then
+        LPatScore := LPatScore + 1.1;
+      if (LPat.Steps[1, 2] > 0) or (LPat.Steps[1, 6] > 0) or (LPat.Steps[1, 4] > 0) then
+        LPatScore := LPatScore + 1.1;
+      if (LPat.Steps[1, 0] >= 80) and (LPat.Steps[0, 0] >= 80) then
+        LPatScore := LPatScore - 0.8;
+      if LPat.IsFill then
+        LPatScore := LPatScore + Min(1.8, LLateHits * 0.55);
+      if LPatScore < 0.25 then
+        LPatScore := 0.25;
+
+      LPatMerged := False;
+      for I := 0 to High(LCandPats) do
+      begin
+        if (LCandPats[I].Pattern.IsFill = LPat.IsFill) and
+           (DrumPatternSimilarity(LCandPats[I].Pattern, LPat) >= 0.84) then
+        begin
+          LCandPats[I].Pattern.Weight := LCandPats[I].Pattern.Weight + 1.0;
+          if LPatScore > LCandPats[I].Score then
+          begin
+            LPat.Weight := LCandPats[I].Pattern.Weight;
+            LCandPats[I].Pattern := LPat;
+            LCandPats[I].Score := LPatScore;
+          end;
+          LPatMerged := True;
+          Break;
+        end;
+      end;
+      if not LPatMerged then
+      begin
+        K := Length(LCandPats);
+        SetLength(LCandPats, K + 1);
+        LCandPats[K].Pattern := LPat;
+        LCandPats[K].Score := LPatScore;
+      end;
+    end;
+
+    for I := 0 to High(LCandPats) - 1 do
+      for J := I + 1 to High(LCandPats) do
+        if (LCandPats[J].Score * Sqrt(LCandPats[J].Pattern.Weight)) >
+           (LCandPats[I].Score * Sqrt(LCandPats[I].Pattern.Weight)) then
+        begin
+          LTmpPat := LCandPats[I];
+          LCandPats[I] := LCandPats[J];
+          LCandPats[J] := LTmpPat;
+        end;
+
+    LCoreKept := 0;
+    LFillKept := 0;
+    LTotalKept := 0;
+    SetLength(Result.DrumPatterns, Min(MaximumLearnedDrumPatterns, Length(LCandPats)));
+    { First pass: reserve up to 6 core pockets and up to 2 turnaround fills }
+    for I := 0 to High(LCandPats) do
+    begin
+      if LTotalKept >= MaximumLearnedDrumPatterns then Break;
+      if LCandPats[I].Pattern.IsFill then
+      begin
+        if LFillKept < 2 then
+        begin
+          Result.DrumPatterns[LTotalKept] := LCandPats[I].Pattern;
+          Result.DrumPatterns[LTotalKept].Weight := LCandPats[I].Score * Sqrt(LCandPats[I].Pattern.Weight);
+          Inc(LFillKept);
+          Inc(LTotalKept);
+        end;
+      end
+      else
+      begin
+        if LCoreKept < 6 then
+        begin
+          Result.DrumPatterns[LTotalKept] := LCandPats[I].Pattern;
+          Result.DrumPatterns[LTotalKept].Weight := LCandPats[I].Score * Sqrt(LCandPats[I].Pattern.Weight);
+          Inc(LCoreKept);
+          Inc(LTotalKept);
+        end;
+      end;
+    end;
+    { Second pass: if fewer than 2 fills were present, allow additional strong core pockets up to 8 }
+    if LTotalKept < Min(MaximumLearnedDrumPatterns, Length(LCandPats)) then
+    begin
+      for I := 0 to High(LCandPats) do
+      begin
+        if LTotalKept >= MaximumLearnedDrumPatterns then Break;
+        if not LCandPats[I].Pattern.IsFill then
+        begin
+          LPatMerged := False;
+          for J := 0 to LTotalKept - 1 do
+            if (not Result.DrumPatterns[J].IsFill) and
+               (DrumPatternSimilarity(Result.DrumPatterns[J], LCandPats[I].Pattern) >= 0.99) then
+            begin
+              LPatMerged := True;
+              Break;
+            end;
+          if not LPatMerged then
+          begin
+            Result.DrumPatterns[LTotalKept] := LCandPats[I].Pattern;
+            Result.DrumPatterns[LTotalKept].Weight := LCandPats[I].Score * Sqrt(LCandPats[I].Pattern.Weight);
+            Inc(LTotalKept);
+          end;
+        end;
+      end;
+    end;
+    SetLength(Result.DrumPatterns, LTotalKept);
+    LPatWeightSum := 0.0;
+    for I := 0 to LTotalKept - 1 do
+      LPatWeightSum := LPatWeightSum + Result.DrumPatterns[I].Weight;
+    if LPatWeightSum > 1e-9 then
+      for I := 0 to LTotalKept - 1 do
+        Result.DrumPatterns[I].Weight := Result.DrumPatterns[I].Weight / LPatWeightSum;
+  end;
+
   Result.HasLearnedGroove := True;
 end;
 
@@ -1779,12 +2022,17 @@ function BlendProductionCorpora(const ACorpora: array of TLearnedProductionCorpu
 const
   CEchoTaps: array[0..3] of Double = (0.50, 0.75, 1.00, 1.50);
 var
-  I, A, A2, T, T2, F, F2, X, X2, D, S, K, LBestTap, LCount, LIdx: Integer;
+  I, J, A, A2, T, T2, F, F2, X, X2, D, S, K, LBestTap, LCount, LIdx: Integer;
   LW, LSumW, LFeelSumW, LGrooveSumW, LFxSumW, LRowSum, LBestDist, LDist, LR, LBestVote: Double;
   LDrumVelWeight: array[0..2, 0..7] of Double;
   LEchoTapVotes: array[0..3] of Double;
   LLabels: array of String;
   LWts: array of Double;
+  LDensitySum, LDonorDens, LDonorPatWeightSum, LFinalPatWeightSum: Double;
+  LPatPool: TLearnedDrumPatterns;
+  LPatItem, LPatTmp: TLearnedDrumPattern;
+  LPatQuota, LCoreKept, LFillKept, LTotalKept: Integer;
+  LPatMerged: Boolean;
 begin
   Result := DefaultLearnedProductionCorpus;
   LSumW := 0.0;
@@ -1814,6 +2062,7 @@ begin
 
   SetLength(LLabels, LCount);
   SetLength(LWts, LCount);
+  LPatPool := nil;
   Result.ObservedMinTempoRatio := 1.0;
   Result.ObservedMaxTempoRatio := 1.0;
   LIdx := 0;
@@ -1897,6 +2146,19 @@ begin
     end;
     if ACorpora[I].HasLearnedGroove and (LGrooveSumW > 1e-9) then
     begin
+      LDensitySum := ACorpora[I].DrumBarDensity[0] + ACorpora[I].DrumBarDensity[1] + ACorpora[I].DrumBarDensity[2];
+      for D := 0 to 2 do
+      begin
+        if LDensitySum > 1e-6 then
+          LDonorDens := ACorpora[I].DrumBarDensity[D]
+        else
+        begin
+          LDonorDens := 0.0;
+          for S := 0 to 7 do
+            LDonorDens := LDonorDens + ACorpora[I].DrumStepProb[D, S];
+        end;
+        Result.DrumBarDensity[D] := Result.DrumBarDensity[D] + LW * LDonorDens;
+      end;
       for S := 0 to 7 do
       begin
         Result.BassStepProb[S] := Result.BassStepProb[S] + LW * ACorpora[I].BassStepProb[S];
@@ -1904,8 +2166,38 @@ begin
         for D := 0 to 2 do
         begin
           Result.DrumStepProb[D, S] := Result.DrumStepProb[D, S] + LW * ACorpora[I].DrumStepProb[D, S];
+          Result.DrumGhostProb[D, S] := Result.DrumGhostProb[D, S] + LW * ACorpora[I].DrumGhostProb[D, S];
           Result.DrumStepVel[D, S] := Result.DrumStepVel[D, S] + LW * ACorpora[I].DrumStepProb[D, S] * ACorpora[I].DrumStepVel[D, S];
           LDrumVelWeight[D, S] := LDrumVelWeight[D, S] + LW * ACorpora[I].DrumStepProb[D, S];
+        end;
+      end;
+      if Length(ACorpora[I].DrumPatterns) > 0 then
+      begin
+        LPatQuota := Min(Length(ACorpora[I].DrumPatterns), Max(2, Round(LW * MaximumLearnedDrumPatterns) + 1));
+        LDonorPatWeightSum := 0.0;
+        for J := 0 to LPatQuota - 1 do
+          LDonorPatWeightSum := LDonorPatWeightSum + Max(0.01, ACorpora[I].DrumPatterns[J].Weight);
+        for J := 0 to LPatQuota - 1 do
+        begin
+          LPatItem := ACorpora[I].DrumPatterns[J];
+          LPatItem.Weight := LW * (Max(0.01, LPatItem.Weight) / Max(1e-6, LDonorPatWeightSum));
+          LPatMerged := False;
+          for K := 0 to High(LPatPool) do
+          begin
+            if (LPatPool[K].IsFill = LPatItem.IsFill) and
+               (DrumPatternSimilarity(LPatPool[K], LPatItem) >= 0.88) then
+            begin
+              LPatPool[K].Weight := LPatPool[K].Weight + LPatItem.Weight;
+              LPatMerged := True;
+              Break;
+            end;
+          end;
+          if not LPatMerged then
+          begin
+            K := Length(LPatPool);
+            SetLength(LPatPool, K + 1);
+            LPatPool[K] := LPatItem;
+          end;
         end;
       end;
     end;
@@ -2021,6 +2313,8 @@ begin
   begin
     Result.HasLearnedGroove := True;
     LRowSum := LSumW / LGrooveSumW;
+    for D := 0 to 2 do
+      Result.DrumBarDensity[D] := Min(8.0, Max(0.0, Result.DrumBarDensity[D] * LRowSum));
     for S := 0 to 7 do
     begin
       Result.BassStepProb[S] := Min(1.0, Result.BassStepProb[S] * LRowSum);
@@ -2028,11 +2322,76 @@ begin
       for D := 0 to 2 do
       begin
         Result.DrumStepProb[D, S] := Min(1.0, Result.DrumStepProb[D, S] * LRowSum);
+        Result.DrumGhostProb[D, S] := Min(1.0, Result.DrumGhostProb[D, S] * LRowSum);
         if LDrumVelWeight[D, S] > 1e-9 then
           Result.DrumStepVel[D, S] := Min(1.0, Result.DrumStepVel[D, S] / LDrumVelWeight[D, S])
         else
           Result.DrumStepVel[D, S] := 0.0;
       end;
+    end;
+    if Length(LPatPool) > 0 then
+    begin
+      for I := 0 to High(LPatPool) - 1 do
+        for J := I + 1 to High(LPatPool) do
+          if LPatPool[J].Weight > LPatPool[I].Weight then
+          begin
+            LPatTmp := LPatPool[I];
+            LPatPool[I] := LPatPool[J];
+            LPatPool[J] := LPatTmp;
+          end;
+      LCoreKept := 0;
+      LFillKept := 0;
+      LTotalKept := 0;
+      SetLength(Result.DrumPatterns, Min(MaximumLearnedDrumPatterns, Length(LPatPool)));
+      for I := 0 to High(LPatPool) do
+      begin
+        if LTotalKept >= MaximumLearnedDrumPatterns then Break;
+        if LPatPool[I].IsFill then
+        begin
+          if LFillKept < 2 then
+          begin
+            Result.DrumPatterns[LTotalKept] := LPatPool[I];
+            Inc(LFillKept);
+            Inc(LTotalKept);
+          end;
+        end
+        else if LCoreKept < 6 then
+        begin
+          Result.DrumPatterns[LTotalKept] := LPatPool[I];
+          Inc(LCoreKept);
+          Inc(LTotalKept);
+        end;
+      end;
+      if LTotalKept < Min(MaximumLearnedDrumPatterns, Length(LPatPool)) then
+      begin
+        for I := 0 to High(LPatPool) do
+        begin
+          if LTotalKept >= MaximumLearnedDrumPatterns then Break;
+          if not LPatPool[I].IsFill then
+          begin
+            LPatMerged := False;
+            for J := 0 to LTotalKept - 1 do
+              if (not Result.DrumPatterns[J].IsFill) and
+                 (DrumPatternSimilarity(Result.DrumPatterns[J], LPatPool[I]) >= 0.99) then
+              begin
+                LPatMerged := True;
+                Break;
+              end;
+            if not LPatMerged then
+            begin
+              Result.DrumPatterns[LTotalKept] := LPatPool[I];
+              Inc(LTotalKept);
+            end;
+          end;
+        end;
+      end;
+      SetLength(Result.DrumPatterns, LTotalKept);
+      LFinalPatWeightSum := 0.0;
+      for I := 0 to LTotalKept - 1 do
+        LFinalPatWeightSum := LFinalPatWeightSum + Result.DrumPatterns[I].Weight;
+      if LFinalPatWeightSum > 1e-9 then
+        for I := 0 to LTotalKept - 1 do
+          Result.DrumPatterns[I].Weight := Result.DrumPatterns[I].Weight / LFinalPatWeightSum;
     end;
   end;
 

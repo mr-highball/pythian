@@ -455,6 +455,7 @@ begin
         LBarJson.Add('guitar', ProductionGuitarStyleName(LProdPlan.Bars[I].GuitarStyle));
         LBarJson.Add('dyn_pct', LProdPlan.Bars[I].DynamicPercent);
         LBarJson.Add('drum_pct', LProdPlan.Bars[I].DrumDensityPercent);
+        LBarJson.Add('drum_phrase', LProdPlan.Bars[I].DrumPhraseToken);
         LBarJson.Add('cutoff_scale', Round(LProdPlan.Bars[I].FilterCutoffScale * 100) / 100);
         LBarJson.Add('bloom_send', Round(LProdPlan.Bars[I].BloomSend01 * 100));
         LBarJson.Add('echo_send', Round(LProdPlan.Bars[I].EchoSend01 * 100));

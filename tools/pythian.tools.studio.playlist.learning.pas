@@ -34,7 +34,7 @@ uses fpjson, pythian.progress, pythian.wfc.musical.corpus,
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  StudioPlaylistAnalysisPolicy = 'window-pulse-fx-isolated-v8';
+  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v9';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 

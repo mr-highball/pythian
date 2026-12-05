@@ -119,6 +119,7 @@ type
         Texture: String;
         Feel: String;
         FxSpace: String;
+        DrumPhrase: String;
         BloomPct: Integer;
         EchoPct: Integer;
         ChorusPct: Integer;
@@ -647,6 +648,7 @@ begin
         FBars[I].Texture := JStr(LBarObj, 'texture', 'tex_warm_pocket');
         FBars[I].Feel := JStr(LBarObj, 'feel', 'feel_steady');
         FBars[I].FxSpace := JStr(LBarObj, 'fx', '');
+        FBars[I].DrumPhrase := JStr(LBarObj, 'drum_phrase', '');
         FBars[I].BloomPct := NormalizeFxSendPct(JNum(LBarObj, 'bloom_send', 0));
         FBars[I].EchoPct := NormalizeFxSendPct(JNum(LBarObj, 'echo_send', 0));
         FBars[I].ChorusPct := NormalizeFxSendPct(JNum(LBarObj, 'chorus_send', 0));
@@ -1657,6 +1659,7 @@ begin
           StringReplace(LBar.Feel, 'feel_', '', []);
         LItem.Sel.Detail := 'Texture: ' + StringReplace(LBar.Texture, 'tex_', '', []) +
           ' · Dyn ' + IntToStr(LBar.DynPct) + '%' +
+          IfThen(LBar.DrumPhrase <> '', ' · Drum: ' + StringReplace(LBar.DrumPhrase, 'drum_', '', []), '') +
           FormatBarFxDetail(LBar.FxSpace, LBar.BloomPct, LBar.EchoPct, LBar.ChorusPct, LBar.HallPct);
         if (I * 8 >= 0) and (I * 8 <= High(FCells)) then
           LItem.Sel.TimeSec := FCells[I * 8].StartSec

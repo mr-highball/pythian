@@ -44,6 +44,13 @@ type
     { Zero sustains until attack/rest/end. Positive frames make independent
       one-shots: later attacks/rests do not cut their natural gate/release. }
     GateFrames: Int64;
+    { Optional one-shot choke group (e.g. closed hi-hat choking open hi-hat):
+      when > 0 on a one-shot binding, attacks with velocity <= ChokeTriggerMaxVelocity
+      schedule a deferred release on active voices in Group=LVoice. Attacks with
+      velocity >= ChokeExcludeMinVelocity (e.g. crash cymbals) use Group=LVoice+64
+      so closed hats choke open hats without ever cutting off a ringing crash. }
+    ChokeTriggerMaxVelocity: Integer;
+    ChokeExcludeMinVelocity: Integer;
   end;
   TInstrumentStreamBindings = array of TInstrumentStreamBinding;
   { Optional per-part micro-timing & guitar chord strum spread for AdmitFrame.
@@ -263,6 +270,8 @@ var
   LId: Int64;
   LSeed: Cardinal;
   LVelocity: Integer;
+  LFirstVelocity: Integer;
+  LVoiceGroup: Integer;
   LExpression: TMusicalExpressions;
   LGates: TMusicAttackGates;
   LMicro: TMusicMicroTimings;
@@ -370,6 +379,24 @@ begin
           SetLength(LDeferredReleases, LCount + 1);
           LDeferredReleases[LCount].Group := LVoice;
           LDeferredReleases[LCount].ReleaseFrame := FAdmittedFrames + LReleaseDelay;
+        end
+        else if (FBindings[LVoice].ChokeTriggerMaxVelocity > 0) and (LToneCount > 0) then
+        begin
+          LFirstVelocity := LFrame[LVoice].Tones[0].Velocity;
+          if Length(LExpression) > 0 then
+            LFirstVelocity := MusicalExpressionVelocity(LFirstVelocity, LExpression[LVoice].VelocityPercent);
+          if LFirstVelocity <= FBindings[LVoice].ChokeTriggerMaxVelocity then
+          begin
+            LReleaseDelay := Min(LBaseDelay, LMaxOffset);
+            if LReleaseDelay < 0 then LReleaseDelay := 0;
+            if LReleaseDelay > 0 then LHasDeferredRelease := True;
+            LCount := Length(LRelease);
+            SetLength(LRelease, LCount + 1);
+            LRelease[LCount] := LVoice;
+            SetLength(LDeferredReleases, LCount + 1);
+            LDeferredReleases[LCount].Group := LVoice;
+            LDeferredReleases[LCount].ReleaseFrame := FAdmittedFrames + LReleaseDelay;
+          end;
         end;
         for LTone := 0 to LToneCount - 1 do
         begin
@@ -396,12 +423,17 @@ begin
           begin
             raise EAudio.Create('Instrument frame exceeds the layered voice budget');
           end;
+          LVoiceGroup := LVoice;
+          if (FBindings[LVoice].GateFrames > 0) and
+             (FBindings[LVoice].ChokeExcludeMinVelocity > 0) and
+             (LVelocity >= FBindings[LVoice].ChokeExcludeMinVelocity) then
+            LVoiceGroup := LVoice + 64;
           SetLength(LPrepared, LCount + Length(LPart));
           for LLayer := 0 to High(LPart) do
           begin
             LPrepared[LCount + LLayer].Tone := LPart[LLayer];
             LPrepared[LCount + LLayer].Bus := FBindings[LVoice].Bus;
-            LPrepared[LCount + LLayer].Group := LVoice;
+            LPrepared[LCount + LLayer].Group := LVoiceGroup;
           end;
         end;
       end;

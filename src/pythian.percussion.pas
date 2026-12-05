@@ -134,8 +134,10 @@ type
   TPercussionHitInstrument = class(TInstrument)
   private
     FApplyJitter: Boolean;
+    FKind: TPercussionKind;
   public
-    constructor CreateWithJitter(const AZones: TInstrumentZones; const AApplyJitter: Boolean);
+    constructor CreateWithJitter(const AZones: TInstrumentZones;
+      const AApplyJitter: Boolean; const AKind: TPercussionKind);
     function PlanNote(const AKey, AVelocity, ASampleRate: Integer;
       const AStartFrame, AGateFrames: Int64; const ASeed: Cardinal): TFrameTones; override;
   end;
@@ -252,31 +254,60 @@ type
   end;
 
 constructor TPercussionHitInstrument.CreateWithJitter(const AZones: TInstrumentZones;
-  const AApplyJitter: Boolean);
+  const AApplyJitter: Boolean; const AKind: TPercussionKind);
 begin
   inherited Create(AZones);
   FApplyJitter := AApplyJitter;
+  FKind := AKind;
 end;
 
 function TPercussionHitInstrument.PlanNote(const AKey, AVelocity, ASampleRate: Integer;
   const AStartFrame, AGateFrames: Int64; const ASeed: Cardinal): TFrameTones;
 var
   I: Integer;
-  LFreqMult, LCutMult, LMaxHz: Double;
+  LFreqMult, LCutMult, LDecayMult, LCutVel, LMaxHz: Double;
+  LTierGate: Int64;
 begin
   Result := inherited PlanNote(AKey, AVelocity, ASampleRate, AStartFrame, AGateFrames, ASeed);
   if FApplyJitter then
   begin
-    { Deterministic +/-1.2% per-hit frequency and filter cutoff micro-variation }
-    LFreqMult := 1.0 + 0.012 * SeedJitterUnit(ASeed, $9E3779B9);
-    LCutMult := 1.0 + 0.012 * SeedJitterUnit(ASeed, $85EBCA6B);
+    { Deterministic per-hit organic round-robin variation (+/-1.8% modal detune,
+      +/-4.8% stick-position cutoff shift, +/-3.5% decay variance) plus smooth
+      velocity-to-brightness mapping so soft hits are genuinely warmer/tighter. }
+    LFreqMult := 1.0 + 0.018 * SeedJitterUnit(ASeed, $9E3779B9);
+    LCutVel := 0.80 + 0.28 * (Max(1, Min(127, AVelocity)) / 127.0);
+    LCutMult := LCutVel * (1.0 + 0.048 * SeedJitterUnit(ASeed, $85EBCA6B));
+    LDecayMult := 1.0 + 0.035 * SeedJitterUnit(ASeed, $C2B2AE35);
     LMaxHz := ASampleRate * 0.44;
+    LTierGate := 0;
+    if FKind in [pkClosedHat, pkOpenHat, pkRide] then
+    begin
+      if AVelocity <= 78 then
+        LTierGate := SampleFramesFromSeconds(0.040 + 0.016 * (AVelocity / 78.0), ASampleRate)
+      else if AVelocity <= 96 then
+        LTierGate := SampleFramesFromSeconds(0.185, ASampleRate)
+      else if AVelocity <= 114 then
+        LTierGate := SampleFramesFromSeconds(0.310, ASampleRate)
+      else
+        LTierGate := SampleFramesFromSeconds(0.500, ASampleRate);
+    end
+    else if (FKind = pkSnare) and (AKey in [48, 45, 41]) then
+    begin
+      if AKey = 48 then LTierGate := SampleFramesFromSeconds(0.19, ASampleRate)
+      else if AKey = 45 then LTierGate := SampleFramesFromSeconds(0.24, ASampleRate)
+      else LTierGate := SampleFramesFromSeconds(0.32, ASampleRate);
+    end;
     for I := 0 to High(Result) do
     begin
       if Result[I].FrequencyHz > 0 then
         Result[I].FrequencyHz := Min(LMaxHz, Result[I].FrequencyHz * LFreqMult);
       Result[I].Voice.CutoffHz := Min(LMaxHz,
         Max(20.0, Result[I].Voice.CutoffHz * LCutMult));
+      if Result[I].Voice.Envelope.DecaySeconds > 0.010 then
+        Result[I].Voice.Envelope.DecaySeconds := Min(4.0,
+          Max(0.004, Result[I].Voice.Envelope.DecaySeconds * LDecayMult));
+      if LTierGate > 0 then
+        Result[I].GateFrames := LTierGate;
       ValidateFrameTone(Result[I], ASampleRate);
     end;
   end;
@@ -728,36 +759,36 @@ begin
   FRate := ASampleRate;
   FSettings := ASettings;
   SetLength(LZones, 1);
-  if ASettings.Character = pcRichStudio then
-  begin
-    case ASettings.Kind of
-      { Kick: 3 layers (sub body + woody 115..165 Hz knock + crisp 3.8 kHz beater) }
-      pkKick: SetLength(LZones, 3);
-      { Snare: 3 layers (mid body + dual-mode drumhead & 2 ms stick crack + wire sizzle) }
-      pkSnare: SetLength(LZones, 3);
-      { Hats/Ride: 3 layers (HPF air shimmer + 6-osc bronze modal cluster + 3 ms stick-tip) }
-      pkClosedHat, pkOpenHat, pkRide: SetLength(LZones, 3);
-      pkClap, pkRim: SetLength(LZones, 2);
-    else
-      SetLength(LZones, 1);
-    end;
-  end
-  else if ASettings.Character = pcLiveRock then
+  if ASettings.Character in [pcRichStudio, pcLiveRock] then
   begin
     case ASettings.Kind of
       { Kick: 3 layers (sub body + woody 115..165 Hz knock + felt/wood beater slap) }
       pkKick: SetLength(LZones, 3);
-      { Snare: 2 ghost wire-brush zones (vel 1..64) + 3 cracking maple backbeat zones (vel 65..127) }
-      pkSnare: SetLength(LZones, 5);
-      { Cymbals/Hat: 3 tight closed-hat zones (vel 1..78) + 4 sloshy half-open/ride zones (79..114)
-        + 5 hammered bronze crash zones (vel 115..127) }
-      pkClosedHat, pkOpenHat, pkRide: SetLength(LZones, 12);
+      { Snare + Toms:
+          0..1: vel 1..64 ghost wire brush (key 38)
+          2..4: vel 65..112 cracking backbeat (key 38)
+          5..7: vel 113..127 explosive rimshot accent (key 38)
+          8..9: key 48 High Rack Tom
+         10..11: key 45 Mid Rack Tom
+         12..13: key 41 Deep Floor Tom }
+      pkSnare: SetLength(LZones, 14);
+      { Hats & Cymbals (4 velocity tiers):
+          0..2: vel 1..78 tight closed hi-hat (3 layers)
+          3..6: vel 79..96 controlled ride bow / tight hat accent (4 layers)
+          7..10: vel 97..114 half-open chokeable hi-hat sizzle (4 layers, 18ms choke release)
+         11..15: vel 115..127 hammered bronze crash cymbal (5 layers) }
+      pkClosedHat, pkOpenHat, pkRide: SetLength(LZones, 16);
       pkClap, pkRim: SetLength(LZones, 2);
     else
       SetLength(LZones, 1);
     end;
   end
-  else if ASettings.Kind in [pkSnare, pkClap, pkRim, pkRide] then
+  else if ASettings.Kind = pkSnare then
+  begin
+    { Preserved 2-zone pcStandard Snare (key 38) + 3 physical Tom pairs (keys 48/45/41) }
+    SetLength(LZones, 8);
+  end
+  else if ASettings.Kind in [pkClap, pkRim, pkRide] then
   begin
     SetLength(LZones, 2);
   end;
@@ -797,8 +828,8 @@ begin
           begin
             FFactories[LIndex] := TPercussionKickBodyFactory.Create(
               ASettings.ToneHz * 3.45, ASettings.ToneHz * 1.32, ASettings.ToneHz,
-              0.013, 0.078, 1.38);
-            LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.88, 0.150);
+              0.012, 0.068, 1.42);
+            LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.80, 0.126);
           end;
           LVoice.SourceFactory := FFactories[LIndex];
           LVoice.CutoffHz := Min(ASampleRate * 0.42, Max(ASettings.CutoffHz, 2600.0));
@@ -856,244 +887,385 @@ begin
       Continue;
     end;
 
-    { === Upgraded pcLiveRock Snare (2 ghost + 3 full backbeat layers, ~+9 dB) === }
-    if (ASettings.Character = pcLiveRock) and (ASettings.Kind = pkSnare) then
+    { === Multi-Tier Studio & Live-Rock Snare (Ghost / Backbeat / Rimshot) + Multi-Pitch Toms === }
+    if (ASettings.Character in [pcLiveRock, pcRichStudio]) and (ASettings.Kind = pkSnare) then
     begin
-      case LIndex of
-        0: begin
-          { Tier A (vel 1..64): Soft left-hand ghost wire brush tap }
-          LZones[LIndex].MinimumVelocity := 1;
-          LZones[LIndex].MaximumVelocity := 64;
+      if LIndex <= 1 then
+      begin
+        { Tier A (vel 1..64): Soft left-hand ghost wire brush tap }
+        LZones[LIndex].MinimumVelocity := 1;
+        LZones[LIndex].MaximumVelocity := 64;
+        if LIndex = 0 then
+        begin
           LVoice.Shape := wsNoise;
           LVoice.FilterModel := vfmBiquad;
           LVoice.BiquadKind := bkBandPass;
-          LVoice.BiquadQ := 0.85;
-          LVoice.CutoffHz := Min(2250.0, ASampleRate * 0.36);
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.48);
+          LVoice.BiquadQ := 0.88;
+          LVoice.CutoffHz := Min(IfThen(ASettings.Character = pcLiveRock, 2250.0, 2550.0), ASampleRate * 0.36);
+          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.44);
           LVoice.Envelope.AttackSeconds := 0.0010;
-          LVoice.Envelope.DecaySeconds := 0.055;
+          LVoice.Envelope.DecaySeconds := IfThen(ASettings.Character = pcLiveRock, 0.052, 0.044);
           LVoice.Envelope.SustainLevel := 0.0;
-          LVoice.Envelope.ReleaseSeconds := 0.036;
-        end;
-        1: begin
-          { Tier A (vel 1..64): Soft warm dual-mode maple shell ghost body }
-          LZones[LIndex].MinimumVelocity := 1;
-          LZones[LIndex].MaximumVelocity := 64;
+          LVoice.Envelope.ReleaseSeconds := 0.032;
+        end
+        else
+        begin
           FFactories[LIndex] := TPercussionSnareMembraneFactory.Create(
-            ASettings.ToneHz, 2050.0, 0.28, 0.36);
+            ASettings.ToneHz, 2050.0, 0.26, 0.34);
           LVoice.SourceFactory := FFactories[LIndex];
-          LVoice.CutoffHz := Min(7500.0, ASampleRate * 0.42);
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.15);
+          LVoice.CutoffHz := Min(7200.0, ASampleRate * 0.42);
+          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.10);
           LVoice.Envelope.AttackSeconds := 0.0008;
-          LVoice.Envelope.DecaySeconds := 0.048;
+          LVoice.Envelope.DecaySeconds := 0.046;
           LVoice.Envelope.SustainLevel := 0.0;
-          LVoice.Envelope.ReleaseSeconds := 0.026;
+          LVoice.Envelope.ReleaseSeconds := 0.024;
         end;
-        2: begin
-          { Tier B (vel 65..127): Full mid-snare acoustic body (550..1300 Hz) }
-          LZones[LIndex].MinimumVelocity := 65;
-          LZones[LIndex].MaximumVelocity := 127;
-          LVoice.Shape := wsNoise;
-          LVoice.FilterModel := vfmBiquad;
-          LVoice.BiquadKind := bkBandPass;
-          LVoice.BiquadQ := 0.62;
-          LVoice.CutoffHz := Min(ASampleRate * 0.36,
-            Max(580.0, Min(1260.0, ASettings.CutoffHz * 0.48)));
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.55);
-          LVoice.Envelope.AttackSeconds := 0.0006;
-          LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.88;
-          LVoice.Envelope.SustainLevel := 0.06;
-          LVoice.Envelope.ReleaseSeconds := Min(2.0, ASettings.ReleaseSeconds * 1.18);
+      end
+      else if LIndex <= 4 then
+      begin
+        { Tier B (vel 65..112): Core cracking snare backbeat }
+        LZones[LIndex].MinimumVelocity := 65;
+        LZones[LIndex].MaximumVelocity := 112;
+        case LIndex of
+          2: begin
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := IfThen(ASettings.Character = pcLiveRock, 0.62, 0.66);
+            LVoice.CutoffHz := Min(ASampleRate * 0.36,
+              Max(580.0, Min(1260.0, ASettings.CutoffHz * 0.49)));
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 2.55, 2.10));
+            LVoice.Envelope.AttackSeconds := 0.0005;
+            LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * IfThen(ASettings.Character = pcLiveRock, 0.86, 0.64);
+            LVoice.Envelope.SustainLevel := IfThen(ASettings.Character = pcLiveRock, 0.05, 0.01);
+            LVoice.Envelope.ReleaseSeconds := Min(2.0, ASettings.ReleaseSeconds * IfThen(ASettings.Character = pcLiveRock, 1.15, 0.74));
+          end;
+          3: begin
+            FFactories[LIndex] := TPercussionSnareMembraneFactory.Create(
+              ASettings.ToneHz, IfThen(ASettings.Character = pcLiveRock, 2180.0, 2280.0),
+              IfThen(ASettings.Character = pcLiveRock, 0.82, 0.84),
+              IfThen(ASettings.Character = pcLiveRock, 0.54, 0.52));
+            LVoice.SourceFactory := FFactories[LIndex];
+            LVoice.CutoffHz := Min(9200.0, ASampleRate * 0.43);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 2.40, 2.35));
+            LVoice.Envelope.AttackSeconds := 0.0004;
+            LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.74, IfThen(ASettings.Character = pcLiveRock, 0.094, 0.070));
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * IfThen(ASettings.Character = pcLiveRock, 0.75, 0.62);
+          end;
+        else
+          begin
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkHighPass;
+            LVoice.BiquadQ := IfThen(ASettings.Character = pcLiveRock, 0.72, 0.76);
+            LVoice.CutoffHz := Min(IfThen(ASettings.Character = pcLiveRock, 3600.0, 3800.0), ASampleRate * 0.37);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 1.88, 1.65));
+            LVoice.Envelope.AttackSeconds := 0.0004;
+            LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * IfThen(ASettings.Character = pcLiveRock, 0.76, 0.54);
+            LVoice.Envelope.SustainLevel := IfThen(ASettings.Character = pcLiveRock, 0.03, 0.01);
+            LVoice.Envelope.ReleaseSeconds := Min(2.0, ASettings.ReleaseSeconds * IfThen(ASettings.Character = pcLiveRock, 0.92, 0.62));
+          end;
         end;
-        3: begin
-          { Tier B (vel 65..127): Dual-mode drumhead (1.0x + 1.59x) + 2 ms stick crack }
-          LZones[LIndex].MinimumVelocity := 65;
-          LZones[LIndex].MaximumVelocity := 127;
-          FFactories[LIndex] := TPercussionSnareMembraneFactory.Create(
-            ASettings.ToneHz, 2180.0, 0.82, 0.54);
-          LVoice.SourceFactory := FFactories[LIndex];
-          LVoice.CutoffHz := Min(9200.0, ASampleRate * 0.43);
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.40);
-          LVoice.Envelope.AttackSeconds := 0.0004;
-          LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.84, 0.096);
-          LVoice.Envelope.SustainLevel := 0.0;
-          LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.78;
+      end
+      else if LIndex <= 7 then
+      begin
+        { Tier C (vel 113..127): Explosive studio/rock rimshot accent }
+        LZones[LIndex].MinimumVelocity := 113;
+        LZones[LIndex].MaximumVelocity := 127;
+        case LIndex of
+          5: begin
+            { Rimshot dual-mode shell with sharpened woody rim ring & fierce stick bite }
+            FFactories[LIndex] := TPercussionSnareMembraneFactory.Create(
+              ASettings.ToneHz * 1.05, 2680.0, 1.08, 0.74);
+            LVoice.SourceFactory := FFactories[LIndex];
+            LVoice.CutoffHz := Min(11000.0, ASampleRate * 0.44);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.65);
+            LVoice.Envelope.AttackSeconds := 0.0003;
+            LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.88, 0.112);
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.85;
+          end;
+          6: begin
+            { Focused woody hoop/rim ping (1.95 kHz Q=2.4) }
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := 2.20;
+            LVoice.CutoffHz := Min(1950.0, ASampleRate * 0.36);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.75);
+            LVoice.Envelope.AttackSeconds := 0.0003;
+            LVoice.Envelope.DecaySeconds := 0.038;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.025;
+          end;
+        else
+          begin
+            { Wide explosive snare-wire sizzle & air splash }
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkHighPass;
+            LVoice.BiquadQ := 0.68;
+            LVoice.CutoffHz := Min(3100.0, ASampleRate * 0.36);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.25);
+            LVoice.Envelope.AttackSeconds := 0.0004;
+            LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.90;
+            LVoice.Envelope.SustainLevel := 0.06;
+            LVoice.Envelope.ReleaseSeconds := Min(2.0, ASettings.ReleaseSeconds * 1.15);
+          end;
         end;
+      end
       else
-        begin
-          { Tier B (vel 65..127): Airy snare-wire sizzle (3.5..12+ kHz at 48 kHz) }
-          LZones[LIndex].MinimumVelocity := 65;
-          LZones[LIndex].MaximumVelocity := 127;
-          LVoice.Shape := wsNoise;
-          LVoice.FilterModel := vfmBiquad;
-          LVoice.BiquadKind := bkHighPass;
-          LVoice.BiquadQ := 0.72;
-          LVoice.CutoffHz := Min(3600.0, ASampleRate * 0.36);
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.88);
-          LVoice.Envelope.AttackSeconds := 0.0005;
-          LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.78;
-          LVoice.Envelope.SustainLevel := 0.04;
-          LVoice.Envelope.ReleaseSeconds := Min(2.0, ASettings.ReleaseSeconds * 0.95);
+      begin
+        { Multi-Pitch Physical Tom-Toms routed cleanly on Part 4 (GM keys 48, 45, 41):
+            8..9: High Rack Tom (key 48, 132 Hz shell, pan -0.22)
+           10..11: Mid Rack Tom (key 45, 98 Hz shell, pan -0.04)
+           12..13: Deep Floor Tom (key 41, 68 Hz shell, pan +0.24) }
+        LZones[LIndex].MinimumVelocity := 1;
+        LZones[LIndex].MaximumVelocity := 127;
+        case LIndex of
+          8: begin
+            LZones[LIndex].MinimumKey := 48; LZones[LIndex].MaximumKey := 48;
+            FFactories[LIndex] := TPercussionKickBodyFactory.Create(228.0, 154.0, 130.0, 0.018, 0.095, 1.28);
+            LVoice.SourceFactory := FFactories[LIndex];
+            LVoice.CutoffHz := Min(3600.0, ASampleRate * 0.40);
+            LVoice.Pan := -0.22;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.15);
+            LVoice.Envelope.AttackSeconds := 0.0005;
+            LVoice.Envelope.DecaySeconds := 0.165;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.075;
+          end;
+          9: begin
+            LZones[LIndex].MinimumKey := 48; LZones[LIndex].MaximumKey := 48;
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := 1.15;
+            LVoice.CutoffHz := Min(2550.0, ASampleRate * 0.38);
+            LVoice.Pan := -0.22;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.65);
+            LVoice.Envelope.AttackSeconds := 0.0004;
+            LVoice.Envelope.DecaySeconds := 0.009;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.008;
+          end;
+          10: begin
+            LZones[LIndex].MinimumKey := 45; LZones[LIndex].MaximumKey := 45;
+            FFactories[LIndex] := TPercussionKickBodyFactory.Create(176.0, 118.0, 98.0, 0.022, 0.115, 1.30);
+            LVoice.SourceFactory := FFactories[LIndex];
+            LVoice.CutoffHz := Min(3000.0, ASampleRate * 0.40);
+            LVoice.Pan := -0.04;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.25);
+            LVoice.Envelope.AttackSeconds := 0.0005;
+            LVoice.Envelope.DecaySeconds := 0.205;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.095;
+          end;
+          11: begin
+            LZones[LIndex].MinimumKey := 45; LZones[LIndex].MaximumKey := 45;
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := 1.10;
+            LVoice.CutoffHz := Min(2150.0, ASampleRate * 0.38);
+            LVoice.Pan := -0.04;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.60);
+            LVoice.Envelope.AttackSeconds := 0.0004;
+            LVoice.Envelope.DecaySeconds := 0.010;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.009;
+          end;
+          12: begin
+            LZones[LIndex].MinimumKey := 41; LZones[LIndex].MaximumKey := 41;
+            FFactories[LIndex] := TPercussionKickBodyFactory.Create(126.0, 84.0, 68.0, 0.028, 0.145, 1.34);
+            LVoice.SourceFactory := FFactories[LIndex];
+            LVoice.CutoffHz := Min(2400.0, ASampleRate * 0.38);
+            LVoice.Pan := 0.24;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.38);
+            LVoice.Envelope.AttackSeconds := 0.0006;
+            LVoice.Envelope.DecaySeconds := 0.285;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.135;
+          end;
+        else
+          begin
+            LZones[LIndex].MinimumKey := 41; LZones[LIndex].MaximumKey := 41;
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := 1.00;
+            LVoice.CutoffHz := Min(1650.0, ASampleRate * 0.36);
+            LVoice.Pan := 0.24;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.55);
+            LVoice.Envelope.AttackSeconds := 0.0005;
+            LVoice.Envelope.DecaySeconds := 0.012;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.010;
+          end;
         end;
       end;
       LZones[LIndex].Voice := LVoice;
       Continue;
     end;
 
-    { === Upgraded pcRichStudio Snare (3 layers, ~+9 dB) === }
-    if (ASettings.Character = pcRichStudio) and (ASettings.Kind = pkSnare) then
-    begin
-      case LIndex of
-        0: begin
-          { Fuller mid-snare body (550..1250 Hz) }
-          LVoice.Shape := wsNoise;
-          LVoice.FilterModel := vfmBiquad;
-          LVoice.BiquadKind := bkBandPass;
-          LVoice.BiquadQ := 0.65;
-          LVoice.CutoffHz := Min(ASampleRate * 0.36,
-            Max(580.0, Min(1220.0, ASettings.CutoffHz * 0.50)));
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.35);
-          LVoice.Envelope.AttackSeconds := 0.0006;
-          LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.82;
-          LVoice.Envelope.SustainLevel := 0.03;
-          LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds;
-        end;
-        1: begin
-          { Dual-mode drumhead (1.0x + 1.59x) + crisp 2 ms stick pop (2.25 kHz) }
-          FFactories[LIndex] := TPercussionSnareMembraneFactory.Create(
-            ASettings.ToneHz, 2260.0, 0.74, 0.48);
-          LVoice.SourceFactory := FFactories[LIndex];
-          LVoice.CutoffHz := Min(9200.0, ASampleRate * 0.43);
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.25);
-          LVoice.Envelope.AttackSeconds := 0.0004;
-          LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.72, 0.082);
-          LVoice.Envelope.SustainLevel := 0.0;
-          LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.72;
-        end;
-      else
-        begin
-          { Airy snare-wire sizzle (3.8..12+ kHz at 48 kHz) }
-          LVoice.Shape := wsNoise;
-          LVoice.FilterModel := vfmBiquad;
-          LVoice.BiquadKind := bkHighPass;
-          LVoice.BiquadQ := 0.76;
-          LVoice.CutoffHz := Min(3800.0, ASampleRate * 0.37);
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.72);
-          LVoice.Envelope.AttackSeconds := 0.0005;
-          LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.66;
-          LVoice.Envelope.SustainLevel := 0.02;
-          LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.75;
-        end;
-      end;
-      LZones[LIndex].Voice := LVoice;
-      Continue;
-    end;
-
-    { === Upgraded pcLiveRock Hats & Bronze Cymbals (3+4+5 velocity tiers, ~+10..12 dB) === }
-    if (ASettings.Character = pcLiveRock) and (ASettings.Kind in [pkClosedHat, pkOpenHat, pkRide]) then
+    { === 4-Tier Studio & Live-Rock Hats / Ride / Open Hat (Chokeable) / Bronze Crash === }
+    if (ASettings.Character in [pcLiveRock, pcRichStudio]) and (ASettings.Kind in [pkClosedHat, pkOpenHat, pkRide]) then
     begin
       if LIndex <= 2 then
       begin
-        { Tier A (vel 1..78): Tight closed hi-hat chick / crisp ride stick tip }
+        { Tier A (vel 1..78): Tight crisp closed hi-hat chick (32..52 ms, zero wash!) }
         LZones[LIndex].MinimumVelocity := 1;
         LZones[LIndex].MaximumVelocity := 78;
         case LIndex of
           0: begin
-            { High-passed air shimmer }
             LVoice.Shape := wsNoise;
             LVoice.FilterModel := vfmBiquad;
             LVoice.BiquadKind := bkHighPass;
-            LVoice.BiquadQ := 0.85;
-            LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.92, 5600.0), ASampleRate * 0.40);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.85);
-            LVoice.Envelope.AttackSeconds := 0.0005;
-            LVoice.Envelope.DecaySeconds := 0.050;
-            LVoice.Envelope.SustainLevel := 0.0;
-            LVoice.Envelope.ReleaseSeconds := 0.024;
-          end;
-          1: begin
-            { 6-oscillator inharmonic bronze modal cluster (2.35..10.5 kHz) }
-            FFactories[LIndex] := TPercussionBronzeModalFactory.Create(2350.0);
-            LVoice.SourceFactory := FFactories[LIndex];
-            LVoice.FilterModel := vfmBiquad;
-            LVoice.BiquadKind := bkHighPass;
-            LVoice.BiquadQ := 0.78;
-            LVoice.CutoffHz := Min(4200.0, ASampleRate * 0.38);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.35);
-            LVoice.Envelope.AttackSeconds := 0.0005;
-            LVoice.Envelope.DecaySeconds := 0.040;
+            LVoice.BiquadQ := 0.88;
+            LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.94, 5800.0), ASampleRate * 0.41);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.80);
+            LVoice.Envelope.AttackSeconds := 0.0004;
+            LVoice.Envelope.DecaySeconds := IfThen(ASettings.Character = pcLiveRock, 0.044, 0.036);
             LVoice.Envelope.SustainLevel := 0.0;
             LVoice.Envelope.ReleaseSeconds := 0.020;
           end;
+          1: begin
+            FFactories[LIndex] := TPercussionBronzeModalFactory.Create(IfThen(ASettings.Character = pcLiveRock, 2380.0, 2320.0));
+            LVoice.SourceFactory := FFactories[LIndex];
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkHighPass;
+            LVoice.BiquadQ := 0.80;
+            LVoice.CutoffHz := Min(4400.0, ASampleRate * 0.39);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.25);
+            LVoice.Envelope.AttackSeconds := 0.0004;
+            LVoice.Envelope.DecaySeconds := IfThen(ASettings.Character = pcLiveRock, 0.036, 0.030);
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.018;
+          end;
         else
           begin
-            { Crisp 3 ms wooden stick-tip transient (4.5..7.5 kHz) }
+            { Crisp 2.8 ms wooden stick-tip transient (4.8..7.5 kHz) }
             LVoice.Shape := wsNoise;
             LVoice.FilterModel := vfmBiquad;
             LVoice.BiquadKind := bkBandPass;
-            LVoice.BiquadQ := 1.25;
-            LVoice.CutoffHz := Min(5900.0, ASampleRate * 0.39);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.15);
+            LVoice.BiquadQ := 1.28;
+            LVoice.CutoffHz := Min(6000.0, ASampleRate * 0.39);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.10);
             LVoice.Envelope.AttackSeconds := 0.0003;
-            LVoice.Envelope.DecaySeconds := 0.0032;
+            LVoice.Envelope.DecaySeconds := 0.0030;
             LVoice.Envelope.SustainLevel := 0.0;
-            LVoice.Envelope.ReleaseSeconds := 0.0025;
+            LVoice.Envelope.ReleaseSeconds := 0.0024;
           end;
         end;
       end
       else if LIndex <= 6 then
       begin
-        { Tier B (vel 79..114): Sloshy half-open rock hi-hat / warm bronze ride wash }
+        { Tier B1 (vel 79..96): Controlled studio ride bow / tight hat accent (no cymbal splash!) }
         LZones[LIndex].MinimumVelocity := 79;
-        LZones[LIndex].MaximumVelocity := 114;
+        LZones[LIndex].MaximumVelocity := 96;
         case LIndex of
           3: begin
-            { High-passed air shimmer wash }
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkHighPass;
+            LVoice.BiquadQ := 0.76;
+            LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.76, 4400.0), ASampleRate * 0.40);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.55);
+            LVoice.Envelope.AttackSeconds := 0.0008;
+            LVoice.Envelope.DecaySeconds := 0.165;
+            LVoice.Envelope.SustainLevel := 0.08;
+            LVoice.Envelope.ReleaseSeconds := 0.095;
+          end;
+          4, 5: begin
+            if LIndex = 4 then
+            begin
+              FFactories[LIndex] := TPercussionBronzeModalFactory.Create(1740.0);
+              LVoice.CutoffHz := Min(3200.0, ASampleRate * 0.36);
+              LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.85);
+              LVoice.Envelope.DecaySeconds := 0.155;
+              LVoice.Envelope.ReleaseSeconds := 0.090;
+            end
+            else
+            begin
+              FFactories[LIndex] := TPercussionBronzeModalFactory.Create(2680.0);
+              LVoice.CutoffHz := Min(4500.0, ASampleRate * 0.38);
+              LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.70);
+              LVoice.Envelope.DecaySeconds := 0.125;
+              LVoice.Envelope.ReleaseSeconds := 0.075;
+            end;
+            LVoice.SourceFactory := FFactories[LIndex];
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkHighPass;
+            LVoice.BiquadQ := 0.78;
+            LVoice.Envelope.AttackSeconds := 0.0008;
+            LVoice.Envelope.SustainLevel := 0.06;
+          end;
+        else
+          begin
+            { Focused woody ride-bow stick ping (3.4 kHz Q=1.55) }
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := 1.55;
+            LVoice.CutoffHz := Min(3450.0, ASampleRate * 0.38);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.15);
+            LVoice.Envelope.AttackSeconds := 0.0003;
+            LVoice.Envelope.DecaySeconds := 0.0085;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.006;
+          end;
+        end;
+      end
+      else if LIndex <= 10 then
+      begin
+        { Tier B2 (vel 97..114): Half-open hi-hat sizzle with fast 18 ms pedal-choke release! }
+        LZones[LIndex].MinimumVelocity := 97;
+        LZones[LIndex].MaximumVelocity := 114;
+        case LIndex of
+          7: begin
             LVoice.Shape := wsNoise;
             LVoice.FilterModel := vfmBiquad;
             LVoice.BiquadKind := bkHighPass;
             LVoice.BiquadQ := 0.68;
-            LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.66, 3650.0), ASampleRate * 0.40);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.05);
-            LVoice.Envelope.AttackSeconds := 0.0012;
-            LVoice.Envelope.DecaySeconds := Max(0.20, ASettings.GateSeconds * 1.40);
-            LVoice.Envelope.SustainLevel := 0.22;
-            LVoice.Envelope.ReleaseSeconds := Min(2.0, Max(0.22, ASettings.ReleaseSeconds * 2.2));
+            LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.68, 3750.0), ASampleRate * 0.40);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.95);
+            LVoice.Envelope.AttackSeconds := 0.0010;
+            LVoice.Envelope.DecaySeconds := 0.285;
+            LVoice.Envelope.SustainLevel := 0.30;
+            LVoice.Envelope.ReleaseSeconds := 0.018;
           end;
-          4, 5: begin
-            { Dual 6-oscillator bronze modal clusters (warm lower + shimmering upper) }
-            if LIndex = 4 then
+          8, 9: begin
+            if LIndex = 8 then
             begin
               FFactories[LIndex] := TPercussionBronzeModalFactory.Create(1650.0);
               LVoice.CutoffHz := Min(3000.0, ASampleRate * 0.36);
-              LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.05);
-              LVoice.Envelope.DecaySeconds := 0.17;
-              LVoice.Envelope.ReleaseSeconds := 0.18;
+              LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.00);
+              LVoice.Envelope.DecaySeconds := 0.240;
             end
             else
             begin
               FFactories[LIndex] := TPercussionBronzeModalFactory.Create(2500.0);
               LVoice.CutoffHz := Min(4200.0, ASampleRate * 0.38);
-              LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.90);
-              LVoice.Envelope.DecaySeconds := 0.14;
-              LVoice.Envelope.ReleaseSeconds := 0.15;
+              LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.85);
+              LVoice.Envelope.DecaySeconds := 0.205;
             end;
             LVoice.SourceFactory := FFactories[LIndex];
             LVoice.FilterModel := vfmBiquad;
             LVoice.BiquadKind := bkHighPass;
             LVoice.BiquadQ := 0.74;
-            LVoice.Envelope.AttackSeconds := 0.0012;
-            LVoice.Envelope.SustainLevel := 0.14;
+            LVoice.Envelope.AttackSeconds := 0.0010;
+            LVoice.Envelope.SustainLevel := 0.22;
+            LVoice.Envelope.ReleaseSeconds := 0.018;
           end;
         else
           begin
-            { Crisp 3 ms wooden stick-tip transient (4.5..7.5 kHz) }
             LVoice.Shape := wsNoise;
             LVoice.FilterModel := vfmBiquad;
             LVoice.BiquadKind := bkBandPass;
             LVoice.BiquadQ := 1.20;
             LVoice.CutoffHz := Min(5600.0, ASampleRate * 0.39);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.15);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.05);
             LVoice.Envelope.AttackSeconds := 0.0003;
             LVoice.Envelope.DecaySeconds := 0.0035;
             LVoice.Envelope.SustainLevel := 0.0;
@@ -1103,50 +1275,48 @@ begin
       end
       else
       begin
-        { Tier C (vel 115..127): Massive hammered bronze crash cymbal with shimmering tail }
+        { Tier C (vel 115..127): Hammered bronze crash cymbal with shimmering tail }
         LZones[LIndex].MinimumVelocity := 115;
         LZones[LIndex].MaximumVelocity := 127;
         case LIndex of
-          7: begin
-            { Wide crash bronze air shimmer wash }
+          11: begin
             LVoice.Shape := wsNoise;
             LVoice.FilterModel := vfmBiquad;
             LVoice.BiquadKind := bkHighPass;
             LVoice.BiquadQ := 0.58;
             LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.48, 2550.0), ASampleRate * 0.38);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.55);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.45);
             LVoice.Envelope.AttackSeconds := 0.0025;
             LVoice.Envelope.DecaySeconds := 0.30;
-            LVoice.Envelope.SustainLevel := 0.54;
-            LVoice.Envelope.ReleaseSeconds := 0.88;
+            LVoice.Envelope.SustainLevel := 0.52;
+            LVoice.Envelope.ReleaseSeconds := 0.85;
           end;
-          8, 9, 10: begin
-            { Triple stacked 6-oscillator hammered bronze modal clusters (1.4..11.5 kHz) }
+          12, 13, 14: begin
             case LIndex of
-              8: begin
+              12: begin
                 FFactories[LIndex] := TPercussionBronzeModalFactory.Create(1420.0);
                 LVoice.CutoffHz := Min(2200.0, ASampleRate * 0.34);
-                LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.05);
+                LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.00);
                 LVoice.Envelope.DecaySeconds := 0.28;
-                LVoice.Envelope.SustainLevel := 0.42;
-                LVoice.Envelope.ReleaseSeconds := 0.72;
+                LVoice.Envelope.SustainLevel := 0.40;
+                LVoice.Envelope.ReleaseSeconds := 0.70;
               end;
-              9: begin
+              13: begin
                 FFactories[LIndex] := TPercussionBronzeModalFactory.Create(2050.0);
                 LVoice.CutoffHz := Min(3200.0, ASampleRate * 0.36);
-                LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.95);
+                LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.90);
                 LVoice.Envelope.DecaySeconds := 0.25;
-                LVoice.Envelope.SustainLevel := 0.38;
-                LVoice.Envelope.ReleaseSeconds := 0.66;
+                LVoice.Envelope.SustainLevel := 0.36;
+                LVoice.Envelope.ReleaseSeconds := 0.64;
               end;
             else
               begin
                 FFactories[LIndex] := TPercussionBronzeModalFactory.Create(2560.0);
                 LVoice.CutoffHz := Min(4400.0, ASampleRate * 0.38);
-                LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.75);
+                LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.72);
                 LVoice.Envelope.DecaySeconds := 0.22;
-                LVoice.Envelope.SustainLevel := 0.34;
-                LVoice.Envelope.ReleaseSeconds := 0.58;
+                LVoice.Envelope.SustainLevel := 0.32;
+                LVoice.Envelope.ReleaseSeconds := 0.56;
               end;
             end;
             LVoice.SourceFactory := FFactories[LIndex];
@@ -1157,13 +1327,12 @@ begin
           end;
         else
           begin
-            { Fierce 3.5 ms crash edge/stick impact transient }
             LVoice.Shape := wsNoise;
             LVoice.FilterModel := vfmBiquad;
             LVoice.BiquadKind := bkBandPass;
             LVoice.BiquadQ := 1.05;
             LVoice.CutoffHz := Min(5200.0, ASampleRate * 0.39);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.25);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.15);
             LVoice.Envelope.AttackSeconds := 0.0004;
             LVoice.Envelope.DecaySeconds := 0.0040;
             LVoice.Envelope.SustainLevel := 0.0;
@@ -1175,58 +1344,97 @@ begin
       Continue;
     end;
 
-    { === Upgraded pcRichStudio Hats & Ride (3 layers, ~+10..12 dB) === }
-    if (ASettings.Character = pcRichStudio) and (ASettings.Kind in [pkClosedHat, pkOpenHat, pkRide]) then
+    { === Preserved pcStandard Snare Tom-Tom key zones (keys 48/45/41 on Part 4) === }
+    if (ASettings.Character = pcStandard) and (ASettings.Kind = pkSnare) and (LIndex >= 2) then
     begin
       case LIndex of
-        0: begin
-          { High-passed air shimmer }
-          LVoice.Shape := wsNoise;
-          LVoice.FilterModel := vfmBiquad;
-          LVoice.BiquadKind := bkHighPass;
-          if ASettings.Kind = pkClosedHat then
-            LVoice.BiquadQ := 0.90
+        2, 3: begin
+          LZones[LIndex].MinimumKey := 48;
+          LZones[LIndex].MaximumKey := 48;
+          LVoice.Pan := -0.18;
+          if LIndex = 2 then
+          begin
+            FFactories[LIndex] := TPercussionKickBodyFactory.Create(166.0, 128.0, 112.0, 0.012, 0.095, 1.12);
+            LVoice.SourceFactory := FFactories[LIndex];
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 2400.0);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.45);
+            LVoice.Envelope.AttackSeconds := 0.0005;
+            LVoice.Envelope.DecaySeconds := 0.165;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.085;
+          end
           else
-            LVoice.BiquadQ := 0.75;
-          LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.90, 5200.0), ASampleRate * 0.41);
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.85);
-          LVoice.Envelope.AttackSeconds := 0.0005;
-          LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.85;
-          LVoice.Envelope.SustainLevel := 0.02;
-          LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds;
-        end;
-        1: begin
-          { 6-oscillator inharmonic bronze/metallic modal cluster }
-          case ASettings.Kind of
-            pkClosedHat: FFactories[LIndex] := TPercussionBronzeModalFactory.Create(2320.0);
-            pkOpenHat:   FFactories[LIndex] := TPercussionBronzeModalFactory.Create(1960.0);
-          else
-            FFactories[LIndex] := TPercussionBronzeModalFactory.Create(1740.0);
+          begin
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := 1.65;
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 2900.0);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.85);
+            LVoice.Envelope.AttackSeconds := 0.0004;
+            LVoice.Envelope.DecaySeconds := 0.007;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.006;
           end;
-          LVoice.SourceFactory := FFactories[LIndex];
-          LVoice.FilterModel := vfmBiquad;
-          LVoice.BiquadKind := bkHighPass;
-          LVoice.BiquadQ := 0.82;
-          LVoice.CutoffHz := Min(Max(ASettings.CutoffHz * 0.78, 3800.0), ASampleRate * 0.40);
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.30);
-          LVoice.Envelope.AttackSeconds := 0.0005;
-          LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.78;
-          LVoice.Envelope.SustainLevel := 0.0;
-          LVoice.Envelope.ReleaseSeconds := ASettings.ReleaseSeconds * 0.90;
+        end;
+        4, 5: begin
+          LZones[LIndex].MinimumKey := 45;
+          LZones[LIndex].MaximumKey := 45;
+          LVoice.Pan := -0.04;
+          if LIndex = 4 then
+          begin
+            FFactories[LIndex] := TPercussionKickBodyFactory.Create(128.0, 98.0, 86.0, 0.014, 0.125, 1.15);
+            LVoice.SourceFactory := FFactories[LIndex];
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 2000.0);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.50);
+            LVoice.Envelope.AttackSeconds := 0.0005;
+            LVoice.Envelope.DecaySeconds := 0.210;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.105;
+          end
+          else
+          begin
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := 1.55;
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 2400.0);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.82);
+            LVoice.Envelope.AttackSeconds := 0.0004;
+            LVoice.Envelope.DecaySeconds := 0.008;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.007;
+          end;
         end;
       else
         begin
-          { Crisp 3 ms wooden stick-tip transient (4.5..7.5 kHz) }
-          LVoice.Shape := wsNoise;
-          LVoice.FilterModel := vfmBiquad;
-          LVoice.BiquadKind := bkBandPass;
-          LVoice.BiquadQ := 1.28;
-          LVoice.CutoffHz := Min(6000.0, ASampleRate * 0.39);
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 3.00);
-          LVoice.Envelope.AttackSeconds := 0.0003;
-          LVoice.Envelope.DecaySeconds := 0.0032;
-          LVoice.Envelope.SustainLevel := 0.0;
-          LVoice.Envelope.ReleaseSeconds := 0.0025;
+          LZones[LIndex].MinimumKey := 41;
+          LZones[LIndex].MaximumKey := 41;
+          LVoice.Pan := 0.22;
+          if LIndex = 6 then
+          begin
+            FFactories[LIndex] := TPercussionKickBodyFactory.Create(94.0, 70.0, 60.0, 0.016, 0.165, 1.18);
+            LVoice.SourceFactory := FFactories[LIndex];
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 1600.0);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.60);
+            LVoice.Envelope.AttackSeconds := 0.0006;
+            LVoice.Envelope.DecaySeconds := 0.285;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.135;
+          end
+          else
+          begin
+            LVoice.Shape := wsNoise;
+            LVoice.FilterModel := vfmBiquad;
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := 1.45;
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 1950.0);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.80);
+            LVoice.Envelope.AttackSeconds := 0.0005;
+            LVoice.Envelope.DecaySeconds := 0.009;
+            LVoice.Envelope.SustainLevel := 0.0;
+            LVoice.Envelope.ReleaseSeconds := 0.008;
+          end;
         end;
       end;
       LZones[LIndex].Voice := LVoice;
@@ -1349,7 +1557,7 @@ begin
     LZones[LIndex].Voice := LVoice;
   end;
   FInstrument := TPercussionHitInstrument.CreateWithJitter(LZones,
-    ASettings.Character in [pcRichStudio, pcLiveRock]);
+    ASettings.Character in [pcRichStudio, pcLiveRock], ASettings.Kind);
 end;
 
 destructor TPercussionInstrument.Destroy;

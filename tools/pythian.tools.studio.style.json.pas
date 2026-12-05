@@ -100,6 +100,10 @@ var
   LFlatTexFx: array[0..StyleTexCount * StyleFxCount - 1] of Double;
   LFlatDrumProb: array[0..23] of Double;
   LFlatDrumVel: array[0..23] of Double;
+  LFlatDrumGhost: array[0..23] of Double;
+  LPatsArr, LStepsArr, LStepRow: TJSONArray;
+  LPatObj: TJSONObject;
+  I: Integer;
 begin
   Result := TJSONObject.Create;
   Result.Add('format', 'pythian.wfc.learned-production.v1');
@@ -162,11 +166,37 @@ begin
       begin
         LFlatDrumProb[R * 8 + C] := ACorpus.DrumStepProb[R, C];
         LFlatDrumVel[R * 8 + C] := ACorpus.DrumStepVel[R, C];
+        LFlatDrumGhost[R * 8 + C] := ACorpus.DrumGhostProb[R, C];
       end;
     Result.Add('drum_step_prob', EncodeDoubleMat(LFlatDrumProb, 3, 8));
     Result.Add('drum_step_vel', EncodeDoubleMat(LFlatDrumVel, 3, 8));
+    Result.Add('drum_ghost_prob', EncodeDoubleMat(LFlatDrumGhost, 3, 8));
+    Result.Add('drum_bar_density', EncodeDoubleVec(ACorpus.DrumBarDensity));
     Result.Add('bass_step_prob', EncodeDoubleVec(ACorpus.BassStepProb));
     Result.Add('chord_step_prob', EncodeDoubleVec(ACorpus.ChordStepProb));
+    if Length(ACorpus.DrumPatterns) > 0 then
+    begin
+      LPatsArr := TJSONArray.Create;
+      for I := 0 to High(ACorpus.DrumPatterns) do
+      begin
+        LPatObj := TJSONObject.Create;
+        LStepsArr := TJSONArray.Create;
+        for R := 0 to 2 do
+        begin
+          LStepRow := TJSONArray.Create;
+          for C := 0 to 7 do
+            LStepRow.Add(ACorpus.DrumPatterns[I].Steps[R, C]);
+          LStepsArr.Add(LStepRow);
+        end;
+        LPatObj.Add('steps', LStepsArr);
+        LPatObj.Add('is_fill', ACorpus.DrumPatterns[I].IsFill);
+        LPatObj.Add('energy', R4(ACorpus.DrumPatterns[I].Energy01));
+        LPatObj.Add('weight', R4(ACorpus.DrumPatterns[I].Weight));
+        LPatObj.Add('hit_count', ACorpus.DrumPatterns[I].HitCount);
+        LPatsArr.Add(LPatObj);
+      end;
+      Result.Add('drum_patterns', LPatsArr);
+    end;
   end;
   Result.Add('has_learned_fx_space', ACorpus.HasLearnedFxSpace);
   if ACorpus.HasLearnedFxSpace then
@@ -192,9 +222,10 @@ end;
 
 function DecodeLearnedProductionCorpus(const AValue: TJSONData): TLearnedProductionCorpus;
 var
-  LObj: TJSONObject;
-  LArr, LRow: TJSONArray;
-  R, C: Integer;
+  LObj, LPatObj: TJSONObject;
+  LArr, LRow, LStepsArr, LStepRow: TJSONArray;
+  R, C, I, LPatCount: Integer;
+  LDensSum: Double;
 begin
   Result := DefaultLearnedProductionCorpus;
   if (AValue = nil) or (AValue.JSONType <> jtObject) then Exit;
@@ -342,6 +373,61 @@ begin
       LArr := LObj.Arrays['chord_step_prob'];
       for C := 0 to Min(7, LArr.Count - 1) do
         Result.ChordStepProb[C] := Max(0.0, Min(1.0, LArr[C].AsFloat));
+    end;
+    if (LObj.Find('drum_ghost_prob') <> nil) and (LObj.Find('drum_ghost_prob').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['drum_ghost_prob'];
+      for R := 0 to Min(2, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(7, LRow.Count - 1) do
+            Result.DrumGhostProb[R, C] := Max(0.0, Min(1.0, LRow[C].AsFloat));
+        end;
+    end;
+    if (LObj.Find('drum_bar_density') <> nil) and (LObj.Find('drum_bar_density').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['drum_bar_density'];
+      for R := 0 to Min(2, LArr.Count - 1) do
+        Result.DrumBarDensity[R] := Max(0.0, Min(8.0, LArr[R].AsFloat));
+    end
+    else
+    begin
+      { Legacy .pysg backward compatibility: derive exact DrumBarDensity from DrumStepProb }
+      for R := 0 to 2 do
+      begin
+        LDensSum := 0.0;
+        for C := 0 to 7 do
+          LDensSum := LDensSum + Result.DrumStepProb[R, C];
+        Result.DrumBarDensity[R] := Max(0.0, Min(8.0, LDensSum));
+      end;
+    end;
+    if (LObj.Find('drum_patterns') <> nil) and (LObj.Find('drum_patterns').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['drum_patterns'];
+      LPatCount := Min(MaximumLearnedDrumPatterns, LArr.Count);
+      SetLength(Result.DrumPatterns, LPatCount);
+      for I := 0 to LPatCount - 1 do
+      begin
+        Result.DrumPatterns[I] := Default(TLearnedDrumPattern);
+        if LArr[I].JSONType <> jtObject then Continue;
+        LPatObj := LArr.Objects[I];
+        if (LPatObj.Find('steps') <> nil) and (LPatObj.Find('steps').JSONType = jtArray) then
+        begin
+          LStepsArr := LPatObj.Arrays['steps'];
+          for R := 0 to Min(2, LStepsArr.Count - 1) do
+            if LStepsArr[R].JSONType = jtArray then
+            begin
+              LStepRow := TJSONArray(LStepsArr[R]);
+              for C := 0 to Min(7, LStepRow.Count - 1) do
+                Result.DrumPatterns[I].Steps[R, C] := Byte(Max(0, Min(127, LStepRow.Integers[C])));
+            end;
+        end;
+        Result.DrumPatterns[I].IsFill := LPatObj.Get('is_fill', False);
+        Result.DrumPatterns[I].Energy01 := Max(0.0, Min(1.0, LPatObj.Get('energy', 0.5)));
+        Result.DrumPatterns[I].Weight := Max(0.0, LPatObj.Get('weight', 0.0));
+        Result.DrumPatterns[I].HitCount := Byte(Max(0, Min(24, LPatObj.Get('hit_count', 0))));
+      end;
     end;
   end;
   Result.HasLearnedFxSpace := LObj.Get('has_learned_fx_space', False);

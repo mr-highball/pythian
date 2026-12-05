@@ -114,6 +114,15 @@ type
     pfxGatedHall
   );
 
+  TProductionDrumPhraseRole = (
+    dprSparse,
+    dprPocketA,
+    dprPocketB,
+    dprDrive,
+    dprFillLight,
+    dprFillBig
+  );
+
   TProductionBarPin = record
     BarIndex: Integer;
     ArcToken: String;     // '' = unconstrained
@@ -140,6 +149,8 @@ type
     GuitarStyle: TProductionGuitarStyle;
     DynamicPercent: Integer;
     DrumDensityPercent: Integer;
+    DrumPhrase: TProductionDrumPhraseRole;
+    DrumPhraseToken: String;
     ArpVelocity: Integer;
     FilterCutoffScale: Double;
     BloomSend01: Double;
@@ -188,6 +199,7 @@ function ProductionArcToken(const AArc: TProductionArcKind): String;
 function ProductionTextureToken(const ATexture: TProductionTextureKind): String;
 function ProductionFeelToken(const AFeel: TProductionTempoFeelKind): String;
 function ProductionFxSpaceToken(const AFx: TProductionFxSpaceKind): String;
+function ProductionDrumPhraseToken(const ARole: TProductionDrumPhraseRole): String;
 function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
 function ProductionArpStyleName(const AStyle: TProductionArpStyle): String;
 function ProductionGuitarStyleName(const AStyle: TProductionGuitarStyle): String;
@@ -195,6 +207,7 @@ function TryParseProductionArcToken(const AToken: String; out AArc: TProductionA
 function TryParseProductionTextureToken(const AToken: String; out ATexture: TProductionTextureKind): Boolean;
 function TryParseProductionFeelToken(const AToken: String; out AFeel: TProductionTempoFeelKind): Boolean;
 function TryParseProductionFxSpaceToken(const AToken: String; out AFx: TProductionFxSpaceKind): Boolean;
+function TryParseProductionDrumPhraseToken(const AToken: String; out ARole: TProductionDrumPhraseRole): Boolean;
 function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
 
 { Solves the 2-pass bar-level WFC production graph deterministically for
@@ -237,6 +250,11 @@ const
     'fx_wide_chorus', 'fx_cavern_wash', 'fx_gated_hall'
   );
 
+  CDrumPhraseTokens: array[TProductionDrumPhraseRole] of String = (
+    'drum_sparse', 'drum_pocket_a', 'drum_pocket_b', 'drum_drive',
+    'drum_fill_light', 'drum_fill_big'
+  );
+
 function Clamp01(const AValue: Double): Double;
 begin
   if (AValue <= 0.0) or IsNan(AValue) then Result := 0.0
@@ -262,6 +280,11 @@ end;
 function ProductionFxSpaceToken(const AFx: TProductionFxSpaceKind): String;
 begin
   Result := CFxSpaceTokens[AFx];
+end;
+
+function ProductionDrumPhraseToken(const ARole: TProductionDrumPhraseRole): String;
+begin
+  Result := CDrumPhraseTokens[ARole];
 end;
 
 function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
@@ -351,6 +374,21 @@ begin
       Exit(True);
     end;
   AFx := pfxWarmRoom;
+  Result := False;
+end;
+
+function TryParseProductionDrumPhraseToken(const AToken: String;
+  out ARole: TProductionDrumPhraseRole): Boolean;
+var
+  R: TProductionDrumPhraseRole;
+begin
+  for R := Low(TProductionDrumPhraseRole) to High(TProductionDrumPhraseRole) do
+    if CDrumPhraseTokens[R] = AToken then
+    begin
+      ARole := R;
+      Exit(True);
+    end;
+  ARole := dprPocketA;
   Result := False;
 end;
 
@@ -793,6 +831,64 @@ begin
   ABar.SnareGate01 := Clamp01(LSnareGate);
   ABar.StereoWidth := Max(0.50, Min(1.60, LWidth));
   ABar.FxWetScale01 := Clamp01(LWetScale);
+end;
+
+procedure AssignBarDrumPhraseRoles(var ABars: TProductionBarPlans);
+var
+  X, N: Integer;
+  LRole: TProductionDrumPhraseRole;
+  LNextEntersPeak, LNextFeelChanges, LNextLeavesQuiet, LIsLastBar: Boolean;
+begin
+  N := Length(ABars);
+  for X := 0 to N - 1 do
+  begin
+    if ABars[X].DrumDensityPercent <= 0 then
+    begin
+      LRole := dprSparse;
+    end
+    else
+    begin
+      LIsLastBar := (X = N - 1);
+      LNextEntersPeak := (X + 1 < N) and (ABars[X + 1].Arc = pakPeak) and
+        (ABars[X].Arc <> pakPeak) and (ABars[X + 1].DrumDensityPercent > 0);
+      LNextFeelChanges := (X + 1 < N) and (ABars[X + 1].Feel <> ABars[X].Feel) and
+        (ABars[X + 1].Feel <> pfkBreakdown) and (ABars[X + 1].Feel <> pfkRitard) and
+        (ABars[X + 1].DrumDensityPercent > 0);
+      LNextLeavesQuiet := (X + 1 < N) and (ABars[X].Arc in [pakIntro, pakDrop]) and
+        (ABars[X + 1].Arc in [pakPulse, pakLift, pakPeak]) and
+        (ABars[X + 1].DrumDensityPercent > 0);
+
+      if (ABars[X].Arc in [pakIntro, pakDrop, pakResolve]) or
+         (ABars[X].Feel in [pfkBreakdown, pfkRitard]) then
+      begin
+        if LNextEntersPeak and (ABars[X].DrumDensityPercent >= 35) then
+          LRole := dprFillBig
+        else if LNextLeavesQuiet and (ABars[X].DrumDensityPercent >= 35) then
+          LRole := dprFillLight
+        else
+          LRole := dprSparse;
+      end
+      else
+      begin
+        if (not LIsLastBar) and
+           (LNextEntersPeak or LNextFeelChanges or
+            (((X + 1) mod 8 = 0) and (not (ABars[X + 1].Arc in [pakResolve, pakDrop])))) then
+          LRole := dprFillBig
+        else if (not LIsLastBar) and (((X + 1) mod 4 = 0) and (ABars[X + 1].Arc <> pakDrop)) then
+          LRole := dprFillLight
+        else if (X mod 4) = 1 then
+          LRole := dprPocketB
+        else if (ABars[X].Arc = pakPeak) or (ABars[X].Feel = pfkDoubleTime) then
+          LRole := dprDrive
+        else if (ABars[X].Arc = pakLift) and ((X mod 4) = 2) then
+          LRole := dprDrive
+        else
+          LRole := dprPocketA;
+      end;
+    end;
+    ABars[X].DrumPhrase := LRole;
+    ABars[X].DrumPhraseToken := CDrumPhraseTokens[LRole];
+  end;
 end;
 
 function SolveWfcProductionPlan(const ABarCount: Integer;
@@ -2475,6 +2571,10 @@ begin
     PopulateBarFxSendParameters(Result.Bars[X], AProfile);
     LPrevEndScale := Result.Bars[X].TempoScaleEnd;
   end;
+
+  { Assign deterministic phrase-aware drum performance roles across the solved
+    4-pass bar structure (Sparse / PocketA / PocketB / Drive / FillLight / FillBig). }
+  AssignBarDrumPhraseRoles(Result.Bars);
 
   { Smooth pre-boundary tempo transition ramps: keep bars 0..2 of a feel section
     rock-solid in pocket, and glide the turnaround bar Bar[X-1] smoothly into a

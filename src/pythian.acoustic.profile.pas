@@ -35,7 +35,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-fx-isolated-v7';
+  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v8';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -98,6 +98,11 @@ type
     EchoStrength01: Double;
     EchoDelayBeatRatio: Double;
     ModulationDepth01: Double;
+    { Universal pure-DSP drum micro-groove & articulation descriptors (0..1) }
+    DrumMicroJitter01: Double;
+    SnareLayback01: Double;
+    HatSubdiv16th01: Double;
+    DrumDynContrast01: Double;
   end;
 
   TAcousticProfiles = array of TAcousticProfile;
@@ -221,6 +226,10 @@ begin
   Result.EchoStrength01 := 0.0;
   Result.EchoDelayBeatRatio := 0.75;
   Result.ModulationDepth01 := 0.0;
+  Result.DrumMicroJitter01 := 0.25;
+  Result.SnareLayback01 := 0.25;
+  Result.HatSubdiv16th01 := 0.15;
+  Result.DrumDynContrast01 := 0.50;
 end;
 
 function AcousticTimbreFamilyKey(const AFamily: TAcousticTimbreFamily): String;
@@ -448,6 +457,10 @@ begin
   Check01(AProfile.KeyDownBloom01, 'KeyDownBloom01');
   Check01(AProfile.EchoStrength01, 'EchoStrength01');
   Check01(AProfile.ModulationDepth01, 'ModulationDepth01');
+  Check01(AProfile.DrumMicroJitter01, 'DrumMicroJitter01');
+  Check01(AProfile.SnareLayback01, 'SnareLayback01');
+  Check01(AProfile.HatSubdiv16th01, 'HatSubdiv16th01');
+  Check01(AProfile.DrumDynContrast01, 'DrumDynContrast01');
   RequireFinite(AProfile.EchoDelayBeatRatio, 'EchoDelayBeatRatio');
   if (Abs(AProfile.EchoDelayBeatRatio - 0.50) > 1E-6) and
      (Abs(AProfile.EchoDelayBeatRatio - 0.75) > 1E-6) and
@@ -707,6 +720,24 @@ var
   LPunchFlux, LPunchCrest: Double;
   LSpaceFloor, LSpaceTail, LSpaceWidth: Double;
   LSwingBins, LSwingBinW: array[0..23] of Double;
+  LKickBins, LSnareBins, LHatBins: array[0..23] of Double;
+  LKickFine, LSnareFine, LFineBinW: array[0..95] of Double;
+  LSwFluxSeries: array of Double;
+  LSwBandLinSeries: array[0..2] of array of Double;
+  LPercPeakVals: array of Double;
+  LSwA220, LSwA420, LSwA3400, LSwA4800, LSwLp220, LSwLp420, LSwLp3400, LSwLp4800: Double;
+  LSwKickE, LSwSnareE, LSwHatE, LSwKickS, LSwSnareS, LSwHatS: Double;
+  LSwPrevKick, LSwPrevSnare, LSwPrevHat, LSwKickLog, LSwSnareLog, LSwHatLog: Double;
+  LSwKickRms, LSwSnareRms, LSwHatRms, LSwPrevKickRms, LSwPrevSnareRms, LSwPrevHatRms: Double;
+  LSwKickLinFlux, LSwSnareLinFlux, LSwHatLinFlux: Double;
+  LSwKickFlux, LSwSnareFlux, LSwHatFlux: Double;
+  LKickMean, LKickPeakV, LSnareMean, LSnarePeakV, LHatMean: Double;
+  LKickCent, LSnareCent, LDeltBins, LLagMs, LHatOnE, LHat16E: Double;
+  LSwBeatMs, LPercFloor, LPercP35, LPercP95, LJitterSqSum, LPeakBinF, LOffBinF, LDistBins, LDist0, LDist1: Double;
+  LBandDynSum, LBandFloor: Double;
+  LBandDynCnt, LBandIdx: Integer;
+  LKickPeakBin, LSnarePeakBin, LPercPeakCnt, LJitterCnt, LFine0, LFine1: Integer;
+  LFinePos, LFineFrac: Double;
   LBeatHops, LPhasePos, LPhaseFrac, LPeakVal, LMeanBin, LOffPeakVal, LOffSum, LOffW, LEx: Double;
   LSwRateHz, LSwE, LSwLogE, LSwPrevLogE, LSwFlux, LBin12, LPeakW, LPeakOffSum, LPeakSubOff: Double;
   LBin0, LBin1, LPeakBin, LOffPeak, LAligned, LSwHop, LSwHops, LSwBase: Integer;
@@ -1491,29 +1522,62 @@ begin
   else
     Result.PulseSubdivision := 1;
 
-  { 9b. Universal physical off-beat swing ratio (0.0 = straight 50/50, 1.0 = triplet 67/33):
-        compute a fast 5 ms time-domain positive log-energy flux series (~4x finer than one
-        swing bin), fold modulo 1 beat into 24 phase bins, align strongest beat peak to bin 0,
-        and gate non-zero swing on genuine off-beat prominence. }
+  { 9b. Universal physical off-beat swing ratio (0.0 = straight 50/50, 1.0 = triplet 67/33)
+        plus 5 ms band-split micro-groove metrics (DrumMicroJitter01, SnareLayback01,
+        HatSubdiv16th01, DrumDynContrast01) in a single O(N) pass. }
   Result.SwingRatio01 := 0.0;
+  Result.DrumMicroJitter01 := 0.25;
+  Result.SnareLayback01 := 0.25;
+  Result.HatSubdiv16th01 := 0.15;
+  Result.DrumDynContrast01 := 0.50;
   LSwHop := Max(32, LSr div 200);
   LSwHops := LFrames div LSwHop;
   if (LBeatHz >= 0.6) and (LBeatHz <= 4.0) and (LSwHops >= 120) then
   begin
     LSwRateHz := LSr / LSwHop;
     LBeatHops := LSwRateHz / LBeatHz;
+    LSwBeatMs := 1000.0 / LBeatHz;
     if LBeatHops >= 24.0 then
     begin
       for I := 0 to 23 do
       begin
         LSwingBins[I] := 0.0;
         LSwingBinW[I] := 0.0;
+        LKickBins[I] := 0.0;
+        LSnareBins[I] := 0.0;
+        LHatBins[I] := 0.0;
+      end;
+      SetLength(LSwFluxSeries, LSwHops);
+      for LBandIdx := 0 to 2 do
+        SetLength(LSwBandLinSeries[LBandIdx], LSwHops);
+      LSwA220 := 1.0 - Exp(-2.0 * Pi * Min(220.0, LSr * 0.42) / LSr);
+      LSwA420 := 1.0 - Exp(-2.0 * Pi * Min(420.0, LSr * 0.42) / LSr);
+      LSwA3400 := 1.0 - Exp(-2.0 * Pi * Min(3400.0, LSr * 0.42) / LSr);
+      LSwA4800 := 1.0 - Exp(-2.0 * Pi * Min(4800.0, LSr * 0.42) / LSr);
+      LSwLp220 := 0.0;
+      LSwLp420 := 0.0;
+      LSwLp3400 := 0.0;
+      LSwLp4800 := 0.0;
+      for I := 0 to 95 do
+      begin
+        LKickFine[I] := 0.0;
+        LSnareFine[I] := 0.0;
+        LFineBinW[I] := 0.0;
       end;
       LSwPrevLogE := 0.0;
+      LSwPrevKick := 0.0;
+      LSwPrevSnare := 0.0;
+      LSwPrevHat := 0.0;
+      LSwPrevKickRms := 0.0;
+      LSwPrevSnareRms := 0.0;
+      LSwPrevHatRms := 0.0;
       for H := 0 to LSwHops - 1 do
       begin
         LSwBase := H * LSwHop;
         LSwE := 0.0;
+        LSwKickE := 0.0;
+        LSwSnareE := 0.0;
+        LSwHatE := 0.0;
         for I := 0 to LSwHop - 1 do
         begin
           if LCh = 2 then
@@ -1521,13 +1585,55 @@ begin
           else
             LMono := AClip.SampleAt(LSwBase + I, 0);
           LSwE := LSwE + LMono * LMono;
+          LSwLp220 := LSwLp220 + LSwA220 * (LMono - LSwLp220);
+          LSwLp420 := LSwLp420 + LSwA420 * (LMono - LSwLp420);
+          LSwLp3400 := LSwLp3400 + LSwA3400 * (LMono - LSwLp3400);
+          LSwLp4800 := LSwLp4800 + LSwA4800 * (LMono - LSwLp4800);
+          LSwKickS := LSwLp220;
+          LSwSnareS := LSwLp3400 - LSwLp420;
+          LSwHatS := LMono - LSwLp4800;
+          LSwKickE := LSwKickE + LSwKickS * LSwKickS;
+          LSwSnareE := LSwSnareE + LSwSnareS * LSwSnareS;
+          LSwHatE := LSwHatE + LSwHatS * LSwHatS;
         end;
+        LSwKickRms := Sqrt(LSwKickE / LSwHop);
+        LSwSnareRms := Sqrt(LSwSnareE / LSwHop);
+        LSwHatRms := Sqrt(LSwHatE / LSwHop);
         LSwLogE := Ln(1.0 + 35.0 * Sqrt(LSwE / LSwHop));
+        LSwKickLog := Ln(1.0 + 40.0 * LSwKickRms);
+        LSwSnareLog := Ln(1.0 + 45.0 * LSwSnareRms);
+        LSwHatLog := Ln(1.0 + 60.0 * LSwHatRms);
         if H = 0 then
-          LSwFlux := 0.0
+        begin
+          LSwFlux := 0.0;
+          LSwKickFlux := 0.0;
+          LSwSnareFlux := 0.0;
+          LSwHatFlux := 0.0;
+          LSwKickLinFlux := 0.0;
+          LSwSnareLinFlux := 0.0;
+          LSwHatLinFlux := 0.0;
+        end
         else
+        begin
           LSwFlux := Max(0.0, LSwLogE - LSwPrevLogE);
+          LSwKickFlux := Max(0.0, LSwKickLog - LSwPrevKick);
+          LSwSnareFlux := Max(0.0, LSwSnareLog - LSwPrevSnare);
+          LSwHatFlux := Max(0.0, LSwHatLog - LSwPrevHat);
+          LSwKickLinFlux := Max(0.0, LSwKickRms - LSwPrevKickRms);
+          LSwSnareLinFlux := Max(0.0, LSwSnareRms - LSwPrevSnareRms);
+          LSwHatLinFlux := Max(0.0, LSwHatRms - LSwPrevHatRms);
+        end;
         LSwPrevLogE := LSwLogE;
+        LSwPrevKick := LSwKickLog;
+        LSwPrevSnare := LSwSnareLog;
+        LSwPrevHat := LSwHatLog;
+        LSwPrevKickRms := LSwKickRms;
+        LSwPrevSnareRms := LSwSnareRms;
+        LSwPrevHatRms := LSwHatRms;
+        LSwBandLinSeries[0][H] := LSwKickLinFlux;
+        LSwBandLinSeries[1][H] := LSwSnareLinFlux;
+        LSwBandLinSeries[2][H] := LSwHatLinFlux;
+        LSwFluxSeries[H] := LSwFlux + 0.55 * LSwSnareFlux + 0.45 * LSwKickFlux;
 
         LPhasePos := Frac(H / LBeatHops) * 24.0;
         LBin0 := Floor(LPhasePos) mod 24;
@@ -1538,14 +1644,51 @@ begin
         LSwingBinW[LBin0] := LSwingBinW[LBin0] + (1.0 - LPhaseFrac);
         LSwingBins[LBin1] := LSwingBins[LBin1] + LSwFlux * LPhaseFrac;
         LSwingBinW[LBin1] := LSwingBinW[LBin1] + LPhaseFrac;
+        LKickBins[LBin0] := LKickBins[LBin0] + LSwKickFlux * (1.0 - LPhaseFrac);
+        LKickBins[LBin1] := LKickBins[LBin1] + LSwKickFlux * LPhaseFrac;
+        LSnareBins[LBin0] := LSnareBins[LBin0] + LSwSnareFlux * (1.0 - LPhaseFrac);
+        LSnareBins[LBin1] := LSnareBins[LBin1] + LSwSnareFlux * LPhaseFrac;
+        LHatBins[LBin0] := LHatBins[LBin0] + LSwHatFlux * (1.0 - LPhaseFrac);
+        LHatBins[LBin1] := LHatBins[LBin1] + LSwHatFlux * LPhaseFrac;
+        { 96-bin fine phase (~5 ms/bin matching LSwHop) using linear RMS flux so main
+          backbeat snare cracks (420..3400 Hz) dominate over soft ghost/hat crosstalk }
+        LFinePos := Frac(H / LBeatHops) * 96.0;
+        LFine0 := Floor(LFinePos) mod 96;
+        if LFine0 < 0 then Inc(LFine0, 96);
+        LFine1 := (LFine0 + 1) mod 96;
+        LFineFrac := LFinePos - Floor(LFinePos);
+        LKickFine[LFine0] := LKickFine[LFine0] + IfThen(LSwKickLinFlux >= LSwSnareLinFlux * 0.65, LSwKickLinFlux, 0.0) * (1.0 - LFineFrac);
+        LKickFine[LFine1] := LKickFine[LFine1] + IfThen(LSwKickLinFlux >= LSwSnareLinFlux * 0.65, LSwKickLinFlux, 0.0) * LFineFrac;
+        LSnareFine[LFine0] := LSnareFine[LFine0] + IfThen(LSwSnareLinFlux > LSwKickLinFlux * 0.85, LSwSnareLinFlux, 0.0) * (1.0 - LFineFrac);
+        LSnareFine[LFine1] := LSnareFine[LFine1] + IfThen(LSwSnareLinFlux > LSwKickLinFlux * 0.85, LSwSnareLinFlux, 0.0) * LFineFrac;
+        LFineBinW[LFine0] := LFineBinW[LFine0] + (1.0 - LFineFrac);
+        LFineBinW[LFine1] := LFineBinW[LFine1] + LFineFrac;
       end;
+      for I := 0 to 95 do
+        if LFineBinW[I] > 1E-9 then
+        begin
+          LKickFine[I] := LKickFine[I] / LFineBinW[I];
+          LSnareFine[I] := LSnareFine[I] / LFineBinW[I];
+        end;
       for I := 0 to 23 do
         if LSwingBinW[I] > 1E-9 then
+        begin
           LSwingBins[I] := LSwingBins[I] / LSwingBinW[I];
+          LKickBins[I] := LKickBins[I] / LSwingBinW[I];
+          LSnareBins[I] := LSnareBins[I] / LSwingBinW[I];
+          LHatBins[I] := LHatBins[I] / LSwingBinW[I];
+        end;
 
       LPeakBin := 0;
       LPeakVal := -1.0;
       LMeanBin := 0.0;
+      LKickMean := 0.0;
+      LKickPeakBin := 0;
+      LKickPeakV := -1.0;
+      LSnareMean := 0.0;
+      LSnarePeakBin := 0;
+      LSnarePeakV := -1.0;
+      LHatMean := 0.0;
       for I := 0 to 23 do
       begin
         LMeanBin := LMeanBin + LSwingBins[I];
@@ -1554,8 +1697,28 @@ begin
           LPeakVal := LSwingBins[I];
           LPeakBin := I;
         end;
+        LKickMean := LKickMean + LKickBins[I];
+        if LKickBins[I] > LKickPeakV then
+        begin
+          LKickPeakV := LKickBins[I];
+          LKickPeakBin := I;
+        end;
+        LSnareMean := LSnareMean + LSnareBins[I];
+        if LSnareBins[I] > LSnarePeakV then
+        begin
+          LSnarePeakV := LSnareBins[I];
+          LSnarePeakBin := I;
+        end;
+        LHatMean := LHatMean + LHatBins[I];
       end;
       LMeanBin := LMeanBin / 24.0;
+      LKickMean := LKickMean / 24.0;
+      LSnareMean := LSnareMean / 24.0;
+      LHatMean := LHatMean / 24.0;
+
+      LPeakSubOff := 0.0;
+      LPeakBinF := LPeakBin;
+      LOffBinF := LPeakBin + 12.0;
       if (LMeanBin > 1E-9) and (LPeakVal > LMeanBin * 1.25) then
       begin
         LPeakOffSum := 0.0;
@@ -1571,6 +1734,8 @@ begin
           LPeakSubOff := Max(-0.5, Min(0.5, LPeakOffSum / LPeakW))
         else
           LPeakSubOff := 0.0;
+        LPeakBinF := LPeakBin + LPeakSubOff;
+        LOffBinF := LPeakBinF + 12.0;
 
         LBin12 := LSwingBins[(LPeakBin + 12) mod 24];
         LOffPeak := 12;
@@ -1603,7 +1768,200 @@ begin
             LOffW := LOffW + LEx;
           end;
           if LOffW > 1E-9 then
+          begin
+            LOffBinF := LPeakBin + (LOffSum / LOffW);
             Result.SwingRatio01 := Clamp01(Abs(((LOffSum / LOffW) - LPeakSubOff) - 12.0) / 4.0);
+          end;
+        end;
+      end;
+
+      { SnareLayback01: fine 96-bin (~5 ms/bin) circular onset lag of snare-band (1.4-4.8 kHz)
+        behind low/kick-band (<220 Hz) transient peak, mapped cleanly to 0..1 (0..18 ms). }
+      Result.SnareLayback01 := 0.0;
+      LKickMean := 0.0; LKickPeakV := -1.0; LKickPeakBin := 0;
+      LSnareMean := 0.0; LSnarePeakV := -1.0; LSnarePeakBin := 0;
+      for I := 0 to 95 do
+      begin
+        LKickMean := LKickMean + LKickFine[I];
+        if LKickFine[I] > LKickPeakV then
+        begin
+          LKickPeakV := LKickFine[I];
+          LKickPeakBin := I;
+        end;
+        LSnareMean := LSnareMean + LSnareFine[I];
+        if LSnareFine[I] > LSnarePeakV then
+        begin
+          LSnarePeakV := LSnareFine[I];
+          LSnarePeakBin := I;
+        end;
+      end;
+      LKickMean := LKickMean / 96.0;
+      LSnareMean := LSnareMean / 96.0;
+      if (LKickMean > 1E-7) and (LSnareMean > 1E-7) and
+         (LKickPeakV > LKickMean * 1.45) and (LSnarePeakV > LSnareMean * 1.45) then
+      begin
+        LPeakOffSum := 0.0; LPeakW := 0.0;
+        for I := -2 to 2 do
+        begin
+          LEx := Max(0.0, LKickFine[(LKickPeakBin + I + 96) mod 96] - LKickMean * 1.15);
+          LPeakOffSum := LPeakOffSum + I * LEx;
+          LPeakW := LPeakW + LEx;
+        end;
+        LKickCent := LKickPeakBin + IfThen(LPeakW > 1E-9, Max(-1.0, Min(1.0, LPeakOffSum / LPeakW)), 0.0);
+
+        LPeakOffSum := 0.0; LPeakW := 0.0;
+        for I := -2 to 2 do
+        begin
+          LEx := Max(0.0, LSnareFine[(LSnarePeakBin + I + 96) mod 96] - LSnareMean * 1.15);
+          LPeakOffSum := LPeakOffSum + I * LEx;
+          LPeakW := LPeakW + LEx;
+        end;
+        LSnareCent := LSnarePeakBin + IfThen(LPeakW > 1E-9, Max(-1.0, Min(1.0, LPeakOffSum / LPeakW)), 0.0);
+
+        LDeltBins := LSnareCent - LKickCent;
+        while LDeltBins > 24.0 do LDeltBins := LDeltBins - 48.0;
+        while LDeltBins < -24.0 do LDeltBins := LDeltBins + 48.0;
+        { Compensate ~3.0 ms intrinsic low-band (<220 Hz) quarter-cycle rise delay vs 2 kHz snare }
+        LLagMs := LDeltBins * (LSwBeatMs / 96.0) + 3.0;
+        if (LLagMs > 2.0) and (LLagMs <= 36.0) then
+          Result.SnareLayback01 := Clamp01((LLagMs - 2.0) / 16.0);
+      end;
+
+      { HatSubdiv16th01: excess high-band (>4.8 kHz) onset flux on odd 16th-note
+        subdivisions (bins 6 & 18 +/-1) vs 8th-note beats (bins 0 & 12 +/-1). }
+      Result.HatSubdiv16th01 := 0.0;
+      if LHatMean > 1E-7 then
+      begin
+        LHatOnE := 0.0;
+        LHat16E := 0.0;
+        for I := -1 to 1 do
+        begin
+          LHatOnE := LHatOnE + Max(0.0, LHatBins[(LPeakBin + I + 24) mod 24] - LHatMean * 0.85) +
+            Max(0.0, LHatBins[(LPeakBin + 12 + I + 24) mod 24] - LHatMean * 0.85);
+          LHat16E := LHat16E + Max(0.0, LHatBins[(LPeakBin + 6 + I + 24) mod 24] - LHatMean * 0.85) +
+            Max(0.0, LHatBins[(LPeakBin + 18 + I + 24) mod 24] - LHatMean * 0.85);
+        end;
+        if (LHatOnE + LHat16E) > LHatMean * 0.25 then
+          Result.HatSubdiv16th01 := Clamp01((LHat16E / (LHatOnE + LHat16E)) * 2.15);
+      end;
+
+      { DrumDynContrast01 & DrumMicroJitter01 from detected 5 ms percussive spikes }
+      LPercFloor := 0.0;
+      for H := 1 to LSwHops - 2 do
+        LPercFloor := LPercFloor + LSwFluxSeries[H];
+      LPercFloor := (LPercFloor / Max(1, LSwHops - 2)) * 1.45;
+      SetLength(LPercPeakVals, LSwHops);
+      LPercPeakCnt := 0;
+      H := 2;
+      while H < LSwHops - 2 do
+      begin
+        if (LSwFluxSeries[H] > Max(0.04, LPercFloor)) and
+           (LSwFluxSeries[H] >= LSwFluxSeries[H - 1]) and
+           (LSwFluxSeries[H] >= LSwFluxSeries[H + 1]) then
+        begin
+          LPercPeakVals[LPercPeakCnt] := LSwFluxSeries[H];
+          Inc(LPercPeakCnt);
+          Inc(H, 6); // 30 ms refractory
+        end
+        else
+          Inc(H);
+      end;
+      if LPercPeakCnt >= 8 then
+      begin
+        SortDoubles(LPercPeakVals, LPercPeakCnt);
+        LPercP35 := Max(1E-6, PercentileSorted(LPercPeakVals, LPercPeakCnt, 0.35));
+        LPercP95 := PercentileSorted(LPercPeakVals, LPercPeakCnt, 0.95);
+        Result.DrumDynContrast01 := Clamp01(((LPercP95 / LPercP35) - 1.35) / 2.45);
+
+        { Prefer within-band dynamic contrast (Kick / Snare / Hat separately) so
+          Kick-vs-Hat mix balance never masquerades as velocity nuance while real
+          ghost-vs-accent drumming reads clearly high. }
+        LBandDynSum := 0.0;
+        LBandDynCnt := 0;
+        for LBandIdx := 0 to 2 do
+        begin
+          LBandFloor := 0.0;
+          for H := 1 to LSwHops - 2 do
+            LBandFloor := LBandFloor + LSwBandLinSeries[LBandIdx][H];
+          LBandFloor := Max(0.004, (LBandFloor / Max(1, LSwHops - 2)) * 2.15);
+          I := 0;
+          H := 2;
+          while H < LSwHops - 2 do
+          begin
+            if (LSwBandLinSeries[LBandIdx][H] > LBandFloor) and
+               (LSwBandLinSeries[LBandIdx][H] >= LSwBandLinSeries[LBandIdx][H - 1]) and
+               (LSwBandLinSeries[LBandIdx][H] >= LSwBandLinSeries[LBandIdx][H + 1]) then
+            begin
+              LPercPeakVals[I] := LSwBandLinSeries[LBandIdx][H];
+              Inc(I);
+              Inc(H, 7); // 35 ms refractory
+            end
+            else
+              Inc(H);
+          end;
+          if I >= 6 then
+          begin
+            SortDoubles(LPercPeakVals, I);
+            LPercP35 := Max(1E-6, PercentileSorted(LPercPeakVals, I, 0.30));
+            LPercP95 := PercentileSorted(LPercPeakVals, I, 0.95);
+            LBandDynSum := LBandDynSum + Clamp01(((LPercP95 / LPercP35) - 1.25) / 2.25);
+            Inc(LBandDynCnt);
+          end;
+        end;
+        if LBandDynCnt > 0 then
+          Result.DrumDynContrast01 := Clamp01(LBandDynSum / LBandDynCnt);
+
+        { Re-extract broadband peaks for jitter threshold P55 }
+        LPercPeakCnt := 0;
+        H := 2;
+        while H < LSwHops - 2 do
+        begin
+          if (LSwFluxSeries[H] > Max(0.04, LPercFloor)) and
+             (LSwFluxSeries[H] >= LSwFluxSeries[H - 1]) and
+             (LSwFluxSeries[H] >= LSwFluxSeries[H + 1]) then
+          begin
+            LPercPeakVals[LPercPeakCnt] := LSwFluxSeries[H];
+            Inc(LPercPeakCnt);
+            Inc(H, 6);
+          end
+          else
+            Inc(H);
+        end;
+        if LPercPeakCnt >= 8 then
+          SortDoubles(LPercPeakVals, LPercPeakCnt);
+
+        { Measure RMS timing spread (in ms) of strong percussive peaks around the
+          nearest on-beat / off-beat grid bin (strictly within +/-1.45 bins ~= +/-30 ms
+          so 16th-note subdivisions never masquerade as jitter; gated on genuine beat lock). }
+        if (LMeanBin > 1E-9) and (LPeakVal > LMeanBin * 1.28) then
+        begin
+          LJitterSqSum := 0.0;
+          LJitterCnt := 0;
+          H := 2;
+          while H < LSwHops - 2 do
+          begin
+            if (LSwFluxSeries[H] >= PercentileSorted(LPercPeakVals, LPercPeakCnt, 0.55)) and
+               (LSwFluxSeries[H] >= LSwFluxSeries[H - 1]) and
+               (LSwFluxSeries[H] >= LSwFluxSeries[H + 1]) then
+            begin
+              LPhasePos := Frac(H / LBeatHops) * 24.0;
+              LDist0 := Abs(LPhasePos - LPeakBinF);
+              while LDist0 > 12.0 do LDist0 := Abs(LDist0 - 24.0);
+              LDist1 := Abs(LPhasePos - LOffBinF);
+              while LDist1 > 12.0 do LDist1 := Abs(LDist1 - 24.0);
+              LDistBins := Min(LDist0, LDist1);
+              if LDistBins <= 1.45 then
+              begin
+                LJitterSqSum := LJitterSqSum + Sqr(LDistBins * (LSwBeatMs / 24.0));
+                Inc(LJitterCnt);
+              end;
+              Inc(H, 6);
+            end
+            else
+              Inc(H);
+          end;
+          if LJitterCnt >= 6 then
+            Result.DrumMicroJitter01 := Clamp01((Sqrt(LJitterSqSum / LJitterCnt) - 3.0) / 14.0);
         end;
       end;
     end;
@@ -1692,6 +2050,7 @@ var
   LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP: Double;
   LPluck, LGFuzz, LCym, LPur, LSoft, LDrums, LDyn, LSwing: Double;
   LLowW, LMidW, LHighW, LMidSp, LBloom, LEchoS, LModD: Double;
+  LDJitter, LDLay, LDHat16, LDDynC: Double;
   LEchoBucketW: array[0..3] of Double;
   LMaxDrums, LMaxSub: Double;
   LCent, LRoll, LC2, LC4, LCB2: Double;
@@ -1705,6 +2064,7 @@ begin
   LPur := 0.0; LSoft := 0.0; LDrums := 0.0; LDyn := 0.0; LSwing := 0.0;
   LLowW := 0.0; LMidW := 0.0; LHighW := 0.0; LMidSp := 0.0;
   LBloom := 0.0; LEchoS := 0.0; LModD := 0.0;
+  LDJitter := 0.0; LDLay := 0.0; LDHat16 := 0.0; LDDynC := 0.0;
   for K := 0 to 3 do LEchoBucketW[K] := 0.0;
   LMaxDrums := 0.0; LMaxSub := 0.0;
   LCent := 0.0; LRoll := 0.0; LC2 := 0.0; LC4 := 0.0; LCB2 := 0.0;
@@ -1741,6 +2101,10 @@ begin
     LBloom := LBloom + AProfiles[I].KeyDownBloom01 * LW;
     LEchoS := LEchoS + AProfiles[I].EchoStrength01 * LW;
     LModD := LModD + AProfiles[I].ModulationDepth01 * LW;
+    LDJitter := LDJitter + AProfiles[I].DrumMicroJitter01 * LW;
+    LDLay := LDLay + AProfiles[I].SnareLayback01 * LW;
+    LDHat16 := LDHat16 + AProfiles[I].HatSubdiv16th01 * LW;
+    LDDynC := LDDynC + AProfiles[I].DrumDynContrast01 * LW;
     K := NearestEchoBeatRatioIndex(AProfiles[I].EchoDelayBeatRatio);
     LEchoBucketW[K] := LEchoBucketW[K] + LW * Max(0.05, AProfiles[I].EchoStrength01);
     LCent := LCent + AProfiles[I].SpectralCentroidHz * LW;
@@ -1791,6 +2155,10 @@ begin
   Result.KeyDownBloom01 := Clamp01(LBloom / LSumW);
   Result.EchoStrength01 := Clamp01(LEchoS / LSumW);
   Result.ModulationDepth01 := Clamp01(LModD / LSumW);
+  Result.DrumMicroJitter01 := Clamp01(LDJitter / LSumW);
+  Result.SnareLayback01 := Clamp01(LDLay / LSumW);
+  Result.HatSubdiv16th01 := Clamp01(LDHat16 / LSumW);
+  Result.DrumDynContrast01 := Clamp01(LDDynC / LSumW);
   if Result.EchoStrength01 < 0.14 then
     Result.EchoDelayBeatRatio := 0.75
   else
@@ -1845,7 +2213,7 @@ begin
     LDrive := 'open sustained pulse';
   end;
 
-  Result := Format('%s | %s | %s | %s (B:%d%% Sub:%d%% Sp:%d%% Grit:%d%% Plk:%d%% Gtr:%d%% Cym:%d%% Pur:%d%% Soft:%d%% Dr:%d%% Dyn:%d%% Drive:%d%% MidW:%d%% MidSp:%d%% Blm:%d%% Echo:%d%%@%.2f Mod:%d%%)',
+  Result := Format('%s | %s | %s | %s (B:%d%% Sub:%d%% Sp:%d%% Grit:%d%% Plk:%d%% Gtr:%d%% Cym:%d%% Pur:%d%% Soft:%d%% Dr:%d%% Dyn:%d%% Drive:%d%% MidW:%d%% MidSp:%d%% Blm:%d%% Echo:%d%%@%.2f Mod:%d%% DJit:%d%% Lay:%d%% H16:%d%% DC:%d%%)',
     [AcousticTimbreFamilyLabel(AProfile.TimbreFamily), LTone, LSpace, LDrive,
      Round(AProfile.Brightness01 * 100),
      Round(AProfile.SubWeight01 * 100),
@@ -1864,7 +2232,11 @@ begin
      Round(AProfile.KeyDownBloom01 * 100),
      Round(AProfile.EchoStrength01 * 100),
      AProfile.EchoDelayBeatRatio,
-     Round(AProfile.ModulationDepth01 * 100)]);
+     Round(AProfile.ModulationDepth01 * 100),
+     Round(AProfile.DrumMicroJitter01 * 100),
+     Round(AProfile.SnareLayback01 * 100),
+     Round(AProfile.HatSubdiv16th01 * 100),
+     Round(AProfile.DrumDynContrast01 * 100)]);
 end;
 
 function MeasureBarTempoObservations(const AClip: TAudioClip;

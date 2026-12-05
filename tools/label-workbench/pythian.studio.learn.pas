@@ -6884,9 +6884,17 @@ begin
           AddFxTelPill('', 'Air Width ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'high_air_width', 0) * 100.0)))) + '%');
         if isNumber(LAcProf['mid_space_tail']) then
           AddFxTelPill('', 'Mid Tail ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'mid_space_tail', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['drum_micro_jitter']) then
+          AddFxTelPill('', 'Drum Jitter ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'drum_micro_jitter', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['snare_layback']) then
+          AddFxTelPill('', 'Snare Layback ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'snare_layback', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['hat_subdiv_16th']) then
+          AddFxTelPill('', '16th Hat ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'hat_subdiv_16th', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['drum_dyn_contrast']) then
+          AddFxTelPill('', 'Drum Dyn ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'drum_dyn_contrast', 0) * 100.0)))) + '%');
         if LFxTelHtml <> '' then
         begin
-          LCard.innerHTML := '<span class="xray-fx-tel-label">FX Isolation</span>' + LFxTelHtml;
+          LCard.innerHTML := '<span class="xray-fx-tel-label">FX & Pocket</span>' + LFxTelHtml;
           LCard.removeAttribute('hidden');
         end
         else
@@ -7023,6 +7031,8 @@ begin
             LTotMeta := LTotMeta + ' · gtr:' + JStr(LBarObj, 'guitar', 'none')
           else
             LTotMeta := LTotMeta + ' · arp:' + JStr(LBarObj, 'arp', 'off');
+          if JStr(LBarObj, 'drum_phrase', '') <> '' then
+            LTotMeta := LTotMeta + ' · ' + StringReplace(JStr(LBarObj, 'drum_phrase', ''), 'drum_', 'dr:', []);
           LBarEl := document.createElement('div');
           LBarEl.className := 'xray-prod-bar ' + StringReplace(LArcName, '_', '-', [rfReplaceAll]) +
             IfThen(LHasUserPin or JBool(LBarObj, 'pinned', False), ' is-pinned', '');

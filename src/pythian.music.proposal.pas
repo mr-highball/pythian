@@ -540,6 +540,12 @@ var
   LCellBassChroma: array of TPitchClassWeights;
   LCellBandPeak: array of array[0..2] of Double;
   LCellBandMean: array of array[0..2] of Double;
+  LCellBandPeakFrame: array of array[0..2] of Int64;
+  LCellStarts: array of Int64;
+  LBarCountTrack, LBarIdxTrack, LDeltaStep, LBestDelta, LTrackHopStart, LTrackHopEnd, LCellSub: Integer;
+  LCandOff, LCandScoreTrack, LBestTrackScore: Double;
+  LBarStartFrame, LBarEndFrame, LPrevBarEndFrame, LMinBarFrames, LMaxBarFrames: Int64;
+  LBoundaryGapFrames: Int64;
   LCellLeadMidi, LRawCellLead: array of Integer;
   LLeadVotes: array[0..127] of Integer;
   LLeadHits, LLeadBestMidi, LLeadBestVotes, LMidiVal: Integer;
@@ -835,6 +841,112 @@ begin
     SetLength(LCellBassChroma, LCount);
     SetLength(LCellBandPeak, LCount);
     SetLength(LCellBandMean, LCount);
+    SetLength(LCellBandPeakFrame, LCount);
+    SetLength(LCellStarts, LCount + 1);
+    for LCell := 0 to LCount do
+      LCellStarts[LCell] := Min(Int64(ASourceFrames),
+        LClock.FrameAtTick(LCell * PitchPatternStepTicks, ASampleRate, frCeiling) + LPhaseOffsetFrames);
+
+    { Universal Per-Bar Adaptive Beat-Phase & Local-Tempo Tracker:
+      Tracks natural human tempo breathing (+/-2..6% rubato over 30 s) incrementally
+      bar-by-bar by searching local bar tempo scale [0.92..1.08] from each tracked
+      bar downbeat, so cumulative rubato never walks off-grid and smears Kick/Snare
+      anchors across steps. Strict monotonicity and source bounds are preserved;
+      quiet/ambient windows stay locked to the nominal clock. }
+    LBarCountTrack := LCount div 8;
+    if (LActivePhaseHops >= 8) and (LBarCountTrack >= 2) and (Length(LPhaseFlux) = Length(AObservations.Features)) then
+    begin
+      { First refine Bar 0's local starting phase against the first 2 bars so a
+        drifting clip's global average phase never starts Bar 0 off-beat. }
+      LTrackHopStart := 2;
+      LTrackHopEnd := Min(High(AObservations.Features),
+        Trunc((LCellStarts[Min(LCount, 16)] + 2.0 * LStepFrames) / Max(1, AObservations.AnalysisOptions.HopFrames)));
+      LBestDelta := 0;
+      LBestTrackScore := -1.0;
+      for LDeltaStep := -8 to 8 do
+      begin
+        LCandOff := LDeltaStep * (0.05 * LStepFrames);
+        if (LCellStarts[0] + Round(LCandOff) < 0) or
+           (LCellStarts[0] + Round(LCandOff) >= Trunc(LStepFrames)) then Continue;
+        LCandScoreTrack := 0.0;
+        for I := LTrackHopStart to LTrackHopEnd do
+        begin
+          if LPhaseFlux[I] <= 1E-9 then Continue;
+          LHopFrame := AObservations.Features[I].StartFrame + AObservations.AnalysisOptions.HopFrames * 0.5;
+          LPhasePos := (LHopFrame - (LCellStarts[0] + LCandOff)) / LStepFrames;
+          LPhaseFrac := LPhasePos - Floor(LPhasePos);
+          LPhaseDist := Abs(LPhaseFrac - 0.16);
+          if LPhaseDist > 0.5 then LPhaseDist := 1.0 - LPhaseDist;
+          LCandScoreTrack := LCandScoreTrack + LPhaseFlux[I] * (0.5 * (1.0 + Cos(2.0 * Pi * LPhaseDist)));
+        end;
+        LCandScoreTrack := LCandScoreTrack * (1.0 - 0.006 * Abs(LDeltaStep));
+        if LCandScoreTrack > LBestTrackScore then
+        begin
+          LBestTrackScore := LCandScoreTrack;
+          LBestDelta := LDeltaStep;
+        end;
+      end;
+      LPrevBarEndFrame := Max(Int64(0), LCellStarts[0] + Round(LBestDelta * 0.05 * LStepFrames));
+      LCellStarts[0] := LPrevBarEndFrame;
+
+      LMinBarFrames := Max(Int64(8), Round(LStepFrames * 8.0 * 0.92));
+      LMaxBarFrames := Max(LMinBarFrames + 8, Round(LStepFrames * 8.0 * 1.08));
+      for LBarIdxTrack := 0 to LBarCountTrack - 1 do
+      begin
+        LBarStartFrame := LPrevBarEndFrame;
+        LTrackHopStart := Max(2, Trunc((LBarStartFrame - 0.5 * LStepFrames) / Max(1, AObservations.AnalysisOptions.HopFrames)));
+        LTrackHopEnd := Min(High(AObservations.Features), Trunc((LBarStartFrame + 9.2 * LStepFrames) / Max(1, AObservations.AnalysisOptions.HopFrames)));
+        LBestDelta := 0;
+        LBestTrackScore := -1.0;
+        { Search local bar duration ratio 1.00 + LDeltaStep * 0.01 in [0.92..1.08] }
+        for LDeltaStep := -8 to 8 do
+        begin
+          LCandOff := LStepFrames * (1.0 + LDeltaStep * 0.01); // local 8th-note step length for this bar
+          LCandScoreTrack := 0.0;
+          for I := LTrackHopStart to LTrackHopEnd do
+          begin
+            if LPhaseFlux[I] <= 1E-9 then Continue;
+            LHopFrame := AObservations.Features[I].StartFrame + AObservations.AnalysisOptions.HopFrames * 0.5;
+            LPhasePos := (LHopFrame - LBarStartFrame) / LCandOff;
+            if (LPhasePos < -0.35) or (LPhasePos > 8.65) then Continue;
+            LPhaseFrac := LPhasePos - Floor(LPhasePos);
+            LPhaseDist := Abs(LPhaseFrac - 0.16);
+            if LPhaseDist > 0.5 then LPhaseDist := 1.0 - LPhaseDist;
+            LCandScoreTrack := LCandScoreTrack + LPhaseFlux[I] * (0.5 * (1.0 + Cos(2.0 * Pi * LPhaseDist)));
+          end;
+          { Gentle preference for nominal tempo keeps quiet/drumless bars rock-steady }
+          LCandScoreTrack := LCandScoreTrack * (1.0 - 0.005 * Abs(LDeltaStep));
+          if LCandScoreTrack > LBestTrackScore then
+          begin
+            LBestTrackScore := LCandScoreTrack;
+            LBestDelta := LDeltaStep;
+          end;
+        end;
+        LBarEndFrame := LBarStartFrame + Round(LStepFrames * 8.0 * (1.0 + LBestDelta * 0.01));
+        if LBarEndFrame < LBarStartFrame + LMinBarFrames then
+          LBarEndFrame := LBarStartFrame + LMinBarFrames
+        else if LBarEndFrame > LBarStartFrame + LMaxBarFrames then
+          LBarEndFrame := LBarStartFrame + LMaxBarFrames;
+        if LBarEndFrame > Int64(ASourceFrames) - (LCount - (LBarIdxTrack + 1) * 8) then
+          LBarEndFrame := Max(LBarStartFrame + 8, Int64(ASourceFrames) - (LCount - (LBarIdxTrack + 1) * 8));
+        for LCellSub := 0 to 8 do
+          LCellStarts[LBarIdxTrack * 8 + LCellSub] :=
+            LBarStartFrame + ((LBarEndFrame - LBarStartFrame) * LCellSub) div 8;
+        LPrevBarEndFrame := LBarEndFrame;
+      end;
+      { Smoothly distribute any trailing partial-bar cells up to ASourceFrames }
+      if LBarCountTrack * 8 < LCount then
+      begin
+        LBarStartFrame := LCellStarts[LBarCountTrack * 8];
+        LBarEndFrame := Min(Int64(ASourceFrames), LClock.FrameAtTick(LCount * PitchPatternStepTicks, ASampleRate, frCeiling) + LPhaseOffsetFrames);
+        if LBarEndFrame <= LBarStartFrame + (LCount - LBarCountTrack * 8) then
+          LBarEndFrame := Min(Int64(ASourceFrames), LBarStartFrame + Max(Int64(LCount - LBarCountTrack * 8), Round(LStepFrames * (LCount - LBarCountTrack * 8))));
+        for LCellSub := 1 to LCount - LBarCountTrack * 8 do
+          LCellStarts[LBarCountTrack * 8 + LCellSub] :=
+            LBarStartFrame + ((LBarEndFrame - LBarStartFrame) * LCellSub) div (LCount - LBarCountTrack * 8);
+      end;
+    end;
+
     SetLength(LCellLeadMidi, LCount);
     SetLength(LFluxSamples, LCount);
     SetLength(LBassFluxSamples, LCount);
@@ -844,8 +956,9 @@ begin
 
     for LCell := 0 to LCount - 1 do
     begin
-      LStart := LClock.FrameAtTick(LCell * PitchPatternStepTicks, ASampleRate, frCeiling) + LPhaseOffsetFrames;
-      LEnd := LClock.FrameAtTick((LCell + 1) * PitchPatternStepTicks, ASampleRate, frCeiling) + LPhaseOffsetFrames;
+      LStart := LCellStarts[LCell];
+      LEnd := LCellStarts[LCell + 1];
+      if LEnd <= LStart then LEnd := Min(Int64(ASourceFrames), LStart + 1);
       LClasses := Default(TPitchClassWeights);
       LBassClasses := Default(TPitchClassWeights);
       LPower := 0;
@@ -862,6 +975,7 @@ begin
       begin
         LCellBandPeak[LCell][J] := 0;
         LCellBandMean[LCell][J] := 0;
+        LCellBandPeakFrame[LCell][J] := LStart;
       end;
       LFirst := Min(High(AObservations.Features), Max(0, LStart div AObservations.AnalysisOptions.HopFrames));
       LLast := Min(High(AObservations.Features), Max(LFirst, (LEnd - 1) div AObservations.AnalysisOptions.HopFrames));
@@ -908,12 +1022,20 @@ begin
         begin
           if LUseSep and (Length(AObservations.PercussiveBands[J].PositiveFlux) = Length(AObservations.Features)) then
           begin
-            LCellBandPeak[LCell][J] := Max(LCellBandPeak[LCell][J], AObservations.PercussiveBands[J].PositiveFlux[I]);
+            if AObservations.PercussiveBands[J].PositiveFlux[I] > LCellBandPeak[LCell][J] then
+            begin
+              LCellBandPeak[LCell][J] := AObservations.PercussiveBands[J].PositiveFlux[I];
+              LCellBandPeakFrame[LCell][J] := LFeature.StartFrame + (AObservations.AnalysisOptions.HopFrames div 2);
+            end;
             LCellBandMean[LCell][J] := LCellBandMean[LCell][J] + AObservations.PercussiveBands[J].PositiveFlux[I];
           end
           else
           begin
-            LCellBandPeak[LCell][J] := Max(LCellBandPeak[LCell][J], AObservations.Bands[J].PositiveFlux[I]);
+            if AObservations.Bands[J].PositiveFlux[I] > LCellBandPeak[LCell][J] then
+            begin
+              LCellBandPeak[LCell][J] := AObservations.Bands[J].PositiveFlux[I];
+              LCellBandPeakFrame[LCell][J] := LFeature.StartFrame + (AObservations.AnalysisOptions.HopFrames div 2);
+            end;
             LCellBandMean[LCell][J] := LCellBandMean[LCell][J] + AObservations.Bands[J].PositiveFlux[I];
           end;
         end;
@@ -1441,29 +1563,44 @@ begin
               (LCellBandPeak[LCell][J] >= LBandMed[J] * 2.2) and
               (LCellBandPeak[LCell][J] >= LCellBandMean[LCell][J] * LEffSharp) then
             begin
-              { Suppress consecutive 8th-note snare reverb smear unless the new cell is a sharper hit }
-              if LWideBand and (J = 1) and (LCell > 0) and (LResult.Drums[LCell - 1][1] > 0) and
-                (LCellBandPeak[LCell][1] < LCellBandPeak[LCell - 1][1] * 1.15) then
-                Continue;
+              { Suppress consecutive 8th-note snare reverb smear AND close (<60ms)
+                boundary double-triggers across Kick/Snare/Hat unless the new hit is
+                clearly stronger than the trailing edge of the previous hit. }
+              if LWideBand and (LCell > 0) and (LResult.Drums[LCell - 1][J] > 0) then
+              begin
+                LBoundaryGapFrames := LCellBandPeakFrame[LCell][J] - LCellBandPeakFrame[LCell - 1][J];
+                if ((J = 1) and (LCellBandPeak[LCell][1] < LCellBandPeak[LCell - 1][1] * 1.15)) or
+                   ((LBoundaryGapFrames < Min(Round(0.060 * ASampleRate), Round(LStepFrames * 0.45))) and
+                    (LCellBandPeak[LCell][J] < LCellBandPeak[LCell - 1][J] * 1.15)) then
+                  Continue;
+              end;
               LDrumRatio := Min(1.0, LCellBandPeak[LCell][J] / Max(1E-6, LBandRefPeak));
-              if LDrumRatio >= 0.78 then
-                LResult.Drums[LCell][J] := 112
+              if LDrumRatio >= 0.86 then
+                LResult.Drums[LCell][J] := 118
+              else if LDrumRatio >= 0.72 then
+                LResult.Drums[LCell][J] := 100
               else if LDrumRatio >= 0.58 then
-                LResult.Drums[LCell][J] := 84
+                LResult.Drums[LCell][J] := 82
+              else if LDrumRatio >= 0.48 then
+                LResult.Drums[LCell][J] := 62
               else
-                LResult.Drums[LCell][J] := 56;
+                LResult.Drums[LCell][J] := 42;
             end;
           end;
         end
         else if (LBandMax[J] > 0) and (LCellBandPeak[LCell][J] >= LBandMax[J] * 0.25) then
         begin
           LDrumRatio := Min(1.0, LCellBandPeak[LCell][J] / LBandMax[J]);
-          if LDrumRatio >= 0.72 then
-            LResult.Drums[LCell][J] := 112
-          else if LDrumRatio >= 0.38 then
-            LResult.Drums[LCell][J] := 84
+          if LDrumRatio >= 0.84 then
+            LResult.Drums[LCell][J] := 118
+          else if LDrumRatio >= 0.68 then
+            LResult.Drums[LCell][J] := 100
+          else if LDrumRatio >= 0.50 then
+            LResult.Drums[LCell][J] := 82
+          else if LDrumRatio >= 0.35 then
+            LResult.Drums[LCell][J] := 62
           else
-            LResult.Drums[LCell][J] := 56;
+            LResult.Drums[LCell][J] := 42;
         end;
       end;
     end;
@@ -1502,12 +1639,16 @@ begin
             LIsLocalSnarePeak := False;
           if not LIsLocalSnarePeak then Continue;
           LDrumRatio := Min(1.0, LCellBandPeak[LCell][1] / Max(1E-6, LSnareRef));
-          if LDrumRatio >= 0.80 then
-            LResult.Drums[LCell][1] := 112
-          else if LDrumRatio >= 0.60 then
-            LResult.Drums[LCell][1] := 84
+          if LDrumRatio >= 0.86 then
+            LResult.Drums[LCell][1] := 118
+          else if LDrumRatio >= 0.72 then
+            LResult.Drums[LCell][1] := 100
+          else if LDrumRatio >= 0.58 then
+            LResult.Drums[LCell][1] := 82
+          else if LDrumRatio >= 0.48 then
+            LResult.Drums[LCell][1] := 62
           else
-            LResult.Drums[LCell][1] := 56;
+            LResult.Drums[LCell][1] := 42;
         end;
       end;
     end;
