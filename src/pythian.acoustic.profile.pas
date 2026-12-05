@@ -35,7 +35,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v8';
+  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v9';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -147,6 +147,14 @@ function TryParseAcousticTimbreFamily(const AKey: String;
   ATempoMicroseconds supplies the beat period (e.g. 500000 = 120 BPM) for
   phase-invariant 8th- and 16th-note modulation coherence checks. }
 function MeasureAcousticProfile(const AClip: TAudioClip;
+  const ATempoMicroseconds: Integer;
+  const AProgress: TWorkProgressCallback = nil): TAcousticProfile;
+{ Same bounded acoustic profile measurement, optionally accepting HPSS-separated
+  AHarmonic and APercussive clips (any nil entry falls back seamlessly to AClip).
+  When APercussive carries active percussive energy, micro-groove & snare-layback
+  timing are measured directly on APercussive so dense guitars/pads cannot mask
+  millisecond-scale drum transients. }
+function MeasureAcousticProfileSeparated(const AClip, AHarmonic, APercussive: TAudioClip;
   const ATempoMicroseconds: Integer;
   const AProgress: TWorkProgressCallback = nil): TAcousticProfile;
 { Weighted average across multiple windows/clips (positive weights only).
@@ -666,6 +674,13 @@ end;
 function MeasureAcousticProfile(const AClip: TAudioClip;
   const ATempoMicroseconds: Integer;
   const AProgress: TWorkProgressCallback): TAcousticProfile;
+begin
+  Result := MeasureAcousticProfileSeparated(AClip, nil, nil, ATempoMicroseconds, AProgress);
+end;
+
+function MeasureAcousticProfileSeparated(const AClip, AHarmonic, APercussive: TAudioClip;
+  const ATempoMicroseconds: Integer;
+  const AProgress: TWorkProgressCallback): TAcousticProfile;
 const
   CEchoRatios: array[0..3] of Double = (0.50, 0.75, 1.00, 1.50);
 var
@@ -741,6 +756,9 @@ var
   LBeatHops, LPhasePos, LPhaseFrac, LPeakVal, LMeanBin, LOffPeakVal, LOffSum, LOffW, LEx: Double;
   LSwRateHz, LSwE, LSwLogE, LSwPrevLogE, LSwFlux, LBin12, LPeakW, LPeakOffSum, LPeakSubOff: Double;
   LBin0, LBin1, LPeakBin, LOffPeak, LAligned, LSwHop, LSwHops, LSwBase: Integer;
+  LGrooveClip: TAudioClip;
+  LGrSr, LGrCh, LGrFrames: Integer;
+  LPercCheckSq, LMixCheckRms, LPercCheckRms: Double;
 begin
   Result := DefaultAcousticProfile;
   if AClip = nil then
@@ -1524,17 +1542,35 @@ begin
 
   { 9b. Universal physical off-beat swing ratio (0.0 = straight 50/50, 1.0 = triplet 67/33)
         plus 5 ms band-split micro-groove metrics (DrumMicroJitter01, SnareLayback01,
-        HatSubdiv16th01, DrumDynContrast01) in a single O(N) pass. }
+        HatSubdiv16th01, DrumDynContrast01) in a single O(N) pass.
+        When an HPSS APercussive clip is supplied with active percussive energy,
+        run micro-groove & snare-layback on APercussive so dense guitars/pads cannot
+        mask millisecond-scale drum transients. }
   Result.SwingRatio01 := 0.0;
   Result.DrumMicroJitter01 := 0.25;
   Result.SnareLayback01 := 0.25;
   Result.HatSubdiv16th01 := 0.15;
   Result.DrumDynContrast01 := 0.50;
-  LSwHop := Max(32, LSr div 200);
-  LSwHops := LFrames div LSwHop;
+  LGrooveClip := AClip;
+  if (APercussive <> nil) and (APercussive.SampleRate >= 8000) and
+     (APercussive.FrameCount >= APercussive.SampleRate div 2) then
+  begin
+    LPercCheckSq := 0.0;
+    for I := 0 to APercussive.FrameCount - 1 do
+      LPercCheckSq := LPercCheckSq + Sqr(APercussive.SampleAt(I, 0));
+    LPercCheckRms := Sqrt(LPercCheckSq / Max(1, APercussive.FrameCount));
+    LMixCheckRms := Sqrt(LTotalSq / Max(1, LFrames));
+    if (LPercCheckRms >= 0.006) and (LPercCheckRms >= LMixCheckRms * 0.08) then
+      LGrooveClip := APercussive;
+  end;
+  LGrSr := LGrooveClip.SampleRate;
+  LGrCh := LGrooveClip.Channels;
+  LGrFrames := LGrooveClip.FrameCount;
+  LSwHop := Max(32, LGrSr div 200);
+  LSwHops := LGrFrames div LSwHop;
   if (LBeatHz >= 0.6) and (LBeatHz <= 4.0) and (LSwHops >= 120) then
   begin
-    LSwRateHz := LSr / LSwHop;
+    LSwRateHz := LGrSr / LSwHop;
     LBeatHops := LSwRateHz / LBeatHz;
     LSwBeatMs := 1000.0 / LBeatHz;
     if LBeatHops >= 24.0 then
@@ -1550,10 +1586,10 @@ begin
       SetLength(LSwFluxSeries, LSwHops);
       for LBandIdx := 0 to 2 do
         SetLength(LSwBandLinSeries[LBandIdx], LSwHops);
-      LSwA220 := 1.0 - Exp(-2.0 * Pi * Min(220.0, LSr * 0.42) / LSr);
-      LSwA420 := 1.0 - Exp(-2.0 * Pi * Min(420.0, LSr * 0.42) / LSr);
-      LSwA3400 := 1.0 - Exp(-2.0 * Pi * Min(3400.0, LSr * 0.42) / LSr);
-      LSwA4800 := 1.0 - Exp(-2.0 * Pi * Min(4800.0, LSr * 0.42) / LSr);
+      LSwA220 := 1.0 - Exp(-2.0 * Pi * Min(220.0, LGrSr * 0.42) / LGrSr);
+      LSwA420 := 1.0 - Exp(-2.0 * Pi * Min(420.0, LGrSr * 0.42) / LGrSr);
+      LSwA3400 := 1.0 - Exp(-2.0 * Pi * Min(3400.0, LGrSr * 0.42) / LGrSr);
+      LSwA4800 := 1.0 - Exp(-2.0 * Pi * Min(4800.0, LGrSr * 0.42) / LGrSr);
       LSwLp220 := 0.0;
       LSwLp420 := 0.0;
       LSwLp3400 := 0.0;
@@ -1580,10 +1616,10 @@ begin
         LSwHatE := 0.0;
         for I := 0 to LSwHop - 1 do
         begin
-          if LCh = 2 then
-            LMono := 0.5 * (AClip.SampleAt(LSwBase + I, 0) + AClip.SampleAt(LSwBase + I, 1))
+          if LGrCh = 2 then
+            LMono := 0.5 * (LGrooveClip.SampleAt(LSwBase + I, 0) + LGrooveClip.SampleAt(LSwBase + I, 1))
           else
-            LMono := AClip.SampleAt(LSwBase + I, 0);
+            LMono := LGrooveClip.SampleAt(LSwBase + I, 0);
           LSwE := LSwE + LMono * LMono;
           LSwLp220 := LSwLp220 + LSwA220 * (LMono - LSwLp220);
           LSwLp420 := LSwLp420 + LSwA420 * (LMono - LSwLp420);

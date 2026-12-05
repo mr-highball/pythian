@@ -33,7 +33,8 @@ uses
   JS,
   Web,
   SysUtils,
-  pythian.studio.voxel3d;
+  pythian.studio.voxel3d,
+  pythian.studio.xray;
 
 type
   TLearnEventProc = reference to procedure(AE: TJSEvent);
@@ -148,6 +149,7 @@ type
     FStageMode: String;
     FGraphMode: String; // 'xray' | 'lattice'
     FVoxelStage: TStudioVoxelLattice3D;
+    FClipXRay: TStudioClipXRay;
     FVoxelLoadedJobId: String;
     FVoxelScrubbing: Boolean;
     FLastTickMs: Double;
@@ -189,6 +191,9 @@ type
     FMgBarTexPins: TJSObject;
     FMgBarFeelPins: TJSObject;
     FMgBarFxPins: TJSObject;
+    FMgBarDrumPins: TJSObject;
+    FMgBarGroovePins: TJSObject;
+    FMgBarVoicPins: TJSObject;
     FMgPhrasePins: TJSObject;
     FMgBlendDonors: TJSArray;
     FMgAcDirty: Boolean;
@@ -340,6 +345,9 @@ type
     procedure CloseAlbumPickModal;
     procedure DrawAlbumPickList;
     procedure DrawToolAlbumChecks;
+    procedure OpenCurrentSlicerXRay;
+    procedure ApplyXRayBpm(const ABpm: Integer);
+    function XRayApiFetch(const AUrl, AMethod, ABody: String): TJSPromise;
     procedure DrawSlicerWaveform;
     procedure DrawXRayViews;
     procedure RenderProvenanceBar(const AProv: TJSObject);
@@ -384,6 +392,9 @@ type
     procedure CycleBarTexPin(const ABarIdx: Integer);
     procedure CycleBarFeelPin(const ABarIdx: Integer);
     procedure CycleBarFxPin(const ABarIdx: Integer);
+    procedure CycleBarDrumPin(const ABarIdx: Integer);
+    procedure CycleBarGroovePin(const ABarIdx: Integer);
+    procedure CycleBarVoicPin(const ABarIdx: Integer);
     procedure CyclePhraseRolePin(const APhraseIdx: Integer);
     procedure StartMultiGraphResolve; async;
     procedure CancelActiveJob; async;
@@ -1368,6 +1379,9 @@ begin
   FMgBarTexPins := TJSObject.new;
   FMgBarFeelPins := TJSObject.new;
   FMgBarFxPins := TJSObject.new;
+  FMgBarDrumPins := TJSObject.new;
+  FMgBarGroovePins := TJSObject.new;
+  FMgBarVoicPins := TJSObject.new;
   FMgPhrasePins := TJSObject.new;
   FMgBlendDonors := TJSArray.new;
   FMgAcDirty := False;
@@ -1753,7 +1767,8 @@ begin
   begin
     FVoxelLoadedJobId := LJobId;
     FVoxelStage.LoadFromXRay(FActiveXRay, FActiveScore,
-      FMgBarArcPins, FMgBarTexPins, FMgBarFeelPins, FMgBarFxPins, FMgPhrasePins);
+      FMgBarArcPins, FMgBarTexPins, FMgBarFeelPins, FMgBarFxPins, FMgPhrasePins,
+      FMgBarDrumPins, FMgBarGroovePins, FMgBarVoicPins);
     if El('voxel-popover') <> nil then El('voxel-popover').setAttribute('hidden', 'hidden');
     LAudio := AudioEl('learn-result-audio');
     if (LAudio <> nil) and (LAudio.currentTime > 0) then
@@ -1761,7 +1776,7 @@ begin
   end
   else
     FVoxelStage.SyncPins(FActiveXRay, FMgBarArcPins, FMgBarTexPins, FMgBarFeelPins,
-      FMgBarFxPins, FMgPhrasePins);
+      FMgBarFxPins, FMgPhrasePins, FMgBarDrumPins, FMgBarGroovePins, FMgBarVoicPins);
   SyncVoxelStratumPills;
   if FVoxelStage.Selected.Kind <> vkNone then
     RenderVoxelPopover(FVoxelStage.Selected);
@@ -1775,7 +1790,7 @@ var
   LLeft, LTop, LPopW, LPopH: Double;
   LIdxCap, LPartCap: Integer;
   LSeekSec: Double;
-  LKey, LArcPin, LTexPin, LFeelPin, LFxPin, LPhrPin: String;
+  LKey, LArcPin, LTexPin, LFeelPin, LFxPin, LDrumPin, LGroovePin, LVoicPin, LPhrPin: String;
 
   function AddActionBtn(const ALabel, AClass: String; const AOnClick: TLearnEventProc): TJSHTMLButtonElement;
   begin
@@ -1815,6 +1830,9 @@ begin
       LTexPin := JStr(FMgBarTexPins, LKey, '');
       LFeelPin := JStr(FMgBarFeelPins, LKey, '');
       LFxPin := JStr(FMgBarFxPins, LKey, '');
+      LDrumPin := JStr(FMgBarDrumPins, LKey, '');
+      LGroovePin := JStr(FMgBarGroovePins, LKey, '');
+      LVoicPin := JStr(FMgBarVoicPins, LKey, '');
       AddActionBtn(
         IfThen(LArcPin <> '', 'Arc: ' + StringReplace(LArcPin, 'arc_', '', []), 'Pin Arc'),
         IfThen(LArcPin <> '', 'is-pinned', ''),
@@ -1831,6 +1849,18 @@ begin
         IfThen(LFxPin <> '', 'FX: ' + StringReplace(LFxPin, 'fx_', '', []), 'Pin FX'),
         IfThen(LFxPin <> '', 'is-pinned', ''),
         procedure(AE: TJSEvent) begin CycleBarFxPin(LIdxCap); end);
+      AddActionBtn(
+        IfThen(LDrumPin <> '', 'Drum: ' + StringReplace(LDrumPin, 'drum_', '', []), 'Pin Drum'),
+        IfThen(LDrumPin <> '', 'is-pinned', ''),
+        procedure(AE: TJSEvent) begin CycleBarDrumPin(LIdxCap); end);
+      AddActionBtn(
+        IfThen(LGroovePin <> '', 'Pat: ' + StringReplace(LGroovePin, 'gp_', '', []), 'Pin Pattern'),
+        IfThen(LGroovePin <> '', 'is-pinned', ''),
+        procedure(AE: TJSEvent) begin CycleBarGroovePin(LIdxCap); end);
+      AddActionBtn(
+        IfThen(LVoicPin <> '', 'Voic: ' + StringReplace(LVoicPin, 'voic_', '', []), 'Pin Voicing'),
+        IfThen(LVoicPin <> '', 'is-pinned', ''),
+        procedure(AE: TJSEvent) begin CycleBarVoicPin(LIdxCap); end);
       AddActionBtn('Seek Bar', 'is-accent',
         procedure(AE: TJSEvent) begin HandleVoxelSeek(LSeekSec); end);
     end;
@@ -3206,6 +3236,21 @@ var
     begin
       AE.stopPropagation;
       LearnSavedClipNow(AC, TJSElement(AE.currentTarget));
+    end);
+    LCActs.appendChild(LCBtn);
+
+    LCBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LCBtn.setAttribute('type', 'button');
+    LCBtn.className := 'mini-btn';
+    LCBtn.title := 'Inspect what Pythian''s DSP learner hears in this clip';
+    LCBtn.innerHTML := SvgIcon('scan') + '<span>X-Ray</span>';
+    Listen(LCBtn, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      if FClipXRay <> nil then
+        FClipXRay.OpenForSavedClip(LCId,
+          '/api/studio/clip-audio?id=' + encodeURIComponent(LCId),
+          IfThen(LCLab <> '', LCLab, JStr(LCMeta, 'title', 'Saved clip')));
     end);
     LCActs.appendChild(LCBtn);
 
@@ -4782,6 +4827,50 @@ begin
   if LBtn <> nil then LBtn.disabled := False;
 end;
 
+procedure TStudioLearnWorkbench.OpenCurrentSlicerXRay;
+var
+  LEntryId, LSnap, LUrl, LTitle: String;
+  LRate: Double;
+begin
+  if (FSlicerEntry = nil) or (FClipXRay = nil) then
+  begin
+    ShowToast('Open a recording in the Clip Slicer first.', True);
+    Exit;
+  end;
+  LEntryId := JStr(FSlicerEntry, 'entry_id');
+  LSnap := JStr(FSlicerEntry, 'entry_snapshot_sha256');
+  LRate := Max(1.0, JNum(FSlicerEntry, 'sample_rate', 48000));
+  if (FSlicerSelEnd - FSlicerSelStart) > LRate * 120.0 then
+  begin
+    ShowToast('Clip X-Ray supports selections up to 2 minutes (120s). Trim the handles and retry.', True);
+    Exit;
+  end;
+  LUrl := '/api/studio/library-audio?revision=' + IntToStr(FDiscoveryRev) +
+    '&entry=' + encodeURIComponent(LEntryId) +
+    '&snapshot=' + encodeURIComponent(LSnap) +
+    '&start=' + IntToStr(Trunc(FSlicerSelStart)) +
+    '&end=' + IntToStr(Trunc(FSlicerSelEnd));
+  LTitle := EntryDisplayTitle(FSlicerEntry) + ' (' +
+    FormatClock(FSlicerSelStart / LRate) + '–' + FormatClock(FSlicerSelEnd / LRate) + ')';
+  FClipXRay.OpenForSlice(FDiscoveryRev, LEntryId, LSnap,
+    FSlicerSelStart, FSlicerSelEnd, LUrl, LTitle);
+end;
+
+procedure TStudioLearnWorkbench.ApplyXRayBpm(const ABpm: Integer);
+var
+  LInp: TJSHTMLInputElement;
+begin
+  LInp := InputEl('bulk-tempo-bpm');
+  if LInp = nil then LInp := InputEl('learn-tempo');
+  if LInp <> nil then LInp.value := IntToStr(ABpm);
+  ShowToast('Verified ' + IntToStr(ABpm) + ' BPM ready for Learn.');
+end;
+
+function TStudioLearnWorkbench.XRayApiFetch(const AUrl, AMethod, ABody: String): TJSPromise;
+begin
+  Result := TJSPromise(ApiFetch(AUrl, AMethod, ABody));
+end;
+
 function TStudioLearnWorkbench.MakeSlicerQueueEntry(const AWholeTrack: Boolean): TQueueEntry;
 var
   LLab: String;
@@ -5700,6 +5789,9 @@ begin
   FMgBarTexPins := TJSObject.new;
   FMgBarFeelPins := TJSObject.new;
   FMgBarFxPins := TJSObject.new;
+  FMgBarDrumPins := TJSObject.new;
+  FMgBarGroovePins := TJSObject.new;
+  FMgBarVoicPins := TJSObject.new;
   FMgPhrasePins := TJSObject.new;
   FMgBlendDonors := TJSArray.new;
   if AResyncSliders then
@@ -5896,7 +5988,7 @@ end;
 
 procedure TStudioLearnWorkbench.UpdateMultiGraphSummary;
 var
-  LArcKeys, LTexKeys, LFeelKeys, LFxKeys, LPhrKeys: TJSStringDynArray;
+  LArcKeys, LTexKeys, LFeelKeys, LFxKeys, LDrumKeys, LGrooveKeys, LVoicKeys, LPhrKeys: TJSStringDynArray;
   LBarPins, LPhrPins, LDonorCnt: Integer;
   LTxt: String;
 begin
@@ -5904,14 +5996,21 @@ begin
   if FMgBarTexPins = nil then FMgBarTexPins := TJSObject.new;
   if FMgBarFeelPins = nil then FMgBarFeelPins := TJSObject.new;
   if FMgBarFxPins = nil then FMgBarFxPins := TJSObject.new;
+  if FMgBarDrumPins = nil then FMgBarDrumPins := TJSObject.new;
+  if FMgBarGroovePins = nil then FMgBarGroovePins := TJSObject.new;
+  if FMgBarVoicPins = nil then FMgBarVoicPins := TJSObject.new;
   if FMgPhrasePins = nil then FMgPhrasePins := TJSObject.new;
   if FMgBlendDonors = nil then FMgBlendDonors := TJSArray.new;
   LArcKeys := TJSObject.keys(FMgBarArcPins);
   LTexKeys := TJSObject.keys(FMgBarTexPins);
   LFeelKeys := TJSObject.keys(FMgBarFeelPins);
   LFxKeys := TJSObject.keys(FMgBarFxPins);
+  LDrumKeys := TJSObject.keys(FMgBarDrumPins);
+  LGrooveKeys := TJSObject.keys(FMgBarGroovePins);
+  LVoicKeys := TJSObject.keys(FMgBarVoicPins);
   LPhrKeys := TJSObject.keys(FMgPhrasePins);
-  LBarPins := Length(LArcKeys) + Length(LTexKeys) + Length(LFeelKeys) + Length(LFxKeys);
+  LBarPins := Length(LArcKeys) + Length(LTexKeys) + Length(LFeelKeys) + Length(LFxKeys) +
+    Length(LDrumKeys) + Length(LGrooveKeys) + Length(LVoicKeys);
   LPhrPins := Length(LPhrKeys);
   LDonorCnt := FMgBlendDonors.length;
   LTxt := IntToStr(LBarPins + LPhrPins) + ' pin' + IfThen(LBarPins + LPhrPins = 1, '', 's');
@@ -6041,6 +6140,82 @@ begin
   DrawXRayViews;
 end;
 
+procedure TStudioLearnWorkbench.CycleBarDrumPin(const ABarIdx: Integer);
+const
+  CDrums: array[0..6] of String = ('', 'drum_sparse', 'drum_pocket_a', 'drum_pocket_b',
+    'drum_drive', 'drum_fill_light', 'drum_fill_big');
+var
+  LKey, LCur, LNext: String;
+  I: Integer;
+begin
+  if FMgBarDrumPins = nil then FMgBarDrumPins := TJSObject.new;
+  LKey := IntToStr(ABarIdx);
+  LCur := JStr(FMgBarDrumPins, LKey, '');
+  LNext := CDrums[1];
+  for I := 0 to High(CDrums) do
+    if CDrums[I] = LCur then
+    begin
+      LNext := CDrums[(I + 1) mod Length(CDrums)];
+      Break;
+    end;
+  if LNext = '' then
+    jsDelete(FMgBarDrumPins, LKey)
+  else
+    FMgBarDrumPins[LKey] := LNext;
+  DrawXRayViews;
+end;
+
+procedure TStudioLearnWorkbench.CycleBarGroovePin(const ABarIdx: Integer);
+const
+  CGrooves: array[0..10] of String = ('', 'gp_auto', 'gp_sparse',
+    'gp_core_0', 'gp_core_1', 'gp_core_2', 'gp_core_3', 'gp_core_4', 'gp_core_5',
+    'gp_fill_0', 'gp_fill_1');
+var
+  LKey, LCur, LNext: String;
+  I: Integer;
+begin
+  if FMgBarGroovePins = nil then FMgBarGroovePins := TJSObject.new;
+  LKey := IntToStr(ABarIdx);
+  LCur := JStr(FMgBarGroovePins, LKey, '');
+  LNext := CGrooves[1];
+  for I := 0 to High(CGrooves) do
+    if CGrooves[I] = LCur then
+    begin
+      LNext := CGrooves[(I + 1) mod Length(CGrooves)];
+      Break;
+    end;
+  if LNext = '' then
+    jsDelete(FMgBarGroovePins, LKey)
+  else
+    FMgBarGroovePins[LKey] := LNext;
+  DrawXRayViews;
+end;
+
+procedure TStudioLearnWorkbench.CycleBarVoicPin(const ABarIdx: Integer);
+const
+  CVoics: array[0..6] of String = ('', 'voic_open_triad', 'voic_power_stack',
+    'voic_palm_dyad', 'voic_shell_7th', 'voic_arp_ripple', 'voic_pedal_drone');
+var
+  LKey, LCur, LNext: String;
+  I: Integer;
+begin
+  if FMgBarVoicPins = nil then FMgBarVoicPins := TJSObject.new;
+  LKey := IntToStr(ABarIdx);
+  LCur := JStr(FMgBarVoicPins, LKey, '');
+  LNext := CVoics[1];
+  for I := 0 to High(CVoics) do
+    if CVoics[I] = LCur then
+    begin
+      LNext := CVoics[(I + 1) mod Length(CVoics)];
+      Break;
+    end;
+  if LNext = '' then
+    jsDelete(FMgBarVoicPins, LKey)
+  else
+    FMgBarVoicPins[LKey] := LNext;
+  DrawXRayViews;
+end;
+
 procedure TStudioLearnWorkbench.CyclePhraseRolePin(const APhraseIdx: Integer);
 const
   CRoles: array[0..12] of String = ('', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow',
@@ -6070,7 +6245,7 @@ end;
 
 procedure TStudioLearnWorkbench.StartMultiGraphResolve;
 var
-  LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LFeel, LFx, LRole, LStyleId: String;
+  LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LFeel, LFx, LDrum, LGroove, LVoic, LRole, LStyleId: String;
   LProjRev, LSeed, LTempo, I, LBarIdx, LPhrIdx: Integer;
   LDurMs: Double;
   LWrite, LInst, LMg, LAcOv, LPinRow, LBlendObj, LDonorItem: TJSObject;
@@ -6172,6 +6347,21 @@ begin
     LKeys := TJSObject.keys(FMgBarFxPins);
     for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
   end;
+  if FMgBarDrumPins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarDrumPins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
+  if FMgBarGroovePins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarGroovePins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
+  if FMgBarVoicPins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarVoicPins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
   LKeys := TJSObject.keys(LSeenBars);
   for I := 0 to High(LKeys) do
   begin
@@ -6182,13 +6372,20 @@ begin
     LTex := JStr(FMgBarTexPins, LKey, '');
     LFeel := JStr(FMgBarFeelPins, LKey, '');
     LFx := JStr(FMgBarFxPins, LKey, '');
-    if (LArc = '') and (LTex = '') and (LFeel = '') and (LFx = '') then Continue;
+    LDrum := JStr(FMgBarDrumPins, LKey, '');
+    LGroove := JStr(FMgBarGroovePins, LKey, '');
+    LVoic := JStr(FMgBarVoicPins, LKey, '');
+    if (LArc = '') and (LTex = '') and (LFeel = '') and (LFx = '') and
+       (LDrum = '') and (LGroove = '') and (LVoic = '') then Continue;
     LPinRow := TJSObject.new;
     LPinRow['bar'] := LBarIdx;
     if LArc <> '' then LPinRow['arc'] := LArc;
     if LTex <> '' then LPinRow['texture'] := LTex;
     if LFeel <> '' then LPinRow['feel'] := LFeel;
     if LFx <> '' then LPinRow['fx'] := LFx;
+    if LDrum <> '' then LPinRow['drum_phrase'] := LDrum;
+    if LGroove <> '' then LPinRow['groove_pattern'] := LGroove;
+    if LVoic <> '' then LPinRow['voicing_role'] := LVoic;
     LProdArr.push(LPinRow);
   end;
   if LProdArr.length > 0 then LMg['production_pins'] := LProdArr;
@@ -6627,12 +6824,13 @@ end;
 
 procedure TStudioLearnWorkbench.DrawXRayViews;
 var
-  LExt, LGraph, LProv, LAcProf, LProd, LBarObj, LPhrase, LPhrObj: TJSObject;
+  LExt, LGraph, LProv, LAcProf, LProd, LBarObj, LPhrase, LPhrObj, LRhythmObj: TJSObject;
   LProvs, LInsts, LSamps, LBars, LPhrases, LPasses: TJSArray;
-  LHost, LCard, LAcCard, LProdCard, LPhraseCard, LMgCard, LBarEl, LChipRow, LTexBtn, LFeelBtn, LFxBtn: TJSElement;
+  LHost, LCard, LAcCard, LProdCard, LPhraseCard, LMgCard, LBarEl, LChipRow, LTexBtn, LFeelBtn, LFxBtn, LDrumBtn, LGrooveBtn, LVoicBtn: TJSElement;
   I, J, LPct, LSubdiv, LBarIdxCap, LPhrIdxCap, LBarBpm, LMinBpm, LMaxBpm, LBaseBpm: Integer;
   LH, LChips, LPerfTxt, LArcName, LTexName, LFeelName, LFeelShort, LFxName, LFxShort, LBarFx: String;
-  LPinArc, LPinTex, LPinFeel, LPinFx, LTotMeta, LFxClass, LFxTelHtml, LEffTxt: String;
+  LPinArc, LPinTex, LPinFeel, LPinFx, LPinDrum, LPinGroove, LPinVoic, LTotMeta, LFxClass, LFxTelHtml, LEffTxt: String;
+  LDrumName, LGrooveName, LVoicName, LRhythmFlow: String;
   LRoleName, LPinRole, LDensName, LTrackKey, LFeelFlow, LFxFlow, LBpmRangeTxt: String;
   LHasOrig, LHasAnyMg, LHasTempoVar, LHasFxPass, LHasUserPin: Boolean;
   LBeforeId: String;
@@ -6663,6 +6861,30 @@ var
     begin
       AE.stopPropagation;
       CycleBarFxPin(AIdx);
+    end);
+  end;
+  procedure BindDrumClick(const AEl: TJSElement; const AIdx: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      CycleBarDrumPin(AIdx);
+    end);
+  end;
+  procedure BindGrooveClick(const AEl: TJSElement; const AIdx: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      CycleBarGroovePin(AIdx);
+    end);
+  end;
+  procedure BindVoicClick(const AEl: TJSElement; const AIdx: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      CycleBarVoicPin(AIdx);
     end);
   end;
   procedure BindPhraseClick(const AEl: TJSElement; const AIdx: Integer);
@@ -6992,6 +7214,35 @@ begin
         else
           El('xray-prod-fx-flow').setAttribute('hidden', 'hidden');
       end;
+      if El('xray-prod-rhythm-flow') <> nil then
+      begin
+        LRhythmFlow := '';
+        if Trim(JStr(LProd, 'drum_phrase_summary', '')) <> '' then
+          LRhythmFlow := LRhythmFlow + 'Pass 4 (drum): ' + Trim(JStr(LProd, 'drum_phrase_summary', ''));
+        if Trim(JStr(LProd, 'groove_pattern_summary', '')) <> '' then
+          LRhythmFlow := LRhythmFlow + IfThen(LRhythmFlow <> '', '  |  ', '') +
+            'Pass 5 (pat): ' + Trim(JStr(LProd, 'groove_pattern_summary', ''));
+        if Trim(JStr(LProd, 'voicing_summary', '')) <> '' then
+          LRhythmFlow := LRhythmFlow + IfThen(LRhythmFlow <> '', '  |  ', '') +
+            'Pass 6 (voic): ' + Trim(JStr(LProd, 'voicing_summary', ''));
+        if isObject(FActiveXRay['rhythm_lattice']) then
+        begin
+          LRhythmObj := TJSObject(FActiveXRay['rhythm_lattice']);
+          if JBool(LRhythmObj, 'enabled', False) then
+            LRhythmFlow := LRhythmFlow + IfThen(LRhythmFlow <> '', '  |  ', '') +
+              'Graph 4 (' + JStr(LRhythmObj, 'shape', '8x4 2D WFC') + '): ' +
+              IntToStr(Trunc(JNum(LRhythmObj, 'bars_solved', 0))) + ' bars · ' +
+              IntToStr(Trunc(JNum(LRhythmObj, 'limb_collisions', 0))) + ' limb collisions · ' +
+              IntToStr(Trunc(JNum(LRhythmObj, 'bass_kick_locked_hits', 0))) + ' bass-kick locks';
+        end;
+        if LRhythmFlow <> '' then
+        begin
+          El('xray-prod-rhythm-flow').textContent := LRhythmFlow;
+          El('xray-prod-rhythm-flow').removeAttribute('hidden');
+        end
+        else
+          El('xray-prod-rhythm-flow').setAttribute('hidden', 'hidden');
+      end;
       LHasFxPass := LFxFlow <> '';
       if (not LHasFxPass) and isArray(LProd['passes']) then
       begin
@@ -7016,6 +7267,9 @@ begin
           LPinTex := JStr(FMgBarTexPins, IntToStr(I), '');
           LPinFeel := JStr(FMgBarFeelPins, IntToStr(I), '');
           LPinFx := JStr(FMgBarFxPins, IntToStr(I), '');
+          LPinDrum := JStr(FMgBarDrumPins, IntToStr(I), '');
+          LPinGroove := JStr(FMgBarGroovePins, IntToStr(I), '');
+          LPinVoic := JStr(FMgBarVoicPins, IntToStr(I), '');
           LArcName := IfThen(LPinArc <> '', LPinArc, JStr(LBarObj, 'arc', 'arc_pulse'));
           LTexName := IfThen(LPinTex <> '', LPinTex, JStr(LBarObj, 'texture', 'tex_warm_pocket'));
           LFeelName := IfThen(LPinFeel <> '', LPinFeel, JStr(LBarObj, 'feel', 'feel_steady'));
@@ -7023,7 +7277,11 @@ begin
           LBarFx := Trim(JStr(LBarObj, 'fx', ''));
           LFxName := IfThen(LPinFx <> '', LPinFx, LBarFx);
           LFxShort := StringReplace(LFxName, 'fx_', '', []);
-          LHasUserPin := (LPinArc <> '') or (LPinTex <> '') or (LPinFeel <> '') or (LPinFx <> '');
+          LDrumName := IfThen(LPinDrum <> '', LPinDrum, Trim(JStr(LBarObj, 'drum_phrase', '')));
+          LGrooveName := IfThen(LPinGroove <> '', LPinGroove, Trim(JStr(LBarObj, 'groove_pattern', '')));
+          LVoicName := IfThen(LPinVoic <> '', LPinVoic, Trim(JStr(LBarObj, 'voicing_role', '')));
+          LHasUserPin := (LPinArc <> '') or (LPinTex <> '') or (LPinFeel <> '') or (LPinFx <> '') or
+            (LPinDrum <> '') or (LPinGroove <> '') or (LPinVoic <> '');
           LPct := Trunc(JNum(LBarObj, 'dyn_pct', 100));
           LBarBpm := Trunc(JNum(LBarObj, 'bar_bpm', LBaseBpm));
           LTotMeta := 'bass:' + JStr(LBarObj, 'bass', 'sustain');
@@ -7031,8 +7289,6 @@ begin
             LTotMeta := LTotMeta + ' · gtr:' + JStr(LBarObj, 'guitar', 'none')
           else
             LTotMeta := LTotMeta + ' · arp:' + JStr(LBarObj, 'arp', 'off');
-          if JStr(LBarObj, 'drum_phrase', '') <> '' then
-            LTotMeta := LTotMeta + ' · ' + StringReplace(JStr(LBarObj, 'drum_phrase', ''), 'drum_', 'dr:', []);
           LBarEl := document.createElement('div');
           LBarEl.className := 'xray-prod-bar ' + StringReplace(LArcName, '_', '-', [rfReplaceAll]) +
             IfThen(LHasUserPin or JBool(LBarObj, 'pinned', False), ' is-pinned', '');
@@ -7077,6 +7333,36 @@ begin
             LFxBtn.setAttribute('title', FormatBarFxTooltip(I, LBarObj));
             BindFxClick(LFxBtn, LBarIdxCap);
             LChipRow.appendChild(LFxBtn);
+          end;
+          if (LDrumName <> '') or (LPinDrum <> '') then
+          begin
+            LDrumBtn := document.createElement('button');
+            LDrumBtn.setAttribute('type', 'button');
+            LDrumBtn.className := 'xray-pin-chip' + IfThen(LPinDrum <> '', ' is-pinned', '');
+            LDrumBtn.textContent := IfThen(LPinDrum <> '', 'pin:', 'dr:') + StringReplace(LDrumName, 'drum_', '', []);
+            LDrumBtn.setAttribute('title', 'Tap to cycle drum_phrase (Pass 4) pin for Bar ' + IntToStr(I + 1));
+            BindDrumClick(LDrumBtn, LBarIdxCap);
+            LChipRow.appendChild(LDrumBtn);
+          end;
+          if (LGrooveName <> '') or (LPinGroove <> '') then
+          begin
+            LGrooveBtn := document.createElement('button');
+            LGrooveBtn.setAttribute('type', 'button');
+            LGrooveBtn.className := 'xray-pin-chip' + IfThen(LPinGroove <> '', ' is-pinned', '');
+            LGrooveBtn.textContent := IfThen(LPinGroove <> '', 'pin:', 'pat:') + StringReplace(LGrooveName, 'gp_', '', []);
+            LGrooveBtn.setAttribute('title', 'Tap to cycle groove_pattern (Pass 5) pin for Bar ' + IntToStr(I + 1));
+            BindGrooveClick(LGrooveBtn, LBarIdxCap);
+            LChipRow.appendChild(LGrooveBtn);
+          end;
+          if (LVoicName <> '') or (LPinVoic <> '') then
+          begin
+            LVoicBtn := document.createElement('button');
+            LVoicBtn.setAttribute('type', 'button');
+            LVoicBtn.className := 'xray-pin-chip' + IfThen(LPinVoic <> '', ' is-pinned', '');
+            LVoicBtn.textContent := IfThen(LPinVoic <> '', 'pin:', 'voic:') + StringReplace(LVoicName, 'voic_', '', []);
+            LVoicBtn.setAttribute('title', 'Tap to cycle voicing_role (Pass 6) pin for Bar ' + IntToStr(I + 1));
+            BindVoicClick(LVoicBtn, LBarIdxCap);
+            LChipRow.appendChild(LVoicBtn);
           end;
           LBarEl.appendChild(LChipRow);
           BindBarClick(LBarEl, LBarIdxCap);
@@ -11172,6 +11458,11 @@ begin
   Listen(El('btn-slicer-learn-now'), 'click', procedure(AE: TJSEvent)
   begin
     LearnCurrentSlicerSlice(TJSElement(AE.currentTarget));
+  end);
+  FClipXRay := TStudioClipXRay.Create(@XRayApiFetch, @ApplyXRayBpm);
+  Listen(El('btn-slicer-xray'), 'click', procedure(AE: TJSEvent)
+  begin
+    OpenCurrentSlicerXRay;
   end);
 
   // Floating Learn Options Popup Menu (Fresh vs Apply Saved Style First)

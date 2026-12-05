@@ -34,7 +34,7 @@ uses fpjson, pythian.progress, pythian.wfc.musical.corpus,
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v9';
+  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v10';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 
@@ -365,7 +365,7 @@ var
   LPath, LProfilePath, LTempoPath: String;
   LFile: TFileStream;
   LBytes: TAudioBytes;
-  LClip: TAudioClip;
+  LClip, LHarmClip, LPercClip: TAudioClip;
   LMeasured: TMusicalObservations;
   LProposal: TBoundMusicalProposal;
   LProfJson, LTempoJson: TJSONObject;
@@ -597,10 +597,12 @@ begin
   end;
   ReportWork(AProgress, 'playlist_measure_window', wuFrames, 0, AFrames);
   LClip := AReader.ReadClip(AStart, AFrames, AProgress);
+  LHarmClip := nil;
+  LPercClip := nil;
   try
     Need(LClip.FrameCount = AFrames, 'Selected music ended before its saved source extent');
     AWindowRms := ComputeClipRms(LClip);
-    LMeasured := MeasureMusicalObservations(LClip, AProgress);
+    LMeasured := MeasureMusicalObservationsWithClips(LClip, LHarmClip, LPercClip, AProgress);
     LBestChannel := 0;
     LScore := -1;
     for I := 0 to High(LMeasured.ChannelBeats) do
@@ -627,12 +629,12 @@ begin
     if LClampedForcedTempo > 0 then
     begin
       LTempo := LClampedForcedTempo;
-      AProfile := MeasureAcousticProfile(LClip, LTempo, AProgress);
+      AProfile := MeasureAcousticProfileSeparated(LClip, LHarmClip, LPercClip, LTempo, AProgress);
     end
     else
     begin
       LTempo := Round(60000000 / Max(40.0, Min(240.0, LConsensusBpm)));
-      AProfile := MeasureAcousticProfile(LClip, LTempo, AProgress);
+      AProfile := MeasureAcousticProfileSeparated(LClip, LHarmClip, LPercClip, LTempo, AProgress);
       { Slow drumless acoustic music (solo classical piano, chamber strings, ambient)
         frequently locks onto 2x double-time eighth-note harmonics (124..152 BPM for
         true 62..76 BPM rubato). Fold into human pulse before grid extraction. }
@@ -641,7 +643,7 @@ begin
       begin
         LConsensusBpm := LConsensusBpm * 0.5;
         LTempo := Round(60000000 / Max(40.0, Min(240.0, LConsensusBpm)));
-        AProfile := MeasureAcousticProfile(LClip, LTempo, AProgress);
+        AProfile := MeasureAcousticProfileSeparated(LClip, LHarmClip, LPercClip, LTempo, AProgress);
       end;
     end;
     LProposal := Default(TBoundMusicalProposal);
@@ -656,7 +658,11 @@ begin
       ABarFx := MeasureBarFxObservations(LClip, LProposal.Grid.TempoMicroseconds,
         LExpectedBars, AProfile.EchoDelayBeatRatio);
     end;
-  finally LClip.Free end;
+  finally
+    LPercClip.Free;
+    LHarmClip.Free;
+    LClip.Free;
+  end;
   LBytes := EncodeMusicalProposal(LProposal, AProgress);
   Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
   ReplaceStudioBinary(LPath, LBytes);

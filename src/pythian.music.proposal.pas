@@ -48,6 +48,15 @@ type
     FirstCell: Integer;
     CellCount: Integer;
   end;
+  TProposalBarDiagnostic = record
+    StartFrame: Int64;
+    EndFrame: Int64;
+    LocalBpm: Double;
+    BeatConfidence: Double;
+    ChordConfidence: Double;
+    KnownCells: Integer;
+  end;
+  TProposalBarDiagnostics = array of TProposalBarDiagnostic;
   TProposedMusicalGrid = record
     Version: Integer;
     Policy: String;
@@ -62,6 +71,8 @@ type
     Drums: TMusicalProposalDrums;
     HasSound: Boolean;
     Sound: TMusicalSound;
+    { Optional per-bar beat/chord alignment telemetry (not part of binary hash). }
+    BarDiagnostics: TProposalBarDiagnostics;
   end;
 
 { Experimental arrangement, not stem separation or admitted musical truth.
@@ -217,6 +228,7 @@ begin
   Result.Known := Copy(AGrid.Known);
   Result.PitchOrigins := Copy(AGrid.PitchOrigins);
   Result.Drums := Copy(AGrid.Drums);
+  Result.BarDiagnostics := Copy(AGrid.BarDiagnostics);
   Result.Frames := nil;
   SetLength(Result.Frames, Length(AGrid.Frames));
   for I := 0 to High(AGrid.Frames) do
@@ -576,8 +588,9 @@ var
   LCellPeakRef: array[0..2] of Double;
   LCellPeaksTmp: array of Double;
   LSnareCrack, LIsLocalSnarePeak: Boolean;
-  LKickHits, LSnareHits: Integer;
+  LKickHits, LSnareHits, LBarCount, LBarIdx: Integer;
   LSnareP75, LSnareRef: Double;
+  LChordConf, LBeatConf, LMaxC, LSumC: Double;
   procedure Voice(const AIndex: Integer; const APitches: array of Integer;
     const AVel: Integer; const ARoleOnset: Boolean; const AAllowHysteresisHold: Boolean);
   var
@@ -1650,6 +1663,48 @@ begin
           else
             LResult.Drums[LCell][1] := 42;
         end;
+      end;
+    end;
+    { Populate per-bar diagnostic alignment telemetry for Clip X-Ray inspection }
+    if LCount >= 8 then
+    begin
+      LBarCount := LCount div 8;
+      SetLength(LResult.BarDiagnostics, LBarCount);
+      for LBarIdx := 0 to LBarCount - 1 do
+      begin
+        LResult.BarDiagnostics[LBarIdx].StartFrame := LCellStarts[LBarIdx * 8];
+        LResult.BarDiagnostics[LBarIdx].EndFrame := LCellStarts[Min(LCount, (LBarIdx + 1) * 8)];
+        if (LResult.BarDiagnostics[LBarIdx].EndFrame > LResult.BarDiagnostics[LBarIdx].StartFrame) and
+           (ASampleRate > 0) then
+          LResult.BarDiagnostics[LBarIdx].LocalBpm :=
+            (4.0 * 60.0 * ASampleRate) /
+            Double(LResult.BarDiagnostics[LBarIdx].EndFrame - LResult.BarDiagnostics[LBarIdx].StartFrame)
+        else
+          LResult.BarDiagnostics[LBarIdx].LocalBpm := 60000000.0 / Max(1, ATempoMicroseconds);
+        { Compute bar known-cell count, chord chroma concentration, and percussive alignment clarity }
+        LKickHits := 0;
+        LChordConf := 0.0;
+        LBeatConf := 0.0;
+        for J := 0 to 7 do
+        begin
+          LCell := LBarIdx * 8 + J;
+          if LResult.Known[LCell] then Inc(LKickHits);
+          LMaxC := 0.0;
+          LSumC := 0.0;
+          for I := 0 to 11 do
+          begin
+            LSumC := LSumC + LCellChroma[LCell][I];
+            if LCellChroma[LCell][I] > LMaxC then LMaxC := LCellChroma[LCell][I];
+          end;
+          if LSumC > 1E-9 then
+            LChordConf := LChordConf + Min(1.0, (LMaxC / LSumC) * 3.0);
+          if (LResult.Drums[LCell][0] > 0) or (LResult.Drums[LCell][1] > 0) then
+            LBeatConf := LBeatConf + 1.0;
+        end;
+        LResult.BarDiagnostics[LBarIdx].KnownCells := LKickHits;
+        LResult.BarDiagnostics[LBarIdx].ChordConfidence := Max(0.0, Min(1.0, LChordConf / 8.0));
+        LResult.BarDiagnostics[LBarIdx].BeatConfidence :=
+          Max(0.0, Min(1.0, (LKickHits / 8.0) * 0.55 + Min(1.0, LBeatConf / 3.0) * 0.45));
       end;
     end;
   finally

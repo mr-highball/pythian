@@ -261,8 +261,25 @@ begin
   AVisits := LVisits;
 end;
 
+function IntegerGcd(A, B: Integer): Integer;
+var
+  LTmp: Integer;
+begin
+  A := Abs(A);
+  B := Abs(B);
+  while B <> 0 do
+  begin
+    LTmp := A mod B;
+    A := B;
+    B := LTmp;
+  end;
+  if A < 1 then Result := 1 else Result := A;
+end;
+
 function ResampleClip(const ASource: TAudioClip; const AOutputRate: Integer;
   const AProgress: TWorkProgressCallback): TAudioClip;
+const
+  CMaxPolyphasePhases = 256;
 var
   LFrames: Integer;
   LVisits: Int64;
@@ -271,7 +288,14 @@ var
   LRight: Double;
   LPosition: Double;
   LSamples: TAudioSamples;
+  LSrcSamples: TAudioSamples;
   LSampler: TSincSampler;
+  LGcd, LP, LQ, LRadius, LTapCount, LPhase, K, LCenter, LSrcFrames, LSrcIdx, LBase: Integer;
+  LCutoff, LFrac, LDist, LW, LPhaseSum, LInvSum: Double;
+  LKernel: array of Double;
+  LPhaseInvSum: array of Double;
+  LNum: Int64;
+  LChannels: Integer;
 begin
   if ASource = nil then
   begin
@@ -286,34 +310,131 @@ begin
     ReportWork(AProgress, 'resample_audio', wuFrames, LFrames, LFrames);
     Exit(TAudioClip.Create(AOutputRate, ASource.Channels, LSamples));
   end;
-  SetLength(LSamples, LFrames * ASource.Channels);
+  LChannels := ASource.Channels;
+  LSrcFrames := ASource.FrameCount;
+  SetLength(LSamples, LFrames * LChannels);
   if LFrames > 0 then
   begin
-    LSampler := TSincSampler.Create(ASource, ASource.SampleRate / AOutputRate);
-    try
+    LGcd := IntegerGcd(ASource.SampleRate, AOutputRate);
+    LP := ASource.SampleRate div LGcd;
+    LQ := AOutputRate div LGcd;
+    if LQ <= CMaxPolyphasePhases then
+    begin
+      { Fast exact rational polyphase path: precompute Blackman-windowed sinc
+        taps once per fractional phase (LQ=1 for 48k->8k/16k/24k, LQ=80 for
+        44.1k->8k), avoiding hundreds of millions of redundant Sin/Cos calls
+        while preserving IEEE-754 parity with TSincSampler. }
+      LCutoff := FilterCutoff(ASource.SampleRate / AOutputRate);
+      LRadius := Ceil(64 / LCutoff);
+      LTapCount := 2 * LRadius + 1;
+      SetLength(LKernel, LQ * LTapCount);
+      SetLength(LPhaseInvSum, LQ);
+      for LPhase := 0 to LQ - 1 do
+      begin
+        LFrac := Double(LPhase) / Double(LQ);
+        LPhaseSum := 0.0;
+        LBase := LPhase * LTapCount;
+        for K := 0 to LTapCount - 1 do
+        begin
+          LDist := LFrac - (K - LRadius);
+          LW := SincKernelWeight(LDist, LCutoff, LRadius);
+          LKernel[LBase + K] := LW;
+          LPhaseSum := LPhaseSum + LW;
+        end;
+        if LPhaseSum > 0.0 then
+          LPhaseInvSum[LPhase] := 1.0 / LPhaseSum
+        else
+          LPhaseInvSum[LPhase] := 0.0;
+      end;
+
+      LSrcSamples := ASource.CopySamples;
       for LFrame := 0 to LFrames - 1 do
       begin
-        if (LFrame > 0) and (LFrame mod 1024 = 0) then
+        if (LFrame > 0) and ((LFrame and 4095) = 0) then
           ReportWork(AProgress, 'resample_audio', wuFrames, LFrame, LFrames);
-        { Integer product preserves exact anchors and avoids accumulated drift. }
-        LPosition := (Int64(LFrame) * ASource.SampleRate) / AOutputRate;
-        LSampler.ReadFrame(LPosition, LLeft, LRight);
+        LNum := Int64(LFrame) * LP;
+        LCenter := Integer(LNum div LQ);
+        LPhase := Integer(LNum mod LQ);
+        LBase := LPhase * LTapCount;
+        LInvSum := LPhaseInvSum[LPhase];
+        LLeft := 0.0;
+        LRight := 0.0;
+        if (LCenter >= LRadius) and (LCenter + LRadius < LSrcFrames) then
+        begin
+          LSrcIdx := LCenter - LRadius;
+          if LChannels = 1 then
+          begin
+            for K := 0 to LTapCount - 1 do
+              LLeft := LLeft + LKernel[LBase + K] * LSrcSamples[LSrcIdx + K];
+          end
+          else
+          begin
+            for K := 0 to LTapCount - 1 do
+            begin
+              LW := LKernel[LBase + K];
+              LLeft := LLeft + LW * LSrcSamples[(LSrcIdx + K) * 2];
+              LRight := LRight + LW * LSrcSamples[(LSrcIdx + K) * 2 + 1];
+            end;
+          end;
+        end
+        else
+        begin
+          for K := 0 to LTapCount - 1 do
+          begin
+            LW := LKernel[LBase + K];
+            if LW = 0.0 then Continue;
+            LSrcIdx := LCenter + (K - LRadius);
+            if LSrcIdx < 0 then LSrcIdx := 0
+            else if LSrcIdx >= LSrcFrames then LSrcIdx := LSrcFrames - 1;
+            if LChannels = 1 then
+              LLeft := LLeft + LW * LSrcSamples[LSrcIdx]
+            else
+            begin
+              LLeft := LLeft + LW * LSrcSamples[LSrcIdx * 2];
+              LRight := LRight + LW * LSrcSamples[LSrcIdx * 2 + 1];
+            end;
+          end;
+        end;
+        LLeft := LLeft * LInvSum;
+        if LChannels = 2 then
+          LRight := LRight * LInvSum
+        else
+          LRight := LLeft;
         if (Abs(LLeft) > MaximumFiniteFloat32) or (Abs(LRight) > MaximumFiniteFloat32) then
-        begin
           raise EAudio.Create('Resampled audio exceeds Single range');
-        end;
-        LSamples[LFrame * ASource.Channels] := LLeft;
-        if ASource.Channels = 2 then
-        begin
+        LSamples[LFrame * LChannels] := LLeft;
+        if LChannels = 2 then
           LSamples[LFrame * 2 + 1] := LRight;
-        end;
       end;
-    finally
-      LSampler.Free;
+    end
+    else
+    begin
+      LSampler := TSincSampler.Create(ASource, ASource.SampleRate / AOutputRate);
+      try
+        for LFrame := 0 to LFrames - 1 do
+        begin
+          if (LFrame > 0) and (LFrame mod 1024 = 0) then
+            ReportWork(AProgress, 'resample_audio', wuFrames, LFrame, LFrames);
+          { Integer product preserves exact anchors and avoids accumulated drift. }
+          LPosition := (Int64(LFrame) * ASource.SampleRate) / AOutputRate;
+          LSampler.ReadFrame(LPosition, LLeft, LRight);
+          if (Abs(LLeft) > MaximumFiniteFloat32) or (Abs(LRight) > MaximumFiniteFloat32) then
+          begin
+            raise EAudio.Create('Resampled audio exceeds Single range');
+          end;
+          LSamples[LFrame * LChannels] := LLeft;
+          if LChannels = 2 then
+          begin
+            LSamples[LFrame * 2 + 1] := LRight;
+          end;
+        end;
+      finally
+        LSampler.Free;
+      end;
     end;
   end;
   ReportWork(AProgress, 'resample_audio', wuFrames, LFrames, LFrames);
-  Result := TAudioClip.Create(AOutputRate, ASource.Channels, LSamples);
+  Result := TAudioClip.Create(AOutputRate, LChannels, LSamples);
 end;
 
 end.

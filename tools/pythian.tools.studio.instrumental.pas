@@ -183,8 +183,11 @@ var
   LPinIdx: Integer;
   LExplicitFamily: Boolean;
   LOverFamily: TAcousticTimbreFamily;
-  LFxRaw: String;
+  LFxRaw, LDrumRaw, LGrooveRaw, LVoicRaw: String;
   LFxKind: TProductionFxSpaceKind;
+  LDrumKind: TProductionDrumPhraseRole;
+  LGrooveKind: TProductionGroovePatternKind;
+  LVoicKind: TProductionVoicingRole;
 begin
   AHasOverridesOrPins := False;
   AHasAcousticOverrides := False;
@@ -257,6 +260,36 @@ begin
       end
       else
         AProdPins[LPinIdx].FxToken := '';
+
+      LDrumRaw := Trim(LPinRow.Get('drum_phrase', ''));
+      if LDrumRaw <> '' then
+      begin
+        if not TryParseProductionDrumPhraseToken(LDrumRaw, LDrumKind) then
+          raise EAudio.Create('Unsupported production pin drum_phrase token: ' + LDrumRaw);
+        AProdPins[LPinIdx].DrumPhraseToken := ProductionDrumPhraseToken(LDrumKind);
+      end
+      else
+        AProdPins[LPinIdx].DrumPhraseToken := '';
+
+      LGrooveRaw := Trim(LPinRow.Get('groove_pattern', ''));
+      if LGrooveRaw <> '' then
+      begin
+        if not TryParseProductionGroovePatternToken(LGrooveRaw, LGrooveKind) then
+          raise EAudio.Create('Unsupported production pin groove_pattern token: ' + LGrooveRaw);
+        AProdPins[LPinIdx].GroovePatternToken := ProductionGroovePatternToken(LGrooveKind);
+      end
+      else
+        AProdPins[LPinIdx].GroovePatternToken := '';
+
+      LVoicRaw := Trim(LPinRow.Get('voicing_role', LPinRow.Get('voicing', '')));
+      if LVoicRaw <> '' then
+      begin
+        if not TryParseProductionVoicingToken(LVoicRaw, LVoicKind) then
+          raise EAudio.Create('Unsupported production pin voicing_role token: ' + LVoicRaw);
+        AProdPins[LPinIdx].VoicingToken := ProductionVoicingToken(LVoicKind);
+      end
+      else
+        AProdPins[LPinIdx].VoicingToken := '';
     end;
     if LPinArr.Count > 0 then
       AHasOverridesOrPins := True;

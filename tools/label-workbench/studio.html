@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=23">
+  <link rel="stylesheet" href="studio.css?v=24">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -389,6 +389,9 @@ SOFTWARE.
           </button>
           <button id="btn-slicer-learn-now" type="button" class="btn btn-accent">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> Quick Learn Slice
+          </button>
+          <button id="btn-slicer-xray" type="button" class="btn" title="Inspect what Pythian's DSP learner extracts from this slice (key, beat grid, HPSS split, notes, drums)">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-scan"/></svg> X-Ray Slice
           </button>
           <button id="btn-slicer-learn-settings" type="button" class="settings-chip" title="Quick Learn uses these Output Length, WFC Seed and Palette settings from Styles › Bulk Learn — tap to change">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg>
@@ -791,18 +794,19 @@ SOFTWARE.
             </details>
           </div>
 
-          <!-- Linked Multi-Graph WFC Production, Texture & Tempo Feel (Graph 2) -->
+          <!-- Linked Multi-Graph WFC Production, Texture, Tempo Feel, FX, Groove & Voicing (Graph 2 + Graph 4) -->
           <div id="xray-prod-card" class="card slicer-card" hidden>
             <div class="card-head">
               <div>
-                <h2>Linked WFC Production Graph (Graph 2)</h2>
-                <p id="xray-prod-summary" class="muted">4-pass bar-level WFC (macro_arc → texture → tempo_feel → fx_space). Tap a bar to pin its macro arc, or tap its texture, feel, or FX chip to pin.</p>
+                <h2>Linked WFC Production Graph (Graph 2 + Graph 4)</h2>
+                <p id="xray-prod-summary" class="muted">7-pass bar-level WFC (arc → tex → feel → fx → drum → pat → voic) linked to Graph 4's 2D 8×4 rhythm lattice. Tap a bar or chip to pin constraints.</p>
               </div>
-              <span id="xray-prod-badge" class="badge">3-Pass WFC</span>
+              <span id="xray-prod-badge" class="badge">7-Pass WFC</span>
             </div>
             <div id="xray-prod-arc-flow" class="xray-prod-arc-flow"></div>
             <div id="xray-prod-feel-flow" class="xray-prod-arc-flow xray-prod-feel-flow" hidden></div>
             <div id="xray-prod-fx-flow" class="xray-prod-arc-flow xray-prod-flow xray-prod-fx-flow" hidden></div>
+            <div id="xray-prod-rhythm-flow" class="xray-prod-arc-flow" hidden></div>
             <div id="xray-prod-bars" class="xray-prod-bars"></div>
           </div>
 
@@ -811,9 +815,9 @@ SOFTWARE.
             <div class="card-head">
               <div>
                 <h2>Linked Melodic Motif &amp; Phrase Graph (Graph 3)</h2>
-                <p id="xray-phrase-summary" class="muted">2-pass phrase-level WFC (phrase_role → contour_density, 2 bars per cell). Tap any phrase to pin a role.</p>
+                <p id="xray-phrase-summary" class="muted">3-pass multi-resolution WFC (bar_context[@1] → phrase_role[@2] → contour_density[@2]). Tap any phrase to pin a role.</p>
               </div>
-              <span id="xray-phrase-badge" class="badge">2-Pass Phrase WFC</span>
+              <span id="xray-phrase-badge" class="badge">3-Pass Linked WFC</span>
             </div>
             <div id="xray-phrase-flow" class="xray-prod-arc-flow"></div>
             <div id="xray-mined-motifs" class="xray-mined-motifs" hidden></div>
@@ -1979,9 +1983,67 @@ SOFTWARE.
     </div>
   </div>
 
+  <!-- Input WAV Clip X-Ray Inspector Modal -->
+  <div id="clip-xray-backdrop" class="clip-xray-backdrop" role="dialog" aria-modal="true" aria-labelledby="clip-xray-title" hidden>
+    <div class="clip-xray-dialog">
+      <div class="clip-xray-head">
+        <h3 id="clip-xray-title">Clip X-Ray</h3>
+        <div class="clip-xray-probe-bar">
+          <span class="muted">Grid Probe:</span>
+          <button id="btn-xray-bpm-auto" type="button" class="mini-btn">Auto</button>
+          <button id="btn-xray-bpm-half" type="button" class="mini-btn" title="Test half-time BPM grid">0.5×</button>
+          <button id="btn-xray-bpm-double" type="button" class="mini-btn" title="Test double-time BPM grid">2×</button>
+          <input id="xray-bpm-input" type="number" min="40" max="240" value="120" aria-label="Probe BPM">
+          <button id="btn-xray-bpm-probe" type="button" class="mini-btn mini-btn-accent">Re-Analyze</button>
+          <button id="btn-xray-apply-bpm" type="button" class="mini-btn" title="Use this verified BPM as Studio tempo">Use BPM</button>
+          <button id="btn-clip-xray-close" type="button" class="mini-btn" aria-label="Close Clip X-Ray">✕</button>
+        </div>
+      </div>
+
+      <div id="clip-xray-status" class="clip-xray-status" hidden></div>
+
+      <div id="clip-xray-summary"></div>
+
+      <div class="clip-xray-transport">
+        <div class="clip-xray-modes" role="group" aria-label="X-Ray audition source">
+          <button id="btn-xray-play" type="button" class="btn btn-sm btn-primary">Play</button>
+          <button id="btn-xray-stop" type="button" class="btn btn-sm">Stop</button>
+          <span id="clip-xray-clock" class="badge">00:00 / 00:00</span>
+          <button id="btn-xray-mode-original" type="button" class="mini-btn active">Original WAV</button>
+          <button id="btn-xray-mode-harmonic" type="button" class="mini-btn">HPSS Harm</button>
+          <button id="btn-xray-mode-percussive" type="button" class="mini-btn">HPSS Perc</button>
+          <button id="btn-xray-mode-transcribed" type="button" class="mini-btn">Transcribed MIDI</button>
+        </div>
+        <div id="clip-xray-voice-mutes" class="clip-xray-voice-mutes" hidden>
+          <span class="muted">Voices:</span>
+          <button id="btn-xray-mute-bass" type="button" class="mini-btn">Bass</button>
+          <button id="btn-xray-mute-chord" type="button" class="mini-btn">Chords</button>
+          <button id="btn-xray-mute-lead" type="button" class="mini-btn">Lead</button>
+          <button id="btn-xray-mute-drums" type="button" class="mini-btn">Drums</button>
+        </div>
+      </div>
+      <audio id="clip-xray-audio" preload="none" hidden></audio>
+
+      <div class="clip-xray-canvas-wrap">
+        <canvas id="clip-xray-canvas" class="clip-xray-canvas" width="1120" height="360"></canvas>
+      </div>
+      <div class="xray-legend">
+        <span>Tap anywhere on timeline to scrub &amp; inspect bar</span>
+        <span>■ <span style="color:#a78bfa">HPSS Harmonic</span></span>
+        <span>■ <span style="color:#fb923c">HPSS Percussive</span></span>
+        <span>■ <span style="color:#fb7185">Bass</span></span>
+        <span>■ <span style="color:#22d3ee">Lead (solid=YIN, box=Spectral)</span></span>
+        <span>● <span style="color:#f97316">Kick</span> / <span style="color:#f43f5e">Snare</span> / <span style="color:#eab308">Hat</span></span>
+      </div>
+
+      <div id="clip-xray-bar-detail" class="xray-bar-detail"></div>
+      <div id="clip-xray-patterns" class="xray-patterns-grid"></div>
+    </div>
+  </div>
+
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=23"></script>
+  <script src="studio.js?v=24"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

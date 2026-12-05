@@ -126,9 +126,13 @@ function CopyPhrasePlan(const APlan: TPhrasePlan): TPhrasePlan;
 implementation
 
 uses
-  Math;
+  Math,
+  wfc_lattice;
 
 const
+  CBarCtxTokens: array[0..4] of String = (
+    'ctx_groove', 'ctx_peak', 'ctx_drop', 'ctx_intro', 'ctx_fill_big'
+  );
   CRoleTokens: array[0..11] of String = (
     'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b',
     'phr_call_resp', 'phr_arp_counter', 'phr_breath',
@@ -280,18 +284,20 @@ end;
 
 function SolvePhrasePlan(const AOptions: TPhraseGraphOptions): TPhrasePlan;
 var
-  LPhraseCount, LBarCount, P, B0, B1, LAttempt, I: Integer;
+  LPhraseCount, LBarCount, LCtxBarCount, P, B, B0, B1, LAttempt, I: Integer;
   LGraph: TGraph;
   LSolveOpts: TGraphSolveOptions;
   LReport: TGraphSolveReport;
   LTrySeed: TGraphSeed;
-  LSolved, LHasDrop, LHasPeak, LHasIntro, LHasArp, LHasGuitar, LPinHit: Boolean;
+  LLayouts: TWfcLatticeLayouts;
+  LCellW: TGraphValueWeights;
+  LSolved, LHasDrop, LHasPeak, LHasIntro, LHasArp, LHasGuitar, LHasFillBig, LPinHit: Boolean;
   LHasAnyArpDrive, LIsRock, LIsSpaciousBlues, LIsAcoustic, LHasLearnedMotifs: Boolean;
   LWA, LWAVar, LWB, LWCall, LWArp, LWBreath, LWSolo, LWRiff, LWBluesVocal: Integer;
   LWLearned, LWLearnedVar, LWNative: Integer;
   LWTacet, LWSparse, LWLyric, LWDrive: Integer;
-  LRoleTok, LDensTok, LPrevTok, LUniqueDens: String;
-  LAllRoles, LAllDens: TGraphValues;
+  LRoleTok, LDensTok, LPrevTok, LUniqueDens, LBarCtxTok: String;
+  LAllRoles, LAllDens, LAllBarCtx: TGraphValues;
   LPinRole, LPinDens: array of String;
   LIsPinned: array of Boolean;
   LRoleTmp: TPhraseRoleKind;
@@ -301,25 +307,60 @@ var
   var
     K: Integer;
   begin
+    Result := nil;
     SetLength(Result, Length(AItems));
     for K := 0 to High(AItems) do Result[K] := AItems[K];
   end;
 
   procedure AddRulePair(const AFrom: String; const AWeight: Integer;
-    const ANextAllowed: array of String; const APrevAllowed: array of String);
+    const ANextAllowed: array of String; const APrevAllowed: array of String;
+    const AForbidDrop: Boolean = False; const AForbidFillBig: Boolean = False);
+  var
+    LRG: TGraphRuleGroup;
   begin
-    LGraph.AddValue(AFrom, Max(1, AWeight))
+    LRG := LGraph.AddValue(AFrom, Max(1, AWeight))
       .NewRule([gdWest], MakeGV(ANextAllowed))
       .NewRule([gdEast], MakeGV(APrevAllowed));
+    if AForbidDrop then
+      LRG.RequireMappedFromPass('bar_context',
+        MakeGraphPassCountQuery(MakeGraphPassCellQuery(['ctx_drop']), 0, 0));
+    if AForbidFillBig then
+      LRG.RequireMappedFromPass('bar_context',
+        MakeGraphPassCountQuery(MakeGraphPassCellQuery(['ctx_fill_big']), 0, 0));
   end;
 
   procedure AddDensValue(const AName: String; const AWeight: Integer;
-    const AReqRoles: array of String; const ANeighbors: array of String);
+    const AReqRoles: array of String; const ANeighbors: array of String;
+    const AForbidDrop: Boolean = False; const AForbidFillBig: Boolean = False);
+  var
+    LRG: TGraphRuleGroup;
   begin
-    LGraph.AddValue(AName, Max(1, AWeight))
+    LRG := LGraph.AddValue(AName, Max(1, AWeight))
       .RequireFromPassAt('phrase_role', MakeGraphOffset(0, 0, 0), MakeGV(AReqRoles))
       .NewRule([gdWest], MakeGV(ANeighbors))
       .NewRule([gdEast], MakeGV(ANeighbors));
+    if AForbidDrop then
+      LRG.RequireMappedFromPass('bar_context',
+        MakeGraphPassCountQuery(MakeGraphPassCellQuery(['ctx_drop']), 0, 0));
+    if AForbidFillBig then
+      LRG.RequireMappedFromPass('bar_context',
+        MakeGraphPassCountQuery(MakeGraphPassCellQuery(['ctx_fill_big']), 0, 0));
+  end;
+
+  function BarContextTokenForBar(const ABarIndex: Integer): String;
+  var
+    LB: Integer;
+    LBar: TProductionBarPlan;
+  begin
+    Result := 'ctx_groove';
+    if (not AOptions.ProductionPlan.Enabled) or (Length(AOptions.ProductionPlan.Bars) = 0) then Exit;
+    LB := Max(0, Min(High(AOptions.ProductionPlan.Bars), ABarIndex));
+    LBar := AOptions.ProductionPlan.Bars[LB];
+    if LBar.Arc = pakDrop then Result := 'ctx_drop'
+    else if LBar.DrumPhrase = dprFillBig then Result := 'ctx_fill_big'
+    else if LBar.Arc = pakPeak then Result := 'ctx_peak'
+    else if LBar.Arc = pakIntro then Result := 'ctx_intro'
+    else Result := 'ctx_groove';
   end;
 
   function PhraseHasArc(const APhrase: Integer; const AArc: TProductionArcKind): Boolean;
@@ -330,6 +371,16 @@ var
     if (not AOptions.ProductionPlan.Enabled) or (Length(AOptions.ProductionPlan.Bars) = 0) then Exit;
     for LB := APhrase * 2 to Min(High(AOptions.ProductionPlan.Bars), APhrase * 2 + 1) do
       if AOptions.ProductionPlan.Bars[LB].Arc = AArc then Exit(True);
+  end;
+
+  function PhraseHasFillBig(const APhrase: Integer): Boolean;
+  var
+    LB: Integer;
+  begin
+    Result := False;
+    if (not AOptions.ProductionPlan.Enabled) or (Length(AOptions.ProductionPlan.Bars) = 0) then Exit;
+    for LB := APhrase * 2 to Min(High(AOptions.ProductionPlan.Bars), APhrase * 2 + 1) do
+      if AOptions.ProductionPlan.Bars[LB].DrumPhrase = dprFillBig then Exit(True);
   end;
 
   function PhraseHasArpTexture(const APhrase: Integer): Boolean;
@@ -358,11 +409,13 @@ begin
   Result := Default(TPhrasePlan);
   LBarCount := Max(1, AOptions.BarCount);
   LPhraseCount := Max(1, (LBarCount + 1) div 2);
+  LCtxBarCount := LPhraseCount * 2;
   Result.Enabled := True;
   Result.BarCount := LBarCount;
   Result.PhraseCount := LPhraseCount;
   Result.Seed := AOptions.Seed xor Cardinal($5B8C2F17);
-  Result.GraphShape := IntToStr(LPhraseCount) + 'x1 (2-pass WFC: phrase_role -> contour_density)';
+  Result.GraphShape := Format('%dx1 (3-pass linked WFC: bar_ctx[%d@1] -> phrase_role[%d@2] -> contour_density[%d@2])',
+    [LPhraseCount, LCtxBarCount, LPhraseCount, LPhraseCount]);
 
   SetLength(LPinRole, LPhraseCount);
   SetLength(LPinDens, LPhraseCount);
@@ -445,6 +498,7 @@ begin
     LWDrive := IfThen(LHasAnyArpDrive or LIsRock or (AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.Grit01 >= 0.35)), 6, 3);
   end;
 
+  LAllBarCtx := MakeGV(CBarCtxTokens);
   LAllRoles := MakeGV(CRoleTokens);
   LAllDens := MakeGV(CDensityTokens);
 
@@ -457,19 +511,52 @@ begin
     LGraph := TGraph.Create;
     try
       LGraph.Seed := LTrySeed;
-      LGraph.Reshape(LPhraseCount, 1, 1);
-      LGraph.SetWrapAxes(False, False, False);
-      LGraph.SetAxisNames('phrase', 'y', 'z');
+      LGraph.CurrentPass := 'bar_context';
+      LGraph.PassMode := gpmOverlay;
+      LGraph.SwitchToPass('phrase_role');
+      LGraph.PassMode := gpmOverlay;
+      LGraph.SwitchToPass('contour_density');
+      LGraph.PassMode := gpmOverlay;
+
+      // Multi-resolution native WFC lattice linkage:
+      //   Pass 0 ('bar_context'):     LCtxBarCount x 1 @ pitch (1,1,1) [from Graph 2 bars]
+      //   Pass 1 ('phrase_role'):     LPhraseCount x 1 @ pitch (2,1,1) [2 bars / phrase]
+      //   Pass 2 ('contour_density'): LPhraseCount x 1 @ pitch (2,1,1) [2 bars / phrase]
+      SetLength(LLayouts, 3);
+      LLayouts[0] := MakeWfcLatticeLayout(LCtxBarCount, 1, 1,
+        MakeWfcLatticeVector(0, 0, 0), MakeWfcLatticeVector(1, 1, 1), False);
+      LLayouts[1] := MakeWfcLatticeLayout(LPhraseCount, 1, 1,
+        MakeWfcLatticeVector(0, 0, 0), MakeWfcLatticeVector(2, 1, 1), False);
+      LLayouts[2] := MakeWfcLatticeLayout(LPhraseCount, 1, 1,
+        MakeWfcLatticeVector(0, 0, 0), MakeWfcLatticeVector(2, 1, 1), False);
+      LGraph.ConfigurePassLayouts(LLayouts);
 
       // =====================================================================
-      // PASS 0: PHRASE_ROLE (Motif Recurrence, Rock Riff/Solo & Breathing Form)
+      // PASS 0: BAR_CONTEXT (Imported Graph 2 bar-level arc & drum fill state)
       // =====================================================================
-      LGraph.CurrentPass := 'phrase_role';
+      LGraph.SwitchToPass('bar_context');
       LGraph.PassMode := gpmOverlay;
+      LGraph.SetAxisNames('bar', 'y', 'z');
+      for I := 0 to High(CBarCtxTokens) do
+        LGraph.AddValue(CBarCtxTokens[I], 1).NewRule([gdWest, gdEast], LAllBarCtx);
+      for B := 0 to LCtxBarCount - 1 do
+      begin
+        LBarCtxTok := BarContextTokenForBar(B);
+        LGraph.SetAllowedValues(B, 0, 0, [LBarCtxTok]);
+      end;
+
+      // =====================================================================
+      // PASS 1: PHRASE_ROLE (Motif Recurrence, Rock Riff/Solo & Breathing Form)
+      // =====================================================================
+      LGraph.SwitchToPass('phrase_role');
+      LGraph.PassMode := gpmOverlay;
+      LGraph.SetAxisNames('phrase', 'y', 'z');
 
       if LAttempt < 4 then
       begin
-        // Musical form grammar: corpus-mined motifs & idiomatic phrasing roles; breath never stalls twice
+        // Musical form grammar + declarative cross-resolution WFC constraints to Graph 2's bar_context:
+        // - Peak/flurry/riff/arp roles declaratively forbid overlapping ctx_drop bars
+        // - phr_solo_flurry declaratively yields over ctx_fill_big drum turnaround bars
         AddRulePair('phr_motif_a', LWA,
           ['phr_motif_a_var', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
           ['phr_breath', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_motif_a_var', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
@@ -478,22 +565,26 @@ begin
           ['phr_motif_a', 'phr_call_resp', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_motif_b', LWB,
           ['phr_motif_a_var', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_call_resp', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_call_resp', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          True, False);
         AddRulePair('phr_call_resp', LWCall,
           ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_motif_a', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
           ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_breath', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_arp_counter', LWArp,
           ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
-          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
+          ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          True, False);
         AddRulePair('phr_breath', LWBreath,
           ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
           ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
         AddRulePair('phr_solo_flurry', LWSolo,
           ['phr_riff_unison', 'phr_blues_vocal', 'phr_call_resp', 'phr_breath', 'phr_motif_b', 'phr_motif_a', 'phr_motif_a_var', 'phr_solo_flurry', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
-          ['phr_riff_unison', 'phr_blues_vocal', 'phr_call_resp', 'phr_breath', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_solo_flurry', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
+          ['phr_riff_unison', 'phr_blues_vocal', 'phr_call_resp', 'phr_breath', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_solo_flurry', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          True, True);
         AddRulePair('phr_riff_unison', LWRiff,
           ['phr_solo_flurry', 'phr_blues_vocal', 'phr_call_resp', 'phr_motif_a_var', 'phr_motif_b', 'phr_breath', 'phr_motif_a', 'phr_riff_unison', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
-          ['phr_breath', 'phr_blues_vocal', 'phr_call_resp', 'phr_solo_flurry', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_riff_unison', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
+          ['phr_breath', 'phr_blues_vocal', 'phr_call_resp', 'phr_solo_flurry', 'phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_riff_unison', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
+          True, False);
         AddRulePair('phr_blues_vocal', LWBluesVocal,
           ['phr_blues_vocal', 'phr_solo_flurry', 'phr_call_resp', 'phr_breath', 'phr_motif_b', 'phr_motif_a', 'phr_riff_unison', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
           ['phr_blues_vocal', 'phr_breath', 'phr_call_resp', 'phr_solo_flurry', 'phr_motif_a', 'phr_motif_b', 'phr_riff_unison', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow']);
@@ -514,7 +605,7 @@ begin
           AddRulePair(CRoleTokens[I], 3, CRoleTokens, CRoleTokens);
       end;
 
-      // Cross-graph linkage from Graph 2 (BarCount x 1) -> Graph 3 (PhraseCount x 1)
+      // Per-phrase stylistic domain narrowing + drum_fill_big breathing boost
       for P := 0 to LPhraseCount - 1 do
       begin
         LHasDrop := PhraseHasArc(P, pakDrop);
@@ -522,6 +613,7 @@ begin
         LHasIntro := PhraseHasArc(P, pakIntro);
         LHasArp := PhraseHasArpTexture(P);
         LHasGuitar := PhraseHasGuitarTexture(P);
+        LHasFillBig := PhraseHasFillBig(P);
 
         if LPinRole[P] <> '' then
           LGraph.SetAllowedValues(P, 0, 0, [LPinRole[P]])
@@ -625,13 +717,23 @@ begin
           LGraph.SetAllowedValues(P, 0, 0, ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter'])
         else
           LGraph.SetAllowedValues(P, 0, 0, ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_breath']);
+
+        // Encourage musical breathing/call-response when Graph 2 schedules a big drum fill
+        if (LAttempt < 4) and (LPinRole[P] = '') and LHasFillBig then
+        begin
+          SetLength(LCellW, 2);
+          LCellW[0] := MakeGraphValueWeight('phr_breath', Max(12, LWBreath * 4));
+          LCellW[1] := MakeGraphValueWeight('phr_call_resp', Max(10, LWCall * 2));
+          LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+        end;
       end;
 
       // =====================================================================
-      // PASS 1: CONTOUR_DENSITY (Cross-pass constrained on phrase_role!)
+      // PASS 2: CONTOUR_DENSITY (Cross-pass constrained on phrase_role & bar_context!)
       // =====================================================================
       LGraph.SwitchToPass('contour_density');
       LGraph.PassMode := gpmOverlay;
+      LGraph.SetAxisNames('phrase', 'y', 'z');
 
       if LAttempt < 4 then
       begin
@@ -643,10 +745,10 @@ begin
           CDensityTokens);
         AddDensValue('cd_lyrical_hook', LWLyric,
           ['phr_motif_a', 'phr_motif_a_var', 'phr_motif_b', 'phr_call_resp', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
-          CDensityTokens);
+          CDensityTokens, True, False);
         AddDensValue('cd_driving_peak', LWDrive,
           ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
-          CDensityTokens);
+          CDensityTokens, True, True);
       end
       else
       begin
@@ -674,8 +776,8 @@ begin
         begin
           B0 := P * 2;
           B1 := Min(LBarCount - 1, P * 2 + 1);
-          LRoleTok := LGraph.PassGraph[0].Entry[P, 0, 0].Value;
-          LDensTok := LGraph.PassGraph[1].Entry[P, 0, 0].Value;
+          LRoleTok := LGraph.PassGraph[1].Entry[P, 0, 0].Value;
+          LDensTok := LGraph.PassGraph[2].Entry[P, 0, 0].Value;
           LPinHit := LIsPinned[P];
           PopulatePhraseCell(Result.Phrases[P], P, B0, B1, LRoleTok, LDensTok, LPinHit);
         end;

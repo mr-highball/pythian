@@ -412,23 +412,29 @@ begin
       LMaxBpm := Max(40, Min(240, Round(LBaseBpm * LProdPlan.MaxTempoScale)));
       if LMaxBpm < LMinBpm then LMaxBpm := LMinBpm;
       LGraph.Add(TJSONObject.Create([
-        'name', 'Linked production, texture, tempo feel & fx space (Graph 2)',
+        'name', 'Linked 7-pass production, groove & voicing graph (Graph 2)',
         'kind', 'multi_pass_bar_wfc_linked',
-        'passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space']),
+        'passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space',
+          'drum_phrase', 'groove_pattern', 'voicing_role']),
         'transaction', 1,
         'maximum_width', LProdPlan.BarCount, 'height', 1, 'depth', 1]));
       LProdJson := TJSONObject.Create;
-      LProdJson.Add('format', 'pythian.wfc.production.v3');
+      LProdJson.Add('format', 'pythian.wfc.production.v4');
       LProdJson.Add('enabled', LProdPlan.Enabled);
       LProdJson.Add('solved', LProdPlan.Solved);
+      LProdJson.Add('pass_count', LProdPlan.PassCount);
       LProdJson.Add('shape', LProdPlan.GraphShape);
-      LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space']));
+      LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space',
+        'drum_phrase', 'groove_pattern', 'voicing_role']));
       LProdJson.Add('bar_count', LProdPlan.BarCount);
       LProdJson.Add('seed', Int64(LProdPlan.Seed));
       LProdJson.Add('arc_summary', LProdPlan.ArcSummary);
       LProdJson.Add('texture_summary', LProdPlan.TextureSummary);
       LProdJson.Add('feel_summary', LProdPlan.FeelSummary);
       LProdJson.Add('fx_summary', LProdPlan.FxSummary);
+      LProdJson.Add('drum_phrase_summary', LProdPlan.DrumPhraseSummary);
+      LProdJson.Add('groove_pattern_summary', LProdPlan.GroovePatternSummary);
+      LProdJson.Add('voicing_summary', LProdPlan.VoicingSummary);
       LProdJson.Add('base_bpm', LBaseBpm);
       LProdJson.Add('min_bpm', LMinBpm);
       LProdJson.Add('max_bpm', LMaxBpm);
@@ -456,6 +462,9 @@ begin
         LBarJson.Add('dyn_pct', LProdPlan.Bars[I].DynamicPercent);
         LBarJson.Add('drum_pct', LProdPlan.Bars[I].DrumDensityPercent);
         LBarJson.Add('drum_phrase', LProdPlan.Bars[I].DrumPhraseToken);
+        LBarJson.Add('groove_pattern', LProdPlan.Bars[I].GroovePatternToken);
+        LBarJson.Add('groove_pattern_index', LProdPlan.Bars[I].GroovePatternIndex);
+        LBarJson.Add('voicing_role', LProdPlan.Bars[I].VoicingToken);
         LBarJson.Add('cutoff_scale', Round(LProdPlan.Bars[I].FilterCutoffScale * 100) / 100);
         LBarJson.Add('bloom_send', Round(LProdPlan.Bars[I].BloomSend01 * 100));
         LBarJson.Add('echo_send', Round(LProdPlan.Bars[I].EchoSend01 * 100));
@@ -482,15 +491,17 @@ begin
       LGraph.Add(TJSONObject.Create([
         'name', 'Linked melodic motif & phrase form (Graph 3)',
         'kind', 'multi_pass_phrase_wfc_linked',
-        'passes', TJSONArray.Create(['phrase_role', 'contour_density']),
+        'passes', TJSONArray.Create(['bar_context', 'phrase_role', 'contour_density']),
         'transaction', 2,
         'maximum_width', LPhrasePlan.PhraseCount, 'height', 1, 'depth', 1]));
       LPhraseJson := TJSONObject.Create;
-      LPhraseJson.Add('format', 'pythian.wfc.phrase.v1');
+      LPhraseJson.Add('format', 'pythian.wfc.phrase.v2');
       LPhraseJson.Add('enabled', LPhrasePlan.Enabled);
       LPhraseJson.Add('solved', LPhrasePlan.Solved);
+      LPhraseJson.Add('pass_count', 3);
+      LPhraseJson.Add('linked_to_production', True);
       LPhraseJson.Add('shape', LPhrasePlan.GraphShape);
-      LPhraseJson.Add('passes', TJSONArray.Create(['phrase_role', 'contour_density']));
+      LPhraseJson.Add('passes', TJSONArray.Create(['bar_context', 'phrase_role', 'contour_density']));
       LPhraseJson.Add('phrase_count', LPhrasePlan.PhraseCount);
       LPhraseJson.Add('bar_count', LPhrasePlan.BarCount);
       LPhraseJson.Add('seed', Int64(LPhrasePlan.Seed));
@@ -591,6 +602,19 @@ begin
     LMeta.Add('peak_voices', LStream.PeakVoices);
     LMeta.Add('percussion_hits', LStream.PercussionHits);
     LMeta.Add('maximum_queued_cells', LStream.MaximumQueuedCells);
+    LMeta.Add('rhythm_lattice', TJSONObject.Create([
+      'enabled', LStream.RhythmLatticeBarsSolved > 0,
+      'shape', LStream.RhythmLatticeShape,
+      'bars_solved', LStream.RhythmLatticeBarsSolved,
+      'limb_collisions', LStream.RhythmLatticeLimbCollisions,
+      'bass_kick_locked_hits', LStream.RhythmLatticeBassLockedHits]));
+    if LStream.RhythmLatticeBarsSolved > 0 then
+      LGraph.Add(TJSONObject.Create([
+        'name', 'Linked 2D rhythm-section lattice (Graph 4)',
+        'kind', '2d_rhythm_section_wfc_linked',
+        'passes', TJSONArray.Create(['rhythm_2d']),
+        'transaction', 1,
+        'maximum_width', 8, 'height', 4, 'depth', 1]));
     if AMaterial.SavedStyle <> nil then
       LMeta.Add('style_candidate', TJSONObject.Create(['status', 'ready',
         'sha256', AMaterial.SavedStyle.Strings['sha256'],
@@ -669,6 +693,7 @@ begin
       if LMeta.Find('learned_style') <> nil then Result.Add('learned_style', LMeta.Objects['learned_style'].Clone);
       if LMeta.Find('production_graph') <> nil then Result.Add('production_graph', LMeta.Objects['production_graph'].Clone);
       if LMeta.Find('phrase_graph') <> nil then Result.Add('phrase_graph', LMeta.Objects['phrase_graph'].Clone);
+      if LMeta.Find('rhythm_lattice') <> nil then Result.Add('rhythm_lattice', LMeta.Objects['rhythm_lattice'].Clone);
       if ALearning <> nil then Result.Add('playlist_learning', ALearning.Clone);
       if AMaterial.SavedStyle <> nil then
       begin

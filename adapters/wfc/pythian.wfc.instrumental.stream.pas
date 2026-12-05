@@ -30,7 +30,7 @@ interface
 
 uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
   pythian.acoustic.profile, pythian.wfc.style.learner,
-  pythian.wfc.production, pythian.wfc.phrase,
+  pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.rhythm.lattice,
   pythian.music.decisions, pythian.music.form,
   pythian.music.controls, pythian.music.articulation,
   pythian.percussion, pythian.music.stream, pythian.wfc.instrumental,
@@ -213,6 +213,11 @@ type
     FDrumBarStepPitch: array[0..2, 0..7] of Byte;
     FDrumBarSubVel: array[0..2, 0..7] of Byte;
     FDrumBarSubPitch: array[0..2, 0..7] of Byte;
+    FLastRhythmBar: TRhythmBarSolution;
+    FRhythmLatticeBarsSolved: Integer;
+    FRhythmLatticeLimbCollisions: Integer;
+    FRhythmLatticeBassLockedHits: Integer;
+    FRhythmLatticeShape: String;
     FMaxBassStepProb: Double;
     FMaxChordStepProb: Double;
     FLastPerformedFrame: TChordFrame;
@@ -329,6 +334,10 @@ type
     property CurrentChapterIndex: Integer read FProdChapterIndex;
     property ChapterStartBar: Int64 read FProdWindowStartBar;
     property TotalBars: Int64 read FProdTotalBars;
+    property RhythmLatticeBarsSolved: Integer read FRhythmLatticeBarsSolved;
+    property RhythmLatticeLimbCollisions: Integer read FRhythmLatticeLimbCollisions;
+    property RhythmLatticeBassLockedHits: Integer read FRhythmLatticeBassLockedHits;
+    property RhythmLatticeShape: String read FRhythmLatticeShape;
   end;
 
 function DefaultInstrumentalStreamOptions(const AMusicFrames: Int64): TInstrumentalStreamOptions;
@@ -800,6 +809,11 @@ begin
     FHasLearnedHat := False;
   end;
   FDrumBarCachedIdx := -1;
+  FLastRhythmBar := Default(TRhythmBarSolution);
+  FRhythmLatticeBarsSolved := 0;
+  FRhythmLatticeLimbCollisions := 0;
+  FRhythmLatticeBassLockedHits := 0;
+  FRhythmLatticeShape := '8x4 (2D WFC: bass<->kick<->snare/tom<->hat)';
   for LIndex := 0 to 2 do
   begin
     FMaxDrumStepProb[LIndex] := 0.0;
@@ -3200,23 +3214,11 @@ procedure TInstrumentalMusicStream.PlanDrumBar(const AGlobalBar: Int64;
   const ADrumBase: Integer; const AAllowDrums, AIsRockTrack, AAllowCrash,
   AHasLearnedGroove, ACorpusIsHalfTime: Boolean; const ADrumScale: Double);
 var
-  D, S, I, K, LDecIdx, LPatIdx, LCoreCount, LFillCount: Integer;
-  LBarHash, LStepHash: Cardinal;
-  LWfcHit: array[0..2, 0..7] of Boolean;
-  LSelected: array[0..2, 0..7] of Boolean;
-  LIsMainSnare: array[0..7] of Boolean;
-  LStepScore: array[0..2, 0..7] of Double;
-  LMeasDens: array[0..2] of Double;
-  LTargetHits: array[0..2] of Integer;
-  LCorePats: array[0..MaximumLearnedDrumPatterns - 1] of Integer;
-  LFillPats: array[0..MaximumLearnedDrumPatterns - 1] of Integer;
-  LDynContrast, LHat16th, LCymWash, LScaleDens, LContrast, LProbScore: Double;
-  LTargetEnergy, LBestEnergyDist, LEnergyDist, LBestScore, LRelVel, LGhostSum: Double;
-  LUseCorpusGroove, LPrevBarWasFillBig, LSectionEntry, LIsFlatCurve: Boolean;
-  LHasCorePat, LHasFillPat, LIsBeat1SnareOutlier, LPlacedOpenHat: Boolean;
-  LTargetMainSnare, LTargetGhostSnare, LBestStep, LVel, LFillVar, LGhostStep: Integer;
-  LFillPatIdx: Integer;
-  LPat: TLearnedDrumPattern;
+  D, S, LDecIdx, LVel, LGhostStep: Integer;
+  LBarHash: Cardinal;
+  LReq: TRhythmBarRequest;
+  LDynContrast, LHat16th, LRelVel, LGhostSum: Double;
+  LPrevBarWasFillBig, LSectionEntry, LCanUseToms: Boolean;
 
   function ClampByteVel(const AVal, AMinV, AMaxV: Integer): Byte;
   begin
@@ -3237,116 +3239,9 @@ var
       Result := 0.25;
   end;
 
-  procedure ApplyTurnaroundFill(const ARole: TProductionDrumPhraseRole);
-  var
-    LS: Integer;
-    LCanUseToms: Boolean;
-  begin
-    LCanUseToms := (Length(FDefinitions) > 1) and (FDefinitions[1].Settings.Kind = pkSnare);
-    if ARole = dprFillLight then
-    begin
-      if FHasLearnedSnare or FHasLearnedKick then
-      begin
-        { Musical Bar-4 16th ghost-to-accent snare pickup; clear hat on step 7 for limb realism }
-        if FDrumBarStepVel[1, 6] < 78 then
-        begin
-          FDrumBarStepVel[1, 6] := ClampByteVel(Round(94.0 * ADrumScale), 82, 108);
-          FDrumBarStepPitch[1, 6] := 0;
-        end;
-        FDrumBarSubVel[1, 6] := ClampByteVel(Round(48.0 * (0.85 + 0.15 * ADrumScale)), 38, 56);
-        FDrumBarSubPitch[1, 6] := 0;
-        FDrumBarStepVel[2, 7] := 0;
-        FDrumBarSubVel[2, 7] := 0;
-        FDrumBarStepVel[1, 7] := ClampByteVel(Round(78.0 * ADrumScale), 68, 92);
-        FDrumBarStepPitch[1, 7] := 0;
-        if LCanUseToms and (((LBarHash shr 4) and 1) = 1) then
-        begin
-          { Subtle high-tom inflection on alternate light turnarounds }
-          FDrumBarSubVel[1, 7] := ClampByteVel(Round(92.0 * ADrumScale), 78, 106);
-          FDrumBarSubPitch[1, 7] := 48;
-        end
-        else
-        begin
-          FDrumBarSubVel[1, 7] := ClampByteVel(Round(102.0 * ADrumScale), 86, 112);
-          FDrumBarSubPitch[1, 7] := 0;
-        end;
-      end;
-    end
-    else if ARole = dprFillBig then
-    begin
-      if FHasLearnedSnare or FHasLearnedKick then
-      begin
-        { True two-handed limb coordination: lift hand off hi-hat on steps 5..7 for tom/snare roll }
-        for LS := 5 to 7 do
-        begin
-          FDrumBarStepVel[2, LS] := 0;
-          FDrumBarSubVel[2, LS] := 0;
-        end;
-        FDrumBarSubVel[2, 4] := 0;
-        LFillVar := Integer((LBarHash shr 5) and 1);
-        if (ADrumScale < 0.84) and (ABarPlan.Arc <> pakPeak) then
-        begin
-          { Tasteful low-intensity pocket turnaround (3-hit snare -> mid-tom -> floor-tom)
-            so airy low-punch tracks breathe naturally without a stadium tom wall! }
-          FDrumBarStepVel[1, 6] := ClampByteVel(Round(78.0 * ADrumScale), 64, 86);
-          FDrumBarStepPitch[1, 6] := 0;
-          FDrumBarSubVel[1, 6] := 0;
-          FDrumBarStepVel[1, 7] := ClampByteVel(Round(84.0 * ADrumScale), 68, 90);
-          FDrumBarStepPitch[1, 7] := Byte(IfThen(LCanUseToms, 45, 0));
-          FDrumBarSubVel[1, 7] := ClampByteVel(Round(92.0 * ADrumScale), 74, 96);
-          FDrumBarSubPitch[1, 7] := Byte(IfThen(LCanUseToms, 41, 0));
-        end
-        else if LFillVar = 0 then
-        begin
-          { Descending Snare -> High Rack Tom (48) -> Mid Rack Tom (45) -> Deep Floor Tom (41) }
-          FDrumBarStepVel[1, 5] := ClampByteVel(Round(78.0 * ADrumScale), 68, 92);
-          FDrumBarStepPitch[1, 5] := 0;
-          FDrumBarSubVel[1, 5] := ClampByteVel(Round(94.0 * ADrumScale), 80, 106);
-          FDrumBarSubPitch[1, 5] := 0;
-          FDrumBarStepVel[1, 6] := ClampByteVel(Round(92.0 * ADrumScale), 78, 106);
-          FDrumBarStepPitch[1, 6] := Byte(IfThen(LCanUseToms, 48, 0));
-          FDrumBarSubVel[1, 6] := ClampByteVel(Round(86.0 * ADrumScale), 74, 100);
-          FDrumBarSubPitch[1, 6] := Byte(IfThen(LCanUseToms, 48, 0));
-          FDrumBarStepVel[1, 7] := ClampByteVel(Round(98.0 * ADrumScale), 84, 110);
-          FDrumBarStepPitch[1, 7] := Byte(IfThen(LCanUseToms, 45, 0));
-          FDrumBarSubVel[1, 7] := ClampByteVel(Round(108.0 * ADrumScale), 92, 118);
-          FDrumBarSubPitch[1, 7] := Byte(IfThen(LCanUseToms, 41, 0));
-          if FHasLearnedKick then
-          begin
-            FDrumBarStepVel[0, 5] := 0;
-            FDrumBarStepVel[0, 6] := 0;
-            FDrumBarStepVel[0, 7] := ClampByteVel(Round(88.0 * ADrumScale), 74, 102);
-          end;
-        end
-        else
-        begin
-          { Syncopated Snare-Tom-Kick turnaround leading into Beat-1 Crash }
-          FDrumBarStepVel[1, 5] := ClampByteVel(Round(96.0 * ADrumScale), 82, 108);
-          FDrumBarStepPitch[1, 5] := 0;
-          FDrumBarSubVel[1, 5] := ClampByteVel(Round(88.0 * ADrumScale), 76, 102);
-          FDrumBarSubPitch[1, 5] := Byte(IfThen(LCanUseToms, 48, 0));
-          FDrumBarStepVel[1, 6] := ClampByteVel(Round(94.0 * ADrumScale), 80, 108);
-          FDrumBarStepPitch[1, 6] := Byte(IfThen(LCanUseToms, 45, 0));
-          FDrumBarSubVel[1, 6] := 0;
-          if FHasLearnedKick then
-          begin
-            FDrumBarStepVel[0, 5] := 0;
-            FDrumBarStepVel[0, 6] := 0;
-            FDrumBarSubVel[0, 6] := ClampByteVel(Round(92.0 * ADrumScale), 78, 104);
-            FDrumBarStepVel[0, 7] := 0;
-            FDrumBarSubVel[0, 7] := ClampByteVel(Round(96.0 * ADrumScale), 82, 108);
-          end;
-          FDrumBarStepVel[1, 7] := ClampByteVel(Round(102.0 * ADrumScale), 86, 112);
-          FDrumBarStepPitch[1, 7] := Byte(IfThen(LCanUseToms, 41, 0));
-          FDrumBarSubVel[1, 7] := ClampByteVel(Round(110.0 * ADrumScale), 94, 120);
-          FDrumBarSubPitch[1, 7] := Byte(IfThen(LCanUseToms, 41, 0));
-        end;
-      end;
-    end;
-  end;
-
 begin
   FDrumBarCachedIdx := AGlobalBar;
+  FLastRhythmBar := Default(TRhythmBarSolution);
   for D := 0 to 2 do
     for S := 0 to 7 do
     begin
@@ -3354,27 +3249,11 @@ begin
       FDrumBarStepPitch[D, S] := 0;
       FDrumBarSubVel[D, S] := 0;
       FDrumBarSubPitch[D, S] := 0;
-      LWfcHit[D, S] := False;
-      LSelected[D, S] := False;
-      LStepScore[D, S] := 0.0;
     end;
-  for S := 0 to 7 do
-    LIsMainSnare[S] := False;
 
   if (not AAllowDrums) or (ABarPlan.DrumDensityPercent <= 0) or
      (not (FHasLearnedKick or FHasLearnedSnare or FHasLearnedHat)) then
     Exit;
-
-  { Read Graph 1 WFC's own solved bar drum tokens where available inside FDecisions }
-  for S := 0 to 7 do
-  begin
-    LDecIdx := Integer((AGlobalBar * 8 + S) - FDecisions.FirstCell);
-    if (LDecIdx >= 0) and (LDecIdx < Length(FDecisions.Cells)) then
-      for D := 0 to Min(2, High(FDrums)) do
-        if (ADrumBase + D <= High(FDecisions.Cells[LDecIdx].Parts)) and
-           (FDecisions.Cells[LDecIdx].Parts[ADrumBase + D].Action = caAttack) then
-          LWfcHit[D, S] := True;
-  end;
 
   LBarHash := HashMix32(Cardinal(FOptions.Seed) xor
     Mul32Wrap(Cardinal(QWord(AGlobalBar + 1) and $FFFFFFFF), 2654435761) xor Cardinal($9E3779B9));
@@ -3382,610 +3261,255 @@ begin
   begin
     LDynContrast := Max(0.0, Min(1.0, FOptions.AcousticProfile.DrumDynContrast01));
     LHat16th := Max(0.0, Min(1.0, FOptions.AcousticProfile.HatSubdiv16th01));
-    LCymWash := Max(0.0, Min(1.0, FOptions.AcousticProfile.CymbalWash01));
   end
   else
   begin
     LDynContrast := 0.55;
     LHat16th := 0.15;
-    LCymWash := 0.25;
   end;
-  LScaleDens := Max(0.35, Min(1.15, ABarPlan.DrumDensityPercent / 100.0));
   LPrevBarWasFillBig := (ABarIdx > 0) and (FProductionPlan.Bars[ABarIdx - 1].DrumPhrase = dprFillBig);
   LSectionEntry := (ABarIdx = 0) or
     (FProductionPlan.Bars[ABarIdx - 1].Arc <> ABarPlan.Arc) or
     (FProductionPlan.Bars[ABarIdx - 1].Feel <> ABarPlan.Feel) or
     LPrevBarWasFillBig;
+  LCanUseToms := (Length(FDefinitions) > 1) and (FDefinitions[1].Settings.Kind = pkSnare);
 
-  { 1. Breakdown / Drop bars: airy heartbeat kick + optional turnaround fill }
-  if (ABarPlan.Arc = pakDrop) or (ABarPlan.Feel = pfkBreakdown) then
+  { 1. Assemble Graph 4 request from Graph 1 votes, Graph 2 7-pass plan,
+       corpus groove probabilities & acoustic profile (zero genre shortcuts) }
+  LReq := DefaultRhythmBarRequest;
+  LReq.Seed := Cardinal(FOptions.Seed);
+  LReq.GlobalBarIndex := AGlobalBar;
+  LReq.BarIndex := ABarIdx;
+  LReq.BarPlan := ABarPlan;
+  LReq.Profile := FOptions.AcousticProfile;
+  LReq.Learned := FOptions.LearnedProduction;
+  LReq.HasLearnedGroove := AHasLearnedGroove;
+  LReq.CorpusIsHalfTime := ACorpusIsHalfTime;
+  LReq.PrevBarWasFillBig := LPrevBarWasFillBig;
+  LReq.SectionEntry := LSectionEntry;
+  LReq.AllowBass := Length(FRoleNames) >= 1;
+  LReq.AllowKick := FHasLearnedKick;
+  LReq.AllowSnare := FHasLearnedSnare or FHasLearnedKick;
+  LReq.AllowHat := FHasLearnedHat or AIsRockTrack;
+  LReq.AllowCrash := AAllowCrash;
+  LReq.AllowToms := LCanUseToms;
+  LReq.IsRockTrack := AIsRockTrack;
+  LReq.DrumScale := ADrumScale;
+
+  for S := 0 to 7 do
   begin
-    if FHasLearnedKick and (ABarPlan.DrumPhrase <> dprFillBig) then
-      FDrumBarStepVel[0, 0] := ClampByteVel(Round(72.0 * ADrumScale), 56, 88)
-    else if FHasLearnedKick then
-      FDrumBarStepVel[0, 0] := ClampByteVel(Round(78.0 * ADrumScale), 62, 94);
-    if ABarPlan.DrumPhrase in [dprFillLight, dprFillBig] then
-      ApplyTurnaroundFill(ABarPlan.DrumPhrase);
-    Exit;
+    LDecIdx := Integer((AGlobalBar * 8 + S) - FDecisions.FirstCell);
+    if (LDecIdx >= 0) and (LDecIdx < Length(FDecisions.Cells)) then
+    begin
+      if (Length(FDecisions.Cells[LDecIdx].Parts) >= 1) and
+         (FDecisions.Cells[LDecIdx].Parts[0].Action = caAttack) then
+        LReq.Graph1BassVotes[S] := True;
+      for D := 0 to Min(2, High(FDrums)) do
+        if (ADrumBase + D <= High(FDecisions.Cells[LDecIdx].Parts)) and
+           (FDecisions.Cells[LDecIdx].Parts[ADrumBase + D].Action = caAttack) then
+          LReq.Graph1DrumVotes[D, S] := True;
+    end;
   end;
 
-  { 2. Sparse Intro / Resolve bars: understated pocket holding heavy snares/washes back }
-  if (ABarPlan.Arc = pakIntro) or ((ABarPlan.Arc = pakResolve) and (ABarPlan.DrumPhrase = dprSparse)) then
+  { 2. Solve Graph 4 — genuine 2D Linked Rhythm-Section WFC Lattice (8x4):
+       BassRhythm(Y=0) <-> Kick(Y=1) <-> Snare/Tom(Y=2) <-> Hat/Cymbal(Y=3) }
+  FLastRhythmBar := SolveWfcRhythmBar(LReq);
+  if FLastRhythmBar.Solved then Inc(FRhythmLatticeBarsSolved);
+  Inc(FRhythmLatticeLimbCollisions, FLastRhythmBar.LimbCollisions);
+  Inc(FRhythmLatticeBassLockedHits, FLastRhythmBar.BassKickLockedCount);
+  FRhythmLatticeShape := FLastRhythmBar.GraphShape;
+
+  { 3. Realize Graph 4's symbolic 2D tokens into continuous physical MIDI velocities
+       and kit articulations (Kick / Snare Ghost-Crack-Rim-Toms / Closed-Ride-Open-Crash) }
+  for S := 0 to 7 do
   begin
-    if FHasLearnedKick and ((not AHasLearnedGroove) or (FMaxDrumStepProb[0] >= 0.16)) then
-    begin
-      FDrumBarStepVel[0, 0] := ClampByteVel(Round(80.0 * ADrumScale), 64, 96);
-      if (ABarPlan.Arc = pakResolve) and AHasLearnedGroove and
-         (FOptions.LearnedProduction.DrumStepProb[0, 4] >= FMaxDrumStepProb[0] * 0.65) then
-        FDrumBarStepVel[0, 4] := ClampByteVel(Round(68.0 * ADrumScale), 52, 84);
-    end;
-    if (ABarPlan.Arc = pakResolve) and (FHasLearnedSnare or FHasLearnedKick) and
-       ((not AHasLearnedGroove) or (FMaxDrumStepProb[1] >= 0.16)) then
-    begin
-      if ACorpusIsHalfTime then
-        FDrumBarStepVel[1, 4] := ClampByteVel(Round(78.0 * ADrumScale), 66, 92)
-      else
-        FDrumBarStepVel[1, 6] := ClampByteVel(Round(78.0 * ADrumScale), 66, 92);
-    end;
-    if FHasLearnedHat and ((not AHasLearnedGroove) or (FMaxDrumStepProb[2] >= 0.16)) then
-    begin
-      for S := 0 to 7 do
-        if (S and 1) = 0 then
-          FDrumBarStepVel[2, S] := ClampByteVel(IfThen((S mod 4) = 0, 58, 46), 40, 68);
-    end;
-    if ABarPlan.DrumPhrase in [dprFillLight, dprFillBig] then
-      ApplyTurnaroundFill(ABarPlan.DrumPhrase);
-    Exit;
-  end;
-
-  { 3. Explicit Half-Time or Double-Time Metric Feel Transforms (when diverging from corpus) }
-  LUseCorpusGroove := AHasLearnedGroove and
-    (ABarPlan.Feel <> pfkDoubleTime) and
-    ((ABarPlan.Feel <> pfkHalfTime) or ACorpusIsHalfTime);
-
-  if (not LUseCorpusGroove) and (ABarPlan.Feel = pfkHalfTime) then
-  begin
-    if FHasLearnedKick then
-    begin
-      FDrumBarStepVel[0, 0] := ClampByteVel(Round(110.0 * ADrumScale), 94, 118);
-      FDrumBarStepVel[0, 3] := ClampByteVel(Round(82.0 * ADrumScale), 68, 96);
-      if ABarPlan.DrumPhrase in [dprDrive, dprPocketB] then
-        FDrumBarStepVel[0, 6] := ClampByteVel(Round(74.0 * ADrumScale), 60, 88);
-    end;
-    if FHasLearnedSnare or FHasLearnedKick then
-    begin
-      if (ABarPlan.Arc = pakPeak) and (ABarPlan.DrumPhrase = dprDrive) then
-        FDrumBarStepVel[1, 4] := 118
-      else
-        FDrumBarStepVel[1, 4] := ClampByteVel(Round(102.0 * ADrumScale), 88, 110);
-      if ABarPlan.DrumPhrase in [dprPocketB, dprDrive] then
-        FDrumBarStepVel[1, 7] := 44; // soft ghost wire brush
-    end;
-    if FHasLearnedHat or AAllowCrash then
-    begin
-      for S := 0 to 7 do
-        if (S and 1) = 0 then
-          FDrumBarStepVel[2, S] := ClampByteVel(IfThen((ABarPlan.DrumPhrase = dprDrive) and (LCymWash >= 0.30), 86, 68), 44, 92)
-        else if ABarPlan.DrumPhrase in [dprPocketB, dprDrive] then
-          FDrumBarStepVel[2, S] := 48;
-      if (ABarPlan.DrumPhrase = dprPocketB) and (LCymWash >= 0.18) then
-        FDrumBarStepVel[2, 7] := 102; // choked on Beat 1
-      if AAllowCrash and LSectionEntry then
-        FDrumBarStepVel[2, 0] := 124;
-    end;
-    if ABarPlan.DrumPhrase in [dprFillLight, dprFillBig] then
-      ApplyTurnaroundFill(ABarPlan.DrumPhrase);
-    Exit;
-  end;
-
-  if (not LUseCorpusGroove) and (ABarPlan.Feel = pfkDoubleTime) then
-  begin
-    if FHasLearnedKick then
-    begin
-      FDrumBarStepVel[0, 0] := ClampByteVel(Round(108.0 * ADrumScale), 92, 116);
-      FDrumBarStepVel[0, 2] := ClampByteVel(Round(82.0 * ADrumScale), 68, 94);
-      FDrumBarStepVel[0, 4] := ClampByteVel(Round(96.0 * ADrumScale), 82, 108);
-      FDrumBarStepVel[0, 6] := ClampByteVel(Round(80.0 * ADrumScale), 66, 92);
-    end;
-    if FHasLearnedSnare or FHasLearnedKick then
-    begin
-      FDrumBarStepVel[1, 1] := ClampByteVel(Round(92.0 * ADrumScale), 80, 104);
-      FDrumBarStepVel[1, 3] := ClampByteVel(Round(98.0 * ADrumScale), 84, 108);
-      FDrumBarStepVel[1, 5] := ClampByteVel(Round(90.0 * ADrumScale), 78, 102);
-      FDrumBarStepVel[1, 7] := ClampByteVel(Round(104.0 * ADrumScale), 88, 110);
-    end;
-    if FHasLearnedHat or AAllowCrash then
-    begin
-      for S := 0 to 7 do
-        if (S and 1) = 0 then
-          FDrumBarStepVel[2, S] := ClampByteVel(IfThen((ABarPlan.DrumPhrase = dprDrive) and (LCymWash >= 0.30), 86, 68), 44, 92)
-        else
-          FDrumBarStepVel[2, S] := 48;
-      if AAllowCrash and LSectionEntry then
-        FDrumBarStepVel[2, 0] := 124;
-    end;
-    if ABarPlan.DrumPhrase in [dprFillLight, dprFillBig] then
-      ApplyTurnaroundFill(ABarPlan.DrumPhrase);
-    Exit;
-  end;
-
-  { 4. UNIVERSAL CORPUS-LEARNED DENSITY-CONSERVING GROOVE REALIZER
-       Preserves exact source rhythms on clean grooves (boom-bap, reggae one-drop,
-       bossa, dembow, shuffle, straight rock, lo-fi) while rescuing smeared legacy
-       .pysg blends from 22-hit/bar flooding via Top-K hit budgets, mined 1-bar
-       patterns, Graph 1 WFC votes, relative velocity stratification, selective
-       chokeable open hats, 16th ghost/hat nuance, and descending tom fills! }
-  if LUseCorpusGroove then
-  begin
-    { 4a. Pick matched mined 1-bar core drum pattern (and optional fill pattern) if learned }
-    LCoreCount := 0;
-    LFillCount := 0;
-    for I := 0 to High(FOptions.LearnedProduction.DrumPatterns) do
-    begin
-      if FOptions.LearnedProduction.DrumPatterns[I].IsFill then
-      begin
-        if LFillCount < MaximumLearnedDrumPatterns then
-        begin
-          LFillPats[LFillCount] := I;
-          Inc(LFillCount);
-        end;
-      end
-      else
-      begin
-        if LCoreCount < MaximumLearnedDrumPatterns then
-        begin
-          LCorePats[LCoreCount] := I;
-          Inc(LCoreCount);
-        end;
-      end;
-    end;
-
-    LHasCorePat := (LCoreCount > 0);
-    LPatIdx := -1;
-    if LHasCorePat then
-    begin
-      case ABarPlan.DrumPhrase of
-        dprSparse:  LTargetEnergy := 0.35;
-        dprPocketA: LTargetEnergy := 0.52;
-        dprPocketB: LTargetEnergy := 0.66;
-        dprDrive:   LTargetEnergy := 0.86;
-      else
-        LTargetEnergy := 0.78;
-      end;
-      LPatIdx := LCorePats[0];
-      LBestEnergyDist := 1e9;
-      for I := 0 to LCoreCount - 1 do
-      begin
-        K := LCorePats[I];
-        LEnergyDist := Abs(FOptions.LearnedProduction.DrumPatterns[K].Energy01 - LTargetEnergy) -
-          0.18 * FOptions.LearnedProduction.DrumPatterns[K].Weight;
-        if LEnergyDist < LBestEnergyDist then
-        begin
-          LBestEnergyDist := LEnergyDist;
-          LPatIdx := K;
-        end;
-      end;
-      { Give dprPocketB an alternate mined groove pattern when >= 2 core patterns exist }
-      if (ABarPlan.DrumPhrase = dprPocketB) and (LCoreCount >= 2) then
-      begin
-        for I := 0 to LCoreCount - 1 do
-          if LCorePats[I] <> LPatIdx then
-          begin
-            LPatIdx := LCorePats[I];
-            Break;
-          end;
-      end;
-      LPat := FOptions.LearnedProduction.DrumPatterns[LPatIdx];
-    end;
-
-    LHasFillPat := (LFillCount > 0) and (ABarPlan.DrumPhrase in [dprFillLight, dprFillBig]);
-    LFillPatIdx := -1;
-    if LHasFillPat then
-      LFillPatIdx := LFillPats[Integer((LBarHash shr 2) mod Cardinal(LFillCount))];
-
-    { 4b. Compute per-drum target bar hit budget (exact density conservation!) }
-    for D := 0 to 2 do
-    begin
-      LMeasDens[D] := FOptions.LearnedProduction.DrumBarDensity[D];
-      if LMeasDens[D] <= 1e-6 then
-      begin
-        LMeasDens[D] := 0.0;
-        for S := 0 to 7 do
-          LMeasDens[D] := LMeasDens[D] + FOptions.LearnedProduction.DrumStepProb[D, S];
-      end;
-    end;
-
-    if (not FHasLearnedKick) or (FMaxDrumStepProb[0] < 0.16) then
-      LTargetHits[0] := 0
-    else
-    begin
-      LTargetHits[0] := Round(Max(1.0, Min(4.0, LMeasDens[0] * LScaleDens)));
-      if (LMeasDens[0] >= 4.6) and FOptions.AcousticProfile.Valid and
-         (FOptions.AcousticProfile.SubBeatDrive01 >= 0.68) then
-        LTargetHits[0] := Min(5, Round(LMeasDens[0] * LScaleDens));
-      if (ABarPlan.DrumPhrase = dprDrive) and (LTargetHits[0] < 4) then
-        Inc(LTargetHits[0]);
-      if (ABarPlan.DrumPhrase = dprSparse) and (LTargetHits[0] > 2) then
-        Dec(LTargetHits[0]);
-    end;
-
-    LGhostSum := 0.0;
-    for S := 0 to 7 do
-      LGhostSum := LGhostSum + FOptions.LearnedProduction.DrumGhostProb[1, S];
-
-    if (not (FHasLearnedSnare or FHasLearnedKick)) or (FMaxDrumStepProb[1] < 0.16) then
-    begin
-      LTargetMainSnare := 0;
-      LTargetGhostSnare := 0;
-    end
-    else
-    begin
-      if ACorpusIsHalfTime and (LMeasDens[1] < 2.2) then
-        LTargetMainSnare := 1
-      else if LMeasDens[1] < 1.35 then
-        LTargetMainSnare := 1
-      else
-        LTargetMainSnare := 2;
-      if (ABarPlan.DrumPhrase = dprDrive) and (LMeasDens[1] >= 3.2) and (not ACorpusIsHalfTime) then
-        LTargetMainSnare := 2;
-
-      if LGhostSum >= 0.45 then
-        LTargetGhostSnare := Min(2, Max(1, Round(LGhostSum * LScaleDens)))
-      else if (LDynContrast >= 0.30) and (LMeasDens[1] >= 1.8) and
-              (ABarPlan.DrumPhrase in [dprPocketB, dprDrive, dprFillLight]) then
-        LTargetGhostSnare := 1
-      else if (LDynContrast >= 0.55) and (LMeasDens[1] >= 2.2) and (ABarPlan.DrumPhrase = dprPocketA) then
-        LTargetGhostSnare := 1
-      else
-        LTargetGhostSnare := 0;
-    end;
-    LTargetHits[1] := LTargetMainSnare + LTargetGhostSnare;
-
-    if (not FHasLearnedHat) or (FMaxDrumStepProb[2] < 0.16) then
-      LTargetHits[2] := 0
-    else
-    begin
-      LTargetHits[2] := Round(Max(2.0, Min(8.0, LMeasDens[2] * LScaleDens)));
-      if (LCymWash >= 0.30) and (LTargetHits[2] < 4) and
-         (ABarPlan.Arc in [pakPulse, pakLift, pakPeak]) then
-        LTargetHits[2] := 4;
-      if (ABarPlan.DrumPhrase = dprDrive) and (LTargetHits[2] < 8) then
-        LTargetHits[2] := Min(8, LTargetHits[2] + 1);
-      if (ABarPlan.DrumPhrase = dprPocketA) and (LTargetHits[2] > 4) and (LMeasDens[2] <= 5.2) then
-        Dec(LTargetHits[2]);
-    end;
-
-    { 4c. Score steps 0..7 combining learned probability, mined pattern, Graph 1 WFC vote,
-          and smeared-curve anchor salience (only when Max/Mean < 1.35!) }
-    LIsBeat1SnareOutlier := (FMeanDrumStepProb[1] > 0.01) and
-      (FOptions.LearnedProduction.DrumStepProb[1, 0] >= FMeanDrumStepProb[1] * 1.85) and
-      (FOptions.LearnedProduction.DrumStepProb[1, 0] >= 0.55);
-
-    for D := 0 to 2 do
-    begin
-      if LTargetHits[D] <= 0 then Continue;
-      LContrast := FMaxDrumStepProb[D] / Max(0.01, FMeanDrumStepProb[D]);
-      LIsFlatCurve := (LContrast < 1.35);
-      for S := 0 to 7 do
-      begin
-        LProbScore := FOptions.LearnedProduction.DrumStepProb[D, S] / Max(0.05, FMaxDrumStepProb[D]);
-        if LIsFlatCurve then
-          LStepScore[D, S] := 0.52 * LProbScore
-        else
-          LStepScore[D, S] := 1.00 * LProbScore;
-
-        if LHasCorePat then
-        begin
-          if LPat.Steps[D, S] >= 65 then
-            LStepScore[D, S] := LStepScore[D, S] + IfThen(LIsFlatCurve, 0.56, 0.42)
-          else if LPat.Steps[D, S] > 0 then
-            LStepScore[D, S] := LStepScore[D, S] + IfThen(LIsFlatCurve, 0.24, 0.16);
-        end;
-        if LHasFillPat and (S >= 4) and (FOptions.LearnedProduction.DrumPatterns[LFillPatIdx].Steps[D, S] > 0) then
-          LStepScore[D, S] := LStepScore[D, S] + 0.35;
-        if LWfcHit[D, S] then
-          LStepScore[D, S] := LStepScore[D, S] + 0.20;
-
-        { Subtle deterministic bar-to-bar breathing jitter on non-anchor steps }
-        LStepHash := HashMix32(LBarHash xor Mul32Wrap(Cardinal(D * 13 + S + 1), 2246822519));
-        LStepScore[D, S] := LStepScore[D, S] +
-          (Integer((LStepHash shr 16) mod 17) - 8) *
-          IfThen(ABarPlan.DrumPhrase = dprPocketB, 0.016, 0.008);
-
-        if LIsFlatCurve then
-        begin
-          { Universal metric anchor rescue ONLY when legacy/blended probabilities smeared flat }
-          case D of
-            0:
-            begin
-              if S = 0 then LStepScore[0, S] := LStepScore[0, S] + 0.48
-              else if (S = 4) and (((ABarIdx and 1) = 0) or (ABarPlan.DrumPhrase = dprDrive)) then
-                LStepScore[0, S] := LStepScore[0, S] + 0.24
-              else if (S = 3) or ((S = 5) and (ABarPlan.DrumPhrase = dprPocketB)) then
-                LStepScore[0, S] := LStepScore[0, S] + 0.26
-              else if (S = 2) or (S = 6) then
-                LStepScore[0, S] := LStepScore[0, S] - IfThen(FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.SubBeatDrive01 >= 0.72), 0.0, 0.24);
-            end;
-            1:
-            begin
-              if ACorpusIsHalfTime then
-              begin
-                if S = 4 then LStepScore[1, S] := LStepScore[1, S] + 0.52;
-              end
-              else
-              begin
-                if (S = 2) or (S = 6) then LStepScore[1, S] := LStepScore[1, S] + 0.48;
-              end;
-              if (S = 0) and (not LIsBeat1SnareOutlier) then
-                LStepScore[1, S] := LStepScore[1, S] - 0.50;
-            end;
-            2:
-            begin
-              if (S and 1) = 0 then LStepScore[2, S] := LStepScore[2, S] + 0.28
-              else LStepScore[2, S] := LStepScore[2, S] + 0.14;
-            end;
-          end;
-        end
-        else
-        begin
-          { Universal anti-Beat-1-snare-pileup guard unless Beat-1 snare is a real outlier }
-          if (D = 1) and (S = 0) and (not LIsBeat1SnareOutlier) and
-             (FOptions.LearnedProduction.DrumStepProb[0, 0] >= FMaxDrumStepProb[0] * 0.45) then
-            LStepScore[1, S] := LStepScore[1, S] - 0.40;
-        end;
-      end;
-    end;
-
-    { 4d. Top-K Budget Selection (Kick -> Snare Main + Snare Ghosts -> Hat) }
     // Kick
-    if LTargetHits[0] > 0 then
-    begin
-      K := 0;
-      if (FOptions.LearnedProduction.DrumStepProb[0, 0] >= FMaxDrumStepProb[0] * 0.45) or
-         (LStepScore[0, 0] >= 0.40) then
-      begin
-        LSelected[0, 0] := True;
-        Inc(K);
-      end;
-      while K < LTargetHits[0] do
-      begin
-        LBestStep := -1;
-        LBestScore := 0.18;
-        for S := 0 to 7 do
-          if (not LSelected[0, S]) and (LStepScore[0, S] > LBestScore) then
-          begin
-            LBestScore := LStepScore[0, S];
-            LBestStep := S;
-          end;
-        if LBestStep < 0 then Break;
-        LSelected[0, LBestStep] := True;
-        Inc(K);
-      end;
-    end;
-
-    // Snare: Main Backbeats first, then Soft Ghost Wire Brush taps
-    if LTargetMainSnare > 0 then
-    begin
-      K := 0;
-      while K < LTargetMainSnare do
-      begin
-        LBestStep := -1;
-        LBestScore := 0.18;
-        for S := 0 to 7 do
-          if (not LSelected[1, S]) and (LStepScore[1, S] > LBestScore) then
-          begin
-            LBestScore := LStepScore[1, S];
-            LBestStep := S;
-          end;
-        if LBestStep < 0 then Break;
-        LSelected[1, LBestStep] := True;
-        LIsMainSnare[LBestStep] := True;
-        Inc(K);
-      end;
-      K := 0;
-      while K < LTargetGhostSnare do
-      begin
-        LBestStep := -1;
-        LBestScore := 0.08;
-        for S := 0 to 7 do
-        begin
-          if LSelected[1, S] then Continue;
-          if (S = 0) and LSelected[0, 0] and (not LIsBeat1SnareOutlier) then Continue;
-          LProbScore := 0.70 * FOptions.LearnedProduction.DrumGhostProb[1, S] +
-            0.30 * Max(0.0, LStepScore[1, S]) +
-            IfThen((S in [1, 3, 5, 7]), 0.18, 0.0);
-          if LHasCorePat and (LPat.Steps[1, S] > 0) and (LPat.Steps[1, S] <= 64) then
-            LProbScore := LProbScore + 0.35;
-          if LProbScore > LBestScore then
-          begin
-            LBestScore := LProbScore;
-            LBestStep := S;
-          end;
-        end;
-        if LBestStep < 0 then Break;
-        LSelected[1, LBestStep] := True;
-        LIsMainSnare[LBestStep] := False;
-        Inc(K);
-      end;
-    end;
-
-    // Hat
-    if LTargetHits[2] > 0 then
-    begin
-      K := 0;
-      while K < LTargetHits[2] do
-      begin
-        LBestStep := -1;
-        LBestScore := 0.12;
-        for S := 0 to 7 do
-          if (not LSelected[2, S]) and (LStepScore[2, S] > LBestScore) then
-          begin
-            LBestScore := LStepScore[2, S];
-            LBestStep := S;
-          end;
-        if LBestStep < 0 then Break;
-        LSelected[2, LBestStep] := True;
-        Inc(K);
-      end;
-    end;
-
-    { 4e. Expressive Relative Velocity Stratification across all physical drum tiers }
-    for S := 0 to 7 do
-    begin
-      // Kick (dynamic bouncing foot contrast: Beat 1 strong, Beat 3 solid, syncopations lighter)
-      if LSelected[0, S] then
+    case FLastRhythmBar.Kick[S] of
+      rktAccent:
       begin
         LRelVel := StepRelVel(0, S);
-        if S = 0 then
-          LVel := Round((106.0 + 12.0 * LRelVel) * (0.85 + 0.15 * ADrumScale))
-        else if S = 4 then
-          LVel := Round((90.0 + 14.0 * LRelVel) * (0.85 + 0.15 * ADrumScale))
-        else
-          LVel := Round((68.0 + 18.0 * LRelVel * (0.65 + 0.35 * LDynContrast)) * ADrumScale);
-        FDrumBarStepVel[0, S] := ClampByteVel(LVel, 58, 118);
+        LVel := Round((106.0 + 12.0 * LRelVel) * (0.85 + 0.15 * ADrumScale));
+        FDrumBarStepVel[0, S] := ClampByteVel(LVel, 82, 118);
       end;
+      rktAnchor:
+      begin
+        LRelVel := StepRelVel(0, S);
+        LVel := Round((90.0 + 14.0 * LRelVel) * (0.85 + 0.15 * ADrumScale));
+        FDrumBarStepVel[0, S] := ClampByteVel(LVel, 68, 110);
+      end;
+      rktSoft:
+      begin
+        LRelVel := StepRelVel(0, S);
+        LVel := Round((68.0 + 18.0 * LRelVel * (0.65 + 0.35 * LDynContrast)) * ADrumScale);
+        FDrumBarStepVel[0, S] := ClampByteVel(LVel, 58, 92);
+      end;
+    else ;
+    end;
 
-      // Snare (Tier A 38..56 soft ghost wire brush | Tier B 86..108 center crack | Tier C 115..122 Peak rimshot)
-      if LSelected[1, S] then
+    // Snare & Toms
+    case FLastRhythmBar.Snare[S] of
+      rstRim:
       begin
         LRelVel := StepRelVel(1, S);
-        if LIsMainSnare[S] then
-        begin
-          if (ABarPlan.Arc = pakPeak) and (ABarPlan.DrumPhrase = dprDrive) and
-             ((S = 6) or (ACorpusIsHalfTime and (S = 4))) and
-             (AIsRockTrack or (LCymWash >= 0.25)) then
-            FDrumBarStepVel[1, S] := ClampByteVel(Round(116.0 + 6.0 * LRelVel), 114, 123)
-          else
-            FDrumBarStepVel[1, S] := ClampByteVel(Round((94.0 + 14.0 * LRelVel) * (0.85 + 0.15 * ADrumScale)), 86, 110);
-        end
-        else
-          FDrumBarStepVel[1, S] := ClampByteVel(Round(38.0 + 16.0 * LRelVel), 36, 56);
+        FDrumBarStepVel[1, S] := ClampByteVel(Round(116.0 + 6.0 * LRelVel), 114, 123);
+        FDrumBarStepPitch[1, S] := 0;
       end;
+      rstBackbeat:
+      begin
+        LRelVel := StepRelVel(1, S);
+        FDrumBarStepVel[1, S] := ClampByteVel(Round((94.0 + 14.0 * LRelVel) * (0.85 + 0.15 * ADrumScale)), 84, 110);
+        FDrumBarStepPitch[1, S] := 0;
+      end;
+      rstGhost:
+      begin
+        LRelVel := StepRelVel(1, S);
+        FDrumBarStepVel[1, S] := ClampByteVel(Round(38.0 + 16.0 * LRelVel), 36, 56);
+        FDrumBarStepPitch[1, S] := 0;
+      end;
+      rstTomHi:
+      begin
+        FDrumBarStepVel[1, S] := ClampByteVel(Round(IfThen((ADrumScale < 0.84) and (ABarPlan.Arc <> pakPeak), 78.0, 92.0) * ADrumScale), 64, 106);
+        FDrumBarStepPitch[1, S] := Byte(IfThen(LCanUseToms, 48, 0));
+      end;
+      rstTomMid:
+      begin
+        FDrumBarStepVel[1, S] := ClampByteVel(Round(IfThen((ADrumScale < 0.84) and (ABarPlan.Arc <> pakPeak), 82.0, 98.0) * ADrumScale), 68, 110);
+        FDrumBarStepPitch[1, S] := Byte(IfThen(LCanUseToms, 45, 0));
+      end;
+      rstTomFloor:
+      begin
+        FDrumBarStepVel[1, S] := ClampByteVel(Round(IfThen((ADrumScale < 0.84) and (ABarPlan.Arc <> pakPeak), 86.0, 106.0) * ADrumScale), 70, 118);
+        FDrumBarStepPitch[1, S] := Byte(IfThen(LCanUseToms, 41, 0));
+      end;
+    else ;
+    end;
 
-      // Hat (Tier A 42..74 tight closed default | Tier B1 82..92 ride bow on Drive |
-      //      Tier B2 100..108 selective chokeable open hat | Tier C 122..126 section crash)
-      if LSelected[2, S] then
+    // Hat & Cymbals
+    case FLastRhythmBar.Hat[S] of
+      rhtCrash:
+        FDrumBarStepVel[2, S] := 124;
+      rhtOpen:
+      begin
+        LRelVel := StepRelVel(2, S);
+        FDrumBarStepVel[2, S] := ClampByteVel(Round(100.0 + 8.0 * LRelVel), 98, 110);
+      end;
+      rhtRide:
+      begin
+        LRelVel := StepRelVel(2, S);
+        FDrumBarStepVel[2, S] := ClampByteVel(Round(82.0 + 10.0 * LRelVel), 80, 93);
+      end;
+      rhtClosed:
       begin
         LRelVel := StepRelVel(2, S);
         if (S and 1) = 0 then
-        begin
-          if (ABarPlan.DrumPhrase = dprDrive) and (LCymWash >= 0.30) and AAllowCrash then
-            FDrumBarStepVel[2, S] := ClampByteVel(Round(82.0 + 10.0 * LRelVel), 80, 93)
-          else
-            FDrumBarStepVel[2, S] := ClampByteVel(Round(58.0 + 15.0 * LRelVel), 54, 75);
-        end
+          FDrumBarStepVel[2, S] := ClampByteVel(Round(58.0 + 15.0 * LRelVel), 50, 75)
         else
           FDrumBarStepVel[2, S] := ClampByteVel(Round(42.0 + 13.0 * LRelVel), 38, 58);
       end;
+    else ;
+    end;
+  end;
+
+  { 4. Continuous 16th-Note Physical Performance Nuance (ghost drags, 16th closed-hat
+       ticks, turnaround 16th roll continuity — strictly respecting Graph 4 limb clearance) }
+  LGhostSum := 0.0;
+  if AHasLearnedGroove then
+    for S := 0 to 7 do LGhostSum := LGhostSum + FOptions.LearnedProduction.DrumGhostProb[1, S];
+
+  if not (ABarPlan.DrumPhrase in [dprFillLight, dprFillBig]) then
+  begin
+    // Delicate 16th closed-hat ticks strictly on steps Graph 4 collapsed to rhtClosed
+    if FHasLearnedHat and (LHat16th >= 0.25) and
+       ((ABarPlan.DrumPhrase in [dprPocketB, dprDrive]) or (LHat16th >= 0.48)) then
+    begin
+      for S := 0 to 7 do
+        if (FLastRhythmBar.Hat[S] = rhtClosed) then
+        begin
+          if ((LHat16th >= 0.55) and ((S and 1) = 1)) or
+             ((LHat16th < 0.55) and (((S = 1) or (S = 5)) and (((LBarHash + Cardinal(S)) and 1) = 0))) then
+            FDrumBarSubVel[2, S] := ClampByteVel(40 + Integer((LBarHash shr 8) mod 9), 38, 52);
+        end;
     end;
 
-    { Selective chokeable half-open hi-hat lift (max 1 per bar, NEVER on every hit!) }
-    LPlacedOpenHat := False;
-    if AAllowCrash and (LCymWash >= 0.16) and (not (ABarPlan.DrumPhrase in [dprFillLight, dprFillBig])) and
-       ((ABarPlan.DrumPhrase in [dprPocketB, dprDrive]) or ((ABarIdx and 1) = 1)) then
+    // Feather-soft 16th snare ghost drag leading into a Graph 4 solved backbeat
+    if (FHasLearnedSnare or FHasLearnedKick) and (FLastRhythmBar.SnareMainCount >= 1) and
+       (ABarPlan.DrumPhrase in [dprPocketB, dprDrive]) and
+       ((LDynContrast >= 0.32) or (LGhostSum >= 0.25)) then
     begin
-      if LSelected[2, 7] then
+      if ((LBarHash shr 6) and 1) = 0 then LGhostStep := 1 else LGhostStep := 5;
+      if (FLastRhythmBar.Snare[LGhostStep] = rstRest) and
+         (FLastRhythmBar.Snare[(LGhostStep + 1) and 7] in [rstBackbeat, rstRim]) then
+        FDrumBarSubVel[1, LGhostStep] := ClampByteVel(38 + Integer((LBarHash shr 10) mod 9), 36, 48);
+    end;
+
+    // Occasional 16th syncopated kick pickup on high-energy Drive + Peak bars
+    if FHasLearnedKick and (ABarPlan.DrumPhrase = dprDrive) and (ABarPlan.Arc = pakPeak) and
+       (((LBarHash shr 7) and 1) = 1) and (FLastRhythmBar.Kick[7] = rktRest) then
+      FDrumBarSubVel[0, 7] := ClampByteVel(Round(74.0 * ADrumScale), 64, 84);
+  end
+  else if (ABarPlan.DrumPhrase = dprFillLight) and (FHasLearnedSnare or FHasLearnedKick) then
+  begin
+    // Crisp Bar-4 16th snare/tom turnaround pickup (strictly where Graph 4 cleared Hat[7])
+    FDrumBarSubVel[1, 6] := ClampByteVel(Round(48.0 * (0.85 + 0.15 * ADrumScale)), 38, 56);
+    FDrumBarSubPitch[1, 6] := 0;
+    if FLastRhythmBar.Hat[7] = rhtRest then
+    begin
+      if FLastRhythmBar.Snare[7] = rstTomHi then
       begin
-        FDrumBarStepVel[2, 7] := ClampByteVel(Round(100.0 + 8.0 * StepRelVel(2, 7)), 98, 110);
-        LPlacedOpenHat := True;
+        FDrumBarSubVel[1, 7] := ClampByteVel(Round(92.0 * ADrumScale), 78, 106);
+        FDrumBarSubPitch[1, 7] := Byte(IfThen(LCanUseToms, 48, 0));
       end
-      else if LSelected[2, 3] and LSelected[2, 4] and (FDrumBarStepVel[2, 4] <= 76) then
+      else
       begin
-        { Open hat on 2& immediately choked shut by Beat 3 closed hat! }
-        FDrumBarStepVel[2, 3] := ClampByteVel(Round(100.0 + 8.0 * StepRelVel(2, 3)), 98, 110);
-        LPlacedOpenHat := True;
+        FDrumBarSubVel[1, 7] := ClampByteVel(Round(IfThen(ADrumScale < 0.85, 86.0, 102.0) * ADrumScale), 72, 112);
+        FDrumBarSubPitch[1, 7] := 0;
       end;
     end;
-    if LPlacedOpenHat then ; // suppress unused hint if optimized
-
-    { Hammered bronze crash strictly on section/arc/feel entries or post-FillBig Beat 1 }
-    if AAllowCrash and (FMaxDrumStepProb[2] >= 0.16) and
-       (LSectionEntry or (((ABarIdx mod 8) = 0) and (ABarPlan.Arc in [pakLift, pakPeak]))) then
-      FDrumBarStepVel[2, 0] := 124;
-
-    { 4f. 16th-Note Pocket Nuance (ghost drags, 16th closed-hat chicks, kick pickups) }
-    if not (ABarPlan.DrumPhrase in [dprFillLight, dprFillBig]) then
+  end
+  else if (ABarPlan.DrumPhrase = dprFillBig) and (FHasLearnedSnare or FHasLearnedKick) then
+  begin
+    if (ADrumScale < 0.84) and (ABarPlan.Arc <> pakPeak) then
     begin
-      // Delicate 16th closed-hat ticks when recording exhibits genuine 16th hat subdivision
-      if FHasLearnedHat and (LHat16th >= 0.25) and
-         ((ABarPlan.DrumPhrase in [dprPocketB, dprDrive]) or (LHat16th >= 0.48)) then
+      // Restrained low-punch Bar-8 turnaround: single subtle floor-tom pickup on step 7
+      if FLastRhythmBar.Hat[7] = rhtRest then
       begin
-        for S := 0 to 7 do
-          if (FDrumBarStepVel[2, S] > 0) and (FDrumBarStepVel[2, S] <= 76) then
+        FDrumBarSubVel[1, 7] := ClampByteVel(Round(92.0 * ADrumScale), 74, 96);
+        FDrumBarSubPitch[1, 7] := Byte(IfThen(LCanUseToms, 41, 0));
+      end;
+    end
+    else
+    begin
+      // 16th descending tom-roll continuity on steps 5..7 where Graph 4 solved toms & cleared hat
+      for S := 5 to 7 do
+      begin
+        if (FLastRhythmBar.Hat[S] <> rhtRest) then Continue;
+        case FLastRhythmBar.Snare[S] of
+          rstBackbeat:
           begin
-            if ((LHat16th >= 0.55) and ((S and 1) = 1)) or
-               ((LHat16th < 0.55) and (((S = 1) or (S = 5)) and (((LBarHash + Cardinal(S)) and 1) = 0))) then
-              FDrumBarSubVel[2, S] := ClampByteVel(40 + Integer((LBarHash shr 8) mod 9), 38, 52);
+            FDrumBarSubVel[1, S] := ClampByteVel(Round(92.0 * ADrumScale), 78, 106);
+            FDrumBarSubPitch[1, S] := 0;
           end;
+          rstTomHi:
+          begin
+            FDrumBarSubVel[1, S] := ClampByteVel(Round(86.0 * ADrumScale), 74, 100);
+            FDrumBarSubPitch[1, S] := Byte(IfThen(LCanUseToms, 48, 0));
+          end;
+          rstTomMid:
+          begin
+            FDrumBarSubVel[1, S] := ClampByteVel(Round(94.0 * ADrumScale), 78, 108);
+            FDrumBarSubPitch[1, S] := Byte(IfThen(LCanUseToms, 45, 0));
+          end;
+          rstTomFloor:
+          begin
+            FDrumBarSubVel[1, S] := ClampByteVel(Round(108.0 * ADrumScale), 90, 118);
+            FDrumBarSubPitch[1, S] := Byte(IfThen(LCanUseToms, 41, 0));
+          end;
+        else ;
+        end;
       end;
-
-      // Feather-soft 16th snare ghost drag leading into Beat 2 or Beat 4 backbeat
-      if (FHasLearnedSnare or FHasLearnedKick) and (LTargetMainSnare >= 1) and
-         (ABarPlan.DrumPhrase in [dprPocketB, dprDrive]) and
-         ((LDynContrast >= 0.32) or (LGhostSum >= 0.25)) then
-      begin
-        if ((LBarHash shr 6) and 1) = 0 then LGhostStep := 1 else LGhostStep := 5;
-        if (FDrumBarStepVel[1, LGhostStep] = 0) and
-           (FDrumBarStepVel[1, (LGhostStep + 1) and 7] >= 80) then
-          FDrumBarSubVel[1, LGhostStep] := ClampByteVel(38 + Integer((LBarHash shr 10) mod 9), 36, 48);
-      end;
-
-      // Occasional 16th syncopated kick pickup on high-energy Drive bars
-      if FHasLearnedKick and (ABarPlan.DrumPhrase = dprDrive) and (ABarPlan.Arc = pakPeak) and
-         (((LBarHash shr 7) and 1) = 1) and (FDrumBarStepVel[0, 7] = 0) then
-        FDrumBarSubVel[0, 7] := ClampByteVel(Round(74.0 * ADrumScale), 64, 84);
-    end
-    else
-      ApplyTurnaroundFill(ABarPlan.DrumPhrase);
-
-    Exit;
-  end;
-
-  { 5. Fallback Pocket (when no corpus groove matrix was supplied — e.g. authored presets) }
-  if FHasLearnedKick then
-  begin
-    FDrumBarStepVel[0, 0] := ClampByteVel(Round(IfThen(ABarPlan.Arc = pakPeak, 108.0, 98.0) * ADrumScale), 82, 116);
-    if ABarPlan.GuitarStyle = pgsBluesComp then
-    begin
-      if ((ABarIdx and 1) = 0) then FDrumBarStepVel[0, 3] := 76
-      else FDrumBarStepVel[0, 5] := 80;
-      if ABarPlan.Arc = pakPeak then FDrumBarStepVel[0, 4] := 86;
-    end
-    else
-    begin
-      if AIsRockTrack and (ABarPlan.Arc in [pakPulse, pakLift, pakPeak]) then
-        FDrumBarStepVel[0, 3] := 82;
-      if (ABarPlan.Arc in [pakLift, pakPeak]) and
-         ((FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.SubBeatDrive01 >= 0.40)) or AIsRockTrack) then
-        FDrumBarStepVel[0, 4] := 90;
     end;
   end;
-  if FHasLearnedSnare or FHasLearnedKick then
-  begin
-    FDrumBarStepVel[1, 2] := ClampByteVel(Round(IfThen(ABarPlan.Arc = pakPeak, 104.0, 94.0) * ADrumScale), 80, 110);
-    FDrumBarStepVel[1, 6] := ClampByteVel(Round(IfThen(ABarPlan.Arc = pakPeak, 106.0, 96.0) * ADrumScale), 82, 112);
-    if ABarPlan.DrumPhrase in [dprPocketB, dprDrive] then
-    begin
-      if ((ABarIdx and 1) = 0) then FDrumBarStepVel[1, 5] := 44
-      else FDrumBarStepVel[1, 7] := 46;
-    end;
-  end;
-  if FHasLearnedHat or AIsRockTrack then
-  begin
-    for S := 0 to 7 do
-      if (S and 1) = 0 then
-        FDrumBarStepVel[2, S] := ClampByteVel(IfThen((ABarPlan.DrumPhrase = dprDrive) and (LCymWash >= 0.30), 86, 66), 44, 92)
-      else if ABarPlan.Arc in [pakPulse, pakLift, pakPeak] then
-        FDrumBarStepVel[2, S] := 48;
-    if AAllowCrash and (LCymWash >= 0.16) and (ABarPlan.DrumPhrase = dprPocketB) then
-      FDrumBarStepVel[2, 7] := 102;
-    if AAllowCrash and LSectionEntry and (ABarPlan.Arc in [pakLift, pakPeak]) then
-      FDrumBarStepVel[2, 0] := 124;
-  end;
-  if ABarPlan.DrumPhrase in [dprFillLight, dprFillBig] then
-    ApplyTurnaroundFill(ABarPlan.DrumPhrase);
 end;
-
 procedure TInstrumentalMusicStream.AdmitProductionCell(const AProgress: TWorkProgressCallback);
 const
   CUpDownSeq: array[0..7] of Integer = (0, 1, 2, 3, 2, 1, 2, 3);
@@ -4082,10 +3606,12 @@ var
     const ADyadOnly: Boolean = False);
   var
     LV: Integer;
+    LUseDyad: Boolean;
   begin
     LV := Max(36, Min(122, (AVel * LBarPlan.DynamicPercent) div 100));
     LFrame[1].Action := AAction;
-    if ADyadOnly then
+    LUseDyad := ADyadOnly or (LBarPlan.Voicing = pvrPalmDyad);
+    if LUseDyad then
     begin
       SetLength(LFrame[1].Tones, 2);
       LFrame[1].Tones[0].Pitch := ARoot;
@@ -4111,21 +3637,33 @@ var
     LV, LR: Integer;
   begin
     LR := ARoot;
-    if FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.Grit01 >= 0.40) then
+    if (LBarPlan.Voicing in [pvrPowerStack, pvrPalmDyad]) or
+       (FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.Grit01 >= 0.40)) then
     begin
-      { Heavy stoner/doom fuzz voicing: clean low root-5th-octave power stack avoids
-        high-gain 3rd/7th intermodulation mud while keeping rich open guitar weight }
+      { Graph 2 Pass 6 voicing_role / heavy grit discipline: clean low power stack
+        (or palm dyad) avoids high-gain 3rd/7th intermodulation mud }
       while LR < 40 do Inc(LR, 12);
       while LR > 51 do Dec(LR, 12);
       LV := Max(36, Min(110, (AVel * LBarPlan.DynamicPercent) div 100));
       LFrame[1].Action := AAction;
-      SetLength(LFrame[1].Tones, 3);
-      LFrame[1].Tones[0].Pitch := LR;
-      LFrame[1].Tones[0].Velocity := LV;
-      LFrame[1].Tones[1].Pitch := LR + 7;
-      LFrame[1].Tones[1].Velocity := Max(34, LV - 4);
-      LFrame[1].Tones[2].Pitch := LR + 12;
-      LFrame[1].Tones[2].Velocity := Max(30, LV - 10);
+      if LBarPlan.Voicing = pvrPalmDyad then
+      begin
+        SetLength(LFrame[1].Tones, 2);
+        LFrame[1].Tones[0].Pitch := LR;
+        LFrame[1].Tones[0].Velocity := LV;
+        LFrame[1].Tones[1].Pitch := LR + 7;
+        LFrame[1].Tones[1].Velocity := Max(34, LV - 4);
+      end
+      else
+      begin
+        SetLength(LFrame[1].Tones, 3);
+        LFrame[1].Tones[0].Pitch := LR;
+        LFrame[1].Tones[0].Velocity := LV;
+        LFrame[1].Tones[1].Pitch := LR + 7;
+        LFrame[1].Tones[1].Velocity := Max(34, LV - 4);
+        LFrame[1].Tones[2].Pitch := LR + 12;
+        LFrame[1].Tones[2].Velocity := Max(30, LV - 10);
+      end;
       Exit;
     end;
     while LR < 43 do Inc(LR, 12);
@@ -4334,7 +3872,15 @@ begin
   if (Length(LFrame) >= 1) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
     FLastBassPitch := LFrame[0].Tones[0].Pitch;
 
-  { 1. Cross-graph Bass Articulation (locked to Graph 1 root + Graph 2 metric feel layer) }
+  { Solve Graph 4 (2D 8x4 Linked Rhythm-Section WFC Lattice) once per bar BEFORE
+    realizing Bass & Drums so Bass-Kick accent locks and Drummer limb clearance
+    are shared atomically across both voices! }
+  if LAllowDrums and (FHasLearnedKick or FHasLearnedSnare or FHasLearnedHat) and
+     ((LAbsCell div 8) <> FDrumBarCachedIdx) then
+    PlanDrumBar(LAbsCell div 8, LBarIdx, LBarPlan, LDrumBase, LAllowDrums,
+      LIsRockTrack, LAllowCrash, LHasLearnedGroove, LCorpusIsHalfTime, LDrumScale);
+
+  { 1. Cross-graph Bass Articulation (locked to Graph 1 root + Graph 2 metric feel + Graph 4 lock) }
   if (Length(LFrame) >= 1) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
   begin
     LRootPitch := LFrame[0].Tones[0].Pitch;
@@ -4490,6 +4036,19 @@ begin
           { Hold Graph 1 bass phrasing when no learned groove matrix exists }
         end;
       end;
+    end;
+
+    { Honor Graph 4's vertically coupled Bass<->Kick WFC accent lock while preserving
+      soft mellow dynamic headroom (never artificially slamming bass velocity) }
+    if (FDrumBarCachedIdx = (LAbsCell div 8)) and FLastRhythmBar.Solved and
+       (LBarPlan.Feel <> pfkBreakdown) and (LBarPlan.Arc <> pakDrop) and
+       (FLastRhythmBar.Bass[LStepInBar] in [rbtRoot, rbtAccent]) and
+       ((FLastRhythmBar.Kick[LStepInBar] = rktAccent) or
+        ((FLastRhythmBar.Kick[LStepInBar] = rktAnchor) and (LBarPlan.BassStyle <> pbsSustain))) then
+    begin
+      LFrame[0].Action := caAttack;
+      if FLastRhythmBar.Bass[LStepInBar] = rbtAccent then
+        LFrame[0].Tones[0].Velocity := Min(116, (LFrame[0].Tones[0].Velocity * 106) div 100);
     end;
   end;
 

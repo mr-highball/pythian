@@ -1810,8 +1810,8 @@ begin
   for LSeed := 8000 to 8019 do
   begin
     LPlan := SolveWfcProductionPlan(24, LProf, Cardinal(LSeed), nil, LCorpTrap);
-    Check(LPlan.Solved and (Length(LPlan.Bars) = 24) and (LPlan.PassCount = 4),
-      Format('8A seed %d must solve 4-pass 24-bar plan', [LSeed]));
+    Check(LPlan.Solved and (Length(LPlan.Bars) = 24) and (LPlan.PassCount = WfcProductionPassCount),
+      Format('8A seed %d must solve 7-pass 24-bar plan', [LSeed]));
     LPulseCount := 0;
     LMidIntroCount := 0;
     LDropRun := 0;
@@ -2037,8 +2037,8 @@ begin
   Check(LCorpFx.Valid and LCorpFx.HasLearnedFxSpace,
     '8D 6-arg LearnProductionCorpusFromGrid must learn Pass 3 fx_space');
   LPlan := SolveWfcProductionPlan(16, LProf, 8888, nil, LCorpFx);
-  Check(LPlan.Solved and (LPlan.PassCount = 4) and (Trim(LPlan.FxSummary) <> ''),
-    '8D 4-pass Graph 2 plan must solve with non-empty FxSummary');
+  Check(LPlan.Solved and (LPlan.PassCount = WfcProductionPassCount) and (Trim(LPlan.FxSummary) <> ''),
+    '8D 7-pass Graph 2 plan must solve with non-empty FxSummary');
 
   { AcousticProfile + LearnedProductionCorpus JSON round-trip }
   LProf.LowWidth01 := 0.12;

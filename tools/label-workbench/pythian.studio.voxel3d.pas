@@ -120,6 +120,8 @@ type
         Feel: String;
         FxSpace: String;
         DrumPhrase: String;
+        GroovePattern: String;
+        VoicingRole: String;
         BloomPct: Integer;
         EchoPct: Integer;
         ChorusPct: Integer;
@@ -239,9 +241,11 @@ type
   public
     constructor Create(const ACanvas: TJSHTMLCanvasElement);
     procedure LoadFromXRay(const AXRay, AScore, AArcPins, ATexPins, AFeelPins,
-      AFxPins, APhrasePins: TJSObject);
+      AFxPins, APhrasePins: TJSObject; const ADrumPins: TJSObject = nil;
+      const AGroovePins: TJSObject = nil; const AVoicPins: TJSObject = nil);
     procedure SyncPins(const AXRay, AArcPins, ATexPins, AFeelPins, AFxPins,
-      APhrasePins: TJSObject);
+      APhrasePins: TJSObject; const ADrumPins: TJSObject = nil;
+      const AGroovePins: TJSObject = nil; const AVoicPins: TJSObject = nil);
     procedure UpdatePlayback(const ATimeSec: Double; const APlaying: Boolean);
     procedure Tick(const ADtSec: Double);
     procedure Render;
@@ -554,7 +558,9 @@ begin
 end;
 
 procedure TStudioVoxelLattice3D.LoadFromXRay(const AXRay, AScore, AArcPins,
-  ATexPins, AFeelPins, AFxPins, APhrasePins: TJSObject);
+  ATexPins, AFeelPins, AFxPins, APhrasePins: TJSObject;
+  const ADrumPins: TJSObject; const AGroovePins: TJSObject;
+  const AVoicPins: TJSObject);
 var
   LCellsArr, LNotesArr, LDrumsArr, LBarsArr, LPhrArr: TJSArray;
   LCellObj, LNoteObj, LDrumObj, LProdObj, LBarObj, LPhrObj, LPhrGraph: TJSObject;
@@ -649,6 +655,8 @@ begin
         FBars[I].Feel := JStr(LBarObj, 'feel', 'feel_steady');
         FBars[I].FxSpace := JStr(LBarObj, 'fx', '');
         FBars[I].DrumPhrase := JStr(LBarObj, 'drum_phrase', '');
+        FBars[I].GroovePattern := JStr(LBarObj, 'groove_pattern', '');
+        FBars[I].VoicingRole := JStr(LBarObj, 'voicing_role', '');
         FBars[I].BloomPct := NormalizeFxSendPct(JNum(LBarObj, 'bloom_send', 0));
         FBars[I].EchoPct := NormalizeFxSendPct(JNum(LBarObj, 'echo_send', 0));
         FBars[I].ChorusPct := NormalizeFxSendPct(JNum(LBarObj, 'chorus_send', 0));
@@ -684,7 +692,8 @@ begin
     end;
   end;
 
-  SyncPins(AXRay, AArcPins, ATexPins, AFeelPins, AFxPins, APhrasePins);
+  SyncPins(AXRay, AArcPins, ATexPins, AFeelPins, AFxPins, APhrasePins,
+    ADrumPins, AGroovePins, AVoicPins);
 
   FPlayTimeSec := 0.0;
   FPlayCell := 0;
@@ -696,10 +705,11 @@ begin
 end;
 
 procedure TStudioVoxelLattice3D.SyncPins(const AXRay, AArcPins, ATexPins,
-  AFeelPins, AFxPins, APhrasePins: TJSObject);
+  AFeelPins, AFxPins, APhrasePins: TJSObject; const ADrumPins: TJSObject;
+  const AGroovePins: TJSObject; const AVoicPins: TJSObject);
 var
   I: Integer;
-  LKey, LArc, LTex, LFeel, LFx, LRole: String;
+  LKey, LArc, LTex, LFeel, LFx, LDrum, LGroove, LVoic, LRole: String;
   LProdObj, LBarObj, LPhrGraph, LPhrObj: TJSObject;
   LBarsArr, LPhrArr: TJSArray;
 begin
@@ -720,6 +730,9 @@ begin
     LTex := JStr(ATexPins, LKey, '');
     LFeel := JStr(AFeelPins, LKey, '');
     LFx := JStr(AFxPins, LKey, '');
+    LDrum := JStr(ADrumPins, LKey, '');
+    LGroove := JStr(AGroovePins, LKey, '');
+    LVoic := JStr(AVoicPins, LKey, '');
     FBars[I].Arc := IfThen(LArc <> '', LArc, JStr(LBarObj, 'arc', FBars[I].Arc));
     FBars[I].Texture := IfThen(LTex <> '', LTex, JStr(LBarObj, 'texture', FBars[I].Texture));
     FBars[I].Feel := IfThen(LFeel <> '', LFeel, JStr(LBarObj, 'feel', FBars[I].Feel));
@@ -729,7 +742,11 @@ begin
       FBars[I].FxSpace := JStr(LBarObj, 'fx', '')
     else
       FBars[I].FxSpace := '';
-    FBars[I].Pinned := (LArc <> '') or (LTex <> '') or (LFeel <> '') or (LFx <> '') or JBool(LBarObj, 'pinned', False);
+    FBars[I].DrumPhrase := IfThen(LDrum <> '', LDrum, JStr(LBarObj, 'drum_phrase', FBars[I].DrumPhrase));
+    FBars[I].GroovePattern := IfThen(LGroove <> '', LGroove, JStr(LBarObj, 'groove_pattern', FBars[I].GroovePattern));
+    FBars[I].VoicingRole := IfThen(LVoic <> '', LVoic, JStr(LBarObj, 'voicing_role', FBars[I].VoicingRole));
+    FBars[I].Pinned := (LArc <> '') or (LTex <> '') or (LFeel <> '') or (LFx <> '') or
+      (LDrum <> '') or (LGroove <> '') or (LVoic <> '') or JBool(LBarObj, 'pinned', False);
   end;
 
   LPhrGraph := nil;
@@ -1660,6 +1677,8 @@ begin
         LItem.Sel.Detail := 'Texture: ' + StringReplace(LBar.Texture, 'tex_', '', []) +
           ' · Dyn ' + IntToStr(LBar.DynPct) + '%' +
           IfThen(LBar.DrumPhrase <> '', ' · Drum: ' + StringReplace(LBar.DrumPhrase, 'drum_', '', []), '') +
+          IfThen(LBar.GroovePattern <> '', ' · Pat: ' + StringReplace(LBar.GroovePattern, 'gp_', '', []), '') +
+          IfThen(LBar.VoicingRole <> '', ' · Voic: ' + StringReplace(LBar.VoicingRole, 'voic_', '', []), '') +
           FormatBarFxDetail(LBar.FxSpace, LBar.BloomPct, LBar.EchoPct, LBar.ChorusPct, LBar.HallPct);
         if (I * 8 >= 0) and (I * 8 <= High(FCells)) then
           LItem.Sel.TimeSec := FCells[I * 8].StartSec

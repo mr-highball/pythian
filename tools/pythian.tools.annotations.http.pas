@@ -68,6 +68,7 @@ uses
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.jobs,
   pythian.tools.studio.xray,
+  pythian.tools.studio.clip.xray,
   pythian.tools.studio.supervisor
   {$IFDEF MSWINDOWS}, Windows, WinSock2{$ELSE}, BaseUnix{$ENDIF};
 
@@ -711,6 +712,7 @@ begin
       ((ARequest.Path = '/api/listen-audio') or
        (ARequest.Path = '/api/studio/library-audio') or
        (ARequest.Path = '/api/studio/clip-audio') or
+       (ARequest.Path = '/api/studio/xray-audio') or
        (ARequest.Path = '/api/studio/instrumental-audio'))) then
   begin
     Result := 405;
@@ -1391,6 +1393,7 @@ begin
     (ARequest.Path = '/api/audio') or
     (ARequest.Path = '/api/studio/library-audio') or
     (ARequest.Path = '/api/studio/clip-audio') or
+    (ARequest.Path = '/api/studio/xray-audio') or
     (ARequest.Path = '/api/studio/source-audio') or
     (ARequest.Path = '/api/studio/instrumental-audio') then
   begin
@@ -1613,6 +1616,32 @@ begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := DeleteStudioClips(ACatalogRoot, LBody);
       GClipsCacheJson := '';
+    end
+    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/clip-xray') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LText := Trim(SysUtils.GetEnvironmentVariable('PYTHIAN_STUDIO_STAGE_ROOT'));
+      if LText = '' then
+        LText := IncludeTrailingPathDelimiter(ExpandFileName(ACatalogRoot)) + 'studio' + PathDelim + 'stages';
+      LReport := InspectStudioClipXRay(ACatalogRoot, GStudioLibraryRoot, LText, LBody);
+    end
+    else if ((ARequest.Method = 'GET') or (ARequest.Method = 'HEAD')) and
+      (ARequest.Path = '/api/studio/xray-audio') then
+    begin
+      LText := Trim(SysUtils.GetEnvironmentVariable('PYTHIAN_STUDIO_STAGE_ROOT'));
+      if LText = '' then
+        LText := IncludeTrailingPathDelimiter(ExpandFileName(ACatalogRoot)) + 'studio' + PathDelim + 'stages';
+      LMediaStream := OpenStudioXRayAudio(LText, QueryValue(ARequest.Query, 'hash'),
+        QueryValue(ARequest.Query, 'stem'), LHash);
+      try
+        AHandedOff := DispatchListeningMedia(ASocket, LMediaStream,
+          ARequest.Method, ARequest.Range, ARequest.IfRange,
+          LHash, LMediaStream.FileName, LMediaStream.Size);
+        if AHandedOff then LMediaStream := nil;
+      finally
+        LMediaStream.Free;
+      end;
+      Exit;
     end
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/styles') then
       LReport := ListStudioStyles(ACatalogRoot)
