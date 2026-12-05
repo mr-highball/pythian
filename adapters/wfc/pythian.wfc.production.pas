@@ -1781,6 +1781,31 @@ var
           LPass3[LX] := LPass3[LX - 1];
       end;
     if Length(LPass5) = LBars then
+    begin
+      { Guarantee Pass 4 (drum_phrase) <-> Pass 5 (groove_pattern) fill alignment
+        for every unpinned bar even if a tight pinned solve fell back to relaxed rules. }
+      for LX := 0 to LBars - 1 do
+      begin
+        if LPinGroove[LX] <> '' then Continue;
+        if (Length(LPass4) = LBars) and
+           ((LPass4[LX] = 'drum_fill_light') or (LPass4[LX] = 'drum_fill_big')) then
+        begin
+          if (LFillPatCount > 0) and (LPass5[LX] <> 'gp_fill_0') and (LPass5[LX] <> 'gp_fill_1') then
+          begin
+            if (LPass4[LX] = 'drum_fill_big') and (LFillPatCount >= 2) then
+              LPass5[LX] := 'gp_fill_1'
+            else
+              LPass5[LX] := 'gp_fill_0';
+          end;
+        end
+        else if (LPass5[LX] = 'gp_fill_0') or (LPass5[LX] = 'gp_fill_1') then
+        begin
+          if LCorePatCount > 0 then
+            LPass5[LX] := 'gp_core_0'
+          else
+            LPass5[LX] := 'gp_auto';
+        end;
+      end;
       for LX := 1 to LBars - 2 do
       begin
         if LPinGroove[LX] <> '' then Continue;
@@ -1791,13 +1816,30 @@ var
            (LPass5[LX - 1] <> 'gp_fill_0') and (LPass5[LX - 1] <> 'gp_fill_1') then
           LPass5[LX] := LPass5[LX - 1];
       end;
+    end;
     if Length(LPass6) = LBars then
+    begin
       for LX := 1 to LBars - 2 do
       begin
         if LPinVoic[LX] <> '' then Continue;
         if (LPass6[LX - 1] = LPass6[LX + 1]) and (LPass6[LX] <> LPass6[LX - 1]) then
           LPass6[LX] := LPass6[LX - 1];
       end;
+      { Lock isolated single-bar unpinned voicing flips into coherent >= 2-bar
+        riffs whenever a bar stays inside the same macro_arc & texture section. }
+      for LX := 1 to LBars - 1 do
+      begin
+        if LPinVoic[LX] <> '' then Continue;
+        if (LPass0[LX] = LPass0[LX - 1]) and (LPass1[LX] = LPass1[LX - 1]) and
+           (LPass6[LX] <> LPass6[LX - 1]) and
+           ((LX = LBars - 1) or (LPass6[LX] <> LPass6[LX + 1])) then
+          LPass6[LX] := LPass6[LX - 1];
+      end;
+      if (LBars >= 2) and (LPinVoic[0] = '') and
+         (LPass0[0] = LPass0[1]) and (LPass1[0] = LPass1[1]) and
+         (LPass6[0] <> LPass6[1]) then
+        LPass6[0] := LPass6[1];
+    end;
   end;
 
   function ResolveGroovePatternIndex(const APat: TProductionGroovePatternKind): Integer;
@@ -1829,7 +1871,8 @@ var
     LBaseArcs, LBarArcs, LCoreDrumReqs, LBarDrums: TGraphValues;
     LCellW: TGraphValueWeights;
     LIntroMaxBar, LResolveMinBar, LUnpinnedTurn4, LUnpinnedTurn8: Integer;
-    LAllowResolveAnywhere, LIsTurnaround4, LIsTurnaround8: Boolean;
+    LPinnedBigFills, LPinnedLightFills: Integer;
+    LAllowResolveAnywhere, LIsTurnaround4, LIsTurnaround8, LAdjPinnedFill, LHasFillPinConflict: Boolean;
   begin
     G := TGraph.Create;
     try
@@ -2209,6 +2252,13 @@ var
 
       LUnpinnedTurn4 := 0;
       LUnpinnedTurn8 := 0;
+      LPinnedBigFills := 0;
+      LPinnedLightFills := 0;
+      for Idx := 0 to LBars - 1 do
+      begin
+        if LPinDrum[Idx] = 'drum_fill_big' then Inc(LPinnedBigFills)
+        else if LPinDrum[Idx] = 'drum_fill_light' then Inc(LPinnedLightFills);
+      end;
       for Idx := 0 to LBars - 1 do
       begin
         if LPinDrum[Idx] <> '' then
@@ -2217,8 +2267,11 @@ var
           G.SetAllowedValues(Idx, 0, 0, LAllDrums)
         else
         begin
-          LIsTurnaround8 := (LBars >= 8) and (((Idx + 1) mod 8) = 0) and (Idx < LBars - 1);
-          LIsTurnaround4 := (LBars >= 4) and (((Idx + 1) mod 4) = 0) and (Idx < LBars - 1);
+          LAdjPinnedFill :=
+            ((Idx > 0) and ((LPinDrum[Idx - 1] = 'drum_fill_light') or (LPinDrum[Idx - 1] = 'drum_fill_big'))) or
+            ((Idx + 1 < LBars) and ((LPinDrum[Idx + 1] = 'drum_fill_light') or (LPinDrum[Idx + 1] = 'drum_fill_big')));
+          LIsTurnaround8 := (not LAdjPinnedFill) and (LBars >= 8) and (((Idx + 1) mod 8) = 0) and (Idx < LBars - 1);
+          LIsTurnaround4 := (not LAdjPinnedFill) and (LBars >= 4) and (((Idx + 1) mod 4) = 0) and (Idx < LBars - 1);
           if LIsTurnaround8 then
           begin
             Inc(LUnpinnedTurn8);
@@ -2263,13 +2316,13 @@ var
       end;
 
       // Native WFC cardinality quota: guarantee musical 4-bar / 8-bar drum phrase
-      // turnarounds on non-drumless >= 8-bar arrangements while preserving operator pins
+      // turnarounds on non-drumless >= 8-bar arrangements while respecting pins
       if (not ARelaxRules) and ((not AProfile.Valid) or (AProfile.DrumPresence01 >= 0.25)) then
       begin
-        if LUnpinnedTurn8 >= 1 then
+        if (LUnpinnedTurn8 >= 1) and (LPinnedBigFills = 0) then
           G.RequireValueQuota(MakeGraphValueQuotaConstraint('turnaround_fill_big',
             ['drum_fill_big'], 1, Max(1, LBars div 4)));
-        if LUnpinnedTurn4 >= 2 then
+        if (LUnpinnedTurn4 >= 2) and (LPinnedLightFills = 0) then
           G.RequireValueQuota(MakeGraphValueQuotaConstraint('turnaround_fill_light',
             ['drum_fill_light'], 1, Max(1, LBars div 3)));
       end;
@@ -2280,12 +2333,31 @@ var
       G.SwitchToPass('groove_pattern');
       G.PassMode := gpmOverlay;
 
+      LHasFillPinConflict := False;
+      for Idx := 0 to LBars - 1 do
+        if (LPinDrum[Idx] <> '') and (LPinGroove[Idx] <> '') then
+          if ((LPinDrum[Idx] = 'drum_fill_light') or (LPinDrum[Idx] = 'drum_fill_big')) <>
+             ((LPinGroove[Idx] = 'gp_fill_0') or (LPinGroove[Idx] = 'gp_fill_1')) then
+            LHasFillPinConflict := True;
+
       if ARelaxRules then
       begin
         for GP := Low(TProductionGroovePatternKind) to High(TProductionGroovePatternKind) do
-          G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
-            .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LAllDrums)
-            .NewRule([gdEast, gdWest], LAllGrooves);
+        begin
+          if (not LHasFillPinConflict) and (GP in [pgkFill0, pgkFill1]) then
+            G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+              .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0),
+                ['drum_fill_light', 'drum_fill_big'])
+              .NewRule([gdEast, gdWest], LAllGrooves)
+          else if (not LHasFillPinConflict) and (LFillPatCount > 0) and (GP in [pgkCore0..pgkCore5]) then
+            G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+              .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LNonFillDrums)
+              .NewRule([gdEast, gdWest], LAllGrooves)
+          else
+            G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+              .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LAllDrums)
+              .NewRule([gdEast, gdWest], LAllGrooves);
+        end;
       end
       else
       begin

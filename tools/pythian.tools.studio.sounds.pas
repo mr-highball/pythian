@@ -1785,13 +1785,13 @@ begin
         if LRecipes[1].Zones[Z].Source.Kind <> iskKarplus then Continue;
         if LIsGuitarRhythm then
         begin
-          LRecipes[1].Zones[Z].Source.Karplus.Brightness := Min(0.95, Lerp(0.62, 0.84, 0.6 * LB + 0.4 * Max(LGrit, LGFuzz)) + 0.04 * Ord(Z > 0));
-          LRecipes[1].Zones[Z].Source.Karplus.BodyDrive := Min(0.95, Lerp(0.30, 0.48, Max(LGrit, LGFuzz)) + 0.04 * Ord(Z > 0));
-          LRecipes[1].Zones[Z].Source.Karplus.PickAttack := Min(0.95, Lerp(0.58, 0.78, Max(LPunch, LGrit)) + 0.04 * Ord(Z > 0));
+          LRecipes[1].Zones[Z].Source.Karplus.Brightness := Min(0.88, Lerp(0.46, 0.68, 0.6 * LB + 0.4 * Max(LGrit, LGFuzz)) + 0.03 * Ord(Z > 0));
+          LRecipes[1].Zones[Z].Source.Karplus.BodyDrive := Min(0.95, Lerp(0.32, 0.50, Max(LGrit, LGFuzz)) + 0.04 * Ord(Z > 0));
+          LRecipes[1].Zones[Z].Source.Karplus.PickAttack := Min(0.90, Lerp(0.52, 0.70, Max(LPunch, LGrit)) + 0.04 * Ord(Z > 0));
           if LNames[1] = 'fuzz-guitar' then
-            LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(4600.0, 6600.0, LB) + 250.0 * Ord(Z > 0))
+            LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2900.0, 4500.0, LB) + 200.0 * Ord(Z > 0))
           else
-            LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(4200.0, 6200.0, LB) + 250.0 * Ord(Z > 0));
+            LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2800.0, 4400.0, LB) + 200.0 * Ord(Z > 0));
         end
         else if LIsSpaciousBlues and (LNames[1] = 'clean-guitar') then
         begin
@@ -1901,31 +1901,31 @@ begin
       for Z := 0 to High(LRecipes[2].Zones) do
       begin
         if LRecipes[2].Zones[Z].Source.Kind <> iskKarplus then Continue;
-        LRecipes[2].Zones[Z].Source.Karplus.Brightness := Min(0.95, Lerp(0.68, 0.88, 0.6 * LB + 0.4 * Max(LGrit, LGFuzz)) + 0.04 * Ord(Z > 0));
+        LRecipes[2].Zones[Z].Source.Karplus.Brightness := Min(0.88, Lerp(0.48, 0.68, 0.6 * LB + 0.4 * Max(LGrit, LGFuzz)) + 0.03 * Ord(Z > 0));
         if LIsGuitarLead then
         begin
           if LIsSpaciousBlues then
           begin
             LRecipes[2].Zones[Z].Source.Karplus.BodyDrive := Min(0.95, Lerp(0.40, 0.58, Max(LGrit, LGFuzz)) + 0.05 * Ord(Z > 0));
-            LRecipes[2].Zones[Z].Source.Karplus.SustainSeconds := Lerp(3.2, 4.4, LSpace) + 0.5 * Ord(Z > 0);
-            LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(4600.0, 6400.0, LB) + 300.0 * Ord(Z > 0));
+            LRecipes[2].Zones[Z].Source.Karplus.SustainSeconds := Lerp(3.4, 4.6, LSpace) + 0.5 * Ord(Z > 0);
+            LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2800.0, 4200.0, LB) + 250.0 * Ord(Z > 0));
           end
           else
           begin
-            LRecipes[2].Zones[Z].Source.Karplus.BodyDrive := Min(0.95, Lerp(0.46, 0.68, Max(LGrit, LGFuzz)) + 0.05 * Ord(Z > 0));
-            LRecipes[2].Zones[Z].Source.Karplus.SustainSeconds := Lerp(2.8, 4.2, Max(LSpace, LGrit)) + 0.5 * Ord(Z > 0);
-            LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(4600.0, 6600.0, LB) + 300.0 * Ord(Z > 0));
+            LRecipes[2].Zones[Z].Source.Karplus.BodyDrive := Min(0.95, Lerp(0.46, 0.66, Max(LGrit, LGFuzz)) + 0.05 * Ord(Z > 0));
+            LRecipes[2].Zones[Z].Source.Karplus.SustainSeconds := Lerp(3.0, 4.4, Max(LSpace, LGrit)) + 0.5 * Ord(Z > 0);
+            LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(2600.0, 4100.0, LB) + 250.0 * Ord(Z > 0));
           end;
           if (Length(LRecipes[2].Zones[Z].Controls) > 1) and
              (LRecipes[2].Zones[Z].Controls[1].Target = ictCutoffHz) and
              (Length(LRecipes[2].Zones[Z].Controls[1].Curve.Points) >= 2) then
           begin
-            LRecipes[2].Zones[Z].Controls[1].Curve.Points[0].Value := SafeHz(Lerp(5000.0, 7200.0, LB) + 400.0 * Ord(Z > 0));
-            LRecipes[2].Zones[Z].Controls[1].Curve.Points[1].Value := SafeHz(Lerp(3400.0, 5200.0, LB) + 300.0 * Ord(Z > 0));
+            LRecipes[2].Zones[Z].Controls[1].Curve.Points[0].Value := SafeHz(Lerp(3200.0, 4800.0, LB) + 300.0 * Ord(Z > 0));
+            LRecipes[2].Zones[Z].Controls[1].Curve.Points[1].Value := SafeHz(Lerp(2100.0, 3300.0, LB) + 200.0 * Ord(Z > 0));
           end;
         end
         else
-          LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(4600.0, 7000.0, LB) + 300.0 * Ord(Z > 0));
+          LRecipes[2].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(3600.0, 5400.0, LB) + 250.0 * Ord(Z > 0));
       end;
     end
     else
@@ -2124,19 +2124,21 @@ begin
   end
   else if LIsGuitarRhythm or (LIsRockBand and (LNames[1] <> 'unison-pad') and (LNames[1] <> 'moving-pad') and (LNames[1] <> 'lofi-keys') and (LNames[1] <> 'electric-piano') and (LNames[1] <> 'additive-keys')) then
   begin
-    { Open Celestion 4x12 rhythm stack + quadrature stereo width + FDN live room }
+    { Authentic Celestion 4x12 rhythm stack: warm chest body, true 2.9-4.1 kHz
+      speaker-cone rolloff (no digital upper fizz), quadrature width + live room }
     LMix.Parts[1].Pan := -0.38;
-    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [142.0, 0.72]);
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [112.0, 0.72]);
+    AddFx(LMix.Parts[1].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [310.0, 0.95, Lerp(2.4, 0.8, LB)]);
     AddFx(LMix.Parts[1].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
       [Lerp(15.5, 22.0, Max(LGrit, LGFuzz)),
-       Lerp(0.28, 0.54, Max(LGrit, LGFuzz)),
-       Min(7500.0, SafeHz(Lerp(4400.0, 5800.0, LB))),
-       Lerp(0.48, 0.72, LB)]);
+       Lerp(0.30, 0.56, Max(LGrit, LGFuzz)),
+       Min(5200.0, SafeHz(Lerp(2900.0, 4100.0, LB))),
+       Lerp(0.28, 0.48, LB)]);
     AddFx(LMix.Parts[1].Effects, ceGain, ['gain_db'], [6.0]);
     AddFx(LMix.Parts[1].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'],
-      [0.38, 3.0, 0.40]);
+      [0.38, 3.0, 0.36]);
     AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [Lerp(0.65, 1.15, LSpace), 0.46, 0.68, Lerp(0.88, 0.98, LWidth), Lerp(0.09, 0.14, LSpace)]);
+      [Lerp(0.65, 1.15, LSpace), 0.52, 0.68, Lerp(0.88, 0.98, LWidth), Lerp(0.09, 0.14, LSpace)]);
   end
   else if LIsCleanGuitarRhythm then
   begin
@@ -2236,41 +2238,43 @@ begin
   end
   else if LIsGuitarLead then
   begin
-    LMix.Parts[2].Pan := 0.36;
-    AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [175.0, 0.72]);
+    LMix.Parts[2].Pan := 0.34;
+    AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [145.0, 0.72]);
+    AddFx(LMix.Parts[2].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [480.0, 1.0, Lerp(2.2, 0.8, LB)]);
     if LIsSpaciousBlues then
     begin
-      { Singing dynamic blues-psych tube overdrive + spacious stereo tape echo & FDN hall }
+      { Singing warm blues-psych tube overdrive + true 4x12 cone rolloff + stereo tape echo & FDN hall }
       AddFx(LMix.Parts[2].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
-        [Lerp(16.5, 22.5, Max(LGrit, LGFuzz)),
-         Lerp(0.34, 0.56, Max(LGrit, LGFuzz)),
-         Min(7500.0, SafeHz(Lerp(4600.0, 6000.0, LB))),
-         Lerp(0.55, 0.76, LB)]);
-      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [3.0]);
+        [Lerp(16.0, 22.0, Max(LGrit, LGFuzz)),
+         Lerp(0.32, 0.54, Max(LGrit, LGFuzz)),
+         Min(5200.0, SafeHz(Lerp(2800.0, 4050.0, LB))),
+         Lerp(0.28, 0.48, LB)]);
+      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [2.0]);
       AddFx(LMix.Parts[2].Effects, ceTapeEcho,
         ['delay_ms', 'feedback', 'ping_pong', 'tone_hz', 'low_cut_hz', 'wow_depth', 'drive', 'mix'],
         [LDelayMs, Lerp(0.24, 0.36, LSpace), Lerp(0.70, 0.90, LWidth),
-         Max(600.0, Min(16000.0, SafeHz(Lerp(2800.0, 5200.0, LB)))), 180.0,
+         Max(600.0, Min(16000.0, SafeHz(Lerp(2200.0, 3800.0, LB)))), 180.0,
          Lerp(0.14, 0.26, LSpace), 0.22, Lerp(0.10, 0.15, LSpace)]);
       AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-        [Lerp(1.45, 2.35, LSpace), 0.42, 0.74, Lerp(0.88, 0.98, LWidth), Lerp(0.12, 0.17, LSpace)]);
+        [Lerp(1.45, 2.35, LSpace), 0.50, 0.74, Lerp(0.88, 0.98, LWidth), Lerp(0.12, 0.17, LSpace)]);
     end
     else
     begin
-      { Open molten fuzz/tube lead stack + stereo tape echo + FDN room space }
+      { Thick wooly tube-fuzz lead stack: authentic 2.7-3.95 kHz speaker rolloff
+        that melts fuzz into creamy sustain instead of fizzy upper-mid buzz }
       AddFx(LMix.Parts[2].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
-        [Lerp(18.5, 26.0, Max(LGrit, LGFuzz)),
-         Lerp(0.42, 0.72, Max(LGrit, LGFuzz)),
-         Min(7500.0, SafeHz(Lerp(4600.0, 6200.0, LB))),
-         Lerp(0.55, 0.78, LB)]);
-      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [2.5]);
+        [Lerp(18.0, 25.0, Max(LGrit, LGFuzz)),
+         Lerp(0.44, 0.72, Max(LGrit, LGFuzz)),
+         Min(5200.0, SafeHz(Lerp(2700.0, 3950.0, LB))),
+         Lerp(0.26, 0.46, LB)]);
+      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [1.2]);
       AddFx(LMix.Parts[2].Effects, ceTapeEcho,
         ['delay_ms', 'feedback', 'ping_pong', 'tone_hz', 'low_cut_hz', 'wow_depth', 'drive', 'mix'],
         [LDelayMs, Lerp(0.20, 0.30, LSpace), Lerp(0.65, 0.88, LWidth),
-         Max(600.0, Min(16000.0, SafeHz(Lerp(2800.0, 5400.0, LB)))), 180.0,
+         Max(600.0, Min(16000.0, SafeHz(Lerp(2100.0, 3600.0, LB)))), 180.0,
          Lerp(0.12, 0.22, LSpace), 0.24, Lerp(0.09, 0.14, LSpace)]);
       AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-        [Lerp(0.90, 1.65, LSpace), 0.44, 0.70, Lerp(0.88, 0.98, LWidth), Lerp(0.10, 0.15, LSpace)]);
+        [Lerp(0.90, 1.65, LSpace), 0.52, 0.70, Lerp(0.88, 0.98, LWidth), Lerp(0.10, 0.15, LSpace)]);
     end;
   end
   else if LIsCleanGuitarLead then

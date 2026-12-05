@@ -230,6 +230,7 @@ type
     FLastPerformedFrame: TChordFrame;
     FLastChordPitches: array of Integer;
     FLastBassPitch: Integer;
+    FLastLeadPitch: Integer;
     FBarAnchorRoot: Integer;
     FBarAnchorMajor: Boolean;
     FHasPendingSubStep: Boolean;
@@ -799,6 +800,7 @@ begin
   FHasAutoArc := (FOwnedAnchor <> nil) and (FForm = nil) and (FTotalCells >= 128);
   FProductionPlan := Default(TProductionPlan);
   FLastBassPitch := -1;
+  FLastLeadPitch := -1;
   FBarAnchorRoot := -1;
   FBarAnchorMajor := False;
   FLastChordPitches := nil;
@@ -4864,10 +4866,12 @@ begin
           end;
           4, 5, 6:
           begin
-            { Climbing 16th-note alternate-picked pentatonic guitar flurry (clean Zone 0 pitch!) }
-            if (LPhraseCell.Density = pcdLyricalHook) and (LStepInPhrase = 4) then
-              TriggerCleanLead(ScalePitchAt(3), 88, caHold)
-            else if LCanSplit then
+            { Expressive climbing pentatonic guitar phrase: sustain step 4 cleanly
+              and reserve crisp 16th pickup bursts for steps 5..6 (step 5 only at
+              fast tempos > 125 BPM so high-BPM rock solos sing instead of chattering). }
+            if LStepInPhrase = 4 then
+              TriggerCleanLead(ScalePitchAt(3), 90, caHold)
+            else if LCanSplit and ((LStepInPhrase = 5) or (TempoMicrosecondsAtCell(LAbsCell) >= 480000)) then
             begin
               LDoSoloSplit16 := True;
               if LSoloVar = 2 then
@@ -4886,7 +4890,7 @@ begin
                 LExpr[2].VelocityPercent := 100;
             end
             else
-              TriggerCleanLead(ScalePitchAt(Min(7, CFlurryUp1[LStepInPhrase - 4])), 96, caAttack);
+              TriggerCleanLead(ScalePitchAt(Min(7, CFlurryUp1[LStepInPhrase - 4])), 94, caAttack);
           end;
           7:
           begin
@@ -4899,8 +4903,8 @@ begin
           end;
           10, 11:
           begin
-            { Descending 16th-note blues cascade back toward root (clean Zone 0 pitch!) }
-            if LCanSplit then
+            { Descending blues turnaround: let step 10 step cleanly, 16th pickup on step 11 }
+            if LCanSplit and (LStepInPhrase = 11) then
             begin
               LDoSoloSplit16 := True;
               LSoloP0 := ScalePitchAt(CFlurryDn0[LStepInPhrase - 10] + IfThen(LSoloVar = 2, 1, 0));
@@ -5053,7 +5057,19 @@ begin
             if FLastBassPitch >= 0 then LBaseAnchorRoot := 60 + (((FLastBassPitch mod 12) + 12) mod 12)
             else if Length(FLastChordPitches) > 0 then LBaseAnchorRoot := 60 + (((FLastChordPitches[0] mod 12) + 12) mod 12)
             else LBaseAnchorRoot := 60;
-            if LBaseAnchorRoot > 67 then Dec(LBaseAnchorRoot, 12);
+            { Continuous octave-closest anchor (eliminates sudden 11-semitone
+              mid-phrase register cliffs when bass crosses G/G#). }
+            if FLastLeadPitch >= 0 then
+            begin
+              while (LBaseAnchorRoot - 12 >= 53) and
+                    (Abs((LBaseAnchorRoot - 12) - FLastLeadPitch) < Abs(LBaseAnchorRoot - FLastLeadPitch)) do
+                Dec(LBaseAnchorRoot, 12);
+              while (LBaseAnchorRoot + 12 <= 72) and
+                    (Abs((LBaseAnchorRoot + 12) - FLastLeadPitch) < Abs(LBaseAnchorRoot - FLastLeadPitch)) do
+                Inc(LBaseAnchorRoot, 12);
+            end
+            else if LBaseAnchorRoot > 67 then
+              Dec(LBaseAnchorRoot, 12);
 
             LPitch := LBaseAnchorRoot + LLearnedMotif.RelSemitone[LStepInPhrase];
             if (LPhraseCell.Role = prLearnedVar) and (LStepInPhrase >= 8) then
@@ -5062,11 +5078,19 @@ begin
               else if LStepInPhrase >= 12 then LPitch := LBaseAnchorRoot;
             end;
             LPitch := SnapPitchToHarmony(LPitch, (LStepInPhrase in [0, 4, 8, 12]));
+            if FLastLeadPitch >= 0 then
+            begin
+              if (LPitch - FLastLeadPitch > 9) and (LPitch - 12 >= 52) then
+                Dec(LPitch, 12)
+              else if (FLastLeadPitch - LPitch > 9) and (LPitch + 12 <= 80) then
+                Inc(LPitch, 12);
+            end;
             LVel := Max(40, Min(120, (LLearnedMotif.Accent[LStepInPhrase] * LBarPlan.DynamicPercent) div 100));
 
             if LLearnedAct = lmsHold then
             begin
               if LIsRockTrack then LVel := Min(104, LVel);
+              if FLastLeadPitch >= 0 then LPitch := FLastLeadPitch;
               LFrame[2].Action := caHold;
               SetLength(LFrame[2].Tones, 1);
               LFrame[2].Tones[0].Pitch := LPitch;
@@ -5085,6 +5109,7 @@ begin
               if LIsRockTrack and (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
                 LExpr[2].VelocityPercent := 100;
             end;
+            FLastLeadPitch := LPitch;
           end;
         end
         else if (LFrame[2].Action <> caRest) then
@@ -5151,6 +5176,8 @@ begin
         end;
       end;
     end;
+    if (Length(LFrame) >= 3) and (LFrame[2].Action <> caRest) and (Length(LFrame[2].Tones) > 0) then
+      FLastLeadPitch := LFrame[2].Tones[0].Pitch;
   end
   else
     LDoSplit16 := LCanSplit and (LArpCount >= 2) and

@@ -380,8 +380,9 @@ var
   LCol: TDecisionCollector;
   LBlk: TAudioSamples;
   LTaps: TBusSampleBlocks;
-  LWritePos: Integer;
+  LWritePos, B: Integer;
   LProf: TAcousticProfile;
+  LProdPlan: TProductionPlan;
 begin
   LProf := DefaultAcousticProfile;
   LProf.Valid := True;
@@ -430,6 +431,22 @@ begin
     Require(LCol.Writer.FrameCount = LOpts.MusicFrames,
       Format('Evo=%d decision writer frame count (%d) = MusicFrames (%d)',
         [AEvolutionSteps, LCol.Writer.FrameCount, LOpts.MusicFrames]));
+
+    { Pass 4 (drum_phrase) <-> Pass 5 (groove_pattern) hard fill-coupling invariant:
+      fill groove patterns must NEVER leak onto non-fill pocket/drive/sparse bars,
+      and fill bars must select mined fill patterns when available! }
+    LProdPlan := LStream.CopyProductionPlan;
+    for B := 0 to High(LProdPlan.Bars) do
+    begin
+      if LProdPlan.Bars[B].DrumPhrase in [dprFillLight, dprFillBig] then
+        Require(LProdPlan.Bars[B].GroovePattern in [pgkFill0, pgkFill1],
+          Format('Evo=%d bar %d fill drum_phrase (%s) must use gp_fill_* (got %s)',
+            [AEvolutionSteps, B, LProdPlan.Bars[B].DrumPhraseToken, LProdPlan.Bars[B].GroovePatternToken]))
+      else
+        Require(not (LProdPlan.Bars[B].GroovePattern in [pgkFill0, pgkFill1]),
+          Format('Evo=%d bar %d non-fill drum_phrase (%s) must NOT use %s',
+            [AEvolutionSteps, B, LProdPlan.Bars[B].DrumPhraseToken, LProdPlan.Bars[B].GroovePatternToken]));
+    end;
 
     AReport := LStream.CopyEvolutionReport;
     ATotalCells := LStream.TotalCells;
