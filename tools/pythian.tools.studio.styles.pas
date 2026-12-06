@@ -43,11 +43,13 @@ function ReadStudioStyleBytes(const ACatalogRoot, ASha256: String;
 function ReadStudioNamedStyle(const ACatalogRoot, AId: String): TJSONObject;
 function ListStudioStyles(const ACatalogRoot: String): TJSONObject;
 function SaveStudioStyle(const ACatalogRoot: String; const AWrite: TJSONObject): TJSONObject;
+function RenameStudioStyle(const ACatalogRoot: String; const ABody: TJSONObject): TJSONObject;
 function DeleteStudioStyle(const ACatalogRoot: String; const ABody: TJSONObject): TJSONObject;
 
 implementation
 
-uses Classes, SysUtils, Math, pythian.text, pythian.hash,
+uses {$IFDEF MSWINDOWS}Windows, {$ENDIF}Classes, SysUtils, DateUtils, Math,
+  pythian.text, pythian.hash,
   pythian.tools.json, pythian.tools.path,
   pythian.tools.studio.jobs, pythian.tools.listen.assets,
   pythian.tools.studio.instrumental.config;
@@ -81,6 +83,35 @@ function StyleRoot(const ACatalogRoot: String): String;
 begin
   Result := IncludeTrailingPathDelimiter(ExpandFileName(ACatalogRoot)) +
     'studio' + PathDelim + 'styles' + PathDelim;
+end;
+
+function StyleNowUtcMs: Int64;
+{$IFDEF MSWINDOWS}
+var
+  LFt: TFileTime;
+  LTicks: QWord;
+begin
+  GetSystemTimeAsFileTime(LFt);
+  LTicks := (QWord(LFt.dwHighDateTime) shl 32) or QWord(LFt.dwLowDateTime);
+  if LTicks > QWord(116444736000000000) then
+    Result := Int64((LTicks - QWord(116444736000000000)) div 10000)
+  else
+    Result := 0;
+end;
+{$ELSE}
+begin
+  Result := Int64(DateTimeToUnix(LocalTimeToUniversal(Now), False)) * 1000;
+end;
+{$ENDIF}
+
+function StyleCreatedAtMs(const ACatalogRoot, AId: String;
+  const ARecord: TJSONObject): Int64;
+begin
+  Result := 0;
+  if ARecord <> nil then
+    Result := ARecord.Get('created_at_ms', Int64(0));
+  if Result <= 0 then
+    Result := StudioFileLastWriteUtcMs(StyleRoot(ACatalogRoot) + AId + '.json');
 end;
 
 function NameIdentity(const AName: TScalarText; const ASha256: String): String;
@@ -543,9 +574,11 @@ function ListStudioStyles(const ACatalogRoot: String): TJSONObject;
 var
   LSearch: TSearchRec;
   LRows, LErrors: TJSONArray;
-  LRecord, LRow, LLearnedObj: TJSONObject;
+  LRecord, LRow, LLearnedObj, LSwap: TJSONObject;
+  LItems: array of TJSONObject;
   LId: String;
-  LCount, LBarCount, LMotifCount: Integer;
+  LCount, LItemCount, LBarCount, LMotifCount, I, J: Integer;
+  LCreatedMs, LMsA, LMsB: Int64;
   LHasLearned: Boolean;
 begin
   Result := TJSONObject.Create(['format', 'pythian.studio.styles.v1']);
@@ -554,53 +587,83 @@ begin
   Result.Add('styles', LRows);
   Result.Add('errors', LErrors);
   LCount := 0;
+  LItemCount := 0;
+  LItems := nil;
   try
-    if FindFirst(NativeFilePath(StyleRoot(ACatalogRoot) + '*.json'), faAnyFile, LSearch) = 0 then
-    begin
-      try
-        repeat
-          Inc(LCount);
-          Need(LCount <= CMaximumStyles, 'Saved style catalog exceeds128 entries');
-          LId := ChangeFileExt(LSearch.Name, '');
-          try
-            Need((LSearch.Attr and faDirectory) = 0, 'Unexpected directory in saved styles');
-            LRecord := ReadStudioNamedStyle(ACatalogRoot, LId);
+    try
+      if FindFirst(NativeFilePath(StyleRoot(ACatalogRoot) + '*.json'), faAnyFile, LSearch) = 0 then
+      begin
+        try
+          repeat
+            Inc(LCount);
+            Need(LCount <= CMaximumStyles, 'Saved style catalog exceeds128 entries');
+            LId := ChangeFileExt(LSearch.Name, '');
             try
-              LHasLearned := False;
-              LBarCount := 0;
-              LMotifCount := 0;
-              if (LRecord.Find('learned_style') <> nil) and
-                (LRecord.Find('learned_style').JSONType = jtObject) then
-              begin
-                LLearnedObj := LRecord.Objects['learned_style'];
-                LHasLearned := LLearnedObj.Get('valid', False);
-                if (LLearnedObj.Find('production_corpus') <> nil) and
-                  (LLearnedObj.Find('production_corpus').JSONType = jtObject) then
-                  LBarCount := LLearnedObj.Objects['production_corpus'].Get('source_bar_count', 0);
-                if (LLearnedObj.Find('motif_bank') <> nil) and
-                  (LLearnedObj.Find('motif_bank').JSONType = jtObject) then
-                  LMotifCount := LLearnedObj.Objects['motif_bank'].Get('motif_count', 0);
-              end;
-              LRow := TJSONObject.Create(['id', LId, 'name', LRecord.Find('name').Clone,
-                'sha256', LRecord.Strings['sha256'], 'bytes', LRecord.Int64s['bytes'],
-                'provider_count', LRecord.Integers['provider_count'],
-                'source_count', LRecord.Integers['source_count'],
-                'source_job_id', LRecord.Strings['source_job_id'],
-                'sample_rate', LRecord.Integers['sample_rate'],
-                'tail_frames', LRecord.Int64s['tail_frames'],
-                'preferred_duration_ms', LRecord.Int64s['preferred_duration_ms'],
-                'has_form', LRecord.Booleans['has_form'],
-                'production_enabled', LRecord.Get('production_enabled', False),
-                'has_learned_style', LHasLearned,
-                'learned_bar_count', LBarCount,
-                'mined_motif_count', LMotifCount]);
-              LRows.Add(LRow);
-            finally LRecord.Free end;
-          except
-            on E: Exception do LErrors.Add(TJSONObject.Create(['id', LId, 'error', E.Message]));
+              Need((LSearch.Attr and faDirectory) = 0, 'Unexpected directory in saved styles');
+              LRecord := ReadStudioNamedStyle(ACatalogRoot, LId);
+              try
+                LHasLearned := False;
+                LBarCount := 0;
+                LMotifCount := 0;
+                if (LRecord.Find('learned_style') <> nil) and
+                  (LRecord.Find('learned_style').JSONType = jtObject) then
+                begin
+                  LLearnedObj := LRecord.Objects['learned_style'];
+                  LHasLearned := LLearnedObj.Get('valid', False);
+                  if (LLearnedObj.Find('production_corpus') <> nil) and
+                    (LLearnedObj.Find('production_corpus').JSONType = jtObject) then
+                    LBarCount := LLearnedObj.Objects['production_corpus'].Get('source_bar_count', 0);
+                  if (LLearnedObj.Find('motif_bank') <> nil) and
+                    (LLearnedObj.Find('motif_bank').JSONType = jtObject) then
+                    LMotifCount := LLearnedObj.Objects['motif_bank'].Get('motif_count', 0);
+                end;
+                LCreatedMs := StyleCreatedAtMs(ACatalogRoot, LId, LRecord);
+                LRow := TJSONObject.Create(['id', LId, 'name', LRecord.Find('name').Clone,
+                  'sha256', LRecord.Strings['sha256'], 'bytes', LRecord.Int64s['bytes'],
+                  'created_at_ms', LCreatedMs,
+                  'provider_count', LRecord.Integers['provider_count'],
+                  'source_count', LRecord.Integers['source_count'],
+                  'source_job_id', LRecord.Strings['source_job_id'],
+                  'sample_rate', LRecord.Integers['sample_rate'],
+                  'tail_frames', LRecord.Int64s['tail_frames'],
+                  'preferred_duration_ms', LRecord.Int64s['preferred_duration_ms'],
+                  'has_form', LRecord.Booleans['has_form'],
+                  'production_enabled', LRecord.Get('production_enabled', False),
+                  'has_learned_style', LHasLearned,
+                  'learned_bar_count', LBarCount,
+                  'mined_motif_count', LMotifCount]);
+                SetLength(LItems, LItemCount + 1);
+                LItems[LItemCount] := LRow;
+                Inc(LItemCount);
+              finally LRecord.Free end;
+            except
+              on E: Exception do LErrors.Add(TJSONObject.Create(['id', LId, 'error', E.Message]));
+            end;
+          until FindNext(LSearch) <> 0;
+        finally FindClose(LSearch) end;
+      end;
+      { Sort newest-created first, deterministic id tie-break }
+      for I := 0 to LItemCount - 2 do
+        for J := I + 1 to LItemCount - 1 do
+        begin
+          LMsA := LItems[I].Get('created_at_ms', Int64(0));
+          LMsB := LItems[J].Get('created_at_ms', Int64(0));
+          if (LMsB > LMsA) or
+            ((LMsB = LMsA) and (CompareStr(LItems[J].Strings['id'], LItems[I].Strings['id']) < 0)) then
+          begin
+            LSwap := LItems[I];
+            LItems[I] := LItems[J];
+            LItems[J] := LSwap;
           end;
-        until FindNext(LSearch) <> 0;
-      finally FindClose(LSearch) end;
+        end;
+      for I := 0 to LItemCount - 1 do
+      begin
+        LRows.Add(LItems[I]);
+        LItems[I] := nil;
+      end;
+    finally
+      for I := 0 to High(LItems) do
+        LItems[I].Free;
     end;
   except
     Result.Free;
@@ -647,6 +710,7 @@ begin
       LResults.Objects['production_graph'].Get('enabled', False);
     LRecord := TJSONObject.Create(['format', CFormat, 'id', LId,
       'name', NativeJSONText(LName), 'sha256', LHash, 'bytes', Length(LBytes),
+      'created_at_ms', StyleNowUtcMs,
       'source_job_id', LJob.Strings['job_id'],
       'provider_count', LCandidate.Integers['provider_count'],
       'source_count', LCandidate.Integers['source_count'],
@@ -672,6 +736,55 @@ begin
   finally
     LRecord.Free;
     LJob.Free;
+  end;
+end;
+
+function RenameStudioStyle(const ACatalogRoot: String; const ABody: TJSONObject): TJSONObject;
+var
+  LOldId, LNewId, LOldPath, LNewPath: String;
+  LNewName: TScalarText;
+  LRecord, LVerified: TJSONObject;
+  LCreatedMs: Int64;
+begin
+  Need((ABody <> nil) and
+    (ABody.Find('style_id') <> nil) and (ABody.Find('style_id').JSONType = jtString) and
+    (ABody.Find('name') <> nil) and (ABody.Find('name').JSONType = jtString),
+    'Choose a saved style and a new style name');
+  LOldId := Trim(ABody.Strings['style_id']);
+  LNewName := Trim(ABody.Strings['name']);
+  ValidateScalarText(LNewName, 128, False);
+  LRecord := ReadStudioNamedStyle(ACatalogRoot, LOldId);
+  try
+    LCreatedMs := StyleCreatedAtMs(ACatalogRoot, LOldId, LRecord);
+    if LCreatedMs <= 0 then LCreatedMs := StyleNowUtcMs;
+    LNewId := NameIdentity(LNewName, LRecord.Strings['sha256']);
+    if LNewId = LOldId then
+    begin
+      Result := TJSONObject.Create(['format', 'pythian.studio.style.rename.v1',
+        'old_id', LOldId, 'id', LOldId, 'name', NativeJSONText(LNewName),
+        'created_at_ms', LCreatedMs, 'renamed', False]);
+      Exit;
+    end;
+    LNewPath := StyleRoot(ACatalogRoot) + LNewId + '.json';
+    Need(not FileExists(NativeFilePath(LNewPath)),
+      'A saved style with that name already exists for this model');
+    LRecord.Strings['id'] := LNewId;
+    LRecord.Strings['name'] := NativeJSONText(LNewName);
+    if LRecord.Find('created_at_ms') = nil then
+      LRecord.Add('created_at_ms', LCreatedMs);
+    if LRecord.Find('updated_at_ms') <> nil then
+      LRecord.Delete('updated_at_ms');
+    LRecord.Add('updated_at_ms', StyleNowUtcMs);
+    WriteStudioJSONNew(LNewPath, LRecord);
+    LVerified := ReadStudioNamedStyle(ACatalogRoot, LNewId);
+    LVerified.Free;
+    LOldPath := NativeFilePath(StyleRoot(ACatalogRoot) + LOldId + '.json');
+    Need(DeleteFile(LOldPath), 'Saved renamed style, but could not remove previous style entry');
+    Result := TJSONObject.Create(['format', 'pythian.studio.style.rename.v1',
+      'old_id', LOldId, 'id', LNewId, 'name', NativeJSONText(LNewName),
+      'created_at_ms', LCreatedMs, 'renamed', True]);
+  finally
+    LRecord.Free;
   end;
 end;
 

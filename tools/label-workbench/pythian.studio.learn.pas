@@ -95,6 +95,8 @@ type
     FActiveToolTab: String;      // 'stems' | 'xray' | 'organize' | 'remix'
     FModalAlbumId: String;
     FModalSeedJobId: String;
+    FRenameStyleId: String;
+    FRenameStyleOldName: String;
     FPickMode: String;           // 'track' | 'album'
     FPickTargetId: String;
     FPickSearch: String;
@@ -302,6 +304,9 @@ type
     procedure ConfirmDeleteTrack(const AJobId: String);
     procedure ConfirmDeleteOpenAlbum;
     procedure DeleteStyleApi(const AStyleId: String); async;
+    procedure OpenStyleRenameModal(const AStyleId, AStyleName: String; const ACreatedMs: Double);
+    procedure CloseStyleRenameModal;
+    procedure RenameStyleApi(const AStyleId, ANewName: String); async;
     function BulkEntryKey(const AEnt: TQueueEntry): String;
     function FindInBulkBasket(const AKey: String): Integer;
     procedure ToggleItemInBulkBasket(const AEnt: TQueueEntry);
@@ -1110,6 +1115,24 @@ begin
   Result := LocalDateIsoKey(AMs) + ' · ' + FormatTime12h(LDt);
 end;
 
+function FormatStyleDateTime(const AMs: Double; const ANowMs: Double): String;
+const
+  CMonths: array[0..11] of String = (
+    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec');
+var
+  LDt, LNowDt: TJSDate;
+begin
+  if AMs <= 0 then Exit('');
+  LDt := TJSDate.new(Round(AMs));
+  LNowDt := TJSDate.new(Round(ANowMs));
+  if LocalDateIsoKey(AMs) = LocalDateIsoKey(ANowMs) then
+    Exit('Today ' + FormatTime12h(LDt));
+  Result := CMonths[Max(0, Min(11, LDt.Month))] + ' ' + IntToStr(LDt.Date);
+  if LDt.FullYear <> LNowDt.FullYear then
+    Result := Result + ', ' + IntToStr(LDt.FullYear);
+  Result := Result + ' · ' + FormatTime12h(LDt);
+end;
+
 function IsTrackNew30m(const AJob: TJSObject; const ANowMs: Double): Boolean;
 var
   LMs: Double;
@@ -1419,6 +1442,8 @@ begin
   FActiveToolTab := 'stems';
   FModalAlbumId := '';
   FModalSeedJobId := '';
+  FRenameStyleId := '';
+  FRenameStyleOldName := '';
   FPickMode := '';
   FPickTargetId := '';
   FPickSearch := '';
@@ -5435,7 +5460,10 @@ begin
     LId := JStr(LItem, 'id');
     LName := JStr(LItem, 'name', 'Saved style');
     LBars := Trunc(JNum(LItem, 'learned_bar_count', 0));
-    LMeta := IntToStr(Trunc(JNum(LItem, 'provider_count', 9))) + ' WFC providers';
+    LMeta := '';
+    if JNum(LItem, 'created_at_ms', 0) > 0 then
+      LMeta := FormatStyleDateTime(JNum(LItem, 'created_at_ms', 0), TJSDate.now) + ' · ';
+    LMeta := LMeta + IntToStr(Trunc(JNum(LItem, 'provider_count', 9))) + ' WFC providers';
     if LBars > 0 then
       LMeta := LMeta + ' · ' + IntToStr(LBars) + ' learned bars'
     else if JBool(LItem, 'has_learned_style', False) then
@@ -8323,28 +8351,40 @@ end;
 
 procedure TStudioLearnWorkbench.DrawStylesList;
 var
-  LHost, LRow, LInfo: TJSElement;
+  LHost, LRow, LInfo, LActions: TJSElement;
   LBtn: TJSHTMLButtonElement;
   LSelA, LSelB, LBulkBase: TJSHTMLSelectElement;
   LOpt: TJSHTMLOptionElement;
   LItem: TJSObject;
   I: Integer;
-  LId, LName, LPrevBulkBase: String;
+  LId, LName, LPrevBulkBase, LPrevSelA, LPrevSelB, LOptLabel, LDateShort, LDateFull: String;
+  LCreatedMs, LNowMs: Double;
 begin
   LHost := El('styles-list');
   if LHost = nil then Exit;
   LHost.innerHTML := '';
+  LNowMs := TJSDate.now;
   LSelA := SelectEl('blend-style-a');
   LSelB := SelectEl('blend-style-b');
   LBulkBase := SelectEl('bulk-base-style');
   LPrevBulkBase := '';
+  LPrevSelA := '';
+  LPrevSelB := '';
   if LBulkBase <> nil then
   begin
     LPrevBulkBase := LBulkBase.value;
     LBulkBase.innerHTML := '<option value="">None · Learn fresh from selected audio only</option>';
   end;
-  if LSelA <> nil then LSelA.innerHTML := '';
-  if LSelB <> nil then LSelB.innerHTML := '';
+  if LSelA <> nil then
+  begin
+    LPrevSelA := LSelA.value;
+    LSelA.innerHTML := '';
+  end;
+  if LSelB <> nil then
+  begin
+    LPrevSelB := LSelB.value;
+    LSelB.innerHTML := '';
+  end;
 
   El('styles-count').textContent := IntToStr(FStyles.length) + ' styles';
   if El('subtab-styles-badge') <> nil then
@@ -8362,23 +8402,30 @@ begin
     LItem := TJSObject(FStyles[I]);
     LId := JStr(LItem, 'id');
     LName := JStr(LItem, 'name', 'Saved style');
+    LCreatedMs := JNum(LItem, 'created_at_ms', 0);
+    LDateShort := FormatStyleDateTime(LCreatedMs, LNowMs);
+    LDateFull := FormatTrackDateFull(LCreatedMs);
+    if LDateShort <> '' then
+      LOptLabel := LName + ' · ' + LDateShort
+    else
+      LOptLabel := LName;
 
     if LBulkBase <> nil then
     begin
       LOpt := TJSHTMLOptionElement(document.createElement('option'));
-      LOpt.value := LId; LOpt.textContent := LName;
+      LOpt.value := LId; LOpt.textContent := LOptLabel;
       LBulkBase.appendChild(LOpt);
     end;
     if LSelA <> nil then
     begin
       LOpt := TJSHTMLOptionElement(document.createElement('option'));
-      LOpt.value := LId; LOpt.textContent := LName;
+      LOpt.value := LId; LOpt.textContent := LOptLabel;
       LSelA.appendChild(LOpt);
     end;
     if LSelB <> nil then
     begin
       LOpt := TJSHTMLOptionElement(document.createElement('option'));
-      LOpt.value := LId; LOpt.textContent := LName;
+      LOpt.value := LId; LOpt.textContent := LOptLabel;
       LSelB.appendChild(LOpt);
     end;
 
@@ -8387,7 +8434,10 @@ begin
     LInfo := document.createElement('div');
     LInfo.innerHTML :=
       '<div class="list-row-title">' + EscapeHtml(LName) + '</div>' +
-      '<div class="list-row-meta">' + IntToStr(Trunc(JNum(LItem, 'provider_count', 9))) +
+      '<div class="list-row-meta">' +
+      IfThen(LDateShort <> '',
+        '<span title="Created ' + EscapeHtml(LDateFull) + '">Created ' + EscapeHtml(LDateShort) + '</span> · ', '') +
+      IntToStr(Trunc(JNum(LItem, 'provider_count', 9))) +
       ' WFC providers · ' + IntToStr(Trunc(JNum(LItem, 'source_count', 1))) + ' source(s) · ' +
       FormatFloat('0.0', JNum(LItem, 'bytes', 0) / 1024.0) + ' KiB' +
       IfThen(JBool(LItem, 'has_form', False) and (JNum(LItem, 'preferred_duration_ms', 0) >= 2000),
@@ -8395,6 +8445,9 @@ begin
         FormatClock(JNum(LItem, 'preferred_duration_ms', 0) / 1000.0) + '</span>', '') +
       '</div>';
     LRow.appendChild(LInfo);
+
+    LActions := document.createElement('div');
+    LActions.className := 'row-actions';
 
     LBtn := TJSHTMLButtonElement(document.createElement('button'));
     LBtn.setAttribute('type', 'button');
@@ -8405,7 +8458,30 @@ begin
     begin
       StartStyleGenerate(TJSElement(AE.currentTarget).getAttribute('data-style-id'), nil);
     end);
-    LRow.appendChild(LBtn);
+    LActions.appendChild(LBtn);
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'mini-btn';
+    LBtn.title := 'Rename saved style';
+    LBtn.setAttribute('aria-label', 'Rename style ' + LName);
+    LBtn.setAttribute('data-style-id', LId);
+    LBtn.setAttribute('data-style-name', LName);
+    LBtn.setAttribute('data-style-created-ms', FloatToStr(LCreatedMs));
+    LBtn.innerHTML := SvgIcon('edit');
+    Listen(LBtn, 'click', procedure(AE: TJSEvent)
+    var
+      LTargetEl: TJSElement;
+      LTargetMs: Double;
+    begin
+      LTargetEl := TJSElement(AE.currentTarget);
+      LTargetMs := StrToFloatDef(LTargetEl.getAttribute('data-style-created-ms'), 0);
+      OpenStyleRenameModal(
+        LTargetEl.getAttribute('data-style-id'),
+        LTargetEl.getAttribute('data-style-name'),
+        LTargetMs);
+    end);
+    LActions.appendChild(LBtn);
 
     LBtn := TJSHTMLButtonElement(document.createElement('button'));
     LBtn.setAttribute('type', 'button');
@@ -8430,11 +8506,22 @@ begin
           DeleteStyleApi(LTargetId);
         end);
     end);
-    LRow.appendChild(LBtn);
+    LActions.appendChild(LBtn);
+
+    LRow.appendChild(LActions);
     LHost.appendChild(LRow);
   end;
-  if (LSelB <> nil) and (FStyles.length > 1) then
-    LSelB.selectedIndex := 1;
+  if (LSelA <> nil) and (LPrevSelA <> '') then
+    LSelA.value := LPrevSelA;
+  if (LSelB <> nil) then
+  begin
+    if LPrevSelB <> '' then
+      LSelB.value := LPrevSelB;
+    if (LSelB.selectedIndex < 0) and (FStyles.length > 1) then
+      LSelB.selectedIndex := 1
+    else if (LPrevSelB = '') and (FStyles.length > 1) then
+      LSelB.selectedIndex := 1;
+  end;
   if (LBulkBase <> nil) and (LPrevBulkBase <> '') then
     LBulkBase.value := LPrevBulkBase;
   if (El('learn-style-popover') <> nil) and (not El('learn-style-popover').hasAttribute('hidden')) then
@@ -10569,6 +10656,99 @@ begin
   end;
 end;
 
+procedure TStudioLearnWorkbench.OpenStyleRenameModal(const AStyleId, AStyleName: String;
+  const ACreatedMs: Double);
+var
+  LModal: TJSElement;
+  LInp: TJSHTMLInputElement;
+  LDateFull: String;
+begin
+  if AStyleId = '' then Exit;
+  FRenameStyleId := AStyleId;
+  FRenameStyleOldName := AStyleName;
+  LModal := El('style-rename-modal');
+  if LModal = nil then Exit;
+  LDateFull := FormatTrackDateFull(ACreatedMs);
+  if El('style-rename-modal-sub') <> nil then
+  begin
+    if LDateFull <> '' then
+      El('style-rename-modal-sub').textContent := 'Created ' + LDateFull
+    else
+      El('style-rename-modal-sub').textContent := 'Update the display name for this reusable style';
+  end;
+  LInp := InputEl('style-rename-input');
+  if LInp <> nil then
+    LInp.value := AStyleName;
+  LModal.removeAttribute('hidden');
+  if LInp <> nil then
+  begin
+    LInp.focus;
+    LInp.select;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.CloseStyleRenameModal;
+begin
+  FRenameStyleId := '';
+  FRenameStyleOldName := '';
+  if El('style-rename-modal') <> nil then
+    El('style-rename-modal').setAttribute('hidden', 'hidden');
+end;
+
+procedure TStudioLearnWorkbench.RenameStyleApi(const AStyleId, ANewName: String);
+var
+  LBody, LData: TJSObject;
+  LResp: TJSResponse;
+  LTrimmed, LErr, LNewId: String;
+  LSel: TJSHTMLSelectElement;
+begin
+  if (not FOnline) or (AStyleId = '') then Exit;
+  LTrimmed := Trim(ANewName);
+  if LTrimmed = '' then
+  begin
+    ShowToast('Enter a style name first.', True);
+    Exit;
+  end;
+  if LTrimmed = Trim(FRenameStyleOldName) then
+  begin
+    CloseStyleRenameModal;
+    Exit;
+  end;
+  LBody := TJSObject.new;
+  LBody['style_id'] := AStyleId;
+  LBody['name'] := LTrimmed;
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/style-rename', 'POST', TJSJSON.stringify(LBody)));
+    if not LResp.ok then
+    begin
+      LErr := Trim(String(await(JSValue, LResp.text)));
+      ShowToast('Rename style failed: ' + IfThen(LErr <> '', LErr, 'HTTP ' + IntToStr(LResp.status)), True);
+      Exit;
+    end;
+    LData := TJSObject(await(JSValue, LResp.json));
+    LNewId := JStr(LData, 'id', AStyleId);
+    if FLearnPopBaseStyleId = AStyleId then
+    begin
+      FLearnPopBaseStyleId := LNewId;
+      FLearnPopBaseStyleName := LTrimmed;
+    end;
+    LSel := SelectEl('bulk-base-style');
+    if (LSel <> nil) and (LSel.value = AStyleId) then
+      LSel.value := '';
+    LSel := SelectEl('blend-style-a');
+    if (LSel <> nil) and (LSel.value = AStyleId) then
+      LSel.value := '';
+    LSel := SelectEl('blend-style-b');
+    if (LSel <> nil) and (LSel.value = AStyleId) then
+      LSel.value := '';
+    CloseStyleRenameModal;
+    ShowToast('Renamed style to "' + LTrimmed + '".');
+    LoadStylesMetaAsync;
+  except
+    on E: Exception do ShowToast('Rename style error: ' + E.Message, True);
+  end;
+end;
+
 procedure TStudioLearnWorkbench.DeleteStyleApi(const AStyleId: String);
 var
   LBody: TJSObject;
@@ -11709,6 +11889,28 @@ begin
     if AE.target = El('album-modal') then CloseAlbumModal;
   end);
 
+  // Saved Style Rename Modal
+  Listen(El('btn-style-rename-cancel'), 'click', procedure(AE: TJSEvent) begin CloseStyleRenameModal; end);
+  Listen(El('btn-style-rename-close'), 'click', procedure(AE: TJSEvent) begin CloseStyleRenameModal; end);
+  Listen(El('btn-style-rename-save'), 'click', procedure(AE: TJSEvent)
+  begin
+    if (FRenameStyleId <> '') and (InputEl('style-rename-input') <> nil) then
+      RenameStyleApi(FRenameStyleId, InputEl('style-rename-input').value);
+  end);
+  Listen(El('style-rename-input'), 'keydown', procedure(AE: TJSEvent)
+  begin
+    if TJSKeyboardEvent(AE).key = 'Enter' then
+    begin
+      AE.preventDefault;
+      if (FRenameStyleId <> '') and (InputEl('style-rename-input') <> nil) then
+        RenameStyleApi(FRenameStyleId, InputEl('style-rename-input').value);
+    end;
+  end);
+  Listen(El('style-rename-modal'), 'click', procedure(AE: TJSEvent)
+  begin
+    if AE.target = El('style-rename-modal') then CloseStyleRenameModal;
+  end);
+
   Listen(El('btn-album-pick-close'), 'click', procedure(AE: TJSEvent) begin CloseAlbumPickModal; end);
   Listen(El('btn-album-pick-done'), 'click', procedure(AE: TJSEvent) begin CloseAlbumPickModal; end);
   Listen(El('album-pick-modal'), 'click', procedure(AE: TJSEvent)
@@ -12079,6 +12281,8 @@ begin
         CloseUploadModal
       else if (El('album-modal') <> nil) and (not El('album-modal').hasAttribute('hidden')) then
         CloseAlbumModal
+      else if (El('style-rename-modal') <> nil) and (not El('style-rename-modal').hasAttribute('hidden')) then
+        CloseStyleRenameModal
       else if (El('album-pick-modal') <> nil) and (not El('album-pick-modal').hasAttribute('hidden')) then
         CloseAlbumPickModal
       else if (El('slicer-ctx-popover') <> nil) and (not El('slicer-ctx-popover').hasAttribute('hidden')) then

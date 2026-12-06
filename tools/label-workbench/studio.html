@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=29">
+  <link rel="stylesheet" href="studio.css?v=30">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -2023,6 +2023,33 @@ SOFTWARE.
     </div>
   </div>
 
+  <!-- Modal: Rename Saved Style -->
+  <div id="style-rename-modal" class="studio-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="style-rename-modal-title" hidden>
+    <div class="studio-modal card">
+      <div class="modal-head">
+        <div>
+          <h2 id="style-rename-modal-title">Rename Saved Style</h2>
+          <p id="style-rename-modal-sub" class="muted">Update the display name for this reusable style</p>
+        </div>
+        <button id="btn-style-rename-close" type="button" class="mini-btn" aria-label="Close rename modal">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>Style Name</span>
+          <input id="style-rename-input" type="text" maxlength="128" placeholder="e.g. Stoner Rock v10 (5h Mix)">
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button id="btn-style-rename-cancel" type="button" class="btn">Cancel</button>
+        <button id="btn-style-rename-save" type="button" class="btn btn-primary">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg> Save Name
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal: Add Track to Albums / Add Tracks to Custom Album -->
   <div id="album-pick-modal" class="studio-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="album-pick-title" hidden>
     <div class="studio-modal card">
@@ -2251,7 +2278,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=29"></script>
+  <script src="studio.js?v=30"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

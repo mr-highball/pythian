@@ -1650,6 +1650,11 @@ begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := SaveStudioStyle(ACatalogRoot, LBody);
     end
+    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/style-rename') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := RenameStudioStyle(ACatalogRoot, LBody);
+    end
     else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/style-delete') then
     begin
       LBody := ParseBodyObject(ARequest.Body);
