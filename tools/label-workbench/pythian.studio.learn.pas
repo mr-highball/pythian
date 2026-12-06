@@ -5044,8 +5044,33 @@ begin
   end
   else if LPal = 'chamber_strings' then
   begin
-    ABass := 'cello-bass'; AChords := 'bowed-strings'; ALead := 'bowed-strings';
-    ALevels := TJSArray.new(80, 82, 82, 0, 0, 0);
+    ABass := 'cello-bass'; AChords := 'bowed-strings'; ALead := 'solo-violin';
+    ALevels := TJSArray.new(80, 82, 84, 0, 0, 0);
+  end
+  else if LPal = 'orchestral_winds' then
+  begin
+    ABass := 'bassoon'; AChords := 'french-horn'; ALead := 'concert-flute';
+    ALevels := TJSArray.new(80, 80, 84, 62, 54, 46);
+  end
+  else if LPal = 'baroque_harpsichord' then
+  begin
+    ABass := 'cello-bass'; AChords := 'harpsichord'; ALead := 'oboe';
+    ALevels := TJSArray.new(80, 78, 84, 0, 0, 0);
+  end
+  else if LPal = 'jazz_quartet' then
+  begin
+    ABass := 'upright-bass'; AChords := 'jazz-guitar'; ALead := 'tenor-sax';
+    ALevels := TJSArray.new(84, 78, 84, 72, 68, 62);
+  end
+  else if LPal = 'jazz_organ_trio' then
+  begin
+    ABass := 'upright-bass'; AChords := 'hammond-organ'; ALead := 'muted-trumpet';
+    ALevels := TJSArray.new(82, 80, 82, 72, 68, 58);
+  end
+  else if LPal = 'funk_clav' then
+  begin
+    ABass := 'slap-bass'; AChords := 'clavinet'; ALead := 'alto-sax';
+    ALevels := TJSArray.new(88, 82, 82, 84, 80, 56);
   end
   else if LPal = 'stoner' then
   begin
@@ -5054,8 +5079,73 @@ begin
   end
   else if LPal = 'clean_guitar' then
   begin
-    ABass := 'picked-rock-bass'; AChords := 'clean-guitar'; ALead := 'plucked-string';
-    ALevels := TJSArray.new(84, 84, 72, 82, 76, 52);
+    ABass := 'fingered-ebass'; AChords := 'clean-guitar'; ALead := 'plucked-string';
+    ALevels := TJSArray.new(84, 84, 74, 82, 76, 52);
+  end
+  else if LPal = 'folk_bluegrass' then
+  begin
+    ABass := 'upright-bass'; AChords := 'acoustic-guitar'; ALead := 'folk-fiddle';
+    ALevels := TJSArray.new(84, 82, 84, 66, 62, 48);
+  end
+  else if LPal = 'classical_nylon' then
+  begin
+    ABass := 'upright-bass'; AChords := 'nylon-guitar'; ALead := 'concert-harp';
+    ALevels := TJSArray.new(80, 84, 82, 44, 40, 34);
+  end
+  else if LPal = 'japan_gagaku' then
+  begin
+    ABass := 'taiko-pitched'; AChords := 'sho'; ALead := 'hichiriki';
+    ALevels := TJSArray.new(80, 84, 80, 74, 64, 48);
+  end
+  else if LPal = 'japan_koto_flute' then
+  begin
+    ABass := 'biwa'; AChords := 'koto'; ALead := 'shakuhachi';
+    ALevels := TJSArray.new(80, 84, 84, 66, 60, 48);
+  end
+  else if LPal = 'native_americas' then
+  begin
+    ABass := 'powwow-drum'; AChords := 'appalachian-dulcimer'; ALead := 'cedar-flute';
+    ALevels := TJSArray.new(82, 78, 86, 76, 64, 52);
+  end
+  else if LPal = 'andean_folk' then
+  begin
+    ABass := 'guitarron'; AChords := 'charango'; ALead := 'quena';
+    ALevels := TJSArray.new(84, 80, 84, 72, 66, 52);
+  end
+  else if LPal = 'americas_quirky' then
+  begin
+    ABass := 'jaw-harp'; AChords := 'banjo'; ALead := 'kazoo';
+    ALevels := TJSArray.new(84, 82, 82, 74, 68, 52);
+  end
+  else if LPal = 'didgeridoo_drone' then
+  begin
+    ABass := 'didgeridoo'; AChords := 'handpan'; ALead := 'bansuri';
+    ALevels := TJSArray.new(86, 82, 80, 74, 66, 52);
+  end
+  else if LPal = 'south_asian' then
+  begin
+    ABass := 'tabla-pitched'; AChords := 'sitar'; ALead := 'bansuri';
+    ALevels := TJSArray.new(82, 84, 82, 74, 70, 50);
+  end
+  else if LPal = 'middle_east' then
+  begin
+    ABass := 'oud'; AChords := 'oud'; ALead := 'duduk';
+    ALevels := TJSArray.new(78, 82, 86, 72, 66, 50);
+  end
+  else if LPal = 'west_african' then
+  begin
+    ABass := 'balafon'; AChords := 'kora'; ALead := 'kalimba';
+    ALevels := TJSArray.new(82, 84, 82, 78, 74, 58);
+  end
+  else if LPal = 'gamelan_ensemble' then
+  begin
+    ABass := 'gamelan-metallophone'; AChords := 'handpan'; ALead := 'shinobue';
+    ALevels := TJSArray.new(80, 82, 84, 72, 66, 54);
+  end
+  else if LPal = 'choir_ethereal' then
+  begin
+    ABass := 'overtone-chant'; AChords := 'choir-aah'; ALead := 'choir-ooh';
+    ALevels := TJSArray.new(78, 86, 82, 34, 24, 24);
   end
   else if LPal = 'chillwave' then
   begin
@@ -5069,8 +5159,8 @@ begin
   end
   else if LPal = 'ambient' then
   begin
-    ABass := 'sub-bass'; AChords := 'moving-pad'; ALead := 'electric-piano';
-    ALevels := TJSArray.new(76, 88, 48, 34, 26, 18);
+    ABass := 'sub-bass'; AChords := 'glass-pad'; ALead := 'electric-piano';
+    ALevels := TJSArray.new(76, 88, 54, 34, 26, 18);
   end
   else
   begin
@@ -5092,7 +5182,7 @@ var
   LProjWrite, LSavedProj, LJobWrite, LInst, LRespObj, LEvoMg: TJSObject;
   LLevels: TJSArray;
   LResp: TJSResponse;
-  LProjId, LJobId, LP0, LP1, LP2, LTrimBase: String;
+  LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LPercKit: String;
   LDurSec, LSeed, LBaseWeight, LEvoSteps: Integer;
 begin
   if not FOnline then
@@ -5163,10 +5253,16 @@ begin
     LEvoSteps := 0;
     if InputEl('bulk-evolution') <> nil then
       LEvoSteps := Max(0, Min(10, StrToIntDef(InputEl('bulk-evolution').value, 0)));
-    if LEvoSteps > 0 then
+    LPercKit := 'auto';
+    if SelectEl('learn-drum-kit') <> nil then
+      LPercKit := LowerCase(Trim(SelectEl('learn-drum-kit').value));
+    if (LEvoSteps > 0) or ((LPercKit <> '') and (LPercKit <> 'auto')) then
     begin
       LEvoMg := TJSObject.new;
-      LEvoMg['evolution_steps'] := LEvoSteps;
+      if LEvoSteps > 0 then
+        LEvoMg['evolution_steps'] := LEvoSteps;
+      if (LPercKit <> '') and (LPercKit <> 'auto') then
+        LEvoMg['percussion_kit'] := LPercKit;
       LInst['multi_graph'] := LEvoMg;
     end;
     LJobWrite['instrumental'] := LInst;
@@ -5769,7 +5865,7 @@ end;
 
 procedure TStudioLearnWorkbench.StartReperform;
 var
-  LP0, LP1, LP2, LJobId: String;
+  LP0, LP1, LP2, LJobId, LPercKit: String;
   LWrite, LRespObj: TJSObject;
   LResp: TJSResponse;
 begin
@@ -5781,6 +5877,9 @@ begin
   LP0 := SelectEl('reperf-bass').value;
   LP1 := SelectEl('reperf-harmony').value;
   LP2 := SelectEl('reperf-lead').value;
+  LPercKit := 'auto';
+  if SelectEl('reperf-drum-kit') <> nil then
+    LPercKit := LowerCase(Trim(SelectEl('reperf-drum-kit').value));
 
   ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
@@ -5797,6 +5896,8 @@ begin
   LWrite['parent_job_id'] := JStr(FActiveXRay, 'job_id');
   LWrite['parent_plan_sha256'] := JStr(FActiveXRay, 'plan_sha256');
   LWrite['instruments'] := TJSArray.new(LP0, LP1, LP2);
+  if (LPercKit <> '') and (LPercKit <> 'auto') then
+    LWrite['percussion_kit'] := LPercKit;
 
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LWrite)));
@@ -7081,6 +7182,7 @@ begin
       if SelectEl('reperf-bass') <> nil then SelectEl('reperf-bass').value := String(LInsts[0]);
       if SelectEl('reperf-harmony') <> nil then SelectEl('reperf-harmony').value := String(LInsts[1]);
       if SelectEl('reperf-lead') <> nil then SelectEl('reperf-lead').value := String(LInsts[2]);
+      window.dispatchEvent(TJSEvent.new('pythian-picker-sync'));
     end;
   end;
 

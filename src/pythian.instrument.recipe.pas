@@ -29,14 +29,36 @@ interface
 
 uses pythian.audio, pythian.text, pythian.source, pythian.source.oscillator,
   pythian.source.wavetable, pythian.source.sample, pythian.source.karplus,
-  pythian.source.unison, pythian.additive,
+  pythian.source.unison, pythian.source.wind, pythian.source.modal,
+  pythian.additive,
   pythian.automation, pythian.synth, pythian.instrument;
 
 const InstrumentRecipeVersion = 1;
 
 type
   TInstrumentSourceKind = (iskOscillator, iskAdditive, iskWavetable,
-    iskFm, iskPm, iskSample, iskKarplus, iskUnison);
+    iskFm, iskPm, iskSample, iskKarplus, iskUnison, iskWind, iskModal);
+  TInstrumentCategory = (
+    icElectronicSynth,
+    icBass,
+    icKeysOrgan,
+    icGuitarPlucked,
+    icBowedStrings,
+    icWoodwindFlute,
+    icBrass,
+    icMalletTunedPerc,
+    icWorldIndigenous,
+    icVocalChoir
+  );
+  TInstrumentMixClass = (
+    imcElectronicSynth,
+    imcAcousticNatural,
+    imcElectricClean,
+    imcElectricDriven,
+    imcAmbientPad
+  );
+  TInstrumentRole = (irBass, irHarmony, irLead, irPercussive);
+  TInstrumentRoles = set of TInstrumentRole;
   TInstrumentCurveKind = (ickPoints, ickLfo);
   TInstrumentControlTarget = (ictFrequencyHz, ictPitchCents,
     ictGainMultiplier, ictPan, ictCutoffHz);
@@ -82,6 +104,8 @@ type
     SampleMaximumStep: Double;
     Karplus: TKarplusSettings;
     Unison: TUnisonSettings;
+    Wind: TWindSettings;
+    Modal: TModalSettings;
   end;
   TInstrumentGateRecipe = record
     Enabled: Boolean;
@@ -104,6 +128,9 @@ type
     Id: TScalarText;
     Caption: TScalarText;
     Origin: TScalarText;
+    Category: TInstrumentCategory;
+    MixClass: TInstrumentMixClass;
+    Roles: TInstrumentRoles;
     Zones: TInstrumentZoneRecipes;
   end;
   TInstrumentRecipes = array of TInstrumentRecipe;
@@ -140,6 +167,13 @@ function CopyInstrumentRecipe(const ARecipe: TInstrumentRecipe): TInstrumentReci
 { Owns the returned primary curve; caller frees it after its consumer clones it. }
 function CreateInstrumentCurve(const ARecipe: TInstrumentCurveRecipe;
   const ASampleRate: Integer): TAutomationCurve;
+function InstrumentCategoryKey(const ACategory: TInstrumentCategory): String;
+function InstrumentCategoryLabel(const ACategory: TInstrumentCategory): String;
+function TryParseInstrumentCategory(const AKey: String;
+  out ACategory: TInstrumentCategory): Boolean;
+function InstrumentMixClassKey(const AMixClass: TInstrumentMixClass): String;
+function TryParseInstrumentMixClass(const AKey: String;
+  out AMixClass: TInstrumentMixClass): Boolean;
 
 implementation
 
@@ -167,6 +201,8 @@ begin
   Result.Source.SampleMaximumStep := 8;
   Result.Source.Karplus := DefaultKarplusSettings;
   Result.Source.Unison := DefaultUnisonSettings;
+  Result.Source.Wind := DefaultWindSettings;
+  Result.Source.Modal := DefaultModalSettings;
   Result.Source.TableMotion := DefaultInstrumentCurve;
   Result.Gate.Held := DefaultInstrumentCurve;
   Result.Gate.Release := DefaultInstrumentCurve;
@@ -293,6 +329,8 @@ begin
       end;
     iskKarplus: Result := TKarplusSourceFactory.Create(AZone.Source.Karplus);
     iskUnison: Result := TUnisonSourceFactory.Create(AZone.Source.Unison);
+    iskWind: Result := TWindSourceFactory.Create(AZone.Source.Wind);
+    iskModal: Result := TModalSourceFactory.Create(AZone.Source.Modal);
   else raise EAudio.Create('Unsupported instrument source kind');
   end;
 end;
@@ -389,6 +427,89 @@ end;
 function TRecipeInstrument.CopyRecipe: TInstrumentRecipe;
 begin
   Result := CopyInstrumentRecipe(FRecipe);
+end;
+
+function InstrumentCategoryKey(const ACategory: TInstrumentCategory): String;
+begin
+  case ACategory of
+    icElectronicSynth: Result := 'electronic_synth';
+    icBass:            Result := 'bass';
+    icKeysOrgan:       Result := 'keys_organ';
+    icGuitarPlucked:   Result := 'guitar_plucked';
+    icBowedStrings:    Result := 'bowed_strings';
+    icWoodwindFlute:   Result := 'woodwind_flute';
+    icBrass:           Result := 'brass';
+    icMalletTunedPerc: Result := 'mallet_tuned';
+    icWorldIndigenous: Result := 'world_indigenous';
+    icVocalChoir:      Result := 'vocal_choir';
+  else
+    Result := 'electronic_synth';
+  end;
+end;
+
+function InstrumentCategoryLabel(const ACategory: TInstrumentCategory): String;
+begin
+  case ACategory of
+    icElectronicSynth: Result := 'Electronic & Synth';
+    icBass:            Result := 'Bass';
+    icKeysOrgan:       Result := 'Keys & Organs';
+    icGuitarPlucked:   Result := 'Guitars & Plucked';
+    icBowedStrings:    Result := 'Bowed Strings';
+    icWoodwindFlute:   Result := 'Woodwinds & Flutes';
+    icBrass:           Result := 'Brass';
+    icMalletTunedPerc: Result := 'Mallets & Tuned Drums';
+    icWorldIndigenous: Result := 'World & Indigenous';
+    icVocalChoir:      Result := 'Vocal & Choir';
+  else
+    Result := 'Electronic & Synth';
+  end;
+end;
+
+function TryParseInstrumentCategory(const AKey: String;
+  out ACategory: TInstrumentCategory): Boolean;
+var
+  LKey: String;
+  C: TInstrumentCategory;
+begin
+  LKey := LowerCase(Trim(AKey));
+  for C := Low(TInstrumentCategory) to High(TInstrumentCategory) do
+    if InstrumentCategoryKey(C) = LKey then
+    begin
+      ACategory := C;
+      Exit(True);
+    end;
+  ACategory := icElectronicSynth;
+  Result := False;
+end;
+
+function InstrumentMixClassKey(const AMixClass: TInstrumentMixClass): String;
+begin
+  case AMixClass of
+    imcElectronicSynth: Result := 'electronic_synth';
+    imcAcousticNatural: Result := 'acoustic_natural';
+    imcElectricClean:   Result := 'electric_clean';
+    imcElectricDriven:  Result := 'electric_driven';
+    imcAmbientPad:      Result := 'ambient_pad';
+  else
+    Result := 'electronic_synth';
+  end;
+end;
+
+function TryParseInstrumentMixClass(const AKey: String;
+  out AMixClass: TInstrumentMixClass): Boolean;
+var
+  LKey: String;
+  M: TInstrumentMixClass;
+begin
+  LKey := LowerCase(Trim(AKey));
+  for M := Low(TInstrumentMixClass) to High(TInstrumentMixClass) do
+    if InstrumentMixClassKey(M) = LKey then
+    begin
+      AMixClass := M;
+      Exit(True);
+    end;
+  AMixClass := imcElectronicSynth;
+  Result := False;
 end;
 
 end.

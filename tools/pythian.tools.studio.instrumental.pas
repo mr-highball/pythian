@@ -485,6 +485,7 @@ var
   LProdPins: TProductionBarPins;
   LPhrasePins: TPhrasePins;
   LEnableProd, LLeftProd, LRightProd, LApplyTimbre, LHasMultiGraph, LHasMgPins, LHasAcousticOverrides: Boolean;
+  LPercKit: String;
   LLeftW, LRightW: Double;
   I: Integer;
 begin
@@ -679,13 +680,18 @@ begin
       LRoles[I].OutputBus := I;
     end;
     LDrums := CopyPercussionDefinitions(LDefinition.Instrumental.Percussion);
-    if LMaterial.EnableProductionGraph and LMaterial.AcousticProfile.Valid and
-      (Length(LDrums) = 3) and
-      ((LDrums[0].Settings.Character = pcStandard) or LHasAcousticOverrides) then
+    LPercKit := '';
+    if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
+      LPercKit := Trim(ARequest.Objects['multi_graph'].Get('percussion_kit', ''));
+    if ((LPercKit <> '') and (LowerCase(LPercKit) <> 'auto')) or
+       (LMaterial.EnableProductionGraph and LMaterial.AcousticProfile.Valid and
+        (Length(LDrums) = 3) and
+        ((LDrums[0].Settings.Character = pcStandard) or LHasAcousticOverrides)) then
       ApplyAdaptivePercussionProfile(LDrums, LMaterial.AcousticProfile,
         StudioInstrumentalRate,
         String(LDefinition.Instrumental.Instruments[1].Id),
-        String(LDefinition.Instrumental.Instruments[2].Id));
+        String(LDefinition.Instrumental.Instruments[2].Id),
+        LPercKit);
     if Assigned(ACheck) then ACheck;
     Result := RunStudioInstrumentalStream(ACatalogRoot, AJobId, ARequest,
       LSettings, nil, LMaterial, LRoles, LDrums, ACheck, AProgress);
@@ -754,7 +760,7 @@ var
   LPriorDef, LMergedDef: TSemanticStyleDefinition;
   LBaseStyleSrc, LMergedStyleSource, LMergedDesign, LEstClip: TJSONObject;
   LMergedRecipes: TJSONArray;
-  LBaseStyleName: String;
+  LBaseStyleName, LPercKit: String;
   LBaseStyleWeightPct, LWeightIntPrior, LWeightIntClip, I: Integer;
   LBaseStyleSound, LPriorProdEnabled: Boolean;
   LWeightPrior, LWeightClip: Double;
@@ -1075,17 +1081,26 @@ begin
     LStreamMaterial.HasSound := LSoundRole >= 0;
     LStreamMaterial.Sound := LSound;
     LStreamMaterial.SoundPart := LSoundRole;
+    LPercKit := '';
     if (LConfig.Find('multi_graph') <> nil) and (LConfig.Find('multi_graph').JSONType = jtObject) then
-      LStreamMaterial.EvolutionSteps := Max(0, Min(10, LConfig.Objects['multi_graph'].Get('evolution_steps', 0)))
+    begin
+      LStreamMaterial.EvolutionSteps := Max(0, Min(10, LConfig.Objects['multi_graph'].Get('evolution_steps', 0)));
+      LPercKit := Trim(LConfig.Objects['multi_graph'].Get('percussion_kit', ''));
+    end
     else if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
+    begin
       LStreamMaterial.EvolutionSteps := Max(0, Min(10, ARequest.Objects['multi_graph'].Get('evolution_steps', 0)));
+      LPercKit := Trim(ARequest.Objects['multi_graph'].Get('percussion_kit', ''));
+    end;
     if LIsPlaylist then
     begin
       LDrums := LCorpus.CopyPercussion(StudioInstrumentalRate);
       for LRole := 0 to 2 do LDrums[LRole].OutputBus := LRole + 3;
-      if LUseAdaptiveProduction and (Length(LDrums) = 3) then
+      if (Length(LDrums) = 3) and
+         (LUseAdaptiveProduction or ((LPercKit <> '') and (LowerCase(LPercKit) <> 'auto'))) then
         ApplyAdaptivePercussionProfile(LDrums, LAcousticProfile, StudioInstrumentalRate,
-          LConfig.Arrays['instruments'].Strings[1], LConfig.Arrays['instruments'].Strings[2]);
+          LConfig.Arrays['instruments'].Strings[1], LConfig.Arrays['instruments'].Strings[2],
+          LPercKit);
       LStreamMaterial.Corpus := LCorpus;
       LStreamMaterial.ContextBinding := icbChordRhythm;
       LStreamMaterial.TempoMicroseconds := LTempo;
@@ -1231,13 +1246,15 @@ begin
           LRoles[I].OutputBus := I;
         end;
         LDrums := CopyPercussionDefinitions(LMergedDef.Instrumental.Percussion);
-        if LStreamMaterial.EnableProductionGraph and LStreamMaterial.AcousticProfile.Valid and
-          (Length(LDrums) = 3) and
-          ((LDrums[0].Settings.Character = pcStandard) or (not LBaseStyleSound)) then
+        if (Length(LDrums) = 3) and
+           (((LPercKit <> '') and (LowerCase(LPercKit) <> 'auto')) or
+            (LStreamMaterial.EnableProductionGraph and LStreamMaterial.AcousticProfile.Valid and
+             ((LDrums[0].Settings.Character = pcStandard) or (not LBaseStyleSound)))) then
           ApplyAdaptivePercussionProfile(LDrums, LStreamMaterial.AcousticProfile,
             StudioInstrumentalRate,
             String(LMergedDef.Instrumental.Instruments[1].Id),
-            String(LMergedDef.Instrumental.Instruments[2].Id));
+            String(LMergedDef.Instrumental.Instruments[2].Id),
+            LPercKit);
         if LStyleBlendReceipt = nil then
         begin
           LStyleBlendReceipt := TJSONObject.Create;

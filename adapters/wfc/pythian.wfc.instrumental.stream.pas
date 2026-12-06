@@ -360,15 +360,18 @@ type
 function DefaultInstrumentalStreamOptions(const AMusicFrames: Int64): TInstrumentalStreamOptions;
 function InstrumentalStreamTotalCells(const AMusicFrames: Int64;
   const ASampleRate, ATicksPerQuarter, AStepTicks, ATempoMicroseconds: Integer): Int64;
-{ Consolidates adaptive percussion character (pcLiveRock vs pcRichStudio) and
-  acoustic drum voicing derived from TAcousticProfile and pitched instrument IDs. }
+{ Consolidates adaptive percussion character (7 kits) and acoustic drum voicing
+  derived from TAcousticProfile, pitched instrument IDs, and optional explicit
+  operator percussion kit override. }
 procedure ApplyAdaptivePercussionProfile(var ADrums: TPercussionDefinitions;
   const AProfile: TAcousticProfile; const ASampleRate: Integer;
-  const AHarmonyInstrumentId, ALeadInstrumentId: String);
+  const AHarmonyInstrumentId, ALeadInstrumentId: String;
+  const APercussionKitOverride: String = '');
 
 implementation
 
-uses SysUtils, Math, pythian.synth, pythian.wfc.music,
+uses SysUtils, Math, pythian.synth, pythian.instrument.recipe, pythian.instrument.catalog,
+  pythian.wfc.music,
   pythian.wfc.musical.context, pythian.wfc.instrumental.controls,
   pythian.wfc.providers, pythian.wfc.progress,
   wfc_sequence_analyze, wfc_music_arrangement;
@@ -552,56 +555,177 @@ end;
 
 procedure ApplyAdaptivePercussionProfile(var ADrums: TPercussionDefinitions;
   const AProfile: TAcousticProfile; const ASampleRate: Integer;
-  const AHarmonyInstrumentId, ALeadInstrumentId: String);
+  const AHarmonyInstrumentId, ALeadInstrumentId: String;
+  const APercussionKitOverride: String);
 var
+  LChar: TPercussionCharacter;
+  LKitKey: String;
+  LHasExplicit: Boolean;
   LUseLiveRockKit: Boolean;
-begin
-  if (not AProfile.Valid) or (Length(ADrums) <> 3) or (ASampleRate <= 0) then Exit;
-  LUseLiveRockKit := (AProfile.TimbreFamily = atfRockGuitar) or
-    ((AProfile.CymbalWash01 >= 0.30) and (AProfile.SubWeight01 < 0.55)) or
-    (AHarmonyInstrumentId = 'crunch-guitar') or
-    (ALeadInstrumentId = 'fuzz-guitar');
-  if LUseLiveRockKit then
+  LBright, LSub, LSpace, LCym: Double;
+  LCat: TInstrumentRecipes;
+  I: Integer;
+  LHarmCat, LLeadCat: TInstrumentCategory;
+  LHarmFound, LLeadFound: Boolean;
+  function IsJazzId(const AId: String): Boolean;
   begin
-    { Acoustic live rock drum kit: woody punchy kick, cracking maple snare,
-      and washed bronze crash/ride/open-hat cymbals. }
-    ADrums[0].Settings.Character := pcLiveRock;
-    ADrums[0].Settings.ToneHz := 52.0 + (1.0 - AProfile.SubWeight01) * 10.0;
-    ADrums[0].Settings.CutoffHz := Min(ASampleRate * 0.4,
-      1900.0 + AProfile.Brightness01 * 1200.0);
-    ADrums[1].Settings.Character := pcLiveRock;
-    ADrums[1].Settings.ToneHz := 188.0 + AProfile.Brightness01 * 38.0;
-    ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4,
-      3600.0 + AProfile.Brightness01 * 3800.0);
-    ADrums[1].Settings.GateSeconds := 0.16 + AProfile.SpaceTail01 * 0.08;
-    ADrums[1].Settings.ReleaseSeconds := 0.16 + AProfile.SpaceTail01 * 0.14;
-    ADrums[2].Settings.Character := pcLiveRock;
-    { Keep base Hat gate crisp (80..140 ms): pythian.percussion.pas applies dedicated
-      physical per-tier gates for closed hat (40..56 ms), ride bow (185 ms), chokeable
-      half-open hat (310 ms), and downbeat bronze crash (500 ms). }
-    ADrums[2].Settings.GateSeconds := 0.08 + AProfile.CymbalWash01 * 0.06;
-    ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4,
-      5200.0 + AProfile.Brightness01 * 2600.0);
-    ADrums[2].Settings.ReleaseSeconds := 0.045 + AProfile.CymbalWash01 * 0.04;
+    Result := (AId = 'jazz-guitar') or (AId = 'vibraphone') or (AId = 'alto-sax') or
+      (AId = 'tenor-sax') or (AId = 'soprano-sax') or (AId = 'baritone-sax') or
+      (AId = 'muted-trumpet') or (AId = 'jazz-trumpet') or (AId = 'upright-bass');
+  end;
+  function IsOrchestralId(const AId: String): Boolean;
+  begin
+    Result := (AId = 'bowed-strings') or (AId = 'solo-violin') or (AId = 'pizzicato-strings') or
+      (AId = 'oboe') or (AId = 'english-horn') or (AId = 'bassoon') or (AId = 'french-horn') or
+      (AId = 'timpani') or (AId = 'concert-harp') or (AId = 'celesta') or (AId = 'tubular-bells') or
+      (AId = 'warm-brass') or (AId = 'tuba') or (AId = 'piccolo');
+  end;
+begin
+  if (Length(ADrums) <> 3) or (ASampleRate <= 0) then Exit;
+  LKitKey := LowerCase(Trim(APercussionKitOverride));
+  LHasExplicit := (LKitKey <> '') and (LKitKey <> 'auto') and
+    TryParsePercussionCharacter(LKitKey, LChar);
+  if (not LHasExplicit) and (not AProfile.Valid) then Exit;
+
+  if AProfile.Valid then
+  begin
+    LBright := AProfile.Brightness01;
+    LSub := AProfile.SubWeight01;
+    LSpace := AProfile.SpaceTail01;
+    LCym := AProfile.CymbalWash01;
   end
   else
   begin
-    { Rich studio electronic/hybrid percussion: kick beater click, pitched snare
-      shell drop, metallic multi-tier studio hats/ride/open/crash. }
-    ADrums[0].Settings.Character := pcRichStudio;
-    ADrums[0].Settings.ToneHz := 42.0 + (1.0 - AProfile.SubWeight01) * 14.0;
-    ADrums[0].Settings.CutoffHz := Min(ASampleRate * 0.4,
-      1350.0 + AProfile.Brightness01 * 1250.0);
-    ADrums[1].Settings.Character := pcRichStudio;
-    ADrums[1].Settings.ToneHz := 162.0 + AProfile.Brightness01 * 48.0;
-    ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4,
-      2600.0 + AProfile.Brightness01 * 3200.0);
-    ADrums[1].Settings.ReleaseSeconds := 0.065 + AProfile.SpaceTail01 * 0.085;
-    ADrums[2].Settings.Character := pcRichStudio;
-    ADrums[2].Settings.GateSeconds := 0.06 + AProfile.SpaceTail01 * 0.04;
-    ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4,
-      4600.0 + AProfile.Brightness01 * 3200.0);
-    ADrums[2].Settings.ReleaseSeconds := 0.025 + AProfile.SpaceTail01 * 0.025;
+    LBright := 0.50;
+    LSub := 0.45;
+    LSpace := 0.40;
+    LCym := 0.25;
+  end;
+
+  if not LHasExplicit then
+  begin
+    LHarmCat := icElectronicSynth; LLeadCat := icElectronicSynth;
+    LHarmFound := False; LLeadFound := False;
+    LCat := BuiltInInstrumentRecipes;
+    for I := 0 to High(LCat) do
+    begin
+      if LCat[I].Id = AHarmonyInstrumentId then begin LHarmCat := LCat[I].Category; LHarmFound := True; end;
+      if LCat[I].Id = ALeadInstrumentId then begin LLeadCat := LCat[I].Category; LLeadFound := True; end;
+    end;
+    LUseLiveRockKit := (AProfile.TimbreFamily = atfRockGuitar) or
+      ((LCym >= 0.30) and (LSub < 0.55)) or
+      (AHarmonyInstrumentId = 'crunch-guitar') or
+      (ALeadInstrumentId = 'fuzz-guitar');
+    if (LHarmFound and (LHarmCat = icWorldIndigenous)) or
+       (LLeadFound and (LLeadCat = icWorldIndigenous)) or
+       (AHarmonyInstrumentId = 'powwow-drum') or (ALeadInstrumentId = 'taiko-pitched') then
+      LChar := pcWorldHand
+    else if IsJazzId(AHarmonyInstrumentId) or IsJazzId(ALeadInstrumentId) then
+      LChar := pcBrushedJazz
+    else if IsOrchestralId(AHarmonyInstrumentId) or IsOrchestralId(ALeadInstrumentId) then
+      LChar := pcOrchestral
+    else if LUseLiveRockKit then
+      LChar := pcLiveRock
+    else
+      LChar := pcRichStudio;
+  end;
+
+  case LChar of
+    pcLiveRock:
+    begin
+      ADrums[0].Settings.Character := pcLiveRock;
+      ADrums[0].Settings.ToneHz := 52.0 + (1.0 - LSub) * 10.0;
+      ADrums[0].Settings.CutoffHz := Min(ASampleRate * 0.4, 1900.0 + LBright * 1200.0);
+      ADrums[1].Settings.Character := pcLiveRock;
+      ADrums[1].Settings.ToneHz := 188.0 + LBright * 38.0;
+      ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4, 3600.0 + LBright * 3800.0);
+      ADrums[1].Settings.GateSeconds := 0.16 + LSpace * 0.08;
+      ADrums[1].Settings.ReleaseSeconds := 0.16 + LSpace * 0.14;
+      ADrums[2].Settings.Character := pcLiveRock;
+      ADrums[2].Settings.GateSeconds := 0.08 + LCym * 0.06;
+      ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4, 5200.0 + LBright * 2600.0);
+      ADrums[2].Settings.ReleaseSeconds := 0.045 + LCym * 0.04;
+    end;
+    pcBrushedJazz:
+    begin
+      ADrums[0].Settings.Character := pcBrushedJazz;
+      ADrums[0].Settings.ToneHz := 54.0 + (1.0 - LSub) * 10.0;
+      ADrums[0].Settings.CutoffHz := Min(ASampleRate * 0.4, 1300.0 + LBright * 900.0);
+      ADrums[1].Settings.Character := pcBrushedJazz;
+      ADrums[1].Settings.ToneHz := 196.0 + LBright * 30.0;
+      ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4, 2800.0 + LBright * 2400.0);
+      ADrums[1].Settings.GateSeconds := 0.16 + LSpace * 0.08;
+      ADrums[1].Settings.ReleaseSeconds := 0.12 + LSpace * 0.10;
+      ADrums[2].Settings.Character := pcBrushedJazz;
+      ADrums[2].Settings.GateSeconds := 0.10 + LSpace * 0.06;
+      ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4, 4200.0 + LBright * 2600.0);
+      ADrums[2].Settings.ReleaseSeconds := 0.055 + LSpace * 0.05;
+    end;
+    pcWorldHand:
+    begin
+      ADrums[0].Settings.Character := pcWorldHand;
+      ADrums[0].Settings.ToneHz := 56.0 + (1.0 - LSub) * 14.0;
+      ADrums[0].Settings.CutoffHz := Min(ASampleRate * 0.4, 1650.0 + LBright * 1000.0);
+      ADrums[1].Settings.Character := pcWorldHand;
+      ADrums[1].Settings.ToneHz := 220.0 + LBright * 40.0;
+      ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4, 2800.0 + LBright * 2600.0);
+      ADrums[1].Settings.GateSeconds := 0.15 + LSpace * 0.06;
+      ADrums[1].Settings.ReleaseSeconds := 0.09 + LSpace * 0.07;
+      ADrums[2].Settings.Character := pcWorldHand;
+      ADrums[2].Settings.GateSeconds := 0.07 + LSpace * 0.05;
+      ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4, 4800.0 + LBright * 2600.0);
+      ADrums[2].Settings.ReleaseSeconds := 0.035 + LSpace * 0.035;
+    end;
+    pcOrchestral:
+    begin
+      ADrums[0].Settings.Character := pcOrchestral;
+      ADrums[0].Settings.ToneHz := 44.0 + (1.0 - LSub) * 10.0;
+      ADrums[0].Settings.CutoffHz := Min(ASampleRate * 0.4, 1100.0 + LBright * 800.0);
+      ADrums[1].Settings.Character := pcOrchestral;
+      ADrums[1].Settings.ToneHz := 204.0 + LBright * 26.0;
+      ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4, 3400.0 + LBright * 2800.0);
+      ADrums[1].Settings.GateSeconds := 0.14 + LSpace * 0.08;
+      ADrums[1].Settings.ReleaseSeconds := 0.10 + LSpace * 0.10;
+      ADrums[2].Settings.Character := pcOrchestral;
+      ADrums[2].Settings.GateSeconds := 0.09 + LSpace * 0.06;
+      ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4, 5400.0 + LBright * 3000.0);
+      ADrums[2].Settings.ReleaseSeconds := 0.06 + LSpace * 0.06;
+    end;
+    pcAnalog808:
+    begin
+      ADrums[0].Settings.Character := pcAnalog808;
+      ADrums[0].Settings.ToneHz := 40.0 + (1.0 - LSub) * 10.0;
+      ADrums[0].Settings.CutoffHz := Min(ASampleRate * 0.4, 1200.0 + LBright * 900.0);
+      ADrums[0].Settings.GateSeconds := 0.24;
+      ADrums[1].Settings.Character := pcAnalog808;
+      ADrums[1].Settings.ToneHz := 180.0 + LBright * 24.0;
+      ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4, 3200.0 + LBright * 3400.0);
+      ADrums[1].Settings.ReleaseSeconds := 0.06 + LSpace * 0.05;
+      ADrums[2].Settings.Character := pcAnalog808;
+      ADrums[2].Settings.GateSeconds := 0.05 + LSpace * 0.03;
+      ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4, 6200.0 + LBright * 2800.0);
+      ADrums[2].Settings.ReleaseSeconds := 0.018 + LSpace * 0.02;
+    end;
+    pcStandard:
+    begin
+      ADrums[0].Settings.Character := pcStandard;
+      ADrums[1].Settings.Character := pcStandard;
+      ADrums[2].Settings.Character := pcStandard;
+    end;
+  else
+    begin
+      ADrums[0].Settings.Character := pcRichStudio;
+      ADrums[0].Settings.ToneHz := 42.0 + (1.0 - LSub) * 14.0;
+      ADrums[0].Settings.CutoffHz := Min(ASampleRate * 0.4, 1350.0 + LBright * 1250.0);
+      ADrums[1].Settings.Character := pcRichStudio;
+      ADrums[1].Settings.ToneHz := 162.0 + LBright * 48.0;
+      ADrums[1].Settings.CutoffHz := Min(ASampleRate * 0.4, 2600.0 + LBright * 3200.0);
+      ADrums[1].Settings.ReleaseSeconds := 0.065 + LSpace * 0.085;
+      ADrums[2].Settings.Character := pcRichStudio;
+      ADrums[2].Settings.GateSeconds := 0.06 + LSpace * 0.04;
+      ADrums[2].Settings.CutoffHz := Min(ASampleRate * 0.4, 4600.0 + LBright * 3200.0);
+      ADrums[2].Settings.ReleaseSeconds := 0.025 + LSpace * 0.025;
+    end;
   end;
 end;
 

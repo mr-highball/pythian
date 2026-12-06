@@ -57,7 +57,7 @@ var
   I, J, K, R, LRate: Integer;
 begin
   LRecipes := BuiltInInstrumentRecipes;
-  Check(Length(LRecipes) = 22, 'Expected all 22 built-in instrument recipes');
+  Check(Length(LRecipes) = 103, 'Expected all 103 built-in instrument recipes');
   for I := 0 to High(LRecipes) do
   begin
     LRecipe := CopyInstrumentRecipe(LRecipes[I]);
@@ -82,10 +82,13 @@ begin
             LRecipes[I].Zones[J].Voice.KeyTrackAmount) <= 1e-12,
           'KeyTrackAmount lost in Studio JSON round-trip: ' + String(LRecipes[I].Id));
       end;
-      { Verify legacy 11-key and 13-key JSON voice objects (without expressive fields)
-        still decode cleanly with 0.0 defaults. }
+      { Verify legacy JSON objects (without expressive voice fields or category/mix_class/roles)
+        still decode cleanly with backward-compatible defaults. }
       LLegacyJSON := TJSONObject(LJSON.Clone);
       try
+        if LLegacyJSON.Find('category') <> nil then LLegacyJSON.Delete('category');
+        if LLegacyJSON.Find('mix_class') <> nil then LLegacyJSON.Delete('mix_class');
+        if LLegacyJSON.Find('roles') <> nil then LLegacyJSON.Delete('roles');
         for J := 0 to LLegacyJSON.Arrays['zones'].Count - 1 do
         begin
           if LLegacyJSON.Arrays['zones'].Objects[J].Objects['voice'].Find('velocity_cutoff_amount') <> nil then
@@ -158,7 +161,16 @@ var
   LDesign: TJSONObject;
   LFirst: TJSONObject;
   LSecond: TJSONObject;
+  LCatObj: TJSONObject;
 begin
+  LCatObj := StudioSoundCatalog;
+  try
+    Check(LCatObj.Arrays['instruments'].Count = 103, 'StudioSoundCatalog instrument count differs');
+    Check(LCatObj.Arrays['categories'].Count = 10, 'StudioSoundCatalog category count differs');
+    Check(LCatObj.Arrays['percussion_kits'].Count = 7, 'StudioSoundCatalog percussion_kit count differs');
+  finally
+    LCatObj.Free;
+  end;
   LDesign := MakeDesign;
   try
     LFirst := CanonicalStudioSoundDesign(LDesign, 48000);

@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=27">
+  <link rel="stylesheet" href="studio.css?v=28">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -1254,17 +1254,15 @@ SOFTWARE.
                   <input id="bulk-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="WFC Evolution steps (0 to 10)">
                 </label>
                 <label class="field field-wide">
-                  <span>Instrument Palette (Auto measures from audio via Pure-DSP)</span>
+                  <span>Instrument Palette (Authored Starting Ensembles · Auto uses Pure-DSP)</span>
                   <select id="learn-sound-palette">
                     <option value="auto" selected>Auto · Measure from Audio (Experimental · Recommended)</option>
-                    <option value="classical_piano">Classical / Solo Grand Piano (grand-piano · drumless)</option>
-                    <option value="chamber_strings">Chamber Strings &amp; Cello (cello-bass · bowed-strings · drumless)</option>
-                    <option value="stoner">Rock / Fuzz Guitar Band (picked-rock-bass · crunch-guitar · fuzz-guitar)</option>
-                    <option value="clean_guitar">Clean Indie / Plucked Guitar (picked-rock-bass · clean-guitar · plucked-string)</option>
-                    <option value="chillwave">Chillwave / Synthwave (analog-bass · unison-pad · soft-lead)</option>
-                    <option value="lofi">Lo-Fi Warm Keys (sub-bass · lofi-keys · clean-guitar)</option>
-                    <option value="ambient">Ambient Pad (sub-bass · moving-pad · electric-piano)</option>
-                    <option value="mixer">Use Live Synth &amp; FX Patches</option>
+                  </select>
+                </label>
+                <label class="field field-wide">
+                  <span>Percussion Kit (Auto matches Audio &amp; Ensemble)</span>
+                  <select id="learn-drum-kit">
+                    <option value="auto" selected>Auto · Match Audio &amp; Palette</option>
                   </select>
                 </label>
                 <label class="field field-wide">
@@ -1363,7 +1361,7 @@ SOFTWARE.
             <div class="card-head">
               <div>
                 <h2>Sound Designer (TPythianSynthEngine)</h2>
-                <p class="muted">22 physical recipes: Bi-Cord Additive Grand Piano, Bowed Strings, Karplus Guitars, PolyBLEP Unison, FM/PM &amp; TPT SVF.</p>
+                <p class="muted">103 pure-Pascal physical &amp; hybrid recipes across 10 musical families (Wind/Reed/Vocal, Modal Mallets/Drums, Karplus Strings, Additive, Unison, FM/PM) + 7 percussion kits.</p>
               </div>
               <div class="patch-bar">
                 <select id="rack-patch" aria-label="Built-in patch"></select>
@@ -1382,6 +1380,8 @@ SOFTWARE.
                     <option value="osc">PolyBLEP Oscillator</option>
                     <option value="unison">Stereo Unison (PolyBLEP)</option>
                     <option value="karplus">Karplus-Strong Plucked String</option>
+                    <option value="wind">Physical Wind / Reed / Vocal</option>
+                    <option value="modal">Physical Modal / Mallet / Drum</option>
                     <option value="fm">FM Synthesis</option>
                     <option value="pm">PM Tine / Electric Piano</option>
                     <option value="additive">Additive Harmonics</option>
@@ -1468,9 +1468,13 @@ SOFTWARE.
 
             <div class="card">
               <div class="card-head">
-                <h2>8-Piece Synth Percussion Kit</h2>
-                <span class="muted">Tap any pad</span>
+                <h2>8-Piece Percussion Kit</h2>
+                <span class="muted">7 kits · Tap any pad</span>
               </div>
+              <label class="field" style="margin-bottom: 10px;">
+                <span>Active Drum Kit</span>
+                <select id="rack-drum-kit" aria-label="Synth Rack Drum Kit"></select>
+              </label>
               <div id="drum-pads" class="drum-pads">
                 <button type="button" class="drum-pad" data-drum="0"><strong>Kick</strong><span>Sub + Pitch Sweep</span></button>
                 <button type="button" class="drum-pad" data-drum="1"><strong>Snare</strong><span>Body + Wire Noise</span></button>
@@ -1712,6 +1716,7 @@ SOFTWARE.
                 <label class="field"><span>Bass Patch</span><select id="reperf-bass"></select></label>
                 <label class="field"><span>Chords Patch</span><select id="reperf-harmony"></select></label>
                 <label class="field"><span>Lead Patch</span><select id="reperf-lead"></select></label>
+                <label class="field"><span>Percussion Kit</span><select id="reperf-drum-kit"></select></label>
               </div>
               <div class="slicer-action-bar">
                 <button id="btn-reperform" type="button" class="btn btn-primary">
@@ -2081,9 +2086,73 @@ SOFTWARE.
     </div>
   </div>
 
+  <!-- Custom 2-Level Category -> Instrument Browser Modal -->
+  <div id="inst-picker-backdrop" class="inst-modal-backdrop" hidden></div>
+  <div id="inst-picker-modal" class="inst-modal" role="dialog" aria-modal="true" aria-labelledby="inst-picker-title" hidden>
+    <div class="inst-modal-head">
+      <div class="inst-modal-title-wrap">
+        <h2 id="inst-picker-title">Choose Instrument</h2>
+        <span id="inst-picker-count" class="badge">103 Instruments</span>
+      </div>
+      <button id="btn-inst-picker-close" type="button" class="inst-modal-close" aria-label="Close instrument browser">×</button>
+    </div>
+    <div class="inst-modal-toolbar">
+      <input id="inst-picker-search" type="search" class="inst-search-input"
+        placeholder="Search all 103 instruments (e.g. japan, flute, kazoo, jaw harp, didgeridoo, sax, sitar)…"
+        autocomplete="off" spellcheck="false">
+      <div id="inst-picker-roles" class="inst-role-bar" role="group" aria-label="Filter by musical role">
+        <button type="button" class="inst-role-chip is-active" data-role="-1">All</button>
+        <button type="button" class="inst-role-chip" data-role="0">Bass</button>
+        <button type="button" class="inst-role-chip" data-role="1">Harmony</button>
+        <button type="button" class="inst-role-chip" data-role="2">Lead</button>
+        <button type="button" class="inst-role-chip" data-role="3">Perc</button>
+      </div>
+    </div>
+    <div class="inst-modal-body">
+      <div id="inst-cat-view">
+        <p class="inst-step-hint">Step 1 · Pick a musical family (or search above to jump straight to any instrument)</p>
+        <div id="inst-cat-grid" class="inst-cat-grid"></div>
+      </div>
+      <div id="inst-list-view" hidden>
+        <div class="inst-list-nav">
+          <button id="btn-inst-back-cats" type="button" class="btn btn-sm">← Categories</button>
+          <strong id="inst-list-heading" class="inst-list-heading">Category</strong>
+          <span class="inst-preview-hint">Tap ▶ to audition</span>
+        </div>
+        <div id="inst-cat-pills" class="inst-cat-pills"></div>
+        <div id="inst-items-grid" class="inst-items-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Custom 2-Level Authored Palette Browser Modal -->
+  <div id="palette-picker-backdrop" class="inst-modal-backdrop" hidden></div>
+  <div id="palette-picker-modal" class="inst-modal inst-modal-compact" role="dialog" aria-modal="true" aria-labelledby="pal-picker-title" hidden>
+    <div class="inst-modal-head">
+      <div class="inst-modal-title-wrap">
+        <h2 id="pal-picker-title">Choose Instrument Palette</h2>
+        <span class="badge">Authored Ensembles</span>
+      </div>
+      <button id="btn-pal-picker-close" type="button" class="inst-modal-close" aria-label="Close palette browser">×</button>
+    </div>
+    <div class="inst-modal-body">
+      <div id="pal-cat-view">
+        <p class="inst-step-hint">Pick Auto (Pure-DSP audio analysis) or browse authored ensemble traditions:</p>
+        <div id="pal-cat-grid" class="inst-cat-grid"></div>
+      </div>
+      <div id="pal-list-view" hidden>
+        <div class="inst-list-nav">
+          <button id="btn-pal-back-cats" type="button" class="btn btn-sm">← All Traditions</button>
+          <strong id="pal-list-heading" class="inst-list-heading">Tradition</strong>
+        </div>
+        <div id="pal-items-grid" class="inst-cat-grid"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=27"></script>
+  <script src="studio.js?v=28"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

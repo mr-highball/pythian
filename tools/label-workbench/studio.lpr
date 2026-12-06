@@ -41,6 +41,8 @@ uses
   pythian.svf,
   pythian.synth,
   pythian.percussion,
+  pythian.source.wind,
+  pythian.source.modal,
   pythian.instrument.recipe,
   pythian.instrument.catalog,
   pythian.effects.catalog,
@@ -51,6 +53,7 @@ uses
   pythian.wfc.lattice.music,
   pythian.studio.webaudio,
   pythian.studio.canvas,
+  pythian.studio.picker,
   pythian.studio.learn,
   pythian.studio.progress,
   pythian.studio.requests;
@@ -72,6 +75,7 @@ type
   TStudioApp = class
   private
     FPlayer: TStudioAudioPlayer;
+    FPicker: TStudioInstrumentPicker;
     FLearn: TStudioLearnWorkbench;
     FConfig: TLatticeMusicConfig;
     FSolved: TLatticeSolveResult;
@@ -85,6 +89,10 @@ type
     FCustomRecipeActive: array[0..2] of Boolean;
     FCustomRecipes: array[0..2] of TInstrumentRecipe;
     FRecipes: TInstrumentRecipes;
+    FRackBaseRecipe: TInstrumentRecipe;
+    FRackHasBase: Boolean;
+    FRackEdited: Boolean;
+    FRackDrumChar: TPercussionCharacter;
     FActiveTab: String;
     FSelectedEventIdx: Integer;
     FLoopPlayback: Boolean;
@@ -104,6 +112,8 @@ type
     procedure ReadControlsIntoConfig;
     procedure WriteConfigIntoControls;
     procedure PopulatePatchSelects;
+    procedure PopulateDrumKitSelects;
+    procedure UpdateDrumPadLabels;
     procedure PopulateKeyboard;
     procedure BindEvents;
     procedure SwitchTab(const ATab: String);
@@ -208,6 +218,10 @@ begin
   FLearn.SetReconnectHandler(@RetryConnection);
   FConfig := DefaultLatticeMusicConfig;
   FRecipes := BuiltInInstrumentRecipes;
+  FPicker := TStudioInstrumentPicker.Create(FRecipes, FPlayer);
+  FRackHasBase := False;
+  FRackEdited := False;
+  FRackDrumChar := pcRichStudio;
   FActiveTab := 'library';
   FSoloRole := -1;
   FLoopPlayback := True;
@@ -232,6 +246,7 @@ end;
 destructor TStudioApp.Destroy;
 begin
   FLearn.Free;
+  FPicker.Free;
   FPlayer.Free;
   inherited Destroy;
 end;
@@ -277,39 +292,140 @@ begin
 end;
 
 procedure TStudioApp.PopulatePatchSelects;
+begin
+  FPicker.AttachInstrumentSelect('patch-bass', 'Choose Bass Instrument', 0);
+  FPicker.AttachInstrumentSelect('patch-harmony', 'Choose Harmony / Chords Instrument', 1);
+  FPicker.AttachInstrumentSelect('patch-lead', 'Choose Lead Instrument', 2);
+  FPicker.AttachInstrumentSelect('rack-patch', 'Choose Synth & FX Rack Instrument', -1);
+  FPicker.AttachInstrumentSelect('reperf-bass', 'Swap Bass Instrument', 0);
+  FPicker.AttachInstrumentSelect('reperf-harmony', 'Swap Chords Instrument', 1);
+  FPicker.AttachInstrumentSelect('reperf-lead', 'Swap Lead Instrument', 2);
+  FPicker.AttachPaletteSelect('learn-sound-palette');
+  FPicker.BindModalEvents;
+
+  if SelectEl('patch-bass') <> nil then SelectEl('patch-bass').value := FConfig.BassPatch;
+  if SelectEl('patch-harmony') <> nil then SelectEl('patch-harmony').value := FConfig.HarmonyPatch;
+  if SelectEl('patch-lead') <> nil then SelectEl('patch-lead').value := FConfig.LeadPatch;
+  if SelectEl('rack-patch') <> nil then SelectEl('rack-patch').value := 'shakuhachi';
+  if SelectEl('reperf-bass') <> nil then SelectEl('reperf-bass').value := FConfig.BassPatch;
+  if SelectEl('reperf-harmony') <> nil then SelectEl('reperf-harmony').value := FConfig.HarmonyPatch;
+  if SelectEl('reperf-lead') <> nil then SelectEl('reperf-lead').value := FConfig.LeadPatch;
+  FPicker.SyncAllTriggers;
+  PopulateDrumKitSelects;
+end;
+
+procedure TStudioApp.PopulateDrumKitSelects;
 var
-  LIds: array[0..6] of String;
-  S, I: Integer;
+  LIds: array[0..2] of String;
+  S: Integer;
   LSel: TJSHTMLSelectElement;
   LOpt: TJSHTMLOptionElement;
+  LChar: TPercussionCharacter;
 begin
-  LIds[0] := 'patch-bass';
-  LIds[1] := 'patch-harmony';
-  LIds[2] := 'patch-lead';
-  LIds[3] := 'rack-patch';
-  LIds[4] := 'reperf-bass';
-  LIds[5] := 'reperf-harmony';
-  LIds[6] := 'reperf-lead';
-  for S := 0 to 6 do
+  LIds[0] := 'rack-drum-kit';
+  LIds[1] := 'learn-drum-kit';
+  LIds[2] := 'reperf-drum-kit';
+  for S := 0 to 2 do
   begin
     LSel := SelectEl(LIds[S]);
     if LSel = nil then Continue;
     LSel.innerHTML := '';
-    for I := 0 to High(FRecipes) do
+    if S > 0 then
     begin
       LOpt := TJSHTMLOptionElement(document.createElement('option'));
-      LOpt.value := FRecipes[I].Id;
-      LOpt.textContent := FRecipes[I].Caption + ' (' + FRecipes[I].Id + ')';
+      LOpt.value := 'auto';
+      LOpt.textContent := 'Auto · Match Audio & Palette';
       LSel.appendChild(LOpt);
     end;
+    for LChar := Low(TPercussionCharacter) to High(TPercussionCharacter) do
+    begin
+      LOpt := TJSHTMLOptionElement(document.createElement('option'));
+      LOpt.value := PercussionCharacterKey(LChar);
+      LOpt.textContent := PercussionCharacterLabel(LChar);
+      LSel.appendChild(LOpt);
+    end;
+    if S = 0 then LSel.value := PercussionCharacterKey(FRackDrumChar)
+    else LSel.value := 'auto';
   end;
-  SelectEl('patch-bass').value := FConfig.BassPatch;
-  SelectEl('patch-harmony').value := FConfig.HarmonyPatch;
-  SelectEl('patch-lead').value := FConfig.LeadPatch;
-  SelectEl('rack-patch').value := 'acid-lead';
-  if SelectEl('reperf-bass') <> nil then SelectEl('reperf-bass').value := FConfig.BassPatch;
-  if SelectEl('reperf-harmony') <> nil then SelectEl('reperf-harmony').value := FConfig.HarmonyPatch;
-  if SelectEl('reperf-lead') <> nil then SelectEl('reperf-lead').value := FConfig.LeadPatch;
+  UpdateDrumPadLabels;
+end;
+
+procedure TStudioApp.UpdateDrumPadLabels;
+var
+  LNodes: TJSNodeList;
+  I, LIdx: Integer;
+  LB: TJSElement;
+  LTitle, LSub: String;
+begin
+  LNodes := document.querySelectorAll('#drum-pads .drum-pad');
+  for I := 0 to LNodes.length - 1 do
+  begin
+    LB := TJSElement(LNodes.item(I));
+    LIdx := StrToIntDef(LB.getAttribute('data-drum'), -1);
+    case FRackDrumChar of
+      pcWorldHand:
+        case LIdx of
+          0: begin LTitle := 'Djembe / Taiko'; LSub := 'Deep Hand Bass'; end;
+          1: begin LTitle := 'Djembe Slap'; LSub := 'Tabla / Cajón Snap'; end;
+          2: begin LTitle := 'Shaker'; LSub := 'Maraca / Caxixi'; end;
+          3: begin LTitle := 'Cabasa'; LSub := 'Shekere Sweep'; end;
+          4: begin LTitle := 'Handclap'; LSub := 'Organic Clap'; end;
+          5: begin LTitle := 'Conga'; LSub := 'Hand Membrane'; end;
+          6: begin LTitle := 'Wood Clave'; LSub := 'Hardwood Click'; end;
+        else
+          begin LTitle := 'Hand Bell'; LSub := 'Small Bronze Gong'; end;
+        end;
+      pcOrchestral:
+        case LIdx of
+          0: begin LTitle := 'Gran Cassa'; LSub := 'Timpani Boom'; end;
+          1: begin LTitle := 'Concert Snare'; LSub := 'Taut Gut/Wire'; end;
+          2: begin LTitle := 'Woodblock'; LSub := 'Crisp Tick'; end;
+          3: begin LTitle := 'Susp. Cymbal'; LSub := 'Orchestral Swell'; end;
+          4: begin LTitle := 'Whip / Clap'; LSub := 'Sharp Crack'; end;
+          5: begin LTitle := 'Tenor Drum'; LSub := 'Concert Tom'; end;
+          6: begin LTitle := 'Rim Click'; LSub := 'Woody Rim'; end;
+        else
+          begin LTitle := 'Triangle'; LSub := 'Concert Shimmer'; end;
+        end;
+      pcBrushedJazz:
+        case LIdx of
+          0: begin LTitle := 'Bebop Kick'; LSub := 'Wool Felt Beater'; end;
+          1: begin LTitle := 'Brush Snare'; LSub := 'Wire Brush Sweep'; end;
+          2: begin LTitle := 'Closed Hat'; LSub := 'Feathered Chick'; end;
+          3: begin LTitle := 'Sizzle Hat'; LSub := 'Warm Jazz Wash'; end;
+          4: begin LTitle := 'Snap / Clap'; LSub := 'Intimate Accent'; end;
+          5: begin LTitle := 'Jazz Tom'; LSub := 'High Open Ring'; end;
+          6: begin LTitle := 'Cross-Stick'; LSub := 'Dry Maple Rim'; end;
+        else
+          begin LTitle := 'Turkish Ride'; LSub := 'Dry Bronze Ping'; end;
+        end;
+      pcAnalog808:
+        case LIdx of
+          0: begin LTitle := '808 Kick'; LSub := 'Long Sub Boom'; end;
+          1: begin LTitle := '808 Snare'; LSub := 'Dual Tone + Snap'; end;
+          2: begin LTitle := '808 Hat'; LSub := 'Tight Metallic'; end;
+          3: begin LTitle := '808 Open Hat'; LSub := 'Analog Sizzle'; end;
+          4: begin LTitle := '808 Clap'; LSub := 'Multi-Burst'; end;
+          5: begin LTitle := '808 Tom'; LSub := 'Sine Pitch Drop'; end;
+          6: begin LTitle := '808 Rim'; LSub := 'Short Click'; end;
+        else
+          begin LTitle := '808 Cymbal'; LSub := 'Metallic Ring'; end;
+        end;
+    else
+      case LIdx of
+        0: begin LTitle := 'Kick'; LSub := 'Sub + Beater'; end;
+        1: begin LTitle := 'Snare'; LSub := 'Shell + Wire'; end;
+        2: begin LTitle := 'Closed Hat'; LSub := 'Tight Bronze'; end;
+        3: begin LTitle := 'Open Hat'; LSub := 'Sizzle Decay'; end;
+        4: begin LTitle := 'Clap'; LSub := 'Multi-Burst'; end;
+        5: begin LTitle := 'Tom'; LSub := 'Resonant Shell'; end;
+        6: begin LTitle := 'Rimshot'; LSub := 'Woody Click'; end;
+      else
+        begin LTitle := 'Ride'; LSub := 'Shimmer Bell'; end;
+      end;
+    end;
+    LB.innerHTML := '<strong>' + LTitle + '</strong><span>' + LSub + '</span>';
+  end;
 end;
 
 procedure TStudioApp.PopulateKeyboard;
@@ -386,6 +502,7 @@ begin
   SelectEl('patch-bass').value := FConfig.BassPatch;
   SelectEl('patch-harmony').value := FConfig.HarmonyPatch;
   SelectEl('patch-lead').value := FConfig.LeadPatch;
+  FPicker.SyncAllTriggers;
 end;
 
 procedure TStudioApp.SwitchTab(const ATab: String);
@@ -557,6 +674,7 @@ begin
   LTotalSec := FSolved.Steps * LStepSec;
   LEngine := TPythianSynthEngine.Create(ASampleRate, 3, Cardinal(FSolved.Seed) + 17, 128);
   try
+    LEngine.SetDrumCharacter(FRackDrumChar);
     if FCustomRecipeActive[0] then LEngine.LoadRecipe(0, FCustomRecipes[0])
     else LEngine.LoadBuiltInPatch(0, FConfig.BassPatch);
     if FCustomRecipeActive[1] then LEngine.LoadRecipe(1, FCustomRecipes[1])
@@ -723,6 +841,9 @@ var
   LZ: TInstrumentZoneRecipe;
 begin
   LR := FindInstrumentRecipe(FRecipes, APatchId);
+  FRackBaseRecipe := CopyInstrumentRecipe(LR);
+  FRackHasBase := True;
+  FRackEdited := False;
   LZ := LR.Zones[0];
   case LZ.Source.Kind of
     iskUnison: SelectEl('rack-source').value := 'unison';
@@ -730,6 +851,8 @@ begin
     iskFm: SelectEl('rack-source').value := 'fm';
     iskPm: SelectEl('rack-source').value := 'pm';
     iskAdditive: SelectEl('rack-source').value := 'additive';
+    iskWind: SelectEl('rack-source').value := 'wind';
+    iskModal: SelectEl('rack-source').value := 'modal';
   else
     SelectEl('rack-source').value := 'osc';
   end;
@@ -765,17 +888,10 @@ end;
 
 function TStudioApp.BuildRackRecipe: TInstrumentRecipe;
 var
-  LSrc, LWave, LFilt: String;
+  LSrc, LWave, LFilt, LBaseSrc: String;
   LDetune, LCutoff, LQ, LDrive, LA, LD, LS, LR: Double;
   I: Integer;
 begin
-  Result := Default(TInstrumentRecipe);
-  Result.Id := 'custom-rack';
-  Result.Caption := 'Custom Synth Rack';
-  Result.Origin := 'Operator live rack';
-  SetLength(Result.Zones, 1);
-  Result.Zones[0] := DefaultInstrumentZoneRecipe;
-
   LSrc := SelectEl('rack-source').value;
   LWave := SelectEl('rack-wave').value;
   LFilt := SelectEl('rack-filter').value;
@@ -788,9 +904,55 @@ begin
   LS := StrToFloatDef(InputEl('rack-s').value, 60) / 100.0;
   LR := StrToFloatDef(InputEl('rack-r').value, 240) / 1000.0;
 
+  { Preserve full multi-zone physical recipe (Karplus, Wind, Modal, Additive,
+    Wavetable, Automation curves) when auditioning or tweaking a built-in patch! }
+  if FRackHasBase and (Length(FRackBaseRecipe.Zones) > 0) then
+  begin
+    case FRackBaseRecipe.Zones[0].Source.Kind of
+      iskUnison: LBaseSrc := 'unison';
+      iskKarplus: LBaseSrc := 'karplus';
+      iskFm: LBaseSrc := 'fm';
+      iskPm: LBaseSrc := 'pm';
+      iskAdditive: LBaseSrc := 'additive';
+      iskWind: LBaseSrc := 'wind';
+      iskModal: LBaseSrc := 'modal';
+    else
+      LBaseSrc := 'osc';
+    end;
+    if LSrc = LBaseSrc then
+    begin
+      Result := CopyInstrumentRecipe(FRackBaseRecipe);
+      if FRackEdited then
+      begin
+        for I := 0 to High(Result.Zones) do
+        begin
+          if Result.Zones[I].Voice.FilterModel <> vfmBiquad then
+          begin
+            Result.Zones[I].Voice.CutoffHz := Min(9800.0, LCutoff);
+            Result.Zones[I].Voice.BiquadQ := Max(0.5, LQ);
+            if Result.Zones[I].Voice.FilterModel = vfmLadder then
+              Result.Zones[I].Voice.LadderDrive := Max(1.0, LDrive);
+          end;
+          Result.Zones[I].Voice.Envelope.AttackSeconds := Max(0.001, LA);
+          Result.Zones[I].Voice.Envelope.DecaySeconds := Max(0.01, LD);
+          Result.Zones[I].Voice.Envelope.SustainLevel := LS;
+          Result.Zones[I].Voice.Envelope.ReleaseSeconds := Max(0.015, LR);
+        end;
+      end;
+      Exit;
+    end;
+  end;
+
+  Result := Default(TInstrumentRecipe);
+  Result.Id := 'custom-rack';
+  Result.Caption := 'Custom Synth Rack';
+  Result.Origin := 'Operator live rack';
+  SetLength(Result.Zones, 1);
+  Result.Zones[0] := DefaultInstrumentZoneRecipe;
+
   with Result.Zones[0] do
   begin
-    Voice.Gain := 0.24;
+    Voice.Gain := 0.28;
     Voice.OscillatorQuality := oqPolynomial;
     if LWave = 'square' then Voice.Shape := wsSquare
     else if LWave = 'triangle' then Voice.Shape := wsTriangle
@@ -812,6 +974,21 @@ begin
       Source.Karplus.Decay := 0.994;
       Source.Karplus.Brightness := Max(0.15, Min(0.95, LCutoff / 8000.0));
       Source.Karplus.PluckPosition := 0.25;
+    end
+    else if LSrc = 'wind' then
+    begin
+      Source.Kind := iskWind;
+      Source.Wind.Excitation := wekAirJet;
+      Source.Wind.BreathNoise := 0.24;
+      Source.Wind.ChiffAmount := 0.42;
+      Source.Wind.ReedHardness := Max(0.1, Min(0.9, LDetune / 60.0));
+    end
+    else if LSrc = 'modal' then
+    begin
+      Source.Kind := iskModal;
+      Source.Modal.Profile := mpHandpan;
+      Source.Modal.MalletHardness := Max(0.15, Min(0.92, LCutoff / 8000.0));
+      Source.Modal.DecaySeconds := Max(0.4, Min(4.0, LD * 3.0));
     end
     else if LSrc = 'fm' then
     begin
@@ -959,8 +1136,9 @@ begin
   LKind := TPercussionKind(AKindIdx);
   LEngine := TPythianSynthEngine.Create(22050, 1, 901 + Cardinal(AKindIdx), 16);
   try
+    LEngine.SetDrumCharacter(FRackDrumChar);
     LEngine.TriggerDrum(LKind, 118);
-    LClip := LEngine.RenderClip(0.75);
+    LClip := LEngine.RenderClip(0.85);
     try
       FPlayer.PlayOneShot(LClip);
     finally
@@ -969,7 +1147,7 @@ begin
   finally
     LEngine.Free;
   end;
-  El('rack-note-badge').textContent := 'Drum: ' + DrumNameByKind(LKind);
+  El('rack-note-badge').textContent := PercussionCharacterLabel(FRackDrumChar) + ' · ' + DrumNameByKind(LKind);
 end;
 
 procedure TStudioApp.RetryConnection;
@@ -1325,6 +1503,20 @@ begin
     LoadPatchIntoRack(SelectEl('rack-patch').value);
     AuditionNote(60);
   end);
+  Listen(El('rack-source'), 'change', procedure(AE: TJSEvent) begin FRackEdited := True; end);
+  Listen(El('rack-wave'), 'change', procedure(AE: TJSEvent) begin FRackEdited := True; end);
+  Listen(El('rack-filter'), 'change', procedure(AE: TJSEvent) begin FRackEdited := True; end);
+  Listen(El('rack-drum-kit'), 'change', procedure(AE: TJSEvent)
+  var
+    LNewChar: TPercussionCharacter;
+  begin
+    if TryParsePercussionCharacter(SelectEl('rack-drum-kit').value, LNewChar) then
+    begin
+      FRackDrumChar := LNewChar;
+      UpdateDrumPadLabels;
+      AuditionDrum(0);
+    end;
+  end);
   for I := 0 to 7 do
   begin
     case I of
@@ -1337,7 +1529,11 @@ begin
       6: LEl := El('rack-s');
       7: LEl := El('rack-r');
     end;
-    Listen(LEl, 'input', procedure(AE: TJSEvent) begin UpdateRackReadouts; end);
+    Listen(LEl, 'input', procedure(AE: TJSEvent)
+    begin
+      FRackEdited := True;
+      UpdateRackReadouts;
+    end);
   end;
   Listen(El('fx-drive'), 'change', procedure(AE: TJSEvent) begin FRackDrive := InputEl('fx-drive').checked; end);
   Listen(El('fx-chorus'), 'change', procedure(AE: TJSEvent) begin FRackChorus := InputEl('fx-chorus').checked; end);
@@ -1373,7 +1569,7 @@ procedure TStudioApp.Start;
 begin
   try PopulatePatchSelects; except end;
   try PopulateKeyboard; except end;
-  try LoadPatchIntoRack('acid-lead'); except end;
+  try LoadPatchIntoRack('shakuhachi'); except end;
   try BindEvents; except end;
   FLearn.BindUI;
   { Kick off /api/session immediately before the synchronous 3D Sandbox lattice

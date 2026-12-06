@@ -26,7 +26,8 @@ program pythian_tests_instrument_recipe;
 {$mode delphi}{$H+}
 
 uses SysUtils, Math, pythian.audio, pythian.synth, pythian.instrument.recipe,
-  pythian.instrument.catalog, pythian.automation, pythian.source.sample,
+  pythian.instrument.catalog, pythian.percussion, pythian.source.wind, pythian.source.modal,
+  pythian.automation, pythian.source.sample,
   pythian.sound.recipe.codec, pythian.hash
   {$ifndef pas2js}, pythian.wave{$endif};
 
@@ -90,7 +91,7 @@ var LCatalog: TInstrumentRecipes; LRecipe, LCopy, LVerify: TInstrumentRecipe;
   LRejected, LDifferent: Boolean;
 begin
   LCatalog := BuiltInInstrumentRecipes;
-  Check(Length(LCatalog) = 22, 'Authored catalog entries differ');
+  Check(Length(LCatalog) = 103, 'Authored catalog entries differ (expected 103)');
   SetLength(LSignals, Length(LCatalog));
   for I := 0 to High(LCatalog) do
   begin
@@ -343,10 +344,78 @@ begin
   finally LCurve.Free end;
 end;
 
+procedure CheckPercussionKitsAndNewSources;
+var
+  LChar: TPercussionCharacter;
+  LKind: TPercussionKind;
+  LSet: TPercussionSettings;
+  LDrum: TPercussionInstrument;
+  LClip, LClip2: TAudioClip;
+  LKitKick: array[TPercussionCharacter] of TAudioSamples;
+  LKitSnare: array[TPercussionCharacter] of TAudioSamples;
+  LRec: TInstrumentRecipe;
+  LA, LB: TPercussionCharacter;
+  K: Integer;
+  LDiff: Boolean;
+begin
+  { Verify all 7 percussion kits x 8 drum kinds render finite, audible, deterministic audio }
+  for LChar := Low(TPercussionCharacter) to High(TPercussionCharacter) do
+  begin
+    Check(TryParsePercussionCharacter(PercussionCharacterKey(LChar), LA) and (LA = LChar),
+      'Percussion character key round-trip failed');
+    for LKind := Low(TPercussionKind) to High(TPercussionKind) do
+    begin
+      LSet := DefaultPercussionSettings(LKind, CRate);
+      LSet.Character := LChar;
+      LDrum := TPercussionInstrument.Create(CRate, LSet);
+      try
+        LClip := RenderFrameTones(LDrum.PlanHit(0, 96, 731), CRate);
+        LClip2 := nil;
+        try
+          Check(Energy(LClip) > 0.00005, 'Percussion kit hit silent: ' +
+            PercussionCharacterKey(LChar) + '/' + IntToStr(Ord(LKind)));
+          LClip2 := RenderFrameTones(LDrum.PlanHit(0, 96, 731), CRate);
+          Compare(LClip, LClip2, 1.0);
+          if LKind = pkKick then LKitKick[LChar] := LClip.CopySamples;
+          if LKind = pkSnare then LKitSnare[LChar] := LClip.CopySamples;
+        finally
+          LClip2.Free;
+          LClip.Free;
+        end;
+      finally
+        LDrum.Free;
+      end;
+    end;
+  end;
+  { Confirm every pair of percussion kits sounds genuinely distinct }
+  for LA := Low(TPercussionCharacter) to High(TPercussionCharacter) do
+    for LB := Low(TPercussionCharacter) to High(TPercussionCharacter) do
+      if Ord(LB) > Ord(LA) then
+      begin
+        LDiff := False;
+        for K := 0 to Min(Length(LKitKick[LA]), Length(LKitKick[LB])) - 1 do
+          if Abs(LKitKick[LA][K] - LKitKick[LB][K]) > 0.001 then begin LDiff := True; Break; end;
+        if not LDiff then
+          for K := 0 to Min(Length(LKitSnare[LA]), Length(LKitSnare[LB])) - 1 do
+            if Abs(LKitSnare[LA][K] - LKitSnare[LB][K]) > 0.001 then begin LDiff := True; Break; end;
+        Check(LDiff, 'Percussion kits produced identical audio: ' +
+          PercussionCharacterKey(LA) + ' vs ' + PercussionCharacterKey(LB));
+      end;
+
+  { Reject out-of-bounds Wind and Modal source parameters }
+  LRec := FindInstrumentRecipe(BuiltInInstrumentRecipes, 'shakuhachi');
+  LRec.Zones[0].Source.Wind.FormantQ := 99.0;
+  RejectRecipe(LRec);
+  LRec := FindInstrumentRecipe(BuiltInInstrumentRecipes, 'marimba');
+  LRec.Zones[0].Source.Modal.DecaySeconds := 0.0;
+  RejectRecipe(LRec);
+end;
+
 begin
   CheckCatalog;
   CheckGateAndSample;
   CheckPlayedKeyAdmission;
   CheckFailures;
+  CheckPercussionKitsAndNewSources;
   WriteLn('Instrument recipe/catalog checks=', GChecks);
 end.

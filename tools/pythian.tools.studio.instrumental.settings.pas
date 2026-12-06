@@ -60,7 +60,7 @@ function CanonicalStudioInstrumentalConfig(const AConfig: TJSONObject): TJSONObj
 implementation
 
 uses SysUtils, pythian.audio, pythian.music.form, pythian.music.decisions,
-  pythian.acoustic.profile,
+  pythian.acoustic.profile, pythian.percussion,
   pythian.instrument.recipe, pythian.instrument.catalog,
   pythian.tools.studio.form, pythian.tools.studio.sounds,
   pythian.tools.studio.instrumental.config;
@@ -163,17 +163,26 @@ var
   LArr: TJSONArray;
   LRow, LAc, LBlendObj: TJSONObject;
   LFamily: TAcousticTimbreFamily;
+  LPercKit: TPercussionCharacter;
+  LKitStr: String;
   LJobId: String;
 begin
   Need((AObj <> nil) and (AObj.JSONType = jtObject), 'Multi-graph overrides must be an object');
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|') > 0,
+    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
   end;
   if AObj.Find('evolution_steps') <> nil then
     Number(AObj, 'evolution_steps', 0, 10);
+  if AObj.Find('percussion_kit') <> nil then
+  begin
+    Need(AObj.Find('percussion_kit').JSONType = jtString, 'percussion_kit must be text');
+    LKitStr := LowerCase(Trim(AObj.Strings['percussion_kit']));
+    Need((LKitStr = '') or (LKitStr = 'auto') or TryParsePercussionCharacter(LKitStr, LPercKit),
+      'Unsupported percussion_kit: ' + AObj.Strings['percussion_kit']);
+  end;
   if AObj.Find('production_pins') <> nil then
   begin
     Need(AObj.Find('production_pins').JSONType = jtArray, 'production_pins must be an array');

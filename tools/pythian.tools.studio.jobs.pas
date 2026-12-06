@@ -129,6 +129,7 @@ uses
   jsonparser,
   jsonscanner,
   pythian.hash,
+  pythian.percussion,
   pythian.wave.stream,
   pythian.tools.path,
   pythian.tools.studio.instrumental.config,
@@ -1286,12 +1287,13 @@ var
   LSoundDesign: TJSONObject;
   LSavedStyle: TJSONObject;
   LOtherStyle: TJSONObject;
+  LPercChar: TPercussionCharacter;
   LChanged: Boolean;
 begin
   Need(AWrite <> nil, 'Job write is required');
   Keys(AWrite, '|format|job_id|kind|project_id|project_revision|project_snapshot_sha256|' +
     'duration_ms|seeds|parent_job_id|retry_of|' +
-    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|style_id|style_blend|multi_graph|auto_save_style_name|base_style_id|base_style_weight|base_style_sound|');
+    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|percussion_kit|style_id|style_blend|multi_graph|auto_save_style_name|base_style_id|base_style_weight|base_style_sound|');
   Need(Text(AWrite, 'format') = StudioJobWriteFormat, 'Unsupported Studio job format');
   LJobId := Text(AWrite, 'job_id');
   Need(SafeId(LJobId), 'Invalid job identifier');
@@ -1527,6 +1529,17 @@ begin
             begin
               LChanged := LChanged or (AWrite.Arrays['instruments'].Strings[LIndex] <>
                 LParentResult.Objects['settings'].Arrays['instruments'].Strings[LIndex]);
+            end;
+          end;
+          if AWrite.Find('percussion_kit') <> nil then
+          begin
+            Need(AWrite.Find('percussion_kit').JSONType = jtString, 'percussion_kit must be text');
+            if (LowerCase(Trim(AWrite.Strings['percussion_kit'])) <> '') and
+               (LowerCase(Trim(AWrite.Strings['percussion_kit'])) <> 'auto') then
+            begin
+              Need(TryParsePercussionCharacter(AWrite.Strings['percussion_kit'], LPercChar),
+                'Unsupported percussion_kit: ' + AWrite.Strings['percussion_kit']);
+              LChanged := True;
             end;
           end;
           Need(LChanged, 'Change a sound or effect before rendering again');

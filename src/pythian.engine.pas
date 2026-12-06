@@ -97,6 +97,7 @@ type
     procedure ReleaseChannel(const AChannel: Integer);
 
     { Schedule or trigger any of Pythian's 8 built-in percussion instruments. }
+    procedure SetDrumCharacter(const ACharacter: TPercussionCharacter);
     function ScheduleDrum(const AKind: TPercussionKind; const AVelocity: Integer;
       const AStartOffsetSeconds: Double): Boolean;
     function TriggerDrum(const AKind: TPercussionKind; const AVelocity: Integer = 100): Boolean;
@@ -324,6 +325,23 @@ procedure TPythianSynthEngine.ReleaseChannel(const AChannel: Integer);
 begin
   CheckChannel(AChannel);
   FScheduler.StopGroup(AChannel);
+end;
+
+procedure TPythianSynthEngine.SetDrumCharacter(const ACharacter: TPercussionCharacter);
+var
+  LKind: TPercussionKind;
+  LSet: TPercussionSettings;
+  LNext: TPercussionInstrument;
+begin
+  FScheduler.StopGroup(FDrumBus);
+  for LKind := Low(TPercussionKind) to High(TPercussionKind) do
+  begin
+    LSet := DefaultPercussionSettings(LKind, FSampleRate);
+    LSet.Character := ACharacter;
+    LNext := TPercussionInstrument.Create(FSampleRate, LSet);
+    FDrums[LKind].Free;
+    FDrums[LKind] := LNext;
+  end;
 end;
 
 function TPythianSynthEngine.ScheduleDrum(const AKind: TPercussionKind;

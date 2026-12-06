@@ -72,6 +72,9 @@ var
   LDrums: array[0..2] of TPercussionInstrument;
   LSound: TMusicalSound;
   LDrumSettings: TPercussionSettings;
+  LOverrideKit: TPercussionCharacter;
+  LHasOverrideKit: Boolean;
+  LKitKey: String;
   LMaster: TAudioSamples;
   LStems: TBusSampleBlocks;
   LRootId, LRootPlan, LPlanHash: String;
@@ -167,6 +170,14 @@ begin
       LSound.CutoffHz := LMeta.Objects['applied_sound'].Integers['cutoff_hz'];
       LSound.SustainPercent := LMeta.Objects['applied_sound'].Integers['sustain_percent'];
     end;
+    LHasOverrideKit := False;
+    LOverrideKit := pcStandard;
+    if (ARequest.Find('percussion_kit') <> nil) and (ARequest.Find('percussion_kit').JSONType = jtString) then
+    begin
+      LKitKey := LowerCase(Trim(ARequest.Strings['percussion_kit']));
+      if (LKitKey <> '') and (LKitKey <> 'auto') and TryParsePercussionCharacter(LKitKey, LOverrideKit) then
+        LHasOverrideKit := True;
+    end;
     SetLength(LBindings, 6);
     for I := 0 to 2 do
     begin
@@ -195,6 +206,14 @@ begin
       LBindings[I].MaximumTones := 128;
       LRow := LMeta.Arrays['percussion'].Objects[I];
       LDrumSettings := DecodeStudioPercussionSettings(LRow, LReplayRate);
+      if LHasOverrideKit then
+      begin
+        LDrumSettings.Character := LOverrideKit;
+        if LRow.Find('character') <> nil then
+          LRow.Integers['character'] := Ord(LOverrideKit)
+        else
+          LRow.Add('character', Ord(LOverrideKit));
+      end;
       LDrums[I] := TPercussionInstrument.Create(LReplayRate, LDrumSettings);
       LBindings[I + 3].Instrument := LDrums[I].Instrument;
       LBindings[I + 3].Bus := LRow.Integers['output_bus'];

@@ -76,6 +76,7 @@ uses pythian.tools.effects.json, SysUtils, Math, pythian.audio, pythian.text,
   pythian.automation, pythian.additive,
   pythian.synth, pythian.svf, pythian.source.wavetable, pythian.source.sample,
   pythian.source.karplus, pythian.source.unison,
+  pythian.source.wind, pythian.source.modal, pythian.percussion,
   pythian.oscillator, pythian.biquad, pythian.filter,
   pythian.instrument.catalog, pythian.effects.catalog, pythian.effects.rack, pythian.effects,
   pythian.tools.json, pythian.time;
@@ -305,6 +306,38 @@ begin
       Result.Add('detune_cents', ASource.Unison.DetuneCents);
       Result.Add('stereo_spread', ASource.Unison.StereoSpread);
     end;
+    iskWind:
+    begin
+      Result.Add('excitation', Ord(ASource.Wind.Excitation));
+      Result.Add('breath_noise', ASource.Wind.BreathNoise);
+      Result.Add('chiff_amount', ASource.Wind.ChiffAmount);
+      Result.Add('reed_hardness', ASource.Wind.ReedHardness);
+      Result.Add('odd_even_balance', ASource.Wind.OddEvenBalance);
+      Result.Add('formant1_hz', ASource.Wind.Formant1Hz);
+      Result.Add('formant2_hz', ASource.Wind.Formant2Hz);
+      Result.Add('formant3_hz', ASource.Wind.Formant3Hz);
+      Result.Add('formant_q', ASource.Wind.FormantQ);
+      Result.Add('formant_mix', ASource.Wind.FormantMix);
+      Result.Add('formant_mod_hz', ASource.Wind.FormantModHz);
+      Result.Add('formant_mod_depth', ASource.Wind.FormantModDepth);
+      Result.Add('vibrato_hz', ASource.Wind.VibratoHz);
+      Result.Add('vibrato_cents', ASource.Wind.VibratoCents);
+      Result.Add('vibrato_delay_sec', ASource.Wind.VibratoDelaySec);
+    end;
+    iskModal:
+    begin
+      Result.Add('profile', Ord(ASource.Modal.Profile));
+      Result.Add('mallet_hardness', ASource.Modal.MalletHardness);
+      Result.Add('strike_noise', ASource.Modal.StrikeNoise);
+      Result.Add('decay_seconds', ASource.Modal.DecaySeconds);
+      Result.Add('high_damping', ASource.Modal.HighDamping);
+      Result.Add('inharmonicity', ASource.Modal.Inharmonicity);
+      Result.Add('pitch_drop_cents', ASource.Modal.PitchDropCents);
+      Result.Add('pitch_drop_sec', ASource.Modal.PitchDropSec);
+      Result.Add('tremolo_hz', ASource.Modal.TremoloHz);
+      Result.Add('tremolo_depth', ASource.Modal.TremoloDepth);
+      Result.Add('stereo_spread', ASource.Modal.StereoSpread);
+    end;
   else
     Result.Free;
     raise EAudio.Create('Unsupported sound source');
@@ -413,6 +446,45 @@ begin
       Result.Unison.DetuneCents := NumericValue(LObject.Find('detune_cents'), 0, 100);
       Result.Unison.StereoSpread := NumericValue(LObject.Find('stereo_spread'), 0, 1);
     end;
+    iskWind:
+    begin
+      ObjectValue(LObject,
+        '|kind|excitation|breath_noise|chiff_amount|reed_hardness|odd_even_balance|' +
+        'formant1_hz|formant2_hz|formant3_hz|formant_q|formant_mix|formant_mod_hz|' +
+        'formant_mod_depth|vibrato_hz|vibrato_cents|vibrato_delay_sec|', 16);
+      Result.Wind.Excitation := TWindExcitationKind(WholeValue(LObject.Find('excitation'), 0, Ord(High(TWindExcitationKind))));
+      Result.Wind.BreathNoise := NumericValue(LObject.Find('breath_noise'), 0, 1);
+      Result.Wind.ChiffAmount := NumericValue(LObject.Find('chiff_amount'), 0, 1);
+      Result.Wind.ReedHardness := NumericValue(LObject.Find('reed_hardness'), 0, 1);
+      Result.Wind.OddEvenBalance := NumericValue(LObject.Find('odd_even_balance'), 0, 1);
+      Result.Wind.Formant1Hz := NumericValue(LObject.Find('formant1_hz'), 0, 16000);
+      Result.Wind.Formant2Hz := NumericValue(LObject.Find('formant2_hz'), 0, 16000);
+      Result.Wind.Formant3Hz := NumericValue(LObject.Find('formant3_hz'), 0, 16000);
+      Result.Wind.FormantQ := NumericValue(LObject.Find('formant_q'), 0.5, 18.0);
+      Result.Wind.FormantMix := NumericValue(LObject.Find('formant_mix'), 0, 1);
+      Result.Wind.FormantModHz := NumericValue(LObject.Find('formant_mod_hz'), 0, 16.0);
+      Result.Wind.FormantModDepth := NumericValue(LObject.Find('formant_mod_depth'), 0, 0.75);
+      Result.Wind.VibratoHz := NumericValue(LObject.Find('vibrato_hz'), 0, 12.0);
+      Result.Wind.VibratoCents := NumericValue(LObject.Find('vibrato_cents'), 0, 80.0);
+      Result.Wind.VibratoDelaySec := NumericValue(LObject.Find('vibrato_delay_sec'), 0, 1.5);
+    end;
+    iskModal:
+    begin
+      ObjectValue(LObject,
+        '|kind|profile|mallet_hardness|strike_noise|decay_seconds|high_damping|' +
+        'inharmonicity|pitch_drop_cents|pitch_drop_sec|tremolo_hz|tremolo_depth|stereo_spread|', 12);
+      Result.Modal.Profile := TModalProfile(WholeValue(LObject.Find('profile'), 0, Ord(High(TModalProfile))));
+      Result.Modal.MalletHardness := NumericValue(LObject.Find('mallet_hardness'), 0, 1);
+      Result.Modal.StrikeNoise := NumericValue(LObject.Find('strike_noise'), 0, 1);
+      Result.Modal.DecaySeconds := NumericValue(LObject.Find('decay_seconds'), 0.05, 12.0);
+      Result.Modal.HighDamping := NumericValue(LObject.Find('high_damping'), 0, 1);
+      Result.Modal.Inharmonicity := NumericValue(LObject.Find('inharmonicity'), -0.25, 0.50);
+      Result.Modal.PitchDropCents := NumericValue(LObject.Find('pitch_drop_cents'), -600, 600);
+      Result.Modal.PitchDropSec := NumericValue(LObject.Find('pitch_drop_sec'), 0.005, 0.50);
+      Result.Modal.TremoloHz := NumericValue(LObject.Find('tremolo_hz'), 0, 14.0);
+      Result.Modal.TremoloDepth := NumericValue(LObject.Find('tremolo_depth'), 0, 0.85);
+      Result.Modal.StereoSpread := NumericValue(LObject.Find('stereo_spread'), 0, 1);
+    end;
   end;
 end;
 
@@ -422,7 +494,9 @@ var
   LZone: TInstrumentZoneRecipe;
   LRows: TJSONArray;
   LControls: TJSONArray;
+  LRolesArr: TJSONArray;
   LGate: TJSONObject;
+  LRole: TInstrumentRole;
   I: Integer;
   J: Integer;
 begin
@@ -431,6 +505,18 @@ begin
   Result.Add('id', NativeJSONText(LRecipe.Id));
   Result.Add('caption', NativeJSONText(LRecipe.Caption));
   Result.Add('origin', NativeJSONText(LRecipe.Origin));
+  if LRecipe.Category <> icElectronicSynth then
+    Result.Add('category', InstrumentCategoryKey(LRecipe.Category));
+  if LRecipe.MixClass <> imcElectronicSynth then
+    Result.Add('mix_class', InstrumentMixClassKey(LRecipe.MixClass));
+  if LRecipe.Roles <> [] then
+  begin
+    LRolesArr := TJSONArray.Create;
+    for LRole := Low(TInstrumentRole) to High(TInstrumentRole) do
+      if LRole in LRecipe.Roles then
+        LRolesArr.Add(Ord(LRole));
+    Result.Add('roles', LRolesArr);
+  end;
   LRows := TJSONArray.Create;
   Result.Add('zones', LRows);
   try
@@ -500,16 +586,41 @@ var
   LControls: TJSONArray;
   LVoiceKeys: String;
   LVoiceCount: Integer;
+  LRootKeys: String;
+  LRootCount: Integer;
+  LHasCat, LHasMix, LHasRoles: Boolean;
   LHasSvf, LHasVelCut, LHasKeyTrk: Boolean;
   I: Integer;
   J: Integer;
 begin
   Result := Default(TInstrumentRecipe);
-  LObject := ObjectValue(AValue, '|format|id|caption|origin|zones|', 5);
+  Need((AValue <> nil) and (AValue.JSONType = jtObject), 'Sound settings need an object');
+  LObject := TJSONObject(AValue);
+  LHasCat := LObject.Find('category') <> nil;
+  LHasMix := LObject.Find('mix_class') <> nil;
+  LHasRoles := LObject.Find('roles') <> nil;
+  LRootKeys := '|format|id|caption|origin|zones|';
+  LRootCount := 5;
+  if LHasCat then begin LRootKeys := LRootKeys + 'category|'; Inc(LRootCount); end;
+  if LHasMix then begin LRootKeys := LRootKeys + 'mix_class|'; Inc(LRootCount); end;
+  if LHasRoles then begin LRootKeys := LRootKeys + 'roles|'; Inc(LRootCount); end;
+  LObject := ObjectValue(LObject, LRootKeys, LRootCount);
   Need(TextValue(LObject.Find('format'), 64) = 'pythian.instrument.recipe.v1', 'Unknown instrument recipe format');
   Result.Id := TextValue(LObject.Find('id'), 128);
   Result.Caption := TextValue(LObject.Find('caption'), 128);
   Result.Origin := TextValue(LObject.Find('origin'), 512);
+  if LHasCat then
+    Need(TryParseInstrumentCategory(String(TextValue(LObject.Find('category'), 64)), Result.Category),
+      'Unknown instrument category');
+  if LHasMix then
+    Need(TryParseInstrumentMixClass(String(TextValue(LObject.Find('mix_class'), 64)), Result.MixClass),
+      'Unknown instrument mix_class');
+  if LHasRoles then
+  begin
+    LArray := ArrayValue(LObject.Find('roles'), 0, 4);
+    for I := 0 to LArray.Count - 1 do
+      Include(Result.Roles, TInstrumentRole(WholeValue(LArray[I], 0, Ord(High(TInstrumentRole)))));
+  end;
   LZones := ArrayValue(LObject.Find('zones'), 1, StudioSoundMaximumZones);
   SetLength(Result.Zones, LZones.Count);
   for I := 0 to High(Result.Zones) do
@@ -680,7 +791,9 @@ end;
 function StudioSoundCatalog: TJSONObject;
 var
   LRecipes: TInstrumentRecipes;
-  LRows: TJSONArray;
+  LRows, LCats, LKits: TJSONArray;
+  LCat: TInstrumentCategory;
+  LKit: TPercussionCharacter;
   I: Integer;
 begin
   LRecipes := BuiltInInstrumentRecipes;
@@ -691,6 +804,16 @@ begin
     'maximum_table_harmonics', MaximumTableHarmonics,
     'maximum_curve_points', MaximumAutomationPoints]);
   Result.Add('default_mix', EncodeStudioMixRecipe(DefaultStemMixRecipe(6)));
+  LCats := TJSONArray.Create;
+  for LCat := Low(TInstrumentCategory) to High(TInstrumentCategory) do
+    LCats.Add(TJSONObject.Create(['key', InstrumentCategoryKey(LCat),
+      'label', InstrumentCategoryLabel(LCat)]));
+  Result.Add('categories', LCats);
+  LKits := TJSONArray.Create;
+  for LKit := Low(TPercussionCharacter) to High(TPercussionCharacter) do
+    LKits.Add(TJSONObject.Create(['key', PercussionCharacterKey(LKit),
+      'label', PercussionCharacterLabel(LKit)]));
+  Result.Add('percussion_kits', LKits);
   LRows := TJSONArray.Create;
   Result.Add('instruments', LRows);
   try
@@ -853,7 +976,12 @@ begin
   else if (Pos('classic', LHint) > 0) or (Pos('piano', LHint) > 0) or
           (Pos('chamber', LHint) > 0) or (Pos('string', LHint) > 0) or
           (Pos('orchestr', LHint) > 0) or (Pos('sonata', LHint) > 0) or
-          (LNames[1] = 'grand-piano') or (LNames[1] = 'bowed-strings') then
+          (Pos('world', LHint) > 0) or (Pos('indigenous', LHint) > 0) or
+          (Pos('folk', LHint) > 0) or (Pos('japan', LHint) > 0) or
+          (Pos('jazz', LHint) > 0) or
+          (LRecipes[0].MixClass = imcAcousticNatural) or
+          (LRecipes[1].MixClass = imcAcousticNatural) or
+          (LRecipes[2].MixClass = imcAcousticNatural) then
     LKind := 'acoustic'
   else if (Pos('lofi', LHint) > 0) or (Pos('lo-fi', LHint) > 0) or
           (Pos('chillhop', LHint) > 0) or (Pos('jazz', LHint) > 0) or
@@ -1653,20 +1781,24 @@ begin
   LDyn := AProfile.DynamicRange01;
   LEffectiveSynthGrit := LGrit * (0.30 + 0.70 * Clamp01(LGFuzz / 0.30 + (1.0 - LSpace) * 0.40));
 
-  LIsPiano0 := (LNames[0] = 'grand-piano');
-  LIsPiano1 := (LNames[1] = 'grand-piano');
-  LIsPiano2 := (LNames[2] = 'grand-piano');
-  LIsAcoustic0 := LIsPiano0 or (LNames[0] = 'cello-bass');
-  LIsAcoustic1 := LIsPiano1 or (LNames[1] = 'bowed-strings') or (LNames[1] = 'warm-brass');
-  LIsAcoustic2 := LIsPiano2 or (LNames[2] = 'bowed-strings') or (LNames[2] = 'warm-brass');
-  LIsAcousticEnsemble := (AProfile.TimbreFamily in [atfAcousticPiano, atfChamberStrings]) or
-    (LIsAcoustic0 and LIsAcoustic1);
-  LIsKeysHarmony := (LNames[1] = 'lofi-keys') or (LNames[1] = 'electric-piano') or (LNames[1] = 'additive-keys');
+  LIsPiano0 := (LNames[0] = 'grand-piano') or (LNames[0] = 'upright-piano');
+  LIsPiano1 := (LNames[1] = 'grand-piano') or (LNames[1] = 'upright-piano');
+  LIsPiano2 := (LNames[2] = 'grand-piano') or (LNames[2] = 'upright-piano');
+  LIsAcoustic0 := LIsPiano0 or (LRecipes[0].MixClass = imcAcousticNatural);
+  LIsAcoustic1 := LIsPiano1 or (LRecipes[1].MixClass = imcAcousticNatural) or
+    ((LRecipes[1].MixClass = imcAmbientPad) and (LRecipes[1].Category in [icVocalChoir, icWorldIndigenous]));
+  LIsAcoustic2 := LIsPiano2 or (LRecipes[2].MixClass = imcAcousticNatural) or
+    ((LRecipes[2].MixClass = imcAmbientPad) and (LRecipes[2].Category in [icVocalChoir, icWorldIndigenous]));
+  LIsKeysHarmony := (LRecipes[1].MixClass = imcElectricClean) and (LRecipes[1].Category = icKeysOrgan);
 
-  LIsGuitarRhythm := (LNames[1] = 'crunch-guitar') or (LNames[1] = 'fuzz-guitar');
-  LIsGuitarLead := (LNames[2] = 'fuzz-guitar') or (LNames[2] = 'crunch-guitar');
-  LIsCleanGuitarRhythm := (LNames[1] = 'clean-guitar') or (LNames[1] = 'plucked-string');
-  LIsCleanGuitarLead := (LNames[2] = 'clean-guitar') or (LNames[2] = 'plucked-string');
+  LIsGuitarRhythm := (LRecipes[1].MixClass = imcElectricDriven) and (LRecipes[1].Category = icGuitarPlucked);
+  LIsGuitarLead := (LRecipes[2].MixClass = imcElectricDriven) and (LRecipes[2].Category = icGuitarPlucked);
+  LIsCleanGuitarRhythm := (LRecipes[1].MixClass = imcElectricClean) and (LRecipes[1].Category = icGuitarPlucked);
+  LIsCleanGuitarLead := (LRecipes[2].MixClass = imcElectricClean) and (LRecipes[2].Category = icGuitarPlucked);
+  LIsAcousticEnsemble := (AProfile.TimbreFamily in [atfAcousticPiano, atfChamberStrings]) or
+    ((LIsAcoustic0 or LIsAcoustic1 or LIsAcoustic2) and
+     (not LIsGuitarRhythm) and (not LIsGuitarLead) and
+     (LRecipes[0].MixClass <> imcElectricDriven));
   LIsRockBand := (not LIsAcousticEnsemble) and
     ((AProfile.TimbreFamily = atfRockGuitar) or LIsGuitarRhythm or LIsGuitarLead);
   LIsSpaciousBlues := LIsRockBand and (LGrit < 0.40) and (LSpace >= 0.50) and (LDrive < 0.25) and (LPunch < 0.42);
@@ -1713,6 +1845,12 @@ begin
       LRecipes[0].Zones[0].Source.Karplus.BodyDrive := Lerp(0.24, 0.54, Max(LGrit, LGFuzz));
       LRecipes[0].Zones[0].Source.Karplus.PickAttack := Lerp(0.50, 0.80, Max(LPunch, LGrit));
       LRecipes[0].Zones[0].Voice.CutoffHz := SafeHz(Lerp(1800.0, 3400.0, 0.5 * LB + 0.5 * LGrit));
+    end
+    else if LIsAcoustic0 or (LRecipes[0].Zones[0].Source.Kind in [iskWind, iskModal, iskKarplus]) then
+    begin
+      { Preserve physical acoustic/wind/modal/plucked bass character: gentle room-tail scale only }
+      LRecipes[0].Zones[0].Voice.Envelope.ReleaseSeconds :=
+        Max(0.10, Min(1.5, LRecipes[0].Zones[0].Voice.Envelope.ReleaseSeconds * Lerp(0.88, 1.18, LSpace)));
     end
     else
     begin
@@ -1776,6 +1914,13 @@ begin
     begin
       LRecipes[1].Zones[0].Voice.CutoffHz := SafeHz(Lerp(2400.0, 4800.0, LB));
       LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.24, 0.48, LSpace);
+    end
+    else if LIsAcoustic1 or (LRecipes[1].Zones[0].Source.Kind in [iskWind, iskModal]) then
+    begin
+      { Preserve authored acoustic/world/wind/modal/vocal harmony character cleanly }
+      for Z := 0 to High(LRecipes[1].Zones) do
+        LRecipes[1].Zones[Z].Voice.Envelope.ReleaseSeconds :=
+          Max(0.08, Min(2.0, LRecipes[1].Zones[Z].Voice.Envelope.ReleaseSeconds * Lerp(0.90, 1.22, LSpace)));
     end
     else if LRecipes[1].Zones[0].Source.Kind = iskKarplus then
     begin
@@ -1894,6 +2039,13 @@ begin
     begin
       LRecipes[2].Zones[0].Voice.CutoffHz := SafeHz(Lerp(2800.0, 5600.0, LB));
       LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.24, 0.48, LSpace);
+    end
+    else if LIsAcoustic2 or (LRecipes[2].Zones[0].Source.Kind in [iskWind, iskModal]) then
+    begin
+      { Preserve authored acoustic/world/wind/modal/vocal lead character cleanly }
+      for Z := 0 to High(LRecipes[2].Zones) do
+        LRecipes[2].Zones[Z].Voice.Envelope.ReleaseSeconds :=
+          Max(0.08, Min(2.0, LRecipes[2].Zones[Z].Voice.Envelope.ReleaseSeconds * Lerp(0.90, 1.22, LSpace)));
     end
     else if LRecipes[2].Zones[0].Source.Kind = iskKarplus then
     begin

@@ -33,13 +33,15 @@ uses pythian.instrument.recipe, pythian.text;
   Callers may edit, append or replace recipes; no global registry owns them.
   Realization validates the requested rate and complete declared key range. }
 function BuiltInInstrumentRecipes: TInstrumentRecipes;
+function BuiltInInstrumentRecipesByCategory(const ACategory: TInstrumentCategory): TInstrumentRecipes;
 function FindInstrumentRecipe(const ARecipes: TInstrumentRecipes;
   const AId: TScalarText): TInstrumentRecipe;
 
 implementation
 
 uses pythian.audio, pythian.oscillator, pythian.synth, pythian.svf,
-  pythian.biquad, pythian.automation, pythian.additive;
+  pythian.biquad, pythian.automation, pythian.additive,
+  pythian.instrument.catalog.acoustic, pythian.instrument.catalog.world;
 
 function NewRecipe(const AId, ACaption: String): TInstrumentRecipe;
 begin
@@ -973,6 +975,56 @@ begin
     SetPoint(Controls[0].Curve.Points, 1, 0.11, 3800.0, atExponential);
     SetPoint(Controls[0].Curve.Points, 2, 0.42, 2400.0, atHold);
   end;
+
+  { Assign canonical Category, MixClass, and Roles metadata for preserved 0..21 recipes }
+  Result[0].Category  := icBass;            Result[0].MixClass  := imcElectronicSynth; Result[0].Roles  := [irBass];
+  Result[1].Category  := icElectronicSynth; Result[1].MixClass  := imcElectronicSynth; Result[1].Roles  := [irLead];
+  Result[2].Category  := icElectronicSynth; Result[2].MixClass  := imcElectronicSynth; Result[2].Roles  := [irPercussive];
+  Result[3].Category  := icKeysOrgan;       Result[3].MixClass  := imcElectricClean;   Result[3].Roles  := [irHarmony, irLead];
+  Result[4].Category  := icElectronicSynth; Result[4].MixClass  := imcAmbientPad;      Result[4].Roles  := [irHarmony];
+  Result[5].Category  := icMalletTunedPerc; Result[5].MixClass  := imcElectronicSynth; Result[5].Roles  := [irHarmony, irLead];
+  Result[6].Category  := icKeysOrgan;       Result[6].MixClass  := imcElectricClean;   Result[6].Roles  := [irHarmony, irLead];
+  Result[7].Category  := icElectronicSynth; Result[7].MixClass  := imcAmbientPad;      Result[7].Roles  := [irHarmony];
+  Result[8].Category  := icBass;            Result[8].MixClass  := imcElectronicSynth; Result[8].Roles  := [irBass];
+  Result[9].Category  := icElectronicSynth; Result[9].MixClass  := imcAmbientPad;      Result[9].Roles  := [irHarmony];
+  Result[10].Category := icGuitarPlucked;   Result[10].MixClass := imcElectricClean;   Result[10].Roles := [irHarmony, irLead];
+  Result[11].Category := icKeysOrgan;       Result[11].MixClass := imcElectricClean;   Result[11].Roles := [irHarmony, irLead];
+  Result[12].Category := icElectronicSynth; Result[12].MixClass := imcElectronicSynth; Result[12].Roles := [irBass, irLead];
+  Result[13].Category := icKeysOrgan;       Result[13].MixClass := imcElectricClean;   Result[13].Roles := [irHarmony, irLead];
+  Result[14].Category := icBass;            Result[14].MixClass := imcElectricDriven;  Result[14].Roles := [irBass];
+  Result[15].Category := icGuitarPlucked;   Result[15].MixClass := imcElectricDriven;  Result[15].Roles := [irHarmony, irLead];
+  Result[16].Category := icGuitarPlucked;   Result[16].MixClass := imcElectricDriven;  Result[16].Roles := [irLead, irHarmony];
+  Result[17].Category := icGuitarPlucked;   Result[17].MixClass := imcElectricClean;   Result[17].Roles := [irHarmony, irLead];
+  Result[18].Category := icKeysOrgan;       Result[18].MixClass := imcAcousticNatural; Result[18].Roles := [irBass, irHarmony, irLead];
+  Result[19].Category := icBowedStrings;    Result[19].MixClass := imcAcousticNatural; Result[19].Roles := [irHarmony, irLead];
+  Result[20].Category := icBass;            Result[20].MixClass := imcAcousticNatural; Result[20].Roles := [irBass];
+  Result[21].Category := icBrass;           Result[21].MixClass := imcAcousticNatural; Result[21].Roles := [irHarmony, irLead];
+
+  { Append comprehensive acoustic, orchestral, jazz, folk, woodwind, brass, mallet,
+    world/indigenous, Japanese, Americas/cultural, vocal/choir, and synth catalog }
+  AppendAcousticCatalogRecipes(Result);
+  AppendWorldCatalogRecipes(Result);
+end;
+
+function BuiltInInstrumentRecipesByCategory(const ACategory: TInstrumentCategory): TInstrumentRecipes;
+var
+  LAll: TInstrumentRecipes;
+  I, LCount: Integer;
+begin
+  Result := nil;
+  LAll := BuiltInInstrumentRecipes;
+  LCount := 0;
+  for I := 0 to High(LAll) do
+    if LAll[I].Category = ACategory then
+      Inc(LCount);
+  SetLength(Result, LCount);
+  LCount := 0;
+  for I := 0 to High(LAll) do
+    if LAll[I].Category = ACategory then
+    begin
+      Result[LCount] := CopyInstrumentRecipe(LAll[I]);
+      Inc(LCount);
+    end;
 end;
 
 function FindInstrumentRecipe(const ARecipes: TInstrumentRecipes;

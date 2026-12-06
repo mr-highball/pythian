@@ -53,6 +53,7 @@ implementation
 uses SysUtils, pythian.binary, pythian.text, pythian.stream.bytes,
   pythian.automation, pythian.additive, pythian.source.wavetable,
   pythian.source.sample, pythian.source.karplus, pythian.source.unison,
+  pythian.source.wind, pythian.source.modal,
   pythian.oscillator, pythian.synth, pythian.svf,
   pythian.filter, pythian.biquad, pythian.effects.catalog, pythian.effects.rack;
 
@@ -277,19 +278,61 @@ begin
     ASource.Karplus := DefaultKarplusSettings;
     ASource.Unison := DefaultUnisonSettings;
   end;
+  if AVersion >= 5 then
+  begin
+    ASource.Wind.Excitation := TWindExcitationKind(AIO.Count(
+      Ord(ASource.Wind.Excitation), Ord(High(TWindExcitationKind))));
+    ASource.Wind.BreathNoise := AIO.R(ASource.Wind.BreathNoise);
+    ASource.Wind.ChiffAmount := AIO.R(ASource.Wind.ChiffAmount);
+    ASource.Wind.ReedHardness := AIO.R(ASource.Wind.ReedHardness);
+    ASource.Wind.OddEvenBalance := AIO.R(ASource.Wind.OddEvenBalance);
+    ASource.Wind.Formant1Hz := AIO.R(ASource.Wind.Formant1Hz);
+    ASource.Wind.Formant2Hz := AIO.R(ASource.Wind.Formant2Hz);
+    ASource.Wind.Formant3Hz := AIO.R(ASource.Wind.Formant3Hz);
+    ASource.Wind.FormantQ := AIO.R(ASource.Wind.FormantQ);
+    ASource.Wind.FormantMix := AIO.R(ASource.Wind.FormantMix);
+    ASource.Wind.FormantModHz := AIO.R(ASource.Wind.FormantModHz);
+    ASource.Wind.FormantModDepth := AIO.R(ASource.Wind.FormantModDepth);
+    ASource.Wind.VibratoHz := AIO.R(ASource.Wind.VibratoHz);
+    ASource.Wind.VibratoCents := AIO.R(ASource.Wind.VibratoCents);
+    ASource.Wind.VibratoDelaySec := AIO.R(ASource.Wind.VibratoDelaySec);
+    ASource.Modal.Profile := TModalProfile(AIO.Count(
+      Ord(ASource.Modal.Profile), Ord(High(TModalProfile))));
+    ASource.Modal.MalletHardness := AIO.R(ASource.Modal.MalletHardness);
+    ASource.Modal.StrikeNoise := AIO.R(ASource.Modal.StrikeNoise);
+    ASource.Modal.DecaySeconds := AIO.R(ASource.Modal.DecaySeconds);
+    ASource.Modal.HighDamping := AIO.R(ASource.Modal.HighDamping);
+    ASource.Modal.Inharmonicity := AIO.R(ASource.Modal.Inharmonicity);
+    ASource.Modal.PitchDropCents := AIO.R(ASource.Modal.PitchDropCents);
+    ASource.Modal.PitchDropSec := AIO.R(ASource.Modal.PitchDropSec);
+    ASource.Modal.TremoloHz := AIO.R(ASource.Modal.TremoloHz);
+    ASource.Modal.TremoloDepth := AIO.R(ASource.Modal.TremoloDepth);
+    ASource.Modal.StereoSpread := AIO.R(ASource.Modal.StereoSpread);
+  end
+  else
+  begin
+    ASource.Wind := DefaultWindSettings;
+    ASource.Modal := DefaultModalSettings;
+  end;
 end;
 
 function InstrumentCodecVersion(const ARecipe: TInstrumentRecipe): Integer;
 var
   I: Integer;
 begin
+  if (ARecipe.Category <> icElectronicSynth) or
+     (ARecipe.MixClass <> imcElectronicSynth) or
+     (ARecipe.Roles <> []) then
+    Exit(5);
   Result := 1;
   for I := 0 to High(ARecipe.Zones) do
   begin
+    if ARecipe.Zones[I].Source.Kind in [iskWind, iskModal] then
+      Exit(5);
     if (ARecipe.Zones[I].Voice.VelocityCutoffAmount <> 0.0) or
        (ARecipe.Zones[I].Voice.KeyTrackAmount <> 0.0) then
-      Exit(4);
-    if (ARecipe.Zones[I].Source.Kind = iskKarplus) and
+      Result := 4
+    else if (Result < 3) and (ARecipe.Zones[I].Source.Kind = iskKarplus) and
        ((ARecipe.Zones[I].Source.Karplus.SustainSeconds > 0.0) or
         (ARecipe.Zones[I].Source.Karplus.BodyDrive > 0.0) or
         (ARecipe.Zones[I].Source.Karplus.PickAttack > 0.0)) then
@@ -306,6 +349,8 @@ var I: Integer;
   J: Integer;
   LMagic: Integer;
   LVersion: Integer;
+  LRolesMask: Integer;
+  LRole: TInstrumentRole;
 begin
   if AIO.FReading then
   begin
@@ -314,12 +359,14 @@ begin
     else if LMagic = $32524950 then LVersion := 2
     else if LMagic = $33524950 then LVersion := 3
     else if LMagic = $34524950 then LVersion := 4
+    else if LMagic = $35524950 then LVersion := 5
     else raise EAudio.Create('Unsupported instrument recipe format');
   end
   else
   begin
     LVersion := InstrumentCodecVersion(ARecipe);
     case LVersion of
+      5: LMagic := $35524950;
       4: LMagic := $34524950;
       3: LMagic := $33524950;
       2: LMagic := $32524950;
@@ -331,6 +378,32 @@ begin
   ARecipe.Id := AIO.Text(ARecipe.Id, 1024);
   ARecipe.Caption := AIO.Text(ARecipe.Caption, 4096);
   ARecipe.Origin := AIO.Text(ARecipe.Origin, 65536);
+  if LVersion >= 5 then
+  begin
+    ARecipe.Category := TInstrumentCategory(AIO.Count(
+      Ord(ARecipe.Category), Ord(High(TInstrumentCategory))));
+    ARecipe.MixClass := TInstrumentMixClass(AIO.Count(
+      Ord(ARecipe.MixClass), Ord(High(TInstrumentMixClass))));
+    LRolesMask := 0;
+    if not AIO.FReading then
+      for LRole := Low(TInstrumentRole) to High(TInstrumentRole) do
+        if LRole in ARecipe.Roles then
+          LRolesMask := LRolesMask or (1 shl Ord(LRole));
+    LRolesMask := AIO.Count(LRolesMask, 15);
+    if AIO.FReading then
+    begin
+      ARecipe.Roles := [];
+      for LRole := Low(TInstrumentRole) to High(TInstrumentRole) do
+        if (LRolesMask and (1 shl Ord(LRole))) <> 0 then
+          Include(ARecipe.Roles, LRole);
+    end;
+  end
+  else
+  begin
+    ARecipe.Category := icElectronicSynth;
+    ARecipe.MixClass := imcElectronicSynth;
+    ARecipe.Roles := [];
+  end;
   SetLength(ARecipe.Zones, AIO.Count(Length(ARecipe.Zones), 256));
   for I := 0 to High(ARecipe.Zones) do
   begin
