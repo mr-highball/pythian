@@ -36,7 +36,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v9';
+  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v10';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
