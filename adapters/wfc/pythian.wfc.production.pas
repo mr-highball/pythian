@@ -32,12 +32,14 @@ interface
 uses
   SysUtils,
   wfc,
+  pythian.percussion,
   pythian.acoustic.profile,
   pythian.wfc.style.learner;
 
 const
-  WfcProductionPlanVersion = 4;
+  WfcProductionPlanVersion = 5;
   WfcProductionPassCount = 7;
+  WfcProductionOrchestratedPassCount = 11;
   WfcProductionCellsPerBar = 8;
   MaximumProductionBars = 256;
 
@@ -154,8 +156,28 @@ type
     DrumPhraseToken: String;    // '' = unconstrained
     GroovePatternToken: String; // '' = unconstrained
     VoicingToken: String;       // '' = unconstrained
+    BassInstId: String;         // '' = unconstrained (Pass 7: orch_bass)
+    HarmInstId: String;         // '' = unconstrained (Pass 8: orch_harmony)
+    LeadInstId: String;         // '' = unconstrained (Pass 9: orch_lead)
+    PercToken: String;          // '' = unconstrained (Pass 10: orch_perc 'kit_<k>+<aux>')
   end;
   TProductionBarPins = array of TProductionBarPin;
+
+  TProductionOrchestrationConfig = record
+    Enabled: Boolean;
+    DynamicMode: Boolean;
+    Corpus: TLearnedOrchestrationCorpus;
+    DefaultBassId: String;
+    DefaultHarmId: String;
+    DefaultLeadId: String;
+    DefaultKit: TPercussionCharacter;
+    DefaultAux: TOrchestrationAuxKind;
+    ForceAux: Boolean;
+    PrevChapterBassId: String;
+    PrevChapterHarmId: String;
+    PrevChapterLeadId: String;
+    PrevChapterPercToken: String;
+  end;
 
   TProductionBarPlan = record
     BarIndex: Integer;
@@ -181,6 +203,13 @@ type
     GroovePatternIndex: Integer; // -1 = auto/unlearned, 0..7 = learned DrumPatterns[] index
     Voicing: TProductionVoicingRole;
     VoicingToken: String;
+    { Passes 7..10: Per-bar collapsed WFC orchestration & percussion variety }
+    BassInstId: String;
+    HarmInstId: String;
+    LeadInstId: String;
+    PercKit: TPercussionCharacter;
+    AuxPerc: TOrchestrationAuxKind;
+    PercToken: String;
     ArpVelocity: Integer;
     FilterCutoffScale: Double;
     BloomSend01: Double;
@@ -226,7 +255,13 @@ type
     LearnedBarCount: Integer;
     DonorSummary: String;
     LearnedSummary: String;
+    OrchestrationEnabled: Boolean;
+    OrchestrationSummary: String;
+    OrchestrationVoicesSummary: String;
   end;
+
+function DefaultProductionOrchestrationConfig: TProductionOrchestrationConfig;
+function CopyProductionOrchestrationConfig(const ASrc: TProductionOrchestrationConfig): TProductionOrchestrationConfig;
 
 function ProductionArcToken(const AArc: TProductionArcKind): String;
 function ProductionTextureToken(const ATexture: TProductionTextureKind): String;
@@ -259,6 +294,11 @@ function SolveWfcProductionPlan(const ABarCount: Integer;
   const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
   const APins: TProductionBarPins;
   const ALearned: TLearnedProductionCorpus): TProductionPlan; overload;
+function SolveWfcProductionPlan(const ABarCount: Integer;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
+  const APins: TProductionBarPins;
+  const ALearned: TLearnedProductionCorpus;
+  const AOrch: TProductionOrchestrationConfig): TProductionPlan; overload;
 
 implementation
 
@@ -302,6 +342,26 @@ const
     'voic_open_triad', 'voic_power_stack', 'voic_palm_dyad',
     'voic_shell_7th', 'voic_arp_ripple', 'voic_pedal_drone'
   );
+
+function DefaultProductionOrchestrationConfig: TProductionOrchestrationConfig;
+begin
+  Result := Default(TProductionOrchestrationConfig);
+  Result.Enabled := False;
+  Result.DynamicMode := False;
+  Result.Corpus := DefaultLearnedOrchestrationCorpus;
+  Result.DefaultBassId := 'sub-bass';
+  Result.DefaultHarmId := 'electric-piano';
+  Result.DefaultLeadId := 'soft-lead';
+  Result.DefaultKit := pcRichStudio;
+  Result.DefaultAux := oakNone;
+  Result.ForceAux := False;
+end;
+
+function CopyProductionOrchestrationConfig(const ASrc: TProductionOrchestrationConfig): TProductionOrchestrationConfig;
+begin
+  Result := ASrc;
+  Result.Corpus := CopyLearnedOrchestrationCorpus(ASrc.Corpus);
+end;
 
 function Clamp01(const AValue: Double): Double;
 begin
@@ -3288,6 +3348,583 @@ begin
   Result.HasTempoVariation := (Result.MaxTempoScale - Result.MinTempoScale) >= 0.015;
   Result.Solved := LSolved;
   Result.Enabled := True;
+end;
+
+procedure SolveLinkedOrchestrationPasses(var APlan: TProductionPlan;
+  const APins: TProductionBarPins;
+  const AOrch: TProductionOrchestrationConfig);
+var
+  LBars, LUnitBars, LUnits, U, X, X0, X1, I, J, K, A, N, LAttempt: Integer;
+  LPinBass, LPinHarm, LPinLead, LPinPerc: array of String;
+  LDefBass, LDefHarm, LDefLead, LDefPerc: String;
+  LBassPool, LHarmPool, LLeadPool, LPercPool: TGraphValues;
+  LBassW, LHarmW, LLeadW, LPercW: array of Integer;
+  LCompat, LNeighbors, LPrevNeighbors: TGraphValues;
+  LCellW: TGraphValueWeights;
+  G: TGraph;
+  LOpts: TGraphSolveOptions;
+  LRep: TGraphSolveReport;
+  LUnitBass, LUnitHarm, LUnitLead, LUnitPerc: array of String;
+  LSolvedOrch, LRelax, LHasIntraPin: Boolean;
+  LKit: TPercussionCharacter;
+  LAux: TOrchestrationAuxKind;
+  LScore, LVal: Double;
+  LVIdx1, LVIdx2: Integer;
+  LPrevB, LPrevH, LPrevL, LPrevP: String;
+  LSeenVoices: TGraphValues;
+
+  function HasVal(const AList: TGraphValues; const AItem: String): Boolean;
+  var
+    Z: Integer;
+  begin
+    for Z := 0 to High(AList) do
+      if AList[Z] = AItem then Exit(True);
+    Result := False;
+  end;
+
+  procedure PushVal(var AList: TGraphValues; const AItem: String);
+  var
+    Z: Integer;
+  begin
+    if (AItem = '') or HasVal(AList, AItem) then Exit;
+    Z := Length(AList);
+    SetLength(AList, Z + 1);
+    AList[Z] := AItem;
+  end;
+
+  procedure PushCW(var AW: TGraphValueWeights; const AVal: String; const AWeight: Integer);
+  var
+    Z: Integer;
+  begin
+    Z := Length(AW);
+    SetLength(AW, Z + 1);
+    AW[Z].Value := AVal;
+    AW[Z].Weight := Max(1, Min(200, AWeight));
+  end;
+
+  function SafeVoiceIndex(const AId: String): Integer;
+  begin
+    if AOrch.Corpus.Valid then
+      Result := FindOrchestrationVoiceIndex(AOrch.Corpus, AId)
+    else
+      Result := -1;
+  end;
+begin
+  LBars := Length(APlan.Bars);
+  if LBars <= 0 then Exit;
+
+  LDefBass := Trim(AOrch.DefaultBassId);
+  if LDefBass = '' then LDefBass := 'sub-bass';
+  LDefHarm := Trim(AOrch.DefaultHarmId);
+  if LDefHarm = '' then LDefHarm := 'electric-piano';
+  LDefLead := Trim(AOrch.DefaultLeadId);
+  if LDefLead = '' then LDefLead := 'soft-lead';
+  LDefPerc := OrchestrationPercToken(AOrch.DefaultKit, AOrch.DefaultAux);
+
+  SetLength(LPinBass, LBars);
+  SetLength(LPinHarm, LBars);
+  SetLength(LPinLead, LBars);
+  SetLength(LPinPerc, LBars);
+  for X := 0 to LBars - 1 do
+  begin
+    LPinBass[X] := '';
+    LPinHarm[X] := '';
+    LPinLead[X] := '';
+    LPinPerc[X] := '';
+  end;
+  for I := 0 to High(APins) do
+  begin
+    X := APins[I].BarIndex;
+    if (X < 0) or (X >= LBars) then Continue;
+    if Trim(APins[I].BassInstId) <> '' then LPinBass[X] := Trim(APins[I].BassInstId);
+    if Trim(APins[I].HarmInstId) <> '' then LPinHarm[X] := Trim(APins[I].HarmInstId);
+    if Trim(APins[I].LeadInstId) <> '' then LPinLead[X] := Trim(APins[I].LeadInstId);
+    if Trim(APins[I].PercToken) <> '' then LPinPerc[X] := Trim(APins[I].PercToken);
+  end;
+
+  { Locked single-trio mode (or no orchestration corpus): populate bars deterministically
+    while still honoring any explicit bar-level pins! }
+  if (not AOrch.DynamicMode) or (not AOrch.Corpus.Valid) or (Length(AOrch.Corpus.Voices) = 0) then
+  begin
+    LSeenVoices := nil;
+    for X := 0 to LBars - 1 do
+    begin
+      if LPinBass[X] <> '' then APlan.Bars[X].BassInstId := LPinBass[X] else APlan.Bars[X].BassInstId := LDefBass;
+      if LPinHarm[X] <> '' then APlan.Bars[X].HarmInstId := LPinHarm[X] else APlan.Bars[X].HarmInstId := LDefHarm;
+      if LPinLead[X] <> '' then APlan.Bars[X].LeadInstId := LPinLead[X] else APlan.Bars[X].LeadInstId := LDefLead;
+      if LPinPerc[X] <> '' then APlan.Bars[X].PercToken := LPinPerc[X] else APlan.Bars[X].PercToken := LDefPerc;
+      if not TryParseOrchestrationPercToken(APlan.Bars[X].PercToken, APlan.Bars[X].PercKit, APlan.Bars[X].AuxPerc) then
+      begin
+        APlan.Bars[X].PercKit := AOrch.DefaultKit;
+        APlan.Bars[X].AuxPerc := AOrch.DefaultAux;
+        APlan.Bars[X].PercToken := LDefPerc;
+      end;
+      if (LPinBass[X] <> '') or (LPinHarm[X] <> '') or (LPinLead[X] <> '') or (LPinPerc[X] <> '') then
+        APlan.Bars[X].Pinned := True;
+      PushVal(LSeenVoices, APlan.Bars[X].BassInstId);
+      PushVal(LSeenVoices, APlan.Bars[X].HarmInstId);
+      PushVal(LSeenVoices, APlan.Bars[X].LeadInstId);
+    end;
+    APlan.PassCount := WfcProductionOrchestratedPassCount;
+    APlan.GraphShape := Format('%dx1 (11-pass WFC: arc->tex->feel->fx->drum->groove->voic + orch_bass->harm->lead->perc)', [LBars]);
+    APlan.OrchestrationEnabled := True;
+    APlan.OrchestrationSummary := Format('Locked trio: %s / %s / %s (%s)',
+      [LDefBass, LDefHarm, LDefLead, LDefPerc]);
+    APlan.OrchestrationVoicesSummary := '';
+    for I := 0 to High(LSeenVoices) do
+    begin
+      if I > 0 then APlan.OrchestrationVoicesSummary := APlan.OrchestrationVoicesSummary + ', ';
+      APlan.OrchestrationVoicesSummary := APlan.OrchestrationVoicesSummary + LSeenVoices[I];
+    end;
+    Exit;
+  end;
+
+  { Build active candidate pools for Passes 7..10 from TLearnedOrchestrationCorpus }
+  N := Length(AOrch.Corpus.Voices);
+  LBassPool := nil;
+  LHarmPool := nil;
+  LLeadPool := nil;
+  LPercPool := nil;
+
+  for I := 0 to N - 1 do
+  begin
+    if AOrch.Corpus.BassWeights[I] >= 0.035 then PushVal(LBassPool, AOrch.Corpus.Voices[I].InstrumentId);
+    if AOrch.Corpus.HarmWeights[I] >= 0.035 then PushVal(LHarmPool, AOrch.Corpus.Voices[I].InstrumentId);
+    if AOrch.Corpus.LeadWeights[I] >= 0.035 then PushVal(LLeadPool, AOrch.Corpus.Voices[I].InstrumentId);
+  end;
+  if Length(LBassPool) = 0 then PushVal(LBassPool, LDefBass);
+  if Length(LHarmPool) = 0 then PushVal(LHarmPool, LDefHarm);
+  if Length(LLeadPool) = 0 then PushVal(LLeadPool, LDefLead);
+
+  for K := 0 to OrchestrationKitCount - 1 do
+  begin
+    if AOrch.Corpus.KitWeights[K] < 0.04 then Continue;
+    if AOrch.ForceAux then
+      PushVal(LPercPool, OrchestrationPercToken(TPercussionCharacter(K), AOrch.DefaultAux))
+    else
+      for A := 0 to OrchestrationAuxCount - 1 do
+        if (A = Ord(oakNone)) or (AOrch.Corpus.AuxWeights[A] >= 0.05) then
+          PushVal(LPercPool, OrchestrationPercToken(TPercussionCharacter(K), TOrchestrationAuxKind(A)));
+  end;
+  if Length(LPercPool) = 0 then PushVal(LPercPool, LDefPerc);
+
+  { Always admit explicitly pinned tokens & previous-chapter boundary tokens }
+  for X := 0 to LBars - 1 do
+  begin
+    if LPinBass[X] <> '' then PushVal(LBassPool, LPinBass[X]);
+    if LPinHarm[X] <> '' then PushVal(LHarmPool, LPinHarm[X]);
+    if LPinLead[X] <> '' then PushVal(LLeadPool, LPinLead[X]);
+    if LPinPerc[X] <> '' then PushVal(LPercPool, LPinPerc[X]);
+  end;
+
+  { Compute base weights for each pool }
+  SetLength(LBassW, Length(LBassPool));
+  for I := 0 to High(LBassPool) do
+  begin
+    LVIdx1 := SafeVoiceIndex(LBassPool[I]);
+    if LVIdx1 >= 0 then LBassW[I] := Max(2, Round(AOrch.Corpus.BassWeights[LVIdx1] * 80.0))
+    else LBassW[I] := 6;
+  end;
+  SetLength(LHarmW, Length(LHarmPool));
+  for I := 0 to High(LHarmPool) do
+  begin
+    LVIdx1 := SafeVoiceIndex(LHarmPool[I]);
+    if LVIdx1 >= 0 then LHarmW[I] := Max(2, Round(AOrch.Corpus.HarmWeights[LVIdx1] * 80.0))
+    else LHarmW[I] := 6;
+  end;
+  SetLength(LLeadW, Length(LLeadPool));
+  for I := 0 to High(LLeadPool) do
+  begin
+    LVIdx1 := SafeVoiceIndex(LLeadPool[I]);
+    if LVIdx1 >= 0 then LLeadW[I] := Max(2, Round(AOrch.Corpus.LeadWeights[LVIdx1] * 80.0))
+    else LLeadW[I] := 6;
+  end;
+  SetLength(LPercW, Length(LPercPool));
+  for I := 0 to High(LPercPool) do
+  begin
+    if TryParseOrchestrationPercToken(LPercPool[I], LKit, LAux) then
+    begin
+      LScore := Max(0.05, AOrch.Corpus.KitWeights[Ord(LKit)]) *
+        Max(0.08, AOrch.Corpus.AuxWeights[Ord(LAux)]);
+      LPercW[I] := Max(2, Round(LScore * 90.0));
+    end
+    else
+      LPercW[I] := 6;
+  end;
+
+  { Phrase-coherent anti-jitter resolution: use 4-bar phrase units unless
+    distinct pins split inside a 4-bar phrase }
+  LHasIntraPin := False;
+  for U := 0 to ((LBars + 3) div 4) - 1 do
+  begin
+    X0 := U * 4;
+    X1 := Min(LBars - 1, X0 + 3);
+    LPrevB := ''; LPrevH := ''; LPrevL := ''; LPrevP := '';
+    for X := X0 to X1 do
+    begin
+      if (LPinBass[X] <> '') then begin if (LPrevB <> '') and (LPrevB <> LPinBass[X]) then LHasIntraPin := True; LPrevB := LPinBass[X]; end;
+      if (LPinHarm[X] <> '') then begin if (LPrevH <> '') and (LPrevH <> LPinHarm[X]) then LHasIntraPin := True; LPrevH := LPinHarm[X]; end;
+      if (LPinLead[X] <> '') then begin if (LPrevL <> '') and (LPrevL <> LPinLead[X]) then LHasIntraPin := True; LPrevL := LPinLead[X]; end;
+      if (LPinPerc[X] <> '') then begin if (LPrevP <> '') and (LPrevP <> LPinPerc[X]) then LHasIntraPin := True; LPrevP := LPinPerc[X]; end;
+    end;
+  end;
+  if LHasIntraPin then
+  begin
+    LUnitBars := 1;
+    LUnits := LBars;
+  end
+  else
+  begin
+    LUnitBars := 4;
+    LUnits := (LBars + 3) div 4;
+  end;
+
+  LOpts := DefaultGraphSolveOptions;
+  LOpts.MaxBacktracks := 1024;
+  LSolvedOrch := False;
+  LUnitBass := nil;
+  LUnitHarm := nil;
+  LUnitLead := nil;
+  LUnitPerc := nil;
+
+  for LAttempt := 0 to 5 do
+  begin
+    LRelax := (LAttempt >= 3);
+    G := TGraph.Create;
+    try
+      G.Seed :=
+        {$IFDEF PAS2JS}
+        Cardinal((Int64(APlan.Seed) + 19319 + Int64(LAttempt) * 4099) mod Int64(4294967296));
+        {$ELSE}
+        Cardinal((QWord(APlan.Seed) + 19319 + QWord(Cardinal(LAttempt)) * 4099) and $FFFFFFFF);
+        {$ENDIF}
+      G.Reshape(LUnits, 1, 1);
+      G.SetWrapAxes(False, False, False);
+      G.SetAxisNames('section', 'lane', 'depth');
+      { ---- PASS 7 (0): orch_bass ---- }
+      G.CurrentPass := 'orch_bass';
+      G.PassMode := gpmOverlay;
+      for I := 0 to High(LBassPool) do
+      begin
+        LNeighbors := nil;
+        LPrevNeighbors := nil;
+        LVIdx1 := SafeVoiceIndex(LBassPool[I]);
+        if LRelax or (LVIdx1 < 0) then
+        begin
+          LNeighbors := Copy(LBassPool);
+          LPrevNeighbors := Copy(LBassPool);
+        end
+        else
+        begin
+          for J := 0 to High(LBassPool) do
+          begin
+            LVIdx2 := SafeVoiceIndex(LBassPool[J]);
+            if (I = J) or (LVIdx2 < 0) or (AOrch.Corpus.BassTrans[LVIdx1 * N + LVIdx2] >= 0.015) then
+              PushVal(LNeighbors, LBassPool[J]);
+            if (I = J) or (LVIdx2 < 0) or (AOrch.Corpus.BassTrans[LVIdx2 * N + LVIdx1] >= 0.015) then
+              PushVal(LPrevNeighbors, LBassPool[J]);
+          end;
+          if Length(LNeighbors) = 0 then LNeighbors := Copy(LBassPool);
+          if Length(LPrevNeighbors) = 0 then LPrevNeighbors := Copy(LBassPool);
+        end;
+        G.AddValue(LBassPool[I], LBassW[I])
+          .NewRule([gdWest], LNeighbors)
+          .NewRule([gdEast], LPrevNeighbors);
+      end;
+      for U := 0 to LUnits - 1 do
+      begin
+        X0 := U * LUnitBars;
+        X1 := Min(LBars - 1, X0 + LUnitBars - 1);
+        LPrevB := '';
+        for X := X0 to X1 do if LPinBass[X] <> '' then begin LPrevB := LPinBass[X]; Break; end;
+        if LPrevB <> '' then
+          G.SetAllowedValues(U, 0, 0, [LPrevB])
+        else
+        begin
+          G.SetAllowedValues(U, 0, 0, LBassPool);
+          if (U = 0) and (AOrch.PrevChapterBassId <> '') and HasVal(LBassPool, AOrch.PrevChapterBassId) then
+          begin
+            LCellW := nil;
+            for I := 0 to High(LBassPool) do
+              if LBassPool[I] = AOrch.PrevChapterBassId then PushCW(LCellW, LBassPool[I], LBassW[I] * 3)
+              else PushCW(LCellW, LBassPool[I], LBassW[I]);
+            G.SetCellValueWeights(U, 0, 0, LCellW);
+          end;
+        end;
+      end;
+
+      { ---- PASS 8 (1): orch_harmony (linked to orch_bass via BassHarmCooccur!) ---- }
+      G.SwitchToPass('orch_harmony');
+      G.PassMode := gpmOverlay;
+      for I := 0 to High(LHarmPool) do
+      begin
+        LVIdx1 := SafeVoiceIndex(LHarmPool[I]);
+        LCompat := nil;
+        if (not LRelax) and (LVIdx1 >= 0) then
+        begin
+          for J := 0 to High(LBassPool) do
+          begin
+            LVIdx2 := SafeVoiceIndex(LBassPool[J]);
+            if (LVIdx2 < 0) or (AOrch.Corpus.BassHarmCooccur[LVIdx2 * N + LVIdx1] >= 0.08) then
+              PushVal(LCompat, LBassPool[J]);
+          end;
+        end;
+        if Length(LCompat) = 0 then LCompat := Copy(LBassPool);
+
+        LNeighbors := nil;
+        LPrevNeighbors := nil;
+        if LRelax or (LVIdx1 < 0) then
+        begin
+          LNeighbors := Copy(LHarmPool);
+          LPrevNeighbors := Copy(LHarmPool);
+        end
+        else
+        begin
+          for J := 0 to High(LHarmPool) do
+          begin
+            LVIdx2 := SafeVoiceIndex(LHarmPool[J]);
+            if (I = J) or (LVIdx2 < 0) or (AOrch.Corpus.HarmTrans[LVIdx1 * N + LVIdx2] >= 0.015) then
+              PushVal(LNeighbors, LHarmPool[J]);
+            if (I = J) or (LVIdx2 < 0) or (AOrch.Corpus.HarmTrans[LVIdx2 * N + LVIdx1] >= 0.015) then
+              PushVal(LPrevNeighbors, LHarmPool[J]);
+          end;
+          if Length(LNeighbors) = 0 then LNeighbors := Copy(LHarmPool);
+          if Length(LPrevNeighbors) = 0 then LPrevNeighbors := Copy(LHarmPool);
+        end;
+        G.AddValue(LHarmPool[I], LHarmW[I])
+          .RequireFromPassAt('orch_bass', MakeGraphOffset(0, 0, 0), LCompat)
+          .NewRule([gdWest], LNeighbors)
+          .NewRule([gdEast], LPrevNeighbors);
+      end;
+      for U := 0 to LUnits - 1 do
+      begin
+        X0 := U * LUnitBars;
+        X1 := Min(LBars - 1, X0 + LUnitBars - 1);
+        LPrevH := '';
+        for X := X0 to X1 do if LPinHarm[X] <> '' then begin LPrevH := LPinHarm[X]; Break; end;
+        if LPrevH <> '' then
+          G.SetAllowedValues(U, 0, 0, [LPrevH])
+        else
+          G.SetAllowedValues(U, 0, 0, LHarmPool);
+      end;
+
+      { ---- PASS 9 (2): orch_lead (linked to orch_harmony via HarmLeadCooccur + Arc!) ---- }
+      G.SwitchToPass('orch_lead');
+      G.PassMode := gpmOverlay;
+      for I := 0 to High(LLeadPool) do
+      begin
+        LVIdx1 := SafeVoiceIndex(LLeadPool[I]);
+        LCompat := nil;
+        if (not LRelax) and (LVIdx1 >= 0) then
+        begin
+          for J := 0 to High(LHarmPool) do
+          begin
+            LVIdx2 := SafeVoiceIndex(LHarmPool[J]);
+            if (LVIdx2 < 0) or (AOrch.Corpus.HarmLeadCooccur[LVIdx2 * N + LVIdx1] >= 0.08) then
+              PushVal(LCompat, LHarmPool[J]);
+          end;
+        end;
+        if Length(LCompat) = 0 then LCompat := Copy(LHarmPool);
+
+        LNeighbors := nil;
+        LPrevNeighbors := nil;
+        if LRelax or (LVIdx1 < 0) then
+        begin
+          LNeighbors := Copy(LLeadPool);
+          LPrevNeighbors := Copy(LLeadPool);
+        end
+        else
+        begin
+          for J := 0 to High(LLeadPool) do
+          begin
+            LVIdx2 := SafeVoiceIndex(LLeadPool[J]);
+            if (I = J) or (LVIdx2 < 0) or (AOrch.Corpus.LeadTrans[LVIdx1 * N + LVIdx2] >= 0.015) then
+              PushVal(LNeighbors, LLeadPool[J]);
+            if (I = J) or (LVIdx2 < 0) or (AOrch.Corpus.LeadTrans[LVIdx2 * N + LVIdx1] >= 0.015) then
+              PushVal(LPrevNeighbors, LLeadPool[J]);
+          end;
+          if Length(LNeighbors) = 0 then LNeighbors := Copy(LLeadPool);
+          if Length(LPrevNeighbors) = 0 then LPrevNeighbors := Copy(LLeadPool);
+        end;
+        G.AddValue(LLeadPool[I], LLeadW[I])
+          .RequireFromPassAt('orch_harmony', MakeGraphOffset(0, 0, 0), LCompat)
+          .NewRule([gdWest], LNeighbors)
+          .NewRule([gdEast], LPrevNeighbors);
+      end;
+      for U := 0 to LUnits - 1 do
+      begin
+        X0 := U * LUnitBars;
+        X1 := Min(LBars - 1, X0 + LUnitBars - 1);
+        LPrevL := '';
+        for X := X0 to X1 do if LPinLead[X] <> '' then begin LPrevL := LPinLead[X]; Break; end;
+        if LPrevL <> '' then
+          G.SetAllowedValues(U, 0, 0, [LPrevL])
+        else
+        begin
+          G.SetAllowedValues(U, 0, 0, LLeadPool);
+          LCellW := nil;
+          for I := 0 to High(LLeadPool) do
+          begin
+            LVIdx1 := SafeVoiceIndex(LLeadPool[I]);
+            LScore := Double(LLeadW[I]);
+            if LVIdx1 >= 0 then
+            begin
+              LVal := AOrch.Corpus.ArcLeadCooccur[Ord(APlan.Bars[X0].Arc) * N + LVIdx1];
+              LScore := LScore * (0.45 + 1.8 * LVal);
+            end;
+            PushCW(LCellW, LLeadPool[I], Round(LScore));
+          end;
+          G.SetCellValueWeights(U, 0, 0, LCellW);
+        end;
+      end;
+
+      { ---- PASS 10 (3): orch_perc (linked to orch_harmony + macro_arc + texture!) ---- }
+      G.SwitchToPass('orch_perc');
+      G.PassMode := gpmOverlay;
+      for I := 0 to High(LPercPool) do
+      begin
+        if not TryParseOrchestrationPercToken(LPercPool[I], LKit, LAux) then
+        begin
+          LKit := AOrch.DefaultKit;
+          LAux := oakNone;
+        end;
+        LCompat := nil;
+        if not LRelax then
+        begin
+          for J := 0 to High(LHarmPool) do
+          begin
+            LVIdx2 := SafeVoiceIndex(LHarmPool[J]);
+            if (LVIdx2 < 0) or (AOrch.Corpus.HarmKitCooccur[LVIdx2 * OrchestrationKitCount + Ord(LKit)] >= 0.08) then
+              PushVal(LCompat, LHarmPool[J]);
+          end;
+        end;
+        if Length(LCompat) = 0 then LCompat := Copy(LHarmPool);
+        G.AddValue(LPercPool[I], LPercW[I])
+          .RequireFromPassAt('orch_harmony', MakeGraphOffset(0, 0, 0), LCompat)
+          .NewRule([gdWest, gdEast], LPercPool);
+      end;
+      for U := 0 to LUnits - 1 do
+      begin
+        X0 := U * LUnitBars;
+        X1 := Min(LBars - 1, X0 + LUnitBars - 1);
+        LPrevP := '';
+        for X := X0 to X1 do if LPinPerc[X] <> '' then begin LPrevP := LPinPerc[X]; Break; end;
+        if LPrevP <> '' then
+          G.SetAllowedValues(U, 0, 0, [LPrevP])
+        else
+        begin
+          G.SetAllowedValues(U, 0, 0, LPercPool);
+          LCellW := nil;
+          for I := 0 to High(LPercPool) do
+          begin
+            LScore := Double(LPercW[I]);
+            if TryParseOrchestrationPercToken(LPercPool[I], LKit, LAux) then
+            begin
+              LVal := 0.55 * AOrch.Corpus.ArcAuxCooccur[Ord(APlan.Bars[X0].Arc), Ord(LAux)] +
+                0.45 * AOrch.Corpus.TexAuxCooccur[Ord(APlan.Bars[X0].Texture), Ord(LAux)];
+              if (LAux <> oakNone) and (APlan.Bars[X0].Arc in [pakPeak, pakLift]) then
+                LVal := LVal * 1.45
+              else if (LAux <> oakNone) and (APlan.Bars[X0].Arc in [pakIntro, pakDrop]) then
+                LVal := LVal * 0.40;
+              LScore := LScore * (0.30 + 2.2 * LVal);
+            end;
+            PushCW(LCellW, LPercPool[I], Round(LScore));
+          end;
+          G.SetCellValueWeights(U, 0, 0, LCellW);
+        end;
+      end;
+
+      if G.TrySolve(LOpts, LRep) then
+      begin
+        SetLength(LUnitBass, LUnits);
+        SetLength(LUnitHarm, LUnits);
+        SetLength(LUnitLead, LUnits);
+        SetLength(LUnitPerc, LUnits);
+        for U := 0 to LUnits - 1 do
+        begin
+          LUnitBass[U] := G.PassGraph[0].Entry[U, 0, 0].Value;
+          LUnitHarm[U] := G.PassGraph[1].Entry[U, 0, 0].Value;
+          LUnitLead[U] := G.PassGraph[2].Entry[U, 0, 0].Value;
+          LUnitPerc[U] := G.PassGraph[3].Entry[U, 0, 0].Value;
+        end;
+        LSolvedOrch := True;
+        Break;
+      end;
+    finally
+      G.Free;
+    end;
+  end;
+
+  { Map solved phrase/bar orchestration units back onto APlan.Bars[] }
+  LSeenVoices := nil;
+  APlan.OrchestrationSummary := '';
+  LPrevH := '';
+  LPrevL := '';
+  for X := 0 to LBars - 1 do
+  begin
+    U := Min(LUnits - 1, X div LUnitBars);
+    if LSolvedOrch then
+    begin
+      APlan.Bars[X].BassInstId := LUnitBass[U];
+      APlan.Bars[X].HarmInstId := LUnitHarm[U];
+      APlan.Bars[X].LeadInstId := LUnitLead[U];
+      APlan.Bars[X].PercToken := LUnitPerc[U];
+    end
+    else
+    begin
+      APlan.Bars[X].BassInstId := LBassPool[0];
+      APlan.Bars[X].HarmInstId := LHarmPool[0];
+      APlan.Bars[X].LeadInstId := LLeadPool[0];
+      APlan.Bars[X].PercToken := LPercPool[0];
+    end;
+    if LPinBass[X] <> '' then begin APlan.Bars[X].BassInstId := LPinBass[X]; APlan.Bars[X].Pinned := True; end;
+    if LPinHarm[X] <> '' then begin APlan.Bars[X].HarmInstId := LPinHarm[X]; APlan.Bars[X].Pinned := True; end;
+    if LPinLead[X] <> '' then begin APlan.Bars[X].LeadInstId := LPinLead[X]; APlan.Bars[X].Pinned := True; end;
+    if LPinPerc[X] <> '' then begin APlan.Bars[X].PercToken := LPinPerc[X]; APlan.Bars[X].Pinned := True; end;
+
+    if not TryParseOrchestrationPercToken(APlan.Bars[X].PercToken, APlan.Bars[X].PercKit, APlan.Bars[X].AuxPerc) then
+    begin
+      APlan.Bars[X].PercKit := AOrch.DefaultKit;
+      APlan.Bars[X].AuxPerc := AOrch.DefaultAux;
+      APlan.Bars[X].PercToken := LDefPerc;
+    end;
+
+    PushVal(LSeenVoices, APlan.Bars[X].BassInstId);
+    PushVal(LSeenVoices, APlan.Bars[X].HarmInstId);
+    PushVal(LSeenVoices, APlan.Bars[X].LeadInstId);
+    if (APlan.Bars[X].HarmInstId <> LPrevH) or (APlan.Bars[X].LeadInstId <> LPrevL) then
+    begin
+      if APlan.OrchestrationSummary <> '' then
+        APlan.OrchestrationSummary := APlan.OrchestrationSummary + ' -> ';
+      APlan.OrchestrationSummary := APlan.OrchestrationSummary +
+        APlan.Bars[X].HarmInstId + '+' + APlan.Bars[X].LeadInstId;
+      if APlan.Bars[X].AuxPerc <> oakNone then
+        APlan.OrchestrationSummary := APlan.OrchestrationSummary + '+' + OrchestrationAuxKey(APlan.Bars[X].AuxPerc);
+      LPrevH := APlan.Bars[X].HarmInstId;
+      LPrevL := APlan.Bars[X].LeadInstId;
+    end;
+  end;
+
+  APlan.PassCount := WfcProductionOrchestratedPassCount;
+  APlan.GraphShape := Format('%dx1 (11-pass WFC: arc->tex->feel->fx->drum->groove->voic + orch_bass->harm->lead->perc)', [LBars]);
+  APlan.OrchestrationEnabled := True;
+  APlan.OrchestrationVoicesSummary := '';
+  for I := 0 to High(LSeenVoices) do
+  begin
+    if I > 0 then APlan.OrchestrationVoicesSummary := APlan.OrchestrationVoicesSummary + ', ';
+    APlan.OrchestrationVoicesSummary := APlan.OrchestrationVoicesSummary + LSeenVoices[I];
+  end;
+end;
+
+function SolveWfcProductionPlan(const ABarCount: Integer;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
+  const APins: TProductionBarPins;
+  const ALearned: TLearnedProductionCorpus;
+  const AOrch: TProductionOrchestrationConfig): TProductionPlan; overload;
+begin
+  Result := SolveWfcProductionPlan(ABarCount, AProfile, ASeed, APins, ALearned);
+  if AOrch.Enabled then
+    SolveLinkedOrchestrationPasses(Result, APins, AOrch);
 end;
 
 end.

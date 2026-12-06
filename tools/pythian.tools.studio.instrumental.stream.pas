@@ -67,6 +67,7 @@ type
     LearnedMotifs: TLearnedMotifBank;
     ProductionPins: TProductionBarPins;
     PhrasePins: TPhrasePins;
+    OrchestrationConfig: TProductionOrchestrationConfig;
     EvolutionSteps: Integer;
     InstrumentSelection: TJSONObject;
     StyleBlendReceipt: TJSONObject;
@@ -82,6 +83,7 @@ function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
 
 implementation
 uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.controls,
+  pythian.percussion, pythian.mix.recipe,
   pythian.music.stream, pythian.wave.stream, pythian.wfc.instrumental.controls,
   pythian.wfc.instrumental.policy,
   pythian.tools.studio.jobs, pythian.tools.studio.projects,
@@ -137,6 +139,154 @@ begin
     LRoundsArr.Add(LRndObj);
   end;
   Result.Add('rounds', LRoundsArr);
+end;
+
+function EncodeOrchestrationSummary(const AOrch: TProductionOrchestrationConfig;
+  const APlan: TProductionPlan): TJSONObject;
+type
+  TPairRec = record
+    LeftKey: String;
+    RightKey: String;
+    Weight: Double;
+  end;
+var
+  LVoicesArr, LHL, LHK, LKits, LAuxs: TJSONArray;
+  LRow: TJSONObject;
+  LPairs: array of TPairRec;
+  LPairTmp: TPairRec;
+  I, J, N, LCount: Integer;
+  W: Double;
+  LKit: TPercussionCharacter;
+  LAux: TOrchestrationAuxKind;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('enabled', AOrch.Enabled and APlan.OrchestrationEnabled);
+  Result.Add('dynamic_mode', AOrch.DynamicMode);
+  Result.Add('source_windows', AOrch.Corpus.SourceWindowCount);
+  Result.Add('origin', AOrch.Corpus.OriginSummary);
+  Result.Add('summary', APlan.OrchestrationSummary);
+  Result.Add('voices_summary', APlan.OrchestrationVoicesSummary);
+  Result.Add('default_bass', AOrch.DefaultBassId);
+  Result.Add('default_harmony', AOrch.DefaultHarmId);
+  Result.Add('default_lead', AOrch.DefaultLeadId);
+  Result.Add('default_kit', PercussionCharacterKey(AOrch.DefaultKit));
+  Result.Add('default_aux', OrchestrationAuxKey(AOrch.DefaultAux));
+  Result.Add('force_aux', AOrch.ForceAux);
+
+  N := Length(AOrch.Corpus.Voices);
+  LVoicesArr := TJSONArray.Create;
+  for I := 0 to N - 1 do
+  begin
+    LRow := TJSONObject.Create;
+    LRow.Add('id', AOrch.Corpus.Voices[I].InstrumentId);
+    LRow.Add('weight', Round(AOrch.Corpus.Voices[I].ObservedWeight * 1000) / 1000);
+    if I < Length(AOrch.Corpus.BassWeights) then
+      LRow.Add('bass_weight', Round(AOrch.Corpus.BassWeights[I] * 1000) / 1000)
+    else
+      LRow.Add('bass_weight', 0.0);
+    if I < Length(AOrch.Corpus.HarmWeights) then
+      LRow.Add('harm_weight', Round(AOrch.Corpus.HarmWeights[I] * 1000) / 1000)
+    else
+      LRow.Add('harm_weight', 0.0);
+    if I < Length(AOrch.Corpus.LeadWeights) then
+      LRow.Add('lead_weight', Round(AOrch.Corpus.LeadWeights[I] * 1000) / 1000)
+    else
+      LRow.Add('lead_weight', 0.0);
+    LVoicesArr.Add(LRow);
+  end;
+  Result.Add('voices', LVoicesArr);
+
+  { Top vertical Harmony <-> Lead co-occurrence neighbor pairs }
+  LHL := TJSONArray.Create;
+  LPairs := nil;
+  if (N > 0) and (Length(AOrch.Corpus.HarmLeadCooccur) >= N * N) then
+  begin
+    for I := 0 to N - 1 do
+      for J := 0 to N - 1 do
+      begin
+        W := AOrch.Corpus.HarmLeadCooccur[I * N + J];
+        if W > 0.015 then
+        begin
+          LCount := Length(LPairs);
+          SetLength(LPairs, LCount + 1);
+          LPairs[LCount].LeftKey := AOrch.Corpus.Voices[I].InstrumentId;
+          LPairs[LCount].RightKey := AOrch.Corpus.Voices[J].InstrumentId;
+          LPairs[LCount].Weight := W;
+        end;
+      end;
+    for I := 0 to High(LPairs) - 1 do
+      for J := I + 1 to High(LPairs) do
+        if LPairs[J].Weight > LPairs[I].Weight then
+        begin
+          LPairTmp := LPairs[I];
+          LPairs[I] := LPairs[J];
+          LPairs[J] := LPairTmp;
+        end;
+    for I := 0 to Min(7, High(LPairs)) do
+      LHL.Add(TJSONObject.Create([
+        'harmony', LPairs[I].LeftKey,
+        'lead', LPairs[I].RightKey,
+        'weight', Round(LPairs[I].Weight * 1000) / 1000]));
+  end;
+  Result.Add('top_harm_lead_pairs', LHL);
+
+  { Top vertical Harmony <-> Kit co-occurrence neighbor pairs }
+  LHK := TJSONArray.Create;
+  LPairs := nil;
+  if (N > 0) and (Length(AOrch.Corpus.HarmKitCooccur) >= N * OrchestrationKitCount) then
+  begin
+    for I := 0 to N - 1 do
+      for J := 0 to OrchestrationKitCount - 1 do
+      begin
+        W := AOrch.Corpus.HarmKitCooccur[I * OrchestrationKitCount + J];
+        if W > 0.02 then
+        begin
+          LCount := Length(LPairs);
+          SetLength(LPairs, LCount + 1);
+          LPairs[LCount].LeftKey := AOrch.Corpus.Voices[I].InstrumentId;
+          LPairs[LCount].RightKey := PercussionCharacterKey(TPercussionCharacter(J));
+          LPairs[LCount].Weight := W;
+        end;
+      end;
+    for I := 0 to High(LPairs) - 1 do
+      for J := I + 1 to High(LPairs) do
+        if LPairs[J].Weight > LPairs[I].Weight then
+        begin
+          LPairTmp := LPairs[I];
+          LPairs[I] := LPairs[J];
+          LPairs[J] := LPairTmp;
+        end;
+    for I := 0 to Min(5, High(LPairs)) do
+      LHK.Add(TJSONObject.Create([
+        'harmony', LPairs[I].LeftKey,
+        'kit', LPairs[I].RightKey,
+        'weight', Round(LPairs[I].Weight * 1000) / 1000]));
+  end;
+  Result.Add('top_harm_kit_pairs', LHK);
+
+  LKits := TJSONArray.Create;
+  for LKit := Low(TPercussionCharacter) to High(TPercussionCharacter) do
+  begin
+    W := AOrch.Corpus.KitWeights[Ord(LKit)];
+    if W > 0.01 then
+      LKits.Add(TJSONObject.Create([
+        'key', PercussionCharacterKey(LKit),
+        'label', PercussionCharacterLabel(LKit),
+        'weight', Round(W * 1000) / 1000]));
+  end;
+  Result.Add('kit_weights', LKits);
+
+  LAuxs := TJSONArray.Create;
+  for LAux := Low(TOrchestrationAuxKind) to High(TOrchestrationAuxKind) do
+  begin
+    W := AOrch.Corpus.AuxWeights[Ord(LAux)];
+    if W > 0.01 then
+      LAuxs.Add(TJSONObject.Create([
+        'key', OrchestrationAuxKey(LAux),
+        'label', OrchestrationAuxLabel(LAux),
+        'weight', Round(W * 1000) / 1000]));
+  end;
+  Result.Add('aux_weights', LAuxs);
 end;
 
 function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
@@ -233,6 +383,7 @@ begin
     LOptions.LearnedMotifs := CopyLearnedMotifBank(AMaterial.LearnedMotifs);
     LOptions.ProductionPins := Copy(AMaterial.ProductionPins);
     LOptions.PhrasePins := Copy(AMaterial.PhrasePins);
+    LOptions.OrchestrationConfig := CopyProductionOrchestrationConfig(AMaterial.OrchestrationConfig);
     LOptions.EvolutionSteps := AMaterial.EvolutionSteps;
     LOptions.Tonic := ASettings.Get('tonic', 0);
     LOptions.TonicBias := 0;
@@ -355,8 +506,10 @@ begin
     LActiveStyleGraph.Profile := AMaterial.AcousticProfile;
     LActiveStyleGraph.ProductionCorpus := CopyLearnedProductionCorpus(AMaterial.LearnedProduction);
     LActiveStyleGraph.MotifBank := CopyLearnedMotifBank(AMaterial.LearnedMotifs);
+    LActiveStyleGraph.OrchestrationCorpus := CopyLearnedOrchestrationCorpus(AMaterial.OrchestrationConfig.Corpus);
     LActiveStyleGraph.Valid := LActiveStyleGraph.ProductionCorpus.Valid or
-      LActiveStyleGraph.MotifBank.Valid or LActiveStyleGraph.Profile.Valid;
+      LActiveStyleGraph.MotifBank.Valid or LActiveStyleGraph.OrchestrationCorpus.Valid or
+      LActiveStyleGraph.Profile.Valid;
     LActiveStyleGraph.DonorLabel := LActiveStyleGraph.ProductionCorpus.OriginSummary;
     if LActiveStyleGraph.DonorLabel = '' then LActiveStyleGraph.DonorLabel := LActiveStyleGraph.MotifBank.OriginSummary;
     if (LActiveStyleGraph.DonorLabel = '') and (AMaterial.SavedStyle <> nil) then
@@ -420,9 +573,21 @@ begin
     end;
     if LModelNames.Count <> Length(LModels) then
       raise EAudio.Create('Musical corpus model layout differs from stream replay metadata');
-    LOutput := TStudioInstrumentalOutput.Create(ACatalogRoot, AJobId,
-      StudioInstrumentalRate, LEstimate.Int64s['frame_count'], ASettings.Arrays['levels'], LOptions.Seed,
-      StudioSoundMix(ASettings, StudioInstrumentalRate));
+    if LOptions.OrchestrationConfig.Enabled and LOptions.OrchestrationConfig.DynamicMode then
+    begin
+      LOutput := TStudioInstrumentalOutput.Create(ACatalogRoot, AJobId,
+        StudioInstrumentalRate, LEstimate.Int64s['frame_count'], ASettings.Arrays['levels'], LOptions.Seed,
+        StudioSoundMix(ASettings, StudioInstrumentalRate),
+        StudioCleanCompanionParts(AMaterial.AcousticProfile, StudioInstrumentalRate));
+      LOptions.CleanBusOffset := LOutput.CleanBusOffset;
+    end
+    else
+    begin
+      LOutput := TStudioInstrumentalOutput.Create(ACatalogRoot, AJobId,
+        StudioInstrumentalRate, LEstimate.Int64s['frame_count'], ASettings.Arrays['levels'], LOptions.Seed,
+        StudioSoundMix(ASettings, StudioInstrumentalRate));
+      LOptions.CleanBusOffset := 0;
+    end;
     LDecisions := TStudioDecisionWriter.Create(ACatalogRoot, AJobId);
     ReportWork(AProgress, 'instrumental_plan_begin', wuItems, 0, 1);
     if AMaterial.Style <> nil then
@@ -465,21 +630,39 @@ begin
       LMinBpm := Max(40, Min(240, Round(LBaseBpm * LProdPlan.MinTempoScale)));
       LMaxBpm := Max(40, Min(240, Round(LBaseBpm * LProdPlan.MaxTempoScale)));
       if LMaxBpm < LMinBpm then LMaxBpm := LMinBpm;
-      LGraph.Add(TJSONObject.Create([
-        'name', 'Linked 7-pass production, groove & voicing graph (Graph 2)',
-        'kind', 'multi_pass_bar_wfc_linked',
-        'passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space',
-          'drum_phrase', 'groove_pattern', 'voicing_role']),
-        'transaction', 1,
-        'maximum_width', LProdPlan.BarCount, 'height', 1, 'depth', 1]));
+      if LProdPlan.OrchestrationEnabled then
+        LGraph.Add(TJSONObject.Create([
+          'name', 'Linked 11-pass production, groove, voicing & orchestration graph (Graph 2)',
+          'kind', 'multi_pass_bar_wfc_linked',
+          'passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space',
+            'drum_phrase', 'groove_pattern', 'voicing_role',
+            'orch_bass', 'orch_harmony', 'orch_lead', 'orch_perc']),
+          'transaction', 1,
+          'maximum_width', LProdPlan.BarCount, 'height', 1, 'depth', 1]))
+      else
+        LGraph.Add(TJSONObject.Create([
+          'name', 'Linked 7-pass production, groove & voicing graph (Graph 2)',
+          'kind', 'multi_pass_bar_wfc_linked',
+          'passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space',
+            'drum_phrase', 'groove_pattern', 'voicing_role']),
+          'transaction', 1,
+          'maximum_width', LProdPlan.BarCount, 'height', 1, 'depth', 1]));
       LProdJson := TJSONObject.Create;
-      LProdJson.Add('format', 'pythian.wfc.production.v4');
+      if LProdPlan.OrchestrationEnabled then
+        LProdJson.Add('format', 'pythian.wfc.production.v5')
+      else
+        LProdJson.Add('format', 'pythian.wfc.production.v4');
       LProdJson.Add('enabled', LProdPlan.Enabled);
       LProdJson.Add('solved', LProdPlan.Solved);
       LProdJson.Add('pass_count', LProdPlan.PassCount);
       LProdJson.Add('shape', LProdPlan.GraphShape);
-      LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space',
-        'drum_phrase', 'groove_pattern', 'voicing_role']));
+      if LProdPlan.OrchestrationEnabled then
+        LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space',
+          'drum_phrase', 'groove_pattern', 'voicing_role',
+          'orch_bass', 'orch_harmony', 'orch_lead', 'orch_perc']))
+      else
+        LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space',
+          'drum_phrase', 'groove_pattern', 'voicing_role']));
       LProdJson.Add('bar_count', LProdPlan.BarCount);
       LProdJson.Add('seed', Int64(LProdPlan.Seed));
       LProdJson.Add('arc_summary', LProdPlan.ArcSummary);
@@ -489,6 +672,10 @@ begin
       LProdJson.Add('drum_phrase_summary', LProdPlan.DrumPhraseSummary);
       LProdJson.Add('groove_pattern_summary', LProdPlan.GroovePatternSummary);
       LProdJson.Add('voicing_summary', LProdPlan.VoicingSummary);
+      LProdJson.Add('orchestration_enabled', LProdPlan.OrchestrationEnabled);
+      LProdJson.Add('orchestration_dynamic', LOptions.OrchestrationConfig.DynamicMode);
+      LProdJson.Add('orchestration_summary', LProdPlan.OrchestrationSummary);
+      LProdJson.Add('orchestration_voices_summary', LProdPlan.OrchestrationVoicesSummary);
       LProdJson.Add('base_bpm', LBaseBpm);
       LProdJson.Add('min_bpm', LMinBpm);
       LProdJson.Add('max_bpm', LMaxBpm);
@@ -519,6 +706,15 @@ begin
         LBarJson.Add('groove_pattern', LProdPlan.Bars[I].GroovePatternToken);
         LBarJson.Add('groove_pattern_index', LProdPlan.Bars[I].GroovePatternIndex);
         LBarJson.Add('voicing_role', LProdPlan.Bars[I].VoicingToken);
+        if LProdPlan.OrchestrationEnabled then
+        begin
+          LBarJson.Add('orch_bass', LProdPlan.Bars[I].BassInstId);
+          LBarJson.Add('orch_harmony', LProdPlan.Bars[I].HarmInstId);
+          LBarJson.Add('orch_lead', LProdPlan.Bars[I].LeadInstId);
+          LBarJson.Add('orch_perc', LProdPlan.Bars[I].PercToken);
+          LBarJson.Add('perc_kit', PercussionCharacterKey(LProdPlan.Bars[I].PercKit));
+          LBarJson.Add('aux_perc', OrchestrationAuxKey(LProdPlan.Bars[I].AuxPerc));
+        end;
         LBarJson.Add('cutoff_scale', Round(LProdPlan.Bars[I].FilterCutoffScale * 100) / 100);
         LBarJson.Add('bloom_send', Round(LProdPlan.Bars[I].BloomSend01 * 100));
         LBarJson.Add('echo_send', Round(LProdPlan.Bars[I].EchoSend01 * 100));
@@ -531,6 +727,8 @@ begin
       end;
       LProdJson.Add('bars', LBarsArr);
       LMeta.Add('production_graph', LProdJson);
+      if LProdPlan.OrchestrationEnabled then
+        LMeta.Add('orchestration_summary', EncodeOrchestrationSummary(LOptions.OrchestrationConfig, LProdPlan));
 
       { Activate macro-arc dynamic filter sweeps, kick sidechain ducking, and Pass 3
         per-stem parallel dynamic FX sends locked sample-accurately to bar downbeats. }
@@ -591,7 +789,7 @@ begin
     LLastFlushFrame := 0;
     LHeaderBytes := Length(WavePcm16Header(StudioInstrumentalRate, 2, LEstimate.Int64s['frame_count']));
     LStagePath := LOutput.MasterStagePath;
-    while LStream.ReadOutputs(2048, StudioInstrumentalStemBuses, LMaster, LStems, AProgress) do
+    while LStream.ReadOutputs(2048, LOutput.StemBusIndices, LMaster, LStems, AProgress) do
     begin
       if Assigned(ACheck) then ACheck;
       if LStream.CurrentChapterIndex <> LLastChapter then
@@ -749,6 +947,7 @@ begin
       if LMeta.Find('style_blend') <> nil then Result.Add('style_blend', LMeta.Objects['style_blend'].Clone);
       if LMeta.Find('learned_style') <> nil then Result.Add('learned_style', LMeta.Objects['learned_style'].Clone);
       if LMeta.Find('production_graph') <> nil then Result.Add('production_graph', LMeta.Objects['production_graph'].Clone);
+      if LMeta.Find('orchestration_summary') <> nil then Result.Add('orchestration_summary', LMeta.Objects['orchestration_summary'].Clone);
       if LMeta.Find('phrase_graph') <> nil then Result.Add('phrase_graph', LMeta.Objects['phrase_graph'].Clone);
       if LMeta.Find('rhythm_lattice') <> nil then Result.Add('rhythm_lattice', LMeta.Objects['rhythm_lattice'].Clone);
       if LMeta.Find('evolution') <> nil then Result.Add('evolution', LMeta.Objects['evolution'].Clone);

@@ -112,6 +112,7 @@ type
     AcousticProfile: TAcousticProfile;
     LearnedProduction: TLearnedProductionCorpus;
     LearnedMotifs: TLearnedMotifBank;
+    OrchestrationConfig: TProductionOrchestrationConfig;
     OperatorProductionPins: TProductionBarPins;
     OperatorPhrasePins: TPhrasePins;
     RhythmTemplate: TRhythmBarRequest;
@@ -601,7 +602,11 @@ begin
     (A.FxSpace <> B.FxSpace) or
     (A.DrumPhrase <> B.DrumPhrase) or
     (A.GroovePattern <> B.GroovePattern) or
-    (A.Voicing <> B.Voicing);
+    (A.Voicing <> B.Voicing) or
+    (A.BassInstId <> B.BassInstId) or
+    (A.HarmInstId <> B.HarmInstId) or
+    (A.LeadInstId <> B.LeadInstId) or
+    (A.PercToken <> B.PercToken);
 end;
 
 function CountTotalModelStates(const AReq: TWfcEvolutionRequest): Int64;
@@ -835,13 +840,17 @@ begin
 
         if LMaskedInBar < 4 then
         begin
-          // Untouched anchor bar: pin all 7 passes as rigid left/right WFC walls
+          // Untouched anchor bar: pin all 11 passes as rigid left/right WFC walls
           LProdPins[LPinIdx].ArcToken := AProductionPlan.Bars[B].ArcToken;
           LProdPins[LPinIdx].TextureToken := AProductionPlan.Bars[B].TextureToken;
           LProdPins[LPinIdx].FxToken := AProductionPlan.Bars[B].FxSpaceToken;
           LProdPins[LPinIdx].DrumPhraseToken := AProductionPlan.Bars[B].DrumPhraseToken;
           LProdPins[LPinIdx].GroovePatternToken := AProductionPlan.Bars[B].GroovePatternToken;
           LProdPins[LPinIdx].VoicingToken := AProductionPlan.Bars[B].VoicingToken;
+          LProdPins[LPinIdx].BassInstId := AProductionPlan.Bars[B].BassInstId;
+          LProdPins[LPinIdx].HarmInstId := AProductionPlan.Bars[B].HarmInstId;
+          LProdPins[LPinIdx].LeadInstId := AProductionPlan.Bars[B].LeadInstId;
+          LProdPins[LPinIdx].PercToken := AProductionPlan.Bars[B].PercToken;
         end
         else if HasOperatorBarPin(AReq.OperatorProductionPins, B, LOpBarPin) then
         begin
@@ -852,12 +861,21 @@ begin
           if LOpBarPin.DrumPhraseToken <> '' then LProdPins[LPinIdx].DrumPhraseToken := LOpBarPin.DrumPhraseToken;
           if LOpBarPin.GroovePatternToken <> '' then LProdPins[LPinIdx].GroovePatternToken := LOpBarPin.GroovePatternToken;
           if LOpBarPin.VoicingToken <> '' then LProdPins[LPinIdx].VoicingToken := LOpBarPin.VoicingToken;
+          if LOpBarPin.BassInstId <> '' then LProdPins[LPinIdx].BassInstId := LOpBarPin.BassInstId;
+          if LOpBarPin.HarmInstId <> '' then LProdPins[LPinIdx].HarmInstId := LOpBarPin.HarmInstId;
+          if LOpBarPin.LeadInstId <> '' then LProdPins[LPinIdx].LeadInstId := LOpBarPin.LeadInstId;
+          if LOpBarPin.PercToken <> '' then LProdPins[LPinIdx].PercToken := LOpBarPin.PercToken;
         end;
       end;
 
-      LNewProd := SolveWfcProductionPlan(LBarCount, AReq.AcousticProfile,
-        Cardinal(DeriveEvolutionSeed(AReq.BaseSeed, K, 0, 2)),
-        LProdPins, AReq.LearnedProduction);
+      if AReq.OrchestrationConfig.Enabled then
+        LNewProd := SolveWfcProductionPlan(LBarCount, AReq.AcousticProfile,
+          Cardinal(DeriveEvolutionSeed(AReq.BaseSeed, K, 0, 2)),
+          LProdPins, AReq.LearnedProduction, AReq.OrchestrationConfig)
+      else
+        LNewProd := SolveWfcProductionPlan(LBarCount, AReq.AcousticProfile,
+          Cardinal(DeriveEvolutionSeed(AReq.BaseSeed, K, 0, 2)),
+          LProdPins, AReq.LearnedProduction);
       if LNewProd.Solved and (Length(LNewProd.Bars) = LBarCount) then
       begin
         for B := 0 to LBarCount - 1 do
@@ -1005,6 +1023,7 @@ begin
         LRReq.GlobalBarIndex := LGlobalBar;
         LRReq.BarIndex := B;
         LRReq.BarPlan := AProductionPlan.Bars[B];
+        LRReq.AuxPerc := AProductionPlan.Bars[B].AuxPerc;
         LRReq.PrevBarWasFillBig := (B > 0) and (AProductionPlan.Bars[B - 1].DrumPhrase = dprFillBig);
         LRReq.SectionEntry := (B = 0) or (AProductionPlan.Bars[B].Arc <> AProductionPlan.Bars[B - 1].Arc);
         LRReq.HasPinnedSteps := False;

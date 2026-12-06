@@ -31,7 +31,8 @@ interface
 
 uses
   pythian.audio,
-  pythian.progress;
+  pythian.progress,
+  pythian.instrument.fingerprint;
 
 const
   AcousticProfileVersion = 1;
@@ -103,6 +104,14 @@ type
     SnareLayback01: Double;
     HatSubdiv16th01: Double;
     DrumDynContrast01: Double;
+    { Universal 4-band 12D physical timbre fingerprints & auxiliary percussion cues
+      (pure DSP, zero ML; enables full-catalog 104-instrument & 7-kit auto scoring) }
+    HasBandTimbres: Boolean;
+    LowBand: TTimbreVector;
+    MidBand: TTimbreVector;
+    HighBand: TTimbreVector;
+    PercBand: TTimbreVector;
+    PercAux: TPercussionAuxSignature;
   end;
 
   TAcousticProfiles = array of TAcousticProfile;
@@ -238,6 +247,12 @@ begin
   Result.SnareLayback01 := 0.25;
   Result.HatSubdiv16th01 := 0.15;
   Result.DrumDynContrast01 := 0.50;
+  Result.HasBandTimbres := False;
+  Result.LowBand := DefaultTimbreVector;
+  Result.MidBand := DefaultTimbreVector;
+  Result.HighBand := DefaultTimbreVector;
+  Result.PercBand := DefaultTimbreVector;
+  Result.PercAux := DefaultPercussionAuxSignature;
 end;
 
 function AcousticTimbreFamilyKey(const AFamily: TAcousticTimbreFamily): String;
@@ -676,6 +691,114 @@ function MeasureAcousticProfile(const AClip: TAudioClip;
   const AProgress: TWorkProgressCallback): TAcousticProfile;
 begin
   Result := MeasureAcousticProfileSeparated(AClip, nil, nil, ATempoMicroseconds, AProgress);
+end;
+
+procedure PopulateProfileBandTimbres(const AClip, AHarmonic, APercussive: TAudioClip;
+  var AProfile: TAcousticProfile);
+var
+  LHarmSrc, LPercSrc: TAudioClip;
+  LHarmMono, LPercMono: array of Double;
+  LMaxSamp, LStep, LOutN, LIdx, LFrm, LSrcCh: Integer;
+  LVal: Double;
+begin
+  LHarmSrc := AHarmonic;
+  if (LHarmSrc = nil) or (LHarmSrc.FrameCount < 1024) then LHarmSrc := AClip;
+  LPercSrc := APercussive;
+  if (LPercSrc = nil) or (LPercSrc.FrameCount < 1024) then LPercSrc := AClip;
+  if LHarmSrc <> nil then
+  begin
+    LMaxSamp := Min(LHarmSrc.FrameCount, LHarmSrc.SampleRate * 6);
+    LStep := Max(1, LMaxSamp div 44100);
+    LOutN := LMaxSamp div LStep;
+    if (LOutN >= 1024) and ((LHarmSrc.SampleRate div LStep) >= 8000) then
+    begin
+      SetLength(LHarmMono, LOutN);
+      LSrcCh := LHarmSrc.Channels;
+      for LIdx := 0 to LOutN - 1 do
+      begin
+        LFrm := LIdx * LStep;
+        if LSrcCh >= 2 then
+          LVal := 0.5 * (LHarmSrc.SampleAt(LFrm, 0) + LHarmSrc.SampleAt(LFrm, 1))
+        else
+          LVal := LHarmSrc.SampleAt(LFrm, 0);
+        LHarmMono[LIdx] := LVal;
+      end;
+      AProfile.LowBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 40.0, 260.0);
+      AProfile.MidBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 200.0, 1550.0);
+      AProfile.HighBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 620.0, 5800.0);
+    end;
+  end;
+  if LPercSrc <> nil then
+  begin
+    LMaxSamp := Min(LPercSrc.FrameCount, LPercSrc.SampleRate * 6);
+    LStep := Max(1, LMaxSamp div 44100);
+    LOutN := LMaxSamp div LStep;
+    if (LOutN >= 1024) and ((LPercSrc.SampleRate div LStep) >= 8000) then
+    begin
+      SetLength(LPercMono, LOutN);
+      LSrcCh := LPercSrc.Channels;
+      for LIdx := 0 to LOutN - 1 do
+      begin
+        LFrm := LIdx * LStep;
+        if LSrcCh >= 2 then
+          LVal := 0.5 * (LPercSrc.SampleAt(LFrm, 0) + LPercSrc.SampleAt(LFrm, 1))
+        else
+          LVal := LPercSrc.SampleAt(LFrm, 0);
+        LPercMono[LIdx] := LVal;
+      end;
+      AProfile.PercBand := ExtractTimbreVectorFromMono(LPercMono, LPercSrc.SampleRate div LStep, 38.0, 9500.0);
+      AProfile.PercAux := ExtractPercussionAuxFromMono(LPercMono, LPercSrc.SampleRate div LStep);
+    end;
+  end;
+  AProfile.HasBandTimbres := AProfile.LowBand.Valid or AProfile.MidBand.Valid or
+    AProfile.HighBand.Valid or AProfile.PercBand.Valid;
+end;
+
+procedure PopulateBlendedBandTimbres(const AProfiles: TAcousticProfiles;
+  const AWeights: array of Double; var AResult: TAcousticProfile);
+var
+  LLowArr, LMidArr, LHighArr, LPercArr: array of TTimbreVector;
+  LAuxArr: array of TPercussionAuxSignature;
+  LWArr: array of Double;
+  I, LBandCnt: Integer;
+  LW: Double;
+begin
+  LBandCnt := 0;
+  SetLength(LLowArr, Length(AProfiles));
+  SetLength(LMidArr, Length(AProfiles));
+  SetLength(LHighArr, Length(AProfiles));
+  SetLength(LPercArr, Length(AProfiles));
+  SetLength(LAuxArr, Length(AProfiles));
+  SetLength(LWArr, Length(AProfiles));
+  for I := 0 to High(AProfiles) do
+  begin
+    if (not AProfiles[I].Valid) or (not AProfiles[I].HasBandTimbres) then Continue;
+    if I <= High(AWeights) then LW := AWeights[I] else LW := 1.0;
+    if LW <= 0.0 then Continue;
+    LLowArr[LBandCnt] := AProfiles[I].LowBand;
+    LMidArr[LBandCnt] := AProfiles[I].MidBand;
+    LHighArr[LBandCnt] := AProfiles[I].HighBand;
+    LPercArr[LBandCnt] := AProfiles[I].PercBand;
+    LAuxArr[LBandCnt] := AProfiles[I].PercAux;
+    LWArr[LBandCnt] := LW;
+    Inc(LBandCnt);
+  end;
+  if LBandCnt > 0 then
+  begin
+    SetLength(LLowArr, LBandCnt);
+    SetLength(LMidArr, LBandCnt);
+    SetLength(LHighArr, LBandCnt);
+    SetLength(LPercArr, LBandCnt);
+    SetLength(LAuxArr, LBandCnt);
+    SetLength(LWArr, LBandCnt);
+    AResult.LowBand := BlendTimbreVectors(LLowArr, LWArr);
+    AResult.MidBand := BlendTimbreVectors(LMidArr, LWArr);
+    AResult.HighBand := BlendTimbreVectors(LHighArr, LWArr);
+    AResult.PercBand := BlendTimbreVectors(LPercArr, LWArr);
+    AResult.PercAux := BlendPercussionAuxSignatures(LAuxArr, LWArr);
+    AResult.HasBandTimbres := AResult.LowBand.Valid or AResult.MidBand.Valid or
+      AResult.HighBand.Valid or AResult.PercBand.Valid;
+  end;
 end;
 
 function MeasureAcousticProfileSeparated(const AClip, AHarmonic, APercussive: TAudioClip;
@@ -2070,6 +2193,9 @@ begin
      0.38 * LPercDrive +
      0.45 * LBassTrans) * LPurityDamp);
 
+  { 12. Universal 4-band 12D physical timbre & auxiliary percussion fingerprinting }
+  PopulateProfileBandTimbres(AClip, AHarmonic, APercussive, Result);
+
   Result.Valid := True;
   Result.TimbreFamily := ClassifyAcousticTimbreFamily(Result);
   ValidateAcousticProfile(Result);
@@ -2223,6 +2349,7 @@ begin
   else
     Result.PulseSubdivision := 1;
   Result.TimbreFamily := ClassifyAcousticTimbreFamily(Result);
+  PopulateBlendedBandTimbres(AProfiles, AWeights, Result);
   ValidateAcousticProfile(Result);
 end;
 

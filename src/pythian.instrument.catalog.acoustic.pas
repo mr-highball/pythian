@@ -1067,6 +1067,13 @@ begin
     mpMembrane, 0.22, 0.28, 1.45, 0.72, -0.05,
     115.0, 0.075, 0.0, 0.0, 0.24,
     0.42, 1650, 0.38));
+
+  AddRecipe(ARecipes, MakeModalRecipe(
+    'cowbell', 'Metallic rock & Latin cowbell',
+    icMalletTunedPerc, [irPercussive],
+    mpGamelanBell, 0.88, 0.56, 0.42, 0.36, 0.12,
+    0.0, 0.02, 0.0, 0.0, 0.28,
+    0.38, 3600, 0.16));
 end;
 
 end.

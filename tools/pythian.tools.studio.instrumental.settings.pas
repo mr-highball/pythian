@@ -171,7 +171,7 @@ begin
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|') > 0,
+    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
   end;
   if AObj.Find('evolution_steps') <> nil then
@@ -182,6 +182,21 @@ begin
     LKitStr := LowerCase(Trim(AObj.Strings['percussion_kit']));
     Need((LKitStr = '') or (LKitStr = 'auto') or TryParsePercussionCharacter(LKitStr, LPercKit),
       'Unsupported percussion_kit: ' + AObj.Strings['percussion_kit']);
+  end;
+  if AObj.Find('orchestration_mode') <> nil then
+  begin
+    Need(AObj.Find('orchestration_mode').JSONType = jtString, 'orchestration_mode must be text');
+    LKitStr := LowerCase(Trim(AObj.Strings['orchestration_mode']));
+    Need((LKitStr = '') or (LKitStr = 'auto') or (LKitStr = 'dynamic') or (LKitStr = 'lock_trio'),
+      'Unsupported orchestration_mode: ' + AObj.Strings['orchestration_mode']);
+  end;
+  if AObj.Find('aux_percussion') <> nil then
+  begin
+    Need(AObj.Find('aux_percussion').JSONType = jtString, 'aux_percussion must be text');
+    LKitStr := LowerCase(Trim(AObj.Strings['aux_percussion']));
+    Need((LKitStr = '') or (LKitStr = 'auto') or
+         (Pos('|' + LKitStr + '|', '|none|cowbell|clave|shaker|tambourine|hand_bell|woodblock|') > 0),
+      'Unsupported aux_percussion: ' + AObj.Strings['aux_percussion']);
   end;
   if AObj.Find('production_pins') <> nil then
   begin
@@ -209,6 +224,14 @@ begin
         Need(LRow.Find('voicing_role').JSONType = jtString, 'production pin voicing_role must be text');
       if LRow.Find('voicing') <> nil then
         Need(LRow.Find('voicing').JSONType = jtString, 'production pin voicing must be text');
+      if LRow.Find('orch_bass') <> nil then
+        Need(LRow.Find('orch_bass').JSONType = jtString, 'production pin orch_bass must be text');
+      if LRow.Find('orch_harmony') <> nil then
+        Need(LRow.Find('orch_harmony').JSONType = jtString, 'production pin orch_harmony must be text');
+      if LRow.Find('orch_lead') <> nil then
+        Need(LRow.Find('orch_lead').JSONType = jtString, 'production pin orch_lead must be text');
+      if LRow.Find('orch_perc') <> nil then
+        Need(LRow.Find('orch_perc').JSONType = jtString, 'production pin orch_perc must be text');
     end;
   end;
   if AObj.Find('phrase_pins') <> nil then

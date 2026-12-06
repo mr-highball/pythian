@@ -57,7 +57,7 @@ var
   I, J, K, R, LRate: Integer;
 begin
   LRecipes := BuiltInInstrumentRecipes;
-  Check(Length(LRecipes) = 103, 'Expected all 103 built-in instrument recipes');
+  Check(Length(LRecipes) = 104, 'Expected all 104 built-in instrument recipes');
   for I := 0 to High(LRecipes) do
   begin
     LRecipe := CopyInstrumentRecipe(LRecipes[I]);
@@ -165,7 +165,7 @@ var
 begin
   LCatObj := StudioSoundCatalog;
   try
-    Check(LCatObj.Arrays['instruments'].Count = 103, 'StudioSoundCatalog instrument count differs');
+    Check(LCatObj.Arrays['instruments'].Count = 104, 'StudioSoundCatalog instrument count differs');
     Check(LCatObj.Arrays['categories'].Count = 10, 'StudioSoundCatalog category count differs');
     Check(LCatObj.Arrays['percussion_kits'].Count = 7, 'StudioSoundCatalog percussion_kit count differs');
   finally

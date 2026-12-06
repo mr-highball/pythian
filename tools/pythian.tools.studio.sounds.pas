@@ -57,6 +57,9 @@ function StudioStyleDefaultSoundDesign(const AStyleHint: String;
 { Adaptive pure-DSP sound design derived from measured TAcousticProfile and
   tempo, mapped onto Pythian's built-in synth recipes and FX rack. Falls back
   cleanly to StudioStyleDefaultSoundDesign when AProfile.Valid is False. }
+function StudioCleanCompanionParts(const AProfile: TAcousticProfile;
+  const ASampleRate: Integer): TPartMixRecipes;
+
 function StudioAdaptiveSoundDesign(const AStyleHint: String;
   const AProfile: TAcousticProfile; const ATempoMicroseconds: Integer;
   const AInstrument0, AInstrument1, AInstrument2: String;
@@ -77,6 +80,7 @@ uses pythian.tools.effects.json, SysUtils, Math, pythian.audio, pythian.text,
   pythian.synth, pythian.svf, pythian.source.wavetable, pythian.source.sample,
   pythian.source.karplus, pythian.source.unison,
   pythian.source.wind, pythian.source.modal, pythian.percussion,
+  pythian.instrument.fingerprint,
   pythian.oscillator, pythian.biquad, pythian.filter,
   pythian.instrument.catalog, pythian.effects.catalog, pythian.effects.rack, pythian.effects,
   pythian.tools.json, pythian.time;
@@ -1266,6 +1270,26 @@ var
   begin
     Result := Round(V * 10.0) / 10.0;
   end;
+  function EncodeTimbreVec(const AVec: TTimbreVector): TJSONArray;
+  begin
+    Result := TJSONArray.Create;
+    if not AVec.Valid then Exit;
+    Result.Add(R3(AVec.Centroid01));
+    Result.Add(R3(AVec.Spread01));
+    Result.Add(R3(AVec.Flatness01));
+    Result.Add(R3(AVec.OddHarmonic01));
+    Result.Add(R3(AVec.HighHarmRoll01));
+    Result.Add(R3(AVec.FormantF101));
+    Result.Add(R3(AVec.FormantF201));
+    Result.Add(R3(AVec.Inharmonicity01));
+    Result.Add(R3(AVec.AttackSharp01));
+    Result.Add(R3(AVec.SustainRatio01));
+    Result.Add(R3(AVec.ModDepth01));
+    Result.Add(R3(AVec.Grit01));
+    Result.Add(R3(AVec.EnergyRms));
+  end;
+var
+  LBandObj, LAuxObj: TJSONObject;
 begin
   Result := TJSONObject.Create;
   Result.Add('format', 'pythian.acoustic.profile.v1');
@@ -1314,18 +1338,63 @@ begin
   Result.Add('snare_layback', R3(AProfile.SnareLayback01));
   Result.Add('hat_subdiv_16th', R3(AProfile.HatSubdiv16th01));
   Result.Add('drum_dyn_contrast', R3(AProfile.DrumDynContrast01));
+  if AProfile.HasBandTimbres then
+  begin
+    LBandObj := TJSONObject.Create;
+    if AProfile.LowBand.Valid then LBandObj.Add('low', EncodeTimbreVec(AProfile.LowBand));
+    if AProfile.MidBand.Valid then LBandObj.Add('mid', EncodeTimbreVec(AProfile.MidBand));
+    if AProfile.HighBand.Valid then LBandObj.Add('high', EncodeTimbreVec(AProfile.HighBand));
+    if AProfile.PercBand.Valid then LBandObj.Add('perc', EncodeTimbreVec(AProfile.PercBand));
+    if AProfile.PercAux.Valid then
+    begin
+      LAuxObj := TJSONObject.Create;
+      LAuxObj.Add('metallic', R3(AProfile.PercAux.Metallic01));
+      LAuxObj.Add('metallic_hz', Round(AProfile.PercAux.MetallicHz));
+      LAuxObj.Add('wood_click', R3(AProfile.PercAux.WoodClick01));
+      LAuxObj.Add('shaker', R3(AProfile.PercAux.Shaker01));
+      LAuxObj.Add('jingle', R3(AProfile.PercAux.Jingle01));
+      LAuxObj.Add('low_punch', R3(AProfile.PercAux.LowPunch01));
+      LAuxObj.Add('brush_air', R3(AProfile.PercAux.BrushAir01));
+      LBandObj.Add('perc_aux', LAuxObj);
+    end;
+    Result.Add('band_timbres', LBandObj);
+  end;
   Result.Add('summary', AcousticProfileSummary(AProfile));
 end;
 
 function DecodeStudioAcousticProfile(const AValue: TJSONData): TAcousticProfile;
 var
-  LObj: TJSONObject;
+  LObj, LBandObj, LAuxObj: TJSONObject;
   LEchoRatio: Double;
   function Clamp01(const V: Double): Double;
   begin
     if V < 0.0 then Result := 0.0
     else if V > 1.0 then Result := 1.0
     else Result := V;
+  end;
+  function DecodeTimbreVec(const AData: TJSONData): TTimbreVector;
+  var
+    LA: TJSONArray;
+  begin
+    Result := DefaultTimbreVector;
+    if (AData = nil) or (AData.JSONType <> jtArray) then Exit;
+    LA := TJSONArray(AData);
+    if LA.Count < 12 then Exit;
+    Result.Valid := True;
+    Result.Centroid01 := Clamp01(LA[0].AsFloat);
+    Result.Spread01 := Clamp01(LA[1].AsFloat);
+    Result.Flatness01 := Clamp01(LA[2].AsFloat);
+    Result.OddHarmonic01 := Clamp01(LA[3].AsFloat);
+    Result.HighHarmRoll01 := Clamp01(LA[4].AsFloat);
+    Result.FormantF101 := Clamp01(LA[5].AsFloat);
+    Result.FormantF201 := Clamp01(LA[6].AsFloat);
+    Result.Inharmonicity01 := Clamp01(LA[7].AsFloat);
+    Result.AttackSharp01 := Clamp01(LA[8].AsFloat);
+    Result.SustainRatio01 := Clamp01(LA[9].AsFloat);
+    Result.ModDepth01 := Clamp01(LA[10].AsFloat);
+    Result.Grit01 := Clamp01(LA[11].AsFloat);
+    if LA.Count >= 13 then Result.EnergyRms := Max(0.0, LA[12].AsFloat);
+    ValidateTimbreVector(Result);
   end;
 begin
   Result := DefaultAcousticProfile;
@@ -1382,6 +1451,29 @@ begin
     Result.EchoDelayBeatRatio := 1.00
   else
     Result.EchoDelayBeatRatio := 1.50;
+  if (LObj.Find('band_timbres') <> nil) and (LObj.Find('band_timbres').JSONType = jtObject) then
+  begin
+    LBandObj := LObj.Objects['band_timbres'];
+    Result.LowBand := DecodeTimbreVec(LBandObj.Find('low'));
+    Result.MidBand := DecodeTimbreVec(LBandObj.Find('mid'));
+    Result.HighBand := DecodeTimbreVec(LBandObj.Find('high'));
+    Result.PercBand := DecodeTimbreVec(LBandObj.Find('perc'));
+    if (LBandObj.Find('perc_aux') <> nil) and (LBandObj.Find('perc_aux').JSONType = jtObject) then
+    begin
+      LAuxObj := LBandObj.Objects['perc_aux'];
+      Result.PercAux.Valid := True;
+      Result.PercAux.Metallic01 := Clamp01(LAuxObj.Get('metallic', 0.0));
+      Result.PercAux.MetallicHz := Max(200.0, Min(6000.0, LAuxObj.Get('metallic_hz', 720.0)));
+      Result.PercAux.WoodClick01 := Clamp01(LAuxObj.Get('wood_click', 0.0));
+      Result.PercAux.Shaker01 := Clamp01(LAuxObj.Get('shaker', 0.0));
+      Result.PercAux.Jingle01 := Clamp01(LAuxObj.Get('jingle', 0.0));
+      Result.PercAux.LowPunch01 := Clamp01(LAuxObj.Get('low_punch', 0.0));
+      Result.PercAux.BrushAir01 := Clamp01(LAuxObj.Get('brush_air', 0.0));
+      ValidatePercussionAuxSignature(Result.PercAux);
+    end;
+    Result.HasBandTimbres := Result.LowBand.Valid or Result.MidBand.Valid or
+      Result.HighBand.Valid or Result.PercBand.Valid;
+  end;
   ValidateAcousticProfile(Result);
 end;
 
@@ -1394,10 +1486,54 @@ var
   LFamily, LSecond, LF: TAcousticTimbreFamily;
   LScores: TAcousticFamilyScores;
   LIsSpaciousBlues, LHasHybrid: Boolean;
-  LDr: Double;
+  LDr, LDrv: Double;
+  LBassM, LHarmM, LLeadM: TInstrumentMatches;
+  LKitM: TPercussionKitMatches;
 begin
   LSecond := atfElectronicSynth;
   LHasHybrid := False;
+  if AProfile.Valid and AProfile.HasBandTimbres then
+  begin
+    { Universal full-catalog 12D pure-DSP acoustic-space classification across
+      all 104 curated instruments (Bass=LowBand, Harmony=MidBand, Lead=HighBand).
+      Always marked Experimental and overridable by the operator. }
+    LBassM := ScoreCatalogInstrumentsForBand(AProfile.LowBand, irBass, 3, 0.22);
+    LHarmM := ScoreCatalogInstrumentsForBand(AProfile.MidBand, irHarmony, 3, 0.22);
+    LLeadM := ScoreCatalogInstrumentsForBand(AProfile.HighBand, irLead, 3, 0.22);
+    LKitM := ScorePercussionKitsForBand(AProfile.PercBand, AProfile.PercAux, 0.26);
+    if (Length(LBassM) > 0) and (Length(LHarmM) > 0) and (Length(LLeadM) > 0) then
+    begin
+      AInst0 := LBassM[0].InstrumentId;
+      AInst1 := LHarmM[0].InstrumentId;
+      AInst2 := LLeadM[0].InstrumentId;
+      LDrv := AProfile.DrumPresence01;
+      ALevel0 := 80;
+      ALevel1 := 82;
+      ALevel2 := 84;
+      if LDrv < 0.18 then
+      begin
+        ALevel3 := 0; ALevel4 := 0; ALevel5 := 0;
+      end
+      else
+      begin
+        ALevel3 := Round(62.0 + 26.0 * Min(1.0, LDrv * 1.35));
+        ALevel4 := Round(58.0 + 30.0 * Min(1.0, LDrv * 1.35));
+        ALevel5 := Round(44.0 + 28.0 * Min(1.0, LDrv * 1.35));
+      end;
+      if Length(LKitM) > 0 then
+        AReason := Format('Experimental pure-DSP 104-catalog match (Bass %s %d%%, Harm %s %d%%, Lead %s %d%%, Kit %s %d%%).',
+          [AInst0, Round(LBassM[0].Probability * 100),
+           AInst1, Round(LHarmM[0].Probability * 100),
+           AInst2, Round(LLeadM[0].Probability * 100),
+           LKitM[0].Key, Round(LKitM[0].Probability * 100)])
+      else
+        AReason := Format('Experimental pure-DSP 104-catalog match (Bass %s %d%%, Harm %s %d%%, Lead %s %d%%).',
+          [AInst0, Round(LBassM[0].Probability * 100),
+           AInst1, Round(LHarmM[0].Probability * 100),
+           AInst2, Round(LLeadM[0].Probability * 100)]);
+      Exit;
+    end;
+  end;
   if AProfile.Valid then
   begin
     LFamily := AProfile.TimbreFamily;
@@ -1693,6 +1829,80 @@ begin
          AInst0, AInst1, AInst2]);
     end;
   end;
+end;
+
+function StudioCleanCompanionParts(const AProfile: TAcousticProfile;
+  const ASampleRate: Integer): TPartMixRecipes;
+var
+  LB, LSpace, LWidth: Double;
+  function SafeHz(const AHz: Double): Double;
+  begin
+    Result := Max(40.0, Min(Double(ASampleRate) * 0.42, AHz));
+  end;
+  function Lerp(const A, B, T: Double): Double;
+  begin
+    Result := A + (B - A) * Max(0.0, Min(1.0, T));
+  end;
+  procedure AddFx(var AList: TEffectRecipes; const AKind: TCatalogEffect;
+    const AKeys: array of String; const AValues: array of Double);
+  var
+    LAt, I, J: Integer;
+    LDef: TEffectDefinition;
+    LRec: TCatalogEffectRecipe;
+  begin
+    LRec := DefaultEffectRecipe(AKind);
+    LDef := EffectDefinition(AKind);
+    for I := 0 to High(AKeys) do
+      for J := 0 to High(LDef.Parameters) do
+        if LDef.Parameters[J].Key = AKeys[I] then
+          LRec.Settings.Values[J] := AValues[I];
+    LAt := Length(AList);
+    SetLength(AList, LAt + 1);
+    AList[LAt] := LRec;
+  end;
+begin
+  Result := nil;
+  SetLength(Result, 3);
+  if AProfile.Valid then
+  begin
+    LB := AProfile.Brightness01;
+    LSpace := Max(AProfile.SpaceTail01, AProfile.MidSpaceTail01);
+    LWidth := AProfile.StereoWidth01;
+  end
+  else
+  begin
+    LB := 0.50;
+    LSpace := 0.42;
+    LWidth := 0.50;
+  end;
+  { Clean Bass companion bus }
+  Result[0] := Default(TPartMixRecipe);
+  Result[0].Gain := 1.0;
+  Result[0].Pan := -0.08;
+  AddFx(Result[0].Effects, ceHighPass, ['frequency_hz', 'q'], [36.0, 0.707]);
+  AddFx(Result[0].Effects, ceGain, ['gain_db'], [5.0]);
+  AddFx(Result[0].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+    [Lerp(1.15, 2.00, LSpace), Lerp(0.48, 0.34, LB), 0.74, Lerp(0.84, 0.96, LWidth), Lerp(0.14, 0.24, LSpace)]);
+
+  { Clean Harmony companion bus }
+  Result[1] := Default(TPartMixRecipe);
+  Result[1].Gain := 1.0;
+  Result[1].Pan := 0.08;
+  AddFx(Result[1].Effects, ceHighPass, ['frequency_hz', 'q'], [92.0, 0.707]);
+  AddFx(Result[1].Effects, ceHighShelf, ['frequency_hz', 'gain_db'], [SafeHz(2800.0), Lerp(1.5, 3.5, LB)]);
+  AddFx(Result[1].Effects, ceGain, ['gain_db'], [6.0]);
+  AddFx(Result[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+    [Lerp(1.45, 2.50, LSpace), Lerp(0.42, 0.28, LB), 0.78, Lerp(0.90, 1.0, LWidth), Lerp(0.22, 0.34, LSpace)]);
+
+  { Clean Lead companion bus (flutes, winds, acoustic strings, world instruments, choir) }
+  Result[2] := Default(TPartMixRecipe);
+  Result[2].Gain := 1.0;
+  Result[2].Pan := 0.14;
+  AddFx(Result[2].Effects, ceHighPass, ['frequency_hz', 'q'], [120.0, 0.707]);
+  AddFx(Result[2].Effects, ceHighShelf, ['frequency_hz', 'gain_db'], [SafeHz(3400.0), Lerp(1.8, 3.8, LB)]);
+  AddFx(Result[2].Effects, ceGain, ['gain_db'], [6.8]);
+  AddFx(Result[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+    [Lerp(1.55, 2.65, LSpace), Lerp(0.40, 0.26, LB), 0.78, Lerp(0.92, 1.0, LWidth), Lerp(0.24, 0.36, LSpace)]);
 end;
 
 function StudioAdaptiveSoundDesign(const AStyleHint: String;

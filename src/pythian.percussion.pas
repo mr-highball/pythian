@@ -36,7 +36,7 @@ uses
 
 type
   TPercussionKind = (pkKick, pkSnare, pkClosedHat, pkOpenHat, pkClap,
-    pkTom, pkRim, pkRide);
+    pkTom, pkRim, pkRide, pkCowbell);
   TPercussionCharacter = (
     pcStandard,
     pcRichStudio,
@@ -653,6 +653,7 @@ begin
     pkTom: Result := 45;
     pkRim: Result := 37;
     pkRide: Result := 51;
+    pkCowbell: Result := 56;
   else
     raise EAudio.Create('Unsupported percussion kind');
   end;
@@ -783,6 +784,15 @@ begin
       Result.CutoffHz := Min(5200, ASampleRate * 0.4);
       Result.Pan := 0.24;
     end;
+    pkCowbell:
+    begin
+      Result.Gain := 0.28;
+      Result.GateSeconds := 0.19;
+      Result.ReleaseSeconds := 0.14;
+      Result.ToneHz := 560;
+      Result.CutoffHz := Min(2400, ASampleRate * 0.4);
+      Result.Pan := 0.18;
+    end;
   end;
 end;
 
@@ -851,6 +861,7 @@ begin
          11..15: vel 115..127 crash cymbal / gong / piatti (5 layers) }
       pkClosedHat, pkOpenHat, pkRide: SetLength(LZones, 16);
       pkClap, pkRim: SetLength(LZones, 2);
+      pkCowbell: SetLength(LZones, 3);
     else
       SetLength(LZones, 1);
     end;
@@ -859,6 +870,10 @@ begin
   begin
     { Preserved 2-zone pcStandard Snare (key 38) + 3 physical Tom pairs (keys 48/45/41) }
     SetLength(LZones, 8);
+  end
+  else if ASettings.Kind = pkCowbell then
+  begin
+    SetLength(LZones, 3);
   end
   else if ASettings.Kind in [pkClap, pkRim, pkRide] then
   begin
@@ -2282,6 +2297,132 @@ begin
           LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.15)
         else
           LVoice.Gain := ASettings.Gain * 0.72;
+      end;
+    end
+    else if ASettings.Kind = pkCowbell then
+    begin
+      { Metallic bell / cowbell / agogo / orchestral triangle tailored across all 7 kits }
+      LVoice.FilterModel := vfmBiquad;
+      LVoice.BiquadKind := bkBandPass;
+      if LIndex = 0 then
+      begin
+        LVoice.Shape := wsSquare;
+        LVoice.OscillatorQuality := oqPolynomial;
+        case ASettings.Character of
+          pcAnalog808:
+          begin
+            SetConstFreq(LIndex, 540.0);
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 1180.0);
+            LVoice.BiquadQ := 2.4;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.52);
+            LVoice.Envelope.DecaySeconds := 0.16;
+            LVoice.Envelope.ReleaseSeconds := 0.11;
+          end;
+          pcWorldHand:
+          begin
+            SetConstFreq(LIndex, 640.0);
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 1650.0);
+            LVoice.BiquadQ := 2.2;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.50);
+            LVoice.Envelope.DecaySeconds := 0.22;
+            LVoice.Envelope.ReleaseSeconds := 0.16;
+          end;
+          pcBrushedJazz:
+          begin
+            SetConstFreq(LIndex, 590.0);
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 1380.0);
+            LVoice.BiquadQ := 2.0;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.44);
+            LVoice.Envelope.DecaySeconds := 0.24;
+            LVoice.Envelope.ReleaseSeconds := 0.18;
+          end;
+          pcOrchestral:
+          begin
+            SetConstFreq(LIndex, 1480.0);
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 3400.0);
+            LVoice.BiquadQ := 2.8;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.42);
+            LVoice.Envelope.DecaySeconds := 0.34;
+            LVoice.Envelope.ReleaseSeconds := 0.26;
+          end;
+        else
+          begin
+            SetConstFreq(LIndex, 560.0);
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 1420.0);
+            LVoice.BiquadQ := 2.1;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.56);
+            LVoice.Envelope.DecaySeconds := 0.17;
+            LVoice.Envelope.ReleaseSeconds := 0.12;
+          end;
+        end;
+        LVoice.Envelope.AttackSeconds := 0.0008;
+        LVoice.Envelope.SustainLevel := 0.0;
+      end
+      else if LIndex = 1 then
+      begin
+        LVoice.Shape := wsSquare;
+        LVoice.OscillatorQuality := oqPolynomial;
+        case ASettings.Character of
+          pcAnalog808:
+          begin
+            SetConstFreq(LIndex, 800.0);
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 1520.0);
+            LVoice.BiquadQ := 2.6;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.48);
+            LVoice.Envelope.DecaySeconds := 0.14;
+            LVoice.Envelope.ReleaseSeconds := 0.09;
+          end;
+          pcWorldHand:
+          begin
+            SetConstFreq(LIndex, 985.0);
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 2280.0);
+            LVoice.BiquadQ := 2.4;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.44);
+            LVoice.Envelope.DecaySeconds := 0.18;
+            LVoice.Envelope.ReleaseSeconds := 0.13;
+          end;
+          pcBrushedJazz:
+          begin
+            SetConstFreq(LIndex, 915.0);
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 1980.0);
+            LVoice.BiquadQ := 2.2;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.38);
+            LVoice.Envelope.DecaySeconds := 0.19;
+            LVoice.Envelope.ReleaseSeconds := 0.14;
+          end;
+          pcOrchestral:
+          begin
+            SetConstFreq(LIndex, 2310.0);
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 4600.0);
+            LVoice.BiquadQ := 3.1;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.38);
+            LVoice.Envelope.DecaySeconds := 0.28;
+            LVoice.Envelope.ReleaseSeconds := 0.22;
+          end;
+        else
+          begin
+            SetConstFreq(LIndex, 845.0);
+            LVoice.CutoffHz := Min(ASampleRate * 0.42, 1960.0);
+            LVoice.BiquadQ := 2.2;
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.50);
+            LVoice.Envelope.DecaySeconds := 0.15;
+            LVoice.Envelope.ReleaseSeconds := 0.10;
+          end;
+        end;
+        LVoice.Envelope.AttackSeconds := 0.0008;
+        LVoice.Envelope.SustainLevel := 0.0;
+      end
+      else
+      begin
+        { Crisp wooden stick / beater transient }
+        LVoice.Shape := wsNoise;
+        LVoice.BiquadQ := 1.6;
+        LVoice.CutoffHz := Min(ASampleRate * 0.42, 2900.0);
+        LVoice.Gain := ClampVoiceGain(ASettings.Gain * 0.36);
+        LVoice.Envelope.AttackSeconds := 0.0004;
+        LVoice.Envelope.DecaySeconds := 0.011;
+        LVoice.Envelope.SustainLevel := 0.0;
+        LVoice.Envelope.ReleaseSeconds := 0.008;
       end;
     end
     else if ASettings.Kind = pkRide then

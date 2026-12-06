@@ -38,6 +38,8 @@ function EncodeLearnedProductionCorpus(const ACorpus: TLearnedProductionCorpus):
 function DecodeLearnedProductionCorpus(const AValue: TJSONData): TLearnedProductionCorpus;
 function EncodeLearnedMotifBank(const ABank: TLearnedMotifBank): TJSONObject;
 function DecodeLearnedMotifBank(const AValue: TJSONData): TLearnedMotifBank;
+function EncodeLearnedOrchestrationCorpus(const ACorpus: TLearnedOrchestrationCorpus): TJSONObject;
+function DecodeLearnedOrchestrationCorpus(const AValue: TJSONData): TLearnedOrchestrationCorpus;
 function EncodeLearnedStyleGraph(const AStyle: TLearnedStyleGraph): TJSONObject;
 function DecodeLearnedStyleGraph(const AValue: TJSONData): TLearnedStyleGraph;
 
@@ -53,6 +55,7 @@ uses
   SysUtils,
   Math,
   pythian.audio,
+  pythian.percussion,
   pythian.tools.studio.jobs,
   pythian.tools.studio.sounds;
 
@@ -613,6 +616,207 @@ begin
   end;
 end;
 
+function EncodeLearnedOrchestrationCorpus(const ACorpus: TLearnedOrchestrationCorpus): TJSONObject;
+var
+  LVoicesArr, LArcAuxArr, LTexAuxArr, LKitTransArr, LAuxTransArr, LRow: TJSONArray;
+  LVObj: TJSONObject;
+  I, J, N: Integer;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('format', 'pythian.wfc.learned-orchestration.v1');
+  Result.Add('valid', ACorpus.Valid);
+  Result.Add('version', ACorpus.Version);
+  Result.Add('source_window_count', ACorpus.SourceWindowCount);
+  Result.Add('origin_summary', ACorpus.OriginSummary);
+  Result.Add('summary', SummarizeLearnedOrchestrationCorpus(ACorpus));
+  N := Length(ACorpus.Voices);
+  if (not ACorpus.Valid) or (N = 0) then Exit;
+
+  LVoicesArr := TJSONArray.Create;
+  for I := 0 to N - 1 do
+  begin
+    LVObj := TJSONObject.Create;
+    LVObj.Add('id', ACorpus.Voices[I].InstrumentId);
+    LVObj.Add('weight', R4(ACorpus.Voices[I].ObservedWeight));
+    LVObj.Add('authored', ACorpus.Voices[I].AuthoredBoost);
+    LVoicesArr.Add(LVObj);
+  end;
+  Result.Add('voices', LVoicesArr);
+  Result.Add('bass_weights', EncodeDoubleVec(ACorpus.BassWeights));
+  Result.Add('harm_weights', EncodeDoubleVec(ACorpus.HarmWeights));
+  Result.Add('lead_weights', EncodeDoubleVec(ACorpus.LeadWeights));
+  Result.Add('kit_weights', EncodeDoubleVec(ACorpus.KitWeights));
+  Result.Add('aux_weights', EncodeDoubleVec(ACorpus.AuxWeights));
+  Result.Add('bass_harm_cooccur', EncodeDoubleMat(ACorpus.BassHarmCooccur, N, N));
+  Result.Add('harm_lead_cooccur', EncodeDoubleMat(ACorpus.HarmLeadCooccur, N, N));
+  Result.Add('harm_kit_cooccur', EncodeDoubleMat(ACorpus.HarmKitCooccur, N, OrchestrationKitCount));
+  Result.Add('arc_lead_cooccur', EncodeDoubleMat(ACorpus.ArcLeadCooccur, StyleArcCount, N));
+  Result.Add('bass_trans', EncodeDoubleMat(ACorpus.BassTrans, N, N));
+  Result.Add('harm_trans', EncodeDoubleMat(ACorpus.HarmTrans, N, N));
+  Result.Add('lead_trans', EncodeDoubleMat(ACorpus.LeadTrans, N, N));
+
+  LArcAuxArr := TJSONArray.Create;
+  for I := 0 to StyleArcCount - 1 do
+  begin
+    LRow := TJSONArray.Create;
+    for J := 0 to OrchestrationAuxCount - 1 do LRow.Add(R4(ACorpus.ArcAuxCooccur[I, J]));
+    LArcAuxArr.Add(LRow);
+  end;
+  Result.Add('arc_aux_cooccur', LArcAuxArr);
+
+  LTexAuxArr := TJSONArray.Create;
+  for I := 0 to StyleTexCount - 1 do
+  begin
+    LRow := TJSONArray.Create;
+    for J := 0 to OrchestrationAuxCount - 1 do LRow.Add(R4(ACorpus.TexAuxCooccur[I, J]));
+    LTexAuxArr.Add(LRow);
+  end;
+  Result.Add('tex_aux_cooccur', LTexAuxArr);
+
+  LKitTransArr := TJSONArray.Create;
+  for I := 0 to OrchestrationKitCount - 1 do
+  begin
+    LRow := TJSONArray.Create;
+    for J := 0 to OrchestrationKitCount - 1 do LRow.Add(R4(ACorpus.KitTrans[I, J]));
+    LKitTransArr.Add(LRow);
+  end;
+  Result.Add('kit_trans', LKitTransArr);
+
+  LAuxTransArr := TJSONArray.Create;
+  for I := 0 to OrchestrationAuxCount - 1 do
+  begin
+    LRow := TJSONArray.Create;
+    for J := 0 to OrchestrationAuxCount - 1 do LRow.Add(R4(ACorpus.AuxTrans[I, J]));
+    LAuxTransArr.Add(LRow);
+  end;
+  Result.Add('aux_trans', LAuxTransArr);
+end;
+
+function DecodeLearnedOrchestrationCorpus(const AValue: TJSONData): TLearnedOrchestrationCorpus;
+var
+  LObj, LVObj: TJSONObject;
+  LArr, LRow: TJSONArray;
+  I, J, N: Integer;
+  procedure ReadFlat(const AKey: String; var ADest: array of Double; const ARows, ACols: Integer);
+  var
+    LA, LR: TJSONArray;
+    R, C: Integer;
+  begin
+    if (LObj.Find(AKey) = nil) or (LObj.Find(AKey).JSONType <> jtArray) then Exit;
+    LA := LObj.Arrays[AKey];
+    for R := 0 to Min(ARows - 1, LA.Count - 1) do
+      if LA[R].JSONType = jtArray then
+      begin
+        LR := TJSONArray(LA[R]);
+        for C := 0 to Min(ACols - 1, LR.Count - 1) do
+          ADest[R * ACols + C] := Max(0.0, LR[C].AsFloat);
+      end;
+  end;
+  procedure ReadVec(const AKey: String; var ADest: array of Double);
+  var
+    LA: TJSONArray;
+    X: Integer;
+  begin
+    if (LObj.Find(AKey) = nil) or (LObj.Find(AKey).JSONType <> jtArray) then Exit;
+    LA := LObj.Arrays[AKey];
+    for X := 0 to Min(High(ADest), LA.Count - 1) do
+      ADest[X] := Max(0.0, LA[X].AsFloat);
+  end;
+begin
+  Result := DefaultLearnedOrchestrationCorpus;
+  if (AValue = nil) or (AValue.JSONType <> jtObject) then Exit;
+  LObj := TJSONObject(AValue);
+  if not LObj.Get('valid', False) then Exit;
+  if (LObj.Find('voices') = nil) or (LObj.Find('voices').JSONType <> jtArray) then Exit;
+  LArr := LObj.Arrays['voices'];
+  N := Min(MaximumOrchestrationVoices, LArr.Count);
+  if N <= 0 then Exit;
+
+  Result.Valid := True;
+  Result.Version := LObj.Get('version', OrchestrationCorpusVersion);
+  Result.SourceWindowCount := Max(1, LObj.Get('source_window_count', 1));
+  Result.OriginSummary := LObj.Get('origin_summary', '');
+
+  SetLength(Result.Voices, N);
+  SetLength(Result.BassWeights, N);
+  SetLength(Result.HarmWeights, N);
+  SetLength(Result.LeadWeights, N);
+  SetLength(Result.BassHarmCooccur, N * N);
+  SetLength(Result.HarmLeadCooccur, N * N);
+  SetLength(Result.HarmKitCooccur, N * OrchestrationKitCount);
+  SetLength(Result.ArcLeadCooccur, StyleArcCount * N);
+  SetLength(Result.BassTrans, N * N);
+  SetLength(Result.HarmTrans, N * N);
+  SetLength(Result.LeadTrans, N * N);
+
+  for I := 0 to N - 1 do
+    if LArr[I].JSONType = jtObject then
+    begin
+      LVObj := LArr.Objects[I];
+      Result.Voices[I].InstrumentId := Trim(LVObj.Get('id', ''));
+      Result.Voices[I].ObservedWeight := Max(0.0, LVObj.Get('weight', 0.0));
+      Result.Voices[I].AuthoredBoost := LVObj.Get('authored', False);
+    end;
+
+  ReadVec('bass_weights', Result.BassWeights);
+  ReadVec('harm_weights', Result.HarmWeights);
+  ReadVec('lead_weights', Result.LeadWeights);
+  ReadVec('kit_weights', Result.KitWeights);
+  ReadVec('aux_weights', Result.AuxWeights);
+  ReadFlat('bass_harm_cooccur', Result.BassHarmCooccur, N, N);
+  ReadFlat('harm_lead_cooccur', Result.HarmLeadCooccur, N, N);
+  ReadFlat('harm_kit_cooccur', Result.HarmKitCooccur, N, OrchestrationKitCount);
+  ReadFlat('arc_lead_cooccur', Result.ArcLeadCooccur, StyleArcCount, N);
+  ReadFlat('bass_trans', Result.BassTrans, N, N);
+  ReadFlat('harm_trans', Result.HarmTrans, N, N);
+  ReadFlat('lead_trans', Result.LeadTrans, N, N);
+
+  if (LObj.Find('arc_aux_cooccur') <> nil) and (LObj.Find('arc_aux_cooccur').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['arc_aux_cooccur'];
+    for I := 0 to Min(StyleArcCount - 1, LArr.Count - 1) do
+      if LArr[I].JSONType = jtArray then
+      begin
+        LRow := TJSONArray(LArr[I]);
+        for J := 0 to Min(OrchestrationAuxCount - 1, LRow.Count - 1) do
+          Result.ArcAuxCooccur[I, J] := Max(0.0, LRow[J].AsFloat);
+      end;
+  end;
+  if (LObj.Find('tex_aux_cooccur') <> nil) and (LObj.Find('tex_aux_cooccur').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['tex_aux_cooccur'];
+    for I := 0 to Min(StyleTexCount - 1, LArr.Count - 1) do
+      if LArr[I].JSONType = jtArray then
+      begin
+        LRow := TJSONArray(LArr[I]);
+        for J := 0 to Min(OrchestrationAuxCount - 1, LRow.Count - 1) do
+          Result.TexAuxCooccur[I, J] := Max(0.0, LRow[J].AsFloat);
+      end;
+  end;
+  if (LObj.Find('kit_trans') <> nil) and (LObj.Find('kit_trans').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['kit_trans'];
+    for I := 0 to Min(OrchestrationKitCount - 1, LArr.Count - 1) do
+      if LArr[I].JSONType = jtArray then
+      begin
+        LRow := TJSONArray(LArr[I]);
+        for J := 0 to Min(OrchestrationKitCount - 1, LRow.Count - 1) do
+          Result.KitTrans[I, J] := Max(0.0, LRow[J].AsFloat);
+      end;
+  end;
+  if (LObj.Find('aux_trans') <> nil) and (LObj.Find('aux_trans').JSONType = jtArray) then
+  begin
+    LArr := LObj.Arrays['aux_trans'];
+    for I := 0 to Min(OrchestrationAuxCount - 1, LArr.Count - 1) do
+      if LArr[I].JSONType = jtArray then
+      begin
+        LRow := TJSONArray(LArr[I]);
+        for J := 0 to Min(OrchestrationAuxCount - 1, LRow.Count - 1) do
+          Result.AuxTrans[I, J] := Max(0.0, LRow[J].AsFloat);
+      end;
+  end;
+end;
+
 function EncodeLearnedStyleGraph(const AStyle: TLearnedStyleGraph): TJSONObject;
 begin
   Result := TJSONObject.Create;
@@ -623,6 +827,8 @@ begin
     Result.Add('acoustic_profile', EncodeStudioAcousticProfile(AStyle.Profile));
   Result.Add('production_corpus', EncodeLearnedProductionCorpus(AStyle.ProductionCorpus));
   Result.Add('motif_bank', EncodeLearnedMotifBank(AStyle.MotifBank));
+  if AStyle.OrchestrationCorpus.Valid then
+    Result.Add('orchestration_corpus', EncodeLearnedOrchestrationCorpus(AStyle.OrchestrationCorpus));
 end;
 
 function DecodeLearnedStyleGraph(const AValue: TJSONData): TLearnedStyleGraph;
@@ -639,7 +845,10 @@ begin
     Result.ProductionCorpus := DecodeLearnedProductionCorpus(LObj.Find('production_corpus'));
   if LObj.Find('motif_bank') <> nil then
     Result.MotifBank := DecodeLearnedMotifBank(LObj.Find('motif_bank'));
-  Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or Result.Profile.Valid;
+  if LObj.Find('orchestration_corpus') <> nil then
+    Result.OrchestrationCorpus := DecodeLearnedOrchestrationCorpus(LObj.Find('orchestration_corpus'));
+  Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or
+    Result.OrchestrationCorpus.Valid or Result.Profile.Valid;
 end;
 
 function LoadJobLearnedStyleGraph(const ACatalogRoot, AJobId: String;
@@ -708,8 +917,28 @@ begin
       Result.ProductionCorpus.OriginSummary := ADonorLabel;
     if Result.MotifBank.Valid and (Result.MotifBank.OriginSummary = '') then
       Result.MotifBank.OriginSummary := ADonorLabel;
+    if Result.OrchestrationCorpus.Valid and (Result.OrchestrationCorpus.OriginSummary = '') then
+      Result.OrchestrationCorpus.OriginSummary := ADonorLabel;
 
-    Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or Result.Profile.Valid;
+    // 3. Backward-compatible bootstrap for legacy saved jobs lacking orchestration_corpus
+    if not Result.OrchestrationCorpus.Valid then
+    begin
+      if (LRes.Find('sound_recipes') <> nil) and (LRes.Find('sound_recipes').JSONType = jtArray) and
+         (LRes.Arrays['sound_recipes'].Count >= 3) then
+      begin
+        Result.OrchestrationCorpus := MakeAuthoredOrchestrationCorpus(
+          LRes.Arrays['sound_recipes'].Objects[0].Get('id', 'sub-bass'),
+          LRes.Arrays['sound_recipes'].Objects[1].Get('id', 'electric-piano'),
+          LRes.Arrays['sound_recipes'].Objects[2].Get('id', 'soft-lead'),
+          pcRichStudio, oakNone, ADonorLabel);
+      end
+      else if Result.Profile.Valid then
+        Result.OrchestrationCorpus := LearnOrchestrationCorpusFromWindows(
+          [Result.Profile], [Result.ProductionCorpus], [1.0], [0], ADonorLabel);
+    end;
+
+    Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or
+      Result.OrchestrationCorpus.Valid or Result.Profile.Valid;
     if not Result.Valid then
       raise EAudio.Create('Style donor job has no usable style graph or acoustic profile: ' + AJobId);
   finally

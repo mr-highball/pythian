@@ -138,13 +138,16 @@ begin
     ALearnedStyle.ProductionCorpus := CopyLearnedProductionCorpus(LBlendedStyle.ProductionCorpus);
   if LBlendedStyle.MotifBank.Valid then
     ALearnedStyle.MotifBank := CopyLearnedMotifBank(LBlendedStyle.MotifBank);
+  if LBlendedStyle.OrchestrationCorpus.Valid then
+    ALearnedStyle.OrchestrationCorpus := CopyLearnedOrchestrationCorpus(LBlendedStyle.OrchestrationCorpus);
   if LApplyBlendTimbre and LBlendedStyle.Profile.Valid then
   begin
     AAcousticProfile := LBlendedStyle.Profile;
     ALearnedStyle.Profile := LBlendedStyle.Profile;
   end;
   ALearnedStyle.DonorLabel := LBlendedStyle.DonorLabel;
-  ALearnedStyle.Valid := ALearnedStyle.ProductionCorpus.Valid or ALearnedStyle.MotifBank.Valid or AAcousticProfile.Valid;
+  ALearnedStyle.Valid := ALearnedStyle.ProductionCorpus.Valid or ALearnedStyle.MotifBank.Valid or
+    ALearnedStyle.OrchestrationCorpus.Valid or AAcousticProfile.Valid;
 
   AReceipt := TJSONObject.Create;
   AReceipt.Add('applied', True);
@@ -154,6 +157,7 @@ begin
   AReceipt.Add('harmony_source_project', AProjectId);
   AReceipt.Add('blended_bars', ALearnedStyle.ProductionCorpus.SourceBarCount);
   AReceipt.Add('blended_motifs', Length(ALearnedStyle.MotifBank.Motifs));
+  AReceipt.Add('blended_voices', Length(ALearnedStyle.OrchestrationCorpus.Voices));
   LBlendDonorsOut := TJSONArray.Create;
   for LPinIdx := 0 to LDonorArr.Count - 1 do
   begin
@@ -183,11 +187,13 @@ var
   LPinIdx: Integer;
   LExplicitFamily: Boolean;
   LOverFamily: TAcousticTimbreFamily;
-  LFxRaw, LDrumRaw, LGrooveRaw, LVoicRaw: String;
+  LFxRaw, LDrumRaw, LGrooveRaw, LVoicRaw, LPercRaw: String;
   LFxKind: TProductionFxSpaceKind;
   LDrumKind: TProductionDrumPhraseRole;
   LGrooveKind: TProductionGroovePatternKind;
   LVoicKind: TProductionVoicingRole;
+  LPinKit: TPercussionCharacter;
+  LPinAux: TOrchestrationAuxKind;
 begin
   AHasOverridesOrPins := False;
   AHasAcousticOverrides := False;
@@ -290,10 +296,31 @@ begin
       end
       else
         AProdPins[LPinIdx].VoicingToken := '';
+
+      AProdPins[LPinIdx].BassInstId := Trim(LPinRow.Get('orch_bass', ''));
+      AProdPins[LPinIdx].HarmInstId := Trim(LPinRow.Get('orch_harmony', ''));
+      AProdPins[LPinIdx].LeadInstId := Trim(LPinRow.Get('orch_lead', ''));
+      LPercRaw := Trim(LPinRow.Get('orch_perc', ''));
+      if LPercRaw <> '' then
+      begin
+        if not TryParseOrchestrationPercToken(LPercRaw, LPinKit, LPinAux) then
+          raise EAudio.Create('Unsupported production pin orch_perc token: ' + LPercRaw);
+        AProdPins[LPinIdx].PercToken := OrchestrationPercToken(LPinKit, LPinAux);
+      end
+      else
+        AProdPins[LPinIdx].PercToken := '';
     end;
     if LPinArr.Count > 0 then
       AHasOverridesOrPins := True;
   end;
+  if (AMgObj.Find('orchestration_mode') <> nil) and
+     (LowerCase(Trim(AMgObj.Get('orchestration_mode', ''))) <> '') and
+     (LowerCase(Trim(AMgObj.Get('orchestration_mode', ''))) <> 'auto') then
+    AHasOverridesOrPins := True;
+  if (AMgObj.Find('aux_percussion') <> nil) and
+     (LowerCase(Trim(AMgObj.Get('aux_percussion', ''))) <> '') and
+     (LowerCase(Trim(AMgObj.Get('aux_percussion', ''))) <> 'auto') then
+    AHasOverridesOrPins := True;
   if (AMgObj.Find('phrase_pins') <> nil) and
     (AMgObj.Find('phrase_pins').JSONType = jtArray) then
   begin
@@ -308,6 +335,89 @@ begin
     end;
     if LPinArr.Count > 0 then
       AHasOverridesOrPins := True;
+  end;
+end;
+
+function BuildStudioOrchestrationConfig(const AOrchMode, AAuxPerc: String;
+  const AAutoEligible: Boolean;
+  const ALearnedStyle: TLearnedStyleGraph;
+  const AAcousticProfile: TAcousticProfile;
+  const ABassId, AHarmId, ALeadId: String;
+  const ADefaultKit: TPercussionCharacter): TProductionOrchestrationConfig;
+var
+  LMode, LAuxStr: String;
+  LAux: TOrchestrationAuxKind;
+  LAuxProbs: array[0..OrchestrationAuxCount - 1] of Double;
+  LBestAux: TOrchestrationAuxKind;
+  LBestW: Double;
+  LProfs: array[0..0] of TAcousticProfile;
+  LProds: array[0..0] of TLearnedProductionCorpus;
+  LWeights: array[0..0] of Double;
+  LSrcs: array[0..0] of Integer;
+  I: Integer;
+begin
+  Result := DefaultProductionOrchestrationConfig;
+  Result.Enabled := True;
+  LMode := LowerCase(Trim(AOrchMode));
+  if LMode = 'dynamic' then
+    Result.DynamicMode := True
+  else if LMode = 'lock_trio' then
+    Result.DynamicMode := False
+  else
+    Result.DynamicMode := AAutoEligible;
+
+  Result.DefaultBassId := ABassId;
+  Result.DefaultHarmId := AHarmId;
+  Result.DefaultLeadId := ALeadId;
+  Result.DefaultKit := ADefaultKit;
+
+  if ALearnedStyle.OrchestrationCorpus.Valid and
+     (Length(ALearnedStyle.OrchestrationCorpus.Voices) > 0) then
+    Result.Corpus := CopyLearnedOrchestrationCorpus(ALearnedStyle.OrchestrationCorpus)
+  else if AAcousticProfile.Valid and AAcousticProfile.HasBandTimbres then
+  begin
+    LProfs[0] := AAcousticProfile;
+    LProds[0] := ALearnedStyle.ProductionCorpus;
+    LWeights[0] := 1.0;
+    LSrcs[0] := 0;
+    Result.Corpus := LearnOrchestrationCorpusFromWindows(LProfs, LProds, LWeights, LSrcs,
+      ALearnedStyle.DonorLabel);
+  end
+  else
+    Result.Corpus := MakeAuthoredOrchestrationCorpus(ABassId, AHarmId, ALeadId,
+      ADefaultKit, oakNone, 'Authored trio fallback');
+
+  LAuxStr := LowerCase(Trim(AAuxPerc));
+  if (LAuxStr <> '') and (LAuxStr <> 'auto') and TryParseOrchestrationAux(LAuxStr, LAux) then
+  begin
+    Result.DefaultAux := LAux;
+    Result.ForceAux := True;
+  end
+  else
+  begin
+    Result.ForceAux := False;
+    LBestAux := oakNone;
+    LBestW := 0.24;
+    if Result.Corpus.Valid then
+    begin
+      for I := 1 to OrchestrationAuxCount - 1 do
+        if Result.Corpus.AuxWeights[I] > LBestW then
+        begin
+          LBestW := Result.Corpus.AuxWeights[I];
+          LBestAux := TOrchestrationAuxKind(I);
+        end;
+    end
+    else if AAcousticProfile.Valid then
+    begin
+      ScoreAuxPercussionFromProfile(AAcousticProfile, LAuxProbs);
+      for I := 1 to OrchestrationAuxCount - 1 do
+        if LAuxProbs[I] > LBestW then
+        begin
+          LBestW := LAuxProbs[I];
+          LBestAux := TOrchestrationAuxKind(I);
+        end;
+    end;
+    Result.DefaultAux := LBestAux;
   end;
 end;
 
@@ -484,8 +594,8 @@ var
   LLearnedStyle, LLeftGraph, LRightGraph: TLearnedStyleGraph;
   LProdPins: TProductionBarPins;
   LPhrasePins: TPhrasePins;
-  LEnableProd, LLeftProd, LRightProd, LApplyTimbre, LHasMultiGraph, LHasMgPins, LHasAcousticOverrides: Boolean;
-  LPercKit: String;
+  LEnableProd, LLeftProd, LRightProd, LApplyTimbre, LHasMultiGraph, LHasMgPins, LHasAcousticOverrides, LAutoOrchEligible: Boolean;
+  LPercKit, LOrchMode, LAuxPerc: String;
   LLeftW, LRightW: Double;
   I: Integer;
 begin
@@ -681,8 +791,14 @@ begin
     end;
     LDrums := CopyPercussionDefinitions(LDefinition.Instrumental.Percussion);
     LPercKit := '';
+    LOrchMode := '';
+    LAuxPerc := '';
     if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
+    begin
       LPercKit := Trim(ARequest.Objects['multi_graph'].Get('percussion_kit', ''));
+      LOrchMode := Trim(ARequest.Objects['multi_graph'].Get('orchestration_mode', ''));
+      LAuxPerc := Trim(ARequest.Objects['multi_graph'].Get('aux_percussion', ''));
+    end;
     if ((LPercKit <> '') and (LowerCase(LPercKit) <> 'auto')) or
        (LMaterial.EnableProductionGraph and LMaterial.AcousticProfile.Valid and
         (Length(LDrums) = 3) and
@@ -692,6 +808,18 @@ begin
         String(LDefinition.Instrumental.Instruments[1].Id),
         String(LDefinition.Instrumental.Instruments[2].Id),
         LPercKit);
+    if LMaterial.EnableProductionGraph then
+    begin
+      LAutoOrchEligible := (ARequest.Find('style_blend') <> nil) or
+        (LStyleBlendReceipt <> nil) or
+        (LLearnedStyle.OrchestrationCorpus.Valid and (Length(LLearnedStyle.OrchestrationCorpus.Voices) > 3));
+      LMaterial.OrchestrationConfig := BuildStudioOrchestrationConfig(
+        LOrchMode, LAuxPerc, LAutoOrchEligible, LLearnedStyle, LMaterial.AcousticProfile,
+        String(LDefinition.Instrumental.Instruments[0].Id),
+        String(LDefinition.Instrumental.Instruments[1].Id),
+        String(LDefinition.Instrumental.Instruments[2].Id),
+        LDrums[0].Settings.Character);
+    end;
     if Assigned(ACheck) then ACheck;
     Result := RunStudioInstrumentalStream(ACatalogRoot, AJobId, ARequest,
       LSettings, nil, LMaterial, LRoles, LDrums, ACheck, AProgress);
@@ -760,9 +888,9 @@ var
   LPriorDef, LMergedDef: TSemanticStyleDefinition;
   LBaseStyleSrc, LMergedStyleSource, LMergedDesign, LEstClip: TJSONObject;
   LMergedRecipes: TJSONArray;
-  LBaseStyleName, LPercKit: String;
+  LBaseStyleName, LPercKit, LOrchMode, LAuxPerc, LOrchBass, LOrchHarm, LOrchLead: String;
   LBaseStyleWeightPct, LWeightIntPrior, LWeightIntClip, I: Integer;
-  LBaseStyleSound, LPriorProdEnabled: Boolean;
+  LBaseStyleSound, LPriorProdEnabled, LAutoOrchEligible: Boolean;
   LWeightPrior, LWeightClip: Double;
   LPriorPlan: TMusicBlendPlan;
   LClipRecipe: TSemanticInstrumentalRecipe;
@@ -1082,15 +1210,21 @@ begin
     LStreamMaterial.Sound := LSound;
     LStreamMaterial.SoundPart := LSoundRole;
     LPercKit := '';
+    LOrchMode := '';
+    LAuxPerc := '';
     if (LConfig.Find('multi_graph') <> nil) and (LConfig.Find('multi_graph').JSONType = jtObject) then
     begin
       LStreamMaterial.EvolutionSteps := Max(0, Min(10, LConfig.Objects['multi_graph'].Get('evolution_steps', 0)));
       LPercKit := Trim(LConfig.Objects['multi_graph'].Get('percussion_kit', ''));
+      LOrchMode := Trim(LConfig.Objects['multi_graph'].Get('orchestration_mode', ''));
+      LAuxPerc := Trim(LConfig.Objects['multi_graph'].Get('aux_percussion', ''));
     end
     else if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
     begin
       LStreamMaterial.EvolutionSteps := Max(0, Min(10, ARequest.Objects['multi_graph'].Get('evolution_steps', 0)));
       LPercKit := Trim(ARequest.Objects['multi_graph'].Get('percussion_kit', ''));
+      LOrchMode := Trim(ARequest.Objects['multi_graph'].Get('orchestration_mode', ''));
+      LAuxPerc := Trim(ARequest.Objects['multi_graph'].Get('aux_percussion', ''));
     end;
     if LIsPlaylist then
     begin
@@ -1270,6 +1404,26 @@ begin
           LStreamMaterial.StyleBlendReceipt := LStyleBlendReceipt;
         end;
         ReportWork(AProgress, 'studio_style_blend', wuItems, 1, 1);
+      end;
+      if LStreamMaterial.EnableProductionGraph then
+      begin
+        if LMergedStyle <> nil then
+        begin
+          LOrchBass := String(LMergedDef.Instrumental.Instruments[0].Id);
+          LOrchHarm := String(LMergedDef.Instrumental.Instruments[1].Id);
+          LOrchLead := String(LMergedDef.Instrumental.Instruments[2].Id);
+          LAutoOrchEligible := True;
+        end
+        else
+        begin
+          LOrchBass := LConfig.Arrays['instruments'].Strings[0];
+          LOrchHarm := LConfig.Arrays['instruments'].Strings[1];
+          LOrchLead := LConfig.Arrays['instruments'].Strings[2];
+          LAutoOrchEligible := LAllAuto or (LStyleBlendReceipt <> nil);
+        end;
+        LStreamMaterial.OrchestrationConfig := BuildStudioOrchestrationConfig(
+          LOrchMode, LAuxPerc, LAutoOrchEligible, LLearnedStyle, LStreamMaterial.AcousticProfile,
+          LOrchBass, LOrchHarm, LOrchLead, LDrums[0].Settings.Character);
       end;
     end
     else

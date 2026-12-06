@@ -1675,6 +1675,13 @@ begin
       (LStreamObj.Find('production_graph').JSONType = jtObject) then
       Result.Add('production_graph', LStreamObj.Objects['production_graph'].Clone);
 
+    if (LResults <> nil) and (LResults.Find('orchestration_summary') <> nil) and
+      (LResults.Find('orchestration_summary').JSONType = jtObject) then
+      Result.Add('orchestration_summary', LResults.Objects['orchestration_summary'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('orchestration_summary') <> nil) and
+      (LStreamObj.Find('orchestration_summary').JSONType = jtObject) then
+      Result.Add('orchestration_summary', LStreamObj.Objects['orchestration_summary'].Clone);
+
     if (LResults <> nil) and (LResults.Find('phrase_graph') <> nil) and
       (LResults.Find('phrase_graph').JSONType = jtObject) then
       Result.Add('phrase_graph', LResults.Objects['phrase_graph'].Clone)

@@ -70,7 +70,8 @@ type
     rhtClosed,
     rhtRide,
     rhtOpen,
-    rhtCrash
+    rhtCrash,
+    rhtAux
   );
 
   { Input request for Graph 4 — a genuine 2D Linked Rhythm-Section WFC Lattice
@@ -97,6 +98,7 @@ type
     AllowToms: Boolean;
     IsRockTrack: Boolean;
     DrumScale: Double;
+    AuxPerc: TOrchestrationAuxKind;
     Graph1DrumVotes: array[0..2, 0..7] of Boolean;
     Graph1BassVotes: array[0..7] of Boolean;
     { Optional sub-bar column pins for Multi-Scale WFC Evolution:
@@ -127,6 +129,7 @@ type
     HatCount: Integer;
     OpenHatCount: Integer;
     CrashCount: Integer;
+    AuxCount: Integer;
     BassAttackCount: Integer;
     LimbCollisions: Integer;
     BassKickLockedCount: Integer;
@@ -168,7 +171,7 @@ const
     's_tom_hi', 's_tom_mid', 's_tom_floor'
   );
   CHatTokens: array[TRhythmHatToken] of String = (
-    'h_rest', 'h_closed', 'h_ride', 'h_open', 'h_crash'
+    'h_rest', 'h_closed', 'h_ride', 'h_open', 'h_crash', 'h_aux'
   );
 
 function Clamp01(const AValue: Double): Double;
@@ -317,6 +320,7 @@ begin
   ASol.HatCount := 0;
   ASol.OpenHatCount := 0;
   ASol.CrashCount := 0;
+  ASol.AuxCount := 0;
   ASol.BassAttackCount := 0;
   ASol.LimbCollisions := 0;
   ASol.BassKickLockedCount := 0;
@@ -330,6 +334,7 @@ begin
     if ASol.Hat[S] <> rhtRest then Inc(ASol.HatCount);
     if ASol.Hat[S] = rhtOpen then Inc(ASol.OpenHatCount);
     if ASol.Hat[S] = rhtCrash then Inc(ASol.CrashCount);
+    if ASol.Hat[S] = rhtAux then Inc(ASol.AuxCount);
     if ASol.Bass[S] in [rbtRoot, rbtAccent] then Inc(ASol.BassAttackCount);
 
     if (ASol.Snare[S] in [rstTomHi, rstTomMid, rstTomFloor]) and (ASol.Hat[S] <> rhtRest) then
@@ -1019,9 +1024,13 @@ var
         .NewRule([gdNorth], LNonTomSnare);
 
       G.AddValue('h_crash', 8)
-        .NewRule([gdWest], MakeGV(['h_rest', 'h_closed', 'h_ride']))
-        .NewRule([gdEast], MakeGV(['h_rest', 'h_closed', 'h_ride']))
+        .NewRule([gdWest], MakeGV(['h_rest', 'h_closed', 'h_ride', 'h_aux']))
+        .NewRule([gdEast], MakeGV(['h_rest', 'h_closed', 'h_ride', 'h_aux']))
         .NewRule([gdNorth], MakeGV(['s_rest', 's_backbeat']));
+
+      G.AddValue('h_aux', 10)
+        .NewRule([gdWest, gdEast], LAllHat)
+        .NewRule([gdNorth], LNonTomSnare);
 
       // =====================================================================
       // PER-CELL DOMAINS & CORPUS-DRIVEN WEIGHTS (SetAllowedValues + SetCellValueWeights)
@@ -1179,7 +1188,18 @@ var
         else
         begin
           LAllowOpenOnStep := LWantOpenHat and ((SX = 7) or (SX = 3));
-          if LWantRide and ((SX and 1) = 0) then
+          if (AReq.AuxPerc <> oakNone) and
+             (((AReq.AuxPerc in [oakCowbell, oakClave, oakWoodblock, oakHandBell]) and ((SX and 1) = 0)) or
+              ((AReq.AuxPerc in [oakShaker, oakTambourine]) and ((SX and 1) = 1))) then
+          begin
+            if LWantRide and ((SX and 1) = 0) then
+              LCellDom := MakeGV(['h_rest', 'h_ride', 'h_closed', 'h_aux'])
+            else if LAllowOpenOnStep then
+              LCellDom := MakeGV(['h_rest', 'h_closed', 'h_open', 'h_aux'])
+            else
+              LCellDom := MakeGV(['h_rest', 'h_closed', 'h_aux']);
+          end
+          else if LWantRide and ((SX and 1) = 0) then
           begin
             if LAllowOpenOnStep then LCellDom := MakeGV(['h_rest', 'h_ride', 'h_closed', 'h_open'])
             else LCellDom := MakeGV(['h_rest', 'h_ride', 'h_closed']);
@@ -1196,6 +1216,7 @@ var
           PushWeight(LCellW, 'h_ride', ClampW(IfThen(LWantRide and ((SX and 1) = 0), 16.0 + LHScore * 64.0, 2.0)));
           PushWeight(LCellW, 'h_open', ClampW(IfThen(LAllowOpenOnStep, 18.0 + LHScore * 38.0, 1.0)));
           PushWeight(LCellW, 'h_crash', ClampW(IfThen((SX = 0) and LWantCrash, 90.0, 1.0)));
+          PushWeight(LCellW, 'h_aux', ClampW(IfThen(AReq.AuxPerc <> oakNone, 28.0 + LHScore * 58.0, 1.0)));
           PushWeight(LCellW, 'h_rest', ClampW(Max(2.0, 48.0 - LHScore * 44.0)));
           G.SetCellValueWeights(SX, 3, 0, LCellW);
         end;
@@ -1264,9 +1285,15 @@ var
           begin
             LMinH := IfThen(LUseStrictQuotas, LMaxH, Max(1, LMaxH - 1));
             G.RequireValueQuota(MakeGraphValueQuotaConstraint('hat_hits',
-              MakeGV(['h_closed', 'h_ride', 'h_open', 'h_crash']),
+              MakeGV(['h_closed', 'h_ride', 'h_open', 'h_crash', 'h_aux']),
               LMinH, Min(LMaxHatSlots, IfThen(LUseStrictQuotas, LMaxH, LMaxH + 1))));
           end;
+        end;
+        if (AReq.AuxPerc <> oakNone) and AReq.AllowHat and (not LIsFillBig) and
+           (not AReq.HasPinnedSteps) and (AAttemptIdx = 0) and (LTargetHat >= 2) then
+        begin
+          G.RequireValueQuota(MakeGraphValueQuotaConstraint('aux_perc_hits',
+            MakeGV(['h_aux']), 1, Min(4, LTargetHat)));
         end;
       end;
 
@@ -1335,8 +1362,8 @@ begin
   LAllSnare := MakeGV(CSnareTokens);
   LNonTomSnare := MakeGV(['s_rest', 's_ghost', 's_backbeat', 's_rim']);
   LAllHat := MakeGV(CHatTokens);
-  LNonCrashHat := MakeGV(['h_rest', 'h_closed', 'h_ride', 'h_open']);
-  LNonOpenHat := MakeGV(['h_rest', 'h_closed', 'h_ride', 'h_crash']);
+  LNonCrashHat := MakeGV(['h_rest', 'h_closed', 'h_ride', 'h_open', 'h_aux']);
+  LNonOpenHat := MakeGV(['h_rest', 'h_closed', 'h_ride', 'h_crash', 'h_aux']);
 
   PrepareTargetsAndScores;
 

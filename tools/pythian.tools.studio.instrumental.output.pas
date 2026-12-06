@@ -39,12 +39,15 @@ const
   StudioInstrumentalStemBuses: array[0..5] of Integer = (6, 7, 8, 9, 10, 11);
 
 type
+  TStudioStemBuses = array[0..5] of Integer;
   { One shared graph and bounded PCM sinks. Tracks <=10m retain mix + 6 stems;
     marathon streaming tracks (>10m, up to 24h) stream Master-Only to save 85%
     disk I/O while keeping full 6-bus DSP & hot-loaded dynamic mix in RAM. }
   TStudioInstrumentalOutput = class
   private
     FGraph: TBusGraph;
+    FCleanBusOffset: Integer;
+    FStemBuses: TStudioStemBuses;
     FAssets: array[0..6] of TListeningAssetWriter;
     FWriters: array[0..6] of TWavePcm16Writer;
     FMasterOnly: Boolean;
@@ -84,6 +87,9 @@ type
     constructor Create(const ACatalogRoot, AJobId: String; const ASampleRate: Integer;
       const AFrames: Int64; const ALevels: TJSONArray; const ASeed: Cardinal;
       const AMix: TStemMixRecipe); overload;
+    constructor Create(const ACatalogRoot, AJobId: String; const ASampleRate: Integer;
+      const AFrames: Int64; const ALevels: TJSONArray; const ASeed: Cardinal;
+      const AMix: TStemMixRecipe; const ACleanParts: TPartMixRecipes); overload;
     destructor Destroy; override;
     procedure ConfigureDynamicMix(const APlan: TProductionPlan;
       const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
@@ -103,7 +109,9 @@ type
     function MasterStagePath: String;
     function Finish(const AProgress: TWorkProgressCallback = nil): TJSONObject;
     function CopyMixRecipe: TStemMixRecipe;
+    function StemBusIndices: TStudioStemBuses;
     property Graph: TBusGraph read FGraph;
+    property CleanBusOffset: Integer read FCleanBusOffset;
     property MasterOnly: Boolean read FMasterOnly;
     property MasterFramesWritten: Int64 read FMasterFramesWritten;
   end;
@@ -248,8 +256,18 @@ end;
 constructor TStudioInstrumentalOutput.Create(const ACatalogRoot, AJobId: String;
   const ASampleRate: Integer; const AFrames: Int64; const ALevels: TJSONArray;
   const ASeed: Cardinal; const AMix: TStemMixRecipe);
+begin
+  Create(ACatalogRoot, AJobId, ASampleRate, AFrames, ALevels, ASeed, AMix, nil);
+end;
+
+constructor TStudioInstrumentalOutput.Create(const ACatalogRoot, AJobId: String;
+  const ASampleRate: Integer; const AFrames: Int64; const ALevels: TJSONArray;
+  const ASeed: Cardinal; const AMix: TStemMixRecipe;
+  const ACleanParts: TPartMixRecipes);
 var
   LRecipe: TStemMixRecipe;
+  LCleanScaled: TPartMixRecipes;
+  LStemOff, LMasterBus: Integer;
   I: Integer;
 begin
   inherited Create;
@@ -257,6 +275,8 @@ begin
     raise EAudio.Create('Instrumental output requires six part levels');
   FSeed := ASeed;
   FSampleRate := ASampleRate;
+  FCleanBusOffset := -1;
+  for I := 0 to 5 do FStemBuses[I] := StudioInstrumentalStemBuses[I];
   FMasterOnly := AFrames > (Int64(600) * Int64(ASampleRate) + Int64(ASampleRate) * 15);
   FMasterFramesWritten := 0;
   FWindowStartBar := 0;
@@ -283,7 +303,22 @@ begin
     LRecipe.MasterGain := 1.0;
     LRecipe.StemGain := 1.0;
   end;
-  FGraph := CreateStemMixGraph(LRecipe, ASampleRate);
+  if Length(ACleanParts) > 0 then
+  begin
+    SetLength(LCleanScaled, Length(ACleanParts));
+    for I := 0 to High(ACleanParts) do
+    begin
+      LCleanScaled[I] := ACleanParts[I];
+      LCleanScaled[I].Effects := Copy(ACleanParts[I].Effects);
+      if I <= 5 then
+        LCleanScaled[I].Gain := LCleanScaled[I].Gain * ALevels.Integers[I] / 100;
+    end;
+    FGraph := CreateDualClassStemMixGraph(LRecipe, LCleanScaled, ASampleRate,
+      FCleanBusOffset, LStemOff, LMasterBus);
+    for I := 0 to 5 do FStemBuses[I] := LStemOff + I;
+  end
+  else
+    FGraph := CreateStemMixGraph(LRecipe, ASampleRate);
   FRecipe := CopyStemMixRecipe(LRecipe);
   for I := 0 to 6 do
   begin
@@ -392,6 +427,11 @@ end;
 function TStudioInstrumentalOutput.CopyMixRecipe: TStemMixRecipe;
 begin
   Result := CopyStemMixRecipe(FRecipe);
+end;
+
+function TStudioInstrumentalOutput.StemBusIndices: TStudioStemBuses;
+begin
+  Result := FStemBuses;
 end;
 
 destructor TStudioInstrumentalOutput.Destroy;

@@ -53,7 +53,7 @@ begin
   else if (AKind = 'instrumental_reperform') or (AKind = 'instrumental_regenerate') then
   begin
     Result := CIdentity + 'parent_job_id|parent_plan_sha256|instruments|note_edit|' +
-      'retry_of|sound_design|percussion_kit|';
+      'retry_of|sound_design|percussion_kit|orchestration_mode|aux_percussion|';
   end;
 end;
 

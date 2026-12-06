@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=28">
+  <link rel="stylesheet" href="studio.css?v=29">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -806,20 +806,34 @@ SOFTWARE.
             <div id="xray-evo-ribbons" class="xray-evo-ribbons"></div>
           </div>
 
-          <!-- Linked Multi-Graph WFC Production, Texture, Tempo Feel, FX, Groove & Voicing (Graph 2 + Graph 4) -->
+          <!-- Linked Multi-Graph WFC Production, Texture, Tempo Feel, FX, Groove, Voicing & Orchestration (Graph 2 + Graph 4) -->
           <div id="xray-prod-card" class="card slicer-card" hidden>
             <div class="card-head">
               <div>
-                <h2>Linked WFC Production Graph (Graph 2 + Graph 4)</h2>
-                <p id="xray-prod-summary" class="muted">7-pass bar-level WFC (arc → tex → feel → fx → drum → pat → voic) linked to Graph 4's 2D 8×4 rhythm lattice. Tap a bar or chip to pin constraints.</p>
+                <h2>Linked WFC Production &amp; Orchestration Graph (Graph 2 + Graph 4)</h2>
+                <p id="xray-prod-summary" class="muted">11-pass bar-level WFC (arc → tex → feel → fx → drum → pat → voic → bass → harm → lead → perc) linked to Graph 4's 2D 8×4 rhythm lattice. Tap any bar or instrument chip to pin constraints.</p>
               </div>
-              <span id="xray-prod-badge" class="badge">7-Pass WFC</span>
+              <span id="xray-prod-badge" class="badge">11-Pass WFC</span>
             </div>
             <div id="xray-prod-arc-flow" class="xray-prod-arc-flow"></div>
             <div id="xray-prod-feel-flow" class="xray-prod-arc-flow xray-prod-feel-flow" hidden></div>
             <div id="xray-prod-fx-flow" class="xray-prod-arc-flow xray-prod-flow xray-prod-fx-flow" hidden></div>
             <div id="xray-prod-rhythm-flow" class="xray-prod-arc-flow" hidden></div>
             <div id="xray-prod-bars" class="xray-prod-bars"></div>
+          </div>
+
+          <!-- Learned / Blended WFC Orchestration Neighbor Graph (Passes 7-10) -->
+          <div id="xray-orch-panel" class="card slicer-card" hidden>
+            <div class="card-head">
+              <div>
+                <h2>WFC Orchestration &amp; Neighbor Graph (Passes 7–10 · Experimental)</h2>
+                <p id="xray-orch-summary" class="muted">Learned 104-instrument neighbor co-occurrences (Harmony ↔ Lead, Harmony ↔ Kit) and multi-percussion priors collapsed per bar.</p>
+              </div>
+              <span id="xray-orch-badge" class="badge">Dynamic WFC</span>
+            </div>
+            <div id="xray-orch-voices" class="xray-orch-section"></div>
+            <div id="xray-orch-pairs" class="xray-orch-pairs-grid"></div>
+            <div id="xray-orch-perc" class="xray-orch-section"></div>
           </div>
 
           <!-- Linked Melodic Motif & Phrase Graph (Graph 3) -->
@@ -869,6 +883,27 @@ SOFTWARE.
 
             <div class="xray-mg-controls">
               <label class="field"><span>Multi-Graph Seed</span><input id="mg-seed" type="number" min="1" max="9999999" value="2027"></label>
+              <label class="field">
+                <span>Orchestration Mode</span>
+                <select id="mg-orch-mode">
+                  <option value="auto" selected>Auto (Dynamic on Auto/Blends)</option>
+                  <option value="dynamic">Always Dynamic WFC (11-Pass)</option>
+                  <option value="lock_trio">Lock Single Trio</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Aux Percussion</span>
+                <select id="mg-aux-perc">
+                  <option value="auto" selected>Auto · Learned from Audio</option>
+                  <option value="none">None (Core Kit Only)</option>
+                  <option value="cowbell">Cowbell</option>
+                  <option value="clave">Wood Clave</option>
+                  <option value="shaker">Shaker</option>
+                  <option value="tambourine">Tambourine</option>
+                  <option value="hand_bell">Hand Bell / Agogô</option>
+                  <option value="woodblock">Woodblock</option>
+                </select>
+              </label>
               <label class="field evo-slider-field">
                 <span class="evo-slider-head"><span>WFC Evolution</span><strong id="mg-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong></span>
                 <input id="mg-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="Multi-graph WFC evolution steps">
@@ -1116,7 +1151,7 @@ SOFTWARE.
                 </div>
                 <div class="mix-row role-drums">
                   <div class="mix-label"><span class="dot dot-drums"></span>Drums</div>
-                  <span class="drum-kit-label">8-Piece Synth Kit</span>
+                  <span class="drum-kit-label">9-Piece Synth Kit</span>
                   <div class="mix-actions">
                     <button type="button" class="mini-btn" data-mute="3" title="Mute Drums">M</button>
                     <button type="button" class="mini-btn" data-solo="3" title="Solo Drums">S</button>
@@ -1265,6 +1300,27 @@ SOFTWARE.
                     <option value="auto" selected>Auto · Match Audio &amp; Palette</option>
                   </select>
                 </label>
+                <label class="field">
+                  <span>Orchestration Mode (Experimental)</span>
+                  <select id="learn-orch-mode">
+                    <option value="auto" selected>Auto · Dynamic WFC on Auto/Blends</option>
+                    <option value="dynamic">Always Dynamic Multi-Instrument WFC</option>
+                    <option value="lock_trio">Lock Single Trio (Fixed Palette)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Auxiliary Percussion (Learned from Audio)</span>
+                  <select id="learn-aux-perc">
+                    <option value="auto" selected>Auto · Learned from Source Audio</option>
+                    <option value="none">None (Core Kick / Snare / Hat)</option>
+                    <option value="cowbell">Cowbell (Metallic Rock / Latin)</option>
+                    <option value="clave">Wood Clave (Hardwood Pulse)</option>
+                    <option value="shaker">Shaker (Maraca / Caxixi)</option>
+                    <option value="tambourine">Tambourine (Bright Jingle)</option>
+                    <option value="hand_bell">Hand Bell / Agogô (Bronze Bell)</option>
+                    <option value="woodblock">Woodblock (Crisp Tick)</option>
+                  </select>
+                </label>
                 <label class="field field-wide">
                   <span>Start from Saved Style (Optional · applies prior WFC graphs before learning)</span>
                   <select id="bulk-base-style">
@@ -1323,6 +1379,27 @@ SOFTWARE.
                 <span class="evo-slider-head"><span>WFC Evolution</span><strong id="style-gen-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong></span>
                 <input id="style-gen-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="Saved style WFC Evolution steps">
               </label>
+              <label class="field">
+                <span>Orchestration Mode</span>
+                <select id="style-gen-orch-mode">
+                  <option value="auto" selected>Auto (Dynamic on Blends/Multi-Voice)</option>
+                  <option value="dynamic">Always Dynamic WFC (11-Pass)</option>
+                  <option value="lock_trio">Lock Single Trio</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Aux Percussion</span>
+                <select id="style-gen-aux-perc">
+                  <option value="auto" selected>Auto · Learned from Style</option>
+                  <option value="none">None (Core Kit Only)</option>
+                  <option value="cowbell">Cowbell</option>
+                  <option value="clave">Wood Clave</option>
+                  <option value="shaker">Shaker</option>
+                  <option value="tambourine">Tambourine</option>
+                  <option value="hand_bell">Hand Bell / Agogô</option>
+                  <option value="woodblock">Woodblock</option>
+                </select>
+              </label>
             </div>
             <div id="styles-list" class="item-list">
               <p class="muted">No saved styles yet. Use Bulk Learn Styles or save any track from Stage.</p>
@@ -1361,7 +1438,7 @@ SOFTWARE.
             <div class="card-head">
               <div>
                 <h2>Sound Designer (TPythianSynthEngine)</h2>
-                <p class="muted">103 pure-Pascal physical &amp; hybrid recipes across 10 musical families (Wind/Reed/Vocal, Modal Mallets/Drums, Karplus Strings, Additive, Unison, FM/PM) + 7 percussion kits.</p>
+                <p class="muted">104 pure-Pascal physical &amp; hybrid recipes across 10 musical families (Wind/Reed/Vocal, Modal Mallets/Drums/Cowbell, Karplus Strings, Additive, Unison, FM/PM) + 7 percussion kits.</p>
               </div>
               <div class="patch-bar">
                 <select id="rack-patch" aria-label="Built-in patch"></select>
@@ -1468,7 +1545,7 @@ SOFTWARE.
 
             <div class="card">
               <div class="card-head">
-                <h2>8-Piece Percussion Kit</h2>
+                <h2>9-Piece Percussion Kit</h2>
                 <span class="muted">7 kits · Tap any pad</span>
               </div>
               <label class="field" style="margin-bottom: 10px;">
@@ -1484,6 +1561,7 @@ SOFTWARE.
                 <button type="button" class="drum-pad" data-drum="5"><strong>Tom</strong><span>Resonant Membrane</span></button>
                 <button type="button" class="drum-pad" data-drum="6"><strong>Rimshot</strong><span>Woody Click</span></button>
                 <button type="button" class="drum-pad" data-drum="7"><strong>Ride</strong><span>Shimmer Bell</span></button>
+                <button type="button" class="drum-pad" data-drum="8"><strong>Cowbell</strong><span>Metallic Rock Bell</span></button>
               </div>
             </div>
           </aside>
@@ -1717,6 +1795,27 @@ SOFTWARE.
                 <label class="field"><span>Chords Patch</span><select id="reperf-harmony"></select></label>
                 <label class="field"><span>Lead Patch</span><select id="reperf-lead"></select></label>
                 <label class="field"><span>Percussion Kit</span><select id="reperf-drum-kit"></select></label>
+                <label class="field">
+                  <span>Orchestration Mode</span>
+                  <select id="reperf-orch-mode">
+                    <option value="auto" selected>Auto</option>
+                    <option value="dynamic">Dynamic WFC</option>
+                    <option value="lock_trio">Lock Trio</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Aux Percussion</span>
+                  <select id="reperf-aux-perc">
+                    <option value="auto" selected>Auto · Learned</option>
+                    <option value="none">None</option>
+                    <option value="cowbell">Cowbell</option>
+                    <option value="clave">Wood Clave</option>
+                    <option value="shaker">Shaker</option>
+                    <option value="tambourine">Tambourine</option>
+                    <option value="hand_bell">Hand Bell</option>
+                    <option value="woodblock">Woodblock</option>
+                  </select>
+                </label>
               </div>
               <div class="slicer-action-bar">
                 <button id="btn-reperform" type="button" class="btn btn-primary">
@@ -2092,13 +2191,13 @@ SOFTWARE.
     <div class="inst-modal-head">
       <div class="inst-modal-title-wrap">
         <h2 id="inst-picker-title">Choose Instrument</h2>
-        <span id="inst-picker-count" class="badge">103 Instruments</span>
+        <span id="inst-picker-count" class="badge">104 Instruments</span>
       </div>
       <button id="btn-inst-picker-close" type="button" class="inst-modal-close" aria-label="Close instrument browser">×</button>
     </div>
     <div class="inst-modal-toolbar">
       <input id="inst-picker-search" type="search" class="inst-search-input"
-        placeholder="Search all 103 instruments (e.g. japan, flute, kazoo, jaw harp, didgeridoo, sax, sitar)…"
+        placeholder="Search all 104 instruments (e.g. japan, flute, kazoo, jaw harp, didgeridoo, cowbell, sax, sitar)…"
         autocomplete="off" spellcheck="false">
       <div id="inst-picker-roles" class="inst-role-bar" role="group" aria-label="Filter by musical role">
         <button type="button" class="inst-role-chip is-active" data-role="-1">All</button>
@@ -2152,7 +2251,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=28"></script>
+  <script src="studio.js?v=29"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

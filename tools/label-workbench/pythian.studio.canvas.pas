@@ -98,6 +98,7 @@ begin
     pkTom: Result := 'TOM';
     pkRim: Result := 'RIM';
     pkRide: Result := 'RDE';
+    pkCowbell: Result := 'CBL';
   else
     Result := 'DRM';
   end;

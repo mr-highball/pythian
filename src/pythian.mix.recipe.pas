@@ -61,6 +61,16 @@ procedure ValidateStemMixRecipe(const ARecipe: TStemMixRecipe;
   No I/O, WFC, device or browser dependency; caller owns the returned graph. }
 function CreateStemMixGraph(const ARecipe: TStemMixRecipe;
   const ASampleRate: Integer): TBusGraph;
+{ Owned graph with companion clean-acoustic input buses for multi-class dynamic
+  orchestration. Layout:
+    0..N-1           : Primary inputs (N = Length(ARecipe.Parts))
+    N..N+P-1         : Companion clean-acoustic inputs (P = Length(ACleanParts) <= N)
+    N+P..2*N+P-1     : Stem output taps (same N stems as CreateStemMixGraph)
+    2*N+P            : Master bus
+  Both primary input I and clean input N+I feed stem tap N+P+I and Master post-fader. }
+function CreateDualClassStemMixGraph(const ARecipe: TStemMixRecipe;
+  const ACleanParts: TPartMixRecipes; const ASampleRate: Integer;
+  out ACleanBusOffset, AStemBusOffset, AMasterBus: Integer): TBusGraph;
 
 implementation
 
@@ -249,6 +259,94 @@ begin
     begin
       AddOwned(LCount * 2, CreateCatalogEffect(ASampleRate, OutputLimiterSettings(ARecipe)));
     end;
+    Result := LGraph;
+  except
+    LGraph.Free;
+    raise;
+  end;
+end;
+
+function CreateDualClassStemMixGraph(const ARecipe: TStemMixRecipe;
+  const ACleanParts: TPartMixRecipes; const ASampleRate: Integer;
+  out ACleanBusOffset, AStemBusOffset, AMasterBus: Integer): TBusGraph;
+var
+  LGraph: TBusGraph;
+  LSettings: array of TBusSettings;
+  LCount, LCleanCount, LTotalBuses, I, J: Integer;
+
+  procedure AddOwned(const ABus: Integer; AEffect: TAudioEffect);
+  begin
+    try
+      LGraph.AddEffect(ABus, AEffect);
+    except
+      AEffect.Free;
+      raise;
+    end;
+  end;
+
+begin
+  ValidateStemMixRecipe(ARecipe, ASampleRate);
+  LCount := Length(ARecipe.Parts);
+  LCleanCount := Length(ACleanParts);
+  if (LCleanCount < 0) or (LCleanCount > LCount) then
+    raise EAudio.Create('Clean companion parts cannot exceed primary part count');
+  LTotalBuses := LCount * 2 + LCleanCount + 1;
+  if LTotalBuses > MaximumBuses then
+    raise EAudio.Create('Dual-class stem mix exceeds bus limit');
+  ACleanBusOffset := LCount;
+  AStemBusOffset := LCount + LCleanCount;
+  AMasterBus := LCount * 2 + LCleanCount;
+  SetLength(LSettings, LTotalBuses);
+  for I := 0 to High(LSettings) do
+  begin
+    LSettings[I] := Default(TBusSettings);
+    if I < LCount then
+      LSettings[I].Gain := ARecipe.Parts[I].Gain
+    else if I < AStemBusOffset then
+      LSettings[I].Gain := ACleanParts[I - LCount].Gain
+    else if I < AMasterBus then
+      LSettings[I].Gain := ARecipe.StemGain
+    else
+      LSettings[I].Gain := ARecipe.MasterGain;
+  end;
+  LGraph := TBusGraph.Create(ASampleRate, LSettings);
+  try
+    for I := 0 to LCount - 1 do
+    begin
+      if not ARecipe.BypassEffects and not ARecipe.Parts[I].BypassEffects then
+      begin
+        for J := 0 to High(ARecipe.Parts[I].Effects) do
+          if not ARecipe.Parts[I].Effects[J].Bypass then
+            AddOwned(I, CreateCatalogEffect(ASampleRate, ARecipe.Parts[I].Effects[J].Settings));
+      end;
+      if ARecipe.Parts[I].Pan <> 0 then
+        AddOwned(I, TStereoBalanceEffect.Create(ASampleRate, ARecipe.Parts[I].Pan));
+      LGraph.AddSend(I, AStemBusOffset + I, stPostFader, 1, 0);
+      LGraph.AddSend(I, AMasterBus, stPostFader, 1, 0);
+      if ARecipe.LimitOutputs then
+        AddOwned(AStemBusOffset + I, CreateCatalogEffect(ASampleRate, OutputLimiterSettings(ARecipe)));
+    end;
+    for I := 0 to LCleanCount - 1 do
+    begin
+      if not ARecipe.BypassEffects and not ACleanParts[I].BypassEffects then
+      begin
+        for J := 0 to High(ACleanParts[I].Effects) do
+          if not ACleanParts[I].Effects[J].Bypass then
+            AddOwned(ACleanBusOffset + I, CreateCatalogEffect(ASampleRate, ACleanParts[I].Effects[J].Settings));
+      end;
+      if ACleanParts[I].Pan <> 0 then
+        AddOwned(ACleanBusOffset + I, TStereoBalanceEffect.Create(ASampleRate, ACleanParts[I].Pan));
+      LGraph.AddSend(ACleanBusOffset + I, AStemBusOffset + I, stPostFader, 1, 0);
+      LGraph.AddSend(ACleanBusOffset + I, AMasterBus, stPostFader, 1, 0);
+    end;
+    if not ARecipe.BypassEffects then
+    begin
+      for I := 0 to High(ARecipe.MasterEffects) do
+        if not ARecipe.MasterEffects[I].Bypass then
+          AddOwned(AMasterBus, CreateCatalogEffect(ASampleRate, ARecipe.MasterEffects[I].Settings));
+    end;
+    if ARecipe.LimitOutputs then
+      AddOwned(AMasterBus, CreateCatalogEffect(ASampleRate, OutputLimiterSettings(ARecipe)));
     Result := LGraph;
   except
     LGraph.Free;

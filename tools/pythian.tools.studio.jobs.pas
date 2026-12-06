@@ -1293,7 +1293,7 @@ begin
   Need(AWrite <> nil, 'Job write is required');
   Keys(AWrite, '|format|job_id|kind|project_id|project_revision|project_snapshot_sha256|' +
     'duration_ms|seeds|parent_job_id|retry_of|' +
-    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|percussion_kit|style_id|style_blend|multi_graph|auto_save_style_name|base_style_id|base_style_weight|base_style_sound|');
+    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|percussion_kit|orchestration_mode|aux_percussion|style_id|style_blend|multi_graph|auto_save_style_name|base_style_id|base_style_weight|base_style_sound|');
   Need(Text(AWrite, 'format') = StudioJobWriteFormat, 'Unsupported Studio job format');
   LJobId := Text(AWrite, 'job_id');
   Need(SafeId(LJobId), 'Invalid job identifier');
@@ -1541,6 +1541,22 @@ begin
                 'Unsupported percussion_kit: ' + AWrite.Strings['percussion_kit']);
               LChanged := True;
             end;
+          end;
+          if AWrite.Find('orchestration_mode') <> nil then
+          begin
+            Need(AWrite.Find('orchestration_mode').JSONType = jtString, 'orchestration_mode must be text');
+            Need((LowerCase(Trim(AWrite.Strings['orchestration_mode'])) = '') or
+              (Pos('|' + LowerCase(Trim(AWrite.Strings['orchestration_mode'])) + '|', '|auto|dynamic|lock_trio|') > 0),
+              'Unsupported orchestration_mode: ' + AWrite.Strings['orchestration_mode']);
+            LChanged := True;
+          end;
+          if AWrite.Find('aux_percussion') <> nil then
+          begin
+            Need(AWrite.Find('aux_percussion').JSONType = jtString, 'aux_percussion must be text');
+            Need((LowerCase(Trim(AWrite.Strings['aux_percussion'])) = '') or
+              (Pos('|' + LowerCase(Trim(AWrite.Strings['aux_percussion'])) + '|', '|auto|none|cowbell|clave|shaker|tambourine|hand_bell|woodblock|') > 0),
+              'Unsupported aux_percussion: ' + AWrite.Strings['aux_percussion']);
+            LChanged := True;
           end;
           Need(LChanged, 'Change a sound or effect before rendering again');
         end

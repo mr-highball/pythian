@@ -34,7 +34,7 @@ uses fpjson, pythian.progress, pythian.wfc.musical.corpus,
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v10';
+  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v11';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 
@@ -713,6 +713,7 @@ var
   LRunWeights: array of Double;
   LRunProd: array of TLearnedProductionCorpus;
   LRunMotifs: array of TLearnedMotifBank;
+  LRunSourceIdx: array of Integer;
   LSourceWindows: array of TCollectedSourceWindow;
   LRegridStats: TSourceMeasurement;
   LLearnedStyle: TLearnedStyleGraph;
@@ -1389,8 +1390,10 @@ begin
       windows, blended by operator clip influence weights! }
     SetLength(LRunProd, Length(LRuns));
     SetLength(LRunMotifs, Length(LRuns));
+    SetLength(LRunSourceIdx, Length(LRuns));
     for R := 0 to High(LRuns) do
     begin
+      LRunSourceIdx[R] := LRuns[R].SourceIndex;
       LRunLabel := '';
       if (LRuns[R].SourceIndex >= 0) and (LRuns[R].SourceIndex < LRows.Count) and
          (LRows.Objects[LRuns[R].SourceIndex].Find('playlist_item') <> nil) then
@@ -1406,9 +1409,12 @@ begin
     LLearnedStyle.Profile := LBlendedProfile;
     LLearnedStyle.ProductionCorpus := BlendProductionCorpora(LRunProd, LRunWeights);
     LLearnedStyle.MotifBank := BlendMotifBanks(LRunMotifs, LRunWeights);
-    LLearnedStyle.Valid := LLearnedStyle.ProductionCorpus.Valid or LLearnedStyle.MotifBank.Valid or LLearnedStyle.Profile.Valid;
     LLearnedStyle.DonorLabel := LLearnedStyle.ProductionCorpus.OriginSummary;
     if LLearnedStyle.DonorLabel = '' then LLearnedStyle.DonorLabel := LLearnedStyle.MotifBank.OriginSummary;
+    LLearnedStyle.OrchestrationCorpus := LearnOrchestrationCorpusFromWindows(
+      LRunProfiles, LRunProd, LRunWeights, LRunSourceIdx, LLearnedStyle.DonorLabel);
+    LLearnedStyle.Valid := LLearnedStyle.ProductionCorpus.Valid or LLearnedStyle.MotifBank.Valid or
+      LLearnedStyle.OrchestrationCorpus.Valid or LLearnedStyle.Profile.Valid;
     if LLearnedStyle.Valid then
       LReceipt.Add('learned_style', EncodeLearnedStyleGraph(LLearnedStyle));
     for I := 0 to High(LSources) do

@@ -270,6 +270,10 @@ begin
         'seed', Int64(LOptions.Seed), 'learning_performed', False, 'notes_changed', False,
         'math_target', {$I %FPCTARGETCPU%} + '-' + {$I %FPCTARGETOS%} + '/FPC' + {$I %FPCVERSION%}]);
       LReplayMeta.Add('settings', LSettings.Clone);
+      if (ARequest.Find('orchestration_mode') <> nil) and (ARequest.Find('orchestration_mode').JSONType = jtString) then
+        LReplayMeta.Add('orchestration_mode', ARequest.Strings['orchestration_mode']);
+      if (ARequest.Find('aux_percussion') <> nil) and (ARequest.Find('aux_percussion').JSONType = jtString) then
+        LReplayMeta.Add('aux_percussion', ARequest.Strings['aux_percussion']);
       LRecipeRows := TJSONArray.Create;
       LReplayMeta.Add('instrument_recipes', LRecipeRows);
       for I := 0 to 2 do

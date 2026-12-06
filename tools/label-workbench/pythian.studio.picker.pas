@@ -41,6 +41,8 @@ uses
   pythian.studio.webaudio;
 
 type
+  TPickerCustomCallback = reference to procedure(const AInstrumentId: String);
+
   TPickerSlot = record
     SelectId: String;
     Title: String;
@@ -69,6 +71,8 @@ type
 
     // Active Instrument Modal State
     FActiveSlotIdx: Integer;
+    FCustomCallback: TPickerCustomCallback;
+    FCustomCurrentId: String;
     FViewLevel: Integer; // 0 = categories, 1 = instruments
     FActiveCategory: TInstrumentCategory;
     FActiveRoleFilter: Integer; // -1 = all, 0..3 = TInstrumentRole
@@ -111,6 +115,8 @@ type
     procedure AttachPaletteSelect(const ASelectId: String);
     procedure BindModalEvents;
     procedure SyncAllTriggers;
+    procedure OpenForCustomPick(const ATitle: String; const ADefaultRole: Integer;
+      const ACurrentId: String; const AOnPick: TPickerCustomCallback);
     function RecipeCaptionById(const AId: String): String;
   end;
 
@@ -425,6 +431,8 @@ begin
     LExtra := LExtra + ' middle east arabic persian armenian';
   if ARecipe.Id = 'gamelan-metallophone' then
     LExtra := LExtra + ' indonesia java bali bronze';
+  if ARecipe.Id = 'cowbell' then
+    LExtra := LExtra + ' cowbell agogo bell rock latin metallic perc aux';
   Result := LowerCase(String(ARecipe.Id) + ' ' + String(ARecipe.Caption) + ' ' +
     InstrumentCategoryLabel(ARecipe.Category) + ' ' + RecipeEngineTag(ARecipe) + LExtra);
 end;
@@ -615,6 +623,8 @@ var
   LModal: TJSElement;
 begin
   if (AIdx < 0) or (AIdx > High(FSlots)) then Exit;
+  FCustomCallback := nil;
+  FCustomCurrentId := '';
   FActiveSlotIdx := AIdx;
   FViewLevel := 0; // Always start at Level 1 (Category Selection) as requested!
   FActiveRoleFilter := -1;
@@ -640,8 +650,40 @@ begin
     El('inst-picker-backdrop').removeAttribute('hidden');
 end;
 
+procedure TStudioInstrumentPicker.OpenForCustomPick(const ATitle: String;
+  const ADefaultRole: Integer; const ACurrentId: String;
+  const AOnPick: TPickerCustomCallback);
+var
+  LRIdx: Integer;
+  LModal: TJSElement;
+begin
+  FActiveSlotIdx := -1;
+  FCustomCallback := AOnPick;
+  FCustomCurrentId := ACurrentId;
+  FViewLevel := 0;
+  FActiveRoleFilter := -1;
+  FSearchQuery := '';
+  LRIdx := FindRecipeIndex(ACurrentId);
+  if LRIdx >= 0 then
+    FActiveCategory := FRecipes[LRIdx].Category;
+  if El('inst-picker-title') <> nil then
+    El('inst-picker-title').textContent := ATitle;
+  if El('inst-picker-count') <> nil then
+    El('inst-picker-count').textContent := IntToStr(Length(FRecipes)) + ' Instruments';
+  if InputEl('inst-picker-search') <> nil then
+    InputEl('inst-picker-search').value := '';
+  RenderInstModal;
+  LModal := El('inst-picker-modal');
+  if LModal <> nil then
+    LModal.removeAttribute('hidden');
+  if El('inst-picker-backdrop') <> nil then
+    El('inst-picker-backdrop').removeAttribute('hidden');
+end;
+
 procedure TStudioInstrumentPicker.CloseInstModal;
 begin
+  FCustomCallback := nil;
+  FCustomCurrentId := '';
   if El('inst-picker-modal') <> nil then
     El('inst-picker-modal').setAttribute('hidden', 'hidden');
   if El('inst-picker-backdrop') <> nil then
@@ -651,7 +693,15 @@ end;
 procedure TStudioInstrumentPicker.SelectInstrument(const AId: String);
 var
   LSel: TJSHTMLSelectElement;
+  LCb: TPickerCustomCallback;
 begin
+  if Assigned(FCustomCallback) then
+  begin
+    LCb := FCustomCallback;
+    CloseInstModal;
+    LCb(AId);
+    Exit;
+  end;
   if (FActiveSlotIdx < 0) or (FActiveSlotIdx > High(FSlots)) then Exit;
   LSel := SelectEl(FSlots[FActiveSlotIdx].SelectId);
   if LSel <> nil then
@@ -790,6 +840,15 @@ begin
         LHasCurr := True;
       end;
     end;
+  end
+  else if FCustomCurrentId <> '' then
+  begin
+    LRIdx := FindRecipeIndex(FCustomCurrentId);
+    if LRIdx >= 0 then
+    begin
+      LCurrCat := FRecipes[LRIdx].Category;
+      LHasCurr := True;
+    end;
   end;
 
   for LCat := Low(TInstrumentCategory) to High(TInstrumentCategory) do
@@ -862,7 +921,9 @@ begin
   begin
     LSel := SelectEl(FSlots[FActiveSlotIdx].SelectId);
     if LSel <> nil then LCurrId := LSel.value;
-  end;
+  end
+  else if FCustomCurrentId <> '' then
+    LCurrId := FCustomCurrentId;
 
   LQ := LowerCase(Trim(FSearchQuery));
   LGlobalFilter := (LQ <> '') or (FActiveRoleFilter >= 0);

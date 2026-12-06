@@ -33,6 +33,9 @@ uses
   SysUtils,
   pythian.chord,
   pythian.music.proposal,
+  pythian.instrument.recipe,
+  pythian.percussion,
+  pythian.instrument.fingerprint,
   pythian.acoustic.profile;
 
 const
@@ -47,6 +50,10 @@ const
   StyleDensCount = 4;
   MaximumLearnedMotifs = 12;
   MaximumLearnedDrumPatterns = 8;
+  MaximumOrchestrationVoices = 24;
+  OrchestrationKitCount = 7;
+  OrchestrationAuxCount = 7;
+  OrchestrationCorpusVersion = 1;
 
   { Canonical ordinal indices matching TProductionArcKind }
   SL_ARC_INTRO = 0;
@@ -198,23 +205,100 @@ type
     DensityWeights: array[0..StyleDensCount - 1] of Double;
   end;
 
+  TOrchestrationAuxKind = (
+    oakNone,
+    oakCowbell,
+    oakClave,
+    oakShaker,
+    oakTambourine,
+    oakHandBell,
+    oakWoodblock
+  );
+
+  TOrchestrationVoiceEntry = record
+    InstrumentId: String;
+    ObservedWeight: Double;
+    AuthoredBoost: Boolean;
+  end;
+  TOrchestrationVoiceEntries = array of TOrchestrationVoiceEntry;
+
+  { Learned & blendable multi-instrument orchestration corpus mined from
+    single clips, multi-hour recordings, or saved/blended styles. Captures:
+      - Active catalog voice pool (up to 24 instruments from the 104-instrument catalog)
+      - Per-role unigram priors (Bass, Harmony, Lead, 7 Percussion Kits, 7 Aux Perc)
+      - Simultaneous vertical neighbor co-occurrences (Bass<->Harm, Harm<->Lead,
+        Harm<->Kit, Arc<->Lead, Arc/Tex<->Aux)
+      - Temporal horizontal section transitions (Bass/Harm/Lead/Kit/Aux) }
+  TLearnedOrchestrationCorpus = record
+    Valid: Boolean;
+    Version: Integer;
+    SourceWindowCount: Integer;
+    OriginSummary: String;
+    Voices: TOrchestrationVoiceEntries;
+    BassWeights: array of Double;
+    HarmWeights: array of Double;
+    LeadWeights: array of Double;
+    KitWeights: array[0..OrchestrationKitCount - 1] of Double;
+    AuxWeights: array[0..OrchestrationAuxCount - 1] of Double;
+    BassHarmCooccur: array of Double; // N x N flattened [B * N + H]
+    HarmLeadCooccur: array of Double; // N x N flattened [H * N + L]
+    HarmKitCooccur: array of Double;  // N x 7 flattened [H * 7 + K]
+    ArcLeadCooccur: array of Double;  // 6 x N flattened [Arc * N + L]
+    ArcAuxCooccur: array[0..StyleArcCount - 1, 0..OrchestrationAuxCount - 1] of Double;
+    TexAuxCooccur: array[0..StyleTexCount - 1, 0..OrchestrationAuxCount - 1] of Double;
+    BassTrans: array of Double;       // N x N flattened
+    HarmTrans: array of Double;       // N x N flattened
+    LeadTrans: array of Double;       // N x N flattened
+    KitTrans: array[0..OrchestrationKitCount - 1, 0..OrchestrationKitCount - 1] of Double;
+    AuxTrans: array[0..OrchestrationAuxCount - 1, 0..OrchestrationAuxCount - 1] of Double;
+  end;
+
   { Unified learned style package combining physical acoustics (Timbre),
-    learned Graph 2 bar-level arrangement grammar (ProductionCorpus), and
-    learned Graph 3 2-bar melodic motif & phrasing grammar (MotifBank). }
+    learned Graph 2 bar-level arrangement grammar (ProductionCorpus),
+    learned Graph 3 2-bar melodic motif & phrasing grammar (MotifBank), and
+    learned Graph 2 multi-instrument orchestration corpus (OrchestrationCorpus). }
   TLearnedStyleGraph = record
     Valid: Boolean;
     DonorLabel: String;
     Profile: TAcousticProfile;
     ProductionCorpus: TLearnedProductionCorpus;
     MotifBank: TLearnedMotifBank;
+    OrchestrationCorpus: TLearnedOrchestrationCorpus;
   end;
 
 function DefaultLearnedProductionCorpus: TLearnedProductionCorpus;
 function DefaultLearnedMotifBank: TLearnedMotifBank;
+function DefaultLearnedOrchestrationCorpus: TLearnedOrchestrationCorpus;
 function DefaultLearnedStyleGraph: TLearnedStyleGraph;
 function CopyLearnedProductionCorpus(const ASource: TLearnedProductionCorpus): TLearnedProductionCorpus;
 function CopyLearnedMotifBank(const ASource: TLearnedMotifBank): TLearnedMotifBank;
+function CopyLearnedOrchestrationCorpus(const ASource: TLearnedOrchestrationCorpus): TLearnedOrchestrationCorpus;
 function CopyLearnedStyleGraph(const ASource: TLearnedStyleGraph): TLearnedStyleGraph;
+
+function OrchestrationAuxKey(const AKind: TOrchestrationAuxKind): String;
+function OrchestrationAuxLabel(const AKind: TOrchestrationAuxKind): String;
+function TryParseOrchestrationAux(const AKey: String; out AKind: TOrchestrationAuxKind): Boolean;
+function OrchestrationPercToken(const AKit: TPercussionCharacter; const AAux: TOrchestrationAuxKind): String;
+function TryParseOrchestrationPercToken(const AToken: String;
+  out AKit: TPercussionCharacter; out AAux: TOrchestrationAuxKind): Boolean;
+function FindOrchestrationVoiceIndex(const ACorpus: TLearnedOrchestrationCorpus;
+  const AInstrumentId: String): Integer;
+procedure ScoreAuxPercussionFromProfile(const AProfile: TAcousticProfile;
+  out AProbs: array of Double);
+function MakeAuthoredOrchestrationCorpus(const ABassId, AHarmId, ALeadId: String;
+  const AKit: TPercussionCharacter;
+  const AAux: TOrchestrationAuxKind = oakNone;
+  const AOrigin: String = ''): TLearnedOrchestrationCorpus;
+function LearnOrchestrationCorpusFromWindows(
+  const AProfiles: array of TAcousticProfile;
+  const AProductions: array of TLearnedProductionCorpus;
+  const AWeights: array of Double;
+  const ASourceIndices: array of Integer;
+  const AOrigin: String = ''): TLearnedOrchestrationCorpus;
+function BlendOrchestrationCorpora(
+  const ACorpora: array of TLearnedOrchestrationCorpus;
+  const AWeights: array of Double): TLearnedOrchestrationCorpus;
+function SummarizeLearnedOrchestrationCorpus(const ACorpus: TLearnedOrchestrationCorpus): String;
 
 function StyleArcTokenAt(const AIndex: Integer): String;
 function StyleTexTokenAt(const AIndex: Integer): String;
@@ -337,6 +421,27 @@ begin
   Result.Motifs := nil;
 end;
 
+function DefaultLearnedOrchestrationCorpus: TLearnedOrchestrationCorpus;
+begin
+  Result := Default(TLearnedOrchestrationCorpus);
+  Result.Valid := False;
+  Result.Version := OrchestrationCorpusVersion;
+  Result.SourceWindowCount := 0;
+  Result.Voices := nil;
+  Result.BassWeights := nil;
+  Result.HarmWeights := nil;
+  Result.LeadWeights := nil;
+  Result.BassHarmCooccur := nil;
+  Result.HarmLeadCooccur := nil;
+  Result.HarmKitCooccur := nil;
+  Result.ArcLeadCooccur := nil;
+  Result.BassTrans := nil;
+  Result.HarmTrans := nil;
+  Result.LeadTrans := nil;
+  Result.KitWeights[Ord(pcRichStudio)] := 1.0;
+  Result.AuxWeights[Ord(oakNone)] := 1.0;
+end;
+
 function DefaultLearnedStyleGraph: TLearnedStyleGraph;
 begin
   Result := Default(TLearnedStyleGraph);
@@ -344,6 +449,7 @@ begin
   Result.Profile := DefaultAcousticProfile;
   Result.ProductionCorpus := DefaultLearnedProductionCorpus;
   Result.MotifBank := DefaultLearnedMotifBank;
+  Result.OrchestrationCorpus := DefaultLearnedOrchestrationCorpus;
 end;
 
 function CopyLearnedProductionCorpus(const ASource: TLearnedProductionCorpus): TLearnedProductionCorpus;
@@ -358,11 +464,28 @@ begin
   Result.Motifs := Copy(ASource.Motifs);
 end;
 
+function CopyLearnedOrchestrationCorpus(const ASource: TLearnedOrchestrationCorpus): TLearnedOrchestrationCorpus;
+begin
+  Result := ASource;
+  Result.Voices := Copy(ASource.Voices);
+  Result.BassWeights := Copy(ASource.BassWeights);
+  Result.HarmWeights := Copy(ASource.HarmWeights);
+  Result.LeadWeights := Copy(ASource.LeadWeights);
+  Result.BassHarmCooccur := Copy(ASource.BassHarmCooccur);
+  Result.HarmLeadCooccur := Copy(ASource.HarmLeadCooccur);
+  Result.HarmKitCooccur := Copy(ASource.HarmKitCooccur);
+  Result.ArcLeadCooccur := Copy(ASource.ArcLeadCooccur);
+  Result.BassTrans := Copy(ASource.BassTrans);
+  Result.HarmTrans := Copy(ASource.HarmTrans);
+  Result.LeadTrans := Copy(ASource.LeadTrans);
+end;
+
 function CopyLearnedStyleGraph(const ASource: TLearnedStyleGraph): TLearnedStyleGraph;
 begin
   Result := ASource;
   Result.ProductionCorpus := CopyLearnedProductionCorpus(ASource.ProductionCorpus);
   Result.MotifBank := CopyLearnedMotifBank(ASource.MotifBank);
+  Result.OrchestrationCorpus := CopyLearnedOrchestrationCorpus(ASource.OrchestrationCorpus);
 end;
 
 function StyleArcTokenAt(const AIndex: Integer): String;
@@ -2513,6 +2636,858 @@ begin
   Result.OriginSummary := FormatBlendedOrigin(LLabels, LWts);
 end;
 
+function OrchestrationAuxKey(const AKind: TOrchestrationAuxKind): String;
+begin
+  case AKind of
+    oakNone:       Result := 'none';
+    oakCowbell:    Result := 'cowbell';
+    oakClave:      Result := 'clave';
+    oakShaker:     Result := 'shaker';
+    oakTambourine: Result := 'tambourine';
+    oakHandBell:   Result := 'hand_bell';
+    oakWoodblock:  Result := 'woodblock';
+  else
+    Result := 'none';
+  end;
+end;
+
+function OrchestrationAuxLabel(const AKind: TOrchestrationAuxKind): String;
+begin
+  case AKind of
+    oakNone:       Result := 'None';
+    oakCowbell:    Result := 'Cowbell / Agogo';
+    oakClave:      Result := 'Wood Clave';
+    oakShaker:     Result := 'Shaker / Maraca';
+    oakTambourine: Result := 'Tambourine';
+    oakHandBell:   Result := 'Hand Bell / Triangle';
+    oakWoodblock:  Result := 'Woodblock';
+  else
+    Result := 'None';
+  end;
+end;
+
+function TryParseOrchestrationAux(const AKey: String; out AKind: TOrchestrationAuxKind): Boolean;
+var
+  LK: String;
+  A: TOrchestrationAuxKind;
+begin
+  LK := LowerCase(Trim(AKey));
+  for A := Low(TOrchestrationAuxKind) to High(TOrchestrationAuxKind) do
+    if OrchestrationAuxKey(A) = LK then
+    begin
+      AKind := A;
+      Exit(True);
+    end;
+  AKind := oakNone;
+  Result := False;
+end;
+
+function OrchestrationPercToken(const AKit: TPercussionCharacter; const AAux: TOrchestrationAuxKind): String;
+begin
+  Result := 'kit_' + PercussionCharacterKey(AKit) + '+' + OrchestrationAuxKey(AAux);
+end;
+
+function TryParseOrchestrationPercToken(const AToken: String;
+  out AKit: TPercussionCharacter; out AAux: TOrchestrationAuxKind): Boolean;
+var
+  LT, LKitPart, LAuxPart: String;
+  LPlus: Integer;
+begin
+  AKit := pcRichStudio;
+  AAux := oakNone;
+  LT := LowerCase(Trim(AToken));
+  if Pos('kit_', LT) = 1 then Delete(LT, 1, 4);
+  LPlus := Pos('+', LT);
+  if LPlus > 0 then
+  begin
+    LKitPart := Copy(LT, 1, LPlus - 1);
+    LAuxPart := Copy(LT, LPlus + 1, Length(LT));
+  end
+  else
+  begin
+    LKitPart := LT;
+    LAuxPart := 'none';
+  end;
+  Result := TryParsePercussionCharacter(LKitPart, AKit) and
+    TryParseOrchestrationAux(LAuxPart, AAux);
+end;
+
+function FindOrchestrationVoiceIndex(const ACorpus: TLearnedOrchestrationCorpus;
+  const AInstrumentId: String): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(ACorpus.Voices) do
+    if ACorpus.Voices[I].InstrumentId = AInstrumentId then
+      Exit(I);
+  Result := -1;
+end;
+
+procedure NormalizeFlatRows(var AMat: array of Double; const ARows, ACols: Integer);
+var
+  R, C: Integer;
+  LSum: Double;
+begin
+  if (ARows <= 0) or (ACols <= 0) then Exit;
+  for R := 0 to ARows - 1 do
+  begin
+    LSum := 0.0;
+    for C := 0 to ACols - 1 do
+      LSum := LSum + Max(0.0, AMat[R * ACols + C]);
+    if LSum > 1e-12 then
+      for C := 0 to ACols - 1 do
+        AMat[R * ACols + C] := Max(0.0, AMat[R * ACols + C]) / LSum;
+  end;
+end;
+
+procedure AllocOrchestrationMatrices(var ACorpus: TLearnedOrchestrationCorpus; const AN: Integer);
+begin
+  SetLength(ACorpus.Voices, AN);
+  SetLength(ACorpus.BassWeights, AN);
+  SetLength(ACorpus.HarmWeights, AN);
+  SetLength(ACorpus.LeadWeights, AN);
+  SetLength(ACorpus.BassHarmCooccur, AN * AN);
+  SetLength(ACorpus.HarmLeadCooccur, AN * AN);
+  SetLength(ACorpus.HarmKitCooccur, AN * OrchestrationKitCount);
+  SetLength(ACorpus.ArcLeadCooccur, StyleArcCount * AN);
+  SetLength(ACorpus.BassTrans, AN * AN);
+  SetLength(ACorpus.HarmTrans, AN * AN);
+  SetLength(ACorpus.LeadTrans, AN * AN);
+end;
+
+procedure ScoreAuxPercussionFromProfile(const AProfile: TAcousticProfile;
+  out AProbs: array of Double);
+var
+  I: Integer;
+  LSum, LMet, LWood, LShk, LJng, LDr: Double;
+begin
+  for I := 0 to High(AProbs) do AProbs[I] := 0.0;
+  if Length(AProbs) < OrchestrationAuxCount then Exit;
+  if (not AProfile.Valid) or (not AProfile.PercAux.Valid) then
+  begin
+    AProbs[Ord(oakNone)] := 1.0;
+    Exit;
+  end;
+  LDr := AProfile.DrumPresence01;
+  if LDr < 0.14 then
+  begin
+    AProbs[Ord(oakNone)] := 0.96;
+    if AProfile.PercAux.Jingle01 > 0.30 then AProbs[Ord(oakHandBell)] := 0.04
+    else AProbs[Ord(oakNone)] := 1.0;
+    Exit;
+  end;
+  LMet := Max(0.0, AProfile.PercAux.Metallic01 - 0.16) * 2.2;
+  LWood := Max(0.0, AProfile.PercAux.WoodClick01 - 0.16) * 2.0;
+  LShk := Max(0.0, AProfile.PercAux.Shaker01 - 0.22) * 1.9;
+  LJng := Max(0.0, AProfile.PercAux.Jingle01 - 0.18) * 1.9;
+
+  { Separate cowbell/agogo (<1050 Hz metallic body) vs bright hand-bell/triangle }
+  if AProfile.PercAux.MetallicHz < 1050.0 then
+  begin
+    AProbs[Ord(oakCowbell)] := LMet * 0.82;
+    AProbs[Ord(oakHandBell)] := LMet * 0.18 + LJng * 0.35;
+  end
+  else
+  begin
+    AProbs[Ord(oakCowbell)] := LMet * 0.28;
+    AProbs[Ord(oakHandBell)] := LMet * 0.72 + LJng * 0.45;
+  end;
+  AProbs[Ord(oakClave)] := LWood * 0.62;
+  AProbs[Ord(oakWoodblock)] := LWood * 0.38;
+  AProbs[Ord(oakShaker)] := LShk;
+  AProbs[Ord(oakTambourine)] := LJng * 0.65;
+
+  { Always keep realistic oakNone headroom so aux percussion breathes across song arcs }
+  LSum := 0.0;
+  for I := 1 to OrchestrationAuxCount - 1 do
+    LSum := LSum + AProbs[I];
+  AProbs[Ord(oakNone)] := Max(0.32, 0.85 - LSum * 0.65);
+  LSum := LSum + AProbs[Ord(oakNone)];
+  if LSum > 1e-12 then
+    for I := 0 to OrchestrationAuxCount - 1 do
+      AProbs[I] := AProbs[I] / LSum
+  else
+    AProbs[Ord(oakNone)] := 1.0;
+end;
+
+function MakeAuthoredOrchestrationCorpus(const ABassId, AHarmId, ALeadId: String;
+  const AKit: TPercussionCharacter;
+  const AAux: TOrchestrationAuxKind;
+  const AOrigin: String): TLearnedOrchestrationCorpus;
+var
+  LIds: array[0..2] of String;
+  LUnique: array of String;
+  LMap: array[0..2] of Integer;
+  I, J, N, LB, LH, LL, LArc, LTex, K: Integer;
+  LFound: Boolean;
+begin
+  Result := DefaultLearnedOrchestrationCorpus;
+  LIds[0] := Trim(ABassId);
+  LIds[1] := Trim(AHarmId);
+  LIds[2] := Trim(ALeadId);
+  if LIds[0] = '' then LIds[0] := 'sub-bass';
+  if LIds[1] = '' then LIds[1] := 'electric-piano';
+  if LIds[2] = '' then LIds[2] := 'soft-lead';
+
+  LUnique := nil;
+  for I := 0 to 2 do
+  begin
+    LFound := False;
+    for J := 0 to High(LUnique) do
+      if LUnique[J] = LIds[I] then
+      begin
+        LMap[I] := J;
+        LFound := True;
+        Break;
+      end;
+    if not LFound then
+    begin
+      LMap[I] := Length(LUnique);
+      SetLength(LUnique, LMap[I] + 1);
+      LUnique[LMap[I]] := LIds[I];
+    end;
+  end;
+
+  N := Length(LUnique);
+  AllocOrchestrationMatrices(Result, N);
+  for I := 0 to N - 1 do
+  begin
+    Result.Voices[I].InstrumentId := LUnique[I];
+    Result.Voices[I].ObservedWeight := 1.0 / Double(N);
+    Result.Voices[I].AuthoredBoost := True;
+  end;
+  LB := LMap[0]; LH := LMap[1]; LL := LMap[2];
+  Result.BassWeights[LB] := 1.0;
+  Result.HarmWeights[LH] := 1.0;
+  Result.LeadWeights[LL] := 1.0;
+  for K := 0 to OrchestrationKitCount - 1 do Result.KitWeights[K] := 0.0;
+  Result.KitWeights[Ord(AKit)] := 1.0;
+  for K := 0 to OrchestrationAuxCount - 1 do Result.AuxWeights[K] := 0.0;
+  if AAux = oakNone then
+    Result.AuxWeights[Ord(oakNone)] := 1.0
+  else
+  begin
+    Result.AuxWeights[Ord(oakNone)] := 0.55;
+    Result.AuxWeights[Ord(AAux)] := 0.45;
+  end;
+
+  Result.BassHarmCooccur[LB * N + LH] := 1.0;
+  Result.HarmLeadCooccur[LH * N + LL] := 1.0;
+  Result.HarmKitCooccur[LH * OrchestrationKitCount + Ord(AKit)] := 1.0;
+  for LArc := 0 to StyleArcCount - 1 do
+  begin
+    Result.ArcLeadCooccur[LArc * N + LL] := 1.0;
+    if AAux = oakNone then
+      Result.ArcAuxCooccur[LArc, Ord(oakNone)] := 1.0
+    else if LArc in [SL_ARC_PEAK, SL_ARC_LIFT] then
+    begin
+      Result.ArcAuxCooccur[LArc, Ord(AAux)] := 0.72;
+      Result.ArcAuxCooccur[LArc, Ord(oakNone)] := 0.28;
+    end
+    else if LArc = SL_ARC_PULSE then
+    begin
+      Result.ArcAuxCooccur[LArc, Ord(AAux)] := 0.35;
+      Result.ArcAuxCooccur[LArc, Ord(oakNone)] := 0.65;
+    end
+    else
+    begin
+      Result.ArcAuxCooccur[LArc, Ord(AAux)] := 0.08;
+      Result.ArcAuxCooccur[LArc, Ord(oakNone)] := 0.92;
+    end;
+  end;
+  for LTex := 0 to StyleTexCount - 1 do
+  begin
+    if AAux = oakNone then
+      Result.TexAuxCooccur[LTex, Ord(oakNone)] := 1.0
+    else
+    begin
+      Result.TexAuxCooccur[LTex, Ord(oakNone)] := 0.55;
+      Result.TexAuxCooccur[LTex, Ord(AAux)] := 0.45;
+    end;
+  end;
+  Result.BassTrans[LB * N + LB] := 1.0;
+  Result.HarmTrans[LH * N + LH] := 1.0;
+  Result.LeadTrans[LL * N + LL] := 1.0;
+  Result.KitTrans[Ord(AKit), Ord(AKit)] := 1.0;
+  if AAux = oakNone then
+    Result.AuxTrans[Ord(oakNone), Ord(oakNone)] := 1.0
+  else
+  begin
+    Result.AuxTrans[Ord(oakNone), Ord(oakNone)] := 0.78;
+    Result.AuxTrans[Ord(oakNone), Ord(AAux)] := 0.22;
+    Result.AuxTrans[Ord(AAux), Ord(AAux)] := 0.74;
+    Result.AuxTrans[Ord(AAux), Ord(oakNone)] := 0.26;
+  end;
+  Result.Valid := True;
+  Result.SourceWindowCount := 1;
+  Result.OriginSummary := AOrigin;
+end;
+
+function LearnOrchestrationCorpusFromWindows(
+  const AProfiles: array of TAcousticProfile;
+  const AProductions: array of TLearnedProductionCorpus;
+  const AWeights: array of Double;
+  const ASourceIndices: array of Integer;
+  const AOrigin: String): TLearnedOrchestrationCorpus;
+type
+  TWinScore = record
+    Valid: Boolean;
+    Weight: Double;
+    SourceIdx: Integer;
+    BassM: TInstrumentMatches;
+    HarmM: TInstrumentMatches;
+    LeadM: TInstrumentMatches;
+    KitM: TPercussionKitMatches;
+    AuxP: array[0..OrchestrationAuxCount - 1] of Double;
+    HasProd: Boolean;
+    ArcW: array[0..StyleArcCount - 1] of Double;
+    TexW: array[0..StyleTexCount - 1] of Double;
+  end;
+var
+  LWins: array of TWinScore;
+  LCandIds: array of String;
+  LCandMass: array of Double;
+  M, W, I, J, N, LTopB, LTopH, LTopL, LIdx1, LIdx2, LArc, LTex, K, K2, A1, A2: Integer;
+  LW, LTotW, LP, LP2, LSum: Double;
+  LValidWins: Integer;
+  LTmpId: String;
+  LTmpM: Double;
+
+  procedure AddCandMass(const AId: String; const AMass: Double);
+  var
+    X: Integer;
+  begin
+    if (AId = '') or (AMass <= 0.0) then Exit;
+    for X := 0 to High(LCandIds) do
+      if LCandIds[X] = AId then
+      begin
+        LCandMass[X] := LCandMass[X] + AMass;
+        Exit;
+      end;
+    X := Length(LCandIds);
+    SetLength(LCandIds, X + 1);
+    SetLength(LCandMass, X + 1);
+    LCandIds[X] := AId;
+    LCandMass[X] := AMass;
+  end;
+
+  function FallbackMatch(const AId: String): TInstrumentMatches;
+  begin
+    SetLength(Result, 1);
+    Result[0] := Default(TInstrumentMatch);
+    Result[0].InstrumentId := AId;
+    Result[0].Probability := 1.0;
+  end;
+begin
+  Result := DefaultLearnedOrchestrationCorpus;
+  M := Length(AProfiles);
+  if M = 0 then Exit;
+  SetLength(LWins, M);
+  LCandIds := nil;
+  LCandMass := nil;
+  LValidWins := 0;
+  LTotW := 0.0;
+
+  for W := 0 to M - 1 do
+  begin
+    LWins[W] := Default(TWinScore);
+    if not AProfiles[W].Valid then Continue;
+    if W <= High(AWeights) then LW := Max(0.0, AWeights[W]) else LW := 1.0;
+    if LW <= 0.0 then Continue;
+    LWins[W].Valid := True;
+    LWins[W].Weight := LW;
+    if W <= High(ASourceIndices) then LWins[W].SourceIdx := ASourceIndices[W]
+    else LWins[W].SourceIdx := 0;
+
+    if AProfiles[W].HasBandTimbres then
+    begin
+      LWins[W].BassM := ScoreCatalogInstrumentsForBand(AProfiles[W].LowBand, irBass, 4, 0.22);
+      LWins[W].HarmM := ScoreCatalogInstrumentsForBand(AProfiles[W].MidBand, irHarmony, 4, 0.22);
+      LWins[W].LeadM := ScoreCatalogInstrumentsForBand(AProfiles[W].HighBand, irLead, 4, 0.22);
+      LWins[W].KitM := ScorePercussionKitsForBand(AProfiles[W].PercBand, AProfiles[W].PercAux, 0.26);
+    end;
+    { Graceful fallback for legacy profiles without band timbres }
+    if Length(LWins[W].BassM) = 0 then
+    begin
+      case AProfiles[W].TimbreFamily of
+        atfAcousticPiano: LWins[W].BassM := FallbackMatch('grand-piano');
+        atfChamberStrings: LWins[W].BassM := FallbackMatch('cello-bass');
+        atfRockGuitar: LWins[W].BassM := FallbackMatch('picked-rock-bass');
+      else
+        LWins[W].BassM := FallbackMatch('sub-bass');
+      end;
+    end;
+    if Length(LWins[W].HarmM) = 0 then
+    begin
+      case AProfiles[W].TimbreFamily of
+        atfAcousticPiano: LWins[W].HarmM := FallbackMatch('grand-piano');
+        atfChamberStrings: LWins[W].HarmM := FallbackMatch('bowed-strings');
+        atfRockGuitar: LWins[W].HarmM := FallbackMatch('crunch-guitar');
+        atfCleanPlucked: LWins[W].HarmM := FallbackMatch('clean-guitar');
+      else
+        LWins[W].HarmM := FallbackMatch('unison-pad');
+      end;
+    end;
+    if Length(LWins[W].LeadM) = 0 then
+    begin
+      case AProfiles[W].TimbreFamily of
+        atfAcousticPiano: LWins[W].LeadM := FallbackMatch('grand-piano');
+        atfChamberStrings: LWins[W].LeadM := FallbackMatch('solo-violin');
+        atfRockGuitar: LWins[W].LeadM := FallbackMatch('fuzz-guitar');
+        atfCleanPlucked: LWins[W].LeadM := FallbackMatch('clean-guitar');
+      else
+        LWins[W].LeadM := FallbackMatch('soft-lead');
+      end;
+    end;
+    if Length(LWins[W].KitM) = 0 then
+    begin
+      SetLength(LWins[W].KitM, 1);
+      if AProfiles[W].TimbreFamily = atfRockGuitar then
+        LWins[W].KitM[0].Character := pcLiveRock
+      else if AProfiles[W].TimbreFamily = atfChamberStrings then
+        LWins[W].KitM[0].Character := pcOrchestral
+      else
+        LWins[W].KitM[0].Character := pcRichStudio;
+      LWins[W].KitM[0].Key := PercussionCharacterKey(LWins[W].KitM[0].Character);
+      LWins[W].KitM[0].Probability := 1.0;
+    end;
+
+    ScoreAuxPercussionFromProfile(AProfiles[W], LWins[W].AuxP);
+
+    if (W <= High(AProductions)) and AProductions[W].Valid then
+    begin
+      LWins[W].HasProd := True;
+      for LArc := 0 to StyleArcCount - 1 do
+        LWins[W].ArcW[LArc] := AProductions[W].ArcWeights[LArc];
+      for LTex := 0 to StyleTexCount - 1 do
+        LWins[W].TexW[LTex] := AProductions[W].TexWeights[LTex];
+    end
+    else
+    begin
+      for LArc := 0 to StyleArcCount - 1 do LWins[W].ArcW[LArc] := 1.0 / StyleArcCount;
+      for LTex := 0 to StyleTexCount - 1 do LWins[W].TexW[LTex] := 1.0 / StyleTexCount;
+    end;
+
+    for I := 0 to High(LWins[W].BassM) do AddCandMass(LWins[W].BassM[I].InstrumentId, LW * LWins[W].BassM[I].Probability);
+    for I := 0 to High(LWins[W].HarmM) do AddCandMass(LWins[W].HarmM[I].InstrumentId, LW * LWins[W].HarmM[I].Probability);
+    for I := 0 to High(LWins[W].LeadM) do AddCandMass(LWins[W].LeadM[I].InstrumentId, LW * LWins[W].LeadM[I].Probability);
+    Inc(LValidWins);
+    LTotW := LTotW + LW;
+  end;
+
+  if (LValidWins = 0) or (Length(LCandIds) = 0) then Exit;
+
+  { Sort candidates descending by observed mass and cap to MaximumOrchestrationVoices (24) }
+  for I := 0 to High(LCandIds) - 1 do
+    for J := I + 1 to High(LCandIds) do
+      if (LCandMass[J] > LCandMass[I]) or
+         ((Abs(LCandMass[J] - LCandMass[I]) <= 1e-12) and (LCandIds[J] < LCandIds[I])) then
+      begin
+        LTmpId := LCandIds[I]; LCandIds[I] := LCandIds[J]; LCandIds[J] := LTmpId;
+        LTmpM := LCandMass[I]; LCandMass[I] := LCandMass[J]; LCandMass[J] := LTmpM;
+      end;
+
+  N := Min(MaximumOrchestrationVoices, Length(LCandIds));
+  AllocOrchestrationMatrices(Result, N);
+  LSum := 0.0;
+  for I := 0 to N - 1 do LSum := LSum + LCandMass[I];
+  for I := 0 to N - 1 do
+  begin
+    Result.Voices[I].InstrumentId := LCandIds[I];
+    if LSum > 1e-12 then Result.Voices[I].ObservedWeight := LCandMass[I] / LSum
+    else Result.Voices[I].ObservedWeight := 1.0 / Double(N);
+    Result.Voices[I].AuthoredBoost := False;
+  end;
+  for K := 0 to OrchestrationKitCount - 1 do Result.KitWeights[K] := 0.0;
+  for A1 := 0 to OrchestrationAuxCount - 1 do Result.AuxWeights[A1] := 0.0;
+
+  { Accumulate unigrams, simultaneous vertical co-occurrences, and sequential transitions }
+  for W := 0 to M - 1 do
+  begin
+    if not LWins[W].Valid then Continue;
+    LW := LWins[W].Weight;
+
+    for LTopB := 0 to High(LWins[W].BassM) do
+    begin
+      LIdx1 := FindOrchestrationVoiceIndex(Result, LWins[W].BassM[LTopB].InstrumentId);
+      if LIdx1 < 0 then Continue;
+      LP := LWins[W].BassM[LTopB].Probability;
+      Result.BassWeights[LIdx1] := Result.BassWeights[LIdx1] + LW * LP;
+      { Self-continuity prior so instruments hold steady across phrases }
+      Result.BassTrans[LIdx1 * N + LIdx1] := Result.BassTrans[LIdx1 * N + LIdx1] + LW * LP * 0.80;
+      for LTopH := 0 to High(LWins[W].HarmM) do
+      begin
+        LIdx2 := FindOrchestrationVoiceIndex(Result, LWins[W].HarmM[LTopH].InstrumentId);
+        if LIdx2 < 0 then Continue;
+        Result.BassHarmCooccur[LIdx1 * N + LIdx2] :=
+          Result.BassHarmCooccur[LIdx1 * N + LIdx2] + LW * LP * LWins[W].HarmM[LTopH].Probability;
+      end;
+    end;
+
+    for LTopH := 0 to High(LWins[W].HarmM) do
+    begin
+      LIdx1 := FindOrchestrationVoiceIndex(Result, LWins[W].HarmM[LTopH].InstrumentId);
+      if LIdx1 < 0 then Continue;
+      LP := LWins[W].HarmM[LTopH].Probability;
+      Result.HarmWeights[LIdx1] := Result.HarmWeights[LIdx1] + LW * LP;
+      Result.HarmTrans[LIdx1 * N + LIdx1] := Result.HarmTrans[LIdx1 * N + LIdx1] + LW * LP * 0.72;
+      for LTopL := 0 to High(LWins[W].LeadM) do
+      begin
+        LIdx2 := FindOrchestrationVoiceIndex(Result, LWins[W].LeadM[LTopL].InstrumentId);
+        if LIdx2 < 0 then Continue;
+        Result.HarmLeadCooccur[LIdx1 * N + LIdx2] :=
+          Result.HarmLeadCooccur[LIdx1 * N + LIdx2] + LW * LP * LWins[W].LeadM[LTopL].Probability;
+      end;
+      for K := 0 to High(LWins[W].KitM) do
+      begin
+        K2 := Ord(LWins[W].KitM[K].Character);
+        Result.HarmKitCooccur[LIdx1 * OrchestrationKitCount + K2] :=
+          Result.HarmKitCooccur[LIdx1 * OrchestrationKitCount + K2] + LW * LP * LWins[W].KitM[K].Probability;
+      end;
+    end;
+
+    for LTopL := 0 to High(LWins[W].LeadM) do
+    begin
+      LIdx1 := FindOrchestrationVoiceIndex(Result, LWins[W].LeadM[LTopL].InstrumentId);
+      if LIdx1 < 0 then Continue;
+      LP := LWins[W].LeadM[LTopL].Probability;
+      Result.LeadWeights[LIdx1] := Result.LeadWeights[LIdx1] + LW * LP;
+      Result.LeadTrans[LIdx1 * N + LIdx1] := Result.LeadTrans[LIdx1 * N + LIdx1] + LW * LP * 0.68;
+      for LArc := 0 to StyleArcCount - 1 do
+        Result.ArcLeadCooccur[LArc * N + LIdx1] :=
+          Result.ArcLeadCooccur[LArc * N + LIdx1] + LW * LWins[W].ArcW[LArc] * LP;
+    end;
+
+    for K := 0 to High(LWins[W].KitM) do
+    begin
+      K2 := Ord(LWins[W].KitM[K].Character);
+      LP := LWins[W].KitM[K].Probability;
+      Result.KitWeights[K2] := Result.KitWeights[K2] + LW * LP;
+      Result.KitTrans[K2, K2] := Result.KitTrans[K2, K2] + LW * LP * 0.82;
+    end;
+
+    for A1 := 0 to OrchestrationAuxCount - 1 do
+    begin
+      LP := LWins[W].AuxP[A1];
+      Result.AuxWeights[A1] := Result.AuxWeights[A1] + LW * LP;
+      Result.AuxTrans[A1, A1] := Result.AuxTrans[A1, A1] + LW * LP * 0.65;
+      for LArc := 0 to StyleArcCount - 1 do
+        Result.ArcAuxCooccur[LArc, A1] := Result.ArcAuxCooccur[LArc, A1] + LW * LWins[W].ArcW[LArc] * LP;
+      for LTex := 0 to StyleTexCount - 1 do
+        Result.TexAuxCooccur[LTex, A1] := Result.TexAuxCooccur[LTex, A1] + LW * LWins[W].TexW[LTex] * LP;
+    end;
+
+    { Sequential temporal transitions between consecutive windows of the same recording }
+    if (W > 0) and LWins[W - 1].Valid and (LWins[W - 1].SourceIdx = LWins[W].SourceIdx) then
+    begin
+      LP2 := Min(LWins[W - 1].Weight, LW);
+      for I := 0 to High(LWins[W - 1].BassM) do
+      begin
+        LIdx1 := FindOrchestrationVoiceIndex(Result, LWins[W - 1].BassM[I].InstrumentId);
+        if LIdx1 < 0 then Continue;
+        for J := 0 to High(LWins[W].BassM) do
+        begin
+          LIdx2 := FindOrchestrationVoiceIndex(Result, LWins[W].BassM[J].InstrumentId);
+          if LIdx2 < 0 then Continue;
+          Result.BassTrans[LIdx1 * N + LIdx2] := Result.BassTrans[LIdx1 * N + LIdx2] +
+            LP2 * LWins[W - 1].BassM[I].Probability * LWins[W].BassM[J].Probability * 0.35;
+        end;
+      end;
+      for I := 0 to High(LWins[W - 1].HarmM) do
+      begin
+        LIdx1 := FindOrchestrationVoiceIndex(Result, LWins[W - 1].HarmM[I].InstrumentId);
+        if LIdx1 < 0 then Continue;
+        for J := 0 to High(LWins[W].HarmM) do
+        begin
+          LIdx2 := FindOrchestrationVoiceIndex(Result, LWins[W].HarmM[J].InstrumentId);
+          if LIdx2 < 0 then Continue;
+          Result.HarmTrans[LIdx1 * N + LIdx2] := Result.HarmTrans[LIdx1 * N + LIdx2] +
+            LP2 * LWins[W - 1].HarmM[I].Probability * LWins[W].HarmM[J].Probability * 0.45;
+        end;
+      end;
+      for I := 0 to High(LWins[W - 1].LeadM) do
+      begin
+        LIdx1 := FindOrchestrationVoiceIndex(Result, LWins[W - 1].LeadM[I].InstrumentId);
+        if LIdx1 < 0 then Continue;
+        for J := 0 to High(LWins[W].LeadM) do
+        begin
+          LIdx2 := FindOrchestrationVoiceIndex(Result, LWins[W].LeadM[J].InstrumentId);
+          if LIdx2 < 0 then Continue;
+          Result.LeadTrans[LIdx1 * N + LIdx2] := Result.LeadTrans[LIdx1 * N + LIdx2] +
+            LP2 * LWins[W - 1].LeadM[I].Probability * LWins[W].LeadM[J].Probability * 0.55;
+        end;
+      end;
+      for K := 0 to High(LWins[W - 1].KitM) do
+        for K2 := 0 to High(LWins[W].KitM) do
+          Result.KitTrans[Ord(LWins[W - 1].KitM[K].Character), Ord(LWins[W].KitM[K2].Character)] :=
+            Result.KitTrans[Ord(LWins[W - 1].KitM[K].Character), Ord(LWins[W].KitM[K2].Character)] +
+            LP2 * LWins[W - 1].KitM[K].Probability * LWins[W].KitM[K2].Probability * 0.30;
+      for A1 := 0 to OrchestrationAuxCount - 1 do
+        for A2 := 0 to OrchestrationAuxCount - 1 do
+          Result.AuxTrans[A1, A2] := Result.AuxTrans[A1, A2] +
+            LP2 * LWins[W - 1].AuxP[A1] * LWins[W].AuxP[A2] * 0.45;
+    end;
+  end;
+
+  NormalizeVector(Result.BassWeights);
+  NormalizeVector(Result.HarmWeights);
+  NormalizeVector(Result.LeadWeights);
+  NormalizeVector(Result.KitWeights);
+  NormalizeVector(Result.AuxWeights);
+  NormalizeFlatRows(Result.BassHarmCooccur, N, N);
+  NormalizeFlatRows(Result.HarmLeadCooccur, N, N);
+  NormalizeFlatRows(Result.HarmKitCooccur, N, OrchestrationKitCount);
+  NormalizeFlatRows(Result.ArcLeadCooccur, StyleArcCount, N);
+  NormalizeFlatRows(Result.BassTrans, N, N);
+  NormalizeFlatRows(Result.HarmTrans, N, N);
+  NormalizeFlatRows(Result.LeadTrans, N, N);
+  for LArc := 0 to StyleArcCount - 1 do NormalizeVector(Result.ArcAuxCooccur[LArc]);
+  for LTex := 0 to StyleTexCount - 1 do NormalizeVector(Result.TexAuxCooccur[LTex]);
+  for K := 0 to OrchestrationKitCount - 1 do NormalizeVector(Result.KitTrans[K]);
+  for A1 := 0 to OrchestrationAuxCount - 1 do NormalizeVector(Result.AuxTrans[A1]);
+
+  Result.Valid := (N > 0) and (LValidWins > 0);
+  Result.SourceWindowCount := LValidWins;
+  Result.OriginSummary := AOrigin;
+end;
+
+function BlendOrchestrationCorpora(
+  const ACorpora: array of TLearnedOrchestrationCorpus;
+  const AWeights: array of Double): TLearnedOrchestrationCorpus;
+var
+  LCandIds: array of String;
+  LCandMass: array of Double;
+  LCandAuth: array of Boolean;
+  LMap: array of array of Integer;
+  LLabels: array of String;
+  LWts: array of Double;
+  C, C2, I, J, N, M, U1, U2, LArc, LTex, K, K2, A1, A2: Integer;
+  LW, LTotW, LSum: Double;
+  LTmpId: String;
+  LTmpM: Double;
+  LTmpA: Boolean;
+
+  procedure AddPool(const AId: String; const AMass: Double; const AAuth: Boolean);
+  var
+    X: Integer;
+  begin
+    if (AId = '') or (AMass <= 0.0) then Exit;
+    for X := 0 to High(LCandIds) do
+      if LCandIds[X] = AId then
+      begin
+        LCandMass[X] := LCandMass[X] + AMass;
+        if AAuth then LCandAuth[X] := True;
+        Exit;
+      end;
+    X := Length(LCandIds);
+    SetLength(LCandIds, X + 1);
+    SetLength(LCandMass, X + 1);
+    SetLength(LCandAuth, X + 1);
+    LCandIds[X] := AId;
+    LCandMass[X] := AMass;
+    LCandAuth[X] := AAuth;
+  end;
+begin
+  Result := DefaultLearnedOrchestrationCorpus;
+  M := Length(ACorpora);
+  if M = 0 then Exit;
+  LCandIds := nil;
+  LCandMass := nil;
+  LCandAuth := nil;
+  LLabels := nil;
+  LWts := nil;
+  LTotW := 0.0;
+
+  for C := 0 to M - 1 do
+  begin
+    if (not ACorpora[C].Valid) or (Length(ACorpora[C].Voices) = 0) then Continue;
+    if C <= High(AWeights) then LW := Max(0.0, AWeights[C]) else LW := 1.0;
+    if LW <= 0.0 then Continue;
+    LTotW := LTotW + LW;
+    I := Length(LLabels);
+    SetLength(LLabels, I + 1);
+    SetLength(LWts, I + 1);
+    LLabels[I] := ACorpora[C].OriginSummary;
+    LWts[I] := LW;
+    for J := 0 to High(ACorpora[C].Voices) do
+      AddPool(ACorpora[C].Voices[J].InstrumentId,
+        LW * Max(0.05, ACorpora[C].Voices[J].ObservedWeight +
+          0.5 * (ACorpora[C].BassWeights[J] + ACorpora[C].HarmWeights[J] + ACorpora[C].LeadWeights[J])),
+        ACorpora[C].Voices[J].AuthoredBoost);
+  end;
+
+  if (LTotW <= 1e-12) or (Length(LCandIds) = 0) then Exit;
+
+  for I := 0 to High(LCandIds) - 1 do
+    for J := I + 1 to High(LCandIds) do
+      if (LCandMass[J] > LCandMass[I]) or
+         ((Abs(LCandMass[J] - LCandMass[I]) <= 1e-12) and (LCandIds[J] < LCandIds[I])) then
+      begin
+        LTmpId := LCandIds[I]; LCandIds[I] := LCandIds[J]; LCandIds[J] := LTmpId;
+        LTmpM := LCandMass[I]; LCandMass[I] := LCandMass[J]; LCandMass[J] := LTmpM;
+        LTmpA := LCandAuth[I]; LCandAuth[I] := LCandAuth[J]; LCandAuth[J] := LTmpA;
+      end;
+
+  N := Min(MaximumOrchestrationVoices, Length(LCandIds));
+  AllocOrchestrationMatrices(Result, N);
+  LSum := 0.0;
+  for I := 0 to N - 1 do LSum := LSum + LCandMass[I];
+  for I := 0 to N - 1 do
+  begin
+    Result.Voices[I].InstrumentId := LCandIds[I];
+    if LSum > 1e-12 then Result.Voices[I].ObservedWeight := LCandMass[I] / LSum
+    else Result.Voices[I].ObservedWeight := 1.0 / Double(N);
+    Result.Voices[I].AuthoredBoost := LCandAuth[I];
+  end;
+  for K := 0 to OrchestrationKitCount - 1 do Result.KitWeights[K] := 0.0;
+  for A1 := 0 to OrchestrationAuxCount - 1 do Result.AuxWeights[A1] := 0.0;
+
+  SetLength(LMap, M);
+  for C := 0 to M - 1 do
+  begin
+    if (not ACorpora[C].Valid) or (Length(ACorpora[C].Voices) = 0) then Continue;
+    if C <= High(AWeights) then LW := Max(0.0, AWeights[C]) else LW := 1.0;
+    if LW <= 0.0 then Continue;
+    LW := LW / LTotW;
+    Result.SourceWindowCount := Result.SourceWindowCount + ACorpora[C].SourceWindowCount;
+    SetLength(LMap[C], Length(ACorpora[C].Voices));
+    for I := 0 to High(ACorpora[C].Voices) do
+      LMap[C][I] := FindOrchestrationVoiceIndex(Result, ACorpora[C].Voices[I].InstrumentId);
+
+    for I := 0 to High(ACorpora[C].Voices) do
+    begin
+      U1 := LMap[C][I];
+      if U1 < 0 then Continue;
+      Result.BassWeights[U1] := Result.BassWeights[U1] + LW * ACorpora[C].BassWeights[I];
+      Result.HarmWeights[U1] := Result.HarmWeights[U1] + LW * ACorpora[C].HarmWeights[I];
+      Result.LeadWeights[U1] := Result.LeadWeights[U1] + LW * ACorpora[C].LeadWeights[I];
+      for J := 0 to High(ACorpora[C].Voices) do
+      begin
+        U2 := LMap[C][J];
+        if U2 < 0 then Continue;
+        Result.BassHarmCooccur[U1 * N + U2] := Result.BassHarmCooccur[U1 * N + U2] +
+          LW * ACorpora[C].BassWeights[I] * ACorpora[C].BassHarmCooccur[I * Length(ACorpora[C].Voices) + J];
+        Result.HarmLeadCooccur[U1 * N + U2] := Result.HarmLeadCooccur[U1 * N + U2] +
+          LW * ACorpora[C].HarmWeights[I] * ACorpora[C].HarmLeadCooccur[I * Length(ACorpora[C].Voices) + J];
+        Result.BassTrans[U1 * N + U2] := Result.BassTrans[U1 * N + U2] +
+          LW * ACorpora[C].BassWeights[I] * ACorpora[C].BassTrans[I * Length(ACorpora[C].Voices) + J];
+        Result.HarmTrans[U1 * N + U2] := Result.HarmTrans[U1 * N + U2] +
+          LW * ACorpora[C].HarmWeights[I] * ACorpora[C].HarmTrans[I * Length(ACorpora[C].Voices) + J];
+        Result.LeadTrans[U1 * N + U2] := Result.LeadTrans[U1 * N + U2] +
+          LW * ACorpora[C].LeadWeights[I] * ACorpora[C].LeadTrans[I * Length(ACorpora[C].Voices) + J];
+      end;
+      for K := 0 to OrchestrationKitCount - 1 do
+        Result.HarmKitCooccur[U1 * OrchestrationKitCount + K] :=
+          Result.HarmKitCooccur[U1 * OrchestrationKitCount + K] +
+          LW * ACorpora[C].HarmWeights[I] * ACorpora[C].HarmKitCooccur[I * OrchestrationKitCount + K];
+      for LArc := 0 to StyleArcCount - 1 do
+        Result.ArcLeadCooccur[LArc * N + U1] := Result.ArcLeadCooccur[LArc * N + U1] +
+          LW * ACorpora[C].ArcLeadCooccur[LArc * Length(ACorpora[C].Voices) + I];
+    end;
+    for K := 0 to OrchestrationKitCount - 1 do
+    begin
+      Result.KitWeights[K] := Result.KitWeights[K] + LW * ACorpora[C].KitWeights[K];
+      for K2 := 0 to OrchestrationKitCount - 1 do
+        Result.KitTrans[K, K2] := Result.KitTrans[K, K2] +
+          LW * ACorpora[C].KitWeights[K] * ACorpora[C].KitTrans[K, K2];
+    end;
+    for A1 := 0 to OrchestrationAuxCount - 1 do
+    begin
+      Result.AuxWeights[A1] := Result.AuxWeights[A1] + LW * ACorpora[C].AuxWeights[A1];
+      for A2 := 0 to OrchestrationAuxCount - 1 do
+        Result.AuxTrans[A1, A2] := Result.AuxTrans[A1, A2] +
+          LW * ACorpora[C].AuxWeights[A1] * ACorpora[C].AuxTrans[A1, A2];
+      for LArc := 0 to StyleArcCount - 1 do
+        Result.ArcAuxCooccur[LArc, A1] := Result.ArcAuxCooccur[LArc, A1] + LW * ACorpora[C].ArcAuxCooccur[LArc, A1];
+      for LTex := 0 to StyleTexCount - 1 do
+        Result.TexAuxCooccur[LTex, A1] := Result.TexAuxCooccur[LTex, A1] + LW * ACorpora[C].TexAuxCooccur[LTex, A1];
+    end;
+  end;
+
+  { Add gentle cross-donor section-handoff transition bridges (keeps simultaneous
+    vertical co-occurrences strictly intact: Jazz Guitar stays paired with Flute,
+    Crunch Guitar stays paired with Fuzz/Cowbell — while allowing sections to
+    transition between Donor A and Donor B cleanly!) }
+  if Length(LLabels) >= 2 then
+  begin
+    for I := 0 to N - 1 do
+      for J := 0 to N - 1 do
+      begin
+        if I = J then Continue;
+        if (Result.BassWeights[I] > 0.02) and (Result.BassWeights[J] > 0.02) then
+          Result.BassTrans[I * N + J] := Result.BassTrans[I * N + J] + 0.08 * Result.BassWeights[I] * Result.BassWeights[J];
+        if (Result.HarmWeights[I] > 0.02) and (Result.HarmWeights[J] > 0.02) then
+          Result.HarmTrans[I * N + J] := Result.HarmTrans[I * N + J] + 0.14 * Result.HarmWeights[I] * Result.HarmWeights[J];
+        if (Result.LeadWeights[I] > 0.02) and (Result.LeadWeights[J] > 0.02) then
+          Result.LeadTrans[I * N + J] := Result.LeadTrans[I * N + J] + 0.18 * Result.LeadWeights[I] * Result.LeadWeights[J];
+      end;
+    for K := 0 to OrchestrationKitCount - 1 do
+      for K2 := 0 to OrchestrationKitCount - 1 do
+        if (K <> K2) and (Result.KitWeights[K] > 0.02) and (Result.KitWeights[K2] > 0.02) then
+          Result.KitTrans[K, K2] := Result.KitTrans[K, K2] + 0.12 * Result.KitWeights[K] * Result.KitWeights[K2];
+    for A1 := 0 to OrchestrationAuxCount - 1 do
+      for A2 := 0 to OrchestrationAuxCount - 1 do
+        if (A1 <> A2) and (Result.AuxWeights[A1] > 0.02) and (Result.AuxWeights[A2] > 0.02) then
+          Result.AuxTrans[A1, A2] := Result.AuxTrans[A1, A2] + 0.18 * Result.AuxWeights[A1] * Result.AuxWeights[A2];
+  end;
+
+  NormalizeVector(Result.BassWeights);
+  NormalizeVector(Result.HarmWeights);
+  NormalizeVector(Result.LeadWeights);
+  NormalizeVector(Result.KitWeights);
+  NormalizeVector(Result.AuxWeights);
+  NormalizeFlatRows(Result.BassHarmCooccur, N, N);
+  NormalizeFlatRows(Result.HarmLeadCooccur, N, N);
+  NormalizeFlatRows(Result.HarmKitCooccur, N, OrchestrationKitCount);
+  NormalizeFlatRows(Result.ArcLeadCooccur, StyleArcCount, N);
+  NormalizeFlatRows(Result.BassTrans, N, N);
+  NormalizeFlatRows(Result.HarmTrans, N, N);
+  NormalizeFlatRows(Result.LeadTrans, N, N);
+  for LArc := 0 to StyleArcCount - 1 do NormalizeVector(Result.ArcAuxCooccur[LArc]);
+  for LTex := 0 to StyleTexCount - 1 do NormalizeVector(Result.TexAuxCooccur[LTex]);
+  for K := 0 to OrchestrationKitCount - 1 do NormalizeVector(Result.KitTrans[K]);
+  for A1 := 0 to OrchestrationAuxCount - 1 do NormalizeVector(Result.AuxTrans[A1]);
+
+  Result.Valid := (N > 0);
+  Result.OriginSummary := FormatBlendedOrigin(LLabels, LWts);
+end;
+
+function SummarizeLearnedOrchestrationCorpus(const ACorpus: TLearnedOrchestrationCorpus): String;
+var
+  I, J, N, LBestH, LBestL, LBestK, LBestA: Integer;
+  LBestPairVal: Double;
+  LPairStr: String;
+begin
+  if (not ACorpus.Valid) or (Length(ACorpus.Voices) = 0) then
+    Exit('Static instrumentation (no orchestration graph)');
+  N := Length(ACorpus.Voices);
+  LBestH := -1; LBestL := -1; LBestPairVal := -1.0;
+  for I := 0 to N - 1 do
+    if ACorpus.HarmWeights[I] >= 0.05 then
+      for J := 0 to N - 1 do
+        if (ACorpus.LeadWeights[J] >= 0.05) and
+           (ACorpus.HarmWeights[I] * ACorpus.HarmLeadCooccur[I * N + J] > LBestPairVal) then
+        begin
+          LBestPairVal := ACorpus.HarmWeights[I] * ACorpus.HarmLeadCooccur[I * N + J];
+          LBestH := I;
+          LBestL := J;
+        end;
+  LBestK := 0;
+  for I := 1 to OrchestrationKitCount - 1 do
+    if ACorpus.KitWeights[I] > ACorpus.KitWeights[LBestK] then LBestK := I;
+  LBestA := 0;
+  for I := 1 to OrchestrationAuxCount - 1 do
+    if ACorpus.AuxWeights[I] > ACorpus.AuxWeights[LBestA] then LBestA := I;
+  if (LBestH >= 0) and (LBestL >= 0) then
+    LPairStr := ACorpus.Voices[LBestH].InstrumentId + ' <-> ' + ACorpus.Voices[LBestL].InstrumentId
+  else
+    LPairStr := ACorpus.Voices[0].InstrumentId;
+  Result := Format('Orchestration Graph (%d voices, %d windows: %s | kit %s | aux %s)',
+    [N, ACorpus.SourceWindowCount, LPairStr,
+     PercussionCharacterKey(TPercussionCharacter(LBestK)),
+     OrchestrationAuxKey(TOrchestrationAuxKind(LBestA))]);
+end;
+
 function BlendStyleGraphs(const AStyles: array of TLearnedStyleGraph;
   const AWeights: array of Double;
   const ABlendAcoustics: Boolean): TLearnedStyleGraph;
@@ -2520,6 +3495,7 @@ var
   I, N: Integer;
   LCorpora: array of TLearnedProductionCorpus;
   LBanks: array of TLearnedMotifBank;
+  LOrchs: array of TLearnedOrchestrationCorpus;
   LProfiles: array of TAcousticProfile;
   LW: array of Double;
 begin
@@ -2528,22 +3504,28 @@ begin
   if N = 0 then Exit;
   SetLength(LCorpora, N);
   SetLength(LBanks, N);
+  SetLength(LOrchs, N);
   SetLength(LProfiles, N);
   SetLength(LW, N);
   for I := 0 to N - 1 do
   begin
     LCorpora[I] := AStyles[I].ProductionCorpus;
     LBanks[I] := AStyles[I].MotifBank;
+    LOrchs[I] := AStyles[I].OrchestrationCorpus;
     LProfiles[I] := AStyles[I].Profile;
     if I <= High(AWeights) then LW[I] := AWeights[I] else LW[I] := 1.0;
   end;
   Result.ProductionCorpus := BlendProductionCorpora(LCorpora, LW);
   Result.MotifBank := BlendMotifBanks(LBanks, LW);
+  Result.OrchestrationCorpus := BlendOrchestrationCorpora(LOrchs, LW);
   if ABlendAcoustics then
     Result.Profile := BlendAcousticProfiles(LProfiles, LW);
-  Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or Result.Profile.Valid;
+  Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or
+    Result.OrchestrationCorpus.Valid or Result.Profile.Valid;
   if Result.ProductionCorpus.OriginSummary <> '' then
     Result.DonorLabel := Result.ProductionCorpus.OriginSummary
+  else if Result.OrchestrationCorpus.OriginSummary <> '' then
+    Result.DonorLabel := Result.OrchestrationCorpus.OriginSummary
   else
     Result.DonorLabel := Result.MotifBank.OriginSummary;
 end;

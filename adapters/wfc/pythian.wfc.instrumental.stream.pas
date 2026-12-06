@@ -29,6 +29,7 @@ unit pythian.wfc.instrumental.stream;
 interface
 
 uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
+  pythian.instrument, pythian.instrument.recipe,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.rhythm.lattice,
   pythian.wfc.evolution,
@@ -103,6 +104,8 @@ type
     AcousticProfile: TAcousticProfile;
     LearnedProduction: TLearnedProductionCorpus;
     LearnedMotifs: TLearnedMotifBank;
+    OrchestrationConfig: TProductionOrchestrationConfig;
+    CleanBusOffset: Integer; // -1 = single-bus graph, >=0 = clean acoustic buses CleanBusOffset+0..2
     ProductionPins: TProductionBarPins;
     PhrasePins: TPhrasePins;
     { Multi-scale alternating-phase WFC evolution rounds (0 = off / default
@@ -248,8 +251,24 @@ type
     FEvolutionChunkCursor: Integer;
     FEvolutionRhythmBars: TRhythmBarSolutions;
     FEvolutionReport: TWfcEvolutionReport;
+    { Dynamic multi-instrument pool & zero-click per-bar orchestration routing }
+    FRoleOrigInst: array of TInstrument;
+    FRoleOrigBus: array of Integer;
+    FDynamicRecipes: array of TRecipeInstrument;
+    FDynamicRecipeIds: array of String;
+    FDynamicRecipeClean: array of Boolean;
+    FDynamicKitDrums: array[TPercussionCharacter, 0..4] of TPercussionInstrument;
+    FAppliedBarOrch: Int64;
+    FCurrentRoleIds: array[0..2] of String;
+    FCurrentPercKit: TPercussionCharacter;
+    FCurrentHatAuxSlot: Integer; // 2=hat, 3=cowbell, 4=rim/clave
     FBusy: Boolean;
     FFailed: Boolean;
+    function GetOrCreateDynamicRecipe(const AInstId: String; out AIsClean: Boolean): TRecipeInstrument;
+    function GetOrCreateDynamicDrum(const AKit: TPercussionCharacter; const ASlot: Integer): TPercussionInstrument;
+    procedure ApplyDynamicOrchestrationForStep(const AGlobalBar: Int64;
+      const ABarPlan: TProductionBarPlan; const AStepInBar, ADrumBase: Integer;
+      const AFrame: TChordFrame);
     procedure RunInitialEvolutionIfNeeded(const AProgress: TWorkProgressCallback);
     function SectionDensityOffsetAt(const ACell: Int64): Integer;
     function SectionEnergyOffsetAt(const ACell: Int64): Integer;
@@ -370,7 +389,7 @@ procedure ApplyAdaptivePercussionProfile(var ADrums: TPercussionDefinitions;
 
 implementation
 
-uses SysUtils, Math, pythian.synth, pythian.instrument.recipe, pythian.instrument.catalog,
+uses SysUtils, Math, pythian.synth, pythian.instrument.catalog,
   pythian.wfc.music,
   pythian.wfc.musical.context, pythian.wfc.instrumental.controls,
   pythian.wfc.providers, pythian.wfc.progress,
@@ -508,6 +527,8 @@ begin
   Result.AcousticProfile := DefaultAcousticProfile;
   Result.LearnedProduction := DefaultLearnedProductionCorpus;
   Result.LearnedMotifs := DefaultLearnedMotifBank;
+  Result.OrchestrationConfig := DefaultProductionOrchestrationConfig;
+  Result.CleanBusOffset := -1;
 end;
 
 function InstrumentalStreamTotalCells(const AMusicFrames: Int64;
@@ -1014,10 +1035,16 @@ begin
   if FOptions.EnableProductionGraph then
   begin
     LProvider := Integer(Min(FProdTotalBars, Int64(FProdChapterLen)));
-    FProductionPlan := SolveWfcProductionPlan(
-      LProvider,
-      FOptions.AcousticProfile, FOptions.Seed, FOptions.ProductionPins,
-      FOptions.LearnedProduction);
+    if FOptions.OrchestrationConfig.Enabled then
+      FProductionPlan := SolveWfcProductionPlan(
+        LProvider,
+        FOptions.AcousticProfile, FOptions.Seed, FOptions.ProductionPins,
+        FOptions.LearnedProduction, FOptions.OrchestrationConfig)
+    else
+      FProductionPlan := SolveWfcProductionPlan(
+        LProvider,
+        FOptions.AcousticProfile, FOptions.Seed, FOptions.ProductionPins,
+        FOptions.LearnedProduction);
     if FProductionPlan.Solved then
     begin
       if FAllowVariableTempo and (FProdTotalBars <= FProdChapterLen) and
@@ -1377,13 +1404,24 @@ begin
   SetLength(FDrums, Length(APercussion));
   LBindings := nil;
   SetLength(LBindings, Length(ARoles) + Length(APercussion));
+  SetLength(FRoleOrigInst, Length(ARoles));
+  SetLength(FRoleOrigBus, Length(ARoles));
   for LIndex := 0 to High(ARoles) do
   begin
     if ARoles[LIndex].IsPercussion then raise EAudio.Create('Pitched role cannot use drum binding');
     LBindings[LIndex].Instrument := ARoles[LIndex].Instrument;
     LBindings[LIndex].Bus := ARoles[LIndex].OutputBus;
     LBindings[LIndex].MaximumTones := 128;
+    FRoleOrigInst[LIndex] := ARoles[LIndex].Instrument;
+    FRoleOrigBus[LIndex] := ARoles[LIndex].OutputBus;
   end;
+  FAppliedBarOrch := -1;
+  FCurrentRoleIds[0] := FOptions.OrchestrationConfig.DefaultBassId;
+  FCurrentRoleIds[1] := FOptions.OrchestrationConfig.DefaultHarmId;
+  FCurrentRoleIds[2] := FOptions.OrchestrationConfig.DefaultLeadId;
+  if Length(APercussion) > 0 then FCurrentPercKit := APercussion[0].Settings.Character
+  else FCurrentPercKit := pcRichStudio;
+  FCurrentHatAuxSlot := 2;
   for LIndex := 0 to High(APercussion) do
   begin
     if (Trim(APercussion[LIndex].Origin) = '') or
@@ -1425,17 +1463,153 @@ end;
 
 destructor TInstrumentalMusicStream.Destroy;
 var
-  I: Integer;
+  I, J: Integer;
+  C: TPercussionCharacter;
 begin
   FMusic.Free;
   FVoices.Free;
   FForm.Free;
   for I := 0 to High(FDrums) do FDrums[I].Free;
+  for I := 0 to High(FDynamicRecipes) do FDynamicRecipes[I].Free;
+  for C := Low(TPercussionCharacter) to High(TPercussionCharacter) do
+    for J := 0 to 4 do
+      FDynamicKitDrums[C, J].Free;
   for I := 0 to High(FDensityProfiles) do FDensityProfiles[I].Free;
   FOwnedAnchor.Free;
   FOwnedHarmony.Free;
   FClock.Free;
   inherited Destroy;
+end;
+
+function TInstrumentalMusicStream.GetOrCreateDynamicRecipe(const AInstId: String;
+  out AIsClean: Boolean): TRecipeInstrument;
+var
+  I, LAt: Integer;
+  LCat: TInstrumentRecipes;
+  LRec: TInstrumentRecipe;
+begin
+  AIsClean := False;
+  for I := 0 to High(FDynamicRecipeIds) do
+    if FDynamicRecipeIds[I] = AInstId then
+    begin
+      AIsClean := FDynamicRecipeClean[I];
+      Exit(FDynamicRecipes[I]);
+    end;
+  LCat := BuiltInInstrumentRecipes;
+  LRec := FindInstrumentRecipe(LCat, AInstId);
+  AIsClean := LRec.MixClass in [imcAcousticNatural, imcElectricClean, imcAmbientPad];
+  Result := TRecipeInstrument.Create(LRec, FMusic.SampleRate);
+  LAt := Length(FDynamicRecipes);
+  SetLength(FDynamicRecipes, LAt + 1);
+  SetLength(FDynamicRecipeIds, LAt + 1);
+  SetLength(FDynamicRecipeClean, LAt + 1);
+  FDynamicRecipes[LAt] := Result;
+  FDynamicRecipeIds[LAt] := AInstId;
+  FDynamicRecipeClean[LAt] := AIsClean;
+end;
+
+function TInstrumentalMusicStream.GetOrCreateDynamicDrum(
+  const AKit: TPercussionCharacter; const ASlot: Integer): TPercussionInstrument;
+var
+  LKind: TPercussionKind;
+  LSet: TPercussionSettings;
+begin
+  if (ASlot < 0) or (ASlot > 4) then Exit(nil);
+  if FDynamicKitDrums[AKit, ASlot] <> nil then
+    Exit(FDynamicKitDrums[AKit, ASlot]);
+  case ASlot of
+    0: if Length(FDefinitions) > 0 then LKind := FDefinitions[0].Settings.Kind else LKind := pkKick;
+    1: if Length(FDefinitions) > 1 then LKind := FDefinitions[1].Settings.Kind else LKind := pkSnare;
+    2: if Length(FDefinitions) > 2 then LKind := FDefinitions[2].Settings.Kind else LKind := pkClosedHat;
+    3: LKind := pkCowbell;
+  else
+    LKind := pkRim;
+  end;
+  LSet := DefaultPercussionSettings(LKind, FMusic.SampleRate);
+  if (ASlot <= 2) and (ASlot <= High(FDefinitions)) then
+  begin
+    LSet.Gain := FDefinitions[ASlot].Settings.Gain;
+    LSet.Pan := FDefinitions[ASlot].Settings.Pan;
+  end;
+  LSet.Character := AKit;
+  FDynamicKitDrums[AKit, ASlot] := TPercussionInstrument.Create(FMusic.SampleRate, LSet);
+  Result := FDynamicKitDrums[AKit, ASlot];
+end;
+
+procedure TInstrumentalMusicStream.ApplyDynamicOrchestrationForStep(
+  const AGlobalBar: Int64; const ABarPlan: TProductionBarPlan;
+  const AStepInBar, ADrumBase: Integer; const AFrame: TChordFrame);
+var
+  LRole, LTargetBus, LDesiredHatSlot: Integer;
+  LWantId, LOrigDefId: String;
+  LIsClean: Boolean;
+  LDynRec: TRecipeInstrument;
+  LDynDrum: TPercussionInstrument;
+begin
+  if not FProductionPlan.OrchestrationEnabled then Exit;
+
+  if AGlobalBar <> FAppliedBarOrch then
+  begin
+    FAppliedBarOrch := AGlobalBar;
+    for LRole := 0 to Min(2, High(FRoleOrigInst)) do
+    begin
+      case LRole of
+        0: begin LWantId := ABarPlan.BassInstId; LOrigDefId := FOptions.OrchestrationConfig.DefaultBassId; end;
+        1: begin LWantId := ABarPlan.HarmInstId; LOrigDefId := FOptions.OrchestrationConfig.DefaultHarmId; end;
+      else
+        begin LWantId := ABarPlan.LeadInstId; LOrigDefId := FOptions.OrchestrationConfig.DefaultLeadId; end;
+      end;
+      if (LWantId <> '') and (LWantId <> FCurrentRoleIds[LRole]) then
+      begin
+        if (LWantId = LOrigDefId) and (FRoleOrigInst[LRole] <> nil) then
+          FMusic.SetBindingTarget(LRole, FRoleOrigInst[LRole], FRoleOrigBus[LRole])
+        else
+        begin
+          LDynRec := GetOrCreateDynamicRecipe(LWantId, LIsClean);
+          if LDynRec <> nil then
+          begin
+            LTargetBus := FRoleOrigBus[LRole];
+            if LIsClean and (FOptions.CleanBusOffset >= 0) then
+              LTargetBus := FOptions.CleanBusOffset + LRole;
+            FMusic.SetBindingTarget(LRole, LDynRec.Instrument, LTargetBus);
+          end;
+        end;
+        FCurrentRoleIds[LRole] := LWantId;
+      end;
+    end;
+
+    if (Length(FDrums) >= 3) and (ABarPlan.PercKit <> FCurrentPercKit) then
+    begin
+      for LRole := 0 to 2 do
+      begin
+        LDynDrum := GetOrCreateDynamicDrum(ABarPlan.PercKit, LRole);
+        if LDynDrum <> nil then
+          FMusic.SetBindingTarget(ADrumBase + LRole, LDynDrum.Instrument, FDefinitions[LRole].OutputBus);
+      end;
+      FCurrentPercKit := ABarPlan.PercKit;
+      FCurrentHatAuxSlot := 2;
+    end;
+  end;
+
+  { Per-step zero-click aux percussion routing on Hat/Aux voice (56=Cowbell/Bell, 37=Clave/Woodblock) }
+  if (Length(FDrums) >= 3) and (ADrumBase + 2 <= High(AFrame)) then
+  begin
+    LDesiredHatSlot := 2;
+    if (AFrame[ADrumBase + 2].Action = caAttack) and (Length(AFrame[ADrumBase + 2].Tones) > 0) then
+    begin
+      if AFrame[ADrumBase + 2].Tones[0].Pitch = PercussionKey(pkCowbell) then
+        LDesiredHatSlot := 3
+      else if AFrame[ADrumBase + 2].Tones[0].Pitch = PercussionKey(pkRim) then
+        LDesiredHatSlot := 4;
+    end;
+    if LDesiredHatSlot <> FCurrentHatAuxSlot then
+    begin
+      LDynDrum := GetOrCreateDynamicDrum(FCurrentPercKit, LDesiredHatSlot);
+      if LDynDrum <> nil then
+        FMusic.SetBindingTarget(ADrumBase + 2, LDynDrum.Instrument, FDefinitions[2].OutputBus);
+      FCurrentHatAuxSlot := LDesiredHatSlot;
+    end;
+  end;
 end;
 
 procedure TInstrumentalMusicStream.EnsureMacroGraphsForBar(const AGlobalBar: Int64);
@@ -1446,6 +1620,7 @@ var
   LPrevArc: TProductionArcKind;
   LSeamArcTok: String;
   LChapterPins: TProductionBarPins;
+  LChapterOrch: TProductionOrchestrationConfig;
   LPhrasePins: TPhrasePins;
   LPhraseOpts: TPhraseGraphOptions;
 begin
@@ -1495,9 +1670,24 @@ begin
       LChapterPins[LPinCount].BarIndex := Integer(FOptions.ProductionPins[I].BarIndex - LStartBar);
     end;
 
-  FProductionPlan := SolveWfcProductionPlan(
-    LChapterBars, FOptions.AcousticProfile, LChapterSeed, LChapterPins,
-    FOptions.LearnedProduction);
+  if FOptions.OrchestrationConfig.Enabled then
+  begin
+    LChapterOrch := CopyProductionOrchestrationConfig(FOptions.OrchestrationConfig);
+    if Length(FProductionPlan.Bars) > 0 then
+    begin
+      LChapterOrch.PrevChapterBassId := FProductionPlan.Bars[High(FProductionPlan.Bars)].BassInstId;
+      LChapterOrch.PrevChapterHarmId := FProductionPlan.Bars[High(FProductionPlan.Bars)].HarmInstId;
+      LChapterOrch.PrevChapterLeadId := FProductionPlan.Bars[High(FProductionPlan.Bars)].LeadInstId;
+      LChapterOrch.PrevChapterPercToken := FProductionPlan.Bars[High(FProductionPlan.Bars)].PercToken;
+    end;
+    FProductionPlan := SolveWfcProductionPlan(
+      LChapterBars, FOptions.AcousticProfile, LChapterSeed, LChapterPins,
+      FOptions.LearnedProduction, LChapterOrch);
+  end
+  else
+    FProductionPlan := SolveWfcProductionPlan(
+      LChapterBars, FOptions.AcousticProfile, LChapterSeed, LChapterPins,
+      FOptions.LearnedProduction);
   if FProductionPlan.Solved then
   begin
     LPhrasePins := nil;
@@ -3226,6 +3416,7 @@ begin
       LBarReq.GlobalBarIndex := FProdWindowStartBar + B;
       LBarReq.BarIndex := B;
       LBarReq.BarPlan := FProductionPlan.Bars[B];
+      LBarReq.AuxPerc := FProductionPlan.Bars[B].AuxPerc;
       LBarReq.PrevBarWasFillBig := (B > 0) and (FProductionPlan.Bars[B - 1].DrumPhrase = dprFillBig);
       LBarReq.SectionEntry := (B = 0) or
         (FProductionPlan.Bars[B].Arc <> FProductionPlan.Bars[B - 1].Arc) or
@@ -3269,6 +3460,7 @@ begin
   LEvoReq.AcousticProfile := FOptions.AcousticProfile;
   LEvoReq.LearnedProduction := FOptions.LearnedProduction;
   LEvoReq.LearnedMotifs := FOptions.LearnedMotifs;
+  LEvoReq.OrchestrationConfig := CopyProductionOrchestrationConfig(FOptions.OrchestrationConfig);
   LEvoReq.OperatorProductionPins := FOptions.ProductionPins;
   LEvoReq.OperatorPhrasePins := FOptions.PhrasePins;
   LEvoReq.RhythmTemplate := LTemplate;
@@ -3623,6 +3815,7 @@ begin
   LReq.GlobalBarIndex := AGlobalBar;
   LReq.BarIndex := ABarIdx;
   LReq.BarPlan := ABarPlan;
+  LReq.AuxPerc := ABarPlan.AuxPerc;
   LReq.Profile := FOptions.AcousticProfile;
   LReq.Learned := FOptions.LearnedProduction;
   LReq.HasLearnedGroove := AHasLearnedGroove;
@@ -3752,6 +3945,33 @@ begin
           FDrumBarStepVel[2, S] := ClampByteVel(Round(58.0 + 15.0 * LRelVel), 50, 75)
         else
           FDrumBarStepVel[2, S] := ClampByteVel(Round(42.0 + 13.0 * LRelVel), 38, 58);
+      end;
+      rhtAux:
+      begin
+        LRelVel := StepRelVel(2, S);
+        case ABarPlan.AuxPerc of
+          oakCowbell, oakHandBell:
+          begin
+            FDrumBarStepVel[2, S] := ClampByteVel(Round(96.0 + 14.0 * LRelVel), 88, 112);
+            FDrumBarStepPitch[2, S] := Byte(PercussionKey(pkCowbell));
+          end;
+          oakClave, oakWoodblock:
+          begin
+            FDrumBarStepVel[2, S] := ClampByteVel(Round(92.0 + 14.0 * LRelVel), 84, 110);
+            FDrumBarStepPitch[2, S] := Byte(PercussionKey(pkRim));
+          end;
+          oakTambourine:
+          begin
+            FDrumBarStepVel[2, S] := ClampByteVel(Round(94.0 + 12.0 * LRelVel), 86, 108);
+            FDrumBarStepPitch[2, S] := 0;
+          end;
+        else
+          begin
+            { oakShaker: crisp granular pulse }
+            FDrumBarStepVel[2, S] := ClampByteVel(Round(62.0 + 12.0 * LRelVel), 54, 76);
+            FDrumBarStepPitch[2, S] := 0;
+          end;
+        end;
       end;
     else ;
     end;
@@ -4130,6 +4350,12 @@ begin
   begin
     LSubFrame := CopyChordFrame(FPendingSubFrame);
     SanitizePerformedFrame(LSubFrame);
+    if FProductionPlan.OrchestrationEnabled and (FCurrentHatAuxSlot <> 2) and (Length(FDrums) >= 3) then
+    begin
+      FMusic.SetBindingTarget(Length(FRoleNames) + 2,
+        GetOrCreateDynamicDrum(FCurrentPercKit, 2).Instrument, FDefinitions[2].OutputBus);
+      FCurrentHatAuxSlot := 2;
+    end;
     FMusic.AdmitFrame(LSubFrame, FPendingSubFrames, AProgress, FPendingSubExpr, nil, FPendingSubMicro);
     FHasPendingSubStep := False;
     FPendingSubFrame := nil;
@@ -5522,6 +5748,7 @@ begin
     end;
 
     SanitizePerformedFrame(LFrame);
+    ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
     FMusic.AdmitFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
     FPendingSubFrame := LSubFrame;
     FPendingSubFrames := LHalf1;
@@ -5565,6 +5792,7 @@ begin
   end;
 
   SanitizePerformedFrame(LFrame);
+  ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
   FMusic.AdmitFrame(LFrame, LFrames, AProgress, LExpr, FDecisions.Cells[FCell].Gates, LMicro);
   Inc(FPercussionHits, LHits);
   Inc(FCell);

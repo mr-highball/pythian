@@ -134,6 +134,11 @@ type
       const AProgress: TWorkProgressCallback = nil): Boolean;
     { Non-mutating extent/bus preflight for adapters before musical admission. }
     procedure ValidatePull(const AMaximumFrames: Integer; const AOutputBuses: array of Integer);
+    { Zero-click dynamic instrument & bus handoff between admitted intervals.
+      Already-sounding voices finish decaying on their cloned oscillators/bus;
+      all subsequent attacks plan on AInstrument routed to ABus. }
+    procedure SetBindingTarget(const AVoiceIndex: Integer;
+      const AInstrument: TInstrument; const ABus: Integer);
     procedure Pause;
     procedure Resume;
     procedure Stop;
@@ -575,6 +580,19 @@ begin
   finally
     FBusy := False;
   end;
+end;
+
+procedure TInstrumentMusicStream.SetBindingTarget(const AVoiceIndex: Integer;
+  const AInstrument: TInstrument; const ABus: Integer);
+begin
+  RequireIdle;
+  RequireReady;
+  if (AVoiceIndex < 0) or (AVoiceIndex >= Length(FBindings)) then
+    raise EAudio.Create('Stream binding voice index out of range');
+  if (AInstrument = nil) or (ABus < 0) or (ABus >= FGraph.BusCount) then
+    raise EAudio.Create('Dynamic instrument stream binding target is invalid');
+  FBindings[AVoiceIndex].Instrument := AInstrument;
+  FBindings[AVoiceIndex].Bus := ABus;
 end;
 
 procedure TInstrumentMusicStream.Pause;

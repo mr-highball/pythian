@@ -141,6 +141,8 @@ type
     procedure UnlockLanSession(const AAccessKey: String); async;
     procedure RefreshNativeData; async;
     function CurrentRolePatch(const ARole: Integer): String;
+    procedure OpenCustomInstrumentPicker(const ATitle: String; const ADefaultRole: Integer;
+      const ACurrentId: String; const AOnPick: TLearnInstPicked);
 
     // Animation loop (Playhead + Live Oscilloscope)
     procedure StartAnimLoop;
@@ -184,6 +186,7 @@ begin
     pkTom: Result := 'Tom';
     pkRim: Result := 'Rimshot';
     pkRide: Result := 'Ride';
+    pkCowbell: Result := 'Cowbell';
   else
     Result := 'Drum';
   end;
@@ -216,6 +219,7 @@ begin
   FPlayer.OnEnded := @OnPlaybackEnded;
   FLearn := TStudioLearnWorkbench.Create(@CurrentRolePatch, @SwitchTab);
   FLearn.SetReconnectHandler(@RetryConnection);
+  FLearn.SetInstrumentPicker(@OpenCustomInstrumentPicker);
   FConfig := DefaultLatticeMusicConfig;
   FRecipes := BuiltInInstrumentRecipes;
   FPicker := TStudioInstrumentPicker.Create(FRecipes, FPlayer);
@@ -260,6 +264,19 @@ begin
   else
     Result := 'analog-bass';
   end;
+end;
+
+procedure TStudioApp.OpenCustomInstrumentPicker(const ATitle: String;
+  const ADefaultRole: Integer; const ACurrentId: String;
+  const AOnPick: TLearnInstPicked);
+begin
+  if FPicker = nil then Exit;
+  FPicker.OpenForCustomPick(ATitle, ADefaultRole, ACurrentId,
+    procedure(const AInstrumentId: String)
+    begin
+      if Assigned(AOnPick) then
+        AOnPick(AInstrumentId);
+    end);
 end;
 
 function TStudioApp.El(const AId: String): TJSElement;
@@ -372,8 +389,9 @@ begin
           4: begin LTitle := 'Handclap'; LSub := 'Organic Clap'; end;
           5: begin LTitle := 'Conga'; LSub := 'Hand Membrane'; end;
           6: begin LTitle := 'Wood Clave'; LSub := 'Hardwood Click'; end;
+          7: begin LTitle := 'Hand Bell'; LSub := 'Small Bronze Gong'; end;
         else
-          begin LTitle := 'Hand Bell'; LSub := 'Small Bronze Gong'; end;
+          begin LTitle := 'Agogô Bell'; LSub := 'Dual Bronze Bell'; end;
         end;
       pcOrchestral:
         case LIdx of
@@ -384,6 +402,7 @@ begin
           4: begin LTitle := 'Whip / Clap'; LSub := 'Sharp Crack'; end;
           5: begin LTitle := 'Tenor Drum'; LSub := 'Concert Tom'; end;
           6: begin LTitle := 'Rim Click'; LSub := 'Woody Rim'; end;
+          7: begin LTitle := 'Tam-Tam'; LSub := 'Orchestral Gong'; end;
         else
           begin LTitle := 'Triangle'; LSub := 'Concert Shimmer'; end;
         end;
@@ -396,8 +415,9 @@ begin
           4: begin LTitle := 'Snap / Clap'; LSub := 'Intimate Accent'; end;
           5: begin LTitle := 'Jazz Tom'; LSub := 'High Open Ring'; end;
           6: begin LTitle := 'Cross-Stick'; LSub := 'Dry Maple Rim'; end;
+          7: begin LTitle := 'Turkish Ride'; LSub := 'Dry Bronze Ping'; end;
         else
-          begin LTitle := 'Turkish Ride'; LSub := 'Dry Bronze Ping'; end;
+          begin LTitle := 'Ride Bell'; LSub := 'Dry Bronze Bell'; end;
         end;
       pcAnalog808:
         case LIdx of
@@ -408,8 +428,9 @@ begin
           4: begin LTitle := '808 Clap'; LSub := 'Multi-Burst'; end;
           5: begin LTitle := '808 Tom'; LSub := 'Sine Pitch Drop'; end;
           6: begin LTitle := '808 Rim'; LSub := 'Short Click'; end;
+          7: begin LTitle := '808 Cymbal'; LSub := 'Metallic Ring'; end;
         else
-          begin LTitle := '808 Cymbal'; LSub := 'Metallic Ring'; end;
+          begin LTitle := '808 Cowbell'; LSub := 'Dual Square Bell'; end;
         end;
     else
       case LIdx of
@@ -420,8 +441,9 @@ begin
         4: begin LTitle := 'Clap'; LSub := 'Multi-Burst'; end;
         5: begin LTitle := 'Tom'; LSub := 'Resonant Shell'; end;
         6: begin LTitle := 'Rimshot'; LSub := 'Woody Click'; end;
+        7: begin LTitle := 'Ride'; LSub := 'Shimmer Bell'; end;
       else
-        begin LTitle := 'Ride'; LSub := 'Shimmer Bell'; end;
+        begin LTitle := 'Cowbell'; LSub := 'Metallic Rock Bell'; end;
       end;
     end;
     LB.innerHTML := '<strong>' + LTitle + '</strong><span>' + LSub + '</span>';

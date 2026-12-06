@@ -42,6 +42,9 @@ type
   TLearnPatchProvider = function(const ARole: Integer): String of object;
   TLearnTabSwitcher = procedure(const ATab: String) of object;
   TLearnNotify = procedure of object;
+  TLearnInstPicked = reference to procedure(const AInstrumentId: String);
+  TLearnInstPicker = procedure(const ATitle: String; const ADefaultRole: Integer;
+    const ACurrentId: String; const AOnPick: TLearnInstPicked) of object;
 
   TQueueEntry = record
     Kind: String;          // 'library' or 'catalog'
@@ -66,6 +69,7 @@ type
     FPatchProvider: TLearnPatchProvider;
     FTabSwitcher: TLearnTabSwitcher;
     FOnReconnect: TLearnNotify;
+    FOnPickInstrument: TLearnInstPicker;
     FDiscoveryRev: Integer;
     FEntries: TJSArray;
     FSavedClips: TJSArray;
@@ -194,6 +198,10 @@ type
     FMgBarDrumPins: TJSObject;
     FMgBarGroovePins: TJSObject;
     FMgBarVoicPins: TJSObject;
+    FMgBarOrchBassPins: TJSObject;
+    FMgBarOrchHarmPins: TJSObject;
+    FMgBarOrchLeadPins: TJSObject;
+    FMgBarOrchPercPins: TJSObject;
     FMgPhrasePins: TJSObject;
     FMgBlendDonors: TJSArray;
     FMgAcDirty: Boolean;
@@ -395,6 +403,8 @@ type
     procedure CycleBarDrumPin(const ABarIdx: Integer);
     procedure CycleBarGroovePin(const ABarIdx: Integer);
     procedure CycleBarVoicPin(const ABarIdx: Integer);
+    procedure PinBarOrchInstrument(const ABarIdx, ARoleIdx: Integer; const ACurrentId: String);
+    procedure CycleBarOrchPercPin(const ABarIdx: Integer);
     procedure CyclePhraseRolePin(const APhraseIdx: Integer);
     procedure StartMultiGraphResolve; async;
     procedure CancelActiveJob; async;
@@ -410,6 +420,7 @@ type
       const ATabSwitcher: TLearnTabSwitcher = nil);
     procedure BindUI;
     procedure SetReconnectHandler(const AHandler: TLearnNotify);
+    procedure SetInstrumentPicker(const APicker: TLearnInstPicker);
     procedure ReportConnectionError(const AMessage: String);
     procedure SetConnection(const AOnline: Boolean; const AToken: String);
     procedure RefreshAll; async;
@@ -2342,6 +2353,11 @@ end;
 procedure TStudioLearnWorkbench.SetReconnectHandler(const AHandler: TLearnNotify);
 begin
   FOnReconnect := AHandler;
+end;
+
+procedure TStudioLearnWorkbench.SetInstrumentPicker(const APicker: TLearnInstPicker);
+begin
+  FOnPickInstrument := APicker;
 end;
 
 procedure TStudioLearnWorkbench.ReportConnectionError(const AMessage: String);
@@ -5182,7 +5198,7 @@ var
   LProjWrite, LSavedProj, LJobWrite, LInst, LRespObj, LEvoMg: TJSObject;
   LLevels: TJSArray;
   LResp: TJSResponse;
-  LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LPercKit: String;
+  LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LPercKit, LOrchMode, LAuxPerc: String;
   LDurSec, LSeed, LBaseWeight, LEvoSteps: Integer;
 begin
   if not FOnline then
@@ -5256,13 +5272,25 @@ begin
     LPercKit := 'auto';
     if SelectEl('learn-drum-kit') <> nil then
       LPercKit := LowerCase(Trim(SelectEl('learn-drum-kit').value));
-    if (LEvoSteps > 0) or ((LPercKit <> '') and (LPercKit <> 'auto')) then
+    LOrchMode := 'auto';
+    if SelectEl('learn-orch-mode') <> nil then
+      LOrchMode := LowerCase(Trim(SelectEl('learn-orch-mode').value));
+    LAuxPerc := 'auto';
+    if SelectEl('learn-aux-perc') <> nil then
+      LAuxPerc := LowerCase(Trim(SelectEl('learn-aux-perc').value));
+    if (LEvoSteps > 0) or ((LPercKit <> '') and (LPercKit <> 'auto')) or
+       ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
+       ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) then
     begin
       LEvoMg := TJSObject.new;
       if LEvoSteps > 0 then
         LEvoMg['evolution_steps'] := LEvoSteps;
       if (LPercKit <> '') and (LPercKit <> 'auto') then
         LEvoMg['percussion_kit'] := LPercKit;
+      if (LOrchMode <> '') and (LOrchMode <> 'auto') then
+        LEvoMg['orchestration_mode'] := LOrchMode;
+      if (LAuxPerc <> '') and (LAuxPerc <> 'auto') then
+        LEvoMg['aux_percussion'] := LAuxPerc;
       LInst['multi_graph'] := LEvoMg;
     end;
     LJobWrite['instrumental'] := LInst;
@@ -5710,7 +5738,7 @@ procedure TStudioLearnWorkbench.StartStyleGenerate(const AStyleId: String;
 var
   LProjWrite, LSavedProj, LJobWrite, LRespObj, LSt, LEvoMg: TJSObject;
   LResp: TJSResponse;
-  LProjId, LJobId: String;
+  LProjId, LJobId, LOrchMode, LAuxPerc: String;
   LDurMs, LSeed, I, LEvoSteps: Integer;
   LFormLocked: Boolean;
 begin
@@ -5783,10 +5811,22 @@ begin
     LEvoSteps := 0;
     if InputEl('style-gen-evolution') <> nil then
       LEvoSteps := Max(0, Min(10, StrToIntDef(InputEl('style-gen-evolution').value, 0)));
-    if LEvoSteps > 0 then
+    LOrchMode := 'auto';
+    if SelectEl('style-gen-orch-mode') <> nil then
+      LOrchMode := LowerCase(Trim(SelectEl('style-gen-orch-mode').value));
+    LAuxPerc := 'auto';
+    if SelectEl('style-gen-aux-perc') <> nil then
+      LAuxPerc := LowerCase(Trim(SelectEl('style-gen-aux-perc').value));
+    if (LEvoSteps > 0) or ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
+       ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) then
     begin
       LEvoMg := TJSObject.new;
-      LEvoMg['evolution_steps'] := LEvoSteps;
+      if LEvoSteps > 0 then
+        LEvoMg['evolution_steps'] := LEvoSteps;
+      if (LOrchMode <> '') and (LOrchMode <> 'auto') then
+        LEvoMg['orchestration_mode'] := LOrchMode;
+      if (LAuxPerc <> '') and (LAuxPerc <> 'auto') then
+        LEvoMg['aux_percussion'] := LAuxPerc;
       LJobWrite['multi_graph'] := LEvoMg;
     end;
 
@@ -5865,7 +5905,7 @@ end;
 
 procedure TStudioLearnWorkbench.StartReperform;
 var
-  LP0, LP1, LP2, LJobId, LPercKit: String;
+  LP0, LP1, LP2, LJobId, LPercKit, LOrchMode, LAuxPerc: String;
   LWrite, LRespObj: TJSObject;
   LResp: TJSResponse;
 begin
@@ -5880,6 +5920,12 @@ begin
   LPercKit := 'auto';
   if SelectEl('reperf-drum-kit') <> nil then
     LPercKit := LowerCase(Trim(SelectEl('reperf-drum-kit').value));
+  LOrchMode := 'auto';
+  if SelectEl('reperf-orch-mode') <> nil then
+    LOrchMode := LowerCase(Trim(SelectEl('reperf-orch-mode').value));
+  LAuxPerc := 'auto';
+  if SelectEl('reperf-aux-perc') <> nil then
+    LAuxPerc := LowerCase(Trim(SelectEl('reperf-aux-perc').value));
 
   ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
@@ -5898,6 +5944,10 @@ begin
   LWrite['instruments'] := TJSArray.new(LP0, LP1, LP2);
   if (LPercKit <> '') and (LPercKit <> 'auto') then
     LWrite['percussion_kit'] := LPercKit;
+  if (LOrchMode <> '') and (LOrchMode <> 'auto') then
+    LWrite['orchestration_mode'] := LOrchMode;
+  if (LAuxPerc <> '') and (LAuxPerc <> 'auto') then
+    LWrite['aux_percussion'] := LAuxPerc;
 
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LWrite)));
@@ -6032,6 +6082,10 @@ begin
   FMgBarDrumPins := TJSObject.new;
   FMgBarGroovePins := TJSObject.new;
   FMgBarVoicPins := TJSObject.new;
+  FMgBarOrchBassPins := TJSObject.new;
+  FMgBarOrchHarmPins := TJSObject.new;
+  FMgBarOrchLeadPins := TJSObject.new;
+  FMgBarOrchPercPins := TJSObject.new;
   FMgPhrasePins := TJSObject.new;
   FMgBlendDonors := TJSArray.new;
   if AResyncSliders then
@@ -6239,6 +6293,10 @@ begin
   if FMgBarDrumPins = nil then FMgBarDrumPins := TJSObject.new;
   if FMgBarGroovePins = nil then FMgBarGroovePins := TJSObject.new;
   if FMgBarVoicPins = nil then FMgBarVoicPins := TJSObject.new;
+  if FMgBarOrchBassPins = nil then FMgBarOrchBassPins := TJSObject.new;
+  if FMgBarOrchHarmPins = nil then FMgBarOrchHarmPins := TJSObject.new;
+  if FMgBarOrchLeadPins = nil then FMgBarOrchLeadPins := TJSObject.new;
+  if FMgBarOrchPercPins = nil then FMgBarOrchPercPins := TJSObject.new;
   if FMgPhrasePins = nil then FMgPhrasePins := TJSObject.new;
   if FMgBlendDonors = nil then FMgBlendDonors := TJSArray.new;
   LArcKeys := TJSObject.keys(FMgBarArcPins);
@@ -6250,7 +6308,11 @@ begin
   LVoicKeys := TJSObject.keys(FMgBarVoicPins);
   LPhrKeys := TJSObject.keys(FMgPhrasePins);
   LBarPins := Length(LArcKeys) + Length(LTexKeys) + Length(LFeelKeys) + Length(LFxKeys) +
-    Length(LDrumKeys) + Length(LGrooveKeys) + Length(LVoicKeys);
+    Length(LDrumKeys) + Length(LGrooveKeys) + Length(LVoicKeys) +
+    Length(TJSObject.keys(FMgBarOrchBassPins)) +
+    Length(TJSObject.keys(FMgBarOrchHarmPins)) +
+    Length(TJSObject.keys(FMgBarOrchLeadPins)) +
+    Length(TJSObject.keys(FMgBarOrchPercPins));
   LPhrPins := Length(LPhrKeys);
   LDonorCnt := FMgBlendDonors.length;
   LTxt := IntToStr(LBarPins + LPhrPins) + ' pin' + IfThen(LBarPins + LPhrPins = 1, '', 's');
@@ -6456,6 +6518,75 @@ begin
   DrawXRayViews;
 end;
 
+procedure TStudioLearnWorkbench.PinBarOrchInstrument(const ABarIdx, ARoleIdx: Integer;
+  const ACurrentId: String);
+var
+  LKey, LTitle, LExisting: String;
+  LTargetObj: TJSObject;
+begin
+  LKey := IntToStr(ABarIdx);
+  if FMgBarOrchBassPins = nil then FMgBarOrchBassPins := TJSObject.new;
+  if FMgBarOrchHarmPins = nil then FMgBarOrchHarmPins := TJSObject.new;
+  if FMgBarOrchLeadPins = nil then FMgBarOrchLeadPins := TJSObject.new;
+  case ARoleIdx of
+    0: begin LTargetObj := FMgBarOrchBassPins; LTitle := 'Pin Bar ' + IntToStr(ABarIdx + 1) + ' Bass Instrument'; end;
+    1: begin LTargetObj := FMgBarOrchHarmPins; LTitle := 'Pin Bar ' + IntToStr(ABarIdx + 1) + ' Harmony Instrument'; end;
+  else
+    begin LTargetObj := FMgBarOrchLeadPins; LTitle := 'Pin Bar ' + IntToStr(ABarIdx + 1) + ' Lead Instrument'; end;
+  end;
+  LExisting := JStr(LTargetObj, LKey, '');
+  if LExisting <> '' then
+  begin
+    jsDelete(LTargetObj, LKey);
+    ShowToast('Cleared bar ' + IntToStr(ABarIdx + 1) + ' instrument pin');
+    DrawXRayViews;
+    Exit;
+  end;
+  if Assigned(FOnPickInstrument) then
+    FOnPickInstrument(LTitle, ARoleIdx, ACurrentId,
+      procedure(const AInstrumentId: String)
+      begin
+        if AInstrumentId <> '' then
+        begin
+          LTargetObj[LKey] := AInstrumentId;
+          ShowToast('Pinned Bar ' + IntToStr(ABarIdx + 1) + ' -> ' + AInstrumentId);
+          DrawXRayViews;
+        end;
+      end);
+end;
+
+procedure TStudioLearnWorkbench.CycleBarOrchPercPin(const ABarIdx: Integer);
+const
+  CPercs: array[0..8] of String = ('',
+    'kit_live_rock+cowbell',
+    'kit_brushed_jazz+none',
+    'kit_world_hand+clave',
+    'kit_world_hand+shaker',
+    'kit_rich_studio+tambourine',
+    'kit_orchestral+hand_bell',
+    'kit_analog_808+cowbell',
+    'kit_standard+woodblock');
+var
+  LKey, LCur, LNext: String;
+  I: Integer;
+begin
+  if FMgBarOrchPercPins = nil then FMgBarOrchPercPins := TJSObject.new;
+  LKey := IntToStr(ABarIdx);
+  LCur := JStr(FMgBarOrchPercPins, LKey, '');
+  LNext := CPercs[1];
+  for I := 0 to High(CPercs) do
+    if CPercs[I] = LCur then
+    begin
+      LNext := CPercs[(I + 1) mod Length(CPercs)];
+      Break;
+    end;
+  if LNext = '' then
+    jsDelete(FMgBarOrchPercPins, LKey)
+  else
+    FMgBarOrchPercPins[LKey] := LNext;
+  DrawXRayViews;
+end;
+
 procedure TStudioLearnWorkbench.CyclePhraseRolePin(const APhraseIdx: Integer);
 const
   CRoles: array[0..12] of String = ('', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow',
@@ -6486,6 +6617,7 @@ end;
 procedure TStudioLearnWorkbench.StartMultiGraphResolve;
 var
   LProjId, LSnapHash, LJobId, LKey, LArc, LTex, LFeel, LFx, LDrum, LGroove, LVoic, LRole, LStyleId: String;
+  LOrchBass, LOrchHarm, LOrchLead, LOrchPerc, LOrchMode, LAuxPerc: String;
   LProjRev, LSeed, LTempo, I, LBarIdx, LPhrIdx: Integer;
   LDurMs: Double;
   LWrite, LInst, LMg, LAcOv, LPinRow, LBlendObj, LDonorItem: TJSObject;
@@ -6602,6 +6734,26 @@ begin
     LKeys := TJSObject.keys(FMgBarVoicPins);
     for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
   end;
+  if FMgBarOrchBassPins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarOrchBassPins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
+  if FMgBarOrchHarmPins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarOrchHarmPins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
+  if FMgBarOrchLeadPins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarOrchLeadPins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
+  if FMgBarOrchPercPins <> nil then
+  begin
+    LKeys := TJSObject.keys(FMgBarOrchPercPins);
+    for I := 0 to High(LKeys) do LSeenBars[LKeys[I]] := True;
+  end;
   LKeys := TJSObject.keys(LSeenBars);
   for I := 0 to High(LKeys) do
   begin
@@ -6615,8 +6767,13 @@ begin
     LDrum := JStr(FMgBarDrumPins, LKey, '');
     LGroove := JStr(FMgBarGroovePins, LKey, '');
     LVoic := JStr(FMgBarVoicPins, LKey, '');
+    LOrchBass := JStr(FMgBarOrchBassPins, LKey, '');
+    LOrchHarm := JStr(FMgBarOrchHarmPins, LKey, '');
+    LOrchLead := JStr(FMgBarOrchLeadPins, LKey, '');
+    LOrchPerc := JStr(FMgBarOrchPercPins, LKey, '');
     if (LArc = '') and (LTex = '') and (LFeel = '') and (LFx = '') and
-       (LDrum = '') and (LGroove = '') and (LVoic = '') then Continue;
+       (LDrum = '') and (LGroove = '') and (LVoic = '') and
+       (LOrchBass = '') and (LOrchHarm = '') and (LOrchLead = '') and (LOrchPerc = '') then Continue;
     LPinRow := TJSObject.new;
     LPinRow['bar'] := LBarIdx;
     if LArc <> '' then LPinRow['arc'] := LArc;
@@ -6626,6 +6783,10 @@ begin
     if LDrum <> '' then LPinRow['drum_phrase'] := LDrum;
     if LGroove <> '' then LPinRow['groove_pattern'] := LGroove;
     if LVoic <> '' then LPinRow['voicing_role'] := LVoic;
+    if LOrchBass <> '' then LPinRow['orch_bass'] := LOrchBass;
+    if LOrchHarm <> '' then LPinRow['orch_harmony'] := LOrchHarm;
+    if LOrchLead <> '' then LPinRow['orch_lead'] := LOrchLead;
+    if LOrchPerc <> '' then LPinRow['orch_perc'] := LOrchPerc;
     LProdArr.push(LPinRow);
   end;
   if LProdArr.length > 0 then LMg['production_pins'] := LProdArr;
@@ -6692,6 +6853,18 @@ begin
   if (InputEl('mg-evolution') <> nil) and
      (StrToIntDef(InputEl('mg-evolution').value, 0) > 0) then
     LMg['evolution_steps'] := Max(0, Min(10, StrToIntDef(InputEl('mg-evolution').value, 0)));
+  if SelectEl('mg-orch-mode') <> nil then
+  begin
+    LOrchMode := LowerCase(Trim(SelectEl('mg-orch-mode').value));
+    if (LOrchMode <> '') and (LOrchMode <> 'auto') then
+      LMg['orchestration_mode'] := LOrchMode;
+  end;
+  if SelectEl('mg-aux-perc') <> nil then
+  begin
+    LAuxPerc := LowerCase(Trim(SelectEl('mg-aux-perc').value));
+    if (LAuxPerc <> '') and (LAuxPerc <> 'auto') then
+      LMg['aux_percussion'] := LAuxPerc;
+  end;
 
   LSeeds := TJSArray.new;
   LSeeds.push(LSeed);
@@ -7067,12 +7240,15 @@ end;
 
 procedure TStudioLearnWorkbench.DrawXRayViews;
 var
-  LExt, LGraph, LProv, LAcProf, LProd, LBarObj, LPhrase, LPhrObj, LRhythmObj: TJSObject;
-  LProvs, LInsts, LSamps, LBars, LPhrases, LPasses: TJSArray;
-  LHost, LCard, LAcCard, LProdCard, LPhraseCard, LMgCard, LBarEl, LChipRow, LTexBtn, LFeelBtn, LFxBtn, LDrumBtn, LGrooveBtn, LVoicBtn: TJSElement;
+  LExt, LGraph, LProv, LAcProf, LProd, LBarObj, LPhrase, LPhrObj, LRhythmObj, LOrchObj, LOrchRow: TJSObject;
+  LProvs, LInsts, LSamps, LBars, LPhrases, LPasses, LOrchArr: TJSArray;
+  LHost, LCard, LAcCard, LProdCard, LOrchCard, LPhraseCard, LMgCard, LBarEl, LChipRow, LOrchRowEl: TJSElement;
+  LTexBtn, LFeelBtn, LFxBtn, LDrumBtn, LGrooveBtn, LVoicBtn, LOrchBtn: TJSElement;
   I, J, LPct, LSubdiv, LBarIdxCap, LPhrIdxCap, LBarBpm, LMinBpm, LMaxBpm, LBaseBpm: Integer;
   LH, LChips, LPerfTxt, LArcName, LTexName, LFeelName, LFeelShort, LFxName, LFxShort, LBarFx: String;
   LPinArc, LPinTex, LPinFeel, LPinFx, LPinDrum, LPinGroove, LPinVoic, LTotMeta, LFxClass, LFxTelHtml, LEffTxt: String;
+  LPinOrchBass, LPinOrchHarm, LPinOrchLead, LPinOrchPerc: String;
+  LOrchBassName, LOrchHarmName, LOrchLeadName, LOrchPercName, LOrchHtml: String;
   LDrumName, LGrooveName, LVoicName, LRhythmFlow: String;
   LRoleName, LPinRole, LDensName, LTrackKey, LFeelFlow, LFxFlow, LBpmRangeTxt: String;
   LHasOrig, LHasAnyMg, LHasTempoVar, LHasFxPass, LHasUserPin: Boolean;
@@ -7128,6 +7304,23 @@ var
     begin
       AE.stopPropagation;
       CycleBarVoicPin(AIdx);
+    end);
+  end;
+  procedure BindOrchInstClick(const AEl: TJSElement; const ABarIdx, ARoleIdx: Integer;
+    const ACurrId: String);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      PinBarOrchInstrument(ABarIdx, ARoleIdx, ACurrId);
+    end);
+  end;
+  procedure BindOrchPercClick(const AEl: TJSElement; const ABarIdx: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      CycleBarOrchPercPin(ABarIdx);
     end);
   end;
   procedure BindPhraseClick(const AEl: TJSElement; const AIdx: Integer);
@@ -7524,6 +7717,10 @@ begin
           LPinDrum := JStr(FMgBarDrumPins, IntToStr(I), '');
           LPinGroove := JStr(FMgBarGroovePins, IntToStr(I), '');
           LPinVoic := JStr(FMgBarVoicPins, IntToStr(I), '');
+          LPinOrchBass := JStr(FMgBarOrchBassPins, IntToStr(I), '');
+          LPinOrchHarm := JStr(FMgBarOrchHarmPins, IntToStr(I), '');
+          LPinOrchLead := JStr(FMgBarOrchLeadPins, IntToStr(I), '');
+          LPinOrchPerc := JStr(FMgBarOrchPercPins, IntToStr(I), '');
           LArcName := IfThen(LPinArc <> '', LPinArc, JStr(LBarObj, 'arc', 'arc_pulse'));
           LTexName := IfThen(LPinTex <> '', LPinTex, JStr(LBarObj, 'texture', 'tex_warm_pocket'));
           LFeelName := IfThen(LPinFeel <> '', LPinFeel, JStr(LBarObj, 'feel', 'feel_steady'));
@@ -7534,8 +7731,13 @@ begin
           LDrumName := IfThen(LPinDrum <> '', LPinDrum, Trim(JStr(LBarObj, 'drum_phrase', '')));
           LGrooveName := IfThen(LPinGroove <> '', LPinGroove, Trim(JStr(LBarObj, 'groove_pattern', '')));
           LVoicName := IfThen(LPinVoic <> '', LPinVoic, Trim(JStr(LBarObj, 'voicing_role', '')));
+          LOrchBassName := IfThen(LPinOrchBass <> '', LPinOrchBass, Trim(JStr(LBarObj, 'orch_bass', '')));
+          LOrchHarmName := IfThen(LPinOrchHarm <> '', LPinOrchHarm, Trim(JStr(LBarObj, 'orch_harmony', '')));
+          LOrchLeadName := IfThen(LPinOrchLead <> '', LPinOrchLead, Trim(JStr(LBarObj, 'orch_lead', '')));
+          LOrchPercName := IfThen(LPinOrchPerc <> '', LPinOrchPerc, Trim(JStr(LBarObj, 'orch_perc', '')));
           LHasUserPin := (LPinArc <> '') or (LPinTex <> '') or (LPinFeel <> '') or (LPinFx <> '') or
-            (LPinDrum <> '') or (LPinGroove <> '') or (LPinVoic <> '');
+            (LPinDrum <> '') or (LPinGroove <> '') or (LPinVoic <> '') or
+            (LPinOrchBass <> '') or (LPinOrchHarm <> '') or (LPinOrchLead <> '') or (LPinOrchPerc <> '');
           LPct := Trunc(JNum(LBarObj, 'dyn_pct', 100));
           LBarBpm := Trunc(JNum(LBarObj, 'bar_bpm', LBaseBpm));
           LTotMeta := 'bass:' + JStr(LBarObj, 'bass', 'sustain');
@@ -7619,6 +7821,54 @@ begin
             LChipRow.appendChild(LVoicBtn);
           end;
           LBarEl.appendChild(LChipRow);
+          if (LOrchBassName <> '') or (LOrchHarmName <> '') or
+             (LOrchLeadName <> '') or (LOrchPercName <> '') then
+          begin
+            LOrchRowEl := document.createElement('div');
+            LOrchRowEl.className := 'xray-orch-row';
+            if LOrchBassName <> '' then
+            begin
+              LOrchBtn := document.createElement('button');
+              LOrchBtn.setAttribute('type', 'button');
+              LOrchBtn.className := 'xray-orch-chip orch-role-bass' + IfThen(LPinOrchBass <> '', ' is-pinned', '');
+              LOrchBtn.textContent := IfThen(LPinOrchBass <> '', 'pin:', 'B:') + LOrchBassName;
+              LOrchBtn.setAttribute('title', 'Pass 7 (orch_bass) · Tap to pick/clear bar Bass instrument from 104 catalog');
+              BindOrchInstClick(LOrchBtn, LBarIdxCap, 0, LOrchBassName);
+              LOrchRowEl.appendChild(LOrchBtn);
+            end;
+            if LOrchHarmName <> '' then
+            begin
+              LOrchBtn := document.createElement('button');
+              LOrchBtn.setAttribute('type', 'button');
+              LOrchBtn.className := 'xray-orch-chip orch-role-harm' + IfThen(LPinOrchHarm <> '', ' is-pinned', '');
+              LOrchBtn.textContent := IfThen(LPinOrchHarm <> '', 'pin:', 'H:') + LOrchHarmName;
+              LOrchBtn.setAttribute('title', 'Pass 8 (orch_harmony) · Tap to pick/clear bar Harmony instrument from 104 catalog');
+              BindOrchInstClick(LOrchBtn, LBarIdxCap, 1, LOrchHarmName);
+              LOrchRowEl.appendChild(LOrchBtn);
+            end;
+            if LOrchLeadName <> '' then
+            begin
+              LOrchBtn := document.createElement('button');
+              LOrchBtn.setAttribute('type', 'button');
+              LOrchBtn.className := 'xray-orch-chip orch-role-lead' + IfThen(LPinOrchLead <> '', ' is-pinned', '');
+              LOrchBtn.textContent := IfThen(LPinOrchLead <> '', 'pin:', 'L:') + LOrchLeadName;
+              LOrchBtn.setAttribute('title', 'Pass 9 (orch_lead) · Tap to pick/clear bar Lead instrument from 104 catalog');
+              BindOrchInstClick(LOrchBtn, LBarIdxCap, 2, LOrchLeadName);
+              LOrchRowEl.appendChild(LOrchBtn);
+            end;
+            if LOrchPercName <> '' then
+            begin
+              LOrchBtn := document.createElement('button');
+              LOrchBtn.setAttribute('type', 'button');
+              LOrchBtn.className := 'xray-orch-chip orch-role-perc' + IfThen(LPinOrchPerc <> '', ' is-pinned', '');
+              LOrchBtn.textContent := IfThen(LPinOrchPerc <> '', 'pin:', 'P:') +
+                StringReplace(StringReplace(LOrchPercName, 'kit_', '', []), '+none', '', []);
+              LOrchBtn.setAttribute('title', 'Pass 10 (orch_perc) · Tap to cycle percussion kit + aux percussion pin');
+              BindOrchPercClick(LOrchBtn, LBarIdxCap);
+              LOrchRowEl.appendChild(LOrchBtn);
+            end;
+            LBarEl.appendChild(LOrchRowEl);
+          end;
           BindBarClick(LBarEl, LBarIdxCap);
           LHost.appendChild(LBarEl);
         end;
@@ -7626,6 +7876,123 @@ begin
     end
     else
       LProdCard.setAttribute('hidden', 'hidden');
+  end;
+
+  // 4c-ii. WFC Orchestration Neighbor Graph & Multi-Percussion Panel (Passes 7-10)
+  LOrchCard := El('xray-orch-panel');
+  if LOrchCard <> nil then
+  begin
+    if isObject(FActiveXRay['orchestration_summary']) and
+       JBool(TJSObject(FActiveXRay['orchestration_summary']), 'enabled', False) then
+    begin
+      LOrchObj := TJSObject(FActiveXRay['orchestration_summary']);
+      LOrchCard.removeAttribute('hidden');
+      if El('xray-orch-badge') <> nil then
+      begin
+        if JBool(LOrchObj, 'dynamic_mode', False) then
+          El('xray-orch-badge').textContent := 'Dynamic 11-Pass WFC'
+        else
+          El('xray-orch-badge').textContent := 'Locked Trio';
+      end;
+      if El('xray-orch-summary') <> nil then
+        El('xray-orch-summary').textContent :=
+          IfThen(Trim(JStr(LOrchObj, 'voices_summary', '')) <> '',
+            'Active voices: ' + JStr(LOrchObj, 'voices_summary', '') + ' · ', '') +
+          IfThen(Trunc(JNum(LOrchObj, 'source_windows', 0)) > 0,
+            IntToStr(Trunc(JNum(LOrchObj, 'source_windows', 0))) + ' learned windows · ', '') +
+          'Default kit: ' + JStr(LOrchObj, 'default_kit', 'standard') +
+          IfThen((JStr(LOrchObj, 'default_aux', 'none') <> '') and (JStr(LOrchObj, 'default_aux', 'none') <> 'none'),
+            ' + ' + JStr(LOrchObj, 'default_aux', ''), '');
+
+      if El('xray-orch-voices') <> nil then
+      begin
+        LOrchHtml := '';
+        if isArray(LOrchObj['voices']) and (TJSArray(LOrchObj['voices']).length > 0) then
+        begin
+          LOrchArr := TJSArray(LOrchObj['voices']);
+          LOrchHtml := '<div class="xray-orch-label">Learned / Blended Instrument Pool (' +
+            IntToStr(LOrchArr.length) + ' voices)</div><div class="xray-orch-pills">';
+          for I := 0 to Min(15, LOrchArr.length - 1) do
+          begin
+            LOrchRow := TJSObject(LOrchArr[I]);
+            LOrchHtml := LOrchHtml + '<span class="xray-orch-pill">' +
+              EscapeHtml(JStr(LOrchRow, 'id', '')) +
+              '<span class="orch-wt">' + IntToStr(Round(JNum(LOrchRow, 'weight', 0) * 100)) + '%</span></span>';
+          end;
+          LOrchHtml := LOrchHtml + '</div>';
+        end;
+        El('xray-orch-voices').innerHTML := LOrchHtml;
+      end;
+
+      if El('xray-orch-pairs') <> nil then
+      begin
+        LOrchHtml := '';
+        if isArray(LOrchObj['top_harm_lead_pairs']) and (TJSArray(LOrchObj['top_harm_lead_pairs']).length > 0) then
+        begin
+          LOrchArr := TJSArray(LOrchObj['top_harm_lead_pairs']);
+          LOrchHtml := LOrchHtml + '<div class="xray-orch-pair-card"><div class="xray-orch-label">Top Harmony ↔ Lead Neighbor Pairs</div>';
+          for I := 0 to Min(5, LOrchArr.length - 1) do
+          begin
+            LOrchRow := TJSObject(LOrchArr[I]);
+            LOrchHtml := LOrchHtml + '<div class="xray-orch-pair-row"><span class="xray-orch-pair-names">' +
+              EscapeHtml(JStr(LOrchRow, 'harmony', '')) +
+              '<span class="xray-orch-pair-arrow">↔</span>' +
+              EscapeHtml(JStr(LOrchRow, 'lead', '')) + '</span><span class="xray-orch-pair-pct">' +
+              IntToStr(Round(JNum(LOrchRow, 'weight', 0) * 100)) + '%</span></div>';
+          end;
+          LOrchHtml := LOrchHtml + '</div>';
+        end;
+        if isArray(LOrchObj['top_harm_kit_pairs']) and (TJSArray(LOrchObj['top_harm_kit_pairs']).length > 0) then
+        begin
+          LOrchArr := TJSArray(LOrchObj['top_harm_kit_pairs']);
+          LOrchHtml := LOrchHtml + '<div class="xray-orch-pair-card"><div class="xray-orch-label">Top Harmony ↔ Percussion Kit Pairs</div>';
+          for I := 0 to Min(5, LOrchArr.length - 1) do
+          begin
+            LOrchRow := TJSObject(LOrchArr[I]);
+            LOrchHtml := LOrchHtml + '<div class="xray-orch-pair-row"><span class="xray-orch-pair-names">' +
+              EscapeHtml(JStr(LOrchRow, 'harmony', '')) +
+              '<span class="xray-orch-pair-arrow">↔</span>' +
+              EscapeHtml(JStr(LOrchRow, 'kit', '')) + '</span><span class="xray-orch-pair-pct">' +
+              IntToStr(Round(JNum(LOrchRow, 'weight', 0) * 100)) + '%</span></div>';
+          end;
+          LOrchHtml := LOrchHtml + '</div>';
+        end;
+        El('xray-orch-pairs').innerHTML := LOrchHtml;
+      end;
+
+      if El('xray-orch-perc') <> nil then
+      begin
+        LOrchHtml := '';
+        if isArray(LOrchObj['kit_weights']) and (TJSArray(LOrchObj['kit_weights']).length > 0) then
+        begin
+          LOrchArr := TJSArray(LOrchObj['kit_weights']);
+          LOrchHtml := LOrchHtml + '<div class="xray-orch-label">Learned Percussion Kits &amp; Aux Percussion</div><div class="xray-orch-pills">';
+          for I := 0 to LOrchArr.length - 1 do
+          begin
+            LOrchRow := TJSObject(LOrchArr[I]);
+            LOrchHtml := LOrchHtml + '<span class="xray-orch-pill">' +
+              EscapeHtml(JStr(LOrchRow, 'label', JStr(LOrchRow, 'key', ''))) +
+              '<span class="orch-wt">' + IntToStr(Round(JNum(LOrchRow, 'weight', 0) * 100)) + '%</span></span>';
+          end;
+          if isArray(LOrchObj['aux_weights']) then
+          begin
+            LOrchArr := TJSArray(LOrchObj['aux_weights']);
+            for I := 0 to LOrchArr.length - 1 do
+            begin
+              LOrchRow := TJSObject(LOrchArr[I]);
+              if JStr(LOrchRow, 'key', '') = 'none' then Continue;
+              LOrchHtml := LOrchHtml + '<span class="xray-orch-pill">Aux: ' +
+                EscapeHtml(JStr(LOrchRow, 'label', JStr(LOrchRow, 'key', ''))) +
+                '<span class="orch-wt">' + IntToStr(Round(JNum(LOrchRow, 'weight', 0) * 100)) + '%</span></span>';
+            end;
+          end;
+          LOrchHtml := LOrchHtml + '</div>';
+        end;
+        El('xray-orch-perc').innerHTML := LOrchHtml;
+      end;
+    end
+    else
+      LOrchCard.setAttribute('hidden', 'hidden');
   end;
 
   // 4d. Linked Melodic Motif & Phrase Graph (Graph 3 — Interactive Pins!)
