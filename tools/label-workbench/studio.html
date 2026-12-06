@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=30">
+  <link rel="stylesheet" href="studio.css?v=31">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -1273,12 +1273,15 @@ SOFTWARE.
                     <option value="1800">30 min (Streaming)</option>
                     <option value="3600">1 hour (Streaming)</option>
                     <option value="7200">2 hours (Streaming)</option>
+                    <option value="14400">4 hours (Streaming)</option>
+                    <option value="36000">10 hours (Streaming)</option>
+                    <option value="86400">24 hours (Streaming)</option>
                     <option value="custom">Custom (MM:SS or HH:MM:SS)…</option>
                   </select>
                 </label>
                 <label id="learn-duration-custom-wrap" class="field" hidden>
                   <span>Custom Duration</span>
-                  <input id="learn-duration-custom" type="text" maxlength="16" placeholder="e.g. 5:00 or 2:00:00" value="5:00">
+                  <input id="learn-duration-custom" type="text" maxlength="16" placeholder="e.g. 10:00, 10h, or 10:00:00" value="10:00">
                 </label>
                 <label class="field">
                   <span>WFC Seed</span>
@@ -1368,12 +1371,15 @@ SOFTWARE.
                   <option value="1800">30 min (Streaming)</option>
                   <option value="3600">1 hour (Streaming)</option>
                   <option value="7200">2 hours (Streaming)</option>
+                  <option value="14400">4 hours (Streaming)</option>
+                  <option value="36000">10 hours (Streaming)</option>
+                  <option value="86400">24 hours (Streaming)</option>
                   <option value="custom">Custom (MM:SS or HH:MM:SS)…</option>
                 </select>
               </label>
               <label id="style-gen-duration-custom-wrap" class="field" hidden>
                 <span>Custom Length</span>
-                <input id="style-gen-duration-custom" type="text" maxlength="16" placeholder="e.g. 15:00 or 2:00:00" value="10:00">
+                <input id="style-gen-duration-custom" type="text" maxlength="16" placeholder="e.g. 15:00, 10h, or 10:00:00" value="10:00">
               </label>
               <label class="field evo-slider-field">
                 <span class="evo-slider-head"><span>WFC Evolution</span><strong id="style-gen-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong></span>
@@ -2095,6 +2101,30 @@ SOFTWARE.
     </div>
 
     <div class="learn-pop-body">
+      <div class="learn-pop-dur-box">
+        <div class="learn-pop-weight-head">
+          <span>Output Length (up to 24h)</span>
+          <strong id="learn-pop-duration-badge" class="evo-slider-badge">00:32 · Preview</strong>
+        </div>
+        <select id="learn-pop-duration" class="learn-pop-select" aria-label="Generation output length">
+          <option value="32" selected>32s (Quick preview)</option>
+          <option value="60">1 min</option>
+          <option value="180">3 min</option>
+          <option value="600">10 min</option>
+          <option value="1800">30 min (Streaming)</option>
+          <option value="3600">1 hour (Streaming)</option>
+          <option value="7200">2 hours (Streaming)</option>
+          <option value="14400">4 hours (Streaming)</option>
+          <option value="36000">10 hours (Streaming)</option>
+          <option value="86400">24 hours (Streaming)</option>
+          <option value="custom">Custom (MM:SS, HH:MM:SS, 10m, 10h)…</option>
+        </select>
+        <div id="learn-pop-duration-custom-wrap" class="learn-pop-custom-dur" hidden>
+          <input id="learn-pop-duration-custom" type="text" class="learn-pop-save-input" maxlength="16"
+            placeholder="e.g. 10:00, 10m, 10h, or 10:00:00" value="10:00" aria-label="Custom generation duration">
+        </div>
+      </div>
+
       <div class="learn-pop-evo-box">
         <div class="learn-pop-weight-head">
           <span>WFC Evolution (Multi-Scale Inpainting)</span>
@@ -2278,7 +2308,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=30"></script>
+  <script src="studio.js?v=31"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

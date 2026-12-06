@@ -291,6 +291,7 @@ type
     procedure ResetNowPlayingClock;
     procedure SyncToolsHealthDot;
     procedure SyncQuickLearnChip;
+    procedure SyncLearnPopDurationUI;
     procedure PauseStagePlaybackIfPlaying;
     procedure PauseSlicerAuditionIfPlaying;
     procedure SyncSlicerAuditionUI;
@@ -5516,6 +5517,11 @@ begin
 
   if El('learn-pop-target') <> nil then
     El('learn-pop-target').textContent := IfThen(Trim(ATargetLabel) <> '', Trim(ATargetLabel), AItems[0].Title);
+  if (SelectEl('learn-pop-duration') <> nil) and (SelectEl('learn-duration') <> nil) then
+    SelectEl('learn-pop-duration').value := SelectEl('learn-duration').value;
+  if (InputEl('learn-pop-duration-custom') <> nil) and (InputEl('learn-duration-custom') <> nil) then
+    InputEl('learn-pop-duration-custom').value := InputEl('learn-duration-custom').value;
+  SyncLearnPopDurationUI;
   if (InputEl('learn-pop-evolution') <> nil) and (InputEl('bulk-evolution') <> nil) then
   begin
     InputEl('learn-pop-evolution').value := InputEl('bulk-evolution').value;
@@ -5689,6 +5695,33 @@ begin
     end;
   end;
   LRibbons.innerHTML := LH;
+end;
+
+procedure TStudioLearnWorkbench.SyncLearnPopDurationUI;
+var
+  LPopSel: TJSHTMLSelectElement;
+  LDurSec: Integer;
+  LTag: String;
+begin
+  LPopSel := SelectEl('learn-pop-duration');
+  if (LPopSel <> nil) and (El('learn-pop-duration-custom-wrap') <> nil) then
+  begin
+    if LPopSel.value = 'custom' then
+      El('learn-pop-duration-custom-wrap').removeAttribute('hidden')
+    else
+      El('learn-pop-duration-custom-wrap').setAttribute('hidden', 'hidden');
+  end;
+  if El('learn-pop-duration-badge') <> nil then
+  begin
+    LDurSec := ReadDurationSeconds('learn-pop-duration', 'learn-pop-duration-custom', 32);
+    if LDurSec > 600 then
+      LTag := 'Stream Master'
+    else if LDurSec <= 60 then
+      LTag := 'Preview'
+    else
+      LTag := 'Mix + Stems';
+    El('learn-pop-duration-badge').textContent := FormatClock(LDurSec) + ' · ' + LTag;
+  end;
 end;
 
 procedure TStudioLearnWorkbench.SyncQuickLearnChip;
@@ -12199,8 +12232,48 @@ begin
     SwitchSynthSub('bulk');
     if El('learn-duration') <> nil then TJSHTMLElement(El('learn-duration')).focus;
   end);
-  Listen(El('learn-duration'), 'change', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
-  Listen(El('learn-duration-custom'), 'input', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
+  Listen(El('learn-duration'), 'change', procedure(AE: TJSEvent)
+  begin
+    if (SelectEl('learn-pop-duration') <> nil) and (SelectEl('learn-duration') <> nil) then
+      SelectEl('learn-pop-duration').value := SelectEl('learn-duration').value;
+    SyncLearnPopDurationUI;
+    SyncQuickLearnChip;
+  end);
+  Listen(El('learn-duration-custom'), 'input', procedure(AE: TJSEvent)
+  begin
+    if (InputEl('learn-pop-duration-custom') <> nil) and (InputEl('learn-duration-custom') <> nil) then
+      InputEl('learn-pop-duration-custom').value := InputEl('learn-duration-custom').value;
+    SyncLearnPopDurationUI;
+    SyncQuickLearnChip;
+  end);
+  Listen(El('learn-pop-duration'), 'change', procedure(AE: TJSEvent)
+  begin
+    if (SelectEl('learn-duration') <> nil) and (SelectEl('learn-pop-duration') <> nil) then
+      SelectEl('learn-duration').value := SelectEl('learn-pop-duration').value;
+    if El('learn-duration-custom-wrap') <> nil then
+    begin
+      if (SelectEl('learn-pop-duration') <> nil) and (SelectEl('learn-pop-duration').value = 'custom') then
+        El('learn-duration-custom-wrap').removeAttribute('hidden')
+      else
+        El('learn-duration-custom-wrap').setAttribute('hidden', 'hidden');
+    end;
+    SyncLearnPopDurationUI;
+    SyncQuickLearnChip;
+    if (SelectEl('learn-pop-duration') <> nil) and (SelectEl('learn-pop-duration').value = 'custom') and
+       (InputEl('learn-pop-duration-custom') <> nil) then
+    begin
+      InputEl('learn-pop-duration-custom').focus;
+      InputEl('learn-pop-duration-custom').select;
+    end;
+  end);
+  Listen(El('learn-pop-duration-custom'), 'input', procedure(AE: TJSEvent)
+  begin
+    if (InputEl('learn-duration-custom') <> nil) and (InputEl('learn-pop-duration-custom') <> nil) then
+      InputEl('learn-duration-custom').value := InputEl('learn-pop-duration-custom').value;
+    SyncLearnPopDurationUI;
+    SyncQuickLearnChip;
+  end);
+  SyncLearnPopDurationUI;
   Listen(El('bulk-seed'), 'input', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
   Listen(El('bulk-evolution'), 'input', procedure(AE: TJSEvent)
   begin
