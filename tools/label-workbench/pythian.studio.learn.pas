@@ -135,8 +135,13 @@ type
     FSlicerAuditionSelKey: String;   // Slicer selection key captured when the audition started
     FSlicerAuditionSec: Double;      // Expected audition length (seconds) before metadata arrives
     FActiveXRayJobId: String;        // Job id FActiveXRay was loaded for
+    FXRayJobId: String;              // Currently inspected Song X-Ray track (decoupled from Now Playing)
     FXRayPendingId: String;          // Latest requested X-Ray job id (drops stale responses)
+    FResultAudioJobId: String;       // Job id currently loaded into #learn-result-audio
+    FResultAudioSlot: String;        // 'after' | 'before' | 'orig' currently loaded into #learn-result-audio
     FPendingSeekFrac: Double;        // Now Playing seek requested before audio metadata (-1 = none)
+    FPendingSeekSec: Double;         // Exact-second seek preserved across stem switches (-1 = none)
+    FModalReturnFocus: TJSElement;   // Element focused before opening a modal dialog
 
     // Samples parent->child collapsible tree, cleanup & device uploader
     FSamplesSearch: String;
@@ -190,6 +195,7 @@ type
     FActiveScore: TJSObject;
     FFitRating: String;     // 'unreviewed' | 'fits' | 'close' | 'miss'
     FJobsStyleFilter: String;
+    FJobsStatusFilter: String;
     FJobsFitFilter: String;
     FJobsSearchFilter: String;
     FMgTrackId: String;
@@ -214,15 +220,20 @@ type
     function AudioEl(const AId: String): TJSHTMLAudioElement;
     function CanvasEl(const AId: String): TJSHTMLCanvasElement;
     procedure Listen(const ATarget: TJSEventTarget; const AEvent: String; const AFn: TLearnEventProc);
-    procedure ShowToast(const AText: String; const AIsError: Boolean = False);
     procedure ShowErrorBanner(const AHeading, AText: String);
     procedure ClearErrorBanner;
     procedure SetLearnStatus(const AText: String; const AIsError: Boolean = False;
       const AToast: Boolean = False);
     procedure SetSlicerNotice(const AText: String; const AShowRediscover: Boolean = False);
-    procedure SwitchStageMode(const AMode: String);
+    function ActiveXRayTargetId: String;
+    procedure ResetXRayLoadingState(const AJobId: String);
     procedure OpenSongXRay(const AJobId: String);
     procedure SyncXRaySongHeader;
+    procedure ActivateModalFocus(const AModal, AFirstFocus: TJSElement);
+    procedure RestoreModalFocus;
+    procedure HandleSlicerHandleKey(const AWhich: String; const AE: TJSEvent);
+    procedure SeekAudioToBar(const ABarIdx, ATotalBars: Integer);
+    procedure RetryFailedJobApi(const AJobId: String); async;
     procedure SwitchGraphMode(const AMode: String);
     procedure EnsureVoxelStage;
     procedure SyncVoxelStratumPills;
@@ -431,6 +442,8 @@ type
     procedure SetConnection(const AOnline: Boolean; const AToken: String);
     procedure RefreshAll; async;
     procedure TickPlayhead;
+    procedure ShowToast(const AText: String; const AIsError: Boolean = False);
+    procedure SwitchStageMode(const AMode: String);
   end;
 
 implementation
@@ -441,7 +454,8 @@ uses
   pythian.effects.catalog,
   pythian.wfc.album.art,
   pythian.studio.canvas,
-  pythian.studio.progress;
+  pythian.studio.progress,
+  pythian.studio.requests;
 
 type
   TLearnWindow = class external name 'Window' (TJSWindow)
@@ -1359,8 +1373,14 @@ begin
   FSlicerAuditionSelKey := '';
   FSlicerAuditionSec := 0;
   FActiveXRayJobId := '';
+  FXRayJobId := '';
   FXRayPendingId := '';
+  FResultAudioJobId := '';
+  FResultAudioSlot := 'after';
   FPendingSeekFrac := -1;
+  FPendingSeekSec := -1;
+  FModalReturnFocus := nil;
+  FJobsStatusFilter := '';
   FGraphMode := 'xray';
   FVoxelStage := nil;
   FVoxelLoadedJobId := '';
@@ -1627,41 +1647,96 @@ begin
     SyncXRaySongHeader;
 end;
 
+function TStudioLearnWorkbench.ActiveXRayTargetId: String;
+begin
+  if (FStageMode = 'xray') and (FXRayJobId <> '') then
+    Result := FXRayJobId
+  else if FResultJobId <> '' then
+    Result := FResultJobId
+  else
+    Result := FXRayJobId;
+end;
+
+procedure TStudioLearnWorkbench.ActivateModalFocus(const AModal, AFirstFocus: TJSElement);
+var
+  LNodes: TJSNodeList;
+  LTarget: TJSElement;
+begin
+  if (FModalReturnFocus = nil) and (document.activeElement <> nil) and
+     (document.activeElement <> document.body) then
+    FModalReturnFocus := document.activeElement;
+  LTarget := AFirstFocus;
+  if (LTarget = nil) and (AModal <> nil) then
+  begin
+    LNodes := AModal.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]):not([type="file"]), ' +
+      'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+    if LNodes.length > 0 then
+      LTarget := TJSElement(LNodes.item(0));
+  end;
+  if LTarget <> nil then
+  begin
+    try
+      TJSHTMLElement(LTarget).focus;
+    except
+    end;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.RestoreModalFocus;
+var
+  LPrev: TJSElement;
+begin
+  LPrev := FModalReturnFocus;
+  FModalReturnFocus := nil;
+  if (LPrev <> nil) and document.contains(LPrev) then
+  begin
+    try
+      TJSHTMLElement(LPrev).focus;
+    except
+    end;
+  end;
+end;
+
 procedure TStudioLearnWorkbench.SyncXRaySongHeader;
 var
-  LJob, LProv: TJSObject;
-  LTitle, LStyle, LSlice, LSub, LArt, LSum: String;
-  LBpm: Integer;
+  LJob, LProv, LXRayMatch: TJSObject;
+  LTarget, LTitle, LStyle, LSlice, LSub, LArt, LSum: String;
   LAudio: TJSHTMLAudioElement;
   LPlaying: Boolean;
 begin
-  LJob := FindJobById(FResultJobId);
+  LTarget := ActiveXRayTargetId;
+  LJob := FindJobById(LTarget);
   LProv := TrackProv(LJob);
-  if (LProv = nil) and (FActiveXRay <> nil) and isObject(FActiveXRay['provenance']) then
-    LProv := TJSObject(FActiveXRay['provenance']);
+  LXRayMatch := nil;
+  if (FActiveXRay <> nil) and (FActiveXRayJobId = LTarget) then
+    LXRayMatch := FActiveXRay;
+  if (LProv = nil) and (LXRayMatch <> nil) and isObject(LXRayMatch['provenance']) then
+    LProv := TJSObject(LXRayMatch['provenance']);
   if LJob <> nil then
     LTitle := TrackShortTitle(LJob)
   else if LProv <> nil then
-    LTitle := JStr(LProv, 'short_title', JStr(LProv, 'display_title', FResultJobId))
+    LTitle := JStr(LProv, 'short_title', JStr(LProv, 'display_title', LTarget))
   else
-    LTitle := IfThen(FResultJobId <> '', FResultJobId, 'No track selected');
+    LTitle := IfThen(LTarget <> '', LTarget, 'No track selected');
 
   LStyle := JStr(LProv, 'style_name', '');
   if LStyle = '' then LStyle := 'Unlabeled';
   LSlice := JStr(LProv, 'slice_label', '');
   LSub := LStyle;
   if LSlice <> '' then LSub := LSub + ' · ' + LSlice;
-  if FormatTrackBpmLabel(LProv, FActiveXRay) <> '' then
-    LSub := LSub + ' · ' + FormatTrackBpmLabel(LProv, FActiveXRay);
+  if FormatTrackBpmLabel(LProv, LXRayMatch) <> '' then
+    LSub := LSub + ' · ' + FormatTrackBpmLabel(LProv, LXRayMatch);
 
   LArt := RenderWfcArt(LStyle + '|tag', LStyle, 'genre', LSum);
   if El('xray-song-art') <> nil then El('xray-song-art').innerHTML := LArt;
   if El('xray-song-title') <> nil then El('xray-song-title').textContent := LTitle;
   if El('xray-song-sub') <> nil then El('xray-song-sub').textContent := LSub;
-  ApplyLearnerBadgeEl(El('xray-song-learner-badge'), LProv, FActiveXRay);
+  ApplyLearnerBadgeEl(El('xray-song-learner-badge'), LProv, LXRayMatch);
 
   LAudio := AudioEl('learn-result-audio');
-  LPlaying := (LAudio <> nil) and (not LAudio.paused) and (not LAudio.ended) and (LAudio.src <> '');
+  LPlaying := (LAudio <> nil) and (not LAudio.paused) and (not LAudio.ended) and
+    (LAudio.src <> '') and (FResultJobId = LTarget);
   if El('btn-xray-play') <> nil then
     El('btn-xray-play').innerHTML := IfThen(LPlaying, SvgIcon('pause') + ' Pause', SvgIcon('play') + ' Play');
   if El('btn-vox-play') <> nil then
@@ -1673,7 +1748,7 @@ var
   LTarget: String;
 begin
   LTarget := AJobId;
-  if LTarget = '' then LTarget := FResultJobId;
+  if LTarget = '' then LTarget := ActiveXRayTargetId;
   if LTarget = '' then
   begin
     ShowToast('Select a generated track on Stage first.', True);
@@ -1681,13 +1756,14 @@ begin
   end;
   SetToolsOpen(False);
   GoMainTab('compose');
-  if LTarget <> FResultJobId then
-    ShowJobResult(LTarget, False, False)
-  else if (FActiveXRay = nil) or (JStr(FActiveXRay, 'job_id') <> LTarget) then
-    LoadJobXRay(LTarget);
+  FXRayJobId := LTarget;
   SwitchStageMode('xray');
   SwitchGraphMode('xray');
   SyncXRaySongHeader;
+  if (FActiveXRay = nil) or (FActiveXRayJobId <> LTarget) then
+    LoadJobXRay(LTarget)
+  else
+    DrawXRayViews;
   window.scrollTo(0, 0);
 end;
 
@@ -2022,13 +2098,22 @@ end;
 procedure TStudioLearnWorkbench.HandleVoxelSeek(const ATimeSec: Double);
 var
   LAudio: TJSHTMLAudioElement;
+  LTarget: String;
 begin
   LAudio := AudioEl('learn-result-audio');
   if LAudio = nil then Exit;
+  LTarget := ActiveXRayTargetId;
+  if (LTarget <> '') and (LTarget <> FResultJobId) then
+  begin
+    FPendingSeekSec := Max(0.0, ATimeSec);
+    ShowJobResult(LTarget, False, False);
+    if FVoxelStage <> nil then
+      FVoxelStage.UpdatePlayback(ATimeSec, False);
+    Exit;
+  end;
   if (FResultJobId <> '') and (LAudio.src = '') then
   begin
-    if (FVoxelStage <> nil) and (FVoxelStage.CurrentHud.DurationSec > 0.1) then
-      FPendingSeekFrac := Max(0.0, Min(1.0, ATimeSec / FVoxelStage.CurrentHud.DurationSec));
+    FPendingSeekSec := Max(0.0, ATimeSec);
     PlayResultPart(FResultPart, False);
     Exit;
   end;
@@ -2044,6 +2129,41 @@ begin
   end;
   if FVoxelStage <> nil then
     FVoxelStage.UpdatePlayback(ATimeSec, (not LAudio.paused) and (not LAudio.ended));
+end;
+
+procedure TStudioLearnWorkbench.SeekAudioToBar(const ABarIdx, ATotalBars: Integer);
+var
+  LTarget: String;
+  LJob: TJSObject;
+  LDurSec, LTargetSec: Double;
+  LAudio: TJSHTMLAudioElement;
+begin
+  if ATotalBars <= 0 then Exit;
+  LTarget := ActiveXRayTargetId;
+  if LTarget = '' then Exit;
+  LJob := FindJobById(LTarget);
+  LDurSec := TrackDurationSeconds(LJob);
+  LAudio := AudioEl('learn-result-audio');
+  if (LTarget = FResultJobId) and (LAudio <> nil) and MediaDurationOk(LAudio.duration) then
+    LDurSec := LAudio.duration;
+  if LDurSec <= 0.1 then LDurSec := 32.0;
+  LTargetSec := Max(0.0, Min(LDurSec - 0.1, (Double(ABarIdx) / Double(ATotalBars)) * LDurSec));
+  if LTarget <> FResultJobId then
+  begin
+    FPendingSeekSec := LTargetSec;
+    ShowJobResult(LTarget, False, True);
+  end
+  else
+  begin
+    if (LAudio <> nil) and (LAudio.src = '') then
+    begin
+      FPendingSeekSec := LTargetSec;
+      PlayResultPart(FResultPart, True);
+    end
+    else
+      HandleVoxelSeek(LTargetSec);
+  end;
+  ShowToast('Jumped audio to Bar ' + IntToStr(ABarIdx + 1) + ' (' + FormatClock(LTargetSec) + ').');
 end;
 
 procedure TStudioLearnWorkbench.SwitchSynthSub(const ASub: String);
@@ -2220,9 +2340,14 @@ var
 begin
   if AJobId = '' then Exit;
   FResultJobId := AJobId;
+  if FStageMode <> 'xray' then
+    FXRayJobId := AJobId;
   FActiveCompare := 'after';
   FActiveXRay := nil;
+  FActiveXRayJobId := '';
   FActiveScore := nil;
+  FResultAudioJobId := '';
+  FResultAudioSlot := '';
   if El('stage-learned-empty') <> nil then El('stage-learned-empty').setAttribute('hidden', 'hidden');
   if El('learn-result-box') <> nil then El('learn-result-box').removeAttribute('hidden');
   if El('learn-result-id') <> nil then El('learn-result-id').textContent := AJobId;
@@ -2245,6 +2370,7 @@ begin
     so the dock reads e.g. 00:00 / 00:33 instead of a meaningless 00:00 / 00:00. }
   LDur := TrackDurationSeconds(FindJobById(FResultJobId));
   FPendingSeekFrac := -1;
+  FPendingSeekSec := -1;
   if El('np-time-cur') <> nil then El('np-time-cur').textContent := '00:00';
   if El('np-time-dur') <> nil then
     El('np-time-dur').textContent := IfThen(LDur > 0, FormatClock(LDur), '--:--');
@@ -2601,6 +2727,8 @@ begin
       end
       else
         SyncXRaySongHeader;
+      if (FReviews <> nil) and (FReviews.length > 0) then
+        DrawReviewsList;
     end;
   except
   end;
@@ -2664,6 +2792,7 @@ begin
       LAltBtn.setAttribute('hidden', 'hidden');
   end;
   LModal.removeAttribute('hidden');
+  ActivateModalFocus(LModal, El('btn-confirm-cancel'));
 end;
 
 procedure TStudioLearnWorkbench.CloseConfirmModal;
@@ -2672,6 +2801,7 @@ begin
   FConfirmOnAlt := nil;
   if El('confirm-modal') <> nil then
     El('confirm-modal').setAttribute('hidden', 'hidden');
+  RestoreModalFocus;
 end;
 
 { ===== DEVICE AUDIO UPLOADER WITH METADATA ===== }
@@ -2744,6 +2874,7 @@ begin
   PopulateUploadCollections;
   ValidateUploadForm;
   LModal.removeAttribute('hidden');
+  ActivateModalFocus(LModal, El('upload-dropzone'));
 end;
 
 procedure TStudioLearnWorkbench.CloseUploadModal;
@@ -2751,6 +2882,7 @@ begin
   if FUploading then Exit;
   if El('upload-modal') <> nil then
     El('upload-modal').setAttribute('hidden', 'hidden');
+  RestoreModalFocus;
 end;
 
 procedure TStudioLearnWorkbench.ValidateUploadForm;
@@ -4049,6 +4181,93 @@ begin
   if LTipL <> nil then LTipL.textContent := FormatClock(FSlicerSelStart / LRate);
   LTipR := El('slicer-tip-right');
   if LTipR <> nil then LTipR.textContent := FormatClock(FSlicerSelEnd / LRate);
+
+  { B05: Keep ARIA slider value, bounds and human-readable time synchronized }
+  if LLH <> nil then
+  begin
+    LLH.setAttribute('aria-valuemin', '0');
+    LLH.setAttribute('aria-valuemax', FormatFloat('0.#', Max(0.0, (FSlicerSelEnd - LRate * 0.5) / LRate)));
+    LLH.setAttribute('aria-valuenow', FormatFloat('0.#', FSlicerSelStart / LRate));
+    LLH.setAttribute('aria-valuetext', FormatClock(FSlicerSelStart / LRate) + ' of ' +
+      FormatClock(JNum(FSlicerEntry, 'frame_count', 48000) / LRate));
+  end;
+  if LRH <> nil then
+  begin
+    LRH.setAttribute('aria-valuemin', FormatFloat('0.#', (FSlicerSelStart + LRate * 0.5) / LRate));
+    LRH.setAttribute('aria-valuemax', FormatFloat('0.#', JNum(FSlicerEntry, 'frame_count', 48000) / LRate));
+    LRH.setAttribute('aria-valuenow', FormatFloat('0.#', FSlicerSelEnd / LRate));
+    LRH.setAttribute('aria-valuetext', FormatClock(FSlicerSelEnd / LRate) + ' of ' +
+      FormatClock(JNum(FSlicerEntry, 'frame_count', 48000) / LRate));
+  end;
+end;
+
+procedure TStudioLearnWorkbench.HandleSlicerHandleKey(const AWhich: String; const AE: TJSEvent);
+var
+  LKe: TJSKeyboardEvent;
+  LKey: String;
+  LRate, LTotal, LStep, LMinSpan: Double;
+  LChanged: Boolean;
+begin
+  if FSlicerEntry = nil then Exit;
+  LKe := TJSKeyboardEvent(AE);
+  LKey := LKe.key;
+  LRate := Max(1.0, JNum(FSlicerEntry, 'sample_rate', 48000));
+  LTotal := Max(LRate, JNum(FSlicerEntry, 'frame_count', 48000));
+  LMinSpan := LRate * 0.5;
+  if LKe.shiftKey then LStep := LRate * 10.0 else LStep := LRate * 1.0;
+  LChanged := False;
+
+  if (LKey = 'ArrowLeft') or (LKey = 'ArrowDown') then
+  begin
+    if AWhich = 'left' then
+      FSlicerSelStart := Max(0.0, FSlicerSelStart - LStep)
+    else
+      FSlicerSelEnd := Max(FSlicerSelStart + LMinSpan, FSlicerSelEnd - LStep);
+    LChanged := True;
+  end
+  else if (LKey = 'ArrowRight') or (LKey = 'ArrowUp') then
+  begin
+    if AWhich = 'left' then
+      FSlicerSelStart := Min(FSlicerSelEnd - LMinSpan, FSlicerSelStart + LStep)
+    else
+      FSlicerSelEnd := Min(LTotal, FSlicerSelEnd + LStep);
+    LChanged := True;
+  end
+  else if LKey = 'PageDown' then
+  begin
+    if AWhich = 'left' then
+      FSlicerSelStart := Max(0.0, FSlicerSelStart - LRate * 10.0)
+    else
+      FSlicerSelEnd := Max(FSlicerSelStart + LMinSpan, FSlicerSelEnd - LRate * 10.0);
+    LChanged := True;
+  end
+  else if LKey = 'PageUp' then
+  begin
+    if AWhich = 'left' then
+      FSlicerSelStart := Min(FSlicerSelEnd - LMinSpan, FSlicerSelStart + LRate * 10.0)
+    else
+      FSlicerSelEnd := Min(LTotal, FSlicerSelEnd + LRate * 10.0);
+    LChanged := True;
+  end
+  else if LKey = 'Home' then
+  begin
+    if AWhich = 'left' then FSlicerSelStart := 0.0
+    else FSlicerSelEnd := Min(LTotal, FSlicerSelStart + LMinSpan);
+    LChanged := True;
+  end
+  else if LKey = 'End' then
+  begin
+    if AWhich = 'left' then FSlicerSelStart := Max(0.0, FSlicerSelEnd - LMinSpan)
+    else FSlicerSelEnd := LTotal;
+    LChanged := True;
+  end;
+
+  if LChanged then
+  begin
+    AE.preventDefault;
+    AE.stopPropagation;
+    UpdateSlicerReadouts;
+  end;
 end;
 
 procedure TStudioLearnWorkbench.DrawSlicerMarkers;
@@ -5355,6 +5574,7 @@ begin
     El('learn-style-popover').setAttribute('hidden', 'hidden');
   if El('learn-menu-backdrop') <> nil then
     El('learn-menu-backdrop').setAttribute('hidden', 'hidden');
+  RestoreModalFocus;
 end;
 
 procedure TStudioLearnWorkbench.UpdateLearnPopControls;
@@ -5561,6 +5781,7 @@ begin
   LTop := Max(12.0, Min(Max(12.0, LMaxBottom - LPopH), LTop));
   TJSHTMLElement(LPop).style.setProperty('left', IntToStr(Round(LLeft)) + 'px');
   TJSHTMLElement(LPop).style.setProperty('top', IntToStr(Round(LTop)) + 'px');
+  ActivateModalFocus(LPop, El('btn-learn-pop-fresh'));
 
   if FOnline and ((FStyles = nil) or (FStyles.length = 0)) then
     LoadStylesMetaAsync;
@@ -6202,6 +6423,15 @@ begin
       LLabel := LLabel + ' · ' + IntToStr(LCorpBars) + ' bars';
     if LMotifs > 0 then
       LLabel := LLabel + ', ' + IntToStr(LMotifs) + ' motifs';
+    LLabel := LLabel + ' · Corpus';
+    if TrackCreatedMs(LJob) > 0 then
+      LLabel := LLabel + ' · ' + FormatStyleDateTime(TrackCreatedMs(LJob), TJSDate.now);
+    if Length(LId) > 6 then
+    begin
+      LSlice := Copy(LId, Length(LId) - 5, 6);
+      while (Length(LSlice) > 1) and (LSlice[1] = '-') do Delete(LSlice, 1, 1);
+      LLabel := LLabel + ' · #' + LSlice;
+    end;
     LOpt := document.createElement('option');
     LOpt.setAttribute('value', LId);
     LOpt.textContent := LLabel;
@@ -7143,6 +7373,47 @@ begin
   end;
 end;
 
+procedure TStudioLearnWorkbench.ResetXRayLoadingState(const AJobId: String);
+var
+  LJob: TJSObject;
+  LTitle: String;
+  LEl: TJSElement;
+begin
+  FActiveXRay := nil;
+  FActiveXRayJobId := '';
+  FActiveScore := nil;
+  LJob := FindJobById(AJobId);
+  if LJob <> nil then LTitle := TrackShortTitle(LJob)
+  else LTitle := AJobId;
+  if El('xray-graph-badge') <> nil then
+    El('xray-graph-badge').textContent := 'Loading…';
+  if El('xray-graph-summary') <> nil then
+    El('xray-graph-summary').textContent := 'Loading WFC graph diagnostics for ' + LTitle + '…';
+  if El('xray-providers-grid') <> nil then
+    El('xray-providers-grid').innerHTML :=
+      '<p class="muted">Loading learned providers and graph diagnostics for <strong>' +
+      EscapeHtml(LTitle) + '</strong>…</p>';
+  LEl := El('xray-lineage-bar');
+  if LEl <> nil then LEl.setAttribute('hidden', 'hidden');
+  LEl := El('xray-acoustic-card');
+  if LEl <> nil then LEl.setAttribute('hidden', 'hidden');
+  LEl := El('xray-evolution-card');
+  if LEl <> nil then LEl.setAttribute('hidden', 'hidden');
+  LEl := El('xray-prod-card');
+  if LEl <> nil then LEl.setAttribute('hidden', 'hidden');
+  LEl := El('xray-orch-panel');
+  if LEl <> nil then LEl.setAttribute('hidden', 'hidden');
+  LEl := El('xray-phrase-card');
+  if LEl <> nil then LEl.setAttribute('hidden', 'hidden');
+  if (AJobId = FResultJobId) or (FStageMode <> 'xray') then
+  begin
+    if El('xray-ext-text') <> nil then El('xray-ext-text').textContent := 'Loading extraction diagnostics for ' + LTitle + '…';
+    if El('xray-wfc-text') <> nil then El('xray-wfc-text').textContent := 'Loading WFC graph for ' + LTitle + '…';
+    if El('xray-perf-text') <> nil then El('xray-perf-text').textContent := 'Loading performance diagnostics…';
+  end;
+  SyncXRaySongHeader;
+end;
+
 procedure TStudioLearnWorkbench.LoadJobXRay(const AJobId: String);
 var
   LResp: TJSResponse;
@@ -7150,6 +7421,8 @@ var
 begin
   if (not FOnline) or (AJobId = '') then Exit;
   FXRayPendingId := AJobId;
+  if FActiveXRayJobId <> AJobId then
+    ResetXRayLoadingState(AJobId);
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/job-xray?id=' + encodeURIComponent(AJobId), 'GET', ''));
     if not LResp.ok then Exit;
@@ -7163,6 +7436,7 @@ begin
     else
       FActiveScore := nil;
     DrawXRayViews;
+    SyncXRaySongHeader;
   except
   end;
 end;
@@ -7313,11 +7587,48 @@ var
   LDrumName, LGrooveName, LVoicName, LRhythmFlow: String;
   LRoleName, LPinRole, LDensName, LTrackKey, LFeelFlow, LFxFlow, LBpmRangeTxt: String;
   LHasOrig, LHasAnyMg, LHasTempoVar, LHasFxPass, LHasUserPin: Boolean;
-  LBeforeId: String;
+  LBeforeId, LParentTitle, LVariantKind, LNoteTxt: String;
+  LParentJob: TJSObject;
+  LLineageEl, LSeekBtn, LParentOpenBtn, LCmpBeforeBtn: TJSElement;
   LRatio: Double;
   procedure BindBarClick(const AEl: TJSElement; const AIdx: Integer);
   begin
     Listen(AEl, 'click', procedure(AE: TJSEvent) begin CycleBarArcPin(AIdx); end);
+    Listen(AEl, 'keydown', procedure(AE: TJSEvent)
+    var
+      LKe: TJSKeyboardEvent;
+      LNextEl: TJSElement;
+    begin
+      LKe := TJSKeyboardEvent(AE);
+      if (LKe.key = 'Enter') or (LKe.key = ' ') then
+      begin
+        if AE.target = AEl then
+        begin
+          AE.preventDefault;
+          CycleBarArcPin(AIdx);
+        end;
+      end
+      else if (LKe.key = 'ArrowRight') and (AEl.nextElementSibling <> nil) then
+      begin
+        AE.preventDefault;
+        LNextEl := AEl.nextElementSibling;
+        TJSHTMLElement(LNextEl).focus;
+      end
+      else if (LKe.key = 'ArrowLeft') and (AEl.previousElementSibling <> nil) then
+      begin
+        AE.preventDefault;
+        LNextEl := AEl.previousElementSibling;
+        TJSHTMLElement(LNextEl).focus;
+      end;
+    end);
+  end;
+  procedure BindBarSeekClick(const AEl: TJSElement; const AIdx, ATotal: Integer);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      SeekAudioToBar(AIdx, ATotal);
+    end);
   end;
   procedure BindTexClick(const AEl: TJSElement; const AIdx: Integer);
   begin
@@ -7419,13 +7730,73 @@ begin
   if isObject(FActiveXRay['provenance']) then
     RenderProvenanceBar(TJSObject(FActiveXRay['provenance']));
 
-  // 1. Update Original / Before / After compare buttons
+  // 1. Update Original / Before / After compare buttons + availability guidance (U02)
   LHasOrig := JBool(FActiveXRay, 'has_original_reference', False);
   LBeforeId := JStr(FActiveXRay, 'before_job_id', '');
   if El('btn-cmp-orig') <> nil then
+  begin
     TJSHTMLButtonElement(El('btn-cmp-orig')).disabled := not LHasOrig;
+    El('btn-cmp-orig').setAttribute('title',
+      IfThen(LHasOrig, 'Hear original source recording slice (separate timeline starting at 00:00)',
+        'Original source slice is unavailable for saved-style or authored-only runs'));
+  end;
   if El('btn-cmp-before') <> nil then
+  begin
     TJSHTMLButtonElement(El('btn-cmp-before')).disabled := (LBeforeId = '');
+    El('btn-cmp-before').setAttribute('title',
+      IfThen(LBeforeId <> '', 'Hear parent track before this change (' + LBeforeId + ')',
+        'Unavailable on fresh runs — Before activates on Re-Perform, Re-Solve, or Style Blend variants'));
+  end;
+  if El('cmp-availability-note') <> nil then
+  begin
+    LNoteTxt := 'Stems from this render keep your listening position.';
+    if LBeforeId = '' then
+      LNoteTxt := 'Before activates on Re-Perform, Re-Solve, or Style Blend variants. ' + LNoteTxt;
+    if not LHasOrig then
+      LNoteTxt := 'Original slice unavailable (direct/saved-style run). ' + LNoteTxt;
+    El('cmp-availability-note').textContent := LNoteTxt;
+  end;
+
+  // 1b. E01 lightweight Variant Lineage strip when this run derives from a parent track
+  LLineageEl := El('xray-lineage-bar');
+  if LLineageEl <> nil then
+  begin
+    if LBeforeId <> '' then
+    begin
+      LParentJob := FindJobById(LBeforeId);
+      if LParentJob <> nil then LParentTitle := TrackShortTitle(LParentJob)
+      else LParentTitle := LBeforeId;
+      LVariantKind := JStr(FindJobById(FActiveXRayJobId), 'kind', 'variant');
+      if LVariantKind = 'instrumental_reperform' then LVariantKind := 'Re-Perform Variant'
+      else if LVariantKind = 'instrumental_regenerate' then LVariantKind := 'WFC Re-Solve Variant'
+      else if LVariantKind = 'instrumental_style' then LVariantKind := 'Style Blend Variant'
+      else LVariantKind := 'Derived Variant';
+      LLineageEl.innerHTML :=
+        '<div class="xray-lineage-copy">' +
+        '<span class="cat-badge">' + EscapeHtml(LVariantKind) + '</span>' +
+        '<span>Derived from <strong>' + EscapeHtml(LParentTitle) + '</strong> (' + EscapeHtml(LBeforeId) + ')</span>' +
+        '</div>' +
+        '<div class="row-actions">' +
+        '<button type="button" class="btn btn-sm" id="btn-lineage-open-parent">Inspect Parent X-Ray</button>' +
+        '<button type="button" class="btn btn-sm btn-accent" id="btn-lineage-compare">Compare Before ↔ After</button>' +
+        '</div>';
+      LParentOpenBtn := El('btn-lineage-open-parent');
+      if LParentOpenBtn <> nil then
+        Listen(LParentOpenBtn, 'click', procedure(AE: TJSEvent) begin OpenSongXRay(LBeforeId); end);
+      LCmpBeforeBtn := El('btn-lineage-compare');
+      if LCmpBeforeBtn <> nil then
+        Listen(LCmpBeforeBtn, 'click', procedure(AE: TJSEvent)
+        begin
+          if FResultJobId <> FActiveXRayJobId then
+            ShowJobResult(FActiveXRayJobId, False, False);
+          SetToolsOpen(True, 'stems');
+          PlayCompareSlot('before', True);
+        end);
+      LLineageEl.removeAttribute('hidden');
+    end
+    else
+      LLineageEl.setAttribute('hidden', 'hidden');
+  end;
 
   // 2. Sync Quick Re-Perform patch selects to this track's actual instruments
   if isArray(FActiveXRay['instruments']) then
@@ -7810,13 +8181,22 @@ begin
           LBarEl.className := 'xray-prod-bar ' + StringReplace(LArcName, '_', '-', [rfReplaceAll]) +
             IfThen(LHasUserPin or JBool(LBarObj, 'pinned', False), ' is-pinned', '');
           LBarEl.setAttribute('role', 'button');
-          LBarEl.setAttribute('title', 'Tap to cycle macro_arc pin for Bar ' + IntToStr(I + 1));
+          LBarEl.setAttribute('tabindex', '0');
+          LBarEl.setAttribute('aria-label', 'Bar ' + IntToStr(I + 1) + ': ' +
+            StringReplace(LArcName, 'arc_', '', []) + ', ' + LFeelShort + ', ' +
+            IntToStr(IfThen(LBarBpm > 0, LBarBpm, LBaseBpm)) + ' BPM. Press Enter to cycle arc pin.');
+          LBarEl.setAttribute('title', 'Tap or press Enter to cycle macro_arc pin for Bar ' + IntToStr(I + 1));
           LBarEl.innerHTML :=
             '<div class="xray-prod-bar-top"><span>Bar ' + IntToStr(I + 1) +
             IfThen(LHasUserPin, ' <span class="xray-pin-tag">PIN</span>', '') +
-            '</span><span>' + IfThen(LBarBpm > 0, IntToStr(LBarBpm) + ' BPM', IntToStr(LPct) + '%') + '</span></div>' +
+            '</span><span>' + IfThen(LBarBpm > 0, IntToStr(LBarBpm) + ' BPM', IntToStr(LPct) + '%') +
+            '<button type="button" class="xray-bar-seek-btn" title="Jump audio playback to Bar ' + IntToStr(I + 1) +
+            '" aria-label="Jump audio to Bar ' + IntToStr(I + 1) + '">▶</button></span></div>' +
             '<div class="xray-prod-bar-meta">' + StringReplace(LArcName, 'arc_', '', []) + ' · ' + IntToStr(LPct) + '%</div>' +
             '<div class="xray-prod-bar-meta">' + LTotMeta + '</div>';
+          LSeekBtn := LBarEl.querySelector('.xray-bar-seek-btn');
+          if LSeekBtn <> nil then
+            BindBarSeekClick(LSeekBtn, LBarIdxCap, LBars.length);
           LChipRow := document.createElement('div');
           LChipRow.className := 'xray-pin-chips-row';
           LTexBtn := document.createElement('button');
@@ -8198,9 +8578,13 @@ procedure TStudioLearnWorkbench.ShowJobResult(const AJobId: String;
 var
   LSel: TJSHTMLSelectElement;
   LDock: TJSElement;
+  LPendingSec: Double;
 begin
   if AJobId = '' then Exit;
+  LPendingSec := FPendingSeekSec;
   FResultJobId := AJobId;
+  if FStageMode <> 'xray' then
+    FXRayJobId := AJobId;
   FActiveCompare := 'after';
   if El('stage-learned-empty') <> nil then El('stage-learned-empty').setAttribute('hidden', 'hidden');
   if El('learn-result-box') <> nil then El('learn-result-box').removeAttribute('hidden');
@@ -8216,11 +8600,13 @@ begin
     SwitchStageMode('learned');
   end;
   ResetNowPlayingClock;
+  FPendingSeekSec := LPendingSec;
   SyncNowPlayingHeader;
   DrawToolAlbumChecks;
   SyncPlayingUI;
   PlayCompareSlot('after', AAutoPlay);
-  LoadJobXRay(AJobId);
+  if (FStageMode <> 'xray') or (FXRayJobId = AJobId) then
+    LoadJobXRay(AJobId);
 end;
 
 procedure TStudioLearnWorkbench.PlayCompareSlot(const ASlot: String; const AAutoPlay: Boolean);
@@ -8241,8 +8627,11 @@ begin
   begin
     LTargetJob := FResultJobId;
     LTargetPart := 7;
-    LLabel := 'Auditioning Original source recording slice (' + FResultJobId + ').';
+    LLabel := 'Auditioning Original source recording slice (separate timeline starting at 00:00 · ' + FResultJobId + ').';
     FResultPart := 7;
+    FResultAudioJobId := LTargetJob;
+    FResultAudioSlot := 'orig';
+    FPendingSeekSec := -1;
     LoadAudioViaFetch(True, '/api/studio/instrumental-audio?job=' + encodeURIComponent(LTargetJob) +
       '&part=' + IntToStr(LTargetPart), LLabel, True);
   end
@@ -8251,6 +8640,9 @@ begin
     LBeforeId := JStr(FActiveXRay, 'before_job_id', '');
     if LBeforeId = '' then Exit;
     FResultPart := 6;
+    FResultAudioJobId := LBeforeId;
+    FResultAudioSlot := 'before';
+    FPendingSeekSec := -1;
     LoadAudioViaFetch(True, '/api/studio/instrumental-audio?job=' + encodeURIComponent(LBeforeId) + '&part=6',
       'Auditioning Before parent track (' + LBeforeId + ').', True);
   end
@@ -8265,10 +8657,31 @@ const
 var
   LNodes: TJSNodeList;
   I: Integer;
-  LUrl, LPartLabel: String;
+  LUrl, LPartLabel, LStatusTxt: String;
+  LAudio: TJSHTMLAudioElement;
+  LSameRender, LWasPlaying, LShouldPlay: Boolean;
+  LPrevSec: Double;
 begin
   if FResultJobId = '' then Exit;
+  LAudio := AudioEl('learn-result-audio');
+  LSameRender := (FResultAudioJobId = FResultJobId) and (FResultAudioSlot = 'after') and
+    (LAudio <> nil) and (LAudio.src <> '');
+  LPrevSec := 0.0;
+  LWasPlaying := False;
+  if LSameRender then
+  begin
+    if (not IsNaN(LAudio.currentTime)) and (LAudio.currentTime > 0.0) then
+      LPrevSec := LAudio.currentTime;
+    LWasPlaying := (not LAudio.paused) and (not LAudio.ended);
+  end;
+
   FResultPart := APart;
+  FActiveCompare := 'after';
+  FResultAudioJobId := FResultJobId;
+  FResultAudioSlot := 'after';
+  if El('btn-cmp-orig') <> nil then El('btn-cmp-orig').classList.remove('active');
+  if El('btn-cmp-before') <> nil then El('btn-cmp-before').classList.remove('active');
+  if El('btn-cmp-after') <> nil then El('btn-cmp-after').classList.add('active');
   LNodes := document.querySelectorAll('.part-play-btn');
   for I := 0 to LNodes.length - 1 do
     if StrToIntDef(TJSElement(LNodes.item(I)).getAttribute('data-part'), -1) = APart then
@@ -8281,9 +8694,23 @@ begin
     LPartLabel := 'Part ' + IntToStr(APart);
   LUrl := '/api/studio/instrumental-audio?job=' + encodeURIComponent(FResultJobId) +
     '&part=' + IntToStr(APart);
+
+  { U02: Preserve exact playback position (and paused state if paused mid-track)
+    when soloing stems from the same render, matching Listening Reviews. }
+  LShouldPlay := AAutoPlay;
+  if LSameRender and (LPrevSec > 0.05) then
+  begin
+    FPendingSeekSec := LPrevSec;
+    LShouldPlay := LWasPlaying;
+    LStatusTxt := 'Switched to ' + LPartLabel + ' at ' + FormatClock(LPrevSec) +
+      IfThen(LWasPlaying, '', ' (paused)') + ' · ' + FResultJobId;
+  end
+  else
+    LStatusTxt := 'Loaded ' + LPartLabel + ' (' + FResultJobId + ').';
+
   if FActiveScore <> nil then
     DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart);
-  LoadAudioViaFetch(True, LUrl, 'Loaded ' + LPartLabel + ' (' + FResultJobId + ').', AAutoPlay);
+  LoadAudioViaFetch(True, LUrl, LStatusTxt, LShouldPlay);
 end;
 
 procedure TStudioLearnWorkbench.TickPlayhead;
@@ -8313,8 +8740,9 @@ begin
   if (FStageMode = 'xray') and (FGraphMode = 'lattice') and (FVoxelStage <> nil) then
   begin
     LAudio := AudioEl('learn-result-audio');
-    LIsPlaying := (LAudio <> nil) and (not LAudio.paused) and (not LAudio.ended) and (LAudio.src <> '');
-    if (LAudio <> nil) and (LAudio.src <> '') and (not FVoxelScrubbing) then
+    LIsPlaying := (LAudio <> nil) and (not LAudio.paused) and (not LAudio.ended) and
+      (LAudio.src <> '') and (FResultJobId = ActiveXRayTargetId);
+    if (LAudio <> nil) and (LAudio.src <> '') and (not FVoxelScrubbing) and (FResultJobId = ActiveXRayTargetId) then
       FVoxelStage.UpdatePlayback(LAudio.currentTime, LIsPlaying);
     FVoxelStage.Tick(LDtSec);
   end;
@@ -8561,17 +8989,60 @@ begin
     RenderLearnStylePopoverStyles;
 end;
 
+procedure TStudioLearnWorkbench.RetryFailedJobApi(const AJobId: String);
+var
+  LResp, LPostResp: TJSResponse;
+  LJob, LWrite: TJSObject;
+  LNewId, LErr: String;
+begin
+  if (not FOnline) or (AJobId = '') then Exit;
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/job?id=' + encodeURIComponent(AJobId), 'GET', ''));
+    if not LResp.ok then
+    begin
+      ShowToast('Could not read failed job "' + AJobId + '" (HTTP ' + IntToStr(LResp.status) + ').', True);
+      Exit;
+    end;
+    LJob := TJSObject(await(JSValue, LResp.json));
+    LNewId := 'music-' + IntToStr(Round(TJSDate.now)) + '-' + IntToStr(Random(999999));
+    try
+      LWrite := StudioRetryWrite(LJob, LNewId);
+    except
+      on E: Exception do
+      begin
+        ShowToast(E.Message, True);
+        Exit;
+      end;
+    end;
+    LPostResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LWrite)));
+    if not LPostResp.ok then
+    begin
+      LErr := Trim(String(await(JSValue, LPostResp.text)));
+      ShowToast('Retry failed: ' + IfThen(LErr <> '', LErr, 'HTTP ' + IntToStr(LPostResp.status)), True);
+      Exit;
+    end;
+    LJob := TJSObject(await(JSValue, LPostResp.json));
+    FActiveJobId := JStr(LJob, 'job_id', LNewId);
+    ShowToast('Retrying frozen run as ' + FActiveJobId + ' (original failed run kept).');
+    LoadJobsMetaAsync;
+    PollActiveJob;
+  except
+    on E: Exception do ShowToast('Retry error: ' + E.Message, True);
+  end;
+end;
+
 procedure TStudioLearnWorkbench.DrawJobsList;
 var
   LHost, LRow, LInfo, LActions: TJSElement;
   LBtn: TJSHTMLButtonElement;
+  LRevLink: TJSHTMLAnchorElement;
   LSel, LStyleSel: TJSHTMLSelectElement;
   LOpt: TJSHTMLOptionElement;
   LItem, LProv, LSeenStyles: TJSObject;
   LTags: TJSArray;
   I, J, LShown: Integer;
-  LKind, LStatus, LDetail, LId, LDisp, LSrc, LSlice, LStyle, LFit, LNote, LInstStr, LErrMsg, LHay, LQ: String;
-  LIsInst, LStyleMatch, LHasFilter: Boolean;
+  LKind, LStatus, LStage, LStageTxt, LDetail, LId, LDisp, LSrc, LSlice, LStyle, LFit, LNote, LInstStr, LErrMsg, LHay, LQ, LRevId: String;
+  LIsInst, LStyleMatch, LHasFilter, LCanRetry: Boolean;
   procedure CollectStyle(const AStr: String);
   var
     S, LK: String;
@@ -8586,6 +9057,23 @@ var
     LO.value := LK;
     LO.textContent := S;
     LStyleSel.appendChild(LO);
+  end;
+  function PendingReviewIdForJob(const AJobId: String): String;
+  var
+    K: Integer;
+    LR: TJSObject;
+    LRId, LPrefix: String;
+  begin
+    Result := '';
+    if (AJobId = '') or (FReviews = nil) then Exit;
+    LPrefix := 'studio_' + AJobId + '_';
+    for K := 0 to FReviews.length - 1 do
+    begin
+      LR := TJSObject(FReviews[K]);
+      if JStr(LR, 'status', 'pending') = 'answered' then Continue;
+      LRId := JStr(LR, 'id', '');
+      if Pos(LPrefix, LRId) = 1 then Exit(LRId);
+    end;
   end;
 begin
   LHost := El('jobs-list');
@@ -8625,7 +9113,7 @@ begin
     Exit;
   end;
 
-  LHasFilter := (FJobsStyleFilter <> '') or (FJobsFitFilter <> '') or (FJobsSearchFilter <> '');
+  LHasFilter := (FJobsStatusFilter <> '') or (FJobsStyleFilter <> '') or (FJobsFitFilter <> '') or (FJobsSearchFilter <> '');
   LQ := LowerCase(FJobsSearchFilter);
   LShown := 0;
 
@@ -8635,8 +9123,11 @@ begin
     LId := JStr(LItem, 'job_id');
     LKind := JStr(LItem, 'kind', 'job');
     LStatus := JStr(LItem, 'status', '');
+    LStage := JStr(LItem, 'stage', '');
+    LStageTxt := StudioStageText(LStage);
     LDetail := StudioOperationDetail(LItem);
     LIsInst := Pos('instrumental_', LKind) = 1;
+    LCanRetry := LIsInst and ((LStatus = 'failed') or (LStatus = 'cancelled'));
 
     LProv := nil;
     if isObject(LItem['provenance']) then
@@ -8665,7 +9156,16 @@ begin
       LSel.appendChild(LOpt);
     end;
 
-    // Apply Reviews & Jobs organization filters
+    // Apply Activity status / style / fit / search filters
+    if FJobsStatusFilter <> '' then
+    begin
+      if FJobsStatusFilter = 'active' then
+      begin
+        if (LStatus <> 'running') and (LStatus <> 'queued') then Continue;
+      end
+      else if LStatus <> FJobsStatusFilter then Continue;
+    end;
+
     if FJobsStyleFilter <> '' then
     begin
       if not LIsInst then Continue;
@@ -8691,7 +9191,7 @@ begin
     if LQ <> '' then
     begin
       LHay := LowerCase(LDisp + ' ' + LSrc + ' ' + LSlice + ' ' + LStyle + ' ' +
-        LNote + ' ' + LInstStr + ' ' + LId + ' ' + LKind);
+        LNote + ' ' + LInstStr + ' ' + LId + ' ' + LKind + ' ' + LStatus + ' ' + LStageTxt + ' ' + LErrMsg);
       if (LProv <> nil) and isArray(LProv['style_tags']) then
         LHay := LHay + ' ' + LowerCase(JoinJsonStrings(LProv['style_tags']));
       if Pos(LQ, LHay) = 0 then Continue;
@@ -8709,6 +9209,7 @@ begin
           '<div class="list-row-title">' + EscapeHtml(LDisp) + ' ' +
           '<span class="' + FitPillClass(LFit) + '">' + FitRatingLabel(LFit) + '</span>' +
           IfThen(LStatus <> 'completed', ' <span class="cat-badge">' + EscapeHtml(LStatus) + '</span>', '') +
+          IfThen(LCanRetry and (LStageTxt <> ''), ' <span class="job-stage-pill">Stopped at: ' + EscapeHtml(LStageTxt) + '</span>', '') +
           '</div>' +
           '<div class="list-row-meta">' +
           IfThen(TrackCreatedMs(LItem) > 0, EscapeHtml(FormatTrackDateShort(TrackCreatedMs(LItem), TJSDate.now)) + ' · ', '') +
@@ -8722,8 +9223,12 @@ begin
       else
       begin
         LInfo.innerHTML :=
-          '<div class="list-row-title">' + EscapeHtml(LKind) + ' · <span class="cat-badge">' + EscapeHtml(LStatus) + '</span></div>' +
-          '<div class="list-row-meta">' + EscapeHtml(LId) + ' · ' + EscapeHtml(StudioStageText(JStr(LItem, 'stage'))) +
+          '<div class="list-row-title">' + EscapeHtml(LKind) + ' · <span class="cat-badge">' + EscapeHtml(LStatus) + '</span>' +
+          IfThen(LCanRetry and (LStageTxt <> ''), ' <span class="job-stage-pill">Stopped at: ' + EscapeHtml(LStageTxt) + '</span>', '') +
+          '</div>' +
+          '<div class="list-row-meta">' +
+          IfThen(TrackCreatedMs(LItem) > 0, EscapeHtml(FormatTrackDateShort(TrackCreatedMs(LItem), TJSDate.now)) + ' · ', '') +
+          EscapeHtml(LId) + ' · ' + EscapeHtml(LStageTxt) +
           IfThen(LDetail <> '', ' · ' + EscapeHtml(LDetail), '') + '</div>' +
           IfThen(LErrMsg <> '', '<div class="job-error-line">' + EscapeHtml(LErrMsg) + '</div>', '');
       end;
@@ -8771,6 +9276,41 @@ begin
           ShowJobResult(TJSElement(AE.currentTarget).getAttribute('data-job-id'), True);
         end);
         LActions.appendChild(LBtn);
+
+        LBtn := TJSHTMLButtonElement(document.createElement('button'));
+        LBtn.setAttribute('type', 'button');
+        LBtn.className := 'btn btn-sm';
+        LBtn.innerHTML := SvgIcon('layers') + ' X-Ray';
+        LBtn.setAttribute('data-job-id', LId);
+        Listen(LBtn, 'click', procedure(AE: TJSEvent)
+        begin
+          OpenSongXRay(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+        end);
+        LActions.appendChild(LBtn);
+
+        LRevId := PendingReviewIdForJob(LId);
+        if LRevId <> '' then
+        begin
+          LRevLink := TJSHTMLAnchorElement(document.createElement('a'));
+          LRevLink.className := 'btn btn-sm';
+          LRevLink.href := 'listen.html?request=' + encodeURIComponent(LRevId);
+          LRevLink.innerHTML := SvgIcon('headphones') + ' Review';
+          LActions.appendChild(LRevLink);
+        end;
+      end
+      else if LCanRetry then
+      begin
+        LBtn := TJSHTMLButtonElement(document.createElement('button'));
+        LBtn.setAttribute('type', 'button');
+        LBtn.className := 'btn btn-sm';
+        LBtn.innerHTML := SvgIcon('refresh') + ' Retry Run';
+        LBtn.setAttribute('title', 'Submit a new job with these exact frozen request settings (keeps the failed run in history)');
+        LBtn.setAttribute('data-job-id', LId);
+        Listen(LBtn, 'click', procedure(AE: TJSEvent)
+        begin
+          RetryFailedJobApi(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+        end);
+        LActions.appendChild(LBtn);
       end;
       LRow.appendChild(LActions);
       LHost.appendChild(LRow);
@@ -8785,7 +9325,7 @@ begin
       El('jobs-count').textContent := IntToStr(FJobs.length) + ' jobs';
   end;
   if (LHost <> nil) and (LShown = 0) then
-    LHost.innerHTML := '<p class="muted">No generations match the active style/fit filters.</p>';
+    LHost.innerHTML := '<p class="muted">No jobs match the active status/style/fit filters.</p>';
   if (LSel <> nil) and (FResultJobId <> '') then
     LSel.value := FResultJobId;
   DrawMusicLibrary;
@@ -8793,10 +9333,25 @@ end;
 
 procedure TStudioLearnWorkbench.DrawReviewsList;
 var
-  LHost, LRow, LInfo, LNavBadge, LSubBadge: TJSElement;
-  LItem: TJSObject;
+  LHost, LRow, LInfo, LActions, LNavBadge, LSubBadge: TJSElement;
+  LRevLink: TJSHTMLAnchorElement;
+  LBtn: TJSHTMLButtonElement;
+  LItem, LJob, LProv: TJSObject;
   I, LPending: Integer;
-  LStatus, LQ, LId: String;
+  LStatus, LQ, LId, LJobId, LTitle, LMeta, LSlice, LDateStr, LBpm: String;
+  function ParseReviewJobId(const ARevId: String): String;
+  var
+    LBody: String;
+    K: Integer;
+  begin
+    Result := '';
+    if Pos('studio_', ARevId) <> 1 then Exit;
+    LBody := Copy(ARevId, 8, Length(ARevId));
+    K := Length(LBody);
+    while (K > 0) and (LBody[K] >= '0') and (LBody[K] <= '9') do Dec(K);
+    if (K > 1) and (LBody[K] = '_') then
+      Result := Copy(LBody, 1, K - 1);
+  end;
 begin
   LHost := El('inline-reviews-list');
   LPending := 0;
@@ -8831,16 +9386,68 @@ begin
     if LStatus = 'answered' then Continue;
     LId := JStr(LItem, 'id');
     LQ := JStr(LItem, 'question', 'Listening review');
+    LJobId := ParseReviewJobId(LId);
+    LJob := FindJobById(LJobId);
+    LProv := TrackProv(LJob);
+
     LRow := document.createElement('div');
     LRow.className := 'list-row';
     LInfo := document.createElement('div');
-    LInfo.innerHTML :=
-      '<div class="list-row-title">' + LQ + '</div>' +
-      '<div class="list-row-meta">' + LId + ' · ' + JStr(LItem, 'kind', 'single') + '</div>';
+    if LJob <> nil then
+    begin
+      LTitle := TrackShortTitle(LJob);
+      LSlice := JStr(LProv, 'slice_label', '');
+      LBpm := FormatTrackBpmLabel(LProv, nil);
+      LDateStr := FormatTrackDateShort(TrackCreatedMs(LJob), TJSDate.now);
+      LMeta := LTitle;
+      if LSlice <> '' then LMeta := LMeta + ' · Slice ' + LSlice;
+      if LBpm <> '' then LMeta := LMeta + ' · ' + LBpm;
+      if LDateStr <> '' then LMeta := LMeta + ' · ' + LDateStr;
+      LInfo.innerHTML :=
+        '<div class="list-row-title">' + EscapeHtml(LQ) + '</div>' +
+        '<div class="review-linked-meta">' + EscapeHtml(LMeta) + '</div>' +
+        '<div class="list-row-meta">' + EscapeHtml(LId) + ' · ' + EscapeHtml(JStr(LItem, 'kind', 'single')) + '</div>';
+    end
+    else
+    begin
+      LInfo.innerHTML :=
+        '<div class="list-row-title">' + EscapeHtml(LQ) + '</div>' +
+        '<div class="list-row-meta">' + EscapeHtml(LId) + ' · ' + EscapeHtml(JStr(LItem, 'kind', 'single')) + '</div>';
+    end;
     LRow.appendChild(LInfo);
-    LRow.innerHTML := LRow.innerHTML +
-      '<a class="btn btn-accent" href="listen.html?request=' + encodeURIComponent(LId) + '">' +
-      SvgIcon('headphones') + ' Review</a>';
+
+    LActions := document.createElement('div');
+    LActions.className := 'row-actions';
+    LRevLink := TJSHTMLAnchorElement(document.createElement('a'));
+    LRevLink.className := 'btn btn-accent';
+    LRevLink.href := 'listen.html?request=' + encodeURIComponent(LId);
+    LRevLink.innerHTML := SvgIcon('headphones') + ' Review';
+    LActions.appendChild(LRevLink);
+    if (LJob <> nil) and (JStr(LJob, 'status', '') = 'completed') then
+    begin
+      LBtn := TJSHTMLButtonElement(document.createElement('button'));
+      LBtn.setAttribute('type', 'button');
+      LBtn.className := 'btn btn-sm';
+      LBtn.innerHTML := SvgIcon('waveform') + ' Open on Stage';
+      LBtn.setAttribute('data-job-id', LJobId);
+      Listen(LBtn, 'click', procedure(AE: TJSEvent)
+      begin
+        ShowJobResult(TJSElement(AE.currentTarget).getAttribute('data-job-id'), True);
+      end);
+      LActions.appendChild(LBtn);
+
+      LBtn := TJSHTMLButtonElement(document.createElement('button'));
+      LBtn.setAttribute('type', 'button');
+      LBtn.className := 'btn btn-sm';
+      LBtn.innerHTML := SvgIcon('layers') + ' X-Ray';
+      LBtn.setAttribute('data-job-id', LJobId);
+      Listen(LBtn, 'click', procedure(AE: TJSEvent)
+      begin
+        OpenSongXRay(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+      end);
+      LActions.appendChild(LBtn);
+    end;
+    LRow.appendChild(LActions);
     LHost.appendChild(LRow);
   end;
 end;
@@ -9144,8 +9751,7 @@ begin
     if InputEl('album-desc-input') <> nil then InputEl('album-desc-input').value := '';
   end;
   LModal.removeAttribute('hidden');
-  if InputEl('album-name-input') <> nil then
-    InputEl('album-name-input').focus;
+  ActivateModalFocus(LModal, El('album-name-input'));
 end;
 
 procedure TStudioLearnWorkbench.CloseAlbumModal;
@@ -9154,6 +9760,7 @@ begin
   FModalSeedJobId := '';
   if El('album-modal') <> nil then
     El('album-modal').setAttribute('hidden', 'hidden');
+  RestoreModalFocus;
 end;
 
 procedure TStudioLearnWorkbench.OpenAlbumPickModal(const AMode, ATargetId: String);
@@ -9193,6 +9800,10 @@ begin
   end;
   DrawAlbumPickList;
   LModal.removeAttribute('hidden');
+  if AMode = 'album' then
+    ActivateModalFocus(LModal, El('album-pick-search'))
+  else
+    ActivateModalFocus(LModal, nil);
 end;
 
 procedure TStudioLearnWorkbench.CloseAlbumPickModal;
@@ -9202,6 +9813,7 @@ begin
   FPickSearch := '';
   if El('album-pick-modal') <> nil then
     El('album-pick-modal').setAttribute('hidden', 'hidden');
+  RestoreModalFocus;
 end;
 
 procedure TStudioLearnWorkbench.DrawAlbumPickList;
@@ -9366,7 +9978,7 @@ begin
     else if FActiveToolTab = 'organize' then
       DrawToolAlbumChecks;
   end;
-  if AOpen and (FResultJobId <> '') and (FActiveXRay = nil) then
+  if AOpen and (FResultJobId <> '') and ((FActiveXRay = nil) or (FActiveXRayJobId <> FResultJobId)) then
     LoadJobXRay(FResultJobId);
 end;
 
@@ -9423,15 +10035,18 @@ end;
 
 procedure TStudioLearnWorkbench.SyncNowPlayingHeader;
 var
-  LJob, LProv: TJSObject;
+  LJob, LProv, LXRayMatch: TJSObject;
   LTitle, LStyle, LSlice, LSub, LDateStr, LArt1, LArt2, LSum: String;
   LBpm: Integer;
   LCreatedMs: Double;
 begin
   LJob := FindJobById(FResultJobId);
   LProv := TrackProv(LJob);
-  if (LProv = nil) and (FActiveXRay <> nil) and isObject(FActiveXRay['provenance']) then
-    LProv := TJSObject(FActiveXRay['provenance']);
+  LXRayMatch := nil;
+  if (FActiveXRay <> nil) and (FActiveXRayJobId = FResultJobId) then
+    LXRayMatch := FActiveXRay;
+  if (LProv = nil) and (LXRayMatch <> nil) and isObject(LXRayMatch['provenance']) then
+    LProv := TJSObject(LXRayMatch['provenance']);
   if LJob <> nil then
     LTitle := TrackShortTitle(LJob)
   else if LProv <> nil then
@@ -9447,8 +10062,8 @@ begin
 
   LSub := LStyle;
   if LSlice <> '' then LSub := LSub + ' · ' + LSlice;
-  if FormatTrackBpmLabel(LProv, FActiveXRay) <> '' then
-    LSub := LSub + ' · ' + FormatTrackBpmLabel(LProv, FActiveXRay);
+  if FormatTrackBpmLabel(LProv, LXRayMatch) <> '' then
+    LSub := LSub + ' · ' + FormatTrackBpmLabel(LProv, LXRayMatch);
   if LDateStr <> '' then LSub := LSub + ' · ' + LDateStr;
 
   LArt1 := RenderWfcArt(LStyle + '|tag', LStyle, 'genre', LSum);
@@ -9489,9 +10104,11 @@ begin
   if InputEl('np-seek') <> nil then
     InputEl('np-seek').disabled := (LAudio = nil) or (FResultJobId = '');
   if El('btn-xray-play') <> nil then
-    El('btn-xray-play').innerHTML := IfThen(LPlaying, SvgIcon('pause') + ' Pause', SvgIcon('play') + ' Play');
+    El('btn-xray-play').innerHTML := IfThen(LPlaying and (FResultJobId = ActiveXRayTargetId),
+      SvgIcon('pause') + ' Pause', SvgIcon('play') + ' Play');
   if El('btn-vox-play') <> nil then
-    El('btn-vox-play').innerHTML := IfThen(LPlaying, SvgIcon('pause'), SvgIcon('play'));
+    El('btn-vox-play').innerHTML := IfThen(LPlaying and (FResultJobId = ActiveXRayTargetId),
+      SvgIcon('pause'), SvgIcon('play'));
 
   // Update active highlight & animated equalizer bars on visible track rows
   LNodes := document.querySelectorAll('.track-row');
@@ -10713,11 +11330,9 @@ begin
   if LInp <> nil then
     LInp.value := AStyleName;
   LModal.removeAttribute('hidden');
+  ActivateModalFocus(LModal, El('style-rename-input'));
   if LInp <> nil then
-  begin
-    LInp.focus;
     LInp.select;
-  end;
 end;
 
 procedure TStudioLearnWorkbench.CloseStyleRenameModal;
@@ -10726,6 +11341,7 @@ begin
   FRenameStyleOldName := '';
   if El('style-rename-modal') <> nil then
     El('style-rename-modal').setAttribute('hidden', 'hidden');
+  RestoreModalFocus;
 end;
 
 procedure TStudioLearnWorkbench.RenameStyleApi(const AStyleId, ANewName: String);
@@ -10879,11 +11495,12 @@ procedure TStudioLearnWorkbench.DrawBulkSourcePicker;
 var
   LHost, LChipsHost: TJSElement;
   LChip: TJSHTMLButtonElement;
-  LAvail, LColList, LChildClips, LOrphans: TJSArray;
+  LAvail, LColList, LChildClips, LVisibleClips, LOrphans: TJSArray;
   LClipsByParent, LColCounts, LEntry, LClip, LRec: TJSObject;
-  I, J, LShown: Integer;
+  I, J, LShown, LVisibleClipCount: Integer;
   LCol, LQ, LParentId, LEntryId: String;
   LParentMatch, LAnyChildMatch: Boolean;
+  LSelectAllBtn: TJSHTMLButtonElement;
   function BuildWholeEntry(const AEnt: TJSObject): TQueueEntry;
   var
     LC, LT: String;
@@ -10991,13 +11608,14 @@ var
     LRow.appendChild(LInfo);
     AParent.appendChild(LRow);
   end;
-  procedure RenderBulkSourceGroup(const AEntry: TJSObject; const AChildClips: TJSArray);
+  procedure RenderBulkSourceGroup(const AEntry: TJSObject; const AChildClips: TJSArray;
+    const ATotalClipCount: Integer);
   var
     LGrp, LHd, LChv, LInfo, LWholeLbl, LCList: TJSElement;
     LWholeChk: TJSHTMLInputElement;
     LSrcPlay: TJSHTMLButtonElement;
     LEnt: TQueueEntry;
-    LId, LColName, LDisp: String;
+    LId, LColName, LDisp, LClipPill: String;
     LExp, LWholeSel: Boolean;
     K: Integer;
   begin
@@ -11010,6 +11628,12 @@ var
       LExp := Boolean(FBulkExpandedSources[LId])
     else
       LExp := (AChildClips.length > 0);
+    if AChildClips.length < ATotalClipCount then
+      LClipPill := IntToStr(AChildClips.length) + ' / ' + IntToStr(ATotalClipCount) + ' matching'
+    else if AChildClips.length > 0 then
+      LClipPill := IntToStr(AChildClips.length) + IfThen(AChildClips.length = 1, ' clip', ' clips')
+    else
+      LClipPill := '';
 
     LGrp := document.createElement('div');
     LGrp.className := 'source-group bulk-source-group' + IfThen(LExp, ' is-expanded', '');
@@ -11062,7 +11686,7 @@ var
     LInfo.innerHTML :=
       '<div class="source-parent-title"><span class="cat-badge">' + EscapeHtml(LColName) + '</span> ' +
       '<span class="source-title-text">' + EscapeHtml(LDisp) + '</span>' +
-      IfThen(AChildClips.length > 0, ' <span class="clip-count-pill">' + IntToStr(AChildClips.length) + ' clips</span>', '') +
+      IfThen(LClipPill <> '', ' <span class="clip-count-pill">' + EscapeHtml(LClipPill) + '</span>', '') +
       '</div>' +
       '<div class="source-parent-meta">' + FormatClock(JNum(AEntry, 'duration_ms', 0) / 1000.0) + '</div>';
     Listen(LInfo, 'click', procedure(AE: TJSEvent)
@@ -11153,6 +11777,7 @@ begin
 
   LQ := LowerCase(Trim(FBulkPickerSearch));
   LShown := 0;
+  LVisibleClipCount := 0;
   for I := 0 to LAvail.length - 1 do
   begin
     LEntry := TJSObject(LAvail[I]);
@@ -11164,27 +11789,42 @@ begin
     else
       LChildClips := TJSArray.new;
     LParentMatch := (LQ = '') or (Pos(LQ, EntrySearchText(LEntry)) > 0);
+    LVisibleClips := TJSArray.new;
     LAnyChildMatch := False;
-    if LQ <> '' then
+    if (LQ <> '') and (not LParentMatch) then
+    begin
       for J := 0 to LChildClips.length - 1 do
         if Pos(LQ, LowerCase(JStr(TJSObject(LChildClips[J]), 'label', '') + ' ' +
            JoinJsonStrings(TJSObject(LChildClips[J])['classifications']))) > 0 then
         begin
+          LVisibleClips.push(LChildClips[J]);
           LAnyChildMatch := True;
-          Break;
         end;
+    end
+    else
+      LVisibleClips := LChildClips;
     if (not LParentMatch) and (not LAnyChildMatch) then Continue;
     Inc(LShown);
-    RenderBulkSourceGroup(LEntry, LChildClips);
+    Inc(LVisibleClipCount, LVisibleClips.length);
+    RenderBulkSourceGroup(LEntry, LVisibleClips, LChildClips.length);
   end;
 
   if (LOrphans.length > 0) and (FBulkPickerCollection = '') then
   begin
-    Inc(LShown);
     for I := 0 to LOrphans.length - 1 do
       if (LQ = '') or (Pos(LQ, LowerCase(JStr(TJSObject(LOrphans[I]), 'label', '') + ' ' +
          JoinJsonStrings(TJSObject(LOrphans[I])['classifications']))) > 0) then
+      begin
+        Inc(LShown);
+        Inc(LVisibleClipCount);
         AppendBulkClipRow(LHost, TJSObject(LOrphans[I]));
+      end;
+  end;
+  LSelectAllBtn := TJSHTMLButtonElement(El('btn-bulk-select-all'));
+  if LSelectAllBtn <> nil then
+  begin
+    LSelectAllBtn.textContent := 'Select Visible Clips (' + IntToStr(LVisibleClipCount) + ')';
+    LSelectAllBtn.disabled := (LVisibleClipCount = 0);
   end;
   // Reflect any active audition on freshly rendered play buttons
   SyncSlicerAuditionUI;
@@ -11565,9 +12205,26 @@ begin
   Listen(El('btn-np-xray'), 'click', procedure(AE: TJSEvent) begin OpenSongXRay(FResultJobId); end);
   Listen(El('btn-tools-open-xray'), 'click', procedure(AE: TJSEvent) begin OpenSongXRay(FResultJobId); end);
   Listen(El('btn-xray-back'), 'click', procedure(AE: TJSEvent) begin SwitchStageMode('learned'); end);
-  Listen(El('btn-xray-play'), 'click', procedure(AE: TJSEvent) begin ToggleNowPlayingPlay; end);
-  Listen(El('btn-xray-stems'), 'click', procedure(AE: TJSEvent) begin SetToolsOpen(True, 'stems'); end);
-  Listen(El('btn-xray-delete-track'), 'click', procedure(AE: TJSEvent) begin ConfirmDeleteTrack(FResultJobId); end);
+  Listen(El('btn-xray-play'), 'click', procedure(AE: TJSEvent)
+  var
+    LTarget: String;
+  begin
+    LTarget := ActiveXRayTargetId;
+    if (LTarget <> '') and (LTarget <> FResultJobId) then
+      ShowJobResult(LTarget, False, True)
+    else
+      ToggleNowPlayingPlay;
+  end);
+  Listen(El('btn-xray-stems'), 'click', procedure(AE: TJSEvent)
+  var
+    LTarget: String;
+  begin
+    LTarget := ActiveXRayTargetId;
+    if (LTarget <> '') and (LTarget <> FResultJobId) then
+      ShowJobResult(LTarget, False, False);
+    SetToolsOpen(True, 'stems');
+  end);
+  Listen(El('btn-xray-delete-track'), 'click', procedure(AE: TJSEvent) begin ConfirmDeleteTrack(ActiveXRayTargetId); end);
   Listen(El('btn-tool-delete-track'), 'click', procedure(AE: TJSEvent) begin ConfirmDeleteTrack(FResultJobId); end);
 
   // Unified Confirmation Modal
@@ -11601,6 +12258,19 @@ begin
   Listen(El('upload-modal'), 'click', procedure(AE: TJSEvent)
   begin
     if AE.target = El('upload-modal') then CloseUploadModal;
+  end);
+  Listen(El('upload-dropzone'), 'keydown', procedure(AE: TJSEvent)
+  var
+    LKe: TJSKeyboardEvent;
+    LInp: TJSElement;
+  begin
+    LKe := TJSKeyboardEvent(AE);
+    if (LKe.key = 'Enter') or (LKe.key = ' ') then
+    begin
+      AE.preventDefault;
+      LInp := El('upload-file-input');
+      if LInp <> nil then TJSHTMLElement(LInp).click;
+    end;
   end);
   Listen(El('upload-file-input'), 'change', procedure(AE: TJSEvent)
   var
@@ -11736,23 +12406,14 @@ begin
   Listen(El('btn-bulk-select-all'), 'click', procedure(AE: TJSEvent)
   var
     K, LAdded: Integer;
-    LCl, LR, LM, LParent, LChildHit: TJSObject;
+    LCl, LR, LM, LParent: TJSObject;
     LLab, LTg, LQ, LPid: String;
     LEnt: TQueueEntry;
-    LHit: Boolean;
+    LHit, LParentHit: Boolean;
   begin
-    { Mirror the picker exactly: honour the active collection chip and search,
-      selecting every clip of each source group currently listed. }
+    { Mirror the picker 1:1: select ONLY clips currently visible under the
+      active collection chip and search query — never unrelated siblings. }
     LQ := LowerCase(Trim(FBulkPickerSearch));
-    LChildHit := TJSObject.new;
-    for K := 0 to FSavedClips.length - 1 do
-    begin
-      LCl := TJSObject(FSavedClips[K]);
-      LPid := JStr(TJSObject(LCl['recipe']), 'parent_id', '');
-      LHit := (LQ = '') or (Pos(LQ, LowerCase(JStr(LCl, 'label', '') + ' ' +
-        JoinJsonStrings(LCl['classifications']))) > 0);
-      if (LPid <> '') and LHit then LChildHit[LPid] := True;
-    end;
     LAdded := 0;
     for K := 0 to FSavedClips.length - 1 do
     begin
@@ -11772,8 +12433,8 @@ begin
       begin
         if (FBulkPickerCollection <> '') and
            (JStr(LParent, 'collection_name', 'general') <> FBulkPickerCollection) then Continue;
-        if (LQ <> '') and (Pos(LQ, EntrySearchText(LParent)) = 0) and
-           not isBoolean(LChildHit[LPid]) then Continue;
+        LParentHit := (LQ = '') or (Pos(LQ, EntrySearchText(LParent)) > 0);
+        if (not LParentHit) and (not LHit) then Continue;
       end;
       LLab := Trim(JStr(LCl, 'label', ''));
       LTg := JoinJsonStrings(LCl['classifications']);
@@ -11801,7 +12462,7 @@ begin
     DrawBulkSourcePicker;
     DrawBulkBasket;
     if LAdded = 0 then
-      ShowToast('No additional clips match the current filter.')
+      ShowToast('No additional visible clips match the current filter.')
     else
       ShowToast('Added ' + IntToStr(LAdded) + ' visible clip(s) · ' + IntToStr(Length(FBulkBasket)) + ' selected for Bulk Styles.');
   end);
@@ -12073,11 +12734,22 @@ begin
   Listen(El('learn-result-audio'), 'loadedmetadata', procedure(AE: TJSEvent)
   var
     LAudio: TJSHTMLAudioElement;
+    LTargetSec: Double;
   begin
     LAudio := AudioEl('learn-result-audio');
     if (LAudio <> nil) and MediaDurationOk(LAudio.duration) then
     begin
-      if FPendingSeekFrac >= 0 then
+      if FPendingSeekSec >= 0 then
+      begin
+        LTargetSec := Max(0.0, Min(Max(0.0, LAudio.duration - 0.05), FPendingSeekSec));
+        FPendingSeekSec := -1;
+        FPendingSeekFrac := -1;
+        try
+          LAudio.currentTime := LTargetSec;
+        except
+        end;
+      end
+      else if FPendingSeekFrac >= 0 then
       begin
         try
           LAudio.currentTime := FPendingSeekFrac * LAudio.duration;
@@ -12088,8 +12760,45 @@ begin
       if El('np-time-dur') <> nil then El('np-time-dur').textContent := FormatClock(LAudio.duration);
       if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LAudio.currentTime);
       if InputEl('np-seek') <> nil then InputEl('np-seek').value := IntToStr(Round((LAudio.currentTime / LAudio.duration) * 1000.0));
+      if (FActiveScore <> nil) and (FActiveXRayJobId = FResultJobId) then
+        DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore,
+          Max(0.0, Min(1.0, LAudio.currentTime / LAudio.duration)), FResultPart);
     end;
     SyncPlayingUI;
+  end);
+  Listen(El('learned-piano-canvas'), 'click', procedure(AE: TJSEvent)
+  var
+    LMe: TJSMouseEvent;
+    LCanvas: TJSHTMLCanvasElement;
+    LRect: TJSDOMRect;
+    LAudio: TJSHTMLAudioElement;
+    LCanvasX, LGridW, LFrac: Double;
+  begin
+    if (FResultJobId = '') or (FActiveScore = nil) then Exit;
+    LCanvas := CanvasEl('learned-piano-canvas');
+    if LCanvas = nil then Exit;
+    LMe := TJSMouseEvent(AE);
+    LRect := LCanvas.getBoundingClientRect;
+    if LRect.width <= 0 then Exit;
+    LCanvasX := (LMe.clientX - LRect.left) * (LCanvas.width / LRect.width);
+    LGridW := Max(1.0, LCanvas.width - PianoRollLeftMargin - 8);
+    LFrac := Max(0.0, Min(1.0, (LCanvasX - PianoRollLeftMargin) / LGridW));
+    LAudio := AudioEl('learn-result-audio');
+    if (LAudio <> nil) and (LAudio.src <> '') and MediaDurationOk(LAudio.duration) then
+    begin
+      try
+        LAudio.currentTime := LFrac * LAudio.duration;
+      except
+      end;
+      if El('np-time-cur') <> nil then El('np-time-cur').textContent := FormatClock(LAudio.currentTime);
+      if InputEl('np-seek') <> nil then InputEl('np-seek').value := IntToStr(Round(LFrac * 1000.0));
+      DrawJobPianoRoll(LCanvas, FActiveScore, LFrac, FResultPart);
+    end
+    else
+    begin
+      FPendingSeekFrac := LFrac;
+      ToggleNowPlayingPlay;
+    end;
   end);
   Listen(El('learn-result-audio'), 'timeupdate', procedure(AE: TJSEvent)
   var
@@ -12329,6 +13038,10 @@ begin
     end;
     if (El('confirm-modal') <> nil) and not El('confirm-modal').hasAttribute('hidden') then Exit;
     if (El('upload-modal') <> nil) and not El('upload-modal').hasAttribute('hidden') then Exit;
+    if (El('album-modal') <> nil) and not El('album-modal').hasAttribute('hidden') then Exit;
+    if (El('album-pick-modal') <> nil) and not El('album-pick-modal').hasAttribute('hidden') then Exit;
+    if (El('style-rename-modal') <> nil) and not El('style-rename-modal').hasAttribute('hidden') then Exit;
+    if (El('learn-style-popover') <> nil) and not El('learn-style-popover').hasAttribute('hidden') then Exit;
     AE.preventDefault;
     LSl := AudioEl('slicer-audio');
     LRes := AudioEl('learn-result-audio');
@@ -12343,10 +13056,67 @@ begin
       ToggleNowPlayingPlay;
   end);
 
-  // Escape closes modals, context popover, or hides the Studio Tools drawer cleanly
+  // Escape closes modals/drawers; Tab stays trapped inside any active dialog (B04)
   Listen(document, 'keydown', procedure(AE: TJSEvent)
+  const
+    CDialogIds: array[0..8] of String = (
+      'confirm-modal', 'upload-modal', 'style-rename-modal', 'album-modal',
+      'album-pick-modal', 'learn-style-popover', 'clip-xray-backdrop',
+      'inst-picker-modal', 'palette-picker-modal');
+  var
+    LKe: TJSKeyboardEvent;
+    LModal, LNode, LFirst, LLast: TJSElement;
+    LNodes: TJSNodeList;
+    LRect: TJSDOMRect;
+    K: Integer;
   begin
-    if TJSKeyboardEvent(AE).key = 'Escape' then
+    LKe := TJSKeyboardEvent(AE);
+    if LKe.key = 'Tab' then
+    begin
+      LModal := nil;
+      for K := 0 to High(CDialogIds) do
+      begin
+        LNode := El(CDialogIds[K]);
+        if (LNode <> nil) and (not LNode.hasAttribute('hidden')) then
+        begin
+          LModal := LNode;
+          Break;
+        end;
+      end;
+      if LModal = nil then Exit;
+      LNodes := LModal.querySelectorAll(
+        'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]):not([type="file"]), ' +
+        'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+      LFirst := nil;
+      LLast := nil;
+      for K := 0 to LNodes.length - 1 do
+      begin
+        LNode := TJSElement(LNodes.item(K));
+        LRect := LNode.getBoundingClientRect;
+        if (LRect.width <= 0) and (LRect.height <= 0) then Continue;
+        if LFirst = nil then LFirst := LNode;
+        LLast := LNode;
+      end;
+      if LFirst = nil then Exit;
+      if (document.activeElement = nil) or (not LModal.contains(document.activeElement)) then
+      begin
+        AE.preventDefault;
+        if LKe.shiftKey then TJSHTMLElement(LLast).focus
+        else TJSHTMLElement(LFirst).focus;
+      end
+      else if LKe.shiftKey and (document.activeElement = LFirst) then
+      begin
+        AE.preventDefault;
+        TJSHTMLElement(LLast).focus;
+      end
+      else if (not LKe.shiftKey) and (document.activeElement = LLast) then
+      begin
+        AE.preventDefault;
+        TJSHTMLElement(LFirst).focus;
+      end;
+      Exit;
+    end;
+    if LKe.key = 'Escape' then
     begin
       if (El('confirm-modal') <> nil) and (not El('confirm-modal').hasAttribute('hidden')) then
         CloseConfirmModal
@@ -12482,6 +13252,8 @@ begin
 
   Listen(El('slicer-handle-left'), 'pointerdown', procedure(AE: TJSEvent) begin StartHandleDrag('left', AE); end);
   Listen(El('slicer-handle-right'), 'pointerdown', procedure(AE: TJSEvent) begin StartHandleDrag('right', AE); end);
+  Listen(El('slicer-handle-left'), 'keydown', procedure(AE: TJSEvent) begin HandleSlicerHandleKey('left', AE); end);
+  Listen(El('slicer-handle-right'), 'keydown', procedure(AE: TJSEvent) begin HandleSlicerHandleKey('right', AE); end);
   Listen(El('slicer-sel-body'), 'pointerdown', procedure(AE: TJSEvent) begin StartHandleDrag('body', AE); end);
   Listen(El('slicer-minimap-wrap'), 'pointerdown', procedure(AE: TJSEvent)
   begin
@@ -12833,6 +13605,11 @@ begin
     UpdateMultiGraphSummary;
   end);
 
+  Listen(El('jobs-filter-status'), 'change', procedure(AE: TJSEvent)
+  begin
+    FJobsStatusFilter := SelectEl('jobs-filter-status').value;
+    DrawJobsList;
+  end);
   Listen(El('jobs-filter-style'), 'change', procedure(AE: TJSEvent)
   begin
     FJobsStyleFilter := SelectEl('jobs-filter-style').value;
@@ -12933,8 +13710,14 @@ begin
     if FVoxelStage <> nil then FVoxelStage.StepByCells(-1);
   end);
   Listen(El('btn-vox-play'), 'click', procedure(AE: TJSEvent)
+  var
+    LTarget: String;
   begin
-    ToggleNowPlayingPlay;
+    LTarget := ActiveXRayTargetId;
+    if (LTarget <> '') and (LTarget <> FResultJobId) then
+      ShowJobResult(LTarget, False, True)
+    else
+      ToggleNowPlayingPlay;
   end);
   Listen(El('btn-vox-next-step'), 'click', procedure(AE: TJSEvent)
   begin

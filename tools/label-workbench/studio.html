@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=31">
+  <link rel="stylesheet" href="studio.css?v=32">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -307,11 +307,11 @@ SOFTWARE.
             <div id="slicer-markers-layer" class="slicer-markers-layer"></div>
             <div id="slicer-sel-overlay" class="slicer-sel-overlay">
               <div id="slicer-sel-body" class="slicer-sel-body" title="Drag to move selection window"></div>
-              <div id="slicer-handle-left" class="slicer-handle slicer-handle-left" role="slider" aria-label="Selection start handle" tabindex="0">
+              <div id="slicer-handle-left" class="slicer-handle slicer-handle-left" role="slider" aria-label="Selection start handle" aria-valuemin="0" aria-valuemax="60" aria-valuenow="0" aria-valuetext="00:00" tabindex="0">
                 <span class="slicer-handle-grip"></span>
                 <span id="slicer-tip-left" class="slicer-handle-tip">00:00</span>
               </div>
-              <div id="slicer-handle-right" class="slicer-handle slicer-handle-right" role="slider" aria-label="Selection end handle" tabindex="0">
+              <div id="slicer-handle-right" class="slicer-handle slicer-handle-right" role="slider" aria-label="Selection end handle" aria-valuemin="0" aria-valuemax="60" aria-valuenow="60" aria-valuetext="01:00" tabindex="0">
                 <span class="slicer-handle-grip"></span>
                 <span id="slicer-tip-right" class="slicer-handle-tip">01:00</span>
               </div>
@@ -682,6 +682,8 @@ SOFTWARE.
           </div>
         </div>
 
+        <div id="xray-lineage-bar" class="xray-lineage-bar card" hidden></div>
+
         <div class="stage-mode-bar">
           <div class="segmented-group" role="tablist" aria-label="Song X-Ray view">
             <button type="button" class="seg-btn active" data-graph-mode="xray" role="tab" aria-selected="true">
@@ -1014,6 +1016,11 @@ SOFTWARE.
             <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-arrow-left"/></svg>
             <span>Back to Stage</span>
           </button>
+          <div class="sandbox-identity">
+            <strong>3D Scratch Sandbox</strong>
+            <span class="badge">In-Browser WFC</span>
+            <span class="muted">Separate scratch lattice — learned catalog tracks live on Stage</span>
+          </div>
           <span id="status-line" class="status-line" role="status" aria-live="polite">Initializing Pythian engine…</span>
         </div>
         <div class="sandbox-toolbar card">
@@ -1448,9 +1455,11 @@ SOFTWARE.
               </div>
               <div class="patch-bar">
                 <select id="rack-patch" aria-label="Built-in patch"></select>
-                <button id="btn-apply-bass" type="button" class="btn">→ Bass</button>
-                <button id="btn-apply-harmony" type="button" class="btn">→ Chords</button>
-                <button id="btn-apply-lead" type="button" class="btn">→ Lead</button>
+                <span class="patch-target-hint">Assign to 3D Sandbox:</span>
+                <button id="btn-apply-bass" type="button" class="btn" title="Assign edited Synth Rack patch to 3D Scratch Sandbox Bass role">→ Sandbox Bass</button>
+                <button id="btn-apply-harmony" type="button" class="btn" title="Assign edited Synth Rack patch to 3D Scratch Sandbox Chords role">→ Sandbox Chords</button>
+                <button id="btn-apply-lead" type="button" class="btn" title="Assign edited Synth Rack patch to 3D Scratch Sandbox Lead role">→ Sandbox Lead</button>
+                <button id="btn-rack-open-sandbox" type="button" class="btn btn-sm btn-accent" title="Jump to the in-browser 3D Scratch Sandbox">Open 3D Sandbox</button>
               </div>
             </div>
 
@@ -1610,6 +1619,13 @@ SOFTWARE.
               <select id="jobs-filter-style" aria-label="Filter by style">
                 <option value="">All Styles</option>
               </select>
+              <select id="jobs-filter-status" aria-label="Filter by job status">
+                <option value="">All Statuses</option>
+                <option value="completed">Completed</option>
+                <option value="active">Running / Queued</option>
+                <option value="failed">Failed</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
               <select id="jobs-filter-fit" aria-label="Filter by fit rating">
                 <option value="">All Fit Ratings</option>
                 <option value="fits">Fits Style</option>
@@ -1697,6 +1713,8 @@ SOFTWARE.
               </div>
             </div>
           </div>
+
+          <div id="cmp-availability-note" class="cmp-availability-note muted">Stems from this render keep your listening position.</div>
 
           <!-- Hidden engine: the Now Playing dock drives Play / Pause / Seek for this element -->
           <audio id="learn-result-audio" preload="none" hidden></audio>
@@ -1915,7 +1933,7 @@ SOFTWARE.
         </button>
       </div>
       <div class="modal-body">
-        <label class="upload-dropzone" id="upload-dropzone">
+        <label class="upload-dropzone" id="upload-dropzone" role="button" tabindex="0" aria-label="Choose an audio file from your device">
           <input id="upload-file-input" type="file" accept=".wav,audio/wav,audio/x-wav,audio/mpeg,audio/mp4,audio/flac,audio/ogg,audio/*">
           <svg class="ico upload-drop-ico" aria-hidden="true"><use href="#ico-upload"/></svg>
           <strong id="upload-file-name">Tap to choose an audio file from your device</strong>
@@ -2308,7 +2326,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=31"></script>
+  <script src="studio.js?v=32"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

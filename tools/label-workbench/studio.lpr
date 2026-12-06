@@ -1077,7 +1077,9 @@ begin
   if (ARole < 0) or (ARole > 2) then Exit;
   FCustomRecipes[ARole] := BuildRackRecipe;
   FCustomRecipeActive[ARole] := True;
-  SetStatus('Applied custom Synth Rack patch to ' + LatticeRoleName(ARole) + ' track.');
+  SetStatus('Applied custom Synth Rack patch to 3D Scratch Sandbox ' + LatticeRoleName(ARole) + ' role.');
+  if FLearn <> nil then
+    FLearn.ShowToast('Assigned "' + FCustomRecipes[ARole].Caption + '" to 3D Scratch Sandbox ' + LatticeRoleName(ARole) + '.');
   if FPlayer.IsPlaying then
   begin
     FPlayer.StopMain;
@@ -1564,6 +1566,11 @@ begin
   Listen(El('btn-apply-bass'), 'click', procedure(AE: TJSEvent) begin ApplyRackToRole(0); end);
   Listen(El('btn-apply-harmony'), 'click', procedure(AE: TJSEvent) begin ApplyRackToRole(1); end);
   Listen(El('btn-apply-lead'), 'click', procedure(AE: TJSEvent) begin ApplyRackToRole(2); end);
+  Listen(El('btn-rack-open-sandbox'), 'click', procedure(AE: TJSEvent)
+  begin
+    SwitchTab('compose');
+    if FLearn <> nil then FLearn.SwitchStageMode('sandbox');
+  end);
 
   LNodes := document.querySelectorAll('.chord-btn');
   for I := 0 to LNodes.length - 1 do

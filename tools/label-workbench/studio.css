@@ -4513,6 +4513,7 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   .tools-drawer-head { flex-wrap: wrap; }
   .tools-drawer-head-actions { flex-wrap: nowrap; }
   .settings-chip { width: 100%; justify-content: center; }
+  .slicer-action-bar .settings-chip { grid-column: 1 / -1; width: 100%; max-width: 100%; }
 }
 
 /* ===================== v14 UX polish: transport, startup & QoL ===================== */
@@ -4579,9 +4580,13 @@ body.has-now-playing .studio-toast { bottom: 92px; }
 .settings-chip {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
   min-height: 30px;
-  padding: 4px 10px;
+  padding: 5px 10px;
   border-radius: 999px;
   border: 1px dashed var(--border-hi);
   background: transparent;
@@ -4589,10 +4594,93 @@ body.has-now-playing .studio-toast { bottom: 92px; }
   font: inherit;
   font-family: var(--mono);
   font-size: 11.5px;
+  line-height: 1.3;
+  text-align: center;
   cursor: pointer;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .settings-chip:hover { color: var(--text); border-color: var(--cyan); }
+.xray-lineage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border-color: rgba(34, 211, 238, 0.35);
+  background: rgba(15, 23, 42, 0.72);
+}
+.xray-lineage-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+}
+.sandbox-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+.patch-target-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cmp-availability-note {
+  font-size: 11.5px;
+  margin: 6px 0 8px;
+  line-height: 1.4;
+}
+.upload-dropzone:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+  border-color: var(--cyan);
+}
+.xray-prod-bar:focus-visible {
+  outline: 2px solid var(--cyan);
+  outline-offset: 2px;
+}
+.xray-bar-seek-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 5px;
+  margin-left: 4px;
+  border-radius: 4px;
+  border: 1px solid rgba(34, 211, 238, 0.35);
+  background: rgba(34, 211, 238, 0.12);
+  color: var(--cyan);
+  font-size: 10px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.xray-bar-seek-btn:hover {
+  background: rgba(34, 211, 238, 0.28);
+  border-color: var(--cyan);
+}
+.job-stage-pill {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  background: rgba(251, 191, 36, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.36);
+  color: #fde68a;
+  margin-left: 4px;
+}
+.review-linked-meta {
+  font-size: 12px;
+  color: var(--cyan);
+  margin-top: 2px;
+}
+#learned-piano-canvas { cursor: pointer; }
 .form-lock-badge { margin-left: 6px; color: var(--drums); border-color: rgba(251, 191, 36, 0.45); }
 
 /* Tools drawer: job id demoted beneath the title */
