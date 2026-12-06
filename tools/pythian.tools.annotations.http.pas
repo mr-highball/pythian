@@ -68,6 +68,7 @@ uses
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.jobs,
   pythian.tools.studio.xray,
+  pythian.tools.studio.mastering,
   pythian.tools.studio.clip.xray,
   pythian.tools.studio.supervisor
   {$IFDEF MSWINDOWS}, Windows, WinSock2{$ELSE}, BaseUnix{$ENDIF};
@@ -1353,6 +1354,9 @@ var
   LTrack: TJSONObject;
   LHash: String;
   LStaticName: String;
+  LMasterId: String;
+  LMasterLabel: String;
+  LDownloadName: String;
   LText: String;
   LJsonText: RawByteString;
   LExtraHeaders: String;
@@ -1573,18 +1577,28 @@ begin
       (ARequest.Path = '/api/studio/instrumental-audio') then
     begin
       LText := QueryValue(ARequest.Query, 'job');
-      Need(TryStrToInt(QueryValue(ARequest.Query, 'part'), LIndex), 'Invalid instrumental part');
-      LLibraryAudio := OpenStudioInstrumentalAudio(ACatalogRoot, LText, LIndex, LHash);
+      LMasterId := Trim(QueryValue(ARequest.Query, 'master'));
+      LDownloadName := '';
+      if QueryValue(ARequest.Query, 'download') = '1' then
+        LDownloadName := SafeMasterDownloadFilename(ACatalogRoot, LText, LMasterId);
+      if LMasterId <> '' then
+        LLibraryAudio := OpenStudioMasterAudio(ACatalogRoot, LText, LMasterId, LHash, LMasterLabel)
+      else
+      begin
+        Need(TryStrToInt(QueryValue(ARequest.Query, 'part'), LIndex), 'Invalid instrumental part');
+        LLibraryAudio := OpenStudioInstrumentalAudio(ACatalogRoot, LText, LIndex, LHash);
+      end;
       try
         if LLibraryAudio is TFileStream then
         begin
           LText := TFileStream(LLibraryAudio).FileName;
           AHandedOff := DispatchListeningMedia(ASocket, LLibraryAudio,
-            ARequest.Method, ARequest.Range, ARequest.IfRange, LHash, LText, LLibraryAudio.Size);
+            ARequest.Method, ARequest.Range, ARequest.IfRange, LHash, LText,
+            LLibraryAudio.Size, '', LDownloadName);
         end
         else
           AHandedOff := DispatchListeningMedia(ASocket, LLibraryAudio,
-            ARequest.Method, ARequest.Range, ARequest.IfRange, LHash);
+            ARequest.Method, ARequest.Range, ARequest.IfRange, LHash, '', 0, '', LDownloadName);
         if AHandedOff then LLibraryAudio := nil;
       finally
         LLibraryAudio.Free;
@@ -1743,6 +1757,39 @@ begin
       (ARequest.Path = '/api/studio/job-xray') then
     begin
       LReport := ReadStudioJobXRay(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/masters') then
+    begin
+      LReport := ListStudioJobMasters(ACatalogRoot, QueryValue(ARequest.Query, 'job'));
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/master') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := StartStudioMasterTask(ACatalogRoot, LBody);
+      GJobsCacheJson := '';
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/master-status') then
+    begin
+      LReport := ReadStudioMasterTask(QueryValue(ARequest.Query, 'task'));
+      if (LReport <> nil) and (LReport.Get('status', '') = 'completed') then
+        GJobsCacheJson := '';
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/master-default') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := SetStudioJobDefaultMaster(ACatalogRoot, LBody);
+      GJobsCacheJson := '';
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/master-delete') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := DeleteStudioJobMaster(ACatalogRoot, LBody);
+      GJobsCacheJson := '';
     end
     else if (ARequest.Method = 'POST') and
       (ARequest.Path = '/api/studio/job-meta') then

@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=32">
+  <link rel="stylesheet" href="studio.css?v=33">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -1672,6 +1672,7 @@ SOFTWARE.
 
       <div class="tools-subtab-bar" role="tablist" aria-label="Studio tools sections">
         <button type="button" class="tool-tab-btn active" data-tool-tab="stems" role="tab" aria-selected="true">Stems &amp; A/B</button>
+        <button type="button" class="tool-tab-btn" data-tool-tab="master" role="tab" aria-selected="false">Master <span id="tool-master-badge" class="sub-badge" hidden>0</span></button>
         <button type="button" class="tool-tab-btn" data-tool-tab="xray" role="tab" aria-selected="false">Score &amp; X-Ray</button>
         <button type="button" class="tool-tab-btn" data-tool-tab="organize" role="tab" aria-selected="false">Rate &amp; Albums</button>
         <button type="button" class="tool-tab-btn" data-tool-tab="remix" role="tab" aria-selected="false">Remix &amp; Save</button>
@@ -1700,6 +1701,14 @@ SOFTWARE.
               </div>
             </div>
 
+            <div class="tool-group" id="stems-master-version-group" hidden>
+              <span class="tool-label">Mix Version</span>
+              <div class="compare-group" role="group" aria-label="Original Mix versus Mastered version">
+                <button id="btn-stems-ver-orig" type="button" class="cmp-btn active" title="Hear untouched original rendered mix WAV">Original Mix</button>
+                <button id="btn-stems-ver-master" type="button" class="cmp-btn" title="Hear mastered WAV at same listening position">Mastered</button>
+              </div>
+            </div>
+
             <div class="tool-group">
               <span class="tool-label">Solo Stems</span>
               <div class="part-solo-bar" role="group" aria-label="Solo synthesized stems">
@@ -1719,6 +1728,138 @@ SOFTWARE.
           <!-- Hidden engine: the Now Playing dock drives Play / Pause / Seek for this element -->
           <audio id="learn-result-audio" preload="none" hidden></audio>
           <div id="learn-status" class="native-status">Ready.</div>
+        </div>
+
+        <!-- TOOL TAB 2: NON-DESTRUCTIVE MASTERING & A/B -->
+        <div id="tool-panel-master" class="tool-panel" hidden>
+          <div class="master-ab-bar">
+            <div class="master-ab-left">
+              <span class="tool-label">Audition A/B</span>
+              <div class="compare-group" role="group" aria-label="Original Mix versus Mastered A/B">
+                <button id="btn-master-ab-orig" type="button" class="cmp-btn active" title="Hear original unmastered WAV (always preserved)">Original Mix</button>
+                <button id="btn-master-ab-master" type="button" class="cmp-btn" disabled title="Hear selected mastered WAV at the same position">Mastered</button>
+              </div>
+              <label class="fx-toggle master-match-toggle" title="Attenuate the louder version in-browser by the exact LUFS delta so loudness never biases A/B judgment (WAV files stay untouched)">
+                <input id="master-match-lufs" type="checkbox">
+                <span>Match A/B Volume</span>
+              </label>
+              <span id="master-match-note" class="master-match-note muted" hidden></span>
+            </div>
+            <div class="master-ab-right">
+              <a id="btn-master-download" class="btn btn-sm" href="#" download title="Download currently auditioned WAV (Original or Mastered)">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-download"/></svg>
+                <span id="master-download-label">Download WAV</span>
+              </a>
+            </div>
+          </div>
+
+          <div class="master-workspace-grid">
+            <div class="tool-subcard master-create-card">
+              <div class="master-card-head">
+                <h3>Master Final WAV</h3>
+                <span id="master-source-badge" class="badge">Auto Ready</span>
+              </div>
+              <p id="master-preset-desc" class="muted">Adapts loudness, tonal tilt, and compression from measured audio + learned source profile (preserves original WAV untouched).</p>
+
+              <div class="master-form-row">
+                <label class="field">
+                  <span>Mastering Preset</span>
+                  <select id="master-preset-select" aria-label="Mastering preset">
+                    <option value="auto" selected>Auto (Match Source)</option>
+                    <option value="streaming_balanced">Streaming Balanced (-14 LUFS)</option>
+                    <option value="punchy_loud">Punchy &amp; Loud (-10.5 LUFS)</option>
+                    <option value="warm_analog">Warm Analog (-13 LUFS)</option>
+                    <option value="open_dynamic">Open &amp; Dynamic (-16 LUFS)</option>
+                    <option value="bass_club">Bass Heavy / Club (-9.5 LUFS)</option>
+                    <option value="custom">Custom Overrides</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Take Label (optional)</span>
+                  <input id="master-label-input" type="text" maxlength="64" placeholder="e.g. Warm Car Test" aria-label="Optional master take label">
+                </label>
+              </div>
+
+              <details id="master-advanced-details" class="master-advanced">
+                <summary>Fine-Tune Mastering Controls (LUFS, EQ, Glue, Width, Dither)</summary>
+                <div class="master-sliders-grid">
+                  <label class="field">
+                    <span class="master-slider-head"><span>Target LUFS</span><strong id="master-val-lufs">-13.5 LUFS</strong></span>
+                    <input id="master-target-lufs" type="range" min="-20" max="-7" step="0.5" value="-13.5">
+                  </label>
+                  <label class="field">
+                    <span class="master-slider-head"><span>True-Peak Ceiling</span><strong id="master-val-ceil">-1.0 dBTP</strong></span>
+                    <input id="master-ceiling" type="range" min="-2.0" max="-0.1" step="0.1" value="-1.0">
+                  </label>
+                  <label class="field">
+                    <span class="master-slider-head"><span>Low Shelf (80 Hz)</span><strong id="master-val-low">0.0 dB</strong></span>
+                    <input id="master-low" type="range" min="-4.0" max="4.0" step="0.2" value="0.0">
+                  </label>
+                  <label class="field">
+                    <span class="master-slider-head"><span>Low-Mid (260 Hz)</span><strong id="master-val-lowmid">0.0 dB</strong></span>
+                    <input id="master-lowmid" type="range" min="-3.0" max="3.0" step="0.2" value="0.0">
+                  </label>
+                  <label class="field">
+                    <span class="master-slider-head"><span>Presence (2.5 kHz)</span><strong id="master-val-pres">0.0 dB</strong></span>
+                    <input id="master-pres" type="range" min="-3.0" max="3.0" step="0.2" value="0.0">
+                  </label>
+                  <label class="field">
+                    <span class="master-slider-head"><span>High Air (9.5 kHz)</span><strong id="master-val-air">0.0 dB</strong></span>
+                    <input id="master-air" type="range" min="-4.0" max="4.0" step="0.2" value="0.0">
+                  </label>
+                  <label class="field">
+                    <span class="master-slider-head"><span>Bus Glue Comp</span><strong id="master-val-glue">35%</strong></span>
+                    <input id="master-glue" type="range" min="0" max="100" step="5" value="35">
+                  </label>
+                  <label class="field">
+                    <span class="master-slider-head"><span>Analog Warmth</span><strong id="master-val-warmth">10%</strong></span>
+                    <input id="master-warmth" type="range" min="0" max="100" step="5" value="10">
+                  </label>
+                  <label class="field">
+                    <span class="master-slider-head"><span>Stereo Width</span><strong id="master-val-width">103%</strong></span>
+                    <input id="master-width" type="range" min="80" max="135" step="1" value="103">
+                  </label>
+                  <label class="field">
+                    <span class="master-slider-head"><span>Mono Sub Below</span><strong id="master-val-mono">125 Hz</strong></span>
+                    <input id="master-mono-hz" type="range" min="0" max="200" step="5" value="125">
+                  </label>
+                  <label class="field">
+                    <span class="master-slider-head"><span>Subsonic HPF</span><strong id="master-val-hpf">24 Hz</strong></span>
+                    <input id="master-hpf" type="range" min="0" max="45" step="1" value="24">
+                  </label>
+                  <label class="fx-toggle master-dither-toggle">
+                    <input id="master-dither" type="checkbox" checked>
+                    <span>Deterministic TPDF Dither (16-bit)</span>
+                  </label>
+                </div>
+              </details>
+
+              <div class="slicer-action-bar">
+                <button id="btn-master-run" type="button" class="btn btn-primary">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
+                  <span>Create Mastered WAV</span>
+                </button>
+              </div>
+              <div id="master-progress-wrap" class="master-progress-wrap" hidden>
+                <div class="master-progress-head">
+                  <span id="master-progress-text">Pass 1/2: Measuring LUFS &amp; spectrum…</span>
+                  <strong id="master-progress-pct">0%</strong>
+                </div>
+                <div class="master-progress-track"><div id="master-progress-fill" class="master-progress-fill" style="width:0%"></div></div>
+              </div>
+            </div>
+
+            <div class="tool-subcard master-takes-card">
+              <div class="master-card-head">
+                <h3>Before / After Meters &amp; Versions</h3>
+                <span id="master-takes-count" class="badge">Original only</span>
+              </div>
+              <div id="master-meters-grid" class="master-meters-grid" hidden></div>
+              <div id="master-takes-list" class="master-takes-list">
+                <p class="muted">Select a track to inspect or master its WAV.</p>
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- TOOL TAB 2: SCORE & X-RAY DIAGNOSTICS -->
@@ -2326,7 +2467,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=32"></script>
+  <script src="studio.js?v=33"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

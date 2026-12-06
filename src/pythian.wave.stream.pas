@@ -108,15 +108,22 @@ type
     FWriting: Boolean;
     FProgress: TWorkProgressCallback;
     FIsRF64: Boolean;
+    FDitherEnabled: Boolean;
+    FDitherState: Cardinal;
     FBuffer: TAudioBytes;
     procedure CheckWritable;
     procedure Observe(const AStage: String; const AUnits: TWorkUnit;
       const ADone, ATotal: Int64);
+    function NextDitherDelta: Double;
     procedure WriteBuffer(const AFrames: Integer);
     procedure Append(const AClip: TAudioClip; const ASamples: array of Single);
   public
     constructor Create(const ASink: TAudioByteSink; const ASampleRate, AChannels: Integer;
       const AExpectedFrames: Int64; const AProgress: TWorkProgressCallback = nil);
+    { Enables deterministic triangular-PDF (TPDF) ±1 LSB dithering prior to
+      16-bit PCM quantization. Default is off for bit-exact legacy compatibility. }
+    procedure EnableDither(const AEnabled: Boolean;
+      const ASeed: Cardinal = $9E3779B9);
     procedure AppendClip(const AClip: TAudioClip);
     { Interleaved borrowed samples; callers keep them unchanged until return. }
     procedure AppendSamples(const ASamples: array of Single);
@@ -422,6 +429,36 @@ begin
   end;
 end;
 
+procedure TWavePcm16Writer.EnableDither(const AEnabled: Boolean;
+  const ASeed: Cardinal);
+begin
+  FDitherEnabled := AEnabled;
+  if ASeed <> 0 then
+    FDitherState := ASeed
+  else
+    FDitherState := $9E3779B9;
+end;
+
+function TWavePcm16Writer.NextDitherDelta: Double;
+var
+  X: Cardinal;
+  U1, U2: Double;
+begin
+  { Deterministic portable xorshift32 generator (identical across native FPC & pas2js) }
+  X := FDitherState;
+  X := (X xor (X shl 13)) and $FFFFFFFF;
+  X := (X xor (X shr 17)) and $FFFFFFFF;
+  X := (X xor (X shl 5)) and $FFFFFFFF;
+  FDitherState := X;
+  U1 := (X and $FFFFFF) * (1.0 / 16777216.0);
+  X := (X xor (X shl 13)) and $FFFFFFFF;
+  X := (X xor (X shr 17)) and $FFFFFFFF;
+  X := (X xor (X shl 5)) and $FFFFFFFF;
+  FDitherState := X;
+  U2 := (X and $FFFFFF) * (1.0 / 16777216.0);
+  Result := (U1 - U2) / 32768.0;
+end;
+
 procedure TWavePcm16Writer.Append(const AClip: TAudioClip; const ASamples: array of Single);
 var
   LCount: Integer;
@@ -429,6 +466,7 @@ var
   LFrames: Integer;
   LIndex: Integer;
   LSample: Integer;
+  LVal: Double;
 begin
   CheckWritable;
   if AClip <> nil then
@@ -475,14 +513,12 @@ begin
     for LIndex := 0 to LFrames * FChannels - 1 do
     begin
       if AClip <> nil then
-      begin
-        LSample := QuantizePcm16(AClip.SampleAt(LOffset + LIndex div FChannels,
-          LIndex mod FChannels));
-      end
+        LVal := AClip.SampleAt(LOffset + LIndex div FChannels, LIndex mod FChannels)
       else
-      begin
-        LSample := QuantizePcm16(ASamples[LOffset * FChannels + LIndex]);
-      end;
+        LVal := ASamples[LOffset * FChannels + LIndex];
+      if FDitherEnabled then
+        LVal := LVal + NextDitherDelta;
+      LSample := QuantizePcm16(LVal);
       if LSample < 0 then
       begin
         Inc(LSample, 65536);

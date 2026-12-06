@@ -92,7 +92,7 @@ type
     FPlayQueueIdx: Integer;
     FIsSeeking: Boolean;
     FToolsOpen: Boolean;
-    FActiveToolTab: String;      // 'stems' | 'xray' | 'organize' | 'remix'
+    FActiveToolTab: String;      // 'stems' | 'master' | 'xray' | 'organize' | 'remix'
     FModalAlbumId: String;
     FModalSeedJobId: String;
     FRenameStyleId: String;
@@ -213,6 +213,19 @@ type
     FMgPhrasePins: TJSObject;
     FMgBlendDonors: TJSArray;
     FMgAcDirty: Boolean;
+    { Non-destructive final WAV Mastering Tool & Loudness-Matched A/B state }
+    FTrackMasters: TJSObject;
+    FTrackMastersJobId: String;
+    FMasterPresets: TJSArray;
+    FActiveMasterId: String;
+    FSelectedMasterId: String;
+    FMasterMatchLoudness: Boolean;
+    FMasterCustomDirty: Boolean;
+    FMasterAudioCtx: JSValue;
+    FMasterMediaSrc: JSValue;
+    FMasterGainNode: JSValue;
+    FMasterTaskId: String;
+    FMasterPollTimer: NativeInt;
 
     function El(const AId: String): TJSElement;
     function InputEl(const AId: String): TJSHTMLInputElement;
@@ -234,6 +247,17 @@ type
     procedure HandleSlicerHandleKey(const AWhich: String; const AE: TJSEvent);
     procedure SeekAudioToBar(const ABarIdx, ATotalBars: Integer);
     procedure RetryFailedJobApi(const AJobId: String); async;
+    procedure LoadTrackMastersAsync(const AJobId: String); async;
+    function FindMasterTake(const AMasterId: String): TJSObject;
+    procedure SyncMasterPresetSliders(const APresetKey: String);
+    procedure SyncMasterSliderLabels;
+    procedure SyncMasterLoudnessGain;
+    procedure PlayMasterVersion(const AMasterId: String; const AAutoPlay: Boolean = True);
+    procedure StartTrackMasterAsync; async;
+    procedure PollMasterTaskAsync; async;
+    procedure SetDefaultMasterApi(const AMasterId: String); async;
+    procedure DeleteMasterApi(const AMasterId: String); async;
+    procedure RenderMasterPanel;
     procedure SwitchGraphMode(const AMode: String);
     procedure EnsureVoxelStage;
     procedure SyncVoxelStratumPills;
@@ -499,8 +523,25 @@ type
     function getChannelData(const AChannel: Integer): TJSFloat32Array;
   end;
 
+  TMasterAudioParam = class external name 'AudioParam'
+    value: Double;
+  end;
+
+  TMasterAudioNode = class external name 'AudioNode'
+    procedure connect(const ADest: TMasterAudioNode);
+  end;
+
+  TMasterGainNode = class external name 'GainNode' (TMasterAudioNode)
+    gain: TMasterAudioParam;
+  end;
+
   TUploadAudioContext = class external name 'AudioContext'
+    state: String;
+    destination: TMasterAudioNode;
     constructor new;
+    function createMediaElementSource(const AEl: TJSHTMLMediaElement): TMasterAudioNode;
+    function createGain: TMasterGainNode;
+    function resume: TJSPromise;
     function decodeAudioData(const ABuf: TJSArrayBuffer): TJSPromise;
     function close: TJSPromise;
   end;
@@ -1381,6 +1422,18 @@ begin
   FPendingSeekSec := -1;
   FModalReturnFocus := nil;
   FJobsStatusFilter := '';
+  FTrackMasters := nil;
+  FTrackMastersJobId := '';
+  FMasterPresets := nil;
+  FActiveMasterId := '';
+  FSelectedMasterId := '';
+  FMasterMatchLoudness := False;
+  FMasterCustomDirty := False;
+  FMasterAudioCtx := nil;
+  FMasterMediaSrc := nil;
+  FMasterGainNode := nil;
+  FMasterTaskId := '';
+  FMasterPollTimer := 0;
   FGraphMode := 'xray';
   FVoxelStage := nil;
   FVoxelLoadedJobId := '';
@@ -2348,6 +2401,11 @@ begin
   FActiveScore := nil;
   FResultAudioJobId := '';
   FResultAudioSlot := '';
+  FTrackMasters := nil;
+  FTrackMastersJobId := '';
+  FActiveMasterId := JStr(TrackProv(FindJobById(AJobId)), 'default_master_id', '');
+  FSelectedMasterId := FActiveMasterId;
+  SyncMasterLoudnessGain;
   if El('stage-learned-empty') <> nil then El('stage-learned-empty').setAttribute('hidden', 'hidden');
   if El('learn-result-box') <> nil then El('learn-result-box').removeAttribute('hidden');
   if El('learn-result-id') <> nil then El('learn-result-id').textContent := AJobId;
@@ -8586,6 +8644,13 @@ begin
   if FStageMode <> 'xray' then
     FXRayJobId := AJobId;
   FActiveCompare := 'after';
+  if FTrackMastersJobId <> AJobId then
+  begin
+    FTrackMasters := nil;
+    FTrackMastersJobId := '';
+    FActiveMasterId := JStr(TrackProv(FindJobById(AJobId)), 'default_master_id', '');
+    FSelectedMasterId := FActiveMasterId;
+  end;
   if El('stage-learned-empty') <> nil then El('stage-learned-empty').setAttribute('hidden', 'hidden');
   if El('learn-result-box') <> nil then El('learn-result-box').removeAttribute('hidden');
   if El('learn-result-id') <> nil then El('learn-result-id').textContent := AJobId;
@@ -8607,6 +8672,7 @@ begin
   PlayCompareSlot('after', AAutoPlay);
   if (FStageMode <> 'xray') or (FXRayJobId = AJobId) then
     LoadJobXRay(AJobId);
+  LoadTrackMastersAsync(AJobId);
 end;
 
 procedure TStudioLearnWorkbench.PlayCompareSlot(const ASlot: String; const AAutoPlay: Boolean);
@@ -8632,6 +8698,7 @@ begin
     FResultAudioJobId := LTargetJob;
     FResultAudioSlot := 'orig';
     FPendingSeekSec := -1;
+    SyncMasterLoudnessGain;
     LoadAudioViaFetch(True, '/api/studio/instrumental-audio?job=' + encodeURIComponent(LTargetJob) +
       '&part=' + IntToStr(LTargetPart), LLabel, True);
   end
@@ -8643,6 +8710,7 @@ begin
     FResultAudioJobId := LBeforeId;
     FResultAudioSlot := 'before';
     FPendingSeekSec := -1;
+    SyncMasterLoudnessGain;
     LoadAudioViaFetch(True, '/api/studio/instrumental-audio?job=' + encodeURIComponent(LBeforeId) + '&part=6',
       'Auditioning Before parent track (' + LBeforeId + ').', True);
   end
@@ -8694,9 +8762,14 @@ begin
     LPartLabel := 'Part ' + IntToStr(APart);
   LUrl := '/api/studio/instrumental-audio?job=' + encodeURIComponent(FResultJobId) +
     '&part=' + IntToStr(APart);
+  if (APart = 6) and (FActiveMasterId <> '') then
+  begin
+    LUrl := LUrl + '&master=' + encodeURIComponent(FActiveMasterId);
+    LPartLabel := 'Mastered Mix';
+  end;
 
   { U02: Preserve exact playback position (and paused state if paused mid-track)
-    when soloing stems from the same render, matching Listening Reviews. }
+    when soloing stems or flipping Original <-> Mastered from the same render. }
   LShouldPlay := AAutoPlay;
   if LSameRender and (LPrevSec > 0.05) then
   begin
@@ -8708,6 +8781,9 @@ begin
   else
     LStatusTxt := 'Loaded ' + LPartLabel + ' (' + FResultJobId + ').';
 
+  SyncMasterLoudnessGain;
+  SyncNowPlayingHeader;
+  RenderMasterPanel;
   if FActiveScore <> nil then
     DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart);
   LoadAudioViaFetch(True, LUrl, LStatusTxt, LShouldPlay);
@@ -9976,21 +10052,25 @@ begin
     if (FActiveToolTab = 'xray') and (FActiveScore <> nil) then
       DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart)
     else if FActiveToolTab = 'organize' then
-      DrawToolAlbumChecks;
+      DrawToolAlbumChecks
+    else if FActiveToolTab = 'master' then
+      RenderMasterPanel;
   end;
   if AOpen and (FResultJobId <> '') and ((FActiveXRay = nil) or (FActiveXRayJobId <> FResultJobId)) then
     LoadJobXRay(FResultJobId);
+  if AOpen and (FResultJobId <> '') and ((FTrackMasters = nil) or (FTrackMastersJobId <> FResultJobId)) then
+    LoadTrackMastersAsync(FResultJobId);
 end;
 
 procedure TStudioLearnWorkbench.SwitchToolTab(const ATab: String);
 const
-  CTabs: array[0..3] of String = ('stems', 'xray', 'organize', 'remix');
+  CTabs: array[0..4] of String = ('stems', 'master', 'xray', 'organize', 'remix');
 var
   LNodes: TJSNodeList;
   I: Integer;
   LB, LP: TJSElement;
 begin
-  if (ATab <> 'stems') and (ATab <> 'xray') and (ATab <> 'organize') and (ATab <> 'remix') then
+  if (ATab <> 'stems') and (ATab <> 'master') and (ATab <> 'xray') and (ATab <> 'organize') and (ATab <> 'remix') then
     FActiveToolTab := 'stems'
   else
     FActiveToolTab := ATab;
@@ -10030,7 +10110,13 @@ begin
   if (FActiveToolTab = 'xray') and (FActiveScore <> nil) then
     DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart)
   else if FActiveToolTab = 'organize' then
-    DrawToolAlbumChecks;
+    DrawToolAlbumChecks
+  else if FActiveToolTab = 'master' then
+  begin
+    RenderMasterPanel;
+    if (FResultJobId <> '') and ((FTrackMasters = nil) or (FTrackMastersJobId <> FResultJobId)) then
+      LoadTrackMastersAsync(FResultJobId);
+  end;
 end;
 
 procedure TStudioLearnWorkbench.SyncNowPlayingHeader;
@@ -10065,6 +10151,8 @@ begin
   if FormatTrackBpmLabel(LProv, LXRayMatch) <> '' then
     LSub := LSub + ' · ' + FormatTrackBpmLabel(LProv, LXRayMatch);
   if LDateStr <> '' then LSub := LSub + ' · ' + LDateStr;
+  if (FResultPart = 6) and (FActiveMasterId <> '') then
+    LSub := LSub + ' · Mastered';
 
   LArt1 := RenderWfcArt(LStyle + '|tag', LStyle, 'genre', LSum);
   LArt2 := RenderWfcArt(LStyle + '|tag', LStyle, 'genre', LSum);
@@ -10546,6 +10634,7 @@ begin
     LMain.innerHTML :=
       '<div class="track-title-line">' +
       '<span class="track-title">' + EscapeHtml(LTitle) + '</span>' +
+      IfThen(JStr(LProv, 'default_master_id', '') <> '', '<span class="master-pill" title="Promoted mastered WAV plays by default">Mastered</span>', '') +
       IfThen(LSlice <> '', '<span class="track-slice-chip">' + EscapeHtml(LSlice) + '</span>', '') +
       '</div>' +
       '<div class="track-sub">' + LSubHtml + '</div>';
@@ -12057,6 +12146,818 @@ begin
     else
       FAutoSaveStyleName := '';
     DispatchPlaylistLearn(LItems, LStyleName, LBulkBaseId, LBulkBaseW, True);
+  end;
+end;
+
+{ ===== NON-DESTRUCTIVE FINAL WAV MASTERING & LOUDNESS-MATCHED A/B ===== }
+
+function FormatSignedDb(const AVal: Double): String;
+begin
+  if AVal >= 0.05 then
+    Result := '+' + FormatFloat('0.0', AVal) + ' dB'
+  else if AVal <= -0.05 then
+    Result := FormatFloat('0.0', AVal) + ' dB'
+  else
+    Result := '0.0 dB';
+end;
+
+function FormatLufsVal(const AVal: Double): String;
+begin
+  Result := FormatFloat('0.0', AVal) + ' LUFS';
+end;
+
+function FormatDbTpVal(const AVal: Double): String;
+begin
+  Result := FormatFloat('0.0', AVal) + ' dBTP';
+end;
+
+function TStudioLearnWorkbench.FindMasterTake(const AMasterId: String): TJSObject;
+var
+  LArr: TJSArray;
+  I: Integer;
+  LObj: TJSObject;
+begin
+  Result := nil;
+  if (AMasterId = '') or (FTrackMasters = nil) or not isArray(FTrackMasters['masters']) then Exit;
+  LArr := TJSArray(FTrackMasters['masters']);
+  for I := 0 to LArr.length - 1 do
+  begin
+    LObj := TJSObject(LArr[I]);
+    if JStr(LObj, 'master_id', '') = AMasterId then
+      Exit(LObj);
+  end;
+end;
+
+procedure TStudioLearnWorkbench.LoadTrackMastersAsync(const AJobId: String);
+var
+  LResp: TJSResponse;
+  LData: TJSObject;
+  LArr: TJSArray;
+  LDefId: String;
+begin
+  if (not FOnline) or (AJobId = '') then Exit;
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/masters?job=' + encodeURIComponent(AJobId), 'GET', ''));
+    if not LResp.ok then Exit;
+    LData := TJSObject(await(JSValue, LResp.json));
+    if FResultJobId <> AJobId then Exit;
+    FTrackMasters := LData;
+    FTrackMastersJobId := AJobId;
+    if isArray(LData['presets']) then
+      FMasterPresets := TJSArray(LData['presets']);
+    LDefId := JStr(LData, 'default_master_id', '');
+    if (FSelectedMasterId = '') or (FindMasterTake(FSelectedMasterId) = nil) then
+    begin
+      if (LDefId <> '') and (FindMasterTake(LDefId) <> nil) then
+        FSelectedMasterId := LDefId
+      else if isArray(LData['masters']) and (TJSArray(LData['masters']).length > 0) then
+      begin
+        LArr := TJSArray(LData['masters']);
+        FSelectedMasterId := JStr(TJSObject(LArr[LArr.length - 1]), 'master_id', '');
+      end
+      else
+        FSelectedMasterId := '';
+    end;
+    if (FActiveMasterId <> '') and (FindMasterTake(FActiveMasterId) = nil) then
+      FActiveMasterId := '';
+    if SelectEl('master-preset-select') <> nil then
+      SyncMasterPresetSliders(SelectEl('master-preset-select').value);
+    SyncMasterLoudnessGain;
+    RenderMasterPanel;
+  except
+  end;
+end;
+
+procedure TStudioLearnWorkbench.SyncMasterSliderLabels;
+  procedure SetTxt(const AId, AVal: String);
+  begin
+    if El(AId) <> nil then El(AId).textContent := AVal;
+  end;
+var
+  LMono, LHpf: Integer;
+begin
+  if InputEl('master-target-lufs') <> nil then
+    SetTxt('master-val-lufs', FormatFloat('0.0', StrToFloatDef(InputEl('master-target-lufs').value, -13.5)) + ' LUFS');
+  if InputEl('master-ceiling') <> nil then
+    SetTxt('master-val-ceil', FormatFloat('0.0', StrToFloatDef(InputEl('master-ceiling').value, -1.0)) + ' dBTP');
+  if InputEl('master-low') <> nil then
+    SetTxt('master-val-low', FormatSignedDb(StrToFloatDef(InputEl('master-low').value, 0.0)));
+  if InputEl('master-lowmid') <> nil then
+    SetTxt('master-val-lowmid', FormatSignedDb(StrToFloatDef(InputEl('master-lowmid').value, 0.0)));
+  if InputEl('master-pres') <> nil then
+    SetTxt('master-val-pres', FormatSignedDb(StrToFloatDef(InputEl('master-pres').value, 0.0)));
+  if InputEl('master-air') <> nil then
+    SetTxt('master-val-air', FormatSignedDb(StrToFloatDef(InputEl('master-air').value, 0.0)));
+  if InputEl('master-glue') <> nil then
+    SetTxt('master-val-glue', IntToStr(Round(StrToFloatDef(InputEl('master-glue').value, 35))) + '%');
+  if InputEl('master-warmth') <> nil then
+    SetTxt('master-val-warmth', IntToStr(Round(StrToFloatDef(InputEl('master-warmth').value, 10))) + '%');
+  if InputEl('master-width') <> nil then
+    SetTxt('master-val-width', IntToStr(Round(StrToFloatDef(InputEl('master-width').value, 103))) + '%');
+  if InputEl('master-mono-hz') <> nil then
+  begin
+    LMono := Round(StrToFloatDef(InputEl('master-mono-hz').value, 125));
+    SetTxt('master-val-mono', IfThen(LMono > 0, IntToStr(LMono) + ' Hz', 'Off'));
+  end;
+  if InputEl('master-hpf') <> nil then
+  begin
+    LHpf := Round(StrToFloatDef(InputEl('master-hpf').value, 24));
+    SetTxt('master-val-hpf', IfThen(LHpf > 0, IntToStr(LHpf) + ' Hz', 'Off'));
+  end;
+end;
+
+procedure TStudioLearnWorkbench.SyncMasterPresetSliders(const APresetKey: String);
+var
+  I: Integer;
+  LP, LDef: TJSObject;
+  LDesc: String;
+begin
+  LDef := nil;
+  LDesc := 'Custom mastering target with your manual fine-tune overrides.';
+  if FMasterPresets <> nil then
+  begin
+    for I := 0 to FMasterPresets.length - 1 do
+    begin
+      LP := TJSObject(FMasterPresets[I]);
+      if JStr(LP, 'id', '') = APresetKey then
+      begin
+        LDesc := JStr(LP, 'description', LDesc);
+        if isObject(LP['defaults']) then
+          LDef := TJSObject(LP['defaults']);
+        Break;
+      end;
+    end;
+  end;
+  if El('master-preset-desc') <> nil then
+    El('master-preset-desc').textContent := LDesc;
+  if LDef <> nil then
+  begin
+    if InputEl('master-target-lufs') <> nil then InputEl('master-target-lufs').value := FloatToStr(JNum(LDef, 'target_lufs', -13.5));
+    if InputEl('master-ceiling') <> nil then InputEl('master-ceiling').value := FloatToStr(JNum(LDef, 'ceiling_dbtp', -1.0));
+    if InputEl('master-hpf') <> nil then InputEl('master-hpf').value := IntToStr(Round(JNum(LDef, 'high_pass_hz', 24)));
+    if InputEl('master-low') <> nil then InputEl('master-low').value := FloatToStr(JNum(LDef, 'low_shelf_db', 0.0));
+    if InputEl('master-lowmid') <> nil then InputEl('master-lowmid').value := FloatToStr(JNum(LDef, 'low_mid_db', 0.0));
+    if InputEl('master-pres') <> nil then InputEl('master-pres').value := FloatToStr(JNum(LDef, 'presence_db', 0.0));
+    if InputEl('master-air') <> nil then InputEl('master-air').value := FloatToStr(JNum(LDef, 'high_air_db', 0.0));
+    if InputEl('master-glue') <> nil then InputEl('master-glue').value := IntToStr(Round(JNum(LDef, 'glue_amount', 0.35) * 100.0));
+    if InputEl('master-warmth') <> nil then InputEl('master-warmth').value := IntToStr(Round(JNum(LDef, 'warmth', 0.10) * 100.0));
+    if InputEl('master-width') <> nil then InputEl('master-width').value := IntToStr(Round(JNum(LDef, 'stereo_width', 1.03) * 100.0));
+    if InputEl('master-mono-hz') <> nil then InputEl('master-mono-hz').value := IntToStr(Round(JNum(LDef, 'mono_below_hz', 125)));
+    if InputEl('master-dither') <> nil then InputEl('master-dither').checked := JBool(LDef, 'dither', True);
+    FMasterCustomDirty := False;
+  end;
+  SyncMasterSliderLabels;
+end;
+
+procedure TStudioLearnWorkbench.SyncMasterLoudnessGain;
+var
+  LAudio: TJSHTMLAudioElement;
+  LTake, LMet: TJSObject;
+  LInLufs, LOutLufs, LDeltaDb, LGain: Double;
+  LNote: TJSElement;
+  LCtx: TUploadAudioContext;
+  LSrc: TMasterAudioNode;
+  LGNode: TMasterGainNode;
+begin
+  LNote := El('master-match-note');
+  LGain := 1.0;
+
+  if FMasterMatchLoudness and (FResultPart = 6) and (FActiveCompare = 'after') then
+  begin
+    LTake := FindMasterTake(IfThen(FActiveMasterId <> '', FActiveMasterId, FSelectedMasterId));
+    if (LTake <> nil) and isObject(LTake['metrics']) then
+    begin
+      LMet := TJSObject(LTake['metrics']);
+      LInLufs := JNum(LMet, 'input_lufs', -14.0);
+      LOutLufs := JNum(LMet, 'output_lufs', -14.0);
+      LDeltaDb := LOutLufs - LInLufs;
+      if (FActiveMasterId <> '') and (LDeltaDb > 0.1) then
+      begin
+        LGain := Power(10.0, -LDeltaDb / 20.0);
+        if LNote <> nil then
+        begin
+          LNote.textContent := 'Fair A/B: trimming Master -' + FormatFloat('0.0', LDeltaDb) + ' dB';
+          LNote.removeAttribute('hidden');
+        end;
+      end
+      else if (FActiveMasterId = '') and (LDeltaDb < -0.1) then
+      begin
+        LGain := Power(10.0, LDeltaDb / 20.0);
+        if LNote <> nil then
+        begin
+          LNote.textContent := 'Fair A/B: trimming Original -' + FormatFloat('0.0', Abs(LDeltaDb)) + ' dB';
+          LNote.removeAttribute('hidden');
+        end;
+      end
+      else if LNote <> nil then
+      begin
+        LNote.textContent := 'Fair A/B: matched (0.0 dB trim)';
+        LNote.removeAttribute('hidden');
+      end;
+    end
+    else if LNote <> nil then
+      LNote.setAttribute('hidden', 'hidden');
+
+    { Lazily bind WebAudio GainNode only when Match A/B Volume is turned ON }
+    if (FMasterGainNode = nil) and (LGain < 0.999) then
+    begin
+      LAudio := AudioEl('learn-result-audio');
+      if LAudio <> nil then
+      begin
+        try
+          LCtx := TUploadAudioContext.new;
+          LSrc := LCtx.createMediaElementSource(LAudio);
+          LGNode := LCtx.createGain;
+          LSrc.connect(LGNode);
+          LGNode.connect(LCtx.destination);
+          FMasterAudioCtx := JSValue(LCtx);
+          FMasterMediaSrc := JSValue(LSrc);
+          FMasterGainNode := JSValue(LGNode);
+        except
+          FMasterAudioCtx := nil;
+          FMasterGainNode := nil;
+        end;
+      end;
+    end;
+  end
+  else if LNote <> nil then
+    LNote.setAttribute('hidden', 'hidden');
+
+  if FMasterGainNode <> nil then
+  begin
+    try
+      TMasterGainNode(FMasterGainNode).gain.value := LGain;
+      if (FMasterAudioCtx <> nil) and (TUploadAudioContext(FMasterAudioCtx).state = 'suspended') then
+        TUploadAudioContext(FMasterAudioCtx).resume;
+    except
+    end;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.PlayMasterVersion(const AMasterId: String;
+  const AAutoPlay: Boolean);
+begin
+  if FResultJobId = '' then Exit;
+  FActiveMasterId := AMasterId;
+  if AMasterId <> '' then
+    FSelectedMasterId := AMasterId;
+  PlayResultPart(6, AAutoPlay);
+end;
+
+procedure TStudioLearnWorkbench.StartTrackMasterAsync;
+var
+  LBody, LData, LNewMaster: TJSObject;
+  LResp: TJSResponse;
+  LPreset, LStatus, LErr, LNewId: String;
+  LBtn: TJSHTMLButtonElement;
+  LProg: TJSElement;
+begin
+  if (not FOnline) or (FResultJobId = '') then
+  begin
+    ShowToast('Select a completed track on Stage first.', True);
+    Exit;
+  end;
+  LPreset := 'auto';
+  if SelectEl('master-preset-select') <> nil then
+    LPreset := SelectEl('master-preset-select').value;
+
+  LBody := TJSObject.new;
+  LBody['job_id'] := FResultJobId;
+  LBody['preset'] := LPreset;
+  if (InputEl('master-label-input') <> nil) and (Trim(InputEl('master-label-input').value) <> '') then
+    LBody['label'] := Trim(InputEl('master-label-input').value);
+  if InputEl('master-dither') <> nil then
+    LBody['dither'] := InputEl('master-dither').checked;
+
+  if (LPreset = 'custom') or FMasterCustomDirty then
+  begin
+    LBody['use_custom'] := True;
+    if InputEl('master-target-lufs') <> nil then LBody['target_lufs'] := StrToFloatDef(InputEl('master-target-lufs').value, -13.5);
+    if InputEl('master-ceiling') <> nil then LBody['ceiling_dbtp'] := StrToFloatDef(InputEl('master-ceiling').value, -1.0);
+    if InputEl('master-hpf') <> nil then LBody['high_pass_hz'] := StrToFloatDef(InputEl('master-hpf').value, 24.0);
+    if InputEl('master-low') <> nil then LBody['low_shelf_db'] := StrToFloatDef(InputEl('master-low').value, 0.0);
+    if InputEl('master-lowmid') <> nil then LBody['low_mid_db'] := StrToFloatDef(InputEl('master-lowmid').value, 0.0);
+    if InputEl('master-pres') <> nil then LBody['presence_db'] := StrToFloatDef(InputEl('master-pres').value, 0.0);
+    if InputEl('master-air') <> nil then LBody['high_air_db'] := StrToFloatDef(InputEl('master-air').value, 0.0);
+    if InputEl('master-glue') <> nil then LBody['glue_amount'] := StrToFloatDef(InputEl('master-glue').value, 35.0) / 100.0;
+    if InputEl('master-warmth') <> nil then LBody['warmth'] := StrToFloatDef(InputEl('master-warmth').value, 10.0) / 100.0;
+    if InputEl('master-width') <> nil then LBody['stereo_width'] := StrToFloatDef(InputEl('master-width').value, 103.0) / 100.0;
+    if InputEl('master-mono-hz') <> nil then LBody['mono_below_hz'] := StrToFloatDef(InputEl('master-mono-hz').value, 125.0);
+  end;
+
+  LBtn := TJSHTMLButtonElement(El('btn-master-run'));
+  if LBtn <> nil then LBtn.disabled := True;
+  LProg := El('master-progress-wrap');
+  if LProg <> nil then LProg.removeAttribute('hidden');
+  if El('master-progress-text') <> nil then
+    El('master-progress-text').textContent := 'Pass 1/2: Measuring LUFS & 4-band spectrum…';
+  if El('master-progress-pct') <> nil then El('master-progress-pct').textContent := '5%';
+  if El('master-progress-fill') <> nil then
+    TJSHTMLElement(El('master-progress-fill')).style.setProperty('width', '5%');
+
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/master', 'POST', TJSJSON.stringify(LBody)));
+    if not LResp.ok then
+    begin
+      LErr := Trim(String(await(JSValue, LResp.text)));
+      ShowToast('Mastering failed: ' + IfThen(LErr <> '', LErr, 'HTTP ' + IntToStr(LResp.status)), True);
+      if LProg <> nil then LProg.setAttribute('hidden', 'hidden');
+      if LBtn <> nil then LBtn.disabled := False;
+      Exit;
+    end;
+    LData := TJSObject(await(JSValue, LResp.json));
+    LStatus := JStr(LData, 'status', '');
+    if LStatus = 'completed' then
+    begin
+      if LProg <> nil then LProg.setAttribute('hidden', 'hidden');
+      if LBtn <> nil then LBtn.disabled := False;
+      if InputEl('master-label-input') <> nil then InputEl('master-label-input').value := '';
+      if isObject(LData['manifest']) then
+      begin
+        if (FTrackMasters <> nil) and (not isBoolean(TJSObject(LData['manifest'])['has_source_profile'])) then
+          TJSObject(LData['manifest'])['has_source_profile'] := JBool(FTrackMasters, 'has_source_profile', False);
+        FTrackMasters := TJSObject(LData['manifest']);
+        FTrackMastersJobId := FResultJobId;
+      end;
+      LNewId := JStr(LData, 'master_id', '');
+      if (LNewId = '') and isObject(LData['master']) then
+      begin
+        LNewMaster := TJSObject(LData['master']);
+        LNewId := JStr(LNewMaster, 'master_id', '');
+      end;
+      if LNewId <> '' then
+      begin
+        FSelectedMasterId := LNewId;
+        { Audition the new master immediately in the Master tool while keeping
+          Original Mix as Stage default until the operator promotes it! }
+        PlayMasterVersion(LNewId, True);
+      end
+      else
+        RenderMasterPanel;
+      ShowToast('Mastered WAV created (Original Mix preserved untouched).');
+      LoadJobsMetaAsync;
+    end
+    else if LStatus = 'running' then
+    begin
+      FMasterTaskId := JStr(LData, 'task_id', '');
+      if FMasterPollTimer <> 0 then window.clearTimeout(FMasterPollTimer);
+      FMasterPollTimer := window.setTimeout(procedure begin PollMasterTaskAsync; end, 400);
+    end
+    else
+    begin
+      ShowToast('Mastering failed: ' + JStr(LData, 'error_message', 'Unknown error'), True);
+      if LProg <> nil then LProg.setAttribute('hidden', 'hidden');
+      if LBtn <> nil then LBtn.disabled := False;
+    end;
+  except
+    on E: Exception do
+    begin
+      ShowToast('Mastering error: ' + E.Message, True);
+      if LProg <> nil then LProg.setAttribute('hidden', 'hidden');
+      if LBtn <> nil then LBtn.disabled := False;
+    end;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.PollMasterTaskAsync;
+var
+  LResp: TJSResponse;
+  LData: TJSObject;
+  LStatus, LStage, LStageTxt, LNewId: String;
+  LPct: Integer;
+  LBtn: TJSHTMLButtonElement;
+  LProg: TJSElement;
+begin
+  FMasterPollTimer := 0;
+  if (not FOnline) or (FMasterTaskId = '') then Exit;
+  LBtn := TJSHTMLButtonElement(El('btn-master-run'));
+  LProg := El('master-progress-wrap');
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/master-status?task=' + encodeURIComponent(FMasterTaskId), 'GET', ''));
+    if not LResp.ok then
+    begin
+      FMasterTaskId := '';
+      if LProg <> nil then LProg.setAttribute('hidden', 'hidden');
+      if LBtn <> nil then LBtn.disabled := False;
+      Exit;
+    end;
+    LData := TJSObject(await(JSValue, LResp.json));
+    LStatus := JStr(LData, 'status', '');
+    LStage := JStr(LData, 'stage', '');
+    LPct := Max(0, Min(100, Trunc(JNum(LData, 'progress_pct', 0))));
+    if LStage = 'master_analyze' then LStageTxt := 'Pass 1/2: Measuring LUFS & 4-band spectrum…'
+    else if LStage = 'master_render' then LStageTxt := 'Pass 2/2: Mastering EQ, glue & 4× true-peak limiting…'
+    else if LStage = 'publish' then LStageTxt := 'Verifying SHA-256 & saving mastered WAV…'
+    else LStageTxt := 'Mastering track…';
+
+    if El('master-progress-text') <> nil then El('master-progress-text').textContent := LStageTxt;
+    if El('master-progress-pct') <> nil then El('master-progress-pct').textContent := IntToStr(LPct) + '%';
+    if El('master-progress-fill') <> nil then
+      TJSHTMLElement(El('master-progress-fill')).style.setProperty('width', IntToStr(LPct) + '%');
+
+    if LStatus = 'running' then
+    begin
+      FMasterPollTimer := window.setTimeout(procedure begin PollMasterTaskAsync; end, 450);
+      Exit;
+    end;
+
+    FMasterTaskId := '';
+    if LProg <> nil then LProg.setAttribute('hidden', 'hidden');
+    if LBtn <> nil then LBtn.disabled := False;
+
+    if LStatus = 'completed' then
+    begin
+      if InputEl('master-label-input') <> nil then InputEl('master-label-input').value := '';
+      if (JStr(LData, 'job_id', '') = FResultJobId) and isObject(LData['manifest']) then
+      begin
+        if (FTrackMasters <> nil) and (not isBoolean(TJSObject(LData['manifest'])['has_source_profile'])) then
+          TJSObject(LData['manifest'])['has_source_profile'] := JBool(FTrackMasters, 'has_source_profile', False);
+        FTrackMasters := TJSObject(LData['manifest']);
+        FTrackMastersJobId := FResultJobId;
+        LNewId := JStr(LData, 'master_id', '');
+        if LNewId <> '' then
+        begin
+          FSelectedMasterId := LNewId;
+          PlayMasterVersion(LNewId, True);
+        end
+        else
+          RenderMasterPanel;
+      end;
+      ShowToast('Mastered WAV created (Original Mix preserved untouched).');
+      LoadJobsMetaAsync;
+    end
+    else
+      ShowToast('Mastering failed: ' + JStr(LData, 'error_message', 'Unknown error'), True);
+  except
+    FMasterTaskId := '';
+    if LProg <> nil then LProg.setAttribute('hidden', 'hidden');
+    if LBtn <> nil then LBtn.disabled := False;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.SetDefaultMasterApi(const AMasterId: String);
+var
+  LBody, LData: TJSObject;
+  LResp: TJSResponse;
+  LErr: String;
+begin
+  if (not FOnline) or (FResultJobId = '') then Exit;
+  LBody := TJSObject.new;
+  LBody['job_id'] := FResultJobId;
+  LBody['master_id'] := AMasterId;
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/master-default', 'POST', TJSJSON.stringify(LBody)));
+    if not LResp.ok then
+    begin
+      LErr := Trim(String(await(JSValue, LResp.text)));
+      ShowToast('Update default failed: ' + IfThen(LErr <> '', LErr, 'HTTP ' + IntToStr(LResp.status)), True);
+      Exit;
+    end;
+    LData := TJSObject(await(JSValue, LResp.json));
+    if (FTrackMasters <> nil) and (not isBoolean(LData['has_source_profile'])) then
+      LData['has_source_profile'] := JBool(FTrackMasters, 'has_source_profile', False);
+    FTrackMasters := LData;
+    FTrackMastersJobId := FResultJobId;
+    RenderMasterPanel;
+    LoadJobsMetaAsync;
+    if AMasterId = '' then
+      ShowToast('Original Mix is now the default Stage playback version.')
+    else
+      ShowToast('Promoted mastered take as this track''s default Stage version.');
+  except
+    on E: Exception do ShowToast('Set default error: ' + E.Message, True);
+  end;
+end;
+
+procedure TStudioLearnWorkbench.DeleteMasterApi(const AMasterId: String);
+var
+  LBody, LData: TJSObject;
+  LResp: TJSResponse;
+  LErr: String;
+begin
+  if (not FOnline) or (FResultJobId = '') or (AMasterId = '') then Exit;
+  LBody := TJSObject.new;
+  LBody['job_id'] := FResultJobId;
+  LBody['master_id'] := AMasterId;
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/master-delete', 'POST', TJSJSON.stringify(LBody)));
+    if not LResp.ok then
+    begin
+      LErr := Trim(String(await(JSValue, LResp.text)));
+      ShowToast('Delete master failed: ' + IfThen(LErr <> '', LErr, 'HTTP ' + IntToStr(LResp.status)), True);
+      Exit;
+    end;
+    LData := TJSObject(await(JSValue, LResp.json));
+    if (FTrackMasters <> nil) and (not isBoolean(LData['has_source_profile'])) then
+      LData['has_source_profile'] := JBool(FTrackMasters, 'has_source_profile', False);
+    FTrackMasters := LData;
+    FTrackMastersJobId := FResultJobId;
+    if FActiveMasterId = AMasterId then
+      PlayMasterVersion('', False);
+    if FSelectedMasterId = AMasterId then
+      FSelectedMasterId := '';
+    if (FSelectedMasterId = '') and isArray(FTrackMasters['masters']) and
+       (TJSArray(FTrackMasters['masters']).length > 0) then
+      FSelectedMasterId := JStr(TJSObject(TJSArray(FTrackMasters['masters'])[TJSArray(FTrackMasters['masters']).length - 1]), 'master_id', '');
+    RenderMasterPanel;
+    LoadJobsMetaAsync;
+    ShowToast('Deleted mastered take (Original Mix untouched).');
+  except
+    on E: Exception do ShowToast('Delete master error: ' + E.Message, True);
+  end;
+end;
+
+procedure TStudioLearnWorkbench.RenderMasterPanel;
+var
+  LArr: TJSArray;
+  LTake, LMet, LSet, LOrigMet, LActiveTake: TJSObject;
+  LHost, LMeters, LBadge, LStemsGrp, LRow, LInfo, LActs: TJSElement;
+  LBtn: TJSHTMLButtonElement;
+  LDl: TJSHTMLAnchorElement;
+  LCount, I: Integer;
+  LDefId, LMId, LLabel, LOrigin, LMetaTxt, LUrl, LOrigUrl, LActiveLabel: String;
+  LHasSource, LIsMasterPlaying: Boolean;
+  procedure BindTakeListen(const AEl: TJSElement; const AId: String);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent) begin PlayMasterVersion(AId, True); end);
+  end;
+  procedure BindTakeDefault(const AEl: TJSElement; const AId: String);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent) begin SetDefaultMasterApi(AId); end);
+  end;
+  procedure BindTakeDelete(const AEl: TJSElement; const AId, AName: String);
+  begin
+    Listen(AEl, 'click', procedure(AE: TJSEvent)
+    begin
+      ShowConfirmModal(
+        'Delete Mastered Take?',
+        'Delete mastered take "' + AName + '"? Your Original Mix WAV and other takes stay untouched.',
+        'Delete Take',
+        procedure begin DeleteMasterApi(AId); end);
+    end);
+  end;
+begin
+  LArr := nil;
+  LDefId := '';
+  LHasSource := False;
+  if (FTrackMasters <> nil) and (FTrackMastersJobId = FResultJobId) then
+  begin
+    if isArray(FTrackMasters['masters']) then
+      LArr := TJSArray(FTrackMasters['masters']);
+    LDefId := JStr(FTrackMasters, 'default_master_id', '');
+    LHasSource := JBool(FTrackMasters, 'has_source_profile', False);
+  end;
+  if LArr <> nil then LCount := LArr.length else LCount := 0;
+
+  if (FSelectedMasterId = '') and (LCount > 0) then
+  begin
+    if (LDefId <> '') and (FindMasterTake(LDefId) <> nil) then
+      FSelectedMasterId := LDefId
+    else
+      FSelectedMasterId := JStr(TJSObject(LArr[LCount - 1]), 'master_id', '');
+  end;
+
+  LActiveTake := FindMasterTake(IfThen(FActiveMasterId <> '', FActiveMasterId, FSelectedMasterId));
+  if LActiveTake <> nil then LActiveLabel := JStr(LActiveTake, 'label', 'Mastered')
+  else LActiveLabel := 'Mastered';
+  LIsMasterPlaying := (FResultPart = 6) and (FActiveCompare = 'after') and (FActiveMasterId <> '');
+
+  { Tab badge & Stems Mix Version strip }
+  LBadge := El('tool-master-badge');
+  if LBadge <> nil then
+  begin
+    LBadge.textContent := IntToStr(LCount);
+    if LCount > 0 then LBadge.removeAttribute('hidden')
+    else LBadge.setAttribute('hidden', 'hidden');
+  end;
+  LStemsGrp := El('stems-master-version-group');
+  if LStemsGrp <> nil then
+  begin
+    if LCount > 0 then LStemsGrp.removeAttribute('hidden')
+    else LStemsGrp.setAttribute('hidden', 'hidden');
+  end;
+  if El('btn-stems-ver-orig') <> nil then
+  begin
+    if not LIsMasterPlaying then El('btn-stems-ver-orig').classList.add('active')
+    else El('btn-stems-ver-orig').classList.remove('active');
+  end;
+  if El('btn-stems-ver-master') <> nil then
+  begin
+    El('btn-stems-ver-master').textContent := IfThen(Length(LActiveLabel) > 20, Copy(LActiveLabel, 1, 19) + '…', LActiveLabel);
+    if LIsMasterPlaying then El('btn-stems-ver-master').classList.add('active')
+    else El('btn-stems-ver-master').classList.remove('active');
+  end;
+
+  { Top A/B Bar inside Master panel }
+  if El('btn-master-ab-orig') <> nil then
+  begin
+    if not LIsMasterPlaying then El('btn-master-ab-orig').classList.add('active')
+    else El('btn-master-ab-orig').classList.remove('active');
+  end;
+  if El('btn-master-ab-master') <> nil then
+  begin
+    TJSHTMLButtonElement(El('btn-master-ab-master')).disabled := (LCount = 0);
+    El('btn-master-ab-master').textContent := IfThen(LCount > 0, LActiveLabel, 'Mastered (none yet)');
+    if LIsMasterPlaying then El('btn-master-ab-master').classList.add('active')
+    else El('btn-master-ab-master').classList.remove('active');
+  end;
+  if El('master-source-badge') <> nil then
+  begin
+    if LHasSource then
+    begin
+      El('master-source-badge').textContent := 'Source Profile Linked';
+      El('master-source-badge').className := 'badge learner-badge is-corpus';
+    end
+    else
+    begin
+      El('master-source-badge').textContent := 'Self-Balanced Auto';
+      El('master-source-badge').className := 'badge';
+    end;
+  end;
+  if El('master-takes-count') <> nil then
+  begin
+    if LCount = 0 then El('master-takes-count').textContent := 'Original only'
+    else El('master-takes-count').textContent := 'Original + ' + IntToStr(LCount) + IfThen(LCount = 1, ' master', ' masters');
+  end;
+
+  { Download button points to whichever version is currently active }
+  LOrigUrl := '/api/studio/instrumental-audio?job=' + encodeURIComponent(FResultJobId) + '&part=6&download=1';
+  if El('btn-master-download') <> nil then
+  begin
+    LDl := TJSHTMLAnchorElement(El('btn-master-download'));
+    if LIsMasterPlaying then
+    begin
+      LDl.href := LOrigUrl + '&master=' + encodeURIComponent(FActiveMasterId);
+      if El('master-download-label') <> nil then El('master-download-label').textContent := 'Download Mastered WAV';
+    end
+    else
+    begin
+      LDl.href := LOrigUrl;
+      if El('master-download-label') <> nil then El('master-download-label').textContent := 'Download Original WAV';
+    end;
+  end;
+
+  { Before / After Metering Grid }
+  LMeters := El('master-meters-grid');
+  if LMeters <> nil then
+  begin
+    if (LActiveTake <> nil) and isObject(LActiveTake['metrics']) then
+    begin
+      LMet := TJSObject(LActiveTake['metrics']);
+      LMeters.removeAttribute('hidden');
+      LMeters.innerHTML :=
+        '<div class="master-meter-box"><span class="master-meter-k">Integrated</span>' +
+        '<span class="master-meter-v">' + FormatLufsVal(JNum(LMet, 'output_lufs', -14)) + '</span>' +
+        '<span class="master-meter-sub">Orig ' + FormatLufsVal(JNum(LMet, 'input_lufs', -14)) + '</span></div>' +
+        '<div class="master-meter-box"><span class="master-meter-k">True Peak</span>' +
+        '<span class="master-meter-v">' + FormatDbTpVal(JNum(LMet, 'output_true_peak_dbtp', -1)) + '</span>' +
+        '<span class="master-meter-sub">Orig ' + FormatDbTpVal(JNum(LMet, 'input_true_peak_dbtp', -1)) + '</span></div>' +
+        '<div class="master-meter-box"><span class="master-meter-k">Dynamics (LRA)</span>' +
+        '<span class="master-meter-v">' + FormatFloat('0.0', JNum(LMet, 'output_lra_lu', 0)) + ' LU</span>' +
+        '<span class="master-meter-sub">Orig ' + FormatFloat('0.0', JNum(LMet, 'input_lra_lu', 0)) + ' LU</span></div>' +
+        '<div class="master-meter-box"><span class="master-meter-k">Limiter / Gain</span>' +
+        '<span class="master-meter-v">-' + FormatFloat('0.0', JNum(LMet, 'max_limiter_gr_db', 0)) + ' dB GR</span>' +
+        '<span class="master-meter-sub">Trim ' + FormatSignedDb(JNum(LMet, 'gain_applied_db', 0)) + '</span></div>';
+    end
+    else
+    begin
+      LMeters.innerHTML := '';
+      LMeters.setAttribute('hidden', 'hidden');
+    end;
+  end;
+
+  { Saved Versions List: Original Mix always pinned at top + every saved master take }
+  LHost := El('master-takes-list');
+  if LHost = nil then Exit;
+  LHost.innerHTML := '';
+  if FResultJobId = '' then
+  begin
+    LHost.innerHTML := '<p class="muted">Select a completed track on Stage first.</p>';
+    Exit;
+  end;
+
+  { 1. Pinned Original Mix row (immutable) }
+  LRow := document.createElement('div');
+  LRow.className := 'master-take-row' + IfThen(not LIsMasterPlaying, ' is-active', '');
+  LInfo := document.createElement('div');
+  LInfo.className := 'master-take-info';
+  LMetaTxt := 'Immutable Pass 1 mix WAV · always preserved';
+  if (FTrackMasters <> nil) and isObject(FTrackMasters['original_metrics']) then
+  begin
+    LOrigMet := TJSObject(FTrackMasters['original_metrics']);
+    LMetaTxt := FormatLufsVal(JNum(LOrigMet, 'integrated_lufs', -14)) + ' · ' +
+      FormatDbTpVal(JNum(LOrigMet, 'true_peak_dbtp', -1)) + ' · Crest ' +
+      FormatFloat('0.0', JNum(LOrigMet, 'crest_db', 0)) + ' dB';
+  end;
+  LInfo.innerHTML :=
+    '<div class="master-take-title"><span>Original Mix (Unmastered)</span>' +
+    IfThen(LDefId = '', '<span class="master-default-pill">Track Default</span>', '') +
+    '</div><div class="master-take-meta">' + EscapeHtml(LMetaTxt) + '</div>';
+  LRow.appendChild(LInfo);
+
+  LActs := document.createElement('div');
+  LActs.className := 'master-take-actions';
+  LBtn := TJSHTMLButtonElement(document.createElement('button'));
+  LBtn.setAttribute('type', 'button');
+  LBtn.className := 'btn btn-sm' + IfThen(not LIsMasterPlaying, ' btn-accent', '');
+  LBtn.innerHTML := SvgIcon('play') + IfThen(not LIsMasterPlaying, ' Playing', ' Listen');
+  BindTakeListen(LBtn, '');
+  LActs.appendChild(LBtn);
+  if LDefId <> '' then
+  begin
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'btn btn-sm';
+    LBtn.textContent := 'Set Default';
+    BindTakeDefault(LBtn, '');
+    LActs.appendChild(LBtn);
+  end;
+  LDl := TJSHTMLAnchorElement(document.createElement('a'));
+  LDl.className := 'btn btn-sm';
+  LDl.href := LOrigUrl;
+  LDl.setAttribute('download', '');
+  LDl.setAttribute('title', 'Download Original Mix WAV');
+  LDl.innerHTML := SvgIcon('download');
+  LActs.appendChild(LDl);
+  LRow.appendChild(LActs);
+  LHost.appendChild(LRow);
+
+  { 2. Saved Mastered Takes (newest first) }
+  for I := LCount - 1 downto 0 do
+  begin
+    LTake := TJSObject(LArr[I]);
+    LMId := JStr(LTake, 'master_id', '');
+    LLabel := JStr(LTake, 'label', 'Mastered');
+    LOrigin := JStr(LTake, 'origin', 'preset');
+    LMet := nil;
+    if isObject(LTake['metrics']) then LMet := TJSObject(LTake['metrics']);
+    LSet := nil;
+    if isObject(LTake['settings']) then LSet := TJSObject(LTake['settings']);
+
+    LMetaTxt := '';
+    if JNum(LTake, 'created_at_ms', 0) > 0 then
+      LMetaTxt := FormatStyleDateTime(JNum(LTake, 'created_at_ms', 0), TJSDate.now) + ' · ';
+    if LMet <> nil then
+      LMetaTxt := LMetaTxt + FormatLufsVal(JNum(LMet, 'output_lufs', -14)) + ' · ' +
+        FormatDbTpVal(JNum(LMet, 'output_true_peak_dbtp', -1));
+    if LSet <> nil then
+    begin
+      if Abs(JNum(LSet, 'low_shelf_db', 0)) >= 0.1 then
+        LMetaTxt := LMetaTxt + ' · Low ' + FormatSignedDb(JNum(LSet, 'low_shelf_db', 0));
+      if Abs(JNum(LSet, 'high_air_db', 0)) >= 0.1 then
+        LMetaTxt := LMetaTxt + ' · Air ' + FormatSignedDb(JNum(LSet, 'high_air_db', 0));
+    end;
+
+    LRow := document.createElement('div');
+    LRow.className := 'master-take-row' + IfThen(LIsMasterPlaying and (FActiveMasterId = LMId), ' is-active', '');
+    LInfo := document.createElement('div');
+    LInfo.className := 'master-take-info';
+    LInfo.innerHTML :=
+      '<div class="master-take-title"><span>' + EscapeHtml(LLabel) + '</span>' +
+      '<span class="cat-badge">' + EscapeHtml(LOrigin) + '</span>' +
+      IfThen(LDefId = LMId, '<span class="master-default-pill">Track Default</span>', '') +
+      '</div><div class="master-take-meta">' + EscapeHtml(LMetaTxt) + '</div>';
+    LRow.appendChild(LInfo);
+
+    LActs := document.createElement('div');
+    LActs.className := 'master-take-actions';
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'btn btn-sm' + IfThen(LIsMasterPlaying and (FActiveMasterId = LMId), ' btn-accent', '');
+    LBtn.innerHTML := SvgIcon('play') + IfThen(LIsMasterPlaying and (FActiveMasterId = LMId), ' Playing', ' Listen');
+    BindTakeListen(LBtn, LMId);
+    LActs.appendChild(LBtn);
+
+    if LDefId <> LMId then
+    begin
+      LBtn := TJSHTMLButtonElement(document.createElement('button'));
+      LBtn.setAttribute('type', 'button');
+      LBtn.className := 'btn btn-sm';
+      LBtn.textContent := 'Set Default';
+      LBtn.setAttribute('title', 'Promote this mastered take as the track''s default playback version on Stage');
+      BindTakeDefault(LBtn, LMId);
+      LActs.appendChild(LBtn);
+    end;
+
+    LUrl := LOrigUrl + '&master=' + encodeURIComponent(LMId);
+    LDl := TJSHTMLAnchorElement(document.createElement('a'));
+    LDl.className := 'btn btn-sm';
+    LDl.href := LUrl;
+    LDl.setAttribute('download', '');
+    LDl.setAttribute('title', 'Download this mastered WAV');
+    LDl.innerHTML := SvgIcon('download');
+    LActs.appendChild(LDl);
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'btn btn-sm btn-danger';
+    LBtn.setAttribute('title', 'Delete this mastered take');
+    LBtn.innerHTML := SvgIcon('trash');
+    BindTakeDelete(LBtn, LMId, LLabel);
+    LActs.appendChild(LBtn);
+
+    LRow.appendChild(LActs);
+    LHost.appendChild(LRow);
   end;
 end;
 
@@ -13745,6 +14646,45 @@ begin
       FVoxelStage.SeekToFraction(StrToFloatDef(InputEl('voxel-scrub').value, 0) / 1000.0);
     FVoxelScrubbing := False;
   end);
+
+  // Non-Destructive Mastering Tool & Loudness-Matched A/B Controls (v33)
+  Listen(El('btn-master-ab-orig'), 'click', procedure(AE: TJSEvent) begin PlayMasterVersion('', True); end);
+  Listen(El('btn-stems-ver-orig'), 'click', procedure(AE: TJSEvent) begin PlayMasterVersion('', True); end);
+  Listen(El('btn-master-ab-master'), 'click', procedure(AE: TJSEvent)
+  begin
+    if FSelectedMasterId <> '' then PlayMasterVersion(FSelectedMasterId, True);
+  end);
+  Listen(El('btn-stems-ver-master'), 'click', procedure(AE: TJSEvent)
+  begin
+    if FSelectedMasterId <> '' then PlayMasterVersion(FSelectedMasterId, True);
+  end);
+  Listen(El('master-match-lufs'), 'change', procedure(AE: TJSEvent)
+  begin
+    FMasterMatchLoudness := InputEl('master-match-lufs').checked;
+    SyncMasterLoudnessGain;
+  end);
+  Listen(El('master-preset-select'), 'change', procedure(AE: TJSEvent)
+  begin
+    SyncMasterPresetSliders(SelectEl('master-preset-select').value);
+  end);
+  Listen(El('btn-master-run'), 'click', procedure(AE: TJSEvent) begin StartTrackMasterAsync; end);
+  for I := 0 to 10 do
+  begin
+    case I of
+      0: Listen(El('master-target-lufs'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+      1: Listen(El('master-ceiling'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+      2: Listen(El('master-low'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+      3: Listen(El('master-lowmid'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+      4: Listen(El('master-pres'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+      5: Listen(El('master-air'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+      6: Listen(El('master-glue'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+      7: Listen(El('master-warmth'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+      8: Listen(El('master-width'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+      9: Listen(El('master-mono-hz'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+      10: Listen(El('master-hpf'), 'input', procedure(AE: TJSEvent) begin FMasterCustomDirty := True; if SelectEl('master-preset-select') <> nil then SelectEl('master-preset-select').value := 'custom'; SyncMasterSliderLabels; end);
+    end;
+  end;
+  SyncMasterSliderLabels;
 end;
 
 end.

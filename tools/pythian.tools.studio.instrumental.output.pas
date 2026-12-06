@@ -27,7 +27,8 @@ unit pythian.tools.studio.instrumental.output;
 
 interface
 
-uses fpjson, pythian.audio, pythian.bus, pythian.mix.recipe, pythian.wave.stream,
+uses fpjson, pythian.audio, pythian.bus, pythian.dynamics, pythian.mix.recipe,
+  pythian.wave.stream,
   pythian.acoustic.profile, pythian.fx.sends, pythian.wfc.production,
   pythian.tools.listen.assets, pythian.progress;
 
@@ -50,6 +51,8 @@ type
     FStemBuses: TStudioStemBuses;
     FAssets: array[0..6] of TListeningAssetWriter;
     FWriters: array[0..6] of TWavePcm16Writer;
+    FMasterTruePeak: TTruePeakLimiter;
+    FMasterTpSkipped: Integer;
     FMasterOnly: Boolean;
     FMasterFramesWritten: Int64;
     FFailed: Boolean;
@@ -81,6 +84,8 @@ type
     FBypassFilterSweep: Boolean;
     procedure AssignBarStartFrames(const ABarStartFrames: array of Int64);
     function BuildBarFxTarget(const ABar: TProductionBarPlan): TDynamicFxBarTarget;
+    procedure WriteMasterBlock(const ASamples: TAudioSamples);
+    procedure DrainMasterTruePeak;
   public
     constructor Create(const ACatalogRoot, AJobId: String; const ASampleRate: Integer;
       const AFrames: Int64; const ALevels: TJSONArray; const ASeed: Cardinal); overload;
@@ -279,6 +284,8 @@ begin
   for I := 0 to 5 do FStemBuses[I] := StudioInstrumentalStemBuses[I];
   FMasterOnly := AFrames > (Int64(600) * Int64(ASampleRate) + Int64(ASampleRate) * 15);
   FMasterFramesWritten := 0;
+  FMasterTruePeak := nil;
+  FMasterTpSkipped := 0;
   FWindowStartBar := 0;
   FBaseTempoUs := 500000;
   FBarStartFrames := nil;
@@ -327,6 +334,84 @@ begin
     if FMasterOnly and (I < 6) then Continue;
     FAssets[I] := TListeningAssetWriter.Create(ACatalogRoot, AJobId + '-part-' + IntToStr(I));
     FWriters[I] := TWavePcm16Writer.Create(FAssets[I], ASampleRate, 2, AFrames);
+  end;
+  { Pass 1 streaming master upgrade: 4x oversampled lookahead true-peak limiting
+    plus deterministic TPDF dither on active master chains (both short and marathon streams). }
+  if (not FRecipe.BypassEffects) and (Length(FRecipe.MasterEffects) > 0) then
+  begin
+    if FRecipe.LimitOutputs then
+      FMasterTruePeak := TTruePeakLimiter.Create(ASampleRate, FRecipe.CeilingDb,
+        Max(0.04, FRecipe.LimiterReleaseSeconds), 0.002);
+    if FWriters[6] <> nil then
+      FWriters[6].EnableDither(True, FSeed xor $517CC1B7);
+  end;
+end;
+
+procedure TStudioInstrumentalOutput.WriteMasterBlock(const ASamples: TAudioSamples);
+var
+  LFrames, LLat, F, LOutPos: Integer;
+  LOutL, LOutR: Double;
+  LOutBuf: TAudioSamples;
+begin
+  if FMasterTruePeak = nil then
+  begin
+    FWriters[6].AppendSamples(ASamples);
+    Inc(FMasterFramesWritten, Length(ASamples) div 2);
+    Exit;
+  end;
+  LFrames := Length(ASamples) div 2;
+  if LFrames <= 0 then Exit;
+  LLat := FMasterTruePeak.LatencyFrames;
+  SetLength(LOutBuf, LFrames * 2);
+  LOutPos := 0;
+  for F := 0 to LFrames - 1 do
+  begin
+    FMasterTruePeak.Process(ASamples[2 * F], ASamples[2 * F + 1], LOutL, LOutR);
+    if FMasterTpSkipped < LLat then
+      Inc(FMasterTpSkipped)
+    else
+    begin
+      LOutBuf[LOutPos] := LOutL;
+      LOutBuf[LOutPos + 1] := LOutR;
+      Inc(LOutPos, 2);
+    end;
+  end;
+  if LOutPos > 0 then
+  begin
+    SetLength(LOutBuf, LOutPos);
+    FWriters[6].AppendSamples(LOutBuf);
+    Inc(FMasterFramesWritten, LOutPos div 2);
+  end;
+end;
+
+procedure TStudioInstrumentalOutput.DrainMasterTruePeak;
+var
+  LLat, F, LOutPos: Integer;
+  LOutL, LOutR: Double;
+  LOutBuf: TAudioSamples;
+begin
+  if (FMasterTruePeak = nil) or (FWriters[6] = nil) then Exit;
+  LLat := FMasterTruePeak.LatencyFrames;
+  if LLat <= 0 then Exit;
+  SetLength(LOutBuf, LLat * 2);
+  LOutPos := 0;
+  for F := 0 to LLat - 1 do
+  begin
+    FMasterTruePeak.Process(0.0, 0.0, LOutL, LOutR);
+    if FMasterTpSkipped < LLat then
+      Inc(FMasterTpSkipped)
+    else
+    begin
+      LOutBuf[LOutPos] := LOutL;
+      LOutBuf[LOutPos + 1] := LOutR;
+      Inc(LOutPos, 2);
+    end;
+  end;
+  if LOutPos > 0 then
+  begin
+    SetLength(LOutBuf, LOutPos);
+    FWriters[6].AppendSamples(LOutBuf);
+    Inc(FMasterFramesWritten, LOutPos div 2);
   end;
 end;
 
@@ -443,6 +528,7 @@ begin
     FWriters[I].Free;
     FAssets[I].Free;
   end;
+  FMasterTruePeak.Free;
   FFxSendRack.Free;
   FGraph.Free;
   inherited Destroy;
@@ -580,8 +666,7 @@ begin
     begin
       if not FMasterOnly then
         for I := 0 to 5 do FWriters[I].AppendSamples(AStems[I]);
-      FWriters[6].AppendSamples(AMaster);
-      Inc(FMasterFramesWritten, Length(AMaster) div 2);
+      WriteMasterBlock(AMaster);
       Exit;
     end;
 
@@ -735,15 +820,22 @@ begin
                  (LNewKR - LOldKR) + (LNewSR - LOldSR) + (LNewHR - LOldHR);
       LML := LMaster[2 * F] + LDeltaScale * LDeltaL;
       LMR := LMaster[2 * F + 1] + LDeltaScale * LDeltaR;
-      LMaster[2 * F] := SoftLimit(LML);
-      LMaster[2 * F + 1] := SoftLimit(LMR);
+      if FMasterTruePeak <> nil then
+      begin
+        LMaster[2 * F] := LML;
+        LMaster[2 * F + 1] := LMR;
+      end
+      else
+      begin
+        LMaster[2 * F] := SoftLimit(LML);
+        LMaster[2 * F + 1] := SoftLimit(LMR);
+      end;
     end;
 
     Inc(FProcessedFrames, LFrameCount);
     if not FMasterOnly then
       for I := 0 to 5 do FWriters[I].AppendSamples(LStems[I]);
-    FWriters[6].AppendSamples(LMaster);
-    Inc(FMasterFramesWritten, LFrameCount);
+    WriteMasterBlock(LMaster);
   except
     FFailed := True;
     raise;
@@ -760,6 +852,8 @@ begin
   Result := TJSONObject.Create;
   try
     try
+      { Drain lookahead true-peak tail before validating writers }
+      DrainMasterTruePeak;
       { Validate every active writer before publishing the first asset. }
       for I := 0 to 6 do
         if FWriters[I] <> nil then FWriters[I].Finish;

@@ -77,6 +77,64 @@ type
     property Gain: Double read FGain;
   end;
 
+  { 4x oversampled stereo true-peak detector using a 12-tap windowed-sinc
+    polyphase FIR interpolator (half-length latency = 6 frames). }
+  TTruePeakDetector4x = class
+  strict private
+    FKernels: array[1..3, 0..11] of Double;
+    FHistL: array[0..11] of Double;
+    FHistR: array[0..11] of Double;
+    FPos: Integer;
+    procedure InitKernels;
+  public
+    constructor Create;
+    procedure Reset;
+    { Advances by one input frame, returns 4x true-peak magnitude centered at
+      the frame delayed by 6 samples, and outputs that aligned frame. }
+    function ProcessFrame(const ALeft, ARight: Double;
+      out AAlignedLeft, AAlignedRight: Double): Double;
+    class function LatencyFrames: Integer; static;
+  end;
+
+  { Broadcast-grade 4x oversampled lookahead true-peak brickwall limiter.
+    Uses a sliding-minimum monotonic deque plus causal moving-average attack
+    over the lookahead window for click-free, zero-overshoot limiting. }
+  TTruePeakLimiter = class
+  strict private
+    FSampleRate: Integer;
+    FCeiling: Double;
+    FTargetCeiling: Double;
+    FRelease: Double;
+    FLookahead: Integer;
+    FDetector: TTruePeakDetector4x;
+    FDelayL: array of Double;
+    FDelayR: array of Double;
+    FDelayPos: Integer;
+    FDequeIdx: array of Int64;
+    FDequeVal: array of Double;
+    FDequeHead: Integer;
+    FDequeTail: Integer;
+    FDequeCount: Integer;
+    FSmoothBuf: array of Double;
+    FSmoothPos: Integer;
+    FSmoothSum: Double;
+    FEnvGain: Double;
+    FFrameIndex: Int64;
+    FGain: Double;
+    FMaxReductionDb: Double;
+    procedure PushWindowMin(const AIndex: Int64; const AValue: Double);
+    function CurrentWindowMin(const AMinIndex: Int64): Double;
+  public
+    constructor Create(const ASampleRate: Integer; const ACeilingDbTp: Double = -1.0;
+      const AReleaseSeconds: Double = 0.08; const ALookaheadSeconds: Double = 0.002);
+    destructor Destroy; override;
+    procedure Reset;
+    procedure Process(const ALeft, ARight: Double; out AOutputLeft, AOutputRight: Double);
+    function LatencyFrames: Integer;
+    property Gain: Double read FGain;
+    property MaxReductionDb: Double read FMaxReductionDb;
+  end;
+
   { Generic gain target smoothing. A Next call advances one sample interval. }
   TGainSmoother = class
   strict private
@@ -306,6 +364,266 @@ begin
   FGain := LGain;
   AOutputLeft := LLeft;
   AOutputRight := LRight;
+end;
+
+{ TTruePeakDetector4x }
+
+constructor TTruePeakDetector4x.Create;
+begin
+  inherited Create;
+  InitKernels;
+  Reset;
+end;
+
+procedure TTruePeakDetector4x.InitKernels;
+const
+  CN = 12;
+  CHalf = 6;
+var
+  LPhase, K: Integer;
+  LFrac, LX, LWin, LSinc, LSum: Double;
+begin
+  for LPhase := 1 to 3 do
+  begin
+    LFrac := LPhase * 0.25;
+    LSum := 0.0;
+    for K := 0 to CN - 1 do
+    begin
+      { Distance from fractional sample position (CHalf - 1 + LFrac) to tap K }
+      LX := (CHalf - 1 + LFrac) - K;
+      if Abs(LX) < 1E-12 then
+        LSinc := 1.0
+      else
+        LSinc := Sin(Pi * LX) / (Pi * LX);
+      { Blackman window across 12 taps centered around the interpolation interval }
+      LWin := 0.42 - 0.5 * Cos(2.0 * Pi * (K + 0.5) / CN) +
+        0.08 * Cos(4.0 * Pi * (K + 0.5) / CN);
+      FKernels[LPhase, K] := LSinc * LWin;
+      LSum := LSum + FKernels[LPhase, K];
+    end;
+    if Abs(LSum) > 1E-12 then
+      for K := 0 to CN - 1 do
+        FKernels[LPhase, K] := FKernels[LPhase, K] / LSum;
+  end;
+end;
+
+procedure TTruePeakDetector4x.Reset;
+var
+  K: Integer;
+begin
+  for K := 0 to 11 do
+  begin
+    FHistL[K] := 0.0;
+    FHistR[K] := 0.0;
+  end;
+  FPos := 0;
+end;
+
+class function TTruePeakDetector4x.LatencyFrames: Integer;
+begin
+  Result := 6;
+end;
+
+function TTruePeakDetector4x.ProcessFrame(const ALeft, ARight: Double;
+  out AAlignedLeft, AAlignedRight: Double): Double;
+var
+  LPhase, K, LIdx, LAlignedIdx: Integer;
+  LSumL, LSumR, LPeak: Double;
+begin
+  CheckMagnitude(ALeft);
+  CheckMagnitude(ARight);
+  FHistL[FPos] := ALeft;
+  FHistR[FPos] := ARight;
+
+  { Oldest sample in ring is at (FPos + 1) mod 12; aligned center tap (K = 5) is
+    6 samples behind the newly written sample at FPos. }
+  LAlignedIdx := (FPos + 6) mod 12;
+  AAlignedLeft := FHistL[LAlignedIdx];
+  AAlignedRight := FHistR[LAlignedIdx];
+  LPeak := Max(Abs(AAlignedLeft), Abs(AAlignedRight));
+
+  for LPhase := 1 to 3 do
+  begin
+    LSumL := 0.0;
+    LSumR := 0.0;
+    LIdx := FPos + 1;
+    for K := 0 to 11 do
+    begin
+      if LIdx >= 12 then Dec(LIdx, 12);
+      LSumL := LSumL + FHistL[LIdx] * FKernels[LPhase, K];
+      LSumR := LSumR + FHistR[LIdx] * FKernels[LPhase, K];
+      Inc(LIdx);
+    end;
+    if Abs(LSumL) > LPeak then LPeak := Abs(LSumL);
+    if Abs(LSumR) > LPeak then LPeak := Abs(LSumR);
+  end;
+
+  Inc(FPos);
+  if FPos >= 12 then FPos := 0;
+  Result := LPeak;
+end;
+
+{ TTruePeakLimiter }
+
+constructor TTruePeakLimiter.Create(const ASampleRate: Integer;
+  const ACeilingDbTp, AReleaseSeconds, ALookaheadSeconds: Double);
+begin
+  inherited Create;
+  ValidateAudioFormat(ASampleRate, 2);
+  RequireFinite(ACeilingDbTp, 'True-peak limiter ceiling');
+  RequireFinite(ALookaheadSeconds, 'True-peak limiter lookahead');
+  if (ACeilingDbTp < -60) or (ACeilingDbTp > 0) then
+    raise EAudio.Create('True-peak limiter ceiling must be -60..0 dBTP');
+  if (ALookaheadSeconds < 0.0005) or (ALookaheadSeconds > 0.02) then
+    raise EAudio.Create('True-peak limiter lookahead must be 0.5..20 ms');
+
+  FSampleRate := ASampleRate;
+  FCeiling := Power(10, ACeilingDbTp / 20);
+  { -0.04 dB internal detection margin prevents tiny gain-slope intersample ripples }
+  FTargetCeiling := FCeiling * 0.9954;
+  FRelease := TimeCoefficient(ASampleRate, AReleaseSeconds);
+  FLookahead := Max(8, Round(ASampleRate * ALookaheadSeconds));
+  FDetector := TTruePeakDetector4x.Create;
+  SetLength(FDelayL, FLookahead);
+  SetLength(FDelayR, FLookahead);
+  SetLength(FDequeIdx, FLookahead + 2);
+  SetLength(FDequeVal, FLookahead + 2);
+  SetLength(FSmoothBuf, FLookahead);
+  Reset;
+end;
+
+destructor TTruePeakLimiter.Destroy;
+begin
+  FDetector.Free;
+  inherited Destroy;
+end;
+
+procedure TTruePeakLimiter.Reset;
+var
+  I: Integer;
+begin
+  FDetector.Reset;
+  for I := 0 to FLookahead - 1 do
+  begin
+    FDelayL[I] := 0.0;
+    FDelayR[I] := 0.0;
+    FSmoothBuf[I] := 1.0;
+  end;
+  FDelayPos := 0;
+  FDequeHead := 0;
+  FDequeTail := 0;
+  FDequeCount := 0;
+  FSmoothPos := 0;
+  FSmoothSum := FLookahead;
+  FEnvGain := 1.0;
+  FFrameIndex := 0;
+  FGain := 1.0;
+  FMaxReductionDb := 0.0;
+end;
+
+function TTruePeakLimiter.LatencyFrames: Integer;
+begin
+  { 6 frames from 4x FIR interpolator + (FLookahead - 1) frames from lookahead buffer }
+  Result := TTruePeakDetector4x.LatencyFrames + FLookahead - 1;
+end;
+
+procedure TTruePeakLimiter.PushWindowMin(const AIndex: Int64; const AValue: Double);
+var
+  LCap, LBack: Integer;
+begin
+  LCap := Length(FDequeIdx);
+  while FDequeCount > 0 do
+  begin
+    LBack := FDequeTail - 1;
+    if LBack < 0 then LBack := LCap - 1;
+    if FDequeVal[LBack] >= AValue then
+    begin
+      FDequeTail := LBack;
+      Dec(FDequeCount);
+    end
+    else
+      Break;
+  end;
+  FDequeIdx[FDequeTail] := AIndex;
+  FDequeVal[FDequeTail] := AValue;
+  Inc(FDequeTail);
+  if FDequeTail >= LCap then FDequeTail := 0;
+  Inc(FDequeCount);
+end;
+
+function TTruePeakLimiter.CurrentWindowMin(const AMinIndex: Int64): Double;
+var
+  LCap: Integer;
+begin
+  LCap := Length(FDequeIdx);
+  while (FDequeCount > 0) and (FDequeIdx[FDequeHead] < AMinIndex) do
+  begin
+    Inc(FDequeHead);
+    if FDequeHead >= LCap then FDequeHead := 0;
+    Dec(FDequeCount);
+  end;
+  if FDequeCount > 0 then
+    Result := FDequeVal[FDequeHead]
+  else
+    Result := 1.0;
+end;
+
+procedure TTruePeakLimiter.Process(const ALeft, ARight: Double;
+  out AOutputLeft, AOutputRight: Double);
+var
+  LAlignedL, LAlignedR, LPeak4x, LReqGain, LWinMin, LSmoothGain: Double;
+  LOutL, LOutR, LGrDb: Double;
+  LReadPos: Integer;
+begin
+  LPeak4x := FDetector.ProcessFrame(ALeft, ARight, LAlignedL, LAlignedR);
+  if LPeak4x > FTargetCeiling then
+    LReqGain := FTargetCeiling / LPeak4x
+  else
+    LReqGain := 1.0;
+
+  { Write aligned frame into lookahead delay ring; sample delayed by (FLookahead - 1)
+    sits at (FDelayPos + 1) mod FLookahead so that when FLookahead consecutive holds
+    have filled the moving average, the ramp completes on that exact sample. }
+  FDelayL[FDelayPos] := LAlignedL;
+  FDelayR[FDelayPos] := LAlignedR;
+  LReadPos := FDelayPos + 1;
+  if LReadPos >= FLookahead then LReadPos := 0;
+  LOutL := FDelayL[LReadPos];
+  LOutR := FDelayR[LReadPos];
+  Inc(FDelayPos);
+  if FDelayPos >= FLookahead then FDelayPos := 0;
+
+  { Sliding window minimum over FLookahead samples + exponential release }
+  PushWindowMin(FFrameIndex, LReqGain);
+  LWinMin := CurrentWindowMin(FFrameIndex - FLookahead + 1);
+  if LWinMin < FEnvGain then
+    FEnvGain := LWinMin
+  else
+    FEnvGain := 1.0 - FRelease * (1.0 - FEnvGain);
+  if FEnvGain > LWinMin then
+    FEnvGain := LWinMin;
+
+  { Causal moving average across FLookahead samples produces smooth linear attack
+    that reaches <= LReqGain at the exact instant the delayed peak exits }
+  FSmoothSum := FSmoothSum - FSmoothBuf[FSmoothPos] + FEnvGain;
+  FSmoothBuf[FSmoothPos] := FEnvGain;
+  Inc(FSmoothPos);
+  if FSmoothPos >= FLookahead then FSmoothPos := 0;
+  LSmoothGain := FSmoothSum / FLookahead;
+  if LSmoothGain > 1.0 then LSmoothGain := 1.0
+  else if LSmoothGain < 0.0 then LSmoothGain := 0.0;
+
+  FGain := LSmoothGain;
+  if FGain < 1.0 then
+  begin
+    LGrDb := -20.0 * Log10(Max(1E-12, FGain));
+    if LGrDb > FMaxReductionDb then
+      FMaxReductionDb := LGrDb;
+  end;
+
+  AOutputLeft := Max(-FCeiling, Min(FCeiling, LOutL * FGain));
+  AOutputRight := Max(-FCeiling, Min(FCeiling, LOutR * FGain));
+  Inc(FFrameIndex);
 end;
 
 constructor TGainSmoother.Create(const ASampleRate: Integer;

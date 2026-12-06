@@ -37,7 +37,8 @@ uses
 function DispatchListeningMedia(const ASocket: Integer;
   const AStream: TStream; const AMethod, ARange, AIfRange,
   AContentHash: String; const AVerifyPath: String = '';
-  const AExpectedBytes: Int64 = 0; const AVerifyHash: String = ''): Boolean;
+  const AExpectedBytes: Int64 = 0; const AVerifyHash: String = '';
+  const ADownloadFilename: String = ''): Boolean;
 
 implementation
 
@@ -194,7 +195,8 @@ begin
 end;
 
 function Header(const AStatus: Integer; const AHash: String;
-  const ASize, AStart, AEnd: Int64): String;
+  const ASize, AStart, AEnd: Int64;
+  const ADownloadFilename: String = ''): String;
 var
   LReason: String;
   LLength: Int64;
@@ -221,6 +223,8 @@ begin
     'X-Content-Type-Options: nosniff'#13#10 +
     'Cross-Origin-Resource-Policy: same-origin'#13#10 +
     'Referrer-Policy: no-referrer'#13#10;
+  if (AStatus in [200, 206]) and (ADownloadFilename <> '') then
+    Result := Result + 'Content-Disposition: attachment; filename="' + ADownloadFilename + '"'#13#10;
   if AStatus = 206 then
     Result := Result + 'Content-Range: bytes ' + IntToStr(AStart) +
       '-' + IntToStr(AEnd) + '/' + IntToStr(ASize) + #13#10
@@ -311,7 +315,8 @@ end;
 function DispatchListeningMedia(const ASocket: Integer;
   const AStream: TStream; const AMethod, ARange, AIfRange,
   AContentHash: String; const AVerifyPath: String;
-  const AExpectedBytes: Int64; const AVerifyHash: String): Boolean;
+  const AExpectedBytes: Int64; const AVerifyHash: String;
+  const ADownloadFilename: String): Boolean;
 var
   LStatus: Integer;
   LStart: Int64;
@@ -338,7 +343,7 @@ begin
   end;
   if (AMethod = 'HEAD') and (AVerifyPath = '') then
   begin
-    SendText(ASocket, Header(LStatus, AContentHash, LSize, LStart, LEnd));
+    SendText(ASocket, Header(LStatus, AContentHash, LSize, LStart, LEnd, ADownloadFilename));
     Exit;
   end;
   if InterlockedIncrement(GActiveSenders) > CMaximumSenders then
@@ -347,7 +352,7 @@ begin
     SendText(ASocket, Header(503, AContentHash, LSize, 0, 0));
     Exit;
   end;
-  LHeader := Header(LStatus, AContentHash, LSize, LStart, LEnd);
+  LHeader := Header(LStatus, AContentHash, LSize, LStart, LEnd, ADownloadFilename);
   LVerifyHash := AVerifyHash;
   if LVerifyHash = '' then
   begin

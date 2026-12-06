@@ -75,7 +75,8 @@ uses
   pythian.chord,
   pythian.music.decisions,
   pythian.tools.studio.jobs,
-  pythian.tools.studio.decisions;
+  pythian.tools.studio.decisions,
+  pythian.tools.studio.mastering;
 
 const
   CMaxPreviewCells = 512;
@@ -1031,6 +1032,26 @@ begin
         LRow.Delete('created_at_ms');
         LRow.Add('created_at_ms', LCreatedMs);
       end;
+      { Attach live non-destructive mastering metadata without busting provenance cache }
+      if FileExists(LDir + PathDelim + 'masters.json') then
+      begin
+        LCached := nil;
+        try
+          LCached := ReadStudioJobMastersManifest(ACatalogRoot, LJobId);
+          if LCached <> nil then
+          begin
+            if LProv.Find('default_master_id') <> nil then LProv.Delete('default_master_id');
+            if LProv.Find('master_count') <> nil then LProv.Delete('master_count');
+            LProv.Add('default_master_id', LCached.Get('default_master_id', ''));
+            if (LCached.Find('masters') <> nil) and (LCached.Find('masters').JSONType = jtArray) then
+              LProv.Add('master_count', LCached.Arrays['masters'].Count)
+            else
+              LProv.Add('master_count', 0);
+          end;
+        except
+        end;
+        LCached.Free;
+      end;
       LRow.Add('provenance', LProv);
     end;
   end;
@@ -1799,6 +1820,14 @@ begin
       LPartsArr.Add(LPartObj);
     end;
     Result.Add('parts', LPartsArr);
+    { Attach track's saved mastering manifest summary (non-destructive) }
+    if LStatus = 'completed' then
+    begin
+      try
+        Result.Add('masters', ReadStudioJobMastersManifest(ACatalogRoot, AJobId));
+      except
+      end;
+    end;
   finally
     LMeta.Free;
     LVocab.Free;
