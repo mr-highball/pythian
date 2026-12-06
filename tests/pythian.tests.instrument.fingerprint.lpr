@@ -60,6 +60,11 @@ var
   LSettings: TPercussionSettings;
   LCowTones: TFrameTones;
   LRe: TInstrumentFingerprint;
+  LTwoBand: array of Double;
+  LLowVec, LHighVec, LPercVec: TTimbreVector;
+  LPercAux: TPercussionAuxSignature;
+  LRockCtx, LSynthCtx: TFullMixAcousticContext;
+  LSec, LEnv: Double;
 begin
   LFps := BuiltInInstrumentFingerprints;
   Check(Length(LFps) = 104, 'Fingerprints should cover all 104 built-in catalog instruments');
@@ -129,6 +134,96 @@ begin
       LCowbellInst.Free;
     end;
   end;
+
+  { Band-limited envelope independence: steady 90 Hz drone + staccato 1400 Hz plucks
+    must produce distinct LowBand vs HighBand SustainRatio01 and EnergyRms! }
+  SetLength(LTwoBand, FingerprintSampleRate * 2);
+  for I := 0 to High(LTwoBand) do
+  begin
+    LSec := Double(I) / Double(FingerprintSampleRate);
+    LEnv := Exp(-Frac(LSec * 3.0) * 18.0);
+    LTwoBand[I] := 0.35 * Sin(2.0 * Pi * 90.0 * LSec) +
+      0.22 * LEnv * Sin(2.0 * Pi * 1400.0 * LSec);
+  end;
+  LLowVec := ExtractTimbreVectorFromMono(LTwoBand, FingerprintSampleRate, 38.0, 900.0);
+  LHighVec := ExtractTimbreVectorFromMono(LTwoBand, FingerprintSampleRate, 240.0, 8500.0);
+  Check(LLowVec.Valid and LHighVec.Valid, 'Two-band synthetic clip produces valid vectors');
+  Check(Abs(LLowVec.SustainRatio01 - LHighVec.SustainRatio01) > 0.15,
+    'In-band Parseval RMS produces distinct LowBand vs HighBand sustain envelopes');
+  Check(Abs(LLowVec.EnergyRms - LHighVec.EnergyRms) > 0.05,
+    'In-band Parseval RMS separates LowBand vs HighBand energy');
+
+  { Full-mix physical context: saturated rock/fuzz band selects driven guitars/bass
+    and live_rock kit rather than acoustic piano/choir/erhu/orchestral }
+  LRockCtx := DefaultFullMixAcousticContext;
+  LRockCtx.Valid := True;
+  LRockCtx.Grit01 := 0.38;
+  LRockCtx.GuitarFuzz01 := 0.24;
+  LRockCtx.HarmonicPurity01 := 0.18;
+  LRockCtx.AttackSoftness01 := 0.78;
+  LRockCtx.Pluckiness01 := 0.12;
+  LRockCtx.SpaceTail01 := 0.68;
+  LRockCtx.DynamicRange01 := 0.10;
+  LRockCtx.SubWeight01 := 0.45;
+  LRockCtx.Brightness01 := 0.42;
+  LRockCtx.DrumPresence01 := 0.52;
+  LRockCtx.CymbalWash01 := 0.30;
+
+  LLowVec := DefaultTimbreVector;
+  LLowVec.Valid := True; LLowVec.Centroid01 := 0.36; LLowVec.Spread01 := 0.30;
+  LLowVec.Flatness01 := 0.68; LLowVec.OddHarmonic01 := 0.76; LLowVec.HighHarmRoll01 := 0.22;
+  LLowVec.FormantF101 := 0.20; LLowVec.FormantF201 := 0.43; LLowVec.Inharmonicity01 := 0.36;
+  LLowVec.AttackSharp01 := 0.56; LLowVec.SustainRatio01 := 0.84; LLowVec.ModDepth01 := 0.06;
+  LLowVec.Grit01 := 0.24; LLowVec.EnergyRms := 0.18;
+  LMatches := ScoreCatalogInstrumentsForContext(LLowVec, LRockCtx, irBass, 3, 0.22);
+  Check((Length(LMatches) >= 1) and (LMatches[0].InstrumentId = 'picked-rock-bass'),
+    'Driven rock mix selects picked-rock-bass #1 (got ' + LMatches[0].InstrumentId + ')');
+
+  LHighVec := DefaultTimbreVector;
+  LHighVec.Valid := True; LHighVec.Centroid01 := 0.50; LHighVec.Spread01 := 0.36;
+  LHighVec.Flatness01 := 0.72; LHighVec.OddHarmonic01 := 0.84; LHighVec.HighHarmRoll01 := 0.28;
+  LHighVec.FormantF101 := 0.26; LHighVec.FormantF201 := 0.27; LHighVec.Inharmonicity01 := 0.44;
+  LHighVec.AttackSharp01 := 0.58; LHighVec.SustainRatio01 := 0.84; LHighVec.ModDepth01 := 0.05;
+  LHighVec.Grit01 := 0.34; LHighVec.EnergyRms := 0.14;
+  LMatches := ScoreCatalogInstrumentsForContext(LHighVec, LRockCtx, irHarmony, 3, 0.22);
+  Check((Length(LMatches) >= 1) and
+    ((LMatches[0].InstrumentId = 'crunch-guitar') or (LMatches[0].InstrumentId = 'fuzz-guitar')),
+    'Driven rock mix selects driven guitar for Harmony (got ' + LMatches[0].InstrumentId + ')');
+  LMatches := ScoreCatalogInstrumentsForContext(LHighVec, LRockCtx, irLead, 3, 0.22);
+  Check((Length(LMatches) >= 1) and
+    ((LMatches[0].InstrumentId = 'fuzz-guitar') or (LMatches[0].InstrumentId = 'crunch-guitar')),
+    'Driven rock mix selects driven guitar for Lead (got ' + LMatches[0].InstrumentId + ')');
+
+  LPercVec := DefaultTimbreVector;
+  LPercVec.Valid := True; LPercVec.Centroid01 := 0.76; LPercVec.Spread01 := 0.82;
+  LPercVec.Flatness01 := 0.74; LPercVec.HighHarmRoll01 := 0.28; LPercVec.FormantF101 := 0.16;
+  LPercVec.FormantF201 := 0.30; LPercVec.Inharmonicity01 := 0.42; LPercVec.AttackSharp01 := 0.52;
+  LPercVec.SustainRatio01 := 0.72; LPercVec.Grit01 := 0.54; LPercVec.EnergyRms := 0.07;
+  LPercAux := DefaultPercussionAuxSignature;
+  LPercAux.Valid := True; LPercAux.LowPunch01 := 0.72; LPercAux.Metallic01 := 0.20;
+  LPercAux.WoodClick01 := 0.14; LPercAux.BrushAir01 := 0.0;
+  LKitMatches := ScorePercussionKitsForContext(LPercVec, LPercAux, LRockCtx, 0.26);
+  Check((Length(LKitMatches) >= 1) and (LKitMatches[0].Character = pcLiveRock),
+    'Driven rock percussive stem selects live_rock kit #1 (got ' + LKitMatches[0].Key + ')');
+
+  { Electronic sub-heavy synth context prefers electronic pads/808 over acoustic choir/sho }
+  LSynthCtx := DefaultFullMixAcousticContext;
+  LSynthCtx.Valid := True;
+  LSynthCtx.Grit01 := 0.18;
+  LSynthCtx.GuitarFuzz01 := 0.03;
+  LSynthCtx.HarmonicPurity01 := 0.45;
+  LSynthCtx.AttackSoftness01 := 0.65;
+  LSynthCtx.Pluckiness01 := 0.18;
+  LSynthCtx.SpaceTail01 := 0.62;
+  LSynthCtx.DynamicRange01 := 0.25;
+  LSynthCtx.SubWeight01 := 0.78;
+  LSynthCtx.Brightness01 := 0.42;
+  LSynthCtx.DrumPresence01 := 0.48;
+  LSynthCtx.CymbalWash01 := 0.04;
+  LHighVec.Grit01 := 0.22; LHighVec.FormantF101 := 0.36; LHighVec.FormantF201 := 0.09;
+  LMatches := ScoreCatalogInstrumentsForContext(LHighVec, LSynthCtx, irHarmony, 3, 0.22);
+  Check((Length(LMatches) >= 1) and (LMatches[0].InstrumentId <> 'sho') and (LMatches[0].InstrumentId <> 'choir-aah'),
+    'Electronic sub-heavy synth mix avoids acoustic sho/choir false positives (got ' + LMatches[0].InstrumentId + ')');
 
   WriteLn('Instrument fingerprint & full-catalog classifier checks=', GChecks,
     ' instruments=', Length(LFps), ' kits=', Length(LKits));

@@ -112,8 +112,29 @@ type
   end;
   TPercussionKitMatches = array of TPercussionKitMatch;
 
+  { Pure-DSP full-mix physical acoustic context (zero genre labels).
+    When Valid=False (e.g. isolated single-instrument recording), scoring uses
+    pure 12D single-note distance. When Valid=True on a polyphonic full mix,
+    scoring accounts for polyphonic sustain/flatness masking and physical
+    drive/purity/sub/space compatibility across MixClasses & drum kits. }
+  TFullMixAcousticContext = record
+    Valid: Boolean;
+    Grit01: Double;
+    GuitarFuzz01: Double;
+    HarmonicPurity01: Double;
+    AttackSoftness01: Double;
+    Pluckiness01: Double;
+    SpaceTail01: Double;
+    DynamicRange01: Double;
+    SubWeight01: Double;
+    Brightness01: Double;
+    DrumPresence01: Double;
+    CymbalWash01: Double;
+  end;
+
 function DefaultTimbreVector: TTimbreVector;
 function DefaultPercussionAuxSignature: TPercussionAuxSignature;
+function DefaultFullMixAcousticContext: TFullMixAcousticContext;
 procedure ValidateTimbreVector(var AVec: TTimbreVector);
 procedure ValidatePercussionAuxSignature(var AAux: TPercussionAuxSignature);
 function BlendTimbreVectors(const AVectors: array of TTimbreVector;
@@ -151,10 +172,18 @@ function ScoreCatalogInstrumentsForBand(const AObserved: TTimbreVector;
   const ARole: TInstrumentRole; const ATopK: Integer = 6;
   const ATemperature: Double = 0.24): TInstrumentMatches;
 
+function ScoreCatalogInstrumentsForContext(const AObserved: TTimbreVector;
+  const AContext: TFullMixAcousticContext; const ARole: TInstrumentRole;
+  const ATopK: Integer = 6; const ATemperature: Double = 0.24): TInstrumentMatches;
+
 { Scores all 7 percussion kits in continuous 12D acoustic space + aux cues and
   returns softmax-normalized candidates (sorted best-first). }
 function ScorePercussionKitsForBand(const AObserved: TTimbreVector;
   const AAux: TPercussionAuxSignature;
+  const ATemperature: Double = 0.28): TPercussionKitMatches;
+
+function ScorePercussionKitsForContext(const AObserved: TTimbreVector;
+  const AAux: TPercussionAuxSignature; const AContext: TFullMixAcousticContext;
   const ATemperature: Double = 0.28): TPercussionKitMatches;
 
 implementation
@@ -212,6 +241,12 @@ begin
   Result := Default(TPercussionAuxSignature);
   Result.Valid := False;
   Result.MetallicHz := 720.0;
+end;
+
+function DefaultFullMixAcousticContext: TFullMixAcousticContext;
+begin
+  Result := Default(TFullMixAcousticContext);
+  Result.Valid := False;
 end;
 
 procedure ValidateTimbreVector(var AVec: TTimbreVector);
@@ -412,7 +447,8 @@ var
   LHarmBin, H, K: Integer;
   LPeakBins: array[0..5] of Integer;
   LPeakMags: array[0..5] of Double;
-  LBestP: Integer;
+  LBestP, LGritLo, LGritHi: Integer;
+  LRawSq, LBandPow, LParsevalNorm: Double;
 begin
   Result := DefaultTimbreVector;
   LTotal := Length(AMono);
@@ -425,6 +461,22 @@ begin
   LMinBin := Max(1, Round(ALowHz / LBinHz));
   LMaxBin := Min((LFftSize div 2) - 1, Round(Min(AHighHz, ASampleRate * 0.45) / LBinHz));
   if LMaxBin <= LMinBin + 2 then Exit;
+  LParsevalNorm := Double(LFftSize) * Double(LFftSize) * 0.375;
+  { Measure spectral grit over a fixed physical presence band (500..3400 Hz on
+    mid/high/full bands, or upper half of low bass bands <= 1100 Hz) so wider
+    upper bands (e.g. up to 8500 Hz) never dilute guitar/amp grit with empty
+    above-cabinet bins, matching full-range reference fingerprints apples-to-apples. }
+  if AHighHz <= 1100.0 then
+  begin
+    LGritLo := Max(LMinBin, Round(Max(180.0, ALowHz + (AHighHz - ALowHz) * 0.35) / LBinHz));
+    LGritHi := LMaxBin;
+  end
+  else
+  begin
+    LGritLo := Max(LMinBin, Round(500.0 / LBinHz));
+    LGritHi := Min(LMaxBin, Round(3400.0 / LBinHz));
+  end;
+  if LGritHi < LGritLo then LGritHi := LGritLo;
 
   LF1Lo := Max(LMinBin, Round(160.0 / LBinHz));
   LF1Hi := Min(LMaxBin, Round(1200.0 / LBinHz));
@@ -466,18 +518,14 @@ begin
     I := Round(Double(F) * LStrideSamples);
     if I > LTotal - LFftSize then I := LTotal - LFftSize;
     LFrameRms[F] := 0.0;
+    LRawSq := 0.0;
     for B := 0 to LFftSize - 1 do
     begin
       LRe[B] := AMono[I + B] * LHann[B];
       LIm[B] := 0.0;
-      LFrameRms[F] := LFrameRms[F] + AMono[I + B] * AMono[I + B];
+      LRawSq := LRawSq + AMono[I + B] * AMono[I + B];
     end;
-    LFrameRms[F] := Sqrt(LFrameRms[F] / Double(LFftSize));
-    LGlobalMeanSq := LGlobalMeanSq + LFrameRms[F] * LFrameRms[F];
-    if LFrameRms[F] > LGlobalPeakRms then
-      LGlobalPeakRms := LFrameRms[F];
-
-    if LFrameRms[F] < 1e-5 then
+    if (LRawSq / Double(LFftSize)) < 1e-10 then
     begin
       LFrameCent[F] := 0.0;
       Continue;
@@ -485,6 +533,7 @@ begin
 
     Fourier(LRe, LIm, False);
 
+    LBandPow := 0.0;
     LMagSum := 0.0;
     LLogSum := 0.0;
     LCentNum := 0.0;
@@ -499,6 +548,7 @@ begin
     begin
       LMagVal := Sqrt(LRe[B] * LRe[B] + LIm[B] * LIm[B]);
       LMag[B] := LMagVal;
+      LBandPow := LBandPow + LMagVal * LMagVal;
       LFreq := B * LBinHz;
       LMagSum := LMagSum + LMagVal;
       LLogSum := LLogSum + Ln(Max(1e-12, LMagVal));
@@ -520,7 +570,14 @@ begin
       end;
     end;
 
-    if (LMagSum <= 1e-9) or (LPeakMag <= 1e-9) then
+    { True in-band Parseval RMS so Low/Mid/High bands each measure their OWN
+      distinct envelope (AttackSharp01, SustainRatio01, ModDepth01, EnergyRms). }
+    LFrameRms[F] := Sqrt(2.0 * LBandPow / Max(1.0, LParsevalNorm));
+    LGlobalMeanSq := LGlobalMeanSq + LFrameRms[F] * LFrameRms[F];
+    if LFrameRms[F] > LGlobalPeakRms then
+      LGlobalPeakRms := LFrameRms[F];
+
+    if (LFrameRms[F] < 1e-5) or (LMagSum <= 1e-9) or (LPeakMag <= 1e-9) then
     begin
       LFrameCent[F] := 0.0;
       Continue;
@@ -632,18 +689,21 @@ begin
     if LInharmW > 1e-12 then
       LInharmAcc := LInharmAcc + Clamp01(LInharmSum / LInharmW) * LW;
 
-    { 12. Grit / harmonic buzz density (bins above -26 dB in upper spectrum) }
-    LThresh := LPeakMag * 0.05;
+    { 12. Grit / harmonic buzz density in presence band (500..3400 Hz, or upper bass) }
+    if AHighHz <= 1100.0 then
+      LThresh := LPeakMag * 0.085
+    else
+      LThresh := LPeakMag * 0.05;
     LGritBins := 0.0;
     LGritCount := 0.0;
-    for B := Max(LMinBin, Round(500.0 / LBinHz)) to LMaxBin do
+    for B := LGritLo to LGritHi do
     begin
       LGritCount := LGritCount + 1.0;
       if LMag[B] >= LThresh then
         LGritBins := LGritBins + 1.0;
     end;
     if LGritCount > 0.0 then
-      LGritAcc := LGritAcc + Clamp01((LGritBins / LGritCount) * 2.4) * LW;
+      LGritAcc := LGritAcc + Clamp01((LGritBins / LGritCount) * 2.2) * LW;
   end;
 
   if (LWSum <= 1e-9) or (LGlobalPeakRms <= 1e-5) then
@@ -941,11 +1001,30 @@ begin
     Result := 64; // E4
 end;
 
+function PortableTanh(const AX: Double): Double;
+var
+  LE: Double;
+begin
+  if AX > 18.0 then Exit(1.0);
+  if AX < -18.0 then Exit(-1.0);
+  if AX >= 0.0 then
+  begin
+    LE := Exp(-2.0 * AX);
+    Result := (1.0 - LE) / (1.0 + LE);
+  end
+  else
+  begin
+    LE := Exp(2.0 * AX);
+    Result := (LE - 1.0) / (LE + 1.0);
+  end;
+end;
+
 function RenderInstrumentMonoAudit(const ARecipe: TInstrumentRecipe): TFourierValues;
 var
   LEngine: TPythianSynthEngine;
   LClip: TAudioClip;
   LNote, LFrames, I: Integer;
+  LDrive, LAsym, LAsymBias, LCabA, LLp1, LLp2, LX, LPeak: Double;
 begin
   Result := nil;
   LEngine := TPythianSynthEngine.Create(FingerprintSampleRate, 1, 731, 32);
@@ -966,6 +1045,48 @@ begin
     end;
   finally
     LEngine.Free;
+  end;
+  { Calibrate electric-driven pickup models (picked-rock-bass, crunch-guitar,
+    fuzz-guitar) through their natural tube-amp/cabinet saturation stage so
+    their reference fingerprints reflect real amplified guitar/bass grit,
+    sustain compression, and speaker midrange rather than dry DI plucks. }
+  if (ARecipe.MixClass = imcElectricDriven) and (Length(Result) > 0) then
+  begin
+    LPeak := 0.0;
+    for I := 0 to High(Result) do
+      if Abs(Result[I]) > LPeak then LPeak := Abs(Result[I]);
+    if LPeak > 1e-5 then
+    begin
+      if irBass in ARecipe.Roles then
+      begin
+        LDrive := 2.4;
+        LAsym := 0.12;
+        LCabA := 1.0 - Exp(-2.0 * Pi * 2400.0 / Double(FingerprintSampleRate));
+      end
+      else if ARecipe.Id = 'fuzz-guitar' then
+      begin
+        LDrive := 4.8;
+        LAsym := 0.20;
+        LCabA := 1.0 - Exp(-2.0 * Pi * 4200.0 / Double(FingerprintSampleRate));
+      end
+      else
+      begin
+        LDrive := 3.2;
+        LAsym := 0.14;
+        LCabA := 1.0 - Exp(-2.0 * Pi * 3800.0 / Double(FingerprintSampleRate));
+      end;
+      LAsymBias := PortableTanh(LAsym);
+      LLp1 := 0.0;
+      LLp2 := 0.0;
+      for I := 0 to High(Result) do
+      begin
+        LX := (Result[I] / LPeak) * LDrive;
+        LX := PortableTanh(LX + LAsym) - LAsymBias;
+        LLp1 := LLp1 + LCabA * (LX - LLp1);
+        LLp2 := LLp2 + LCabA * (LLp1 - LLp2);
+        Result[I] := LLp2 * 0.48;
+      end;
+    end;
   end;
 end;
 
@@ -1062,21 +1183,122 @@ begin
   Result := Copy(GKitFingerprints);
 end;
 
+function TimbreVectorDistancePoly(const ALeft, ARight: TTimbreVector;
+  const AIsPercussion: Boolean; const AMixDensity01: Double): Double;
+var
+  DSum, LWScale, WSum: Double;
+  procedure AddDim(const A, B, W: Double);
+  var
+    D: Double;
+  begin
+    D := A - B;
+    DSum := DSum + W * D * D;
+    WSum := WSum + W;
+  end;
+begin
+  if (not ALeft.Valid) or (not ARight.Valid) then Exit(4.0);
+  if AMixDensity01 <= 1e-6 then
+    Exit(TimbreVectorDistance(ALeft, ARight, AIsPercussion));
+  DSum := 0.0;
+  WSum := 0.0;
+  LWScale := Clamp01(AMixDensity01);
+  if AIsPercussion then
+  begin
+    AddDim(ALeft.Centroid01, ARight.Centroid01, 1.50);
+    AddDim(ALeft.Spread01, ARight.Spread01, 1.15);
+    AddDim(ALeft.Flatness01, ARight.Flatness01, 1.40 * (1.0 - 0.68 * LWScale));
+    AddDim(ALeft.HighHarmRoll01, ARight.HighHarmRoll01, 1.30);
+    AddDim(ALeft.FormantF101, ARight.FormantF101, 1.10);
+    AddDim(ALeft.FormantF201, ARight.FormantF201, 1.00);
+    AddDim(ALeft.Inharmonicity01, ARight.Inharmonicity01, 1.15);
+    AddDim(ALeft.AttackSharp01, ARight.AttackSharp01, 1.50 * (1.0 - 0.45 * LWScale));
+    AddDim(ALeft.SustainRatio01, ARight.SustainRatio01, 1.30 * (1.0 - 0.72 * LWScale));
+    AddDim(ALeft.Grit01, ARight.Grit01, 1.25);
+  end
+  else
+  begin
+    AddDim(ALeft.Centroid01, ARight.Centroid01, 1.70);
+    AddDim(ALeft.Spread01, ARight.Spread01, 0.95);
+    AddDim(ALeft.Flatness01, ARight.Flatness01, 1.25 * (1.0 - 0.62 * LWScale));
+    AddDim(ALeft.OddHarmonic01, ARight.OddHarmonic01, 1.25);
+    AddDim(ALeft.HighHarmRoll01, ARight.HighHarmRoll01, 1.40);
+    AddDim(ALeft.FormantF101, ARight.FormantF101, 1.15);
+    AddDim(ALeft.FormantF201, ARight.FormantF201, 1.20);
+    AddDim(ALeft.Inharmonicity01, ARight.Inharmonicity01, 1.15 * (1.0 - 0.35 * LWScale));
+    AddDim(ALeft.AttackSharp01, ARight.AttackSharp01, 1.55 * (1.0 - 0.52 * LWScale));
+    AddDim(ALeft.SustainRatio01, ARight.SustainRatio01, 1.55 * (1.0 - 0.65 * LWScale));
+    AddDim(ALeft.ModDepth01, ARight.ModDepth01, 1.00);
+    AddDim(ALeft.Grit01, ARight.Grit01, 1.65);
+  end;
+  Result := Sqrt(DSum / Max(1.0, WSum * 0.80));
+end;
+
 function ScoreCatalogInstrumentsForBand(const AObserved: TTimbreVector;
   const ARole: TInstrumentRole; const ATopK: Integer;
   const ATemperature: Double): TInstrumentMatches;
+begin
+  Result := ScoreCatalogInstrumentsForContext(AObserved, DefaultFullMixAcousticContext,
+    ARole, ATopK, ATemperature);
+end;
+
+function ScoreCatalogInstrumentsForContext(const AObserved: TTimbreVector;
+  const AContext: TFullMixAcousticContext; const ARole: TInstrumentRole;
+  const ATopK: Integer; const ATemperature: Double): TInstrumentMatches;
 var
   LFps: TInstrumentFingerprints;
   LAll: TInstrumentMatches;
   I, J, LCount, LOutCount: Integer;
   LTmp: TInstrumentMatch;
-  LMinDist, LTemp, LSumExp: Double;
+  LMinDist, LTemp, LSumExp, LDist: Double;
+  LMixDensity, LGlobalDrive, LBandDrive, LPure01, LSynth01, LAmbient01, LClassPen: Double;
+  LEffObs: TTimbreVector;
 begin
   Result := nil;
   if not AObserved.Valid then Exit;
   LFps := BuiltInInstrumentFingerprints;
   LCount := 0;
   SetLength(LAll, Length(LFps));
+
+  LMixDensity := 0.0;
+  LGlobalDrive := 0.0;
+  LBandDrive := 0.0;
+  LPure01 := 0.5;
+  LSynth01 := 0.0;
+  LAmbient01 := 0.0;
+  LEffObs := AObserved;
+  if AContext.Valid then
+  begin
+    LMixDensity := Clamp01(
+      0.42 * (1.0 - AContext.HarmonicPurity01) +
+      0.33 * (1.0 - Min(1.0, AContext.DynamicRange01 * 1.6)) +
+      0.25 * AContext.DrumPresence01);
+    LGlobalDrive := Clamp01(
+      0.62 * (AContext.GuitarFuzz01 / 0.20) +
+      0.38 * Max(0.0, AContext.Grit01 - 0.16) / 0.26);
+    if ARole = irBass then
+      LBandDrive := Clamp01(0.85 * LGlobalDrive + 0.15 * Clamp01((AObserved.Grit01 - 0.14) / 0.36))
+    else
+      LBandDrive := Clamp01(0.82 * LGlobalDrive + 0.18 * Clamp01((AObserved.Grit01 - 0.14) / 0.36));
+    { HPSS harmonic median smoothing attenuates broadband fuzz grit in sub-bands
+      relative to the pre-HPSS mix Grit01; restore measured mix grit on dense
+      driven mixes so saturated guitars compare apples-to-apples with references. }
+    if (LGlobalDrive > 0.35) and (AContext.Grit01 > LEffObs.Grit01) then
+      LEffObs.Grit01 := LEffObs.Grit01 + (AContext.Grit01 - LEffObs.Grit01) * LGlobalDrive;
+    LPure01 := Clamp01(
+      0.52 * AContext.HarmonicPurity01 +
+      0.28 * AContext.DynamicRange01 +
+      0.20 * (1.0 - AContext.Grit01));
+    LSynth01 := Clamp01(
+      0.52 * Max(0.0, AContext.SubWeight01 - 0.42) / 0.32 +
+      0.24 * Max(0.0, 0.58 - AContext.HarmonicPurity01) / 0.35 +
+      0.24 * Max(0.0, 0.14 - AContext.CymbalWash01) / 0.14) *
+      Clamp01(1.0 - LGlobalDrive * 1.15);
+    LAmbient01 := Clamp01(
+      0.48 * AContext.SpaceTail01 +
+      0.32 * AContext.AttackSoftness01 +
+      0.20 * (1.0 - AContext.DrumPresence01)) * Clamp01(1.0 - LGlobalDrive * 1.20);
+  end;
+
   for I := 0 to High(LFps) do
   begin
     if not (ARole in LFps[I].Roles) then Continue;
@@ -1085,7 +1307,54 @@ begin
     LAll[LCount].Caption := LFps[I].Caption;
     LAll[LCount].Category := LFps[I].Category;
     LAll[LCount].MixClass := LFps[I].MixClass;
-    LAll[LCount].Distance := TimbreVectorDistance(AObserved, LFps[I].Vector, ARole = irPercussive);
+    if AContext.Valid then
+    begin
+      LDist := TimbreVectorDistancePoly(LEffObs, LFps[I].Vector, ARole = irPercussive, LMixDensity);
+      LClassPen := 0.0;
+      case LFps[I].MixClass of
+        imcElectricDriven:
+          { Driven electric guitars/bass match high physical saturation;
+            strongly discouraged when clean/pure acoustic material is measured. }
+          LClassPen := 0.34 * (1.0 - LBandDrive) * Clamp01(0.35 + LPure01);
+        imcElectricClean:
+        begin
+          LClassPen := 0.28 * Max(0.0, LBandDrive - 0.28) + 0.16 * Max(0.0, LSynth01 - 0.50);
+          if (LPure01 > 0.72) and (AContext.DrumPresence01 < 0.15) then
+            LClassPen := LClassPen + 0.08 * (LPure01 - 0.60);
+        end;
+        imcAcousticNatural:
+        begin
+          LClassPen := 0.40 * LBandDrive + 0.32 * Max(0.0, LSynth01 - 0.30);
+        end;
+        imcElectronicSynth:
+        begin
+          LClassPen := 0.30 * LGlobalDrive;
+          if (LPure01 > 0.55) and (LSynth01 < 0.30) then
+            LClassPen := LClassPen + 0.20 * Max(0.0, LPure01 - 0.45);
+        end;
+        imcAmbientPad:
+        begin
+          LClassPen := 0.36 * LGlobalDrive;
+          if (LFps[I].Category in [icVocalChoir, icWorldIndigenous]) then
+            LClassPen := LClassPen + 0.30 * Max(0.0, LSynth01 - 0.30);
+          if (AContext.DrumPresence01 > 0.30) and (LAmbient01 < 0.35) and (LSynth01 < 0.45) then
+            LClassPen := LClassPen + 0.18 * Max(0.0, AContext.DrumPresence01 - 0.25);
+        end;
+      end;
+      { In full-band mixes with measured drums, dedicated bass instruments (icBass)
+        anchor the low register rather than keyboard/synth-lead left-hand overlap,
+        while drumless solo pieces (piano/organ/harp) keep zero penalty. }
+      if (ARole = irBass) and (AContext.DrumPresence01 >= 0.22) and (LFps[I].Category <> icBass) then
+        LClassPen := LClassPen + 0.16 * Clamp01(AContext.DrumPresence01 * 1.4);
+      { For electronic sub-heavy low end (high SubWeight, low drive), favor
+        electronic/sub bass over acoustic slap/picked basses. }
+      if (ARole = irBass) and (LSynth01 > 0.45) and (LFps[I].MixClass <> imcElectronicSynth) then
+        LClassPen := LClassPen + 0.18 * (LSynth01 - 0.32);
+      LDist := LDist + LClassPen;
+    end
+    else
+      LDist := TimbreVectorDistance(AObserved, LFps[I].Vector, ARole = irPercussive);
+    LAll[LCount].Distance := LDist;
     LAll[LCount].Probability := 0.0;
     Inc(LCount);
   end;
@@ -1125,30 +1394,105 @@ end;
 function ScorePercussionKitsForBand(const AObserved: TTimbreVector;
   const AAux: TPercussionAuxSignature;
   const ATemperature: Double): TPercussionKitMatches;
+begin
+  Result := ScorePercussionKitsForContext(AObserved, AAux, DefaultFullMixAcousticContext, ATemperature);
+end;
+
+function ScorePercussionKitsForContext(const AObserved: TTimbreVector;
+  const AAux: TPercussionAuxSignature; const AContext: TFullMixAcousticContext;
+  const ATemperature: Double): TPercussionKitMatches;
 var
   LFps: TPercussionKitFingerprints;
   I, J, LCount: Integer;
   LTmp: TPercussionKitMatch;
   LDist, LAuxD, LMinDist, LTemp, LSumExp: Double;
+  LStemBleed, LDrive01, LPure01, LKitPen: Double;
 begin
   Result := nil;
   if not AObserved.Valid then Exit;
   LFps := BuiltInPercussionKitFingerprints;
   LCount := Length(LFps);
   if LCount = 0 then Exit;
+
+  LStemBleed := 0.0;
+  LDrive01 := 0.0;
+  LPure01 := 0.5;
+  if AContext.Valid then
+  begin
+    LStemBleed := Clamp01((AObserved.SustainRatio01 - 0.30) / 0.42);
+    LDrive01 := Clamp01(0.56 * (AContext.GuitarFuzz01 / 0.28) +
+      0.44 * Max(0.0, AContext.Grit01 - 0.16) / 0.34);
+    LPure01 := Clamp01(0.55 * AContext.HarmonicPurity01 + 0.25 * AContext.DynamicRange01 +
+      0.20 * (1.0 - AContext.Grit01));
+  end;
+
   SetLength(Result, LCount);
   for I := 0 to LCount - 1 do
   begin
-    LDist := TimbreVectorDistance(AObserved, LFps[I].Vector, True);
+    if AContext.Valid then
+      LDist := TimbreVectorDistancePoly(AObserved, LFps[I].Vector, True, LStemBleed)
+    else
+      LDist := TimbreVectorDistance(AObserved, LFps[I].Vector, True);
     if AAux.Valid and LFps[I].Aux.Valid then
     begin
       LAuxD := Sqrt((
-        Sqr(AAux.LowPunch01 - LFps[I].Aux.LowPunch01) * 1.4 +
-        Sqr(AAux.BrushAir01 - LFps[I].Aux.BrushAir01) * 1.3 +
-        Sqr(AAux.WoodClick01 - LFps[I].Aux.WoodClick01) * 1.1 +
+        Sqr(AAux.LowPunch01 - LFps[I].Aux.LowPunch01) * 1.6 +
+        Sqr(AAux.BrushAir01 - LFps[I].Aux.BrushAir01) * 1.4 +
+        Sqr(AAux.WoodClick01 - LFps[I].Aux.WoodClick01) * 1.2 +
         Sqr(AAux.Shaker01 - LFps[I].Aux.Shaker01) * 1.0 +
-        Sqr(AAux.Jingle01 - LFps[I].Aux.Jingle01) * 0.9) / 5.7);
-      LDist := 0.72 * LDist + 0.28 * LAuxD;
+        Sqr(AAux.Jingle01 - LFps[I].Aux.Jingle01) * 0.9) / 6.1);
+      if AContext.Valid then
+        LDist := 0.56 * LDist + 0.44 * LAuxD
+      else
+        LDist := 0.72 * LDist + 0.28 * LAuxD;
+    end;
+    if AContext.Valid then
+    begin
+      LKitPen := 0.0;
+      case LFps[I].Character of
+        pcLiveRock:
+        begin
+          { Live rock kit aligns with driven saturation, punchy low end, and cymbal energy. }
+          LKitPen := 0.24 * Max(0.0, 0.35 - LDrive01) * Max(0.0, 0.22 - AContext.CymbalWash01) * 3.0;
+          if (LDrive01 > 0.45) and (AAux.LowPunch01 > 0.45) then
+            LKitPen := LKitPen - 0.14 * LDrive01;
+        end;
+        pcRichStudio:
+        begin
+          LKitPen := 0.06 * Max(0.0, LDrive01 - 0.65) + 0.08 * AAux.BrushAir01;
+        end;
+        pcBrushedJazz:
+        begin
+          LKitPen := 0.34 * LDrive01 + 0.18 * Max(0.0, 0.18 - AAux.BrushAir01) * 3.0;
+          if (AAux.BrushAir01 > 0.22) and (LDrive01 < 0.20) then
+            LKitPen := LKitPen - 0.14 * AAux.BrushAir01;
+        end;
+        pcWorldHand:
+        begin
+          LKitPen := 0.32 * LDrive01 + 0.16 * Max(0.0, AContext.CymbalWash01 - 0.14);
+          if (AAux.WoodClick01 + AAux.Shaker01 > 0.30) and (LDrive01 < 0.20) then
+            LKitPen := LKitPen - 0.14 * Clamp01(AAux.WoodClick01 + AAux.Shaker01);
+        end;
+        pcOrchestral:
+        begin
+          { Orchestral percussion belongs to high-purity spacious acoustic mixes,
+            never saturated fuzz/rock full-mix HPSS bleed. }
+          LKitPen := 0.42 * LDrive01 + 0.22 * Max(0.0, AContext.DrumPresence01 - 0.30) +
+            0.16 * Max(0.0, 0.55 - LPure01);
+          if (LPure01 > 0.65) and (AContext.SpaceTail01 > 0.45) and (LDrive01 < 0.12) then
+            LKitPen := LKitPen - 0.12 * LPure01;
+        end;
+        pcAnalog808:
+        begin
+          LKitPen := 0.30 * LDrive01 + 0.18 * Max(0.0, LPure01 - 0.55) +
+            0.14 * Max(0.0, AContext.CymbalWash01 - 0.20);
+          if (AContext.SubWeight01 > 0.55) and (LDrive01 < 0.20) and (LPure01 < 0.50) then
+            LKitPen := LKitPen - 0.10 * AContext.SubWeight01;
+        end;
+        pcStandard:
+          LKitPen := 0.08;
+      end;
+      LDist := Max(0.0, LDist + LKitPen);
     end;
     Result[I].Character := LFps[I].Character;
     Result[I].Key := LFps[I].Key;
@@ -1166,7 +1510,10 @@ begin
       end;
 
   LMinDist := Result[0].Distance;
-  LTemp := Max(0.05, ATemperature);
+  if AContext.Valid then
+    LTemp := Max(0.05, Min(ATemperature, 0.14))
+  else
+    LTemp := Max(0.05, ATemperature);
   LSumExp := 0.0;
   for I := 0 to LCount - 1 do
   begin

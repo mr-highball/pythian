@@ -1292,6 +1292,21 @@ begin
         LPriorPlan.UnionPitchRanges := True;
         LWeightIntPrior := Max(1, Min(MaximumMusicBlendWeight, Round(LWeightPrior * 10)));
         LWeightIntClip := Max(1, Min(MaximumMusicBlendWeight, Round(LWeightClip * 10)));
+        { Reduce prior/clip integer ratio by GCD (e.g. 5:5 -> 1:1, 4:6 -> 2:3) to
+          keep weighted sample multiplicity compact before blending. }
+        I := LWeightIntPrior;
+        LRole := LWeightIntClip;
+        while LRole <> 0 do
+        begin
+          LTagIdx := I mod LRole;
+          I := LRole;
+          LRole := LTagIdx;
+        end;
+        if I > 1 then
+        begin
+          LWeightIntPrior := LWeightIntPrior div I;
+          LWeightIntClip := LWeightIntClip div I;
+        end;
         SetLength(LPriorPlan.Providers, StudioBlendProviders);
         for I := 0 to StudioBlendProviders - 1 do
         begin

@@ -1489,23 +1489,39 @@ var
   LDr, LDrv: Double;
   LBassM, LHarmM, LLeadM: TInstrumentMatches;
   LKitM: TPercussionKitMatches;
+  LMixCtx: TFullMixAcousticContext;
+  LHarmProb: Double;
 begin
   LSecond := atfElectronicSynth;
   LHasHybrid := False;
   if AProfile.Valid and AProfile.HasBandTimbres then
   begin
     { Universal full-catalog 12D pure-DSP acoustic-space classification across
-      all 104 curated instruments (Bass=LowBand, Harmony=MidBand, Lead=HighBand).
+      all 104 curated instruments (Bass=LowBand, Harmony=MidBand, Lead=HighBand)
+      with continuous physical full-mix acoustic context (zero genre labels).
       Always marked Experimental and overridable by the operator. }
-    LBassM := ScoreCatalogInstrumentsForBand(AProfile.LowBand, irBass, 3, 0.22);
-    LHarmM := ScoreCatalogInstrumentsForBand(AProfile.MidBand, irHarmony, 3, 0.22);
-    LLeadM := ScoreCatalogInstrumentsForBand(AProfile.HighBand, irLead, 3, 0.22);
-    LKitM := ScorePercussionKitsForBand(AProfile.PercBand, AProfile.PercAux, 0.26);
+    LMixCtx := AcousticProfileToMixContext(AProfile);
+    LBassM := ScoreCatalogInstrumentsForContext(AProfile.LowBand, LMixCtx, irBass, 3, 0.22);
+    LHarmM := ScoreCatalogInstrumentsForContext(AProfile.MidBand, LMixCtx, irHarmony, 3, 0.22);
+    LLeadM := ScoreCatalogInstrumentsForContext(AProfile.HighBand, LMixCtx, irLead, 3, 0.22);
+    LKitM := ScorePercussionKitsForContext(AProfile.PercBand, AProfile.PercAux, LMixCtx, 0.26);
     if (Length(LBassM) > 0) and (Length(LHarmM) > 0) and (Length(LLeadM) > 0) then
     begin
       AInst0 := LBassM[0].InstrumentId;
       AInst1 := LHarmM[0].InstrumentId;
+      LHarmProb := LHarmM[0].Probability;
       AInst2 := LLeadM[0].InstrumentId;
+      { In a full-band mix with drums, when Harmony and Lead top-1 tie on the
+        same instrument while Harmony #2 is acoustically near-tied (<= 0.035),
+        pair the close #2 Harmony voice for natural two-part timbre separation
+        (e.g. crunch-guitar rhythm + fuzz-guitar lead, or lofi-keys + jazz-guitar). }
+      if (AProfile.DrumPresence01 >= 0.25) and (AInst1 = AInst2) and
+         (Length(LHarmM) >= 2) and (LHarmM[1].InstrumentId <> AInst2) and
+         (LHarmM[1].Distance <= LHarmM[0].Distance + 0.035) then
+      begin
+        AInst1 := LHarmM[1].InstrumentId;
+        LHarmProb := LHarmM[1].Probability;
+      end;
       LDrv := AProfile.DrumPresence01;
       ALevel0 := 80;
       ALevel1 := 82;
@@ -1523,13 +1539,13 @@ begin
       if Length(LKitM) > 0 then
         AReason := Format('Experimental pure-DSP 104-catalog match (Bass %s %d%%, Harm %s %d%%, Lead %s %d%%, Kit %s %d%%).',
           [AInst0, Round(LBassM[0].Probability * 100),
-           AInst1, Round(LHarmM[0].Probability * 100),
+           AInst1, Round(LHarmProb * 100),
            AInst2, Round(LLeadM[0].Probability * 100),
            LKitM[0].Key, Round(LKitM[0].Probability * 100)])
       else
         AReason := Format('Experimental pure-DSP 104-catalog match (Bass %s %d%%, Harm %s %d%%, Lead %s %d%%).',
           [AInst0, Round(LBassM[0].Probability * 100),
-           AInst1, Round(LHarmM[0].Probability * 100),
+           AInst1, Round(LHarmProb * 100),
            AInst2, Round(LLeadM[0].Probability * 100)]);
       Exit;
     end;

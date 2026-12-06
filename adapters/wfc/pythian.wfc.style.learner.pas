@@ -3001,10 +3001,14 @@ begin
 
     if AProfiles[W].HasBandTimbres then
     begin
-      LWins[W].BassM := ScoreCatalogInstrumentsForBand(AProfiles[W].LowBand, irBass, 4, 0.22);
-      LWins[W].HarmM := ScoreCatalogInstrumentsForBand(AProfiles[W].MidBand, irHarmony, 4, 0.22);
-      LWins[W].LeadM := ScoreCatalogInstrumentsForBand(AProfiles[W].HighBand, irLead, 4, 0.22);
-      LWins[W].KitM := ScorePercussionKitsForBand(AProfiles[W].PercBand, AProfiles[W].PercAux, 0.26);
+      LWins[W].BassM := ScoreCatalogInstrumentsForContext(AProfiles[W].LowBand,
+        AcousticProfileToMixContext(AProfiles[W]), irBass, 4, 0.22);
+      LWins[W].HarmM := ScoreCatalogInstrumentsForContext(AProfiles[W].MidBand,
+        AcousticProfileToMixContext(AProfiles[W]), irHarmony, 4, 0.22);
+      LWins[W].LeadM := ScoreCatalogInstrumentsForContext(AProfiles[W].HighBand,
+        AcousticProfileToMixContext(AProfiles[W]), irLead, 4, 0.22);
+      LWins[W].KitM := ScorePercussionKitsForContext(AProfiles[W].PercBand,
+        AProfiles[W].PercAux, AcousticProfileToMixContext(AProfiles[W]), 0.26);
     end;
     { Graceful fallback for legacy profiles without band timbres }
     if Length(LWins[W].BassM) = 0 then

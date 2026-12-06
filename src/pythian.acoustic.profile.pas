@@ -195,6 +195,7 @@ function MeasureBarFxObservations(const AClip: TAudioClip;
   const ABaseTempoMicroseconds: Integer;
   const ABarCount: Integer;
   const AEchoDelayBeatRatio: Double = 0.75): TBarFxObservations;
+function AcousticProfileToMixContext(const AProfile: TAcousticProfile): TFullMixAcousticContext;
 
 implementation
 
@@ -693,6 +694,24 @@ begin
   Result := MeasureAcousticProfileSeparated(AClip, nil, nil, ATempoMicroseconds, AProgress);
 end;
 
+function AcousticProfileToMixContext(const AProfile: TAcousticProfile): TFullMixAcousticContext;
+begin
+  Result := DefaultFullMixAcousticContext;
+  if not AProfile.Valid then Exit;
+  Result.Valid := True;
+  Result.Grit01 := AProfile.Grit01;
+  Result.GuitarFuzz01 := AProfile.GuitarFuzz01;
+  Result.HarmonicPurity01 := AProfile.HarmonicPurity01;
+  Result.AttackSoftness01 := AProfile.AttackSoftness01;
+  Result.Pluckiness01 := AProfile.Pluckiness01;
+  Result.SpaceTail01 := AProfile.SpaceTail01;
+  Result.DynamicRange01 := AProfile.DynamicRange01;
+  Result.SubWeight01 := AProfile.SubWeight01;
+  Result.Brightness01 := AProfile.Brightness01;
+  Result.DrumPresence01 := AProfile.DrumPresence01;
+  Result.CymbalWash01 := AProfile.CymbalWash01;
+end;
+
 procedure PopulateProfileBandTimbres(const AClip, AHarmonic, APercussive: TAudioClip;
   var AProfile: TAcousticProfile);
 var
@@ -723,9 +742,9 @@ begin
           LVal := LHarmSrc.SampleAt(LFrm, 0);
         LHarmMono[LIdx] := LVal;
       end;
-      AProfile.LowBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 40.0, 260.0);
-      AProfile.MidBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 200.0, 1550.0);
-      AProfile.HighBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 620.0, 5800.0);
+      AProfile.LowBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 38.0, 900.0);
+      AProfile.MidBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 130.0, 3800.0);
+      AProfile.HighBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 240.0, 8500.0);
     end;
   end;
   if LPercSrc <> nil then

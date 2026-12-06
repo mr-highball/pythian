@@ -1689,9 +1689,200 @@ begin
     LCorpus.Free;
   end;
 end;
+
+procedure LargeMultiHourPriorBlend;
+var
+  LBase: TSemanticStyleDefinition;
+  LPriorSources, LClipSources: TMusicalCorpusSources;
+  LPriorLedger, LClipLedger: TSemanticSources;
+  LPriorSel, LClipSel: TMusicalCorpusSelections;
+  LPriorRuns, LClipRuns: TMusicalCorpusRuns;
+  LPriorCorpus, LClipCorpus: TMusicalCorpus;
+  LPriorDef, LClipDef, LMergedDef: TSemanticStyleDefinition;
+  LPriorStyle, LClipStyle, LMerged, LReloaded: TSemanticStyle;
+  LPlan: TMusicBlendPlan;
+  LContext: TMusicalContextCell;
+  LBytes: TAudioBytes;
+  R, C, P, LRatioIdx, LWLeft, LWRight: Integer;
+  LSumW: Int64;
+  LMaxW, LPriorRunW, LClipRunW: Integer;
+const
+  CRatios: array[0..1, 0..1] of Integer = ((3, 7), (9, 1));
+begin
+  LBase := Definition;
+  SetLength(LPriorSources, 1);
+  SetLength(LPriorLedger, 1);
+  SetLength(LPriorSel, 1);
+  LPriorSources[0].Sha256 := LowerCase(IntToHex(9001, 64));
+  LPriorSources[0].GroupId := 'multihour-prior-0';
+  LPriorSources[0].SampleRate := 48000;
+  LPriorSources[0].FrameCount := 879913866;
+  LPriorSources[0].TrainingWeight := 15;
+  LPriorLedger[0] := Default(TSemanticSource);
+  LPriorLedger[0].Sha256 := LPriorSources[0].Sha256;
+  LPriorLedger[0].GroupId := LPriorSources[0].GroupId;
+  LPriorLedger[0].Split := ssTraining;
+  LPriorLedger[0].Exposure := [seTraining, seVocabulary];
+  LPriorLedger[0].SampleRate := 48000;
+  LPriorLedger[0].FrameCount := 879913866;
+  LPriorLedger[0].ExternalRequirement := 'Authored 5h prior blend fixture';
+  LPriorLedger[0].OriginSha256 := LPriorSources[0].Sha256;
+  LPriorLedger[0].OriginSampleRate := 48000;
+  LPriorLedger[0].OriginFrameCount := 879913866;
+  LPriorLedger[0].OriginEndFrame := 879913866;
+  LPriorLedger[0].PreparationEvidence := EncodeUTF8Text('5h prior fixture', 256);
+  LPriorLedger[0].PreparationSha256 := SemanticPreparationIdentity(LPriorLedger[0]);
+  LPriorSel[0].SourceIndex := 0;
+  LPriorSel[0].EndFrame := 879913866;
+
+  SetLength(LPriorRuns, 120);
+  for R := 0 to 119 do
+  begin
+    LPriorRuns[R].SourceIndex := 0;
+    LPriorRuns[R].StartFrame := Int64(R) * 6800000 + 100000;
+    with LPriorRuns[R].Grid do
+    begin
+      Version := MusicalProposalVersion;
+      Policy := 'Authored 5h prior fixture';
+      SampleRate := 48000;
+      SourceFrames := 96000;
+      TempoMicroseconds := 500000;
+      RoleNames := ['bass', 'chords', 'lead'];
+      RoleOrigins := ['Authored bass', 'Authored chords', 'Authored lead'];
+      SetLength(Frames, 8);
+      SetLength(Known, 8);
+      SetLength(PitchOrigins, 8);
+      SetLength(Drums, 8);
+      for C := 0 to 7 do
+      begin
+        LContext := DecodeMusicalContextToken(LBase.Runs[0].Tokens[5][C mod 8]);
+        Frames[C] := ProjectWfcChordFrame(LContext.Frame);
+        Known[C] := True;
+        PitchOrigins[C] := mppPeriodic;
+        for P := 0 to 2 do
+          Drums[C][P] := PercussionVelocity(LBase.Runs[0].Tokens[P + 6][C mod 8]);
+      end;
+    end;
+  end;
+
+  SetLength(LClipSources, 1);
+  SetLength(LClipLedger, 1);
+  SetLength(LClipSel, 1);
+  LClipSources[0].Sha256 := LowerCase(IntToHex(9002, 64));
+  LClipSources[0].GroupId := 'multihour-clip-0';
+  LClipSources[0].SampleRate := 48000;
+  LClipSources[0].FrameCount := 2880000;
+  LClipSources[0].TrainingWeight := 4;
+  LClipLedger[0] := Default(TSemanticSource);
+  LClipLedger[0].Sha256 := LClipSources[0].Sha256;
+  LClipLedger[0].GroupId := LClipSources[0].GroupId;
+  LClipLedger[0].Split := ssTraining;
+  LClipLedger[0].Exposure := [seTraining, seVocabulary];
+  LClipLedger[0].SampleRate := 48000;
+  LClipLedger[0].FrameCount := 2880000;
+  LClipLedger[0].ExternalRequirement := 'Authored 60s clip fixture';
+  LClipLedger[0].OriginSha256 := LClipSources[0].Sha256;
+  LClipLedger[0].OriginSampleRate := 48000;
+  LClipLedger[0].OriginFrameCount := 2880000;
+  LClipLedger[0].OriginEndFrame := 2880000;
+  LClipLedger[0].PreparationEvidence := EncodeUTF8Text('60s clip fixture', 256);
+  LClipLedger[0].PreparationSha256 := SemanticPreparationIdentity(LClipLedger[0]);
+  LClipSel[0].SourceIndex := 0;
+  LClipSel[0].EndFrame := 2880000;
+
+  SetLength(LClipRuns, 2);
+  for R := 0 to 1 do
+  begin
+    LClipRuns[R].SourceIndex := 0;
+    LClipRuns[R].StartFrame := Int64(R) * 1440000 + 9600;
+    with LClipRuns[R].Grid do
+    begin
+      Version := MusicalProposalVersion;
+      Policy := 'Authored 60s clip fixture';
+      SampleRate := 48000;
+      SourceFrames := 192000;
+      TempoMicroseconds := 500000;
+      RoleNames := ['bass', 'chords', 'lead'];
+      RoleOrigins := ['Authored bass', 'Authored chords', 'Authored lead'];
+      SetLength(Frames, 16);
+      SetLength(Known, 16);
+      SetLength(PitchOrigins, 16);
+      SetLength(Drums, 16);
+      for C := 0 to 15 do
+      begin
+        LContext := DecodeMusicalContextToken(LBase.Runs[0].Tokens[5][C mod 8]);
+        Frames[C] := ProjectWfcChordFrame(LContext.Frame);
+        Known[C] := True;
+        PitchOrigins[C] := mppPeriodic;
+        for P := 0 to 2 do
+          Drums[C][P] := PercussionVelocity(LBase.Runs[0].Tokens[P + 6][C mod 8]);
+      end;
+    end;
+  end;
+
+  LPriorCorpus := TMusicalCorpus.Create(LPriorSources, LPriorSel, LPriorRuns);
+  LClipCorpus := TMusicalCorpus.Create(LClipSources, LClipSel, LClipRuns);
+  LPriorStyle := nil;
+  LClipStyle := nil;
+  try
+    LPriorDef := MusicalCorpusStyleDefinition(LPriorCorpus, LPriorLedger, LBase.Instrumental);
+    LClipDef := MusicalCorpusStyleDefinition(LClipCorpus, LClipLedger, LBase.Instrumental);
+    LPriorStyle := TSemanticStyle.CreateSource(LPriorDef);
+    LClipStyle := TSemanticStyle.CreateSource(LClipDef);
+    { Test 3:7 (120*45 + 2*28 = 5456 > 4096 companion limit) and
+      9:1 (15*9 = 135 > 64 per-run limit). Both must scale proportionally
+      with pure-integer math and round-trip bit-for-bit via DecodeSemanticStyle. }
+    for LRatioIdx := 0 to 1 do
+    begin
+      LWLeft := CRatios[LRatioIdx, 0];
+      LWRight := CRatios[LRatioIdx, 1];
+      LPlan := DefaultMusicBlendPlan(Length(LPriorDef.Providers), 6);
+      for P := 0 to High(LPlan.Providers) do
+      begin
+        LPlan.Providers[P].LeftWeight := LWLeft;
+        LPlan.Providers[P].RightWeight := LWRight;
+        LPlan.Providers[P].ControlParent := 0;
+      end;
+      LMerged := BlendInstrumentalStyles(LPriorStyle, LClipStyle, LPlan,
+        Format('Large 5h prior x clip %d:%d', [LWLeft, LWRight]), nil, True);
+      LReloaded := nil;
+      try
+        LMergedDef := LMerged.CopyDefinition;
+        Check(Length(LMergedDef.Runs) = 122, 'Large prior blend preserves all 122 runs');
+        LSumW := 0;
+        LMaxW := 0;
+        LPriorRunW := LMergedDef.Runs[0].Weights[0];
+        LClipRunW := LMergedDef.Runs[120].Weights[0];
+        for R := 0 to High(LMergedDef.Runs) do
+        begin
+          Check(LMergedDef.Runs[R].Weights[0] >= 1, 'Every active run stays >= 1 after bounded scale');
+          if LMergedDef.Runs[R].Weights[0] > LMaxW then LMaxW := LMergedDef.Runs[R].Weights[0];
+          Inc(LSumW, LMergedDef.Runs[R].Weights[0]);
+        end;
+        Check((LMaxW <= 64) and (LSumW <= WFC_SEQUENCE_MAX_SAMPLE_COUNT),
+          'Bounded scale keeps max weight <= 64 and total weighted samples <= 4096');
+        Check(LPriorRunW > LClipRunW, 'Relative per-run weight ordering survives bounded scaling');
+        LBytes := LMerged.Encode;
+        LReloaded := DecodeSemanticStyle(LBytes);
+        Check(LReloaded.Identity = LMerged.Identity,
+          'Large bounded-scale prior blend round-trips identically via DecodeSemanticStyle');
+      finally
+        LReloaded.Free;
+        LMerged.Free;
+      end;
+    end;
+    WriteLn('Large multi-hour prior blend (120x15 + 2x4 at 3:7 and 9:1) pass');
+  finally
+    LClipStyle.Free;
+    LPriorStyle.Free;
+    LClipCorpus.Free;
+    LPriorCorpus.Free;
+  end;
+end;
 begin
   {$ifdef PYTHIAN_BLENDS_ONLY}
   Blends;
+  LargeMultiHourPriorBlend;
   {$else}
   {$ifdef PYTHIAN_ANCESTRY_ONLY}
   ArchiveStorage;
@@ -1710,6 +1901,7 @@ begin
   Replay(CorpusDefinition);
   Failures;
   Blends;
+  LargeMultiHourPriorBlend;
   Seeds;
   MetadataOrigin;
   Variants;

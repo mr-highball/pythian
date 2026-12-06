@@ -2774,7 +2774,7 @@ begin
 end;
 
 procedure CanonicalContributions(var ADefinition: TSemanticStyleDefinition;
-  const APolicy: TSemanticRepeatPolicy);
+  const APolicy: TSemanticRepeatPolicy; const AAllowBoundedScale: Boolean = False);
 var
   LRun: Integer;
   LOther: Integer;
@@ -2788,6 +2788,10 @@ var
   LPrevious: array of Int64;
   LSource: Integer;
   LOtherSource: Integer;
+  LOrigWeights: array of Integer;
+  LMaxWeight, LActiveRuns: Integer;
+  LSumWeight, LSumObs, LMinObs: Int64;
+  LLo, LHi, LMid, LBestNum, LCandMax, LCandSumW, LCandSumObs, LCandW: Int64;
 begin
   SetLength(LStarts, Length(ADefinition.Runs));
   SetLength(LEnds, Length(ADefinition.Runs));
@@ -2854,9 +2858,85 @@ begin
       LGcd := SemanticGcd(LGcd, ADefinition.Runs[LRun].Weights[LProvider]);
     end;
     Require(LGcd > 0, 'Every active semantic provider needs a positive selected contribution');
+    LMaxWeight := 0;
+    LSumWeight := 0;
+    LSumObs := 0;
+    LActiveRuns := 0;
+    LMinObs := 0;
     for LRun := 0 to High(ADefinition.Runs) do
     begin
       ADefinition.Runs[LRun].Weights[LProvider] := ADefinition.Runs[LRun].Weights[LProvider] div LGcd;
+      if ADefinition.Runs[LRun].Weights[LProvider] > 0 then
+      begin
+        if ADefinition.Runs[LRun].Weights[LProvider] > LMaxWeight then
+          LMaxWeight := ADefinition.Runs[LRun].Weights[LProvider];
+        Inc(LSumWeight, ADefinition.Runs[LRun].Weights[LProvider]);
+        Inc(LSumObs, Int64(Length(ADefinition.Runs[LRun].Tokens[LProvider])) *
+          ADefinition.Runs[LRun].Weights[LProvider]);
+        Inc(LActiveRuns);
+        Inc(LMinObs, Length(ADefinition.Runs[LRun].Tokens[LProvider]));
+      end;
+    end;
+    if AAllowBoundedScale and
+      ((LMaxWeight > 64) or (LSumWeight > WFC_SEQUENCE_MAX_SAMPLE_COUNT) or
+       (LSumObs > MaximumSemanticStyleObservations)) and
+      (LActiveRuns <= WFC_SEQUENCE_MAX_SAMPLE_COUNT) and
+      (LMinObs <= MaximumSemanticStyleObservations) then
+    begin
+      { Pure-integer binary search finds the exact highest rational scale in
+        0..1048576 that fits within the companion 64-per-run, 4096-sample, and
+        262144-observation bounds while keeping every active run >= 1 and
+        leaving already-bounded blends bit-for-bit untouched. }
+      SetLength(LOrigWeights, Length(ADefinition.Runs));
+      for LRun := 0 to High(ADefinition.Runs) do
+        LOrigWeights[LRun] := ADefinition.Runs[LRun].Weights[LProvider];
+      LLo := 0;
+      LHi := 1048576;
+      LBestNum := 0;
+      while LLo <= LHi do
+      begin
+        LMid := LLo + ((LHi - LLo) shr 1);
+        LCandMax := 0;
+        LCandSumW := 0;
+        LCandSumObs := 0;
+        for LRun := 0 to High(LOrigWeights) do
+        begin
+          if LOrigWeights[LRun] <= 0 then Continue;
+          LCandW := (Int64(LOrigWeights[LRun]) * LMid) div 1048576;
+          if LCandW < 1 then LCandW := 1;
+          if LCandW > LCandMax then LCandMax := LCandW;
+          Inc(LCandSumW, LCandW);
+          Inc(LCandSumObs, Int64(Length(ADefinition.Runs[LRun].Tokens[LProvider])) * LCandW);
+        end;
+        if (LCandMax <= 64) and (LCandSumW <= WFC_SEQUENCE_MAX_SAMPLE_COUNT) and
+           (LCandSumObs <= MaximumSemanticStyleObservations) then
+        begin
+          LBestNum := LMid;
+          LLo := LMid + 1;
+        end
+        else
+          LHi := LMid - 1;
+      end;
+      LGcd := 0;
+      for LRun := 0 to High(LOrigWeights) do
+      begin
+        if LOrigWeights[LRun] <= 0 then
+          ADefinition.Runs[LRun].Weights[LProvider] := 0
+        else
+        begin
+          LCandW := (Int64(LOrigWeights[LRun]) * LBestNum) div 1048576;
+          if LCandW < 1 then LCandW := 1;
+          ADefinition.Runs[LRun].Weights[LProvider] := Integer(LCandW);
+          LGcd := SemanticGcd(LGcd, Integer(LCandW));
+        end;
+      end;
+      if LGcd > 1 then
+        for LRun := 0 to High(ADefinition.Runs) do
+          ADefinition.Runs[LRun].Weights[LProvider] :=
+            ADefinition.Runs[LRun].Weights[LProvider] div LGcd;
+    end;
+    for LRun := 0 to High(ADefinition.Runs) do
+    begin
       Require(ADefinition.Runs[LRun].Weights[LProvider] <= 64,
         'Normalized semantic contribution exceeds 64; choose a bounded ratio');
     end;
@@ -3483,7 +3563,7 @@ begin
     end;
     ReportWork(AProgress, 'semantic_blend_runs', wuItems, Length(LDefinitions[LSide].Runs), Length(LDefinitions[LSide].Runs), LSide);
   end;
-  CanonicalContributions(LDefinition, FRecipe.RepeatPolicy);
+  CanonicalContributions(LDefinition, FRecipe.RepeatPolicy, LInstrumental);
   RelearnBlend(LDefinition, LDefinitions[0], LDefinitions[1], AProgress, LInstrumental, LBuildWork.Budget);
   for LSource := 0 to High(FRecipe.Sounds) do
   begin
