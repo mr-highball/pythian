@@ -1363,15 +1363,40 @@ begin
   Result := ReadListeningQueue(ACatalogRoot);
 end;
 
+function AcquireListeningLock(const ACatalogRoot: String): TFileStream;
+var
+  LPath: String;
+  LStarted: QWord;
+begin
+  LPath := ListenPath(ACatalogRoot) + 'queue.lock';
+  CheckNotLink(LPath);
+  LStarted := GetTickCount64;
+  while True do
+  begin
+    try
+      Exit(TFileStream.Create(LPath, fmCreate or fmShareExclusive));
+    except
+      on EFCreateError do
+      begin
+        if GetTickCount64 - LStarted >= 5000 then raise;
+        Sleep(15);
+      end;
+      on EFOpenError do
+      begin
+        if GetTickCount64 - LStarted >= 5000 then raise;
+        Sleep(15);
+      end;
+    end;
+  end;
+end;
+
 function PublishListeningQueue(const ACatalogRoot,
   AInputPath: String): TJSONObject;
 var
   LLock: TFileStream;
 begin
   CheckStorage(ACatalogRoot);
-  CheckNotLink(ListenPath(ACatalogRoot) + 'queue.lock');
-  LLock := TFileStream.Create(ListenPath(ACatalogRoot) + 'queue.lock',
-    fmCreate or fmShareExclusive);
+  LLock := AcquireListeningLock(ACatalogRoot);
   try
     Result := PublishListeningQueueLocked(ACatalogRoot, AInputPath);
   finally
@@ -1393,9 +1418,7 @@ var
   LIndex: Integer;
 begin
   CheckStorage(ACatalogRoot);
-  CheckNotLink(ListenPath(ACatalogRoot) + 'queue.lock');
-  LLock := TFileStream.Create(ListenPath(ACatalogRoot) + 'queue.lock',
-    fmCreate or fmShareExclusive);
+  LLock := AcquireListeningLock(ACatalogRoot);
   LInput := nil;
   LAppend := nil;
   LQueue := nil;
@@ -1855,9 +1878,7 @@ var
   LLock: TFileStream;
 begin
   CheckStorage(ACatalogRoot);
-  CheckNotLink(ListenPath(ACatalogRoot) + 'queue.lock');
-  LLock := TFileStream.Create(ListenPath(ACatalogRoot) + 'queue.lock',
-    fmCreate or fmShareExclusive);
+  LLock := AcquireListeningLock(ACatalogRoot);
   try
     Result := CommitListeningReviewLocked(ACatalogRoot, ATransaction);
   finally
@@ -2359,9 +2380,7 @@ begin
         end;
       end;
       CheckStorage(ACatalogRoot);
-      CheckNotLink(ListenPath(ACatalogRoot) + 'queue.lock');
-      LLock := TFileStream.Create(ListenPath(ACatalogRoot) + 'queue.lock',
-        fmCreate or fmShareExclusive);
+      LLock := AcquireListeningLock(ACatalogRoot);
       try
         Need(not FileExists(QueuePath(ACatalogRoot)),
           'target listening queue already exists');

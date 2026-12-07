@@ -180,8 +180,12 @@ type
     FLearnPopBaseWeight: Integer;
     FLearnPopBaseSound: Boolean;
 
-    // Active durable job polling, X-Ray inspection & Stage audition
+    // Active durable job polling, multi-job live queue, X-Ray inspection & Stage audition
     FActiveJobId: String;
+    FWorkerSlots: Integer;
+    FTrackedActiveIds: TJSObject;
+    FJobAutoSaveNames: TJSObject;
+    FCancellingIds: TJSObject;
     FPollTimer: NativeInt;
     FToastTimer: NativeInt;
     FSlicerBlobUrl: String;
@@ -449,6 +453,8 @@ type
     procedure CyclePhraseRolePin(const APhraseIdx: Integer);
     procedure StartMultiGraphResolve; async;
     procedure CancelActiveJob; async;
+    procedure CancelJobById(const AJobId: String); async;
+    procedure RenderLiveQueueBar(const AQueueJobs: TJSArray);
     procedure PollActiveJob; async;
     procedure LoadJobXRay(const AJobId: String); async;
     procedure ShowJobResult(const AJobId: String; const ASwitchToStage: Boolean = True;
@@ -1389,6 +1395,10 @@ begin
   FSavedClips := TJSArray.new;
   FStyles := TJSArray.new;
   FJobs := TJSArray.new;
+  FWorkerSlots := 2;
+  FTrackedActiveIds := TJSObject.new;
+  FJobAutoSaveNames := TJSObject.new;
+  FCancellingIds := TJSObject.new;
   FReviews := TJSArray.new;
   FAlbums := TJSArray.new;
   FSlicerBins := TJSArray.new;
@@ -2730,6 +2740,8 @@ begin
         FJobs := TJSArray(LData['jobs'])
       else
         FJobs := TJSArray.new;
+      if Trunc(JNum(LData, 'worker_slots', 0)) > 0 then
+        FWorkerSlots := Trunc(JNum(LData, 'worker_slots', 2));
       { Keep jobs chronological (oldest -> newest) so every newest-first view
         (Worker Job History, Stage) shows recent music-* and failed jobs on top,
         regardless of server listing order. }
@@ -2751,26 +2763,28 @@ begin
       end;
       DrawJobsList;
 
-      { Re-attach cleanly to any in-flight native worker job after page refresh,
-        reopened mobile browser, or another device joining the same LAN Studio. }
-      if FActiveJobId = '' then
+      { Re-attach cleanly to ALL in-flight native worker jobs (running + queued)
+        after page refresh, reopened mobile browser, or another device joining
+        the same LAN Studio. }
+      for I := 0 to FJobs.length - 1 do
       begin
-        for I := FJobs.length - 1 downto 0 do
+        LRow := TJSObject(FJobs[I]);
+        LRowStatus := JStr(LRow, 'status');
+        if (LRowStatus = 'running') or (LRowStatus = 'queued') then
         begin
-          LRow := TJSObject(FJobs[I]);
-          LRowStatus := JStr(LRow, 'status');
-          if (LRowStatus = 'running') or (LRowStatus = 'queued') then
+          if JStr(LRow, 'job_id') <> '' then
           begin
-            FActiveJobId := JStr(LRow, 'job_id');
-            if FActiveJobId <> '' then
-            begin
-              if El('global-job-bar') <> nil then
-                El('global-job-bar').removeAttribute('hidden');
-              PollActiveJob;
-              Break;
-            end;
+            FTrackedActiveIds[JStr(LRow, 'job_id')] := True;
+            if FActiveJobId = '' then
+              FActiveJobId := JStr(LRow, 'job_id');
           end;
         end;
+      end;
+      if (FActiveJobId <> '') or (Length(TJSObject.keys(FTrackedActiveIds)) > 0) then
+      begin
+        if El('global-job-bar') <> nil then
+          El('global-job-bar').removeAttribute('hidden');
+        PollActiveJob;
       end;
 
       { Metadata-only boot: prime Now Playing dock title/art from listing metadata
@@ -7485,115 +7499,396 @@ begin
   end;
 end;
 
-procedure TStudioLearnWorkbench.CancelActiveJob;
+procedure TStudioLearnWorkbench.CancelJobById(const AJobId: String);
 var
   LBody: TJSObject;
 begin
-  FBatchLearnQueue := nil;
-  FBatchLearnTotal := 0;
-  FBatchLearnDone := 0;
-  FAutoSaveStyleName := '';
-  if (not FOnline) or (FActiveJobId = '') then Exit;
+  if (not FOnline) or (Trim(AJobId) = '') then Exit;
+  if AJobId = FActiveJobId then
+  begin
+    FBatchLearnQueue := nil;
+    FBatchLearnTotal := 0;
+    FBatchLearnDone := 0;
+    FAutoSaveStyleName := '';
+  end;
+  FCancellingIds[AJobId] := True;
   LBody := TJSObject.new;
-  LBody['job_id'] := FActiveJobId;
+  LBody['job_id'] := AJobId;
   try
     await(TJSResponse, ApiFetch('/api/studio/cancel', 'POST', TJSJSON.stringify(LBody)));
-    ShowToast('Cancellation requested for ' + FActiveJobId);
+    ShowToast('Cancellation requested for ' + AJobId);
+    PollActiveJob;
   except
+  end;
+end;
+
+procedure TStudioLearnWorkbench.CancelActiveJob;
+var
+  LKeys: TJSStringDynArray;
+begin
+  if FActiveJobId <> '' then
+  begin
+    CancelJobById(FActiveJobId);
+    Exit;
+  end;
+  LKeys := TJSObject.keys(FTrackedActiveIds);
+  if Length(LKeys) > 0 then
+    CancelJobById(LKeys[0]);
+end;
+
+procedure TStudioLearnWorkbench.RenderLiveQueueBar(const AQueueJobs: TJSArray);
+var
+  LBar, LQueueEl, LPill, LCard, LTop, LCopy, LProgHost, LWait: TJSElement;
+  LBtn: TJSHTMLButtonElement;
+  LRow, LProv: TJSObject;
+  I, LRunCount, LQueuedCount, LRunIdx, LQueuePos: Integer;
+  LId, LKind, LStatus, LTitle, LSub, LStageTxt, LDetail, LBadgeTxt, LBadgeCls: String;
+  LCancelling: Boolean;
+  procedure BindCancelBtn(const ABtn: TJSElement; const ATargetId: String);
+  begin
+    Listen(ABtn, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      CancelJobById(ATargetId);
+    end);
+  end;
+begin
+  LBar := El('global-job-bar');
+  LQueueEl := El('global-job-queue');
+  LPill := El('global-job-slots-pill');
+  if (LBar = nil) or (LQueueEl = nil) then Exit;
+
+  if (AQueueJobs = nil) or (AQueueJobs.length = 0) then
+  begin
+    LQueueEl.innerHTML := '';
+    LBar.setAttribute('hidden', 'hidden');
+    Exit;
+  end;
+
+  LRunCount := 0;
+  LQueuedCount := 0;
+  for I := 0 to AQueueJobs.length - 1 do
+  begin
+    LRow := TJSObject(AQueueJobs[I]);
+    if JStr(LRow, 'status') = 'running' then Inc(LRunCount)
+    else Inc(LQueuedCount);
+  end;
+
+  LBar.removeAttribute('hidden');
+  if El('learn-progress-box') <> nil then
+    El('learn-progress-box').setAttribute('hidden', 'hidden');
+  if El('btn-cancel-learn') <> nil then
+    El('btn-cancel-learn').setAttribute('hidden', 'hidden');
+
+  if LPill <> nil then
+  begin
+    LPill.removeAttribute('hidden');
+    if FWorkerSlots > 1 then
+      LPill.textContent := IntToStr(LRunCount) + '/' + IntToStr(FWorkerSlots) + ' parallel workers'
+    else
+      LPill.textContent := '1 worker · FIFO';
+  end;
+
+  if (LRunCount > 0) and (LQueuedCount > 0) then
+    LSub := IntToStr(LRunCount) + ' running · ' + IntToStr(LQueuedCount) + ' queued'
+  else if LRunCount > 1 then
+    LSub := IntToStr(LRunCount) + ' jobs running in parallel'
+  else if LRunCount = 1 then
+  begin
+    LRow := TJSObject(AQueueJobs[0]);
+    LStageTxt := StudioStageText(JStr(LRow, 'stage'));
+    LDetail := StudioOperationDetail(LRow);
+    LSub := JStr(LRow, 'kind', 'job') + ' [running]: ' + LStageTxt +
+      IfThen(LDetail <> '', ' · ' + LDetail, '');
+  end
+  else
+    LSub := IntToStr(LQueuedCount) + ' job(s) queued · starting worker…';
+
+  SetLearnStatus(
+    IfThen(FBatchLearnTotal > 1, '[Batch ' + IntToStr(FBatchLearnDone + 1) + '/' + IntToStr(FBatchLearnTotal) + '] ', '') +
+    LSub, False, False);
+
+  LQueueEl.innerHTML := '';
+  if AQueueJobs.length > 1 then LQueueEl.classList.add('is-multi')
+  else LQueueEl.classList.remove('is-multi');
+  LRunIdx := 0;
+  LQueuePos := 0;
+  for I := 0 to AQueueJobs.length - 1 do
+  begin
+    LRow := TJSObject(AQueueJobs[I]);
+    LId := JStr(LRow, 'job_id');
+    LKind := JStr(LRow, 'kind', 'job');
+    LStatus := JStr(LRow, 'status', 'queued');
+    LCancelling := JBool(LRow, 'cancel_requested', False) or
+      (isBoolean(FCancellingIds[LId]) and Boolean(FCancellingIds[LId]));
+
+    LTitle := '';
+    if isObject(LRow['provenance']) then
+    begin
+      LProv := TJSObject(LRow['provenance']);
+      LTitle := Trim(JStr(LProv, 'display_title', ''));
+      if (LTitle <> '') and (Trim(JStr(LProv, 'style_name', '')) <> '') and
+         (Pos(LowerCase(Trim(JStr(LProv, 'style_name', ''))), LowerCase(LTitle)) = 0) then
+        LTitle := LTitle + ' · ' + Trim(JStr(LProv, 'style_name', ''));
+    end;
+    if LTitle = '' then LTitle := LId;
+
+    if LStatus = 'running' then
+    begin
+      Inc(LRunIdx);
+      if LCancelling then
+      begin
+        LBadgeTxt := 'Cancelling…';
+        LBadgeCls := 'is-cancelling';
+      end
+      else if FWorkerSlots > 1 then
+      begin
+        LBadgeTxt := 'Running · Slot #' + IntToStr(LRunIdx);
+        LBadgeCls := 'is-running';
+      end
+      else
+      begin
+        LBadgeTxt := 'Running';
+        LBadgeCls := 'is-running';
+      end;
+    end
+    else
+    begin
+      Inc(LQueuePos);
+      if LCancelling then
+      begin
+        LBadgeTxt := 'Cancelling…';
+        LBadgeCls := 'is-cancelling';
+      end
+      else
+      begin
+        LBadgeTxt := 'Queued #' + IntToStr(LQueuePos);
+        LBadgeCls := 'is-queued';
+      end;
+    end;
+
+    LCard := document.createElement('div');
+    LCard.className := 'queue-job-card' +
+      IfThen(LCancelling, ' is-cancelling', IfThen(LStatus = 'queued', ' is-queued', ''));
+    LCard.setAttribute('data-queue-job-id', LId);
+
+    LTop := document.createElement('div');
+    LTop.className := 'queue-job-top';
+    LCopy := document.createElement('div');
+    LCopy.className := 'queue-job-copy';
+    LCopy.innerHTML :=
+      '<div class="queue-job-badges">' +
+      '<span class="queue-job-badge ' + LBadgeCls + '">' + EscapeHtml(LBadgeTxt) + '</span>' +
+      '<span class="queue-job-kind">' + EscapeHtml(LKind) + '</span>' +
+      '</div>' +
+      '<div class="queue-job-name" title="' + EscapeHtml(LTitle + ' (' + LId + ')') + '">' +
+      EscapeHtml(LTitle) + '</div>';
+    LTop.appendChild(LCopy);
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'btn btn-danger queue-job-cancel-btn';
+    LBtn.innerHTML := SvgIcon('stop') + IfThen(LCancelling, ' Stopping…', ' Cancel');
+    LBtn.disabled := LCancelling;
+    BindCancelBtn(LBtn, LId);
+    LTop.appendChild(LBtn);
+    LCard.appendChild(LTop);
+
+    if LStatus = 'running' then
+    begin
+      LProgHost := document.createElement('div');
+      LProgHost.className := 'queue-job-progress';
+      DrawStudioProgress(LProgHost, LRow, True);
+      LCard.appendChild(LProgHost);
+    end
+    else
+    begin
+      LWait := document.createElement('div');
+      LWait.className := 'queue-job-waiting';
+      LWait.textContent := IfThen(LCancelling,
+        'Removing from queue…',
+        IfThen(LRunCount > 0,
+          'Waiting in line (# ' + IntToStr(LQueuePos) + ' next) for an open worker slot…',
+          'Starting native worker…'));
+      LCard.appendChild(LWait);
+    end;
+
+    LQueueEl.appendChild(LCard);
   end;
 end;
 
 procedure TStudioLearnWorkbench.PollActiveJob;
 var
   LResp: TJSResponse;
-  LJob: TJSObject;
-  LStatus, LStage, LDetail, LKind, LDoneId, LSaveStyleName: String;
-  LHasMoreBatch: Boolean;
+  LData, LRow, LTermJob: TJSObject;
+  LQueueJobs, LRunJobs, LWaitJobs: TJSArray;
+  LTrackedKeys: TJSStringDynArray;
+  I: Integer;
+  LId, LStatus, LStage, LKind, LSaveStyleName, LFocusDoneId: String;
+  LHasMoreBatch, LAnyFinished, LStillActive: Boolean;
 begin
-  if (not FOnline) or (FActiveJobId = '') then Exit;
+  if not FOnline then Exit;
   window.clearTimeout(FPollTimer);
+
+  { Register any newly submitted FActiveJobId + capture its per-job style auto-save }
+  if FActiveJobId <> '' then
+  begin
+    FTrackedActiveIds[FActiveJobId] := True;
+    if Trim(FAutoSaveStyleName) <> '' then
+    begin
+      FJobAutoSaveNames[FActiveJobId] := Trim(FAutoSaveStyleName);
+      FAutoSaveStyleName := '';
+    end;
+  end;
+
   try
-    LResp := await(TJSResponse, ApiFetch('/api/studio/job?id=' + encodeURIComponent(FActiveJobId), 'GET', ''));
+    LResp := await(TJSResponse, ApiFetch('/api/studio/jobs', 'GET', ''));
     if not LResp.ok then
     begin
-      { Transient HTTP hiccup (e.g. phone waking up): keep retrying unless 404 }
-      if (LResp.status <> 404) and (FActiveJobId <> '') then
+      if (LResp.status <> 404) and ((FActiveJobId <> '') or (Length(TJSObject.keys(FTrackedActiveIds)) > 0)) then
         FPollTimer := window.setTimeout(procedure begin PollActiveJob; end, 2500);
       Exit;
     end;
-    LJob := TJSObject(await(JSValue, LResp.json));
-    LStatus := JStr(LJob, 'status');
-    LStage := StudioStageText(JStr(LJob, 'stage'));
-    LDetail := StudioOperationDetail(LJob);
-    LKind := JStr(LJob, 'kind');
 
-    if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
-    if El('learn-progress-box') <> nil then
+    LData := TJSObject(await(JSValue, LResp.json));
+    if Trunc(JNum(LData, 'worker_slots', 0)) > 0 then
+      FWorkerSlots := Trunc(JNum(LData, 'worker_slots', 2));
+    if isArray(LData['jobs']) then
+      FJobs := TJSArray(LData['jobs'])
+    else
+      FJobs := TJSArray.new;
+
+    FJobs.sort(function(a, b: JSValue): NativeInt
+      var
+        LMa, LMb: Double;
+      begin
+        LMa := TrackCreatedMs(TJSObject(a));
+        LMb := TrackCreatedMs(TJSObject(b));
+        if LMa < LMb then Result := -1
+        else if LMa > LMb then Result := 1
+        else Result := CompareText(JStr(TJSObject(a), 'job_id'), JStr(TJSObject(b), 'job_id'));
+      end);
+
+    { Partition all live running + queued jobs: running first, then queued in FIFO order }
+    LRunJobs := TJSArray.new;
+    LWaitJobs := TJSArray.new;
+    for I := 0 to FJobs.length - 1 do
     begin
-      El('learn-progress-box').innerHTML := '';
-      DrawStudioProgress(El('learn-progress-box'), LJob, True);
+      LRow := TJSObject(FJobs[I]);
+      LId := JStr(LRow, 'job_id');
+      LStatus := JStr(LRow, 'status');
+      if LId = '' then Continue;
+      if LStatus = 'running' then
+      begin
+        LRunJobs.push(LRow);
+        FTrackedActiveIds[LId] := True;
+      end
+      else if LStatus = 'queued' then
+      begin
+        LWaitJobs.push(LRow);
+        FTrackedActiveIds[LId] := True;
+      end;
     end;
 
-    if (LStatus = 'queued') or (LStatus = 'running') then
-    begin
-      SetLearnStatus(
-        IfThen(FBatchLearnTotal > 1, '[Batch ' + IntToStr(FBatchLearnDone + 1) + '/' + IntToStr(FBatchLearnTotal) + '] ', '') +
-        LKind + ' [' + LStatus + ']: ' + LStage +
-        IfThen(LDetail <> '', ' · ' + LDetail, ''), False, False);
-      FPollTimer := window.setTimeout(procedure begin PollActiveJob; end, 1200);
-      Exit;
-    end;
+    LQueueJobs := TJSArray.new;
+    for I := 0 to LRunJobs.length - 1 do LQueueJobs.push(LRunJobs[I]);
+    for I := 0 to LWaitJobs.length - 1 do LQueueJobs.push(LWaitJobs[I]);
 
-    LDoneId := FActiveJobId;
-    FActiveJobId := '';
-    LSaveStyleName := FAutoSaveStyleName;
-    FAutoSaveStyleName := '';
-    LHasMoreBatch := Length(FBatchLearnQueue) > 0;
-    if not LHasMoreBatch then
+    { Detect any tracked job(s) that reached a terminal state }
+    LAnyFinished := False;
+    LFocusDoneId := '';
+    LTrackedKeys := TJSObject.keys(FTrackedActiveIds);
+    for I := 0 to High(LTrackedKeys) do
     begin
-      if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
-    end;
+      LId := LTrackedKeys[I];
+      LTermJob := FindJobById(LId);
+      if LTermJob = nil then
+      begin
+        JSDelete(FTrackedActiveIds, LId);
+        JSDelete(FCancellingIds, LId);
+        JSDelete(FJobAutoSaveNames, LId);
+        if FActiveJobId = LId then FActiveJobId := '';
+        Continue;
+      end;
+      LStatus := JStr(LTermJob, 'status');
+      if (LStatus = 'running') or (LStatus = 'queued') then Continue;
 
-    if LStatus = 'completed' then
-    begin
-      if FBatchLearnTotal > 0 then Inc(FBatchLearnDone);
-      SetLearnStatus('Completed ' + LKind + ' (' + LDoneId + ')!', False, True);
-      if (LSaveStyleName <> '') and (Pos('instrumental_', LKind) = 1) then
-        AutoSaveStyleForJob(LDoneId, LSaveStyleName);
-      if (not LHasMoreBatch) and (Pos('instrumental_', LKind) = 1) then
-        ShowJobResult(LDoneId, True);
-      RefreshAll;
-      if LHasMoreBatch then
-        RunNextBatchLearnItem
+      { Terminal transition for LId! }
+      LAnyFinished := True;
+      JSDelete(FTrackedActiveIds, LId);
+      JSDelete(FCancellingIds, LId);
+      LSaveStyleName := '';
+      if isString(FJobAutoSaveNames[LId]) then
+        LSaveStyleName := Trim(String(FJobAutoSaveNames[LId]));
+      JSDelete(FJobAutoSaveNames, LId);
+
+      LKind := JStr(LTermJob, 'kind', 'job');
+      LStage := StudioStageText(JStr(LTermJob, 'stage'));
+      if FActiveJobId = LId then FActiveJobId := '';
+
+      if LStatus = 'completed' then
+      begin
+        if FBatchLearnTotal > 0 then Inc(FBatchLearnDone);
+        ShowToast('Completed ' + LKind + ' (' + LId + ')');
+        if (LSaveStyleName <> '') and (Pos('instrumental_', LKind) = 1) then
+          AutoSaveStyleForJob(LId, LSaveStyleName);
+        if Pos('instrumental_', LKind) = 1 then
+          LFocusDoneId := LId;
+      end
       else
+      begin
+        if LStatus <> 'cancelled' then
+        begin
+          ShowErrorBanner(
+            IfThen(Pos('instrumental_', LKind) = 1, 'Generation failed', 'Job failed') + ' · ' + LId,
+            JStr(LTermJob, 'error_message', JStr(LTermJob, 'error', LStage)) +
+            ' — Try a shorter output length or a different slice, then run it again. Full details stay in Styles › Activity (Worker Job History).');
+          if Pos('instrumental_', LKind) = 1 then
+            LoadJobXRay(LId);
+        end
+        else
+          ShowToast('Cancelled ' + LId);
+      end;
+    end;
+
+    DrawJobsList;
+    RenderLiveQueueBar(LQueueJobs);
+
+    LStillActive := LQueueJobs.length > 0;
+    LHasMoreBatch := Length(FBatchLearnQueue) > 0;
+
+    if LAnyFinished then
+    begin
+      if (LFocusDoneId <> '') and (not LHasMoreBatch) and (not LStillActive) then
+        ShowJobResult(LFocusDoneId, True)
+      else if (LFocusDoneId <> '') and (not LHasMoreBatch) then
+        DrawMusicLibrary;
+      LoadStylesMetaAsync;
+      LoadReviewsMetaAsync;
+      if LHasMoreBatch and (LRunJobs.length < FWorkerSlots) then
+        RunNextBatchLearnItem
+      else if (not LHasMoreBatch) and (not LStillActive) then
       begin
         FBatchLearnTotal := 0;
         FBatchLearnDone := 0;
       end;
+    end;
+
+    if LStillActive then
+    begin
+      if (FActiveJobId = '') and (LQueueJobs.length > 0) then
+        FActiveJobId := JStr(TJSObject(LQueueJobs[0]), 'job_id');
+      FPollTimer := window.setTimeout(procedure begin PollActiveJob; end, 1200);
     end
     else
     begin
-      FBatchLearnQueue := nil;
-      FBatchLearnTotal := 0;
-      FBatchLearnDone := 0;
-      if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
-      SetLearnStatus('Job ' + LDoneId + ' ' + LStatus + ': ' +
-        JStr(LJob, 'error_message', JStr(LJob, 'error', LStage)), True);
-      ShowErrorBanner(
-        IfThen(LStatus = 'cancelled', 'Job cancelled', IfThen(Pos('instrumental_', LKind) = 1, 'Generation failed', 'Job failed')) +
-        ' · ' + LDoneId,
-        JStr(LJob, 'error_message', JStr(LJob, 'error', LStage)) +
-        IfThen(LStatus = 'cancelled', '',
-          ' — Try a shorter output length or a different slice, then run it again. Full details stay in Styles › Activity (Worker Job History).'));
-      if Pos('instrumental_', LKind) = 1 then
-        LoadJobXRay(LDoneId);
-      RefreshAll;
+      FActiveJobId := '';
     end;
   except
     on E: Exception do
     begin
       SetLearnStatus('Job poll retrying (' + E.Message + ')…', False, False);
-      if FActiveJobId <> '' then
+      if (FActiveJobId <> '') or (Length(TJSObject.keys(FTrackedActiveIds)) > 0) then
         FPollTimer := window.setTimeout(procedure begin PollActiveJob; end, 2500);
     end;
   end;
@@ -9484,6 +9779,24 @@ begin
 
       LActions := document.createElement('div');
       LActions.className := 'row-actions';
+      if (LStatus = 'running') or (LStatus = 'queued') then
+      begin
+        LBtn := TJSHTMLButtonElement(document.createElement('button'));
+        LBtn.setAttribute('type', 'button');
+        LBtn.className := 'btn btn-danger';
+        LBtn.innerHTML := SvgIcon('stop') + ' Cancel';
+        LBtn.setAttribute('data-cancel-job-id', LId);
+        LBtn.disabled := JBool(LItem, 'cancel_requested', False) or
+          (isBoolean(FCancellingIds[LId]) and Boolean(FCancellingIds[LId]));
+        Listen(LBtn, 'click', procedure(AE: TJSEvent)
+        var
+          LTg: TJSElement;
+        begin
+          LTg := TJSElement(AE.currentTarget);
+          CancelJobById(LTg.getAttribute('data-cancel-job-id'));
+        end);
+        LActions.appendChild(LBtn);
+      end;
       if (LStatus = 'running') and LIsInst and isObject(LItem['stream_checkpoint']) and
          JBool(TJSObject(LItem['stream_checkpoint']), 'streaming_ready', False) then
       begin
@@ -14532,6 +14845,15 @@ begin
     end);
 
   Listen(El('btn-cancel-learn'), 'click', procedure(AE: TJSEvent) begin CancelActiveJob; end);
+  Listen(El('btn-global-open-activity'), 'click', procedure(AE: TJSEvent)
+  var
+    LTabBtn, LSubBtn: TJSElement;
+  begin
+    LTabBtn := document.querySelector('[data-tab="synth"]');
+    if LTabBtn <> nil then TJSHTMLElement(LTabBtn).click;
+    LSubBtn := document.querySelector('[data-synth-sub="reviews"]');
+    if LSubBtn <> nil then TJSHTMLElement(LSubBtn).click;
+  end);
   Listen(El('btn-dismiss-error'), 'click', procedure(AE: TJSEvent) begin ClearErrorBanner; end);
   Listen(El('btn-save-style'), 'click', procedure(AE: TJSEvent) begin SaveResultAsStyle; end);
   Listen(El('btn-blend-generate'), 'click', procedure(AE: TJSEvent) begin StartBlendGenerate; end);

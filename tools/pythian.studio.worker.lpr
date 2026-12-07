@@ -31,13 +31,18 @@ uses
   SysUtils,
   pythian.tools.studio.worker;
 
+var
+  LSlot: Integer;
 begin
   try
-    if ParamCount <> 3 then
+    if (ParamCount < 3) or (ParamCount > 4) then
     begin
-      raise Exception.Create('Usage: pythian.studio.worker CATALOG_ROOT JOB_ID LIBRARY_ROOT');
+      raise Exception.Create('Usage: pythian.studio.worker CATALOG_ROOT JOB_ID LIBRARY_ROOT [WORKER_SLOT]');
     end;
-    if not RunStudioWorker(ParamStr(1), ParamStr(2), ParamStr(3)) then
+    LSlot := 0;
+    if ParamCount = 4 then
+      LSlot := StrToIntDef(ParamStr(4), 0);
+    if not RunStudioWorker(ParamStr(1), ParamStr(2), ParamStr(3), LSlot) then
     begin
       ExitCode := 1;
     end;

@@ -37,7 +37,8 @@ type
 { One claimed Studio job with no service/session/browser dependency.
   Dispatches instrumental synthesis/style/followup, clip saving, and library
   discovery/preparation/refresh. Never falls back to full-mix source grains. }
-function RunStudioWorker(const ACatalogRoot, AJobId, ALibraryRoot: String): Boolean;
+function RunStudioWorker(const ACatalogRoot, AJobId, ALibraryRoot: String;
+  const ASlotIndex: Integer = 0): Boolean;
 
 implementation
 
@@ -221,7 +222,8 @@ begin
   raise EAudio.Create('Unsupported Studio worker job kind: ' + LKind);
 end;
 
-function RunStudioWorker(const ACatalogRoot, AJobId, ALibraryRoot: String): Boolean;
+function RunStudioWorker(const ACatalogRoot, AJobId, ALibraryRoot: String;
+  const ASlotIndex: Integer): Boolean;
 var
   LRequest: TJSONObject;
   LResults: TJSONObject;
@@ -230,9 +232,11 @@ var
   LStyleWrite, LSavedStyle: TJSONObject;
   LAutoStyleName: String;
   LMessage: String;
+  LIsStream: Boolean;
 begin
   Result := False;
-  LRequest := ClaimStudioJob(ACatalogRoot, AJobId);
+  LRequest := ClaimStudioJob(ACatalogRoot, AJobId, ASlotIndex);
+  LIsStream := LRequest.Get('kind', '') = 'stream_generate';
   try
     LWork := TStudioWork.Create(ACatalogRoot, AJobId, LRequest);
     try
@@ -316,7 +320,7 @@ begin
       LWork.Free;
     end;
   finally
-    ReleaseStudioWorker(ACatalogRoot, False);
+    ReleaseStudioWorker(ACatalogRoot, LIsStream, ASlotIndex);
     LRequest.Free;
   end;
 end;

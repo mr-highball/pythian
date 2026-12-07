@@ -190,21 +190,37 @@ var
   LEntries: TJSONArray;
   LEntry: TJSONObject;
   LPrepared: TJSONObject;
+  LLockDir: String;
+  LStarted: QWord;
+  LLocked: Boolean;
 begin
   if AItem.Strings['kind'] = 'catalog' then Exit(AItem.Strings['id']);
   LEntries := TJSONArray.Create;
   LPrepared := nil;
+  LLocked := False;
+  LLockDir := IncludeTrailingPathDelimiter(ACatalogRoot) + 'studio' + PathDelim +
+    'jobs' + PathDelim + '.prepare-lock';
   try
     LEntry := TJSONObject.Create;
     LEntry.Add('entry_id', AItem.Strings['id']);
     LEntry.Add('entry_snapshot_sha256', AItem.Strings['snapshot_sha256']);
     LEntries.Add(LEntry);
+    ForceDirectories(ExtractFileDir(LLockDir));
+    LStarted := GetTickCount64;
+    while not CreateDir(LLockDir) do
+    begin
+      Need(GetTickCount64 - LStarted < 60000,
+        'Library preparation lock remained busy across parallel workers');
+      Sleep(25);
+    end;
+    LLocked := True;
     LPrepared := PrepareStudioLibraryEntries(ACatalogRoot, ALibraryRoot,
       ReserveStudioJobStage(ACatalogRoot, ALibraryRoot, AJobId,
         'playlist-' + IntToStr(AOrdinal)), AItem.Integers['discovery_revision'],
       LEntries, ALibraryProgress);
     Result := LPrepared.Arrays['mappings'].Objects[0].Strings['source_sha256'];
   finally
+    if LLocked then RemoveDir(LLockDir);
     LPrepared.Free;
     LEntries.Free;
   end;

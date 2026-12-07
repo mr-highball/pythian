@@ -1714,6 +1714,13 @@ begin
       if GStudioSupervisor <> nil then
       begin
         LReport.Add('worker_error', GStudioSupervisor.LastError);
+        LReport.Add('worker_slots', GStudioSupervisor.MaxWorkers);
+        LReport.Add('active_workers', GStudioSupervisor.ActiveWorkerCount);
+      end
+      else
+      begin
+        LReport.Add('worker_slots', 0);
+        LReport.Add('active_workers', 0);
       end;
       GJobsCacheHasActive := False;
       LRows := LReport.Arrays['jobs'];
@@ -1839,6 +1846,7 @@ begin
       Need((LBody.Count = 1) and (LBody.Find('job_id') <> nil) and
         (LBody.Find('job_id').JSONType = jtString), 'Cancel requires a job identity');
       LReport := CancelStudioJob(ACatalogRoot, LBody.Strings['job_id']);
+      GJobsCacheJson := '';
       if GStudioSupervisor <> nil then
       begin
         GStudioSupervisor.Notify;

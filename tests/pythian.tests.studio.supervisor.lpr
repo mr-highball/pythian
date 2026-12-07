@@ -34,6 +34,7 @@ uses
   fpjson,
   pythian.audio,
   pythian.tools.studio.jobs,
+  pythian.tools.studio.projects,
   pythian.tools.studio.supervisor,
   pythian.tools.studio.worker
   {$IFDEF MSWINDOWS}, Windows{$ELSE}, BaseUnix{$ENDIF};
@@ -93,16 +94,39 @@ begin
   raise Exception.Create('Supervisor state wait exceeded twelve seconds');
 end;
 
-function JobWorkerId(const ACatalog: String): Int64;
+function JobWorkerId(const ACatalog: String; const ASlot: Integer = 0): Int64;
 var
   LOwner: TJSONObject;
 begin
-  LOwner := ReadStudioJSON(ACatalog + PathDelim + 'studio' + PathDelim + 'jobs' +
-    PathDelim + '.worker-lock' + PathDelim + 'owner.json');
+  LOwner := ReadStudioJSON(StudioWorkerLockDirectory(ACatalog, False, ASlot) +
+    PathDelim + 'owner.json');
   try
     Result := LOwner.Int64s['process_id'];
   finally
     LOwner.Free;
+  end;
+end;
+
+procedure QueueParallelInstrumental(const ACatalog, AId, AProjectId, ASnapshot: String;
+  const ASettings: TJSONObject; const ASeed: Integer);
+var
+  LWrite, LResult: TJSONObject;
+begin
+  LWrite := TJSONObject.Create([
+    'format', StudioJobWriteFormat,
+    'job_id', AId,
+    'kind', 'instrumental_generate',
+    'project_id', AProjectId,
+    'project_revision', 1,
+    'project_snapshot_sha256', ASnapshot,
+    'instrumental', ASettings.Clone,
+    'seeds', TJSONArray.Create([ASeed])
+  ]);
+  try
+    LResult := EnqueueStudioJob(ACatalog, LWrite);
+    LResult.Free;
+  finally
+    LWrite.Free;
   end;
 end;
 
@@ -279,24 +303,103 @@ begin
   finally
     LSupervisor.Free;
   end;
+
+  { Parallel 2-slot worker pool conformance: two independent instrumental jobs
+    run simultaneously across .worker-lock (Slot 0) and .worker-lock-1 (Slot 1),
+    and cancelling Slot 1 leaves Slot 0 healthy and running. }
+  LState := TJSONObject.Create;
+  try
+    LState.Add('tempo_bpm', 120);
+    LState.Add('tonic', 0);
+    LState.Add('cells', 8);
+    LState.Add('instruments', TJSONArray.Create(['saw', 'triangle', 'square']));
+    LState.Add('levels', TJSONArray.Create([100, 100, 100, 100, 100, 100]));
+    LChild := nil;
+    LSupervisor := TStudioJobSupervisor.Create(LCatalog, LLibrary, ParamStr(0), 2);
+    try
+      Check(LSupervisor.MaxWorkers = 2, 'Parallel supervisor exposes 2 worker slots');
+      LOther := nil;
+      LChild := TProcess(TJSONObject.Create([
+        'format', StudioProjectWriteFormat,
+        'project_id', 'parallel-proj',
+        'expected_revision', 0,
+        'name', 'Parallel test project',
+        'style_intent', '',
+        'learning_mode', 'instrumental',
+        'sources', TJSONArray.Create,
+        'instrumental', LState.Clone
+      ]));
+      try
+        LOther := TStudioJobSupervisor(SaveStudioProject(LCatalog, TJSONObject(LChild)));
+        try
+          QueueParallelInstrumental(LCatalog, 'parallel-a', 'parallel-proj',
+            TJSONObject(LOther).Strings['snapshot_sha256'], LState, 101);
+          QueueParallelInstrumental(LCatalog, 'parallel-b', 'parallel-proj',
+            TJSONObject(LOther).Strings['snapshot_sha256'], LState, 102);
+        finally
+          TJSONObject(LOther).Free;
+        end;
+      finally
+        TJSONObject(LChild).Free;
+        LChild := nil;
+      end;
+      LSupervisor.Notify;
+      LOther := TStudioJobSupervisor(AwaitState(LCatalog, 'parallel-a', 'running'));
+      TJSONObject(LOther).Free;
+      LOther := TStudioJobSupervisor(AwaitState(LCatalog, 'parallel-b', 'running'));
+      TJSONObject(LOther).Free;
+      Check(LSupervisor.ActiveWorkerCount = 2, 'Both parallel slots report active simultaneously');
+      LId := JobWorkerId(LCatalog, 0);
+      Check(JobWorkerId(LCatalog, 1) <> LId, 'Parallel slots run distinct live worker PIDs');
+      LOther := TStudioJobSupervisor(CancelStudioJob(LCatalog, 'parallel-b'));
+      TJSONObject(LOther).Free;
+      LOther := TStudioJobSupervisor(AwaitState(LCatalog, 'parallel-b', 'cancelled'));
+      TJSONObject(LOther).Free;
+      Check(not DirectoryExists(StudioWorkerLockDirectory(LCatalog, False, 1)),
+        'Cancelled Slot 1 lock released cleanly');
+      LOther := TStudioJobSupervisor(ReadStudioJob(LCatalog, 'parallel-a'));
+      try
+        Check(TJSONObject(LOther).Strings['status'] = 'running',
+          'Cancelling Slot 1 leaves Slot 0 job healthy and running');
+      finally
+        TJSONObject(LOther).Free;
+      end;
+      LOther := TStudioJobSupervisor(CancelStudioJob(LCatalog, 'parallel-a'));
+      TJSONObject(LOther).Free;
+      LOther := TStudioJobSupervisor(AwaitState(LCatalog, 'parallel-a', 'cancelled'));
+      TJSONObject(LOther).Free;
+      CheckStopped(LId);
+      Check(not DirectoryExists(StudioWorkerLockDirectory(LCatalog, False, 0)),
+        'Slot 0 lock released cleanly');
+      Check(LSupervisor.LastError = '', 'Parallel supervisor retains no error');
+    finally
+      LSupervisor.Free;
+    end;
+  finally
+    LState.Free;
+  end;
 end;
 
 var
   LRequest: TJSONObject;
+  LSlot: Integer;
 begin
   try
-    if ParamCount = 3 then
+    if (ParamCount = 3) or (ParamCount = 4) then
     begin
-      if Pos('blocked-', ParamStr(2)) = 1 then
+      LSlot := 0;
+      if ParamCount = 4 then
+        LSlot := StrToIntDef(ParamStr(4), 0);
+      if (Pos('blocked-', ParamStr(2)) = 1) or (Pos('parallel-', ParamStr(2)) = 1) then
       begin
         { Deliberately uncooperative source-free TEST child. The production
           worker has no such mode; the supervisor must stop only this child. }
-        LRequest := ClaimStudioJob(ParamStr(1), ParamStr(2));
+        LRequest := ClaimStudioJob(ParamStr(1), ParamStr(2), LSlot);
         LRequest.Free;
         Sleep(70000);
         raise Exception.Create('Blocked test worker unexpectedly outlived its guard');
       end;
-      if not RunStudioWorker(ParamStr(1), ParamStr(2), ParamStr(3)) then
+      if not RunStudioWorker(ParamStr(1), ParamStr(2), ParamStr(3), LSlot) then
       begin
         ExitCode := 1;
       end;

@@ -80,16 +80,19 @@ function SaveStudioSong(const ACatalogRoot: String;
 { Worker/supervisor boundary. Recovery is permitted only after the supervisor
   has established that no worker for this catalog remains alive. }
 function ReadStudioJobRequest(const ACatalogRoot, AJobId: String): TJSONObject;
-function ClaimStudioJob(const ACatalogRoot, AJobId: String): TJSONObject;
+function ClaimStudioJob(const ACatalogRoot, AJobId: String;
+  const ASlotIndex: Integer = 0): TJSONObject;
 procedure AdvanceStudioJob(const ACatalogRoot, AJobId, AStatus, AStage: String;
   const ADone, ATotal: Int64; const AResults: TJSONObject = nil;
   const AErrorCode: String = ''; const AErrorMessage: String = '';
   const AProgressUnit: String = ''; const AProgressPass: Integer = 0;
   const AWorkflow: TJSONObject = nil);
 function StudioJobCancelled(const ACatalogRoot, AJobId: String): Boolean;
-procedure ReleaseStudioWorker(const ACatalogRoot: String; const AStream: Boolean = False);
+procedure ReleaseStudioWorker(const ACatalogRoot: String;
+  const AStream: Boolean = False; const ASlotIndex: Integer = 0);
 function StudioWorkerLockDirectory(const ACatalogRoot: String;
-  const AStream: Boolean = False): String;
+  const AStream: Boolean = False; const ASlotIndex: Integer = 0): String;
+function StudioWorkerLockDirectories(const ACatalogRoot: String): TStringList;
 procedure RecoverStudioJobs(const ACatalogRoot: String; const AWorkerStopped: Boolean);
 function StudioJobDirectory(const ACatalogRoot, AJobId: String): String;
 procedure TouchStudioJobsListingStamp(const ACatalogRoot: String);
@@ -2184,7 +2187,13 @@ begin
           end;
         end;
         if LRow = nil then
+        begin
+          { Another request may be mid-EnqueueStudioJob between CreateDir and
+            writing 00000001.event.json; skip transient uninitialized dirs cleanly. }
+          if not FileExists(LDir + PathDelim + '00000001.event.json') then
+            Continue;
           LRow := ReadStudioJobSummary(ACatalogRoot, LName);
+        end;
         LCreatedMs := LRow.Get('created_at_ms', Int64(0));
         if LCreatedMs <= 0 then
         begin
@@ -2357,7 +2366,8 @@ begin
     PublishSummaryAfterUnlock(ACatalogRoot, AJobId, Result, True);
 end;
 
-function ClaimStudioJob(const ACatalogRoot, AJobId: String): TJSONObject;
+function ClaimStudioJob(const ACatalogRoot, AJobId: String;
+  const ASlotIndex: Integer): TJSONObject;
 var
   LState: TJSONObject;
   LOwner: TJSONObject;
@@ -2369,7 +2379,7 @@ begin
     Result := ReadStudioJobRequest(ACatalogRoot, AJobId);
     try
       LStream := Result.Strings['kind'] = 'stream_generate';
-      LLock := StudioWorkerLockDirectory(ACatalogRoot, LStream);
+      LLock := StudioWorkerLockDirectory(ACatalogRoot, LStream, ASlotIndex);
       LState := ReadStudioJob(ACatalogRoot, AJobId);
       try
         Need(LState.Strings['status'] = 'queued', 'Only a queued job can be claimed');
@@ -2378,11 +2388,12 @@ begin
       end;
       Need(not StudioJobCancelled(ACatalogRoot, AJobId), 'Job was cancelled before claim');
       Need(CreateDir(LLock),
-        'A Studio worker already owns this catalog');
+        'A Studio worker already owns this catalog slot');
       LOwner := TJSONObject.Create;
       try
         LOwner.Add('process_id', GetProcessID);
         LOwner.Add('job_id', AJobId);
+        LOwner.Add('worker_slot', Max(0, ASlotIndex));
         WriteStudioJSONNew(LLock + PathDelim + 'owner.json', LOwner);
       finally
         LOwner.Free;
@@ -2398,35 +2409,76 @@ begin
     AdvanceStudioJob(ACatalogRoot, AJobId, 'running', 'preflight', 0, 0);
   except
     Result.Free;
-    ReleaseStudioWorker(ACatalogRoot, LStream);
+    ReleaseStudioWorker(ACatalogRoot, LStream, ASlotIndex);
     raise;
   end;
 end;
 
 function StudioWorkerLockDirectory(const ACatalogRoot: String;
-  const AStream: Boolean): String;
+  const AStream: Boolean; const ASlotIndex: Integer): String;
+var
+  LSuffix: String;
 begin
+  if ASlotIndex > 0 then LSuffix := '-' + IntToStr(ASlotIndex)
+  else LSuffix := '';
   Result := JobsRoot(ACatalogRoot) + PathDelim;
-  if AStream then Result := Result + '.stream-worker-lock'
-  else Result := Result + '.worker-lock';
+  if AStream then Result := Result + '.stream-worker-lock' + LSuffix
+  else Result := Result + '.worker-lock' + LSuffix;
 end;
 
-procedure ReleaseStudioWorker(const ACatalogRoot: String; const AStream: Boolean);
+function StudioWorkerLockDirectories(const ACatalogRoot: String): TStringList;
 var
-  LLock: String;
+  LRoot: String;
+  LFound: TSearchRec;
+  LStatus: Integer;
 begin
-  LLock := StudioWorkerLockDirectory(ACatalogRoot, AStream);
-  if FileExists(LLock + PathDelim + 'owner.json') then
+  Result := TStringList.Create;
+  LRoot := JobsRoot(ACatalogRoot);
+  if not DirectoryExists(LRoot) then Exit;
+  LStatus := FindFirst(LRoot + PathDelim + '.*', faAnyFile, LFound);
+  if LStatus = 0 then
   begin
-    SysUtils.DeleteFile(LLock + PathDelim + 'owner.json');
+    try
+      while LStatus = 0 do
+      begin
+        if ((LFound.Attr and faDirectory) <> 0) and
+           ((LFound.Name = '.worker-lock') or
+            (Pos('.worker-lock-', LFound.Name) = 1) or
+            (LFound.Name = '.stream-worker-lock') or
+            (Pos('.stream-worker-lock-', LFound.Name) = 1)) then
+        begin
+          Result.Add(LRoot + PathDelim + LFound.Name);
+        end;
+        LStatus := FindNext(LFound);
+      end;
+    finally
+      SysUtils.FindClose(LFound);
+    end;
   end;
-  RemoveDir(LLock);
+end;
+
+procedure ReleaseStudioWorkerLockPath(const ALockPath: String);
+begin
+  if FileExists(ALockPath + PathDelim + 'owner.json') then
+  begin
+    SysUtils.DeleteFile(ALockPath + PathDelim + 'owner.json');
+  end;
+  if DirectoryExists(ALockPath) then
+  begin
+    RemoveDir(ALockPath);
+  end;
+end;
+
+procedure ReleaseStudioWorker(const ACatalogRoot: String; const AStream: Boolean;
+  const ASlotIndex: Integer);
+begin
+  ReleaseStudioWorkerLockPath(StudioWorkerLockDirectory(ACatalogRoot, AStream, ASlotIndex));
 end;
 
 procedure RecoverStudioJobs(const ACatalogRoot: String; const AWorkerStopped: Boolean);
 var
-  LNames: TStringList;
-  LName: String;
+  LNames, LLocks: TStringList;
+  LName, LLockDir: String;
   LJob: TJSONObject;
 begin
   Need(AWorkerStopped, 'Cannot recover jobs while a worker may be alive');
@@ -2434,6 +2486,10 @@ begin
   begin
     Need(RemoveDir(JobsRoot(ACatalogRoot) + PathDelim + '.write-lock'),
       'Interrupted writer lock is not empty; retain and inspect it');
+  end;
+  if DirectoryExists(JobsRoot(ACatalogRoot) + PathDelim + '.prepare-lock') then
+  begin
+    RemoveDir(JobsRoot(ACatalogRoot) + PathDelim + '.prepare-lock');
   end;
   LNames := JobNames(ACatalogRoot);
   try
@@ -2453,8 +2509,15 @@ begin
   finally
     LNames.Free;
   end;
-  ReleaseStudioWorker(ACatalogRoot);
-  ReleaseStudioWorker(ACatalogRoot, True);
+  LLocks := StudioWorkerLockDirectories(ACatalogRoot);
+  try
+    for LLockDir in LLocks do
+      ReleaseStudioWorkerLockPath(LLockDir);
+  finally
+    LLocks.Free;
+  end;
+  ReleaseStudioWorker(ACatalogRoot, False, 0);
+  ReleaseStudioWorker(ACatalogRoot, True, 0);
 end;
 
 function SongRecord(const ACatalogRoot: String; const AJob: TJSONObject): TJSONObject;
