@@ -5810,6 +5810,87 @@ procedure SyncAdaptiveTimbreUI; forward;
 procedure ClampLearnStylePopoverPosition; forward;
 procedure RenderAdaptiveTimbreXRayCard(const AXRay: TJSObject); forward;
 
+function SuggestAutoSaveStyleName(const AItems: array of TQueueEntry): String;
+var
+  LBase, LFirstCat, LTitle, LClock, LLower: String;
+  LPos: Integer;
+  LStartSec: Double;
+begin
+  Result := 'learned style';
+  if Length(AItems) = 0 then Exit;
+  LFirstCat := Trim(AItems[0].Categories);
+  LPos := Pos(',', LFirstCat);
+  if LPos > 0 then LFirstCat := Trim(Copy(LFirstCat, 1, LPos - 1));
+  if LFirstCat <> '' then
+    LBase := LFirstCat
+  else
+  begin
+    LTitle := Trim(AItems[0].Title);
+    LPos := Pos('/', LTitle);
+    while LPos > 0 do
+    begin
+      LTitle := Trim(Copy(LTitle, LPos + 1, Length(LTitle)));
+      LPos := Pos('/', LTitle);
+    end;
+    if (Length(LTitle) > 4) and (LowerCase(Copy(LTitle, Length(LTitle) - 3, 4)) = '.wav') then
+      LTitle := Trim(Copy(LTitle, 1, Length(LTitle) - 4));
+    LBase := LTitle;
+  end;
+  if LBase = '' then LBase := 'learned';
+  if (not AItems[0].WholeTrack) and (AItems[0].SampleRate > 0) then
+  begin
+    LStartSec := Max(0.0, AItems[0].StartFrame / Double(AItems[0].SampleRate));
+    LClock := FormatClock(LStartSec);
+    Result := LBase + ' (' + LClock + ') style';
+  end
+  else
+  begin
+    LLower := LowerCase(LBase);
+    if (Length(LLower) >= 5) and (Copy(LLower, Length(LLower) - 4, 5) = 'style') then
+      Result := LBase
+    else
+      Result := LBase + ' style';
+  end;
+  if Length(Result) > 64 then
+    Result := Trim(Copy(Result, 1, 64));
+end;
+
+procedure SyncLearnPopAutoSaveUI;
+var
+  LChk: TJSHTMLInputElement;
+  LWrap, LBadge: TJSElement;
+  LOn: Boolean;
+begin
+  LChk := TJSHTMLInputElement(document.getElementById('learn-pop-auto-save'));
+  LOn := (LChk = nil) or LChk.checked;
+  LWrap := document.getElementById('learn-pop-save-name-wrap');
+  if LWrap <> nil then
+  begin
+    if LOn then LWrap.removeAttribute('hidden')
+    else LWrap.setAttribute('hidden', 'hidden');
+  end;
+  LBadge := document.getElementById('learn-pop-save-badge');
+  if LBadge <> nil then
+    LBadge.textContent := IfThen(LOn, 'On', 'Off');
+  ClampLearnStylePopoverPosition;
+end;
+
+function ResolveLearnPopSaveName(const AItems: array of TQueueEntry): String;
+var
+  LChk, LInp: TJSHTMLInputElement;
+begin
+  Result := '';
+  LChk := TJSHTMLInputElement(document.getElementById('learn-pop-auto-save'));
+  if (LChk <> nil) and (not LChk.checked) then Exit;
+  LInp := TJSHTMLInputElement(document.getElementById('learn-pop-save-name'));
+  if LInp <> nil then
+    Result := Trim(LInp.value);
+  if Result = '' then
+    Result := SuggestAutoSaveStyleName(AItems);
+  if Length(Result) > 80 then
+    Result := Trim(Copy(Result, 1, 80));
+end;
+
 procedure TStudioLearnWorkbench.OpenLearnStylePopover(const AAnchor: TJSElement;
   const AItems: array of TQueueEntry; const ATargetLabel: String);
 var
@@ -5827,7 +5908,7 @@ begin
   LBack := El('learn-menu-backdrop');
   if LPop = nil then
   begin
-    DispatchPlaylistLearn(FLearnPopItems, '');
+    DispatchPlaylistLearn(FLearnPopItems, '', '', 50, True, SuggestAutoSaveStyleName(FLearnPopItems));
     Exit;
   end;
 
@@ -5844,8 +5925,11 @@ begin
     SyncEvolutionLabel('learn-pop-evolution', 'learn-pop-evolution-label');
   end;
   SyncAdaptiveTimbreUI;
+  if InputEl('learn-pop-auto-save') <> nil then
+    InputEl('learn-pop-auto-save').checked := True;
   if InputEl('learn-pop-save-name') <> nil then
-    InputEl('learn-pop-save-name').value := '';
+    InputEl('learn-pop-save-name').value := SuggestAutoSaveStyleName(AItems);
+  SyncLearnPopAutoSaveUI;
 
   RenderLearnStylePopoverStyles;
   if LBack <> nil then LBack.removeAttribute('hidden');
@@ -12551,7 +12635,7 @@ begin
     if LBaseName <> '' then
       LItemName := LBaseName + ' #' + IntToStr(FBatchLearnDone + 1)
     else
-      LItemName := Trim(LOne[0].Title);
+      LItemName := SuggestAutoSaveStyleName(LOne);
     if Length(LItemName) > 64 then LItemName := Copy(LItemName, 1, 64);
   end;
 
@@ -12610,7 +12694,7 @@ begin
       if LStyleName <> '' then
         LAutoName := LStyleName
       else
-        LAutoName := Copy(Trim(LItems[0].Categories + ' style'), 1, 64);
+        LAutoName := SuggestAutoSaveStyleName(LItems);
     end;
     DispatchPlaylistLearn(LItems, LStyleName, LBulkBaseId, LBulkBaseW, True, LAutoName);
   end;
@@ -14563,11 +14647,15 @@ begin
   // Floating Learn Options Popup Menu (Fresh vs Apply Saved Style First)
   Listen(El('learn-menu-backdrop'), 'click', procedure(AE: TJSEvent) begin HideLearnStylePopover; end);
   Listen(El('btn-learn-pop-close'), 'click', procedure(AE: TJSEvent) begin HideLearnStylePopover; end);
+  Listen(InputEl('learn-pop-auto-save'), 'change', procedure(AE: TJSEvent) begin SyncLearnPopAutoSaveUI; end);
   Listen(El('btn-learn-pop-fresh'), 'click', procedure(AE: TJSEvent)
+  var
+    LSaveName: String;
   begin
+    LSaveName := ResolveLearnPopSaveName(FLearnPopItems);
     HideLearnStylePopover;
     if Length(FLearnPopItems) > 0 then
-      DispatchPlaylistLearn(FLearnPopItems, '');
+      DispatchPlaylistLearn(FLearnPopItems, '', '', 50, True, LSaveName);
   end);
   Listen(El('learn-pop-weight'), 'input', procedure(AE: TJSEvent)
   begin
@@ -14596,9 +14684,7 @@ begin
     LSaveName: String;
   begin
     if Trim(FLearnPopBaseStyleId) = '' then Exit;
-    LSaveName := '';
-    if InputEl('learn-pop-save-name') <> nil then
-      LSaveName := Trim(InputEl('learn-pop-save-name').value);
+    LSaveName := ResolveLearnPopSaveName(FLearnPopItems);
     HideLearnStylePopover;
     if Length(FLearnPopItems) > 0 then
       DispatchPlaylistLearn(FLearnPopItems, '', FLearnPopBaseStyleId,
