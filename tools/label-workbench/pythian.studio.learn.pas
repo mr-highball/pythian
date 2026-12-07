@@ -5916,11 +5916,10 @@ begin
     LMeta := '';
     if JNum(LItem, 'created_at_ms', 0) > 0 then
       LMeta := FormatStyleDateTime(JNum(LItem, 'created_at_ms', 0), TJSDate.now) + ' · ';
-    LMeta := LMeta + IntToStr(Trunc(JNum(LItem, 'provider_count', 9))) + ' WFC providers';
     if LBars > 0 then
-      LMeta := LMeta + ' · ' + IntToStr(LBars) + ' learned bars'
-    else if JBool(LItem, 'has_learned_style', False) then
-      LMeta := LMeta + ' · universal feel';
+      LMeta := LMeta + IntToStr(LBars) + ' bars'
+    else
+      LMeta := LMeta + IntToStr(Trunc(JNum(LItem, 'provider_count', 9))) + ' providers';
     if JBool(LItem, 'has_form', False) then
       LMeta := LMeta + ' · form';
     if JBool(LItem, 'adaptive_timbre_enabled', False) and (Trunc(JNum(LItem, 'adaptive_timbre_pct', 0)) > 0) then
@@ -6047,7 +6046,7 @@ begin
   LBack := El('learn-menu-backdrop');
   if LPop = nil then
   begin
-    DispatchPlaylistLearn(FLearnPopItems, '', '', 50, True, SuggestAutoSaveStyleName(FLearnPopItems));
+    DispatchPlaylistLearn(FLearnPopItems, '');
     Exit;
   end;
 
@@ -6065,7 +6064,7 @@ begin
   end;
   SyncAdaptiveTimbreUI;
   if InputEl('learn-pop-auto-save') <> nil then
-    InputEl('learn-pop-auto-save').checked := True;
+    InputEl('learn-pop-auto-save').checked := False;
   if InputEl('learn-pop-save-name') <> nil then
     InputEl('learn-pop-save-name').value := SuggestAutoSaveStyleName(AItems);
   SyncLearnPopAutoSaveUI;
@@ -12737,6 +12736,13 @@ begin
   end;
   if El('btn-bulk-learn-start') <> nil then
     TJSHTMLButtonElement(El('btn-bulk-learn-start')).disabled := (Length(FBulkBasket) = 0);
+  if InputEl('bulk-style-name') <> nil then
+  begin
+    if Length(FBulkBasket) > 0 then
+      InputEl('bulk-style-name').placeholder := 'Auto-saves as: ' + SuggestAutoSaveStyleName(FBulkBasket)
+    else
+      InputEl('bulk-style-name').placeholder := 'e.g. Desert Stoner Doom, Solo Romantic Piano, Lo-Fi Rain';
+  end;
 
   LHost := El('bulk-basket-list');
   if LHost = nil then Exit;
