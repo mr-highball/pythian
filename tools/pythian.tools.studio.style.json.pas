@@ -156,6 +156,7 @@ var
   LFlatDrumProb: array[0..23] of Double;
   LFlatDrumVel: array[0..23] of Double;
   LFlatDrumGhost: array[0..23] of Double;
+  LFlatBeatPhase: array[0..35] of Double;
   LPatsArr, LStepsArr, LStepRow: TJSONArray;
   LPatObj: TJSONObject;
   I: Integer;
@@ -272,6 +273,21 @@ begin
     Result.Add('observed_echo_beat_ratio', R4(ACorpus.ObservedEchoBeatRatio));
     Result.Add('observed_key_bloom', R4(ACorpus.ObservedKeyBloom01));
     Result.Add('observed_mod_depth', R4(ACorpus.ObservedModDepth01));
+  end;
+  Result.Add('has_beat_phase', ACorpus.HasBeatPhase);
+  if ACorpus.HasBeatPhase then
+  begin
+    for R := 0 to 2 do
+      for C := 0 to 11 do
+        LFlatBeatPhase[R * 12 + C] := ACorpus.BeatPhaseProb[R, C];
+    Result.Add('beat_phase_prob', EncodeDoubleMat(LFlatBeatPhase, 3, 12));
+    Result.Add('learned_pulse_subdiv', ACorpus.LearnedPulseSubdiv);
+    Result.Add('learned_triplet_feel', R4(ACorpus.LearnedTripletFeel01));
+    Result.Add('learned_syncopation', R4(ACorpus.LearnedSyncopation01));
+    Result.Add('learned_gallop_feel', R4(ACorpus.LearnedGallopFeel01));
+    Result.Add('learned_rhythmic_rest', R4(ACorpus.LearnedRhythmicRest01));
+    Result.Add('learned_meter_numerator', ACorpus.LearnedMeterNumerator);
+    Result.Add('learned_meter_confidence', R4(ACorpus.LearnedMeterConfidence01));
   end;
 end;
 
@@ -530,6 +546,29 @@ begin
     Result.ObservedEchoBeatRatio := Max(0.25, Min(2.0, LObj.Get('observed_echo_beat_ratio', 0.75)));
     Result.ObservedKeyBloom01 := Max(0.0, Min(1.0, LObj.Get('observed_key_bloom', 0.0)));
     Result.ObservedModDepth01 := Max(0.0, Min(1.0, LObj.Get('observed_mod_depth', 0.0)));
+  end;
+  Result.HasBeatPhase := LObj.Get('has_beat_phase', False);
+  if Result.HasBeatPhase then
+  begin
+    if (LObj.Find('beat_phase_prob') <> nil) and (LObj.Find('beat_phase_prob').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['beat_phase_prob'];
+      for R := 0 to Min(2, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(11, LRow.Count - 1) do
+            Result.BeatPhaseProb[R, C] := Max(0.0, Min(1.0, LRow[C].AsFloat));
+        end;
+    end;
+    R := LObj.Get('learned_pulse_subdiv', 2);
+    if R in [1, 2, 3, 4, 6] then Result.LearnedPulseSubdiv := R else Result.LearnedPulseSubdiv := 2;
+    Result.LearnedTripletFeel01 := Max(0.0, Min(1.0, LObj.Get('learned_triplet_feel', 0.0)));
+    Result.LearnedSyncopation01 := Max(0.0, Min(1.0, LObj.Get('learned_syncopation', 0.18)));
+    Result.LearnedGallopFeel01 := Max(0.0, Min(1.0, LObj.Get('learned_gallop_feel', 0.0)));
+    Result.LearnedRhythmicRest01 := Max(0.0, Min(1.0, LObj.Get('learned_rhythmic_rest', 0.15)));
+    Result.LearnedMeterNumerator := Max(2, Min(7, LObj.Get('learned_meter_numerator', 4)));
+    Result.LearnedMeterConfidence01 := Max(0.0, Min(1.0, LObj.Get('learned_meter_confidence', 0.0)));
   end;
 end;
 

@@ -1314,6 +1314,14 @@ begin
   Result.Add('dynamic_range', R3(AProfile.DynamicRange01));
   Result.Add('swing_ratio', R3(AProfile.SwingRatio01));
   Result.Add('pulse_subdivision', AProfile.PulseSubdivision);
+  Result.Add('triplet_feel', R3(AProfile.TripletFeel01));
+  Result.Add('syncopation', R3(AProfile.Syncopation01));
+  Result.Add('gallop_feel', R3(AProfile.GallopFeel01));
+  Result.Add('rhythmic_rest', R3(AProfile.RhythmicRest01));
+  Result.Add('meter_numerator', AProfile.MeterNumerator);
+  Result.Add('meter_confidence', R3(AProfile.MeterConfidence01));
+  Result.Add('coherence_triplet', R3(AProfile.TripletCoherence));
+  Result.Add('coherence_sextuplet', R3(AProfile.SextupletCoherence));
   Result.Add('timbre_family', AcousticTimbreFamilyKey(AProfile.TimbreFamily));
   Result.Add('timbre_family_label', AcousticTimbreFamilyLabel(AProfile.TimbreFamily));
   LScoreObj := TJSONObject.Create;
@@ -1359,6 +1367,39 @@ begin
     end;
     Result.Add('band_timbres', LBandObj);
   end;
+  if AProfile.HasBeatPhase then
+  begin
+    LBandObj := TJSONObject.Create;
+    LBandObj.Add('all', TJSONArray.Create([
+      R3(AProfile.BeatPhaseProfile[0]), R3(AProfile.BeatPhaseProfile[1]),
+      R3(AProfile.BeatPhaseProfile[2]), R3(AProfile.BeatPhaseProfile[3]),
+      R3(AProfile.BeatPhaseProfile[4]), R3(AProfile.BeatPhaseProfile[5]),
+      R3(AProfile.BeatPhaseProfile[6]), R3(AProfile.BeatPhaseProfile[7]),
+      R3(AProfile.BeatPhaseProfile[8]), R3(AProfile.BeatPhaseProfile[9]),
+      R3(AProfile.BeatPhaseProfile[10]), R3(AProfile.BeatPhaseProfile[11])]));
+    LBandObj.Add('low', TJSONArray.Create([
+      R3(AProfile.BandBeatPhase[0, 0]), R3(AProfile.BandBeatPhase[0, 1]),
+      R3(AProfile.BandBeatPhase[0, 2]), R3(AProfile.BandBeatPhase[0, 3]),
+      R3(AProfile.BandBeatPhase[0, 4]), R3(AProfile.BandBeatPhase[0, 5]),
+      R3(AProfile.BandBeatPhase[0, 6]), R3(AProfile.BandBeatPhase[0, 7]),
+      R3(AProfile.BandBeatPhase[0, 8]), R3(AProfile.BandBeatPhase[0, 9]),
+      R3(AProfile.BandBeatPhase[0, 10]), R3(AProfile.BandBeatPhase[0, 11])]));
+    LBandObj.Add('mid', TJSONArray.Create([
+      R3(AProfile.BandBeatPhase[1, 0]), R3(AProfile.BandBeatPhase[1, 1]),
+      R3(AProfile.BandBeatPhase[1, 2]), R3(AProfile.BandBeatPhase[1, 3]),
+      R3(AProfile.BandBeatPhase[1, 4]), R3(AProfile.BandBeatPhase[1, 5]),
+      R3(AProfile.BandBeatPhase[1, 6]), R3(AProfile.BandBeatPhase[1, 7]),
+      R3(AProfile.BandBeatPhase[1, 8]), R3(AProfile.BandBeatPhase[1, 9]),
+      R3(AProfile.BandBeatPhase[1, 10]), R3(AProfile.BandBeatPhase[1, 11])]));
+    LBandObj.Add('high', TJSONArray.Create([
+      R3(AProfile.BandBeatPhase[2, 0]), R3(AProfile.BandBeatPhase[2, 1]),
+      R3(AProfile.BandBeatPhase[2, 2]), R3(AProfile.BandBeatPhase[2, 3]),
+      R3(AProfile.BandBeatPhase[2, 4]), R3(AProfile.BandBeatPhase[2, 5]),
+      R3(AProfile.BandBeatPhase[2, 6]), R3(AProfile.BandBeatPhase[2, 7]),
+      R3(AProfile.BandBeatPhase[2, 8]), R3(AProfile.BandBeatPhase[2, 9]),
+      R3(AProfile.BandBeatPhase[2, 10]), R3(AProfile.BandBeatPhase[2, 11])]));
+    Result.Add('beat_phase_profile', LBandObj);
+  end;
   Result.Add('summary', AcousticProfileSummary(AProfile));
 end;
 
@@ -1366,6 +1407,7 @@ function DecodeStudioAcousticProfile(const AValue: TJSONData): TAcousticProfile;
 var
   LObj, LBandObj, LAuxObj: TJSONObject;
   LEchoRatio: Double;
+  LPIdx: Integer;
   function Clamp01(const V: Double): Double;
   begin
     if V < 0.0 then Result := 0.0
@@ -1420,7 +1462,16 @@ begin
   Result.DynamicRange01 := Clamp01(LObj.Get('dynamic_range', 0.35));
   Result.SwingRatio01 := Clamp01(LObj.Get('swing_ratio', 0.0));
   Result.PulseSubdivision := LObj.Get('pulse_subdivision', 2);
-  if not (Result.PulseSubdivision in [1, 2, 4]) then Result.PulseSubdivision := 2;
+  if not (Result.PulseSubdivision in [1, 2, 3, 4, 6]) then Result.PulseSubdivision := 2;
+  Result.TripletFeel01 := Clamp01(LObj.Get('triplet_feel', 0.0));
+  Result.Syncopation01 := Clamp01(LObj.Get('syncopation', 0.25));
+  Result.GallopFeel01 := Clamp01(LObj.Get('gallop_feel', 0.0));
+  Result.RhythmicRest01 := Clamp01(LObj.Get('rhythmic_rest', 0.15));
+  Result.MeterNumerator := LObj.Get('meter_numerator', 4);
+  if not (Result.MeterNumerator in [2, 3, 4, 5, 6, 7]) then Result.MeterNumerator := 4;
+  Result.MeterConfidence01 := Clamp01(LObj.Get('meter_confidence', 0.0));
+  Result.TripletCoherence := Max(0.0, LObj.Get('coherence_triplet', 0.0));
+  Result.SextupletCoherence := Max(0.0, LObj.Get('coherence_sextuplet', 0.0));
   if (LObj.Get('policy', '') <> AcousticProfilePolicy) or
      (not TryParseAcousticTimbreFamily(LObj.Get('timbre_family', ''), Result.TimbreFamily)) then
     Result.TimbreFamily := ClassifyAcousticTimbreFamily(Result);
@@ -1473,6 +1524,26 @@ begin
     end;
     Result.HasBandTimbres := Result.LowBand.Valid or Result.MidBand.Valid or
       Result.HighBand.Valid or Result.PercBand.Valid;
+  end;
+  if (LObj.Find('beat_phase_profile') <> nil) and (LObj.Find('beat_phase_profile').JSONType = jtObject) then
+  begin
+    LBandObj := LObj.Objects['beat_phase_profile'];
+    if (LBandObj.Find('all') <> nil) and (LBandObj.Find('all').JSONType = jtArray) and
+       (LBandObj.Arrays['all'].Count >= 12) then
+    begin
+      Result.HasBeatPhase := True;
+      for LPIdx := 0 to 11 do
+        Result.BeatPhaseProfile[LPIdx] := Clamp01(LBandObj.Arrays['all'][LPIdx].AsFloat);
+      if (LBandObj.Find('low') <> nil) and (LBandObj.Find('low').JSONType = jtArray) and (LBandObj.Arrays['low'].Count >= 12) then
+        for LPIdx := 0 to 11 do
+          Result.BandBeatPhase[0, LPIdx] := Clamp01(LBandObj.Arrays['low'][LPIdx].AsFloat);
+      if (LBandObj.Find('mid') <> nil) and (LBandObj.Find('mid').JSONType = jtArray) and (LBandObj.Arrays['mid'].Count >= 12) then
+        for LPIdx := 0 to 11 do
+          Result.BandBeatPhase[1, LPIdx] := Clamp01(LBandObj.Arrays['mid'][LPIdx].AsFloat);
+      if (LBandObj.Find('high') <> nil) and (LBandObj.Find('high').JSONType = jtArray) and (LBandObj.Arrays['high'].Count >= 12) then
+        for LPIdx := 0 to 11 do
+          Result.BandBeatPhase[2, LPIdx] := Clamp01(LBandObj.Arrays['high'][LPIdx].AsFloat);
+    end;
   end;
   ValidateAcousticProfile(Result);
 end;

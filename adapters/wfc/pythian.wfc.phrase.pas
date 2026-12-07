@@ -401,7 +401,7 @@ var
     Result := False;
     if (not AOptions.ProductionPlan.Enabled) or (Length(AOptions.ProductionPlan.Bars) = 0) then Exit;
     for LB := APhrase * 2 to Min(High(AOptions.ProductionPlan.Bars), APhrase * 2 + 1) do
-      if AOptions.ProductionPlan.Bars[LB].GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy, pgsBluesComp] then
+      if AOptions.ProductionPlan.Bars[LB].GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy, pgsBluesComp, pgsTripletRiff, pgsOffbeatChop, pgsGallopChug] then
         Exit(True);
   end;
 
@@ -611,9 +611,19 @@ begin
           ['phr_learned_motif', 'phr_learned_var', 'phr_native_follow', 'phr_call_resp', 'phr_breath', 'phr_motif_a', 'phr_motif_a_var', 'phr_blues_vocal'],
           ['phr_learned_motif', 'phr_learned_var', 'phr_native_follow', 'phr_call_resp', 'phr_breath', 'phr_motif_a', 'phr_motif_a_var', 'phr_blues_vocal']);
       end
+      else if LAttempt < 6 then
+      begin
+        // Stage-1 relaxed fallback: loosen horizontal neighbors while PRESERVING vertical
+        // cross-resolution drop & drum_fill_big constraints!
+        for I := 0 to High(CRoleTokens) do
+          AddRulePair(CRoleTokens[I], 3, CRoleTokens, CRoleTokens,
+            (CRoleTokens[I] = 'phr_motif_b') or (CRoleTokens[I] = 'phr_arp_counter') or
+            (CRoleTokens[I] = 'phr_solo_flurry') or (CRoleTokens[I] = 'phr_riff_unison'),
+            (CRoleTokens[I] = 'phr_solo_flurry'));
+      end
       else
       begin
-        // Relaxed fallback for arbitrary operator pin combinations
+        // Last-resort fallback for contradictory operator pins
         for I := 0 to High(CRoleTokens) do
           AddRulePair(CRoleTokens[I], 3, CRoleTokens, CRoleTokens);
       end;
@@ -762,6 +772,13 @@ begin
         AddDensValue('cd_driving_peak', LWDrive,
           ['phr_motif_a_var', 'phr_motif_b', 'phr_arp_counter', 'phr_solo_flurry', 'phr_riff_unison', 'phr_blues_vocal', 'phr_learned_motif', 'phr_learned_var', 'phr_native_follow'],
           CDensityTokens, True, True);
+      end
+      else if LAttempt < 6 then
+      begin
+        for I := 0 to High(CDensityTokens) do
+          AddDensValue(CDensityTokens[I], 3, CRoleTokens, CDensityTokens,
+            (CDensityTokens[I] = 'cd_lyrical_hook') or (CDensityTokens[I] = 'cd_driving_peak'),
+            (CDensityTokens[I] = 'cd_driving_peak'));
       end
       else
       begin

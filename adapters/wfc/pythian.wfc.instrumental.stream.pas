@@ -133,6 +133,13 @@ type
   end;
   TInstrumentalPendingSegments = array of TInstrumentalPendingSegment;
 
+  TPendingSubEvent = record
+    Frame: TChordFrame;
+    Frames: Int64;
+    Expr: TMusicalExpressions;
+    Micro: TMusicMicroTimings;
+  end;
+
   { Big Boss: context, pitched roles and percussion share one primary WFC
     transaction, validated future window and prefix frontier. Musical maps stay
     in Pythian; the companion owns negotiation and independent sequence proof.
@@ -240,6 +247,9 @@ type
     FRhythmLatticeLimbCollisions: Integer;
     FRhythmLatticeBassLockedHits: Integer;
     FRhythmLatticeShape: String;
+    FRhythmSubModeCounts: array[TRhythmSubdivisionMode] of Integer;
+    FLastSubMode: TRhythmSubdivisionMode;
+    FLastMeterNumerator: Integer;
     FMaxBassStepProb: Double;
     FMaxChordStepProb: Double;
     FLastPerformedFrame: TChordFrame;
@@ -248,11 +258,9 @@ type
     FLastLeadPitch: Integer;
     FBarAnchorRoot: Integer;
     FBarAnchorMajor: Boolean;
-    FHasPendingSubStep: Boolean;
-    FPendingSubFrame: TChordFrame;
-    FPendingSubFrames: Int64;
-    FPendingSubExpr: TMusicalExpressions;
-    FPendingSubMicro: TMusicMicroTimings;
+    FPendingSubEvents: array[0..2] of TPendingSubEvent;
+    FPendingSubCount: Integer;
+    FPendingSubIdx: Integer;
     FAllowVariableTempo: Boolean;
     FSimulatingTempo: Boolean;
     FBarStartFrames: TInt64Array;
@@ -327,6 +335,8 @@ type
     function GetState: TInstrumentStreamState;
     function GetPeakVoices: Integer;
     function GetPlannedCells: Int64;
+    function GetDominantRhythmSubMode: TRhythmSubdivisionMode;
+    function GetRhythmSubModeSummary: String;
   public
     constructor Create(const AConfig: TWfcMusicVoicesGraphConfig;
       const ARoles: TInstrumentalRoles; const APercussion: TPercussionDefinitions;
@@ -389,6 +399,9 @@ type
     property RhythmLatticeLimbCollisions: Integer read FRhythmLatticeLimbCollisions;
     property RhythmLatticeBassLockedHits: Integer read FRhythmLatticeBassLockedHits;
     property RhythmLatticeShape: String read FRhythmLatticeShape;
+    property DominantRhythmSubMode: TRhythmSubdivisionMode read GetDominantRhythmSubMode;
+    property RhythmMeterNumerator: Integer read FLastMeterNumerator;
+    property RhythmSubModeSummary: String read GetRhythmSubModeSummary;
   end;
 
 function DefaultInstrumentalStreamOptions(const AMusicFrames: Int64): TInstrumentalStreamOptions;
@@ -969,8 +982,13 @@ begin
   FBarAnchorRoot := -1;
   FBarAnchorMajor := False;
   FLastChordPitches := nil;
-  FHasPendingSubStep := False;
-  FPendingSubMicro := nil;
+  FPendingSubCount := 0;
+  FPendingSubIdx := 0;
+  for LIndex := 0 to 2 do
+    FPendingSubEvents[LIndex] := Default(TPendingSubEvent);
+  FillChar(FRhythmSubModeCounts, SizeOf(FRhythmSubModeCounts), 0);
+  FLastSubMode := rsmStraight8;
+  FLastMeterNumerator := 4;
   FBarStartFrames := nil;
   FSimulatingTempo := False;
   FProductionPlan := Default(TProductionPlan);
@@ -4258,15 +4276,20 @@ const
   CFlurryDn0: array[0..1] of Integer = (5, 3);
   CFlurryDn1: array[0..1] of Integer = (4, 1);
 var
-  LFrame, LSubFrame: TChordFrame;
+  LFrame, LSubFrame, LSubFrame2: TChordFrame;
   LExpr: TMusicalExpressions;
-  LMicro: TMusicMicroTimings;
+  LMicro, LSubMicro, LSubMicro2: TMusicMicroTimings;
   LBarPlan: TProductionBarPlan;
   LPhraseCell: TPhraseCellPlan;
   LHasPhrase, LLeadIsRest: Boolean;
   LIsRockTrack, LIsBluesPocket, LIsStrumTrack, LDoSoloSplit16, LIsMajChord: Boolean;
   LIsChamberBar, LIsArpFlowBar, LAllowDrums: Boolean;
   LHasLearnedGroove, LCorpusIsHalfTime, LAllowCrash: Boolean;
+  LSubMode: TRhythmSubdivisionMode;
+  LMeterNum, LGlobalBeat: Integer;
+  LTri01, LSync01, LGal01, LRest01, LMeterGain: Double;
+  LIsTripletMode, LIsEvenCell, LDoGallopSplit, LDoSkankSplit, LDoSextuplet: Boolean;
+  LSubLen0, LSubLen1, LSubLen2: Int64;
   I, K, D, LHits, LBarIdx, LStepInBar, LPhraseIdx, LStepInPhrase: Integer;
   LArpCount, LArpIdx0, LArpIdx1, LDeg, LPitch, LDrumBase: Integer;
   LScaleCount, LGtrRoot, LNewChordRoot, LRiffRoot, LRiffPitch, LSoloVar: Integer;
@@ -4532,16 +4555,28 @@ var
   begin
     if (AIdx < 0) or (AIdx > High(FProductionPlan.Bars)) then Exit(False);
     LB := FProductionPlan.Bars[AIdx];
-    Result := (LB.GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy, pgsBluesComp]) or
+    Result := (LB.GuitarStyle in [pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy, pgsBluesComp,
+                 pgsTripletRiff, pgsOffbeatChop, pgsGallopChug]) or
               (FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.TimbreFamily = atfRockGuitar) and
                (not (LB.Texture in [ptkChamberPoly, ptkArpeggioFlow, ptkWarmPocket, ptkArp16Up, ptkArp16UpDown, ptkGatedPulse, ptkChimeEighth])));
   end;
 
-begin
-  { Emit second 16th-note sub-step first when a cell was split by Graph 2/3 }
-  if FHasPendingSubStep then
+  procedure PushPendingSub(const AFrame: TChordFrame; const AFrames: Int64;
+    const AExpr: TMusicalExpressions; const AMicro: TMusicMicroTimings);
   begin
-    LSubFrame := CopyChordFrame(FPendingSubFrame);
+    if (FPendingSubCount >= 3) or (AFrames <= 0) then Exit;
+    FPendingSubEvents[FPendingSubCount].Frame := AFrame;
+    FPendingSubEvents[FPendingSubCount].Frames := AFrames;
+    FPendingSubEvents[FPendingSubCount].Expr := Copy(AExpr);
+    FPendingSubEvents[FPendingSubCount].Micro := Copy(AMicro);
+    Inc(FPendingSubCount);
+  end;
+
+begin
+  { Emit queued sub-events (exact-sum triplet, sextuplet, gallop, skank, or 16th splits) }
+  if FPendingSubIdx < FPendingSubCount then
+  begin
+    LSubFrame := CopyChordFrame(FPendingSubEvents[FPendingSubIdx].Frame);
     SanitizePerformedFrame(LSubFrame);
     if FProductionPlan.OrchestrationEnabled and (FCurrentHatAuxSlot <> 2) and (Length(FDrums) >= 3) then
     begin
@@ -4549,12 +4584,16 @@ begin
         GetOrCreateDynamicDrum(FCurrentPercKit, 2).Instrument, FDefinitions[2].OutputBus);
       FCurrentHatAuxSlot := 2;
     end;
-    FMusic.AdmitFrame(LSubFrame, FPendingSubFrames, AProgress, FPendingSubExpr, nil, FPendingSubMicro);
-    FHasPendingSubStep := False;
-    FPendingSubFrame := nil;
-    FPendingSubExpr := nil;
-    FPendingSubMicro := nil;
-    Inc(FCell);
+    FMusic.AdmitFrame(LSubFrame, FPendingSubEvents[FPendingSubIdx].Frames, AProgress,
+      FPendingSubEvents[FPendingSubIdx].Expr, nil, FPendingSubEvents[FPendingSubIdx].Micro);
+    FPendingSubEvents[FPendingSubIdx] := Default(TPendingSubEvent);
+    Inc(FPendingSubIdx);
+    if FPendingSubIdx >= FPendingSubCount then
+    begin
+      FPendingSubCount := 0;
+      FPendingSubIdx := 0;
+      Inc(FCell);
+    end;
     Exit;
   end;
 
@@ -4645,6 +4684,66 @@ begin
      ((LAbsCell div 8) <> FDrumBarCachedIdx) then
     PlanDrumBar(LAbsCell div 8, LBarIdx, LBarPlan, LDrumBase, LAllowDrums,
       LIsRockTrack, LAllowCrash, LHasLearnedGroove, LCorpusIsHalfTime, LDrumScale);
+
+  { Resolve active bar subdivision mode & meter (Graph 4 primary, Profile/BarPlan fallback for drumless) }
+  if (FDrumBarCachedIdx = (LAbsCell div 8)) and FLastRhythmBar.Solved then
+  begin
+    LSubMode := FLastRhythmBar.SubMode;
+    LMeterNum := Max(2, Min(7, FLastRhythmBar.MeterNumerator));
+    LTri01 := FLastRhythmBar.TripletFeel01;
+    LSync01 := FLastRhythmBar.Syncopation01;
+    LGal01 := FLastRhythmBar.GallopFeel01;
+    LRest01 := FLastRhythmBar.RhythmicRest01;
+  end
+  else
+  begin
+    LMeterNum := Max(2, Min(7, LBarPlan.MeterNumerator));
+    LTri01 := LBarPlan.TripletFeel01;
+    LSync01 := LBarPlan.Syncopation01;
+    LGal01 := LBarPlan.GallopFeel01;
+    LRest01 := LBarPlan.RhythmicRest01;
+    if (LBarPlan.PulseSubdivision = 6) and (LTri01 >= 0.45) and (LBarPlan.Arc in [pakLift, pakPeak]) then
+      LSubMode := rsmSextuplet6
+    else if (LBarPlan.Texture = ptkTripletGroove) or (LBarPlan.PulseSubdivision in [3, 6]) or (LTri01 >= 0.44) then
+    begin
+      if (LSync01 >= 0.36) or (LRest01 >= 0.34) or (LBarPlan.Voicing = pvrOffbeatStab) then
+        LSubMode := rsmTripletOffbeat
+      else
+        LSubMode := rsmTriplet3;
+    end
+    else if (LBarPlan.Texture = ptkGallopDrive) or ((LGal01 >= 0.44) and (LTri01 < 0.40)) then
+      LSubMode := rsmGallop
+    else if (LBarPlan.Texture = ptkSyncopatedChop) or (LBarPlan.Voicing = pvrOffbeatStab) or
+            ((LSync01 >= 0.56) and (LRest01 >= 0.34)) then
+      LSubMode := rsmOffbeatSkank
+    else if (LBarPlan.PulseSubdivision = 4) or (LBarPlan.ArpStyle in [pasSixteenthUp, pasSixteenthUpDown]) then
+      LSubMode := rsmStraight16
+    else
+      LSubMode := rsmStraight8;
+  end;
+  if LStepInBar = 0 then
+  begin
+    Inc(FRhythmSubModeCounts[LSubMode]);
+    FLastSubMode := LSubMode;
+    FLastMeterNumerator := LMeterNum;
+  end;
+  LIsTripletMode := LSubMode in [rsmTriplet3, rsmTripletOffbeat];
+  LIsEvenCell := (LStepInBar and 1) = 0;
+
+  { Universal non-4/4 metric accent contour (3/4, 5/4, 6/8, 7/8) }
+  LMeterGain := 1.0;
+  if LMeterNum <> 4 then
+  begin
+    LGlobalBeat := Integer((LAbsCell div 2) mod LMeterNum);
+    case LMeterNum of
+      3: if LGlobalBeat = 0 then LMeterGain := 1.08 else LMeterGain := 0.83;
+      5: if LGlobalBeat = 0 then LMeterGain := 1.08 else if LGlobalBeat = 3 then LMeterGain := 0.98 else LMeterGain := 0.82;
+      6: if LGlobalBeat = 0 then LMeterGain := 1.08 else if LGlobalBeat = 3 then LMeterGain := 0.97 else LMeterGain := 0.82;
+      7: if LGlobalBeat = 0 then LMeterGain := 1.08 else if LGlobalBeat in [2, 4] then LMeterGain := 0.97 else LMeterGain := 0.82;
+    else
+      if LGlobalBeat = 0 then LMeterGain := 1.06 else LMeterGain := 0.86;
+    end;
+  end;
 
   { 1. Cross-graph Bass Articulation (locked to Graph 1 root + Graph 2 metric feel + Graph 4 lock) }
   if (Length(LFrame) >= 1) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
@@ -4797,6 +4896,21 @@ begin
           else if LStepInBar in [0, 3, 4, 6] then
             LFrame[0].Action := caAttack;
         end;
+        pbsTripletLock:
+        begin
+          if LStepInBar in [0, 1, 3, 4, 5, 7] then
+            LFrame[0].Action := caAttack
+          else if LSubMode = rsmTripletOffbeat then
+            LFrame[0].Action := caRest
+          else
+            LFrame[0].Action := caHold;
+        end;
+        pbsGallop:
+        begin
+          LFrame[0].Action := caAttack;
+          if (LStepInBar and 1) = 1 then
+            LFrame[0].Tones[0].Velocity := Max(40, (LFrame[0].Tones[0].Velocity * 88) div 100);
+        end;
         pbsSustain:
         begin
           { Hold Graph 1 bass phrasing when no learned groove matrix exists }
@@ -4804,9 +4918,17 @@ begin
       end;
     end;
 
+    { Honor Graph 4's stop-time rest pockets when source audio breathes cleanly }
+    if (FDrumBarCachedIdx = (LAbsCell div 8)) and FLastRhythmBar.Solved and
+       (LStepInBar > 0) and (FLastRhythmBar.Bass[LStepInBar] = rbtRest) and
+       ((LRest01 >= 0.42) or (LSubMode in [rsmTripletOffbeat, rsmOffbeatSkank])) then
+    begin
+      LFrame[0].Action := caRest;
+      LFrame[0].Tones := nil;
+    end
     { Honor Graph 4's vertically coupled Bass<->Kick WFC accent lock while preserving
       soft mellow dynamic headroom (never artificially slamming bass velocity) }
-    if (FDrumBarCachedIdx = (LAbsCell div 8)) and FLastRhythmBar.Solved and
+    else if (FDrumBarCachedIdx = (LAbsCell div 8)) and FLastRhythmBar.Solved and
        (LBarPlan.Feel <> pfkBreakdown) and (LBarPlan.Arc <> pakDrop) and
        (FLastRhythmBar.Bass[LStepInBar] in [rbtRoot, rbtAccent]) and
        ((FLastRhythmBar.Kick[LStepInBar] = rktAccent) or
@@ -4816,6 +4938,8 @@ begin
       if FLastRhythmBar.Bass[LStepInBar] = rbtAccent then
         LFrame[0].Tones[0].Velocity := Min(116, (LFrame[0].Tones[0].Velocity * 106) div 100);
     end;
+    if (LFrame[0].Action = caAttack) and (Length(LFrame[0].Tones) > 0) and (LMeterNum <> 4) then
+      LFrame[0].Tones[0].Velocity := Max(34, Min(120, Round(LFrame[0].Tones[0].Velocity * LMeterGain)));
   end;
 
   { 2. Bar-Anchored Harmony / Chord Articulation (Universal Learned ChordStepProb + Voicing Priors) }
@@ -4861,7 +4985,25 @@ begin
     end;
     LGtrRoot := FBarAnchorRoot;
 
-    if LUseCorpusChord and (LBarPlan.GuitarStyle in [pgsBluesComp, pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy]) then
+    if (LSubMode = rsmOffbeatSkank) or (LBarPlan.GuitarStyle = pgsOffbeatChop) or
+       (LBarPlan.Voicing = pvrOffbeatStab) then
+    begin
+      { Crisp off-beat chop / skank: clear downbeats so bass & kick shine, crisp upstroke on off-beats }
+      if LIsEvenCell then
+      begin
+        LFrame[1].Action := caRest;
+        LFrame[1].Tones := nil;
+      end
+      else
+      begin
+        LStrumStepMs := -11.0;
+        if LIsRockTrack then
+          SetPowerChord(LGtrRoot, Max(74, Min(112, Round(94 * LMeterGain))), caAttack, True)
+        else
+          SetBluesChord(LGtrRoot, Max(72, Min(108, Round(90 * LMeterGain))), caAttack, FBarAnchorMajor);
+      end;
+    end
+    else if LUseCorpusChord and (LBarPlan.GuitarStyle in [pgsBluesComp, pgsPowerRiff, pgsPalmChug, pgsHalfTimeHeavy, pgsTripletRiff, pgsGallopChug]) then
     begin
       { Universal corpus-learned chord articulation: honor source ChordStepProb
         rather than hardcoded guitar riff/chug/blues strumming templates. }
@@ -4905,10 +5047,16 @@ begin
           SetPowerChord(LGtrRoot, LVel, caAttack, False);
         end
         else if (LChordP >= LChordSecondaryThresh) and
-                ((LBarPlan.GuitarStyle = pgsPalmChug) or (LBarPlan.Arc in [pakLift, pakPeak])) then
+                ((LBarPlan.GuitarStyle in [pgsPalmChug, pgsGallopChug]) or (LBarPlan.Arc in [pakLift, pakPeak])) then
         begin
-          LStrumStepMs := IfThen(LBarPlan.GuitarStyle = pgsPalmChug, 0.0, 6.0);
-          SetPowerChord(LGtrRoot, Round(58.0 + 20.0 * LChordP), caAttack, LBarPlan.GuitarStyle = pgsPalmChug);
+          LStrumStepMs := IfThen(LBarPlan.GuitarStyle in [pgsPalmChug, pgsGallopChug], 0.0, 6.0);
+          SetPowerChord(LGtrRoot, Round(58.0 + 20.0 * LChordP), caAttack, LBarPlan.GuitarStyle in [pgsPalmChug, pgsGallopChug]);
+        end
+        else if ((LSubMode = rsmTripletOffbeat) or (LRest01 >= 0.45)) and (LStepInBar in [2, 3, 6, 7]) and (LChordP < LChordSecondaryThresh) then
+        begin
+          { Stop-time breathing pocket on weak beats between riff clusters }
+          LFrame[1].Action := caRest;
+          LFrame[1].Tones := nil;
         end
         else
           SetPowerChord(LGtrRoot, 96, caHold, False);
@@ -5077,6 +5225,31 @@ begin
           else
             SetPowerChord(LGtrRoot, 104, caHold, False);
         end;
+      end;
+      pgsTripletRiff:
+      begin
+        LStrumStepMs := 8.5;
+        if LStepInBar in [0, 4] then
+          SetPowerChord(LGtrRoot, IfThen(LStepInBar = 0, 112, 104), caAttack, False)
+        else if (LStepInBar in [1, 5]) then
+          SetPowerChord(LGtrRoot, 98, caAttack, False)
+        else if (LStepInBar = 7) and ((LBarIdx and 1) = 1) then
+          SetPowerChord(Max(38, LGtrRoot - 2), 96, caAttack, False)
+        else if LSubMode = rsmTripletOffbeat then
+        begin
+          LFrame[1].Action := caRest;
+          LFrame[1].Tones := nil;
+        end
+        else
+          SetPowerChord(LGtrRoot, 90, caHold, False);
+      end;
+      pgsGallopChug:
+      begin
+        LStrumStepMs := IfThen(LIsEvenCell, 6.0, 0.0);
+        if LIsEvenCell then
+          SetPowerChord(LGtrRoot, IfThen(LStepInBar = 0, 110, 102), caAttack, False)
+        else
+          SetPowerChord(LGtrRoot, 76, caAttack, True);
       end;
     else
       { Open warm rock chord ringing on Intro / Drop / Resolve }
@@ -5788,12 +5961,17 @@ begin
   LSubSwingFrames := 0;
   if LSwingMs > 0.0 then
   begin
-    LSubSwingFrames := Min(LMaxMicroFrames, Round(FMusic.SampleRate * (LSwingMs / 1000.0)) div 2);
-    if ((LStepInBar and 1) = 1) and (not LOddStepIsPrimarySnare) then
+    { Suppress artificial 8th-note micro-swing whenever exact mathematical triplet or
+      sextuplet cell splitting is active — never double-swing a true 1/3 / 2/3 grid! }
+    if not ((LCanSplit) and (LSubMode in [rsmTriplet3, rsmTripletOffbeat, rsmSextuplet6])) then
     begin
-      LSwingFrames := Min(LMaxMicroFrames, Round(FMusic.SampleRate * (LSwingMs / 1000.0)));
-      for K := 0 to High(LMicro) do
-        LMicro[K].DelayFrames := LSwingFrames;
+      LSubSwingFrames := Min(LMaxMicroFrames, Round(FMusic.SampleRate * (LSwingMs / 1000.0)) div 2);
+      if ((LStepInBar and 1) = 1) and (not LOddStepIsPrimarySnare) then
+      begin
+        LSwingFrames := Min(LMaxMicroFrames, Round(FMusic.SampleRate * (LSwingMs / 1000.0)));
+        for K := 0 to High(LMicro) do
+          LMicro[K].DelayFrames := LSwingFrames;
+      end;
     end;
   end
   else if (LIsChamberBar or LIsArpFlowBar) and (LStepInBar = 7) and ((LBarIdx and 1) = 1) then
@@ -5866,7 +6044,358 @@ begin
      (Length(LFrame[1].Tones) >= 2) and (LStrumStepMs <> 0.0) then
     LMicro[1].StrumStepFrames := Round(FMusic.SampleRate * (LStrumStepMs / 1000.0));
 
-  if LDoSplit16 or LWeaveGapArp or LDoSoloSplit16 or LDoDrumSplit16 then
+  { Apply non-4/4 metric velocity contour cleanly to harmony, lead & drums }
+  if LMeterNum <> 4 then
+  begin
+    for K := 1 to High(LFrame) do
+      if (LFrame[K].Action = caAttack) and (Length(LFrame[K].Tones) > 0) then
+        for I := 0 to High(LFrame[K].Tones) do
+          LFrame[K].Tones[I].Velocity := Max(30, Min(126, Round(LFrame[K].Tones[I].Velocity * LMeterGain)));
+  end;
+
+  { 6. Universal Exact-Sum Multi-Subdivision Emission Engine (3-slot queue)
+       Guarantees sum(SubEventFrames) == LFrames bit-for-bit on every cell:
+         - rsmSextuplet6: 3-way split (L/3, L/3, L - 2*(L/3)) = exact 6/beat
+         - rsmTriplet3 / rsmTripletOffbeat: Cell A (2/3 L + 1/3 L) & Cell B
+           (1/3 L hold + 2/3 L) = mathematically exact 1/3, 1/3, 1/3 beat triplets
+         - rsmGallop / rsmReverseGallop: exact 0-1/2-3/4 or 0-1/4-1/2 splits
+         - rsmOffbeatSkank: crisp 45% staccato chop + 55% clean caRest release
+         - Standard 16th-note splits (arps, solos, drum drags/hats) }
+  LDoSextuplet := LCanSplit and (LFrames >= 48) and (LSubMode = rsmSextuplet6) and
+    (LBarPlan.Feel <> pfkBreakdown);
+  LDoGallopSplit := LCanSplit and (LBarPlan.Feel <> pfkBreakdown) and (LBarPlan.Arc <> pakDrop) and
+    (((LSubMode = rsmGallop) and (not LIsEvenCell)) or
+     ((LSubMode = rsmReverseGallop) and LIsEvenCell));
+  LDoSkankSplit := LCanSplit and (LSubMode = rsmOffbeatSkank) and (not LIsEvenCell) and
+    (Length(LFrame) >= 2) and (LFrame[1].Action = caAttack) and (Length(LFrame[1].Tones) > 0);
+
+  if LDoSextuplet then
+  begin
+    LSubLen0 := LFrames div 3;
+    LSubLen1 := LFrames div 3;
+    LSubLen2 := LFrames - LSubLen0 - LSubLen1;
+
+    LSubFrame := CopyChordFrame(LFrame);
+    LSubFrame2 := CopyChordFrame(LFrame);
+    for I := 0 to Min(LDrumBase - 1, High(LSubFrame)) do
+    begin
+      if LSubFrame[I].Action = caAttack then LSubFrame[I].Action := caHold;
+      if LSubFrame2[I].Action = caAttack then LSubFrame2[I].Action := caHold;
+    end;
+    for I := LDrumBase to High(LSubFrame) do
+    begin
+      LSubFrame[I].Action := caRest;  LSubFrame[I].Tones := nil;
+      LSubFrame2[I].Action := caRest; LSubFrame2[I].Tones := nil;
+    end;
+    { Crisp 6-per-beat hat & lead/arp flurry ticks }
+    if LAllowDrums and (Length(FDrums) >= 3) and (LDrumBase + 2 <= High(LSubFrame)) and
+       (LFrame[LDrumBase + 2].Action = caAttack) and (Length(LFrame[LDrumBase + 2].Tones) > 0) then
+    begin
+      LSubVel := Max(34, (LFrame[LDrumBase + 2].Tones[0].Velocity * 74) div 100);
+      LSubPitch := PercussionKey(FDefinitions[2].Settings.Kind);
+      LSubFrame[LDrumBase + 2].Action := caAttack;
+      SetLength(LSubFrame[LDrumBase + 2].Tones, 1);
+      LSubFrame[LDrumBase + 2].Tones[0].Pitch := LSubPitch;
+      LSubFrame[LDrumBase + 2].Tones[0].Velocity := LSubVel;
+      LSubFrame2[LDrumBase + 2].Action := caAttack;
+      SetLength(LSubFrame2[LDrumBase + 2].Tones, 1);
+      LSubFrame2[LDrumBase + 2].Tones[0].Pitch := LSubPitch;
+      LSubFrame2[LDrumBase + 2].Tones[0].Velocity := Max(38, (LSubVel * 112) div 100);
+      Inc(LHits, 2);
+    end;
+    if (Length(LFrame) >= 3) and (LScaleCount >= 3) and
+       (LFrame[2].Action = caAttack) and (Length(LFrame[2].Tones) > 0) then
+    begin
+      LVel := LFrame[2].Tones[0].Velocity;
+      LSubFrame[2].Action := caAttack;
+      SetLength(LSubFrame[2].Tones, 1);
+      LSubFrame[2].Tones[0].Pitch := LScalePitches[(LStepInBar * 3 + 1) mod LScaleCount];
+      LSubFrame[2].Tones[0].Velocity := Max(40, (LVel * 86) div 100);
+      LSubFrame2[2].Action := caAttack;
+      SetLength(LSubFrame2[2].Tones, 1);
+      LSubFrame2[2].Tones[0].Pitch := LScalePitches[(LStepInBar * 3 + 2) mod LScaleCount];
+      LSubFrame2[2].Tones[0].Velocity := Max(42, (LVel * 92) div 100);
+    end;
+
+    SanitizePerformedFrame(LFrame);
+    ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
+    FMusic.AdmitFrame(LFrame, LSubLen0, AProgress, LExpr, nil, LMicro);
+    LSubMicro := nil; LSubMicro2 := nil;
+    PushPendingSub(LSubFrame, LSubLen1, LExpr, LSubMicro);
+    PushPendingSub(LSubFrame2, LSubLen2, LExpr, LSubMicro2);
+    Inc(FPercussionHits, LHits);
+    Exit;
+  end
+  else if LCanSplit and LIsTripletMode and (LFrames >= 24) and (LBarPlan.Feel <> pfkBreakdown) then
+  begin
+    { Exact mathematical beat triplets via coupled Cell A + Cell B splitting:
+        Cell A (even): Sub0 = 2/3 L (Triplet 0: 0..1/3 beat), Sub1 = 1/3 L (Triplet 1 start: 1/3..1/2 beat)
+        Cell B (odd):  Sub0 = 1/3 L (Triplet 1 hold: 1/2..2/3 beat), Sub1 = 2/3 L (Triplet 2: 2/3..1 beat) }
+    if LIsEvenCell then
+    begin
+      LSubLen0 := (LFrames * 2) div 3;
+      LSubLen1 := LFrames - LSubLen0;
+
+      LSubFrame := CopyChordFrame(LFrame);
+      for I := 0 to Min(LDrumBase - 1, High(LSubFrame)) do
+        if LSubFrame[I].Action = caAttack then
+          LSubFrame[I].Action := caHold;
+      for I := LDrumBase to High(LSubFrame) do
+      begin
+        LSubFrame[I].Action := caRest;
+        LSubFrame[I].Tones := nil;
+      end;
+
+      if LSubMode = rsmTripletOffbeat then
+      begin
+        if (LStepInBar in [0, 4]) and (LBarPlan.Arc <> pakDrop) then
+        begin
+          { DUH-duh-DUH cluster: Triplet 1 (1/3 beat) plays lighter syncopated middle strike! }
+          if (Length(LFrame) >= 1) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
+          begin
+            LSubFrame[0].Action := caAttack;
+            LSubFrame[0].Tones[0].Velocity := Max(42, (LFrame[0].Tones[0].Velocity * 76) div 100);
+          end;
+          if (Length(LFrame) >= 2) and (LFrame[1].Action <> caRest) and (Length(LFrame[1].Tones) > 0) then
+          begin
+            LSubFrame[1].Action := caAttack;
+            for I := 0 to High(LSubFrame[1].Tones) do
+              LSubFrame[1].Tones[I].Velocity := Max(44, (LFrame[1].Tones[I].Velocity * 72) div 100);
+          end;
+          if LAllowDrums and (Length(FDrums) >= 3) and (LDrumBase + 2 <= High(LSubFrame)) and
+             (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]) then
+          begin
+            LSubFrame[LDrumBase + 2].Action := caAttack;
+            SetLength(LSubFrame[LDrumBase + 2].Tones, 1);
+            LSubFrame[LDrumBase + 2].Tones[0].Pitch := PercussionKey(FDefinitions[2].Settings.Kind);
+            LSubFrame[LDrumBase + 2].Tones[0].Velocity := Max(34, Min(78, Round(54 * LDrumScale)));
+            Inc(LHits);
+          end;
+        end
+        else if (LStepInBar in [2, 6]) and ((LRest01 >= 0.30) or (LBarPlan.GuitarStyle = pgsTripletRiff)) then
+        begin
+          { Genuine stop-time breathing gap after Beat 2 / Beat 4 snare crack }
+          if Length(LSubFrame) >= 2 then
+          begin
+            LSubFrame[1].Action := caRest;
+            LSubFrame[1].Tones := nil;
+          end;
+          if (Length(LSubFrame) >= 1) and (LRest01 >= 0.36) then
+          begin
+            LSubFrame[0].Action := caRest;
+            LSubFrame[0].Tones := nil;
+          end;
+        end;
+      end
+      else
+      begin
+        { Flowing 12/8 triplet (rsmTriplet3): soft 1/3 hat/ride pulse on lift/peak + triplet lead fill }
+        if LAllowDrums and (Length(FDrums) >= 3) and (LDrumBase + 2 <= High(LSubFrame)) and
+           (LBarPlan.Arc in [pakLift, pakPeak]) and (LFrame[LDrumBase + 2].Action = caAttack) then
+        begin
+          LSubFrame[LDrumBase + 2].Action := caAttack;
+          SetLength(LSubFrame[LDrumBase + 2].Tones, 1);
+          LSubFrame[LDrumBase + 2].Tones[0].Pitch := PercussionKey(FDefinitions[2].Settings.Kind);
+          LSubFrame[LDrumBase + 2].Tones[0].Velocity := Max(32, Min(74, Round(50 * LDrumScale)));
+          Inc(LHits);
+        end;
+      end;
+
+      { Triplet passing note on Lead during active lyrical/peak/solo beats }
+      if (Length(LFrame) >= 3) and (LScaleCount >= 3) and (LBarPlan.Arc in [pakLift, pakPeak]) and
+         (LFrame[2].Action = caAttack) and (Length(LFrame[2].Tones) > 0) and
+         (((LBarIdx + LStepInBar) mod 3) = 0) then
+      begin
+        LSubFrame[2].Action := caAttack;
+        SetLength(LSubFrame[2].Tones, 1);
+        LSubFrame[2].Tones[0].Pitch := LScalePitches[(LStepInBar + 1) mod LScaleCount];
+        LSubFrame[2].Tones[0].Velocity := Max(42, (LFrame[2].Tones[0].Velocity * 82) div 100);
+      end;
+
+      SanitizePerformedFrame(LFrame);
+      ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
+      FMusic.AdmitFrame(LFrame, LSubLen0, AProgress, LExpr, nil, LMicro);
+      LSubMicro := nil;
+      PushPendingSub(LSubFrame, LSubLen1, LExpr, LSubMicro);
+      Inc(FPercussionHits, LHits);
+      Exit;
+    end
+    else
+    begin
+      { Cell B (odd step 1, 3, 5, 7): Sub0 = 1/3 L holds Triplet 1 cleanly across 1/2 beat;
+        Sub1 = 2/3 L fires Triplet 2 right on the exact 2/3 beat pocket! }
+      LSubLen0 := LFrames div 3;
+      LSubLen1 := LFrames - LSubLen0;
+
+      { Shift any planned odd-step attacks (Bass, Harmony, Lead, Drums) onto exact 2/3 slot }
+      LSubFrame := CopyChordFrame(LFrame);
+      for I := 0 to Min(LDrumBase - 1, High(LFrame)) do
+        if LFrame[I].Action = caAttack then
+          LFrame[I].Action := caHold;
+      for I := LDrumBase to High(LFrame) do
+      begin
+        LFrame[I].Action := caRest;
+        LFrame[I].Tones := nil;
+      end;
+
+      if LSubMode = rsmTripletOffbeat then
+      begin
+        if (LStepInBar in [3, 7]) and ((LRest01 >= 0.30) or (LBarPlan.GuitarStyle = pgsTripletRiff)) then
+        begin
+          { Maintain clean stop-time silence across 1/2..2/3 before firing the 2/3 pickup! }
+          if Length(LFrame) >= 2 then
+          begin
+            LFrame[1].Action := caRest;
+            LFrame[1].Tones := nil;
+          end;
+          if (Length(LFrame) >= 1) and (LRest01 >= 0.36) then
+          begin
+            LFrame[0].Action := caRest;
+            LFrame[0].Tones := nil;
+          end;
+        end;
+
+        if LBarPlan.Arc <> pakDrop then
+        begin
+          { Accented 2/3 triplet push ("...duh-DUH!" on steps 1,5 and syncopated pickup on 3,7) }
+          if (Length(LSubFrame) >= 1) and (FLastBassPitch >= 0) and
+             ((LStepInBar in [1, 5]) or ((LStepInBar in [3, 7]) and (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]))) then
+          begin
+            LSubFrame[0].Action := caAttack;
+            SetLength(LSubFrame[0].Tones, 1);
+            if (LStepInBar = 7) and ((LBarIdx and 1) = 1) then
+              LSubFrame[0].Tones[0].Pitch := Max(28, FLastBassPitch - 2)
+            else
+              LSubFrame[0].Tones[0].Pitch := FLastBassPitch;
+            LSubFrame[0].Tones[0].Velocity := Max(56, Min(114,
+              Round(IfThen(LStepInBar in [1, 5], 96, 86) * (LBarPlan.DynamicPercent / 100.0) * LMeterGain)));
+          end;
+          if (Length(LSubFrame) >= 2) and (FBarAnchorRoot > 0) and
+             ((LStepInBar in [1, 5]) or ((LStepInBar = 7) and ((LBarIdx and 1) = 1))) then
+          begin
+            LSubFrame[1].Action := caAttack;
+            if Length(LSubFrame[1].Tones) = 0 then
+            begin
+              SetLength(LSubFrame[1].Tones, 3);
+              LRiffRoot := IfThen((LStepInBar = 7) and ((LBarIdx and 1) = 1), Max(38, FBarAnchorRoot - 2), FBarAnchorRoot);
+              LSubFrame[1].Tones[0].Pitch := LRiffRoot;
+              LSubFrame[1].Tones[1].Pitch := LRiffRoot + 7;
+              LSubFrame[1].Tones[2].Pitch := LRiffRoot + 12;
+            end;
+            LVel := Max(62, Min(114, Round(IfThen(LStepInBar in [1, 5], 100, 90) * (LBarPlan.DynamicPercent / 100.0) * LMeterGain)));
+            for I := 0 to High(LSubFrame[1].Tones) do
+              LSubFrame[1].Tones[I].Velocity := Max(52, LVel - I * 4);
+          end;
+        end;
+      end;
+
+      { Classic 12/8 triplet skip-beat on Hat/Ride at exact 2/3 beat (whenever hats are active) }
+      if LAllowDrums and (Length(FDrums) >= 3) and (LDrumBase + 2 <= High(LSubFrame)) and
+         (LSubFrame[LDrumBase + 2].Action <> caAttack) and (LBarPlan.DrumDensityPercent >= 50) then
+      begin
+        LSubFrame[LDrumBase + 2].Action := caAttack;
+        SetLength(LSubFrame[LDrumBase + 2].Tones, 1);
+        LSubFrame[LDrumBase + 2].Tones[0].Pitch := PercussionKey(FDefinitions[2].Settings.Kind);
+        LSubFrame[LDrumBase + 2].Tones[0].Velocity := Max(42, Min(98, Round(68 * LDrumScale * LMeterGain)));
+        Inc(LHits);
+      end;
+      { Syncopated 2/3 kick pickup on turnaround / off-beat triplet rock bars }
+      if (LSubMode = rsmTripletOffbeat) and LAllowDrums and (Length(FDrums) >= 1) and
+         (LStepInBar in [3, 7]) and (LBarPlan.Arc in [pakPulse, pakLift, pakPeak]) and
+         (LSubFrame[LDrumBase].Action <> caAttack) then
+      begin
+        LSubFrame[LDrumBase].Action := caAttack;
+        SetLength(LSubFrame[LDrumBase].Tones, 1);
+        LSubFrame[LDrumBase].Tones[0].Pitch := PercussionKey(FDefinitions[0].Settings.Kind);
+        LSubFrame[LDrumBase].Tones[0].Velocity := Max(52, Min(108, Round(82 * LDrumScale * LMeterGain)));
+        Inc(LHits);
+      end;
+
+      SanitizePerformedFrame(LFrame);
+      ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
+      FMusic.AdmitFrame(LFrame, LSubLen0, AProgress, LExpr, nil, nil);
+      PushPendingSub(LSubFrame, LSubLen1, LExpr, LMicro);
+      Inc(FPercussionHits, LHits);
+      Exit;
+    end;
+  end
+  else if LDoGallopSplit then
+  begin
+    { Exact-sum gallop (0, 1/2, 3/4) or reverse gallop (0, 1/4, 1/2) }
+    LHalf0 := LFrames div 2;
+    LHalf1 := LFrames - LHalf0;
+    LSubFrame := CopyChordFrame(LFrame);
+    for I := LDrumBase to High(LSubFrame) do
+    begin
+      LSubFrame[I].Action := caRest;
+      LSubFrame[I].Tones := nil;
+    end;
+    { Second tight gallop strike on Bass, Rhythm Guitar, Kick & Hat }
+    if (Length(LSubFrame) >= 1) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
+    begin
+      LSubFrame[0].Action := caAttack;
+      LSubFrame[0].Tones[0].Velocity := Max(48, Min(114, (LFrame[0].Tones[0].Velocity * 94) div 100));
+    end;
+    if (Length(LSubFrame) >= 2) and (LFrame[1].Action <> caRest) and (Length(LFrame[1].Tones) > 0) then
+    begin
+      LSubFrame[1].Action := caAttack;
+      for I := 0 to High(LSubFrame[1].Tones) do
+        LSubFrame[1].Tones[I].Velocity := Max(52, Min(112, (LFrame[1].Tones[I].Velocity * 92) div 100));
+    end;
+    if LAllowDrums and (Length(FDrums) >= 1) and (LDrumBase <= High(LSubFrame)) and
+       (LBarPlan.DrumDensityPercent >= 50) then
+    begin
+      LSubFrame[LDrumBase].Action := caAttack;
+      SetLength(LSubFrame[LDrumBase].Tones, 1);
+      LSubFrame[LDrumBase].Tones[0].Pitch := PercussionKey(FDefinitions[0].Settings.Kind);
+      LSubFrame[LDrumBase].Tones[0].Velocity := Max(52, Min(106, Round(78 * LDrumScale)));
+      Inc(LHits);
+      if (Length(FDrums) >= 3) and (LDrumBase + 2 <= High(LSubFrame)) then
+      begin
+        LSubFrame[LDrumBase + 2].Action := caAttack;
+        SetLength(LSubFrame[LDrumBase + 2].Tones, 1);
+        LSubFrame[LDrumBase + 2].Tones[0].Pitch := PercussionKey(FDefinitions[2].Settings.Kind);
+        LSubFrame[LDrumBase + 2].Tones[0].Velocity := Max(44, Min(96, Round(66 * LDrumScale)));
+        Inc(LHits);
+      end;
+    end;
+    if (Length(LSubFrame) >= 3) and (LSubFrame[2].Action = caAttack) then
+      LSubFrame[2].Action := caHold;
+
+    SanitizePerformedFrame(LFrame);
+    ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
+    FMusic.AdmitFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
+    LSubMicro := nil;
+    PushPendingSub(LSubFrame, LHalf1, LExpr, LSubMicro);
+    Inc(FPercussionHits, LHits);
+    Exit;
+  end
+  else if LDoSkankSplit then
+  begin
+    { Crisp off-beat skank / funk chop: 45% sharp stab + 55% clean caRest release }
+    LHalf0 := Max(1, (LFrames * 45) div 100);
+    LHalf1 := LFrames - LHalf0;
+    LSubFrame := CopyChordFrame(LFrame);
+    for I := 0 to Min(LDrumBase - 1, High(LSubFrame)) do
+      if LSubFrame[I].Action = caAttack then
+        LSubFrame[I].Action := caHold;
+    LSubFrame[1].Action := caRest;
+    LSubFrame[1].Tones := nil;
+    for I := LDrumBase to High(LSubFrame) do
+    begin
+      LSubFrame[I].Action := caRest;
+      LSubFrame[I].Tones := nil;
+    end;
+
+    SanitizePerformedFrame(LFrame);
+    ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
+    FMusic.AdmitFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
+    LSubMicro := nil;
+    PushPendingSub(LSubFrame, LHalf1, LExpr, LSubMicro);
+    Inc(FPercussionHits, LHits);
+    Exit;
+  end
+  else if LDoSplit16 or LWeaveGapArp or LDoSoloSplit16 or LDoDrumSplit16 then
   begin
     LHalf0 := LFrames div 2;
     LHalf1 := LFrames - LHalf0;
@@ -5952,35 +6481,32 @@ begin
     SanitizePerformedFrame(LFrame);
     ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
     FMusic.AdmitFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
-    FPendingSubFrame := LSubFrame;
-    FPendingSubFrames := LHalf1;
-    FPendingSubExpr := Copy(LExpr);
     if (LSubSwingFrames > 0) or (LDoDrumSplit16 and (LJit01 > 0.02)) then
     begin
-      SetLength(FPendingSubMicro, Length(LSubFrame));
-      for K := 0 to High(FPendingSubMicro) do
+      SetLength(LSubMicro, Length(LSubFrame));
+      for K := 0 to High(LSubMicro) do
       begin
-        FPendingSubMicro[K].DelayFrames := LSubSwingFrames;
-        FPendingSubMicro[K].StrumStepFrames := 0;
+        LSubMicro[K].DelayFrames := LSubSwingFrames;
+        LSubMicro[K].StrumStepFrames := 0;
       end;
       if LDoDrumSplit16 and (LJit01 > 0.02) then
         for D := 0 to Min(2, High(FDrums)) do
-          if (LDrumBase + D <= High(FPendingSubMicro)) and (FDrumBarSubVel[D, LStepInBar] > 0) then
+          if (LDrumBase + D <= High(LSubMicro)) and (FDrumBarSubVel[D, LStepInBar] > 0) then
           begin
             LHash := HashMix32(Cardinal(FOptions.Seed) xor
               Mul32Wrap(Cardinal(QWord(LAbsCell) and $FFFFFFFF), 3266489917) xor
               Mul32Wrap(Cardinal(D + 53), 2246822519));
             LDelayMs := ((LHash shr 16) mod 28) * 0.10 * LJit01;
-            FPendingSubMicro[LDrumBase + D].DelayFrames := Min(LMaxMicroFrames,
-              FPendingSubMicro[LDrumBase + D].DelayFrames +
+            LSubMicro[LDrumBase + D].DelayFrames := Min(LMaxMicroFrames,
+              LSubMicro[LDrumBase + D].DelayFrames +
               Round(FMusic.SampleRate * (LDelayMs / 1000.0)));
           end;
     end
     else
-      FPendingSubMicro := nil;
-    FHasPendingSubStep := True;
+      LSubMicro := nil;
+    PushPendingSub(LSubFrame, LHalf1, LExpr, LSubMicro);
     Inc(FPercussionHits, LHits);
-    Exit; // FCell advances when Sub-step 1 completes!
+    Exit; // FCell advances when final pending sub-event completes!
   end
   else if (not LHasPhrase) and (LBarPlan.ArpStyle = pasEighthChime) and (LArpCount >= 2) and
           (Length(LFrame) >= 3) and (LFrame[2].Action = caRest) and
@@ -6144,6 +6670,36 @@ end;
 function TInstrumentalMusicStream.CopyEvolutionReport: TWfcEvolutionReport;
 begin
   Result := CopyWfcEvolutionReport(FEvolutionReport);
+end;
+
+function TInstrumentalMusicStream.GetDominantRhythmSubMode: TRhythmSubdivisionMode;
+var
+  M: TRhythmSubdivisionMode;
+  LBest: Integer;
+begin
+  Result := FLastSubMode;
+  LBest := -1;
+  for M := Low(TRhythmSubdivisionMode) to High(TRhythmSubdivisionMode) do
+    if FRhythmSubModeCounts[M] > LBest then
+    begin
+      LBest := FRhythmSubModeCounts[M];
+      Result := M;
+    end;
+end;
+
+function TInstrumentalMusicStream.GetRhythmSubModeSummary: String;
+var
+  M: TRhythmSubdivisionMode;
+begin
+  Result := '';
+  for M := Low(TRhythmSubdivisionMode) to High(TRhythmSubdivisionMode) do
+    if FRhythmSubModeCounts[M] > 0 then
+    begin
+      if Result <> '' then Result := Result + ', ';
+      Result := Result + Format('%s(%d)', [RhythmSubdivisionModeName(M), FRhythmSubModeCounts[M]]);
+    end;
+  if Result = '' then
+    Result := RhythmSubdivisionModeName(FLastSubMode);
 end;
 
 function TInstrumentalMusicStream.CopyBarStartFrames: TInt64Array;

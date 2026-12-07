@@ -417,9 +417,135 @@ begin
     'Sparse Lo-Fi hit density must stay distinctly sparser than Rock via universal RequireValueQuota');
 end;
 
+procedure TestUniversalRhythmSubModesAndMeters;
+var
+  LProf: TAcousticProfile;
+  LPlan: TProductionPlan;
+  LReq: TRhythmBarRequest;
+  LSol: TRhythmBarSolution;
+  B, LTriCnt, LGalCnt, LSkankCnt, LWaltzCnt: Integer;
+begin
+  WriteLn('--- Test 4: Universal Subdivisions (Triplet, Off-Beat Triplet, Gallop, Skank, 3/4 & 5/4) ---');
+
+  { 4A: Off-beat Triplet Groove (12/8 stoner-doom / syncopated triplet) }
+  LProf := DefaultAcousticProfile;
+  LProf.Valid := True;
+  LProf.TimbreFamily := atfRockGuitar;
+  LProf.DrumPresence01 := 0.78;
+  LProf.GuitarFuzz01 := 0.72;
+  LProf.PulseSubdivision := 3;
+  LProf.TripletFeel01 := 0.88;
+  LProf.Syncopation01 := 0.52;
+  LProf.RhythmicRest01 := 0.45;
+  LPlan := SolveWfcProductionPlan(16, LProf, 4101);
+  Require(LPlan.Solved, 'Triplet Graph 2 plan must solve');
+  LTriCnt := 0;
+  for B := 0 to 15 do
+  begin
+    if LPlan.Bars[B].Texture = ptkTripletGroove then Inc(LTriCnt);
+    LReq := DefaultRhythmBarRequest;
+    LReq.Seed := 4101; LReq.GlobalBarIndex := B; LReq.BarIndex := B;
+    LReq.BarPlan := LPlan.Bars[B]; LReq.Profile := LProf; LReq.IsRockTrack := True;
+    LSol := SolveWfcRhythmBar(LReq);
+    Require(LSol.Solved and (LSol.LimbCollisions = 0), 'Triplet bar must solve with 0 limb collisions');
+    if LPlan.Bars[B].Arc <> pakDrop then
+      Require(LSol.SubMode = rsmTripletOffbeat,
+        Format('Syncopated triplet bar %d must select rsmTripletOffbeat (got %s)',
+          [B, RhythmSubdivisionModeName(LSol.SubMode)]));
+  end;
+  Require(LTriCnt >= 8, Format('Triplet profile must weight Graph 2 toward tex_triplet_groove (got %d/16)', [LTriCnt]));
+
+  { 4B: Metal Gallop (0, 1/2, 3/4) & Reverse Gallop (0, 1/4, 1/2) }
+  LProf := DefaultAcousticProfile;
+  LProf.Valid := True;
+  LProf.TimbreFamily := atfRockGuitar;
+  LProf.DrumPresence01 := 0.80;
+  LProf.PulseSubdivision := 4;
+  LProf.GallopFeel01 := 0.86;
+  LProf.TripletFeel01 := 0.05;
+  LProf.HasBeatPhase := True;
+  LProf.BeatPhaseProfile[9] := 0.82;
+  LProf.BeatPhaseProfile[3] := 0.05;
+  LPlan := SolveWfcProductionPlan(16, LProf, 4202);
+  Require(LPlan.Solved, 'Gallop Graph 2 plan must solve');
+  LGalCnt := 0;
+  for B := 0 to 15 do
+  begin
+    if LPlan.Bars[B].Texture = ptkGallopDrive then Inc(LGalCnt);
+    LReq := DefaultRhythmBarRequest;
+    LReq.Seed := 4202; LReq.GlobalBarIndex := B; LReq.BarIndex := B;
+    LReq.BarPlan := LPlan.Bars[B]; LReq.Profile := LProf; LReq.IsRockTrack := True;
+    LSol := SolveWfcRhythmBar(LReq);
+    Require(LSol.Solved and (LSol.LimbCollisions = 0), 'Gallop bar must solve with 0 limb collisions');
+    if LPlan.Bars[B].Arc <> pakDrop then
+      Require(LSol.SubMode = rsmGallop, 'Forward gallop profile must select rsmGallop');
+  end;
+  Require(LGalCnt >= 6, Format('Gallop profile must weight Graph 2 toward tex_gallop_drive (got %d/16)', [LGalCnt]));
+
+  // Reverse gallop (1/4 peak > 3/4 peak)
+  LProf.BeatPhaseProfile[3] := 0.85;
+  LProf.BeatPhaseProfile[9] := 0.10;
+  LReq.Profile := LProf;
+  LReq.BarPlan := LPlan.Bars[4];
+  LSol := SolveWfcRhythmBar(LReq);
+  Require(LSol.SubMode = rsmReverseGallop, 'Reverse gallop phase must select rsmReverseGallop');
+
+  { 4C: Off-Beat Skank / Syncopated Chop }
+  LProf := DefaultAcousticProfile;
+  LProf.Valid := True;
+  LProf.TimbreFamily := atfCleanPlucked;
+  LProf.DrumPresence01 := 0.65;
+  LProf.PulseSubdivision := 2;
+  LProf.Syncopation01 := 0.88;
+  LProf.RhythmicRest01 := 0.78;
+  LPlan := SolveWfcProductionPlan(16, LProf, 4303);
+  Require(LPlan.Solved, 'Skank Graph 2 plan must solve');
+  LSkankCnt := 0;
+  for B := 0 to 15 do
+  begin
+    if LPlan.Bars[B].Texture = ptkSyncopatedChop then Inc(LSkankCnt);
+    LReq := DefaultRhythmBarRequest;
+    LReq.Seed := 4303; LReq.GlobalBarIndex := B; LReq.BarIndex := B;
+    LReq.BarPlan := LPlan.Bars[B]; LReq.Profile := LProf;
+    LSol := SolveWfcRhythmBar(LReq);
+    Require(LSol.Solved and (LSol.LimbCollisions = 0), 'Skank bar must solve with 0 limb collisions');
+    if LPlan.Bars[B].Arc <> pakDrop then
+      Require(LSol.SubMode = rsmOffbeatSkank, 'Syncopated rest profile must select rsmOffbeatSkank');
+  end;
+  Require(LSkankCnt >= 4, Format('Skank profile must weight Graph 2 toward tex_syncopated_chop (got %d/16)', [LSkankCnt]));
+
+  { 4D: 3/4 Waltz & 5/4 Odd Meter }
+  LProf := DefaultAcousticProfile;
+  LProf.Valid := True;
+  LProf.TimbreFamily := atfAcousticPiano;
+  LProf.DrumPresence01 := 0.08;
+  LProf.MeterNumerator := 3;
+  LProf.MeterConfidence01 := 0.92;
+  LPlan := SolveWfcProductionPlan(16, LProf, 4404);
+  Require(LPlan.Solved, '3/4 Waltz Graph 2 plan must solve');
+  LWaltzCnt := 0;
+  for B := 0 to 15 do
+  begin
+    if LPlan.Bars[B].Texture = ptkWaltzSway then Inc(LWaltzCnt);
+    Require(LPlan.Bars[B].MeterNumerator = 3, '3/4 meter must propagate onto every bar plan');
+  end;
+  Require(LWaltzCnt >= 6, Format('3/4 Waltz must weight Graph 2 toward tex_waltz_sway (got %d/16)', [LWaltzCnt]));
+
+  LProf.MeterNumerator := 5;
+  LProf.MeterConfidence01 := 0.88;
+  LReq := DefaultRhythmBarRequest;
+  LReq.Seed := 4405; LReq.BarPlan := LPlan.Bars[2]; LReq.BarPlan.MeterNumerator := 5;
+  LReq.Profile := LProf;
+  LSol := SolveWfcRhythmBar(LReq);
+  Require(LSol.MeterNumerator = 5, '5/4 odd meter must propagate cleanly through Graph 4');
+  WriteLn(Format('  4A-4D OK: tripletBars=%d gallopBars=%d skankBars=%d waltzBars=%d',
+    [LTriCnt, LGalCnt, LSkankCnt, LWaltzCnt]));
+end;
+
 begin
   TestGraph2SevenPassAndPins;
   TestGraph2ToGraph3MultiResolutionLinkage;
   TestGraph4TwoDimensionalRhythmLattice;
+  TestUniversalRhythmSubModesAndMeters;
   WriteLn(Format('PASS: pythian.tests.wfc.rhythm (%d checks passed)', [GChecks]));
 end.

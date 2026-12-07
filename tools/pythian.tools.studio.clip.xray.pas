@@ -464,15 +464,9 @@ begin
             LTempoUs := Round(60000000.0 / Max(40.0, Min(240.0, LConsensusBpm)));
             LWinProfiles[W] := MeasureAcousticProfileSeparated(
               LWinClips[W], LHarmClips[W], LPercClips[W], LTempoUs);
-            if (LConsensusBpm > 122.0) and LWinProfiles[W].Valid and
-               (LWinProfiles[W].DrumPresence01 < 0.15) and
-               (LWinProfiles[W].SubBeatDrive01 < 0.15) then
-            begin
-              LConsensusBpm := LConsensusBpm * 0.5;
-              LTempoUs := Round(60000000.0 / Max(40.0, Min(240.0, LConsensusBpm)));
-              LWinProfiles[W] := MeasureAcousticProfileSeparated(
-                LWinClips[W], LHarmClips[W], LPercClips[W], LTempoUs);
-            end;
+            if ResolveHarmonicTempoFold(LWinClips[W], LHarmClips[W], LPercClips[W],
+                 LTempoUs, LWinProfiles[W]) then
+              LConsensusBpm := 60000000.0 / Max(1, LTempoUs);
           end;
           LWinGrids[W] := ProposeMusicalGrid(LWinMeasured[W], LSr,
             LWinClips[W].FrameCount, LTempoUs, LBestCh);

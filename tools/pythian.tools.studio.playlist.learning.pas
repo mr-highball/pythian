@@ -651,16 +651,9 @@ begin
     begin
       LTempo := Round(60000000 / Max(40.0, Min(240.0, LConsensusBpm)));
       AProfile := MeasureAcousticProfileSeparated(LClip, LHarmClip, LPercClip, LTempo, AProgress);
-      { Slow drumless acoustic music (solo classical piano, chamber strings, ambient)
-        frequently locks onto 2x double-time eighth-note harmonics (124..152 BPM for
-        true 62..76 BPM rubato). Fold into human pulse before grid extraction. }
-      if (LConsensusBpm > 122.0) and AProfile.Valid and
-         (AProfile.DrumPresence01 < 0.15) and (AProfile.SubBeatDrive01 < 0.15) then
-      begin
-        LConsensusBpm := LConsensusBpm * 0.5;
-        LTempo := Round(60000000 / Max(40.0, Min(240.0, LConsensusBpm)));
-        AProfile := MeasureAcousticProfileSeparated(LClip, LHarmClip, LPercClip, LTempo, AProgress);
-      end;
+      { Universal 2:1 octave & 3:2 compound-triplet tempo disambiguation }
+      if ResolveHarmonicTempoFold(LClip, LHarmClip, LPercClip, LTempo, AProfile, AProgress) then
+        LConsensusBpm := 60000000.0 / Max(1, LTempo);
     end;
     LProposal := Default(TBoundMusicalProposal);
     LProposal.SourceSha256 := AHash;

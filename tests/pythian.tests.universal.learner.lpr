@@ -2357,6 +2357,280 @@ begin
   WriteLn('  OK: Test 8 (Defects A/B/C, Pass 3 fx_space, .pysg JSON, Pins & Dynamic FX Sends) passed cleanly.');
 end;
 
+{ ============================================================================
+  TEST 9: Universal Rhythm, Meter, Beat-Phase DSP, 3:2 Fold & .pysg Legacy Compat
+  ============================================================================ }
+procedure Test9UniversalRhythmMeterAndBones;
+const
+  CSr = 48000;
+var
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LP: TAcousticProfile;
+  LTempoUs, NF, B: Integer;
+  LBeatSec, LT: Double;
+  LFolded: Boolean;
+  LCorp, LCorpDec, LLegacyDec: TLearnedProductionCorpus;
+  LJson, LLegacyJson, LProfJson: TJSONObject;
+  LPDec: TAcousticProfile;
+
+  procedure AddRhythmBurst(const AStartSec, ADurSec, AFreqHz, AAmp: Double);
+  var
+    I, S0, Len, Idx: Integer;
+    T, Env, V: Double;
+  begin
+    S0 := Round(AStartSec * CSr);
+    Len := Round(ADurSec * CSr);
+    for I := 0 to Len - 1 do
+    begin
+      if (S0 + I < 0) or (S0 + I >= NF) then Continue;
+      T := I / CSr;
+      Env := Exp(-T / Max(0.015, ADurSec * 0.35)) * Min(1.0, T / 0.004);
+      V := AAmp * Env * (0.7 * Sin(2 * Pi * AFreqHz * T) + 0.3 * Sin(4 * Pi * AFreqHz * T));
+      Idx := (S0 + I) * 2;
+      LSamples[Idx] := LSamples[Idx] + V;
+      LSamples[Idx + 1] := LSamples[Idx + 1] + V;
+    end;
+  end;
+
+  function MeasureStereo(const ABpm: Double): TAcousticProfile;
+  begin
+    LClip := TAudioClip.Create(CSr, 2, LSamples);
+    try
+      Result := MeasureAcousticProfile(LClip, Round(60000000.0 / ABpm));
+    finally
+      LClip.Free;
+    end;
+  end;
+
+begin
+  WriteLn('--- Test 9: Universal Rhythm/Meter DSP, 3:2 Harmonic Fold & Legacy .pysg Compat ---');
+  LBeatSec := 0.5; // 120 BPM
+
+  { 9A: Straight 8th }
+  NF := Round(12.0 * CSr); SetLength(LSamples, NF * 2); FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 23 do
+  begin
+    LT := B * LBeatSec;
+    AddRhythmBurst(LT, 0.12, 90, IfThen((B mod 4) = 0, 0.55, 0.32));
+    AddRhythmBurst(LT, 0.18, 440, 0.28);
+    AddRhythmBurst(LT + LBeatSec * 0.5, 0.14, 520, 0.25);
+  end;
+  LP := MeasureStereo(120.0);
+  Check((LP.PulseSubdivision = 2) and (LP.TripletFeel01 <= 0.15) and (LP.GallopFeel01 <= 0.15) and (LP.MeterNumerator = 4),
+    Format('9A Straight8 expected Sub=2 Tri<=0.15 Gal<=0.15 Met=4 (got Sub=%d Tri=%.2f Gal=%.2f Met=%d)',
+      [LP.PulseSubdivision, LP.TripletFeel01, LP.GallopFeel01, LP.MeterNumerator]));
+
+  { 9B: Straight 16th }
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 23 do
+  begin
+    LT := B * LBeatSec;
+    AddRhythmBurst(LT, 0.08, 90, IfThen((B mod 4) = 0, 0.55, 0.30));
+    AddRhythmBurst(LT, 0.07, 660, 0.26);
+    AddRhythmBurst(LT + LBeatSec * 0.25, 0.07, 740, 0.22);
+    AddRhythmBurst(LT + LBeatSec * 0.50, 0.07, 660, 0.25);
+    AddRhythmBurst(LT + LBeatSec * 0.75, 0.07, 820, 0.22);
+  end;
+  LP := MeasureStereo(120.0);
+  Check((LP.PulseSubdivision = 4) and (LP.TripletFeel01 <= 0.15) and (LP.GallopFeel01 <= 0.15),
+    Format('9B Straight16 expected Sub=4 Tri<=0.15 Gal<=0.15 (got Sub=%d Tri=%.2f Gal=%.2f)',
+      [LP.PulseSubdivision, LP.TripletFeel01, LP.GallopFeel01]));
+
+  { 9C: Off-Beat Triplet Stop-Time }
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 23 do
+  begin
+    LT := B * LBeatSec;
+    if (B mod 4) in [0, 2] then
+    begin
+      AddRhythmBurst(LT, 0.10, 95, 0.50);
+      AddRhythmBurst(LT, 0.10, 330, 0.42);
+      AddRhythmBurst(LT + LBeatSec * (1.0 / 3.0), 0.08, 370, 0.28);
+      AddRhythmBurst(LT + LBeatSec * (2.0 / 3.0), 0.14, 440, 0.48);
+    end;
+  end;
+  LP := MeasureStereo(120.0);
+  Check((LP.PulseSubdivision = 3) and (LP.TripletFeel01 >= 0.85) and (LP.RhythmicRest01 >= 0.50) and LP.HasBeatPhase,
+    Format('9C OffTripletRest expected Sub=3 Tri>=0.85 Rest>=0.50 (got Sub=%d Tri=%.2f Rest=%.2f)',
+      [LP.PulseSubdivision, LP.TripletFeel01, LP.RhythmicRest01]));
+
+  { 9D: Metal Gallop (0, 1/2, 3/4) }
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 23 do
+  begin
+    LT := B * LBeatSec;
+    AddRhythmBurst(LT, 0.08, 95, IfThen((B mod 4) = 0, 0.52, 0.32));
+    AddRhythmBurst(LT, 0.10, 330, 0.34);
+    AddRhythmBurst(LT + LBeatSec * 0.50, 0.08, 330, 0.26);
+    AddRhythmBurst(LT + LBeatSec * 0.75, 0.08, 330, 0.32);
+  end;
+  LP := MeasureStereo(120.0);
+  Check((LP.GallopFeel01 >= 0.80) and (LP.TripletFeel01 <= 0.15) and (LP.BeatPhaseProfile[9] > LP.BeatPhaseProfile[3] * 2.0),
+    Format('9D MetalGallop expected Gal>=0.80 Tri<=0.15 (got Gal=%.2f Tri=%.2f)',
+      [LP.GallopFeel01, LP.TripletFeel01]));
+
+  { 9E: Reggae Off-Beat Skank }
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 23 do
+  begin
+    LT := B * LBeatSec;
+    if (B mod 4) = 2 then AddRhythmBurst(LT, 0.12, 80, 0.48);
+    AddRhythmBurst(LT + LBeatSec * 0.50, 0.06, 980, 0.46);
+  end;
+  LP := MeasureStereo(120.0);
+  Check((LP.Syncopation01 >= 0.75) and (LP.RhythmicRest01 >= 0.50) and (LP.BandBeatPhase[1, 6] > LP.BandBeatPhase[1, 0] * 2.0),
+    Format('9E ReggaeSkank expected Sync>=0.75 Rest>=0.50 Mid[6]>Mid[0] (got Sync=%.2f Rest=%.2f)',
+      [LP.Syncopation01, LP.RhythmicRest01]));
+
+  { 9F: 3/4 Waltz & 5/4 Odd Meter }
+  NF := Round(15.0 * CSr); SetLength(LSamples, NF * 2); FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 29 do
+  begin
+    LT := B * LBeatSec;
+    if (B mod 3) = 0 then begin AddRhythmBurst(LT, 0.16, 85, 0.65); AddRhythmBurst(LT, 0.22, 330, 0.35); end
+    else AddRhythmBurst(LT, 0.14, 520, 0.24);
+  end;
+  LP := MeasureStereo(120.0);
+  Check((LP.MeterNumerator = 3) and (LP.MeterConfidence01 >= 0.80),
+    Format('9F Waltz3_4 expected Met=3 conf>=0.80 (got Met=%d conf=%.2f)', [LP.MeterNumerator, LP.MeterConfidence01]));
+
+  NF := Round(20.0 * CSr); SetLength(LSamples, NF * 2); FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 39 do
+  begin
+    LT := B * LBeatSec;
+    if (B mod 5) = 0 then begin AddRhythmBurst(LT, 0.16, 85, 0.68); AddRhythmBurst(LT, 0.20, 330, 0.36); end
+    else if (B mod 5) = 3 then AddRhythmBurst(LT, 0.14, 420, 0.38)
+    else AddRhythmBurst(LT, 0.10, 620, 0.18);
+  end;
+  LP := MeasureStereo(120.0);
+  Check((LP.MeterNumerator = 5) and (LP.MeterConfidence01 >= 0.80),
+    Format('9F Odd5_4 expected Met=5 conf>=0.80 (got Met=%d conf=%.2f)', [LP.MeterNumerator, LP.MeterConfidence01]));
+
+  { 9G: 3:2 Compound-Triplet Harmonic Fold (98.7 BPM triplet evaluated at 148 BPM -> folds back to 98.7;
+        true straight 148 BPM rock must NEVER fold!) }
+  LBeatSec := 60.0 / 98.67;
+  NF := Round(14.0 * CSr); SetLength(LSamples, NF * 2); FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 21 do
+  begin
+    LT := B * LBeatSec;
+    AddRhythmBurst(LT, 0.10, 90, IfThen((B mod 4) = 0, 0.60, 0.36));
+    AddRhythmBurst(LT, 0.09, 440, 0.32);
+    AddRhythmBurst(LT + LBeatSec * (1.0 / 3.0), 0.08, 520, 0.26);
+    AddRhythmBurst(LT + LBeatSec * (2.0 / 3.0), 0.09, 580, 0.34);
+  end;
+  LClip := TAudioClip.Create(CSr, 2, LSamples);
+  try
+    LTempoUs := Round(60000000.0 / 148.0);
+    LP := MeasureAcousticProfile(LClip, LTempoUs);
+    LFolded := ResolveHarmonicTempoFold(LClip, nil, nil, LTempoUs, LP);
+    Check(LFolded and (Abs((60000000.0 / LTempoUs) - 98.67) <= 1.5) and (LP.PulseSubdivision = 3),
+      Format('9G Triplet at 1.5x harmonic must fold 148->98.7 BPM Sub=3 (folded=%d bpm=%.1f sub=%d)',
+        [Ord(LFolded), 60000000.0 / LTempoUs, LP.PulseSubdivision]));
+  finally
+    LClip.Free;
+  end;
+
+  { 9G2: Adversarial control — straight 148 BPM 4/4 punk/rock must NEVER fold to 98.7! }
+  LBeatSec := 60.0 / 148.0;
+  NF := Round(14.0 * CSr); SetLength(LSamples, NF * 2); FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 33 do
+  begin
+    LT := B * LBeatSec;
+    if (B mod 2) = 0 then AddRhythmBurst(LT, 0.12, 85, 0.70)
+    else AddRhythmBurst(LT, 0.10, 1200, 0.55);
+    AddRhythmBurst(LT + LBeatSec * 0.50, 0.07, 520, 0.30);
+  end;
+  LClip := TAudioClip.Create(CSr, 2, LSamples);
+  try
+    LTempoUs := Round(60000000.0 / 148.0);
+    LP := MeasureAcousticProfile(LClip, LTempoUs);
+    LFolded := ResolveHarmonicTempoFold(LClip, nil, nil, LTempoUs, LP);
+    Check((not LFolded) and (Abs((60000000.0 / LTempoUs) - 148.0) <= 1.0) and (LP.TripletFeel01 <= 0.15),
+      Format('9G2 Straight 148 BPM rock must NEVER fold (folded=%d bpm=%.1f tri=%.2f)',
+        [Ord(LFolded), 60000000.0 / LTempoUs, LP.TripletFeel01]));
+  finally
+    LClip.Free;
+  end;
+
+  { 9G3: 4:3 straight-16th un-alias — 90 BPM straight 16th evaluated at 120 BPM must unfold back to 90! }
+  LBeatSec := 60.0 / 90.0;
+  NF := Round(16.0 * CSr); SetLength(LSamples, NF * 2); FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for B := 0 to 23 do
+  begin
+    LT := B * LBeatSec;
+    AddRhythmBurst(LT, 0.12, 80, 0.72);
+    AddRhythmBurst(LT, 0.06, 520, 0.38);
+    AddRhythmBurst(LT + LBeatSec * 0.25, 0.05, 660, 0.30);
+    AddRhythmBurst(LT + LBeatSec * 0.50, 0.06, 780, 0.34);
+    AddRhythmBurst(LT + LBeatSec * 0.75, 0.05, 880, 0.30);
+  end;
+  LClip := TAudioClip.Create(CSr, 2, LSamples);
+  try
+    LTempoUs := Round(60000000.0 / 120.0);
+    LP := MeasureAcousticProfile(LClip, LTempoUs);
+    LFolded := ResolveHarmonicTempoFold(LClip, nil, nil, LTempoUs, LP);
+    Check(LFolded and (Abs((60000000.0 / LTempoUs) - 90.0) <= 1.5) and
+          (LP.PulseSubdivision in [2, 4]) and (LP.TripletFeel01 <= 0.25),
+      Format('9G3 90 BPM straight-16th at 4:3 alias (120 BPM) must unfold -> 90 BPM (folded=%d bpm=%.1f sub=%d tri=%.2f)',
+        [Ord(LFolded), 60000000.0 / LTempoUs, LP.PulseSubdivision, LP.TripletFeel01]));
+  finally
+    LClip.Free;
+  end;
+
+  { 9H: Acoustic Profile + LearnedProductionCorpus JSON round-trip & legacy v10 15-texture compat }
+  LProfJson := EncodeStudioAcousticProfile(LP);
+  try
+    LPDec := DecodeStudioAcousticProfile(LProfJson);
+    Check(LPDec.Valid and (LPDec.PulseSubdivision = LP.PulseSubdivision) and
+          (Abs(LPDec.TripletFeel01 - LP.TripletFeel01) <= 0.01) and LPDec.HasBeatPhase,
+      '9H Acoustic profile rhythm/beat-phase JSON round-trip');
+  finally
+    LProfJson.Free;
+  end;
+
+  LCorp := DefaultLearnedProductionCorpus;
+  LCorp.Valid := True;
+  LCorp.SourceBarCount := 16;
+  LCorp.TexWeights[SL_TEX_TRIPLET_GROOVE] := 0.70;
+  LCorp.TexWeights[SL_TEX_OPEN_WASH] := 0.30;
+  LCorp.HasBeatPhase := True;
+  LCorp.LearnedPulseSubdiv := 3;
+  LCorp.LearnedTripletFeel01 := 0.85;
+  LCorp.LearnedSyncopation01 := 0.52;
+  LCorp.LearnedMeterNumerator := 6;
+  LCorp.LearnedMeterConfidence01 := 0.78;
+  LCorp.BeatPhaseProb[1, 8] := 0.92;
+  LJson := EncodeLearnedProductionCorpus(LCorp);
+  try
+    LCorpDec := DecodeLearnedProductionCorpus(LJson);
+    Check(LCorpDec.Valid and LCorpDec.HasBeatPhase and
+          (LCorpDec.LearnedPulseSubdiv = 3) and (LCorpDec.LearnedMeterNumerator = 6) and
+          (Abs(LCorpDec.TexWeights[SL_TEX_TRIPLET_GROOVE] - 0.70) <= 0.01) and
+          (Abs(LCorpDec.BeatPhaseProb[1, 8] - 0.92) <= 0.01),
+      '9H LearnedProductionCorpus v11 rhythm/beat-phase JSON round-trip');
+  finally
+    LJson.Free;
+  end;
+
+  { Simulate legacy v10 15-element tex_weights without has_beat_phase }
+  LLegacyJson := TJSONObject.Create;
+  try
+    LLegacyJson.Add('valid', True);
+    LLegacyJson.Add('source_bar_count', 8);
+    LLegacyJson.Add('tex_weights', TJSONArray.Create([0.2, 0.8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    LLegacyDec := DecodeLearnedProductionCorpus(LLegacyJson);
+    Check(LLegacyDec.Valid and (not LLegacyDec.HasBeatPhase) and
+          (LLegacyDec.LearnedPulseSubdiv = 2) and (LLegacyDec.LearnedMeterNumerator = 4) and
+          (Abs(LLegacyDec.TexWeights[SL_TEX_WARM_POCKET] - 0.8) <= 0.01) and
+          (LLegacyDec.TexWeights[SL_TEX_TRIPLET_GROOVE] = 0.0),
+      '9H Legacy 15-texture .pysg must decode gracefully with zero crashes');
+  finally
+    LLegacyJson.Free;
+  end;
+  WriteLn('  OK: Test 9 (8-Groove Universal Rhythm/Meter DSP, 3:2 Fold & Legacy .pysg Compat) passed cleanly.');
+end;
+
 var
   LRoot: String;
 begin
@@ -2375,8 +2649,9 @@ begin
     Test6MultiProfileMixCalibration;
     Test7LearnStudioPlaylistEndToEnd(LRoot);
     Test8DefectsPass3FxSpaceAndDynamicSends(LRoot);
+    Test9UniversalRhythmMeterAndBones;
 
-    WriteLn(Format('PASS: pythian.tests.universal.learner (%d checks passed across all 8 suites)', [GChecks]));
+    WriteLn(Format('PASS: pythian.tests.universal.learner (%d checks passed across all 9 suites)', [GChecks]));
   except
     on E: Exception do
     begin

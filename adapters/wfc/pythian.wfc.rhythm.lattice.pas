@@ -74,6 +74,17 @@ type
     rhtAux
   );
 
+  TRhythmSubdivisionMode = (
+    rsmStraight8,
+    rsmStraight16,
+    rsmTriplet3,
+    rsmTripletOffbeat,
+    rsmGallop,
+    rsmReverseGallop,
+    rsmOffbeatSkank,
+    rsmSextuplet6
+  );
+
   { Input request for Graph 4 — a genuine 2D Linked Rhythm-Section WFC Lattice
     (Width=8 steps x Height=4 coupled lanes: Bass <-> Kick <-> Snare/Tom <-> Hat).
     All probabilities and mined patterns come universally from Graph 1, Graph 2
@@ -133,6 +144,13 @@ type
     BassAttackCount: Integer;
     LimbCollisions: Integer;
     BassKickLockedCount: Integer;
+    { Universal sub-beat division & meter mode solved from Profile/Corpus/BarPlan }
+    SubMode: TRhythmSubdivisionMode;
+    MeterNumerator: Integer;
+    TripletFeel01: Double;
+    Syncopation01: Double;
+    GallopFeel01: Double;
+    RhythmicRest01: Double;
   end;
 
 function DefaultRhythmBarRequest: TRhythmBarRequest;
@@ -142,6 +160,7 @@ function RhythmBassTokenName(const AToken: TRhythmBassToken): String;
 function RhythmKickTokenName(const AToken: TRhythmKickToken): String;
 function RhythmSnareTokenName(const AToken: TRhythmSnareToken): String;
 function RhythmHatTokenName(const AToken: TRhythmHatToken): String;
+function RhythmSubdivisionModeName(const AMode: TRhythmSubdivisionMode): String;
 
 { Solves Graph 4 for one 8-step bar across 4 vertically coupled rhythm lanes:
     Y=0: BassRhythm  (b_rest, b_hold, b_root, b_accent)
@@ -273,6 +292,20 @@ begin
   Result := CHatTokens[AToken];
 end;
 
+function RhythmSubdivisionModeName(const AMode: TRhythmSubdivisionMode): String;
+begin
+  case AMode of
+    rsmStraight8:      Result := 'straight-8';
+    rsmStraight16:     Result := 'straight-16';
+    rsmTriplet3:       Result := 'triplet-3';
+    rsmTripletOffbeat: Result := 'triplet-offbeat';
+    rsmGallop:         Result := 'gallop';
+    rsmReverseGallop:  Result := 'reverse-gallop';
+    rsmOffbeatSkank:   Result := 'offbeat-skank';
+    rsmSextuplet6:     Result := 'sextuplet-6';
+  end;
+end;
+
 function ParseBassToken(const AVal: String): TRhythmBassToken;
 var
   T: TRhythmBassToken;
@@ -358,6 +391,8 @@ var
   LWantCrash, LWantOpenHat, LWantRide, LWantRim: Boolean;
   LUseCorpusGroove, LIsDrop, LIsSparseIntro, LIsHalfTimeTransform, LIsDoubleTimeTransform: Boolean;
   LIsFillLight, LIsFillBig, LIsFlatCurve, LIsBeat1SnareOutlier: Boolean;
+  LSolvedSubMode: TRhythmSubdivisionMode;
+  LSolvedRest01: Double;
   LHasCorePat, LHasFillPat, LAllowRimStep: Boolean;
   LDynContrast, LCymWash, LScaleDens, LContrast, LProbScore, LGhostSum, LMaxBassProb: Double;
   LPat, LFillPat: TLearnedDrumPattern;
@@ -1062,8 +1097,17 @@ var
           LCellW := nil;
           PushWeight(LCellW, 'b_accent', ClampW(4.0 + LBScore * IfThen((SX = 0) or (SX = 4), 38.0, 18.0)));
           PushWeight(LCellW, 'b_root', ClampW(6.0 + LBScore * 34.0));
-          PushWeight(LCellW, 'b_hold', ClampW(IfThen(SX = 0, 1.0, 26.0 - LBScore * 16.0)));
-          PushWeight(LCellW, 'b_rest', ClampW(16.0 - LBScore * 12.0));
+          if (LSolvedSubMode in [rsmTripletOffbeat, rsmOffbeatSkank]) or (LSolvedRest01 >= 0.42) then
+          begin
+            { Honor measured stop-time & syncopated breathing pockets instead of continuous sustain }
+            PushWeight(LCellW, 'b_hold', ClampW(IfThen(SX = 0, 1.0, Max(2.0, 14.0 - LSolvedRest01 * 12.0 - LBScore * 8.0))));
+            PushWeight(LCellW, 'b_rest', ClampW(14.0 + LSolvedRest01 * 24.0 - LBScore * 14.0));
+          end
+          else
+          begin
+            PushWeight(LCellW, 'b_hold', ClampW(IfThen(SX = 0, 1.0, 26.0 - LBScore * 16.0)));
+            PushWeight(LCellW, 'b_rest', ClampW(16.0 - LBScore * 12.0));
+          end;
           G.SetCellValueWeights(SX, 0, 0, LCellW);
         end;
 
@@ -1348,10 +1392,131 @@ var
     end;
   end;
 
+  procedure ResolveSubModeAndMeter;
+  var
+    LSubDiv, LMeter: Integer;
+    LTri, LSync, LGal, LRest, LP3, LP9, LMidOff: Double;
+    LUsePhase: Boolean;
+  begin
+    LSubDiv := 2;
+    LMeter := 4;
+    LTri := 0.0;
+    LSync := 0.18;
+    LGal := 0.0;
+    LRest := 0.15;
+    LP3 := 0.0;
+    LP9 := 0.0;
+    LMidOff := 0.0;
+    LUsePhase := False;
+
+    if AReq.Profile.Valid then
+    begin
+      if AReq.Profile.PulseSubdivision in [1, 2, 3, 4, 6] then
+        LSubDiv := AReq.Profile.PulseSubdivision;
+      if (AReq.Profile.MeterNumerator in [2..7]) and (AReq.Profile.MeterConfidence01 >= 0.42) then
+        LMeter := AReq.Profile.MeterNumerator;
+      LTri := Clamp01(AReq.Profile.TripletFeel01);
+      LSync := Clamp01(AReq.Profile.Syncopation01);
+      LGal := Clamp01(AReq.Profile.GallopFeel01);
+      LRest := Clamp01(AReq.Profile.RhythmicRest01);
+      if AReq.Profile.HasBeatPhase then
+      begin
+        LUsePhase := True;
+        LP3 := AReq.Profile.BeatPhaseProfile[3];
+        LP9 := AReq.Profile.BeatPhaseProfile[9];
+        LMidOff := Max(AReq.Profile.BandBeatPhase[1, 7], AReq.Profile.BandBeatPhase[1, 8]);
+      end;
+    end;
+
+    if AReq.Learned.Valid and AReq.Learned.HasBeatPhase then
+    begin
+      if not AReq.Profile.Valid then
+      begin
+        if AReq.Learned.LearnedPulseSubdiv in [1, 2, 3, 4, 6] then
+          LSubDiv := AReq.Learned.LearnedPulseSubdiv;
+        if (AReq.Learned.LearnedMeterNumerator in [2..7]) and (AReq.Learned.LearnedMeterConfidence01 >= 0.42) then
+          LMeter := AReq.Learned.LearnedMeterNumerator;
+        LTri := Clamp01(AReq.Learned.LearnedTripletFeel01);
+        LSync := Clamp01(AReq.Learned.LearnedSyncopation01);
+        LGal := Clamp01(AReq.Learned.LearnedGallopFeel01);
+        LRest := Clamp01(AReq.Learned.LearnedRhythmicRest01);
+      end
+      else
+      begin
+        LTri := Max(LTri, 0.72 * Clamp01(AReq.Learned.LearnedTripletFeel01));
+        LSync := Max(LSync, 0.72 * Clamp01(AReq.Learned.LearnedSyncopation01));
+        LGal := Max(LGal, 0.72 * Clamp01(AReq.Learned.LearnedGallopFeel01));
+        LRest := Max(LRest, 0.72 * Clamp01(AReq.Learned.LearnedRhythmicRest01));
+      end;
+      if not LUsePhase then
+      begin
+        LP3 := AReq.Learned.BeatPhaseProb[1, 3];
+        LP9 := AReq.Learned.BeatPhaseProb[1, 9];
+        LMidOff := Max(AReq.Learned.BeatPhaseProb[1, 7], AReq.Learned.BeatPhaseProb[1, 8]);
+      end;
+    end;
+
+    { Also respect per-bar Graph 2 production overrides }
+    if AReq.BarPlan.PulseSubdivision in [1, 2, 3, 4, 6] then
+      if (AReq.BarPlan.Texture = ptkTripletGroove) or (not AReq.Profile.Valid) then
+        LSubDiv := AReq.BarPlan.PulseSubdivision;
+    if AReq.BarPlan.MeterNumerator in [2..7] then
+      if (AReq.BarPlan.Texture = ptkWaltzSway) or ((LMeter = 4) and (AReq.BarPlan.MeterNumerator <> 4)) then
+        LMeter := AReq.BarPlan.MeterNumerator;
+    LTri := Max(LTri, Clamp01(AReq.BarPlan.TripletFeel01));
+    LSync := Max(LSync, Clamp01(AReq.BarPlan.Syncopation01));
+    LGal := Max(LGal, Clamp01(AReq.BarPlan.GallopFeel01));
+    LRest := Max(LRest, Clamp01(AReq.BarPlan.RhythmicRest01));
+
+    Result.MeterNumerator := LMeter;
+    Result.TripletFeel01 := LTri;
+    Result.Syncopation01 := LSync;
+    Result.GallopFeel01 := LGal;
+    Result.RhythmicRest01 := LRest;
+
+    { Universal subdivision mode classification (purely from measured rhythm DNA + bar texture) }
+    if (AReq.BarPlan.Arc = pakDrop) or (AReq.BarPlan.Texture = ptkOpenWash) then
+    begin
+      if (LSubDiv in [3, 6]) or (LTri >= 0.45) then
+        Result.SubMode := rsmTriplet3
+      else
+        Result.SubMode := rsmStraight8;
+    end
+    else if (LSubDiv = 6) and (LTri >= 0.45) and (AReq.BarPlan.Arc in [pakLift, pakPeak]) then
+      Result.SubMode := rsmSextuplet6
+    else if (AReq.BarPlan.Texture = ptkTripletGroove) or (LSubDiv in [3, 6]) or (LTri >= 0.44) then
+    begin
+      if (LSync >= 0.36) or (LRest >= 0.34) or (LMidOff >= 0.65) or
+         (AReq.BarPlan.Voicing = pvrOffbeatStab) then
+        Result.SubMode := rsmTripletOffbeat
+      else
+        Result.SubMode := rsmTriplet3;
+    end
+    else if (AReq.BarPlan.Texture = ptkGallopDrive) or ((LGal >= 0.44) and (LTri < 0.40)) then
+    begin
+      if (LP3 > LP9 * 1.25) and (LP3 >= 0.35) then
+        Result.SubMode := rsmReverseGallop
+      else
+        Result.SubMode := rsmGallop;
+    end
+    else if (AReq.BarPlan.Texture = ptkSyncopatedChop) or
+            ((AReq.BarPlan.Voicing = pvrOffbeatStab) and (LRest >= 0.30)) or
+            ((LSync >= 0.58) and (LRest >= 0.36)) then
+      Result.SubMode := rsmOffbeatSkank
+    else if (LSubDiv = 4) or (AReq.BarPlan.ArpStyle in [pasSixteenthUp, pasSixteenthUpDown]) or
+            (AReq.Profile.Valid and (AReq.Profile.HatSubdiv16th01 >= 0.45)) then
+      Result.SubMode := rsmStraight16
+    else
+      Result.SubMode := rsmStraight8;
+    LSolvedSubMode := Result.SubMode;
+    LSolvedRest01 := Result.RhythmicRest01;
+  end;
+
 begin
   Result := Default(TRhythmBarSolution);
   Result.GraphShape := '8x4 (2D WFC: bass<->kick<->snare/tom<->hat)';
   Result.AttemptUsed := -1;
+  ResolveSubModeAndMeter;
 
   LBarHash := HashMix32(AReq.Seed xor
     Mul32Wrap(Cardinal(QWord(AReq.GlobalBarIndex + 1) and $FFFFFFFF), 2654435761) xor Cardinal($9E3779B9));

@@ -43,7 +43,7 @@ const
   StyleLearnerVersion = 1;
 
   StyleArcCount = 6;
-  StyleTexCount = 15;
+  StyleTexCount = 19;
   StyleFeelCount = 7;
   StyleFxCount = 7;
   StyleRoleCount = 12;
@@ -79,6 +79,10 @@ const
   SL_TEX_BLUES_POCKET = 12;
   SL_TEX_CHAMBER_POLY = 13;
   SL_TEX_ARPEGGIO_FLOW = 14;
+  SL_TEX_TRIPLET_GROOVE = 15;
+  SL_TEX_SYNCOPATED_CHOP = 16;
+  SL_TEX_GALLOP_DRIVE = 17;
+  SL_TEX_WALTZ_SWAY = 18;
 
   { Canonical ordinal indices matching TProductionTempoFeelKind (Graph 2 Pass 2) }
   SL_FEEL_STEADY = 0;
@@ -176,6 +180,17 @@ type
     ObservedEchoBeatRatio: Double;
     ObservedKeyBloom01: Double;
     ObservedModDepth01: Double;
+    { Universal sub-beat phase & meter corpus (12-slot beat phase per band +
+      triplet/syncopation/gallop/stop-time rest/meter learned from audio DSP) }
+    HasBeatPhase: Boolean;
+    BeatPhaseProb: array[0..2, 0..11] of Double;
+    LearnedPulseSubdiv: Integer;
+    LearnedTripletFeel01: Double;
+    LearnedSyncopation01: Double;
+    LearnedGallopFeel01: Double;
+    LearnedRhythmicRest01: Double;
+    LearnedMeterNumerator: Integer;
+    LearnedMeterConfidence01: Double;
   end;
 
   TLearnedMotifStepAction = (lmsRest, lmsAttack, lmsHold);
@@ -379,7 +394,8 @@ const
     'tex_open_wash', 'tex_warm_pocket', 'tex_eighth_drive', 'tex_octave_pump',
     'tex_chime_eighth', 'tex_arp16_up', 'tex_arp16_updown', 'tex_gated_pulse',
     'tex_power_riff', 'tex_palm_chug', 'tex_strum_groove', 'tex_halftime_heavy',
-    'tex_blues_pocket', 'tex_chamber_poly', 'tex_arpeggio_flow'
+    'tex_blues_pocket', 'tex_chamber_poly', 'tex_arpeggio_flow',
+    'tex_triplet_groove', 'tex_syncopated_chop', 'tex_gallop_drive', 'tex_waltz_sway'
   );
   CStyleFeelTokens: array[0..StyleFeelCount - 1] of String = (
     'feel_steady', 'feel_halftime', 'feel_doubletime', 'feel_pullback',
@@ -418,6 +434,14 @@ begin
   Result.ObservedEchoBeatRatio := 0.75;
   Result.ObservedKeyBloom01 := 0.0;
   Result.ObservedModDepth01 := 0.0;
+  Result.HasBeatPhase := False;
+  Result.LearnedPulseSubdiv := 2;
+  Result.LearnedTripletFeel01 := 0.0;
+  Result.LearnedSyncopation01 := 0.18;
+  Result.LearnedGallopFeel01 := 0.0;
+  Result.LearnedRhythmicRest01 := 0.15;
+  Result.LearnedMeterNumerator := 4;
+  Result.LearnedMeterConfidence01 := 0.0;
   Result.DrumPatterns := nil;
 end;
 
@@ -1180,7 +1204,39 @@ begin
       LBars[B].ArcIdx := SL_ARC_PULSE;
 
     // 2) Classify observed bar-level Texture directly from measured note behavior + physical acoustics
-    if LIsAcoustic then
+    if AProfile.Valid and (AProfile.MeterNumerator in [3, 5, 6, 7]) and
+       (AProfile.MeterConfidence01 >= 0.45) and
+       (LBars[B].ArcIdx <> SL_ARC_DROP) and (LRatio >= 0.72) then
+    begin
+      if (AProfile.MeterNumerator = 6) and (AProfile.TripletFeel01 >= 0.45) and
+         ((LBars[B].ArcIdx in [SL_ARC_PEAK, SL_ARC_LIFT]) or (LBars[B].BassAttacks >= 4)) then
+        LBars[B].TexIdx := SL_TEX_TRIPLET_GROOVE
+      else
+        LBars[B].TexIdx := SL_TEX_WALTZ_SWAY;
+    end
+    else if AProfile.Valid and ((AProfile.PulseSubdivision in [3, 6]) or (AProfile.TripletFeel01 >= 0.48)) and
+            (LBars[B].ArcIdx <> SL_ARC_DROP) and (LRatio >= 0.72) and
+            ((LBars[B].BassAttacks >= 2) or (LBars[B].ChordAttacks >= 2) or (LBars[B].DrumHits >= 3)) then
+    begin
+      if (LBars[B].ArcIdx = SL_ARC_INTRO) and (LRatio < 0.85) then
+        LBars[B].TexIdx := SL_TEX_OPEN_WASH
+      else
+        LBars[B].TexIdx := SL_TEX_TRIPLET_GROOVE;
+    end
+    else if AProfile.Valid and (AProfile.GallopFeel01 >= 0.46) and (AProfile.TripletFeel01 < 0.40) and
+            (LBars[B].ArcIdx <> SL_ARC_DROP) and (LRatio >= 0.74) and
+            ((LBars[B].BassAttacks >= 2) or (LBars[B].ChordAttacks >= 2) or (LBars[B].DrumHits >= 3)) then
+    begin
+      LBars[B].TexIdx := SL_TEX_GALLOP_DRIVE;
+    end
+    else if AProfile.Valid and (AProfile.Syncopation01 >= 0.58) and
+            (AProfile.RhythmicRest01 >= 0.36) and
+            ((LProfFuzz < 0.45) or (AProfile.RhythmicRest01 >= 0.52)) and
+            (LBars[B].ArcIdx <> SL_ARC_DROP) and (LRatio >= 0.72) then
+    begin
+      LBars[B].TexIdx := SL_TEX_SYNCOPATED_CHOP;
+    end
+    else if LIsAcoustic then
     begin
       if (LBars[B].ChordAttacks + LBars[B].LeadAttacks >= 7) and (LPolyMean <= 2.35) then
         LBars[B].TexIdx := SL_TEX_ARPEGGIO_FLOW
@@ -1800,6 +1856,25 @@ begin
   end;
 
   Result.HasLearnedGroove := True;
+
+  { Persist measured universal 12-slot sub-beat phase & meter DNA into corpus }
+  if AProfile.Valid then
+  begin
+    Result.LearnedPulseSubdiv := AProfile.PulseSubdivision;
+    if not (Result.LearnedPulseSubdiv in [1, 2, 3, 4, 6]) then
+      Result.LearnedPulseSubdiv := 2;
+    Result.LearnedTripletFeel01 := Clamp01(AProfile.TripletFeel01);
+    Result.LearnedSyncopation01 := Clamp01(AProfile.Syncopation01);
+    Result.LearnedGallopFeel01 := Clamp01(AProfile.GallopFeel01);
+    Result.LearnedRhythmicRest01 := Clamp01(AProfile.RhythmicRest01);
+    Result.LearnedMeterNumerator := Max(2, Min(7, AProfile.MeterNumerator));
+    Result.LearnedMeterConfidence01 := Clamp01(AProfile.MeterConfidence01);
+    Result.HasBeatPhase := AProfile.HasBeatPhase;
+    if AProfile.HasBeatPhase then
+      for D := 0 to 2 do
+        for K := 0 to 11 do
+          Result.BeatPhaseProb[D, K] := Clamp01(AProfile.BandBeatPhase[D, K]);
+  end;
 end;
 
 function MotifSimilarity(const A, B: TLearnedMotifItem): Double;
@@ -2191,9 +2266,12 @@ const
   CEchoTaps: array[0..3] of Double = (0.50, 0.75, 1.00, 1.50);
 var
   I, J, A, A2, T, T2, F, F2, X, X2, D, S, K, LBestTap, LCount, LIdx: Integer;
-  LW, LSumW, LFeelSumW, LGrooveSumW, LFxSumW, LRowSum, LBestDist, LDist, LR, LBestVote: Double;
+  LW, LSumW, LFeelSumW, LGrooveSumW, LFxSumW, LPhaseSumW, LRowSum, LBestDist, LDist, LR, LBestVote: Double;
   LDrumVelWeight: array[0..2, 0..7] of Double;
   LEchoTapVotes: array[0..3] of Double;
+  LSubVotes: array[1..6] of Double;
+  LMeterVotes: array[2..7] of Double;
+  LPIdx, LBestSub, LBestMet: Integer;
   LLabels: array of String;
   LWts: array of Double;
   LDensitySum, LDonorDens, LDonorPatWeightSum, LFinalPatWeightSum: Double;
@@ -2207,7 +2285,10 @@ begin
   LFeelSumW := 0.0;
   LGrooveSumW := 0.0;
   LFxSumW := 0.0;
+  LPhaseSumW := 0.0;
   for K := 0 to 3 do LEchoTapVotes[K] := 0.0;
+  for K := 1 to 6 do LSubVotes[K] := 0.0;
+  for K := 2 to 7 do LMeterVotes[K] := 0.0;
   for D := 0 to 2 do
     for S := 0 to 7 do
       LDrumVelWeight[D, S] := 0.0;
@@ -2224,6 +2305,8 @@ begin
       LGrooveSumW := LGrooveSumW + LW;
     if ACorpora[I].HasLearnedFxSpace then
       LFxSumW := LFxSumW + LW;
+    if ACorpora[I].HasBeatPhase then
+      LPhaseSumW := LPhaseSumW + LW;
     Inc(LCount);
   end;
   if (LCount = 0) or (LSumW <= 1e-9) then Exit;
@@ -2375,6 +2458,23 @@ begin
     Result.AvgLeadAttacks := Result.AvgLeadAttacks + LW * ACorpora[I].AvgLeadAttacks;
     Result.AvgDrumHits := Result.AvgDrumHits + LW * ACorpora[I].AvgDrumHits;
     Result.AvgDynamicSpread := Result.AvgDynamicSpread + LW * ACorpora[I].AvgDynamicSpread;
+    if ACorpora[I].HasBeatPhase and (LPhaseSumW > 1e-9) then
+    begin
+      for D := 0 to 2 do
+        for LPIdx := 0 to 11 do
+          Result.BeatPhaseProb[D, LPIdx] := Result.BeatPhaseProb[D, LPIdx] + LW * Clamp01(ACorpora[I].BeatPhaseProb[D, LPIdx]);
+      Result.LearnedTripletFeel01 := Result.LearnedTripletFeel01 + LW * Clamp01(ACorpora[I].LearnedTripletFeel01);
+      Result.LearnedSyncopation01 := Result.LearnedSyncopation01 + LW * Clamp01(ACorpora[I].LearnedSyncopation01);
+      Result.LearnedGallopFeel01 := Result.LearnedGallopFeel01 + LW * Clamp01(ACorpora[I].LearnedGallopFeel01);
+      Result.LearnedRhythmicRest01 := Result.LearnedRhythmicRest01 + LW * Clamp01(ACorpora[I].LearnedRhythmicRest01);
+      Result.LearnedMeterConfidence01 := Result.LearnedMeterConfidence01 + LW * Clamp01(ACorpora[I].LearnedMeterConfidence01);
+      if ACorpora[I].LearnedPulseSubdiv in [1, 2, 3, 4, 6] then
+        LSubVotes[ACorpora[I].LearnedPulseSubdiv] := LSubVotes[ACorpora[I].LearnedPulseSubdiv] + LW
+      else
+        LSubVotes[2] := LSubVotes[2] + LW;
+      K := Max(2, Min(7, ACorpora[I].LearnedMeterNumerator));
+      LMeterVotes[K] := LMeterVotes[K] + LW * (0.35 + Clamp01(ACorpora[I].LearnedMeterConfidence01));
+    end;
   end;
 
   NormalizeVector(Result.ArcWeights);
@@ -2561,6 +2661,36 @@ begin
         for I := 0 to LTotalKept - 1 do
           Result.DrumPatterns[I].Weight := Result.DrumPatterns[I].Weight / LFinalPatWeightSum;
     end;
+  end;
+
+  if LPhaseSumW > 1e-9 then
+  begin
+    Result.HasBeatPhase := True;
+    LRowSum := LSumW / LPhaseSumW;
+    for D := 0 to 2 do
+      for LPIdx := 0 to 11 do
+        Result.BeatPhaseProb[D, LPIdx] := Clamp01(Result.BeatPhaseProb[D, LPIdx] * LRowSum);
+    Result.LearnedTripletFeel01 := Clamp01(Result.LearnedTripletFeel01 * LRowSum);
+    Result.LearnedSyncopation01 := Clamp01(Result.LearnedSyncopation01 * LRowSum);
+    Result.LearnedGallopFeel01 := Clamp01(Result.LearnedGallopFeel01 * LRowSum);
+    Result.LearnedRhythmicRest01 := Clamp01(Result.LearnedRhythmicRest01 * LRowSum);
+    Result.LearnedMeterConfidence01 := Clamp01(Result.LearnedMeterConfidence01 * LRowSum);
+    LBestSub := 2; LBestVote := -1.0;
+    for K := 1 to 6 do
+      if (K in [1, 2, 3, 4, 6]) and (LSubVotes[K] > LBestVote) then
+      begin
+        LBestVote := LSubVotes[K];
+        LBestSub := K;
+      end;
+    Result.LearnedPulseSubdiv := LBestSub;
+    LBestMet := 4; LBestVote := -1.0;
+    for K := 2 to 7 do
+      if LMeterVotes[K] > LBestVote then
+      begin
+        LBestVote := LMeterVotes[K];
+        LBestMet := K;
+      end;
+    Result.LearnedMeterNumerator := LBestMet;
   end;
 
   Result.Valid := True;

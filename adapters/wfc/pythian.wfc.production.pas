@@ -57,7 +57,9 @@ type
     pbsSustain,
     pbsEighthDrive,
     pbsOctavePump,
-    pbsSyncopated
+    pbsSyncopated,
+    pbsTripletLock,
+    pbsGallop
   );
 
   TProductionArpStyle = (
@@ -75,7 +77,10 @@ type
     pgsPalmChug,
     pgsStrumGroove,
     pgsHalfTimeHeavy,
-    pgsBluesComp
+    pgsBluesComp,
+    pgsTripletRiff,
+    pgsOffbeatChop,
+    pgsGallopChug
   );
 
   TProductionTextureKind = (
@@ -93,7 +98,11 @@ type
     ptkHalfTimeHeavy,
     ptkBluesPocket,
     ptkChamberPoly,
-    ptkArpeggioFlow
+    ptkArpeggioFlow,
+    ptkTripletGroove,
+    ptkSyncopatedChop,
+    ptkGallopDrive,
+    ptkWaltzSway
   );
 
   TProductionTempoFeelKind = (
@@ -144,7 +153,8 @@ type
     pvrPalmDyad,
     pvrShellSeventh,
     pvrArpRipple,
-    pvrPedalDrone
+    pvrPedalDrone,
+    pvrOffbeatStab
   );
 
   TProductionBarPin = record
@@ -222,6 +232,13 @@ type
     SnareGate01: Double;
     StereoWidth: Double;
     FxWetScale01: Double;
+    { Universal rhythmic subdivision & meter DNA propagated from DSP/corpus }
+    PulseSubdivision: Integer;
+    MeterNumerator: Integer;
+    TripletFeel01: Double;
+    Syncopation01: Double;
+    GallopFeel01: Double;
+    RhythmicRest01: Double;
     Pinned: Boolean;
   end;
   TProductionBarPlans = array of TProductionBarPlan;
@@ -316,7 +333,8 @@ const
     'tex_open_wash', 'tex_warm_pocket', 'tex_eighth_drive', 'tex_octave_pump',
     'tex_chime_eighth', 'tex_arp16_up', 'tex_arp16_updown', 'tex_gated_pulse',
     'tex_power_riff', 'tex_palm_chug', 'tex_strum_groove', 'tex_halftime_heavy',
-    'tex_blues_pocket', 'tex_chamber_poly', 'tex_arpeggio_flow'
+    'tex_blues_pocket', 'tex_chamber_poly', 'tex_arpeggio_flow',
+    'tex_triplet_groove', 'tex_syncopated_chop', 'tex_gallop_drive', 'tex_waltz_sway'
   );
 
   CFeelTokens: array[TProductionTempoFeelKind] of String = (
@@ -342,7 +360,7 @@ const
 
   CVoicingTokens: array[TProductionVoicingRole] of String = (
     'voic_open_triad', 'voic_power_stack', 'voic_palm_dyad',
-    'voic_shell_7th', 'voic_arp_ripple', 'voic_pedal_drone'
+    'voic_shell_7th', 'voic_arp_ripple', 'voic_pedal_drone', 'voic_offbeat_stab'
   );
 
 function DefaultProductionOrchestrationConfig: TProductionOrchestrationConfig;
@@ -414,6 +432,8 @@ begin
     pbsEighthDrive: Result := '8th-drive';
     pbsOctavePump:  Result := 'octave-pump';
     pbsSyncopated:  Result := 'syncopated';
+    pbsTripletLock: Result := 'triplet-lock';
+    pbsGallop:      Result := 'gallop';
   end;
 end;
 
@@ -438,6 +458,9 @@ begin
     pgsStrumGroove:   Result := 'strum-groove';
     pgsHalfTimeHeavy: Result := 'halftime-heavy';
     pgsBluesComp:     Result := 'blues-comp';
+    pgsTripletRiff:   Result := 'triplet-riff';
+    pgsOffbeatChop:   Result := 'offbeat-chop';
+    pgsGallopChug:    Result := 'gallop-chug';
   end;
 end;
 
@@ -795,6 +818,69 @@ begin
       ABar.ArpStyle := pasArpeggioFlow;
       ABar.GuitarStyle := pgsNone;
     end;
+    ptkTripletGroove:
+    begin
+      ABar.BassStyle := pbsTripletLock;
+      ABar.ArpStyle := pasOff;
+      ABar.GuitarStyle := pgsTripletRiff;
+    end;
+    ptkSyncopatedChop:
+    begin
+      ABar.BassStyle := pbsSyncopated;
+      ABar.ArpStyle := pasOff;
+      ABar.GuitarStyle := pgsOffbeatChop;
+    end;
+    ptkGallopDrive:
+    begin
+      ABar.BassStyle := pbsGallop;
+      ABar.ArpStyle := pasOff;
+      ABar.GuitarStyle := pgsGallopChug;
+    end;
+    ptkWaltzSway:
+    begin
+      ABar.BassStyle := pbsSustain;
+      ABar.ArpStyle := pasOff;
+      if AProfile.Valid and (AProfile.TimbreFamily in [atfRockGuitar, atfCleanPlucked]) then
+        ABar.GuitarStyle := pgsStrumGroove
+      else
+        ABar.GuitarStyle := pgsNone;
+    end;
+  end;
+
+  { Propagate measured universal rhythmic subdivision & meter DNA }
+  ABar.PulseSubdivision := 2;
+  ABar.MeterNumerator := 4;
+  ABar.TripletFeel01 := 0.0;
+  ABar.Syncopation01 := 0.18;
+  ABar.GallopFeel01 := 0.0;
+  ABar.RhythmicRest01 := 0.15;
+  if AProfile.Valid then
+  begin
+    if AProfile.PulseSubdivision in [1, 2, 3, 4, 6] then
+      ABar.PulseSubdivision := AProfile.PulseSubdivision;
+    ABar.MeterNumerator := Max(2, Min(7, AProfile.MeterNumerator));
+    ABar.TripletFeel01 := Clamp01(AProfile.TripletFeel01);
+    ABar.Syncopation01 := Clamp01(AProfile.Syncopation01);
+    ABar.GallopFeel01 := Clamp01(AProfile.GallopFeel01);
+    ABar.RhythmicRest01 := Clamp01(AProfile.RhythmicRest01);
+  end;
+  if ABar.Texture = ptkTripletGroove then
+  begin
+    if not (ABar.PulseSubdivision in [3, 6]) then ABar.PulseSubdivision := 3;
+    ABar.TripletFeel01 := Max(ABar.TripletFeel01, 0.72);
+  end
+  else if ABar.Texture = ptkGallopDrive then
+  begin
+    ABar.GallopFeel01 := Max(ABar.GallopFeel01, 0.72);
+  end
+  else if ABar.Texture = ptkSyncopatedChop then
+  begin
+    ABar.Syncopation01 := Max(ABar.Syncopation01, 0.68);
+    ABar.RhythmicRest01 := Max(ABar.RhythmicRest01, 0.55);
+  end
+  else if (ABar.Texture = ptkWaltzSway) and (ABar.MeterNumerator = 4) then
+  begin
+    ABar.MeterNumerator := 3;
   end;
 
   { Honor measured physical DrumPresence01 & DynamicRange01: drumless recordings
@@ -1082,6 +1168,7 @@ var
   LAllowArp16, LAllowOctave, LAllowDrive, LAllowGated, LAllowChime: Boolean;
   LAllowPowerRiff, LAllowPalmChug, LAllowStrum, LAllowHalfTime, LAllowBluesPocket: Boolean;
   LAllowChamberPoly, LAllowArpFlow: Boolean;
+  LAllowTriplet, LAllowSyncChop, LAllowGallop, LAllowWaltz: Boolean;
   LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAcoustic: Boolean;
   LUseCorpus, LUseFeelCorpus, LUseFxCorpus, LHasMidIntroPin: Boolean;
   LArcW: array[TProductionArcKind] of Integer;
@@ -2133,6 +2220,26 @@ var
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
             ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
           .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_triplet_groove', LTexW[ptkTripletGroove])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_syncopated_chop', LTexW[ptkSyncopatedChop])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_gallop_drive', LTexW[ptkGallopDrive])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_pulse', 'arc_lift', 'arc_peak'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
+
+        G.AddValue('tex_waltz_sway', LTexW[ptkWaltzSway])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'])
+          .NewRule([gdEast, gdWest], LAllowedTex);
       end;
 
       for Idx := 0 to LBars - 1 do
@@ -2484,7 +2591,8 @@ var
             ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
           .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
             ['tex_power_riff', 'tex_palm_chug', 'tex_halftime_heavy', 'tex_eighth_drive',
-             'tex_octave_pump', 'tex_strum_groove', 'tex_blues_pocket', 'tex_warm_pocket'])
+             'tex_octave_pump', 'tex_strum_groove', 'tex_blues_pocket', 'tex_warm_pocket',
+             'tex_triplet_groove', 'tex_gallop_drive'])
           .NewRule([gdEast, gdWest], LAllVoic);
 
         G.AddValue('voic_palm_dyad', LVoicW[pvrPalmDyad])
@@ -2492,14 +2600,15 @@ var
             ['arc_pulse', 'arc_lift', 'arc_peak'])
           .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
             ['tex_palm_chug', 'tex_power_riff', 'tex_eighth_drive',
-             'tex_halftime_heavy', 'tex_gated_pulse'])
+             'tex_halftime_heavy', 'tex_gated_pulse', 'tex_triplet_groove', 'tex_gallop_drive'])
           .NewRule([gdEast, gdWest], LAllVoic);
 
         G.AddValue('voic_shell_7th', LVoicW[pvrShellSeventh])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs)
           .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
             ['tex_warm_pocket', 'tex_open_wash', 'tex_blues_pocket', 'tex_strum_groove',
-             'tex_chamber_poly', 'tex_chime_eighth', 'tex_arpeggio_flow'])
+             'tex_chamber_poly', 'tex_chime_eighth', 'tex_arpeggio_flow',
+             'tex_triplet_groove', 'tex_syncopated_chop', 'tex_waltz_sway'])
           .NewRule([gdEast, gdWest], LAllVoic);
 
         G.AddValue('voic_arp_ripple', LVoicW[pvrArpRipple])
@@ -2507,7 +2616,8 @@ var
             ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
           .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
             ['tex_arpeggio_flow', 'tex_arp16_up', 'tex_arp16_updown', 'tex_chime_eighth',
-             'tex_chamber_poly', 'tex_open_wash', 'tex_warm_pocket', 'tex_strum_groove'])
+             'tex_chamber_poly', 'tex_open_wash', 'tex_warm_pocket', 'tex_strum_groove',
+             'tex_waltz_sway'])
           .NewRule([gdEast, gdWest], LAllVoic);
 
         G.AddValue('voic_pedal_drone', LVoicW[pvrPedalDrone])
@@ -2515,7 +2625,15 @@ var
             ['arc_intro', 'arc_drop', 'arc_resolve', 'arc_pulse', 'arc_lift'])
           .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
             ['tex_open_wash', 'tex_halftime_heavy', 'tex_blues_pocket', 'tex_warm_pocket',
-             'tex_power_riff', 'tex_gated_pulse'])
+             'tex_power_riff', 'tex_gated_pulse', 'tex_triplet_groove', 'tex_waltz_sway'])
+          .NewRule([gdEast, gdWest], LAllVoic);
+
+        G.AddValue('voic_offbeat_stab', LVoicW[pvrOffbeatStab])
+          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
+            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
+          .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
+            ['tex_syncopated_chop', 'tex_triplet_groove', 'tex_strum_groove', 'tex_blues_pocket',
+             'tex_warm_pocket', 'tex_power_riff'])
           .NewRule([gdEast, gdWest], LAllVoic);
       end;
 
@@ -2709,6 +2827,28 @@ begin
           LDomArcW := ALearned.ArcWeights[Ord(LArcTmp)];
           LDomArc := LArcTmp;
         end;
+      { Universal measured rhythm/meter texture activation across ALL timbre families }
+      if (AProfile.PulseSubdivision in [3, 6]) or (AProfile.TripletFeel01 >= 0.44) then
+      begin
+        LAllowTriplet := True;
+        LTexW[ptkTripletGroove] := 14 + Round(Clamp01(AProfile.TripletFeel01) * 18.0);
+      end;
+      if (AProfile.GallopFeel01 >= 0.44) and (AProfile.TripletFeel01 < 0.40) then
+      begin
+        LAllowGallop := True;
+        LTexW[ptkGallopDrive] := 12 + Round(Clamp01(AProfile.GallopFeel01) * 16.0);
+      end;
+      if (AProfile.Syncopation01 >= 0.58) and (AProfile.RhythmicRest01 >= 0.36) and
+         ((AProfile.GuitarFuzz01 < 0.45) or (AProfile.RhythmicRest01 >= 0.52)) then
+      begin
+        LAllowSyncChop := True;
+        LTexW[ptkSyncopatedChop] := 10 + Round(Clamp01(AProfile.Syncopation01) * 14.0 + Clamp01(AProfile.RhythmicRest01) * 6.0);
+      end;
+      if (AProfile.MeterNumerator in [3, 5, 6, 7]) and (AProfile.MeterConfidence01 >= 0.45) then
+      begin
+        LAllowWaltz := True;
+        LTexW[ptkWaltzSway] := 14 + Round(Clamp01(AProfile.MeterConfidence01) * 14.0);
+      end;
     end
     else
     begin
@@ -2766,6 +2906,10 @@ begin
     LAllowBluesPocket := False;
     LAllowChamberPoly := False;
     LAllowArpFlow := False;
+    LAllowTriplet := False;
+    LAllowSyncChop := False;
+    LAllowGallop := False;
+    LAllowWaltz := False;
     LAllowArp16 := False;
     LAllowOctave := False;
     LAllowDrive := False;
@@ -2845,6 +2989,43 @@ begin
         LTexW[ptkArp16UpDown] := 4 + Round(AProfile.SubBeatDrive01 * 22.0);
         LTexW[ptkGatedPulse] := 2 + Round(AProfile.SpaceTail01 * 4.0 + AProfile.BassPulse01 * 3.0);
       end;
+      { Universal measured rhythm/meter texture activation across ALL timbre families:
+        when strong triplet, gallop, syncopated chop, or non-4/4 meter is physically
+        measured, let that rhythmic backbone form coherent multi-bar sections rather
+        than being outvoted by 4/4 straight textures during island smoothing. }
+      if (AProfile.PulseSubdivision in [3, 6]) or (AProfile.TripletFeel01 >= 0.44) then
+      begin
+        LAllowTriplet := True;
+        for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+          if not (LTexTmp in [ptkOpenWash, ptkTripletGroove, ptkWaltzSway]) then
+            LTexW[LTexTmp] := Max(1, Round(LTexW[LTexTmp] * 0.35));
+        LTexW[ptkTripletGroove] := 32 + Round(Clamp01(AProfile.TripletFeel01) * 36.0);
+      end;
+      if (AProfile.GallopFeel01 >= 0.44) and (AProfile.TripletFeel01 < 0.40) then
+      begin
+        LAllowGallop := True;
+        for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+          if not (LTexTmp in [ptkOpenWash, ptkGallopDrive]) then
+            LTexW[LTexTmp] := Max(1, Round(LTexW[LTexTmp] * 0.40));
+        LTexW[ptkGallopDrive] := 28 + Round(Clamp01(AProfile.GallopFeel01) * 34.0);
+      end;
+      if (AProfile.Syncopation01 >= 0.58) and (AProfile.RhythmicRest01 >= 0.36) and
+         ((AProfile.GuitarFuzz01 < 0.45) or (AProfile.RhythmicRest01 >= 0.52)) then
+      begin
+        LAllowSyncChop := True;
+        for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+          if not (LTexTmp in [ptkOpenWash, ptkSyncopatedChop, ptkTripletGroove]) then
+            LTexW[LTexTmp] := Max(1, Round(LTexW[LTexTmp] * 0.45));
+        LTexW[ptkSyncopatedChop] := 26 + Round(Clamp01(AProfile.Syncopation01) * 28.0 + Clamp01(AProfile.RhythmicRest01) * 12.0);
+      end;
+      if (AProfile.MeterNumerator in [3, 5, 6, 7]) and (AProfile.MeterConfidence01 >= 0.45) then
+      begin
+        LAllowWaltz := True;
+        for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+          if not (LTexTmp in [ptkOpenWash, ptkWaltzSway, ptkTripletGroove]) then
+            LTexW[LTexTmp] := Max(1, Round(LTexW[LTexTmp] * 0.35));
+        LTexW[ptkWaltzSway] := 30 + Round(Clamp01(AProfile.MeterConfidence01) * 34.0);
+      end;
     end
     else
     begin
@@ -2875,6 +3056,10 @@ begin
     if LAllowBluesPocket then AddTex(LAllowedTex, 'tex_blues_pocket');
     if LAllowChamberPoly then AddTex(LAllowedTex, 'tex_chamber_poly');
     if LAllowArpFlow then AddTex(LAllowedTex, 'tex_arpeggio_flow');
+    if LAllowTriplet then AddTex(LAllowedTex, 'tex_triplet_groove');
+    if LAllowSyncChop then AddTex(LAllowedTex, 'tex_syncopated_chop');
+    if LAllowGallop then AddTex(LAllowedTex, 'tex_gallop_drive');
+    if LAllowWaltz then AddTex(LAllowedTex, 'tex_waltz_sway');
   end;
 
   for X := 0 to LBars - 1 do
@@ -3143,6 +3328,10 @@ begin
     LVoicW[pvrShellSeventh] := 2 + Round(LCleanSpace * 18.0 * (0.45 + 0.55 * (1.0 - Clamp01(AProfile.Brightness01))));
     LVoicW[pvrArpRipple] := 2 + Round(Clamp01(AProfile.Pluckiness01) * 16.0 + Clamp01(AProfile.SubBeatDrive01) * 8.0 * LCleanSpace);
     LVoicW[pvrPedalDrone] := 3 + Round(LSpace * 14.0 + Clamp01(AProfile.GuitarFuzz01) * 8.0);
+    if (AProfile.RhythmicRest01 >= 0.34) and (AProfile.Syncopation01 >= 0.45) then
+      LVoicW[pvrOffbeatStab] := 2 + Round(Clamp01(AProfile.Syncopation01) * 14.0 + Clamp01(AProfile.RhythmicRest01) * 14.0)
+    else
+      LVoicW[pvrOffbeatStab] := 1;
   end
   else
   begin
@@ -3152,6 +3341,7 @@ begin
     LVoicW[pvrShellSeventh] := 10;
     LVoicW[pvrArpRipple] := 8;
     LVoicW[pvrPedalDrone] := 6;
+    LVoicW[pvrOffbeatStab] := 3;
   end;
 
   LOpts := DefaultGraphSolveOptions;
@@ -3270,6 +3460,26 @@ begin
     Result.Bars[X].VoicingToken := CVoicingTokens[Result.Bars[X].Voicing];
     PopulateBarParameters(Result.Bars[X], AProfile, LTempoGain, LMinScaleBound,
       LMaxScaleBound, LPrevEndScale, LPinFeel[X] <> '');
+    { Also incorporate blended corpus rhythm/meter DNA when a saved style prior supplies it }
+    if ALearned.Valid and ALearned.HasBeatPhase then
+    begin
+      if not AProfile.Valid then
+      begin
+        Result.Bars[X].PulseSubdivision := ALearned.LearnedPulseSubdiv;
+        Result.Bars[X].MeterNumerator := Max(2, Min(7, ALearned.LearnedMeterNumerator));
+        Result.Bars[X].TripletFeel01 := Clamp01(ALearned.LearnedTripletFeel01);
+        Result.Bars[X].Syncopation01 := Clamp01(ALearned.LearnedSyncopation01);
+        Result.Bars[X].GallopFeel01 := Clamp01(ALearned.LearnedGallopFeel01);
+        Result.Bars[X].RhythmicRest01 := Clamp01(ALearned.LearnedRhythmicRest01);
+      end
+      else
+      begin
+        Result.Bars[X].TripletFeel01 := Max(Result.Bars[X].TripletFeel01, 0.70 * Clamp01(ALearned.LearnedTripletFeel01));
+        Result.Bars[X].Syncopation01 := Max(Result.Bars[X].Syncopation01, 0.70 * Clamp01(ALearned.LearnedSyncopation01));
+        Result.Bars[X].GallopFeel01 := Max(Result.Bars[X].GallopFeel01, 0.70 * Clamp01(ALearned.LearnedGallopFeel01));
+        Result.Bars[X].RhythmicRest01 := Max(Result.Bars[X].RhythmicRest01, 0.70 * Clamp01(ALearned.LearnedRhythmicRest01));
+      end;
+    end;
     PopulateBarFxSendParameters(Result.Bars[X], AProfile);
     LPrevEndScale := Result.Bars[X].TempoScaleEnd;
   end;

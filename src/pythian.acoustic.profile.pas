@@ -36,7 +36,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v10';
+  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v11';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -79,8 +79,15 @@ type
     DynamicRange01: Double;
     { Universal physical beat-phase swing ratio: 0.0 = straight 50/50, 1.0 = triplet 67/33 }
     SwingRatio01: Double;
-    { Dominant rhythmic subdivision: 1 = quarter/open, 2 = 8th pulse, 4 = 16th arp/drive }
+    { Dominant rhythmic subdivision: 1 = quarter/open, 2 = 8th, 3 = triplet/12-8, 4 = 16th, 6 = sextuplet }
     PulseSubdivision: Integer;
+    { Universal rhythmic pattern & meter DNA (0..1, pure DSP, zero genre hardcoding) }
+    TripletFeel01: Double;
+    Syncopation01: Double;
+    GallopFeel01: Double;
+    RhythmicRest01: Double;
+    MeterNumerator: Integer;     // 3, 4, 5, 6, or 7 (default 4)
+    MeterConfidence01: Double;   // 0..1 bar-level accent periodicity margin
     { Proposed experimental acoustic timbre family (overridable) }
     TimbreFamily: TAcousticTimbreFamily;
     { Physical spectral anchors (Hz) }
@@ -90,6 +97,13 @@ type
     EighthCoherence: Double;
     SixteenthCoherence: Double;
     BassEighthCoherence: Double;
+    TripletCoherence: Double;
+    SextupletCoherence: Double;
+    { Universal 12-slot beat-phase onset profile (0, 1/12, ..., 11/12 of beat:
+      0=downbeat, 3=1/4, 4=1/3 triplet, 6=1/2 8th, 8=2/3 triplet, 9=3/4 gallop) }
+    HasBeatPhase: Boolean;
+    BeatPhaseProfile: array[0..11] of Double;
+    BandBeatPhase: array[0..2, 0..11] of Double; // 0=Low/Kick-Bass, 1=Mid/Snare-Harm, 2=High/Hat-Lead
     { Pure-DSP band-isolated spatial & FX isolation descriptors }
     LowWidth01: Double;
     MidStereoWidth01: Double;
@@ -166,6 +180,13 @@ function MeasureAcousticProfile(const AClip: TAudioClip;
 function MeasureAcousticProfileSeparated(const AClip, AHarmonic, APercussive: TAudioClip;
   const ATempoMicroseconds: Integer;
   const AProgress: TWorkProgressCallback = nil): TAcousticProfile;
+{ Universal tempo harmonic disambiguation (2:1 double-time octave fold on slow
+  drumless recordings + 3:2 compound-triplet fold when a 12/8 or triplet groove
+  locked onto its 1.5x dotted-quarter harmonic). Updates ATempoMicroseconds and
+  AProfile in place only when physical evidence strongly confirms the fold. }
+function ResolveHarmonicTempoFold(const AClip, AHarmonic, APercussive: TAudioClip;
+  var ATempoMicroseconds: Integer; var AProfile: TAcousticProfile;
+  const AProgress: TWorkProgressCallback = nil): Boolean;
 { Weighted average across multiple windows/clips (positive weights only).
   Silent/invalid entries are skipped; returns DefaultAcousticProfile if none. }
 function BlendAcousticProfiles(const AProfiles: TAcousticProfiles;
@@ -233,6 +254,15 @@ begin
   Result.DynamicRange01 := 0.40;
   Result.SwingRatio01 := 0.0;
   Result.PulseSubdivision := 2;
+  Result.TripletFeel01 := 0.0;
+  Result.Syncopation01 := 0.25;
+  Result.GallopFeel01 := 0.0;
+  Result.RhythmicRest01 := 0.15;
+  Result.MeterNumerator := 4;
+  Result.MeterConfidence01 := 0.0;
+  Result.TripletCoherence := 0.0;
+  Result.SextupletCoherence := 0.0;
+  Result.HasBeatPhase := False;
   Result.TimbreFamily := atfElectronicSynth;
   Result.SpectralCentroidHz := 1400.0;
   Result.Rolloff85Hz := 2800.0;
@@ -474,6 +504,13 @@ begin
   Check01(AProfile.DrumPresence01, 'DrumPresence01');
   Check01(AProfile.DynamicRange01, 'DynamicRange01');
   Check01(AProfile.SwingRatio01, 'SwingRatio01');
+  Check01(AProfile.TripletFeel01, 'TripletFeel01');
+  Check01(AProfile.Syncopation01, 'Syncopation01');
+  Check01(AProfile.GallopFeel01, 'GallopFeel01');
+  Check01(AProfile.RhythmicRest01, 'RhythmicRest01');
+  Check01(AProfile.MeterConfidence01, 'MeterConfidence01');
+  if not (AProfile.MeterNumerator in [2, 3, 4, 5, 6, 7]) then
+    raise EAudio.Create('MeterNumerator must be 2, 3, 4, 5, 6, or 7');
   Check01(AProfile.LowWidth01, 'LowWidth01');
   Check01(AProfile.MidStereoWidth01, 'MidStereoWidth01');
   Check01(AProfile.HighAirWidth01, 'HighAirWidth01');
@@ -491,8 +528,8 @@ begin
      (Abs(AProfile.EchoDelayBeatRatio - 1.00) > 1E-6) and
      (Abs(AProfile.EchoDelayBeatRatio - 1.50) > 1E-6) then
     raise EAudio.Create('EchoDelayBeatRatio must be 0.50, 0.75, 1.00, or 1.50');
-  if not (AProfile.PulseSubdivision in [1, 2, 4]) then
-    raise EAudio.Create('PulseSubdivision must be 1, 2, or 4');
+  if not (AProfile.PulseSubdivision in [1, 2, 3, 4, 6]) then
+    raise EAudio.Create('PulseSubdivision must be 1, 2, 3, 4, or 6');
   if not (AProfile.TimbreFamily in [Low(TAcousticTimbreFamily)..High(TAcousticTimbreFamily)]) then
     raise EAudio.Create('Unsupported acoustic timbre family');
   RequireFinite(AProfile.SpectralCentroidHz, 'SpectralCentroidHz');
@@ -500,6 +537,8 @@ begin
   RequireFinite(AProfile.EighthCoherence, 'EighthCoherence');
   RequireFinite(AProfile.SixteenthCoherence, 'SixteenthCoherence');
   RequireFinite(AProfile.BassEighthCoherence, 'BassEighthCoherence');
+  RequireFinite(AProfile.TripletCoherence, 'TripletCoherence');
+  RequireFinite(AProfile.SextupletCoherence, 'SextupletCoherence');
   if (AProfile.SpectralCentroidHz < 0.0) or (AProfile.Rolloff85Hz < 0.0) then
     raise EAudio.Create('Spectral profile frequencies must be nonnegative');
 end;
@@ -694,6 +733,91 @@ begin
   Result := MeasureAcousticProfileSeparated(AClip, nil, nil, ATempoMicroseconds, AProgress);
 end;
 
+function ResolveHarmonicTempoFold(const AClip, AHarmonic, APercussive: TAudioClip;
+  var ATempoMicroseconds: Integer; var AProfile: TAcousticProfile;
+  const AProgress: TWorkProgressCallback): Boolean;
+var
+  LBpm: Double;
+  LAltTempoUs: Integer;
+  LAltProfile: TAcousticProfile;
+begin
+  Result := False;
+  if (AClip = nil) or (not AProfile.Valid) or (ATempoMicroseconds < 250000) or
+     (ATempoMicroseconds > 1500000) then
+    Exit;
+  LBpm := 60000000.0 / ATempoMicroseconds;
+
+  { 1. 2:1 double-time octave fold for slow drumless acoustic recordings }
+  if (LBpm > 122.0) and (AProfile.DrumPresence01 < 0.15) and (AProfile.SubBeatDrive01 < 0.15) then
+  begin
+    LAltTempoUs := Min(1500000, Round(ATempoMicroseconds * 2.0));
+    AProfile := MeasureAcousticProfileSeparated(AClip, AHarmonic, APercussive, LAltTempoUs, AProgress);
+    ATempoMicroseconds := LAltTempoUs;
+    Exit(True);
+  end;
+
+  { 2. 4:3 straight-16th un-aliasing: a straight 4/4 track at T_true BPM with
+       16th notes (4 * T_true pulses/min) can lock onto 4/3 * T_true (e.g. 120 BPM
+       for a 90 BPM track) where 3 * (4/3 * T_true) = 4 * T_true. By Z/3Z modular
+       arithmetic, the true 4/4 kicks drift uniformly across all three triplet slots
+       (0, 4, 8) (Low[4] >= 0.65 and Low[8] >= 0.65). Unfolding by 3/4 collapses
+       all kicks sharply onto bin 0 and restores true 16th-note straight feel. }
+  if (LBpm >= 96.0) and (AProfile.PulseSubdivision in [3, 6]) and
+     (AProfile.TripletFeel01 >= 0.70) and AProfile.HasBeatPhase and
+     (AProfile.BandBeatPhase[0, 4] >= 0.65) and (AProfile.BandBeatPhase[0, 8] >= 0.65) then
+  begin
+    LAltTempoUs := Min(1500000, Round(ATempoMicroseconds * 4.0 / 3.0));
+    LAltProfile := MeasureAcousticProfileSeparated(AClip, AHarmonic, APercussive, LAltTempoUs, AProgress);
+    if LAltProfile.Valid and (LAltProfile.TripletFeel01 <= 0.25) and
+       (LAltProfile.PulseSubdivision in [2, 4]) and
+       (LAltProfile.SixteenthCoherence >= Max(8.0, AProfile.TripletCoherence * 0.75)) and
+       LAltProfile.HasBeatPhase and
+       (Max(LAltProfile.BandBeatPhase[0, 4], LAltProfile.BandBeatPhase[0, 8]) <=
+        Min(AProfile.BandBeatPhase[0, 4], AProfile.BandBeatPhase[0, 8]) * 0.60) then
+    begin
+      ATempoMicroseconds := LAltTempoUs;
+      AProfile := LAltProfile;
+      Exit(True);
+    end;
+  end;
+
+  { 3. 3:2 compound-triplet disambiguation: a compound 12/8 or triplet groove at
+       T BPM (84..124 BPM, 3*T subdivisions/min) frequently causes autocorrelation
+       to lock onto 1.5*T (126..186 BPM, where 2*(1.5T) = 3T). By the Z/3Z kick
+       theorem, folding a genuine straight 2/4 or 4/4 groove at 1.5*T by 2/3 smears
+       kicks equally across all three triplet bins (0, 4, 8), whereas a true triplet
+       groove concentrates kicks on bin 0 (Low[4] <= 0.62 and Low[8] <= 0.62) while
+       exhibiting unmistakable triplet feel, 3x coherence dominance, and mid/all
+       triplet peaks exceeding the straight-8th midpoint bin 6. }
+  if (LBpm >= 126.0) and (LBpm <= 186.0) and
+     (AProfile.TripletFeel01 < 0.30) and
+     (AProfile.PulseSubdivision <> 4) and
+     (((AProfile.MeterNumerator in [3, 6]) and (AProfile.MeterConfidence01 >= 0.35)) or
+      ((AProfile.SixteenthCoherence < 4.5) and
+       (AProfile.MeterNumerator = 4) and (AProfile.MeterConfidence01 < 0.20))) then
+  begin
+    LAltTempoUs := Min(1500000, Round(ATempoMicroseconds * 1.5));
+    LAltProfile := MeasureAcousticProfileSeparated(AClip, AHarmonic, APercussive, LAltTempoUs, AProgress);
+    if LAltProfile.Valid and
+       (LAltProfile.PulseSubdivision = 3) and
+       (LAltProfile.TripletFeel01 >= 0.58) and
+       (LAltProfile.TripletCoherence >= Max(1.25, AProfile.EighthCoherence * 0.85)) and
+       (LAltProfile.TripletCoherence > LAltProfile.EighthCoherence * 1.40) and
+       LAltProfile.HasBeatPhase and
+       (LAltProfile.BandBeatPhase[0, 0] >= 0.85) and
+       (Max(LAltProfile.BandBeatPhase[0, 4], LAltProfile.BandBeatPhase[0, 8]) <= 0.62) and
+       ((Max(LAltProfile.BeatPhaseProfile[4], Max(LAltProfile.BeatPhaseProfile[7], LAltProfile.BeatPhaseProfile[8])) >
+         LAltProfile.BeatPhaseProfile[6] * 1.04) or
+        (Max(LAltProfile.BandBeatPhase[1, 4], Max(LAltProfile.BandBeatPhase[1, 7], LAltProfile.BandBeatPhase[1, 8])) >
+         LAltProfile.BandBeatPhase[1, 6] * 1.15)) then
+    begin
+      ATempoMicroseconds := LAltTempoUs;
+      AProfile := LAltProfile;
+      Exit(True);
+    end;
+  end;
+end;
+
 function AcousticProfileToMixContext(const AProfile: TAcousticProfile): TFullMixAcousticContext;
 begin
   Result := DefaultFullMixAcousticContext;
@@ -868,6 +992,22 @@ var
   LTailCount, LPluckCount, LOffset110, LOffset200, LOffset320: Integer;
   LBeatHz, LEnvRateHz: Double;
   LCoh2Mid, LCoh4Mid, LCoh2Bass, LCoh4Env: Double;
+  LCoh3Mid, LCoh3Env, LCoh3Bass, LCoh6Mid: Double;
+  LTriE, LDupE, LOnBeatE, LOffAllE, LEx6, LEx18, LEx8, LEx16, LEx12, LEx4, LEx20: Double;
+  LPhaseTriRatio, LCohTriRatio, LMidOffShift, LRestLowCnt, LRestSpanCnt: Double;
+  LFirstActHop, LLastActHop, LRestH, LP12Idx, LNumBeats, LBeatI, LMeterLag: Integer;
+  LPhaseMax, LBandMax, LRestMidP85: Double;
+  LFxMidSorted: array of Double;
+  LChunkBins, LChunkKick, LChunkSnare, LChunkHat, LChunkW: array[0..23] of Double;
+  LChunkStart, LChunkEnd, LChunkLen, LChunkPeak, LChunkKickPeak, LChunkAnchor: Integer;
+  LChunkPeakV, LChunkMean, LChunkKickV, LChunkKickMean: Double;
+  LAlignedAll, LAlignedKick, LAlignedSnare, LAlignedHat: array[0..23] of Double;
+  LAlignedChunks: Integer;
+  LBeatAcc, LBeatAccAll, LBeatAccLow: array of Double;
+  LBeatAccMean, LBeatAccVar, LAccNum, LAccDen, LMeanBeatAll, LMeanBeatLow: Double;
+  LPllPos, LPllPeakV, LPllCandV: Double;
+  LPllBestOff, LPllRad: Integer;
+  LMeterCorr: array[2..8] of Double;
   LSubBeatScore, LBassPulseScore: Double;
   LBrightNorm, LRolloffNorm, LCentroidNorm: Double;
   LGritFlat, LGritDens, LGritComp, LRawGrit, LRawPurity: Double;
@@ -881,6 +1021,11 @@ var
   LKickFine, LSnareFine, LFineBinW: array[0..95] of Double;
   LSwFluxSeries: array of Double;
   LSwBandLinSeries: array[0..2] of array of Double;
+  LSwOnsetSeries: array of Double;
+  LSwBandOnset: array[0..2] of array of Double;
+  LSwPrefAll, LSwPrefB0, LSwPrefB1, LSwPrefB2: array of Double;
+  LLocL, LLocR, LLocN: Integer;
+  LRestP20, LRestModDepth: Double;
   LPercPeakVals: array of Double;
   LSwA220, LSwA420, LSwA3400, LSwA4800, LSwLp220, LSwLp420, LSwLp3400, LSwLp4800: Double;
   LSwKickE, LSwSnareE, LSwHatE, LSwKickS, LSwSnareS, LSwHatS: Double;
@@ -1656,22 +1801,30 @@ begin
     end;
   end;
 
-  { 9. Sub-Beat Pulse & Arpeggio Modulation Coherence (2x = 8th, 4x = 16th) }
+  { 9. Sub-Beat Pulse & Arpeggio Modulation Coherence (2x=8th, 3x=triplet, 4x=16th, 6x=sextuplet) }
   LCoh2Mid := SubdivisionCoherence(LMidFlux, LNumHops, LEnvRateHz, LBeatHz, 2.0);
+  LCoh3Mid := SubdivisionCoherence(LMidFlux, LNumHops, LEnvRateHz, LBeatHz, 3.0);
+  LCoh3Env := SubdivisionCoherence(LMidEnv, LNumHops, LEnvRateHz, LBeatHz, 3.0);
+  LCoh3Bass := SubdivisionCoherence(LBassEnv, LNumHops, LEnvRateHz, LBeatHz, 3.0);
   LCoh4Mid := SubdivisionCoherence(LMidFlux, LNumHops, LEnvRateHz, LBeatHz, 4.0);
   LCoh4Env := SubdivisionCoherence(LMidEnv, LNumHops, LEnvRateHz, LBeatHz, 4.0);
+  LCoh6Mid := SubdivisionCoherence(LMidFlux, LNumHops, LEnvRateHz, LBeatHz, 6.0);
   LCoh2Bass := SubdivisionCoherence(LBassEnv, LNumHops, LEnvRateHz, LBeatHz, 2.0);
 
   Result.EighthCoherence := LCoh2Mid;
   Result.SixteenthCoherence := Max(LCoh4Mid, LCoh4Env * 0.85);
   Result.BassEighthCoherence := LCoh2Bass;
+  Result.TripletCoherence := Max(Max(LCoh3Mid, LCoh3Env * 0.85), LCoh3Bass * 0.90);
+  Result.SextupletCoherence := LCoh6Mid;
 
   { Scale length-invariant coherence SNR smoothly without early saturation }
   LSubBeatScore := Clamp01((Result.SixteenthCoherence - 2.5) / 36.0);
   LSubBeatScore := Max(LSubBeatScore, Clamp01((LCoh2Mid - 2.0) / 14.0) * 0.48);
+  LSubBeatScore := Max(LSubBeatScore, Clamp01((Result.TripletCoherence - 2.4) / 22.0) * 0.62);
+  LSubBeatScore := Max(LSubBeatScore, Clamp01((Result.SextupletCoherence - 3.5) / 24.0) * 0.78);
   Result.SubBeatDrive01 := Clamp01(LSubBeatScore);
 
-  LBassPulseScore := Clamp01((LCoh2Bass - 2.0) / 30.0);
+  LBassPulseScore := Clamp01((Max(LCoh2Bass, LCoh3Bass * 0.92) - 2.0) / 30.0);
   Result.BassPulse01 := Clamp01(LBassPulseScore);
 
   if (Result.SixteenthCoherence >= 16.0) and (Result.SubBeatDrive01 >= 0.38) then
@@ -2142,6 +2295,468 @@ begin
             Result.DrumMicroJitter01 := Clamp01((Sqrt(LJitterSqSum / LJitterCnt) - 3.0) / 14.0);
         end;
       end;
+
+      { 9c. Adaptive-Baseline Drift-Immune Local-Chunk Beat-Phase Accumulation
+            Subtract a +/-120 ms local moving-average floor from 5 ms flux so
+            continuous distorted guitars / cymbal noise never swamp the 24-bin
+            beat phase histogram, then align 4-beat chunks to local downbeat. }
+      SetLength(LSwOnsetSeries, LSwHops);
+      for LBandIdx := 0 to 2 do SetLength(LSwBandOnset[LBandIdx], LSwHops);
+      SetLength(LSwPrefAll, LSwHops + 1);
+      SetLength(LSwPrefB0, LSwHops + 1);
+      SetLength(LSwPrefB1, LSwHops + 1);
+      SetLength(LSwPrefB2, LSwHops + 1);
+      LSwPrefAll[0] := 0.0; LSwPrefB0[0] := 0.0; LSwPrefB1[0] := 0.0; LSwPrefB2[0] := 0.0;
+      for H := 0 to LSwHops - 1 do
+      begin
+        LSwPrefAll[H + 1] := LSwPrefAll[H] + LSwFluxSeries[H];
+        LSwPrefB0[H + 1] := LSwPrefB0[H] + LSwBandLinSeries[0][H];
+        LSwPrefB1[H + 1] := LSwPrefB1[H] + LSwBandLinSeries[1][H];
+        LSwPrefB2[H + 1] := LSwPrefB2[H] + LSwBandLinSeries[2][H];
+      end;
+      for H := 0 to LSwHops - 1 do
+      begin
+        LLocL := Max(0, H - 24);
+        LLocR := Min(LSwHops - 1, H + 24);
+        LLocN := LLocR - LLocL + 1;
+        LSwOnsetSeries[H] := Max(0.0, LSwFluxSeries[H] - 1.05 * ((LSwPrefAll[LLocR + 1] - LSwPrefAll[LLocL]) / LLocN));
+        LSwBandOnset[0][H] := Max(0.0, LSwBandLinSeries[0][H] - 1.05 * ((LSwPrefB0[LLocR + 1] - LSwPrefB0[LLocL]) / LLocN));
+        LSwBandOnset[1][H] := Max(0.0, LSwBandLinSeries[1][H] - 1.05 * ((LSwPrefB1[LLocR + 1] - LSwPrefB1[LLocL]) / LLocN));
+        LSwBandOnset[2][H] := Max(0.0, LSwBandLinSeries[2][H] - 1.05 * ((LSwPrefB2[LLocR + 1] - LSwPrefB2[LLocL]) / LLocN));
+      end;
+
+      for I := 0 to 23 do
+      begin
+        LAlignedAll[I] := 0.0;
+        LAlignedKick[I] := 0.0;
+        LAlignedSnare[I] := 0.0;
+        LAlignedHat[I] := 0.0;
+      end;
+      LAlignedChunks := 0;
+      LChunkLen := Max(Round(LBeatHops * 4.0), 48);
+      LChunkStart := 0;
+      while LChunkStart + Round(LBeatHops * 2.5) <= LSwHops do
+      begin
+        LChunkEnd := Min(LSwHops - 1, LChunkStart + LChunkLen - 1);
+        for I := 0 to 23 do
+        begin
+          LChunkBins[I] := 0.0;
+          LChunkKick[I] := 0.0;
+          LChunkSnare[I] := 0.0;
+          LChunkHat[I] := 0.0;
+          LChunkW[I] := 0.0;
+        end;
+        for H := LChunkStart to LChunkEnd do
+        begin
+          LPhasePos := Frac((H - LChunkStart) / LBeatHops) * 24.0;
+          LBin0 := Floor(LPhasePos) mod 24;
+          if LBin0 < 0 then Inc(LBin0, 24);
+          LBin1 := (LBin0 + 1) mod 24;
+          LPhaseFrac := LPhasePos - Floor(LPhasePos);
+          LChunkBins[LBin0] := LChunkBins[LBin0] + LSwOnsetSeries[H] * (1.0 - LPhaseFrac);
+          LChunkBins[LBin1] := LChunkBins[LBin1] + LSwOnsetSeries[H] * LPhaseFrac;
+          LChunkKick[LBin0] := LChunkKick[LBin0] + LSwBandOnset[0][H] * (1.0 - LPhaseFrac);
+          LChunkKick[LBin1] := LChunkKick[LBin1] + LSwBandOnset[0][H] * LPhaseFrac;
+          LChunkSnare[LBin0] := LChunkSnare[LBin0] + LSwBandOnset[1][H] * (1.0 - LPhaseFrac);
+          LChunkSnare[LBin1] := LChunkSnare[LBin1] + LSwBandOnset[1][H] * LPhaseFrac;
+          LChunkHat[LBin0] := LChunkHat[LBin0] + LSwBandOnset[2][H] * (1.0 - LPhaseFrac);
+          LChunkHat[LBin1] := LChunkHat[LBin1] + LSwBandOnset[2][H] * LPhaseFrac;
+          LChunkW[LBin0] := LChunkW[LBin0] + (1.0 - LPhaseFrac);
+          LChunkW[LBin1] := LChunkW[LBin1] + LPhaseFrac;
+        end;
+        LChunkMean := 0.0; LChunkPeakV := -1.0; LChunkPeak := 0;
+        LChunkKickMean := 0.0; LChunkKickV := -1.0; LChunkKickPeak := 0;
+        for I := 0 to 23 do
+        begin
+          if LChunkW[I] > 1E-9 then
+          begin
+            LChunkBins[I] := LChunkBins[I] / LChunkW[I];
+            LChunkKick[I] := LChunkKick[I] / LChunkW[I];
+            LChunkSnare[I] := LChunkSnare[I] / LChunkW[I];
+            LChunkHat[I] := LChunkHat[I] / LChunkW[I];
+          end;
+          LChunkMean := LChunkMean + LChunkBins[I];
+          if LChunkBins[I] > LChunkPeakV then begin LChunkPeakV := LChunkBins[I]; LChunkPeak := I; end;
+          LChunkKickMean := LChunkKickMean + LChunkKick[I];
+          if LChunkKick[I] > LChunkKickV then begin LChunkKickV := LChunkKick[I]; LChunkKickPeak := I; end;
+        end;
+        LChunkMean := LChunkMean / 24.0;
+        LChunkKickMean := LChunkKickMean / 24.0;
+        if (LChunkMean > 1E-9) and (LChunkPeakV > LChunkMean * 1.15) then
+        begin
+          { Anchor each 4-beat chunk to its low-band kick downbeat when clearly
+            periodic so off-beat skank/syncopated chops never masquerade as bin 0! }
+          if (LChunkKickMean > 1E-7) and (LChunkKickV > LChunkKickMean * 1.45) then
+            LChunkAnchor := LChunkKickPeak
+          else
+            LChunkAnchor := LChunkPeak;
+          for I := 0 to 23 do
+          begin
+            LAligned := (LChunkAnchor + I) mod 24;
+            LAlignedAll[I] := LAlignedAll[I] + LChunkBins[LAligned];
+            LAlignedKick[I] := LAlignedKick[I] + LChunkKick[LAligned];
+            LAlignedSnare[I] := LAlignedSnare[I] + LChunkSnare[LAligned];
+            LAlignedHat[I] := LAlignedHat[I] + LChunkHat[LAligned];
+          end;
+          Inc(LAlignedChunks);
+        end;
+        Inc(LChunkStart, Max(24, LChunkLen div 2)); // 50% overlapping 4-beat chunks
+      end;
+
+      if LAlignedChunks > 0 then
+      begin
+        LMeanBin := 0.0;
+        LKickMean := 0.0; LKickPeakV := -1.0; LKickPeakBin := 0;
+        LSnareMean := 0.0; LSnarePeakV := -1.0; LSnarePeakBin := 0;
+        for I := 0 to 23 do
+        begin
+          LAlignedAll[I] := LAlignedAll[I] / LAlignedChunks;
+          LAlignedKick[I] := LAlignedKick[I] / LAlignedChunks;
+          LAlignedSnare[I] := LAlignedSnare[I] / LAlignedChunks;
+          LAlignedHat[I] := LAlignedHat[I] / LAlignedChunks;
+          LMeanBin := LMeanBin + LAlignedAll[I];
+          LKickMean := LKickMean + LAlignedKick[I];
+          if LAlignedKick[I] > LKickPeakV then begin LKickPeakV := LAlignedKick[I]; LKickPeakBin := I; end;
+          LSnareMean := LSnareMean + LAlignedSnare[I];
+          if LAlignedSnare[I] > LSnarePeakV then begin LSnarePeakV := LAlignedSnare[I]; LSnarePeakBin := I; end;
+        end;
+        LMeanBin := LMeanBin / 24.0;
+        LKickMean := LKickMean / 24.0;
+        LSnareMean := LSnareMean / 24.0;
+
+        Result.HasBeatPhase := True;
+        LPhaseMax := 0.0;
+        for LP12Idx := 0 to 11 do
+        begin
+          LAligned := (LP12Idx * 2) mod 24;
+          Result.BeatPhaseProfile[LP12Idx] :=
+            0.60 * LAlignedAll[LAligned] +
+            0.20 * LAlignedAll[(LAligned + 23) mod 24] +
+            0.20 * LAlignedAll[(LAligned + 1) mod 24];
+          if Result.BeatPhaseProfile[LP12Idx] > LPhaseMax then
+            LPhaseMax := Result.BeatPhaseProfile[LP12Idx];
+        end;
+        if LPhaseMax > 1E-9 then
+          for LP12Idx := 0 to 11 do
+            Result.BeatPhaseProfile[LP12Idx] := Clamp01(Result.BeatPhaseProfile[LP12Idx] / LPhaseMax);
+
+        { Per-band 12-slot beat phase (0=Low/Kick-Bass, 1=Mid/Snare-Harm, 2=High/Hat-Lead) }
+        for LBandIdx := 0 to 2 do
+        begin
+          LBandMax := 0.0;
+          for LP12Idx := 0 to 11 do
+          begin
+            LAligned := (LP12Idx * 2) mod 24;
+            case LBandIdx of
+              0: Result.BandBeatPhase[0, LP12Idx] :=
+                   0.60 * LAlignedKick[LAligned] + 0.20 * LAlignedKick[(LAligned + 23) mod 24] + 0.20 * LAlignedKick[(LAligned + 1) mod 24];
+              1: Result.BandBeatPhase[1, LP12Idx] :=
+                   0.60 * LAlignedSnare[LAligned] + 0.20 * LAlignedSnare[(LAligned + 23) mod 24] + 0.20 * LAlignedSnare[(LAligned + 1) mod 24];
+            else
+              Result.BandBeatPhase[2, LP12Idx] :=
+                0.60 * LAlignedHat[LAligned] + 0.20 * LAlignedHat[(LAligned + 23) mod 24] + 0.20 * LAlignedHat[(LAligned + 1) mod 24];
+            end;
+            if Result.BandBeatPhase[LBandIdx, LP12Idx] > LBandMax then
+              LBandMax := Result.BandBeatPhase[LBandIdx, LP12Idx];
+          end;
+          if LBandMax > 1E-9 then
+            for LP12Idx := 0 to 11 do
+              Result.BandBeatPhase[LBandIdx, LP12Idx] := Clamp01(Result.BandBeatPhase[LBandIdx, LP12Idx] / LBandMax);
+        end;
+
+        { Non-overlapping exact subdivision excess energy above floor (0.85 * LMeanBin) }
+        LEx4  := Max(0.0, LAlignedAll[4] - LMeanBin * 0.85);
+        LEx6  := Max(0.0, LAlignedAll[6] - LMeanBin * 0.85) +
+                 0.25 * Max(0.0, LAlignedAll[5] - LMeanBin * 0.85);
+        LEx8  := Max(0.0, LAlignedAll[8] - LMeanBin * 0.85) +
+                 0.25 * Max(0.0, LAlignedAll[9] - LMeanBin * 0.85);
+        LEx12 := Max(0.0, LAlignedAll[12] - LMeanBin * 0.85) +
+                 0.35 * (Max(0.0, LAlignedAll[11] - LMeanBin * 0.85) +
+                         Max(0.0, LAlignedAll[13] - LMeanBin * 0.85));
+        LEx16 := Max(0.0, LAlignedAll[16] - LMeanBin * 0.85) +
+                 0.35 * Max(0.0, LAlignedAll[15] - LMeanBin * 0.85) +
+                 0.28 * Max(0.0, LAlignedAll[14] - LMeanBin * 0.85);
+        LEx18 := Max(0.0, LAlignedAll[18] - LMeanBin * 0.85) +
+                 0.25 * Max(0.0, LAlignedAll[19] - LMeanBin * 0.85);
+        LEx20 := Max(0.0, LAlignedAll[20] - LMeanBin * 0.85);
+        LOnBeatE := Max(0.0, LAlignedAll[0] - LMeanBin * 0.85) +
+                    0.40 * (Max(0.0, LAlignedAll[23] - LMeanBin * 0.85) +
+                            Max(0.0, LAlignedAll[1] - LMeanBin * 0.85));
+
+        { Also rescue SwingRatio01 from drift-immune aligned chunks when global clock smeared }
+        if Result.SwingRatio01 < 0.05 then
+        begin
+          LOffPeak := 12; LOffPeakVal := -1.0;
+          for I := 7 to 17 do
+            if LAlignedAll[I] > LOffPeakVal then
+            begin
+              LOffPeakVal := LAlignedAll[I];
+              LOffPeak := I;
+            end;
+          if (LOffPeak <> 12) and (LOffPeakVal > LMeanBin * 1.15) and
+             (LOffPeakVal > LAlignedAll[12] * 1.12) and
+             ((LOffPeak > 7) or (LAlignedAll[6] <= LOffPeakVal * 1.05)) and
+             ((LOffPeak < 17) or (LAlignedAll[18] <= LOffPeakVal * 1.05)) then
+            Result.SwingRatio01 := Clamp01(Abs(LOffPeak - 12.0) / 4.0);
+        end;
+
+        { TripletFeel01: combines drift-immune 1/3 + 2/3 phase dominance, orthogonal 3x
+          vs 2x/4x coherence SNR, and deep swing while rejecting straight 16th grids }
+        LTriE := LEx8 + LEx16 + 0.30 * (LEx4 + LEx20);
+        LDupE := LEx12 + 0.90 * (LEx6 + LEx18);
+        if (LTriE + LDupE) > LMeanBin * 0.14 then
+          LPhaseTriRatio := LTriE / (LTriE + LDupE)
+        else
+          LPhaseTriRatio := 0.0;
+        if (Result.TripletCoherence >= 2.0) or
+           ((Result.TripletCoherence >= 1.25) and
+            (Result.TripletCoherence > Max(Result.EighthCoherence, Result.SixteenthCoherence) * 1.35)) then
+          LCohTriRatio := Result.TripletCoherence /
+            Max(1E-6, Result.TripletCoherence + Max(Result.EighthCoherence, Result.SixteenthCoherence) * 0.95)
+        else
+          LCohTriRatio := 0.0;
+        Result.TripletFeel01 := Clamp01(
+          0.62 * Clamp01((LPhaseTriRatio - 0.34) / 0.38) +
+          0.32 * Clamp01((LCohTriRatio - 0.42) / 0.34) +
+          0.22 * Clamp01((Result.SwingRatio01 - 0.55) / 0.40) * (1.0 - Clamp01((LEx6 + LEx18) / Max(1E-9, LMeanBin * 1.4))));
+
+        { GallopFeel01: asymmetric 1/4 vs 3/4 16th-note push (metal gallop 0-1/2-3/4,
+          reverse gallop 0-1/4-1/2, or dotted-8th + 16th), damped on pure triplets
+          and guarded against flat sustained fuzz/noise floors without rhythmic peaks }
+        if (LMeanBin >= 0.004) and (LAlignedAll[0] > LMeanBin * 1.28) and
+           ((LEx6 + LEx18) > LMeanBin * 0.16) then
+          Result.GallopFeel01 := Clamp01(
+            (Abs(LEx18 - LEx6) / Max(1E-9, LEx6 + LEx18)) *
+            Clamp01((Max(LEx6, LEx18) / Max(1E-9, LMeanBin * 0.75))) *
+            (1.0 - 0.72 * Result.TripletFeel01))
+        else
+          Result.GallopFeel01 := 0.0;
+
+        { Syncopation01: off-beat onset ratio across all non-downbeat subdivisions +
+          mid-band (guitar/keys/snare) off-beat displacement relative to kick downbeat }
+        LOffAllE := LEx4 + LEx6 + LEx8 + LEx12 + LEx16 + LEx18 + LEx20;
+        LMidOffShift := 0.0;
+        if (LKickMean > 1E-9) and (LSnareMean > 1E-9) and
+           (LKickPeakV > LKickMean * 1.20) and (LSnarePeakV > LSnareMean * 1.20) then
+        begin
+          I := Abs(LSnarePeakBin - LKickPeakBin);
+          if I > 12 then I := 24 - I;
+          if I >= 4 then
+            LMidOffShift := Clamp01((I - 3.0) / 9.0);
+        end;
+        if (LOnBeatE + LOffAllE) > LMeanBin * 0.14 then
+          Result.Syncopation01 := Clamp01(
+            0.65 * Clamp01((LOffAllE / (LOnBeatE + LOffAllE) - 0.22) / 0.55) +
+            0.35 * LMidOffShift)
+        else
+          Result.Syncopation01 := 0.18;
+
+        { Upgrade PulseSubdivision with anti-alias phase guards:
+          6 = sextuplets (requires real odd 1/6 & 5/6 energy, not 2nd harmonic of triplets!)
+          3 = triplets/12-8 (requires real 1/3 or 2/3 energy or dominant 3x coherence)
+          4 = 16ths (requires real 1/4 or 3/4 energy, not 2nd harmonic of 8ths!) }
+        if (Result.SextupletCoherence >= 11.0) and (Result.TripletFeel01 >= 0.42) and
+           ((LEx4 + LEx20) >= Max(LMeanBin * 0.22, (LEx8 + LEx16) * 0.35)) then
+          Result.PulseSubdivision := 6
+        else if (Result.TripletFeel01 >= 0.40) or
+                ((Result.TripletCoherence >= 2.8) and
+                 (LTriE >= LMeanBin * 0.20) and
+                 (Result.TripletCoherence > Result.EighthCoherence * 1.18) and
+                 (Result.TripletCoherence > Result.SixteenthCoherence * 0.85)) then
+          Result.PulseSubdivision := 3
+        else if (Result.SixteenthCoherence >= 14.0) and (Result.SubBeatDrive01 >= 0.36) and
+                ((LEx6 + LEx18) >= Max(LMeanBin * 0.20, LEx12 * 0.28)) then
+          Result.PulseSubdivision := 4
+        else if ((LEx12 >= LMeanBin * 0.22) and (LMeanBin >= 0.005) and
+                 ((Result.SubBeatDrive01 >= 0.14) or (Result.EighthCoherence >= 1.6))) or
+                (Result.EighthCoherence >= 2.2) or
+                (Result.BassEighthCoherence >= 5.0) or (Result.BassPulse01 >= 0.25) or
+                (Result.GallopFeel01 >= 0.38) then
+          Result.PulseSubdivision := 2
+        else
+          Result.PulseSubdivision := 1;
+      end;
+
+      { Bar-level meter autocorrelation (3/4, 4/4, 5/4, 6/8, 7/8) on beat-aligned accents }
+      LNumBeats := Trunc(LSwHops / LBeatHops);
+      if LNumBeats >= 12 then
+      begin
+        { Anchor beat sampling to the low-band kick downbeat bin when clearly periodic
+          so off-beat hi-hats/skanks never shift beat accents onto weak subdivisions. }
+        LChunkAnchor := LPeakBin;
+        LChunkKickMean := 0.0; LChunkKickV := -1.0; LChunkKickPeak := 0;
+        for I := 0 to 23 do
+        begin
+          LChunkKickMean := LChunkKickMean + LKickBins[I];
+          if LKickBins[I] > LChunkKickV then begin LChunkKickV := LKickBins[I]; LChunkKickPeak := I; end;
+        end;
+        LChunkKickMean := LChunkKickMean / 24.0;
+        if (LChunkKickMean > 1E-7) and (LChunkKickV > LChunkKickMean * 1.45) then
+          LChunkAnchor := LChunkKickPeak;
+
+        SetLength(LBeatAcc, LNumBeats);
+        SetLength(LBeatAccAll, LNumBeats);
+        SetLength(LBeatAccLow, LNumBeats);
+        LMeanBeatAll := 0.0;
+        LMeanBeatLow := 0.0;
+        { Gentle PLL beat-center tracker so 0.3..1.0% clock drift over a 30s window
+          never smears beat accents into false odd-meter aliases. }
+        LPllPos := (LChunkAnchor / 24.0) * LBeatHops;
+        LPllRad := Max(3, Min(6, Round(LBeatHops * 0.08)));
+        for LBeatI := 0 to LNumBeats - 1 do
+        begin
+          LSwBase := Round(LPllPos);
+          if LBeatI > 0 then
+          begin
+            LPllPeakV := -1.0;
+            LPllBestOff := 0;
+            for I := -LPllRad to LPllRad do
+            begin
+              H := LSwBase + I;
+              if (H >= 0) and (H < LSwHops) then
+              begin
+                LPllCandV := LSwOnsetSeries[H] + 4.0 * LSwBandOnset[0][H];
+                if LPllCandV > LPllPeakV then
+                begin
+                  LPllPeakV := LPllCandV;
+                  LPllBestOff := I;
+                end;
+              end;
+            end;
+            if LPllPeakV > 0.05 then
+            begin
+              LPllPos := LPllPos + 0.25 * LPllBestOff;
+              LSwBase := Round(LPllPos);
+            end;
+          end;
+          LAccNum := 0.0;
+          LAccDen := 0.0;
+          for I := -2 to 2 do
+          begin
+            H := LSwBase + I;
+            if (H >= 0) and (H < LSwHops) then
+            begin
+              LAccNum := LAccNum + LSwOnsetSeries[H];
+              LAccDen := LAccDen + LSwBandOnset[0][H];
+            end;
+          end;
+          LBeatAccAll[LBeatI] := LAccNum;
+          LBeatAccLow[LBeatI] := LAccDen;
+          LMeanBeatAll := LMeanBeatAll + LAccNum;
+          LMeanBeatLow := LMeanBeatLow + LAccDen;
+          LPllPos := LPllPos + LBeatHops;
+        end;
+        LMeanBeatAll := LMeanBeatAll / LNumBeats;
+        LMeanBeatLow := LMeanBeatLow / LNumBeats;
+        LBeatAccMean := 0.0;
+        for LBeatI := 0 to LNumBeats - 1 do
+        begin
+          if (LMeanBeatAll > 1E-7) and (LMeanBeatLow > 1E-7) then
+            LBeatAcc[LBeatI] := 0.58 * (LBeatAccAll[LBeatI] / LMeanBeatAll) +
+                                0.42 * (LBeatAccLow[LBeatI] / LMeanBeatLow)
+          else if LMeanBeatAll > 1E-7 then
+            LBeatAcc[LBeatI] := LBeatAccAll[LBeatI] / LMeanBeatAll
+          else if LMeanBeatLow > 1E-7 then
+            LBeatAcc[LBeatI] := LBeatAccLow[LBeatI] / LMeanBeatLow
+          else
+            LBeatAcc[LBeatI] := 0.0;
+          LBeatAccMean := LBeatAccMean + LBeatAcc[LBeatI];
+        end;
+        LBeatAccMean := LBeatAccMean / LNumBeats;
+        LBeatAccVar := 0.0;
+        for LBeatI := 0 to LNumBeats - 1 do
+        begin
+          LBeatAcc[LBeatI] := LBeatAcc[LBeatI] - LBeatAccMean;
+          LBeatAccVar := LBeatAccVar + Sqr(LBeatAcc[LBeatI]);
+        end;
+        if LBeatAccVar > 1E-12 then
+        begin
+          for LMeterLag := 2 to 8 do
+          begin
+            LMeterCorr[LMeterLag] := 0.0;
+            if LMeterLag < LNumBeats - 3 then
+            begin
+              LAccNum := 0.0;
+              LAccDen := 0.0;
+              for LBeatI := 0 to LNumBeats - 1 - LMeterLag do
+              begin
+                LAccNum := LAccNum + LBeatAcc[LBeatI] * LBeatAcc[LBeatI + LMeterLag];
+                LAccDen := LAccDen + 0.5 * (Sqr(LBeatAcc[LBeatI]) + Sqr(LBeatAcc[LBeatI + LMeterLag]));
+              end;
+              if LAccDen > 1E-12 then
+                LMeterCorr[LMeterLag] := LAccNum / LAccDen;
+            end;
+          end;
+          Result.MeterNumerator := 4;
+          Result.MeterConfidence01 := Clamp01(LMeterCorr[4]);
+          if (LMeterCorr[3] >= 0.22) and (LMeterCorr[3] > LMeterCorr[4] * 1.22) and
+             (LMeterCorr[3] > LMeterCorr[2] * 1.12) and
+             ((LNumBeats < 14) or (LMeterCorr[6] >= Max(0.16, LMeterCorr[3] * 0.45))) then
+          begin
+            if (LMeterCorr[6] > LMeterCorr[3] * 1.12) and (Result.TripletFeel01 >= 0.30) then
+              Result.MeterNumerator := 6
+            else
+              Result.MeterNumerator := 3;
+            Result.MeterConfidence01 := Clamp01((LMeterCorr[3] - Max(0.0, LMeterCorr[4])) * 2.4);
+          end
+          else if (LAlignedAll[0] > LMeanBin * 1.48) and
+                  (LMeterCorr[5] >= 0.36) and (LMeterCorr[5] > LMeterCorr[4] * 1.35) and
+                  (LMeterCorr[5] > LMeterCorr[3] * 1.35) and (LMeterCorr[5] > LMeterCorr[2] * 1.25) then
+          begin
+            Result.MeterNumerator := 5;
+            Result.MeterConfidence01 := Clamp01((LMeterCorr[5] - Max(0.0, Max(LMeterCorr[4], LMeterCorr[3]))) * 2.4);
+          end
+          else if (LAlignedAll[0] > LMeanBin * 1.48) and
+                  (LMeterCorr[6] >= 0.36) and (LMeterCorr[6] > LMeterCorr[4] * 1.35) and
+                  (LMeterCorr[6] > LMeterCorr[2] * 1.25) then
+          begin
+            Result.MeterNumerator := 6;
+            Result.MeterConfidence01 := Clamp01((LMeterCorr[6] - Max(0.0, LMeterCorr[4])) * 2.4);
+          end
+          else if (LAlignedAll[0] > LMeanBin * 1.48) and
+                  (LMeterCorr[7] >= 0.38) and (LMeterCorr[7] > LMeterCorr[4] * 1.38) and
+                  (LMeterCorr[7] > LMeterCorr[3] * 1.38) and (LMeterCorr[7] > LMeterCorr[2] * 1.25) then
+          begin
+            Result.MeterNumerator := 7;
+            Result.MeterConfidence01 := Clamp01((LMeterCorr[7] - Max(0.0, Max(LMeterCorr[4], LMeterCorr[3]))) * 2.4);
+          end;
+        end;
+      end;
+    end;
+  end;
+
+  { RhythmicRest01: fraction of active-span 10 ms mid-band hops carrying genuine
+    stop-time / staccato breathing pockets + peak-to-trough groove modulation depth }
+  Result.RhythmicRest01 := 0.15;
+  if LFxHops >= 32 then
+  begin
+    SetLength(LFxMidSorted, LFxHops);
+    for LRestH := 0 to LFxHops - 1 do LFxMidSorted[LRestH] := LFxMidTot[LRestH];
+    SortDoubles(LFxMidSorted, LFxHops);
+    LRestMidP85 := PercentileSorted(LFxMidSorted, LFxHops, 0.85);
+    LRestP20 := PercentileSorted(LFxMidSorted, LFxHops, 0.20);
+    if LRestMidP85 > 1E-5 then
+    begin
+      LFirstActHop := -1;
+      LLastActHop := -1;
+      for LRestH := 0 to LFxHops - 1 do
+        if LFxMidTot[LRestH] >= LRestMidP85 * 0.35 then
+        begin
+          if LFirstActHop < 0 then LFirstActHop := LRestH;
+          LLastActHop := LRestH;
+        end;
+      if (LFirstActHop >= 0) and (LLastActHop - LFirstActHop >= 24) then
+      begin
+        LRestLowCnt := 0.0;
+        LRestSpanCnt := LLastActHop - LFirstActHop + 1;
+        for LRestH := LFirstActHop to LLastActHop do
+          if LFxMidTot[LRestH] < LRestMidP85 * 0.34 then
+            LRestLowCnt := LRestLowCnt + 1.0;
+        LRestModDepth := Clamp01(((1.0 - LRestP20 / LRestMidP85) - 0.38) / 0.48);
+        Result.RhythmicRest01 := Clamp01(
+          0.68 * Clamp01((LRestLowCnt / LRestSpanCnt - 0.05) / 0.50) +
+          0.32 * LRestModDepth);
+      end;
     end;
   end;
 
@@ -2232,6 +2847,13 @@ var
   LPluck, LGFuzz, LCym, LPur, LSoft, LDrums, LDyn, LSwing: Double;
   LLowW, LMidW, LHighW, LMidSp, LBloom, LEchoS, LModD: Double;
   LDJitter, LDLay, LDHat16, LDDynC: Double;
+  LTriFeel, LSyncop, LGallop, LRRest, LMeterConf, LC3, LC6: Double;
+  LPhaseAcc: array[0..11] of Double;
+  LBandPhaseAcc: array[0..2, 0..11] of Double;
+  LPhaseW: Double;
+  LMeterVotes: array[2..7] of Double;
+  LBestMeter, LMeterIdx, LPIdx, LBIdx: Integer;
+  LBestMeterW: Double;
   LEchoBucketW: array[0..3] of Double;
   LMaxDrums, LMaxSub: Double;
   LCent, LRoll, LC2, LC4, LCB2: Double;
@@ -2246,6 +2868,14 @@ begin
   LLowW := 0.0; LMidW := 0.0; LHighW := 0.0; LMidSp := 0.0;
   LBloom := 0.0; LEchoS := 0.0; LModD := 0.0;
   LDJitter := 0.0; LDLay := 0.0; LDHat16 := 0.0; LDDynC := 0.0;
+  LTriFeel := 0.0; LSyncop := 0.0; LGallop := 0.0; LRRest := 0.0;
+  LMeterConf := 0.0; LC3 := 0.0; LC6 := 0.0; LPhaseW := 0.0;
+  for LPIdx := 0 to 11 do
+  begin
+    LPhaseAcc[LPIdx] := 0.0;
+    for LBIdx := 0 to 2 do LBandPhaseAcc[LBIdx, LPIdx] := 0.0;
+  end;
+  for LMeterIdx := 2 to 7 do LMeterVotes[LMeterIdx] := 0.0;
   for K := 0 to 3 do LEchoBucketW[K] := 0.0;
   LMaxDrums := 0.0; LMaxSub := 0.0;
   LCent := 0.0; LRoll := 0.0; LC2 := 0.0; LC4 := 0.0; LCB2 := 0.0;
@@ -2293,6 +2923,26 @@ begin
     LC2 := LC2 + AProfiles[I].EighthCoherence * LW;
     LC4 := LC4 + AProfiles[I].SixteenthCoherence * LW;
     LCB2 := LCB2 + AProfiles[I].BassEighthCoherence * LW;
+    LC3 := LC3 + AProfiles[I].TripletCoherence * LW;
+    LC6 := LC6 + AProfiles[I].SextupletCoherence * LW;
+    LTriFeel := LTriFeel + AProfiles[I].TripletFeel01 * LW;
+    LSyncop := LSyncop + AProfiles[I].Syncopation01 * LW;
+    LGallop := LGallop + AProfiles[I].GallopFeel01 * LW;
+    LRRest := LRRest + AProfiles[I].RhythmicRest01 * LW;
+    LMeterConf := LMeterConf + AProfiles[I].MeterConfidence01 * LW;
+    if AProfiles[I].MeterNumerator in [2..7] then
+      LMeterVotes[AProfiles[I].MeterNumerator] :=
+        LMeterVotes[AProfiles[I].MeterNumerator] + LW * (0.20 + AProfiles[I].MeterConfidence01);
+    if AProfiles[I].HasBeatPhase then
+    begin
+      LPhaseW := LPhaseW + LW;
+      for LPIdx := 0 to 11 do
+      begin
+        LPhaseAcc[LPIdx] := LPhaseAcc[LPIdx] + AProfiles[I].BeatPhaseProfile[LPIdx] * LW;
+        for LBIdx := 0 to 2 do
+          LBandPhaseAcc[LBIdx, LPIdx] := LBandPhaseAcc[LBIdx, LPIdx] + AProfiles[I].BandBeatPhase[LBIdx, LPIdx] * LW;
+      end;
+    end;
   end;
 
   if LSumW <= 1E-12 then Exit;
@@ -2359,11 +3009,49 @@ begin
   Result.EighthCoherence := LC2 / LSumW;
   Result.SixteenthCoherence := LC4 / LSumW;
   Result.BassEighthCoherence := LCB2 / LSumW;
+  Result.TripletCoherence := LC3 / LSumW;
+  Result.SextupletCoherence := LC6 / LSumW;
+  Result.TripletFeel01 := Clamp01(LTriFeel / LSumW);
+  Result.Syncopation01 := Clamp01(LSyncop / LSumW);
+  Result.GallopFeel01 := Clamp01(LGallop / LSumW);
+  Result.RhythmicRest01 := Clamp01(LRRest / LSumW);
+  Result.MeterConfidence01 := Clamp01(LMeterConf / LSumW);
+  LBestMeter := 4;
+  LBestMeterW := LMeterVotes[4];
+  for LMeterIdx := 2 to 7 do
+    if LMeterVotes[LMeterIdx] > LBestMeterW then
+    begin
+      LBestMeterW := LMeterVotes[LMeterIdx];
+      LBestMeter := LMeterIdx;
+    end;
+  Result.MeterNumerator := LBestMeter;
+  if LPhaseW > 1E-12 then
+  begin
+    Result.HasBeatPhase := True;
+    for LPIdx := 0 to 11 do
+    begin
+      Result.BeatPhaseProfile[LPIdx] := Clamp01(LPhaseAcc[LPIdx] / LPhaseW);
+      for LBIdx := 0 to 2 do
+        Result.BandBeatPhase[LBIdx, LPIdx] := Clamp01(LBandPhaseAcc[LBIdx, LPIdx] / LPhaseW);
+    end;
+  end;
 
-  if (Result.SixteenthCoherence >= 16.0) and (Result.SubBeatDrive01 >= 0.38) then
+  if (Result.SextupletCoherence >= 11.0) and (Result.TripletFeel01 >= 0.42) and
+     (Result.SubBeatDrive01 >= 0.34) and
+     ((not Result.HasBeatPhase) or
+      (((Result.BeatPhaseProfile[2] + Result.BeatPhaseProfile[10]) >= 0.72) and
+       ((Result.BeatPhaseProfile[2] + Result.BeatPhaseProfile[10]) >=
+        (Result.BeatPhaseProfile[4] + Result.BeatPhaseProfile[8]) * 0.55))) then
+    Result.PulseSubdivision := 6
+  else if (Result.TripletFeel01 >= 0.42) or
+          ((Result.TripletCoherence >= 3.2) and
+           (Result.TripletCoherence > Result.EighthCoherence * 1.18) and
+           (Result.TripletCoherence > Result.SixteenthCoherence * 0.85)) then
+    Result.PulseSubdivision := 3
+  else if (Result.SixteenthCoherence >= 16.0) and (Result.SubBeatDrive01 >= 0.38) then
     Result.PulseSubdivision := 4
   else if (Result.EighthCoherence >= 2.2) or (Result.BassEighthCoherence >= 5.0) or
-          (Result.BassPulse01 >= 0.25) then
+          (Result.BassPulse01 >= 0.25) or (Result.GallopFeel01 >= 0.40) then
     Result.PulseSubdivision := 2
   else
     Result.PulseSubdivision := 1;
@@ -2389,13 +3077,17 @@ begin
   else LSpace := 'medium space';
 
   case AProfile.PulseSubdivision of
+    6: LDrive := 'sextuplet 6x drive';
     4: LDrive := '16th sub-beat drive';
+    3: LDrive := 'triplet 12/8 groove';
     2: LDrive := '8th groove pulse';
   else
     LDrive := 'open sustained pulse';
   end;
+  if AProfile.MeterNumerator <> 4 then
+    LDrive := LDrive + Format(' (%d/4)', [AProfile.MeterNumerator]);
 
-  Result := Format('%s | %s | %s | %s (B:%d%% Sub:%d%% Sp:%d%% Grit:%d%% Plk:%d%% Gtr:%d%% Cym:%d%% Pur:%d%% Soft:%d%% Dr:%d%% Dyn:%d%% Drive:%d%% MidW:%d%% MidSp:%d%% Blm:%d%% Echo:%d%%@%.2f Mod:%d%% DJit:%d%% Lay:%d%% H16:%d%% DC:%d%%)',
+  Result := Format('%s | %s | %s | %s (B:%d%% Sub:%d%% Sp:%d%% Grit:%d%% Plk:%d%% Gtr:%d%% Cym:%d%% Pur:%d%% Soft:%d%% Dr:%d%% Dyn:%d%% Drive:%d%% Tri:%d%% Sync:%d%% Gal:%d%% Rest:%d%% MidW:%d%% MidSp:%d%% Blm:%d%% Echo:%d%%@%.2f Mod:%d%% DJit:%d%% Lay:%d%% H16:%d%% DC:%d%%)',
     [AcousticTimbreFamilyLabel(AProfile.TimbreFamily), LTone, LSpace, LDrive,
      Round(AProfile.Brightness01 * 100),
      Round(AProfile.SubWeight01 * 100),
@@ -2409,6 +3101,10 @@ begin
      Round(AProfile.DrumPresence01 * 100),
      Round(AProfile.DynamicRange01 * 100),
      Round(AProfile.SubBeatDrive01 * 100),
+     Round(AProfile.TripletFeel01 * 100),
+     Round(AProfile.Syncopation01 * 100),
+     Round(AProfile.GallopFeel01 * 100),
+     Round(AProfile.RhythmicRest01 * 100),
      Round(AProfile.MidStereoWidth01 * 100),
      Round(AProfile.MidSpaceTail01 * 100),
      Round(AProfile.KeyDownBloom01 * 100),

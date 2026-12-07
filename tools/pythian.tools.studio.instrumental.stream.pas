@@ -88,7 +88,7 @@ uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.con
   pythian.percussion, pythian.mix.recipe,
   pythian.effects, pythian.effects.catalog, pythian.effects.rack, pythian.instrument.fingerprint,
   pythian.music.stream, pythian.wave.stream, pythian.wfc.instrumental.controls,
-  pythian.wfc.instrumental.policy,
+  pythian.wfc.instrumental.policy, pythian.wfc.rhythm.lattice,
   pythian.tools.studio.jobs, pythian.tools.studio.projects,
   pythian.tools.studio.instrumental.output, pythian.tools.studio.instrumental.config,
   pythian.tools.studio.form,
@@ -1120,7 +1120,16 @@ begin
       'shape', LStream.RhythmLatticeShape,
       'bars_solved', LStream.RhythmLatticeBarsSolved,
       'limb_collisions', LStream.RhythmLatticeLimbCollisions,
-      'bass_kick_locked_hits', LStream.RhythmLatticeBassLockedHits]));
+      'bass_kick_locked_hits', LStream.RhythmLatticeBassLockedHits,
+      'sub_mode', RhythmSubdivisionModeName(LStream.DominantRhythmSubMode),
+      'sub_mode_summary', LStream.RhythmSubModeSummary,
+      'meter_numerator', LStream.RhythmMeterNumerator,
+      'pulse_subdivision', AMaterial.AcousticProfile.PulseSubdivision,
+      'triplet_feel', Round(AMaterial.AcousticProfile.TripletFeel01 * 1000.0) / 1000.0,
+      'syncopation', Round(AMaterial.AcousticProfile.Syncopation01 * 1000.0) / 1000.0,
+      'gallop_feel', Round(AMaterial.AcousticProfile.GallopFeel01 * 1000.0) / 1000.0,
+      'rhythmic_rest', Round(AMaterial.AcousticProfile.RhythmicRest01 * 1000.0) / 1000.0,
+      'meter_confidence', Round(AMaterial.AcousticProfile.MeterConfidence01 * 1000.0) / 1000.0]));
     if LStream.RhythmLatticeBarsSolved > 0 then
       LGraph.Add(TJSONObject.Create([
         'name', 'Linked 2D rhythm-section lattice (Graph 4)',

@@ -6898,10 +6898,11 @@ end;
 
 procedure TStudioLearnWorkbench.CycleBarTexPin(const ABarIdx: Integer);
 const
-  CTexs: array[0..15] of String = ('', 'tex_chamber_poly', 'tex_arpeggio_flow',
+  CTexs: array[0..19] of String = ('', 'tex_chamber_poly', 'tex_arpeggio_flow',
     'tex_blues_pocket', 'tex_power_riff', 'tex_palm_chug', 'tex_halftime_heavy',
     'tex_strum_groove', 'tex_arp16_up', 'tex_arp16_updown', 'tex_octave_pump',
-    'tex_eighth_drive', 'tex_gated_pulse', 'tex_warm_pocket', 'tex_open_wash', 'tex_chime_eighth');
+    'tex_eighth_drive', 'tex_gated_pulse', 'tex_warm_pocket', 'tex_open_wash', 'tex_chime_eighth',
+    'tex_triplet_groove', 'tex_syncopated_chop', 'tex_gallop_drive', 'tex_waltz_sway');
 var
   LKey, LCur, LNext: String;
   I: Integer;
@@ -7026,8 +7027,8 @@ end;
 
 procedure TStudioLearnWorkbench.CycleBarVoicPin(const ABarIdx: Integer);
 const
-  CVoics: array[0..6] of String = ('', 'voic_open_triad', 'voic_power_stack',
-    'voic_palm_dyad', 'voic_shell_7th', 'voic_arp_ripple', 'voic_pedal_drone');
+  CVoics: array[0..7] of String = ('', 'voic_open_triad', 'voic_power_stack',
+    'voic_palm_dyad', 'voic_shell_7th', 'voic_arp_ripple', 'voic_pedal_drone', 'voic_offbeat_stab');
 var
   LKey, LCur, LNext: String;
   I: Integer;
@@ -8504,6 +8505,17 @@ begin
           AddFxTelPill('', '16th Hat ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'hat_subdiv_16th', 0) * 100.0)))) + '%');
         if isNumber(LAcProf['drum_dyn_contrast']) then
           AddFxTelPill('', 'Drum Dyn ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'drum_dyn_contrast', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['meter_numerator']) then
+          AddFxTelPill('is-bloom', 'Meter ' + IntToStr(Max(2, Min(7, Trunc(JNum(LAcProf, 'meter_numerator', 4))))) +
+            IfThen(Trunc(JNum(LAcProf, 'meter_numerator', 4)) = 6, '/8', '/4'));
+        if isNumber(LAcProf['triplet_feel']) then
+          AddFxTelPill('is-echo', 'Triplet ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'triplet_feel', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['syncopation']) then
+          AddFxTelPill('is-width', 'Sync ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'syncopation', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['gallop_feel']) and (JNum(LAcProf, 'gallop_feel', 0) >= 0.05) then
+          AddFxTelPill('is-mod', 'Gallop ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'gallop_feel', 0) * 100.0)))) + '%');
+        if isNumber(LAcProf['rhythmic_rest']) then
+          AddFxTelPill('', 'Rest Pocket ' + IntToStr(Max(0, Min(100, Round(JNum(LAcProf, 'rhythmic_rest', 0) * 100.0)))) + '%');
         if LFxTelHtml <> '' then
         begin
           LCard.innerHTML := '<span class="xray-fx-tel-label">FX & Pocket</span>' + LFxTelHtml;
@@ -8636,6 +8648,11 @@ begin
             LRhythmFlow := LRhythmFlow + IfThen(LRhythmFlow <> '', '  |  ', '') +
               'Graph 4 (' + JStr(LRhythmObj, 'shape', '8x4 2D WFC') + '): ' +
               IntToStr(Trunc(JNum(LRhythmObj, 'bars_solved', 0))) + ' bars · ' +
+              IfThen(Trim(JStr(LRhythmObj, 'sub_mode_summary', '')) <> '',
+                'Subdiv: ' + Trim(JStr(LRhythmObj, 'sub_mode_summary', '')) + ' · ', '') +
+              IfThen(isNumber(LRhythmObj['meter_numerator']),
+                'Meter ' + IntToStr(Max(2, Min(7, Trunc(JNum(LRhythmObj, 'meter_numerator', 4))))) +
+                IfThen(Trunc(JNum(LRhythmObj, 'meter_numerator', 4)) = 6, '/8', '/4') + ' · ', '') +
               IntToStr(Trunc(JNum(LRhythmObj, 'limb_collisions', 0))) + ' limb collisions · ' +
               IntToStr(Trunc(JNum(LRhythmObj, 'bass_kick_locked_hits', 0))) + ' bass-kick locks';
         end;
