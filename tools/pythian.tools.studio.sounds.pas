@@ -2497,13 +2497,14 @@ begin
   else if ((LIsRockBand and (LNames[0] <> 'sub-bass') and (LNames[0] <> 'analog-bass')) or (LNames[0] = 'picked-rock-bass')) then
   begin
     AddFx(LMix.Parts[0].Effects, ceLowShelf, ['frequency_hz', 'gain_db'],
-      [78.0, Lerp(2.8, 4.6, Max(LSub, 0.40))]);
+      [74.0, Lerp(3.2, 5.0, Max(LSub, 0.42))]);
+    AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [2.5]);
     AddFx(LMix.Parts[0].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
-      [Lerp(9.5, 16.5, Max(LGrit, LGFuzz)),
-       Lerp(0.18, 0.42, Max(LGrit, LGFuzz)),
-       Min(7500.0, SafeHz(Lerp(2500.0, 3600.0, LB))),
-       Lerp(0.40, 0.62, LB)]);
-    AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [2.2]);
+      [Lerp(11.5, 18.5, Max(LGrit, LGFuzz)),
+       Lerp(0.22, 0.46, Max(LGrit, LGFuzz)),
+       Min(7500.0, SafeHz(Lerp(1750.0, 2650.0, LB))),
+       Lerp(0.28, 0.48, LB)]);
+    AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [0.6]);
   end
   else if LNames[0] = 'sub-bass' then
   begin
@@ -2580,23 +2581,24 @@ begin
   end
   else if LIsGuitarRhythm or (LIsRockBand and (LNames[1] <> 'unison-pad') and (LNames[1] <> 'moving-pad') and (LNames[1] <> 'lofi-keys') and (LNames[1] <> 'electric-piano') and (LNames[1] <> 'additive-keys')) then
   begin
-    { Authentic Celestion/Orange 4x12 rhythm stack: deep power-chord chest body,
-      true 2.35-3.85 kHz speaker-cone rolloff (zero digital buzz), clean dry punch
-      without smearing power chords through heavy chorus }
-    LMix.Parts[1].Pan := -0.44;
-    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [82.0, 0.72]);
-    AddFx(LMix.Parts[1].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [220.0, 0.85, Lerp(3.2, 0.8, LB)]);
+    { Authentic Celestion/Orange 4x12 rhythm stack: pre-amp input push (+4 dB) so
+      power chords hit warm cascaded tube/fuzz sustain, deep chest body, true
+      2.25-3.65 kHz speaker rolloff, and width scaled to measured MidStereoWidth. }
+    LMix.Parts[1].Pan := -Lerp(0.38, 0.56, Max(LWidth, AProfile.MidStereoWidth01));
+    AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'], [80.0, 0.72]);
+    AddFx(LMix.Parts[1].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [210.0, 0.85, Lerp(3.6, 1.0, LB)]);
+    AddFx(LMix.Parts[1].Effects, ceGain, ['gain_db'], [4.0]);
     AddFx(LMix.Parts[1].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
-      [Lerp(15.5, 22.5, Max(LGrit, LGFuzz)),
-       Lerp(0.32, 0.62, Max(LGrit, LGFuzz)),
-       Min(4800.0, SafeHz(Lerp(2350.0, 3850.0, LB))),
-       Lerp(0.20, 0.50, LB)]);
-    AddFx(LMix.Parts[1].Effects, ceGain, ['gain_db'], [2.6]);
+      [Lerp(18.0, 25.0, Max(LGrit, LGFuzz)),
+       Lerp(0.38, 0.72, Max(LGrit, LGFuzz)),
+       Min(4800.0, SafeHz(Lerp(2450.0, 3850.0, LB))),
+       Lerp(0.22, 0.50, LB)]);
+    AddFx(LMix.Parts[1].Effects, ceGain, ['gain_db'], [0.4]);
     if (AProfile.ModulationDepth01 >= 0.42) and (LGFuzz < 0.22) then
       AddFx(LMix.Parts[1].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'],
         [0.36, 2.2, Lerp(0.12, 0.22, AProfile.ModulationDepth01)]);
     AddFx(LMix.Parts[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [Lerp(0.75, 1.35, LSpace), 0.54, 0.70, Lerp(0.90, 1.0, LWidth), Lerp(0.10, 0.17, LSpace)]);
+      [Lerp(0.85, 1.50, LSpace), 0.54, 0.72, Lerp(0.92, 1.0, LWidth), Lerp(0.12, 0.19, LSpace)]);
   end
   else if LIsCleanGuitarRhythm then
   begin
@@ -2696,46 +2698,46 @@ begin
   end
   else if LIsGuitarLead then
   begin
-    LMix.Parts[2].Pan := 0.40;
-    AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [125.0, 0.72]);
-    AddFx(LMix.Parts[2].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [360.0, 0.90, Lerp(3.2, 1.0, LB)]);
-    { Pre-amp input boost (+5.0 dB) so single monophonic lead strings drive the
-      triode preamp into rich singing fuzz/tube compression just like 3-note chords }
-    AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [5.0]);
+    LMix.Parts[2].Pan := Lerp(0.36, 0.54, Max(LWidth, AProfile.MidStereoWidth01));
+    AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [120.0, 0.72]);
+    AddFx(LMix.Parts[2].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [350.0, 0.88, Lerp(3.6, 1.2, LB)]);
+    { Pre-amp input boost (+6.5 dB) so single monophonic lead strings drive the
+      cascaded triode/fuzz stack into creamy, vocal singing sustain }
+    AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [6.5]);
     if LIsSpaciousBlues then
     begin
       { Singing warm blues-psych tube overdrive + true 4x12 cone rolloff + stereo tape echo & FDN hall }
       AddFx(LMix.Parts[2].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
-        [Lerp(16.0, 22.0, Max(LGrit, LGFuzz)),
-         Lerp(0.32, 0.54, Max(LGrit, LGFuzz)),
-         Min(4800.0, SafeHz(Lerp(2350.0, 3850.0, LB))),
-         Lerp(0.22, 0.48, LB)]);
-      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [-1.2]);
+        [Lerp(17.5, 23.5, Max(LGrit, LGFuzz)),
+         Lerp(0.36, 0.58, Max(LGrit, LGFuzz)),
+         Min(4800.0, SafeHz(Lerp(2300.0, 3750.0, LB))),
+         Lerp(0.20, 0.46, LB)]);
+      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [-2.4]);
       AddFx(LMix.Parts[2].Effects, ceTapeEcho,
         ['delay_ms', 'feedback', 'ping_pong', 'tone_hz', 'low_cut_hz', 'wow_depth', 'drive', 'mix'],
-        [LDelayMs, Lerp(0.24, 0.36, LSpace), Lerp(0.70, 0.90, LWidth),
+        [LDelayMs, Lerp(0.24, 0.36, LSpace), Lerp(0.72, 0.92, LWidth),
          Max(600.0, Min(16000.0, SafeHz(Lerp(2000.0, 3600.0, LB)))), 180.0,
          Lerp(0.14, 0.26, LSpace), 0.22, Lerp(0.10, 0.16, LSpace)]);
       AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-        [Lerp(1.45, 2.35, LSpace), 0.52, 0.74, Lerp(0.88, 0.98, LWidth), Lerp(0.13, 0.19, LSpace)]);
+        [Lerp(1.45, 2.35, LSpace), 0.52, 0.74, Lerp(0.90, 0.99, LWidth), Lerp(0.14, 0.21, LSpace)]);
     end
     else
     begin
-      { Thick wooly tube-fuzz lead stack: authentic 2.25-3.75 kHz speaker rolloff
+      { Thick wooly tube-fuzz lead stack: authentic 2.15-3.55 kHz speaker rolloff
         that melts fuzz into creamy sustain instead of fizzy upper-mid buzz }
       AddFx(LMix.Parts[2].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
-        [Lerp(17.5, 24.0, Max(LGrit, LGFuzz)),
-         Lerp(0.42, 0.70, Max(LGrit, LGFuzz)),
-         Min(4800.0, SafeHz(Lerp(2250.0, 3750.0, LB))),
-         Lerp(0.20, 0.46, LB)]);
-      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [-2.0]);
+        [Lerp(19.5, 26.5, Max(LGrit, LGFuzz)),
+         Lerp(0.48, 0.78, Max(LGrit, LGFuzz)),
+         Min(4800.0, SafeHz(Lerp(2350.0, 3750.0, LB))),
+         Lerp(0.22, 0.48, LB)]);
+      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [-2.8]);
       AddFx(LMix.Parts[2].Effects, ceTapeEcho,
         ['delay_ms', 'feedback', 'ping_pong', 'tone_hz', 'low_cut_hz', 'wow_depth', 'drive', 'mix'],
-        [LDelayMs, Lerp(0.20, 0.30, LSpace), Lerp(0.65, 0.88, LWidth),
-         Max(600.0, Min(16000.0, SafeHz(Lerp(1900.0, 3400.0, LB)))), 180.0,
-         Lerp(0.12, 0.22, LSpace), 0.24, Lerp(0.09, 0.15, LSpace)]);
+        [LDelayMs, Lerp(0.22, 0.32, LSpace), Lerp(0.68, 0.90, LWidth),
+         Max(600.0, Min(16000.0, SafeHz(Lerp(1850.0, 3300.0, LB)))), 180.0,
+         Lerp(0.12, 0.22, LSpace), 0.24, Lerp(0.10, 0.17, LSpace)]);
       AddFx(LMix.Parts[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-        [Lerp(1.00, 1.85, LSpace), 0.54, 0.72, Lerp(0.88, 0.98, LWidth), Lerp(0.12, 0.19, LSpace)]);
+        [Lerp(1.10, 1.95, LSpace), 0.54, 0.74, Lerp(0.90, 0.99, LWidth), Lerp(0.13, 0.21, LSpace)]);
     end;
   end
   else if LIsCleanGuitarLead then
@@ -2787,11 +2789,14 @@ begin
   { Part 3: Kick Bus }
   if LIsRockBand then
   begin
-    { Solid chest-level rock kick punch cutting cleanly through heavy rhythm guitars }
+    { Solid chest-level live-room rock kick seated in the same studio air as guitars }
     AddFx(LMix.Parts[3].Effects, ceGain, ['gain_db'], [Lerp(2.8, 3.8, LPunch)]);
-    AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [62.0, Lerp(2.2, 3.6, LSub)]);
-    AddFx(LMix.Parts[3].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [2600.0, 1.25, 3.4]);
-    AddFx(LMix.Parts[3].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [4.2, Min(18000.0, SafeHz(3400.0)), 0.26]);
+    AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [62.0, Lerp(2.4, 3.8, LSub)]);
+    AddFx(LMix.Parts[3].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [2400.0, 1.20, 2.8]);
+    AddFx(LMix.Parts[3].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [4.6, Min(18000.0, SafeHz(3200.0)), 0.28]);
+    if LSpace >= 0.35 then
+      AddFx(LMix.Parts[3].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+        [Lerp(0.55, 0.95, LSpace), 0.62, 0.72, 0.76, Lerp(0.05, 0.10, LSpace)]);
   end
   else
   begin
@@ -2811,17 +2816,17 @@ begin
   { Part 4: Snare Bus }
   if LIsRockBand then
   begin
-    { Natural live rock snare bus: preserve ghost/backbeat/rimshot membrane dynamics
-      with warm shell chest and parallel console saturation (never 100%-wet clipping!). }
+    { Natural live-room rock snare bus: deep shell chest + studio drum-room bloom
+      so snare sits inside the band room instead of sounding like a dry drum machine. }
     AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'], [4.8]);
-    AddFx(LMix.Parts[4].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [195.0, 1.20, 3.2]);
+    AddFx(LMix.Parts[4].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [185.0, 1.15, 3.8]);
     AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'],
-      [SafeHz(Lerp(5800.0, 10800.0, LB)), 0.707]);
+      [SafeHz(Lerp(5600.0, 10200.0, LB)), 0.707]);
     AddFx(LMix.Parts[4].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
-      [Lerp(4.5, 8.5, Max(LPunch, LGrit)), Min(18000.0, SafeHz(Lerp(4400.0, 7600.0, LB))),
-       Lerp(0.22, 0.38, Max(LPunch, LGrit))]);
+      [Lerp(5.0, 9.2, Max(LPunch, LGrit)), Min(18000.0, SafeHz(Lerp(4200.0, 7400.0, LB))),
+       Lerp(0.24, 0.40, Max(LPunch, LGrit))]);
     AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [Lerp(1.15, 1.95, LSpace), 0.44, 0.78, Lerp(0.88, 0.98, LWidth), Lerp(0.16, 0.26, LSpace)]);
+      [Lerp(1.30, 2.15, LSpace), 0.46, 0.80, Lerp(0.92, 0.99, LWidth), Lerp(0.21, 0.33, LSpace)]);
   end
   else
   begin
@@ -2878,16 +2883,17 @@ begin
         [84.0, Lerp(0.0, 1.0, LSub)]);
     if LIsRockBand then
     begin
+      LIntensity := Clamp01(0.42 * LGrit + 0.32 * LGFuzz + 0.26 * (1.0 - LDyn));
       AddFx(LMix.MasterEffects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-        [Lerp(0.56, 0.92, LSpace), 0.50, 0.74, 0.95, Lerp(0.10, 0.16, LSpace)]);
+        [Lerp(0.62, 1.05, LSpace), 0.50, 0.76, 0.96, Lerp(0.11, 0.18, LSpace)]);
       AddFx(LMix.MasterEffects, ceStereoWidth, ['mono_below_hz', 'width'],
-        [128.0, Lerp(1.06, 1.24, LWidth)]);
+        [128.0, Lerp(1.12, 1.34, Max(LWidth, AProfile.MidStereoWidth01))]);
       AddFx(LMix.MasterEffects, ceCompressor, ['threshold_db', 'ratio', 'attack_ms', 'release_ms', 'makeup_db'],
-        [Lerp(-18.0, -16.0, 0.5 * LPunch + 0.5 * LGrit),
-         Lerp(1.75, 2.15, 0.5 * LPunch + 0.5 * LGrit),
-         Lerp(24.0, 18.0, LPunch),
-         Lerp(175.0, 135.0, LPunch),
-         Lerp(1.0, 2.0, 0.5 * LPunch + 0.5 * LGrit)]);
+        [Lerp(-17.5, -19.8, LIntensity),
+         Lerp(1.95, 2.65, LIntensity),
+         Lerp(24.0, 16.0, Max(LPunch, LIntensity)),
+         Lerp(165.0, 120.0, Max(LPunch, LIntensity)),
+         Lerp(1.4, 3.0, LIntensity)]);
     end
     else
     begin

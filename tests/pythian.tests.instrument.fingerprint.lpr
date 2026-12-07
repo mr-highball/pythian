@@ -225,6 +225,34 @@ begin
   Check((Length(LMatches) >= 1) and (LMatches[0].InstrumentId <> 'sho') and (LMatches[0].InstrumentId <> 'choir-aah'),
     'Electronic sub-heavy synth mix avoids acoustic sho/choir false positives (got ' + LMatches[0].InstrumentId + ')');
 
+  { Warm tape-saturated sub-heavy synthwave/chillwave (moderate Grit01=0.34,
+    SubWeight01=0.72, SubBeatDrive01=0.64, low GuitarFuzz01=0.11) must stay
+    electronic/synth and NEVER misclassify into driven rock guitars or live_rock kit. }
+  LSynthCtx.Grit01 := 0.34;
+  LSynthCtx.GuitarFuzz01 := 0.11;
+  LSynthCtx.HarmonicPurity01 := 0.35;
+  LSynthCtx.AttackSoftness01 := 0.89;
+  LSynthCtx.Pluckiness01 := 0.09;
+  LSynthCtx.SpaceTail01 := 0.73;
+  LSynthCtx.DynamicRange01 := 0.11;
+  LSynthCtx.SubWeight01 := 0.72;
+  LSynthCtx.Brightness01 := 0.47;
+  LSynthCtx.DrumPresence01 := 0.72;
+  LSynthCtx.CymbalWash01 := 0.26;
+  LSynthCtx.SubBeatDrive01 := 0.64;
+  LMatches := ScoreCatalogInstrumentsForContext(LLowVec, LSynthCtx, irBass, 3, 0.22);
+  Check((Length(LMatches) >= 1) and (LMatches[0].MixClass <> imcElectricDriven),
+    'Sub-heavy warm synth mix bass rejects driven rock bass (got ' + LMatches[0].InstrumentId + ')');
+  LMatches := ScoreCatalogInstrumentsForContext(LHighVec, LSynthCtx, irHarmony, 3, 0.22);
+  Check((Length(LMatches) >= 1) and (LMatches[0].MixClass <> imcElectricDriven),
+    'Sub-heavy warm synth mix harmony rejects driven rock guitar (got ' + LMatches[0].InstrumentId + ')');
+  LMatches := ScoreCatalogInstrumentsForContext(LHighVec, LSynthCtx, irLead, 3, 0.22);
+  Check((Length(LMatches) >= 1) and (LMatches[0].MixClass <> imcElectricDriven),
+    'Sub-heavy warm synth mix lead rejects driven rock guitar (got ' + LMatches[0].InstrumentId + ')');
+  LKitMatches := ScorePercussionKitsForContext(LPercVec, LPercAux, LSynthCtx, 0.26);
+  Check((Length(LKitMatches) >= 1) and (LKitMatches[0].Character <> pcLiveRock),
+    'Sub-heavy warm synth mix drums reject live_rock kit (got ' + LKitMatches[0].Key + ')');
+
   WriteLn('Instrument fingerprint & full-catalog classifier checks=', GChecks,
     ' instruments=', Length(LFps), ' kits=', Length(LKits));
 end;

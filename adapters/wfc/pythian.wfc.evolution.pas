@@ -852,6 +852,25 @@ begin
           LProdPins[LPinIdx].LeadInstId := AProductionPlan.Bars[B].LeadInstId;
           LProdPins[LPinIdx].PercToken := AProductionPlan.Bars[B].PercToken;
         end
+        else if (K >= 4) and (LTargetW < 32) then
+        begin
+          // Fine-scale refinement rounds (sub-4-bar micro-holes): lock macro section
+          // identity (arc, texture, FX space, voicing & orchestration) so late evolution
+          // polishes drum phrases, lead phrasing & notes without fragmenting sections!
+          LProdPins[LPinIdx].ArcToken := AProductionPlan.Bars[B].ArcToken;
+          LProdPins[LPinIdx].TextureToken := AProductionPlan.Bars[B].TextureToken;
+          LProdPins[LPinIdx].FxToken := AProductionPlan.Bars[B].FxSpaceToken;
+          LProdPins[LPinIdx].VoicingToken := AProductionPlan.Bars[B].VoicingToken;
+          LProdPins[LPinIdx].BassInstId := AProductionPlan.Bars[B].BassInstId;
+          LProdPins[LPinIdx].HarmInstId := AProductionPlan.Bars[B].HarmInstId;
+          LProdPins[LPinIdx].LeadInstId := AProductionPlan.Bars[B].LeadInstId;
+          LProdPins[LPinIdx].PercToken := AProductionPlan.Bars[B].PercToken;
+          if HasOperatorBarPin(AReq.OperatorProductionPins, B, LOpBarPin) then
+          begin
+            if LOpBarPin.DrumPhraseToken <> '' then LProdPins[LPinIdx].DrumPhraseToken := LOpBarPin.DrumPhraseToken;
+            if LOpBarPin.GroovePatternToken <> '' then LProdPins[LPinIdx].GroovePatternToken := LOpBarPin.GroovePatternToken;
+          end;
+        end
         else if HasOperatorBarPin(AReq.OperatorProductionPins, B, LOpBarPin) then
         begin
           // Preserve any explicit operator pins even inside carved macro slices

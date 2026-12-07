@@ -34,7 +34,7 @@ uses fpjson, pythian.progress, pythian.wfc.musical.corpus,
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v11';
+  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v12';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 
@@ -565,7 +565,7 @@ begin
   if AForcedTempoUs > 0 then
     LClampedForcedTempo := Max(250000, Min(1500000, AForcedTempoUs));
   LKeyInput := StudioPlaylistAnalysisPolicy + '|' + MusicalProposalPolicy + '|' +
-    AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames);
+    AcousticProfilePolicy + '|' + AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames);
   if LClampedForcedTempo > 0 then
     LKeyInput := LKeyInput + '|tempo=' + IntToStr(LClampedForcedTempo);
   LKey := StudioTextHash(LKeyInput);

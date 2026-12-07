@@ -163,8 +163,14 @@ type
     FFuzz: Double;
     FStage1Bias: Double;
     FStage1BiasOffset: Double;
+    FStage2Bias: Double;
+    FStage2BiasOffset: Double;
     FOutTrim: Double;
     FStageCoeff: Double;
+    FSustainAmt: Double;
+    FAmpEnv: Double;
+    FAmpAtk: Double;
+    FAmpRel: Double;
     FHistL0, FHistL1, FHistL2: Double;
     FHistR0, FHistR1, FHistR2: Double;
     FStageLpL, FStageLpR: Double;
@@ -520,10 +526,19 @@ begin
   FFuzz := AFuzz;
   FStage1Bias := 0.16 + 0.14 * FFuzz;
   FStage1BiasOffset := SoftSatTanh(FStage1Bias);
-  FOutTrim := 0.65 / Max(1.0, Power(FDriveGain, 0.24));
+  FStage2Bias := 0.08 + 0.10 * FFuzz;
+  FStage2BiasOffset := SoftSatTanh(FStage2Bias);
+  FOutTrim := 0.60 / Max(1.0, Power(FDriveGain, 0.22));
+  { Smooth guitar-amp sustain compression engages strictly for driven stacks
+    (ADriveDb > 10 dB) so decaying plucked strings sing inside tube saturation
+    instead of dropping back into thin linear decay after 120 ms. }
+  FSustainAmt := Max(0.0, Min(1.0, (ADriveDb - 10.0) / 14.0)) *
+    Max(0.0, Min(1.0, 0.35 + 0.85 * FFuzz));
+  FAmpAtk := 1.0 - Exp(-1.0 / Max(1.0, 0.004 * ASampleRate));
+  FAmpRel := 1.0 - Exp(-1.0 / Max(1.0, 0.180 * ASampleRate));
   LMaxHz := ASampleRate * 0.44;
   LClampedCab := Min(ACabHz, LMaxHz);
-  FStageCoeff := 1.0 - Exp(-2.0 * Pi * Min(7200.0, LMaxHz) / (ASampleRate * 4.0));
+  FStageCoeff := 1.0 - Exp(-2.0 * Pi * Min(6200.0 - 1400.0 * FFuzz, LMaxHz) / (ASampleRate * 4.0));
 
   { 4th-order Butterworth anti-aliasing decimation filter at 0.42 * SampleRate
     (normalized to 4x rate -> fc / Fs4 = 0.105, identical across all sample rates). }
@@ -540,10 +555,10 @@ begin
   FDcPole := Exp(-2.0 * Pi * LDcHz / ASampleRate);
   FDcGain := 0.5 * (1.0 + FDcPole);
 
-  { 420 Hz one-pole HPF on the 1.15 ms dual-mic side reflection keeps bass dead-center
-    while opening rhythm & lead cabs into a natural double-tracked stereo stage }
-  FMicDelayFrames := Max(1.0, 1.15 * ASampleRate / 1000.0);
-  FMicSidePole := Exp(-2.0 * Pi * Min(420.0, LMaxHz) / ASampleRate);
+  { 280 Hz one-pole HPF on the 2.40 ms dual-mic side reflection keeps bass dead-center
+    while opening rhythm & lead cabs into a wide double-tracked stereo wall (100% mono-safe). }
+  FMicDelayFrames := Max(1.0, 2.40 * ASampleRate / 1000.0);
+  FMicSidePole := Exp(-2.0 * Pi * Min(280.0, LMaxHz) / ASampleRate);
   FMicSideGain := 0.5 * (1.0 + FMicSidePole);
 
   try
@@ -685,22 +700,25 @@ begin
   FDcStateR := 0;
   FMicSidePrevIn := 0;
   FMicSideState := 0;
+  FAmpEnv := 0;
 end;
 
 function TAmpCabEffect.ClipChannel(const X: Double; var AStageLp: Double): Double;
 var
-  LStage1, LStage2, LFuzzDrive, LHard: Double;
+  LStage1, LStage2, LFuzzDrive, LHard, LBlend: Double;
 begin
   { Stage 1: Asymmetric triode preamp (adds warm even-order 2nd harmonics) }
   LStage1 := SoftSatTanh(X * FDriveGain + FStage1Bias) - FStage1BiasOffset;
-  { Interstage coupling lowpass prevents harsh intermodulation aliasing }
+  { Interstage coupling lowpass keeps stacked fuzz wooly rather than fizzy }
   AStageLp := AStageLp + FStageCoeff * (LStage1 - AStageLp);
   if Abs(AStageLp) < 1e-24 then AStageLp := 0;
-  { Stage 2: Velvety power-amp tube saturation blended with warm soft-knee fuzz }
-  LFuzzDrive := 1.12 + 2.6 * FFuzz;
-  LStage2 := SoftSatTanh(AStageLp * LFuzzDrive);
-  LHard := SoftSatTanh(AStageLp * (1.8 + 4.2 * FFuzz)) * 0.88;
-  Result := LStage2 * (1.0 - 0.22 * FFuzz) + LHard * (0.22 * FFuzz);
+  { Stage 2: High-gain asymmetric fuzz/overdrive stack (Big-Muff / Orange warmth) }
+  LFuzzDrive := 1.45 + 3.8 * FFuzz;
+  LStage2 := SoftSatTanh(AStageLp * LFuzzDrive - FStage2Bias) + FStage2BiasOffset;
+  { Stage 3: Creamy power-amp soft compression wall }
+  LHard := SoftSatTanh(LStage2 * (1.85 + 3.4 * FFuzz)) * 0.90;
+  LBlend := 0.26 + 0.24 * FFuzz;
+  Result := LStage2 * (1.0 - LBlend) + LHard * LBlend;
 end;
 
 function TAmpCabEffect.DecimateStep(const X: Double;
@@ -730,7 +748,7 @@ end;
 procedure TAmpCabEffect.Process(const ALeft, ARight: Double;
   out AOutputLeft, AOutputRight: Double);
 var
-  LPreL, LPreR: Double;
+  LPreL, LPreR, LPeak, LSusGate, LSusGain: Double;
   LSub1, LSub2, LSub3, LSub4: Double;
   LDecL, LDecR: Double;
   LDcL, LDcR: Double;
@@ -744,6 +762,28 @@ begin
 
   FPreHpf.ProcessStereo(ALeft, ARight, LPreL, LPreR);
   FPreMid.ProcessStereo(LPreL, LPreR, LPreL, LPreR);
+
+  { Smooth driven-amp sustain leveller: keeps decaying guitar strings inside warm
+    tube/fuzz saturation without amplifying silence (gated below 0.0025). }
+  if FSustainAmt > 1e-4 then
+  begin
+    LPeak := Max(Abs(LPreL), Abs(LPreR));
+    if LPeak > FAmpEnv then
+      FAmpEnv := FAmpEnv + FAmpAtk * (LPeak - FAmpEnv)
+    else
+      FAmpEnv := FAmpEnv + FAmpRel * (LPeak - FAmpEnv);
+    if Abs(FAmpEnv) < 1e-24 then FAmpEnv := 0;
+    if FAmpEnv > 0.0025 then
+    begin
+      LSusGate := Min(1.0, (FAmpEnv - 0.0025) / 0.0150);
+      LSusGain := 1.0 + FSustainAmt * LSusGate * (Min(2.10, 0.11 / Max(0.048, FAmpEnv)) - 1.0);
+      if LSusGain > 1.0 then
+      begin
+        LPreL := LPreL * LSusGain;
+        LPreR := LPreR * LSusGain;
+      end;
+    end;
+  end;
 
   { 4x oversampled waveshaping (Catmull-Rom cubic interpolation + 4th-order
     Butterworth anti-aliasing decimation at 0.42 * SampleRate) }
@@ -795,9 +835,9 @@ begin
   FCabLp1.ProcessStereo(LCabL, LCabR, LCabL, LCabR);
   FCabLp2.ProcessStereo(LCabL, LCabR, LCabL, LCabR);
 
-  { Dual-mic subtle stereo dimension: complementary Lauridsen +/-0.28 high-passed
-    0.55 ms micro-reflection cancels cleanly in mono (zero mono comb filtering),
-    keeps bass dead-center, balances L/R levels, and maintains >0.7 correlation }
+  { Dual-mic double-tracked stereo dimension: complementary Lauridsen +/-0.62
+    high-passed 2.40 ms reflection cancels identically in mono (zero comb filtering),
+    keeps <280 Hz bass dead-center, and opens guitars into a wide stereo wall. }
   LMicOutL := FMicL.Process(LCabL);
   LMicOutR := FMicR.Process(LCabR);
   LDelayR := FMicDelayR.Read(FMicDelayFrames);
@@ -806,8 +846,8 @@ begin
   FMicSidePrevIn := LDelayR;
   if Abs(LSideHp) < 1e-24 then LSideHp := 0;
   FMicSideState := LSideHp;
-  AOutputLeft := (LMicOutL + 0.50 * LSideHp) * 0.92;
-  AOutputRight := (LMicOutR - 0.50 * LSideHp) * 0.92;
+  AOutputLeft := (LMicOutL + 0.62 * LSideHp) * 0.86;
+  AOutputRight := (LMicOutR - 0.62 * LSideHp) * 0.86;
 end;
 
 function TAmpCabEffect.FrameCost: Integer;

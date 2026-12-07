@@ -130,6 +130,7 @@ type
     Brightness01: Double;
     DrumPresence01: Double;
     CymbalWash01: Double;
+    SubBeatDrive01: Double;
   end;
 
   { Experimental pure-DSP residual timbre alignment operator (A * X + beta).
@@ -357,20 +358,22 @@ begin
   { 2. Nonlinear Harmonic Quirk Transfer:
        - Positive residual Grit + OddHarmonic drives symmetric odd-order fuzz/bite.
        - Positive residual Grit + low/negative OddHarmonic drives warm asymmetric
-         even-order tube/tape/body saturation. }
-  LFuzzRaw := Max(0.0, LDg * 0.85 + Max(0.0, LDf) * 0.25);
-  Result.OddDrive := Clamp01(LFuzzRaw * (0.45 + 0.75 * Clamp01(ASourceVec.OddHarmonic01 + 0.4 * LDo)) +
-    Max(0.0, LDo) * 0.35 * ASourceVec.Grit01);
-  Result.EvenDrive := Clamp01(LFuzzRaw * (0.45 + 0.75 * Clamp01(1.0 - ASourceVec.OddHarmonic01 - 0.35 * LDo)) +
-    Max(0.0, -LDc) * 0.22 * (0.35 + 0.65 * ASourceVec.Grit01));
+         even-order tube/tape/body saturation.
+       Prefer real harmonic saturation over broadband white-noise injection so
+       driven sources sound warm & saturated instead of fizzy. }
+  LFuzzRaw := Max(0.0, LDg * 1.05 + Max(0.0, LDf) * 0.35);
+  Result.OddDrive := Clamp01(LFuzzRaw * (0.50 + 0.78 * Clamp01(ASourceVec.OddHarmonic01 + 0.4 * LDo)) +
+    Max(0.0, LDo) * 0.38 * ASourceVec.Grit01);
+  Result.EvenDrive := Clamp01(LFuzzRaw * (0.50 + 0.78 * Clamp01(1.0 - ASourceVec.OddHarmonic01 - 0.35 * LDo)) +
+    Max(0.0, -LDc) * 0.25 * (0.35 + 0.65 * ASourceVec.Grit01));
 
   { 3. Signal-Coupled Envelope-Following Noise / Fuzz / Air Quirk Operator (beta):
-       Directly captures the gritty/fuzzy/breathy micro-texture residual between
-       smooth synthetic DSP waveforms and real mic'd acoustic/amp/tape recordings!
+       Bounded organic pick/tape/amp air micro-texture (capped <= 0.38 so driven
+       sources rely on nonlinear harmonic clipping rather than white-noise hiss).
        Always gated by signal envelope inside TAdaptiveTimbreEffect (0.0 on silence). }
-  LNoiseRaw := Max(0.0, LDf) * 0.55 + Max(0.0, LDi) * 0.45 + Max(0.0, LDg) * 0.40 +
-    0.16 * Clamp01(ASourceVec.Flatness01 * 0.5 + ASourceVec.Grit01 * 0.5);
-  Result.NoiseFuzz := Clamp01(LNoiseRaw * 1.15);
+  LNoiseRaw := Max(0.0, LDf) * 0.28 + Max(0.0, LDi) * 0.26 + Max(0.0, LDg) * 0.14 +
+    0.06 * Clamp01(ASourceVec.Flatness01 * 0.5 + ASourceVec.Grit01 * 0.5);
+  Result.NoiseFuzz := ClampRange(LNoiseRaw * 0.85, 0.0, 0.38);
   Result.NoiseToneHz := ClampRange(Exp(Ln(850.0) +
     Clamp01(0.50 * ASourceVec.Centroid01 + 0.30 * ASourceVec.FormantF201 + 0.20 * ASourceVec.HighHarmRoll01) *
     (Ln(6800.0) - Ln(850.0))), 850.0, 6800.0);
@@ -1372,6 +1375,25 @@ begin
     ARole, ATopK, ATemperature);
 end;
 
+function FullMixGuitarDrive01(const AContext: TFullMixAcousticContext): Double;
+var
+  LFuzzAbove, LGritAbove, LSubSynthDamp: Double;
+begin
+  if not AContext.Valid then Exit(0.0);
+  { Physical mid-band guitar-amp wall drive: preserves full sensitivity on
+    moderate 2-second rock windows (GuitarFuzz01 >= 0.15, low sub-bass) while
+    cleanly attenuating to ~0 when electronic sub-bass or sequenced 16th pulse
+    dominates without a mid-band guitar fuzz wall. }
+  LFuzzAbove := Clamp01((AContext.GuitarFuzz01 - 0.04) / 0.16);
+  LGritAbove := Clamp01((AContext.Grit01 - 0.16) / 0.26);
+  LSubSynthDamp := Clamp01(1.0 -
+    Clamp01((AContext.SubWeight01 - 0.50) / 0.22) * 0.85 *
+    Clamp01((0.20 - AContext.GuitarFuzz01) / 0.09) -
+    Clamp01((AContext.SubBeatDrive01 - 0.30) / 0.32) * 0.55 *
+    Clamp01((0.22 - AContext.GuitarFuzz01) / 0.10));
+  Result := Clamp01((0.62 * LFuzzAbove + 0.38 * LGritAbove) * LSubSynthDamp);
+end;
+
 function ScoreCatalogInstrumentsForContext(const AObserved: TTimbreVector;
   const AContext: TFullMixAcousticContext; const ARole: TInstrumentRole;
   const ATopK: Integer; const ATemperature: Double): TInstrumentMatches;
@@ -1403,9 +1425,7 @@ begin
       0.42 * (1.0 - AContext.HarmonicPurity01) +
       0.33 * (1.0 - Min(1.0, AContext.DynamicRange01 * 1.6)) +
       0.25 * AContext.DrumPresence01);
-    LGlobalDrive := Clamp01(
-      0.62 * (AContext.GuitarFuzz01 / 0.20) +
-      0.38 * Max(0.0, AContext.Grit01 - 0.16) / 0.26);
+    LGlobalDrive := FullMixGuitarDrive01(AContext);
     if ARole = irBass then
       LBandDrive := Clamp01(0.85 * LGlobalDrive + 0.15 * Clamp01((AObserved.Grit01 - 0.14) / 0.36))
     else
@@ -1420,9 +1440,10 @@ begin
       0.28 * AContext.DynamicRange01 +
       0.20 * (1.0 - AContext.Grit01));
     LSynth01 := Clamp01(
-      0.52 * Max(0.0, AContext.SubWeight01 - 0.42) / 0.32 +
-      0.24 * Max(0.0, 0.58 - AContext.HarmonicPurity01) / 0.35 +
-      0.24 * Max(0.0, 0.14 - AContext.CymbalWash01) / 0.14) *
+      0.46 * Clamp01((AContext.SubWeight01 - 0.42) / 0.30) +
+      0.28 * Clamp01((AContext.SubBeatDrive01 - 0.18) / 0.42) +
+      0.16 * Clamp01((0.58 - AContext.HarmonicPurity01) / 0.35) +
+      0.10 * Clamp01((0.16 - AContext.CymbalWash01) / 0.16)) *
       Clamp01(1.0 - LGlobalDrive * 1.15);
     LAmbient01 := Clamp01(
       0.48 * AContext.SpaceTail01 +
@@ -1444,12 +1465,15 @@ begin
       LClassPen := 0.0;
       case LFps[I].MixClass of
         imcElectricDriven:
-          { Driven electric guitars/bass match high physical saturation;
-            strongly discouraged when clean/pure acoustic material is measured. }
-          LClassPen := 0.34 * (1.0 - LBandDrive) * Clamp01(0.35 + LPure01);
+          { Driven electric guitars/bass match high physical guitar-amp drive;
+            strongly discouraged on clean acoustic or sub-heavy electronic synth mixes. }
+          LClassPen := 0.34 * (1.0 - LBandDrive) * Clamp01(0.35 + LPure01) +
+            0.26 * Max(0.0, LSynth01 - 0.35);
         imcElectricClean:
         begin
-          LClassPen := 0.28 * Max(0.0, LBandDrive - 0.28) + 0.16 * Max(0.0, LSynth01 - 0.50);
+          LClassPen := 0.42 * Max(0.0, LBandDrive - 0.22) + 0.22 * Max(0.0, LSynth01 - 0.42);
+          if (LFps[I].Category = icGuitarPlucked) and (LSynth01 > 0.50) and (AContext.Pluckiness01 < 0.22) then
+            LClassPen := LClassPen + 0.10 * (LSynth01 - 0.50) * Clamp01((0.22 - AContext.Pluckiness01) / 0.14);
           if (LPure01 > 0.72) and (AContext.DrumPresence01 < 0.15) then
             LClassPen := LClassPen + 0.08 * (LPure01 - 0.60);
         end;
@@ -1551,8 +1575,7 @@ begin
   if AContext.Valid then
   begin
     LStemBleed := Clamp01((AObserved.SustainRatio01 - 0.30) / 0.42);
-    LDrive01 := Clamp01(0.56 * (AContext.GuitarFuzz01 / 0.28) +
-      0.44 * Max(0.0, AContext.Grit01 - 0.16) / 0.34);
+    LDrive01 := FullMixGuitarDrive01(AContext);
     LPure01 := Clamp01(0.55 * AContext.HarmonicPurity01 + 0.25 * AContext.DynamicRange01 +
       0.20 * (1.0 - AContext.Grit01));
   end;
@@ -1583,8 +1606,10 @@ begin
       case LFps[I].Character of
         pcLiveRock:
         begin
-          { Live rock kit aligns with driven saturation, punchy low end, and cymbal energy. }
-          LKitPen := 0.24 * Max(0.0, 0.35 - LDrive01) * Max(0.0, 0.22 - AContext.CymbalWash01) * 3.0;
+          { Live rock kit aligns with driven guitar saturation, punchy low end, and cymbal energy;
+            discouraged on sub-heavy electronic mixes with low guitar-amp wall drive. }
+          LKitPen := 0.24 * Max(0.0, 0.35 - LDrive01) * Max(0.0, 0.22 - AContext.CymbalWash01) * 3.0 +
+            0.20 * Clamp01((AContext.SubWeight01 - 0.52) / 0.24) * Clamp01((0.20 - LDrive01) / 0.20);
           if (LDrive01 > 0.45) and (AAux.LowPunch01 > 0.45) then
             LKitPen := LKitPen - 0.14 * LDrive01;
         end;
@@ -1619,6 +1644,8 @@ begin
             0.14 * Max(0.0, AContext.CymbalWash01 - 0.20);
           if (AContext.SubWeight01 > 0.55) and (LDrive01 < 0.20) and (LPure01 < 0.50) then
             LKitPen := LKitPen - 0.10 * AContext.SubWeight01;
+          if (AContext.SubBeatDrive01 > 0.35) and (LDrive01 < 0.20) then
+            LKitPen := LKitPen - 0.06 * Clamp01((AContext.SubBeatDrive01 - 0.30) / 0.40);
         end;
         pcStandard:
           LKitPen := 0.08;

@@ -36,7 +36,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v11';
+  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v12';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -834,6 +834,7 @@ begin
   Result.Brightness01 := AProfile.Brightness01;
   Result.DrumPresence01 := AProfile.DrumPresence01;
   Result.CymbalWash01 := AProfile.CymbalWash01;
+  Result.SubBeatDrive01 := AProfile.SubBeatDrive01;
 end;
 
 procedure PopulateProfileBandTimbres(const AClip, AHarmonic, APercussive: TAudioClip;
@@ -1035,6 +1036,7 @@ var
   LSwKickFlux, LSwSnareFlux, LSwHatFlux: Double;
   LKickMean, LKickPeakV, LSnareMean, LSnarePeakV, LHatMean: Double;
   LKickCent, LSnareCent, LDeltBins, LLagMs, LHatOnE, LHat16E: Double;
+  LHatTrough, LHatFloor, LHat16Avg, LHat16Mod: Double;
   LSwBeatMs, LPercFloor, LPercP35, LPercP95, LJitterSqSum, LPeakBinF, LOffBinF, LDistBins, LDist0, LDist1: Double;
   LBandDynSum, LBandFloor: Double;
   LBandDynCnt, LBandIdx: Integer;
@@ -2159,21 +2161,30 @@ begin
       end;
 
       { HatSubdiv16th01: excess high-band (>4.8 kHz) onset flux on odd 16th-note
-        subdivisions (bins 6 & 18 +/-1) vs 8th-note beats (bins 0 & 12 +/-1). }
+        subdivisions (bins 6 & 18 +/-1) vs 8th-note beats (bins 0 & 12 +/-1),
+        strictly gated above the inter-16th 32nd-note trough floor (bins 3, 9, 15, 21)
+        so broadband guitar fuzz or continuous cymbal wash never spoofs 16th hats. }
       Result.HatSubdiv16th01 := 0.0;
       if LHatMean > 1E-7 then
       begin
+        LHatTrough := 0.25 * (
+          LHatBins[(LPeakBin + 3) mod 24] + LHatBins[(LPeakBin + 9) mod 24] +
+          LHatBins[(LPeakBin + 15) mod 24] + LHatBins[(LPeakBin + 21) mod 24]);
+        LHatFloor := Max(LHatMean * 1.02, LHatTrough * 1.10);
+        LHat16Avg := 0.5 * (
+          LHatBins[(LPeakBin + 6) mod 24] + LHatBins[(LPeakBin + 18) mod 24]);
+        LHat16Mod := Clamp01(((LHat16Avg / Max(1E-7, LHatTrough)) - 1.08) / 0.55);
         LHatOnE := 0.0;
         LHat16E := 0.0;
         for I := -1 to 1 do
         begin
-          LHatOnE := LHatOnE + Max(0.0, LHatBins[(LPeakBin + I + 24) mod 24] - LHatMean * 0.85) +
-            Max(0.0, LHatBins[(LPeakBin + 12 + I + 24) mod 24] - LHatMean * 0.85);
-          LHat16E := LHat16E + Max(0.0, LHatBins[(LPeakBin + 6 + I + 24) mod 24] - LHatMean * 0.85) +
-            Max(0.0, LHatBins[(LPeakBin + 18 + I + 24) mod 24] - LHatMean * 0.85);
+          LHatOnE := LHatOnE + Max(0.0, LHatBins[(LPeakBin + I + 24) mod 24] - LHatFloor) +
+            Max(0.0, LHatBins[(LPeakBin + 12 + I + 24) mod 24] - LHatFloor);
+          LHat16E := LHat16E + Max(0.0, LHatBins[(LPeakBin + 6 + I + 24) mod 24] - LHatFloor) +
+            Max(0.0, LHatBins[(LPeakBin + 18 + I + 24) mod 24] - LHatFloor);
         end;
-        if (LHatOnE + LHat16E) > LHatMean * 0.25 then
-          Result.HatSubdiv16th01 := Clamp01((LHat16E / (LHatOnE + LHat16E)) * 2.15);
+        if ((LHatOnE + LHat16E) > LHatMean * 0.20) and (LHat16E > LHatMean * 0.08) then
+          Result.HatSubdiv16th01 := Clamp01((LHat16E / (LHatOnE + LHat16E)) * 2.05 * LHat16Mod);
       end;
 
       { DrumDynContrast01 & DrumMicroJitter01 from detected 5 ms percussive spikes }

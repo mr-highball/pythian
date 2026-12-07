@@ -1732,7 +1732,59 @@ var
   procedure SmoothUnpinnedArcAndTextureIslands;
   var
     LPassIdx, LX, LPeakCount, LLeftRun, LRightRun, LK, LDropRun: Integer;
-    LLeftOk, LRightOk, LChanged: Boolean;
+    LP0, LP1, LJ, LCnt, LBestCnt: Integer;
+    LBestTok: String;
+    LLeftOk, LRightOk, LChanged, LHasSpecialOrPin: Boolean;
+    function FxCompatibleWithArc(const AFx, AArc: String): Boolean;
+    begin
+      Result := True;
+      if (AFx = 'fx_gated_hall') and
+         ((AArc = 'arc_intro') or (AArc = 'arc_drop') or (AArc = 'arc_resolve')) then
+        Exit(False);
+      if (AFx = 'fx_cavern_wash') and (AArc = 'arc_peak') then
+        Exit(False);
+      if (AFx = 'fx_dry_intimate') and (AArc = 'arc_peak') then
+        Exit(False);
+      if (AFx = 'fx_dub_echo') and (AArc = 'arc_intro') then
+        Exit(False);
+      if (AFx = 'fx_wide_chorus') and (AArc = 'arc_drop') then
+        Exit(False);
+    end;
+    function VoicCompatibleWithArcTex(const AVoic, AArc, ATex: String): Boolean;
+    begin
+      Result := True;
+      if AVoic = 'voic_open_triad' then Exit(True);
+      if AVoic = 'voic_power_stack' then
+        Exit(((AArc = 'arc_pulse') or (AArc = 'arc_lift') or (AArc = 'arc_peak') or (AArc = 'arc_resolve')) and
+             ((ATex = 'tex_power_riff') or (ATex = 'tex_palm_chug') or (ATex = 'tex_halftime_heavy') or
+              (ATex = 'tex_eighth_drive') or (ATex = 'tex_octave_pump') or (ATex = 'tex_strum_groove') or
+              (ATex = 'tex_blues_pocket') or (ATex = 'tex_warm_pocket') or (ATex = 'tex_triplet_groove') or
+              (ATex = 'tex_gallop_drive')));
+      if AVoic = 'voic_palm_dyad' then
+        Exit(((AArc = 'arc_pulse') or (AArc = 'arc_lift') or (AArc = 'arc_peak')) and
+             ((ATex = 'tex_palm_chug') or (ATex = 'tex_power_riff') or (ATex = 'tex_eighth_drive') or
+              (ATex = 'tex_halftime_heavy') or (ATex = 'tex_gated_pulse') or (ATex = 'tex_triplet_groove') or
+              (ATex = 'tex_gallop_drive')));
+      if AVoic = 'voic_shell_7th' then
+        Exit((ATex = 'tex_warm_pocket') or (ATex = 'tex_open_wash') or (ATex = 'tex_blues_pocket') or
+             (ATex = 'tex_strum_groove') or (ATex = 'tex_chamber_poly') or (ATex = 'tex_chime_eighth') or
+             (ATex = 'tex_arpeggio_flow') or (ATex = 'tex_triplet_groove') or (ATex = 'tex_syncopated_chop') or
+             (ATex = 'tex_waltz_sway'));
+      if AVoic = 'voic_arp_ripple' then
+        Exit((AArc <> 'arc_drop') and
+             ((ATex = 'tex_arpeggio_flow') or (ATex = 'tex_arp16_up') or (ATex = 'tex_arp16_updown') or
+              (ATex = 'tex_chime_eighth') or (ATex = 'tex_chamber_poly') or (ATex = 'tex_open_wash') or
+              (ATex = 'tex_warm_pocket') or (ATex = 'tex_strum_groove') or (ATex = 'tex_waltz_sway')));
+      if AVoic = 'voic_pedal_drone' then
+        Exit((AArc <> 'arc_peak') and
+             ((ATex = 'tex_open_wash') or (ATex = 'tex_halftime_heavy') or (ATex = 'tex_blues_pocket') or
+              (ATex = 'tex_warm_pocket') or (ATex = 'tex_power_riff') or (ATex = 'tex_gated_pulse') or
+              (ATex = 'tex_triplet_groove') or (ATex = 'tex_waltz_sway')));
+      if AVoic = 'voic_offbeat_stab' then
+        Exit((AArc <> 'arc_drop') and
+             ((ATex = 'tex_syncopated_chop') or (ATex = 'tex_triplet_groove') or (ATex = 'tex_strum_groove') or
+              (ATex = 'tex_blues_pocket') or (ATex = 'tex_warm_pocket') or (ATex = 'tex_power_riff')));
+    end;
     function TexCompatibleWithArc(const ATex, AArc: String): Boolean;
     var
       LArcK: TProductionArcKind;
@@ -1921,15 +1973,57 @@ var
     end;
 
     { Step 3: Smooth isolated 1-bar unpinned A-B-A fx_space, groove_pattern &
-      voicing_role flips while strictly preserving explicit operator pins and
+      voicing_role flips plus 4-bar phrase inertia on longer tracks (>= 8 bars)
+      while strictly preserving explicit operator pins, cross-pass rules, and
       drum fill patterns. }
     if Length(LPass3) = LBars then
+    begin
       for LX := 1 to LBars - 2 do
       begin
         if LPinFx[LX] <> '' then Continue;
-        if (LPass3[LX - 1] = LPass3[LX + 1]) and (LPass3[LX] <> LPass3[LX - 1]) then
+        if (LPass3[LX - 1] = LPass3[LX + 1]) and (LPass3[LX] <> LPass3[LX - 1]) and
+           FxCompatibleWithArc(LPass3[LX - 1], LPass0[LX]) then
           LPass3[LX] := LPass3[LX - 1];
       end;
+      if LBars >= 8 then
+      begin
+        LP0 := 0;
+        while LP0 < LBars do
+        begin
+          LP1 := Min(LBars - 1, LP0 + 3);
+          LHasSpecialOrPin := False;
+          for LX := LP0 to LP1 do
+            if (LPinFx[LX] <> '') or (LPass0[LX] = 'arc_drop') or
+               (LPass0[LX] = 'arc_intro') or (LPass0[LX] = 'arc_resolve') then
+            begin
+              LHasSpecialOrPin := True;
+              Break;
+            end;
+          if not LHasSpecialOrPin then
+          begin
+            LBestTok := '';
+            LBestCnt := -1;
+            for LX := LP0 to LP1 do
+            begin
+              LCnt := 0;
+              for LJ := LP0 to LP1 do
+                if LPass3[LJ] = LPass3[LX] then Inc(LCnt);
+              if (LP0 > 0) and (LPass3[LX] = LPass3[LP0 - 1]) then Inc(LCnt);
+              if LCnt > LBestCnt then
+              begin
+                LBestCnt := LCnt;
+                LBestTok := LPass3[LX];
+              end;
+            end;
+            if LBestTok <> '' then
+              for LX := LP0 to LP1 do
+                if FxCompatibleWithArc(LBestTok, LPass0[LX]) then
+                  LPass3[LX] := LBestTok;
+          end;
+          Inc(LP0, 4);
+        end;
+      end;
+    end;
     if Length(LPass5) = LBars then
     begin
       { Guarantee Pass 4 (drum_phrase) <-> Pass 5 (groove_pattern) fill alignment
@@ -1989,6 +2083,46 @@ var
          (LPass0[0] = LPass0[1]) and (LPass1[0] = LPass1[1]) and
          (LPass6[0] <> LPass6[1]) then
         LPass6[0] := LPass6[1];
+      { Phrase-level 4-bar voicing inertia on >= 8-bar songs: keeps guitar/keys
+        riff voicings locked across 4-bar sections while honoring every pin &
+        cross-pass arc/texture compatibility constraint. }
+      if LBars >= 8 then
+      begin
+        LP0 := 0;
+        while LP0 < LBars do
+        begin
+          LP1 := Min(LBars - 1, LP0 + 3);
+          LHasSpecialOrPin := False;
+          for LX := LP0 to LP1 do
+            if LPinVoic[LX] <> '' then
+            begin
+              LHasSpecialOrPin := True;
+              Break;
+            end;
+          if not LHasSpecialOrPin then
+          begin
+            LBestTok := '';
+            LBestCnt := -1;
+            for LX := LP0 to LP1 do
+            begin
+              LCnt := 0;
+              for LJ := LP0 to LP1 do
+                if LPass6[LJ] = LPass6[LX] then Inc(LCnt);
+              if (LP0 > 0) and (LPass6[LX] = LPass6[LP0 - 1]) then Inc(LCnt);
+              if LCnt > LBestCnt then
+              begin
+                LBestCnt := LCnt;
+                LBestTok := LPass6[LX];
+              end;
+            end;
+            if LBestTok <> '' then
+              for LX := LP0 to LP1 do
+                if VoicCompatibleWithArcTex(LBestTok, LPass0[LX], LPass1[LX]) then
+                  LPass6[LX] := LBestTok;
+          end;
+          Inc(LP0, 4);
+        end;
+      end;
     end;
   end;
 
@@ -3319,15 +3453,15 @@ begin
   // Populate Pass 6 (voicing_role) weights universally from grit/fuzz/pluck/space/polyphony
   if AProfile.Valid then
   begin
-    LCleanSpace := Clamp01(1.0 - Max(Clamp01(AProfile.GuitarFuzz01) * 1.55,
-      Max(0.0, Clamp01(AProfile.Grit01) - 0.35) * 1.40));
+    LCleanSpace := Clamp01(1.0 - Max(Clamp01(AProfile.GuitarFuzz01) * 1.65,
+      Max(0.0, Clamp01(AProfile.Grit01) - 0.30) * 1.55));
     LSpace := Clamp01(Max(AProfile.SpaceTail01, AProfile.MidSpaceTail01));
-    LVoicW[pvrOpenTriad] := 8 + Round(LCleanSpace * 10.0 + Clamp01(AProfile.HarmonicPurity01) * 6.0);
-    LVoicW[pvrPowerStack] := 2 + Round((1.0 - LCleanSpace) * 24.0 + Clamp01(AProfile.GuitarFuzz01) * 10.0);
-    LVoicW[pvrPalmDyad] := 2 + Round((1.0 - LCleanSpace) * 14.0 + Clamp01(AProfile.SubBeatDrive01) * 10.0);
-    LVoicW[pvrShellSeventh] := 2 + Round(LCleanSpace * 18.0 * (0.45 + 0.55 * (1.0 - Clamp01(AProfile.Brightness01))));
-    LVoicW[pvrArpRipple] := 2 + Round(Clamp01(AProfile.Pluckiness01) * 16.0 + Clamp01(AProfile.SubBeatDrive01) * 8.0 * LCleanSpace);
-    LVoicW[pvrPedalDrone] := 3 + Round(LSpace * 14.0 + Clamp01(AProfile.GuitarFuzz01) * 8.0);
+    LVoicW[pvrOpenTriad] := 3 + Round(LCleanSpace * 15.0 + Clamp01(AProfile.HarmonicPurity01) * 6.0);
+    LVoicW[pvrPowerStack] := 2 + Round((1.0 - LCleanSpace) * 32.0 + Clamp01(AProfile.GuitarFuzz01) * 14.0);
+    LVoicW[pvrPalmDyad] := 2 + Round((1.0 - LCleanSpace) * 16.0 + Clamp01(AProfile.SubBeatDrive01) * 10.0);
+    LVoicW[pvrShellSeventh] := 1 + Round(LCleanSpace * 19.0 * (0.45 + 0.55 * (1.0 - Clamp01(AProfile.Brightness01))));
+    LVoicW[pvrArpRipple] := 1 + Round(LCleanSpace * (Clamp01(AProfile.Pluckiness01) * 16.0 + Clamp01(AProfile.SubBeatDrive01) * 8.0));
+    LVoicW[pvrPedalDrone] := 3 + Round(LSpace * 14.0 + Clamp01(AProfile.GuitarFuzz01) * 12.0);
     if (AProfile.RhythmicRest01 >= 0.34) and (AProfile.Syncopation01 >= 0.45) then
       LVoicW[pvrOffbeatStab] := 2 + Round(Clamp01(AProfile.Syncopation01) * 14.0 + Clamp01(AProfile.RhythmicRest01) * 14.0)
     else
@@ -3588,7 +3722,8 @@ var
   LMaxBassW, LMaxHarmW, LMaxLeadW, LMaxKitW: Double;
   LBassFloor, LHarmFloor, LLeadFloor, LKitFloor: Double;
   LTargetUnit: Integer;
-  LDrive01: Double;
+  LDrive01, LSynthMix01, LFuzzAbove, LGritAbove, LSubSynthDamp: Double;
+  LFilterCleanForRock, LFilterRockForSynth: Boolean;
   LCatRecipes: TInstrumentRecipes;
 
   function VoiceMixClass(const AId: String): TInstrumentMixClass;
@@ -3734,33 +3869,63 @@ begin
   LKitFloor  := Max(0.16, LMaxKitW * 0.48);
 
   LDrive01 := 0.0;
+  LSynthMix01 := 0.0;
+  LFilterCleanForRock := False;
+  LFilterRockForSynth := False;
   LCatRecipes := nil;
   if APlan.Profile.Valid then
   begin
-    LDrive01 := Clamp01(0.56 * (APlan.Profile.GuitarFuzz01 / 0.28) +
-      0.44 * Max(0.0, APlan.Profile.Grit01 - 0.16) / 0.34);
-    if (LDrive01 >= 0.55) and (APlan.Profile.Pluckiness01 < 0.35) then
+    LFuzzAbove := Clamp01((APlan.Profile.GuitarFuzz01 - 0.04) / 0.16);
+    LGritAbove := Clamp01((APlan.Profile.Grit01 - 0.16) / 0.26);
+    LSubSynthDamp := Clamp01(1.0 -
+      Clamp01((APlan.Profile.SubWeight01 - 0.50) / 0.22) * 0.85 *
+      Clamp01((0.20 - APlan.Profile.GuitarFuzz01) / 0.09) -
+      Clamp01((APlan.Profile.SubBeatDrive01 - 0.30) / 0.32) * 0.55 *
+      Clamp01((0.22 - APlan.Profile.GuitarFuzz01) / 0.10));
+    LDrive01 := Clamp01((0.62 * LFuzzAbove + 0.38 * LGritAbove) * LSubSynthDamp);
+    LSynthMix01 := Clamp01(
+      0.52 * Clamp01((APlan.Profile.SubWeight01 - 0.42) / 0.30) +
+      0.34 * Clamp01((APlan.Profile.SubBeatDrive01 - 0.18) / 0.42) +
+      0.14 * Clamp01((0.58 - APlan.Profile.HarmonicPurity01) / 0.35)) *
+      Clamp01(1.0 - LDrive01 * 1.15);
+    LFilterCleanForRock := (LDrive01 >= 0.55) and (APlan.Profile.Pluckiness01 < 0.35);
+    LFilterRockForSynth := (LDrive01 < 0.22) and (APlan.Profile.GuitarFuzz01 < 0.16) and
+      (LSynthMix01 >= 0.50);
+    if LFilterCleanForRock or LFilterRockForSynth then
       LCatRecipes := BuiltInInstrumentRecipes;
   end;
 
   for I := 0 to N - 1 do
   begin
-    if AOrch.Corpus.BassWeights[I] >= LBassFloor then PushVal(LBassPool, AOrch.Corpus.Voices[I].InstrumentId);
+    if AOrch.Corpus.BassWeights[I] >= LBassFloor then
+    begin
+      if LFilterRockForSynth and (Length(LCatRecipes) > 0) and
+         (VoiceMixClass(AOrch.Corpus.Voices[I].InstrumentId) = imcElectricDriven) then
+        { Skip driven rock bass artifacts on sub-heavy electronic synth mixes }
+      else
+        PushVal(LBassPool, AOrch.Corpus.Voices[I].InstrumentId);
+    end;
     if AOrch.Corpus.HarmWeights[I] >= LHarmFloor then
     begin
-      if (Length(LCatRecipes) > 0) and
-         (VoiceMixClass(AOrch.Corpus.Voices[I].InstrumentId) = imcAcousticNatural) and
-         (AOrch.Corpus.HarmWeights[I] < LMaxHarmW * 0.72) then
-        { Skip low-weight acoustic pluck artifacts on heavily driven electric mixes }
+      if LFilterCleanForRock and (Length(LCatRecipes) > 0) and
+         (VoiceMixClass(AOrch.Corpus.Voices[I].InstrumentId) in [imcAcousticNatural, imcElectricClean]) and
+         (AOrch.Corpus.HarmWeights[I] < LMaxHarmW * 0.80) then
+        { Skip low-weight acoustic/clean-bus artifacts on heavily driven electric mixes }
+      else if LFilterRockForSynth and (Length(LCatRecipes) > 0) and
+         (VoiceMixClass(AOrch.Corpus.Voices[I].InstrumentId) = imcElectricDriven) then
+        { Skip driven rock guitar artifacts on sub-heavy electronic synth mixes }
       else
         PushVal(LHarmPool, AOrch.Corpus.Voices[I].InstrumentId);
     end;
     if AOrch.Corpus.LeadWeights[I] >= LLeadFloor then
     begin
-      if (Length(LCatRecipes) > 0) and
-         (VoiceMixClass(AOrch.Corpus.Voices[I].InstrumentId) = imcAcousticNatural) and
-         (AOrch.Corpus.LeadWeights[I] < LMaxLeadW * 0.72) then
-        { Skip low-weight acoustic pluck artifacts on heavily driven electric mixes }
+      if LFilterCleanForRock and (Length(LCatRecipes) > 0) and
+         (VoiceMixClass(AOrch.Corpus.Voices[I].InstrumentId) in [imcAcousticNatural, imcElectricClean]) and
+         (AOrch.Corpus.LeadWeights[I] < LMaxLeadW * 0.80) then
+        { Skip low-weight acoustic/clean-bus artifacts on heavily driven electric mixes }
+      else if LFilterRockForSynth and (Length(LCatRecipes) > 0) and
+         (VoiceMixClass(AOrch.Corpus.Voices[I].InstrumentId) = imcElectricDriven) then
+        { Skip driven rock guitar artifacts on sub-heavy electronic synth mixes }
       else
         PushVal(LLeadPool, AOrch.Corpus.Voices[I].InstrumentId);
     end;
