@@ -303,7 +303,9 @@ function SolveWfcProductionPlan(const ABarCount: Integer;
 implementation
 
 uses
-  Math;
+  Math,
+  pythian.instrument.recipe,
+  pythian.instrument.catalog;
 
 const
   CArcTokens: array[TProductionArcKind] of String = (
@@ -3376,6 +3378,18 @@ var
   LMaxBassW, LMaxHarmW, LMaxLeadW, LMaxKitW: Double;
   LBassFloor, LHarmFloor, LLeadFloor, LKitFloor: Double;
   LTargetUnit: Integer;
+  LDrive01: Double;
+  LCatRecipes: TInstrumentRecipes;
+
+  function VoiceMixClass(const AId: String): TInstrumentMixClass;
+  var
+    Z: Integer;
+  begin
+    Result := imcElectricClean;
+    for Z := 0 to High(LCatRecipes) do
+      if LCatRecipes[Z].Id = AId then
+        Exit(LCatRecipes[Z].MixClass);
+  end;
 
   function HasVal(const AList: TGraphValues; const AItem: String): Boolean;
   var
@@ -3509,11 +3523,37 @@ begin
   LLeadFloor := Max(0.10, LMaxLeadW * 0.34);
   LKitFloor  := Max(0.16, LMaxKitW * 0.48);
 
+  LDrive01 := 0.0;
+  LCatRecipes := nil;
+  if APlan.Profile.Valid then
+  begin
+    LDrive01 := Clamp01(0.56 * (APlan.Profile.GuitarFuzz01 / 0.28) +
+      0.44 * Max(0.0, APlan.Profile.Grit01 - 0.16) / 0.34);
+    if (LDrive01 >= 0.55) and (APlan.Profile.Pluckiness01 < 0.35) then
+      LCatRecipes := BuiltInInstrumentRecipes;
+  end;
+
   for I := 0 to N - 1 do
   begin
     if AOrch.Corpus.BassWeights[I] >= LBassFloor then PushVal(LBassPool, AOrch.Corpus.Voices[I].InstrumentId);
-    if AOrch.Corpus.HarmWeights[I] >= LHarmFloor then PushVal(LHarmPool, AOrch.Corpus.Voices[I].InstrumentId);
-    if AOrch.Corpus.LeadWeights[I] >= LLeadFloor then PushVal(LLeadPool, AOrch.Corpus.Voices[I].InstrumentId);
+    if AOrch.Corpus.HarmWeights[I] >= LHarmFloor then
+    begin
+      if (Length(LCatRecipes) > 0) and
+         (VoiceMixClass(AOrch.Corpus.Voices[I].InstrumentId) = imcAcousticNatural) and
+         (AOrch.Corpus.HarmWeights[I] < LMaxHarmW * 0.72) then
+        { Skip low-weight acoustic pluck artifacts on heavily driven electric mixes }
+      else
+        PushVal(LHarmPool, AOrch.Corpus.Voices[I].InstrumentId);
+    end;
+    if AOrch.Corpus.LeadWeights[I] >= LLeadFloor then
+    begin
+      if (Length(LCatRecipes) > 0) and
+         (VoiceMixClass(AOrch.Corpus.Voices[I].InstrumentId) = imcAcousticNatural) and
+         (AOrch.Corpus.LeadWeights[I] < LMaxLeadW * 0.72) then
+        { Skip low-weight acoustic pluck artifacts on heavily driven electric mixes }
+      else
+        PushVal(LLeadPool, AOrch.Corpus.Voices[I].InstrumentId);
+    end;
   end;
   if Length(LBassPool) = 0 then PushVal(LBassPool, LDefBass);
   if Length(LHarmPool) = 0 then PushVal(LHarmPool, LDefHarm);

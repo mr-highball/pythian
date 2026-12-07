@@ -5582,11 +5582,16 @@ begin
     LAuxPerc := 'auto';
     if SelectEl('learn-aux-perc') <> nil then
       LAuxPerc := LowerCase(Trim(SelectEl('learn-aux-perc').value));
-    LAdaptEnabled := (InputEl('learn-pop-adapt-enabled') <> nil) and
-      InputEl('learn-pop-adapt-enabled').checked;
+    LAdaptEnabled := ((InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked) or
+      ((InputEl('learn-pop-adapt-enabled') <> nil) and InputEl('learn-pop-adapt-enabled').checked);
     LAdaptPct := 0;
-    if LAdaptEnabled and (InputEl('learn-pop-adapt-pct') <> nil) then
-      LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('learn-pop-adapt-pct').value, 55)));
+    if LAdaptEnabled then
+    begin
+      if (InputEl('bulk-adapt-pct') <> nil) and (InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked then
+        LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('bulk-adapt-pct').value, 55)))
+      else if InputEl('learn-pop-adapt-pct') <> nil then
+        LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('learn-pop-adapt-pct').value, 55)));
+    end;
     if (LEvoSteps > 0) or ((LPercKit <> '') and (LPercKit <> 'auto')) or
        ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
        ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
@@ -5898,16 +5903,16 @@ begin
   end;
 end;
 
-procedure SyncAdaptiveTimbreUI;
+procedure SyncAdaptiveTimbreGroup(const AChkId, APctId, AWrapId, ALblId: String);
 var
   LChk, LPct: TJSHTMLInputElement;
   LWrap, LLbl: TJSElement;
   LV: Integer;
 begin
-  LChk := TJSHTMLInputElement(document.getElementById('learn-pop-adapt-enabled'));
-  LPct := TJSHTMLInputElement(document.getElementById('learn-pop-adapt-pct'));
-  LWrap := document.getElementById('learn-pop-adapt-slider-wrap');
-  LLbl := document.getElementById('learn-pop-adapt-label');
+  LChk := TJSHTMLInputElement(document.getElementById(AChkId));
+  LPct := TJSHTMLInputElement(document.getElementById(APctId));
+  LWrap := document.getElementById(AWrapId);
+  LLbl := document.getElementById(ALblId);
   if (LChk = nil) or (LLbl = nil) then Exit;
   if LChk.checked then
   begin
@@ -5924,12 +5929,23 @@ begin
   end;
 end;
 
+procedure SyncAdaptiveTimbreUI;
+begin
+  SyncAdaptiveTimbreGroup('learn-pop-adapt-enabled', 'learn-pop-adapt-pct',
+    'learn-pop-adapt-slider-wrap', 'learn-pop-adapt-label');
+  SyncAdaptiveTimbreGroup('bulk-adapt-enabled', 'bulk-adapt-pct',
+    'bulk-adapt-slider-wrap', 'bulk-adapt-label');
+  SyncAdaptiveTimbreGroup('style-gen-adapt-enabled', 'style-gen-adapt-pct',
+    'style-gen-adapt-slider-wrap', 'style-gen-adapt-label');
+end;
+
 procedure RenderAdaptiveTimbreXRayCard(const AXRay: TJSObject);
 var
   LCard, LBadge, LSum, LRows, LRow, LLeft, LRight: TJSElement;
   LAdapt, LPart: TJSObject;
   LParts: TJSArray;
   LPct, I: Integer;
+  LScope, LScopeTag, LModeTag: String;
 begin
   LCard := document.getElementById('xray-adapt-card');
   if LCard = nil then Exit;
@@ -5941,19 +5957,26 @@ begin
   end;
   LAdapt := TJSObject(AXRay['adaptive_timbre']);
   LPct := Trunc(JNum(LAdapt, 'alignment_pct', 0));
+  LScope := JStr(LAdapt, 'scope', '');
+  if LScope = 'per_instrument_class' then LScopeTag := 'Per-Voice Stage 0'
+  else LScopeTag := 'Stage 0 Pre-FX';
   LCard.removeAttribute('hidden');
   LBadge := document.getElementById('xray-adapt-badge');
   if LBadge <> nil then
-    LBadge.textContent := IntToStr(LPct) + '% · Stage 0 Pre-FX';
+    LBadge.textContent := IntToStr(LPct) + '% · ' + LScopeTag;
   LSum := document.getElementById('xray-adapt-summary');
   if LSum <> nil then
     LSum.textContent := 'Applied at stage 0 (before all part effects): ' + JStr(LAdapt, 'model');
   LRows := document.getElementById('xray-adapt-rows');
   if LRows = nil then Exit;
   LRows.innerHTML := '';
-  if isArray(LAdapt['parts']) then
-  begin
+  LParts := nil;
+  if isArray(LAdapt['voice_transfers']) and (TJSArray(LAdapt['voice_transfers']).Length > 0) then
+    LParts := TJSArray(LAdapt['voice_transfers'])
+  else if isArray(LAdapt['parts']) then
     LParts := TJSArray(LAdapt['parts']);
+  if LParts <> nil then
+  begin
     for I := 0 to LParts.Length - 1 do
     begin
       if not isObject(LParts[I]) then Continue;
@@ -5962,7 +5985,10 @@ begin
       LRow.className := 'xray-adapt-row';
       LLeft := document.createElement('span');
       LLeft.className := 'xray-adapt-role';
-      LLeft.textContent := JStr(LPart, 'role') + ' (' + JStr(LPart, 'instrument_id') + ' ← ' + JStr(LPart, 'source_band') + ')';
+      if JStr(LPart, 'mode', '') = 'class_conditional' then LModeTag := ' · class'
+      else if JStr(LPart, 'mode', '') = 'band_fallback' then LModeTag := ' · band'
+      else LModeTag := '';
+      LLeft.textContent := JStr(LPart, 'role') + ' (' + JStr(LPart, 'instrument_id') + ' ← ' + JStr(LPart, 'source_band') + LModeTag + ')';
       LRight := document.createElement('span');
       LRight.className := 'xray-adapt-params';
       LRight.textContent :=
@@ -6175,8 +6201,8 @@ var
   LProjWrite, LSavedProj, LJobWrite, LRespObj, LSt, LEvoMg: TJSObject;
   LResp: TJSResponse;
   LProjId, LJobId, LOrchMode, LAuxPerc: String;
-  LDurMs, LSeed, I, LEvoSteps: Integer;
-  LFormLocked: Boolean;
+  LDurMs, LSeed, I, LEvoSteps, LAdaptPct: Integer;
+  LFormLocked, LAdaptEnabled: Boolean;
 begin
   if (not FOnline) or (AStyleId = '') then
   begin
@@ -6253,8 +6279,14 @@ begin
     LAuxPerc := 'auto';
     if SelectEl('style-gen-aux-perc') <> nil then
       LAuxPerc := LowerCase(Trim(SelectEl('style-gen-aux-perc').value));
+    LAdaptEnabled := (InputEl('style-gen-adapt-enabled') <> nil) and
+      InputEl('style-gen-adapt-enabled').checked;
+    LAdaptPct := 0;
+    if LAdaptEnabled and (InputEl('style-gen-adapt-pct') <> nil) then
+      LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('style-gen-adapt-pct').value, 55)));
     if (LEvoSteps > 0) or ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
-       ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) then
+       ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
+       (LAdaptEnabled and (LAdaptPct > 0)) then
     begin
       LEvoMg := TJSObject.new;
       if LEvoSteps > 0 then
@@ -6263,6 +6295,11 @@ begin
         LEvoMg['orchestration_mode'] := LOrchMode;
       if (LAuxPerc <> '') and (LAuxPerc <> 'auto') then
         LEvoMg['aux_percussion'] := LAuxPerc;
+      if LAdaptEnabled and (LAdaptPct > 0) then
+      begin
+        LEvoMg['adaptive_timbre_enabled'] := True;
+        LEvoMg['adaptive_timbre_pct'] := LAdaptPct;
+      end;
       LJobWrite['multi_graph'] := LEvoMg;
     end;
 
@@ -14012,16 +14049,37 @@ begin
   Listen(El('mg-evolution'), 'input', procedure(AE: TJSEvent)
   begin
     SyncEvolutionLabel('mg-evolution', 'mg-evolution-label');
-  Listen(El('learn-pop-adapt-enabled'), 'change', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
-  Listen(El('learn-pop-adapt-pct'), 'input', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
-  SyncAdaptiveTimbreUI;
   end);
   SyncEvolutionLabel('bulk-evolution', 'bulk-evolution-label');
   SyncEvolutionLabel('learn-pop-evolution', 'learn-pop-evolution-label');
   SyncEvolutionLabel('style-gen-evolution', 'style-gen-evolution-label');
   SyncEvolutionLabel('mg-evolution', 'mg-evolution-label');
-  Listen(El('learn-pop-adapt-enabled'), 'change', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
-  Listen(El('learn-pop-adapt-pct'), 'input', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
+  Listen(El('learn-pop-adapt-enabled'), 'change', procedure(AE: TJSEvent)
+  begin
+    if InputEl('bulk-adapt-enabled') <> nil then
+      InputEl('bulk-adapt-enabled').checked := InputEl('learn-pop-adapt-enabled').checked;
+    SyncAdaptiveTimbreUI;
+  end);
+  Listen(El('learn-pop-adapt-pct'), 'input', procedure(AE: TJSEvent)
+  begin
+    if InputEl('bulk-adapt-pct') <> nil then
+      InputEl('bulk-adapt-pct').value := InputEl('learn-pop-adapt-pct').value;
+    SyncAdaptiveTimbreUI;
+  end);
+  Listen(El('bulk-adapt-enabled'), 'change', procedure(AE: TJSEvent)
+  begin
+    if InputEl('learn-pop-adapt-enabled') <> nil then
+      InputEl('learn-pop-adapt-enabled').checked := InputEl('bulk-adapt-enabled').checked;
+    SyncAdaptiveTimbreUI;
+  end);
+  Listen(El('bulk-adapt-pct'), 'input', procedure(AE: TJSEvent)
+  begin
+    if InputEl('learn-pop-adapt-pct') <> nil then
+      InputEl('learn-pop-adapt-pct').value := InputEl('bulk-adapt-pct').value;
+    SyncAdaptiveTimbreUI;
+  end);
+  Listen(El('style-gen-adapt-enabled'), 'change', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
+  Listen(El('style-gen-adapt-pct'), 'input', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
   SyncAdaptiveTimbreUI;
   Listen(El('learn-sound-palette'), 'change', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
   SyncQuickLearnChip;

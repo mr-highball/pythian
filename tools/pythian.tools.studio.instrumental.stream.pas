@@ -339,43 +339,46 @@ var
   LMixRecipe: TStemMixRecipe;
   LCleanParts: TPartMixRecipes;
   LAdaptReceipt, LAdaptPartObj: TJSONObject;
-  LAdaptPartsArr: TJSONArray;
+  LAdaptPartsArr, LAdaptVoicesArr: TJSONArray;
   LCatFps: TInstrumentFingerprints;
   LSrcBandVec, LCatVec: TTimbreVector;
-  LAdaptXfer: TAdaptiveTimbreTransfer;
-  LRoleIdx, LFpIdx: Integer;
-  LFoundCat: Boolean;
-  LBandLabel, LAdaptInstId, LFallbackInstId: String;
+  LAdaptXfer, LCleanInitXfer: TAdaptiveTimbreTransfer;
+  LRoleIdx, LFpIdx, LVoiceIdx, LAtEntry: Integer;
+  LFoundCat, LIsCond, LAnyCond, LAlreadyAdded, LHasCleanInit: Boolean;
+  LBestCleanW, LVoiceRoleW: Double;
+  LBandLabel, LAdaptInstId, LFallbackInstId, LVoiceId: String;
   LAdaptPct: Integer;
   LAdaptAlign01: Double;
   procedure PrependAdaptiveFx(var AList: TCatalogEffectRecipes;
-    const AXfer: TAdaptiveTimbreTransfer; const ASampleRate: Integer);
+    const AXfer: TAdaptiveTimbreTransfer; const ASampleRate: Integer;
+    const AForceInstall: Boolean = False);
   var
     LMaxHz: Double;
     LAt, LParIdx, LShIdx: Integer;
     LRec: TCatalogEffectRecipe;
     LDef: TEffectDefinition;
   begin
-    if (not AXfer.Valid) or (AXfer.Alignment01 <= 0.001) then Exit;
+    if (not AForceInstall) and ((not AXfer.Valid) or (AXfer.Alignment01 <= 0.001)) then Exit;
     LMaxHz := ASampleRate * 0.42;
     LRec := DefaultEffectRecipe(ceAdaptiveTimbre);
     LDef := EffectDefinition(ceAdaptiveTimbre);
-    for LParIdx := 0 to High(LDef.Parameters) do
-    begin
-      if LDef.Parameters[LParIdx].Key = 'alignment' then LRec.Settings.Values[LParIdx] := AXfer.Alignment01
-      else if LDef.Parameters[LParIdx].Key = 'low_tilt_db' then LRec.Settings.Values[LParIdx] := AXfer.LowTiltDb
-      else if LDef.Parameters[LParIdx].Key = 'formant1_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.FormantF1Hz)
-      else if LDef.Parameters[LParIdx].Key = 'formant1_db' then LRec.Settings.Values[LParIdx] := AXfer.FormantF1Db
-      else if LDef.Parameters[LParIdx].Key = 'formant2_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.FormantF2Hz)
-      else if LDef.Parameters[LParIdx].Key = 'formant2_db' then LRec.Settings.Values[LParIdx] := AXfer.FormantF2Db
-      else if LDef.Parameters[LParIdx].Key = 'high_roll_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.HighRollHz)
-      else if LDef.Parameters[LParIdx].Key = 'odd_drive' then LRec.Settings.Values[LParIdx] := AXfer.OddDrive
-      else if LDef.Parameters[LParIdx].Key = 'even_drive' then LRec.Settings.Values[LParIdx] := AXfer.EvenDrive
-      else if LDef.Parameters[LParIdx].Key = 'noise_fuzz' then LRec.Settings.Values[LParIdx] := AXfer.NoiseFuzz
-      else if LDef.Parameters[LParIdx].Key = 'noise_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.NoiseToneHz)
-      else if LDef.Parameters[LParIdx].Key = 'transient_punch' then LRec.Settings.Values[LParIdx] := AXfer.TransientPunch
-      else if LDef.Parameters[LParIdx].Key = 'mod_quirk' then LRec.Settings.Values[LParIdx] := AXfer.ModQuirk;
-    end;
+    if AXfer.Valid and (AXfer.Alignment01 > 0.001) then
+      for LParIdx := 0 to High(LDef.Parameters) do
+      begin
+        if LDef.Parameters[LParIdx].Key = 'alignment' then LRec.Settings.Values[LParIdx] := AXfer.Alignment01
+        else if LDef.Parameters[LParIdx].Key = 'low_tilt_db' then LRec.Settings.Values[LParIdx] := AXfer.LowTiltDb
+        else if LDef.Parameters[LParIdx].Key = 'formant1_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.FormantF1Hz)
+        else if LDef.Parameters[LParIdx].Key = 'formant1_db' then LRec.Settings.Values[LParIdx] := AXfer.FormantF1Db
+        else if LDef.Parameters[LParIdx].Key = 'formant2_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.FormantF2Hz)
+        else if LDef.Parameters[LParIdx].Key = 'formant2_db' then LRec.Settings.Values[LParIdx] := AXfer.FormantF2Db
+        else if LDef.Parameters[LParIdx].Key = 'high_roll_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.HighRollHz)
+        else if LDef.Parameters[LParIdx].Key = 'odd_drive' then LRec.Settings.Values[LParIdx] := AXfer.OddDrive
+        else if LDef.Parameters[LParIdx].Key = 'even_drive' then LRec.Settings.Values[LParIdx] := AXfer.EvenDrive
+        else if LDef.Parameters[LParIdx].Key = 'noise_fuzz' then LRec.Settings.Values[LParIdx] := AXfer.NoiseFuzz
+        else if LDef.Parameters[LParIdx].Key = 'noise_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.NoiseToneHz)
+        else if LDef.Parameters[LParIdx].Key = 'transient_punch' then LRec.Settings.Values[LParIdx] := AXfer.TransientPunch
+        else if LDef.Parameters[LParIdx].Key = 'mod_quirk' then LRec.Settings.Values[LParIdx] := AXfer.ModQuirk;
+      end;
     { Insert strictly at index 0: FIRST-CLASS PRIORITY before all other part effects! }
     LAt := Length(AList);
     if LAt >= MaximumEffects then
@@ -384,6 +387,29 @@ var
     for LShIdx := LAt downto 1 do
       AList[LShIdx] := AList[LShIdx - 1];
     AList[0] := LRec;
+  end;
+  function BuildAdaptJson(const ARoleName, AInstId, ABand: String;
+    const AXfer: TAdaptiveTimbreTransfer; const AIsConditional: Boolean): TJSONObject;
+  begin
+    Result := TJSONObject.Create;
+    Result.Add('role', ARoleName);
+    Result.Add('instrument_id', AInstId);
+    Result.Add('source_band', ABand);
+    if AIsConditional then Result.Add('mode', 'class_conditional')
+    else Result.Add('mode', 'band_fallback');
+    Result.Add('vector_distance', Round(AXfer.VectorDistance * 1000) / 1000);
+    Result.Add('low_tilt_db', Round(AXfer.LowTiltDb * 100) / 100);
+    Result.Add('formant1_hz', Round(AXfer.FormantF1Hz));
+    Result.Add('formant1_db', Round(AXfer.FormantF1Db * 100) / 100);
+    Result.Add('formant2_hz', Round(AXfer.FormantF2Hz));
+    Result.Add('formant2_db', Round(AXfer.FormantF2Db * 100) / 100);
+    Result.Add('high_roll_hz', Round(AXfer.HighRollHz));
+    Result.Add('odd_drive', Round(AXfer.OddDrive * 1000) / 1000);
+    Result.Add('even_drive', Round(AXfer.EvenDrive * 1000) / 1000);
+    Result.Add('noise_fuzz', Round(AXfer.NoiseFuzz * 1000) / 1000);
+    Result.Add('noise_hz', Round(AXfer.NoiseToneHz));
+    Result.Add('transient_punch', Round(AXfer.TransientPunch * 1000) / 1000);
+    Result.Add('mod_quirk', Round(AXfer.ModQuirk * 1000) / 1000);
   end;
 begin
   Result := nil;
@@ -630,33 +656,44 @@ begin
     if LOptions.OrchestrationConfig.Enabled and LOptions.OrchestrationConfig.DynamicMode then
       LCleanParts := StudioCleanCompanionParts(AMaterial.AcousticProfile, StudioInstrumentalRate);
 
-    { Experimental Adaptive Timbre Alignment (A * X + beta):
+    { Experimental Per-Instrument Class-Conditional Adaptive Timbre Alignment (A_k * X + beta_k):
       When explicitly enabled with alignment > 0%, solve the 12D waveform residual
-      between each chosen catalog instrument ("ours") and the measured source
-      recording band ("theirs"), and prepend ceAdaptiveTimbre at index 0
-      (FIRST-CLASS PRIORITY before all other effects) on both primary & clean buses! }
+      per active instrument class (using class-conditional OrchestrationCorpus
+      timbres when present, falling back cleanly to global band timbres on legacy
+      v10 styles). Prepend ceAdaptiveTimbre at index 0 (FIRST-CLASS PRIORITY before
+      all other effects) on both primary & clean buses, and pass the per-voice table
+      into TInstrumentalMusicStream for click-free 35 ms live bus morphing on every
+      dynamic section voice switch! }
+    LOptions.AdaptiveTimbreVoices := nil;
     LAdaptPct := Max(0, Min(100, AMaterial.AdaptiveTimbrePct));
     if AMaterial.AdaptiveTimbreEnabled and (LAdaptPct > 0) and
-       AMaterial.AcousticProfile.Valid and AMaterial.AcousticProfile.HasBandTimbres then
+       ((AMaterial.AcousticProfile.Valid and AMaterial.AcousticProfile.HasBandTimbres) or
+        AMaterial.OrchestrationConfig.Corpus.Valid) then
     begin
       LAdaptAlign01 := LAdaptPct / 100.0;
       LCatFps := BuiltInInstrumentFingerprints;
+      LAnyCond := False;
       LAdaptReceipt := TJSONObject.Create;
       LAdaptReceipt.Add('enabled', True);
       LAdaptReceipt.Add('experimental', True);
       LAdaptReceipt.Add('alignment_pct', LAdaptPct);
       LAdaptReceipt.Add('priority', 'first_stage_pre_fx');
-      LAdaptReceipt.Add('model', 'A*X + beta (linear formants/tilt + 2x odd/even harmonics + envelope-coupled fuzz/air noise)');
+      LAdaptReceipt.Add('model', 'A_k*X + beta_k (per-instrument class-conditional formants/tilt + 2x odd/even harmonics + envelope-coupled fuzz/air noise)');
       LAdaptPartsArr := TJSONArray.Create;
+      LAdaptVoicesArr := TJSONArray.Create;
       LAdaptReceipt.Add('parts', LAdaptPartsArr);
+      LAdaptReceipt.Add('voice_transfers', LAdaptVoicesArr);
+
       for LRoleIdx := 0 to Min(2, High(ARoles)) do
       begin
         case LRoleIdx of
-          0: begin LSrcBandVec := AMaterial.AcousticProfile.LowBand; LBandLabel := 'low'; end;
-          1: begin LSrcBandVec := AMaterial.AcousticProfile.MidBand; LBandLabel := 'mid'; end;
+          0: LBandLabel := 'low';
+          1: LBandLabel := 'mid';
         else
-          begin LSrcBandVec := AMaterial.AcousticProfile.HighBand; LBandLabel := 'high'; end;
+          LBandLabel := 'high';
         end;
+
+        { 1. Solve default / primary role instrument (including custom SoundRecipes) }
         LFoundCat := False;
         LCatVec := DefaultTimbreVector;
         LAdaptInstId := ARoles[LRoleIdx].InstrumentId;
@@ -667,9 +704,6 @@ begin
             LFoundCat := True;
             Break;
           end;
-        { When a role runs a custom or sound-shaped patch (e.g. operator-patch-v1-*),
-          directly measure its real rendered recipe waveform through the identical
-          12D DSP analyzer, falling back to the base catalog instrument id if needed. }
         if (not LFoundCat) and (LRoleIdx <= High(AMaterial.SoundRecipes)) and
            (Length(AMaterial.SoundRecipes[LRoleIdx].Zones) > 0) then
         begin
@@ -695,35 +729,109 @@ begin
               Break;
             end;
         end;
+
+        LSrcBandVec := ResolveOrchestrationVoiceTimbre(AMaterial.OrchestrationConfig.Corpus,
+          LAdaptInstId, LRoleIdx, AMaterial.AcousticProfile, LIsCond);
+        if LIsCond then LAnyCond := True;
         if LFoundCat and LSrcBandVec.Valid then
         begin
           LAdaptXfer := SolveAdaptiveTimbreTransfer(LSrcBandVec, LCatVec, LAdaptAlign01);
           if LAdaptXfer.Valid then
           begin
-            PrependAdaptiveFx(LMixRecipe.Parts[LRoleIdx].Effects, LAdaptXfer, StudioInstrumentalRate);
-            if LRoleIdx <= High(LCleanParts) then
-              PrependAdaptiveFx(LCleanParts[LRoleIdx].Effects, LAdaptXfer, StudioInstrumentalRate);
-            LAdaptPartObj := TJSONObject.Create;
-            LAdaptPartObj.Add('role', ARoles[LRoleIdx].Name);
-            LAdaptPartObj.Add('instrument_id', LAdaptInstId);
-            LAdaptPartObj.Add('source_band', LBandLabel);
-            LAdaptPartObj.Add('vector_distance', Round(LAdaptXfer.VectorDistance * 1000) / 1000);
-            LAdaptPartObj.Add('low_tilt_db', Round(LAdaptXfer.LowTiltDb * 100) / 100);
-            LAdaptPartObj.Add('formant1_hz', Round(LAdaptXfer.FormantF1Hz));
-            LAdaptPartObj.Add('formant1_db', Round(LAdaptXfer.FormantF1Db * 100) / 100);
-            LAdaptPartObj.Add('formant2_hz', Round(LAdaptXfer.FormantF2Hz));
-            LAdaptPartObj.Add('formant2_db', Round(LAdaptXfer.FormantF2Db * 100) / 100);
-            LAdaptPartObj.Add('high_roll_hz', Round(LAdaptXfer.HighRollHz));
-            LAdaptPartObj.Add('odd_drive', Round(LAdaptXfer.OddDrive * 1000) / 1000);
-            LAdaptPartObj.Add('even_drive', Round(LAdaptXfer.EvenDrive * 1000) / 1000);
-            LAdaptPartObj.Add('noise_fuzz', Round(LAdaptXfer.NoiseFuzz * 1000) / 1000);
-            LAdaptPartObj.Add('noise_hz', Round(LAdaptXfer.NoiseToneHz));
-            LAdaptPartObj.Add('transient_punch', Round(LAdaptXfer.TransientPunch * 1000) / 1000);
-            LAdaptPartObj.Add('mod_quirk', Round(LAdaptXfer.ModQuirk * 1000) / 1000);
+            PrependAdaptiveFx(LMixRecipe.Parts[LRoleIdx].Effects, LAdaptXfer, StudioInstrumentalRate, True);
+            LAtEntry := Length(LOptions.AdaptiveTimbreVoices);
+            SetLength(LOptions.AdaptiveTimbreVoices, LAtEntry + 1);
+            LOptions.AdaptiveTimbreVoices[LAtEntry].RoleIndex := LRoleIdx;
+            LOptions.AdaptiveTimbreVoices[LAtEntry].InstrumentId := LAdaptInstId;
+            LOptions.AdaptiveTimbreVoices[LAtEntry].Transfer := LAdaptXfer;
+            LOptions.AdaptiveTimbreVoices[LAtEntry].ConditionalSource := LIsCond;
+            LAdaptPartObj := BuildAdaptJson(ARoles[LRoleIdx].Name, LAdaptInstId, LBandLabel, LAdaptXfer, LIsCond);
             LAdaptPartsArr.Add(LAdaptPartObj);
+            LAdaptVoicesArr.Add(BuildAdaptJson(ARoles[LRoleIdx].Name, LAdaptInstId, LBandLabel, LAdaptXfer, LIsCond));
           end;
         end;
+
+        { 2. Solve per-instrument class transfers for every dynamic corpus voice in this role,
+             and initialize clean companion buses with the top clean-class voice's own transfer
+             (never polluting clean guitars/winds with heavy primary amp/fuzz residuals!). }
+        LHasCleanInit := False;
+        LBestCleanW := -1.0;
+        LCleanInitXfer := DefaultAdaptiveTimbreTransfer;
+        if AMaterial.OrchestrationConfig.Corpus.Valid then
+        begin
+          for LVoiceIdx := 0 to High(AMaterial.OrchestrationConfig.Corpus.Voices) do
+          begin
+            case LRoleIdx of
+              0: LVoiceRoleW := AMaterial.OrchestrationConfig.Corpus.BassWeights[LVoiceIdx];
+              1: LVoiceRoleW := AMaterial.OrchestrationConfig.Corpus.HarmWeights[LVoiceIdx];
+            else
+              LVoiceRoleW := AMaterial.OrchestrationConfig.Corpus.LeadWeights[LVoiceIdx];
+            end;
+            if LVoiceRoleW <= 0.02 then Continue;
+            LVoiceId := AMaterial.OrchestrationConfig.Corpus.Voices[LVoiceIdx].InstrumentId;
+            if LVoiceId = '' then Continue;
+
+            LFoundCat := False;
+            LCatVec := DefaultTimbreVector;
+            for LFpIdx := 0 to High(LCatFps) do
+              if LCatFps[LFpIdx].Id = LVoiceId then
+              begin
+                LCatVec := LCatFps[LFpIdx].Vector;
+                LFoundCat := True;
+                Break;
+              end;
+            if not LFoundCat then Continue;
+
+            LSrcBandVec := ResolveOrchestrationVoiceTimbre(AMaterial.OrchestrationConfig.Corpus,
+              LVoiceId, LRoleIdx, AMaterial.AcousticProfile, LIsCond);
+            if not LSrcBandVec.Valid then Continue;
+            if LIsCond then LAnyCond := True;
+
+            LAdaptXfer := SolveAdaptiveTimbreTransfer(LSrcBandVec, LCatVec, LAdaptAlign01);
+            if not LAdaptXfer.Valid then Continue;
+
+            LAlreadyAdded := False;
+            for LAtEntry := 0 to High(LOptions.AdaptiveTimbreVoices) do
+              if (LOptions.AdaptiveTimbreVoices[LAtEntry].RoleIndex = LRoleIdx) and
+                 (LOptions.AdaptiveTimbreVoices[LAtEntry].InstrumentId = LVoiceId) then
+              begin
+                LAlreadyAdded := True;
+                Break;
+              end;
+            if not LAlreadyAdded then
+            begin
+              LAtEntry := Length(LOptions.AdaptiveTimbreVoices);
+              SetLength(LOptions.AdaptiveTimbreVoices, LAtEntry + 1);
+              LOptions.AdaptiveTimbreVoices[LAtEntry].RoleIndex := LRoleIdx;
+              LOptions.AdaptiveTimbreVoices[LAtEntry].InstrumentId := LVoiceId;
+              LOptions.AdaptiveTimbreVoices[LAtEntry].Transfer := LAdaptXfer;
+              LOptions.AdaptiveTimbreVoices[LAtEntry].ConditionalSource := LIsCond;
+              LAdaptVoicesArr.Add(BuildAdaptJson(ARoles[LRoleIdx].Name, LVoiceId, LBandLabel, LAdaptXfer, LIsCond));
+            end;
+
+            if (LCatFps[LFpIdx].MixClass in [imcElectricClean, imcAcousticNatural, imcAmbientPad]) and
+               (LVoiceRoleW > LBestCleanW) then
+            begin
+              LBestCleanW := LVoiceRoleW;
+              LCleanInitXfer := LAdaptXfer;
+              LHasCleanInit := True;
+            end;
+          end;
+        end;
+
+        { Install ceAdaptiveTimbre at index 0 of clean companion bus using its own clean
+          transfer (or neutral unity pass-through ready to morph cleanly on voice switch) }
+        if LRoleIdx <= High(LCleanParts) then
+        begin
+          if LHasCleanInit then
+            PrependAdaptiveFx(LCleanParts[LRoleIdx].Effects, LCleanInitXfer, StudioInstrumentalRate, True)
+          else
+            PrependAdaptiveFx(LCleanParts[LRoleIdx].Effects, DefaultAdaptiveTimbreTransfer, StudioInstrumentalRate, True);
+        end;
       end;
+
+      if LAnyCond then LAdaptReceipt.Add('scope', 'per_instrument_class')
+      else LAdaptReceipt.Add('scope', 'band_fallback');
       LMeta.Add('adaptive_timbre', LAdaptReceipt);
     end;
 

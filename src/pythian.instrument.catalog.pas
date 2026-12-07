@@ -987,7 +987,7 @@ begin
   Result[7].Category  := icElectronicSynth; Result[7].MixClass  := imcAmbientPad;      Result[7].Roles  := [irHarmony];
   Result[8].Category  := icBass;            Result[8].MixClass  := imcElectronicSynth; Result[8].Roles  := [irBass];
   Result[9].Category  := icElectronicSynth; Result[9].MixClass  := imcAmbientPad;      Result[9].Roles  := [irHarmony];
-  Result[10].Category := icGuitarPlucked;   Result[10].MixClass := imcElectricClean;   Result[10].Roles := [irHarmony, irLead];
+  Result[10].Category := icGuitarPlucked;   Result[10].MixClass := imcAcousticNatural; Result[10].Roles := [irHarmony, irLead];
   Result[11].Category := icKeysOrgan;       Result[11].MixClass := imcElectricClean;   Result[11].Roles := [irHarmony, irLead];
   Result[12].Category := icElectronicSynth; Result[12].MixClass := imcElectronicSynth; Result[12].Roles := [irBass, irLead];
   Result[13].Category := icKeysOrgan;       Result[13].MixClass := imcElectricClean;   Result[13].Roles := [irHarmony, irLead];

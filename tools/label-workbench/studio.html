@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=34">
+  <link rel="stylesheet" href="studio.css?v=35">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -1310,6 +1310,20 @@ SOFTWARE.
                   <span class="evo-slider-head"><span>WFC Evolution (Multi-Scale Hole Inpainting)</span><strong id="bulk-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong></span>
                   <input id="bulk-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="WFC Evolution steps (0 to 10)">
                 </label>
+                <div id="bulk-adapt-box" class="learn-pop-adapt-box field-wide">
+                  <div class="evo-slider-head">
+                    <label class="learn-pop-adapt-toggle" for="bulk-adapt-enabled">
+                      <input id="bulk-adapt-enabled" type="checkbox">
+                      <span>Adaptive Timbre</span>
+                      <span class="learn-pop-exp-pill">Experimental</span>
+                    </label>
+                    <strong id="bulk-adapt-label" class="evo-slider-badge">Off</strong>
+                  </div>
+                  <div id="bulk-adapt-slider-wrap" class="learn-pop-adapt-slider-wrap" hidden>
+                    <input id="bulk-adapt-pct" type="range" min="0" max="100" step="5" value="55" aria-label="Bulk Learn adaptive timbre alignment percentage (0 to 100%)">
+                    <p class="learn-pop-adapt-note">Solves per-instrument class residual A<sub>k</sub>·X + β<sub>k</sub> (formants, 2× odd/even grit &amp; envelope-coupled fuzz/air quirks) across multi-track styles and applies first before all effects.</p>
+                  </div>
+                </div>
                 <label class="field field-wide">
                   <span>Instrument Palette (Authored Starting Ensembles · Auto uses Pure-DSP)</span>
                   <select id="learn-sound-palette">
@@ -1425,6 +1439,20 @@ SOFTWARE.
                   <option value="woodblock">Woodblock</option>
                 </select>
               </label>
+              <div id="style-gen-adapt-box" class="learn-pop-adapt-box field-wide">
+                <div class="evo-slider-head">
+                  <label class="learn-pop-adapt-toggle" for="style-gen-adapt-enabled">
+                    <input id="style-gen-adapt-enabled" type="checkbox">
+                    <span>Adaptive Timbre</span>
+                    <span class="learn-pop-exp-pill">Experimental</span>
+                  </label>
+                  <strong id="style-gen-adapt-label" class="evo-slider-badge">Off</strong>
+                </div>
+                <div id="style-gen-adapt-slider-wrap" class="learn-pop-adapt-slider-wrap" hidden>
+                  <input id="style-gen-adapt-pct" type="range" min="0" max="100" step="5" value="55" aria-label="Saved style generate adaptive timbre alignment percentage (0 to 100%)">
+                  <p class="learn-pop-adapt-note">Applies per-instrument class A<sub>k</sub>·X + β<sub>k</sub> timbre alignment (with smooth live morphing across section voice switches) first before all effects on Generate &amp; Blend.</p>
+                </div>
+              </div>
             </div>
             <div id="styles-list" class="item-list">
               <p class="muted">No saved styles yet. Use Bulk Learn Styles or save any track from Stage.</p>
@@ -2315,7 +2343,7 @@ SOFTWARE.
         </div>
         <div id="learn-pop-adapt-slider-wrap" class="learn-pop-adapt-slider-wrap" hidden>
           <input id="learn-pop-adapt-pct" type="range" min="0" max="100" step="5" value="55" aria-label="Adaptive timbre alignment percentage (0 to 100%)">
-          <p class="learn-pop-adapt-note">Solves waveform residual A·X + β (formants, odd/even grit &amp; envelope-coupled fuzz/air quirks) vs source bands and applies first before all effects.</p>
+          <p class="learn-pop-adapt-note">Solves per-instrument class residual A<sub>k</sub>·X + β<sub>k</sub> (formants, odd/even grit &amp; envelope-coupled fuzz/air quirks) vs source bands and applies first before all effects.</p>
         </div>
       </div>
 
@@ -2494,7 +2522,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=34"></script>
+  <script src="studio.js?v=35"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

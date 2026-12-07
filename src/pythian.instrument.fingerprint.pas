@@ -1455,7 +1455,7 @@ begin
         end;
         imcAcousticNatural:
         begin
-          LClassPen := 0.40 * LBandDrive + 0.32 * Max(0.0, LSynth01 - 0.30);
+          LClassPen := 0.52 * LBandDrive + 0.32 * Max(0.0, LSynth01 - 0.30);
         end;
         imcElectronicSynth:
         begin

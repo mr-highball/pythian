@@ -1903,25 +1903,28 @@ begin
   AddFx(Result[0].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
     [Lerp(0.85, 1.55, LSpace), Lerp(0.52, 0.36, LB), 0.72, Lerp(0.80, 0.92, LWidth), Lerp(0.08, 0.16, LSpace)]);
 
-  { Clean Harmony companion bus }
+  { Clean Harmony companion bus: warm body & studio loudness parity so clean dynamic
+    verses sit naturally -2..-3 dB under driven walls rather than plunging -10 dB }
   Result[1] := Default(TPartMixRecipe);
   Result[1].Gain := 1.0;
   Result[1].Pan := 0.08;
-  AddFx(Result[1].Effects, ceHighPass, ['frequency_hz', 'q'], [92.0, 0.707]);
-  AddFx(Result[1].Effects, ceHighShelf, ['frequency_hz', 'gain_db'], [SafeHz(2800.0), Lerp(1.5, 3.5, LB)]);
-  AddFx(Result[1].Effects, ceGain, ['gain_db'], [6.0]);
+  AddFx(Result[1].Effects, ceHighPass, ['frequency_hz', 'q'], [88.0, 0.707]);
+  AddFx(Result[1].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [185.0, 1.8]);
+  AddFx(Result[1].Effects, ceHighShelf, ['frequency_hz', 'gain_db'], [SafeHz(2800.0), Lerp(1.2, 3.0, LB)]);
+  AddFx(Result[1].Effects, ceGain, ['gain_db'], [9.5]);
   AddFx(Result[1].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-    [Lerp(1.45, 2.50, LSpace), Lerp(0.42, 0.28, LB), 0.78, Lerp(0.90, 1.0, LWidth), Lerp(0.22, 0.34, LSpace)]);
+    [Lerp(1.35, 2.35, LSpace), Lerp(0.44, 0.30, LB), 0.78, Lerp(0.90, 1.0, LWidth), Lerp(0.20, 0.32, LSpace)]);
 
-  { Clean Lead companion bus (flutes, winds, acoustic strings, world instruments, choir) }
+  { Clean Lead companion bus (flutes, winds, acoustic strings, clean electric guitar) }
   Result[2] := Default(TPartMixRecipe);
   Result[2].Gain := 1.0;
   Result[2].Pan := 0.14;
-  AddFx(Result[2].Effects, ceHighPass, ['frequency_hz', 'q'], [120.0, 0.707]);
-  AddFx(Result[2].Effects, ceHighShelf, ['frequency_hz', 'gain_db'], [SafeHz(3400.0), Lerp(1.8, 3.8, LB)]);
-  AddFx(Result[2].Effects, ceGain, ['gain_db'], [6.8]);
+  AddFx(Result[2].Effects, ceHighPass, ['frequency_hz', 'q'], [115.0, 0.707]);
+  AddFx(Result[2].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [220.0, 1.4]);
+  AddFx(Result[2].Effects, ceHighShelf, ['frequency_hz', 'gain_db'], [SafeHz(3400.0), Lerp(1.4, 3.2, LB)]);
+  AddFx(Result[2].Effects, ceGain, ['gain_db'], [9.2]);
   AddFx(Result[2].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-    [Lerp(1.55, 2.65, LSpace), Lerp(0.40, 0.26, LB), 0.78, Lerp(0.92, 1.0, LWidth), Lerp(0.24, 0.36, LSpace)]);
+    [Lerp(1.45, 2.45, LSpace), Lerp(0.42, 0.28, LB), 0.78, Lerp(0.92, 1.0, LWidth), Lerp(0.22, 0.34, LSpace)]);
 end;
 
 function StudioAdaptiveSoundDesign(const AStyleHint: String;
@@ -2713,9 +2716,11 @@ begin
   { Part 3: Kick Bus }
   if LIsRockBand then
   begin
-    AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [62.0, Lerp(1.8, 3.2, LSub)]);
-    AddFx(LMix.Parts[3].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [2350.0, 1.2, 3.0]);
-    AddFx(LMix.Parts[3].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [4.0, Min(18000.0, SafeHz(3200.0)), 0.28]);
+    { Solid chest-level rock kick punch cutting cleanly through heavy rhythm guitars }
+    AddFx(LMix.Parts[3].Effects, ceGain, ['gain_db'], [Lerp(2.8, 3.8, LPunch)]);
+    AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'], [62.0, Lerp(2.2, 3.6, LSub)]);
+    AddFx(LMix.Parts[3].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [2600.0, 1.25, 3.4]);
+    AddFx(LMix.Parts[3].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'], [4.2, Min(18000.0, SafeHz(3400.0)), 0.26]);
   end
   else
   begin

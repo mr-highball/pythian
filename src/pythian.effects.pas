@@ -207,6 +207,8 @@ type
     constructor Create(const ASampleRate: Integer);
     destructor Destroy; override;
     procedure Add(const AEffect: TAudioEffect);
+    function EffectCount: Integer;
+    function EffectAt(const AIndex: Integer): TAudioEffect;
     procedure Reset;
     procedure Process(const ALeft, ARight: Double; out AOutputLeft, AOutputRight: Double);
     property SampleRate: Integer read FSampleRate;
@@ -538,8 +540,9 @@ begin
   FDcPole := Exp(-2.0 * Pi * LDcHz / ASampleRate);
   FDcGain := 0.5 * (1.0 + FDcPole);
 
-  { 420 Hz one-pole HPF on the 0.55 ms dual-mic side reflection keeps bass dead-center }
-  FMicDelayFrames := Max(1.0, 0.55 * ASampleRate / 1000.0);
+  { 420 Hz one-pole HPF on the 1.15 ms dual-mic side reflection keeps bass dead-center
+    while opening rhythm & lead cabs into a natural double-tracked stereo stage }
+  FMicDelayFrames := Max(1.0, 1.15 * ASampleRate / 1000.0);
   FMicSidePole := Exp(-2.0 * Pi * Min(420.0, LMaxHz) / ASampleRate);
   FMicSideGain := 0.5 * (1.0 + FMicSidePole);
 
@@ -606,15 +609,15 @@ begin
     LS.Q := 0.70;
     FCabLp2 := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 8. Dual-mic stereo voicing: L on-axis dynamic (+0.8 dB @ 2.6 kHz),
-         R off-axis ribbon (-0.8 dB @ 2.6 kHz) + 0.55 ms micro-decorrelation blend }
+    { 8. Dual-mic stereo voicing: L on-axis dynamic (+1.1 dB @ 2.4 kHz),
+         R off-axis ribbon (-1.1 dB @ 2.4 kHz) + 1.15 ms micro-decorrelation blend }
     LS := DefaultBiquadSettings;
     LS.Kind := bkPeak;
-    LS.FrequencyHz := Min(2600.0, LMaxHz);
-    LS.Q := 1.10;
-    LS.GainDb := 0.8;
+    LS.FrequencyHz := Min(2400.0, LMaxHz);
+    LS.Q := 1.05;
+    LS.GainDb := 1.1;
     FMicL := TBiquadFilter.Create(ASampleRate, LS, 1);
-    LS.GainDb := -0.8;
+    LS.GainDb := -1.1;
     FMicR := TBiquadFilter.Create(ASampleRate, LS, 1);
     FMicDelayR := TFractionalDelayLine.Create(Ceil(FMicDelayFrames) + 1);
   except
@@ -803,8 +806,8 @@ begin
   FMicSidePrevIn := LDelayR;
   if Abs(LSideHp) < 1e-24 then LSideHp := 0;
   FMicSideState := LSideHp;
-  AOutputLeft := (LMicOutL + 0.34 * LSideHp) * 0.95;
-  AOutputRight := (LMicOutR - 0.34 * LSideHp) * 0.95;
+  AOutputLeft := (LMicOutL + 0.50 * LSideHp) * 0.92;
+  AOutputRight := (LMicOutR - 0.50 * LSideHp) * 0.92;
 end;
 
 function TAmpCabEffect.FrameCost: Integer;
@@ -858,6 +861,18 @@ begin
   FEffects[High(FEffects)] := AEffect;
   AEffect.FOwner := Self;
   Inc(FCost, LCost);
+end;
+
+function TEffectChain.EffectCount: Integer;
+begin
+  Result := Length(FEffects);
+end;
+
+function TEffectChain.EffectAt(const AIndex: Integer): TAudioEffect;
+begin
+  if (AIndex < 0) or (AIndex >= Length(FEffects)) then
+    raise EAudio.Create('Effect index outside chain');
+  Result := FEffects[AIndex];
 end;
 
 procedure TEffectChain.Reset;

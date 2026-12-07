@@ -451,7 +451,8 @@ var
   LSrc, LCat: TTimbreVector;
   LXferOff, LXferOn: TAdaptiveTimbreTransfer;
   LFxOff, LFxOn, LFxCat: TAudioEffect;
-  LOutL, LOutR, LMaxSilence, LDiffEnergy, LInSample: Double;
+  LFxMorph: TAdaptiveTimbreEffect;
+  LOutL, LOutR, LMaxSilence, LDiffEnergy, LInSample, LIn, LPrevOutL, LMaxJump: Double;
   I: Integer;
 begin
   LCat := DefaultTimbreVector;
@@ -544,7 +545,41 @@ begin
     LFxOn.Free;
   end;
 
-  { 3. Catalog factory roundtrip }
+  { 3. Click-free 35 ms live dual-bank ApplyTransfer morphing & Reset bit-exact determinism }
+  LFxMorph := TAdaptiveTimbreEffect.Create(48000,
+    0.75, 0.0, 320.0, 0.0, 1800.0, 0.0, 14000.0,
+    0.0, 0.0, 0.0, 2600.0, 0.0, 0.0);
+  try
+    LPrevOutL := 0.0;
+    LMaxJump := 0.0;
+    LDiffEnergy := 0.0;
+    for I := 0 to 3999 do
+    begin
+      LIn := 0.28 * Sin(2.0 * Pi * 220.0 * I / 48000.0) + 0.14 * Sin(2.0 * Pi * 440.0 * I / 48000.0);
+      if I = 600 then
+        LFxMorph.ApplyTransfer(
+          0.85, 3.5, 240.0, 3.8, 1400.0, -2.5, 4200.0,
+          0.72, 0.45, 0.68, 2100.0, -0.35, 0.08);
+      LFxMorph.Process(LIn, LIn, LOutL, LOutR);
+      if (I >= 598) and (I <= 700) then
+        LMaxJump := Max(LMaxJump, Abs(LOutL - LPrevOutL));
+      if I >= 2400 then
+        LDiffEnergy := LDiffEnergy + Sqr(LOutL - LIn);
+      LPrevOutL := LOutL;
+    end;
+    Check(LMaxJump < 0.08,
+      Format('AdaptiveTimbre live ApplyTransfer handoff must be click-free (maxJump=%.5f)', [LMaxJump]));
+    Check(LDiffEnergy > 0.05,
+      Format('AdaptiveTimbre post-morph output must reflect new A_k*X+beta_k (diff=%.4f)', [LDiffEnergy]));
+    { Reset must restore initial clean bank cleanly }
+    LFxMorph.Reset;
+    LFxMorph.Process(0.30, -0.30, LOutL, LOutR);
+    Check((not IsNan(LOutL)) and (Abs(LOutL) < 1.0), 'AdaptiveTimbre Reset after ApplyTransfer must stay finite');
+  finally
+    LFxMorph.Free;
+  end;
+
+  { 4. Catalog factory roundtrip }
   LFxCat := CreateCatalogEffect(48000, DefaultCatalogEffect(ceAdaptiveTimbre));
   try
     LFxCat.Process(0.25, -0.25, LOutL, LOutR);

@@ -219,6 +219,12 @@ type
     InstrumentId: String;
     ObservedWeight: Double;
     AuthoredBoost: Boolean;
+    { Class-conditional measured source band timbres ("theirs" accumulated ONLY
+      from windows where this instrument matched Bass/Harmony/Lead). Scales
+      cleanly to multi-track / multi-hour compilations without beige-mean blur. }
+    BassTimbre: TTimbreVector;
+    HarmTimbre: TTimbreVector;
+    LeadTimbre: TTimbreVector;
   end;
   TOrchestrationVoiceEntries = array of TOrchestrationVoiceEntry;
 
@@ -283,6 +289,9 @@ function TryParseOrchestrationPercToken(const AToken: String;
   out AKit: TPercussionCharacter; out AAux: TOrchestrationAuxKind): Boolean;
 function FindOrchestrationVoiceIndex(const ACorpus: TLearnedOrchestrationCorpus;
   const AInstrumentId: String): Integer;
+function ResolveOrchestrationVoiceTimbre(const ACorpus: TLearnedOrchestrationCorpus;
+  const AInstrumentId: String; const ARoleIdx: Integer;
+  const AFallbackProfile: TAcousticProfile; out AIsConditional: Boolean): TTimbreVector;
 procedure ScoreAuxPercussionFromProfile(const AProfile: TAcousticProfile;
   out AProbs: array of Double);
 function MakeAuthoredOrchestrationCorpus(const ABassId, AHarmId, ALeadId: String;
@@ -2776,9 +2785,124 @@ begin
   end;
 end;
 
+type
+  TOrchestrationTimbreAccum = record
+    WeightSum: Double;
+    Centroid01: Double;
+    Spread01: Double;
+    Flatness01: Double;
+    OddHarmonic01: Double;
+    HighHarmRoll01: Double;
+    FormantF101: Double;
+    FormantF201: Double;
+    Inharmonicity01: Double;
+    AttackSharp01: Double;
+    SustainRatio01: Double;
+    ModDepth01: Double;
+    Grit01: Double;
+    EnergyRms: Double;
+  end;
+
+procedure AccumulateTimbre(var AAcc: TOrchestrationTimbreAccum;
+  const AVec: TTimbreVector; const AWeight: Double);
+begin
+  if (not AVec.Valid) or (AWeight <= 1e-12) or IsNan(AWeight) or IsInfinite(AWeight) then Exit;
+  AAcc.WeightSum := AAcc.WeightSum + AWeight;
+  AAcc.Centroid01 := AAcc.Centroid01 + AVec.Centroid01 * AWeight;
+  AAcc.Spread01 := AAcc.Spread01 + AVec.Spread01 * AWeight;
+  AAcc.Flatness01 := AAcc.Flatness01 + AVec.Flatness01 * AWeight;
+  AAcc.OddHarmonic01 := AAcc.OddHarmonic01 + AVec.OddHarmonic01 * AWeight;
+  AAcc.HighHarmRoll01 := AAcc.HighHarmRoll01 + AVec.HighHarmRoll01 * AWeight;
+  AAcc.FormantF101 := AAcc.FormantF101 + AVec.FormantF101 * AWeight;
+  AAcc.FormantF201 := AAcc.FormantF201 + AVec.FormantF201 * AWeight;
+  AAcc.Inharmonicity01 := AAcc.Inharmonicity01 + AVec.Inharmonicity01 * AWeight;
+  AAcc.AttackSharp01 := AAcc.AttackSharp01 + AVec.AttackSharp01 * AWeight;
+  AAcc.SustainRatio01 := AAcc.SustainRatio01 + AVec.SustainRatio01 * AWeight;
+  AAcc.ModDepth01 := AAcc.ModDepth01 + AVec.ModDepth01 * AWeight;
+  AAcc.Grit01 := AAcc.Grit01 + AVec.Grit01 * AWeight;
+  AAcc.EnergyRms := AAcc.EnergyRms + AVec.EnergyRms * AWeight;
+end;
+
+function FinalizeTimbreAccum(const AAcc: TOrchestrationTimbreAccum): TTimbreVector;
+begin
+  Result := DefaultTimbreVector;
+  if AAcc.WeightSum <= 1e-12 then Exit;
+  Result.Valid := True;
+  Result.Centroid01 := AAcc.Centroid01 / AAcc.WeightSum;
+  Result.Spread01 := AAcc.Spread01 / AAcc.WeightSum;
+  Result.Flatness01 := AAcc.Flatness01 / AAcc.WeightSum;
+  Result.OddHarmonic01 := AAcc.OddHarmonic01 / AAcc.WeightSum;
+  Result.HighHarmRoll01 := AAcc.HighHarmRoll01 / AAcc.WeightSum;
+  Result.FormantF101 := AAcc.FormantF101 / AAcc.WeightSum;
+  Result.FormantF201 := AAcc.FormantF201 / AAcc.WeightSum;
+  Result.Inharmonicity01 := AAcc.Inharmonicity01 / AAcc.WeightSum;
+  Result.AttackSharp01 := AAcc.AttackSharp01 / AAcc.WeightSum;
+  Result.SustainRatio01 := AAcc.SustainRatio01 / AAcc.WeightSum;
+  Result.ModDepth01 := AAcc.ModDepth01 / AAcc.WeightSum;
+  Result.Grit01 := AAcc.Grit01 / AAcc.WeightSum;
+  Result.EnergyRms := AAcc.EnergyRms / AAcc.WeightSum;
+  ValidateTimbreVector(Result);
+end;
+
+function ResolveOrchestrationVoiceTimbre(const ACorpus: TLearnedOrchestrationCorpus;
+  const AInstrumentId: String; const ARoleIdx: Integer;
+  const AFallbackProfile: TAcousticProfile; out AIsConditional: Boolean): TTimbreVector;
+var
+  LIdx: Integer;
+begin
+  Result := DefaultTimbreVector;
+  AIsConditional := False;
+  if ACorpus.Valid and (Trim(AInstrumentId) <> '') then
+  begin
+    LIdx := FindOrchestrationVoiceIndex(ACorpus, Trim(AInstrumentId));
+    if LIdx >= 0 then
+    begin
+      case ARoleIdx of
+        0: if ACorpus.Voices[LIdx].BassTimbre.Valid then
+           begin
+             Result := ACorpus.Voices[LIdx].BassTimbre;
+             AIsConditional := True;
+             Exit;
+           end;
+        1: if ACorpus.Voices[LIdx].HarmTimbre.Valid then
+           begin
+             Result := ACorpus.Voices[LIdx].HarmTimbre;
+             AIsConditional := True;
+             Exit;
+           end;
+      else
+        if ACorpus.Voices[LIdx].LeadTimbre.Valid then
+        begin
+          Result := ACorpus.Voices[LIdx].LeadTimbre;
+          AIsConditional := True;
+          Exit;
+        end;
+      end;
+    end;
+  end;
+  if AFallbackProfile.Valid and AFallbackProfile.HasBandTimbres then
+  begin
+    case ARoleIdx of
+      0: Result := AFallbackProfile.LowBand;
+      1: Result := AFallbackProfile.MidBand;
+    else
+      Result := AFallbackProfile.HighBand;
+    end;
+  end;
+end;
+
 procedure AllocOrchestrationMatrices(var ACorpus: TLearnedOrchestrationCorpus; const AN: Integer);
+var
+  I: Integer;
 begin
   SetLength(ACorpus.Voices, AN);
+  for I := 0 to AN - 1 do
+  begin
+    ACorpus.Voices[I] := Default(TOrchestrationVoiceEntry);
+    ACorpus.Voices[I].BassTimbre := DefaultTimbreVector;
+    ACorpus.Voices[I].HarmTimbre := DefaultTimbreVector;
+    ACorpus.Voices[I].LeadTimbre := DefaultTimbreVector;
+  end;
   SetLength(ACorpus.BassWeights, AN);
   SetLength(ACorpus.HarmWeights, AN);
   SetLength(ACorpus.LeadWeights, AN);
@@ -2991,6 +3115,7 @@ var
   LWins: array of TWinScore;
   LCandIds: array of String;
   LCandMass: array of Double;
+  LBassAcc, LHarmAcc, LLeadAcc: array of TOrchestrationTimbreAccum;
   M, W, I, J, N, LTopB, LTopH, LTopL, LIdx1, LIdx2, LArc, LTex, K, K2, A1, A2: Integer;
   LW, LTotW, LP, LP2, LSum: Double;
   LValidWins: Integer;
@@ -3148,8 +3273,18 @@ begin
   end;
   for K := 0 to OrchestrationKitCount - 1 do Result.KitWeights[K] := 0.0;
   for A1 := 0 to OrchestrationAuxCount - 1 do Result.AuxWeights[A1] := 0.0;
+  SetLength(LBassAcc, N);
+  SetLength(LHarmAcc, N);
+  SetLength(LLeadAcc, N);
+  for I := 0 to N - 1 do
+  begin
+    LBassAcc[I] := Default(TOrchestrationTimbreAccum);
+    LHarmAcc[I] := Default(TOrchestrationTimbreAccum);
+    LLeadAcc[I] := Default(TOrchestrationTimbreAccum);
+  end;
 
-  { Accumulate unigrams, simultaneous vertical co-occurrences, and sequential transitions }
+  { Accumulate unigrams, simultaneous vertical co-occurrences, sequential transitions,
+    and O(N) streaming per-instrument class-conditional 12D band timbres }
   for W := 0 to M - 1 do
   begin
     if not LWins[W].Valid then Continue;
@@ -3161,6 +3296,9 @@ begin
       if LIdx1 < 0 then Continue;
       LP := LWins[W].BassM[LTopB].Probability;
       Result.BassWeights[LIdx1] := Result.BassWeights[LIdx1] + LW * LP;
+      if AProfiles[W].HasBandTimbres and AProfiles[W].LowBand.Valid and
+         ((LTopB = 0) or (LP >= 0.14)) then
+        AccumulateTimbre(LBassAcc[LIdx1], AProfiles[W].LowBand, LW * LP * LP);
       { Self-continuity prior so instruments hold steady across phrases }
       Result.BassTrans[LIdx1 * N + LIdx1] := Result.BassTrans[LIdx1 * N + LIdx1] + LW * LP * 0.80;
       for LTopH := 0 to High(LWins[W].HarmM) do
@@ -3178,6 +3316,9 @@ begin
       if LIdx1 < 0 then Continue;
       LP := LWins[W].HarmM[LTopH].Probability;
       Result.HarmWeights[LIdx1] := Result.HarmWeights[LIdx1] + LW * LP;
+      if AProfiles[W].HasBandTimbres and AProfiles[W].MidBand.Valid and
+         ((LTopH = 0) or (LP >= 0.14)) then
+        AccumulateTimbre(LHarmAcc[LIdx1], AProfiles[W].MidBand, LW * LP * LP);
       Result.HarmTrans[LIdx1 * N + LIdx1] := Result.HarmTrans[LIdx1 * N + LIdx1] + LW * LP * 0.72;
       for LTopL := 0 to High(LWins[W].LeadM) do
       begin
@@ -3200,6 +3341,9 @@ begin
       if LIdx1 < 0 then Continue;
       LP := LWins[W].LeadM[LTopL].Probability;
       Result.LeadWeights[LIdx1] := Result.LeadWeights[LIdx1] + LW * LP;
+      if AProfiles[W].HasBandTimbres and AProfiles[W].HighBand.Valid and
+         ((LTopL = 0) or (LP >= 0.14)) then
+        AccumulateTimbre(LLeadAcc[LIdx1], AProfiles[W].HighBand, LW * LP * LP);
       Result.LeadTrans[LIdx1 * N + LIdx1] := Result.LeadTrans[LIdx1 * N + LIdx1] + LW * LP * 0.68;
       for LArc := 0 to StyleArcCount - 1 do
         Result.ArcLeadCooccur[LArc * N + LIdx1] :=
@@ -3277,6 +3421,13 @@ begin
     end;
   end;
 
+  for I := 0 to N - 1 do
+  begin
+    Result.Voices[I].BassTimbre := FinalizeTimbreAccum(LBassAcc[I]);
+    Result.Voices[I].HarmTimbre := FinalizeTimbreAccum(LHarmAcc[I]);
+    Result.Voices[I].LeadTimbre := FinalizeTimbreAccum(LLeadAcc[I]);
+  end;
+
   NormalizeVector(Result.BassWeights);
   NormalizeVector(Result.HarmWeights);
   NormalizeVector(Result.LeadWeights);
@@ -3309,6 +3460,7 @@ var
   LMap: array of array of Integer;
   LLabels: array of String;
   LWts: array of Double;
+  LBassAcc, LHarmAcc, LLeadAcc: array of TOrchestrationTimbreAccum;
   C, C2, I, J, N, M, U1, U2, LArc, LTex, K, K2, A1, A2: Integer;
   LW, LTotW, LSum: Double;
   LTmpId: String;
@@ -3389,6 +3541,15 @@ begin
   end;
   for K := 0 to OrchestrationKitCount - 1 do Result.KitWeights[K] := 0.0;
   for A1 := 0 to OrchestrationAuxCount - 1 do Result.AuxWeights[A1] := 0.0;
+  SetLength(LBassAcc, N);
+  SetLength(LHarmAcc, N);
+  SetLength(LLeadAcc, N);
+  for I := 0 to N - 1 do
+  begin
+    LBassAcc[I] := Default(TOrchestrationTimbreAccum);
+    LHarmAcc[I] := Default(TOrchestrationTimbreAccum);
+    LLeadAcc[I] := Default(TOrchestrationTimbreAccum);
+  end;
 
   SetLength(LMap, M);
   for C := 0 to M - 1 do
@@ -3409,6 +3570,15 @@ begin
       Result.BassWeights[U1] := Result.BassWeights[U1] + LW * ACorpora[C].BassWeights[I];
       Result.HarmWeights[U1] := Result.HarmWeights[U1] + LW * ACorpora[C].HarmWeights[I];
       Result.LeadWeights[U1] := Result.LeadWeights[U1] + LW * ACorpora[C].LeadWeights[I];
+      if ACorpora[C].Voices[I].BassTimbre.Valid then
+        AccumulateTimbre(LBassAcc[U1], ACorpora[C].Voices[I].BassTimbre,
+          LW * Max(1e-4, ACorpora[C].BassWeights[I]));
+      if ACorpora[C].Voices[I].HarmTimbre.Valid then
+        AccumulateTimbre(LHarmAcc[U1], ACorpora[C].Voices[I].HarmTimbre,
+          LW * Max(1e-4, ACorpora[C].HarmWeights[I]));
+      if ACorpora[C].Voices[I].LeadTimbre.Valid then
+        AccumulateTimbre(LLeadAcc[U1], ACorpora[C].Voices[I].LeadTimbre,
+          LW * Max(1e-4, ACorpora[C].LeadWeights[I]));
       for J := 0 to High(ACorpora[C].Voices) do
       begin
         U2 := LMap[C][J];
@@ -3452,6 +3622,13 @@ begin
     end;
   end;
 
+  for I := 0 to N - 1 do
+  begin
+    Result.Voices[I].BassTimbre := FinalizeTimbreAccum(LBassAcc[I]);
+    Result.Voices[I].HarmTimbre := FinalizeTimbreAccum(LHarmAcc[I]);
+    Result.Voices[I].LeadTimbre := FinalizeTimbreAccum(LLeadAcc[I]);
+  end;
+
   { Add gentle cross-donor section-handoff transition bridges (keeps simultaneous
     vertical co-occurrences strictly intact: Jazz Guitar stays paired with Flute,
     Crunch Guitar stays paired with Fuzz/Cowbell — while allowing sections to
@@ -3477,6 +3654,13 @@ begin
       for A2 := 0 to OrchestrationAuxCount - 1 do
         if (A1 <> A2) and (Result.AuxWeights[A1] > 0.02) and (Result.AuxWeights[A2] > 0.02) then
           Result.AuxTrans[A1, A2] := Result.AuxTrans[A1, A2] + 0.18 * Result.AuxWeights[A1] * Result.AuxWeights[A2];
+  end;
+
+  for I := 0 to N - 1 do
+  begin
+    Result.Voices[I].BassTimbre := FinalizeTimbreAccum(LBassAcc[I]);
+    Result.Voices[I].HarmTimbre := FinalizeTimbreAccum(LHarmAcc[I]);
+    Result.Voices[I].LeadTimbre := FinalizeTimbreAccum(LLeadAcc[I]);
   end;
 
   NormalizeVector(Result.BassWeights);

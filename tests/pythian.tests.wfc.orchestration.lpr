@@ -101,9 +101,11 @@ var
   LProdA, LProdB: TLearnedProductionCorpus;
   LCorp, LDec: TLearnedOrchestrationCorpus;
   LAuxA, LAuxB: array[0..OrchestrationAuxCount - 1] of Double;
-  LJson: TJSONObject;
-  I: Integer;
+  LJson, LVObj: TJSONObject;
+  I, LCondCount: Integer;
   LSumHL: Double;
+  LResVec: TTimbreVector;
+  LIsCond: Boolean;
 begin
   WriteLn('--- Part A: 2-Section Mining, Aux Cowbell Detection & .pysg JSON Round-Trip ---');
   LClipA := RenderSectionClip('upright-bass', 'jazz-guitar', 'concert-flute', pcBrushedJazz, False, 48000, 101);
@@ -141,6 +143,18 @@ begin
     LJson := EncodeLearnedOrchestrationCorpus(LCorp);
     try
       LDec := DecodeLearnedOrchestrationCorpus(LJson);
+      { Strip optional *_timbre arrays to verify legacy v10 backward compatibility }
+      for I := 0 to LJson.Arrays['voices'].Count - 1 do
+      begin
+        LVObj := LJson.Arrays['voices'].Objects[I];
+        if LVObj.Find('bass_timbre') <> nil then LVObj.Delete('bass_timbre');
+        if LVObj.Find('harm_timbre') <> nil then LVObj.Delete('harm_timbre');
+        if LVObj.Find('lead_timbre') <> nil then LVObj.Delete('lead_timbre');
+      end;
+      LResVec := ResolveOrchestrationVoiceTimbre(DecodeLearnedOrchestrationCorpus(LJson),
+        LCorp.Voices[0].InstrumentId, 1, LProfA, LIsCond);
+      Check((not LIsCond) and LResVec.Valid,
+        'Legacy orchestration JSON without voice timbres must fall back cleanly to global band timbre');
     finally
       LJson.Free;
     end;
@@ -148,13 +162,36 @@ begin
       'Decoded orchestration corpus voice count mismatch');
     Check(Length(LDec.HarmLeadCooccur) = Length(LCorp.HarmLeadCooccur),
       'Decoded HarmLeadCooccur length mismatch');
+    LCondCount := 0;
     for I := 0 to High(LCorp.Voices) do
     begin
       Check(LDec.Voices[I].InstrumentId = LCorp.Voices[I].InstrumentId,
         'Decoded voice ID mismatch at ' + IntToStr(I));
       Check(Abs(LDec.Voices[I].ObservedWeight - LCorp.Voices[I].ObservedWeight) < 1e-4,
         'Decoded voice weight mismatch at ' + IntToStr(I));
+      if LCorp.Voices[I].BassTimbre.Valid then
+      begin
+        Inc(LCondCount);
+        Check(LDec.Voices[I].BassTimbre.Valid and
+          (Abs(LDec.Voices[I].BassTimbre.Grit01 - LCorp.Voices[I].BassTimbre.Grit01) < 0.002),
+          'Decoded BassTimbre mismatch at ' + IntToStr(I));
+      end;
+      if LCorp.Voices[I].HarmTimbre.Valid then
+      begin
+        Inc(LCondCount);
+        Check(LDec.Voices[I].HarmTimbre.Valid and
+          (Abs(LDec.Voices[I].HarmTimbre.Grit01 - LCorp.Voices[I].HarmTimbre.Grit01) < 0.002),
+          'Decoded HarmTimbre mismatch at ' + IntToStr(I));
+      end;
+      if LCorp.Voices[I].LeadTimbre.Valid then
+      begin
+        Inc(LCondCount);
+        Check(LDec.Voices[I].LeadTimbre.Valid and
+          (Abs(LDec.Voices[I].LeadTimbre.Grit01 - LCorp.Voices[I].LeadTimbre.Grit01) < 0.002),
+          'Decoded LeadTimbre mismatch at ' + IntToStr(I));
+      end;
     end;
+    Check(LCondCount >= 3, 'Mined orchestration corpus must populate class-conditional voice timbres');
     for I := 0 to OrchestrationAuxCount - 1 do
       Check(Abs(LDec.AuxWeights[I] - LCorp.AuxWeights[I]) < 1e-4,
         'Decoded aux weight mismatch');
@@ -168,7 +205,23 @@ end;
 function MakeBlendedJazzRockStyle: TLearnedStyleGraph;
 var
   LJazz, LRock: TLearnedStyleGraph;
+  LIdx: Integer;
+  LVClean, LVRock: TTimbreVector;
 begin
+  LVClean := DefaultTimbreVector;
+  LVClean.Valid := True;
+  LVClean.Centroid01 := 0.36;
+  LVClean.Grit01 := 0.10;
+  LVClean.Flatness01 := 0.14;
+  LVClean.OddHarmonic01 := 0.25;
+
+  LVRock := DefaultTimbreVector;
+  LVRock.Valid := True;
+  LVRock.Centroid01 := 0.62;
+  LVRock.Grit01 := 0.84;
+  LVRock.Flatness01 := 0.58;
+  LVRock.OddHarmonic01 := 0.78;
+
   LJazz := DefaultLearnedStyleGraph;
   LJazz.Valid := True;
   LJazz.DonorLabel := 'Jazz Flute Quartet';
@@ -179,6 +232,10 @@ begin
   LJazz.Profile.SpaceTail01 := 0.52;
   LJazz.OrchestrationCorpus := MakeAuthoredOrchestrationCorpus(
     'upright-bass', 'jazz-guitar', 'concert-flute', pcBrushedJazz, oakNone, 'Jazz Flute Quartet');
+  LIdx := FindOrchestrationVoiceIndex(LJazz.OrchestrationCorpus, 'jazz-guitar');
+  if LIdx >= 0 then LJazz.OrchestrationCorpus.Voices[LIdx].HarmTimbre := LVClean;
+  LIdx := FindOrchestrationVoiceIndex(LJazz.OrchestrationCorpus, 'concert-flute');
+  if LIdx >= 0 then LJazz.OrchestrationCorpus.Voices[LIdx].LeadTimbre := LVClean;
 
   LRock := DefaultLearnedStyleGraph;
   LRock.Valid := True;
@@ -191,6 +248,10 @@ begin
   LRock.Profile.SpaceTail01 := 0.34;
   LRock.OrchestrationCorpus := MakeAuthoredOrchestrationCorpus(
     'picked-rock-bass', 'crunch-guitar', 'fuzz-guitar', pcLiveRock, oakCowbell, 'Rock + Cowbell');
+  LIdx := FindOrchestrationVoiceIndex(LRock.OrchestrationCorpus, 'crunch-guitar');
+  if LIdx >= 0 then LRock.OrchestrationCorpus.Voices[LIdx].HarmTimbre := LVRock;
+  LIdx := FindOrchestrationVoiceIndex(LRock.OrchestrationCorpus, 'fuzz-guitar');
+  if LIdx >= 0 then LRock.OrchestrationCorpus.Voices[LIdx].LeadTimbre := LVRock;
 
   Result := BlendStyleGraphs([LJazz, LRock], [0.5, 0.5], True);
 end;
@@ -202,6 +263,8 @@ var
   N, IJazzGtr, IFlute, ICrunch, IFuzz: Integer;
   WJazzFlute, WJazzFuzz, WRockFuzz, WRockFlute: Double;
   WJazzKit, WJazzRockKit, WRockKit, WRockJazzKit: Double;
+  LTJazz, LTRock: TTimbreVector;
+  LIsCondJ, LIsCondR: Boolean;
 begin
   WriteLn('--- Part B: Neighbor-Preserving Style Blending (Jazz Guitar+Flute x Rock+Cowbell) ---');
   LBlended := MakeBlendedJazzRockStyle;
@@ -234,6 +297,14 @@ begin
   Check(WRockKit > WRockJazzKit * 2.0, 'Blend must preserve crunch-guitar <-> live_rock kit affinity');
   Check(C.AuxWeights[Ord(oakCowbell)] > 0.15,
     Format('Blended corpus must retain cowbell aux mass (got %.3f)', [C.AuxWeights[Ord(oakCowbell)]]));
+  { Class-conditional anti-blurring: jazz-guitar must stay clean (0.10 grit) while
+    crunch-guitar keeps heavy rock grit (0.84) inside the same 50/50 blended style! }
+  LTJazz := ResolveOrchestrationVoiceTimbre(C, 'jazz-guitar', 1, LBlended.Profile, LIsCondJ);
+  LTRock := ResolveOrchestrationVoiceTimbre(C, 'crunch-guitar', 1, LBlended.Profile, LIsCondR);
+  WriteLn(Format('  Class-conditional grit: jazz-guitar=%.2f (cond=%s) vs crunch-guitar=%.2f (cond=%s)',
+    [LTJazz.Grit01, BoolToStr(LIsCondJ, True), LTRock.Grit01, BoolToStr(LIsCondR, True)]));
+  Check(LIsCondJ and LIsCondR and (LTJazz.Grit01 < 0.20) and (LTRock.Grit01 > 0.70),
+    'Class-conditional voice timbres must NOT blur into a beige mean on multi-style blends');
   WriteLn('  OK: Part B passed.');
 end;
 

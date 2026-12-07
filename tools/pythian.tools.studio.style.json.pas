@@ -55,6 +55,7 @@ uses
   SysUtils,
   Math,
   pythian.audio,
+  pythian.instrument.fingerprint,
   pythian.percussion,
   pythian.tools.studio.jobs,
   pythian.tools.studio.sounds;
@@ -63,6 +64,57 @@ function R4(const V: Double): Double;
 begin
   if IsNan(V) or IsInfinite(V) then Exit(0.0);
   Result := Round(V * 10000.0) / 10000.0;
+end;
+
+function R3(const V: Double): Double;
+begin
+  if IsNan(V) or IsInfinite(V) then Exit(0.0);
+  Result := Round(V * 1000.0) / 1000.0;
+end;
+
+function EncodeVoiceTimbreVec(const AVec: TTimbreVector): TJSONArray;
+begin
+  Result := TJSONArray.Create;
+  if not AVec.Valid then Exit;
+  Result.Add(R3(AVec.Centroid01));
+  Result.Add(R3(AVec.Spread01));
+  Result.Add(R3(AVec.Flatness01));
+  Result.Add(R3(AVec.OddHarmonic01));
+  Result.Add(R3(AVec.HighHarmRoll01));
+  Result.Add(R3(AVec.FormantF101));
+  Result.Add(R3(AVec.FormantF201));
+  Result.Add(R3(AVec.Inharmonicity01));
+  Result.Add(R3(AVec.AttackSharp01));
+  Result.Add(R3(AVec.SustainRatio01));
+  Result.Add(R3(AVec.ModDepth01));
+  Result.Add(R3(AVec.Grit01));
+  Result.Add(R3(AVec.EnergyRms));
+end;
+
+function DecodeVoiceTimbreVec(const AData: TJSONData): TTimbreVector;
+var
+  LArr: TJSONArray;
+begin
+  Result := DefaultTimbreVector;
+  if (AData = nil) or (AData.JSONType <> jtArray) then Exit;
+  LArr := TJSONArray(AData);
+  if LArr.Count < 12 then Exit;
+  Result.Valid := True;
+  Result.Centroid01 := LArr[0].AsFloat;
+  Result.Spread01 := LArr[1].AsFloat;
+  Result.Flatness01 := LArr[2].AsFloat;
+  Result.OddHarmonic01 := LArr[3].AsFloat;
+  Result.HighHarmRoll01 := LArr[4].AsFloat;
+  Result.FormantF101 := LArr[5].AsFloat;
+  Result.FormantF201 := LArr[6].AsFloat;
+  Result.Inharmonicity01 := LArr[7].AsFloat;
+  Result.AttackSharp01 := LArr[8].AsFloat;
+  Result.SustainRatio01 := LArr[9].AsFloat;
+  Result.ModDepth01 := LArr[10].AsFloat;
+  Result.Grit01 := LArr[11].AsFloat;
+  if LArr.Count >= 13 then Result.EnergyRms := LArr[12].AsFloat
+  else Result.EnergyRms := 0.08;
+  ValidateTimbreVector(Result);
 end;
 
 function EncodeDoubleVec(const AVec: array of Double): TJSONArray;
@@ -639,6 +691,12 @@ begin
     LVObj.Add('id', ACorpus.Voices[I].InstrumentId);
     LVObj.Add('weight', R4(ACorpus.Voices[I].ObservedWeight));
     LVObj.Add('authored', ACorpus.Voices[I].AuthoredBoost);
+    if ACorpus.Voices[I].BassTimbre.Valid then
+      LVObj.Add('bass_timbre', EncodeVoiceTimbreVec(ACorpus.Voices[I].BassTimbre));
+    if ACorpus.Voices[I].HarmTimbre.Valid then
+      LVObj.Add('harm_timbre', EncodeVoiceTimbreVec(ACorpus.Voices[I].HarmTimbre));
+    if ACorpus.Voices[I].LeadTimbre.Valid then
+      LVObj.Add('lead_timbre', EncodeVoiceTimbreVec(ACorpus.Voices[I].LeadTimbre));
     LVoicesArr.Add(LVObj);
   end;
   Result.Add('voices', LVoicesArr);
@@ -750,13 +808,25 @@ begin
   SetLength(Result.LeadTrans, N * N);
 
   for I := 0 to N - 1 do
+  begin
+    Result.Voices[I] := Default(TOrchestrationVoiceEntry);
+    Result.Voices[I].BassTimbre := DefaultTimbreVector;
+    Result.Voices[I].HarmTimbre := DefaultTimbreVector;
+    Result.Voices[I].LeadTimbre := DefaultTimbreVector;
     if LArr[I].JSONType = jtObject then
     begin
       LVObj := LArr.Objects[I];
       Result.Voices[I].InstrumentId := Trim(LVObj.Get('id', ''));
       Result.Voices[I].ObservedWeight := Max(0.0, LVObj.Get('weight', 0.0));
       Result.Voices[I].AuthoredBoost := LVObj.Get('authored', False);
+      if LVObj.Find('bass_timbre') <> nil then
+        Result.Voices[I].BassTimbre := DecodeVoiceTimbreVec(LVObj.Find('bass_timbre'));
+      if LVObj.Find('harm_timbre') <> nil then
+        Result.Voices[I].HarmTimbre := DecodeVoiceTimbreVec(LVObj.Find('harm_timbre'));
+      if LVObj.Find('lead_timbre') <> nil then
+        Result.Voices[I].LeadTimbre := DecodeVoiceTimbreVec(LVObj.Find('lead_timbre'));
     end;
+  end;
 
   ReadVec('bass_weights', Result.BassWeights);
   ReadVec('harm_weights', Result.HarmWeights);

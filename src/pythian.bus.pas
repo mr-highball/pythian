@@ -84,6 +84,8 @@ type
     constructor Create(const ASampleRate: Integer; const ASettings: array of TBusSettings);
     destructor Destroy; override;
     procedure AddEffect(const ABus: Integer; const AEffect: TAudioEffect);
+    function BusEffectCount(const ABus: Integer): Integer;
+    function BusEffect(const ABus, AIndex: Integer): TAudioEffect;
     function AddSend(const ASource, ADestination: Integer; const ATap: TSendTap;
       const AInitialGain, ASmoothingSeconds: Double): Integer;
     procedure SetBusGain(const ABus: Integer; const AGain: Double);
@@ -208,6 +210,18 @@ begin
   finally
     FBusy := False;
   end;
+end;
+
+function TBusGraph.BusEffectCount(const ABus: Integer): Integer;
+begin
+  CheckBus(ABus);
+  Result := FBuses[ABus].Chain.EffectCount;
+end;
+
+function TBusGraph.BusEffect(const ABus, AIndex: Integer): TAudioEffect;
+begin
+  CheckBus(ABus);
+  Result := FBuses[ABus].Chain.EffectAt(AIndex);
 end;
 
 function TBusGraph.AddSend(const ASource, ADestination: Integer; const ATap: TSendTap;

@@ -29,7 +29,8 @@ unit pythian.wfc.instrumental.stream;
 interface
 
 uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
-  pythian.instrument, pythian.instrument.recipe,
+  pythian.effects, pythian.effects.studio,
+  pythian.instrument, pythian.instrument.recipe, pythian.instrument.fingerprint,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.rhythm.lattice,
   pythian.wfc.evolution,
@@ -77,6 +78,16 @@ type
   end;
   TMotifTemplate = array[0..15] of TMotifStep;
 
+  { Per-instrument class-conditional Adaptive Timbre transfer table entry (A_k*X + beta_k).
+    Enables click-free live bus morphing whenever Graph 2 switches voices across sections. }
+  TAdaptiveTimbreVoiceEntry = record
+    RoleIndex: Integer;
+    InstrumentId: String;
+    Transfer: TAdaptiveTimbreTransfer;
+    ConditionalSource: Boolean;
+  end;
+  TAdaptiveTimbreVoiceEntries = array of TAdaptiveTimbreVoiceEntry;
+
   TInstrumentalStreamOptions = record
     MusicFrames: Int64;
     TailFrames: Int64;
@@ -106,6 +117,7 @@ type
     LearnedMotifs: TLearnedMotifBank;
     OrchestrationConfig: TProductionOrchestrationConfig;
     CleanBusOffset: Integer; // -1 = single-bus graph, >=0 = clean acoustic buses CleanBusOffset+0..2
+    AdaptiveTimbreVoices: TAdaptiveTimbreVoiceEntries;
     ProductionPins: TProductionBarPins;
     PhrasePins: TPhrasePins;
     { Multi-scale alternating-phase WFC evolution rounds (0 = off / default
@@ -252,6 +264,7 @@ type
     FEvolutionRhythmBars: TRhythmBarSolutions;
     FEvolutionReport: TWfcEvolutionReport;
     { Dynamic multi-instrument pool & zero-click per-bar orchestration routing }
+    FGraph: TBusGraph;
     FRoleOrigInst: array of TInstrument;
     FRoleOrigBus: array of Integer;
     FDynamicRecipes: array of TRecipeInstrument;
@@ -264,6 +277,8 @@ type
     FCurrentHatAuxSlot: Integer; // 2=hat, 3=cowbell, 4=rim/clave
     FBusy: Boolean;
     FFailed: Boolean;
+    procedure ApplyAdaptiveTimbreForBus(const ARole, ATargetBus: Integer;
+      const AInstrumentId: String);
     function GetOrCreateDynamicRecipe(const AInstId: String; out AIsClean: Boolean): TRecipeInstrument;
     function GetOrCreateDynamicDrum(const AKit: TPercussionCharacter; const ASlot: Integer): TPercussionInstrument;
     procedure ApplyDynamicOrchestrationForStep(const AGlobalBar: Int64;
@@ -1493,6 +1508,7 @@ begin
   SetLength(FDrums, Length(APercussion));
   LBindings := nil;
   SetLength(LBindings, Length(ARoles) + Length(APercussion));
+  FGraph := AGraph;
   SetLength(FRoleOrigInst, Length(ARoles));
   SetLength(FRoleOrigBus, Length(ARoles));
   for LIndex := 0 to High(ARoles) do
@@ -1625,6 +1641,49 @@ begin
   Result := FDynamicKitDrums[AKit, ASlot];
 end;
 
+procedure TInstrumentalMusicStream.ApplyAdaptiveTimbreForBus(
+  const ARole, ATargetBus: Integer; const AInstrumentId: String);
+var
+  I, LMatch: Integer;
+  LEff: TAudioEffect;
+  LXfer: TAdaptiveTimbreTransfer;
+begin
+  if (FGraph = nil) or (Length(FOptions.AdaptiveTimbreVoices) = 0) or
+     (ATargetBus < 0) or (ATargetBus >= FGraph.BusCount) or (AInstrumentId = '') then
+    Exit;
+  if FGraph.BusEffectCount(ATargetBus) <= 0 then Exit;
+  LEff := FGraph.BusEffect(ATargetBus, 0);
+  if not (LEff is TAdaptiveTimbreEffect) then Exit;
+
+  LMatch := -1;
+  for I := 0 to High(FOptions.AdaptiveTimbreVoices) do
+    if (FOptions.AdaptiveTimbreVoices[I].RoleIndex = ARole) and
+       (FOptions.AdaptiveTimbreVoices[I].InstrumentId = AInstrumentId) and
+       FOptions.AdaptiveTimbreVoices[I].Transfer.Valid then
+    begin
+      LMatch := I;
+      Break;
+    end;
+  if LMatch < 0 then
+    for I := 0 to High(FOptions.AdaptiveTimbreVoices) do
+      if (FOptions.AdaptiveTimbreVoices[I].InstrumentId = AInstrumentId) and
+         FOptions.AdaptiveTimbreVoices[I].Transfer.Valid then
+      begin
+        LMatch := I;
+        Break;
+      end;
+  if LMatch < 0 then Exit;
+
+  LXfer := FOptions.AdaptiveTimbreVoices[LMatch].Transfer;
+  TAdaptiveTimbreEffect(LEff).ApplyTransfer(
+    LXfer.Alignment01, LXfer.LowTiltDb,
+    LXfer.FormantF1Hz, LXfer.FormantF1Db,
+    LXfer.FormantF2Hz, LXfer.FormantF2Db,
+    LXfer.HighRollHz, LXfer.OddDrive, LXfer.EvenDrive,
+    LXfer.NoiseFuzz, LXfer.NoiseToneHz,
+    LXfer.TransientPunch, LXfer.ModQuirk);
+end;
+
 procedure TInstrumentalMusicStream.ApplyDynamicOrchestrationForStep(
   const AGlobalBar: Int64; const ABarPlan: TProductionBarPlan;
   const AStepInBar, ADrumBase: Integer; const AFrame: TChordFrame);
@@ -1651,7 +1710,10 @@ begin
       if (LWantId <> '') and (LWantId <> FCurrentRoleIds[LRole]) then
       begin
         if (LWantId = LOrigDefId) and (FRoleOrigInst[LRole] <> nil) then
-          FMusic.SetBindingTarget(LRole, FRoleOrigInst[LRole], FRoleOrigBus[LRole])
+        begin
+          FMusic.SetBindingTarget(LRole, FRoleOrigInst[LRole], FRoleOrigBus[LRole]);
+          ApplyAdaptiveTimbreForBus(LRole, FRoleOrigBus[LRole], LWantId);
+        end
         else
         begin
           LDynRec := GetOrCreateDynamicRecipe(LWantId, LIsClean);
@@ -1661,6 +1723,7 @@ begin
             if LIsClean and (FOptions.CleanBusOffset >= 0) then
               LTargetBus := FOptions.CleanBusOffset + LRole;
             FMusic.SetBindingTarget(LRole, LDynRec.Instrument, LTargetBus);
+            ApplyAdaptiveTimbreForBus(LRole, LTargetBus, LWantId);
           end;
         end;
         FCurrentRoleIds[LRole] := LWantId;
@@ -5291,8 +5354,8 @@ begin
               LDoSoloSplit16 := True;
               LSoloP0 := ScalePitchAt(2);
               LSoloP1 := ScalePitchAt(4);
-              LSoloVel0 := 94;
-              LSoloVel1 := 86;
+              LSoloVel0 := 92;
+              LSoloVel1 := 74;
               if (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
                 LExpr[2].VelocityPercent := 100;
             end
@@ -5373,8 +5436,8 @@ begin
                 LSoloP0 := ScalePitchAt(Min(7, CFlurryUp0[LStepInPhrase - 4] + (LSoloVar and 1)));
                 LSoloP1 := ScalePitchAt(Min(7, CFlurryUp1[LStepInPhrase - 4] + (LSoloVar and 1)));
               end;
-              LSoloVel0 := Max(68, Min(102, (96 * LBarPlan.DynamicPercent) div 100));
-              LSoloVel1 := Max(60, Min(96, (86 * LBarPlan.DynamicPercent) div 100));
+              LSoloVel0 := Max(68, Min(100, (94 * LBarPlan.DynamicPercent) div 100));
+              LSoloVel1 := Max(56, Min(80, (74 * LBarPlan.DynamicPercent) div 100));
               if (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
                 LExpr[2].VelocityPercent := 100;
             end
@@ -5398,8 +5461,8 @@ begin
               LDoSoloSplit16 := True;
               LSoloP0 := ScalePitchAt(CFlurryDn0[LStepInPhrase - 10] + IfThen(LSoloVar = 2, 1, 0));
               LSoloP1 := ScalePitchAt(CFlurryDn1[LStepInPhrase - 10] + IfThen(LSoloVar = 2, 1, 0));
-              LSoloVel0 := Max(66, Min(100, (94 * LBarPlan.DynamicPercent) div 100));
-              LSoloVel1 := Max(58, Min(94, (84 * LBarPlan.DynamicPercent) div 100));
+              LSoloVel0 := Max(64, Min(98, (92 * LBarPlan.DynamicPercent) div 100));
+              LSoloVel1 := Max(54, Min(78, (72 * LBarPlan.DynamicPercent) div 100));
               if (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
                 LExpr[2].VelocityPercent := 100;
             end
