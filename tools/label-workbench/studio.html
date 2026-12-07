@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=41">
+  <link rel="stylesheet" href="studio.css?v=42">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -1372,6 +1372,16 @@ SOFTWARE.
                   <span>Prior Style vs Audio Balance (<strong id="bulk-base-weight-label">50% Style · 50% Audio</strong>)</span>
                   <input id="bulk-base-weight" type="range" min="10" max="90" step="10" value="50">
                 </label>
+                <div id="bulk-parent-adapt-row" class="learn-pop-parent-adapt field-wide" hidden title="Read-only: shows whether the selected parent style was learned with Adaptive Timbre">
+                  <div class="learn-pop-weight-head">
+                    <label class="learn-pop-parent-adapt-toggle">
+                      <input id="bulk-parent-adapt-chk" type="checkbox" disabled>
+                      <span>Parent Style Adaptive Timbre</span>
+                    </label>
+                    <strong id="bulk-parent-adapt-badge" class="evo-slider-badge is-muted">Off</strong>
+                  </div>
+                  <p id="bulk-parent-adapt-hint" class="learn-pop-parent-adapt-hint" hidden></p>
+                </div>
               </div>
 
               <label class="fx-toggle">
@@ -2398,6 +2408,17 @@ SOFTWARE.
           </div>
         </div>
 
+        <div id="learn-pop-parent-adapt-row" class="learn-pop-parent-adapt" title="Read-only: shows whether the selected parent style was learned with Adaptive Timbre">
+          <div class="learn-pop-weight-head">
+            <label class="learn-pop-parent-adapt-toggle">
+              <input id="learn-pop-parent-adapt-chk" type="checkbox" disabled>
+              <span>Parent Style Adaptive Timbre</span>
+            </label>
+            <strong id="learn-pop-parent-adapt-badge" class="evo-slider-badge is-muted">Off</strong>
+          </div>
+          <p id="learn-pop-parent-adapt-hint" class="learn-pop-parent-adapt-hint" hidden></p>
+        </div>
+
         <button id="btn-learn-pop-with-style" type="button" class="btn btn-primary learn-pop-apply-btn">
           <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg>
           <span id="learn-pop-apply-text">Apply Style &amp; Learn Clip</span>
@@ -2538,7 +2559,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=41"></script>
+  <script src="studio.js?v=42"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

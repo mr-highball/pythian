@@ -574,12 +574,12 @@ function ListStudioStyles(const ACatalogRoot: String): TJSONObject;
 var
   LSearch: TSearchRec;
   LRows, LErrors: TJSONArray;
-  LRecord, LRow, LLearnedObj, LSwap: TJSONObject;
+  LRecord, LRow, LLearnedObj, LSettingsObj, LMgObj, LSwap: TJSONObject;
   LItems: array of TJSONObject;
   LId: String;
-  LCount, LItemCount, LBarCount, LMotifCount, I, J: Integer;
+  LCount, LItemCount, LBarCount, LMotifCount, LAdaptPct, I, J: Integer;
   LCreatedMs, LMsA, LMsB: Int64;
-  LHasLearned: Boolean;
+  LHasLearned, LAdaptEnabled: Boolean;
 begin
   Result := TJSONObject.Create(['format', 'pythian.studio.styles.v1']);
   LRows := TJSONArray.Create;
@@ -605,6 +605,8 @@ begin
                 LHasLearned := False;
                 LBarCount := 0;
                 LMotifCount := 0;
+                LAdaptEnabled := False;
+                LAdaptPct := 0;
                 if (LRecord.Find('learned_style') <> nil) and
                   (LRecord.Find('learned_style').JSONType = jtObject) then
                 begin
@@ -616,6 +618,19 @@ begin
                   if (LLearnedObj.Find('motif_bank') <> nil) and
                     (LLearnedObj.Find('motif_bank').JSONType = jtObject) then
                     LMotifCount := LLearnedObj.Objects['motif_bank'].Get('motif_count', 0);
+                end;
+                if (LRecord.Find('settings') <> nil) and
+                  (LRecord.Find('settings').JSONType = jtObject) then
+                begin
+                  LSettingsObj := LRecord.Objects['settings'];
+                  if (LSettingsObj.Find('multi_graph') <> nil) and
+                    (LSettingsObj.Find('multi_graph').JSONType = jtObject) then
+                  begin
+                    LMgObj := LSettingsObj.Objects['multi_graph'];
+                    LAdaptEnabled := LMgObj.Get('adaptive_timbre_enabled', False);
+                    LAdaptPct := Max(0, Min(100, LMgObj.Get('adaptive_timbre_pct', 0)));
+                    if LAdaptPct <= 0 then LAdaptEnabled := False;
+                  end;
                 end;
                 LCreatedMs := StyleCreatedAtMs(ACatalogRoot, LId, LRecord);
                 LRow := TJSONObject.Create(['id', LId, 'name', LRecord.Find('name').Clone,
@@ -631,7 +646,9 @@ begin
                   'production_enabled', LRecord.Get('production_enabled', False),
                   'has_learned_style', LHasLearned,
                   'learned_bar_count', LBarCount,
-                  'mined_motif_count', LMotifCount]);
+                  'mined_motif_count', LMotifCount,
+                  'adaptive_timbre_enabled', LAdaptEnabled,
+                  'adaptive_timbre_pct', LAdaptPct]);
                 SetLength(LItems, LItemCount + 1);
                 LItems[LItemCount] := LRow;
                 Inc(LItemCount);

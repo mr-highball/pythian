@@ -426,6 +426,9 @@ type
     procedure HideLearnStylePopover;
     procedure RenderLearnStylePopoverStyles;
     procedure UpdateLearnPopControls;
+    procedure FindSavedStyleAdaptiveTimbre(const AStyleId: String;
+      out AEnabled: Boolean; out APct: Integer);
+    procedure SyncParentAdaptiveTimbreUI;
     procedure LearnCurrentSlicerSlice(const AAnchor: TJSElement = nil);
     procedure LearnSavedClipNow(const AClip: TJSObject; const AAnchor: TJSElement = nil);
     procedure StartStyleGenerate(const AStyleId: String; const ABlendObj: TJSObject); async;
@@ -5715,6 +5718,141 @@ begin
       LApply := 'Apply Style & Learn Clip';
     El('learn-pop-apply-text').textContent := LApply;
   end;
+  SyncParentAdaptiveTimbreUI;
+end;
+
+procedure ClampLearnStylePopoverPosition; forward;
+
+procedure TStudioLearnWorkbench.FindSavedStyleAdaptiveTimbre(const AStyleId: String;
+  out AEnabled: Boolean; out APct: Integer);
+var
+  I: Integer;
+  LItem: TJSObject;
+begin
+  AEnabled := False;
+  APct := 0;
+  if (Trim(AStyleId) = '') or (FStyles = nil) then Exit;
+  for I := 0 to FStyles.length - 1 do
+  begin
+    LItem := TJSObject(FStyles[I]);
+    if JStr(LItem, 'id') = AStyleId then
+    begin
+      AEnabled := JBool(LItem, 'adaptive_timbre_enabled', False);
+      APct := Max(0, Min(100, Trunc(JNum(LItem, 'adaptive_timbre_pct', 0))));
+      if APct <= 0 then AEnabled := False;
+      Exit;
+    end;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.SyncParentAdaptiveTimbreUI;
+var
+  LPOn, LClipOn, LBulkOn: Boolean;
+  LPPct, LClipPct, LBulkPct: Integer;
+  LChk: TJSHTMLInputElement;
+  LBadge, LHint, LRow: TJSElement;
+  LBulkBaseId: String;
+begin
+  { 1. Learn Options popover parent style indicator }
+  FindSavedStyleAdaptiveTimbre(FLearnPopBaseStyleId, LPOn, LPPct);
+  LClipOn := (InputEl('learn-pop-adapt-enabled') <> nil) and InputEl('learn-pop-adapt-enabled').checked;
+  LClipPct := 55;
+  if InputEl('learn-pop-adapt-pct') <> nil then
+    LClipPct := Max(0, Min(100, StrToIntDef(InputEl('learn-pop-adapt-pct').value, 55)));
+  LChk := InputEl('learn-pop-parent-adapt-chk');
+  if LChk <> nil then LChk.checked := LPOn;
+  LBadge := El('learn-pop-parent-adapt-badge');
+  LHint := El('learn-pop-parent-adapt-hint');
+  if LBadge <> nil then
+  begin
+    LBadge.classList.remove('is-stacked');
+    LBadge.classList.add('is-muted');
+    if not LPOn then
+      LBadge.textContent := 'Off'
+    else if not FLearnPopBaseSound then
+      LBadge.textContent := IntToStr(LPPct) + '% · Bypassed'
+    else if LClipOn and (LClipPct > 0) then
+    begin
+      LBadge.textContent := IntToStr(LPPct) + '% · Stacked';
+      LBadge.classList.remove('is-muted');
+      LBadge.classList.add('is-stacked');
+    end
+    else
+      LBadge.textContent := IntToStr(LPPct) + '% · Active';
+  end;
+  if LHint <> nil then
+  begin
+    if not LPOn then
+    begin
+      LHint.textContent := 'Parent style was learned without Adaptive Timbre.';
+      LHint.removeAttribute('hidden');
+    end
+    else if not FLearnPopBaseSound then
+    begin
+      LHint.textContent := 'Parent learned at ' + IntToStr(LPPct) + '% — bypassed while Clip Auto builds a fresh mix chain.';
+      LHint.removeAttribute('hidden');
+    end
+    else if LClipOn and (LClipPct > 0) then
+    begin
+      LHint.textContent := 'Parent''s baked ' + IntToStr(LPPct) + '% stage stays active under Style Sound and stacks with your ' +
+        IntToStr(LClipPct) + '% clip Adaptive Timbre.';
+      LHint.removeAttribute('hidden');
+    end
+    else
+    begin
+      LHint.textContent := 'Parent''s baked ' + IntToStr(LPPct) + '% stage is inherited under Style Sound.';
+      LHint.removeAttribute('hidden');
+    end;
+  end;
+
+  { 2. Styles -> Author & Learn parent style indicator }
+  LRow := El('bulk-parent-adapt-row');
+  if (LRow <> nil) and (SelectEl('bulk-base-style') <> nil) then
+  begin
+    LBulkBaseId := Trim(SelectEl('bulk-base-style').value);
+    if LBulkBaseId = '' then
+      LRow.setAttribute('hidden', 'hidden')
+    else
+    begin
+      LRow.removeAttribute('hidden');
+      FindSavedStyleAdaptiveTimbre(LBulkBaseId, LPOn, LPPct);
+      LBulkOn := (InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked;
+      LBulkPct := 55;
+      if InputEl('bulk-adapt-pct') <> nil then
+        LBulkPct := Max(0, Min(100, StrToIntDef(InputEl('bulk-adapt-pct').value, 55)));
+      LChk := InputEl('bulk-parent-adapt-chk');
+      if LChk <> nil then LChk.checked := LPOn;
+      LBadge := El('bulk-parent-adapt-badge');
+      LHint := El('bulk-parent-adapt-hint');
+      if LBadge <> nil then
+      begin
+        LBadge.classList.remove('is-stacked');
+        LBadge.classList.add('is-muted');
+        if not LPOn then
+          LBadge.textContent := 'Off'
+        else if LBulkOn and (LBulkPct > 0) then
+        begin
+          LBadge.textContent := IntToStr(LPPct) + '% · Stacked';
+          LBadge.classList.remove('is-muted');
+          LBadge.classList.add('is-stacked');
+        end
+        else
+          LBadge.textContent := IntToStr(LPPct) + '% · Active';
+      end;
+      if LHint <> nil then
+      begin
+        if not LPOn then
+          LHint.textContent := 'Parent style was learned without Adaptive Timbre.'
+        else if LBulkOn and (LBulkPct > 0) then
+          LHint.textContent := 'Parent''s baked ' + IntToStr(LPPct) + '% stage stays active and stacks with your ' +
+            IntToStr(LBulkPct) + '% Adaptive Timbre.'
+        else
+          LHint.textContent := 'Parent''s baked ' + IntToStr(LPPct) + '% stage is inherited from the starting style.';
+        LHint.removeAttribute('hidden');
+      end;
+    end;
+  end;
+  ClampLearnStylePopoverPosition;
 end;
 
 procedure TStudioLearnWorkbench.RenderLearnStylePopoverStyles;
@@ -5785,6 +5923,8 @@ begin
       LMeta := LMeta + ' · universal feel';
     if JBool(LItem, 'has_form', False) then
       LMeta := LMeta + ' · form';
+    if JBool(LItem, 'adaptive_timbre_enabled', False) and (Trunc(JNum(LItem, 'adaptive_timbre_pct', 0)) > 0) then
+      LMeta := LMeta + ' · Adaptive ' + IntToStr(Trunc(JNum(LItem, 'adaptive_timbre_pct', 0))) + '%';
 
     LBtn := TJSHTMLButtonElement(document.createElement('button'));
     LBtn.setAttribute('type', 'button');
@@ -5807,7 +5947,6 @@ end;
 
 procedure SyncEvolutionLabel(const AInputId, ALabelId: String); forward;
 procedure SyncAdaptiveTimbreUI; forward;
-procedure ClampLearnStylePopoverPosition; forward;
 procedure RenderAdaptiveTimbreXRayCard(const AXRay: TJSObject); forward;
 
 function SuggestAutoSaveStyleName(const AItems: array of TQueueEntry): String;
@@ -9537,6 +9676,9 @@ begin
       IfThen(JBool(LItem, 'has_form', False) and (JNum(LItem, 'preferred_duration_ms', 0) >= 2000),
         ' <span class="badge form-lock-badge" title="This style learned a song form, so Generate uses its own length instead of the Generate Length picker">Form length ' +
         FormatClock(JNum(LItem, 'preferred_duration_ms', 0) / 1000.0) + '</span>', '') +
+      IfThen(JBool(LItem, 'adaptive_timbre_enabled', False) and (Trunc(JNum(LItem, 'adaptive_timbre_pct', 0)) > 0),
+        ' <span class="badge adapt-saved-badge" title="This saved style was learned with Adaptive Timbre baked into its Style Sound mix">Adaptive ' +
+        IntToStr(Trunc(JNum(LItem, 'adaptive_timbre_pct', 0))) + '%</span>', '') +
       '</div>';
     LRow.appendChild(LInfo);
 
@@ -9620,6 +9762,7 @@ begin
     LBulkBase.value := LPrevBulkBase;
   if (El('learn-style-popover') <> nil) and (not El('learn-style-popover').hasAttribute('hidden')) then
     RenderLearnStylePopoverStyles;
+  SyncParentAdaptiveTimbreUI;
 end;
 
 procedure TStudioLearnWorkbench.RetryFailedJobApi(const AJobId: String);
@@ -14473,24 +14616,28 @@ begin
     if InputEl('bulk-adapt-enabled') <> nil then
       InputEl('bulk-adapt-enabled').checked := InputEl('learn-pop-adapt-enabled').checked;
     SyncAdaptiveTimbreUI;
+    SyncParentAdaptiveTimbreUI;
   end);
   Listen(El('learn-pop-adapt-pct'), 'input', procedure(AE: TJSEvent)
   begin
     if InputEl('bulk-adapt-pct') <> nil then
       InputEl('bulk-adapt-pct').value := InputEl('learn-pop-adapt-pct').value;
     SyncAdaptiveTimbreUI;
+    SyncParentAdaptiveTimbreUI;
   end);
   Listen(El('bulk-adapt-enabled'), 'change', procedure(AE: TJSEvent)
   begin
     if InputEl('learn-pop-adapt-enabled') <> nil then
       InputEl('learn-pop-adapt-enabled').checked := InputEl('bulk-adapt-enabled').checked;
     SyncAdaptiveTimbreUI;
+    SyncParentAdaptiveTimbreUI;
   end);
   Listen(El('bulk-adapt-pct'), 'input', procedure(AE: TJSEvent)
   begin
     if InputEl('learn-pop-adapt-pct') <> nil then
       InputEl('learn-pop-adapt-pct').value := InputEl('bulk-adapt-pct').value;
     SyncAdaptiveTimbreUI;
+    SyncParentAdaptiveTimbreUI;
   end);
   Listen(El('style-gen-adapt-enabled'), 'change', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
   Listen(El('style-gen-adapt-pct'), 'input', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
@@ -14700,6 +14847,7 @@ begin
       LWrap.removeAttribute('hidden')
     else
       LWrap.setAttribute('hidden', 'hidden');
+    SyncParentAdaptiveTimbreUI;
   end);
   Listen(InputEl('bulk-base-weight'), 'input', procedure(AE: TJSEvent)
   var
