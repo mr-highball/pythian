@@ -98,6 +98,7 @@ begin
     'verifying_catalog_bytes', 'verifying_source_bytes': Result := 'Check saved audio file';
     'hashing_source_bytes': Result := 'Check recording identity';
     'verifying_stage_bytes': Result := 'Check new recording';
+    'waiting_library_lock': Result := 'Waiting for another worker''s audio check';
     'checking_selected_metadata', 'rechecking_selected_metadata': Result := 'Open selected music';
     'instrumental_prepare': Result := '1 · Prepare musical material';
     'instrumental_reference': Result := 'Prepare original reference';

@@ -2487,6 +2487,10 @@ begin
     Need(RemoveDir(JobsRoot(ACatalogRoot) + PathDelim + '.write-lock'),
       'Interrupted writer lock is not empty; retain and inspect it');
   end;
+  if FileExists(JobsRoot(ACatalogRoot) + PathDelim + '.prepare-lock.owner') then
+  begin
+    SysUtils.DeleteFile(JobsRoot(ACatalogRoot) + PathDelim + '.prepare-lock.owner');
+  end;
   if DirectoryExists(JobsRoot(ACatalogRoot) + PathDelim + '.prepare-lock') then
   begin
     RemoveDir(JobsRoot(ACatalogRoot) + PathDelim + '.prepare-lock');

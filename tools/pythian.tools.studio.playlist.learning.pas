@@ -57,7 +57,8 @@ function StudioMusicalVocabulary(const ACorpus: TMusicalCorpus;
 
 implementation
 
-uses Classes, SysUtils, Math, pythian.audio, pythian.time, pythian.wave.read,
+uses {$IFDEF MSWINDOWS}Windows, {$ELSE}BaseUnix, Unix, {$ENDIF}
+  Classes, SysUtils, Math, pythian.audio, pythian.time, pythian.wave.read,
   pythian.hash, pythian.stream.bytes, pythian.music.observations, pythian.music.selection,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.tools.studio.sounds, pythian.tools.studio.style.json,
@@ -183,16 +184,93 @@ begin
   end;
 end;
 
+function PrepareProcessAlive(const AId: Int64): Boolean;
+{$IFDEF MSWINDOWS}
+var
+  LHandle: THandle;
+{$ENDIF}
+begin
+  if (AId <= 0) or (AId > High(Cardinal)) then Exit(False);
+  {$IFDEF MSWINDOWS}
+  LHandle := OpenProcess(SYNCHRONIZE, False, Cardinal(AId));
+  if LHandle = 0 then
+  begin
+    if GetLastError = ERROR_INVALID_PARAMETER then Exit(False);
+    { Access denied or transient OS error: assume process may still be alive }
+    Exit(True);
+  end;
+  try
+    Result := WaitForSingleObject(LHandle, 0) = WAIT_TIMEOUT;
+  finally
+    CloseHandle(LHandle);
+  end;
+  {$ELSE}
+  Result := (fpKill(AId, 0) = 0) or (fpGetErrno <> ESysESRCH);
+  {$ENDIF}
+end;
+
+procedure WritePrepareLockOwner(const AOwnerPath, AJobId: String);
+var
+  LStream: TFileStream;
+  LText: RawByteString;
+begin
+  try
+    LText := RawByteString(IntToStr(GetProcessID) + #10 + AJobId + #10);
+    LStream := TFileStream.Create(AOwnerPath, fmCreate or fmShareDenyNone);
+    try
+      if Length(LText) > 0 then
+        LStream.WriteBuffer(LText[1], Length(LText));
+    finally
+      LStream.Free;
+    end;
+  except
+    { Best-effort owner metadata; lock directory itself enforces mutual exclusion }
+  end;
+end;
+
+function PrepareLockOwnerAlive(const AOwnerPath: String; out AHasOwner: Boolean): Boolean;
+var
+  LLines: TStringList;
+  LPid: Int64;
+begin
+  AHasOwner := False;
+  Result := True;
+  if not FileExists(AOwnerPath) then Exit;
+  LLines := TStringList.Create;
+  try
+    try
+      LLines.LoadFromFile(AOwnerPath);
+      if (LLines.Count > 0) and TryStrToInt64(Trim(LLines[0]), LPid) and (LPid > 0) then
+      begin
+        AHasOwner := True;
+        Result := PrepareProcessAlive(LPid);
+      end;
+    except
+      { Owner file may still be mid-write by holder; treat as alive }
+      AHasOwner := False;
+      Result := True;
+    end;
+  finally
+    LLines.Free;
+  end;
+end;
+
 function SourceHash(const ACatalogRoot, ALibraryRoot, AJobId: String;
   const AItem: TJSONObject; const AOrdinal: Integer;
   const ALibraryProgress: TStudioLibraryProgress): String;
+const
+  { Multi-GiB 5+ hour WAV verification can legitimately hold .prepare-lock for
+    several minutes; wait patiently while the holder worker is alive and
+    report live progress so cancel requests remain responsive. }
+  CPrepareLockWaitMaxMs = QWord(30) * 60 * 1000;
+  CPrepareLockStaleGraceMs = QWord(5000);
 var
   LEntries: TJSONArray;
   LEntry: TJSONObject;
   LPrepared: TJSONObject;
-  LLockDir: String;
-  LStarted: QWord;
-  LLocked: Boolean;
+  LLockDir, LLockOwner: String;
+  LStarted, LElapsed, LLastNotify, LLastAliveCheck: QWord;
+  LLocked, LHasOwner: Boolean;
 begin
   if AItem.Strings['kind'] = 'catalog' then Exit(AItem.Strings['id']);
   LEntries := TJSONArray.Create;
@@ -200,6 +278,7 @@ begin
   LLocked := False;
   LLockDir := IncludeTrailingPathDelimiter(ACatalogRoot) + 'studio' + PathDelim +
     'jobs' + PathDelim + '.prepare-lock';
+  LLockOwner := LLockDir + '.owner';
   try
     LEntry := TJSONObject.Create;
     LEntry.Add('entry_id', AItem.Strings['id']);
@@ -207,20 +286,44 @@ begin
     LEntries.Add(LEntry);
     ForceDirectories(ExtractFileDir(LLockDir));
     LStarted := GetTickCount64;
+    LLastNotify := 0;
+    LLastAliveCheck := 0;
     while not CreateDir(LLockDir) do
     begin
-      Need(GetTickCount64 - LStarted < 60000,
+      LElapsed := GetTickCount64 - LStarted;
+      if Assigned(ALibraryProgress) and ((LLastNotify = 0) or (GetTickCount64 - LLastNotify >= 1000)) then
+      begin
+        LLastNotify := GetTickCount64;
+        ALibraryProgress('waiting_library_lock', 0, 0);
+      end;
+      if (LElapsed >= CPrepareLockStaleGraceMs) and
+         ((LLastAliveCheck = 0) or (GetTickCount64 - LLastAliveCheck >= 2000)) then
+      begin
+        LLastAliveCheck := GetTickCount64;
+        if (not PrepareLockOwnerAlive(LLockOwner, LHasOwner)) and LHasOwner then
+        begin
+          SysUtils.DeleteFile(LLockOwner);
+          if RemoveDir(LLockDir) then
+            Continue;
+        end;
+      end;
+      Need(LElapsed < CPrepareLockWaitMaxMs,
         'Library preparation lock remained busy across parallel workers');
-      Sleep(25);
+      Sleep(50);
     end;
     LLocked := True;
+    WritePrepareLockOwner(LLockOwner, AJobId);
     LPrepared := PrepareStudioLibraryEntries(ACatalogRoot, ALibraryRoot,
       ReserveStudioJobStage(ACatalogRoot, ALibraryRoot, AJobId,
         'playlist-' + IntToStr(AOrdinal)), AItem.Integers['discovery_revision'],
       LEntries, ALibraryProgress);
     Result := LPrepared.Arrays['mappings'].Objects[0].Strings['source_sha256'];
   finally
-    if LLocked then RemoveDir(LLockDir);
+    if LLocked then
+    begin
+      SysUtils.DeleteFile(LLockOwner);
+      RemoveDir(LLockDir);
+    end;
     LPrepared.Free;
     LEntries.Free;
   end;
