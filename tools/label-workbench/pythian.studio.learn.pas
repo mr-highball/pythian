@@ -173,7 +173,6 @@ type
     FBatchLearnQueue: array of TQueueEntry;
     FBatchLearnTotal: Integer;
     FBatchLearnDone: Integer;
-    FAutoSaveStyleName: String;
     FLearnPopItems: array of TQueueEntry;
     FLearnPopBaseStyleId: String;
     FLearnPopBaseStyleName: String;
@@ -184,7 +183,6 @@ type
     FActiveJobId: String;
     FWorkerSlots: Integer;
     FTrackedActiveIds: TJSObject;
-    FJobAutoSaveNames: TJSObject;
     FCancellingIds: TJSObject;
     FPollTimer: NativeInt;
     FToastTimer: NativeInt;
@@ -355,7 +353,6 @@ type
     procedure DrawBulkBasket;
     procedure StartBulkStyleLearn;
     procedure RunNextBatchLearnItem;
-    procedure AutoSaveStyleForJob(const AJobId, AName: String); async;
 
     procedure DrawLibraryList;
     procedure DrawSavedClipsList;
@@ -422,7 +419,8 @@ type
     procedure DispatchPlaylistLearn(const AItems: array of TQueueEntry;
       const AFilterLabel: String; const ABaseStyleId: String = '';
       const ABaseStyleWeight: Integer = 50;
-      const ABaseStyleSound: Boolean = True); async;
+      const ABaseStyleSound: Boolean = True;
+      const AAutoSaveStyleName: String = ''); async;
     procedure OpenLearnStylePopover(const AAnchor: TJSElement;
       const AItems: array of TQueueEntry; const ATargetLabel: String);
     procedure HideLearnStylePopover;
@@ -1397,7 +1395,6 @@ begin
   FJobs := TJSArray.new;
   FWorkerSlots := 2;
   FTrackedActiveIds := TJSObject.new;
-  FJobAutoSaveNames := TJSObject.new;
   FCancellingIds := TJSObject.new;
   FReviews := TJSArray.new;
   FAlbums := TJSArray.new;
@@ -1468,7 +1465,6 @@ begin
   FBatchLearnQueue := nil;
   FBatchLearnTotal := 0;
   FBatchLearnDone := 0;
-  FAutoSaveStyleName := '';
   FLearnPopItems := nil;
   FLearnPopBaseStyleId := '';
   FLearnPopBaseStyleName := '';
@@ -5510,13 +5506,14 @@ end;
 
 procedure TStudioLearnWorkbench.DispatchPlaylistLearn(const AItems: array of TQueueEntry;
   const AFilterLabel: String; const ABaseStyleId: String;
-  const ABaseStyleWeight: Integer; const ABaseStyleSound: Boolean);
+  const ABaseStyleWeight: Integer; const ABaseStyleSound: Boolean;
+  const AAutoSaveStyleName: String);
 var
   LProjWrite, LSavedProj, LJobWrite, LInst, LRespObj, LEvoMg: TJSObject;
   LLevels: TJSArray;
   LResp: TJSResponse;
-  LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LPercKit, LOrchMode, LAuxPerc: String;
-  LDurSec, LSeed, LBaseWeight, LEvoSteps, LAdaptPct: Integer;
+  LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LTrimAutoSave, LPercKit, LOrchMode, LAuxPerc: String;
+  LDurSec, LSeed, LBpm, LTonic, LBaseWeight, LEvoSteps, LAdaptPct: Integer;
   LAdaptEnabled: Boolean;
 begin
   if not FOnline then
@@ -5529,8 +5526,43 @@ begin
     SetLearnStatus('Select a recording slice or saved clip first.', True);
     Exit;
   end;
+  { Snapshot ALL job settings and auto-save style name synchronously before the
+    first await so concurrent poll ticks or rapid second submissions can never
+    cross wires between parallel jobs. }
   LTrimBase := Trim(ABaseStyleId);
+  LTrimAutoSave := Trim(AAutoSaveStyleName);
   LBaseWeight := Max(10, Min(90, ABaseStyleWeight));
+  LDurSec := ReadDurationSeconds('learn-duration', 'learn-duration-custom', 32);
+  if (InputEl('bulk-seed') <> nil) and (StrToIntDef(InputEl('bulk-seed').value, 0) > 0) then
+    LSeed := StrToIntDef(InputEl('bulk-seed').value, 2026)
+  else
+    LSeed := StrToIntDef(InputEl('ctrl-seed').value, 2026);
+  LBpm := Max(60, Min(200, StrToIntDef(InputEl('ctrl-bpm').value, 116)));
+  LTonic := Max(0, Min(11, StrToIntDef(SelectEl('ctrl-tonic').value, 0)));
+  LEvoSteps := 0;
+  if InputEl('bulk-evolution') <> nil then
+    LEvoSteps := Max(0, Min(10, StrToIntDef(InputEl('bulk-evolution').value, 0)));
+  LPercKit := 'auto';
+  if SelectEl('learn-drum-kit') <> nil then
+    LPercKit := LowerCase(Trim(SelectEl('learn-drum-kit').value));
+  LOrchMode := 'auto';
+  if SelectEl('learn-orch-mode') <> nil then
+    LOrchMode := LowerCase(Trim(SelectEl('learn-orch-mode').value));
+  LAuxPerc := 'auto';
+  if SelectEl('learn-aux-perc') <> nil then
+    LAuxPerc := LowerCase(Trim(SelectEl('learn-aux-perc').value));
+  LAdaptEnabled := ((InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked) or
+    ((InputEl('learn-pop-adapt-enabled') <> nil) and InputEl('learn-pop-adapt-enabled').checked);
+  LAdaptPct := 0;
+  if LAdaptEnabled then
+  begin
+    if (InputEl('bulk-adapt-pct') <> nil) and (InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked then
+      LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('bulk-adapt-pct').value, 55)))
+    else if InputEl('learn-pop-adapt-pct') <> nil then
+      LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('learn-pop-adapt-pct').value, 55)));
+  end;
+  ResolveStartingPalette(AItems, LP0, LP1, LP2, LLevels);
+
   ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
   if LTrimBase <> '' then
@@ -5560,13 +5592,6 @@ begin
     end;
     LSavedProj := TJSObject(await(JSValue, LResp.json));
 
-    LDurSec := ReadDurationSeconds('learn-duration', 'learn-duration-custom', 32);
-    if (InputEl('bulk-seed') <> nil) and (StrToIntDef(InputEl('bulk-seed').value, 0) > 0) then
-      LSeed := StrToIntDef(InputEl('bulk-seed').value, 2026)
-    else
-      LSeed := StrToIntDef(InputEl('ctrl-seed').value, 2026);
-    ResolveStartingPalette(AItems, LP0, LP1, LP2, LLevels);
-
     LJobId := 'music-' + IntToStr(Round(TJSDate.now)) + '-' + IntToStr(Random(999999));
     LJobWrite := TJSObject.new;
     LJobWrite['format'] := 'pythian.studio.job.write.v1';
@@ -5579,33 +5604,11 @@ begin
     LJobWrite['seeds'] := SingleIntArray(LSeed);
 
     LInst := TJSObject.new;
-    LInst['tempo_bpm'] := Max(60, Min(200, StrToIntDef(InputEl('ctrl-bpm').value, 116)));
-    LInst['tonic'] := Max(0, Min(11, StrToIntDef(SelectEl('ctrl-tonic').value, 0)));
+    LInst['tempo_bpm'] := LBpm;
+    LInst['tonic'] := LTonic;
     LInst['cells'] := 16;
     LInst['instruments'] := TJSArray.new(LP0, LP1, LP2);
     LInst['levels'] := LLevels;
-    LEvoSteps := 0;
-    if InputEl('bulk-evolution') <> nil then
-      LEvoSteps := Max(0, Min(10, StrToIntDef(InputEl('bulk-evolution').value, 0)));
-    LPercKit := 'auto';
-    if SelectEl('learn-drum-kit') <> nil then
-      LPercKit := LowerCase(Trim(SelectEl('learn-drum-kit').value));
-    LOrchMode := 'auto';
-    if SelectEl('learn-orch-mode') <> nil then
-      LOrchMode := LowerCase(Trim(SelectEl('learn-orch-mode').value));
-    LAuxPerc := 'auto';
-    if SelectEl('learn-aux-perc') <> nil then
-      LAuxPerc := LowerCase(Trim(SelectEl('learn-aux-perc').value));
-    LAdaptEnabled := ((InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked) or
-      ((InputEl('learn-pop-adapt-enabled') <> nil) and InputEl('learn-pop-adapt-enabled').checked);
-    LAdaptPct := 0;
-    if LAdaptEnabled then
-    begin
-      if (InputEl('bulk-adapt-pct') <> nil) and (InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked then
-        LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('bulk-adapt-pct').value, 55)))
-      else if InputEl('learn-pop-adapt-pct') <> nil then
-        LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('learn-pop-adapt-pct').value, 55)));
-    end;
     if (LEvoSteps > 0) or ((LPercKit <> '') and (LPercKit <> 'auto')) or
        ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
        ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
@@ -5628,8 +5631,8 @@ begin
       LInst['multi_graph'] := LEvoMg;
     end;
     LJobWrite['instrumental'] := LInst;
-    if Trim(FAutoSaveStyleName) <> '' then
-      LJobWrite['auto_save_style_name'] := Trim(FAutoSaveStyleName);
+    if LTrimAutoSave <> '' then
+      LJobWrite['auto_save_style_name'] := LTrimAutoSave;
     if LTrimBase <> '' then
     begin
       LJobWrite['base_style_id'] := LTrimBase;
@@ -5647,6 +5650,8 @@ begin
     end;
     LRespObj := TJSObject(await(JSValue, LResp.json));
     FActiveJobId := JStr(LRespObj, 'job_id');
+    if FActiveJobId <> '' then
+      FTrackedActiveIds[FActiveJobId] := True;
     PollActiveJob;
   except
     on E: Exception do
@@ -5822,7 +5827,6 @@ begin
   LBack := El('learn-menu-backdrop');
   if LPop = nil then
   begin
-    FAutoSaveStyleName := '';
     DispatchPlaylistLearn(FLearnPopItems, '');
     Exit;
   end;
@@ -7510,7 +7514,6 @@ begin
     FBatchLearnQueue := nil;
     FBatchLearnTotal := 0;
     FBatchLearnDone := 0;
-    FAutoSaveStyleName := '';
   end;
   FCancellingIds[AJobId] := True;
   LBody := TJSObject.new;
@@ -7725,22 +7728,15 @@ var
   LQueueJobs, LRunJobs, LWaitJobs: TJSArray;
   LTrackedKeys: TJSStringDynArray;
   I: Integer;
-  LId, LStatus, LStage, LKind, LSaveStyleName, LFocusDoneId: String;
+  LId, LStatus, LStage, LKind, LFocusDoneId: String;
   LHasMoreBatch, LAnyFinished, LStillActive: Boolean;
 begin
   if not FOnline then Exit;
   window.clearTimeout(FPollTimer);
 
-  { Register any newly submitted FActiveJobId + capture its per-job style auto-save }
+  { Register any newly submitted FActiveJobId }
   if FActiveJobId <> '' then
-  begin
     FTrackedActiveIds[FActiveJobId] := True;
-    if Trim(FAutoSaveStyleName) <> '' then
-    begin
-      FJobAutoSaveNames[FActiveJobId] := Trim(FAutoSaveStyleName);
-      FAutoSaveStyleName := '';
-    end;
-  end;
 
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/jobs', 'GET', ''));
@@ -7807,7 +7803,6 @@ begin
       begin
         JSDelete(FTrackedActiveIds, LId);
         JSDelete(FCancellingIds, LId);
-        JSDelete(FJobAutoSaveNames, LId);
         if FActiveJobId = LId then FActiveJobId := '';
         Continue;
       end;
@@ -7818,10 +7813,6 @@ begin
       LAnyFinished := True;
       JSDelete(FTrackedActiveIds, LId);
       JSDelete(FCancellingIds, LId);
-      LSaveStyleName := '';
-      if isString(FJobAutoSaveNames[LId]) then
-        LSaveStyleName := Trim(String(FJobAutoSaveNames[LId]));
-      JSDelete(FJobAutoSaveNames, LId);
 
       LKind := JStr(LTermJob, 'kind', 'job');
       LStage := StudioStageText(JStr(LTermJob, 'stage'));
@@ -7831,8 +7822,6 @@ begin
       begin
         if FBatchLearnTotal > 0 then Inc(FBatchLearnDone);
         ShowToast('Completed ' + LKind + ' (' + LId + ')');
-        if (LSaveStyleName <> '') and (Pos('instrumental_', LKind) = 1) then
-          AutoSaveStyleForJob(LId, LSaveStyleName);
         if Pos('instrumental_', LKind) = 1 then
           LFocusDoneId := LId;
       end
@@ -12539,27 +12528,6 @@ begin
     RenderBasketRow(I);
 end;
 
-procedure TStudioLearnWorkbench.AutoSaveStyleForJob(const AJobId, AName: String);
-var
-  LWrite: TJSObject;
-  LResp: TJSResponse;
-begin
-  if (not FOnline) or (AJobId = '') or (Trim(AName) = '') then Exit;
-  LWrite := TJSObject.new;
-  LWrite['format'] := 'pythian.studio.style.write.v1';
-  LWrite['name'] := Trim(AName);
-  LWrite['job_id'] := AJobId;
-  try
-    LResp := await(TJSResponse, ApiFetch('/api/studio/style', 'POST', TJSJSON.stringify(LWrite)));
-    if LResp.ok then
-    begin
-      ShowToast('Saved learned style "' + Trim(AName) + '" into Saved Styles!');
-      RefreshAll;
-    end;
-  except
-  end;
-end;
-
 procedure TStudioLearnWorkbench.RunNextBatchLearnItem;
 var
   LOne: array of TQueueEntry;
@@ -12577,6 +12545,7 @@ begin
   LAutoSave := (InputEl('bulk-auto-save-style') <> nil) and InputEl('bulk-auto-save-style').checked;
   LBaseName := '';
   if InputEl('bulk-style-name') <> nil then LBaseName := Trim(InputEl('bulk-style-name').value);
+  LItemName := '';
   if LAutoSave then
   begin
     if LBaseName <> '' then
@@ -12584,20 +12553,17 @@ begin
     else
       LItemName := Trim(LOne[0].Title);
     if Length(LItemName) > 64 then LItemName := Copy(LItemName, 1, 64);
-    FAutoSaveStyleName := LItemName;
-  end
-  else
-    FAutoSaveStyleName := '';
+  end;
 
   DispatchPlaylistLearn(LOne, IfThen(LBaseName <> '', LBaseName, LOne[0].Categories),
     IfThen(SelectEl('bulk-base-style') <> nil, Trim(SelectEl('bulk-base-style').value), ''),
     IfThen(InputEl('bulk-base-weight') <> nil, StrToIntDef(InputEl('bulk-base-weight').value, 50), 50),
-    True);
+    True, LItemName);
 end;
 
 procedure TStudioLearnWorkbench.StartBulkStyleLearn;
 var
-  LStyleName, LBulkBaseId: String;
+  LStyleName, LBulkBaseId, LAutoName: String;
   LBulkBaseW: Integer;
   LIsBatch, LAutoSave: Boolean;
   LItems: array of TQueueEntry;
@@ -12638,16 +12604,15 @@ begin
     FBatchLearnQueue := nil;
     FBatchLearnTotal := 0;
     FBatchLearnDone := 0;
+    LAutoName := '';
     if LAutoSave then
     begin
       if LStyleName <> '' then
-        FAutoSaveStyleName := LStyleName
+        LAutoName := LStyleName
       else
-        FAutoSaveStyleName := Copy(Trim(LItems[0].Categories + ' style'), 1, 64);
-    end
-    else
-      FAutoSaveStyleName := '';
-    DispatchPlaylistLearn(LItems, LStyleName, LBulkBaseId, LBulkBaseW, True);
+        LAutoName := Copy(Trim(LItems[0].Categories + ' style'), 1, 64);
+    end;
+    DispatchPlaylistLearn(LItems, LStyleName, LBulkBaseId, LBulkBaseW, True, LAutoName);
   end;
 end;
 
@@ -14601,7 +14566,6 @@ begin
   Listen(El('btn-learn-pop-fresh'), 'click', procedure(AE: TJSEvent)
   begin
     HideLearnStylePopover;
-    FAutoSaveStyleName := '';
     if Length(FLearnPopItems) > 0 then
       DispatchPlaylistLearn(FLearnPopItems, '');
   end);
@@ -14636,10 +14600,9 @@ begin
     if InputEl('learn-pop-save-name') <> nil then
       LSaveName := Trim(InputEl('learn-pop-save-name').value);
     HideLearnStylePopover;
-    FAutoSaveStyleName := LSaveName;
     if Length(FLearnPopItems) > 0 then
       DispatchPlaylistLearn(FLearnPopItems, '', FLearnPopBaseStyleId,
-        FLearnPopBaseWeight, FLearnPopBaseSound);
+        FLearnPopBaseWeight, FLearnPopBaseSound, LSaveName);
   end);
   Listen(SelectEl('bulk-base-style'), 'change', procedure(AE: TJSEvent)
   var
