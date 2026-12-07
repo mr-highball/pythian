@@ -53,13 +53,14 @@ begin
   Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
 end;
 
-procedure CheckAll27CatalogEffects;
+procedure CheckAll28CatalogEffects;
 const
   CRate = 48000;
   CFrames = 2048;
-  CFreqKeys: array[0..7] of String = (
+  CFreqKeys: array[0..11] of String = (
     'frequency_hz', 'tone_hz', 'cab_hz', 'low_cut_hz',
-    'center_hz', 'cutoff_hz', 'mono_below_hz', 'hf_rolloff_hz');
+    'center_hz', 'cutoff_hz', 'mono_below_hz', 'hf_rolloff_hz',
+    'formant1_hz', 'formant2_hz', 'high_roll_hz', 'noise_hz');
 var
   LKind: TCatalogEffect;
   LDef, LFound: TEffectDefinition;
@@ -73,12 +74,13 @@ var
   LMax8k: Double;
   I, J: Integer;
 begin
-  Check(Ord(High(TCatalogEffect)) + 1 = 27, 'Expected exactly 27 catalog effects');
+  Check(Ord(High(TCatalogEffect)) + 1 = 28, 'Expected exactly 28 catalog effects');
   Check(Ord(ceAmpCab) = 16, 'Existing ceAmpCab ordinal must remain 16');
   Check(Ord(ceBloomReverb) = 17, 'ceBloomReverb ordinal must be 17');
   Check(Ord(ceTapeWarmth) = 26, 'ceTapeWarmth ordinal must be 26');
+  Check(Ord(ceAdaptiveTimbre) = 27, 'ceAdaptiveTimbre ordinal must be 27');
 
-  { Verify Nyquist clamping for all 8 frequency parameter keys at 8 kHz }
+  { Verify Nyquist clamping for all 12 frequency parameter keys at 8 kHz }
   for I := 0 to High(CFreqKeys) do
   begin
     LParam.Key := CFreqKeys[I];
@@ -193,7 +195,7 @@ begin
       LEffect.Free;
     end;
   end;
-  WriteLn('1) All 27 catalog effects instantiated, validated, deterministic & reset cleanly');
+  WriteLn('1) All 28 catalog effects instantiated, validated, deterministic & reset cleanly');
 end;
 
 procedure CheckRecipeCodecRoundTrip;
@@ -864,7 +866,7 @@ end;
 begin
   try
     GChecks := 0;
-    CheckAll27CatalogEffects;
+    CheckAll28CatalogEffects;
     CheckRecipeCodecRoundTrip;
     CheckBloomReverbDuckAndShimmer;
     CheckTapeEchoPingPongAndSlew;

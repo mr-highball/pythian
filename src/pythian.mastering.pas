@@ -772,8 +772,9 @@ function ResolveMasteringPlan(const ARequested: TMasteringSettings;
   const ASourceProfile: TAcousticProfile): TMasteringPlan;
 var
   LS: TMasteringSettings;
-  LCrestGuard, LDensity01, LSubRelDb, LAirRelDb, LMidRefDb: Double;
-  LTargetSubRelDb, LTargetAirRelDb, LEqShiftDb, LRawTrimDb, LProjectedPeak, LCompLossDb: Double;
+  LCrestGuard, LDensity01, LSubRelDb, LAirRelDb, LMidRefDb, LLmPrDiffDb: Double;
+  LTargetSubRelDb, LTargetAirRelDb, LTargetLmPrDb, LDarkWarm01: Double;
+  LEqShiftDb, LRawTrimDb, LProjectedPeak, LCompLossDb: Double;
 begin
   Result := Default(TMasteringPlan);
   LS := ARequested;
@@ -809,25 +810,43 @@ begin
       LS.MonoBelowHz := LerpDouble(105.0, 140.0, ClampDouble(ASourceProfile.SubWeight01, 0.0, 1.0));
       LS.StereoWidth := ClampDouble(LerpDouble(0.98, 1.12, ClampDouble(ASourceProfile.StereoWidth01, 0.0, 1.0)), 0.95, 1.15);
 
-      { Gentle source-matched tonal tilt correction clamped strictly to ±2.5 dB }
+      { Continuous 4-band source-matched tonal balance (Sub, LowMid, Presence, Air)
+        derived directly from physical TAcousticProfile measurements — zero genre branches! }
       if AInputMetrics.Valid then
       begin
         LMidRefDb := 0.5 * (AInputMetrics.BandRmsDb[1] + AInputMetrics.BandRmsDb[2]);
         LSubRelDb := AInputMetrics.BandRmsDb[0] - LMidRefDb;
         LAirRelDb := AInputMetrics.BandRmsDb[3] - LMidRefDb;
-        LTargetSubRelDb := LerpDouble(-7.5, -1.0, ClampDouble(ASourceProfile.SubWeight01, 0.0, 1.0));
-        LTargetAirRelDb := LerpDouble(-15.5, -6.5, ClampDouble(ASourceProfile.Brightness01, 0.0, 1.0));
-        LS.LowShelfDb := ClampDouble((LTargetSubRelDb - LSubRelDb) * 0.35, -2.5, 2.5);
-        LS.HighAirDb := ClampDouble((LTargetAirRelDb - LAirRelDb) * 0.35, -2.5, 2.5);
-        { Subtle low-mid mud cleanup if low-mid overwhelms presence by > 4 dB }
-        if (AInputMetrics.BandRmsDb[1] - AInputMetrics.BandRmsDb[2]) > 4.0 then
-          LS.LowMidDb := ClampDouble(-0.30 * ((AInputMetrics.BandRmsDb[1] - AInputMetrics.BandRmsDb[2]) - 4.0), -1.8, 0.0);
+        LLmPrDiffDb := AInputMetrics.BandRmsDb[1] - AInputMetrics.BandRmsDb[2];
+
+        { Target sub & air relative to midrange from continuous SubWeight01, Brightness01 & Rolloff85Hz }
+        LTargetSubRelDb := LerpDouble(-7.0, -0.8, ClampDouble(ASourceProfile.SubWeight01, 0.0, 1.0));
+        LDarkWarm01 := ClampDouble(
+          0.55 * (1.0 - ClampDouble(ASourceProfile.Brightness01, 0.0, 1.0)) +
+          0.45 * ClampDouble((6200.0 - ASourceProfile.Rolloff85Hz) / 4200.0, 0.0, 1.0), 0.0, 1.0);
+        LTargetAirRelDb := LerpDouble(-6.5, -14.8, LDarkWarm01);
+        { Target LowMid-vs-Presence warmth tilt: dark/warm low-centroid sources carry
+          +1.5..+2.8 dB fuller LowMid over Presence; crisp bright sources sit near 0 dB }
+        LTargetLmPrDb := LerpDouble(-0.4, 2.4, LDarkWarm01);
+
+        LS.LowShelfDb := ClampDouble((LTargetSubRelDb - LSubRelDb) * 0.45, -2.8, 2.8);
+        LS.HighAirDb := ClampDouble((LTargetAirRelDb - LAirRelDb) * 0.52, -3.0, 2.5);
+        { Split half of LowMid-vs-Presence tilt onto warm 260 Hz body and opposing 2.5 kHz presence }
+        if Abs(LTargetLmPrDb - LLmPrDiffDb) > 0.6 then
+        begin
+          LS.LowMidDb := ClampDouble((LTargetLmPrDb - LLmPrDiffDb) * 0.28, -1.8, 1.8);
+          LS.PresenceDb := ClampDouble(-(LTargetLmPrDb - LLmPrDiffDb) * 0.22, -1.6, 1.6);
+        end;
+        { Extra stereo-width nudge when input mix is noticeably narrower than source }
+        if (AInputMetrics.StereoCorrelation > 0.72) and (ASourceProfile.StereoWidth01 >= 0.45) then
+          LS.StereoWidth := ClampDouble(LS.StereoWidth + (AInputMetrics.StereoCorrelation - 0.72) * 0.45, 0.95, 1.24);
       end;
 
       Result.SummaryText := Format(
-        'Auto (Match Source): target %.1f LUFS, %.1f dBTP, crest guard %.0f%%, Low %s dB / Air %s dB',
+        'Auto (Match Source): target %.1f LUFS, %.1f dBTP, crest guard %.0f%%, Low %s / LM %s / Pres %s / Air %s dB',
         [LS.TargetLufs, LS.CeilingDbTp, LCrestGuard * 100.0,
-         FormatSignedDb(LS.LowShelfDb), FormatSignedDb(LS.HighAirDb)]);
+         FormatSignedDb(LS.LowShelfDb), FormatSignedDb(LS.LowMidDb),
+         FormatSignedDb(LS.PresenceDb), FormatSignedDb(LS.HighAirDb)]);
     end
     else
     begin
@@ -1024,8 +1043,8 @@ begin
     begin
       LBq := DefaultBiquadSettings;
       LBq.Kind := bkLowShelf;
-      LBq.FrequencyHz := Min(80.0, LRate * 0.40);
-      LBq.Q := 0.70710678;
+      LBq.FrequencyHz := Min(100.0, LRate * 0.40);
+      LBq.Q := 0.68;
       LBq.GainDb := LS.LowShelfDb;
       LLows := TBiquadFilter.Create(LRate, LBq, 2);
     end;
@@ -1052,10 +1071,12 @@ begin
 
     if Abs(LS.HighAirDb) > 0.02 then
     begin
+      { 5200 Hz shelf corner accurately shapes the 3.5-16 kHz Air meter band
+        (unlike 9500 Hz which missed 4-8 kHz guitar fizz / brightness balance) }
       LBq := DefaultBiquadSettings;
       LBq.Kind := bkHighShelf;
-      LBq.FrequencyHz := Min(9500.0, LRate * 0.44);
-      LBq.Q := 0.70710678;
+      LBq.FrequencyHz := Min(5200.0, LRate * 0.44);
+      LBq.Q := 0.65;
       LBq.GainDb := LS.HighAirDb;
       LAir := TBiquadFilter.Create(LRate, LBq, 2);
     end;

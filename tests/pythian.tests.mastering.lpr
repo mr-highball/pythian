@@ -33,6 +33,11 @@ uses
   pythian.acoustic.profile,
   pythian.audio,
   pythian.dynamics,
+  pythian.effects,
+  pythian.effects.catalog,
+  pythian.effects.rack,
+  pythian.effects.studio,
+  pythian.instrument.fingerprint,
   pythian.mastering,
   pythian.wave.read,
   pythian.wave.stream;
@@ -398,11 +403,165 @@ begin
   end;
 end;
 
+procedure TestFourBandAirShelfEffectiveness;
+var
+  LInStream, LOutStream: TMemoryStream;
+  LReader: TWaveFrameReader;
+  LSink: TStreamAudioSink;
+  LReq: TMasteringSettings;
+  LProf: TAcousticProfile;
+  LRep: TMasteringReport;
+  LInAirRel, LOutAirRel: Double;
+begin
+  LInStream := BuildComplexMixWavStream(48000, 48000 * 3, 0.28);
+  LOutStream := TMemoryStream.Create;
+  try
+    LReader := TWaveFrameReader.Create(LInStream);
+    LSink := TStreamAudioSink.Create(LOutStream);
+    try
+      LProf := Default(TAcousticProfile);
+      LReq := DefaultMasteringSettings(mpCustom);
+      LReq.TargetLufs := -13.0;
+      LReq.HighAirDb := -3.0;
+      LReq.LowShelfDb := 0.0;
+      LReq.LowMidDb := 0.0;
+      LReq.PresenceDb := 0.0;
+      LReq.GlueAmount01 := 0.0;
+      LReq.Warmth01 := 0.0;
+      LRep := MasterWaveStream(LReader, LSink, LReq, LProf);
+      LInAirRel := LRep.InputMetrics.BandRmsDb[3] -
+        0.5 * (LRep.InputMetrics.BandRmsDb[1] + LRep.InputMetrics.BandRmsDb[2]);
+      LOutAirRel := LRep.OutputMetrics.BandRmsDb[3] -
+        0.5 * (LRep.OutputMetrics.BandRmsDb[1] + LRep.OutputMetrics.BandRmsDb[2]);
+      Check((LOutAirRel - LInAirRel) < -1.0,
+        Format('5200 Hz HighAir -3.0 dB shelf must shape 3.5-16 kHz Air band by >1 dB (delta %.2f dB)',
+          [LOutAirRel - LInAirRel]));
+    finally
+      LSink.Free;
+      LReader.Free;
+    end;
+  finally
+    LOutStream.Free;
+    LInStream.Free;
+  end;
+end;
+
+procedure TestAdaptiveTimbreSolverAndEffect;
+var
+  LSrc, LCat: TTimbreVector;
+  LXferOff, LXferOn: TAdaptiveTimbreTransfer;
+  LFxOff, LFxOn, LFxCat: TAudioEffect;
+  LOutL, LOutR, LMaxSilence, LDiffEnergy, LInSample: Double;
+  I: Integer;
+begin
+  LCat := DefaultTimbreVector;
+  LCat.Valid := True;
+  LCat.Centroid01 := 0.62;
+  LCat.Flatness01 := 0.14;
+  LCat.OddHarmonic01 := 0.45;
+  LCat.HighHarmRoll01 := 0.68;
+  LCat.FormantF101 := 0.42;
+  LCat.FormantF201 := 0.58;
+  LCat.Inharmonicity01 := 0.10;
+  LCat.AttackSharp01 := 0.65;
+  LCat.SustainRatio01 := 0.40;
+  LCat.ModDepth01 := 0.12;
+  LCat.Grit01 := 0.22;
+
+  LSrc := DefaultTimbreVector;
+  LSrc.Valid := True;
+  LSrc.Centroid01 := 0.30;
+  LSrc.Flatness01 := 0.46;
+  LSrc.OddHarmonic01 := 0.72;
+  LSrc.HighHarmRoll01 := 0.28;
+  LSrc.FormantF101 := 0.28;
+  LSrc.FormantF201 := 0.38;
+  LSrc.Inharmonicity01 := 0.36;
+  LSrc.AttackSharp01 := 0.42;
+  LSrc.SustainRatio01 := 0.70;
+  LSrc.ModDepth01 := 0.38;
+  LSrc.Grit01 := 0.78;
+
+  LXferOff := SolveAdaptiveTimbreTransfer(LSrc, LCat, 0.0);
+  Check(not LXferOff.Valid, 'SolveAdaptiveTimbreTransfer at alignment=0 must bypass (Valid=False)');
+
+  LXferOn := SolveAdaptiveTimbreTransfer(LSrc, LCat, 0.65);
+  Check(LXferOn.Valid, 'SolveAdaptiveTimbreTransfer at alignment=0.65 must be valid');
+  Check(LXferOn.LowTiltDb > 1.0,
+    Format('Darker source should solve positive LowTiltDb (got %.2f)', [LXferOn.LowTiltDb]));
+  Check(LXferOn.OddDrive > 0.20,
+    Format('Grittier odd-harmonic source should solve positive OddDrive (got %.2f)', [LXferOn.OddDrive]));
+  Check(LXferOn.NoiseFuzz > 0.20,
+    Format('Noisier/flatter source should solve positive NoiseFuzz beta (got %.2f)', [LXferOn.NoiseFuzz]));
+  Check(LXferOn.HighRollHz < 7500.0,
+    Format('Darker source should lower HighRollHz ceiling (got %.0f Hz)', [LXferOn.HighRollHz]));
+
+  { 1. Alignment=0 must be exact unity dry bypass }
+  LFxOff := TAdaptiveTimbreEffect.Create(48000, 0.0, 4.0, 260.0, 3.5, 1600.0, -2.5,
+    3800.0, 0.75, 0.55, 0.85, 2200.0, 0.4, 0.4);
+  try
+    for I := 0 to 255 do
+    begin
+      LInSample := 0.35 * Sin(2.0 * Pi * 220.0 * I / 48000.0);
+      LFxOff.Process(LInSample, -LInSample, LOutL, LOutR);
+      Check((Abs(LOutL - LInSample) < 1e-12) and (Abs(LOutR + LInSample) < 1e-12),
+        'AdaptiveTimbre at alignment=0 must be exact unity dry bypass');
+      if I >= 15 then Break;
+    end;
+  finally
+    LFxOff.Free;
+  end;
+
+  { 2. High NoiseFuzz at Alignment=1 must remain dead silent (0.0) on silent input,
+       and cleanly transform non-silent audio without NaN/Inf/explosion }
+  LFxOn := TAdaptiveTimbreEffect.Create(48000, 1.0, LXferOn.LowTiltDb,
+    LXferOn.FormantF1Hz, LXferOn.FormantF1Db, LXferOn.FormantF2Hz, LXferOn.FormantF2Db,
+    LXferOn.HighRollHz, LXferOn.OddDrive, LXferOn.EvenDrive,
+    0.85, LXferOn.NoiseToneHz, LXferOn.TransientPunch, LXferOn.ModQuirk);
+  try
+    LMaxSilence := 0.0;
+    for I := 0 to 1023 do
+    begin
+      LFxOn.Process(0.0, 0.0, LOutL, LOutR);
+      LMaxSilence := Max(LMaxSilence, Max(Abs(LOutL), Abs(LOutR)));
+    end;
+    Check(LMaxSilence < 1e-12,
+      Format('Envelope-coupled noise_fuzz beta must output exact silence on zero input (got %.6g)', [LMaxSilence]));
+
+    LDiffEnergy := 0.0;
+    for I := 0 to 4095 do
+    begin
+      LInSample := 0.32 * Sin(2.0 * Pi * 146.83 * I / 48000.0) +
+        0.16 * Sin(2.0 * Pi * 220.0 * I / 48000.0);
+      LFxOn.Process(LInSample, LInSample, LOutL, LOutR);
+      Check((not IsNan(LOutL)) and (not IsInfinite(LOutL)) and (Abs(LOutL) < 4.0),
+        'AdaptiveTimbre output must stay finite and bounded');
+      LDiffEnergy := LDiffEnergy + Sqr(LOutL - LInSample);
+    end;
+    Check(LDiffEnergy > 0.1,
+      Format('AdaptiveTimbre at alignment=1 must measurably transform waveform (diff energy %.4f)', [LDiffEnergy]));
+  finally
+    LFxOn.Free;
+  end;
+
+  { 3. Catalog factory roundtrip }
+  LFxCat := CreateCatalogEffect(48000, DefaultCatalogEffect(ceAdaptiveTimbre));
+  try
+    LFxCat.Process(0.25, -0.25, LOutL, LOutR);
+    Check((Abs(LOutL - 0.25) < 1e-12) and (Abs(LOutR + 0.25) < 1e-12),
+      'Default catalog ceAdaptiveTimbre (alignment=0) must bypass cleanly');
+  finally
+    LFxCat.Free;
+  end;
+end;
+
 begin
   TestLufsCalibration;
   TestTruePeakLimiterIntersample;
   TestDeterministicTpdfDither;
   TestAutoResolverAndCrestGuard;
   TestEndToEndMasterWaveStream;
+  TestFourBandAirShelfEffectiveness;
+  TestAdaptiveTimbreSolverAndEffect;
   WriteLn('Pythian mastering tests: ', GChecks, ' checks passed');
 end.

@@ -1933,9 +1933,12 @@ begin
     Check(Abs(LEchoDelayMs - 250.0) <= 1.0,
       Format('8B rock lead ceTapeEcho must lock to 0.50 * 500ms = 250ms (got %.1f)', [LEchoDelayMs]));
     Check((Length(LMix.Parts[4].Effects) > 0) and
-          (LMix.Parts[4].Effects[High(LMix.Parts[4].Effects)].Settings.Kind = ceGain) and
-          (CatalogEffectValue(LMix.Parts[4].Effects[High(LMix.Parts[4].Effects)].Settings, 'gain_db') <= 1.5),
-      '8B rock snare trailing makeup ceGain must stay <= 1.5 dB for parallel gated hall headroom');
+          ((LMix.Parts[4].Effects[High(LMix.Parts[4].Effects)].Settings.Kind <> ceGain) or
+           (CatalogEffectValue(LMix.Parts[4].Effects[High(LMix.Parts[4].Effects)].Settings, 'gain_db') <= 1.5)),
+      '8B rock snare trailing makeup ceGain must stay <= 1.5 dB (or omitted) for parallel gated hall headroom');
+    Check(HasEffectKind(LMix.Parts[4].Effects, ceDrive, J) and
+          (CatalogEffectValue(LMix.Parts[4].Effects[J].Settings, 'mix') <= 0.45),
+      '8B rock snare ceDrive must stay parallel (mix <= 0.45) to preserve natural drum dynamics');
     Check(LMix.TailSeconds >= 2.8,
       Format('8B rock mix TailSeconds must be >= 2.8s (got %.2f)', [LMix.TailSeconds]));
   finally

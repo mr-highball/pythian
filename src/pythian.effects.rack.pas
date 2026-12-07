@@ -293,6 +293,14 @@ begin
       Result := TTapeWarmthEffect.Create(ASampleRate,
         Value('warmth'), Value('wow_flutter'), Value('hf_rolloff_hz'),
         Value('mix'));
+    ceAdaptiveTimbre:
+      Result := TAdaptiveTimbreEffect.Create(ASampleRate,
+        Value('alignment'), Value('low_tilt_db'),
+        Value('formant1_hz'), Value('formant1_db'),
+        Value('formant2_hz'), Value('formant2_db'),
+        Value('high_roll_hz'), Value('odd_drive'), Value('even_drive'),
+        Value('noise_fuzz'), Value('noise_hz'),
+        Value('transient_punch'), Value('mod_quirk'));
   else
     raise EAudio.Create('Unsupported catalog effect');
   end;

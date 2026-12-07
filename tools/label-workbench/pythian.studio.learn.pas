@@ -5502,7 +5502,8 @@ var
   LLevels: TJSArray;
   LResp: TJSResponse;
   LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LPercKit, LOrchMode, LAuxPerc: String;
-  LDurSec, LSeed, LBaseWeight, LEvoSteps: Integer;
+  LDurSec, LSeed, LBaseWeight, LEvoSteps, LAdaptPct: Integer;
+  LAdaptEnabled: Boolean;
 begin
   if not FOnline then
   begin
@@ -5581,9 +5582,15 @@ begin
     LAuxPerc := 'auto';
     if SelectEl('learn-aux-perc') <> nil then
       LAuxPerc := LowerCase(Trim(SelectEl('learn-aux-perc').value));
+    LAdaptEnabled := (InputEl('learn-pop-adapt-enabled') <> nil) and
+      InputEl('learn-pop-adapt-enabled').checked;
+    LAdaptPct := 0;
+    if LAdaptEnabled and (InputEl('learn-pop-adapt-pct') <> nil) then
+      LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('learn-pop-adapt-pct').value, 55)));
     if (LEvoSteps > 0) or ((LPercKit <> '') and (LPercKit <> 'auto')) or
        ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
-       ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) then
+       ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
+       (LAdaptEnabled and (LAdaptPct > 0)) then
     begin
       LEvoMg := TJSObject.new;
       if LEvoSteps > 0 then
@@ -5594,6 +5601,11 @@ begin
         LEvoMg['orchestration_mode'] := LOrchMode;
       if (LAuxPerc <> '') and (LAuxPerc <> 'auto') then
         LEvoMg['aux_percussion'] := LAuxPerc;
+      if LAdaptEnabled and (LAdaptPct > 0) then
+      begin
+        LEvoMg['adaptive_timbre_enabled'] := True;
+        LEvoMg['adaptive_timbre_pct'] := LAdaptPct;
+      end;
       LInst['multi_graph'] := LEvoMg;
     end;
     LJobWrite['instrumental'] := LInst;
@@ -5770,6 +5782,8 @@ begin
 end;
 
 procedure SyncEvolutionLabel(const AInputId, ALabelId: String); forward;
+procedure SyncAdaptiveTimbreUI; forward;
+procedure RenderAdaptiveTimbreXRayCard(const AXRay: TJSObject); forward;
 
 procedure TStudioLearnWorkbench.OpenLearnStylePopover(const AAnchor: TJSElement;
   const AItems: array of TQueueEntry; const ATargetLabel: String);
@@ -5805,6 +5819,7 @@ begin
     InputEl('learn-pop-evolution').value := InputEl('bulk-evolution').value;
     SyncEvolutionLabel('learn-pop-evolution', 'learn-pop-evolution-label');
   end;
+  SyncAdaptiveTimbreUI;
   if InputEl('learn-pop-save-name') <> nil then
     InputEl('learn-pop-save-name').value := '';
 
@@ -5880,6 +5895,87 @@ begin
     5: Result := '5 · up to 48 (~1.25%)';
   else
     Result := IntToStr(S) + ' · ' + IntToStr(S) + '-round multi-scale';
+  end;
+end;
+
+procedure SyncAdaptiveTimbreUI;
+var
+  LChk, LPct: TJSHTMLInputElement;
+  LWrap, LLbl: TJSElement;
+  LV: Integer;
+begin
+  LChk := TJSHTMLInputElement(document.getElementById('learn-pop-adapt-enabled'));
+  LPct := TJSHTMLInputElement(document.getElementById('learn-pop-adapt-pct'));
+  LWrap := document.getElementById('learn-pop-adapt-slider-wrap');
+  LLbl := document.getElementById('learn-pop-adapt-label');
+  if (LChk = nil) or (LLbl = nil) then Exit;
+  if LChk.checked then
+  begin
+    LV := 55;
+    if LPct <> nil then LV := Max(0, Min(100, StrToIntDef(LPct.value, 55)));
+    if LWrap <> nil then LWrap.removeAttribute('hidden');
+    if LV <= 0 then LLbl.textContent := '0% · Bypass'
+    else LLbl.textContent := IntToStr(LV) + '% · A·X + β';
+  end
+  else
+  begin
+    if LWrap <> nil then LWrap.setAttribute('hidden', 'hidden');
+    LLbl.textContent := 'Off';
+  end;
+end;
+
+procedure RenderAdaptiveTimbreXRayCard(const AXRay: TJSObject);
+var
+  LCard, LBadge, LSum, LRows, LRow, LLeft, LRight: TJSElement;
+  LAdapt, LPart: TJSObject;
+  LParts: TJSArray;
+  LPct, I: Integer;
+begin
+  LCard := document.getElementById('xray-adapt-card');
+  if LCard = nil then Exit;
+  if (AXRay = nil) or (not isObject(AXRay['adaptive_timbre'])) or
+     (not JBool(TJSObject(AXRay['adaptive_timbre']), 'enabled', False)) then
+  begin
+    LCard.setAttribute('hidden', 'hidden');
+    Exit;
+  end;
+  LAdapt := TJSObject(AXRay['adaptive_timbre']);
+  LPct := Trunc(JNum(LAdapt, 'alignment_pct', 0));
+  LCard.removeAttribute('hidden');
+  LBadge := document.getElementById('xray-adapt-badge');
+  if LBadge <> nil then
+    LBadge.textContent := IntToStr(LPct) + '% · Stage 0 Pre-FX';
+  LSum := document.getElementById('xray-adapt-summary');
+  if LSum <> nil then
+    LSum.textContent := 'Applied at stage 0 (before all part effects): ' + JStr(LAdapt, 'model');
+  LRows := document.getElementById('xray-adapt-rows');
+  if LRows = nil then Exit;
+  LRows.innerHTML := '';
+  if isArray(LAdapt['parts']) then
+  begin
+    LParts := TJSArray(LAdapt['parts']);
+    for I := 0 to LParts.Length - 1 do
+    begin
+      if not isObject(LParts[I]) then Continue;
+      LPart := TJSObject(LParts[I]);
+      LRow := document.createElement('div');
+      LRow.className := 'xray-adapt-row';
+      LLeft := document.createElement('span');
+      LLeft.className := 'xray-adapt-role';
+      LLeft.textContent := JStr(LPart, 'role') + ' (' + JStr(LPart, 'instrument_id') + ' ← ' + JStr(LPart, 'source_band') + ')';
+      LRight := document.createElement('span');
+      LRight.className := 'xray-adapt-params';
+      LRight.textContent :=
+        'Low ' + FloatToStr(JNum(LPart, 'low_tilt_db', 0)) + ' dB · ' +
+        'F1 ' + IntToStr(Trunc(JNum(LPart, 'formant1_hz', 0))) + 'Hz (' + FloatToStr(JNum(LPart, 'formant1_db', 0)) + 'dB) · ' +
+        'F2 ' + IntToStr(Trunc(JNum(LPart, 'formant2_hz', 0))) + 'Hz (' + FloatToStr(JNum(LPart, 'formant2_db', 0)) + 'dB) · ' +
+        'Odd ' + IntToStr(Round(JNum(LPart, 'odd_drive', 0) * 100)) + '% · ' +
+        'Even ' + IntToStr(Round(JNum(LPart, 'even_drive', 0) * 100)) + '% · ' +
+        'Fuzzβ ' + IntToStr(Round(JNum(LPart, 'noise_fuzz', 0) * 100)) + '%';
+      LRow.appendChild(LLeft);
+      LRow.appendChild(LRight);
+      LRows.appendChild(LRow);
+    end;
   end;
 end;
 
@@ -8089,9 +8185,13 @@ begin
       else
         InputEl('mg-evolution').value := '0';
       SyncEvolutionLabel('mg-evolution', 'mg-evolution-label');
+  Listen(El('learn-pop-adapt-enabled'), 'change', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
+  Listen(El('learn-pop-adapt-pct'), 'input', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
+  SyncAdaptiveTimbreUI;
     end;
   end;
   RenderEvolutionXRayCard(FActiveXRay);
+  RenderAdaptiveTimbreXRayCard(FActiveXRay);
 
   LHasAnyMg := False;
 
@@ -13912,11 +14012,17 @@ begin
   Listen(El('mg-evolution'), 'input', procedure(AE: TJSEvent)
   begin
     SyncEvolutionLabel('mg-evolution', 'mg-evolution-label');
+  Listen(El('learn-pop-adapt-enabled'), 'change', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
+  Listen(El('learn-pop-adapt-pct'), 'input', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
+  SyncAdaptiveTimbreUI;
   end);
   SyncEvolutionLabel('bulk-evolution', 'bulk-evolution-label');
   SyncEvolutionLabel('learn-pop-evolution', 'learn-pop-evolution-label');
   SyncEvolutionLabel('style-gen-evolution', 'style-gen-evolution-label');
   SyncEvolutionLabel('mg-evolution', 'mg-evolution-label');
+  Listen(El('learn-pop-adapt-enabled'), 'change', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
+  Listen(El('learn-pop-adapt-pct'), 'input', procedure(AE: TJSEvent) begin SyncAdaptiveTimbreUI; end);
+  SyncAdaptiveTimbreUI;
   Listen(El('learn-sound-palette'), 'change', procedure(AE: TJSEvent) begin SyncQuickLearnChip; end);
   SyncQuickLearnChip;
 

@@ -783,6 +783,11 @@ var
   LAlphaLo, LAlphaHi, LAlphaMid: Double;
   LSavedBars: TProductionBarPlans;
   LBaseStarts, LBaseEnds: array of Double;
+  LSinkModel: TWfcSequenceModel;
+  LCanSound: array of Boolean;
+  LSinkChanged: Boolean;
+  LS, LDst, LTokI, LSoundCount, LPrunedCount: Integer;
+  LTokStr: String;
 
   function SimTargetFrames(const ATargetCells: Int64; out ALastStep: Int64): Int64;
   var
@@ -1334,6 +1339,90 @@ begin
         FHasFiniteContinuation := True;
         Break;
       end;
+  end;
+  { Universal absorbing-silence-sink pruning: if a source clip ends in trailing
+    silence, order-2 WFC can learn an all-rest self-loop with zero outgoing
+    transitions back to any sounding chord (continuation = -1 because of the
+    self-loop!). Backwards-BFS from sounding states marks pure silence sinks
+    as dead-ends (0) so mid-song musical rests stay intact while eternal
+    silence black-holes become mathematically impossible across all styles. }
+  if (FOwnedAnchor <> nil) and (FContextIndex >= 0) and (FContextIndex < Length(FContinuations)) then
+  begin
+    LSinkModel := FOwnedAnchor;
+    SetLength(LCanSound, LSinkModel.StateCount);
+    LSoundCount := 0;
+    for LS := 0 to LSinkModel.StateCount - 1 do
+    begin
+      LTokI := LSinkModel.StateEmittedTokenIndexAt(LS);
+      LCanSound[LS] := (LTokI >= 0) and (LTokI < Length(FAnchorMeta)) and
+        (FAnchorMeta[LTokI].ChordKey <> '');
+      if LCanSound[LS] then Inc(LSoundCount);
+    end;
+    if (LSoundCount > 0) and (LSoundCount < LSinkModel.StateCount) then
+    begin
+      repeat
+        LSinkChanged := False;
+        for LS := 0 to LSinkModel.StateCount - 1 do
+        begin
+          if LCanSound[LS] then Continue;
+          for LDst := 0 to LSinkModel.StateCount - 1 do
+            if LCanSound[LDst] and LSinkModel.StatesCompatible(LS, LDst) then
+            begin
+              LCanSound[LS] := True;
+              LSinkChanged := True;
+              Break;
+            end;
+        end;
+      until not LSinkChanged;
+      LPrunedCount := 0;
+      for LS := 0 to LSinkModel.StateCount - 1 do
+        if not LCanSound[LS] then
+        begin
+          FContinuations[FContextIndex][LS] := 0;
+          Inc(LPrunedCount);
+        end;
+      if LPrunedCount > 0 then
+        FHasFiniteContinuation := True;
+    end;
+  end;
+  if Length(FContinuations) > 0 then
+  begin
+    LSinkModel := WfcMusicVoicesModelAt(FConfig, 0);
+    SetLength(LCanSound, LSinkModel.StateCount);
+    LSoundCount := 0;
+    for LS := 0 to LSinkModel.StateCount - 1 do
+    begin
+      LTokStr := LSinkModel.ProjectStateToken(LS);
+      LCanSound[LS] := (LTokStr <> '') and (LTokStr <> 'rest') and
+        (Copy(LTokStr, Max(1, Length(LTokStr) - 1), 2) <> ':0');
+      if LCanSound[LS] then Inc(LSoundCount);
+    end;
+    if (LSoundCount > 0) and (LSoundCount < LSinkModel.StateCount) then
+    begin
+      repeat
+        LSinkChanged := False;
+        for LS := 0 to LSinkModel.StateCount - 1 do
+        begin
+          if LCanSound[LS] then Continue;
+          for LDst := 0 to LSinkModel.StateCount - 1 do
+            if LCanSound[LDst] and LSinkModel.StatesCompatible(LS, LDst) then
+            begin
+              LCanSound[LS] := True;
+              LSinkChanged := True;
+              Break;
+            end;
+        end;
+      until not LSinkChanged;
+      LPrunedCount := 0;
+      for LS := 0 to LSinkModel.StateCount - 1 do
+        if not LCanSound[LS] then
+        begin
+          FContinuations[0][LS] := 0;
+          Inc(LPrunedCount);
+        end;
+      if LPrunedCount > 0 then
+        FHasFiniteContinuation := True;
+    end;
   end;
   if LStates * FOptions.SegmentCells > MaximumLayerStateCells then
     raise EAudio.Create('Instrumental lookahead exceeds its explicit state-cell budget');
@@ -3725,10 +3814,23 @@ begin
     else if LRel = 3 then LHasMin3 := True;
   end;
 
-  { Anchor scale root in the singing upper-neck electric guitar register (MIDI 60..71) }
-  LBaseRoot := 60 + LRootPC;
-  if LBaseRoot > 67 then Dec(LBaseRoot, 12);
-  if LBaseRoot < 57 then Inc(LBaseRoot, 12);
+  { Anchor scale root in the singing fretboard register: driven rock/fuzz guitar
+    leads sing warmest in MIDI 52..74 (E3-D5) without chiptune upper-fret squeaks;
+    clean synths/keys keep full 57..82 span. }
+  LBaseRoot := 55 + LRootPC;
+  if FOptions.AcousticProfile.Valid and
+     ((FOptions.AcousticProfile.TimbreFamily = atfRockGuitar) or
+      (FOptions.AcousticProfile.GuitarFuzz01 >= 0.28)) then
+  begin
+    while LBaseRoot > 62 do Dec(LBaseRoot, 12);
+    while LBaseRoot < 50 do Inc(LBaseRoot, 12);
+  end
+  else
+  begin
+    LBaseRoot := 60 + LRootPC;
+    if LBaseRoot > 67 then Dec(LBaseRoot, 12);
+    if LBaseRoot < 57 then Inc(LBaseRoot, 12);
+  end;
 
   for I := 0 to 7 do
   begin
@@ -3737,7 +3839,15 @@ begin
       LP := LBaseRoot + CMajorRock[I]
     else
       LP := LBaseRoot + CMinorBlues[I];
-    while LP > 82 do Dec(LP, 12);
+    if FOptions.AcousticProfile.Valid and
+       ((FOptions.AcousticProfile.TimbreFamily = atfRockGuitar) or
+        (FOptions.AcousticProfile.GuitarFuzz01 >= 0.28)) then
+    begin
+      while LP > 75 do Dec(LP, 12);
+      while LP < 50 do Inc(LP, 12);
+    end
+    else
+      while LP > 82 do Dec(LP, 12);
     APitches[ACount] := LP;
     Inc(ACount);
   end;
@@ -4159,8 +4269,16 @@ var
     while LTotal >= LArpCount do begin Dec(LTotal, LArpCount); Inc(LOct, 12); end;
     LIdx := LTotal;
     Result := LArpPitches[LIdx] + LOct;
-    while Result < 60 do Inc(Result, 12);
-    while Result > 81 do Dec(Result, 12);
+    if LIsRockTrack then
+    begin
+      while Result < 52 do Inc(Result, 12);
+      while Result > 74 do Dec(Result, 12);
+    end
+    else
+    begin
+      while Result < 60 do Inc(Result, 12);
+      while Result > 81 do Dec(Result, 12);
+    end;
   end;
 
   function ScalePitchAt(const AIdx: Integer): Integer;
@@ -4305,9 +4423,21 @@ var
 
   function SnapPitchToHarmony(const ATarget: Integer; const AStrongBeat: Boolean): Integer;
   var
-    LBest, LBestDist, LD, J, LPC, LCand: Integer;
+    LBest, LBestDist, LD, J, LPC, LCand, LMinP, LMaxP: Integer;
   begin
-    Result := Max(55, Min(84, ATarget));
+    if LIsRockTrack then
+    begin
+      LMinP := 50;
+      LMaxP := 74;
+    end
+    else
+    begin
+      LMinP := 55;
+      LMaxP := 84;
+    end;
+    Result := ATarget;
+    while Result > LMaxP do Dec(Result, 12);
+    while Result < LMinP do Inc(Result, 12);
     if (not AStrongBeat) or (Length(FLastChordPitches) = 0) then Exit;
     // On strong beats, gently align dissonant semitone clashes (+/-1) to nearest chord/scale tone
     // so cross-song style transfer onto Song C's Chorus ALWAYS sounds harmonically locked!
@@ -4330,7 +4460,7 @@ var
         LBest := LCand;
       end;
     end;
-    Result := Max(55, Min(84, LBest));
+    Result := Max(LMinP, Min(LMaxP, LBest));
   end;
 
   function IsBarRock(const AIdx: Integer): Boolean;
@@ -4396,14 +4526,14 @@ begin
     LIsRockTrack := True;
   LIsStrumTrack := (LBarPlan.GuitarStyle = pgsStrumGroove);
   LHasLearnedGroove := FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove;
-  LBassSustainThresh := Max(0.26, FMaxBassStepProb * 0.58);
-  LBassDriveThresh := Max(0.18, FMaxBassStepProb * 0.42);
-  LBassHoldThresh := Max(0.12, FMaxBassStepProb * 0.25);
-  LKickLockThresh := Max(0.26, FMaxDrumStepProb[0] * 0.66);
+  LBassSustainThresh := Max(0.30, FMaxBassStepProb * 0.68);
+  LBassDriveThresh := Max(0.20, FMaxBassStepProb * 0.46);
+  LBassHoldThresh := Max(0.14, FMaxBassStepProb * 0.30);
+  LKickLockThresh := Max(0.28, FMaxDrumStepProb[0] * 0.70);
   LKickHoldThresh := Max(0.14, FMaxDrumStepProb[0] * 0.34);
-  LChordPrimaryThresh := Max(0.28, FMaxChordStepProb * 0.62);
-  LChordSecondaryThresh := Max(0.16, FMaxChordStepProb * 0.36);
-  LChordHoldThresh := Max(0.10, FMaxChordStepProb * 0.22);
+  LChordPrimaryThresh := Max(0.32, FMaxChordStepProb * 0.72);
+  LChordSecondaryThresh := Max(0.22, FMaxChordStepProb * 0.50);
+  LChordHoldThresh := Max(0.12, FMaxChordStepProb * 0.26);
   LCorpusIsHalfTime := LHasLearnedGroove and
     ((FOptions.LearnedProduction.FeelWeights[SL_FEEL_HALFTIME] >= 0.20) or
      (FOptions.LearnedProduction.DrumStepProb[1, 4] >= FOptions.LearnedProduction.DrumStepProb[1, 2]));
@@ -4699,14 +4829,23 @@ begin
         end
         else if (LStepInBar = 0) or LChordChangedMidBar or (LChordP >= LChordPrimaryThresh) then
         begin
-          LStrumStepMs := IfThen(LBarPlan.GuitarStyle = pgsHalfTimeHeavy, 11.0, 8.5);
-          SetPowerChord(LGtrRoot, Round(86.0 + 24.0 * LChordP), caAttack, False);
+          LStrumStepMs := IfThen(LBarPlan.GuitarStyle = pgsHalfTimeHeavy, 13.0, 9.5);
+          { Expressive metric pick dynamics: Beat-1 downstroke slams heaviest (104-118),
+            Beat-3/mid-bar hits firmly (92-106), off-beat pickups lighter (78-94) so
+            power chords breathe dynamically instead of flat 96/96/96 organ pulses. }
+          if LStepInBar = 0 then
+            LVel := Round(102.0 + 16.0 * LChordP)
+          else if LStepInBar = 4 then
+            LVel := Round(90.0 + 16.0 * LChordP)
+          else
+            LVel := Round(76.0 + 18.0 * LChordP);
+          SetPowerChord(LGtrRoot, LVel, caAttack, False);
         end
         else if (LChordP >= LChordSecondaryThresh) and
                 ((LBarPlan.GuitarStyle = pgsPalmChug) or (LBarPlan.Arc in [pakLift, pakPeak])) then
         begin
           LStrumStepMs := IfThen(LBarPlan.GuitarStyle = pgsPalmChug, 0.0, 6.0);
-          SetPowerChord(LGtrRoot, Round(64.0 + 22.0 * LChordP), caAttack, LBarPlan.GuitarStyle = pgsPalmChug);
+          SetPowerChord(LGtrRoot, Round(58.0 + 20.0 * LChordP), caAttack, LBarPlan.GuitarStyle = pgsPalmChug);
         end
         else
           SetPowerChord(LGtrRoot, 96, caHold, False);

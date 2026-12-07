@@ -1724,6 +1724,13 @@ begin
       (LStreamObj.Find('evolution').JSONType = jtObject) then
       Result.Add('evolution', LStreamObj.Objects['evolution'].Clone);
 
+    if (LResults <> nil) and (LResults.Find('adaptive_timbre') <> nil) and
+      (LResults.Find('adaptive_timbre').JSONType = jtObject) then
+      Result.Add('adaptive_timbre', LResults.Objects['adaptive_timbre'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('adaptive_timbre') <> nil) and
+      (LStreamObj.Find('adaptive_timbre').JSONType = jtObject) then
+      Result.Add('adaptive_timbre', LStreamObj.Objects['adaptive_timbre'].Clone);
+
     if (LResults <> nil) and (LResults.Find('instrument_selection') <> nil) and
       (LResults.Find('instrument_selection').JSONType = jtObject) then
       Result.Add('instrument_selection', LResults.Objects['instrument_selection'].Clone)

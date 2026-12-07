@@ -171,11 +171,16 @@ begin
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|') > 0,
+    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
   end;
   if AObj.Find('evolution_steps') <> nil then
     Number(AObj, 'evolution_steps', 0, 10);
+  if AObj.Find('adaptive_timbre_enabled') <> nil then
+    Need(AObj.Find('adaptive_timbre_enabled').JSONType = jtBoolean,
+      'adaptive_timbre_enabled must be boolean');
+  if AObj.Find('adaptive_timbre_pct') <> nil then
+    Number(AObj, 'adaptive_timbre_pct', 0, 100);
   if AObj.Find('percussion_kit') <> nil then
   begin
     Need(AObj.Find('percussion_kit').JSONType = jtString, 'percussion_kit must be text');

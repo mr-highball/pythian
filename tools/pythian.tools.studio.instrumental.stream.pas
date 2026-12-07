@@ -69,6 +69,8 @@ type
     PhrasePins: TPhrasePins;
     OrchestrationConfig: TProductionOrchestrationConfig;
     EvolutionSteps: Integer;
+    AdaptiveTimbreEnabled: Boolean;
+    AdaptiveTimbrePct: Integer;
     InstrumentSelection: TJSONObject;
     StyleBlendReceipt: TJSONObject;
   end;
@@ -84,6 +86,7 @@ function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
 implementation
 uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.controls,
   pythian.percussion, pythian.mix.recipe,
+  pythian.effects, pythian.effects.catalog, pythian.effects.rack, pythian.instrument.fingerprint,
   pythian.music.stream, pythian.wave.stream, pythian.wfc.instrumental.controls,
   pythian.wfc.instrumental.policy,
   pythian.tools.studio.jobs, pythian.tools.studio.projects,
@@ -333,6 +336,55 @@ var
   LStagePath, LLastArc, LLastTex: String;
   LHotPlan: TProductionPlan;
   LEvoRep: TWfcEvolutionReport;
+  LMixRecipe: TStemMixRecipe;
+  LCleanParts: TPartMixRecipes;
+  LAdaptReceipt, LAdaptPartObj: TJSONObject;
+  LAdaptPartsArr: TJSONArray;
+  LCatFps: TInstrumentFingerprints;
+  LSrcBandVec, LCatVec: TTimbreVector;
+  LAdaptXfer: TAdaptiveTimbreTransfer;
+  LRoleIdx, LFpIdx: Integer;
+  LFoundCat: Boolean;
+  LBandLabel, LAdaptInstId, LFallbackInstId: String;
+  LAdaptPct: Integer;
+  LAdaptAlign01: Double;
+  procedure PrependAdaptiveFx(var AList: TCatalogEffectRecipes;
+    const AXfer: TAdaptiveTimbreTransfer; const ASampleRate: Integer);
+  var
+    LMaxHz: Double;
+    LAt, LParIdx, LShIdx: Integer;
+    LRec: TCatalogEffectRecipe;
+    LDef: TEffectDefinition;
+  begin
+    if (not AXfer.Valid) or (AXfer.Alignment01 <= 0.001) then Exit;
+    LMaxHz := ASampleRate * 0.42;
+    LRec := DefaultEffectRecipe(ceAdaptiveTimbre);
+    LDef := EffectDefinition(ceAdaptiveTimbre);
+    for LParIdx := 0 to High(LDef.Parameters) do
+    begin
+      if LDef.Parameters[LParIdx].Key = 'alignment' then LRec.Settings.Values[LParIdx] := AXfer.Alignment01
+      else if LDef.Parameters[LParIdx].Key = 'low_tilt_db' then LRec.Settings.Values[LParIdx] := AXfer.LowTiltDb
+      else if LDef.Parameters[LParIdx].Key = 'formant1_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.FormantF1Hz)
+      else if LDef.Parameters[LParIdx].Key = 'formant1_db' then LRec.Settings.Values[LParIdx] := AXfer.FormantF1Db
+      else if LDef.Parameters[LParIdx].Key = 'formant2_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.FormantF2Hz)
+      else if LDef.Parameters[LParIdx].Key = 'formant2_db' then LRec.Settings.Values[LParIdx] := AXfer.FormantF2Db
+      else if LDef.Parameters[LParIdx].Key = 'high_roll_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.HighRollHz)
+      else if LDef.Parameters[LParIdx].Key = 'odd_drive' then LRec.Settings.Values[LParIdx] := AXfer.OddDrive
+      else if LDef.Parameters[LParIdx].Key = 'even_drive' then LRec.Settings.Values[LParIdx] := AXfer.EvenDrive
+      else if LDef.Parameters[LParIdx].Key = 'noise_fuzz' then LRec.Settings.Values[LParIdx] := AXfer.NoiseFuzz
+      else if LDef.Parameters[LParIdx].Key = 'noise_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.NoiseToneHz)
+      else if LDef.Parameters[LParIdx].Key = 'transient_punch' then LRec.Settings.Values[LParIdx] := AXfer.TransientPunch
+      else if LDef.Parameters[LParIdx].Key = 'mod_quirk' then LRec.Settings.Values[LParIdx] := AXfer.ModQuirk;
+    end;
+    { Insert strictly at index 0: FIRST-CLASS PRIORITY before all other part effects! }
+    LAt := Length(AList);
+    if LAt >= MaximumEffects then
+      Exit;
+    SetLength(AList, LAt + 1);
+    for LShIdx := LAt downto 1 do
+      AList[LShIdx] := AList[LShIdx - 1];
+    AList[0] := LRec;
+  end;
 begin
   Result := nil;
   LStream := nil;
@@ -573,19 +625,120 @@ begin
     end;
     if LModelNames.Count <> Length(LModels) then
       raise EAudio.Create('Musical corpus model layout differs from stream replay metadata');
+    LMixRecipe := StudioSoundMix(ASettings, StudioInstrumentalRate);
+    LCleanParts := nil;
+    if LOptions.OrchestrationConfig.Enabled and LOptions.OrchestrationConfig.DynamicMode then
+      LCleanParts := StudioCleanCompanionParts(AMaterial.AcousticProfile, StudioInstrumentalRate);
+
+    { Experimental Adaptive Timbre Alignment (A * X + beta):
+      When explicitly enabled with alignment > 0%, solve the 12D waveform residual
+      between each chosen catalog instrument ("ours") and the measured source
+      recording band ("theirs"), and prepend ceAdaptiveTimbre at index 0
+      (FIRST-CLASS PRIORITY before all other effects) on both primary & clean buses! }
+    LAdaptPct := Max(0, Min(100, AMaterial.AdaptiveTimbrePct));
+    if AMaterial.AdaptiveTimbreEnabled and (LAdaptPct > 0) and
+       AMaterial.AcousticProfile.Valid and AMaterial.AcousticProfile.HasBandTimbres then
+    begin
+      LAdaptAlign01 := LAdaptPct / 100.0;
+      LCatFps := BuiltInInstrumentFingerprints;
+      LAdaptReceipt := TJSONObject.Create;
+      LAdaptReceipt.Add('enabled', True);
+      LAdaptReceipt.Add('experimental', True);
+      LAdaptReceipt.Add('alignment_pct', LAdaptPct);
+      LAdaptReceipt.Add('priority', 'first_stage_pre_fx');
+      LAdaptReceipt.Add('model', 'A*X + beta (linear formants/tilt + 2x odd/even harmonics + envelope-coupled fuzz/air noise)');
+      LAdaptPartsArr := TJSONArray.Create;
+      LAdaptReceipt.Add('parts', LAdaptPartsArr);
+      for LRoleIdx := 0 to Min(2, High(ARoles)) do
+      begin
+        case LRoleIdx of
+          0: begin LSrcBandVec := AMaterial.AcousticProfile.LowBand; LBandLabel := 'low'; end;
+          1: begin LSrcBandVec := AMaterial.AcousticProfile.MidBand; LBandLabel := 'mid'; end;
+        else
+          begin LSrcBandVec := AMaterial.AcousticProfile.HighBand; LBandLabel := 'high'; end;
+        end;
+        LFoundCat := False;
+        LCatVec := DefaultTimbreVector;
+        LAdaptInstId := ARoles[LRoleIdx].InstrumentId;
+        for LFpIdx := 0 to High(LCatFps) do
+          if LCatFps[LFpIdx].Id = LAdaptInstId then
+          begin
+            LCatVec := LCatFps[LFpIdx].Vector;
+            LFoundCat := True;
+            Break;
+          end;
+        { When a role runs a custom or sound-shaped patch (e.g. operator-patch-v1-*),
+          directly measure its real rendered recipe waveform through the identical
+          12D DSP analyzer, falling back to the base catalog instrument id if needed. }
+        if (not LFoundCat) and (LRoleIdx <= High(AMaterial.SoundRecipes)) and
+           (Length(AMaterial.SoundRecipes[LRoleIdx].Zones) > 0) then
+        begin
+          LCatVec := MeasureInstrumentRecipeFingerprint(AMaterial.SoundRecipes[LRoleIdx]).Vector;
+          if LCatVec.Valid then
+          begin
+            LFoundCat := True;
+            if Trim(AMaterial.SoundRecipes[LRoleIdx].Id) <> '' then
+              LAdaptInstId := Trim(AMaterial.SoundRecipes[LRoleIdx].Id);
+          end;
+        end;
+        if (not LFoundCat) and (ASettings.Find('instruments') <> nil) and
+           (ASettings.Find('instruments').JSONType = jtArray) and
+           (LRoleIdx < ASettings.Arrays['instruments'].Count) then
+        begin
+          LFallbackInstId := ASettings.Arrays['instruments'].Strings[LRoleIdx];
+          for LFpIdx := 0 to High(LCatFps) do
+            if LCatFps[LFpIdx].Id = LFallbackInstId then
+            begin
+              LCatVec := LCatFps[LFpIdx].Vector;
+              LAdaptInstId := LFallbackInstId;
+              LFoundCat := True;
+              Break;
+            end;
+        end;
+        if LFoundCat and LSrcBandVec.Valid then
+        begin
+          LAdaptXfer := SolveAdaptiveTimbreTransfer(LSrcBandVec, LCatVec, LAdaptAlign01);
+          if LAdaptXfer.Valid then
+          begin
+            PrependAdaptiveFx(LMixRecipe.Parts[LRoleIdx].Effects, LAdaptXfer, StudioInstrumentalRate);
+            if LRoleIdx <= High(LCleanParts) then
+              PrependAdaptiveFx(LCleanParts[LRoleIdx].Effects, LAdaptXfer, StudioInstrumentalRate);
+            LAdaptPartObj := TJSONObject.Create;
+            LAdaptPartObj.Add('role', ARoles[LRoleIdx].Name);
+            LAdaptPartObj.Add('instrument_id', LAdaptInstId);
+            LAdaptPartObj.Add('source_band', LBandLabel);
+            LAdaptPartObj.Add('vector_distance', Round(LAdaptXfer.VectorDistance * 1000) / 1000);
+            LAdaptPartObj.Add('low_tilt_db', Round(LAdaptXfer.LowTiltDb * 100) / 100);
+            LAdaptPartObj.Add('formant1_hz', Round(LAdaptXfer.FormantF1Hz));
+            LAdaptPartObj.Add('formant1_db', Round(LAdaptXfer.FormantF1Db * 100) / 100);
+            LAdaptPartObj.Add('formant2_hz', Round(LAdaptXfer.FormantF2Hz));
+            LAdaptPartObj.Add('formant2_db', Round(LAdaptXfer.FormantF2Db * 100) / 100);
+            LAdaptPartObj.Add('high_roll_hz', Round(LAdaptXfer.HighRollHz));
+            LAdaptPartObj.Add('odd_drive', Round(LAdaptXfer.OddDrive * 1000) / 1000);
+            LAdaptPartObj.Add('even_drive', Round(LAdaptXfer.EvenDrive * 1000) / 1000);
+            LAdaptPartObj.Add('noise_fuzz', Round(LAdaptXfer.NoiseFuzz * 1000) / 1000);
+            LAdaptPartObj.Add('noise_hz', Round(LAdaptXfer.NoiseToneHz));
+            LAdaptPartObj.Add('transient_punch', Round(LAdaptXfer.TransientPunch * 1000) / 1000);
+            LAdaptPartObj.Add('mod_quirk', Round(LAdaptXfer.ModQuirk * 1000) / 1000);
+            LAdaptPartsArr.Add(LAdaptPartObj);
+          end;
+        end;
+      end;
+      LMeta.Add('adaptive_timbre', LAdaptReceipt);
+    end;
+
     if LOptions.OrchestrationConfig.Enabled and LOptions.OrchestrationConfig.DynamicMode then
     begin
       LOutput := TStudioInstrumentalOutput.Create(ACatalogRoot, AJobId,
         StudioInstrumentalRate, LEstimate.Int64s['frame_count'], ASettings.Arrays['levels'], LOptions.Seed,
-        StudioSoundMix(ASettings, StudioInstrumentalRate),
-        StudioCleanCompanionParts(AMaterial.AcousticProfile, StudioInstrumentalRate));
+        LMixRecipe, LCleanParts);
       LOptions.CleanBusOffset := LOutput.CleanBusOffset;
     end
     else
     begin
       LOutput := TStudioInstrumentalOutput.Create(ACatalogRoot, AJobId,
         StudioInstrumentalRate, LEstimate.Int64s['frame_count'], ASettings.Arrays['levels'], LOptions.Seed,
-        StudioSoundMix(ASettings, StudioInstrumentalRate));
+        LMixRecipe);
       LOptions.CleanBusOffset := 0;
     end;
     LDecisions := TStudioDecisionWriter.Create(ACatalogRoot, AJobId);
@@ -951,6 +1104,7 @@ begin
       if LMeta.Find('phrase_graph') <> nil then Result.Add('phrase_graph', LMeta.Objects['phrase_graph'].Clone);
       if LMeta.Find('rhythm_lattice') <> nil then Result.Add('rhythm_lattice', LMeta.Objects['rhythm_lattice'].Clone);
       if LMeta.Find('evolution') <> nil then Result.Add('evolution', LMeta.Objects['evolution'].Clone);
+      if LMeta.Find('adaptive_timbre') <> nil then Result.Add('adaptive_timbre', LMeta.Objects['adaptive_timbre'].Clone);
       if ALearning <> nil then Result.Add('playlist_learning', ALearning.Clone);
       if AMaterial.SavedStyle <> nil then
       begin

@@ -356,6 +356,61 @@ type
     function FrameCost: Integer; override;
   end;
 
+  { Experimental Adaptive Timbre Alignment operator (A * X + beta):
+    Transforms a clean catalog instrument waveform toward a measured source
+    recording band using linear formant/tilt transfer (A * X), 2x-oversampled
+    odd/even harmonic shaping, signal-coupled envelope-following fuzz/air/noise
+    micro-texture (beta, dead-silent at x = 0), dual-envelope transient contour,
+    and subtle organic stereo modulation quirks — scaled continuously by
+    Alignment (0 = exact dry unity bypass, 1 = full solved transfer). }
+  TAdaptiveTimbreEffect = class(TAudioEffect)
+  strict private
+    FAlignment: Double;
+    FOddDrive: Double;
+    FEvenDrive: Double;
+    FNoiseFuzz: Double;
+    FTransientPunch: Double;
+    FModQuirk: Double;
+    FLowTilt: TBiquadFilter;
+    FFormant1: TBiquadFilter;
+    FFormant2: TBiquadFilter;
+    FHighRoll: TBiquadFilter;
+    FNoiseBpL: TBiquadFilter;
+    FNoiseBpR: TBiquadFilter;
+    FPrevL: Double;
+    FPrevR: Double;
+    FAaCoeff: Double;
+    FAaStateL: Double;
+    FAaStateR: Double;
+    FDcPole: Double;
+    FDcGain: Double;
+    FDcPrevInL: Double;
+    FDcPrevInR: Double;
+    FDcStateL: Double;
+    FDcStateR: Double;
+    FFastAtk: Double;
+    FFastRel: Double;
+    FSlowAtk: Double;
+    FSlowRel: Double;
+    FFastEnv: Double;
+    FSlowEnv: Double;
+    FNoiseStateL: Cardinal;
+    FNoiseStateR: Cardinal;
+    FModPhase: Double;
+    FModPhaseInc: Double;
+    function ShapeSample(const X: Double): Double;
+  public
+    constructor Create(const ASampleRate: Integer;
+      const AAlignment, ALowTiltDb, AFormant1Hz, AFormant1Db,
+      AFormant2Hz, AFormant2Db, AHighRollHz, AOddDrive, AEvenDrive,
+      ANoiseFuzz, ANoiseToneHz, ATransientPunch, AModQuirk: Double);
+    destructor Destroy; override;
+    procedure Reset; override;
+    procedure Process(const ALeft, ARight: Double;
+      out AOutputLeft, AOutputRight: Double); override;
+    function FrameCost: Integer; override;
+  end;
+
 implementation
 
 uses
@@ -1876,6 +1931,285 @@ end;
 function TTapeWarmthEffect.FrameCost: Integer;
 begin
   Result := 14;
+end;
+
+{ TAdaptiveTimbreEffect }
+
+function AdaptiveXorShift(var AState: Cardinal): Double;
+begin
+  if AState = 0 then
+    AState := $9E3779B9;
+  AState := AState xor (AState shl 13);
+  AState := AState xor (AState shr 17);
+  AState := AState xor (AState shl 5);
+  Result := (AState / 4294967295.0) * 2.0 - 1.0;
+end;
+
+constructor TAdaptiveTimbreEffect.Create(const ASampleRate: Integer;
+  const AAlignment, ALowTiltDb, AFormant1Hz, AFormant1Db,
+  AFormant2Hz, AFormant2Db, AHighRollHz, AOddDrive, AEvenDrive,
+  ANoiseFuzz, ANoiseToneHz, ATransientPunch, AModQuirk: Double);
+var
+  LS: TBiquadSettings;
+  LMaxHz: Double;
+begin
+  inherited Create(ASampleRate);
+  RequireFinite(AAlignment, 'Adaptive timbre alignment');
+  RequireFinite(ALowTiltDb, 'Adaptive timbre low tilt');
+  RequireFinite(AFormant1Hz, 'Adaptive timbre formant 1 Hz');
+  RequireFinite(AFormant1Db, 'Adaptive timbre formant 1 dB');
+  RequireFinite(AFormant2Hz, 'Adaptive timbre formant 2 Hz');
+  RequireFinite(AFormant2Db, 'Adaptive timbre formant 2 dB');
+  RequireFinite(AHighRollHz, 'Adaptive timbre high rolloff Hz');
+  RequireFinite(AOddDrive, 'Adaptive timbre odd drive');
+  RequireFinite(AEvenDrive, 'Adaptive timbre even drive');
+  RequireFinite(ANoiseFuzz, 'Adaptive timbre noise fuzz');
+  RequireFinite(ANoiseToneHz, 'Adaptive timbre noise tone Hz');
+  RequireFinite(ATransientPunch, 'Adaptive timbre transient punch');
+  RequireFinite(AModQuirk, 'Adaptive timbre mod quirk');
+
+  FAlignment := StudioClamp(AAlignment, 0.0, 1.0);
+  FOddDrive := StudioClamp(AOddDrive, 0.0, 1.0);
+  FEvenDrive := StudioClamp(AEvenDrive, 0.0, 1.0);
+  FNoiseFuzz := StudioClamp(ANoiseFuzz, 0.0, 1.0);
+  FTransientPunch := StudioClamp(ATransientPunch, -1.0, 1.0);
+  FModQuirk := StudioClamp(AModQuirk, 0.0, 1.0);
+
+  LMaxHz := ASampleRate * 0.44;
+  FLowTilt := nil;
+  FFormant1 := nil;
+  FFormant2 := nil;
+  FHighRoll := nil;
+  FNoiseBpL := nil;
+  FNoiseBpR := nil;
+
+  { 2x oversampling anti-aliasing pole (~0.40 * Fs at 2x rate) & 18 Hz DC blocker }
+  FAaCoeff := 1.0 - Exp(-2.0 * Pi * Min(ASampleRate * 0.40, 16500.0) / (2.0 * ASampleRate));
+  FDcPole := Exp(-2.0 * Pi * 18.0 / ASampleRate);
+  FDcGain := 0.5 * (1.0 + FDcPole);
+
+  { Fast (4 ms / 45 ms) & slow (35 ms / 180 ms) dual-envelope followers for both
+    signal-coupled noise gating and transient/sustain alignment }
+  FFastAtk := 1.0 - Exp(-1.0 / Max(1.0, 0.004 * ASampleRate));
+  FFastRel := 1.0 - Exp(-1.0 / Max(1.0, 0.045 * ASampleRate));
+  FSlowAtk := 1.0 - Exp(-1.0 / Max(1.0, 0.035 * ASampleRate));
+  FSlowRel := 1.0 - Exp(-1.0 / Max(1.0, 0.180 * ASampleRate));
+  FModPhaseInc := (0.75 + 1.45 * FModQuirk) / ASampleRate;
+
+  try
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkLowShelf;
+    LS.FrequencyHz := Min(125.0, LMaxHz);
+    LS.Q := 0.707;
+    LS.GainDb := StudioClamp(ALowTiltDb, -6.0, 6.0);
+    FLowTilt := TBiquadFilter.Create(ASampleRate, LS, 2);
+
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkPeak;
+    LS.FrequencyHz := StudioClamp(AFormant1Hz, 120.0, Min(1200.0, LMaxHz));
+    LS.Q := 1.10;
+    LS.GainDb := StudioClamp(AFormant1Db, -6.0, 6.0);
+    FFormant1 := TBiquadFilter.Create(ASampleRate, LS, 2);
+
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkPeak;
+    LS.FrequencyHz := StudioClamp(AFormant2Hz, 800.0, Min(4800.0, LMaxHz));
+    LS.Q := 1.20;
+    LS.GainDb := StudioClamp(AFormant2Db, -6.0, 6.0);
+    FFormant2 := TBiquadFilter.Create(ASampleRate, LS, 2);
+
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkLowPass;
+    LS.FrequencyHz := StudioClamp(AHighRollHz, 1800.0, LMaxHz);
+    LS.Q := 0.68;
+    FHighRoll := TBiquadFilter.Create(ASampleRate, LS, 2);
+
+    LS := DefaultBiquadSettings;
+    LS.Kind := bkBandPass;
+    LS.FrequencyHz := StudioClamp(ANoiseToneHz, 500.0, Min(8500.0, LMaxHz));
+    LS.Q := 0.90;
+    FNoiseBpL := TBiquadFilter.Create(ASampleRate, LS, 1);
+    FNoiseBpR := TBiquadFilter.Create(ASampleRate, LS, 1);
+  except
+    FNoiseBpR.Free;
+    FNoiseBpL.Free;
+    FHighRoll.Free;
+    FFormant2.Free;
+    FFormant1.Free;
+    FLowTilt.Free;
+    raise;
+  end;
+  Reset;
+end;
+
+destructor TAdaptiveTimbreEffect.Destroy;
+begin
+  FNoiseBpR.Free;
+  FNoiseBpL.Free;
+  FHighRoll.Free;
+  FFormant2.Free;
+  FFormant1.Free;
+  FLowTilt.Free;
+  inherited Destroy;
+end;
+
+procedure TAdaptiveTimbreEffect.Reset;
+begin
+  FLowTilt.Reset;
+  FFormant1.Reset;
+  FFormant2.Reset;
+  FHighRoll.Reset;
+  FNoiseBpL.Reset;
+  FNoiseBpR.Reset;
+  FPrevL := 0.0;
+  FPrevR := 0.0;
+  FAaStateL := 0.0;
+  FAaStateR := 0.0;
+  FDcPrevInL := 0.0;
+  FDcPrevInR := 0.0;
+  FDcStateL := 0.0;
+  FDcStateR := 0.0;
+  FFastEnv := 0.0;
+  FSlowEnv := 0.0;
+  FNoiseStateL := $243F6A88;
+  FNoiseStateR := $85A308D3;
+  FModPhase := 0.0;
+end;
+
+function TAdaptiveTimbreEffect.ShapeSample(const X: Double): Double;
+var
+  LOddGain, LOddOut, LEvenAmt, LEvenOut, LTrim: Double;
+begin
+  if (FOddDrive <= 1e-6) and (FEvenDrive <= 1e-6) then
+    Exit(X);
+  { Symmetric odd-harmonic soft clip (3rd/5th grit & fuzz edge) }
+  LOddGain := 1.0 + 2.8 * FOddDrive;
+  LOddOut := StudioSoftTanh(X * LOddGain) / (1.0 + 0.52 * (LOddGain - 1.0));
+  { Asymmetric even-harmonic quadratic warmth (2nd-harmonic tube/wood body) }
+  LEvenAmt := 0.42 * FEvenDrive;
+  LEvenOut := LOddOut + LEvenAmt * (LOddOut * LOddOut) / (1.0 + Abs(LOddOut));
+  LTrim := 1.0 / (1.0 + 0.14 * FEvenDrive);
+  Result := LEvenOut * LTrim;
+end;
+
+procedure TAdaptiveTimbreEffect.Process(const ALeft, ARight: Double;
+  out AOutputLeft, AOutputRight: Double);
+var
+  LInL, LInR, LPeak, LEnvGate, LRatio, LTransGain: Double;
+  LEqL, LEqR, LMidL, LMidR, LSatL, LSatR, LDcL, LDcR: Double;
+  LNoiseL, LNoiseR, LNoiseScale, LModL, LModR: Double;
+  LWetL, LWetR, LOutL, LOutR: Double;
+begin
+  CheckStudioMagnitude(ALeft, 'Adaptive timbre input');
+  CheckStudioMagnitude(ARight, 'Adaptive timbre input');
+  LInL := ALeft;
+  LInR := ARight;
+
+  { Exact unity dry bypass when Alignment = 0 }
+  if FAlignment <= 1e-6 then
+  begin
+    AOutputLeft := LInL;
+    AOutputRight := LInR;
+    Exit;
+  end;
+
+  { Track instantaneous stereo envelope for signal-coupled noise/fuzz (beta)
+    and dual-envelope transient contour alignment }
+  LPeak := Max(Abs(LInL), Abs(LInR));
+  if LPeak > FFastEnv then
+    FFastEnv := FFastEnv + FFastAtk * (LPeak - FFastEnv)
+  else
+    FFastEnv := FFastEnv + FFastRel * (LPeak - FFastEnv);
+  if LPeak > FSlowEnv then
+    FSlowEnv := FSlowEnv + FSlowAtk * (LPeak - FSlowEnv)
+  else
+    FSlowEnv := FSlowEnv + FSlowRel * (LPeak - FSlowEnv);
+  FFastEnv := FlushStudioTiny(FFastEnv);
+  FSlowEnv := FlushStudioTiny(FSlowEnv);
+
+  { Stage 1: Linear spectral & formant transfer (A * X) }
+  FLowTilt.ProcessStereo(LInL, LInR, LEqL, LEqR);
+  FFormant1.ProcessStereo(LEqL, LEqR, LEqL, LEqR);
+  FFormant2.ProcessStereo(LEqL, LEqR, LEqL, LEqR);
+
+  { Stage 2: 2x-oversampled odd/even harmonic quirk transfer }
+  if (FOddDrive > 1e-6) or (FEvenDrive > 1e-6) then
+  begin
+    LMidL := 0.5 * (FPrevL + LEqL);
+    LMidR := 0.5 * (FPrevR + LEqR);
+    FPrevL := LEqL;
+    FPrevR := LEqR;
+
+    FAaStateL := FAaStateL + FAaCoeff * (ShapeSample(LMidL) - FAaStateL);
+    FAaStateL := FAaStateL + FAaCoeff * (ShapeSample(LEqL) - FAaStateL);
+    FAaStateR := FAaStateR + FAaCoeff * (ShapeSample(LMidR) - FAaStateR);
+    FAaStateR := FAaStateR + FAaCoeff * (ShapeSample(LEqR) - FAaStateR);
+    FAaStateL := FlushStudioTiny(FAaStateL);
+    FAaStateR := FlushStudioTiny(FAaStateR);
+
+    LDcL := FDcGain * (FAaStateL - FDcPrevInL) + FDcPole * FDcStateL;
+    LDcR := FDcGain * (FAaStateR - FDcPrevInR) + FDcPole * FDcStateR;
+    FDcPrevInL := FlushStudioTiny(FAaStateL);
+    FDcPrevInR := FlushStudioTiny(FAaStateR);
+    FDcStateL := FlushStudioTiny(LDcL);
+    FDcStateR := FlushStudioTiny(LDcR);
+    LSatL := LDcL;
+    LSatR := LDcR;
+  end
+  else
+  begin
+    LSatL := LEqL;
+    LSatR := LEqR;
+  end;
+
+  { Stage 3: Signal-coupled envelope-following fuzz/air/noise texture (beta).
+    Strictly gated to 0.0 during silence so it NEVER adds static background hiss,
+    breathing organic fuzz/air/string grain directly with every note envelope! }
+  if (FNoiseFuzz > 1e-6) and (FFastEnv > 1e-4) then
+  begin
+    LEnvGate := StudioClamp((FFastEnv - 1e-4) / 0.008, 0.0, 1.0);
+    LNoiseL := FNoiseBpL.Process(AdaptiveXorShift(FNoiseStateL));
+    LNoiseR := FNoiseBpR.Process(AdaptiveXorShift(FNoiseStateR));
+    { Couple partially to instantaneous envelope & partially to waveform sign
+      for cohesive organic speaker/string fuzz grain }
+    LNoiseScale := (0.042 + 0.145 * FNoiseFuzz) * FNoiseFuzz * FFastEnv * LEnvGate;
+    LSatL := LSatL + LNoiseL * LNoiseScale;
+    LSatR := LSatR + LNoiseR * LNoiseScale;
+  end;
+
+  { Smooth upper-harmonic ceiling rolloff after nonlinear & noise stages }
+  FHighRoll.ProcessStereo(LSatL, LSatR, LWetL, LWetR);
+
+  { Stage 4: Dual-envelope transient contour + subtle organic stereo micro-mod }
+  if Abs(FTransientPunch) > 1e-4 then
+  begin
+    LRatio := StudioClamp((FFastEnv - FSlowEnv) / Max(0.004, FSlowEnv + 0.004), -1.0, 1.5);
+    LTransGain := Power(10.0, StudioClamp(LRatio * FTransientPunch * 3.8, -4.5, 4.5) / 20.0);
+    LWetL := LWetL * LTransGain;
+    LWetR := LWetR * LTransGain;
+  end;
+
+  if FModQuirk > 1e-4 then
+  begin
+    LModL := 1.0 + 0.045 * FModQuirk * Sin(2.0 * Pi * FModPhase);
+    LModR := 1.0 + 0.045 * FModQuirk * Sin(2.0 * Pi * (FModPhase + 0.25));
+    LWetL := LWetL * LModL;
+    LWetR := LWetR * LModR;
+    FModPhase := WrapUnitPhase(FModPhase + FModPhaseInc);
+  end;
+
+  { Continuous alignment crossfade: Alignment = 0 -> pure catalog, 1 -> full solved A*X + beta }
+  LOutL := (1.0 - FAlignment) * LInL + FAlignment * LWetL;
+  LOutR := (1.0 - FAlignment) * LInR + FAlignment * LWetR;
+  CheckStudioMagnitude(LOutL, 'Adaptive timbre output');
+  CheckStudioMagnitude(LOutR, 'Adaptive timbre output');
+  AOutputLeft := LOutL;
+  AOutputRight := LOutR;
+end;
+
+function TAdaptiveTimbreEffect.FrameCost: Integer;
+begin
+  Result := 18;
 end;
 
 end.

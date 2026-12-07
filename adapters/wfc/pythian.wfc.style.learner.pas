@@ -1838,6 +1838,7 @@ var
   LTmp: TCandidateMotif;
   LTag: String;
   LIsAcoustic, LIsRock, LIsSpaciousBlues, LAllowDrums: Boolean;
+  LMinA, LMaxA, LMinP, LMaxP, LSpanP, LShaped: Integer;
 begin
   Result := DefaultLearnedMotifBank;
   LTotalCells := Length(AGrid.Frames);
@@ -1958,6 +1959,41 @@ begin
       LCand.MeanInterval := LIntervalSum / LIntervalCount
     else
       LCand.MeanInterval := 0.0;
+
+    { When audio-extracted canonical velocity quantization collapsed all motif
+      accents to a flat value (e.g. every step = 96), restore expressive phrase
+      contouring (metric downbeat emphasis, melodic peak lift, softer pickups)
+      without overwriting genuine MIDI/source velocity variance! }
+    LMinA := 127; LMaxA := 0;
+    LMinP := 999; LMaxP := -999;
+    for S := 0 to 15 do
+      if LCand.Action[S] = lmsAttack then
+      begin
+        if LCand.Accent[S] < LMinA then LMinA := LCand.Accent[S];
+        if LCand.Accent[S] > LMaxA then LMaxA := LCand.Accent[S];
+        if LCand.RelSemitone[S] < LMinP then LMinP := LCand.RelSemitone[S];
+        if LCand.RelSemitone[S] > LMaxP then LMaxP := LCand.RelSemitone[S];
+      end;
+    if (LAttackSteps >= 2) and (LMaxA - LMinA <= 4) then
+    begin
+      LSpanP := Max(1, LMaxP - LMinP);
+      for S := 0 to 15 do
+        if LCand.Action[S] <> lmsRest then
+        begin
+          LShaped := Integer(LCand.Accent[S]);
+          // Metric pocket weight: strong phrase/bar downbeats, softer off-beats
+          if (S = 0) or (S = 8) then Inc(LShaped, 10)
+          else if (S = 4) or (S = 12) then Inc(LShaped, 3)
+          else if (S and 1) = 1 then Dec(LShaped, 14)
+          else Dec(LShaped, 5);
+          // Natural melodic contour swell toward the phrase's highest pitch
+          if LMaxP > LMinP then
+            Inc(LShaped, Round(((LCand.RelSemitone[S] - LMinP) / Double(LSpanP) - 0.5) * 14.0));
+          // Gentle taper on trailing pickup steps
+          if S >= 13 then Dec(LShaped, 8);
+          LCand.Accent[S] := Byte(Max(52, Min(118, LShaped)));
+        end;
+    end;
 
     // Observe phrase density & role statistics on every 2-bar window
     // Classify density from fresh note attacks (not held sustain tails!) so dreamy
@@ -2776,10 +2812,18 @@ begin
     else AProbs[Ord(oakNone)] := 1.0;
     Exit;
   end;
-  LMet := Max(0.0, AProfile.PercAux.Metallic01 - 0.16) * 2.2;
-  LWood := Max(0.0, AProfile.PercAux.WoodClick01 - 0.16) * 2.0;
-  LShk := Max(0.0, AProfile.PercAux.Shaker01 - 0.22) * 1.9;
-  LJng := Max(0.0, AProfile.PercAux.Jingle01 - 0.18) * 1.9;
+  { Universal broadband spillover suppression: heavy cymbal wash and fuzzed
+    guitar harmonics leak narrowband energy into metallic/wood detector bins,
+    so raise detection floors proportionally to CymbalWash01 + GuitarFuzz01/Grit01.
+    Genuine cowbell/clave/shaker/tambourine tracks punch clearly above this floor. }
+  LMet := Max(0.0, AProfile.PercAux.Metallic01 -
+    (0.24 + 0.28 * Clamp01(AProfile.CymbalWash01) + 0.22 * Clamp01(AProfile.GuitarFuzz01))) * 2.2;
+  LWood := Max(0.0, AProfile.PercAux.WoodClick01 -
+    (0.24 + 0.18 * Clamp01(AProfile.Grit01) + 0.16 * Clamp01(AProfile.CymbalWash01))) * 2.0;
+  LShk := Max(0.0, AProfile.PercAux.Shaker01 -
+    (0.26 + 0.18 * Clamp01(AProfile.CymbalWash01))) * 1.9;
+  LJng := Max(0.0, AProfile.PercAux.Jingle01 -
+    (0.24 + 0.22 * Clamp01(AProfile.CymbalWash01))) * 1.9;
 
   { Separate cowbell/agogo (<1050 Hz metallic body) vs bright hand-bell/triangle }
   if AProfile.PercAux.MetallicHz < 1050.0 then
@@ -2801,7 +2845,7 @@ begin
   LSum := 0.0;
   for I := 1 to OrchestrationAuxCount - 1 do
     LSum := LSum + AProbs[I];
-  AProbs[Ord(oakNone)] := Max(0.32, 0.85 - LSum * 0.65);
+  AProbs[Ord(oakNone)] := Max(0.45, 0.92 - LSum * 0.65);
   LSum := LSum + AProbs[Ord(oakNone)];
   if LSum > 1e-12 then
     for I := 0 to OrchestrationAuxCount - 1 do

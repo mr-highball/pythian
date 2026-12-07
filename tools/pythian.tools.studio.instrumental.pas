@@ -772,7 +772,11 @@ begin
       LMaterial.StyleBlendReceipt := LStyleBlendReceipt;
     end;
     if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
+    begin
       LMaterial.EvolutionSteps := Max(0, Min(10, ARequest.Objects['multi_graph'].Get('evolution_steps', 0)));
+      LMaterial.AdaptiveTimbreEnabled := ARequest.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
+      LMaterial.AdaptiveTimbrePct := Max(0, Min(100, ARequest.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
+    end;
     SetLength(LMaterial.Models, Length(LDefinition.Providers));
     SetLength(LMaterial.Labels, Length(LDefinition.Providers));
     for I := 0 to High(LDefinition.Providers) do
@@ -1218,6 +1222,8 @@ begin
       LPercKit := Trim(LConfig.Objects['multi_graph'].Get('percussion_kit', ''));
       LOrchMode := Trim(LConfig.Objects['multi_graph'].Get('orchestration_mode', ''));
       LAuxPerc := Trim(LConfig.Objects['multi_graph'].Get('aux_percussion', ''));
+      LStreamMaterial.AdaptiveTimbreEnabled := LConfig.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
+      LStreamMaterial.AdaptiveTimbrePct := Max(0, Min(100, LConfig.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
     end
     else if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
     begin
@@ -1225,6 +1231,8 @@ begin
       LPercKit := Trim(ARequest.Objects['multi_graph'].Get('percussion_kit', ''));
       LOrchMode := Trim(ARequest.Objects['multi_graph'].Get('orchestration_mode', ''));
       LAuxPerc := Trim(ARequest.Objects['multi_graph'].Get('aux_percussion', ''));
+      LStreamMaterial.AdaptiveTimbreEnabled := ARequest.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
+      LStreamMaterial.AdaptiveTimbrePct := Max(0, Min(100, ARequest.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
     end;
     if LIsPlaylist then
     begin

@@ -469,19 +469,32 @@ begin
     Result.LearnedSummary := 'Heuristic phrase templates';
   end;
 
-  // Acoustic-profile + corpus-mined phrase & density priors
-  LWA := IfThen(LIsAcoustic, 3, IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 4, 5)));
-  LWAVar := IfThen(LIsAcoustic, 3, IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 4, 5)));
-  LWB := IfThen(LIsAcoustic, 2, 4);
-  LWCall := IfThen(LIsSpaciousBlues, 8, 5);
+  // Acoustic-profile + corpus-mined phrase & density priors.
+  // Universal learner first: when corpus-mined motifs are present, never let
+  // canned solo/riff shred templates overpower learned phrases or ban breathing!
+  LWA := IfThen(LIsAcoustic, 3, IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 3, 5)));
+  LWAVar := IfThen(LIsAcoustic, 3, IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 3, 5)));
+  LWB := IfThen(LIsAcoustic, 2, 3);
+  LWCall := IfThen(LIsSpaciousBlues, 7, 5);
   LWArp := IfThen(LHasAnyArpDrive, 5, 1);
-  LWBreath := IfThen(LIsSpaciousBlues, 6, IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.62), 4, 2));
-  LWSolo := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 7, IfThen(LIsRock, 10, 1)));
-  LWRiff := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 2, IfThen(LIsRock, 10, 1)));
-  LWBluesVocal := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 15, IfThen(LIsRock, 9, 1)));
-  LWLearned := IfThen(LHasLearnedMotifs, 14 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_MOTIF] * 14.0), 1);
-  LWLearnedVar := IfThen(LHasLearnedMotifs, 9 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_VAR] * 12.0), 1);
-  LWNative := IfThen(LIsAcoustic, 10, IfThen(LHasLearnedMotifs, 4 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_NATIVE_FOLLOW] * 8.0), 2));
+  LWBreath := IfThen(LIsSpaciousBlues, 7,
+    IfThen(LHasLearnedMotifs, 6 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET] * 8.0),
+      IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.55), 5, 3)));
+  if LHasLearnedMotifs then
+  begin
+    LWSolo := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 4, IfThen(LIsRock, 2, 1)));
+    LWRiff := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 2, IfThen(LIsRock, 4, 1)));
+    LWBluesVocal := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 8, IfThen(LIsRock, 4, 1)));
+  end
+  else
+  begin
+    LWSolo := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 7, IfThen(LIsRock, 8, 1)));
+    LWRiff := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 2, IfThen(LIsRock, 9, 1)));
+    LWBluesVocal := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 14, IfThen(LIsRock, 8, 1)));
+  end;
+  LWLearned := IfThen(LHasLearnedMotifs, 18 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_MOTIF] * 16.0), 1);
+  LWLearnedVar := IfThen(LHasLearnedMotifs, 11 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_VAR] * 12.0), 1);
+  LWNative := IfThen(LIsAcoustic, 10, IfThen(LHasLearnedMotifs, 5 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_NATIVE_FOLLOW] * 8.0), 2));
 
   if LHasLearnedMotifs then
   begin
@@ -664,18 +677,18 @@ begin
         else if LIsRock then
         begin
           if (P = 0) and LHasIntro then
-            LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_riff_unison', 'phr_blues_vocal', 'phr_call_resp'])
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_breath', 'phr_learned_motif', 'phr_riff_unison', 'phr_call_resp'])
           else if LHasPeak then
           begin
             if LHasLearnedMotifs then
-              LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_var', 'phr_solo_flurry', 'phr_blues_vocal', 'phr_learned_motif', 'phr_riff_unison'])
+              LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_var', 'phr_learned_motif', 'phr_blues_vocal', 'phr_riff_unison', 'phr_solo_flurry', 'phr_breath'])
             else
-              LGraph.SetAllowedValues(P, 0, 0, ['phr_solo_flurry', 'phr_blues_vocal', 'phr_motif_b', 'phr_riff_unison']);
+              LGraph.SetAllowedValues(P, 0, 0, ['phr_solo_flurry', 'phr_blues_vocal', 'phr_motif_b', 'phr_riff_unison', 'phr_breath']);
           end
           else if LHasLearnedMotifs then
-            LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_motif', 'phr_learned_var', 'phr_riff_unison', 'phr_blues_vocal', 'phr_solo_flurry', 'phr_call_resp'])
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_learned_motif', 'phr_learned_var', 'phr_breath', 'phr_native_follow', 'phr_riff_unison', 'phr_blues_vocal', 'phr_call_resp'])
           else if LHasGuitar then
-            LGraph.SetAllowedValues(P, 0, 0, ['phr_riff_unison', 'phr_solo_flurry', 'phr_blues_vocal', 'phr_motif_a', 'phr_call_resp'])
+            LGraph.SetAllowedValues(P, 0, 0, ['phr_riff_unison', 'phr_blues_vocal', 'phr_solo_flurry', 'phr_breath', 'phr_motif_a', 'phr_call_resp'])
           else
             LGraph.SetAllowedValues(P, 0, 0, ['phr_riff_unison', 'phr_blues_vocal', 'phr_motif_a', 'phr_call_resp', 'phr_breath']);
         end

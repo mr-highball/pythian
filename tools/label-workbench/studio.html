@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=33">
+  <link rel="stylesheet" href="studio.css?v=34">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -806,6 +806,18 @@ SOFTWARE.
               <span id="xray-evo-badge" class="badge">0 rounds</span>
             </div>
             <div id="xray-evo-ribbons" class="xray-evo-ribbons"></div>
+          </div>
+
+          <!-- Experimental Adaptive Timbre Alignment (A*X + beta) X-Ray Receipt -->
+          <div id="xray-adapt-card" class="card slicer-card" hidden>
+            <div class="card-head">
+              <div>
+                <h2>Adaptive Timbre Alignment <span class="learn-pop-exp-pill">Experimental</span></h2>
+                <p id="xray-adapt-summary" class="muted">First-stage pre-FX residual transfer (A·X + β) solved between catalog instruments and source bands.</p>
+              </div>
+              <span id="xray-adapt-badge" class="badge">Off</span>
+            </div>
+            <div id="xray-adapt-rows" class="xray-adapt-rows"></div>
           </div>
 
           <!-- Linked Multi-Graph WFC Production, Texture, Tempo Feel, FX, Groove, Voicing & Orchestration (Graph 2 + Graph 4) -->
@@ -2292,6 +2304,21 @@ SOFTWARE.
         <input id="learn-pop-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="WFC Evolution steps (0 to 10)">
       </div>
 
+      <div class="learn-pop-adapt-box">
+        <div class="learn-pop-weight-head">
+          <label class="learn-pop-adapt-toggle" for="learn-pop-adapt-enabled">
+            <input id="learn-pop-adapt-enabled" type="checkbox">
+            <span>Adaptive Timbre</span>
+            <span class="learn-pop-exp-pill">Experimental</span>
+          </label>
+          <strong id="learn-pop-adapt-label" class="evo-slider-badge">Off</strong>
+        </div>
+        <div id="learn-pop-adapt-slider-wrap" class="learn-pop-adapt-slider-wrap" hidden>
+          <input id="learn-pop-adapt-pct" type="range" min="0" max="100" step="5" value="55" aria-label="Adaptive timbre alignment percentage (0 to 100%)">
+          <p class="learn-pop-adapt-note">Solves waveform residual A·X + β (formants, odd/even grit &amp; envelope-coupled fuzz/air quirks) vs source bands and applies first before all effects.</p>
+        </div>
+      </div>
+
       <button id="btn-learn-pop-fresh" type="button" class="learn-pop-fresh-btn">
         <span class="learn-pop-fresh-top">
           <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
@@ -2467,7 +2494,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=33"></script>
+  <script src="studio.js?v=34"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

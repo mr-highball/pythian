@@ -132,11 +132,36 @@ type
     CymbalWash01: Double;
   end;
 
+  { Experimental pure-DSP residual timbre alignment operator (A * X + beta).
+    Solved deterministically from the 12D physical deviation between the chosen
+    catalog instrument waveform ("ours") and the measured source audio band
+    ("theirs"), then applied as a first-class pre-FX stage scaled by Alignment01. }
+  TAdaptiveTimbreTransfer = record
+    Valid: Boolean;
+    Alignment01: Double;       // 0..1 user alignment blend (0 = exact bypass)
+    VectorDistance: Double;    // Raw 12D acoustic residual distance
+    LowTiltDb: Double;         // -5.5..+5.5 dB @ 125 Hz low-body tilt
+    FormantF1Hz: Double;       // 160..950 Hz primary chest/body resonance
+    FormantF1Db: Double;       // -4.5..+5.0 dB
+    FormantF2Hz: Double;       // 950..4200 Hz upper wood/pickup/presence formant
+    FormantF2Db: Double;       // -4.5..+4.5 dB
+    HighRollHz: Double;        // 2400..16000 Hz upper harmonic ceiling
+    OddDrive: Double;          // 0..1 symmetric odd-harmonic fuzz/edge
+    EvenDrive: Double;         // 0..1 asymmetric even-harmonic tube/body warmth
+    NoiseFuzz: Double;         // 0..1 signal-coupled envelope-following fuzz/air/noise texture (beta)
+    NoiseToneHz: Double;       // 800..7500 Hz spectral focus of coupled fuzz/air texture
+    TransientPunch: Double;    // -1..+1 attack/sustain micro-contour alignment
+    ModQuirk: Double;          // 0..1 subtle organic micro-flutter / pitch-amp drift
+  end;
+
 function DefaultTimbreVector: TTimbreVector;
 function DefaultPercussionAuxSignature: TPercussionAuxSignature;
 function DefaultFullMixAcousticContext: TFullMixAcousticContext;
+function DefaultAdaptiveTimbreTransfer: TAdaptiveTimbreTransfer;
 procedure ValidateTimbreVector(var AVec: TTimbreVector);
 procedure ValidatePercussionAuxSignature(var AAux: TPercussionAuxSignature);
+function SolveAdaptiveTimbreTransfer(const ASourceVec, ACatalogVec: TTimbreVector;
+  const AAlignment01: Double): TAdaptiveTimbreTransfer;
 function BlendTimbreVectors(const AVectors: array of TTimbreVector;
   const AWeights: array of Double): TTimbreVector;
 function BlendPercussionAuxSignatures(const ASigs: array of TPercussionAuxSignature;
@@ -247,6 +272,112 @@ function DefaultFullMixAcousticContext: TFullMixAcousticContext;
 begin
   Result := Default(TFullMixAcousticContext);
   Result.Valid := False;
+end;
+
+function DefaultAdaptiveTimbreTransfer: TAdaptiveTimbreTransfer;
+begin
+  Result := Default(TAdaptiveTimbreTransfer);
+  Result.Valid := False;
+  Result.Alignment01 := 0.0;
+  Result.VectorDistance := 0.0;
+  Result.LowTiltDb := 0.0;
+  Result.FormantF1Hz := 340.0;
+  Result.FormantF1Db := 0.0;
+  Result.FormantF2Hz := 1900.0;
+  Result.FormantF2Db := 0.0;
+  Result.HighRollHz := 14000.0;
+  Result.OddDrive := 0.0;
+  Result.EvenDrive := 0.0;
+  Result.NoiseFuzz := 0.0;
+  Result.NoiseToneHz := 2600.0;
+  Result.TransientPunch := 0.0;
+  Result.ModQuirk := 0.0;
+end;
+
+function ClampRange(const AValue, AMin, AMax: Double): Double;
+begin
+  if IsNan(AValue) then Result := AMin
+  else if AValue < AMin then Result := AMin
+  else if AValue > AMax then Result := AMax
+  else Result := AValue;
+end;
+
+function SolveAdaptiveTimbreTransfer(const ASourceVec, ACatalogVec: TTimbreVector;
+  const AAlignment01: Double): TAdaptiveTimbreTransfer;
+var
+  LAlign, LDc, LDs, LDf, LDo, LDh, LDf1, LDf2, LDi, LDa, LDsus, LDm, LDg: Double;
+  LBodyWeight, LFuzzRaw, LNoiseRaw, LTargetRollHz: Double;
+begin
+  Result := DefaultAdaptiveTimbreTransfer;
+  LAlign := Clamp01(AAlignment01);
+  if (LAlign <= 0.001) or (not ASourceVec.Valid) or (not ACatalogVec.Valid) then
+    Exit;
+
+  { Compute continuous signed 12D deviation vector: delta = "theirs" - "ours" }
+  LDc   := ClampRange(ASourceVec.Centroid01     - ACatalogVec.Centroid01,     -1.0, 1.0);
+  LDs   := ClampRange(ASourceVec.Spread01       - ACatalogVec.Spread01,       -1.0, 1.0);
+  LDf   := ClampRange(ASourceVec.Flatness01     - ACatalogVec.Flatness01,     -1.0, 1.0);
+  LDo   := ClampRange(ASourceVec.OddHarmonic01  - ACatalogVec.OddHarmonic01,  -1.0, 1.0);
+  LDh   := ClampRange(ASourceVec.HighHarmRoll01 - ACatalogVec.HighHarmRoll01, -1.0, 1.0);
+  LDf1  := ClampRange(ASourceVec.FormantF101    - ACatalogVec.FormantF101,    -1.0, 1.0);
+  LDf2  := ClampRange(ASourceVec.FormantF201    - ACatalogVec.FormantF201,    -1.0, 1.0);
+  LDi   := ClampRange(ASourceVec.Inharmonicity01 - ACatalogVec.Inharmonicity01, -1.0, 1.0);
+  LDa   := ClampRange(ASourceVec.AttackSharp01  - ACatalogVec.AttackSharp01,  -1.0, 1.0);
+  LDsus := ClampRange(ASourceVec.SustainRatio01 - ACatalogVec.SustainRatio01, -1.0, 1.0);
+  LDm   := ClampRange(ASourceVec.ModDepth01     - ACatalogVec.ModDepth01,     -1.0, 1.0);
+  LDg   := ClampRange(ASourceVec.Grit01         - ACatalogVec.Grit01,         -1.0, 1.0);
+
+  Result.Valid := True;
+  Result.Alignment01 := LAlign;
+  Result.VectorDistance := TimbreVectorDistance(ASourceVec, ACatalogVec, False);
+
+  { 1. Linear Spectral & Formant Operator (A * X):
+       - LowTiltDb warms/tightens 125 Hz body based on residual centroid & spread.
+       - Formant F1/F2 lock onto the source's measured acoustic resonances
+         (log-mapped identically to ExtractTimbreVectorFromMono) and boost/carve
+         proportional to how far "ours" sits from "theirs".
+       - HighRollHz caps excess synthetic upper-harmonic fizz when the source is
+         darker/warmer than our clean catalog waveform. }
+  LBodyWeight := ClampRange(-0.70 * LDc - 0.30 * LDh, -1.0, 1.0);
+  Result.LowTiltDb := ClampRange(LBodyWeight * 5.2, -5.0, 5.0);
+
+  Result.FormantF1Hz := ClampRange(Exp(Ln(160.0) + Clamp01(ASourceVec.FormantF101) * (Ln(920.0) - Ln(160.0))), 160.0, 920.0);
+  Result.FormantF1Db := ClampRange((0.55 * (-LDc) + 0.45 * Abs(LDf1) * (1.0 - 0.5 * ASourceVec.Centroid01)) * 4.8 +
+    0.35 * Max(0.0, LDg) * 2.2, -4.0, 4.8);
+
+  Result.FormantF2Hz := ClampRange(Exp(Ln(950.0) + Clamp01(ASourceVec.FormantF201) * (Ln(4100.0) - Ln(950.0))), 950.0, 4100.0);
+  Result.FormantF2Db := ClampRange((0.60 * LDc + 0.40 * LDs + 0.30 * LDf2) * 4.2, -4.2, 4.2);
+
+  LTargetRollHz := Exp(Ln(2450.0) + Clamp01(0.55 * ASourceVec.HighHarmRoll01 + 0.45 * ASourceVec.Centroid01) * (Ln(14500.0) - Ln(2450.0)));
+  if LDh < -0.02 then
+    Result.HighRollHz := ClampRange(LTargetRollHz * (1.0 + 0.25 * LDh), 2400.0, 15000.0)
+  else
+    Result.HighRollHz := ClampRange(Max(LTargetRollHz, 6500.0 + 7500.0 * Clamp01(ASourceVec.HighHarmRoll01)), 3200.0, 15500.0);
+
+  { 2. Nonlinear Harmonic Quirk Transfer:
+       - Positive residual Grit + OddHarmonic drives symmetric odd-order fuzz/bite.
+       - Positive residual Grit + low/negative OddHarmonic drives warm asymmetric
+         even-order tube/tape/body saturation. }
+  LFuzzRaw := Max(0.0, LDg * 0.85 + Max(0.0, LDf) * 0.25);
+  Result.OddDrive := Clamp01(LFuzzRaw * (0.45 + 0.75 * Clamp01(ASourceVec.OddHarmonic01 + 0.4 * LDo)) +
+    Max(0.0, LDo) * 0.35 * ASourceVec.Grit01);
+  Result.EvenDrive := Clamp01(LFuzzRaw * (0.45 + 0.75 * Clamp01(1.0 - ASourceVec.OddHarmonic01 - 0.35 * LDo)) +
+    Max(0.0, -LDc) * 0.22 * (0.35 + 0.65 * ASourceVec.Grit01));
+
+  { 3. Signal-Coupled Envelope-Following Noise / Fuzz / Air Quirk Operator (beta):
+       Directly captures the gritty/fuzzy/breathy micro-texture residual between
+       smooth synthetic DSP waveforms and real mic'd acoustic/amp/tape recordings!
+       Always gated by signal envelope inside TAdaptiveTimbreEffect (0.0 on silence). }
+  LNoiseRaw := Max(0.0, LDf) * 0.55 + Max(0.0, LDi) * 0.45 + Max(0.0, LDg) * 0.40 +
+    0.16 * Clamp01(ASourceVec.Flatness01 * 0.5 + ASourceVec.Grit01 * 0.5);
+  Result.NoiseFuzz := Clamp01(LNoiseRaw * 1.15);
+  Result.NoiseToneHz := ClampRange(Exp(Ln(850.0) +
+    Clamp01(0.50 * ASourceVec.Centroid01 + 0.30 * ASourceVec.FormantF201 + 0.20 * ASourceVec.HighHarmRoll01) *
+    (Ln(6800.0) - Ln(850.0))), 850.0, 6800.0);
+
+  { 4. Transient/Sustain Contour & Organic Micro-Modulation Quirks }
+  Result.TransientPunch := ClampRange(0.65 * LDa - 0.35 * LDsus, -0.85, 0.85);
+  Result.ModQuirk := Clamp01(Max(0.0, LDm) * 0.85 + 0.20 * Clamp01(ASourceVec.ModDepth01));
 end;
 
 procedure ValidateTimbreVector(var AVec: TTimbreVector);

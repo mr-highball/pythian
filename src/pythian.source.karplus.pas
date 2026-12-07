@@ -179,10 +179,10 @@ var
   LPickupHz, LPickupQ, LW0, LCosW0, LSinW0, LAlpha, LA0: Double;
   LBodyHz, LBodyQ: Double;
 begin
-  { 2nd-order resonant pickup RLC inductance filter: flat bass/mids + crisp
-    2.6..4.4 kHz presence chime scaled by Brightness instead of dark double LPF. }
-  LPickupHz := Min(FSampleRate * 0.42, 2600.0 + 1800.0 * FSettings.Brightness);
-  LPickupQ := 1.45 + 0.50 * FSettings.Brightness;
+  { 2nd-order resonant pickup RLC inductance filter: flat bass/mids + natural
+    2.15..3.9 kHz humbucker/single-coil resonance scaled by Brightness. }
+  LPickupHz := Min(FSampleRate * 0.42, 2150.0 + 1750.0 * FSettings.Brightness);
+  LPickupQ := 1.08 + 0.42 * FSettings.Brightness;
   LW0 := 2.0 * Pi * LPickupHz / FSampleRate;
   LCosW0 := Cos(LW0);
   LSinW0 := Sin(LW0);
@@ -194,9 +194,9 @@ begin
   FPickupA1 := (-2.0 * LCosW0) / LA0;
   FPickupA2 := (1.0 - LAlpha) / LA0;
 
-  { Warm wooden body resonance (198..213 Hz constant-peak bandpass). }
-  LBodyHz := Min(FSampleRate * 0.38, 198.0 + 30.0 * FSettings.PluckPosition);
-  LBodyQ := 1.65;
+  { Warm wooden body resonance (178..212 Hz constant-peak bandpass). }
+  LBodyHz := Min(FSampleRate * 0.38, 178.0 + 34.0 * FSettings.PluckPosition);
+  LBodyQ := 1.45;
   LW0 := 2.0 * Pi * LBodyHz / FSampleRate;
   LCosW0 := Cos(LW0);
   LSinW0 := Sin(LW0);
@@ -389,25 +389,21 @@ begin
 
   if FReleased then
     LDecay := LDecay * 0.94
-  else if FSettings.BodyDrive >= 0.40 then
+  else if (FSettings.BodyDrive >= 0.50) and (AFrequencyHz >= 220.0) and
+          (FFrameAge > Round(FSampleRate * 0.12)) then
   begin
-    { Amp-to-string acoustic feedback sustain for howling held electric lead notes }
-    FRmsEnv := FRmsEnv + 0.006 * (Abs(LSample) - FRmsEnv);
-    LTargetRms := 0.14 + 0.18 * FSettings.BodyDrive;
+    { Gentle amp-to-string acoustic sustain bloom strictly for held high singing
+      lead notes after pick decay — never flat self-oscillation on rhythm chords! }
+    FRmsEnv := FRmsEnv + 0.004 * (Abs(LSample) - FRmsEnv);
+    LTargetRms := 0.10 + 0.10 * FSettings.BodyDrive;
     if (FRmsEnv > 0.002) and (FRmsEnv < LTargetRms) then
     begin
-      LFeedBoost := 1.0 + (FSettings.BodyDrive - 0.35) * 0.009 * (1.0 - FRmsEnv / LTargetRms);
-      LDecay := Min(1.0003, LDecay * LFeedBoost);
+      LFeedBoost := 1.0 + (FSettings.BodyDrive - 0.45) * 0.0022 * (1.0 - FRmsEnv / LTargetRms);
+      LDecay := Min(0.99990, LDecay * LFeedBoost);
     end;
   end;
 
   LFiltered := LFiltered * LDecay;
-  { Gentle internal loop limiter prevents runaway under feedback sustain }
-  if FSettings.BodyDrive >= 0.40 then
-  begin
-    if LFiltered > 0.92 then LFiltered := 0.92 + 0.08 * FastTanh((LFiltered - 0.92) * 4.0)
-    else if LFiltered < -0.92 then LFiltered := -0.92 + 0.08 * FastTanh((LFiltered + 0.92) * 4.0);
-  end;
   if Abs(LFiltered) < 1e-24 then
     LFiltered := 0;
 
@@ -469,14 +465,17 @@ begin
     if Abs(FBodyZ1) < 1e-24 then FBodyZ1 := 0;
     if Abs(FBodyZ2) < 1e-24 then FBodyZ2 := 0;
 
-    LOut := LPickupOut * 0.90 + LBodyOut * (0.18 + 0.12 * FSettings.BodyDrive);
+    LOut := LPickupOut * 0.88 + LBodyOut * (0.24 + 0.14 * FSettings.BodyDrive);
   end;
 
   if FSettings.BodyDrive > 0.0 then
   begin
-    LGain := 1.0 + 3.0 * FSettings.BodyDrive;
-    LBias := 0.14 * FSettings.BodyDrive;
-    LOut := (FastTanh(LOut * LGain + LBias) - FastTanh(LBias)) / Max(1.0, Power(LGain, 0.42) * 0.90);
+    { Subtle warm magnetic-pickup saturation per voice so polyphonic power chords
+      sum cleanly BEFORE entering the shared 4x-oversampled TAmpCabEffect, creating
+      real intermodulation growl instead of per-string organ buzz. }
+    LGain := 1.0 + 0.75 * FSettings.BodyDrive;
+    LBias := 0.06 * FSettings.BodyDrive;
+    LOut := (FastTanh(LOut * LGain + LBias) - FastTanh(LBias)) / Max(1.0, Power(LGain, 0.35) * 0.95);
   end;
 
   if FFrameAge < 1000000 then Inc(FFrameAge);

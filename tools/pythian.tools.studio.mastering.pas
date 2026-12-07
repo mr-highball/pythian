@@ -126,7 +126,7 @@ var
   GMasterTasks: array[0..CMaxTrackedMasterTasks - 1] of TMasterTaskSlot;
   GNextTaskSlot: Integer = 0;
   GActiveMasterThreads: Integer = 0;
-  GMasterSeq: Int64 = 0;
+  GMasterSeq: LongInt = 0;
 
 function NowEpochMs: Int64;
 begin
@@ -570,7 +570,7 @@ begin
   end;
 
   LNowMs := NowEpochMs;
-  LSeq := InterlockedIncrement64(GMasterSeq);
+  LSeq := InterlockedIncrement(GMasterSeq);
   LMasterId := 'master-' + IntToStr(LNowMs) + '-' + IntToStr(LSeq);
   LTaskId := 'mtask-' + IntToStr(LNowMs) + '-' + IntToStr(LSeq);
   LLabel := Copy(Trim(ABody.Get('label', '')), 1, 80);

@@ -659,44 +659,44 @@ begin
   case ABar.Arc of
     pakIntro:
     begin
-      ABar.DynamicPercent := 78;
+      ABar.DynamicPercent := 74;
       ABar.DrumDensityPercent := 55;
-      ABar.ArpVelocity := 66;
+      ABar.ArpVelocity := 64;
       ABar.FilterCutoffScale := 0.72;
     end;
     pakPulse:
     begin
-      ABar.DynamicPercent := 95;
-      ABar.DrumDensityPercent := 95;
-      ABar.ArpVelocity := 76;
-      ABar.FilterCutoffScale := 1.00;
+      ABar.DynamicPercent := 90;
+      ABar.DrumDensityPercent := 92;
+      ABar.ArpVelocity := 74;
+      ABar.FilterCutoffScale := 0.98;
     end;
     pakLift:
     begin
-      ABar.DynamicPercent := 104;
+      ABar.DynamicPercent := 100;
       ABar.DrumDensityPercent := 100;
       ABar.ArpVelocity := 82;
-      ABar.FilterCutoffScale := 1.18;
+      ABar.FilterCutoffScale := 1.16;
     end;
     pakPeak:
     begin
       ABar.DynamicPercent := 112;
-      ABar.DrumDensityPercent := 105;
-      ABar.ArpVelocity := 88;
+      ABar.DrumDensityPercent := 106;
+      ABar.ArpVelocity := 90;
       ABar.FilterCutoffScale := 1.38;
     end;
     pakDrop:
     begin
-      ABar.DynamicPercent := 72;
-      ABar.DrumDensityPercent := 35;
-      ABar.ArpVelocity := 64;
+      ABar.DynamicPercent := 68;
+      ABar.DrumDensityPercent := 34;
+      ABar.ArpVelocity := 60;
       ABar.FilterCutoffScale := 0.62;
     end;
     pakResolve:
     begin
-      ABar.DynamicPercent := 84;
-      ABar.DrumDensityPercent := 65;
-      ABar.ArpVelocity := 70;
+      ABar.DynamicPercent := 80;
+      ABar.DrumDensityPercent := 64;
+      ABar.ArpVelocity := 68;
       ABar.FilterCutoffScale := 0.78;
     end;
   end;
@@ -1383,7 +1383,8 @@ var
     LTexK: TProductionTextureKind;
   begin
     if (not LSolved) or (LBars < 1) then Exit;
-    if LBars >= 8 then LSecLen := 4
+    if LBars >= 24 then LSecLen := 8
+    else if LBars >= 8 then LSecLen := 4
     else if LBars >= 4 then LSecLen := 2
     else LSecLen := 1;
     LSecCount := (LBars + LSecLen - 1) div LSecLen;
@@ -1395,9 +1396,9 @@ var
     if LUseFeelCorpus then
       for F := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
         if (F <> pfkRitard) and HasTex(LNonRitardFeels, CFeelTokens[F]) and
-           (ALearned.FeelWeights[Ord(F)] >= 0.15) then
+           (ALearned.FeelWeights[Ord(F)] >= 0.22) then
           Inc(LStrongFeelCount);
-    LNeedVariety := LUseFeelCorpus and (ALearned.TempoSpreadRatio >= 0.055) and
+    LNeedVariety := LUseFeelCorpus and (ALearned.TempoSpreadRatio >= 0.12) and
       (LSecCount >= 2) and (LStrongFeelCount >= 2);
 
     for LSecTry := 0 to 3 do
@@ -3372,6 +3373,9 @@ var
   LVIdx1, LVIdx2: Integer;
   LPrevB, LPrevH, LPrevL, LPrevP: String;
   LSeenVoices: TGraphValues;
+  LMaxBassW, LMaxHarmW, LMaxLeadW, LMaxKitW: Double;
+  LBassFloor, LHarmFloor, LLeadFloor, LKitFloor: Double;
+  LTargetUnit: Integer;
 
   function HasVal(const AList: TGraphValues; const AItem: String): Boolean;
   var
@@ -3486,11 +3490,30 @@ begin
   LLeadPool := nil;
   LPercPool := nil;
 
+  { Universal band cohesion: peak-relative admission keeps a single recording's
+    real band identity stable (no 3.5% outlier bass/guitar/kit thrashing) while
+    multi-style blends (e.g. 50/50 Rock + Lo-Fi) naturally admit both core bands
+    and transition smoothly across 8-bar sections! }
+  LMaxBassW := 0.0; LMaxHarmW := 0.0; LMaxLeadW := 0.0; LMaxKitW := 0.0;
   for I := 0 to N - 1 do
   begin
-    if AOrch.Corpus.BassWeights[I] >= 0.035 then PushVal(LBassPool, AOrch.Corpus.Voices[I].InstrumentId);
-    if AOrch.Corpus.HarmWeights[I] >= 0.035 then PushVal(LHarmPool, AOrch.Corpus.Voices[I].InstrumentId);
-    if AOrch.Corpus.LeadWeights[I] >= 0.035 then PushVal(LLeadPool, AOrch.Corpus.Voices[I].InstrumentId);
+    if AOrch.Corpus.BassWeights[I] > LMaxBassW then LMaxBassW := AOrch.Corpus.BassWeights[I];
+    if AOrch.Corpus.HarmWeights[I] > LMaxHarmW then LMaxHarmW := AOrch.Corpus.HarmWeights[I];
+    if AOrch.Corpus.LeadWeights[I] > LMaxLeadW then LMaxLeadW := AOrch.Corpus.LeadWeights[I];
+  end;
+  for K := 0 to OrchestrationKitCount - 1 do
+    if AOrch.Corpus.KitWeights[K] > LMaxKitW then LMaxKitW := AOrch.Corpus.KitWeights[K];
+
+  LBassFloor := Max(0.14, LMaxBassW * 0.45);
+  LHarmFloor := Max(0.12, LMaxHarmW * 0.40);
+  LLeadFloor := Max(0.10, LMaxLeadW * 0.34);
+  LKitFloor  := Max(0.16, LMaxKitW * 0.48);
+
+  for I := 0 to N - 1 do
+  begin
+    if AOrch.Corpus.BassWeights[I] >= LBassFloor then PushVal(LBassPool, AOrch.Corpus.Voices[I].InstrumentId);
+    if AOrch.Corpus.HarmWeights[I] >= LHarmFloor then PushVal(LHarmPool, AOrch.Corpus.Voices[I].InstrumentId);
+    if AOrch.Corpus.LeadWeights[I] >= LLeadFloor then PushVal(LLeadPool, AOrch.Corpus.Voices[I].InstrumentId);
   end;
   if Length(LBassPool) = 0 then PushVal(LBassPool, LDefBass);
   if Length(LHarmPool) = 0 then PushVal(LHarmPool, LDefHarm);
@@ -3498,12 +3521,12 @@ begin
 
   for K := 0 to OrchestrationKitCount - 1 do
   begin
-    if AOrch.Corpus.KitWeights[K] < 0.04 then Continue;
+    if AOrch.Corpus.KitWeights[K] < LKitFloor then Continue;
     if AOrch.ForceAux then
       PushVal(LPercPool, OrchestrationPercToken(TPercussionCharacter(K), AOrch.DefaultAux))
     else
       for A := 0 to OrchestrationAuxCount - 1 do
-        if (A = Ord(oakNone)) or (AOrch.Corpus.AuxWeights[A] >= 0.05) then
+        if (A = Ord(oakNone)) or (AOrch.Corpus.AuxWeights[A] >= 0.14) then
           PushVal(LPercPool, OrchestrationPercToken(TPercussionCharacter(K), TOrchestrationAuxKind(A)));
   end;
   if Length(LPercPool) = 0 then PushVal(LPercPool, LDefPerc);
@@ -3517,26 +3540,29 @@ begin
     if LPinPerc[X] <> '' then PushVal(LPercPool, LPinPerc[X]);
   end;
 
-  { Compute base weights for each pool }
+  { Convex dominance-faithful weights so primary band voices anchor the track }
   SetLength(LBassW, Length(LBassPool));
   for I := 0 to High(LBassPool) do
   begin
     LVIdx1 := SafeVoiceIndex(LBassPool[I]);
-    if LVIdx1 >= 0 then LBassW[I] := Max(2, Round(AOrch.Corpus.BassWeights[LVIdx1] * 80.0))
+    if (LVIdx1 >= 0) and (LMaxBassW > 1e-6) then
+      LBassW[I] := Max(2, Round(Power(Max(0.0, AOrch.Corpus.BassWeights[LVIdx1]) / LMaxBassW, 1.65) * 90.0))
     else LBassW[I] := 6;
   end;
   SetLength(LHarmW, Length(LHarmPool));
   for I := 0 to High(LHarmPool) do
   begin
     LVIdx1 := SafeVoiceIndex(LHarmPool[I]);
-    if LVIdx1 >= 0 then LHarmW[I] := Max(2, Round(AOrch.Corpus.HarmWeights[LVIdx1] * 80.0))
+    if (LVIdx1 >= 0) and (LMaxHarmW > 1e-6) then
+      LHarmW[I] := Max(2, Round(Power(Max(0.0, AOrch.Corpus.HarmWeights[LVIdx1]) / LMaxHarmW, 1.65) * 90.0))
     else LHarmW[I] := 6;
   end;
   SetLength(LLeadW, Length(LLeadPool));
   for I := 0 to High(LLeadPool) do
   begin
     LVIdx1 := SafeVoiceIndex(LLeadPool[I]);
-    if LVIdx1 >= 0 then LLeadW[I] := Max(2, Round(AOrch.Corpus.LeadWeights[LVIdx1] * 80.0))
+    if (LVIdx1 >= 0) and (LMaxLeadW > 1e-6) then
+      LLeadW[I] := Max(2, Round(Power(Max(0.0, AOrch.Corpus.LeadWeights[LVIdx1]) / LMaxLeadW, 1.45) * 90.0))
     else LLeadW[I] := 6;
   end;
   SetLength(LPercW, Length(LPercPool));
@@ -3544,21 +3570,22 @@ begin
   begin
     if TryParseOrchestrationPercToken(LPercPool[I], LKit, LAux) then
     begin
-      LScore := Max(0.05, AOrch.Corpus.KitWeights[Ord(LKit)]) *
+      LScore := Power(Max(0.05, AOrch.Corpus.KitWeights[Ord(LKit)]) / Max(0.05, LMaxKitW), 1.65) *
         Max(0.08, AOrch.Corpus.AuxWeights[Ord(LAux)]);
-      LPercW[I] := Max(2, Round(LScore * 90.0));
+      LPercW[I] := Max(2, Round(LScore * 96.0));
     end
     else
       LPercW[I] := 6;
   end;
 
-  { Phrase-coherent anti-jitter resolution: use 4-bar phrase units unless
-    distinct pins split inside a 4-bar phrase }
+  { Section-coherent anti-jitter resolution: use 8-bar sections on tracks >= 16
+    bars (4-bar on shorter tracks) unless distinct pins split inside a section }
+  if LBars >= 16 then LTargetUnit := 8 else LTargetUnit := 4;
   LHasIntraPin := False;
-  for U := 0 to ((LBars + 3) div 4) - 1 do
+  for U := 0 to ((LBars + LTargetUnit - 1) div LTargetUnit) - 1 do
   begin
-    X0 := U * 4;
-    X1 := Min(LBars - 1, X0 + 3);
+    X0 := U * LTargetUnit;
+    X1 := Min(LBars - 1, X0 + LTargetUnit - 1);
     LPrevB := ''; LPrevH := ''; LPrevL := ''; LPrevP := '';
     for X := X0 to X1 do
     begin
@@ -3575,8 +3602,8 @@ begin
   end
   else
   begin
-    LUnitBars := 4;
-    LUnits := (LBars + 3) div 4;
+    LUnitBars := LTargetUnit;
+    LUnits := (LBars + LTargetUnit - 1) div LTargetUnit;
   end;
 
   LOpts := DefaultGraphSolveOptions;

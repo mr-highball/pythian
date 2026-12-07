@@ -36,7 +36,8 @@ type
     ceAllPass, cePeak, ceLowShelf, ceHighShelf, ceCompressor, ceLimiter,
     ceDelay, ceReverb, ceBalance, ceDrive, ceChorus, ceAmpCab,
     ceBloomReverb, ceTapeEcho, ceGatedReverb, cePhaser, ceFlanger,
-    ceTremolo, ceAutoFilter, ceStereoWidth, ceTransient, ceTapeWarmth);
+    ceTremolo, ceAutoFilter, ceStereoWidth, ceTransient, ceTapeWarmth,
+    ceAdaptiveTimbre);
   TEffectParameter = record
     Key: String;
     Caption: String;
@@ -85,14 +86,16 @@ const
     'bandpass', 'notch', 'allpass', 'peak', 'lowshelf', 'highshelf',
     'compressor', 'limiter', 'delay', 'reverb', 'balance', 'drive', 'chorus',
     'ampcab', 'bloom_reverb', 'tape_echo', 'gated_reverb', 'phaser', 'flanger',
-    'tremolo', 'auto_filter', 'stereo_width', 'transient', 'tape_warmth');
+    'tremolo', 'auto_filter', 'stereo_width', 'transient', 'tape_warmth',
+    'adaptive_timbre');
   CCaptions: array[TCatalogEffect] of String = ('Gain', 'Low-pass filter',
     'High-pass filter', 'Band-pass filter', 'Notch filter', 'All-pass filter',
     'Peaking EQ', 'Low shelf', 'High shelf', 'Compressor', 'Limiter',
     'Echo / modulated delay', 'Reverb', 'Stereo balance', 'Warm drive',
     'Stereo chorus', 'Guitar amp & 4x12 cab', 'Bloom reverb', 'Tape echo',
     'Gated reverb', 'Stereo phaser', 'Stereo flanger', 'Stereo tremolo',
-    'Auto filter', 'Stereo width', 'Transient shaper', 'Tape warmth');
+    'Auto filter', 'Stereo width', 'Transient shaper', 'Tape warmth',
+    'Adaptive timbre alignment');
   CPurposes: array[TCatalogEffect] of String = (
     'Make the passage louder or quieter.', 'Soften highs above the cutoff.',
     'Remove lows below the cutoff.', 'Keep a band around the chosen frequency.',
@@ -116,7 +119,8 @@ const
     'Envelope and LFO modulated resonant 2-pole state-variable low-pass filter.',
     'Frequency-split Mid-Side stereo imager with pure mono sub-bass crossover.',
     'Dual-envelope fast/slow studio transient designer for attack and sustain.',
-    'Analog tape hysteresis saturation, subtle wow/flutter and smooth HF head rolloff.');
+    'Analog tape hysteresis saturation, subtle wow/flutter and smooth HF head rolloff.',
+    'Experimental first-stage A*X + beta residual waveform alignment toward source timbre.');
   CFilters: array[ceLowPass..ceHighShelf] of TBiquadKind = (bkLowPass,
     bkHighPass, bkBandPass, bkNotch, bkAllPass, bkPeak, bkLowShelf, bkHighShelf);
 var
@@ -310,6 +314,22 @@ begin
           Parameter('hf_rolloff_hz', 'HF head rolloff (Hz)', 3000, 18000, 11000);
           Parameter('mix', 'Wet mix (0–1)', 0, 1, 0.50);
         end;
+      ceAdaptiveTimbre:
+        begin
+          Parameter('alignment', 'Alignment blend (0–1)', 0, 1, 0.0);
+          Parameter('low_tilt_db', 'Low body tilt (−6 to +6 dB)', -6, 6, 0.0);
+          Parameter('formant1_hz', 'Formant 1 frequency (Hz)', 120, 1200, 340);
+          Parameter('formant1_db', 'Formant 1 gain (−6 to +6 dB)', -6, 6, 0.0);
+          Parameter('formant2_hz', 'Formant 2 frequency (Hz)', 800, 4800, 1900);
+          Parameter('formant2_db', 'Formant 2 gain (−6 to +6 dB)', -6, 6, 0.0);
+          Parameter('high_roll_hz', 'Upper harmonic ceiling (Hz)', 1800, 18000, 14000);
+          Parameter('odd_drive', 'Odd harmonic grit (0–1)', 0, 1, 0.0);
+          Parameter('even_drive', 'Even harmonic warmth (0–1)', 0, 1, 0.0);
+          Parameter('noise_fuzz', 'Coupled fuzz/air texture (0–1)', 0, 1, 0.0);
+          Parameter('noise_hz', 'Texture tone center (Hz)', 500, 8500, 2600);
+          Parameter('transient_punch', 'Transient contour (−1 to +1)', -1, 1, 0.0);
+          Parameter('mod_quirk', 'Organic micro-mod (0–1)', 0, 1, 0.0);
+        end;
     else
       raise EAudio.Create('Unsupported catalog effect');
     end;
@@ -342,7 +362,9 @@ begin
   if ((AParameter.Key = 'frequency_hz') or (AParameter.Key = 'tone_hz') or
       (AParameter.Key = 'cab_hz') or (AParameter.Key = 'low_cut_hz') or
       (AParameter.Key = 'center_hz') or (AParameter.Key = 'cutoff_hz') or
-      (AParameter.Key = 'mono_below_hz') or (AParameter.Key = 'hf_rolloff_hz')) and
+      (AParameter.Key = 'mono_below_hz') or (AParameter.Key = 'hf_rolloff_hz') or
+      (AParameter.Key = 'formant1_hz') or (AParameter.Key = 'formant2_hz') or
+      (AParameter.Key = 'high_roll_hz') or (AParameter.Key = 'noise_hz')) and
      (ASampleRate > 0) then
   begin
     BiquadFrequencyBounds(ASampleRate, LMinimumHz, LMaximumHz);

@@ -544,66 +544,66 @@ begin
   FMicSideGain := 0.5 * (1.0 + FMicSidePole);
 
   try
-    { 1. Tighten sub-bass flub before distortion so power chords chunk cleanly }
+    { 1. Tighten sub-bass rumble below 72 Hz so low-tuned power chords keep massive root weight }
     LS := DefaultBiquadSettings;
     LS.Kind := bkHighPass;
-    LS.FrequencyHz := Min(95.0, LMaxHz);
+    LS.FrequencyHz := Min(72.0, LMaxHz);
     LS.Q := 0.72;
     FPreHpf := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 2. Pre-clip warm mid push (680 Hz, +2.0..+3.5 dB) }
+    { 2. Pre-clip warm lower-mid tube push (480 Hz, +1.8..+3.2 dB) }
     LS := DefaultBiquadSettings;
     LS.Kind := bkPeak;
-    LS.FrequencyHz := Min(680.0, LMaxHz);
-    LS.Q := 0.85;
-    LS.GainDb := 2.0 + 1.5 * (ADriveDb / 36.0);
+    LS.FrequencyHz := Min(480.0, LMaxHz);
+    LS.Q := 0.80;
+    LS.GainDb := 1.8 + 1.4 * (ADriveDb / 36.0);
     FPreMid := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 3. Tight 4x12 cabinet chest resonance (115 Hz, Q=1.1, +2.5..+3.8 dB) }
+    { 3. Warm closed-back 4x12 cabinet chest resonance (135 Hz, Q=0.95, +2.8..+4.6 dB) }
     LS := DefaultBiquadSettings;
     LS.Kind := bkPeak;
-    LS.FrequencyHz := Min(115.0, LMaxHz);
-    LS.Q := 1.10;
-    LS.GainDb := 2.5 + 1.3 * AFuzz;
+    LS.FrequencyHz := Min(135.0, LMaxHz);
+    LS.Q := 0.95;
+    LS.GainDb := 2.8 + 1.8 * AFuzz;
     FCabLow := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 4. Lower-mid mud scoop (380 Hz, Q=0.95, -3.2..-4.2 dB) }
+    { 4. Gentle woody box-mud tidy (460 Hz) without hollowing out wooly fuzz low-mids }
     LS := DefaultBiquadSettings;
     LS.Kind := bkPeak;
-    LS.FrequencyHz := Min(380.0, LMaxHz);
-    LS.Q := 0.95;
-    LS.GainDb := -3.2 - 1.0 * AFuzz;
+    LS.FrequencyHz := Min(460.0, LMaxHz);
+    LS.Q := 1.05;
+    LS.GainDb := -1.1 - 0.6 * (1.0 - AFuzz);
     FCabScoop := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 5. Celestion V30/Greenback upper-mid cone presence bark (2450 Hz, Q=1.05) }
+    { 5. Smooth Celestion Greenback/V30 cone presence (2250 Hz, Q=0.95) }
     LS := DefaultBiquadSettings;
     LS.Kind := bkPeak;
-    LS.FrequencyHz := Min(2450.0, LMaxHz);
-    LS.Q := 1.05;
-    LS.GainDb := -1.5 + 6.5 * APresence;
+    LS.FrequencyHz := Min(2250.0, LMaxHz);
+    LS.Q := 0.95;
+    LS.GainDb := -2.6 + 5.8 * APresence;
     FCabPres := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 6. Speaker fizz notch (4800 Hz, Q=2.2, -4.0 dB when SampleRate >= 24000) }
+    { 6. Speaker-cone upper fizz trap (4600 Hz, Q=1.65, -5.5 dB when SampleRate >= 24000) }
     if ASampleRate >= 24000 then
     begin
       LS := DefaultBiquadSettings;
       LS.Kind := bkPeak;
-      LS.FrequencyHz := Min(4800.0, LMaxHz);
-      LS.Q := 2.20;
-      LS.GainDb := -4.0;
+      LS.FrequencyHz := Min(4600.0, LMaxHz);
+      LS.Q := 1.65;
+      LS.GainDb := -5.5;
       FCabFizz := TBiquadFilter.Create(ASampleRate, LS, 2);
     end;
 
-    { 7. Smooth 24 dB/oct dual-biquad speaker cabinet rolloff }
+    { 7. Authentic steep 24 dB/oct dual-biquad speaker cabinet rolloff }
     LS := DefaultBiquadSettings;
     LS.Kind := bkLowPass;
     LS.FrequencyHz := LClampedCab;
-    LS.Q := 0.76;
+    LS.Q := 0.78;
     FCabLp1 := TBiquadFilter.Create(ASampleRate, LS, 2);
     LS := DefaultBiquadSettings;
     LS.Kind := bkLowPass;
-    LS.FrequencyHz := Min(LClampedCab * 1.15, LMaxHz);
-    LS.Q := 0.68;
+    LS.FrequencyHz := Min(LClampedCab * 1.05, LMaxHz);
+    LS.Q := 0.70;
     FCabLp2 := TBiquadFilter.Create(ASampleRate, LS, 2);
 
     { 8. Dual-mic stereo voicing: L on-axis dynamic (+0.8 dB @ 2.6 kHz),
@@ -803,8 +803,8 @@ begin
   FMicSidePrevIn := LDelayR;
   if Abs(LSideHp) < 1e-24 then LSideHp := 0;
   FMicSideState := LSideHp;
-  AOutputLeft := (LMicOutL + 0.28 * LSideHp) * 0.96;
-  AOutputRight := (LMicOutR - 0.28 * LSideHp) * 0.96;
+  AOutputLeft := (LMicOutL + 0.34 * LSideHp) * 0.95;
+  AOutputRight := (LMicOutR - 0.34 * LSideHp) * 0.95;
 end;
 
 function TAmpCabEffect.FrameCost: Integer;
