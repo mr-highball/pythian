@@ -5788,6 +5788,7 @@ end;
 
 procedure SyncEvolutionLabel(const AInputId, ALabelId: String); forward;
 procedure SyncAdaptiveTimbreUI; forward;
+procedure ClampLearnStylePopoverPosition; forward;
 procedure RenderAdaptiveTimbreXRayCard(const AXRay: TJSObject); forward;
 
 procedure TStudioLearnWorkbench.OpenLearnStylePopover(const AAnchor: TJSElement;
@@ -5803,7 +5804,7 @@ begin
   for I := 0 to High(AItems) do
     FLearnPopItems[I] := AItems[I];
 
-  LPop := El('learn-style-popover');
+  LPop := document.getElementById('learn-style-popover');
   LBack := El('learn-menu-backdrop');
   if LPop = nil then
   begin
@@ -5832,33 +5833,43 @@ begin
   if LBack <> nil then LBack.removeAttribute('hidden');
   LPop.removeAttribute('hidden');
 
-  // Anchor cleanly beside the tapped Learn button, flipping above if near the sticky player
+  // Anchor cleanly beside the tapped Learn button on desktop; on mobile (<=640px) CSS pins it to 100dvh
+  if LPop.querySelector('.learn-pop-body') <> nil then
+    LPop.querySelector('.learn-pop-body').scrollTop := 0;
   LVw := window.innerWidth;
   LVh := window.innerHeight;
-  LPopRect := LPop.getBoundingClientRect;
-  LPopW := Max(280.0, LPopRect.width);
-  LPopH := Max(180.0, LPopRect.height);
-  LMaxBottom := LVh - 94.0;
-  if AAnchor <> nil then
+  if LVw <= 640.0 then
   begin
-    LRect := AAnchor.getBoundingClientRect;
-    LLeft := LRect.left + (LRect.width - LPopW) * 0.5;
-    if LRect.bottom + 8.0 + LPopH <= LMaxBottom then
-      LTop := LRect.bottom + 8.0
-    else if LRect.top - 8.0 - LPopH >= 12.0 then
-      LTop := LRect.top - 8.0 - LPopH
-    else
-      LTop := Max(12.0, (LMaxBottom - LPopH) * 0.5);
+    TJSHTMLElement(LPop).style.removeProperty('left');
+    TJSHTMLElement(LPop).style.removeProperty('top');
   end
   else
   begin
-    LLeft := (LVw - LPopW) * 0.5;
-    LTop := Max(12.0, (LMaxBottom - LPopH) * 0.5);
+    LPopRect := LPop.getBoundingClientRect;
+    LPopW := Max(280.0, LPopRect.width);
+    LPopH := Max(180.0, LPopRect.height);
+    LMaxBottom := LVh - 12.0;
+    if AAnchor <> nil then
+    begin
+      LRect := AAnchor.getBoundingClientRect;
+      LLeft := LRect.left + (LRect.width - LPopW) * 0.5;
+      if LRect.bottom + 8.0 + LPopH <= LMaxBottom then
+        LTop := LRect.bottom + 8.0
+      else if LRect.top - 8.0 - LPopH >= 12.0 then
+        LTop := LRect.top - 8.0 - LPopH
+      else
+        LTop := Max(12.0, (LMaxBottom - LPopH) * 0.5);
+    end
+    else
+    begin
+      LLeft := (LVw - LPopW) * 0.5;
+      LTop := Max(12.0, (LMaxBottom - LPopH) * 0.5);
+    end;
+    LLeft := Max(10.0, Min(LVw - LPopW - 10.0, LLeft));
+    LTop := Max(12.0, Min(Max(12.0, LMaxBottom - LPopH), LTop));
+    TJSHTMLElement(LPop).style.setProperty('left', IntToStr(Round(LLeft)) + 'px');
+    TJSHTMLElement(LPop).style.setProperty('top', IntToStr(Round(LTop)) + 'px');
   end;
-  LLeft := Max(10.0, Min(LVw - LPopW - 10.0, LLeft));
-  LTop := Max(12.0, Min(Max(12.0, LMaxBottom - LPopH), LTop));
-  TJSHTMLElement(LPop).style.setProperty('left', IntToStr(Round(LLeft)) + 'px');
-  TJSHTMLElement(LPop).style.setProperty('top', IntToStr(Round(LTop)) + 'px');
   ActivateModalFocus(LPop, El('btn-learn-pop-fresh'));
 
   if FOnline and ((FStyles = nil) or (FStyles.length = 0)) then
@@ -5929,6 +5940,28 @@ begin
   end;
 end;
 
+procedure ClampLearnStylePopoverPosition;
+var
+  LPop: TJSElement;
+  LRect: TJSDOMRect;
+  LVw, LVh, LTop, LMaxTop: Double;
+begin
+  LPop := document.getElementById('learn-style-popover');
+  if (LPop = nil) or LPop.hasAttribute('hidden') then Exit;
+  LVw := window.innerWidth;
+  LVh := window.innerHeight;
+  if LVw <= 640.0 then
+  begin
+    TJSHTMLElement(LPop).style.removeProperty('left');
+    TJSHTMLElement(LPop).style.removeProperty('top');
+    Exit;
+  end;
+  LRect := LPop.getBoundingClientRect;
+  LMaxTop := Max(12.0, LVh - 12.0 - LRect.height);
+  LTop := Max(12.0, Min(LMaxTop, LRect.top));
+  TJSHTMLElement(LPop).style.setProperty('top', IntToStr(Round(LTop)) + 'px');
+end;
+
 procedure SyncAdaptiveTimbreUI;
 begin
   SyncAdaptiveTimbreGroup('learn-pop-adapt-enabled', 'learn-pop-adapt-pct',
@@ -5937,6 +5970,7 @@ begin
     'bulk-adapt-slider-wrap', 'bulk-adapt-label');
   SyncAdaptiveTimbreGroup('style-gen-adapt-enabled', 'style-gen-adapt-pct',
     'style-gen-adapt-slider-wrap', 'style-gen-adapt-label');
+  ClampLearnStylePopoverPosition;
 end;
 
 procedure RenderAdaptiveTimbreXRayCard(const AXRay: TJSObject);
@@ -6123,6 +6157,7 @@ begin
       LTag := 'Mix + Stems';
     El('learn-pop-duration-badge').textContent := FormatClock(LDurSec) + ' · ' + LTag;
   end;
+  ClampLearnStylePopoverPosition;
 end;
 
 procedure TStudioLearnWorkbench.SyncQuickLearnChip;
