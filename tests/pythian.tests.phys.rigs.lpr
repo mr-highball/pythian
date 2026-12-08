@@ -208,6 +208,54 @@ begin
     LRig.Free;
   end;
 
+  { 1b. Draft 48 kHz (+2x Amp OS) vs Studio 96 kHz invariance & high-fret anti-aliasing }
+  LNotes := nil;
+  AddNote(LNotes, 0.05, 0.45, 52, 0.90, 0.0, 0.5); { E3 }
+  AddNote(LNotes, 0.50, 0.45, 55, 0.90, 0.0, 0.6); { G3 }
+  AddNote(LNotes, 0.95, 0.55, 57, 0.92, 0.0, 0.7); { A3 }
+  LRig := TPhysicalStringRig.Create(DefaultPhysicalRigProfile(pikElectricGuitarFuzz, pqtDraft), CRate, 4444);
+  LRig2 := TPhysicalStringRig.Create(DefaultPhysicalRigProfile(pikElectricGuitarFuzz, pqtStudio), CRate, 4444);
+  try
+    LRig.PlanAndScheduleNotes(LNotes);
+    LRig.RenderFrames(Round(1.6 * CRate), LSamp1);
+    LRig2.PlanAndScheduleNotes(LNotes);
+    LRig2.RenderFrames(Round(1.6 * CRate), LSamp2);
+    LRms := ComputeRmsAndPeak(LSamp1, LPeak, LZc);
+    LBassRms := ComputeRmsAndPeak(LSamp2, LBassPeak, LBassZc);
+    WriteLn(Format('Fuzz Mid-Fret Draft(48k+2xAmp) vs Studio(96k): RMS %.4f vs %.4f, Pk %.4f vs %.4f',
+      [LRms, LBassRms, LPeak, LBassPeak]));
+    Check((LRms / Max(1e-6, LBassRms) >= 0.75) and (LRms / Max(1e-6, LBassRms) <= 1.30),
+      'Draft 48 kHz and Studio 96 kHz match mid-register loudness within +-30%');
+  finally
+    LRig2.Free;
+    LRig.Free;
+  end;
+
+  LNotes := nil;
+  AddNote(LNotes, 0.05, 0.45, 76, 0.90, 0.0, 0.6); { E5 }
+  AddNote(LNotes, 0.50, 0.45, 79, 0.90, 0.0, 0.7); { G5 }
+  AddNote(LNotes, 0.95, 0.55, 81, 0.92, 0.0, 0.8); { A5 }
+  LRig := TPhysicalStringRig.Create(DefaultPhysicalRigProfile(pikElectricGuitarFuzz, pqtDraft), CRate, 4444);
+  LRig2 := TPhysicalStringRig.Create(DefaultPhysicalRigProfile(pikElectricGuitarFuzz, pqtStudio), CRate, 4444);
+  try
+    LRig.PlanAndScheduleNotes(LNotes);
+    LRig.RenderFrames(Round(1.6 * CRate), LSamp1);
+    LRig2.PlanAndScheduleNotes(LNotes);
+    LRig2.RenderFrames(Round(1.6 * CRate), LSamp2);
+    LRms := ComputeRmsAndPeak(LSamp1, LPeak, LZc);
+    LBassRms := ComputeRmsAndPeak(LSamp2, LBassPeak, LBassZc);
+    WriteLn(Format('Fuzz High-Fret Draft(48k+2xAmp) vs Studio(96k): RMS %.4f vs %.4f, Pk %.4f vs %.4f, ZC %.0fHz vs %.0fHz',
+      [LRms, LBassRms, LPeak, LBassPeak, LZc, LBassZc]));
+    Check((LRms > 0.04) and (LPeak <= 1.0), 'Draft 48 kHz high-fret fuzz stays healthy and non-clipping');
+    Check((LPeak / Max(1e-6, LBassPeak) >= 0.75) and (LPeak / Max(1e-6, LBassPeak) <= 1.30),
+      'Draft 48 kHz and Studio 96 kHz match high-fret attack peak within +-30%');
+    Check((LZc / Max(1.0, LBassZc) >= 0.65) and (LZc / Max(1.0, LBassZc) <= 1.35),
+      'Draft 48 kHz 2x amp oversampling avoids high-fret aliasing brightness blow-up');
+  finally
+    LRig2.Free;
+    LRig.Free;
+  end;
+
   { 2. Crunch Rhythm Guitar Power Chords + Palm Mute Chug }
   LProf := DefaultPhysicalRigProfile(pikElectricGuitarCrunch, pqtStudio);
   LNotes := nil;

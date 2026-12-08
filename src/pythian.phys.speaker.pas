@@ -174,57 +174,57 @@ begin
 
   { Build 24 physically normalized cabinet standing-wave + paper cone breakup modes }
   FModeCount := 24;
-  { 1. Closed-back box fundamental chest warmth & low-mid punch (80..350 Hz) }
-  SetMode(0, LFBase * 1.06, 1.6,  0.38,  0.44);
-  SetMode(1, LFBase * 1.52, 1.7,  0.26,  0.32);
+  { 1. Closed-back box fundamental chest warmth & low-mid wood body (80..550 Hz) }
+  SetMode(0, LFBase * 1.06, 1.5,  0.44,  0.50);
+  SetMode(1, LFBase * 1.50, 1.6,  0.34,  0.40);
   { 2. Lower-mid woody cabinet body (220..680 Hz) }
-  SetMode(2, 235.0, 1.6,  0.14,  0.18);
-  SetMode(3, 365.0, 1.8, -0.06, -0.04);
-  SetMode(4, 510.0, 1.8,  0.10,  0.12);
-  SetMode(5, 680.0, 1.9,  0.14,  0.14);
+  SetMode(2, 235.0, 1.5,  0.24,  0.28);
+  SetMode(3, 365.0, 1.7,  0.10,  0.12);
+  SetMode(4, 510.0, 1.7,  0.18,  0.20);
+  SetMode(5, 680.0, 1.8,  0.16,  0.16);
   { 3. Balanced guitar/bass midrange growl & voice-coil transition (880..1850 Hz) }
   if FSpec.Kind = ckBass8x10Ampeg then
   begin
     SetMode(6,  920.0, 1.9,  0.16,  0.12);
-    SetMode(7, 1280.0, 2.0,  0.20,  0.12);
-    SetMode(8, 1620.0, 2.1,  0.16,  0.10);
-    SetMode(9, 2100.0, 2.2,  0.14,  0.08);
+    SetMode(7, 1280.0, 2.0,  0.18,  0.12);
+    SetMode(8, 1620.0, 2.1,  0.14,  0.09);
+    SetMode(9, 2100.0, 2.2,  0.12,  0.07);
   end
   else
   begin
-    SetMode(6,  940.0, 1.9,  0.18,  0.14);
-    SetMode(7, 1260.0, 2.0,  0.22,  0.16);
-    SetMode(8, 1580.0, 2.1,  0.18,  0.12);
-    SetMode(9, 1920.0, 2.2,  0.24,  0.14);
+    SetMode(6,  940.0, 1.9,  0.16,  0.12);
+    SetMode(7, 1260.0, 2.0,  0.18,  0.13);
+    SetMode(8, 1580.0, 2.1,  0.14,  0.10);
+    SetMode(9, 1920.0, 2.2,  0.16,  0.10);
   end;
-  { 4. Paper cone radial & circumferential breakup plateau (2.1..4.4 kHz)
-       SM57 on-axis captures crisp Celestion presence bite; R121 off-axis stays velvety & wide! }
+  { 4. Paper cone radial & circumferential breakup plateau (2.1..4.2 kHz)
+       Controlled Celestion presence bite — woody and smooth, never ice-pick kazoo! }
   for I := 10 to FModeCount - 1 do
   begin
     LRat := Double(I - 10) / Double(FModeCount - 10);
     if FSpec.Kind = ckClosed4x12V30 then
     begin
-      LOn := (0.34 - 0.22 * LRat) * IfThen((I mod 3) = 2, -0.35, 1.0);
-      LOff := (0.16 - 0.11 * LRat) * IfThen((I mod 3) = 2, -0.30, 1.0);
+      LOn := (0.24 - 0.16 * LRat) * IfThen((I mod 3) = 2, -0.35, 1.0);
+      LOff := (0.11 - 0.08 * LRat) * IfThen((I mod 3) = 2, -0.30, 1.0);
     end
     else if FSpec.Kind = ckBass8x10Ampeg then
     begin
-      LOn := (0.18 - 0.14 * LRat) * IfThen((I mod 3) = 2, -0.30, 1.0);
-      LOff := (0.09 - 0.07 * LRat) * IfThen((I mod 3) = 2, -0.25, 1.0);
+      LOn := (0.14 - 0.11 * LRat) * IfThen((I mod 3) = 2, -0.30, 1.0);
+      LOff := (0.07 - 0.05 * LRat) * IfThen((I mod 3) = 2, -0.25, 1.0);
     end
     else
     begin
-      { Celestion G12M Greenback / Jensen upper-mid rock presence without harshness }
-      LOn := (0.28 - 0.18 * LRat) * IfThen((I mod 3) = 2, -0.32, 1.0);
-      LOff := (0.14 - 0.09 * LRat) * IfThen((I mod 3) = 2, -0.28, 1.0);
+      { Warm vintage Celestion G12M Greenback upper-mid edge }
+      LOn := (0.18 - 0.12 * LRat) * IfThen((I mod 3) = 2, -0.32, 1.0);
+      LOff := (0.09 - 0.06 * LRat) * IfThen((I mod 3) = 2, -0.28, 1.0);
     end;
-    LQ := 2.0 + 1.3 * LRat;
-    SetMode(I, 2150.0 + 2250.0 * LRat, LQ, LOn, LOff);
+    LQ := 2.0 + 1.2 * LRat;
+    SetMode(I, 2120.0 + 2100.0 * LRat, LQ, LOn, LOff);
   end;
 
-  { Steep 3-pole cabinet radiation beaming rolloff preserves 1.5..4.0 kHz bite while killing >4.8 kHz fizz }
-  LCutOn := Max(2400.0, Min(FSimRate * 0.40, FSpec.CabinetCutoffHz * 1.18));
-  LCutOff := Max(1800.0, Min(FSimRate * 0.40, FSpec.CabinetCutoffHz * 0.86));
+  { Steep 3-pole cabinet radiation beaming rolloff: warm vintage 4x12 top-end }
+  LCutOn := Max(2100.0, Min(FSimRate * 0.40, FSpec.CabinetCutoffHz * 1.12));
+  LCutOff := Max(1600.0, Min(FSimRate * 0.40, FSpec.CabinetCutoffHz * 0.82));
   FLpOnAlpha := 1.0 - Exp(-2.0 * Pi * LCutOn * FK);
   FLpOffAlpha := 1.0 - Exp(-2.0 * Pi * LCutOff * FK);
   FCabHpAlpha := Exp(-2.0 * Pi * LHpHz * FK);
@@ -373,10 +373,10 @@ begin
     FFeedHpIn := LRawFeed;
     FFeedLp := FFeedLp + (FLpOffAlpha * 0.42) * (FFeedHpOut - FFeedLp);
 
-    { Self-regulating acoustic ceiling keeps feedback bloom organic & strictly sub-siren }
-    FFeedEnv := FFeedEnv + 0.0018 * (Abs(FFeedLp) - FFeedEnv);
-    LFeedScale := FSpec.AcousticFeedbackGain * 0.014 / (1.0 + 9.0 * FFeedEnv);
-    AAcousticFeedbackForceN := Max(-0.075, Min(0.075, FFeedLp * LFeedScale));
+    { Self-regulating acoustic ceiling keeps feedback bloom organic with zero comb-wobble }
+    FFeedEnv := FFeedEnv + 0.0020 * (Abs(FFeedLp) - FFeedEnv);
+    LFeedScale := FSpec.AcousticFeedbackGain * 0.006 / (1.0 + 10.0 * FFeedEnv);
+    AAcousticFeedbackForceN := Max(-0.040, Min(0.040, FFeedLp * LFeedScale));
   end
   else
     AAcousticFeedbackForceN := 0.0;

@@ -54,7 +54,12 @@ type
   private
     FSpec: TTubeAmpSpec;
     FSimRate: Integer;
+    FInternalOversample: Integer;
     FInputGain: Double;
+    FPrevIn: Double;
+    FDownLpState: Double;
+    FDownLpAlpha: Double;
+    FDcAlpha: Double;
     FStages: array[0..3] of TTriodeStageState;
 
     { Pre-gain input coupling HPF & bright bypass cap (authentic Marshall/Orange chord tightness!) }
@@ -101,6 +106,7 @@ type
       var AState: TTriodeStageState): Double;
     function ProcessToneStack(const AX: Double): Double;
     function ProcessPowerAndXfmr(const AX: Double): Double;
+    function ProcessStep(const AInputV: Double): Double;
   public
     constructor Create(const ASpec: TTubeAmpSpec; const ASimRate: Integer);
     procedure Reset;
@@ -124,10 +130,20 @@ begin
 end;
 
 constructor TWdfTubeAmp.Create(const ASpec: TTubeAmpSpec; const ASimRate: Integer);
+var
+  LBaseRate: Integer;
 begin
   inherited Create;
   FSpec := ASpec;
-  FSimRate := Max(24000, ASimRate);
+  LBaseRate := Max(24000, ASimRate);
+  { Draft 48 kHz runs the nonlinear tube/fuzz stages at 2x internal oversampling
+    (96 kHz) so high-fret bends and fuzz leads stay alias-free and tone-matched
+    to Studio 96 kHz with negligible CPU cost relative to the string PDE. }
+  if LBaseRate <= 50000 then
+    FInternalOversample := 2
+  else
+    FInternalOversample := 1;
+  FSimRate := LBaseRate * FInternalOversample;
   FInputGain := Power(10.0, Max(-12.0, Min(36.0, FSpec.InputGainDb)) / 20.0);
   InitFilters;
   Reset;
@@ -188,6 +204,11 @@ begin
 
   FXfmrLpAlpha := 1.0 - Exp(-2.0 * Pi * Min(FSimRate * 0.40, 6200.0) / Double(FSimRate));
   FPresAlpha := Exp(-2.0 * Pi * 2100.0 / Double(FSimRate));
+  FDcAlpha := Exp(-2.0 * Pi * 10.0 / Double(FSimRate));
+  if FInternalOversample > 1 then
+    FDownLpAlpha := 1.0 - Exp(-2.0 * Pi * (0.42 * Double(FSimRate div FInternalOversample)) / Double(FSimRate))
+  else
+    FDownLpAlpha := 1.0;
 
   { Precompute exact Koren 12AX7 Child-Langmuir curve over V_eff in [-8..+12] }
   FKorenMinV := -8.0;
@@ -225,6 +246,8 @@ begin
   FXfmrLpState := 0.0;
   FPresHpIn := 0.0; FPresHpOut := 0.0;
   FDcPrevIn := 0.0; FDcState := 0.0;
+  FPrevIn := 0.0;
+  FDownLpState := 0.0;
 end;
 
 function TWdfTubeAmp.EvalKorenTriode(const AGridV, ABiasV, ARailFrac: Double): Double;
@@ -384,13 +407,11 @@ begin
   Result := LXfmrOut + LPres * FPresHpOut;
 end;
 
-function TWdfTubeAmp.ProcessSample(const AInputV: Double): Double;
+function TWdfTubeAmp.ProcessStep(const AInputV: Double): Double;
 var
   LSig, LStageDrive, LDc: Double;
   I, LStageCount: Integer;
 begin
-  if not FSpec.Enabled then Exit(AInputV);
-
   { Pre-gain tightening HPF + bright bypass cap BEFORE clipping keeps chords articulate }
   FPreHpOut := FPreHpAlpha * (FPreHpOut + AInputV - FPreHpIn);
   FPreHpIn := AInputV;
@@ -417,13 +438,39 @@ begin
   LSig := ProcessToneStack(LSig);
   LSig := ProcessPowerAndXfmr(LSig);
 
-  { Output DC blocker }
-  LDc := LSig - FDcPrevIn + 0.9994 * FDcState;
+  { Output DC blocker (sample-rate invariant ~10 Hz) }
+  LDc := LSig - FDcPrevIn + FDcAlpha * FDcState;
   FDcPrevIn := LSig;
   FDcState := LDc;
   if Abs(FDcState) < 1e-24 then FDcState := 0.0;
 
   Result := LDc * FSpec.MasterLevel;
+end;
+
+function TWdfTubeAmp.ProcessSample(const AInputV: Double): Double;
+var
+  LMid, LY1, LY2: Double;
+begin
+  if not FSpec.Enabled then Exit(AInputV);
+  if FInternalOversample <= 1 then
+    Exit(ProcessStep(AInputV));
+
+  { 2x internal oversampling for 48 kHz Draft mode: linear midpoint interp +
+    pre-decimation LPF + 2-tap half-band average kills high-fret tube/fuzz aliasing. }
+  LMid := 0.5 * (FPrevIn + AInputV);
+  FPrevIn := AInputV;
+
+  LY1 := ProcessStep(LMid);
+  FDownLpState := FDownLpState + FDownLpAlpha * (LY1 - FDownLpState);
+  if Abs(FDownLpState) < 1e-24 then FDownLpState := 0.0;
+  LY1 := FDownLpState;
+
+  LY2 := ProcessStep(AInputV);
+  FDownLpState := FDownLpState + FDownLpAlpha * (LY2 - FDownLpState);
+  if Abs(FDownLpState) < 1e-24 then FDownLpState := 0.0;
+  LY2 := FDownLpState;
+
+  Result := 0.5 * (LY1 + LY2);
 end;
 
 end.

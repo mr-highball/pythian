@@ -2523,7 +2523,7 @@ begin
   end
   else
   begin
-    AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [6.0]);
+    AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [9.4]);
     AddFx(LMix.Parts[0].Effects, ceLowShelf, ['frequency_hz', 'gain_db'],
       [82.0, Lerp(0.8, 3.0, LSub)]);
     AddFx(LMix.Parts[0].Effects, ceLowPass, ['frequency_hz', 'q'],
@@ -2653,9 +2653,11 @@ begin
   else
   begin
     LMix.Parts[1].Pan := -0.10;
-    AddFx(LMix.Parts[1].Effects, ceGain, ['gain_db'], [9.5]);
+    AddFx(LMix.Parts[1].Effects, ceGain, ['gain_db'], [9.6]);
     AddFx(LMix.Parts[1].Effects, ceHighPass, ['frequency_hz', 'q'],
       [Lerp(140.0, 175.0, LSub), 0.707]);
+    AddFx(LMix.Parts[1].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
+      [360.0, 0.90, -2.5]);
     AddFx(LMix.Parts[1].Effects, ceLowPass, ['frequency_hz', 'q'],
       [SafeHz(Lerp(4600.0, 11500.0, Max(LB, 0.35 * LDrive))), 0.707]);
     AddFx(LMix.Parts[1].Effects, ceHighShelf, ['frequency_hz', 'gain_db'],
@@ -2769,13 +2771,14 @@ begin
   else
   begin
     LMix.Parts[2].Pan := 0.16;
+    LMix.Parts[2].Gain := 0.96;
     LLeadPresence := Clamp01(0.55 * LB + 0.45 * Max(LDrive, LGrit));
-    AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [Lerp(7.0, 10.8, LLeadPresence)]);
+    AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [Lerp(9.2, 11.8, LLeadPresence)]);
     AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [220.0, 0.707]);
     AddFx(LMix.Parts[2].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
-      [SafeHz(1900.0), 0.82, Lerp(0.8, 3.2, LB)]);
+      [SafeHz(2350.0), 0.85, Lerp(2.2, 4.4, LB)]);
     AddFx(LMix.Parts[2].Effects, ceHighShelf, ['frequency_hz', 'gain_db'],
-      [SafeHz(3200.0), Lerp(-0.2, 3.4, LB)]);
+      [SafeHz(3400.0), Lerp(1.8, 4.8, LB)]);
     if LEffectiveSynthGrit >= 0.48 then
       AddFx(LMix.Parts[2].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
         [Lerp(7.0, 14.0, LEffectiveSynthGrit), Min(18000.0, SafeHz(Lerp(4200.0, 7200.0, LB))), Lerp(0.36, 0.68, LEffectiveSynthGrit)])
@@ -2815,7 +2818,7 @@ begin
   else
   begin
     AddFx(LMix.Parts[3].Effects, ceGain, ['gain_db'],
-      [Lerp(3.2, 4.8, LPunch)]);
+      [Lerp(0.8, 2.4, LPunch)]);
     AddFx(LMix.Parts[3].Effects, ceLowShelf, ['frequency_hz', 'gain_db'],
       [66.0, Lerp(0.6, 2.0, LSub)]);
     AddFx(LMix.Parts[3].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
@@ -2845,7 +2848,7 @@ begin
   else
   begin
     AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'],
-      [Lerp(7.0, 8.8, LPunch)]);
+      [Lerp(4.8, 6.6, LPunch)]);
     AddFx(LMix.Parts[4].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
       [220.0, 1.2, 2.0]);
     AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'],
@@ -2863,7 +2866,7 @@ begin
   { Part 5: Hat / Bronze Cymbal Bus }
   if LIsRockBand or (LCym >= 0.30) then
   begin
-    AddFx(LMix.Parts[5].Effects, ceGain, ['gain_db'], [1.8]);
+    AddFx(LMix.Parts[5].Effects, ceGain, ['gain_db'], [4.8]);
     AddFx(LMix.Parts[5].Effects, ceHighPass, ['frequency_hz', 'q'], [650.0, 0.707]);
     AddFx(LMix.Parts[5].Effects, ceLowPass, ['frequency_hz', 'q'], [SafeHz(Lerp(7200.0, 13800.0, LB)), 0.707]);
     AddFx(LMix.Parts[5].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],

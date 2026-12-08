@@ -732,12 +732,12 @@ begin
         Result.Speaker.Enabled := True;
         Result.Speaker.Kind := ckClosed4x12Greenback;
         Result.Speaker.MotorNonlinearity := 0.36;
-        Result.Speaker.ConeBreakupMix := 0.65;
-        Result.Speaker.CabinetCutoffHz := 3650.0;
+        Result.Speaker.ConeBreakupMix := 0.60;
+        Result.Speaker.CabinetCutoffHz := 3100.0;
         Result.Speaker.MicOnAxisMix := 0.58;
         Result.Speaker.MicOffAxisMix := 0.42;
         Result.Speaker.MicStereoWidth := 0.52;
-        Result.Speaker.AcousticFeedbackGain := 0.12;
+        Result.Speaker.AcousticFeedbackGain := 0.06;
         Result.Speaker.AcousticFeedbackDelayMs := 2.8;
       end;
 
@@ -794,12 +794,12 @@ begin
         Result.Speaker.Enabled := True;
         Result.Speaker.Kind := ckClosed4x12Greenback;
         Result.Speaker.MotorNonlinearity := 0.38;
-        Result.Speaker.ConeBreakupMix := 0.68;
-        Result.Speaker.CabinetCutoffHz := 3550.0;
+        Result.Speaker.ConeBreakupMix := 0.62;
+        Result.Speaker.CabinetCutoffHz := 2900.0;
         Result.Speaker.MicOnAxisMix := 0.54;
         Result.Speaker.MicOffAxisMix := 0.46;
         Result.Speaker.MicStereoWidth := 0.56;
-        Result.Speaker.AcousticFeedbackGain := 0.22; { Controlled singing sustain bloom }
+        Result.Speaker.AcousticFeedbackGain := 0.12; { Subtle warm sustain bloom, zero comb-wobble }
         Result.Speaker.AcousticFeedbackDelayMs := 2.4;
       end;
 
@@ -935,13 +935,22 @@ begin
           Result.Amp.SupplySagAmount := 0.34;
           Result.Amp.TransformerHysteresis := 0.44;
         end
+        else if AKind = pikElectricBassFingered then
+        begin
+          { Clean silky Motown / warm studio fingered P-Bass (zero unintended grit!) }
+          Result.Amp.InputGainDb := 2.0;
+          Result.Amp.FuzzPedalAmount := 0.0;
+          Result.Amp.PowerAmpDrive := 0.10;
+          Result.Amp.SupplySagAmount := 0.12;
+          Result.Amp.TransformerHysteresis := 0.16;
+        end
         else
         begin
-          Result.Amp.InputGainDb := 6.5;
+          Result.Amp.InputGainDb := 6.0;
           Result.Amp.FuzzPedalAmount := 0.0;
-          Result.Amp.PowerAmpDrive := 0.24;
-          Result.Amp.SupplySagAmount := 0.20;
-          Result.Amp.TransformerHysteresis := 0.26;
+          Result.Amp.PowerAmpDrive := 0.22;
+          Result.Amp.SupplySagAmount := 0.18;
+          Result.Amp.TransformerHysteresis := 0.24;
         end;
         Result.Amp.FuzzAsymmetry := 0.26;
         Result.Amp.CathodeBiasShift := 0.36;
@@ -1489,7 +1498,10 @@ begin
 
   if AProfile.Amp.Enabled then
   begin
-    AProfile.Amp.InputGainDb := AProfile.Amp.InputGainDb + LerpD(-2.5, 3.0, Max(LFuzz, LGrit));
+    if AProfile.Kind in [pikElectricBassFingered, pikElectricGuitarClean, pikHollowbodyJazzGuitar] then
+      AProfile.Amp.InputGainDb := AProfile.Amp.InputGainDb + LerpD(-1.5, 1.5, LGrit)
+    else
+      AProfile.Amp.InputGainDb := AProfile.Amp.InputGainDb + LerpD(-2.5, 3.0, Max(LFuzz, LGrit));
     if AProfile.Kind = pikElectricGuitarCrunch then
     begin
       { Crunch guitar stays tube-amp crunch (light fuzz only), never wooly Big Muff mud! }
@@ -1510,11 +1522,11 @@ begin
 
   if AProfile.Speaker.Enabled then
   begin
-    AProfile.Speaker.CabinetCutoffHz := Max(2800.0, Min(5600.0,
-      AProfile.Speaker.CabinetCutoffHz * LerpD(0.92, 1.15, LB)));
+    AProfile.Speaker.CabinetCutoffHz := Max(2350.0, Min(5200.0,
+      AProfile.Speaker.CabinetCutoffHz * LerpD(0.90, 1.14, LB)));
     AProfile.Speaker.MicStereoWidth := Clamp01(LerpD(0.24, 0.66, LWidth));
     if AProfile.Kind in [pikElectricGuitarCrunch, pikElectricGuitarFuzz] then
-      AProfile.Speaker.AcousticFeedbackGain := Clamp01(LerpD(0.04, 0.18, Max(LFuzz, LSpace * 0.6)));
+      AProfile.Speaker.AcousticFeedbackGain := Clamp01(LerpD(0.03, 0.12, Max(LFuzz, LSpace * 0.5)));
   end;
 
   if AProfile.Body.Enabled then
