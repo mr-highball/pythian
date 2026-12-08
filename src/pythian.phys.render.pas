@@ -33,7 +33,8 @@ uses
   pythian.acoustic.profile,
   pythian.progress,
   pythian.phys.types,
-  pythian.phys.performer.fretted;
+  pythian.phys.performer.fretted,
+  pythian.tone.rig;
 
 type
   TPhysFloatSamples = array of Single;
@@ -52,6 +53,7 @@ type
     Count: Integer;
     HasPhysicalNotes: Boolean;
     DefaultInstrumentId: String;
+    ToneRig: TRoleToneRig;
   end;
   TPhysicalRoleLedgers = array[0..2] of TPhysicalRoleLedger;
 
@@ -111,6 +113,7 @@ begin
   begin
     ALedgers[I] := Default(TPhysicalRoleLedger);
     ALedgers[I].RoleIndex := I;
+    ALedgers[I].ToneRig := DefaultRoleToneRig;
   end;
 end;
 
@@ -187,6 +190,7 @@ var
   LSec: TStringSectionEnsemble;
   LL, LR, LGain, LSumSq, LPeak, LMono, LPan, LPanL, LPanR: Double;
   LInstId: String;
+  LAnyAmpEnabled: Boolean;
 begin
   AResult := Default(TPhysicalRoleRenderResult);
   AResult.RoleIndex := ALedger.RoleIndex;
@@ -249,6 +253,7 @@ begin
   LPanR := Sin((LPan + 1.0) * Pi * 0.25) * 1.41421356;
 
   AResult.Summary := '';
+  LAnyAmpEnabled := False;
   for B := 0 to LBucketCount - 1 do
   begin
     SetLength(LBuckets[B].Notes, LBuckets[B].Count);
@@ -258,6 +263,10 @@ begin
         AAcoustic.Brightness01, AAcoustic.GuitarFuzz01, AAcoustic.Grit01,
         AAcoustic.SubWeight01, 1.0 - AAcoustic.AttackSoftness01, AAcoustic.SpaceTail01,
         AAcoustic.MidStereoWidth01, AAcoustic.DynamicRange01);
+    if IsRoleToneRigActive(ALedger.ToneRig) then
+      ApplyToneRigToPhysicalProfile(LProf, ALedger.ToneRig);
+    if LProf.Amp.Enabled then
+      LAnyAmpEnabled := True;
     if LBuckets[B].Kind = pikSitar then
       TuneSympatheticStringsToTonic(LProf, ATonicPitchClass, False);
 
@@ -298,6 +307,12 @@ begin
     Inc(AResult.NoteCount, LBuckets[B].Count);
     Inc(AResult.RigCount);
   end;
+
+  { Apply post-amp pedalboard stompbox chain (Modulation, Tape Echo, Bloom Reverb,
+    Compression, Tape Warmth, Stereo Width — and Drive/EQ if acoustic non-amp rig). }
+  if IsRoleToneRigActive(ALedger.ToneRig) then
+    ApplyToneRigPostChainToStereoSamples(AResult.Samples, LFrameCount, ASampleRate,
+      ALedger.ToneRig, LAnyAmpEnabled);
 
   { Measure final stem RMS & Peak }
   LSumSq := 0.0;

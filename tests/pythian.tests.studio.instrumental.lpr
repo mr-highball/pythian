@@ -26,7 +26,8 @@ program StudioInstrumentalConformance;
 {$mode delphi}
 {$H+}
 uses {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, fpjson,
-  pythian.audio, pythian.wave.read, pythian.tools.studio.projects,
+  pythian.audio, pythian.wave.read, pythian.tone.rig, pythian.tools.studio.tone,
+  pythian.tools.studio.projects,
   pythian.tools.studio.jobs, pythian.tools.studio.worker, pythian.tools.listen.catalog,
   pythian.tools.listen.assets;
 type
@@ -168,6 +169,54 @@ begin
     finally LRead.Free end;
   finally
     LRequest.Free; LProject.Free; LWrite.Free;
+  end;
+end;
+
+procedure CheckToneRigCodecAndPreview(const ARoot: String);
+var
+  LP: TToneRigPreset;
+  LRigs, LDecoded: TRoleToneRigs;
+  LArr: TJSONArray;
+  LBody, LRigObj: TJSONObject;
+  LWav: TAudioBytes;
+begin
+  InitRoleToneRigs(LRigs);
+  Check(FindToneRigPreset(trfElectricGuitar, 'shoegaze_shimmer', LP), 'Find shoegaze_shimmer preset');
+  LRigs[1] := LP.Rig;
+  Check(FindToneRigPreset(trfSynthElectronic, 'acid_autofilter', LP), 'Find acid_autofilter preset');
+  LRigs[2] := LP.Rig;
+
+  LArr := EncodeRoleToneRigs(LRigs);
+  try
+    ValidateStudioToneRigs(LArr);
+    DecodeRoleToneRigs(LArr, LDecoded);
+    Check(not IsRoleToneRigActive(LDecoded[0]), 'Decoded role 0 stays bypassed');
+    Check(LDecoded[1].Enabled and (LDecoded[1].PresetId = 'shoegaze_shimmer') and
+      LDecoded[1].ReverbEnabled and (Abs(LDecoded[1].ReverbShimmer - LRigs[1].ReverbShimmer) < 1e-4),
+      'Decoded guitar tone rig preserves fields');
+    Check(LDecoded[2].Enabled and (LDecoded[2].ModKind = tmkAutoFilter),
+      'Decoded synth tone rig preserves modulation kind');
+    Check(Pos('Shoegaze Shimmer', StudioToneRigsSummary(LDecoded)) > 0,
+      'Tone rig summary reports active preset label');
+  finally
+    LArr.Free;
+  end;
+
+  LBody := TJSONObject.Create;
+  try
+    LBody.Add('role', 1);
+    LBody.Add('instrument_id', 'unison-pad');
+    LBody.Add('physical_strings', False);
+    LBody.Add('source_mode', 'riff');
+    LBody.Add('dry_bypass', False);
+    LRigObj := EncodeRoleToneRig(LRigs[2]);
+    LBody.Add('tone_rig', LRigObj);
+    RenderStudioTonePreviewWav(ARoot, LBody, LWav);
+    Check((Length(LWav) > 44) and (LWav[0] = Ord('R')) and (LWav[1] = Ord('I')) and
+      (LWav[2] = Ord('F')) and (LWav[3] = Ord('F')),
+      'Live tone preview produces valid RIFF WAV bytes');
+  finally
+    LBody.Free;
   end;
 end;
 
@@ -336,6 +385,7 @@ begin
       LCancelWorker.Free;
     end;
     CheckSavedExperiment(ARoot);
+    CheckToneRigCodecAndPreview(ARoot);
     if ASmoke then WriteLn('Studio instrumental smoke: ', GChecks,
       ' checks; one durable source-free job, six stems, lineage and actual cancellation')
     else WriteLn('Studio instrumental: ', GChecks,

@@ -7280,3 +7280,628 @@ body.has-now-playing .studio-toast { bottom: 92px; }
     justify-content: flex-end;
   }
 }
+
+/* =====================================================================
+   PYTHIAN STUDIO v49 — DESKTOP FLOATING MODALS (DYNAMIC, DRAG & RESIZE)
+   + PHYSICAL HARDWARE SVG PEDALBOARD, AMP & ELECTRONIC FX RACK
+   ===================================================================== */
+
+.is-desktop-managed {
+  position: fixed !important;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.is-desktop-managed.is-dragging,
+.is-desktop-managed.is-resizing {
+  user-select: none;
+  -webkit-user-select: none;
+  box-shadow: 0 26px 68px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(34, 211, 238, 0.52);
+}
+.is-desktop-managed .is-modal-drag-handle {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.is-desktop-managed.is-dragging .is-modal-drag-handle {
+  cursor: grabbing;
+}
+.modal-resize-grip {
+  display: none;
+}
+@media (min-width: 721px) {
+  .is-desktop-managed .modal-resize-grip {
+    display: flex;
+    position: absolute;
+    z-index: 30;
+  }
+  .is-desktop-managed .modal-resize-grip.is-e {
+    top: 12px;
+    right: 0;
+    bottom: 18px;
+    width: 7px;
+    cursor: ew-resize;
+  }
+  .is-desktop-managed .modal-resize-grip.is-s {
+    left: 12px;
+    right: 18px;
+    bottom: 0;
+    height: 7px;
+    cursor: ns-resize;
+  }
+  .is-desktop-managed .modal-resize-grip.is-se {
+    right: 2px;
+    bottom: 2px;
+    width: 20px;
+    height: 20px;
+    align-items: flex-end;
+    justify-content: flex-end;
+    padding: 2px;
+    color: rgba(148, 163, 184, 0.65);
+    cursor: nwse-resize;
+    border-radius: 4px;
+    transition: color 0.12s ease;
+  }
+  .is-desktop-managed .modal-resize-grip.is-se:hover,
+  .is-desktop-managed.is-resizing .modal-resize-grip.is-se {
+    color: var(--cyan);
+  }
+}
+
+/* Learn Options 2-column responsive layout inside dynamic desktop window */
+.learn-pop-col-left,
+.learn-pop-col-right {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+.learn-style-popover.is-wide-layout .learn-pop-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+}
+.learn-style-popover.is-wide-layout .learn-pop-head {
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+/* Patch slot + Pedalboard & FX Trigger button underneath each patch dropdown */
+.reperf-patch-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.tone-rig-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: linear-gradient(180deg, rgba(30, 41, 59, 0.92), rgba(15, 23, 42, 0.96));
+  color: var(--text);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease, transform 0.08s ease;
+}
+.tone-rig-trigger:hover {
+  border-color: rgba(34, 211, 238, 0.65);
+  box-shadow: 0 0 0 1px rgba(34, 211, 238, 0.20), 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+.tone-rig-trigger:active {
+  transform: translateY(1px);
+}
+.tone-rig-trigger.has-active-rig {
+  border-color: rgba(251, 146, 60, 0.72);
+  background: linear-gradient(180deg, rgba(58, 30, 16, 0.82), rgba(20, 16, 26, 0.96));
+  box-shadow: 0 0 14px rgba(251, 146, 60, 0.16);
+}
+.tone-rig-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  background: #475569;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.6);
+}
+.tone-rig-trigger.has-active-rig .tone-rig-dot {
+  background: #fb923c;
+  box-shadow: 0 0 8px #fb923c, 0 0 2px #fff;
+}
+.tone-rig-btn-lbl {
+  flex: 1 1 auto;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tone-rig-btn-badge {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.75);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: var(--muted);
+  max-width: 112px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tone-rig-trigger.has-active-rig .tone-rig-btn-badge {
+  color: #fed7aa;
+  border-color: rgba(251, 146, 60, 0.55);
+  background: rgba(251, 146, 60, 0.16);
+}
+
+/* Hardware Pedalboard & FX Rack Modal */
+.tone-rig-overlay {
+  z-index: 980;
+}
+.tone-rig-surface {
+  width: min(1040px, calc(100vw - 24px));
+  max-height: min(88vh, 840px);
+  background: radial-gradient(circle at 50% 0%, rgba(30, 41, 59, 0.96), rgba(9, 13, 22, 0.99));
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.85), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  padding: 14px 16px;
+  gap: 10px;
+}
+.tone-rig-head {
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+}
+.tone-rig-head-copy {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.tone-rig-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.tone-rig-badge {
+  background: rgba(251, 146, 60, 0.14);
+  border-color: rgba(251, 146, 60, 0.45);
+  color: #fed7aa;
+}
+
+/* Live Audition Transport Bar */
+.tone-rig-audition-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, rgba(15, 23, 42, 0.95), rgba(10, 15, 28, 0.98));
+  border: 1px solid rgba(34, 211, 238, 0.26);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.5);
+  flex-shrink: 0;
+}
+.tone-rig-play-btn {
+  min-width: 144px;
+  font-weight: 750;
+}
+.tone-rig-play-btn.is-playing {
+  background: linear-gradient(135deg, #f97316, #ea580c);
+  border-color: #fb923c;
+  color: #fff7ed;
+}
+.tone-rig-play-btn.is-loading {
+  opacity: 0.85;
+}
+.tone-rig-seg {
+  display: inline-flex;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-hi);
+  background: var(--bg);
+}
+.tone-seg-btn {
+  padding: 5px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.tone-seg-btn.is-active {
+  background: rgba(34, 211, 238, 0.22);
+  color: #e0f7ff;
+}
+.tone-rig-auto-chk {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.tone-rig-auto-chk input {
+  accent-color: var(--cyan);
+  margin: 0;
+}
+.tone-rig-status {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.tone-rig-status.is-error {
+  color: #fca5a5;
+}
+
+.tone-rig-body {
+  gap: 8px;
+  padding-right: 4px;
+}
+.tone-rig-section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.tone-rig-hint {
+  font-size: 11px;
+}
+
+/* Curated Hardware Preset Strip */
+.hw-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.hw-preset-btn {
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  background: linear-gradient(180deg, rgba(24, 34, 52, 0.92), rgba(14, 20, 34, 0.96));
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, transform 0.08s ease;
+}
+.hw-preset-btn strong {
+  font-size: 12px;
+  font-weight: 700;
+}
+.hw-preset-btn span {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.25;
+}
+.hw-preset-btn:hover {
+  border-color: rgba(34, 211, 238, 0.55);
+  background: linear-gradient(180deg, rgba(30, 44, 68, 0.96), rgba(16, 24, 40, 0.98));
+}
+.hw-preset-btn.is-active {
+  border-color: rgba(251, 146, 60, 0.82);
+  background: linear-gradient(180deg, rgba(66, 33, 18, 0.90), rgba(24, 17, 28, 0.96));
+  box-shadow: 0 0 16px rgba(251, 146, 60, 0.22);
+}
+.hw-preset-btn.is-active strong {
+  color: #ffedd5;
+}
+
+/* Physical Metallic Stompbox Pedalboard Grid */
+.hw-pedalboard-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+  padding: 8px;
+  border-radius: 12px;
+  background:
+    repeating-linear-gradient(90deg, rgba(255,255,255,0.015) 0 2px, transparent 2px 18px),
+    linear-gradient(180deg, #070b13 0%, #0b111e 100%);
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  box-shadow: inset 0 4px 18px rgba(0, 0, 0, 0.72);
+}
+.hw-pedal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 9px 10px 7px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.26);
+  box-shadow:
+    0 10px 22px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -2px 6px rgba(0, 0, 0, 0.45);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, opacity 0.16s ease;
+  opacity: 0.74;
+}
+.hw-pedal.is-on {
+  opacity: 1;
+}
+/* Anodized painted aluminum stompbox chassis themes */
+.hw-pedal.pedal-drive {
+  background: linear-gradient(160deg, #3c1c18 0%, #241215 55%, #160c12 100%);
+}
+.hw-pedal.pedal-drive.is-on {
+  border-color: rgba(251, 146, 60, 0.72);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.6), 0 0 20px rgba(251, 146, 60, 0.16), inset 0 1px 0 rgba(255,255,255,0.18);
+}
+.hw-pedal.pedal-amp {
+  background: linear-gradient(160deg, #272219 0%, #191716 55%, #101014 100%);
+}
+.hw-pedal.pedal-amp.is-on {
+  border-color: rgba(250, 204, 21, 0.68);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.6), 0 0 20px rgba(250, 204, 21, 0.14), inset 0 1px 0 rgba(255,255,255,0.18);
+}
+.hw-pedal.pedal-mod {
+  background: linear-gradient(160deg, #12313a 0%, #0e202b 55%, #0a141e 100%);
+}
+.hw-pedal.pedal-mod.is-on {
+  border-color: rgba(34, 211, 238, 0.72);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.6), 0 0 20px rgba(34, 211, 238, 0.16), inset 0 1px 0 rgba(255,255,255,0.18);
+}
+.hw-pedal.pedal-delay {
+  background: linear-gradient(160deg, #352716 0%, #211912 55%, #141010 100%);
+}
+.hw-pedal.pedal-delay.is-on {
+  border-color: rgba(245, 158, 11, 0.72);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.6), 0 0 20px rgba(245, 158, 11, 0.16), inset 0 1px 0 rgba(255,255,255,0.18);
+}
+.hw-pedal.pedal-reverb {
+  background: linear-gradient(160deg, #201e42 0%, #15152e 55%, #0e0e1e 100%);
+}
+.hw-pedal.pedal-reverb.is-on {
+  border-color: rgba(129, 140, 248, 0.75);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.6), 0 0 20px rgba(129, 140, 248, 0.18), inset 0 1px 0 rgba(255,255,255,0.18);
+}
+.hw-pedal.pedal-warmth {
+  background: linear-gradient(160deg, #132e27 0%, #0f201d 55%, #0a1414 100%);
+}
+.hw-pedal.pedal-warmth.is-on {
+  border-color: rgba(52, 211, 153, 0.72);
+  box-shadow: 0 10px 24px rgba(0,0,0,0.6), 0 0 20px rgba(52, 211, 153, 0.16), inset 0 1px 0 rgba(255,255,255,0.18);
+}
+
+/* Corner metallic screw rivets */
+.hw-screw {
+  position: absolute;
+  top: 7px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: radial-gradient(circle at 35% 35%, #cbd5e1, #475569 65%, #0f172a);
+  box-shadow: 0 1px 1px rgba(0,0,0,0.6);
+}
+.hw-pedal .hw-screw:nth-of-type(1) { left: 8px; }
+.hw-pedal .hw-screw:nth-of-type(2) { right: 8px; }
+
+.hw-pedal-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding-bottom: 5px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+.hw-pedal-title {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.10em;
+  color: #e2e8f0;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+}
+
+/* Glowing Jewel LED Indicators */
+.hw-led {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #1e293b;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.8);
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.hw-pedal.is-on .hw-led.led-orange { background: #fb923c; box-shadow: 0 0 10px #fb923c, 0 0 3px #fff; }
+.hw-pedal.is-on .hw-led.led-gold   { background: #facc15; box-shadow: 0 0 10px #facc15, 0 0 3px #fff; }
+.hw-pedal.is-on .hw-led.led-cyan   { background: #22d3ee; box-shadow: 0 0 10px #22d3ee, 0 0 3px #fff; }
+.hw-pedal.is-on .hw-led.led-amber  { background: #f59e0b; box-shadow: 0 0 10px #f59e0b, 0 0 3px #fff; }
+.hw-pedal.is-on .hw-led.led-indigo { background: #818cf8; box-shadow: 0 0 10px #818cf8, 0 0 3px #fff; }
+.hw-pedal.is-on .hw-led.led-emerald{ background: #34d399; box-shadow: 0 0 10px #34d399, 0 0 3px #fff; }
+
+/* Rotary Knob Grid & Tactile Styling */
+.hw-knobs-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  align-items: start;
+  justify-items: center;
+}
+.hw-knobs-row.hw-knobs-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+}
+.hw-knob-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  cursor: ns-resize;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  padding: 2px;
+  border-radius: 8px;
+  outline: none;
+  transition: transform 0.08s ease;
+}
+.hw-knob-wrap:focus-visible {
+  box-shadow: 0 0 0 2px var(--cyan);
+}
+.hw-knob-wrap:hover .hw-knob-svg,
+.hw-knob-wrap.is-turning .hw-knob-svg {
+  filter: drop-shadow(0 0 6px rgba(34, 211, 238, 0.35));
+}
+.hw-knob-svg {
+  display: block;
+  width: 54px;
+  height: 54px;
+}
+.hw-knobs-4 .hw-knob-svg {
+  width: 50px;
+  height: 50px;
+}
+.hw-knob-label {
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #cbd5e1;
+}
+.hw-knob-val {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--muted);
+  background: rgba(2, 6, 15, 0.65);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  border-radius: 4px;
+  padding: 0 5px;
+  min-width: 32px;
+  text-align: center;
+}
+
+/* Amp Pickup/Cabinet Hardware Switches & Mod Mode Pills */
+.hw-amp-switches {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.hw-mini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.hw-mini-field span {
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #cbd5e1;
+}
+.hw-mini-field select {
+  width: 100%;
+  min-width: 0;
+  background: rgba(8, 12, 22, 0.92);
+  border: 1px solid rgba(250, 204, 21, 0.30);
+  border-radius: 6px;
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  padding: 4px 6px;
+}
+.hw-mod-strip {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 4px;
+}
+.hw-mod-pill {
+  padding: 3px 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(8, 14, 24, 0.72);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.hw-mod-pill.is-active {
+  border-color: var(--cyan);
+  background: rgba(34, 211, 238, 0.20);
+  color: #e0f7ff;
+}
+
+/* Chrome Stompbox Footswitch */
+.hw-foot-zone {
+  display: flex;
+  justify-content: center;
+  padding-top: 2px;
+}
+.hw-stomp-btn {
+  border: 0;
+  background: transparent;
+  padding: 2px;
+  cursor: pointer;
+  border-radius: 999px;
+  transition: transform 0.08s ease, filter 0.12s ease;
+}
+.hw-stomp-btn:hover {
+  filter: drop-shadow(0 0 6px rgba(226, 232, 240, 0.35));
+}
+.hw-stomp-btn:active {
+  transform: scale(0.90);
+}
+
+.tone-rig-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+.tone-rig-actions-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+@media (max-width: 980px) {
+  .hw-pedalboard-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .hw-presets-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 640px) {
+  .hw-pedalboard-grid {
+    grid-template-columns: 1fr;
+    padding: 7px;
+  }
+  .hw-presets-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tone-rig-surface {
+    width: calc(100vw - 12px);
+    max-height: 92dvh;
+    padding: 10px 10px;
+  }
+  .tone-rig-audition-bar {
+    gap: 6px;
+  }
+  .tone-rig-status {
+    width: 100%;
+    margin-left: 0;
+  }
+  .tone-rig-actions {
+    flex-wrap: wrap;
+  }
+}

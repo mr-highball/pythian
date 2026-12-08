@@ -133,6 +133,7 @@ uses
   jsonscanner,
   pythian.hash,
   pythian.percussion,
+  pythian.tone.rig,
   pythian.wave.stream,
   pythian.tools.path,
   pythian.tools.studio.instrumental.config,
@@ -1300,7 +1301,7 @@ begin
     'percussion_kit|orchestration_mode|aux_percussion|style_id|style_blend|multi_graph|' +
     'auto_save_style_name|base_style_id|base_style_weight|base_style_sound|' +
     'physical_strings|physical_quality|adaptive_timbre_enabled|adaptive_timbre_pct|' +
-    'harmonic_clash_guard|enabled_parts|levels|variant_label|');
+    'harmonic_clash_guard|enabled_parts|levels|variant_label|tone_rigs|');
   Need(Text(AWrite, 'format') = StudioJobWriteFormat, 'Unsupported Studio job format');
   LJobId := Text(AWrite, 'job_id');
   Need(SafeId(LJobId), 'Invalid job identifier');
@@ -1617,7 +1618,17 @@ begin
               (Length(Trim(AWrite.Strings['variant_label'])) <= 80), 'variant_label must be text up to 80 chars');
             LChanged := True;
           end;
-          Need(LChanged, 'Change a sound, engine, or part toggle before rendering again');
+          if AWrite.Find('tone_rigs') <> nil then
+          begin
+            Need((AWrite.Find('tone_rigs').JSONType = jtArray) and
+              (AWrite.Arrays['tone_rigs'].Count = 3), 'tone_rigs must be a 3-element array');
+            for LIndex := 0 to 2 do
+              Need((AWrite.Arrays['tone_rigs'][LIndex].JSONType = jtNull) or
+                (AWrite.Arrays['tone_rigs'][LIndex].JSONType = jtObject),
+                'tone_rigs entries must be objects or null');
+            LChanged := True;
+          end;
+          Need(LChanged, 'Change a sound, engine, tone rig, or part toggle before rendering again');
         end
         else
         begin

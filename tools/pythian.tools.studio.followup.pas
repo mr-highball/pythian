@@ -41,10 +41,10 @@ uses Classes, SysUtils, StrUtils, Math, pythian.audio, pythian.bus, pythian.time
   pythian.music.controls, pythian.music.articulation, pythian.music.stream, pythian.music.decisions, pythian.music.replay,
   pythian.mix.recipe, pythian.effects, pythian.effects.catalog, pythian.effects.rack,
   pythian.acoustic.profile, pythian.phys.types, pythian.phys.performer.fretted,
-  pythian.phys.render,
+  pythian.phys.render, pythian.tone.rig,
   pythian.tools.studio.jobs, pythian.tools.studio.decisions, pythian.tools.studio.notes,
   pythian.tools.studio.instrumental.config, pythian.tools.studio.instrumental.output,
-  pythian.tools.studio.sounds, pythian.tools.json,
+  pythian.tools.studio.sounds, pythian.tools.studio.tone, pythian.tools.json,
   pythian.tools.studio.style.candidate, pythian.tools.studio.styles,
   pythian.wfc.semantic.style;
 
@@ -173,7 +173,10 @@ var
   LDrumSettings: TPercussionSettings;
   LOverrideKit: TPercussionCharacter;
   LHasOverrideKit: Boolean;
-  LKitKey, LPhysQualStr, LVariantSummary, LPartsSum, LCustomLabel, LMetaPath: String;
+  LKitKey, LPhysQualStr, LVariantSummary, LPartsSum, LCustomLabel, LMetaPath, LToneSum: String;
+  LRoleToneRigs: TRoleToneRigs;
+  LHasAnyToneRig: Boolean;
+  LExtraToneTailSec: Double;
   LMaster: TAudioSamples;
   LStems: TBusSampleBlocks;
   LRootId, LRootPlan, LPlanHash: String;
@@ -245,6 +248,9 @@ begin
   FillChar(LDrums, SizeOf(LDrums), 0);
   for I := 0 to 5 do LEnabledParts[I] := True;
   InitPhysicalRoleLedgers(LPhysLedgers);
+  InitRoleToneRigs(LRoleToneRigs);
+  LHasAnyToneRig := False;
+  LExtraToneTailSec := 0.0;
   for I := 0 to 2 do
   begin
     LPhysOpenIdx[I] := nil;
@@ -370,6 +376,17 @@ begin
         if not LEnabledParts[I] then LAllPartsEnabled := False;
       end;
     end;
+    if ARequest.Find('tone_rigs') <> nil then
+    begin
+      ValidateStudioToneRigs(ARequest.Find('tone_rigs'));
+      DecodeRoleToneRigs(ARequest.Find('tone_rigs'), LRoleToneRigs);
+      for I := 0 to 2 do
+        if IsRoleToneRigActive(LRoleToneRigs[I]) then
+        begin
+          LHasAnyToneRig := True;
+          LExtraToneTailSec := Max(LExtraToneTailSec, ToneRigExtraTailSeconds(LRoleToneRigs[I]));
+        end;
+    end;
 
     { Choose score journal: performed_decisions captures post-production grooves & chords on
       v48+ tracks; legacy tracks fall back seamlessly to decisions! }
@@ -435,6 +452,7 @@ begin
         'Choose full instrument recipes for this saved track');
       LInstIds[I] := Trim(LSettings.Arrays['instruments'].Strings[I]);
       LPhysLedgers[I].DefaultInstrumentId := LInstIds[I];
+      LPhysLedgers[I].ToneRig := LRoleToneRigs[I];
       if LEnabledParts[I] and TryMapRecipeIdToPhysicalKind(LInstIds[I], LPhysKind) then
         LHasPotentialPhysical := True;
       LInstruments[I] := CreateStudioRecipeInstrument(StudioPlaylistInstrumentZones,
@@ -473,14 +491,17 @@ begin
     end;
 
     LOptions := DefaultInstrumentStreamOptions(LScoreReceipt.Int64s['music_frames']);
+    LMixRecipe := StudioSoundMix(LSettings, LReplayRate);
+    if LExtraToneTailSec > 0.0 then
+      LMixRecipe.TailSeconds := Max(LMixRecipe.TailSeconds, Min(8.0, 1.0 + LExtraToneTailSec));
     LResources := StudioInstrumentalOutputEstimateFrames(LOptions.MusicFrames,
-      StudioSoundTailFrames(LSettings, LReplayRate), LReplayRate);
+      Max(StudioSoundTailFrames(LSettings, LReplayRate),
+        SampleFramesFromSeconds(LMixRecipe.TailSeconds, LReplayRate)), LReplayRate);
     LOptions.TailFrames := LResources.Int64s['tail_frames'];
     LOptions.Seed := LMeta.Int64s['seed'];
     LOptions.VoiceLimit := LMeta.Integers['voice_limit'];
     LOptions.WorkLimit := LMeta.Integers['work_limit'];
 
-    LMixRecipe := StudioSoundMix(LSettings, LReplayRate);
     { Apply Adaptive Timbre override cleanly onto part buses when enabled }
     if LAdaptEnabled and (LAdaptPct > 0) and
        (LMeta.Find('adaptive_timbre') <> nil) and (LMeta.Find('adaptive_timbre').JSONType = jtObject) and
@@ -505,6 +526,17 @@ begin
       end;
     end;
 
+    { Append per-role pedalboard / FX rack onto non-physical/electronic part buses;
+      physical string roles receive their exact WDF amp + post-amp pedal chain
+      inside RenderPhysicalRoleStemsParallel. }
+    LUsePhysicalPath := (not LNoteEdit) and LPhysEnabled and LHasPotentialPhysical and
+      (LResources.Int64s['frame_count'] <= StudioMasterOnlyThresholdFrames);
+    if (not LNoteEdit) and LHasAnyToneRig then
+      for I := 0 to 2 do
+        if IsRoleToneRigActive(LRoleToneRigs[I]) and
+           (not (LUsePhysicalPath and TryMapRecipeIdToPhysicalKind(LInstIds[I], LPhysKind))) then
+          AppendToneRigEffects(LMixRecipe.Parts[I].Effects, LRoleToneRigs[I], False, LReplayRate);
+
     for I := 0 to 5 do
     begin
       LUserLevels[I] := 1.0;
@@ -519,8 +551,7 @@ begin
       LReplayRate, LResources.Int64s['frame_count'],
       LSettings.Arrays['levels'], LOptions.Seed, LMixRecipe);
 
-    LUsePhysicalPath := (not LNoteEdit) and LPhysEnabled and (not LOutput.MasterOnly) and
-      LHasPotentialPhysical and (LResources.Int64s['frame_count'] <= StudioMasterOnlyThresholdFrames);
+    LUsePhysicalPath := LUsePhysicalPath and (not LOutput.MasterOnly);
     LUseCustomLoop := (not LNoteEdit) and (LUsePhysicalPath or LHarmGuard or (not LAllPartsEnabled));
     LPhysAnyRendered := False;
 
@@ -855,6 +886,11 @@ begin
             AppendSummaryPart(LInstIds[I]);
       end;
       if LHasOverrideKit then AppendSummaryPart('Kit: ' + LKitKey);
+      if LHasAnyToneRig then
+      begin
+        LToneSum := StudioToneRigsSummary(LRoleToneRigs);
+        if LToneSum <> '' then AppendSummaryPart(LToneSum);
+      end;
       if LVariantSummary = '' then AppendSummaryPart('Re-Render WAV');
     end
     else
@@ -894,6 +930,8 @@ begin
       LEnabledArr := TJSONArray.Create;
       for I := 0 to 5 do LEnabledArr.Add(LEnabledParts[I]);
       LReplayMeta.Add('enabled_parts', LEnabledArr);
+      if LHasAnyToneRig then
+        LReplayMeta.Add('tone_rigs', EncodeRoleToneRigs(LRoleToneRigs));
 
       case LPhysQuality of
         pqtDraft:    begin LPhysQualStr := 'draft';    LPhysSimRate := LReplayRate; end;

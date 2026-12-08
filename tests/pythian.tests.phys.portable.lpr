@@ -51,7 +51,10 @@ uses
   pythian.phys.telemetry,
   pythian.phys.rig,
   pythian.phys.section,
-  pythian.phys.render;
+  pythian.phys.render,
+  pythian.effects.catalog,
+  pythian.effects.rack,
+  pythian.tone.rig;
 
 procedure Check(const ACond: Boolean; const AMsg: String);
 begin
@@ -100,11 +103,77 @@ begin
     ' f0=', FloatToStr(Round(LModes[0].FreqHz * 10) / 10), ' Hz');
 end;
 
+procedure RunPortableToneRigCheck;
+var
+  LP: TToneRigPreset;
+  LPresets: TToneRigPresets;
+  LProfStock, LProfFuzz, LProfClean: TPhysicalRigProfile;
+  LDry, LWet: array of Single;
+  I, LFrames: Integer;
+  LPhase, LDiffEnergy, LMaxAbs: Double;
+  LFx: TCatalogEffectRecipes;
+begin
+  Check(ClassifyInstrumentToneFamily('fuzz-guitar') = trfElectricGuitar, 'fuzz-guitar family');
+  Check(ClassifyInstrumentToneFamily('picked-rock-bass') = trfBass, 'picked-rock-bass family');
+  Check(ClassifyInstrumentToneFamily('unison-pad') = trfSynthElectronic, 'unison-pad family');
+  Check(ClassifyInstrumentToneFamily('acoustic-guitar') = trfAcousticStrings, 'acoustic-guitar family');
+
+  LPresets := ToneRigPresetsForFamily(trfElectricGuitar);
+  Check(Length(LPresets) >= 6, 'Electric guitar preset count >= 6');
+  Check(not IsRoleToneRigActive(LPresets[0].Rig), 'Stock preset is bypassed');
+  Check(FindToneRigPreset(trfElectricGuitar, 'desert_fuzz', LP), 'Find desert_fuzz');
+  Check(IsRoleToneRigActive(LP.Rig), 'desert_fuzz is active');
+
+  LProfStock := DefaultPhysicalRigProfile(pikElectricGuitarClean, pqtDraft);
+  LProfFuzz := LProfStock;
+  ApplyToneRigToPhysicalProfile(LProfFuzz, LP.Rig);
+  Check(LProfFuzz.Amp.InputGainDb > LProfStock.Amp.InputGainDb, 'Fuzz preset increases WDF amp drive');
+  Check(LProfFuzz.Amp.FuzzPedalAmount > 0.5, 'Fuzz preset engages WDF fuzz stage');
+  Check(LProfFuzz.Speaker.Kind = ckClosed4x12Greenback, 'Fuzz preset selects 4x12 Greenback cab');
+
+  Check(FindToneRigPreset(trfElectricGuitar, 'glass_chorus', LP), 'Find glass_chorus');
+  LProfClean := LProfStock;
+  ApplyToneRigToPhysicalProfile(LProfClean, LP.Rig);
+  Check(LProfClean.Amp.InputGainDb < LProfFuzz.Amp.InputGainDb, 'Clean preset has lower drive than fuzz');
+  Check(LProfClean.Pickup.Kind = pkSingleCoil, 'Clean preset selects single-coil pickup');
+
+  Check(FindToneRigPreset(trfSynthElectronic, 'shimmer_cathedral', LP), 'Find shimmer_cathedral');
+  LFx := BuildToneRigPostEffects(LP.Rig, False, 48000);
+  Check(Length(LFx) >= 3, 'Synth shimmer rig builds multi-effect rack');
+  Check(ToneRigExtraTailSeconds(LP.Rig) > 0.5, 'Reverb/delay rig requests extra tail');
+
+  LFrames := 4800;
+  SetLength(LDry, LFrames * 2);
+  SetLength(LWet, LFrames * 2);
+  for I := 0 to LFrames - 1 do
+  begin
+    LPhase := 2.0 * Pi * 220.0 * I / 48000.0;
+    LDry[I * 2] := 0.35 * Sin(LPhase) * Exp(-3.5 * I / LFrames);
+    LDry[I * 2 + 1] := LDry[I * 2];
+    LWet[I * 2] := LDry[I * 2];
+    LWet[I * 2 + 1] := LDry[I * 2 + 1];
+  end;
+  ApplyToneRigPostChainToStereoSamples(LWet, LFrames, 48000, LP.Rig, False);
+  LDiffEnergy := 0.0;
+  LMaxAbs := 0.0;
+  for I := 0 to High(LWet) do
+  begin
+    Check((not IsNan(LWet[I])) and (not IsInfinite(LWet[I])), 'Tone rig sample finite');
+    if Abs(LWet[I]) > LMaxAbs then LMaxAbs := Abs(LWet[I]);
+    LDiffEnergy := LDiffEnergy + Sqr(LWet[I] - LDry[I]);
+  end;
+  Check(LMaxAbs <= 1.05, 'Tone rig output peak bounded');
+  Check(Sqrt(LDiffEnergy / Length(LWet)) > 0.005, 'Active tone rig audibly transforms stereo signal');
+  WriteLn('PASS portable tone rig presets + WDF/post-FX DSP (fx=', Length(LFx),
+    ' peak=', FloatToStr(Round(LMaxAbs * 1000) / 1000), ')');
+end;
+
 begin
   RunPortableRigCheck('fuzz-guitar', 64, 12000);
   RunPortableRigCheck('acoustic-guitar', 52, 12000);
   RunPortableRigCheck('solo-violin', 69, 14000);
   RunPortableRigCheck('grand-piano', 60, 12000);
   RunPortableMeshCheck;
+  RunPortableToneRigCheck;
   WriteLn('ALL PORTABLE PHYSICAL MODELING CHECKS PASSED.');
 end.

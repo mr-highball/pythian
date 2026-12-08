@@ -33,6 +33,9 @@ uses
   JS,
   Web,
   SysUtils,
+  pythian.tone.rig,
+  pythian.studio.modals,
+  pythian.studio.tonerig,
   pythian.studio.voxel3d,
   pythian.studio.xray;
 
@@ -162,6 +165,9 @@ type
     FGraphMode: String; // 'xray' | 'lattice'
     FVoxelStage: TStudioVoxelLattice3D;
     FClipXRay: TStudioClipXRay;
+    FModalMgr: TStudioModalManager;
+    FToneRigModal: TStudioToneRigModal;
+    FReperfToneRigs: TRoleToneRigs;
     FVoxelLoadedJobId: String;
     FVoxelScrubbing: Boolean;
     FLastTickMs: Double;
@@ -371,6 +377,9 @@ type
       const ACustomAlbumId: String);
     procedure RenderActiveChildTakes;
     procedure ApplyReperfPartPreset(const AP0, AP1, AP2, AP3, AP4, AP5: Boolean);
+    procedure SyncReperfToneButtons;
+    procedure OpenReperfToneRig(const ARole: Integer);
+    procedure HandleToneRigApplied(const ARole: Integer; const ARig: TRoleToneRig);
     function ReadIsolationMultiGraph(const APartPrefix, ALayerPrefix: String;
       var AMultiGraph: TJSObject; out AHasAnyEnabled: Boolean): Boolean;
     procedure RenderAlbumTile(const AGrid: TJSElement; const AKind, AKey, ATitle,
@@ -1465,6 +1474,7 @@ begin
   FSamplesCollection := '';
   FExpandedSources := TJSObject.new;
   FExpandedTrackParents := TJSObject.new;
+  InitRoleToneRigs(FReperfToneRigs);
   FCleanupMode := False;
   FSelectedClipIds := TJSObject.new;
   FUploadFile := nil;
@@ -6107,43 +6117,13 @@ begin
   if LBack <> nil then LBack.removeAttribute('hidden');
   LPop.removeAttribute('hidden');
 
-  // Anchor cleanly beside the tapped Learn button on desktop; on mobile (<=640px) CSS pins it to 100dvh
+  // Desktop modal manager handles dynamic sizing, smart centered positioning, drag, resize & in-memory session recall
   if LPop.querySelector('.learn-pop-body') <> nil then
     LPop.querySelector('.learn-pop-body').scrollTop := 0;
-  LVw := window.innerWidth;
-  LVh := window.innerHeight;
-  if LVw <= 640.0 then
-  begin
-    TJSHTMLElement(LPop).style.removeProperty('left');
-    TJSHTMLElement(LPop).style.removeProperty('top');
-  end
-  else
-  begin
-    LPopRect := LPop.getBoundingClientRect;
-    LPopW := Max(280.0, LPopRect.width);
-    LPopH := Max(180.0, LPopRect.height);
-    LMaxBottom := LVh - 12.0;
-    if AAnchor <> nil then
-    begin
-      LRect := AAnchor.getBoundingClientRect;
-      LLeft := LRect.left + (LRect.width - LPopW) * 0.5;
-      if LRect.bottom + 8.0 + LPopH <= LMaxBottom then
-        LTop := LRect.bottom + 8.0
-      else if LRect.top - 8.0 - LPopH >= 12.0 then
-        LTop := LRect.top - 8.0 - LPopH
-      else
-        LTop := Max(12.0, (LMaxBottom - LPopH) * 0.5);
-    end
-    else
-    begin
-      LLeft := (LVw - LPopW) * 0.5;
-      LTop := Max(12.0, (LMaxBottom - LPopH) * 0.5);
-    end;
-    LLeft := Max(10.0, Min(LVw - LPopW - 10.0, LLeft));
-    LTop := Max(12.0, Min(Max(12.0, LMaxBottom - LPopH), LTop));
-    TJSHTMLElement(LPop).style.setProperty('left', IntToStr(Round(LLeft)) + 'px');
-    TJSHTMLElement(LPop).style.setProperty('top', IntToStr(Round(LTop)) + 'px');
-  end;
+  if FModalMgr <> nil then
+    FModalMgr.ApplyLayout('learn-style-popover', False);
+  if (AAnchor <> nil) then
+    { Anchor acknowledged; desktop layout stays comfortably proportioned in viewport };
   ActivateModalFocus(LPop, El('btn-learn-pop-fresh'));
 
   if FOnline and ((FStyles = nil) or (FStyles.length = 0)) then
@@ -6214,26 +6194,13 @@ begin
   end;
 end;
 
-procedure ClampLearnStylePopoverPosition;
 var
-  LPop: TJSElement;
-  LRect: TJSDOMRect;
-  LVw, LVh, LTop, LMaxTop: Double;
+  GStudioModalMgr: TStudioModalManager = nil;
+
+procedure ClampLearnStylePopoverPosition;
 begin
-  LPop := document.getElementById('learn-style-popover');
-  if (LPop = nil) or LPop.hasAttribute('hidden') then Exit;
-  LVw := window.innerWidth;
-  LVh := window.innerHeight;
-  if LVw <= 640.0 then
-  begin
-    TJSHTMLElement(LPop).style.removeProperty('left');
-    TJSHTMLElement(LPop).style.removeProperty('top');
-    Exit;
-  end;
-  LRect := LPop.getBoundingClientRect;
-  LMaxTop := Max(12.0, LVh - 12.0 - LRect.height);
-  LTop := Max(12.0, Min(LMaxTop, LRect.top));
-  TJSHTMLElement(LPop).style.setProperty('top', IntToStr(Round(LTop)) + 'px');
+  if GStudioModalMgr <> nil then
+    GStudioModalMgr.ClampVisible('learn-style-popover');
 end;
 
 procedure SyncAdaptiveTimbreUI;
@@ -6873,6 +6840,13 @@ begin
   LWrite['adaptive_timbre_enabled'] := LAdaptPct > 0;
   LWrite['adaptive_timbre_pct'] := LAdaptPct;
   LWrite['enabled_parts'] := LEnabledParts;
+  if IsRoleToneRigActive(FReperfToneRigs[0]) or
+     IsRoleToneRigActive(FReperfToneRigs[1]) or
+     IsRoleToneRigActive(FReperfToneRigs[2]) then
+    LWrite['tone_rigs'] := TJSArray.new(
+      TStudioToneRigModal.EncodeRigToJS(FReperfToneRigs[0]),
+      TStudioToneRigModal.EncodeRigToJS(FReperfToneRigs[1]),
+      TStudioToneRigModal.EncodeRigToJS(FReperfToneRigs[2]));
   if LVarLabel <> '' then
     LWrite['variant_label'] := LVarLabel;
 
@@ -8772,6 +8746,15 @@ begin
     end;
   if InputEl('reperf-variant-label') <> nil then
     InputEl('reperf-variant-label').value := '';
+  InitRoleToneRigs(FReperfToneRigs);
+  if isArray(FActiveXRay['tone_rigs']) then
+  begin
+    for I := 0 to Min(2, TJSArray(FActiveXRay['tone_rigs']).length - 1) do
+      if isObject(TJSArray(FActiveXRay['tone_rigs'])[I]) then
+        FReperfToneRigs[I] := TStudioToneRigModal.DecodeRigFromJS(
+          TJSObject(TJSArray(FActiveXRay['tone_rigs'])[I]));
+  end;
+  SyncReperfToneButtons;
   RenderActiveChildTakes;
 
   // 3. Stage 3-Pill X-Ray Health Strip
@@ -11568,6 +11551,89 @@ begin
   for I := 0 to 5 do
     if InputEl('reperf-part-' + IntToStr(I)) <> nil then
       InputEl('reperf-part-' + IntToStr(I)).checked := LFlags[I];
+end;
+
+procedure TStudioLearnWorkbench.SyncReperfToneButtons;
+const
+  CSelIds: array[0..2] of String = ('reperf-bass', 'reperf-harmony', 'reperf-lead');
+var
+  I: Integer;
+  LSel: TJSHTMLSelectElement;
+  LInstId, LBadge: String;
+  LFam: TToneRigFamily;
+  LBtn, LLblEl, LBadgeEl: TJSElement;
+  LActive: Boolean;
+begin
+  for I := 0 to 2 do
+  begin
+    LSel := SelectEl(CSelIds[I]);
+    LInstId := '';
+    if LSel <> nil then LInstId := Trim(LSel.value);
+    LFam := ClassifyInstrumentToneFamily(LInstId);
+    LBtn := El('btn-tone-rig-' + IntToStr(I));
+    LLblEl := El('tone-rig-btn-lbl-' + IntToStr(I));
+    LBadgeEl := El('tone-rig-btn-badge-' + IntToStr(I));
+    LActive := IsRoleToneRigActive(FReperfToneRigs[I]);
+    if LLblEl <> nil then
+      LLblEl.textContent := ToneRigButtonLabel(LFam);
+    if LBadgeEl <> nil then
+    begin
+      if LActive then
+      begin
+        LBadge := Trim(FReperfToneRigs[I].PresetLabel);
+        if (LBadge = '') or (LowerCase(LBadge) = 'stock') then LBadge := 'Custom';
+        LBadgeEl.textContent := LBadge;
+      end
+      else
+        LBadgeEl.textContent := 'Stock';
+    end;
+    if LBtn <> nil then
+    begin
+      if LActive then LBtn.classList.add('has-active-rig')
+      else LBtn.classList.remove('has-active-rig');
+    end;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.OpenReperfToneRig(const ARole: Integer);
+const
+  CSelIds: array[0..2] of String = ('reperf-bass', 'reperf-harmony', 'reperf-lead');
+var
+  LSel: TJSHTMLSelectElement;
+  LInstId, LInstCaption, LJobId: String;
+  LPhysOn, LHarmOn: Boolean;
+begin
+  if (FToneRigModal = nil) or (ARole < 0) or (ARole > 2) then Exit;
+  LSel := SelectEl(CSelIds[ARole]);
+  LInstId := '';
+  LInstCaption := '';
+  if LSel <> nil then
+  begin
+    LInstId := Trim(LSel.value);
+    if (LSel.selectedIndex >= 0) and (LSel.selectedIndex < LSel.options.length) then
+      LInstCaption := Trim(TJSHTMLOptionElement(LSel.options[LSel.selectedIndex]).textContent);
+  end;
+  if LInstId = '' then Exit;
+  LJobId := FActiveXRayJobId;
+  if LJobId = '' then LJobId := FResultJobId;
+  LPhysOn := (SelectEl('reperf-phys-quality') = nil) or
+    (LowerCase(Trim(SelectEl('reperf-phys-quality').value)) <> 'off');
+  LHarmOn := (SelectEl('reperf-harm-guard') = nil) or
+    (LowerCase(Trim(SelectEl('reperf-harm-guard').value)) <> 'off');
+  PauseStagePlaybackIfPlaying;
+  FToneRigModal.OpenForRole(ARole, LJobId, LInstId, LInstCaption, LPhysOn, LHarmOn, FReperfToneRigs[ARole]);
+end;
+
+procedure TStudioLearnWorkbench.HandleToneRigApplied(const ARole: Integer; const ARig: TRoleToneRig);
+begin
+  if (ARole < 0) or (ARole > 2) then Exit;
+  FReperfToneRigs[ARole] := ARig;
+  NormalizeRoleToneRig(FReperfToneRigs[ARole]);
+  SyncReperfToneButtons;
+  if IsRoleToneRigActive(FReperfToneRigs[ARole]) then
+    ShowToast('Applied "' + FReperfToneRigs[ARole].PresetLabel + '" — click Re-Render Child WAV to render!')
+  else
+    ShowToast('Reset role tone rig to Stock.');
 end;
 
 function TStudioLearnWorkbench.TrackRootParentId(const AJob: TJSObject): String;
@@ -15378,7 +15444,9 @@ begin
     end;
     if LKe.key = 'Escape' then
     begin
-      if (El('confirm-modal') <> nil) and (not El('confirm-modal').hasAttribute('hidden')) then
+      if (FToneRigModal <> nil) and FToneRigModal.IsOpen then
+        FToneRigModal.Close
+      else if (El('confirm-modal') <> nil) and (not El('confirm-modal').hasAttribute('hidden')) then
         CloseConfirmModal
       else if (El('upload-modal') <> nil) and (not El('upload-modal').hasAttribute('hidden')) then
         CloseUploadModal
@@ -15388,6 +15456,8 @@ begin
         CloseStyleRenameModal
       else if (El('album-pick-modal') <> nil) and (not El('album-pick-modal').hasAttribute('hidden')) then
         CloseAlbumPickModal
+      else if (El('learn-style-popover') <> nil) and (not El('learn-style-popover').hasAttribute('hidden')) then
+        HideLearnStylePopover
       else if (El('slicer-ctx-popover') <> nil) and (not El('slicer-ctx-popover').hasAttribute('hidden')) then
         HideSlicerContextPopover
       else if FToolsOpen then
@@ -15407,8 +15477,43 @@ begin
   Listen(El('btn-cmp-before'), 'click', procedure(AE: TJSEvent) begin PlayCompareSlot('before'); end);
   Listen(El('btn-cmp-after'), 'click', procedure(AE: TJSEvent) begin PlayCompareSlot('after'); end);
 
-  // Re-Perform & Passage Re-Solve
+  // Re-Perform, Pedalboard Tone Rig Modal & Passage Re-Solve
   Listen(El('btn-reperform'), 'click', procedure(AE: TJSEvent) begin StartReperform; end);
+  FToneRigModal := TStudioToneRigModal.Create(@XRayApiFetch, @HandleToneRigApplied);
+  FToneRigModal.BindEvents;
+  Listen(El('btn-tone-rig-0'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(0); end);
+  Listen(El('btn-tone-rig-1'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(1); end);
+  Listen(El('btn-tone-rig-2'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(2); end);
+  Listen(El('reperf-bass'), 'change', procedure(AE: TJSEvent) begin SyncReperfToneButtons; end);
+  Listen(El('reperf-harmony'), 'change', procedure(AE: TJSEvent) begin SyncReperfToneButtons; end);
+  Listen(El('reperf-lead'), 'change', procedure(AE: TJSEvent) begin SyncReperfToneButtons; end);
+  SyncReperfToneButtons;
+
+  // Unified Desktop Floating Modal Manager (dynamic viewport sizing, drag, resize & in-memory session memory)
+  FModalMgr := TStudioModalManager.Create;
+  GStudioModalMgr := FModalMgr;
+  FModalMgr.RegisterModal('learn-style-popover', 'learn-style-popover', '', '.learn-pop-head',
+    420, 360, 820, 0.52, 0.0, 580);
+  FModalMgr.RegisterModal('tone-rig-modal', 'tone-rig-modal', '.tone-rig-surface', '.tone-rig-head',
+    640, 480, 1120, 0.78, 0.86, 0);
+  FModalMgr.RegisterModal('studio-tools-drawer', 'studio-tools-drawer', '.tools-drawer-inner', '.tools-drawer-head',
+    560, 360, 1240, 0.82, 0.72, 0);
+  FModalMgr.RegisterModal('upload-modal', 'upload-modal', '.studio-modal', '.modal-head',
+    440, 320, 760, 0.46, 0.0, 0);
+  FModalMgr.RegisterModal('confirm-modal', 'confirm-modal', '.studio-modal', '.modal-head',
+    360, 200, 620, 0.36, 0.0, 0);
+  FModalMgr.RegisterModal('album-modal', 'album-modal', '.studio-modal', '.modal-head',
+    400, 260, 660, 0.38, 0.0, 0);
+  FModalMgr.RegisterModal('style-rename-modal', 'style-rename-modal', '.studio-modal', '.modal-head',
+    380, 220, 620, 0.36, 0.0, 0);
+  FModalMgr.RegisterModal('album-pick-modal', 'album-pick-modal', '.studio-modal', '.modal-head',
+    420, 320, 700, 0.42, 0.0, 0);
+  FModalMgr.RegisterModal('clip-xray-backdrop', 'clip-xray-backdrop', '.clip-xray-dialog', '.clip-xray-head',
+    600, 420, 1220, 0.82, 0.86, 0);
+  FModalMgr.RegisterModal('inst-picker-modal', 'inst-picker-modal', '', '.inst-modal-head',
+    520, 400, 960, 0.62, 0.78, 0);
+  FModalMgr.RegisterModal('palette-picker-modal', 'palette-picker-modal', '', '.inst-modal-head',
+    460, 340, 820, 0.50, 0.70, 0);
   Listen(El('btn-reperf-preset-all'), 'click', procedure(AE: TJSEvent)
   begin
     ApplyReperfPartPreset(True, True, True, True, True, True);

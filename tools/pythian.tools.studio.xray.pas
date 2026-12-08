@@ -1783,6 +1783,8 @@ begin
       Result.Add('harmonic_clash_guard', LReperfObj.Get('harmonic_clash_guard', False));
       if (LReperfObj.Find('enabled_parts') <> nil) and (LReperfObj.Find('enabled_parts').JSONType = jtArray) then
         Result.Add('enabled_parts', LReperfObj.Arrays['enabled_parts'].Clone);
+      if (LReperfObj.Find('tone_rigs') <> nil) and (LReperfObj.Find('tone_rigs').JSONType = jtArray) then
+        Result.Add('tone_rigs', LReperfObj.Arrays['tone_rigs'].Clone);
     end
     else
     begin

@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=43">
+  <link rel="stylesheet" href="studio.css?v=49">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -2078,9 +2078,30 @@ SOFTWARE.
                     <option value="100">100% · Full</option>
                   </select>
                 </label>
-                <label class="field"><span>Bass Patch</span><select id="reperf-bass"></select></label>
-                <label class="field"><span>Chords Patch</span><select id="reperf-harmony"></select></label>
-                <label class="field"><span>Lead Patch</span><select id="reperf-lead"></select></label>
+                <div class="reperf-patch-slot">
+                  <label class="field"><span>Bass Patch</span><select id="reperf-bass"></select></label>
+                  <button id="btn-tone-rig-0" type="button" class="tone-rig-trigger" title="Open hardware pedalboard, amp & FX rack with live sample preview">
+                    <span class="tone-rig-dot" aria-hidden="true"></span>
+                    <span id="tone-rig-btn-lbl-0" class="tone-rig-btn-lbl">Bass Rig &amp; Pedals</span>
+                    <span id="tone-rig-btn-badge-0" class="tone-rig-btn-badge">Stock</span>
+                  </button>
+                </div>
+                <div class="reperf-patch-slot">
+                  <label class="field"><span>Chords Patch</span><select id="reperf-harmony"></select></label>
+                  <button id="btn-tone-rig-1" type="button" class="tone-rig-trigger" title="Open hardware pedalboard, amp & FX rack with live sample preview">
+                    <span class="tone-rig-dot" aria-hidden="true"></span>
+                    <span id="tone-rig-btn-lbl-1" class="tone-rig-btn-lbl">Pedals &amp; Amp</span>
+                    <span id="tone-rig-btn-badge-1" class="tone-rig-btn-badge">Stock</span>
+                  </button>
+                </div>
+                <div class="reperf-patch-slot">
+                  <label class="field"><span>Lead Patch</span><select id="reperf-lead"></select></label>
+                  <button id="btn-tone-rig-2" type="button" class="tone-rig-trigger" title="Open hardware pedalboard, amp & FX rack with live sample preview">
+                    <span class="tone-rig-dot" aria-hidden="true"></span>
+                    <span id="tone-rig-btn-lbl-2" class="tone-rig-btn-lbl">Pedals &amp; Amp</span>
+                    <span id="tone-rig-btn-badge-2" class="tone-rig-btn-badge">Stock</span>
+                  </button>
+                </div>
                 <label class="field"><span>Percussion Kit</span><select id="reperf-drum-kit"></select></label>
                 <label class="field">
                   <span>Orchestration Mode</span>
@@ -2412,6 +2433,7 @@ SOFTWARE.
     </div>
 
     <div class="learn-pop-body">
+      <div class="learn-pop-col-left">
       <div class="learn-pop-dur-box">
         <div class="learn-pop-weight-head">
           <span>Output Length (up to 24h)</span>
@@ -2506,7 +2528,9 @@ SOFTWARE.
             placeholder="Style name (auto-filled from source)…">
         </div>
       </div>
+      </div>
 
+      <div class="learn-pop-col-right">
       <button id="btn-learn-pop-fresh" type="button" class="learn-pop-fresh-btn">
         <span class="learn-pop-fresh-top">
           <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
@@ -2554,6 +2578,60 @@ SOFTWARE.
           <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg>
           <span id="learn-pop-apply-text">Apply Style &amp; Learn Clip</span>
         </button>
+      </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Physical Hardware Pedalboard, Amp & Electronic FX Rack Modal -->
+  <div id="tone-rig-modal" class="studio-modal-overlay tone-rig-overlay" role="dialog" aria-modal="true" aria-labelledby="tone-rig-title" hidden>
+    <div class="studio-modal card tone-rig-surface">
+      <div class="modal-head tone-rig-head">
+        <div class="tone-rig-head-copy">
+          <div class="tone-rig-title-row">
+            <h2 id="tone-rig-title">Pedalboard &amp; Amp Rig</h2>
+            <span id="tone-rig-active-badge" class="badge tone-rig-badge">Stock (Bypassed)</span>
+          </div>
+          <p id="tone-rig-sub" class="muted">Turn knobs or pick a preset, then audition live before rendering your child WAV.</p>
+        </div>
+        <button id="btn-tone-rig-close" type="button" class="mini-btn" aria-label="Close pedalboard modal">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
+        </button>
+      </div>
+
+      <div class="tone-rig-audition-bar">
+        <button id="btn-tone-rig-play" type="button" class="btn btn-primary tone-rig-play-btn">▶ Audition Rig</button>
+        <div class="tone-rig-seg" role="group" aria-label="Audition excerpt source">
+          <button id="btn-tone-src-song" type="button" class="tone-seg-btn is-active" title="Audition real notes from this song">Song Excerpt</button>
+          <button id="btn-tone-src-riff" type="button" class="tone-seg-btn" title="Audition a clean reference riff in key">Test Riff</button>
+        </div>
+        <div class="tone-rig-seg" role="group" aria-label="Wet or Dry A/B comparison">
+          <button id="btn-tone-ab-wet" type="button" class="tone-seg-btn is-active" title="Hear your active pedalboard">Wet (Rig)</button>
+          <button id="btn-tone-ab-dry" type="button" class="tone-seg-btn" title="Bypass pedalboard to compare against stock">Dry (Stock)</button>
+        </div>
+        <label class="tone-rig-auto-chk">
+          <input id="tone-rig-auto-audition" type="checkbox" checked>
+          <span>Auto-play presets</span>
+        </label>
+        <span id="tone-rig-audition-status" class="tone-rig-status muted">Ready</span>
+        <audio id="tone-rig-audio" preload="none" hidden></audio>
+      </div>
+
+      <div class="modal-body tone-rig-body">
+        <div class="tone-rig-section-head">
+          <span class="field-k">Curated Rig &amp; Pedal Presets</span>
+          <span class="muted tone-rig-hint">Drag knobs vertically (Shift = fine) · Scroll wheel · Double-click knob to reset · Click chrome switch to stomp</span>
+        </div>
+        <div id="tone-rig-presets" class="hw-presets-grid" role="group" aria-label="Tone rig presets"></div>
+        <div id="tone-rig-board" class="hw-pedalboard-grid"></div>
+      </div>
+
+      <div class="modal-actions tone-rig-actions">
+        <button id="btn-tone-rig-reset" type="button" class="btn">Reset to Stock</button>
+        <div class="tone-rig-actions-right">
+          <button id="btn-tone-rig-cancel" type="button" class="btn">Cancel</button>
+          <button id="btn-tone-rig-apply" type="button" class="btn btn-primary">Apply Rig to Child WAV</button>
+        </div>
       </div>
     </div>
   </div>
@@ -2690,7 +2768,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=43"></script>
+  <script src="studio.js?v=49"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;
