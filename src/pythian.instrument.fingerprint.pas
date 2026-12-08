@@ -1494,13 +1494,21 @@ begin
             LClassPen := LClassPen + 0.30 * Max(0.0, LSynth01 - 0.30);
           if (AContext.DrumPresence01 > 0.30) and (LAmbient01 < 0.35) and (LSynth01 < 0.45) then
             LClassPen := LClassPen + 0.18 * Max(0.0, AContext.DrumPresence01 - 0.25);
+          { Slow ambient pads/choirs should not overtake crisp rhythmic leads when
+            the measured high band has articulated attacks or an active drum groove. }
+          if (ARole = irLead) and ((AObserved.AttackSharp01 > 0.22) or (AContext.DrumPresence01 >= 0.28)) then
+            LClassPen := LClassPen +
+              0.16 * Clamp01((AObserved.AttackSharp01 - 0.18) / 0.30) +
+              0.12 * Clamp01((AContext.DrumPresence01 - 0.24) / 0.36);
         end;
       end;
       { In full-band mixes with measured drums, dedicated bass instruments (icBass)
         anchor the low register rather than keyboard/synth-lead left-hand overlap,
         while drumless solo pieces (piano/organ/harp) keep zero penalty. }
       if (ARole = irBass) and (AContext.DrumPresence01 >= 0.22) and (LFps[I].Category <> icBass) then
-        LClassPen := LClassPen + 0.16 * Clamp01(AContext.DrumPresence01 * 1.4);
+        LClassPen := LClassPen + 0.26 * Clamp01(AContext.DrumPresence01 * 1.5);
+      if (ARole = irBass) and (LFps[I].Category = icElectronicSynth) and (LSynth01 >= 0.35) then
+        LClassPen := LClassPen + 0.16 * Clamp01((LSynth01 - 0.30) / 0.45);
       { For electronic sub-heavy low end (high SubWeight, low drive), favor
         electronic/sub bass over acoustic slap/picked basses. }
       if (ARole = irBass) and (LSynth01 > 0.45) and (LFps[I].MixClass <> imcElectronicSynth) then
@@ -1561,7 +1569,7 @@ var
   I, J, LCount: Integer;
   LTmp: TPercussionKitMatch;
   LDist, LAuxD, LMinDist, LTemp, LSumExp: Double;
-  LStemBleed, LDrive01, LPure01, LKitPen: Double;
+  LStemBleed, LDrive01, LPure01, LSynthSub01, LKitPen: Double;
 begin
   Result := nil;
   if not AObserved.Valid then Exit;
@@ -1572,12 +1580,14 @@ begin
   LStemBleed := 0.0;
   LDrive01 := 0.0;
   LPure01 := 0.5;
+  LSynthSub01 := 0.0;
   if AContext.Valid then
   begin
     LStemBleed := Clamp01((AObserved.SustainRatio01 - 0.30) / 0.42);
     LDrive01 := FullMixGuitarDrive01(AContext);
     LPure01 := Clamp01(0.55 * AContext.HarmonicPurity01 + 0.25 * AContext.DynamicRange01 +
       0.20 * (1.0 - AContext.Grit01));
+    LSynthSub01 := Clamp01((AContext.SubWeight01 - 0.48) / 0.24) * Clamp01((0.25 - LDrive01) / 0.25);
   end;
 
   SetLength(Result, LCount);
@@ -1625,8 +1635,12 @@ begin
         end;
         pcWorldHand:
         begin
-          LKitPen := 0.32 * LDrive01 + 0.16 * Max(0.0, AContext.CymbalWash01 - 0.14);
-          if (AAux.WoodClick01 + AAux.Shaker01 > 0.30) and (LDrive01 < 0.20) then
+          { Acoustic hand drums belong to low-drive, non-sub-heavy acoustic grooves;
+            electronic sub-heavy synth mixes must never be hijacked by hand percussion
+            just because claps/rims register upper-mid click transients. }
+          LKitPen := 0.32 * LDrive01 + 0.16 * Max(0.0, AContext.CymbalWash01 - 0.14) +
+            0.30 * LSynthSub01;
+          if (AAux.WoodClick01 + AAux.Shaker01 > 0.30) and (LDrive01 < 0.20) and (LSynthSub01 < 0.35) then
             LKitPen := LKitPen - 0.14 * Clamp01(AAux.WoodClick01 + AAux.Shaker01);
         end;
         pcOrchestral:
@@ -1640,10 +1654,11 @@ begin
         end;
         pcAnalog808:
         begin
-          LKitPen := 0.30 * LDrive01 + 0.18 * Max(0.0, LPure01 - 0.55) +
+          LKitPen := 0.30 * LDrive01 +
+            0.18 * Max(0.0, LPure01 - 0.55) * (1.0 - 0.70 * LSynthSub01) +
             0.14 * Max(0.0, AContext.CymbalWash01 - 0.20);
-          if (AContext.SubWeight01 > 0.55) and (LDrive01 < 0.20) and (LPure01 < 0.50) then
-            LKitPen := LKitPen - 0.10 * AContext.SubWeight01;
+          if (AContext.SubWeight01 > 0.55) and (LDrive01 < 0.20) and (LPure01 < 0.72) then
+            LKitPen := LKitPen - 0.12 * AContext.SubWeight01;
           if (AContext.SubBeatDrive01 > 0.35) and (LDrive01 < 0.20) then
             LKitPen := LKitPen - 0.06 * Clamp01((AContext.SubBeatDrive01 - 0.30) / 0.40);
         end;

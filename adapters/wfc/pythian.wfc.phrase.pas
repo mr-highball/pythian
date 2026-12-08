@@ -477,9 +477,13 @@ begin
   LWB := IfThen(LIsAcoustic, 2, 3);
   LWCall := IfThen(LIsSpaciousBlues, 7, 5);
   LWArp := IfThen(LHasAnyArpDrive, 5, 1);
-  LWBreath := IfThen(LIsSpaciousBlues, 7,
-    IfThen(LHasLearnedMotifs, 6 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET] * 8.0),
-      IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.55), 5, 3)));
+  LWBreath := IfThen(LIsSpaciousBlues, 9,
+    IfThen(LHasLearnedMotifs,
+      8 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET] * 10.0) +
+      IfThen(AOptions.AcousticProfile.Valid,
+        Round((1.0 - AOptions.AcousticProfile.SubBeatDrive01) * 4.0 +
+          AOptions.AcousticProfile.SpaceTail01 * 3.0), 2),
+      IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.55), 7, 5)));
   if LHasLearnedMotifs then
   begin
     LWSolo := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 4, IfThen(LIsRock, 2, 1)));
@@ -492,16 +496,16 @@ begin
     LWRiff := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 2, IfThen(LIsRock, 9, 1)));
     LWBluesVocal := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 14, IfThen(LIsRock, 8, 1)));
   end;
-  LWLearned := IfThen(LHasLearnedMotifs, 18 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_MOTIF] * 16.0), 1);
-  LWLearnedVar := IfThen(LHasLearnedMotifs, 11 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_VAR] * 12.0), 1);
+  LWLearned := IfThen(LHasLearnedMotifs, 16 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_MOTIF] * 14.0), 1);
+  LWLearnedVar := IfThen(LHasLearnedMotifs, 10 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_VAR] * 10.0), 1);
   LWNative := IfThen(LIsAcoustic, 10, IfThen(LHasLearnedMotifs, 5 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_NATIVE_FOLLOW] * 8.0), 2));
 
   if LHasLearnedMotifs then
   begin
-    LWTacet := Max(1, 1 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET] * 8.0));
-    LWSparse := Max(2, 2 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_SPARSE_SING] * 10.0));
-    LWLyric := Max(3, 3 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_LYRICAL_HOOK] * 12.0));
-    LWDrive := Max(2, 2 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_DRIVING_PEAK] * 10.0));
+    LWTacet := Max(3, 2 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET] * 9.0));
+    LWSparse := Max(5, 4 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_SPARSE_SING] * 10.0));
+    LWLyric := Max(3, 3 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_LYRICAL_HOOK] * 10.0));
+    LWDrive := Max(2, 2 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_DRIVING_PEAK] * 8.0));
   end
   else
   begin

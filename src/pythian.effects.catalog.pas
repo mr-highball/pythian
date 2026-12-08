@@ -322,7 +322,7 @@ begin
           Parameter('formant1_db', 'Formant 1 gain (−6 to +6 dB)', -6, 6, 0.0);
           Parameter('formant2_hz', 'Formant 2 frequency (Hz)', 800, 4800, 1900);
           Parameter('formant2_db', 'Formant 2 gain (−6 to +6 dB)', -6, 6, 0.0);
-          Parameter('high_roll_hz', 'Upper harmonic ceiling (Hz)', 1800, 18000, 14000);
+          Parameter('high_roll_hz', 'Upper harmonic ceiling (Hz)', 1800, 18000, 10800);
           Parameter('odd_drive', 'Odd harmonic grit (0–1)', 0, 1, 0.0);
           Parameter('even_drive', 'Even harmonic warmth (0–1)', 0, 1, 0.0);
           Parameter('noise_fuzz', 'Coupled fuzz/air texture (0–1)', 0, 1, 0.0);

@@ -524,7 +524,7 @@ begin
     raise EAudio.Create('AmpCab parameters outside bounds');
   FDriveGain := Power(10.0, ADriveDb / 20.0);
   FFuzz := AFuzz;
-  FStage1Bias := 0.16 + 0.14 * FFuzz;
+  FStage1Bias := 0.20 + 0.16 * FFuzz;
   FStage1BiasOffset := SoftSatTanh(FStage1Bias);
   FStage2Bias := 0.08 + 0.10 * FFuzz;
   FStage2BiasOffset := SoftSatTanh(FStage2Bias);
@@ -538,7 +538,7 @@ begin
   FAmpRel := 1.0 - Exp(-1.0 / Max(1.0, 0.180 * ASampleRate));
   LMaxHz := ASampleRate * 0.44;
   LClampedCab := Min(ACabHz, LMaxHz);
-  FStageCoeff := 1.0 - Exp(-2.0 * Pi * Min(6200.0 - 1400.0 * FFuzz, LMaxHz) / (ASampleRate * 4.0));
+  FStageCoeff := 1.0 - Exp(-2.0 * Pi * Min(5000.0 - 1800.0 * FFuzz, LMaxHz) / (ASampleRate * 4.0));
 
   { 4th-order Butterworth anti-aliasing decimation filter at 0.42 * SampleRate
     (normalized to 4x rate -> fc / Fs4 = 0.105, identical across all sample rates). }
@@ -593,12 +593,13 @@ begin
     LS.GainDb := -1.1 - 0.6 * (1.0 - AFuzz);
     FCabScoop := TBiquadFilter.Create(ASampleRate, LS, 2);
 
-    { 5. Smooth Celestion Greenback/V30 cone presence (2250 Hz, Q=0.95) }
+    { 5. Smooth Celestion Greenback/V30 cone presence (2250 Hz, Q=0.95);
+      natural cone breakup rolls back upper-mid nasal glare as fuzz rises. }
     LS := DefaultBiquadSettings;
     LS.Kind := bkPeak;
     LS.FrequencyHz := Min(2250.0, LMaxHz);
     LS.Q := 0.95;
-    LS.GainDb := -2.6 + 5.8 * APresence;
+    LS.GainDb := -2.8 + 5.2 * APresence - 1.8 * FFuzz;
     FCabPres := TBiquadFilter.Create(ASampleRate, LS, 2);
 
     { 6. Speaker-cone upper fizz trap (4600 Hz, Q=1.65, -5.5 dB when SampleRate >= 24000) }
@@ -715,9 +716,9 @@ begin
   { Stage 2: High-gain asymmetric fuzz/overdrive stack (Big-Muff / Orange warmth) }
   LFuzzDrive := 1.45 + 3.8 * FFuzz;
   LStage2 := SoftSatTanh(AStageLp * LFuzzDrive - FStage2Bias) + FStage2BiasOffset;
-  { Stage 3: Creamy power-amp soft compression wall }
-  LHard := SoftSatTanh(LStage2 * (1.85 + 3.4 * FFuzz)) * 0.90;
-  LBlend := 0.26 + 0.24 * FFuzz;
+  { Stage 3: Creamy power-amp soft compression wall (smooth knee avoids single-note square-wave buzz) }
+  LHard := SoftSatTanh(LStage2 * (1.55 + 2.6 * FFuzz)) * 0.90;
+  LBlend := 0.22 + 0.20 * FFuzz;
   Result := LStage2 * (1.0 - LBlend) + LHard * LBlend;
 end;
 

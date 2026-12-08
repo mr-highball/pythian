@@ -2500,10 +2500,10 @@ begin
       [74.0, Lerp(3.2, 5.0, Max(LSub, 0.42))]);
     AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [2.5]);
     AddFx(LMix.Parts[0].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
-      [Lerp(11.5, 18.5, Max(LGrit, LGFuzz)),
-       Lerp(0.22, 0.46, Max(LGrit, LGFuzz)),
-       Min(7500.0, SafeHz(Lerp(1750.0, 2650.0, LB))),
-       Lerp(0.28, 0.48, LB)]);
+      [Lerp(10.5, 16.5, Max(LGrit, LGFuzz)),
+       Lerp(0.14, 0.32, Max(LGrit, LGFuzz)),
+       Max(1800.0, Min(7500.0, SafeHz(Lerp(1800.0, 2450.0, LB)))),
+       Lerp(0.20, 0.38, LB)]);
     AddFx(LMix.Parts[0].Effects, ceGain, ['gain_db'], [0.6]);
   end
   else if LNames[0] = 'sub-bass' then
@@ -2532,8 +2532,16 @@ begin
       AddFx(LMix.Parts[0].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
         [Lerp(4.0, 13.5, LGrit), Min(18000.0, SafeHz(Lerp(1800.0, 3600.0, LB))), Lerp(0.28, 0.66, LGrit)])
     else
+    begin
+      { Gentle warm analog 2nd-harmonic translation so pure sine sub-bass sections
+        stay audible and musically pitched on small headphones/phone speakers. }
+      AddFx(LMix.Parts[0].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+        [Lerp(2.4, 4.2, Max(LGrit, 0.22)),
+         Max(320.0, Min(18000.0, SafeHz(Lerp(760.0, 1300.0, LB)))),
+         0.20]);
       AddFx(LMix.Parts[0].Effects, ceChorus, ['rate_hz', 'depth_ms', 'mix'],
         [0.32, 1.6, Lerp(0.06, 0.16, LWidth)]);
+    end;
   end;
 
   { Part 1: Harmony / Rhythm Guitar Bus }
@@ -2700,19 +2708,21 @@ begin
   begin
     LMix.Parts[2].Pan := Lerp(0.36, 0.54, Max(LWidth, AProfile.MidStereoWidth01));
     AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [120.0, 0.72]);
-    AddFx(LMix.Parts[2].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [350.0, 0.88, Lerp(3.6, 1.2, LB)]);
-    { Pre-amp input boost (+6.5 dB) so single monophonic lead strings drive the
-      cascaded triode/fuzz stack into creamy, vocal singing sustain }
-    AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [6.5]);
+    AddFx(LMix.Parts[2].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [280.0, 0.85, Lerp(3.2, 1.4, LB)]);
+    { Balanced pre-amp push (+3.6 dB) drives tube sustain without flattening
+      monophonic strings into nasal square-wave reed buzz }
+    AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [3.6]);
     if LIsSpaciousBlues then
     begin
       { Singing warm blues-psych tube overdrive + true 4x12 cone rolloff + stereo tape echo & FDN hall }
       AddFx(LMix.Parts[2].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
-        [Lerp(17.5, 23.5, Max(LGrit, LGFuzz)),
-         Lerp(0.36, 0.58, Max(LGrit, LGFuzz)),
-         Min(4800.0, SafeHz(Lerp(2300.0, 3750.0, LB))),
-         Lerp(0.20, 0.46, LB)]);
-      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [-2.4]);
+        [Lerp(16.0, 21.5, Max(LGrit, LGFuzz)),
+         Lerp(0.30, 0.50, Max(LGrit, LGFuzz)),
+         Min(4800.0, SafeHz(Lerp(2100.0, 3450.0, LB))),
+         Lerp(0.16, 0.40, LB)]);
+      AddFx(LMix.Parts[2].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
+        [1480.0, 1.05, Lerp(-3.0, -1.0, LB)]);
+      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [-2.0]);
       AddFx(LMix.Parts[2].Effects, ceTapeEcho,
         ['delay_ms', 'feedback', 'ping_pong', 'tone_hz', 'low_cut_hz', 'wow_depth', 'drive', 'mix'],
         [LDelayMs, Lerp(0.24, 0.36, LSpace), Lerp(0.72, 0.92, LWidth),
@@ -2723,14 +2733,16 @@ begin
     end
     else
     begin
-      { Thick wooly tube-fuzz lead stack: authentic 2.15-3.55 kHz speaker rolloff
-        that melts fuzz into creamy sustain instead of fizzy upper-mid buzz }
+      { Thick wooly tube-fuzz lead stack: authentic 2.05-3.25 kHz speaker rolloff
+        and gentle 1.48 kHz horn-honk tame for singing humbucker sustain }
       AddFx(LMix.Parts[2].Effects, ceAmpCab, ['drive_db', 'fuzz', 'cab_hz', 'presence'],
-        [Lerp(19.5, 26.5, Max(LGrit, LGFuzz)),
-         Lerp(0.48, 0.78, Max(LGrit, LGFuzz)),
-         Min(4800.0, SafeHz(Lerp(2350.0, 3750.0, LB))),
-         Lerp(0.22, 0.48, LB)]);
-      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [-2.8]);
+        [Lerp(17.0, 23.0, Max(LGrit, LGFuzz)),
+         Lerp(0.40, 0.66, Max(LGrit, LGFuzz)),
+         Min(4800.0, SafeHz(Lerp(2050.0, 3250.0, LB))),
+         Lerp(0.16, 0.38, LB)]);
+      AddFx(LMix.Parts[2].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
+        [1480.0, 1.05, Lerp(-3.4, -1.2, LB)]);
+      AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [-2.4]);
       AddFx(LMix.Parts[2].Effects, ceTapeEcho,
         ['delay_ms', 'feedback', 'ping_pong', 'tone_hz', 'low_cut_hz', 'wow_depth', 'drive', 'mix'],
         [LDelayMs, Lerp(0.22, 0.32, LSpace), Lerp(0.68, 0.90, LWidth),
@@ -2760,8 +2772,10 @@ begin
     LLeadPresence := Clamp01(0.55 * LB + 0.45 * Max(LDrive, LGrit));
     AddFx(LMix.Parts[2].Effects, ceGain, ['gain_db'], [Lerp(7.0, 10.8, LLeadPresence)]);
     AddFx(LMix.Parts[2].Effects, ceHighPass, ['frequency_hz', 'q'], [220.0, 0.707]);
+    AddFx(LMix.Parts[2].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
+      [SafeHz(1900.0), 0.82, Lerp(0.8, 3.2, LB)]);
     AddFx(LMix.Parts[2].Effects, ceHighShelf, ['frequency_hz', 'gain_db'],
-      [SafeHz(3000.0), Lerp(-0.6, 3.6, LB)]);
+      [SafeHz(3200.0), Lerp(-0.2, 3.4, LB)]);
     if LEffectiveSynthGrit >= 0.48 then
       AddFx(LMix.Parts[2].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
         [Lerp(7.0, 14.0, LEffectiveSynthGrit), Min(18000.0, SafeHz(Lerp(4200.0, 7200.0, LB))), Lerp(0.36, 0.68, LEffectiveSynthGrit)])

@@ -283,8 +283,14 @@ type
     FCurrentRoleIds: array[0..2] of String;
     FCurrentPercKit: TPercussionCharacter;
     FCurrentHatAuxSlot: Integer; // 2=hat, 3=cowbell, 4=rim/clave
+    { Smooth post-bus section dynamic loudness shading proportional to measured source DynamicRange01 }
+    FArcGainCurrent: Double;
+    FArcGainTarget: Double;
+    FArcGainCoeff: Double;
+    FArcGainInit: Boolean;
     FBusy: Boolean;
     FFailed: Boolean;
+    procedure UpdateArcDynamicTarget(const AArc: TProductionArcKind);
     procedure ApplyAdaptiveTimbreForBus(const ARole, ATargetBus: Integer;
       const AInstrumentId: String);
     function GetOrCreateDynamicRecipe(const AInstId: String; out AIsClean: Boolean): TRecipeInstrument;
@@ -988,6 +994,10 @@ begin
     FPendingSubEvents[LIndex] := Default(TPendingSubEvent);
   FillChar(FRhythmSubModeCounts, SizeOf(FRhythmSubModeCounts), 0);
   FLastSubMode := rsmStraight8;
+  FArcGainCurrent := 1.0;
+  FArcGainTarget := 1.0;
+  FArcGainCoeff := 1.0 - Exp(-1.0 / Max(1.0, 0.180 * AGraph.SampleRate));
+  FArcGainInit := False;
   FLastMeterNumerator := 4;
   FBarStartFrames := nil;
   FSimulatingTempo := False;
@@ -4611,6 +4621,7 @@ begin
   LBarIdx := Min(High(FProductionPlan.Bars), Max(0, Integer((LAbsCell div 8) - FProdWindowStartBar)));
   LStepInBar := Integer(LAbsCell mod 8);
   LBarPlan := FProductionPlan.Bars[LBarIdx];
+  UpdateArcDynamicTarget(LBarPlan.Arc);
 
   LIsBluesPocket := (LBarPlan.GuitarStyle = pgsBluesComp);
   LIsChamberBar := (LBarPlan.Texture = ptkChamberPoly);
@@ -5767,7 +5778,13 @@ begin
         begin
           LLearnedMotif := FOptions.LearnedMotifs.Motifs[LMotifIdx];
           LLearnedAct := LLearnedMotif.Action[LStepInPhrase];
-          if (LPhraseCell.Density = pcdSparseSing) and (LStepInPhrase >= 12) then
+          { Honor phrase-graph tacet and sparse call-and-response breathing rests
+            so lead voices leave musical negative space rather than noodling nonstop. }
+          if LPhraseCell.Density = pcdTacet then
+            LLearnedAct := lmsRest
+          else if (LBarPlan.Arc = pakDrop) and (LStepInPhrase >= 8) then
+            LLearnedAct := lmsRest
+          else if (LPhraseCell.Density = pcdSparseSing) and (LStepInPhrase >= 10) then
             LLearnedAct := lmsRest;
 
           if LLearnedAct = lmsRest then
@@ -6563,9 +6580,44 @@ begin
   Result := ReadOutputs(AMaximumFrames, [], ASamples, LOutputs, AProgress);
 end;
 
+procedure TInstrumentalMusicStream.UpdateArcDynamicTarget(const AArc: TProductionArcKind);
+var
+  LDynDepth, LArcDb: Double;
+begin
+  if (not FProductionPlan.Enabled) or (not FProductionPlan.Solved) or
+     (not FOptions.AcousticProfile.Valid) then
+  begin
+    FArcGainTarget := 1.0;
+    Exit;
+  end;
+  { Scale section loudness contrast smoothly from the source's measured dynamic
+    range, anchored at 0 dB on pakPulse so baseline mix calibration stays exact
+    while quiet drops dip up to -4.2 dB and climaxes bloom +1.0 dB. }
+  LDynDepth := Max(0.0, Min(1.0, 0.35 + 1.30 * FOptions.AcousticProfile.DynamicRange01));
+  case AArc of
+    pakPeak:    LArcDb :=  1.00 * LDynDepth;
+    pakLift:    LArcDb :=  0.45 * LDynDepth;
+    pakPulse:   LArcDb :=  0.00;
+    pakIntro:   LArcDb := -2.00 * LDynDepth;
+    pakResolve: LArcDb := -1.85 * LDynDepth;
+    pakDrop:    LArcDb := -4.20 * LDynDepth;
+  else
+    LArcDb := 0.00;
+  end;
+  FArcGainTarget := Power(10.0, LArcDb / 20.0);
+  if not FArcGainInit then
+  begin
+    FArcGainCurrent := FArcGainTarget;
+    FArcGainInit := True;
+  end;
+end;
+
 function TInstrumentalMusicStream.ReadOutputs(const AMaximumFrames: Integer;
   const AOutputBuses: array of Integer; out ASamples: TAudioSamples;
   out AOutputs: TBusSampleBlocks; const AProgress: TWorkProgressCallback): Boolean;
+var
+  LFrameCount, LIdx, LTap: Integer;
+  LG: Double;
 begin
   RequireIdle;
   ASamples := nil;
@@ -6578,6 +6630,24 @@ begin
     try
       if FMusic.NeedsInput then AdmitCell(AProgress);
       Result := FMusic.ReadOutputs(AMaximumFrames, AOutputBuses, ASamples, AOutputs, AProgress);
+      if Result and FArcGainInit and FProductionPlan.Enabled and FProductionPlan.Solved and
+         (Length(ASamples) >= 2) then
+      begin
+        LFrameCount := Length(ASamples) div 2;
+        for LIdx := 0 to LFrameCount - 1 do
+        begin
+          FArcGainCurrent := FArcGainCurrent + FArcGainCoeff * (FArcGainTarget - FArcGainCurrent);
+          LG := FArcGainCurrent;
+          ASamples[LIdx * 2] := ASamples[LIdx * 2] * LG;
+          ASamples[LIdx * 2 + 1] := ASamples[LIdx * 2 + 1] * LG;
+          for LTap := 0 to High(AOutputs) do
+            if (LIdx * 2 + 1) < Length(AOutputs[LTap]) then
+            begin
+              AOutputs[LTap][LIdx * 2] := AOutputs[LTap][LIdx * 2] * LG;
+              AOutputs[LTap][LIdx * 2 + 1] := AOutputs[LTap][LIdx * 2 + 1] * LG;
+            end;
+        end;
+      end;
     except
       FFailed := True;
       ASamples := nil;

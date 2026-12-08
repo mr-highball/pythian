@@ -36,7 +36,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v12';
+  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v13';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -2570,8 +2570,9 @@ begin
            ((LEx4 + LEx20) >= Max(LMeanBin * 0.22, (LEx8 + LEx16) * 0.35)) then
           Result.PulseSubdivision := 6
         else if (Result.TripletFeel01 >= 0.40) or
-                ((Result.TripletCoherence >= 2.8) and
-                 (LTriE >= LMeanBin * 0.20) and
+                ((Result.TripletFeel01 >= 0.30) and
+                 (Result.TripletCoherence >= 2.8) and
+                 (LTriE >= Max(LMeanBin * 0.28, LEx12 * 0.90)) and
                  (Result.TripletCoherence > Result.EighthCoherence * 1.18) and
                  (Result.TripletCoherence > Result.SixteenthCoherence * 0.85)) then
           Result.PulseSubdivision := 3
@@ -3055,9 +3056,13 @@ begin
         (Result.BeatPhaseProfile[4] + Result.BeatPhaseProfile[8]) * 0.55))) then
     Result.PulseSubdivision := 6
   else if (Result.TripletFeel01 >= 0.42) or
-          ((Result.TripletCoherence >= 3.2) and
+          ((Result.TripletFeel01 >= 0.30) and
+           (Result.TripletCoherence >= 3.2) and
            (Result.TripletCoherence > Result.EighthCoherence * 1.18) and
-           (Result.TripletCoherence > Result.SixteenthCoherence * 0.85)) then
+           (Result.TripletCoherence > Result.SixteenthCoherence * 0.85) and
+           ((not Result.HasBeatPhase) or
+            ((Result.BeatPhaseProfile[4] + Result.BeatPhaseProfile[8]) >=
+             Result.BeatPhaseProfile[6] * 1.05))) then
     Result.PulseSubdivision := 3
   else if (Result.SixteenthCoherence >= 16.0) and (Result.SubBeatDrive01 >= 0.38) then
     Result.PulseSubdivision := 4

@@ -67,7 +67,7 @@ var
   LSec, LEnv: Double;
 begin
   LFps := BuiltInInstrumentFingerprints;
-  Check(Length(LFps) = 104, 'Fingerprints should cover all 104 built-in catalog instruments');
+  Check(Length(LFps) = 105, 'Fingerprints should cover all 105 built-in catalog instruments');
 
   LTop1Hits := 0;
   LTotalRoleTests := 0;
@@ -91,7 +91,7 @@ begin
     end;
   end;
   Check(LTop1Hits = LTotalRoleTests,
-    Format('Expected 100%% self-retrieval across all 104 instruments (%d/%d)', [LTop1Hits, LTotalRoleTests]));
+    Format('Expected 100%% self-retrieval across all 105 instruments (%d/%d)', [LTop1Hits, LTotalRoleTests]));
 
   { Determinism check: re-measuring didgeridoo and cowbell produces identical vector }
   LRe := MeasureInstrumentRecipeFingerprint(FindInstrumentRecipe(BuiltInInstrumentRecipes, 'didgeridoo'));
@@ -252,6 +252,25 @@ begin
   LKitMatches := ScorePercussionKitsForContext(LPercVec, LPercAux, LSynthCtx, 0.26);
   Check((Length(LKitMatches) >= 1) and (LKitMatches[0].Character <> pcLiveRock),
     'Sub-heavy warm synth mix drums reject live_rock kit (got ' + LKitMatches[0].Key + ')');
+
+  { v44: Clean sub-heavy electronic mix (SubWeight=0.81, low drive) with crisp
+    clap/rim clicks must reject acoustic world_hand bongos and prefer analog_808;
+    full-band electronic bass must prefer dedicated icBass over acid-lead. }
+  LSynthCtx.Grit01 := 0.21;
+  LSynthCtx.GuitarFuzz01 := 0.05;
+  LSynthCtx.SubWeight01 := 0.81;
+  LSynthCtx.HarmonicPurity01 := 0.56;
+  LSynthCtx.DrumPresence01 := 0.55;
+  LSynthCtx.CymbalWash01 := 0.06;
+  LPercAux.WoodClick01 := 0.34;
+  LPercAux.Shaker01 := 0.22;
+  LPercAux.LowPunch01 := 0.78;
+  LKitMatches := ScorePercussionKitsForContext(LPercVec, LPercAux, LSynthCtx, 0.26);
+  Check((Length(LKitMatches) >= 1) and (LKitMatches[0].Character <> pcWorldHand),
+    'Sub-heavy electronic mix with clap clicks must reject world_hand kit (got ' + LKitMatches[0].Key + ')');
+  LMatches := ScoreCatalogInstrumentsForContext(LLowVec, LSynthCtx, irBass, 3, 0.22);
+  Check((Length(LMatches) >= 1) and (LMatches[0].Category = icBass) and (LMatches[0].InstrumentId <> 'acid-lead'),
+    'Full-band electronic bass must prefer dedicated icBass over acid-lead (got ' + LMatches[0].InstrumentId + ')');
 
   WriteLn('Instrument fingerprint & full-catalog classifier checks=', GChecks,
     ' instruments=', Length(LFps), ' kits=', Length(LKits));

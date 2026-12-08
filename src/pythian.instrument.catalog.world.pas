@@ -965,6 +965,54 @@ begin
     Voice.Envelope.ReleaseSeconds := 0.90;
   end;
   AddRecipe(ARecipes, R);
+
+  { Bright Analog Synth Pluck (2-zone: detuned PolyBLEP saw pluck + crisp PM Presence shimmer) }
+  R := InitRecipe('synth-pluck', 'Bright analog synth pluck',
+    icElectronicSynth, imcElectronicSynth, [irLead, irHarmony], 2);
+  with R.Zones[0] do
+  begin
+    Source.Kind := iskUnison;
+    Source.Unison.Shape := wsSaw;
+    Source.Unison.Voices := 3;
+    Source.Unison.DetuneCents := 11.0;
+    Source.Unison.StereoSpread := 0.58;
+    Voice.Gain := 0.28;
+    Voice.FilterModel := vfmLadder;
+    Voice.CutoffHz := 2600;
+    Voice.BiquadQ := 1.45;
+    Voice.LadderDrive := 1.25;
+    Voice.VelocityCutoffAmount := 0.58;
+    Voice.KeyTrackAmount := 0.48;
+    Voice.Envelope.AttackSeconds := 0.004;
+    Voice.Envelope.DecaySeconds := 0.24;
+    Voice.Envelope.SustainLevel := 0.34;
+    Voice.Envelope.ReleaseSeconds := 0.22;
+    SetLength(Controls, 1);
+    Controls[0].Target := ictCutoffHz;
+    Controls[0].Curve := DefaultInstrumentCurve;
+    Controls[0].Curve.Kind := ickPoints;
+    SetLength(Controls[0].Curve.Points, 2);
+    SetPt(Controls[0].Curve.Points, 0, 0.00, 5400, atExponential);
+    SetPt(Controls[0].Curve.Points, 1, 0.18, 1650, atHold);
+  end;
+  with R.Zones[1] do
+  begin
+    Source.Kind := iskPm;
+    Source.ModulatorRatio := 2.0;
+    Source.ModulationDepth := 1.15;
+    Voice.Gain := 0.16;
+    Voice.FilterModel := vfmSvf;
+    Voice.SvfKind := svfLowPass;
+    Voice.CutoffHz := 5800;
+    Voice.BiquadQ := 0.90;
+    Voice.VelocityCutoffAmount := 0.48;
+    Voice.KeyTrackAmount := 0.40;
+    Voice.Envelope.AttackSeconds := 0.002;
+    Voice.Envelope.DecaySeconds := 0.14;
+    Voice.Envelope.SustainLevel := 0.08;
+    Voice.Envelope.ReleaseSeconds := 0.14;
+  end;
+  AddRecipe(ARecipes, R);
 end;
 
 end.

@@ -921,7 +921,8 @@ var
   LEnergies: array of Double;
   LValidBars, LPrevArc, LPrevTex, LPrevFeel, LPrevFx: Integer;
   LTempoObsCount, LTempoBarIdx, LFxObsCount, LFxBarIdx: Integer;
-  LMedEnergy, LMinEnergy, LMaxEnergy, LPolyMean, LRatio, LPrevRatio: Double;
+  LMedEnergy, LMinEnergy, LMaxEnergy, LSpread, LDropThresh, LPeakThresh: Double;
+  LPolyMean, LRatio, LPrevRatio: Double;
   LAllowDrums, LIsAcoustic, LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAmbient: Boolean;
   LTrustTempoObs: Boolean;
   LFrame: TChordFrame;
@@ -1097,6 +1098,17 @@ begin
   if LValidBars < 1 then Exit;
 
   LMedEnergy := Max(0.5, MedianDouble(LEnergies, LValidBars));
+  LSpread := (LMaxEnergy - LMinEnergy) / Max(0.5, LMedEnergy);
+  if (LValidBars >= 4) and (LSpread >= 0.22) then
+  begin
+    LDropThresh := Min(0.84, Max(0.72, 1.0 - Max(0.16, LSpread * 0.34)));
+    LPeakThresh := Max(1.14, Min(1.24, 1.0 + Max(0.14, LSpread * 0.32)));
+  end
+  else
+  begin
+    LDropThresh := 0.72;
+    LPeakThresh := 1.24;
+  end;
   LSumBass := 0.0;
   LSumChord := 0.0;
   LSumPoly := 0.0;
@@ -1194,11 +1206,11 @@ begin
       LBars[B].ArcIdx := SL_ARC_INTRO
     else if (B = LBarCount - 1) and (LRatio < 0.98) then
       LBars[B].ArcIdx := SL_ARC_RESOLVE
-    else if LRatio < 0.72 then
+    else if LRatio < LDropThresh then
       LBars[B].ArcIdx := SL_ARC_DROP
-    else if LRatio >= 1.24 then
+    else if LRatio >= LPeakThresh then
       LBars[B].ArcIdx := SL_ARC_PEAK
-    else if (LPrevArc >= 0) and (LRatio > LPrevRatio * 1.12) and (LRatio >= 0.94) then
+    else if (LPrevArc >= 0) and (LRatio > LPrevRatio * 1.09) and (LRatio >= 0.92) then
       LBars[B].ArcIdx := SL_ARC_LIFT
     else
       LBars[B].ArcIdx := SL_ARC_PULSE;

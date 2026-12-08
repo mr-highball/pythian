@@ -1886,8 +1886,9 @@ var
       end;
     end;
 
-    { Step 1b: Cap consecutive unpinned arc_drop runs to <= 2 bars whenever drops
-      do not dominate the corpus, restoring LDomArc and a compatible texture. }
+    { Step 1b: Cap consecutive unpinned arc_drop runs proportionally to song length
+      (2 bars on short clips, 3 bars on medium clips, up to 4 bars for a true verse
+      breakdown on >= 24-bar songs) whenever drops do not dominate the corpus. }
     if (not LUseCorpus) or (ALearned.ArcWeights[SL_ARC_DROP] < 0.45) then
     begin
       LDropRun := 0;
@@ -1896,7 +1897,7 @@ var
         if LPass0[LX] = 'arc_drop' then
         begin
           Inc(LDropRun);
-          if (LDropRun > 2) and (LPinArc[LX] = '') then
+          if (LDropRun > IfThen(LBars >= 24, 4, IfThen(LBars >= 12, 3, 2))) and (LPinArc[LX] = '') then
           begin
             LPass0[LX] := CArcTokens[LDomArc];
             if (LPinTex[LX] = '') and (not TexCompatibleWithArc(LPass1[LX], LPass0[LX])) then
@@ -2141,7 +2142,7 @@ var
     end;
   end;
 
-  function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones, ARelaxRules: Boolean): TGraph;
+  function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones, AForceCorpusForm, ARelaxRules: Boolean): TGraph;
   var
     G: TGraph;
     Idx, K: Integer;
@@ -2247,6 +2248,27 @@ var
             G.SetAllowedValues(Idx, 0, 0, ['arc_lift', 'arc_peak'])
           else
             G.SetAllowedValues(Idx, 0, 0, ['arc_pulse', 'arc_lift', 'arc_peak']);
+        end;
+      end
+      else if AForceCorpusForm and (LBars >= 40) and HasTex(LCorpusArcs, 'arc_drop') and
+              ((ALearned.ArcWeights[SL_ARC_DROP] >= 0.02) or
+               (AProfile.Valid and (AProfile.DynamicRange01 >= 0.24))) then
+      begin
+        { On full multi-minute chapters (>= 40 bars) whose source exhibits real
+          dynamic contrast or learned drops, reserve ONE coherent 4-bar mid-song
+          verse/breakdown breath plus a post-drop lift/peak climax so 3-minute
+          renders breathe musically without diluting driving grooves. Attempt >= 3
+          automatically relaxes if tight corpus cross-pass rules reject the window. }
+        LDropBar := (LBars * 3) div 8;
+        LPeakBar := Max(LDropBar + 6, (LBars * 5) div 8);
+        for Idx := LDropBar to Min(LBars - 5, LDropBar + 3) do
+          G.SetAllowedValues(Idx, 0, 0, ['arc_drop']);
+        if HasTex(LCorpusArcs, 'arc_lift') and (LDropBar + 4 < LBars - 2) then
+          G.SetAllowedValues(LDropBar + 4, 0, 0, ['arc_lift', 'arc_pulse']);
+        if HasTex(LCorpusArcs, 'arc_peak') and (LPeakBar + 1 < LBars - 2) then
+        begin
+          G.SetAllowedValues(LPeakBar, 0, 0, ['arc_peak', 'arc_lift']);
+          G.SetAllowedValues(LPeakBar + 1, 0, 0, ['arc_peak', 'arc_lift']);
         end;
       end;
 
@@ -3009,6 +3031,19 @@ begin
     end;
     if Length(LCorpusArcs) = 0 then
       AddTex(LCorpusArcs, CArcTokens[LDomArc]);
+    { On full multi-minute chapters (>= 40 bars) with measured source dynamic
+      contrast, ensure arc_drop/lift/peak stay reachable without over-weighting
+      drops on short clips or steady driving grooves. }
+    if (LBars >= 40) and AProfile.Valid and
+       ((AProfile.DynamicRange01 >= 0.24) or (ALearned.ArcWeights[SL_ARC_DROP] >= 0.02)) then
+    begin
+      AddTex(LCorpusArcs, 'arc_drop');
+      LArcW[pakDrop] := Max(LArcW[pakDrop], 3);
+      if HasTex(LCorpusArcs, 'arc_lift') then
+        LArcW[pakLift] := Max(LArcW[pakLift], 4);
+      if HasTex(LCorpusArcs, 'arc_peak') then
+        LArcW[pakPeak] := Max(LArcW[pakPeak], 5);
+    end;
     for X := 0 to LBars - 1 do
       if LPinArc[X] <> '' then
         AddTex(LCorpusArcs, LPinArc[X]);
@@ -3497,7 +3532,9 @@ begin
       {$ELSE}
       Cardinal((QWord(Result.Seed) + QWord(Cardinal(LAttempt)) * 7919) and $FFFFFFFF),
       {$ENDIF}
-      (LAttempt < 3) and (Length(APins) = 0) and (not LUseCorpus), LAttempt >= 4);
+      (LAttempt < 3) and (Length(APins) = 0) and (not LUseCorpus),
+      (LAttempt < 3) and (Length(APins) = 0) and LUseCorpus,
+      LAttempt >= 4);
     try
       if LGraph.TrySolve(LOpts, LReport) then
       begin

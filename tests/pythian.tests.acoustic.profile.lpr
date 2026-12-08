@@ -279,6 +279,26 @@ begin
     Require(ClassifyAcousticTimbreFamily(PBlend) = atfElectronicSynth,
       'Sub-heavy pulsing chillwave must remain atfElectronicSynth');
 
+    { v44: Straight 4/4 profile with low TripletFeel01 (0.15) must NEVER be hijacked
+      into PulseSubdivision=3 by weak TripletCoherence=3.6, while genuine triplet
+      grooves (TripletFeel01=0.72) must still classify PulseSubdivision=3. }
+    SetLength(LArr, 1);
+    LArr[0] := DefaultAcousticProfile;
+    LArr[0].Valid := True;
+    LArr[0].TripletFeel01 := 0.15;
+    LArr[0].TripletCoherence := 3.6;
+    LArr[0].EighthCoherence := 2.4;
+    LArr[0].SixteenthCoherence := 2.0;
+    LArr[0].BassPulse01 := 0.32;
+    PBlend := BlendAcousticProfiles(LArr, [1.0]);
+    Require(PBlend.PulseSubdivision <> 3,
+      'Low TripletFeel01=0.15 straight-4/4 profile must not be hijacked into PulseSubdivision=3');
+    LArr[0].TripletFeel01 := 0.72;
+    LArr[0].TripletCoherence := 5.2;
+    PBlend := BlendAcousticProfiles(LArr, [1.0]);
+    Require(PBlend.PulseSubdivision = 3,
+      'Genuine triplet groove (TripletFeel01=0.72) must classify PulseSubdivision=3');
+
     PBlend := DefaultAcousticProfile;
     PBlend.Valid := True;
     PBlend.Brightness01 := 0.03; PBlend.SubWeight01 := 0.38; PBlend.SpaceTail01 := 0.69;
