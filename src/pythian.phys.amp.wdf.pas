@@ -57,6 +57,10 @@ type
     FInputGain: Double;
     FStages: array[0..3] of TTriodeStageState;
 
+    { Pre-gain input coupling HPF & bright bypass cap (authentic Marshall/Orange chord tightness!) }
+    FPreHpAlpha, FPreHpIn, FPreHpOut: Double;
+    FBrightHpAlpha, FBrightHpIn, FBrightHpOut, FBrightGain: Double;
+
     { Fuzz pedal front-end state }
     FFuzzBias: Double;
     FFuzzHpIn, FFuzzHpOut, FFuzzLpOut: Double;
@@ -135,10 +139,27 @@ var
   LI: Integer;
   LV, LGridClip, LArg, LPlateI, LPlate0: Double;
 begin
-  { Interstage coupling cap HPF (~45 Hz) prevents sub-DC blocking collapse }
-  FStageHpAlpha := Exp(-2.0 * Pi * 45.0 / Double(FSimRate));
-  { Triode Miller capacitance LPF (~9.2 kHz) naturally smooths interstage fizz without mud }
-  FMillerLpAlpha := 1.0 - Exp(-2.0 * Pi * Min(FSimRate * 0.40, 9200.0) / Double(FSimRate));
+  { Pre-gain coupling HPF + bright bypass cap:
+    High-gain rock/fuzz preamps (3+ stages) tighten sub-125 Hz lows BEFORE clipping so
+    power chords roar with snarly separation instead of intermodulation mud, while bass
+    and clean 2-stage amps keep deep 42 Hz lows! }
+  if FSpec.PreampStages >= 3 then
+  begin
+    FPreHpAlpha := Exp(-2.0 * Pi * 92.0 / Double(FSimRate));
+    FBrightHpAlpha := Exp(-2.0 * Pi * 1550.0 / Double(FSimRate));
+    FBrightGain := 0.30;
+  end
+  else
+  begin
+    FPreHpAlpha := Exp(-2.0 * Pi * 42.0 / Double(FSimRate));
+    FBrightHpAlpha := Exp(-2.0 * Pi * 1250.0 / Double(FSimRate));
+    FBrightGain := 0.22;
+  end;
+
+  { Interstage coupling cap HPF (~55 Hz) prevents sub-DC blocking collapse }
+  FStageHpAlpha := Exp(-2.0 * Pi * 55.0 / Double(FSimRate));
+  { Triode Miller capacitance LPF (~10.5 kHz) smooths ultrasonic fizz without killing bite }
+  FMillerLpAlpha := 1.0 - Exp(-2.0 * Pi * Min(FSimRate * 0.42, 10500.0) / Double(FSimRate));
 
   LCathSec := Max(0.012, Min(0.20, FSpec.CathodeTimeMs * 0.001));
   FCathodeAttackAlpha := 1.0 - Exp(-1.0 / (0.006 * Double(FSimRate)));
@@ -191,6 +212,8 @@ var
 begin
   for I := 0 to 3 do
     FStages[I] := Default(TTriodeStageState);
+  FPreHpIn := 0.0; FPreHpOut := 0.0;
+  FBrightHpIn := 0.0; FBrightHpOut := 0.0;
   FFuzzBias := 0.0;
   FFuzzHpIn := 0.0; FFuzzHpOut := 0.0; FFuzzLpOut := 0.0;
   FBassLpState := 0.0;
@@ -248,8 +271,8 @@ begin
   LClip1 := AmpFastTanh(LDriven - FFuzzBias + 0.16 * FSpec.FuzzAsymmetry) -
             AmpFastTanh(0.16 * FSpec.FuzzAsymmetry);
 
-  { Interstage wooly coupling LPF (~3.8 kHz) melts high-order square edges }
-  FFuzzLpOut := FFuzzLpOut + (FMillerLpAlpha * 0.72) * (LClip1 - FFuzzLpOut);
+  { Interstage coupling LPF (~6.5 kHz) softens harsh square edges while preserving rock crunch }
+  FFuzzLpOut := FFuzzLpOut + Min(0.95, FMillerLpAlpha * 0.92) * (LClip1 - FFuzzLpOut);
   if Abs(FFuzzLpOut) < 1e-24 then FFuzzLpOut := 0.0;
 
   { Stage 2: warm diode clipper pair }
@@ -300,17 +323,17 @@ function TWdfTubeAmp.ProcessToneStack(const AX: Double): Double;
 var
   LBass, LTreb, LMidIn, LMidOut: Double;
 begin
-  { Interactive passive 3-band tone stack }
+  { Interactive passive 3-band tone stack with authentic guitar treble/mid presence }
   FBassLpState := FBassLpState + FBassAlpha * (AX - FBassLpState);
   if Abs(FBassLpState) < 1e-24 then FBassLpState := 0.0;
-  LBass := FBassLpState * (0.55 + 1.15 * FSpec.ToneBass);
+  LBass := FBassLpState * (0.50 + 0.95 * FSpec.ToneBass);
 
   FTrebleHpOut := FTrebleAlpha * (FTrebleHpOut + AX - FTrebleHpIn);
   FTrebleHpIn := AX;
   if Abs(FTrebleHpOut) < 1e-24 then FTrebleHpOut := 0.0;
-  LTreb := FTrebleHpOut * (0.45 + 1.10 * FSpec.ToneTreble);
+  LTreb := FTrebleHpOut * (0.72 + 1.45 * FSpec.ToneTreble);
 
-  LMidIn := (AX - FBassLpState - FTrebleHpOut) * 0.92 + 0.52 * LBass + 0.52 * LTreb;
+  LMidIn := (AX - FBassLpState - FTrebleHpOut) * 0.96 + 0.56 * LBass + 0.62 * LTreb;
   LMidOut := FMidB0 * LMidIn + FMidState1;
   FMidState1 := FMidB1 * LMidIn - FMidA1 * LMidOut + FMidState2;
   FMidState2 := FMidB2 * LMidIn - FMidA2 * LMidOut;
@@ -368,7 +391,17 @@ var
 begin
   if not FSpec.Enabled then Exit(AInputV);
 
-  LSig := ProcessFuzzPedal(AInputV);
+  { Pre-gain tightening HPF + bright bypass cap BEFORE clipping keeps chords articulate }
+  FPreHpOut := FPreHpAlpha * (FPreHpOut + AInputV - FPreHpIn);
+  FPreHpIn := AInputV;
+  if Abs(FPreHpOut) < 1e-24 then FPreHpOut := 0.0;
+
+  FBrightHpOut := FBrightHpAlpha * (FBrightHpOut + FPreHpOut - FBrightHpIn);
+  FBrightHpIn := FPreHpOut;
+  if Abs(FBrightHpOut) < 1e-24 then FBrightHpOut := 0.0;
+
+  LSig := FPreHpOut + FBrightGain * FBrightHpOut;
+  LSig := ProcessFuzzPedal(LSig);
   LSig := LSig * FInputGain;
 
   LStageCount := Max(1, Min(4, FSpec.PreampStages));

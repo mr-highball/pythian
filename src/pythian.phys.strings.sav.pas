@@ -486,32 +486,46 @@ end;
 
 procedure TSavPhysicalString.AddForceAtRatio(const AXRatio, AFu, AFv, ATorque: Double);
 var
-  LFracIdx: Double;
-  LBase: Integer;
-  LW0, LW1, LW2, LW3: Double;
+  LFracIdx, LFrac, LW0, LW1: Double;
+  LIdx0, LIdx1: Integer;
 begin
   if (AXRatio <= 0.0) or (AXRatio >= 1.0) then Exit;
   if (AFu = 0.0) and (AFv = 0.0) and (ATorque = 0.0) then Exit;
   FHasExtForce := True;
   FIsQuiescent := False;
+  { Sharp 2-point linear nodal hat distribution preserves exact total force (LW0+LW1=1)
+    with half the spatial width of a 4-point spline, keeping 2..8 kHz pick/hammer bite alive! }
   LFracIdx := AXRatio * Double(FN + 1) - 1.0;
-  CubicLagrangeWeights(LFracIdx, FN, LBase, LW0, LW1, LW2, LW3);
-  FExtForceU[LBase]     := FExtForceU[LBase]     + AFu * LW0;
-  FExtForceU[LBase + 1] := FExtForceU[LBase + 1] + AFu * LW1;
-  FExtForceU[LBase + 2] := FExtForceU[LBase + 2] + AFu * LW2;
-  FExtForceU[LBase + 3] := FExtForceU[LBase + 3] + AFu * LW3;
+  if LFracIdx <= 0.0 then
+  begin
+    LIdx0 := 0; LIdx1 := 0; LW0 := 1.0; LW1 := 0.0;
+  end
+  else if LFracIdx >= Double(FN - 1) then
+  begin
+    LIdx0 := FN - 1; LIdx1 := FN - 1; LW0 := 1.0; LW1 := 0.0;
+  end
+  else
+  begin
+    LIdx0 := Trunc(LFracIdx);
+    LIdx1 := LIdx0 + 1;
+    LFrac := LFracIdx - Double(LIdx0);
+    LW0 := 1.0 - LFrac;
+    LW1 := LFrac;
+  end;
 
-  FExtForceV[LBase]     := FExtForceV[LBase]     + AFv * LW0;
-  FExtForceV[LBase + 1] := FExtForceV[LBase + 1] + AFv * LW1;
-  FExtForceV[LBase + 2] := FExtForceV[LBase + 2] + AFv * LW2;
-  FExtForceV[LBase + 3] := FExtForceV[LBase + 3] + AFv * LW3;
+  FExtForceU[LIdx0] := FExtForceU[LIdx0] + AFu * LW0;
+  if LIdx1 <> LIdx0 then
+    FExtForceU[LIdx1] := FExtForceU[LIdx1] + AFu * LW1;
+
+  FExtForceV[LIdx0] := FExtForceV[LIdx0] + AFv * LW0;
+  if LIdx1 <> LIdx0 then
+    FExtForceV[LIdx1] := FExtForceV[LIdx1] + AFv * LW1;
 
   if FSpec.EnableTorsion and (ATorque <> 0.0) then
   begin
-    FExtTorque[LBase]     := FExtTorque[LBase]     + ATorque * LW0;
-    FExtTorque[LBase + 1] := FExtTorque[LBase + 1] + ATorque * LW1;
-    FExtTorque[LBase + 2] := FExtTorque[LBase + 2] + ATorque * LW2;
-    FExtTorque[LBase + 3] := FExtTorque[LBase + 3] + ATorque * LW3;
+    FExtTorque[LIdx0] := FExtTorque[LIdx0] + ATorque * LW0;
+    if LIdx1 <> LIdx0 then
+      FExtTorque[LIdx1] := FExtTorque[LIdx1] + ATorque * LW1;
   end;
 end;
 

@@ -48,10 +48,21 @@ function EstimateFundamentalHz(const ASamples: array of Double;
   const ASampleRate: Integer; const AMinHz, AMaxHz: Double): Double;
 var
   LMinLag, LMaxLag, LLag, LBestLag, I, LStart, LLen: Integer;
-  LSum, LBestCorr, LPrev, LNext, LDelta: Double;
+  LSum, LBestCorr, LPrev, LNext, LDelta, LAlpha, LLp: Double;
+  LFilt: array of Double;
 begin
-  LStart := Length(ASamples) div 4;
-  LLen := Length(ASamples) div 2;
+  { Gentle 1-pole LPF at 2.5*AMaxHz isolates fundamental + low partials cleanly
+    even when crisp metallic strings carry strong 2..8 kHz upper harmonics. }
+  SetLength(LFilt, Length(ASamples));
+  LAlpha := 1.0 - Exp(-2.0 * Pi * (AMaxHz * 2.5) / Double(ASampleRate));
+  LLp := 0.0;
+  for I := 0 to High(ASamples) do
+  begin
+    LLp := LLp + LAlpha * (ASamples[I] - LLp);
+    LFilt[I] := LLp;
+  end;
+  LStart := Length(LFilt) div 4;
+  LLen := Length(LFilt) div 2;
   LMinLag := Max(8, Trunc(ASampleRate / AMaxHz));
   LMaxLag := Min(LLen - 4, Ceil(ASampleRate / AMinHz));
   LBestLag := LMinLag;
@@ -60,7 +71,7 @@ begin
   begin
     LSum := 0.0;
     for I := LStart to LStart + LLen - LLag - 1 do
-      LSum := LSum + ASamples[I] * ASamples[I + LLag];
+      LSum := LSum + LFilt[I] * LFilt[I + LLag];
     if LSum > LBestCorr then
     begin
       LBestCorr := LSum;
@@ -73,8 +84,8 @@ begin
   begin
     for I := LStart to LStart + LLen - LBestLag - 2 do
     begin
-      LPrev := LPrev + ASamples[I] * ASamples[I + LBestLag - 1];
-      LNext := LNext + ASamples[I] * ASamples[I + LBestLag + 1];
+      LPrev := LPrev + LFilt[I] * LFilt[I + LBestLag - 1];
+      LNext := LNext + LFilt[I] * LFilt[I + LBestLag + 1];
     end;
     LDelta := 0.5 * (LPrev - LNext) / Max(1e-18, LPrev - 2.0 * LBestCorr + LNext);
     if Abs(LDelta) > 0.6 then LDelta := 0.0;

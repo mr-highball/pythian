@@ -444,7 +444,10 @@ begin
   if AEvent.Articulation = saHammerOn then
     LPos := Max(0.05, Min(0.84, 1.0 - Power(2.0, -AEvent.FretIndex / 12.0) + 0.025));
 
-  if AEvent.Articulation <> saSlideLegato then
+  if AEvent.Articulation = saSlideLegato then
+    FPluckers[LS].Trigger(saPickDown, LPos, Max(0.35, AEvent.Velocity01 * 0.65),
+      AEvent.PickAngleRad, FStrings[LS].Spec.TensionN)
+  else
     FPluckers[LS].Trigger(AEvent.Articulation, LPos, AEvent.Velocity01,
       AEvent.PickAngleRad, FStrings[LS].Spec.TensionN);
 end;

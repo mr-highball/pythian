@@ -119,22 +119,22 @@ begin
   case AArticulation of
     saPickDown:
       begin
-        { Crisp tortoise/delrin plectrum downstroke: strong parallel + healthy normal dive }
-        FContactDurationSec := 0.0046 - 0.0020 * LVel;
-        FPeakForceN := LBaseForce * 1.12;
-        FStiffness := 1650.0;
-        FDamping := 0.28;
+        { Crisp tortoise/delrin plectrum downstroke: fast deflection + razor snap-off! }
+        FContactDurationSec := 0.0032 - 0.0014 * LVel;
+        FPeakForceN := LBaseForce * 1.18;
+        FStiffness := 2200.0;
+        FDamping := 0.22;
         LAng := APickAngleRad;
         FDirU := -Sin(LAng);
         FDirV :=  Cos(LAng);
       end;
     saPickUp:
       begin
-        { Upstroke slightly brighter, reversed parallel polarity, slightly more normal lift }
-        FContactDurationSec := 0.0042 - 0.0018 * LVel;
-        FPeakForceN := LBaseForce * 1.04;
-        FStiffness := 1800.0;
-        FDamping := 0.24;
+        { Upstroke slightly brighter, reversed parallel polarity, crisp edge release }
+        FContactDurationSec := 0.0029 - 0.0012 * LVel;
+        FPeakForceN := LBaseForce * 1.10;
+        FStiffness := 2450.0;
+        FDamping := 0.20;
         LAng := APickAngleRad + 0.14;
         FDirU :=  Sin(LAng);
         FDirV := -Cos(LAng);
@@ -142,11 +142,11 @@ begin
     saPalmMute:
       begin
         { Heavy tight downstroke pick attack against palm-damped bridge }
-        FContactDurationSec := 0.0040 - 0.0016 * LVel;
-        FPeakForceN := LBaseForce * 1.24;
-        FStiffness := 1950.0;
-        FDamping := 0.34;
-        FDirU := -0.45;
+        FContactDurationSec := 0.0028 - 0.0012 * LVel;
+        FPeakForceN := LBaseForce * 1.32;
+        FStiffness := 2600.0;
+        FDamping := 0.26;
+        FDirU := -0.46;
         FDirV :=  0.89;
       end;
     saFingerPluck, saPizzicato:
@@ -252,37 +252,63 @@ begin
   end
   else
   begin
-    { Asymmetric pluck ramp (0..0.82) followed by rapid elastic snap-off (0.82..1.0) }
-    if LPhase < 0.82 then
-      LEnv := Power(LPhase / 0.82, 0.72)
+    { Hard plectrum has a razor-sharp ~0.18 ms snap-off release (launches rich 1/n steel harmonics
+      all the way to 6..10 kHz!), whereas fleshy fingers release smoothly over ~24% of contact. }
+    if FArticulation in [saFingerPluck, saPizzicato, saPullOff] then
+    begin
+      if LPhase < 0.76 then
+        LEnv := Power(LPhase / 0.76, 0.78)
+      else
+      begin
+        LReleaseDrop := (LPhase - 0.76) / 0.24;
+        LEnv := Sqr(1.0 - LReleaseDrop);
+      end;
+    end
     else
     begin
-      LReleaseDrop := (LPhase - 0.82) / 0.18;
-      LEnv := Sqr(1.0 - LReleaseDrop);
+      if LPhase < 0.92 then
+        LEnv := Power(LPhase / 0.92, 0.65)
+      else
+      begin
+        LReleaseDrop := (LPhase - 0.92) / 0.08;
+        LEnv := Max(0.0, 1.0 - LReleaseDrop);
+      end;
     end;
 
-    { Flexible plectrum / finger deflection against live vibrating string!
-      Notice: re-picking an ALREADY ringing string naturally interacts with
-      its live displacement LStrAlong and velocity LStrVelAlong! }
+    { Flexible plectrum / finger deflection against live vibrating string! }
     LTargetDisp := (FPeakForceN / Max(100.0, FStiffness)) * LEnv;
     FPickDisp := LTargetDisp;
     LForce := FStiffness * (FPickDisp - LStrAlong) - FDamping * LStrVelAlong;
 
+    { Crisp initial plectrum-on-steel impact click (~0.25 ms) + snap-off edge impulse }
+    if FArticulation in [saPickDown, saPickUp, saPalmMute, saNaturalHarmonic] then
+    begin
+      if LPhase < 0.12 then
+        LForce := LForce + FPeakForceN * 0.42 * Sin(Pi * (LPhase / 0.12))
+      else if LPhase > 0.89 then
+        LForce := LForce + FPeakForceN * 0.35 * (1.0 - Abs((LPhase - 0.945) / 0.055));
+    end;
+
     { Clamp unilaterally during contact so pick cannot stick backwards on release }
     if LForce < 0.0 then LForce := 0.0;
-    if LForce > FPeakForceN * 1.45 then LForce := FPeakForceN * 1.45;
+    if LForce > FPeakForceN * 1.85 then LForce := FPeakForceN * 1.85;
   end;
 
-  { Helical wound-string pick-scrape micro-impulses (authentic metallic pick bite!) }
+  { Helical wound-string pick-scrape & plain-string pick-click micro-impulses }
   LWoundPitch := AString.Spec.WoundPitchM;
   LScrape := 0.0;
-  if (LWoundPitch > 0.0) and (FArticulation in [saPickDown, saPickUp, saPalmMute]) then
+  if FArticulation in [saPickDown, saPickUp, saPalmMute] then
   begin
-    LScrapeHz := Min(FSimRate * 0.26, (0.45 + 0.95 * FVelocity01) / LWoundPitch);
-    FScrapePhase := FScrapePhase + LScrapeHz * FK;
-    if FScrapePhase >= 1.0 then FScrapePhase := FScrapePhase - Trunc(FScrapePhase);
-    LScrape := FPeakForceN * 0.12 * LEnv *
-      (0.55 * Sin(2.0 * Pi * FScrapePhase) + 0.45 * PluckRand(FRng));
+    if LWoundPitch > 0.0 then
+    begin
+      LScrapeHz := Min(FSimRate * 0.30, (0.75 + 1.45 * FVelocity01) / LWoundPitch);
+      FScrapePhase := FScrapePhase + LScrapeHz * FK;
+      if FScrapePhase >= 1.0 then FScrapePhase := FScrapePhase - Trunc(FScrapePhase);
+      LScrape := FPeakForceN * 0.24 * LEnv *
+        (0.55 * Sin(2.0 * Pi * FScrapePhase) + 0.45 * PluckRand(FRng));
+    end
+    else if (LPhase < 0.18) or (LPhase > 0.86) then
+      LScrape := FPeakForceN * 0.16 * PluckRand(FRng);
   end;
 
   LFu := LForce * FDirU + LScrape * 0.55;

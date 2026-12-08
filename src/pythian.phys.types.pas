@@ -439,13 +439,13 @@ function PhysicalGridPoints(const AQuality: TPhysicalQualityTier;
 begin
   case AQuality of
     pqtDraft:
-      if AIsBass then Result := 36 else Result := 32;
+      if AIsBass then Result := 44 else Result := 40;
     pqtStudio:
-      if AIsBass then Result := 60 else Result := 52;
+      if AIsBass then Result := 72 else Result := 64;
     pqtLuthiery:
-      if AIsBass then Result := 96 else Result := 84;
+      if AIsBass then Result := 108 else Result := 96;
   else
-    Result := 52;
+    Result := 64;
   end;
 end;
 
@@ -620,7 +620,7 @@ begin
     pikElectricGuitarClean:
       begin
         Result.Caption := 'Physical Stratocaster Clean Electric Guitar';
-        InitElectricGuitarStrings(Result.Strings, 0.6477, 0.42, 0.00055);
+        InitElectricGuitarStrings(Result.Strings, 0.6477, 0.34, 0.00010);
         Result.Fretboard := DefaultFretboard(True, 22, 0.50, 1.75);
         Result.Body.Enabled := True;
         Result.Body.Kind := bkSolidAlder;
@@ -650,7 +650,7 @@ begin
         Result.Pickup.ResistanceOhm := 6200.0;
         Result.Pickup.LoadResistanceOhm := 250000.0;
         Result.Pickup.CableCapacitanceF := 480e-12;
-        Result.Pickup.ToneRollOff01 := 0.12;
+        Result.Pickup.ToneRollOff01 := 0.05;
         Result.Pickup.OutputGain := 1.05;
 
         Result.Amp.Enabled := True;
@@ -682,7 +682,7 @@ begin
     pikElectricGuitarCrunch:
       begin
         Result.Caption := 'Physical Les Paul Crunch Rhythm Guitar';
-        InitElectricGuitarStrings(Result.Strings, 0.62865, 0.34, 0.00050);
+        InitElectricGuitarStrings(Result.Strings, 0.62865, 0.30, 0.00009);
         Result.Fretboard := DefaultFretboard(True, 22, 0.52, 1.80);
         Result.Body.Enabled := True;
         Result.Body.Kind := bkSolidMahogany;
@@ -712,28 +712,28 @@ begin
         Result.Pickup.ResistanceOhm := 8600.0;
         Result.Pickup.LoadResistanceOhm := 500000.0;
         Result.Pickup.CableCapacitanceF := 520e-12;
-        Result.Pickup.ToneRollOff01 := 0.14;
-        Result.Pickup.OutputGain := 1.28;
+        Result.Pickup.ToneRollOff01 := 0.05;
+        Result.Pickup.OutputGain := 1.24;
 
         Result.Amp.Enabled := True;
         Result.Amp.PreampStages := 3;
-        Result.Amp.InputGainDb := 15.5;
-        Result.Amp.FuzzPedalAmount := 0.14;
-        Result.Amp.FuzzAsymmetry := 0.34;
-        Result.Amp.CathodeBiasShift := 0.55;
-        Result.Amp.CathodeTimeMs := 58.0;
-        Result.Amp.ToneBass := 0.62; Result.Amp.ToneMid := 0.58; Result.Amp.ToneTreble := 0.56;
-        Result.Amp.PowerAmpDrive := 0.56;
-        Result.Amp.SupplySagAmount := 0.42;
-        Result.Amp.TransformerHysteresis := 0.44;
-        Result.Amp.PresenceAmount := 0.46;
+        Result.Amp.InputGainDb := 14.0;
+        Result.Amp.FuzzPedalAmount := 0.06;
+        Result.Amp.FuzzAsymmetry := 0.32;
+        Result.Amp.CathodeBiasShift := 0.52;
+        Result.Amp.CathodeTimeMs := 52.0;
+        Result.Amp.ToneBass := 0.52; Result.Amp.ToneMid := 0.62; Result.Amp.ToneTreble := 0.64;
+        Result.Amp.PowerAmpDrive := 0.54;
+        Result.Amp.SupplySagAmount := 0.36;
+        Result.Amp.TransformerHysteresis := 0.38;
+        Result.Amp.PresenceAmount := 0.58;
         Result.Amp.MasterLevel := 0.90;
 
         Result.Speaker.Enabled := True;
         Result.Speaker.Kind := ckClosed4x12Greenback;
-        Result.Speaker.MotorNonlinearity := 0.42;
-        Result.Speaker.ConeBreakupMix := 0.58;
-        Result.Speaker.CabinetCutoffHz := 3450.0;
+        Result.Speaker.MotorNonlinearity := 0.36;
+        Result.Speaker.ConeBreakupMix := 0.65;
+        Result.Speaker.CabinetCutoffHz := 3650.0;
         Result.Speaker.MicOnAxisMix := 0.58;
         Result.Speaker.MicOffAxisMix := 0.42;
         Result.Speaker.MicStereoWidth := 0.52;
@@ -744,7 +744,7 @@ begin
     pikElectricGuitarFuzz:
       begin
         Result.Caption := 'Physical Neck-Humbucker Stoner/Tube Fuzz Lead Guitar';
-        InitElectricGuitarStrings(Result.Strings, 0.62865, 0.26, 0.00044);
+        InitElectricGuitarStrings(Result.Strings, 0.62865, 0.25, 0.00009);
         Result.Fretboard := DefaultFretboard(True, 22, 0.55, 1.85);
         Result.Body.Enabled := True;
         Result.Body.Kind := bkSolidMahogany;
@@ -774,27 +774,27 @@ begin
         Result.Pickup.ResistanceOhm := 9400.0;
         Result.Pickup.LoadResistanceOhm := 500000.0;
         Result.Pickup.CableCapacitanceF := 580e-12;
-        Result.Pickup.ToneRollOff01 := 0.14; { Warm singing humbucker clarity }
-        Result.Pickup.OutputGain := 1.32;
+        Result.Pickup.ToneRollOff01 := 0.08; { Open humbucker harmonic clarity }
+        Result.Pickup.OutputGain := 1.28;
 
         Result.Amp.Enabled := True;
         Result.Amp.PreampStages := 3;
         Result.Amp.InputGainDb := 14.5;
-        Result.Amp.FuzzPedalAmount := 0.40;
-        Result.Amp.FuzzAsymmetry := 0.42;
-        Result.Amp.CathodeBiasShift := 0.65;
-        Result.Amp.CathodeTimeMs := 64.0;
-        Result.Amp.ToneBass := 0.60; Result.Amp.ToneMid := 0.62; Result.Amp.ToneTreble := 0.62;
-        Result.Amp.PowerAmpDrive := 0.56;
-        Result.Amp.SupplySagAmount := 0.48;
-        Result.Amp.TransformerHysteresis := 0.44;
-        Result.Amp.PresenceAmount := 0.52;
-        Result.Amp.MasterLevel := 0.86;
+        Result.Amp.FuzzPedalAmount := 0.32;
+        Result.Amp.FuzzAsymmetry := 0.40;
+        Result.Amp.CathodeBiasShift := 0.60;
+        Result.Amp.CathodeTimeMs := 58.0;
+        Result.Amp.ToneBass := 0.54; Result.Amp.ToneMid := 0.64; Result.Amp.ToneTreble := 0.66;
+        Result.Amp.PowerAmpDrive := 0.54;
+        Result.Amp.SupplySagAmount := 0.42;
+        Result.Amp.TransformerHysteresis := 0.40;
+        Result.Amp.PresenceAmount := 0.60;
+        Result.Amp.MasterLevel := 0.88;
 
         Result.Speaker.Enabled := True;
         Result.Speaker.Kind := ckClosed4x12Greenback;
-        Result.Speaker.MotorNonlinearity := 0.42;
-        Result.Speaker.ConeBreakupMix := 0.64;
+        Result.Speaker.MotorNonlinearity := 0.38;
+        Result.Speaker.ConeBreakupMix := 0.68;
         Result.Speaker.CabinetCutoffHz := 3550.0;
         Result.Speaker.MicOnAxisMix := 0.54;
         Result.Speaker.MicOffAxisMix := 0.46;
@@ -806,7 +806,7 @@ begin
     pikHollowbodyJazzGuitar:
       begin
         Result.Caption := 'Physical Archtop Hollowbody Jazz Guitar';
-        InitElectricGuitarStrings(Result.Strings, 0.62865, 0.56, 0.00072);
+        InitElectricGuitarStrings(Result.Strings, 0.62865, 0.48, 0.00024);
         Result.Fretboard := DefaultFretboard(True, 20, 0.55, 1.90);
         Result.Body.Enabled := True;
         Result.Body.Kind := bkArchtopJazz;
@@ -871,7 +871,10 @@ begin
           Result.Caption := 'Physical Slap & Pop Electric Bass'
         else
           Result.Caption := 'Physical Fingered P-Bass Electric Bass';
-        InitElectricBassStrings(Result.Strings, 0.8636, 0.46, 0.00068);
+        if AKind = pikElectricBassFingered then
+          InitElectricBassStrings(Result.Strings, 0.8636, 0.44, 0.00022)
+        else
+          InitElectricBassStrings(Result.Strings, 0.8636, 0.38, 0.00013);
         if AKind = pikElectricBassSlap then
           Result.Fretboard := DefaultFretboard(True, 21, 0.65, 2.05) { Lower action for authentic fret clank! }
         else
@@ -917,9 +920,9 @@ begin
         Result.Pickup.ResistanceOhm := 10800.0;
         Result.Pickup.LoadResistanceOhm := 250000.0;
         Result.Pickup.CableCapacitanceF := 520e-12;
-        if AKind = pikElectricBassFingered then Result.Pickup.ToneRollOff01 := 0.34
-        else if AKind = pikElectricBassPicked then Result.Pickup.ToneRollOff01 := 0.18
-        else Result.Pickup.ToneRollOff01 := 0.06;
+        if AKind = pikElectricBassFingered then Result.Pickup.ToneRollOff01 := 0.24
+        else if AKind = pikElectricBassPicked then Result.Pickup.ToneRollOff01 := 0.08
+        else Result.Pickup.ToneRollOff01 := 0.03;
         Result.Pickup.OutputGain := 1.25;
 
         Result.Amp.Enabled := True;
@@ -943,17 +946,17 @@ begin
         Result.Amp.FuzzAsymmetry := 0.26;
         Result.Amp.CathodeBiasShift := 0.36;
         Result.Amp.CathodeTimeMs := 65.0;
-        Result.Amp.ToneBass := 0.68; Result.Amp.ToneMid := 0.52; Result.Amp.ToneTreble := 0.50;
-        Result.Amp.PresenceAmount := 0.36;
+        Result.Amp.ToneBass := 0.60; Result.Amp.ToneMid := 0.58; Result.Amp.ToneTreble := 0.62;
+        Result.Amp.PresenceAmount := 0.52;
         Result.Amp.MasterLevel := 1.05;
 
         Result.Speaker.Enabled := True;
         Result.Speaker.Kind := ckBass8x10Ampeg;
-        Result.Speaker.MotorNonlinearity := 0.30;
-        Result.Speaker.ConeBreakupMix := 0.32;
-        if AKind = pikElectricBassSlap then Result.Speaker.CabinetCutoffHz := 4200.0
-        else if AKind = pikElectricBassPicked then Result.Speaker.CabinetCutoffHz := 2600.0
-        else Result.Speaker.CabinetCutoffHz := 2100.0;
+        Result.Speaker.MotorNonlinearity := 0.28;
+        Result.Speaker.ConeBreakupMix := 0.48;
+        if AKind = pikElectricBassSlap then Result.Speaker.CabinetCutoffHz := 4500.0
+        else if AKind = pikElectricBassPicked then Result.Speaker.CabinetCutoffHz := 3400.0
+        else Result.Speaker.CabinetCutoffHz := 2600.0;
         Result.Speaker.MicOnAxisMix := 0.68;
         Result.Speaker.MicOffAxisMix := 0.32;
         Result.Speaker.MicStereoWidth := 0.18;
@@ -967,17 +970,17 @@ begin
         { Phosphor bronze 12-53 acoustic set }
         SetLength(Result.Strings, 6);
         Result.Strings[0] := MakeStringSpec(40, 0.648, 0.46, 1.35, CBronzeWoundDensityKgM3,
-          CSteelYoungsPa, CSteelShearPa, 0.52, 0.00072, 0.44, False, False, -1, 0.0, 20);
+          CSteelYoungsPa, CSteelShearPa, 0.48, 0.00018, 0.44, False, False, -1, 0.0, 20);
         Result.Strings[1] := MakeStringSpec(45, 0.648, 0.41, 1.07, CBronzeWoundDensityKgM3,
-          CSteelYoungsPa, CSteelShearPa, 0.55, 0.00066, 0.34, False, False, -1, 0.0, 20);
+          CSteelYoungsPa, CSteelShearPa, 0.50, 0.00017, 0.34, False, False, -1, 0.0, 20);
         Result.Strings[2] := MakeStringSpec(50, 0.648, 0.38, 0.81, CBronzeWoundDensityKgM3,
-          CSteelYoungsPa, CSteelShearPa, 0.58, 0.00062, 0.24, False, False, -1, 0.0, 20);
+          CSteelYoungsPa, CSteelShearPa, 0.52, 0.00016, 0.24, False, False, -1, 0.0, 20);
         Result.Strings[3] := MakeStringSpec(55, 0.648, 0.33, 0.61, CBronzeWoundDensityKgM3,
-          CSteelYoungsPa, CSteelShearPa, 0.62, 0.00058, 0.16, False, False, -1, 0.0, 20);
+          CSteelYoungsPa, CSteelShearPa, 0.56, 0.00015, 0.16, False, False, -1, 0.0, 20);
         Result.Strings[4] := MakeStringSpec(59, 0.648, 0.41, 0.41, CSteelDensityKgM3,
-          CSteelYoungsPa, CSteelShearPa, 0.68, 0.00052, 0.0, False, False, -1, 0.0, 20);
+          CSteelYoungsPa, CSteelShearPa, 0.60, 0.00013, 0.0, False, False, -1, 0.0, 20);
         Result.Strings[5] := MakeStringSpec(64, 0.648, 0.305, 0.305, CSteelDensityKgM3,
-          CSteelYoungsPa, CSteelShearPa, 0.72, 0.00048, 0.0, False, False, -1, 0.0, 20);
+          CSteelYoungsPa, CSteelShearPa, 0.64, 0.00012, 0.0, False, False, -1, 0.0, 20);
         Result.Fretboard := DefaultFretboard(True, 20, 0.55, 2.15);
 
         Result.Body.Enabled := True;
@@ -1478,31 +1481,40 @@ begin
 
   if AProfile.Pickup.Enabled then
   begin
-    AProfile.Pickup.ToneRollOff01 := Clamp01(LerpD(0.46, 0.04, LB) + 0.14 * LFuzz);
-    AProfile.Pickup.StringHeightM := LerpD(0.0029, 0.0019, Max(LFuzz, LGrit));
+    { Keep pickup resonance open and articulate; never smother rock pickups just because
+      the full-band recording has heavy bass/kick weight! }
+    AProfile.Pickup.ToneRollOff01 := Clamp01(LerpD(0.22, 0.02, LB) + 0.04 * LFuzz);
+    AProfile.Pickup.StringHeightM := LerpD(0.0028, 0.0020, Max(LFuzz, LGrit));
   end;
 
   if AProfile.Amp.Enabled then
   begin
-    AProfile.Amp.InputGainDb := AProfile.Amp.InputGainDb + LerpD(-3.5, 4.5, Max(LFuzz, LGrit));
-    if AProfile.Kind in [pikElectricGuitarCrunch, pikElectricGuitarFuzz] then
+    AProfile.Amp.InputGainDb := AProfile.Amp.InputGainDb + LerpD(-2.5, 3.0, Max(LFuzz, LGrit));
+    if AProfile.Kind = pikElectricGuitarCrunch then
     begin
-      AProfile.Amp.FuzzPedalAmount := Clamp01(LerpD(0.18, 0.72, Max(LFuzz, LGrit * 0.85)));
-      AProfile.Amp.SupplySagAmount := Clamp01(LerpD(0.30, 0.72, Max(LFuzz, 1.0 - LDyn)));
-      AProfile.Amp.CathodeBiasShift := Clamp01(LerpD(0.42, 0.82, Max(LFuzz, LGrit)));
+      { Crunch guitar stays tube-amp crunch (light fuzz only), never wooly Big Muff mud! }
+      AProfile.Amp.FuzzPedalAmount := Clamp01(LerpD(0.03, 0.18, Max(LFuzz * 0.7, LGrit * 0.85)));
+      AProfile.Amp.SupplySagAmount := Clamp01(LerpD(0.24, 0.52, Max(LFuzz, 1.0 - LDyn)));
+      AProfile.Amp.CathodeBiasShift := Clamp01(LerpD(0.38, 0.68, Max(LFuzz, LGrit)));
+    end
+    else if AProfile.Kind = pikElectricGuitarFuzz then
+    begin
+      AProfile.Amp.FuzzPedalAmount := Clamp01(LerpD(0.22, 0.50, Max(LFuzz, LGrit * 0.85)));
+      AProfile.Amp.SupplySagAmount := Clamp01(LerpD(0.28, 0.60, Max(LFuzz, 1.0 - LDyn)));
+      AProfile.Amp.CathodeBiasShift := Clamp01(LerpD(0.44, 0.74, Max(LFuzz, LGrit)));
     end;
-    AProfile.Amp.ToneBass := Clamp01(LerpD(0.46, 0.76, LSub));
-    AProfile.Amp.ToneTreble := Clamp01(LerpD(0.36, 0.70, LB));
-    AProfile.Amp.PresenceAmount := Clamp01(LerpD(0.24, 0.62, LB) - 0.14 * LFuzz);
+    AProfile.Amp.ToneBass := Clamp01(LerpD(0.42, 0.64, LSub));
+    AProfile.Amp.ToneTreble := Clamp01(LerpD(0.52, 0.78, LB));
+    AProfile.Amp.PresenceAmount := Clamp01(LerpD(0.48, 0.76, LB));
   end;
 
   if AProfile.Speaker.Enabled then
   begin
-    AProfile.Speaker.CabinetCutoffHz := Max(1900.0, Min(5500.0,
-      AProfile.Speaker.CabinetCutoffHz * LerpD(0.86, 1.18, LB)));
-    AProfile.Speaker.MicStereoWidth := Clamp01(LerpD(0.22, 0.68, LWidth));
+    AProfile.Speaker.CabinetCutoffHz := Max(2800.0, Min(5600.0,
+      AProfile.Speaker.CabinetCutoffHz * LerpD(0.92, 1.15, LB)));
+    AProfile.Speaker.MicStereoWidth := Clamp01(LerpD(0.24, 0.66, LWidth));
     if AProfile.Kind in [pikElectricGuitarCrunch, pikElectricGuitarFuzz] then
-      AProfile.Speaker.AcousticFeedbackGain := Clamp01(LerpD(0.06, 0.24, Max(LFuzz, LSpace * 0.7)));
+      AProfile.Speaker.AcousticFeedbackGain := Clamp01(LerpD(0.04, 0.18, Max(LFuzz, LSpace * 0.6)));
   end;
 
   if AProfile.Body.Enabled then

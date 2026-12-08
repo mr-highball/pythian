@@ -37,7 +37,7 @@ const
 type
   TSpeakerConeMode = record
     FreqHz: Double;
-    CosW, SinW, Decay: Double;
+    CosW, SinW, Decay, InputScale: Double;
     GainOnAxis: Double;
     GainOffAxis: Double;
     X, Y: Double;
@@ -69,14 +69,19 @@ type
     FModes: array[0..MaxSpeakerConeModes - 1] of TSpeakerConeMode;
     FModeCount: Integer;
 
-    { Physical radiation steep 24 dB/oct cabinet rolloff (on-axis & off-axis) }
-    FLp1A, FLp2A, FLp1B, FLp2B: Double;
+    { Physical radiation cabinet rolloff + box low-cut HPF }
+    FLp1A, FLp2A, FLp3A, FLp1B, FLp2B, FLp3B: Double;
     FLpOnAlpha, FLpOffAlpha: Double;
+    FCabHpAlpha, FCabHpIn, FCabHpOut: Double;
 
-    { Off-axis mic acoustic micro-delay (~1.1 ms) & closed-loop stage SPL feedback buffer }
+    { Off-axis mic micro-delay, studio room early reflections & stage SPL feedback }
     FMicDelayBuf: array of Double;
     FMicDelayPos: Integer;
     FMicDelayLen: Integer;
+    FRoomBuf: array of Double;
+    FRoomPos: Integer;
+    FRoomLen: Integer;
+    FRoomTap1, FRoomTap2, FRoomTap3: Integer;
 
     FFeedBuf: array of Double;
     FFeedPos: Integer;
@@ -125,6 +130,8 @@ procedure TPhysicalSpeakerCabinet.InitCabinetPhysics;
     FModes[AIdx].CosW := Cos(LW);
     FModes[AIdx].SinW := Sin(LW);
     FModes[AIdx].Decay := Exp(-6.907755 / (LT60 * Double(FSimRate)));
+    { Exact sample-rate & frequency-invariant peak normalization: gain at resonance = 1.0! }
+    FModes[AIdx].InputScale := 1.0 - FModes[AIdx].Decay;
     FModes[AIdx].GainOnAxis := AOn;
     FModes[AIdx].GainOffAxis := AOff;
     FModes[AIdx].X := 0.0;
@@ -132,84 +139,103 @@ procedure TPhysicalSpeakerCabinet.InitCabinetPhysics;
   end;
 var
   I: Integer;
-  LFBase, LRat, LQ, LOn, LOff, LCutOn, LCutOff: Double;
+  LFBase, LRat, LQ, LOn, LOff, LCutOn, LCutOff, LHpHz: Double;
 begin
-  { Calibrated physical driver Thiele-Small parameters }
+  { Calibrated physical driver Thiele-Small parameters with realistic pole-piece
+    eddy-current semi-inductance (FLe) so 1.5..4.5 kHz guitar presence stays alive! }
   case FSpec.Kind of
     ckBass8x10Ampeg:
       begin
-        FMms := 0.048; FRms := 3.2; FKms0 := 4800.0; FBl0 := 14.5; FRe := 8.0; FLe := 0.0014;
-        LFBase := 58.0;
+        FMms := 0.044; FRms := 5.8; FKms0 := 4800.0; FBl0 := 14.5; FRe := 8.0; FLe := 0.00038;
+        LFBase := 58.0; LHpHz := 38.0;
       end;
     ckOpen1x12Jensen:
       begin
-        FMms := 0.026; FRms := 1.9; FKms0 := 5800.0; FBl0 := 11.2; FRe := 8.0; FLe := 0.00085;
-        LFBase := 92.0;
+        FMms := 0.025; FRms := 3.8; FKms0 := 6200.0; FBl0 := 11.4; FRe := 8.0; FLe := 0.00024;
+        LFBase := 92.0; LHpHz := 78.0;
       end;
     ckJazz1x12Clean:
       begin
-        FMms := 0.032; FRms := 2.4; FKms0 := 6200.0; FBl0 := 12.8; FRe := 8.0; FLe := 0.00095;
-        LFBase := 86.0;
+        FMms := 0.030; FRms := 4.4; FKms0 := 6400.0; FBl0 := 12.6; FRe := 8.0; FLe := 0.00028;
+        LFBase := 86.0; LHpHz := 68.0;
       end;
     ckClosed4x12V30:
       begin
-        FMms := 0.034; FRms := 2.3; FKms0 := 7200.0; FBl0 := 15.2; FRe := 8.0; FLe := 0.00105;
-        LFBase := 105.0;
+        FMms := 0.031; FRms := 4.6; FKms0 := 7600.0; FBl0 := 15.0; FRe := 8.0; FLe := 0.00025;
+        LFBase := 104.0; LHpHz := 82.0;
       end;
   else
     begin
       { Celestion G12M Greenback in closed-back 4x12 cabinet }
-      FMms := 0.031; FRms := 2.1; FKms0 := 6500.0; FBl0 := 13.8; FRe := 8.0; FLe := 0.0011;
-      LFBase := 98.0;
+      FMms := 0.029; FRms := 4.4; FKms0 := 6800.0; FBl0 := 13.8; FRe := 8.0; FLe := 0.00026;
+      LFBase := 98.0; LHpHz := 76.0;
     end;
   end;
 
-  { Build 24 physical cabinet standing-wave + axisymmetric/circumferential paper cone breakup modes }
+  { Build 24 physically normalized cabinet standing-wave + paper cone breakup modes }
   FModeCount := 24;
-  { 1. Cabinet box fundamental & chest resonance }
-  SetMode(0, LFBase * 1.15, 2.4, 0.34, 0.42);
-  SetMode(1, LFBase * 1.48, 2.8, 0.28, 0.34);
-  { 2. Internal cabinet standing-wave notches/peaks (280..620 Hz) }
-  SetMode(2, 240.0, 2.2,  0.18,  0.22);
-  SetMode(3, 385.0, 2.6, -0.14, -0.10);
-  SetMode(4, 520.0, 2.5,  0.12,  0.16);
-  SetMode(5, 690.0, 2.8,  0.14,  0.18);
-  { 3. Mid-band voice-coil dustcap & inner-cone piston transition (850..1800 Hz) }
-  SetMode(6,  920.0, 2.4,  0.18,  0.20);
-  SetMode(7, 1180.0, 2.6,  0.16,  0.14);
-  SetMode(8, 1450.0, 2.8, -0.12, -0.08);
-  SetMode(9, 1740.0, 2.6,  0.15,  0.11);
-  { 4. Paper cone radial & circumferential breakup region (2.0..4.5 kHz)
-       On-axis dynamic (SM57) sees crisp upper-mid edge; off-axis ribbon (R121) is smoother! }
+  { 1. Closed-back box fundamental chest warmth & low-mid punch (80..350 Hz) }
+  SetMode(0, LFBase * 1.06, 1.6,  0.38,  0.44);
+  SetMode(1, LFBase * 1.52, 1.7,  0.26,  0.32);
+  { 2. Lower-mid woody cabinet body (220..680 Hz) }
+  SetMode(2, 235.0, 1.6,  0.14,  0.18);
+  SetMode(3, 365.0, 1.8, -0.06, -0.04);
+  SetMode(4, 510.0, 1.8,  0.10,  0.12);
+  SetMode(5, 680.0, 1.9,  0.14,  0.14);
+  { 3. Balanced guitar/bass midrange growl & voice-coil transition (880..1850 Hz) }
+  if FSpec.Kind = ckBass8x10Ampeg then
+  begin
+    SetMode(6,  920.0, 1.9,  0.16,  0.12);
+    SetMode(7, 1280.0, 2.0,  0.20,  0.12);
+    SetMode(8, 1620.0, 2.1,  0.16,  0.10);
+    SetMode(9, 2100.0, 2.2,  0.14,  0.08);
+  end
+  else
+  begin
+    SetMode(6,  940.0, 1.9,  0.18,  0.14);
+    SetMode(7, 1260.0, 2.0,  0.22,  0.16);
+    SetMode(8, 1580.0, 2.1,  0.18,  0.12);
+    SetMode(9, 1920.0, 2.2,  0.24,  0.14);
+  end;
+  { 4. Paper cone radial & circumferential breakup plateau (2.1..4.4 kHz)
+       SM57 on-axis captures crisp Celestion presence bite; R121 off-axis stays velvety & wide! }
   for I := 10 to FModeCount - 1 do
   begin
     LRat := Double(I - 10) / Double(FModeCount - 10);
     if FSpec.Kind = ckClosed4x12V30 then
     begin
-      LOn := (0.20 - 0.14 * LRat) * IfThen((I mod 2) = 0, 1.0, -0.65);
-      LOff := (0.11 - 0.09 * LRat) * IfThen((I mod 2) = 0, 1.0, -0.55);
+      LOn := (0.34 - 0.22 * LRat) * IfThen((I mod 3) = 2, -0.35, 1.0);
+      LOff := (0.16 - 0.11 * LRat) * IfThen((I mod 3) = 2, -0.30, 1.0);
     end
     else if FSpec.Kind = ckBass8x10Ampeg then
     begin
-      LOn := (0.09 - 0.07 * LRat) * IfThen((I mod 2) = 0, 1.0, -0.50);
-      LOff := (0.05 - 0.04 * LRat) * IfThen((I mod 2) = 0, 1.0, -0.40);
+      LOn := (0.18 - 0.14 * LRat) * IfThen((I mod 3) = 2, -0.30, 1.0);
+      LOff := (0.09 - 0.07 * LRat) * IfThen((I mod 3) = 2, -0.25, 1.0);
     end
     else
     begin
-      LOn := (0.16 - 0.12 * LRat) * IfThen((I mod 2) = 0, 1.0, -0.60);
-      LOff := (0.09 - 0.07 * LRat) * IfThen((I mod 2) = 0, 1.0, -0.50);
+      { Celestion G12M Greenback / Jensen upper-mid rock presence without harshness }
+      LOn := (0.28 - 0.18 * LRat) * IfThen((I mod 3) = 2, -0.32, 1.0);
+      LOff := (0.14 - 0.09 * LRat) * IfThen((I mod 3) = 2, -0.28, 1.0);
     end;
-    LQ := 2.4 + 1.8 * LRat;
-    SetMode(I, 1980.0 + 2450.0 * LRat, LQ, LOn, LOff);
+    LQ := 2.0 + 1.3 * LRat;
+    SetMode(I, 2150.0 + 2250.0 * LRat, LQ, LOn, LOff);
   end;
 
-  LCutOn := Max(1400.0, Min(FSimRate * 0.40, FSpec.CabinetCutoffHz * 1.08));
-  LCutOff := Max(1100.0, Min(FSimRate * 0.40, FSpec.CabinetCutoffHz * 0.80));
+  { Steep 3-pole cabinet radiation beaming rolloff preserves 1.5..4.0 kHz bite while killing >4.8 kHz fizz }
+  LCutOn := Max(2400.0, Min(FSimRate * 0.40, FSpec.CabinetCutoffHz * 1.18));
+  LCutOff := Max(1800.0, Min(FSimRate * 0.40, FSpec.CabinetCutoffHz * 0.86));
   FLpOnAlpha := 1.0 - Exp(-2.0 * Pi * LCutOn * FK);
   FLpOffAlpha := 1.0 - Exp(-2.0 * Pi * LCutOff * FK);
+  FCabHpAlpha := Exp(-2.0 * Pi * LHpHz * FK);
 
-  FMicDelayLen := Max(4, Round(FSimRate * 0.00115));
+  FMicDelayLen := Max(4, Round(FSimRate * 0.00085));
   SetLength(FMicDelayBuf, FMicDelayLen);
+  FRoomLen := Max(32, Round(FSimRate * 0.015));
+  SetLength(FRoomBuf, FRoomLen);
+  FRoomTap1 := Max(4, Round(FSimRate * 0.0043));
+  FRoomTap2 := Max(8, Round(FSimRate * 0.0079));
+  FRoomTap3 := Max(12, Round(FSimRate * 0.0126));
   FFeedLen := Max(8, Round(FSimRate * Max(0.001, Min(0.020, FSpec.AcousticFeedbackDelayMs * 0.001))));
   SetLength(FFeedBuf, FFeedLen);
 end;
@@ -226,10 +252,13 @@ begin
     FModes[I].X := 0.0;
     FModes[I].Y := 0.0;
   end;
-  FLp1A := 0.0; FLp2A := 0.0;
-  FLp1B := 0.0; FLp2B := 0.0;
+  FLp1A := 0.0; FLp2A := 0.0; FLp3A := 0.0;
+  FLp1B := 0.0; FLp2B := 0.0; FLp3B := 0.0;
+  FCabHpIn := 0.0; FCabHpOut := 0.0;
   for I := 0 to High(FMicDelayBuf) do FMicDelayBuf[I] := 0.0;
   FMicDelayPos := 0;
+  for I := 0 to High(FRoomBuf) do FRoomBuf[I] := 0.0;
+  FRoomPos := 0;
   for I := 0 to High(FFeedBuf) do FFeedBuf[I] := 0.0;
   FFeedPos := 0;
   FFeedEnv := 0.0;
@@ -271,15 +300,21 @@ begin
   if FConeDispX > 0.012 then FConeDispX := 0.012
   else if FConeDispX < -0.012 then FConeDispX := -0.012;
 
-  { Acoustic far-field pressure is proportional to cone acceleration! }
-  LAccelRad := LAcc * 0.00068;
+  { Acoustic far-field pressure is proportional to cone acceleration + cabinet sub-cut HPF!
+    Calibrated headroom (~0.35..0.65 peak) ensures ZERO post-cabinet clipping fizz! }
+  LAccelRad := LAcc * 0.00058;
+  FCabHpOut := FCabHpAlpha * (FCabHpOut + LAccelRad - FCabHpIn);
+  FCabHpIn := LAccelRad;
+  if Abs(FCabHpOut) < 1e-24 then FCabHpOut := 0.0;
+  LAccelRad := FCabHpOut;
 
-  { 2. Excite 24-mode paper cone breakup & closed-back cabinet modal bank }
-  LOnSum := LAccelRad * (1.0 - 0.35 * FSpec.ConeBreakupMix);
-  LOffSum := LAccelRad * (1.0 - 0.40 * FSpec.ConeBreakupMix);
+  { 2. Excite 24-mode normalized paper cone breakup & closed-back cabinet modal bank
+       (each resonator uses exact InputScale = 1 - Decay so gain is sample-rate & freq invariant!) }
+  LOnSum := LAccelRad * 0.85;
+  LOffSum := LAccelRad * 0.82;
   for I := 0 to FModeCount - 1 do
   begin
-    FModes[I].X := FModes[I].X + LAccelRad * 0.14;
+    FModes[I].X := FModes[I].X + LAccelRad * FModes[I].InputScale;
     LNewX := FModes[I].Decay * (FModes[I].CosW * FModes[I].X - FModes[I].SinW * FModes[I].Y);
     LNewY := FModes[I].Decay * (FModes[I].SinW * FModes[I].X + FModes[I].CosW * FModes[I].Y);
     if Abs(LNewX) < 1e-24 then LNewX := 0.0;
@@ -287,37 +322,50 @@ begin
     FModes[I].X := LNewX;
     FModes[I].Y := LNewY;
 
-    LOnSum := LOnSum + LNewY * FModes[I].GainOnAxis * FSpec.ConeBreakupMix;
-    LOffSum := LOffSum + LNewY * FModes[I].GainOffAxis * FSpec.ConeBreakupMix;
+    LOnSum := LOnSum + LNewX * FModes[I].GainOnAxis * FSpec.ConeBreakupMix;
+    LOffSum := LOffSum + LNewX * FModes[I].GainOffAxis * FSpec.ConeBreakupMix;
   end;
 
-  { 3. Physical cabinet acoustic beaming & air rolloff (dual-pole LPF per virtual mic) }
+  { 3. Physical cabinet acoustic beaming & steep 3-pole high rolloff (kills >5.5 kHz digital fizz
+       while preserving the full 1.2..4.5 kHz Celestion/Ampeg presence roar!) }
   FLp1A := FLp1A + FLpOnAlpha * (LOnSum - FLp1A);
   FLp2A := FLp2A + FLpOnAlpha * (FLp1A - FLp2A);
-  LOn := FLp2A;
+  FLp3A := FLp3A + FLpOnAlpha * (FLp2A - FLp3A);
+  LOn := FLp3A;
 
   FLp1B := FLp1B + FLpOffAlpha * (LOffSum - FLp1B);
   FLp2B := FLp2B + FLpOffAlpha * (FLp1B - FLp2B);
-  LOff := FLp2B;
+  FLp3B := FLp3B + FLpOffAlpha * (FLp2B - FLp3B);
+  LOff := FLp3B;
 
   { Off-axis virtual ribbon mic micro-delay for true stereo cabinet depth }
   LOffDel := FMicDelayBuf[FMicDelayPos];
   FMicDelayBuf[FMicDelayPos] := LOff;
   FMicDelayPos := (FMicDelayPos + 1) mod FMicDelayLen;
 
-  { Blend SM57 on-axis + R121 off-axis with controlled stereo width }
+  { Blend SM57 on-axis + R121 off-axis + subtle 3D amp-room early reflections }
   LM := LOn * FSpec.MicOnAxisMix + LOffDel * FSpec.MicOffAxisMix;
   LS := (LOn - LOffDel) * 0.5 * FSpec.MicStereoWidth;
   LWidth := 1.0 / Max(0.2, FSpec.MicOnAxisMix + FSpec.MicOffAxisMix);
-  ALeft := (LM + LS) * LWidth;
-  ARight := (LM - LS) * LWidth;
+  LM := LM * LWidth;
+  LS := LS * LWidth;
+
+  FRoomBuf[FRoomPos] := LM;
+  LOn := FRoomBuf[(FRoomPos + FRoomLen - FRoomTap1) mod FRoomLen] * 0.11 -
+         FRoomBuf[(FRoomPos + FRoomLen - FRoomTap3) mod FRoomLen] * 0.06;
+  LOff := FRoomBuf[(FRoomPos + FRoomLen - FRoomTap2) mod FRoomLen] * 0.10 +
+          FRoomBuf[(FRoomPos + FRoomLen - FRoomTap3) mod FRoomLen] * 0.05;
+  FRoomPos := (FRoomPos + 1) mod FRoomLen;
+
+  ALeft := (LM + LS) + LOn;
+  ARight := (LM - LS) + LOff;
 
   { 4. Closed-loop stage SPL-to-string acoustic feedback (delayed & softly AGC-regulated
        so held notes bloom organically into harmonic sustain without runaway screech!) }
   if FSpec.AcousticFeedbackGain > 0.002 then
   begin
     LRawFeed := FFeedBuf[FFeedPos];
-    FFeedBuf[FFeedPos] := LM * LWidth;
+    FFeedBuf[FFeedPos] := LM;
     FFeedPos := (FFeedPos + 1) mod FFeedLen;
 
     { Band-limit acoustic feedback to warm fundamental/body coupling band (~110..1150 Hz) }

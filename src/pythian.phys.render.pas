@@ -137,15 +137,15 @@ begin
     dynamic contrast without normalizing quiet drops upward!) }
   case AKind of
     pikElectricGuitarFuzz:
-      if ARoleIndex = 2 then Result := 0.38 else Result := 0.31;
+      if ARoleIndex = 2 then Result := 0.78 else Result := 0.68;
     pikElectricGuitarCrunch:
-      if ARoleIndex = 1 then Result := 0.36 else Result := 0.40;
+      if ARoleIndex = 1 then Result := 0.72 else Result := 0.80;
     pikElectricGuitarClean, pikHollowbodyJazzGuitar:
-      Result := 0.56;
+      Result := 0.95;
     pikElectricBassPicked:
-      Result := 0.55;
+      Result := 1.18;
     pikElectricBassFingered, pikElectricBassSlap:
-      Result := 0.62;
+      Result := 1.22;
     pikAcousticSteelGuitar, pikClassicalNylonGuitar, pikMandolin, pikBanjo,
     pikCharango, pikCuatro, pikAppalachianDulcimer, pikConcertHarp, pikKora:
       Result := 1.15;
