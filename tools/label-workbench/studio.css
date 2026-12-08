@@ -7013,3 +7013,270 @@ body.has-now-playing .studio-toast { bottom: 92px; }
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* =====================================================================
+   PYTHIAN STUDIO v48 — STAGE PARENT -> CHILD WAV TAKES & ISOLATION UI
+   ===================================================================== */
+
+.track-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.track-children-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(34, 211, 238, 0.42);
+  background: rgba(34, 211, 238, 0.12);
+  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.track-children-toggle:hover {
+  background: rgba(34, 211, 238, 0.22);
+  border-color: var(--cyan);
+}
+.track-children-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-left: 18px;
+  padding-left: 10px;
+  border-left: 2px solid rgba(34, 211, 238, 0.35);
+}
+.track-row.is-child-take {
+  background: rgba(18, 27, 42, 0.88);
+  border-color: rgba(56, 189, 248, 0.24);
+  padding: 7px 10px;
+}
+.track-row.is-child-take:hover {
+  background: rgba(24, 37, 58, 0.95);
+  border-color: rgba(56, 189, 248, 0.48);
+}
+.track-row.is-child-take.is-active {
+  background: rgba(34, 211, 238, 0.10);
+  border-color: rgba(34, 211, 238, 0.65);
+}
+.track-child-pill {
+  flex-shrink: 0;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.40);
+  color: #7dd3fc;
+}
+.track-variant-chip {
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(167, 139, 250, 0.14);
+  border: 1px solid rgba(167, 139, 250, 0.36);
+  color: #ddd6fe;
+  overflow-wrap: anywhere;
+}
+.track-parent-jump {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hi);
+  background: var(--surface-2);
+  color: var(--cyan);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.track-parent-jump:hover {
+  border-color: var(--cyan);
+  background: rgba(34, 211, 238, 0.14);
+}
+
+.reperf-grid .field input[type="text"] {
+  width: 100%;
+  min-width: 0;
+  background: var(--bg);
+  border: 1px solid var(--border-hi);
+  border-radius: 7px;
+  color: var(--text);
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 12.5px;
+}
+.reperf-grid .field-wide {
+  grid-column: 1 / -1;
+}
+.reperf-isolation-box {
+  margin-top: 10px;
+  padding: 10px 11px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.reperf-iso-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.reperf-presets-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.reperf-parts-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.reperf-part-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hi);
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+.reperf-part-pill input[type="checkbox"] {
+  accent-color: var(--cyan);
+  margin: 0;
+}
+.reperf-part-pill:has(input:checked) {
+  border-color: rgba(34, 211, 238, 0.55);
+  background: rgba(34, 211, 238, 0.12);
+  color: var(--text);
+}
+
+.reperf-children-box {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.reperf-children-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.reperf-take-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+.reperf-take-row.is-active {
+  background: rgba(34, 211, 238, 0.10);
+  border-color: rgba(34, 211, 238, 0.55);
+}
+.reperf-take-info {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.reperf-take-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+.reperf-take-meta {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.reperf-take-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.learn-pop-isolation {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgba(15, 23, 38, 0.65);
+  padding: 7px 10px;
+}
+.learn-pop-isolation > summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.learn-pop-isolation > summary::after {
+  content: '▸';
+  font-size: 11px;
+  color: var(--cyan);
+}
+.learn-pop-isolation[open] > summary::after {
+  content: '▾';
+}
+.learn-pop-isolation[open] > summary {
+  color: var(--text);
+  margin-bottom: 8px;
+}
+.iso-section-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin: 6px 0 4px;
+}
+
+@media (max-width: 640px) {
+  .track-children-list {
+    margin-left: 10px;
+    padding-left: 8px;
+  }
+  .track-row.is-child-take {
+    padding: 7px 8px;
+  }
+  .reperf-take-row {
+    flex-wrap: wrap;
+  }
+  .reperf-take-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+}

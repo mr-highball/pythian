@@ -1489,6 +1489,25 @@ SOFTWARE.
                   <option value="off">Off (Legacy Synth)</option>
                 </select>
               </label>
+              <details class="learn-pop-isolation field-wide">
+                <summary>Part &amp; Learned-Layer Isolation (Debug)</summary>
+                <div class="iso-section-label">Parts to Render</div>
+                <div class="reperf-parts-strip">
+                  <label class="reperf-part-pill"><input id="style-part-0" type="checkbox" checked><span>Bass</span></label>
+                  <label class="reperf-part-pill"><input id="style-part-1" type="checkbox" checked><span>Harmony</span></label>
+                  <label class="reperf-part-pill"><input id="style-part-2" type="checkbox" checked><span>Lead</span></label>
+                  <label class="reperf-part-pill"><input id="style-part-3" type="checkbox" checked><span>Kick</span></label>
+                  <label class="reperf-part-pill"><input id="style-part-4" type="checkbox" checked><span>Snare</span></label>
+                  <label class="reperf-part-pill"><input id="style-part-5" type="checkbox" checked><span>Hat</span></label>
+                </div>
+                <div class="iso-section-label">Learned Layers</div>
+                <div class="reperf-parts-strip">
+                  <label class="reperf-part-pill"><input id="style-layer-harm-guard" type="checkbox" checked><span>Harmonic Guard</span></label>
+                  <label class="reperf-part-pill"><input id="style-layer-groove" type="checkbox" checked><span>Learned Groove</span></label>
+                  <label class="reperf-part-pill"><input id="style-layer-motifs" type="checkbox" checked><span>Learned Motifs</span></label>
+                  <label class="reperf-part-pill"><input id="style-layer-dyn-voices" type="checkbox" checked><span>Dynamic Voices</span></label>
+                </div>
+              </details>
             </div>
             <div id="styles-list" class="item-list">
               <p class="muted">No saved styles yet. Use Bulk Learn Styles or save any track from Stage.</p>
@@ -2029,9 +2048,36 @@ SOFTWARE.
         <div id="tool-panel-remix" class="tool-panel" hidden>
           <div class="library-grid">
             <div class="tool-subcard">
-              <h3>Swap Instruments (Keep Exact Notes)</h3>
-              <p class="muted">Re-synthesize these exact WFC notes through different Pythian patches in seconds.</p>
+              <h3>Re-Render WAV (Keep Exact Music)</h3>
+              <p class="muted">Keep the exact underlying score and render a child WAV take under this song to A/B compare engine quality, harmonic guard, timbre, patches, or isolated parts.</p>
               <div class="reperf-grid">
+                <label class="field">
+                  <span>Physical String Engine</span>
+                  <select id="reperf-phys-quality">
+                    <option value="studio" selected>Studio · 96 kHz</option>
+                    <option value="draft">Draft · 48 kHz</option>
+                    <option value="luthiery">Luthiery · 192 kHz</option>
+                    <option value="off">Off (Legacy Synth)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Harmonic Clash Guard</span>
+                  <select id="reperf-harm-guard">
+                    <option value="on" selected>On · Consonant Guard</option>
+                    <option value="off">Off · Raw Score</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Adaptive Timbre</span>
+                  <select id="reperf-adapt-pct">
+                    <option value="0" selected>Off (0%)</option>
+                    <option value="25">25% · Subtle</option>
+                    <option value="40">40% · Balanced</option>
+                    <option value="55">55% · Strong</option>
+                    <option value="75">75% · Heavy</option>
+                    <option value="100">100% · Full</option>
+                  </select>
+                </label>
                 <label class="field"><span>Bass Patch</span><select id="reperf-bass"></select></label>
                 <label class="field"><span>Chords Patch</span><select id="reperf-harmony"></select></label>
                 <label class="field"><span>Lead Patch</span><select id="reperf-lead"></select></label>
@@ -2057,14 +2103,44 @@ SOFTWARE.
                     <option value="woodblock">Woodblock</option>
                   </select>
                 </label>
+                <label class="field field-wide">
+                  <span>Take Label (optional)</span>
+                  <input id="reperf-variant-label" type="text" maxlength="48" placeholder="Auto-summarized from changed settings (or type a custom label)…">
+                </label>
+              </div>
+              <div class="reperf-isolation-box">
+                <div class="reperf-iso-head">
+                  <span class="field-k">Parts to Render (Isolate / Mute)</span>
+                  <div class="reperf-presets-row" role="group" aria-label="Part isolation presets">
+                    <button id="btn-reperf-preset-all" type="button" class="mini-btn">All 6</button>
+                    <button id="btn-reperf-preset-chords-bass" type="button" class="mini-btn">Bass+Chords</button>
+                    <button id="btn-reperf-preset-harmony" type="button" class="mini-btn">Chords Solo</button>
+                    <button id="btn-reperf-preset-nodrums" type="button" class="mini-btn">No Drums</button>
+                  </div>
+                </div>
+                <div class="reperf-parts-strip" role="group" aria-label="Enabled parts for child WAV">
+                  <label class="reperf-part-pill"><input id="reperf-part-0" type="checkbox" checked><span>Bass</span></label>
+                  <label class="reperf-part-pill"><input id="reperf-part-1" type="checkbox" checked><span>Harmony</span></label>
+                  <label class="reperf-part-pill"><input id="reperf-part-2" type="checkbox" checked><span>Lead</span></label>
+                  <label class="reperf-part-pill"><input id="reperf-part-3" type="checkbox" checked><span>Kick</span></label>
+                  <label class="reperf-part-pill"><input id="reperf-part-4" type="checkbox" checked><span>Snare</span></label>
+                  <label class="reperf-part-pill"><input id="reperf-part-5" type="checkbox" checked><span>Hat</span></label>
+                </div>
               </div>
               <div class="slicer-action-bar">
                 <button id="btn-reperform" type="button" class="btn btn-primary">
-                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg> Re-Perform Same Notes
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg> Re-Render Child WAV
                 </button>
                 <button id="btn-stage-to-resolve" type="button" class="btn btn-accent">
                   <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-layers"/></svg> Open Song X-Ray
                 </button>
+              </div>
+              <div id="reperf-children-box" class="reperf-children-box" hidden>
+                <div class="reperf-iso-head">
+                  <span class="field-k">Related WAV Takes (A/B Compare)</span>
+                  <span id="reperf-children-count" class="badge">0 takes</span>
+                </div>
+                <div id="reperf-children-list" class="reperf-children-list"></div>
               </div>
             </div>
 
@@ -2396,6 +2472,26 @@ SOFTWARE.
           </select>
         </div>
       </div>
+
+      <details class="learn-pop-isolation">
+        <summary>Part &amp; Learned-Layer Isolation (Debug)</summary>
+        <div class="iso-section-label">Parts to Render</div>
+        <div class="reperf-parts-strip">
+          <label class="reperf-part-pill"><input id="learn-part-0" type="checkbox" checked><span>Bass</span></label>
+          <label class="reperf-part-pill"><input id="learn-part-1" type="checkbox" checked><span>Harmony</span></label>
+          <label class="reperf-part-pill"><input id="learn-part-2" type="checkbox" checked><span>Lead</span></label>
+          <label class="reperf-part-pill"><input id="learn-part-3" type="checkbox" checked><span>Kick</span></label>
+          <label class="reperf-part-pill"><input id="learn-part-4" type="checkbox" checked><span>Snare</span></label>
+          <label class="reperf-part-pill"><input id="learn-part-5" type="checkbox" checked><span>Hat</span></label>
+        </div>
+        <div class="iso-section-label">Learned Layers</div>
+        <div class="reperf-parts-strip">
+          <label class="reperf-part-pill"><input id="learn-layer-harm-guard" type="checkbox" checked><span>Harmonic Guard</span></label>
+          <label class="reperf-part-pill"><input id="learn-layer-groove" type="checkbox" checked><span>Learned Groove</span></label>
+          <label class="reperf-part-pill"><input id="learn-layer-motifs" type="checkbox" checked><span>Learned Motifs</span></label>
+          <label class="reperf-part-pill"><input id="learn-layer-dyn-voices" type="checkbox" checked><span>Dynamic Voices</span></label>
+        </div>
+      </details>
 
       <div class="learn-pop-save-box">
         <div class="learn-pop-weight-head">

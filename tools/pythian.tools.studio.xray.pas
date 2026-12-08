@@ -165,6 +165,8 @@ var
   LCurId, LNextId, LSourceTitle, LClipId, LStyleName, LCustomStyle: String;
   LFitRating, LFitNote, LSliceLabel, LStoredSliceLabel, LFallbackTitle, LFallbackClipId: String;
   LDisplayTitle, LKind, LCreatedIso, LStyleBlendSummary, LFeelSummary: String;
+  LParentJobId, LReplaySourceJobId, LVariantSummary: String;
+  LIsChildRender: Boolean;
   LStartSec, LEndSec, LFallbackStartSec, LFallbackEndSec, LRate, LDurMs, LDurSec, LBpm, LMinBpm, LMaxBpm, LCreatedMs: Int64;
   LHops, I, J, K, LLearnedBarCount, LMinedMotifCount: Integer;
   LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc, LStyleProv, LProdObj, LPhraseObj: TJSONObject;
@@ -239,6 +241,10 @@ begin
   LHasSlice := False;
   LIsStyleBlend := False;
   LStyleBlendSummary := '';
+  LParentJobId := '';
+  LReplaySourceJobId := '';
+  LVariantSummary := '';
+  LIsChildRender := False;
 
   // Read operator metadata saved on this job
   LOpMeta := ReadOperatorMeta(ACatalogRoot, AJobId);
@@ -270,6 +276,22 @@ begin
       if LHops = 0 then
       begin
         if LCurJob <> nil then LKind := LCurJob.Get('kind', '');
+        LIsChildRender := (LKind = 'instrumental_reperform') or (LKind = 'instrumental_regenerate');
+        if LCurRes <> nil then
+        begin
+          LParentJobId := Trim(LCurRes.Get('parent_job_id', ''));
+          LReplaySourceJobId := Trim(LCurRes.Get('replay_source_job_id', ''));
+          LVariantSummary := Trim(LCurRes.Get('variant_summary', ''));
+        end;
+        if (LParentJobId = '') and (LCurReq <> nil) then
+          LParentJobId := Trim(LCurReq.Get('parent_job_id', ''));
+        if (LReplaySourceJobId = '') and (LCurReq <> nil) then
+          LReplaySourceJobId := Trim(LCurReq.Get('replay_source_job_id', ''));
+        if (LVariantSummary = '') and LIsChildRender then
+        begin
+          if LKind = 'instrumental_regenerate' then LVariantSummary := 'Passage Edit'
+          else LVariantSummary := 'Re-Render WAV';
+        end;
         if (LCurRes <> nil) and (LCurRes.Find('style_blend') <> nil) and
            (LCurRes.Find('style_blend').JSONType = jtObject) and
            LCurRes.Objects['style_blend'].Get('applied', False) then
@@ -582,6 +604,10 @@ begin
   Result.Add('is_style_blend', LIsStyleBlend);
   Result.Add('style_blend_summary', LStyleBlendSummary);
   Result.Add('job_kind', LKind);
+  Result.Add('is_child_render', LIsChildRender);
+  Result.Add('parent_job_id', LParentJobId);
+  Result.Add('replay_source_job_id', LReplaySourceJobId);
+  Result.Add('variant_summary', LVariantSummary);
   if LSourceTitle <> '' then
     Result.Add('short_title', ExtractShortFileLabel(LSourceTitle))
   else if LStyleName <> '' then
@@ -981,7 +1007,7 @@ begin
       try
         LCached := ReadStudioJSON(LCachePath);
         if (LCached <> nil) and
-          (LCached.Get('format', '') = 'pythian.studio.provenance.cache.v4') and
+          (LCached.Get('format', '') = 'pythian.studio.provenance.cache.v5') and
           (LCached.Get('cache_status', '') = LStatus) and
           (LCached.Get('cache_rev', -1) = LRev) and
           (LCached.Get('cache_meta_ms', Int64(-1)) = LMetaStamp) and
@@ -1004,7 +1030,7 @@ begin
         begin
           LCacheDoc := TJSONObject.Create;
           try
-            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v4');
+            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v5');
             LCacheDoc.Add('cache_status', LStatus);
             LCacheDoc.Add('cache_rev', LRev);
             LCacheDoc.Add('cache_meta_ms', LMetaStamp);
@@ -1241,7 +1267,8 @@ var
   LMinPitch, LMaxPitch, LAttackCounts, LHoldCounts, LRestCounts: array[0..5] of Integer;
   LChordHoldPct, LTotalPitchedCells: Integer;
   LTimeFrames, LMusicFrames, LTotalCells: Int64;
-  LVocabPath, LStreamPath, LKey, LHealth, LWeakName, LDiag, LStatus, LErr: String;
+  LVocabPath, LStreamPath, LReperfPath, LKey, LHealth, LWeakName, LDiag, LStatus, LErr: String;
+  LReperfObj: TJSONObject;
   LModelStr: String;
   LHasOrig, LStyleReady: Boolean;
   LBeforeId, LPlanSha: String;
@@ -1251,6 +1278,7 @@ begin
   LMeta := nil;
   LVocab := nil;
   LStreamObj := nil;
+  LReperfObj := nil;
   Result := TJSONObject.Create;
   try
     try
@@ -1566,6 +1594,9 @@ begin
     try LVocab := ReadStudioJSON(LVocabPath); except LVocab := nil; end;
     if LStreamPath <> '' then
     try LStreamObj := ReadStudioJSON(LStreamPath); except LStreamObj := nil; end;
+    LReperfPath := StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'instrumental-reperformance.json';
+    if FileExists(LReperfPath) then
+    try LReperfObj := ReadStudioJSON(LReperfPath); except LReperfObj := nil; end;
 
     LMinP := 0;
     if (LVocab <> nil) and (LVocab.Find('providers') <> nil) then
@@ -1724,19 +1755,56 @@ begin
       (LStreamObj.Find('evolution').JSONType = jtObject) then
       Result.Add('evolution', LStreamObj.Objects['evolution'].Clone);
 
-    if (LResults <> nil) and (LResults.Find('adaptive_timbre') <> nil) and
+    if (LReperfObj <> nil) and (LReperfObj.Find('adaptive_timbre') <> nil) and
+      (LReperfObj.Find('adaptive_timbre').JSONType = jtObject) then
+      Result.Add('adaptive_timbre', LReperfObj.Objects['adaptive_timbre'].Clone)
+    else if (LResults <> nil) and (LResults.Find('adaptive_timbre') <> nil) and
       (LResults.Find('adaptive_timbre').JSONType = jtObject) then
       Result.Add('adaptive_timbre', LResults.Objects['adaptive_timbre'].Clone)
     else if (LStreamObj <> nil) and (LStreamObj.Find('adaptive_timbre') <> nil) and
       (LStreamObj.Find('adaptive_timbre').JSONType = jtObject) then
       Result.Add('adaptive_timbre', LStreamObj.Objects['adaptive_timbre'].Clone);
 
-    if (LResults <> nil) and (LResults.Find('physical_modeling') <> nil) and
+    if (LReperfObj <> nil) and (LReperfObj.Find('physical_modeling') <> nil) and
+      (LReperfObj.Find('physical_modeling').JSONType = jtObject) then
+      Result.Add('physical_modeling', LReperfObj.Objects['physical_modeling'].Clone)
+    else if (LResults <> nil) and (LResults.Find('physical_modeling') <> nil) and
       (LResults.Find('physical_modeling').JSONType = jtObject) then
       Result.Add('physical_modeling', LResults.Objects['physical_modeling'].Clone)
     else if (LStreamObj <> nil) and (LStreamObj.Find('physical_modeling') <> nil) and
       (LStreamObj.Find('physical_modeling').JSONType = jtObject) then
       Result.Add('physical_modeling', LStreamObj.Objects['physical_modeling'].Clone);
+
+    if (LReperfObj <> nil) then
+    begin
+      Result.Add('parent_job_id', LReperfObj.Get('parent_job_id', ''));
+      Result.Add('replay_source_job_id', LReperfObj.Get('replay_source_job_id', ''));
+      Result.Add('variant_summary', LReperfObj.Get('variant_summary', ''));
+      Result.Add('harmonic_clash_guard', LReperfObj.Get('harmonic_clash_guard', False));
+      if (LReperfObj.Find('enabled_parts') <> nil) and (LReperfObj.Find('enabled_parts').JSONType = jtArray) then
+        Result.Add('enabled_parts', LReperfObj.Arrays['enabled_parts'].Clone);
+    end
+    else
+    begin
+      if LResults <> nil then
+      begin
+        if LResults.Get('parent_job_id', '') <> '' then
+          Result.Add('parent_job_id', LResults.Get('parent_job_id', ''));
+        if LResults.Get('replay_source_job_id', '') <> '' then
+          Result.Add('replay_source_job_id', LResults.Get('replay_source_job_id', ''));
+        if LResults.Get('variant_summary', '') <> '' then
+          Result.Add('variant_summary', LResults.Get('variant_summary', ''));
+      end;
+      if (LStreamObj <> nil) and (LStreamObj.Find('isolation') <> nil) and
+         (LStreamObj.Find('isolation').JSONType = jtObject) then
+      begin
+        Result.Add('isolation', LStreamObj.Objects['isolation'].Clone);
+        Result.Add('harmonic_clash_guard', LStreamObj.Objects['isolation'].Get('harmonic_clash_guard', False));
+        if (LStreamObj.Objects['isolation'].Find('enabled_parts') <> nil) and
+           (LStreamObj.Objects['isolation'].Find('enabled_parts').JSONType = jtArray) then
+          Result.Add('enabled_parts', LStreamObj.Objects['isolation'].Arrays['enabled_parts'].Clone);
+      end;
+    end;
 
     if (LResults <> nil) and (LResults.Find('instrument_selection') <> nil) and
       (LResults.Find('instrument_selection').JSONType = jtObject) then
@@ -1845,6 +1913,7 @@ begin
   finally
     LMeta.Free;
     LVocab.Free;
+    LReperfObj.Free;
     LStreamObj.Free;
     LReq.Free;
     LJob.Free;

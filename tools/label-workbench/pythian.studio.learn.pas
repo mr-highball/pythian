@@ -147,6 +147,7 @@ type
     FSamplesSearch: String;
     FSamplesCollection: String;
     FExpandedSources: TJSObject;
+    FExpandedTrackParents: TJSObject;
     FCleanupMode: Boolean;
     FSelectedClipIds: TJSObject;
     FUploadFile: JSValue;
@@ -360,8 +361,18 @@ type
     procedure DrawJobsList;
     procedure DrawReviewsList;
     procedure DrawMusicLibrary;
+    function TrackRootParentId(const AJob: TJSObject): String;
+    procedure RenderSingleTrackRow(const AHost: TJSElement; const AJob: TJSObject;
+      const ATrackNum: String; const AQueueTracks: TJSArray;
+      const ACustomAlbumId: String; const AIsChild: Boolean;
+      const AChildCount: Integer; const AExpanded: Boolean;
+      const AOrphanParentId: String);
     procedure RenderTrackList(const AHost: TJSElement; const ATracks: TJSArray;
       const ACustomAlbumId: String);
+    procedure RenderActiveChildTakes;
+    procedure ApplyReperfPartPreset(const AP0, AP1, AP2, AP3, AP4, AP5: Boolean);
+    function ReadIsolationMultiGraph(const APartPrefix, ALayerPrefix: String;
+      var AMultiGraph: TJSObject; out AHasAnyEnabled: Boolean): Boolean;
     procedure RenderAlbumTile(const AGrid: TJSElement; const AKind, AKey, ATitle,
       AMeta: String; const ATracks: TJSArray);
     procedure OpenAlbumDetail(const AKind, AKey: String);
@@ -1453,6 +1464,7 @@ begin
   FSamplesSearch := '';
   FSamplesCollection := '';
   FExpandedSources := TJSObject.new;
+  FExpandedTrackParents := TJSObject.new;
   FCleanupMode := False;
   FSelectedClipIds := TJSObject.new;
   FUploadFile := nil;
@@ -5567,6 +5579,15 @@ begin
     else if InputEl('learn-pop-adapt-pct') <> nil then
       LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('learn-pop-adapt-pct').value, 55)));
   end;
+  LEvoMg := nil;
+  if not ReadIsolationMultiGraph('learn-part-', 'learn-layer-', LEvoMg, LAdaptEnabled) then
+  begin
+    SetLearnStatus('Enable at least one part in Part & Learned-Layer Isolation.', True);
+    Exit;
+  end;
+  { Re-evaluate LAdaptEnabled cleanly after reusing local flag for ReadIsolationMultiGraph }
+  LAdaptEnabled := ((InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked) or
+    ((InputEl('learn-pop-adapt-enabled') <> nil) and InputEl('learn-pop-adapt-enabled').checked);
   ResolveStartingPalette(AItems, LP0, LP1, LP2, LLevels);
 
   ClearErrorBanner;
@@ -5615,13 +5636,14 @@ begin
     LInst['cells'] := 16;
     LInst['instruments'] := TJSArray.new(LP0, LP1, LP2);
     LInst['levels'] := LLevels;
-    if (LEvoSteps > 0) or ((LPercKit <> '') and (LPercKit <> 'auto')) or
+    if (LEvoMg <> nil) or (LEvoSteps > 0) or ((LPercKit <> '') and (LPercKit <> 'auto')) or
        ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
        ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
        (LAdaptEnabled and (LAdaptPct > 0)) or
        ((LPhysQual <> '') and (LPhysQual <> 'studio')) then
     begin
-      LEvoMg := TJSObject.new;
+      if LEvoMg = nil then
+        LEvoMg := TJSObject.new;
       if LEvoSteps > 0 then
         LEvoMg['evolution_steps'] := LEvoSteps;
       if (LPercKit <> '') and (LPercKit <> 'auto') then
@@ -6630,12 +6652,20 @@ begin
     LPhysQual := 'studio';
     if SelectEl('style-gen-phys-quality') <> nil then
       LPhysQual := LowerCase(Trim(SelectEl('style-gen-phys-quality').value));
-    if (LEvoSteps > 0) or ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
+    LEvoMg := nil;
+    if not ReadIsolationMultiGraph('style-part-', 'style-layer-', LEvoMg, LFormLocked) then
+    begin
+      if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
+      SetLearnStatus('Enable at least one part in Part & Learned-Layer Isolation.', True);
+      Exit;
+    end;
+    if (LEvoMg <> nil) or (LEvoSteps > 0) or ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
        ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
        (LAdaptEnabled and (LAdaptPct > 0)) or
        ((LPhysQual <> '') and (LPhysQual <> 'studio')) then
     begin
-      LEvoMg := TJSObject.new;
+      if LEvoMg = nil then
+        LEvoMg := TJSObject.new;
       if LEvoSteps > 0 then
         LEvoMg['evolution_steps'] := LEvoSteps;
       if (LOrchMode <> '') and (LOrchMode <> 'auto') then
@@ -6733,12 +6763,17 @@ end;
 procedure TStudioLearnWorkbench.StartReperform;
 var
   LP0, LP1, LP2, LJobId, LPercKit, LOrchMode, LAuxPerc: String;
+  LPhysQual, LVarLabel, LRootParentId, LParentId: String;
   LWrite, LRespObj: TJSObject;
+  LEnabledParts, LOrigInsts: TJSArray;
   LResp: TJSResponse;
+  LHarmGuard, LInstsChanged, LAnyPart: Boolean;
+  LAdaptPct, I: Integer;
+  LChk: TJSHTMLInputElement;
 begin
   if (not FOnline) or (FActiveXRay = nil) or not JBool(FActiveXRay, 'can_reperform', False) then
   begin
-    SetLearnStatus('Open a completed track on Stage before re-performing.', True);
+    SetLearnStatus('Open a completed track on Stage before re-rendering a child WAV.', True);
     Exit;
   end;
   LP0 := SelectEl('reperf-bass').value;
@@ -6753,10 +6788,61 @@ begin
   LAuxPerc := 'auto';
   if SelectEl('reperf-aux-perc') <> nil then
     LAuxPerc := LowerCase(Trim(SelectEl('reperf-aux-perc').value));
+  LPhysQual := 'studio';
+  if SelectEl('reperf-phys-quality') <> nil then
+    LPhysQual := LowerCase(Trim(SelectEl('reperf-phys-quality').value));
+  LHarmGuard := True;
+  if SelectEl('reperf-harm-guard') <> nil then
+    LHarmGuard := LowerCase(Trim(SelectEl('reperf-harm-guard').value)) <> 'off';
+  LAdaptPct := 0;
+  if SelectEl('reperf-adapt-pct') <> nil then
+    LAdaptPct := Max(0, Min(100, StrToIntDef(SelectEl('reperf-adapt-pct').value, 0)));
+  LVarLabel := '';
+  if InputEl('reperf-variant-label') <> nil then
+    LVarLabel := Trim(InputEl('reperf-variant-label').value);
+
+  LEnabledParts := TJSArray.new;
+  LAnyPart := False;
+  for I := 0 to 5 do
+  begin
+    LChk := InputEl('reperf-part-' + IntToStr(I));
+    if (LChk = nil) or LChk.checked then
+    begin
+      LEnabledParts.push(True);
+      LAnyPart := True;
+    end
+    else
+      LEnabledParts.push(False);
+  end;
+  if not LAnyPart then
+  begin
+    SetLearnStatus('Keep at least one part enabled before re-rendering.', True);
+    Exit;
+  end;
+
+  LInstsChanged := True;
+  if isArray(FActiveXRay['instruments']) then
+  begin
+    LOrigInsts := TJSArray(FActiveXRay['instruments']);
+    if (LOrigInsts.length >= 3) and
+       (LowerCase(Trim(String(LOrigInsts[0]))) = LowerCase(Trim(LP0))) and
+       (LowerCase(Trim(String(LOrigInsts[1]))) = LowerCase(Trim(LP1))) and
+       (LowerCase(Trim(String(LOrigInsts[2]))) = LowerCase(Trim(LP2))) then
+      LInstsChanged := False;
+  end;
+
+  LParentId := JStr(FActiveXRay, 'job_id');
+  LRootParentId := Trim(JStr(FActiveXRay, 'replay_source_job_id', ''));
+  if LRootParentId = '' then
+    LRootParentId := LParentId;
+  if LRootParentId <> '' then
+    FExpandedTrackParents[LRootParentId] := True;
 
   ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
-  SetLearnStatus('Re-performing exact notes through ' + LP0 + ' / ' + LP1 + ' / ' + LP2 + '…', False, True);
+  SetLearnStatus('Re-rendering child WAV from exact score (' +
+    IfThen(LPhysQual = 'off', 'Legacy Synth', 'Physical ' + LPhysQual) +
+    IfThen(LHarmGuard, ' · Guard On', ' · Raw Score') + ')…', False, True);
 
   LJobId := 'reperf-' + IntToStr(Round(TJSDate.now)) + '-' + IntToStr(Random(999999));
   LWrite := TJSObject.new;
@@ -6766,33 +6852,49 @@ begin
   LWrite['project_id'] := JStr(FActiveXRay, 'project_id');
   LWrite['project_revision'] := Trunc(JNum(FActiveXRay, 'project_revision', 1));
   LWrite['project_snapshot_sha256'] := JStr(FActiveXRay, 'project_snapshot_sha256');
-  LWrite['parent_job_id'] := JStr(FActiveXRay, 'job_id');
+  LWrite['parent_job_id'] := LParentId;
   LWrite['parent_plan_sha256'] := JStr(FActiveXRay, 'plan_sha256');
-  LWrite['instruments'] := TJSArray.new(LP0, LP1, LP2);
+  if LInstsChanged then
+    LWrite['instruments'] := TJSArray.new(LP0, LP1, LP2);
   if (LPercKit <> '') and (LPercKit <> 'auto') then
     LWrite['percussion_kit'] := LPercKit;
   if (LOrchMode <> '') and (LOrchMode <> 'auto') then
     LWrite['orchestration_mode'] := LOrchMode;
   if (LAuxPerc <> '') and (LAuxPerc <> 'auto') then
     LWrite['aux_percussion'] := LAuxPerc;
+  if LPhysQual = 'off' then
+    LWrite['physical_strings'] := False
+  else
+  begin
+    LWrite['physical_strings'] := True;
+    LWrite['physical_quality'] := LPhysQual;
+  end;
+  LWrite['harmonic_clash_guard'] := LHarmGuard;
+  LWrite['adaptive_timbre_enabled'] := LAdaptPct > 0;
+  LWrite['adaptive_timbre_pct'] := LAdaptPct;
+  LWrite['enabled_parts'] := LEnabledParts;
+  if LVarLabel <> '' then
+    LWrite['variant_label'] := LVarLabel;
 
   try
     LResp := await(TJSResponse, ApiFetch('/api/studio/job', 'POST', TJSJSON.stringify(LWrite)));
     if not LResp.ok then
     begin
       if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
-      SetLearnStatus('Re-Perform rejected (HTTP ' + IntToStr(LResp.status) + '): ' +
+      SetLearnStatus('Re-Render rejected (HTTP ' + IntToStr(LResp.status) + '): ' +
         Trim(String(await(JSValue, LResp.text))), True);
       Exit;
     end;
     LRespObj := TJSObject(await(JSValue, LResp.json));
     FActiveJobId := JStr(LRespObj, 'job_id');
+    if FActiveJobId <> '' then
+      FTrackedActiveIds[FActiveJobId] := True;
     PollActiveJob;
   except
     on E: Exception do
     begin
       if El('global-job-bar') <> nil then El('global-job-bar').setAttribute('hidden', 'hidden');
-      SetLearnStatus('Re-Perform error: ' + E.Message, True);
+      SetLearnStatus('Re-Render error: ' + E.Message, True);
     end;
   end;
 end;
@@ -8610,7 +8712,7 @@ begin
       LLineageEl.setAttribute('hidden', 'hidden');
   end;
 
-  // 2. Sync Quick Re-Perform patch selects to this track's actual instruments
+  // 2. Sync Quick Re-Render patch, engine & isolation controls to this track's settings
   if isArray(FActiveXRay['instruments']) then
   begin
     LInsts := TJSArray(FActiveXRay['instruments']);
@@ -8622,6 +8724,55 @@ begin
       window.dispatchEvent(TJSEvent.new('pythian-picker-sync'));
     end;
   end;
+  if SelectEl('reperf-phys-quality') <> nil then
+  begin
+    if isObject(FActiveXRay['physical_modeling']) then
+    begin
+      if not JBool(TJSObject(FActiveXRay['physical_modeling']), 'enabled', True) then
+        SelectEl('reperf-phys-quality').value := 'off'
+      else
+        SelectEl('reperf-phys-quality').value :=
+          LowerCase(Trim(JStr(TJSObject(FActiveXRay['physical_modeling']), 'quality', 'studio')));
+    end
+    else
+      SelectEl('reperf-phys-quality').value := 'studio';
+  end;
+  if SelectEl('reperf-harm-guard') <> nil then
+  begin
+    if JBool(FActiveXRay, 'harmonic_clash_guard', True) then
+      SelectEl('reperf-harm-guard').value := 'on'
+    else
+      SelectEl('reperf-harm-guard').value := 'off';
+  end;
+  if SelectEl('reperf-adapt-pct') <> nil then
+  begin
+    if isObject(FActiveXRay['adaptive_timbre']) and
+       JBool(TJSObject(FActiveXRay['adaptive_timbre']), 'enabled', False) then
+    begin
+      I := Trunc(JNum(TJSObject(FActiveXRay['adaptive_timbre']), 'pct', 0));
+      if I <= 0 then SelectEl('reperf-adapt-pct').value := '0'
+      else if I <= 32 then SelectEl('reperf-adapt-pct').value := '25'
+      else if I <= 47 then SelectEl('reperf-adapt-pct').value := '40'
+      else if I <= 65 then SelectEl('reperf-adapt-pct').value := '55'
+      else if I <= 87 then SelectEl('reperf-adapt-pct').value := '75'
+      else SelectEl('reperf-adapt-pct').value := '100';
+    end
+    else
+      SelectEl('reperf-adapt-pct').value := '0';
+  end;
+  for I := 0 to 5 do
+    if InputEl('reperf-part-' + IntToStr(I)) <> nil then
+    begin
+      if isArray(FActiveXRay['enabled_parts']) and
+         (TJSArray(FActiveXRay['enabled_parts']).length > I) and
+         isBoolean(TJSArray(FActiveXRay['enabled_parts'])[I]) then
+        InputEl('reperf-part-' + IntToStr(I)).checked := Boolean(TJSArray(FActiveXRay['enabled_parts'])[I])
+      else
+        InputEl('reperf-part-' + IntToStr(I)).checked := True;
+    end;
+  if InputEl('reperf-variant-label') <> nil then
+    InputEl('reperf-variant-label').value := '';
+  RenderActiveChildTakes;
 
   // 3. Stage 3-Pill X-Ray Health Strip
   if isObject(FActiveXRay['extraction']) then
@@ -9443,6 +9594,7 @@ begin
   FPendingSeekSec := LPendingSec;
   SyncNowPlayingHeader;
   DrawToolAlbumChecks;
+  RenderActiveChildTakes;
   SyncPlayingUI;
   PlayCompareSlot('after', AAutoPlay);
   if (FStageMode <> 'xray') or (FXRayJobId = AJobId) then
@@ -10850,6 +11002,8 @@ begin
       DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart)
     else if FActiveToolTab = 'organize' then
       DrawToolAlbumChecks
+    else if FActiveToolTab = 'remix' then
+      RenderActiveChildTakes
     else if FActiveToolTab = 'master' then
       RenderMasterPanel;
   end;
@@ -10904,10 +11058,15 @@ begin
       LP.setAttribute('hidden', 'hidden');
   end;
 
-  if (FActiveToolTab = 'xray') and (FActiveScore <> nil) then
-    DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart)
+  if FActiveToolTab = 'xray' then
+  begin
+    if FActiveScore <> nil then
+      DrawJobPianoRoll(CanvasEl('learned-piano-canvas'), FActiveScore, 0, FResultPart);
+  end
   else if FActiveToolTab = 'organize' then
     DrawToolAlbumChecks
+  else if FActiveToolTab = 'remix' then
+    RenderActiveChildTakes
   else if FActiveToolTab = 'master' then
   begin
     RenderMasterPanel;
@@ -11343,16 +11502,480 @@ begin
   DrawMusicLibrary;
 end;
 
+function TStudioLearnWorkbench.ReadIsolationMultiGraph(const APartPrefix, ALayerPrefix: String;
+  var AMultiGraph: TJSObject; out AHasAnyEnabled: Boolean): Boolean;
+var
+  I: Integer;
+  LChk: TJSHTMLInputElement;
+  LParts: TJSArray;
+  LAnyDisabled, LHarmOff, LGrooveOff, LMotifsOff, LDynOff: Boolean;
+begin
+  Result := True;
+  AHasAnyEnabled := False;
+  LAnyDisabled := False;
+  LParts := TJSArray.new;
+  for I := 0 to 5 do
+  begin
+    LChk := InputEl(APartPrefix + IntToStr(I));
+    if (LChk = nil) or LChk.checked then
+    begin
+      LParts.push(True);
+      AHasAnyEnabled := True;
+    end
+    else
+    begin
+      LParts.push(False);
+      LAnyDisabled := True;
+    end;
+  end;
+  if not AHasAnyEnabled then
+  begin
+    Result := False;
+    Exit;
+  end;
+  LHarmOff := (InputEl(ALayerPrefix + 'harm-guard') <> nil) and (not InputEl(ALayerPrefix + 'harm-guard').checked);
+  LGrooveOff := (InputEl(ALayerPrefix + 'groove') <> nil) and (not InputEl(ALayerPrefix + 'groove').checked);
+  LMotifsOff := (InputEl(ALayerPrefix + 'motifs') <> nil) and (not InputEl(ALayerPrefix + 'motifs').checked);
+  LDynOff := (InputEl(ALayerPrefix + 'dyn-voices') <> nil) and (not InputEl(ALayerPrefix + 'dyn-voices').checked);
+  if LAnyDisabled or LHarmOff or LGrooveOff or LMotifsOff or LDynOff then
+  begin
+    if AMultiGraph = nil then
+      AMultiGraph := TJSObject.new;
+    if LAnyDisabled then
+      AMultiGraph['enabled_parts'] := LParts;
+    if LHarmOff then
+      AMultiGraph['harmonic_clash_guard'] := False;
+    if LGrooveOff then
+      AMultiGraph['disable_learned_groove'] := True;
+    if LMotifsOff then
+      AMultiGraph['disable_learned_motifs'] := True;
+    if LDynOff then
+      AMultiGraph['disable_dynamic_voices'] := True;
+  end;
+end;
+
+procedure TStudioLearnWorkbench.ApplyReperfPartPreset(const AP0, AP1, AP2, AP3, AP4, AP5: Boolean);
+var
+  LFlags: array[0..5] of Boolean;
+  I: Integer;
+begin
+  LFlags[0] := AP0;
+  LFlags[1] := AP1;
+  LFlags[2] := AP2;
+  LFlags[3] := AP3;
+  LFlags[4] := AP4;
+  LFlags[5] := AP5;
+  for I := 0 to 5 do
+    if InputEl('reperf-part-' + IntToStr(I)) <> nil then
+      InputEl('reperf-part-' + IntToStr(I)).checked := LFlags[I];
+end;
+
+function TStudioLearnWorkbench.TrackRootParentId(const AJob: TJSObject): String;
+var
+  LProv: TJSObject;
+  LId: String;
+begin
+  Result := '';
+  if AJob = nil then Exit;
+  LProv := TrackProv(AJob);
+  if (LProv = nil) or (not JBool(LProv, 'is_child_render', False)) then Exit;
+  Result := Trim(JStr(LProv, 'replay_source_job_id', ''));
+  if Result = '' then
+    Result := Trim(JStr(LProv, 'parent_job_id', ''));
+  LId := JStr(AJob, 'job_id');
+  if (Result <> '') and (Result = LId) then
+    Result := '';
+end;
+
+procedure TStudioLearnWorkbench.RenderActiveChildTakes;
+var
+  LBox, LHost, LRow, LInfo, LActs: TJSElement;
+  LPlayBtn, LInspBtn: TJSHTMLButtonElement;
+  LRootId, LTargetId, LVarSum, LDateTxt: String;
+  LRootJob, LJob, LProv: TJSObject;
+  LTakes: TJSArray;
+  I: Integer;
+  LNowMs: Double;
+begin
+  LBox := El('reperf-children-box');
+  LHost := El('reperf-children-list');
+  if (LBox = nil) or (LHost = nil) then Exit;
+
+  LTargetId := FActiveXRayJobId;
+  if LTargetId = '' then LTargetId := FResultJobId;
+  if LTargetId = '' then
+  begin
+    LBox.setAttribute('hidden', 'hidden');
+    Exit;
+  end;
+
+  LRootId := '';
+  if (FActiveXRay <> nil) and JBool(FActiveXRay, 'is_child_render', False) then
+  begin
+    LRootId := Trim(JStr(FActiveXRay, 'replay_source_job_id', ''));
+    if LRootId = '' then
+      LRootId := Trim(JStr(FActiveXRay, 'parent_job_id', ''));
+  end;
+  if LRootId = '' then
+  begin
+    LJob := FindJobById(LTargetId);
+    LRootId := TrackRootParentId(LJob);
+  end;
+  if LRootId = '' then
+    LRootId := LTargetId;
+
+  LTakes := TJSArray.new;
+  for I := 0 to FJobs.length - 1 do
+  begin
+    LJob := TJSObject(FJobs[I]);
+    if (JStr(LJob, 'status') = 'completed') and (TrackRootParentId(LJob) = LRootId) then
+      LTakes.push(LJob);
+  end;
+  if LTakes.length = 0 then
+  begin
+    LBox.setAttribute('hidden', 'hidden');
+    Exit;
+  end;
+
+  LBox.removeAttribute('hidden');
+  if El('reperf-children-count') <> nil then
+    El('reperf-children-count').textContent :=
+      IntToStr(LTakes.length) + IfThen(LTakes.length = 1, ' child take', ' child takes');
+
+  LHost.innerHTML := '';
+  LNowMs := TJSDate.now;
+
+  // Put Root Parent first, then all Child Takes (newest first)
+  LRootJob := FindJobById(LRootId);
+  if (LRootJob <> nil) and (JStr(LRootJob, 'status') = 'completed') then
+    LTakes.unshift(LRootJob);
+
+  for I := 0 to LTakes.length - 1 do
+  begin
+    LJob := TJSObject(LTakes[I]);
+    LProv := TrackProv(LJob);
+    LTargetId := JStr(LJob, 'job_id');
+    LVarSum := Trim(JStr(LProv, 'variant_summary', ''));
+    LDateTxt := FormatTrackDateShort(TrackCreatedMs(LJob), LNowMs);
+
+    LRow := document.createElement('div');
+    LRow.className := 'reperf-take-row' + IfThen(LTargetId = FResultJobId, ' is-active', '');
+
+    LInfo := document.createElement('div');
+    LInfo.className := 'reperf-take-info';
+    if LTargetId = LRootId then
+      LInfo.innerHTML :=
+        '<div class="reperf-take-title"><span class="badge">Original</span><span>' +
+        EscapeHtml(TrackShortTitle(LJob)) + '</span></div>' +
+        '<div class="reperf-take-meta">' + EscapeHtml(LTargetId) +
+        IfThen(LDateTxt <> '', ' · ' + EscapeHtml(LDateTxt), '') + '</div>'
+    else
+      LInfo.innerHTML :=
+        '<div class="reperf-take-title"><span class="track-child-pill">↳ Child</span>' +
+        '<span class="track-variant-chip">' + EscapeHtml(IfThen(LVarSum <> '', LVarSum, 'Re-Rendered WAV')) + '</span></div>' +
+        '<div class="reperf-take-meta">' + EscapeHtml(LTargetId) +
+        IfThen(LDateTxt <> '', ' · ' + EscapeHtml(LDateTxt), '') + '</div>';
+    LRow.appendChild(LInfo);
+
+    LActs := document.createElement('div');
+    LActs.className := 'reperf-take-actions';
+
+    LPlayBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LPlayBtn.setAttribute('type', 'button');
+    LPlayBtn.className := 'mini-btn mini-btn-accent';
+    LPlayBtn.setAttribute('data-job-id', LTargetId);
+    LPlayBtn.innerHTML := SvgIcon('play') + ' Play';
+    Listen(LPlayBtn, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      ShowJobResult(TJSElement(AE.currentTarget).getAttribute('data-job-id'), False, True);
+    end);
+    LActs.appendChild(LPlayBtn);
+
+    LInspBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LInspBtn.setAttribute('type', 'button');
+    LInspBtn.className := 'mini-btn';
+    LInspBtn.setAttribute('data-job-id', LTargetId);
+    LInspBtn.textContent := 'X-Ray';
+    Listen(LInspBtn, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      OpenSongXRay(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+    end);
+    LActs.appendChild(LInspBtn);
+
+    LRow.appendChild(LActs);
+    LHost.appendChild(LRow);
+  end;
+end;
+
+procedure TStudioLearnWorkbench.RenderSingleTrackRow(const AHost: TJSElement;
+  const AJob: TJSObject; const ATrackNum: String; const AQueueTracks: TJSArray;
+  const ACustomAlbumId: String; const AIsChild: Boolean;
+  const AChildCount: Integer; const AExpanded: Boolean;
+  const AOrphanParentId: String);
+var
+  LLrnBars, LMinMotifs, LPipePos, LPartIdx: Integer;
+  LProv: TJSObject;
+  LRow, LMain, LActions, LSubEl: TJSElement;
+  LPlayBtn, LActBtn, LTogBtn, LJumpBtn: TJSHTMLButtonElement;
+  LId, LTitle, LStyle, LSlice, LFit, LNote, LInsts, LDateTxt, LDateFull, LSubHtml, LBpmTxt, LFeelSum, LVarSum, LChildTitle, LVarRest, LChipSeg: String;
+  LDurSec, LCreatedMs, LNowMs: Double;
+  LIsCorp, LHasTempoVar: Boolean;
+begin
+  LNowMs := TJSDate.now;
+  LProv := TrackProv(AJob);
+  LId := JStr(AJob, 'job_id');
+  LTitle := TrackShortTitle(AJob);
+  LStyle := TrackPrimaryStyle(AJob);
+  LSlice := JStr(LProv, 'slice_label', '');
+  LFit := JStr(LProv, 'fit_rating', 'unreviewed');
+  LNote := Trim(JStr(LProv, 'fit_note', ''));
+  LVarSum := Trim(JStr(LProv, 'variant_summary', ''));
+  LChildTitle := LTitle;
+  LVarRest := '';
+  if AIsChild and (LVarSum <> '') then
+  begin
+    LPipePos := Pos(' | ', LVarSum);
+    if LPipePos > 0 then
+    begin
+      LChildTitle := Trim(Copy(LVarSum, 1, LPipePos - 1));
+      LVarRest := Trim(Copy(LVarSum, LPipePos + 3, Length(LVarSum)));
+    end
+    else
+      LChildTitle := LVarSum;
+  end;
+  LBpmTxt := FormatTrackBpmLabel(LProv, nil);
+  LHasTempoVar := JBool(LProv, 'has_tempo_variation', False);
+  LFeelSum := Trim(JStr(LProv, 'feel_summary', ''));
+  LIsCorp := JBool(LProv, 'learned_from_corpus', False);
+  LLrnBars := Trunc(JNum(LProv, 'learned_bar_count', 0));
+  LMinMotifs := Trunc(JNum(LProv, 'mined_motif_count', 0));
+  LDurSec := TrackDurationSeconds(AJob);
+  LCreatedMs := TrackCreatedMs(AJob);
+  LDateTxt := FormatTrackDateShort(LCreatedMs, LNowMs);
+  LDateFull := FormatTrackDateFull(LCreatedMs);
+  LInsts := '';
+  if (LProv <> nil) and isArray(LProv['instruments']) then
+    LInsts := JoinJsonStrings(LProv['instruments']);
+
+  LRow := document.createElement('div');
+  LRow.className := 'track-row' + IfThen(AIsChild, ' is-child-take', '');
+  LRow.setAttribute('data-job-id', LId);
+  LRow.setAttribute('data-track-num', ATrackNum);
+
+  LPlayBtn := TJSHTMLButtonElement(document.createElement('button'));
+  LPlayBtn.setAttribute('type', 'button');
+  LPlayBtn.className := 'track-play-btn';
+  LPlayBtn.setAttribute('aria-label', 'Play ' + LTitle);
+  LPlayBtn.textContent := ATrackNum;
+  LRow.appendChild(LPlayBtn);
+
+  LSubHtml := '';
+  if not AIsChild then
+  begin
+    LSubHtml := '<span class="track-style-tag">' + EscapeHtml(LStyle) + '</span>';
+    if LVarSum <> '' then
+      LSubHtml := LSubHtml + '<span class="track-variant-chip" title="Re-rendered WAV variant settings">' +
+        EscapeHtml(LVarSum) + '</span>';
+  end
+  else if LVarRest <> '' then
+  begin
+    LPartIdx := 0;
+    while (LVarRest <> '') and (LPartIdx < 6) do
+    begin
+      Inc(LPartIdx);
+      LPipePos := Pos(' | ', LVarRest);
+      if LPipePos > 0 then
+      begin
+        LChipSeg := Trim(Copy(LVarRest, 1, LPipePos - 1));
+        LVarRest := Trim(Copy(LVarRest, LPipePos + 3, Length(LVarRest)));
+      end
+      else
+      begin
+        LChipSeg := Trim(LVarRest);
+        LVarRest := '';
+      end;
+      if LChipSeg <> '' then
+        LSubHtml := LSubHtml + '<span class="track-variant-chip">' + EscapeHtml(LChipSeg) + '</span>';
+    end;
+  end;
+  if (not AIsChild) and (LProv <> nil) then
+  begin
+    if LIsCorp then
+      LSubHtml := LSubHtml + '<span class="track-learner-badge is-corpus" title="Universal Corpus-Learned (' +
+        IntToStr(LLrnBars) + ' bars · ' + IntToStr(LMinMotifs) + ' motifs)">Corpus</span>'
+    else
+      LSubHtml := LSubHtml + '<span class="track-learner-badge is-fallback" title="Acoustic Priors Fallback (not corpus-mined)">Priors</span>';
+  end;
+  if LDateTxt <> '' then
+    LSubHtml := LSubHtml + '<span class="track-date-chip" title="Created ' +
+      EscapeHtml(LDateFull) + '">' + EscapeHtml(LDateTxt) + '</span>';
+  if (not AIsChild) and (LBpmTxt <> '') then
+    LSubHtml := LSubHtml + '<span' +
+      IfThen(LHasTempoVar, ' class="track-bpm-var" title="Variable tempo · feels: ' + EscapeHtml(LFeelSum) + '"', '') +
+      '>' + EscapeHtml(LBpmTxt) + '</span>';
+  if LDurSec > 0 then LSubHtml := LSubHtml + '<span>' + FormatClock(LDurSec) + '</span>';
+  if LInsts <> '' then LSubHtml := LSubHtml + '<span>' + EscapeHtml(LInsts) + '</span>';
+  if LFit <> 'unreviewed' then
+    LSubHtml := LSubHtml + '<span class="track-fit-badge fit-' + EscapeHtml(LFit) + '">' +
+      EscapeHtml(FitRatingLabel(LFit)) + '</span>';
+  if LNote <> '' then
+    LSubHtml := LSubHtml + '<span>“' + EscapeHtml(LNote) + '”</span>';
+
+  LMain := document.createElement('div');
+  LMain.className := 'track-main';
+  LMain.innerHTML :=
+    '<div class="track-title-line">' +
+    IfThen(AIsChild or (AOrphanParentId <> ''), '<span class="track-child-pill">↳ Child WAV</span>', '') +
+    '<span class="track-title">' + EscapeHtml(IfThen(AIsChild, LChildTitle, LTitle)) + '</span>' +
+    IfThen(JStr(LProv, 'default_master_id', '') <> '', '<span class="master-pill" title="Promoted mastered WAV plays by default">Mastered</span>', '') +
+    IfThen((not AIsChild) and (LSlice <> ''), '<span class="track-slice-chip">' + EscapeHtml(LSlice) + '</span>', '') +
+    '</div>' +
+    '<div class="track-sub">' + LSubHtml + '</div>';
+
+  LSubEl := LMain.querySelector('.track-sub');
+  if (LSubEl <> nil) and (AChildCount > 0) then
+  begin
+    LTogBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LTogBtn.setAttribute('type', 'button');
+    LTogBtn.className := 'track-children-toggle';
+    LTogBtn.setAttribute('data-parent-id', LId);
+    LTogBtn.setAttribute('aria-expanded', IfThen(AExpanded, 'true', 'false'));
+    LTogBtn.textContent := IfThen(AExpanded, '▾ ', '▸ ') +
+      IntToStr(AChildCount) + IfThen(AChildCount = 1, ' WAV take', ' WAV takes');
+    Listen(LTogBtn, 'click', procedure(AE: TJSEvent)
+    var
+      LPid: String;
+      LCur: Boolean;
+    begin
+      AE.stopPropagation;
+      LPid := TJSElement(AE.currentTarget).getAttribute('data-parent-id');
+      LCur := TJSElement(AE.currentTarget).getAttribute('aria-expanded') = 'true';
+      FExpandedTrackParents[LPid] := not LCur;
+      DrawMusicLibrary;
+    end);
+    LSubEl.appendChild(LTogBtn);
+  end;
+  if (LSubEl <> nil) and (AOrphanParentId <> '') and (FindJobById(AOrphanParentId) <> nil) then
+  begin
+    LJumpBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LJumpBtn.setAttribute('type', 'button');
+    LJumpBtn.className := 'track-parent-jump';
+    LJumpBtn.setAttribute('data-parent-id', AOrphanParentId);
+    LJumpBtn.title := 'Play original parent WAV (' + AOrphanParentId + ')';
+    LJumpBtn.textContent := 'Play Parent';
+    Listen(LJumpBtn, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      ShowJobResult(TJSElement(AE.currentTarget).getAttribute('data-parent-id'), False, True);
+    end);
+    LSubEl.appendChild(LJumpBtn);
+  end;
+
+  LRow.appendChild(LMain);
+
+  LActions := document.createElement('div');
+  LActions.className := 'track-row-actions';
+
+  if ACustomAlbumId <> '' then
+  begin
+    LActBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LActBtn.setAttribute('type', 'button');
+    LActBtn.className := 'track-act-btn is-danger';
+    LActBtn.title := 'Remove from this custom album';
+    LActBtn.setAttribute('data-job-id', LId);
+    LActBtn.setAttribute('data-album-id', ACustomAlbumId);
+    LActBtn.innerHTML := SvgIcon('close') + '<span class="track-act-label">Remove</span>';
+    Listen(LActBtn, 'click', procedure(AE: TJSEvent)
+    var
+      LB: TJSElement;
+    begin
+      AE.stopPropagation;
+      LB := TJSElement(AE.currentTarget);
+      ToggleJobInCustomAlbum(LB.getAttribute('data-album-id'), LB.getAttribute('data-job-id'));
+    end);
+    LActions.appendChild(LActBtn);
+  end
+  else
+  begin
+    LActBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LActBtn.setAttribute('type', 'button');
+    LActBtn.className := 'track-act-btn';
+    LActBtn.title := 'Add to custom album';
+    LActBtn.setAttribute('data-job-id', LId);
+    LActBtn.innerHTML := SvgIcon('folder-plus') + '<span class="track-act-label">Album</span>';
+    Listen(LActBtn, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      OpenAlbumPickModal('track', TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+    end);
+    LActions.appendChild(LActBtn);
+  end;
+
+  LActBtn := TJSHTMLButtonElement(document.createElement('button'));
+  LActBtn.setAttribute('type', 'button');
+  LActBtn.className := 'track-act-btn is-xray';
+  LActBtn.title := 'Open Song Graph X-Ray & Style Graph Blender';
+  LActBtn.setAttribute('data-job-id', LId);
+  LActBtn.innerHTML := SvgIcon('layers') + '<span class="track-act-label">X-Ray</span>';
+  Listen(LActBtn, 'click', procedure(AE: TJSEvent)
+  begin
+    AE.stopPropagation;
+    OpenSongXRay(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+  end);
+  LActions.appendChild(LActBtn);
+
+  LActBtn := TJSHTMLButtonElement(document.createElement('button'));
+  LActBtn.setAttribute('type', 'button');
+  LActBtn.className := 'track-act-btn';
+  LActBtn.title := 'Inspect stems, re-render child WAV, and remix tools';
+  LActBtn.setAttribute('data-job-id', LId);
+  LActBtn.innerHTML := SvgIcon('sliders') + '<span class="track-act-label">Tools</span>';
+  Listen(LActBtn, 'click', procedure(AE: TJSEvent)
+  var
+    LTargetId: String;
+  begin
+    AE.stopPropagation;
+    LTargetId := TJSElement(AE.currentTarget).getAttribute('data-job-id');
+    if LTargetId <> FResultJobId then
+      ShowJobResult(LTargetId, False, False);
+    SetToolsOpen(True);
+  end);
+  LActions.appendChild(LActBtn);
+
+  LActBtn := TJSHTMLButtonElement(document.createElement('button'));
+  LActBtn.setAttribute('type', 'button');
+  LActBtn.className := 'track-act-btn is-danger';
+  LActBtn.title := 'Remove track from Stage catalog';
+  LActBtn.setAttribute('aria-label', 'Remove track ' + LTitle);
+  LActBtn.setAttribute('data-job-id', LId);
+  LActBtn.innerHTML := SvgIcon('trash');
+  Listen(LActBtn, 'click', procedure(AE: TJSEvent)
+  begin
+    AE.stopPropagation;
+    ConfirmDeleteTrack(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+  end);
+  LActions.appendChild(LActBtn);
+
+  LRow.appendChild(LActions);
+
+  Listen(LRow, 'click', procedure(AE: TJSEvent)
+  begin
+    PlayTrackWithQueue(TJSElement(AE.currentTarget).getAttribute('data-job-id'), AQueueTracks, False, True);
+  end);
+  AHost.appendChild(LRow);
+end;
+
 procedure TStudioLearnWorkbench.RenderTrackList(const AHost: TJSElement;
   const ATracks: TJSArray; const ACustomAlbumId: String);
 var
-  I, LLrnBars, LMinMotifs: Integer;
-  LJob, LProv: TJSObject;
-  LRow, LMain, LActions: TJSElement;
-  LPlayBtn, LActBtn: TJSHTMLButtonElement;
-  LId, LTitle, LStyle, LSlice, LFit, LNote, LInsts, LDateTxt, LDateFull, LSubHtml, LBpmTxt, LFeelSum: String;
-  LDurSec, LCreatedMs, LNowMs: Double;
-  LIsCorp, LHasTempoVar: Boolean;
+  I, J: Integer;
+  LJob, LKid, LPresent, LChildMap: TJSObject;
+  LTopLevel, LPlayOrder, LKids: TJSArray;
+  LGroup, LChildHost: TJSElement;
+  LId, LRootId: String;
+  LExp, LHasActiveKid: Boolean;
 begin
   if AHost = nil then Exit;
   AHost.innerHTML := '';
@@ -11365,168 +11988,93 @@ begin
     Exit;
   end;
 
-  LNowMs := TJSDate.now;
+  LPresent := TJSObject.new;
+  for I := 0 to ATracks.length - 1 do
+  begin
+    LId := JStr(TJSObject(ATracks[I]), 'job_id');
+    if LId <> '' then
+      LPresent[LId] := True;
+  end;
+
+  LChildMap := TJSObject.new;
+  LTopLevel := TJSArray.new;
   for I := 0 to ATracks.length - 1 do
   begin
     LJob := TJSObject(ATracks[I]);
-    LProv := TrackProv(LJob);
+    LRootId := TrackRootParentId(LJob);
+    if (LRootId <> '') and isBoolean(LPresent[LRootId]) then
+    begin
+      if not isArray(LChildMap[LRootId]) then
+        LChildMap[LRootId] := TJSArray.new;
+      TJSArray(LChildMap[LRootId]).push(LJob);
+    end
+    else
+      LTopLevel.push(LJob);
+  end;
+
+  // Build ordered playback queue matching the visual Parent -> Children tree
+  LPlayOrder := TJSArray.new;
+  for I := 0 to LTopLevel.length - 1 do
+  begin
+    LJob := TJSObject(LTopLevel[I]);
+    LPlayOrder.push(LJob);
     LId := JStr(LJob, 'job_id');
-    LTitle := TrackShortTitle(LJob);
-    LStyle := TrackPrimaryStyle(LJob);
-    LSlice := JStr(LProv, 'slice_label', '');
-    LFit := JStr(LProv, 'fit_rating', 'unreviewed');
-    LNote := Trim(JStr(LProv, 'fit_note', ''));
-    LBpmTxt := FormatTrackBpmLabel(LProv, nil);
-    LHasTempoVar := JBool(LProv, 'has_tempo_variation', False);
-    LFeelSum := Trim(JStr(LProv, 'feel_summary', ''));
-    LIsCorp := JBool(LProv, 'learned_from_corpus', False);
-    LLrnBars := Trunc(JNum(LProv, 'learned_bar_count', 0));
-    LMinMotifs := Trunc(JNum(LProv, 'mined_motif_count', 0));
-    LDurSec := TrackDurationSeconds(LJob);
-    LCreatedMs := TrackCreatedMs(LJob);
-    LDateTxt := FormatTrackDateShort(LCreatedMs, LNowMs);
-    LDateFull := FormatTrackDateFull(LCreatedMs);
-    LInsts := '';
-    if (LProv <> nil) and isArray(LProv['instruments']) then
-      LInsts := JoinJsonStrings(LProv['instruments']);
-
-    LRow := document.createElement('div');
-    LRow.className := 'track-row';
-    LRow.setAttribute('data-job-id', LId);
-    LRow.setAttribute('data-track-num', IntToStr(I + 1));
-
-    LPlayBtn := TJSHTMLButtonElement(document.createElement('button'));
-    LPlayBtn.setAttribute('type', 'button');
-    LPlayBtn.className := 'track-play-btn';
-    LPlayBtn.setAttribute('aria-label', 'Play ' + LTitle);
-    LPlayBtn.textContent := IntToStr(I + 1);
-    LRow.appendChild(LPlayBtn);
-
-    LSubHtml := '<span class="track-style-tag">' + EscapeHtml(LStyle) + '</span>';
-    if LProv <> nil then
+    if isArray(LChildMap[LId]) then
     begin
-      if LIsCorp then
-        LSubHtml := LSubHtml + '<span class="track-learner-badge is-corpus" title="Universal Corpus-Learned (' +
-          IntToStr(LLrnBars) + ' bars · ' + IntToStr(LMinMotifs) + ' motifs)">Corpus</span>'
-      else
-        LSubHtml := LSubHtml + '<span class="track-learner-badge is-fallback" title="Acoustic Priors Fallback (not corpus-mined)">Priors</span>';
+      LKids := TJSArray(LChildMap[LId]);
+      for J := 0 to LKids.length - 1 do
+        LPlayOrder.push(LKids[J]);
     end;
-    if LDateTxt <> '' then
-      LSubHtml := LSubHtml + '<span class="track-date-chip" title="Created ' +
-        EscapeHtml(LDateFull) + '">' + EscapeHtml(LDateTxt) + '</span>';
-    if LBpmTxt <> '' then
-      LSubHtml := LSubHtml + '<span' +
-        IfThen(LHasTempoVar, ' class="track-bpm-var" title="Variable tempo · feels: ' + EscapeHtml(LFeelSum) + '"', '') +
-        '>' + EscapeHtml(LBpmTxt) + '</span>';
-    if LDurSec > 0 then LSubHtml := LSubHtml + '<span>' + FormatClock(LDurSec) + '</span>';
-    if LInsts <> '' then LSubHtml := LSubHtml + '<span>' + EscapeHtml(LInsts) + '</span>';
-    if LFit <> 'unreviewed' then
-      LSubHtml := LSubHtml + '<span class="track-fit-badge fit-' + EscapeHtml(LFit) + '">' +
-        EscapeHtml(FitRatingLabel(LFit)) + '</span>';
-    if LNote <> '' then
-      LSubHtml := LSubHtml + '<span>“' + EscapeHtml(LNote) + '”</span>';
+  end;
 
-    LMain := document.createElement('div');
-    LMain.className := 'track-main';
-    LMain.innerHTML :=
-      '<div class="track-title-line">' +
-      '<span class="track-title">' + EscapeHtml(LTitle) + '</span>' +
-      IfThen(JStr(LProv, 'default_master_id', '') <> '', '<span class="master-pill" title="Promoted mastered WAV plays by default">Mastered</span>', '') +
-      IfThen(LSlice <> '', '<span class="track-slice-chip">' + EscapeHtml(LSlice) + '</span>', '') +
-      '</div>' +
-      '<div class="track-sub">' + LSubHtml + '</div>';
-    LRow.appendChild(LMain);
+  for I := 0 to LTopLevel.length - 1 do
+  begin
+    LJob := TJSObject(LTopLevel[I]);
+    LId := JStr(LJob, 'job_id');
+    LRootId := TrackRootParentId(LJob);
+    if isArray(LChildMap[LId]) then
+      LKids := TJSArray(LChildMap[LId])
+    else
+      LKids := nil;
 
-    LActions := document.createElement('div');
-    LActions.className := 'track-row-actions';
-
-    if ACustomAlbumId <> '' then
+    if (LKids = nil) or (LKids.length = 0) then
     begin
-      LActBtn := TJSHTMLButtonElement(document.createElement('button'));
-      LActBtn.setAttribute('type', 'button');
-      LActBtn.className := 'track-act-btn is-danger';
-      LActBtn.title := 'Remove from this custom album';
-      LActBtn.setAttribute('data-job-id', LId);
-      LActBtn.setAttribute('data-album-id', ACustomAlbumId);
-      LActBtn.innerHTML := SvgIcon('close') + '<span class="track-act-label">Remove</span>';
-      Listen(LActBtn, 'click', procedure(AE: TJSEvent)
-      var
-        LB: TJSElement;
-      begin
-        AE.stopPropagation;
-        LB := TJSElement(AE.currentTarget);
-        ToggleJobInCustomAlbum(LB.getAttribute('data-album-id'), LB.getAttribute('data-job-id'));
-      end);
-      LActions.appendChild(LActBtn);
+      RenderSingleTrackRow(AHost, LJob, IntToStr(I + 1), LPlayOrder,
+        ACustomAlbumId, False, 0, False, LRootId);
     end
     else
     begin
-      LActBtn := TJSHTMLButtonElement(document.createElement('button'));
-      LActBtn.setAttribute('type', 'button');
-      LActBtn.className := 'track-act-btn';
-      LActBtn.title := 'Add to custom album';
-      LActBtn.setAttribute('data-job-id', LId);
-      LActBtn.innerHTML := SvgIcon('folder-plus') + '<span class="track-act-label">Album</span>';
-      Listen(LActBtn, 'click', procedure(AE: TJSEvent)
+      LHasActiveKid := (FResultJobId = LId);
+      for J := 0 to LKids.length - 1 do
+        if JStr(TJSObject(LKids[J]), 'job_id') = FResultJobId then
+        begin
+          LHasActiveKid := True;
+          Break;
+        end;
+      if isBoolean(FExpandedTrackParents[LId]) then
+        LExp := Boolean(FExpandedTrackParents[LId])
+      else
+        LExp := (LKids.length <= 3) or LHasActiveKid;
+
+      LGroup := document.createElement('div');
+      LGroup.className := 'track-group';
+      RenderSingleTrackRow(LGroup, LJob, IntToStr(I + 1), LPlayOrder,
+        ACustomAlbumId, False, LKids.length, LExp, '');
+
+      if LExp then
       begin
-        AE.stopPropagation;
-        OpenAlbumPickModal('track', TJSElement(AE.currentTarget).getAttribute('data-job-id'));
-      end);
-      LActions.appendChild(LActBtn);
+        LChildHost := document.createElement('div');
+        LChildHost.className := 'track-children-list';
+        for J := 0 to LKids.length - 1 do
+        begin
+          LKid := TJSObject(LKids[J]);
+          RenderSingleTrackRow(LChildHost, LKid, '↳', LPlayOrder,
+            ACustomAlbumId, True, 0, False, '');
+        end;
+        LGroup.appendChild(LChildHost);
+      end;
+      AHost.appendChild(LGroup);
     end;
-
-    LActBtn := TJSHTMLButtonElement(document.createElement('button'));
-    LActBtn.setAttribute('type', 'button');
-    LActBtn.className := 'track-act-btn is-xray';
-    LActBtn.title := 'Open Song Graph X-Ray & Style Graph Blender';
-    LActBtn.setAttribute('data-job-id', LId);
-    LActBtn.innerHTML := SvgIcon('layers') + '<span class="track-act-label">X-Ray</span>';
-    Listen(LActBtn, 'click', procedure(AE: TJSEvent)
-    begin
-      AE.stopPropagation;
-      OpenSongXRay(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
-    end);
-    LActions.appendChild(LActBtn);
-
-    LActBtn := TJSHTMLButtonElement(document.createElement('button'));
-    LActBtn.setAttribute('type', 'button');
-    LActBtn.className := 'track-act-btn';
-    LActBtn.title := 'Inspect stems, score X-Ray, and remix tools';
-    LActBtn.setAttribute('data-job-id', LId);
-    LActBtn.innerHTML := SvgIcon('sliders') + '<span class="track-act-label">Tools</span>';
-    Listen(LActBtn, 'click', procedure(AE: TJSEvent)
-    var
-      LTargetId: String;
-    begin
-      AE.stopPropagation;
-      LTargetId := TJSElement(AE.currentTarget).getAttribute('data-job-id');
-      if LTargetId <> FResultJobId then
-        ShowJobResult(LTargetId, False, False);
-      SetToolsOpen(True);
-    end);
-    LActions.appendChild(LActBtn);
-
-    LActBtn := TJSHTMLButtonElement(document.createElement('button'));
-    LActBtn.setAttribute('type', 'button');
-    LActBtn.className := 'track-act-btn is-danger';
-    LActBtn.title := 'Remove track from Stage catalog';
-    LActBtn.setAttribute('aria-label', 'Remove track ' + LTitle);
-    LActBtn.setAttribute('data-job-id', LId);
-    LActBtn.innerHTML := SvgIcon('trash');
-    Listen(LActBtn, 'click', procedure(AE: TJSEvent)
-    begin
-      AE.stopPropagation;
-      ConfirmDeleteTrack(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
-    end);
-    LActions.appendChild(LActBtn);
-
-    LRow.appendChild(LActions);
-
-    Listen(LRow, 'click', procedure(AE: TJSEvent)
-    begin
-      PlayTrackWithQueue(TJSElement(AE.currentTarget).getAttribute('data-job-id'), ATracks, False, True);
-    end);
-    AHost.appendChild(LRow);
   end;
   SyncPlayingUI;
 end;
@@ -14861,6 +15409,22 @@ begin
 
   // Re-Perform & Passage Re-Solve
   Listen(El('btn-reperform'), 'click', procedure(AE: TJSEvent) begin StartReperform; end);
+  Listen(El('btn-reperf-preset-all'), 'click', procedure(AE: TJSEvent)
+  begin
+    ApplyReperfPartPreset(True, True, True, True, True, True);
+  end);
+  Listen(El('btn-reperf-preset-chords-bass'), 'click', procedure(AE: TJSEvent)
+  begin
+    ApplyReperfPartPreset(True, True, False, False, False, False);
+  end);
+  Listen(El('btn-reperf-preset-harmony'), 'click', procedure(AE: TJSEvent)
+  begin
+    ApplyReperfPartPreset(False, True, False, False, False, False);
+  end);
+  Listen(El('btn-reperf-preset-nodrums'), 'click', procedure(AE: TJSEvent)
+  begin
+    ApplyReperfPartPreset(True, True, True, False, False, False);
+  end);
   Listen(El('btn-regen-passage'), 'click', procedure(AE: TJSEvent) begin StartPassageRegenerate; end);
 
   // Tactile Clip Slicer Handles, Minimap, Context Popover, Zoom, Markers & Actions

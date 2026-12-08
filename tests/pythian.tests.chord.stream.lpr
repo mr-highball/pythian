@@ -31,6 +31,7 @@ uses
   SysUtils,
   pythian.audio,
   pythian.oscillator,
+  pythian.chord,
   pythian.chord.stream
   {$IFDEF WFC_CHORD_CHECKS}
   , pythian.time,
@@ -477,13 +478,89 @@ begin
   end;
 end;
 
+procedure CheckUniversalHarmonicGuard;
+var
+  LFrame, LPrev: TChordFrame;
+  I, LDif, LBPc, LCPc: Integer;
+  LInChord: Boolean;
+begin
+  { Case 1: High-gain fuzz-guitar with close sus2 cluster (C#4+Eb4+Ab4) + clashing E2 bass + D5 lead }
+  SetLength(LFrame, 6);
+  LFrame[0].Action := caAttack;
+  SetLength(LFrame[0].Tones, 1);
+  LFrame[0].Tones[0].Pitch := 40; // E2 (clashes with Eb4 & C#4!)
+  LFrame[0].Tones[0].Velocity := 100;
+  LFrame[1].Action := caAttack;
+  SetLength(LFrame[1].Tones, 3);
+  LFrame[1].Tones[0].Pitch := 61; LFrame[1].Tones[0].Velocity := 96; // C#4
+  LFrame[1].Tones[1].Pitch := 63; LFrame[1].Tones[1].Velocity := 94; // Eb4
+  LFrame[1].Tones[2].Pitch := 68; LFrame[1].Tones[2].Velocity := 92; // Ab4
+  LFrame[2].Action := caAttack;
+  SetLength(LFrame[2].Tones, 1);
+  LFrame[2].Tones[0].Pitch := 74; // D5 (semitone clash vs C#!)
+  LFrame[2].Tones[0].Velocity := 90;
+
+  ApplyUniversalHarmonicGuard(LFrame, 0, 'fuzz-guitar', 0.80);
+  Check(Length(LFrame[1].Tones) = 3, 'Fuzz guitar re-voices to 3-tone power stack');
+  Check((LFrame[1].Tones[1].Pitch - LFrame[1].Tones[0].Pitch) = 7, 'Fuzz stack has pure 5th');
+  Check((LFrame[1].Tones[2].Pitch - LFrame[1].Tones[0].Pitch) = 12, 'Fuzz stack has pure octave');
+  Check((LFrame[1].Tones[0].Pitch >= 40) and (LFrame[1].Tones[0].Pitch <= 51), 'Fuzz stack stays in low-mid guitar pocket');
+  LBPc := LFrame[0].Tones[0].Pitch mod 12;
+  LInChord := False;
+  for I := 0 to High(LFrame[1].Tones) do
+    if (LFrame[1].Tones[I].Pitch mod 12) = LBPc then LInChord := True;
+  Check(LInChord, 'Guarded bass locks inside active fuzz power chord');
+  for I := 0 to High(LFrame[1].Tones) do
+  begin
+    LDif := ((LFrame[2].Tones[0].Pitch mod 12) - (LFrame[1].Tones[I].Pitch mod 12) + 12) mod 12;
+    Check((LDif <> 1) and (LDif <> 11), 'Guarded lead avoids semitone clash against chord');
+  end;
+
+  { Case 2: Clean pad (C4+Eb4+G4) + literal m9 bass clash (C#2) }
+  LFrame := nil;
+  SetLength(LFrame, 6);
+  LFrame[0].Action := caHold;
+  SetLength(LFrame[0].Tones, 1);
+  LFrame[0].Tones[0].Pitch := 37; // C#2 vs C4+Eb4+G4
+  LFrame[0].Tones[0].Velocity := 92;
+  LFrame[1].Action := caAttack;
+  SetLength(LFrame[1].Tones, 3);
+  LFrame[1].Tones[0].Pitch := 60; LFrame[1].Tones[0].Velocity := 88; // C4
+  LFrame[1].Tones[1].Pitch := 63; LFrame[1].Tones[1].Velocity := 86; // Eb4
+  LFrame[1].Tones[2].Pitch := 67; LFrame[1].Tones[2].Velocity := 84; // G4
+
+  ApplyUniversalHarmonicGuard(LFrame, 0, 'unison-pad', 0.15);
+  Check(LFrame[1].Tones[0].Pitch = 60, 'Clean pad preserves C minor triad root');
+  Check(LFrame[1].Tones[1].Pitch = 63, 'Clean pad preserves C minor triad third');
+  LBPc := LFrame[0].Tones[0].Pitch mod 12;
+  LInChord := False;
+  for I := 0 to High(LFrame[1].Tones) do
+  begin
+    LCPc := LFrame[1].Tones[I].Pitch mod 12;
+    LDif := (LCPc - LBPc + 12) mod 12;
+    if LDif = 0 then LInChord := True;
+    Check((LDif <> 1) and (LDif <> 11), 'Guarded pad bass has zero semitone clash');
+  end;
+  Check(LInChord, 'Guarded pad bass snaps cleanly into chord');
+
+  { Case 3: Transition sanitizer converts altered hold into clean attack }
+  LPrev := nil;
+  SanitizeChordFrameTransition(LFrame, LPrev);
+  Check(LFrame[0].Action = caAttack, 'Initial hold sanitized to valid attack');
+  LFrame[0].Action := caHold;
+  LFrame[0].Tones[0].Pitch := LFrame[0].Tones[0].Pitch + 5;
+  SanitizeChordFrameTransition(LFrame, LPrev);
+  Check(LFrame[0].Action = caAttack, 'Pitch-shifted hold sanitized to valid attack');
+end;
+
 begin
   CheckNative(6, 1);
   CheckNative(6, 11);
   CheckNative(0, 11);
   CheckCancel;
   CheckCounterRange;
-  WriteLn('Chord stream: finite-gate oracle, holds, ownership, rejection and cancel pass');
+  CheckUniversalHarmonicGuard;
+  WriteLn('Chord stream: finite-gate oracle, holds, ownership, rejection, cancel and universal harmonic guard pass');
   {$IFDEF WFC_CHORD_CHECKS}
   CheckModelCapacities;
   CheckCompanion(44100, 20);

@@ -45,7 +45,7 @@ type
     FFailed: Boolean;
     FRecordVersion: Integer;
   public
-    constructor Create(const ACatalogRoot, AJobId: String);
+    constructor Create(const ACatalogRoot, AJobId: String; const ASuffix: String = '');
     destructor Destroy; override;
     procedure Append(const AChunk: TMusicDecisionChunk);
     function Finish(const ACells, AMusicFrames: Int64;
@@ -97,7 +97,8 @@ begin
   Result := LFile;
 end;
 
-constructor TStudioDecisionWriter.Create(const ACatalogRoot, AJobId: String);
+constructor TStudioDecisionWriter.Create(const ACatalogRoot, AJobId: String;
+  const ASuffix: String);
 begin
   inherited Create;
   { Reuse the job's existing identity/path validation; never accept an arbitrary
@@ -107,7 +108,7 @@ begin
   FDirectory := DecisionDirectory(ACatalogRoot);
   if not ForceDirectories(FDirectory) then
     raise EAudio.Create('Could not create musical decision storage');
-  FStage := FDirectory + PathDelim + AJobId + '.partial';
+  FStage := FDirectory + PathDelim + AJobId + ASuffix + '.partial';
   if FileExists(FStage) then
     raise EAudio.Create('Musical decision stage already exists; preserve the previous failure');
   FFile := TFileStream.Create(FStage, fmCreate or fmShareExclusive);

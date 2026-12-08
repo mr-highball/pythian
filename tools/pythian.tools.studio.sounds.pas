@@ -884,25 +884,91 @@ end;
 
 function StudioFollowupSoundSettings(const AParent, ARequest: TJSONObject;
   const ASampleRate: Integer): TJSONObject;
+var
+  LInstChanged: Boolean;
+  I: Integer;
+  LMg: TJSONObject;
 begin
   Need((AParent <> nil) and (ARequest <> nil), 'Sound changes need the saved settings');
   Result := TJSONObject(AParent.Clone);
   try
     if ARequest.Strings['kind'] = 'instrumental_reperform' then
     begin
-      if Result.Find('sound_design') <> nil then
-      begin
-        Result.Delete('sound_design');
-      end;
       if ARequest.Find('sound_design') <> nil then
       begin
+        if Result.Find('sound_design') <> nil then Result.Delete('sound_design');
         Result.Add('sound_design', CanonicalStudioSoundDesign(ARequest.Find('sound_design'), ASampleRate));
       end
-      else
+      else if ARequest.Find('instruments') <> nil then
       begin
         ArrayValue(ARequest.Find('instruments'), 3, 3);
-        Result.Delete('instruments');
-        Result.Add('instruments', ARequest.Arrays['instruments'].Clone);
+        LInstChanged := False;
+        if (Result.Find('instruments') <> nil) and (Result.Find('instruments').JSONType = jtArray) and
+           (Result.Arrays['instruments'].Count = 3) then
+        begin
+          for I := 0 to 2 do
+            if ARequest.Arrays['instruments'].Strings[I] <> Result.Arrays['instruments'].Strings[I] then
+              LInstChanged := True;
+        end
+        else
+          LInstChanged := True;
+        if LInstChanged then
+        begin
+          if Result.Find('sound_design') <> nil then Result.Delete('sound_design');
+          if Result.Find('instruments') <> nil then Result.Delete('instruments');
+          Result.Add('instruments', ARequest.Arrays['instruments'].Clone);
+        end;
+      end;
+
+      if (ARequest.Find('levels') <> nil) and (ARequest.Find('levels').JSONType = jtArray) and
+         (ARequest.Arrays['levels'].Count = 6) then
+      begin
+        if Result.Find('levels') <> nil then Result.Delete('levels');
+        Result.Add('levels', ARequest.Arrays['levels'].Clone);
+      end;
+
+      if (ARequest.Find('physical_strings') <> nil) or (ARequest.Find('physical_quality') <> nil) or
+         (ARequest.Find('adaptive_timbre_enabled') <> nil) or (ARequest.Find('adaptive_timbre_pct') <> nil) or
+         (ARequest.Find('harmonic_clash_guard') <> nil) or (ARequest.Find('enabled_parts') <> nil) then
+      begin
+        if (Result.Find('multi_graph') <> nil) and (Result.Find('multi_graph').JSONType = jtObject) then
+          LMg := Result.Objects['multi_graph']
+        else
+        begin
+          if Result.Find('multi_graph') <> nil then Result.Delete('multi_graph');
+          LMg := TJSONObject.Create;
+          Result.Add('multi_graph', LMg);
+        end;
+        if ARequest.Find('physical_strings') <> nil then
+        begin
+          if LMg.Find('physical_strings') <> nil then LMg.Delete('physical_strings');
+          LMg.Add('physical_strings', ARequest.Booleans['physical_strings']);
+        end;
+        if ARequest.Find('physical_quality') <> nil then
+        begin
+          if LMg.Find('physical_quality') <> nil then LMg.Delete('physical_quality');
+          LMg.Add('physical_quality', LowerCase(Trim(ARequest.Strings['physical_quality'])));
+        end;
+        if ARequest.Find('adaptive_timbre_enabled') <> nil then
+        begin
+          if LMg.Find('adaptive_timbre_enabled') <> nil then LMg.Delete('adaptive_timbre_enabled');
+          LMg.Add('adaptive_timbre_enabled', ARequest.Booleans['adaptive_timbre_enabled']);
+        end;
+        if ARequest.Find('adaptive_timbre_pct') <> nil then
+        begin
+          if LMg.Find('adaptive_timbre_pct') <> nil then LMg.Delete('adaptive_timbre_pct');
+          LMg.Add('adaptive_timbre_pct', ARequest.Integers['adaptive_timbre_pct']);
+        end;
+        if ARequest.Find('harmonic_clash_guard') <> nil then
+        begin
+          if LMg.Find('harmonic_clash_guard') <> nil then LMg.Delete('harmonic_clash_guard');
+          LMg.Add('harmonic_clash_guard', ARequest.Booleans['harmonic_clash_guard']);
+        end;
+        if (ARequest.Find('enabled_parts') <> nil) and (ARequest.Find('enabled_parts').JSONType = jtArray) then
+        begin
+          if LMg.Find('enabled_parts') <> nil then LMg.Delete('enabled_parts');
+          LMg.Add('enabled_parts', ARequest.Arrays['enabled_parts'].Clone);
+        end;
       end;
     end
     else

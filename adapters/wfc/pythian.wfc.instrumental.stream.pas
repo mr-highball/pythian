@@ -133,6 +133,14 @@ type
     EnablePhysicalStrings: Boolean;
     PhysicalQuality: TPhysicalQualityTier;
     PhysicalRoleIds: array[0..2] of String;
+    { Universal harmonic consonance guard + selective learned-layer & part isolation flags.
+      All default False (zero-init safe) to preserve historical conformance replay;
+      Studio enables HarmonicClashGuard by default unless operator disables it. }
+    HarmonicClashGuard: Boolean;
+    DisableLearnedGroove: Boolean;
+    DisableLearnedMotifs: Boolean;
+    DisableDynamicVoices: Boolean;
+    DisabledParts: array[0..5] of Boolean;
   end;
   TInstrumentalPendingSegment = record
     Frames: TWfcMusicEnsembleFrames;
@@ -193,6 +201,10 @@ type
     FOneShotFrames: TMusicGateEnds;
     FRoleNames: TMusicDecisionTokens;
     FDecisionSink: TMusicDecisionSink;
+    FPerformedDecisionSink: TMusicDecisionSink;
+    FPerformedCellCount: Int64;
+    FPerformedFrameCount: Int64;
+    FPerformedPrevFrame: TChordFrame;
     FCell: Integer;
     FPlannedCells: Int64;
     FTotalCells: Int64;
@@ -308,6 +320,7 @@ type
       const AFrames: Int64; const AProgress: TWorkProgressCallback;
       const AExpr: TMusicalExpressions; const AGates: TMusicAttackGates;
       const AMicro: TMusicMicroTimings);
+    function HasAnyDisabledParts: Boolean;
     function GetCurrentArcGain: Double;
     procedure UpdateArcDynamicTarget(const AArc: TProductionArcKind);
     procedure ApplyAdaptiveTimbreForBus(const ARole, ATargetBus: Integer;
@@ -401,6 +414,7 @@ type
     function CopyPhrasePlan: TPhrasePlan;
     function CopyEvolutionReport: TWfcEvolutionReport;
     function CopyPhysicalRoleLedgers: TPhysicalRoleLedgers;
+    procedure SetPerformedDecisionSink(const ASink: TMusicDecisionSink);
     { Returns the exact cumulative sample frame of each bar's downbeat under
       the actual variable-tempo clock for the active plan/chapter. }
     function CopyBarStartFrames: TInt64Array;
@@ -430,6 +444,7 @@ type
     property RhythmSubModeSummary: String read GetRhythmSubModeSummary;
     property HasPhysicalStringRoles: Boolean read FPhysicalAnyRole;
     property CurrentArcGain: Double read GetCurrentArcGain;
+    property PerformedCells: Int64 read FPerformedCellCount;
   end;
 
 function DefaultInstrumentalStreamOptions(const AMusicFrames: Int64): TInstrumentalStreamOptions;
@@ -895,6 +910,10 @@ begin
   FLastBassState := -1;
   FLastLeadState := -1;
   FDecisionSink := ADecisionSink;
+  FPerformedDecisionSink := nil;
+  FPerformedCellCount := 0;
+  FPerformedFrameCount := 0;
+  FPerformedPrevFrame := nil;
   FDomainProvider := ADomainProvider;
   for LIndex := 0 to High(AForm) do
   begin
@@ -1763,7 +1782,7 @@ var
   LDynRec: TRecipeInstrument;
   LDynDrum: TPercussionInstrument;
 begin
-  if not FProductionPlan.OrchestrationEnabled then Exit;
+  if FOptions.DisableDynamicVoices or (not FProductionPlan.OrchestrationEnabled) then Exit;
 
   if AGlobalBar <> FAppliedBarOrch then
   begin
@@ -3594,7 +3613,8 @@ begin
   { Build Graph 4 template & initial 2D 8x4 rhythm lattice solutions per bar }
   LAllowDrums := (not FOptions.AcousticProfile.Valid) or (FOptions.AcousticProfile.DrumPresence01 >= 0.20);
   LIsRockTrack := FOptions.AcousticProfile.Valid and (FOptions.AcousticProfile.TimbreFamily = atfRockGuitar);
-  LHasLearnedGroove := FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove;
+  LHasLearnedGroove := (not FOptions.DisableLearnedGroove) and
+    FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove;
   LCorpusIsHalfTime := LHasLearnedGroove and
     ((FOptions.LearnedProduction.FeelWeights[SL_FEEL_HALFTIME] >= 0.20) or
      (FOptions.LearnedProduction.DrumStepProb[1, 4] >= FOptions.LearnedProduction.DrumStepProb[1, 2]));
@@ -4361,6 +4381,8 @@ var
   LMotifStep: TMotifStep;
   LLearnedMotif: TLearnedMotifItem;
   LLearnedAct: TLearnedMotifStepAction;
+  LHarmInstId: String;
+  LGritVal: Double;
 
   procedure SetDrumHitKey(const ADrumIdx, APitch, AVel: Integer);
   begin
@@ -4540,6 +4562,7 @@ var
     LH: Cardinal;
     LU, LAcc, LSum: Double;
   begin
+    if FOptions.DisableLearnedMotifs then Exit(-1);
     LCount := Length(FOptions.LearnedMotifs.Motifs);
     if LCount <= 0 then Exit(-1);
     if LCount = 1 then Exit(0);
@@ -4679,7 +4702,8 @@ begin
      IsBarRock(LBarIdx - 1) and IsBarRock(LBarIdx + 1) then
     LIsRockTrack := True;
   LIsStrumTrack := (LBarPlan.GuitarStyle = pgsStrumGroove);
-  LHasLearnedGroove := FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove;
+  LHasLearnedGroove := (not FOptions.DisableLearnedGroove) and
+    FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove;
   LBassSustainThresh := Max(0.30, FMaxBassStepProb * 0.68);
   LBassDriveThresh := Max(0.20, FMaxBassStepProb * 0.46);
   LBassHoldThresh := Max(0.14, FMaxBassStepProb * 0.30);
@@ -6111,6 +6135,34 @@ begin
           LFrame[K].Tones[I].Velocity := Max(30, Min(126, Round(LFrame[K].Tones[I].Velocity * LMeterGain)));
   end;
 
+  { Universal Harmonic Consonance Guard & Driven-Amp Voicing Discipline:
+    Eliminates bass/lead semitone clashes against active harmony chords and prevents
+    raw close-voiced high triads from intermodulating inside high-gain fuzz/crunch amps. }
+  if FOptions.HarmonicClashGuard then
+  begin
+    LHarmInstId := '';
+    if (not FOptions.DisableDynamicVoices) and FProductionPlan.OrchestrationEnabled and
+       (LBarPlan.HarmInstId <> '') then
+      LHarmInstId := LBarPlan.HarmInstId
+    else if FCurrentRoleIds[1] <> '' then
+      LHarmInstId := FCurrentRoleIds[1]
+    else
+      LHarmInstId := FPhysicalRoleDefaultIds[1];
+    if FOptions.AcousticProfile.Valid then
+      LGritVal := FOptions.AcousticProfile.Grit01
+    else
+      LGritVal := 0.0;
+    ApplyUniversalHarmonicGuard(LFrame, LStepInBar, LHarmInstId, LGritVal);
+    if (Length(LFrame) >= 1) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
+      FLastBassPitch := LFrame[0].Tones[0].Pitch;
+    if (Length(LFrame) >= 2) and (LFrame[1].Action <> caRest) and (Length(LFrame[1].Tones) > 0) then
+    begin
+      SetLength(FLastChordPitches, Length(LFrame[1].Tones));
+      for I := 0 to High(LFrame[1].Tones) do
+        FLastChordPitches[I] := LFrame[1].Tones[I].Pitch;
+    end;
+  end;
+
   { 6. Universal Exact-Sum Multi-Subdivision Emission Engine (3-slot queue)
        Guarantees sum(SubEventFrames) == LFrames bit-for-bit on every cell:
          - rsmSextuplet6: 3-way split (L/3, L/3, L - 2*(L/3)) = exact 6/beat
@@ -6596,10 +6648,17 @@ begin
     Exit;
   end;
   if FCell = Length(FFrames) then PlanSegment(AProgress);
-  if FOptions.EnablePhysicalStrings then
+  if FOptions.EnablePhysicalStrings or FOptions.HarmonicClashGuard or HasAnyDisabledParts then
     LFrame := CopyChordFrame(FDecisions.Cells[FCell].Parts)
   else
     LFrame := FDecisions.Cells[FCell].Parts;
+  if FOptions.HarmonicClashGuard then
+  begin
+    ApplyUniversalHarmonicGuard(LFrame, Integer((FDecisions.FirstCell + FCell) mod 8),
+      FPhysicalRoleDefaultIds[1],
+      IfThen(FOptions.AcousticProfile.Valid, FOptions.AcousticProfile.Grit01, 0.0));
+    SanitizePerformedFrame(LFrame);
+  end;
   LHits := 0;
   for I := 0 to High(FDrums) do
   begin
@@ -6624,6 +6683,21 @@ begin
   Result := ReadOutputs(AMaximumFrames, [], ASamples, LOutputs, AProgress);
 end;
 
+function TInstrumentalMusicStream.HasAnyDisabledParts: Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to 5 do
+    if FOptions.DisabledParts[I] then Exit(True);
+  Result := False;
+end;
+
+procedure TInstrumentalMusicStream.SetPerformedDecisionSink(const ASink: TMusicDecisionSink);
+begin
+  RequireIdle;
+  FPerformedDecisionSink := ASink;
+end;
+
 procedure TInstrumentalMusicStream.AdmitMusicFrame(
   var AFrame: TChordFrame; const AFrames: Int64;
   const AProgress: TWorkProgressCallback;
@@ -6637,19 +6711,96 @@ var
   LVelScale: Double;
   LReq: TMusicalNoteRequest;
   LGates: TMusicAttackGates;
+  LPerfChunk: TMusicDecisionChunk;
+  LPerfFrame: TChordFrame;
+  LPerfExpr: TMusicalExpressions;
+  LPerfGates: TMusicAttackGates;
+  LP: Integer;
 begin
+  { Capture exact performed post-production score (before mute/physical silencing)
+    so child WAV re-renders replay the exact performed notes with new synth/mix settings! }
+  if Assigned(FPerformedDecisionSink) and (AFrames > 0) and (Length(AFrame) > 0) then
+  begin
+    LPerfFrame := CopyChordFrame(AFrame);
+    if Length(FPerformedPrevFrame) <> Length(LPerfFrame) then
+    begin
+      SetLength(FPerformedPrevFrame, Length(LPerfFrame));
+      for LP := 0 to High(FPerformedPrevFrame) do
+      begin
+        FPerformedPrevFrame[LP].Action := caRest;
+        FPerformedPrevFrame[LP].Tones := nil;
+      end;
+    end;
+    LPerfChunk := Default(TMusicDecisionChunk);
+    LPerfChunk.Version := MusicDecisionGateVersion;
+    LPerfChunk.FirstCell := FPerformedCellCount;
+    LPerfChunk.StartFrame := FPerformedFrameCount;
+    LPerfChunk.Previous := CopyChordFrame(FPerformedPrevFrame);
+    SanitizeChordFrameTransition(LPerfFrame, FPerformedPrevFrame);
+
+    SetLength(LPerfExpr, Length(LPerfFrame));
+    SetLength(LPerfGates, Length(LPerfFrame));
+    for LP := 0 to High(LPerfFrame) do
+    begin
+      if LP <= High(AExpr) then
+        LPerfExpr[LP] := AExpr[LP]
+      else
+        LPerfExpr[LP] := DefaultMusicalExpression;
+      if LPerfExpr[LP].VelocityPercent < 1 then LPerfExpr[LP].VelocityPercent := 100;
+      if LPerfExpr[LP].VelocityPercent > 200 then LPerfExpr[LP].VelocityPercent := 200;
+      if LPerfExpr[LP].GatePercent < 25 then LPerfExpr[LP].GatePercent := 25;
+      if LPerfExpr[LP].GatePercent > 100 then LPerfExpr[LP].GatePercent := 100;
+
+      LPerfGates[LP] := Default(TMusicAttackGate);
+      if (LPerfFrame[LP].Action = caAttack) and (LPerfExpr[LP].GatePercent < 100) then
+      begin
+        LPerfGates[LP].Mode := mgOneShot;
+        LPerfGates[LP].SpanFrames := AFrames;
+        LPerfGates[LP].GateFrames := MusicalExpressionGateLength(AFrames, LPerfExpr[LP].GatePercent);
+      end;
+    end;
+
+    SetLength(LPerfChunk.Cells, 1);
+    LPerfChunk.Cells[0].Parts := LPerfFrame;
+    LPerfChunk.Cells[0].FrameCount := AFrames;
+    LPerfChunk.Cells[0].Expression := LPerfExpr;
+    LPerfChunk.Cells[0].Gates := LPerfGates;
+    FPerformedDecisionSink(LPerfChunk);
+    Inc(FPerformedCellCount);
+    Inc(FPerformedFrameCount, AFrames);
+  end;
+
+  if Length(AGates) > 0 then
+    LGates := Copy(AGates)
+  else
+    LGates := nil;
+
+  { Part isolation: cleanly silence disabled parts BEFORE physical-string ledger
+    capture and legacy synth admission so isolated parts waste zero CPU. }
+  if HasAnyDisabledParts then
+  begin
+    for R := 0 to Min(5, High(AFrame)) do
+      if FOptions.DisabledParts[R] then
+      begin
+        AFrame[R].Action := caRest;
+        AFrame[R].Tones := nil;
+        if R <= High(LGates) then
+        begin
+          LGates[R].Mode := mgUnspecified;
+          LGates[R].SpanFrames := 0;
+          LGates[R].GateFrames := 0;
+        end;
+      end;
+  end;
+
   if (not FOptions.EnablePhysicalStrings) or (AFrames <= 0) then
   begin
-    FMusic.AdmitFrame(AFrame, AFrames, AProgress, AExpr, AGates, AMicro);
+    FMusic.AdmitFrame(AFrame, AFrames, AProgress, AExpr, LGates, AMicro);
     Exit;
   end;
 
   LStartFrame := FMusic.AdmittedFrames;
   LEndFrame := LStartFrame + AFrames;
-  if Length(AGates) > 0 then
-    LGates := Copy(AGates)
-  else
-    LGates := nil;
 
   for R := 0 to Min(2, High(AFrame)) do
   begin

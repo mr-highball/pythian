@@ -171,7 +171,7 @@ begin
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|') > 0,
+    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|harmonic_clash_guard|disable_learned_groove|disable_learned_motifs|disable_dynamic_voices|enabled_parts|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
   end;
   if AObj.Find('physical_strings') <> nil then
@@ -184,6 +184,22 @@ begin
     Need((LKitStr = '') or (LKitStr = 'auto') or (LKitStr = 'draft') or
          (LKitStr = 'studio') or (LKitStr = 'luthiery'),
       'Unsupported physical_quality: ' + AObj.Strings['physical_quality']);
+  end;
+  if AObj.Find('harmonic_clash_guard') <> nil then
+    Need(AObj.Find('harmonic_clash_guard').JSONType = jtBoolean, 'harmonic_clash_guard must be boolean');
+  if AObj.Find('disable_learned_groove') <> nil then
+    Need(AObj.Find('disable_learned_groove').JSONType = jtBoolean, 'disable_learned_groove must be boolean');
+  if AObj.Find('disable_learned_motifs') <> nil then
+    Need(AObj.Find('disable_learned_motifs').JSONType = jtBoolean, 'disable_learned_motifs must be boolean');
+  if AObj.Find('disable_dynamic_voices') <> nil then
+    Need(AObj.Find('disable_dynamic_voices').JSONType = jtBoolean, 'disable_dynamic_voices must be boolean');
+  if AObj.Find('enabled_parts') <> nil then
+  begin
+    Need((AObj.Find('enabled_parts').JSONType = jtArray) and (AObj.Arrays['enabled_parts'].Count = 6),
+      'enabled_parts must be a 6-boolean array');
+    for I := 0 to 5 do
+      Need(AObj.Arrays['enabled_parts'][I].JSONType = jtBoolean,
+        'enabled_parts items must be boolean');
   end;
   if AObj.Find('evolution_steps') <> nil then
     Number(AObj, 'evolution_steps', 0, 10);

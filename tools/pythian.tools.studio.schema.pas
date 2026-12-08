@@ -53,7 +53,9 @@ begin
   else if (AKind = 'instrumental_reperform') or (AKind = 'instrumental_regenerate') then
   begin
     Result := CIdentity + 'parent_job_id|parent_plan_sha256|instruments|note_edit|' +
-      'retry_of|sound_design|percussion_kit|orchestration_mode|aux_percussion|';
+      'retry_of|sound_design|percussion_kit|orchestration_mode|aux_percussion|' +
+      'physical_strings|physical_quality|adaptive_timbre_enabled|adaptive_timbre_pct|' +
+      'harmonic_clash_guard|enabled_parts|levels|variant_label|';
   end;
 end;
 

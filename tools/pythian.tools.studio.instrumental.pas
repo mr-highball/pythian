@@ -773,6 +773,7 @@ begin
     end;
     LMaterial.PhysicalStringsEnabled := True;
     LMaterial.PhysicalQuality := pqtStudio;
+    LMaterial.HarmonicClashGuard := True;
     if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
     begin
       LMaterial.EvolutionSteps := Max(0, Min(10, ARequest.Objects['multi_graph'].Get('evolution_steps', 0)));
@@ -785,6 +786,15 @@ begin
         LMaterial.PhysicalQuality := pqtLuthiery
       else
         LMaterial.PhysicalQuality := pqtStudio;
+      LMaterial.HarmonicClashGuard := ARequest.Objects['multi_graph'].Get('harmonic_clash_guard', True);
+      LMaterial.DisableLearnedGroove := ARequest.Objects['multi_graph'].Get('disable_learned_groove', False);
+      LMaterial.DisableLearnedMotifs := ARequest.Objects['multi_graph'].Get('disable_learned_motifs', False);
+      LMaterial.DisableDynamicVoices := ARequest.Objects['multi_graph'].Get('disable_dynamic_voices', False);
+      if (ARequest.Objects['multi_graph'].Find('enabled_parts') <> nil) and
+         (ARequest.Objects['multi_graph'].Find('enabled_parts').JSONType = jtArray) and
+         (ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Count = 6) then
+        for I := 0 to 5 do
+          LMaterial.DisabledParts[I] := not ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Booleans[I];
     end;
     SetLength(LMaterial.Models, Length(LDefinition.Providers));
     SetLength(LMaterial.Labels, Length(LDefinition.Providers));
@@ -1227,6 +1237,7 @@ begin
     LAuxPerc := '';
     LStreamMaterial.PhysicalStringsEnabled := True;
     LStreamMaterial.PhysicalQuality := pqtStudio;
+    LStreamMaterial.HarmonicClashGuard := LIsPlaylist or LUseAdaptiveProduction;
     if (LConfig.Find('multi_graph') <> nil) and (LConfig.Find('multi_graph').JSONType = jtObject) then
     begin
       LStreamMaterial.EvolutionSteps := Max(0, Min(10, LConfig.Objects['multi_graph'].Get('evolution_steps', 0)));
@@ -1242,6 +1253,15 @@ begin
         LStreamMaterial.PhysicalQuality := pqtLuthiery
       else
         LStreamMaterial.PhysicalQuality := pqtStudio;
+      LStreamMaterial.HarmonicClashGuard := LConfig.Objects['multi_graph'].Get('harmonic_clash_guard', LIsPlaylist or LUseAdaptiveProduction);
+      LStreamMaterial.DisableLearnedGroove := LConfig.Objects['multi_graph'].Get('disable_learned_groove', False);
+      LStreamMaterial.DisableLearnedMotifs := LConfig.Objects['multi_graph'].Get('disable_learned_motifs', False);
+      LStreamMaterial.DisableDynamicVoices := LConfig.Objects['multi_graph'].Get('disable_dynamic_voices', False);
+      if (LConfig.Objects['multi_graph'].Find('enabled_parts') <> nil) and
+         (LConfig.Objects['multi_graph'].Find('enabled_parts').JSONType = jtArray) and
+         (LConfig.Objects['multi_graph'].Arrays['enabled_parts'].Count = 6) then
+        for LRole := 0 to 5 do
+          LStreamMaterial.DisabledParts[LRole] := not LConfig.Objects['multi_graph'].Arrays['enabled_parts'].Booleans[LRole];
     end
     else if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
     begin
@@ -1258,6 +1278,15 @@ begin
         LStreamMaterial.PhysicalQuality := pqtLuthiery
       else
         LStreamMaterial.PhysicalQuality := pqtStudio;
+      LStreamMaterial.HarmonicClashGuard := ARequest.Objects['multi_graph'].Get('harmonic_clash_guard', LIsPlaylist or LUseAdaptiveProduction);
+      LStreamMaterial.DisableLearnedGroove := ARequest.Objects['multi_graph'].Get('disable_learned_groove', False);
+      LStreamMaterial.DisableLearnedMotifs := ARequest.Objects['multi_graph'].Get('disable_learned_motifs', False);
+      LStreamMaterial.DisableDynamicVoices := ARequest.Objects['multi_graph'].Get('disable_dynamic_voices', False);
+      if (ARequest.Objects['multi_graph'].Find('enabled_parts') <> nil) and
+         (ARequest.Objects['multi_graph'].Find('enabled_parts').JSONType = jtArray) and
+         (ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Count = 6) then
+        for LRole := 0 to 5 do
+          LStreamMaterial.DisabledParts[LRole] := not ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Booleans[LRole];
     end;
     if LIsPlaylist then
     begin

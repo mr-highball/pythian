@@ -1296,7 +1296,11 @@ begin
   Need(AWrite <> nil, 'Job write is required');
   Keys(AWrite, '|format|job_id|kind|project_id|project_revision|project_snapshot_sha256|' +
     'duration_ms|seeds|parent_job_id|retry_of|' +
-    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|percussion_kit|orchestration_mode|aux_percussion|style_id|style_blend|multi_graph|auto_save_style_name|base_style_id|base_style_weight|base_style_sound|');
+    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|' +
+    'percussion_kit|orchestration_mode|aux_percussion|style_id|style_blend|multi_graph|' +
+    'auto_save_style_name|base_style_id|base_style_weight|base_style_sound|' +
+    'physical_strings|physical_quality|adaptive_timbre_enabled|adaptive_timbre_pct|' +
+    'harmonic_clash_guard|enabled_parts|levels|variant_label|');
   Need(Text(AWrite, 'format') = StudioJobWriteFormat, 'Unsupported Studio job format');
   LJobId := Text(AWrite, 'job_id');
   Need(SafeId(LJobId), 'Invalid job identifier');
@@ -1504,6 +1508,7 @@ begin
         if LKind = 'instrumental_reperform' then
         begin
           Need(AWrite.Find('note_edit') = nil, 'Sound changes keep the saved notes');
+          LChanged := False;
           if AWrite.Find('sound_design') <> nil then
           begin
             Need(AWrite.Find('instruments') = nil, 'Choose recipes or basic sounds, not both');
@@ -1522,12 +1527,10 @@ begin
               LSoundDesign.Free;
             end;
           end
-          else
+          else if AWrite.Find('instruments') <> nil then
           begin
-            Need((AWrite.Find('instruments') <> nil) and
-              (AWrite.Find('instruments').JSONType = jtArray), 'Choose the instrument sounds');
+            Need(AWrite.Find('instruments').JSONType = jtArray, 'Choose the instrument sounds');
             ValidateStudioInstrumentNames(AWrite.Arrays['instruments']);
-            LChanged := LParentResult.Objects['settings'].Find('sound_design') <> nil;
             for LIndex := 0 to 2 do
             begin
               LChanged := LChanged or (AWrite.Arrays['instruments'].Strings[LIndex] <>
@@ -1561,7 +1564,60 @@ begin
               'Unsupported aux_percussion: ' + AWrite.Strings['aux_percussion']);
             LChanged := True;
           end;
-          Need(LChanged, 'Change a sound or effect before rendering again');
+          if AWrite.Find('physical_strings') <> nil then
+          begin
+            Need(AWrite.Find('physical_strings').JSONType = jtBoolean, 'physical_strings must be boolean');
+            LChanged := True;
+          end;
+          if AWrite.Find('physical_quality') <> nil then
+          begin
+            Need(AWrite.Find('physical_quality').JSONType = jtString, 'physical_quality must be text');
+            Need(Pos('|' + LowerCase(Trim(AWrite.Strings['physical_quality'])) + '|', '|draft|studio|luthiery|auto|') > 0,
+              'Unsupported physical_quality: ' + AWrite.Strings['physical_quality']);
+            LChanged := True;
+          end;
+          if AWrite.Find('adaptive_timbre_enabled') <> nil then
+          begin
+            Need(AWrite.Find('adaptive_timbre_enabled').JSONType = jtBoolean, 'adaptive_timbre_enabled must be boolean');
+            LChanged := True;
+          end;
+          if AWrite.Find('adaptive_timbre_pct') <> nil then
+          begin
+            Need((AWrite.Find('adaptive_timbre_pct').JSONType = jtNumber) and
+              (AWrite.Int64s['adaptive_timbre_pct'] >= 0) and (AWrite.Int64s['adaptive_timbre_pct'] <= 100),
+              'adaptive_timbre_pct must be 0..100');
+            LChanged := True;
+          end;
+          if AWrite.Find('harmonic_clash_guard') <> nil then
+          begin
+            Need(AWrite.Find('harmonic_clash_guard').JSONType = jtBoolean, 'harmonic_clash_guard must be boolean');
+            LChanged := True;
+          end;
+          if AWrite.Find('enabled_parts') <> nil then
+          begin
+            Need((AWrite.Find('enabled_parts').JSONType = jtArray) and (AWrite.Arrays['enabled_parts'].Count = 6),
+              'enabled_parts must be a 6-boolean array');
+            for LIndex := 0 to 5 do
+              Need(AWrite.Arrays['enabled_parts'][LIndex].JSONType = jtBoolean, 'enabled_parts items must be boolean');
+            LChanged := True;
+          end;
+          if AWrite.Find('levels') <> nil then
+          begin
+            Need((AWrite.Find('levels').JSONType = jtArray) and (AWrite.Arrays['levels'].Count = 6),
+              'levels must be a 6-number array');
+            for LIndex := 0 to 5 do
+              Need((AWrite.Arrays['levels'][LIndex].JSONType = jtNumber) and
+                (AWrite.Arrays['levels'].Int64s[LIndex] >= 0) and (AWrite.Arrays['levels'].Int64s[LIndex] <= 200),
+                'levels values must be 0..200');
+            LChanged := True;
+          end;
+          if AWrite.Find('variant_label') <> nil then
+          begin
+            Need((AWrite.Find('variant_label').JSONType = jtString) and
+              (Length(Trim(AWrite.Strings['variant_label'])) <= 80), 'variant_label must be text up to 80 chars');
+            LChanged := True;
+          end;
+          Need(LChanged, 'Change a sound, engine, or part toggle before rendering again');
         end
         else
         begin

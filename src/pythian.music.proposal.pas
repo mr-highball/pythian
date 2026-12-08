@@ -393,9 +393,9 @@ function SelectConsonantTriad(const AClasses: TPitchClassWeights;
   const AKeyRoot: Integer; const AKeyMode: TDiatonicMode;
   out AScore: Double): TChordTones;
 const
-  { Major, Minor, Sus4, Sus2 interval templates }
+  { Major, Minor, Sus4, Sus2 interval templates (favor true triads over noisy overtone sus2) }
   CThirds: array[0..3] of Integer = (4, 3, 5, 2);
-  CWeights: array[0..3] of Double = (1.00, 1.00, 0.88, 0.87);
+  CWeights: array[0..3] of Double = (1.00, 1.00, 0.80, 0.76);
 var
   LRoot, LKind, LT3, LT5, LBestRoot, LBestKind: Integer;
   LScore, LBestScore: Double;
@@ -1369,9 +1369,133 @@ begin
         if LHasKey then
           LLead := SnapMidiToScale(LLead, LKeyRoot, LKeyMode);
       end;
-      LBass := 36 + LBassBest;
       LFrame := nil;
       SetLength(LFrame, 3);
+
+      // Voice 1: Harmony / Chords FIRST so Bass & Lead align harmonically without semitone clashes!
+      if LWideBand and AObservations.HasHiResChroma then
+      begin
+        if LCanHoldPrev and (not LChordChanged) and (not LOnset) and
+          (LResult.Frames[LCell - 1][1].Action <> caRest) then
+        begin
+          LFrame[1].Tones := Copy(LResult.Frames[LCell - 1][1].Tones);
+          LFrame[1].Action := caHold;
+          Inc(LHarmHoldRun);
+        end
+        else
+        begin
+          LFrame[1].Tones := LCandChord;
+          LFrame[1].Action := caAttack;
+          if LCanHoldPrev and (not LOnset) and (LHarmHoldRun < 16) and
+            SamePitchSet(LFrame[1].Tones, LResult.Frames[LCell - 1][1].Tones) then
+          begin
+            LFrame[1].Tones := Copy(LResult.Frames[LCell - 1][1].Tones);
+            LFrame[1].Action := caHold;
+            Inc(LHarmHoldRun);
+          end
+          else
+            LHarmHoldRun := 1;
+        end;
+      end
+      else if LUseSep and LCanHoldPrev and (not LOnset) and (LChromaSim >= 0.86) and
+        (LResult.Frames[LCell - 1][1].Action <> caRest) then
+      begin
+        LFrame[1].Tones := Copy(LResult.Frames[LCell - 1][1].Tones);
+        LFrame[1].Action := caHold;
+      end
+      else
+      begin
+        for J := 0 to 11 do
+          LSelected[J] := False;
+        for K := 0 to 2 do
+        begin
+          LChosen := -1;
+          for J := 0 to 11 do
+            if not LSelected[J] and ((LChosen < 0) or (LClasses[J] > LClasses[LChosen])) then
+              LChosen := J;
+          if (LChosen < 0) or (LClasses[LChosen] < LMaximum * 0.35) then
+            Break;
+          LSelected[LChosen] := True;
+        end;
+        LFrame[1].Tones := nil;
+        for J := 0 to 11 do
+          if LSelected[J] then
+          begin
+            I := Length(LFrame[1].Tones);
+            SetLength(LFrame[1].Tones, I + 1);
+            LFrame[1].Tones[I].Pitch := 60 + J;
+            LFrame[1].Tones[I].Velocity := LVelocity;
+          end;
+        LFrame[1].Action := caAttack;
+        if (LCell > 0) and LResult.Known[LCell - 1] and not LOnset and
+          SameTones(LFrame[1].Tones, LResult.Frames[LCell - 1][1].Tones) then
+          LFrame[1].Action := caHold;
+      end;
+
+      // Universal harmonic consonance alignment on wideband recordings:
+      // Prevents noisy sub-bass bins or spectral peaks from colliding a semitone
+      // against the held harmony triad (which poisons WFC harmony pitch-class sets).
+      if LWideBand and AObservations.HasHiResChroma and
+         (LFrame[1].Action <> caRest) and (Length(LFrame[1].Tones) > 0) then
+      begin
+        // 1. Align Bass pitch class to active chord when clashing or weakly unsupported
+        LChosen := -1; // -1 = not in chord, >=0 = chord tone index
+        K := 0;        // 1 = semitone clash against active chord
+        for I := 0 to High(LFrame[1].Tones) do
+        begin
+          J := ((LFrame[1].Tones[I].Pitch mod 12) - LBassBest + 12) mod 12;
+          if J = 0 then LChosen := I
+          else if (J = 1) or (J = 11) then K := 1;
+        end;
+        if (K = 1) or (LChosen < 0) then
+        begin
+          LBest := LFrame[1].Tones[0].Pitch mod 12;
+          LMaximum := -1.0;
+          for I := 0 to High(LFrame[1].Tones) do
+          begin
+            J := LFrame[1].Tones[I].Pitch mod 12;
+            LWeight := LBassClasses[J];
+            if I = 0 then LWeight := LWeight * 1.18; // mild preference for triad lowest tone / root
+            if LWeight > LMaximum then
+            begin
+              LMaximum := LWeight;
+              LBest := J;
+            end;
+          end;
+          if (K = 1) or (LBassClasses[LBassBest] < LMaximum * 1.35) then
+          begin
+            LBassBest := LBest;
+            if LCanHoldPrev and (LBassBest <> LPrevBassBest) then
+              LBassOnset := True;
+          end;
+        end;
+
+        // 2. Prevent Lead semitone clash against active harmony triad
+        K := 0;
+        for I := 0 to High(LFrame[1].Tones) do
+        begin
+          J := ((LFrame[1].Tones[I].Pitch mod 12) - (LLead mod 12) + 12) mod 12;
+          if (J = 1) or (J = 11) then K := 1;
+        end;
+        if K = 1 then
+        begin
+          LBest := LLead;
+          LChosen := 99;
+          for I := 0 to High(LFrame[1].Tones) do
+          begin
+            J := ((LFrame[1].Tones[I].Pitch mod 12) - (LLead mod 12) + 12) mod 12;
+            if J > 6 then J := J - 12;
+            if Abs(J) < Abs(LChosen) then
+            begin
+              LChosen := J;
+              LBest := Max(48, Min(88, LLead + J));
+            end;
+          end;
+          LLead := LBest;
+        end;
+      end;
+
+      LBass := 36 + LBassBest;
 
       // Voice 0: Bass (may rest cleanly during bassless airy pad intros on wide-band mixes)
       if LWideBand and
@@ -1455,66 +1579,6 @@ begin
       begin
         Voice(2, [LLead], LVelocity, LOnset and (LPeriodic or (LChromaSim < 0.88) or (LRmsRise >= 1.18)), LUseSep);
         if LFrame[2].Action = caHold then Inc(LLeadHoldRun) else LLeadHoldRun := 1;
-      end;
-
-      // Voice 1: Harmony / Chords (consonant triads on wide-band high-res chroma, sustained cleanly across steady spans)
-      if LWideBand and AObservations.HasHiResChroma then
-      begin
-        if LCanHoldPrev and (not LChordChanged) and (not LOnset) and
-          (LResult.Frames[LCell - 1][1].Action <> caRest) then
-        begin
-          LFrame[1].Tones := Copy(LResult.Frames[LCell - 1][1].Tones);
-          LFrame[1].Action := caHold;
-          Inc(LHarmHoldRun);
-        end
-        else
-        begin
-          LFrame[1].Tones := LCandChord;
-          LFrame[1].Action := caAttack;
-          if LCanHoldPrev and (not LOnset) and (LHarmHoldRun < 16) and
-            SamePitchSet(LFrame[1].Tones, LResult.Frames[LCell - 1][1].Tones) then
-          begin
-            LFrame[1].Tones := Copy(LResult.Frames[LCell - 1][1].Tones);
-            LFrame[1].Action := caHold;
-            Inc(LHarmHoldRun);
-          end
-          else
-            LHarmHoldRun := 1;
-        end;
-      end
-      else if LUseSep and LCanHoldPrev and (not LOnset) and (LChromaSim >= 0.86) and
-        (LResult.Frames[LCell - 1][1].Action <> caRest) then
-      begin
-        LFrame[1].Tones := Copy(LResult.Frames[LCell - 1][1].Tones);
-        LFrame[1].Action := caHold;
-      end
-      else
-      begin
-        for J := 0 to 11 do
-          LSelected[J] := False;
-        for K := 0 to 2 do
-        begin
-          LChosen := -1;
-          for J := 0 to 11 do
-            if not LSelected[J] and ((LChosen < 0) or (LClasses[J] > LClasses[LChosen])) then
-              LChosen := J;
-          if (LChosen < 0) or (LClasses[LChosen] < LMaximum * 0.35) then
-            Break;
-          LSelected[LChosen] := True;
-        end;
-        LFrame[1].Tones := nil;
-        for J := 0 to 11 do
-          if LSelected[J] then
-          begin
-            I := Length(LFrame[1].Tones);
-            SetLength(LFrame[1].Tones, I + 1);
-            LFrame[1].Tones[I].Pitch := 60 + J;
-            LFrame[1].Tones[I].Velocity := LVelocity;
-          end;
-        LFrame[1].Action := caAttack;
-        if (LCell > 0) and LResult.Known[LCell - 1] and not LOnset and
-          SameTones(LFrame[1].Tones, LResult.Frames[LCell - 1][1].Tones) then
-          LFrame[1].Action := caHold;
       end;
 
       LResult.Frames[LCell] := LFrame;

@@ -74,6 +74,11 @@ type
     AdaptiveTimbrePct: Integer;
     PhysicalStringsEnabled: Boolean;
     PhysicalQuality: TPhysicalQualityTier;
+    HarmonicClashGuard: Boolean;
+    DisableLearnedGroove: Boolean;
+    DisableLearnedMotifs: Boolean;
+    DisableDynamicVoices: Boolean;
+    DisabledParts: array[0..5] of Boolean;
     InstrumentSelection: TJSONObject;
     StyleBlendReceipt: TJSONObject;
   end;
@@ -305,7 +310,9 @@ var
   LStream: TInstrumentalMusicStream;
   LStyleStream: TSemanticInstrumentalStream;
   LOutput: TStudioInstrumentalOutput;
-  LDecisions: TStudioDecisionWriter;
+  LDecisions, LPerformedDecisions: TStudioDecisionWriter;
+  LEnabledPartsArr: TJSONArray;
+  LIsolObj: TJSONObject;
   LMaster: TAudioSamples;
   LStems: TBusSampleBlocks;
   LModels: TLayerModelTexts;
@@ -443,6 +450,7 @@ begin
   LStyleStream := nil;
   LOutput := nil;
   LDecisions := nil;
+  LPerformedDecisions := nil;
   LReference := nil;
   LStored := nil;
   if AMaterial.Style <> nil then
@@ -917,7 +925,15 @@ begin
       LHasPotentialPhysical and (LEstimate.Int64s['frame_count'] <= LMaxPhysFrames);
     LOptions.EnablePhysicalStrings := LUsePhysicalPath;
     LOptions.PhysicalQuality := AMaterial.PhysicalQuality;
+    LOptions.HarmonicClashGuard := AMaterial.HarmonicClashGuard;
+    LOptions.DisableLearnedGroove := AMaterial.DisableLearnedGroove;
+    LOptions.DisableLearnedMotifs := AMaterial.DisableLearnedMotifs;
+    LOptions.DisableDynamicVoices := AMaterial.DisableDynamicVoices;
+    for I := 0 to 5 do
+      LOptions.DisabledParts[I] := AMaterial.DisabledParts[I];
     LDecisions := TStudioDecisionWriter.Create(ACatalogRoot, AJobId);
+    if LOptions.EnableProductionGraph or LOptions.HarmonicClashGuard then
+      LPerformedDecisions := TStudioDecisionWriter.Create(ACatalogRoot, AJobId, '.perf');
     ReportWork(AProgress, 'instrumental_plan_begin', wuItems, 0, 1);
     if AMaterial.Style <> nil then
     begin
@@ -930,6 +946,8 @@ begin
         LOutput.Graph, LOptions, AMaterial.Context, LDecisions.Append,
         AMaterial.Form, AMaterial.DomainProvider, nil, nil, LExpression,
         LPolicies, AProgress);
+    if LPerformedDecisions <> nil then
+      LStream.SetPerformedDecisionSink(LPerformedDecisions.Append);
     LMeta.Add('voice_lookahead_cells', LStream.VoiceLookaheadCells);
     LMeta.Add('context_lookahead_cells', LStream.ContextLookaheadCells);
     LMeta.Add('total_cells', LStream.TotalCells);
@@ -1376,6 +1394,19 @@ begin
       SysUtils.DeleteFile(LDirectory + PathDelim + 'stream-checkpoint.json');
     LMeta.Add('decisions', LDecisions.Finish(LStream.TotalCells,
       LOptions.MusicFrames, AProgress));
+    if (LPerformedDecisions <> nil) and (LStream.PerformedCells > 0) then
+      LMeta.Add('performed_decisions', LPerformedDecisions.Finish(LStream.PerformedCells,
+        LOptions.MusicFrames, AProgress));
+    LEnabledPartsArr := TJSONArray.Create;
+    for I := 0 to 5 do
+      LEnabledPartsArr.Add(not AMaterial.DisabledParts[I]);
+    LIsolObj := TJSONObject.Create;
+    LIsolObj.Add('harmonic_clash_guard', AMaterial.HarmonicClashGuard);
+    LIsolObj.Add('disable_learned_groove', AMaterial.DisableLearnedGroove);
+    LIsolObj.Add('disable_learned_motifs', AMaterial.DisableLearnedMotifs);
+    LIsolObj.Add('disable_dynamic_voices', AMaterial.DisableDynamicVoices);
+    LIsolObj.Add('enabled_parts', LEnabledPartsArr);
+    LMeta.Add('isolation', LIsolObj);
     LMeta.Add('completed_frames', LStream.Position);
     LMeta.Add('planned_segments', LStream.PlannedSegments);
     LMeta.Add('peak_voices', LStream.PeakVoices);
@@ -1537,6 +1568,7 @@ begin
     end;
   finally
     if LStyleStream <> nil then LStyleStream.Free else LStream.Free;
+    LPerformedDecisions.Free;
     LDecisions.Free;
     LOutput.Free;
     LStored.Free;

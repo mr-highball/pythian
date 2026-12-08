@@ -36,9 +36,12 @@ function RunStudioInstrumentalFollowup(const ACatalogRoot, AJobId: String;
 
 implementation
 
-uses Classes, SysUtils, pythian.audio, pythian.bus, pythian.time,
+uses Classes, SysUtils, StrUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.chord,
   pythian.instrument, pythian.instrument.recipe, pythian.percussion, pythian.music.sound,
-  pythian.music.stream, pythian.music.replay,
+  pythian.music.controls, pythian.music.articulation, pythian.music.stream, pythian.music.decisions, pythian.music.replay,
+  pythian.mix.recipe, pythian.effects, pythian.effects.catalog, pythian.effects.rack,
+  pythian.acoustic.profile, pythian.phys.types, pythian.phys.performer.fretted,
+  pythian.phys.render,
   pythian.tools.studio.jobs, pythian.tools.studio.decisions, pythian.tools.studio.notes,
   pythian.tools.studio.instrumental.config, pythian.tools.studio.instrumental.output,
   pythian.tools.studio.sounds, pythian.tools.json,
@@ -50,39 +53,177 @@ begin
   if not AValue then raise EAudio.Create(AMessage);
 end;
 
+procedure PrependReplayAdaptiveFx(var AList: TCatalogEffectRecipes;
+  const APartObj: TJSONObject; const AAlign01: Double; const ASampleRate: Integer);
+var
+  LMaxHz: Double;
+  LAt, LParIdx, LShIdx: Integer;
+  LRec: TCatalogEffectRecipe;
+  LDef: TEffectDefinition;
+  LBasePct, LScale: Double;
+begin
+  if (APartObj = nil) or (AAlign01 <= 0.001) then Exit;
+  LMaxHz := ASampleRate * 0.42;
+  { Parent stored transfer values at its alignment_pct; preserve linear scaling safely }
+  LBasePct := APartObj.Get('base_alignment_pct', 0.0);
+  if LBasePct > 1.0 then
+    LScale := Min(1.8, (AAlign01 * 100.0) / LBasePct)
+  else
+    LScale := 1.0;
+  LRec := DefaultEffectRecipe(ceAdaptiveTimbre);
+  LDef := EffectDefinition(ceAdaptiveTimbre);
+  for LParIdx := 0 to High(LDef.Parameters) do
+  begin
+    if LDef.Parameters[LParIdx].Key = 'alignment' then
+      LRec.Settings.Values[LParIdx] := Max(0.0, Min(1.0, AAlign01))
+    else if LDef.Parameters[LParIdx].Key = 'low_tilt_db' then
+      LRec.Settings.Values[LParIdx] := Max(-6.0, Min(6.0, APartObj.Get('low_tilt_db', 0.0) * LScale))
+    else if LDef.Parameters[LParIdx].Key = 'formant1_hz' then
+      LRec.Settings.Values[LParIdx] := Max(80.0, Min(LMaxHz, APartObj.Get('formant1_hz', 400.0)))
+    else if LDef.Parameters[LParIdx].Key = 'formant1_db' then
+      LRec.Settings.Values[LParIdx] := Max(-6.0, Min(6.0, APartObj.Get('formant1_db', 0.0) * LScale))
+    else if LDef.Parameters[LParIdx].Key = 'formant2_hz' then
+      LRec.Settings.Values[LParIdx] := Max(250.0, Min(LMaxHz, APartObj.Get('formant2_hz', 1500.0)))
+    else if LDef.Parameters[LParIdx].Key = 'formant2_db' then
+      LRec.Settings.Values[LParIdx] := Max(-6.0, Min(6.0, APartObj.Get('formant2_db', 0.0) * LScale))
+    else if LDef.Parameters[LParIdx].Key = 'high_roll_hz' then
+      LRec.Settings.Values[LParIdx] := Max(800.0, Min(LMaxHz, APartObj.Get('high_roll_hz', 8000.0)))
+    else if LDef.Parameters[LParIdx].Key = 'odd_drive' then
+      LRec.Settings.Values[LParIdx] := Max(0.0, Min(1.0, APartObj.Get('odd_drive', 0.0) * LScale))
+    else if LDef.Parameters[LParIdx].Key = 'even_drive' then
+      LRec.Settings.Values[LParIdx] := Max(0.0, Min(1.0, APartObj.Get('even_drive', 0.0) * LScale))
+    else if LDef.Parameters[LParIdx].Key = 'noise_fuzz' then
+      LRec.Settings.Values[LParIdx] := Max(0.0, Min(1.0, APartObj.Get('noise_fuzz', 0.0) * LScale))
+    else if LDef.Parameters[LParIdx].Key = 'noise_hz' then
+      LRec.Settings.Values[LParIdx] := Max(500.0, Min(LMaxHz, APartObj.Get('noise_hz', 2200.0)))
+    else if LDef.Parameters[LParIdx].Key = 'transient_punch' then
+      LRec.Settings.Values[LParIdx] := Max(-1.0, Min(1.0, APartObj.Get('transient_punch', 0.0) * LScale))
+    else if LDef.Parameters[LParIdx].Key = 'mod_quirk' then
+      LRec.Settings.Values[LParIdx] := Max(0.0, Min(1.0, APartObj.Get('mod_quirk', 0.0) * LScale));
+  end;
+  LAt := Length(AList);
+  if LAt >= MaximumEffects then Exit;
+  SetLength(AList, LAt + 1);
+  for LShIdx := LAt downto 1 do
+    AList[LShIdx] := AList[LShIdx - 1];
+  AList[0] := LRec;
+end;
+
+function BuildPartsSummary(const AEnabled: array of Boolean): String;
+const
+  CNames: array[0..5] of String = ('Bass', 'Harmony', 'Lead', 'Kick', 'Snare', 'Hat');
+var
+  I, LOnCount: Integer;
+  LOn, LOff: String;
+begin
+  LOnCount := 0;
+  LOn := '';
+  LOff := '';
+  for I := 0 to 5 do
+    if AEnabled[I] then
+    begin
+      Inc(LOnCount);
+      if LOn <> '' then LOn := LOn + '+';
+      LOn := LOn + CNames[I];
+    end
+    else
+    begin
+      if LOff <> '' then LOff := LOff + '+';
+      LOff := LOff + CNames[I];
+    end;
+  if LOnCount = 6 then Exit('');
+  if LOnCount = 0 then Exit('All Muted');
+  if (not AEnabled[3]) and (not AEnabled[4]) and (not AEnabled[5]) and
+     AEnabled[0] and AEnabled[1] and AEnabled[2] then
+    Exit('No Drums');
+  if LOnCount <= 3 then
+    Result := 'Only ' + LOn
+  else
+    Result := 'No ' + LOff;
+end;
+
 function RunStudioInstrumentalFollowup(const ACatalogRoot, AJobId: String;
   const ARequest: TJSONObject; const ACheck: TInstrumentalWorkCheck;
   const AProgress: TWorkProgressCallback): TJSONObject;
 var
   LParent, LRoot, LMeta, LSettings, LReplayMeta, LStored, LResult: TJSONObject;
-  LParentResult, LRootResult, LDecisions, LRow: TJSONObject;
+  LParentResult, LRootResult, LDecisions, LScoreReceipt, LRow: TJSONObject;
   LNoteChanges: TJSONObject;
   LResources: TJSONObject;
-  LRecipeJSON: TJSONObject;
-  LRecipeRows: TJSONArray;
+  LRecipeJSON, LAdaptObj, LPhysMeta, LPhysRoleJson: TJSONObject;
+  LRecipeRows, LPhysRolesArr, LEnabledArr: TJSONArray;
   LActualRecipes: TInstrumentRecipes;
   LStyleCandidate: TJSONObject;
   LRetainedStyle: TSemanticStyle;
   LFile: TFileStream;
   LOutput: TStudioInstrumentalOutput;
   LReplay: TMusicDecisionReplay;
+  LReader: TMusicDecisionReader;
+  LMusicStream: TInstrumentMusicStream;
+  LChunk: TMusicDecisionChunk;
+  LCellIdx: Integer;
+  LPrevFrame, LCurFrame: TChordFrame;
+  LCurGates: TMusicAttackGates;
   LBindings: TInstrumentStreamBindings;
   LOptions: TInstrumentStreamOptions;
+  LMixRecipe: TStemMixRecipe;
   LInstruments: array[0..2] of TRecipeInstrument;
   LDrums: array[0..2] of TPercussionInstrument;
   LSound: TMusicalSound;
   LDrumSettings: TPercussionSettings;
   LOverrideKit: TPercussionCharacter;
   LHasOverrideKit: Boolean;
-  LKitKey: String;
+  LKitKey, LPhysQualStr, LVariantSummary, LPartsSum, LCustomLabel, LMetaPath: String;
   LMaster: TAudioSamples;
   LStems: TBusSampleBlocks;
   LRootId, LRootPlan, LPlanHash: String;
-  LHasSound: Boolean;
-  LNoteEdit: Boolean;
-  LNotesChanged: Boolean;
-  LReplayRate: Integer;
-  I: Integer;
+  LHasSound, LNoteEdit, LNotesChanged: Boolean;
+  LUseCustomLoop, LUsePhysicalPath, LPhysEnabled, LAdaptEnabled, LHarmGuard: Boolean;
+  LAllPartsEnabled, LHasPotentialPhysical, LPhysAnyRendered, LUsingPerformedJournal: Boolean;
+  LPhysQuality: TPhysicalQualityTier;
+  LAdaptPct, LParentAdaptPct, LTonic, LReplayRate, LPhysSimRate: Integer;
+  LEnabledParts: array[0..5] of Boolean;
+  LInstIds: array[0..2] of String;
+  LAcousticProfile: TAcousticProfile;
+  LPhysKind: TPhysicalInstrumentKind;
+  LPhysLedgers: TPhysicalRoleLedgers;
+  LPhysOpenIdx: array[0..2] of array of Integer;
+  LPhysChordSeq: array[0..2] of Integer;
+  LPhysSilencedRole: array[0..2] of Boolean;
+  LPhysResults: TPhysicalRoleRenderResults;
+  LPbufMaster: array of Single;
+  LPbufStems: array[0..5] of array of Single;
+  LPbufBlockStart, LPbufBlockLen: array of Int64;
+  LPhysCapFrames, LRecFrames, LRecBlocks, LBlockLen, LBlockStart, LCellStart, LCellEnd, LGateF, LNoteEnd: Int64;
+  LPhysDeltaScale, LVelScale, LPL, LPR, LGrit01: Double;
+  LUserLevels: array[0..5] of Double;
+  LReqNote: TMusicalNoteRequest;
+  I, J, R, T, LIdx, LChordId, LGatePct, LStepCounter, LFrameIdx, LStemIdx, LBlockIdx: Integer;
+  LPartAdaptObj: TJSONObject;
+  procedure AppendSummaryPart(const ASeg: String);
+  begin
+    if Trim(ASeg) = '' then Exit;
+    if LVariantSummary <> '' then LVariantSummary := LVariantSummary + ' | ';
+    LVariantSummary := LVariantSummary + Trim(ASeg);
+  end;
+
+  function HashRawFileBytes(const APath: String): String;
+  var
+    LS: TFileStream;
+    LBuf: RawByteString;
+  begin
+    Result := '';
+    if not FileExists(APath) then Exit;
+    LS := TFileStream.Create(APath, fmOpenRead or fmShareDenyNone);
+    try
+      if (LS.Size <= 0) or (LS.Size > 16 * 1024 * 1024) then Exit;
+      SetLength(LBuf, Integer(LS.Size));
+      LS.ReadBuffer(LBuf[1], Length(LBuf));
+      Result := StudioTextHash(LBuf);
+    finally
+      LS.Free;
+    end;
+  end;
 begin
   Result := nil;
   LParent := nil;
@@ -97,9 +238,20 @@ begin
   LFile := nil;
   LOutput := nil;
   LReplay := nil;
+  LReader := nil;
+  LMusicStream := nil;
   LRetainedStyle := nil;
   FillChar(LInstruments, SizeOf(LInstruments), 0);
   FillChar(LDrums, SizeOf(LDrums), 0);
+  for I := 0 to 5 do LEnabledParts[I] := True;
+  InitPhysicalRoleLedgers(LPhysLedgers);
+  for I := 0 to 2 do
+  begin
+    LPhysOpenIdx[I] := nil;
+    LPhysChordSeq[I] := 0;
+    LPhysSilencedRole[I] := False;
+    LPhysResults[I] := Default(TPhysicalRoleRenderResult);
+  end;
   try
     ReportWork(AProgress, 'instrumental_prepare', wuItems, 0, 1);
     LNoteEdit := ARequest.Strings['kind'] = 'instrumental_regenerate';
@@ -117,10 +269,12 @@ begin
     Need((LRootResult.Strings['plan_sha256'] = LRootPlan) and
       (LRootResult.Objects['decisions'].AsJSON = LParentResult.Objects['decisions'].AsJSON),
       'Saved notes differ from the previous track');
-    LMeta := ReadStudioJSON(StudioJobDirectory(ACatalogRoot, LRootId) +
-      PathDelim + 'instrumental-stream-completed.json');
+    LMetaPath := StudioJobDirectory(ACatalogRoot, LRootId) +
+      PathDelim + 'instrumental-stream-completed.json';
+    LMeta := ReadStudioJSON(LMetaPath);
     Need((LMeta.Strings['format'] = 'pythian.studio.instrumental.stream.v1') and
-      (StudioTextHash(LMeta.AsJSON) = LRootPlan), 'Saved musical plan differs from its completed track');
+      ((StudioTextHash(LMeta.AsJSON) = LRootPlan) or (HashRawFileBytes(LMetaPath) = LRootPlan)),
+      'Saved musical plan differs from its completed track');
     Need((LMeta.Arrays['roles'].Count = 3) and (LMeta.Arrays['percussion'].Count = 3),
       'This editor requires the three pitched parts and three drum parts');
     Need((LMeta.Strings['model_sha256'] = LParentResult.Strings['model_sha256']) and
@@ -137,7 +291,99 @@ begin
     LDecisions := LParentResult.Objects['decisions'];
     AdmitStudioInstrumentalOutputFrames(ACatalogRoot, LDecisions.Int64s['music_frames'],
       StudioSoundTailFrames(LSettings, LReplayRate), LReplayRate);
-    LFile := OpenStudioDecisionJournal(ACatalogRoot, LDecisions, AProgress);
+
+    { Resolve AcousticProfile, Physical Strings, Adaptive Timbre, Harmonic Guard & Part Isolation }
+    if LMeta.Find('acoustic_profile') <> nil then
+      LAcousticProfile := DecodeStudioAcousticProfile(LMeta.Find('acoustic_profile'))
+    else
+      LAcousticProfile := DefaultAcousticProfile;
+    LGrit01 := IfThen(LAcousticProfile.Valid, LAcousticProfile.Grit01, 0.0);
+    LTonic := LSettings.Get('tonic', 0);
+
+    LPhysEnabled := False;
+    LPhysQuality := pqtStudio;
+    if (LMeta.Find('physical_modeling') <> nil) and (LMeta.Find('physical_modeling').JSONType = jtObject) then
+    begin
+      LPhysEnabled := LMeta.Objects['physical_modeling'].Get('enabled', False);
+      LPhysQualStr := LowerCase(Trim(LMeta.Objects['physical_modeling'].Get('quality', 'studio')));
+      if LPhysQualStr = 'draft' then LPhysQuality := pqtDraft
+      else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
+      else LPhysQuality := pqtStudio;
+    end;
+    if (LSettings.Find('multi_graph') <> nil) and (LSettings.Find('multi_graph').JSONType = jtObject) then
+    begin
+      if LSettings.Objects['multi_graph'].Find('physical_strings') <> nil then
+        LPhysEnabled := LSettings.Objects['multi_graph'].Booleans['physical_strings'];
+      if LSettings.Objects['multi_graph'].Find('physical_quality') <> nil then
+      begin
+        LPhysQualStr := LowerCase(Trim(LSettings.Objects['multi_graph'].Strings['physical_quality']));
+        if LPhysQualStr = 'draft' then LPhysQuality := pqtDraft
+        else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
+        else LPhysQuality := pqtStudio;
+      end;
+    end;
+    if ARequest.Find('physical_strings') <> nil then
+      LPhysEnabled := ARequest.Booleans['physical_strings'];
+    if ARequest.Find('physical_quality') <> nil then
+    begin
+      LPhysQualStr := LowerCase(Trim(ARequest.Strings['physical_quality']));
+      if LPhysQualStr = 'draft' then LPhysQuality := pqtDraft
+      else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
+      else LPhysQuality := pqtStudio;
+    end;
+
+    LAdaptEnabled := False;
+    LAdaptPct := 0;
+    LParentAdaptPct := 0;
+    if (LMeta.Find('adaptive_timbre') <> nil) and (LMeta.Find('adaptive_timbre').JSONType = jtObject) then
+    begin
+      LAdaptEnabled := LMeta.Objects['adaptive_timbre'].Get('enabled', False);
+      LParentAdaptPct := LMeta.Objects['adaptive_timbre'].Get('alignment_pct', 0);
+      LAdaptPct := LParentAdaptPct;
+    end;
+    if (LSettings.Find('multi_graph') <> nil) and (LSettings.Find('multi_graph').JSONType = jtObject) then
+    begin
+      if LSettings.Objects['multi_graph'].Find('adaptive_timbre_enabled') <> nil then
+        LAdaptEnabled := LSettings.Objects['multi_graph'].Booleans['adaptive_timbre_enabled'];
+      if LSettings.Objects['multi_graph'].Find('adaptive_timbre_pct') <> nil then
+        LAdaptPct := Max(0, Min(100, LSettings.Objects['multi_graph'].Integers['adaptive_timbre_pct']));
+    end;
+    if ARequest.Find('adaptive_timbre_enabled') <> nil then
+      LAdaptEnabled := ARequest.Booleans['adaptive_timbre_enabled'];
+    if ARequest.Find('adaptive_timbre_pct') <> nil then
+      LAdaptPct := Max(0, Min(100, ARequest.Integers['adaptive_timbre_pct']));
+    if not LAdaptEnabled then LAdaptPct := 0;
+
+    LHarmGuard := False;
+    if (LMeta.Find('isolation') <> nil) and (LMeta.Find('isolation').JSONType = jtObject) then
+      LHarmGuard := LMeta.Objects['isolation'].Get('harmonic_clash_guard', False);
+    if ARequest.Find('harmonic_clash_guard') <> nil then
+      LHarmGuard := ARequest.Booleans['harmonic_clash_guard'];
+
+    LAllPartsEnabled := True;
+    if (ARequest.Find('enabled_parts') <> nil) and (ARequest.Find('enabled_parts').JSONType = jtArray) and
+       (ARequest.Arrays['enabled_parts'].Count = 6) then
+    begin
+      for I := 0 to 5 do
+      begin
+        LEnabledParts[I] := ARequest.Arrays['enabled_parts'].Booleans[I];
+        if not LEnabledParts[I] then LAllPartsEnabled := False;
+      end;
+    end;
+
+    { Choose score journal: performed_decisions captures post-production grooves & chords on
+      v48+ tracks; legacy tracks fall back seamlessly to decisions! }
+    LUsingPerformedJournal := False;
+    LScoreReceipt := LDecisions;
+    if (not LNoteEdit) and (LMeta.Find('performed_decisions') <> nil) and
+       (LMeta.Find('performed_decisions').JSONType = jtObject) and
+       (LMeta.Objects['performed_decisions'].Get('status', '') = 'completed') then
+    begin
+      LScoreReceipt := LMeta.Objects['performed_decisions'];
+      LUsingPerformedJournal := True;
+    end;
+
+    LFile := OpenStudioDecisionJournal(ACatalogRoot, LScoreReceipt, AProgress);
     ReportWork(AProgress, 'instrumental_plan_begin', wuItems, 0, 1);
     if LNoteEdit then
     begin
@@ -149,6 +395,7 @@ begin
         ARequest.Objects['note_edit'], LFile, AProgress, LRetainedStyle);
       FreeAndNil(LFile);
       LDecisions := LNoteChanges.Objects['decisions'];
+      LScoreReceipt := LDecisions;
       LFile := OpenStudioDecisionJournal(ACatalogRoot, LDecisions, AProgress);
       LNotesChanged := LNoteChanges.Objects['edit_report'].Int64s['changed_cells'] > 0;
       LMeta.Delete('decisions');
@@ -178,14 +425,20 @@ begin
       if (LKitKey <> '') and (LKitKey <> 'auto') and TryParsePercussionCharacter(LKitKey, LOverrideKit) then
         LHasOverrideKit := True;
     end;
+
+    LHasPotentialPhysical := False;
     SetLength(LBindings, 6);
     for I := 0 to 2 do
     begin
       Need((LSettings.Find('sound_design') <> nil) or
         (LMeta.Get('instrument_template', '') = 'primary-synth-v1'),
         'Choose full instrument recipes for this saved track');
+      LInstIds[I] := Trim(LSettings.Arrays['instruments'].Strings[I]);
+      LPhysLedgers[I].DefaultInstrumentId := LInstIds[I];
+      if LEnabledParts[I] and TryMapRecipeIdToPhysicalKind(LInstIds[I], LPhysKind) then
+        LHasPotentialPhysical := True;
       LInstruments[I] := CreateStudioRecipeInstrument(StudioPlaylistInstrumentZones,
-        LSettings.Arrays['instruments'].Strings[I], LSound,
+        LInstIds[I], LSound,
         LHasSound and ((LMeta.Objects['applied_sound'].Find('part') = nil) or
           (LMeta.Objects['applied_sound'].Integers['part'] < 0) or
           (LMeta.Objects['applied_sound'].Integers['part'] = I)), LReplayRate,
@@ -193,17 +446,14 @@ begin
       LBindings[I].Instrument := LInstruments[I].Instrument;
       LRecipeJSON := EncodeStudioInstrumentRecipe(LInstruments[I].CopyRecipe);
       if LMeta.Arrays['roles'].Objects[I].Find('instrument_recipe') <> nil then
-      begin
         LMeta.Arrays['roles'].Objects[I].Delete('instrument_recipe');
-      end;
       if LSettings.Find('sound_design') <> nil then
-      begin
         LMeta.Arrays['roles'].Objects[I].Strings['instrument_id'] := 'operator-patch-v1-' +
           HashNativeText(WriteNativeJSON(LRecipeJSON, 262144));
-      end;
       LMeta.Arrays['roles'].Objects[I].Add('instrument_recipe', LRecipeJSON);
       LBindings[I].Bus := LMeta.Arrays['roles'].Objects[I].Integers['output_bus'];
       LBindings[I].MaximumTones := 128;
+
       LRow := LMeta.Arrays['percussion'].Objects[I];
       LDrumSettings := DecodeStudioPercussionSettings(LRow, LReplayRate);
       if LHasOverrideKit then
@@ -221,29 +471,395 @@ begin
       LBindings[I + 3].GateFrames :=
         SampleFramesFromSeconds(LDrumSettings.GateSeconds, LReplayRate);
     end;
-    LOptions := DefaultInstrumentStreamOptions(LDecisions.Int64s['music_frames']);
+
+    LOptions := DefaultInstrumentStreamOptions(LScoreReceipt.Int64s['music_frames']);
     LResources := StudioInstrumentalOutputEstimateFrames(LOptions.MusicFrames,
       StudioSoundTailFrames(LSettings, LReplayRate), LReplayRate);
     LOptions.TailFrames := LResources.Int64s['tail_frames'];
     LOptions.Seed := LMeta.Int64s['seed'];
     LOptions.VoiceLimit := LMeta.Integers['voice_limit'];
     LOptions.WorkLimit := LMeta.Integers['work_limit'];
+
+    LMixRecipe := StudioSoundMix(LSettings, LReplayRate);
+    { Apply Adaptive Timbre override cleanly onto part buses when enabled }
+    if LAdaptEnabled and (LAdaptPct > 0) and
+       (LMeta.Find('adaptive_timbre') <> nil) and (LMeta.Find('adaptive_timbre').JSONType = jtObject) and
+       (LMeta.Objects['adaptive_timbre'].Find('parts') <> nil) and
+       (LMeta.Objects['adaptive_timbre'].Find('parts').JSONType = jtArray) then
+    begin
+      for I := 0 to Min(2, LMeta.Objects['adaptive_timbre'].Arrays['parts'].Count - 1) do
+      begin
+        LPartAdaptObj := LMeta.Objects['adaptive_timbre'].Arrays['parts'].Objects[I];
+        if LPartAdaptObj <> nil then
+        begin
+          LPartAdaptObj := TJSONObject(LPartAdaptObj.Clone);
+          try
+            if LParentAdaptPct > 0 then
+              LPartAdaptObj.Add('base_alignment_pct', Double(LParentAdaptPct));
+            PrependReplayAdaptiveFx(LMixRecipe.Parts[I].Effects, LPartAdaptObj,
+              LAdaptPct / 100.0, LReplayRate);
+          finally
+            LPartAdaptObj.Free;
+          end;
+        end;
+      end;
+    end;
+
+    for I := 0 to 5 do
+    begin
+      LUserLevels[I] := 1.0;
+      if (LSettings.Find('levels') <> nil) and (LSettings.Find('levels').JSONType = jtArray) and
+         (I < LSettings.Arrays['levels'].Count) then
+        LUserLevels[I] := Max(0.0, Min(2.0, LSettings.Arrays['levels'].Floats[I] / 100.0));
+      if not LEnabledParts[I] then
+        LUserLevels[I] := 0.0;
+    end;
+
     LOutput := TStudioInstrumentalOutput.Create(ACatalogRoot, AJobId,
       LReplayRate, LResources.Int64s['frame_count'],
-      LSettings.Arrays['levels'], LOptions.Seed,
-      StudioSoundMix(LSettings, LReplayRate));
-    LReplay := TMusicDecisionReplay.Create(LFile, LBindings, LOutput.Graph, LOptions);
-    ReportWork(AProgress, 'instrumental_render', wuFrames, 0,
-      LResources.Int64s['frame_count']);
-    while LReplay.ReadOutputs(2048, StudioInstrumentalStemBuses, LMaster, LStems, AProgress) do
+      LSettings.Arrays['levels'], LOptions.Seed, LMixRecipe);
+
+    LUsePhysicalPath := (not LNoteEdit) and LPhysEnabled and (not LOutput.MasterOnly) and
+      LHasPotentialPhysical and (LResources.Int64s['frame_count'] <= StudioMasterOnlyThresholdFrames);
+    LUseCustomLoop := (not LNoteEdit) and (LUsePhysicalPath or LHarmGuard or (not LAllPartsEnabled));
+    LPhysAnyRendered := False;
+
+    ReportWork(AProgress, 'instrumental_render', wuFrames, 0, LResources.Int64s['frame_count']);
+
+    if not LUseCustomLoop then
     begin
-      if Assigned(ACheck) then ACheck;
-      LOutput.Append(LMaster, LStems);
-      ReportWork(AProgress, 'instrumental_render', wuFrames, LReplay.Position,
-        LResources.Int64s['frame_count']);
+      LReplay := TMusicDecisionReplay.Create(LFile, LBindings, LOutput.Graph, LOptions);
+      while LReplay.ReadOutputs(2048, StudioInstrumentalStemBuses, LMaster, LStems, AProgress) do
+      begin
+        if Assigned(ACheck) then ACheck;
+        LOutput.Append(LMaster, LStems);
+        ReportWork(AProgress, 'instrumental_render', wuFrames, LReplay.Position,
+          LResources.Int64s['frame_count']);
+      end;
+      Need((LReplay.State = issCompleted) and (LReplay.CellCount = LScoreReceipt.Int64s['cells']),
+        'Saved notes did not complete on their declared cell clock');
+    end
+    else
+    begin
+      LReader := TMusicDecisionReader.Create(LFile);
+      LMusicStream := TInstrumentMusicStream.Create(LBindings, LOutput.Graph, LOptions);
+      LChunk := Default(TMusicDecisionChunk);
+      LCellIdx := 0;
+      LPrevFrame := nil;
+      LStepCounter := 0;
+
+      if LUsePhysicalPath then
+      begin
+        LPhysCapFrames := Max(Int64(4096), LResources.Int64s['frame_count'] + 4096);
+        SetLength(LPbufMaster, Integer(LPhysCapFrames) * 2);
+        for LStemIdx := 0 to 5 do
+          SetLength(LPbufStems[LStemIdx], Integer(LPhysCapFrames) * 2);
+        LPbufBlockStart := nil;
+        LPbufBlockLen := nil;
+        LRecFrames := 0;
+        LRecBlocks := 0;
+      end;
+
+      while LMusicStream.State = issReady do
+      begin
+        if Assigned(ACheck) then ACheck;
+        if LMusicStream.NeedsInput then
+        begin
+          if LCellIdx = Length(LChunk.Cells) then
+          begin
+            if not LReader.TryNext(LChunk, AProgress) then
+              raise EAudio.Create('Decision journal ended before the requested music clock');
+            LCellIdx := 0;
+          end;
+          LCurFrame := CopyChordFrame(LChunk.Cells[LCellIdx].Parts);
+          if Length(LChunk.Cells[LCellIdx].Gates) > 0 then
+            LCurGates := Copy(LChunk.Cells[LCellIdx].Gates)
+          else
+            LCurGates := nil;
+
+          { 1. Optional Universal Harmonic Consonance Guard (A/B testable on any song!) }
+          if LHarmGuard then
+            ApplyUniversalHarmonicGuard(LCurFrame, LStepCounter mod 8, LInstIds[1], LGrit01);
+
+          { 2. Selective Part Isolation (mute disabled parts cleanly before synthesis) }
+          if not LAllPartsEnabled then
+            for R := 0 to Min(5, High(LCurFrame)) do
+              if not LEnabledParts[R] then
+              begin
+                LCurFrame[R].Action := caRest;
+                LCurFrame[R].Tones := nil;
+                if R <= High(LCurGates) then
+                begin
+                  LCurGates[R].Mode := mgUnspecified;
+                  LCurGates[R].SpanFrames := 0;
+                  LCurGates[R].GateFrames := 0;
+                end;
+              end;
+
+          SanitizeChordFrameTransition(LCurFrame, LPrevFrame);
+
+          { 3. Capture Physical String note ledgers when Physical Strings enabled }
+          if LUsePhysicalPath and (LChunk.Cells[LCellIdx].FrameCount > 0) then
+          begin
+            LCellStart := LMusicStream.AdmittedFrames;
+            LCellEnd := LCellStart + LChunk.Cells[LCellIdx].FrameCount;
+            for R := 0 to Min(2, High(LCurFrame)) do
+            begin
+              if not LEnabledParts[R] then Continue;
+              case LCurFrame[R].Action of
+                caAttack:
+                begin
+                  LPhysOpenIdx[R] := nil;
+                  if TryMapRecipeIdToPhysicalKind(LInstIds[R], LPhysKind) and (Length(LCurFrame[R].Tones) > 0) then
+                  begin
+                    LVelScale := 1.0;
+                    LGatePct := 100;
+                    if R <= High(LChunk.Cells[LCellIdx].Expression) then
+                    begin
+                      if LChunk.Cells[LCellIdx].Expression[R].VelocityPercent > 0 then
+                        LVelScale := LChunk.Cells[LCellIdx].Expression[R].VelocityPercent / 100.0;
+                      if LChunk.Cells[LCellIdx].Expression[R].GatePercent > 0 then
+                        LGatePct := LChunk.Cells[LCellIdx].Expression[R].GatePercent;
+                    end;
+                    LGateF := 0;
+                    if (R <= High(LCurGates)) and (LCurGates[R].Mode <> mgUnspecified) and
+                       (LCurGates[R].GateFrames > 0) then
+                      LGateF := LCurGates[R].GateFrames;
+                    if (LGateF > 0) and (LGateF < LChunk.Cells[LCellIdx].FrameCount) then
+                      LNoteEnd := LCellStart + LGateF
+                    else if LGatePct < 100 then
+                      LNoteEnd := LCellStart + Max(Int64(1), (LChunk.Cells[LCellIdx].FrameCount * LGatePct) div 100)
+                    else
+                      LNoteEnd := LCellEnd;
+                    if Length(LCurFrame[R].Tones) > 1 then
+                    begin
+                      Inc(LPhysChordSeq[R]);
+                      LChordId := LPhysChordSeq[R];
+                    end
+                    else
+                      LChordId := -1;
+                    SetLength(LPhysOpenIdx[R], Length(LCurFrame[R].Tones));
+                    for T := 0 to High(LCurFrame[R].Tones) do
+                    begin
+                      LReqNote := Default(TMusicalNoteRequest);
+                      LReqNote.StartFrame := LCellStart;
+                      LReqNote.EndFrame := Max(LReqNote.StartFrame + 128, LNoteEnd);
+                      LReqNote.MidiNote := LCurFrame[R].Tones[T].Pitch;
+                      LReqNote.Velocity01 := Max(0.08, Min(1.0, (LCurFrame[R].Tones[T].Velocity / 127.0) * LVelScale));
+                      LReqNote.Staccato01 := Max(0.0, Min(1.0, (100.0 - LGatePct) / 60.0));
+                      LReqNote.Expressive01 := Max(0.0, Min(1.0, (LReqNote.Velocity01 - 0.52) / 0.48));
+                      LReqNote.ChordGroupId := LChordId;
+                      LReqNote.StrumStepFrames := 0;
+                      LIdx := LPhysLedgers[R].Count;
+                      AppendPhysicalLedgerNote(LPhysLedgers[R], LReqNote, LInstIds[R]);
+                      LPhysOpenIdx[R][T] := LIdx;
+                    end;
+                    LPhysSilencedRole[R] := True;
+                    LCurFrame[R].Action := caRest;
+                    LCurFrame[R].Tones := nil;
+                    if R <= High(LCurGates) then
+                    begin
+                      LCurGates[R].Mode := mgUnspecified;
+                      LCurGates[R].SpanFrames := 0;
+                      LCurGates[R].GateFrames := 0;
+                    end;
+                  end
+                  else
+                    LPhysSilencedRole[R] := False;
+                end;
+                caHold:
+                begin
+                  if LPhysSilencedRole[R] then
+                  begin
+                    LGateF := 0;
+                    if (R <= High(LCurGates)) and (LCurGates[R].Mode <> mgUnspecified) and
+                       (LCurGates[R].GateFrames > 0) then
+                      LGateF := LCurGates[R].GateFrames;
+                    if (LGateF > 0) and (LGateF < LChunk.Cells[LCellIdx].FrameCount) then
+                      LNoteEnd := LCellStart + LGateF
+                    else
+                      LNoteEnd := LCellEnd;
+                    for T := 0 to High(LPhysOpenIdx[R]) do
+                    begin
+                      LIdx := LPhysOpenIdx[R][T];
+                      if (LIdx >= 0) and (LIdx < LPhysLedgers[R].Count) then
+                        LPhysLedgers[R].Notes[LIdx].Request.EndFrame :=
+                          Max(LPhysLedgers[R].Notes[LIdx].Request.EndFrame, LNoteEnd);
+                    end;
+                    if (LGateF > 0) and (LGateF < LChunk.Cells[LCellIdx].FrameCount) then
+                      LPhysOpenIdx[R] := nil;
+                    LCurFrame[R].Action := caRest;
+                    LCurFrame[R].Tones := nil;
+                    if R <= High(LCurGates) then
+                    begin
+                      LCurGates[R].Mode := mgUnspecified;
+                      LCurGates[R].SpanFrames := 0;
+                      LCurGates[R].GateFrames := 0;
+                    end;
+                  end;
+                end;
+                caRest:
+                begin
+                  LPhysOpenIdx[R] := nil;
+                  LPhysSilencedRole[R] := False;
+                end;
+              end;
+            end;
+          end;
+
+          LMusicStream.AdmitFrame(LCurFrame, LChunk.Cells[LCellIdx].FrameCount,
+            AProgress, LChunk.Cells[LCellIdx].Expression, LCurGates);
+          Inc(LCellIdx);
+          Inc(LStepCounter);
+        end;
+
+        if not LMusicStream.ReadOutputs(2048, StudioInstrumentalStemBuses, LMaster, LStems, AProgress) then
+          Break;
+
+        if not LUsePhysicalPath then
+        begin
+          LOutput.Append(LMaster, LStems);
+          ReportWork(AProgress, 'instrumental_render', wuFrames, LMusicStream.Position,
+            LResources.Int64s['frame_count']);
+        end
+        else
+        begin
+          LBlockLen := Length(LMaster) div 2;
+          if LRecFrames + LBlockLen > LPhysCapFrames then
+          begin
+            LPhysCapFrames := Max(LPhysCapFrames * 2, LRecFrames + LBlockLen + 4096);
+            SetLength(LPbufMaster, Integer(LPhysCapFrames) * 2);
+            for LStemIdx := 0 to 5 do
+              SetLength(LPbufStems[LStemIdx], Integer(LPhysCapFrames) * 2);
+          end;
+          if LRecBlocks >= Length(LPbufBlockStart) then
+          begin
+            SetLength(LPbufBlockStart, Max(256, Length(LPbufBlockStart) * 2));
+            SetLength(LPbufBlockLen, Length(LPbufBlockStart));
+          end;
+          LPbufBlockStart[LRecBlocks] := LRecFrames;
+          LPbufBlockLen[LRecBlocks] := LBlockLen;
+          for LFrameIdx := 0 to Integer(LBlockLen) - 1 do
+          begin
+            LPbufMaster[(Integer(LRecFrames) + LFrameIdx) * 2]     := Single(LMaster[LFrameIdx * 2]);
+            LPbufMaster[(Integer(LRecFrames) + LFrameIdx) * 2 + 1] := Single(LMaster[LFrameIdx * 2 + 1]);
+            for LStemIdx := 0 to 5 do
+            begin
+              LPbufStems[LStemIdx][(Integer(LRecFrames) + LFrameIdx) * 2]     := Single(LStems[LStemIdx][LFrameIdx * 2]);
+              LPbufStems[LStemIdx][(Integer(LRecFrames) + LFrameIdx) * 2 + 1] := Single(LStems[LStemIdx][LFrameIdx * 2 + 1]);
+            end;
+          end;
+          Inc(LRecFrames, LBlockLen);
+          Inc(LRecBlocks);
+        end;
+      end;
+
+      Need((LMusicStream.State = issCompleted) and (LReader.CellCount = LScoreReceipt.Int64s['cells']),
+        'Saved notes did not complete on their declared cell clock');
+
+      if LUsePhysicalPath and (LRecFrames > 0) then
+      begin
+        if (LPhysLedgers[0].Count > 0) or (LPhysLedgers[1].Count > 0) or (LPhysLedgers[2].Count > 0) then
+        begin
+          RenderPhysicalRoleStemsParallel(LPhysLedgers, LReplayRate, LRecFrames,
+            LPhysQuality, LAcousticProfile, LTonic, LOptions.Seed, LPhysResults,
+            TPhysicalRenderCheck(ACheck), AProgress);
+
+          if (not LMixRecipe.BypassEffects) and (Length(LMixRecipe.MasterEffects) > 0) then
+            LPhysDeltaScale := 0.90
+          else if LMixRecipe.StemGain > 1E-6 then
+            LPhysDeltaScale := LMixRecipe.MasterGain / LMixRecipe.StemGain
+          else
+            LPhysDeltaScale := 1.0;
+
+          for R := 0 to 2 do
+            if LPhysResults[R].Active and (Length(LPhysResults[R].Samples) >= Integer(LRecFrames) * 2) then
+            begin
+              LPhysAnyRendered := True;
+              for LFrameIdx := 0 to Integer(LRecFrames) - 1 do
+              begin
+                LPL := Double(LPhysResults[R].Samples[LFrameIdx * 2]) * LUserLevels[R];
+                LPR := Double(LPhysResults[R].Samples[LFrameIdx * 2 + 1]) * LUserLevels[R];
+                LPbufStems[R][LFrameIdx * 2]     := LPbufStems[R][LFrameIdx * 2]     + Single(LPL);
+                LPbufStems[R][LFrameIdx * 2 + 1] := LPbufStems[R][LFrameIdx * 2 + 1] + Single(LPR);
+                LPbufMaster[LFrameIdx * 2]       := LPbufMaster[LFrameIdx * 2]       + Single(LPL * LPhysDeltaScale);
+                LPbufMaster[LFrameIdx * 2 + 1]   := LPbufMaster[LFrameIdx * 2 + 1]   + Single(LPR * LPhysDeltaScale);
+              end;
+              LPhysResults[R].Samples := nil;
+            end;
+        end;
+
+        LStems := nil;
+        SetLength(LStems, 6);
+        for LBlockIdx := 0 to LRecBlocks - 1 do
+        begin
+          if Assigned(ACheck) then ACheck;
+          LBlockStart := LPbufBlockStart[LBlockIdx];
+          LBlockLen := LPbufBlockLen[LBlockIdx];
+          if LBlockLen <= 0 then Continue;
+          SetLength(LMaster, Integer(LBlockLen) * 2);
+          for LStemIdx := 0 to 5 do SetLength(LStems[LStemIdx], Integer(LBlockLen) * 2);
+          for LFrameIdx := 0 to Integer(LBlockLen) - 1 do
+          begin
+            LMaster[LFrameIdx * 2]     := LPbufMaster[(SizeInt(LBlockStart) + LFrameIdx) * 2];
+            LMaster[LFrameIdx * 2 + 1] := LPbufMaster[(SizeInt(LBlockStart) + LFrameIdx) * 2 + 1];
+            for LStemIdx := 0 to 5 do
+            begin
+              LStems[LStemIdx][LFrameIdx * 2]     := LPbufStems[LStemIdx][(SizeInt(LBlockStart) + LFrameIdx) * 2];
+              LStems[LStemIdx][LFrameIdx * 2 + 1] := LPbufStems[LStemIdx][(SizeInt(LBlockStart) + LFrameIdx) * 2 + 1];
+            end;
+          end;
+          LOutput.Append(LMaster, LStems);
+          ReportWork(AProgress, 'instrumental_render', wuFrames, LBlockStart + LBlockLen, LRecFrames);
+        end;
+        LPbufMaster := nil;
+        for LStemIdx := 0 to 5 do LPbufStems[LStemIdx] := nil;
+      end;
     end;
-    Need((LReplay.State = issCompleted) and (LReplay.CellCount = LDecisions.Int64s['cells']),
-      'Saved notes did not complete on their declared cell clock');
+
+    { Build concise human-readable variant summary for Stage parent->child comparison }
+    LVariantSummary := '';
+    LCustomLabel := Trim(ARequest.Get('variant_label', ''));
+    if LCustomLabel <> '' then AppendSummaryPart(LCustomLabel);
+    if not LNoteEdit then
+    begin
+      if ARequest.Find('physical_strings') <> nil then
+      begin
+        if not LPhysEnabled then
+          AppendSummaryPart('Physical: Off (Synth)')
+        else case LPhysQuality of
+          pqtDraft:    AppendSummaryPart('Physical: Draft 48k');
+          pqtLuthiery: AppendSummaryPart('Physical: Luthiery 192k');
+        else           AppendSummaryPart('Physical: Studio 96k');
+        end;
+      end
+      else if ARequest.Find('physical_quality') <> nil then
+      begin
+        case LPhysQuality of
+          pqtDraft:    AppendSummaryPart('Draft 48k');
+          pqtLuthiery: AppendSummaryPart('Luthiery 192k');
+        else           AppendSummaryPart('Studio 96k');
+        end;
+      end;
+      if ARequest.Find('harmonic_clash_guard') <> nil then
+        AppendSummaryPart(IfThen(LHarmGuard, 'Harmonic Guard: On', 'Harmonic Guard: Off'));
+      if (ARequest.Find('adaptive_timbre_enabled') <> nil) or (ARequest.Find('adaptive_timbre_pct') <> nil) then
+        AppendSummaryPart(IfThen(LAdaptEnabled and (LAdaptPct > 0), 'Adapt: ' + IntToStr(LAdaptPct) + '%', 'Adapt: Off'));
+      LPartsSum := BuildPartsSummary(LEnabledParts);
+      if LPartsSum <> '' then AppendSummaryPart(LPartsSum);
+      if ARequest.Find('instruments') <> nil then
+      begin
+        for I := 0 to 2 do
+          if (I < LParentResult.Objects['settings'].Arrays['instruments'].Count) and
+             (LInstIds[I] <> LParentResult.Objects['settings'].Arrays['instruments'].Strings[I]) then
+            AppendSummaryPart(LInstIds[I]);
+      end;
+      if LHasOverrideKit then AppendSummaryPart('Kit: ' + LKitKey);
+      if LVariantSummary = '' then AppendSummaryPart('Re-Render WAV');
+    end
+    else
+      AppendSummaryPart('Passage Edit');
+
     ReportWork(AProgress, 'instrumental_save', wuItems, 0, 1);
     LStored := LOutput.Finish(AProgress);
     if LNoteEdit then
@@ -251,9 +867,7 @@ begin
       LMeta.Int64s['frame_count'] := LResources.Int64s['frame_count'];
       LMeta.Int64s['tail_frames'] := LResources.Int64s['tail_frames'];
       if (LSettings.Find('sound_design') <> nil) and (LMeta.Find('applied_sound') <> nil) then
-      begin
         LMeta.Delete('applied_sound');
-      end;
       LPlanHash := StudioTextHash(LMeta.AsJSON);
       WriteStudioJSONNew(StudioJobDirectory(ACatalogRoot, AJobId) +
         PathDelim + 'instrumental-stream-completed.json', LMeta);
@@ -268,18 +882,56 @@ begin
         'replay_source_job_id', LRootId, 'replay_source_plan_sha256', LRootPlan,
         'model_sha256', LParentResult.Strings['model_sha256'],
         'seed', Int64(LOptions.Seed), 'learning_performed', False, 'notes_changed', False,
+        'used_performed_journal', LUsingPerformedJournal,
+        'harmonic_clash_guard', LHarmGuard,
+        'variant_summary', LVariantSummary,
         'math_target', {$I %FPCTARGETCPU%} + '-' + {$I %FPCTARGETOS%} + '/FPC' + {$I %FPCVERSION%}]);
       LReplayMeta.Add('settings', LSettings.Clone);
       if (ARequest.Find('orchestration_mode') <> nil) and (ARequest.Find('orchestration_mode').JSONType = jtString) then
         LReplayMeta.Add('orchestration_mode', ARequest.Strings['orchestration_mode']);
       if (ARequest.Find('aux_percussion') <> nil) and (ARequest.Find('aux_percussion').JSONType = jtString) then
         LReplayMeta.Add('aux_percussion', ARequest.Strings['aux_percussion']);
+      LEnabledArr := TJSONArray.Create;
+      for I := 0 to 5 do LEnabledArr.Add(LEnabledParts[I]);
+      LReplayMeta.Add('enabled_parts', LEnabledArr);
+
+      case LPhysQuality of
+        pqtDraft:    begin LPhysQualStr := 'draft';    LPhysSimRate := LReplayRate; end;
+        pqtLuthiery: begin LPhysQualStr := 'luthiery'; LPhysSimRate := LReplayRate * 4; end;
+      else           begin LPhysQualStr := 'studio';   LPhysSimRate := LReplayRate * 2; end;
+      end;
+      LPhysMeta := TJSONObject.Create;
+      LPhysMeta.Add('enabled', LPhysEnabled);
+      LPhysMeta.Add('active', LPhysAnyRendered);
+      LPhysMeta.Add('quality', LPhysQualStr);
+      LPhysMeta.Add('sim_rate_hz', LPhysSimRate);
+      LPhysRolesArr := TJSONArray.Create;
+      for R := 0 to 2 do
+        if LPhysResults[R].Active then
+        begin
+          LPhysRoleJson := TJSONObject.Create;
+          if R = 0 then LPhysRoleJson.Add('role', 'bass')
+          else if R = 1 then LPhysRoleJson.Add('role', 'harmony-voice')
+          else LPhysRoleJson.Add('role', 'lead');
+          LPhysRoleJson.Add('notes', LPhysResults[R].NoteCount);
+          LPhysRoleJson.Add('rigs', LPhysResults[R].RigCount);
+          LPhysRoleJson.Add('rms', Round(LPhysResults[R].RmsLevel * 10000) / 10000);
+          LPhysRoleJson.Add('peak', Round(LPhysResults[R].PeakLevel * 10000) / 10000);
+          LPhysRoleJson.Add('instruments', LPhysResults[R].Summary);
+          LPhysRolesArr.Add(LPhysRoleJson);
+        end;
+      LPhysMeta.Add('roles', LPhysRolesArr);
+      LReplayMeta.Add('physical_modeling', LPhysMeta);
+
+      LAdaptObj := TJSONObject.Create;
+      LAdaptObj.Add('enabled', LAdaptEnabled and (LAdaptPct > 0));
+      LAdaptObj.Add('alignment_pct', LAdaptPct);
+      LReplayMeta.Add('adaptive_timbre', LAdaptObj);
+
       LRecipeRows := TJSONArray.Create;
       LReplayMeta.Add('instrument_recipes', LRecipeRows);
       for I := 0 to 2 do
-      begin
         LRecipeRows.Add(EncodeStudioInstrumentRecipe(LInstruments[I].CopyRecipe));
-      end;
       LReplayMeta.Add('decisions', LDecisions.Clone);
       LReplayMeta.Add('output_resources', LResources.Clone);
       LPlanHash := StudioTextHash(LReplayMeta.AsJSON);
@@ -310,24 +962,26 @@ begin
     end;
     for I := LResult.Count - 1 downto 0 do
       if Pos('|' + LResult.Names[I] + '|',
-        '|outputs|parts|settings|stream|before|decisions|note_edit|edit_report|output_resources|instrument_recipes|sound_design_origin|') > 0 then LResult.Delete(I);
+        '|outputs|parts|settings|stream|before|decisions|note_edit|edit_report|output_resources|instrument_recipes|sound_design_origin|variant_summary|enabled_parts|harmonic_clash_guard|') > 0 then
+        LResult.Delete(I);
     LResult.Add('outputs', LStored.Arrays['outputs'].Clone);
     LResult.Add('parts', LStored.Arrays['parts'].Clone);
     LResult.Add('settings', LSettings.Clone);
     LResult.Add('decisions', LDecisions.Clone);
+    LResult.Add('variant_summary', LVariantSummary);
+    LResult.Add('harmonic_clash_guard', LHarmGuard);
+    LEnabledArr := TJSONArray.Create;
+    for I := 0 to 5 do LEnabledArr.Add(LEnabledParts[I]);
+    LResult.Add('enabled_parts', LEnabledArr);
     LRecipeRows := TJSONArray.Create;
     LResult.Add('instrument_recipes', LRecipeRows);
     for I := 0 to 2 do
-    begin
       LRecipeRows.Add(EncodeStudioInstrumentRecipe(LInstruments[I].CopyRecipe));
-    end;
     LResult.Add('output_resources', LResources.Clone);
     if LSettings.Find('sound_design') <> nil then
     begin
       if LResult.Find('applied_sound') <> nil then
-      begin
         LResult.Delete('applied_sound');
-      end;
       LResult.Strings['sound_design_origin'] := 'operator_selected';
     end;
     LResult.Strings['runtime'] := 'retained_instrumental_score_replay';
@@ -349,12 +1003,12 @@ begin
       'plan_sha256', ARequest.Strings['parent_plan_sha256'],
       'wav_sha256', LParentResult.Arrays['outputs'].Objects[0].Strings['wav_sha256']]));
     if Assigned(ACheck) then ACheck;
-    { The durable job publishes this explicit Before/After result. Do not create
-      another generic source-style listening question for a sound-only edit. }
     Result := LResult;
     LResult := nil;
   finally
     LRetainedStyle.Free;
+    LMusicStream.Free;
+    LReader.Free;
     LReplay.Free;
     LOutput.Free;
     LFile.Free;
