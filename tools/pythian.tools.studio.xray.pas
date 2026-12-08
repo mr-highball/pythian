@@ -1731,6 +1731,13 @@ begin
       (LStreamObj.Find('adaptive_timbre').JSONType = jtObject) then
       Result.Add('adaptive_timbre', LStreamObj.Objects['adaptive_timbre'].Clone);
 
+    if (LResults <> nil) and (LResults.Find('physical_modeling') <> nil) and
+      (LResults.Find('physical_modeling').JSONType = jtObject) then
+      Result.Add('physical_modeling', LResults.Objects['physical_modeling'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('physical_modeling') <> nil) and
+      (LStreamObj.Find('physical_modeling').JSONType = jtObject) then
+      Result.Add('physical_modeling', LStreamObj.Objects['physical_modeling'].Clone);
+
     if (LResults <> nil) and (LResults.Find('instrument_selection') <> nil) and
       (LResults.Find('instrument_selection').JSONType = jtObject) then
       Result.Add('instrument_selection', LResults.Objects['instrument_selection'].Clone)

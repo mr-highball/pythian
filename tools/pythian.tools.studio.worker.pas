@@ -300,7 +300,7 @@ begin
         on E: Exception do
         begin
           WriteTextNew(StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'failure.txt',
-            E.ClassName + ': ' + E.Message);
+            E.ClassName + ': ' + E.Message + LineEnding + BackTraceStrFunc(ExceptAddr));
           LResults := LWork.FailureResults;
           try
             WriteStudioJSONNew(StudioJobDirectory(ACatalogRoot, AJobId) +

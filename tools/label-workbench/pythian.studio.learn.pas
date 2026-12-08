@@ -5515,7 +5515,7 @@ var
   LProjWrite, LSavedProj, LJobWrite, LInst, LRespObj, LEvoMg: TJSObject;
   LLevels: TJSArray;
   LResp: TJSResponse;
-  LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LTrimAutoSave, LPercKit, LOrchMode, LAuxPerc: String;
+  LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LTrimAutoSave, LPercKit, LOrchMode, LAuxPerc, LPhysQual: String;
   LDurSec, LSeed, LBpm, LTonic, LBaseWeight, LEvoSteps, LAdaptPct: Integer;
   LAdaptEnabled: Boolean;
 begin
@@ -5554,6 +5554,9 @@ begin
   LAuxPerc := 'auto';
   if SelectEl('learn-aux-perc') <> nil then
     LAuxPerc := LowerCase(Trim(SelectEl('learn-aux-perc').value));
+  LPhysQual := 'studio';
+  if SelectEl('learn-pop-phys-quality') <> nil then
+    LPhysQual := LowerCase(Trim(SelectEl('learn-pop-phys-quality').value));
   LAdaptEnabled := ((InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked) or
     ((InputEl('learn-pop-adapt-enabled') <> nil) and InputEl('learn-pop-adapt-enabled').checked);
   LAdaptPct := 0;
@@ -5615,7 +5618,8 @@ begin
     if (LEvoSteps > 0) or ((LPercKit <> '') and (LPercKit <> 'auto')) or
        ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
        ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
-       (LAdaptEnabled and (LAdaptPct > 0)) then
+       (LAdaptEnabled and (LAdaptPct > 0)) or
+       ((LPhysQual <> '') and (LPhysQual <> 'studio')) then
     begin
       LEvoMg := TJSObject.new;
       if LEvoSteps > 0 then
@@ -5630,6 +5634,13 @@ begin
       begin
         LEvoMg['adaptive_timbre_enabled'] := True;
         LEvoMg['adaptive_timbre_pct'] := LAdaptPct;
+      end;
+      if LPhysQual = 'off' then
+        LEvoMg['physical_strings'] := False
+      else if (LPhysQual = 'draft') or (LPhysQual = 'luthiery') then
+      begin
+        LEvoMg['physical_strings'] := True;
+        LEvoMg['physical_quality'] := LPhysQual;
       end;
       LInst['multi_graph'] := LEvoMg;
     end;
@@ -5947,6 +5958,7 @@ end;
 procedure SyncEvolutionLabel(const AInputId, ALabelId: String); forward;
 procedure SyncAdaptiveTimbreUI; forward;
 procedure RenderAdaptiveTimbreXRayCard(const AXRay: TJSObject); forward;
+procedure RenderPhysicalModelingXRayCard(const AXRay: TJSObject); forward;
 
 function SuggestAutoSaveStyleName(const AItems: array of TQueueEntry): String;
 var
@@ -6213,6 +6225,62 @@ begin
   ClampLearnStylePopoverPosition;
 end;
 
+procedure RenderPhysicalModelingXRayCard(const AXRay: TJSObject);
+var
+  LCard, LBadge, LSum, LRows, LRow, LLeft, LRight: TJSElement;
+  LPhys, LRole: TJSObject;
+  LRoles: TJSArray;
+  I, LRate: Integer;
+  LQual: String;
+begin
+  LCard := document.getElementById('xray-phys-card');
+  if LCard = nil then Exit;
+  if (AXRay = nil) or (not isObject(AXRay['physical_modeling'])) or
+     (not JBool(TJSObject(AXRay['physical_modeling']), 'active', False)) then
+  begin
+    LCard.setAttribute('hidden', 'hidden');
+    Exit;
+  end;
+  LPhys := TJSObject(AXRay['physical_modeling']);
+  LQual := JStr(LPhys, 'quality', 'studio');
+  LRate := Trunc(JNum(LPhys, 'sim_rate_hz', 96000));
+  LCard.removeAttribute('hidden');
+  LBadge := document.getElementById('xray-phys-badge');
+  if LBadge <> nil then
+    LBadge.textContent := UpperCase(Copy(LQual, 1, 1)) + Copy(LQual, 2, Length(LQual)) +
+      ' · ' + IntToStr(LRate div 1000) + ' kHz';
+  LSum := document.getElementById('xray-phys-summary');
+  if LSum <> nil then
+    LSum.textContent := 'Rendered with headless pure-Pascal SAV stiff strings, unilateral frets, magnetic pickups, WDF tube amps, modal soundboards, thermal bow & felt hammer.';
+  LRows := document.getElementById('xray-phys-rows');
+  if LRows = nil then Exit;
+  LRows.innerHTML := '';
+  if isArray(LPhys['roles']) then
+  begin
+    LRoles := TJSArray(LPhys['roles']);
+    for I := 0 to LRoles.Length - 1 do
+    begin
+      if not isObject(LRoles[I]) then Continue;
+      LRole := TJSObject(LRoles[I]);
+      LRow := document.createElement('div');
+      LRow.className := 'xray-adapt-row';
+      LLeft := document.createElement('span');
+      LLeft.className := 'xray-adapt-role';
+      LLeft.textContent := JStr(LRole, 'role') + ' · ' + JStr(LRole, 'instruments');
+      LRight := document.createElement('span');
+      LRight.className := 'xray-adapt-params';
+      LRight.textContent :=
+        IntToStr(Trunc(JNum(LRole, 'notes', 0))) + ' notes · ' +
+        IntToStr(Trunc(JNum(LRole, 'rigs', 1))) + ' rig · ' +
+        'RMS ' + FloatToStr(Round(JNum(LRole, 'rms', 0) * 1000) / 1000) + ' · ' +
+        'Peak ' + FloatToStr(Round(JNum(LRole, 'peak', 0) * 1000) / 1000);
+      LRow.appendChild(LLeft);
+      LRow.appendChild(LRight);
+      LRows.appendChild(LRow);
+    end;
+  end;
+end;
+
 procedure RenderAdaptiveTimbreXRayCard(const AXRay: TJSObject);
 var
   LCard, LBadge, LSum, LRows, LRow, LLeft, LRight: TJSElement;
@@ -6475,7 +6543,7 @@ procedure TStudioLearnWorkbench.StartStyleGenerate(const AStyleId: String;
 var
   LProjWrite, LSavedProj, LJobWrite, LRespObj, LSt, LEvoMg: TJSObject;
   LResp: TJSResponse;
-  LProjId, LJobId, LOrchMode, LAuxPerc: String;
+  LProjId, LJobId, LOrchMode, LAuxPerc, LPhysQual: String;
   LDurMs, LSeed, I, LEvoSteps, LAdaptPct: Integer;
   LFormLocked, LAdaptEnabled: Boolean;
 begin
@@ -6559,9 +6627,13 @@ begin
     LAdaptPct := 0;
     if LAdaptEnabled and (InputEl('style-gen-adapt-pct') <> nil) then
       LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('style-gen-adapt-pct').value, 55)));
+    LPhysQual := 'studio';
+    if SelectEl('style-gen-phys-quality') <> nil then
+      LPhysQual := LowerCase(Trim(SelectEl('style-gen-phys-quality').value));
     if (LEvoSteps > 0) or ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
        ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
-       (LAdaptEnabled and (LAdaptPct > 0)) then
+       (LAdaptEnabled and (LAdaptPct > 0)) or
+       ((LPhysQual <> '') and (LPhysQual <> 'studio')) then
     begin
       LEvoMg := TJSObject.new;
       if LEvoSteps > 0 then
@@ -6574,6 +6646,13 @@ begin
       begin
         LEvoMg['adaptive_timbre_enabled'] := True;
         LEvoMg['adaptive_timbre_pct'] := LAdaptPct;
+      end;
+      if LPhysQual = 'off' then
+        LEvoMg['physical_strings'] := False
+      else if (LPhysQual = 'draft') or (LPhysQual = 'luthiery') then
+      begin
+        LEvoMg['physical_strings'] := True;
+        LEvoMg['physical_quality'] := LPhysQual;
       end;
       LJobWrite['multi_graph'] := LEvoMg;
     end;
@@ -8781,6 +8860,7 @@ begin
     end;
   end;
   RenderEvolutionXRayCard(FActiveXRay);
+  RenderPhysicalModelingXRayCard(FActiveXRay);
   RenderAdaptiveTimbreXRayCard(FActiveXRay);
 
   LHasAnyMg := False;

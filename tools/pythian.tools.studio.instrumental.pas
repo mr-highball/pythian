@@ -54,7 +54,7 @@ implementation
 
 uses SysUtils, Math,
   pythian.audio, pythian.time, pythian.instrument, pythian.instrument.recipe,
-  pythian.mix.recipe, pythian.percussion,
+  pythian.mix.recipe, pythian.percussion, pythian.phys.types,
   pythian.wfc.style.learner,
   pythian.music.pattern, pythian.music.sound, pythian.music.form, pythian.music.blend,
   pythian.wfc.instrumental, pythian.wfc.instrumental.starter,
@@ -771,11 +771,20 @@ begin
       LMaterial.PhrasePins := LPhrasePins;
       LMaterial.StyleBlendReceipt := LStyleBlendReceipt;
     end;
+    LMaterial.PhysicalStringsEnabled := True;
+    LMaterial.PhysicalQuality := pqtStudio;
     if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
     begin
       LMaterial.EvolutionSteps := Max(0, Min(10, ARequest.Objects['multi_graph'].Get('evolution_steps', 0)));
       LMaterial.AdaptiveTimbreEnabled := ARequest.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
       LMaterial.AdaptiveTimbrePct := Max(0, Min(100, ARequest.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
+      LMaterial.PhysicalStringsEnabled := ARequest.Objects['multi_graph'].Get('physical_strings', True);
+      if LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'draft' then
+        LMaterial.PhysicalQuality := pqtDraft
+      else if LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'luthiery' then
+        LMaterial.PhysicalQuality := pqtLuthiery
+      else
+        LMaterial.PhysicalQuality := pqtStudio;
     end;
     SetLength(LMaterial.Models, Length(LDefinition.Providers));
     SetLength(LMaterial.Labels, Length(LDefinition.Providers));
@@ -1216,6 +1225,8 @@ begin
     LPercKit := '';
     LOrchMode := '';
     LAuxPerc := '';
+    LStreamMaterial.PhysicalStringsEnabled := True;
+    LStreamMaterial.PhysicalQuality := pqtStudio;
     if (LConfig.Find('multi_graph') <> nil) and (LConfig.Find('multi_graph').JSONType = jtObject) then
     begin
       LStreamMaterial.EvolutionSteps := Max(0, Min(10, LConfig.Objects['multi_graph'].Get('evolution_steps', 0)));
@@ -1224,6 +1235,13 @@ begin
       LAuxPerc := Trim(LConfig.Objects['multi_graph'].Get('aux_percussion', ''));
       LStreamMaterial.AdaptiveTimbreEnabled := LConfig.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
       LStreamMaterial.AdaptiveTimbrePct := Max(0, Min(100, LConfig.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
+      LStreamMaterial.PhysicalStringsEnabled := LConfig.Objects['multi_graph'].Get('physical_strings', True);
+      if LowerCase(Trim(LConfig.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'draft' then
+        LStreamMaterial.PhysicalQuality := pqtDraft
+      else if LowerCase(Trim(LConfig.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'luthiery' then
+        LStreamMaterial.PhysicalQuality := pqtLuthiery
+      else
+        LStreamMaterial.PhysicalQuality := pqtStudio;
     end
     else if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
     begin
@@ -1233,6 +1251,13 @@ begin
       LAuxPerc := Trim(ARequest.Objects['multi_graph'].Get('aux_percussion', ''));
       LStreamMaterial.AdaptiveTimbreEnabled := ARequest.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
       LStreamMaterial.AdaptiveTimbrePct := Max(0, Min(100, ARequest.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
+      LStreamMaterial.PhysicalStringsEnabled := ARequest.Objects['multi_graph'].Get('physical_strings', True);
+      if LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'draft' then
+        LStreamMaterial.PhysicalQuality := pqtDraft
+      else if LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'luthiery' then
+        LStreamMaterial.PhysicalQuality := pqtLuthiery
+      else
+        LStreamMaterial.PhysicalQuality := pqtStudio;
     end;
     if LIsPlaylist then
     begin

@@ -29,6 +29,7 @@ interface
 uses fpjson, pythian.progress, pythian.music.form, pythian.music.sound, pythian.instrument.recipe,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.evolution,
+  pythian.phys.types, pythian.phys.render,
   pythian.wfc.layers, pythian.wfc.voices, pythian.wfc.instrumental.stream,
   wfc_sequence, wfc_music_voices_graph,
   pythian.wfc.instrumental, pythian.wfc.percussion,
@@ -71,6 +72,8 @@ type
     EvolutionSteps: Integer;
     AdaptiveTimbreEnabled: Boolean;
     AdaptiveTimbrePct: Integer;
+    PhysicalStringsEnabled: Boolean;
+    PhysicalQuality: TPhysicalQualityTier;
     InstrumentSelection: TJSONObject;
     StyleBlendReceipt: TJSONObject;
   end;
@@ -349,6 +352,29 @@ var
   LBandLabel, LAdaptInstId, LFallbackInstId, LVoiceId: String;
   LAdaptPct: Integer;
   LAdaptAlign01: Double;
+  { Physical string modeling parallel render state }
+  LHasPotentialPhysical, LUsePhysicalPath: Boolean;
+  LPhysKind: TPhysicalInstrumentKind;
+  LMaxPhysFrames, LPhysCapFrames, LRecFrames, LBlockStart, LBlockLen: Int64;
+  LRecBlocks, LBlockIdx, LStemIdx, LPhysRoleIdx, LFrameIdx, LSnapIdx, LSnapCursor: Integer;
+  LPbufMaster: TPhysFloatSamples;
+  LPbufStems: array[0..5] of TPhysFloatSamples;
+  LPbufArc: array of Single;
+  LPbufBlockStart, LPbufBlockLen: array of Int64;
+  LChapBlock: array of Integer;
+  LChapPlan: array of TProductionPlan;
+  LChapStartBar: array of Int64;
+  LChapBarStarts: array of TInt64Array;
+  LChapCount: Integer;
+  LPhysLedgers: TPhysicalRoleLedgers;
+  LPhysResults: TPhysicalRoleRenderResults;
+  LUserLevels: array[0..2] of Double;
+  LPhysDeltaScale, LArcG, LPL, LPR: Double;
+  LPhysMeta, LPhysRoleJson: TJSONObject;
+  LPhysRolesArr: TJSONArray;
+  LPhysQualStr: String;
+  LPhysSimRate: Integer;
+  LPhysAnyRendered: Boolean;
   procedure PrependAdaptiveFx(var AList: TCatalogEffectRecipes;
     const AXfer: TAdaptiveTimbreTransfer; const ASampleRate: Integer;
     const AForceInstall: Boolean = False);
@@ -849,6 +875,48 @@ begin
         LMixRecipe);
       LOptions.CleanBusOffset := 0;
     end;
+    { Resolve human catalog instrument IDs (handling hashed operator-patch-v1 IDs
+      cleanly!) and detect whether any active or major orchestration role maps to a
+      physical string instrument. Pure electronic/synth tracks stay 100% on the
+      zero-overhead progressive streaming path! }
+    LHasPotentialPhysical := False;
+    for I := 0 to 2 do
+    begin
+      LOptions.PhysicalRoleIds[I] := '';
+      if I = 0 then LOptions.PhysicalRoleIds[I] := Trim(LOptions.OrchestrationConfig.DefaultBassId)
+      else if I = 1 then LOptions.PhysicalRoleIds[I] := Trim(LOptions.OrchestrationConfig.DefaultHarmId)
+      else LOptions.PhysicalRoleIds[I] := Trim(LOptions.OrchestrationConfig.DefaultLeadId);
+      if (LOptions.PhysicalRoleIds[I] = '') and (I <= High(AMaterial.SoundRecipes)) then
+        LOptions.PhysicalRoleIds[I] := Trim(String(AMaterial.SoundRecipes[I].Id));
+      if (LOptions.PhysicalRoleIds[I] = '') and (ASettings.Find('instruments') <> nil) and
+         (ASettings.Find('instruments').JSONType = jtArray) and
+         (I < ASettings.Arrays['instruments'].Count) then
+        LOptions.PhysicalRoleIds[I] := Trim(ASettings.Arrays['instruments'].Strings[I]);
+      if (LOptions.PhysicalRoleIds[I] = '') and (I <= High(ARoles)) then
+        LOptions.PhysicalRoleIds[I] := Trim(ARoles[I].InstrumentId);
+      if TryMapRecipeIdToPhysicalKind(LOptions.PhysicalRoleIds[I], LPhysKind) then
+        LHasPotentialPhysical := True;
+    end;
+    if (not LHasPotentialPhysical) and LOptions.OrchestrationConfig.Enabled and
+       LOptions.OrchestrationConfig.Corpus.Valid then
+      for I := 0 to High(LOptions.OrchestrationConfig.Corpus.Voices) do
+        if ((I <= High(LOptions.OrchestrationConfig.Corpus.BassWeights)) and (LOptions.OrchestrationConfig.Corpus.BassWeights[I] >= 0.15)) or
+           ((I <= High(LOptions.OrchestrationConfig.Corpus.HarmWeights)) and (LOptions.OrchestrationConfig.Corpus.HarmWeights[I] >= 0.15)) or
+           ((I <= High(LOptions.OrchestrationConfig.Corpus.LeadWeights)) and (LOptions.OrchestrationConfig.Corpus.LeadWeights[I] >= 0.15)) then
+          if TryMapRecipeIdToPhysicalKind(LOptions.OrchestrationConfig.Corpus.Voices[I].InstrumentId, LPhysKind) then
+          begin
+            LHasPotentialPhysical := True;
+            Break;
+          end;
+    {$IFDEF CPU32}
+    LMaxPhysFrames := Int64(StudioInstrumentalRate) * 90;
+    {$ELSE}
+    LMaxPhysFrames := StudioMasterOnlyThresholdFrames;
+    {$ENDIF}
+    LUsePhysicalPath := AMaterial.PhysicalStringsEnabled and (not LOutput.MasterOnly) and
+      LHasPotentialPhysical and (LEstimate.Int64s['frame_count'] <= LMaxPhysFrames);
+    LOptions.EnablePhysicalStrings := LUsePhysicalPath;
+    LOptions.PhysicalQuality := AMaterial.PhysicalQuality;
     LDecisions := TStudioDecisionWriter.Create(ACatalogRoot, AJobId);
     ReportWork(AProgress, 'instrumental_plan_begin', wuItems, 0, 1);
     if AMaterial.Style <> nil then
@@ -1050,60 +1118,258 @@ begin
     LLastFlushFrame := 0;
     LHeaderBytes := Length(WavePcm16Header(StudioInstrumentalRate, 2, LEstimate.Int64s['frame_count']));
     LStagePath := LOutput.MasterStagePath;
-    while LStream.ReadOutputs(2048, LOutput.StemBusIndices, LMaster, LStems, AProgress) do
+    LPhysAnyRendered := False;
+    for LPhysRoleIdx := 0 to 2 do
+      LPhysResults[LPhysRoleIdx] := Default(TPhysicalRoleRenderResult);
+
+    if not LUsePhysicalPath then
     begin
-      if Assigned(ACheck) then ACheck;
-      if LStream.CurrentChapterIndex <> LLastChapter then
+      while LStream.ReadOutputs(2048, LOutput.StemBusIndices, LMaster, LStems, AProgress) do
       begin
-        LLastChapter := LStream.CurrentChapterIndex;
-        LHotPlan := LStream.CopyProductionPlan;
-        LOutput.UpdateDynamicMixPlan(LHotPlan, LStream.ChapterStartBar,
-          LStream.CopyBarStartFrames, LOptions.TempoMicroseconds);
-      end;
-      LOutput.Append(LMaster, LStems);
-      { Periodically flush master WAV & write streaming checkpoint (~every 2s of audio)
-        so long/marathon tracks (1 min -> 2 hours) can start streaming immediately while
-        WFC chapters hot-load ahead of the playhead! }
-      if (LStagePath <> '') and
-        ((LOutput.MasterFramesWritten - LLastFlushFrame >= Int64(StudioInstrumentalRate) * 2) or
-         (LOutput.MasterFramesWritten >= LStream.FrameCount)) then
-      begin
-        LLastFlushFrame := LOutput.MasterFramesWritten;
-        LOutput.FlushMaster;
-        LHotPlan := LStream.CopyProductionPlan;
-        LLastArc := '';
-        LLastTex := '';
-        if Length(LHotPlan.Bars) > 0 then
+        if Assigned(ACheck) then ACheck;
+        if LStream.CurrentChapterIndex <> LLastChapter then
         begin
-          LLastArc := LHotPlan.Bars[High(LHotPlan.Bars)].ArcToken;
-          LLastTex := LHotPlan.Bars[High(LHotPlan.Bars)].TextureToken;
+          LLastChapter := LStream.CurrentChapterIndex;
+          LHotPlan := LStream.CopyProductionPlan;
+          LOutput.UpdateDynamicMixPlan(LHotPlan, LStream.ChapterStartBar,
+            LStream.CopyBarStartFrames, LOptions.TempoMicroseconds);
         end;
-        LCheckpoint := TJSONObject.Create;
-        try
-          LCheckpoint.Add('format', 'pythian.studio.stream.checkpoint.v1');
-          LCheckpoint.Add('streaming_ready', True);
-          LCheckpoint.Add('progressive_path', LStagePath);
-          LCheckpoint.Add('header_bytes', LHeaderBytes);
-          LCheckpoint.Add('sample_rate', StudioInstrumentalRate);
-          LCheckpoint.Add('channels', 2);
-          LCheckpoint.Add('rendered_frames', LOutput.MasterFramesWritten);
-          LCheckpoint.Add('total_frames', LStream.FrameCount);
-          LCheckpoint.Add('chapter_index', LStream.CurrentChapterIndex);
-          LCheckpoint.Add('chapter_start_bar', LStream.ChapterStartBar);
-          LCheckpoint.Add('total_bars', LStream.TotalBars);
-          LCheckpoint.Add('master_only', LOutput.MasterOnly);
-          LCheckpoint.Add('last_arc', LLastArc);
-          LCheckpoint.Add('last_texture', LLastTex);
-          if AMaterial.SavedStyle <> nil then
-            LCheckpoint.Add('style_sha256', AMaterial.SavedStyle.Get('sha256', ''));
-          ReplaceStudioJSON(LDirectory + PathDelim + 'stream-checkpoint.json', LCheckpoint);
-        except
+        LOutput.Append(LMaster, LStems);
+        { Periodically flush master WAV & write streaming checkpoint (~every 2s of audio)
+          so long/marathon tracks (1 min -> 2 hours) can start streaming immediately while
+          WFC chapters hot-load ahead of the playhead! }
+        if (LStagePath <> '') and
+          ((LOutput.MasterFramesWritten - LLastFlushFrame >= Int64(StudioInstrumentalRate) * 2) or
+           (LOutput.MasterFramesWritten >= LStream.FrameCount)) then
+        begin
+          LLastFlushFrame := LOutput.MasterFramesWritten;
+          LOutput.FlushMaster;
+          LHotPlan := LStream.CopyProductionPlan;
+          LLastArc := '';
+          LLastTex := '';
+          if Length(LHotPlan.Bars) > 0 then
+          begin
+            LLastArc := LHotPlan.Bars[High(LHotPlan.Bars)].ArcToken;
+            LLastTex := LHotPlan.Bars[High(LHotPlan.Bars)].TextureToken;
+          end;
+          LCheckpoint := TJSONObject.Create;
+          try
+            LCheckpoint.Add('format', 'pythian.studio.stream.checkpoint.v1');
+            LCheckpoint.Add('streaming_ready', True);
+            LCheckpoint.Add('progressive_path', LStagePath);
+            LCheckpoint.Add('header_bytes', LHeaderBytes);
+            LCheckpoint.Add('sample_rate', StudioInstrumentalRate);
+            LCheckpoint.Add('channels', 2);
+            LCheckpoint.Add('rendered_frames', LOutput.MasterFramesWritten);
+            LCheckpoint.Add('total_frames', LStream.FrameCount);
+            LCheckpoint.Add('chapter_index', LStream.CurrentChapterIndex);
+            LCheckpoint.Add('chapter_start_bar', LStream.ChapterStartBar);
+            LCheckpoint.Add('total_bars', LStream.TotalBars);
+            LCheckpoint.Add('master_only', LOutput.MasterOnly);
+            LCheckpoint.Add('last_arc', LLastArc);
+            LCheckpoint.Add('last_texture', LLastTex);
+            if AMaterial.SavedStyle <> nil then
+              LCheckpoint.Add('style_sha256', AMaterial.SavedStyle.Get('sha256', ''));
+            ReplaceStudioJSON(LDirectory + PathDelim + 'stream-checkpoint.json', LCheckpoint);
+          except
+          end;
+          LCheckpoint.Free;
         end;
-        LCheckpoint.Free;
+        ReportWork(AProgress, 'instrumental_render', wuFrames, LStream.Position, LStream.FrameCount);
       end;
-      ReportWork(AProgress, 'instrumental_render', wuFrames, LStream.Position, LStream.FrameCount);
+    end
+    else
+    begin
+      { Two-stage physical string path:
+        Stage 1 (fast): Run WFC + percussion + electronic synths, capturing the full-track
+          note ledger for every physical string role (Bass/Harmony/Lead) & arc gain curve.
+        Stage 2 (multi-core): Render all active physical string rigs concurrently on up to
+          3 native cores with full-song biomechanical lookahead, blend into stems + master,
+          and feed through TStudioInstrumentalOutput.Append (FX sends + sidechain + limiter). }
+      LPhysCapFrames := Max(Int64(4096), LStream.FrameCount + 4096);
+      SetLength(LPbufMaster, Integer(LPhysCapFrames) * 2);
+      for LStemIdx := 0 to 5 do
+        SetLength(LPbufStems[LStemIdx], Integer(LPhysCapFrames) * 2);
+      LPbufArc := nil;
+      LPbufBlockStart := nil;
+      LPbufBlockLen := nil;
+      LChapBlock := nil;
+      LChapPlan := nil;
+      LChapStartBar := nil;
+      LChapBarStarts := nil;
+      LChapCount := 0;
+      LRecFrames := 0;
+      LRecBlocks := 0;
+
+      while LStream.ReadOutputs(2048, LOutput.StemBusIndices, LMaster, LStems, AProgress) do
+      begin
+        if Assigned(ACheck) then ACheck;
+        if LStream.CurrentChapterIndex <> LLastChapter then
+        begin
+          LLastChapter := LStream.CurrentChapterIndex;
+          Inc(LChapCount);
+          SetLength(LChapBlock, LChapCount);
+          SetLength(LChapPlan, LChapCount);
+          SetLength(LChapStartBar, LChapCount);
+          SetLength(LChapBarStarts, LChapCount);
+          LChapBlock[LChapCount - 1] := LRecBlocks;
+          LChapPlan[LChapCount - 1] := LStream.CopyProductionPlan;
+          LChapStartBar[LChapCount - 1] := LStream.ChapterStartBar;
+          LChapBarStarts[LChapCount - 1] := LStream.CopyBarStartFrames;
+        end;
+        LBlockLen := Length(LMaster) div 2;
+        if LRecFrames + LBlockLen > LPhysCapFrames then
+        begin
+          LPhysCapFrames := Max(LPhysCapFrames * 2, LRecFrames + LBlockLen + 4096);
+          SetLength(LPbufMaster, Integer(LPhysCapFrames) * 2);
+          for LStemIdx := 0 to 5 do
+            SetLength(LPbufStems[LStemIdx], Integer(LPhysCapFrames) * 2);
+        end;
+        if LRecBlocks >= Length(LPbufArc) then
+        begin
+          SetLength(LPbufArc, Max(256, Length(LPbufArc) * 2));
+          SetLength(LPbufBlockStart, Length(LPbufArc));
+          SetLength(LPbufBlockLen, Length(LPbufArc));
+        end;
+        LPbufArc[LRecBlocks] := Single(LStream.CurrentArcGain);
+        LPbufBlockStart[LRecBlocks] := LRecFrames;
+        LPbufBlockLen[LRecBlocks] := LBlockLen;
+        for LFrameIdx := 0 to Integer(LBlockLen) - 1 do
+        begin
+          LPbufMaster[(Integer(LRecFrames) + LFrameIdx) * 2]     := Single(LMaster[LFrameIdx * 2]);
+          LPbufMaster[(Integer(LRecFrames) + LFrameIdx) * 2 + 1] := Single(LMaster[LFrameIdx * 2 + 1]);
+          for LStemIdx := 0 to 5 do
+          begin
+            LPbufStems[LStemIdx][(Integer(LRecFrames) + LFrameIdx) * 2]     := Single(LStems[LStemIdx][LFrameIdx * 2]);
+            LPbufStems[LStemIdx][(Integer(LRecFrames) + LFrameIdx) * 2 + 1] := Single(LStems[LStemIdx][LFrameIdx * 2 + 1]);
+          end;
+        end;
+        Inc(LRecFrames, LBlockLen);
+        Inc(LRecBlocks);
+      end;
+
+      if LStream.State <> issCompleted then
+        raise EAudio.Create('Instrumental stream ended before the requested clock');
+
+      if LStream.HasPhysicalStringRoles and (LRecFrames > 0) then
+      begin
+        LPhysLedgers := LStream.CopyPhysicalRoleLedgers;
+        RenderPhysicalRoleStemsParallel(LPhysLedgers, StudioInstrumentalRate,
+          LRecFrames, LOptions.PhysicalQuality, AMaterial.AcousticProfile,
+          LOptions.Tonic, LOptions.Seed, LPhysResults,
+          TPhysicalRenderCheck(ACheck), AProgress);
+
+        if (not LMixRecipe.BypassEffects) and (Length(LMixRecipe.MasterEffects) > 0) then
+          LPhysDeltaScale := 0.90
+        else if LMixRecipe.StemGain > 1E-6 then
+          LPhysDeltaScale := LMixRecipe.MasterGain / LMixRecipe.StemGain
+        else
+          LPhysDeltaScale := 1.0;
+
+        for LPhysRoleIdx := 0 to 2 do
+        begin
+          LUserLevels[LPhysRoleIdx] := 1.0;
+          if (ASettings.Find('levels') <> nil) and (ASettings.Find('levels').JSONType = jtArray) and
+             (LPhysRoleIdx < ASettings.Arrays['levels'].Count) then
+            LUserLevels[LPhysRoleIdx] := Max(0.0, Min(2.0, ASettings.Arrays['levels'].Floats[LPhysRoleIdx] / 100.0));
+          if LPhysResults[LPhysRoleIdx].Active and (Length(LPhysResults[LPhysRoleIdx].Samples) >= Integer(LRecFrames) * 2) then
+          begin
+            LPhysAnyRendered := True;
+            for LBlockIdx := 0 to LRecBlocks - 1 do
+            begin
+              LArcG := Double(LPbufArc[LBlockIdx]) * LUserLevels[LPhysRoleIdx];
+              LBlockStart := LPbufBlockStart[LBlockIdx];
+              LBlockLen := LPbufBlockLen[LBlockIdx];
+              for LFrameIdx := Integer(LBlockStart) to Integer(LBlockStart + LBlockLen) - 1 do
+              begin
+                LPL := Double(LPhysResults[LPhysRoleIdx].Samples[LFrameIdx * 2]) * LArcG;
+                LPR := Double(LPhysResults[LPhysRoleIdx].Samples[LFrameIdx * 2 + 1]) * LArcG;
+                LPbufStems[LPhysRoleIdx][LFrameIdx * 2]     := LPbufStems[LPhysRoleIdx][LFrameIdx * 2]     + Single(LPL);
+                LPbufStems[LPhysRoleIdx][LFrameIdx * 2 + 1] := LPbufStems[LPhysRoleIdx][LFrameIdx * 2 + 1] + Single(LPR);
+                LPbufMaster[LFrameIdx * 2]     := LPbufMaster[LFrameIdx * 2]     + Single(LPL * LPhysDeltaScale);
+                LPbufMaster[LFrameIdx * 2 + 1] := LPbufMaster[LFrameIdx * 2 + 1] + Single(LPR * LPhysDeltaScale);
+              end;
+            end;
+            LPhysResults[LPhysRoleIdx].Samples := nil;
+          end;
+        end;
+      end;
+
+      { Replay blended blocks through TStudioInstrumentalOutput.Append (sidechain,
+        Graph 2 spatial FX send rack, stereo stem writers & 4x lookahead true-peak limiter) }
+      LStems := nil;
+      SetLength(LStems, 6);
+      LSnapCursor := 0;
+      for LBlockIdx := 0 to LRecBlocks - 1 do
+      begin
+        if Assigned(ACheck) then ACheck;
+        while (LSnapCursor < LChapCount) and (LChapBlock[LSnapCursor] = LBlockIdx) do
+        begin
+          LOutput.UpdateDynamicMixPlan(LChapPlan[LSnapCursor], LChapStartBar[LSnapCursor],
+            LChapBarStarts[LSnapCursor], LOptions.TempoMicroseconds);
+          Inc(LSnapCursor);
+        end;
+        LBlockStart := LPbufBlockStart[LBlockIdx];
+        LBlockLen := LPbufBlockLen[LBlockIdx];
+        if LBlockLen <= 0 then Continue;
+        SetLength(LMaster, Integer(LBlockLen) * 2);
+        for LStemIdx := 0 to 5 do
+          SetLength(LStems[LStemIdx], Integer(LBlockLen) * 2);
+        for LFrameIdx := 0 to Integer(LBlockLen) - 1 do
+        begin
+          LMaster[LFrameIdx * 2]     := LPbufMaster[(SizeInt(LBlockStart) + LFrameIdx) * 2];
+          LMaster[LFrameIdx * 2 + 1] := LPbufMaster[(SizeInt(LBlockStart) + LFrameIdx) * 2 + 1];
+          for LStemIdx := 0 to 5 do
+          begin
+            LStems[LStemIdx][LFrameIdx * 2]     := LPbufStems[LStemIdx][(SizeInt(LBlockStart) + LFrameIdx) * 2];
+            LStems[LStemIdx][LFrameIdx * 2 + 1] := LPbufStems[LStemIdx][(SizeInt(LBlockStart) + LFrameIdx) * 2 + 1];
+          end;
+        end;
+        LOutput.Append(LMaster, LStems);
+        ReportWork(AProgress, 'instrumental_render', wuFrames, LBlockStart + LBlockLen, LRecFrames);
+      end;
+      LPbufMaster := nil;
+      for LStemIdx := 0 to 5 do LPbufStems[LStemIdx] := nil;
+      LPbufArc := nil;
+      LPbufBlockStart := nil;
+      LPbufBlockLen := nil;
+      LChapBlock := nil;
+      LChapPlan := nil;
+      LChapStartBar := nil;
+      LChapBarStarts := nil;
     end;
     if LStream.State <> issCompleted then raise EAudio.Create('Instrumental stream ended before the requested clock');
+    if LUsePhysicalPath or AMaterial.PhysicalStringsEnabled then
+    begin
+      case LOptions.PhysicalQuality of
+        pqtDraft:    begin LPhysQualStr := 'draft';    LPhysSimRate := StudioInstrumentalRate; end;
+        pqtLuthiery: begin LPhysQualStr := 'luthiery'; LPhysSimRate := StudioInstrumentalRate * 4; end;
+      else           begin LPhysQualStr := 'studio';   LPhysSimRate := StudioInstrumentalRate * 2; end;
+      end;
+      LPhysMeta := TJSONObject.Create;
+      LPhysMeta.Add('enabled', AMaterial.PhysicalStringsEnabled);
+      LPhysMeta.Add('active', LPhysAnyRendered);
+      LPhysMeta.Add('quality', LPhysQualStr);
+      LPhysMeta.Add('sim_rate_hz', LPhysSimRate);
+      LPhysRolesArr := TJSONArray.Create;
+      for LPhysRoleIdx := 0 to 2 do
+        if LPhysResults[LPhysRoleIdx].Active then
+        begin
+          LPhysRoleJson := TJSONObject.Create;
+          if LPhysRoleIdx <= High(ARoles) then
+            LPhysRoleJson.Add('role', ARoles[LPhysRoleIdx].Name)
+          else
+            LPhysRoleJson.Add('role', IntToStr(LPhysRoleIdx));
+          LPhysRoleJson.Add('notes', LPhysResults[LPhysRoleIdx].NoteCount);
+          LPhysRoleJson.Add('rigs', LPhysResults[LPhysRoleIdx].RigCount);
+          LPhysRoleJson.Add('rms', Round(LPhysResults[LPhysRoleIdx].RmsLevel * 10000) / 10000);
+          LPhysRoleJson.Add('peak', Round(LPhysResults[LPhysRoleIdx].PeakLevel * 10000) / 10000);
+          LPhysRoleJson.Add('instruments', LPhysResults[LPhysRoleIdx].Summary);
+          LPhysRolesArr.Add(LPhysRoleJson);
+        end;
+      LPhysMeta.Add('roles', LPhysRolesArr);
+      LMeta.Add('physical_modeling', LPhysMeta);
+    end;
     ReportWork(AProgress, 'instrumental_save', wuItems, 0, 1);
     LStored := LOutput.Finish(AProgress);
     if FileExists(LDirectory + PathDelim + 'stream-checkpoint.json') then
@@ -1222,6 +1488,7 @@ begin
       if LMeta.Find('rhythm_lattice') <> nil then Result.Add('rhythm_lattice', LMeta.Objects['rhythm_lattice'].Clone);
       if LMeta.Find('evolution') <> nil then Result.Add('evolution', LMeta.Objects['evolution'].Clone);
       if LMeta.Find('adaptive_timbre') <> nil then Result.Add('adaptive_timbre', LMeta.Objects['adaptive_timbre'].Clone);
+      if LMeta.Find('physical_modeling') <> nil then Result.Add('physical_modeling', LMeta.Objects['physical_modeling'].Clone);
       if ALearning <> nil then Result.Add('playlist_learning', ALearning.Clone);
       if AMaterial.SavedStyle <> nil then
       begin

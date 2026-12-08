@@ -34,6 +34,7 @@ uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.rhythm.lattice,
   pythian.wfc.evolution,
+  pythian.phys.types, pythian.phys.performer.fretted, pythian.phys.render,
   pythian.music.decisions, pythian.music.form,
   pythian.music.controls, pythian.music.articulation,
   pythian.percussion, pythian.music.stream, pythian.wfc.instrumental,
@@ -126,6 +127,12 @@ type
     EvolutionSteps: Integer;
     Tonic: Integer;
     TonicBias: Integer;
+    { Opt-in First-Principles Physical String Modeling Engine (Phases 1-5: SAV stiff
+      strings, unilateral frets, magnetic pickups, WDF tube amps, modal soundboards,
+      thermal bow, Hunt-Crossley hammer). Default False preserves historical replay. }
+    EnablePhysicalStrings: Boolean;
+    PhysicalQuality: TPhysicalQualityTier;
+    PhysicalRoleIds: array[0..2] of String;
   end;
   TInstrumentalPendingSegment = record
     Frames: TWfcMusicEnsembleFrames;
@@ -288,8 +295,20 @@ type
     FArcGainTarget: Double;
     FArcGainCoeff: Double;
     FArcGainInit: Boolean;
+    { Physical string modeling full-track note ledgers for roles 0..2 }
+    FPhysicalLedgers: TPhysicalRoleLedgers;
+    FPhysicalOpenIdx: array[0..2] of array of Integer;
+    FPhysicalChordSeq: array[0..2] of Integer;
+    FPhysicalRoleDefaultIds: array[0..2] of String;
+    FPhysicalSilencedRole: array[0..2] of Boolean;
+    FPhysicalAnyRole: Boolean;
     FBusy: Boolean;
     FFailed: Boolean;
+    procedure AdmitMusicFrame(var AFrame: TChordFrame;
+      const AFrames: Int64; const AProgress: TWorkProgressCallback;
+      const AExpr: TMusicalExpressions; const AGates: TMusicAttackGates;
+      const AMicro: TMusicMicroTimings);
+    function GetCurrentArcGain: Double;
     procedure UpdateArcDynamicTarget(const AArc: TProductionArcKind);
     procedure ApplyAdaptiveTimbreForBus(const ARole, ATargetBus: Integer;
       const AInstrumentId: String);
@@ -381,6 +400,7 @@ type
     function CopyProductionPlan: TProductionPlan;
     function CopyPhrasePlan: TPhrasePlan;
     function CopyEvolutionReport: TWfcEvolutionReport;
+    function CopyPhysicalRoleLedgers: TPhysicalRoleLedgers;
     { Returns the exact cumulative sample frame of each bar's downbeat under
       the actual variable-tempo clock for the active plan/chapter. }
     function CopyBarStartFrames: TInt64Array;
@@ -408,6 +428,8 @@ type
     property DominantRhythmSubMode: TRhythmSubdivisionMode read GetDominantRhythmSubMode;
     property RhythmMeterNumerator: Integer read FLastMeterNumerator;
     property RhythmSubModeSummary: String read GetRhythmSubModeSummary;
+    property HasPhysicalStringRoles: Boolean read FPhysicalAnyRole;
+    property CurrentArcGain: Double read GetCurrentArcGain;
   end;
 
 function DefaultInstrumentalStreamOptions(const AMusicFrames: Int64): TInstrumentalStreamOptions;
@@ -563,6 +585,8 @@ begin
   Result.LearnedMotifs := DefaultLearnedMotifBank;
   Result.OrchestrationConfig := DefaultProductionOrchestrationConfig;
   Result.CleanBusOffset := -1;
+  Result.EnablePhysicalStrings := False;
+  Result.PhysicalQuality := pqtStudio;
 end;
 
 function InstrumentalStreamTotalCells(const AMusicFrames: Int64;
@@ -1552,6 +1576,23 @@ begin
   FCurrentRoleIds[0] := FOptions.OrchestrationConfig.DefaultBassId;
   FCurrentRoleIds[1] := FOptions.OrchestrationConfig.DefaultHarmId;
   FCurrentRoleIds[2] := FOptions.OrchestrationConfig.DefaultLeadId;
+  InitPhysicalRoleLedgers(FPhysicalLedgers);
+  FPhysicalAnyRole := False;
+  for LIndex := 0 to 2 do
+  begin
+    FPhysicalOpenIdx[LIndex] := nil;
+    FPhysicalChordSeq[LIndex] := 0;
+    FPhysicalSilencedRole[LIndex] := False;
+    if Trim(FOptions.PhysicalRoleIds[LIndex]) <> '' then
+      FPhysicalRoleDefaultIds[LIndex] := Trim(FOptions.PhysicalRoleIds[LIndex])
+    else if LIndex <= High(ARoles) then
+      FPhysicalRoleDefaultIds[LIndex] := ARoles[LIndex].InstrumentId
+    else
+      FPhysicalRoleDefaultIds[LIndex] := '';
+    if FCurrentRoleIds[LIndex] = '' then
+      FCurrentRoleIds[LIndex] := FPhysicalRoleDefaultIds[LIndex];
+    FPhysicalLedgers[LIndex].DefaultInstrumentId := FCurrentRoleIds[LIndex];
+  end;
   if Length(APercussion) > 0 then FCurrentPercKit := APercussion[0].Settings.Character
   else FCurrentPercKit := pcRichStudio;
   FCurrentHatAuxSlot := 2;
@@ -4594,7 +4635,7 @@ begin
         GetOrCreateDynamicDrum(FCurrentPercKit, 2).Instrument, FDefinitions[2].OutputBus);
       FCurrentHatAuxSlot := 2;
     end;
-    FMusic.AdmitFrame(LSubFrame, FPendingSubEvents[FPendingSubIdx].Frames, AProgress,
+    AdmitMusicFrame(LSubFrame, FPendingSubEvents[FPendingSubIdx].Frames, AProgress,
       FPendingSubEvents[FPendingSubIdx].Expr, nil, FPendingSubEvents[FPendingSubIdx].Micro);
     FPendingSubEvents[FPendingSubIdx] := Default(TPendingSubEvent);
     Inc(FPendingSubIdx);
@@ -6136,7 +6177,7 @@ begin
 
     SanitizePerformedFrame(LFrame);
     ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
-    FMusic.AdmitFrame(LFrame, LSubLen0, AProgress, LExpr, nil, LMicro);
+    AdmitMusicFrame(LFrame, LSubLen0, AProgress, LExpr, nil, LMicro);
     LSubMicro := nil; LSubMicro2 := nil;
     PushPendingSub(LSubFrame, LSubLen1, LExpr, LSubMicro);
     PushPendingSub(LSubFrame2, LSubLen2, LExpr, LSubMicro2);
@@ -6231,7 +6272,7 @@ begin
 
       SanitizePerformedFrame(LFrame);
       ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
-      FMusic.AdmitFrame(LFrame, LSubLen0, AProgress, LExpr, nil, LMicro);
+      AdmitMusicFrame(LFrame, LSubLen0, AProgress, LExpr, nil, LMicro);
       LSubMicro := nil;
       PushPendingSub(LSubFrame, LSubLen1, LExpr, LSubMicro);
       Inc(FPercussionHits, LHits);
@@ -6330,7 +6371,7 @@ begin
 
       SanitizePerformedFrame(LFrame);
       ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
-      FMusic.AdmitFrame(LFrame, LSubLen0, AProgress, LExpr, nil, nil);
+      AdmitMusicFrame(LFrame, LSubLen0, AProgress, LExpr, nil, nil);
       PushPendingSub(LSubFrame, LSubLen1, LExpr, LMicro);
       Inc(FPercussionHits, LHits);
       Exit;
@@ -6381,7 +6422,7 @@ begin
 
     SanitizePerformedFrame(LFrame);
     ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
-    FMusic.AdmitFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
+    AdmitMusicFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
     LSubMicro := nil;
     PushPendingSub(LSubFrame, LHalf1, LExpr, LSubMicro);
     Inc(FPercussionHits, LHits);
@@ -6406,7 +6447,7 @@ begin
 
     SanitizePerformedFrame(LFrame);
     ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
-    FMusic.AdmitFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
+    AdmitMusicFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
     LSubMicro := nil;
     PushPendingSub(LSubFrame, LHalf1, LExpr, LSubMicro);
     Inc(FPercussionHits, LHits);
@@ -6497,7 +6538,7 @@ begin
 
     SanitizePerformedFrame(LFrame);
     ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
-    FMusic.AdmitFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
+    AdmitMusicFrame(LFrame, LHalf0, AProgress, LExpr, nil, LMicro);
     if (LSubSwingFrames > 0) or (LDoDrumSplit16 and (LJit01 > 0.02)) then
     begin
       SetLength(LSubMicro, Length(LSubFrame));
@@ -6538,7 +6579,7 @@ begin
 
   SanitizePerformedFrame(LFrame);
   ApplyDynamicOrchestrationForStep(LAbsCell div 8, LBarPlan, LStepInBar, LDrumBase, LFrame);
-  FMusic.AdmitFrame(LFrame, LFrames, AProgress, LExpr, FDecisions.Cells[FCell].Gates, LMicro);
+  AdmitMusicFrame(LFrame, LFrames, AProgress, LExpr, FDecisions.Cells[FCell].Gates, LMicro);
   Inc(FPercussionHits, LHits);
   Inc(FCell);
 end;
@@ -6555,7 +6596,10 @@ begin
     Exit;
   end;
   if FCell = Length(FFrames) then PlanSegment(AProgress);
-  LFrame := FDecisions.Cells[FCell].Parts;
+  if FOptions.EnablePhysicalStrings then
+    LFrame := CopyChordFrame(FDecisions.Cells[FCell].Parts)
+  else
+    LFrame := FDecisions.Cells[FCell].Parts;
   LHits := 0;
   for I := 0 to High(FDrums) do
   begin
@@ -6566,8 +6610,8 @@ begin
   for I := 0 to FCell - 1 do Inc(LFrameAt, FDecisions.Cells[I].FrameCount);
   if LFrameAt <> FMusic.AdmittedFrames then
     raise EAudio.Create('Decision capture differs from the performed clock');
-  FMusic.AdmitFrame(LFrame, LFrames, AProgress, FDecisions.Cells[FCell].Expression,
-    FDecisions.Cells[FCell].Gates);
+  AdmitMusicFrame(LFrame, LFrames, AProgress, FDecisions.Cells[FCell].Expression,
+    FDecisions.Cells[FCell].Gates, nil);
   Inc(FPercussionHits, LHits);
   Inc(FCell);
 end;
@@ -6578,6 +6622,185 @@ var
   LOutputs: TBusSampleBlocks;
 begin
   Result := ReadOutputs(AMaximumFrames, [], ASamples, LOutputs, AProgress);
+end;
+
+procedure TInstrumentalMusicStream.AdmitMusicFrame(
+  var AFrame: TChordFrame; const AFrames: Int64;
+  const AProgress: TWorkProgressCallback;
+  const AExpr: TMusicalExpressions; const AGates: TMusicAttackGates;
+  const AMicro: TMusicMicroTimings);
+var
+  R, T, LIdx, LChordId, LGatePct, LStrumStep: Integer;
+  LStartFrame, LEndFrame, LNoteEnd, LDelayFrames, LGateF: Int64;
+  LInstId: String;
+  LKind: TPhysicalInstrumentKind;
+  LVelScale: Double;
+  LReq: TMusicalNoteRequest;
+  LGates: TMusicAttackGates;
+begin
+  if (not FOptions.EnablePhysicalStrings) or (AFrames <= 0) then
+  begin
+    FMusic.AdmitFrame(AFrame, AFrames, AProgress, AExpr, AGates, AMicro);
+    Exit;
+  end;
+
+  LStartFrame := FMusic.AdmittedFrames;
+  LEndFrame := LStartFrame + AFrames;
+  if Length(AGates) > 0 then
+    LGates := Copy(AGates)
+  else
+    LGates := nil;
+
+  for R := 0 to Min(2, High(AFrame)) do
+  begin
+    LInstId := FCurrentRoleIds[R];
+    if LInstId = '' then LInstId := FPhysicalRoleDefaultIds[R];
+
+    case AFrame[R].Action of
+      caAttack:
+      begin
+        FPhysicalOpenIdx[R] := nil;
+        if TryMapRecipeIdToPhysicalKind(LInstId, LKind) and (Length(AFrame[R].Tones) > 0) then
+        begin
+          LVelScale := 1.0;
+          LGatePct := 100;
+          if R <= High(AExpr) then
+          begin
+            if AExpr[R].VelocityPercent > 0 then
+              LVelScale := AExpr[R].VelocityPercent / 100.0;
+            if AExpr[R].GatePercent > 0 then
+              LGatePct := AExpr[R].GatePercent;
+          end;
+          LDelayFrames := 0;
+          LStrumStep := 0;
+          if R <= High(AMicro) then
+          begin
+            if AMicro[R].DelayFrames > 0 then
+              LDelayFrames := AMicro[R].DelayFrames;
+            LStrumStep := AMicro[R].StrumStepFrames;
+          end;
+
+          LGateF := 0;
+          if (R <= High(LGates)) and (LGates[R].Mode <> mgUnspecified) and
+             (LGates[R].GateFrames > 0) then
+            LGateF := LGates[R].GateFrames;
+          if (LGateF > 0) and (LGateF < AFrames) then
+            LNoteEnd := LStartFrame + LGateF
+          else if LGatePct < 100 then
+            LNoteEnd := LStartFrame + Max(Int64(1), (AFrames * LGatePct) div 100)
+          else
+            LNoteEnd := LEndFrame;
+
+          if Length(AFrame[R].Tones) > 1 then
+          begin
+            Inc(FPhysicalChordSeq[R]);
+            LChordId := FPhysicalChordSeq[R];
+          end
+          else
+            LChordId := -1; { Single note: never share a chord group! }
+
+          SetLength(FPhysicalOpenIdx[R], Length(AFrame[R].Tones));
+          for T := 0 to High(AFrame[R].Tones) do
+          begin
+            LReq := Default(TMusicalNoteRequest);
+            LReq.StartFrame := LStartFrame + LDelayFrames;
+            LReq.EndFrame := Max(LReq.StartFrame + 128, LNoteEnd);
+            LReq.MidiNote := AFrame[R].Tones[T].Pitch;
+            LReq.Velocity01 := Max(0.08, Min(1.0, (AFrame[R].Tones[T].Velocity / 127.0) * LVelScale));
+            LReq.Staccato01 := Max(0.0, Min(1.0, (100.0 - LGatePct) / 60.0));
+            LReq.Expressive01 := Max(0.0, Min(1.0, (LReq.Velocity01 - 0.52) / 0.48));
+            LReq.ChordGroupId := LChordId;
+            LReq.StrumStepFrames := LStrumStep;
+            LIdx := FPhysicalLedgers[R].Count;
+            AppendPhysicalLedgerNote(FPhysicalLedgers[R], LReq, LInstId);
+            FPhysicalOpenIdx[R][T] := LIdx;
+          end;
+          FPhysicalAnyRole := True;
+          FPhysicalSilencedRole[R] := True;
+          { Silence this physical-string role in legacy FMusic so drums & electronic synths
+            still render cleanly while physical string rigs own Bass/Harmony/Lead! }
+          AFrame[R].Action := caRest;
+          AFrame[R].Tones := nil;
+          if R <= High(LGates) then
+          begin
+            LGates[R].Mode := mgUnspecified;
+            LGates[R].SpanFrames := 0;
+            LGates[R].GateFrames := 0;
+          end;
+        end
+        else
+          FPhysicalSilencedRole[R] := False;
+      end;
+
+      caHold:
+      begin
+        if FPhysicalSilencedRole[R] then
+        begin
+          LGateF := 0;
+          if (R <= High(LGates)) and (LGates[R].Mode <> mgUnspecified) and
+             (LGates[R].GateFrames > 0) then
+            LGateF := LGates[R].GateFrames;
+          if (LGateF > 0) and (LGateF < AFrames) then
+            LNoteEnd := LStartFrame + LGateF
+          else
+            LNoteEnd := LEndFrame;
+          for T := 0 to High(FPhysicalOpenIdx[R]) do
+          begin
+            LIdx := FPhysicalOpenIdx[R][T];
+            if (LIdx >= 0) and (LIdx < FPhysicalLedgers[R].Count) then
+              FPhysicalLedgers[R].Notes[LIdx].Request.EndFrame :=
+                Max(FPhysicalLedgers[R].Notes[LIdx].Request.EndFrame, LNoteEnd);
+          end;
+          if (LGateF > 0) and (LGateF < AFrames) then
+            FPhysicalOpenIdx[R] := nil;
+          AFrame[R].Action := caRest;
+          AFrame[R].Tones := nil;
+          if R <= High(LGates) then
+          begin
+            LGates[R].Mode := mgUnspecified;
+            LGates[R].SpanFrames := 0;
+            LGates[R].GateFrames := 0;
+          end;
+        end;
+      end;
+
+      caRest:
+      begin
+        FPhysicalOpenIdx[R] := nil;
+        FPhysicalSilencedRole[R] := False;
+      end;
+    end;
+  end;
+
+  FMusic.AdmitFrame(AFrame, AFrames, AProgress, AExpr, LGates, AMicro);
+end;
+
+function TInstrumentalMusicStream.GetCurrentArcGain: Double;
+begin
+  if FArcGainInit and FProductionPlan.Enabled and FProductionPlan.Solved then
+    Result := FArcGainCurrent
+  else
+    Result := 1.0;
+end;
+
+function TInstrumentalMusicStream.CopyPhysicalRoleLedgers: TPhysicalRoleLedgers;
+var
+  R: Integer;
+begin
+  for R := 0 to 2 do
+  begin
+    Result[R] := FPhysicalLedgers[R];
+    if FPhysicalLedgers[R].Count > 0 then
+    begin
+      Result[R].Notes := Copy(FPhysicalLedgers[R].Notes, 0, FPhysicalLedgers[R].Count);
+      Result[R].Count := Length(Result[R].Notes);
+    end
+    else
+    begin
+      Result[R].Notes := nil;
+      Result[R].Count := 0;
+    end;
+  end;
 end;
 
 procedure TInstrumentalMusicStream.UpdateArcDynamicTarget(const AArc: TProductionArcKind);

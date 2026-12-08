@@ -1,0 +1,1051 @@
+(*
+MIT License
+
+Copyright (c) 2026 mr-highball
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+*)
+unit pythian.phys.strings.sav;
+
+{$mode delphi}
+{$H+}
+
+interface
+
+uses
+  pythian.phys.types, pythian.phys.linalg;
+
+type
+  { Pure-Pascal energy-conserving 2-polarization (+ optional torsional) stiff
+    nonlinear string PDE solver using Bilbao & Ducceschi's Scalar Auxiliary
+    Variable (SAV) formulation + semi-implicit Newmark pentadiagonal operator
+    + exact 2x2 Woodbury continuous sub-grid stopping constraint.
+
+    Captures from first principles:
+      - Exact Euler-Bernoulli stiffness dispersion (B = pi^2 E I / (T L^2))
+      - Two coupled transverse polarizations u(x,t) normal & v(x,t) parallel
+      - Kirchhoff-Carrier geometric tension modulation & physical pitch bends
+      - Distributed unilateral 24-fret / fingerboard / curved jawari collisions
+      - Continuous sub-grid left-hand stopping, slides, vibrato, & natural harmonics
+      - Wound-string helical finger-slide friction micro-excitations
+      - Bidirectional bridge force <-> velocity coupling to 3D modal body
+      - Optional axial torsional wave theta(x,t) for bowed strings }
+  TSavPhysicalString = class
+  private
+    FSpec: TStringSpec;
+    FFretboard: TFretboardSpec;
+    FSimRate: Integer;
+    FN: Integer;                { Interior spatial grid points }
+    FH: Double;                 { Spatial grid spacing L / (N + 1) }
+    FInvH: Double;
+    FInvH2: Double;
+    FInvH4: Double;
+    FK: Double;                 { Time step 1 / FSimRate }
+    FInvK: Double;
+    FInvK2: Double;
+    FRhoA: Double;              { Linear mass density kg/m }
+    FEI: Double;                { Bending stiffness E * I (N m^2) }
+    FEAe: Double;               { Axial stretch stiffness E * A_core (N) }
+    FC0Sq: Double;              { Dispersion-compensated open c0^2 (m^2/s^2) }
+    FKappaSq: Double;           { EI / (rho * A) (m^4/s^2) }
+    FTorsionCSq: Double;        { G / rho (m^2/s^2) }
+    FThetaRotI: Double;         { Polar moment rho * J (kg m) }
+    FSigma0: Double;
+    FSigma1: Double;
+
+    { Displacement states at n+1, n, n-1 for u (normal), v (parallel), theta (torsion) }
+    FUn1, FUn, FUm1: TPhysDoubleArray;
+    FVn1, FVn, FVm1: TPhysDoubleArray;
+    FThn1, FThn, FThm1: TPhysDoubleArray;
+
+    { Accumulated external forces (N) at current step (cleared after each Step) }
+    FExtForceU: TPhysDoubleArray;
+    FExtForceV: TPhysDoubleArray;
+    FExtTorque: TPhysDoubleArray;
+
+    { Distributed unilateral obstacle profile b(x) <= 0 (frets, fretboard, jawari) }
+    FObstacleHeight: TPhysDoubleArray;
+    FObstacleStiffness: TPhysDoubleArray;
+    FObstacleDamping: TPhysDoubleArray;
+    FIsJawariPoint: array of Boolean;
+
+    { Pre-factored linear operators (O(N) solve per step, zero heap churn) }
+    FSolverTrans: TBanded5Solver;
+    FSolverTorsion: TTridiagSolver;
+
+    { Reusable scratch buffers (zero per-sample allocation!) }
+    FRhsU, FRhsV, FRhsTh: TPhysDoubleArray;
+    FGradU, FGradV: TPhysDoubleArray;
+    FStopVec: TPhysDoubleArray;
+    FWorkY, FWorkZ1, FWorkZ2: TPhysDoubleArray;
+
+    { SAV auxiliary energy state psi = sqrt(2 * V_nl + eps0) }
+    FPsi: Double;
+    FPsiEps0: Double;
+    FLastMaxFretForce: Double;
+
+    { Continuous left-hand stop, bend, vibrato, slide, harmonic & palm-mute controls }
+    FStopRatio: Double;         { 0 = open string; >0 = stop coordinate x_stop / L }
+    FPrevStopRatio: Double;
+    FStopForce01: Double;       { 0 = open; 1 = fully pressed }
+    FHarmonicTouch01: Double;   { >0 = light nodal harmonic touch }
+    FPalmMute01: Double;        { 0 = ring; 1 = tight heel bridge mute }
+    FBendSemitones: Double;     { Physical left-hand bend (+ vibrato) in semitones }
+    FExtraDamping: Double;      { Optional damper pad (piano damper / rest mute) }
+    FSlidePhase: Double;
+    FSlideRng: Cardinal;
+
+    { Cached fret/bend/stop-solve quantities (zero redundant Power() or banded solves!) }
+    FCachedFretArg: Double;
+    FCachedBendArg: Double;
+    FCachedBendDeltaT: Double;
+    FCachedStopRatio: Double;
+    FCachedStopBase: Integer;
+    FCachedStopW0, FCachedStopW1, FCachedStopW2, FCachedStopW3: Double;
+    FCachedStopZ1: TPhysDoubleArray;
+    FCachedStopM11: Double;
+    FCachedStopValid: Boolean;
+    FHasExtForce: Boolean;
+    FIsQuiescent: Boolean;
+    FQuietCheckCounter: Integer;
+
+    { Previous bridge displacement for exact boundary velocity }
+    FBridgeU, FPrevBridgeU: Double;
+    FBridgeV, FPrevBridgeV: Double;
+
+    procedure BuildObstacleProfile;
+    procedure BuildLinearSolvers;
+    function EffectiveBendDeltaT: Double; inline;
+    procedure SolveWoodburyPolarization(const ARhs, AStopVec, ASavGrad: TPhysDoubleArray;
+      const AStopAlpha, ASavWeight: Double; var AOut: TPhysDoubleArray);
+  public
+    constructor Create(const ASpec: TStringSpec; const AFretboard: TFretboardSpec;
+      const ASimRate, AGridPoints: Integer; const ASeed: Cardinal = 1);
+    procedure Reset;
+    procedure ClearForces;
+
+    { Set continuous left-hand / damper state before Step }
+    procedure SetLeftHandState(const AFretIndex, AStopForce01, ABendSemitones,
+      AHarmonicTouch01, APalmMute01, AExtraDamping: Double);
+
+    { Retune string dynamically (used for pooled piano/harp strings cleanly) }
+    procedure RetuneOpenMidi(const AOpenMidi: Double);
+
+    { Inject point/distributed external force (N) and axial torque (N*m) at x / L in (0..1) }
+    procedure AddForceAtRatio(const AXRatio, AFu, AFv: Double; const ATorque: Double = 0.0);
+
+    { Read cubic-interpolated displacement (m) and velocity (m/s) at x / L in (0..1) }
+    procedure SampleStateAtRatio(const AXRatio: Double;
+      out ADispU, ADispV, AVelU, AVelV: Double);
+    procedure SampleTorsionAtRatio(const AXRatio: Double;
+      out ATheta, AOmega: Double);
+
+    { Advance one time step with bidirectional bridge displacement input and
+      physical bridge reaction force output (N). }
+    procedure Step(const ABridgeDispU, ABridgeDispV: Double;
+      out ABridgeForceU, ABridgeForceV: Double);
+
+    { Exact discrete Hamiltonian energy (Joules) for passivity verification }
+    function ComputeEnergyJ: Double;
+
+    { Direct read access for pickup spatial integration and telemetry }
+    property GridCount: Integer read FN;
+    property GridSpacingM: Double read FH;
+    property Spec: TStringSpec read FSpec;
+    property LastMaxFretForce: Double read FLastMaxFretForce;
+    property IsQuiescent: Boolean read FIsQuiescent;
+    function GetDispU(const AIndex: Integer): Double; inline;
+    function GetDispV(const AIndex: Integer): Double; inline;
+    function GetVelU(const AIndex: Integer): Double; inline;
+    function GetVelV(const AIndex: Integer): Double; inline;
+  end;
+
+implementation
+
+uses
+  Math, pythian.audio;
+
+const
+  CNewmarkTheta = 0.25; { Unconditionally stable trapezoidal Newmark parameter }
+
+function NextPhysRand(var AState: Cardinal): Double; inline;
+begin
+  if AState = 0 then AState := $6D2B79F5;
+  AState := AState xor (AState shl 13);
+  AState := AState xor (AState shr 17);
+  AState := AState xor (AState shl 5);
+  Result := (AState / 4294967295.0) * 2.0 - 1.0;
+end;
+
+constructor TSavPhysicalString.Create(const ASpec: TStringSpec;
+  const AFretboard: TFretboardSpec; const ASimRate, AGridPoints: Integer;
+  const ASeed: Cardinal);
+var
+  LCoreR: Double;
+begin
+  inherited Create;
+  FSpec := ASpec;
+  FFretboard := AFretboard;
+  FSimRate := Max(24000, ASimRate);
+  FN := Max(16, Min(160, AGridPoints));
+  FH := FSpec.LengthM / Double(FN + 1);
+  FInvH := 1.0 / FH;
+  FInvH2 := FInvH * FInvH;
+  FInvH4 := FInvH2 * FInvH2;
+  FK := 1.0 / Double(FSimRate);
+  FInvK := Double(FSimRate);
+  FInvK2 := FInvK * FInvK;
+
+  FRhoA := Max(1e-6, FSpec.LinearMassKgPerM);
+  LCoreR := Max(4e-5, FSpec.CoreRadiusM);
+  FEI := FSpec.YoungsModulusPa * (Pi * 0.25 * Power(LCoreR, 4));
+  FEAe := FSpec.YoungsModulusPa * (Pi * LCoreR * LCoreR);
+  FKappaSq := FEI / FRhoA;
+  FSigma0 := Max(0.05, FSpec.Sigma0);
+  FSigma1 := Max(1e-6, FSpec.Sigma1);
+
+  { Torsional wave parameters (solid cylindrical approximation with winding inertia) }
+  FThetaRotI := FRhoA * 0.5 * Sqr(Max(LCoreR, FSpec.OuterRadiusM));
+  FTorsionCSq := Max(1e4, FSpec.ShearModulusPa / Max(500.0, FRhoA / (Pi * Sqr(Max(LCoreR, FSpec.OuterRadiusM)))));
+
+  SetLength(FUn1, FN); SetLength(FUn, FN); SetLength(FUm1, FN);
+  SetLength(FVn1, FN); SetLength(FVn, FN); SetLength(FVm1, FN);
+  SetLength(FThn1, FN); SetLength(FThn, FN); SetLength(FThm1, FN);
+  SetLength(FExtForceU, FN); SetLength(FExtForceV, FN); SetLength(FExtTorque, FN);
+  SetLength(FObstacleHeight, FN);
+  SetLength(FObstacleStiffness, FN);
+  SetLength(FObstacleDamping, FN);
+  SetLength(FIsJawariPoint, FN);
+
+  SetLength(FRhsU, FN); SetLength(FRhsV, FN); SetLength(FRhsTh, FN);
+  SetLength(FGradU, FN); SetLength(FGradV, FN);
+  SetLength(FStopVec, FN);
+  SetLength(FWorkY, FN); SetLength(FWorkZ1, FN); SetLength(FWorkZ2, FN);
+  SetLength(FCachedStopZ1, FN);
+
+  FSolverTrans.Init(FN);
+  FSolverTorsion.Init(FN);
+
+  FPsiEps0 := 1e-6;
+  FSlideRng := ASeed xor $9E3779B9;
+
+  BuildObstacleProfile;
+  BuildLinearSolvers;
+  Reset;
+end;
+
+procedure TSavPhysicalString.BuildObstacleProfile;
+var
+  I, LFret: Integer;
+  LX, LXFrac, LAction, LBoardH, LFretX, LDist, LMinFretDist, LFromBridge, LJawariH: Double;
+begin
+  for I := 0 to FN - 1 do
+  begin
+    LX := Double(I + 1) * FH;
+    LXFrac := LX / FSpec.LengthM;
+    FIsJawariPoint[I] := False;
+
+    { Action slopes linearly from nut to 12th fret (LXFrac = 0.5) and beyond }
+    LAction := FFretboard.ActionNutM + (FFretboard.Action12thM - FFretboard.ActionNutM) * (LXFrac * 2.0);
+    if LAction < 0.00025 then LAction := 0.00025;
+    LBoardH := -(LAction + FFretboard.FretCrownHeightM);
+
+    { Only cover neck span (up to ~78% of scale length for fretted/fingerboard) }
+    if LXFrac <= 0.78 then
+    begin
+      if FFretboard.Fretted and (FFretboard.FretCount > 0) then
+      begin
+        LMinFretDist := 1e9;
+        for LFret := 1 to Min(MaxPhysicalFrets, FFretboard.FretCount) do
+        begin
+          LFretX := FSpec.LengthM * (1.0 - Power(2.0, -Double(LFret) / 12.0));
+          LDist := Abs(LX - LFretX);
+          if LDist < LMinFretDist then
+            LMinFretDist := LDist;
+        end;
+        if LMinFretDist <= FH * 0.65 then
+        begin
+          { Steel fret crown rises above fingerboard }
+          FObstacleHeight[I] := -LAction;
+          FObstacleStiffness[I] := FFretboard.FretStiffness;
+          FObstacleDamping[I] := FFretboard.FretDamping;
+        end
+        else
+        begin
+          { Hardwood fingerboard surface between frets }
+          FObstacleHeight[I] := LBoardH;
+          FObstacleStiffness[I] := FFretboard.FretStiffness * 0.45;
+          FObstacleDamping[I] := FFretboard.FretDamping * 2.2;
+        end;
+      end
+      else
+      begin
+        { Smooth fretless ebony fingerboard (violin/cello/upright/oud) }
+        FObstacleHeight[I] := -LAction;
+        FObstacleStiffness[I] := FFretboard.FretStiffness * 0.55;
+        FObstacleDamping[I] := FFretboard.FretDamping * 1.8;
+      end;
+    end
+    else
+    begin
+      { Open bridge clearance over body top }
+      FObstacleHeight[I] := -0.020;
+      FObstacleStiffness[I] := FFretboard.FretStiffness * 0.3;
+      FObstacleDamping[I] := FFretboard.FretDamping;
+    end;
+
+    { Curved parabolic Jawari / Sawari bridge obstacle (sitar, biwa, shamisen) }
+    if FFretboard.JawariLengthM > 0.0 then
+    begin
+      LFromBridge := FSpec.LengthM - LX;
+      if (LFromBridge > 0.0) and (LFromBridge <= FFretboard.JawariLengthM) then
+      begin
+        { Parabolic bone/wood ramp grazing the string tangentially near x = L }
+        LJawariH := -(FFretboard.JawariSlope * LFromBridge +
+          0.5 * FFretboard.JawariCurvature * LFromBridge * LFromBridge);
+        if LJawariH > FObstacleHeight[I] then
+        begin
+          FObstacleHeight[I] := LJawariH;
+          FObstacleStiffness[I] := FFretboard.FretStiffness * 0.65;
+          FObstacleDamping[I] := FFretboard.FretDamping * 0.45;
+          FIsJawariPoint[I] := True;
+        end;
+      end;
+    end;
+  end;
+end;
+
+procedure TSavPhysicalString.BuildLinearSolvers;
+var
+  LSub2, LSub1, LDiag, LSup1, LSup2: TPhysDoubleArray;
+  LTSub1, LTDiag, LTSup1: TPhysDoubleArray;
+  LK1, LDiscreteK1, LSpaceComp, LOmega1, LTimeComp, LF0: Double;
+  LCoeffDxx, LCoeffDxxxx, LCoeffDiag: Double;
+  LTorsDxx, LTorsDiag: Double;
+  I: Integer;
+begin
+  { Exact analytic spatial & temporal dispersion compensation for fundamental f0 }
+  LF0 := Sqrt(Max(1.0, FSpec.TensionN) / FRhoA) / (2.0 * FSpec.LengthM);
+  LK1 := Pi / FSpec.LengthM;
+  LDiscreteK1 := (2.0 / FH) * Sin(0.5 * LK1 * FH);
+  LSpaceComp := Sqr(LK1 / Max(1e-9, LDiscreteK1));
+  LOmega1 := 2.0 * Pi * LF0;
+  if LOmega1 * FK < 0.8 then
+    LTimeComp := Sqr((Sin(0.5 * LOmega1 * FK) / Max(1e-9, Cos(0.5 * LOmega1 * FK))) / Max(1e-9, 0.5 * LOmega1 * FK))
+  else
+    LTimeComp := 1.0;
+
+  FC0Sq := (FSpec.TensionN / FRhoA) * LSpaceComp * LTimeComp;
+
+  { Semi-implicit Newmark (theta=0.25) LHS operator:
+      A = (1/k^2 + sigma0/k) I - (sigma1/k + theta*c0^2) Dxx + theta*kappa^2 Dxxxx
+    Since Dxx has stencil [1, -2, 1]/h^2 and Dxxxx has [1, -4, 6, -4, 1]/h^4:
+      -Dxx contributes: diag +2/h^2, sub1/sup1 -1/h^2
+      +Dxxxx contributes: diag +6/h^4, sub1/sup1 -4/h^4, sub2/sup2 +1/h^4 }
+  LCoeffDiag := FInvK2 + FSigma0 * FInvK;
+  LCoeffDxx := (FSigma1 * FInvK + CNewmarkTheta * FC0Sq) * FInvH2;
+  LCoeffDxxxx := (CNewmarkTheta * FKappaSq) * FInvH4;
+
+  SetLength(LSub2, FN); SetLength(LSub1, FN); SetLength(LDiag, FN);
+  SetLength(LSup1, FN); SetLength(LSup2, FN);
+
+  for I := 0 to FN - 1 do
+  begin
+    LSub2[I] := LCoeffDxxxx;
+    LSub1[I] := -LCoeffDxx - 4.0 * LCoeffDxxxx;
+    LDiag[I] := LCoeffDiag + 2.0 * LCoeffDxx + 6.0 * LCoeffDxxxx;
+    LSup1[I] := -LCoeffDxx - 4.0 * LCoeffDxxxx;
+    LSup2[I] := LCoeffDxxxx;
+  end;
+  { Simply-supported (hinged) boundary conditions at nut (j=-1) and bridge (j=N):
+    u[-1] = -u[0], u[N] = -u[N-1] for Dxxxx ghost point => subtract 1*Dxxxx at ends }
+  LDiag[0] := LDiag[0] - LCoeffDxxxx;
+  LDiag[FN - 1] := LDiag[FN - 1] - LCoeffDxxxx;
+  LSub2[0] := 0.0; LSub2[1] := 0.0; LSub1[0] := 0.0;
+  LSup1[FN - 1] := 0.0; LSup2[FN - 2] := 0.0; LSup2[FN - 1] := 0.0;
+
+  FSolverTrans.Factorize(LSub2, LSub1, LDiag, LSup1, LSup2);
+
+  { Pre-factor tridiagonal torsional operator (theta=0.25) }
+  SetLength(LTSub1, FN); SetLength(LTDiag, FN); SetLength(LTSup1, FN);
+  LTorsDiag := FInvK2 + (FSigma0 * 3.5) * FInvK;
+  LTorsDxx := (FSigma1 * 2.5 * FInvK + CNewmarkTheta * FTorsionCSq) * FInvH2;
+  for I := 0 to FN - 1 do
+  begin
+    LTSub1[I] := -LTorsDxx;
+    LTDiag[I] := LTorsDiag + 2.0 * LTorsDxx;
+    LTSup1[I] := -LTorsDxx;
+  end;
+  LTSub1[0] := 0.0;
+  LTSup1[FN - 1] := 0.0;
+  FSolverTorsion.Factorize(LTSub1, LTDiag, LTSup1);
+end;
+
+procedure TSavPhysicalString.RetuneOpenMidi(const AOpenMidi: Double);
+var
+  LF0: Double;
+begin
+  LF0 := MidiNoteToHz(AOpenMidi + FSpec.DetuneCents / 100.0);
+  FSpec.OpenMidiNote := Round(AOpenMidi);
+  FSpec.TensionN := 4.0 * Sqr(FSpec.LengthM) * Sqr(LF0) * FRhoA;
+  BuildLinearSolvers;
+end;
+
+procedure TSavPhysicalString.Reset;
+var
+  I: Integer;
+begin
+  for I := 0 to FN - 1 do
+  begin
+    FUn1[I] := 0.0; FUn[I] := 0.0; FUm1[I] := 0.0;
+    FVn1[I] := 0.0; FVn[I] := 0.0; FVm1[I] := 0.0;
+    FThn1[I] := 0.0; FThn[I] := 0.0; FThm1[I] := 0.0;
+    FExtForceU[I] := 0.0; FExtForceV[I] := 0.0; FExtTorque[I] := 0.0;
+  end;
+  FPsi := Sqrt(FPsiEps0);
+  FLastMaxFretForce := 0.0;
+  FStopRatio := 0.0;
+  FPrevStopRatio := 0.0;
+  FStopForce01 := 0.0;
+  FHarmonicTouch01 := 0.0;
+  FPalmMute01 := 0.0;
+  FBendSemitones := 0.0;
+  FExtraDamping := 0.0;
+  FSlidePhase := 0.0;
+  FBridgeU := 0.0; FPrevBridgeU := 0.0;
+  FBridgeV := 0.0; FPrevBridgeV := 0.0;
+  FCachedFretArg := -999.0;
+  FCachedBendArg := -999.0;
+  FCachedBendDeltaT := 0.0;
+  FCachedStopRatio := -1.0;
+  FCachedStopValid := False;
+  FHasExtForce := False;
+  FIsQuiescent := True;
+  FQuietCheckCounter := 0;
+end;
+
+procedure TSavPhysicalString.ClearForces;
+var
+  I: Integer;
+begin
+  if not FHasExtForce then Exit;
+  for I := 0 to FN - 1 do
+  begin
+    FExtForceU[I] := 0.0;
+    FExtForceV[I] := 0.0;
+    FExtTorque[I] := 0.0;
+  end;
+  FHasExtForce := False;
+end;
+
+procedure TSavPhysicalString.SetLeftHandState(const AFretIndex, AStopForce01,
+  ABendSemitones, AHarmonicTouch01, APalmMute01, AExtraDamping: Double);
+var
+  LSpeakFrac, LNewRatio: Double;
+begin
+  FPrevStopRatio := FStopRatio;
+  if (AFretIndex <= 0.01) or (AStopForce01 <= 0.001) then
+  begin
+    LNewRatio := 0.0;
+    FStopForce01 := 0.0;
+  end
+  else
+  begin
+    if Abs(AFretIndex - FCachedFretArg) > 1e-6 then
+    begin
+      FCachedFretArg := AFretIndex;
+      LSpeakFrac := Power(2.0, -Max(0.0, Min(28.0, AFretIndex)) / 12.0);
+      LNewRatio := Max(0.0, Min(0.84, 1.0 - LSpeakFrac));
+    end
+    else
+      LNewRatio := FStopRatio;
+    FStopForce01 := Max(0.0, Min(1.0, AStopForce01));
+  end;
+  FStopRatio := LNewRatio;
+  FBendSemitones := Max(-4.0, Min(5.0, ABendSemitones));
+  FHarmonicTouch01 := Max(0.0, Min(1.0, AHarmonicTouch01));
+  FPalmMute01 := Max(0.0, Min(1.0, APalmMute01));
+  FExtraDamping := Max(0.0, Min(1.0, AExtraDamping));
+end;
+
+procedure TSavPhysicalString.AddForceAtRatio(const AXRatio, AFu, AFv, ATorque: Double);
+var
+  LFracIdx: Double;
+  LBase: Integer;
+  LW0, LW1, LW2, LW3: Double;
+begin
+  if (AXRatio <= 0.0) or (AXRatio >= 1.0) then Exit;
+  if (AFu = 0.0) and (AFv = 0.0) and (ATorque = 0.0) then Exit;
+  FHasExtForce := True;
+  FIsQuiescent := False;
+  LFracIdx := AXRatio * Double(FN + 1) - 1.0;
+  CubicLagrangeWeights(LFracIdx, FN, LBase, LW0, LW1, LW2, LW3);
+  FExtForceU[LBase]     := FExtForceU[LBase]     + AFu * LW0;
+  FExtForceU[LBase + 1] := FExtForceU[LBase + 1] + AFu * LW1;
+  FExtForceU[LBase + 2] := FExtForceU[LBase + 2] + AFu * LW2;
+  FExtForceU[LBase + 3] := FExtForceU[LBase + 3] + AFu * LW3;
+
+  FExtForceV[LBase]     := FExtForceV[LBase]     + AFv * LW0;
+  FExtForceV[LBase + 1] := FExtForceV[LBase + 1] + AFv * LW1;
+  FExtForceV[LBase + 2] := FExtForceV[LBase + 2] + AFv * LW2;
+  FExtForceV[LBase + 3] := FExtForceV[LBase + 3] + AFv * LW3;
+
+  if FSpec.EnableTorsion and (ATorque <> 0.0) then
+  begin
+    FExtTorque[LBase]     := FExtTorque[LBase]     + ATorque * LW0;
+    FExtTorque[LBase + 1] := FExtTorque[LBase + 1] + ATorque * LW1;
+    FExtTorque[LBase + 2] := FExtTorque[LBase + 2] + ATorque * LW2;
+    FExtTorque[LBase + 3] := FExtTorque[LBase + 3] + ATorque * LW3;
+  end;
+end;
+
+procedure TSavPhysicalString.SampleStateAtRatio(const AXRatio: Double;
+  out ADispU, ADispV, AVelU, AVelV: Double);
+var
+  LFracIdx: Double;
+  LBase: Integer;
+  LW0, LW1, LW2, LW3, LPrevU, LPrevV: Double;
+begin
+  LFracIdx := Max(0.0, Min(1.0, AXRatio)) * Double(FN + 1) - 1.0;
+  CubicLagrangeWeights(LFracIdx, FN, LBase, LW0, LW1, LW2, LW3);
+  ADispU := LW0 * FUn[LBase] + LW1 * FUn[LBase + 1] + LW2 * FUn[LBase + 2] + LW3 * FUn[LBase + 3];
+  ADispV := LW0 * FVn[LBase] + LW1 * FVn[LBase + 1] + LW2 * FVn[LBase + 2] + LW3 * FVn[LBase + 3];
+  LPrevU := LW0 * FUm1[LBase] + LW1 * FUm1[LBase + 1] + LW2 * FUm1[LBase + 2] + LW3 * FUm1[LBase + 3];
+  LPrevV := LW0 * FVm1[LBase] + LW1 * FVm1[LBase + 1] + LW2 * FVm1[LBase + 2] + LW3 * FVm1[LBase + 3];
+  AVelU := (ADispU - LPrevU) * FInvK;
+  AVelV := (ADispV - LPrevV) * FInvK;
+end;
+
+procedure TSavPhysicalString.SampleTorsionAtRatio(const AXRatio: Double;
+  out ATheta, AOmega: Double);
+var
+  LFracIdx: Double;
+  LBase: Integer;
+  LW0, LW1, LW2, LW3, LPrevTh: Double;
+begin
+  if not FSpec.EnableTorsion then
+  begin
+    ATheta := 0.0;
+    AOmega := 0.0;
+    Exit;
+  end;
+  LFracIdx := Max(0.0, Min(1.0, AXRatio)) * Double(FN + 1) - 1.0;
+  CubicLagrangeWeights(LFracIdx, FN, LBase, LW0, LW1, LW2, LW3);
+  ATheta := LW0 * FThn[LBase] + LW1 * FThn[LBase + 1] + LW2 * FThn[LBase + 2] + LW3 * FThn[LBase + 3];
+  LPrevTh := LW0 * FThm1[LBase] + LW1 * FThm1[LBase + 1] + LW2 * FThm1[LBase + 2] + LW3 * FThm1[LBase + 3];
+  AOmega := (ATheta - LPrevTh) * FInvK;
+end;
+
+function TSavPhysicalString.EffectiveBendDeltaT: Double;
+begin
+  if Abs(FBendSemitones) < 1e-4 then
+    Exit(0.0);
+  if Abs(FBendSemitones - FCachedBendArg) > 1e-5 then
+  begin
+    FCachedBendArg := FBendSemitones;
+    FCachedBendDeltaT := FSpec.TensionN * (Power(2.0, FBendSemitones / 6.0) - 1.0);
+  end;
+  Result := FCachedBendDeltaT;
+end;
+
+procedure TSavPhysicalString.SolveWoodburyPolarization(
+  const ARhs, AStopVec, ASavGrad: TPhysDoubleArray;
+  const AStopAlpha, ASavWeight: Double; var AOut: TPhysDoubleArray);
+var
+  I, LB: Integer;
+  LHasStop, LHasSav: Boolean;
+  LDot1Y, LDot2Y, LM11, LM12, LM21, LM22, LDet, LC1, LC2: Double;
+begin
+  { Solves (A + AStopAlpha * w*w^T + ASavWeight * g*g^T) * x = ARhs
+    in exact O(N) closed form using pre-factored banded LU + cached Z1 = A^-1 w! }
+  LHasStop := (AStopAlpha > 1e-18) and FCachedStopValid;
+  LHasSav := ASavWeight > 1e-18;
+
+  FSolverTrans.Solve(ARhs, FWorkY);
+  if (not LHasStop) and (not LHasSav) then
+  begin
+    for I := 0 to FN - 1 do AOut[I] := FWorkY[I];
+    Exit;
+  end;
+
+  LB := FCachedStopBase;
+
+  if LHasStop and (not LHasSav) then
+  begin
+    LDot1Y := FCachedStopW0 * FWorkY[LB] + FCachedStopW1 * FWorkY[LB + 1] +
+              FCachedStopW2 * FWorkY[LB + 2] + FCachedStopW3 * FWorkY[LB + 3];
+    LC1 := (AStopAlpha * LDot1Y) / (1.0 + AStopAlpha * FCachedStopM11);
+    for I := 0 to FN - 1 do
+      AOut[I] := FWorkY[I] - LC1 * FCachedStopZ1[I];
+    Exit;
+  end;
+
+  if (not LHasStop) and LHasSav then
+  begin
+    FSolverTrans.Solve(ASavGrad, FWorkZ2);
+    LDot2Y := 0.0; LM22 := 0.0;
+    for I := 0 to FN - 1 do
+    begin
+      LDot2Y := LDot2Y + ASavGrad[I] * FWorkY[I];
+      LM22 := LM22 + ASavGrad[I] * FWorkZ2[I];
+    end;
+    LC2 := (ASavWeight * LDot2Y) / (1.0 + ASavWeight * LM22);
+    for I := 0 to FN - 1 do
+      AOut[I] := FWorkY[I] - LC2 * FWorkZ2[I];
+    Exit;
+  end;
+
+  { Both active: exact 2x2 Woodbury capacitance solve reusing cached Z1 = A^-1 w! }
+  FSolverTrans.Solve(ASavGrad, FWorkZ2);
+  LDot1Y := FCachedStopW0 * FWorkY[LB] + FCachedStopW1 * FWorkY[LB + 1] +
+            FCachedStopW2 * FWorkY[LB + 2] + FCachedStopW3 * FWorkY[LB + 3];
+  LM12 := FCachedStopW0 * FWorkZ2[LB] + FCachedStopW1 * FWorkZ2[LB + 1] +
+          FCachedStopW2 * FWorkZ2[LB + 2] + FCachedStopW3 * FWorkZ2[LB + 3];
+  LDot2Y := 0.0;
+  LM22 := 1.0 / ASavWeight;
+  for I := 0 to FN - 1 do
+  begin
+    LDot2Y := LDot2Y + ASavGrad[I] * FWorkY[I];
+    LM22 := LM22 + ASavGrad[I] * FWorkZ2[I];
+  end;
+  LM11 := (1.0 / AStopAlpha) + FCachedStopM11;
+  LM21 := LM12;
+  LDet := LM11 * LM22 - LM12 * LM21;
+  if Abs(LDet) < 1e-30 then
+  begin
+    for I := 0 to FN - 1 do AOut[I] := FWorkY[I];
+    Exit;
+  end;
+  LC1 := ( LM22 * LDot1Y - LM12 * LDot2Y) / LDet;
+  LC2 := (-LM21 * LDot1Y + LM11 * LDot2Y) / LDet;
+  for I := 0 to FN - 1 do
+    AOut[I] := FWorkY[I] - LC1 * FCachedStopZ1[I] - LC2 * FWorkZ2[I];
+end;
+
+procedure TSavPhysicalString.Step(const ABridgeDispU, ABridgeDispV: Double;
+  out ABridgeForceU, ABridgeForceV: Double);
+var
+  I, LBase, LStopGridIdx: Integer;
+  LUm2, LUm1, LU0, LUp1, LUp2: Double;
+  LVm2, LVm1, LV0, LVp1, LVp2: Double;
+  LDxxU, LDxxxxU, LDxxV, LDxxxxV, LDxxUOld, LDxxVOld, LDxxxxUOld, LDxxxxVOld: Double;
+  LSlopeSum, LStretchS, LDeltaTBend, LNonlinV, LAlpha, LDelta, LFretForce: Double;
+  LInvMassCell, LInvPsi, LGradNormSq, LSavWeight, LStopAlpha: Double;
+  LVelU, LVelV, LLocDamp, LXFrac, LPalmZone, LSlideVel, LSlideFreq, LSlideForce: Double;
+  LW0, LW1, LW2, LW3, LStopDispU, LStopDispV, LStopVelU, LStopVelV: Double;
+  LSavDotDelta, LTotalT, LThm1v, LTh0, LThp1, LDxxTh, LDxxThOld: Double;
+  LTmp: TPhysDoubleArray;
+begin
+  FPrevBridgeU := FBridgeU;
+  FPrevBridgeV := FBridgeV;
+  FBridgeU := ABridgeDispU;
+  FBridgeV := ABridgeDispV;
+
+  { Fast O(1) sleep for completely quiescent strings (wakes immediately on ANY force or bridge motion!) }
+  if FIsQuiescent then
+  begin
+    if (not FHasExtForce) and (Abs(ABridgeDispU) < 1e-13) and (Abs(ABridgeDispV) < 1e-13) then
+    begin
+      ABridgeForceU := 0.0;
+      ABridgeForceV := 0.0;
+      FLastMaxFretForce := 0.0;
+      Exit;
+    end;
+    FIsQuiescent := False;
+  end;
+
+  LInvMassCell := 1.0 / (FRhoA * FH);
+  FLastMaxFretForce := 0.0;
+
+  { 1. Left-hand wound-string finger slide micro-friction excitation }
+  if (FSpec.WoundPitchM > 0.0) and (FStopForce01 > 0.15) and (FStopRatio > 0.01) and
+     (FPrevStopRatio > 0.01) then
+  begin
+    LSlideVel := Abs(FStopRatio - FPrevStopRatio) * FSpec.LengthM * FInvK;
+    if LSlideVel > 0.02 then
+    begin
+      { Winding crossing frequency f = v_slide / pitch -> authentic finger squeak! }
+      LSlideFreq := Min(FSimRate * 0.28, LSlideVel / FSpec.WoundPitchM);
+      FSlidePhase := FSlidePhase + LSlideFreq * FK;
+      if FSlidePhase >= 1.0 then FSlidePhase := FSlidePhase - Trunc(FSlidePhase);
+      LSlideForce := Min(0.35, LSlideVel * 0.14) * FStopForce01 *
+        (0.55 * Sin(2.0 * Pi * FSlidePhase) + 0.45 * NextPhysRand(FSlideRng));
+      AddForceAtRatio(FStopRatio, LSlideForce * 0.65, LSlideForce * 0.85, 0.0);
+    end;
+  end;
+
+  { 2. Compute Kirchhoff-Carrier geometric stretch integral S_n and nonlinear SAV energy }
+  LSlopeSum := Sqr(FUn[0]) + Sqr(FVn[0]);
+  for I := 0 to FN - 2 do
+    LSlopeSum := LSlopeSum + Sqr(FUn[I + 1] - FUn[I]) + Sqr(FVn[I + 1] - FVn[I]);
+  LSlopeSum := LSlopeSum + Sqr(FBridgeU - FUn[FN - 1]) + Sqr(FBridgeV - FVn[FN - 1]);
+  LStretchS := 0.5 * LSlopeSum * FInvH;
+
+  LDeltaTBend := EffectiveBendDeltaT;
+  { Total nonlinear potential V_nl >= 0: Kirchhoff stretch + bend tension + unilateral frets/jawari }
+  LNonlinV := (0.5 * FEAe / FSpec.LengthM) * Sqr(LStretchS);
+  if LDeltaTBend > 0.0 then
+    LNonlinV := LNonlinV + LDeltaTBend * LStretchS;
+
+  LAlpha := Max(1.2, FFretboard.FretExponent);
+  for I := 0 to FN - 1 do
+  begin
+    FGradU[I] := 0.0;
+    FGradV[I] := 0.0;
+    FStopVec[I] := 0.0;
+    { Unilateral obstacle penetration delta = b_j - u_j > 0 }
+    LDelta := FObstacleHeight[I] - FUn[I];
+    if LDelta > 0.0 then
+    begin
+      LNonlinV := LNonlinV + (FObstacleStiffness[I] / (LAlpha + 1.0)) * Power(LDelta, LAlpha + 1.0);
+      LFretForce := FObstacleStiffness[I] * Power(LDelta, LAlpha);
+      if LFretForce > FLastMaxFretForce then
+        FLastMaxFretForce := LFretForce;
+      { Gradient of V_obs wrt u_j is -LFretForce (pushes string in +u away from fret) }
+      FGradU[I] := FGradU[I] - LFretForce;
+    end;
+  end;
+
+  { Re-synchronize passive SAV scalar cleanly when nonlinear energy vanishes }
+  if LNonlinV < 1e-18 then
+    FPsi := Sqrt(FPsiEps0);
+
+  LInvPsi := 1.0 / Sqrt(2.0 * LNonlinV + FPsiEps0);
+
+  { 3. Assemble Kirchhoff stretch + bend gradients and semi-implicit Newmark RHS }
+  LTotalT := (FEAe / FSpec.LengthM) * LStretchS + Max(0.0, LDeltaTBend);
+  LGradNormSq := 0.0;
+  LStopGridIdx := Round(FStopRatio * Double(FN + 1)) - 1;
+
+  for I := 0 to FN - 1 do
+  begin
+    if I = 0 then LUm1 := 0.0 else LUm1 := FUn[I - 1];
+    LU0 := FUn[I];
+    if I = FN - 1 then LUp1 := FBridgeU else LUp1 := FUn[I + 1];
+    if I = 0 then LUm2 := -FUn[0]
+    else if I = 1 then LUm2 := 0.0
+    else LUm2 := FUn[I - 2];
+    if I >= FN - 2 then
+    begin
+      if I = FN - 2 then LUp2 := FBridgeU else LUp2 := 2.0 * FBridgeU - FUn[FN - 1];
+    end
+    else
+      LUp2 := FUn[I + 2];
+
+    if I = 0 then LVm1 := 0.0 else LVm1 := FVn[I - 1];
+    LV0 := FVn[I];
+    if I = FN - 1 then LVp1 := FBridgeV else LVp1 := FVn[I + 1];
+    if I = 0 then LVm2 := -FVn[0]
+    else if I = 1 then LVm2 := 0.0
+    else LVm2 := FVn[I - 2];
+    if I >= FN - 2 then
+    begin
+      if I = FN - 2 then LVp2 := FBridgeV else LVp2 := 2.0 * FBridgeV - FVn[FN - 1];
+    end
+    else
+      LVp2 := FVn[I + 2];
+
+    LDxxU := (LUp1 - 2.0 * LU0 + LUm1) * FInvH2;
+    LDxxxxU := (LUp2 - 4.0 * LUp1 + 6.0 * LU0 - 4.0 * LUm1 + LUm2) * FInvH4;
+    LDxxV := (LVp1 - 2.0 * LV0 + LVm1) * FInvH2;
+    LDxxxxV := (LVp2 - 4.0 * LVp1 + 6.0 * LV0 - 4.0 * LVm1 + LVm2) * FInvH4;
+
+    { Previous time step n-1 spatial derivatives for Newmark theta=0.25 }
+    if I = 0 then LUm1 := 0.0 else LUm1 := FUm1[I - 1];
+    if I = FN - 1 then LUp1 := FPrevBridgeU else LUp1 := FUm1[I + 1];
+    if I = 0 then LUm2 := -FUm1[0]
+    else if I = 1 then LUm2 := 0.0
+    else LUm2 := FUm1[I - 2];
+    if I >= FN - 2 then
+    begin
+      if I = FN - 2 then LUp2 := FPrevBridgeU else LUp2 := 2.0 * FPrevBridgeU - FUm1[FN - 1];
+    end
+    else
+      LUp2 := FUm1[I + 2];
+    LDxxUOld := (LUp1 - 2.0 * FUm1[I] + LUm1) * FInvH2;
+    LDxxxxUOld := (LUp2 - 4.0 * LUp1 + 6.0 * FUm1[I] - 4.0 * LUm1 + LUm2) * FInvH4;
+
+    if I = 0 then LVm1 := 0.0 else LVm1 := FVm1[I - 1];
+    if I = FN - 1 then LVp1 := FPrevBridgeV else LVp1 := FVm1[I + 1];
+    if I = 0 then LVm2 := -FVm1[0]
+    else if I = 1 then LVm2 := 0.0
+    else LVm2 := FVm1[I - 2];
+    if I >= FN - 2 then
+    begin
+      if I = FN - 2 then LVp2 := FPrevBridgeV else LVp2 := 2.0 * FPrevBridgeV - FVm1[FN - 1];
+    end
+    else
+      LVp2 := FVm1[I + 2];
+    LDxxVOld := (LVp1 - 2.0 * FVm1[I] + LVm1) * FInvH2;
+    LDxxxxVOld := (LVp2 - 4.0 * LVp1 + 6.0 * FVm1[I] - 4.0 * LVm1 + LVm2) * FInvH4;
+
+    { Add Kirchhoff/bend tension gradient (-T_nl * h * Dxx u) into SAV vector }
+    if LTotalT > 1e-12 then
+    begin
+      FGradU[I] := FGradU[I] - LTotalT * FH * LDxxU;
+      FGradV[I] := FGradV[I] - LTotalT * FH * LDxxV;
+    end;
+    { Scale SAV gradient into acceleration units: g_acc = (dV/du) / (rho*A*h * psi) }
+    FGradU[I] := FGradU[I] * LInvMassCell * LInvPsi;
+    FGradV[I] := FGradV[I] * LInvMassCell * LInvPsi;
+    LGradNormSq := LGradNormSq + Sqr(FGradU[I]) + Sqr(FGradV[I]);
+
+    { Localized velocity damping: contact loss + nut-side finger flesh + palm mute + damper }
+    LVelU := (FUn[I] - FUm1[I]) * FInvK;
+    LVelV := (FVn[I] - FVm1[I]) * FInvK;
+    LLocDamp := FExtraDamping * 140.0;
+
+    { Nut-side fleshy finger damping behind stopped fret (silences dead segment naturally) }
+    if (FStopForce01 > 0.1) and (FStopRatio > 0.01) and (I < LStopGridIdx) then
+      LLocDamp := LLocDamp + FStopForce01 * FFretboard.FingerDamping * 6.5;
+
+    { Palm-heel bridge damping over final 14% near bridge (authentic heavy chug!) }
+    if FPalmMute01 > 0.005 then
+    begin
+      LXFrac := Double(I + 1) / Double(FN + 1);
+      LPalmZone := (LXFrac - (1.0 - 0.16 * FPalmMute01)) / Max(0.02, 0.16 * FPalmMute01);
+      if LPalmZone > 0.0 then
+        LLocDamp := LLocDamp + (LPalmZone * LPalmZone) * FPalmMute01 * 520.0;
+    end;
+
+    { Unilateral contact velocity dissipation when touching fret/jawari }
+    LDelta := FObstacleHeight[I] - FUn[I];
+    if LDelta > 0.0 then
+      LLocDamp := LLocDamp + FObstacleDamping[I] * LInvMassCell * Power(LDelta, Max(0.2, LAlpha - 1.0));
+
+    { Standard Newmark theta=0.25 RHS for polarization U and V }
+    FRhsU[I] :=
+      (2.0 * FUn[I] - FUm1[I]) * FInvK2 +
+      FSigma0 * FUm1[I] * FInvK -
+      FSigma1 * LDxxUOld * FInvK +
+      FC0Sq * ((1.0 - 2.0 * CNewmarkTheta) * LDxxU + CNewmarkTheta * LDxxUOld) -
+      FKappaSq * ((1.0 - 2.0 * CNewmarkTheta) * LDxxxxU + CNewmarkTheta * LDxxxxUOld) +
+      FExtForceU[I] * LInvMassCell -
+      LLocDamp * LVelU;
+
+    FRhsV[I] :=
+      (2.0 * FVn[I] - FVm1[I]) * FInvK2 +
+      FSigma0 * FVm1[I] * FInvK -
+      FSigma1 * LDxxVOld * FInvK +
+      FC0Sq * ((1.0 - 2.0 * CNewmarkTheta) * LDxxV + CNewmarkTheta * LDxxVOld) -
+      FKappaSq * ((1.0 - 2.0 * CNewmarkTheta) * LDxxxxV + CNewmarkTheta * LDxxxxVOld) +
+      FExtForceV[I] * LInvMassCell -
+      LLocDamp * LVelV;
+
+    { Include explicit SAV forcing term: -g * psi + 0.25 * g * (g . u^(n-1)) (wait: dot handled below) }
+    FRhsU[I] := FRhsU[I] - FGradU[I] * FPsi;
+    FRhsV[I] := FRhsV[I] - FGradV[I] * FPsi;
+  end;
+
+  { Complete SAV midpoint contribution from u^(n-1) so psi^(n+1/2) = psi^(n-1/2) + 0.5*g.(u^(n+1)-u^(n-1)).
+    When nonlinear energy is negligible (< 1e-11 J and zero fret contact), skip the
+    two extra banded SAV Woodbury solves cleanly with zero audible or passivity impact! }
+  LSavWeight := 0.0;
+  if (LGradNormSq > 1e-22) and ((LNonlinV >= 1e-11) or (FLastMaxFretForce > 0.0)) then
+  begin
+    LSavDotDelta := 0.0;
+    for I := 0 to FN - 1 do
+      LSavDotDelta := LSavDotDelta + FGradU[I] * FUm1[I] + FGradV[I] * FVm1[I];
+    LSavDotDelta := LSavDotDelta * (FRhoA * FH);
+    for I := 0 to FN - 1 do
+    begin
+      FRhsU[I] := FRhsU[I] + 0.25 * FGradU[I] * LSavDotDelta;
+      FRhsV[I] := FRhsV[I] + 0.25 * FGradV[I] * LSavDotDelta;
+    end;
+    LSavWeight := 0.25 * (FRhoA * FH);
+  end;
+
+  { 4. Continuous sub-grid left-hand stopping constraint (cached Z1 = A^-1 w + Woodbury!) }
+  LStopAlpha := 0.0;
+  if (FStopRatio > 0.005) and ((FStopForce01 > 0.005) or (FHarmonicTouch01 > 0.005)) then
+  begin
+    if (not FCachedStopValid) or (Abs(FStopRatio - FCachedStopRatio) > 2e-5) then
+    begin
+      CubicLagrangeWeights(FStopRatio * Double(FN + 1) - 1.0, FN, LBase, LW0, LW1, LW2, LW3);
+      for I := 0 to FN - 1 do FStopVec[I] := 0.0;
+      FStopVec[LBase]     := LW0;
+      FStopVec[LBase + 1] := LW1;
+      FStopVec[LBase + 2] := LW2;
+      FStopVec[LBase + 3] := LW3;
+      FSolverTrans.Solve(FStopVec, FCachedStopZ1);
+      FCachedStopBase := LBase;
+      FCachedStopW0 := LW0; FCachedStopW1 := LW1;
+      FCachedStopW2 := LW2; FCachedStopW3 := LW3;
+      FCachedStopM11 := LW0 * FCachedStopZ1[LBase] + LW1 * FCachedStopZ1[LBase + 1] +
+                        LW2 * FCachedStopZ1[LBase + 2] + LW3 * FCachedStopZ1[LBase + 3];
+      FCachedStopRatio := FStopRatio;
+      FCachedStopValid := True;
+    end
+    else
+    begin
+      LBase := FCachedStopBase;
+      LW0 := FCachedStopW0; LW1 := FCachedStopW1;
+      LW2 := FCachedStopW2; LW3 := FCachedStopW3;
+    end;
+
+    if FHarmonicTouch01 > 0.05 then
+    begin
+      { Nodal natural/pinch harmonic: viscous velocity damping at exact node only! }
+      LStopDispU := LW0 * FUn[LBase] + LW1 * FUn[LBase + 1] + LW2 * FUn[LBase + 2] + LW3 * FUn[LBase + 3];
+      LStopDispV := LW0 * FVn[LBase] + LW1 * FVn[LBase + 1] + LW2 * FVn[LBase + 2] + LW3 * FVn[LBase + 3];
+      LStopVelU := (LStopDispU - (LW0 * FUm1[LBase] + LW1 * FUm1[LBase + 1] + LW2 * FUm1[LBase + 2] + LW3 * FUm1[LBase + 3])) * FInvK;
+      LStopVelV := (LStopDispV - (LW0 * FVm1[LBase] + LW1 * FVm1[LBase + 1] + LW2 * FVm1[LBase + 2] + LW3 * FVm1[LBase + 3])) * FInvK;
+      LStopAlpha := (FHarmonicTouch01 * 1800.0) * FInvK;
+      FRhsU[LBase]     := FRhsU[LBase]     + LStopAlpha * LW0 * (LStopDispU - FK * LStopVelU);
+      FRhsU[LBase + 1] := FRhsU[LBase + 1] + LStopAlpha * LW1 * (LStopDispU - FK * LStopVelU);
+      FRhsU[LBase + 2] := FRhsU[LBase + 2] + LStopAlpha * LW2 * (LStopDispU - FK * LStopVelU);
+      FRhsU[LBase + 3] := FRhsU[LBase + 3] + LStopAlpha * LW3 * (LStopDispU - FK * LStopVelU);
+      FRhsV[LBase]     := FRhsV[LBase]     + LStopAlpha * LW0 * (LStopDispV - FK * LStopVelV);
+      FRhsV[LBase + 1] := FRhsV[LBase + 1] + LStopAlpha * LW1 * (LStopDispV - FK * LStopVelV);
+      FRhsV[LBase + 2] := FRhsV[LBase + 2] + LStopAlpha * LW2 * (LStopDispV - FK * LStopVelV);
+      FRhsV[LBase + 3] := FRhsV[LBase + 3] + LStopAlpha * LW3 * (LStopDispV - FK * LStopVelV);
+    end
+    else
+    begin
+      { Hard-clamped fret/finger stop pinning u(x_stop) = 0, v(x_stop) = 0 cleanly! }
+      LStopAlpha := (FStopForce01 * FFretboard.FingerStiffness * 85.0) * LInvMassCell +
+                    (FStopForce01 * 650.0) * FInvK;
+    end;
+  end;
+
+  { 5. Solve both polarizations in exact O(N) via pre-factored banded LU + 2x2 Woodbury }
+  SolveWoodburyPolarization(FRhsU, FStopVec, FGradU, LStopAlpha, LSavWeight, FUn1);
+  SolveWoodburyPolarization(FRhsV, FStopVec, FGradV, LStopAlpha, LSavWeight, FVn1);
+
+  { 6. Update SAV auxiliary scalar psi^(n+1/2) preserving discrete Hamiltonian identity }
+  if LGradNormSq > 1e-22 then
+  begin
+    LSavDotDelta := 0.0;
+    for I := 0 to FN - 1 do
+      LSavDotDelta := LSavDotDelta +
+        FGradU[I] * (FUn1[I] - FUm1[I]) +
+        FGradV[I] * (FVn1[I] - FVm1[I]);
+    FPsi := FPsi + 0.5 * (FRhoA * FH) * LSavDotDelta;
+    { Passive upper sanity bound against pathological external impulse NaN }
+    if (IsNan(FPsi)) or (IsInfinite(FPsi)) then
+      FPsi := Sqrt(FPsiEps0);
+  end;
+
+  { 7. Optional axial torsional wave theta(x,t) for bowed strings }
+  if FSpec.EnableTorsion then
+  begin
+    for I := 0 to FN - 1 do
+    begin
+      if I = 0 then LThm1v := 0.0 else LThm1v := FThn[I - 1];
+      LTh0 := FThn[I];
+      if I = FN - 1 then LThp1 := 0.0 else LThp1 := FThn[I + 1];
+      LDxxTh := (LThp1 - 2.0 * LTh0 + LThm1v) * FInvH2;
+
+      if I = 0 then LThm1v := 0.0 else LThm1v := FThm1[I - 1];
+      if I = FN - 1 then LThp1 := 0.0 else LThp1 := FThm1[I + 1];
+      LDxxThOld := (LThp1 - 2.0 * FThm1[I] + LThm1v) * FInvH2;
+
+      FRhsTh[I] :=
+        (2.0 * FThn[I] - FThm1[I]) * FInvK2 +
+        (FSigma0 * 3.5) * FThm1[I] * FInvK -
+        (FSigma1 * 2.5) * LDxxThOld * FInvK +
+        FTorsionCSq * ((1.0 - 2.0 * CNewmarkTheta) * LDxxTh + CNewmarkTheta * LDxxThOld) +
+        FExtTorque[I] / Max(1e-12, FThetaRotI * FH);
+    end;
+    FSolverTorsion.Solve(FRhsTh, FThn1);
+  end;
+
+  { 8. Compute exact physical bridge reaction forces (N) at x = L }
+  LTotalT := FSpec.TensionN + Max(0.0, LDeltaTBend) + (FEAe / FSpec.LengthM) * LStretchS;
+  ABridgeForceU := LTotalT * (FUn1[FN - 1] - FBridgeU) * FInvH -
+    FEI * (FUn1[FN - 2] - 2.0 * FUn1[FN - 1] + FBridgeU) * (FInvH2 * FInvH);
+  ABridgeForceV := LTotalT * (FVn1[FN - 1] - FBridgeV) * FInvH -
+    FEI * (FVn1[FN - 2] - 2.0 * FVn1[FN - 1] + FBridgeV) * (FInvH2 * FInvH);
+
+  { 9. Rotate time-level pointers in O(1) (zero array copying!) }
+  LTmp := FUm1; FUm1 := FUn; FUn := FUn1; FUn1 := LTmp;
+  LTmp := FVm1; FVm1 := FVn; FVn := FVn1; FVn1 := LTmp;
+  if FSpec.EnableTorsion then
+  begin
+    LTmp := FThm1; FThm1 := FThn; FThn := FThn1; FThn1 := LTmp;
+  end;
+
+  Inc(FQuietCheckCounter);
+  if FQuietCheckCounter >= 512 then
+  begin
+    FQuietCheckCounter := 0;
+    if (Abs(ABridgeForceU) < 1e-10) and (Abs(ABridgeForceV) < 1e-10) and
+       (ComputeEnergyJ < 1e-15) then
+      FIsQuiescent := True;
+  end;
+
+  ClearForces;
+end;
+
+function TSavPhysicalString.ComputeEnergyJ: Double;
+var
+  I: Integer;
+  LKin, LPotT, LPotB, LDu, LDv, LDxxU, LDxxV, LUm1, LUp1, LVm1, LVp1: Double;
+begin
+  LKin := 0.0;
+  LPotT := 0.0;
+  LPotB := 0.0;
+
+  for I := 0 to FN - 1 do
+  begin
+    LDu := (FUn[I] - FUm1[I]) * FInvK;
+    LDv := (FVn[I] - FVm1[I]) * FInvK;
+    LKin := LKin + 0.5 * FRhoA * FH * (LDu * LDu + LDv * LDv);
+
+    if I = 0 then LUm1 := 0.0 else LUm1 := FUn[I - 1];
+    if I = FN - 1 then LUp1 := FBridgeU else LUp1 := FUn[I + 1];
+    if I = 0 then LVm1 := 0.0 else LVm1 := FVn[I - 1];
+    if I = FN - 1 then LVp1 := FBridgeV else LVp1 := FVn[I + 1];
+
+    LDxxU := (LUp1 - 2.0 * FUn[I] + LUm1) * FInvH2;
+    LDxxV := (LVp1 - 2.0 * FVn[I] + LVm1) * FInvH2;
+    LPotB := LPotB + 0.5 * FEI * FH * (LDxxU * LDxxU + LDxxV * LDxxV);
+  end;
+
+  LPotT := 0.5 * FSpec.TensionN * FInvH * (Sqr(FUn[0]) + Sqr(FVn[0]));
+  for I := 0 to FN - 2 do
+    LPotT := LPotT + 0.5 * FSpec.TensionN * FInvH *
+      (Sqr(FUn[I + 1] - FUn[I]) + Sqr(FVn[I + 1] - FVn[I]));
+  LPotT := LPotT + 0.5 * FSpec.TensionN * FInvH *
+    (Sqr(FBridgeU - FUn[FN - 1]) + Sqr(FBridgeV - FVn[FN - 1]));
+
+  Result := LKin + LPotT + LPotB + 0.5 * Max(0.0, FPsi * FPsi - FPsiEps0);
+end;
+
+function TSavPhysicalString.GetDispU(const AIndex: Integer): Double;
+begin
+  Result := FUn[AIndex];
+end;
+
+function TSavPhysicalString.GetDispV(const AIndex: Integer): Double;
+begin
+  Result := FVn[AIndex];
+end;
+
+function TSavPhysicalString.GetVelU(const AIndex: Integer): Double;
+begin
+  Result := (FUn[AIndex] - FUm1[AIndex]) * FInvK;
+end;
+
+function TSavPhysicalString.GetVelV(const AIndex: Integer): Double;
+begin
+  Result := (FVn[AIndex] - FVm1[AIndex]) * FInvK;
+end;
+
+end.

@@ -171,8 +171,19 @@ begin
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|') > 0,
+    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
+  end;
+  if AObj.Find('physical_strings') <> nil then
+    Need(AObj.Find('physical_strings').JSONType = jtBoolean,
+      'physical_strings must be boolean');
+  if AObj.Find('physical_quality') <> nil then
+  begin
+    Need(AObj.Find('physical_quality').JSONType = jtString, 'physical_quality must be text');
+    LKitStr := LowerCase(Trim(AObj.Strings['physical_quality']));
+    Need((LKitStr = '') or (LKitStr = 'auto') or (LKitStr = 'draft') or
+         (LKitStr = 'studio') or (LKitStr = 'luthiery'),
+      'Unsupported physical_quality: ' + AObj.Strings['physical_quality']);
   end;
   if AObj.Find('evolution_steps') <> nil then
     Number(AObj, 'evolution_steps', 0, 10);
