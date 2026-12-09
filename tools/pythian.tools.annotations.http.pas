@@ -1637,12 +1637,18 @@ begin
     else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/tone-preview') then
     begin
       LBody := ParseBodyObject(ARequest.Body);
-      RenderStudioTonePreviewWav(ACatalogRoot, LBody, LClipBytes);
-      SetLength(LText, Length(LClipBytes));
-      if Length(LClipBytes) > 0 then
-        Move(LClipBytes[0], LText[1], Length(LClipBytes));
-      SendResponse(ASocket, 200, 'audio/wav', LText);
-      Exit;
+      if (LowerCase(Trim(LBody.Get('format', ''))) = 'json') or
+        LBody.Get('include_metrics', False) then
+        LReport := RenderStudioTonePreviewMetrics(ACatalogRoot, LBody)
+      else
+      begin
+        RenderStudioTonePreviewWav(ACatalogRoot, LBody, LClipBytes);
+        SetLength(LText, Length(LClipBytes));
+        if Length(LClipBytes) > 0 then
+          Move(LClipBytes[0], LText[1], Length(LClipBytes));
+        SendResponse(ASocket, 200, 'audio/wav', LText);
+        Exit;
+      end;
     end
     else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/clip-xray') then
     begin
