@@ -68,6 +68,17 @@ type
       const ATimeoutSec: Integer): TJSONObject;
 
     function IsCollabOperationGated(const AOperation: String; out AStatusObj: TJSONObject): Boolean;
+    function IsInstrumentalKind(const AKind: String): Boolean;
+    function EntrySnapshotHash(const AEntry: TJSONObject): String;
+    function ResolveWaitTimeoutSec(const AArgs: TJSONObject;
+      const ADefaultSec: Integer = 1800): Integer;
+    function NormalizeAuxPercussionArg(const AArgs: TJSONObject): String;
+    function InferOperationFromJobKind(const AKind: String; const ACount: Integer): String;
+    function ShouldGateCompletedOutput(const AOutput, AArtifactSummary: TJSONObject;
+      out ASkipReason: String): Boolean;
+    procedure DeduplicateCollabReviewObj(const AObj: TJSONObject);
+    procedure SlimJobStyleSourceInPlace(const AJob: TJSONObject;
+      const AIncludeStyleSource: Boolean);
     function AwaitCollabReleaseInternal(const AReviewId: String;
       const AMaxWaitSec, APollMs: Integer): TJSONObject;
     function MaybeGateOutputForCollab(const AOperation, ATitle: String;
@@ -76,6 +87,9 @@ type
 
     { Compact projections for token conservation }
     function ProjectCompactJob(const AJ: TJSONObject): TJSONObject;
+    function ProjectCompactAcousticProfile(const AP: TJSONObject): TJSONObject;
+    function ProjectCompactAdaptiveTimbre(const AT: TJSONObject): TJSONObject;
+    function ProjectCompactToneRigs(const ARigs: TJSONArray): TJSONArray;
     function ProjectCompactJobXRay(const AX: TJSONObject): TJSONObject;
     function ProjectCompactClipXRay(const AX: TJSONObject): TJSONObject;
     function ProjectCompactInpaintHistory(const AH: TJSONObject): TJSONObject;
@@ -155,6 +169,8 @@ type
     function ToolCollabCloseReview(const AArgs: TJSONObject): TJSONObject;
     function ToolCollabAwaitRelease(const AArgs: TJSONObject): TJSONObject;
     function ToolCollabReleaseLock(const AArgs: TJSONObject): TJSONObject;
+    function ToolCollabWithdrawReview(const AArgs: TJSONObject): TJSONObject;
+    function ToolCollabSubmitReview(const AArgs: TJSONObject): TJSONObject;
 
     function ReadResourceUri(const AUri: String): TJSONObject;
     function DispatchTool(const AName: String; const AArgs: TJSONObject): TJSONObject;
@@ -178,6 +194,14 @@ type
     property Client: TStudioHttpClient read FClient;
   end;
 
+{ [MCP-06] Compact fixed-decimal JSON serialization for MCP outputs:
+  Replaces verbose fpjson scientific notation (e.g. -9.1800003051757812E+000)
+  with crisp locale-independent fixed decimals (-9.18, 603.44, 0) while
+  preserving exact 64-bit integers and strict RFC 8259 string escaping. }
+function FormatCompactJsonFloat(const AValue: Double): String;
+function WriteCompactMcpJSON(const AData: TJSONData;
+  const AMaxBytes: Integer = 8 * 1024 * 1024): String;
+
 implementation
 
 uses
@@ -185,12 +209,181 @@ uses
   StrUtils,
   jsonparser,
   pythian.audio,
+  pythian.json.text,
   pythian.tone.rig,
   pythian.tools.json,
   pythian.tools.studio.mcp.schema;
 
 const
   CMaxMcpJsonBytes = 8 * 1024 * 1024;
+
+function FormatCompactJsonFloat(const AValue: Double): String;
+var
+  LFS: TFormatSettings;
+  LAbs: Double;
+  P, EPos: Integer;
+  LMant, LExpStr: String;
+  LExpVal: Integer;
+begin
+  if IsNan(AValue) or IsInfinite(AValue) then
+    raise EAudio.Create('JSON output requires a finite number');
+  LAbs := Abs(AValue);
+  if LAbs < 1E-12 then
+    Exit('0');
+  LFS := DefaultFormatSettings;
+  LFS.DecimalSeparator := '.';
+  LFS.ThousandSeparator := #0;
+  if (LAbs >= 1E-6) and (LAbs < 1E15) then
+  begin
+    Result := FormatFloat('0.######', AValue, LFS);
+    if (Result = '') or (Result = '-0') then
+      Result := '0';
+  end
+  else if (LAbs >= 1E-9) and (LAbs < 1E-6) then
+  begin
+    Result := FormatFloat('0.##########', AValue, LFS);
+    if (Result = '') or (Result = '-0') then
+      Result := '0';
+  end
+  else
+  begin
+    Result := FormatFloat('0.######E+0', AValue, LFS);
+    EPos := Pos('E', Result);
+    if EPos > 0 then
+    begin
+      LMant := Copy(Result, 1, EPos - 1);
+      LExpStr := Copy(Result, EPos + 1, Length(Result));
+      if Pos('.', LMant) > 0 then
+      begin
+        P := Length(LMant);
+        while (P > 1) and (LMant[P] = '0') do Dec(P);
+        if (P > 1) and (LMant[P] = '.') then Dec(P);
+        LMant := Copy(LMant, 1, P);
+      end;
+      LExpVal := StrToIntDef(LExpStr, 0);
+      Result := LMant + 'e' + IntToStr(LExpVal);
+    end;
+  end;
+end;
+
+function WriteCompactMcpJSON(const AData: TJSONData;
+  const AMaxBytes: Integer): String;
+type
+  TWriteFrame = record
+    Data: TJSONData;
+    Next: Integer;
+  end;
+var
+  LWriter: TJSONTextBuffer;
+  LFrames: array of TWriteFrame;
+  LDepth, LFrame, LIndex, LCap: Integer;
+  LData: TJSONData;
+  LObject: TJSONObject;
+  LNum: TJSONNumber;
+  procedure Push(const AVal: TJSONData);
+  begin
+    if LDepth = Length(LFrames) then
+    begin
+      LCap := Length(LFrames);
+      if LCap < 16 then LCap := 16 else LCap := LCap * 2;
+      SetLength(LFrames, LCap);
+    end;
+    LFrames[LDepth].Data := AVal;
+    LFrames[LDepth].Next := -1;
+    Inc(LDepth);
+  end;
+begin
+  LDepth := 0;
+  LFrames := nil;
+  LWriter := TJSONTextBuffer.Create(AMaxBytes, nil);
+  try
+    Push(AData);
+    while LDepth > 0 do
+    begin
+      LFrame := LDepth - 1;
+      LData := LFrames[LFrame].Data;
+      if LFrames[LFrame].Next < 0 then
+      begin
+        if LData = nil then
+        begin
+          LWriter.AppendASCII('null');
+          Dec(LDepth);
+          Continue;
+        end;
+        case LData.JSONType of
+          jtArray, jtObject:
+            begin
+              if LData.Count = 0 then
+              begin
+                if LData.JSONType = jtArray then LWriter.AppendASCII('[]')
+                else LWriter.AppendASCII('{}');
+                Dec(LDepth);
+              end
+              else
+              begin
+                if LData.JSONType = jtArray then LWriter.AppendASCII('[')
+                else LWriter.AppendASCII('{');
+                LFrames[LFrame].Next := 0;
+              end;
+            end;
+          jtString:
+            begin
+              LWriter.AppendQuoted(LData.AsString, False);
+              Dec(LDepth);
+            end;
+          jtBoolean:
+            begin
+              if LData.AsBoolean then LWriter.AppendASCII('true')
+              else LWriter.AppendASCII('false');
+              Dec(LDepth);
+            end;
+          jtNull:
+            begin
+              LWriter.AppendASCII('null');
+              Dec(LDepth);
+            end;
+          jtNumber:
+            begin
+              LNum := TJSONNumber(LData);
+              case LNum.NumberType of
+                ntInteger: LWriter.AppendASCII(IntToStr(LNum.AsInteger));
+                ntInt64:   LWriter.AppendASCII(IntToStr(LNum.AsInt64));
+                ntQWord:   LWriter.AppendASCII(UIntToStr(LNum.AsQWord));
+              else
+                LWriter.AppendASCII(FormatCompactJsonFloat(LNum.AsFloat));
+              end;
+              Dec(LDepth);
+            end;
+        else
+          raise EAudio.Create('Unknown JSON output value type');
+        end;
+        Continue;
+      end;
+
+      LIndex := LFrames[LFrame].Next;
+      if LIndex = LData.Count then
+      begin
+        if LData.JSONType = jtArray then LWriter.AppendASCII(']')
+        else LWriter.AppendASCII('}');
+        Dec(LDepth);
+        Continue;
+      end;
+      if LIndex > 0 then
+        LWriter.AppendASCII(',');
+      if LData.JSONType = jtObject then
+      begin
+        LObject := TJSONObject(LData);
+        LWriter.AppendQuoted(LObject.Names[LIndex], False);
+        LWriter.AppendASCII(':');
+      end;
+      Inc(LFrames[LFrame].Next);
+      Push(LData.Items[LIndex]);
+    end;
+    Result := NativeJSONText(LWriter.Finish);
+  finally
+    LWriter.Free;
+  end;
+end;
 
 function EncodeToneRigJson(const ARig: TRoleToneRig): TJSONObject;
 var
@@ -790,19 +983,183 @@ var
   LCur: TJSONObject;
 begin
   LStatus := AStartResp.Get('status', '');
-  if (LStatus = 'completed') or (LStatus = 'failed') then
-    Exit(TJSONObject(AStartResp.Clone));
+  if (LStatus = 'completed') or (LStatus = 'failed') or (LStatus = 'cancelled') then
+  begin
+    Result := TJSONObject(AStartResp.Clone);
+    if Result.Find('timed_out') = nil then Result.Add('timed_out', False);
+    Exit;
+  end;
   LTaskId := AStartResp.Get('task_id', '');
   Need(LTaskId <> '', 'Mastering start response missing task_id');
-  LDeadline := GetTickCount64 + QWord(Max(5, Min(1800, ATimeoutSec))) * 1000;
+  LDeadline := GetTickCount64 + QWord(Max(1, Min(7200, ATimeoutSec))) * 1000;
   repeat
     Sleep(350);
     LCur := FClient.GetJson('/api/studio/master-status?task=' + UrlEncodeParam(LTaskId));
     LStatus := LCur.Get('status', '');
-    if (LStatus = 'completed') or (LStatus = 'failed') or (GetTickCount64 >= LDeadline) then
+    if (LStatus = 'completed') or (LStatus = 'failed') or (LStatus = 'cancelled') then
+    begin
+      if LCur.Find('timed_out') = nil then LCur.Add('timed_out', False);
       Exit(LCur);
+    end;
+    if GetTickCount64 >= LDeadline then
+    begin
+      if LCur.Find('timed_out') <> nil then LCur.Delete('timed_out');
+      LCur.Add('timed_out', True);
+      Exit(LCur);
+    end;
     LCur.Free;
   until False;
+end;
+
+function TStudioMcpEngine.IsInstrumentalKind(const AKind: String): Boolean;
+var
+  LK: String;
+begin
+  LK := LowerCase(Trim(AKind));
+  Result := (Pos('instrumental_', LK) = 1) or (LK = 'stream_generate');
+end;
+
+function TStudioMcpEngine.EntrySnapshotHash(const AEntry: TJSONObject): String;
+begin
+  if AEntry = nil then Exit('');
+  Result := Trim(AEntry.Get('entry_snapshot_sha256', ''));
+  if Result = '' then
+    Result := Trim(AEntry.Get('snapshot_sha256', ''));
+end;
+
+function TStudioMcpEngine.ResolveWaitTimeoutSec(const AArgs: TJSONObject;
+  const ADefaultSec: Integer): Integer;
+var
+  LV: Integer;
+begin
+  LV := JsonInt(AArgs, 'wait_timeout_sec', ADefaultSec);
+  Result := Max(1, Min(7200, LV));
+end;
+
+function TStudioMcpEngine.NormalizeAuxPercussionArg(const AArgs: TJSONObject): String;
+var
+  D: TJSONData;
+begin
+  Result := 'auto';
+  if AArgs = nil then Exit;
+  D := AArgs.Find('aux_percussion');
+  if D = nil then Exit;
+  if D.JSONType = jtBoolean then
+  begin
+    if D.AsBoolean then Result := 'auto' else Result := 'none';
+  end
+  else if D.JSONType = jtString then
+  begin
+    Result := LowerCase(Trim(D.AsString));
+    if Result = '' then Result := 'auto';
+  end;
+end;
+
+function TStudioMcpEngine.InferOperationFromJobKind(const AKind: String;
+  const ACount: Integer): String;
+var
+  LK: String;
+begin
+  if ACount > 1 then Exit('batch');
+  LK := LowerCase(Trim(AKind));
+  if LK = 'instrumental_reperform' then Exit('reperform');
+  if LK = 'instrumental_regenerate' then Exit('inpaint');
+  if LK = 'instrumental_generate' then Exit('learn_clip');
+  if LK = 'instrumental_style' then Exit('generate');
+  Result := 'generate';
+end;
+
+function TStudioMcpEngine.ShouldGateCompletedOutput(const AOutput,
+  AArtifactSummary: TJSONObject; out ASkipReason: String): Boolean;
+var
+  LSt: String;
+begin
+  ASkipReason := '';
+  if AOutput = nil then
+  begin
+    ASkipReason := 'empty_output';
+    Exit(False);
+  end;
+  if (AArtifactSummary <> nil) and AArtifactSummary.Get('queued', False) then
+  begin
+    ASkipReason := 'queued_async';
+    Exit(False);
+  end;
+  if AOutput.Find('queued_count') <> nil then
+  begin
+    ASkipReason := 'queued_async';
+    Exit(False);
+  end;
+  if AOutput.Get('timed_out', False) then
+  begin
+    ASkipReason := 'timed_out';
+    Exit(False);
+  end;
+  if AOutput.Find('completed_count') <> nil then
+  begin
+    if AOutput.Get('completed_count', 0) <= 0 then
+    begin
+      if AOutput.Get('cancelled_count', 0) > 0 then ASkipReason := 'cancelled'
+      else if AOutput.Get('failed_count', 0) > 0 then ASkipReason := 'failed'
+      else if AOutput.Get('active_count', 0) > 0 then ASkipReason := 'still_active'
+      else ASkipReason := 'no_completed_output';
+      Exit(False);
+    end;
+    Exit(True);
+  end;
+  if AOutput.Find('status') <> nil then
+  begin
+    LSt := LowerCase(Trim(AOutput.Get('status', '')));
+    if LSt = 'completed' then Exit(True);
+    if LSt = 'failed' then ASkipReason := 'failed'
+    else if LSt = 'cancelled' then ASkipReason := 'cancelled'
+    else if (LSt = 'queued') or (LSt = 'running') then ASkipReason := 'not_completed'
+    else ASkipReason := 'incomplete_status';
+    Exit(False);
+  end;
+  Result := True;
+end;
+
+procedure TStudioMcpEngine.DeduplicateCollabReviewObj(const AObj: TJSONObject);
+begin
+  if AObj = nil then Exit;
+  if (AObj.Find('review') <> nil) and (AObj.Find('review').JSONType = jtObject) then
+  begin
+    if AObj.Find('verdict') <> nil then AObj.Delete('verdict');
+    if AObj.Find('closing_summary') <> nil then AObj.Delete('closing_summary');
+    if AObj.Find('reviewed_by') <> nil then AObj.Delete('reviewed_by');
+    if AObj.Find('suggested_actions') <> nil then AObj.Delete('suggested_actions');
+    if AObj.Find('comments') <> nil then AObj.Delete('comments');
+  end;
+end;
+
+procedure TStudioMcpEngine.SlimJobStyleSourceInPlace(const AJob: TJSONObject;
+  const AIncludeStyleSource: Boolean);
+var
+  LReq, LSrc, LSlim: TJSONObject;
+  procedure SlimField(const AContainer: TJSONObject; const AField: String);
+  begin
+    if (AContainer = nil) or (AContainer.Find(AField) = nil) or
+       (AContainer.Find(AField).JSONType <> jtObject) then Exit;
+    LSrc := AContainer.Objects[AField];
+    LSlim := TJSONObject.Create;
+    if LSrc.Get('id', '') <> '' then LSlim.Add('id', LSrc.Get('id', ''));
+    if LSrc.Get('name', '') <> '' then LSlim.Add('name', LSrc.Get('name', ''));
+    if LSrc.Get('sha256', '') <> '' then LSlim.Add('sha256', LSrc.Get('sha256', ''));
+    if LSrc.Get('source_job_id', '') <> '' then LSlim.Add('source_job_id', LSrc.Get('source_job_id', ''));
+    LSlim.Add('omitted', True);
+    LSlim.Add('hint', 'Pass include_style_source=true to include full embedded style matrices');
+    AContainer.Delete(AField);
+    AContainer.Add(AField, LSlim);
+  end;
+begin
+  if AIncludeStyleSource or (AJob = nil) then Exit;
+  if (AJob.Find('request') <> nil) and (AJob.Find('request').JSONType = jtObject) then
+  begin
+    LReq := AJob.Objects['request'];
+    SlimField(LReq, 'style_source');
+    SlimField(LReq, 'base_style_source');
+  end;
 end;
 
 function TStudioMcpEngine.IsCollabOperationGated(const AOperation: String;
@@ -817,13 +1174,13 @@ begin
   if not AStatusObj.Get('enabled', False) then Exit(False);
   LOp := LowerCase(Trim(AOperation));
   LGated := nil;
-  if (AStatusObj.Find('gated_operations') <> nil) and
-     (AStatusObj.Find('gated_operations').JSONType = jtArray) then
-    LGated := AStatusObj.Arrays['gated_operations']
-  else if (AStatusObj.Find('config') <> nil) and (AStatusObj.Find('config').JSONType = jtObject) and
+  if (AStatusObj.Find('config') <> nil) and (AStatusObj.Find('config').JSONType = jtObject) and
      (AStatusObj.Objects['config'].Find('gated_operations') <> nil) and
      (AStatusObj.Objects['config'].Find('gated_operations').JSONType = jtArray) then
-    LGated := AStatusObj.Objects['config'].Arrays['gated_operations'];
+    LGated := AStatusObj.Objects['config'].Arrays['gated_operations']
+  else if (AStatusObj.Find('gated_operations') <> nil) and
+     (AStatusObj.Find('gated_operations').JSONType = jtArray) then
+    LGated := AStatusObj.Arrays['gated_operations'];
   if LGated <> nil then
   begin
     for I := 0 to LGated.Count - 1 do
@@ -839,7 +1196,7 @@ function TStudioMcpEngine.AwaitCollabReleaseInternal(const AReviewId: String;
 var
   LDeadline: QWord;
   LPoll: Integer;
-  LRev: TJSONObject;
+  LRev, LCanonRev: TJSONObject;
   LState: String;
   LReleased: Boolean;
 begin
@@ -864,25 +1221,30 @@ begin
         Result.Add('reviewer_agent_id', LRev.Get('reviewer_agent_id', LRev.Get('claimed_by', '')));
         Result.Add('operation', LRev.Get('operation', ''));
         Result.Add('title', LRev.Get('title', ''));
+        Result.Add('comment_count', LRev.Get('comment_count', 0));
         if LReleased then
         begin
+          { [MCP-11] Emit ONE canonical nested review object — never duplicate
+            verdict, closing_summary, reviewed_by, suggested_actions, or comments at root. }
           if (LRev.Find('review') <> nil) and (LRev.Find('review').JSONType = jtObject) then
-          begin
-            Result.Add('verdict', LRev.Objects['review'].Get('verdict', LRev.Get('verdict', '')));
-            Result.Add('closing_summary', LRev.Objects['review'].Get('closing_summary', ''));
-            Result.Add('reviewed_by', LRev.Objects['review'].Get('reviewed_by', ''));
-            if LRev.Objects['review'].Find('suggested_actions') <> nil then
-              Result.Add('suggested_actions', LRev.Objects['review'].Find('suggested_actions').Clone);
-            if LRev.Objects['review'].Find('comments') <> nil then
-              Result.Add('comments', LRev.Objects['review'].Find('comments').Clone);
-            Result.Add('review', LRev.Objects['review'].Clone);
-          end
+            Result.Add('review', LRev.Objects['review'].Clone)
           else
           begin
-            Result.Add('verdict', LRev.Get('verdict', ''));
-            Result.Add('closing_summary', LRev.Get('closing_summary', ''));
-            if LRev.Find('comments') <> nil then
-              Result.Add('comments', LRev.Find('comments').Clone);
+            LCanonRev := TJSONObject.Create;
+            LCanonRev.Add('state', LState);
+            LCanonRev.Add('verdict', LRev.Get('verdict', ''));
+            LCanonRev.Add('reviewed_by', LRev.Get('reviewer_agent_id', LRev.Get('claimed_by', '')));
+            LCanonRev.Add('closed_at_ms', LRev.Get('closed_at_ms', Int64(0)));
+            LCanonRev.Add('closing_summary', LRev.Get('closing_summary', ''));
+            if (LRev.Find('suggested_actions') <> nil) and (LRev.Find('suggested_actions').JSONType = jtArray) then
+              LCanonRev.Add('suggested_actions', LRev.Arrays['suggested_actions'].Clone)
+            else
+              LCanonRev.Add('suggested_actions', TJSONArray.Create);
+            if (LRev.Find('comments') <> nil) and (LRev.Find('comments').JSONType = jtArray) then
+              LCanonRev.Add('comments', LRev.Arrays['comments'].Clone)
+            else
+              LCanonRev.Add('comments', TJSONArray.Create);
+            Result.Add('review', LCanonRev);
           end;
           if LRev.Find('output') <> nil then
             Result.Add('output', LRev.Find('output').Clone)
@@ -893,7 +1255,6 @@ begin
         begin
           Result.Add('remaining_ms', LRev.Get('remaining_ms', Int64(0)));
           Result.Add('expires_at_ms', LRev.Get('expires_at_ms', Int64(0)));
-          Result.Add('comment_count', LRev.Get('comment_count', 0));
           Result.Add('message', 'Output remains locked pending Collaborator review or timeout expiration.');
         end;
       finally
@@ -911,13 +1272,36 @@ function TStudioMcpEngine.MaybeGateOutputForCollab(const AOperation, ATitle: Str
   const AWaitForReview: Boolean; const AMaxWaitSec: Integer): TJSONObject;
 var
   LStatus, LReq, LGate, LAwait: TJSONObject;
-  LReviewId: String;
+  LReviewId, LSkipReason: String;
 begin
   LStatus := nil;
   try
     if not IsCollabOperationGated(AOperation, LStatus) then
     begin
       AArtifactSummary.Free;
+      Exit(AOutput);
+    end;
+
+    { [MCP-08] NEVER create a Collaborator Review Gate for failed, cancelled,
+      timed-out, or async-queued jobs that have not produced a completed output! }
+    if not ShouldGateCompletedOutput(AOutput, AArtifactSummary, LSkipReason) then
+    begin
+      AArtifactSummary.Free;
+      if AOutput <> nil then
+      begin
+        if AOutput.Find('collab_gated') <> nil then AOutput.Delete('collab_gated');
+        AOutput.Add('collab_gated', False);
+        if AOutput.Find('collab_gate_skipped_reason') <> nil then AOutput.Delete('collab_gate_skipped_reason');
+        AOutput.Add('collab_gate_skipped_reason', LSkipReason);
+        if (LSkipReason = 'timed_out') or (LSkipReason = 'queued_async') or
+           (LSkipReason = 'still_active') or (LSkipReason = 'not_completed') then
+        begin
+          if AOutput.Find('collab_next_action') <> nil then AOutput.Delete('collab_next_action');
+          AOutput.Add('collab_next_action',
+            'Output is not yet completed, so no Collaborator Review lock was opened. ' +
+            'Call studio_wait_jobs(job_ids=[...], gate_on_complete=true) or collab_submit_review once completed.');
+        end;
+      end;
       Exit(AOutput);
     end;
 
@@ -979,11 +1363,32 @@ end;
 function TStudioMcpEngine.ProjectCompactJob(const AJ: TJSONObject): TJSONObject;
 var
   LProv: TJSONObject;
+  LDone, LTotal: Int64;
 begin
   Result := TJSONObject.Create;
   Result.Add('job_id', AJ.Get('job_id', ''));
   Result.Add('kind', AJ.Get('kind', ''));
   Result.Add('status', AJ.Get('status', ''));
+  { [MCP-05] Live progress fields in compact projection }
+  if AJ.Get('stage', '') <> '' then
+    Result.Add('stage', AJ.Get('stage', ''));
+  if (AJ.Find('done') <> nil) or (AJ.Find('total') <> nil) then
+  begin
+    LDone := AJ.Get('done', Int64(0));
+    LTotal := AJ.Get('total', Int64(0));
+    Result.Add('done', LDone);
+    Result.Add('total', LTotal);
+    if LTotal > 0 then
+      Result.Add('progress_pct', Round((Double(LDone) * 100.0 / Double(LTotal)) * 10.0) / 10.0);
+  end;
+  if AJ.Get('progress_unit', '') <> '' then
+    Result.Add('progress_unit', AJ.Get('progress_unit', ''));
+  if AJ.Get('progress_pass', 0) > 0 then
+    Result.Add('progress_pass', AJ.Get('progress_pass', 0));
+  if (AJ.Find('workflow') <> nil) and (AJ.Find('workflow').JSONType = jtObject) then
+    Result.Add('workflow', AJ.Objects['workflow'].Clone);
+  if AJ.Get('cancel_requested', False) then
+    Result.Add('cancel_requested', True);
   if AJ.Get('duration_ms', Int64(0)) > 0 then
     Result.Add('duration_sec', Round((Double(AJ.Get('duration_ms', Int64(0))) / 1000.0) * 10.0) / 10.0);
   if AJ.Get('created_at_ms', Int64(0)) > 0 then
@@ -1005,12 +1410,110 @@ begin
   end;
 end;
 
-function TStudioMcpEngine.ProjectCompactJobXRay(const AX: TJSONObject): TJSONObject;
+function TStudioMcpEngine.ProjectCompactAcousticProfile(const AP: TJSONObject): TJSONObject;
+  procedure CopyField(const AKey: String);
+  var D: TJSONData;
+  begin
+    D := AP.Find(AKey);
+    if D <> nil then Result.Add(AKey, D.Clone);
+  end;
+begin
+  Result := TJSONObject.Create;
+  if AP = nil then Exit;
+  CopyField('timbre_family');
+  CopyField('spectral_centroid_hz');
+  CopyField('rolloff85_hz');
+  CopyField('brightness');
+  CopyField('sub_weight');
+  CopyField('grit');
+  CopyField('guitar_fuzz');
+  CopyField('space_tail');
+  CopyField('stereo_width');
+  CopyField('swing_ratio');
+  CopyField('meter_numerator');
+  CopyField('pulse_subdivision');
+end;
+
+function TStudioMcpEngine.ProjectCompactAdaptiveTimbre(const AT: TJSONObject): TJSONObject;
 var
-  LG, LExt, LOutProvs: TJSONObject;
   LPIn, LPOut: TJSONArray;
+  LP, LRow: TJSONObject;
   I: Integer;
 begin
+  Result := TJSONObject.Create;
+  if AT = nil then Exit;
+  Result.Add('enabled', AT.Get('enabled', False));
+  if AT.Find('alignment_pct') <> nil then
+    Result.Add('alignment_pct', AT.Get('alignment_pct', 0));
+  if AT.Get('priority', '') <> '' then
+    Result.Add('priority', AT.Get('priority', ''));
+  if (AT.Find('voice_transfers') <> nil) and (AT.Find('voice_transfers').JSONType = jtArray) then
+    Result.Add('voice_transfer_count', AT.Arrays['voice_transfers'].Count);
+  if (AT.Find('parts') <> nil) and (AT.Find('parts').JSONType = jtArray) then
+  begin
+    LPIn := AT.Arrays['parts'];
+    LPOut := TJSONArray.Create;
+    for I := 0 to LPIn.Count - 1 do
+    begin
+      if LPIn[I].JSONType <> jtObject then Continue;
+      LP := LPIn.Objects[I];
+      LRow := TJSONObject.Create;
+      if LP.Find('role') <> nil then LRow.Add('role', LP.Find('role').Clone);
+      if LP.Get('instrument_id', '') <> '' then LRow.Add('instrument_id', LP.Get('instrument_id', ''));
+      if LP.Find('gain_db') <> nil then LRow.Add('gain_db', LP.Find('gain_db').Clone);
+      if LP.Find('tilt_db') <> nil then LRow.Add('tilt_db', LP.Find('tilt_db').Clone);
+      LPOut.Add(LRow);
+    end;
+    Result.Add('parts', LPOut);
+  end;
+end;
+
+function TStudioMcpEngine.ProjectCompactToneRigs(const ARigs: TJSONArray): TJSONArray;
+const
+  CRoles: array[0..2] of String = ('bass', 'chords', 'lead');
+var
+  I: Integer;
+  LR, LOut: TJSONObject;
+begin
+  Result := TJSONArray.Create;
+  if ARigs = nil then Exit;
+  for I := 0 to Min(2, ARigs.Count - 1) do
+  begin
+    if ARigs[I].JSONType <> jtObject then Continue;
+    LR := ARigs.Objects[I];
+    if not LR.Get('enabled', False) then Continue;
+    LOut := TJSONObject.Create;
+    LOut.Add('role', CRoles[I]);
+    if LR.Get('preset_id', '') <> '' then LOut.Add('preset_id', LR.Get('preset_id', ''));
+    if LR.Get('drive_enabled', False) then
+    begin
+      LOut.Add('drive', LR.Get('drive_amount', 0.0));
+      LOut.Add('fuzz', LR.Get('fuzz_amount', 0.0));
+    end;
+    if LR.Get('mod_enabled', False) then
+    begin
+      LOut.Add('mod_kind', LR.Get('mod_kind', ''));
+      LOut.Add('mod_mix', LR.Get('mod_mix', 0.0));
+    end;
+    if LR.Get('delay_enabled', False) then
+      LOut.Add('delay_mix', LR.Get('delay_mix', 0.0));
+    if LR.Get('reverb_enabled', False) then
+      LOut.Add('reverb_mix', LR.Get('reverb_mix', 0.0));
+    if LR.Get('warmth_enabled', False) then
+      LOut.Add('stereo_width', LR.Get('stereo_width', 0.0));
+    Result.Add(LOut);
+  end;
+end;
+
+function TStudioMcpEngine.ProjectCompactJobXRay(const AX: TJSONObject): TJSONObject;
+var
+  LG, LExt, LOutProvs, LProd, LPhr, LMst, LPartIn, LPartOut, LPhys, LAux: TJSONObject;
+  LPIn, LPOut: TJSONArray;
+  LPlanSha: String;
+  I: Integer;
+begin
+  { [MCP-03] & [MCP-14] Crisp <3 KB compact projection (omits huge voice_transfers,
+    band_timbres/beat_phase arrays, score cells, and per-bar production/phrase arrays). }
   Result := TJSONObject.Create;
   Result.Add('job_id', AX.Get('job_id', ''));
   Result.Add('kind', AX.Get('kind', ''));
@@ -1019,17 +1522,49 @@ begin
   Result.Add('tonic', AX.Get('tonic', 0));
   Result.Add('duration_ms', AX.Get('duration_ms', Int64(0)));
   Result.Add('seed', AX.Get('seed', Int64(0)));
-  Result.Add('plan_sha256', AX.Get('plan_sha256', ''));
+  LPlanSha := AX.Get('plan_sha256', '');
+  if Length(LPlanSha) > 16 then LPlanSha := Copy(LPlanSha, 1, 16);
+  Result.Add('plan_sha256', LPlanSha);
   Result.Add('project_id', AX.Get('project_id', ''));
   if AX.Find('instruments') <> nil then Result.Add('instruments', AX.Find('instruments').Clone);
+  if (AX.Find('levels') <> nil) and (AX.Find('levels').JSONType = jtArray) then
+    Result.Add('levels', AX.Arrays['levels'].Clone);
   if AX.Get('variant_summary', '') <> '' then Result.Add('variant_summary', AX.Get('variant_summary', ''));
   if AX.Get('parent_job_id', '') <> '' then Result.Add('parent_job_id', AX.Get('parent_job_id', ''));
   if AX.Find('harmonic_clash_guard') <> nil then Result.Add('harmonic_clash_guard', AX.Get('harmonic_clash_guard', False));
-  if AX.Find('physical_modeling') <> nil then Result.Add('physical_modeling', AX.Find('physical_modeling').Clone);
-  if AX.Find('adaptive_timbre') <> nil then Result.Add('adaptive_timbre', AX.Find('adaptive_timbre').Clone);
-  if AX.Find('acoustic_profile') <> nil then Result.Add('acoustic_profile', AX.Find('acoustic_profile').Clone);
-  if AX.Find('tone_rigs') <> nil then Result.Add('tone_rigs', AX.Find('tone_rigs').Clone);
-  if AX.Find('extraction') <> nil then
+  if (AX.Find('physical_modeling') <> nil) and (AX.Find('physical_modeling').JSONType = jtObject) then
+  begin
+    LPhys := AX.Objects['physical_modeling'];
+    LOutProvs := TJSONObject.Create;
+    LOutProvs.Add('enabled', LPhys.Get('enabled', False));
+    LOutProvs.Add('active', LPhys.Get('active', False));
+    if LPhys.Get('quality', '') <> '' then LOutProvs.Add('quality', LPhys.Get('quality', ''));
+    Result.Add('physical_modeling', LOutProvs);
+  end;
+  if (AX.Find('aux_percussion') <> nil) and (AX.Find('aux_percussion').JSONType = jtObject) then
+  begin
+    LAux := AX.Objects['aux_percussion'];
+    LOutProvs := TJSONObject.Create;
+    LOutProvs.Add('configured', LAux.Get('configured', 'auto'));
+    LOutProvs.Add('active', LAux.Get('active', False));
+    if LAux.Get('stem_bus', '') <> '' then LOutProvs.Add('stem_bus', LAux.Get('stem_bus', ''));
+    if (LAux.Find('active_kinds') <> nil) and (LAux.Find('active_kinds').JSONType = jtArray) then
+      LOutProvs.Add('active_kinds', LAux.Arrays['active_kinds'].Clone);
+    LOutProvs.Add('active_bars', LAux.Get('active_bars', 0));
+    LOutProvs.Add('total_bars', LAux.Get('total_bars', 0));
+    LOutProvs.Add('hits', LAux.Get('hits', 0));
+    if LAux.Get('cowbell_hits', 0) > 0 then LOutProvs.Add('cowbell_hits', LAux.Get('cowbell_hits', 0));
+    if LAux.Get('rim_clave_hits', 0) > 0 then LOutProvs.Add('rim_clave_hits', LAux.Get('rim_clave_hits', 0));
+    if LAux.Get('shaker_tambourine_hits', 0) > 0 then LOutProvs.Add('shaker_tambourine_hits', LAux.Get('shaker_tambourine_hits', 0));
+    Result.Add('aux_percussion', LOutProvs);
+  end;
+  if (AX.Find('adaptive_timbre') <> nil) and (AX.Find('adaptive_timbre').JSONType = jtObject) then
+    Result.Add('adaptive_timbre', ProjectCompactAdaptiveTimbre(AX.Objects['adaptive_timbre']));
+  if (AX.Find('acoustic_profile') <> nil) and (AX.Find('acoustic_profile').JSONType = jtObject) then
+    Result.Add('acoustic_profile', ProjectCompactAcousticProfile(AX.Objects['acoustic_profile']));
+  if (AX.Find('tone_rigs') <> nil) and (AX.Find('tone_rigs').JSONType = jtArray) then
+    Result.Add('tone_rigs', ProjectCompactToneRigs(AX.Arrays['tone_rigs']));
+  if (AX.Find('extraction') <> nil) and (AX.Find('extraction').JSONType = jtObject) then
   begin
     LExt := AX.Objects['extraction'];
     LOutProvs := TJSONObject.Create;
@@ -1041,35 +1576,95 @@ begin
     LOutProvs.Add('kick_hits', LExt.Get('kick_hits', 0));
     LOutProvs.Add('snare_hits', LExt.Get('snare_hits', 0));
     LOutProvs.Add('hat_hits', LExt.Get('hat_hits', 0));
+    if LExt.Find('aux_hits') <> nil then
+      LOutProvs.Add('aux_hits', LExt.Get('aux_hits', 0));
     Result.Add('extraction', LOutProvs);
   end;
-  if (AX.Find('graph') <> nil) and (AX.Find('graph').JSONType = jtObject) then
-  begin
+  LG := nil;
+  if (AX.Find('wfc_graph') <> nil) and (AX.Find('wfc_graph').JSONType = jtObject) then
+    LG := AX.Objects['wfc_graph']
+  else if (AX.Find('graph') <> nil) and (AX.Find('graph').JSONType = jtObject) then
     LG := AX.Objects['graph'];
+  if LG <> nil then
+  begin
     LOutProvs := TJSONObject.Create;
     LOutProvs.Add('provider_count', LG.Get('provider_count', 0));
     LOutProvs.Add('total_tokens', LG.Get('total_tokens', 0));
     LOutProvs.Add('total_states', LG.Get('total_states', 0));
     LOutProvs.Add('health', LG.Get('health', ''));
-    LOutProvs.Add('diagnosis', LG.Get('diagnosis', ''));
+    if LG.Get('diagnosis', '') <> '' then LOutProvs.Add('diagnosis', LG.Get('diagnosis', ''));
     if (LG.Find('providers') <> nil) and (LG.Find('providers').JSONType = jtArray) then
     begin
       LPIn := LG.Arrays['providers'];
       LPOut := TJSONArray.Create;
       for I := 0 to LPIn.Count - 1 do
         if LPIn[I].JSONType = jtObject then
-          LPOut.Add(TJSONObject.Create([
-            'key', LPIn.Objects[I].Get('key', ''),
-            'tokens', LPIn.Objects[I].Get('tokens', 0),
-            'states', LPIn.Objects[I].Get('states', 0),
-            'health', LPIn.Objects[I].Get('health', '')
-          ]));
+          LPOut.Add(LPIn.Objects[I].Get('key', '') + ':' +
+            IntToStr(LPIn.Objects[I].Get('tokens', 0)) + 't/' +
+            IntToStr(LPIn.Objects[I].Get('states', 0)) + 's(' +
+            LPIn.Objects[I].Get('health', '') + ')');
       LOutProvs.Add('providers', LPOut);
     end;
-    Result.Add('graph', LOutProvs);
+    Result.Add('wfc_graph', LOutProvs);
   end;
-  if AX.Find('parts') <> nil then Result.Add('parts', AX.Find('parts').Clone);
-  if AX.Find('masters') <> nil then Result.Add('masters', AX.Find('masters').Clone);
+  if (AX.Find('production_graph') <> nil) and (AX.Find('production_graph').JSONType = jtObject) then
+  begin
+    LProd := AX.Objects['production_graph'];
+    LOutProvs := TJSONObject.Create;
+    LOutProvs.Add('learned_from_corpus', LProd.Get('learned_from_corpus', False));
+    LOutProvs.Add('learned_bar_count', LProd.Get('learned_bar_count', 0));
+    if LProd.Get('arc_summary', '') <> '' then LOutProvs.Add('arc_summary', LProd.Get('arc_summary', ''));
+    if LProd.Get('texture_summary', '') <> '' then LOutProvs.Add('texture_summary', LProd.Get('texture_summary', ''));
+    if LProd.Get('feel_summary', '') <> '' then LOutProvs.Add('feel_summary', LProd.Get('feel_summary', ''));
+    if LProd.Get('fx_summary', '') <> '' then LOutProvs.Add('fx_summary', LProd.Get('fx_summary', ''));
+    if LProd.Get('has_tempo_variation', False) then
+    begin
+      LOutProvs.Add('has_tempo_variation', True);
+      LOutProvs.Add('min_bpm', LProd.Get('min_bpm', 0));
+      LOutProvs.Add('max_bpm', LProd.Get('max_bpm', 0));
+    end;
+    Result.Add('production_graph', LOutProvs);
+  end;
+  if (AX.Find('phrase_graph') <> nil) and (AX.Find('phrase_graph').JSONType = jtObject) then
+  begin
+    LPhr := AX.Objects['phrase_graph'];
+    LOutProvs := TJSONObject.Create;
+    LOutProvs.Add('learned_from_corpus', LPhr.Get('learned_from_corpus', False));
+    LOutProvs.Add('mined_motif_count', LPhr.Get('mined_motif_count', 0));
+    if LPhr.Get('phrase_summary', '') <> '' then LOutProvs.Add('phrase_summary', LPhr.Get('phrase_summary', ''));
+    Result.Add('phrase_graph', LOutProvs);
+  end;
+  if (AX.Find('parts') <> nil) and (AX.Find('parts').JSONType = jtArray) then
+  begin
+    LPIn := AX.Arrays['parts'];
+    LPOut := TJSONArray.Create;
+    for I := 0 to LPIn.Count - 1 do
+    begin
+      if LPIn[I].JSONType <> jtObject then Continue;
+      LPartIn := LPIn.Objects[I];
+      LPartOut := TJSONObject.Create;
+      LPartOut.Add('name', LPartIn.Get('name', ''));
+      LPartOut.Add('patch', LPartIn.Get('patch', ''));
+      LPartOut.Add('attacks', LPartIn.Get('attacks', 0));
+      LPartOut.Add('level', LPartIn.Get('level', 75));
+      if LPartIn.Find('mix_gain') <> nil then
+        LPartOut.Add('mix_gain', LPartIn.Find('mix_gain').Clone);
+      LPOut.Add(LPartOut);
+    end;
+    Result.Add('parts', LPOut);
+  end;
+  if (AX.Find('masters') <> nil) and (AX.Find('masters').JSONType = jtObject) then
+  begin
+    LMst := AX.Objects['masters'];
+    LOutProvs := TJSONObject.Create;
+    if (LMst.Find('masters') <> nil) and (LMst.Find('masters').JSONType = jtArray) then
+      LOutProvs.Add('count', LMst.Arrays['masters'].Count)
+    else
+      LOutProvs.Add('count', LMst.Get('count', 0));
+    if LMst.Get('default_master_id', '') <> '' then
+      LOutProvs.Add('default_master_id', LMst.Get('default_master_id', ''));
+    Result.Add('masters', LOutProvs);
+  end;
 end;
 
 function TStudioMcpEngine.ProjectCompactClipXRay(const AX: TJSONObject): TJSONObject;
@@ -1078,10 +1673,17 @@ begin
   Result.Add('title', AX.Get('title', ''));
   Result.Add('duration_sec', AX.Get('duration_sec', 0.0));
   if AX.Find('summary') <> nil then Result.Add('summary', AX.Find('summary').Clone);
-  if AX.Find('acoustic_profile') <> nil then Result.Add('acoustic_profile', AX.Find('acoustic_profile').Clone);
-  if AX.Find('warnings') <> nil then Result.Add('warnings', AX.Find('warnings').Clone);
+  if (AX.Find('acoustic_profile') <> nil) and (AX.Find('acoustic_profile').JSONType = jtObject) then
+    Result.Add('acoustic_profile', ProjectCompactAcousticProfile(AX.Objects['acoustic_profile']));
+  if AX.Find('warnings') <> nil then
+    Result.Add('warnings', AX.Find('warnings').Clone)
+  else if (AX.Find('summary') <> nil) and (AX.Find('summary').JSONType = jtObject) and
+          (AX.Objects['summary'].Find('warnings') <> nil) then
+    Result.Add('warnings', AX.Objects['summary'].Find('warnings').Clone);
   if (AX.Find('bars') <> nil) and (AX.Find('bars').JSONType = jtArray) then
     Result.Add('bar_count', AX.Arrays['bars'].Count);
+  if (AX.Find('drum_patterns') <> nil) and (AX.Find('drum_patterns').JSONType = jtArray) then
+    Result.Add('drum_pattern_count', AX.Arrays['drum_patterns'].Count);
   if (AX.Find('mined_patterns') <> nil) and (AX.Find('mined_patterns').JSONType = jtArray) then
     Result.Add('mined_pattern_count', AX.Arrays['mined_patterns'].Count);
 end;
@@ -1131,12 +1733,21 @@ end;
 { ==== 1. ORIENTATION & CATALOG DISCOVERY ==== }
 
 function TStudioMcpEngine.ToolOverview: TJSONObject;
+type
+  TJobSortItem = record
+    Idx: Integer;
+    CreatedMs: Int64;
+    IsInst: Boolean;
+    Obj: TJSONObject;
+  end;
 var
-  LLib, LClips, LStyles, LJobs, LAlbums, LCollab: TJSONObject;
-  LArr: TJSONArray;
-  I, LCompleted, LRunning, LQueued, LFailed: Integer;
-  LSt: String;
-  LRecent: TJSONArray;
+  LLib, LClips, LStyles, LJobs, LAlbums, LCollab, LCollabOut, LJ: TJSONObject;
+  LArr, LRecent: TJSONArray;
+  LItems: array of TJobSortItem;
+  LTmp: TJobSortItem;
+  I, J, LCount, LCompletedTracks, LRunning, LQueued, LFailed: Integer;
+  LSt, LKind: String;
+  LAnyInst: Boolean;
 begin
   LLib := FClient.GetJson('/api/studio/library-discovery');
   LClips := FClient.GetJson('/api/studio/saved-clips');
@@ -1145,23 +1756,67 @@ begin
   LAlbums := FClient.GetJson('/api/studio/albums');
   LCollab := FClient.GetJson('/api/studio/collab/status');
   try
-    LCompleted := 0; LRunning := 0; LQueued := 0; LFailed := 0;
-    LRecent := TJSONArray.Create;
+    LCompletedTracks := 0; LRunning := 0; LQueued := 0; LFailed := 0;
+    LItems := nil;
+    LCount := 0;
+    LAnyInst := False;
     if (LJobs.Find('jobs') <> nil) and (LJobs.Find('jobs').JSONType = jtArray) then
     begin
       LArr := LJobs.Arrays['jobs'];
+      SetLength(LItems, LArr.Count);
       for I := 0 to LArr.Count - 1 do
       begin
         if LArr[I].JSONType <> jtObject then Continue;
-        LSt := LArr.Objects[I].Get('status', '');
-        if LSt = 'completed' then Inc(LCompleted)
-        else if LSt = 'running' then Inc(LRunning)
+        LJ := LArr.Objects[I];
+        LSt := LowerCase(LJ.Get('status', ''));
+        LKind := LJ.Get('kind', '');
+        if IsInstrumentalKind(LKind) then
+        begin
+          LAnyInst := True;
+          if LSt = 'completed' then Inc(LCompletedTracks);
+        end;
+        if LSt = 'running' then Inc(LRunning)
         else if LSt = 'queued' then Inc(LQueued)
         else if LSt = 'failed' then Inc(LFailed);
-        if LRecent.Count < 8 then
-          LRecent.Add(ProjectCompactJob(LArr.Objects[I]));
+
+        LItems[LCount].Idx := I;
+        LItems[LCount].CreatedMs := LJ.Get('created_at_ms', Int64(0));
+        if (LItems[LCount].CreatedMs <= 0) and (LJ.Find('provenance') <> nil) and
+           (LJ.Find('provenance').JSONType = jtObject) then
+          LItems[LCount].CreatedMs := LJ.Objects['provenance'].Get('created_at_ms', Int64(0));
+        LItems[LCount].IsInst := IsInstrumentalKind(LKind);
+        LItems[LCount].Obj := LJ;
+        Inc(LCount);
       end;
     end;
+
+    { [MCP-01] Sort newest-first (descending created_at_ms; tie-break by original
+      index descending because ListStudioJobs returns chronological oldest->newest). }
+    for I := 0 to LCount - 2 do
+      for J := I + 1 to LCount - 1 do
+        if (LItems[J].CreatedMs > LItems[I].CreatedMs) or
+           ((LItems[J].CreatedMs = LItems[I].CreatedMs) and (LItems[J].Idx > LItems[I].Idx)) then
+        begin
+          LTmp := LItems[I];
+          LItems[I] := LItems[J];
+          LItems[J] := LTmp;
+        end;
+
+    LRecent := TJSONArray.Create;
+    for I := 0 to LCount - 1 do
+    begin
+      if LRecent.Count >= 8 then Break;
+      if LAnyInst and (not LItems[I].IsInst) then Continue;
+      LRecent.Add(ProjectCompactJob(LItems[I].Obj));
+    end;
+
+    { [MCP-01] Remove duplicated gated_operations from collaborator_mode root
+      when config.gated_operations is already present. }
+    LCollabOut := TJSONObject(LCollab.Clone);
+    if (LCollabOut.Find('config') <> nil) and (LCollabOut.Find('config').JSONType = jtObject) and
+       (LCollabOut.Objects['config'].Find('gated_operations') <> nil) and
+       (LCollabOut.Find('gated_operations') <> nil) then
+      LCollabOut.Delete('gated_operations');
 
     Result := TJSONObject.Create;
     Result.Add('server_url', FClient.BaseUrl);
@@ -1176,12 +1831,12 @@ begin
       'saved_clips', IfThen((LClips.Find('clips') <> nil) and (LClips.Find('clips').JSONType = jtArray), LClips.Arrays['clips'].Count, 0),
       'saved_styles', IfThen((LStyles.Find('styles') <> nil) and (LStyles.Find('styles').JSONType = jtArray), LStyles.Arrays['styles'].Count, 0),
       'custom_albums', IfThen((LAlbums.Find('albums') <> nil) and (LAlbums.Find('albums').JSONType = jtArray), LAlbums.Arrays['albums'].Count, 0),
-      'tracks_completed', LCompleted,
+      'tracks_completed', LCompletedTracks,
       'jobs_running', LRunning,
       'jobs_queued', LQueued,
       'jobs_failed', LFailed
     ]));
-    Result.Add('collaborator_mode', LCollab.Clone);
+    Result.Add('collaborator_mode', LCollabOut);
     Result.Add('recent_jobs', LRecent);
   finally
     LCollab.Free;
@@ -1397,7 +2052,7 @@ begin
     LBins := Max(8, Min(256, JsonInt(AArgs, 'bins', 64)));
     Result := FClient.GetJson('/api/studio/library-waveform?revision=' + IntToStr(LRev) +
       '&entry=' + UrlEncodeParam(LEntry.Get('entry_id', '')) +
-      '&snapshot=' + UrlEncodeParam(LEntry.Get('snapshot_sha256', '')) +
+      '&snapshot=' + UrlEncodeParam(EntrySnapshotHash(LEntry)) +
       '&start=' + IntToStr(LStartF) +
       '&end=' + IntToStr(LEndF) +
       '&bins=' + IntToStr(LBins));
@@ -1425,47 +2080,72 @@ var
   LRev, LSr: Integer;
   LFrames, LStartF, LEndF: Int64;
   LStartSec, LEndSec, LProbeBpm: Double;
-  LDetail: String;
+  LClipId, LEntryId, LDetail: String;
 begin
-  LEntry := FindLibraryEntry(JsonStr(AArgs, 'entry_id', ''), LRev);
-  try
-    LSr := Max(1, LEntry.Get('sample_rate', 48000));
-    LFrames := LEntry.Get('frame_count', Int64(0));
-    LStartSec := Max(0.0, JsonNum(AArgs, 'start_sec', 0.0));
-    LEndSec := JsonNum(AArgs, 'end_sec', LStartSec + 30.0);
-    LStartF := Max(Int64(0), Min(LFrames - 1, Round(LStartSec * LSr)));
-    LEndF := Max(LStartF + LSr, Min(LFrames, Round(LEndSec * LSr)));
-    if (LEndF - LStartF) > Int64(LSr) * 120 then
-      LEndF := LStartF + Int64(LSr) * 120;
+  (* [MCP-02] Support direct clip_id OR library {entry_id, start_sec, end_sec} cleanly,
+    reading entry_snapshot_sha256 (with snapshot_sha256 fallback) from library discovery. *)
+  LClipId := Trim(JsonStr(AArgs, 'clip_id', ''));
+  LEntryId := Trim(JsonStr(AArgs, 'entry_id', ''));
+  Need((LClipId <> '') or (LEntryId <> ''),
+    'studio_clip_xray requires either clip_id or entry_id');
+  LProbeBpm := JsonNum(AArgs, 'probe_bpm', 0.0);
+
+  if LClipId <> '' then
+  begin
     LReq := TJSONObject.Create;
     try
-      LReq.Add('revision', LRev);
-      LReq.Add('entry', LEntry.Get('entry_id', ''));
-      LReq.Add('snapshot', LEntry.Get('snapshot_sha256', ''));
-      LReq.Add('start_frame', LStartF);
-      LReq.Add('end_frame', LEndF);
+      LReq.Add('clip_id', LClipId);
       LReq.Add('waveform_bins', 64);
       LReq.Add('include_hpss_audio', False);
-      LProbeBpm := JsonNum(AArgs, 'probe_bpm', 0.0);
       if (LProbeBpm >= 40.0) and (LProbeBpm <= 240.0) then
         LReq.Add('forced_tempo_bpm', Round(LProbeBpm));
       LRaw := FClient.PostJson('/api/studio/clip-xray', LReq);
     finally
       LReq.Free;
     end;
-    LDetail := LowerCase(Trim(JsonStr(AArgs, 'detail', 'compact')));
-    if LDetail = 'full' then
-      Result := LRaw
-    else
-    begin
+  end
+  else
+  begin
+    LEntry := FindLibraryEntry(LEntryId, LRev);
+    try
+      LSr := Max(1, LEntry.Get('sample_rate', 48000));
+      LFrames := LEntry.Get('frame_count', Int64(0));
+      LStartSec := Max(0.0, JsonNum(AArgs, 'start_sec', 0.0));
+      LEndSec := JsonNum(AArgs, 'end_sec', LStartSec + 30.0);
+      LStartF := Max(Int64(0), Min(Max(Int64(0), LFrames - 1), Round(LStartSec * LSr)));
+      LEndF := Max(LStartF + LSr, Min(LFrames, Round(LEndSec * LSr)));
+      if (LEndF - LStartF) > Int64(LSr) * 120 then
+        LEndF := LStartF + Int64(LSr) * 120;
+      LReq := TJSONObject.Create;
       try
-        Result := ProjectCompactClipXRay(LRaw);
+        LReq.Add('revision', LRev);
+        LReq.Add('entry', LEntry.Get('entry_id', LEntryId));
+        LReq.Add('snapshot', EntrySnapshotHash(LEntry));
+        LReq.Add('start_frame', LStartF);
+        LReq.Add('end_frame', LEndF);
+        LReq.Add('waveform_bins', 64);
+        LReq.Add('include_hpss_audio', False);
+        if (LProbeBpm >= 40.0) and (LProbeBpm <= 240.0) then
+          LReq.Add('forced_tempo_bpm', Round(LProbeBpm));
+        LRaw := FClient.PostJson('/api/studio/clip-xray', LReq);
       finally
-        LRaw.Free;
+        LReq.Free;
       end;
+    finally
+      LEntry.Free;
     end;
-  finally
-    LEntry.Free;
+  end;
+
+  LDetail := LowerCase(Trim(JsonStr(AArgs, 'detail', 'compact')));
+  if LDetail = 'full' then
+    Result := LRaw
+  else
+  begin
+    try
+      Result := ProjectCompactClipXRay(LRaw);
+    finally
+      LRaw.Free;
+    end;
   end;
 end;
 
@@ -1561,7 +2241,7 @@ begin
     try
       LReq.Add('kind', 'library');
       LReq.Add('id', LEntry.Get('entry_id', ''));
-      LReq.Add('snapshot_sha256', LEntry.Get('snapshot_sha256', ''));
+      LReq.Add('snapshot_sha256', EntrySnapshotHash(LEntry));
       LReq.Add('discovery_revision', LRev);
       LReq.Add('title', LTitle);
       LReq.Add('sample_rate', LSr);
@@ -1748,7 +2428,7 @@ begin
         Break;
       end;
     Need(LEntry <> nil, 'Library entry not found: ' + LEntryId);
-    LSnap := LEntry.Get('snapshot_sha256', '');
+    LSnap := EntrySnapshotHash(LEntry);
     LSr := Max(1, LEntry.Get('sample_rate', 48000));
     LFrames := LEntry.Get('frame_count', Int64(0));
     LTitle := LEntry.Get('title', LEntry.Get('original_name', LEntryId));
@@ -1887,7 +2567,7 @@ begin
     LIds := TStringList.Create;
     try
       LIds.Add(LJobId);
-      LWait := WaitForJobsInternal(LIds, 'all', 1200, 1000, LAlbumId);
+      LWait := WaitForJobsInternal(LIds, 'all', ResolveWaitTimeoutSec(AArgs, 1800), 1000, LAlbumId);
     finally
       LIds.Free;
       LEnq.Free;
@@ -1994,7 +2674,7 @@ begin
     LJobId := NextId('music');
     LEvo := Max(0, Min(10, JsonInt(AArgs, 'evolution_steps', 0)));
     LOrch := LowerCase(Trim(JsonStr(AArgs, 'orchestration_mode', 'auto')));
-    LAux := LowerCase(Trim(JsonStr(AArgs, 'aux_percussion', 'auto')));
+    LAux := NormalizeAuxPercussionArg(AArgs);
     LAdapt := Max(0, Min(100, JsonInt(AArgs, 'adaptive_timbre_pct', 0)));
     LPhysOn := JsonBool(AArgs, 'physical_strings', True);
     LPhysQual := LowerCase(Trim(JsonStr(AArgs, 'physical_quality', 'studio')));
@@ -2061,7 +2741,7 @@ begin
     LIds := TStringList.Create;
     try
       LIds.Add(LJobId);
-      LWait := WaitForJobsInternal(LIds, 'all', Max(300, LDurSec * 3), 1000, LAlbumId);
+      LWait := WaitForJobsInternal(LIds, 'all', ResolveWaitTimeoutSec(AArgs, 1800), 1000, LAlbumId);
     finally
       LIds.Free;
       LEnq.Free;
@@ -2130,7 +2810,7 @@ begin
     LIds := TStringList.Create;
     try
       LIds.Add(LJobId);
-      LWait := WaitForJobsInternal(LIds, 'all', Max(300, LDurSec * 3), 1000, LAlbumId);
+      LWait := WaitForJobsInternal(LIds, 'all', ResolveWaitTimeoutSec(AArgs, 1800), 1000, LAlbumId);
     finally
       LIds.Free;
       LEnq.Free;
@@ -2150,10 +2830,10 @@ end;
 
 function TStudioMcpEngine.ToolBatchGenerate(const AArgs: TJSONObject): TJSONObject;
 var
-  LStyleId, LAlbumId, LJobId: String;
+  LStyleId, LAlbumId, LJobId, LFirstJobId: String;
   LCount, LDurSec, LSeedStart, LSeedStep, LSeed, I: Integer;
   LEnq, LOut, LWait, LSummary: TJSONObject;
-  LQueuedArr: TJSONArray;
+  LQueuedArr, LSumIds: TJSONArray;
   LIds: TStringList;
 begin
   LStyleId := Trim(JsonStr(AArgs, 'style_id', ''));
@@ -2183,7 +2863,7 @@ begin
 
     if JsonBool(AArgs, 'wait', False) then
     begin
-      LWait := WaitForJobsInternal(LIds, 'all', JsonInt(AArgs, 'wait_timeout_sec', 1800), 1500, LAlbumId);
+      LWait := WaitForJobsInternal(LIds, 'all', ResolveWaitTimeoutSec(AArgs, 1800), 1500, LAlbumId);
       LWait.Add('style_id', LStyleId);
       LWait.Add('requested_count', LCount);
       LWait.Add('duration_seconds', LDurSec);
@@ -2200,9 +2880,26 @@ begin
       LOut.Add('job_ids', TJSONArray.Create);
       for I := 0 to LIds.Count - 1 do LOut.Arrays['job_ids'].Add(LIds[I]);
       LOut.Add('items', LQueuedArr);
-      LOut.Add('hint', 'Call studio_wait_jobs(job_ids=..., auto_album_id=...) to wait natively without LLM polling turns.');
+      LOut.Add('hint', 'Call studio_wait_jobs(job_ids=..., auto_album_id=..., gate_on_complete=true) to wait natively without LLM polling turns.');
     end;
+
+    { [MCP-07] Include job_ids and first job_id in batch artifact_summary so Review Center
+      cards expose clickable "Open in Stage" buttons for batch tracks. }
+    LSumIds := TJSONArray.Create;
+    if (LOut.Find('completed') <> nil) and (LOut.Find('completed').JSONType = jtArray) and
+       (LOut.Arrays['completed'].Count > 0) then
+    begin
+      for I := 0 to LOut.Arrays['completed'].Count - 1 do
+        LSumIds.Add(LOut.Arrays['completed'].Strings[I]);
+    end
+    else
+      for I := 0 to LIds.Count - 1 do
+        LSumIds.Add(LIds[I]);
+    if LSumIds.Count > 0 then LFirstJobId := LSumIds.Strings[0] else LFirstJobId := '';
+
     LSummary := TJSONObject.Create(['style_id', LStyleId, 'count', LCount, 'duration_seconds', LDurSec, 'album_id', LAlbumId]);
+    if LFirstJobId <> '' then LSummary.Add('job_id', LFirstJobId);
+    LSummary.Add('job_ids', LSumIds);
     Result := MaybeGateOutputForCollab('batch',
       'Batch generate ' + IntToStr(LCount) + ' tracks (' + IntToStr(LDurSec) + 's)',
       LSummary, LOut, JsonBool(AArgs, 'wait_for_review', False));
@@ -2217,8 +2914,8 @@ var
   LXRay, LWrite, LRigObj: TJSONObject;
   LOwnsXRay, LAnyRig: Boolean;
   LJobId, LPhysQual, LPerc, LLabel: String;
-  LInsts, LRigsOut: TJSONArray;
-  LAdapt, I: Integer;
+  LInsts, LRigsOut, LLevelsOut: TJSONArray;
+  LAdapt, LLvlVal, I: Integer;
 begin
   if AParentXRayCache <> nil then
   begin
@@ -2279,6 +2976,29 @@ begin
       if AVariant.Find('enabled_parts') <> nil then
         LWrite.Add('enabled_parts', ParsePartsMask(AVariant.Find('enabled_parts'), True));
 
+      { [MCP-12] Optional 6-part mix fader levels 0..150 [bass, chords, lead, kick, snare, hat] }
+      if (AVariant.Find('levels') <> nil) and (AVariant.Find('levels').JSONType <> jtNull) then
+      begin
+        Need((AVariant.Find('levels').JSONType = jtArray) and (AVariant.Arrays['levels'].Count = 6),
+          'levels must be a 6-integer array [bass, chords, lead, kick, snare, hat] with values 0..150');
+        LLevelsOut := TJSONArray.Create;
+        try
+          for I := 0 to 5 do
+          begin
+            Need(AVariant.Arrays['levels'][I].JSONType = jtNumber,
+              'levels entries must be integers 0..150');
+            LLvlVal := Round(AVariant.Arrays['levels'][I].AsFloat);
+            Need((LLvlVal >= 0) and (LLvlVal <= 150),
+              'levels entries must be between 0 and 150');
+            LLevelsOut.Add(LLvlVal);
+          end;
+          LWrite.Add('levels', LLevelsOut);
+          LLevelsOut := nil;
+        finally
+          LLevelsOut.Free;
+        end;
+      end;
+
       if (AVariant.Find('tone_rigs') <> nil) and (AVariant.Find('tone_rigs').JSONType = jtArray) then
       begin
         LRigsOut := TJSONArray.Create;
@@ -2311,7 +3031,7 @@ begin
       if (LWrite.Find('instruments') = nil) and (LWrite.Find('percussion_kit') = nil) and
          (LWrite.Find('physical_strings') = nil) and (LWrite.Find('harmonic_clash_guard') = nil) and
          (LWrite.Find('adaptive_timbre_enabled') = nil) and (LWrite.Find('enabled_parts') = nil) and
-         (LWrite.Find('tone_rigs') = nil) then
+         (LWrite.Find('levels') = nil) and (LWrite.Find('tone_rigs') = nil) then
         LWrite.Add('harmonic_clash_guard', True);
 
       Result := FClient.PostJson('/api/studio/job', LWrite);
@@ -2341,7 +3061,7 @@ begin
     LIds := TStringList.Create;
     try
       LIds.Add(LJobId);
-      LWait := WaitForJobsInternal(LIds, 'all', 900, 800, LAlbumId);
+      LWait := WaitForJobsInternal(LIds, 'all', ResolveWaitTimeoutSec(AArgs, 1800), 800, LAlbumId);
     finally
       LIds.Free;
       LEnq.Free;
@@ -2363,8 +3083,8 @@ end;
 
 function TStudioMcpEngine.ToolBatchReperform(const AArgs: TJSONObject): TJSONObject;
 var
-  LParents, LVariants, LQueuedArr: TJSONArray;
-  LAlbumId, LParentId, LJobId: String;
+  LParents, LVariants, LQueuedArr, LSumIds: TJSONArray;
+  LAlbumId, LParentId, LJobId, LFirstJobId: String;
   LXRay, LEnq, LOut, LWait, LSummary: TJSONObject;
   P, V, I: Integer;
   LIds: TStringList;
@@ -2410,7 +3130,7 @@ begin
 
     if JsonBool(AArgs, 'wait', False) then
     begin
-      LWait := WaitForJobsInternal(LIds, 'all', JsonInt(AArgs, 'wait_timeout_sec', 1800), 1500, LAlbumId);
+      LWait := WaitForJobsInternal(LIds, 'all', ResolveWaitTimeoutSec(AArgs, 1800), 1500, LAlbumId);
       LWait.Add('parents_count', LParents.Count);
       LWait.Add('variants_per_parent', LVariants.Count);
       LQueuedArr.Free;
@@ -2427,7 +3147,23 @@ begin
       for I := 0 to LIds.Count - 1 do LOut.Arrays['job_ids'].Add(LIds[I]);
       LOut.Add('takes', LQueuedArr);
     end;
+
+    { [MCP-07] Include job_ids & first job_id in batch reperform artifact_summary }
+    LSumIds := TJSONArray.Create;
+    if (LOut.Find('completed') <> nil) and (LOut.Find('completed').JSONType = jtArray) and
+       (LOut.Arrays['completed'].Count > 0) then
+    begin
+      for I := 0 to LOut.Arrays['completed'].Count - 1 do
+        LSumIds.Add(LOut.Arrays['completed'].Strings[I]);
+    end
+    else
+      for I := 0 to LIds.Count - 1 do
+        LSumIds.Add(LIds[I]);
+    if LSumIds.Count > 0 then LFirstJobId := LSumIds.Strings[0] else LFirstJobId := '';
+
     LSummary := TJSONObject.Create(['parents', LParents.Count, 'variants', LVariants.Count, 'total_takes', LIds.Count]);
+    if LFirstJobId <> '' then LSummary.Add('job_id', LFirstJobId);
+    LSummary.Add('job_ids', LSumIds);
     Result := MaybeGateOutputForCollab('batch',
       'Batch pedalboard sweep (' + IntToStr(LIds.Count) + ' takes)',
       LSummary, LOut, JsonBool(AArgs, 'wait_for_review', False));
@@ -2474,7 +3210,7 @@ begin
     LDurMs := Max(Int64(8000), LXRay.Get('duration_ms', Int64(32000)));
     LEvo := Max(0, Min(10, JsonInt(AArgs, 'evolution_steps', 0)));
     LOrch := LowerCase(Trim(JsonStr(AArgs, 'orchestration_mode', '')));
-    LAux := LowerCase(Trim(JsonStr(AArgs, 'aux_percussion', '')));
+    LAux := NormalizeAuxPercussionArg(AArgs);
 
     LMg := TJSONObject.Create;
     if (AArgs.Find('bar_pins') <> nil) and (AArgs.Find('bar_pins').JSONType = jtObject) then
@@ -2548,7 +3284,7 @@ begin
     LIds := TStringList.Create;
     try
       LIds.Add(LJobId);
-      LWait := WaitForJobsInternal(LIds, 'all', 900, 1000, '');
+      LWait := WaitForJobsInternal(LIds, 'all', ResolveWaitTimeoutSec(AArgs, 1800), 1000, '');
     finally
       LIds.Free;
       LEnq.Free;
@@ -2623,35 +3359,48 @@ begin
     LLabel := Copy(Trim(JsonStr(AArgs, 'commit_label',
       'Inpaint Bars ' + IntToStr(LB0 + 1) + '-' + IntToStr(LB1 + 1))), 1, 80);
 
+    { Emit canonical 8-field note_edit matching DecodeStudioPassageEdit &
+      DecodeStudioMusicalControls (including tonic and 3-part controls) for [LIB-09]. }
+    LCtrlParts := TJSONArray.Create;
+    for I := 0 to 2 do
+    begin
+      if LPartsMask.Booleans[I] and ((LMinP >= 0) or (LMaxP >= 0)) then
+      begin
+        LCtrlParts.Add(TJSONObject.Create([
+          'minimum_pitch', IfThen(LMinP >= 0, Max(0, Min(127, LMinP)), 0),
+          'maximum_pitch', Max(IfThen(LMinP >= 0, Max(0, Min(127, LMinP)), 0),
+            IfThen(LMaxP >= 0, Max(0, Min(127, LMaxP)), 127)),
+          'activity_bias', IfThen(LRhy, LActBias, 0),
+          'velocity_percent', 100,
+          'gate_percent', 100
+        ]));
+      end
+      else
+      begin
+        LCtrlParts.Add(TJSONObject.Create([
+          'minimum_pitch', 0,
+          'maximum_pitch', 127,
+          'activity_bias', IfThen(LRhy, LActBias, 0),
+          'velocity_percent', 100,
+          'gate_percent', 100
+        ]));
+      end;
+    end;
+    LCtrl := TJSONObject.Create([
+      'guide', False,
+      'tonic_bias', IfThen(LHarm, LTonBias, 0),
+      'parts', LCtrlParts
+    ]);
+
     LEdit := TJSONObject.Create;
     LEdit.Add('start_frame', LStartF);
     LEdit.Add('end_frame', LEndF);
     LEdit.Add('parts', LPartsMask);
     LEdit.Add('harmony', LHarm);
     LEdit.Add('rhythm', LRhy);
+    LEdit.Add('tonic', Max(0, Min(11, LHist.Get('tonic', 0))));
+    LEdit.Add('controls', LCtrl);
     LEdit.Add('seed', LSeed);
-
-    if (LActBias <> 0) or (LTonBias <> 0) or (LMinP >= 0) or (LMaxP >= 0) then
-    begin
-      LCtrl := TJSONObject.Create;
-      if (LActBias <> 0) and LRhy then LCtrl.Add('activity_bias', LActBias);
-      if (LTonBias <> 0) and LHarm then LCtrl.Add('tonic_bias', LTonBias);
-      if (LMinP >= 0) or (LMaxP >= 0) then
-      begin
-        LCtrlParts := TJSONArray.Create;
-        for I := 0 to 2 do
-          if LPartsMask.Booleans[I] then
-          begin
-            LCtrlParts.Add(TJSONObject.Create([
-              'part', I,
-              'min_pitch', IfThen(LMinP >= 0, Max(0, Min(127, LMinP)), 24),
-              'max_pitch', IfThen(LMaxP >= 0, Max(0, Min(127, LMaxP)), 108)
-            ]));
-          end;
-        if LCtrlParts.Count > 0 then LCtrl.Add('parts', LCtrlParts) else LCtrlParts.Free;
-      end;
-      if LCtrl.Count > 0 then LEdit.Add('controls', LCtrl) else LCtrl.Free;
-    end;
 
     LMeta := TJSONObject.Create([
       'label', LLabel,
@@ -2704,7 +3453,7 @@ begin
     LIds := TStringList.Create;
     try
       LIds.Add(LJobId);
-      LWait := WaitForJobsInternal(LIds, 'all', 900, 800, '');
+      LWait := WaitForJobsInternal(LIds, 'all', ResolveWaitTimeoutSec(AArgs, 1800), 800, '');
     finally
       LIds.Free;
       LEnq.Free;
@@ -2804,7 +3553,7 @@ begin
     LIds := TStringList.Create;
     try
       LIds.Add(LJobId);
-      LWait := WaitForJobsInternal(LIds, 'all', 900, 800, '');
+      LWait := WaitForJobsInternal(LIds, 'all', ResolveWaitTimeoutSec(AArgs, 1800), 800, '');
     finally
       LIds.Free;
       LEnq.Free;
@@ -2881,7 +3630,7 @@ begin
   if JsonBool(AArgs, 'wait', True) then
   begin
     try
-      LFinal := WaitForMasterTaskInternal(LStart, 600);
+      LFinal := WaitForMasterTaskInternal(LStart, ResolveWaitTimeoutSec(AArgs, 1800));
     finally
       LStart.Free;
     end;
@@ -2903,7 +3652,7 @@ begin
   end
   else
   begin
-    LSummary := TJSONObject.Create(['job_id', LJobId, 'task_id', LStart.Get('task_id', '')]);
+    LSummary := TJSONObject.Create(['job_id', LJobId, 'task_id', LStart.Get('task_id', ''), 'queued', True]);
     Result := MaybeGateOutputForCollab('master', 'Queued master ' + LJobId,
       LSummary, LStart, JsonBool(AArgs, 'wait_for_review', False));
   end;
@@ -2912,10 +3661,10 @@ end;
 function TStudioMcpEngine.ToolBatchMaster(const AArgs: TJSONObject): TJSONObject;
 var
   LIds: TStringList;
-  LAlbumId, LJobId, LMasterId: String;
+  LAlbumId, LJobId, LMasterId, LFirstJobId: String;
   LAlbums, LReq, LStart, LFinal, LDefReq, LDefRes, LOut, LSummary: TJSONObject;
-  LArr, LResArr: TJSONArray;
-  I, J, LOk, LFail: Integer;
+  LArr, LResArr, LSumIds: TJSONArray;
+  I, J, LOk, LFail, LTaskTimeout: Integer;
   LSetDef: Boolean;
 begin
   LIds := TStringList.Create;
@@ -2945,67 +3694,84 @@ begin
     Need(LIds.Count > 0, 'Provide job_ids or an album_id with at least one track');
 
     LSetDef := JsonBool(AArgs, 'set_default', True);
+    LTaskTimeout := ResolveWaitTimeoutSec(AArgs, 1800);
     LResArr := TJSONArray.Create;
+    LSumIds := TJSONArray.Create;
     LOk := 0; LFail := 0;
-    for I := 0 to LIds.Count - 1 do
-    begin
-      LJobId := LIds[I];
-      try
-        LReq := BuildMasterPayload(LJobId, AArgs);
+    try
+      for I := 0 to LIds.Count - 1 do
+      begin
+        LJobId := LIds[I];
         try
-          LStart := FClient.PostJson('/api/studio/master', LReq);
-        finally
-          LReq.Free;
-        end;
-        try
-          LFinal := WaitForMasterTaskInternal(LStart, 600);
-        finally
-          LStart.Free;
-        end;
-        try
-          LMasterId := LFinal.Get('master_id', '');
-          if LFinal.Get('status', '') = 'completed' then
-          begin
-            Inc(LOk);
-            if LSetDef and (LMasterId <> '') then
+          LReq := BuildMasterPayload(LJobId, AArgs);
+          try
+            LStart := FClient.PostJson('/api/studio/master', LReq);
+          finally
+            LReq.Free;
+          end;
+          try
+            LFinal := WaitForMasterTaskInternal(LStart, LTaskTimeout);
+          finally
+            LStart.Free;
+          end;
+          try
+            LMasterId := LFinal.Get('master_id', '');
+            if LFinal.Get('status', '') = 'completed' then
             begin
-              LDefReq := TJSONObject.Create(['job_id', LJobId, 'master_id', LMasterId]);
-              try
-                LDefRes := FClient.PostJson('/api/studio/master-default', LDefReq);
-                LDefRes.Free;
-              finally
-                LDefReq.Free;
+              Inc(LOk);
+              LSumIds.Add(LJobId);
+              if LSetDef and (LMasterId <> '') then
+              begin
+                LDefReq := TJSONObject.Create(['job_id', LJobId, 'master_id', LMasterId]);
+                try
+                  LDefRes := FClient.PostJson('/api/studio/master-default', LDefReq);
+                  LDefRes.Free;
+                finally
+                  LDefReq.Free;
+                end;
               end;
+              LResArr.Add(TJSONObject.Create(['job_id', LJobId, 'status', 'completed', 'master_id', LMasterId]));
+            end
+            else
+            begin
+              Inc(LFail);
+              LResArr.Add(TJSONObject.Create(['job_id', LJobId, 'status', 'failed', 'error', LFinal.Get('error_message', 'Mastering failed')]));
             end;
-            LResArr.Add(TJSONObject.Create(['job_id', LJobId, 'status', 'completed', 'master_id', LMasterId]));
-          end
-          else
+          finally
+            LFinal.Free;
+          end;
+        except
+          on E: Exception do
           begin
             Inc(LFail);
-            LResArr.Add(TJSONObject.Create(['job_id', LJobId, 'status', 'failed', 'error', LFinal.Get('error_message', 'Mastering failed')]));
+            LResArr.Add(TJSONObject.Create(['job_id', LJobId, 'status', 'failed', 'error', E.Message]));
           end;
-        finally
-          LFinal.Free;
-        end;
-      except
-        on E: Exception do
-        begin
-          Inc(LFail);
-          LResArr.Add(TJSONObject.Create(['job_id', LJobId, 'status', 'failed', 'error', E.Message]));
         end;
       end;
-    end;
 
-    LOut := TJSONObject.Create;
-    LOut.Add('total', LIds.Count);
-    LOut.Add('completed_count', LOk);
-    LOut.Add('failed_count', LFail);
-    LOut.Add('preset', JsonStr(AArgs, 'preset', 'auto'));
-    if LAlbumId <> '' then LOut.Add('album_id', LAlbumId);
-    LOut.Add('results', LResArr);
-    LSummary := TJSONObject.Create(['total', LIds.Count, 'completed', LOk, 'failed', LFail, 'album_id', LAlbumId]);
-    Result := MaybeGateOutputForCollab('batch', 'Batch master (' + IntToStr(LOk) + '/' + IntToStr(LIds.Count) + ')',
-      LSummary, LOut, JsonBool(AArgs, 'wait_for_review', False));
+      { [MCP-07] Include job_ids and first job_id in batch master artifact_summary }
+      if LSumIds.Count > 0 then LFirstJobId := LSumIds.Strings[0] else LFirstJobId := '';
+
+      LOut := TJSONObject.Create;
+      LOut.Add('total', LIds.Count);
+      LOut.Add('completed_count', LOk);
+      LOut.Add('failed_count', LFail);
+      LOut.Add('preset', JsonStr(AArgs, 'preset', 'auto'));
+      if LAlbumId <> '' then LOut.Add('album_id', LAlbumId);
+      LOut.Add('results', LResArr);
+      LResArr := nil;
+
+      LSummary := TJSONObject.Create(['total', LIds.Count, 'completed', LOk, 'failed', LFail, 'album_id', LAlbumId]);
+      if LFirstJobId <> '' then LSummary.Add('job_id', LFirstJobId);
+      LSummary.Add('job_ids', LSumIds);
+      LSumIds := nil;
+
+      Result := MaybeGateOutputForCollab('batch', 'Batch master (' + IntToStr(LOk) + '/' + IntToStr(LIds.Count) + ')',
+        LSummary, LOut, JsonBool(AArgs, 'wait_for_review', False));
+    finally
+      LSumIds.Free;
+      LResArr.Free;
+    end;
   finally
     LIds.Free;
   end;
@@ -3052,11 +3818,19 @@ end;
 { ==== 8. JOBS, BLOCKING WAITER, X-RAY, FIT RATINGS & STAGE ALBUMS ==== }
 
 function TStudioMcpEngine.ToolJobsList(const AArgs: TJSONObject): TJSONObject;
+type
+  TMatchedJob = record
+    Idx: Integer;
+    CreatedMs: Int64;
+    Obj: TJSONObject;
+  end;
 var
   LAll, LJ, LProv: TJSONObject;
   LArr, LOut: TJSONArray;
+  LMatches: array of TMatchedJob;
+  LTmp: TMatchedJob;
   LStatusF, LKindF, LStyleF, LFitF, LParentF, LSearch, LDetail: String;
-  LLimit, LOffset, I, LTotal: Integer;
+  LLimit, LOffset, I, J, LTotal, LStart, LEnd: Integer;
   LSt, LFitVal, LTitleText: String;
 begin
   LStatusF := LowerCase(Trim(JsonStr(AArgs, 'status', 'all')));
@@ -3071,11 +3845,12 @@ begin
 
   LAll := FClient.GetJson('/api/studio/jobs');
   try
-    LOut := TJSONArray.Create;
+    LMatches := nil;
     LTotal := 0;
     if (LAll.Find('jobs') <> nil) and (LAll.Find('jobs').JSONType = jtArray) then
     begin
       LArr := LAll.Arrays['jobs'];
+      SetLength(LMatches, LArr.Count);
       for I := 0 to LArr.Count - 1 do
       begin
         if LArr[I].JSONType <> jtObject then Continue;
@@ -3093,7 +3868,7 @@ begin
         begin
           if LKindF = 'instrumental' then
           begin
-            if Pos('instrumental_', LowerCase(LJ.Get('kind', ''))) <> 1 then Continue;
+            if not IsInstrumentalKind(LJ.Get('kind', '')) then Continue;
           end
           else if LowerCase(LJ.Get('kind', '')) <> LKindF then Continue;
         end;
@@ -3123,14 +3898,35 @@ begin
               LProv.Get('style_name', '') + ' ' + LProv.Get('variant_summary', '') + ' ' + LProv.Get('fit_note', '');
           if not ContainsCI(LTitleText, LSearch) then Continue;
         end;
+        LMatches[LTotal].Idx := I;
+        LMatches[LTotal].CreatedMs := LJ.Get('created_at_ms', Int64(0));
+        if (LMatches[LTotal].CreatedMs <= 0) and (LProv <> nil) then
+          LMatches[LTotal].CreatedMs := LProv.Get('created_at_ms', Int64(0));
+        LMatches[LTotal].Obj := LJ;
         Inc(LTotal);
-        if (LTotal - 1 >= LOffset) and (LOut.Count < LLimit) then
-        begin
-          if LDetail = 'full' then LOut.Add(LJ.Clone)
-          else LOut.Add(ProjectCompactJob(LJ));
-        end;
       end;
     end;
+
+    { Sort newest-first before pagination }
+    for I := 0 to LTotal - 2 do
+      for J := I + 1 to LTotal - 1 do
+        if (LMatches[J].CreatedMs > LMatches[I].CreatedMs) or
+           ((LMatches[J].CreatedMs = LMatches[I].CreatedMs) and (LMatches[J].Idx > LMatches[I].Idx)) then
+        begin
+          LTmp := LMatches[I];
+          LMatches[I] := LMatches[J];
+          LMatches[J] := LTmp;
+        end;
+
+    LOut := TJSONArray.Create;
+    LStart := LOffset;
+    LEnd := Min(LTotal - 1, LStart + LLimit - 1);
+    for I := LStart to LEnd do
+    begin
+      if LDetail = 'full' then LOut.Add(LMatches[I].Obj.Clone)
+      else LOut.Add(ProjectCompactJob(LMatches[I].Obj));
+    end;
+
     Result := TJSONObject.Create;
     Result.Add('total', LTotal);
     Result.Add('offset', LOffset);
@@ -3146,27 +3942,67 @@ end;
 function TStudioMcpEngine.ToolJobGet(const AArgs: TJSONObject): TJSONObject;
 var
   LRaw: TJSONObject;
+  LDetail, LVarSum: String;
+  LIncStyle: Boolean;
+  LDone, LTotal: Int64;
 begin
   LRaw := FClient.GetJson('/api/studio/job?id=' + UrlEncodeParam(JsonStr(AArgs, 'job_id', '')));
-  if LowerCase(Trim(JsonStr(AArgs, 'detail', 'compact'))) = 'full' then
+  LDetail := LowerCase(Trim(JsonStr(AArgs, 'detail', 'compact')));
+  LIncStyle := JsonBool(AArgs, 'include_style_source', False);
+
+  { [MCP-09] detail="summary" (and detail="full" unless include_style_source=true)
+    omits huge ~160 KB request.style_source matrices to conserve AI tokens. }
+  if (LDetail = 'full') or (LDetail = 'summary') then
+  begin
+    SlimJobStyleSourceInPlace(LRaw, LIncStyle);
     Exit(LRaw);
+  end;
+
+  { [MCP-05] detail="compact" includes live progress (stage, done, total, workflow,
+    error_message) plus key result identifiers. }
   try
     Result := TJSONObject.Create;
     Result.Add('job_id', LRaw.Get('job_id', ''));
     Result.Add('kind', LRaw.Get('kind', ''));
     Result.Add('status', LRaw.Get('status', ''));
     Result.Add('project_id', LRaw.Get('project_id', ''));
+    if LRaw.Get('stage', '') <> '' then
+      Result.Add('stage', LRaw.Get('stage', ''));
+    if (LRaw.Find('done') <> nil) or (LRaw.Find('total') <> nil) then
+    begin
+      LDone := LRaw.Get('done', Int64(0));
+      LTotal := LRaw.Get('total', Int64(0));
+      Result.Add('done', LDone);
+      Result.Add('total', LTotal);
+      if LTotal > 0 then
+        Result.Add('progress_pct', Round((Double(LDone) * 100.0 / Double(LTotal)) * 10.0) / 10.0);
+    end;
+    if LRaw.Get('progress_unit', '') <> '' then
+      Result.Add('progress_unit', LRaw.Get('progress_unit', ''));
+    if LRaw.Get('progress_pass', 0) > 0 then
+      Result.Add('progress_pass', LRaw.Get('progress_pass', 0));
+    if (LRaw.Find('workflow') <> nil) and (LRaw.Find('workflow').JSONType = jtObject) then
+      Result.Add('workflow', LRaw.Objects['workflow'].Clone);
+    if LRaw.Get('cancel_requested', False) then
+      Result.Add('cancel_requested', True);
+    if LRaw.Get('error_code', '') <> '' then
+      Result.Add('error_code', LRaw.Get('error_code', ''));
     if LRaw.Get('error_message', '') <> '' then
       Result.Add('error_message', LRaw.Get('error_message', ''));
+    LVarSum := '';
     if (LRaw.Find('results') <> nil) and (LRaw.Find('results').JSONType = jtObject) then
     begin
       if LRaw.Objects['results'].Get('plan_sha256', '') <> '' then
         Result.Add('plan_sha256', LRaw.Objects['results'].Get('plan_sha256', ''));
       if LRaw.Objects['results'].Get('auto_saved_style_id', '') <> '' then
         Result.Add('auto_saved_style_id', LRaw.Objects['results'].Get('auto_saved_style_id', ''));
-      if LRaw.Objects['results'].Get('variant_summary', '') <> '' then
-        Result.Add('variant_summary', LRaw.Objects['results'].Get('variant_summary', ''));
+      LVarSum := LRaw.Objects['results'].Get('variant_summary', '');
     end;
+    { [MCP-13] Surface custom variant_label while reperform job is in-flight }
+    if (LVarSum = '') and (LRaw.Find('request') <> nil) and (LRaw.Find('request').JSONType = jtObject) then
+      LVarSum := Trim(LRaw.Objects['request'].Get('variant_label', ''));
+    if LVarSum <> '' then
+      Result.Add('variant_summary', LVarSum);
   finally
     LRaw.Free;
   end;
@@ -3175,6 +4011,9 @@ end;
 function TStudioMcpEngine.ToolWaitJobs(const AArgs: TJSONObject): TJSONObject;
 var
   LIds: TStringList;
+  LWait, LSummary: TJSONObject;
+  LCompIds: TJSONArray;
+  LOp, LTitle, LFirstKind, LFirstId: String;
   I: Integer;
 begin
   Need((AArgs.Find('job_ids') <> nil) and (AArgs.Find('job_ids').JSONType = jtArray) and
@@ -3184,11 +4023,51 @@ begin
     for I := 0 to AArgs.Arrays['job_ids'].Count - 1 do
       if Trim(AArgs.Arrays['job_ids'].Strings[I]) <> '' then
         LIds.Add(Trim(AArgs.Arrays['job_ids'].Strings[I]));
-    Result := WaitForJobsInternal(LIds,
+    Need(LIds.Count > 0, 'job_ids array must contain at least one non-empty job_id');
+    LWait := WaitForJobsInternal(LIds,
       JsonStr(AArgs, 'mode', 'all'),
-      JsonInt(AArgs, 'timeout_sec', 600),
+      JsonInt(AArgs, 'timeout_sec', 1800),
       JsonInt(AArgs, 'poll_interval_ms', 1200),
       JsonStr(AArgs, 'auto_album_id', ''));
+
+    { [MCP-10] Optional gate_on_complete submits completed async jobs cleanly
+      into Collaborator Review (while still obeying [MCP-08]: never locking
+      failed, cancelled, or timed-out jobs!). }
+    if not JsonBool(AArgs, 'gate_on_complete', False) then
+      Exit(LWait);
+
+    LFirstKind := '';
+    if (LWait.Find('jobs') <> nil) and (LWait.Find('jobs').JSONType = jtArray) and
+       (LWait.Arrays['jobs'].Count > 0) and (LWait.Arrays['jobs'][0].JSONType = jtObject) then
+      LFirstKind := LWait.Arrays['jobs'].Objects[0].Get('kind', '');
+
+    LCompIds := TJSONArray.Create;
+    if (LWait.Find('completed') <> nil) and (LWait.Find('completed').JSONType = jtArray) then
+      for I := 0 to LWait.Arrays['completed'].Count - 1 do
+        LCompIds.Add(LWait.Arrays['completed'].Strings[I]);
+    if LCompIds.Count > 0 then LFirstId := LCompIds.Strings[0] else LFirstId := LIds[0];
+
+    LOp := LowerCase(Trim(JsonStr(AArgs, 'review_operation', '')));
+    if LOp = '' then LOp := InferOperationFromJobKind(LFirstKind, LIds.Count);
+    LTitle := Trim(JsonStr(AArgs, 'review_title', ''));
+    if LTitle = '' then
+    begin
+      if LCompIds.Count > 1 then
+        LTitle := 'Completed batch (' + IntToStr(LCompIds.Count) + ' tracks)'
+      else
+        LTitle := 'Completed ' + LOp + ' ' + LFirstId;
+    end;
+
+    LSummary := TJSONObject.Create;
+    if LFirstId <> '' then LSummary.Add('job_id', LFirstId);
+    LSummary.Add('job_ids', LCompIds);
+    LSummary.Add('completed_count', LWait.Get('completed_count', 0));
+    LSummary.Add('total', LIds.Count);
+    if Trim(JsonStr(AArgs, 'auto_album_id', '')) <> '' then
+      LSummary.Add('album_id', Trim(JsonStr(AArgs, 'auto_album_id', '')));
+
+    Result := MaybeGateOutputForCollab(LOp, LTitle, LSummary, LWait,
+      JsonBool(AArgs, 'wait_for_review', False));
   finally
     LIds.Free;
   end;
@@ -3196,13 +4075,31 @@ end;
 
 function TStudioMcpEngine.ToolJobCancel(const AArgs: TJSONObject): TJSONObject;
 var
-  LReq: TJSONObject;
+  LReq, LRaw: TJSONObject;
+  LJobId: String;
 begin
-  LReq := TJSONObject.Create(['job_id', JsonStr(AArgs, 'job_id', '')]);
+  { [MCP-09] Return a compact cancellation acknowledgement (~120 B) instead of
+    dumping the raw 167 KB job record with embedded style_source matrices. }
+  LJobId := Trim(JsonStr(AArgs, 'job_id', ''));
+  Need(LJobId <> '', 'job_id is required');
+  LReq := TJSONObject.Create(['job_id', LJobId]);
   try
-    Result := FClient.PostJson('/api/studio/cancel', LReq);
+    LRaw := FClient.PostJson('/api/studio/cancel', LReq);
   finally
     LReq.Free;
+  end;
+  try
+    Result := TJSONObject.Create;
+    Result.Add('ok', True);
+    Result.Add('job_id', LRaw.Get('job_id', LJobId));
+    Result.Add('status', LRaw.Get('status', ''));
+    if LRaw.Get('stage', '') <> '' then
+      Result.Add('stage', LRaw.Get('stage', ''));
+    Result.Add('cancel_requested', LRaw.Get('cancel_requested', True));
+    if LRaw.Get('error_message', '') <> '' then
+      Result.Add('error_message', LRaw.Get('error_message', ''));
+  finally
+    LRaw.Free;
   end;
 end;
 
@@ -3465,6 +4362,10 @@ end;
 function TStudioMcpEngine.ToolCollabStatus: TJSONObject;
 begin
   Result := FClient.GetJson('/api/studio/collab/status');
+  if (Result.Find('config') <> nil) and (Result.Find('config').JSONType = jtObject) and
+     (Result.Objects['config'].Find('gated_operations') <> nil) and
+     (Result.Find('gated_operations') <> nil) then
+    Result.Delete('gated_operations');
 end;
 
 function TStudioMcpEngine.ToolCollabConfigure(const AArgs: TJSONObject): TJSONObject;
@@ -3596,9 +4497,176 @@ begin
     LReq.Add('action', JsonStr(AArgs, 'action', 'force_release'));
     LReq.Add('reason', JsonStr(AArgs, 'reason', 'Lock released via MCP'));
     LReq.Add('agent_id', JsonStr(AArgs, 'agent_id', FAgentId));
+    LReq.Add('role', FAgentRole);
     Result := FClient.PostJson('/api/studio/collab/release', LReq);
+    DeduplicateCollabReviewObj(Result);
   finally
     LReq.Free;
+  end;
+end;
+
+function TStudioMcpEngine.ToolCollabWithdrawReview(const AArgs: TJSONObject): TJSONObject;
+var
+  LReq: TJSONObject;
+  LRevId: String;
+begin
+  { [MCP-08] Producer withdrawal of obsolete pending_review/in_review locks }
+  LRevId := Trim(JsonStr(AArgs, 'review_id', ''));
+  Need(LRevId <> '', 'review_id is required');
+  LReq := TJSONObject.Create;
+  try
+    LReq.Add('review_id', LRevId);
+    LReq.Add('action', 'withdraw');
+    LReq.Add('reason', JsonStr(AArgs, 'reason', 'Review withdrawn by Producer via MCP'));
+    LReq.Add('agent_id', JsonStr(AArgs, 'agent_id', FAgentId));
+    LReq.Add('role', FAgentRole);
+    Result := FClient.PostJson('/api/studio/collab/release', LReq);
+    DeduplicateCollabReviewObj(Result);
+  finally
+    LReq.Free;
+  end;
+end;
+
+function TStudioMcpEngine.ToolCollabSubmitReview(const AArgs: TJSONObject): TJSONObject;
+var
+  LIds: TStringList;
+  LJob, LRow, LSummary, LOutput, LReq, LGate, LAwait, LExtra: TJSONObject;
+  LJobIdsArr, LRowsArr: TJSONArray;
+  LId, LSt, LKind, LFirstKind, LOp, LTitle, LNotes, LReviewId: String;
+  LTimeoutMin: Double;
+  I: Integer;
+begin
+  { [MCP-10] Explicit Producer submission of already-completed job(s) into
+    Collaborator Review (enforcing [MCP-08]: rejects non-completed jobs!). }
+  LIds := TStringList.Create;
+  LIds.Duplicates := dupIgnore;
+  try
+    LId := Trim(JsonStr(AArgs, 'job_id', ''));
+    if LId <> '' then LIds.Add(LId);
+    if (AArgs.Find('job_ids') <> nil) and (AArgs.Find('job_ids').JSONType = jtArray) then
+      for I := 0 to AArgs.Arrays['job_ids'].Count - 1 do
+        if (AArgs.Arrays['job_ids'][I].JSONType = jtString) and
+           (Trim(AArgs.Arrays['job_ids'].Strings[I]) <> '') then
+          LIds.Add(Trim(AArgs.Arrays['job_ids'].Strings[I]));
+    Need(LIds.Count > 0, 'collab_submit_review requires job_id or job_ids');
+
+    LJobIdsArr := TJSONArray.Create;
+    LRowsArr := TJSONArray.Create;
+    LFirstKind := '';
+    try
+      for I := 0 to LIds.Count - 1 do
+      begin
+        LJob := FClient.GetJson('/api/studio/job?id=' + UrlEncodeParam(LIds[I]));
+        try
+          LSt := LowerCase(Trim(LJob.Get('status', '')));
+          Need(LSt = 'completed',
+            'Cannot submit non-completed job "' + LIds[I] + '" (status=' + LSt +
+            ') for Collaborator Review; only completed outputs may be locked.');
+          LKind := LJob.Get('kind', '');
+          if LFirstKind = '' then LFirstKind := LKind;
+          LJobIdsArr.Add(LIds[I]);
+          LRow := TJSONObject.Create;
+          LRow.Add('job_id', LIds[I]);
+          LRow.Add('kind', LKind);
+          LRow.Add('status', 'completed');
+          if (LJob.Find('results') <> nil) and (LJob.Find('results').JSONType = jtObject) then
+          begin
+            if LJob.Objects['results'].Get('variant_summary', '') <> '' then
+              LRow.Add('variant_summary', LJob.Objects['results'].Get('variant_summary', ''));
+            if LJob.Objects['results'].Get('auto_saved_style_id', '') <> '' then
+              LRow.Add('auto_saved_style_id', LJob.Objects['results'].Get('auto_saved_style_id', ''));
+          end;
+          LRowsArr.Add(LRow);
+        finally
+          LJob.Free;
+        end;
+      end;
+
+      LOp := LowerCase(Trim(JsonStr(AArgs, 'operation', '')));
+      if LOp = '' then LOp := InferOperationFromJobKind(LFirstKind, LIds.Count);
+      LTitle := Trim(JsonStr(AArgs, 'title', ''));
+      if LTitle = '' then
+      begin
+        if LIds.Count > 1 then
+          LTitle := 'Review batch (' + IntToStr(LIds.Count) + ' tracks)'
+        else
+          LTitle := 'Review ' + LOp + ' ' + LIds[0];
+      end;
+      LNotes := Trim(JsonStr(AArgs, 'notes', ''));
+
+      LSummary := TJSONObject.Create;
+      LSummary.Add('job_id', LIds[0]);
+      LSummary.Add('job_ids', TJSONArray(LJobIdsArr.Clone));
+      LSummary.Add('completed_count', LIds.Count);
+      if LNotes <> '' then LSummary.Add('notes', Copy(LNotes, 1, 1000));
+      if (AArgs.Find('summary') <> nil) and (AArgs.Find('summary').JSONType = jtObject) then
+      begin
+        LExtra := AArgs.Objects['summary'];
+        for I := 0 to LExtra.Count - 1 do
+          if LSummary.Find(LExtra.Names[I]) = nil then
+            LSummary.Add(LExtra.Names[I], LExtra.Items[I].Clone);
+      end;
+
+      LOutput := TJSONObject.Create;
+      LOutput.Add('done', True);
+      LOutput.Add('timed_out', False);
+      LOutput.Add('completed_count', LIds.Count);
+      LOutput.Add('job_id', LIds[0]);
+      LOutput.Add('job_ids', LJobIdsArr);
+      LJobIdsArr := nil;
+      LOutput.Add('jobs', LRowsArr);
+      LRowsArr := nil;
+
+      LReq := TJSONObject.Create;
+      try
+        LReq.Add('producer_agent_id', FAgentId);
+        LReq.Add('operation', LOp);
+        LReq.Add('title', LTitle);
+        LReq.Add('artifact_summary', LSummary);
+        LReq.Add('locked_output', LOutput);
+        LTimeoutMin := JsonNum(AArgs, 'timeout_minutes', 0.0);
+        if LTimeoutMin >= 0.01 then
+          LReq.Add('timeout_minutes', LTimeoutMin);
+        LGate := FClient.PostJson('/api/studio/collab/submit', LReq);
+      finally
+        LReq.Free;
+      end;
+
+      try
+        LReviewId := LGate.Get('review_id', '');
+        if JsonBool(AArgs, 'wait_for_review', False) and (LReviewId <> '') then
+        begin
+          LAwait := AwaitCollabReleaseInternal(LReviewId, 300, 500);
+          LAwait.Add('collab_gated', True);
+          Result := LAwait;
+        end
+        else
+        begin
+          Result := TJSONObject.Create;
+          Result.Add('collab_gated', True);
+          Result.Add('locked', True);
+          Result.Add('lock_released', False);
+          Result.Add('review_id', LReviewId);
+          Result.Add('state', LGate.Get('state', 'pending_review'));
+          Result.Add('operation', LOp);
+          Result.Add('title', LTitle);
+          Result.Add('producer_agent_id', FAgentId);
+          Result.Add('timeout_minutes', LGate.Get('timeout_minutes', 15.0));
+          Result.Add('expires_at_ms', LGate.Get('expires_at_ms', Int64(0)));
+          Result.Add('remaining_ms', LGate.Get('remaining_ms', Int64(0)));
+          Result.Add('message',
+            'Submitted completed artifact(s) into Collaborator Review lock "' + LReviewId +
+            '". Call collab_await_release(review_id="' + LReviewId + '") to collect review & output.');
+        end;
+      finally
+        LGate.Free;
+      end;
+    finally
+      LRowsArr.Free;
+      LJobIdsArr.Free;
+    end;
+  finally
+    LIds.Free;
   end;
 end;
 
@@ -3693,6 +4761,8 @@ begin
   if AName = 'collab_close_review' then Exit(ToolCollabCloseReview(AArgs));
   if AName = 'collab_await_release' then Exit(ToolCollabAwaitRelease(AArgs));
   if AName = 'collab_release_lock' then Exit(ToolCollabReleaseLock(AArgs));
+  if AName = 'collab_withdraw_review' then Exit(ToolCollabWithdrawReview(AArgs));
+  if AName = 'collab_submit_review' then Exit(ToolCollabSubmitReview(AArgs));
 
   raise EAudio.Create('Unknown MCP tool: ' + AName);
 end;
@@ -3782,7 +4852,7 @@ begin
         try
           LToolOut := DispatchTool(LToolName, LArgs);
           try
-            LOutText := WriteNativeJSON(LToolOut, CMaxMcpJsonBytes);
+            LOutText := WriteCompactMcpJSON(LToolOut, CMaxMcpJsonBytes);
             LContentItem := TJSONObject.Create(['type', 'text', 'text', LOutText]);
             LContents := TJSONArray.Create;
             LContents.Add(LContentItem);
@@ -3799,7 +4869,7 @@ begin
           begin
             LToolOut := TJSONObject.Create(['error', E.Message, 'tool', LToolName]);
             try
-              LOutText := WriteNativeJSON(LToolOut, 65536);
+              LOutText := WriteCompactMcpJSON(LToolOut, 65536);
             finally
               LToolOut.Free;
             end;
@@ -3829,7 +4899,7 @@ begin
       Need(LUri <> '', 'resources/read requires uri');
       LToolOut := ReadResourceUri(LUri);
       try
-        LOutText := WriteNativeJSON(LToolOut, CMaxMcpJsonBytes);
+        LOutText := WriteCompactMcpJSON(LToolOut, CMaxMcpJsonBytes);
       finally
         LToolOut.Free;
       end;
@@ -3883,19 +4953,19 @@ begin
       on E: Exception do
       begin
         LResp := MakeJsonRpcError(nil, -32700, 'Parse error: ' + E.Message);
-        Result := WriteNativeJSON(LResp, 65536);
+        Result := WriteCompactMcpJSON(LResp, 65536);
         Exit;
       end;
     end;
     if (LData = nil) or (LData.JSONType <> jtObject) then
     begin
       LResp := MakeJsonRpcError(nil, -32600, 'JSON-RPC request must be an object');
-      Result := WriteNativeJSON(LResp, 65536);
+      Result := WriteCompactMcpJSON(LResp, 65536);
       Exit;
     end;
     LResp := HandleJsonRpc(TJSONObject(LData));
     if LResp <> nil then
-      Result := WriteNativeJSON(LResp, CMaxMcpJsonBytes);
+      Result := WriteCompactMcpJSON(LResp, CMaxMcpJsonBytes);
   finally
     LResp.Free;
     LData.Free;

@@ -84,6 +84,9 @@ function CloseStudioCollabReview(const ACatalogRoot, AReviewId: String;
 function ReleaseStudioCollabLock(const ACatalogRoot, AReviewId: String;
   const ABody: TJSONObject): TJSONObject;
 
+function WithdrawStudioCollabReview(const ACatalogRoot, AReviewId: String;
+  const ABody: TJSONObject): TJSONObject;
+
 implementation
 
 uses
@@ -369,8 +372,8 @@ begin
        (ARaw.Find('locked_output').JSONType = jtObject) then
       Result.Add('output', ARaw.Objects['locked_output'].Clone);
 
-    Result.Add('verdict', ARaw.Get('verdict', ''));
-    Result.Add('closing_summary', ARaw.Get('closing_summary', ''));
+    { [MCP-11] Canonical single-location review payload (no top-level duplication
+      of verdict, closing_summary, suggested_actions, or comments). }
     LRevObj := TJSONObject.Create;
     LRevObj.Add('state', LState);
     LRevObj.Add('verdict', ARaw.Get('verdict', ''));
@@ -387,8 +390,6 @@ begin
   else
   begin
     Result.Add('comments', LComments);
-    Result.Add('verdict', ARaw.Get('verdict', ''));
-    Result.Add('closing_summary', ARaw.Get('closing_summary', ''));
     if AIncludeOutput and (ARaw.Find('locked_output') <> nil) and
        (ARaw.Find('locked_output').JSONType = jtObject) then
       Result.Add('output_preview', ARaw.Objects['locked_output'].Clone);
@@ -521,14 +522,14 @@ var
   LCfg, LCounts, LObj: TJSONObject;
   LDir, LState: String;
   LRec: TSearchRec;
-  LPend, LInRev, LClosed, LTimedOut, LForceRel, LTotal: Integer;
+  LPend, LInRev, LClosed, LTimedOut, LForceRel, LWithdrawn, LTotal: Integer;
   LNextExpMs, LNow, LExp: Int64;
 begin
   GCollabLock.Acquire;
   try
     SweepExpiredLocked(ACatalogRoot);
     LCfg := ReadConfigLocked(ACatalogRoot);
-    LPend := 0; LInRev := 0; LClosed := 0; LTimedOut := 0; LForceRel := 0; LTotal := 0;
+    LPend := 0; LInRev := 0; LClosed := 0; LTimedOut := 0; LForceRel := 0; LWithdrawn := 0; LTotal := 0;
     LNextExpMs := 0;
     LNow := NowUnixMs;
 
@@ -549,7 +550,8 @@ begin
             else if LState = 'in_review' then Inc(LInRev)
             else if LState = 'closed' then Inc(LClosed)
             else if LState = 'timed_out' then Inc(LTimedOut)
-            else if LState = 'force_released' then Inc(LForceRel);
+            else if LState = 'force_released' then Inc(LForceRel)
+            else if LState = 'withdrawn' then Inc(LWithdrawn);
             if (LState = 'pending_review') or (LState = 'in_review') then
             begin
               LExp := LObj.Get('expires_at_ms', Int64(0));
@@ -572,6 +574,7 @@ begin
     LCounts.Add('closed', LClosed);
     LCounts.Add('timed_out', LTimedOut);
     LCounts.Add('force_released', LForceRel);
+    LCounts.Add('withdrawn', LWithdrawn);
     LCounts.Add('total', LTotal);
 
     Result := TJSONObject.Create;
@@ -579,8 +582,6 @@ begin
     Result.Add('enabled', LCfg.Get('enabled', False));
     Result.Add('timeout_minutes', LCfg.Get('timeout_minutes', DefaultStudioCollabTimeoutMinutes));
     Result.Add('allow_self_review', LCfg.Get('allow_self_review', False));
-    if (LCfg.Find('gated_operations') <> nil) and (LCfg.Find('gated_operations').JSONType = jtArray) then
-      Result.Add('gated_operations', LCfg.Arrays['gated_operations'].Clone);
     Result.Add('pending_review_count', LPend);
     Result.Add('in_review_count', LInRev);
     Result.Add('config', LCfg);
@@ -844,8 +845,9 @@ begin
          not ((LObj.Get('state', '') = 'in_review') and
               (LowerCase(LObj.Get('claimed_by', '')) = LowerCase(LRevAgent))) then
       begin
+        LOpFilt := LObj.Get('state', '');
         LObj.Free;
-        raise EAudio.Create('Review is not available for pulling (state=' + LObj.Get('state', '') + ')');
+        raise EAudio.Create('Review is not available for pulling (state=' + LOpFilt + ')');
       end;
       if (not LAllowSelf) and (LowerCase(LObj.Get('producer_agent_id', '')) = LowerCase(LRevAgent)) then
       begin
@@ -1069,16 +1071,17 @@ end;
 function ReleaseStudioCollabLock(const ACatalogRoot, AReviewId: String;
   const ABody: TJSONObject): TJSONObject;
 var
-  LPath, LAction, LAgent, LReason, LState: String;
+  LPath, LAction, LAgent, LRole, LReason, LState, LProdOwner: String;
   LObj: TJSONObject;
   LNow: Int64;
 begin
   Need(ABody <> nil, 'Release lock payload is required');
   LAction := LowerCase(Trim(ABody.Get('action', 'force_release')));
-  Need((LAction = 'unclaim') or (LAction = 'force_release'),
-    'action must be unclaim or force_release');
-  LAgent := Copy(Trim(ABody.Get('agent_id', 'operator')), 1, 64);
+  Need((LAction = 'unclaim') or (LAction = 'force_release') or (LAction = 'withdraw'),
+    'action must be unclaim, force_release, or withdraw');
+  LAgent := Copy(Trim(ABody.Get('agent_id', ABody.Get('producer_agent_id', 'operator'))), 1, 64);
   if LAgent = '' then LAgent := 'operator';
+  LRole := LowerCase(Trim(ABody.Get('role', IfThen(LAction = 'withdraw', 'producer', 'operator'))));
   LReason := Copy(Trim(ABody.Get('reason', '')), 1, 500);
 
   LPath := CollabReviewPath(ACatalogRoot, AReviewId);
@@ -1097,6 +1100,25 @@ begin
         LObj.Int64s['claimed_at_ms'] := 0;
         WriteJsonAtomic(LPath, LObj);
         Result := BuildPublicReviewView(LObj, False, True);
+      end
+      else if LAction = 'withdraw' then
+      begin
+        Need((LState = 'pending_review') or (LState = 'in_review'),
+          'Collaboration review is already finalized (state=' + LState + ')');
+        LProdOwner := LObj.Get('producer_agent_id', '');
+        Need((LRole = 'operator') or (LowerCase(LAgent) = 'operator') or
+          (LowerCase(LAgent) = LowerCase(LProdOwner)),
+          'Only the submitting Producer (' + LProdOwner + ') or an operator can withdraw this review.');
+        LNow := NowUnixMs;
+        LObj.Strings['state'] := 'withdrawn';
+        LObj.Booleans['lock_released'] := True;
+        LObj.Strings['verdict'] := 'withdrawn';
+        LObj.Strings['closed_by'] := LAgent;
+        LObj.Int64s['closed_at_ms'] := LNow;
+        LObj.Strings['closing_summary'] := IfThen(LReason <> '', LReason,
+          'Review withdrawn by Producer ' + LAgent + '.');
+        WriteJsonAtomic(LPath, LObj);
+        Result := BuildPublicReviewView(LObj, True, True);
       end
       else
       begin
@@ -1118,6 +1140,31 @@ begin
     end;
   finally
     GCollabLock.Release;
+  end;
+end;
+
+function WithdrawStudioCollabReview(const ACatalogRoot, AReviewId: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LReq: TJSONObject;
+begin
+  LReq := TJSONObject.Create;
+  try
+    LReq.Add('action', 'withdraw');
+    if ABody <> nil then
+    begin
+      if ABody.Get('agent_id', '') <> '' then
+        LReq.Add('agent_id', ABody.Get('agent_id', ''))
+      else if ABody.Get('producer_agent_id', '') <> '' then
+        LReq.Add('agent_id', ABody.Get('producer_agent_id', ''));
+      if ABody.Get('role', '') <> '' then
+        LReq.Add('role', ABody.Get('role', ''));
+      if ABody.Get('reason', '') <> '' then
+        LReq.Add('reason', ABody.Get('reason', ''));
+    end;
+    Result := ReleaseStudioCollabLock(ACatalogRoot, AReviewId, LReq);
+  finally
+    LReq.Free;
   end;
 end;
 

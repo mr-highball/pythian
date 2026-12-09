@@ -33,7 +33,7 @@ uses
 
 const
   StudioMcpServerName = 'pythian-studio-mcp';
-  StudioMcpServerVersion = '52.0.0';
+  StudioMcpServerVersion = '53.0.0';
   StudioMcpProtocolVersion = '2025-03-26';
 
 function BuildStudioMcpInstructions: String;
@@ -150,10 +150,13 @@ begin
     'MULTI-COLLABORATOR MODE:' + #10 +
     '- Only enable via collab_configure(enabled=true, operator_confirmed=true, timeout_minutes=N) when the ' +
     'operator explicitly asks to work in collaborator mode and specifies/confirms a timeout in minutes.' + #10 +
-    '- When active, output-producing tools return a locked review_id (or wait if wait_for_review=true). ' +
+    '- When active, completed output-producing tools return a locked review_id (or wait if wait_for_review=true). ' +
+    'Failed, cancelled, timed-out, or async queued jobs are NEVER locked and return directly to the Producer; ' +
+    'use studio_wait_jobs(gate_on_complete=true) or collab_submit_review once long-form jobs complete, and ' +
+    'collab_withdraw_review to cancel an obsolete pending_review/in_review lock. ' +
     'The Collaborator Agent pulls via collab_pull_pending -> audits via studio_audio_metrics/studio_job_xray ' +
     '-> posts feedback via collab_comment -> unlocks via collab_close_review(verdict, summary). ' +
-    'The Producer Agent then receives both the unlocked output and review via collab_await_release. ' +
+    'The Producer Agent then receives both the unlocked output and canonical review via collab_await_release. ' +
     'If no collaborator responds before timeout_minutes elapses, the lock auto-releases.';
 end;
 
@@ -249,14 +252,15 @@ begin
     MakeSchema(P, ['entry_id', 'confirm']), False, True, False);
 
   P := TJSONObject.Create;
-  P.Add('entry_id', PropStr('Library entry_id to inspect', []));
-  P.Add('start_sec', PropNum('Slice start time in seconds (default 0)'));
-  P.Add('end_sec', PropNum('Slice end time in seconds (default start_sec + 30)'));
+  P.Add('clip_id', PropStr('Saved clip_id to inspect directly (from studio_clips_list); supply either clip_id or entry_id', []));
+  P.Add('entry_id', PropStr('Library entry_id to inspect (supply either clip_id or entry_id)', []));
+  P.Add('start_sec', PropNum('Slice start time in seconds (default 0; ignored when clip_id is given)'));
+  P.Add('end_sec', PropNum('Slice end time in seconds (default start_sec + 30; ignored when clip_id is given)'));
   P.Add('probe_bpm', PropNum('Optional manual BPM grid probe override (40..240)'));
   P.Add('detail', PropStr('Output verbosity', ['compact', 'full']));
   AddTool(Result, 'studio_clip_xray',
-    'Run pure-DSP Clip X-Ray on a source slice to measure BPM, key, HPSS split, acoustic fingerprint, and transcribed bass/chord/lead/drum density.',
-    MakeSchema(P, ['entry_id']), True, False, True);
+    'Run pure-DSP Clip X-Ray on a saved clip_id or source library slice {entry_id, start_sec, end_sec} to measure BPM, key, HPSS split, acoustic fingerprint, and transcribed bass/chord/lead/drum density.',
+    MakeSchema(P, []), True, False, True);
 
   { ==== 3. SAVED CLIPS (3) ==== }
   P := TJSONObject.Create;
@@ -335,9 +339,10 @@ begin
   P.Add('auto_save_style_name', PropStr('Optional style name to automatically save on completion', []));
   P.Add('album_id', PropStr('Optional custom album_id to automatically append the completed track to', []));
   P.Add('wait', PropBool('Wait for worker completion before returning (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, block until review closes or times out (default false)'));
   AddTool(Result, 'studio_learn_clip',
-    'Learn a WFC musical corpus from a single recording slice or saved clip and render an instrumental track. Collab-gated when Collaborator Mode is ON.',
+    'Learn a WFC musical corpus from a single recording slice or saved clip and render an instrumental track. Collab-gated on completion when Collaborator Mode is ON.',
     MakeSchema(P, []), False, False, False);
 
   P := TJSONObject.Create;
@@ -355,9 +360,10 @@ begin
   P.Add('base_style_weight', PropInt('Base style prior weight 10..90'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the completed showcase track', []));
   P.Add('wait', PropBool('Wait for bulk learning completion (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_learn_bulk_style',
-    'Bulk multi-source style learning across N library recordings/clips with per-item influence weights and auto-saved reusable Style. Collab-gated.',
+    'Bulk multi-source style learning across N library recordings/clips with per-item influence weights and auto-saved reusable Style. Collab-gated on completion.',
     MakeSchema(P, ['items']), False, False, False);
 
   { ==== 5. GENERATION, BATCH PRODUCTION, PEDALBOARDS & MULTI-GRAPH (7) ==== }
@@ -373,9 +379,10 @@ begin
   P.Add('adaptive_timbre_pct', PropInt('Adaptive timbre 0..100'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the generated track', []));
   P.Add('wait', PropBool('Wait for worker completion (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_generate_from_style',
-    'Synthesize a new track of arbitrary length (up to 24h) from any saved WFC Style. Collab-gated.',
+    'Synthesize a new track of arbitrary length (up to 24h) from any saved WFC Style. Collab-gated on completion.',
     MakeSchema(P, ['style_id']), False, False, False);
 
   P := TJSONObject.Create;
@@ -389,9 +396,10 @@ begin
   P.Add('physical_quality', PropStr('Physical engine tier', ['draft', 'studio', 'luthiery']));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the track', []));
   P.Add('wait', PropBool('Wait for worker completion (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_blend_styles',
-    'Blend two saved WFC Styles with custom mix ratio and synthesize a new track. Collab-gated.',
+    'Blend two saved WFC Styles with custom mix ratio and synthesize a new track. Collab-gated on completion.',
     MakeSchema(P, ['left_style_id', 'right_style_id']), False, False, False);
 
   P := TJSONObject.Create;
@@ -403,13 +411,15 @@ begin
   P.Add('physical_strings', PropBool('Enable Physical String Engine (default true)'));
   P.Add('physical_quality', PropStr('Physical quality tier', ['draft', 'studio', 'luthiery']));
   P.Add('evolution_steps', PropInt('WFC evolution rounds (0..10)'));
+  P.Add('orchestration_mode', PropStr('Orchestration mode', ['auto', 'dynamic', 'lock_trio']));
+  P.Add('aux_percussion', PropStr('Auxiliary percussion', ['auto', 'none', 'cowbell', 'clave', 'shaker', 'tambourine', 'hand_bell', 'woodblock']));
   P.Add('adaptive_timbre_pct', PropInt('Adaptive timbre 0..100'));
   P.Add('album_id', PropStr('Optional custom album_id (all tracks added automatically)', []));
   P.Add('wait', PropBool('Wait for all batch jobs to complete before returning (default false for large batches, set true to block)'));
-  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_batch_generate',
-    'Token-saving batch generator: queue 1..200 tracks (any duration) from a saved Style in ONE tool call, optionally auto-assigning them to an album. Collab-gated.',
+    'Token-saving batch generator: queue 1..200 tracks (any duration) from a saved Style in ONE tool call, optionally auto-assigning them to an album. Collab-gated on completion.',
     MakeSchema(P, ['style_id', 'count']), False, False, False);
 
   P := TJSONObject.Create;
@@ -422,23 +432,25 @@ begin
   P.Add('instruments', PropArrStr('Optional 3 instrument IDs [bass, harmony, lead]'));
   P.Add('percussion_kit', PropStr('Optional percussion kit key', []));
   P.Add('enabled_parts', PropArrAny('Optional 6 booleans [bass, harmony, lead, kick, snare, hat] for part isolation'));
+  P.Add('levels', PropArrAny('Optional 6 stem mix fader levels 0..150 [bass, chords, lead, kick, snare, hat]'));
   P.Add('tone_rigs', PropArrAny('Optional array of 3 role pedalboard specs [bass, harmony, lead]: each can be null, a preset_id string, or {preset?, enabled?, drive_amount?, fuzz_amount?, drive_tone?, bass?, mid?, treble?, presence?, cabinet_index?, pickup_index?, mod_kind?, mod_rate?, mod_depth?, mod_mix?, delay_time?, delay_feedback?, delay_mix?, reverb_decay?, reverb_shimmer?, reverb_mix?, comp_punch?, tape_warmth?, stereo_width?}'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the child WAV take', []));
   P.Add('wait', PropBool('Wait for worker completion (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_reperform',
-    'Non-destructively re-render a child WAV keeping exact notes while applying custom hardware Pedalboards/Amp rigs, instruments, engine tier, harmonic guard, or part isolation. Collab-gated.',
+    'Non-destructively re-render a child WAV keeping exact notes while applying custom hardware Pedalboards/Amp rigs, 6-part mix levels, instruments, engine tier, harmonic guard, or part isolation. Collab-gated on completion.',
     MakeSchema(P, ['parent_job_id']), False, False, False);
 
   P := TJSONObject.Create;
   P.Add('parent_job_ids', PropArrStr('One or more completed parent track job_ids'));
-  P.Add('variants', PropArrAny('Array of 1..32 variant specs: each {variant_label?, physical_strings?, physical_quality?, harmonic_clash_guard?, adaptive_timbre_pct?, instruments?, percussion_kit?, enabled_parts?, tone_rigs?}'));
+  P.Add('variants', PropArrAny('Array of 1..32 variant specs: each {variant_label?, physical_strings?, physical_quality?, harmonic_clash_guard?, adaptive_timbre_pct?, instruments?, percussion_kit?, enabled_parts?, levels?(6 ints 0..150), tone_rigs?}'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add all rendered takes', []));
   P.Add('wait', PropBool('Wait for all variant jobs to finish (default false)'));
-  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_batch_reperform',
-    'Token-saving pedalboard/rig sweep: render N (e.g. 19) pedalboard, custom rig, instrument, or isolation child WAV variations across 1..M parent tracks in ONE tool call. Collab-gated.',
+    'Token-saving pedalboard/rig sweep: render N (e.g. 19) pedalboard, custom rig, 6-part mix levels, instrument, or isolation child WAV variations across 1..M parent tracks in ONE tool call. Collab-gated on completion.',
     MakeSchema(P, ['parent_job_ids', 'variants']), False, False, False);
 
   P := TJSONObject.Create;
@@ -450,7 +462,7 @@ begin
   P.Add('dry_bypass', PropBool('Bypass pedalboard for dry comparison (default false)'));
   P.Add('tone_rig', PropObj('Pedalboard rig object or {preset: "<preset_id>", ...overrides}'));
   AddTool(Result, 'studio_tone_preview',
-    'Synthesize a fast pedalboard/amp preview excerpt and return compact peak/RMS/SHA256 audio metrics (zero raw PCM bytes).',
+    'Synthesize a fast pedalboard/amp preview excerpt and return compact peak/RMS/SHA256, spectral centroid, 5-band FFT energy, stereo correlation, and diagnostic flags (zero raw PCM bytes).',
     MakeSchema(P, ['role', 'instrument_id']), True, False, True);
 
   P := TJSONObject.Create;
@@ -464,9 +476,10 @@ begin
   P.Add('orchestration_mode', PropStr('Orchestration mode', ['auto', 'dynamic', 'lock_trio']));
   P.Add('aux_percussion', PropStr('Auxiliary percussion', ['auto', 'none', 'cowbell', 'clave', 'shaker', 'tambourine', 'hand_bell', 'woodblock']));
   P.Add('wait', PropBool('Wait for completion (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_resolve_multigraph',
-    'Re-solve a track''s linked Multi-Graph WFC (Graph 2 bar pins, Graph 3 phrase pins, acoustic DSP overrides, Cross-Song Style Graph Blender). Collab-gated.',
+    'Re-solve a track''s linked Multi-Graph WFC (Graph 2 bar pins, Graph 3 phrase pins, acoustic DSP overrides, Cross-Song Style Graph Blender). Collab-gated on completion.',
     MakeSchema(P, ['parent_job_id']), False, False, False);
 
   { ==== 6. MULTI-TRACK GUIDED INPAINT, GIT-BLAME & SURGICAL REVERT (4) ==== }
@@ -493,9 +506,10 @@ begin
   P.Add('engine', PropStr('Render engine override', ['inherit', 'studio', 'draft', 'off']));
   P.Add('harmonic_clash_guard', PropBool('Enable harmonic clash guard'));
   P.Add('wait', PropBool('Wait for completion (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_inpaint',
-    'Run non-destructive Guided WFC Inpaint on exact bar range & armed tracks while all untouched parts/bars remain bit-exact. Collab-gated.',
+    'Run non-destructive Guided WFC Inpaint on exact bar range & armed tracks while all untouched parts/bars remain bit-exact. Collab-gated on completion.',
     MakeSchema(P, ['parent_job_id', 'start_bar', 'end_bar', 'parts']), False, False, False);
 
   P := TJSONObject.Create;
@@ -508,9 +522,10 @@ begin
   P.Add('end_bar', PropInt('0-based end bar index'));
   P.Add('commit_label', PropStr('Optional revert commit label', []));
   P.Add('wait', PropBool('Wait for completion (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_revert',
-    'Non-destructive Git-style surgical revert: restore exact (parts, bar range) from any prior revision onto HEAD while keeping all other tracks/edits intact. Collab-gated.',
+    'Non-destructive Git-style surgical revert: restore exact (parts, bar range) from any prior revision onto HEAD while keeping all other tracks/edits intact. Collab-gated on completion.',
     MakeSchema(P, ['parent_job_id', 'source_job_id']), False, False, False);
 
   P := TJSONObject.Create;
@@ -545,9 +560,10 @@ begin
   P.Add('dither', PropBool('Deterministic TPDF 16-bit dither (default true)'));
   P.Add('set_default', PropBool('Set new master as default playback version (default false)'));
   P.Add('wait', PropBool('Wait for 2-pass mastering to complete (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_master_create',
-    'Run 2-pass non-destructive WAV mastering preserving original unmastered mix. Collab-gated.',
+    'Run 2-pass non-destructive WAV mastering preserving original unmastered mix. Collab-gated on completion.',
     MakeSchema(P, ['job_id']), False, False, False);
 
   P := TJSONObject.Create;
@@ -556,9 +572,10 @@ begin
   P.Add('preset', PropStr('Mastering preset', ['auto', 'streaming_balanced', 'punchy_loud', 'warm_analog', 'open_dynamic', 'bass_club']));
   P.Add('label', PropStr('Take label applied to mastered tracks', []));
   P.Add('set_default', PropBool('Set each new master as default (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds per mastering task (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_batch_master',
-    'Token-saving batch mastering: master a list of tracks or an entire Stage album in ONE tool call. Collab-gated.',
+    'Token-saving batch mastering: master a list of tracks or an entire Stage album in ONE tool call. Collab-gated on completion.',
     MakeSchema(P, []), False, False, False);
 
   P := TJSONObject.Create;
@@ -589,39 +606,44 @@ begin
   P.Add('search', PropStr('Search title, job_id, variant summary, or notes', []));
   P.Add('limit', PropInt('Maximum jobs returned (default 25, max 200)'));
   P.Add('offset', PropInt('Pagination offset (default 0)'));
-  P.Add('detail', PropStr('compact returns minimal table rows; full includes complete provenance', ['compact', 'full']));
+  P.Add('detail', PropStr('compact returns minimal table rows with live progress (stage, done, total, workflow, error_message); full includes complete provenance', ['compact', 'full']));
   AddTool(Result, 'studio_jobs_list',
-    'List and filter Stage tracks and worker jobs with compact token-saving projection and pagination.',
+    'List and filter Stage tracks and worker jobs (newest-first) with compact token-saving projection and pagination.',
     MakeSchema(P, []), True, False, True);
 
   P := TJSONObject.Create;
   P.Add('job_id', PropStr('Job ID to inspect', []));
-  P.Add('detail', PropStr('compact or full', ['compact', 'full']));
+  P.Add('detail', PropStr('compact returns status + live progress; summary returns full job omitting large request.style_source; full returns full job (still omits request.style_source unless include_style_source=true)', ['compact', 'summary', 'full']));
+  P.Add('include_style_source', PropBool('Include large embedded request.style_source matrices in summary/full output (default false)'));
   AddTool(Result, 'studio_job_get',
-    'Inspect status, progress, error message, and results of a single Studio job.',
+    'Inspect status, live progress (stage, done, total, workflow), error message, and results of a single Studio job.',
     MakeSchema(P, ['job_id']), True, False, True);
 
   P := TJSONObject.Create;
   P.Add('job_ids', PropArrStr('Array of 1..200 job_ids to wait on'));
   P.Add('mode', PropStr('Wait until all jobs or any one job finishes', ['all', 'any']));
-  P.Add('timeout_sec', PropInt('Maximum seconds to wait (default 600, max 7200)'));
+  P.Add('timeout_sec', PropInt('Maximum seconds to wait (default 1800, max 7200)'));
   P.Add('poll_interval_ms', PropInt('Internal poll interval ms (500..10000, default 1200)'));
   P.Add('auto_album_id', PropStr('Optional custom album_id to append every newly completed job to automatically', []));
+  P.Add('gate_on_complete', PropBool('When true and Collaborator Mode is active, submit completed jobs into a Collaborator Review Gate on completion (never locks failed/cancelled/timed-out jobs; default false)'));
+  P.Add('review_operation', PropStr('Optional operation label when gate_on_complete=true (default inferred from job kind, e.g. generate, reperform, batch)', []));
+  P.Add('review_title', PropStr('Optional title for the Collaborator Review card when gate_on_complete=true', []));
+  P.Add('wait_for_review', PropBool('When gate_on_complete=true creates a review lock, block until review closes or times out (default false)'));
   AddTool(Result, 'studio_wait_jobs',
-    'Token-saving blocker: waits natively inside the MCP process until all/any jobs finish instead of burning LLM turns polling.',
-    MakeSchema(P, ['job_ids']), True, False, True);
+    'Token-saving blocker: waits natively inside the MCP process until all/any jobs finish instead of burning LLM turns polling, optionally submitting completed outputs into Collaborator Review.',
+    MakeSchema(P, ['job_ids']), False, False, True);
 
   P := TJSONObject.Create;
   P.Add('job_id', PropStr('Queued or running job_id to cancel', []));
   AddTool(Result, 'studio_job_cancel',
-    'Request cancellation of a queued or running Studio worker job.',
+    'Request cancellation of a queued or running Studio worker job and return a compact acknowledgement.',
     MakeSchema(P, ['job_id']), False, False, True);
 
   P := TJSONObject.Create;
   P.Add('job_id', PropStr('Completed track job_id', []));
-  P.Add('detail', PropStr('compact summarizes providers/acoustics/G2/G3/physical (~400 tokens); full returns entire X-Ray JSON', ['compact', 'full']));
+  P.Add('detail', PropStr('compact returns a crisp <3 KB summary of WFC graph, extraction, aux_percussion, real part levels, acoustic/timbre summary, and active rigs; full returns entire X-Ray JSON', ['compact', 'full']));
   AddTool(Result, 'studio_job_xray',
-    'Inspect a generated track''s WFC Graph X-Ray: 9 providers, acoustic fingerprint, Graph 2/3 summaries, physical string telemetry, adaptive timbre receipt.',
+    'Inspect a generated track''s WFC Graph X-Ray: 9 providers, acoustic fingerprint, aux_percussion, real stem levels, Graph 2/3 summaries, physical string telemetry, adaptive timbre receipt.',
     MakeSchema(P, ['job_id']), True, False, True);
 
   P := TJSONObject.Create;
@@ -678,7 +700,7 @@ begin
     'List pending operator listening review requests or submit a structured listening response.',
     MakeSchema(P, ['action']), False, False, False);
 
-  { ==== 10. MULTI-COLLABORATOR MODE & REVIEW GATE PROTOCOL (8) ==== }
+  { ==== 10. MULTI-COLLABORATOR MODE & REVIEW GATE PROTOCOL (10) ==== }
   P := TJSONObject.Create;
   AddTool(Result, 'collab_status',
     'Inspect Multi-Collaborator Mode state: enabled flag, arbitrary timeout_minutes, gated operations, active lock counts, and next timeout expiry.',
@@ -695,7 +717,7 @@ begin
     MakeSchema(P, ['enabled']), False, False, True);
 
   P := TJSONObject.Create;
-  P.Add('state', PropStr('Filter by review state', ['all', 'active', 'pending_review', 'in_review', 'closed', 'timed_out', 'force_released']));
+  P.Add('state', PropStr('Filter by review state', ['all', 'active', 'pending_review', 'in_review', 'closed', 'timed_out', 'force_released', 'withdrawn']));
   P.Add('producer_agent_id', PropStr('Filter by producer agent ID', []));
   P.Add('reviewer_agent_id', PropStr('Filter by collaborator/reviewer agent ID', []));
   P.Add('operation', PropStr('Filter by gated operation kind', []));
@@ -745,17 +767,38 @@ begin
   P.Add('max_wait_sec', PropInt('Max seconds to block waiting for closure or timeout (0 = instant check, default 300, max 3600)'));
   P.Add('poll_interval_ms', PropInt('Internal poll cadence ms (250..5000, default 750)'));
   AddTool(Result, 'collab_await_release',
-    'Producer Collect: waits token-free until Collaborator closes the review OR timeout_minutes expires & auto-releases lock, then returns both {output, review}.',
+    'Producer Collect: waits token-free until Collaborator closes the review OR timeout_minutes expires & auto-releases lock, then returns both {output, review} without duplicated fields.',
     MakeSchema(P, ['review_id']), True, False, True);
 
   P := TJSONObject.Create;
   P.Add('review_id', PropStr('Target collaboration review_id', []));
-  P.Add('action', PropStr('Lock release action', ['unclaim', 'force_release']));
-  P.Add('reason', PropStr('Reason for unclaiming or force-releasing lock', []));
+  P.Add('action', PropStr('Lock release action', ['unclaim', 'force_release', 'withdraw']));
+  P.Add('reason', PropStr('Reason for unclaiming, withdrawing, or force-releasing lock', []));
   P.Add('agent_id', PropStr('Acting agent or operator ID', []));
   AddTool(Result, 'collab_release_lock',
-    'Unclaim an in_review item back to pending_review or force-release a locked review immediately.',
+    'Unclaim an in_review item back to pending_review, withdraw an obsolete lock, or force-release a locked review immediately.',
     MakeSchema(P, ['review_id', 'action']), False, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('review_id', PropStr('Active pending_review or in_review collaboration review_id to withdraw', []));
+  P.Add('reason', PropStr('Reason why the review is obsolete (e.g. cancelled job, superseded take)', []));
+  P.Add('agent_id', PropStr('Submitting Producer or operator agent ID (defaults to this MCP server''s agent_id)', []));
+  AddTool(Result, 'collab_withdraw_review',
+    'Producer Withdraw: cleanly cancel/withdraw an obsolete pending_review or in_review lock without wasting a Collaborator turn (only callable by the submitting Producer or operator).',
+    MakeSchema(P, ['review_id']), False, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('job_id', PropStr('Single completed Studio job_id to submit for review (provide job_id or job_ids)', []));
+  P.Add('job_ids', PropArrStr('One or more completed Studio job_ids to submit together for review'));
+  P.Add('operation', PropStr('Operation label for the review card', ['generate', 'reperform', 'inpaint', 'revert', 'master', 'learn_clip', 'bulk_style', 'multigraph', 'batch']));
+  P.Add('title', PropStr('Optional human-readable title for the Review Center card', []));
+  P.Add('notes', PropStr('Optional Producer context note included in artifact_summary', []));
+  P.Add('summary', PropObj('Optional extra key-value summary metadata merged into artifact_summary'));
+  P.Add('timeout_minutes', PropNum('Optional override lock timeout in minutes (0.01..10080)'));
+  P.Add('wait_for_review', PropBool('Block until Collaborator closes or timeout elapses (default false)'));
+  AddTool(Result, 'collab_submit_review',
+    'Producer Submit: explicitly submit one or more completed Studio job outputs into a Collaborator Review Gate (e.g. after long-form async studio_wait_jobs). Refuses failed, cancelled, or incomplete jobs.',
+    MakeSchema(P, []), False, False, False);
 end;
 
 function BuildStudioMcpResourcesList: TJSONArray;
@@ -843,7 +886,7 @@ begin
     LText :=
       'You are the PRODUCER AGENT in Pythian Studio Multi-Collaborator Mode.' + #10 +
       '1. Confirm operator authorized collaborator mode and configure via collab_configure(enabled=true, operator_confirmed=true, timeout_minutes=' + LExtra + ').' + #10 +
-      '2. Execute gated Studio operations (learn, generate, reperform, inpaint, master, batch). Each returns a locked review_id.' + #10 +
+      '2. Execute gated Studio operations (learn, generate, reperform, inpaint, master, batch). Completed outputs return a locked review_id (failed/cancelled/timed-out/async jobs are never locked — use studio_wait_jobs(gate_on_complete=true) or collab_submit_review when long jobs finish, and collab_withdraw_review to cancel an obsolete lock).' + #10 +
       '3. Call collab_await_release(review_id=...) to wait token-free until the Collaborator Agent reviews & closes OR timeout_minutes expires and auto-releases the lock.' + #10 +
       '4. Inspect both {output, review} returned upon release: apply collaborator comments/suggested_changes (e.g. via studio_inpaint, studio_revert, or studio_reperform) or promote approved takes to the final album.';
   end

@@ -90,6 +90,7 @@ uses
   fphttpclient,
   jsonparser,
   pythian.audio,
+  pythian.fourier,
   pythian.hash,
   pythian.wave.read,
   pythian.tools.json;
@@ -344,29 +345,92 @@ begin
 end;
 
 function TStudioHttpClient.PostTonePreviewMetrics(const ABody: TJSONObject): TJSONObject;
+const
+  CFftN = 2048;
+  CBlockFrames = 8192;
+  CMaxPreviewFrames = 512000;
 var
-  LStatus, I, LCh: Integer;
+  LStatus, I, J, K, LCh, LRate, LRead, LHop, LWinCount, LBin, LMaxBin: Integer;
+  LShortN, LShortTarget, LWinRmsCount, LRingFill, P20Idx, P95Idx: Integer;
+  LTotalFrames, LRem, LPos, LFramesDone, LClipCount, LSilentFrames: Int64;
   LBytes: RawByteString;
-  LPayload: String;
+  LPayload, LTrimResp, LSha: String;
+  LReqObj: TJSONObject;
+  LParsed: TJSONData;
   LMem: TMemoryStream;
   LReader: TWaveFrameReader;
   LClip: TAudioClip;
-  LPeak, LSumSq, LL, LR, LPeakDb, LRmsDb: Double;
-  LSha: String;
+  LPeak, LSumSq, LSumL, LSumR, LSumSqL, LSumSqR, LSumLR, LSumSumSq, LSumDiffSq: Double;
+  LL, LR, LMono, LMid, LSide, LPeakDb, LRmsDb, LCrestDb, LDynRangeDb: Double;
+  LStereoCorr, LStereoWidthPct, LSilencePct, LDcOffset, LDurSec: Double;
+  LRe, LIm: TFourierValues;
+  LRing: array[0..CFftN - 1] of Double;
+  LMag, LFreq, LSpecSum, LWeightedFreq, LLogSum, LLinSum, LFlatSum, LCentSum: Double;
+  LESub, LEBass, LELowMid, LEHighMid, LEAir, LETot: Double;
+  LPrevFluxE, LFlux, LOnsets, LCentroidHz, LFlatness01, LOnsetRate: Double;
+  LWinRmsList: array of Double;
+  LShortSq, LSwapTmp: Double;
+  LBands: TJSONObject;
+  LFlags: TJSONArray;
+  function RoundN(const V: Double; const ADec: Integer): Double;
+  var LM: Double;
+  begin
+    if IsNan(V) or IsInfinite(V) then Exit(0.0);
+    LM := Power(10.0, ADec);
+    Result := Round(V * LM) / LM;
+  end;
+  function LinToDb(const V: Double): Double;
+  begin
+    if V <= 1E-7 then Exit(-120.0);
+    Result := 20.0 * Log10(V);
+  end;
 begin
+  { [MCP-06] Request canonical JSON spectral metrics from v53 /api/studio/tone-preview;
+    seamlessly fall back to computing the identical FFT/stereo metrics from raw WAV
+    bytes when speaking to an older or raw-WAV tone-preview endpoint. }
   if ABody <> nil then
-    LPayload := WriteNativeJSON(ABody, 256 * 1024)
+    LReqObj := TJSONObject(ABody.Clone)
   else
-    LPayload := '{}';
+    LReqObj := TJSONObject.Create;
+  try
+    if LReqObj.Find('format') <> nil then LReqObj.Delete('format');
+    LReqObj.Add('format', 'json');
+    if LReqObj.Find('include_metrics') <> nil then LReqObj.Delete('include_metrics');
+    LReqObj.Add('include_metrics', True);
+    LPayload := WriteNativeJSON(LReqObj, 256 * 1024);
+  finally
+    LReqObj.Free;
+  end;
+
   RawRequest('POST', '/api/studio/tone-preview', 'application/json; charset=utf-8', LPayload,
     '', '', LStatus, LBytes, True);
   if (LStatus < 200) or (LStatus >= 300) then
     raise EAudio.Create('Tone preview failed (HTTP ' + IntToStr(LStatus) + '): ' +
       Copy(Trim(String(LBytes)), 1, 300));
+
+  { Fast path: v53 server returned canonical JSON metrics directly }
+  LTrimResp := Trim(String(LBytes));
+  if (Length(LTrimResp) > 0) and (LTrimResp[1] = '{') then
+  begin
+    LParsed := nil;
+    try
+      LParsed := fpjson.GetJSON(LTrimResp);
+      if (LParsed <> nil) and (LParsed.JSONType = jtObject) then
+      begin
+        Result := TJSONObject(LParsed);
+        LParsed := nil;
+        if Result.Find('ok') = nil then Result.Add('ok', True);
+        Exit;
+      end;
+    finally
+      LParsed.Free;
+    end;
+  end;
+
+  { Fallback path: server returned audio/wav bytes -> compute identical canonical metrics locally }
   LSha := HashNativeText(LBytes);
   LMem := TMemoryStream.Create;
   LReader := nil;
-  LClip := nil;
   try
     if Length(LBytes) > 0 then
     begin
@@ -374,35 +438,229 @@ begin
       LMem.Position := 0;
     end;
     LReader := TWaveFrameReader.Create(LMem);
-    LClip := LReader.ReadClip(0, Min(Integer(LReader.FrameCount), 65536));
+    LRate := Max(1, LReader.SampleRate);
+    LCh := Max(1, LReader.Channels);
+    LTotalFrames := Min(LReader.FrameCount, Int64(CMaxPreviewFrames));
+    LDurSec := Double(LReader.FrameCount) / Double(LRate);
+
     LPeak := 0.0;
     LSumSq := 0.0;
-    LCh := Max(1, LClip.Channels);
-    for I := 0 to LClip.FrameCount - 1 do
+    LSumL := 0.0;
+    LSumR := 0.0;
+    LSumSqL := 0.0;
+    LSumSqR := 0.0;
+    LSumLR := 0.0;
+    LSumSumSq := 0.0;
+    LSumDiffSq := 0.0;
+    LClipCount := 0;
+    LSilentFrames := 0;
+    LFramesDone := 0;
+
+    LESub := 0.0; LEBass := 0.0; LELowMid := 0.0; LEHighMid := 0.0; LEAir := 0.0;
+    LCentSum := 0.0;
+    LFlatSum := 0.0;
+    LWinCount := 0;
+    LPrevFluxE := 0.0;
+    LOnsets := 0.0;
+    LRingFill := 0;
+    FillChar(LRing, SizeOf(LRing), 0);
+    SetLength(LRe, CFftN);
+    SetLength(LIm, CFftN);
+
+    LShortTarget := Max(1, LRate div 4);
+    LShortSq := 0.0;
+    LShortN := 0;
+    LWinRmsList := nil;
+    LWinRmsCount := 0;
+
+    LHop := CFftN;
+    LPos := 0;
+    LRem := LTotalFrames;
+    while LRem > 0 do
     begin
-      LL := LClip.SampleAt(I, 0);
-      if LCh >= 2 then LR := LClip.SampleAt(I, 1) else LR := LL;
-      if Abs(LL) > LPeak then LPeak := Abs(LL);
-      if Abs(LR) > LPeak then LPeak := Abs(LR);
-      LSumSq := LSumSq + 0.5 * (LL * LL + LR * LR);
+      LRead := Min(Int64(CBlockFrames), LRem);
+      LClip := LReader.ReadClip(LPos, LRead);
+      try
+        for I := 0 to LClip.FrameCount - 1 do
+        begin
+          LL := LClip.SampleAt(I, 0);
+          if LCh >= 2 then LR := LClip.SampleAt(I, 1) else LR := LL;
+          LMono := 0.5 * (LL + LR);
+          LMid := LMono;
+          LSide := 0.5 * (LL - LR);
+
+          if Abs(LL) > LPeak then LPeak := Abs(LL);
+          if Abs(LR) > LPeak then LPeak := Abs(LR);
+          if (Abs(LL) >= 0.998) or (Abs(LR) >= 0.998) then Inc(LClipCount);
+          if (Abs(LL) < 0.001) and (Abs(LR) < 0.001) then Inc(LSilentFrames);
+
+          LSumSq := LSumSq + 0.5 * (LL * LL + LR * LR);
+          LSumL := LSumL + LL;
+          LSumR := LSumR + LR;
+          LSumSqL := LSumSqL + LL * LL;
+          LSumSqR := LSumSqR + LR * LR;
+          LSumLR := LSumLR + LL * LR;
+          LSumSumSq := LSumSumSq + LMid * LMid;
+          LSumDiffSq := LSumDiffSq + LSide * LSide;
+
+          LShortSq := LShortSq + LMono * LMono;
+          Inc(LShortN);
+          if LShortN >= LShortTarget then
+          begin
+            SetLength(LWinRmsList, LWinRmsCount + 1);
+            LWinRmsList[LWinRmsCount] := LinToDb(Sqrt(LShortSq / LShortN));
+            Inc(LWinRmsCount);
+            LShortSq := 0.0;
+            LShortN := 0;
+          end;
+
+          if LRingFill < CFftN then
+          begin
+            LRing[LRingFill] := LMono;
+            Inc(LRingFill);
+          end;
+          Inc(LFramesDone);
+
+          if (LRingFill >= CFftN) and ((LFramesDone mod LHop) = 0) then
+          begin
+            for K := 0 to CFftN - 1 do
+            begin
+              LRe[K] := LRing[K] * PeriodicHannWeight(K, CFftN);
+              LIm[K] := 0.0;
+            end;
+            Fourier(LRe, LIm, False);
+
+            LMaxBin := CFftN div 2;
+            LSpecSum := 0.0;
+            LWeightedFreq := 0.0;
+            LLogSum := 0.0;
+            LLinSum := 0.0;
+            for LBin := 1 to LMaxBin - 1 do
+            begin
+              LMag := Sqrt(LRe[LBin] * LRe[LBin] + LIm[LBin] * LIm[LBin]);
+              LFreq := (Double(LBin) * Double(LRate)) / Double(CFftN);
+              LSpecSum := LSpecSum + LMag * LMag;
+              LWeightedFreq := LWeightedFreq + LFreq * (LMag * LMag);
+              LLogSum := LLogSum + Ln(Max(1E-9, LMag));
+              LLinSum := LLinSum + LMag;
+              if (LFreq >= 20.0) and (LFreq < 60.0) then LESub := LESub + LMag * LMag
+              else if (LFreq >= 60.0) and (LFreq < 250.0) then LEBass := LEBass + LMag * LMag
+              else if (LFreq >= 250.0) and (LFreq < 800.0) then LELowMid := LELowMid + LMag * LMag
+              else if (LFreq >= 800.0) and (LFreq < 4000.0) then LEHighMid := LEHighMid + LMag * LMag
+              else if LFreq >= 4000.0 then LEAir := LEAir + LMag * LMag;
+            end;
+            if LSpecSum > 1E-9 then
+            begin
+              LCentSum := LCentSum + (LWeightedFreq / LSpecSum);
+              if LLinSum > 1E-9 then
+                LFlatSum := LFlatSum + (Exp(LLogSum / (LMaxBin - 1)) / (LLinSum / (LMaxBin - 1)));
+              LFlux := LSpecSum - LPrevFluxE;
+              if (LPrevFluxE > 1E-7) and (LFlux > LPrevFluxE * 0.65) then
+                LOnsets := LOnsets + 1.0;
+              LPrevFluxE := 0.6 * LPrevFluxE + 0.4 * LSpecSum;
+              Inc(LWinCount);
+            end;
+            LRingFill := 0;
+          end;
+        end;
+      finally
+        LClip.Free;
+      end;
+      Inc(LPos, LRead);
+      Dec(LRem, LRead);
     end;
-    if LPeak > 1E-7 then LPeakDb := 20.0 * Log10(LPeak) else LPeakDb := -120.0;
-    if (LClip.FrameCount > 0) and (LSumSq > 1E-14) then
-      LRmsDb := 20.0 * Log10(Sqrt(LSumSq / LClip.FrameCount))
+
+    LPeakDb := LinToDb(LPeak);
+    if LFramesDone > 0 then
+    begin
+      LRmsDb := LinToDb(Sqrt(LSumSq / LFramesDone));
+      LSilencePct := (Double(LSilentFrames) / Double(LFramesDone)) * 100.0;
+      LDcOffset := 0.5 * ((LSumL + LSumR) / LFramesDone);
+    end
     else
+    begin
       LRmsDb := -120.0;
+      LSilencePct := 100.0;
+      LDcOffset := 0.0;
+    end;
+    LCrestDb := Max(0.0, LPeakDb - LRmsDb);
+    if Sqrt(LSumSqL * LSumSqR) > 1E-12 then
+      LStereoCorr := Max(-1.0, Min(1.0, LSumLR / Sqrt(LSumSqL * LSumSqR)))
+    else
+      LStereoCorr := 1.0;
+    if (LSumSumSq + LSumDiffSq) > 1E-12 then
+      LStereoWidthPct := (LSumDiffSq / (LSumSumSq + LSumDiffSq)) * 200.0
+    else
+      LStereoWidthPct := 0.0;
+
+    if LWinCount > 0 then
+    begin
+      LCentroidHz := LCentSum / LWinCount;
+      LFlatness01 := Max(0.0, Min(1.0, LFlatSum / LWinCount));
+    end
+    else
+    begin
+      LCentroidHz := 0.0;
+      LFlatness01 := 0.0;
+    end;
+    if LDurSec > 0.1 then LOnsetRate := LOnsets / LDurSec else LOnsetRate := 0.0;
+
+    LDynRangeDb := 0.0;
+    if LWinRmsCount >= 4 then
+    begin
+      for I := 0 to LWinRmsCount - 2 do
+        for J := I + 1 to LWinRmsCount - 1 do
+          if LWinRmsList[J] < LWinRmsList[I] then
+          begin
+            LSwapTmp := LWinRmsList[I];
+            LWinRmsList[I] := LWinRmsList[J];
+            LWinRmsList[J] := LSwapTmp;
+          end;
+      P20Idx := Max(0, Min(LWinRmsCount - 1, Round(0.20 * (LWinRmsCount - 1))));
+      P95Idx := Max(0, Min(LWinRmsCount - 1, Round(0.95 * (LWinRmsCount - 1))));
+      LDynRangeDb := Max(0.0, LWinRmsList[P95Idx] - LWinRmsList[P20Idx]);
+    end;
+
+    LETot := Max(1E-12, LESub + LEBass + LELowMid + LEHighMid + LEAir);
+    LBands := TJSONObject.Create;
+    LBands.Add('sub_20_60_pct', RoundN((LESub / LETot) * 100.0, 1));
+    LBands.Add('bass_60_250_pct', RoundN((LEBass / LETot) * 100.0, 1));
+    LBands.Add('lowmid_250_800_pct', RoundN((LELowMid / LETot) * 100.0, 1));
+    LBands.Add('highmid_800_4k_pct', RoundN((LEHighMid / LETot) * 100.0, 1));
+    LBands.Add('air_4k_20k_pct', RoundN((LEAir / LETot) * 100.0, 1));
+
+    LFlags := TJSONArray.Create;
+    if LSilencePct >= 95.0 then LFlags.Add('near_silent');
+    if LClipCount > 20 then LFlags.Add('clipping_detected');
+    if LPeakDb > -0.15 then LFlags.Add('hot_peak_near_0dbfs');
+    if LStereoCorr < 0.0 then LFlags.Add('stereo_phase_cancellation');
+    if ((LELowMid / LETot) > 0.50) and (LCentroidHz < 650.0) then LFlags.Add('muddy_lowmid');
+    if ((LEAir / LETot) > 0.35) or (LCentroidHz > 4200.0) then LFlags.Add('bright_or_harsh_top');
+    if LFlatness01 > 0.35 then LFlags.Add('noisy_or_fizzy_spectrum');
+    if LFlags.Count = 0 then LFlags.Add('healthy');
 
     Result := TJSONObject.Create;
     Result.Add('ok', True);
     Result.Add('wav_bytes', Length(LBytes));
     Result.Add('wav_sha256', LSha);
-    Result.Add('sample_rate', LReader.SampleRate);
-    Result.Add('channels', LReader.Channels);
-    Result.Add('duration_sec', Round((Double(LReader.FrameCount) / Double(Max(1, LReader.SampleRate))) * 100.0) / 100.0);
-    Result.Add('peak_dbfs', Round(LPeakDb * 100.0) / 100.0);
-    Result.Add('rms_dbfs', Round(LRmsDb * 100.0) / 100.0);
+    Result.Add('sample_rate', LRate);
+    Result.Add('channels', LCh);
+    Result.Add('duration_sec', RoundN(LDurSec, 2));
+    Result.Add('peak_dbfs', RoundN(LPeakDb, 2));
+    Result.Add('rms_dbfs', RoundN(LRmsDb, 2));
+    Result.Add('crest_factor_db', RoundN(LCrestDb, 2));
+    Result.Add('dynamic_range_db', RoundN(LDynRangeDb, 2));
+    Result.Add('clipping_samples', LClipCount);
+    Result.Add('silence_pct', RoundN(LSilencePct, 1));
+    Result.Add('dc_offset', RoundN(LDcOffset, 5));
+    Result.Add('stereo_correlation', RoundN(LStereoCorr, 3));
+    Result.Add('stereo_width_pct', RoundN(LStereoWidthPct, 1));
+    Result.Add('spectral_centroid_hz', RoundN(LCentroidHz, 1));
+    Result.Add('spectral_flatness_01', RoundN(LFlatness01, 4));
+    Result.Add('onset_rate_per_sec', RoundN(LOnsetRate, 2));
+    Result.Add('band_energy', LBands);
+    Result.Add('flags', LFlags);
   finally
-    LClip.Free;
     LReader.Free;
     LMem.Free;
   end;

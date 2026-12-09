@@ -281,6 +281,8 @@ begin
   if LChk <> nil then LChk.checked := JBool(AStatus, 'allow_self_review', False);
 
   LGated := JArr(AStatus, 'gated_operations');
+  if (LGated = nil) and (JObj(AStatus, 'config') <> nil) then
+    LGated := JArr(JObj(AStatus, 'config'), 'gated_operations');
   LStar := False;
   if LGated <> nil then
     for I := 0 to LGated.Length - 1 do
@@ -336,10 +338,10 @@ var
   LHost, LCard, LHead, LTitleWrap, LTitleEl, LStateEl, LMeta, LSumRow, LThread, LNoteRow, LActRow: TJSElement;
   LBtn, LChip, LCmtEl, LCmtHead, LCmtBody: TJSElement;
   LInp: TJSHTMLInputElement;
-  I, C, LShown: Integer;
+  I, C, K, LShown, LBatchCap: Integer;
   LR, LSum, LCmt: TJSObject;
-  LCmts: TJSArray;
-  LRevId, LState, LOp, LTitle, LProd, LRevAgent, LVerdict, LCloseSum, LJobId, LAnchor, LPart: String;
+  LCmts, LJobIds: TJSArray;
+  LRevId, LState, LOp, LTitle, LProd, LRevAgent, LVerdict, LCloseSum, LJobId, LBatchJob, LAnchor, LPart: String;
   LRemMs: Double;
   LIsActive: Boolean;
   procedure BindOpenJob(const AButton: TJSElement; const AJob: String);
@@ -393,7 +395,8 @@ begin
       LState := JStr(LR, 'state', '');
       if (FFilterState = 'active') and (LState <> 'pending_review') and (LState <> 'in_review') then Continue;
       if (FFilterState = 'closed') and (LState <> 'closed') then Continue;
-      if (FFilterState = 'timed_out') and (LState <> 'timed_out') and (LState <> 'force_released') then Continue;
+      if (FFilterState = 'timed_out') and (LState <> 'timed_out') and
+         (LState <> 'force_released') and (LState <> 'withdrawn') then Continue;
 
       Inc(LShown);
       LRevId := JStr(LR, 'review_id', '');
@@ -439,6 +442,8 @@ begin
         LStateEl.textContent := 'Closed · ' + IfThen(LVerdict <> '', LVerdict, 'reviewed')
       else if LState = 'timed_out' then
         LStateEl.textContent := 'Timed Out (Auto-Released)'
+      else if LState = 'withdrawn' then
+        LStateEl.textContent := 'Withdrawn'
       else
         LStateEl.textContent := 'Force Released';
       LHead.appendChild(LStateEl);
@@ -453,22 +458,66 @@ begin
 
       LSum := JObj(LR, 'artifact_summary');
       LJobId := '';
-      if LSum <> nil then LJobId := JStr(LSum, 'job_id', '');
-      if LJobId <> '' then
+      LJobIds := nil;
+      if LSum <> nil then
+      begin
+        LJobId := JStr(LSum, 'job_id', '');
+        LJobIds := JArr(LSum, 'job_ids');
+      end;
+      if (LJobIds <> nil) and (LJobIds.Length > 1) then
       begin
         LSumRow := document.createElement('div');
         LSumRow.className := 'collab-summary-row';
         LChip := document.createElement('span');
         LChip.className := 'collab-meta-chip';
-        LChip.textContent := 'Track: ' + LJobId;
+        LChip.textContent := 'Batch: ' + IntToStr(LJobIds.Length) + ' tracks';
         LSumRow.appendChild(LChip);
-        LBtn := document.createElement('button');
-        LBtn.setAttribute('type', 'button');
-        LBtn.className := 'mini-btn';
-        LBtn.textContent := 'Open in Stage';
-        BindOpenJob(LBtn, LJobId);
-        LSumRow.appendChild(LBtn);
+        LBatchCap := Min(6, LJobIds.Length);
+        for K := 0 to LBatchCap - 1 do
+        begin
+          if not isString(LJobIds[K]) then Continue;
+          LBatchJob := Trim(String(LJobIds[K]));
+          if LBatchJob = '' then Continue;
+          LBtn := document.createElement('button');
+          LBtn.setAttribute('type', 'button');
+          LBtn.setAttribute('title', LBatchJob);
+          LBtn.className := 'mini-btn';
+          if K = 0 then
+            LBtn.textContent := 'Open in Stage (#1)'
+          else
+            LBtn.textContent := 'Open #' + IntToStr(K + 1);
+          BindOpenJob(LBtn, LBatchJob);
+          LSumRow.appendChild(LBtn);
+        end;
+        if LJobIds.Length > LBatchCap then
+        begin
+          LChip := document.createElement('span');
+          LChip.className := 'collab-meta-chip';
+          LChip.textContent := '+' + IntToStr(LJobIds.Length - LBatchCap) + ' more';
+          LSumRow.appendChild(LChip);
+        end;
         LCard.appendChild(LSumRow);
+      end
+      else
+      begin
+        if (LJobId = '') and (LJobIds <> nil) and (LJobIds.Length = 1) and isString(LJobIds[0]) then
+          LJobId := Trim(String(LJobIds[0]));
+        if LJobId <> '' then
+        begin
+          LSumRow := document.createElement('div');
+          LSumRow.className := 'collab-summary-row';
+          LChip := document.createElement('span');
+          LChip.className := 'collab-meta-chip';
+          LChip.textContent := 'Track: ' + LJobId;
+          LSumRow.appendChild(LChip);
+          LBtn := document.createElement('button');
+          LBtn.setAttribute('type', 'button');
+          LBtn.className := 'mini-btn';
+          LBtn.textContent := 'Open in Stage';
+          BindOpenJob(LBtn, LJobId);
+          LSumRow.appendChild(LBtn);
+          LCard.appendChild(LSumRow);
+        end;
       end;
 
       if LCloseSum <> '' then

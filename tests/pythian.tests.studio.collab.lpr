@@ -80,8 +80,9 @@ end;
 procedure RunCollabTests(const ARoot: String);
 var
   LCfg, LStatus, LSum, LOut, LGate, LProdView, LPullSelf, LPullRev: TJSONObject;
-  LCmtReq, LCmtRes, LCloseReq, LCloseRes, LListRes, LRelReq, LRelRes: TJSONObject;
-  LRid, LRid2, LRid3: String;
+  LCmtReq, LCmtRes, LCloseReq, LCloseRes, LListRes, LRelReq, LRelRes, LWithReq, LWithRes: TJSONObject;
+  LRid, LRid2, LRid3, LRid4: String;
+  LBlocked: Boolean;
 begin
   WriteLn('=== 1. Multi-Collaborator Mode & Review Gate Engine ===');
 
@@ -90,6 +91,9 @@ begin
   try
     AssertTrue(not LStatus.Get('enabled', True), 'Collab mode defaults to OFF');
     AssertTrue(Abs(LStatus.Get('timeout_minutes', 0.0) - 15.0) < 0.01, 'Default timeout is 15 minutes');
+    AssertTrue(LStatus.Find('gated_operations') = nil, '[MCP-01] Status omits duplicated root gated_operations');
+    AssertTrue((LStatus.Find('config') <> nil) and (LStatus.Objects['config'].Find('gated_operations') <> nil),
+      '[MCP-01] Status retains canonical config.gated_operations');
     AssertTrue(not IsStudioCollabGated(ARoot, 'generate'), 'Gated check returns False when OFF');
   finally
     LStatus.Free;
@@ -197,7 +201,9 @@ begin
     try
       AssertTrue(LCloseRes.Get('state', '') = 'closed', 'Review closed cleanly');
       AssertTrue(LCloseRes.Get('lock_released', False), 'Lock released immediately upon close');
-      AssertTrue(LCloseRes.Get('verdict', '') = 'changes_requested', 'Verdict persisted');
+      AssertTrue(LCloseRes.Find('verdict') = nil, '[MCP-11] Close response omits duplicate root verdict');
+      AssertTrue(LCloseRes.Find('closing_summary') = nil, '[MCP-11] Close response omits duplicate root closing_summary');
+      AssertTrue(LCloseRes.Objects['review'].Get('verdict', '') = 'changes_requested', 'Canonical review.verdict persisted');
     finally
       LCloseRes.Free;
     end;
@@ -212,8 +218,11 @@ begin
     AssertTrue((LProdView.Find('output') <> nil) and
       (LProdView.Objects['output'].Get('secret_payload', '') = 'hold-until-reviewed'),
       'Producer receives exact unlocked output');
-    AssertTrue(LProdView.Get('verdict', '') = 'changes_requested', 'Producer receives collaborator verdict');
+    AssertTrue(LProdView.Find('verdict') = nil, '[MCP-11] Producer view omits duplicate root verdict');
+    AssertTrue(LProdView.Find('closing_summary') = nil, '[MCP-11] Producer view omits duplicate root closing_summary');
+    AssertTrue(LProdView.Find('comments') = nil, '[MCP-11] Producer view omits duplicate root comments');
     AssertTrue(LProdView.Find('review') <> nil, 'Producer receives structured review object');
+    AssertTrue(LProdView.Objects['review'].Get('verdict', '') = 'changes_requested', 'Producer receives canonical review.verdict');
     AssertTrue(LProdView.Objects['review'].Arrays['comments'].Count = 1, 'Producer receives collaborator comments');
     AssertTrue(LProdView.Objects['review'].Arrays['suggested_actions'].Count = 2, 'Producer receives suggested_actions');
   finally
@@ -288,6 +297,8 @@ begin
     try
       AssertTrue(LRelRes.Get('state', '') = 'force_released', 'Force-release sets state=force_released');
       AssertTrue(LRelRes.Get('lock_released', False), 'Force-release unlocks output');
+      AssertTrue(LRelRes.Find('verdict') = nil, '[MCP-11] Force-release omits duplicate root verdict');
+      AssertTrue(LRelRes.Objects['review'].Get('verdict', '') = 'force_released', '[MCP-11] Force-release canonical review.verdict');
     finally
       LRelRes.Free;
     end;
@@ -295,9 +306,60 @@ begin
     LRelReq.Free;
   end;
 
+  { [MCP-08] Producer Withdraw test (authorized producer vs unauthorized collaborator) }
+  LSum := TJSONObject.Create(['job_id', 'music-with-004']);
+  LOut := TJSONObject.Create(['job_id', 'music-with-004', 'obsolete', True]);
+  try
+    LGate := CreateStudioCollabReview(ARoot, 'producer-alpha', 'generate',
+      'Obsolete Take To Withdraw', LSum, LOut, 10.0);
+    LRid4 := LGate.Get('review_id', '');
+    LGate.Free;
+  finally
+    LSum.Free;
+    LOut.Free;
+  end;
+  LPullRev := PullStudioCollabPending(ARoot, 'collab-critic', True, '', LRid4);
+  LPullRev.Free;
+
+  LBlocked := False;
+  LWithReq := TJSONObject.Create(['agent_id', 'collab-critic', 'role', 'collaborator', 'reason', 'Unauthorized attempt']);
+  try
+    try
+      LWithRes := WithdrawStudioCollabReview(ARoot, LRid4, LWithReq);
+      LWithRes.Free;
+    except
+      on E: EAudio do LBlocked := True;
+    end;
+  finally
+    LWithReq.Free;
+  end;
+  AssertTrue(LBlocked, '[MCP-08] Non-owner collaborator cannot withdraw producer review');
+
+  LWithReq := TJSONObject.Create(['agent_id', 'producer-alpha', 'role', 'producer', 'reason', 'Superseded by newer take']);
+  try
+    LWithRes := WithdrawStudioCollabReview(ARoot, LRid4, LWithReq);
+    try
+      AssertTrue(LWithRes.Get('state', '') = 'withdrawn', '[MCP-08] Producer withdraws active in_review lock -> state=withdrawn');
+      AssertTrue(LWithRes.Get('lock_released', False), '[MCP-08] Withdrawn lock sets lock_released=True');
+      AssertTrue(LWithRes.Find('verdict') = nil, '[MCP-11] Withdrawn view omits duplicate root verdict');
+      AssertTrue(LWithRes.Objects['review'].Get('verdict', '') = 'withdrawn', '[MCP-08] Withdrawn canonical review.verdict');
+    finally
+      LWithRes.Free;
+    end;
+  finally
+    LWithReq.Free;
+  end;
+
+  LStatus := GetStudioCollabStatus(ARoot);
+  try
+    AssertTrue(LStatus.Objects['counts'].Get('withdrawn', 0) = 1, '[MCP-08] Status counts.withdrawn tracks withdrawn reviews');
+  finally
+    LStatus.Free;
+  end;
+
   LListRes := ListStudioCollabReviews(ARoot, 'all', '', '', '', 20, 0);
   try
-    AssertTrue(LListRes.Get('total', 0) = 3, 'ListStudioCollabReviews reports all 3 persisted reviews');
+    AssertTrue(LListRes.Get('total', 0) = 4, 'ListStudioCollabReviews reports all 4 persisted reviews');
   finally
     LListRes.Free;
   end;
@@ -330,14 +392,16 @@ begin
   LSeen.Sorted := True;
   LDups := False;
   try
-    AssertTrue(LTools.Count = 56, 'MCP schema registers exactly 56 comprehensive Studio tools');
+    AssertTrue(LTools.Count = 58, 'MCP schema registers exactly 58 comprehensive Studio tools');
     for I := 0 to LTools.Count - 1 do
     begin
       LName := LTools.Objects[I].Get('name', '');
       if LSeen.IndexOf(LName) >= 0 then LDups := True
       else LSeen.Add(LName);
     end;
-    AssertTrue(not LDups, 'All 56 MCP tool names are strictly unique');
+    AssertTrue(not LDups, 'All 58 MCP tool names are strictly unique');
+    AssertTrue(LSeen.IndexOf('collab_withdraw_review') >= 0, '[MCP-08] Schema registers collab_withdraw_review');
+    AssertTrue(LSeen.IndexOf('collab_submit_review') >= 0, '[MCP-10] Schema registers collab_submit_review');
   finally
     LSeen.Free;
     LTools.Free;

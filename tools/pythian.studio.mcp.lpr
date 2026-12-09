@@ -108,7 +108,7 @@ begin
     try
       AResponse.Code := 200;
       AResponse.ContentType := 'application/json; charset=utf-8';
-      AResponse.Content := LHealth.AsJSON;
+      AResponse.Content := WriteCompactMcpJSON(LHealth, 65536);
     finally
       LHealth.Free;
     end;
@@ -304,12 +304,12 @@ begin
     if (LArg = '--help') or (LArg = '-h') then
     begin
       PrintHelp;
-      Halt(0);
+      Exit;
     end
     else if LArg = '--version' then
     begin
       WriteLn(StudioMcpServerName, ' ', StudioMcpServerVersion, ' (protocol ', StudioMcpProtocolVersion, ')');
-      Halt(0);
+      Exit;
     end
     else if LArg = '--list-tools' then
     begin
@@ -321,7 +321,7 @@ begin
       finally
         LTools.Free;
       end;
-      Halt(0);
+      Exit;
     end
     else if (LArg = '--url') and (I < ParamCount) then begin Inc(I); LUrl := ParamStr(I); end
     else if (LArg = '--access-key') and (I < ParamCount) then begin Inc(I); LAccessKey := ParamStr(I); end
