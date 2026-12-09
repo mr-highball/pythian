@@ -357,7 +357,8 @@ function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
   const AProfile: TAcousticProfile; const AOrigin: String;
   const ABarTempos: TBarTempoObservations;
   const AReferenceTempoUs: Integer;
-  const ABarFx: TBarFxObservations): TLearnedProductionCorpus; overload;
+  const ABarFx: TBarFxObservations;
+  const AWindowRelEnergy: Double = 1.0): TLearnedProductionCorpus; overload;
 
 { Mines real 2-bar (16-step) chord-relative melodic motifs, phrase-role
   distributions and contour-density statistics directly from a TProposedMusicalGrid.
@@ -886,7 +887,8 @@ function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
   const AProfile: TAcousticProfile; const AOrigin: String;
   const ABarTempos: TBarTempoObservations;
   const AReferenceTempoUs: Integer;
-  const ABarFx: TBarFxObservations): TLearnedProductionCorpus;
+  const ABarFx: TBarFxObservations;
+  const AWindowRelEnergy: Double): TLearnedProductionCorpus;
 type
   TBarStats = record
     Valid: Boolean;
@@ -922,7 +924,7 @@ var
   LValidBars, LPrevArc, LPrevTex, LPrevFeel, LPrevFx: Integer;
   LTempoObsCount, LTempoBarIdx, LFxObsCount, LFxBarIdx: Integer;
   LMedEnergy, LMinEnergy, LMaxEnergy, LSpread, LDropThresh, LPeakThresh: Double;
-  LPolyMean, LRatio, LPrevRatio: Double;
+  LPolyMean, LRatio, LPrevRatio, LWindowScale, LCrossScale: Double;
   LAllowDrums, LIsAcoustic, LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAmbient: Boolean;
   LTrustTempoObs: Boolean;
   LFrame: TChordFrame;
@@ -1097,8 +1099,16 @@ begin
 
   if LValidBars < 1 then Exit;
 
+  LWindowScale := Max(0.45, Min(1.65, AWindowRelEnergy));
+  if IsNan(LWindowScale) or IsInfinite(LWindowScale) then LWindowScale := 1.0;
+  if Abs(LWindowScale - 1.0) >= 0.04 then
+    LCrossScale := LWindowScale
+  else
+    LCrossScale := 1.0;
+
   LMedEnergy := Max(0.5, MedianDouble(LEnergies, LValidBars));
-  LSpread := (LMaxEnergy - LMinEnergy) / Max(0.5, LMedEnergy);
+  LSpread := Max((LMaxEnergy - LMinEnergy) / Max(0.5, LMedEnergy),
+    Abs(LWindowScale - 1.0) * 1.4);
   if (LValidBars >= 4) and (LSpread >= 0.22) then
   begin
     LDropThresh := Min(0.84, Max(0.72, 1.0 - Max(0.16, LSpread * 0.34)));
@@ -1195,7 +1205,7 @@ begin
   for B := 0 to LBarCount - 1 do
   begin
     if not LBars[B].Valid then Continue;
-    LRatio := LBars[B].Energy / LMedEnergy;
+    LRatio := (LBars[B].Energy / LMedEnergy) * LCrossScale;
     if LBars[B].ChordActiveCells > 0 then
       LPolyMean := LBars[B].ChordPolySum / LBars[B].ChordActiveCells
     else
@@ -1679,9 +1689,9 @@ begin
   Result.AvgLeadAttacks := LSumLead / LValidBars;
   Result.AvgDrumHits := LSumDrums / LValidBars;
   if LMedEnergy > 1e-6 then
-    Result.AvgDynamicSpread := Min(1.0, (LMaxEnergy - LMinEnergy) / (LMedEnergy * 1.5))
+    Result.AvgDynamicSpread := Min(1.0, Max((LMaxEnergy - LMinEnergy) / (LMedEnergy * 1.5), Abs(LWindowScale - 1.0)))
   else
-    Result.AvgDynamicSpread := 0.0;
+    Result.AvgDynamicSpread := Min(1.0, Abs(LWindowScale - 1.0));
 
   { Bars were already iterated natively from LDownbeatShift in Beat-1 coordinates,
     so the 8-step bass/chord/drum groove profile needs direct normalization only. }
@@ -2291,6 +2301,9 @@ var
   LPatItem, LPatTmp: TLearnedDrumPattern;
   LPatQuota, LCoreKept, LFillKept, LTotalKept: Integer;
   LPatMerged: Boolean;
+  LPrevValidIdx, LActiveStates: Integer;
+  LSeamW, LSeamScale, LAvgSliceBars, LDiagCap, LDampMix, LSliceSpreadSum: Double;
+  LMinSliceActive, LMaxSliceActive, LSliceActive: Double;
 begin
   Result := DefaultLearnedProductionCorpus;
   LSumW := 0.0;
@@ -2491,6 +2504,67 @@ begin
 
   NormalizeVector(Result.ArcWeights);
   NormalizeVector(Result.TexWeights);
+
+  { Universal multi-slice / multi-window inter-slice Markov transition synthesis:
+    When learning from >= 2 sequential windows/clips (e.g. a 5-hour recording
+    split into 30 s windows), each slice only observes intra-window bar pairs.
+    Adding empirical boundary transitions between consecutive slices (proportional
+    to 1 / AvgSliceBars) and gently damping absorbing >0.80 diagonals across
+    actually-observed states prevents block-diagonal 1-texture / 1-arc collapse
+    while preserving 100% pure single-state behavior when only 1 state exists. }
+  if LCount >= 2 then
+  begin
+    LAvgSliceBars := Max(4.0, Double(Result.SourceBarCount) / Double(LCount));
+    LSeamW := Max(0.06, Min(0.18, 1.25 / LAvgSliceBars));
+    LSeamScale := LSeamW / Max(1, LCount - 1);
+    LPrevValidIdx := -1;
+    LMinSliceActive := 1e9;
+    LMaxSliceActive := 0.0;
+    LSliceSpreadSum := 0.0;
+    for I := 0 to High(ACorpora) do
+    begin
+      if not ACorpora[I].Valid then Continue;
+      if I <= High(AWeights) then LW := Max(0.0, AWeights[I]) else LW := 1.0;
+      if LW <= 0.0 then Continue;
+      LSliceActive := ACorpora[I].ArcWeights[SL_ARC_PEAK] * 1.35 +
+        ACorpora[I].ArcWeights[SL_ARC_LIFT] * 1.15 +
+        ACorpora[I].ArcWeights[SL_ARC_PULSE] * 1.00 +
+        ACorpora[I].ArcWeights[SL_ARC_INTRO] * 0.72 +
+        ACorpora[I].ArcWeights[SL_ARC_RESOLVE] * 0.75 +
+        ACorpora[I].ArcWeights[SL_ARC_DROP] * 0.55;
+      if LSliceActive < LMinSliceActive then LMinSliceActive := LSliceActive;
+      if LSliceActive > LMaxSliceActive then LMaxSliceActive := LSliceActive;
+      if LPrevValidIdx >= 0 then
+      begin
+        for A := 0 to StyleArcCount - 1 do
+          for A2 := 0 to StyleArcCount - 1 do
+            Result.ArcTrans[A, A2] := Result.ArcTrans[A, A2] +
+              LSeamScale * ACorpora[LPrevValidIdx].ArcWeights[A] * ACorpora[I].ArcWeights[A2];
+        for T := 0 to StyleTexCount - 1 do
+          for T2 := 0 to StyleTexCount - 1 do
+            Result.TexTrans[T, T2] := Result.TexTrans[T, T2] +
+              LSeamScale * ACorpora[LPrevValidIdx].TexWeights[T] * ACorpora[I].TexWeights[T2];
+        if (LFeelSumW > 1e-9) and ACorpora[LPrevValidIdx].HasLearnedTempoFeel and ACorpora[I].HasLearnedTempoFeel then
+          for F := 0 to StyleFeelCount - 1 do
+            for F2 := 0 to StyleFeelCount - 1 do
+              Result.FeelTrans[F, F2] := Result.FeelTrans[F, F2] +
+                LSeamScale * ACorpora[LPrevValidIdx].FeelWeights[F] * ACorpora[I].FeelWeights[F2];
+        if (LFxSumW > 1e-9) and ACorpora[LPrevValidIdx].HasLearnedFxSpace and ACorpora[I].HasLearnedFxSpace then
+          for X := 0 to StyleFxCount - 1 do
+            for X2 := 0 to StyleFxCount - 1 do
+              Result.FxTrans[X, X2] := Result.FxTrans[X, X2] +
+                LSeamScale * ACorpora[LPrevValidIdx].FxWeights[X] * ACorpora[I].FxWeights[X2];
+      end;
+      LPrevValidIdx := I;
+    end;
+    if LMaxSliceActive > LMinSliceActive then
+    begin
+      LSliceSpreadSum := Min(1.0, (LMaxSliceActive - LMinSliceActive) * 1.15);
+      if LSliceSpreadSum > Result.AvgDynamicSpread then
+        Result.AvgDynamicSpread := LSliceSpreadSum;
+    end;
+  end;
+
   if LFeelSumW > 1e-9 then
   begin
     Result.HasLearnedTempoFeel := True;
@@ -2589,6 +2663,101 @@ begin
       if LRowSum > 1e-9 then
         for X2 := 0 to StyleFxCount - 1 do Result.FxTrans[X, X2] := Result.FxTrans[X, X2] / LRowSum;
     end;
+
+  { Anti-absorbing diagonal damping for multi-slice blended corpora: when >= 2
+    distinct states have genuine learned weight (>= 0.04) yet a state's self-loop
+    exceeds 0.80, mix a small share of the learned marginal distribution so the
+    Markov chain remains ergodic across all learned sections/textures without
+    inventing any unobserved state. }
+  if LCount >= 2 then
+  begin
+    LDiagCap := 0.80;
+    LActiveStates := 0;
+    for A := 0 to StyleArcCount - 1 do
+      if Result.ArcWeights[A] >= 0.04 then Inc(LActiveStates);
+    if LActiveStates >= 2 then
+      for A := 0 to StyleArcCount - 1 do
+        if (Result.ArcWeights[A] >= 0.02) and (Result.ArcTrans[A, A] > LDiagCap) then
+        begin
+          LDampMix := Min(0.28, (Result.ArcTrans[A, A] - LDiagCap) * 1.35 + 0.08);
+          LRowSum := 0.0;
+          for A2 := 0 to StyleArcCount - 1 do
+          begin
+            Result.ArcTrans[A, A2] := (1.0 - LDampMix) * Result.ArcTrans[A, A2] +
+              LDampMix * Result.ArcWeights[A2];
+            LRowSum := LRowSum + Result.ArcTrans[A, A2];
+          end;
+          if LRowSum > 1e-9 then
+            for A2 := 0 to StyleArcCount - 1 do
+              Result.ArcTrans[A, A2] := Result.ArcTrans[A, A2] / LRowSum;
+        end;
+
+    LActiveStates := 0;
+    for T := 0 to StyleTexCount - 1 do
+      if Result.TexWeights[T] >= 0.04 then Inc(LActiveStates);
+    if LActiveStates >= 2 then
+      for T := 0 to StyleTexCount - 1 do
+        if (Result.TexWeights[T] >= 0.02) and (Result.TexTrans[T, T] > LDiagCap) then
+        begin
+          LDampMix := Min(0.28, (Result.TexTrans[T, T] - LDiagCap) * 1.35 + 0.08);
+          LRowSum := 0.0;
+          for T2 := 0 to StyleTexCount - 1 do
+          begin
+            Result.TexTrans[T, T2] := (1.0 - LDampMix) * Result.TexTrans[T, T2] +
+              LDampMix * Result.TexWeights[T2];
+            LRowSum := LRowSum + Result.TexTrans[T, T2];
+          end;
+          if LRowSum > 1e-9 then
+            for T2 := 0 to StyleTexCount - 1 do
+              Result.TexTrans[T, T2] := Result.TexTrans[T, T2] / LRowSum;
+        end;
+
+    if Result.HasLearnedTempoFeel then
+    begin
+      LActiveStates := 0;
+      for F := 0 to StyleFeelCount - 1 do
+        if Result.FeelWeights[F] >= 0.04 then Inc(LActiveStates);
+      if LActiveStates >= 2 then
+        for F := 0 to StyleFeelCount - 1 do
+          if (Result.FeelWeights[F] >= 0.02) and (Result.FeelTrans[F, F] > LDiagCap) then
+          begin
+            LDampMix := Min(0.25, (Result.FeelTrans[F, F] - LDiagCap) * 1.25 + 0.06);
+            LRowSum := 0.0;
+            for F2 := 0 to StyleFeelCount - 1 do
+            begin
+              Result.FeelTrans[F, F2] := (1.0 - LDampMix) * Result.FeelTrans[F, F2] +
+                LDampMix * Result.FeelWeights[F2];
+              LRowSum := LRowSum + Result.FeelTrans[F, F2];
+            end;
+            if LRowSum > 1e-9 then
+              for F2 := 0 to StyleFeelCount - 1 do
+                Result.FeelTrans[F, F2] := Result.FeelTrans[F, F2] / LRowSum;
+          end;
+    end;
+
+    if Result.HasLearnedFxSpace then
+    begin
+      LActiveStates := 0;
+      for X := 0 to StyleFxCount - 1 do
+        if Result.FxWeights[X] >= 0.04 then Inc(LActiveStates);
+      if LActiveStates >= 2 then
+        for X := 0 to StyleFxCount - 1 do
+          if (Result.FxWeights[X] >= 0.02) and (Result.FxTrans[X, X] > LDiagCap) then
+          begin
+            LDampMix := Min(0.25, (Result.FxTrans[X, X] - LDiagCap) * 1.25 + 0.06);
+            LRowSum := 0.0;
+            for X2 := 0 to StyleFxCount - 1 do
+            begin
+              Result.FxTrans[X, X2] := (1.0 - LDampMix) * Result.FxTrans[X, X2] +
+                LDampMix * Result.FxWeights[X2];
+              LRowSum := LRowSum + Result.FxTrans[X, X2];
+            end;
+            if LRowSum > 1e-9 then
+              for X2 := 0 to StyleFxCount - 1 do
+                Result.FxTrans[X, X2] := Result.FxTrans[X, X2] / LRowSum;
+          end;
+    end;
+  end;
   if LGrooveSumW > 1e-9 then
   begin
     Result.HasLearnedGroove := True;
@@ -2718,7 +2887,9 @@ var
   LItem, LTmp: TLearnedMotifItem;
   LLabels: array of String;
   LWts: array of Double;
-  LMerged: Boolean;
+  LMerged, LTagSeen, LDiverse: Boolean;
+  LPicked: array of Boolean;
+  LPickCount: Integer;
 begin
   Result := DefaultLearnedMotifBank;
   LSumW := 0.0;
@@ -2799,12 +2970,63 @@ begin
 
   LKeep := Min(MaximumLearnedMotifs, Length(LPool));
   SetLength(Result.Motifs, LKeep);
+  SetLength(LPicked, Length(LPool));
+  for I := 0 to High(LPicked) do LPicked[I] := False;
+  LPickCount := 0;
+
+  { Pass 1: Guarantee representation from every distinct active donor SourceTag }
+  for I := 0 to High(LPool) do
+  begin
+    if LPickCount >= LKeep then Break;
+    LTagSeen := False;
+    for J := 0 to LPickCount - 1 do
+      if Result.Motifs[J].SourceTag = LPool[I].SourceTag then
+      begin
+        LTagSeen := True;
+        Break;
+      end;
+    if not LTagSeen then
+    begin
+      Result.Motifs[LPickCount] := LPool[I];
+      LPicked[I] := True;
+      Inc(LPickCount);
+    end;
+  end;
+
+  { Pass 2: Diversity-aware selection across multi-slice pools so all 12 mined
+    slots capture genuinely distinct melodic hooks rather than near-duplicates. }
+  for I := 0 to High(LPool) do
+  begin
+    if LPickCount >= LKeep then Break;
+    if LPicked[I] then Continue;
+    LDiverse := True;
+    for J := 0 to LPickCount - 1 do
+      if MotifSimilarity(Result.Motifs[J], LPool[I]) >= 0.72 then
+      begin
+        LDiverse := False;
+        Break;
+      end;
+    if LDiverse then
+    begin
+      Result.Motifs[LPickCount] := LPool[I];
+      LPicked[I] := True;
+      Inc(LPickCount);
+    end;
+  end;
+
+  { Pass 3: Fill any remaining slots in descending weight order }
+  for I := 0 to High(LPool) do
+  begin
+    if LPickCount >= LKeep then Break;
+    if LPicked[I] then Continue;
+    Result.Motifs[LPickCount] := LPool[I];
+    LPicked[I] := True;
+    Inc(LPickCount);
+  end;
+
   LFinalWeightSum := 0.0;
   for I := 0 to LKeep - 1 do
-  begin
-    Result.Motifs[I] := LPool[I];
     LFinalWeightSum := LFinalWeightSum + Result.Motifs[I].Weight;
-  end;
   if LFinalWeightSum > 1e-9 then
     for I := 0 to LKeep - 1 do
       Result.Motifs[I].Weight := Result.Motifs[I].Weight / LFinalWeightSum;

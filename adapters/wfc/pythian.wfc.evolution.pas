@@ -35,6 +35,7 @@ uses
   pythian.chord,
   pythian.progress,
   pythian.music.controls,
+  pythian.music.articulation,
   pythian.music.decisions,
   pythian.acoustic.profile,
   pythian.wfc.layers,
@@ -117,6 +118,11 @@ type
     OperatorPhrasePins: TPhrasePins;
     RhythmTemplate: TRhythmBarRequest;
     ChapterStartBar: Int64;
+    { When True, preserves the final cell of AChunks (and any sustained articulated
+      note spanning past the end of AChunks) as an immutable right WFC wall so
+      subsequent multi-chapter streaming segments share the exact predecessor
+      frame and latent Markov frontier without discontinuity. }
+    PinFinalCell: Boolean;
   end;
 
 function DefaultWfcEvolutionRequest: TWfcEvolutionRequest;
@@ -684,6 +690,8 @@ var
   { Graph 1 bidirectional hole inpainting locals }
   LWinStart, LChunkEnd, LChangedHere: Integer;
   LBatchLimit, LBatchFirst, LBatchLast, LBatchStart, LBatchEnd, LSliceIdx: Integer;
+  LPinFromCell, LOutSlices: Integer;
+  LChapterEndFrame: Int64;
   { Graph 4 2D 8x4 rhythm lattice locals }
   LRReq: TRhythmBarRequest;
   LRSol: TRhythmBarSolution;
@@ -786,6 +794,23 @@ begin
   LPhrCount := Length(APhrasePlan.Phrases);
   LDrumBase := Length(AReq.RoleNames);
 
+  LPinFromCell := LFlat.TotalCells;
+  if AReq.PinFinalCell then
+  begin
+    LPinFromCell := LFlat.TotalCells - 1;
+    if LFlat.Version = MusicDecisionGateVersion then
+    begin
+      LChapterEndFrame := LFlat.CellStartFrames[LFlat.TotalCells - 1] +
+        LFlat.Cells[LFlat.TotalCells - 1].FrameCount;
+      for C := LFlat.TotalCells - 1 downto 0 do
+        for I := 0 to High(LFlat.Cells[C].Gates) do
+          if (LFlat.Cells[C].Gates[I].Mode = mgSustained) and
+             (LFlat.CellStartFrames[C] + LFlat.Cells[C].Gates[I].SpanFrames > LChapterEndFrame) and
+             (C < LPinFromCell) then
+            LPinFromCell := C;
+    end;
+  end;
+
   SetLength(LPrevMask, LFlat.TotalCells);
   SetLength(LCurMask, LFlat.TotalCells);
   for I := 0 to LFlat.TotalCells - 1 do
@@ -801,6 +826,22 @@ begin
     LRndRep.RoundIndex := K;
 
     LSlices := ComputeEvolutionRoundSlices(LFlat.TotalCells, K, LPrevMask, LTargetW);
+    if AReq.PinFinalCell then
+    begin
+      LOutSlices := 0;
+      for I := 0 to High(LSlices) do
+      begin
+        if LSlices[I].StartCell >= LPinFromCell then Continue;
+        if LSlices[I].EndCell >= LPinFromCell then
+          LSlices[I].EndCell := LPinFromCell - 1;
+        if LSlices[I].EndCell >= LSlices[I].StartCell then
+        begin
+          LSlices[LOutSlices] := LSlices[I];
+          Inc(LOutSlices);
+        end;
+      end;
+      SetLength(LSlices, LOutSlices);
+    end;
     LRndRep.SliceCount := Length(LSlices);
     LRndRep.TargetWidthCells := LTargetW;
     LRndRep.Slices := Copy(LSlices);

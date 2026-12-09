@@ -479,10 +479,10 @@ begin
   LWArp := IfThen(LHasAnyArpDrive, 5, 1);
   LWBreath := IfThen(LIsSpaciousBlues, 9,
     IfThen(LHasLearnedMotifs,
-      8 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET] * 10.0) +
+      Min(10, 4 + Round(Min(0.45, AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET]) * 8.0) +
       IfThen(AOptions.AcousticProfile.Valid,
-        Round((1.0 - AOptions.AcousticProfile.SubBeatDrive01) * 4.0 +
-          AOptions.AcousticProfile.SpaceTail01 * 3.0), 2),
+        Round((1.0 - AOptions.AcousticProfile.SubBeatDrive01) * 2.0 +
+          AOptions.AcousticProfile.SpaceTail01 * 2.0), 1)),
       IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.55), 7, 5)));
   if LHasLearnedMotifs then
   begin
@@ -502,10 +502,12 @@ begin
 
   if LHasLearnedMotifs then
   begin
-    LWTacet := Max(3, 2 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET] * 9.0));
+    { Keep breathing space natural without letting sparse audio-extraction tacet
+      observations mute mined motifs across most of a long-form render. }
+    LWTacet := Min(5, Max(2, 1 + Round(Min(0.40, AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET]) * 7.0)));
     LWSparse := Max(5, 4 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_SPARSE_SING] * 10.0));
-    LWLyric := Max(3, 3 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_LYRICAL_HOOK] * 10.0));
-    LWDrive := Max(2, 2 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_DRIVING_PEAK] * 8.0));
+    LWLyric := Max(6, 5 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_LYRICAL_HOOK] * 10.0));
+    LWDrive := Max(3, 3 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_DRIVING_PEAK] * 8.0));
   end
   else
   begin

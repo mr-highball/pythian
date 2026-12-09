@@ -290,7 +290,7 @@ begin
           LHarmSum := LHarmSum + LW;
         end;
 
-        if (LBinFreq[B] >= 390.0) and (LBinFreq[B] <= 2200.0) and
+        if (LBinFreq[B] >= 260.0) and (LBinFreq[B] <= 2200.0) and
           (LPeakFactor >= 0.99) and (LMag[B] > LLeadMax) then
         begin
           LLeadMax := LMag[B];
@@ -327,7 +327,7 @@ begin
       // rejection (f/2 & f/3 subharmonics), and minimum share of harmonic energy before proposing lead
       LHiLeadMidi[H] := -1;
       if (LBestLeadBin > 0) and (LHiHarmRms[H] > AOptions.SilenceRms) and
-        (LHarmMagTot > 1E-12) and (LLeadMax >= LHarmMagTot * 0.032) then
+        (LHarmMagTot > 1E-12) and (LLeadMax >= LHarmMagTot * 0.022) then
       begin
         LIsOvertone := False;
         LMaxSub2 := 0.0;
@@ -371,8 +371,8 @@ begin
               LNbSum := LNbSum + LMag[K];
               Inc(LNbCount);
             end;
-          if (LNbCount > 0) and (LBinFreq[LBestLeadBin] >= 390.0) and
-            (LLeadMax >= (LNbSum / LNbCount) * 3.7) then
+          if (LNbCount > 0) and (LBinFreq[LBestLeadBin] >= 260.0) and
+            (LLeadMax >= (LNbSum / LNbCount) * 2.85) then
             LHiLeadMidi[H] := LBinMidi[LBestLeadBin];
         end;
       end;

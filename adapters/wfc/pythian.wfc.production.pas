@@ -1170,7 +1170,7 @@ var
   LAllowChamberPoly, LAllowArpFlow: Boolean;
   LAllowTriplet, LAllowSyncChop, LAllowGallop, LAllowWaltz: Boolean;
   LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAcoustic: Boolean;
-  LUseCorpus, LUseFeelCorpus, LUseFxCorpus, LHasMidIntroPin: Boolean;
+  LUseCorpus, LUseFeelCorpus, LUseFxCorpus, LHasMidIntroPin, LHasNonSeamPins: Boolean;
   LArcW: array[TProductionArcKind] of Integer;
   LTexW: array[TProductionTextureKind] of Integer;
   LFeelW: array[TProductionTempoFeelKind] of Integer;
@@ -1189,7 +1189,7 @@ var
   LPinArc, LPinTex, LPinFeel, LPinFx, LPinDrum, LPinGroove, LPinVoic: array of String;
   LIsPinned: array of Boolean;
   LArcTmp, LDomArc: TProductionArcKind;
-  LTexTmp: TProductionTextureKind;
+  LTexTmp, LDomTex: TProductionTextureKind;
   LFeelTmp, LDomFeel: TProductionTempoFeelKind;
   LFxTmp, LDomFx: TProductionFxSpaceKind;
   LDrumTmp: TProductionDrumPhraseRole;
@@ -1197,7 +1197,7 @@ var
   LVoicTmp: TProductionVoicingRole;
   LPrevArc, LPrevFeel, LPrevFx, LPrevDrum, LPrevGroove, LPrevVoic: String;
   LTempoGain, LMinScaleBound, LMaxScaleBound, LBarMinS, LBarMaxS, LPrevEndScale: Double;
-  LDomW, LMinFeelThresh, LActiveArcShare, LDomArcW, LDomFxW, LMinFxThresh: Double;
+  LDomW, LMinFeelThresh, LActiveArcShare, LDomArcW, LDomTexW, LDomFxW, LMinFxThresh: Double;
   LCleanSpace, LSpace, LMidW: Double;
   LAttempt: Integer;
   LSolved, LAllowFinalRitard: Boolean;
@@ -1258,14 +1258,28 @@ var
           AddTex(Result, CArcTokens[Other]);
         Continue;
       end;
-      { Allow intro to sustain cleanly across opening bars }
-      if (AArc = pakIntro) and (Other = pakIntro) then
+      { Allow every section arc to sustain cleanly across consecutive bars }
+      if Other = AArc then
       begin
         AddTex(Result, CArcTokens[Other]);
         Continue;
       end;
       { Bidirectional hub connection with LDomArc eliminates absorbing traps }
       if (AArc = LDomArc) or (Other = LDomArc) then
+      begin
+        AddTex(Result, CArcTokens[Other]);
+        Continue;
+      end;
+      { Allow canonical section progression pairs (drop->lift->peak->resolve) so
+        multi-section macro phrasing never deadlocks when sparse ArcTrans omits them }
+      if (AOutgoing and
+          (((AArc = pakDrop) and (Other = pakLift)) or
+           ((AArc = pakLift) and (Other = pakPeak)) or
+           ((AArc = pakPeak) and (Other = pakResolve)))) or
+         ((not AOutgoing) and
+          (((AArc = pakLift) and (Other = pakDrop)) or
+           ((AArc = pakPeak) and (Other = pakLift)) or
+           ((AArc = pakResolve) and (Other = pakPeak)))) then
       begin
         AddTex(Result, CArcTokens[Other]);
         Continue;
@@ -1291,11 +1305,31 @@ var
   function LearnedTexArcs(const ATex: TProductionTextureKind): TGraphValues;
   var
     A: TProductionArcKind;
+    Other: TProductionTextureKind;
+    LRowHasAny: Boolean;
   begin
     Result := nil;
     for A := Low(TProductionArcKind) to High(TProductionArcKind) do
+    begin
       if ALearned.ArcTexCooccur[Ord(A), Ord(ATex)] >= 0.03 then
-        AddTex(Result, CArcTokens[A]);
+        AddTex(Result, CArcTokens[A])
+      else if (ATex = LDomTex) or
+              (HasTex(LAllowedTex, CTextureTokens[ATex]) and (ALearned.TexWeights[Ord(ATex)] >= 0.08)) then
+      begin
+        { Bridge un-observed section arcs (e.g. arc_drop/arc_peak on legacy
+          window-normalized bulk corpora) cleanly via active learned textures. }
+        LRowHasAny := False;
+        for Other := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+          if HasTex(LAllowedTex, CTextureTokens[Other]) and
+             (ALearned.ArcTexCooccur[Ord(A), Ord(Other)] >= 0.03) then
+          begin
+            LRowHasAny := True;
+            Break;
+          end;
+        if not LRowHasAny then
+          AddTex(Result, CArcTokens[A]);
+      end;
+    end;
     if Length(Result) = 0 then
       Result := Copy(LAllArcs);
   end;
@@ -1303,13 +1337,34 @@ var
   function LearnedTexNeighbors(const ATex: TProductionTextureKind; const AOutgoing: Boolean): TGraphValues;
   var
     Other: TProductionTextureKind;
-    LP: Double;
+    LP, LTransMass: Double;
   begin
     Result := nil;
+    LTransMass := 0.0;
+    for Other := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+      LTransMass := LTransMass + ALearned.TexTrans[Ord(ATex), Ord(Other)] +
+        ALearned.TexTrans[Ord(Other), Ord(ATex)];
+    if LTransMass < 1e-6 then
+      Exit(Copy(LAllowedTex));
+
     for Other := Low(TProductionTextureKind) to High(TProductionTextureKind) do
     begin
-      if AOutgoing then LP := ALearned.TexTrans[Ord(ATex), Ord(Other)]
-      else LP := ALearned.TexTrans[Ord(Other), Ord(ATex)];
+      if not HasTex(LAllowedTex, CTextureTokens[Other]) then Continue;
+      { Bidirectional hub connection with LDomTex (parallel to LearnedArcNeighbors,
+        LearnedFeelNeighbors and LearnedFxNeighbors) eliminates absorbing 1-texture
+        traps on legacy or bulk-learned corpora whose within-window TexTrans
+        diagonals approach 1.0! }
+      if (Other = ATex) or (ATex = LDomTex) or (Other = LDomTex) then
+      begin
+        AddTex(Result, CTextureTokens[Other]);
+        Continue;
+      end;
+      if AOutgoing then
+        LP := Max(ALearned.TexTrans[Ord(ATex), Ord(Other)],
+                  0.5 * ALearned.TexTrans[Ord(Other), Ord(ATex)])
+      else
+        LP := Max(ALearned.TexTrans[Ord(Other), Ord(ATex)],
+                  0.5 * ALearned.TexTrans[Ord(ATex), Ord(Other)]);
       if LP >= 0.03 then
         AddTex(Result, CTextureTokens[Other]);
     end;
@@ -1320,11 +1375,28 @@ var
   function LearnedFeelArcs(const AFeel: TProductionTempoFeelKind): TGraphValues;
   var
     A: TProductionArcKind;
+    Other: TProductionTempoFeelKind;
+    LRowHasAny: Boolean;
   begin
     Result := nil;
     for A := Low(TProductionArcKind) to High(TProductionArcKind) do
+    begin
       if ALearned.ArcFeelCooccur[Ord(A), Ord(AFeel)] >= 0.03 then
-        AddTex(Result, CArcTokens[A]);
+        AddTex(Result, CArcTokens[A])
+      else if AFeel = LDomFeel then
+      begin
+        LRowHasAny := False;
+        for Other := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+          if HasTex(LAllowedFeels, CFeelTokens[Other]) and
+             (ALearned.ArcFeelCooccur[Ord(A), Ord(Other)] >= 0.03) then
+          begin
+            LRowHasAny := True;
+            Break;
+          end;
+        if not LRowHasAny then
+          AddTex(Result, CArcTokens[A]);
+      end;
+    end;
     if Length(Result) = 0 then
       Result := Copy(LAllArcs);
   end;
@@ -1332,11 +1404,28 @@ var
   function LearnedFeelTexs(const AFeel: TProductionTempoFeelKind): TGraphValues;
   var
     T: TProductionTextureKind;
+    Other: TProductionTempoFeelKind;
+    LRowHasAny: Boolean;
   begin
     Result := nil;
     for T := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+    begin
       if ALearned.TexFeelCooccur[Ord(T), Ord(AFeel)] >= 0.03 then
-        AddTex(Result, CTextureTokens[T]);
+        AddTex(Result, CTextureTokens[T])
+      else if (AFeel = LDomFeel) and HasTex(LAllowedTex, CTextureTokens[T]) then
+      begin
+        LRowHasAny := False;
+        for Other := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
+          if HasTex(LAllowedFeels, CFeelTokens[Other]) and
+             (ALearned.TexFeelCooccur[Ord(T), Ord(Other)] >= 0.03) then
+          begin
+            LRowHasAny := True;
+            Break;
+          end;
+        if not LRowHasAny then
+          AddTex(Result, CTextureTokens[T]);
+      end;
+    end;
     if Length(Result) = 0 then
       Result := Copy(LAllowedTex);
   end;
@@ -2153,9 +2242,10 @@ var
     DR: TProductionDrumPhraseRole;
     GP: TProductionGroovePatternKind;
     VR: TProductionVoicingRole;
-    LBaseArcs, LBarArcs, LCoreDrumReqs, LBarDrums: TGraphValues;
+    LBaseArcs, LBarArcs, LCoreDrumReqs, LBarDrums, LNonDomTex, LBlockTexPool: TGraphValues;
     LCellW: TGraphValueWeights;
     LIntroMaxBar, LResolveMinBar, LUnpinnedTurn4, LUnpinnedTurn8: Integer;
+    LDropLen, LPeakLen, LSeedShift, LSecSlot, LTargetTexIdx: Integer;
     LPinnedBigFills, LPinnedLightFills: Integer;
     LAllowResolveAnywhere, LIsTurnaround4, LIsTurnaround8, LAdjPinnedFill, LHasFillPinConflict: Boolean;
   begin
@@ -2250,26 +2340,37 @@ var
             G.SetAllowedValues(Idx, 0, 0, ['arc_pulse', 'arc_lift', 'arc_peak']);
         end;
       end
-      else if AForceCorpusForm and (LBars >= 40) and HasTex(LCorpusArcs, 'arc_drop') and
-              ((ALearned.ArcWeights[SL_ARC_DROP] >= 0.02) or
-               (AProfile.Valid and (AProfile.DynamicRange01 >= 0.24))) then
+      else if AForceCorpusForm and (LBars >= 32) and
+              (HasTex(LCorpusArcs, 'arc_drop') or HasTex(LCorpusArcs, 'arc_peak') or
+               HasTex(LCorpusArcs, 'arc_lift')) then
       begin
-        { On full multi-minute chapters (>= 40 bars) whose source exhibits real
-          dynamic contrast or learned drops, reserve ONE coherent 4-bar mid-song
-          verse/breakdown breath plus a post-drop lift/peak climax so 3-minute
-          renders breathe musically without diluting driving grooves. Attempt >= 3
-          automatically relaxes if tight corpus cross-pass rules reject the window. }
-        LDropBar := (LBars * 3) div 8;
-        LPeakBar := Max(LDropBar + 6, (LBars * 5) div 8);
-        for Idx := LDropBar to Min(LBars - 5, LDropBar + 3) do
-          G.SetAllowedValues(Idx, 0, 0, ['arc_drop']);
-        if HasTex(LCorpusArcs, 'arc_lift') and (LDropBar + 4 < LBars - 2) then
-          G.SetAllowedValues(LDropBar + 4, 0, 0, ['arc_lift', 'arc_pulse']);
-        if HasTex(LCorpusArcs, 'arc_peak') and (LPeakBar + 1 < LBars - 2) then
-        begin
-          G.SetAllowedValues(LPeakBar, 0, 0, ['arc_peak', 'arc_lift']);
-          G.SetAllowedValues(LPeakBar + 1, 0, 0, ['arc_peak', 'arc_lift']);
-        end;
+        { On full multi-minute chapters (>= 32 bars), shape genuine multi-section
+          macro phrasing (seed-varied mid-chapter breakdown breath, post-drop lift,
+          climax peak, and closing resolve cadence) using the chapter's available
+          learned/corpus arcs while skipping any explicitly pinned bar. Attempt >= 3
+          automatically relaxes if tight cross-pass rules reject the contour. }
+        LSeedShift := Integer((ARunSeed shr 5) mod 5) - 2;
+        LDropLen := Min(5, Max(4, LBars div 14));
+        LPeakLen := Min(6, Max(4, LBars div 12));
+        LDropBar := Max(8, Min(LBars - LDropLen - 8, (LBars * 3) div 8 + LSeedShift));
+        LPeakBar := Max(LDropBar + LDropLen + 3,
+          Min(LBars - LPeakLen - 3, (LBars * 5) div 8 + (LSeedShift div 2)));
+        if HasTex(LCorpusArcs, 'arc_drop') then
+          for Idx := LDropBar to Min(LBars - 5, LDropBar + LDropLen - 1) do
+            if LPinArc[Idx] = '' then
+              G.SetAllowedValues(Idx, 0, 0, ['arc_drop']);
+        if HasTex(LCorpusArcs, 'arc_lift') then
+          for Idx := LDropBar + LDropLen to Min(LPeakBar - 1, LDropBar + LDropLen + 1) do
+            if LPinArc[Idx] = '' then
+              G.SetAllowedValues(Idx, 0, 0, ['arc_lift', 'arc_pulse']);
+        if HasTex(LCorpusArcs, 'arc_peak') then
+          for Idx := LPeakBar to Min(LBars - 3, LPeakBar + LPeakLen - 1) do
+            if LPinArc[Idx] = '' then
+              G.SetAllowedValues(Idx, 0, 0, ['arc_peak']);
+        if HasTex(LCorpusArcs, 'arc_resolve') then
+          for Idx := Max(LPeakBar + LPeakLen + 1, LBars - 2) to LBars - 1 do
+            if LPinArc[Idx] = '' then
+              G.SetAllowedValues(Idx, 0, 0, ['arc_resolve', 'arc_pulse']);
       end;
 
       // Apply operator Pass 0 bar pins directly as hard WFC domain constraints
@@ -2404,6 +2505,46 @@ var
           G.SetAllowedValues(Idx, 0, 0, [LPinTex[Idx]])
         else
           G.SetAllowedValues(Idx, 0, 0, LAllowedTex);
+      end;
+
+      { Universal learned multi-texture diversity on full chapters: when a learned
+        corpus genuinely contains >= 2 significant textures (weight >= 0.05), use
+        a native WFC cardinality quota + coherent 8-bar section weighting (on
+        attempts 0..2 via AForceCorpusForm) so 64-bar chapters traverse real
+        learned texture contrast instead of locking 64/64 bars onto 1 texture. }
+      if LUseCorpus and AForceCorpusForm and (not ARelaxRules) and (LBars >= 24) and
+         (Length(LAllowedTex) >= 2) then
+      begin
+        LNonDomTex := nil;
+        LBlockTexPool := nil;
+        AddTex(LBlockTexPool, CTextureTokens[LDomTex]);
+        for T := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+          if (T <> LDomTex) and HasTex(LAllowedTex, CTextureTokens[T]) and
+             (ALearned.TexWeights[Ord(T)] >= 0.05) then
+          begin
+            AddTex(LNonDomTex, CTextureTokens[T]);
+            AddTex(LBlockTexPool, CTextureTokens[T]);
+          end;
+        if Length(LNonDomTex) >= 1 then
+        begin
+          G.RequireValueQuota(MakeGraphValueQuotaConstraint('learned_tex_variety',
+            LNonDomTex, Max(4, LBars div 5), LBars));
+          for Idx := 0 to LBars - 1 do
+          begin
+            if LPinTex[Idx] <> '' then Continue;
+            LSecSlot := ((Idx div 8) + Integer((ARunSeed shr 3) mod Cardinal(Length(LBlockTexPool)))) mod Length(LBlockTexPool);
+            if LSecSlot > 0 then
+            begin
+              LTargetTexIdx := Ord(ParseTextureToken(LBlockTexPool[LSecSlot]));
+              SetLength(LCellW, 2);
+              LCellW[0] := MakeGraphValueWeight(LBlockTexPool[LSecSlot],
+                Max(18, LTexW[TProductionTextureKind(LTargetTexIdx)] * 4));
+              LCellW[1] := MakeGraphValueWeight(CTextureTokens[LDomTex],
+                Max(4, LTexW[LDomTex]));
+              G.SetCellValueWeights(Idx, 0, 0, LCellW);
+            end;
+          end;
+        end;
       end;
 
       // =======================================================================
@@ -2917,10 +3058,12 @@ begin
     LIsPinned[X] := False;
   end;
   LHasMidIntroPin := False;
+  LHasNonSeamPins := False;
   for I := 0 to High(APins) do
   begin
     X := APins[I].BarIndex;
     if (X < 0) or (X >= LBars) then Continue;
+    if X > 0 then LHasNonSeamPins := True;
     if (APins[I].ArcToken <> '') and TryParseProductionArcToken(APins[I].ArcToken, LArcTmp) then
     begin
       LPinArc[X] := CArcTokens[LArcTmp];
@@ -3031,18 +3174,20 @@ begin
     end;
     if Length(LCorpusArcs) = 0 then
       AddTex(LCorpusArcs, CArcTokens[LDomArc]);
-    { On full multi-minute chapters (>= 40 bars) with measured source dynamic
-      contrast, ensure arc_drop/lift/peak stay reachable without over-weighting
-      drops on short clips or steady driving grooves. }
-    if (LBars >= 40) and AProfile.Valid and
-       ((AProfile.DynamicRange01 >= 0.24) or (ALearned.ArcWeights[SL_ARC_DROP] >= 0.02)) then
+    { On full multi-minute chapters (>= 32 bars), keep natural section-contrast
+      arcs (drop, lift, peak, resolve) reachable in LCorpusArcs even on compressed
+      or legacy window-normalized bulk styles so 64-bar chapters never freeze flat
+      in 64/64 arc_pulse. Short clips (< 32 bars) remain strictly corpus-literal. }
+    if LBars >= 32 then
     begin
       AddTex(LCorpusArcs, 'arc_drop');
-      LArcW[pakDrop] := Max(LArcW[pakDrop], 3);
-      if HasTex(LCorpusArcs, 'arc_lift') then
-        LArcW[pakLift] := Max(LArcW[pakLift], 4);
-      if HasTex(LCorpusArcs, 'arc_peak') then
-        LArcW[pakPeak] := Max(LArcW[pakPeak], 5);
+      AddTex(LCorpusArcs, 'arc_lift');
+      AddTex(LCorpusArcs, 'arc_peak');
+      AddTex(LCorpusArcs, 'arc_resolve');
+      LArcW[pakDrop] := Max(LArcW[pakDrop], 4);
+      LArcW[pakLift] := Max(LArcW[pakLift], 5);
+      LArcW[pakPeak] := Max(LArcW[pakPeak], 6);
+      LArcW[pakResolve] := Max(LArcW[pakResolve], 3);
     end;
     for X := 0 to LBars - 1 do
       if LPinArc[X] <> '' then
@@ -3234,6 +3379,28 @@ begin
   for X := 0 to LBars - 1 do
     if LPinTex[X] <> '' then
       AddTex(LAllowedTex, LPinTex[X]);
+
+  { Identify dominant allowed texture hub LDomTex so LearnedTexNeighbors &
+    LearnedTexArcs prevent absorbing 1-texture lock-in across chapters. }
+  LDomTex := ptkWarmPocket;
+  LDomTexW := -1.0;
+  for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+    if HasTex(LAllowedTex, CTextureTokens[LTexTmp]) then
+    begin
+      if LUseCorpus then
+      begin
+        if ALearned.TexWeights[Ord(LTexTmp)] > LDomTexW then
+        begin
+          LDomTexW := ALearned.TexWeights[Ord(LTexTmp)];
+          LDomTex := LTexTmp;
+        end;
+      end
+      else if Double(LTexW[LTexTmp]) > LDomTexW then
+      begin
+        LDomTexW := Double(LTexW[LTexTmp]);
+        LDomTex := LTexTmp;
+      end;
+    end;
 
   // Populate Pass 2 (tempo_feel) weights, allowed domain, and tight human tempo bounds
   LDomFeel := pfkSteady;
@@ -3532,8 +3699,8 @@ begin
       {$ELSE}
       Cardinal((QWord(Result.Seed) + QWord(Cardinal(LAttempt)) * 7919) and $FFFFFFFF),
       {$ENDIF}
-      (LAttempt < 3) and (Length(APins) = 0) and (not LUseCorpus),
-      (LAttempt < 3) and (Length(APins) = 0) and LUseCorpus,
+      (LAttempt < 3) and (not LHasNonSeamPins) and (not LUseCorpus),
+      (LAttempt < 3) and (not LHasNonSeamPins) and LUseCorpus,
       LAttempt >= 4);
     try
       if LGraph.TrySolve(LOpts, LReport) then

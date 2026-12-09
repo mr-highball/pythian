@@ -823,9 +823,14 @@ var
   LRunBarTempos: array of TBarTempoObservations;
   LRunBarFx: array of TBarFxObservations;
   LRunWeights: array of Double;
+  LRunRms: array of Double;
   LRunProd: array of TLearnedProductionCorpus;
   LRunMotifs: array of TLearnedMotifBank;
   LRunSourceIdx: array of Integer;
+  LSrcRmsBuf: array of Double;
+  LSrcMedRms: array of Double;
+  LSrcRmsCnt: Integer;
+  LWinRelEnergy, LTmpRms: Double;
   LSourceWindows: array of TCollectedSourceWindow;
   LRegridStats: TSourceMeasurement;
   LLearnedStyle: TLearnedStyleGraph;
@@ -1375,10 +1380,12 @@ begin
                 SetLength(LRunBarTempos, R + 1);
                 SetLength(LRunBarFx, R + 1);
                 SetLength(LRunWeights, R + 1);
+                SetLength(LRunRms, R + 1);
                 LRunProfiles[R] := LWinProfile;
                 LRunBarTempos[R] := LWinBarTempos;
                 LRunBarFx[R] := LWinBarFx;
                 LRunWeights[R] := LAdmitted * LSources[I].TrainingWeight;
+                LRunRms[R] := LSourceWindows[W].WindowRms;
                 LProviderWindow := TJSONObject.Create;
                 LProviderWindow.Add('source_index', I);
                 LProviderWindow.Add('parent_index', LParentIndex);
@@ -1503,6 +1510,37 @@ begin
     SetLength(LRunProd, Length(LRuns));
     SetLength(LRunMotifs, Length(LRuns));
     SetLength(LRunSourceIdx, Length(LRuns));
+    { Compute per-source median physical window RMS across admitted slices so
+      multi-window / bulk-learned recordings preserve true cross-slice quiet vs
+      climax arc contrast instead of normalizing every 30 s window to arc_pulse. }
+    SetLength(LSrcMedRms, Length(LSources));
+    for I := 0 to High(LSources) do
+    begin
+      LSrcMedRms[I] := 0.0;
+      LSrcRmsCnt := 0;
+      SetLength(LSrcRmsBuf, Length(LRuns));
+      for R := 0 to High(LRuns) do
+        if (LRuns[R].SourceIndex = I) and (LRunRms[R] > 1e-6) then
+        begin
+          LSrcRmsBuf[LSrcRmsCnt] := LRunRms[R];
+          Inc(LSrcRmsCnt);
+        end;
+      if LSrcRmsCnt >= 2 then
+      begin
+        for J := 0 to LSrcRmsCnt - 2 do
+          for K := J + 1 to LSrcRmsCnt - 1 do
+            if LSrcRmsBuf[K] < LSrcRmsBuf[J] then
+            begin
+              LTmpRms := LSrcRmsBuf[J];
+              LSrcRmsBuf[J] := LSrcRmsBuf[K];
+              LSrcRmsBuf[K] := LTmpRms;
+            end;
+        if (LSrcRmsCnt and 1) = 1 then
+          LSrcMedRms[I] := LSrcRmsBuf[LSrcRmsCnt div 2]
+        else
+          LSrcMedRms[I] := 0.5 * (LSrcRmsBuf[(LSrcRmsCnt div 2) - 1] + LSrcRmsBuf[LSrcRmsCnt div 2]);
+      end;
+    end;
     for R := 0 to High(LRuns) do
     begin
       LRunSourceIdx[R] := LRuns[R].SourceIndex;
@@ -1513,8 +1551,13 @@ begin
       if Pos('/', LRunLabel) > 0 then
         LRunLabel := ExtractFileName(StringReplace(LRunLabel, '/', PathDelim, [rfReplaceAll]));
       if LRunLabel = '' then LRunLabel := 'clip-' + IntToStr(R + 1);
+      if (LRuns[R].SourceIndex >= 0) and (LRuns[R].SourceIndex <= High(LSrcMedRms)) and
+         (LSrcMedRms[LRuns[R].SourceIndex] > 1e-6) and (LRunRms[R] > 1e-6) then
+        LWinRelEnergy := LRunRms[R] / LSrcMedRms[LRuns[R].SourceIndex]
+      else
+        LWinRelEnergy := 1.0;
       LRunProd[R] := LearnProductionCorpusFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel,
-        LRunBarTempos[R], Round(LTempoTotal), LRunBarFx[R]);
+        LRunBarTempos[R], Round(LTempoTotal), LRunBarFx[R], LWinRelEnergy);
       LRunMotifs[R] := LearnMotifBankFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel);
     end;
     LLearnedStyle := DefaultLearnedStyleGraph;

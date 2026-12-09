@@ -522,6 +522,7 @@ var
   LPrevRms: Double;
   LPrevBassRms: Double;
   LRmsRise: Double;
+  LHarmRmsRise: Double;
   LBassRmsRise: Double;
   LFlux: Double;
   LBassFlux: Double;
@@ -543,9 +544,12 @@ var
   LDrumRatio: Double;
   LBandHops: Integer;
   LCellRms: array of Double;
+  LCellHarmRms: array of Double;
   LCellBassRms: array of Double;
   LCellPower: array of Double;
+  LCellHarmPower: array of Double;
   LCellBassPower: array of Double;
+  LHarmPower: Double;
   LCellHarmFlux: array of Double;
   LCellBassFlux: array of Double;
   LCellChroma: array of TPitchClassWeights;
@@ -845,8 +849,10 @@ begin
 
     // Pass 1: Aggregate cell-level acoustic measurements and robust baselines
     SetLength(LCellRms, LCount);
+    SetLength(LCellHarmRms, LCount);
     SetLength(LCellBassRms, LCount);
     SetLength(LCellPower, LCount);
+    SetLength(LCellHarmPower, LCount);
     SetLength(LCellBassPower, LCount);
     SetLength(LCellHarmFlux, LCount);
     SetLength(LCellBassFlux, LCount);
@@ -975,6 +981,7 @@ begin
       LClasses := Default(TPitchClassWeights);
       LBassClasses := Default(TPitchClassWeights);
       LPower := 0;
+      LHarmPower := 0;
       LBassPower := 0;
       LWeight := 0;
       LFlux := 0;
@@ -1011,6 +1018,7 @@ begin
         LOverlap := Max(0, LOwnedEnd - LOwnedStart);
         LWeight := LWeight + LOverlap;
         LPower := LPower + Sqr(LFeature.Rms) * LOverlap;
+        LHarmPower := LHarmPower + Sqr(LHarmFeat.Rms) * LOverlap;
         LBassPower := LBassPower + Sqr(LBassFeat.Rms) * LOverlap;
         for J := 0 to 11 do
         begin
@@ -1054,7 +1062,7 @@ begin
         end;
       end;
       LCellLeadMidi[LCell] := -1;
-      if LUseHiResLead and (LBandHops > 0) and (LLeadHits * 100 >= LBandHops * 45) then
+      if LUseHiResLead and (LBandHops > 0) and (LLeadHits * 100 >= LBandHops * 33) then
       begin
         LLeadBestMidi := -1;
         LLeadBestVotes := 0;
@@ -1070,15 +1078,18 @@ begin
         for J := 0 to 2 do
           LCellBandMean[LCell][J] := LCellBandMean[LCell][J] / LBandHops;
       LCellPower[LCell] := LPower;
+      LCellHarmPower[LCell] := LHarmPower;
       LCellBassPower[LCell] := LBassPower;
       if LWeight > 0 then
       begin
         LCellRms[LCell] := Sqrt(LPower / LWeight);
+        LCellHarmRms[LCell] := Sqrt(LHarmPower / LWeight);
         LCellBassRms[LCell] := Sqrt(LBassPower / LWeight);
       end
       else
       begin
         LCellRms[LCell] := 0;
+        LCellHarmRms[LCell] := 0;
         LCellBassRms[LCell] := 0;
       end;
       LCellHarmFlux[LCell] := LFlux;
@@ -1257,12 +1268,14 @@ begin
         LPrevRms := Max(1E-6, LCellRms[LCell - 1]);
         LPrevBassRms := Max(1E-6, LCellBassRms[LCell - 1]);
         LRmsRise := LRms / LPrevRms;
+        LHarmRmsRise := LCellHarmRms[LCell] / Max(1E-6, LCellHarmRms[LCell - 1]);
         LBassRmsRise := LBassRms / LPrevBassRms;
       end
       else
       begin
         LChromaSim := 0;
         LRmsRise := 2.0;
+        LHarmRmsRise := 2.0;
         LBassRmsRise := 2.0;
       end;
 
@@ -1303,9 +1316,17 @@ begin
       begin
         if LWideBand and AObservations.HasHiResChroma then
         begin
+          { Universal harmonic re-articulation across both compressed/dense mixes
+            and sustained pads: track band-isolated harmonic RMS rise and flux so
+            rhythmic comping/strums re-attack naturally every 4-8 cells while
+            truly static ambient pads can still sustain up to 16 cells (2 bars). }
           LOnset := (not LCanHoldPrev) or LChordChanged or
             (LHarmHoldRun >= 16) or
-            ((LHarmHoldRun >= 4) and (LFlux >= Max(0.32, LHarmFluxMed * 1.85)) and (LRmsRise >= 1.22));
+            ((LHarmHoldRun >= 8) and
+              ((LFlux >= Max(0.18, LHarmFluxMed * 1.15)) or (LHarmRmsRise >= 1.06) or (LBassBest <> LPrevBassBest))) or
+            ((LHarmHoldRun >= 4) and (LFlux >= Max(0.24, LHarmFluxMed * 1.50)) and
+              ((LHarmRmsRise >= 1.12) or (LRmsRise >= 1.16))) or
+            ((LHarmHoldRun >= 2) and (LFlux >= Max(0.38, LHarmFluxMed * 2.10)) and (LHarmRmsRise >= 1.18));
           LBassOnset := LOnset or (LBassBest <> LPrevBassBest) or
             (LBassHoldRun >= 8) or
             ((LBassRmsRise >= 1.48) and (LBassFlux >= Max(0.32, LBassFluxMed * 1.65))) or
