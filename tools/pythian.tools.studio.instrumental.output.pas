@@ -36,7 +36,7 @@ const
   StudioInstrumentalOutputCount = 7;
   StudioInstrumentalTailSeconds = 1;
   StudioInstrumentalOutputReserve: Int64 = 268435456;
-  StudioMasterOnlyThresholdFrames: Int64 = 28800000; { 10 min @ 48kHz }
+  StudioMasterOnlyThresholdFrames: Int64 = 29520000; { 10 min + 15 s tail @ 48 kHz; matches FMasterOnly }
   StudioInstrumentalStemBuses: array[0..5] of Integer = (6, 7, 8, 9, 10, 11);
 
 type
@@ -142,10 +142,59 @@ implementation
 uses Classes, SysUtils,
   {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   {$IFDEF UNIX}Unix, BaseUnix,{$ENDIF}
-  Math, pythian.tools.studio.instrumental.config;
+  Math, pythian.effects, pythian.effects.catalog, pythian.effects.rack,
+  pythian.tools.studio.instrumental.config;
 
 const
   CPartNames: array[0..5] of String = ('Bass', 'Harmony', 'Lead', 'Kick', 'Snare', 'Hat');
+
+procedure ApplyPartLevelScale(var APart: TPartMixRecipe; const ALevelPct: Double);
+var
+  LScale, LTargetGain, LRemainDb, LCurDb, LAddDb: Double;
+  J, K, LAt: Integer;
+  LDef: TEffectDefinition;
+  LRec: TCatalogEffectRecipe;
+begin
+  LScale := Max(0.0, Min(2.0, ALevelPct / 100.0));
+  LTargetGain := APart.Gain * LScale;
+  if LTargetGain <= 1.0 then
+  begin
+    APart.Gain := Max(0.0, LTargetGain);
+    Exit;
+  end;
+  APart.Gain := 1.0;
+  if APart.BypassEffects then Exit;
+  LRemainDb := 20.0 * Log10(LTargetGain);
+  LDef := EffectDefinition(ceGain);
+  for J := 0 to High(APart.Effects) do
+  begin
+    if (LRemainDb <= 0.001) then Break;
+    if (APart.Effects[J].Settings.Kind = ceGain) and (not APart.Effects[J].Bypass) then
+    begin
+      for K := 0 to High(LDef.Parameters) do
+        if (LDef.Parameters[K].Key = 'gain_db') and (K <= High(APart.Effects[J].Settings.Values)) then
+        begin
+          LCurDb := APart.Effects[J].Settings.Values[K];
+          if LCurDb < 12.0 then
+          begin
+            LAddDb := Min(LRemainDb, 12.0 - LCurDb);
+            APart.Effects[J].Settings.Values[K] := LCurDb + LAddDb;
+            LRemainDb := LRemainDb - LAddDb;
+          end;
+        end;
+    end;
+  end;
+  if (LRemainDb > 0.001) and (Length(APart.Effects) + Ord(APart.Pan <> 0) < MaximumEffects) then
+  begin
+    LRec := DefaultEffectRecipe(ceGain);
+    for K := 0 to High(LDef.Parameters) do
+      if LDef.Parameters[K].Key = 'gain_db' then
+        LRec.Settings.Values[K] := Min(12.0, LRemainDb);
+    LAt := Length(APart.Effects);
+    SetLength(APart.Effects, LAt + 1);
+    APart.Effects[LAt] := LRec;
+  end;
+end;
 
 function StudioInstrumentalOutputEstimate(const ADurationMs: Int64;
   const ATailFrames: Int64): TJSONObject;
@@ -300,7 +349,7 @@ begin
   end;
   for I := 0 to 5 do
   begin
-    LRecipe.Parts[I].Gain := LRecipe.Parts[I].Gain * ALevels.Integers[I] / 100;
+    ApplyPartLevelScale(LRecipe.Parts[I], ALevels.Floats[I]);
   end;
   { When a real mastering chain is active, let the master bus limiter's -1.0 dB
     ceiling own true peak output rather than attenuating another -3.1 dB after it.
@@ -318,7 +367,7 @@ begin
       LCleanScaled[I] := ACleanParts[I];
       LCleanScaled[I].Effects := Copy(ACleanParts[I].Effects);
       if I <= 5 then
-        LCleanScaled[I].Gain := LCleanScaled[I].Gain * ALevels.Integers[I] / 100;
+        ApplyPartLevelScale(LCleanScaled[I], ALevels.Floats[I]);
     end;
     FGraph := CreateDualClassStemMixGraph(LRecipe, LCleanScaled, ASampleRate,
       FCleanBusOffset, LStemOff, LMasterBus);

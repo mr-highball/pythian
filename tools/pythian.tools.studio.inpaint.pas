@@ -209,6 +209,13 @@ begin
           AParts[P].Action := caAttack
         else
           AParts[P].Action := caRest;
+      end
+      else
+      begin
+        { Preserve exact active tones (pitch and velocity) across splice seams so
+          ValidateChordTransition never fails when performed expression velocity
+          differs from raw Graph 1 velocity on a sustained note! }
+        AParts[P].Tones := Copy(APrev[P].Tones);
       end;
     end
     else if (AParts[P].Action = caAttack) and (Length(AParts[P].Tones) = 0) then
@@ -389,7 +396,9 @@ begin
   LOffset := 0;
   while LOffset < AData.TotalCells do
   begin
-    LChunkLen := Min(MaximumMusicDecisionCells, AData.TotalCells - LOffset);
+    { Use bounded 16-cell segments (matching TInstrumentalMusicStream SegmentCells)
+      so subsequent multi-generation guided inpaints stay well inside the state budget. }
+    LChunkLen := Min(16, AData.TotalCells - LOffset);
     LChunk := Default(TMusicDecisionChunk);
     LChunk.Version := AData.RecordVersion;
     LChunk.FirstCell := LOffset;
@@ -590,41 +599,58 @@ function SpliceStudioDecisionJournal(const ACatalogRoot, AJobId, ASuffix: String
 var
   LBase, LOver, LOut: TFlatJournalData;
   LWriter: TStudioDecisionWriter;
-  I, P, J, LProvPart, LBi, LOi, LPartCount, LBreakCount: Integer;
+  I, P, LProvPart, LBi, LOi, LPartCount, LBreakCount: Integer;
   LBreaks: array of Int64;
-  LTmp: Int64;
   LF0, LF1, LMid: Int64;
   LCellChanged, LSameGrid: Boolean;
   LPartNew: TChordVoice;
 
   procedure AddBreak(const AF: Int64);
-  var
-    K: Integer;
   begin
-    for K := 0 to LBreakCount - 1 do
-      if LBreaks[K] = AF then Exit;
     if LBreakCount >= Length(LBreaks) then
       SetLength(LBreaks, Max(64, Length(LBreaks) * 2));
     LBreaks[LBreakCount] := AF;
     Inc(LBreakCount);
   end;
 
+  procedure QuickSortBreaks(const ALo, AHi: Integer);
+  var
+    LI, LJ: Integer;
+    LPivot, LSwap: Int64;
+  begin
+    LI := ALo;
+    LJ := AHi;
+    LPivot := LBreaks[ALo + ((AHi - ALo) div 2)];
+    repeat
+      while LBreaks[LI] < LPivot do Inc(LI);
+      while LBreaks[LJ] > LPivot do Dec(LJ);
+      if LI <= LJ then
+      begin
+        LSwap := LBreaks[LI];
+        LBreaks[LI] := LBreaks[LJ];
+        LBreaks[LJ] := LSwap;
+        Inc(LI);
+        Dec(LJ);
+      end;
+    until LI > LJ;
+    if ALo < LJ then QuickSortBreaks(ALo, LJ);
+    if LI < AHi then QuickSortBreaks(LI, AHi);
+  end;
+
   procedure SortBreaks;
   var
-    A, B: Integer;
+    A, LWrite: Integer;
   begin
-    { Simple insertion sort on bounded frame-breakpoint array }
+    if LBreakCount <= 1 then Exit;
+    QuickSortBreaks(0, LBreakCount - 1);
+    LWrite := 1;
     for A := 1 to LBreakCount - 1 do
-    begin
-      LTmp := LBreaks[A];
-      B := A - 1;
-      while (B >= 0) and (LBreaks[B] > LTmp) do
+      if LBreaks[A] <> LBreaks[LWrite - 1] then
       begin
-        LBreaks[B + 1] := LBreaks[B];
-        Dec(B);
+        LBreaks[LWrite] := LBreaks[A];
+        Inc(LWrite);
       end;
-      LBreaks[B + 1] := LTmp;
-    end;
+    LBreakCount := LWrite;
   end;
 
   function SamplePartAt(const AJ: TFlatJournalData; const AIdx, APart: Integer;
@@ -1080,9 +1106,11 @@ var
   LRevs: array of TRevEntry;
   LActiveScore, LParentScore, LRevScore: TFlatJournalData;
   LActiveIsPerf, LRevIsPerf, LParentIsPerf: Boolean;
-  LRate, LBpm, LTonic, LBarCount, LBarIdx, LPreviewN, LSpanStart, LSpanRev: Integer;
-  LMusicFrames, LFrameAt, LBarStartF, LBarEndF, LMidF: Int64;
+  LRate, LBpm, LTonic, LBarCount, LBarIdx, LFullN, LPreviewN, LSpanStart, LSpanRev: Integer;
+  LMeterNum, LCellsPerBar, LProdTotalBars: Integer;
+  LMusicFrames, LFrameAt, LBarStartF, LBarEndF, LMidF, LRawTotalCells: Int64;
   LBarDurSec, LTotalSec, LCellStartSec, LCellDurSec: Double;
+  LUseProdExactFrames, LProdCoversTrack: Boolean;
   LBlame: array[0..5] of array of Integer;  // LBlame[part][cell] = RevIndex (0..LChainCount-1)
   LBlameArr, LPartBlameArr, LSpansArr, LCommitsArr, LBranchesArr, LBarsArr: TJSONArray;
   LCellsArr, LNotesArr, LDrumsArr, LPartsMetaArr, LTouchedArr: TJSONArray;
@@ -1094,12 +1122,33 @@ var
   LColorCounter: Integer;
   LUtc: TDateTime;
   LBarFrames: array of Int64;
+
+  function FindBarForFrame(const AFrame: Int64): Integer;
+  var
+    LLo, LHi, LMid: Integer;
+  begin
+    if LBarCount <= 1 then Exit(0);
+    if AFrame <= LBarFrames[0] then Exit(0);
+    if AFrame >= LBarFrames[LBarCount - 1] then Exit(LBarCount - 1);
+    LLo := 0;
+    LHi := LBarCount - 1;
+    while LLo < LHi do
+    begin
+      LMid := LLo + ((LHi - LLo + 1) div 2);
+      if LBarFrames[LMid] <= AFrame then
+        LLo := LMid
+      else
+        LHi := LMid - 1;
+    end;
+    Result := LLo;
+  end;
 begin
   Result := TJSONObject.Create;
   LXRay := nil;
   LAllJobsReport := nil;
   try
-    { 1. Collect lineage chain from AJobId up to root (bounded to 64 hops) }
+    try
+      { 1. Collect lineage chain from AJobId up to root (bounded to 64 hops) }
     SetLength(LChainIds, 64);
     LChainCount := 0;
     LCurId := Trim(AJobId);
@@ -1280,50 +1329,104 @@ begin
 
     { 3. Decode active score (preferring performed_decisions so UI matches heard audio 1:1!) }
     LActiveScore := LoadJobFlatScore(ACatalogRoot, AJobId, True, LActiveIsPerf);
-    LPreviewN := Min(LActiveScore.TotalCells, MaxStudioInpaintPreviewCells);
+    LFullN := LActiveScore.TotalCells;
+    LPreviewN := Min(LFullN, MaxStudioInpaintPreviewCells);
 
-    { 4. Compute bar grid aligned with Graph 2 production bars when present, else BPM 4/4 }
+    { 4. Compute true musical bar grid:
+         - Use stitched multi-chapter production_graph.bars when complete (and exact
+           recorded start_frame/end_frame when present).
+         - For legacy 600s tracks whose production_graph only retained Chapter 0 (64 bars),
+           never stretch 64 macro-bars over 600s; compute true musical bars from
+           total_bars / total_cells / tempo_bpm! }
     LProdGraph := nil;
     if (LXRay.Find('production_graph') <> nil) and (LXRay.Find('production_graph').JSONType = jtObject) then
       LProdGraph := LXRay.Objects['production_graph'];
 
+    LMeterNum := 4;
+    if (LXRay.Find('rhythm_lattice') <> nil) and (LXRay.Find('rhythm_lattice').JSONType = jtObject) then
+      LMeterNum := Max(2, Min(12, LXRay.Objects['rhythm_lattice'].Get('meter_numerator', 4)));
+    LBarDurSec := (Double(LMeterNum) * 60.0) / Double(LBpm);
+
     LBarCount := 0;
+    LUseProdExactFrames := False;
+    LProdCoversTrack := False;
     if (LProdGraph <> nil) and (LProdGraph.Find('bars') <> nil) and
        (LProdGraph.Find('bars').JSONType = jtArray) and (LProdGraph.Arrays['bars'].Count > 0) then
-      LBarCount := LProdGraph.Arrays['bars'].Count;
+    begin
+      LProdTotalBars := LProdGraph.Get('total_bars', LProdGraph.Arrays['bars'].Count);
+      LProdCoversTrack := (LProdGraph.Arrays['bars'].Count >= LProdTotalBars) and
+        ((LTotalSec / Double(LProdGraph.Arrays['bars'].Count)) <= (LBarDurSec * 1.45));
+      if LProdCoversTrack then
+      begin
+        LBarCount := LProdGraph.Arrays['bars'].Count;
+        LProdBarObj := LProdGraph.Arrays['bars'].Objects[LBarCount - 1];
+        if (LProdGraph.Arrays['bars'].Objects[0].Find('start_frame') <> nil) and
+           (LProdBarObj.Find('end_frame') <> nil) and
+           (LProdBarObj.Int64s['end_frame'] >= (LMusicFrames * 9) div 10) then
+          LUseProdExactFrames := True;
+      end
+      else if (LProdTotalBars > LProdGraph.Arrays['bars'].Count) and
+              ((LTotalSec / Double(LProdTotalBars)) <= (LBarDurSec * 1.45)) then
+        LBarCount := LProdTotalBars;
+    end;
     if LBarCount <= 0 then
     begin
-      LBarDurSec := 240.0 / Double(LBpm);
-      LBarCount := Max(1, Round(LTotalSec / Max(0.25, LBarDurSec)));
+      LRawTotalCells := LXRay.Get('total_cells', Int64(0));
+      LCellsPerBar := Max(2, LMeterNum * 2);
+      if LRawTotalCells > 0 then
+      begin
+        LBarCount := Max(1, Integer((LRawTotalCells + LCellsPerBar - 1) div LCellsPerBar));
+        if ((LTotalSec / Double(LBarCount)) > (LBarDurSec * 1.45)) or
+           ((LTotalSec / Double(LBarCount)) < (LBarDurSec * 0.55)) then
+          LBarCount := Max(1, Round(LTotalSec / Max(0.25, LBarDurSec)));
+      end
+      else
+        LBarCount := Max(1, Round(LTotalSec / Max(0.25, LBarDurSec)));
     end;
 
     SetLength(LBarFrames, LBarCount + 1);
-    for I := 0 to LBarCount do
-      LBarFrames[I] := Round((Double(I) / Double(LBarCount)) * Double(LMusicFrames));
-    LBarFrames[0] := 0;
-    LBarFrames[LBarCount] := LMusicFrames;
+    if LUseProdExactFrames then
+    begin
+      LBarFrames[0] := 0;
+      for I := 0 to LBarCount - 1 do
+      begin
+        LBarStartF := LProdGraph.Arrays['bars'].Objects[I].Get('start_frame', Int64(0));
+        if (I > 0) and (LBarStartF < LBarFrames[I - 1]) then
+          LBarStartF := LBarFrames[I - 1];
+        LBarFrames[I] := Min(LMusicFrames, Max(Int64(0), LBarStartF));
+      end;
+      LBarFrames[0] := 0;
+      LBarFrames[LBarCount] := LMusicFrames;
+    end
+    else
+    begin
+      for I := 0 to LBarCount do
+        LBarFrames[I] := Round((Double(I) / Double(LBarCount)) * Double(LMusicFrames));
+      LBarFrames[0] := 0;
+      LBarFrames[LBarCount] := LMusicFrames;
+    end;
 
     { Backfill start_bar / end_bar on revisions that didn't record them explicitly }
     for I := 1 to LChainCount - 1 do
     begin
       if (LRevs[I].EndBar <= 0) and (LRevs[I].EndFrame > LRevs[I].StartFrame) then
       begin
-        LRevs[I].StartBar := Max(0, Min(LBarCount - 1,
-          Trunc((Double(LRevs[I].StartFrame) / Double(LMusicFrames)) * Double(LBarCount))));
-        LRevs[I].EndBar := Max(LRevs[I].StartBar, Min(LBarCount - 1,
-          Trunc((Double(Max(LRevs[I].StartFrame, LRevs[I].EndFrame - 1)) / Double(LMusicFrames)) * Double(LBarCount))));
+        LRevs[I].StartBar := FindBarForFrame(LRevs[I].StartFrame);
+        LRevs[I].EndBar := Max(LRevs[I].StartBar,
+          FindBarForFrame(Max(LRevs[I].StartFrame, LRevs[I].EndFrame - 1)));
       end;
     end;
 
-    { 5. Compute TRUE Per-Part x Per-Cell Git Blame across v0 -> v1 -> ... -> vK! }
+    { 5. Compute TRUE Per-Part x Per-Cell Git Blame across ALL cells (0..LFullN-1)
+         so blame_spans cover 100% of long-form 600s+ tracks! }
     for P := 0 to 5 do
     begin
-      SetLength(LBlame[P], LPreviewN);
-      for I := 0 to LPreviewN - 1 do
+      SetLength(LBlame[P], LFullN);
+      for I := 0 to LFullN - 1 do
         LBlame[P][I] := 0; // v0 Origin by default
     end;
 
-    if (LChainCount > 1) and (LPreviewN > 0) then
+    if (LChainCount > 1) and (LFullN > 0) then
     begin
       LParentScore := LoadJobFlatScore(ACatalogRoot, LRevs[0].JobId, LActiveIsPerf, LParentIsPerf);
       for LRevIdx := 1 to LChainCount - 1 do
@@ -1331,7 +1434,7 @@ begin
         if LRevs[LRevIdx].OpKind = 'reperform' then
           Continue; // Pure WAV re-renders do not change note ownership
         LRevScore := LoadJobFlatScore(ACatalogRoot, LRevs[LRevIdx].JobId, LActiveIsPerf, LRevIsPerf);
-        for I := 0 to LPreviewN - 1 do
+        for I := 0 to LFullN - 1 do
         begin
           LMidF := LActiveScore.Cells[I].StartFrame + (LActiveScore.Cells[I].FrameCount div 2);
           if (LRevs[LRevIdx].EndFrame > LRevs[LRevIdx].StartFrame) and
@@ -1431,8 +1534,8 @@ begin
         LBarObj.Add('arc', LProdBarObj.Get('arc', ''));
         LBarObj.Add('texture', LProdBarObj.Get('texture', ''));
         LBarObj.Add('feel', LProdBarObj.Get('feel', ''));
-        LBarObj.Add('fx_space', LProdBarObj.Get('fx_space', ''));
-        LBarObj.Add('bpm', LProdBarObj.Get('bpm', LBpm));
+        LBarObj.Add('fx_space', LProdBarObj.Get('fx_space', LProdBarObj.Get('fx', '')));
+        LBarObj.Add('bpm', LProdBarObj.Get('bpm', LProdBarObj.Get('bar_bpm', LBpm)));
       end
       else
       begin
@@ -1452,8 +1555,7 @@ begin
     begin
       LCellStartSec := Double(LActiveScore.Cells[I].StartFrame) / Double(LRate);
       LCellDurSec := Double(LActiveScore.Cells[I].FrameCount) / Double(LRate);
-      LBarIdx := Max(0, Min(LBarCount - 1,
-        Trunc((Double(LActiveScore.Cells[I].StartFrame) / Double(LMusicFrames)) * Double(LBarCount))));
+      LBarIdx := FindBarForFrame(LActiveScore.Cells[I].StartFrame);
 
       LCellObj := TJSONObject.Create;
       LCellObj.Add('cell', I);
@@ -1515,19 +1617,19 @@ begin
         LPartObj.Add('attacks', LXRay.Arrays['parts'].Objects[P].Get('attacks', 0));
       end;
 
-      { Compress LBlame[P][0..LPreviewN-1] into contiguous git-blame spans }
+      { Compress LBlame[P][0..LFullN-1] into full-track contiguous git-blame spans
+        (never truncated to preview_cells!), while keeping blame_cells bounded to LPreviewN. }
       LSpansArr := TJSONArray.Create;
       LPartBlameArr := TJSONArray.Create;
-      if LPreviewN > 0 then
+      for I := 0 to LPreviewN - 1 do
+        LPartBlameArr.Add(LBlame[P][I]);
+      if LFullN > 0 then
       begin
-        for I := 0 to LPreviewN - 1 do
-          LPartBlameArr.Add(LBlame[P][I]);
-
         LSpanStart := 0;
         LSpanRev := LBlame[P][0];
-        for I := 1 to LPreviewN do
+        for I := 1 to LFullN do
         begin
-          if (I = LPreviewN) or (LBlame[P][I] <> LSpanRev) then
+          if (I = LFullN) or (LBlame[P][I] <> LSpanRev) then
           begin
             LSpanObj := TJSONObject.Create;
             LSpanObj.Add('start_cell', LSpanStart);
@@ -1536,10 +1638,8 @@ begin
             LSpanObj.Add('end_frame', LActiveScore.Cells[I - 1].EndFrame);
             LSpanObj.Add('start_sec', Round((Double(LActiveScore.Cells[LSpanStart].StartFrame) / Double(LRate)) * 1000.0) / 1000.0);
             LSpanObj.Add('end_sec', Round((Double(LActiveScore.Cells[I - 1].EndFrame) / Double(LRate)) * 1000.0) / 1000.0);
-            LSpanObj.Add('start_bar', Max(0, Min(LBarCount - 1,
-              Trunc((Double(LActiveScore.Cells[LSpanStart].StartFrame) / Double(LMusicFrames)) * Double(LBarCount)))));
-            LSpanObj.Add('end_bar', Max(0, Min(LBarCount - 1,
-              Trunc((Double(Max(Int64(0), LActiveScore.Cells[I - 1].EndFrame - 1)) / Double(LMusicFrames)) * Double(LBarCount)))));
+            LSpanObj.Add('start_bar', FindBarForFrame(LActiveScore.Cells[LSpanStart].StartFrame));
+            LSpanObj.Add('end_bar', FindBarForFrame(Max(Int64(0), LActiveScore.Cells[I - 1].EndFrame - 1)));
             LSpanObj.Add('rev_index', LSpanRev);
             LSpanObj.Add('job_id', LRevs[LSpanRev].JobId);
             LSpanObj.Add('parent_job_id', LRevs[LSpanRev].ParentJobId);
@@ -1549,7 +1649,7 @@ begin
             LSpanObj.Add('color_index', LRevs[LSpanRev].ColorIndex);
             LSpanObj.Add('can_revert', (LSpanRev > 0) and (LRevs[LSpanRev].ParentJobId <> ''));
             LSpansArr.Add(LSpanObj);
-            if I < LPreviewN then
+            if I < LFullN then
             begin
               LSpanStart := I;
               LSpanRev := LBlame[P][I];
@@ -1659,6 +1759,10 @@ begin
       { Branch discovery is additive; never fail the primary history view }
     end;
     Result.Add('branches', LBranchesArr);
+    except
+      FreeAndNil(Result);
+      raise;
+    end;
   finally
     LAllJobsReport.Free;
     LXRay.Free;

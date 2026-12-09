@@ -81,21 +81,38 @@ begin
   Result := LValue.AsInteger;
 end;
 
+function Number64(const AConfig: TJSONObject; const AName: String;
+  const AMinimum, AMaximum: Int64): Int64;
+var LValue: TJSONData;
+begin
+  LValue := AConfig.Find(AName);
+  Need((LValue <> nil) and (LValue.JSONType = jtNumber),
+    'Instrumental setting requires a whole number: ' + AName);
+  Need((LValue.AsFloat = LValue.AsInt64) and (LValue.AsInt64 >= AMinimum) and
+    (LValue.AsInt64 <= AMaximum), 'Instrumental setting is out of range: ' + AName);
+  Result := LValue.AsInt64;
+end;
+
 function DecodeStudioPassageEdit(const AEdit: TJSONObject;
   const AMusicFrames: Int64): TStudioPassageEdit;
 var
-  I: Integer;
-  LAny: Boolean;
+  I, J, LPartIdx, LGlobalAct: Integer;
+  LAny, LIsCanonicalControls: Boolean;
+  LCtrlObj, LRowObj: TJSONObject;
+  LPartsArr: TJSONArray;
+  LVal: TJSONData;
+  LKey: String;
 begin
   Result := Default(TStudioPassageEdit);
-  Need((AMusicFrames > 0) and (AMusicFrames <= High(Integer)) and
-    (AEdit <> nil) and (AEdit.Count = 8), 'Note changes need a saved track and explicit choices');
+  Need((AMusicFrames > 0) and (AMusicFrames <= High(Int64) div 4) and
+    (AEdit <> nil) and (AEdit.Count >= 6) and (AEdit.Count <= 8),
+    'Note changes need a saved track and explicit choices');
   for I := 0 to AEdit.Count - 1 do
     Need(Pos('|' + AEdit.Names[I] + '|',
       '|start_frame|end_frame|parts|harmony|rhythm|tonic|controls|seed|') > 0,
       'Unsupported note change');
-  Result.StartFrame := Number(AEdit, 'start_frame', 0, AMusicFrames - 1);
-  Result.EndFrame := Number(AEdit, 'end_frame', 1, AMusicFrames);
+  Result.StartFrame := Number64(AEdit, 'start_frame', 0, AMusicFrames - 1);
+  Result.EndFrame := Number64(AEdit, 'end_frame', 1, AMusicFrames);
   Need(Result.EndFrame > Result.StartFrame, 'End must follow Start');
   Need((AEdit.Find('parts') <> nil) and (AEdit.Find('parts').JSONType = jtArray) and
     (AEdit.Arrays['parts'].Count = 6), 'Choose the parts to change');
@@ -104,14 +121,101 @@ begin
     'Chord and rhythm choices must be explicit');
   Result.Harmony := AEdit.Booleans['harmony'];
   Result.Rhythm := AEdit.Booleans['rhythm'];
-  Result.Tonic := Number(AEdit, 'tonic', 0, 11);
+  if (AEdit.Find('tonic') <> nil) and (AEdit.Find('tonic').JSONType <> jtNull) then
+    Result.Tonic := Number(AEdit, 'tonic', 0, 11)
+  else
+    Result.Tonic := 0;
   Result.Seed := Number(AEdit, 'seed', 0, High(Integer));
-  Need((AEdit.Find('controls') <> nil) and (AEdit.Find('controls').JSONType = jtObject),
-    'Note controls are required');
-  Result.Controls := DecodeStudioMusicalControls(AEdit.Objects['controls']);
-  Need(not AEdit.Objects['controls'].Booleans['guide'],
-    'Retained note changes use the saved models, without an authored guide');
-  Result.TonicBias := AEdit.Objects['controls'].Integers['tonic_bias'];
+
+  SetLength(Result.Controls, 3);
+  for I := 0 to 2 do
+    Result.Controls[I] := DefaultMusicalPartControl;
+  Result.TonicBias := 0;
+
+  LVal := AEdit.Find('controls');
+  if (LVal <> nil) and (LVal.JSONType <> jtNull) then
+  begin
+    Need(LVal.JSONType = jtObject, 'Note controls must be an object');
+    LCtrlObj := TJSONObject(LVal);
+    LIsCanonicalControls := (LCtrlObj.Count = 3) and
+      (LCtrlObj.Find('guide') <> nil) and
+      (LCtrlObj.Find('tonic_bias') <> nil) and
+      (LCtrlObj.Find('parts') <> nil) and
+      (LCtrlObj.Find('parts').JSONType = jtArray) and
+      (LCtrlObj.Arrays['parts'].Count = 3) and
+      (LCtrlObj.Arrays['parts'][0].JSONType = jtObject) and
+      (LCtrlObj.Arrays['parts'].Objects[0].Find('minimum_pitch') <> nil);
+    if LIsCanonicalControls then
+    begin
+      Result.Controls := DecodeStudioMusicalControls(LCtrlObj);
+      Need(not LCtrlObj.Booleans['guide'],
+        'Retained note changes use the saved models, without an authored guide');
+      Result.TonicBias := LCtrlObj.Integers['tonic_bias'];
+    end
+    else
+    begin
+      (* Flexible / MCP compact controls format:
+         guide (false), tonic_bias (-100..100), activity_bias (-100..100),
+         parts: list of part (0..2), min_pitch/minimum_pitch, max_pitch/maximum_pitch,
+         activity_bias, velocity_percent, gate_percent *)
+      for I := 0 to LCtrlObj.Count - 1 do
+        Need(Pos('|' + LCtrlObj.Names[I] + '|', '|guide|tonic_bias|activity_bias|parts|') > 0,
+          'Unsupported note control: ' + LCtrlObj.Names[I]);
+      if (LCtrlObj.Find('guide') <> nil) and (LCtrlObj.Find('guide').JSONType <> jtNull) then
+      begin
+        Need(LCtrlObj.Find('guide').JSONType = jtBoolean, 'Guide control must be Boolean');
+        Need(not LCtrlObj.Booleans['guide'],
+          'Retained note changes use the saved models, without an authored guide');
+      end;
+      if (LCtrlObj.Find('tonic_bias') <> nil) and (LCtrlObj.Find('tonic_bias').JSONType <> jtNull) then
+        Result.TonicBias := Number(LCtrlObj, 'tonic_bias', -100, 100);
+      LGlobalAct := 0;
+      if (LCtrlObj.Find('activity_bias') <> nil) and (LCtrlObj.Find('activity_bias').JSONType <> jtNull) then
+        LGlobalAct := Number(LCtrlObj, 'activity_bias', -100, 100);
+      if LGlobalAct <> 0 then
+        for I := 0 to 2 do
+          Result.Controls[I].ActivityBias := LGlobalAct;
+      if (LCtrlObj.Find('parts') <> nil) and (LCtrlObj.Find('parts').JSONType <> jtNull) then
+      begin
+        Need(LCtrlObj.Find('parts').JSONType = jtArray, 'Part controls must be a list');
+        LPartsArr := LCtrlObj.Arrays['parts'];
+        Need(LPartsArr.Count <= 3, 'Part controls cannot exceed three pitched roles');
+        for I := 0 to LPartsArr.Count - 1 do
+        begin
+          Need(LPartsArr[I].JSONType = jtObject, 'Part control must be an object');
+          LRowObj := LPartsArr.Objects[I];
+          for J := 0 to LRowObj.Count - 1 do
+          begin
+            LKey := LRowObj.Names[J];
+            Need(Pos('|' + LKey + '|',
+              '|part|minimum_pitch|maximum_pitch|min_pitch|max_pitch|activity_bias|velocity_percent|gate_percent|') > 0,
+              'Unsupported part control: ' + LKey);
+          end;
+          if (LRowObj.Find('part') <> nil) and (LRowObj.Find('part').JSONType <> jtNull) then
+            LPartIdx := Number(LRowObj, 'part', 0, 2)
+          else
+            LPartIdx := I;
+          if (LRowObj.Find('minimum_pitch') <> nil) and (LRowObj.Find('minimum_pitch').JSONType <> jtNull) then
+            Result.Controls[LPartIdx].MinimumPitch := Number(LRowObj, 'minimum_pitch', 0, 127)
+          else if (LRowObj.Find('min_pitch') <> nil) and (LRowObj.Find('min_pitch').JSONType <> jtNull) then
+            Result.Controls[LPartIdx].MinimumPitch := Number(LRowObj, 'min_pitch', 0, 127);
+          if (LRowObj.Find('maximum_pitch') <> nil) and (LRowObj.Find('maximum_pitch').JSONType <> jtNull) then
+            Result.Controls[LPartIdx].MaximumPitch := Number(LRowObj, 'maximum_pitch', 0, 127)
+          else if (LRowObj.Find('max_pitch') <> nil) and (LRowObj.Find('max_pitch').JSONType <> jtNull) then
+            Result.Controls[LPartIdx].MaximumPitch := Number(LRowObj, 'max_pitch', 0, 127);
+          Need(Result.Controls[LPartIdx].MinimumPitch <= Result.Controls[LPartIdx].MaximumPitch,
+            'Minimum pitch cannot exceed maximum pitch');
+          if (LRowObj.Find('activity_bias') <> nil) and (LRowObj.Find('activity_bias').JSONType <> jtNull) then
+            Result.Controls[LPartIdx].ActivityBias := Number(LRowObj, 'activity_bias', -100, 100);
+          if (LRowObj.Find('velocity_percent') <> nil) and (LRowObj.Find('velocity_percent').JSONType <> jtNull) then
+            Result.Controls[LPartIdx].Expression.VelocityPercent := Number(LRowObj, 'velocity_percent', 25, 200);
+          if (LRowObj.Find('gate_percent') <> nil) and (LRowObj.Find('gate_percent').JSONType <> jtNull) then
+            Result.Controls[LPartIdx].Expression.GatePercent := Number(LRowObj, 'gate_percent', 25, 100);
+        end;
+      end;
+    end;
+  end;
+
   Need(Result.Harmony or (Result.TonicBias = 0), 'Allow chord changes before choosing a chord preference');
   SetLength(Result.Parts, 6);
   LAny := Result.Harmony or Result.Rhythm;

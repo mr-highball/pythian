@@ -309,7 +309,10 @@ var
   LStartFrame, LEndFrame, LTotalFrames, LWinStart, LWinLen, LWinLimit: Int64;
   LIncludeHpss: Boolean;
   LSourceStream: TFileStream;
-  LMeta, LClipReceipt: TJSONObject;
+  LMeta, LClipReceipt, LDisc, LEntryRow: TJSONObject;
+  LDiscEntries: TJSONArray;
+  LHasStartFrame, LHasEndFrame: Boolean;
+  LStartSecVal, LEndSecVal: Double;
   LReader: TWaveFrameReader;
   LWinClips, LHarmClips, LPercClips: array of TAudioClip;
   LWinProfiles: TAcousticProfiles;
@@ -367,22 +370,46 @@ begin
       LTitle := LClipReceipt.Get('label', '');
       if (LTitle = '') and (LClipReceipt.Find('parent') <> nil) then
         LTitle := LClipReceipt.Objects['parent'].Get('title', LClipId);
-      LClipHash := StudioTextHash('xray-v10|clip|' + LClipId + '|bpm=' + IntToStr(LForcedBpm));
     end
     else
     begin
       LRev := ABody.Get('revision', 0);
       LEntryId := Trim(ABody.Get('entry', ''));
+      if LEntryId = '' then
+        LEntryId := Trim(ABody.Get('entry_id', ''));
       LSnapshot := Trim(ABody.Get('snapshot', ''));
-      LStartFrame := ABody.Get('start_frame', Int64(0));
-      LEndFrame := ABody.Get('end_frame', Int64(0));
+      if LSnapshot = '' then
+        LSnapshot := Trim(ABody.Get('entry_snapshot_sha256', ''));
+      if (LEntryId <> '') and ((LRev <= 0) or (LSnapshot = '')) then
+      begin
+        LDisc := ListStudioLibraryDiscovery(ACatalogRoot);
+        try
+          if LRev <= 0 then
+            LRev := LDisc.Get('revision', 0);
+          if (LSnapshot = '') and (LDisc.Find('entries') <> nil) and
+             (LDisc.Find('entries').JSONType = jtArray) then
+          begin
+            LDiscEntries := LDisc.Arrays['entries'];
+            for I := 0 to LDiscEntries.Count - 1 do
+              if (LDiscEntries[I].JSONType = jtObject) and
+                 ((LDiscEntries.Objects[I].Get('entry_id', '') = LEntryId) or
+                  (LDiscEntries.Objects[I].Get('id', '') = LEntryId)) then
+              begin
+                LEntryRow := LDiscEntries.Objects[I];
+                LSnapshot := Trim(LEntryRow.Get('entry_snapshot_sha256',
+                  LEntryRow.Get('snapshot_sha256', '')));
+                Break;
+              end;
+          end;
+        finally
+          LDisc.Free;
+        end;
+      end;
       Need((LRev > 0) and (LEntryId <> '') and (LSnapshot <> ''),
-        'Clip X-Ray requires either clip_id or library revision/entry/snapshot');
+        'Clip X-Ray requires either clip_id or library entry_id (or revision/entry/snapshot)');
       LSourceStream := OpenStudioLibraryEntrySource(ACatalogRoot, ALibraryRoot,
         LRev, LEntryId, LSnapshot, LMeta);
       LTitle := LMeta.Get('title', LEntryId);
-      LClipHash := StudioTextHash('xray-v10|lib|' + LEntryId + '|' + LSnapshot + '|' +
-        IntToStr(LStartFrame) + '|' + IntToStr(LEndFrame) + '|bpm=' + IntToStr(LForcedBpm));
     end;
 
     LReader := TWaveFrameReader.Create(LSourceStream);
@@ -391,10 +418,43 @@ begin
       LCh := LReader.Channels;
       Need((LSr >= 8000) and (LSr <= 192000) and (LCh in [1, 2]),
         'Clip X-Ray supports mono/stereo PCM at 8..192 kHz');
+      if LClipId = '' then
+      begin
+        LHasStartFrame := (ABody.Find('start_frame') <> nil) and (ABody.Find('start_frame').JSONType = jtNumber);
+        LHasEndFrame := (ABody.Find('end_frame') <> nil) and (ABody.Find('end_frame').JSONType = jtNumber);
+        if LHasStartFrame then
+          LStartFrame := ABody.Int64s['start_frame']
+        else if (ABody.Find('start_sec') <> nil) and (ABody.Find('start_sec').JSONType = jtNumber) then
+        begin
+          LStartSecVal := ABody.Floats['start_sec'];
+          Need((not IsNan(LStartSecVal)) and (not IsInfinite(LStartSecVal)) and (LStartSecVal >= 0.0),
+            'start_sec must be a non-negative finite number');
+          LStartFrame := Round(LStartSecVal * Double(LSr));
+        end
+        else
+          LStartFrame := 0;
+
+        if LHasEndFrame then
+          LEndFrame := ABody.Int64s['end_frame']
+        else if (ABody.Find('end_sec') <> nil) and (ABody.Find('end_sec').JSONType = jtNumber) then
+        begin
+          LEndSecVal := ABody.Floats['end_sec'];
+          Need((not IsNan(LEndSecVal)) and (not IsInfinite(LEndSecVal)) and (LEndSecVal > 0.0),
+            'end_sec must be a positive finite number');
+          LEndFrame := Min(LReader.FrameCount, Round(LEndSecVal * Double(LSr)));
+        end
+        else
+          LEndFrame := 0;
+      end;
       if LEndFrame <= 0 then
         LEndFrame := LReader.FrameCount;
       Need((LStartFrame >= 0) and (LEndFrame > LStartFrame) and (LEndFrame <= LReader.FrameCount),
         'Selected Clip X-Ray range lies outside the recording');
+      if LClipId <> '' then
+        LClipHash := StudioTextHash('xray-v10|clip|' + LClipId + '|bpm=' + IntToStr(LForcedBpm))
+      else
+        LClipHash := StudioTextHash('xray-v10|lib|' + LEntryId + '|' + LSnapshot + '|' +
+          IntToStr(LStartFrame) + '|' + IntToStr(LEndFrame) + '|bpm=' + IntToStr(LForcedBpm));
       LTotalFrames := LEndFrame - LStartFrame;
       Need(LTotalFrames >= Int64(LSr), 'Clip X-Ray requires at least 1 second of audio');
       Need(LTotalFrames <= Int64(LSr) * MaximumClipXRaySeconds,

@@ -336,12 +336,14 @@ var
   LHasGraphControls, LHasExpression: Boolean;
   LTotalCells: Int64;
   LProdPlan: TProductionPlan;
-  LPhrasePlan: TPhrasePlan;
-  LProdJson, LBarJson, LPhraseJson, LPhraseCellJson: TJSONObject;
+  LPhrasePlan, LHotPhrasePlan: TPhrasePlan;
+  LProdJson, LPhraseJson: TJSONObject;
   LBarsArr, LPhrasesArr, LMotifPrevArr: TJSONArray;
+  LAllBarStarts: TInt64Array;
   LActiveStyleGraph: TLearnedStyleGraph;
   LFramesPerBar, LLastFlushFrame, LHeaderBytes: Int64;
-  LLastChapter, LBaseBpm, LMinBpm, LMaxBpm, LBarBpm: Integer;
+  LLastChapter, LBaseBpm, LMinBpm, LMaxBpm: Integer;
+  LHasTempoVar: Boolean;
   LCheckpoint: TJSONObject;
   LStagePath, LLastArc, LLastTex: String;
   LHotPlan: TProductionPlan;
@@ -362,8 +364,10 @@ var
   { Physical string modeling parallel render state }
   LHasPotentialPhysical, LUsePhysicalPath: Boolean;
   LPhysKind: TPhysicalInstrumentKind;
-  LMaxPhysFrames, LPhysCapFrames, LRecFrames, LBlockStart, LBlockLen: Int64;
-  LRecBlocks, LBlockIdx, LStemIdx, LPhysRoleIdx, LFrameIdx, LSnapIdx, LSnapCursor: Integer;
+  LPhysCapFrames, LMaxPhysFrames, LRecFrames, LBlockStart, LBlockLen, LGlobalFrameIdx: Int64;
+  LRecBlocks, LBlockIdx, LStemIdx, LPhysRoleIdx, LFrameIdx, LSnapCursor: Integer;
+  LCandInstIds: array[0..3] of String;
+  LCandIdx: Integer;
   LPbufMaster: TPhysFloatSamples;
   LPbufStems: array[0..5] of TPhysFloatSamples;
   LPbufArc: array of Single;
@@ -443,6 +447,136 @@ var
     Result.Add('noise_hz', Round(AXfer.NoiseToneHz));
     Result.Add('transient_punch', Round(AXfer.TransientPunch * 1000) / 1000);
     Result.Add('mod_quirk', Round(AXfer.ModQuirk * 1000) / 1000);
+  end;
+  procedure BuildGlobalBarStartFrames(const AStreamObj: TInstrumentalMusicStream;
+    out AStarts: TInt64Array);
+  var
+    LSimClock: TIncrementalTempoClock;
+    LSimFrames, LCell, LStep, LTotalBarsCount: Int64;
+    LBar: Integer;
+  begin
+    LTotalBarsCount := Max(Int64(1), AStreamObj.TotalBars);
+    AStarts := AStreamObj.CopyBarStartFrames;
+    if Length(AStarts) >= LTotalBarsCount then Exit;
+    SetLength(AStarts, Integer(LTotalBarsCount));
+    for LBar := 0 to High(AStarts) do AStarts[LBar] := 0;
+    LSimClock := TIncrementalTempoClock.Create(LOptions.TicksPerQuarter, StudioInstrumentalRate);
+    try
+      LSimFrames := 0;
+      LCell := 0;
+      while LCell < AStreamObj.TotalCells do
+      begin
+        if LSimFrames >= LOptions.MusicFrames then Break;
+        if (LCell mod 8) = 0 then
+        begin
+          LBar := Integer(LCell div 8);
+          if LBar < Length(AStarts) then
+            AStarts[LBar] := LSimFrames;
+        end;
+        LStep := LSimClock.Advance(LOptions.StepTicks, LOptions.TempoMicroseconds);
+        LStep := Min(LStep, LOptions.MusicFrames - LSimFrames);
+        Inc(LSimFrames, LStep);
+        Inc(LCell);
+      end;
+      for LBar := 1 to High(AStarts) do
+        if (AStarts[LBar] = 0) and (AStarts[LBar - 1] > 0) then
+          AStarts[LBar] := Min(LOptions.MusicFrames, AStarts[LBar - 1] + LFramesPerBar);
+    finally
+      LSimClock.Free;
+    end;
+  end;
+  procedure AppendProductionChapterBars(const APlan: TProductionPlan; const AChapterStartBar: Int64);
+  var
+    LBIdx, LBarBpmVal: Integer;
+    LGlobalBar, LBarStartF, LBarEndF: Int64;
+    LBarObj: TJSONObject;
+  begin
+    if (LBarsArr = nil) or (not APlan.Enabled) then Exit;
+    if APlan.HasTempoVariation then LHasTempoVar := True;
+    for LBIdx := 0 to High(APlan.Bars) do
+    begin
+      LGlobalBar := AChapterStartBar + LBIdx;
+      if LGlobalBar < LBarsArr.Count then Continue;
+      if (LStream <> nil) and (LGlobalBar >= LStream.TotalBars) then Break;
+      LBarBpmVal := Max(40, Min(240, Round(LBaseBpm *
+        ((APlan.Bars[LBIdx].TempoScaleStart + APlan.Bars[LBIdx].TempoScaleEnd) * 0.5))));
+      if LBarBpmVal < LMinBpm then LMinBpm := LBarBpmVal;
+      if LBarBpmVal > LMaxBpm then LMaxBpm := LBarBpmVal;
+      if (LGlobalBar >= 0) and (LGlobalBar < Length(LAllBarStarts)) then
+        LBarStartF := LAllBarStarts[Integer(LGlobalBar)]
+      else
+        LBarStartF := Min(LOptions.MusicFrames, LGlobalBar * LFramesPerBar);
+      if (LGlobalBar + 1 >= 0) and (LGlobalBar + 1 < Length(LAllBarStarts)) then
+        LBarEndF := LAllBarStarts[Integer(LGlobalBar + 1)]
+      else
+        LBarEndF := Min(LOptions.MusicFrames, LBarStartF + LFramesPerBar);
+      if LBarEndF < LBarStartF then LBarEndF := LBarStartF;
+      LBarObj := TJSONObject.Create;
+      LBarObj.Add('bar', LGlobalBar);
+      LBarObj.Add('start_frame', LBarStartF);
+      LBarObj.Add('end_frame', LBarEndF);
+      LBarObj.Add('arc', APlan.Bars[LBIdx].ArcToken);
+      LBarObj.Add('texture', APlan.Bars[LBIdx].TextureToken);
+      LBarObj.Add('feel', APlan.Bars[LBIdx].FeelToken);
+      LBarObj.Add('fx', APlan.Bars[LBIdx].FxSpaceToken);
+      LBarObj.Add('tempo_scale_start', Round(APlan.Bars[LBIdx].TempoScaleStart * 1000) / 1000);
+      LBarObj.Add('tempo_scale_end', Round(APlan.Bars[LBIdx].TempoScaleEnd * 1000) / 1000);
+      LBarObj.Add('bar_bpm', LBarBpmVal);
+      LBarObj.Add('bass', ProductionBassStyleName(APlan.Bars[LBIdx].BassStyle));
+      LBarObj.Add('arp', ProductionArpStyleName(APlan.Bars[LBIdx].ArpStyle));
+      LBarObj.Add('guitar', ProductionGuitarStyleName(APlan.Bars[LBIdx].GuitarStyle));
+      LBarObj.Add('dyn_pct', APlan.Bars[LBIdx].DynamicPercent);
+      LBarObj.Add('drum_pct', APlan.Bars[LBIdx].DrumDensityPercent);
+      LBarObj.Add('drum_phrase', APlan.Bars[LBIdx].DrumPhraseToken);
+      LBarObj.Add('groove_pattern', APlan.Bars[LBIdx].GroovePatternToken);
+      LBarObj.Add('groove_pattern_index', APlan.Bars[LBIdx].GroovePatternIndex);
+      LBarObj.Add('voicing_role', APlan.Bars[LBIdx].VoicingToken);
+      if APlan.OrchestrationEnabled then
+      begin
+        LBarObj.Add('orch_bass', APlan.Bars[LBIdx].BassInstId);
+        LBarObj.Add('orch_harmony', APlan.Bars[LBIdx].HarmInstId);
+        LBarObj.Add('orch_lead', APlan.Bars[LBIdx].LeadInstId);
+        LBarObj.Add('orch_perc', APlan.Bars[LBIdx].PercToken);
+        LBarObj.Add('perc_kit', PercussionCharacterKey(APlan.Bars[LBIdx].PercKit));
+        LBarObj.Add('aux_perc', OrchestrationAuxKey(APlan.Bars[LBIdx].AuxPerc));
+      end;
+      LBarObj.Add('cutoff_scale', Round(APlan.Bars[LBIdx].FilterCutoffScale * 100) / 100);
+      LBarObj.Add('bloom_send', Round(APlan.Bars[LBIdx].BloomSend01 * 100));
+      LBarObj.Add('echo_send', Round(APlan.Bars[LBIdx].EchoSend01 * 100));
+      LBarObj.Add('chorus_send', Round(APlan.Bars[LBIdx].ChorusSend01 * 100));
+      LBarObj.Add('phaser_send', Round(APlan.Bars[LBIdx].PhaserSend01 * 100));
+      LBarObj.Add('drum_hall_send', Round(APlan.Bars[LBIdx].DrumHallSend01 * 100));
+      LBarObj.Add('bloom_duck', Round(APlan.Bars[LBIdx].BloomDuck01 * 100));
+      LBarObj.Add('pinned', APlan.Bars[LBIdx].Pinned);
+      LBarsArr.Add(LBarObj);
+    end;
+  end;
+  procedure AppendPhraseChapterItems(const APlan: TPhrasePlan; const AChapterStartBar: Int64);
+  var
+    LPIdx: Integer;
+    LStartB, LEndB, LMaxB: Int64;
+    LItemObj: TJSONObject;
+  begin
+    if (LPhrasesArr = nil) or (not APlan.Enabled) then Exit;
+    LMaxB := Max(Int64(0), LStream.TotalBars - 1);
+    for LPIdx := 0 to High(APlan.Phrases) do
+    begin
+      LStartB := AChapterStartBar + APlan.Phrases[LPIdx].StartBar;
+      if LStartB > LMaxB then Break;
+      LEndB := Min(LMaxB, AChapterStartBar + APlan.Phrases[LPIdx].EndBar);
+      if (LPhrasesArr.Count > 0) and
+         (LStartB <= LPhrasesArr.Objects[LPhrasesArr.Count - 1].Int64s['start_bar']) then
+        Continue;
+      LItemObj := TJSONObject.Create;
+      LItemObj.Add('phrase', LPhrasesArr.Count);
+      LItemObj.Add('start_bar', LStartB);
+      LItemObj.Add('end_bar', LEndB);
+      LItemObj.Add('role', APlan.Phrases[LPIdx].RoleToken);
+      LItemObj.Add('density', APlan.Phrases[LPIdx].DensityToken);
+      LItemObj.Add('breath_pct', APlan.Phrases[LPIdx].BreathPct);
+      LItemObj.Add('pinned', APlan.Phrases[LPIdx].Pinned);
+      LPhrasesArr.Add(LItemObj);
+    end;
   end;
 begin
   Result := nil;
@@ -891,19 +1025,38 @@ begin
     for I := 0 to 2 do
     begin
       LOptions.PhysicalRoleIds[I] := '';
-      if I = 0 then LOptions.PhysicalRoleIds[I] := Trim(LOptions.OrchestrationConfig.DefaultBassId)
-      else if I = 1 then LOptions.PhysicalRoleIds[I] := Trim(LOptions.OrchestrationConfig.DefaultHarmId)
-      else LOptions.PhysicalRoleIds[I] := Trim(LOptions.OrchestrationConfig.DefaultLeadId);
-      if (LOptions.PhysicalRoleIds[I] = '') and (I <= High(AMaterial.SoundRecipes)) then
-        LOptions.PhysicalRoleIds[I] := Trim(String(AMaterial.SoundRecipes[I].Id));
-      if (LOptions.PhysicalRoleIds[I] = '') and (ASettings.Find('instruments') <> nil) and
+      LCandInstIds[0] := '';
+      LCandInstIds[1] := '';
+      LCandInstIds[2] := '';
+      LCandInstIds[3] := '';
+      if I = 0 then LCandInstIds[0] := Trim(LOptions.OrchestrationConfig.DefaultBassId)
+      else if I = 1 then LCandInstIds[0] := Trim(LOptions.OrchestrationConfig.DefaultHarmId)
+      else LCandInstIds[0] := Trim(LOptions.OrchestrationConfig.DefaultLeadId);
+      if (ASettings.Find('instruments') <> nil) and
          (ASettings.Find('instruments').JSONType = jtArray) and
          (I < ASettings.Arrays['instruments'].Count) then
-        LOptions.PhysicalRoleIds[I] := Trim(ASettings.Arrays['instruments'].Strings[I]);
-      if (LOptions.PhysicalRoleIds[I] = '') and (I <= High(ARoles)) then
-        LOptions.PhysicalRoleIds[I] := Trim(ARoles[I].InstrumentId);
-      if TryMapRecipeIdToPhysicalKind(LOptions.PhysicalRoleIds[I], LPhysKind) then
-        LHasPotentialPhysical := True;
+        LCandInstIds[1] := Trim(ASettings.Arrays['instruments'].Strings[I]);
+      if I <= High(AMaterial.SoundRecipes) then
+        LCandInstIds[2] := Trim(String(AMaterial.SoundRecipes[I].Id));
+      if I <= High(ARoles) then
+        LCandInstIds[3] := Trim(ARoles[I].InstrumentId);
+      { Prefer the first candidate that maps to a physical string model so hashed
+        operator-patch-v1-* SoundRecipe IDs never shadow real catalog string IDs! }
+      for LCandIdx := 0 to 3 do
+        if (LCandInstIds[LCandIdx] <> '') and
+           TryMapRecipeIdToPhysicalKind(LCandInstIds[LCandIdx], LPhysKind) then
+        begin
+          LOptions.PhysicalRoleIds[I] := LCandInstIds[LCandIdx];
+          LHasPotentialPhysical := True;
+          Break;
+        end;
+      if LOptions.PhysicalRoleIds[I] = '' then
+        for LCandIdx := 0 to 3 do
+          if LCandInstIds[LCandIdx] <> '' then
+          begin
+            LOptions.PhysicalRoleIds[I] := LCandInstIds[LCandIdx];
+            Break;
+          end;
     end;
     if (not LHasPotentialPhysical) and LOptions.OrchestrationConfig.Enabled and
        LOptions.OrchestrationConfig.Corpus.Valid then
@@ -970,13 +1123,25 @@ begin
         'maximum_width', LDrumWidth, 'height', 1, 'depth', 1]));
     if AMaterial.AcousticProfile.Valid then
       LMeta.Add('acoustic_profile', EncodeStudioAcousticProfile(AMaterial.AcousticProfile));
+    LProdJson := nil;
+    LBarsArr := nil;
+    LPhraseJson := nil;
+    LPhrasesArr := nil;
+    LAllBarStarts := nil;
+    LBaseBpm := Round(60000000.0 / Max(1, LOptions.TempoMicroseconds));
+    LMinBpm := LBaseBpm;
+    LMaxBpm := LBaseBpm;
+    LHasTempoVar := False;
+    LFramesPerBar := (Int64(LOptions.TempoMicroseconds) * Int64(StudioInstrumentalRate) * 4) div 1000000;
+    if LFramesPerBar < 1024 then LFramesPerBar := StudioInstrumentalRate * 2;
     LProdPlan := LStream.CopyProductionPlan;
     if LProdPlan.Enabled then
     begin
-      LBaseBpm := Round(60000000.0 / Max(1, LOptions.TempoMicroseconds));
+      BuildGlobalBarStartFrames(LStream, LAllBarStarts);
       LMinBpm := Max(40, Min(240, Round(LBaseBpm * LProdPlan.MinTempoScale)));
       LMaxBpm := Max(40, Min(240, Round(LBaseBpm * LProdPlan.MaxTempoScale)));
       if LMaxBpm < LMinBpm then LMaxBpm := LMinBpm;
+      LHasTempoVar := LProdPlan.HasTempoVariation;
       if LProdPlan.OrchestrationEnabled then
         LGraph.Add(TJSONObject.Create([
           'name', 'Linked 11-pass production, groove, voicing & orchestration graph (Graph 2)',
@@ -1011,6 +1176,8 @@ begin
         LProdJson.Add('passes', TJSONArray.Create(['macro_arc', 'texture', 'tempo_feel', 'fx_space',
           'drum_phrase', 'groove_pattern', 'voicing_role']));
       LProdJson.Add('bar_count', LProdPlan.BarCount);
+      LProdJson.Add('total_bars', LStream.TotalBars);
+      LProdJson.Add('chapter_count', 1);
       LProdJson.Add('seed', Int64(LProdPlan.Seed));
       LProdJson.Add('arc_summary', LProdPlan.ArcSummary);
       LProdJson.Add('texture_summary', LProdPlan.TextureSummary);
@@ -1026,52 +1193,13 @@ begin
       LProdJson.Add('base_bpm', LBaseBpm);
       LProdJson.Add('min_bpm', LMinBpm);
       LProdJson.Add('max_bpm', LMaxBpm);
-      LProdJson.Add('has_tempo_variation', LProdPlan.HasTempoVariation);
+      LProdJson.Add('has_tempo_variation', LHasTempoVar);
       LProdJson.Add('learned_from_corpus', LProdPlan.LearnedFromCorpus);
       LProdJson.Add('learned_bar_count', LProdPlan.LearnedBarCount);
       LProdJson.Add('donor_summary', LProdPlan.DonorSummary);
       LProdJson.Add('learned_summary', LProdPlan.LearnedSummary);
       LBarsArr := TJSONArray.Create;
-      for I := 0 to High(LProdPlan.Bars) do
-      begin
-        LBarBpm := Max(40, Min(240, Round(LBaseBpm * ((LProdPlan.Bars[I].TempoScaleStart + LProdPlan.Bars[I].TempoScaleEnd) * 0.5))));
-        LBarJson := TJSONObject.Create;
-        LBarJson.Add('bar', LProdPlan.Bars[I].BarIndex);
-        LBarJson.Add('arc', LProdPlan.Bars[I].ArcToken);
-        LBarJson.Add('texture', LProdPlan.Bars[I].TextureToken);
-        LBarJson.Add('feel', LProdPlan.Bars[I].FeelToken);
-        LBarJson.Add('fx', LProdPlan.Bars[I].FxSpaceToken);
-        LBarJson.Add('tempo_scale_start', Round(LProdPlan.Bars[I].TempoScaleStart * 1000) / 1000);
-        LBarJson.Add('tempo_scale_end', Round(LProdPlan.Bars[I].TempoScaleEnd * 1000) / 1000);
-        LBarJson.Add('bar_bpm', LBarBpm);
-        LBarJson.Add('bass', ProductionBassStyleName(LProdPlan.Bars[I].BassStyle));
-        LBarJson.Add('arp', ProductionArpStyleName(LProdPlan.Bars[I].ArpStyle));
-        LBarJson.Add('guitar', ProductionGuitarStyleName(LProdPlan.Bars[I].GuitarStyle));
-        LBarJson.Add('dyn_pct', LProdPlan.Bars[I].DynamicPercent);
-        LBarJson.Add('drum_pct', LProdPlan.Bars[I].DrumDensityPercent);
-        LBarJson.Add('drum_phrase', LProdPlan.Bars[I].DrumPhraseToken);
-        LBarJson.Add('groove_pattern', LProdPlan.Bars[I].GroovePatternToken);
-        LBarJson.Add('groove_pattern_index', LProdPlan.Bars[I].GroovePatternIndex);
-        LBarJson.Add('voicing_role', LProdPlan.Bars[I].VoicingToken);
-        if LProdPlan.OrchestrationEnabled then
-        begin
-          LBarJson.Add('orch_bass', LProdPlan.Bars[I].BassInstId);
-          LBarJson.Add('orch_harmony', LProdPlan.Bars[I].HarmInstId);
-          LBarJson.Add('orch_lead', LProdPlan.Bars[I].LeadInstId);
-          LBarJson.Add('orch_perc', LProdPlan.Bars[I].PercToken);
-          LBarJson.Add('perc_kit', PercussionCharacterKey(LProdPlan.Bars[I].PercKit));
-          LBarJson.Add('aux_perc', OrchestrationAuxKey(LProdPlan.Bars[I].AuxPerc));
-        end;
-        LBarJson.Add('cutoff_scale', Round(LProdPlan.Bars[I].FilterCutoffScale * 100) / 100);
-        LBarJson.Add('bloom_send', Round(LProdPlan.Bars[I].BloomSend01 * 100));
-        LBarJson.Add('echo_send', Round(LProdPlan.Bars[I].EchoSend01 * 100));
-        LBarJson.Add('chorus_send', Round(LProdPlan.Bars[I].ChorusSend01 * 100));
-        LBarJson.Add('phaser_send', Round(LProdPlan.Bars[I].PhaserSend01 * 100));
-        LBarJson.Add('drum_hall_send', Round(LProdPlan.Bars[I].DrumHallSend01 * 100));
-        LBarJson.Add('bloom_duck', Round(LProdPlan.Bars[I].BloomDuck01 * 100));
-        LBarJson.Add('pinned', LProdPlan.Bars[I].Pinned);
-        LBarsArr.Add(LBarJson);
-      end;
+      AppendProductionChapterBars(LProdPlan, LStream.ChapterStartBar);
       LProdJson.Add('bars', LBarsArr);
       LMeta.Add('production_graph', LProdJson);
       if LProdPlan.OrchestrationEnabled then
@@ -1079,8 +1207,6 @@ begin
 
       { Activate macro-arc dynamic filter sweeps, kick sidechain ducking, and Pass 3
         per-stem parallel dynamic FX sends locked sample-accurately to bar downbeats. }
-      LFramesPerBar := (Int64(LOptions.TempoMicroseconds) * Int64(StudioInstrumentalRate) * 4) div 1000000;
-      if LFramesPerBar < 1024 then LFramesPerBar := StudioInstrumentalRate * 2;
       LOutput.ConfigureDynamicMix(LProdPlan, AMaterial.AcousticProfile, LFramesPerBar,
         LStream.CopyBarStartFrames, LOptions.TempoMicroseconds);
     end;
@@ -1102,7 +1228,7 @@ begin
       LPhraseJson.Add('shape', LPhrasePlan.GraphShape);
       LPhraseJson.Add('passes', TJSONArray.Create(['bar_context', 'phrase_role', 'contour_density']));
       LPhraseJson.Add('phrase_count', LPhrasePlan.PhraseCount);
-      LPhraseJson.Add('bar_count', LPhrasePlan.BarCount);
+      LPhraseJson.Add('bar_count', LStream.TotalBars);
       LPhraseJson.Add('seed', Int64(LPhrasePlan.Seed));
       LPhraseJson.Add('role_summary', LPhrasePlan.RoleSummary);
       LPhraseJson.Add('density_summary', LPhrasePlan.DensitySummary);
@@ -1115,18 +1241,7 @@ begin
         LMotifPrevArr.Add(SummarizeMotifItem(LOptions.LearnedMotifs.Motifs[I]));
       LPhraseJson.Add('motifs_preview', LMotifPrevArr);
       LPhrasesArr := TJSONArray.Create;
-      for I := 0 to High(LPhrasePlan.Phrases) do
-      begin
-        LPhraseCellJson := TJSONObject.Create;
-        LPhraseCellJson.Add('phrase', LPhrasePlan.Phrases[I].PhraseIndex);
-        LPhraseCellJson.Add('start_bar', LPhrasePlan.Phrases[I].StartBar);
-        LPhraseCellJson.Add('end_bar', LPhrasePlan.Phrases[I].EndBar);
-        LPhraseCellJson.Add('role', LPhrasePlan.Phrases[I].RoleToken);
-        LPhraseCellJson.Add('density', LPhrasePlan.Phrases[I].DensityToken);
-        LPhraseCellJson.Add('breath_pct', LPhrasePlan.Phrases[I].BreathPct);
-        LPhraseCellJson.Add('pinned', LPhrasePlan.Phrases[I].Pinned);
-        LPhrasesArr.Add(LPhraseCellJson);
-      end;
+      AppendPhraseChapterItems(LPhrasePlan, LStream.ChapterStartBar);
       LPhraseJson.Add('phrases', LPhrasesArr);
       LMeta.Add('phrase_graph', LPhraseJson);
     end;
@@ -1149,6 +1264,9 @@ begin
         begin
           LLastChapter := LStream.CurrentChapterIndex;
           LHotPlan := LStream.CopyProductionPlan;
+          AppendProductionChapterBars(LHotPlan, LStream.ChapterStartBar);
+          LHotPhrasePlan := LStream.CopyPhrasePlan;
+          AppendPhraseChapterItems(LHotPhrasePlan, LStream.ChapterStartBar);
           LOutput.UpdateDynamicMixPlan(LHotPlan, LStream.ChapterStartBar,
             LStream.CopyBarStartFrames, LOptions.TempoMicroseconds);
         end;
@@ -1205,9 +1323,9 @@ begin
           3 native cores with full-song biomechanical lookahead, blend into stems + master,
           and feed through TStudioInstrumentalOutput.Append (FX sends + sidechain + limiter). }
       LPhysCapFrames := Max(Int64(4096), LStream.FrameCount + 4096);
-      SetLength(LPbufMaster, Integer(LPhysCapFrames) * 2);
+      SetLength(LPbufMaster, SizeInt(LPhysCapFrames) * 2);
       for LStemIdx := 0 to 5 do
-        SetLength(LPbufStems[LStemIdx], Integer(LPhysCapFrames) * 2);
+        SetLength(LPbufStems[LStemIdx], SizeInt(LPhysCapFrames) * 2);
       LPbufArc := nil;
       LPbufBlockStart := nil;
       LPbufBlockLen := nil;
@@ -1225,13 +1343,17 @@ begin
         if LStream.CurrentChapterIndex <> LLastChapter then
         begin
           LLastChapter := LStream.CurrentChapterIndex;
+          LHotPlan := LStream.CopyProductionPlan;
+          AppendProductionChapterBars(LHotPlan, LStream.ChapterStartBar);
+          LHotPhrasePlan := LStream.CopyPhrasePlan;
+          AppendPhraseChapterItems(LHotPhrasePlan, LStream.ChapterStartBar);
           Inc(LChapCount);
           SetLength(LChapBlock, LChapCount);
           SetLength(LChapPlan, LChapCount);
           SetLength(LChapStartBar, LChapCount);
           SetLength(LChapBarStarts, LChapCount);
           LChapBlock[LChapCount - 1] := LRecBlocks;
-          LChapPlan[LChapCount - 1] := LStream.CopyProductionPlan;
+          LChapPlan[LChapCount - 1] := LHotPlan;
           LChapStartBar[LChapCount - 1] := LStream.ChapterStartBar;
           LChapBarStarts[LChapCount - 1] := LStream.CopyBarStartFrames;
         end;
@@ -1239,9 +1361,9 @@ begin
         if LRecFrames + LBlockLen > LPhysCapFrames then
         begin
           LPhysCapFrames := Max(LPhysCapFrames * 2, LRecFrames + LBlockLen + 4096);
-          SetLength(LPbufMaster, Integer(LPhysCapFrames) * 2);
+          SetLength(LPbufMaster, SizeInt(LPhysCapFrames) * 2);
           for LStemIdx := 0 to 5 do
-            SetLength(LPbufStems[LStemIdx], Integer(LPhysCapFrames) * 2);
+            SetLength(LPbufStems[LStemIdx], SizeInt(LPhysCapFrames) * 2);
         end;
         if LRecBlocks >= Length(LPbufArc) then
         begin
@@ -1254,12 +1376,13 @@ begin
         LPbufBlockLen[LRecBlocks] := LBlockLen;
         for LFrameIdx := 0 to Integer(LBlockLen) - 1 do
         begin
-          LPbufMaster[(Integer(LRecFrames) + LFrameIdx) * 2]     := Single(LMaster[LFrameIdx * 2]);
-          LPbufMaster[(Integer(LRecFrames) + LFrameIdx) * 2 + 1] := Single(LMaster[LFrameIdx * 2 + 1]);
+          LGlobalFrameIdx := LRecFrames + LFrameIdx;
+          LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := Single(LMaster[LFrameIdx * 2]);
+          LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := Single(LMaster[LFrameIdx * 2 + 1]);
           for LStemIdx := 0 to 5 do
           begin
-            LPbufStems[LStemIdx][(Integer(LRecFrames) + LFrameIdx) * 2]     := Single(LStems[LStemIdx][LFrameIdx * 2]);
-            LPbufStems[LStemIdx][(Integer(LRecFrames) + LFrameIdx) * 2 + 1] := Single(LStems[LStemIdx][LFrameIdx * 2 + 1]);
+            LPbufStems[LStemIdx][SizeInt(LGlobalFrameIdx) * 2]     := Single(LStems[LStemIdx][LFrameIdx * 2]);
+            LPbufStems[LStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := Single(LStems[LStemIdx][LFrameIdx * 2 + 1]);
           end;
         end;
         Inc(LRecFrames, LBlockLen);
@@ -1290,7 +1413,7 @@ begin
           if (ASettings.Find('levels') <> nil) and (ASettings.Find('levels').JSONType = jtArray) and
              (LPhysRoleIdx < ASettings.Arrays['levels'].Count) then
             LUserLevels[LPhysRoleIdx] := Max(0.0, Min(2.0, ASettings.Arrays['levels'].Floats[LPhysRoleIdx] / 100.0));
-          if LPhysResults[LPhysRoleIdx].Active and (Length(LPhysResults[LPhysRoleIdx].Samples) >= Integer(LRecFrames) * 2) then
+          if LPhysResults[LPhysRoleIdx].Active and (Length(LPhysResults[LPhysRoleIdx].Samples) >= SizeInt(LRecFrames) * 2) then
           begin
             LPhysAnyRendered := True;
             for LBlockIdx := 0 to LRecBlocks - 1 do
@@ -1298,14 +1421,14 @@ begin
               LArcG := Double(LPbufArc[LBlockIdx]) * LUserLevels[LPhysRoleIdx];
               LBlockStart := LPbufBlockStart[LBlockIdx];
               LBlockLen := LPbufBlockLen[LBlockIdx];
-              for LFrameIdx := Integer(LBlockStart) to Integer(LBlockStart + LBlockLen) - 1 do
+              for LGlobalFrameIdx := LBlockStart to LBlockStart + LBlockLen - 1 do
               begin
-                LPL := Double(LPhysResults[LPhysRoleIdx].Samples[LFrameIdx * 2]) * LArcG;
-                LPR := Double(LPhysResults[LPhysRoleIdx].Samples[LFrameIdx * 2 + 1]) * LArcG;
-                LPbufStems[LPhysRoleIdx][LFrameIdx * 2]     := LPbufStems[LPhysRoleIdx][LFrameIdx * 2]     + Single(LPL);
-                LPbufStems[LPhysRoleIdx][LFrameIdx * 2 + 1] := LPbufStems[LPhysRoleIdx][LFrameIdx * 2 + 1] + Single(LPR);
-                LPbufMaster[LFrameIdx * 2]     := LPbufMaster[LFrameIdx * 2]     + Single(LPL * LPhysDeltaScale);
-                LPbufMaster[LFrameIdx * 2 + 1] := LPbufMaster[LFrameIdx * 2 + 1] + Single(LPR * LPhysDeltaScale);
+                LPL := Double(LPhysResults[LPhysRoleIdx].Samples[SizeInt(LGlobalFrameIdx) * 2]) * LArcG;
+                LPR := Double(LPhysResults[LPhysRoleIdx].Samples[SizeInt(LGlobalFrameIdx) * 2 + 1]) * LArcG;
+                LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2]     := LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL);
+                LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR);
+                LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL * LPhysDeltaScale);
+                LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR * LPhysDeltaScale);
               end;
             end;
             LPhysResults[LPhysRoleIdx].Samples := nil;
@@ -1357,6 +1480,32 @@ begin
       LChapBarStarts := nil;
     end;
     if LStream.State <> issCompleted then raise EAudio.Create('Instrumental stream ended before the requested clock');
+    { Finalize stitched multi-chapter production_graph and phrase_graph so long-form
+      600s+ tracks retain all chapters' bar/phrase metadata and true musical bar counts! }
+    if (LProdJson <> nil) and (LBarsArr <> nil) then
+    begin
+      if LStream.CurrentChapterIndex <> LLastChapter then
+      begin
+        LLastChapter := LStream.CurrentChapterIndex;
+        LHotPlan := LStream.CopyProductionPlan;
+        AppendProductionChapterBars(LHotPlan, LStream.ChapterStartBar);
+        LHotPhrasePlan := LStream.CopyPhrasePlan;
+        AppendPhraseChapterItems(LHotPhrasePlan, LStream.ChapterStartBar);
+      end;
+      if LBarsArr.Count > 0 then
+        LBarsArr.Objects[LBarsArr.Count - 1].Int64s['end_frame'] := LOptions.MusicFrames;
+      LProdJson.Integers['bar_count'] := LBarsArr.Count;
+      LProdJson.Int64s['total_bars'] := LStream.TotalBars;
+      LProdJson.Integers['chapter_count'] := LLastChapter + 1;
+      LProdJson.Integers['min_bpm'] := LMinBpm;
+      LProdJson.Integers['max_bpm'] := LMaxBpm;
+      LProdJson.Booleans['has_tempo_variation'] := LHasTempoVar;
+    end;
+    if (LPhraseJson <> nil) and (LPhrasesArr <> nil) then
+    begin
+      LPhraseJson.Integers['phrase_count'] := LPhrasesArr.Count;
+      LPhraseJson.Int64s['bar_count'] := LStream.TotalBars;
+    end;
     if LUsePhysicalPath or AMaterial.PhysicalStringsEnabled then
     begin
       case LOptions.PhysicalQuality of
@@ -1535,6 +1684,8 @@ begin
       if LMeta.Find('style_candidate') <> nil then
         Result.Add('style_candidate', LMeta.Objects['style_candidate'].Clone);
       Result.Add('decisions', LMeta.Objects['decisions'].Clone);
+      if LMeta.Find('performed_decisions') <> nil then
+        Result.Add('performed_decisions', LMeta.Objects['performed_decisions'].Clone);
       Result.Add('output_resources', LEstimate.Clone);
       Result.Add('stream', TJSONObject.Create(['version', InstrumentalStreamVersion,
         'lookahead_cells', LOptions.SegmentCells, 'total_cells', LStream.TotalCells,

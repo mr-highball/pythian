@@ -40,6 +40,7 @@ uses
   pythian.music.observations,
   pythian.acoustic.profile,
   pythian.tools.studio.&library.discovery,
+  pythian.tools.studio.clips,
   pythian.tools.studio.clip.xray;
 
 var
@@ -233,11 +234,16 @@ var
   LRev, LP: Integer;
   LClip: TAudioClip;
   LDisc, LEntry, LBody, LRes, LSummary, LAudioObj, LForcedBody, LForcedRes: TJSONObject;
+  LShortBody, LShortRes, LSaveBody, LSavedClip, LClipBody, LClipRes: TJSONObject;
+  LSavedClipId: String;
   LStream: TFileStream;
   LRejected: Boolean;
 begin
   WriteLn('--- Test 3: InspectStudioClipXRay & OpenStudioXRayAudio Round-Trip ---');
-  LWorkRoot := 'E:\CodexWork\pythian\tests\xray-wfc\clip-xray-test';
+  if ParamCount >= 1 then
+    LWorkRoot := ExpandFileName(ParamStr(1))
+  else
+    LWorkRoot := 'E:\CodexWork\pythian\tests\inpaint-stream\clip-xray-test';
   LLibDir := IncludeTrailingPathDelimiter(LWorkRoot) + 'library';
   LStageDir := IncludeTrailingPathDelimiter(LWorkRoot) + 'stage';
   LCatalogDir := IncludeTrailingPathDelimiter(LWorkRoot) + 'catalog';
@@ -355,6 +361,65 @@ begin
       end;
     finally
       LForcedBody.Free;
+    end;
+
+    // [MCP-02] Verify {entry_id, start_sec, end_sec} convenience path (no revision/snapshot!)
+    LShortBody := TJSONObject.Create;
+    try
+      LShortBody.Add('entry_id', LEntryId);
+      LShortBody.Add('start_sec', 1.0);
+      LShortBody.Add('end_sec', 7.0);
+      LShortBody.Add('waveform_bins', 64);
+      LShortBody.Add('include_hpss_audio', False);
+      LShortRes := InspectStudioClipXRay(LCatalogDir, LLibDir, LStageDir, LShortBody);
+      try
+        Require(LShortRes.Get('format', '') = StudioClipXRayFormat,
+          '[MCP-02] entry_id + start_sec/end_sec must return valid Clip X-Ray');
+        Require(Abs(LShortRes.Int64s['duration_ms'] - 6000) < 50,
+          '[MCP-02] start_sec=1.0..end_sec=7.0 must inspect ~6000 ms window');
+        Require(LShortRes.Objects['summary'].Get('bar_count', 0) >= 2,
+          '[MCP-02] 6s window must detect >= 2 musical bars');
+      finally
+        LShortRes.Free;
+      end;
+    finally
+      LShortBody.Free;
+    end;
+
+    // [MCP-02] Verify direct {clip_id} path on a saved lossless clip
+    LSaveBody := TJSONObject.Create;
+    LSavedClip := nil;
+    LClipBody := nil;
+    LClipRes := nil;
+    try
+      LSaveBody.Add('kind', 'library');
+      LSaveBody.Add('id', LEntryId);
+      LSaveBody.Add('snapshot_sha256', LSnap);
+      LSaveBody.Add('discovery_revision', LRev);
+      LSaveBody.Add('title', 'fuzz_groove_test.wav');
+      LSaveBody.Add('sample_rate', 48000);
+      LSaveBody.Add('frame_count', Int64(48000 * 10));
+      LSaveBody.Add('start_frame', Int64(48000));
+      LSaveBody.Add('end_frame', Int64(48000 * 6));
+      LSaveBody.Add('label', 'MCP-02 Clip XRay Proof');
+      LSavedClip := SaveStudioSingleClip(LCatalogDir, LLibDir, LSaveBody);
+      LSavedClipId := LSavedClip.Get('clip_id', '');
+      Require(LSavedClipId <> '', '[MCP-02] SaveStudioSingleClip must return clip_id');
+
+      LClipBody := TJSONObject.Create;
+      LClipBody.Add('clip_id', LSavedClipId);
+      LClipBody.Add('waveform_bins', 64);
+      LClipBody.Add('include_hpss_audio', False);
+      LClipRes := InspectStudioClipXRay(LCatalogDir, LLibDir, LStageDir, LClipBody);
+      Require(LClipRes.Get('format', '') = StudioClipXRayFormat,
+        '[MCP-02] direct clip_id must return valid Clip X-Ray');
+      Require(Abs(LClipRes.Int64s['duration_ms'] - 5000) < 50,
+        '[MCP-02] direct clip_id must inspect exact 5000 ms saved clip');
+    finally
+      LClipRes.Free;
+      LClipBody.Free;
+      LSavedClip.Free;
+      LSaveBody.Free;
     end;
   finally
     LBody.Free;

@@ -170,8 +170,12 @@ var
   LMixRecipe: TStemMixRecipe;
   LInstruments: array[0..2] of TRecipeInstrument;
   LDrums: array[0..2] of TPercussionInstrument;
+  LAuxCowbellDrum, LAuxRimDrum: TPercussionInstrument;
+  LHatAuxSlot, LDesiredHatSlot, LSnareAuxSlot, LDesiredSnareSlot: Integer;
   LSound: TMusicalSound;
-  LDrumSettings: TPercussionSettings;
+  LDrumSettings, LAuxDrumSettings: TPercussionSettings;
+  LDrumKeys: array[0..2] of Integer;
+  LGlobalFrameIdx: Int64;
   LOverrideKit: TPercussionCharacter;
   LHasOverrideKit: Boolean;
   LKitKey, LPhysQualStr, LVariantSummary, LPartsSum, LCustomLabel, LMetaPath, LParentReplayPath, LToneSum: String;
@@ -263,6 +267,10 @@ begin
   LRetainedStyle := nil;
   FillChar(LInstruments, SizeOf(LInstruments), 0);
   FillChar(LDrums, SizeOf(LDrums), 0);
+  LAuxCowbellDrum := nil;
+  LAuxRimDrum := nil;
+  LHatAuxSlot := 2;
+  LSnareAuxSlot := 1;
   for I := 0 to 5 do LEnabledParts[I] := True;
   InitPhysicalRoleLedgers(LPhysLedgers);
   InitRoleToneRigs(LRoleToneRigs);
@@ -661,6 +669,7 @@ begin
           LRow.Add('character', Ord(LOverrideKit));
       end;
       LDrums[I] := TPercussionInstrument.Create(LReplayRate, LDrumSettings);
+      LDrumKeys[I] := PercussionKey(LDrumSettings.Kind);
       LBindings[I + 3].Instrument := LDrums[I].Instrument;
       LBindings[I + 3].Bus := LRow.Integers['output_bus'];
       LBindings[I + 3].MaximumTones := 1;
@@ -730,7 +739,7 @@ begin
       LSettings.Arrays['levels'], LOptions.Seed, LMixRecipe);
 
     LUsePhysicalPath := LUsePhysicalPath and (not LOutput.MasterOnly);
-    LUseCustomLoop := LUsePhysicalPath or LHarmGuard or (not LAllPartsEnabled);
+    LUseCustomLoop := LUsePhysicalPath or LHarmGuard or (not LAllPartsEnabled) or LUsingPerformedJournal;
     LPhysAnyRendered := False;
 
     ReportWork(AProgress, 'instrumental_render', wuFrames, 0, LResources.Int64s['frame_count']);
@@ -760,9 +769,9 @@ begin
       if LUsePhysicalPath then
       begin
         LPhysCapFrames := Max(Int64(4096), LResources.Int64s['frame_count'] + 4096);
-        SetLength(LPbufMaster, Integer(LPhysCapFrames) * 2);
+        SetLength(LPbufMaster, SizeInt(LPhysCapFrames) * 2);
         for LStemIdx := 0 to 5 do
-          SetLength(LPbufStems[LStemIdx], Integer(LPhysCapFrames) * 2);
+          SetLength(LPbufStems[LStemIdx], SizeInt(LPhysCapFrames) * 2);
         LPbufBlockStart := nil;
         LPbufBlockLen := nil;
         LRecFrames := 0;
@@ -916,6 +925,87 @@ begin
             end;
           end;
 
+          { 4. Dynamic per-step aux percussion routing on Hat/Aux bus (Part 5: 56=Cowbell,
+               37=Clave/Rim) & Snare bus (Part 4: 37=Rim) so performed_decisions replay
+               matches live TInstrumentalMusicStream cleanly without SelectZones mismatch. }
+          if (Length(LCurFrame) > 5) and (LCurFrame[5].Action = caAttack) and
+             (Length(LCurFrame[5].Tones) > 0) then
+          begin
+            if LCurFrame[5].Tones[0].Pitch = PercussionKey(pkCowbell) then
+              LDesiredHatSlot := 3
+            else if LCurFrame[5].Tones[0].Pitch = PercussionKey(pkRim) then
+              LDesiredHatSlot := 4
+            else
+            begin
+              LDesiredHatSlot := 2;
+              if LCurFrame[5].Tones[0].Pitch <> LDrumKeys[2] then
+                LCurFrame[5].Tones[0].Pitch := LDrumKeys[2];
+            end;
+          end
+          else
+            LDesiredHatSlot := 2;
+          if LDesiredHatSlot <> LHatAuxSlot then
+          begin
+            if LDesiredHatSlot = 3 then
+            begin
+              if LAuxCowbellDrum = nil then
+              begin
+                LAuxDrumSettings := DefaultPercussionSettings(pkCowbell, LReplayRate);
+                LAuxDrumSettings.Character := LDrums[2].CopySettings.Character;
+                LAuxCowbellDrum := TPercussionInstrument.Create(LReplayRate, LAuxDrumSettings);
+              end;
+              LMusicStream.SetBindingTarget(5, LAuxCowbellDrum.Instrument, LBindings[5].Bus);
+            end
+            else if LDesiredHatSlot = 4 then
+            begin
+              if LAuxRimDrum = nil then
+              begin
+                LAuxDrumSettings := DefaultPercussionSettings(pkRim, LReplayRate);
+                LAuxDrumSettings.Character := LDrums[2].CopySettings.Character;
+                LAuxRimDrum := TPercussionInstrument.Create(LReplayRate, LAuxDrumSettings);
+              end;
+              LMusicStream.SetBindingTarget(5, LAuxRimDrum.Instrument, LBindings[5].Bus);
+            end
+            else
+              LMusicStream.SetBindingTarget(5, LDrums[2].Instrument, LBindings[5].Bus);
+            LHatAuxSlot := LDesiredHatSlot;
+          end;
+
+          if (Length(LCurFrame) > 4) and (LCurFrame[4].Action = caAttack) and
+             (Length(LCurFrame[4].Tones) > 0) then
+          begin
+            if LCurFrame[4].Tones[0].Pitch = PercussionKey(pkRim) then
+              LDesiredSnareSlot := 4
+            else
+            begin
+              LDesiredSnareSlot := 1;
+              if LCurFrame[4].Tones[0].Pitch <> LDrumKeys[1] then
+                LCurFrame[4].Tones[0].Pitch := LDrumKeys[1];
+            end;
+          end
+          else
+            LDesiredSnareSlot := 1;
+          if LDesiredSnareSlot <> LSnareAuxSlot then
+          begin
+            if LDesiredSnareSlot = 4 then
+            begin
+              if LAuxRimDrum = nil then
+              begin
+                LAuxDrumSettings := DefaultPercussionSettings(pkRim, LReplayRate);
+                LAuxDrumSettings.Character := LDrums[1].CopySettings.Character;
+                LAuxRimDrum := TPercussionInstrument.Create(LReplayRate, LAuxDrumSettings);
+              end;
+              LMusicStream.SetBindingTarget(4, LAuxRimDrum.Instrument, LBindings[4].Bus);
+            end
+            else
+              LMusicStream.SetBindingTarget(4, LDrums[1].Instrument, LBindings[4].Bus);
+            LSnareAuxSlot := LDesiredSnareSlot;
+          end;
+
+          if (Length(LCurFrame) > 3) and (LCurFrame[3].Action = caAttack) and
+             (Length(LCurFrame[3].Tones) > 0) and (LCurFrame[3].Tones[0].Pitch <> LDrumKeys[0]) then
+            LCurFrame[3].Tones[0].Pitch := LDrumKeys[0];
+
           LMusicStream.AdmitFrame(LCurFrame, LChunk.Cells[LCellIdx].FrameCount,
             AProgress, LChunk.Cells[LCellIdx].Expression, LCurGates);
           Inc(LCellIdx);
@@ -937,9 +1027,9 @@ begin
           if LRecFrames + LBlockLen > LPhysCapFrames then
           begin
             LPhysCapFrames := Max(LPhysCapFrames * 2, LRecFrames + LBlockLen + 4096);
-            SetLength(LPbufMaster, Integer(LPhysCapFrames) * 2);
+            SetLength(LPbufMaster, SizeInt(LPhysCapFrames) * 2);
             for LStemIdx := 0 to 5 do
-              SetLength(LPbufStems[LStemIdx], Integer(LPhysCapFrames) * 2);
+              SetLength(LPbufStems[LStemIdx], SizeInt(LPhysCapFrames) * 2);
           end;
           if LRecBlocks >= Length(LPbufBlockStart) then
           begin
@@ -950,12 +1040,13 @@ begin
           LPbufBlockLen[LRecBlocks] := LBlockLen;
           for LFrameIdx := 0 to Integer(LBlockLen) - 1 do
           begin
-            LPbufMaster[(Integer(LRecFrames) + LFrameIdx) * 2]     := Single(LMaster[LFrameIdx * 2]);
-            LPbufMaster[(Integer(LRecFrames) + LFrameIdx) * 2 + 1] := Single(LMaster[LFrameIdx * 2 + 1]);
+            LGlobalFrameIdx := LRecFrames + LFrameIdx;
+            LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := Single(LMaster[LFrameIdx * 2]);
+            LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := Single(LMaster[LFrameIdx * 2 + 1]);
             for LStemIdx := 0 to 5 do
             begin
-              LPbufStems[LStemIdx][(Integer(LRecFrames) + LFrameIdx) * 2]     := Single(LStems[LStemIdx][LFrameIdx * 2]);
-              LPbufStems[LStemIdx][(Integer(LRecFrames) + LFrameIdx) * 2 + 1] := Single(LStems[LStemIdx][LFrameIdx * 2 + 1]);
+              LPbufStems[LStemIdx][SizeInt(LGlobalFrameIdx) * 2]     := Single(LStems[LStemIdx][LFrameIdx * 2]);
+              LPbufStems[LStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := Single(LStems[LStemIdx][LFrameIdx * 2 + 1]);
             end;
           end;
           Inc(LRecFrames, LBlockLen);
@@ -982,17 +1073,17 @@ begin
             LPhysDeltaScale := 1.0;
 
           for R := 0 to 2 do
-            if LPhysResults[R].Active and (Length(LPhysResults[R].Samples) >= Integer(LRecFrames) * 2) then
+            if LPhysResults[R].Active and (Length(LPhysResults[R].Samples) >= SizeInt(LRecFrames) * 2) then
             begin
               LPhysAnyRendered := True;
-              for LFrameIdx := 0 to Integer(LRecFrames) - 1 do
+              for LGlobalFrameIdx := 0 to LRecFrames - 1 do
               begin
-                LPL := Double(LPhysResults[R].Samples[LFrameIdx * 2]) * LUserLevels[R];
-                LPR := Double(LPhysResults[R].Samples[LFrameIdx * 2 + 1]) * LUserLevels[R];
-                LPbufStems[R][LFrameIdx * 2]     := LPbufStems[R][LFrameIdx * 2]     + Single(LPL);
-                LPbufStems[R][LFrameIdx * 2 + 1] := LPbufStems[R][LFrameIdx * 2 + 1] + Single(LPR);
-                LPbufMaster[LFrameIdx * 2]       := LPbufMaster[LFrameIdx * 2]       + Single(LPL * LPhysDeltaScale);
-                LPbufMaster[LFrameIdx * 2 + 1]   := LPbufMaster[LFrameIdx * 2 + 1]   + Single(LPR * LPhysDeltaScale);
+                LPL := Double(LPhysResults[R].Samples[SizeInt(LGlobalFrameIdx) * 2]) * LUserLevels[R];
+                LPR := Double(LPhysResults[R].Samples[SizeInt(LGlobalFrameIdx) * 2 + 1]) * LUserLevels[R];
+                LPbufStems[R][SizeInt(LGlobalFrameIdx) * 2]     := LPbufStems[R][SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL);
+                LPbufStems[R][SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufStems[R][SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR);
+                LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]       := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]       + Single(LPL * LPhysDeltaScale);
+                LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1]   := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1]   + Single(LPR * LPhysDeltaScale);
               end;
               LPhysResults[R].Samples := nil;
             end;
@@ -1064,6 +1155,7 @@ begin
             AppendSummaryPart(LInstIds[I]);
       end;
       if LHasOverrideKit then AppendSummaryPart('Kit: ' + LKitKey);
+      if ARequest.Find('levels') <> nil then AppendSummaryPart('Mix Levels');
       if LHasAnyToneRig then
       begin
         LToneSum := StudioToneRigsSummary(LRoleToneRigs);
@@ -1258,6 +1350,16 @@ begin
     LResult.Add('parts', LStored.Arrays['parts'].Clone);
     LResult.Add('settings', LSettings.Clone);
     LResult.Add('decisions', LDecisions.Clone);
+    if LNewPerfDec <> nil then
+    begin
+      if LResult.Find('performed_decisions') <> nil then LResult.Delete('performed_decisions');
+      LResult.Add('performed_decisions', LNewPerfDec.Clone);
+    end
+    else if LParentPerfDec <> nil then
+    begin
+      if LResult.Find('performed_decisions') <> nil then LResult.Delete('performed_decisions');
+      LResult.Add('performed_decisions', LParentPerfDec.Clone);
+    end;
     LResult.Add('variant_summary', LVariantSummary);
     LResult.Add('harmonic_clash_guard', LHarmGuard);
     LEnabledArr := TJSONArray.Create;
@@ -1312,6 +1414,8 @@ begin
       LInstruments[I].Free;
       LDrums[I].Free;
     end;
+    LAuxCowbellDrum.Free;
+    LAuxRimDrum.Free;
     LOverlayPerfStream.Free;
     LParentPerfStream.Free;
     LRevertSrcMeta.Free;

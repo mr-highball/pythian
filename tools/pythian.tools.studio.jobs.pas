@@ -347,6 +347,36 @@ begin
   {$ENDIF}
 end;
 
+const
+  MaxStudioJobWriteBytes = 2 * 1024 * 1024;
+  MaxStudioRecordBytes = 8 * 1024 * 1024;
+
+function ParseStudioRecordJSON(const AText: RawByteString;
+  const AMaximumBytes: Integer): TJSONObject;
+var
+  LValue: TJSONData;
+begin
+  Need((Length(AText) > 0) and (Length(AText) <= AMaximumBytes), 'Job JSON exceeds byte bound');
+  try
+    LValue := ParseNativeJSON(AText, AMaximumBytes, 16);
+  except
+    on LException: EJSON do
+    begin
+      raise EAudio.Create('Malformed job JSON');
+    end;
+    on LException: EParserError do
+    begin
+      raise EAudio.Create('Malformed job JSON');
+    end;
+  end;
+  if LValue.JSONType <> jtObject then
+  begin
+    LValue.Free;
+    raise EAudio.Create('Job JSON must be an object');
+  end;
+  Result := TJSONObject(LValue);
+end;
+
 function ReadStudioJSONFast(const APath: String): TJSONObject;
 var
   LStream: TFileStream;
@@ -355,13 +385,13 @@ begin
   CheckLeafNotLink(APath);
   LStream := TFileStream.Create(NativeFilePath(APath), fmOpenRead or fmShareDenyWrite);
   try
-    Need((LStream.Size > 0) and (LStream.Size <= 1048576), 'Studio record exceeds byte bound');
+    Need((LStream.Size > 0) and (LStream.Size <= MaxStudioRecordBytes), 'Studio record exceeds byte bound');
     SetLength(LText, Integer(LStream.Size));
     LStream.ReadBuffer(LText[1], Length(LText));
   finally
     LStream.Free;
   end;
-  Result := ParseStudioJobWrite(LText);
+  Result := ParseStudioRecordJSON(LText, MaxStudioRecordBytes);
 end;
 
 function JobsRoot(const ACatalogRoot: String): String;
@@ -381,28 +411,8 @@ begin
 end;
 
 function ParseStudioJobWrite(const AText: RawByteString): TJSONObject;
-var
-  LValue: TJSONData;
 begin
-  Need((Length(AText) > 0) and (Length(AText) <= 1048576), 'Job JSON exceeds byte bound');
-  try
-    LValue := ParseNativeJSON(AText, 1048576, 16);
-  except
-    on LException: EJSON do
-    begin
-      raise EAudio.Create('Malformed job JSON');
-    end;
-    on LException: EParserError do
-    begin
-      raise EAudio.Create('Malformed job JSON');
-    end;
-  end;
-  if LValue.JSONType <> jtObject then
-  begin
-    LValue.Free;
-    raise EAudio.Create('Job JSON must be an object');
-  end;
-  Result := TJSONObject(LValue);
+  Result := ParseStudioRecordJSON(AText, MaxStudioJobWriteBytes);
 end;
 
 function OpenStudioReadStream(const APath: String): TFileStream;
@@ -436,13 +446,13 @@ var
 begin
   LStream := OpenStudioReadStream(APath);
   try
-    Need((LStream.Size > 0) and (LStream.Size <= 1048576), 'Studio record exceeds byte bound');
+    Need((LStream.Size > 0) and (LStream.Size <= MaxStudioRecordBytes), 'Studio record exceeds byte bound');
     SetLength(LText, Integer(LStream.Size));
     LStream.ReadBuffer(LText[1], Length(LText));
   finally
     LStream.Free;
   end;
-  Result := ParseStudioJobWrite(LText);
+  Result := ParseStudioRecordJSON(LText, MaxStudioRecordBytes);
 end;
 
 procedure WriteStudioData(const APath: String; const AText: RawByteString;
@@ -504,12 +514,12 @@ end;
 
 procedure WriteStudioJSONNew(const APath: String; const AObject: TJSONObject);
 begin
-  WriteStudioData(APath, WriteNativeJSON(AObject, 1048576), False);
+  WriteStudioData(APath, WriteNativeJSON(AObject, MaxStudioRecordBytes), False, MaxStudioRecordBytes);
 end;
 
 procedure ReplaceStudioJSON(const APath: String; const AObject: TJSONObject);
 begin
-  WriteStudioData(APath, WriteNativeJSON(AObject, 1048576), True);
+  WriteStudioData(APath, WriteNativeJSON(AObject, MaxStudioRecordBytes), True, MaxStudioRecordBytes);
 end;
 
 procedure TouchStudioJobsListingStamp(const ACatalogRoot: String);

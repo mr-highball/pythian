@@ -155,8 +155,8 @@ end;
 
 procedure TInstrumentalPassageStream.Fill(const AProgress: TWorkProgressCallback);
 var
-  LChunk: TMusicDecisionChunk;
-  LCount: Integer;
+  LChunk, LSlice: TMusicDecisionChunk;
+  LCount, LOffset, LTake, LChunkTotal: Integer;
 begin
   while not FEnded and (FBufferedCells <= FWindowLimit) do
   begin
@@ -169,11 +169,32 @@ begin
       Break;
     end;
     Need(FReader.CellCount <= FTotalCells, 'Saved journal exceeds its declared musical extent');
-    LCount := Length(FBuffered);
-    SetLength(FBuffered, LCount + 1);
-    FBuffered[LCount] := LChunk;
-    Inc(FBufferedCells, Length(LChunk.Cells));
-    FMaximumBufferedCells := Max(FMaximumBufferedCells, FBufferedCells);
+    LChunkTotal := Length(LChunk.Cells);
+    if LChunkTotal <= FWindowLimit then
+    begin
+      LCount := Length(FBuffered);
+      SetLength(FBuffered, LCount + 1);
+      FBuffered[LCount] := LChunk;
+      Inc(FBufferedCells, LChunkTotal);
+      FMaximumBufferedCells := Max(FMaximumBufferedCells, FBufferedCells);
+    end
+    else
+    begin
+      { Split oversized persisted chunks cleanly to stay within the edit state-cell
+        budget (e.g. when re-editing a spliced track with large multi-style WFC models). }
+      LOffset := 0;
+      while LOffset < LChunkTotal do
+      begin
+        LTake := Integer(Min(Int64(LChunkTotal - LOffset), FWindowLimit));
+        LSlice := SliceMusicDecisionChunk(LChunk, LOffset, LTake, AProgress);
+        LCount := Length(FBuffered);
+        SetLength(FBuffered, LCount + 1);
+        FBuffered[LCount] := LSlice;
+        Inc(FBufferedCells, LTake);
+        FMaximumBufferedCells := Max(FMaximumBufferedCells, FBufferedCells);
+        Inc(LOffset, LTake);
+      end;
+    end;
   end;
 end;
 

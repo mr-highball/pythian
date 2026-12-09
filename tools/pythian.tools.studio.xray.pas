@@ -73,6 +73,7 @@ uses
   pythian.audio,
   pythian.text,
   pythian.chord,
+  pythian.percussion,
   pythian.music.decisions,
   pythian.tools.studio.jobs,
   pythian.tools.studio.decisions,
@@ -287,6 +288,13 @@ begin
           LParentJobId := Trim(LCurReq.Get('parent_job_id', ''));
         if (LReplaySourceJobId = '') and (LCurReq <> nil) then
           LReplaySourceJobId := Trim(LCurReq.Get('replay_source_job_id', ''));
+        if (LVariantSummary = '') and (LCurReq <> nil) then
+        begin
+          LVariantSummary := Trim(LCurReq.Get('variant_label', ''));
+          if (LVariantSummary = '') and (LCurReq.Find('inpaint_meta') <> nil) and
+             (LCurReq.Find('inpaint_meta').JSONType = jtObject) then
+            LVariantSummary := Trim(LCurReq.Objects['inpaint_meta'].Get('label', ''));
+        end;
         if (LVariantSummary = '') and LIsChildRender then
         begin
           if LKind = 'instrumental_regenerate' then LVariantSummary := 'Passage Edit'
@@ -1272,6 +1280,23 @@ var
   LModelStr: String;
   LHasOrig, LStyleReady: Boolean;
   LBeforeId, LPlanSha: String;
+  { Real rendered mix levels & aux percussion diagnostics }
+  LFaderLevels, LEffLevels: array[0..5] of Integer;
+  LMixGains, LEffGains: array[0..5] of Double;
+  LPartEnabled: array[0..5] of Boolean;
+  LMixPartsArr, LEnPartsArr, LProdBarsArr, LAuxKindsArr, LEffLevelsArr: TJSONArray;
+  LMixSettingsObj, LProdRefObj, LOrchRefObj, LPerfDecObj, LAuxObj: TJSONObject;
+  LAuxConfigured, LAuxTok, LVarSumFallback: String;
+  LAuxActiveBars, LAuxTotalBars, LCowbellHits, LRimClaveHits, LShakerTambHits, LAuxTotalHits: Integer;
+  LBarShakerTamb: array of Boolean;
+  LBarStartsF: array of Int64;
+  LPerfStream: TStream;
+  LPerfReader: TMusicDecisionReader;
+  LPerfChunk: TMusicDecisionChunk;
+  LPerfFrame: Int64;
+  LBarCur, LHatPitch: Integer;
+  LCowbellKey, LRimKey: Integer;
+  LHasExactBarFrames: Boolean;
 begin
   LJob := ReadStudioJob(ACatalogRoot, AJobId);
   LReq := nil;
@@ -1383,17 +1408,12 @@ begin
         Result.Add('instruments', LSettings.Arrays['instruments'].Clone)
       else
         Result.Add('instruments', TJSONArray.Create(['analog-bass', 'unison-pad', 'acid-lead']));
-      if LSettings.Find('levels') <> nil then
-        Result.Add('levels', LSettings.Arrays['levels'].Clone)
-      else
-        Result.Add('levels', TJSONArray.Create([75, 65, 60, 80, 65, 50]));
     end
     else
     begin
       Result.Add('tempo_bpm', 116);
       Result.Add('tonic', 0);
       Result.Add('instruments', TJSONArray.Create(['analog-bass', 'unison-pad', 'acid-lead']));
-      Result.Add('levels', TJSONArray.Create([75, 65, 60, 80, 65, 50]));
     end;
 
     // 1. Decode bounded musical score directly from the completed decision journal
@@ -1788,15 +1808,24 @@ begin
     end
     else
     begin
+      LVarSumFallback := '';
       if LResults <> nil then
       begin
         if LResults.Get('parent_job_id', '') <> '' then
           Result.Add('parent_job_id', LResults.Get('parent_job_id', ''));
         if LResults.Get('replay_source_job_id', '') <> '' then
           Result.Add('replay_source_job_id', LResults.Get('replay_source_job_id', ''));
-        if LResults.Get('variant_summary', '') <> '' then
-          Result.Add('variant_summary', LResults.Get('variant_summary', ''));
+        LVarSumFallback := Trim(LResults.Get('variant_summary', ''));
       end;
+      if (LVarSumFallback = '') and (LReq <> nil) then
+      begin
+        LVarSumFallback := Trim(LReq.Get('variant_label', ''));
+        if (LVarSumFallback = '') and (LReq.Find('inpaint_meta') <> nil) and
+           (LReq.Find('inpaint_meta').JSONType = jtObject) then
+          LVarSumFallback := Trim(LReq.Objects['inpaint_meta'].Get('label', ''));
+      end;
+      if LVarSumFallback <> '' then
+        Result.Add('variant_summary', LVarSumFallback);
       if (LStreamObj <> nil) and (LStreamObj.Find('isolation') <> nil) and
          (LStreamObj.Find('isolation').JSONType = jtObject) then
       begin
@@ -1876,6 +1905,199 @@ begin
     if (LReq = nil) and (LStreamObj <> nil) and (LStreamObj.Find('seed') <> nil) then
       Result.Int64s['seed'] := LStreamObj.Int64s['seed'];
 
+    // 3c. Compute actual rendered mix levels (sound_design.mix.parts[I].gain * levels[I])
+    LFaderLevels[0] := 75; LFaderLevels[1] := 65; LFaderLevels[2] := 60;
+    LFaderLevels[3] := 80; LFaderLevels[4] := 65; LFaderLevels[5] := 50;
+    for I := 0 to 5 do
+    begin
+      LMixGains[I] := 1.0;
+      LPartEnabled[I] := True;
+    end;
+    LMixSettingsObj := LSettings;
+    if (LMixSettingsObj = nil) and (LStreamObj <> nil) and
+       (LStreamObj.Find('settings') <> nil) and (LStreamObj.Find('settings').JSONType = jtObject) then
+      LMixSettingsObj := LStreamObj.Objects['settings'];
+    if LMixSettingsObj <> nil then
+    begin
+      if (LMixSettingsObj.Find('levels') <> nil) and (LMixSettingsObj.Find('levels').JSONType = jtArray) then
+        for I := 0 to Min(5, LMixSettingsObj.Arrays['levels'].Count - 1) do
+          LFaderLevels[I] := LMixSettingsObj.Arrays['levels'].Integers[I];
+      LMixPartsArr := nil;
+      if (LMixSettingsObj.Find('sound_design') <> nil) and
+         (LMixSettingsObj.Find('sound_design').JSONType = jtObject) and
+         (LMixSettingsObj.Objects['sound_design'].Find('mix') <> nil) and
+         (LMixSettingsObj.Objects['sound_design'].Find('mix').JSONType = jtObject) and
+         (LMixSettingsObj.Objects['sound_design'].Objects['mix'].Find('parts') <> nil) and
+         (LMixSettingsObj.Objects['sound_design'].Objects['mix'].Find('parts').JSONType = jtArray) then
+        LMixPartsArr := LMixSettingsObj.Objects['sound_design'].Objects['mix'].Arrays['parts'];
+      if LMixPartsArr <> nil then
+        for I := 0 to Min(5, LMixPartsArr.Count - 1) do
+          if (LMixPartsArr[I].JSONType = jtObject) and
+             (LMixPartsArr.Objects[I].Find('gain') <> nil) and
+             (LMixPartsArr.Objects[I].Find('gain').JSONType = jtNumber) then
+          begin
+            LMixGains[I] := LMixPartsArr.Objects[I].Floats['gain'];
+            if LMixGains[I] < 0.0 then LMixGains[I] := 0.0;
+          end;
+    end;
+    LEnPartsArr := nil;
+    if (Result.Find('enabled_parts') <> nil) and (Result.Find('enabled_parts').JSONType = jtArray) then
+      LEnPartsArr := Result.Arrays['enabled_parts']
+    else if (LReq <> nil) and (LReq.Find('enabled_parts') <> nil) and (LReq.Find('enabled_parts').JSONType = jtArray) then
+      LEnPartsArr := LReq.Arrays['enabled_parts'];
+    if LEnPartsArr <> nil then
+      for I := 0 to Min(5, LEnPartsArr.Count - 1) do
+        if LEnPartsArr[I].JSONType = jtBoolean then
+          LPartEnabled[I] := LEnPartsArr.Booleans[I];
+    LEffLevelsArr := TJSONArray.Create;
+    for I := 0 to 5 do
+    begin
+      LEffGains[I] := LMixGains[I] * (Double(LFaderLevels[I]) / 100.0);
+      if not LPartEnabled[I] then
+        LEffGains[I] := 0.0;
+      LEffLevels[I] := Max(0, Round(LEffGains[I] * 100.0));
+      LEffLevelsArr.Add(LEffLevels[I]);
+    end;
+    Result.Add('levels', LEffLevelsArr);
+
+    // 3d. Aux Percussion Hit Counts & Stem Diagnostics (shares Hat stem bus index 5)
+    LAuxConfigured := '';
+    if LReq <> nil then
+    begin
+      LAuxConfigured := LowerCase(Trim(LReq.Get('aux_percussion', '')));
+      if (LAuxConfigured = '') and (LReq.Find('multi_graph') <> nil) and
+         (LReq.Find('multi_graph').JSONType = jtObject) then
+        LAuxConfigured := LowerCase(Trim(LReq.Objects['multi_graph'].Get('aux_percussion', '')));
+    end;
+    LOrchRefObj := nil;
+    if (Result.Find('orchestration_summary') <> nil) and
+       (Result.Find('orchestration_summary').JSONType = jtObject) then
+      LOrchRefObj := Result.Objects['orchestration_summary'];
+    if (LAuxConfigured = '') and (LOrchRefObj <> nil) then
+    begin
+      LAuxConfigured := LowerCase(Trim(LOrchRefObj.Get('force_aux', '')));
+      if LAuxConfigured = '' then
+        LAuxConfigured := LowerCase(Trim(LOrchRefObj.Get('default_aux', '')));
+    end;
+    if LAuxConfigured = '' then LAuxConfigured := 'auto';
+
+    LAuxKindsArr := TJSONArray.Create;
+    LAuxActiveBars := 0;
+    LAuxTotalBars := 0;
+    LBarShakerTamb := nil;
+    LBarStartsF := nil;
+    LHasExactBarFrames := False;
+    LProdRefObj := nil;
+    if (Result.Find('production_graph') <> nil) and
+       (Result.Find('production_graph').JSONType = jtObject) then
+      LProdRefObj := Result.Objects['production_graph'];
+    if (LProdRefObj <> nil) and (LProdRefObj.Find('bars') <> nil) and
+       (LProdRefObj.Find('bars').JSONType = jtArray) then
+    begin
+      LProdBarsArr := LProdRefObj.Arrays['bars'];
+      LAuxTotalBars := LProdBarsArr.Count;
+      SetLength(LBarShakerTamb, LAuxTotalBars);
+      SetLength(LBarStartsF, LAuxTotalBars);
+      if (LAuxTotalBars > 0) and (LProdBarsArr[0].JSONType = jtObject) and
+         (LProdBarsArr.Objects[0].Find('start_frame') <> nil) then
+        LHasExactBarFrames := True;
+      for I := 0 to LAuxTotalBars - 1 do
+      begin
+        LBarShakerTamb[I] := False;
+        if LHasExactBarFrames and (LProdBarsArr[I].JSONType = jtObject) then
+          LBarStartsF[I] := LProdBarsArr.Objects[I].Get('start_frame', Int64(0))
+        else if (LAuxTotalBars > 0) and (LMusicFrames > 0) then
+          LBarStartsF[I] := Round((Double(I) / Double(LAuxTotalBars)) * Double(LMusicFrames))
+        else
+          LBarStartsF[I] := 0;
+        if LProdBarsArr[I].JSONType = jtObject then
+        begin
+          LAuxTok := LowerCase(Trim(LProdBarsArr.Objects[I].Get('aux_perc', 'none')));
+          if (LAuxTok <> '') and (LAuxTok <> 'none') then
+          begin
+            Inc(LAuxActiveBars);
+            AppendUniqueTag(LAuxKindsArr, LAuxTok);
+            if (LAuxTok = 'shaker') or (LAuxTok = 'tambourine') then
+              LBarShakerTamb[I] := True;
+          end;
+        end;
+      end;
+    end;
+
+    LCowbellHits := 0;
+    LRimClaveHits := 0;
+    LShakerTambHits := 0;
+    LPerfDecObj := nil;
+    if (LResults <> nil) and (LResults.Find('performed_decisions') <> nil) and
+       (LResults.Find('performed_decisions').JSONType = jtObject) and
+       (LResults.Objects['performed_decisions'].Get('status', '') = 'completed') then
+      LPerfDecObj := LResults.Objects['performed_decisions']
+    else if (LStreamObj <> nil) and (LStreamObj.Find('performed_decisions') <> nil) and
+            (LStreamObj.Find('performed_decisions').JSONType = jtObject) and
+            (LStreamObj.Objects['performed_decisions'].Get('status', '') = 'completed') then
+      LPerfDecObj := LStreamObj.Objects['performed_decisions']
+    else if (LResults <> nil) and (LResults.Find('decisions') <> nil) and
+            (LResults.Find('decisions').JSONType = jtObject) and
+            (LResults.Objects['decisions'].Get('status', '') = 'completed') then
+      LPerfDecObj := LResults.Objects['decisions'];
+
+    if LPerfDecObj <> nil then
+    begin
+      LCowbellKey := PercussionKey(pkCowbell);
+      LRimKey := PercussionKey(pkRim);
+      LPerfStream := nil;
+      LPerfReader := nil;
+      try
+        LPerfStream := OpenStudioDecisionJournal(ACatalogRoot, LPerfDecObj);
+        LPerfReader := TMusicDecisionReader.Create(LPerfStream);
+        LPerfFrame := 0;
+        LBarCur := 0;
+        LPerfChunk := Default(TMusicDecisionChunk);
+        while LPerfReader.TryNext(LPerfChunk) do
+        begin
+          for I := 0 to High(LPerfChunk.Cells) do
+          begin
+            if (LAuxTotalBars > 0) then
+              while (LBarCur + 1 < LAuxTotalBars) and (LPerfFrame >= LBarStartsF[LBarCur + 1]) do
+                Inc(LBarCur);
+            if (Length(LPerfChunk.Cells[I].Parts) > 5) and
+               (LPerfChunk.Cells[I].Parts[5].Action = caAttack) and
+               (Length(LPerfChunk.Cells[I].Parts[5].Tones) > 0) then
+            begin
+              LHatPitch := LPerfChunk.Cells[I].Parts[5].Tones[0].Pitch;
+              if LHatPitch = LCowbellKey then
+                Inc(LCowbellHits)
+              else if LHatPitch = LRimKey then
+                Inc(LRimClaveHits)
+              else if (LAuxTotalBars > 0) and (LBarCur < LAuxTotalBars) and LBarShakerTamb[LBarCur] then
+                Inc(LShakerTambHits);
+            end;
+            Inc(LPerfFrame, LPerfChunk.Cells[I].FrameCount);
+          end;
+        end;
+      except
+        // Keep X-Ray resilient if performed decision journal is unreadable
+      end;
+      LPerfReader.Free;
+      LPerfStream.Free;
+    end;
+
+    LAuxTotalHits := LCowbellHits + LRimClaveHits + LShakerTambHits;
+    LExtract.Add('aux_hits', LAuxTotalHits);
+    LAuxObj := TJSONObject.Create;
+    LAuxObj.Add('configured', LAuxConfigured);
+    LAuxObj.Add('active', (LAuxTotalHits > 0) or (LAuxActiveBars > 0));
+    LAuxObj.Add('stem_bus', 'hat');
+    LAuxObj.Add('stem_index', 5);
+    LAuxObj.Add('active_kinds', LAuxKindsArr);
+    LAuxObj.Add('active_bars', LAuxActiveBars);
+    LAuxObj.Add('total_bars', LAuxTotalBars);
+    LAuxObj.Add('hits', LAuxTotalHits);
+    LAuxObj.Add('cowbell_hits', LCowbellHits);
+    LAuxObj.Add('rim_clave_hits', LRimClaveHits);
+    LAuxObj.Add('shaker_tambourine_hits', LShakerTambHits);
+    Result.Add('aux_percussion', LAuxObj);
+
     // 4. Stage 3 — Parts / Performance Summary
     LPartsArr := TJSONArray.Create;
     for I := 0 to 5 do
@@ -1891,11 +2113,9 @@ begin
         LPartObj.Add('patch', 'synth-drum')
       else
         LPartObj.Add('patch', 'default');
-      if (LSettings <> nil) and (LSettings.Find('levels') <> nil) and
-        (I < LSettings.Arrays['levels'].Count) then
-        LPartObj.Add('level', LSettings.Arrays['levels'].Integers[I])
-      else
-        LPartObj.Add('level', 75);
+      LPartObj.Add('level', LEffLevels[I]);
+      LPartObj.Add('fader_level', LFaderLevels[I]);
+      LPartObj.Add('mix_gain', Round(LEffGains[I] * 1000.0) / 1000.0);
       if (LResults <> nil) and (LResults.Find('parts') <> nil) and
         (I < LResults.Arrays['parts'].Count) then
         LPartObj.Add('wav_bytes', LResults.Arrays['parts'].Objects[I].Get('wav_bytes', Int64(0)))
