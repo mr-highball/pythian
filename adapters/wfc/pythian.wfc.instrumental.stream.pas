@@ -5323,7 +5323,7 @@ var
         if (((LScalePitches[J] mod 12) + 12) mod 12) = LPC then Exit;
     LBest := Result;
     LBestDist := 99;
-    if ARequireChordTone then LMaxSearch := 5 else LMaxSearch := 2;
+    if ARequireChordTone then LMaxSearch := 6 else LMaxSearch := 2;
     for J := 0 to High(FLastChordPitches) do
     begin
       LCand := FLastChordPitches[J];
@@ -6614,8 +6614,7 @@ begin
             LLearnedAct := lmsRest;
 
           { Suppress isolated 1-step odd-offbeat orphan blips surrounded by rests }
-          if (LLearnedAct = lmsAttack) and ((LStepInPhrase and 1) = 1) and
-             (LLearnedMotif.Accent[LStepInPhrase] < 92) then
+          if (LLearnedAct = lmsAttack) and ((LStepInPhrase and 1) = 1) then
           begin
             LPrevMotifRest := (LStepInPhrase = 0) or (LLearnedMotif.Action[LStepInPhrase - 1] = lmsRest);
             LNextMotifRest := (LStepInPhrase >= LBreathCutoff - 1) or (LStepInPhrase = 15) or
@@ -6624,11 +6623,15 @@ begin
               LLearnedAct := lmsRest;
           end;
 
-          { Determine whether the next step enters rest (phrase-final cadence step!) }
-          if (LStepInPhrase = 15) or (LStepInPhrase + 1 >= LBreathCutoff) then
+          { Determine whether this note ends the phrase (look ahead past any trailing lmsHold
+            steps of the same note so a held cadence note snaps its ATTACK pitch cleanly!) }
+          K := LStepInPhrase + 1;
+          while (K <= 15) and (K < LBreathCutoff) and (LLearnedMotif.Action[K] = lmsHold) do
+            Inc(K);
+          if (K > 15) or (K >= LBreathCutoff) then
             LNextLearnedAct := lmsRest
           else
-            LNextLearnedAct := LLearnedMotif.Action[LStepInPhrase + 1];
+            LNextLearnedAct := LLearnedMotif.Action[K];
           LIsPhraseEndStep := (LLearnedAct <> lmsRest) and (LNextLearnedAct = lmsRest);
 
           if LLearnedAct = lmsRest then
@@ -6640,8 +6643,8 @@ begin
           end
           else
           begin
-            if FLastBassPitch >= 0 then LBaseAnchorRoot := 60 + (((FLastBassPitch mod 12) + 12) mod 12)
-            else if Length(FLastChordPitches) > 0 then LBaseAnchorRoot := 60 + (((FLastChordPitches[0] mod 12) + 12) mod 12)
+            if Length(FLastChordPitches) > 0 then LBaseAnchorRoot := 60 + (((FLastChordPitches[0] mod 12) + 12) mod 12)
+            else if FLastBassPitch >= 0 then LBaseAnchorRoot := 60 + (((FLastBassPitch mod 12) + 12) mod 12)
             else LBaseAnchorRoot := 60;
             { Continuous octave-closest anchor (eliminates sudden 11-semitone
               mid-phrase register cliffs when bass crosses G/G#). }
@@ -6667,9 +6670,9 @@ begin
             LPitch := SnapPitchToHarmony(LPitch, (LStepInPhrase in [0, 4, 8, 12]), LIsPhraseEndStep);
             if FLastLeadPitch >= 0 then
             begin
-              if (LPitch - FLastLeadPitch > 9) and (LPitch - 12 >= 52) then
+              if (LPitch - FLastLeadPitch > 7) and (LPitch - 12 >= 52) then
                 Dec(LPitch, 12)
-              else if (FLastLeadPitch - LPitch > 9) and (LPitch + 12 <= 80) then
+              else if (FLastLeadPitch - LPitch > 7) and (LPitch + 12 <= 80) then
                 Inc(LPitch, 12);
             end;
             LVel := Max(40, Min(120, (LLearnedMotif.Accent[LStepInPhrase] * LBarPlan.DynamicPercent) div 100));

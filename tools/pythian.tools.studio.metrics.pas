@@ -1786,6 +1786,7 @@ type
     PC: Integer;
     StartCell: Integer;
     EndCell: Integer;
+    BeatSlot: Integer;
     HarmMask: Word;
   end;
   TScoreNotes = array of TScoreNote;
@@ -1797,7 +1798,8 @@ var
   LNotes: array[0..2] of TScoreNotes;
   LOpenIdx: array[0..2] of Integer;
   LDrumCounts: array[0..2] of Integer;
-  I, J, R, NCells, LRole, LMidi, LPC, LDIdx: Integer;
+  I, J, R, NCells, LRole, LMidi, LPC, LDIdx, LBarIdx, LBeatSlot: Integer;
+  LCellStartF, LBarStartF, LBarEndF: Int64;
   LAtt: Boolean;
   LHarmMask: Word;
   LUniqueChords, LCurRun, LMaxRun, LChordChanges, LBarCount: Integer;
@@ -1857,8 +1859,8 @@ var
       LNote := ANotes[K];
       if (LNote.EndCell - LNote.StartCell + 1) <= 1 then Inc(LOneCell);
       Inc(LCellSum, LNote.EndCell - LNote.StartCell + 1);
-      Inc(LBeatCounts[LNote.StartCell and 7]);
-      if (LNote.StartCell and 7) in [0, 4, 7] then Inc(LStrongBeats);
+      Inc(LBeatCounts[LNote.BeatSlot and 7]);
+      if (LNote.BeatSlot and 7) in [0, 4, 7] then Inc(LStrongBeats);
       LSeenPC[LNote.PC] := True;
 
       if ARoleIdx = 2 then
@@ -1988,11 +1990,29 @@ begin
       LDrumCounts[R] := 0;
     end;
 
+    LBarsArr := nil;
+    if (LHist.Find('bars') <> nil) and (LHist.Find('bars').JSONType = jtArray) then
+      LBarsArr := LHist.Arrays['bars'];
+
     LCellsArr := LHist.Objects['score'].Arrays['cells'];
     NCells := LCellsArr.Count;
     for I := 0 to NCells - 1 do
     begin
       LCellObj := LCellsArr.Objects[I];
+      LBarIdx := LCellObj.Get('bar', -1);
+      LCellStartF := LCellObj.Get('start_frame', Int64(-1));
+      if (LBarsArr <> nil) and (LBarIdx >= 0) and (LBarIdx < LBarsArr.Count) and (LCellStartF >= 0) then
+      begin
+        LBarStartF := LBarsArr.Objects[LBarIdx].Get('start_frame', Int64(0));
+        LBarEndF := LBarsArr.Objects[LBarIdx].Get('end_frame', LBarStartF + 1);
+        if LBarEndF > LBarStartF then
+          LBeatSlot := Max(0, Min(7, Floor(Double(LCellStartF - LBarStartF) * 8.0 / Double(LBarEndF - LBarStartF) + 0.05)))
+        else
+          LBeatSlot := I and 7;
+      end
+      else
+        LBeatSlot := I and 7;
+
       LHarmMask := 0;
       if (LCellObj.Find('notes') <> nil) and (LCellObj.Find('notes').JSONType = jtArray) then
       begin
@@ -2033,6 +2053,7 @@ begin
               LNotes[R][LOpenIdx[R]].PC := ((LMidi mod 12) + 12) mod 12;
               LNotes[R][LOpenIdx[R]].StartCell := I;
               LNotes[R][LOpenIdx[R]].EndCell := I;
+              LNotes[R][LOpenIdx[R]].BeatSlot := LBeatSlot;
               LNotes[R][LOpenIdx[R]].HarmMask := LHarmMask;
             end
             else

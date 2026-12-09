@@ -501,8 +501,8 @@ begin
       'Unsupported inpaint_meta field: ' + LK);
   end;
   if AMeta.Find('label') <> nil then
-    Need((AMeta.Find('label').JSONType = jtString) and (Length(Trim(AMeta.Strings['label'])) <= 80),
-      'inpaint_meta.label must be text up to 80 chars');
+    Need((AMeta.Find('label').JSONType = jtString) and (Length(Trim(AMeta.Strings['label'])) <= 160),
+      'inpaint_meta.label must be text up to 160 chars');
   if AMeta.Find('mode') <> nil then
     Need((AMeta.Find('mode').JSONType = jtString) and (Length(Trim(AMeta.Strings['mode'])) <= 32),
       'inpaint_meta.mode must be text up to 32 chars');
