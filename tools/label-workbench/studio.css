@@ -7905,3 +7905,732 @@ body.has-now-playing .studio-toast { bottom: 92px; }
     flex-wrap: wrap;
   }
 }
+
+
+/* ============================================================================
+   v51 Multi-Track Guided Inpainting Studio (Reused 3D Voxel + DAW + Git Blame)
+   ============================================================================ */
+
+.track-act-btn.is-inpaint {
+  border-color: rgba(167, 139, 250, 0.44);
+  color: #c4b5fd;
+  background: rgba(167, 139, 250, 0.08);
+}
+.track-act-btn.is-inpaint:hover {
+  background: rgba(167, 139, 250, 0.20);
+  border-color: var(--harmony);
+  color: #ede9fe;
+}
+.np-inpaint-btn {
+  padding: 6px 10px;
+  font-size: 12.5px;
+  border-color: rgba(167, 139, 250, 0.42);
+  color: #c4b5fd;
+  background: rgba(167, 139, 250, 0.08);
+}
+.np-inpaint-btn:hover {
+  background: rgba(167, 139, 250, 0.20);
+  border-color: var(--harmony);
+  color: #ede9fe;
+}
+
+.inpaint-studio-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Top Docked Reused 3D Voxel Visualizer */
+.inpaint-voxel-wrap {
+  min-height: 260px;
+  height: 292px;
+  max-height: 310px;
+  transition: height 0.22s ease, max-height 0.22s ease;
+  border-color: rgba(167, 139, 250, 0.36);
+  box-shadow: 0 12px 32px rgba(3, 8, 20, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.inpaint-voxel-wrap.is-expanded {
+  min-height: 440px;
+  height: 472px;
+  max-height: 520px;
+}
+
+/* Multi-Track DAW Card */
+.inpaint-daw-card {
+  padding: 0;
+  overflow: hidden;
+  border-color: rgba(56, 74, 107, 0.85);
+  background: linear-gradient(180deg, rgba(16, 22, 34, 0.98) 0%, rgba(10, 14, 24, 0.99) 100%);
+  box-shadow: 0 14px 36px rgba(3, 8, 20, 0.45);
+}
+
+.inpaint-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  background: rgba(20, 28, 44, 0.92);
+  border-bottom: 1px solid var(--border);
+}
+.inpaint-transport-group,
+.inpaint-view-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.inpaint-clock-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 7px;
+  background: rgba(8, 13, 24, 0.88);
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  color: #e0f7ff;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+.inpaint-stem-pill {
+  font-family: var(--mono);
+  font-size: 11px;
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.34);
+  color: #a7f3d0;
+}
+.inpaint-snap-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 2px 9px;
+  border-radius: 7px;
+  background: rgba(9, 14, 24, 0.8);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.inpaint-snap-pill select {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 3px 4px;
+  cursor: pointer;
+}
+.inpaint-zoom-readout {
+  min-width: 38px;
+  text-align: center;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--cyan);
+}
+#btn-inp-blame-toggle.active {
+  border-color: rgba(167, 139, 250, 0.55);
+  background: rgba(167, 139, 250, 0.20);
+  color: #ede9fe;
+}
+
+/* Overview Minimap */
+.inpaint-minimap-wrap {
+  position: relative;
+  height: 28px;
+  background: #080d18;
+  border-bottom: 1px solid var(--border);
+  cursor: ew-resize;
+}
+.inpaint-minimap-canvas {
+  display: block;
+  width: 100%;
+  height: 28px;
+  touch-action: none;
+}
+
+/* Synchronized Sticky 6-Track Mixer Headers + Multi-Track Canvas */
+.inpaint-lanes-shell {
+  display: grid;
+  grid-template-columns: 228px minmax(0, 1fr);
+  background: #0a0f1c;
+}
+.inpaint-headers-col {
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-hi);
+  background: linear-gradient(180deg, #111827 0%, #0d1320 100%);
+  z-index: 2;
+}
+.inpaint-ruler-corner {
+  height: 36px;
+  padding: 0 11px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--border);
+  background: #0c1220;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.inpaint-ruler-hint {
+  font-weight: 600;
+  color: #64748b;
+  letter-spacing: 0.03em;
+}
+.inpaint-track-headers {
+  display: flex;
+  flex-direction: column;
+}
+.inp-track-hdr {
+  height: 62px;
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border-bottom: 1px solid rgba(38, 49, 71, 0.72);
+  border-left: 3px solid transparent;
+  background: rgba(15, 21, 34, 0.65);
+  transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+.inp-track-hdr:nth-child(even) {
+  background: rgba(19, 27, 42, 0.56);
+}
+.inp-track-hdr.is-target,
+.inp-track-hdr.is-targeted {
+  border-left-color: var(--cyan);
+  background: linear-gradient(90deg, rgba(34, 211, 238, 0.12) 0%, rgba(15, 22, 36, 0.72) 78%);
+}
+.inp-track-hdr.is-muted {
+  opacity: 0.52;
+}
+.inp-hdr-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+.inp-hdr-name-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.inp-hdr-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+  box-shadow: 0 0 8px currentColor;
+}
+.inp-hdr-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+}
+.inp-hdr-patch {
+  font-size: 10.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 102px;
+  font-family: var(--mono);
+}
+.inp-blame-chip {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(100, 116, 139, 0.18);
+  color: #94a3b8;
+  border: 1px solid rgba(100, 116, 139, 0.28);
+}
+.inp-blame-chip.has-edits {
+  background: rgba(167, 139, 250, 0.20);
+  border-color: rgba(167, 139, 250, 0.48);
+  color: #ddd6fe;
+}
+.inp-hdr-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.inp-ms-btn {
+  width: 22px;
+  height: 21px;
+  padding: 0;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: rgba(9, 14, 24, 0.85);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.inp-ms-btn:hover {
+  border-color: var(--border-hi);
+  color: var(--text);
+}
+.inp-ms-btn.is-mute {
+  background: rgba(248, 113, 113, 0.24);
+  border-color: var(--danger);
+  color: #fecaca;
+}
+.inp-ms-btn.is-solo {
+  background: rgba(251, 191, 36, 0.24);
+  border-color: var(--drums);
+  color: #fef3c7;
+}
+.inp-paint-btn {
+  height: 21px;
+  padding: 0 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border);
+  background: rgba(9, 14, 24, 0.85);
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.12s ease;
+}
+.inp-paint-btn:hover {
+  border-color: var(--cyan);
+  color: var(--text);
+}
+.inp-paint-btn.active {
+  background: rgba(34, 211, 238, 0.20);
+  border-color: var(--cyan);
+  color: #e0f7ff;
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.22);
+}
+.inp-vol-slider {
+  flex: 1 1 auto;
+  min-width: 44px;
+  height: 4px;
+  accent-color: var(--cyan);
+  cursor: pointer;
+}
+
+.inpaint-canvas-col {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  background: #090e1a;
+}
+.inpaint-tracks-canvas {
+  display: block;
+  width: 100%;
+  height: 408px;
+  cursor: crosshair;
+  touch-action: none;
+}
+
+/* Inline Clickable Git-Blame Span Inspector */
+.inpaint-blame-inspector {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 14px;
+  background: linear-gradient(90deg, rgba(167, 139, 250, 0.14) 0%, rgba(17, 24, 39, 0.96) 55%);
+  border-top: 1px solid rgba(167, 139, 250, 0.36);
+}
+.inp-bi-copy {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 10px;
+  font-size: 12.5px;
+}
+.inp-bi-tag {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(167, 139, 250, 0.22);
+  border: 1px solid rgba(167, 139, 250, 0.5);
+  color: #ede9fe;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 800;
+}
+.inp-bi-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.inpaint-daw-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  padding: 8px 14px;
+  background: rgba(9, 13, 22, 0.9);
+  border-top: 1px solid rgba(38, 49, 71, 0.65);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.inpaint-daw-legend strong {
+  color: #cbd5e1;
+}
+
+/* Bottom 2-Column Studio Deck */
+.inpaint-deck-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: 14px;
+  align-items: start;
+}
+
+/* Left: Guided WFC Inpaint Console */
+.inpaint-sel-badge {
+  background: rgba(34, 211, 238, 0.16);
+  border-color: rgba(34, 211, 238, 0.45);
+  color: #cffafe;
+  font-family: var(--mono);
+}
+.inpaint-targets-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 11px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: rgba(12, 18, 30, 0.82);
+  border: 1px solid var(--border);
+}
+.inpaint-targets-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.inpaint-targets-readout {
+  color: var(--cyan);
+  font-size: 13px;
+}
+.inpaint-preset-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.inpaint-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin-bottom: 12px;
+}
+.inpaint-form-grid .field-wide {
+  grid-column: 1 / -1;
+}
+.inpaint-seed-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.inpaint-seed-row input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.inpaint-slider-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+.inpaint-slider-head strong {
+  font-family: var(--mono);
+  color: var(--cyan);
+}
+.inpaint-toggles-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  padding: 9px 11px;
+  margin-bottom: 12px;
+  border-radius: 8px;
+  background: rgba(11, 16, 28, 0.72);
+  border: 1px solid rgba(38, 49, 71, 0.7);
+}
+.inpaint-run-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(38, 49, 71, 0.7);
+}
+.inpaint-status-text {
+  flex: 1 1 200px;
+  font-size: 12.5px;
+}
+.inpaint-status-text.is-error {
+  color: #fca5a5;
+}
+.inpaint-status-text.is-busy {
+  color: var(--cyan);
+}
+.inpaint-run-btn {
+  padding: 9px 16px;
+  font-weight: 700;
+}
+
+/* Right: Git-Blame History Tree & Per-Track Surgical Revert */
+.inpaint-history-head-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.inpaint-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 540px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.inp-commit-card {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr);
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: rgba(13, 19, 32, 0.85);
+  border: 1px solid var(--border);
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+.inp-commit-card.is-head {
+  border-color: rgba(34, 211, 238, 0.55);
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.10) 0%, rgba(15, 22, 36, 0.94) 70%);
+}
+.inp-commit-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 4px;
+  position: relative;
+}
+.inp-commit-rail::after {
+  content: '';
+  position: absolute;
+  top: 18px;
+  bottom: -14px;
+  width: 2px;
+  background: rgba(56, 74, 107, 0.55);
+}
+.inp-commit-card:last-of-type .inp-commit-rail::after {
+  display: none;
+}
+.inp-commit-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 999px;
+  z-index: 1;
+  box-shadow: 0 0 10px currentColor;
+}
+.inp-commit-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.inp-commit-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.inp-commit-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.inp-rev-pill {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: rgba(30, 41, 59, 0.9);
+  border: 1px solid var(--border-hi);
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+.inp-rev-hash {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: #94a3b8;
+}
+.inp-op-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: rgba(100, 116, 139, 0.22);
+  color: #cbd5e1;
+}
+.inp-op-pill.op-inpaint {
+  background: rgba(34, 211, 238, 0.16);
+  color: #67e8f9;
+}
+.inp-op-pill.op-revert {
+  background: rgba(251, 191, 36, 0.18);
+  color: #fde68a;
+}
+.inp-op-pill.op-root {
+  background: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+.inp-head-pill {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(34, 211, 238, 0.22);
+  border: 1px solid var(--cyan);
+  color: #e0f7ff;
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 800;
+}
+.inp-commit-time {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  color: #64748b;
+}
+.inp-commit-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  word-break: break-word;
+}
+.inp-commit-meta {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--muted);
+}
+.inp-commit-parts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.inp-part-rev-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 5px 2px 8px;
+  border-radius: 6px;
+  background: rgba(23, 30, 46, 0.92);
+  border: 1px solid rgba(56, 74, 107, 0.75);
+  font-size: 11px;
+  font-weight: 600;
+  color: #e2e8f0;
+}
+.inp-part-undo-btn {
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  background: rgba(251, 191, 36, 0.12);
+  color: #fde68a;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.inp-part-undo-btn:hover {
+  background: rgba(251, 191, 36, 0.28);
+  border-color: var(--drums);
+  color: #fffbeb;
+}
+.inp-commit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+.mini-btn-warn {
+  border-color: rgba(251, 191, 36, 0.48);
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.12);
+}
+.mini-btn-warn:hover {
+  background: rgba(251, 191, 36, 0.24);
+  border-color: var(--drums);
+}
+.inp-branches-box {
+  margin-top: 4px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: rgba(10, 15, 26, 0.78);
+  border: 1px dashed rgba(56, 74, 107, 0.75);
+}
+.inp-branches-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.inp-branches-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.inp-branch-btn {
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+@media (max-width: 960px) {
+  .inpaint-deck-grid {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-width: 720px) {
+  .np-inpaint-btn span { display: none; }
+  .np-inpaint-btn { padding: 6px 8px; }
+  .inpaint-voxel-wrap {
+    min-height: 205px;
+    height: 222px;
+    max-height: 240px;
+  }
+  .inpaint-voxel-wrap.is-expanded {
+    min-height: 360px;
+    height: 390px;
+    max-height: 420px;
+  }
+  .inpaint-lanes-shell {
+    grid-template-columns: 164px minmax(0, 1fr);
+  }
+  .inp-hdr-patch,
+  .inp-vol-slider {
+    display: none;
+  }
+  .inpaint-toolbar {
+    padding: 8px 10px;
+  }
+  .inpaint-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .inpaint-daw-legend {
+    font-size: 10.5px;
+    gap: 4px 10px;
+  }
+}

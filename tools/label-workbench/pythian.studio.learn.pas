@@ -37,7 +37,8 @@ uses
   pythian.studio.modals,
   pythian.studio.tonerig,
   pythian.studio.voxel3d,
-  pythian.studio.xray;
+  pythian.studio.xray,
+  pythian.studio.inpaint;
 
 type
   TLearnEventProc = reference to procedure(AE: TJSEvent);
@@ -162,8 +163,9 @@ type
 
     // Stage view mode ('learned' | 'xray' | 'sandbox')
     FStageMode: String;
-    FGraphMode: String; // 'xray' | 'lattice'
+    FGraphMode: String; // 'inpaint' | 'xray' | 'lattice'
     FVoxelStage: TStudioVoxelLattice3D;
+    FInpaintStudio: TStudioInpaintWorkbench;
     FClipXRay: TStudioClipXRay;
     FModalMgr: TStudioModalManager;
     FToneRigModal: TStudioToneRigModal;
@@ -250,6 +252,10 @@ type
     function ActiveXRayTargetId: String;
     procedure ResetXRayLoadingState(const AJobId: String);
     procedure OpenSongXRay(const AJobId: String);
+    procedure OpenSongInpaint(const AJobId: String);
+    procedure HandleInpaintJobSubmitted(const AJobId: String);
+    procedure HandleInpaintSwitchJob(const AJobId: String);
+    procedure HandleInpaintToast(const AMsg: String; const AIsError: Boolean);
     procedure SyncXRaySongHeader;
     procedure ActivateModalFocus(const AModal, AFirstFocus: TJSElement);
     procedure RestoreModalFocus;
@@ -1466,6 +1472,7 @@ begin
   FMasterPollTimer := 0;
   FGraphMode := 'xray';
   FVoxelStage := nil;
+  FInpaintStudio := nil;
   FVoxelLoadedJobId := '';
   FVoxelScrubbing := False;
   FLastTickMs := 0.0;
@@ -1592,6 +1599,8 @@ begin
   // Don't let a Samples toast linger over another tab's content
   window.clearTimeout(FToastTimer);
   if El('studio-toast') <> nil then El('studio-toast').setAttribute('hidden', 'hidden');
+  if (ATab <> 'compose') and (FInpaintStudio <> nil) then
+    FInpaintStudio.SetVisible(False);
   if Assigned(FTabSwitcher) then
     FTabSwitcher(ATab);
 end;
@@ -1728,7 +1737,13 @@ begin
   if LP3 <> nil then
     if LTarget = 'xray' then LP3.removeAttribute('hidden') else LP3.setAttribute('hidden', 'hidden');
   if LTarget = 'xray' then
+  begin
     SyncXRaySongHeader;
+    if FInpaintStudio <> nil then
+      FInpaintStudio.SetVisible(FGraphMode = 'inpaint');
+  end
+  else if FInpaintStudio <> nil then
+    FInpaintStudio.SetVisible(False);
 end;
 
 function TStudioLearnWorkbench.ActiveXRayTargetId: String;
@@ -1851,11 +1866,64 @@ begin
   window.scrollTo(0, 0);
 end;
 
+procedure TStudioLearnWorkbench.OpenSongInpaint(const AJobId: String);
+var
+  LTarget: String;
+  LTracks: TJSArray;
+begin
+  LTarget := AJobId;
+  if LTarget = '' then LTarget := ActiveXRayTargetId;
+  if LTarget = '' then
+  begin
+    LTracks := GetCompletedTracks;
+    if LTracks.length > 0 then
+      LTarget := JStr(TJSObject(LTracks[0]), 'job_id');
+  end;
+  if LTarget = '' then
+  begin
+    ShowToast('Generate or select a track on Stage first to open Guided Inpaint.', True);
+    Exit;
+  end;
+  SetToolsOpen(False);
+  GoMainTab('compose');
+  FXRayJobId := LTarget;
+  SwitchStageMode('xray');
+  SwitchGraphMode('inpaint');
+  SyncXRaySongHeader;
+  if (FActiveXRay = nil) or (FActiveXRayJobId <> LTarget) then
+    LoadJobXRay(LTarget);
+  window.scrollTo(0, 0);
+end;
+
+procedure TStudioLearnWorkbench.HandleInpaintJobSubmitted(const AJobId: String);
+begin
+  if AJobId = '' then Exit;
+  FActiveJobId := AJobId;
+  FTrackedActiveIds[AJobId] := True;
+  PollActiveJob;
+end;
+
+procedure TStudioLearnWorkbench.HandleInpaintSwitchJob(const AJobId: String);
+begin
+  if AJobId = '' then Exit;
+  FXRayJobId := AJobId;
+  SyncXRaySongHeader;
+  LoadJobXRay(AJobId);
+  if FInpaintStudio <> nil then
+    FInpaintStudio.OpenJob(AJobId, True);
+end;
+
+procedure TStudioLearnWorkbench.HandleInpaintToast(const AMsg: String; const AIsError: Boolean);
+begin
+  ShowToast(AMsg, AIsError);
+end;
+
 procedure TStudioLearnWorkbench.SwitchGraphMode(const AMode: String);
 var
   LNodes: TJSNodeList;
   I: Integer;
-  LB, LP1, LP2: TJSElement;
+  LB, LP0, LP1, LP2: TJSElement;
+  LAudio: TJSHTMLAudioElement;
 begin
   FGraphMode := AMode;
   LNodes := document.querySelectorAll('[data-graph-mode]');
@@ -1873,20 +1941,40 @@ begin
       LB.setAttribute('aria-selected', 'false');
     end;
   end;
+  LP0 := El('graph-inpaint-panel');
   LP1 := El('graph-xray-panel');
   LP2 := El('graph-lattice-panel');
-  if AMode = 'lattice' then
+  if AMode = 'inpaint' then
   begin
     if LP1 <> nil then LP1.setAttribute('hidden', 'hidden');
+    if LP2 <> nil then LP2.setAttribute('hidden', 'hidden');
+    if LP0 <> nil then LP0.removeAttribute('hidden');
+    LAudio := AudioEl('learn-result-audio');
+    if (LAudio <> nil) and (not LAudio.paused) then
+      LAudio.pause;
+    if FInpaintStudio <> nil then
+    begin
+      FInpaintStudio.SetVisible(True);
+      if (ActiveXRayTargetId <> '') and (FInpaintStudio.ActiveJobId <> ActiveXRayTargetId) then
+        FInpaintStudio.OpenJob(ActiveXRayTargetId, False);
+    end;
+  end
+  else if AMode = 'lattice' then
+  begin
+    if LP0 <> nil then LP0.setAttribute('hidden', 'hidden');
+    if LP1 <> nil then LP1.setAttribute('hidden', 'hidden');
     if LP2 <> nil then LP2.removeAttribute('hidden');
+    if FInpaintStudio <> nil then FInpaintStudio.SetVisible(False);
     SyncVoxelStageData(False);
     if FVoxelStage <> nil then
       FVoxelStage.Render;
   end
   else
   begin
+    if LP0 <> nil then LP0.setAttribute('hidden', 'hidden');
     if LP2 <> nil then LP2.setAttribute('hidden', 'hidden');
     if LP1 <> nil then LP1.removeAttribute('hidden');
+    if FInpaintStudio <> nil then FInpaintStudio.SetVisible(False);
   end;
 end;
 
@@ -8226,7 +8314,16 @@ begin
 
     if LAnyFinished then
     begin
-      if (LFocusDoneId <> '') and (not LHasMoreBatch) and (not LStillActive) then
+      if (LFocusDoneId <> '') and (FInpaintStudio <> nil) and
+         (FInpaintStudio.PendingJobId = LFocusDoneId) then
+      begin
+        DrawMusicLibrary;
+        ShowJobResult(LFocusDoneId, False, False);
+        FXRayJobId := LFocusDoneId;
+        SyncXRaySongHeader;
+        FInpaintStudio.NotifyExternalJobCompleted(LFocusDoneId);
+      end
+      else if (LFocusDoneId <> '') and (not LHasMoreBatch) and (not LStillActive) then
         ShowJobResult(LFocusDoneId, True)
       else if (LFocusDoneId <> '') and (not LHasMoreBatch) then
         DrawMusicLibrary;
@@ -10288,6 +10385,17 @@ begin
         LBtn := TJSHTMLButtonElement(document.createElement('button'));
         LBtn.setAttribute('type', 'button');
         LBtn.className := 'btn btn-sm';
+        LBtn.innerHTML := SvgIcon('brush') + ' Inpaint';
+        LBtn.setAttribute('data-job-id', LId);
+        Listen(LBtn, 'click', procedure(AE: TJSEvent)
+        begin
+          OpenSongInpaint(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+        end);
+        LActions.appendChild(LBtn);
+
+        LBtn := TJSHTMLButtonElement(document.createElement('button'));
+        LBtn.setAttribute('type', 'button');
+        LBtn.className := 'btn btn-sm';
         LBtn.innerHTML := SvgIcon('layers') + ' X-Ray';
         LBtn.setAttribute('data-job-id', LId);
         Listen(LBtn, 'click', procedure(AE: TJSEvent)
@@ -11199,6 +11307,7 @@ begin
       try LAudio.currentTime := 0; except end;
     end;
     PauseSlicerAuditionIfPlaying;
+    if FInpaintStudio <> nil then FInpaintStudio.PauseAudio;
     try
       TLearnAudio(LAudio).play;
     except
@@ -11762,6 +11871,18 @@ begin
     LInspBtn.setAttribute('type', 'button');
     LInspBtn.className := 'mini-btn';
     LInspBtn.setAttribute('data-job-id', LTargetId);
+    LInspBtn.textContent := 'Inpaint';
+    Listen(LInspBtn, 'click', procedure(AE: TJSEvent)
+    begin
+      AE.stopPropagation;
+      OpenSongInpaint(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+    end);
+    LActs.appendChild(LInspBtn);
+
+    LInspBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LInspBtn.setAttribute('type', 'button');
+    LInspBtn.className := 'mini-btn';
+    LInspBtn.setAttribute('data-job-id', LTargetId);
     LInspBtn.textContent := 'X-Ray';
     Listen(LInspBtn, 'click', procedure(AE: TJSEvent)
     begin
@@ -11978,6 +12099,19 @@ begin
     end);
     LActions.appendChild(LActBtn);
   end;
+
+  LActBtn := TJSHTMLButtonElement(document.createElement('button'));
+  LActBtn.setAttribute('type', 'button');
+  LActBtn.className := 'track-act-btn is-inpaint';
+  LActBtn.title := 'Open Multi-Track Guided Inpaint Studio & Git-Blame History';
+  LActBtn.setAttribute('data-job-id', LId);
+  LActBtn.innerHTML := SvgIcon('brush') + '<span class="track-act-label">Inpaint</span>';
+  Listen(LActBtn, 'click', procedure(AE: TJSEvent)
+  begin
+    AE.stopPropagation;
+    OpenSongInpaint(TJSElement(AE.currentTarget).getAttribute('data-job-id'));
+  end);
+  LActions.appendChild(LActBtn);
 
   LActBtn := TJSHTMLButtonElement(document.createElement('button'));
   LActBtn.setAttribute('type', 'button');
@@ -14497,6 +14631,9 @@ begin
   Listen(El('btn-stage-to-blend'), 'click', procedure(AE: TJSEvent) begin SetToolsOpen(False); GoMainTab('synth'); SwitchSynthSub('styles'); end);
   Listen(El('btn-stage-to-resolve'), 'click', procedure(AE: TJSEvent) begin OpenSongXRay(FResultJobId); end);
   Listen(El('xray-wfc-card'), 'click', procedure(AE: TJSEvent) begin OpenSongXRay(FResultJobId); end);
+  Listen(El('btn-stage-open-inpaint'), 'click', procedure(AE: TJSEvent) begin OpenSongInpaint(FResultJobId); end);
+  Listen(El('btn-np-inpaint'), 'click', procedure(AE: TJSEvent) begin OpenSongInpaint(FResultJobId); end);
+  Listen(El('btn-tools-open-inpaint'), 'click', procedure(AE: TJSEvent) begin OpenSongInpaint(FResultJobId); end);
   Listen(El('btn-np-xray'), 'click', procedure(AE: TJSEvent) begin OpenSongXRay(FResultJobId); end);
   Listen(El('btn-tools-open-xray'), 'click', procedure(AE: TJSEvent) begin OpenSongXRay(FResultJobId); end);
   Listen(El('btn-xray-back'), 'click', procedure(AE: TJSEvent) begin SwitchStageMode('learned'); end);
@@ -15011,7 +15148,12 @@ begin
     FIsSeeking := False;
   end);
 
-  Listen(El('learn-result-audio'), 'play', procedure(AE: TJSEvent) begin PauseSlicerAuditionIfPlaying; SyncPlayingUI; end);
+  Listen(El('learn-result-audio'), 'play', procedure(AE: TJSEvent)
+  begin
+    PauseSlicerAuditionIfPlaying;
+    if FInpaintStudio <> nil then FInpaintStudio.PauseAudio;
+    SyncPlayingUI;
+  end);
   Listen(El('learn-result-audio'), 'pause', procedure(AE: TJSEvent) begin SyncPlayingUI; end);
   Listen(El('learn-result-audio'), 'waiting', procedure(AE: TJSEvent) begin SyncPlayingUI; end);
   Listen(El('learn-result-audio'), 'playing', procedure(AE: TJSEvent) begin SyncPlayingUI; end);
@@ -15481,6 +15623,8 @@ begin
   Listen(El('btn-reperform'), 'click', procedure(AE: TJSEvent) begin StartReperform; end);
   FToneRigModal := TStudioToneRigModal.Create(@XRayApiFetch, @HandleToneRigApplied);
   FToneRigModal.BindEvents;
+  FInpaintStudio := TStudioInpaintWorkbench.Create(@XRayApiFetch,
+    @HandleInpaintJobSubmitted, @HandleInpaintSwitchJob, @HandleInpaintToast);
   Listen(El('btn-tone-rig-0'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(0); end);
   Listen(El('btn-tone-rig-1'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(1); end);
   Listen(El('btn-tone-rig-2'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(2); end);

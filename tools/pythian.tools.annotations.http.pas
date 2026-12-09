@@ -68,6 +68,7 @@ uses
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.jobs,
   pythian.tools.studio.xray,
+  pythian.tools.studio.inpaint,
   pythian.tools.studio.mastering,
   pythian.tools.studio.clip.xray,
   pythian.tools.studio.tone,
@@ -1775,6 +1776,11 @@ begin
       (ARequest.Path = '/api/studio/job-xray') then
     begin
       LReport := ReadStudioJobXRay(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/inpaint-history') then
+    begin
+      LReport := BuildStudioInpaintHistory(ACatalogRoot, QueryValue(ARequest.Query, 'job'));
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/masters') then

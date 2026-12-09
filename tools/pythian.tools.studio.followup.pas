@@ -43,6 +43,7 @@ uses Classes, SysUtils, StrUtils, Math, pythian.audio, pythian.bus, pythian.time
   pythian.acoustic.profile, pythian.phys.types, pythian.phys.performer.fretted,
   pythian.phys.render, pythian.tone.rig,
   pythian.tools.studio.jobs, pythian.tools.studio.decisions, pythian.tools.studio.notes,
+  pythian.tools.studio.inpaint,
   pythian.tools.studio.instrumental.config, pythian.tools.studio.instrumental.output,
   pythian.tools.studio.sounds, pythian.tools.studio.tone, pythian.tools.json,
   pythian.tools.studio.style.candidate, pythian.tools.studio.styles,
@@ -146,7 +147,7 @@ function RunStudioInstrumentalFollowup(const ACatalogRoot, AJobId: String;
   const ARequest: TJSONObject; const ACheck: TInstrumentalWorkCheck;
   const AProgress: TWorkProgressCallback): TJSONObject;
 var
-  LParent, LRoot, LMeta, LSettings, LReplayMeta, LStored, LResult: TJSONObject;
+  LParent, LRoot, LMeta, LParentReplayMeta, LSettings, LReplayMeta, LStored, LResult: TJSONObject;
   LParentResult, LRootResult, LDecisions, LScoreReceipt, LRow: TJSONObject;
   LNoteChanges: TJSONObject;
   LResources: TJSONObject;
@@ -173,16 +174,22 @@ var
   LDrumSettings: TPercussionSettings;
   LOverrideKit: TPercussionCharacter;
   LHasOverrideKit: Boolean;
-  LKitKey, LPhysQualStr, LVariantSummary, LPartsSum, LCustomLabel, LMetaPath, LToneSum: String;
+  LKitKey, LPhysQualStr, LVariantSummary, LPartsSum, LCustomLabel, LMetaPath, LParentReplayPath, LToneSum: String;
   LRoleToneRigs: TRoleToneRigs;
   LHasAnyToneRig: Boolean;
   LExtraToneTailSec: Double;
   LMaster: TAudioSamples;
   LStems: TBusSampleBlocks;
   LRootId, LRootPlan, LPlanHash: String;
-  LHasSound, LNoteEdit, LNotesChanged: Boolean;
+  LHasSound, LNoteEdit, LIsRevert, LNotesChanged: Boolean;
   LUseCustomLoop, LUsePhysicalPath, LPhysEnabled, LAdaptEnabled, LHarmGuard: Boolean;
   LAllPartsEnabled, LHasPotentialPhysical, LPhysAnyRendered, LUsingPerformedJournal: Boolean;
+  LParentPerfDec, LNewPerfDec, LInpaintOpObj, LRevertSrcJob, LRevertSrcMeta, LRevertSrcPerfDec: TJSONObject;
+  LParentPerfStream, LOverlayPerfStream: TFileStream;
+  LInpaintParts: TStudioInpaintPartFlags;
+  LInpaintStartF, LInpaintEndF, LPerfChanged, LPerfActS, LPerfActE: Int64;
+  LInpaintPartsSum, LRevSrcId, LRevSrcMetaPath: String;
+  LPartsArrJson: TJSONArray;
   LPhysQuality: TPhysicalQualityTier;
   LAdaptPct, LParentAdaptPct, LTonic, LReplayRate, LPhysSimRate: Integer;
   LEnabledParts: array[0..5] of Boolean;
@@ -232,6 +239,7 @@ begin
   LParent := nil;
   LRoot := nil;
   LMeta := nil;
+  LParentReplayMeta := nil;
   LSettings := nil;
   LReplayMeta := nil;
   LStored := nil;
@@ -239,6 +247,15 @@ begin
   LNoteChanges := nil;
   LResources := nil;
   LFile := nil;
+  LParentPerfDec := nil;
+  LNewPerfDec := nil;
+  LInpaintOpObj := nil;
+  LRevertSrcJob := nil;
+  LRevertSrcMeta := nil;
+  LParentPerfStream := nil;
+  LOverlayPerfStream := nil;
+  LIsRevert := False;
+  for I := 0 to 5 do LInpaintParts[I] := False;
   LOutput := nil;
   LReplay := nil;
   LReader := nil;
@@ -261,6 +278,8 @@ begin
   try
     ReportWork(AProgress, 'instrumental_prepare', wuItems, 0, 1);
     LNoteEdit := ARequest.Strings['kind'] = 'instrumental_regenerate';
+    LIsRevert := LNoteEdit and (ARequest.Find('revert_edit') <> nil) and
+      (ARequest.Find('revert_edit').JSONType = jtObject);
     LNotesChanged := False;
     LParent := ReadStudioInstrumentalParent(ACatalogRoot, ARequest);
     LParentResult := LParent.Objects['results'];
@@ -306,16 +325,17 @@ begin
     LGrit01 := IfThen(LAcousticProfile.Valid, LAcousticProfile.Grit01, 0.0);
     LTonic := LSettings.Get('tonic', 0);
 
+    LParentReplayPath := StudioJobDirectory(ACatalogRoot, ARequest.Strings['parent_job_id']) +
+      PathDelim + 'instrumental-reperformance.json';
+    if FileExists(LParentReplayPath) then
+    try
+      LParentReplayMeta := ReadStudioJSON(LParentReplayPath);
+    except
+      FreeAndNil(LParentReplayMeta);
+    end;
+
     LPhysEnabled := False;
     LPhysQuality := pqtStudio;
-    if (LMeta.Find('physical_modeling') <> nil) and (LMeta.Find('physical_modeling').JSONType = jtObject) then
-    begin
-      LPhysEnabled := LMeta.Objects['physical_modeling'].Get('enabled', False);
-      LPhysQualStr := LowerCase(Trim(LMeta.Objects['physical_modeling'].Get('quality', 'studio')));
-      if LPhysQualStr = 'draft' then LPhysQuality := pqtDraft
-      else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
-      else LPhysQuality := pqtStudio;
-    end;
     if (LSettings.Find('multi_graph') <> nil) and (LSettings.Find('multi_graph').JSONType = jtObject) then
     begin
       if LSettings.Objects['multi_graph'].Find('physical_strings') <> nil then
@@ -327,6 +347,23 @@ begin
         else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
         else LPhysQuality := pqtStudio;
       end;
+    end;
+    if (LMeta.Find('physical_modeling') <> nil) and (LMeta.Find('physical_modeling').JSONType = jtObject) then
+    begin
+      LPhysEnabled := LMeta.Objects['physical_modeling'].Get('enabled', LPhysEnabled);
+      LPhysQualStr := LowerCase(Trim(LMeta.Objects['physical_modeling'].Get('quality', 'studio')));
+      if LPhysQualStr = 'draft' then LPhysQuality := pqtDraft
+      else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
+      else LPhysQuality := pqtStudio;
+    end;
+    if (LParentReplayMeta <> nil) and (LParentReplayMeta.Find('physical_modeling') <> nil) and
+       (LParentReplayMeta.Find('physical_modeling').JSONType = jtObject) then
+    begin
+      LPhysEnabled := LParentReplayMeta.Objects['physical_modeling'].Get('enabled', LPhysEnabled);
+      LPhysQualStr := LowerCase(Trim(LParentReplayMeta.Objects['physical_modeling'].Get('quality', 'studio')));
+      if LPhysQualStr = 'draft' then LPhysQuality := pqtDraft
+      else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
+      else LPhysQuality := pqtStudio;
     end;
     if ARequest.Find('physical_strings') <> nil then
       LPhysEnabled := ARequest.Booleans['physical_strings'];
@@ -354,6 +391,12 @@ begin
       if LSettings.Objects['multi_graph'].Find('adaptive_timbre_pct') <> nil then
         LAdaptPct := Max(0, Min(100, LSettings.Objects['multi_graph'].Integers['adaptive_timbre_pct']));
     end;
+    if (LParentReplayMeta <> nil) and (LParentReplayMeta.Find('adaptive_timbre') <> nil) and
+       (LParentReplayMeta.Find('adaptive_timbre').JSONType = jtObject) then
+    begin
+      LAdaptEnabled := LParentReplayMeta.Objects['adaptive_timbre'].Get('enabled', LAdaptEnabled);
+      LAdaptPct := LParentReplayMeta.Objects['adaptive_timbre'].Get('alignment_pct', LAdaptPct);
+    end;
     if ARequest.Find('adaptive_timbre_enabled') <> nil then
       LAdaptEnabled := ARequest.Booleans['adaptive_timbre_enabled'];
     if ARequest.Find('adaptive_timbre_pct') <> nil then
@@ -363,6 +406,8 @@ begin
     LHarmGuard := False;
     if (LMeta.Find('isolation') <> nil) and (LMeta.Find('isolation').JSONType = jtObject) then
       LHarmGuard := LMeta.Objects['isolation'].Get('harmonic_clash_guard', False);
+    if (LParentReplayMeta <> nil) and (LParentReplayMeta.Find('harmonic_clash_guard') <> nil) then
+      LHarmGuard := LParentReplayMeta.Get('harmonic_clash_guard', LHarmGuard);
     if ARequest.Find('harmonic_clash_guard') <> nil then
       LHarmGuard := ARequest.Booleans['harmonic_clash_guard'];
 
@@ -386,17 +431,41 @@ begin
           LHasAnyToneRig := True;
           LExtraToneTailSec := Max(LExtraToneTailSec, ToneRigExtraTailSeconds(LRoleToneRigs[I]));
         end;
+    end
+    else if (LParentReplayMeta <> nil) and (LParentReplayMeta.Find('tone_rigs') <> nil) then
+    begin
+      DecodeRoleToneRigs(LParentReplayMeta.Find('tone_rigs'), LRoleToneRigs);
+      for I := 0 to 2 do
+        if IsRoleToneRigActive(LRoleToneRigs[I]) then
+        begin
+          LHasAnyToneRig := True;
+          LExtraToneTailSec := Max(LExtraToneTailSec, ToneRigExtraTailSeconds(LRoleToneRigs[I]));
+        end;
+    end
+    else if LMeta.Find('tone_rigs') <> nil then
+    begin
+      DecodeRoleToneRigs(LMeta.Find('tone_rigs'), LRoleToneRigs);
+      for I := 0 to 2 do
+        if IsRoleToneRigActive(LRoleToneRigs[I]) then
+        begin
+          LHasAnyToneRig := True;
+          LExtraToneTailSec := Max(LExtraToneTailSec, ToneRigExtraTailSeconds(LRoleToneRigs[I]));
+        end;
     end;
+
+    { Preserve parent performed_decisions receipt before LNoteEdit modifies LMeta }
+    if (LMeta.Find('performed_decisions') <> nil) and
+       (LMeta.Find('performed_decisions').JSONType = jtObject) and
+       (LMeta.Objects['performed_decisions'].Get('status', '') = 'completed') then
+      LParentPerfDec := TJSONObject(LMeta.Objects['performed_decisions'].Clone);
 
     { Choose score journal: performed_decisions captures post-production grooves & chords on
       v48+ tracks; legacy tracks fall back seamlessly to decisions! }
     LUsingPerformedJournal := False;
     LScoreReceipt := LDecisions;
-    if (not LNoteEdit) and (LMeta.Find('performed_decisions') <> nil) and
-       (LMeta.Find('performed_decisions').JSONType = jtObject) and
-       (LMeta.Objects['performed_decisions'].Get('status', '') = 'completed') then
+    if (not LNoteEdit) and (LParentPerfDec <> nil) then
     begin
-      LScoreReceipt := LMeta.Objects['performed_decisions'];
+      LScoreReceipt := LParentPerfDec;
       LUsingPerformedJournal := True;
     end;
 
@@ -404,17 +473,82 @@ begin
     ReportWork(AProgress, 'instrumental_plan_begin', wuItems, 0, 1);
     if LNoteEdit then
     begin
-      if (LParentResult.Find('style_candidate') <> nil) and
-        (LParentResult.Objects['style_candidate'].Get('status', '') = 'ready') then
-        LRetainedStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
-          LParentResult.Objects['style_candidate'].Strings['sha256'], AProgress), nil, nil, AProgress);
-      LNoteChanges := EditStudioRetainedNotes(ACatalogRoot, AJobId, LMeta,
-        ARequest.Objects['note_edit'], LFile, AProgress, LRetainedStyle);
+      if LIsRevert then
+      begin
+        LNoteChanges := RevertStudioRetainedNotes(ACatalogRoot, AJobId, LMeta,
+          ARequest.Objects['revert_edit'], LFile, AProgress);
+        LInpaintStartF := ARequest.Objects['revert_edit'].Int64s['start_frame'];
+        LInpaintEndF := ARequest.Objects['revert_edit'].Int64s['end_frame'];
+        for I := 0 to 5 do
+          LInpaintParts[I] := ARequest.Objects['revert_edit'].Arrays['parts'].Booleans[I];
+      end
+      else
+      begin
+        if (LParentResult.Find('style_candidate') <> nil) and
+          (LParentResult.Objects['style_candidate'].Get('status', '') = 'ready') then
+          LRetainedStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
+            LParentResult.Objects['style_candidate'].Strings['sha256'], AProgress), nil, nil, AProgress);
+        LNoteChanges := EditStudioRetainedNotes(ACatalogRoot, AJobId, LMeta,
+          ARequest.Objects['note_edit'], LFile, AProgress, LRetainedStyle);
+        LInpaintStartF := ARequest.Objects['note_edit'].Int64s['start_frame'];
+        LInpaintEndF := ARequest.Objects['note_edit'].Int64s['end_frame'];
+        for I := 0 to 5 do
+          LInpaintParts[I] := ARequest.Objects['note_edit'].Arrays['parts'].Booleans[I];
+      end;
       FreeAndNil(LFile);
       LDecisions := LNoteChanges.Objects['decisions'];
       LScoreReceipt := LDecisions;
-      LFile := OpenStudioDecisionJournal(ACatalogRoot, LDecisions, AProgress);
       LNotesChanged := LNoteChanges.Objects['edit_report'].Int64s['changed_cells'] > 0;
+
+      { If the parent track had a post-production performed_decisions journal, splice ONLY
+        the edited/reverted (Parts, [StartFrame..EndFrame)) onto it so untouched tracks and
+        bars remain 100% bit-exact performed audio! }
+      if LParentPerfDec <> nil then
+      begin
+        LParentPerfStream := OpenStudioDecisionJournal(ACatalogRoot, LParentPerfDec, AProgress);
+        try
+          if LIsRevert then
+          begin
+            LRevSrcId := Trim(ARequest.Objects['revert_edit'].Strings['source_job_id']);
+            LRevertSrcJob := ReadStudioJob(ACatalogRoot, LRevSrcId);
+            LRevertSrcPerfDec := nil;
+            LRevSrcMetaPath := StudioJobDirectory(ACatalogRoot, LRevSrcId) + PathDelim +
+              'instrumental-stream-completed.json';
+            if FileExists(LRevSrcMetaPath) then
+            try
+              LRevertSrcMeta := ReadStudioJSON(LRevSrcMetaPath);
+              if (LRevertSrcMeta.Find('performed_decisions') <> nil) and
+                 (LRevertSrcMeta.Find('performed_decisions').JSONType = jtObject) and
+                 (LRevertSrcMeta.Objects['performed_decisions'].Get('status', '') = 'completed') then
+                LRevertSrcPerfDec := LRevertSrcMeta.Objects['performed_decisions'];
+            except
+              FreeAndNil(LRevertSrcMeta);
+            end;
+            if LRevertSrcPerfDec = nil then
+              LRevertSrcPerfDec := LRevertSrcJob.Objects['results'].Objects['decisions'];
+            LOverlayPerfStream := OpenStudioDecisionJournal(ACatalogRoot, LRevertSrcPerfDec, AProgress);
+          end
+          else
+            LOverlayPerfStream := OpenStudioDecisionJournal(ACatalogRoot, LDecisions, AProgress);
+
+          LNewPerfDec := SpliceStudioDecisionJournal(ACatalogRoot, AJobId, '-performed',
+            LParentPerfStream, LOverlayPerfStream, LInpaintParts, LInpaintStartF, LInpaintEndF,
+            False, False, LPerfChanged, LPerfActS, LPerfActE, AProgress);
+          if LPerfChanged > 0 then LNotesChanged := True;
+        finally
+          FreeAndNil(LOverlayPerfStream);
+          FreeAndNil(LParentPerfStream);
+          FreeAndNil(LRevertSrcMeta);
+          FreeAndNil(LRevertSrcJob);
+        end;
+        LScoreReceipt := LNewPerfDec;
+        LUsingPerformedJournal := True;
+        if LMeta.Find('performed_decisions') <> nil then
+          LMeta.Delete('performed_decisions');
+        LMeta.Add('performed_decisions', LNewPerfDec.Clone);
+      end;
+
+      LFile := OpenStudioDecisionJournal(ACatalogRoot, LScoreReceipt, AProgress);
       LMeta.Delete('decisions');
       LMeta.Add('decisions', LDecisions.Clone);
       LMeta.Delete('settings');
@@ -422,10 +556,54 @@ begin
       LMeta.Strings['parent_job_id'] := ARequest.Strings['parent_job_id'];
       LMeta.Strings['parent_plan_sha256'] := ARequest.Strings['parent_plan_sha256'];
       LMeta.Booleans['learning_performed'] := False;
-      LMeta.Delete('note_edit');
-      LMeta.Add('note_edit', ARequest.Objects['note_edit'].Clone);
-      LMeta.Delete('edit_report');
+      if LMeta.Find('note_edit') <> nil then LMeta.Delete('note_edit');
+      if (not LIsRevert) and (ARequest.Find('note_edit') <> nil) then
+        LMeta.Add('note_edit', ARequest.Objects['note_edit'].Clone);
+      if LMeta.Find('revert_edit') <> nil then LMeta.Delete('revert_edit');
+      if LIsRevert then
+        LMeta.Add('revert_edit', ARequest.Objects['revert_edit'].Clone);
+      if LMeta.Find('edit_report') <> nil then LMeta.Delete('edit_report');
       LMeta.Add('edit_report', LNoteChanges.Objects['edit_report'].Clone);
+
+      { Build structured inpaint_op provenance record for Git-Blame & version history }
+      LInpaintOpObj := TJSONObject.Create;
+      LInpaintOpObj.Add('op_kind', IfThen(LIsRevert, 'revert', 'inpaint'));
+      LInpaintOpObj.Add('start_frame', LInpaintStartF);
+      LInpaintOpObj.Add('end_frame', LInpaintEndF);
+      LPartsArrJson := TJSONArray.Create;
+      for I := 0 to 5 do LPartsArrJson.Add(LInpaintParts[I]);
+      LInpaintOpObj.Add('parts', LPartsArrJson);
+      if LIsRevert then
+      begin
+        LInpaintOpObj.Add('source_rev_job_id', Trim(ARequest.Objects['revert_edit'].Strings['source_job_id']));
+        LInpaintOpObj.Add('reverted_job_id', Trim(ARequest.Objects['revert_edit'].Get('reverted_job_id', '')));
+        LInpaintOpObj.Add('mode', Trim(ARequest.Objects['revert_edit'].Get('mode', 'edit_part')));
+        LInpaintOpObj.Add('seed', Int64(0));
+        LInpaintOpObj.Add('harmony', False);
+        LInpaintOpObj.Add('rhythm', False);
+      end
+      else
+      begin
+        LInpaintOpObj.Add('seed', ARequest.Objects['note_edit'].Int64s['seed']);
+        LInpaintOpObj.Add('harmony', ARequest.Objects['note_edit'].Booleans['harmony']);
+        LInpaintOpObj.Add('rhythm', ARequest.Objects['note_edit'].Booleans['rhythm']);
+      end;
+      if (ARequest.Find('inpaint_meta') <> nil) and (ARequest.Find('inpaint_meta').JSONType = jtObject) then
+      begin
+        LInpaintOpObj.Add('label', Trim(ARequest.Objects['inpaint_meta'].Get('label', '')));
+        LInpaintOpObj.Add('start_bar', ARequest.Objects['inpaint_meta'].Get('start_bar', 0));
+        LInpaintOpObj.Add('end_bar', ARequest.Objects['inpaint_meta'].Get('end_bar', 0));
+        LInpaintOpObj.Add('guidance_summary', Trim(ARequest.Objects['inpaint_meta'].Get('guidance_summary', '')));
+      end
+      else
+      begin
+        LInpaintOpObj.Add('label', Trim(ARequest.Get('variant_label', '')));
+        LInpaintOpObj.Add('start_bar', 0);
+        LInpaintOpObj.Add('end_bar', 0);
+        LInpaintOpObj.Add('guidance_summary', '');
+      end;
+      if LMeta.Find('inpaint_op') <> nil then LMeta.Delete('inpaint_op');
+      LMeta.Add('inpaint_op', LInpaintOpObj.Clone);
     end;
     LSound := Default(TMusicalSound);
     LHasSound := LMeta.Find('applied_sound') <> nil;
@@ -528,10 +706,10 @@ begin
 
     { Append per-role pedalboard / FX rack onto non-physical/electronic part buses;
       physical string roles receive their exact WDF amp + post-amp pedal chain
-      inside RenderPhysicalRoleStemsParallel. }
-    LUsePhysicalPath := (not LNoteEdit) and LPhysEnabled and LHasPotentialPhysical and
+      inside RenderPhysicalRoleStemsParallel (now active on Guided Inpaint & Revert too!). }
+    LUsePhysicalPath := LPhysEnabled and LHasPotentialPhysical and
       (LResources.Int64s['frame_count'] <= StudioMasterOnlyThresholdFrames);
-    if (not LNoteEdit) and LHasAnyToneRig then
+    if LHasAnyToneRig then
       for I := 0 to 2 do
         if IsRoleToneRigActive(LRoleToneRigs[I]) and
            (not (LUsePhysicalPath and TryMapRecipeIdToPhysicalKind(LInstIds[I], LPhysKind))) then
@@ -552,7 +730,7 @@ begin
       LSettings.Arrays['levels'], LOptions.Seed, LMixRecipe);
 
     LUsePhysicalPath := LUsePhysicalPath and (not LOutput.MasterOnly);
-    LUseCustomLoop := (not LNoteEdit) and (LUsePhysicalPath or LHarmGuard or (not LAllPartsEnabled));
+    LUseCustomLoop := LUsePhysicalPath or LHarmGuard or (not LAllPartsEnabled);
     LPhysAnyRendered := False;
 
     ReportWork(AProgress, 'instrumental_render', wuFrames, 0, LResources.Int64s['frame_count']);
@@ -894,7 +1072,33 @@ begin
       if LVariantSummary = '' then AppendSummaryPart('Re-Render WAV');
     end
     else
-      AppendSummaryPart('Passage Edit');
+    begin
+      LInpaintPartsSum := '';
+      for I := 0 to 5 do
+        if LInpaintParts[I] then
+        begin
+          if LInpaintPartsSum <> '' then LInpaintPartsSum := LInpaintPartsSum + '+';
+          case I of
+            0: LInpaintPartsSum := LInpaintPartsSum + 'Bass';
+            1: LInpaintPartsSum := LInpaintPartsSum + 'Chords';
+            2: LInpaintPartsSum := LInpaintPartsSum + 'Lead';
+            3: LInpaintPartsSum := LInpaintPartsSum + 'Kick';
+            4: LInpaintPartsSum := LInpaintPartsSum + 'Snare';
+            5: LInpaintPartsSum := LInpaintPartsSum + 'Hat';
+          end;
+        end;
+      if LVariantSummary = '' then
+      begin
+        if LIsRevert then
+          AppendSummaryPart('Revert ' + IfThen(LInpaintPartsSum <> '', LInpaintPartsSum, 'Passage'))
+        else
+          AppendSummaryPart('Inpaint ' + IfThen(LInpaintPartsSum <> '', LInpaintPartsSum, 'Passage'));
+      end;
+      if (LInpaintOpObj <> nil) and (LInpaintOpObj.Get('end_bar', 0) >= LInpaintOpObj.Get('start_bar', 0)) and
+         ((LInpaintOpObj.Get('start_bar', 0) > 0) or (LInpaintOpObj.Get('end_bar', 0) > 0)) then
+        AppendSummaryPart('Bars ' + IntToStr(LInpaintOpObj.Get('start_bar', 0) + 1) + '-' +
+          IntToStr(LInpaintOpObj.Get('end_bar', 0) + 1));
+    end;
 
     ReportWork(AProgress, 'instrumental_save', wuItems, 0, 1);
     LStored := LOutput.Finish(AProgress);
@@ -904,6 +1108,52 @@ begin
       LMeta.Int64s['tail_frames'] := LResources.Int64s['tail_frames'];
       if (LSettings.Find('sound_design') <> nil) and (LMeta.Find('applied_sound') <> nil) then
         LMeta.Delete('applied_sound');
+      if LPhysEnabled or LPhysAnyRendered or (LMeta.Find('physical_modeling') <> nil) or
+         (ARequest.Find('physical_strings') <> nil) or (ARequest.Find('physical_quality') <> nil) then
+      begin
+        case LPhysQuality of
+          pqtDraft:    begin LPhysQualStr := 'draft';    LPhysSimRate := LReplayRate; end;
+          pqtLuthiery: begin LPhysQualStr := 'luthiery'; LPhysSimRate := LReplayRate * 4; end;
+        else           begin LPhysQualStr := 'studio';   LPhysSimRate := LReplayRate * 2; end;
+        end;
+        LPhysMeta := TJSONObject.Create;
+        LPhysMeta.Add('enabled', LPhysEnabled);
+        LPhysMeta.Add('active', LPhysAnyRendered);
+        LPhysMeta.Add('quality', LPhysQualStr);
+        LPhysMeta.Add('sim_rate_hz', LPhysSimRate);
+        LPhysRolesArr := TJSONArray.Create;
+        for R := 0 to 2 do
+          if LPhysResults[R].Active then
+          begin
+            LPhysRoleJson := TJSONObject.Create;
+            if R = 0 then LPhysRoleJson.Add('role', 'bass')
+            else if R = 1 then LPhysRoleJson.Add('role', 'harmony-voice')
+            else LPhysRoleJson.Add('role', 'lead');
+            LPhysRoleJson.Add('notes', LPhysResults[R].NoteCount);
+            LPhysRoleJson.Add('rigs', LPhysResults[R].RigCount);
+            LPhysRoleJson.Add('rms', Round(LPhysResults[R].RmsLevel * 10000) / 10000);
+            LPhysRoleJson.Add('peak', Round(LPhysResults[R].PeakLevel * 10000) / 10000);
+            LPhysRoleJson.Add('instruments', LPhysResults[R].Summary);
+            LPhysRolesArr.Add(LPhysRoleJson);
+          end;
+        LPhysMeta.Add('roles', LPhysRolesArr);
+        if LMeta.Find('physical_modeling') <> nil then LMeta.Delete('physical_modeling');
+        LMeta.Add('physical_modeling', LPhysMeta);
+      end;
+      if LHasAnyToneRig then
+      begin
+        if LMeta.Find('tone_rigs') <> nil then LMeta.Delete('tone_rigs');
+        LMeta.Add('tone_rigs', EncodeRoleToneRigs(LRoleToneRigs));
+      end;
+      if LHarmGuard or (ARequest.Find('harmonic_clash_guard') <> nil) then
+      begin
+        if (LMeta.Find('isolation') = nil) or (LMeta.Find('isolation').JSONType <> jtObject) then
+          LMeta.Add('isolation', TJSONObject.Create);
+        if LMeta.Objects['isolation'].Find('harmonic_clash_guard') <> nil then
+          LMeta.Objects['isolation'].Booleans['harmonic_clash_guard'] := LHarmGuard
+        else
+          LMeta.Objects['isolation'].Add('harmonic_clash_guard', LHarmGuard);
+      end;
       LPlanHash := StudioTextHash(LMeta.AsJSON);
       WriteStudioJSONNew(StudioJobDirectory(ACatalogRoot, AJobId) +
         PathDelim + 'instrumental-stream-completed.json', LMeta);
@@ -979,14 +1229,16 @@ begin
     LResult := TJSONObject(LParentResult.Clone);
     if LResult.Find('style_candidate') <> nil then
     begin
-      if LNoteEdit then
+      if LNoteEdit and (not LIsRevert) then
       begin
         LStyleCandidate := RetainStudioPassageStyle(ACatalogRoot, AJobId,
           LParentResult.Objects['style_candidate'], ARequest.Objects['note_edit'],
           LMeta, LNoteChanges.Objects['edit_report'], LDecisions.Int64s['music_frames'],
           LResources.Int64s['tail_frames'], LOptions.Seed, ACheck, AProgress);
+        LResult.Delete('style_candidate');
+        LResult.Add('style_candidate', LStyleCandidate);
       end
-      else
+      else if not LNoteEdit then
       begin
         SetLength(LActualRecipes, 3);
         for I := 0 to 2 do LActualRecipes[I] := LInstruments[I].CopyRecipe;
@@ -994,13 +1246,13 @@ begin
           LParentResult.Objects['style_candidate'], LActualRecipes,
           LOutput.CopyMixRecipe, LDecisions.Int64s['music_frames'],
           LResources.Int64s['tail_frames'], LOptions.Seed, LMeta, ACheck, AProgress);
+        LResult.Delete('style_candidate');
+        LResult.Add('style_candidate', LStyleCandidate);
       end;
-      LResult.Delete('style_candidate');
-      LResult.Add('style_candidate', LStyleCandidate);
     end;
     for I := LResult.Count - 1 downto 0 do
       if Pos('|' + LResult.Names[I] + '|',
-        '|outputs|parts|settings|stream|before|decisions|note_edit|edit_report|output_resources|instrument_recipes|sound_design_origin|variant_summary|enabled_parts|harmonic_clash_guard|') > 0 then
+        '|outputs|parts|settings|stream|before|decisions|note_edit|revert_edit|inpaint_op|edit_report|output_resources|instrument_recipes|sound_design_origin|variant_summary|enabled_parts|harmonic_clash_guard|') > 0 then
         LResult.Delete(I);
     LResult.Add('outputs', LStored.Arrays['outputs'].Clone);
     LResult.Add('parts', LStored.Arrays['parts'].Clone);
@@ -1025,8 +1277,13 @@ begin
     LResult.Strings['runtime'] := 'retained_instrumental_score_replay';
     if LNoteEdit then
     begin
-      LResult.Strings['runtime'] := 'retained_instrumental_graph_edit';
-      LResult.Add('note_edit', ARequest.Objects['note_edit'].Clone);
+      LResult.Strings['runtime'] := IfThen(LIsRevert, 'retained_instrumental_git_revert', 'retained_instrumental_graph_edit');
+      if (not LIsRevert) and (ARequest.Find('note_edit') <> nil) then
+        LResult.Add('note_edit', ARequest.Objects['note_edit'].Clone);
+      if LIsRevert then
+        LResult.Add('revert_edit', ARequest.Objects['revert_edit'].Clone);
+      if LInpaintOpObj <> nil then
+        LResult.Add('inpaint_op', LInpaintOpObj.Clone);
       LResult.Add('edit_report', LNoteChanges.Objects['edit_report'].Clone);
     end;
     LResult.Strings['parent_job_id'] := ARequest.Strings['parent_job_id'];
@@ -1055,12 +1312,20 @@ begin
       LInstruments[I].Free;
       LDrums[I].Free;
     end;
+    LOverlayPerfStream.Free;
+    LParentPerfStream.Free;
+    LRevertSrcMeta.Free;
+    LRevertSrcJob.Free;
+    LInpaintOpObj.Free;
+    LNewPerfDec.Free;
+    LParentPerfDec.Free;
     LResult.Free;
     LNoteChanges.Free;
     LResources.Free;
     LStored.Free;
     LReplayMeta.Free;
     LSettings.Free;
+    LParentReplayMeta.Free;
     LMeta.Free;
     LRoot.Free;
     LParent.Free;

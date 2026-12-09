@@ -146,7 +146,8 @@ uses
   pythian.tools.annotations.sourceguard,
   pythian.tools.listen.assets,
   pythian.tools.studio.projects,
-  pythian.tools.studio.&library.discovery
+  pythian.tools.studio.&library.discovery,
+  pythian.tools.studio.inpaint
   {$IFDEF MSWINDOWS}, Windows{$ENDIF};
 
 const
@@ -1297,7 +1298,7 @@ begin
   Need(AWrite <> nil, 'Job write is required');
   Keys(AWrite, '|format|job_id|kind|project_id|project_revision|project_snapshot_sha256|' +
     'duration_ms|seeds|parent_job_id|retry_of|' +
-    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|sound_design|' +
+    'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|revert_edit|inpaint_meta|sound_design|' +
     'percussion_kit|orchestration_mode|aux_percussion|style_id|style_blend|multi_graph|' +
     'auto_save_style_name|base_style_id|base_style_weight|base_style_sound|' +
     'physical_strings|physical_quality|adaptive_timbre_enabled|adaptive_timbre_pct|' +
@@ -1632,10 +1633,50 @@ begin
         end
         else
         begin
-          Need((AWrite.Find('instruments') = nil) and (AWrite.Find('sound_design') = nil) and (AWrite.Find('note_edit') <> nil) and
-            (AWrite.Find('note_edit').JSONType = jtObject), 'Choose the notes to change');
-          DecodeStudioPassageEdit(AWrite.Objects['note_edit'],
-            LParentResult.Objects['decisions'].Int64s['music_frames']);
+          Need((AWrite.Find('instruments') = nil) and (AWrite.Find('sound_design') = nil),
+            'Choose note edits or instrument re-renders separately');
+          Need((AWrite.Find('note_edit') <> nil) xor (AWrite.Find('revert_edit') <> nil),
+            'Choose either note_edit or revert_edit');
+          Need(ComputeStudioInpaintDepth(ACatalogRoot, Text(AWrite, 'parent_job_id')) < MaxStudioInpaintDepth,
+            'Maximum non-destructive version depth (' + IntToStr(MaxStudioInpaintDepth) +
+            ') reached on this branch. Branch from an earlier revision or start a new track.');
+          if AWrite.Find('note_edit') <> nil then
+          begin
+            Need(AWrite.Find('note_edit').JSONType = jtObject, 'Choose the notes to change');
+            DecodeStudioPassageEdit(AWrite.Objects['note_edit'],
+              LParentResult.Objects['decisions'].Int64s['music_frames']);
+          end
+          else
+          begin
+            Need(AWrite.Find('revert_edit').JSONType = jtObject, 'revert_edit must be an object');
+            ValidateStudioRevertEdit(ACatalogRoot, Text(AWrite, 'parent_job_id'),
+              AWrite.Objects['revert_edit'],
+              LParentResult.Objects['decisions'].Int64s['music_frames']);
+          end;
+          if AWrite.Find('inpaint_meta') <> nil then
+            ValidateStudioInpaintMeta(AWrite.Objects['inpaint_meta']);
+          if AWrite.Find('physical_strings') <> nil then
+            Need(AWrite.Find('physical_strings').JSONType = jtBoolean, 'physical_strings must be boolean');
+          if AWrite.Find('physical_quality') <> nil then
+          begin
+            Need(AWrite.Find('physical_quality').JSONType = jtString, 'physical_quality must be text');
+            Need(Pos('|' + LowerCase(Trim(AWrite.Strings['physical_quality'])) + '|', '|draft|studio|luthiery|auto|') > 0,
+              'Unsupported physical_quality: ' + AWrite.Strings['physical_quality']);
+          end;
+          if AWrite.Find('harmonic_clash_guard') <> nil then
+            Need(AWrite.Find('harmonic_clash_guard').JSONType = jtBoolean, 'harmonic_clash_guard must be boolean');
+          if AWrite.Find('variant_label') <> nil then
+            Need((AWrite.Find('variant_label').JSONType = jtString) and
+              (Length(Trim(AWrite.Strings['variant_label'])) <= 80), 'variant_label must be text up to 80 chars');
+          if AWrite.Find('tone_rigs') <> nil then
+          begin
+            Need((AWrite.Find('tone_rigs').JSONType = jtArray) and
+              (AWrite.Arrays['tone_rigs'].Count = 3), 'tone_rigs must be a 3-element array');
+            for LIndex := 0 to 2 do
+              Need((AWrite.Arrays['tone_rigs'][LIndex].JSONType = jtNull) or
+                (AWrite.Arrays['tone_rigs'][LIndex].JSONType = jtObject),
+                'tone_rigs entries must be objects or null');
+          end;
         end;
         LParentRequest := ReadStudioJobRequest(ACatalogRoot, Text(AWrite, 'parent_job_id'));
         try

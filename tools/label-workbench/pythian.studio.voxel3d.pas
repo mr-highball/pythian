@@ -204,6 +204,14 @@ type
       FOnSelect: TVoxelSelectCallback;
       FOnHud: TVoxelHudCallback;
       FOnSeek: TVoxelSeekCallback;
+      { Guided Inpaint integration: selection cage, per-part mute/target & 3D git-blame tinting }
+      FHighlightStartCell: Integer;
+      FHighlightEndCell: Integer;
+      FMutedParts: array[0..5] of Boolean;
+      FTargetedParts: array[0..5] of Boolean;
+      FBlameCells: TJSArray;
+      FBlameColorByRev: array of Integer;
+      FShowBlameOverlay: Boolean;
 
     function JNum(const AObj: TJSObject; const AKey: String; const ADef: Double = 0): Double;
     function JStr(const AObj: TJSObject; const AKey: String; const ADef: String = ''): String;
@@ -227,6 +235,9 @@ type
     procedure DrawGraph2PacingCues(const ACtx: TJSCanvasRenderingContext2D;
       const AOriginX, AOriginY, ABaseScale: Double;
       const AMinBar, AMaxBar, AActiveBar: Integer);
+    procedure DrawInpaintSelectionCage(const ACtx: TJSCanvasRenderingContext2D;
+      const AOriginX, AOriginY, ABaseScale, AG1BaseZ, AMaxZ: Double);
+    function LookupCellBlameColor(const APart, ACell: Integer): Integer;
     function HitTest(const ALocalX, ALocalY: Double; out ASel: TVoxelSelection): Boolean;
     procedure EmitHud(const AForce: Boolean = False);
     procedure HandlePointerDown(const AE: TJSEvent);
@@ -258,6 +269,11 @@ type
     procedure ToggleFollowPlayhead;
     procedure ToggleExplode;
     procedure ToggleStratum(const AStratum: Integer);
+    procedure SetHighlightRange(const AStartCell, AEndCell: Integer);
+    procedure SetPartStates(const AMuted, ATargeted: array of Boolean);
+    procedure SetBlameData(const ABlameCells, ACommits: TJSArray; const AShow: Boolean);
+    procedure ToggleBlameOverlay;
+    procedure FocusCell(const ACellIndex: Integer);
     procedure ClearSelection;
     function CurrentHud: TVoxelHudSnapshot;
     property Camera: TVoxelCamera read FCam;
@@ -266,6 +282,7 @@ type
     property HasGraph2: Boolean read FHasGraph2;
     property HasGraph3: Boolean read FHasGraph3;
     property BaseBpm: Integer read FBaseBpm;
+    property ShowBlameOverlay: Boolean read FShowBlameOverlay;
     property OnSelect: TVoxelSelectCallback read FOnSelect write FOnSelect;
     property OnHud: TVoxelHudCallback read FOnHud write FOnHud;
     property OnSeek: TVoxelSeekCallback read FOnSeek write FOnSeek;
@@ -478,6 +495,27 @@ begin
   end;
 end;
 
+function BlameFaceColors(const AColorIndex: Integer; const AActive: Boolean): TStudioVoxelLattice3D.TVoxelFaceColors;
+begin
+  case ((AColorIndex - 1) mod 7) + 1 of
+    1: if AActive then Result := MakeFaceColors('#f0abfc', '#e879f9', '#a21caf', '#fdf4ff')
+       else Result := MakeFaceColors('#d946ef', '#a21caf', '#701a75', '#f5d0fe');
+    2: if AActive then Result := MakeFaceColors('#fde047', '#facc15', '#a16207', '#fefce8')
+       else Result := MakeFaceColors('#eab308', '#ca8a04', '#854d0e', '#fef08a');
+    3: if AActive then Result := MakeFaceColors('#6ee7b7', '#34d399', '#047857', '#ecfdf5')
+       else Result := MakeFaceColors('#10b981', '#059669', '#065f46', '#a7f3d0');
+    4: if AActive then Result := MakeFaceColors('#fdba74', '#fb923c', '#c2410c', '#fff7ed')
+       else Result := MakeFaceColors('#f97316', '#ea580c', '#9a3412', '#fed7aa');
+    5: if AActive then Result := MakeFaceColors('#fda4af', '#fb7185', '#be123c', '#fff1f2')
+       else Result := MakeFaceColors('#f43f5e', '#e11d48', '#9f1239', '#fecdd3');
+    6: if AActive then Result := MakeFaceColors('#a5f3fc', '#22d3ee', '#0e7490', '#ecfeff')
+       else Result := MakeFaceColors('#06b6d4', '#0891b2', '#155e75', '#67e8f9');
+  else
+    if AActive then Result := MakeFaceColors('#c4b5fd', '#a78bfa', '#6d28d9', '#f5f3ff')
+    else Result := MakeFaceColors('#8b5cf6', '#7c3aed', '#5b21b6', '#ddd6fe');
+  end;
+end;
+
 function ShortDrumLabel(const ADrum: Integer): String;
 begin
   case ADrum of
@@ -504,6 +542,11 @@ begin
   FPlaying := False;
   FSelected.Kind := vkNone;
   FDirty := True;
+  FHighlightStartCell := -1;
+  FHighlightEndCell := -1;
+  FShowBlameOverlay := False;
+  FBlameCells := nil;
+  SetLength(FBlameColorByRev, 0);
   FLastHudCell := -1;
   FLastHudBar := -1;
   FLastHudPlaying := False;
@@ -1786,8 +1829,16 @@ begin
         LItem.IsActive := (I = FPlayCell) or LIsSel;
         LItem.IsPinned := LIsSel;
         LItem.IsAttack := LCell.Notes[J].Attack;
-        LItem.Colors := NoteFaceColors(LCell.Notes[J].Role, LCell.Notes[J].Attack, LItem.IsActive);
+        if FShowBlameOverlay and (LookupCellBlameColor(LCell.Notes[J].Role, I) > 0) then
+        begin
+          LItem.Colors := BlameFaceColors(LookupCellBlameColor(LCell.Notes[J].Role, I), LItem.IsActive);
+          LItem.IsPinned := True;
+        end
+        else
+          LItem.Colors := NoteFaceColors(LCell.Notes[J].Role, LCell.Notes[J].Attack, LItem.IsActive);
         LItem.Alpha := IfThen(LCell.Notes[J].Attack, 0.96, 0.58);
+        if (LCell.Notes[J].Role >= 0) and (LCell.Notes[J].Role <= 5) and FMutedParts[LCell.Notes[J].Role] then
+          LItem.Alpha := LItem.Alpha * 0.16;
         LItem.Depth := ProjectVoxelPoint((LItem.X0 + LItem.X1) * 0.5,
           (LItem.Y0 + LItem.Y1) * 0.5, (LZ0 + LZ1) * 0.5,
           FCam, LOriginX, LOriginY, LBaseScale).Depth;
@@ -1823,8 +1874,16 @@ begin
         LItem.IsActive := (I = FPlayCell) or LIsSel;
         LItem.IsPinned := LIsSel;
         LItem.IsAttack := True;
-        LItem.Colors := DrumFaceColors(LCell.Drums[J].Drum, LItem.IsActive);
+        if FShowBlameOverlay and (LookupCellBlameColor(3 + LCell.Drums[J].Drum, I) > 0) then
+        begin
+          LItem.Colors := BlameFaceColors(LookupCellBlameColor(3 + LCell.Drums[J].Drum, I), LItem.IsActive);
+          LItem.IsPinned := True;
+        end
+        else
+          LItem.Colors := DrumFaceColors(LCell.Drums[J].Drum, LItem.IsActive);
         LItem.Alpha := 0.96;
+        if (LCell.Drums[J].Drum >= 0) and (LCell.Drums[J].Drum <= 2) and FMutedParts[3 + LCell.Drums[J].Drum] then
+          LItem.Alpha := 0.16;
         LItem.Depth := ProjectVoxelPoint((LItem.X0 + LItem.X1) * 0.5,
           (LItem.Y0 + LItem.Y1) * 0.5, (LItem.Z0 + LItem.Z1) * 0.5,
           FCam, LOriginX, LOriginY, LBaseScale).Depth;
@@ -1848,8 +1907,9 @@ begin
       DrawPrism(LCtx, LVoxQueue[I], LOriginX, LOriginY, LBaseScale, LFaces, True);
   end;
 
-  // Live Playhead Curtain + Vertical Multi-Graph Coupling Beams
+  // Live Playhead Curtain + Inpaint Selection Cage + Vertical Multi-Graph Coupling Beams
   DrawCouplingBeams(LCtx, LOriginX, LOriginY, LBaseScale, LG1BaseZ, LG3BaseZ);
+  DrawInpaintSelectionCage(LCtx, LOriginX, LOriginY, LBaseScale, LG1BaseZ, LMaxZ);
   DrawPlayheadCurtain(LCtx, LOriginX, LOriginY, LBaseScale, LMaxZ);
 
   // =========================================================================
@@ -2245,6 +2305,166 @@ begin
   EmitHud(True);
 end;
 
+function TStudioVoxelLattice3D.LookupCellBlameColor(const APart, ACell: Integer): Integer;
+var
+  LRow: TJSArray;
+  LRev: Integer;
+begin
+  Result := 0;
+  if (FBlameCells = nil) or (APart < 0) or (APart >= FBlameCells.Length) then Exit;
+  if not isArray(FBlameCells[APart]) then Exit;
+  LRow := TJSArray(FBlameCells[APart]);
+  if (ACell < 0) or (ACell >= LRow.Length) then Exit;
+  if not isNumber(LRow[ACell]) then Exit;
+  LRev := Trunc(Double(LRow[ACell]));
+  if (LRev <= 0) or (LRev >= Length(FBlameColorByRev)) then Exit;
+  Result := FBlameColorByRev[LRev];
+end;
+
+procedure TStudioVoxelLattice3D.DrawInpaintSelectionCage(const ACtx: TJSCanvasRenderingContext2D;
+  const AOriginX, AOriginY, ABaseScale, AG1BaseZ, AMaxZ: Double);
+var
+  LX0, LX1, LY0, LY1, LZ0, LZ1: Double;
+  P000, P100, P110, P010, P001, P101, P111, P011: TVoxelProjected;
+  LHasTarget: Boolean;
+  I, LMinP, LMaxP: Integer;
+begin
+  if (FHighlightStartCell < 0) or (FHighlightEndCell < FHighlightStartCell) then Exit;
+  LX0 := Double(FHighlightStartCell);
+  LX1 := Double(FHighlightEndCell + 1);
+  LHasTarget := False;
+  LMinP := 5;
+  LMaxP := 0;
+  for I := 0 to 5 do
+    if FTargetedParts[I] then
+    begin
+      LHasTarget := True;
+      if I < LMinP then LMinP := I;
+      if I > LMaxP then LMaxP := I;
+    end;
+  if LHasTarget then
+  begin
+    LY0 := Double(LMinP) - 0.44;
+    LY1 := Double(LMaxP) + 0.44;
+  end
+  else
+  begin
+    LY0 := -0.46;
+    LY1 := 5.46;
+  end;
+  LZ0 := Max(0.05, AG1BaseZ - 0.08);
+  LZ1 := Max(AG1BaseZ + 2.6, AMaxZ * 0.86);
+
+  P000 := ProjectVoxelPoint(LX0, LY0, LZ0, FCam, AOriginX, AOriginY, ABaseScale);
+  P100 := ProjectVoxelPoint(LX1, LY0, LZ0, FCam, AOriginX, AOriginY, ABaseScale);
+  P110 := ProjectVoxelPoint(LX1, LY1, LZ0, FCam, AOriginX, AOriginY, ABaseScale);
+  P010 := ProjectVoxelPoint(LX0, LY1, LZ0, FCam, AOriginX, AOriginY, ABaseScale);
+
+  P001 := ProjectVoxelPoint(LX0, LY0, LZ1, FCam, AOriginX, AOriginY, ABaseScale);
+  P101 := ProjectVoxelPoint(LX1, LY0, LZ1, FCam, AOriginX, AOriginY, ABaseScale);
+  P111 := ProjectVoxelPoint(LX1, LY1, LZ1, FCam, AOriginX, AOriginY, ABaseScale);
+  P011 := ProjectVoxelPoint(LX0, LY1, LZ1, FCam, AOriginX, AOriginY, ABaseScale);
+
+  ACtx.save;
+  ACtx.fillStyle := 'rgba(34,211,238,0.14)';
+  ACtx.beginPath;
+  ACtx.moveTo(P000.X, P000.Y);
+  ACtx.lineTo(P100.X, P100.Y);
+  ACtx.lineTo(P110.X, P110.Y);
+  ACtx.lineTo(P010.X, P010.Y);
+  ACtx.closePath;
+  ACtx.fill;
+
+  ACtx.fillStyle := 'rgba(167,139,250,0.09)';
+  ACtx.beginPath;
+  ACtx.moveTo(P000.X, P000.Y); ACtx.lineTo(P010.X, P010.Y);
+  ACtx.lineTo(P011.X, P011.Y); ACtx.lineTo(P001.X, P001.Y);
+  ACtx.closePath; ACtx.fill;
+  ACtx.beginPath;
+  ACtx.moveTo(P100.X, P100.Y); ACtx.lineTo(P110.X, P110.Y);
+  ACtx.lineTo(P111.X, P111.Y); ACtx.lineTo(P101.X, P101.Y);
+  ACtx.closePath; ACtx.fill;
+
+  ACtx.strokeStyle := 'rgba(34,211,238,0.85)';
+  ACtx.lineWidth := 1.6;
+  ACtx.beginPath;
+  ACtx.moveTo(P000.X, P000.Y); ACtx.lineTo(P100.X, P100.Y);
+  ACtx.lineTo(P110.X, P110.Y); ACtx.lineTo(P010.X, P010.Y); ACtx.closePath;
+  ACtx.moveTo(P001.X, P001.Y); ACtx.lineTo(P101.X, P101.Y);
+  ACtx.lineTo(P111.X, P111.Y); ACtx.lineTo(P011.X, P011.Y); ACtx.closePath;
+  ACtx.moveTo(P000.X, P000.Y); ACtx.lineTo(P001.X, P001.Y);
+  ACtx.moveTo(P100.X, P100.Y); ACtx.lineTo(P101.X, P101.Y);
+  ACtx.moveTo(P110.X, P110.Y); ACtx.lineTo(P111.X, P111.Y);
+  ACtx.moveTo(P010.X, P010.Y); ACtx.lineTo(P011.X, P011.Y);
+  ACtx.stroke;
+  ACtx.restore;
+end;
+
+procedure TStudioVoxelLattice3D.SetHighlightRange(const AStartCell, AEndCell: Integer);
+begin
+  if (FHighlightStartCell = AStartCell) and (FHighlightEndCell = AEndCell) then Exit;
+  FHighlightStartCell := AStartCell;
+  FHighlightEndCell := AEndCell;
+  FDirty := True;
+  Render;
+end;
+
+procedure TStudioVoxelLattice3D.SetPartStates(const AMuted, ATargeted: array of Boolean);
+var
+  I: Integer;
+begin
+  for I := 0 to 5 do
+  begin
+    if I <= High(AMuted) then FMutedParts[I] := AMuted[I] else FMutedParts[I] := False;
+    if I <= High(ATargeted) then FTargetedParts[I] := ATargeted[I] else FTargetedParts[I] := False;
+  end;
+  FDirty := True;
+  Render;
+end;
+
+procedure TStudioVoxelLattice3D.SetBlameData(const ABlameCells, ACommits: TJSArray; const AShow: Boolean);
+var
+  I, LRev, LCol: Integer;
+  LC: TJSObject;
+begin
+  FBlameCells := ABlameCells;
+  FShowBlameOverlay := AShow;
+  SetLength(FBlameColorByRev, 0);
+  if ACommits <> nil then
+  begin
+    SetLength(FBlameColorByRev, ACommits.Length + 2);
+    for I := 0 to ACommits.Length - 1 do
+    begin
+      if isObject(ACommits[I]) then
+      begin
+        LC := TJSObject(ACommits[I]);
+        LRev := Trunc(JNum(LC, 'rev_index', I));
+        LCol := Trunc(JNum(LC, 'color_index', 0));
+        if (LRev >= 0) and (LRev < Length(FBlameColorByRev)) then
+          FBlameColorByRev[LRev] := LCol;
+      end;
+    end;
+  end;
+  FDirty := True;
+  Render;
+end;
+
+procedure TStudioVoxelLattice3D.ToggleBlameOverlay;
+begin
+  FShowBlameOverlay := not FShowBlameOverlay;
+  FDirty := True;
+  Render;
+end;
+
+procedure TStudioVoxelLattice3D.FocusCell(const ACellIndex: Integer);
+begin
+  FCam.FollowPlayhead := False;
+  FCam.TargetCell := Max(0.0, Double(ACellIndex));
+  FCam.CenterCell := FCam.TargetCell;
+  FDirty := True;
+  Render;
+end;
+
 procedure TStudioVoxelLattice3D.ClearSelection;
 begin
   if FSelected.Kind = vkNone then Exit;
@@ -2256,13 +2476,22 @@ end;
 
 function TStudioVoxelLattice3D.CurrentHud: TVoxelHudSnapshot;
 var
-  LBarIdx, LClampedBar: Integer;
+  LBarIdx, LClampedBar, LCellsPerBar: Integer;
 begin
   Result.CellIndex := FPlayCell;
   Result.TotalCells := Max(Length(FCells), FTotalCells);
-  LBarIdx := FPlayCell div 8;
+  if (Length(FBars) > 0) and (Result.TotalCells > 0) then
+  begin
+    LCellsPerBar := Max(1, Round(Result.TotalCells / Length(FBars)));
+    LBarIdx := FPlayCell div LCellsPerBar;
+    Result.BarCount := Length(FBars);
+  end
+  else
+  begin
+    LBarIdx := FPlayCell div 8;
+    Result.BarCount := Max(1, (Result.TotalCells + 7) div 8);
+  end;
   Result.BarIndex := LBarIdx;
-  Result.BarCount := Max(Length(FBars), (Result.TotalCells + 7) div 8);
   Result.BaseBpm := FBaseBpm;
   Result.BarBpm := FBaseBpm;
   Result.HasGraph2 := FHasGraph2;
@@ -2304,9 +2533,13 @@ end;
 
 procedure TStudioVoxelLattice3D.EmitHud(const AForce: Boolean);
 var
-  LBarIdx: Integer;
+  LBarIdx, LCellsPerBar: Integer;
 begin
-  LBarIdx := FPlayCell div 8;
+  if (Length(FBars) > 0) and (Max(Length(FCells), FTotalCells) > 0) then
+    LCellsPerBar := Max(1, Round(Max(Length(FCells), FTotalCells) / Length(FBars)))
+  else
+    LCellsPerBar := 8;
+  LBarIdx := FPlayCell div LCellsPerBar;
   if (not AForce) and (FPlayCell = FLastHudCell) and (LBarIdx = FLastHudBar) and
      (FPlaying = FLastHudPlaying) then
     Exit;

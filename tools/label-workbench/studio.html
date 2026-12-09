@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=49">
+  <link rel="stylesheet" href="studio.css?v=51">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -170,6 +170,16 @@ SOFTWARE.
       <symbol id="ico-calendar" viewBox="0 0 24 24">
         <rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/>
         <line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
+      </symbol>
+      <symbol id="ico-brush" viewBox="0 0 24 24">
+        <path d="M18.37 2.63a2.12 2.12 0 0 1 3 3L11.5 15.5l-4 1 1-4z"/>
+        <path d="M7.5 16.5c-1.8 0-3.2 1.2-3.5 3.1-.1.5-.6.9-1.1.9H2.5c1.2 1.4 3.1 2 5 2 2.8 0 4.5-1.7 4.5-4 0-1.1-.4-2-1.2-2.6"/>
+      </symbol>
+      <symbol id="ico-git-branch" viewBox="0 0 24 24">
+        <line x1="6" y1="3" x2="6" y2="15"/>
+        <circle cx="18" cy="6" r="3"/>
+        <circle cx="6" cy="18" r="3"/>
+        <path d="M18 9a9 9 0 0 1-9 9"/>
       </symbol>
     </defs>
   </svg>
@@ -503,6 +513,10 @@ SOFTWARE.
                 <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-folder-plus"/></svg>
                 <span>New Album</span>
               </button>
+              <button id="btn-stage-open-inpaint" type="button" class="btn btn-primary" title="Open Multi-Track Guided Inpaint Studio with 3D Voxel Graph and Git-Blame History">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-brush"/></svg>
+                <span>Inpaint Studio</span>
+              </button>
               <button type="button" class="btn" data-stage-mode="sandbox" title="Open interactive 3D WFC Sandbox">
                 <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
                 <span>3D Sandbox</span>
@@ -690,7 +704,11 @@ SOFTWARE.
         <div id="xray-lineage-bar" class="xray-lineage-bar card" hidden></div>
 
         <div class="stage-mode-bar">
-          <div class="segmented-group" role="tablist" aria-label="Song X-Ray view">
+          <div class="segmented-group" role="tablist" aria-label="Song Studio view">
+            <button type="button" class="seg-btn" data-graph-mode="inpaint" role="tab" aria-selected="false">
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-brush"/></svg>
+              <span>Guided Inpaint</span>
+            </button>
             <button type="button" class="seg-btn active" data-graph-mode="xray" role="tab" aria-selected="true">
               <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-activity"/></svg>
               <span>Song WFC X-Ray &amp; Style Blender</span>
@@ -699,6 +717,207 @@ SOFTWARE.
               <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-layers"/></svg>
               <span>3D Lattice Lab</span>
             </button>
+          </div>
+        </div>
+
+        <!-- GRAPH PANEL 0: MULTI-TRACK GUIDED INPAINTING STUDIO (REUSED 3D VOXEL + DAW + GIT-BLAME) -->
+        <div id="graph-inpaint-panel" class="stage-panel inpaint-studio-panel" hidden>
+          <!-- Top Docked Reused 3D Voxel Visualizer -->
+          <div id="inpaint-voxel-wrap" class="voxel-stage-wrap inpaint-voxel-wrap card">
+            <canvas id="inpaint-voxel-canvas" class="voxel-lattice-canvas" aria-label="Live 3D Multi-Graph Voxel Visualizer for Guided Inpainting"></canvas>
+            <div class="voxel-hud-top">
+              <div class="voxel-hud-group" role="group" aria-label="3D voxel strata and blame">
+                <button id="btn-inp-vox-g1" type="button" class="voxel-pill active" title="Toggle Graph 1 Notes &amp; Drums">G1 Notes</button>
+                <button id="btn-inp-vox-g2" type="button" class="voxel-pill active" title="Toggle Graph 2 Arc &amp; Feel Floor">G2 Arc</button>
+                <button id="btn-inp-vox-g3" type="button" class="voxel-pill active" title="Toggle Graph 3 Phrase Canopy">G3 Phrase</button>
+                <button id="btn-inp-vox-explode" type="button" class="voxel-pill" title="Explode vertical graph strata">Explode</button>
+                <button id="btn-inp-vox-blame" type="button" class="voxel-pill active" title="Color edited 3D voxels by Git-Blame revision">Blame 3D</button>
+              </div>
+              <div class="voxel-hud-group">
+                <span id="inp-vox-live-badge" class="voxel-pill voxel-live-pill">Bar 1 · — BPM</span>
+                <button id="btn-inp-vox-mode" type="button" class="voxel-pill active" title="Switch 1-finger drag between Timeline Drag and 3D Orbit">Drag</button>
+                <button id="btn-inp-vox-follow" type="button" class="voxel-pill active" title="Auto-follow playhead during playback">Follow</button>
+                <button id="btn-inp-vox-reset" type="button" class="voxel-pill" title="Reset 3D camera angle">Reset</button>
+                <button id="btn-inp-vox-expand" type="button" class="voxel-pill" title="Expand or compact 3D voxel stage height">Expand 3D</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Multi-Track DAW Explorer & Live 6-Stem Mixer -->
+          <div class="card inpaint-daw-card">
+            <div class="inpaint-toolbar">
+              <div class="inpaint-transport-group" role="group" aria-label="Multi-track transport">
+                <button id="btn-inp-play" type="button" class="btn btn-primary btn-sm">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-play"/></svg> Play
+                </button>
+                <button id="btn-inp-stop" type="button" class="btn btn-sm" title="Stop and return to selection start" aria-label="Stop playback">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-stop"/></svg>
+                </button>
+                <button id="btn-inp-loop" type="button" class="btn btn-sm btn-toggle active" title="Loop selected bars during playback">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-loop"/></svg> Loop Sel
+                </button>
+                <button id="btn-inp-prev-bar" type="button" class="mini-btn" title="Jump to previous bar">|&lt;</button>
+                <button id="btn-inp-next-bar" type="button" class="mini-btn" title="Jump to next bar">&gt;|</button>
+                <span id="inp-clock-readout" class="inpaint-clock-pill">Bar 1 · 00:00.0 / 00:32.0</span>
+                <span id="inp-stem-status-pill" class="badge inpaint-stem-pill">Loading stems…</span>
+              </div>
+
+              <div class="inpaint-view-group" role="group" aria-label="Timeline snap, zoom and git blame">
+                <label class="inpaint-snap-pill" title="Selection snap granularity">
+                  <span>Snap</span>
+                  <select id="inp-snap-select" aria-label="Selection snap grid">
+                    <option value="bar" selected>Bar</option>
+                    <option value="half">½ Bar</option>
+                    <option value="beat">Beat</option>
+                    <option value="step">Step</option>
+                  </select>
+                </label>
+                <button id="btn-inp-zoom-out" type="button" class="mini-btn" title="Zoom out (Ctrl + Wheel)">−</button>
+                <span id="inp-zoom-readout" class="inpaint-zoom-readout">1.0×</span>
+                <button id="btn-inp-zoom-in" type="button" class="mini-btn" title="Zoom in (Ctrl + Wheel)">+</button>
+                <button id="btn-inp-zoom-fit" type="button" class="mini-btn" title="Zoom to fit selected bars">Fit</button>
+                <button id="btn-inp-zoom-full" type="button" class="mini-btn" title="Show full song timeline">Full</button>
+                <button id="btn-inp-blame-toggle" type="button" class="mini-btn active" title="Toggle Git-Blame revision ribbons across tracks">Blame</button>
+              </div>
+            </div>
+
+            <!-- Full-Song Overview Minimap -->
+            <div class="inpaint-minimap-wrap" title="Click or drag minimap to pan zoomed timeline">
+              <canvas id="inpaint-minimap-canvas" class="inpaint-minimap-canvas" height="28" aria-label="Full song overview minimap"></canvas>
+            </div>
+
+            <!-- Synchronized Sticky 6-Track Mixer Headers + Interactive Multi-Track Timeline Canvas -->
+            <div class="inpaint-lanes-shell">
+              <div class="inpaint-headers-col">
+                <div class="inpaint-ruler-corner">
+                  <span>TRACKS</span>
+                  <span class="inpaint-ruler-hint">M · S · Paint</span>
+                </div>
+                <div id="inpaint-track-headers" class="inpaint-track-headers"></div>
+              </div>
+              <div class="inpaint-canvas-col">
+                <canvas id="inpaint-tracks-canvas" class="inpaint-tracks-canvas" aria-label="Interactive multi-track piano roll, stem waveforms, selection handles, and Git-Blame ribbons"></canvas>
+              </div>
+            </div>
+
+            <!-- Inline Clickable Git-Blame Span Inspector (hidden until user clicks a blame ribbon) -->
+            <div id="inp-blame-inspector" class="inpaint-blame-inspector" hidden></div>
+
+            <div class="inpaint-daw-legend">
+              <span><strong>Scrub:</strong> drag top bar ruler</span>
+              <span><strong>Select region:</strong> drag any track lane or resize cyan edges</span>
+              <span><strong>Zoom / Pan:</strong> Ctrl+Wheel zoom · Shift+Wheel pan</span>
+              <span><strong>Git Blame:</strong> click any colored top ribbon on a track to inspect or revert that part</span>
+            </div>
+          </div>
+
+          <!-- Bottom 2-Column Studio Deck: Guided WFC Inpaint Console + Git-Blame Version History -->
+          <div class="inpaint-deck-grid">
+            <!-- Left: Guided WFC Re-Imagine Console -->
+            <div class="card inpaint-console-card">
+              <div class="card-head">
+                <div>
+                  <h2>Guided WFC Inpaint</h2>
+                  <p class="muted">Re-imagine only the selected bars &amp; armed tracks through the learned WFC graph while all other parts remain bit-exact.</p>
+                </div>
+                <span id="inp-sel-badge" class="badge inpaint-sel-badge">Bars 1–4</span>
+              </div>
+
+              <div class="inpaint-targets-strip">
+                <div class="inpaint-targets-copy">
+                  <span class="field-k">Armed Tracks</span>
+                  <strong id="inp-targets-readout" class="inpaint-targets-readout">Lead</strong>
+                </div>
+                <div class="inpaint-preset-pills" role="group" aria-label="Quick track target presets">
+                  <button id="btn-inp-preset-lead" type="button" class="mini-btn">Lead</button>
+                  <button id="btn-inp-preset-chords" type="button" class="mini-btn">Chords</button>
+                  <button id="btn-inp-preset-rhythm" type="button" class="mini-btn">Rhythm</button>
+                  <button id="btn-inp-preset-melodic" type="button" class="mini-btn">Melodic</button>
+                  <button id="btn-inp-preset-all" type="button" class="mini-btn">All 6</button>
+                </div>
+              </div>
+
+              <div class="inpaint-form-grid">
+                <label class="field field-wide">
+                  <span>Revision Commit Label (optional)</span>
+                  <input id="inp-commit-label" type="text" maxlength="64" placeholder="e.g. Wilder Fuzz Lead Solo · Bars 5-8">
+                </label>
+
+                <label class="field">
+                  <span>WFC Seed</span>
+                  <div class="inpaint-seed-row">
+                    <input id="inp-seed" type="number" min="1" max="9999999" value="2027">
+                    <button id="btn-inp-seed-reroll" type="button" class="mini-btn" title="Roll a fresh deterministic WFC seed">
+                      <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-shuffle"/></svg>
+                    </button>
+                  </div>
+                </label>
+
+                <label class="field">
+                  <span>Render Engine</span>
+                  <select id="inp-engine-select">
+                    <option value="inherit" selected>Inherit Parent Engine</option>
+                    <option value="studio">Physical · Studio 96 kHz</option>
+                    <option value="draft">Physical · Draft 48 kHz</option>
+                    <option value="off">Legacy Synth (Fast)</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span class="inpaint-slider-head"><span>Rhythm Activity Bias</span><strong id="inp-activity-val">0</strong></span>
+                  <input id="inp-activity" type="range" min="-100" max="100" step="5" value="0">
+                </label>
+
+                <label class="field">
+                  <span class="inpaint-slider-head"><span>Tonic Center Bias</span><strong id="inp-tonic-val">0</strong></span>
+                  <input id="inp-tonic-bias" type="range" min="-100" max="100" step="5" value="0">
+                </label>
+
+                <label class="field">
+                  <span>Min MIDI Pitch (0–127)</span>
+                  <input id="inp-min-pitch" type="number" min="0" max="127" value="0">
+                </label>
+
+                <label class="field">
+                  <span>Max MIDI Pitch (0–127)</span>
+                  <input id="inp-max-pitch" type="number" min="0" max="127" value="127">
+                </label>
+              </div>
+
+              <div class="inpaint-toggles-row">
+                <label class="fx-toggle"><input id="inp-harmony" type="checkbox"> <span>Re-solve Harmony Graph</span></label>
+                <label class="fx-toggle"><input id="inp-rhythm" type="checkbox"> <span>Re-solve Rhythm Graph</span></label>
+                <label class="fx-toggle"><input id="inp-harm-guard" type="checkbox" checked> <span>Harmonic Clash Guard</span></label>
+              </div>
+
+              <div class="inpaint-run-foot">
+                <span id="inp-panel-status" class="inpaint-status-text muted">Select bars and armed tracks, then click Re-Imagine Selection.</span>
+                <button id="btn-inp-run" type="button" class="btn btn-primary inpaint-run-btn">
+                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-brush"/></svg>
+                  <span>Re-Imagine Selection</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Right: Non-Destructive Git-Blame History & Per-Track Surgical Revert -->
+            <div class="card inpaint-history-card">
+              <div class="card-head">
+                <div>
+                  <h2><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-git-branch"/></svg> Revision History &amp; Git Blame</h2>
+                  <p class="muted">Every inpaint and revert creates a new immutable revision. Revert any individual track/edit surgically or jump between versions.</p>
+                </div>
+                <div class="inpaint-history-head-acts">
+                  <span id="inp-depth-badge" class="badge">Depth 0 / 24</span>
+                  <button id="btn-inp-compare-v0" type="button" class="mini-btn" disabled title="Jump back to original v0 root track">Compare v0</button>
+                  <button id="btn-inp-refresh-history" type="button" class="mini-btn" title="Refresh revision history">
+                    <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div id="inp-history-list" class="inpaint-history-list">
+                <p class="muted">Select a track to inspect its revision tree and per-track Git Blame.</p>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -1755,6 +1974,9 @@ SOFTWARE.
           </div>
         </div>
         <div class="tools-drawer-head-actions">
+          <button id="btn-tools-open-inpaint" type="button" class="btn btn-sm btn-primary" title="Open Multi-Track Guided Inpaint Studio">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-brush"/></svg> Inpaint
+          </button>
           <button id="btn-tools-open-xray" type="button" class="btn btn-sm btn-accent">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-layers"/></svg> Full X-Ray
           </button>
@@ -2220,6 +2442,10 @@ SOFTWARE.
       </div>
 
       <div class="np-actions">
+        <button id="btn-np-inpaint" type="button" class="btn np-inpaint-btn" title="Open Guided Inpaint Studio for current track">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-brush"/></svg>
+          <span>Inpaint</span>
+        </button>
         <button id="btn-np-xray" type="button" class="btn np-xray-btn" title="Open Graph X-Ray for current track">
           <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-layers"/></svg>
           <span>X-Ray</span>
@@ -2768,7 +2994,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=49"></script>
+  <script src="studio.js?v=51"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;
