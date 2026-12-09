@@ -376,7 +376,7 @@ begin
       Result.Add('dynamic_range_db', RoundN(LDynRangeDb, 2));
       Result.Add('clipping_samples', LClipCount);
       Result.Add('silence_pct', RoundN(LSilencePct, 1));
-      Result.Add('dc_offset', RoundN(IfThen(LFramesDone > 0, 0.5 * (LSumL + LSumR) / LFramesDone, 0.0), 5));
+      Result.Add('dc_offset', RoundN(IfThen(LFramesDone > 0, 0.5 * (LSumL + LSumR) / Double(Max(Int64(1), LFramesDone)), 0.0), 5));
       Result.Add('stereo_correlation', RoundN(LStereoCorr, 3));
       Result.Add('stereo_width_pct', RoundN(LStereoWidthPct, 1));
       Result.Add('spectral_centroid_hz', RoundN(LCentroidHz, 1));
@@ -1375,12 +1375,12 @@ begin
       LSummary.Add('peak_dbfs', RoundN(LPeakAllDb, 2));
       LSummary.Add('rms_dbfs', RoundN(LRmsAllDb, 2));
       LSummary.Add('rms_span_db', RoundN(Max(0.0, LMaxRms - LMinRms), 2));
-      LSummary.Add('centroid_mean_hz', RoundN(IfThen(LActiveBins > 0, LCentSumAll / Double(LActiveBins), 0.0), 1));
+      LSummary.Add('centroid_mean_hz', RoundN(IfThen(LActiveBins > 0, LCentSumAll / Double(Max(1, LActiveBins)), 0.0), 1));
       LSummary.Add('centroid_span_hz', RoundN(Max(0.0, LMaxCent - LMinCent), 1));
-      LSummary.Add('stereo_corr_mean', RoundN(IfThen(LCorrCount > 0, LCorrSum / Double(LCorrCount), 1.0), 3));
+      LSummary.Add('stereo_corr_mean', RoundN(IfThen(LCorrCount > 0, LCorrSum / Double(Max(1, LCorrCount)), 1.0), 3));
       LSummary.Add('stereo_corr_min', RoundN(LCorrMin, 3));
-      LSummary.Add('silence_pct', RoundN(IfThen(LTotalFrames > 0, (Double(LSilentAll) / Double(LTotalFrames)) * 100.0, 100.0), 1));
-      LSummary.Add('dc_offset', RoundN(IfThen(LTotalFrames > 0, 0.5 * (LSumLAll + LSumRAll) / Double(LTotalFrames), 0.0), 5));
+      LSummary.Add('silence_pct', RoundN(IfThen(LTotalFrames > 0, (Double(LSilentAll) / Double(Max(Int64(1), LTotalFrames))) * 100.0, 100.0), 1));
+      LSummary.Add('dc_offset', RoundN(IfThen(LTotalFrames > 0, 0.5 * (LSumLAll + LSumRAll) / Double(Max(Int64(1), LTotalFrames)), 0.0), 5));
       LSummary.Add('unique_chroma_count', LUniqueChroma);
       LChromaArr := TJSONArray.Create;
       for K := 0 to 11 do LChromaArr.Add(RoundN(LGlobalChroma[K], 3));
@@ -1388,7 +1388,7 @@ begin
 
       LRepObj := TJSONObject.Create;
       Result.Add('repetition', LRepObj);
-      LRepObj.Add('repetition_score_01', RoundN(IfThen(LPairCount > 0, LSimSum / Double(LPairCount), 0.0), 3));
+      LRepObj.Add('repetition_score_01', RoundN(IfThen(LPairCount > 0, LSimSum / Double(Max(1, LPairCount)), 0.0), 3));
       LRepObj.Add('novelty_mean', RoundN(LNovMean, 3));
       LRepObj.Add('longest_static_run_sec', RoundN(LLongestStaticSec, 1));
       LSecBounds := TJSONArray.Create;
@@ -1939,40 +1939,40 @@ var
     Result := TJSONObject.Create;
     Result.Add('note_count', NN);
     Result.Add('one_cell_blip_count', LOneCell);
-    Result.Add('one_cell_blip_pct', RoundN(IfThen(NN > 0, (Double(LOneCell) / Double(NN)) * 100.0, 0.0), 1));
-    Result.Add('mean_note_cells', RoundN(IfThen(NN > 0, Double(LCellSum) / Double(NN), 0.0), 2));
+    Result.Add('one_cell_blip_pct', RoundN(IfThen(NN > 0, (Double(LOneCell) / Double(Max(1, NN))) * 100.0, 0.0), 1));
+    Result.Add('mean_note_cells', RoundN(IfThen(NN > 0, Double(LCellSum) / Double(Max(1, NN)), 0.0), 2));
     Result.Add('phrase_count', LPhrCount);
     Result.Add('orphan_phrase_count', LOrphanPhr);
-    Result.Add('orphan_phrase_pct', RoundN(IfThen(LPhrCount > 0, (Double(LOrphanPhr) / Double(LPhrCount)) * 100.0, 0.0), 1));
-    Result.Add('mean_phrase_notes', RoundN(IfThen(LPhrCount > 0, Double(NN) / Double(LPhrCount), 0.0), 2));
+    Result.Add('orphan_phrase_pct', RoundN(IfThen(LPhrCount > 0, (Double(LOrphanPhr) / Double(Max(1, LPhrCount))) * 100.0, 0.0), 1));
+    Result.Add('mean_phrase_notes', RoundN(IfThen(LPhrCount > 0, Double(NN) / Double(Max(1, LPhrCount)), 0.0), 2));
     Result.Add('unique_pitch_classes', LUniqPC);
 
     LMetObj := TJSONObject.Create;
     LBeatArr := TJSONArray.Create;
     for B := 0 to 7 do LBeatArr.Add(LBeatCounts[B]);
     LMetObj.Add('beat_mod8_counts', LBeatArr);
-    LMetObj.Add('strong_beat_pct', RoundN(IfThen(NN > 0, (Double(LStrongBeats) / Double(NN)) * 100.0, 0.0), 1));
+    LMetObj.Add('strong_beat_pct', RoundN(IfThen(NN > 0, (Double(LStrongBeats) / Double(Max(1, NN))) * 100.0, 0.0), 1));
     LMetObj.Add('metric_entropy_01', RoundN(LMetricEnt01, 3));
     Result.Add('metric_anchor', LMetObj);
 
     LContObj := TJSONObject.Create;
     LContObj.Add('interval_count', LIntTotal);
-    LContObj.Add('repeat_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntRep) / Double(LIntTotal)) * 100.0, 0.0), 1));
-    LContObj.Add('stepwise_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntStep) / Double(LIntTotal)) * 100.0, 0.0), 1));
-    LContObj.Add('mid_interval_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntMid) / Double(LIntTotal)) * 100.0, 0.0), 1));
-    LContObj.Add('big_leap_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntBig) / Double(LIntTotal)) * 100.0, 0.0), 1));
-    LContObj.Add('mean_abs_interval_st', RoundN(IfThen(LIntTotal > 0, Double(LIntSum) / Double(LIntTotal), 0.0), 2));
+    LContObj.Add('repeat_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntRep) / Double(Max(1, LIntTotal))) * 100.0, 0.0), 1));
+    LContObj.Add('stepwise_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntStep) / Double(Max(1, LIntTotal))) * 100.0, 0.0), 1));
+    LContObj.Add('mid_interval_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntMid) / Double(Max(1, LIntTotal))) * 100.0, 0.0), 1));
+    LContObj.Add('big_leap_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntBig) / Double(Max(1, LIntTotal))) * 100.0, 0.0), 1));
+    LContObj.Add('mean_abs_interval_st', RoundN(IfThen(LIntTotal > 0, Double(LIntSum) / Double(Max(1, LIntTotal)), 0.0), 2));
     Result.Add('contour', LContObj);
 
     if ARoleIdx = 2 then
     begin
       LHarmFitObj := TJSONObject.Create;
-      LHarmFitObj.Add('chord_tone_pct', RoundN(IfThen(NN > 0, (Double(LChordTones) / Double(NN)) * 100.0, 0.0), 1));
-      LHarmFitObj.Add('minor2nd_clash_pct', RoundN(IfThen(NN > 0, (Double(LM2Clash) / Double(NN)) * 100.0, 0.0), 1));
-      LHarmFitObj.Add('tritone_clash_pct', RoundN(IfThen(NN > 0, (Double(LTritone) / Double(NN)) * 100.0, 0.0), 1));
-      LHarmFitObj.Add('phrase_end_chord_tone_pct', RoundN(IfThen(LPhrCount > 0, (Double(LPhrEndChord) / Double(LPhrCount)) * 100.0, 0.0), 1));
-      LHarmFitObj.Add('unresolved_phrase_end_pct', RoundN(IfThen(LPhrCount > 0, (Double(LPhrEndUnres) / Double(LPhrCount)) * 100.0, 0.0), 1));
-      LHarmFitObj.Add('phrase_end_clash_pct', RoundN(IfThen(LPhrCount > 0, (Double(LPhrEndClash) / Double(LPhrCount)) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('chord_tone_pct', RoundN(IfThen(NN > 0, (Double(LChordTones) / Double(Max(1, NN))) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('minor2nd_clash_pct', RoundN(IfThen(NN > 0, (Double(LM2Clash) / Double(Max(1, NN))) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('tritone_clash_pct', RoundN(IfThen(NN > 0, (Double(LTritone) / Double(Max(1, NN))) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('phrase_end_chord_tone_pct', RoundN(IfThen(LPhrCount > 0, (Double(LPhrEndChord) / Double(Max(1, LPhrCount))) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('unresolved_phrase_end_pct', RoundN(IfThen(LPhrCount > 0, (Double(LPhrEndUnres) / Double(Max(1, LPhrCount))) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('phrase_end_clash_pct', RoundN(IfThen(LPhrCount > 0, (Double(LPhrEndClash) / Double(Max(1, LPhrCount))) * 100.0, 0.0), 1));
       Result.Add('harmony_fit', LHarmFitObj);
     end;
   end;
@@ -2139,7 +2139,7 @@ begin
       LHarmObj.Add('unique_chords', LUniqueChords);
       LHarmObj.Add('longest_chord_run_bars', LMaxRun);
       LHarmObj.Add('longest_chord_name', LMaxChord);
-      LHarmObj.Add('chord_change_pct', RoundN(IfThen(LBarCount > 1, (Double(LChordChanges) / Double(LBarCount - 1)) * 100.0, 0.0), 1));
+      LHarmObj.Add('chord_change_pct', RoundN(IfThen(LBarCount > 1, (Double(LChordChanges) / Double(Max(1, LBarCount - 1))) * 100.0, 0.0), 1));
       LHarmObj.Add('chord_hold_collapse', (LBarCount >= 16) and (LChordsNoteCount < Max(4, LBarCount div 8)));
       Result.Add('harmony_progression', LHarmObj);
 
