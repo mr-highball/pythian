@@ -78,7 +78,8 @@ function RevertStudioRetainedNotes(const ACatalogRoot, AJobId: String;
   - Bar grid with chord labels & Graph 2 Arc/Feel/BPM metadata
   - True per-track x per-cell Git-Blame spans & cell revision matrix
   - Full versioned commit history (v0..vK) & sibling branches off the same root }
-function BuildStudioInpaintHistory(const ACatalogRoot, AJobId: String): TJSONObject;
+function BuildStudioInpaintHistory(const ACatalogRoot, AJobId: String;
+  const AMaxPreviewCells: Integer = MaxStudioInpaintPreviewCells): TJSONObject;
 
 implementation
 
@@ -1072,7 +1073,8 @@ begin
     Result := CChromaNames[LRootPc];
 end;
 
-function BuildStudioInpaintHistory(const ACatalogRoot, AJobId: String): TJSONObject;
+function BuildStudioInpaintHistory(const ACatalogRoot, AJobId: String;
+  const AMaxPreviewCells: Integer): TJSONObject;
 type
   TRevEntry = record
     RevIndex: Integer;
@@ -1330,7 +1332,10 @@ begin
     { 3. Decode active score (preferring performed_decisions so UI matches heard audio 1:1!) }
     LActiveScore := LoadJobFlatScore(ACatalogRoot, AJobId, True, LActiveIsPerf);
     LFullN := LActiveScore.TotalCells;
-    LPreviewN := Min(LFullN, MaxStudioInpaintPreviewCells);
+    if AMaxPreviewCells <= 0 then
+      LPreviewN := LFullN
+    else
+      LPreviewN := Min(LFullN, AMaxPreviewCells);
 
     { 4. Compute true musical bar grid:
          - Use stitched multi-chapter production_graph.bars when complete (and exact

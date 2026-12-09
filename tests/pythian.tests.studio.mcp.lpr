@@ -633,7 +633,7 @@ begin
           if I = 10 then LSt := 'failed';
           LJ := TJSONObject.Create([
             'job_id', 'music-track-' + Format('%.2d', [I]),
-            'kind', 'instrumental_style',
+            'kind', IfThen(I = 6, 'instrumental_reperform', IfThen(I = 7, 'instrumental_regenerate', 'instrumental_style')),
             'status', LSt,
             'stage', IfThen(I = 9, 'render_audio_chapter_3', IfThen(I = 10, 'wfc_solve', 'completed')),
             'done', Int64(IfThen(I = 9, 14482656, 28965313)),
@@ -644,6 +644,16 @@ begin
             'duration_ms', Int64(603444),
             'error_message', IfThen(I = 10, 'Synthetic error on track 10', '')
           ]);
+          if I = 6 then
+            LJ.Add('provenance', TJSONObject.Create([
+              'parent_job_id', 'music-track-01',
+              'replay_source_job_id', 'music-track-01'
+            ]))
+          else if I = 7 then
+            LJ.Add('provenance', TJSONObject.Create([
+              'parent_job_id', 'music-track-06',
+              'replay_source_job_id', 'music-track-07'
+            ]));
           LArr.Add(LJ);
         end;
         LResp := TJSONObject.Create([
@@ -775,13 +785,19 @@ begin
       begin
         LResp := TJSONObject.Create([
           'job_id', QueryParam(LQuery, 'job'),
+          'root_job_id', 'music-track-01',
           'project_id', 'proj-mock-1',
           'project_revision', 1,
           'project_snapshot_sha256', StringOfChar('d', 64),
           'plan_sha256', StringOfChar('c', 64),
           'tonic', 7,
           'tempo_bpm', 118,
+          'duration_sec', 6.1,
+          'bar_count', 3,
+          'inpaint_depth', 2,
+          'max_inpaint_depth', 24,
           'music_frames', Int64(28800000),
+          'physical_modeling', TJSONObject.Create(['enabled', True, 'active', True, 'quality', 'draft']),
           'bars', TJSONArray.Create([
             TJSONObject.Create(['bar', 0, 'start_frame', Int64(0), 'end_frame', Int64(96000)]),
             TJSONObject.Create(['bar', 1, 'start_frame', Int64(96000), 'end_frame', Int64(192000)]),
@@ -789,6 +805,32 @@ begin
           ])
         ]);
       end
+
+      else if LPath = '/api/studio/score-audit' then
+        LResp := TJSONObject.Create([
+          'format', 'pythian.studio.score.audit.v1',
+          'job_id', QueryParam(LQuery, 'job'),
+          'total_cells', 2295,
+          'bar_count', 287,
+          'parts', TJSONObject.Create([
+            'lead', TJSONObject.Create([
+              'note_count', 320,
+              'phrase_count', 64,
+              'metric_entropy_01', 0.72,
+              'strong_beat_pct', 68.5,
+              'one_cell_blip_pct', 8.2,
+              'orphan_phrase_pct', 6.3,
+              'chord_tone_pct', 78.4,
+              'unresolved_phrase_end_pct', 9.4
+            ])
+          ]),
+          'harmony_progression', TJSONObject.Create([
+            'distinct_chords', 6,
+            'longest_chord_run_bars', 8.0,
+            'chord_hold_collapse', False
+          ]),
+          'flags', TJSONArray.Create(['healthy'])
+        ])
 
       else if LPath = '/api/studio/master' then
       begin
@@ -960,6 +1002,9 @@ begin
   AssertTrue(FormatCompactJsonFloat(-0.0) = '0', 'Formats -0.0 -> "0"');
   AssertTrue(FormatCompactJsonFloat(15.0) = '15', 'Formats 15.0 -> "15"');
   AssertTrue(FormatCompactJsonFloat(0.30000000000000004) = '0.3', 'Formats 0.30000000000000004 -> "0.3"');
+  AssertTrue(FormatCompactJsonFloat(116.300003) = '116.3', '[v53-OBS-03] Snaps Single-tail 116.300003 -> "116.3"');
+  AssertTrue(FormatCompactJsonFloat(899.900024) = '899.9', '[v53-OBS-03] Snaps Single-tail 899.900024 -> "899.9"');
+  AssertTrue(FormatCompactJsonFloat(0.000123) = '0.000123', '[v53-OBS-03] Preserves genuine small 6-decimal Double 0.000123');
 
   LObj := TJSONObject.Create([
     'peak_dbfs', -9.1800003051757812,
@@ -991,7 +1036,7 @@ var
   LTools: TJSONArray;
   I: Integer;
   LFoundBatchOrch, LFoundBatchAux, LFoundReperfLevels, LFoundGenWait: Boolean;
-  LFoundWavAudit, LFoundWavCompare: Boolean;
+  LFoundWavAudit, LFoundWavCompare, LFoundScoreAudit, LFoundRootLineage: Boolean;
   LToolCount: Integer;
   LFullXRaySize, LCompactXRaySize: Integer;
 begin
@@ -1015,6 +1060,12 @@ begin
         '[MCP-01] collaborator_mode removes duplicated root gated_operations');
       AssertTrue(LOut.Objects['collaborator_mode'].Objects['config'].Find('gated_operations') <> nil,
         '[MCP-01] collaborator_mode.config.gated_operations preserved');
+      LFoundRootLineage := False;
+      for I := 0 to LOut.Arrays['recent_jobs'].Count - 1 do
+        if LOut.Arrays['recent_jobs'].Objects[I].Get('job_id', '') = 'music-track-07' then
+          LFoundRootLineage := (LOut.Arrays['recent_jobs'].Objects[I].Get('root_job_id', '') = 'music-track-01');
+      AssertTrue(LFoundRootLineage,
+        '[v54-OBS-05] studio_overview traces true root_job_id="music-track-01" through reperform+inpaint chain');
     finally
       LOut.Free;
     end;
@@ -1110,7 +1161,7 @@ begin
     WriteLn('=== 5. [MCP-04], [MCP-10] & [MCP-12] Schema + batch_generate + reperform levels ===');
     LTools := BuildStudioMcpToolsList;
     LFoundBatchOrch := False; LFoundBatchAux := False; LFoundReperfLevels := False; LFoundGenWait := False;
-    LFoundWavAudit := False; LFoundWavCompare := False;
+    LFoundWavAudit := False; LFoundWavCompare := False; LFoundScoreAudit := False;
     LToolCount := LTools.Count;
     try
       for I := 0 to LTools.Count - 1 do
@@ -1127,14 +1178,17 @@ begin
         else if LTools.Objects[I].Get('name', '') = 'studio_wav_pattern_audit' then
           LFoundWavAudit := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('window_sec') <> nil
         else if LTools.Objects[I].Get('name', '') = 'studio_wav_compare' then
-          LFoundWavCompare := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('job_b') <> nil;
+          LFoundWavCompare := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('job_b') <> nil
+        else if LTools.Objects[I].Get('name', '') = 'studio_score_audit' then
+          LFoundScoreAudit := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('job_id') <> nil;
       end;
     finally
       LTools.Free;
     end;
-    AssertTrue(LToolCount = 60, '[v54] MCP tools list exposes 60 tools (got ' + IntToStr(LToolCount) + ')');
-    AssertTrue(StudioMcpServerVersion = '54.0.0', '[v54] MCP server version is 54.0.0');
-    AssertTrue(LFoundWavAudit and LFoundWavCompare, '[v54] studio_wav_pattern_audit & studio_wav_compare schemas registered');
+    AssertTrue(LToolCount = 61, '[v55] MCP tools list exposes 61 tools (got ' + IntToStr(LToolCount) + ')');
+    AssertTrue(StudioMcpServerVersion = '55.0.0', '[v55] MCP server version is 55.0.0');
+    AssertTrue(LFoundWavAudit and LFoundWavCompare and LFoundScoreAudit,
+      '[v55] studio_wav_pattern_audit, studio_wav_compare & studio_score_audit schemas registered');
     AssertTrue(LFoundBatchOrch and LFoundBatchAux, '[MCP-04] studio_batch_generate schema exposes orchestration_mode & aux_percussion');
     AssertTrue(LFoundReperfLevels, '[MCP-12] studio_reperform schema exposes levels');
     AssertTrue(LFoundGenWait, '[MCP-10] studio_generate_from_style schema exposes wait_timeout_sec');
@@ -1731,6 +1785,116 @@ begin
           '[v54] studio_wav_compare forwards job_a, job_b, master_a, master_b');
         AssertTrue(Abs(LOut.Objects['deltas'].Get('rms_db_delta', 0.0) - 2.45) < 0.01,
           '[v54] studio_wav_compare preserves numeric delta payload');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    WriteLn('=== 10. [v55] Score Audit, Compact Inpaint History, Part Pitch Ranges, Guards & Inherit Engine ===');
+    { [v54-MCP-01] studio_score_audit }
+    LArgs := TJSONObject.Create(['job_id', 'music-track-01']);
+    try
+      LOut := CallMcpTool(LProd, 'studio_score_audit', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil), '[v54-MCP-01] studio_score_audit succeeds');
+        AssertTrue(LOut.Get('format', '') = 'pythian.studio.score.audit.v1',
+          '[v54-MCP-01] studio_score_audit returns expected format');
+        AssertTrue(LOut.Get('total_cells', 0) = 2295, '[v54-MCP-01] studio_score_audit returns full total_cells');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    { [v54-OBS-03] studio_inpaint_history compact omits bars[] unless include_bars=true & reads inpaint_depth }
+    LArgs := TJSONObject.Create(['job_id', 'music-track-01', 'detail', 'compact']);
+    try
+      LOut := CallMcpTool(LProd, 'studio_inpaint_history', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut.Find('bars') = nil) and LOut.Get('bars_omitted', False),
+          '[v54-OBS-03] compact studio_inpaint_history omits bars[] by default');
+        AssertTrue((LOut.Get('depth', -1) = 2) and (LOut.Get('remaining_depth', -1) = 22),
+          '[v54-OBS-03] compact studio_inpaint_history reads inpaint_depth=2 -> remaining_depth=22');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create(['job_id', 'music-track-01', 'detail', 'compact', 'include_bars', True]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_inpaint_history', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut.Find('bars') <> nil) and (LOut.Arrays['bars'].Count = 3),
+          '[v54-OBS-03] compact studio_inpaint_history(include_bars=true) includes bars[]');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    { [v53-OBS-07] rhythm=true rejected cleanly when neither bass nor kick is armed }
+    LArgs := TJSONObject.Create([
+      'parent_job_id', 'music-track-01', 'start_bar', 0, 'end_bar', 1,
+      'parts', TJSONArray.Create(['lead']), 'rhythm', True, 'wait', False
+    ]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_inpaint', LArgs, LWire, LIsErr);
+      AssertTrue(LIsErr, '[v53-OBS-07] studio_inpaint rejects rhythm=true when bass & kick are both unarmed');
+      LOut.Free;
+    finally
+      LArgs.Free;
+    end;
+
+    { [v53-OBS-06] global min_pitch >= 60 rejected when bass is armed }
+    LArgs := TJSONObject.Create([
+      'parent_job_id', 'music-track-01', 'start_bar', 0, 'end_bar', 1,
+      'parts', TJSONArray.Create(['bass', 'lead']), 'min_pitch', 62, 'wait', False
+    ]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_inpaint', LArgs, LWire, LIsErr);
+      AssertTrue(LIsErr, '[v53-OBS-06] studio_inpaint blocks global min_pitch >= 60 choking armed bass');
+      LOut.Free;
+    finally
+      LArgs.Free;
+    end;
+
+    { [v53-OBS-06] + [v54-OBS-01] + [v53-OBS-08] part_pitch_ranges + engine="inherit" preserves draft + 120-char label }
+    LArgs := TJSONObject.Create([
+      'parent_job_id', 'music-track-01', 'start_bar', 0, 'end_bar', 1,
+      'parts', TJSONArray.Create(['bass', 'lead']),
+      'part_pitch_ranges', TJSONObject.Create([
+        'bass', TJSONObject.Create(['min_pitch', 36, 'max_pitch', 54]),
+        'lead', TJSONObject.Create(['min_pitch', 60, 'max_pitch', 79])
+      ]),
+      'engine', 'inherit',
+      'commit_label', StringOfChar('A', 120),
+      'wait', False
+    ]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_inpaint', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil), '[v55] studio_inpaint with part_pitch_ranges + inherit + 120-char label succeeds');
+        LReqParsed := TJSONObject(GetJSON(AServer.GetLastJobWriteBody));
+        try
+          AssertTrue(LReqParsed.Objects['note_edit'].Objects['controls'].Arrays['parts'].Objects[0].Get('minimum_pitch', 0) = 36,
+            '[v53-OBS-06] Bass receives independent part_pitch_ranges min_pitch=36');
+          AssertTrue(LReqParsed.Objects['note_edit'].Objects['controls'].Arrays['parts'].Objects[0].Get('maximum_pitch', 0) = 54,
+            '[v53-OBS-06] Bass receives independent part_pitch_ranges max_pitch=54');
+          AssertTrue(LReqParsed.Objects['note_edit'].Objects['controls'].Arrays['parts'].Objects[2].Get('minimum_pitch', 0) = 60,
+            '[v53-OBS-06] Lead receives independent part_pitch_ranges min_pitch=60');
+          AssertTrue(LReqParsed.Get('physical_strings', False) and (LReqParsed.Get('physical_quality', '') = 'draft'),
+            '[v54-OBS-01] engine="inherit" explicitly preserves parent physical_quality="draft"');
+          AssertTrue(Length(LReqParsed.Get('variant_label', '')) = 120,
+            '[v53-OBS-08] commit_label preserves >80 chars up to 160 (got ' + IntToStr(Length(LReqParsed.Get('variant_label', ''))) + ')');
+        finally
+          LReqParsed.Free;
+        end;
       finally
         LOut.Free;
       end;

@@ -392,18 +392,19 @@ begin
   LSeen.Sorted := True;
   LDups := False;
   try
-    AssertTrue(LTools.Count = 60, 'MCP schema registers exactly 60 comprehensive Studio tools');
+    AssertTrue(LTools.Count = 61, 'MCP schema registers exactly 61 comprehensive Studio tools');
     for I := 0 to LTools.Count - 1 do
     begin
       LName := LTools.Objects[I].Get('name', '');
       if LSeen.IndexOf(LName) >= 0 then LDups := True
       else LSeen.Add(LName);
     end;
-    AssertTrue(not LDups, 'All 60 MCP tool names are strictly unique');
+    AssertTrue(not LDups, 'All 61 MCP tool names are strictly unique');
     AssertTrue(LSeen.IndexOf('collab_withdraw_review') >= 0, '[MCP-08] Schema registers collab_withdraw_review');
     AssertTrue(LSeen.IndexOf('collab_submit_review') >= 0, '[MCP-10] Schema registers collab_submit_review');
     AssertTrue(LSeen.IndexOf('studio_wav_pattern_audit') >= 0, '[v54] Schema registers studio_wav_pattern_audit');
     AssertTrue(LSeen.IndexOf('studio_wav_compare') >= 0, '[v54] Schema registers studio_wav_compare');
+    AssertTrue(LSeen.IndexOf('studio_score_audit') >= 0, '[v55] Schema registers studio_score_audit');
   finally
     LSeen.Free;
     LTools.Free;

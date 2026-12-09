@@ -471,12 +471,23 @@ begin
 
   // Acoustic-profile + corpus-mined phrase & density priors.
   // Universal learner first: when corpus-mined motifs are present, never let
-  // canned solo/riff shred templates overpower learned phrases or ban breathing!
-  LWA := IfThen(LIsAcoustic, 3, IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 3, 5)));
-  LWAVar := IfThen(LIsAcoustic, 3, IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 3, 5)));
-  LWB := IfThen(LIsAcoustic, 2, 3);
-  LWCall := IfThen(LIsSpaciousBlues, 7, 5);
-  LWArp := IfThen(LHasAnyArpDrive, 5, 1);
+  // authored heuristic templates compete with or whip-saw learned phrases!
+  if LHasLearnedMotifs then
+  begin
+    LWA := 1;
+    LWAVar := 1;
+    LWB := 1;
+    LWCall := 2;
+    LWArp := IfThen(LHasAnyArpDrive, 3, 1);
+  end
+  else
+  begin
+    LWA := IfThen(LIsAcoustic, 3, IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 3, 5)));
+    LWAVar := IfThen(LIsAcoustic, 3, IfThen(LIsSpaciousBlues, 3, IfThen(LIsRock, 3, 5)));
+    LWB := IfThen(LIsAcoustic, 2, 3);
+    LWCall := IfThen(LIsSpaciousBlues, 7, 5);
+    LWArp := IfThen(LHasAnyArpDrive, 5, 1);
+  end;
   LWBreath := IfThen(LIsSpaciousBlues, 9,
     IfThen(LHasLearnedMotifs,
       Min(10, 4 + Round(Min(0.45, AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET]) * 8.0) +
@@ -486,9 +497,9 @@ begin
       IfThen(AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.SpaceTail01 >= 0.55), 7, 5)));
   if LHasLearnedMotifs then
   begin
-    LWSolo := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 4, IfThen(LIsRock, 2, 1)));
-    LWRiff := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 2, IfThen(LIsRock, 4, 1)));
-    LWBluesVocal := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 8, IfThen(LIsRock, 4, 1)));
+    LWSolo := 1;
+    LWRiff := IfThen(LIsRock, 2, 1);
+    LWBluesVocal := IfThen(LIsSpaciousBlues, 3, 1);
   end
   else
   begin
@@ -496,9 +507,9 @@ begin
     LWRiff := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 2, IfThen(LIsRock, 9, 1)));
     LWBluesVocal := IfThen(LIsAcoustic, 1, IfThen(LIsSpaciousBlues, 14, IfThen(LIsRock, 8, 1)));
   end;
-  LWLearned := IfThen(LHasLearnedMotifs, 16 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_MOTIF] * 14.0), 1);
-  LWLearnedVar := IfThen(LHasLearnedMotifs, 10 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_VAR] * 10.0), 1);
-  LWNative := IfThen(LIsAcoustic, 10, IfThen(LHasLearnedMotifs, 5 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_NATIVE_FOLLOW] * 8.0), 2));
+  LWLearned := IfThen(LHasLearnedMotifs, 22 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_MOTIF] * 16.0), 1);
+  LWLearnedVar := IfThen(LHasLearnedMotifs, 14 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_LEARNED_VAR] * 12.0), 1);
+  LWNative := IfThen(LIsAcoustic, 10, IfThen(LHasLearnedMotifs, 6 + Round(AOptions.LearnedMotifs.RoleWeights[SL_ROLE_NATIVE_FOLLOW] * 8.0), 2));
 
   if LHasLearnedMotifs then
   begin

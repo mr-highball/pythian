@@ -1827,6 +1827,12 @@ begin
         StrToFloatDef(QueryValue(ARequest.Query, 'window'), 30.0));
     end
     else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/score-audit') then
+    begin
+      LReport := AnalyzeStudioScoreAudit(ACatalogRoot,
+        QueryValue(ARequest.Query, 'job'));
+    end
+    else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/instruments') then
     begin
       LReport := BuildStudioInstrumentsAndRigsCatalog(

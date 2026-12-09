@@ -2748,9 +2748,9 @@ var
   LNextAnchor, LNextRhythm, LNextBass, LNextLead: array of Boolean;
   LAnchorTokOk, LRhythmTokOk, LBassTokOk, LLeadTokOk: array of Boolean;
   LNewAnchorOk, LNewRhythmOk: array of Boolean;
-  LCell, S, T, R, B, L, LAllowCount, LLocalHoldRun: Integer;
+  LCell, S, T, R, B, L, LAllowCount, LLocalHoldRun, LLocalChordRun: Integer;
   LNeeded: Int64;
-  LBassOk, LLeadOk, LHasAtt, LHasHold: Boolean;
+  LBassOk, LLeadOk, LHasAtt, LHasHold, LHasDiffChord, LHasSameChord: Boolean;
   LAllowed: TWfcModelTokens;
   function ContOk(const AModelIdx, AState: Integer; const ANeeded: Int64): Boolean;
   begin
@@ -2848,6 +2848,7 @@ begin
     InitReach(LLeadModel, FLastLeadState, LLeadReach);
   end;
   LLocalHoldRun := FLastChordHoldRun;
+  LLocalChordRun := FLastChordRun;
   for LCell := 0 to ACellCount - 1 do
   begin
     if FDaCapoRelaxed then
@@ -2893,10 +2894,10 @@ begin
         end;
       end;
     end;
-    { Anti-sustain-collapse guard: on bulk/compressed styles whose learned Graph 1
-      anchor has 95%+ (Hold, Hold)->Hold self-loops, break multi-bar sustain traps
-      at bar downbeats whenever at least one genuine learned wmcaAttack token is
-      already reachable in the model (automatically relaxes on attempts >= 8). }
+    { [v53-OBS-01] Anti-sustain-collapse guard: break multi-bar sustain traps
+      at bar downbeats whenever a learned wmcaAttack token is reachable (relaxes
+      from 12 cells to 24 cells when FSoftNudgeRelaxed so unlucky seeds still cannot
+      collapse to 11 chords across a 10-minute track!). }
     LHasAtt := False;
     LHasHold := False;
     for T := 0 to High(LNewAnchorOk) do
@@ -2905,8 +2906,8 @@ begin
         if FAnchorMeta[T].ChordAction = wmcaAttack then LHasAtt := True
         else if FAnchorMeta[T].ChordAction = wmcaHold then LHasHold := True;
       end;
-    if (not FSoftNudgeRelaxed) and ((AFirstCell + LCell) > 0) and
-       (((AFirstCell + LCell) mod 8) = 0) and (LLocalHoldRun >= 12) and
+    if ((AFirstCell + LCell) > 0) and (((AFirstCell + LCell) mod 8) = 0) and
+       (((not FSoftNudgeRelaxed) and (LLocalHoldRun >= 12)) or (LLocalHoldRun >= 24)) and
        LHasAtt and LHasHold then
     begin
       for T := 0 to High(LNewAnchorOk) do
@@ -2921,6 +2922,32 @@ begin
       LLocalHoldRun := 0
     else if (not LHasAtt) or (FLastChordHoldRun >= 8) then
       Inc(LLocalHoldRun);
+
+    { [v53-OBS-04] Anti-harmonic-stagnation guard: if the song stayed on the exact
+      same chord for >= 6 consecutive bars (48 cells) and a different learned chord
+      is genuinely reachable on this bar downbeat, gently step out of the vamp loop. }
+    if (not FSoftNudgeRelaxed) and (FLastChordKey <> '') and (FDistinctChordCount >= 2) and
+       ((AFirstCell + LCell) > 0) and (((AFirstCell + LCell) mod 8) = 0) and
+       (LLocalChordRun >= 48) then
+    begin
+      LHasDiffChord := False;
+      LHasSameChord := False;
+      for T := 0 to High(LNewAnchorOk) do
+        if LNewAnchorOk[T] and (FAnchorMeta[T].ChordKey <> '') then
+        begin
+          if FAnchorMeta[T].ChordKey <> FLastChordKey then LHasDiffChord := True
+          else LHasSameChord := True;
+        end;
+      if LHasDiffChord and LHasSameChord then
+      begin
+        for T := 0 to High(LNewAnchorOk) do
+          if LNewAnchorOk[T] and (FAnchorMeta[T].ChordKey = FLastChordKey) then
+            LNewAnchorOk[T] := False;
+        LLocalChordRun := 0;
+      end;
+    end
+    else
+      Inc(LLocalChordRun);
 
     LAllowCount := 0;
     for T := 0 to High(LNewAnchorOk) do
@@ -3155,7 +3182,15 @@ begin
             LIsRecent := (FDistinctChordCount >= 3) and
               ((FAnchorMeta[I].ChordKey = FRecentChordKeys[1]) or
                (FAnchorMeta[I].ChordKey = FRecentChordKeys[2]));
-            if (LCell >= 8) or (FLastChordRun >= 16) or (FLastChordHoldRun >= 16) then
+            if FLastChordRun >= 48 then
+            begin
+              if LIsRecent then LNudge := 24 else LNudge := 40;
+            end
+            else if (FLastChordRun >= 24) then
+            begin
+              if LIsRecent then LNudge := 14 else LNudge := 24;
+            end
+            else if (LCell >= 8) or (FLastChordRun >= 16) or (FLastChordHoldRun >= 16) then
             begin
               if LIsRecent then LNudge := 8 else LNudge := 14;
             end
@@ -3167,10 +3202,15 @@ begin
             begin
               if LIsRecent then LNudge := 2 else LNudge := 4;
             end;
-            if LHarmCount < 5 then
-              LNudge := Min(LNudge, 2)
-            else if LHarmCount < 7 then
-              LNudge := Min(LNudge, 6);
+            { [v53-OBS-04] Do not suppress chord movement on power chords once a vamp
+              has already lasted >= 3 bars (24 cells)! }
+            if FLastChordRun < 24 then
+            begin
+              if LHarmCount < 5 then
+                LNudge := Min(LNudge, 2)
+              else if LHarmCount < 7 then
+                LNudge := Min(LNudge, 6);
+            end;
           end
           else if FLastChordHoldRun >= 12 then
           begin
@@ -5015,7 +5055,9 @@ var
   LDoSplit16, LCanSplit, LWeaveGapArp, LChordChangedMidBar: Boolean;
   LMotifStep: TMotifStep;
   LLearnedMotif: TLearnedMotifItem;
-  LLearnedAct: TLearnedMotifStepAction;
+  LLearnedAct, LNextLearnedAct: TLearnedMotifStepAction;
+  LBreathCutoff: Integer;
+  LIsPhraseEndStep, LPrevMotifRest, LNextMotifRest: Boolean;
   LHarmInstId: String;
   LGritVal: Double;
 
@@ -5219,25 +5261,29 @@ var
       end;
     end;
   var
-    LCount, LPrevPick: Integer;
+    LCount, LGroup, LPrevPick: Integer;
     LH, LPrevH: Cardinal;
   begin
     if FOptions.DisableLearnedMotifs then Exit(-1);
     LCount := Length(FOptions.LearnedMotifs.Motifs);
     if LCount <= 0 then Exit(-1);
     if LCount = 1 then Exit(0);
-    Result := PickRaw(APhrase, LH);
-    if APhrase > 0 then
+    { [v54-GEN-01] Pair consecutive 2-bar phrases into coherent 4-bar thematic
+      sentences (A -> A' variation) instead of jumping to an unrelated motif every 2 bars! }
+    LGroup := APhrase div 2;
+    Result := PickRaw(LGroup, LH);
+    if LGroup > 0 then
     begin
-      LPrevPick := PickRaw(APhrase - 1, LPrevH);
+      LPrevPick := PickRaw(LGroup - 1, LPrevH);
       if Result = LPrevPick then
         Result := (Result + 1 + Integer((LH shr 20) mod Cardinal(LCount - 1))) mod LCount;
     end;
   end;
 
-  function SnapPitchToHarmony(const ATarget: Integer; const AStrongBeat: Boolean): Integer;
+  function SnapPitchToHarmony(const ATarget: Integer; const AStrongBeat: Boolean;
+    const ARequireChordTone: Boolean = False): Integer;
   var
-    LBest, LBestDist, LD, J, LPC, LCand, LMinP, LMaxP: Integer;
+    LBest, LBestDist, LD, J, LPC, LCand, LMinP, LMaxP, LMaxSearch: Integer;
   begin
     if LIsRockTrack then
     begin
@@ -5252,23 +5298,39 @@ var
     Result := ATarget;
     while Result > LMaxP do Dec(Result, 12);
     while Result < LMinP do Inc(Result, 12);
-    if (not AStrongBeat) or (Length(FLastChordPitches) = 0) then Exit;
-    // On strong beats, gently align dissonant semitone clashes (+/-1) to nearest chord/scale tone
-    // so cross-song style transfer onto Song C's Chorus ALWAYS sounds harmonically locked!
+    if Length(FLastChordPitches) = 0 then Exit;
     LPC := ((Result mod 12) + 12) mod 12;
     for J := 0 to High(FLastChordPitches) do
       if (((FLastChordPitches[J] mod 12) + 12) mod 12) = LPC then Exit;
-    for J := 0 to LScaleCount - 1 do
-      if (((LScalePitches[J] mod 12) + 12) mod 12) = LPC then Exit;
+    if (not ARequireChordTone) and (not AStrongBeat) then
+    begin
+      { Guard weak steps against harsh minor-2nd clashes against active chord tones }
+      for J := 0 to High(FLastChordPitches) do
+      begin
+        LD := ((LPC - (((FLastChordPitches[J] mod 12) + 12) mod 12)) + 12) mod 12;
+        if (LD = 1) or (LD = 11) then
+        begin
+          LCand := FLastChordPitches[J];
+          while LCand < Result - 6 do Inc(LCand, 12);
+          while LCand > Result + 6 do Dec(LCand, 12);
+          Exit(Max(LMinP, Min(LMaxP, LCand)));
+        end;
+      end;
+      Exit;
+    end;
+    if not ARequireChordTone then
+      for J := 0 to LScaleCount - 1 do
+        if (((LScalePitches[J] mod 12) + 12) mod 12) = LPC then Exit;
     LBest := Result;
     LBestDist := 99;
+    if ARequireChordTone then LMaxSearch := 5 else LMaxSearch := 2;
     for J := 0 to High(FLastChordPitches) do
     begin
       LCand := FLastChordPitches[J];
       while LCand < Result - 6 do Inc(LCand, 12);
       while LCand > Result + 6 do Dec(LCand, 12);
       LD := Abs(LCand - Result);
-      if (LD <= 2) and (LD < LBestDist) then
+      if (LD <= LMaxSearch) and (LD < LBestDist) then
       begin
         LBestDist := LD;
         LBest := LCand;
@@ -6124,6 +6186,16 @@ begin
   end;
   if Length(LFrame) >= 2 then
   begin
+    { [v53-OBS-01] Universal anti-hold-collapse safety net across ALL track families:
+      if Harmony held continuously for >= 2 full bars (16 cells), re-articulate cleanly
+      on the bar downbeat so no seed can collapse to a handful of multi-bar drones! }
+    if (LFrame[1].Action = caHold) and (Length(LFrame[1].Tones) > 0) and
+       (LStepInBar = 0) and (FPerformedChordHoldRun >= 16) then
+    begin
+      LFrame[1].Action := caAttack;
+      for I := 0 to High(LFrame[1].Tones) do
+        LFrame[1].Tones[I].Velocity := Max(38, Min(112, (LFrame[1].Tones[I].Velocity * 88) div 100));
+    end;
     if LFrame[1].Action = caHold then
       Inc(FPerformedChordHoldRun)
     else
@@ -6477,19 +6549,21 @@ begin
         end
         else
         begin
-          { Spacious single sustained singing bloom (steps 0..5) followed by airy breath (6..15) }
+          { [v54-GEN-01] Full-bar sustained cadential bloom (steps 0..7) resolving
+            cleanly onto a chord tone before entering Bar 2 breathing rest (8..15). }
+          LPitch := SnapPitchToHarmony(DegreeToPitch(2, 0), True, True);
           if LStepInPhrase = 0 then
           begin
             LFrame[2].Action := caAttack;
             SetLength(LFrame[2].Tones, 1);
-            LFrame[2].Tones[0].Pitch := DegreeToPitch(2, 0);
+            LFrame[2].Tones[0].Pitch := LPitch;
             LFrame[2].Tones[0].Velocity := Max(56, Min(96, (82 * LBarPlan.DynamicPercent) div 100));
           end
-          else if (LStepInPhrase >= 1) and (LStepInPhrase <= 5) then
+          else if (LStepInPhrase >= 1) and (LStepInPhrase <= 7) then
           begin
             LFrame[2].Action := caHold;
             SetLength(LFrame[2].Tones, 1);
-            LFrame[2].Tones[0].Pitch := DegreeToPitch(2, 0);
+            LFrame[2].Tones[0].Pitch := LPitch;
             LFrame[2].Tones[0].Velocity := Max(56, Min(96, (82 * LBarPlan.DynamicPercent) div 100));
           end
           else
@@ -6501,29 +6575,61 @@ begin
       end;
       prNativeFollow:
       begin
-        { Preserve Graph 1's native solved melody/counterpoint with dynamic arc scaling }
+        { Preserve Graph 1's native solved melody/counterpoint with dynamic arc scaling
+          and [v54-GEN-01] harmonic clash protection on strong beats. }
         if (LFrame[2].Action <> caRest) then
           for I := 0 to High(LFrame[2].Tones) do
+          begin
+            LFrame[2].Tones[I].Pitch := SnapPitchToHarmony(LFrame[2].Tones[I].Pitch,
+              (LStepInBar in [0, 4]), (LStepInPhrase = 15));
             LFrame[2].Tones[I].Velocity := Max(36, Min(122, (LFrame[2].Tones[I].Velocity * LBarPlan.DynamicPercent) div 100));
+          end;
       end;
       prLearnedMotif, prLearnedVar:
       begin
         { Data-First Corpus-Mined & Weighted-Blended 2-Bar Motif Performance:
-          Selects deterministically from FOptions.LearnedMotifs.Motifs by donor
-          weight and anchors chord-relative intervals onto Graph 1's active harmony! }
+          [v54-GEN-01] Cadence-safe phrase termination using learned phrase lengths
+          instead of hard mid-bar step guillotines, plus off-beat orphan blip suppression. }
         LMotifIdx := SelectLearnedMotifIndex(LGlobalPhraseIdx);
         if LMotifIdx >= 0 then
         begin
           LLearnedMotif := FOptions.LearnedMotifs.Motifs[LMotifIdx];
           LLearnedAct := LLearnedMotif.Action[LStepInPhrase];
-          { Honor phrase-graph tacet and sparse call-and-response breathing rests
-            so lead voices leave musical negative space rather than noodling nonstop. }
+
+          { Compute beat-aligned breath cutoff from learned corpus phrase length (even beat: 8/12/14/16) }
+          if FOptions.LearnedMotifs.MeanPhraseSteps >= 2.0 then
+            LBreathCutoff := Max(8, Min(16, ((Round(FOptions.LearnedMotifs.MeanPhraseSteps) + 1) div 2) * 2))
+          else
+            LBreathCutoff := 12;
           if LPhraseCell.Density = pcdTacet then
-            LLearnedAct := lmsRest
-          else if (LBarPlan.Arc = pakDrop) and (LStepInPhrase >= 8) then
-            LLearnedAct := lmsRest
-          else if (LPhraseCell.Density = pcdSparseSing) and (LStepInPhrase >= 10) then
+            LBreathCutoff := 0
+          else if LBarPlan.Arc = pakDrop then
+            LBreathCutoff := Min(LBreathCutoff, 8)
+          else if LPhraseCell.Density = pcdSparseSing then
+            LBreathCutoff := Min(LBreathCutoff, 12)
+          else if LPhraseCell.Density = pcdDrivingPeak then
+            LBreathCutoff := 16;
+
+          if LStepInPhrase >= LBreathCutoff then
             LLearnedAct := lmsRest;
+
+          { Suppress isolated 1-step odd-offbeat orphan blips surrounded by rests }
+          if (LLearnedAct = lmsAttack) and ((LStepInPhrase and 1) = 1) and
+             (LLearnedMotif.Accent[LStepInPhrase] < 92) then
+          begin
+            LPrevMotifRest := (LStepInPhrase = 0) or (LLearnedMotif.Action[LStepInPhrase - 1] = lmsRest);
+            LNextMotifRest := (LStepInPhrase >= LBreathCutoff - 1) or (LStepInPhrase = 15) or
+                              (LLearnedMotif.Action[LStepInPhrase + 1] = lmsRest);
+            if LPrevMotifRest and LNextMotifRest then
+              LLearnedAct := lmsRest;
+          end;
+
+          { Determine whether the next step enters rest (phrase-final cadence step!) }
+          if (LStepInPhrase = 15) or (LStepInPhrase + 1 >= LBreathCutoff) then
+            LNextLearnedAct := lmsRest
+          else
+            LNextLearnedAct := LLearnedMotif.Action[LStepInPhrase + 1];
+          LIsPhraseEndStep := (LLearnedAct <> lmsRest) and (LNextLearnedAct = lmsRest);
 
           if LLearnedAct = lmsRest then
           begin
@@ -6557,7 +6663,8 @@ begin
               if LBarPlan.Arc in [pakLift, pakPeak] then Inc(LPitch, 2)
               else if LStepInPhrase >= 12 then LPitch := LBaseAnchorRoot;
             end;
-            LPitch := SnapPitchToHarmony(LPitch, (LStepInPhrase in [0, 4, 8, 12]));
+            { Require true chord-tone resolution on phrase endings & strong beats! }
+            LPitch := SnapPitchToHarmony(LPitch, (LStepInPhrase in [0, 4, 8, 12]), LIsPhraseEndStep);
             if FLastLeadPitch >= 0 then
             begin
               if (LPitch - FLastLeadPitch > 9) and (LPitch - 12 >= 52) then
@@ -6570,7 +6677,10 @@ begin
             if LLearnedAct = lmsHold then
             begin
               if LIsRockTrack then LVel := Min(104, LVel);
-              if FLastLeadPitch >= 0 then LPitch := FLastLeadPitch;
+              if (FLastLeadPitch >= 0) and (not LIsPhraseEndStep) then
+                LPitch := FLastLeadPitch
+              else if (FLastLeadPitch >= 0) then
+                LPitch := SnapPitchToHarmony(FLastLeadPitch, True, True);
               LFrame[2].Action := caHold;
               SetLength(LFrame[2].Tones, 1);
               LFrame[2].Tones[0].Pitch := LPitch;
@@ -6603,10 +6713,10 @@ begin
         else
           LMotifStep := FThemeA[LStepInPhrase];
 
-        { Sparse singing density opens extra breathing space on bar 2 }
-        if (LPhraseCell.Density = pcdSparseSing) and (LStepInPhrase >= 10) then
+        { [v54-GEN-01] Beat-aligned breathing space (never chop on odd step 11!) }
+        if (LPhraseCell.Density = pcdSparseSing) and (LStepInPhrase >= 12) then
           LMotifStep.Action := msaRest
-        else if (LPhraseCell.Role = prCallResponse) and (LStepInPhrase >= 11) then
+        else if (LPhraseCell.Role = prCallResponse) and (LStepInPhrase >= 12) then
           LMotifStep.Action := msaRest;
 
         LLeadIsRest := (LMotifStep.Action = msaRest);
@@ -6622,12 +6732,18 @@ begin
         else
         begin
           LDeg := LMotifStep.Degree;
+          LIsPhraseEndStep := (LStepInPhrase = 15) or (LStepInPhrase = 11) or
+            ((LStepInPhrase < 15) and (
+              ((LPhraseCell.Role = prMotifB) and (FThemeB[LStepInPhrase + 1].Action = msaRest)) or
+              ((LPhraseCell.Role <> prMotifB) and (FThemeA[LStepInPhrase + 1].Action = msaRest))
+            ));
           if (LPhraseCell.Role = prMotifAVar) and (LStepInPhrase >= 8) then
           begin
             if LBarPlan.Arc in [pakLift, pakPeak] then Inc(LDeg, 1)
             else if LStepInPhrase >= 12 then LDeg := 0; // resolving cadence
           end;
-          LPitch := DegreeToPitch(LDeg, LPhraseCell.RegisterShift);
+          LPitch := SnapPitchToHarmony(DegreeToPitch(LDeg, LPhraseCell.RegisterShift),
+            (LStepInPhrase in [0, 4, 8, 12]), LIsPhraseEndStep);
           if LIsRockTrack then
             LVel := Max(48, Min(104, (LMotifStep.Accent * LBarPlan.DynamicPercent) div 100))
           else

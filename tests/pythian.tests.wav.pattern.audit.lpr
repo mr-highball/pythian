@@ -277,10 +277,100 @@ begin
   end;
 end;
 
+{ 4. [v54-MCP-02] Mid-track phrase-cutoff decay detector: abrupt ~80ms mute vs smooth ~400ms ring-out }
+procedure TestMidTrackPhraseCutoffs;
+const
+  CRate = 44100;
+  CDurSec = 24;
+  CPhrasePeriod = 3.0;
+  CNoteDur = 1.5;
+var
+  LFrames, I, LPass: Integer;
+  LSamples: TAudioSamples;
+  T, LLocal, LRel, LEnv, V, LFreq: Double;
+  LClip: TAudioClip;
+  LStream: TMemoryStream;
+  LAudit, LMC: TJSONObject;
+begin
+  WriteLn('=== 4. [v54-MCP-02] Mid-Track Phrase-Cutoff Decay Detector (Abrupt vs Natural Ring-Out) ===');
+  LFrames := CRate * CDurSec;
+  for LPass := 0 to 1 do
+  begin
+    SetLength(LSamples, LFrames * 2);
+    for I := 0 to LFrames - 1 do
+    begin
+      T := Double(I) / Double(CRate);
+      LLocal := T - Floor(T / CPhrasePeriod) * CPhrasePeriod;
+      LFreq := 220.0 + 55.0 * (Floor(T / CPhrasePeriod) mod 4);
+      if LLocal < 0.02 then
+        LEnv := LLocal / 0.02
+      else if LLocal < CNoteDur then
+        LEnv := 1.0
+      else
+      begin
+        LRel := LLocal - CNoteDur;
+        if LPass = 0 then
+          { Hard abrupt damper chop: drops -14 dB in ~60 ms }
+          LEnv := Exp(-LRel / 0.032)
+        else
+          { Smooth natural electric guitar ring-out: drops -14 dB in ~450 ms }
+          LEnv := Exp(-LRel / 0.28);
+      end;
+      if T > (CDurSec - 1.0) then
+        LEnv := LEnv * Max(0.0, CDurSec - T);
+      V := 0.35 * LEnv * (0.60 * Sin(2.0 * Pi * LFreq * T) +
+                          0.28 * Sin(2.0 * Pi * LFreq * 2.0 * T) +
+                          0.12 * Sin(2.0 * Pi * LFreq * 3.0 * T));
+      LSamples[I * 2] := Single(V);
+      LSamples[I * 2 + 1] := Single(V * 0.94);
+    end;
+    LClip := TAudioClip.Create(CRate, 2, LSamples);
+    try
+      LStream := EncodeClipToStream(LClip);
+      try
+        LAudit := AnalyzeStudioWaveStreamPatternAudit(LStream, 6.0, 2, False);
+        try
+          LMC := LAudit.Objects['artifacts'].Objects['midtrack_cutoffs'];
+          AssertTrue(LMC <> nil, 'midtrack_cutoffs object exported');
+          if LPass = 0 then
+          begin
+            AssertTrue(LMC.Integers['phrase_releases_count'] >= 5,
+              'Abrupt pass detects >= 5 phrase releases (' + IntToStr(LMC.Integers['phrase_releases_count']) + ')');
+            AssertTrue(LMC.Integers['abrupt_cutoff_count'] >= 4,
+              'Abrupt pass detects >= 4 abrupt mid-track cutoffs (' + IntToStr(LMC.Integers['abrupt_cutoff_count']) + ')');
+            AssertTrue(LMC.Floats['median_drop_14db_ms'] <= 125.0,
+              'Abrupt pass median_drop_14db_ms <= 125ms (' + FloatToStr(LMC.Floats['median_drop_14db_ms']) + ' ms)');
+            AssertTrue(HasFlag(LAudit, 'abrupt_midtrack_cutoffs'),
+              'Abrupt pass raises abrupt_midtrack_cutoffs flag');
+          end
+          else
+          begin
+            AssertTrue(LMC.Integers['phrase_releases_count'] >= 5,
+              'Natural ring-out pass detects >= 5 phrase releases (' + IntToStr(LMC.Integers['phrase_releases_count']) + ')');
+            AssertTrue(LMC.Integers['abrupt_cutoff_count'] = 0,
+              'Natural ring-out pass reports 0 abrupt cutoffs (got ' + IntToStr(LMC.Integers['abrupt_cutoff_count']) + ')');
+            AssertTrue(LMC.Floats['median_drop_14db_ms'] >= 240.0,
+              'Natural ring-out pass median_drop_14db_ms >= 240ms (' + FloatToStr(LMC.Floats['median_drop_14db_ms']) + ' ms)');
+            AssertTrue(not HasFlag(LAudit, 'abrupt_midtrack_cutoffs'),
+              'Natural ring-out pass does NOT raise abrupt_midtrack_cutoffs flag');
+          end;
+        finally
+          LAudit.Free;
+        end;
+      finally
+        LStream.Free;
+      end;
+    finally
+      LClip.Free;
+    end;
+  end;
+end;
+
 begin
   TestStaticRepetitiveLoop;
   TestEvolvingMultiSectionTrack;
   TestBeatingClickAndAbruptCutoff;
+  TestMidTrackPhraseCutoffs;
   WriteLn('========================================');
   WriteLn('WAV PATTERN AUDIT TESTS — PASSED: ', GPassed, '   FAILED: ', GFailed);
   if GFailed > 0 then ExitCode := 1;

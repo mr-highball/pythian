@@ -354,7 +354,7 @@ begin
   Result.Add('timeout_minutes', ARaw.Get('timeout_minutes', DefaultStudioCollabTimeoutMinutes));
   Result.Add('expires_at_ms', LExp);
   Result.Add('remaining_ms', LRemMs);
-  Result.Add('remaining_sec', Round((Double(LRemMs) / 1000.0) * 10.0) / 10.0);
+  Result.Add('remaining_sec', Double(Round((Double(LRemMs) / 1000.0) * 10.0)) / 10.0);
 
   if AIncludeArtifact and (ARaw.Find('artifact_summary') <> nil) and
      (ARaw.Find('artifact_summary').JSONType = jtObject) then
@@ -586,8 +586,10 @@ begin
     Result.Add('in_review_count', LInRev);
     Result.Add('config', LCfg);
     Result.Add('counts', LCounts);
-    Result.Add('next_expiry_sec', IfThen(LNextExpMs > LNow,
-      Round((Double(LNextExpMs - LNow) / 1000.0) * 10.0) / 10.0, 0.0));
+    if LNextExpMs > LNow then
+      Result.Add('next_expiry_sec', Double(Round((Double(LNextExpMs - LNow) / 1000.0) * 10.0)) / 10.0)
+    else
+      Result.Add('next_expiry_sec', Double(0.0));
   finally
     GCollabLock.Release;
   end;

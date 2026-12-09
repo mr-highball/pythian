@@ -218,6 +218,11 @@ type
     RoleWeights: array[0..StyleRoleCount - 1] of Double;
     RoleTrans: array[0..StyleRoleCount - 1, 0..StyleRoleCount - 1] of Double;
     DensityWeights: array[0..StyleDensCount - 1] of Double;
+    { [v54-LRN-02] Corpus-learned lead phrasing & negative-space statistics }
+    MeanPhraseSteps: Double;
+    MeanBreathSteps: Double;
+    StrongBeatOnsetRatio: Double;
+    CadenceToneRatio: Double;
   end;
 
   TOrchestrationAuxKind = (
@@ -1945,6 +1950,12 @@ var
   LTag: String;
   LIsAcoustic, LIsRock, LIsSpaciousBlues, LAllowDrums: Boolean;
   LMinA, LMaxA, LMinP, LMaxP, LSpanP, LShaped: Integer;
+  { [v54-LRN-01/02] Universal contiguity, metric-anchor, cadence & phrase-space trackers }
+  LFirstActive, LLastActive, LRunCount, LCurRun, LMaxRun, LOneStepBlips, LCurRestRun: Integer;
+  LCadPC: Integer;
+  LCadStable, LCadHeld, LLeftRest2, LRightRest2: Boolean;
+  LPhraseRunSum, LBreathRunSum: Double;
+  LPhraseRunTotal, LBreathRunTotal, LTotalWinStarts, LStrongStartTotal, LCadStableTotal: Integer;
 begin
   Result := DefaultLearnedMotifBank;
   LTotalCells := Length(AGrid.Frames);
@@ -1960,6 +1971,13 @@ begin
   SetLength(LCands, 0);
   LRootPC := 0;
   LPrevRole := -1;
+  LPhraseRunSum := 0.0;
+  LBreathRunSum := 0.0;
+  LPhraseRunTotal := 0;
+  LBreathRunTotal := 0;
+  LTotalWinStarts := 0;
+  LStrongStartTotal := 0;
+  LCadStableTotal := 0;
 
   // Slide downbeat-aligned 2-bar (16-step) windows with hop = 8 cells
   LStart := ComputeMusicalGridDownbeatShift(AGrid, LAllowDrums);
@@ -1980,24 +1998,21 @@ begin
 
     LCand := Default(TLearnedMotifItem);
     LCand.SourceTag := LTag;
-    for I := -12 to 24 do LSeenPC[I] := False;
-    LPrevPitch := -999;
-    LIntervalSum := 0.0;
-    LIntervalCount := 0;
-    LDistinctCount := 0;
-    LAttackSteps := 0;
-    LHoldSteps := 0;
 
+    { Pass 1: Extract raw 16-step contour anchored to active Bass/Harmony root }
     for S := 0 to 15 do
     begin
       C := LStart + S;
       LFrame := AGrid.Frames[C];
 
-      // Track current chord root pitch class from Bass (Role 0) or lowest Harmony tone (Role 1)
-      if (Length(LFrame) > 0) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
-        LRootPC := LFrame[0].Tones[0].Pitch mod 12
-      else if (Length(LFrame) > 1) and (LFrame[1].Action <> caRest) and (Length(LFrame[1].Tones) > 0) then
-        LRootPC := LFrame[1].Tones[0].Pitch mod 12;
+      // Anchor chord root pitch class to active Harmony chord root (Role 1) when attacked,
+      // falling back to Bass (Role 0) on bar downbeats (S=0,8) or when Harmony rests so
+      // mid-bar Bass fifths/passing tones do not scramble Lead's chord-relative motif contour!
+      if (Length(LFrame) > 1) and (LFrame[1].Action = caAttack) and (Length(LFrame[1].Tones) > 0) then
+        LRootPC := LFrame[1].Tones[0].Pitch mod 12
+      else if (Length(LFrame) > 0) and (LFrame[0].Action = caAttack) and (Length(LFrame[0].Tones) > 0) and
+              ((S = 0) or (S = 8) or (Length(LFrame) <= 1) or (LFrame[1].Action = caRest)) then
+        LRootPC := LFrame[0].Tones[0].Pitch mod 12;
 
       LPitch := -1;
       LVel := 76;
@@ -2034,10 +2049,80 @@ begin
         else if LRel > 24 then LRel := 24;
         LCand.RelSemitone[S] := LRel;
         LCand.Accent[S] := Byte(Max(36, Min(126, LVel)));
+      end
+      else
+      begin
+        LCand.Action[S] := lmsRest;
+        LCand.RelSemitone[S] := 0;
+        LCand.Accent[S] := 0;
+      end;
+    end;
+
+    { [v54-LRN-01] Suppress low-confidence isolated 1-step pitch-tracker blips surrounded
+      by >= 2 rest steps on both sides (preserves genuine loud stabs >= 92 and all
+      contiguous phrase notes!). }
+    for S := 0 to 15 do
+    begin
+      if (LCand.Action[S] = lmsAttack) and (LCand.Accent[S] < 92) then
+      begin
+        LLeftRest2 := ((S = 0) or (LCand.Action[S - 1] = lmsRest)) and
+                      ((S <= 1) or (LCand.Action[S - 2] = lmsRest));
+        LRightRest2 := ((S = 15) or (LCand.Action[S + 1] = lmsRest)) and
+                       ((S >= 14) or (LCand.Action[S + 2] = lmsRest));
+        if LLeftRest2 and LRightRest2 then
+        begin
+          LCand.Action[S] := lmsRest;
+          LCand.RelSemitone[S] := 0;
+          LCand.Accent[S] := 0;
+        end;
+      end;
+    end;
+
+    { Pass 2: Compute exact post-cleanup melodic, contiguity, metric & cadence stats }
+    for I := -12 to 24 do LSeenPC[I] := False;
+    LPrevPitch := -999;
+    LIntervalSum := 0.0;
+    LIntervalCount := 0;
+    LDistinctCount := 0;
+    LAttackSteps := 0;
+    LHoldSteps := 0;
+    LCand.ActiveSteps := 0;
+    LCand.RestSteps := 0;
+    LFirstActive := -1;
+    LLastActive := -1;
+    LRunCount := 0;
+    LCurRun := 0;
+    LMaxRun := 0;
+    LOneStepBlips := 0;
+    LCurRestRun := 0;
+
+    for S := 0 to 15 do
+    begin
+      if (S > 0) and (LCand.Action[S] = lmsHold) and (LCand.Action[S - 1] = lmsRest) then
+        LCand.Action[S] := lmsAttack;
+
+      if LCand.Action[S] <> lmsRest then
+      begin
+        if LCurRestRun > 0 then
+        begin
+          if LFirstActive >= 0 then
+          begin
+            LBreathRunSum := LBreathRunSum + LCurRestRun;
+            Inc(LBreathRunTotal);
+          end;
+          LCurRestRun := 0;
+        end;
+        if LCurRun = 0 then Inc(LRunCount);
+        Inc(LCurRun);
+        if LCurRun > LMaxRun then LMaxRun := LCurRun;
+        if LFirstActive < 0 then LFirstActive := S;
+        LLastActive := S;
+
+        LRel := LCand.RelSemitone[S];
         Inc(LCand.ActiveSteps);
         if LCand.Action[S] = lmsAttack then
           Inc(LAttackSteps)
-        else if LCand.Action[S] = lmsHold then
+        else
           Inc(LHoldSteps);
         if not LSeenPC[LRel] then
         begin
@@ -2053,11 +2138,41 @@ begin
       end
       else
       begin
-        LCand.Action[S] := lmsRest;
-        LCand.RelSemitone[S] := 0;
-        LCand.Accent[S] := 0;
+        if LCurRun > 0 then
+        begin
+          if LCurRun = 1 then Inc(LOneStepBlips);
+          LPhraseRunSum := LPhraseRunSum + LCurRun;
+          Inc(LPhraseRunTotal);
+          LCurRun := 0;
+        end;
+        Inc(LCurRestRun);
         Inc(LCand.RestSteps);
       end;
+    end;
+    if LCurRun > 0 then
+    begin
+      if LCurRun = 1 then Inc(LOneStepBlips);
+      LPhraseRunSum := LPhraseRunSum + LCurRun;
+      Inc(LPhraseRunTotal);
+    end;
+    if (LCurRestRun > 0) and (LFirstActive >= 0) then
+    begin
+      LBreathRunSum := LBreathRunSum + LCurRestRun;
+      Inc(LBreathRunTotal);
+    end;
+
+    LCadStable := False;
+    LCadHeld := False;
+    if (LFirstActive >= 0) and (LLastActive >= 0) then
+    begin
+      Inc(LTotalWinStarts);
+      if LFirstActive in [0, 4, 7, 8, 12, 15] then
+        Inc(LStrongStartTotal);
+      LCadPC := ((LCand.RelSemitone[LLastActive] mod 12) + 12) mod 12;
+      LCadStable := LCadPC in [0, 3, 4, 7];
+      LCadHeld := (LCand.Action[LLastActive] = lmsHold);
+      if LCadStable then
+        Inc(LCadStableTotal);
     end;
 
     LCand.DistinctPitches := Byte(LDistinctCount);
@@ -2138,8 +2253,8 @@ begin
       Result.RoleTrans[LPrevRole, LCurRole] := Result.RoleTrans[LPrevRole, LCurRole] + 1.0;
     LPrevRole := LCurRole;
 
-    // Score candidate motif singability & richness, deduplicating into bank
-    if (LCand.ActiveSteps >= 3) and (LDistinctCount >= 2) then
+    // Score candidate motif singability, metric anchoring, contiguity & cadential closure
+    if (LCand.ActiveSteps >= 3) and (LDistinctCount >= 2) and (LMaxRun >= 2) then
     begin
       LScore := 1.0;
       // Reward melodic pitch variety
@@ -2154,16 +2269,39 @@ begin
         LScore := LScore + 2.4
       else if LCand.RestSteps >= 1 then
         LScore := LScore + 1.0;
-      // Reward singable / idiomatic melodic intervals (1.2..5.5 semitones average)
-      if (LCand.MeanInterval >= 1.2) and (LCand.MeanInterval <= 5.5) then
+      // [v54-LRN-01] Reward metric phrase anchoring (downbeat / mid-bar / pickup) & penalize weak off-beat starts
+      if LFirstActive in [0, 8] then
+        LScore := LScore + 2.2
+      else if LFirstActive in [4, 7, 12, 15] then
+        LScore := LScore + 1.2
+      else
+        LScore := LScore - 1.6;
+      // [v54-LRN-01] Reward contiguous melodic phrases & penalize fragmented 1-step confetti
+      if (LMaxRun >= 4) and (LRunCount <= 2) then
         LScore := LScore + 2.0
-      else if (LCand.MeanInterval >= 1.0) and (LCand.MeanInterval <= 6.5) then
+      else if LMaxRun >= 3 then
         LScore := LScore + 0.8;
-      // Penalize hyperactive chord-hopping chatter & wide harmonic-bleed leaps
+      if LRunCount >= 3 then
+        LScore := LScore - 1.6 * Double(LRunCount - 2);
+      if LOneStepBlips >= 1 then
+        LScore := LScore - 1.1 * Double(LOneStepBlips);
+      // [v54-LRN-01] Reward cadentially resolved phrase endings (chord-tone & held sustain)
+      if LCadStable and LCadHeld then
+        LScore := LScore + 2.0
+      else if LCadStable then
+        LScore := LScore + 1.0
+      else if not LCadHeld then
+        LScore := LScore - 1.5;
+      // Reward singable / idiomatic stepwise melodic intervals (1.0..4.5 semitones average)
+      if (LCand.MeanInterval >= 1.0) and (LCand.MeanInterval <= 4.5) then
+        LScore := LScore + 2.2
+      else if (LCand.MeanInterval >= 0.8) and (LCand.MeanInterval <= 5.5) then
+        LScore := LScore + 1.0;
+      // Penalize hyperactive chord-hopping chatter & wide jagged leaps
       if LAttackSteps >= 11 then
         LScore := LScore - 2.8;
-      if LCand.MeanInterval > 6.5 then
-        LScore := LScore - 1.8;
+      if LCand.MeanInterval > 5.5 then
+        LScore := LScore - 2.0;
       if not LUseSopranoFallback then
         LScore := LScore + 0.8;
       if LScore < 0.25 then
@@ -2229,6 +2367,16 @@ begin
     for J := 0 to StyleRoleCount - 1 do LRowSum := LRowSum + Result.RoleTrans[I, J];
     if LRowSum > 1e-9 then
       for J := 0 to StyleRoleCount - 1 do Result.RoleTrans[I, J] := Result.RoleTrans[I, J] / LRowSum;
+  end;
+
+  if LPhraseRunTotal > 0 then
+    Result.MeanPhraseSteps := Max(2.0, Min(16.0, LPhraseRunSum / Double(LPhraseRunTotal)));
+  if LBreathRunTotal > 0 then
+    Result.MeanBreathSteps := Max(1.0, Min(16.0, LBreathRunSum / Double(LBreathRunTotal)));
+  if LTotalWinStarts > 0 then
+  begin
+    Result.StrongBeatOnsetRatio := Max(0.0, Min(1.0, Double(LStrongStartTotal) / Double(LTotalWinStarts)));
+    Result.CadenceToneRatio := Max(0.0, Min(1.0, Double(LCadStableTotal) / Double(LTotalWinStarts)));
   end;
 
   Result.Valid := (Length(Result.Motifs) > 0) or (Result.SourcePhraseCount >= 2);
@@ -2883,6 +3031,7 @@ function BlendMotifBanks(const ABanks: array of TLearnedMotifBank;
 var
   I, J, K, R, R2, D, LCount, LIdx, LQuota, LKeep: Integer;
   LW, LSumW, LRowSum, LDonorWeightSum, LFinalWeightSum: Double;
+  LPhraseWSum, LBreathWSum, LStrongWSum, LCadWSum: Double;
   LPool: TLearnedMotifItems;
   LItem, LTmp: TLearnedMotifItem;
   LLabels: array of String;
@@ -2907,6 +3056,10 @@ begin
   LPool := nil;
   SetLength(LLabels, LCount);
   SetLength(LWts, LCount);
+  LPhraseWSum := 0.0;
+  LBreathWSum := 0.0;
+  LStrongWSum := 0.0;
+  LCadWSum := 0.0;
   LIdx := 0;
   for I := 0 to High(ABanks) do
   begin
@@ -2916,6 +3069,26 @@ begin
     LW := LW / LSumW;
 
     Result.SourcePhraseCount := Result.SourcePhraseCount + ABanks[I].SourcePhraseCount;
+    if ABanks[I].MeanPhraseSteps > 0.0 then
+    begin
+      Result.MeanPhraseSteps := Result.MeanPhraseSteps + LW * ABanks[I].MeanPhraseSteps;
+      LPhraseWSum := LPhraseWSum + LW;
+    end;
+    if ABanks[I].MeanBreathSteps > 0.0 then
+    begin
+      Result.MeanBreathSteps := Result.MeanBreathSteps + LW * ABanks[I].MeanBreathSteps;
+      LBreathWSum := LBreathWSum + LW;
+    end;
+    if ABanks[I].StrongBeatOnsetRatio > 0.0 then
+    begin
+      Result.StrongBeatOnsetRatio := Result.StrongBeatOnsetRatio + LW * ABanks[I].StrongBeatOnsetRatio;
+      LStrongWSum := LStrongWSum + LW;
+    end;
+    if ABanks[I].CadenceToneRatio > 0.0 then
+    begin
+      Result.CadenceToneRatio := Result.CadenceToneRatio + LW * ABanks[I].CadenceToneRatio;
+      LCadWSum := LCadWSum + LW;
+    end;
     LLabels[LIdx] := ABanks[I].OriginSummary;
     LWts[LIdx] := LW;
     Inc(LIdx);
@@ -2959,6 +3132,10 @@ begin
   end;
 
   // Sort pooled motifs by weight descending and cap at MaximumLearnedMotifs (12)
+  if LPhraseWSum > 1e-9 then Result.MeanPhraseSteps := Result.MeanPhraseSteps / LPhraseWSum;
+  if LBreathWSum > 1e-9 then Result.MeanBreathSteps := Result.MeanBreathSteps / LBreathWSum;
+  if LStrongWSum > 1e-9 then Result.StrongBeatOnsetRatio := Result.StrongBeatOnsetRatio / LStrongWSum;
+  if LCadWSum > 1e-9 then Result.CadenceToneRatio := Result.CadenceToneRatio / LCadWSum;
   for I := 0 to High(LPool) - 1 do
     for J := I + 1 to High(LPool) do
       if LPool[J].Weight > LPool[I].Weight then
@@ -3303,15 +3480,16 @@ begin
   { Universal broadband spillover suppression: heavy cymbal wash and fuzzed
     guitar harmonics leak narrowband energy into metallic/wood detector bins,
     so raise detection floors proportionally to CymbalWash01 + GuitarFuzz01/Grit01.
-    Genuine cowbell/clave/shaker/tambourine tracks punch clearly above this floor. }
+    [v53-OBS-02] Calibrated so genuine rock/funk/Latin cowbell, shaker, woodblock
+    & tambourine accents pass into Graph 2 auto aux_percussion without false triggers. }
   LMet := Max(0.0, AProfile.PercAux.Metallic01 -
-    (0.24 + 0.28 * Clamp01(AProfile.CymbalWash01) + 0.22 * Clamp01(AProfile.GuitarFuzz01))) * 2.2;
+    (0.18 + 0.20 * Clamp01(AProfile.CymbalWash01) + 0.14 * Clamp01(AProfile.GuitarFuzz01))) * 2.4;
   LWood := Max(0.0, AProfile.PercAux.WoodClick01 -
-    (0.24 + 0.18 * Clamp01(AProfile.Grit01) + 0.16 * Clamp01(AProfile.CymbalWash01))) * 2.0;
+    (0.18 + 0.14 * Clamp01(AProfile.Grit01) + 0.12 * Clamp01(AProfile.CymbalWash01))) * 2.2;
   LShk := Max(0.0, AProfile.PercAux.Shaker01 -
-    (0.26 + 0.18 * Clamp01(AProfile.CymbalWash01))) * 1.9;
+    (0.20 + 0.14 * Clamp01(AProfile.CymbalWash01))) * 2.1;
   LJng := Max(0.0, AProfile.PercAux.Jingle01 -
-    (0.24 + 0.22 * Clamp01(AProfile.CymbalWash01))) * 1.9;
+    (0.18 + 0.16 * Clamp01(AProfile.CymbalWash01))) * 2.1;
 
   { Separate cowbell/agogo (<1050 Hz metallic body) vs bright hand-bell/triangle }
   if AProfile.PercAux.MetallicHz < 1050.0 then

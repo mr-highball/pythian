@@ -36,7 +36,7 @@ function RunStudioInstrumentalFollowup(const ACatalogRoot, AJobId: String;
 
 implementation
 
-uses Classes, SysUtils, StrUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.chord,
+uses Classes, SysUtils, StrUtils, Math, pythian.audio, pythian.wave.read, pythian.bus, pythian.time, pythian.chord,
   pythian.instrument, pythian.instrument.recipe, pythian.percussion, pythian.music.sound,
   pythian.music.controls, pythian.music.articulation, pythian.music.stream, pythian.music.decisions, pythian.music.replay,
   pythian.mix.recipe, pythian.effects, pythian.effects.catalog, pythian.effects.rack,
@@ -194,7 +194,17 @@ var
   LInpaintStartF, LInpaintEndF, LPerfChanged, LPerfActS, LPerfActE: Int64;
   LInpaintPartsSum, LRevSrcId, LRevSrcMetaPath: String;
   LPartsArrJson: TJSONArray;
-  LPhysQuality: TPhysicalQualityTier;
+  LPhysQuality, LParentPhysQuality: TPhysicalQualityTier;
+  LParentPhysEnabled, LParentHarmGuard, LNoAudioOverrides, LEditHarmOrRhy: Boolean;
+  LReusedPhysRole: array[0..2] of Boolean;
+  LReusedResults: TPhysicalRoleRenderResults;
+  LOrigLedgerCount: array[0..2] of Integer;
+  LReuseStream: TStream;
+  LReuseReader: TWaveFrameReader;
+  LReuseClip: TAudioClip;
+  LReuseHash: String;
+  LReusePos, LReuseRem, LReuseRead: Int64;
+  LReuseSumSq, LReusePeak: Double;
   LAdaptPct, LParentAdaptPct, LTonic, LReplayRate, LPhysSimRate: Integer;
   LEnabledParts: array[0..5] of Boolean;
   LInstIds: array[0..2] of String;
@@ -373,6 +383,8 @@ begin
       else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
       else LPhysQuality := pqtStudio;
     end;
+    LParentPhysEnabled := LPhysEnabled;
+    LParentPhysQuality := LPhysQuality;
     if ARequest.Find('physical_strings') <> nil then
       LPhysEnabled := ARequest.Booleans['physical_strings'];
     if ARequest.Find('physical_quality') <> nil then
@@ -416,6 +428,7 @@ begin
       LHarmGuard := LMeta.Objects['isolation'].Get('harmonic_clash_guard', False);
     if (LParentReplayMeta <> nil) and (LParentReplayMeta.Find('harmonic_clash_guard') <> nil) then
       LHarmGuard := LParentReplayMeta.Get('harmonic_clash_guard', LHarmGuard);
+    LParentHarmGuard := LHarmGuard;
     if ARequest.Find('harmonic_clash_guard') <> nil then
       LHarmGuard := ARequest.Booleans['harmonic_clash_guard'];
 
@@ -1059,21 +1072,112 @@ begin
 
       if LUsePhysicalPath and (LRecFrames > 0) then
       begin
+        if (not LMixRecipe.BypassEffects) and (Length(LMixRecipe.MasterEffects) > 0) then
+          LPhysDeltaScale := 0.90
+        else if LMixRecipe.StemGain > 1E-6 then
+          LPhysDeltaScale := LMixRecipe.MasterGain / LMixRecipe.StemGain
+        else
+          LPhysDeltaScale := 1.0;
+
+        { [v54-OBS-02] Fast partial-stem physical WAV reuse on Guided Inpaint / Revert:
+          when a physical-string role R (0=Bass, 1=Chords, 2=Lead) was NOT edited and
+          sound/rig/level/engine settings match parent, stream parent's pre-rendered stem
+          WAV directly instead of re-running 15-40 min of physical string simulation! }
+        for R := 0 to 2 do
+        begin
+          LReusedPhysRole[R] := False;
+          LOrigLedgerCount[R] := LPhysLedgers[R].Count;
+        end;
+        LEditHarmOrRhy := (LNoteEdit) and (not LIsRevert) and
+          (ARequest.Find('note_edit') <> nil) and
+          (ARequest.Objects['note_edit'].Get('harmony', False) or
+           ARequest.Objects['note_edit'].Get('rhythm', False));
+        LNoAudioOverrides := LNoteEdit and
+          (LPhysEnabled = LParentPhysEnabled) and (LPhysQuality = LParentPhysQuality) and
+          (LHarmGuard = LParentHarmGuard) and
+          (ARequest.Find('instruments') = nil) and (ARequest.Find('tone_rigs') = nil) and
+          (ARequest.Find('levels') = nil) and (ARequest.Find('enabled_parts') = nil) and
+          (ARequest.Find('adaptive_timbre_enabled') = nil) and (ARequest.Find('adaptive_timbre_pct') = nil) and
+          (ARequest.Find('sound_design') = nil) and (ARequest.Find('percussion_kit') = nil);
+        if LNoAudioOverrides and (not LEditHarmOrRhy) then
+        begin
+          for R := 0 to 2 do
+          begin
+            if (LPhysLedgers[R].Count > 0) and (not LInpaintParts[R]) then
+            begin
+              LReuseStream := nil;
+              LReuseReader := nil;
+              try
+                LReuseStream := OpenStudioInstrumentalAudio(ACatalogRoot,
+                  ARequest.Strings['parent_job_id'], R, LReuseHash);
+                LReuseReader := TWaveFrameReader.Create(LReuseStream);
+                if (LReuseReader.SampleRate = LReplayRate) and (LReuseReader.Channels = 2) and
+                   (LReuseReader.FrameCount = LRecFrames) then
+                begin
+                  LReusePos := 0;
+                  LReuseRem := LRecFrames;
+                  LReuseSumSq := 0.0;
+                  LReusePeak := 0.0;
+                  while LReuseRem > 0 do
+                  begin
+                    if Assigned(ACheck) then ACheck;
+                    LReuseRead := Min(Int64(8192), LReuseRem);
+                    LReuseClip := LReuseReader.ReadClip(LReusePos, Integer(LReuseRead));
+                    try
+                      for LFrameIdx := 0 to LReuseClip.FrameCount - 1 do
+                      begin
+                        LGlobalFrameIdx := LReusePos + LFrameIdx;
+                        LPL := LReuseClip.SampleAt(LFrameIdx, 0);
+                        LPR := LReuseClip.SampleAt(LFrameIdx, 1);
+                        LPbufStems[R][SizeInt(LGlobalFrameIdx) * 2]     := LPbufStems[R][SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL);
+                        LPbufStems[R][SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufStems[R][SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR);
+                        LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]       := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]       + Single(LPL * LPhysDeltaScale);
+                        LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1]   := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1]   + Single(LPR * LPhysDeltaScale);
+                        LReuseSumSq := LReuseSumSq + 0.5 * (LPL * LPL + LPR * LPR);
+                        if Abs(LPL) > LReusePeak then LReusePeak := Abs(LPL);
+                        if Abs(LPR) > LReusePeak then LReusePeak := Abs(LPR);
+                      end;
+                    finally
+                      LReuseClip.Free;
+                    end;
+                    Inc(LReusePos, LReuseRead);
+                    Dec(LReuseRem, LReuseRead);
+                  end;
+                  LReusedPhysRole[R] := True;
+                  LPhysLedgers[R].Count := 0;
+                  LPhysLedgers[R].HasPhysicalNotes := False;
+                  LPhysLedgers[R].Notes := nil;
+                  LPhysAnyRendered := True;
+                  LReusedResults[R] := Default(TPhysicalRoleRenderResult);
+                  LReusedResults[R].RoleIndex := R;
+                  LReusedResults[R].Active := True;
+                  LReusedResults[R].NoteCount := LOrigLedgerCount[R];
+                  LReusedResults[R].RigCount := 1;
+                  LReusedResults[R].RmsLevel := Sqrt(LReuseSumSq / Max(1.0, Double(LRecFrames)));
+                  LReusedResults[R].PeakLevel := LReusePeak;
+                  LReusedResults[R].Summary := LInstIds[R] + ' (reused from parent)';
+                  LPhysResults[R] := LReusedResults[R];
+                end;
+              except
+                { On any mismatch or missing parent stem, fall back cleanly to fresh simulation }
+              end;
+              LReuseReader.Free;
+              LReuseStream.Free;
+            end;
+          end;
+        end;
+
         if (LPhysLedgers[0].Count > 0) or (LPhysLedgers[1].Count > 0) or (LPhysLedgers[2].Count > 0) then
         begin
           RenderPhysicalRoleStemsParallel(LPhysLedgers, LReplayRate, LRecFrames,
             LPhysQuality, LAcousticProfile, LTonic, LOptions.Seed, LPhysResults,
             TPhysicalRenderCheck(ACheck), AProgress);
 
-          if (not LMixRecipe.BypassEffects) and (Length(LMixRecipe.MasterEffects) > 0) then
-            LPhysDeltaScale := 0.90
-          else if LMixRecipe.StemGain > 1E-6 then
-            LPhysDeltaScale := LMixRecipe.MasterGain / LMixRecipe.StemGain
-          else
-            LPhysDeltaScale := 1.0;
-
           for R := 0 to 2 do
-            if LPhysResults[R].Active and (Length(LPhysResults[R].Samples) >= SizeInt(LRecFrames) * 2) then
+            if LReusedPhysRole[R] then
+              LPhysResults[R] := LReusedResults[R]
+            else if LPhysResults[R].Active and
+               (Length(LPhysResults[R].Samples) >= SizeInt(LRecFrames) * 2) then
             begin
               LPhysAnyRendered := True;
               for LGlobalFrameIdx := 0 to LRecFrames - 1 do

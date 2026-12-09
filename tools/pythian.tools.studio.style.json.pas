@@ -590,6 +590,10 @@ begin
   Result.Add('summary', SummarizeLearnedMotifBank(ABank));
   if not ABank.Valid then Exit;
 
+  if ABank.MeanPhraseSteps > 0.0 then Result.Add('mean_phrase_steps', R4(ABank.MeanPhraseSteps));
+  if ABank.MeanBreathSteps > 0.0 then Result.Add('mean_breath_steps', R4(ABank.MeanBreathSteps));
+  if ABank.StrongBeatOnsetRatio > 0.0 then Result.Add('strong_beat_onset_ratio', R4(ABank.StrongBeatOnsetRatio));
+  if ABank.CadenceToneRatio > 0.0 then Result.Add('cadence_tone_ratio', R4(ABank.CadenceToneRatio));
   Result.Add('role_weights', EncodeDoubleVec(ABank.RoleWeights));
   Result.Add('density_weights', EncodeDoubleVec(ABank.DensityWeights));
   for R := 0 to StyleRoleCount - 1 do
@@ -644,6 +648,10 @@ begin
   Result.Policy := LObj.Get('policy', StyleLearnerPolicy);
   Result.SourcePhraseCount := Max(0, LObj.Get('source_phrase_count', 0));
   Result.OriginSummary := LObj.Get('origin_summary', '');
+  Result.MeanPhraseSteps := Max(0.0, Min(16.0, LObj.Get('mean_phrase_steps', 0.0)));
+  Result.MeanBreathSteps := Max(0.0, Min(16.0, LObj.Get('mean_breath_steps', 0.0)));
+  Result.StrongBeatOnsetRatio := Max(0.0, Min(1.0, LObj.Get('strong_beat_onset_ratio', 0.0)));
+  Result.CadenceToneRatio := Max(0.0, Min(1.0, LObj.Get('cadence_tone_ratio', 0.0)));
 
   if (LObj.Find('role_weights') <> nil) and (LObj.Find('role_weights').JSONType = jtArray) then
   begin

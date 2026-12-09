@@ -93,7 +93,7 @@ function TFrettedPerformerPlanner.PlanGestures(
 var
   LPlayableIdx: array of Integer;
   LPlayCount, N, I, J, S, LBestS, LChordEnd, K, LStrIdx: Integer;
-  LHandFret, LBestCost, LCost, LFret, LNoteDurSec, LGapSec: Double;
+  LHandFret, LBestCost, LCost, LFret, LNoteDurSec, LGapSec, LNextGapSec: Double;
   LUsedString: array of Boolean;
   LLastNoteOnString: array of Integer;
   LLastEndOnString: array of Int64;
@@ -195,7 +195,8 @@ begin
     LChordEnd := I;
     while (LChordEnd + 1 < N) and
           ((Abs(ANotes[LChordEnd + 1].StartFrame - ANotes[I].StartFrame) <= FSampleRate div 400) or
-           ((ANotes[I].ChordGroupId >= 0) and (ANotes[LChordEnd + 1].ChordGroupId = ANotes[I].ChordGroupId))) do
+           ((ANotes[I].ChordGroupId >= 0) and (ANotes[LChordEnd + 1].ChordGroupId = ANotes[I].ChordGroupId) and
+            (Abs(ANotes[LChordEnd + 1].StartFrame - ANotes[I].StartFrame) <= FSampleRate div 8))) do
       Inc(LChordEnd);
 
     for S := 0 to LPlayCount - 1 do LUsedString[S] := False;
@@ -284,6 +285,11 @@ begin
 
       LNoteDurSec := Double(LEv.EndFrame - LEv.StartFrame) / Double(FSampleRate);
       LGapSec := Double(LEv.StartFrame - LLastEndOnString[LBestS]) / Double(FSampleRate);
+      if LChordEnd + 1 < N then
+        LNextGapSec := Double(ANotes[LChordEnd + 1].StartFrame - LEv.EndFrame) / Double(FSampleRate)
+      else
+        LNextGapSec := 99.0;
+      LEv.PhraseFinal := (LNextGapSec >= 0.28) and (ANotes[J].Staccato01 < 0.45);
       LDiffSemi := LTargetMidi - LLastNoteOnString[LBestS];
 
       { Choose authentic articulation: pick 85%+ of notes crisply like a real guitarist;

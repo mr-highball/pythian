@@ -71,6 +71,13 @@ function CompareStudioWavPatterns(const ACatalogRoot, AJobIdA, AJobIdB: String;
   const APart: Integer = 6; const AMasterIdA: String = '';
   const AMasterIdB: String = ''; const AWindowSec: Double = 30.0): TJSONObject;
 
+{ [v54-MCP-01] Pure-Pascal Score & Melodic Phrasing Critic:
+  Audits 100% of rendered score cells (zero 2048 cap) to measure per-part beat-anchor
+  entropy (start_cell mod 8), 1-cell blip %, orphan 1-2 note phrase %, stepwise vs leap
+  ratios, Lead-vs-Harmony chord-tone fit & unresolved phrase-ending %, and multi-bar
+  chord stagnation / hold-collapse diagnostics in ~25 ms / ~2 KB. }
+function AnalyzeStudioScoreAudit(const ACatalogRoot, AJobId: String): TJSONObject;
+
 { Exposes the complete 104-instrument built-in catalog, percussion kits, and
   curated hardware Pedalboard / Amp / Electronic FX presets in compact JSON. }
 function BuildStudioInstrumentsAndRigsCatalog(const ARoleFilter: String = '';
@@ -474,7 +481,8 @@ var
       begin
         LRow := LArr.Objects[J];
         if LRow.Get('role', -1) = APartIdx then
-          Result := Result + IntToStr(LRow.Get('midi', 0)) + ':' + IntToStr(LRow.Get('act', 0)) + ';';
+          Result := Result + IntToStr(LRow.Get('midi', 0)) + ':' +
+            IfThen(LRow.Get('attack', False), '1', '0') + ':' + IntToStr(LRow.Get('vel', 0)) + ';';
       end;
     end
     else
@@ -490,12 +498,12 @@ var
     end;
   end;
 begin
-  LHistA := BuildStudioInpaintHistory(ACatalogRoot, AJobIdA);
+  LHistA := BuildStudioInpaintHistory(ACatalogRoot, AJobIdA, 0);
   LHistB := nil;
   LMetA := nil;
   LMetB := nil;
   try
-    LHistB := BuildStudioInpaintHistory(ACatalogRoot, AJobIdB);
+    LHistB := BuildStudioInpaintHistory(ACatalogRoot, AJobIdB, 0);
     LCellsA := LHistA.Objects['score'].Arrays['cells'];
     LCellsB := LHistB.Objects['score'].Arrays['cells'];
     N := Min(LCellsA.Count, LCellsB.Count);
@@ -618,10 +626,27 @@ type
     FreqHz: Double;
     Db: Double;
   end;
+
+  TMidCutoffHit = record
+    TSec: Double;
+    FromDb: Double;
+    Drop14Ms: Double;
+  end;
 var
   LReader: TWaveFrameReader;
   LRate, LCh, LRead, I, J, K, B, NBins, LBinIdx: Integer;
-  LTotalFrames, LPos, LRem, LFrameIdx, LBinFrames, LHopFrames: Int64;
+  LTotalFrames, LPos, LRem, LFrameIdx, LBinFrames, LHopFrames, LHop20Frames, LHop20AccN: Int64;
+  LHop20Sq: Double;
+  LEnv20Db: array of Double;
+  LEnv20Count, LEnv20Cap: Integer;
+  LRelDrops: array of Double;
+  LRelCount, LAbruptMidCount, LDropHops, LScanI, LScanK: Integer;
+  LMedianDrop14Ms, LFastestDrop14Ms, LDropMs, LLaterMaxDb, LBaseActDb: Double;
+  LMidCutoffs: array of TMidCutoffHit;
+  LGlobalChroma: array[0..11] of Double;
+  LGlobalChNorm: Double;
+  LMidObj, LMidRow: TJSONObject;
+  LMidArr, LChromaArr: TJSONArray;
   LDurSec, LWinSec, LSampleL, LSampleR, LMono, LAbsMax: Double;
   LPeakAll, LSumSqAll, LSumLAll, LSumRAll, LSumSqLAll, LSumSqRAll, LSumLRAll: Double;
   LClipAll, LSilentAll, LTrailSilent: Int64;
@@ -923,6 +948,13 @@ begin
     LHiCapturingBin := -1;
     LPrevFluxE := 0.0;
     LHopFrames := Max(Int64(CFftN), Int64(LRate div 4)); { ~250 ms spectral hop }
+    LHop20Frames := Max(Int64(1), Int64(LRate div 50));  { 20 ms envelope tracker for mid-track cutoffs }
+    LHop20AccN := 0;
+    LHop20Sq := 0.0;
+    LEnv20Cap := Max(256, Integer((LTotalFrames div LHop20Frames) + 8));
+    SetLength(LEnv20Db, LEnv20Cap);
+    LEnv20Count := 0;
+    FillChar(LGlobalChroma, SizeOf(LGlobalChroma), 0);
 
     LPos := 0;
     LRem := LTotalFrames;
@@ -958,6 +990,19 @@ begin
           LSumSqLAll := LSumSqLAll + LSampleL * LSampleL;
           LSumSqRAll := LSumSqRAll + LSampleR * LSampleR;
           LSumLRAll := LSumLRAll + LSampleL * LSampleR;
+
+          { 20 ms envelope bin for mid-track phrase cutoff slope audit }
+          LHop20Sq := LHop20Sq + 0.5 * (LSampleL * LSampleL + LSampleR * LSampleR);
+          Inc(LHop20AccN);
+          if LHop20AccN >= LHop20Frames then
+          begin
+            if LEnv20Count >= Length(LEnv20Db) then
+              SetLength(LEnv20Db, Length(LEnv20Db) * 2);
+            LEnv20Db[LEnv20Count] := LinToDb(Sqrt(LHop20Sq / Double(LHop20AccN)));
+            Inc(LEnv20Count);
+            LHop20Sq := 0.0;
+            LHop20AccN := 0;
+          end;
 
           { Chapter-seam / click pop detector }
           if LFrameIdx >= 2 then
@@ -1086,6 +1131,7 @@ begin
       for K := 0 to 11 do
       begin
         LChNorm := LChNorm + LBins[B].Chroma[K] * LBins[B].Chroma[K];
+        LGlobalChroma[K] := LGlobalChroma[K] + LBins[B].Chroma[K];
         if LBins[B].Chroma[K] > LBins[B].Chroma[LDom] then LDom := K;
       end;
       LChNorm := Sqrt(Max(1E-18, LChNorm));
@@ -1203,6 +1249,95 @@ begin
     end;
     LNovThresh := Max(0.14, LNovMean + 0.65 * LNovStd);
 
+    { [v54-MCP-02] Mid-track phrase-release decay slope & hard-cutoff audit }
+    LRelDrops := nil;
+    LRelCount := 0;
+    LAbruptMidCount := 0;
+    LFastestDrop14Ms := 0.0;
+    LMedianDrop14Ms := 0.0;
+    LMidCutoffs := nil;
+    LScanI := 4;
+    while LScanI <= LEnv20Count - 20 do
+    begin
+      if (LEnv20Db[LScanI] > -32.0) and (LEnv20Db[LScanI - 1] > -32.0) and
+         (LEnv20Db[LScanI - 2] > -32.0) and (LEnv20Db[LScanI - 3] > -32.0) and
+         (LEnv20Db[LScanI + 1] < LEnv20Db[LScanI] - 0.35) and
+         (LEnv20Db[LScanI + 2] < LEnv20Db[LScanI] - 0.80) then
+      begin
+        LBaseActDb := LEnv20Db[LScanI];
+        { Confirm a genuine phrase breath: either quiet at 240..360 ms (abrupt/short breath)
+          or quiet at 560..720 ms (natural guitar ring-out into an open phrase rest). }
+        LLaterMaxDb := -120.0;
+        for LScanK := 12 to 18 do
+          if LEnv20Db[LScanI + LScanK] > LLaterMaxDb then
+            LLaterMaxDb := LEnv20Db[LScanI + LScanK];
+        if (LLaterMaxDb > LBaseActDb - 14.0) and (LScanI + 36 < LEnv20Count) then
+        begin
+          LLaterMaxDb := -120.0;
+          for LScanK := 28 to 36 do
+            if LEnv20Db[LScanI + LScanK] > LLaterMaxDb then
+              LLaterMaxDb := LEnv20Db[LScanI + LScanK];
+        end;
+        if LLaterMaxDb <= LBaseActDb - 14.0 then
+        begin
+          LDropHops := 1;
+          while (LDropHops < 40) and (LScanI + LDropHops < LEnv20Count) and
+                (LEnv20Db[LScanI + LDropHops] > LBaseActDb - 14.0) do
+            Inc(LDropHops);
+          LDropMs := Double(LDropHops) * 20.0;
+          SetLength(LRelDrops, LRelCount + 1);
+          LRelDrops[LRelCount] := LDropMs;
+          Inc(LRelCount);
+          if (LFastestDrop14Ms <= 0.0) or (LDropMs < LFastestDrop14Ms) then
+            LFastestDrop14Ms := LDropMs;
+          if LDropMs <= 120.0 then
+          begin
+            Inc(LAbruptMidCount);
+            if Length(LMidCutoffs) < 5 then
+            begin
+              K := Length(LMidCutoffs);
+              SetLength(LMidCutoffs, K + 1);
+              LMidCutoffs[K].TSec := Double(LScanI) * 0.02;
+              LMidCutoffs[K].FromDb := LBaseActDb;
+              LMidCutoffs[K].Drop14Ms := LDropMs;
+            end
+            else
+            begin
+              K := 0;
+              for J := 1 to High(LMidCutoffs) do
+                if LMidCutoffs[J].Drop14Ms > LMidCutoffs[K].Drop14Ms then K := J;
+              if LDropMs < LMidCutoffs[K].Drop14Ms then
+              begin
+                LMidCutoffs[K].TSec := Double(LScanI) * 0.02;
+                LMidCutoffs[K].FromDb := LBaseActDb;
+                LMidCutoffs[K].Drop14Ms := LDropMs;
+              end;
+            end;
+          end;
+          Inc(LScanI, Max(15, LDropHops + 6));
+          Continue;
+        end;
+      end;
+      Inc(LScanI);
+    end;
+    if LRelCount > 0 then
+    begin
+      for I := 0 to LRelCount - 2 do
+        for J := I + 1 to LRelCount - 1 do
+          if LRelDrops[J] < LRelDrops[I] then
+          begin
+            LDropMs := LRelDrops[I];
+            LRelDrops[I] := LRelDrops[J];
+            LRelDrops[J] := LDropMs;
+          end;
+      LMedianDrop14Ms := LRelDrops[LRelCount div 2];
+    end;
+
+    LGlobalChNorm := 0.0;
+    for K := 0 to 11 do LGlobalChNorm := LGlobalChNorm + LGlobalChroma[K] * LGlobalChroma[K];
+    LGlobalChNorm := Sqrt(Max(1E-18, LGlobalChNorm));
+    for K := 0 to 11 do LGlobalChroma[K] := LGlobalChroma[K] / LGlobalChNorm;
+
     { Global levels & ending decay }
     LPeakAllDb := LinToDb(LPeakAll);
     if LTotalFrames > 0 then
@@ -1247,6 +1382,9 @@ begin
       LSummary.Add('silence_pct', RoundN(IfThen(LTotalFrames > 0, (Double(LSilentAll) / Double(LTotalFrames)) * 100.0, 100.0), 1));
       LSummary.Add('dc_offset', RoundN(IfThen(LTotalFrames > 0, 0.5 * (LSumLAll + LSumRAll) / Double(LTotalFrames), 0.0), 5));
       LSummary.Add('unique_chroma_count', LUniqueChroma);
+      LChromaArr := TJSONArray.Create;
+      for K := 0 to 11 do LChromaArr.Add(RoundN(LGlobalChroma[K], 3));
+      LSummary.Add('chroma_12', LChromaArr);
 
       LRepObj := TJSONObject.Create;
       Result.Add('repetition', LRepObj);
@@ -1308,6 +1446,22 @@ begin
         LBeatArr.Add(LRow);
       end;
       LArtObj.Add('worst_beating', LBeatArr);
+      LMidObj := TJSONObject.Create;
+      LMidObj.Add('phrase_releases_count', LRelCount);
+      LMidObj.Add('abrupt_cutoff_count', LAbruptMidCount);
+      LMidObj.Add('median_drop_14db_ms', RoundN(LMedianDrop14Ms, 0));
+      LMidObj.Add('fastest_drop_14db_ms', RoundN(LFastestDrop14Ms, 0));
+      LMidArr := TJSONArray.Create;
+      for I := 0 to High(LMidCutoffs) do
+      begin
+        LMidRow := TJSONObject.Create;
+        LMidRow.Add('t_sec', RoundN(LMidCutoffs[I].TSec, 2));
+        LMidRow.Add('from_db', RoundN(LMidCutoffs[I].FromDb, 1));
+        LMidRow.Add('drop_14db_ms', RoundN(LMidCutoffs[I].Drop14Ms, 0));
+        LMidArr.Add(LMidRow);
+      end;
+      LMidObj.Add('worst_cutoffs', LMidArr);
+      LArtObj.Add('midtrack_cutoffs', LMidObj);
 
       LEndObj := TJSONObject.Create;
       Result.Add('ending', LEndObj);
@@ -1335,6 +1489,9 @@ begin
       if (LBeatingWindows >= 2) or (LBeatingPairsCount >= 4) then
         LFlags.Add('narrowband_beating');
       if LAbruptCutoff then LFlags.Add('abrupt_ending');
+      if (APartForFlags in [0, 1, 2]) and (LAbruptMidCount >= 4) and
+         (LMedianDrop14Ms > 0.0) and (LMedianDrop14Ms <= 125.0) then
+        LFlags.Add('abrupt_midtrack_cutoffs');
       if (LActiveBins >= 6) and (LPairCount > 0) and ((LSimSum / Double(LPairCount)) >= 0.965) and
          (LLongestStaticSec >= Max(48.0, LDurSec * 0.35)) then
         LFlags.Add('high_repetition');
@@ -1378,11 +1535,97 @@ end;
 function AnalyzeStudioWavPatternAudit(const ACatalogRoot, AJobId: String;
   const APart: Integer; const AMasterId: String;
   const AWindowSec: Double; const AIncludeTimeline: Boolean): TJSONObject;
+type
+  TChroma12 = array[0..11] of Double;
+  procedure ComputeFastStreamChroma12(const ARefStream: TStream; out AChroma: TChroma12; out AUniq: Integer);
+  const
+    CN = 2048;
+    CSamples = 96;
+  var
+    LR: TWaveFrameReader;
+    LClip: TAudioClip;
+    LRe, LIm: TFourierValues;
+    LStep, LPos, LTotal: Int64;
+    W, M, LRate, LCh, LPC, LDom, LWinCount: Integer;
+    LPow, LFreq, LMidi, LNorm, LVal: Double;
+    LSeen: array[0..11] of Boolean;
+    LWinCh: array[0..11] of Double;
+  begin
+    FillChar(AChroma, SizeOf(AChroma), 0);
+    FillChar(LSeen, SizeOf(LSeen), 0);
+    AUniq := 0;
+    ARefStream.Position := 0;
+    LR := TWaveFrameReader.Create(ARefStream);
+    try
+      LRate := Max(1, LR.SampleRate);
+      LCh := Max(1, LR.Channels);
+      LTotal := LR.FrameCount;
+      if LTotal < CN then Exit;
+      SetLength(LRe, CN);
+      SetLength(LIm, CN);
+      LWinCount := Min(CSamples, Integer(LTotal div CN));
+      LStep := Max(Int64(CN), (LTotal - CN) div Max(1, LWinCount));
+      for W := 0 to LWinCount - 1 do
+      begin
+        LPos := Int64(W) * LStep;
+        if LPos + CN > LTotal then Break;
+        LClip := LR.ReadClip(LPos, CN);
+        try
+          for M := 0 to CN - 1 do
+          begin
+            if LCh >= 2 then
+              LVal := 0.5 * (LClip.SampleAt(M, 0) + LClip.SampleAt(M, 1))
+            else
+              LVal := LClip.SampleAt(M, 0);
+            LRe[M] := LVal * PeriodicHannWeight(M, CN);
+            LIm[M] := 0.0;
+          end;
+        finally
+          LClip.Free;
+        end;
+        Fourier(LRe, LIm, False);
+        FillChar(LWinCh, SizeOf(LWinCh), 0);
+        for M := 1 to (CN div 2) - 1 do
+        begin
+          LFreq := (Double(M) * Double(LRate)) / Double(CN);
+          if (LFreq >= 65.0) and (LFreq <= 2000.0) then
+          begin
+            LPow := LRe[M] * LRe[M] + LIm[M] * LIm[M];
+            if LPow > 1E-12 then
+            begin
+              LMidi := 69.0 + 12.0 * (Ln(LFreq / 440.0) / Ln(2.0));
+              LPC := ((Round(LMidi) mod 12) + 12) mod 12;
+              LWinCh[LPC] := LWinCh[LPC] + LPow;
+              AChroma[LPC] := AChroma[LPC] + LPow;
+            end;
+          end;
+        end;
+        LDom := 0;
+        for LPC := 1 to 11 do
+          if LWinCh[LPC] > LWinCh[LDom] then LDom := LPC;
+        if LWinCh[LDom] > 1E-8 then LSeen[LDom] := True;
+      end;
+    finally
+      LR.Free;
+    end;
+    LNorm := 0.0;
+    for LPC := 0 to 11 do
+    begin
+      LNorm := LNorm + AChroma[LPC] * AChroma[LPC];
+      if LSeen[LPC] then Inc(AUniq);
+    end;
+    LNorm := Sqrt(Max(1E-18, LNorm));
+    for LPC := 0 to 11 do AChroma[LPC] := AChroma[LPC] / LNorm;
+  end;
 var
-  LStream: TStream;
-  LAudit: TJSONObject;
-  LHash, LMasterLabel, LKey: String;
+  LStream, LRefStream: TStream;
+  LAudit, LCrossObj: TJSONObject;
+  LHash, LRefHash, LMasterLabel, LKey: String;
   LItem: TJSONData;
+  LRefCh: TChroma12;
+  LRefUniq, LStemUniq, K: Integer;
+  LCos: Double;
+  LStemChArr, LFlagsArr: TJSONArray;
 begin
   LStream := nil;
   LAudit := nil;
@@ -1410,6 +1653,39 @@ begin
         LKey := LAudit.Names[0];
         LItem := LAudit.Extract(0);
         Result.Add(LKey, LItem);
+      end;
+
+      { [v54-MCP-02] Fast 15ms cross-stem chroma coherence when auditing isolated melodic stems }
+      if (Trim(AMasterId) = '') and (APart in [0, 1, 2]) and
+         (Result.Find('summary') <> nil) and (Result.Objects['summary'].Find('chroma_12') <> nil) then
+      begin
+        LRefStream := nil;
+        try
+          LRefStream := OpenStudioInstrumentalAudio(ACatalogRoot, AJobId, 6, LRefHash);
+          ComputeFastStreamChroma12(LRefStream, LRefCh, LRefUniq);
+          LStemChArr := Result.Objects['summary'].Arrays['chroma_12'];
+          LCos := 0.0;
+          for K := 0 to Min(11, LStemChArr.Count - 1) do
+            LCos := LCos + LStemChArr.Floats[K] * LRefCh[K];
+          LCos := Max(0.0, Min(1.0, LCos));
+          LStemUniq := Result.Objects['summary'].Get('unique_chroma_count', 0);
+          LCrossObj := TJSONObject.Create;
+          LCrossObj.Add('ref_part', 6);
+          LCrossObj.Add('chroma_cosine_01', RoundN(LCos, 3));
+          LCrossObj.Add('stem_unique_chroma', LStemUniq);
+          LCrossObj.Add('ref_unique_chroma', LRefUniq);
+          Result.Add('cross_stem_coherence', LCrossObj);
+          if (APart = 2) and ((LCos < 0.55) or ((LStemUniq >= 10) and (LRefUniq <= 4))) then
+          begin
+            LFlagsArr := Result.Arrays['flags'];
+            if (LFlagsArr.Count = 1) and (LFlagsArr.Strings[0] = 'healthy') then
+              LFlagsArr.Delete(0);
+            LFlagsArr.Add('cross_stem_harmonic_drift');
+          end;
+        except
+          { Ignore if backing mix WAV is unavailable }
+        end;
+        LRefStream.Free;
       end;
     except
       Result.Free;
@@ -1500,6 +1776,387 @@ begin
     LDelta.Free;
     LB.Free;
     LA.Free;
+  end;
+end;
+
+function AnalyzeStudioScoreAudit(const ACatalogRoot, AJobId: String): TJSONObject;
+type
+  TScoreNote = record
+    Midi: Integer;
+    PC: Integer;
+    StartCell: Integer;
+    EndCell: Integer;
+    HarmMask: Word;
+  end;
+  TScoreNotes = array of TScoreNote;
+const
+  CRoleNames: array[0..2] of String = ('bass', 'chords', 'lead');
+var
+  LHist, LPartsObj, LHarmObj, LDrumsObj, LCellObj, LNoteObj, LBarObj: TJSONObject;
+  LCellsArr, LNotesArr, LDrumsArr, LBarsArr, LFlags: TJSONArray;
+  LNotes: array[0..2] of TScoreNotes;
+  LOpenIdx: array[0..2] of Integer;
+  LDrumCounts: array[0..2] of Integer;
+  I, J, R, NCells, LRole, LMidi, LPC, LDIdx: Integer;
+  LAtt: Boolean;
+  LHarmMask: Word;
+  LUniqueChords, LCurRun, LMaxRun, LChordChanges, LBarCount: Integer;
+  LPrevChord, LCurChord, LMaxChord: String;
+  LSeenChords: TStringList;
+  LLeadMetrics: TJSONObject;
+  LChordsNoteCount: Integer;
+
+  function BuildRoleMetrics(const ARoleIdx: Integer; const ANotes: TScoreNotes): TJSONObject;
+  var
+    K, NN, LOneCell, LCellSum, LPhrCount, LOrphanPhr, LPhrLen, LGap: Integer;
+    LBeatCounts: array[0..7] of Integer;
+    LStrongBeats, LIntTotal, LIntRep, LIntStep, LIntMid, LIntBig, LIntSum, LDiff: Integer;
+    LChordTones, LM2Clash, LTritone, LPhrEndChord, LPhrEndUnres, LPhrEndClash: Integer;
+    LUniqPC, B: Integer;
+    LSeenPC: array[0..11] of Boolean;
+    LBeatProb, LEnt, LMetricEnt01: Double;
+    LBeatArr: TJSONArray;
+    LMetObj, LContObj, LHarmFitObj: TJSONObject;
+    LNote: TScoreNote;
+    LIsChord, LIsM2, LIsTri: Boolean;
+    procedure CheckHarm(const AN: TScoreNote; out AChord, AM2, ATri: Boolean);
+    var
+      P, D: Integer;
+    begin
+      AChord := False; AM2 := False; ATri := False;
+      if AN.HarmMask = 0 then Exit;
+      if (AN.HarmMask and (Word(1) shl AN.PC)) <> 0 then
+      begin
+        AChord := True;
+        Exit;
+      end;
+      for P := 0 to 11 do
+        if (AN.HarmMask and (Word(1) shl P)) <> 0 then
+        begin
+          D := ((AN.PC - P) + 12) mod 12;
+          if (D = 1) or (D = 11) then AM2 := True
+          else if D = 6 then ATri := True;
+        end;
+    end;
+  begin
+    NN := Length(ANotes);
+    LOneCell := 0;
+    LCellSum := 0;
+    LPhrCount := 0;
+    LOrphanPhr := 0;
+    LPhrLen := 0;
+    LStrongBeats := 0;
+    LIntTotal := 0; LIntRep := 0; LIntStep := 0; LIntMid := 0; LIntBig := 0; LIntSum := 0;
+    LChordTones := 0; LM2Clash := 0; LTritone := 0;
+    LPhrEndChord := 0; LPhrEndUnres := 0; LPhrEndClash := 0;
+    FillChar(LBeatCounts, SizeOf(LBeatCounts), 0);
+    FillChar(LSeenPC, SizeOf(LSeenPC), 0);
+
+    for K := 0 to NN - 1 do
+    begin
+      LNote := ANotes[K];
+      if (LNote.EndCell - LNote.StartCell + 1) <= 1 then Inc(LOneCell);
+      Inc(LCellSum, LNote.EndCell - LNote.StartCell + 1);
+      Inc(LBeatCounts[LNote.StartCell and 7]);
+      if (LNote.StartCell and 7) in [0, 4, 7] then Inc(LStrongBeats);
+      LSeenPC[LNote.PC] := True;
+
+      if ARoleIdx = 2 then
+      begin
+        CheckHarm(LNote, LIsChord, LIsM2, LIsTri);
+        if LIsChord then Inc(LChordTones)
+        else if LIsM2 then Inc(LM2Clash)
+        else if LIsTri then Inc(LTritone);
+      end;
+
+      if K = 0 then
+      begin
+        LPhrCount := 1;
+        LPhrLen := 1;
+      end
+      else
+      begin
+        LGap := LNote.StartCell - ANotes[K - 1].EndCell - 1;
+        if LGap >= 2 then
+        begin
+          if LPhrLen <= 2 then Inc(LOrphanPhr);
+          if ARoleIdx = 2 then
+          begin
+            CheckHarm(ANotes[K - 1], LIsChord, LIsM2, LIsTri);
+            if LIsChord then Inc(LPhrEndChord)
+            else
+            begin
+              Inc(LPhrEndUnres);
+              if LIsM2 or LIsTri then Inc(LPhrEndClash);
+            end;
+          end;
+          Inc(LPhrCount);
+          LPhrLen := 1;
+        end
+        else
+        begin
+          Inc(LPhrLen);
+          LDiff := Abs(LNote.Midi - ANotes[K - 1].Midi);
+          Inc(LIntTotal);
+          Inc(LIntSum, LDiff);
+          if LDiff = 0 then Inc(LIntRep)
+          else if LDiff <= 2 then Inc(LIntStep)
+          else if LDiff <= 5 then Inc(LIntMid)
+          else Inc(LIntBig);
+        end;
+      end;
+    end;
+    if NN > 0 then
+    begin
+      if LPhrLen <= 2 then Inc(LOrphanPhr);
+      if ARoleIdx = 2 then
+      begin
+        CheckHarm(ANotes[NN - 1], LIsChord, LIsM2, LIsTri);
+        if LIsChord then Inc(LPhrEndChord)
+        else
+        begin
+          Inc(LPhrEndUnres);
+          if LIsM2 or LIsTri then Inc(LPhrEndClash);
+        end;
+      end;
+    end;
+
+    LUniqPC := 0;
+    for B := 0 to 11 do if LSeenPC[B] then Inc(LUniqPC);
+
+    LEnt := 0.0;
+    if NN > 0 then
+      for B := 0 to 7 do
+        if LBeatCounts[B] > 0 then
+        begin
+          LBeatProb := Double(LBeatCounts[B]) / Double(NN);
+          LEnt := LEnt - LBeatProb * Ln(LBeatProb);
+        end;
+    LMetricEnt01 := Max(0.0, Min(1.0, LEnt / Ln(8.0)));
+
+    Result := TJSONObject.Create;
+    Result.Add('note_count', NN);
+    Result.Add('one_cell_blip_count', LOneCell);
+    Result.Add('one_cell_blip_pct', RoundN(IfThen(NN > 0, (Double(LOneCell) / Double(NN)) * 100.0, 0.0), 1));
+    Result.Add('mean_note_cells', RoundN(IfThen(NN > 0, Double(LCellSum) / Double(NN), 0.0), 2));
+    Result.Add('phrase_count', LPhrCount);
+    Result.Add('orphan_phrase_count', LOrphanPhr);
+    Result.Add('orphan_phrase_pct', RoundN(IfThen(LPhrCount > 0, (Double(LOrphanPhr) / Double(LPhrCount)) * 100.0, 0.0), 1));
+    Result.Add('mean_phrase_notes', RoundN(IfThen(LPhrCount > 0, Double(NN) / Double(LPhrCount), 0.0), 2));
+    Result.Add('unique_pitch_classes', LUniqPC);
+
+    LMetObj := TJSONObject.Create;
+    LBeatArr := TJSONArray.Create;
+    for B := 0 to 7 do LBeatArr.Add(LBeatCounts[B]);
+    LMetObj.Add('beat_mod8_counts', LBeatArr);
+    LMetObj.Add('strong_beat_pct', RoundN(IfThen(NN > 0, (Double(LStrongBeats) / Double(NN)) * 100.0, 0.0), 1));
+    LMetObj.Add('metric_entropy_01', RoundN(LMetricEnt01, 3));
+    Result.Add('metric_anchor', LMetObj);
+
+    LContObj := TJSONObject.Create;
+    LContObj.Add('interval_count', LIntTotal);
+    LContObj.Add('repeat_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntRep) / Double(LIntTotal)) * 100.0, 0.0), 1));
+    LContObj.Add('stepwise_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntStep) / Double(LIntTotal)) * 100.0, 0.0), 1));
+    LContObj.Add('mid_interval_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntMid) / Double(LIntTotal)) * 100.0, 0.0), 1));
+    LContObj.Add('big_leap_pct', RoundN(IfThen(LIntTotal > 0, (Double(LIntBig) / Double(LIntTotal)) * 100.0, 0.0), 1));
+    LContObj.Add('mean_abs_interval_st', RoundN(IfThen(LIntTotal > 0, Double(LIntSum) / Double(LIntTotal), 0.0), 2));
+    Result.Add('contour', LContObj);
+
+    if ARoleIdx = 2 then
+    begin
+      LHarmFitObj := TJSONObject.Create;
+      LHarmFitObj.Add('chord_tone_pct', RoundN(IfThen(NN > 0, (Double(LChordTones) / Double(NN)) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('minor2nd_clash_pct', RoundN(IfThen(NN > 0, (Double(LM2Clash) / Double(NN)) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('tritone_clash_pct', RoundN(IfThen(NN > 0, (Double(LTritone) / Double(NN)) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('phrase_end_chord_tone_pct', RoundN(IfThen(LPhrCount > 0, (Double(LPhrEndChord) / Double(LPhrCount)) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('unresolved_phrase_end_pct', RoundN(IfThen(LPhrCount > 0, (Double(LPhrEndUnres) / Double(LPhrCount)) * 100.0, 0.0), 1));
+      LHarmFitObj.Add('phrase_end_clash_pct', RoundN(IfThen(LPhrCount > 0, (Double(LPhrEndClash) / Double(LPhrCount)) * 100.0, 0.0), 1));
+      Result.Add('harmony_fit', LHarmFitObj);
+    end;
+  end;
+
+begin
+  LHist := BuildStudioInpaintHistory(ACatalogRoot, AJobId, 0);
+  LSeenChords := TStringList.Create;
+  LSeenChords.Sorted := True;
+  LSeenChords.Duplicates := dupIgnore;
+  try
+    for R := 0 to 2 do
+    begin
+      LNotes[R] := nil;
+      LOpenIdx[R] := -1;
+      LDrumCounts[R] := 0;
+    end;
+
+    LCellsArr := LHist.Objects['score'].Arrays['cells'];
+    NCells := LCellsArr.Count;
+    for I := 0 to NCells - 1 do
+    begin
+      LCellObj := LCellsArr.Objects[I];
+      LHarmMask := 0;
+      if (LCellObj.Find('notes') <> nil) and (LCellObj.Find('notes').JSONType = jtArray) then
+      begin
+        LNotesArr := LCellObj.Arrays['notes'];
+        { First gather active bass + chords pitch classes for this cell }
+        for J := 0 to LNotesArr.Count - 1 do
+        begin
+          LNoteObj := LNotesArr.Objects[J];
+          LRole := LNoteObj.Get('role', -1);
+          if (LRole = 0) or (LRole = 1) then
+          begin
+            LPC := ((LNoteObj.Get('midi', 0) mod 12) + 12) mod 12;
+            LHarmMask := LHarmMask or (Word(1) shl LPC);
+          end;
+        end;
+        { Track first/top voice per role across cells }
+        for R := 0 to 2 do
+        begin
+          LMidi := -1;
+          LAtt := False;
+          for J := 0 to LNotesArr.Count - 1 do
+          begin
+            LNoteObj := LNotesArr.Objects[J];
+            if LNoteObj.Get('role', -1) = R then
+            begin
+              LMidi := LNoteObj.Get('midi', 0);
+              LAtt := LNoteObj.Get('attack', False);
+              if R <> 1 then Break; { Take lowest/main for Bass/Lead; top for Chords }
+            end;
+          end;
+          if LMidi >= 0 then
+          begin
+            if LAtt or (LOpenIdx[R] < 0) or (LNotes[R][LOpenIdx[R]].Midi <> LMidi) then
+            begin
+              LOpenIdx[R] := Length(LNotes[R]);
+              SetLength(LNotes[R], LOpenIdx[R] + 1);
+              LNotes[R][LOpenIdx[R]].Midi := LMidi;
+              LNotes[R][LOpenIdx[R]].PC := ((LMidi mod 12) + 12) mod 12;
+              LNotes[R][LOpenIdx[R]].StartCell := I;
+              LNotes[R][LOpenIdx[R]].EndCell := I;
+              LNotes[R][LOpenIdx[R]].HarmMask := LHarmMask;
+            end
+            else
+              LNotes[R][LOpenIdx[R]].EndCell := I;
+          end
+          else
+            LOpenIdx[R] := -1;
+        end;
+      end
+      else
+        for R := 0 to 2 do LOpenIdx[R] := -1;
+
+      if (LCellObj.Find('drums') <> nil) and (LCellObj.Find('drums').JSONType = jtArray) then
+      begin
+        LDrumsArr := LCellObj.Arrays['drums'];
+        for J := 0 to LDrumsArr.Count - 1 do
+        begin
+          LDIdx := LDrumsArr.Objects[J].Get('drum', -1);
+          if (LDIdx >= 0) and (LDIdx <= 2) then Inc(LDrumCounts[LDIdx]);
+        end;
+      end;
+    end;
+
+    { Harmonic progression & stagnation analysis across all bars }
+    LBarCount := 0;
+    LMaxRun := 0;
+    LCurRun := 0;
+    LChordChanges := 0;
+    LPrevChord := '';
+    LMaxChord := '';
+    if (LHist.Find('bars') <> nil) and (LHist.Find('bars').JSONType = jtArray) then
+    begin
+      LBarsArr := LHist.Arrays['bars'];
+      LBarCount := LBarsArr.Count;
+      for I := 0 to LBarCount - 1 do
+      begin
+        LBarObj := LBarsArr.Objects[I];
+        LCurChord := Trim(LBarObj.Get('chord', ''));
+        if LCurChord <> '' then
+        begin
+          LSeenChords.Add(LCurChord);
+          if LCurChord = LPrevChord then
+            Inc(LCurRun)
+          else
+          begin
+            if LPrevChord <> '' then Inc(LChordChanges);
+            LCurRun := 1;
+            LPrevChord := LCurChord;
+          end;
+          if LCurRun > LMaxRun then
+          begin
+            LMaxRun := LCurRun;
+            LMaxChord := LCurChord;
+          end;
+        end;
+      end;
+    end;
+    LUniqueChords := LSeenChords.Count;
+
+    Result := TJSONObject.Create;
+    try
+      Result.Add('format', 'pythian.studio.score.audit.v1');
+      Result.Add('job_id', AJobId);
+      Result.Add('root_job_id', LHist.Get('root_job_id', AJobId));
+      Result.Add('total_cells', NCells);
+      Result.Add('bar_count', LBarCount);
+      Result.Add('duration_sec', LHist.Get('duration_sec', 0.0));
+      Result.Add('tempo_bpm', LHist.Get('tempo_bpm', 0));
+
+      LPartsObj := TJSONObject.Create;
+      Result.Add('parts', LPartsObj);
+      for R := 0 to 2 do
+        LPartsObj.Add(CRoleNames[R], BuildRoleMetrics(R, LNotes[R]));
+
+      LDrumsObj := TJSONObject.Create;
+      LDrumsObj.Add('kick_hits', LDrumCounts[0]);
+      LDrumsObj.Add('snare_hits', LDrumCounts[1]);
+      LDrumsObj.Add('hat_hits', LDrumCounts[2]);
+      Result.Add('drums', LDrumsObj);
+
+      LChordsNoteCount := Length(LNotes[1]);
+      LHarmObj := TJSONObject.Create;
+      LHarmObj.Add('unique_chords', LUniqueChords);
+      LHarmObj.Add('longest_chord_run_bars', LMaxRun);
+      LHarmObj.Add('longest_chord_name', LMaxChord);
+      LHarmObj.Add('chord_change_pct', RoundN(IfThen(LBarCount > 1, (Double(LChordChanges) / Double(LBarCount - 1)) * 100.0, 0.0), 1));
+      LHarmObj.Add('chord_hold_collapse', (LBarCount >= 16) and (LChordsNoteCount < Max(4, LBarCount div 8)));
+      Result.Add('harmony_progression', LHarmObj);
+
+      LFlags := TJSONArray.Create;
+      Result.Add('flags', LFlags);
+      LLeadMetrics := LPartsObj.Objects['lead'];
+      if LLeadMetrics.Integers['note_count'] >= 16 then
+      begin
+        if (LLeadMetrics.Objects['metric_anchor'].Floats['metric_entropy_01'] >= 0.965) and
+           (LLeadMetrics.Objects['metric_anchor'].Floats['strong_beat_pct'] < 44.0) then
+          LFlags.Add('lead_unanchored_rhythm');
+        if (LLeadMetrics.Floats['one_cell_blip_pct'] >= 40.0) or
+           (LLeadMetrics.Floats['orphan_phrase_pct'] >= 28.0) then
+          LFlags.Add('lead_fragmented_phrases');
+        if (LLeadMetrics.Integers['phrase_count'] >= 6) and
+           (LLeadMetrics.Objects['harmony_fit'].Floats['unresolved_phrase_end_pct'] >= 25.0) then
+          LFlags.Add('lead_unresolved_endings');
+        if (LLeadMetrics.Objects['harmony_fit'].Floats['chord_tone_pct'] < 55.0) or
+           (LLeadMetrics.Objects['harmony_fit'].Floats['minor2nd_clash_pct'] >= 8.0) or
+           (LLeadMetrics.Integers['unique_pitch_classes'] >= 10) then
+          LFlags.Add('lead_harmonic_drift');
+        if (LLeadMetrics.Objects['contour'].Floats['big_leap_pct'] >= 20.0) or
+           (LLeadMetrics.Objects['contour'].Floats['stepwise_pct'] < 25.0) then
+          LFlags.Add('lead_excessive_leaps');
+      end;
+      if (LBarCount >= 16) and (LMaxRun >= 16) then
+        LFlags.Add('harmony_chord_stagnation');
+      if (LBarCount >= 16) and (LChordsNoteCount < Max(4, LBarCount div 8)) then
+        LFlags.Add('harmony_hold_collapse');
+      if LFlags.Count = 0 then
+        LFlags.Add('healthy');
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    LSeenChords.Free;
+    LHist.Free;
   end;
 end;
 

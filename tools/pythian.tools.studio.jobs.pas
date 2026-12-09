@@ -1626,7 +1626,7 @@ begin
           if AWrite.Find('variant_label') <> nil then
           begin
             Need((AWrite.Find('variant_label').JSONType = jtString) and
-              (Length(Trim(AWrite.Strings['variant_label'])) <= 80), 'variant_label must be text up to 80 chars');
+              (Length(Trim(AWrite.Strings['variant_label'])) <= 160), 'variant_label must be text up to 160 chars');
             LChanged := True;
           end;
           if AWrite.Find('tone_rigs') <> nil then
@@ -1677,7 +1677,7 @@ begin
             Need(AWrite.Find('harmonic_clash_guard').JSONType = jtBoolean, 'harmonic_clash_guard must be boolean');
           if AWrite.Find('variant_label') <> nil then
             Need((AWrite.Find('variant_label').JSONType = jtString) and
-              (Length(Trim(AWrite.Strings['variant_label'])) <= 80), 'variant_label must be text up to 80 chars');
+              (Length(Trim(AWrite.Strings['variant_label'])) <= 160), 'variant_label must be text up to 160 chars');
           if AWrite.Find('tone_rigs') <> nil then
           begin
             Need((AWrite.Find('tone_rigs').JSONType = jtArray) and

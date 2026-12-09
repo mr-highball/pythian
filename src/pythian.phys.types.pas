@@ -339,6 +339,7 @@ type
     PalmMuteAmount: Double;       { 0 = open ring, 1 = tight chug mute }
     BowForceN: Double;            { Bowed normal force (N) }
     BowVelocityMs: Double;        { Bowed speed (+ down-bow, - up-bow, m/s) }
+    PhraseFinal: Boolean;         { [v54-SYN-01] True when note ends into open phrase breath (>=280ms) -> gentle ring-out }
   end;
   TStringGestureEvents = array of TStringGestureEvent;
 

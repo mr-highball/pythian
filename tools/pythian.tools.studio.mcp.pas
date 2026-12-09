@@ -86,13 +86,15 @@ type
       const AWaitForReview: Boolean; const AMaxWaitSec: Integer = 300): TJSONObject;
 
     { Compact projections for token conservation }
-    function ProjectCompactJob(const AJ: TJSONObject): TJSONObject;
+    function ResolveLineageRootJobId(const AJ: TJSONObject; const AAllJobs: TJSONArray): String;
+    function ProjectCompactJob(const AJ: TJSONObject; const AAllJobs: TJSONArray = nil): TJSONObject;
     function ProjectCompactAcousticProfile(const AP: TJSONObject): TJSONObject;
     function ProjectCompactAdaptiveTimbre(const AT: TJSONObject): TJSONObject;
     function ProjectCompactToneRigs(const ARigs: TJSONArray): TJSONArray;
     function ProjectCompactJobXRay(const AX: TJSONObject): TJSONObject;
     function ProjectCompactClipXRay(const AX: TJSONObject): TJSONObject;
-    function ProjectCompactInpaintHistory(const AH: TJSONObject): TJSONObject;
+    function ProjectCompactInpaintHistory(const AH: TJSONObject;
+      const AIncludeBars: Boolean = False): TJSONObject;
 
     { Tool category dispatchers }
     function ToolOverview: TJSONObject;
@@ -148,6 +150,7 @@ type
     function ToolAudioMetrics(const AArgs: TJSONObject): TJSONObject;
     function ToolWavPatternAudit(const AArgs: TJSONObject): TJSONObject;
     function ToolWavCompare(const AArgs: TJSONObject): TJSONObject;
+    function ToolScoreAudit(const AArgs: TJSONObject): TJSONObject;
 
     function ToolJobsList(const AArgs: TJSONObject): TJSONObject;
     function ToolJobGet(const AArgs: TJSONObject): TJSONObject;
@@ -222,7 +225,7 @@ const
 function FormatCompactJsonFloat(const AValue: Double): String;
 var
   LFS: TFormatSettings;
-  LAbs: Double;
+  LAbs, LVal, LSnapped: Double;
   P, EPos: Integer;
   LMant, LExpStr: String;
   LExpVal: Integer;
@@ -232,18 +235,28 @@ begin
   LAbs := Abs(AValue);
   if LAbs < 1E-12 then
     Exit('0');
+  { [v53-OBS-03] Snap 32-bit Single-to-Double rounding tails (e.g. 116.300003
+    -> 116.3, 899.900024 -> 899.9) without perturbing genuine 6-decimal Doubles.
+    Cast explicitly to Double so FPC x86_64 never promotes Int64/literal to Single! }
+  LVal := AValue;
+  if (LAbs >= 1E-4) and (LAbs < 1E11) then
+  begin
+    LSnapped := Double(Round(AValue * Double(10000.0))) / Double(10000.0);
+    if Abs(AValue - LSnapped) <= (Double(2.5E-7) * LAbs) then
+      LVal := LSnapped;
+  end;
   LFS := DefaultFormatSettings;
   LFS.DecimalSeparator := '.';
   LFS.ThousandSeparator := #0;
   if (LAbs >= 1E-6) and (LAbs < 1E15) then
   begin
-    Result := FormatFloat('0.######', AValue, LFS);
+    Result := FormatFloat('0.######', LVal, LFS);
     if (Result = '') or (Result = '-0') then
       Result := '0';
   end
   else if (LAbs >= 1E-9) and (LAbs < 1E-6) then
   begin
-    Result := FormatFloat('0.##########', AValue, LFS);
+    Result := FormatFloat('0.##########', LVal, LFS);
     if (Result = '') or (Result = '-0') then
       Result := '0';
   end
@@ -1362,10 +1375,67 @@ begin
   end;
 end;
 
-function TStudioMcpEngine.ProjectCompactJob(const AJ: TJSONObject): TJSONObject;
+function TStudioMcpEngine.ResolveLineageRootJobId(const AJ: TJSONObject;
+  const AAllJobs: TJSONArray): String;
+var
+  LCur, LProv, LNextObj: TJSONObject;
+  LSelfId, LCurId, LParentId, LReplayId, LNextId: String;
+  LHops, I: Integer;
+begin
+  { [v54-OBS-05] Walk parent_job_id / replay_source_job_id ancestors so
+    instrumental_regenerate children (where replay_source_job_id points to self)
+    report their true root music-* job_id in studio_overview and studio_jobs_list. }
+  Result := '';
+  if AJ = nil then Exit;
+  LSelfId := Trim(AJ.Get('job_id', ''));
+  LCur := AJ;
+  for LHops := 0 to 31 do
+  begin
+    LCurId := Trim(LCur.Get('job_id', ''));
+    LProv := nil;
+    if (LCur.Find('provenance') <> nil) and (LCur.Find('provenance').JSONType = jtObject) then
+      LProv := LCur.Objects['provenance'];
+    LParentId := '';
+    LReplayId := '';
+    if LProv <> nil then
+    begin
+      LParentId := Trim(LProv.Get('parent_job_id', ''));
+      LReplayId := Trim(LProv.Get('replay_source_job_id', ''));
+    end;
+    if LParentId = '' then
+      LParentId := Trim(LCur.Get('parent_job_id', ''));
+    { Prefer a distinct replay_source_job_id if it differs from current job;
+      otherwise climb via parent_job_id. }
+    if (LReplayId <> '') and (LReplayId <> LCurId) then
+      LNextId := LReplayId
+    else if (LParentId <> '') and (LParentId <> LCurId) then
+      LNextId := LParentId
+    else
+      Break;
+    if LNextId = LSelfId then Break;
+    Result := LNextId;
+    if AAllJobs = nil then Break;
+    LNextObj := nil;
+    for I := 0 to AAllJobs.Count - 1 do
+      if (AAllJobs[I].JSONType = jtObject) and
+         (Trim(AAllJobs.Objects[I].Get('job_id', '')) = LNextId) then
+      begin
+        LNextObj := AAllJobs.Objects[I];
+        Break;
+      end;
+    if LNextObj = nil then Break;
+    LCur := LNextObj;
+  end;
+  if Result = LSelfId then
+    Result := '';
+end;
+
+function TStudioMcpEngine.ProjectCompactJob(const AJ: TJSONObject;
+  const AAllJobs: TJSONArray): TJSONObject;
 var
   LProv: TJSONObject;
   LDone, LTotal: Int64;
+  LRootId: String;
 begin
   Result := TJSONObject.Create;
   Result.Add('job_id', AJ.Get('job_id', ''));
@@ -1405,7 +1475,8 @@ begin
     if LProv.Get('fit_rating', '') <> '' then Result.Add('fit_rating', LProv.Get('fit_rating', ''));
     if LProv.Get('tempo_bpm', 0) > 0 then Result.Add('tempo_bpm', LProv.Get('tempo_bpm', 0));
     if LProv.Get('parent_job_id', '') <> '' then Result.Add('parent_job_id', LProv.Get('parent_job_id', ''));
-    if LProv.Get('replay_source_job_id', '') <> '' then Result.Add('root_job_id', LProv.Get('replay_source_job_id', ''));
+    LRootId := ResolveLineageRootJobId(AJ, AAllJobs);
+    if LRootId <> '' then Result.Add('root_job_id', LRootId);
     if LProv.Get('variant_summary', '') <> '' then Result.Add('variant_summary', LProv.Get('variant_summary', ''));
     if LProv.Get('master_count', 0) > 0 then Result.Add('master_count', LProv.Get('master_count', 0));
     if LProv.Get('default_master_id', '') <> '' then Result.Add('default_master_id', LProv.Get('default_master_id', ''));
@@ -1690,11 +1761,12 @@ begin
     Result.Add('mined_pattern_count', AX.Arrays['mined_patterns'].Count);
 end;
 
-function TStudioMcpEngine.ProjectCompactInpaintHistory(const AH: TJSONObject): TJSONObject;
+function TStudioMcpEngine.ProjectCompactInpaintHistory(const AH: TJSONObject;
+  const AIncludeBars: Boolean): TJSONObject;
 var
   LPartsIn, LPartsOut, LSpans: TJSONArray;
   LP, LPO: TJSONObject;
-  I: Integer;
+  I, LDepth, LMaxDepth: Integer;
 begin
   Result := TJSONObject.Create;
   Result.Add('job_id', AH.Get('job_id', ''));
@@ -1703,12 +1775,19 @@ begin
   Result.Add('tempo_bpm', AH.Get('tempo_bpm', 0));
   Result.Add('duration_sec', AH.Get('duration_sec', 0.0));
   Result.Add('bar_count', AH.Get('bar_count', 0));
-  Result.Add('depth', AH.Get('depth', 0));
-  Result.Add('max_depth', AH.Get('max_depth', 24));
-  Result.Add('remaining_depth', AH.Get('remaining_depth', 24));
+  LDepth := AH.Get('inpaint_depth', AH.Get('depth', 0));
+  LMaxDepth := AH.Get('max_inpaint_depth', AH.Get('max_depth', 24));
+  Result.Add('depth', LDepth);
+  Result.Add('max_depth', LMaxDepth);
+  Result.Add('remaining_depth', Max(0, LMaxDepth - LDepth));
   if AH.Find('commits') <> nil then Result.Add('commits', AH.Find('commits').Clone);
   if AH.Find('branches') <> nil then Result.Add('branches', AH.Find('branches').Clone);
-  if AH.Find('bars') <> nil then Result.Add('bars', AH.Find('bars').Clone);
+  { [v54-OBS-03] Omit verbose per-bar bars[] map by default in compact mode
+    (~68 KB -> ~2.5 KB on 10-minute tracks) unless include_bars=true is passed. }
+  if AIncludeBars and (AH.Find('bars') <> nil) then
+    Result.Add('bars', AH.Find('bars').Clone)
+  else if AH.Get('bar_count', 0) > 0 then
+    Result.Add('bars_omitted', True);
   if (AH.Find('parts') <> nil) and (AH.Find('parts').JSONType = jtArray) then
   begin
     LPartsIn := AH.Arrays['parts'];
@@ -1759,6 +1838,7 @@ begin
   LCollab := FClient.GetJson('/api/studio/collab/status');
   try
     LCompletedTracks := 0; LRunning := 0; LQueued := 0; LFailed := 0;
+    LArr := nil;
     LItems := nil;
     LCount := 0;
     LAnyInst := False;
@@ -1809,7 +1889,7 @@ begin
     begin
       if LRecent.Count >= 8 then Break;
       if LAnyInst and (not LItems[I].IsInst) then Continue;
-      LRecent.Add(ProjectCompactJob(LItems[I].Obj));
+      LRecent.Add(ProjectCompactJob(LItems[I].Obj, LArr));
     end;
 
     { [MCP-01] Remove duplicated gated_operations from collaborator_mode root
@@ -3025,7 +3105,7 @@ begin
           LRigsOut.Free;
       end;
 
-      LLabel := Copy(Trim(JsonStr(AVariant, 'variant_label', '')), 1, 80);
+      LLabel := Copy(Trim(JsonStr(AVariant, 'variant_label', '')), 1, 160);
       if LLabel <> '' then
         LWrite.Add('variant_label', LLabel);
 
@@ -3319,20 +3399,23 @@ begin
   if LDetail = 'full' then
     Exit(LRaw);
   try
-    Result := ProjectCompactInpaintHistory(LRaw);
+    Result := ProjectCompactInpaintHistory(LRaw, JsonBool(AArgs, 'include_bars', False));
   finally
     LRaw.Free;
   end;
 end;
 
 function TStudioMcpEngine.ToolInpaint(const AArgs: TJSONObject): TJSONObject;
+const
+  CRoleNames: array[0..2] of String = ('bass', 'chords', 'lead');
 var
-  LParentId, LJobId, LLabel, LEng: String;
+  LParentId, LJobId, LLabel, LEng, LParentQual: String;
   LHist, LEdit, LCtrl, LMeta, LWrite, LEnq, LWait, LSummary: TJSONObject;
+  LPartRanges, LRoleRange, LParentPhysObj: TJSONObject;
   LBars, LPartsMask, LCtrlParts: TJSONArray;
-  LB0, LB1, LSeed, LActBias, LTonBias, LMinP, LMaxP, I: Integer;
+  LB0, LB1, LSeed, LActBias, LTonBias, LMinP, LMaxP, LPMin, LPMax, I: Integer;
   LStartF, LEndF, LMusicF: Int64;
-  LHarm, LRhy: Boolean;
+  LHarm, LRhy, LHasRoleRange: Boolean;
   LIds: TStringList;
 begin
   LParentId := Trim(JsonStr(AArgs, 'parent_job_id', ''));
@@ -3350,59 +3433,107 @@ begin
     if LEndF <= LStartF then LEndF := LMusicF;
 
     LPartsMask := ParsePartsMask(AArgs.Find('parts'), False);
-    LSeed := JsonInt(AArgs, 'seed', 0);
-    if LSeed <= 0 then LSeed := RandomSeed;
-    LHarm := JsonBool(AArgs, 'harmony', False);
-    LRhy := JsonBool(AArgs, 'rhythm', False);
-    LActBias := Max(-100, Min(100, JsonInt(AArgs, 'activity_bias', 0)));
-    LTonBias := Max(-100, Min(100, JsonInt(AArgs, 'tonic_bias', 0)));
-    LMinP := JsonInt(AArgs, 'min_pitch', -1);
-    LMaxP := JsonInt(AArgs, 'max_pitch', -1);
-    LLabel := Copy(Trim(JsonStr(AArgs, 'commit_label',
-      'Inpaint Bars ' + IntToStr(LB0 + 1) + '-' + IntToStr(LB1 + 1))), 1, 80);
+    try
+      LSeed := JsonInt(AArgs, 'seed', 0);
+      if LSeed <= 0 then LSeed := RandomSeed;
+      LHarm := JsonBool(AArgs, 'harmony', False);
+      LRhy := JsonBool(AArgs, 'rhythm', False);
+      { [v53-OBS-07] Pre-validate rhythm=true requirement before launching worker }
+      if LRhy and (not LPartsMask.Booleans[0]) and (not LPartsMask.Booleans[3]) then
+        raise EAudio.Create(
+          'rhythm=true requires "bass" and/or "kick" in parts (Studio rhythm solver only re-solves ' +
+          'rhythm when Bass or Kick is armed). Set rhythm=false when inpainting only chords, lead, snare, or hat.');
 
-    { Emit canonical 8-field note_edit matching DecodeStudioPassageEdit &
-      DecodeStudioMusicalControls (including tonic and 3-part controls) for [LIB-09]. }
-    LCtrlParts := TJSONArray.Create;
-    for I := 0 to 2 do
-    begin
-      if LPartsMask.Booleans[I] and ((LMinP >= 0) or (LMaxP >= 0)) then
-      begin
-        LCtrlParts.Add(TJSONObject.Create([
-          'minimum_pitch', IfThen(LMinP >= 0, Max(0, Min(127, LMinP)), 0),
-          'maximum_pitch', Max(IfThen(LMinP >= 0, Max(0, Min(127, LMinP)), 0),
-            IfThen(LMaxP >= 0, Max(0, Min(127, LMaxP)), 127)),
-          'activity_bias', IfThen(LRhy, LActBias, 0),
-          'velocity_percent', 100,
-          'gate_percent', 100
-        ]));
-      end
-      else
-      begin
-        LCtrlParts.Add(TJSONObject.Create([
-          'minimum_pitch', 0,
-          'maximum_pitch', 127,
-          'activity_bias', IfThen(LRhy, LActBias, 0),
-          'velocity_percent', 100,
-          'gate_percent', 100
-        ]));
+      LActBias := Max(-100, Min(100, JsonInt(AArgs, 'activity_bias', 0)));
+      LTonBias := Max(-100, Min(100, JsonInt(AArgs, 'tonic_bias', 0)));
+      LMinP := JsonInt(AArgs, 'min_pitch', -1);
+      LMaxP := JsonInt(AArgs, 'max_pitch', -1);
+      LPartRanges := nil;
+      if (AArgs.Find('part_pitch_ranges') <> nil) and (AArgs.Find('part_pitch_ranges').JSONType = jtObject) then
+        LPartRanges := AArgs.Objects['part_pitch_ranges'];
+      LLabel := Copy(Trim(JsonStr(AArgs, 'commit_label',
+        'Inpaint Bars ' + IntToStr(LB0 + 1) + '-' + IntToStr(LB1 + 1))), 1, 160);
+
+      { [v53-OBS-06] Resolve per-part pitch bounds and guard against a high global
+        min_pitch accidentally choking bass or chords when multiple parts are armed. }
+      LCtrlParts := TJSONArray.Create;
+      try
+        for I := 0 to 2 do
+        begin
+          LRoleRange := nil;
+          if LPartRanges <> nil then
+          begin
+            if (LPartRanges.Find(CRoleNames[I]) <> nil) and (LPartRanges.Find(CRoleNames[I]).JSONType = jtObject) then
+              LRoleRange := LPartRanges.Objects[CRoleNames[I]]
+            else if (LPartRanges.Find(IntToStr(I)) <> nil) and (LPartRanges.Find(IntToStr(I)).JSONType = jtObject) then
+              LRoleRange := LPartRanges.Objects[IntToStr(I)];
+          end;
+          LHasRoleRange := LRoleRange <> nil;
+          if LHasRoleRange then
+          begin
+            LPMin := JsonInt(LRoleRange, 'min_pitch', -1);
+            LPMax := JsonInt(LRoleRange, 'max_pitch', -1);
+          end
+          else
+          begin
+            if LPartsMask.Booleans[I] and (I = 0) and (LMinP >= 60) then
+              raise EAudio.Create(
+                'Global min_pitch (' + IntToStr(LMinP) + ') is >= 60 while "bass" is armed, which would choke the bass register. ' +
+                'Use part_pitch_ranges (e.g. {"bass":{"min_pitch":36,"max_pitch":55},"lead":{"min_pitch":60,"max_pitch":79}}) instead.');
+            if LPartsMask.Booleans[I] and (I = 1) and (LMinP >= 72) then
+              raise EAudio.Create(
+                'Global min_pitch (' + IntToStr(LMinP) + ') is >= 72 while "chords" is armed, which would choke the harmony register. ' +
+                'Use part_pitch_ranges instead of a single high global min_pitch.');
+            LPMin := LMinP;
+            LPMax := LMaxP;
+          end;
+          if LPartsMask.Booleans[I] and ((LPMin >= 0) or (LPMax >= 0)) then
+          begin
+            LCtrlParts.Add(TJSONObject.Create([
+              'minimum_pitch', IfThen(LPMin >= 0, Max(0, Min(127, LPMin)), 0),
+              'maximum_pitch', Max(IfThen(LPMin >= 0, Max(0, Min(127, LPMin)), 0),
+                IfThen(LPMax >= 0, Max(0, Min(127, LPMax)), 127)),
+              'activity_bias', IfThen(LRhy, LActBias, 0),
+              'velocity_percent', 100,
+              'gate_percent', 100
+            ]));
+          end
+          else
+          begin
+            LCtrlParts.Add(TJSONObject.Create([
+              'minimum_pitch', 0,
+              'maximum_pitch', 127,
+              'activity_bias', IfThen(LRhy, LActBias, 0),
+              'velocity_percent', 100,
+              'gate_percent', 100
+            ]));
+          end;
+        end;
+        LCtrl := TJSONObject.Create([
+          'guide', False,
+          'tonic_bias', IfThen(LHarm, LTonBias, 0),
+          'parts', LCtrlParts
+        ]);
+        LCtrlParts := nil;
+      except
+        LCtrlParts.Free;
+        raise;
       end;
-    end;
-    LCtrl := TJSONObject.Create([
-      'guide', False,
-      'tonic_bias', IfThen(LHarm, LTonBias, 0),
-      'parts', LCtrlParts
-    ]);
 
-    LEdit := TJSONObject.Create;
-    LEdit.Add('start_frame', LStartF);
-    LEdit.Add('end_frame', LEndF);
-    LEdit.Add('parts', LPartsMask);
-    LEdit.Add('harmony', LHarm);
-    LEdit.Add('rhythm', LRhy);
-    LEdit.Add('tonic', Max(0, Min(11, LHist.Get('tonic', 0))));
-    LEdit.Add('controls', LCtrl);
-    LEdit.Add('seed', LSeed);
+      LEdit := TJSONObject.Create;
+      LEdit.Add('start_frame', LStartF);
+      LEdit.Add('end_frame', LEndF);
+      LEdit.Add('parts', LPartsMask);
+      LPartsMask := nil;
+      LEdit.Add('harmony', LHarm);
+      LEdit.Add('rhythm', LRhy);
+      LEdit.Add('tonic', Max(0, Min(11, LHist.Get('tonic', 0))));
+      LEdit.Add('controls', LCtrl);
+      LEdit.Add('seed', LSeed);
+    except
+      LPartsMask.Free;
+      raise;
+    end;
 
     LMeta := TJSONObject.Create([
       'label', LLabel,
@@ -3436,8 +3567,23 @@ begin
         LWrite.Add('physical_strings', True);
         LWrite.Add('physical_quality', 'draft');
       end
+      else if LEng = 'luthiery' then
+      begin
+        LWrite.Add('physical_strings', True);
+        LWrite.Add('physical_quality', 'luthiery');
+      end
       else if LEng = 'off' then
-        LWrite.Add('physical_strings', False);
+        LWrite.Add('physical_strings', False)
+      else if (LHist.Find('physical_modeling') <> nil) and
+              (LHist.Find('physical_modeling').JSONType = jtObject) then
+      begin
+        { [v54-OBS-01] Explicitly preserve parent physical_strings & physical_quality on engine="inherit" }
+        LParentPhysObj := LHist.Objects['physical_modeling'];
+        LWrite.Add('physical_strings', LParentPhysObj.Get('enabled', False));
+        LParentQual := LowerCase(Trim(LParentPhysObj.Get('quality', '')));
+        if (LParentQual = 'draft') or (LParentQual = 'studio') or (LParentQual = 'luthiery') then
+          LWrite.Add('physical_quality', LParentQual);
+      end;
       if AArgs.Find('harmonic_clash_guard') <> nil then
         LWrite.Add('harmonic_clash_guard', JsonBool(AArgs, 'harmonic_clash_guard', True));
 
@@ -3476,8 +3622,8 @@ end;
 
 function TStudioMcpEngine.ToolRevert(const AArgs: TJSONObject): TJSONObject;
 var
-  LParentId, LSourceId, LRevertedId, LMode, LLabel, LJobId: String;
-  LHist, LRevObj, LMeta, LWrite, LEnq, LWait, LSummary: TJSONObject;
+  LParentId, LSourceId, LRevertedId, LMode, LLabel, LJobId, LParentQual: String;
+  LHist, LRevObj, LMeta, LWrite, LEnq, LWait, LSummary, LParentPhysObj: TJSONObject;
   LBars, LPartsMask: TJSONArray;
   LB0, LB1: Integer;
   LStartF, LEndF, LMusicF: Int64;
@@ -3510,7 +3656,7 @@ begin
       LEndF := LBars.Objects[LB1].Get('end_frame', LMusicF);
     end;
     LPartsMask := ParsePartsMask(AArgs.Find('parts'), LMode <> 'edit_part');
-    LLabel := Copy(Trim(JsonStr(AArgs, 'commit_label', 'Revert from ' + Copy(LSourceId, 1, 20))), 1, 80);
+    LLabel := Copy(Trim(JsonStr(AArgs, 'commit_label', 'Revert from ' + Copy(LSourceId, 1, 20))), 1, 160);
 
     LRevObj := TJSONObject.Create;
     LRevObj.Add('source_job_id', LSourceId);
@@ -3541,6 +3687,15 @@ begin
       LWrite.Add('revert_edit', LRevObj);
       LWrite.Add('inpaint_meta', LMeta);
       LWrite.Add('variant_label', LLabel);
+      if (LHist.Find('physical_modeling') <> nil) and
+         (LHist.Find('physical_modeling').JSONType = jtObject) then
+      begin
+        LParentPhysObj := LHist.Objects['physical_modeling'];
+        LWrite.Add('physical_strings', LParentPhysObj.Get('enabled', False));
+        LParentQual := LowerCase(Trim(LParentPhysObj.Get('quality', '')));
+        if (LParentQual = 'draft') or (LParentQual = 'studio') or (LParentQual = 'luthiery') then
+          LWrite.Add('physical_quality', LParentQual);
+      end;
       LEnq := FClient.PostJson('/api/studio/job', LWrite);
     finally
       LWrite.Free;
@@ -3854,6 +4009,16 @@ begin
   Result := FClient.GetJson(LUrl);
 end;
 
+function TStudioMcpEngine.ToolScoreAudit(const AArgs: TJSONObject): TJSONObject;
+var
+  LJobId: String;
+begin
+  { [v54-MCP-01] Full-score musical phrasing, rhythmic-anchor & harmonic coherence audit. }
+  LJobId := Trim(JsonStr(AArgs, 'job_id', ''));
+  Need(LJobId <> '', 'job_id is required');
+  Result := FClient.GetJson('/api/studio/score-audit?job=' + UrlEncodeParam(LJobId));
+end;
+
 { ==== 8. JOBS, BLOCKING WAITER, X-RAY, FIT RATINGS & STAGE ALBUMS ==== }
 
 function TStudioMcpEngine.ToolJobsList(const AArgs: TJSONObject): TJSONObject;
@@ -3884,6 +4049,7 @@ begin
 
   LAll := FClient.GetJson('/api/studio/jobs');
   try
+    LArr := nil;
     LMatches := nil;
     LTotal := 0;
     if (LAll.Find('jobs') <> nil) and (LAll.Find('jobs').JSONType = jtArray) then
@@ -3963,7 +4129,7 @@ begin
     for I := LStart to LEnd do
     begin
       if LDetail = 'full' then LOut.Add(LMatches[I].Obj.Clone)
-      else LOut.Add(ProjectCompactJob(LMatches[I].Obj));
+      else LOut.Add(ProjectCompactJob(LMatches[I].Obj, LArr));
     end;
 
     Result := TJSONObject.Create;
@@ -4779,6 +4945,7 @@ begin
   if AName = 'studio_audio_metrics' then Exit(ToolAudioMetrics(AArgs));
   if AName = 'studio_wav_pattern_audit' then Exit(ToolWavPatternAudit(AArgs));
   if AName = 'studio_wav_compare' then Exit(ToolWavCompare(AArgs));
+  if AName = 'studio_score_audit' then Exit(ToolScoreAudit(AArgs));
 
   if AName = 'studio_jobs_list' then Exit(ToolJobsList(AArgs));
   if AName = 'studio_job_get' then Exit(ToolJobGet(AArgs));

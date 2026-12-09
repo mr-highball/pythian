@@ -4145,7 +4145,7 @@ begin
       PushVal(LPercPool, OrchestrationPercToken(TPercussionCharacter(K), AOrch.DefaultAux))
     else
       for A := 0 to OrchestrationAuxCount - 1 do
-        if (A = Ord(oakNone)) or (AOrch.Corpus.AuxWeights[A] >= 0.14) then
+        if (A = Ord(oakNone)) or (AOrch.Corpus.AuxWeights[A] >= 0.06) then
           PushVal(LPercPool, OrchestrationPercToken(TPercussionCharacter(K), TOrchestrationAuxKind(A)));
   end;
   if Length(LPercPool) = 0 then PushVal(LPercPool, LDefPerc);

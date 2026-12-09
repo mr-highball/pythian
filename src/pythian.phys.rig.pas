@@ -455,7 +455,7 @@ end;
 procedure TPhysicalStringRig.UpdateStringControls(const AStrIdx: Integer);
 var
   LG: ^TActiveStringGesture;
-  LElapsedSec, LDurSec, LFrac, LFret, LBend, LVib, LVibEnv, LStopF, LHarm, LPalm, LExtraDamp: Double;
+  LElapsedSec, LDurSec, LFrac, LFret, LBend, LVib, LVibEnv, LStopF, LHarm, LPalm, LExtraDamp, LRelSec: Double;
   LBowEnv, LBowF, LBowV: Double;
 begin
   LG := @FActiveGestures[AStrIdx];
@@ -541,12 +541,33 @@ begin
     end
     else
     begin
-      { Guitar/Bass note-off: crisp left-hand mute on damped rests, smooth natural hand-mute after release }
+      { Guitar/Bass note-off: crisp left-hand mute on damped rests & rapid riffs;
+        [v54-SYN-01] smooth natural phrase-final ring-out when ending into open space! }
       if LG^.Event.Articulation = saDampRest then
       begin
         LExtraDamp := 0.88;
         if (FSimFrame - LG^.EndSimFrame) > (FSimRate div 4) then
           LG^.Active := False;
+      end
+      else if LG^.Event.PhraseFinal then
+      begin
+        LRelSec := Double(FSimFrame - LG^.EndSimFrame) / Double(FSimRate);
+        if LRelSec > 0.16 then
+        begin
+          if (FPickup <> nil) and (FProfile.Body.CavityVolumeM3 <= 0.0) then
+          begin
+            { Gradual electric guitar finger/amp ring-out (no abrupt 62ms chop!) }
+            LExtraDamp := Min(0.24, 0.08 + (LRelSec - 0.16) * 0.14);
+            if LRelSec > 1.75 then
+              LG^.Active := False;
+          end
+          else
+          begin
+            LExtraDamp := Min(0.18, 0.05 + (LRelSec - 0.16) * 0.10);
+            if LRelSec > 2.2 then
+              LG^.Active := False;
+          end;
+        end;
       end
       else if (FSimFrame - LG^.EndSimFrame) > (FSimRate div 16) then
       begin
