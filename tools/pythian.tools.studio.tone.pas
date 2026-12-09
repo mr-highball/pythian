@@ -72,7 +72,6 @@ uses
   pythian.mix.recipe,
   pythian.effects.catalog,
   pythian.effects.rack,
-  pythian.effects.studio,
   pythian.acoustic.profile,
   pythian.phys.types,
   pythian.phys.performer.fretted,
@@ -699,9 +698,6 @@ begin
       if IsRoleToneRigActive(LEffectiveRig) then
         AppendToneRigEffects(LMixRecipe.Parts[0].Effects, LEffectiveRig, False, CPreviewRate);
       LGraph := CreateStemMixGraph(LMixRecipe, CPreviewRate);
-      for I := 0 to LGraph.BusEffectCount(0) - 1 do
-        if LGraph.BusEffect(0, I) is TStereoWidthEffect then
-          TStereoWidthEffect(LGraph.BusEffect(0, I)).SetMaxSideRatio(0.72);
 
       LOptions := DefaultInstrumentStreamOptions(LMusicFrames);
       LOptions.TailFrames := LTailFrames;

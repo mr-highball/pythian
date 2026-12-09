@@ -125,11 +125,18 @@ var
   LPresets: TToneRigPresets;
   LPreset: TToneRigPreset;
   LRig: TRoleToneRig;
-  LSamples: TAudioSamples;
+  LSamples, LGraphOut: TAudioSamples;
   LCorr, LMinCorr: Double;
   LPresetCount, I: Integer;
   LWidths: array[0..2] of Double;
-  W: Integer;
+  W, F: Integer;
+  LRecipe: TStemMixRecipe;
+  LCleanParts: TPartMixRecipes;
+  LGraph: TBusGraph;
+  LInputs: TBusFrames;
+  LCleanOff, LStemOff, LMasterBus: Integer;
+  LOutL, LOutR: Double;
+  LTestNames: array[0..1] of String;
 begin
   LMinCorr := 1.0;
   LPresetCount := 0;
@@ -199,7 +206,65 @@ begin
   LCorr := ComputeStereoCorrelation(LSamples, CFrames);
   Check(LCorr > 0.35, Format('LIB-10 psych_phaser max width correlation=%.3f <= 0.35', [LCorr]));
 
-  WriteLn(Format('1) LIB-10 passed: audited %d built-in presets x3 configs, worst stereo_corr = +%.3f (> +0.15)',
+  { 3. Live StemMixGraph & DualClassStemMixGraph regression on pre-wide stereo inputs
+       with AppendToneRigEffects at StereoWidth=1.0 (desert_fuzz & psych_phaser) }
+  LTestNames[0] := 'desert_fuzz';
+  LTestNames[1] := 'psych_phaser';
+  SetLength(LGraphOut, CFrames * 2);
+  for W := 0 to 1 do
+  begin
+    Check(FindToneRigPreset(trfElectricGuitar, LTestNames[W], LPreset), 'Missing preset ' + LTestNames[W]);
+    LRig := LPreset.Rig;
+    LRig.WarmthEnabled := True;
+    LRig.StereoWidth := 1.0;
+
+    { Standard CreateStemMixGraph }
+    LRecipe := DefaultStemMixRecipe(1);
+    AppendToneRigEffects(LRecipe.Parts[0].Effects, LRig, False, CRate);
+    LGraph := CreateStemMixGraph(LRecipe, CRate);
+    try
+      FillMusicalTestSignal(LSamples, CFrames, CRate, True);
+      SetLength(LInputs, LGraph.BusCount);
+      for F := 0 to CFrames - 1 do
+      begin
+        FillChar(LInputs[0], Length(LInputs) * SizeOf(TStereoFrame), 0);
+        LInputs[0].Left := LSamples[F * 2];
+        LInputs[0].Right := LSamples[F * 2 + 1];
+        LGraph.Process(LInputs, LOutL, LOutR);
+        LGraphOut[F * 2] := Single(LOutL);
+        LGraphOut[F * 2 + 1] := Single(LOutR);
+      end;
+      LCorr := ComputeStereoCorrelation(LGraphOut, CFrames);
+      Check(LCorr > 0.15, Format('LIB-10 CreateStemMixGraph %s (pre-wide, w=1.0) corr=%.3f <= 0.15',
+        [LTestNames[W], LCorr]));
+    finally
+      LGraph.Free;
+    end;
+
+    { CreateDualClassStemMixGraph }
+    SetLength(LCleanParts, 1);
+    LCleanParts[0] := DefaultStemMixRecipe(1).Parts[0];
+    LGraph := CreateDualClassStemMixGraph(LRecipe, LCleanParts, CRate, LCleanOff, LStemOff, LMasterBus);
+    try
+      SetLength(LInputs, LGraph.BusCount);
+      for F := 0 to CFrames - 1 do
+      begin
+        FillChar(LInputs[0], Length(LInputs) * SizeOf(TStereoFrame), 0);
+        LInputs[0].Left := LSamples[F * 2];
+        LInputs[0].Right := LSamples[F * 2 + 1];
+        LGraph.Process(LInputs, LOutL, LOutR);
+        LGraphOut[F * 2] := Single(LOutL);
+        LGraphOut[F * 2 + 1] := Single(LOutR);
+      end;
+      LCorr := ComputeStereoCorrelation(LGraphOut, CFrames);
+      Check(LCorr > 0.15, Format('LIB-10 CreateDualClassStemMixGraph %s (pre-wide, w=1.0) corr=%.3f <= 0.15',
+        [LTestNames[W], LCorr]));
+    finally
+      LGraph.Free;
+    end;
+  end;
+
+  WriteLn(Format('1) LIB-10 passed: audited %d built-in presets x3 configs + StemMixGraph/DualClass pre-wide, worst corr = +%.3f (> +0.15)',
     [LPresetCount, LMinCorr]));
 end;
 
@@ -397,8 +462,9 @@ var
   LPhaser: TPhaserEffect;
   LWidth: TStereoWidthEffect;
   LAdapt: TAdaptiveTimbreEffect;
-  LAmp: TAmpCabEffect;
+  LAmp, LAmpRef: TAmpCabEffect;
   LOutL, LOutR, LOut2L, LOut2R: Double;
+  LInL, LInR: Double;
   LRefL, LRefR: array of Double;
   I: Integer;
   T0, T1: QWord;
@@ -423,6 +489,42 @@ begin
     Check(LWidth.IsSilent, 'LIB-02c TStereoWidthEffect should start silent');
     Check(LAdapt.IsSilent, 'LIB-02c TAdaptiveTimbreEffect should start silent');
     Check(LAmp.IsSilent, 'LIB-02c TAmpCabEffect should start silent');
+
+    { Exact FMonoLocked handoff check: unlock LAmpRef before frame 0 with a
+      sub-1e-25 opposite-sign probe (flushed to exact 0.0 inside every filter,
+      so LAmpRef runs the full dual-channel stereo path while LAmp runs the
+      mono-locked fast path for frames 0..255 and unlocks on frame 256). }
+    LAmpRef := TAmpCabEffect.Create(CRate, 16.0, 0.55, 3600.0, 0.45);
+    try
+      LAmpRef.Process(1e-30, -1e-30, LOut2L, LOut2R);
+      for I := 0 to 1023 do
+      begin
+        if I < 256 then
+        begin
+          LInL := 0.25 * Sin(2.0 * Pi * 220.0 * I / CRate);
+          LInR := LInL;
+        end
+        else
+        begin
+          LInL := 0.25 * Sin(2.0 * Pi * 220.0 * I / CRate);
+          LInR := 0.22 * Cos(2.0 * Pi * 330.0 * I / CRate);
+        end;
+        LAmp.Process(LInL, LInR, LOutL, LOutR);
+        LAmpRef.Process(LInL, LInR, LOut2L, LOut2R);
+        Check((Abs(LOutL - LOut2L) < 1e-13) and (Abs(LOutR - LOut2R) < 1e-13),
+          Format('LIB-02c TAmpCabEffect mono->stereo handoff mismatch at frame %d: %.3e %.3e',
+            [I, Abs(LOutL - LOut2L), Abs(LOutR - LOut2R)]));
+      end;
+      { Now force a stereo signal where L and R cross equal values mid-stream and
+        verify channels stay genuinely independent (no accidental mono-lock re-entry) }
+      LAmp.Reset;
+      LAmp.Process(0.3, -0.3, LOutL, LOutR);
+      LAmp.Process(0.0, 0.0, LOutL, LOutR);
+      Check(Abs(LOutL - LOutR) > 1e-4, 'LIB-02c TAmpCabEffect lost stereo independence on equal-input crossing');
+      LAmp.Reset;
+    finally
+      LAmpRef.Free;
+    end;
 
     { Verify deterministic replay + active throughput of combined pedalboard chain }
     SetLength(LRefL, 2048);

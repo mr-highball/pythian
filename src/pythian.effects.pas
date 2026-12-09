@@ -214,6 +214,7 @@ type
     FMicSidePrevIn: Double;
     FMicSideState: Double;
     FActive: Boolean;
+    FMonoLocked: Boolean;
     FQuietFrames: Integer;
     function ClipChannel(const X: Double; var AStageLp: Double): Double; inline;
     function DecimateStep(const X: Double;
@@ -821,6 +822,7 @@ begin
   FMicSidePrevIn := 0; FMicSideState := 0;
   FAmpEnv := 0;
   FActive := False;
+  FMonoLocked := True;
   FQuietFrames := 0;
 end;
 
@@ -869,7 +871,6 @@ var
   LDcL, LDcR: Double;
   LSatL, LSatR, LCabL, LCabR: Double;
   LMicOutL, LMicOutR, LDelayR, LSideHp: Double;
-  LMonoIdentical: Boolean;
 begin
   CheckEffectMagnitude(ALeft, 'AmpCab input');
   CheckEffectMagnitude(ARight, 'AmpCab input');
@@ -880,20 +881,33 @@ begin
     Exit;
   end;
 
-  LMonoIdentical := (ALeft = ARight) and
-    (FPreHpfL.Y1 = FPreHpfR.Y1) and (FPreMidL.Y1 = FPreMidR.Y1) and
-    (FHistL0 = FHistR0) and (FHistL1 = FHistR1) and (FHistL2 = FHistR2) and
-    (FStageLpL = FStageLpR) and
-    (FDecim1StateL.Y1 = FDecim1StateR.Y1) and (FDecim2StateL.Y1 = FDecim2StateR.Y1) and
-    (FDcPrevInL = FDcPrevInR) and (FDcStateL = FDcStateR) and
-    (FCabLowL.Y1 = FCabLowR.Y1) and (FCabLp2L.Y1 = FCabLp2R.Y1);
+  { Exact mono-lock state tracking: while every sample since Reset has had
+    ALeft = ARight, L and R pre-mic DSP histories are bit-identical and only L
+    needs to run. On the first stereo sample (ALeft <> ARight), perform an exact
+    one-time copy of all L pre-mic filter/oversampler states to R and unlock. }
+  if FMonoLocked and (ALeft <> ARight) then
+  begin
+    FPreHpfR := FPreHpfL;
+    FPreMidR := FPreMidL;
+    FHistR0 := FHistL0; FHistR1 := FHistL1; FHistR2 := FHistL2;
+    FStageLpR := FStageLpL;
+    FDecim1StateR := FDecim1StateL;
+    FDecim2StateR := FDecim2StateL;
+    FDcPrevInR := FDcPrevInL;
+    FDcStateR := FDcStateL;
+    FCabLowR := FCabLowL;
+    FCabScoopR := FCabScoopL;
+    FCabPresR := FCabPresL;
+    FCabFizzR := FCabFizzL;
+    FCabLp1R := FCabLp1L;
+    FCabLp2R := FCabLp2L;
+    FMonoLocked := False;
+  end;
 
-  if LMonoIdentical then
+  if FMonoLocked then
   begin
     LPreL := StepInlineBiquad(ALeft, FPreHpfL, FPreHpfCoef);
-    FPreHpfR := FPreHpfL;
     LPreL := StepInlineBiquad(LPreL, FPreMidL, FPreMidCoef);
-    FPreMidR := FPreMidL;
 
     if FSustainAmt > 1e-4 then
     begin
@@ -917,32 +931,25 @@ begin
     LSub3 := -0.0234375 * FHistL0 + 0.2265625 * FHistL1 + 0.8671875 * FHistL2 - 0.0703125 * LPreL;
     LSub4 := FHistL2;
     FHistL0 := FHistL1; FHistL1 := FHistL2; FHistL2 := LPreL;
-    FHistR0 := FHistL0; FHistR1 := FHistL1; FHistR2 := FHistL2;
 
     DecimateStep(ClipChannel(LSub1, FStageLpL), FDecim1StateL, FDecim2StateL);
     DecimateStep(ClipChannel(LSub2, FStageLpL), FDecim1StateL, FDecim2StateL);
     DecimateStep(ClipChannel(LSub3, FStageLpL), FDecim1StateL, FDecim2StateL);
     LDecL := DecimateStep(ClipChannel(LSub4, FStageLpL), FDecim1StateL, FDecim2StateL);
-    FStageLpR := FStageLpL;
-    FDecim1StateR := FDecim1StateL;
-    FDecim2StateR := FDecim2StateL;
 
     LDcL := FDcGain * (LDecL - FDcPrevInL) + FDcPole * FDcStateL;
-    FDcPrevInL := LDecL; FDcPrevInR := LDecL;
+    FDcPrevInL := LDecL;
     if Abs(LDcL) < 1e-24 then LDcL := 0;
-    FDcStateL := LDcL; FDcStateR := LDcL;
+    FDcStateL := LDcL;
 
     LSatL := LDcL * FOutTrim;
-    LCabL := StepInlineBiquad(LSatL, FCabLowL, FCabLowCoef); FCabLowR := FCabLowL;
-    LCabL := StepInlineBiquad(LCabL, FCabScoopL, FCabScoopCoef); FCabScoopR := FCabScoopL;
-    LCabL := StepInlineBiquad(LCabL, FCabPresL, FCabPresCoef); FCabPresR := FCabPresL;
+    LCabL := StepInlineBiquad(LSatL, FCabLowL, FCabLowCoef);
+    LCabL := StepInlineBiquad(LCabL, FCabScoopL, FCabScoopCoef);
+    LCabL := StepInlineBiquad(LCabL, FCabPresL, FCabPresCoef);
     if FHasCabFizz then
-    begin
       LCabL := StepInlineBiquad(LCabL, FCabFizzL, FCabFizzCoef);
-      FCabFizzR := FCabFizzL;
-    end;
-    LCabL := StepInlineBiquad(LCabL, FCabLp1L, FCabLp1Coef); FCabLp1R := FCabLp1L;
-    LCabL := StepInlineBiquad(LCabL, FCabLp2L, FCabLp2Coef); FCabLp2R := FCabLp2L;
+    LCabL := StepInlineBiquad(LCabL, FCabLp1L, FCabLp1Coef);
+    LCabL := StepInlineBiquad(LCabL, FCabLp2L, FCabLp2Coef);
     LCabR := LCabL;
   end
   else

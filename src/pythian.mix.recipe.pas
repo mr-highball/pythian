@@ -74,7 +74,7 @@ function CreateDualClassStemMixGraph(const ARecipe: TStemMixRecipe;
 
 implementation
 
-uses pythian.audio, pythian.effects;
+uses pythian.audio, pythian.effects, pythian.effects.studio;
 
 function OutputLimiterSettings(const ARecipe: TStemMixRecipe): TCatalogEffectSettings;
 var
@@ -193,6 +193,10 @@ var
   procedure AddOwned(const ABus: Integer; AEffect: TAudioEffect);
   begin
     try
+      { Enforce dynamic mono-safe Side/Mid RMS guard on mix-bus stereo width
+        stages so even pre-wide stereo stems never invert phase in mono. }
+      if AEffect is TStereoWidthEffect then
+        TStereoWidthEffect(AEffect).SetMaxSideRatio(0.72);
       LGraph.AddEffect(ABus, AEffect);
     except
       AEffect.Free;
@@ -277,6 +281,10 @@ var
   procedure AddOwned(const ABus: Integer; AEffect: TAudioEffect);
   begin
     try
+      { Enforce dynamic mono-safe Side/Mid RMS guard on mix-bus stereo width
+        stages so even pre-wide stereo stems never invert phase in mono. }
+      if AEffect is TStereoWidthEffect then
+        TStereoWidthEffect(AEffect).SetMaxSideRatio(0.72);
       LGraph.AddEffect(ABus, AEffect);
     except
       AEffect.Free;
