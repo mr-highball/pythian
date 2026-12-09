@@ -449,7 +449,8 @@ type
       const AFilterLabel: String; const ABaseStyleId: String = '';
       const ABaseStyleWeight: Integer = 50;
       const ABaseStyleSound: Boolean = True;
-      const AAutoSaveStyleName: String = ''); async;
+      const AAutoSaveStyleName: String = '';
+      const AFromLearnPopover: Boolean = False); async;
     procedure OpenLearnStylePopover(const AAnchor: TJSElement;
       const AItems: array of TQueueEntry; const ATargetLabel: String);
     procedure HideLearnStylePopover;
@@ -5633,14 +5634,14 @@ end;
 procedure TStudioLearnWorkbench.DispatchPlaylistLearn(const AItems: array of TQueueEntry;
   const AFilterLabel: String; const ABaseStyleId: String;
   const ABaseStyleWeight: Integer; const ABaseStyleSound: Boolean;
-  const AAutoSaveStyleName: String);
+  const AAutoSaveStyleName: String; const AFromLearnPopover: Boolean);
 var
   LProjWrite, LSavedProj, LJobWrite, LInst, LRespObj, LEvoMg: TJSObject;
   LLevels: TJSArray;
   LResp: TJSResponse;
   LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LTrimAutoSave, LPercKit, LOrchMode, LAuxPerc, LPhysQual: String;
   LDurSec, LSeed, LBpm, LTonic, LBaseWeight, LEvoSteps, LAdaptPct: Integer;
-  LAdaptEnabled: Boolean;
+  LAdaptEnabled, LIsoAnyEnabled: Boolean;
 begin
   if not FOnline then
   begin
@@ -5678,27 +5679,35 @@ begin
   if SelectEl('learn-aux-perc') <> nil then
     LAuxPerc := LowerCase(Trim(SelectEl('learn-aux-perc').value));
   LPhysQual := 'studio';
-  if SelectEl('learn-pop-phys-quality') <> nil then
+  if AFromLearnPopover and (SelectEl('learn-pop-phys-quality') <> nil) then
     LPhysQual := LowerCase(Trim(SelectEl('learn-pop-phys-quality').value));
-  LAdaptEnabled := ((InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked) or
-    ((InputEl('learn-pop-adapt-enabled') <> nil) and InputEl('learn-pop-adapt-enabled').checked);
-  LAdaptPct := 0;
-  if LAdaptEnabled then
+  if AFromLearnPopover then
   begin
-    if (InputEl('bulk-adapt-pct') <> nil) and (InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked then
-      LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('bulk-adapt-pct').value, 55)))
-    else if InputEl('learn-pop-adapt-pct') <> nil then
+    LAdaptEnabled := (InputEl('learn-pop-adapt-enabled') <> nil) and InputEl('learn-pop-adapt-enabled').checked;
+    LAdaptPct := 0;
+    if LAdaptEnabled and (InputEl('learn-pop-adapt-pct') <> nil) then
       LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('learn-pop-adapt-pct').value, 55)));
+  end
+  else
+  begin
+    LAdaptEnabled := (InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked;
+    LAdaptPct := 0;
+    if LAdaptEnabled and (InputEl('bulk-adapt-pct') <> nil) then
+      LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('bulk-adapt-pct').value, 55)));
   end;
   LEvoMg := nil;
-  if not ReadIsolationMultiGraph('learn-part-', 'learn-layer-', LEvoMg, LAdaptEnabled) then
+  { Only read Learn Options modal Part & Learned-Layer Isolation checkboxes when
+    launched from that modal; Bulk Learn Styles trains full-band styles cleanly
+    without leaking hidden modal debug toggles! }
+  if AFromLearnPopover then
   begin
-    SetLearnStatus('Enable at least one part in Part & Learned-Layer Isolation.', True);
-    Exit;
+    LIsoAnyEnabled := False;
+    if not ReadIsolationMultiGraph('learn-part-', 'learn-layer-', LEvoMg, LIsoAnyEnabled) then
+    begin
+      SetLearnStatus('Enable at least one part in Part & Learned-Layer Isolation.', True);
+      Exit;
+    end;
   end;
-  { Re-evaluate LAdaptEnabled cleanly after reusing local flag for ReadIsolationMultiGraph }
-  LAdaptEnabled := ((InputEl('bulk-adapt-enabled') <> nil) and InputEl('bulk-adapt-enabled').checked) or
-    ((InputEl('learn-pop-adapt-enabled') <> nil) and InputEl('learn-pop-adapt-enabled').checked);
   ResolveStartingPalette(AItems, LP0, LP1, LP2, LLevels);
 
   ClearErrorBanner;
@@ -6213,6 +6222,17 @@ begin
   if InputEl('learn-pop-save-name') <> nil then
     InputEl('learn-pop-save-name').value := SuggestAutoSaveStyleName(AItems);
   SyncLearnPopAutoSaveUI;
+
+  { Self-heal stale browser form restoration if all 6 isolation part boxes were unchecked }
+  if ((InputEl('learn-part-0') <> nil) and (not InputEl('learn-part-0').checked)) and
+     ((InputEl('learn-part-1') <> nil) and (not InputEl('learn-part-1').checked)) and
+     ((InputEl('learn-part-2') <> nil) and (not InputEl('learn-part-2').checked)) and
+     ((InputEl('learn-part-3') <> nil) and (not InputEl('learn-part-3').checked)) and
+     ((InputEl('learn-part-4') <> nil) and (not InputEl('learn-part-4').checked)) and
+     ((InputEl('learn-part-5') <> nil) and (not InputEl('learn-part-5').checked)) then
+    for I := 0 to 5 do
+      if InputEl('learn-part-' + IntToStr(I)) <> nil then
+        InputEl('learn-part-' + IntToStr(I)).checked := True;
 
   RenderLearnStylePopoverStyles;
   if LBack <> nil then LBack.removeAttribute('hidden');
@@ -15719,7 +15739,7 @@ begin
     LSaveName := ResolveLearnPopSaveName(FLearnPopItems);
     HideLearnStylePopover;
     if Length(FLearnPopItems) > 0 then
-      DispatchPlaylistLearn(FLearnPopItems, '', '', 50, True, LSaveName);
+      DispatchPlaylistLearn(FLearnPopItems, '', '', 50, True, LSaveName, True);
   end);
   Listen(El('learn-pop-weight'), 'input', procedure(AE: TJSEvent)
   begin
@@ -15752,7 +15772,7 @@ begin
     HideLearnStylePopover;
     if Length(FLearnPopItems) > 0 then
       DispatchPlaylistLearn(FLearnPopItems, '', FLearnPopBaseStyleId,
-        FLearnPopBaseWeight, FLearnPopBaseSound, LSaveName);
+        FLearnPopBaseWeight, FLearnPopBaseSound, LSaveName, True);
   end);
   Listen(SelectEl('bulk-base-style'), 'change', procedure(AE: TJSEvent)
   var
