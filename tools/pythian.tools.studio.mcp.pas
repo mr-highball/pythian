@@ -146,6 +146,8 @@ type
     function ToolBatchMaster(const AArgs: TJSONObject): TJSONObject;
     function ToolMasterManage(const AArgs: TJSONObject): TJSONObject;
     function ToolAudioMetrics(const AArgs: TJSONObject): TJSONObject;
+    function ToolWavPatternAudit(const AArgs: TJSONObject): TJSONObject;
+    function ToolWavCompare(const AArgs: TJSONObject): TJSONObject;
 
     function ToolJobsList(const AArgs: TJSONObject): TJSONObject;
     function ToolJobGet(const AArgs: TJSONObject): TJSONObject;
@@ -3808,10 +3810,47 @@ begin
     '&part=' + IntToStr(JsonInt(AArgs, 'part', 6));
   LStart := JsonNum(AArgs, 'start_sec', 0.0);
   LEnd := JsonNum(AArgs, 'end_sec', 0.0);
-  if LStart > 0.0 then LUrl := LUrl + '&start=' + FloatToStr(LStart);
-  if LEnd > 0.0 then LUrl := LUrl + '&end=' + FloatToStr(LEnd);
+  if LStart > 0.0 then LUrl := LUrl + '&start=' + FormatCompactJsonFloat(LStart);
+  if LEnd > 0.0 then LUrl := LUrl + '&end=' + FormatCompactJsonFloat(LEnd);
   LMasterId := Trim(JsonStr(AArgs, 'master_id', ''));
   if LMasterId <> '' then LUrl := LUrl + '&master=' + UrlEncodeParam(LMasterId);
+  Result := FClient.GetJson(LUrl);
+end;
+
+function TStudioMcpEngine.ToolWavPatternAudit(const AArgs: TJSONObject): TJSONObject;
+var
+  LJobId, LUrl, LMasterId: String;
+  LWinSec: Double;
+begin
+  LJobId := Trim(JsonStr(AArgs, 'job_id', ''));
+  Need(LJobId <> '', 'job_id is required');
+  LUrl := '/api/studio/wav-pattern-audit?job=' + UrlEncodeParam(LJobId) +
+    '&part=' + IntToStr(JsonInt(AArgs, 'part', 6));
+  LWinSec := JsonNum(AArgs, 'window_sec', 16.0);
+  if LWinSec > 0.0 then LUrl := LUrl + '&window=' + FormatCompactJsonFloat(LWinSec);
+  if not JsonBool(AArgs, 'include_timeline', True) then LUrl := LUrl + '&timeline=0';
+  LMasterId := Trim(JsonStr(AArgs, 'master_id', ''));
+  if LMasterId <> '' then LUrl := LUrl + '&master=' + UrlEncodeParam(LMasterId);
+  Result := FClient.GetJson(LUrl);
+end;
+
+function TStudioMcpEngine.ToolWavCompare(const AArgs: TJSONObject): TJSONObject;
+var
+  LJobA, LJobB, LMasterA, LMasterB, LUrl: String;
+  LWinSec: Double;
+begin
+  LJobA := Trim(JsonStr(AArgs, 'job_a', ''));
+  LJobB := Trim(JsonStr(AArgs, 'job_b', ''));
+  Need((LJobA <> '') and (LJobB <> ''), 'job_a and job_b are required');
+  LUrl := '/api/studio/wav-compare?a=' + UrlEncodeParam(LJobA) +
+    '&b=' + UrlEncodeParam(LJobB) +
+    '&part=' + IntToStr(JsonInt(AArgs, 'part', 6));
+  LWinSec := JsonNum(AArgs, 'window_sec', 30.0);
+  if LWinSec > 0.0 then LUrl := LUrl + '&window=' + FormatCompactJsonFloat(LWinSec);
+  LMasterA := Trim(JsonStr(AArgs, 'master_a', ''));
+  LMasterB := Trim(JsonStr(AArgs, 'master_b', ''));
+  if LMasterA <> '' then LUrl := LUrl + '&master_a=' + UrlEncodeParam(LMasterA);
+  if LMasterB <> '' then LUrl := LUrl + '&master_b=' + UrlEncodeParam(LMasterB);
   Result := FClient.GetJson(LUrl);
 end;
 
@@ -4738,6 +4777,8 @@ begin
   if AName = 'studio_batch_master' then Exit(ToolBatchMaster(AArgs));
   if AName = 'studio_master_manage' then Exit(ToolMasterManage(AArgs));
   if AName = 'studio_audio_metrics' then Exit(ToolAudioMetrics(AArgs));
+  if AName = 'studio_wav_pattern_audit' then Exit(ToolWavPatternAudit(AArgs));
+  if AName = 'studio_wav_compare' then Exit(ToolWavCompare(AArgs));
 
   if AName = 'studio_jobs_list' then Exit(ToolJobsList(AArgs));
   if AName = 'studio_job_get' then Exit(ToolJobGet(AArgs));

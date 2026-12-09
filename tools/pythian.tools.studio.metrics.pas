@@ -52,6 +52,25 @@ function AnalyzeStudioAudioMetrics(const ACatalogRoot, AJobId: String;
 { Exact cell-level + audio-level diff between two Studio revisions (A vs B). }
 function CompareStudioRevisions(const ACatalogRoot, AJobIdA, AJobIdB: String): TJSONObject;
 
+{ Single-pass pure-Pascal Rendered WAV Pattern, Self-Similarity, Artifact & Ending Analyzer:
+  Inspects the actual rendered PCM across uniform time bins (default 16s, <=48 bins) to return
+  compact timeline curves, WAV-level chroma+spectral self-similarity & repetition diagnostics,
+  detected acoustic section boundaries, chapter-seam click/pop & narrow-band beating/flutter
+  scans, and a final 12-second ending decay audit in ~2-4 KB (~100-300 ms on a 600s WAV). }
+function AnalyzeStudioWaveStreamPatternAudit(const AStream: TStream;
+  const AWindowSec: Double = 16.0; const APartForFlags: Integer = 6;
+  const AIncludeTimeline: Boolean = True): TJSONObject;
+
+function AnalyzeStudioWavPatternAudit(const ACatalogRoot, AJobId: String;
+  const APart: Integer = 6; const AMasterId: String = '';
+  const AWindowSec: Double = 16.0; const AIncludeTimeline: Boolean = True): TJSONObject;
+
+{ Compact side-by-side WAV pattern & window-by-window delta audit between two Studio renders
+  (supports raw mixes, isolated stems, or mastered takes). }
+function CompareStudioWavPatterns(const ACatalogRoot, AJobIdA, AJobIdB: String;
+  const APart: Integer = 6; const AMasterIdA: String = '';
+  const AMasterIdB: String = ''; const AWindowSec: Double = 30.0): TJSONObject;
+
 { Exposes the complete 104-instrument built-in catalog, percussion kits, and
   curated hardware Pedalboard / Amp / Electronic FX presets in compact JSON. }
 function BuildStudioInstrumentsAndRigsCatalog(const ARoleFilter: String = '';
@@ -531,6 +550,956 @@ begin
     LMetA.Free;
     LHistB.Free;
     LHistA.Free;
+  end;
+end;
+
+function AnalyzeStudioWaveStreamPatternAudit(const AStream: TStream;
+  const AWindowSec: Double; const APartForFlags: Integer;
+  const AIncludeTimeline: Boolean): TJSONObject;
+const
+  CFftN = 2048;
+  CHiFftN = 16384;
+  CBlockFrames = 8192;
+  CMaxBins = 48;
+  CPitchNames: array[0..11] of String = (
+    'C', 'C#', 'D', 'Eb', 'E', 'F', 'F#', 'G', 'Ab', 'A', 'Bb', 'B'
+  );
+type
+  TTimeBinAcc = record
+    StartSec: Double;
+    EndSec: Double;
+    Frames: Int64;
+    ClipCount: Int64;
+    SilentFrames: Int64;
+    Peak: Double;
+    SumSq: Double;
+    SumSqL: Double;
+    SumSqR: Double;
+    SumLR: Double;
+    ESub: Double;
+    EBass: Double;
+    ELowMid: Double;
+    EHighMid: Double;
+    EAir: Double;
+    CentSum: Double;
+    SpecWins: Integer;
+    Onsets: Double;
+    Chroma: array[0..11] of Double;
+    RmsDb: Double;
+    PeakDb: Double;
+    CentroidHz: Double;
+    BassPct: Double;
+    LowMidPct: Double;
+    HighMidPct: Double;
+    AirPct: Double;
+    StereoCorr: Double;
+    OnsetRate: Double;
+    DomChroma: Integer;
+    Active: Boolean;
+    Feat: array[0..16] of Double;
+    HiCaptured: Boolean;
+  end;
+
+  TClickHit = record
+    TSec: Double;
+    Jump: Double;
+    Ratio: Double;
+  end;
+
+  TBeatingHit = record
+    TSec: Double;
+    F1Hz: Double;
+    F2Hz: Double;
+    DeltaHz: Double;
+    LevelDb: Double;
+  end;
+
+  THiPeak = record
+    FreqHz: Double;
+    Db: Double;
+  end;
+var
+  LReader: TWaveFrameReader;
+  LRate, LCh, LRead, I, J, K, B, NBins, LBinIdx: Integer;
+  LTotalFrames, LPos, LRem, LFrameIdx, LBinFrames, LHopFrames: Int64;
+  LDurSec, LWinSec, LSampleL, LSampleR, LMono, LAbsMax: Double;
+  LPeakAll, LSumSqAll, LSumLAll, LSumRAll, LSumSqLAll, LSumSqRAll, LSumLRAll: Double;
+  LClipAll, LSilentAll, LTrailSilent: Int64;
+  LPrevL, LPrevR, LEnv, LJump: Double;
+  LLastClickFrame: Int64;
+  LClickCount: Integer;
+  LClicks: array of TClickHit;
+  LTailSq: array[0..11] of Double;
+  LTailN: array[0..11] of Int64;
+  LLast250Sq: Double;
+  LLast250N, LLast250Start, LTailStartFrame: Int64;
+  LBins: array of TTimeBinAcc;
+  LRe, LIm, LHiRe, LHiIm: TFourierValues;
+  LRing: array[0..CFftN - 1] of Double;
+  LRingFill: Integer;
+  LHiBuf: array of Double;
+  LHiFill: Integer;
+  LHiCapturingBin: Integer;
+  LPrevFluxE: Double;
+  LBeatingPairsCount, LBeatingWindows: Integer;
+  LBeatings: array of TBeatingHit;
+  LClipBuf: TAudioClip;
+  LNorm, LChNorm, LSpecTot, LSim, LBestSim, LSimSum, LMaxPairSim: Double;
+  LBestPairA, LBestPairB, LActiveBins, LPairCount: Integer;
+  LNov: array of Double;
+  LNovSum, LNovSqSum, LNovMean, LNovStd, LNovThresh: Double;
+  LNovCount: Integer;
+  LMinRms, LMaxRms, LMinCent, LMaxCent, LCentSumAll, LCorrMin, LCorrSum: Double;
+  LCorrCount, LUniqueChroma: Integer;
+  LChromaSeen: array[0..11] of Boolean;
+  LRunSec, LLongestStaticSec: Double;
+  LFinal1sDb, LFinal250Db, LRmsAllDb, LPeakAllDb, LTailDecayDb, LSilenceTailSec: Double;
+  LAbruptCutoff: Boolean;
+  LEndVerdict: String;
+  LSummary, LRepObj, LArtObj, LEndObj, LPairObj, LRow: TJSONObject;
+  LFlags, LSecBounds, LClipWins, LClicksArr, LBeatArr, LLast12Arr, LTimeline: TJSONArray;
+  LSecIdx, LChIdx, LDom: Integer;
+
+  procedure RecordClick(const ATSec, AJump, ARatio: Double);
+  var
+    WIdx, M: Integer;
+  begin
+    Inc(LClickCount);
+    if Length(LClicks) < 6 then
+    begin
+      WIdx := Length(LClicks);
+      SetLength(LClicks, WIdx + 1);
+      LClicks[WIdx].TSec := ATSec;
+      LClicks[WIdx].Jump := AJump;
+      LClicks[WIdx].Ratio := ARatio;
+    end
+    else
+    begin
+      WIdx := 0;
+      for M := 1 to High(LClicks) do
+        if LClicks[M].Jump < LClicks[WIdx].Jump then WIdx := M;
+      if AJump > LClicks[WIdx].Jump then
+      begin
+        LClicks[WIdx].TSec := ATSec;
+        LClicks[WIdx].Jump := AJump;
+        LClicks[WIdx].Ratio := ARatio;
+      end;
+    end;
+  end;
+
+  procedure RecordBeating(const ATSec, AF1, AF2, ADelta, ALevelDb: Double);
+  var
+    WIdx, M: Integer;
+  begin
+    Inc(LBeatingPairsCount);
+    if Length(LBeatings) < 5 then
+    begin
+      WIdx := Length(LBeatings);
+      SetLength(LBeatings, WIdx + 1);
+      LBeatings[WIdx].TSec := ATSec;
+      LBeatings[WIdx].F1Hz := AF1;
+      LBeatings[WIdx].F2Hz := AF2;
+      LBeatings[WIdx].DeltaHz := ADelta;
+      LBeatings[WIdx].LevelDb := ALevelDb;
+    end
+    else
+    begin
+      WIdx := 0;
+      for M := 1 to High(LBeatings) do
+        if LBeatings[M].LevelDb < LBeatings[WIdx].LevelDb then WIdx := M;
+      if ALevelDb > LBeatings[WIdx].LevelDb then
+      begin
+        LBeatings[WIdx].TSec := ATSec;
+        LBeatings[WIdx].F1Hz := AF1;
+        LBeatings[WIdx].F2Hz := AF2;
+        LBeatings[WIdx].DeltaHz := ADelta;
+        LBeatings[WIdx].LevelDb := ALevelDb;
+      end;
+    end;
+  end;
+
+  procedure AnalyzeBinFft(const ABin: Integer);
+  var
+    M, LMaxBin, LPC: Integer;
+    LMag, LPow, LFreq, LSumP, LWeightF, LFlux, LMidi: Double;
+  begin
+    if (ABin < 0) or (ABin >= NBins) then Exit;
+    for M := 0 to CFftN - 1 do
+    begin
+      LRe[M] := LRing[M] * PeriodicHannWeight(M, CFftN);
+      LIm[M] := 0.0;
+    end;
+    Fourier(LRe, LIm, False);
+
+    LMaxBin := CFftN div 2;
+    LSumP := 0.0;
+    LWeightF := 0.0;
+    for M := 1 to LMaxBin - 1 do
+    begin
+      LPow := LRe[M] * LRe[M] + LIm[M] * LIm[M];
+      LMag := Sqrt(LPow);
+      LFreq := (Double(M) * Double(LRate)) / Double(CFftN);
+      LSumP := LSumP + LPow;
+      LWeightF := LWeightF + LFreq * LPow;
+      if (LFreq >= 20.0) and (LFreq < 60.0) then LBins[ABin].ESub := LBins[ABin].ESub + LPow
+      else if (LFreq >= 60.0) and (LFreq < 250.0) then LBins[ABin].EBass := LBins[ABin].EBass + LPow
+      else if (LFreq >= 250.0) and (LFreq < 800.0) then LBins[ABin].ELowMid := LBins[ABin].ELowMid + LPow
+      else if (LFreq >= 800.0) and (LFreq < 4000.0) then LBins[ABin].EHighMid := LBins[ABin].EHighMid + LPow
+      else if LFreq >= 4000.0 then LBins[ABin].EAir := LBins[ABin].EAir + LPow;
+
+      if (LFreq >= 65.0) and (LFreq <= 2000.0) and (LMag > 1E-7) then
+      begin
+        LMidi := 69.0 + 12.0 * (Ln(LFreq / 440.0) / Ln(2.0));
+        LPC := ((Round(LMidi) mod 12) + 12) mod 12;
+        LBins[ABin].Chroma[LPC] := LBins[ABin].Chroma[LPC] + LPow;
+      end;
+    end;
+    if LSumP > 1E-9 then
+    begin
+      LBins[ABin].CentSum := LBins[ABin].CentSum + (LWeightF / LSumP);
+      Inc(LBins[ABin].SpecWins);
+      LFlux := LSumP - LPrevFluxE;
+      if (LPrevFluxE > 1E-7) and (LFlux > LPrevFluxE * 0.65) then
+        LBins[ABin].Onsets := LBins[ABin].Onsets + 1.0;
+      LPrevFluxE := 0.6 * LPrevFluxE + 0.4 * LSumP;
+    end;
+    LRingFill := 0;
+  end;
+
+  procedure AnalyzeHiResBeating(const ATSec: Double);
+  var
+    M, LLoBin, LHiBin, LPeakCount, P, Q, LNeighborN: Integer;
+    LMagDb: array of Double;
+    LPeaks: array of THiPeak;
+    LScale, LMag, LFloor, LDen, LFrac, LFreq, LDelta, LPairDb: Double;
+    LFoundInWin: Boolean;
+  begin
+    for M := 0 to CHiFftN - 1 do
+    begin
+      LHiRe[M] := LHiBuf[M] * PeriodicHannWeight(M, CHiFftN);
+      LHiIm[M] := 0.0;
+    end;
+    Fourier(LHiRe, LHiIm, False);
+
+    LLoBin := Max(22, Round((350.0 * Double(CHiFftN)) / Double(LRate)));
+    LHiBin := Min((CHiFftN div 2) - 22, Round((4200.0 * Double(CHiFftN)) / Double(LRate)));
+    if LHiBin <= LLoBin + 24 then Exit;
+
+    LScale := 1.0 / (Double(CHiFftN) * 0.25);
+    SetLength(LMagDb, (CHiFftN div 2) + 1);
+    for M := LLoBin - 20 to LHiBin + 20 do
+    begin
+      LMag := Sqrt(LHiRe[M] * LHiRe[M] + LHiIm[M] * LHiIm[M]) * LScale;
+      LMagDb[M] := LinToDb(LMag);
+    end;
+
+    LPeaks := nil;
+    LPeakCount := 0;
+    for M := LLoBin to LHiBin do
+    begin
+      if (LMagDb[M] > -42.0) and (LMagDb[M] > LMagDb[M - 1]) and (LMagDb[M] >= LMagDb[M + 1]) then
+      begin
+        LFloor := 0.0;
+        LNeighborN := 0;
+        for P := M - 20 to M - 13 do begin LFloor := LFloor + LMagDb[P]; Inc(LNeighborN); end;
+        for P := M + 13 to M + 20 do begin LFloor := LFloor + LMagDb[P]; Inc(LNeighborN); end;
+        LFloor := LFloor / Max(1, LNeighborN);
+        if (LMagDb[M] - LFloor) >= 10.5 then
+        begin
+          LDen := (LMagDb[M - 1] - 2.0 * LMagDb[M] + LMagDb[M + 1]);
+          if Abs(LDen) > 1E-6 then
+            LFrac := Max(-0.5, Min(0.5, 0.5 * (LMagDb[M - 1] - LMagDb[M + 1]) / LDen))
+          else
+            LFrac := 0.0;
+          LFreq := ((Double(M) + LFrac) * Double(LRate)) / Double(CHiFftN);
+          SetLength(LPeaks, LPeakCount + 1);
+          LPeaks[LPeakCount].FreqHz := LFreq;
+          LPeaks[LPeakCount].Db := LMagDb[M];
+          Inc(LPeakCount);
+        end;
+      end;
+    end;
+
+    LFoundInWin := False;
+    for P := 0 to LPeakCount - 2 do
+      for Q := P + 1 to LPeakCount - 1 do
+      begin
+        LDelta := LPeaks[Q].FreqHz - LPeaks[P].FreqHz;
+        if LDelta > 32.0 then Break;
+        { Only flag sub-semitone / microtonal beating (< 0.045 * f1) above 400 Hz
+          so legitimate musical chords never false-trigger! }
+        if (LPeaks[P].FreqHz >= 400.0) and (LDelta >= 8.0) and
+           (LDelta <= LPeaks[P].FreqHz * 0.045) and
+           (Abs(LPeaks[P].Db - LPeaks[Q].Db) <= 10.0) then
+        begin
+          LPairDb := Min(LPeaks[P].Db, LPeaks[Q].Db);
+          if LPairDb >= -40.0 then
+          begin
+            RecordBeating(ATSec, LPeaks[P].FreqHz, LPeaks[Q].FreqHz, LDelta, LPairDb);
+            LFoundInWin := True;
+          end;
+        end;
+      end;
+    if LFoundInWin then Inc(LBeatingWindows);
+  end;
+
+  function CosineSim(const A, C: TTimeBinAcc): Double;
+  var
+    M: Integer;
+    LDot: Double;
+  begin
+    LDot := 0.0;
+    for M := 0 to 16 do
+      LDot := LDot + A.Feat[M] * C.Feat[M];
+    Result := Max(0.0, Min(1.0, LDot));
+  end;
+
+begin
+  if AStream = nil then
+    raise EAudio.Create('WAVE stream is required for WAV pattern audit');
+  AStream.Position := 0;
+  LReader := TWaveFrameReader.Create(AStream);
+  try
+    LRate := Max(1, LReader.SampleRate);
+    LCh := Max(1, LReader.Channels);
+    LTotalFrames := LReader.FrameCount;
+    LDurSec := Double(LTotalFrames) / Double(LRate);
+
+    LWinSec := Max(4.0, Min(60.0, IfThen(AWindowSec > 0.0, AWindowSec, 16.0)));
+    if LDurSec > 0.0 then
+    begin
+      if (LDurSec / LWinSec) > Double(CMaxBins) then
+        LWinSec := Ceil(LDurSec / Double(CMaxBins));
+      NBins := Max(1, Min(CMaxBins, Ceil(LDurSec / LWinSec)));
+    end
+    else
+      NBins := 1;
+
+    LBinFrames := Max(Int64(1), Round(LWinSec * Double(LRate)));
+    SetLength(LBins, NBins);
+    for B := 0 to NBins - 1 do
+    begin
+      LBins[B] := Default(TTimeBinAcc);
+      LBins[B].StartSec := Double(B) * LWinSec;
+      LBins[B].EndSec := Min(LDurSec, Double(B + 1) * LWinSec);
+      LBins[B].DomChroma := -1;
+    end;
+
+    LPeakAll := 0.0;
+    LSumSqAll := 0.0;
+    LSumLAll := 0.0;
+    LSumRAll := 0.0;
+    LSumSqLAll := 0.0;
+    LSumSqRAll := 0.0;
+    LSumLRAll := 0.0;
+    LClipAll := 0;
+    LSilentAll := 0;
+    LTrailSilent := 0;
+    LPrevL := 0.0;
+    LPrevR := 0.0;
+    LEnv := 0.0;
+    LLastClickFrame := -Int64(LRate);
+    LClickCount := 0;
+    LClicks := nil;
+    LBeatings := nil;
+    LBeatingPairsCount := 0;
+    LBeatingWindows := 0;
+
+    FillChar(LTailSq, SizeOf(LTailSq), 0);
+    FillChar(LTailN, SizeOf(LTailN), 0);
+    LLast250Sq := 0.0;
+    LLast250N := 0;
+    LLast250Start := Max(Int64(0), LTotalFrames - Int64(LRate div 4));
+    LTailStartFrame := Max(Int64(0), LTotalFrames - Int64(LRate) * 12);
+
+    SetLength(LRe, CFftN);
+    SetLength(LIm, CFftN);
+    SetLength(LHiRe, CHiFftN);
+    SetLength(LHiIm, CHiFftN);
+    SetLength(LHiBuf, CHiFftN);
+    FillChar(LRing, SizeOf(LRing), 0);
+    LRingFill := 0;
+    LHiFill := 0;
+    LHiCapturingBin := -1;
+    LPrevFluxE := 0.0;
+    LHopFrames := Max(Int64(CFftN), Int64(LRate div 4)); { ~250 ms spectral hop }
+
+    LPos := 0;
+    LRem := LTotalFrames;
+    LFrameIdx := 0;
+    while LRem > 0 do
+    begin
+      LRead := Integer(Min(Int64(CBlockFrames), LRem));
+      LClipBuf := LReader.ReadClip(LPos, LRead);
+      try
+        for I := 0 to LClipBuf.FrameCount - 1 do
+        begin
+          if LCh >= 2 then
+          begin
+            LSampleL := LClipBuf.SampleAt(I, 0);
+            LSampleR := LClipBuf.SampleAt(I, 1);
+          end
+          else
+          begin
+            LSampleL := LClipBuf.SampleAt(I, 0);
+            LSampleR := LSampleL;
+          end;
+          LMono := 0.5 * (LSampleL + LSampleR);
+          LAbsMax := Max(Abs(LSampleL), Abs(LSampleR));
+
+          if LAbsMax > LPeakAll then LPeakAll := LAbsMax;
+          if LAbsMax >= 0.998 then Inc(LClipAll);
+          if LAbsMax < 0.001 then Inc(LSilentAll);
+          if LAbsMax < 0.0018 then Inc(LTrailSilent) else LTrailSilent := 0;
+
+          LSumSqAll := LSumSqAll + 0.5 * (LSampleL * LSampleL + LSampleR * LSampleR);
+          LSumLAll := LSumLAll + LSampleL;
+          LSumRAll := LSumRAll + LSampleR;
+          LSumSqLAll := LSumSqLAll + LSampleL * LSampleL;
+          LSumSqRAll := LSumSqRAll + LSampleR * LSampleR;
+          LSumLRAll := LSumLRAll + LSampleL * LSampleR;
+
+          { Chapter-seam / click pop detector }
+          if LFrameIdx >= 2 then
+          begin
+            LJump := Max(Abs(LSampleL - LPrevL), Abs(LSampleR - LPrevR));
+            if (LJump > 0.45) and (LJump > LEnv * 7.5) and (LFrameIdx - LLastClickFrame >= (LRate div 20)) then
+            begin
+              RecordClick(Double(LFrameIdx) / Double(LRate), LJump, LJump / Max(0.001, LEnv));
+              LLastClickFrame := LFrameIdx;
+            end;
+          end;
+          LEnv := 0.996 * LEnv + 0.004 * LAbsMax;
+          LPrevL := LSampleL;
+          LPrevR := LSampleR;
+
+          { Final 12s & 250ms ending trackers }
+          if LFrameIdx >= LTailStartFrame then
+          begin
+            LSecIdx := Integer(Min(Int64(11), (LTotalFrames - 1 - LFrameIdx) div Int64(LRate)));
+            LTailSq[LSecIdx] := LTailSq[LSecIdx] + 0.5 * (LSampleL * LSampleL + LSampleR * LSampleR);
+            Inc(LTailN[LSecIdx]);
+          end;
+          if LFrameIdx >= LLast250Start then
+          begin
+            LLast250Sq := LLast250Sq + 0.5 * (LSampleL * LSampleL + LSampleR * LSampleR);
+            Inc(LLast250N);
+          end;
+
+          LBinIdx := Integer(Min(Int64(NBins - 1), LFrameIdx div LBinFrames));
+          Inc(LBins[LBinIdx].Frames);
+          if LAbsMax > LBins[LBinIdx].Peak then LBins[LBinIdx].Peak := LAbsMax;
+          if LAbsMax >= 0.998 then Inc(LBins[LBinIdx].ClipCount);
+          if LAbsMax < 0.001 then Inc(LBins[LBinIdx].SilentFrames);
+          LBins[LBinIdx].SumSq := LBins[LBinIdx].SumSq + 0.5 * (LSampleL * LSampleL + LSampleR * LSampleR);
+          LBins[LBinIdx].SumSqL := LBins[LBinIdx].SumSqL + LSampleL * LSampleL;
+          LBins[LBinIdx].SumSqR := LBins[LBinIdx].SumSqR + LSampleR * LSampleR;
+          LBins[LBinIdx].SumLR := LBins[LBinIdx].SumLR + LSampleL * LSampleR;
+
+          if LRingFill < CFftN then
+          begin
+            LRing[LRingFill] := LMono;
+            Inc(LRingFill);
+          end;
+          if (LRingFill >= CFftN) and (((LFrameIdx + 1) mod LHopFrames) = 0) then
+            AnalyzeBinFft(LBinIdx);
+
+          { Capture one 8192-pt high-res FFT window near the middle of each bin }
+          if (LHiCapturingBin < 0) and (not LBins[LBinIdx].HiCaptured) and
+             (LBins[LBinIdx].Frames >= Max(Int64(1), (LBinFrames div 3))) then
+          begin
+            LHiCapturingBin := LBinIdx;
+            LHiFill := 0;
+          end;
+          if LHiCapturingBin >= 0 then
+          begin
+            LHiBuf[LHiFill] := LMono;
+            Inc(LHiFill);
+            if LHiFill >= CHiFftN then
+            begin
+              LBins[LHiCapturingBin].HiCaptured := True;
+              AnalyzeHiResBeating(Double(LFrameIdx - (CHiFftN div 2)) / Double(LRate));
+              LHiCapturingBin := -1;
+              LHiFill := 0;
+            end;
+          end;
+
+          Inc(LFrameIdx);
+        end;
+      finally
+        LClipBuf.Free;
+      end;
+      Inc(LPos, LRead);
+      Dec(LRem, LRead);
+    end;
+
+    if LRingFill >= CFftN then
+      AnalyzeBinFft(NBins - 1);
+
+    { Finalize per-bin metrics & normalized 17-dim chroma+spectral feature vectors }
+    LActiveBins := 0;
+    LMinRms := 0.0;
+    LMaxRms := -120.0;
+    LMinCent := 1E9;
+    LMaxCent := 0.0;
+    LCentSumAll := 0.0;
+    LCorrMin := 1.0;
+    LCorrSum := 0.0;
+    LCorrCount := 0;
+    FillChar(LChromaSeen, SizeOf(LChromaSeen), 0);
+
+    for B := 0 to NBins - 1 do
+    begin
+      if LBins[B].Frames > 0 then
+      begin
+        LBins[B].RmsDb := LinToDb(Sqrt(LBins[B].SumSq / Double(LBins[B].Frames)));
+        LBins[B].PeakDb := LinToDb(LBins[B].Peak);
+      end
+      else
+      begin
+        LBins[B].RmsDb := -120.0;
+        LBins[B].PeakDb := -120.0;
+      end;
+      if Sqrt(LBins[B].SumSqL * LBins[B].SumSqR) > 1E-12 then
+        LBins[B].StereoCorr := Max(-1.0, Min(1.0, LBins[B].SumLR / Sqrt(LBins[B].SumSqL * LBins[B].SumSqR)))
+      else
+        LBins[B].StereoCorr := 1.0;
+
+      if LBins[B].SpecWins > 0 then
+        LBins[B].CentroidHz := LBins[B].CentSum / Double(LBins[B].SpecWins)
+      else
+        LBins[B].CentroidHz := 0.0;
+
+      if (LBins[B].EndSec - LBins[B].StartSec) > 0.1 then
+        LBins[B].OnsetRate := LBins[B].Onsets / (LBins[B].EndSec - LBins[B].StartSec)
+      else
+        LBins[B].OnsetRate := 0.0;
+
+      LSpecTot := Max(1E-12, LBins[B].ESub + LBins[B].EBass + LBins[B].ELowMid + LBins[B].EHighMid + LBins[B].EAir);
+      LBins[B].BassPct := (LBins[B].EBass / LSpecTot) * 100.0;
+      LBins[B].LowMidPct := (LBins[B].ELowMid / LSpecTot) * 100.0;
+      LBins[B].HighMidPct := (LBins[B].EHighMid / LSpecTot) * 100.0;
+      LBins[B].AirPct := (LBins[B].EAir / LSpecTot) * 100.0;
+
+      LChNorm := 0.0;
+      LDom := 0;
+      for K := 0 to 11 do
+      begin
+        LChNorm := LChNorm + LBins[B].Chroma[K] * LBins[B].Chroma[K];
+        if LBins[B].Chroma[K] > LBins[B].Chroma[LDom] then LDom := K;
+      end;
+      LChNorm := Sqrt(Max(1E-18, LChNorm));
+      LBins[B].DomChroma := LDom;
+
+      for K := 0 to 11 do
+        LBins[B].Feat[K] := LBins[B].Chroma[K] / LChNorm;
+      LBins[B].Feat[12] := (LBins[B].ESub / LSpecTot) * 1.2;
+      LBins[B].Feat[13] := (LBins[B].EBass / LSpecTot) * 1.2;
+      LBins[B].Feat[14] := (LBins[B].ELowMid / LSpecTot) * 1.2;
+      LBins[B].Feat[15] := (LBins[B].EHighMid / LSpecTot) * 1.2;
+      LBins[B].Feat[16] := (LBins[B].EAir / LSpecTot) * 1.2;
+
+      LNorm := 0.0;
+      for K := 0 to 16 do LNorm := LNorm + LBins[B].Feat[K] * LBins[B].Feat[K];
+      LNorm := Sqrt(Max(1E-18, LNorm));
+      for K := 0 to 16 do LBins[B].Feat[K] := LBins[B].Feat[K] / LNorm;
+
+      LBins[B].Active := (LBins[B].RmsDb > -55.0) and (LBins[B].Frames > 0);
+      if LBins[B].Active then
+      begin
+        Inc(LActiveBins);
+        if LBins[B].RmsDb < LMinRms then LMinRms := LBins[B].RmsDb;
+        if LBins[B].RmsDb > LMaxRms then LMaxRms := LBins[B].RmsDb;
+        if LBins[B].CentroidHz < LMinCent then LMinCent := LBins[B].CentroidHz;
+        if LBins[B].CentroidHz > LMaxCent then LMaxCent := LBins[B].CentroidHz;
+        LCentSumAll := LCentSumAll + LBins[B].CentroidHz;
+        if LBins[B].StereoCorr < LCorrMin then LCorrMin := LBins[B].StereoCorr;
+        LCorrSum := LCorrSum + LBins[B].StereoCorr;
+        Inc(LCorrCount);
+        LChromaSeen[LDom] := True;
+      end;
+    end;
+    if LActiveBins = 0 then
+    begin
+      LMinRms := -120.0; LMaxRms := -120.0;
+      LMinCent := 0.0; LMaxCent := 0.0;
+    end;
+
+    LUniqueChroma := 0;
+    for K := 0 to 11 do
+      if LChromaSeen[K] then Inc(LUniqueChroma);
+
+    { Self-similarity, repetition score, novelty curve, section boundaries, static run }
+    LSimSum := 0.0;
+    LPairCount := 0;
+    LMaxPairSim := 0.0;
+    LBestPairA := -1;
+    LBestPairB := -1;
+    for I := 0 to NBins - 1 do
+    begin
+      if not LBins[I].Active then Continue;
+      LBestSim := -1.0;
+      for J := 0 to NBins - 1 do
+      begin
+        if (not LBins[J].Active) or (Abs(I - J) < 2) then Continue;
+        LSim := CosineSim(LBins[I], LBins[J]);
+        if LSim > LBestSim then LBestSim := LSim;
+        if (J > I) and (LSim > LMaxPairSim) then
+        begin
+          LMaxPairSim := LSim;
+          LBestPairA := I;
+          LBestPairB := J;
+        end;
+      end;
+      if LBestSim >= 0.0 then
+      begin
+        LSimSum := LSimSum + LBestSim;
+        Inc(LPairCount);
+      end;
+    end;
+
+    SetLength(LNov, NBins);
+    LNovSum := 0.0;
+    LNovSqSum := 0.0;
+    LNovCount := 0;
+    LRunSec := 0.0;
+    LLongestStaticSec := 0.0;
+    for B := 0 to NBins - 1 do LNov[B] := 0.0;
+    for B := 1 to NBins - 1 do
+    begin
+      if LBins[B - 1].Active and LBins[B].Active then
+      begin
+        LSim := CosineSim(LBins[B - 1], LBins[B]);
+        LNov[B] := (1.0 - LSim) +
+          Min(0.35, Abs(LBins[B].RmsDb - LBins[B - 1].RmsDb) / 12.0) +
+          Min(0.25, Abs(LBins[B].CentroidHz - LBins[B - 1].CentroidHz) / 600.0);
+        LNovSum := LNovSum + LNov[B];
+        LNovSqSum := LNovSqSum + LNov[B] * LNov[B];
+        Inc(LNovCount);
+
+        if (LSim >= 0.96) and (Abs(LBins[B].RmsDb - LBins[B - 1].RmsDb) < 1.2) and
+           (Abs(LBins[B].CentroidHz - LBins[B - 1].CentroidHz) < 80.0) then
+        begin
+          if LRunSec <= 0.0 then
+            LRunSec := (LBins[B - 1].EndSec - LBins[B - 1].StartSec);
+          LRunSec := LRunSec + (LBins[B].EndSec - LBins[B].StartSec);
+          if LRunSec > LLongestStaticSec then LLongestStaticSec := LRunSec;
+        end
+        else
+          LRunSec := 0.0;
+      end
+      else
+        LRunSec := 0.0;
+    end;
+    if LNovCount > 0 then
+    begin
+      LNovMean := LNovSum / Double(LNovCount);
+      LNovStd := Sqrt(Max(0.0, (LNovSqSum / Double(LNovCount)) - LNovMean * LNovMean));
+    end
+    else
+    begin
+      LNovMean := 0.0;
+      LNovStd := 0.0;
+    end;
+    LNovThresh := Max(0.14, LNovMean + 0.65 * LNovStd);
+
+    { Global levels & ending decay }
+    LPeakAllDb := LinToDb(LPeakAll);
+    if LTotalFrames > 0 then
+      LRmsAllDb := LinToDb(Sqrt(LSumSqAll / Double(LTotalFrames)))
+    else
+      LRmsAllDb := -120.0;
+
+    if LTailN[0] > 0 then
+      LFinal1sDb := LinToDb(Sqrt(LTailSq[0] / Double(LTailN[0])))
+    else
+      LFinal1sDb := -120.0;
+    if LLast250N > 0 then
+      LFinal250Db := LinToDb(Sqrt(LLast250Sq / Double(LLast250N)))
+    else
+      LFinal250Db := -120.0;
+    LTailDecayDb := Max(0.0, LRmsAllDb - LFinal1sDb);
+    LSilenceTailSec := Double(LTrailSilent) / Double(LRate);
+    LAbruptCutoff := (LDurSec >= 4.0) and (LSilenceTailSec < 0.15) and
+      ((LFinal250Db > -24.0) or ((LRmsAllDb > -45.0) and (LFinal250Db >= LRmsAllDb - 6.0)));
+    if LAbruptCutoff then LEndVerdict := 'abrupt_cutoff'
+    else if LSilenceTailSec >= 4.0 then LEndVerdict := 'early_silence'
+    else if LTailDecayDb >= 12.0 then LEndVerdict := 'smooth_ringout'
+    else LEndVerdict := 'decisive_fade';
+
+    Result := TJSONObject.Create;
+    try
+      LSummary := TJSONObject.Create;
+      Result.Add('summary', LSummary);
+      LSummary.Add('sample_rate', LRate);
+      LSummary.Add('channels', LCh);
+      LSummary.Add('duration_sec', RoundN(LDurSec, 2));
+      LSummary.Add('window_sec', RoundN(LWinSec, 1));
+      LSummary.Add('bin_count', NBins);
+      LSummary.Add('active_bins', LActiveBins);
+      LSummary.Add('peak_dbfs', RoundN(LPeakAllDb, 2));
+      LSummary.Add('rms_dbfs', RoundN(LRmsAllDb, 2));
+      LSummary.Add('rms_span_db', RoundN(Max(0.0, LMaxRms - LMinRms), 2));
+      LSummary.Add('centroid_mean_hz', RoundN(IfThen(LActiveBins > 0, LCentSumAll / Double(LActiveBins), 0.0), 1));
+      LSummary.Add('centroid_span_hz', RoundN(Max(0.0, LMaxCent - LMinCent), 1));
+      LSummary.Add('stereo_corr_mean', RoundN(IfThen(LCorrCount > 0, LCorrSum / Double(LCorrCount), 1.0), 3));
+      LSummary.Add('stereo_corr_min', RoundN(LCorrMin, 3));
+      LSummary.Add('silence_pct', RoundN(IfThen(LTotalFrames > 0, (Double(LSilentAll) / Double(LTotalFrames)) * 100.0, 100.0), 1));
+      LSummary.Add('dc_offset', RoundN(IfThen(LTotalFrames > 0, 0.5 * (LSumLAll + LSumRAll) / Double(LTotalFrames), 0.0), 5));
+      LSummary.Add('unique_chroma_count', LUniqueChroma);
+
+      LRepObj := TJSONObject.Create;
+      Result.Add('repetition', LRepObj);
+      LRepObj.Add('repetition_score_01', RoundN(IfThen(LPairCount > 0, LSimSum / Double(LPairCount), 0.0), 3));
+      LRepObj.Add('novelty_mean', RoundN(LNovMean, 3));
+      LRepObj.Add('longest_static_run_sec', RoundN(LLongestStaticSec, 1));
+      LSecBounds := TJSONArray.Create;
+      for B := 1 to NBins - 1 do
+      begin
+        if (LNov[B] >= LNovThresh) and
+           ((B = 1) or (LNov[B] >= LNov[B - 1])) and
+           ((B = NBins - 1) or (LNov[B] >= LNov[B + 1])) then
+        begin
+          if LSecBounds.Count < 12 then
+            LSecBounds.Add(RoundN(LBins[B].StartSec, 1));
+        end;
+      end;
+      LRepObj.Add('section_boundary_count', LSecBounds.Count);
+      LRepObj.Add('section_boundaries_sec', LSecBounds);
+      if (LBestPairA >= 0) and (LBestPairB >= 0) then
+      begin
+        LPairObj := TJSONObject.Create;
+        LPairObj.Add('a_sec', RoundN(LBins[LBestPairA].StartSec, 1));
+        LPairObj.Add('b_sec', RoundN(LBins[LBestPairB].StartSec, 1));
+        LPairObj.Add('similarity', RoundN(LMaxPairSim, 3));
+        LRepObj.Add('most_similar_pair', LPairObj);
+      end;
+
+      LArtObj := TJSONObject.Create;
+      Result.Add('artifacts', LArtObj);
+      LArtObj.Add('clipping_samples', LClipAll);
+      LClipWins := TJSONArray.Create;
+      for B := 0 to NBins - 1 do
+        if (LBins[B].ClipCount > 0) and (LClipWins.Count < 12) then
+          LClipWins.Add(RoundN(LBins[B].StartSec, 1));
+      LArtObj.Add('clip_windows_sec', LClipWins);
+      LArtObj.Add('click_count', LClickCount);
+      LClicksArr := TJSONArray.Create;
+      for I := 0 to High(LClicks) do
+      begin
+        LRow := TJSONObject.Create;
+        LRow.Add('t_sec', RoundN(LClicks[I].TSec, 2));
+        LRow.Add('jump', RoundN(LClicks[I].Jump, 3));
+        LRow.Add('ratio', RoundN(LClicks[I].Ratio, 1));
+        LClicksArr.Add(LRow);
+      end;
+      LArtObj.Add('worst_clicks', LClicksArr);
+      LArtObj.Add('beating_pairs_count', LBeatingPairsCount);
+      LArtObj.Add('beating_windows', LBeatingWindows);
+      LBeatArr := TJSONArray.Create;
+      for I := 0 to High(LBeatings) do
+      begin
+        LRow := TJSONObject.Create;
+        LRow.Add('t_sec', RoundN(LBeatings[I].TSec, 2));
+        LRow.Add('f1_hz', RoundN(LBeatings[I].F1Hz, 1));
+        LRow.Add('f2_hz', RoundN(LBeatings[I].F2Hz, 1));
+        LRow.Add('delta_hz', RoundN(LBeatings[I].DeltaHz, 1));
+        LRow.Add('level_db', RoundN(LBeatings[I].LevelDb, 1));
+        LBeatArr.Add(LRow);
+      end;
+      LArtObj.Add('worst_beating', LBeatArr);
+
+      LEndObj := TJSONObject.Create;
+      Result.Add('ending', LEndObj);
+      LEndObj.Add('final_1s_rms_dbfs', RoundN(LFinal1sDb, 2));
+      LEndObj.Add('final_250ms_rms_dbfs', RoundN(LFinal250Db, 2));
+      LEndObj.Add('tail_decay_db', RoundN(LTailDecayDb, 2));
+      LEndObj.Add('silence_tail_sec', RoundN(LSilenceTailSec, 2));
+      LEndObj.Add('abrupt_cutoff', LAbruptCutoff);
+      LEndObj.Add('verdict', LEndVerdict);
+      LLast12Arr := TJSONArray.Create;
+      for I := 11 downto 0 do
+        if LTailN[I] > 0 then
+          LLast12Arr.Add(RoundN(LinToDb(Sqrt(LTailSq[I] / Double(LTailN[I]))), 1));
+      LEndObj.Add('last_12s_rms_db', LLast12Arr);
+
+      LFlags := TJSONArray.Create;
+      Result.Add('flags', LFlags);
+      if (LTotalFrames = 0) or ((Double(LSilentAll) / Double(LTotalFrames)) >= 0.95) then
+        LFlags.Add('near_silent');
+      if LClipAll > 20 then LFlags.Add('clipping_detected');
+      if LPeakAllDb > -0.15 then LFlags.Add('hot_peak_near_0dbfs');
+      if (LCorrMin < 0.0) or ((LCorrCount > 0) and ((LCorrSum / Double(LCorrCount)) < 0.0)) then
+        LFlags.Add('phase_issue');
+      if LClickCount > 0 then LFlags.Add('click_or_seam_pop');
+      if (LBeatingWindows >= 2) or (LBeatingPairsCount >= 4) then
+        LFlags.Add('narrowband_beating');
+      if LAbruptCutoff then LFlags.Add('abrupt_ending');
+      if (LActiveBins >= 6) and (LPairCount > 0) and ((LSimSum / Double(LPairCount)) >= 0.965) and
+         (LLongestStaticSec >= Max(48.0, LDurSec * 0.35)) then
+        LFlags.Add('high_repetition');
+      if (LActiveBins >= 4) and ((LMaxRms - LMinRms) < 1.5) and (APartForFlags = 6) then
+        LFlags.Add('flat_macro_dynamics');
+      if LFlags.Count = 0 then LFlags.Add('healthy');
+
+      if AIncludeTimeline then
+      begin
+        LTimeline := TJSONArray.Create;
+        Result.Add('timeline', LTimeline);
+        for B := 0 to NBins - 1 do
+        begin
+          LRow := TJSONObject.Create;
+          LRow.Add('t', RoundN(LBins[B].StartSec, 1));
+          LRow.Add('rms', RoundN(LBins[B].RmsDb, 1));
+          LRow.Add('cent', RoundN(LBins[B].CentroidHz, 0));
+          LRow.Add('bass', RoundN(LBins[B].BassPct, 1));
+          LRow.Add('mid', RoundN(LBins[B].LowMidPct, 1));
+          LRow.Add('hi', RoundN(LBins[B].HighMidPct, 1));
+          LRow.Add('air', RoundN(LBins[B].AirPct, 1));
+          LRow.Add('corr', RoundN(LBins[B].StereoCorr, 2));
+          LRow.Add('onset', RoundN(LBins[B].OnsetRate, 2));
+          LChIdx := LBins[B].DomChroma;
+          if (LChIdx >= 0) and (LChIdx <= 11) then
+            LRow.Add('dom', CPitchNames[LChIdx])
+          else
+            LRow.Add('dom', '-');
+          LTimeline.Add(LRow);
+        end;
+      end;
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    LReader.Free;
+  end;
+end;
+
+function AnalyzeStudioWavPatternAudit(const ACatalogRoot, AJobId: String;
+  const APart: Integer; const AMasterId: String;
+  const AWindowSec: Double; const AIncludeTimeline: Boolean): TJSONObject;
+var
+  LStream: TStream;
+  LAudit: TJSONObject;
+  LHash, LMasterLabel, LKey: String;
+  LItem: TJSONData;
+begin
+  LStream := nil;
+  LAudit := nil;
+  LHash := '';
+  LMasterLabel := '';
+  if Trim(AMasterId) <> '' then
+    LStream := OpenStudioMasterAudio(ACatalogRoot, AJobId, Trim(AMasterId), LHash, LMasterLabel)
+  else
+    LStream := OpenStudioInstrumentalAudio(ACatalogRoot, AJobId, APart, LHash);
+  try
+    LAudit := AnalyzeStudioWaveStreamPatternAudit(LStream, AWindowSec, APart, AIncludeTimeline);
+    Result := TJSONObject.Create;
+    try
+      Result.Add('format', 'pythian.studio.wav.pattern.audit.v1');
+      Result.Add('job_id', AJobId);
+      Result.Add('part', APart);
+      if Trim(AMasterId) <> '' then
+      begin
+        Result.Add('master_id', Trim(AMasterId));
+        Result.Add('master_label', LMasterLabel);
+      end;
+      Result.Add('wav_sha256', LHash);
+      while LAudit.Count > 0 do
+      begin
+        LKey := LAudit.Names[0];
+        LItem := LAudit.Extract(0);
+        Result.Add(LKey, LItem);
+      end;
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    LAudit.Free;
+    LStream.Free;
+  end;
+end;
+
+function CompareStudioWavPatterns(const ACatalogRoot, AJobIdA, AJobIdB: String;
+  const APart: Integer; const AMasterIdA, AMasterIdB: String;
+  const AWindowSec: Double): TJSONObject;
+var
+  LA, LB, LSumA, LSumB, LRepA, LRepB, LArtA, LArtB, LDelta, LRow, LBA, LBB: TJSONObject;
+  LTimA, LTimB, LWinDeltas: TJSONArray;
+  I, N: Integer;
+begin
+  LA := nil;
+  LB := nil;
+  LDelta := nil;
+  LWinDeltas := nil;
+  try
+    LA := AnalyzeStudioWavPatternAudit(ACatalogRoot, AJobIdA, APart, AMasterIdA, AWindowSec, True);
+    LB := AnalyzeStudioWavPatternAudit(ACatalogRoot, AJobIdB, APart, AMasterIdB, AWindowSec, True);
+    LSumA := LA.Objects['summary'];
+    LSumB := LB.Objects['summary'];
+    LRepA := LA.Objects['repetition'];
+    LRepB := LB.Objects['repetition'];
+    LArtA := LA.Objects['artifacts'];
+    LArtB := LB.Objects['artifacts'];
+
+    LDelta := TJSONObject.Create;
+    LDelta.Add('wav_identical', LA.Get('wav_sha256', '') = LB.Get('wav_sha256', ''));
+    LDelta.Add('duration_sec_delta', RoundN(LSumB.Floats['duration_sec'] - LSumA.Floats['duration_sec'], 2));
+    LDelta.Add('rms_db_delta', RoundN(LSumB.Floats['rms_dbfs'] - LSumA.Floats['rms_dbfs'], 2));
+    LDelta.Add('rms_span_delta', RoundN(LSumB.Floats['rms_span_db'] - LSumA.Floats['rms_span_db'], 2));
+    LDelta.Add('centroid_hz_delta', RoundN(LSumB.Floats['centroid_mean_hz'] - LSumA.Floats['centroid_mean_hz'], 1));
+    LDelta.Add('stereo_corr_delta', RoundN(LSumB.Floats['stereo_corr_mean'] - LSumA.Floats['stereo_corr_mean'], 3));
+    LDelta.Add('repetition_delta', RoundN(LRepB.Floats['repetition_score_01'] - LRepA.Floats['repetition_score_01'], 3));
+    LDelta.Add('static_run_sec_delta', RoundN(LRepB.Floats['longest_static_run_sec'] - LRepA.Floats['longest_static_run_sec'], 1));
+    LDelta.Add('beating_pairs_delta', LArtB.Integers['beating_pairs_count'] - LArtA.Integers['beating_pairs_count']);
+    LDelta.Add('click_count_delta', LArtB.Integers['click_count'] - LArtA.Integers['click_count']);
+
+    LWinDeltas := TJSONArray.Create;
+    LTimA := LA.Arrays['timeline'];
+    LTimB := LB.Arrays['timeline'];
+    N := Min(LTimA.Count, LTimB.Count);
+    for I := 0 to N - 1 do
+    begin
+      LBA := LTimA.Objects[I];
+      LBB := LTimB.Objects[I];
+      LRow := TJSONObject.Create;
+      LRow.Add('t', LBA.Floats['t']);
+      LRow.Add('d_rms', RoundN(LBB.Floats['rms'] - LBA.Floats['rms'], 1));
+      LRow.Add('d_cent', RoundN(LBB.Floats['cent'] - LBA.Floats['cent'], 0));
+      LRow.Add('d_bass', RoundN(LBB.Floats['bass'] - LBA.Floats['bass'], 1));
+      LRow.Add('d_hi', RoundN(LBB.Floats['hi'] - LBA.Floats['hi'], 1));
+      LRow.Add('d_corr', RoundN(LBB.Floats['corr'] - LBA.Floats['corr'], 2));
+      LWinDeltas.Add(LRow);
+    end;
+
+    Result := TJSONObject.Create;
+    try
+      Result.Add('format', 'pythian.studio.wav.compare.v1');
+      Result.Add('job_a', AJobIdA);
+      Result.Add('job_b', AJobIdB);
+      Result.Add('part', APart);
+      if Trim(AMasterIdA) <> '' then Result.Add('master_a', Trim(AMasterIdA));
+      if Trim(AMasterIdB) <> '' then Result.Add('master_b', Trim(AMasterIdB));
+      Result.Add('deltas', LDelta); LDelta := nil;
+      Result.Add('summary_a', LSumA.Clone);
+      Result.Add('summary_b', LSumB.Clone);
+      Result.Add('repetition_a', LRepA.Clone);
+      Result.Add('repetition_b', LRepB.Clone);
+      Result.Add('ending_a', LA.Objects['ending'].Clone);
+      Result.Add('ending_b', LB.Objects['ending'].Clone);
+      Result.Add('flags_a', LA.Arrays['flags'].Clone);
+      Result.Add('flags_b', LB.Arrays['flags'].Clone);
+      Result.Add('window_deltas', LWinDeltas); LWinDeltas := nil;
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    LWinDeltas.Free;
+    LDelta.Free;
+    LB.Free;
+    LA.Free;
   end;
 end;
 

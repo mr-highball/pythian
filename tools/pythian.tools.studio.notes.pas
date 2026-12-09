@@ -210,6 +210,7 @@ var
   LResult: TJSONObject;
   LPasses: TStringList;
   LChanged: Int64;
+  LDeclaredCells: Int64;
   LActualStart: Int64;
   LActualEnd: Int64;
   LPolicies: TInstrumentalProviderPolicies;
@@ -273,8 +274,11 @@ begin
     LChanged := 0;
     LActualStart := -1;
     LActualEnd := -1;
+    LDeclaredCells := AMeta.Objects['decisions'].Int64s['cells'];
+    if LDeclaredCells <= 0 then
+      LDeclaredCells := AMeta.Int64s['total_cells'];
     LEditor := TInstrumentalPassageStream.Create(LModels.Config, LModels.Names,
-      LModels.Drums, LModels.Context, LReader, AMeta.Int64s['total_cells'], LEdit,
+      LModels.Drums, LModels.Context, LReader, LDeclaredCells, LEdit,
       MaximumMusicDecisionCells, LPolicies, AMeta.Integers['ticks_per_quarter'],
       AMeta.Integers['step_ticks']);
     try
@@ -289,7 +293,7 @@ begin
         for I := 0 to High(LReport.ActivePasses) do LPasses.Add(LReport.ActivePasses[I]);
         LWriter.Append(LAfter);
         ReportWork(AProgress, 'instrumental_edit_progress', wuItems,
-          LEditor.Position, AMeta.Int64s['total_cells']);
+          LEditor.Position, LDeclaredCells);
       end;
       if LEditor.State <> ipesCompleted then
         Reject(LReport.Detail,

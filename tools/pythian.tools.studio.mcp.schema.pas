@@ -33,7 +33,7 @@ uses
 
 const
   StudioMcpServerName = 'pythian-studio-mcp';
-  StudioMcpServerVersion = '53.0.0';
+  StudioMcpServerVersion = '54.0.0';
   StudioMcpProtocolVersion = '2025-03-26';
 
 function BuildStudioMcpInstructions: String;
@@ -146,7 +146,7 @@ begin
     '2. Keep detail="compact" (default) and use pagination/filters on list tools.' + #10 +
     '3. Use studio_batch_generate, studio_batch_reperform, studio_batch_master, and studio_wait_jobs ' +
     'instead of looping 1-by-1 tool calls or polling loops.' + #10 +
-    '4. Use studio_audio_metrics (pure-Pascal DSP critique) to inspect audio quality in ~150 tokens.' + #10 +
+    '4. Use studio_audio_metrics (~150 tokens) for scalar DSP summary, studio_wav_pattern_audit (~2-4 KB) for single-call full-track WAV timeline, chroma+spectral repetition/self-similarity, seam-click & narrow-band beating/flutter scans, and ending decay audit, and studio_wav_compare for window-by-window A/B deltas.' + #10 +
     'MULTI-COLLABORATOR MODE:' + #10 +
     '- Only enable via collab_configure(enabled=true, operator_confirmed=true, timeout_minutes=N) when the ' +
     'operator explicitly asks to work in collaborator mode and specifies/confirms a timeout in minutes.' + #10 +
@@ -154,7 +154,7 @@ begin
     'Failed, cancelled, timed-out, or async queued jobs are NEVER locked and return directly to the Producer; ' +
     'use studio_wait_jobs(gate_on_complete=true) or collab_submit_review once long-form jobs complete, and ' +
     'collab_withdraw_review to cancel an obsolete pending_review/in_review lock. ' +
-    'The Collaborator Agent pulls via collab_pull_pending -> audits via studio_audio_metrics/studio_job_xray ' +
+    'The Collaborator Agent pulls via collab_pull_pending -> audits via studio_wav_pattern_audit/studio_wav_compare/studio_audio_metrics/studio_job_xray ' +
     '-> posts feedback via collab_comment -> unlocks via collab_close_review(verdict, summary). ' +
     'The Producer Agent then receives both the unlocked output and canonical review via collab_await_release. ' +
     'If no collaborator responds before timeout_minutes elapses, the lock auto-releases.';
@@ -432,7 +432,7 @@ begin
   P.Add('instruments', PropArrStr('Optional 3 instrument IDs [bass, harmony, lead]'));
   P.Add('percussion_kit', PropStr('Optional percussion kit key', []));
   P.Add('enabled_parts', PropArrAny('Optional 6 booleans [bass, harmony, lead, kick, snare, hat] for part isolation'));
-  P.Add('levels', PropArrAny('Optional 6 stem mix fader levels 0..150 [bass, chords, lead, kick, snare, hat]'));
+  P.Add('levels', PropArrAny('Optional 6 stem mix percentage multipliers 0..150 [bass, chords, lead, kick, snare, hat] applied to parent stem gains (100=unchanged, 120=+20% boost, 80=-20% trim)'));
   P.Add('tone_rigs', PropArrAny('Optional array of 3 role pedalboard specs [bass, harmony, lead]: each can be null, a preset_id string, or {preset?, enabled?, drive_amount?, fuzz_amount?, drive_tone?, bass?, mid?, treble?, presence?, cabinet_index?, pickup_index?, mod_kind?, mod_rate?, mod_depth?, mod_mix?, delay_time?, delay_feedback?, delay_mix?, reverb_decay?, reverb_shimmer?, reverb_mix?, comp_punch?, tape_warmth?, stereo_width?}'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the child WAV take', []));
   P.Add('wait', PropBool('Wait for worker completion (default true)'));
@@ -444,7 +444,7 @@ begin
 
   P := TJSONObject.Create;
   P.Add('parent_job_ids', PropArrStr('One or more completed parent track job_ids'));
-  P.Add('variants', PropArrAny('Array of 1..32 variant specs: each {variant_label?, physical_strings?, physical_quality?, harmonic_clash_guard?, adaptive_timbre_pct?, instruments?, percussion_kit?, enabled_parts?, levels?(6 ints 0..150), tone_rigs?}'));
+  P.Add('variants', PropArrAny('Array of 1..32 variant specs: each {variant_label?, physical_strings?, physical_quality?, harmonic_clash_guard?, adaptive_timbre_pct?, instruments?, percussion_kit?, enabled_parts?, levels?(6 percentage multipliers 0..150 where 100=unchanged), tone_rigs?}'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add all rendered takes', []));
   P.Add('wait', PropBool('Wait for all variant jobs to finish (default false)'));
   P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
@@ -595,6 +595,27 @@ begin
   AddTool(Result, 'studio_audio_metrics',
     'Pure-Pascal DSP ear for agents & collaborators: computes peak/RMS dBFS, crest factor, dynamic range, clipping, silence %, stereo correlation/width, 5-band FFT balance, centroid, flatness, and diagnostic flags in ~150 tokens.',
     MakeSchema(P, ['job_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('job_id', PropStr('Completed track job_id whose rendered WAV will be audited across time', []));
+  P.Add('part', PropInt('Stem index: 6=Full Mix (default), 0=Bass, 1=Chords, 2=Lead, 3=Kick, 4=Snare, 5=Hat, 7=Source Ref'));
+  P.Add('master_id', PropStr('Optional master_id to audit a mastered WAV instead of raw mix', []));
+  P.Add('window_sec', PropNum('Timeline bin width in seconds (4..60, default 16; auto-widened so bins <= 48)'));
+  P.Add('include_timeline', PropBool('Include compact per-window timeline array [t,rms,cent,bass,mid,hi,air,corr,onset,dom] (default true)'));
+  AddTool(Result, 'studio_wav_pattern_audit',
+    'Single-pass pure-Pascal full-WAV pattern analyzer: returns compact timeline curves, WAV-level chroma+spectral self-similarity & repetition score, longest static run, detected acoustic section boundaries, seam-click & 16384-pt narrow-band beating/flutter scans, and a 12s ending decay audit in ~2-4 KB.',
+    MakeSchema(P, ['job_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('job_a', PropStr('Baseline track job_id (A)', []));
+  P.Add('job_b', PropStr('Comparison track job_id (B, may equal job_a when comparing raw vs master_b)', []));
+  P.Add('part', PropInt('Stem index: 6=Full Mix (default), 0=Bass, 1=Chords, 2=Lead, 3=Kick, 4=Snare, 5=Hat'));
+  P.Add('master_a', PropStr('Optional master_id for A (omit for raw mix)', []));
+  P.Add('master_b', PropStr('Optional master_id for B (omit for raw mix)', []));
+  P.Add('window_sec', PropNum('Window bin width in seconds for window_deltas (4..60, default 30)'));
+  AddTool(Result, 'studio_wav_compare',
+    'Token-efficient side-by-side WAV pattern A/B diff between two renders (raw, stem, reperform, inpaint, or mastered): global deltas, repetition & ending comparisons, flags, and compact per-window deltas.',
+    MakeSchema(P, ['job_a', 'job_b']), True, False, True);
 
   { ==== 8. JOBS, BLOCKING WAITER, X-RAY, FIT RATINGS & STAGE ALBUMS (9) ==== }
   P := TJSONObject.Create;
@@ -876,7 +897,7 @@ begin
       '4. Inspect slices with studio_clip_xray, then call studio_learn_bulk_style(items=[...], auto_save_style_name=..., wait=true).' + #10 +
       '5. Call studio_batch_generate(style_id=..., count=N, duration_seconds=..., album_id=..., wait=false) + studio_wait_jobs(job_ids=[...], auto_album_id=...).' + #10 +
       '6. Fetch preset IDs via studio_tone_rig_presets, then sweep custom pedalboard rigs via studio_batch_reperform.' + #10 +
-      '7. Audit standout/weak tracks via studio_audio_metrics (pure-Pascal DSP critique) and polish weak passages surgically via studio_inpaint / studio_revert.' + #10 +
+      '7. Audit standout/weak tracks via studio_wav_pattern_audit / studio_wav_compare / studio_audio_metrics (pure-Pascal DSP critique) and polish weak passages surgically via studio_inpaint / studio_revert.' + #10 +
       '8. Finish cohesively with studio_batch_master(album_id=..., preset="streaming_balanced", set_default=true).';
   end
   else if AName = 'studio_collaborator_producer' then
@@ -897,7 +918,7 @@ begin
     LText :=
       'You are the COLLABORATOR REVIEWER AGENT (agent_id="' + LExtra + '") in Pythian Studio Multi-Collaborator Mode.' + #10 +
       '1. Call collab_pull_pending(agent_id="' + LExtra + '", claim=true, wait_sec=30) to pull & claim the next pending Producer artifact.' + #10 +
-      '2. Audit objectively using studio_audio_metrics (full mix + key stems), studio_job_xray, and studio_inpaint_history.' + #10 +
+      '2. Audit objectively using studio_wav_pattern_audit (full-track timeline, repetition, beating/click artifacts & ending), studio_wav_compare (A/B deltas), studio_audio_metrics (stems), studio_job_xray, and studio_inpaint_history.' + #10 +
       '3. Post bar/part-anchored feedback via collab_comment(review_id=..., body=..., severity=..., part=..., bar_start=..., bar_end=..., suggested_changes=...).' + #10 +
       '4. Unlock the gate for the Producer via collab_close_review(review_id=..., verdict="approved"|"changes_requested"|"rejected", summary=..., suggested_actions=[...]).';
   end

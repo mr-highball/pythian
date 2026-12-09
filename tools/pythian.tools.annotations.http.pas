@@ -1806,6 +1806,27 @@ begin
         QueryValue(ARequest.Query, 'master'));
     end
     else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/wav-pattern-audit') then
+    begin
+      LIndex := StrToIntDef(QueryValue(ARequest.Query, 'part'), 6);
+      LReport := AnalyzeStudioWavPatternAudit(ACatalogRoot,
+        QueryValue(ARequest.Query, 'job'), LIndex,
+        QueryValue(ARequest.Query, 'master'),
+        StrToFloatDef(QueryValue(ARequest.Query, 'window'), 16.0),
+        QueryValue(ARequest.Query, 'timeline') <> '0');
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/wav-compare') then
+    begin
+      LIndex := StrToIntDef(QueryValue(ARequest.Query, 'part'), 6);
+      LReport := CompareStudioWavPatterns(ACatalogRoot,
+        QueryValue(ARequest.Query, 'a'),
+        QueryValue(ARequest.Query, 'b'), LIndex,
+        QueryValue(ARequest.Query, 'master_a'),
+        QueryValue(ARequest.Query, 'master_b'),
+        StrToFloatDef(QueryValue(ARequest.Query, 'window'), 30.0));
+    end
+    else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/instruments') then
     begin
       LReport := BuildStudioInstrumentsAndRigsCatalog(

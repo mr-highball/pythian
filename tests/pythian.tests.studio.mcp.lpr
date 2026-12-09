@@ -803,6 +803,34 @@ begin
       else if LPath = '/api/studio/master-default' then
         LResp := TJSONObject.Create(['ok', True])
 
+      else if LPath = '/api/studio/wav-pattern-audit' then
+        LResp := TJSONObject.Create([
+          'format', 'pythian.studio.wav.pattern.audit.v1',
+          'job_id', QueryParam(LQuery, 'job'),
+          'part', StrToIntDef(QueryParam(LQuery, 'part'), 6),
+          'window_req', QueryParam(LQuery, 'window'),
+          'timeline_flag', QueryParam(LQuery, 'timeline'),
+          'summary', TJSONObject.Create(['duration_sec', 603.44, 'rms_dbfs', -18.57, 'centroid_mean_hz', 939.8]),
+          'repetition', TJSONObject.Create(['repetition_score_01', 0.721, 'longest_static_run_sec', 32.0]),
+          'artifacts', TJSONObject.Create(['clipping_samples', 0, 'click_count', 0, 'beating_pairs_count', 0]),
+          'ending', TJSONObject.Create(['abrupt_cutoff', False, 'verdict', 'smooth_ringout']),
+          'flags', TJSONArray.Create(['healthy'])
+        ])
+
+      else if LPath = '/api/studio/wav-compare' then
+        LResp := TJSONObject.Create([
+          'format', 'pythian.studio.wav.compare.v1',
+          'job_a', QueryParam(LQuery, 'a'),
+          'job_b', QueryParam(LQuery, 'b'),
+          'part', StrToIntDef(QueryParam(LQuery, 'part'), 6),
+          'master_a', QueryParam(LQuery, 'master_a'),
+          'master_b', QueryParam(LQuery, 'master_b'),
+          'deltas', TJSONObject.Create(['wav_identical', False, 'rms_db_delta', 2.45, 'centroid_hz_delta', -35.6]),
+          'window_deltas', TJSONArray.Create([
+            TJSONObject.Create(['t', 0.0, 'd_rms', 2.4, 'd_cent', -35.0, 'd_bass', 1.2, 'd_hi', -1.5, 'd_corr', 0.02])
+          ])
+        ])
+
       { Real durable Multi-Collaborator endpoints }
       else if LPath = '/api/studio/collab/status' then
         LResp := GetStudioCollabStatus(FCatalogRoot)
@@ -963,6 +991,8 @@ var
   LTools: TJSONArray;
   I: Integer;
   LFoundBatchOrch, LFoundBatchAux, LFoundReperfLevels, LFoundGenWait: Boolean;
+  LFoundWavAudit, LFoundWavCompare: Boolean;
+  LToolCount: Integer;
   LFullXRaySize, LCompactXRaySize: Integer;
 begin
   LProdClient := TStudioHttpClient.Create('http://127.0.0.1:' + IntToStr(AServer.Port));
@@ -1080,6 +1110,8 @@ begin
     WriteLn('=== 5. [MCP-04], [MCP-10] & [MCP-12] Schema + batch_generate + reperform levels ===');
     LTools := BuildStudioMcpToolsList;
     LFoundBatchOrch := False; LFoundBatchAux := False; LFoundReperfLevels := False; LFoundGenWait := False;
+    LFoundWavAudit := False; LFoundWavCompare := False;
+    LToolCount := LTools.Count;
     try
       for I := 0 to LTools.Count - 1 do
       begin
@@ -1091,11 +1123,18 @@ begin
         else if LTools.Objects[I].Get('name', '') = 'studio_reperform' then
           LFoundReperfLevels := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('levels') <> nil
         else if LTools.Objects[I].Get('name', '') = 'studio_generate_from_style' then
-          LFoundGenWait := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('wait_timeout_sec') <> nil;
+          LFoundGenWait := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('wait_timeout_sec') <> nil
+        else if LTools.Objects[I].Get('name', '') = 'studio_wav_pattern_audit' then
+          LFoundWavAudit := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('window_sec') <> nil
+        else if LTools.Objects[I].Get('name', '') = 'studio_wav_compare' then
+          LFoundWavCompare := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('job_b') <> nil;
       end;
     finally
       LTools.Free;
     end;
+    AssertTrue(LToolCount = 60, '[v54] MCP tools list exposes 60 tools (got ' + IntToStr(LToolCount) + ')');
+    AssertTrue(StudioMcpServerVersion = '54.0.0', '[v54] MCP server version is 54.0.0');
+    AssertTrue(LFoundWavAudit and LFoundWavCompare, '[v54] studio_wav_pattern_audit & studio_wav_compare schemas registered');
     AssertTrue(LFoundBatchOrch and LFoundBatchAux, '[MCP-04] studio_batch_generate schema exposes orchestration_mode & aux_percussion');
     AssertTrue(LFoundReperfLevels, '[MCP-12] studio_reperform schema exposes levels');
     AssertTrue(LFoundGenWait, '[MCP-10] studio_generate_from_style schema exposes wait_timeout_sec');
@@ -1657,6 +1696,46 @@ begin
         '[MCP-10/07] collab_submit_review populates job_id, job_ids, and notes in artifact_summary');
     finally
       LRevObj.Free;
+    end;
+
+    WriteLn('=== 9. [v54] studio_wav_pattern_audit & studio_wav_compare End-to-End Wire ===');
+    LArgs := TJSONObject.Create([
+      'job_id', 'music-track-01', 'part', 6, 'window_sec', 20.0, 'include_timeline', False
+    ]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_wav_pattern_audit', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil), '[v54] studio_wav_pattern_audit succeeds');
+        AssertTrue(LOut.Get('format', '') = 'pythian.studio.wav.pattern.audit.v1',
+          '[v54] studio_wav_pattern_audit returns expected format');
+        AssertTrue((LOut.Get('window_req', '') = '20') and (LOut.Get('timeline_flag', '') = '0'),
+          '[v54] studio_wav_pattern_audit forwards window=20 & timeline=0');
+        AssertTrue(Pos('E+0', LWire) = 0, '[v54] Zero scientific notation on wav_pattern_audit wire output');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create([
+      'job_a', 'music-track-01', 'job_b', 'music-track-02', 'part', 6,
+      'master_a', 'mst-a', 'master_b', 'mst-b', 'window_sec', 30.0
+    ]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_wav_compare', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil), '[v54] studio_wav_compare succeeds');
+        AssertTrue((LOut.Get('job_a', '') = 'music-track-01') and (LOut.Get('job_b', '') = 'music-track-02') and
+          (LOut.Get('master_a', '') = 'mst-a') and (LOut.Get('master_b', '') = 'mst-b'),
+          '[v54] studio_wav_compare forwards job_a, job_b, master_a, master_b');
+        AssertTrue(Abs(LOut.Objects['deltas'].Get('rms_db_delta', 0.0) - 2.45) < 0.01,
+          '[v54] studio_wav_compare preserves numeric delta payload');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
     end;
 
   finally

@@ -1615,6 +1615,12 @@ begin
         LMeta.Add('style_candidate', RetainStudioStyleCandidate(ACatalogRoot,
           AMaterial.Corpus, ALearning.Arrays['audio_sources'], LStyleRecipe, ACheck, AProgress));
     end;
+    { Sync post-tempo streamed cell count into completion metadata so variable-tempo
+      multi-chapter tracks match decisions.cells exactly. }
+    if LMeta.Find('total_cells') <> nil then
+      LMeta.Int64s['total_cells'] := LStream.TotalCells
+    else
+      LMeta.Add('total_cells', LStream.TotalCells);
     { Requested replay metadata is immutable; completion is a separate receipt. }
     WriteStudioJSONNew(LDirectory + PathDelim + 'instrumental-stream-completed.json', LMeta);
     if (ALearning <> nil) and (AMaterial.Reference <> nil) then
