@@ -319,7 +319,10 @@ begin
   end;
 
   LEmfSum := 0.0;
-  LPullScale := FSpec.MagneticPullGain * 0.012;
+  { Real Alnico/ceramic pole-piece magnetic stiffness is ~3..8 N/m (~1% of string
+    restoring stiffness), NOT 740 N/m! Over-scaled pull causes violent parametric
+    Stratitis wolftones, fret slams, and +/-60..90 cent pitch warble. }
+  LPullScale := FSpec.MagneticPullGain * 0.00008;
 
   for I := 0 to LCount - 1 do
   begin

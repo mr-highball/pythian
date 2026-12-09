@@ -481,6 +481,93 @@ begin
   end;
 end;
 
+procedure TestPickupHarmonicTuning;
+  function PeakHzInBand(const ASamp: TAudioSamples; const AT0, AT1, AF0, AF1, AStep: Double): Double;
+  var
+    LF0, LF1, N, I, S, LSteps: Integer;
+    LW: array of Double;
+    LFreq, LOmega, LCosS, LSinS, LCR, LSR, LCRn, LSRn, LRe, LIm, LVal, LPow, LBestP: Double;
+  begin
+    LF0 := Max(0, Round(AT0 * CRate));
+    LF1 := Min(Length(ASamp) div 2, Round(AT1 * CRate));
+    N := LF1 - LF0;
+    Result := AF0;
+    LBestP := -1.0;
+    if N < 64 then Exit;
+    SetLength(LW, N);
+    for I := 0 to N - 1 do
+      LW[I] := 0.5 * (1.0 - Cos(2.0 * Pi * I / (N - 1)));
+    LSteps := Round((AF1 - AF0) / AStep) + 1;
+    for S := 0 to LSteps - 1 do
+    begin
+      LFreq := AF0 + S * AStep;
+      LOmega := 2.0 * Pi * LFreq / Double(CRate);
+      LCosS := Cos(LOmega); LSinS := Sin(LOmega);
+      LCR := 1.0; LSR := 0.0; LRe := 0.0; LIm := 0.0;
+      for I := 0 to N - 1 do
+      begin
+        LVal := 0.5 * (ASamp[(LF0 + I) * 2] + ASamp[(LF0 + I) * 2 + 1]) * LW[I];
+        LRe := LRe + LVal * LCR;
+        LIm := LIm - LVal * LSR;
+        LCRn := LCR * LCosS - LSR * LSinS;
+        LSRn := LSR * LCosS + LCR * LSinS;
+        LCR := LCRn; LSR := LSRn;
+      end;
+      LPow := LRe * LRe + LIm * LIm;
+      if LPow > LBestP then
+      begin
+        LBestP := LPow;
+        Result := LFreq;
+      end;
+    end;
+  end;
+
+  procedure CheckFrettedPickupNote(const ALabel: String; const AStrIdx: Integer;
+    const AFret: Double; const AMidi: Integer; const AVel: Double; const AHarm: Integer);
+  var
+    LProf: TPhysicalRigProfile;
+    LRig: TPhysicalStringRig;
+    LG: TStringGestureEvents;
+    LSamp: TAudioSamples;
+    LTarget, LMeas, LCents: Double;
+  begin
+    LProf := DefaultPhysicalRigProfile(pikElectricGuitarFuzz, pqtStudio);
+    LProf.Amp.Enabled := False;
+    LProf.Speaker.Enabled := False;
+    SetLength(LG, 1);
+    LG[0] := Default(TStringGestureEvent);
+    LG[0].StartFrame := 2400;
+    LG[0].EndFrame := 2400 + Round(0.55 * CRate);
+    LG[0].StringIndex := AStrIdx;
+    LG[0].MidiNote := AMidi;
+    LG[0].FretIndex := AFret;
+    LG[0].SlideFromFret := -1.0;
+    LG[0].Articulation := saPickDown;
+    LG[0].Velocity01 := AVel;
+    LG[0].ExcitePosRatio := 0.19;
+    LG[0].PickAngleRad := 0.34;
+    LRig := TPhysicalStringRig.Create(LProf, CRate, 12345);
+    try
+      LRig.ScheduleGestures(LG);
+      LRig.RenderFrames(Round(0.65 * CRate), LSamp);
+    finally
+      LRig.Free;
+    end;
+    LTarget := MidiNoteToHz(AMidi) * AHarm;
+    LMeas := PeakHzInBand(LSamp, 0.10, 0.48, LTarget * 0.94, LTarget * 1.06, 0.25);
+    LCents := Abs(1200.0 * Log2(LMeas / LTarget));
+    WriteLn(Format('Pickup+SAV Tuning %s H%d: meas=%.1fHz target=%.1fHz err=%.1fc',
+      [ALabel, AHarm, LMeas, LTarget, LCents]));
+    Check(LCents < 12.0, Format('%s H%d stays within 12 cents (no Stratitis/SAV drift; got %.1fc)',
+      [ALabel, AHarm, LCents]));
+  end;
+begin
+  { Guard against Stratitis magnetic pull, decoupled SAV psi drift, and fretted FD dispersion }
+  CheckFrettedPickupNote('Bb3(G-f3)', 3, 3.0, 58, 0.66, 4);
+  CheckFrettedPickupNote('Eb4(B-f4)', 4, 4.0, 63, 0.63, 7);
+  CheckFrettedPickupNote('Bb4(e-f6)', 5, 6.0, 70, 0.94, 2);
+end;
+
 begin
   if (ParamCount >= 2) and (ParamStr(1) = '--audition') then
   begin
@@ -492,6 +579,7 @@ begin
   else
   begin
     TestElectricGuitarAndBass;
+    TestPickupHarmonicTuning;
     TestAcousticWorldAndSympatheticCoupling;
     TestBowedAndSectionAndPiano;
   end;

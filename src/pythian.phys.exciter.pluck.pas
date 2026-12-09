@@ -294,6 +294,22 @@ begin
     if LForce > FPeakForceN * 1.85 then LForce := FPeakForceN * 1.85;
   end;
 
+  { Physical pick/finger contact damping on an already-ringing string:
+    When strumming rapidly (e.g. 16th/8th-note rock riffs), the plectrum or finger
+    momentarily damps residual vibration during the initial catch phase before
+    releasing cleanly — preventing unphysical amplitude & Kirchhoff stretch pileup! }
+  if (LPhase < 0.65) and (FArticulation in [saPickDown, saPickUp, saPalmMute, saFingerPluck, saPizzicato]) then
+  begin
+    LFu := -Max(0.45, FDamping * 3.5) * LVelU;
+    LFv := -Max(0.45, FDamping * 3.5) * LVelV;
+    { Clamp contact damping force safely }
+    if LFu >  FPeakForceN * 1.2 then LFu :=  FPeakForceN * 1.2
+    else if LFu < -FPeakForceN * 1.2 then LFu := -FPeakForceN * 1.2;
+    if LFv >  FPeakForceN * 1.2 then LFv :=  FPeakForceN * 1.2
+    else if LFv < -FPeakForceN * 1.2 then LFv := -FPeakForceN * 1.2;
+    AString.AddForceAtRatio(FPosRatio, LFu, LFv, 0.0);
+  end;
+
   { Helical wound-string pick-scrape & plain-string pick-click micro-impulses }
   LWoundPitch := AString.Spec.WoundPitchM;
   LScrape := 0.0;

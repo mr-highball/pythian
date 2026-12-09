@@ -485,11 +485,15 @@ begin
     LPhiV := LPhiU * 0.34;
     if Abs(LPhiU) < 1e-4 then Continue;
 
-    { Compute net monopole radiation integral across all surface nodes }
+    { Compute net monopole radiation integral across all surface nodes.
+      Because LEvecs are M-orthonormal (ModalMassKg = 1.0), modal velocity q_dot
+      is smaller by ~M_eff than TBodyModalBank's analytic plate normalization;
+      scale LRad by 1 / M_eff so 3D mesh bodies radiate at true acoustic level! }
     LRad := 0.0;
     for J := 0 to LNodes - 1 do
       LRad := LRad + LEvecs[I][J] * LMassDiag[J];
-    LRad := 0.35 + 1.8 * Abs(LRad) / Max(1e-4, Sqrt(LTotalArea * LThick * LRho));
+    LRad := (0.35 + 1.8 * Abs(LRad) / Max(1e-4, Sqrt(LTotalArea * LThick * LRho))) /
+            Max(0.04, LTotalArea * LThick * LRho * 0.38);
     LPan := Max(-0.85, Min(0.85, Sin(Double(I) * 2.13) * ASpec.MicStereoSpread));
     LZeta := 0.011 + 0.004 * Sqrt(LFreq / 250.0);
 
