@@ -840,8 +840,8 @@ end;
 function SaveStudioAlbums(const ACatalogRoot: String;
   const ABody: TJSONObject): TJSONObject;
 const
-  CMaxAlbums = 64;
-  CMaxAlbumTracks = 256;
+  CMaxAlbums = 256;
+  CMaxAlbumTracks = 4096;
 var
   LInArr, LOutArr, LInJobs, LOutJobs: TJSONArray;
   LInAlb, LOutAlb, LDoc: TJSONObject;

@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage &amp; Styles</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=51">
+  <link rel="stylesheet" href="studio.css?v=52">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -181,6 +181,13 @@ SOFTWARE.
         <circle cx="6" cy="18" r="3"/>
         <path d="M18 9a9 9 0 0 1-9 9"/>
       </symbol>
+      <symbol id="ico-collab" viewBox="0 0 24 24">
+        <circle cx="7" cy="8" r="3"/>
+        <circle cx="17" cy="8" r="3"/>
+        <path d="M2.5 19a4.5 4.5 0 0 1 9 0"/>
+        <path d="M12.5 19a4.5 4.5 0 0 1 9 0"/>
+        <path d="M10 8h4"/>
+      </symbol>
     </defs>
   </svg>
 
@@ -209,6 +216,12 @@ SOFTWARE.
         <span id="nav-review-badge" class="sr-only" hidden>0</span>
       </button>
     </nav>
+
+    <button id="btn-open-collab-modal" type="button" class="collab-hdr-pill" aria-pressed="false" title="Multi-Collaborator MCP Mode &amp; Review Center">
+      <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-collab"/></svg>
+      <span id="collab-pill-label">Collab</span>
+      <span id="collab-pill-badge" class="collab-pill-badge" hidden>0</span>
+    </button>
   </header>
 
   <main class="workspace">
@@ -2992,9 +3005,89 @@ SOFTWARE.
     </div>
   </div>
 
+  <!-- Modal: Multi-Collaborator MCP Mode & Review Center -->
+  <div id="collab-modal" class="studio-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="collab-modal-title" hidden>
+    <div class="studio-modal studio-modal-lg collab-modal-surface card">
+      <div class="modal-head">
+        <div>
+          <h2 id="collab-modal-title">Multi-Collaborator Mode &amp; MCP Review Center</h2>
+          <p class="muted">Authorize Producer &amp; Collaborator MCP agents to lock, review, comment, and unlock Studio outputs with an automatic timeout release.</p>
+        </div>
+        <button id="btn-collab-modal-close" type="button" class="mini-btn" aria-label="Close Collaborator Mode modal">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
+        </button>
+      </div>
+      <div class="modal-body collab-modal-body">
+        <div class="collab-policy-card">
+          <div class="collab-policy-top">
+            <label class="collab-switch-row">
+              <input id="collab-enabled-toggle" type="checkbox">
+              <span class="collab-switch-copy">
+                <strong>Work in Collaborator Mode</strong>
+                <span id="collab-summary-pill" class="collab-summary-pill">OFF · Agents run autonomously without review locks</span>
+              </span>
+            </label>
+            <div class="collab-policy-actions">
+              <button id="btn-collab-refresh" type="button" class="btn btn-sm" title="Refresh status &amp; live review queue">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-refresh"/></svg> Refresh
+              </button>
+              <button id="btn-collab-save-policy" type="button" class="btn btn-sm btn-primary">Save Policy</button>
+            </div>
+          </div>
+
+          <div class="collab-timeout-grid">
+            <label class="field collab-timeout-field">
+              <span>Auto-Release Timeout (minutes)</span>
+              <input id="collab-timeout-input" type="number" min="0.01" max="10080" step="any" value="15" placeholder="15">
+            </label>
+            <div class="collab-timeout-chips" role="group" aria-label="Quick timeout presets">
+              <button type="button" class="mini-btn" data-collab-timeout="2">2m</button>
+              <button type="button" class="mini-btn" data-collab-timeout="5">5m</button>
+              <button type="button" class="mini-btn" data-collab-timeout="15">15m</button>
+              <button type="button" class="mini-btn" data-collab-timeout="30">30m</button>
+              <button type="button" class="mini-btn" data-collab-timeout="60">60m</button>
+            </div>
+            <label class="collab-inline-check">
+              <input id="collab-self-review-toggle" type="checkbox">
+              <span>Allow same agent_id to review own output</span>
+            </label>
+          </div>
+
+          <div class="collab-ops-block">
+            <span class="collab-ops-label muted">Gated MCP output operations:</span>
+            <div class="collab-ops-grid">
+              <label class="collab-op-pill"><input type="checkbox" data-collab-op="learn_clip" checked><span>learn_clip</span></label>
+              <label class="collab-op-pill"><input type="checkbox" data-collab-op="bulk_style" checked><span>bulk_style</span></label>
+              <label class="collab-op-pill"><input type="checkbox" data-collab-op="generate" checked><span>generate</span></label>
+              <label class="collab-op-pill"><input type="checkbox" data-collab-op="reperform" checked><span>reperform</span></label>
+              <label class="collab-op-pill"><input type="checkbox" data-collab-op="inpaint" checked><span>inpaint</span></label>
+              <label class="collab-op-pill"><input type="checkbox" data-collab-op="revert" checked><span>revert</span></label>
+              <label class="collab-op-pill"><input type="checkbox" data-collab-op="master" checked><span>master</span></label>
+              <label class="collab-op-pill"><input type="checkbox" data-collab-op="multigraph" checked><span>multigraph</span></label>
+              <label class="collab-op-pill"><input type="checkbox" data-collab-op="batch" checked><span>batch</span></label>
+            </div>
+          </div>
+
+          <p id="collab-status-note" class="collab-status-note muted"></p>
+        </div>
+
+        <div class="collab-queue-head">
+          <h3>Live Collaboration Review Queue</h3>
+          <div class="collab-filter-tabs" role="tablist">
+            <button type="button" class="mini-btn active" data-collab-filter="all">All</button>
+            <button type="button" class="mini-btn" data-collab-filter="active">Active Locks</button>
+            <button type="button" class="mini-btn" data-collab-filter="closed">Closed</button>
+            <button type="button" class="mini-btn" data-collab-filter="timed_out">Timed Out</button>
+          </div>
+        </div>
+        <div id="collab-reviews-list" class="collab-reviews-list"></div>
+      </div>
+    </div>
+  </div>
+
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=51"></script>
+  <script src="studio.js?v=52"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

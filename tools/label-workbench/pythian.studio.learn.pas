@@ -38,7 +38,8 @@ uses
   pythian.studio.tonerig,
   pythian.studio.voxel3d,
   pythian.studio.xray,
-  pythian.studio.inpaint;
+  pythian.studio.inpaint,
+  pythian.studio.collab;
 
 type
   TLearnEventProc = reference to procedure(AE: TJSEvent);
@@ -166,6 +167,7 @@ type
     FGraphMode: String; // 'inpaint' | 'xray' | 'lattice'
     FVoxelStage: TStudioVoxelLattice3D;
     FInpaintStudio: TStudioInpaintWorkbench;
+    FCollabPanel: TStudioCollabPanel;
     FClipXRay: TStudioClipXRay;
     FModalMgr: TStudioModalManager;
     FToneRigModal: TStudioToneRigModal;
@@ -256,6 +258,7 @@ type
     procedure HandleInpaintJobSubmitted(const AJobId: String);
     procedure HandleInpaintSwitchJob(const AJobId: String);
     procedure HandleInpaintToast(const AMsg: String; const AIsError: Boolean);
+    procedure HandleCollabOpenJob(const AJobId: String);
     procedure SyncXRaySongHeader;
     procedure ActivateModalFocus(const AModal, AFirstFocus: TJSElement);
     procedure RestoreModalFocus;
@@ -1473,6 +1476,7 @@ begin
   FGraphMode := 'xray';
   FVoxelStage := nil;
   FInpaintStudio := nil;
+  FCollabPanel := nil;
   FVoxelLoadedJobId := '';
   FVoxelScrubbing := False;
   FLastTickMs := 0.0;
@@ -1916,6 +1920,13 @@ end;
 procedure TStudioLearnWorkbench.HandleInpaintToast(const AMsg: String; const AIsError: Boolean);
 begin
   ShowToast(AMsg, AIsError);
+end;
+
+procedure TStudioLearnWorkbench.HandleCollabOpenJob(const AJobId: String);
+begin
+  if Trim(AJobId) = '' then Exit;
+  if Assigned(FTabSwitcher) then FTabSwitcher('compose');
+  ShowJobResult(AJobId, False);
 end;
 
 procedure TStudioLearnWorkbench.SwitchGraphMode(const AMode: String);
@@ -2945,6 +2956,8 @@ begin
   LoadAlbums;
   LoadJobsMetaAsync;
   LoadReviewsMetaAsync;
+  if FCollabPanel <> nil then
+    FCollabPanel.RefreshStatusBadge;
 end;
 
 { ===== UNIFIED SAFE CONFIRMATION MODAL ===== }
@@ -15625,6 +15638,9 @@ begin
   FToneRigModal.BindEvents;
   FInpaintStudio := TStudioInpaintWorkbench.Create(@XRayApiFetch,
     @HandleInpaintJobSubmitted, @HandleInpaintSwitchJob, @HandleInpaintToast);
+  FCollabPanel := TStudioCollabPanel.Create(@XRayApiFetch,
+    @HandleCollabOpenJob, @HandleInpaintToast);
+  FCollabPanel.BindEvents;
   Listen(El('btn-tone-rig-0'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(0); end);
   Listen(El('btn-tone-rig-1'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(1); end);
   Listen(El('btn-tone-rig-2'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(2); end);
@@ -15658,6 +15674,8 @@ begin
     520, 400, 960, 0.62, 0.78, 0);
   FModalMgr.RegisterModal('palette-picker-modal', 'palette-picker-modal', '', '.inst-modal-head',
     460, 340, 820, 0.50, 0.70, 0);
+  FModalMgr.RegisterModal('collab-modal', 'collab-modal', '.studio-modal', '.modal-head',
+    560, 420, 980, 0.64, 0.80, 0);
   Listen(El('btn-reperf-preset-all'), 'click', procedure(AE: TJSEvent)
   begin
     ApplyReperfPartPreset(True, True, True, True, True, True);

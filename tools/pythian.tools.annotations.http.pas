@@ -69,6 +69,8 @@ uses
   pythian.tools.studio.jobs,
   pythian.tools.studio.xray,
   pythian.tools.studio.inpaint,
+  pythian.tools.studio.collab,
+  pythian.tools.studio.metrics,
   pythian.tools.studio.mastering,
   pythian.tools.studio.clip.xray,
   pythian.tools.studio.tone,
@@ -87,7 +89,7 @@ function ApplyKeyFileDacl(APath: PWideChar; AInformation: DWORD;
 
 const
   CMaximumHeaderBytes = 262144;
-  CMaximumBodyBytes = 32768;
+  CMaximumBodyBytes = 4194304;
   CMaximumReviewedImportBytes = 67108864;
   CMaximumTargetBytes = 2048;
   CMaximumJsonResponseBytes = 8388608;
@@ -748,8 +750,7 @@ begin
         Exit;
       end;
     end
-    else if (ARequest.ContentType <> 'application/json') and
-      (ARequest.ContentType <> 'application/json; charset=utf-8') then
+    else if (Pos('application/json', LowerCase(ARequest.ContentType)) <> 1) then
     begin
       AFailure := 'POST content type must be application/json';
       Exit;
@@ -1781,6 +1782,100 @@ begin
       (ARequest.Path = '/api/studio/inpaint-history') then
     begin
       LReport := BuildStudioInpaintHistory(ACatalogRoot, QueryValue(ARequest.Query, 'job'));
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/inpaint-compare') then
+    begin
+      LReport := CompareStudioRevisions(ACatalogRoot,
+        QueryValue(ARequest.Query, 'a'), QueryValue(ARequest.Query, 'b'));
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/audio-metrics') then
+    begin
+      LIndex := StrToIntDef(QueryValue(ARequest.Query, 'part'), 6);
+      LReport := AnalyzeStudioAudioMetrics(ACatalogRoot,
+        QueryValue(ARequest.Query, 'job'), LIndex,
+        StrToFloatDef(QueryValue(ARequest.Query, 'start'), 0.0),
+        StrToFloatDef(QueryValue(ARequest.Query, 'end'), 0.0),
+        QueryValue(ARequest.Query, 'master'));
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/instruments') then
+    begin
+      LReport := BuildStudioInstrumentsAndRigsCatalog(
+        QueryValue(ARequest.Query, 'role'),
+        QueryValue(ARequest.Query, 'q'),
+        QueryValue(ARequest.Query, 'physical') = '1');
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/collab/status') then
+    begin
+      LReport := GetStudioCollabStatus(ACatalogRoot);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/collab/config') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := SaveStudioCollabConfig(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/collab/reviews') then
+    begin
+      LReport := ListStudioCollabReviews(ACatalogRoot,
+        QueryValue(ARequest.Query, 'state'),
+        QueryValue(ARequest.Query, 'producer'),
+        QueryValue(ARequest.Query, 'reviewer'),
+        QueryValue(ARequest.Query, 'operation'),
+        StrToIntDef(QueryValue(ARequest.Query, 'limit'), 50),
+        StrToIntDef(QueryValue(ARequest.Query, 'offset'), 0));
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/collab/review') then
+    begin
+      LReport := GetStudioCollabReview(ACatalogRoot,
+        QueryValue(ARequest.Query, 'id'),
+        QueryValue(ARequest.Query, 'agent_id'),
+        QueryValue(ARequest.Query, 'role'));
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/collab/submit') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := CreateStudioCollabReview(ACatalogRoot,
+        LBody.Get('producer_agent_id', 'producer-agent'),
+        LBody.Get('operation', 'generate'),
+        LBody.Get('title', 'Produced Studio Artifact'),
+        TJSONObject(LBody.Find('artifact_summary')),
+        TJSONObject(LBody.Find('locked_output')),
+        LBody.Get('timeout_minutes', 0.0));
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/collab/pull') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := PullStudioCollabPending(ACatalogRoot,
+        LBody.Get('agent_id', LBody.Get('reviewer_agent_id', 'collaborator-agent')),
+        LBody.Get('claim', True),
+        LBody.Get('operation', ''),
+        LBody.Get('review_id', ''));
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/collab/comment') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := AddStudioCollabComment(ACatalogRoot, LBody.Get('review_id', ''), LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/collab/close') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := CloseStudioCollabReview(ACatalogRoot, LBody.Get('review_id', ''), LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/collab/release') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := ReleaseStudioCollabLock(ACatalogRoot, LBody.Get('review_id', ''), LBody);
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/masters') then
