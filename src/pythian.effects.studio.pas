@@ -77,6 +77,10 @@ type
     FTargetDuckDepth: Double;
     FCurShimmer: Double;
     FTargetShimmer: Double;
+    FMaxSilenceFrames: Integer;
+    FQuietFrames: Integer;
+    FActive: Boolean;
+    FShimmerActive: Boolean;
   public
     constructor Create(const ASampleRate: Integer;
       const ADecaySeconds, APreDelayMs, ADamping, ALowCutHz,
@@ -89,6 +93,7 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
   { True cross-coupled stereo ping-pong analog tape echo with smooth delay slew,
@@ -125,6 +130,18 @@ type
     FWowPhaseInc: Double;
     FFlutterPhase: Double;
     FFlutterPhaseInc: Double;
+    FWowCos: Double;
+    FWowSin: Double;
+    FWowCosInc: Double;
+    FWowSinInc: Double;
+    FFlutCos: Double;
+    FFlutSin: Double;
+    FFlutCosInc: Double;
+    FFlutSinInc: Double;
+    FMsToFrames: Double;
+    FModRenormCounter: Integer;
+    FQuietFrames: Integer;
+    FActive: Boolean;
   public
     constructor Create(const ASampleRate: Integer;
       const ADelayMs, AFeedback, APingPong, AToneHz, ALowCutHz,
@@ -136,6 +153,7 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
   { Dense studio plate/hall FDN reverb with input-triggered hold/release gate. }
@@ -168,16 +186,25 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
   { Multi-stage (4/6/8) cascaded 1st-order all-pass notch phaser with
-    quadrature stereo LFO sweep and bounded feedback. }
+    mono-safe bounded stereo LFO spread and bounded feedback. }
   TPhaserEffect = class(TAudioEffect)
   strict private
     FStages: Integer;
     FPhase: Double;
     FPhaseInc: Double;
+    FLfoCos: Double;
+    FLfoSin: Double;
+    FLfoCosInc: Double;
+    FLfoSinInc: Double;
+    FLfoRenormCounter: Integer;
+    FPiOverRate: Double;
+    FMaxFreqHz: Double;
     FDepth: Double;
+    FStereoOctSpread: Double;
     FCenterHz: Double;
     FFeedback: Double;
     FMix: Double;
@@ -185,6 +212,11 @@ type
     FStateR: array[0..7] of Double;
     FFbL: Double;
     FFbR: Double;
+    FCachedAL: Double;
+    FCachedAR: Double;
+    FCoefCountdown: Integer;
+    FQuietFrames: Integer;
+    FActive: Boolean;
   public
     constructor Create(const ASampleRate: Integer;
       const AStages, ARateHz, ADepth, ACenterHz, AFeedback, AMix: Double);
@@ -192,6 +224,7 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
   { Short modulated feedback comb stereo flanger with adjustable L/R phase. }
@@ -207,6 +240,8 @@ type
     FStereoPhaseRad: Double;
     FFeedback: Double;
     FMix: Double;
+    FQuietFrames: Integer;
+    FActive: Boolean;
   public
     constructor Create(const ASampleRate: Integer;
       const ARateHz, ADepthMs, AFeedback, AStereoPhaseDeg, AMix: Double);
@@ -215,6 +250,7 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
   { Stereo tremolo & auto-panner with sine/triangle/soft-square morphing. }
@@ -232,6 +268,7 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
   { Envelope and LFO modulated resonant 2-pole TPT state-variable low-pass filter. }
@@ -251,6 +288,8 @@ type
     FIc2L: Double;
     FIc1R: Double;
     FIc2R: Double;
+    FQuietFrames: Integer;
+    FActive: Boolean;
   public
     constructor Create(const ASampleRate: Integer;
       const ACutoffHz, AResonance, AEnvDepth, ALfoHz, ALfoDepth, AMix: Double);
@@ -258,10 +297,13 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
   { Phase-matched frequency-split Mid-Side stereo imager: forces sub-bass below
-    mono_below_hz to pure mono while scaling high-band stereo width cleanly. }
+    mono_below_hz to pure mono while scaling high-band stereo width cleanly.
+    Optional MonoSafeMaxSideRatio (> 0) smoothly bounds Side/Mid RMS ratio when
+    widening (> 1.0) so already-wide stereo stems stay mono-safe (> +0.15 corr). }
   TStereoWidthEffect = class(TAudioEffect)
   strict private
     FMidApCoef: TBiquadCoefficients;
@@ -269,17 +311,29 @@ type
     FMidApState: array[0..1] of TBiquadState;
     FSideHpState: array[0..3] of TBiquadState;
     FSmoothCoeff: Double;
+    FPowEnvCoeff: Double;
+    FGuardAtkCoeff: Double;
+    FGuardRelCoeff: Double;
     FInitWidth: Double;
     FCurWidth: Double;
     FTargetWidth: Double;
+    FMaxSideRatioSq: Double;
+    FMidPow: Double;
+    FSidePow: Double;
+    FSafeWidth: Double;
+    FQuietFrames: Integer;
+    FActive: Boolean;
   public
     constructor Create(const ASampleRate: Integer;
-      const AMonoBelowHz, AWidth: Double);
+      const AMonoBelowHz, AWidth: Double;
+      const AMaxSideRatio: Double = 0.0);
     procedure Reset; override;
     procedure SetWidth(const AWidth: Double);
+    procedure SetMaxSideRatio(const AMaxSideRatio: Double);
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
   { Dual-envelope fast/slow studio transient designer with smooth peak ceiling. }
@@ -308,6 +362,7 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
   { Analog tape hysteresis warmth, gentle wow/flutter transport drift, and
@@ -346,6 +401,18 @@ type
     FWowPhaseInc: Double;
     FFlutterPhase: Double;
     FFlutterPhaseInc: Double;
+    FWowCos: Double;
+    FWowSin: Double;
+    FWowCosInc: Double;
+    FWowSinInc: Double;
+    FFlutCos: Double;
+    FFlutSin: Double;
+    FFlutCosInc: Double;
+    FFlutSinInc: Double;
+    FMsToFrames: Double;
+    FModRenormCounter: Integer;
+    FQuietFrames: Integer;
+    FActive: Boolean;
   public
     constructor Create(const ASampleRate: Integer;
       const AWarmth, AWowFlutter, AHfRolloffHz, AMix: Double);
@@ -354,6 +421,7 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
   TAdaptTimbreBank = record
@@ -371,6 +439,15 @@ type
     TransientPunch: Double;
     ModQuirk: Double;
     ModPhaseInc: Double;
+    ModCosInc: Double;
+    ModSinInc: Double;
+    GainTrim: Double;
+    HasLowTilt: Boolean;
+    HasFormant1: Boolean;
+    HasFormant2: Boolean;
+    HasHighRoll: Boolean;
+    HasDrive: Boolean;
+    MonoLocked: Boolean;
     LowTiltCoef: TBiquadCoefficients;
     Formant1Coef: TBiquadCoefficients;
     Formant2Coef: TBiquadCoefficients;
@@ -428,14 +505,19 @@ type
     FNoiseStateL: Cardinal;
     FNoiseStateR: Cardinal;
     FModPhase: Double;
+    FModCos: Double;
+    FModSin: Double;
+    FModRenormCounter: Integer;
+    FQuietFrames: Integer;
+    FActive: Boolean;
     procedure ConfigureBank(var ABank: TAdaptTimbreBank;
       const AAlignment, ALowTiltDb, AFormant1Hz, AFormant1Db,
       AFormant2Hz, AFormant2Db, AHighRollHz, AOddDrive, AEvenDrive,
       ANoiseFuzz, ANoiseToneHz, ATransientPunch, AModQuirk: Double);
     procedure ResetBankState(var ABank: TAdaptTimbreBank);
-    function ShapeSample(const X, AOddDrive, AEvenDrive: Double): Double;
+    function ShapeSample(const X, AOddDrive, AEvenDrive: Double): Double; inline;
     procedure ProcessBank(var ABank: TAdaptTimbreBank;
-      const AInL, AInR, AFastEnv, ASlowEnv, ARandL, ARandR, AModPhase: Double;
+      const AInL, AInR, AFastEnv, ASlowEnv, ARandL, ARandR, AModSin, AModCos: Double;
       out AOutL, AOutR: Double);
   public
     constructor Create(const ASampleRate: Integer;
@@ -451,6 +533,7 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
 implementation
@@ -462,14 +545,28 @@ uses
 
 const
   CStudioLn2 = 0.69314718055994530942;
+  CStudioLn10Over20 = 0.11512925464970228420;
+  { Precomputed stereo wow/flutter phase offsets:
+    TapeEcho flutter +0.31 cycles; TapeWarmth wow +0.17, flutter +0.29 cycles }
+  CEchoFlutOffCos = -0.36812455268467796;  { Cos(2*Pi*0.31) }
+  CEchoFlutOffSin =  0.92977648588825146;  { Sin(2*Pi*0.31) }
+  CWarmWowOffCos  =  0.48175367410171532;  { Cos(2*Pi*0.17) }
+  CWarmWowOffSin  =  0.87630668004386358;  { Sin(2*Pi*0.17) }
+  CWarmFlutOffCos = -0.24868988716485479;  { Cos(2*Pi*0.29) }
+  CWarmFlutOffSin =  0.96858316112863112;  { Sin(2*Pi*0.29) }
 
-procedure CheckStudioMagnitude(const AValue: Double; const AName: String); inline;
+procedure RaiseStudioMagnitudeError(const AValue: Double;
+  const AName: {$ifdef pas2js}String{$else}PChar{$endif});
 begin
-  RequireFinite(AValue, AName);
-  if Abs(AValue) > MaximumDynamicsMagnitude then
-  begin
-    raise EAudio.Create(AName + ' exceeds magnitude bound');
-  end;
+  RequireFinite(AValue, String(AName));
+  raise EAudio.Create(String(AName) + ' exceeds magnitude bound');
+end;
+
+procedure CheckStudioMagnitude(const AValue: Double;
+  const AName: {$ifdef pas2js}String{$else}PChar{$endif}); inline;
+begin
+  if not IsWithinDynamicsMagnitude(AValue) then
+    RaiseStudioMagnitudeError(AValue, AName);
 end;
 
 function FlushStudioTiny(const AValue: Double): Double; inline;
@@ -547,9 +644,26 @@ begin
   ANext.Y2 := AState.Y1;
 end;
 
+function StepBiquadInPlace(const AInput: Double; var AState: TBiquadState;
+  const ACoef: TBiquadCoefficients): Double; inline;
+begin
+  Result := ACoef.B0 * AInput + ACoef.B1 * AState.X1 + ACoef.B2 * AState.X2 -
+    ACoef.A1 * AState.Y1 - ACoef.A2 * AState.Y2;
+  if Abs(Result) < 1e-24 then Result := 0.0;
+  AState.X2 := AState.X1;
+  if Abs(AInput) < 1e-24 then AState.X1 := 0.0 else AState.X1 := AInput;
+  AState.Y2 := AState.Y1;
+  AState.Y1 := Result;
+end;
+
 function WrapUnitPhase(const APhase: Double): Double; inline;
 begin
-  Result := APhase - Floor(APhase);
+  if (APhase >= 0.0) and (APhase < 1.0) then
+    Result := APhase
+  else if (APhase >= 1.0) and (APhase < 2.0) then
+    Result := APhase - 1.0
+  else
+    Result := APhase - Floor(APhase);
 end;
 
 function EvaluateTremoloWave(const APhaseCycles, AShape: Double): Double; inline;
@@ -616,6 +730,7 @@ begin
   FPreDelayFrames := APreDelayMs * ASampleRate / 1000.0;
   LPreCap := Max(2, Ceil(0.120 * ASampleRate) + 2);
   FShimWindowFrames := Max(16, Round(0.048 * ASampleRate));
+  FMaxSilenceFrames := Max(64, Ceil(FPreDelayFrames) + FShimWindowFrames + 16);
   FShimPhaseInc := 1.0 / FShimWindowFrames;
   StudioOnePoleHpCoeffs(ASampleRate, Max(ALowCutHz, 420.0), FShimHpPole, FShimHpGain);
   FShimLpCoeff := StudioOnePoleLpCoeff(ASampleRate, 5600.0);
@@ -693,6 +808,9 @@ begin
   FTargetDuckDepth := FInitDuckDepth;
   FCurShimmer := FInitShimmer;
   FTargetShimmer := FInitShimmer;
+  FShimmerActive := FInitShimmer > 1e-9;
+  FActive := False;
+  FQuietFrames := 0;
 end;
 
 procedure TBloomReverbEffect.SetMix(const AMix: Double);
@@ -717,6 +835,8 @@ begin
   if (AShimmer < 0.0) or (AShimmer > 1.0) then
     raise EAudio.Create('Bloom shimmer must be 0..1');
   FTargetShimmer := AShimmer;
+  if AShimmer > 1e-9 then
+    FShimmerActive := True;
 end;
 
 procedure TBloomReverbEffect.Process(const ALeft, ARight: Double;
@@ -746,15 +866,30 @@ begin
   LInL := ALeft;
   LInR := ARight;
 
+  { Exact silent bypass when completely quiescent and steady }
+  if (not FActive) and (LInL = 0.0) and (LInR = 0.0) and FFdn.IsSilent and
+     (FCurMix = FTargetMix) and (FCurDuckDepth = FTargetDuckDepth) and
+     (FCurShimmer = FTargetShimmer) then
+  begin
+    FShimPhase := WrapUnitPhase(FShimPhase + FShimPhaseInc);
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
+
   { 1. Dual fast/slow key-down transient and real-time ducking follower }
-  LInMag := Max(Abs(LInL), Abs(LInR));
+  LInMag := Abs(LInL);
+  if Abs(LInR) > LInMag then LInMag := Abs(LInR);
   if LInMag > FFastEnv then
     LNextFast := FFastAtkCoeff * FFastEnv + (1.0 - FFastAtkCoeff) * LInMag
   else
     LNextFast := FFastRelCoeff * FFastEnv + (1.0 - FFastRelCoeff) * LInMag;
   LNextSlow := FSlowCoeff * FSlowEnv + (1.0 - FSlowCoeff) * LInMag;
-  LTransient := Max(0.0, LNextFast - LNextSlow);
-  LFeedBoost := 1.0 + Min(0.35, LTransient * 1.4);
+  LTransient := LNextFast - LNextSlow;
+  if LTransient < 0.0 then LTransient := 0.0;
+  LFeedBoost := LTransient * 1.4;
+  if LFeedBoost > 0.35 then LFeedBoost := 0.35;
+  LFeedBoost := 1.0 + LFeedBoost;
 
   LDrive := LInMag + 1.5 * LTransient;
   LTargetDuck := LDrive / (LDrive + 0.08);
@@ -763,9 +898,18 @@ begin
   else
     LNextDuckEnv := FDuckRelCoeff * FDuckEnv + (1.0 - FDuckRelCoeff) * LTargetDuck;
 
-  LNextMix := FTargetMix + FSmoothCoeff * (FCurMix - FTargetMix);
-  LNextDuckDepth := FTargetDuckDepth + FSmoothCoeff * (FCurDuckDepth - FTargetDuckDepth);
-  LNextShimmer := FTargetShimmer + FSmoothCoeff * (FCurShimmer - FTargetShimmer);
+  if FCurMix <> FTargetMix then
+    LNextMix := FTargetMix + FSmoothCoeff * (FCurMix - FTargetMix)
+  else
+    LNextMix := FCurMix;
+  if FCurDuckDepth <> FTargetDuckDepth then
+    LNextDuckDepth := FTargetDuckDepth + FSmoothCoeff * (FCurDuckDepth - FTargetDuckDepth)
+  else
+    LNextDuckDepth := FCurDuckDepth;
+  if FCurShimmer <> FTargetShimmer then
+    LNextShimmer := FTargetShimmer + FSmoothCoeff * (FCurShimmer - FTargetShimmer)
+  else
+    LNextShimmer := FCurShimmer;
 
   { 2. Pre-delay + cross-fed shimmer injection into the 8-line FDN tank }
   LFeedL := LInL * LFeedBoost;
@@ -781,34 +925,64 @@ begin
     LPreOutR := LFeedR;
   end;
 
-  LTankInL := LPreOutL + 0.22 * LNextShimmer * FShimFeedR;
-  LTankInR := LPreOutR + 0.22 * LNextShimmer * FShimFeedL;
+  if FShimmerActive then
+  begin
+    LTankInL := LPreOutL + 0.22 * LNextShimmer * FShimFeedR;
+    LTankInR := LPreOutR + 0.22 * LNextShimmer * FShimFeedL;
+  end
+  else
+  begin
+    LTankInL := LPreOutL;
+    LTankInR := LPreOutR;
+  end;
   CheckStudioMagnitude(LTankInL, 'Bloom reverb tank input');
   CheckStudioMagnitude(LTankInR, 'Bloom reverb tank input');
 
-  { 3. Octave-up dual-tap Hann-windowed shimmer (reads before pushing wet tank) }
-  LPhaseA := FShimPhase;
-  LPhaseB := WrapUnitPhase(LPhaseA + 0.5);
-  LDelayA := 1.0 + (1.0 - LPhaseA) * (FShimWindowFrames - 2);
-  LDelayB := 1.0 + (1.0 - LPhaseB) * (FShimWindowFrames - 2);
-  LWinA := Sqr(Sin(Pi * LPhaseA));
-  LWinB := 1.0 - LWinA;
-  LShiftL := LWinA * FShimLineL.Read(LDelayA) + LWinB * FShimLineL.Read(LDelayB);
-  LShiftR := LWinA * FShimLineR.Read(LDelayA) + LWinB * FShimLineR.Read(LDelayB);
+  { 3. Octave-up dual-tap Hann-windowed shimmer (bypassed cleanly when shimmer = 0) }
+  if FShimmerActive then
+  begin
+    LPhaseA := FShimPhase;
+    LPhaseB := WrapUnitPhase(LPhaseA + 0.5);
+    LDelayA := 1.0 + (1.0 - LPhaseA) * (FShimWindowFrames - 2);
+    LDelayB := 1.0 + (1.0 - LPhaseB) * (FShimWindowFrames - 2);
+    LWinA := Sqr(Sin(Pi * LPhaseA));
+    LWinB := 1.0 - LWinA;
+    LShiftL := LWinA * FShimLineL.Read(LDelayA) + LWinB * FShimLineL.Read(LDelayB);
+    LShiftR := LWinA * FShimLineR.Read(LDelayA) + LWinB * FShimLineR.Read(LDelayB);
 
-  LNextHpL := FShimHpGain * (LShiftL - FShimHpPrevInL) + FShimHpPole * FShimHpStateL;
-  LNextHpR := FShimHpGain * (LShiftR - FShimHpPrevInR) + FShimHpPole * FShimHpStateR;
-  LNextLpL := FShimLpStateL + FShimLpCoeff * (LNextHpL - FShimLpStateL);
-  LNextLpR := FShimLpStateR + FShimLpCoeff * (LNextHpR - FShimLpStateR);
-  LShimCleanL := 0.85 * StudioSoftTanh(LNextLpL / 0.85);
-  LShimCleanR := 0.85 * StudioSoftTanh(LNextLpR / 0.85);
+    LNextHpL := FShimHpGain * (LShiftL - FShimHpPrevInL) + FShimHpPole * FShimHpStateL;
+    LNextHpR := FShimHpGain * (LShiftR - FShimHpPrevInR) + FShimHpPole * FShimHpStateR;
+    LNextLpL := FShimLpStateL + FShimLpCoeff * (LNextHpL - FShimLpStateL);
+    LNextLpR := FShimLpStateR + FShimLpCoeff * (LNextHpR - FShimLpStateR);
+    LShimCleanL := 0.85 * StudioSoftTanh(LNextLpL / 0.85);
+    LShimCleanR := 0.85 * StudioSoftTanh(LNextLpR / 0.85);
+  end
+  else
+  begin
+    LShiftL := 0.0;
+    LShiftR := 0.0;
+    LNextHpL := 0.0;
+    LNextHpR := 0.0;
+    LNextLpL := 0.0;
+    LNextLpR := 0.0;
+    LShimCleanL := 0.0;
+    LShimCleanR := 0.0;
+  end;
 
   { 4. Run 8-line FDN (atomic internally) and apply ducked bloom envelope }
   FFdn.Process(LTankInL, LTankInR, LWetL, LWetR);
 
   LDuckGain := 1.0 - LNextDuckDepth * LNextDuckEnv;
-  LFinalWetL := (LWetL + 0.35 * LNextShimmer * LShimCleanL) * LDuckGain;
-  LFinalWetR := (LWetR + 0.35 * LNextShimmer * LShimCleanR) * LDuckGain;
+  if FShimmerActive then
+  begin
+    LFinalWetL := (LWetL + 0.35 * LNextShimmer * LShimCleanL) * LDuckGain;
+    LFinalWetR := (LWetR + 0.35 * LNextShimmer * LShimCleanR) * LDuckGain;
+  end
+  else
+  begin
+    LFinalWetL := LWetL * LDuckGain;
+    LFinalWetR := LWetR * LDuckGain;
+  end;
   LOutL := (1.0 - LNextMix) * LInL + LNextMix * LFinalWetL;
   LOutR := (1.0 - LNextMix) * LInR + LNextMix * LFinalWetR;
   CheckStudioMagnitude(LOutL, 'Bloom reverb output');
@@ -820,23 +994,59 @@ begin
     FPreDelayL.Push(FlushStudioTiny(LFeedL));
     FPreDelayR.Push(FlushStudioTiny(LFeedR));
   end;
-  FShimLineL.Push(FlushStudioTiny(LWetL));
-  FShimLineR.Push(FlushStudioTiny(LWetR));
+  if FShimmerActive then
+  begin
+    FShimLineL.Push(FlushStudioTiny(LWetL));
+    FShimLineR.Push(FlushStudioTiny(LWetR));
+    FShimHpPrevInL := FlushStudioTiny(LShiftL);
+    FShimHpPrevInR := FlushStudioTiny(LShiftR);
+    FShimHpStateL := FlushStudioTiny(LNextHpL);
+    FShimHpStateR := FlushStudioTiny(LNextHpR);
+    FShimLpStateL := FlushStudioTiny(LNextLpL);
+    FShimLpStateR := FlushStudioTiny(LNextLpR);
+    FShimFeedL := FlushStudioTiny(LShimCleanL);
+    FShimFeedR := FlushStudioTiny(LShimCleanR);
+  end;
   FShimPhase := WrapUnitPhase(FShimPhase + FShimPhaseInc);
-  FShimHpPrevInL := FlushStudioTiny(LShiftL);
-  FShimHpPrevInR := FlushStudioTiny(LShiftR);
-  FShimHpStateL := FlushStudioTiny(LNextHpL);
-  FShimHpStateR := FlushStudioTiny(LNextHpR);
-  FShimLpStateL := FlushStudioTiny(LNextLpL);
-  FShimLpStateR := FlushStudioTiny(LNextLpR);
-  FShimFeedL := FlushStudioTiny(LShimCleanL);
-  FShimFeedR := FlushStudioTiny(LShimCleanR);
   FFastEnv := FlushStudioTiny(LNextFast);
   FSlowEnv := FlushStudioTiny(LNextSlow);
   FDuckEnv := FlushStudioTiny(LNextDuckEnv);
   FCurMix := LNextMix;
   FCurDuckDepth := LNextDuckDepth;
   FCurShimmer := LNextShimmer;
+
+  if (LInL <> 0.0) or (LInR <> 0.0) or (Abs(LOutL) > 1e-22) or (Abs(LOutR) > 1e-22) or
+     (not FFdn.IsSilent) or (FFastEnv > 1e-20) or (FSlowEnv > 1e-20) or (FDuckEnv > 1e-20) then
+  begin
+    FActive := True;
+    FQuietFrames := 0;
+  end
+  else
+  begin
+    Inc(FQuietFrames);
+    if FQuietFrames > FMaxSilenceFrames then
+    begin
+      if FPreDelayFrames >= 1.0 then
+      begin
+        FPreDelayL.Reset;
+        FPreDelayR.Reset;
+      end;
+      if FShimmerActive then
+      begin
+        FShimLineL.Reset;
+        FShimLineR.Reset;
+        FShimHpPrevInL := 0.0; FShimHpPrevInR := 0.0;
+        FShimHpStateL := 0.0; FShimHpStateR := 0.0;
+        FShimLpStateL := 0.0; FShimLpStateR := 0.0;
+        FShimFeedL := 0.0; FShimFeedR := 0.0;
+      end;
+      FFastEnv := 0.0;
+      FSlowEnv := 0.0;
+      FDuckEnv := 0.0;
+      FActive := False;
+      FQuietFrames := 0;
+    end;
+  end;
 
   AOutputLeft := LOutL;
   AOutputRight := LOutR;
@@ -845,6 +1055,13 @@ end;
 function TBloomReverbEffect.FrameCost: Integer;
 begin
   Result := 64;
+end;
+
+function TBloomReverbEffect.IsSilent: Boolean;
+begin
+  Result := (not FActive) and FFdn.IsSilent and
+    (FCurMix = FTargetMix) and (FCurDuckDepth = FTargetDuckDepth) and
+    (FCurShimmer = FTargetShimmer);
 end;
 
 { TTapeEchoEffect }
@@ -887,6 +1104,11 @@ begin
   StudioOnePoleHpCoeffs(ASampleRate, ALowCutHz, FHpPole, FHpGain);
   FWowPhaseInc := 0.55 / ASampleRate;
   FFlutterPhaseInc := 5.7 / ASampleRate;
+  FWowCosInc := Cos(2.0 * Pi * FWowPhaseInc);
+  FWowSinInc := Sin(2.0 * Pi * FWowPhaseInc);
+  FFlutCosInc := Cos(2.0 * Pi * FFlutterPhaseInc);
+  FFlutSinInc := Sin(2.0 * Pi * FFlutterPhaseInc);
+  FMsToFrames := ASampleRate / 1000.0;
 
   try
     FLineL := TFractionalDelayLine.Create(FMaxDelayFrames);
@@ -924,6 +1146,13 @@ begin
   FHpStateR := 0.0;
   FWowPhase := 0.0;
   FFlutterPhase := 0.0;
+  FWowCos := 1.0;
+  FWowSin := 0.0;
+  FFlutCos := 1.0;
+  FFlutSin := 0.0;
+  FModRenormCounter := 0;
+  FActive := False;
+  FQuietFrames := 0;
 end;
 
 procedure TTapeEchoEffect.SetDelayMsAndFeedback(const ADelayMs, AFeedback: Double);
@@ -958,31 +1187,48 @@ var
   LInjectL, LInjectR: Double;
   LPushL, LPushR: Double;
   LOutL, LOutR: Double;
+  LNextCos, LNextSin, LInvMag, LFlutR: Double;
 begin
   CheckStudioMagnitude(ALeft, 'Tape echo input');
   CheckStudioMagnitude(ARight, 'Tape echo input');
   LInL := ALeft;
   LInR := ARight;
 
-  LNextDelay := FTargetDelayFrames + FSlewCoeff * (FCurDelayFrames - FTargetDelayFrames);
-  LNextFb := FTargetFeedback + FSlewCoeff * (FCurFeedback - FTargetFeedback);
-  LNextMix := FTargetMix + FSlewCoeff * (FCurMix - FTargetMix);
+  if (not FActive) and (LInL = 0.0) and (LInR = 0.0) and
+     (FCurDelayFrames = FTargetDelayFrames) and
+     (FCurFeedback = FTargetFeedback) and (FCurMix = FTargetMix) then
+  begin
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
+
+  if FCurDelayFrames <> FTargetDelayFrames then
+    LNextDelay := FTargetDelayFrames + FSlewCoeff * (FCurDelayFrames - FTargetDelayFrames)
+  else
+    LNextDelay := FCurDelayFrames;
+  if FCurFeedback <> FTargetFeedback then
+    LNextFb := FTargetFeedback + FSlewCoeff * (FCurFeedback - FTargetFeedback)
+  else
+    LNextFb := FCurFeedback;
+  if FCurMix <> FTargetMix then
+    LNextMix := FTargetMix + FSlewCoeff * (FCurMix - FTargetMix)
+  else
+    LNextMix := FCurMix;
 
   if FWowDepth > 0.0 then
   begin
-    LModMsL := FWowDepth * (1.25 * Sin(2.0 * Pi * FWowPhase) +
-      0.20 * Sin(2.0 * Pi * FFlutterPhase));
-    LModMsR := FWowDepth * (1.25 * Sin(2.0 * Pi * (FWowPhase + 0.25)) +
-      0.20 * Sin(2.0 * Pi * (FFlutterPhase + 0.31)));
+    LModMsL := FWowDepth * (1.25 * FWowSin + 0.20 * FFlutSin);
+    LFlutR := FFlutSin * CEchoFlutOffCos + FFlutCos * CEchoFlutOffSin;
+    LModMsR := FWowDepth * (1.25 * FWowCos + 0.20 * LFlutR);
+    LDelayL := StudioClamp(LNextDelay + LModMsL * FMsToFrames, 1.0, FMaxDelayFrames);
+    LDelayR := StudioClamp(LNextDelay + LModMsR * FMsToFrames, 1.0, FMaxDelayFrames);
   end
   else
   begin
-    LModMsL := 0.0;
-    LModMsR := 0.0;
+    LDelayL := StudioClamp(LNextDelay, 1.0, FMaxDelayFrames);
+    LDelayR := LDelayL;
   end;
-
-  LDelayL := StudioClamp(LNextDelay + LModMsL * SampleRate / 1000.0, 1.0, FMaxDelayFrames);
-  LDelayR := StudioClamp(LNextDelay + LModMsR * SampleRate / 1000.0, 1.0, FMaxDelayFrames);
 
   LReadL := FLineL.Read(LDelayL);
   LReadR := FLineR.Read(LDelayR);
@@ -1029,8 +1275,47 @@ begin
   FCurDelayFrames := LNextDelay;
   FCurFeedback := LNextFb;
   FCurMix := LNextMix;
-  FWowPhase := WrapUnitPhase(FWowPhase + FWowPhaseInc);
-  FFlutterPhase := WrapUnitPhase(FFlutterPhase + FFlutterPhaseInc);
+  if FWowDepth > 0.0 then
+  begin
+    LNextCos := FWowCos * FWowCosInc - FWowSin * FWowSinInc;
+    LNextSin := FWowSin * FWowCosInc + FWowCos * FWowSinInc;
+    FWowCos := LNextCos;
+    FWowSin := LNextSin;
+    LNextCos := FFlutCos * FFlutCosInc - FFlutSin * FFlutSinInc;
+    LNextSin := FFlutSin * FFlutCosInc + FFlutCos * FFlutSinInc;
+    FFlutCos := LNextCos;
+    FFlutSin := LNextSin;
+    Inc(FModRenormCounter);
+    if FModRenormCounter >= 1024 then
+    begin
+      FModRenormCounter := 0;
+      LInvMag := 1.0 / Sqrt(Max(1e-18, FWowCos * FWowCos + FWowSin * FWowSin));
+      FWowCos := FWowCos * LInvMag; FWowSin := FWowSin * LInvMag;
+      LInvMag := 1.0 / Sqrt(Max(1e-18, FFlutCos * FFlutCos + FFlutSin * FFlutSin));
+      FFlutCos := FFlutCos * LInvMag; FFlutSin := FFlutSin * LInvMag;
+    end;
+  end;
+
+  if (LInL <> 0.0) or (LInR <> 0.0) or (Abs(LPushL) > 1e-22) or (Abs(LPushR) > 1e-22) or
+     (Abs(LSatL) > 1e-22) or (Abs(LSatR) > 1e-22) then
+  begin
+    FActive := True;
+    FQuietFrames := 0;
+  end
+  else
+  begin
+    Inc(FQuietFrames);
+    if FQuietFrames > Ceil(LNextDelay) + 128 then
+    begin
+      FLineL.Reset;
+      FLineR.Reset;
+      FLpStateL := 0.0; FLpStateR := 0.0;
+      FHpPrevInL := 0.0; FHpPrevInR := 0.0;
+      FHpStateL := 0.0; FHpStateR := 0.0;
+      FActive := False;
+      FQuietFrames := 0;
+    end;
+  end;
 
   AOutputLeft := LOutL;
   AOutputRight := LOutR;
@@ -1039,6 +1324,13 @@ end;
 function TTapeEchoEffect.FrameCost: Integer;
 begin
   Result := 16;
+end;
+
+function TTapeEchoEffect.IsSilent: Boolean;
+begin
+  Result := (not FActive) and
+    (FCurDelayFrames = FTargetDelayFrames) and
+    (FCurFeedback = FTargetFeedback) and (FCurMix = FTargetMix);
 end;
 
 { TGatedReverbEffect }
@@ -1142,6 +1434,13 @@ begin
   LInL := ALeft;
   LInR := ARight;
 
+  if (LInL = 0.0) and (LInR = 0.0) and IsSilent then
+  begin
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
+
   LPeak := Max(Abs(LInL), Abs(LInR));
   if LPeak > FEnv then
     LNextEnv := FEnvAtkCoeff * FEnv + (1.0 - FEnvAtkCoeff) * LPeak
@@ -1191,6 +1490,13 @@ begin
   Result := 54;
 end;
 
+function TGatedReverbEffect.IsSilent: Boolean;
+begin
+  Result := FFdn.IsSilent and (FEnv = 0.0) and (FHoldRemaining = 0) and
+    (FGateOpen = 0.0) and (FCurGateAmount = FTargetGateAmount) and
+    (FCurMix = FTargetMix);
+end;
+
 { TPhaserEffect }
 
 constructor TPhaserEffect.Create(const ASampleRate: Integer;
@@ -1220,10 +1526,19 @@ begin
   else
     FStages := 8;
   FPhaseInc := ARateHz / ASampleRate;
+  FLfoCosInc := Cos(2.0 * Pi * FPhaseInc);
+  FLfoSinInc := Sin(2.0 * Pi * FPhaseInc);
+  FPiOverRate := Pi / ASampleRate;
+  FMaxFreqHz := ASampleRate * 0.42;
   FDepth := ADepth;
   FCenterHz := ACenterHz;
   FFeedback := AFeedback;
   FMix := AMix;
+  { Stage- and feedback-bounded complementary stereo LFO spread (in octaves):
+    preserves full dramatic ±2*Depth octave notch sweep on both channels while
+    bounding worst-case inter-channel all-pass phase divergence so L/R never
+    invert anti-phase even on 6-8 stage high-feedback sweeps. }
+  FStereoOctSpread := (0.24 * (4.0 / FStages)) * FDepth / (1.0 + 0.65 * Abs(FFeedback));
   Reset;
 end;
 
@@ -1232,6 +1547,9 @@ var
   I: Integer;
 begin
   FPhase := 0.0;
+  FLfoCos := 1.0;
+  FLfoSin := 0.0;
+  FLfoRenormCounter := 0;
   for I := 0 to 7 do
   begin
     FStateL[I] := 0.0;
@@ -1239,19 +1557,26 @@ begin
   end;
   FFbL := 0.0;
   FFbR := 0.0;
+  FCachedAL := 0.0;
+  FCachedAR := 0.0;
+  FCoefCountdown := 0;
+  FActive := False;
+  FQuietFrames := 0;
 end;
 
 procedure TPhaserEffect.Process(const ALeft, ARight: Double;
   out AOutputLeft, AOutputRight: Double);
 var
   LInL, LInR: Double;
-  LLfoL, LLfoR: Double;
+  LLfoCore, LLfoDelta: Double;
+  LOctL, LOctR: Double;
   LFreqL, LFreqR: Double;
   LTanL, LTanR, LAL, LAR: Double;
   LXL, LXR, LYL, LYR: Double;
   LNextStateL: array[0..7] of Double;
   LNextStateR: array[0..7] of Double;
   LOutL, LOutR: Double;
+  LNextCos, LNextSin, LInvMag: Double;
   I: Integer;
 begin
   CheckStudioMagnitude(ALeft, 'Phaser input');
@@ -1259,18 +1584,34 @@ begin
   LInL := ALeft;
   LInR := ARight;
 
-  LLfoL := Sin(2.0 * Pi * FPhase);
-  LLfoR := Cos(2.0 * Pi * FPhase);
+  if (not FActive) and (LInL = 0.0) and (LInR = 0.0) then
+  begin
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
 
-  LFreqL := StudioClamp(FCenterHz * Exp(CStudioLn2 * 2.0 * FDepth * LLfoL),
-    40.0, SampleRate * 0.42);
-  LFreqR := StudioClamp(FCenterHz * Exp(CStudioLn2 * 2.0 * FDepth * LLfoR),
-    40.0, SampleRate * 0.42);
+  { Update all-pass LFO coefficients every 4 samples (0.08 ms at 48 kHz;
+    LFO <= 6 Hz shifts < 0.18 deg over 4 frames — inaudible, 4x fewer Exp/Tan). }
+  if FCoefCountdown <= 0 then
+  begin
+    LLfoCore := FLfoSin;
+    LLfoDelta := FStereoOctSpread * FLfoCos;
+    LOctL := 2.0 * FDepth * LLfoCore + LLfoDelta;
+    LOctR := 2.0 * FDepth * LLfoCore - LLfoDelta;
 
-  LTanL := StudioPortableTan(Pi * LFreqL / SampleRate);
-  LTanR := StudioPortableTan(Pi * LFreqR / SampleRate);
-  LAL := (1.0 - LTanL) / (1.0 + LTanL);
-  LAR := (1.0 - LTanR) / (1.0 + LTanR);
+    LFreqL := StudioClamp(FCenterHz * Exp(CStudioLn2 * LOctL), 40.0, FMaxFreqHz);
+    LFreqR := StudioClamp(FCenterHz * Exp(CStudioLn2 * LOctR), 40.0, FMaxFreqHz);
+
+    LTanL := StudioPortableTan(FPiOverRate * LFreqL);
+    LTanR := StudioPortableTan(FPiOverRate * LFreqR);
+    FCachedAL := (1.0 - LTanL) / (1.0 + LTanL);
+    FCachedAR := (1.0 - LTanR) / (1.0 + LTanR);
+    FCoefCountdown := 4;
+  end;
+  Dec(FCoefCountdown);
+  LAL := FCachedAL;
+  LAR := FCachedAR;
 
   LXL := LInL + FFeedback * FFbL;
   LXR := LInR + FFeedback * FFbR;
@@ -1299,7 +1640,41 @@ begin
   end;
   FFbL := FlushStudioTiny(LXL);
   FFbR := FlushStudioTiny(LXR);
-  FPhase := WrapUnitPhase(FPhase + FPhaseInc);
+  LNextCos := FLfoCos * FLfoCosInc - FLfoSin * FLfoSinInc;
+  LNextSin := FLfoSin * FLfoCosInc + FLfoCos * FLfoSinInc;
+  Inc(FLfoRenormCounter);
+  if FLfoRenormCounter >= 1024 then
+  begin
+    FLfoRenormCounter := 0;
+    LInvMag := 1.0 / Sqrt(Max(1e-18, LNextCos * LNextCos + LNextSin * LNextSin));
+    LNextCos := LNextCos * LInvMag;
+    LNextSin := LNextSin * LInvMag;
+  end;
+  FLfoCos := LNextCos;
+  FLfoSin := LNextSin;
+
+  if (LInL <> 0.0) or (LInR <> 0.0) or (Abs(LXL) > 1e-22) or (Abs(LXR) > 1e-22) then
+  begin
+    FActive := True;
+    FQuietFrames := 0;
+  end
+  else
+  begin
+    Inc(FQuietFrames);
+    if FQuietFrames > 256 then
+    begin
+      for I := 0 to FStages - 1 do
+      begin
+        FStateL[I] := 0.0;
+        FStateR[I] := 0.0;
+      end;
+      FFbL := 0.0;
+      FFbR := 0.0;
+      FCoefCountdown := 0;
+      FActive := False;
+      FQuietFrames := 0;
+    end;
+  end;
 
   AOutputLeft := LOutL;
   AOutputRight := LOutR;
@@ -1308,6 +1683,11 @@ end;
 function TPhaserEffect.FrameCost: Integer;
 begin
   Result := 4 + FStages * 2;
+end;
+
+function TPhaserEffect.IsSilent: Boolean;
+begin
+  Result := not FActive;
 end;
 
 { TFlangerEffect }
@@ -1361,6 +1741,8 @@ begin
   FLineL.Reset;
   FLineR.Reset;
   FPhase := 0.0;
+  FActive := False;
+  FQuietFrames := 0;
 end;
 
 procedure TFlangerEffect.Process(const ALeft, ARight: Double;
@@ -1377,6 +1759,13 @@ begin
   CheckStudioMagnitude(ARight, 'Flanger input');
   LInL := ALeft;
   LInR := ARight;
+
+  if (not FActive) and (LInL = 0.0) and (LInR = 0.0) then
+  begin
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
 
   LModL := 0.5 * (1.0 + Sin(2.0 * Pi * FPhase));
   LModR := 0.5 * (1.0 + Sin(2.0 * Pi * FPhase + FStereoPhaseRad));
@@ -1399,6 +1788,23 @@ begin
   FLineR.Push(FlushStudioTiny(LPushR));
   FPhase := WrapUnitPhase(FPhase + FPhaseInc);
 
+  if (LInL <> 0.0) or (LInR <> 0.0) or (Abs(LPushL) > 1e-22) or (Abs(LPushR) > 1e-22) then
+  begin
+    FActive := True;
+    FQuietFrames := 0;
+  end
+  else
+  begin
+    Inc(FQuietFrames);
+    if FQuietFrames > FMaxDelayFrames + 64 then
+    begin
+      FLineL.Reset;
+      FLineR.Reset;
+      FActive := False;
+      FQuietFrames := 0;
+    end;
+  end;
+
   AOutputLeft := LOutL;
   AOutputRight := LOutR;
 end;
@@ -1406,6 +1812,11 @@ end;
 function TFlangerEffect.FrameCost: Integer;
 begin
   Result := 12;
+end;
+
+function TFlangerEffect.IsSilent: Boolean;
+begin
+  Result := not FActive;
 end;
 
 { TTremoloEffect }
@@ -1451,6 +1862,14 @@ begin
   LInL := ALeft;
   LInR := ARight;
 
+  if (LInL = 0.0) and (LInR = 0.0) then
+  begin
+    FPhase := WrapUnitPhase(FPhase + FPhaseInc);
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
+
   LWaveL := EvaluateTremoloWave(FPhase, FShape);
   LWaveR := EvaluateTremoloWave(FPhase + FStereoPhaseCycles, FShape);
   LGainL := 1.0 - FDepth * 0.5 * (1.0 - LWaveL);
@@ -1469,6 +1888,11 @@ end;
 function TTremoloEffect.FrameCost: Integer;
 begin
   Result := 6;
+end;
+
+function TTremoloEffect.IsSilent: Boolean;
+begin
+  Result := True;
 end;
 
 { TAutoFilterEffect }
@@ -1512,6 +1936,8 @@ begin
   FIc2L := 0.0;
   FIc1R := 0.0;
   FIc2R := 0.0;
+  FActive := False;
+  FQuietFrames := 0;
 end;
 
 procedure TAutoFilterEffect.Process(const ALeft, ARight: Double;
@@ -1529,6 +1955,14 @@ begin
   CheckStudioMagnitude(ARight, 'Auto filter input');
   LInL := ALeft;
   LInR := ARight;
+
+  if (not FActive) and (LInL = 0.0) and (LInR = 0.0) then
+  begin
+    FPhase := WrapUnitPhase(FPhase + FPhaseInc);
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
 
   LPeak := Max(Abs(LInL), Abs(LInR));
   if LPeak > FEnv then
@@ -1575,6 +2009,25 @@ begin
   FIc2R := LNextIc2R;
   FPhase := WrapUnitPhase(FPhase + FPhaseInc);
 
+  if (LInL <> 0.0) or (LInR <> 0.0) or (Abs(LOutL) > 1e-22) or (Abs(LOutR) > 1e-22) or
+     (FEnv > 1e-20) then
+  begin
+    FActive := True;
+    FQuietFrames := 0;
+  end
+  else
+  begin
+    Inc(FQuietFrames);
+    if FQuietFrames > 256 then
+    begin
+      FEnv := 0.0;
+      FIc1L := 0.0; FIc2L := 0.0;
+      FIc1R := 0.0; FIc2R := 0.0;
+      FActive := False;
+      FQuietFrames := 0;
+    end;
+  end;
+
   AOutputLeft := LOutL;
   AOutputRight := LOutR;
 end;
@@ -1584,10 +2037,15 @@ begin
   Result := 10;
 end;
 
+function TAutoFilterEffect.IsSilent: Boolean;
+begin
+  Result := not FActive;
+end;
+
 { TStereoWidthEffect }
 
 constructor TStereoWidthEffect.Create(const ASampleRate: Integer;
-  const AMonoBelowHz, AWidth: Double);
+  const AMonoBelowHz, AWidth: Double; const AMaxSideRatio: Double);
 var
   LSettings: TBiquadSettings;
   LMinHz, LMaxHz: Double;
@@ -1596,9 +2054,11 @@ begin
   inherited Create(ASampleRate);
   RequireFinite(AMonoBelowHz, 'Stereo width mono-below Hz');
   RequireFinite(AWidth, 'Stereo width');
+  RequireFinite(AMaxSideRatio, 'Stereo width max side ratio');
   if (AMonoBelowHz < 20.0) or (AMonoBelowHz > 400.0) or
      (AMonoBelowHz >= ASampleRate * 0.5) or
-     (AWidth < 0.0) or (AWidth > 2.0) then
+     (AWidth < 0.0) or (AWidth > 2.0) or
+     (AMaxSideRatio < 0.0) or (AMaxSideRatio > 2.0) then
   begin
     raise EAudio.Create('Stereo width parameters outside bounds');
   end;
@@ -1618,7 +2078,11 @@ begin
   FSideHpCoef := DesignBiquad(ASampleRate, LSettings);
 
   FSmoothCoeff := StudioTimeCoeff(ASampleRate, 0.025);
+  FPowEnvCoeff := StudioTimeCoeff(ASampleRate, 0.020);
+  FGuardAtkCoeff := StudioTimeCoeff(ASampleRate, 0.003);
+  FGuardRelCoeff := StudioTimeCoeff(ASampleRate, 0.035);
   FInitWidth := AWidth;
+  FMaxSideRatioSq := AMaxSideRatio * AMaxSideRatio;
   Reset;
 end;
 
@@ -1632,6 +2096,11 @@ begin
     FSideHpState[I] := Default(TBiquadState);
   FCurWidth := FInitWidth;
   FTargetWidth := FInitWidth;
+  FMidPow := 0.0;
+  FSidePow := 0.0;
+  FSafeWidth := FInitWidth;
+  FActive := False;
+  FQuietFrames := 0;
 end;
 
 procedure TStereoWidthEffect.SetWidth(const AWidth: Double);
@@ -1642,6 +2111,14 @@ begin
   FTargetWidth := AWidth;
 end;
 
+procedure TStereoWidthEffect.SetMaxSideRatio(const AMaxSideRatio: Double);
+begin
+  RequireFinite(AMaxSideRatio, 'Stereo width max side ratio');
+  if (AMaxSideRatio < 0.0) or (AMaxSideRatio > 2.0) then
+    raise EAudio.Create('Stereo width max side ratio must be 0..2');
+  FMaxSideRatioSq := AMaxSideRatio * AMaxSideRatio;
+end;
+
 procedure TStereoWidthEffect.Process(const ALeft, ARight: Double;
   out AOutputLeft, AOutputRight: Double);
 var
@@ -1649,7 +2126,8 @@ var
   LMid, LSide: Double;
   LNextMidAp: array[0..1] of TBiquadState;
   LNextSideHp: array[0..3] of TBiquadState;
-  LNextWidth: Double;
+  LNextWidth, LNextMidPow, LNextSidePow: Double;
+  LMaxWidthSq, LTargetSafe, LNextSafeWidth: Double;
   LOutL, LOutR: Double;
   I: Integer;
 begin
@@ -1657,6 +2135,13 @@ begin
   CheckStudioMagnitude(ARight, 'Stereo width input');
   LInL := ALeft;
   LInR := ARight;
+
+  if (not FActive) and (LInL = 0.0) and (LInR = 0.0) and (FCurWidth = FTargetWidth) then
+  begin
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
 
   LMid := 0.5 * (LInL + LInR);
   LSide := 0.5 * (LInL - LInR);
@@ -1666,9 +2151,44 @@ begin
   for I := 0 to 3 do
     LSide := StepBiquadDirect(LSide, FSideHpState[I], FSideHpCoef, LNextSideHp[I]);
 
-  LNextWidth := FTargetWidth + FSmoothCoeff * (FCurWidth - FTargetWidth);
-  LOutL := LMid + LNextWidth * LSide;
-  LOutR := LMid - LNextWidth * LSide;
+  if FCurWidth <> FTargetWidth then
+    LNextWidth := FTargetWidth + FSmoothCoeff * (FCurWidth - FTargetWidth)
+  else
+    LNextWidth := FCurWidth;
+  if FMaxSideRatioSq > 0.0 then
+  begin
+    LNextMidPow := FPowEnvCoeff * FMidPow + (1.0 - FPowEnvCoeff) * (LMid * LMid);
+    LNextSidePow := FPowEnvCoeff * FSidePow + (1.0 - FPowEnvCoeff) * (LSide * LSide);
+    if (LNextWidth > 1.0) and (LNextSidePow > 1e-12) then
+    begin
+      if LNextMidPow > 1e-12 then
+      begin
+        LMaxWidthSq := FMaxSideRatioSq * LNextMidPow / LNextSidePow;
+        if LNextWidth * LNextWidth > LMaxWidthSq then
+          LTargetSafe := Sqrt(LMaxWidthSq)
+        else
+          LTargetSafe := LNextWidth;
+      end
+      else
+        LTargetSafe := 1.0;
+    end
+    else
+      LTargetSafe := LNextWidth;
+
+    if LTargetSafe < FSafeWidth then
+      LNextSafeWidth := LTargetSafe + FGuardAtkCoeff * (FSafeWidth - LTargetSafe)
+    else
+      LNextSafeWidth := LTargetSafe + FGuardRelCoeff * (FSafeWidth - LTargetSafe);
+  end
+  else
+  begin
+    LNextMidPow := FMidPow;
+    LNextSidePow := FSidePow;
+    LNextSafeWidth := LNextWidth;
+  end;
+
+  LOutL := LMid + LNextSafeWidth * LSide;
+  LOutR := LMid - LNextSafeWidth * LSide;
 
   CheckStudioMagnitude(LMid, 'Stereo width mid');
   CheckStudioMagnitude(LSide, 'Stereo width side');
@@ -1680,6 +2200,29 @@ begin
   for I := 0 to 3 do
     FSideHpState[I] := LNextSideHp[I];
   FCurWidth := LNextWidth;
+  FMidPow := FlushStudioTiny(LNextMidPow);
+  FSidePow := FlushStudioTiny(LNextSidePow);
+  FSafeWidth := LNextSafeWidth;
+
+  if (LInL <> 0.0) or (LInR <> 0.0) or (Abs(LOutL) > 1e-22) or (Abs(LOutR) > 1e-22) then
+  begin
+    FActive := True;
+    FQuietFrames := 0;
+  end
+  else
+  begin
+    Inc(FQuietFrames);
+    if FQuietFrames > 256 then
+    begin
+      for I := 0 to 1 do FMidApState[I] := Default(TBiquadState);
+      for I := 0 to 3 do FSideHpState[I] := Default(TBiquadState);
+      FMidPow := 0.0;
+      FSidePow := 0.0;
+      FSafeWidth := FCurWidth;
+      FActive := False;
+      FQuietFrames := 0;
+    end;
+  end;
 
   AOutputLeft := LOutL;
   AOutputRight := LOutR;
@@ -1688,6 +2231,11 @@ end;
 function TStereoWidthEffect.FrameCost: Integer;
 begin
   Result := 12;
+end;
+
+function TStereoWidthEffect.IsSilent: Boolean;
+begin
+  Result := (not FActive) and (FCurWidth = FTargetWidth);
 end;
 
 { TTransientShaperEffect }
@@ -1744,6 +2292,13 @@ begin
   LInL := ALeft;
   LInR := ARight;
 
+  if (LInL = 0.0) and (LInR = 0.0) and IsSilent then
+  begin
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
+
   LPeak := Max(Abs(LInL), Abs(LInR));
 
   if LPeak > FAtkFastEnv then
@@ -1773,7 +2328,10 @@ begin
 
   LTargetDb := StudioClamp(FAttackDb * LAtkMask + FSustainDb * LSustMask, -18.0, 18.0);
   LNextGainDb := FGainSmooth * FGainDb + (1.0 - FGainSmooth) * LTargetDb;
-  LGain := Power(10.0, LNextGainDb / 20.0);
+  if Abs(LNextGainDb) < 1e-12 then
+    LGain := 1.0
+  else
+    LGain := Exp(LNextGainDb * CStudioLn10Over20);
 
   LOutL := LInL * LGain;
   LOutR := LInR * LGain;
@@ -1804,6 +2362,12 @@ end;
 function TTransientShaperEffect.FrameCost: Integer;
 begin
   Result := 10;
+end;
+
+function TTransientShaperEffect.IsSilent: Boolean;
+begin
+  Result := (FAtkFastEnv = 0.0) and (FAtkSlowEnv = 0.0) and
+    (FSustFastEnv = 0.0) and (FSustSlowEnv = 0.0) and (FGainDb = 0.0);
 end;
 
 { TTapeWarmthEffect }
@@ -1840,6 +2404,11 @@ begin
   FMaxDelayFrames := Max(8, Ceil(FBaseDelayFrames + 2.0 * ASampleRate / 1000.0) + 4);
   FWowPhaseInc := 0.62 / ASampleRate;
   FFlutterPhaseInc := 6.3 / ASampleRate;
+  FWowCosInc := Cos(2.0 * Pi * FWowPhaseInc);
+  FWowSinInc := Sin(2.0 * Pi * FWowPhaseInc);
+  FFlutCosInc := Cos(2.0 * Pi * FFlutterPhaseInc);
+  FFlutSinInc := Sin(2.0 * Pi * FFlutterPhaseInc);
+  FMsToFrames := ASampleRate / 1000.0;
 
   try
     FLineL := TFractionalDelayLine.Create(FMaxDelayFrames);
@@ -1877,6 +2446,13 @@ begin
   FHf2R := 0.0;
   FWowPhase := 0.0;
   FFlutterPhase := 0.0;
+  FWowCos := 1.0;
+  FWowSin := 0.0;
+  FFlutCos := 1.0;
+  FFlutSin := 0.0;
+  FModRenormCounter := 0;
+  FActive := False;
+  FQuietFrames := 0;
 end;
 
 procedure TTapeWarmthEffect.Process(const ALeft, ARight: Double;
@@ -1892,21 +2468,29 @@ var
   LNextDcL, LNextDcR: Double;
   LNextHf1L, LNextHf1R, LNextHf2L, LNextHf2R: Double;
   LOutL, LOutR: Double;
+  LNextCos, LNextSin, LInvMag, LWowR, LFlutR: Double;
 begin
   CheckStudioMagnitude(ALeft, 'Tape warmth input');
   CheckStudioMagnitude(ARight, 'Tape warmth input');
   LInL := ALeft;
   LInR := ARight;
 
+  if (not FActive) and (LInL = 0.0) and (LInR = 0.0) then
+  begin
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
+
   if FWowFlutter > 0.0 then
   begin
-    LModMsL := FWowFlutter * (0.65 * Sin(2.0 * Pi * FWowPhase) +
-      0.12 * Sin(2.0 * Pi * FFlutterPhase));
-    LModMsR := FWowFlutter * (0.65 * Sin(2.0 * Pi * (FWowPhase + 0.17)) +
-      0.12 * Sin(2.0 * Pi * (FFlutterPhase + 0.29)));
-    LDelayL := StudioClamp(FBaseDelayFrames + LModMsL * SampleRate / 1000.0,
+    LModMsL := FWowFlutter * (0.65 * FWowSin + 0.12 * FFlutSin);
+    LWowR := FWowSin * CWarmWowOffCos + FWowCos * CWarmWowOffSin;
+    LFlutR := FFlutSin * CWarmFlutOffCos + FFlutCos * CWarmFlutOffSin;
+    LModMsR := FWowFlutter * (0.65 * LWowR + 0.12 * LFlutR);
+    LDelayL := StudioClamp(FBaseDelayFrames + LModMsL * FMsToFrames,
       1.0, FMaxDelayFrames);
-    LDelayR := StudioClamp(FBaseDelayFrames + LModMsR * SampleRate / 1000.0,
+    LDelayR := StudioClamp(FBaseDelayFrames + LModMsR * FMsToFrames,
       1.0, FMaxDelayFrames);
     LTransL := FLineL.Read(LDelayL);
     LTransR := FLineR.Read(LDelayR);
@@ -1950,6 +2534,21 @@ begin
   begin
     FLineL.Push(FlushStudioTiny(LInL));
     FLineR.Push(FlushStudioTiny(LInR));
+    LNextCos := FWowCos * FWowCosInc - FWowSin * FWowSinInc;
+    LNextSin := FWowSin * FWowCosInc + FWowCos * FWowSinInc;
+    FWowCos := LNextCos; FWowSin := LNextSin;
+    LNextCos := FFlutCos * FFlutCosInc - FFlutSin * FFlutSinInc;
+    LNextSin := FFlutSin * FFlutCosInc + FFlutCos * FFlutSinInc;
+    FFlutCos := LNextCos; FFlutSin := LNextSin;
+    Inc(FModRenormCounter);
+    if FModRenormCounter >= 1024 then
+    begin
+      FModRenormCounter := 0;
+      LInvMag := 1.0 / Sqrt(Max(1e-18, FWowCos * FWowCos + FWowSin * FWowSin));
+      FWowCos := FWowCos * LInvMag; FWowSin := FWowSin * LInvMag;
+      LInvMag := 1.0 / Sqrt(Max(1e-18, FFlutCos * FFlutCos + FFlutSin * FFlutSin));
+      FFlutCos := FFlutCos * LInvMag; FFlutSin := FFlutSin * LInvMag;
+    end;
   end;
   FBumpL := FlushStudioTiny(LNextBumpL);
   FBumpR := FlushStudioTiny(LNextBumpR);
@@ -1963,8 +2562,32 @@ begin
   FHf1R := FlushStudioTiny(LNextHf1R);
   FHf2L := FlushStudioTiny(LNextHf2L);
   FHf2R := FlushStudioTiny(LNextHf2R);
-  FWowPhase := WrapUnitPhase(FWowPhase + FWowPhaseInc);
-  FFlutterPhase := WrapUnitPhase(FFlutterPhase + FFlutterPhaseInc);
+
+  if (LInL <> 0.0) or (LInR <> 0.0) or (Abs(LOutL) > 1e-22) or (Abs(LOutR) > 1e-22) then
+  begin
+    FActive := True;
+    FQuietFrames := 0;
+  end
+  else
+  begin
+    Inc(FQuietFrames);
+    if FQuietFrames > FMaxDelayFrames + 256 then
+    begin
+      if FWowFlutter > 0.0 then
+      begin
+        FLineL.Reset;
+        FLineR.Reset;
+      end;
+      FBumpL := 0.0; FBumpR := 0.0;
+      FHystL := 0.0; FHystR := 0.0;
+      FDcPrevInL := 0.0; FDcPrevInR := 0.0;
+      FDcStateL := 0.0; FDcStateR := 0.0;
+      FHf1L := 0.0; FHf1R := 0.0;
+      FHf2L := 0.0; FHf2R := 0.0;
+      FActive := False;
+      FQuietFrames := 0;
+    end;
+  end;
 
   AOutputLeft := LOutL;
   AOutputRight := LOutR;
@@ -1973,6 +2596,11 @@ end;
 function TTapeWarmthEffect.FrameCost: Integer;
 begin
   Result := 14;
+end;
+
+function TTapeWarmthEffect.IsSilent: Boolean;
+begin
+  Result := not FActive;
 end;
 
 { TAdaptiveTimbreEffect }
@@ -2049,7 +2677,7 @@ procedure TAdaptiveTimbreEffect.ConfigureBank(var ABank: TAdaptTimbreBank;
   ANoiseFuzz, ANoiseToneHz, ATransientPunch, AModQuirk: Double);
 var
   LS: TBiquadSettings;
-  LMaxHz: Double;
+  LMaxHz, LBoostDb: Double;
 begin
   LMaxHz := SampleRate * 0.44;
   ABank.Alignment := StudioClamp(AAlignment, 0.0, 1.0);
@@ -2066,6 +2694,22 @@ begin
   ABank.TransientPunch := StudioClamp(ATransientPunch, -1.0, 1.0);
   ABank.ModQuirk := StudioClamp(AModQuirk, 0.0, 1.0);
   ABank.ModPhaseInc := (0.75 + 1.45 * ABank.ModQuirk) / SampleRate;
+  ABank.ModCosInc := Cos(2.0 * Pi * ABank.ModPhaseInc);
+  ABank.ModSinInc := Sin(2.0 * Pi * ABank.ModPhaseInc);
+  ABank.HasLowTilt := Abs(ABank.LowTiltDb) > 1e-4;
+  ABank.HasFormant1 := Abs(ABank.Formant1Db) > 1e-4;
+  ABank.HasFormant2 := Abs(ABank.Formant2Db) > 1e-4;
+  ABank.HasHighRoll := ABank.HighRollHz < 19500.0;
+  ABank.HasDrive := (ABank.OddDrive > 1e-6) or (ABank.EvenDrive > 1e-6);
+  { Analytical broadband loudness-neutral trim: prevents low-shelf / formant EQ
+    boosts on dark references from inflating Bass/Chords RMS above dry drums & lead. }
+  LBoostDb := 0.45 * Max(0.0, ABank.LowTiltDb) +
+    0.35 * Max(0.0, ABank.Formant1Db) +
+    0.25 * Max(0.0, ABank.Formant2Db);
+  if LBoostDb > 1e-4 then
+    ABank.GainTrim := Power(10.0, -StudioClamp(LBoostDb, 0.0, 4.5) / 20.0)
+  else
+    ABank.GainTrim := 1.0;
 
   LS := DefaultBiquadSettings;
   LS.Kind := bkLowShelf;
@@ -2121,6 +2765,7 @@ begin
   ABank.DcPrevInR := 0.0;
   ABank.DcStateL := 0.0;
   ABank.DcStateR := 0.0;
+  ABank.MonoLocked := True;
 end;
 
 procedure TAdaptiveTimbreEffect.Reset;
@@ -2140,6 +2785,11 @@ begin
   FNoiseStateL := $243F6A88;
   FNoiseStateR := $85A308D3;
   FModPhase := 0.0;
+  FModCos := 1.0;
+  FModSin := 0.0;
+  FModRenormCounter := 0;
+  FActive := False;
+  FQuietFrames := 0;
 end;
 
 procedure TAdaptiveTimbreEffect.ApplyTransfer(
@@ -2206,7 +2856,7 @@ begin
   FXfadePos := 0;
 end;
 
-function TAdaptiveTimbreEffect.ShapeSample(const X, AOddDrive, AEvenDrive: Double): Double;
+function TAdaptiveTimbreEffect.ShapeSample(const X, AOddDrive, AEvenDrive: Double): Double; inline;
 var
   LOddGain, LOddOut, LEvenAmt, LEvenOut, LTrim: Double;
 begin
@@ -2223,13 +2873,13 @@ begin
 end;
 
 procedure TAdaptiveTimbreEffect.ProcessBank(var ABank: TAdaptTimbreBank;
-  const AInL, AInR, AFastEnv, ASlowEnv, ARandL, ARandR, AModPhase: Double;
+  const AInL, AInR, AFastEnv, ASlowEnv, ARandL, ARandR, AModSin, AModCos: Double;
   out AOutL, AOutR: Double);
 var
   LEqL, LEqR, LMidL, LMidR, LSatL, LSatR, LDcL, LDcR: Double;
   LEnvGate, LNoiseL, LNoiseR, LNoiseScale, LRatio, LTransGain, LModL, LModR: Double;
   LWetL, LWetR: Double;
-  LNextSt: TBiquadState;
+  LMonoPath: Boolean;
 begin
   if ABank.Alignment <= 1e-6 then
   begin
@@ -2238,16 +2888,97 @@ begin
     Exit;
   end;
 
+  { Exact bit-identical mono shortcut when input & bank states are L=R and no
+    stereo noise/mod quirk separates channels: halves all EQ & 2x-OS tanh cost! }
+  LMonoPath := ABank.MonoLocked and (AInL = AInR) and
+    ((ABank.NoiseFuzz <= 1e-6) or (AFastEnv <= 1e-4));
+  if (not LMonoPath) and ABank.MonoLocked then
+  begin
+    ABank.LowTiltR := ABank.LowTiltL;
+    ABank.Formant1R := ABank.Formant1L;
+    ABank.Formant2R := ABank.Formant2L;
+    ABank.HighRollR := ABank.HighRollL;
+    ABank.PrevR := ABank.PrevL;
+    ABank.AaStateR := ABank.AaStateL;
+    ABank.DcPrevInR := ABank.DcPrevInL;
+    ABank.DcStateR := ABank.DcStateL;
+    ABank.MonoLocked := False;
+  end;
+
+  if LMonoPath then
+  begin
+    LEqL := AInL;
+    if ABank.HasLowTilt then
+      LEqL := StepBiquadInPlace(LEqL, ABank.LowTiltL, ABank.LowTiltCoef);
+    if ABank.HasFormant1 then
+      LEqL := StepBiquadInPlace(LEqL, ABank.Formant1L, ABank.Formant1Coef);
+    if ABank.HasFormant2 then
+      LEqL := StepBiquadInPlace(LEqL, ABank.Formant2L, ABank.Formant2Coef);
+
+    if ABank.HasDrive then
+    begin
+      LMidL := 0.5 * (ABank.PrevL + LEqL);
+      ABank.PrevL := LEqL;
+      ABank.AaStateL := ABank.AaStateL + FAaCoeff * (ShapeSample(LMidL, ABank.OddDrive, ABank.EvenDrive) - ABank.AaStateL);
+      ABank.AaStateL := ABank.AaStateL + FAaCoeff * (ShapeSample(LEqL, ABank.OddDrive, ABank.EvenDrive) - ABank.AaStateL);
+      ABank.AaStateL := FlushStudioTiny(ABank.AaStateL);
+      LDcL := FDcGain * (ABank.AaStateL - ABank.DcPrevInL) + FDcPole * ABank.DcStateL;
+      ABank.DcPrevInL := ABank.AaStateL;
+      ABank.DcStateL := FlushStudioTiny(LDcL);
+      LSatL := LDcL;
+    end
+    else
+      LSatL := LEqL;
+
+    if ABank.HasHighRoll then
+      LWetL := StepBiquadInPlace(LSatL, ABank.HighRollL, ABank.HighRollCoef)
+    else
+      LWetL := LSatL;
+
+    if Abs(ABank.TransientPunch) > 1e-4 then
+    begin
+      LRatio := StudioClamp((AFastEnv - ASlowEnv) / Max(0.004, ASlowEnv + 0.004), -1.0, 1.5);
+      LTransGain := Exp(StudioClamp(LRatio * ABank.TransientPunch * 3.8, -4.5, 4.5) * CStudioLn10Over20);
+      LWetL := LWetL * LTransGain;
+    end;
+
+    LWetL := LWetL * ABank.GainTrim;
+    if ABank.ModQuirk > 1e-4 then
+    begin
+      LModL := 1.0 + 0.045 * ABank.ModQuirk * AModSin;
+      LModR := 1.0 + 0.045 * ABank.ModQuirk * AModCos;
+      LWetR := LWetL * LModR;
+      LWetL := LWetL * LModL;
+    end
+    else
+      LWetR := LWetL;
+
+    AOutL := (1.0 - ABank.Alignment) * AInL + ABank.Alignment * LWetL;
+    AOutR := (1.0 - ABank.Alignment) * AInR + ABank.Alignment * LWetR;
+    Exit;
+  end;
+
   { Stage 1: Linear spectral & formant transfer (A * X) }
-  LEqL := StepBiquadDirect(AInL, ABank.LowTiltL, ABank.LowTiltCoef, LNextSt); ABank.LowTiltL := LNextSt;
-  LEqR := StepBiquadDirect(AInR, ABank.LowTiltR, ABank.LowTiltCoef, LNextSt); ABank.LowTiltR := LNextSt;
-  LEqL := StepBiquadDirect(LEqL, ABank.Formant1L, ABank.Formant1Coef, LNextSt); ABank.Formant1L := LNextSt;
-  LEqR := StepBiquadDirect(LEqR, ABank.Formant1R, ABank.Formant1Coef, LNextSt); ABank.Formant1R := LNextSt;
-  LEqL := StepBiquadDirect(LEqL, ABank.Formant2L, ABank.Formant2Coef, LNextSt); ABank.Formant2L := LNextSt;
-  LEqR := StepBiquadDirect(LEqR, ABank.Formant2R, ABank.Formant2Coef, LNextSt); ABank.Formant2R := LNextSt;
+  LEqL := AInL;
+  LEqR := AInR;
+  if ABank.HasLowTilt then
+  begin
+    LEqL := StepBiquadInPlace(LEqL, ABank.LowTiltL, ABank.LowTiltCoef);
+    LEqR := StepBiquadInPlace(LEqR, ABank.LowTiltR, ABank.LowTiltCoef);
+  end;
+  if ABank.HasFormant1 then
+  begin
+    LEqL := StepBiquadInPlace(LEqL, ABank.Formant1L, ABank.Formant1Coef);
+    LEqR := StepBiquadInPlace(LEqR, ABank.Formant1R, ABank.Formant1Coef);
+  end;
+  if ABank.HasFormant2 then
+  begin
+    LEqL := StepBiquadInPlace(LEqL, ABank.Formant2L, ABank.Formant2Coef);
+    LEqR := StepBiquadInPlace(LEqR, ABank.Formant2R, ABank.Formant2Coef);
+  end;
 
   { Stage 2: 2x-oversampled odd/even harmonic quirk transfer }
-  if (ABank.OddDrive > 1e-6) or (ABank.EvenDrive > 1e-6) then
+  if ABank.HasDrive then
   begin
     LMidL := 0.5 * (ABank.PrevL + LEqL);
     LMidR := 0.5 * (ABank.PrevR + LEqR);
@@ -2263,8 +2994,8 @@ begin
 
     LDcL := FDcGain * (ABank.AaStateL - ABank.DcPrevInL) + FDcPole * ABank.DcStateL;
     LDcR := FDcGain * (ABank.AaStateR - ABank.DcPrevInR) + FDcPole * ABank.DcStateR;
-    ABank.DcPrevInL := FlushStudioTiny(ABank.AaStateL);
-    ABank.DcPrevInR := FlushStudioTiny(ABank.AaStateR);
+    ABank.DcPrevInL := ABank.AaStateL;
+    ABank.DcPrevInR := ABank.AaStateR;
     ABank.DcStateL := FlushStudioTiny(LDcL);
     ABank.DcStateR := FlushStudioTiny(LDcR);
     LSatL := LDcL;
@@ -2281,33 +3012,44 @@ begin
   if (ABank.NoiseFuzz > 1e-6) and (AFastEnv > 1e-4) then
   begin
     LEnvGate := StudioClamp((AFastEnv - 1e-4) / 0.008, 0.0, 1.0);
-    LNoiseL := StepBiquadDirect(ARandL, ABank.NoiseBpL, ABank.NoiseBpCoef, LNextSt); ABank.NoiseBpL := LNextSt;
-    LNoiseR := StepBiquadDirect(ARandR, ABank.NoiseBpR, ABank.NoiseBpCoef, LNextSt); ABank.NoiseBpR := LNextSt;
+    LNoiseL := StepBiquadInPlace(ARandL, ABank.NoiseBpL, ABank.NoiseBpCoef);
+    LNoiseR := StepBiquadInPlace(ARandR, ABank.NoiseBpR, ABank.NoiseBpCoef);
     LNoiseScale := (0.042 + 0.145 * ABank.NoiseFuzz) * ABank.NoiseFuzz * AFastEnv * LEnvGate;
     LSatL := LSatL + LNoiseL * LNoiseScale;
     LSatR := LSatR + LNoiseR * LNoiseScale;
   end;
 
   { Smooth upper-harmonic ceiling rolloff after nonlinear & noise stages }
-  LWetL := StepBiquadDirect(LSatL, ABank.HighRollL, ABank.HighRollCoef, LNextSt); ABank.HighRollL := LNextSt;
-  LWetR := StepBiquadDirect(LSatR, ABank.HighRollR, ABank.HighRollCoef, LNextSt); ABank.HighRollR := LNextSt;
+  if ABank.HasHighRoll then
+  begin
+    LWetL := StepBiquadInPlace(LSatL, ABank.HighRollL, ABank.HighRollCoef);
+    LWetR := StepBiquadInPlace(LSatR, ABank.HighRollR, ABank.HighRollCoef);
+  end
+  else
+  begin
+    LWetL := LSatL;
+    LWetR := LSatR;
+  end;
 
   { Stage 4: Dual-envelope transient contour + subtle organic stereo micro-mod }
   if Abs(ABank.TransientPunch) > 1e-4 then
   begin
     LRatio := StudioClamp((AFastEnv - ASlowEnv) / Max(0.004, ASlowEnv + 0.004), -1.0, 1.5);
-    LTransGain := Power(10.0, StudioClamp(LRatio * ABank.TransientPunch * 3.8, -4.5, 4.5) / 20.0);
+    LTransGain := Exp(StudioClamp(LRatio * ABank.TransientPunch * 3.8, -4.5, 4.5) * CStudioLn10Over20);
     LWetL := LWetL * LTransGain;
     LWetR := LWetR * LTransGain;
   end;
 
   if ABank.ModQuirk > 1e-4 then
   begin
-    LModL := 1.0 + 0.045 * ABank.ModQuirk * Sin(2.0 * Pi * AModPhase);
-    LModR := 1.0 + 0.045 * ABank.ModQuirk * Sin(2.0 * Pi * (AModPhase + 0.25));
+    LModL := 1.0 + 0.045 * ABank.ModQuirk * AModSin;
+    LModR := 1.0 + 0.045 * ABank.ModQuirk * AModCos;
     LWetL := LWetL * LModL;
     LWetR := LWetR * LModR;
   end;
+
+  LWetL := LWetL * ABank.GainTrim;
+  LWetR := LWetR * ABank.GainTrim;
 
   AOutL := (1.0 - ABank.Alignment) * AInL + ABank.Alignment * LWetL;
   AOutR := (1.0 - ABank.Alignment) * AInR + ABank.Alignment * LWetR;
@@ -2318,6 +3060,7 @@ procedure TAdaptiveTimbreEffect.Process(const ALeft, ARight: Double;
 var
   LInL, LInR, LPeak, LRandL, LRandR: Double;
   LOutL, LOutR, LOldL, LOldR, LBlend: Double;
+  LNextCos, LNextSin, LInvMag: Double;
 begin
   CheckStudioMagnitude(ALeft, 'Adaptive timbre input');
   CheckStudioMagnitude(ARight, 'Adaptive timbre input');
@@ -2332,8 +3075,17 @@ begin
     Exit;
   end;
 
+  { Exact silent bypass when completely quiescent and steady }
+  if (not FActive) and (LInL = 0.0) and (LInR = 0.0) and (FXfadePos >= FXfadeLen) then
+  begin
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
+
   { Shared dual-envelope follower & deterministic noise/mod oscillators }
-  LPeak := Max(Abs(LInL), Abs(LInR));
+  LPeak := Abs(LInL);
+  if Abs(LInR) > LPeak then LPeak := Abs(LInR);
   if LPeak > FFastEnv then
     FFastEnv := FFastEnv + FFastAtk * (LPeak - FFastEnv)
   else
@@ -2355,12 +3107,12 @@ begin
     LRandR := AdaptiveXorShift(FNoiseStateR);
   end;
 
-  ProcessBank(FBanks[FActiveBank], LInL, LInR, FFastEnv, FSlowEnv, LRandL, LRandR, FModPhase,
+  ProcessBank(FBanks[FActiveBank], LInL, LInR, FFastEnv, FSlowEnv, LRandL, LRandR, FModSin, FModCos,
     LOutL, LOutR);
 
   if FXfadePos < FXfadeLen then
   begin
-    ProcessBank(FBanks[FPrevBank], LInL, LInR, FFastEnv, FSlowEnv, LRandL, LRandR, FModPhase,
+    ProcessBank(FBanks[FPrevBank], LInL, LInR, FFastEnv, FSlowEnv, LRandL, LRandR, FModSin, FModCos,
       LOldL, LOldR);
     LBlend := (FXfadePos + 1) / Double(FXfadeLen);
     LOutL := (1.0 - LBlend) * LOldL + LBlend * LOutL;
@@ -2369,10 +3121,43 @@ begin
   end;
 
   if FBanks[FActiveBank].ModQuirk > 1e-4 then
-    FModPhase := WrapUnitPhase(FModPhase + FBanks[FActiveBank].ModPhaseInc);
+  begin
+    LNextCos := FModCos * FBanks[FActiveBank].ModCosInc - FModSin * FBanks[FActiveBank].ModSinInc;
+    LNextSin := FModSin * FBanks[FActiveBank].ModCosInc + FModCos * FBanks[FActiveBank].ModSinInc;
+    Inc(FModRenormCounter);
+    if FModRenormCounter >= 1024 then
+    begin
+      FModRenormCounter := 0;
+      LInvMag := 1.0 / Sqrt(Max(1e-18, LNextCos * LNextCos + LNextSin * LNextSin));
+      LNextCos := LNextCos * LInvMag;
+      LNextSin := LNextSin * LInvMag;
+    end;
+    FModCos := LNextCos;
+    FModSin := LNextSin;
+  end;
 
   CheckStudioMagnitude(LOutL, 'Adaptive timbre output');
   CheckStudioMagnitude(LOutR, 'Adaptive timbre output');
+
+  if (LInL <> 0.0) or (LInR <> 0.0) or (Abs(LOutL) > 1e-22) or (Abs(LOutR) > 1e-22) or
+     (FFastEnv > 1e-20) or (FSlowEnv > 1e-20) or (FXfadePos < FXfadeLen) then
+  begin
+    FActive := True;
+    FQuietFrames := 0;
+  end
+  else
+  begin
+    Inc(FQuietFrames);
+    if FQuietFrames > 256 then
+    begin
+      ResetBankState(FBanks[FActiveBank]);
+      FFastEnv := 0.0;
+      FSlowEnv := 0.0;
+      FActive := False;
+      FQuietFrames := 0;
+    end;
+  end;
+
   AOutputLeft := LOutL;
   AOutputRight := LOutR;
 end;
@@ -2380,6 +3165,13 @@ end;
 function TAdaptiveTimbreEffect.FrameCost: Integer;
 begin
   Result := 18;
+end;
+
+function TAdaptiveTimbreEffect.IsSilent: Boolean;
+begin
+  if (FXfadePos >= FXfadeLen) and (FBanks[FActiveBank].Alignment <= 1e-6) then
+    Exit(True);
+  Result := (not FActive) and (FXfadePos >= FXfadeLen);
 end;
 
 end.

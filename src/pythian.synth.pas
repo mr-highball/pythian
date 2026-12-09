@@ -122,6 +122,9 @@ type
   private
     FTone: TTone;
     FSampleRate: Integer;
+    FInvSampleRate: Double;
+    FGainVelocity: Double;
+    FHasAnyAutomation: Boolean;
     FFrame: Int64;
     FGateFrames: Int64;
     FFrameCount: Int64;
@@ -177,6 +180,25 @@ implementation
 uses
   Math,
   pythian.time;
+
+function IsSynthFinite(const AValue: Double): Boolean; inline;
+begin
+  {$ifndef pas2js}
+  {$ifdef ENDIAN_LITTLE}
+  Result := (PQWord(@AValue)^ and QWord($7FF0000000000000)) <> QWord($7FF0000000000000);
+  {$else}
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
+  {$endif}
+  {$else}
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
+  {$endif}
+end;
+
+procedure RaiseSynthNonFinite(const AValue: Double;
+  const AName: {$ifdef pas2js}String{$else}PChar{$endif});
+begin
+  RequireFinite(AValue, String(AName));
+end;
 
 function DefaultSynthVoice: TSynthVoice;
 begin
@@ -551,7 +573,9 @@ var
   LFilterVoice: TSynthVoice;
 begin
   FSampleRate := ASampleRate;
+  FInvSampleRate := 1.0 / ASampleRate;
   FTone := ATone;
+  FGainVelocity := ATone.Voice.Gain * ATone.Velocity;
   FTone.Voice.GateEnvelope := nil;
   FTone.Voice.Automation := Default(TVoiceAutomation);
   FTone.Voice.Automation.FrequencyHz := CopyCurve(ATone.Voice.Automation.FrequencyHz);
@@ -559,6 +583,12 @@ begin
   FTone.Voice.Automation.GainMultiplier := CopyCurve(ATone.Voice.Automation.GainMultiplier);
   FTone.Voice.Automation.Pan := CopyCurve(ATone.Voice.Automation.Pan);
   FTone.Voice.Automation.CutoffHz := CopyCurve(ATone.Voice.Automation.CutoffHz);
+  FHasAnyAutomation :=
+    (FTone.Voice.Automation.FrequencyHz <> nil) or
+    (FTone.Voice.Automation.PitchCents <> nil) or
+    (FTone.Voice.Automation.GainMultiplier <> nil) or
+    (FTone.Voice.Automation.Pan <> nil) or
+    (FTone.Voice.Automation.CutoffHz <> nil);
   if ATone.Voice.GateEnvelope <> nil then
   begin
     FEnvelope := ATone.Voice.GateEnvelope.Clone;
@@ -702,12 +732,11 @@ var
   LEnvelope: Double;
 begin
   if FFailed then
-  begin
     raise EAudio.Create('Failed voice cannot be reused');
-  end;
   try
-    NotifyGate;
-    if Finished then
+    if (not FNoteOff) and (FFrame >= FGateFrames) then
+      NotifyGate;
+    if FFrame >= FFrameCount then
     begin
       AValue := 0;
       ARightValue := 0;
@@ -716,34 +745,31 @@ begin
       Exit(False);
     end;
     LFrequency := FTone.FrequencyHz;
-    if FTone.Voice.Automation.FrequencyHz <> nil then
+    if FHasAnyAutomation then
     begin
-      LFrequency := FTone.Voice.Automation.FrequencyHz.ValueAt(FFrame);
-    end;
-    if FTone.Voice.Automation.PitchCents <> nil then
-    begin
-      LFrequency := FrequencyWithCents(LFrequency,
-        FTone.Voice.Automation.PitchCents.ValueAt(FFrame));
-    end;
-    if FTone.Voice.Automation.CutoffHz <> nil then
-    begin
-      LNextCutoff := EffectiveToneCutoff(FTone.Voice.Automation.CutoffHz.ValueAt(FFrame),
-        FCutoffMult, FSampleRate, FTone.Voice.FilterModel);
-      if LNextCutoff <> FCutoff then
+      if FTone.Voice.Automation.FrequencyHz <> nil then
+        LFrequency := FTone.Voice.Automation.FrequencyHz.ValueAt(FFrame);
+      if FTone.Voice.Automation.PitchCents <> nil then
+        LFrequency := FrequencyWithCents(LFrequency,
+          FTone.Voice.Automation.PitchCents.ValueAt(FFrame));
+      if FTone.Voice.Automation.CutoffHz <> nil then
       begin
-        FFilter.SetCutoff(LNextCutoff);
-        if FRightFilter <> nil then
+        LNextCutoff := EffectiveToneCutoff(FTone.Voice.Automation.CutoffHz.ValueAt(FFrame),
+          FCutoffMult, FSampleRate, FTone.Voice.FilterModel);
+        if LNextCutoff <> FCutoff then
         begin
-          FRightFilter.SetCutoff(LNextCutoff);
+          FFilter.SetCutoff(LNextCutoff);
+          if FRightFilter <> nil then
+            FRightFilter.SetCutoff(LNextCutoff);
+          FCutoff := LNextCutoff;
         end;
-        FCutoff := LNextCutoff;
       end;
-    end;
-    if FTone.Voice.Automation.Pan <> nil then
-    begin
-      LPan := FTone.Voice.Automation.Pan.ValueAt(FFrame);
-      FLeft := Cos((LPan + 1) * Pi / 4);
-      FRight := Sin((LPan + 1) * Pi / 4);
+      if FTone.Voice.Automation.Pan <> nil then
+      begin
+        LPan := FTone.Voice.Automation.Pan.ValueAt(FFrame);
+        FLeft := Cos((LPan + 1) * Pi / 4);
+        FRight := Sin((LPan + 1) * Pi / 4);
+      end;
     end;
     if FSource = nil then
     begin
@@ -757,44 +783,34 @@ begin
         LSourceLeft := 0;
         LSourceRight := 0;
       end;
-      RequireFinite(LSourceLeft, 'Source left sample');
-      RequireFinite(LSourceRight, 'Source right sample');
+      if not IsSynthFinite(LSourceLeft) then
+        RaiseSynthNonFinite(LSourceLeft, 'Source left sample');
+      if not IsSynthFinite(LSourceRight) then
+        RaiseSynthNonFinite(LSourceRight, 'Source right sample');
     end;
-    LValue := FFilter.Process(LSourceLeft);
     if FEnvelope <> nil then
-    begin
-      LEnvelope := FEnvelope.ValueAt(FFrame, FGateFrames);
-      LValue := LValue * LEnvelope * FTone.Voice.Gain * FTone.Velocity;
-    end
+      LEnvelope := FEnvelope.ValueAt(FFrame, FGateFrames) * FGainVelocity
     else
-    begin
-      LValue := LValue * EnvelopeAt(FTone.Voice.Envelope,
-        FFrame / FSampleRate, FTone.GateSeconds) * FTone.Voice.Gain * FTone.Velocity;
-    end;
-    LRightValue := LValue;
+      LEnvelope := EnvelopeAt(FTone.Voice.Envelope,
+        FFrame * FInvSampleRate, FTone.GateSeconds) * FGainVelocity;
+    LValue := FFilter.Process(LSourceLeft) * LEnvelope;
     if FRightFilter <> nil then
-    begin
-      if FEnvelope <> nil then
-      begin
-        LRightValue := FRightFilter.Process(LSourceRight) * LEnvelope *
-          FTone.Voice.Gain * FTone.Velocity;
-      end
-      else
-      begin
-        LRightValue := FRightFilter.Process(LSourceRight) * EnvelopeAt(FTone.Voice.Envelope,
-          FFrame / FSampleRate, FTone.GateSeconds) * FTone.Voice.Gain * FTone.Velocity;
-      end;
-    end;
-    if FTone.Voice.Automation.GainMultiplier <> nil then
+      LRightValue := FRightFilter.Process(LSourceRight) * LEnvelope
+    else
+      LRightValue := LValue;
+    if FHasAnyAutomation and (FTone.Voice.Automation.GainMultiplier <> nil) then
     begin
       LGain := FTone.Voice.Automation.GainMultiplier.ValueAt(FFrame);
       LValue := LValue * LGain;
       LRightValue := LRightValue * LGain;
     end;
-    RequireFinite(LValue, 'Voice left output');
-    RequireFinite(LRightValue, 'Voice right output');
+    if not IsSynthFinite(LValue) then
+      RaiseSynthNonFinite(LValue, 'Voice left output');
+    if not IsSynthFinite(LRightValue) then
+      RaiseSynthNonFinite(LRightValue, 'Voice right output');
     Inc(FFrame);
-    NotifyGate;
+    if (not FNoteOff) and (FFrame >= FGateFrames) then
+      NotifyGate;
     AValue := LValue;
     ARightValue := LRightValue;
     ALeftPan := FLeft;

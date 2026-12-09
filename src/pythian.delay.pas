@@ -36,10 +36,12 @@ type
     FBuffer: array of Double;
     FPosition: Integer;
     FMaximumFrames: Integer;
+    FBufLen: Integer;
   public
     constructor Create(const AMaximumFrames: Integer);
     procedure Reset;
     function Read(const ADelayFrames: Double): Double;
+    function ReadInt(const ADelayFrames: Integer): Double; inline;
     procedure Push(const AInput: Double);
     property MaximumFrames: Integer read FMaximumFrames;
   end;
@@ -63,6 +65,24 @@ uses
   Math,
   pythian.audio;
 
+function IsDelayDoubleFinite(const AValue: Double): Boolean; inline;
+begin
+  {$ifndef pas2js}
+  {$ifdef ENDIAN_LITTLE}
+  Result := (PQWord(@AValue)^ and QWord($7FF0000000000000)) <> QWord($7FF0000000000000);
+  {$else}
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
+  {$endif}
+  {$else}
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
+  {$endif}
+end;
+
+procedure RaiseDelayNonFinite(const AMessage: {$ifdef pas2js}String{$else}PChar{$endif});
+begin
+  raise EAudio.Create(String(AMessage));
+end;
+
 constructor TFractionalDelayLine.Create(const AMaximumFrames: Integer);
 begin
   inherited Create;
@@ -71,18 +91,38 @@ begin
     raise EAudio.Create('Fractional delay capacity must be 1..3840000 frames');
   end;
   FMaximumFrames := AMaximumFrames;
-  SetLength(FBuffer, AMaximumFrames + 1);
+  FBufLen := AMaximumFrames + 1;
+  SetLength(FBuffer, FBufLen);
 end;
 
 procedure TFractionalDelayLine.Reset;
+{$ifdef pas2js}
 var
-  LIndex: Integer;
+  I: Integer;
+{$endif}
 begin
-  for LIndex := 0 to High(FBuffer) do
+  if FBufLen > 0 then
   begin
-    FBuffer[LIndex] := 0;
+    {$ifndef pas2js}
+    FillChar(FBuffer[0], FBufLen * SizeOf(Double), 0);
+    {$else}
+    for I := 0 to FBufLen - 1 do
+      FBuffer[I] := 0.0;
+    {$endif}
   end;
   FPosition := 0;
+end;
+
+function TFractionalDelayLine.ReadInt(const ADelayFrames: Integer): Double; inline;
+var
+  LRecent: Integer;
+begin
+  if (ADelayFrames < 1) or (ADelayFrames > FMaximumFrames) then
+    RaiseDelayNonFinite('Fractional delay distance exceeds allocated history');
+  LRecent := FPosition - ADelayFrames;
+  if LRecent < 0 then
+    Inc(LRecent, FBufLen);
+  Result := FBuffer[LRecent];
 end;
 
 function TFractionalDelayLine.Read(const ADelayFrames: Double): Double;
@@ -92,40 +132,33 @@ var
   LOlder: Integer;
   LFraction: Double;
 begin
-  RequireFinite(ADelayFrames, 'Fractional delay distance');
-  if (ADelayFrames < 1) or (ADelayFrames > FMaximumFrames) then
-  begin
-    raise EAudio.Create('Fractional delay distance exceeds allocated history');
-  end;
+  if not IsDelayDoubleFinite(ADelayFrames) then
+    RequireFinite(ADelayFrames, 'Fractional delay distance');
+  if (ADelayFrames < 1.0) or (ADelayFrames > FMaximumFrames) then
+    RaiseDelayNonFinite('Fractional delay distance exceeds allocated history');
   LWhole := Trunc(ADelayFrames);
   LFraction := ADelayFrames - LWhole;
   LRecent := FPosition - LWhole;
   if LRecent < 0 then
-  begin
-    Inc(LRecent, Length(FBuffer));
-  end;
-  if LFraction = 0 then
-  begin
+    Inc(LRecent, FBufLen);
+  if LFraction = 0.0 then
     Exit(FBuffer[LRecent]);
-  end;
   LOlder := LRecent - 1;
   if LOlder < 0 then
-  begin
-    Inc(LOlder, Length(FBuffer));
-  end;
-  Result := (1 - LFraction) * FBuffer[LRecent] + LFraction * FBuffer[LOlder];
-  RequireFinite(Result, 'Fractional delay interpolation');
+    Inc(LOlder, FBufLen);
+  Result := FBuffer[LRecent] + LFraction * (FBuffer[LOlder] - FBuffer[LRecent]);
+  if not IsDelayDoubleFinite(Result) then
+    RequireFinite(Result, 'Fractional delay interpolation');
 end;
 
 procedure TFractionalDelayLine.Push(const AInput: Double);
 begin
-  RequireFinite(AInput, 'Fractional delay input');
+  if not IsDelayDoubleFinite(AInput) then
+    RequireFinite(AInput, 'Fractional delay input');
   FBuffer[FPosition] := AInput;
   Inc(FPosition);
-  if FPosition = Length(FBuffer) then
-  begin
+  if FPosition = FBufLen then
     FPosition := 0;
-  end;
 end;
 
 constructor TDelay.Create(const ADelayFrames: Integer; const AFeedback, AWet: Double);

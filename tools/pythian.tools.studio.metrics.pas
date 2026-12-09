@@ -29,7 +29,16 @@ unit pythian.tools.studio.metrics;
 interface
 
 uses
+  Classes,
   fpjson;
+
+{ Analyzes any RIFF WAVE stream directly and returns objective DSP metrics
+  (peak/RMS dBFS, crest/dynamic range, clipping, silence, DC offset, stereo
+  correlation/width, spectral centroid/flatness, onset rate, 5-band energy
+  percentages, and diagnostic flags). Borrows AStream without freeing it. }
+function AnalyzeStudioWaveStreamMetrics(const AStream: TStream;
+  const AStartSec: Double = 0.0; const AEndSec: Double = 0.0;
+  const APartForFlags: Integer = 6): TJSONObject;
 
 { Pure-Pascal Objective DSP Audio Critique Engine for AI Agents & Collaborators:
   Computes peak dBFS, RMS dBFS, crest factor, dynamic range, silence ratio,
@@ -51,7 +60,6 @@ function BuildStudioInstrumentsAndRigsCatalog(const ARoleFilter: String = '';
 implementation
 
 uses
-  Classes,
   SysUtils,
   StrUtils,
   Math,
@@ -84,17 +92,15 @@ begin
   Result := 20.0 * Log10(V);
 end;
 
-function AnalyzeStudioAudioMetrics(const ACatalogRoot, AJobId: String;
-  const APart: Integer; const AStartSec, AEndSec: Double;
-  const AMasterId: String): TJSONObject;
+function AnalyzeStudioWaveStreamMetrics(const AStream: TStream;
+  const AStartSec: Double; const AEndSec: Double;
+  const APartForFlags: Integer): TJSONObject;
 const
   CFftN = 2048;
   CBlockFrames = 8192;
 var
-  LStream: TStream;
   LReader: TWaveFrameReader;
-  LHash, LMasterLabel: String;
-  LRate, LCh, LRead, I, K, LHop, LWinCount, LBin, LMaxBin: Integer;
+  LRate, LCh, LRead, I, LHop, LWinCount: Integer;
   LTotalFrames, LStartF, LEndF, LRem, LPos, LFramesDone, LClipCount, LSilentFrames: Int64;
   LDurSec, LWStart, LWEnd, LPeak, LSumSq, LSumL, LSumR, LSumSqL, LSumSqR, LSumLR, LSumDiffSq, LSumSumSq: Double;
   LSampleL, LSampleR, LMono, LMid, LSide: Double;
@@ -115,17 +121,55 @@ var
   LClipBuf: TAudioClip;
   LSwapTmp: Double;
   P20Idx, P95Idx, J: Integer;
+  procedure AnalyzeRingWindow;
+  var
+    K, LBin, LMaxBin: Integer;
+  begin
+    for K := 0 to CFftN - 1 do
+    begin
+      LRe[K] := LRing[K] * PeriodicHannWeight(K, CFftN);
+      LIm[K] := 0.0;
+    end;
+    Fourier(LRe, LIm, False);
+
+    LMaxBin := CFftN div 2;
+    LSpecSum := 0.0;
+    LWeightedFreq := 0.0;
+    LLogSum := 0.0;
+    LLinSum := 0.0;
+    for LBin := 1 to LMaxBin - 1 do
+    begin
+      LMag := Sqrt(LRe[LBin] * LRe[LBin] + LIm[LBin] * LIm[LBin]);
+      LFreq := (Double(LBin) * Double(LRate)) / Double(CFftN);
+      LSpecSum := LSpecSum + LMag * LMag;
+      LWeightedFreq := LWeightedFreq + LFreq * (LMag * LMag);
+      LLogSum := LLogSum + Ln(Max(1E-9, LMag));
+      LLinSum := LLinSum + LMag;
+      if (LFreq >= 20.0) and (LFreq < 60.0) then LESub := LESub + LMag * LMag
+      else if (LFreq >= 60.0) and (LFreq < 250.0) then LEBass := LEBass + LMag * LMag
+      else if (LFreq >= 250.0) and (LFreq < 800.0) then LELowMid := LELowMid + LMag * LMag
+      else if (LFreq >= 800.0) and (LFreq < 4000.0) then LEHighMid := LEHighMid + LMag * LMag
+      else if LFreq >= 4000.0 then LEAir := LEAir + LMag * LMag;
+    end;
+    if LSpecSum > 1E-9 then
+    begin
+      LCentSum := LCentSum + (LWeightedFreq / LSpecSum);
+      if LLinSum > 1E-9 then
+        LFlatSum := LFlatSum + (Exp(LLogSum / (LMaxBin - 1)) / (LLinSum / (LMaxBin - 1)));
+      LFlux := LSpecSum - LPrevFluxE;
+      if (LPrevFluxE > 1E-7) and (LFlux > LPrevFluxE * 0.65) then
+        LOnsets := LOnsets + 1.0;
+      LPrevFluxE := 0.6 * LPrevFluxE + 0.4 * LSpecSum;
+      Inc(LWinCount);
+    end;
+    LRingFill := 0;
+  end;
 begin
-  LStream := nil;
-  LReader := nil;
-  LHash := '';
-  LMasterLabel := '';
-  if Trim(AMasterId) <> '' then
-    LStream := OpenStudioMasterAudio(ACatalogRoot, AJobId, Trim(AMasterId), LHash, LMasterLabel)
-  else
-    LStream := OpenStudioInstrumentalAudio(ACatalogRoot, AJobId, APart, LHash);
+  if AStream = nil then
+    raise EAudio.Create('WAVE stream is required for audio metrics analysis');
+  AStream.Position := 0;
+  LReader := TWaveFrameReader.Create(AStream);
   try
-    LReader := TWaveFrameReader.Create(LStream);
     LRate := Max(1, LReader.SampleRate);
     LCh := Max(1, LReader.Channels);
     LTotalFrames := LReader.FrameCount;
@@ -227,46 +271,7 @@ begin
           Inc(LFramesDone);
 
           if (LRingFill >= CFftN) and ((LFramesDone mod LHop) = 0) then
-          begin
-            for K := 0 to CFftN - 1 do
-            begin
-              LRe[K] := LRing[K] * PeriodicHannWeight(K, CFftN);
-              LIm[K] := 0.0;
-            end;
-            Fourier(LRe, LIm, False);
-
-            LMaxBin := CFftN div 2;
-            LSpecSum := 0.0;
-            LWeightedFreq := 0.0;
-            LLogSum := 0.0;
-            LLinSum := 0.0;
-            for LBin := 1 to LMaxBin - 1 do
-            begin
-              LMag := Sqrt(LRe[LBin] * LRe[LBin] + LIm[LBin] * LIm[LBin]);
-              LFreq := (Double(LBin) * Double(LRate)) / Double(CFftN);
-              LSpecSum := LSpecSum + LMag * LMag;
-              LWeightedFreq := LWeightedFreq + LFreq * (LMag * LMag);
-              LLogSum := LLogSum + Ln(Max(1E-9, LMag));
-              LLinSum := LLinSum + LMag;
-              if (LFreq >= 20.0) and (LFreq < 60.0) then LESub := LESub + LMag * LMag
-              else if (LFreq >= 60.0) and (LFreq < 250.0) then LEBass := LEBass + LMag * LMag
-              else if (LFreq >= 250.0) and (LFreq < 800.0) then LELowMid := LELowMid + LMag * LMag
-              else if (LFreq >= 800.0) and (LFreq < 4000.0) then LEHighMid := LEHighMid + LMag * LMag
-              else if LFreq >= 4000.0 then LEAir := LEAir + LMag * LMag;
-            end;
-            if LSpecSum > 1E-9 then
-            begin
-              LCentSum := LCentSum + (LWeightedFreq / LSpecSum);
-              if LLinSum > 1E-9 then
-                LFlatSum := LFlatSum + (Exp(LLogSum / (LMaxBin - 1)) / (LLinSum / (LMaxBin - 1)));
-              LFlux := LSpecSum - LPrevFluxE;
-              if (LPrevFluxE > 1E-7) and (LFlux > LPrevFluxE * 0.65) then
-                LOnsets := LOnsets + 1.0;
-              LPrevFluxE := 0.6 * LPrevFluxE + 0.4 * LSpecSum;
-              Inc(LWinCount);
-            end;
-            LRingFill := 0;
-          end;
+            AnalyzeRingWindow;
         end;
       finally
         LClipBuf.Free;
@@ -274,6 +279,8 @@ begin
       Inc(LPos, LRead);
       Dec(LRem, LRead);
     end;
+    if (LWinCount = 0) and (LRingFill >= CFftN) then
+      AnalyzeRingWindow;
 
     LAbsPeakDb := LinToDb(LPeak);
     if LFramesDone > 0 then
@@ -329,54 +336,95 @@ begin
     end;
 
     LETot := Max(1E-12, LESub + LEBass + LELowMid + LEHighMid + LEAir);
-    LBands := TJSONObject.Create;
-    LBands.Add('sub_20_60_pct', RoundN((LESub / LETot) * 100.0, 1));
-    LBands.Add('bass_60_250_pct', RoundN((LEBass / LETot) * 100.0, 1));
-    LBands.Add('lowmid_250_800_pct', RoundN((LELowMid / LETot) * 100.0, 1));
-    LBands.Add('highmid_800_4k_pct', RoundN((LEHighMid / LETot) * 100.0, 1));
-    LBands.Add('air_4k_20k_pct', RoundN((LEAir / LETot) * 100.0, 1));
-
-    LFlags := TJSONArray.Create;
-    if LSilencePct >= 95.0 then LFlags.Add('near_silent');
-    if LClipCount > 20 then LFlags.Add('clipping_detected');
-    if LAbsPeakDb > -0.15 then LFlags.Add('hot_peak_near_0dbfs');
-    if LStereoCorr < 0.0 then LFlags.Add('stereo_phase_cancellation');
-    if ((LELowMid / LETot) > 0.50) and (LCentroidHz < 650.0) then LFlags.Add('muddy_lowmid');
-    if ((LEAir / LETot) > 0.35) or (LCentroidHz > 4200.0) then LFlags.Add('bright_or_harsh_top');
-    if (LFlatness01 > 0.35) and (APart < 3) then LFlags.Add('noisy_or_fizzy_spectrum');
-    if LFlags.Count = 0 then LFlags.Add('healthy');
-
     Result := TJSONObject.Create;
-    Result.Add('format', 'pythian.studio.audio.metrics.v1');
-    Result.Add('job_id', AJobId);
-    Result.Add('part', APart);
-    if Trim(AMasterId) <> '' then
-    begin
-      Result.Add('master_id', Trim(AMasterId));
-      Result.Add('master_label', LMasterLabel);
+    try
+      LBands := TJSONObject.Create;
+      Result.Add('sample_rate', LRate);
+      Result.Add('channels', LCh);
+      Result.Add('duration_sec', RoundN(LDurSec, 2));
+      Result.Add('window_start_sec', RoundN(LWStart, 2));
+      Result.Add('window_end_sec', RoundN(LWEnd, 2));
+      Result.Add('peak_dbfs', RoundN(LAbsPeakDb, 2));
+      Result.Add('rms_dbfs', RoundN(LRmsDb, 2));
+      Result.Add('crest_factor_db', RoundN(LCrestDb, 2));
+      Result.Add('dynamic_range_db', RoundN(LDynRangeDb, 2));
+      Result.Add('clipping_samples', LClipCount);
+      Result.Add('silence_pct', RoundN(LSilencePct, 1));
+      Result.Add('dc_offset', RoundN(IfThen(LFramesDone > 0, 0.5 * (LSumL + LSumR) / LFramesDone, 0.0), 5));
+      Result.Add('stereo_correlation', RoundN(LStereoCorr, 3));
+      Result.Add('stereo_width_pct', RoundN(LStereoWidthPct, 1));
+      Result.Add('spectral_centroid_hz', RoundN(LCentroidHz, 1));
+      Result.Add('spectral_flatness_01', RoundN(LFlatness01, 4));
+      Result.Add('onset_rate_per_sec', RoundN(LOnsetRate, 2));
+
+      LBands.Add('sub_20_60_pct', RoundN((LESub / LETot) * 100.0, 1));
+      LBands.Add('bass_60_250_pct', RoundN((LEBass / LETot) * 100.0, 1));
+      LBands.Add('lowmid_250_800_pct', RoundN((LELowMid / LETot) * 100.0, 1));
+      LBands.Add('highmid_800_4k_pct', RoundN((LEHighMid / LETot) * 100.0, 1));
+      LBands.Add('air_4k_20k_pct', RoundN((LEAir / LETot) * 100.0, 1));
+      Result.Add('band_energy', LBands);
+
+      LFlags := TJSONArray.Create;
+      Result.Add('flags', LFlags);
+      if LSilencePct >= 95.0 then LFlags.Add('near_silent');
+      if LClipCount > 20 then LFlags.Add('clipping_detected');
+      if LAbsPeakDb > -0.15 then LFlags.Add('hot_peak_near_0dbfs');
+      if LStereoCorr < 0.0 then LFlags.Add('stereo_phase_cancellation');
+      if ((LELowMid / LETot) > 0.50) and (LCentroidHz < 650.0) then LFlags.Add('muddy_lowmid');
+      if ((LEAir / LETot) > 0.35) or (LCentroidHz > 4200.0) then LFlags.Add('bright_or_harsh_top');
+      if (LFlatness01 > 0.35) and (APartForFlags < 3) then LFlags.Add('noisy_or_fizzy_spectrum');
+      if LFlags.Count = 0 then LFlags.Add('healthy');
+    except
+      Result.Free;
+      raise;
     end;
-    Result.Add('wav_sha256', LHash);
-    Result.Add('sample_rate', LRate);
-    Result.Add('channels', LCh);
-    Result.Add('duration_sec', RoundN(LDurSec, 2));
-    Result.Add('window_start_sec', RoundN(LWStart, 2));
-    Result.Add('window_end_sec', RoundN(LWEnd, 2));
-    Result.Add('peak_dbfs', RoundN(LAbsPeakDb, 2));
-    Result.Add('rms_dbfs', RoundN(LRmsDb, 2));
-    Result.Add('crest_factor_db', RoundN(LCrestDb, 2));
-    Result.Add('dynamic_range_db', RoundN(LDynRangeDb, 2));
-    Result.Add('clipping_samples', LClipCount);
-    Result.Add('silence_pct', RoundN(LSilencePct, 1));
-    Result.Add('dc_offset', RoundN(IfThen(LFramesDone > 0, 0.5 * (LSumL + LSumR) / LFramesDone, 0.0), 5));
-    Result.Add('stereo_correlation', RoundN(LStereoCorr, 3));
-    Result.Add('stereo_width_pct', RoundN(LStereoWidthPct, 1));
-    Result.Add('spectral_centroid_hz', RoundN(LCentroidHz, 1));
-    Result.Add('spectral_flatness_01', RoundN(LFlatness01, 4));
-    Result.Add('onset_rate_per_sec', RoundN(LOnsetRate, 2));
-    Result.Add('band_energy', LBands);
-    Result.Add('flags', LFlags);
   finally
     LReader.Free;
+  end;
+end;
+
+function AnalyzeStudioAudioMetrics(const ACatalogRoot, AJobId: String;
+  const APart: Integer; const AStartSec, AEndSec: Double;
+  const AMasterId: String): TJSONObject;
+var
+  LStream: TStream;
+  LMetrics: TJSONObject;
+  LHash, LMasterLabel, LKey: String;
+  LItem: TJSONData;
+begin
+  LStream := nil;
+  LMetrics := nil;
+  LHash := '';
+  LMasterLabel := '';
+  if Trim(AMasterId) <> '' then
+    LStream := OpenStudioMasterAudio(ACatalogRoot, AJobId, Trim(AMasterId), LHash, LMasterLabel)
+  else
+    LStream := OpenStudioInstrumentalAudio(ACatalogRoot, AJobId, APart, LHash);
+  try
+    LMetrics := AnalyzeStudioWaveStreamMetrics(LStream, AStartSec, AEndSec, APart);
+    Result := TJSONObject.Create;
+    try
+      Result.Add('format', 'pythian.studio.audio.metrics.v1');
+      Result.Add('job_id', AJobId);
+      Result.Add('part', APart);
+      if Trim(AMasterId) <> '' then
+      begin
+        Result.Add('master_id', Trim(AMasterId));
+        Result.Add('master_label', LMasterLabel);
+      end;
+      Result.Add('wav_sha256', LHash);
+      while LMetrics.Count > 0 do
+      begin
+        LKey := LMetrics.Names[0];
+        LItem := LMetrics.Extract(0);
+        Result.Add(LKey, LItem);
+      end;
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    LMetrics.Free;
     LStream.Free;
   end;
 end;

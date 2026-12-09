@@ -47,10 +47,18 @@ function StudioToneRigsSummary(const ARigs: TRoleToneRigs): String;
 procedure RenderStudioTonePreviewWav(const ACatalogRoot: String;
   const ABody: TJSONObject; out AWavBytes: TAudioBytes);
 
+{ Renders a tone preview WAV and returns objective DSP spectral + stereo
+  metrics (spectral_centroid_hz, 5-band band_energy percentages, stereo
+  correlation/width, peak/RMS dBFS, flags, wav_bytes, wav_sha256) by reusing
+  AnalyzeStudioWaveStreamMetrics from pythian.tools.studio.metrics. }
+function RenderStudioTonePreviewMetrics(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+
 implementation
 
 uses
   Math, StrUtils,
+  pythian.hash,
   pythian.wave,
   pythian.chord,
   pythian.music.articulation,
@@ -64,6 +72,7 @@ uses
   pythian.mix.recipe,
   pythian.effects.catalog,
   pythian.effects.rack,
+  pythian.effects.studio,
   pythian.acoustic.profile,
   pythian.phys.types,
   pythian.phys.performer.fretted,
@@ -71,6 +80,7 @@ uses
   pythian.tools.studio.jobs,
   pythian.tools.studio.decisions,
   pythian.tools.studio.instrumental.config,
+  pythian.tools.studio.metrics,
   pythian.tools.studio.sounds;
 
 procedure Need(const ACondition: Boolean; const AMessage: String);
@@ -689,6 +699,9 @@ begin
       if IsRoleToneRigActive(LEffectiveRig) then
         AppendToneRigEffects(LMixRecipe.Parts[0].Effects, LEffectiveRig, False, CPreviewRate);
       LGraph := CreateStemMixGraph(LMixRecipe, CPreviewRate);
+      for I := 0 to LGraph.BusEffectCount(0) - 1 do
+        if LGraph.BusEffect(0, I) is TStereoWidthEffect then
+          TStereoWidthEffect(LGraph.BusEffect(0, I)).SetMaxSideRatio(0.72);
 
       LOptions := DefaultInstrumentStreamOptions(LMusicFrames);
       LOptions.TailFrames := LTailFrames;
@@ -773,6 +786,66 @@ begin
     LGraph.Free;
     LInst.Free;
     LParentSettings.Free;
+  end;
+end;
+
+function RenderStudioTonePreviewMetrics(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LWavBytes: TAudioBytes;
+  LMem: TMemoryStream;
+  LMetrics: TJSONObject;
+  LRole: Integer;
+  LInstId, LPresetId, LKey: String;
+  LPhysEnabled, LDryBypass: Boolean;
+  LRigData: TJSONData;
+  LItem: TJSONData;
+begin
+  Need(ABody <> nil, 'Tone preview request body is required');
+  LRole := Max(0, Min(2, JsonInt(ABody, 'role', 1)));
+  LInstId := Trim(ABody.Get('instrument_id', ''));
+  LPhysEnabled := JsonBool(ABody, 'physical_strings', True);
+  LDryBypass := JsonBool(ABody, 'dry_bypass', False);
+  LPresetId := Trim(ABody.Get('preset_id', ''));
+  LRigData := ABody.Find('tone_rig');
+  if (LRigData <> nil) and (LRigData.JSONType = jtObject) then
+    LPresetId := Trim(TJSONObject(LRigData).Get('preset_id', LPresetId));
+  if LPresetId = '' then
+    LPresetId := 'stock';
+
+  RenderStudioTonePreviewWav(ACatalogRoot, ABody, LWavBytes);
+  LMem := TMemoryStream.Create;
+  LMetrics := nil;
+  try
+    if Length(LWavBytes) > 0 then
+      LMem.WriteBuffer(LWavBytes[0], Length(LWavBytes));
+    LMem.Position := 0;
+    LMetrics := AnalyzeStudioWaveStreamMetrics(LMem, 0.0, 0.0, LRole);
+
+    Result := TJSONObject.Create;
+    try
+      Result.Add('ok', True);
+      Result.Add('format', 'pythian.studio.tone.preview.metrics.v1');
+      Result.Add('role', LRole);
+      Result.Add('instrument_id', LInstId);
+      Result.Add('preset_id', LPresetId);
+      Result.Add('physical_strings', LPhysEnabled);
+      Result.Add('dry_bypass', LDryBypass);
+      Result.Add('wav_bytes', Length(LWavBytes));
+      Result.Add('wav_sha256', Sha256Bytes(LWavBytes));
+      while LMetrics.Count > 0 do
+      begin
+        LKey := LMetrics.Names[0];
+        LItem := LMetrics.Extract(0);
+        Result.Add(LKey, LItem);
+      end;
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    LMetrics.Free;
+    LMem.Free;
   end;
 end;
 

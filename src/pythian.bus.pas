@@ -61,17 +61,20 @@ type
       TBus = record
         Chain: TEffectChain;
         Gain: TGainSmoother;
+        FirstSend: Integer;
       end;
       TSend = record
         Source: Integer;
         Destination: Integer;
         Tap: TSendTap;
         Gain: TGainSmoother;
+        NextForSource: Integer;
       end;
   private
     FSampleRate: Integer;
     FBuses: array of TBus;
     FSends: array of TSend;
+    FBusCount: Integer;
     FBusy: Boolean;
     FFailed: Boolean;
     FHasOutput: Boolean;
@@ -115,13 +118,16 @@ uses
   Math,
   pythian.ieee754;
 
-procedure CheckMagnitude(const AValue: Double);
+procedure RaiseBusMagnitudeError(const AValue: Double);
 begin
   RequireFinite(AValue, 'Bus sample');
-  if Abs(AValue) > MaximumDynamicsMagnitude then
-  begin
-    raise EAudio.Create('Bus sample exceeds magnitude bound');
-  end;
+  raise EAudio.Create('Bus sample exceeds magnitude bound');
+end;
+
+procedure CheckMagnitude(const AValue: Double); inline;
+begin
+  if not IsWithinDynamicsMagnitude(AValue) then
+    RaiseBusMagnitudeError(AValue);
 end;
 
 function DefaultBusSettings: TBusSettings;
@@ -142,12 +148,14 @@ begin
     raise EAudio.Create('Bus count must be 1..32');
   end;
   FSampleRate := ASampleRate;
-  SetLength(FBuses, Length(ASettings));
-  for LIndex := 0 to High(FBuses) do
+  FBusCount := Length(ASettings);
+  SetLength(FBuses, FBusCount);
+  for LIndex := 0 to FBusCount - 1 do
   begin
     FBuses[LIndex].Gain := TGainSmoother.Create(ASampleRate,
       ASettings[LIndex].Gain, ASettings[LIndex].SmoothingSeconds);
     FBuses[LIndex].Chain := TEffectChain.Create(ASampleRate);
+    FBuses[LIndex].FirstSend := -1;
   end;
 end;
 
@@ -254,6 +262,16 @@ begin
     FSends[Result].Destination := ADestination;
     FSends[Result].Tap := ATap;
     FSends[Result].Gain := LGain;
+    FSends[Result].NextForSource := -1;
+    if FBuses[ASource].FirstSend < 0 then
+      FBuses[ASource].FirstSend := Result
+    else
+    begin
+      LIndex := FBuses[ASource].FirstSend;
+      while FSends[LIndex].NextForSource >= 0 do
+        LIndex := FSends[LIndex].NextForSource;
+      FSends[LIndex].NextForSource := Result;
+    end;
     LGain := nil;
   finally
     LGain.Free;
@@ -313,6 +331,7 @@ var
   LSend: Integer;
   LDestination: Integer;
   LGain: Double;
+  LInL, LInR: Double;
   LPreLeft: Double;
   LPreRight: Double;
   LPostLeft: Double;
@@ -321,12 +340,10 @@ var
   LSendRight: Double;
 begin
   RequireReady;
-  if Length(AInputs) <> Length(FBuses) then
-  begin
+  if Length(AInputs) <> FBusCount then
     raise EAudio.Create('Exactly one stereo input per bus is required');
-  end;
   { Validate and detach every input before any stage advances. }
-  for LBus := 0 to High(FBuses) do
+  for LBus := 0 to FBusCount - 1 do
   begin
     CheckMagnitude(AInputs[LBus].Left);
     CheckMagnitude(AInputs[LBus].Right);
@@ -335,10 +352,18 @@ begin
   FBusy := True;
   try
     try
-      for LBus := 0 to High(FBuses) do
+      for LBus := 0 to FBusCount - 1 do
       begin
-        FBuses[LBus].Chain.Process(LFrames[LBus].Left, LFrames[LBus].Right,
-          LPreLeft, LPreRight);
+        LInL := LFrames[LBus].Left;
+        LInR := LFrames[LBus].Right;
+        if (LInL = 0.0) and (LInR = 0.0) and FBuses[LBus].Chain.IsSilent then
+        begin
+          LPreLeft := 0.0;
+          LPreRight := 0.0;
+        end
+        else
+          FBuses[LBus].Chain.Process(LInL, LInR, LPreLeft, LPreRight);
+
         LGain := FBuses[LBus].Gain.Next;
         LPostLeft := LPreLeft * LGain;
         LPostRight := LPreRight * LGain;
@@ -346,12 +371,10 @@ begin
         CheckMagnitude(LPostRight);
         LPosts[LBus].Left := LPostLeft;
         LPosts[LBus].Right := LPostRight;
-        for LSend := 0 to High(FSends) do
+
+        LSend := FBuses[LBus].FirstSend;
+        while LSend >= 0 do
         begin
-          if FSends[LSend].Source <> LBus then
-          begin
-            Continue;
-          end;
           LGain := FSends[LSend].Gain.Next;
           if FSends[LSend].Tap = stPreFader then
           begin
@@ -363,20 +386,21 @@ begin
             LSendLeft := LPostLeft * LGain;
             LSendRight := LPostRight * LGain;
           end;
-          LDestination := FSends[LSend].Destination;
-          LFrames[LDestination].Left := LFrames[LDestination].Left + LSendLeft;
-          LFrames[LDestination].Right := LFrames[LDestination].Right + LSendRight;
-          CheckMagnitude(LFrames[LDestination].Left);
-          CheckMagnitude(LFrames[LDestination].Right);
+          if (LSendLeft <> 0.0) or (LSendRight <> 0.0) then
+          begin
+            LDestination := FSends[LSend].Destination;
+            LFrames[LDestination].Left := LFrames[LDestination].Left + LSendLeft;
+            LFrames[LDestination].Right := LFrames[LDestination].Right + LSendRight;
+            CheckMagnitude(LFrames[LDestination].Left);
+            CheckMagnitude(LFrames[LDestination].Right);
+          end;
+          LSend := FSends[LSend].NextForSource;
         end;
       end;
       AOutputLeft := LPostLeft;
       AOutputRight := LPostRight;
-      for LBus := 0 to High(FBuses) do
-      begin
-        FLastOutputs[LBus].Left := LPosts[LBus].Left;
-        FLastOutputs[LBus].Right := LPosts[LBus].Right;
-      end;
+      for LBus := 0 to FBusCount - 1 do
+        FLastOutputs[LBus] := LPosts[LBus];
       FHasOutput := True;
     except
       FFailed := True;

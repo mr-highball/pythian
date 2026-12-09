@@ -658,13 +658,16 @@ begin
   Result := StopSelected(0, AId, True) <> 0;
 end;
 
-procedure CheckSample(const AValue: Double);
+procedure RaiseScheduledSampleError(const AValue: Double);
 begin
   RequireFinite(AValue, 'Scheduled sample');
-  if Abs(AValue) > MaximumDynamicsMagnitude then
-  begin
-    raise EAudio.Create('Scheduled sample exceeds magnitude bound');
-  end;
+  raise EAudio.Create('Scheduled sample exceeds magnitude bound');
+end;
+
+procedure CheckSample(const AValue: Double); inline;
+begin
+  if not IsWithinDynamicsMagnitude(AValue) then
+    RaiseScheduledSampleError(AValue);
 end;
 
 procedure TScheduledSynth.Process(out ALeft, ARight: Double);
@@ -673,19 +676,18 @@ var
   LBus: Integer;
   LLeft: Double;
   LRight: Double;
+  LAnyDropped: Boolean;
 begin
   RequireReady;
   if FNextFrame = High(Int64) then
-  begin
     raise EAudio.Create('Scheduler cannot advance beyond Int64 timeline');
-  end;
   FBusy := True;
   try
     try
       for LBus := 0 to High(FInputs) do
       begin
-        FInputs[LBus].Left := 0;
-        FInputs[LBus].Right := 0;
+        FInputs[LBus].Left := 0.0;
+        FInputs[LBus].Right := 0.0;
       end;
       for LIndex := 0 to FCount - 1 do
       begin
@@ -708,14 +710,17 @@ begin
         end;
       end;
       FGraph.Process(FInputs, LLeft, LRight);
+      LAnyDropped := False;
       for LIndex := 0 to FCount - 1 do
       begin
         if FSlots[LIndex].Voice.Finished then
         begin
           Drop(LIndex);
+          LAnyDropped := True;
         end;
       end;
-      Compact;
+      if LAnyDropped then
+        Compact;
       Inc(FNextFrame);
       ALeft := LLeft;
       ARight := LRight;

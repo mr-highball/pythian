@@ -868,8 +868,8 @@ begin
         LHarmMono[LIdx] := LVal;
       end;
       AProfile.LowBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 38.0, 900.0);
-      AProfile.MidBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 130.0, 3800.0);
-      AProfile.HighBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 240.0, 8500.0);
+      AProfile.MidBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 185.0, 4200.0);
+      AProfile.HighBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 420.0, 8800.0);
     end;
   end;
   if LPercSrc <> nil then

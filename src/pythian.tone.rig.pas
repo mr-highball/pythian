@@ -158,7 +158,7 @@ function ToneRigExtraTailSeconds(const ARig: TRoleToneRig): Double;
 implementation
 
 uses
-  SysUtils, Math;
+  SysUtils, Math, pythian.effects.studio;
 
 function Clamp01(const V: Double): Double; inline;
 begin
@@ -797,8 +797,8 @@ begin
       begin
         LEfx := DefaultCatalogEffect(ceChorus);
         SetParam(LEfx, 'rate_hz', 0.12 + LRig.ModRate * 2.8, ASampleRate);
-        SetParam(LEfx, 'depth_ms', 0.8 + LRig.ModDepth * 6.4, ASampleRate);
-        SetParam(LEfx, 'mix', LRig.ModMix, ASampleRate);
+        SetParam(LEfx, 'depth_ms', 0.8 + LRig.ModDepth * 5.2, ASampleRate);
+        SetParam(LEfx, 'mix', Min(0.48, LRig.ModMix * 0.82), ASampleRate);
         PushEffect(LEfx);
       end;
       tmkPhaser:
@@ -809,17 +809,17 @@ begin
         SetParam(LEfx, 'depth', 0.25 + LRig.ModDepth * 0.72, ASampleRate);
         SetParam(LEfx, 'center_hz', 550.0 + LRig.ModDepth * 900.0, ASampleRate);
         SetParam(LEfx, 'feedback', 0.15 + LRig.ModDepth * 0.52, ASampleRate);
-        SetParam(LEfx, 'mix', LRig.ModMix, ASampleRate);
+        SetParam(LEfx, 'mix', Min(0.52, LRig.ModMix * 0.86), ASampleRate);
         PushEffect(LEfx);
       end;
       tmkFlanger:
       begin
         LEfx := DefaultCatalogEffect(ceFlanger);
         SetParam(LEfx, 'rate_hz', 0.08 + LRig.ModRate * 2.0, ASampleRate);
-        SetParam(LEfx, 'depth_ms', 0.5 + LRig.ModDepth * 4.5, ASampleRate);
-        SetParam(LEfx, 'feedback', 0.15 + LRig.ModDepth * 0.55, ASampleRate);
-        SetParam(LEfx, 'stereo_phase', 90.0, ASampleRate);
-        SetParam(LEfx, 'mix', LRig.ModMix, ASampleRate);
+        SetParam(LEfx, 'depth_ms', 0.5 + LRig.ModDepth * 4.0, ASampleRate);
+        SetParam(LEfx, 'feedback', 0.15 + LRig.ModDepth * 0.50, ASampleRate);
+        SetParam(LEfx, 'stereo_phase', 55.0, ASampleRate);
+        SetParam(LEfx, 'mix', Min(0.48, LRig.ModMix * 0.82), ASampleRate);
         PushEffect(LEfx);
       end;
       tmkTremolo:
@@ -851,12 +851,12 @@ begin
     LEfx := DefaultCatalogEffect(ceTapeEcho);
     SetParam(LEfx, 'delay_ms', 75.0 + LRig.DelayTime * 625.0, ASampleRate);
     SetParam(LEfx, 'feedback', 0.08 + LRig.DelayFeedback * 0.68, ASampleRate);
-    SetParam(LEfx, 'ping_pong', 0.78, ASampleRate);
+    SetParam(LEfx, 'ping_pong', 0.66, ASampleRate);
     SetParam(LEfx, 'tone_hz', 2600.0 + LRig.DriveTone * 4600.0, ASampleRate);
-    SetParam(LEfx, 'low_cut_hz', 160.0, ASampleRate);
+    SetParam(LEfx, 'low_cut_hz', 180.0, ASampleRate);
     SetParam(LEfx, 'wow_depth', 0.16 + LRig.TapeWarmth * 0.35, ASampleRate);
     SetParam(LEfx, 'drive', 0.18 + LRig.TapeWarmth * 0.28, ASampleRate);
-    SetParam(LEfx, 'mix', LRig.DelayMix * 0.75, ASampleRate);
+    SetParam(LEfx, 'mix', LRig.DelayMix * 0.72, ASampleRate);
     PushEffect(LEfx);
   end;
 
@@ -867,12 +867,12 @@ begin
     SetParam(LEfx, 'decay_seconds', 0.55 + LRig.ReverbDecay * 6.2, ASampleRate);
     SetParam(LEfx, 'pre_delay_ms', 14.0 + LRig.ReverbDecay * 32.0, ASampleRate);
     SetParam(LEfx, 'damping', 0.48 - LRig.ReverbShimmer * 0.25, ASampleRate);
-    SetParam(LEfx, 'low_cut_hz', 170.0, ASampleRate);
+    SetParam(LEfx, 'low_cut_hz', 180.0, ASampleRate);
     SetParam(LEfx, 'duck_depth', 0.24, ASampleRate);
     SetParam(LEfx, 'duck_release_ms', 180.0, ASampleRate);
     SetParam(LEfx, 'shimmer', LRig.ReverbShimmer, ASampleRate);
-    SetParam(LEfx, 'width', 0.92, ASampleRate);
-    SetParam(LEfx, 'mix', LRig.ReverbMix * 0.80, ASampleRate);
+    SetParam(LEfx, 'width', 0.80, ASampleRate);
+    SetParam(LEfx, 'mix', LRig.ReverbMix * 0.76, ASampleRate);
     PushEffect(LEfx);
   end;
 
@@ -901,8 +901,14 @@ begin
     if Abs(LRig.StereoWidth - 0.50) >= 0.06 then
     begin
       LEfx := DefaultCatalogEffect(ceStereoWidth);
-      SetParam(LEfx, 'mono_below_hz', 140.0, ASampleRate);
-      SetParam(LEfx, 'width', 0.30 + LRig.StereoWidth * 1.45, ASampleRate);
+      { Anchor low fundamentals (<165 Hz) mono and apply a smooth mono-safe
+        width curve (0.50 -> 1.00, 1.00 -> 1.45, guarded by TStereoWidthEffect). }
+      SetParam(LEfx, 'mono_below_hz', 165.0, ASampleRate);
+      if LRig.StereoWidth <= 0.50 then
+        LValDb := 0.30 + LRig.StereoWidth * 1.40
+      else
+        LValDb := 1.00 + (LRig.StereoWidth - 0.50) * 0.90;
+      SetParam(LEfx, 'width', LValDb, ASampleRate);
       PushEffect(LEfx);
     end;
   end;
@@ -914,9 +920,38 @@ procedure AppendToneRigEffects(var AEffects: TCatalogEffectRecipes;
 var
   LAdded: TCatalogEffectRecipes;
   I, LBase: Integer;
+  LHasDrive, LHasReverb, LHasDelay, LHasWidth: Boolean;
 begin
   LAdded := BuildToneRigPostEffects(ARig, AIsPhysicalStem, ASampleRate);
   if Length(LAdded) = 0 then Exit;
+  if not AIsPhysicalStem then
+  begin
+    LHasDrive := False;
+    LHasReverb := False;
+    LHasDelay := False;
+    LHasWidth := False;
+    for I := 0 to High(LAdded) do
+      case LAdded[I].Settings.Kind of
+        ceAmpCab, ceDrive: LHasDrive := True;
+        ceBloomReverb, ceReverb: LHasReverb := True;
+        ceTapeEcho, ceDelay: LHasDelay := True;
+        ceStereoWidth: LHasWidth := True;
+      end;
+    { Avoid double-stacking a second amp/cab, reverb, delay, or widener on top of
+      default mix-bus stages (which caused reverb-into-fuzz mud, stereo phase
+      cancellation, and wasted 2x AmpCab/FDN CPU) while keeping AdaptiveTimbre/EQ. }
+    for I := 0 to High(AEffects) do
+    begin
+      if LHasDrive and (AEffects[I].Settings.Kind = ceAmpCab) then
+        AEffects[I].Bypass := True
+      else if LHasReverb and (AEffects[I].Settings.Kind in [ceReverb, ceBloomReverb]) then
+        AEffects[I].Bypass := True
+      else if LHasDelay and (AEffects[I].Settings.Kind in [ceDelay, ceTapeEcho]) then
+        AEffects[I].Bypass := True
+      else if LHasWidth and (AEffects[I].Settings.Kind = ceStereoWidth) then
+        AEffects[I].Bypass := True;
+    end;
+  end;
   LBase := Length(AEffects);
   for I := 0 to High(LAdded) do
   begin
@@ -941,6 +976,11 @@ begin
   if Length(LRecipes) = 0 then Exit;
   LChain := CreateCatalogEffectChain(ASampleRate, LRecipes);
   try
+    { Guard stereo width dynamically against negative mono correlation even on
+      already-wide physical or stereo-FX-processed stems. }
+    for F := 0 to LChain.EffectCount - 1 do
+      if LChain.EffectAt(F) is TStereoWidthEffect then
+        TStereoWidthEffect(LChain.EffectAt(F)).SetMaxSideRatio(0.72);
     for F := 0 to AFrameCount - 1 do
     begin
       LChain.Process(Double(ASamples[F * 2]), Double(ASamples[F * 2 + 1]), LOutL, LOutR);

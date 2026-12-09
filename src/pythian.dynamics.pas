@@ -50,6 +50,11 @@ type
     FSettings: TCompressorSettings;
     FAttack: Double;
     FRelease: Double;
+    FMakeupGain: Double;
+    FLinearKneeLo: Double;
+    FSlope: Double;
+    FHalfKnee: Double;
+    FInvTwoKnee: Double;
     FReductionDb: Double;
   public
     constructor Create(const ASampleRate: Integer; const ASettings: TCompressorSettings);
@@ -146,8 +151,9 @@ type
     constructor Create(const ASampleRate: Integer; const AInitialGain, ATimeSeconds: Double);
     procedure Reset;
     procedure SetTarget(const AGain: Double);
-    function Next: Double;
+    function Next: Double; inline;
     property Current: Double read FCurrent;
+    property Target: Double read FTarget;
   end;
 
 function DefaultCompressorSettings: TCompressorSettings;
@@ -155,19 +161,61 @@ procedure ValidateCompressor(const ASettings: TCompressorSettings);
 function CompressorReductionDb(const AInputDb: Double;
   const ASettings: TCompressorSettings): Double;
 
+{ Fast IEEE-754 finite + dynamics-magnitude check without FPU NaN traps or
+  managed string / SEH overhead on the per-sample hot path. }
+function IsFiniteDoubleFast(const AValue: Double): Boolean; inline;
+function IsWithinDynamicsMagnitude(const AValue: Double): Boolean; inline;
+
 implementation
 
 uses
   Math,
   pythian.audio;
 
-procedure CheckMagnitude(const AValue: Double);
+const
+  CDynamicsLn10Over20 = 0.11512925464970228420;
+  {$ifndef pas2js}
+  CMaxDynamicsMagnitudeBits = QWord($54B249AD2594C37D); { IEEE-754 binary64 for 1E100 }
+  {$endif}
+
+function IsFiniteDoubleFast(const AValue: Double): Boolean; inline;
+begin
+  {$ifndef pas2js}
+  {$ifdef ENDIAN_LITTLE}
+  Result := (PQWord(@AValue)^ and QWord($7FF0000000000000)) <> QWord($7FF0000000000000);
+  {$else}
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
+  {$endif}
+  {$else}
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
+  {$endif}
+end;
+
+function IsWithinDynamicsMagnitude(const AValue: Double): Boolean; inline;
+begin
+  {$ifndef pas2js}
+  {$ifdef ENDIAN_LITTLE}
+  Result := (PQWord(@AValue)^ and QWord($7FFFFFFFFFFFFFFF)) <= CMaxDynamicsMagnitudeBits;
+  {$else}
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue)) and
+    (Abs(AValue) <= MaximumDynamicsMagnitude);
+  {$endif}
+  {$else}
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue)) and
+    (Abs(AValue) <= MaximumDynamicsMagnitude);
+  {$endif}
+end;
+
+procedure RaiseDynamicsMagnitudeError(const AValue: Double);
 begin
   RequireFinite(AValue, 'Dynamics sample');
-  if Abs(AValue) > MaximumDynamicsMagnitude then
-  begin
-    raise EAudio.Create('Dynamics sample exceeds magnitude bound');
-  end;
+  raise EAudio.Create('Dynamics sample exceeds magnitude bound');
+end;
+
+procedure CheckMagnitude(const AValue: Double); inline;
+begin
+  if not IsWithinDynamicsMagnitude(AValue) then
+    RaiseDynamicsMagnitudeError(AValue);
 end;
 
 function TimeCoefficient(const ASampleRate: Integer; const ASeconds: Double): Double;
@@ -274,20 +322,33 @@ begin
   FSettings := ASettings;
   FAttack := LAttack;
   FRelease := LRelease;
+  FMakeupGain := Power(10.0, ASettings.MakeupDb / 20.0);
+  FHalfKnee := ASettings.KneeDb * 0.5;
+  if ASettings.KneeDb > 0.0 then
+    FInvTwoKnee := 0.5 / ASettings.KneeDb
+  else
+    FInvTwoKnee := 0.0;
+  FSlope := 1.0 - 1.0 / ASettings.Ratio;
+  FLinearKneeLo := Power(10.0, (ASettings.ThresholdDb - FHalfKnee) / 20.0);
 end;
 
 procedure TStereoCompressor.Process(const ALeft, ARight: Double;
   out AOutputLeft, AOutputRight: Double);
+var
+  LDet: Double;
 begin
   CheckMagnitude(ALeft);
   CheckMagnitude(ARight);
-  ProcessSidechain(ALeft, ARight, Max(Abs(ALeft), Abs(ARight)), AOutputLeft, AOutputRight);
+  LDet := Abs(ALeft);
+  if Abs(ARight) > LDet then LDet := Abs(ARight);
+  ProcessSidechain(ALeft, ARight, LDet, AOutputLeft, AOutputRight);
 end;
 
 procedure TStereoCompressor.ProcessSidechain(const ALeft, ARight,
   ADetectorMagnitude: Double; out AOutputLeft, AOutputRight: Double);
 var
   LDetectorDb: Double;
+  LOver: Double;
   LTarget: Double;
   LCoefficient: Double;
   LReduction: Double;
@@ -299,22 +360,48 @@ begin
   CheckMagnitude(ARight);
   CheckMagnitude(ADetectorMagnitude);
   if ADetectorMagnitude < 0 then
-  begin
     raise EAudio.Create('Sidechain magnitude must be nonnegative');
-  end;
-  LDetectorDb := -300;
-  if ADetectorMagnitude > 1E-15 then
+
+  { Fast path when below knee threshold and release has completely settled:
+    zero Log10, zero Exp/Power! Exact bit-equivalent to static reduction = 0. }
+  if (FReductionDb <= 1e-12) and (ADetectorMagnitude <= FLinearKneeLo) then
   begin
-    LDetectorDb := 20 * Log10(ADetectorMagnitude);
+    LLeft := ALeft * FMakeupGain;
+    LRight := ARight * FMakeupGain;
+    CheckMagnitude(LLeft);
+    CheckMagnitude(LRight);
+    FReductionDb := 0.0;
+    AOutputLeft := LLeft;
+    AOutputRight := LRight;
+    Exit;
   end;
-  LTarget := StaticReduction(LDetectorDb, FSettings);
-  LCoefficient := FRelease;
+
+  if ADetectorMagnitude <= FLinearKneeLo then
+    LTarget := 0.0
+  else
+  begin
+    LDetectorDb := 20.0 * Log10(ADetectorMagnitude);
+    LOver := LDetectorDb - FSettings.ThresholdDb;
+    if LOver <= -FHalfKnee then
+      LTarget := 0.0
+    else if (FHalfKnee > 0.0) and (LOver < FHalfKnee) then
+      LTarget := FSlope * Sqr(LOver + FHalfKnee) * FInvTwoKnee
+    else
+      LTarget := FSlope * LOver;
+  end;
+
   if LTarget > FReductionDb then
+    LCoefficient := FAttack
+  else
+    LCoefficient := FRelease;
+  LReduction := LCoefficient * FReductionDb + (1.0 - LCoefficient) * LTarget;
+  if LReduction < 1e-15 then
   begin
-    LCoefficient := FAttack;
-  end;
-  LReduction := LCoefficient * FReductionDb + (1 - LCoefficient) * LTarget;
-  LGain := Power(10, (FSettings.MakeupDb - LReduction) / 20);
+    LReduction := 0.0;
+    LGain := FMakeupGain;
+  end
+  else
+    LGain := Exp((FSettings.MakeupDb - LReduction) * CDynamicsLn10Over20);
   LLeft := ALeft * LGain;
   LRight := ARight * LGain;
   CheckMagnitude(LLeft);
@@ -353,14 +440,26 @@ var
 begin
   CheckMagnitude(ALeft);
   CheckMagnitude(ARight);
-  LPeak := Max(Abs(ALeft), Abs(ARight));
-  LGain := 1 - FRelease * (1 - FGain);
+  LPeak := Abs(ALeft);
+  if Abs(ARight) > LPeak then LPeak := Abs(ARight);
+  if (FGain = 1.0) and (LPeak <= FCeiling) then
+  begin
+    AOutputLeft := ALeft;
+    AOutputRight := ARight;
+    Exit;
+  end;
+  LGain := 1.0 - FRelease * (1.0 - FGain);
   if LPeak > FCeiling then
   begin
-    LGain := Min(LGain, FCeiling / LPeak);
-  end;
-  LLeft := Max(-FCeiling, Min(FCeiling, ALeft * LGain));
-  LRight := Max(-FCeiling, Min(FCeiling, ARight * LGain));
+    if (FCeiling / LPeak) < LGain then
+      LGain := FCeiling / LPeak;
+  end
+  else if (1.0 - LGain) < 1e-12 then
+    LGain := 1.0;
+  LLeft := ALeft * LGain;
+  if LLeft > FCeiling then LLeft := FCeiling else if LLeft < -FCeiling then LLeft := -FCeiling;
+  LRight := ARight * LGain;
+  if LRight > FCeiling then LRight := FCeiling else if LRight < -FCeiling then LRight := -FCeiling;
   FGain := LGain;
   AOutputLeft := LLeft;
   AOutputRight := LRight;
@@ -654,7 +753,8 @@ end;
 
 function TGainSmoother.Next: Double;
 begin
-  FCurrent := FTarget + FCoefficient * (FCurrent - FTarget);
+  if FCurrent <> FTarget then
+    FCurrent := FTarget + FCoefficient * (FCurrent - FTarget);
   Result := FCurrent;
 end;
 

@@ -559,7 +559,7 @@ begin
           LOutputs[LTap][LIndex * 2] := LFrame.Left;
           LOutputs[LTap][LIndex * 2 + 1] := LFrame.Right;
         end;
-        if ((LIndex + 1) mod 256 = 0) then
+        if Assigned(AProgress) and (((LIndex + 1) and 255) = 0) then
         begin
           ReportWork(AProgress, 'instrument_stream_render', wuFrames,
             FPosition + LIndex + 1, FFrameCount);

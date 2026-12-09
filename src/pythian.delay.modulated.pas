@@ -52,6 +52,8 @@ type
     FLeftDelay: TAutomationCurve;
     FRightDelay: TAutomationCurve;
     FFrame: Int64;
+    FActive: Boolean;
+    FQuietFrames: Integer;
   public
     constructor Create(const ASampleRate: Integer; const ASettings: TModulatedDelaySettings;
       const ALeftDelay, ARightDelay: TAutomationCurve);
@@ -60,6 +62,7 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
     property ProcessedFrames: Int64 read FFrame;
   end;
 
@@ -70,13 +73,16 @@ uses
   pythian.audio,
   pythian.dynamics;
 
-procedure CheckMagnitude(const AValue: Double);
+procedure RaiseModDelayMagnitudeError(const AValue: Double);
 begin
   RequireFinite(AValue, 'Modulated delay sample');
-  if Abs(AValue) > MaximumDynamicsMagnitude then
-  begin
-    raise EAudio.Create('Modulated delay sample exceeds magnitude bound');
-  end;
+  raise EAudio.Create('Modulated delay sample exceeds magnitude bound');
+end;
+
+procedure CheckMagnitude(const AValue: Double); inline;
+begin
+  if not IsWithinDynamicsMagnitude(AValue) then
+    RaiseModDelayMagnitudeError(AValue);
 end;
 
 constructor TModulatedDelayEffect.Create(const ASampleRate: Integer;
@@ -122,6 +128,13 @@ begin
   FLeft.Reset;
   FRight.Reset;
   FFrame := 0;
+  FActive := False;
+  FQuietFrames := 0;
+end;
+
+function TModulatedDelayEffect.IsSilent: Boolean;
+begin
+  Result := not FActive;
 end;
 
 procedure TModulatedDelayEffect.Process(const ALeft, ARight: Double;
@@ -137,8 +150,13 @@ begin
   CheckMagnitude(ALeft);
   CheckMagnitude(ARight);
   if FFrame = High(Int64) then
-  begin
     raise EAudio.Create('Modulated delay control clock exhausted');
+  if (not FActive) and (ALeft = 0.0) and (ARight = 0.0) then
+  begin
+    Inc(FFrame);
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
   end;
   LDelayedLeft := FLeft.Read(FLeftDelay.ValueAt(FFrame));
   LDelayedRight := FRight.Read(FRightDelay.ValueAt(FFrame));
@@ -153,6 +171,22 @@ begin
   FLeft.Push(LNextLeft);
   FRight.Push(LNextRight);
   Inc(FFrame);
+  if (ALeft <> 0.0) or (ARight <> 0.0) or (Abs(LNextLeft) > 1e-22) or (Abs(LNextRight) > 1e-22) then
+  begin
+    FActive := True;
+    FQuietFrames := 0;
+  end
+  else
+  begin
+    Inc(FQuietFrames);
+    if FQuietFrames > FSettings.MaximumDelayFrames + 64 then
+    begin
+      FLeft.Reset;
+      FRight.Reset;
+      FActive := False;
+      FQuietFrames := 0;
+    end;
+  end;
   AOutputLeft := LOutputLeft;
   AOutputRight := LOutputRight;
 end;

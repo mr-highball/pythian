@@ -98,9 +98,13 @@ type
   TFdnReverbEffect = class(TAudioEffect)
   strict private
     FSettings: TFdnReverbSettings;
-    FEarlyLineL: TFractionalDelayLine;
-    FEarlyLineR: TFractionalDelayLine;
-    FLine: array[0..FdnReverbLineCount - 1] of TFractionalDelayLine;
+    FEarlyBufL: array of Double;
+    FEarlyBufR: array of Double;
+    FEarlyLen: Integer;
+    FEarlyPos: Integer;
+    FLineBuf: array[0..FdnReverbLineCount - 1] of array of Double;
+    FLineLen: array[0..FdnReverbLineCount - 1] of Integer;
+    FLinePos: array[0..FdnReverbLineCount - 1] of Integer;
     FFeedback: array[0..FdnReverbLineCount - 1] of Double;
     FDampState: array[0..FdnReverbLineCount - 1] of Double;
     FHpPrevIn: array[0..FdnReverbLineCount - 1] of Double;
@@ -108,6 +112,15 @@ type
     FModDepthFrames: array[0..FdnReverbLineCount - 1] of Double;
     FModRateHz: array[0..FdnReverbLineCount - 1] of Double;
     FModInitCycle: array[0..FdnReverbLineCount - 1] of Double;
+    FModCos: array[0..FdnReverbLineCount - 1] of Double;
+    FModSin: array[0..FdnReverbLineCount - 1] of Double;
+    FModCosInc: array[0..FdnReverbLineCount - 1] of Double;
+    FModSinInc: array[0..FdnReverbLineCount - 1] of Double;
+    FModRenormCounter: Integer;
+    FModPhasorsSynced: Boolean;
+    FOneMinusDamping: Double;
+    FDirect: Double;
+    FCross: Double;
     FHpEnabled: Boolean;
     FHpPole: Double;
     FHpGain: Double;
@@ -120,7 +133,11 @@ type
     FEarlyHpStateR: Double;
     FErOutGain: Double;
     FErFeedGain: Double;
+    FMaxDelaySpan: Integer;
+    FActive: Boolean;
+    FQuietFrames: Integer;
     FFrame: Int64;
+    procedure SyncModPhasors;
   public
     constructor Create(const ASampleRate: Integer; const ASettings: TFdnReverbSettings);
     destructor Destroy; override;
@@ -128,6 +145,7 @@ type
     procedure Process(const ALeft, ARight: Double;
       out AOutputLeft, AOutputRight: Double); override;
     function FrameCost: Integer; override;
+    function IsSilent: Boolean; override;
   end;
 
 { Mutually prime FDN tank and early reflection delays scaled to sample rate. }
@@ -140,13 +158,16 @@ uses
   pythian.audio,
   pythian.dynamics;
 
-procedure CheckMagnitude(const AValue: Double);
+procedure RaiseReverbMagnitudeError(const AValue: Double);
 begin
   RequireFinite(AValue, 'Reverb sample');
-  if Abs(AValue) > MaximumDynamicsMagnitude then
-  begin
-    raise EAudio.Create('Reverb sample exceeds magnitude bound');
-  end;
+  raise EAudio.Create('Reverb sample exceeds magnitude bound');
+end;
+
+procedure CheckMagnitude(const AValue: Double); inline;
+begin
+  if not IsWithinDynamicsMagnitude(AValue) then
+    RaiseReverbMagnitudeError(AValue);
 end;
 
 function DefaultReverbSettings(const ASampleRate: Integer): TReverbSettings;
@@ -523,67 +544,110 @@ begin
     FHpPole := 0.0;
     FHpGain := 1.0;
   end;
+  FOneMinusDamping := 1.0 - FSettings.Damping;
+  FDirect := (1.0 + FSettings.Width) * 0.5;
+  FCross := (1.0 - FSettings.Width) * 0.5;
   FEarlyAirCoeff := 1.0 - Exp(-2.0 * Pi * Min(6200.0, ASampleRate * 0.40) / ASampleRate);
   FErOutGain := 0.28 + 0.30 * FSettings.Diffusion;
   FErFeedGain := 0.35 * FSettings.Diffusion;
   LRequestedMod := FSettings.ModDepthMs * ASampleRate / 1000.0;
-  try
-    FEarlyLineL := TFractionalDelayLine.Create(LMaxEarly);
-    FEarlyLineR := TFractionalDelayLine.Create(LMaxEarly);
-    for LIndex := 0 to FdnReverbLineCount - 1 do
+  FEarlyLen := LMaxEarly + 1;
+  SetLength(FEarlyBufL, FEarlyLen);
+  SetLength(FEarlyBufR, FEarlyLen);
+  FMaxDelaySpan := LMaxEarly;
+  for LIndex := 0 to FdnReverbLineCount - 1 do
+  begin
+    FFeedback[LIndex] := Power(10.0,
+      -3.0 * (FSettings.LineFrames[LIndex] / ASampleRate) / FSettings.DecaySeconds);
+    if CModActive[LIndex] and (LRequestedMod > 0.0) then
     begin
-      FFeedback[LIndex] := Power(10.0,
-        -3.0 * (FSettings.LineFrames[LIndex] / ASampleRate) / FSettings.DecaySeconds);
-      if CModActive[LIndex] and (LRequestedMod > 0.0) then
-      begin
-        FModDepthFrames[LIndex] := Min(LRequestedMod,
-          Max(0.0, (FSettings.LineFrames[LIndex] - 1.5) * 0.5));
-        FModRateHz[LIndex] := CModRatesHz[LIndex];
-        FModInitCycle[LIndex] := CModPhases[LIndex];
-      end
-      else
-      begin
-        FModDepthFrames[LIndex] := 0.0;
-        FModRateHz[LIndex] := 0.0;
-        FModInitCycle[LIndex] := 0.0;
-      end;
-      LCapacity := FSettings.LineFrames[LIndex] + Ceil(FModDepthFrames[LIndex]) + 2;
-      FLine[LIndex] := TFractionalDelayLine.Create(LCapacity);
-    end;
-  except
-    for LIndex := 0 to FdnReverbLineCount - 1 do
+      FModDepthFrames[LIndex] := Min(LRequestedMod,
+        Max(0.0, (FSettings.LineFrames[LIndex] - 1.5) * 0.5));
+      FModRateHz[LIndex] := CModRatesHz[LIndex];
+      FModInitCycle[LIndex] := CModPhases[LIndex];
+      FModCosInc[LIndex] := Cos(2.0 * Pi * FModRateHz[LIndex] / ASampleRate);
+      FModSinInc[LIndex] := Sin(2.0 * Pi * FModRateHz[LIndex] / ASampleRate);
+    end
+    else
     begin
-      FLine[LIndex].Free;
+      FModDepthFrames[LIndex] := 0.0;
+      FModRateHz[LIndex] := 0.0;
+      FModInitCycle[LIndex] := 0.0;
+      FModCosInc[LIndex] := 1.0;
+      FModSinInc[LIndex] := 0.0;
     end;
-    FEarlyLineR.Free;
-    FEarlyLineL.Free;
-    raise;
+    LCapacity := FSettings.LineFrames[LIndex] + Ceil(FModDepthFrames[LIndex]) + 2;
+    FLineLen[LIndex] := LCapacity + 1;
+    SetLength(FLineBuf[LIndex], FLineLen[LIndex]);
+    if LCapacity > FMaxDelaySpan then
+      FMaxDelaySpan := LCapacity;
   end;
   Reset;
 end;
 
 destructor TFdnReverbEffect.Destroy;
+begin
+  inherited Destroy;
+end;
+
+procedure TFdnReverbEffect.SyncModPhasors;
 var
   LIndex: Integer;
+  LCycle, LRad: Double;
 begin
   for LIndex := 0 to FdnReverbLineCount - 1 do
   begin
-    FLine[LIndex].Free;
+    if FModDepthFrames[LIndex] > 0.0 then
+    begin
+      LCycle := FFrame * FModRateHz[LIndex] / SampleRate + FModInitCycle[LIndex];
+      LCycle := LCycle - Floor(LCycle);
+      LRad := 2.0 * Pi * LCycle;
+      FModCos[LIndex] := Cos(LRad);
+      FModSin[LIndex] := Sin(LRad);
+    end
+    else
+    begin
+      FModCos[LIndex] := 1.0;
+      FModSin[LIndex] := 0.0;
+    end;
   end;
-  FEarlyLineR.Free;
-  FEarlyLineL.Free;
-  inherited Destroy;
+  FModRenormCounter := 0;
+  FModPhasorsSynced := True;
 end;
 
 procedure TFdnReverbEffect.Reset;
 var
   LIndex: Integer;
+  {$ifdef pas2js}
+  J: Integer;
+  {$endif}
 begin
-  FEarlyLineL.Reset;
-  FEarlyLineR.Reset;
+  if FEarlyLen > 0 then
+  begin
+    {$ifndef pas2js}
+    FillChar(FEarlyBufL[0], FEarlyLen * SizeOf(Double), 0);
+    FillChar(FEarlyBufR[0], FEarlyLen * SizeOf(Double), 0);
+    {$else}
+    for J := 0 to FEarlyLen - 1 do
+    begin
+      FEarlyBufL[J] := 0.0;
+      FEarlyBufR[J] := 0.0;
+    end;
+    {$endif}
+  end;
+  FEarlyPos := 0;
   for LIndex := 0 to FdnReverbLineCount - 1 do
   begin
-    FLine[LIndex].Reset;
+    if FLineLen[LIndex] > 0 then
+    begin
+      {$ifndef pas2js}
+      FillChar(FLineBuf[LIndex][0], FLineLen[LIndex] * SizeOf(Double), 0);
+      {$else}
+      for J := 0 to FLineLen[LIndex] - 1 do
+        FLineBuf[LIndex][J] := 0.0;
+      {$endif}
+    end;
+    FLinePos[LIndex] := 0;
     FDampState[LIndex] := 0.0;
     FHpPrevIn[LIndex] := 0.0;
     FHpState[LIndex] := 0.0;
@@ -595,30 +659,36 @@ begin
   FEarlyHpStateL := 0.0;
   FEarlyHpStateR := 0.0;
   FFrame := 0;
+  FActive := False;
+  FQuietFrames := 0;
+  SyncModPhasors;
+end;
+
+function TFdnReverbEffect.IsSilent: Boolean;
+begin
+  Result := not FActive;
 end;
 
 procedure TFdnReverbEffect.Process(const ALeft, ARight: Double;
   out AOutputLeft, AOutputRight: Double);
 const
   CInvSqrt8 = 0.3535533905932737622;
-  CEarlyGain: array[0..FdnEarlyTapCount - 1] of Double =
-    (0.38, 0.32, 0.27, 0.22, 0.18, 0.14);
-  CEarlyPanL: array[0..FdnEarlyTapCount - 1] of Double =
-    (0.85, -0.25, 0.80, 0.35, -0.75, -0.40);
-  CEarlyPanR: array[0..FdnEarlyTapCount - 1] of Double =
-    (0.25, 0.85, -0.35, -0.80, 0.40, -0.75);
+  CEarlyGainL: array[0..FdnEarlyTapCount - 1] of Double =
+    (0.38 * 0.85, 0.32 * -0.25, 0.27 * 0.80, 0.22 * 0.35, 0.18 * -0.75, 0.14 * -0.40);
+  CEarlyGainR: array[0..FdnEarlyTapCount - 1] of Double =
+    (0.38 * 0.25, 0.32 * 0.85, 0.27 * -0.35, 0.22 * -0.80, 0.18 * 0.40, 0.14 * -0.75);
   CEarlySourceRWeight: array[0..FdnEarlyTapCount - 1] of Double =
     (0.25, 0.75, 0.25, 0.75, 0.25, 0.75);
   CInSign: array[0..FdnReverbLineCount - 1] of Double =
     (0.5, 0.5, -0.5, 0.5, 0.5, -0.5, -0.5, -0.5);
 var
-  LIndex: Integer;
-  LTapL, LTapR, LSrc: Double;
+  LIndex, LReadIdx, LOlderIdx, LWhole, LLen: Integer;
+  LTapL, LTapR, LSrc, LFrac: Double;
   LEarlyRawL, LEarlyRawR: Double;
   LNextEarlyLpL, LNextEarlyLpR: Double;
   LNextEarlyHpL, LNextEarlyHpR: Double;
   LTankInL, LTankInR: Double;
-  LDelay, LCycle: Double;
+  LDelay, LNextCos, LNextSin, LInvMag, LMaxAbs: Double;
   LDelayed: array[0..FdnReverbLineCount - 1] of Double;
   LNextDamp: array[0..FdnReverbLineCount - 1] of Double;
   LNextHp: array[0..FdnReverbLineCount - 1] of Double;
@@ -629,78 +699,87 @@ var
   LB0, LB1, LB2, LB3, LB4, LB5, LB6, LB7: Double;
   LTankOutL, LTankOutR: Double;
   LWetL, LWetR: Double;
-  LDirect, LCross: Double;
   LOutL, LOutR: Double;
 begin
   CheckMagnitude(ALeft);
   CheckMagnitude(ARight);
   if FFrame = High(Int64) then
-  begin
     raise EAudio.Create('FDN reverb modulation clock exhausted');
-  end;
 
-  { 1. 6-tap mutually-prime stereo early reflections with gentle air rolloff + low-cut }
+  { Exact quiescence fast path: skips all 6 ER taps + 8 FDN lines when idle }
+  if (not FActive) and (ALeft = 0.0) and (ARight = 0.0) then
+  begin
+    Inc(FFrame);
+    FModPhasorsSynced := False;
+    AOutputLeft := 0.0;
+    AOutputRight := 0.0;
+    Exit;
+  end;
+  if not FModPhasorsSynced then
+    SyncModPhasors;
+
+  { 1. 6-tap mutually-prime stereo early reflections with direct integer ring reads }
   LEarlyRawL := 0.0;
   LEarlyRawR := 0.0;
   for LIndex := 0 to FdnEarlyTapCount - 1 do
   begin
-    LTapL := FEarlyLineL.Read(FSettings.EarlyTapFrames[LIndex]);
-    LTapR := FEarlyLineR.Read(FSettings.EarlyTapFrames[LIndex]);
-    LSrc := (1.0 - CEarlySourceRWeight[LIndex]) * LTapL +
-      CEarlySourceRWeight[LIndex] * LTapR;
-    LEarlyRawL := LEarlyRawL + CEarlyGain[LIndex] * CEarlyPanL[LIndex] * LSrc;
-    LEarlyRawR := LEarlyRawR + CEarlyGain[LIndex] * CEarlyPanR[LIndex] * LSrc;
+    LReadIdx := FEarlyPos - FSettings.EarlyTapFrames[LIndex];
+    if LReadIdx < 0 then Inc(LReadIdx, FEarlyLen);
+    LTapL := FEarlyBufL[LReadIdx];
+    LTapR := FEarlyBufR[LReadIdx];
+    LSrc := LTapL + CEarlySourceRWeight[LIndex] * (LTapR - LTapL);
+    LEarlyRawL := LEarlyRawL + CEarlyGainL[LIndex] * LSrc;
+    LEarlyRawR := LEarlyRawR + CEarlyGainR[LIndex] * LSrc;
   end;
   LNextEarlyLpL := FEarlyLpL + FEarlyAirCoeff * (LEarlyRawL - FEarlyLpL);
   LNextEarlyLpR := FEarlyLpR + FEarlyAirCoeff * (LEarlyRawR - FEarlyLpR);
   if FHpEnabled then
   begin
-    LNextEarlyHpL := FHpGain * (LNextEarlyLpL - FEarlyHpPrevInL) +
-      FHpPole * FEarlyHpStateL;
-    LNextEarlyHpR := FHpGain * (LNextEarlyLpR - FEarlyHpPrevInR) +
-      FHpPole * FEarlyHpStateR;
+    LNextEarlyHpL := FHpGain * (LNextEarlyLpL - FEarlyHpPrevInL) + FHpPole * FEarlyHpStateL;
+    LNextEarlyHpR := FHpGain * (LNextEarlyLpR - FEarlyHpPrevInR) + FHpPole * FEarlyHpStateR;
   end
   else
   begin
     LNextEarlyHpL := LNextEarlyLpL;
     LNextEarlyHpR := LNextEarlyLpR;
   end;
-  CheckMagnitude(LNextEarlyLpL);
-  CheckMagnitude(LNextEarlyLpR);
-  CheckMagnitude(LNextEarlyHpL);
-  CheckMagnitude(LNextEarlyHpR);
 
   LTankInL := ALeft + FErFeedGain * LNextEarlyHpL;
   LTankInR := ARight + FErFeedGain * LNextEarlyHpR;
   CheckMagnitude(LTankInL);
   CheckMagnitude(LTankInR);
 
-  { 2. Read 8 modulated FDN lines, damp highs, cut low-end mud, scale by RT60 }
+  { 2. Read 8 modulated FDN lines (direct ring buffers + phasor LFO, zero Sin/Floor!) }
+  LMaxAbs := Abs(LNextEarlyHpL);
+  if Abs(LNextEarlyHpR) > LMaxAbs then LMaxAbs := Abs(LNextEarlyHpR);
   for LIndex := 0 to FdnReverbLineCount - 1 do
   begin
-    LDelay := FSettings.LineFrames[LIndex];
+    LLen := FLineLen[LIndex];
     if FModDepthFrames[LIndex] > 0.0 then
     begin
-      LCycle := FFrame * FModRateHz[LIndex] / SampleRate + FModInitCycle[LIndex];
-      LCycle := LCycle - Floor(LCycle);
-      LDelay := LDelay + FModDepthFrames[LIndex] * Sin(2.0 * Pi * LCycle);
-    end;
-    LDelayed[LIndex] := FLine[LIndex].Read(LDelay);
-    LNextDamp[LIndex] := (1.0 - FSettings.Damping) * LDelayed[LIndex] +
-      FSettings.Damping * FDampState[LIndex];
-    if FHpEnabled then
-    begin
-      LNextHp[LIndex] := FHpGain * (LNextDamp[LIndex] - FHpPrevIn[LIndex]) +
-        FHpPole * FHpState[LIndex];
+      LDelay := FSettings.LineFrames[LIndex] + FModDepthFrames[LIndex] * FModSin[LIndex];
+      LWhole := Trunc(LDelay);
+      LFrac := LDelay - LWhole;
+      LReadIdx := FLinePos[LIndex] - LWhole;
+      if LReadIdx < 0 then Inc(LReadIdx, LLen);
+      LOlderIdx := LReadIdx - 1;
+      if LOlderIdx < 0 then Inc(LOlderIdx, LLen);
+      LDelayed[LIndex] := FLineBuf[LIndex][LReadIdx] +
+        LFrac * (FLineBuf[LIndex][LOlderIdx] - FLineBuf[LIndex][LReadIdx]);
     end
     else
     begin
-      LNextHp[LIndex] := LNextDamp[LIndex];
+      LReadIdx := FLinePos[LIndex] - FSettings.LineFrames[LIndex];
+      if LReadIdx < 0 then Inc(LReadIdx, LLen);
+      LDelayed[LIndex] := FLineBuf[LIndex][LReadIdx];
     end;
-    CheckMagnitude(LNextDamp[LIndex]);
-    CheckMagnitude(LNextHp[LIndex]);
+    LNextDamp[LIndex] := FOneMinusDamping * LDelayed[LIndex] + FSettings.Damping * FDampState[LIndex];
+    if FHpEnabled then
+      LNextHp[LIndex] := FHpGain * (LNextDamp[LIndex] - FHpPrevIn[LIndex]) + FHpPole * FHpState[LIndex]
+    else
+      LNextHp[LIndex] := LNextDamp[LIndex];
     LPost[LIndex] := FFeedback[LIndex] * LNextHp[LIndex];
-    CheckMagnitude(LPost[LIndex]);
+    if Abs(LNextHp[LIndex]) > LMaxAbs then LMaxAbs := Abs(LNextHp[LIndex]);
   end;
 
   { 3. Orthogonal 8x8 Fast Walsh-Hadamard Transform (* 1/sqrt(8), strictly energy-preserving) }
@@ -731,53 +810,84 @@ begin
   LMix[6] := (LB2 - LB6) * CInvSqrt8;
   LMix[7] := (LB3 - LB7) * CInvSqrt8;
 
-  for LIndex := 0 to FdnReverbLineCount - 1 do
-  begin
-    if (LIndex and 1) = 0 then
-    begin
-      LNextLine[LIndex] := LMix[LIndex] + CInSign[LIndex] * LTankInL;
-    end
-    else
-    begin
-      LNextLine[LIndex] := LMix[LIndex] + CInSign[LIndex] * LTankInR;
-    end;
-    CheckMagnitude(LNextLine[LIndex]);
-  end;
+  LNextLine[0] := LMix[0] + CInSign[0] * LTankInL;
+  LNextLine[1] := LMix[1] + CInSign[1] * LTankInR;
+  LNextLine[2] := LMix[2] + CInSign[2] * LTankInL;
+  LNextLine[3] := LMix[3] + CInSign[3] * LTankInR;
+  LNextLine[4] := LMix[4] + CInSign[4] * LTankInL;
+  LNextLine[5] := LMix[5] + CInSign[5] * LTankInR;
+  LNextLine[6] := LMix[6] + CInSign[6] * LTankInL;
+  LNextLine[7] := LMix[7] + CInSign[7] * LTankInR;
 
   { 4. Stereo output tapping (even -> L, odd -> R) + early reflections + width }
   LTankOutL := 0.5 * (LNextHp[0] - LNextHp[2] + LNextHp[4] - LNextHp[6]);
   LTankOutR := 0.5 * (LNextHp[1] + LNextHp[3] - LNextHp[5] - LNextHp[7]);
   LWetL := FErOutGain * LNextEarlyHpL + 0.85 * LTankOutL;
   LWetR := FErOutGain * LNextEarlyHpR + 0.85 * LTankOutR;
-  CheckMagnitude(LWetL);
-  CheckMagnitude(LWetR);
 
-  LDirect := (1.0 + FSettings.Width) * 0.5;
-  LCross := (1.0 - FSettings.Width) * 0.5;
-  LOutL := FSettings.DryGain * ALeft +
-    FSettings.WetGain * (LDirect * LWetL + LCross * LWetR);
-  LOutR := FSettings.DryGain * ARight +
-    FSettings.WetGain * (LDirect * LWetR + LCross * LWetL);
+  LOutL := FSettings.DryGain * ALeft + FSettings.WetGain * (FDirect * LWetL + FCross * LWetR);
+  LOutR := FSettings.DryGain * ARight + FSettings.WetGain * (FDirect * LWetR + FCross * LWetL);
   CheckMagnitude(LOutL);
   CheckMagnitude(LOutR);
 
   { 5. Atomic commit: every value passed validation; no allocation or callbacks follow }
-  FEarlyLineL.Push(ALeft);
-  FEarlyLineR.Push(ARight);
+  FEarlyBufL[FEarlyPos] := ALeft;
+  FEarlyBufR[FEarlyPos] := ARight;
+  Inc(FEarlyPos);
+  if FEarlyPos = FEarlyLen then FEarlyPos := 0;
+
   FEarlyLpL := FlushTiny(LNextEarlyLpL);
   FEarlyLpR := FlushTiny(LNextEarlyLpR);
   FEarlyHpPrevInL := FEarlyLpL;
   FEarlyHpPrevInR := FEarlyLpR;
   FEarlyHpStateL := FlushTiny(LNextEarlyHpL);
   FEarlyHpStateR := FlushTiny(LNextEarlyHpR);
+
   for LIndex := 0 to FdnReverbLineCount - 1 do
   begin
-    FLine[LIndex].Push(FlushTiny(LNextLine[LIndex]));
+    FLineBuf[LIndex][FLinePos[LIndex]] := FlushTiny(LNextLine[LIndex]);
+    Inc(FLinePos[LIndex]);
+    if FLinePos[LIndex] = FLineLen[LIndex] then FLinePos[LIndex] := 0;
     FDampState[LIndex] := FlushTiny(LNextDamp[LIndex]);
     FHpPrevIn[LIndex] := FDampState[LIndex];
     FHpState[LIndex] := FlushTiny(LNextHp[LIndex]);
+    if FModDepthFrames[LIndex] > 0.0 then
+    begin
+      LNextCos := FModCos[LIndex] * FModCosInc[LIndex] - FModSin[LIndex] * FModSinInc[LIndex];
+      LNextSin := FModSin[LIndex] * FModCosInc[LIndex] + FModCos[LIndex] * FModSinInc[LIndex];
+      FModCos[LIndex] := LNextCos;
+      FModSin[LIndex] := LNextSin;
+    end;
+  end;
+  Inc(FModRenormCounter);
+  if FModRenormCounter >= 1024 then
+  begin
+    FModRenormCounter := 0;
+    for LIndex := 0 to FdnReverbLineCount - 1 do
+      if FModDepthFrames[LIndex] > 0.0 then
+      begin
+        LInvMag := 1.0 / Sqrt(Max(1e-18, FModCos[LIndex] * FModCos[LIndex] + FModSin[LIndex] * FModSin[LIndex]));
+        FModCos[LIndex] := FModCos[LIndex] * LInvMag;
+        FModSin[LIndex] := FModSin[LIndex] * LInvMag;
+      end;
   end;
   Inc(FFrame);
+
+  if (ALeft <> 0.0) or (ARight <> 0.0) or (LMaxAbs > 1e-22) or (Abs(LOutL) > 1e-22) or (Abs(LOutR) > 1e-22) then
+  begin
+    FActive := True;
+    FQuietFrames := 0;
+  end
+  else
+  begin
+    Inc(FQuietFrames);
+    if FQuietFrames > FMaxDelaySpan + 128 then
+    begin
+      FActive := False;
+      FQuietFrames := 0;
+    end;
+  end;
+
   AOutputLeft := LOutL;
   AOutputRight := LOutR;
 end;
