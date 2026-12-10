@@ -399,6 +399,8 @@ type
     procedure OpenReperfDrumRig;
     procedure HandleDrumRigApplied(const APhysMode: String; const AHasCustomRig: Boolean;
       const ARig: TPhysicalDrumRig);
+    procedure SyncPhysicalSimParent(const APrefix: String);
+    procedure BindPhysicalSimGroup(const APrefix: String; const ASyncReperfDrums: Boolean = False);
     function ReadIsolationMultiGraph(const APartPrefix, ALayerPrefix: String;
       var AMultiGraph: TJSObject; out AHasAnyEnabled: Boolean): Boolean;
     procedure RenderAlbumTile(const AGrid: TJSElement; const AKind, AKey, ATitle,
@@ -5682,7 +5684,7 @@ var
   LResp: TJSResponse;
   LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LTrimAutoSave, LPercKit, LOrchMode, LAuxPerc, LPhysQual: String;
   LDurSec, LSeed, LBpm, LTonic, LBaseWeight, LEvoSteps, LAdaptPct: Integer;
-  LAdaptEnabled, LIsoAnyEnabled: Boolean;
+  LAdaptEnabled, LIsoAnyEnabled, LPhysStrOn, LPhysDrumOn: Boolean;
 begin
   if not FOnline then
   begin
@@ -5720,8 +5722,17 @@ begin
   if SelectEl('learn-aux-perc') <> nil then
     LAuxPerc := LowerCase(Trim(SelectEl('learn-aux-perc').value));
   LPhysQual := 'studio';
-  if AFromLearnPopover and (SelectEl('learn-pop-phys-quality') <> nil) then
-    LPhysQual := LowerCase(Trim(SelectEl('learn-pop-phys-quality').value));
+  LPhysStrOn := True;
+  LPhysDrumOn := True;
+  if AFromLearnPopover then
+  begin
+    if SelectEl('learn-pop-phys-quality') <> nil then
+      LPhysQual := LowerCase(Trim(SelectEl('learn-pop-phys-quality').value));
+    if InputEl('learn-pop-phys-strings') <> nil then
+      LPhysStrOn := InputEl('learn-pop-phys-strings').checked;
+    if InputEl('learn-pop-phys-drums') <> nil then
+      LPhysDrumOn := InputEl('learn-pop-phys-drums').checked;
+  end;
   if AFromLearnPopover then
   begin
     LAdaptEnabled := (InputEl('learn-pop-adapt-enabled') <> nil) and InputEl('learn-pop-adapt-enabled').checked;
@@ -5801,6 +5812,7 @@ begin
        ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
        ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
        (LAdaptEnabled and (LAdaptPct > 0)) or
+       (not LPhysStrOn) or (not LPhysDrumOn) or
        ((LPhysQual <> '') and (LPhysQual <> 'studio')) then
     begin
       if LEvoMg = nil then
@@ -5818,13 +5830,10 @@ begin
         LEvoMg['adaptive_timbre_enabled'] := True;
         LEvoMg['adaptive_timbre_pct'] := LAdaptPct;
       end;
-      if LPhysQual = 'off' then
-        LEvoMg['physical_strings'] := False
-      else if (LPhysQual = 'draft') or (LPhysQual = 'luthiery') then
-      begin
-        LEvoMg['physical_strings'] := True;
+      LEvoMg['physical_strings'] := LPhysStrOn;
+      LEvoMg['physical_drums'] := IfThen(LPhysDrumOn, 'on', 'off');
+      if (LPhysStrOn or LPhysDrumOn) and ((LPhysQual = 'draft') or (LPhysQual = 'studio') or (LPhysQual = 'luthiery')) then
         LEvoMg['physical_quality'] := LPhysQual;
-      end;
       LInst['multi_graph'] := LEvoMg;
     end;
     LJobWrite['instrumental'] := LInst;
@@ -6696,7 +6705,7 @@ var
   LResp: TJSResponse;
   LProjId, LJobId, LOrchMode, LAuxPerc, LPhysQual: String;
   LDurMs, LSeed, I, LEvoSteps, LAdaptPct: Integer;
-  LFormLocked, LAdaptEnabled: Boolean;
+  LFormLocked, LAdaptEnabled, LPhysStrOn, LPhysDrumOn: Boolean;
 begin
   if (not FOnline) or (AStyleId = '') then
   begin
@@ -6779,8 +6788,14 @@ begin
     if LAdaptEnabled and (InputEl('style-gen-adapt-pct') <> nil) then
       LAdaptPct := Max(0, Min(100, StrToIntDef(InputEl('style-gen-adapt-pct').value, 55)));
     LPhysQual := 'studio';
+    LPhysStrOn := True;
+    LPhysDrumOn := True;
     if SelectEl('style-gen-phys-quality') <> nil then
       LPhysQual := LowerCase(Trim(SelectEl('style-gen-phys-quality').value));
+    if InputEl('style-gen-phys-strings') <> nil then
+      LPhysStrOn := InputEl('style-gen-phys-strings').checked;
+    if InputEl('style-gen-phys-drums') <> nil then
+      LPhysDrumOn := InputEl('style-gen-phys-drums').checked;
     LEvoMg := nil;
     if not ReadIsolationMultiGraph('style-part-', 'style-layer-', LEvoMg, LFormLocked) then
     begin
@@ -6791,6 +6806,7 @@ begin
     if (LEvoMg <> nil) or (LEvoSteps > 0) or ((LOrchMode <> '') and (LOrchMode <> 'auto')) or
        ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
        (LAdaptEnabled and (LAdaptPct > 0)) or
+       (not LPhysStrOn) or (not LPhysDrumOn) or
        ((LPhysQual <> '') and (LPhysQual <> 'studio')) then
     begin
       if LEvoMg = nil then
@@ -6806,13 +6822,10 @@ begin
         LEvoMg['adaptive_timbre_enabled'] := True;
         LEvoMg['adaptive_timbre_pct'] := LAdaptPct;
       end;
-      if LPhysQual = 'off' then
-        LEvoMg['physical_strings'] := False
-      else if (LPhysQual = 'draft') or (LPhysQual = 'luthiery') then
-      begin
-        LEvoMg['physical_strings'] := True;
+      LEvoMg['physical_strings'] := LPhysStrOn;
+      LEvoMg['physical_drums'] := IfThen(LPhysDrumOn, 'on', 'off');
+      if (LPhysStrOn or LPhysDrumOn) and ((LPhysQual = 'draft') or (LPhysQual = 'studio') or (LPhysQual = 'luthiery')) then
         LEvoMg['physical_quality'] := LPhysQual;
-      end;
       LJobWrite['multi_graph'] := LEvoMg;
     end;
 
@@ -6896,7 +6909,7 @@ var
   LWrite, LRespObj: TJSObject;
   LEnabledParts, LOrigInsts: TJSArray;
   LResp: TJSResponse;
-  LHarmGuard, LInstsChanged, LAnyPart: Boolean;
+  LHarmGuard, LInstsChanged, LAnyPart, LPhysStrOn, LPhysDrumOn: Boolean;
   LAdaptPct, I: Integer;
   LChk: TJSHTMLInputElement;
 begin
@@ -6918,8 +6931,14 @@ begin
   if SelectEl('reperf-aux-perc') <> nil then
     LAuxPerc := LowerCase(Trim(SelectEl('reperf-aux-perc').value));
   LPhysQual := 'studio';
+  LPhysStrOn := True;
+  LPhysDrumOn := True;
   if SelectEl('reperf-phys-quality') <> nil then
     LPhysQual := LowerCase(Trim(SelectEl('reperf-phys-quality').value));
+  if InputEl('reperf-phys-strings') <> nil then
+    LPhysStrOn := InputEl('reperf-phys-strings').checked;
+  if InputEl('reperf-phys-drums') <> nil then
+    LPhysDrumOn := InputEl('reperf-phys-drums').checked;
   LHarmGuard := True;
   if SelectEl('reperf-harm-guard') <> nil then
     LHarmGuard := LowerCase(Trim(SelectEl('reperf-harm-guard').value)) <> 'off';
@@ -6970,7 +6989,7 @@ begin
   ClearErrorBanner;
   if El('global-job-bar') <> nil then El('global-job-bar').removeAttribute('hidden');
   SetLearnStatus('Re-rendering child WAV from exact score (' +
-    IfThen(LPhysQual = 'off', 'Legacy Synth', 'Physical ' + LPhysQual) +
+    IfThen((not LPhysStrOn) and (not LPhysDrumOn), 'Legacy Synth', 'Physical ' + LPhysQual) +
     IfThen(LHarmGuard, ' · Guard On', ' · Raw Score') + ')…', False, True);
 
   LJobId := 'reperf-' + IntToStr(Round(TJSDate.now)) + '-' + IntToStr(Random(999999));
@@ -6991,13 +7010,10 @@ begin
     LWrite['orchestration_mode'] := LOrchMode;
   if (LAuxPerc <> '') and (LAuxPerc <> 'auto') then
     LWrite['aux_percussion'] := LAuxPerc;
-  if LPhysQual = 'off' then
-    LWrite['physical_strings'] := False
-  else
-  begin
-    LWrite['physical_strings'] := True;
+  LWrite['physical_strings'] := LPhysStrOn;
+  LWrite['physical_drums'] := IfThen(LPhysDrumOn, 'on', 'off');
+  if LPhysStrOn or LPhysDrumOn then
     LWrite['physical_quality'] := LPhysQual;
-  end;
   LWrite['harmonic_clash_guard'] := LHarmGuard;
   LWrite['adaptive_timbre_enabled'] := LAdaptPct > 0;
   LWrite['adaptive_timbre_pct'] := LAdaptPct;
@@ -7009,8 +7025,6 @@ begin
       TStudioToneRigModal.EncodeRigToJS(FReperfToneRigs[0]),
       TStudioToneRigModal.EncodeRigToJS(FReperfToneRigs[1]),
       TStudioToneRigModal.EncodeRigToJS(FReperfToneRigs[2]));
-  if (FReperfPhysDrumsMode = 'on') or (FReperfPhysDrumsMode = 'off') then
-    LWrite['physical_drums'] := FReperfPhysDrumsMode;
   if FReperfHasCustomDrumRig then
     LWrite['drum_rig'] := TStudioDrumRigModal.EncodeRigToJS(FReperfDrumRig);
   if LVarLabel <> '' then
@@ -8873,19 +8887,31 @@ begin
       window.dispatchEvent(TJSEvent.new('pythian-picker-sync'));
     end;
   end;
-  if SelectEl('reperf-phys-quality') <> nil then
+  if isObject(FActiveXRay['physical_modeling']) then
   begin
-    if isObject(FActiveXRay['physical_modeling']) then
+    if InputEl('reperf-phys-strings') <> nil then
+      InputEl('reperf-phys-strings').checked :=
+        JBool(TJSObject(FActiveXRay['physical_modeling']), 'enabled', True);
+    if InputEl('reperf-phys-drums') <> nil then
     begin
-      if not JBool(TJSObject(FActiveXRay['physical_modeling']), 'enabled', True) then
-        SelectEl('reperf-phys-quality').value := 'off'
+      if isObject(TJSObject(FActiveXRay['physical_modeling'])['drums']) then
+        InputEl('reperf-phys-drums').checked :=
+          JBool(TJSObject(TJSObject(FActiveXRay['physical_modeling'])['drums']), 'enabled', True)
       else
-        SelectEl('reperf-phys-quality').value :=
-          LowerCase(Trim(JStr(TJSObject(FActiveXRay['physical_modeling']), 'quality', 'studio')));
-    end
-    else
-      SelectEl('reperf-phys-quality').value := 'studio';
+        InputEl('reperf-phys-drums').checked :=
+          JBool(TJSObject(FActiveXRay['physical_modeling']), 'enabled', True);
+    end;
+    if SelectEl('reperf-phys-quality') <> nil then
+      SelectEl('reperf-phys-quality').value :=
+        LowerCase(Trim(JStr(TJSObject(FActiveXRay['physical_modeling']), 'quality', 'studio')));
+  end
+  else
+  begin
+    if InputEl('reperf-phys-strings') <> nil then InputEl('reperf-phys-strings').checked := True;
+    if InputEl('reperf-phys-drums') <> nil then InputEl('reperf-phys-drums').checked := True;
+    if SelectEl('reperf-phys-quality') <> nil then SelectEl('reperf-phys-quality').value := 'studio';
   end;
+  SyncPhysicalSimParent('reperf-phys-');
   if SelectEl('reperf-harm-guard') <> nil then
   begin
     if JBool(FActiveXRay, 'harmonic_clash_guard', True) then
@@ -8922,10 +8948,6 @@ begin
   if InputEl('reperf-variant-label') <> nil then
     InputEl('reperf-variant-label').value := '';
   InitRoleToneRigs(FReperfToneRigs);
-  FDrumRigModal := nil;
-  FReperfPhysDrumsMode := 'auto';
-  FReperfHasCustomDrumRig := False;
-  FReperfDrumRig := DefaultPhysicalDrumRig;
   if isArray(FActiveXRay['tone_rigs']) then
   begin
     for I := 0 to Min(2, TJSArray(FActiveXRay['tone_rigs']).length - 1) do
@@ -8934,7 +8956,7 @@ begin
           TJSObject(TJSArray(FActiveXRay['tone_rigs'])[I]));
   end;
   SyncReperfToneButtons;
-  FReperfPhysDrumsMode := 'auto';
+  FReperfPhysDrumsMode := IfThen((InputEl('reperf-phys-drums') = nil) or InputEl('reperf-phys-drums').checked, 'auto', 'off');
   FReperfHasCustomDrumRig := False;
   FReperfDrumRig := DefaultPhysicalDrumRig;
   if isObject(FActiveXRay['drum_rig']) then
@@ -11816,8 +11838,7 @@ begin
   if LInstId = '' then Exit;
   LJobId := FActiveXRayJobId;
   if LJobId = '' then LJobId := FResultJobId;
-  LPhysOn := (SelectEl('reperf-phys-quality') = nil) or
-    (LowerCase(Trim(SelectEl('reperf-phys-quality').value)) <> 'off');
+  LPhysOn := (InputEl('reperf-phys-strings') = nil) or InputEl('reperf-phys-strings').checked;
   LHarmOn := (SelectEl('reperf-harm-guard') = nil) or
     (LowerCase(Trim(SelectEl('reperf-harm-guard').value)) <> 'off');
   PauseStagePlaybackIfPlaying;
@@ -11879,10 +11900,79 @@ begin
   FReperfHasCustomDrumRig := AHasCustomRig;
   FReperfDrumRig := ARig;
   SanitizePhysicalDrumRig(FReperfDrumRig);
+  if InputEl('reperf-phys-drums') <> nil then
+  begin
+    InputEl('reperf-phys-drums').checked := (FReperfPhysDrumsMode <> 'off');
+    SyncPhysicalSimParent('reperf-phys-');
+  end;
   SyncReperfDrumButton;
   ShowToast('Applied drum kit "' +
     TStudioDrumRigModal.RigBadgeLabel(FReperfPhysDrumsMode, FReperfHasCustomDrumRig, FReperfDrumRig) +
     '" — click Re-Render Child WAV to render!');
+end;
+
+procedure TStudioLearnWorkbench.SyncPhysicalSimParent(const APrefix: String);
+var
+  LParent, LStr, LDrum: TJSHTMLInputElement;
+  LQual: TJSHTMLSelectElement;
+  LStrOn, LDrumOn, LAny: Boolean;
+begin
+  LParent := InputEl(APrefix + 'enabled');
+  LStr := InputEl(APrefix + 'strings');
+  LDrum := InputEl(APrefix + 'drums');
+  LQual := SelectEl(APrefix + 'quality');
+  LStrOn := (LStr = nil) or LStr.checked;
+  LDrumOn := (LDrum = nil) or LDrum.checked;
+  LAny := LStrOn or LDrumOn;
+  if LParent <> nil then
+  begin
+    LParent.checked := LAny;
+    TJSObject(LParent)['indeterminate'] := LAny and (LStrOn <> LDrumOn);
+  end;
+  if LQual <> nil then
+    LQual.disabled := not LAny;
+end;
+
+procedure TStudioLearnWorkbench.BindPhysicalSimGroup(const APrefix: String;
+  const ASyncReperfDrums: Boolean);
+var
+  LParent, LStr, LDrum: TJSHTMLInputElement;
+begin
+  LParent := InputEl(APrefix + 'enabled');
+  LStr := InputEl(APrefix + 'strings');
+  LDrum := InputEl(APrefix + 'drums');
+  if LParent <> nil then
+    Listen(LParent, 'change', procedure(AE: TJSEvent)
+    var
+      LOn: Boolean;
+    begin
+      LOn := LParent.checked;
+      TJSObject(LParent)['indeterminate'] := False;
+      if LStr <> nil then LStr.checked := LOn;
+      if LDrum <> nil then LDrum.checked := LOn;
+      SyncPhysicalSimParent(APrefix);
+      if ASyncReperfDrums then
+      begin
+        FReperfPhysDrumsMode := IfThen(LOn, 'on', 'off');
+        SyncReperfDrumButton;
+      end;
+    end);
+  if LStr <> nil then
+    Listen(LStr, 'change', procedure(AE: TJSEvent)
+    begin
+      SyncPhysicalSimParent(APrefix);
+    end);
+  if LDrum <> nil then
+    Listen(LDrum, 'change', procedure(AE: TJSEvent)
+    begin
+      SyncPhysicalSimParent(APrefix);
+      if ASyncReperfDrums then
+      begin
+        FReperfPhysDrumsMode := IfThen(LDrum.checked, 'on', 'off');
+        SyncReperfDrumButton;
+      end;
+    end);
+  SyncPhysicalSimParent(APrefix);
 end;
 
 function TStudioLearnWorkbench.TrackRootParentId(const AJob: TJSObject): String;
@@ -15768,6 +15858,9 @@ begin
   FDrumRigModal := TStudioDrumRigModal.Create(@XRayApiFetch, @HandleDrumRigApplied);
   FDrumRigModal.BindEvents;
   Listen(El('btn-drum-rig'), 'click', procedure(AE: TJSEvent) begin OpenReperfDrumRig; end);
+  BindPhysicalSimGroup('learn-pop-phys-', False);
+  BindPhysicalSimGroup('style-gen-phys-', False);
+  BindPhysicalSimGroup('reperf-phys-', True);
   SyncReperfDrumButton;
   FInpaintStudio := TStudioInpaintWorkbench.Create(@XRayApiFetch,
     @HandleInpaintJobSubmitted, @HandleInpaintSwitchJob, @HandleInpaintToast);

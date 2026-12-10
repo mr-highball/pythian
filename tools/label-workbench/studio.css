@@ -8971,3 +8971,33 @@ body.has-now-playing .studio-toast { bottom: 92px; }
     align-items: stretch;
   }
 }
+
+/* Physical Simulation parent checkbox + Strings / Percussion sub-checkboxes */
+.phys-sim-box {
+  border-color: rgba(34, 211, 238, 0.30);
+}
+.phys-sim-head {
+  gap: 8px;
+}
+.phys-sim-head .learn-pop-adapt-toggle input[type="checkbox"] {
+  accent-color: var(--cyan, #22d3ee);
+}
+.phys-sim-quality {
+  max-width: 196px;
+  min-width: 130px;
+}
+.phys-sim-quality:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.phys-sim-subrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+  padding-left: 20px;
+  padding-top: 2px;
+}
+.reperf-grid .phys-sim-box {
+  grid-column: 1 / -1;
+}

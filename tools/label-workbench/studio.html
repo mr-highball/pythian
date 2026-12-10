@@ -1046,12 +1046,12 @@ SOFTWARE.
             <div id="xray-evo-ribbons" class="xray-evo-ribbons"></div>
           </div>
 
-          <!-- First-Principles Physical String Modeling Engine X-Ray Receipt -->
+          <!-- First-Principles Physical Simulation Engine X-Ray Receipt -->
           <div id="xray-phys-card" class="card slicer-card" hidden>
             <div class="card-head">
               <div>
-                <h2>Physical String Synthesis Engine</h2>
-                <p id="xray-phys-summary" class="muted">Pure-Pascal SAV stiff strings, unilateral frets, magnetic pickups, WDF tube amps, modal soundboards, thermal bow &amp; felt hammer.</p>
+                <h2>Physical Simulation Engine</h2>
+                <p id="xray-phys-summary" class="muted">Pure-Pascal SAV stiff strings, WDF tube amps, coupled drum membranes, B20 bronze cymbals, WDF analog 808 circuits &amp; biomechanical kinematics.</p>
               </div>
               <span id="xray-phys-badge" class="badge">Studio 96 kHz</span>
             </div>
@@ -1714,15 +1714,23 @@ SOFTWARE.
                   <p class="learn-pop-adapt-note">Applies per-instrument class A<sub>k</sub>·X + β<sub>k</sub> timbre alignment (with smooth live morphing across section voice switches) first before all effects on Generate &amp; Blend.</p>
                 </div>
               </div>
-              <label class="field field-wide">
-                <span>Physical String Engine</span>
-                <select id="style-gen-phys-quality">
-                  <option value="studio" selected>Studio · 96 kHz (Full Physics)</option>
-                  <option value="draft">Draft · 48 kHz (Fast Preview)</option>
-                  <option value="luthiery">Luthiery · 192 kHz (Reference)</option>
-                  <option value="off">Off (Legacy Synth)</option>
-                </select>
-              </label>
+              <div class="learn-pop-adapt-box phys-sim-box field-wide">
+                <div class="learn-pop-weight-head phys-sim-head">
+                  <label class="learn-pop-adapt-toggle" for="style-gen-phys-enabled">
+                    <input id="style-gen-phys-enabled" type="checkbox" checked autocomplete="off">
+                    <span>Physical Simulation</span>
+                  </label>
+                  <select id="style-gen-phys-quality" class="phys-sim-quality" aria-label="Physical simulation quality">
+                    <option value="studio" selected>Studio · 96 kHz</option>
+                    <option value="draft">Draft · 48 kHz</option>
+                    <option value="luthiery">Luthiery · 192 kHz</option>
+                  </select>
+                </div>
+                <div class="phys-sim-subrow" role="group" aria-label="Physical simulation engines">
+                  <label class="reperf-part-pill"><input id="style-gen-phys-strings" type="checkbox" checked autocomplete="off"><span>Strings</span></label>
+                  <label class="reperf-part-pill"><input id="style-gen-phys-drums" type="checkbox" checked autocomplete="off"><span>Percussion</span></label>
+                </div>
+              </div>
               <details class="learn-pop-isolation field-wide">
                 <summary>Part &amp; Learned-Layer Isolation (Debug)</summary>
                 <div class="iso-section-label">Parts to Render</div>
@@ -2288,15 +2296,23 @@ SOFTWARE.
               <h3>Re-Render WAV (Keep Exact Music)</h3>
               <p class="muted">Keep the exact underlying score and render a child WAV take under this song to A/B compare engine quality, harmonic guard, timbre, patches, or isolated parts.</p>
               <div class="reperf-grid">
-                <label class="field">
-                  <span>Physical String Engine</span>
-                  <select id="reperf-phys-quality">
-                    <option value="studio" selected>Studio · 96 kHz</option>
-                    <option value="draft">Draft · 48 kHz</option>
-                    <option value="luthiery">Luthiery · 192 kHz</option>
-                    <option value="off">Off (Legacy Synth)</option>
-                  </select>
-                </label>
+                <div class="learn-pop-adapt-box phys-sim-box">
+                  <div class="learn-pop-weight-head phys-sim-head">
+                    <label class="learn-pop-adapt-toggle" for="reperf-phys-enabled">
+                      <input id="reperf-phys-enabled" type="checkbox" checked autocomplete="off">
+                      <span>Physical Simulation</span>
+                    </label>
+                    <select id="reperf-phys-quality" class="phys-sim-quality" aria-label="Physical simulation quality">
+                      <option value="studio" selected>Studio · 96 kHz</option>
+                      <option value="draft">Draft · 48 kHz</option>
+                      <option value="luthiery">Luthiery · 192 kHz</option>
+                    </select>
+                  </div>
+                  <div class="phys-sim-subrow" role="group" aria-label="Physical simulation engines">
+                    <label class="reperf-part-pill"><input id="reperf-phys-strings" type="checkbox" checked autocomplete="off"><span>Strings</span></label>
+                    <label class="reperf-part-pill"><input id="reperf-phys-drums" type="checkbox" checked autocomplete="off"><span>Percussion</span></label>
+                  </div>
+                </div>
                 <label class="field">
                   <span>Harmonic Clash Guard</span>
                   <select id="reperf-harm-guard">
@@ -2729,17 +2745,21 @@ SOFTWARE.
         </div>
       </div>
 
-      <div class="learn-pop-adapt-box">
-        <div class="learn-pop-weight-head">
-          <label class="learn-pop-adapt-toggle" for="learn-pop-phys-quality">
-            <span>Physical String Engine</span>
+      <div class="learn-pop-adapt-box phys-sim-box">
+        <div class="learn-pop-weight-head phys-sim-head">
+          <label class="learn-pop-adapt-toggle" for="learn-pop-phys-enabled">
+            <input id="learn-pop-phys-enabled" type="checkbox" checked autocomplete="off">
+            <span>Physical Simulation</span>
           </label>
-          <select id="learn-pop-phys-quality" style="max-width:210px">
+          <select id="learn-pop-phys-quality" class="phys-sim-quality" aria-label="Physical simulation quality">
             <option value="studio" selected>Studio · 96 kHz</option>
             <option value="draft">Draft · 48 kHz</option>
             <option value="luthiery">Luthiery · 192 kHz</option>
-            <option value="off">Off (Legacy)</option>
           </select>
+        </div>
+        <div class="phys-sim-subrow" role="group" aria-label="Physical simulation engines">
+          <label class="reperf-part-pill"><input id="learn-pop-phys-strings" type="checkbox" checked autocomplete="off"><span>Strings</span></label>
+          <label class="reperf-part-pill"><input id="learn-pop-phys-drums" type="checkbox" checked autocomplete="off"><span>Percussion</span></label>
         </div>
       </div>
 
