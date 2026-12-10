@@ -33,7 +33,7 @@ uses
 
 const
   StudioMcpServerName = 'pythian-studio-mcp';
-  StudioMcpServerVersion = '56.0.0';
+  StudioMcpServerVersion = '57.0.0';
   StudioMcpProtocolVersion = '2025-03-26';
 
 function BuildStudioMcpInstructions: String;
@@ -353,6 +353,8 @@ begin
   P.Add('seed', PropInt('Deterministic WFC seed'));
   P.Add('instruments', PropArrStr('Optional [bass, harmony, lead] IDs (default auto)'));
   P.Add('physical_strings', PropBool('Enable Physical String Engine (default true)'));
+  P.Add('physical_drums', PropStr('Physical Percussion Engine override (auto follows physical_strings)', ['auto', 'on', 'off']));
+  P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset/knobs ({preset?, kick_tune?, kick_punch?, kick_damp?, snare_tune?, snare_wires?, snare_damp?, snare_bleed?, hat_brightness?, hat_wash?, hat_tightness?, cymbal_size?, overhead_room?, bus_glue?, human_feel?, beater?})'));
   P.Add('physical_quality', PropStr('Physical engine tier', ['draft', 'studio', 'luthiery']));
   P.Add('evolution_steps', PropInt('WFC evolution rounds (0..10)'));
   P.Add('adaptive_timbre_pct', PropInt('Adaptive timbre 0..100 (default 0)'));
@@ -372,6 +374,8 @@ begin
   P.Add('duration_seconds', PropInt('Track length in seconds (e.g. 60, 180, 600 for 10m; up to 86400)'));
   P.Add('seed', PropInt('Deterministic WFC seed (default random)'));
   P.Add('physical_strings', PropBool('Enable Physical String Engine (default true)'));
+  P.Add('physical_drums', PropStr('Physical Percussion Engine override (auto follows physical_strings)', ['auto', 'on', 'off']));
+  P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset/knobs ({preset?, kick_tune?, kick_punch?, kick_damp?, snare_tune?, snare_wires?, snare_damp?, snare_bleed?, hat_brightness?, hat_wash?, hat_tightness?, cymbal_size?, overhead_room?, bus_glue?, human_feel?, beater?})'));
   P.Add('physical_quality', PropStr('Physical engine tier', ['draft', 'studio', 'luthiery']));
   P.Add('evolution_steps', PropInt('Multi-scale WFC evolution rounds (0..10)'));
   P.Add('orchestration_mode', PropStr('Orchestration mode', ['auto', 'dynamic', 'lock_trio']));
@@ -394,6 +398,8 @@ begin
   P.Add('duration_seconds', PropInt('Output length in seconds (default 60)'));
   P.Add('seed', PropInt('Deterministic WFC seed'));
   P.Add('physical_strings', PropBool('Enable Physical String Engine (default true)'));
+  P.Add('physical_drums', PropStr('Physical Percussion Engine override (auto follows physical_strings)', ['auto', 'on', 'off']));
+  P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset/knobs ({preset?, kick_tune?, kick_punch?, kick_damp?, snare_tune?, snare_wires?, snare_damp?, snare_bleed?, hat_brightness?, hat_wash?, hat_tightness?, cymbal_size?, overhead_room?, bus_glue?, human_feel?, beater?})'));
   P.Add('physical_quality', PropStr('Physical engine tier', ['draft', 'studio', 'luthiery']));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the track', []));
   P.Add('wait', PropBool('Wait for worker completion (default true)'));
@@ -427,6 +433,8 @@ begin
   P.Add('parent_job_id', PropStr('Completed track job_id whose exact musical score will be re-rendered', []));
   P.Add('variant_label', PropStr('Human-readable label for this child WAV take', []));
   P.Add('physical_strings', PropBool('Enable Physical String Engine'));
+  P.Add('physical_drums', PropStr('Physical Percussion Engine override (auto follows physical_strings)', ['auto', 'on', 'off']));
+  P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset or custom knobs ({preset?, kick_tune?, kick_punch?, snare_tune?, snare_wires?, muffling?, cymbal_wash?, overhead_room?, human_feel?, snare_bleed?, beater?})'));
   P.Add('physical_quality', PropStr('Physical quality tier', ['draft', 'studio', 'luthiery', 'off']));
   P.Add('harmonic_clash_guard', PropBool('Enable Consonant Harmonic Clash Guard'));
   P.Add('adaptive_timbre_pct', PropInt('Adaptive timbre alignment 0..100'));
@@ -445,7 +453,7 @@ begin
 
   P := TJSONObject.Create;
   P.Add('parent_job_ids', PropArrStr('One or more completed parent track job_ids'));
-  P.Add('variants', PropArrAny('Array of 1..32 variant specs: each {variant_label?, physical_strings?, physical_quality?, harmonic_clash_guard?, adaptive_timbre_pct?, instruments?, percussion_kit?, enabled_parts?, levels?(6 percentage multipliers 0..150 where 100=unchanged), tone_rigs?}'));
+  P.Add('variants', PropArrAny('Array of 1..32 variant specs: each {variant_label?, physical_strings?, physical_drums?, drum_rig?, physical_quality?, harmonic_clash_guard?, adaptive_timbre_pct?, instruments?, percussion_kit?, enabled_parts?, levels?(6 percentage multipliers 0..150 where 100=unchanged), tone_rigs?}'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add all rendered takes', []));
   P.Add('review_title', PropStr('Optional custom title for the Collaborator Review Center card (default: Batch pedalboard sweep)', []));
   P.Add('notes', PropStr('Optional producer notes attached to the batch review summary', []));
@@ -467,6 +475,17 @@ begin
   AddTool(Result, 'studio_tone_preview',
     'Synthesize a fast pedalboard/amp preview excerpt and return compact peak/RMS/SHA256, spectral centroid, 5-band FFT energy, stereo correlation, and diagnostic flags (zero raw PCM bytes).',
     MakeSchema(P, ['role', 'instrument_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('job_id', PropStr('Optional track job_id for Song Groove audition (omit for built-in dynamic accent+fill+choke groove)', []));
+  P.Add('percussion_kit', PropStr('Percussion kit character (rich_studio, live_rock, brushed_jazz, world_hand, orchestral, analog_808, standard)', []));
+  P.Add('source_mode', PropStr('Excerpt source', ['song', 'groove']));
+  P.Add('physical_quality', PropStr('Physical simulation tier', ['draft', 'studio', 'luthiery']));
+  P.Add('dry_bypass', PropBool('Bypass Physical Percussion Engine for legacy one-shot synth comparison (default false)'));
+  P.Add('drum_rig', PropObj('Physical Drum Rig preset or custom knobs ({preset?, kick_tune?, kick_punch?, snare_tune?, snare_wires?, muffling?, cymbal_wash?, overhead_room?, human_feel?, snare_bleed?, beater?})'));
+  AddTool(Result, 'studio_drum_preview',
+    'Synthesize a fast 3.5s Physical Percussion preview (coupled 2-head membranes, bronze cymbal/hi-hat choke, WDF analog 808 circuits, biomechanical drummer kinematics, 3D stereo overheads) and return compact DSP metrics & SHA256.',
+    MakeSchema(P, []), True, False, True);
 
   P := TJSONObject.Create;
   P.Add('parent_job_id', PropStr('Completed track job_id whose Multi-Graph WFC will be re-solved', []));

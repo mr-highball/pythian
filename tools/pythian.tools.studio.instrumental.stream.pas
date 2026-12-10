@@ -29,7 +29,7 @@ interface
 uses fpjson, pythian.progress, pythian.music.form, pythian.music.sound, pythian.instrument.recipe,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.evolution,
-  pythian.phys.types, pythian.phys.render,
+  pythian.phys.types, pythian.phys.render, pythian.phys.drum.types, pythian.phys.drum.render,
   pythian.wfc.layers, pythian.wfc.voices, pythian.wfc.instrumental.stream,
   wfc_sequence, wfc_music_voices_graph,
   pythian.wfc.instrumental, pythian.wfc.percussion,
@@ -73,6 +73,9 @@ type
     AdaptiveTimbreEnabled: Boolean;
     AdaptiveTimbrePct: Integer;
     PhysicalStringsEnabled: Boolean;
+    PhysicalDrumsMode: String; { 'auto' | 'on' | 'off' }
+    HasCustomDrumRig: Boolean;
+    DrumRig: TPhysicalDrumRig;
     PhysicalQuality: TPhysicalQualityTier;
     HarmonicClashGuard: Boolean;
     DisableLearnedGroove: Boolean;
@@ -384,7 +387,12 @@ var
   LChapCount: Integer;
   LPhysLedgers: TPhysicalRoleLedgers;
   LPhysResults: TPhysicalRoleRenderResults;
-  LUserLevels: array[0..2] of Double;
+  LPhysDrumLedger: TPhysicalDrumLedger;
+  LPhysDrumResult: TPhysicalDrumRenderResult;
+  LUsePhysicalStrings, LUsePhysicalDrums: Boolean;
+  LPhysDrumJson: TJSONObject;
+  LUserLevels: array[0..5] of Double;
+  LDrumStemIdx: Integer;
   LPhysDeltaScale, LArcG, LPL, LPR: Double;
   LPhysMeta, LPhysRoleJson: TJSONObject;
   LPhysRolesArr: TJSONArray;
@@ -1088,9 +1096,20 @@ begin
     {$ELSE}
     LMaxPhysFrames := StudioMasterOnlyThresholdFrames;
     {$ENDIF}
-    LUsePhysicalPath := AMaterial.PhysicalStringsEnabled and (not LOutput.MasterOnly) and
+    LUsePhysicalStrings := AMaterial.PhysicalStringsEnabled and (not LOutput.MasterOnly) and
       LHasPotentialPhysical and (LEstimate.Int64s['frame_count'] <= LMaxPhysFrames);
-    LOptions.EnablePhysicalStrings := LUsePhysicalPath;
+    if LowerCase(Trim(AMaterial.PhysicalDrumsMode)) = 'off' then
+      LUsePhysicalDrums := False
+    else if LowerCase(Trim(AMaterial.PhysicalDrumsMode)) = 'on' then
+      LUsePhysicalDrums := (not LOutput.MasterOnly) and (LEstimate.Int64s['frame_count'] <= LMaxPhysFrames)
+    else
+      LUsePhysicalDrums := AMaterial.PhysicalStringsEnabled and (not LOutput.MasterOnly) and
+        (LEstimate.Int64s['frame_count'] <= LMaxPhysFrames);
+    LUsePhysicalPath := LUsePhysicalStrings or LUsePhysicalDrums;
+    LOptions.EnablePhysicalStrings := LUsePhysicalStrings;
+    LOptions.EnablePhysicalDrums := LUsePhysicalDrums;
+    LOptions.HasCustomDrumRig := AMaterial.HasCustomDrumRig;
+    LOptions.PhysicalDrumRig := AMaterial.DrumRig;
     LOptions.PhysicalQuality := AMaterial.PhysicalQuality;
     LOptions.HarmonicClashGuard := AMaterial.HarmonicClashGuard;
     LOptions.DisableLearnedGroove := AMaterial.DisableLearnedGroove;
@@ -1285,6 +1304,7 @@ begin
     LHeaderBytes := Length(WavePcm16Header(StudioInstrumentalRate, 2, LEstimate.Int64s['frame_count']));
     LStagePath := LOutput.MasterStagePath;
     LPhysAnyRendered := False;
+    LPhysDrumResult := Default(TPhysicalDrumRenderResult);
     for LPhysRoleIdx := 0 to 2 do
       LPhysResults[LPhysRoleIdx] := Default(TPhysicalRoleRenderResult);
 
@@ -1425,14 +1445,8 @@ begin
       if LStream.State <> issCompleted then
         raise EAudio.Create('Instrumental stream ended before the requested clock');
 
-      if LStream.HasPhysicalStringRoles and (LRecFrames > 0) then
+      if (LStream.HasPhysicalStringRoles or LStream.HasPhysicalDrums) and (LRecFrames > 0) then
       begin
-        LPhysLedgers := LStream.CopyPhysicalRoleLedgers;
-        RenderPhysicalRoleStemsParallel(LPhysLedgers, StudioInstrumentalRate,
-          LRecFrames, LOptions.PhysicalQuality, AMaterial.AcousticProfile,
-          LOptions.Tonic, LOptions.Seed, LPhysResults,
-          TPhysicalRenderCheck(ACheck), AProgress);
-
         if (not LMixRecipe.BypassEffects) and (Length(LMixRecipe.MasterEffects) > 0) then
           LPhysDeltaScale := 0.90
         else if LMixRecipe.StemGain > 1E-6 then
@@ -1440,31 +1454,78 @@ begin
         else
           LPhysDeltaScale := 1.0;
 
-        for LPhysRoleIdx := 0 to 2 do
+        for LPhysRoleIdx := 0 to 5 do
         begin
           LUserLevels[LPhysRoleIdx] := 1.0;
           if (ASettings.Find('levels') <> nil) and (ASettings.Find('levels').JSONType = jtArray) and
              (LPhysRoleIdx < ASettings.Arrays['levels'].Count) then
             LUserLevels[LPhysRoleIdx] := Max(0.0, Min(2.0, ASettings.Arrays['levels'].Floats[LPhysRoleIdx] / 100.0));
-          if LPhysResults[LPhysRoleIdx].Active and (Length(LPhysResults[LPhysRoleIdx].Samples) >= SizeInt(LRecFrames) * 2) then
+        end;
+
+        if LStream.HasPhysicalStringRoles then
+        begin
+          LPhysLedgers := LStream.CopyPhysicalRoleLedgers;
+          RenderPhysicalRoleStemsParallel(LPhysLedgers, StudioInstrumentalRate,
+            LRecFrames, LOptions.PhysicalQuality, AMaterial.AcousticProfile,
+            LOptions.Tonic, LOptions.Seed, LPhysResults,
+            TPhysicalRenderCheck(ACheck), AProgress);
+
+          for LPhysRoleIdx := 0 to 2 do
+          begin
+            if LPhysResults[LPhysRoleIdx].Active and (Length(LPhysResults[LPhysRoleIdx].Samples) >= SizeInt(LRecFrames) * 2) then
+            begin
+              LPhysAnyRendered := True;
+              for LBlockIdx := 0 to LRecBlocks - 1 do
+              begin
+                LArcG := Double(LPbufArc[LBlockIdx]) * LUserLevels[LPhysRoleIdx];
+                LBlockStart := LPbufBlockStart[LBlockIdx];
+                LBlockLen := LPbufBlockLen[LBlockIdx];
+                for LGlobalFrameIdx := LBlockStart to LBlockStart + LBlockLen - 1 do
+                begin
+                  LPL := Double(LPhysResults[LPhysRoleIdx].Samples[SizeInt(LGlobalFrameIdx) * 2]) * LArcG;
+                  LPR := Double(LPhysResults[LPhysRoleIdx].Samples[SizeInt(LGlobalFrameIdx) * 2 + 1]) * LArcG;
+                  LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2]     := LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL);
+                  LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR);
+                  LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL * LPhysDeltaScale);
+                  LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR * LPhysDeltaScale);
+                end;
+              end;
+              LPhysResults[LPhysRoleIdx].Samples := nil;
+            end;
+          end;
+        end;
+
+        if LStream.HasPhysicalDrums then
+        begin
+          LPhysDrumLedger := LStream.CopyPhysicalDrumLedger;
+          RenderPhysicalDrumStems(LPhysDrumLedger, StudioInstrumentalRate, LRecFrames,
+            LOptions.PhysicalQuality, AMaterial.AcousticProfile, LOptions.Seed xor $57D00,
+            LPhysDrumResult, TPhysicalRenderCheck(ACheck), AProgress);
+          if LPhysDrumResult.Active then
           begin
             LPhysAnyRendered := True;
-            for LBlockIdx := 0 to LRecBlocks - 1 do
+            for LDrumStemIdx := 0 to 2 do
             begin
-              LArcG := Double(LPbufArc[LBlockIdx]) * LUserLevels[LPhysRoleIdx];
-              LBlockStart := LPbufBlockStart[LBlockIdx];
-              LBlockLen := LPbufBlockLen[LBlockIdx];
-              for LGlobalFrameIdx := LBlockStart to LBlockStart + LBlockLen - 1 do
+              if Length(LPhysDrumResult.Stems[LDrumStemIdx]) >= SizeInt(LRecFrames) * 2 then
               begin
-                LPL := Double(LPhysResults[LPhysRoleIdx].Samples[SizeInt(LGlobalFrameIdx) * 2]) * LArcG;
-                LPR := Double(LPhysResults[LPhysRoleIdx].Samples[SizeInt(LGlobalFrameIdx) * 2 + 1]) * LArcG;
-                LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2]     := LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL);
-                LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR);
-                LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL * LPhysDeltaScale);
-                LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR * LPhysDeltaScale);
+                for LBlockIdx := 0 to LRecBlocks - 1 do
+                begin
+                  LArcG := Double(LPbufArc[LBlockIdx]) * LUserLevels[3 + LDrumStemIdx];
+                  LBlockStart := LPbufBlockStart[LBlockIdx];
+                  LBlockLen := LPbufBlockLen[LBlockIdx];
+                  for LGlobalFrameIdx := LBlockStart to LBlockStart + LBlockLen - 1 do
+                  begin
+                    LPL := Double(LPhysDrumResult.Stems[LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]) * LArcG;
+                    LPR := Double(LPhysDrumResult.Stems[LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1]) * LArcG;
+                    LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]     := LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL);
+                    LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR);
+                    LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL * LPhysDeltaScale);
+                    LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR * LPhysDeltaScale);
+                  end;
+                end;
+                LPhysDrumResult.Stems[LDrumStemIdx] := nil;
               end;
             end;
-            LPhysResults[LPhysRoleIdx].Samples := nil;
           end;
         end;
       end;
@@ -1568,6 +1629,19 @@ begin
           LPhysRolesArr.Add(LPhysRoleJson);
         end;
       LPhysMeta.Add('roles', LPhysRolesArr);
+      LPhysDrumJson := TJSONObject.Create;
+      LPhysDrumJson.Add('enabled', LUsePhysicalDrums);
+      LPhysDrumJson.Add('active', LPhysDrumResult.Active);
+      if LPhysDrumResult.Active then
+      begin
+        LPhysDrumJson.Add('engine_mode', LPhysDrumResult.EngineMode);
+        LPhysDrumJson.Add('kit', PercussionCharacterKey(LPhysDrumResult.KitCharacter));
+        LPhysDrumJson.Add('hits', LPhysDrumResult.HitCount);
+        LPhysDrumJson.Add('sim_rate_hz', LPhysDrumResult.SimRateHz);
+        LPhysDrumJson.Add('human_feel_pct', LPhysDrumResult.HumanFeelPct);
+        LPhysDrumJson.Add('summary', LPhysDrumResult.Summary);
+      end;
+      LPhysMeta.Add('drums', LPhysDrumJson);
       LMeta.Add('physical_modeling', LPhysMeta);
     end;
     ReportWork(AProgress, 'instrumental_save', wuItems, 0, 1);

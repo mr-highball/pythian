@@ -2339,7 +2339,14 @@ SOFTWARE.
                     <span id="tone-rig-btn-badge-2" class="tone-rig-btn-badge">Stock</span>
                   </button>
                 </div>
-                <label class="field"><span>Percussion Kit</span><select id="reperf-drum-kit"></select></label>
+                <div class="reperf-patch-slot">
+                  <label class="field"><span>Percussion Kit</span><select id="reperf-drum-kit"></select></label>
+                  <button id="btn-drum-rig" type="button" class="tone-rig-trigger" title="Open physical drum kit, shell tuning, bronze cymbals &amp; biomechanical drummer console with live audition">
+                    <span class="tone-rig-dot" aria-hidden="true"></span>
+                    <span id="drum-rig-btn-lbl" class="tone-rig-btn-lbl">Drum Kit &amp; Feel</span>
+                    <span id="drum-rig-btn-badge" class="tone-rig-btn-badge">Auto Phys</span>
+                  </button>
+                </div>
                 <label class="field">
                   <span>Orchestration Mode</span>
                   <select id="reperf-orch-mode">
@@ -2872,6 +2879,64 @@ SOFTWARE.
         <div class="tone-rig-actions-right">
           <button id="btn-tone-rig-cancel" type="button" class="btn">Cancel</button>
           <button id="btn-tone-rig-apply" type="button" class="btn btn-primary">Apply Rig to Child WAV</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Physical Percussion Kit & Biomechanical Drummer Console Modal -->
+  <div id="drum-rig-modal" class="studio-modal-overlay tone-rig-overlay" role="dialog" aria-modal="true" aria-labelledby="drum-rig-title" hidden>
+    <div class="studio-modal card tone-rig-surface drum-rig-surface">
+      <div class="modal-head tone-rig-head drum-rig-head">
+        <div class="tone-rig-head-copy">
+          <div class="tone-rig-title-row">
+            <h2 id="drum-rig-title">Physical Drum Kit &amp; Drummer Console</h2>
+            <span id="drum-rig-active-badge" class="badge tone-rig-badge">Auto Phys</span>
+          </div>
+          <p id="drum-rig-sub" class="muted">Sculpt physical shell tuning, snare wires, bronze cymbals, 3D overheads &amp; biomechanical drummer feel — audition live before rendering.</p>
+        </div>
+        <button id="btn-drum-rig-close" type="button" class="mini-btn" aria-label="Close physical drum console modal">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
+        </button>
+      </div>
+
+      <div class="tone-rig-audition-bar">
+        <button id="btn-drum-rig-play" type="button" class="btn btn-primary tone-rig-play-btn">▶ Audition Kit</button>
+        <div class="tone-rig-seg" role="group" aria-label="Physical percussion engine mode">
+          <button id="btn-drum-mode-auto" type="button" class="tone-seg-btn is-active" title="Follow Physical Modeling Engine setting automatically">Auto</button>
+          <button id="btn-drum-mode-on" type="button" class="tone-seg-btn" title="Force Physical Percussion Engine On">Phys On</button>
+          <button id="btn-drum-mode-off" type="button" class="tone-seg-btn" title="Bypass Physical Percussion and use legacy one-shot synth drums">Synth Off</button>
+        </div>
+        <div class="tone-rig-seg" role="group" aria-label="Drum audition excerpt source">
+          <button id="btn-drum-src-song" type="button" class="tone-seg-btn is-active" title="Audition real scored drums from this song">Song Drums</button>
+          <button id="btn-drum-src-groove" type="button" class="tone-seg-btn" title="Audition built-in dynamic accent, ghost tap, 16th fill &amp; hat choke groove">Fill Groove</button>
+        </div>
+        <div class="tone-rig-seg" role="group" aria-label="Physical or Legacy Synth A/B compare">
+          <button id="btn-drum-ab-phys" type="button" class="tone-seg-btn is-active" title="Hear physical membranes, bronze cymbals &amp; drummer kinematics">Physical</button>
+          <button id="btn-drum-ab-synth" type="button" class="tone-seg-btn" title="Compare against legacy one-shot percussion">Legacy A/B</button>
+        </div>
+        <label class="tone-rig-auto-chk">
+          <input id="drum-rig-auto-audition" type="checkbox" checked>
+          <span>Auto-play presets</span>
+        </label>
+        <span id="drum-rig-audition-status" class="tone-rig-status muted">Ready</span>
+        <audio id="drum-rig-audio" preload="none" hidden></audio>
+      </div>
+
+      <div class="modal-body tone-rig-body">
+        <div class="tone-rig-section-head">
+          <span class="field-k">Curated Physical Drum Kits &amp; Analog Circuits</span>
+          <span class="muted tone-rig-hint">Drag knobs vertically (Shift = fine) · Scroll wheel · Double-click knob to reset</span>
+        </div>
+        <div id="drum-rig-presets" class="hw-presets-grid" role="group" aria-label="Physical drum kit presets"></div>
+        <div id="drum-rig-board" class="hw-pedalboard-grid"></div>
+      </div>
+
+      <div class="modal-actions tone-rig-actions">
+        <button id="btn-drum-rig-reset" type="button" class="btn">Reset to Auto</button>
+        <div class="tone-rig-actions-right">
+          <button id="btn-drum-rig-cancel" type="button" class="btn">Cancel</button>
+          <button id="btn-drum-rig-apply" type="button" class="btn btn-primary">Apply Kit to Child WAV</button>
         </div>
       </div>
     </div>

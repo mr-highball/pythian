@@ -104,6 +104,7 @@ uses
   pythian.instrument.catalog,
   pythian.phys.types,
   pythian.phys.rig,
+  pythian.phys.drum.types,
   pythian.tone.rig,
   pythian.tools.studio.jobs,
   pythian.tools.studio.mastering,
@@ -2395,6 +2396,8 @@ var
   I, J: Integer;
   LFam: TToneRigFamily;
   LPresets: TToneRigPresets;
+  LDrumPresets: TPhysicalDrumPresets;
+  LDrumArr: TJSONArray;
   LPhysKind: TPhysicalInstrumentKind;
   LHasPhys: Boolean;
   LRoleNorm, LQNorm, LHay: String;
@@ -2450,6 +2453,20 @@ begin
   Result.Add('percussion_kits', LKitsArr);
   Result.Add('tone_rig_preset_count', LRigArr.Count);
   Result.Add('tone_rig_presets', LRigArr);
+  LDrumPresets := BuiltInPhysicalDrumPresets;
+  LDrumArr := TJSONArray.Create;
+  for I := 0 to High(LDrumPresets) do
+  begin
+    LRigObj := TJSONObject.Create;
+    LRigObj.Add('id', LDrumPresets[I].Id);
+    LRigObj.Add('label', LDrumPresets[I].LabelText);
+    LRigObj.Add('category', LDrumPresets[I].Category);
+    LRigObj.Add('description', LDrumPresets[I].Description);
+    LRigObj.Add('kit', PercussionCharacterKey(LDrumPresets[I].KitCharacter));
+    LRigObj.Add('rig', EncodePhysicalDrumRig(LDrumPresets[I].Rig));
+    LDrumArr.Add(LRigObj);
+  end;
+  Result.Add('physical_drum_presets', LDrumArr);
 end;
 
 function AnalyzeStudioStyleFidelity(const ACatalogRoot, AJobId: String): TJSONObject;

@@ -35,6 +35,7 @@ uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
   pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.rhythm.lattice,
   pythian.wfc.evolution,
   pythian.phys.types, pythian.phys.performer.fretted, pythian.phys.render,
+  pythian.phys.drum.types, pythian.phys.drum.render,
   pythian.music.decisions, pythian.music.form,
   pythian.music.controls, pythian.music.articulation,
   pythian.percussion, pythian.music.stream, pythian.wfc.instrumental,
@@ -132,6 +133,9 @@ type
       strings, unilateral frets, magnetic pickups, WDF tube amps, modal soundboards,
       thermal bow, Hunt-Crossley hammer). Default False preserves historical replay. }
     EnablePhysicalStrings: Boolean;
+    EnablePhysicalDrums: Boolean;
+    HasCustomDrumRig: Boolean;
+    PhysicalDrumRig: TPhysicalDrumRig;
     PhysicalQuality: TPhysicalQualityTier;
     PhysicalRoleIds: array[0..2] of String;
     { Universal harmonic consonance guard + selective learned-layer & part isolation flags.
@@ -333,6 +337,9 @@ type
     FArcGainInit: Boolean;
     { Physical string modeling full-track note ledgers for roles 0..2 }
     FPhysicalLedgers: TPhysicalRoleLedgers;
+    FPhysicalDrumLedger: TPhysicalDrumLedger;
+    FPhysicalAnyDrum: Boolean;
+    FPhysicalDrumStepSeq: Int64;
     FPhysicalOpenIdx: array[0..2] of array of Integer;
     FPhysicalChordSeq: array[0..2] of Integer;
     FPhysicalRoleDefaultIds: array[0..2] of String;
@@ -449,6 +456,7 @@ type
     function CopyPhrasePlan: TPhrasePlan;
     function CopyEvolutionReport: TWfcEvolutionReport;
     function CopyPhysicalRoleLedgers: TPhysicalRoleLedgers;
+    function CopyPhysicalDrumLedger: TPhysicalDrumLedger;
     procedure SetPerformedDecisionSink(const ASink: TMusicDecisionSink);
     { Returns the exact cumulative sample frame of each bar's downbeat under
       the actual variable-tempo clock for the active plan/chapter. }
@@ -478,6 +486,7 @@ type
     property RhythmMeterNumerator: Integer read FLastMeterNumerator;
     property RhythmSubModeSummary: String read GetRhythmSubModeSummary;
     property HasPhysicalStringRoles: Boolean read FPhysicalAnyRole;
+    property HasPhysicalDrums: Boolean read FPhysicalAnyDrum;
     property CurrentArcGain: Double read GetCurrentArcGain;
     property PerformedCells: Int64 read FPerformedCellCount;
   end;
@@ -636,6 +645,9 @@ begin
   Result.OrchestrationConfig := DefaultProductionOrchestrationConfig;
   Result.CleanBusOffset := -1;
   Result.EnablePhysicalStrings := False;
+  Result.EnablePhysicalDrums := False;
+  Result.HasCustomDrumRig := False;
+  Result.PhysicalDrumRig := DefaultPhysicalDrumRig;
   Result.PhysicalQuality := pqtStudio;
 end;
 
@@ -1632,6 +1644,11 @@ begin
   FCurrentRoleIds[2] := FOptions.OrchestrationConfig.DefaultLeadId;
   InitPhysicalRoleLedgers(FPhysicalLedgers);
   FPhysicalAnyRole := False;
+  InitPhysicalDrumLedger(FPhysicalDrumLedger, FOptions.OrchestrationConfig.DefaultKit);
+  FPhysicalDrumLedger.HasCustomRig := FOptions.HasCustomDrumRig;
+  FPhysicalDrumLedger.Rig := FOptions.PhysicalDrumRig;
+  FPhysicalAnyDrum := False;
+  FPhysicalDrumStepSeq := 0;
   for LIndex := 0 to 2 do
   begin
     FPhysicalOpenIdx[LIndex] := nil;
@@ -7559,7 +7576,7 @@ begin
     Exit;
   end;
   if FCell = Length(FFrames) then PlanSegment(AProgress);
-  if FOptions.EnablePhysicalStrings or FOptions.HarmonicClashGuard or HasAnyDisabledParts then
+  if FOptions.EnablePhysicalStrings or FOptions.EnablePhysicalDrums or FOptions.HarmonicClashGuard or HasAnyDisabledParts then
     LFrame := CopyChordFrame(FDecisions.Cells[FCell].Parts)
   else
     LFrame := FDecisions.Cells[FCell].Parts;
@@ -7628,6 +7645,7 @@ var
   LPerfGates: TMusicAttackGates;
   LExprUse: TMusicalExpressions;
   LP: Integer;
+  LDrumHit: TPhysicalDrumHitInput;
 begin
   { Capture exact performed post-production score (before mute/physical silencing)
     so child WAV re-renders replay the exact performed notes with new synth/mix settings! }
@@ -7719,7 +7737,7 @@ begin
       LExprUse[R].GatePercent := 100;
   end;
 
-  if (not FOptions.EnablePhysicalStrings) or (AFrames <= 0) then
+  if ((not FOptions.EnablePhysicalStrings) and (not FOptions.EnablePhysicalDrums)) or (AFrames <= 0) then
   begin
     FMusic.AdmitFrame(AFrame, AFrames, AProgress, LExprUse, LGates, AMicro);
     Exit;
@@ -7728,6 +7746,7 @@ begin
   LStartFrame := FMusic.AdmittedFrames;
   LEndFrame := LStartFrame + AFrames;
 
+  if FOptions.EnablePhysicalStrings then
   for R := 0 to Min(2, High(AFrame)) do
   begin
     LInstId := FCurrentRoleIds[R];
@@ -7849,6 +7868,63 @@ begin
     end;
   end;
 
+  if FOptions.EnablePhysicalDrums then
+  begin
+    Inc(FPhysicalDrumStepSeq);
+    for R := 3 to Min(5, High(AFrame)) do
+    begin
+      if (AFrame[R].Action = caAttack) and (Length(AFrame[R].Tones) > 0) then
+      begin
+        LVelScale := 1.0;
+        if (R <= High(AExpr)) and (AExpr[R].VelocityPercent > 0) then
+          LVelScale := AExpr[R].VelocityPercent / 100.0;
+        LDelayFrames := 0;
+        if (R <= High(AMicro)) and (AMicro[R].DelayFrames > 0) then
+          LDelayFrames := AMicro[R].DelayFrames;
+        LDrumHit := Default(TPhysicalDrumHitInput);
+        LDrumHit.Frame := LStartFrame + LDelayFrames;
+        LDrumHit.Velocity := Max(1, Min(127, Round(AFrame[R].Tones[0].Velocity * LVelScale)));
+        LDrumHit.Kit := FCurrentPercKit;
+        LDrumHit.BarIndex := Integer(FPhysicalDrumStepSeq div 8);
+        LDrumHit.StepInBar := Integer((FPhysicalDrumStepSeq mod 8) * 2);
+        LDrumHit.IsFillBar := FProductionPlan.Solved and (LDrumHit.BarIndex >= 0) and
+          (LDrumHit.BarIndex <= High(FProductionPlan.Bars)) and
+          (FProductionPlan.Bars[LDrumHit.BarIndex].DrumPhrase in [dprFillLight, dprFillBig]);
+        LDrumHit.IsPeakBar := FProductionPlan.Solved and (LDrumHit.BarIndex >= 0) and
+          (LDrumHit.BarIndex <= High(FProductionPlan.Bars)) and
+          (FProductionPlan.Bars[LDrumHit.BarIndex].Arc in [pakLift, pakPeak]);
+        LDrumHit.Seed := Cardinal((FPhysicalDrumStepSeq * 2654435761 + Cardinal(R) * 7919) and $FFFFFFFF);
+        if R = 3 then
+          LDrumHit.Piece := pkKick
+        else if R = 4 then
+        begin
+          if AFrame[R].Tones[0].Pitch = PercussionKey(pkRim) then LDrumHit.Piece := pkRim
+          else LDrumHit.Piece := pkSnare;
+        end
+        else
+        begin
+          if AFrame[R].Tones[0].Pitch = PercussionKey(pkCowbell) then LDrumHit.Piece := pkCowbell
+          else if AFrame[R].Tones[0].Pitch = PercussionKey(pkRim) then LDrumHit.Piece := pkRim
+          else if (AFrame[R].Tones[0].Pitch = PercussionKey(pkOpenHat)) or
+                  ((LDrumHit.Velocity >= 104) and ((LDrumHit.StepInBar = 14) or LDrumHit.IsPeakBar)) then
+            LDrumHit.Piece := pkOpenHat
+          else
+            LDrumHit.Piece := pkClosedHat;
+        end;
+        AppendPhysicalDrumHit(FPhysicalDrumLedger, LDrumHit);
+        FPhysicalAnyDrum := True;
+        AFrame[R].Action := caRest;
+        AFrame[R].Tones := nil;
+        if R <= High(LGates) then
+        begin
+          LGates[R].Mode := mgUnspecified;
+          LGates[R].SpanFrames := 0;
+          LGates[R].GateFrames := 0;
+        end;
+      end;
+    end;
+  end;
+
   FMusic.AdmitFrame(AFrame, AFrames, AProgress, LExprUse, LGates, AMicro);
 end;
 
@@ -7878,6 +7954,11 @@ begin
       Result[R].Count := 0;
     end;
   end;
+end;
+
+function TInstrumentalMusicStream.CopyPhysicalDrumLedger: TPhysicalDrumLedger;
+begin
+  Result := pythian.phys.drum.render.CopyPhysicalDrumLedger(FPhysicalDrumLedger);
 end;
 
 procedure TInstrumentalMusicStream.UpdateArcDynamicTarget(const AArc: TProductionArcKind);

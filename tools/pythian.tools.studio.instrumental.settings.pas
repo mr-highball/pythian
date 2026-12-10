@@ -275,7 +275,7 @@ begin
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|harmonic_clash_guard|disable_learned_groove|disable_learned_motifs|disable_dynamic_voices|enabled_parts|') > 0,
+    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|physical_drums|drum_rig|harmonic_clash_guard|disable_learned_groove|disable_learned_motifs|disable_dynamic_voices|enabled_parts|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
   end;
   if AObj.Find('physical_strings') <> nil then

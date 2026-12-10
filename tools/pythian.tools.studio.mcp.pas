@@ -135,6 +135,7 @@ type
     function ToolReperform(const AArgs: TJSONObject): TJSONObject;
     function ToolBatchReperform(const AArgs: TJSONObject): TJSONObject;
     function ToolTonePreview(const AArgs: TJSONObject): TJSONObject;
+    function ToolDrumPreview(const AArgs: TJSONObject): TJSONObject;
     function ToolResolveMultigraph(const AArgs: TJSONObject): TJSONObject;
 
     function ToolInpaintHistory(const AArgs: TJSONObject): TJSONObject;
@@ -1630,6 +1631,8 @@ begin
     if (LPhys.Find('roles') <> nil) and (LPhys.Find('roles').JSONType = jtArray) and
        (LPhys.Arrays['roles'].Count > 0) then
       LOutProvs.Add('roles', LPhys.Arrays['roles'].Clone);
+    if (LPhys.Find('drums') <> nil) and (LPhys.Find('drums').JSONType = jtObject) then
+      LOutProvs.Add('drums', LPhys.Objects['drums'].Clone);
     Result.Add('physical_modeling', LOutProvs);
   end;
   if (AX.Find('aux_percussion') <> nil) and (AX.Find('aux_percussion').JSONType = jtObject) then
@@ -2815,6 +2818,10 @@ begin
         LMg.Add('physical_strings', True);
         LMg.Add('physical_quality', LPhysQual);
       end;
+      if (AArgs.Find('physical_drums') <> nil) and (Trim(JsonStr(AArgs, 'physical_drums', 'auto')) <> '') then
+        LMg.Add('physical_drums', LowerCase(Trim(JsonStr(AArgs, 'physical_drums', 'auto'))));
+      if AArgs.Find('drum_rig') <> nil then
+        LMg.Add('drum_rig', AArgs.Find('drum_rig').Clone);
       if LMg.Count > 0 then LWrite.Add('multi_graph', LMg) else LMg.Free;
 
       Result := FClient.PostJson('/api/studio/job', LWrite);
@@ -3068,6 +3075,10 @@ begin
         if (LPhysQual = 'draft') or (LPhysQual = 'studio') or (LPhysQual = 'luthiery') then
           LWrite.Add('physical_quality', LPhysQual);
       end;
+      if AVariant.Find('physical_drums') <> nil then
+        LWrite.Add('physical_drums', AVariant.Find('physical_drums').Clone);
+      if AVariant.Find('drum_rig') <> nil then
+        LWrite.Add('drum_rig', AVariant.Find('drum_rig').Clone);
 
       if AVariant.Find('harmonic_clash_guard') <> nil then
         LWrite.Add('harmonic_clash_guard', JsonBool(AVariant, 'harmonic_clash_guard', True));
@@ -3298,6 +3309,27 @@ begin
     if LRigObj <> nil then
       LReq.Add('tone_rig', LRigObj);
     Result := FClient.PostTonePreviewMetrics(LReq);
+  finally
+    LReq.Free;
+  end;
+end;
+
+function TStudioMcpEngine.ToolDrumPreview(const AArgs: TJSONObject): TJSONObject;
+var
+  LReq: TJSONObject;
+begin
+  LReq := TJSONObject.Create;
+  try
+    LReq.Add('format', 'json');
+    if Trim(JsonStr(AArgs, 'job_id', '')) <> '' then
+      LReq.Add('job_id', Trim(JsonStr(AArgs, 'job_id', '')));
+    LReq.Add('percussion_kit', JsonStr(AArgs, 'percussion_kit', 'rich_studio'));
+    LReq.Add('source_mode', JsonStr(AArgs, 'source_mode', IfThen(Trim(JsonStr(AArgs, 'job_id', '')) <> '', 'song', 'groove')));
+    LReq.Add('physical_quality', JsonStr(AArgs, 'physical_quality', 'draft'));
+    LReq.Add('dry_bypass', JsonBool(AArgs, 'dry_bypass', False));
+    if AArgs.Find('drum_rig') <> nil then
+      LReq.Add('drum_rig', AArgs.Find('drum_rig').Clone);
+    Result := FClient.PostJson('/api/studio/drum-preview', LReq);
   finally
     LReq.Free;
   end;
@@ -4994,6 +5026,7 @@ begin
   if AName = 'studio_reperform' then Exit(ToolReperform(AArgs));
   if AName = 'studio_batch_reperform' then Exit(ToolBatchReperform(AArgs));
   if AName = 'studio_tone_preview' then Exit(ToolTonePreview(AArgs));
+  if AName = 'studio_drum_preview' then Exit(ToolDrumPreview(AArgs));
   if AName = 'studio_resolve_multigraph' then Exit(ToolResolveMultigraph(AArgs));
 
   if AName = 'studio_inpaint_history' then Exit(ToolInpaintHistory(AArgs));

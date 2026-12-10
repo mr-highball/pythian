@@ -41,7 +41,7 @@ uses Classes, SysUtils, StrUtils, Math, pythian.audio, pythian.wave.read, pythia
   pythian.music.controls, pythian.music.articulation, pythian.music.stream, pythian.music.decisions, pythian.music.replay,
   pythian.mix.recipe, pythian.effects, pythian.effects.catalog, pythian.effects.rack,
   pythian.acoustic.profile, pythian.phys.types, pythian.phys.performer.fretted,
-  pythian.phys.render, pythian.tone.rig,
+  pythian.phys.render, pythian.phys.drum.types, pythian.phys.drum.render, pythian.tone.rig,
   pythian.tools.studio.jobs, pythian.tools.studio.decisions, pythian.tools.studio.notes,
   pythian.tools.studio.inpaint,
   pythian.tools.studio.instrumental.config, pythian.tools.studio.instrumental.output,
@@ -151,7 +151,7 @@ var
   LParentResult, LRootResult, LDecisions, LScoreReceipt, LRow: TJSONObject;
   LNoteChanges: TJSONObject;
   LResources: TJSONObject;
-  LRecipeJSON, LAdaptObj, LPhysMeta, LPhysRoleJson: TJSONObject;
+  LRecipeJSON, LAdaptObj, LPhysMeta, LPhysRoleJson, LPhysDrumJson: TJSONObject;
   LRecipeRows, LPhysRolesArr, LEnabledArr: TJSONArray;
   LActualRecipes: TInstrumentRecipes;
   LStyleCandidate: TJSONObject;
@@ -178,7 +178,7 @@ var
   LGlobalFrameIdx: Int64;
   LOverrideKit: TPercussionCharacter;
   LHasOverrideKit: Boolean;
-  LKitKey, LPhysQualStr, LVariantSummary, LPartsSum, LCustomLabel, LMetaPath, LParentReplayPath, LToneSum: String;
+  LKitKey, LPhysQualStr, LPhysDrumsMode, LDrumRigSum, LVariantSummary, LPartsSum, LCustomLabel, LMetaPath, LParentReplayPath, LToneSum: String;
   LRoleToneRigs: TRoleToneRigs;
   LHasAnyToneRig: Boolean;
   LExtraToneTailSec: Double;
@@ -186,8 +186,17 @@ var
   LStems: TBusSampleBlocks;
   LRootId, LRootPlan, LPlanHash: String;
   LHasSound, LNoteEdit, LIsRevert, LNotesChanged: Boolean;
-  LUseCustomLoop, LUsePhysicalPath, LPhysEnabled, LAdaptEnabled, LHarmGuard: Boolean;
-  LAllPartsEnabled, LHasPotentialPhysical, LPhysAnyRendered, LUsingPerformedJournal: Boolean;
+  LUseCustomLoop, LUsePhysicalPath, LUsePhysicalStrings, LUsePhysicalDrums, LPhysEnabled, LAdaptEnabled, LHarmGuard: Boolean;
+  LAllPartsEnabled, LHasPotentialPhysical, LHasAnyDrumEnabled, LPhysAnyRendered, LUsingPerformedJournal: Boolean;
+  LParentPhysDrumsEnabled, LHasCustomDrumRig, LReusedPhysDrums: Boolean;
+  LDrumRig: TPhysicalDrumRig;
+  LPhysDrumLedger: TPhysicalDrumLedger;
+  LPhysDrumResult: TPhysicalDrumRenderResult;
+  LDrumHitInput: TPhysicalDrumHitInput;
+  LDrumStemIdx, LOrigDrumHitCount: Integer;
+  LActiveKit: TPercussionCharacter;
+  LDrumPiece: TPercussionKind;
+  LDrumVel: Integer;
   LParentPerfDec, LNewPerfDec, LInpaintOpObj, LRevertSrcJob, LRevertSrcMeta, LRevertSrcPerfDec: TJSONObject;
   LParentPerfStream, LOverlayPerfStream: TFileStream;
   LInpaintParts: TStudioInpaintPartFlags;
@@ -283,6 +292,15 @@ begin
   LSnareAuxSlot := 1;
   for I := 0 to 5 do LEnabledParts[I] := True;
   InitPhysicalRoleLedgers(LPhysLedgers);
+  InitPhysicalDrumLedger(LPhysDrumLedger, pcStandard);
+  LDrumRig := DefaultPhysicalDrumRig;
+  LHasCustomDrumRig := False;
+  LPhysDrumsMode := 'auto';
+  LUsePhysicalStrings := False;
+  LUsePhysicalDrums := False;
+  LParentPhysDrumsEnabled := False;
+  LReusedPhysDrums := False;
+  LPhysDrumResult := Default(TPhysicalDrumRenderResult);
   InitRoleToneRigs(LRoleToneRigs);
   LHasAnyToneRig := False;
   LExtraToneTailSec := 0.0;
@@ -354,6 +372,8 @@ begin
 
     LPhysEnabled := False;
     LPhysQuality := pqtStudio;
+    LPhysDrumsMode := 'auto';
+    LParentPhysDrumsEnabled := False;
     if (LSettings.Find('multi_graph') <> nil) and (LSettings.Find('multi_graph').JSONType = jtObject) then
     begin
       if LSettings.Objects['multi_graph'].Find('physical_strings') <> nil then
@@ -365,6 +385,18 @@ begin
         else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
         else LPhysQuality := pqtStudio;
       end;
+      if LSettings.Objects['multi_graph'].Find('physical_drums') <> nil then
+      begin
+        if LSettings.Objects['multi_graph'].Find('physical_drums').JSONType = jtBoolean then
+          LPhysDrumsMode := IfThen(LSettings.Objects['multi_graph'].Booleans['physical_drums'], 'on', 'off')
+        else
+          LPhysDrumsMode := LowerCase(Trim(LSettings.Objects['multi_graph'].Get('physical_drums', 'auto')));
+      end;
+      if LSettings.Objects['multi_graph'].Find('drum_rig') <> nil then
+      begin
+        LDrumRig := DecodePhysicalDrumRig(LSettings.Objects['multi_graph'].Find('drum_rig'));
+        LHasCustomDrumRig := True;
+      end;
     end;
     if (LMeta.Find('physical_modeling') <> nil) and (LMeta.Find('physical_modeling').JSONType = jtObject) then
     begin
@@ -373,6 +405,12 @@ begin
       if LPhysQualStr = 'draft' then LPhysQuality := pqtDraft
       else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
       else LPhysQuality := pqtStudio;
+      if (LMeta.Objects['physical_modeling'].Find('drums') <> nil) and
+         (LMeta.Objects['physical_modeling'].Find('drums').JSONType = jtObject) then
+      begin
+        LParentPhysDrumsEnabled := LMeta.Objects['physical_modeling'].Objects['drums'].Get('enabled', False);
+        LPhysDrumsMode := IfThen(LParentPhysDrumsEnabled, 'on', 'off');
+      end;
     end;
     if (LParentReplayMeta <> nil) and (LParentReplayMeta.Find('physical_modeling') <> nil) and
        (LParentReplayMeta.Find('physical_modeling').JSONType = jtObject) then
@@ -382,6 +420,12 @@ begin
       if LPhysQualStr = 'draft' then LPhysQuality := pqtDraft
       else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
       else LPhysQuality := pqtStudio;
+      if (LParentReplayMeta.Objects['physical_modeling'].Find('drums') <> nil) and
+         (LParentReplayMeta.Objects['physical_modeling'].Find('drums').JSONType = jtObject) then
+      begin
+        LParentPhysDrumsEnabled := LParentReplayMeta.Objects['physical_modeling'].Objects['drums'].Get('enabled', False);
+        LPhysDrumsMode := IfThen(LParentPhysDrumsEnabled, 'on', 'off');
+      end;
     end;
     LParentPhysEnabled := LPhysEnabled;
     LParentPhysQuality := LPhysQuality;
@@ -393,6 +437,28 @@ begin
       if LPhysQualStr = 'draft' then LPhysQuality := pqtDraft
       else if LPhysQualStr = 'luthiery' then LPhysQuality := pqtLuthiery
       else LPhysQuality := pqtStudio;
+    end;
+    if ARequest.Find('physical_drums') <> nil then
+    begin
+      if ARequest.Find('physical_drums').JSONType = jtBoolean then
+        LPhysDrumsMode := IfThen(ARequest.Booleans['physical_drums'], 'on', 'off')
+      else
+        LPhysDrumsMode := LowerCase(Trim(ARequest.Get('physical_drums', 'auto')));
+    end;
+    if ARequest.Find('drum_rig') <> nil then
+    begin
+      LDrumRig := DecodePhysicalDrumRig(ARequest.Find('drum_rig'));
+      LHasCustomDrumRig := True;
+    end
+    else if (LParentReplayMeta <> nil) and (LParentReplayMeta.Find('drum_rig') <> nil) then
+    begin
+      LDrumRig := DecodePhysicalDrumRig(LParentReplayMeta.Find('drum_rig'));
+      LHasCustomDrumRig := True;
+    end
+    else if LMeta.Find('drum_rig') <> nil then
+    begin
+      LDrumRig := DecodePhysicalDrumRig(LMeta.Find('drum_rig'));
+      LHasCustomDrumRig := True;
     end;
 
     LAdaptEnabled := False;
@@ -729,12 +795,28 @@ begin
     { Append per-role pedalboard / FX rack onto non-physical/electronic part buses;
       physical string roles receive their exact WDF amp + post-amp pedal chain
       inside RenderPhysicalRoleStemsParallel (now active on Guided Inpaint & Revert too!). }
-    LUsePhysicalPath := LPhysEnabled and LHasPotentialPhysical and
+    LActiveKit := LDrums[0].CopySettings.Character;
+    InitPhysicalDrumLedger(LPhysDrumLedger, LActiveKit);
+    if LHasCustomDrumRig then
+    begin
+      LPhysDrumLedger.HasCustomRig := True;
+      LPhysDrumLedger.Rig := LDrumRig;
+    end;
+    LHasAnyDrumEnabled := LEnabledParts[3] or LEnabledParts[4] or LEnabledParts[5];
+    LUsePhysicalStrings := LPhysEnabled and LHasPotentialPhysical and
       (LResources.Int64s['frame_count'] <= StudioMasterOnlyThresholdFrames);
+    if LPhysDrumsMode = 'off' then
+      LUsePhysicalDrums := False
+    else if LPhysDrumsMode = 'on' then
+      LUsePhysicalDrums := LHasAnyDrumEnabled and (LResources.Int64s['frame_count'] <= StudioMasterOnlyThresholdFrames)
+    else
+      LUsePhysicalDrums := LPhysEnabled and LHasAnyDrumEnabled and
+        (LResources.Int64s['frame_count'] <= StudioMasterOnlyThresholdFrames);
+    LUsePhysicalPath := LUsePhysicalStrings or LUsePhysicalDrums;
     if LHasAnyToneRig then
       for I := 0 to 2 do
         if IsRoleToneRigActive(LRoleToneRigs[I]) and
-           (not (LUsePhysicalPath and TryMapRecipeIdToPhysicalKind(LInstIds[I], LPhysKind))) then
+           (not (LUsePhysicalStrings and TryMapRecipeIdToPhysicalKind(LInstIds[I], LPhysKind))) then
           AppendToneRigEffects(LMixRecipe.Parts[I].Effects, LRoleToneRigs[I], False, LReplayRate);
 
     for I := 0 to 5 do
@@ -751,7 +833,9 @@ begin
       LReplayRate, LResources.Int64s['frame_count'],
       LSettings.Arrays['levels'], LOptions.Seed, LMixRecipe);
 
-    LUsePhysicalPath := LUsePhysicalPath and (not LOutput.MasterOnly);
+    LUsePhysicalStrings := LUsePhysicalStrings and (not LOutput.MasterOnly);
+    LUsePhysicalDrums := LUsePhysicalDrums and (not LOutput.MasterOnly);
+    LUsePhysicalPath := LUsePhysicalStrings or LUsePhysicalDrums;
     LUseCustomLoop := LUsePhysicalPath or LHarmGuard or (not LAllPartsEnabled) or LUsingPerformedJournal;
     LPhysAnyRendered := False;
 
@@ -830,7 +914,7 @@ begin
           SanitizeChordFrameTransition(LCurFrame, LPrevFrame);
 
           { 3. Capture Physical String note ledgers when Physical Strings enabled }
-          if LUsePhysicalPath and (LChunk.Cells[LCellIdx].FrameCount > 0) then
+          if LUsePhysicalStrings and (LChunk.Cells[LCellIdx].FrameCount > 0) then
           begin
             LCellStart := LMusicStream.AdmittedFrames;
             LCellEnd := LCellStart + LChunk.Cells[LCellIdx].FrameCount;
@@ -934,6 +1018,69 @@ begin
                   LPhysOpenIdx[R] := nil;
                   LPhysSilencedRole[R] := False;
                 end;
+              end;
+            end;
+          end;
+
+          { 3b. Capture Physical Percussion hit ledger when Physical Drums enabled }
+          if LUsePhysicalDrums and (LChunk.Cells[LCellIdx].FrameCount > 0) then
+          begin
+            LCellStart := LMusicStream.AdmittedFrames;
+            for R := 3 to Min(5, High(LCurFrame)) do
+            begin
+              if (not LEnabledParts[R]) or (LCurFrame[R].Action <> caAttack) or
+                 (Length(LCurFrame[R].Tones) = 0) then
+                Continue;
+              LVelScale := 1.0;
+              if (R <= High(LChunk.Cells[LCellIdx].Expression)) and
+                 (LChunk.Cells[LCellIdx].Expression[R].VelocityPercent > 0) then
+                LVelScale := LChunk.Cells[LCellIdx].Expression[R].VelocityPercent / 100.0;
+              LDrumVel := Max(1, Min(127, Round(LCurFrame[R].Tones[0].Velocity * LVelScale)));
+              if R = 3 then
+                LDrumPiece := pkKick
+              else if R = 4 then
+              begin
+                if LCurFrame[R].Tones[0].Pitch = PercussionKey(pkRim) then
+                  LDrumPiece := pkRim
+                else
+                  LDrumPiece := pkSnare;
+              end
+              else
+              begin
+                if LCurFrame[R].Tones[0].Pitch = PercussionKey(pkCowbell) then
+                  LDrumPiece := pkCowbell
+                else if LCurFrame[R].Tones[0].Pitch = PercussionKey(pkRim) then
+                  LDrumPiece := pkRim
+                else if LCurFrame[R].Tones[0].Pitch = PercussionKey(pkOpenHat) then
+                  LDrumPiece := pkOpenHat
+                else if LCurFrame[R].Tones[0].Pitch = PercussionKey(pkRide) then
+                  LDrumPiece := pkRide
+                else if LCurFrame[R].Tones[0].Pitch = PercussionKey(pkClap) then
+                  LDrumPiece := pkClap
+                else if LCurFrame[R].Tones[0].Pitch = PercussionKey(pkTom) then
+                  LDrumPiece := pkTom
+                else
+                  LDrumPiece := pkClosedHat;
+              end;
+              LDrumHitInput := Default(TPhysicalDrumHitInput);
+              LDrumHitInput.Frame := LCellStart;
+              LDrumHitInput.Piece := LDrumPiece;
+              LDrumHitInput.Velocity := LDrumVel;
+              LDrumHitInput.Kit := LActiveKit;
+              LDrumHitInput.BarIndex := LStepCounter div 16;
+              LDrumHitInput.StepInBar := LStepCounter mod 16;
+              LDrumHitInput.IsFillBar := ((LStepCounter div 16) mod 4 = 3) and ((LStepCounter mod 16) >= 12);
+              LDrumHitInput.IsPeakBar := LDrumVel >= 112;
+              LDrumHitInput.Seed := Cardinal(LOptions.Seed xor Cardinal(LStepCounter * 2654435761) xor Cardinal(R * 1013904223));
+              AppendPhysicalDrumHit(LPhysDrumLedger, LDrumHitInput);
+              { Silence legacy synth drum voice so physical percussion owns Parts 3..5 cleanly }
+              LCurFrame[R].Action := caRest;
+              LCurFrame[R].Tones := nil;
+              if R <= High(LCurGates) then
+              begin
+                LCurGates[R].Mode := mgUnspecified;
+                LCurGates[R].SpanFrames := 0;
+                LCurGates[R].GateFrames := 0;
               end;
             end;
           end;
@@ -1193,6 +1340,117 @@ begin
             end;
         end;
 
+        { [v57] Fast partial-stem reuse or fresh simulation for Physical Drums (Parts 3..5) }
+        LReusedPhysDrums := False;
+        LOrigDrumHitCount := LPhysDrumLedger.Count;
+        if LUsePhysicalDrums and (LOrigDrumHitCount > 0) and LNoAudioOverrides and (not LEditHarmOrRhy) and
+           (LUsePhysicalDrums = LParentPhysDrumsEnabled) and
+           (ARequest.Find('physical_drums') = nil) and (ARequest.Find('drum_rig') = nil) and
+           (not LInpaintParts[3]) and (not LInpaintParts[4]) and (not LInpaintParts[5]) then
+        begin
+          LReusedPhysDrums := True;
+          for LDrumStemIdx := 0 to 2 do
+          begin
+            LReuseStream := nil;
+            LReuseReader := nil;
+            try
+              LReuseStream := OpenStudioInstrumentalAudio(ACatalogRoot,
+                ARequest.Strings['parent_job_id'], 3 + LDrumStemIdx, LReuseHash);
+              LReuseReader := TWaveFrameReader.Create(LReuseStream);
+              if (LReuseReader.SampleRate = LReplayRate) and (LReuseReader.Channels = 2) and
+                 (LReuseReader.FrameCount = LRecFrames) then
+              begin
+                LReusePos := 0;
+                LReuseRem := LRecFrames;
+                while LReuseRem > 0 do
+                begin
+                  if Assigned(ACheck) then ACheck;
+                  LReuseRead := Min(Int64(8192), LReuseRem);
+                  LReuseClip := LReuseReader.ReadClip(LReusePos, Integer(LReuseRead));
+                  try
+                    for LFrameIdx := 0 to LReuseClip.FrameCount - 1 do
+                    begin
+                      LGlobalFrameIdx := LReusePos + LFrameIdx;
+                      LPL := LReuseClip.SampleAt(LFrameIdx, 0);
+                      LPR := LReuseClip.SampleAt(LFrameIdx, 1);
+                      LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]     := LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL);
+                      LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR);
+                      LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]                      := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]                      + Single(LPL * LPhysDeltaScale);
+                      LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1]                  := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1]                  + Single(LPR * LPhysDeltaScale);
+                    end;
+                  finally
+                    LReuseClip.Free;
+                  end;
+                  Inc(LReusePos, LReuseRead);
+                  Dec(LReuseRem, LReuseRead);
+                end;
+              end
+              else
+                LReusedPhysDrums := False;
+            except
+              LReusedPhysDrums := False;
+            end;
+            LReuseReader.Free;
+            LReuseStream.Free;
+            if not LReusedPhysDrums then Break;
+          end;
+          if LReusedPhysDrums then
+          begin
+            LPhysAnyRendered := True;
+            LPhysDrumResult := Default(TPhysicalDrumRenderResult);
+            LPhysDrumResult.Active := True;
+            LPhysDrumResult.EngineMode := PhysicalDrumEngineModeForKit(LActiveKit);
+            LPhysDrumResult.KitCharacter := LActiveKit;
+            LPhysDrumResult.HitCount := LOrigDrumHitCount;
+            case LPhysQuality of
+              pqtDraft:    LPhysDrumResult.SimRateHz := LReplayRate;
+              pqtLuthiery: LPhysDrumResult.SimRateHz := LReplayRate * 4;
+            else           LPhysDrumResult.SimRateHz := LReplayRate * 2;
+            end;
+            LPhysDrumResult.HumanFeelPct := Round(IfThen(LHasCustomDrumRig, LDrumRig.Performer.HumanFeel01, 0.65) * 100);
+            LPhysDrumResult.Summary := PercussionCharacterKey(LActiveKit) + ' (reused from parent)';
+          end
+          else
+          begin
+            { Reset any partial reused drum buffer before falling back cleanly to fresh simulation }
+            for LDrumStemIdx := 0 to 2 do
+              for LGlobalFrameIdx := 0 to LRecFrames - 1 do
+              begin
+                LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     - LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]     * Single(LPhysDeltaScale);
+                LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] - LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] * Single(LPhysDeltaScale);
+                LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]     := 0.0;
+                LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := 0.0;
+              end;
+          end;
+        end;
+
+        if LUsePhysicalDrums and (not LReusedPhysDrums) and (LPhysDrumLedger.Count > 0) then
+        begin
+          RenderPhysicalDrumStems(LPhysDrumLedger, LReplayRate, LRecFrames,
+            LPhysQuality, LAcousticProfile, Cardinal(LOptions.Seed xor $57D00),
+            LPhysDrumResult, TPhysicalRenderCheck(ACheck), AProgress);
+          if LPhysDrumResult.Active then
+          begin
+            LPhysAnyRendered := True;
+            for LDrumStemIdx := 0 to 2 do
+            begin
+              if Length(LPhysDrumResult.Stems[LDrumStemIdx]) >= SizeInt(LRecFrames) * 2 then
+              begin
+                for LGlobalFrameIdx := 0 to LRecFrames - 1 do
+                begin
+                  LPL := Double(LPhysDrumResult.Stems[LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]) * LUserLevels[3 + LDrumStemIdx];
+                  LPR := Double(LPhysDrumResult.Stems[LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1]) * LUserLevels[3 + LDrumStemIdx];
+                  LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]     := LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL);
+                  LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR);
+                  LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]                      := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]                      + Single(LPL * LPhysDeltaScale);
+                  LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1]                  := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1]                  + Single(LPR * LPhysDeltaScale);
+                end;
+                LPhysDrumResult.Stems[LDrumStemIdx] := nil;
+              end;
+            end;
+          end;
+        end;
+
         LStems := nil;
         SetLength(LStems, 6);
         for LBlockIdx := 0 to LRecBlocks - 1 do
@@ -1259,6 +1517,13 @@ begin
             AppendSummaryPart(LInstIds[I]);
       end;
       if LHasOverrideKit then AppendSummaryPart('Kit: ' + LKitKey);
+      if ARequest.Find('physical_drums') <> nil then
+        AppendSummaryPart(IfThen(LUsePhysicalDrums, 'Phys Drums: On', 'Phys Drums: Off (Synth)'));
+      if LHasCustomDrumRig then
+      begin
+        LDrumRigSum := StudioDrumRigSummary(LDrumRig);
+        if LDrumRigSum <> '' then AppendSummaryPart(LDrumRigSum);
+      end;
       if ARequest.Find('levels') <> nil then AppendSummaryPart('Mix Levels');
       if LHasAnyToneRig then
       begin
@@ -1334,8 +1599,26 @@ begin
             LPhysRolesArr.Add(LPhysRoleJson);
           end;
         LPhysMeta.Add('roles', LPhysRolesArr);
+        LPhysDrumJson := TJSONObject.Create;
+        LPhysDrumJson.Add('enabled', LUsePhysicalDrums);
+        LPhysDrumJson.Add('active', LPhysDrumResult.Active);
+        if LPhysDrumResult.Active then
+        begin
+          LPhysDrumJson.Add('engine_mode', LPhysDrumResult.EngineMode);
+          LPhysDrumJson.Add('kit', PercussionCharacterKey(LPhysDrumResult.KitCharacter));
+          LPhysDrumJson.Add('hits', LPhysDrumResult.HitCount);
+          LPhysDrumJson.Add('sim_rate_hz', LPhysDrumResult.SimRateHz);
+          LPhysDrumJson.Add('human_feel_pct', LPhysDrumResult.HumanFeelPct);
+          LPhysDrumJson.Add('summary', LPhysDrumResult.Summary);
+        end;
+        LPhysMeta.Add('drums', LPhysDrumJson);
         if LMeta.Find('physical_modeling') <> nil then LMeta.Delete('physical_modeling');
         LMeta.Add('physical_modeling', LPhysMeta);
+        if LHasCustomDrumRig then
+        begin
+          if LMeta.Find('drum_rig') <> nil then LMeta.Delete('drum_rig');
+          LMeta.Add('drum_rig', EncodePhysicalDrumRig(LDrumRig));
+        end;
       end;
       LAdaptObj := TJSONObject.Create;
       LAdaptObj.Add('enabled', LAdaptEnabled and (LAdaptPct > 0));
@@ -1411,7 +1694,22 @@ begin
           LPhysRolesArr.Add(LPhysRoleJson);
         end;
       LPhysMeta.Add('roles', LPhysRolesArr);
+      LPhysDrumJson := TJSONObject.Create;
+      LPhysDrumJson.Add('enabled', LUsePhysicalDrums);
+      LPhysDrumJson.Add('active', LPhysDrumResult.Active);
+      if LPhysDrumResult.Active then
+      begin
+        LPhysDrumJson.Add('engine_mode', LPhysDrumResult.EngineMode);
+        LPhysDrumJson.Add('kit', PercussionCharacterKey(LPhysDrumResult.KitCharacter));
+        LPhysDrumJson.Add('hits', LPhysDrumResult.HitCount);
+        LPhysDrumJson.Add('sim_rate_hz', LPhysDrumResult.SimRateHz);
+        LPhysDrumJson.Add('human_feel_pct', LPhysDrumResult.HumanFeelPct);
+        LPhysDrumJson.Add('summary', LPhysDrumResult.Summary);
+      end;
+      LPhysMeta.Add('drums', LPhysDrumJson);
       LReplayMeta.Add('physical_modeling', LPhysMeta);
+      if LHasCustomDrumRig then
+        LReplayMeta.Add('drum_rig', EncodePhysicalDrumRig(LDrumRig));
 
       LAdaptObj := TJSONObject.Create;
       LAdaptObj.Add('enabled', LAdaptEnabled and (LAdaptPct > 0));

@@ -1650,6 +1650,22 @@ begin
         Exit;
       end;
     end
+    else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/drum-preview') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      if (LowerCase(Trim(LBody.Get('format', ''))) = 'json') or
+        LBody.Get('include_metrics', False) then
+        LReport := RenderStudioDrumPreviewMetrics(ACatalogRoot, LBody)
+      else
+      begin
+        RenderStudioDrumPreviewWav(ACatalogRoot, LBody, LClipBytes);
+        SetLength(LText, Length(LClipBytes));
+        if Length(LClipBytes) > 0 then
+          Move(LClipBytes[0], LText[1], Length(LClipBytes));
+        SendResponse(ASocket, 200, 'audio/wav', LText);
+        Exit;
+      end;
+    end
     else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/clip-xray') then
     begin
       LBody := ParseBodyObject(ARequest.Body);

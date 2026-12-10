@@ -31,7 +31,8 @@ interface
 uses
   SysUtils, Classes, fpjson,
   pythian.audio,
-  pythian.tone.rig;
+  pythian.tone.rig,
+  pythian.phys.drum.types;
 
 function EncodeRoleToneRig(const ARig: TRoleToneRig): TJSONObject;
 function DecodeRoleToneRig(const AData: TJSONData): TRoleToneRig;
@@ -39,6 +40,19 @@ function EncodeRoleToneRigs(const ARigs: TRoleToneRigs): TJSONArray;
 procedure DecodeRoleToneRigs(const AData: TJSONData; out ARigs: TRoleToneRigs);
 procedure ValidateStudioToneRigs(const AData: TJSONData);
 function StudioToneRigsSummary(const ARigs: TRoleToneRigs): String;
+
+function EncodePhysicalDrumRig(const ARig: TPhysicalDrumRig): TJSONObject;
+function DecodePhysicalDrumRig(const AData: TJSONData): TPhysicalDrumRig;
+function StudioDrumRigSummary(const ARig: TPhysicalDrumRig): String;
+
+{ Renders a fast ~3.2s real-DSP WAV preview of the Physical Percussion Engine
+  (either extracting actual scored drum hits from job_id or playing a built-in
+  dynamic groove with spaced accents, ghost taps, rapid 16th snare fill, and
+  open->closed hi-hat choke; supports dry_bypass=true for legacy synth A/B). }
+procedure RenderStudioDrumPreviewWav(const ACatalogRoot: String;
+  const ABody: TJSONObject; out AWavBytes: TAudioBytes);
+function RenderStudioDrumPreviewMetrics(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
 
 { Renders a fast ~3.2s + tail real-DSP WAV preview for one role's pedalboard /
   tone rig (either extracting the first active phrase from the song's saved
@@ -68,14 +82,17 @@ uses
   pythian.music.stream,
   pythian.instrument,
   pythian.instrument.recipe,
+  pythian.synth,
   pythian.bus,
   pythian.mix.recipe,
   pythian.effects.catalog,
   pythian.effects.rack,
   pythian.acoustic.profile,
+  pythian.percussion,
   pythian.phys.types,
   pythian.phys.performer.fretted,
   pythian.phys.render,
+  pythian.phys.drum.render,
   pythian.tools.studio.jobs,
   pythian.tools.studio.decisions,
   pythian.tools.studio.instrumental.config,
@@ -827,6 +844,384 @@ begin
       Result.Add('preset_id', LPresetId);
       Result.Add('physical_strings', LPhysEnabled);
       Result.Add('dry_bypass', LDryBypass);
+      Result.Add('wav_bytes', Length(LWavBytes));
+      Result.Add('wav_sha256', Sha256Bytes(LWavBytes));
+      while LMetrics.Count > 0 do
+      begin
+        LKey := LMetrics.Names[0];
+        LItem := LMetrics.Extract(0);
+        Result.Add(LKey, LItem);
+      end;
+    except
+      Result.Free;
+      raise;
+    end;
+  finally
+    LMetrics.Free;
+    LMem.Free;
+  end;
+end;
+
+function EncodePhysicalDrumRig(const ARig: TPhysicalDrumRig): TJSONObject;
+var
+  R: TPhysicalDrumRig;
+begin
+  R := ARig;
+  SanitizePhysicalDrumRig(R);
+  Result := TJSONObject.Create;
+  Result.Add('enabled', R.Enabled);
+  Result.Add('preset_id', R.PresetId);
+  Result.Add('kit_override', R.KitOverride);
+  Result.Add('kick_tune', Round(R.KickTuneSemi * 100.0) / 100.0);
+  Result.Add('kick_punch', Round(R.KickPunch01 * 1000.0) / 1000.0);
+  Result.Add('kick_damp', Round(R.KickDamp01 * 1000.0) / 1000.0);
+  Result.Add('kick_beater', DrumBeaterKey(R.KickBeater));
+  Result.Add('snare_tune', Round(R.SnareTuneSemi * 100.0) / 100.0);
+  Result.Add('snare_wire_tension', Round(R.SnareWireTension01 * 1000.0) / 1000.0);
+  Result.Add('snare_wire_mix', Round(R.SnareWireMix01 * 1000.0) / 1000.0);
+  Result.Add('snare_damp', Round(R.SnareDamp01 * 1000.0) / 1000.0);
+  Result.Add('snare_bleed', Round(R.SnareBleed01 * 1000.0) / 1000.0);
+  Result.Add('snare_stick', DrumBeaterKey(R.SnareStick));
+  Result.Add('hat_brightness', Round(R.HatBrightness01 * 1000.0) / 1000.0);
+  Result.Add('hat_wash', Round(R.HatWash01 * 1000.0) / 1000.0);
+  Result.Add('hat_tightness', Round(R.HatTightness01 * 1000.0) / 1000.0);
+  Result.Add('cymbal_size', Round(R.CymbalSize01 * 1000.0) / 1000.0);
+  Result.Add('overhead_mix', Round(R.OverheadMix01 * 1000.0) / 1000.0);
+  Result.Add('room_size', Round(R.RoomSize01 * 1000.0) / 1000.0);
+  Result.Add('bus_glue', Round(R.BusGlue01 * 1000.0) / 1000.0);
+  Result.Add('human_feel', Round(R.Performer.HumanFeel01 * 1000.0) / 1000.0);
+  Result.Add('rapid_coupling', Round(R.Performer.RapidCoupling01 * 1000.0) / 1000.0);
+  Result.Add('wiggle_amount', Round(R.Performer.WiggleAmount01 * 1000.0) / 1000.0);
+  Result.Add('hand_asymmetry', Round(R.Performer.HandAsymmetry01 * 1000.0) / 1000.0);
+  Result.Add('micro_timing_ms', Round(R.Performer.MicroTimingMs * 100.0) / 100.0);
+end;
+
+function DecodePhysicalDrumRig(const AData: TJSONData): TPhysicalDrumRig;
+var
+  O: TJSONObject;
+  LPreset: String;
+  LB: TDrumBeaterMaterial;
+  function NumPctOrUnit(const AKey: String; const ADef: Double): Double;
+  var
+    V: TJSONData;
+    F: Double;
+  begin
+    Result := ADef;
+    V := O.Find(AKey);
+    if (V = nil) or (V.JSONType <> jtNumber) then Exit;
+    F := V.AsFloat;
+    if F > 1.5 then F := F / 100.0; // Accept both 0..1 and 0..100 cleanly
+    Result := F;
+  end;
+begin
+  Result := DefaultPhysicalDrumRig;
+  if AData = nil then Exit;
+  if AData.JSONType = jtString then
+  begin
+    LPreset := Trim(AData.AsString);
+    if FindPhysicalDrumPreset(LPreset, Result) then Exit;
+    Result.PresetId := LPreset;
+    Exit;
+  end;
+  if AData.JSONType <> jtObject then Exit;
+  O := TJSONObject(AData);
+  LPreset := Trim(O.Get('preset', O.Get('preset_id', '')));
+  if (LPreset <> '') and (LowerCase(LPreset) <> 'auto') then
+    FindPhysicalDrumPreset(LPreset, Result);
+  if LPreset <> '' then Result.PresetId := LPreset;
+
+  Result.Enabled := O.Get('enabled', Result.Enabled);
+  if (O.Find('kit_override') <> nil) and (O.Find('kit_override').JSONType = jtNumber) then
+    Result.KitOverride := O.Integers['kit_override'];
+  if (O.Find('kick_tune') <> nil) and (O.Find('kick_tune').JSONType = jtNumber) then
+    Result.KickTuneSemi := O.Floats['kick_tune'];
+  Result.KickPunch01 := NumPctOrUnit('kick_punch', Result.KickPunch01);
+  Result.KickDamp01 := NumPctOrUnit('kick_damp', NumPctOrUnit('muffling', Result.KickDamp01));
+  if TryParseDrumBeater(O.Get('kick_beater', O.Get('beater', '')), LB) then Result.KickBeater := LB;
+  if (O.Find('snare_tune') <> nil) and (O.Find('snare_tune').JSONType = jtNumber) then
+    Result.SnareTuneSemi := O.Floats['snare_tune'];
+  Result.SnareWireTension01 := NumPctOrUnit('snare_wire_tension', NumPctOrUnit('snare_wires', Result.SnareWireTension01));
+  Result.SnareWireMix01 := NumPctOrUnit('snare_wire_mix', NumPctOrUnit('snare_wires', Result.SnareWireMix01));
+  Result.SnareDamp01 := NumPctOrUnit('snare_damp', NumPctOrUnit('muffling', Result.SnareDamp01));
+  Result.SnareBleed01 := NumPctOrUnit('snare_bleed', Result.SnareBleed01);
+  if TryParseDrumBeater(O.Get('snare_stick', O.Get('beater', '')), LB) then Result.SnareStick := LB;
+  Result.HatBrightness01 := NumPctOrUnit('hat_brightness', Result.HatBrightness01);
+  Result.HatWash01 := NumPctOrUnit('hat_wash', NumPctOrUnit('cymbal_wash', Result.HatWash01));
+  Result.HatTightness01 := NumPctOrUnit('hat_tightness', Result.HatTightness01);
+  Result.CymbalSize01 := NumPctOrUnit('cymbal_size', Result.CymbalSize01);
+  Result.OverheadMix01 := NumPctOrUnit('overhead_mix', NumPctOrUnit('overhead_room', Result.OverheadMix01));
+  Result.RoomSize01 := NumPctOrUnit('room_size', NumPctOrUnit('overhead_room', Result.RoomSize01));
+  Result.BusGlue01 := NumPctOrUnit('bus_glue', Result.BusGlue01);
+  Result.Performer.HumanFeel01 := NumPctOrUnit('human_feel', NumPctOrUnit('human_feel_pct', Result.Performer.HumanFeel01));
+  Result.Performer.RapidCoupling01 := NumPctOrUnit('rapid_coupling', Result.Performer.RapidCoupling01);
+  Result.Performer.WiggleAmount01 := NumPctOrUnit('wiggle_amount', Result.Performer.WiggleAmount01);
+  Result.Performer.HandAsymmetry01 := NumPctOrUnit('hand_asymmetry', Result.Performer.HandAsymmetry01);
+  if (O.Find('micro_timing_ms') <> nil) and (O.Find('micro_timing_ms').JSONType = jtNumber) then
+    Result.Performer.MicroTimingMs := O.Floats['micro_timing_ms'];
+  SanitizePhysicalDrumRig(Result);
+end;
+
+function StudioDrumRigSummary(const ARig: TPhysicalDrumRig): String;
+begin
+  if (ARig.PresetId <> '') and (LowerCase(ARig.PresetId) <> 'auto') then
+    Result := 'Drum Rig: ' + ARig.PresetId
+  else
+    Result := Format('Drum Rig (feel %d%%, room %d%%)',
+      [Round(ARig.Performer.HumanFeel01 * 100), Round(ARig.OverheadMix01 * 100)]);
+end;
+
+procedure RenderStudioDrumPreviewWav(const ACatalogRoot: String;
+  const ABody: TJSONObject; out AWavBytes: TAudioBytes);
+const
+  CPreviewRate = 48000;
+  CPreviewFrames = 48000 * 3 + 24000; // 3.5 s cleanly captures accents + fill + choke + ringout
+var
+  LJobId, LSrcMode, LKitStr, LQualStr: String;
+  LDryBypass: Boolean;
+  LKit: TPercussionCharacter;
+  LQual: TPhysicalQualityTier;
+  LRig: TPhysicalDrumRig;
+  LLedger: TPhysicalDrumLedger;
+  LHit: TPhysicalDrumHitInput;
+  LPhysRes: TPhysicalDrumRenderResult;
+  LStepF: Int64;
+  S, I, LStemIdx: Integer;
+  LSamples: TAudioSamples;
+  LL, LR, LMul: Double;
+  LJob, LRes, LDecObj: TJSONObject;
+  LDecStream: TStream;
+  LReader: TMusicDecisionReader;
+  LChunk: TMusicDecisionChunk;
+  LFrameAt, LFirstHitFrame: Int64;
+  LClip: TAudioClip;
+  LKickI, LSnareI, LHatI: TPercussionInstrument;
+  LSet: TPercussionSettings;
+  LTones, LAllTones: TFrameTones;
+  LCnt: Integer;
+begin
+  Need(ABody <> nil, 'Drum preview payload is required');
+  LJobId := Trim(ABody.Get('job_id', ''));
+  LSrcMode := LowerCase(Trim(ABody.Get('source_mode', IfThen(LJobId <> '', 'song', 'groove'))));
+  LDryBypass := JsonBool(ABody, 'dry_bypass', False);
+  LKitStr := LowerCase(Trim(ABody.Get('percussion_kit', 'rich_studio')));
+  if not TryParsePercussionCharacter(LKitStr, LKit) then
+    LKit := pcRichStudio;
+  LQualStr := LowerCase(Trim(ABody.Get('physical_quality', 'draft')));
+  if LQualStr = 'luthiery' then LQual := pqtLuthiery
+  else if LQualStr = 'studio' then LQual := pqtStudio
+  else LQual := pqtDraft;
+
+  if ABody.Find('drum_rig') <> nil then
+    LRig := DecodePhysicalDrumRig(ABody.Find('drum_rig'))
+  else
+    LRig := DerivePhysicalDrumRigFromAcoustic(DefaultAcousticProfile, LKit);
+  if LRig.KitOverride >= 0 then
+    LKit := TPercussionCharacter(LRig.KitOverride);
+
+  InitPhysicalDrumLedger(LLedger, LKit);
+  LLedger.HasCustomRig := (ABody.Find('drum_rig') <> nil);
+  LLedger.Rig := LRig;
+
+  { Try extracting actual scored drums from job_id when source_mode='song' }
+  if (LSrcMode = 'song') and (LJobId <> '') then
+  begin
+    LJob := nil;
+    LDecStream := nil;
+    LReader := nil;
+    try
+      LJob := ReadStudioJob(ACatalogRoot, LJobId);
+      if (LJob.Find('results') <> nil) and (LJob.Find('results').JSONType = jtObject) then
+      begin
+        LRes := LJob.Objects['results'];
+        LDecObj := nil;
+        if (LRes.Find('performed_decisions') <> nil) and (LRes.Find('performed_decisions').JSONType = jtObject) then
+          LDecObj := LRes.Objects['performed_decisions']
+        else if (LRes.Find('decisions') <> nil) and (LRes.Find('decisions').JSONType = jtObject) then
+          LDecObj := LRes.Objects['decisions'];
+        if LDecObj <> nil then
+        begin
+          LDecStream := OpenStudioDecisionJournal(ACatalogRoot, LDecObj, nil);
+          LReader := TMusicDecisionReader.Create(LDecStream);
+          LFrameAt := 0;
+          LFirstHitFrame := -1;
+          LChunk := Default(TMusicDecisionChunk);
+          while LReader.TryNext(LChunk, nil) do
+          begin
+            for I := 0 to High(LChunk.Cells) do
+            begin
+              for S := 3 to Min(5, High(LChunk.Cells[I].Parts)) do
+              begin
+                if (LChunk.Cells[I].Parts[S].Action = caAttack) and
+                   (Length(LChunk.Cells[I].Parts[S].Tones) > 0) then
+                begin
+                  { Seek preview anchor to the first snare/full-groove entry when available so
+                    song audition immediately showcases Kick + Snare + Hats instead of an empty intro }
+                  if (LFirstHitFrame < 0) and (S = 4) then
+                    LFirstHitFrame := Max(Int64(0), LFrameAt - (CPreviewRate div 2));
+                  if (LFirstHitFrame >= 0) and (LFrameAt >= LFirstHitFrame) and
+                     ((LFrameAt - LFirstHitFrame) < (CPreviewFrames - 24000)) then
+                  begin
+                    LHit := Default(TPhysicalDrumHitInput);
+                    LHit.Frame := LFrameAt - LFirstHitFrame;
+                    LHit.Velocity := LChunk.Cells[I].Parts[S].Tones[0].Velocity;
+                    LHit.Kit := LKit;
+                    LHit.StepInBar := (LLedger.Count mod 16);
+                    if S = 3 then LHit.Piece := pkKick
+                    else if S = 4 then LHit.Piece := pkSnare
+                    else if LChunk.Cells[I].Parts[S].Tones[0].Pitch = PercussionKey(pkOpenHat) then LHit.Piece := pkOpenHat
+                    else LHit.Piece := pkClosedHat;
+                    LHit.Seed := Cardinal((LLedger.Count + 1) * 7919);
+                    AppendPhysicalDrumHit(LLedger, LHit);
+                  end;
+                end;
+              end;
+              Inc(LFrameAt, LChunk.Cells[I].FrameCount);
+              if (LFirstHitFrame >= 0) and ((LFrameAt - LFirstHitFrame) >= (CPreviewFrames - 24000)) then Break;
+            end;
+            if (LFirstHitFrame >= 0) and ((LFrameAt - LFirstHitFrame) >= (CPreviewFrames - 24000)) then Break;
+          end;
+        end;
+      end;
+    except
+      { Fall back cleanly to built-in dynamic showcase groove }
+    end;
+    LReader.Free;
+    LDecStream.Free;
+    LJob.Free;
+  end;
+
+  { Built-in dynamic audition groove (100 BPM: spaced accents, ghost taps, open->closed hat choke & rapid 16th fill!) }
+  if LLedger.Count = 0 then
+  begin
+    LStepF := Round(0.150 * CPreviewRate); // 16th note @ 100 BPM
+    for S := 0 to 19 do
+    begin
+      { Kick: strong spaced downbeats + syncopated pickup }
+      if S in [0, 6, 8, 14, 16] then
+      begin
+        LHit := Default(TPhysicalDrumHitInput);
+        LHit.Frame := Int64(S) * LStepF;
+        LHit.Piece := pkKick;
+        LHit.Velocity := IfThen(S in [0, 8, 16], 118, 92);
+        LHit.Kit := LKit; LHit.StepInBar := S mod 16; LHit.Seed := Cardinal(S * 131 + 11);
+        AppendPhysicalDrumHit(LLedger, LHit);
+      end;
+      { Snare: big backbeats (4, 12), trailing ghost (5), rapid 16th fill (13, 14, 15)! }
+      if S in [4, 5, 12, 13, 14, 15] then
+      begin
+        LHit := Default(TPhysicalDrumHitInput);
+        LHit.Frame := Int64(S) * LStepF;
+        LHit.Piece := pkSnare;
+        if S in [4, 12] then LHit.Velocity := 120
+        else if S = 5 then LHit.Velocity := 66
+        else LHit.Velocity := 88 + (S - 13) * 12;
+        LHit.Kit := LKit; LHit.StepInBar := S mod 16; LHit.IsFillBar := (S >= 12);
+        LHit.Seed := Cardinal(S * 257 + 29);
+        AppendPhysicalDrumHit(LLedger, LHit);
+      end;
+      { Hats: steady 8ths with open-hat on 6 & physical closed choke on 8! }
+      if (S mod 2 = 0) and (S <= 16) then
+      begin
+        LHit := Default(TPhysicalDrumHitInput);
+        LHit.Frame := Int64(S) * LStepF;
+        if S = 6 then LHit.Piece := pkOpenHat else LHit.Piece := pkClosedHat;
+        LHit.Velocity := IfThen(S in [0, 6, 8, 16], 104, 78);
+        LHit.Kit := LKit; LHit.StepInBar := S mod 16; LHit.Seed := Cardinal(S * 389 + 53);
+        AppendPhysicalDrumHit(LLedger, LHit);
+      end;
+    end;
+  end;
+
+  SetLength(LSamples, CPreviewFrames * 2);
+  if LDryBypass then
+  begin
+    { Legacy one-shot TPercussionInstrument render for instant Dry/Synth A/B comparison }
+    LSet := DefaultPercussionSettings(pkKick, CPreviewRate); LSet.Character := LKit;
+    LKickI := TPercussionInstrument.Create(CPreviewRate, LSet);
+    LSet := DefaultPercussionSettings(pkSnare, CPreviewRate); LSet.Character := LKit;
+    LSnareI := TPercussionInstrument.Create(CPreviewRate, LSet);
+    LSet := DefaultPercussionSettings(pkClosedHat, CPreviewRate); LSet.Character := LKit;
+    LHatI := TPercussionInstrument.Create(CPreviewRate, LSet);
+    try
+      LAllTones := nil;
+      for I := 0 to LLedger.Count - 1 do
+      begin
+        if LLedger.Hits[I].Piece = pkKick then
+          LTones := LKickI.PlanHit(LLedger.Hits[I].Frame, LLedger.Hits[I].Velocity, LLedger.Hits[I].Seed)
+        else if LLedger.Hits[I].Piece = pkSnare then
+          LTones := LSnareI.PlanHit(LLedger.Hits[I].Frame, LLedger.Hits[I].Velocity, LLedger.Hits[I].Seed)
+        else
+          LTones := LHatI.PlanHit(LLedger.Hits[I].Frame, LLedger.Hits[I].Velocity, LLedger.Hits[I].Seed);
+        LCnt := Length(LAllTones);
+        SetLength(LAllTones, LCnt + Length(LTones));
+        for S := 0 to High(LTones) do LAllTones[LCnt + S] := LTones[S];
+      end;
+      LClip := RenderFrameTones(LAllTones, CPreviewRate, CPreviewFrames);
+      try
+        for I := 0 to Min(CPreviewFrames - 1, LClip.FrameCount - 1) do
+        begin
+          LSamples[I * 2] := LClip.SampleAt(I, 0);
+          LSamples[I * 2 + 1] := LClip.SampleAt(I, 1);
+        end;
+      finally
+        LClip.Free;
+      end;
+    finally
+      LHatI.Free;
+      LSnareI.Free;
+      LKickI.Free;
+    end;
+  end
+  else
+  begin
+    RenderPhysicalDrumStems(LLedger, CPreviewRate, CPreviewFrames, LQual,
+      DefaultAcousticProfile, 57001, LPhysRes, nil, nil);
+    for I := 0 to CPreviewFrames - 1 do
+    begin
+      LL := 0.0; LR := 0.0;
+      for LStemIdx := 0 to 2 do
+        if Length(LPhysRes.Stems[LStemIdx]) >= CPreviewFrames * 2 then
+        begin
+          LMul := IfThen(LStemIdx = 2, 0.72, 0.88);
+          LL := LL + Double(LPhysRes.Stems[LStemIdx][I * 2]) * LMul;
+          LR := LR + Double(LPhysRes.Stems[LStemIdx][I * 2 + 1]) * LMul;
+        end;
+      LSamples[I * 2] := Single(Max(-0.98, Min(0.98, LL)));
+      LSamples[I * 2 + 1] := Single(Max(-0.98, Min(0.98, LR)));
+    end;
+  end;
+
+  LClip := TAudioClip.Create(CPreviewRate, 2, LSamples);
+  try
+    AWavBytes := EncodeWavePcm16(LClip);
+  finally
+    LClip.Free;
+  end;
+end;
+
+function RenderStudioDrumPreviewMetrics(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LWavBytes: TAudioBytes;
+  LMem: TMemoryStream;
+  LMetrics: TJSONObject;
+  LKey: String;
+  LItem: TJSONData;
+begin
+  RenderStudioDrumPreviewWav(ACatalogRoot, ABody, LWavBytes);
+  LMem := TMemoryStream.Create;
+  LMetrics := nil;
+  try
+    if Length(LWavBytes) > 0 then
+      LMem.WriteBuffer(LWavBytes[0], Length(LWavBytes));
+    LMem.Position := 0;
+    LMetrics := AnalyzeStudioWaveStreamMetrics(LMem, 0.0, 0.0, 6);
+    Result := TJSONObject.Create;
+    try
+      Result.Add('ok', True);
+      Result.Add('format', 'pythian.studio.drum.preview.metrics.v1');
+      Result.Add('percussion_kit', ABody.Get('percussion_kit', 'rich_studio'));
+      Result.Add('dry_bypass', JsonBool(ABody, 'dry_bypass', False));
       Result.Add('wav_bytes', Length(LWavBytes));
       Result.Add('wav_sha256', Sha256Bytes(LWavBytes));
       while LMetrics.Count > 0 do

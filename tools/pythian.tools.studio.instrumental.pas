@@ -67,7 +67,7 @@ uses SysUtils, Math,
   pythian.tools.studio.instrumental.output,
   pythian.tools.studio.instrumental.stream, pythian.tools.studio.form,
   pythian.wfc.instrumental.stream, pythian.tools.studio.sounds,
-  pythian.tools.studio.style.json,
+  pythian.tools.studio.style.json, pythian.tools.studio.tone,
   pythian.tools.json, pythian.wfc.semantic.style, pythian.tools.studio.styles,
   pythian.tools.studio.blend, pythian.wfc.instrumental.blend,
   pythian.tools.studio.style.candidate;
@@ -812,6 +812,12 @@ begin
       LMaterial.AdaptiveTimbreEnabled := ARequest.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
       LMaterial.AdaptiveTimbrePct := Max(0, Min(100, ARequest.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
       LMaterial.PhysicalStringsEnabled := ARequest.Objects['multi_graph'].Get('physical_strings', True);
+      LMaterial.PhysicalDrumsMode := LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_drums', 'auto')));
+      if ARequest.Objects['multi_graph'].Find('drum_rig') <> nil then
+      begin
+        LMaterial.HasCustomDrumRig := True;
+        LMaterial.DrumRig := DecodePhysicalDrumRig(ARequest.Objects['multi_graph'].Find('drum_rig'));
+      end;
       if LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'draft' then
         LMaterial.PhysicalQuality := pqtDraft
       else if LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'luthiery' then
@@ -1279,6 +1285,12 @@ begin
       LStreamMaterial.AdaptiveTimbreEnabled := LConfig.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
       LStreamMaterial.AdaptiveTimbrePct := Max(0, Min(100, LConfig.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
       LStreamMaterial.PhysicalStringsEnabled := LConfig.Objects['multi_graph'].Get('physical_strings', True);
+      LStreamMaterial.PhysicalDrumsMode := LowerCase(Trim(LConfig.Objects['multi_graph'].Get('physical_drums', 'auto')));
+      if LConfig.Objects['multi_graph'].Find('drum_rig') <> nil then
+      begin
+        LStreamMaterial.HasCustomDrumRig := True;
+        LStreamMaterial.DrumRig := DecodePhysicalDrumRig(LConfig.Objects['multi_graph'].Find('drum_rig'));
+      end;
       if LowerCase(Trim(LConfig.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'draft' then
         LStreamMaterial.PhysicalQuality := pqtDraft
       else if LowerCase(Trim(LConfig.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'luthiery' then
@@ -1304,6 +1316,12 @@ begin
       LStreamMaterial.AdaptiveTimbreEnabled := ARequest.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
       LStreamMaterial.AdaptiveTimbrePct := Max(0, Min(100, ARequest.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
       LStreamMaterial.PhysicalStringsEnabled := ARequest.Objects['multi_graph'].Get('physical_strings', True);
+      LStreamMaterial.PhysicalDrumsMode := LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_drums', 'auto')));
+      if ARequest.Objects['multi_graph'].Find('drum_rig') <> nil then
+      begin
+        LStreamMaterial.HasCustomDrumRig := True;
+        LStreamMaterial.DrumRig := DecodePhysicalDrumRig(ARequest.Objects['multi_graph'].Find('drum_rig'));
+      end;
       if LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'draft' then
         LStreamMaterial.PhysicalQuality := pqtDraft
       else if LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_quality', 'studio'))) = 'luthiery' then

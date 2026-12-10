@@ -34,8 +34,10 @@ uses
   Web,
   SysUtils,
   pythian.tone.rig,
+  pythian.phys.drum.types,
   pythian.studio.modals,
   pythian.studio.tonerig,
+  pythian.studio.drumrig,
   pythian.studio.voxel3d,
   pythian.studio.xray,
   pythian.studio.inpaint,
@@ -172,6 +174,10 @@ type
     FModalMgr: TStudioModalManager;
     FToneRigModal: TStudioToneRigModal;
     FReperfToneRigs: TRoleToneRigs;
+    FDrumRigModal: TStudioDrumRigModal;
+    FReperfPhysDrumsMode: String;
+    FReperfHasCustomDrumRig: Boolean;
+    FReperfDrumRig: TPhysicalDrumRig;
     FVoxelLoadedJobId: String;
     FVoxelScrubbing: Boolean;
     FLastTickMs: Double;
@@ -389,6 +395,10 @@ type
     procedure SyncReperfToneButtons;
     procedure OpenReperfToneRig(const ARole: Integer);
     procedure HandleToneRigApplied(const ARole: Integer; const ARig: TRoleToneRig);
+    procedure SyncReperfDrumButton;
+    procedure OpenReperfDrumRig;
+    procedure HandleDrumRigApplied(const APhysMode: String; const AHasCustomRig: Boolean;
+      const ARig: TPhysicalDrumRig);
     function ReadIsolationMultiGraph(const APartPrefix, ALayerPrefix: String;
       var AMultiGraph: TJSObject; out AHasAnyEnabled: Boolean): Boolean;
     procedure RenderAlbumTile(const AGrid: TJSElement; const AKind, AKey, ATitle,
@@ -1487,6 +1497,10 @@ begin
   FExpandedSources := TJSObject.new;
   FExpandedTrackParents := TJSObject.new;
   InitRoleToneRigs(FReperfToneRigs);
+  FDrumRigModal := nil;
+  FReperfPhysDrumsMode := 'auto';
+  FReperfHasCustomDrumRig := False;
+  FReperfDrumRig := DefaultPhysicalDrumRig;
   FCleanupMode := False;
   FSelectedClipIds := TJSObject.new;
   FUploadFile := nil;
@@ -6995,6 +7009,10 @@ begin
       TStudioToneRigModal.EncodeRigToJS(FReperfToneRigs[0]),
       TStudioToneRigModal.EncodeRigToJS(FReperfToneRigs[1]),
       TStudioToneRigModal.EncodeRigToJS(FReperfToneRigs[2]));
+  if (FReperfPhysDrumsMode = 'on') or (FReperfPhysDrumsMode = 'off') then
+    LWrite['physical_drums'] := FReperfPhysDrumsMode;
+  if FReperfHasCustomDrumRig then
+    LWrite['drum_rig'] := TStudioDrumRigModal.EncodeRigToJS(FReperfDrumRig);
   if LVarLabel <> '' then
     LWrite['variant_label'] := LVarLabel;
 
@@ -8904,6 +8922,10 @@ begin
   if InputEl('reperf-variant-label') <> nil then
     InputEl('reperf-variant-label').value := '';
   InitRoleToneRigs(FReperfToneRigs);
+  FDrumRigModal := nil;
+  FReperfPhysDrumsMode := 'auto';
+  FReperfHasCustomDrumRig := False;
+  FReperfDrumRig := DefaultPhysicalDrumRig;
   if isArray(FActiveXRay['tone_rigs']) then
   begin
     for I := 0 to Min(2, TJSArray(FActiveXRay['tone_rigs']).length - 1) do
@@ -8912,6 +8934,15 @@ begin
           TJSObject(TJSArray(FActiveXRay['tone_rigs'])[I]));
   end;
   SyncReperfToneButtons;
+  FReperfPhysDrumsMode := 'auto';
+  FReperfHasCustomDrumRig := False;
+  FReperfDrumRig := DefaultPhysicalDrumRig;
+  if isObject(FActiveXRay['drum_rig']) then
+  begin
+    FReperfDrumRig := TStudioDrumRigModal.DecodeRigFromJS(TJSObject(FActiveXRay['drum_rig']));
+    FReperfHasCustomDrumRig := True;
+  end;
+  SyncReperfDrumButton;
   RenderActiveChildTakes;
 
   // 3. Stage 3-Pill X-Ray Health Strip
@@ -11803,6 +11834,55 @@ begin
     ShowToast('Applied "' + FReperfToneRigs[ARole].PresetLabel + '" — click Re-Render Child WAV to render!')
   else
     ShowToast('Reset role tone rig to Stock.');
+end;
+
+procedure TStudioLearnWorkbench.SyncReperfDrumButton;
+var
+  LBtn, LBadgeEl: TJSElement;
+  LActive: Boolean;
+begin
+  LBtn := El('btn-drum-rig');
+  LBadgeEl := El('drum-rig-btn-badge');
+  LActive := FReperfHasCustomDrumRig or (FReperfPhysDrumsMode = 'on') or (FReperfPhysDrumsMode = 'off');
+  if LBadgeEl <> nil then
+    LBadgeEl.textContent := TStudioDrumRigModal.RigBadgeLabel(
+      FReperfPhysDrumsMode, FReperfHasCustomDrumRig, FReperfDrumRig);
+  if LBtn <> nil then
+  begin
+    if LActive then LBtn.classList.add('has-active-rig')
+    else LBtn.classList.remove('has-active-rig');
+  end;
+end;
+
+procedure TStudioLearnWorkbench.OpenReperfDrumRig;
+var
+  LJobId, LKitKey: String;
+  LSel: TJSHTMLSelectElement;
+begin
+  if FDrumRigModal = nil then Exit;
+  LJobId := FActiveXRayJobId;
+  if LJobId = '' then LJobId := FResultJobId;
+  LKitKey := 'auto';
+  LSel := SelectEl('reperf-drum-kit');
+  if LSel <> nil then LKitKey := Trim(LSel.value);
+  PauseStagePlaybackIfPlaying;
+  FDrumRigModal.OpenForJob(LJobId, LKitKey, FReperfPhysDrumsMode,
+    FReperfHasCustomDrumRig, FReperfDrumRig);
+end;
+
+procedure TStudioLearnWorkbench.HandleDrumRigApplied(const APhysMode: String;
+  const AHasCustomRig: Boolean; const ARig: TPhysicalDrumRig);
+begin
+  FReperfPhysDrumsMode := LowerCase(Trim(APhysMode));
+  if (FReperfPhysDrumsMode <> 'on') and (FReperfPhysDrumsMode <> 'off') then
+    FReperfPhysDrumsMode := 'auto';
+  FReperfHasCustomDrumRig := AHasCustomRig;
+  FReperfDrumRig := ARig;
+  SanitizePhysicalDrumRig(FReperfDrumRig);
+  SyncReperfDrumButton;
+  ShowToast('Applied drum kit "' +
+    TStudioDrumRigModal.RigBadgeLabel(FReperfPhysDrumsMode, FReperfHasCustomDrumRig, FReperfDrumRig) +
+    '" — click Re-Render Child WAV to render!');
 end;
 
 function TStudioLearnWorkbench.TrackRootParentId(const AJob: TJSObject): String;
@@ -15648,6 +15728,8 @@ begin
     begin
       if (FToneRigModal <> nil) and FToneRigModal.IsOpen then
         FToneRigModal.Close
+      else if (FDrumRigModal <> nil) and FDrumRigModal.IsOpen then
+        FDrumRigModal.Close
       else if (El('confirm-modal') <> nil) and (not El('confirm-modal').hasAttribute('hidden')) then
         CloseConfirmModal
       else if (El('upload-modal') <> nil) and (not El('upload-modal').hasAttribute('hidden')) then
@@ -15683,6 +15765,10 @@ begin
   Listen(El('btn-reperform'), 'click', procedure(AE: TJSEvent) begin StartReperform; end);
   FToneRigModal := TStudioToneRigModal.Create(@XRayApiFetch, @HandleToneRigApplied);
   FToneRigModal.BindEvents;
+  FDrumRigModal := TStudioDrumRigModal.Create(@XRayApiFetch, @HandleDrumRigApplied);
+  FDrumRigModal.BindEvents;
+  Listen(El('btn-drum-rig'), 'click', procedure(AE: TJSEvent) begin OpenReperfDrumRig; end);
+  SyncReperfDrumButton;
   FInpaintStudio := TStudioInpaintWorkbench.Create(@XRayApiFetch,
     @HandleInpaintJobSubmitted, @HandleInpaintSwitchJob, @HandleInpaintToast);
   FCollabPanel := TStudioCollabPanel.Create(@XRayApiFetch,
@@ -15703,6 +15789,8 @@ begin
     420, 360, 820, 0.52, 0.0, 580);
   FModalMgr.RegisterModal('tone-rig-modal', 'tone-rig-modal', '.tone-rig-surface', '.tone-rig-head',
     640, 480, 1120, 0.78, 0.86, 0);
+  FModalMgr.RegisterModal('drum-rig-modal', 'drum-rig-modal', '.drum-rig-surface', '.drum-rig-head',
+    640, 480, 1140, 0.80, 0.88, 0);
   FModalMgr.RegisterModal('studio-tools-drawer', 'studio-tools-drawer', '.tools-drawer-inner', '.tools-drawer-head',
     560, 360, 1240, 0.82, 0.72, 0);
   FModalMgr.RegisterModal('upload-modal', 'upload-modal', '.studio-modal', '.modal-head',

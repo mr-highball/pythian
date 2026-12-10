@@ -423,12 +423,12 @@ var
   LParsed: TJSONData;
   LOutText: String;
 begin
-  WriteLn('=== 4. Phase II: MCP v56.0.0 (62 Tools) & UTF-8 Arrow Round-Trip ===');
-  AssertTrue(StudioMcpServerVersion = '56.0.0', 'StudioMcpServerVersion = 56.0.0');
+  WriteLn('=== 4. Phase II: MCP v57.0.0 (63 Tools) & UTF-8 Arrow Round-Trip ===');
+  AssertTrue(StudioMcpServerVersion = '57.0.0', 'StudioMcpServerVersion = 57.0.0');
 
   LTools := BuildStudioMcpToolsList;
   try
-    AssertTrue(LTools.Count = 62, Format('MCP tool count = 62 (got %d)', [LTools.Count]));
+    AssertTrue(LTools.Count = 63, Format('MCP tool count = 63 (got %d)', [LTools.Count]));
     LHasFidelity := False; LHasRename := False; LHasSlice := False;
     LHasLeadBias := False; LHasReviewTitle := False; LHasArchIdx := False;
     for I := 0 to LTools.Count - 1 do

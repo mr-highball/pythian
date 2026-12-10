@@ -1311,7 +1311,7 @@ begin
     'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|revert_edit|inpaint_meta|sound_design|' +
     'percussion_kit|orchestration_mode|aux_percussion|style_id|style_blend|multi_graph|' +
     'auto_save_style_name|base_style_id|base_style_weight|base_style_sound|' +
-    'physical_strings|physical_quality|adaptive_timbre_enabled|adaptive_timbre_pct|' +
+    'physical_strings|physical_quality|physical_drums|drum_rig|adaptive_timbre_enabled|adaptive_timbre_pct|' +
     'harmonic_clash_guard|enabled_parts|levels|variant_label|tone_rigs|');
   Need(Text(AWrite, 'format') = StudioJobWriteFormat, 'Unsupported Studio job format');
   LJobId := Text(AWrite, 'job_id');
@@ -1588,6 +1588,24 @@ begin
               'Unsupported physical_quality: ' + AWrite.Strings['physical_quality']);
             LChanged := True;
           end;
+          if AWrite.Find('physical_drums') <> nil then
+          begin
+            if AWrite.Find('physical_drums').JSONType = jtBoolean then
+              LChanged := True
+            else
+            begin
+              Need(AWrite.Find('physical_drums').JSONType = jtString, 'physical_drums must be auto, on, off, or boolean');
+              Need(Pos('|' + LowerCase(Trim(AWrite.Strings['physical_drums'])) + '|', '|auto|on|off|') > 0,
+                'Unsupported physical_drums: ' + AWrite.Strings['physical_drums']);
+              LChanged := True;
+            end;
+          end;
+          if AWrite.Find('drum_rig') <> nil then
+          begin
+            Need((AWrite.Find('drum_rig').JSONType = jtObject) or (AWrite.Find('drum_rig').JSONType = jtString),
+              'drum_rig must be an object or preset name');
+            LChanged := True;
+          end;
           if AWrite.Find('adaptive_timbre_enabled') <> nil then
           begin
             Need(AWrite.Find('adaptive_timbre_enabled').JSONType = jtBoolean, 'adaptive_timbre_enabled must be boolean');
@@ -1673,6 +1691,18 @@ begin
             Need(Pos('|' + LowerCase(Trim(AWrite.Strings['physical_quality'])) + '|', '|draft|studio|luthiery|auto|') > 0,
               'Unsupported physical_quality: ' + AWrite.Strings['physical_quality']);
           end;
+          if AWrite.Find('physical_drums') <> nil then
+          begin
+            if AWrite.Find('physical_drums').JSONType <> jtBoolean then
+            begin
+              Need(AWrite.Find('physical_drums').JSONType = jtString, 'physical_drums must be auto, on, off, or boolean');
+              Need(Pos('|' + LowerCase(Trim(AWrite.Strings['physical_drums'])) + '|', '|auto|on|off|') > 0,
+                'Unsupported physical_drums: ' + AWrite.Strings['physical_drums']);
+            end;
+          end;
+          if AWrite.Find('drum_rig') <> nil then
+            Need((AWrite.Find('drum_rig').JSONType = jtObject) or (AWrite.Find('drum_rig').JSONType = jtString),
+              'drum_rig must be an object or preset name');
           if AWrite.Find('harmonic_clash_guard') <> nil then
             Need(AWrite.Find('harmonic_clash_guard').JSONType = jtBoolean, 'harmonic_clash_guard must be boolean');
           if AWrite.Find('variant_label') <> nil then
