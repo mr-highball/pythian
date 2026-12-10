@@ -590,6 +590,9 @@ var
       LItemObj.Add('end_bar', LEndB);
       LItemObj.Add('role', APlan.Phrases[LPIdx].RoleToken);
       LItemObj.Add('density', APlan.Phrases[LPIdx].DensityToken);
+      LItemObj.Add('motif_slot', APlan.Phrases[LPIdx].MotifSlot);
+      LItemObj.Add('register_arc', APlan.Phrases[LPIdx].RegisterToken);
+      LItemObj.Add('harmonic_cadence', APlan.Phrases[LPIdx].CadenceToken);
       LItemObj.Add('breath_pct', APlan.Phrases[LPIdx].BreathPct);
       LItemObj.Add('pinned', APlan.Phrases[LPIdx].Pinned);
       LPhrasesArr.Add(LItemObj);
@@ -1266,19 +1269,19 @@ begin
     if LPhrasePlan.Enabled then
     begin
       LGraph.Add(TJSONObject.Create([
-        'name', 'Linked melodic motif & phrase form (Graph 3)',
+        'name', 'Linked melodic motif, register & cadence form (Graph 3)',
         'kind', 'multi_pass_phrase_wfc_linked',
-        'passes', TJSONArray.Create(['bar_context', 'phrase_role', 'contour_density']),
+        'passes', TJSONArray.Create(['bar_context', 'phrase_role', 'contour_density', 'motif_slot', 'register_arc', 'harmonic_cadence']),
         'transaction', 2,
         'maximum_width', LPhrasePlan.PhraseCount, 'height', 1, 'depth', 1]));
       LPhraseJson := TJSONObject.Create;
-      LPhraseJson.Add('format', 'pythian.wfc.phrase.v2');
+      LPhraseJson.Add('format', 'pythian.wfc.phrase.v3');
       LPhraseJson.Add('enabled', LPhrasePlan.Enabled);
       LPhraseJson.Add('solved', LPhrasePlan.Solved);
-      LPhraseJson.Add('pass_count', 3);
+      LPhraseJson.Add('pass_count', 6);
       LPhraseJson.Add('linked_to_production', True);
       LPhraseJson.Add('shape', LPhrasePlan.GraphShape);
-      LPhraseJson.Add('passes', TJSONArray.Create(['bar_context', 'phrase_role', 'contour_density']));
+      LPhraseJson.Add('passes', TJSONArray.Create(['bar_context', 'phrase_role', 'contour_density', 'motif_slot', 'register_arc', 'harmonic_cadence']));
       LPhraseJson.Add('phrase_count', LPhrasePlan.PhraseCount);
       LPhraseJson.Add('bar_count', LStream.TotalBars);
       LPhraseJson.Add('seed', Int64(LPhrasePlan.Seed));

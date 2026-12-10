@@ -108,6 +108,8 @@ type
     AllowCrash: Boolean;
     AllowToms: Boolean;
     IsRockTrack: Boolean;
+    IsSoloBreathBar: Boolean;
+    IsTurnaroundBar: Boolean;
     DrumScale: Double;
     AuxPerc: TOrchestrationAuxKind;
     Graph1DrumVotes: array[0..2, 0..7] of Boolean;
@@ -486,8 +488,11 @@ var
     LIsSparseIntro := (AReq.BarPlan.Arc = pakIntro) or
       ((AReq.BarPlan.Arc = pakResolve) and (AReq.BarPlan.DrumPhrase = dprSparse)) or
       ((AReq.BarPlan.GroovePattern = pgkSparse) and (AReq.BarPlan.DrumPhrase = dprSparse));
-    LIsFillLight := (AReq.BarPlan.DrumPhrase = dprFillLight);
-    LIsFillBig := (AReq.BarPlan.DrumPhrase = dprFillBig);
+    LIsFillLight := (AReq.BarPlan.DrumPhrase = dprFillLight) or
+      (AReq.IsSoloBreathBar and (not LIsDrop) and (not LIsSparseIntro) and
+       (AReq.BarPlan.DrumPhrase <> dprFillBig));
+    LIsFillBig := (AReq.BarPlan.DrumPhrase = dprFillBig) or
+      (AReq.IsSoloBreathBar and AReq.IsTurnaroundBar and (not LIsDrop) and (not LIsSparseIntro));
 
     LUseCorpusGroove := AReq.HasLearnedGroove and
       (not LIsDrop) and (not LIsSparseIntro) and
@@ -1486,7 +1491,9 @@ var
       Result.SubMode := rsmSextuplet6
     else if (AReq.BarPlan.Texture = ptkTripletGroove) or (LSubDiv in [3, 6]) or (LTri >= 0.44) or
             ((LTri >= 0.36) and AReq.Profile.Valid and
-             ((AReq.Profile.SextupletCoherence >= 0.45) or (LMidOff >= 0.35))) then
+             ((AReq.Profile.SextupletCoherence >= 0.45) or (LMidOff >= 0.35))) or
+            ((LTri >= 0.17) and AReq.Profile.Valid and
+             (AReq.Profile.SwingRatio01 >= 0.22) and (AReq.Profile.SextupletCoherence >= 0.45)) then
     begin
       if (LSync >= 0.36) or (LRest >= 0.34) or (LMidOff >= 0.65) or
          (AReq.BarPlan.Voicing = pvrOffbeatStab) then

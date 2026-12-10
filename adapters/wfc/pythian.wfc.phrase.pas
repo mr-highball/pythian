@@ -58,6 +58,21 @@ type
     pcdDrivingPeak
   );
 
+  TPhraseRegisterArc = (
+    praLow,
+    praMid,
+    praClimb,
+    praClimax,
+    praSettle
+  );
+
+  TPhraseCadenceKind = (
+    pcadAnchor,
+    pcadMove,
+    pcadLift,
+    pcadTurnaround
+  );
+
   TPhrasePin = record
     PhraseIndex: Integer;
     RoleToken: String;    // '' = unconstrained
@@ -82,7 +97,12 @@ type
     RoleToken: String;
     Density: TPhraseContourDensity;
     DensityToken: String;
-    RegisterShift: Integer; // -12..+12 semitone suggestion (0, +12)
+    MotifSlot: Integer;          // -1 = none/breath, 0..11 = WFC-selected mined motif index
+    RegisterArc: TPhraseRegisterArc;
+    RegisterToken: String;
+    Cadence: TPhraseCadenceKind;
+    CadenceToken: String;
+    RegisterShift: Integer; // -12..+12 semitone suggestion (-3, 0, +4, +7/+12)
     BreathPct: Integer;     // 0..100 target breathing rest share
     Pinned: Boolean;
   end;
@@ -109,8 +129,12 @@ function DefaultPhraseGraphOptions(const ABarCount: Integer; const ASeed: Cardin
   const AProductionPlan: TProductionPlan): TPhraseGraphOptions;
 function PhraseRoleTokenName(const ARole: TPhraseRoleKind): String;
 function PhraseDensityTokenName(const ADensity: TPhraseContourDensity): String;
+function PhraseRegisterTokenName(const AReg: TPhraseRegisterArc): String;
+function PhraseCadenceTokenName(const ACad: TPhraseCadenceKind): String;
 function ParsePhraseRoleToken(const AToken: String; out ARole: TPhraseRoleKind): Boolean;
 function ParsePhraseDensityToken(const AToken: String; out ADensity: TPhraseContourDensity): Boolean;
+function ParsePhraseRegisterToken(const AToken: String; out AReg: TPhraseRegisterArc): Boolean;
+function ParsePhraseCadenceToken(const AToken: String; out ACad: TPhraseCadenceKind): Boolean;
 
 { Solves Graph 3 — a genuine 2-pass multi-graph WFC lattice of shape
   PhraseCount x 1 (each cell = 2 musical bars, linked directly to Graph 2's
@@ -141,6 +165,12 @@ const
   );
   CDensityTokens: array[0..3] of String = (
     'cd_tacet', 'cd_sparse_sing', 'cd_lyrical_hook', 'cd_driving_peak'
+  );
+  CRegisterTokens: array[0..4] of String = (
+    'reg_low', 'reg_mid', 'reg_climb', 'reg_climax', 'reg_settle'
+  );
+  CCadenceTokens: array[0..3] of String = (
+    'cad_anchor', 'cad_move', 'cad_lift', 'cad_turnaround'
   );
 
 function Mul32Wrap(const A, B: Cardinal): Cardinal; inline;
@@ -206,6 +236,29 @@ begin
   end;
 end;
 
+function PhraseRegisterTokenName(const AReg: TPhraseRegisterArc): String;
+begin
+  case AReg of
+    praLow:    Result := 'reg_low';
+    praMid:    Result := 'reg_mid';
+    praClimb:  Result := 'reg_climb';
+    praClimax: Result := 'reg_climax';
+  else
+    Result := 'reg_settle';
+  end;
+end;
+
+function PhraseCadenceTokenName(const ACad: TPhraseCadenceKind): String;
+begin
+  case ACad of
+    pcadAnchor:     Result := 'cad_anchor';
+    pcadMove:       Result := 'cad_move';
+    pcadLift:       Result := 'cad_lift';
+  else
+    Result := 'cad_turnaround';
+  end;
+end;
+
 function ParsePhraseRoleToken(const AToken: String; out ARole: TPhraseRoleKind): Boolean;
 begin
   Result := True;
@@ -242,6 +295,35 @@ begin
   end;
 end;
 
+function ParsePhraseRegisterToken(const AToken: String; out AReg: TPhraseRegisterArc): Boolean;
+begin
+  Result := True;
+  if AToken = 'reg_low' then AReg := praLow
+  else if AToken = 'reg_mid' then AReg := praMid
+  else if AToken = 'reg_climb' then AReg := praClimb
+  else if AToken = 'reg_climax' then AReg := praClimax
+  else if AToken = 'reg_settle' then AReg := praSettle
+  else
+  begin
+    AReg := praMid;
+    Result := False;
+  end;
+end;
+
+function ParsePhraseCadenceToken(const AToken: String; out ACad: TPhraseCadenceKind): Boolean;
+begin
+  Result := True;
+  if AToken = 'cad_anchor' then ACad := pcadAnchor
+  else if AToken = 'cad_move' then ACad := pcadMove
+  else if AToken = 'cad_lift' then ACad := pcadLift
+  else if AToken = 'cad_turnaround' then ACad := pcadTurnaround
+  else
+  begin
+    ACad := pcadAnchor;
+    Result := False;
+  end;
+end;
+
 function CopyPhrasePlan(const APlan: TPhrasePlan): TPhrasePlan;
 begin
   Result := APlan;
@@ -250,10 +332,16 @@ end;
 
 procedure PopulatePhraseCell(var ACell: TPhraseCellPlan;
   const APhraseIdx, AStartBar, AEndBar: Integer;
-  const ARoleTok, ADensTok: String; const APinned: Boolean);
+  const ARoleTok, ADensTok: String; const APinned: Boolean;
+  const AMotifTok: String = 'm_none';
+  const ARegTok: String = 'reg_mid';
+  const ACadTok: String = 'cad_anchor');
 var
   LRole: TPhraseRoleKind;
   LDens: TPhraseContourDensity;
+  LReg: TPhraseRegisterArc;
+  LCad: TPhraseCadenceKind;
+  LSlot: Integer;
 begin
   ACell := Default(TPhraseCellPlan);
   ACell.PhraseIndex := APhraseIdx;
@@ -262,17 +350,32 @@ begin
   ACell.Pinned := APinned;
   if not ParsePhraseRoleToken(ARoleTok, LRole) then LRole := prMotifA;
   if not ParsePhraseDensityToken(ADensTok, LDens) then LDens := pcdLyricalHook;
+  if not ParsePhraseRegisterToken(ARegTok, LReg) then LReg := praMid;
+  if not ParsePhraseCadenceToken(ACadTok, LCad) then LCad := pcadAnchor;
   ACell.Role := LRole;
   ACell.RoleToken := PhraseRoleTokenName(LRole);
   ACell.Density := LDens;
   ACell.DensityToken := PhraseDensityTokenName(LDens);
-  case LRole of
-    prMotifB, prSoloFlurry:    ACell.RegisterShift := 2;  // elevated solo/hook register
-    prMotifAVar, prBluesVocal,
-    prLearnedVar:              ACell.RegisterShift := 1;
+  ACell.RegisterArc := LReg;
+  ACell.RegisterToken := PhraseRegisterTokenName(LReg);
+  ACell.Cadence := LCad;
+  ACell.CadenceToken := PhraseCadenceTokenName(LCad);
+  LSlot := -1;
+  if (Copy(AMotifTok, 1, 2) = 'm_') and (AMotifTok <> 'm_none') then
+    LSlot := StrToIntDef(Copy(AMotifTok, 3, Length(AMotifTok)), -1);
+  ACell.MotifSlot := LSlot;
+
+  case LReg of
+    praLow:    ACell.RegisterShift := -3;
+    praMid:    ACell.RegisterShift := 0;
+    praClimb:  ACell.RegisterShift := 4;
+    praClimax: ACell.RegisterShift := 7;
   else
     ACell.RegisterShift := 0;
   end;
+  if (LReg = praMid) and (LRole in [prMotifB, prSoloFlurry]) then
+    ACell.RegisterShift := 2;
+
   case LDens of
     pcdTacet:       ACell.BreathPct := 90;
     pcdSparseSing:  ACell.BreathPct := 55;
@@ -296,8 +399,9 @@ var
   LWA, LWAVar, LWB, LWCall, LWArp, LWBreath, LWSolo, LWRiff, LWBluesVocal: Integer;
   LWLearned, LWLearnedVar, LWNative: Integer;
   LWTacet, LWSparse, LWLyric, LWDrive: Integer;
-  LRoleTok, LDensTok, LPrevTok, LUniqueDens, LBarCtxTok: String;
-  LAllRoles, LAllDens, LAllBarCtx: TGraphValues;
+  LRoleTok, LDensTok, LMotifTok, LRegTok, LCadTok, LPrevTok, LUniqueDens, LBarCtxTok: String;
+  LAllRoles, LAllDens, LAllBarCtx, LAllMotifs, LActiveMotifs, LAllRegs, LAllCads, LOtherMotifs: TGraphValues;
+  LMotifCount, M, M2, LMIdx, LMW: Integer;
   LPinRole, LPinDens: array of String;
   LIsPinned: array of Boolean;
   LRoleTmp: TPhraseRoleKind;
@@ -414,8 +518,8 @@ begin
   Result.BarCount := LBarCount;
   Result.PhraseCount := LPhraseCount;
   Result.Seed := AOptions.Seed xor Cardinal($5B8C2F17);
-  Result.GraphShape := Format('%dx1 (3-pass linked WFC: bar_ctx[%d@1] -> phrase_role[%d@2] -> contour_density[%d@2])',
-    [LPhraseCount, LCtxBarCount, LPhraseCount, LPhraseCount]);
+  Result.GraphShape := Format('%dx1 (6-pass linked WFC: bar_ctx[%d@1] -> phrase_role[%d@2] -> contour_density[%d@2] -> motif_slot[%d@2] -> register_arc[%d@2] -> harmonic_cadence[%d@2])',
+    [LPhraseCount, LCtxBarCount, LPhraseCount, LPhraseCount, LPhraseCount, LPhraseCount, LPhraseCount]);
 
   SetLength(LPinRole, LPhraseCount);
   SetLength(LPinDens, LPhraseCount);
@@ -533,6 +637,20 @@ begin
   LAllBarCtx := MakeGV(CBarCtxTokens);
   LAllRoles := MakeGV(CRoleTokens);
   LAllDens := MakeGV(CDensityTokens);
+  LAllRegs := MakeGV(CRegisterTokens);
+  LAllCads := MakeGV(CCadenceTokens);
+  if LHasLearnedMotifs then
+    LMotifCount := Min(12, Length(AOptions.LearnedMotifs.Motifs))
+  else
+    LMotifCount := 0;
+  SetLength(LAllMotifs, 1 + LMotifCount);
+  LAllMotifs[0] := 'm_none';
+  SetLength(LActiveMotifs, LMotifCount);
+  for M := 0 to LMotifCount - 1 do
+  begin
+    LAllMotifs[1 + M] := 'm_' + IntToStr(M);
+    LActiveMotifs[M] := 'm_' + IntToStr(M);
+  end;
 
   LSolved := False;
   SetLength(Result.Phrases, LPhraseCount);
@@ -549,17 +667,32 @@ begin
       LGraph.PassMode := gpmOverlay;
       LGraph.SwitchToPass('contour_density');
       LGraph.PassMode := gpmOverlay;
+      LGraph.SwitchToPass('motif_slot');
+      LGraph.PassMode := gpmOverlay;
+      LGraph.SwitchToPass('register_arc');
+      LGraph.PassMode := gpmOverlay;
+      LGraph.SwitchToPass('harmonic_cadence');
+      LGraph.PassMode := gpmOverlay;
 
-      // Multi-resolution native WFC lattice linkage:
-      //   Pass 0 ('bar_context'):     LCtxBarCount x 1 @ pitch (1,1,1) [from Graph 2 bars]
-      //   Pass 1 ('phrase_role'):     LPhraseCount x 1 @ pitch (2,1,1) [2 bars / phrase]
-      //   Pass 2 ('contour_density'): LPhraseCount x 1 @ pitch (2,1,1) [2 bars / phrase]
-      SetLength(LLayouts, 3);
+      // Multi-resolution native WFC lattice linkage (6 coupled passes):
+      //   Pass 0 ('bar_context'):      LCtxBarCount x 1 @ pitch (1,1,1) [from Graph 2 bars]
+      //   Pass 1 ('phrase_role'):      LPhraseCount x 1 @ pitch (2,1,1) [2 bars / phrase]
+      //   Pass 2 ('contour_density'):  LPhraseCount x 1 @ pitch (2,1,1)
+      //   Pass 3 ('motif_slot'):       LPhraseCount x 1 @ pitch (2,1,1) [anti-clone corpus motifs]
+      //   Pass 4 ('register_arc'):     LPhraseCount x 1 @ pitch (2,1,1) [solo register narrative]
+      //   Pass 5 ('harmonic_cadence'): LPhraseCount x 1 @ pitch (2,1,1) [turnaround cadence motion]
+      SetLength(LLayouts, 6);
       LLayouts[0] := MakeWfcLatticeLayout(LCtxBarCount, 1, 1,
         MakeWfcLatticeVector(0, 0, 0), MakeWfcLatticeVector(1, 1, 1), False);
       LLayouts[1] := MakeWfcLatticeLayout(LPhraseCount, 1, 1,
         MakeWfcLatticeVector(0, 0, 0), MakeWfcLatticeVector(2, 1, 1), False);
       LLayouts[2] := MakeWfcLatticeLayout(LPhraseCount, 1, 1,
+        MakeWfcLatticeVector(0, 0, 0), MakeWfcLatticeVector(2, 1, 1), False);
+      LLayouts[3] := MakeWfcLatticeLayout(LPhraseCount, 1, 1,
+        MakeWfcLatticeVector(0, 0, 0), MakeWfcLatticeVector(2, 1, 1), False);
+      LLayouts[4] := MakeWfcLatticeLayout(LPhraseCount, 1, 1,
+        MakeWfcLatticeVector(0, 0, 0), MakeWfcLatticeVector(2, 1, 1), False);
+      LLayouts[5] := MakeWfcLatticeLayout(LPhraseCount, 1, 1,
         MakeWfcLatticeVector(0, 0, 0), MakeWfcLatticeVector(2, 1, 1), False);
       LGraph.ConfigurePassLayouts(LLayouts);
 
@@ -817,8 +950,191 @@ begin
           LGraph.SetAllowedValues(P, 0, 0, LAllDens);
       end;
 
+      // =====================================================================
+      // PASS 3: MOTIF_SLOT (Native Anti-Clone Corpus Motif Evolution!)
+      // =====================================================================
+      LGraph.SwitchToPass('motif_slot');
+      LGraph.PassMode := gpmOverlay;
+      LGraph.SetAxisNames('phrase', 'y', 'z');
+
+      if LMotifCount = 0 then
+      begin
+        LGraph.AddValue('m_none', 4).NewRule([gdWest, gdEast], ['m_none']);
+        for P := 0 to LPhraseCount - 1 do
+          LGraph.SetAllowedValues(P, 0, 0, ['m_none']);
+      end
+      else
+      begin
+        if LAttempt < 4 then
+        begin
+          LGraph.AddValue('m_none', 4)
+            .RequireFromPassAt('contour_density', MakeGraphOffset(0, 0, 0), ['cd_tacet'])
+            .NewRule([gdWest, gdEast], LAllMotifs);
+          for M := 0 to LMotifCount - 1 do
+          begin
+            LMW := Max(2, Min(24, Round(Sqrt(Max(0.01, AOptions.LearnedMotifs.Motifs[M].Weight)) * 18.0)));
+            if LMotifCount >= 3 then
+            begin
+              { Native WFC anti-cloning: forbid identical m_i -> m_i back-to-back! }
+              SetLength(LOtherMotifs, LMotifCount);
+              LOtherMotifs[0] := 'm_none';
+              LMIdx := 1;
+              for M2 := 0 to LMotifCount - 1 do
+                if M2 <> M then
+                begin
+                  LOtherMotifs[LMIdx] := 'm_' + IntToStr(M2);
+                  Inc(LMIdx);
+                end;
+              LGraph.AddValue('m_' + IntToStr(M), LMW)
+                .RequireFromPassAt('contour_density', MakeGraphOffset(0, 0, 0),
+                  ['cd_sparse_sing', 'cd_lyrical_hook', 'cd_driving_peak'])
+                .NewRule([gdWest], LOtherMotifs)
+                .NewRule([gdEast], LOtherMotifs);
+            end
+            else
+              LGraph.AddValue('m_' + IntToStr(M), LMW)
+                .RequireFromPassAt('contour_density', MakeGraphOffset(0, 0, 0),
+                  ['cd_sparse_sing', 'cd_lyrical_hook', 'cd_driving_peak'])
+                .NewRule([gdWest, gdEast], LAllMotifs);
+          end;
+        end
+        else
+        begin
+          for M := 0 to High(LAllMotifs) do
+            LGraph.AddValue(LAllMotifs[M], 3).NewRule([gdWest, gdEast], LAllMotifs);
+        end;
+        for P := 0 to LPhraseCount - 1 do
+        begin
+          LGraph.SetAllowedValues(P, 0, 0, LAllMotifs);
+          { Gently rotate motif spotlight across phrase indices so even after a
+            breath bar, solos evolve through distinct mined motifs instead of cloning m_0! }
+          if (LAttempt < 4) and (LMotifCount >= 3) then
+          begin
+            SetLength(LCellW, 2);
+            M := (P + Integer(Result.Seed mod Cardinal(LMotifCount))) mod LMotifCount;
+            M2 := (M + 1) mod LMotifCount;
+            LCellW[0] := MakeGraphValueWeight('m_' + IntToStr(M), 14);
+            LCellW[1] := MakeGraphValueWeight('m_' + IntToStr(M2), 9);
+            LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+          end;
+        end;
+      end;
+
+      // =====================================================================
+      // PASS 4: REGISTER_ARC (Native Solo Melodic Narrative Climb & Resolution!)
+      // =====================================================================
+      LGraph.SwitchToPass('register_arc');
+      LGraph.PassMode := gpmOverlay;
+      LGraph.SetAxisNames('phrase', 'y', 'z');
+
+      if LAttempt < 4 then
+      begin
+        LGraph.AddValue('reg_low', 5)
+          .NewRule([gdWest], ['reg_mid', 'reg_climb', 'reg_settle'])
+          .NewRule([gdEast], ['reg_mid', 'reg_settle', 'reg_climax']);
+        LGraph.AddValue('reg_mid', 7)
+          .NewRule([gdWest], ['reg_climb', 'reg_low', 'reg_settle', 'reg_mid'])
+          .NewRule([gdEast], ['reg_low', 'reg_mid', 'reg_settle', 'reg_climb', 'reg_climax']);
+        LGraph.AddValue('reg_climb', 7)
+          .RequireFromPassAt('contour_density', MakeGraphOffset(0, 0, 0),
+            ['cd_sparse_sing', 'cd_lyrical_hook', 'cd_driving_peak'])
+          .NewRule([gdWest], ['reg_climax', 'reg_mid', 'reg_settle'])
+          .NewRule([gdEast], ['reg_low', 'reg_mid', 'reg_settle']);
+        LGraph.AddValue('reg_climax', 6)
+          .RequireFromPassAt('contour_density', MakeGraphOffset(0, 0, 0),
+            ['cd_lyrical_hook', 'cd_driving_peak'])
+          .NewRule([gdWest], ['reg_settle', 'reg_mid', 'reg_low'])
+          .NewRule([gdEast], ['reg_climb', 'reg_mid']);
+        LGraph.AddValue('reg_settle', 6)
+          .NewRule([gdWest], ['reg_low', 'reg_mid', 'reg_climb'])
+          .NewRule([gdEast], ['reg_climax', 'reg_climb', 'reg_mid', 'reg_low']);
+      end
+      else
+      begin
+        for I := 0 to High(CRegisterTokens) do
+          LGraph.AddValue(CRegisterTokens[I], 3).NewRule([gdWest, gdEast], LAllRegs);
+      end;
+
+      for P := 0 to LPhraseCount - 1 do
+      begin
+        LGraph.SetAllowedValues(P, 0, 0, LAllRegs);
+        if (LAttempt < 4) and (LPhraseCount >= 4) then
+        begin
+          if P = 0 then
+          begin
+            SetLength(LCellW, 2);
+            LCellW[0] := MakeGraphValueWeight('reg_low', 12);
+            LCellW[1] := MakeGraphValueWeight('reg_mid', 10);
+            LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+          end
+          else if P = LPhraseCount - 1 then
+          begin
+            SetLength(LCellW, 2);
+            LCellW[0] := MakeGraphValueWeight('reg_settle', 14);
+            LCellW[1] := MakeGraphValueWeight('reg_mid', 8);
+            LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+          end
+          else if (P >= (LPhraseCount div 2)) and (P < LPhraseCount - 1) then
+          begin
+            SetLength(LCellW, 2);
+            LCellW[0] := MakeGraphValueWeight('reg_climb', 12);
+            LCellW[1] := MakeGraphValueWeight('reg_climax', 14);
+            LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+          end;
+        end;
+      end;
+
+      // =====================================================================
+      // PASS 5: HARMONIC_CADENCE (Native Anti-Drone Turnaround Motion!)
+      // =====================================================================
+      LGraph.SwitchToPass('harmonic_cadence');
+      LGraph.PassMode := gpmOverlay;
+      LGraph.SetAxisNames('phrase', 'y', 'z');
+
+      if LAttempt < 4 then
+      begin
+        LGraph.AddValue('cad_anchor', 7)
+          .NewRule([gdWest], ['cad_move', 'cad_lift', 'cad_turnaround'])
+          .NewRule([gdEast], ['cad_turnaround', 'cad_move', 'cad_lift']);
+        LGraph.AddValue('cad_move', 7)
+          .NewRule([gdWest], ['cad_lift', 'cad_turnaround', 'cad_anchor'])
+          .NewRule([gdEast], ['cad_anchor', 'cad_turnaround', 'cad_lift']);
+        LGraph.AddValue('cad_lift', 6)
+          .NewRule([gdWest], ['cad_turnaround', 'cad_move', 'cad_anchor'])
+          .NewRule([gdEast], ['cad_anchor', 'cad_move']);
+        LGraph.AddValue('cad_turnaround', 6)
+          .NewRule([gdWest], ['cad_anchor', 'cad_move'])
+          .NewRule([gdEast], ['cad_move', 'cad_lift', 'cad_anchor']);
+      end
+      else
+      begin
+        for I := 0 to High(CCadenceTokens) do
+          LGraph.AddValue(CCadenceTokens[I], 3).NewRule([gdWest, gdEast], LAllCads);
+      end;
+
+      for P := 0 to LPhraseCount - 1 do
+      begin
+        LGraph.SetAllowedValues(P, 0, 0, LAllCads);
+        if LAttempt < 4 then
+        begin
+          if (P = 0) then
+          begin
+            SetLength(LCellW, 1);
+            LCellW[0] := MakeGraphValueWeight('cad_anchor', 14);
+            LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+          end
+          else if ((P mod 4) = 3) or (P = LPhraseCount - 1) then
+          begin
+            SetLength(LCellW, 2);
+            LCellW[0] := MakeGraphValueWeight('cad_turnaround', 18);
+            LCellW[1] := MakeGraphValueWeight('cad_lift', 8);
+            LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+          end;
+        end;
+      end;
+
       LSolveOpts := DefaultGraphSolveOptions;
-      LSolveOpts.MaxBacktracks := 256;
+      LSolveOpts.MaxBacktracks := 320;
       if LGraph.TrySolve(LSolveOpts, LReport) then
       begin
         for P := 0 to LPhraseCount - 1 do
@@ -827,8 +1143,12 @@ begin
           B1 := Min(LBarCount - 1, P * 2 + 1);
           LRoleTok := LGraph.PassGraph[1].Entry[P, 0, 0].Value;
           LDensTok := LGraph.PassGraph[2].Entry[P, 0, 0].Value;
+          LMotifTok := LGraph.PassGraph[3].Entry[P, 0, 0].Value;
+          LRegTok := LGraph.PassGraph[4].Entry[P, 0, 0].Value;
+          LCadTok := LGraph.PassGraph[5].Entry[P, 0, 0].Value;
           LPinHit := LIsPinned[P];
-          PopulatePhraseCell(Result.Phrases[P], P, B0, B1, LRoleTok, LDensTok, LPinHit);
+          PopulatePhraseCell(Result.Phrases[P], P, B0, B1, LRoleTok, LDensTok, LPinHit,
+            LMotifTok, LRegTok, LCadTok);
         end;
         LSolved := True;
         Break;

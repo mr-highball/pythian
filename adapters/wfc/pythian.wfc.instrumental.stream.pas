@@ -370,6 +370,9 @@ type
     procedure RebuildProductionPlanSummaries;
     procedure ComputeChapterBarStartFrames(const ASampleRate: Integer; const ABaseFrame: Int64);
     procedure EnsureMacroGraphsForBar(const AGlobalBar: Int64);
+    procedure CoupleProductionPlanToSolvedPhrase(const AChapterBars: Integer;
+      const AChapterSeed: TGraphSeed; const AChapterPins: TProductionBarPins;
+      const AChapterOrch: TProductionOrchestrationConfig; const AUseOrch: Boolean);
     procedure BuildMotifTemplates;
     procedure SanitizePerformedFrame(var AFrame: TChordFrame);
     procedure BuildArpPalette(out APitches: array of Integer; out ACount: Integer);
@@ -1443,6 +1446,9 @@ begin
       LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
       LPhraseOpts.Pins := FOptions.PhrasePins;
       FPhrasePlan := SolvePhrasePlan(LPhraseOpts);
+      CoupleProductionPlanToSolvedPhrase(LProvider, FOptions.Seed,
+        FOptions.ProductionPins, FOptions.OrchestrationConfig, FOptions.OrchestrationConfig.Enabled);
+      ComputeChapterBarStartFrames(AGraph.SampleRate, 0);
       BuildMotifTemplates;
     end;
     SetLength(FLastPerformedFrame, Length(ARoles) + Length(APercussion));
@@ -2006,10 +2012,65 @@ begin
     LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
     LPhraseOpts.Pins := LPhrasePins;
     FPhrasePlan := SolvePhrasePlan(LPhraseOpts);
+    CoupleProductionPlanToSolvedPhrase(LChapterBars, LChapterSeed,
+      LChapterPins, LChapterOrch, FOptions.OrchestrationConfig.Enabled);
     BuildMotifTemplates;
   end;
   FProdWindowStartBar := LStartBar;
   FProdChapterIndex := LChapterIdx;
+end;
+
+procedure TInstrumentalMusicStream.CoupleProductionPlanToSolvedPhrase(
+  const AChapterBars: Integer; const AChapterSeed: TGraphSeed;
+  const AChapterPins: TProductionBarPins;
+  const AChapterOrch: TProductionOrchestrationConfig; const AUseOrch: Boolean);
+var
+  LBreathFills, LClimaxLifts: array of Boolean;
+  P, B: Integer;
+  LRefined: TProductionPlan;
+  LAny: Boolean;
+begin
+  if (not FProductionPlan.Solved) or (not FPhrasePlan.Enabled) or (not FPhrasePlan.Solved) or
+     (AChapterBars <= 0) then
+    Exit;
+  SetLength(LBreathFills, AChapterBars);
+  SetLength(LClimaxLifts, AChapterBars);
+  for B := 0 to AChapterBars - 1 do
+  begin
+    LBreathFills[B] := False;
+    LClimaxLifts[B] := False;
+  end;
+  LAny := False;
+  for P := 0 to High(FPhrasePlan.Phrases) do
+  begin
+    { Band answers solo breaths: put turnaround drum fills on EndBar of breath/tacet phrases }
+    if (FPhrasePlan.Phrases[P].Role = prBreath) or (FPhrasePlan.Phrases[P].Density = pcdTacet) then
+    begin
+      B := FPhrasePlan.Phrases[P].EndBar;
+      if (B >= 0) and (B < AChapterBars) then
+      begin
+        LBreathFills[B] := True;
+        LAny := True;
+      end;
+    end
+    else if (FPhrasePlan.Phrases[P].RegisterArc = praClimax) and
+            (FPhrasePlan.Phrases[P].Density in [pcdLyricalHook, pcdDrivingPeak]) then
+    begin
+      for B := FPhrasePlan.Phrases[P].StartBar to Min(AChapterBars - 1, FPhrasePlan.Phrases[P].EndBar) do
+        if B >= 0 then
+        begin
+          LClimaxLifts[B] := True;
+          LAny := True;
+        end;
+    end;
+  end;
+  if not LAny then Exit;
+  LRefined := RefineProductionPlanWithPhraseSignals(
+    AChapterBars, FOptions.AcousticProfile, AChapterSeed,
+    AChapterPins, FOptions.LearnedProduction, AChapterOrch, AUseOrch,
+    LBreathFills, LClimaxLifts);
+  if LRefined.Solved then
+    FProductionPlan := LRefined;
 end;
 
 procedure TInstrumentalMusicStream.RebuildProductionPlanSummaries;
@@ -3556,6 +3617,73 @@ begin
         end;
       end;
     end;
+    { Fundamental Native Graph 1 WFC Coupling from Solved Phrase & Cadence Passes:
+      1) On harmonic_cadence = cad_turnaround / cad_lift bars, softly prefer non-anchor
+         corpus chords on Harmony (LIndex = 0) so Graph 1 natively collapses genuine
+         harmonic turnarounds on the very first solve instead of droning flat!
+      2) On phrase_role = phr_breath / cd_tacet bars, softly prefer Lead rests on
+         voice:lead (LIndex = 4) so base voice decisions breathe with Graph 3. }
+    if (not FSoftNudgeRelaxed) and FPhrasePlan.Enabled and FPhrasePlan.Solved and
+       (Length(FPhrasePlan.Phrases) > 0) and (LRowBudget >= 2) and (Length(LRows) = 0) then
+    begin
+      if LIndex = 0 then
+      begin
+        LModel := WfcMusicVoicesModelAt(FConfig, 0);
+        if LModel.PublicTokenCount >= 3 then
+        begin
+          if FHeldHarmonyToken <> '' then LStuckA := FHeldHarmonyToken
+          else LStuckA := LModel.PublicTokenAt(0);
+          LBoost := Min(3, LRowBudget);
+          LDrumPreferences := nil;
+          for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
+          begin
+            LAltToken := LModel.PublicTokenAt(LTokIdx);
+            if (LAltToken = LStuckA) or (Length(LDrumPreferences) >= MaximumLayerPreferences) then Continue;
+            SetLength(LDrumPreferences, Length(LDrumPreferences) + 1);
+            LDrumPreferences[High(LDrumPreferences)] := MakeLayerTokenPreference(LAltToken, LBoost);
+          end;
+          if Length(LDrumPreferences) > 0 then
+            for LCell := 0 to ACellCount - 1 do
+            begin
+              LProvider := Integer(((LFirstCell + LCell) div 8) - FProdWindowStartBar) div 2;
+              LTokIdx := Integer((LFirstCell + LCell) mod 16);
+              if (LProvider >= 0) and (LProvider <= High(FPhrasePlan.Phrases)) and
+                 (((FPhrasePlan.Phrases[LProvider].Cadence = pcadTurnaround) and (LTokIdx in [12, 14])) or
+                  ((FPhrasePlan.Phrases[LProvider].Cadence = pcadLift) and (LTokIdx = 8))) then
+              begin
+                SetLength(LRows, Length(LRows) + 1);
+                LRows[High(LRows)] := MakeLayerPositionPreference(LCell, LDrumPreferences);
+              end;
+            end;
+        end;
+      end
+      else if (LIndex = 4) and (Length(FRoleNames) >= 3) then
+      begin
+        LModel := WfcMusicVoicesModelAt(FConfig, 4);
+        LBoost := Min(3, LRowBudget);
+        LDrumPreferences := nil;
+        for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
+          if LModel.PublicTokenAt(LTokIdx) = 'wme1:1:r' then
+          begin
+            SetLength(LDrumPreferences, 1);
+            LDrumPreferences[0] := MakeLayerTokenPreference('wme1:1:r', LBoost);
+            Break;
+          end;
+        if Length(LDrumPreferences) > 0 then
+          for LCell := 0 to ACellCount - 1 do
+          begin
+            LProvider := Integer(((LFirstCell + LCell) div 8) - FProdWindowStartBar) div 2;
+            if (LProvider >= 0) and (LProvider <= High(FPhrasePlan.Phrases)) and
+               ((FPhrasePlan.Phrases[LProvider].Role = prBreath) or
+                (FPhrasePlan.Phrases[LProvider].Density = pcdTacet)) and
+               (((LFirstCell + LCell) mod 2) = 0) then
+            begin
+              SetLength(LRows, Length(LRows) + 1);
+              LRows[High(LRows)] := MakeLayerPositionPreference(LCell, LDrumPreferences);
+            end;
+          end;
+      end;
+    end;
     for LOther := 0 to High(FDefinitions) do
     begin
       if LIndex <> FDrumModelIndices[LOther] then Continue;
@@ -4791,6 +4919,15 @@ begin
   LReq.AllowToms := LCanUseToms;
   LReq.IsRockTrack := AIsRockTrack;
   LReq.DrumScale := ADrumScale;
+  if FPhrasePlan.Enabled and FPhrasePlan.Solved and ((ABarIdx div 2) >= 0) and
+     ((ABarIdx div 2) <= High(FPhrasePlan.Phrases)) then
+  begin
+    LReq.IsSoloBreathBar := (ABarIdx = FPhrasePlan.Phrases[ABarIdx div 2].EndBar) and
+      ((FPhrasePlan.Phrases[ABarIdx div 2].Role = prBreath) or
+       (FPhrasePlan.Phrases[ABarIdx div 2].Density = pcdTacet));
+    LReq.IsTurnaroundBar := (ABarIdx = FPhrasePlan.Phrases[ABarIdx div 2].EndBar) and
+      (FPhrasePlan.Phrases[ABarIdx div 2].Cadence = pcadTurnaround);
+  end;
 
   for S := 0 to 7 do
   begin
@@ -5303,6 +5440,10 @@ const
     LCount := Length(FOptions.LearnedMotifs.Motifs);
     if LCount <= 0 then Exit(-1);
     if LCount = 1 then Exit(0);
+    { Use native 6-pass Graph 3 WFC-solved anti-clone MotifSlot directly! }
+    if (LPhraseCell.MotifSlot >= 0) and (LPhraseCell.MotifSlot < LCount) then
+      Exit(LPhraseCell.MotifSlot);
+    { Legacy fallback when MotifSlot is unset (-1) }
     { Layer 1 -> Layer 3 Section-Locked Motif Anchor (v56 Stage B):
       pin ThemeA to MotifA and ContrastB to distinct MotifB so returning song
       sections reprise recognizable hooks instead of wandering across random motifs! }
@@ -6821,7 +6962,18 @@ begin
               Dec(LBaseAnchorRoot, 12);
 
             LPitch := LBaseAnchorRoot + LLearnedMotif.RelSemitone[LStepInPhrase];
+            { Apply native WFC Pass 4 solo register arc (reg_low / reg_mid / reg_climb / reg_climax / reg_settle) }
+            if LPhraseCell.RegisterShift <> 0 then
+              LPitch := Max(52, Min(82, LPitch + LPhraseCell.RegisterShift));
             LLeadExprFlags := LLearnedMotif.ExprFlags[LStepInPhrase];
+            { Enable fluid multi-beat legato chains during reg_climb / reg_climax runs }
+            if (LPhraseCell.RegisterArc in [praClimb, praClimax]) and
+               (FLastLeadPitch >= 0) and (Abs(LPitch - FLastLeadPitch) in [1..4]) then
+              LLeadExprFlags := LLeadExprFlags or CLgfLegato;
+            { Promote peak notes in reg_climax to singing electric guitar scoop bends }
+            if (LPhraseCell.RegisterArc = praClimax) and (LStepInPhrase in [4, 7, 8, 10]) and
+               (LLearnedMotif.Action[LStepInPhrase] = lmsAttack) then
+              LLeadExprFlags := LLeadExprFlags or CLgfBend;
             LVarHash := HashMix32(Cardinal(FOptions.Seed) xor
               Mul32Wrap(Cardinal(LGlobalPhraseIdx + 1), 2654435761) xor
               Mul32Wrap(Cardinal(LStepInPhrase + 1), 2246822519));

@@ -762,8 +762,8 @@ begin
   { 1B. Guarded 2:1 half-time octave fold for slow spacious live grooves (e.g. 60..75 BPM
         blues/psych jams that locked onto double-time 120..150 BPM): requires near-zero
         SubBeatDrive & BassPulse, spacious mid tail, low punch, and strict verification
-        that halving the tempo sharpens sub-beat phrasing / rhythmic syncopation while
-        keeping kick downbeat lock tight. Never triggers on driving rock/metal/EDM. }
+        that halving the tempo sharpens backbeat or sub-beat phrasing while keeping
+        kick downbeat lock tight. Never triggers on driving rock/metal/EDM. }
   if (LBpm >= 115.0) and (LBpm <= 160.0) and
      (AProfile.SubBeatDrive01 < 0.10) and (AProfile.BassPulse01 < 0.10) and
      (AProfile.MidSpaceTail01 >= 0.60) and (AProfile.Punch01 < 0.35) then
@@ -773,11 +773,11 @@ begin
     begin
       LAltProfile := MeasureAcousticProfileSeparated(AClip, AHarmonic, APercussive, LAltTempoUs, AProgress);
       if LAltProfile.Valid and LAltProfile.HasBeatPhase and
-         (LAltProfile.BandBeatPhase[0, 0] >= 0.82) and
-         (LAltProfile.EighthCoherence >= AProfile.EighthCoherence * 0.80) and
-         ((LAltProfile.TripletFeel01 >= AProfile.TripletFeel01 + 0.12) or
+         (LAltProfile.BandBeatPhase[0, 0] >= 0.80) and
+         ((LAltProfile.BandBeatPhase[1, 6] >= AProfile.BandBeatPhase[1, 6] * 1.10) or
+          (LAltProfile.TripletFeel01 >= AProfile.TripletFeel01 + 0.10) or
           (LAltProfile.SixteenthCoherence > AProfile.SixteenthCoherence * 1.15) or
-          (LAltProfile.Syncopation01 >= AProfile.Syncopation01 + 0.12)) then
+          (LAltProfile.Syncopation01 >= AProfile.Syncopation01 + 0.08)) then
       begin
         ATempoMicroseconds := LAltTempoUs;
         AProfile := LAltProfile;

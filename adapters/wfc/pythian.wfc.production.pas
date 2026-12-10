@@ -343,6 +343,16 @@ function SolveWfcProductionPlan(const ABarCount: Integer;
   const APins: TProductionBarPins;
   const ALearned: TLearnedProductionCorpus;
   const AOrch: TProductionOrchestrationConfig): TProductionPlan; overload;
+{ Fundamental coupled WFC pass helper: feeds Graph 3 Phrase WFC's solved
+  breath-fill and climax-lift bars back into Graph 2's native WFC pins (without
+  ever overriding explicit operator pins) so drums, arcs & voicings answer
+  the solo natively on the very first generation. }
+function RefineProductionPlanWithPhraseSignals(const ABarCount: Integer;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
+  const AOperatorPins: TProductionBarPins;
+  const ALearned: TLearnedProductionCorpus;
+  const AOrch: TProductionOrchestrationConfig; const AUseOrch: Boolean;
+  const ABreathFillBars, AClimaxLiftBars: array of Boolean): TProductionPlan;
 
 implementation
 
@@ -3249,12 +3259,12 @@ begin
       LArcW[pakResolve] := Max(LArcW[pakResolve], 3);
     end
     else if (LBars >= 16) and AProfile.Valid and
-            ((AProfile.DrumDynContrast01 >= 0.50) or (AProfile.DynamicRange01 >= 0.14)) then
+            ((AProfile.DrumDynContrast01 >= 0.45) or (AProfile.DynamicRange01 >= 0.12)) then
     begin
       AddTex(LCorpusArcs, 'arc_lift');
       AddTex(LCorpusArcs, 'arc_drop');
-      LArcW[pakLift] := Max(LArcW[pakLift], 3);
-      LArcW[pakDrop] := Max(LArcW[pakDrop], 2);
+      LArcW[pakLift] := Max(LArcW[pakLift], Max(8, LArcW[LDomArc] div 3));
+      LArcW[pakDrop] := Max(LArcW[pakDrop], Max(6, LArcW[LDomArc] div 4));
     end;
     for X := 0 to LBars - 1 do
       if LPinArc[X] <> '' then
@@ -4754,6 +4764,71 @@ begin
   Result := SolveWfcProductionPlan(ABarCount, AProfile, ASeed, APins, ALearned);
   if AOrch.Enabled then
     SolveLinkedOrchestrationPasses(Result, APins, AOrch);
+end;
+
+function RefineProductionPlanWithPhraseSignals(const ABarCount: Integer;
+  const AProfile: TAcousticProfile; const ASeed: TGraphSeed;
+  const AOperatorPins: TProductionBarPins;
+  const ALearned: TLearnedProductionCorpus;
+  const AOrch: TProductionOrchestrationConfig; const AUseOrch: Boolean;
+  const ABreathFillBars, AClimaxLiftBars: array of Boolean): TProductionPlan;
+var
+  LMerged: TProductionBarPins;
+  LHasOp: array of Boolean;
+  I, B, LIdx, LBars: Integer;
+  LPin: TProductionBarPin;
+  LAnyAdded: Boolean;
+begin
+  LBars := Max(1, ABarCount);
+  LMerged := Copy(AOperatorPins);
+  SetLength(LHasOp, LBars);
+  for B := 0 to LBars - 1 do LHasOp[B] := False;
+  for I := 0 to High(AOperatorPins) do
+    if (AOperatorPins[I].BarIndex >= 0) and (AOperatorPins[I].BarIndex < LBars) then
+      LHasOp[AOperatorPins[I].BarIndex] := True;
+
+  LAnyAdded := False;
+  for B := 0 to LBars - 1 do
+  begin
+    if LHasOp[B] then Continue;
+    if (B <= High(ABreathFillBars)) and ABreathFillBars[B] then
+    begin
+      LPin := Default(TProductionBarPin);
+      LPin.BarIndex := B;
+      if (B = LBars - 1) or (((B + 1) mod 8) = 0) then
+        LPin.DrumPhraseToken := ProductionDrumPhraseToken(dprFillBig)
+      else
+        LPin.DrumPhraseToken := ProductionDrumPhraseToken(dprFillLight);
+      LIdx := Length(LMerged);
+      SetLength(LMerged, LIdx + 1);
+      LMerged[LIdx] := LPin;
+      LAnyAdded := True;
+    end
+    else if (B <= High(AClimaxLiftBars)) and AClimaxLiftBars[B] then
+    begin
+      LPin := Default(TProductionBarPin);
+      LPin.BarIndex := B;
+      LPin.ArcToken := ProductionArcToken(pakLift);
+      LIdx := Length(LMerged);
+      SetLength(LMerged, LIdx + 1);
+      LMerged[LIdx] := LPin;
+      LAnyAdded := True;
+    end;
+  end;
+
+  if not LAnyAdded then
+  begin
+    if AUseOrch then
+      Result := SolveWfcProductionPlan(LBars, AProfile, ASeed, AOperatorPins, ALearned, AOrch)
+    else
+      Result := SolveWfcProductionPlan(LBars, AProfile, ASeed, AOperatorPins, ALearned);
+    Exit;
+  end;
+
+  if AUseOrch then
+    Result := SolveWfcProductionPlan(LBars, AProfile, ASeed, LMerged, ALearned, AOrch)
+  else
+    Result := SolveWfcProductionPlan(LBars, AProfile, ASeed, LMerged, ALearned);
 end;
 
 end.

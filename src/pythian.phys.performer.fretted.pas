@@ -99,7 +99,7 @@ var
   LLastEndOnString: array of Int64;
   LLastFretOnString: array of Double;
   LDownStroke, LIsBass, LIsLead, LIsSlap, LIsFingerStyle, LLastWasLegato: Boolean;
-  LOutCount, LOutCap, LStepFrames, LNotesSinceBend: Integer;
+  LOutCount, LOutCap, LStepFrames, LNotesSinceBend, LLegatoRunLen: Integer;
   LEv: TStringGestureEvent;
   LRng: Cardinal;
   LTargetMidi, LDiffSemi: Integer;
@@ -182,6 +182,7 @@ begin
   LHandFret := 5.0;
   LDownStroke := True;
   LLastWasLegato := False;
+  LLegatoRunLen := 0;
   LNotesSinceBend := 5;
   LRng := FSeed;
   LOutCount := 0;
@@ -233,7 +234,12 @@ begin
         if (LChordEnd = I) and (LLastNoteOnString[S] >= 0) and
            (Abs(ANotes[J].StartFrame - LLastEndOnString[S]) <= FSampleRate div 6) and
            (Abs(LTargetMidi - LLastNoteOnString[S]) <= 5) then
-          LCost := LCost - 2.6;
+        begin
+          if ANotes[J].Staccato01 < 0.15 then
+            LCost := LCost - 4.2
+          else
+            LCost := LCost - 2.6;
+        end;
         { 1-step lookahead to next note minimizes awkward position jumps }
         if (LChordEnd + 1 < N) and (LCost < 1e8) then
         begin
@@ -292,15 +298,19 @@ begin
       LEv.PhraseFinal := (LNextGapSec >= 0.28) and (ANotes[J].Staccato01 < 0.45);
       LDiffSemi := LTargetMidi - LLastNoteOnString[LBestS];
 
-      { Choose authentic articulation: pick 85%+ of notes crisply like a real guitarist;
-        reserve hammer-ons, pull-offs & slides for genuine fast grace/legato steps only! }
-      if (LChordEnd = I) and (not LLastWasLegato) and (LLastNoteOnString[LBestS] >= 0) and
+      { Choose authentic articulation: allow fluent 2..4 note chained hammer-ons,
+        pull-offs & finger slides on contiguous legato lead phrases while keeping
+        rhythmic notes crisply picked! }
+      if (LChordEnd = I) and (LLastNoteOnString[LBestS] >= 0) and
          (LGapSec >= -0.025) and (LGapSec <= 0.020) and
-         (LDiffSemi <> 0) and (Abs(LDiffSemi) <= 3) and (ANotes[J].Velocity01 < 0.72) and
+         (LDiffSemi <> 0) and (Abs(LDiffSemi) <= 4) and
          (not LIsSlap) and (not LIsBass) and
-         ((not FProfile.Fretboard.Fretted) or (PlanRand01(LRng) < 0.28)) then
+         (((ANotes[J].Staccato01 < 0.15) and (LLegatoRunLen < 4) and (LIsLead or (not FProfile.Fretboard.Fretted)) and
+           ((ANotes[J].Velocity01 < 0.84) or (LLegatoRunLen >= 1)) and (PlanRand01(LRng) < 0.78)) or
+          ((not LLastWasLegato) and (Abs(LDiffSemi) <= 3) and (ANotes[J].Velocity01 < 0.72) and
+           ((not FProfile.Fretboard.Fretted) or (PlanRand01(LRng) < 0.30)))) then
       begin
-        if (Abs(LDiffSemi) >= 2) and ((not FProfile.Fretboard.Fretted) or ((ANotes[J].Expressive01 >= 0.85) and (PlanRand01(LRng) < 0.35))) then
+        if (Abs(LDiffSemi) >= 2) and ((not FProfile.Fretboard.Fretted) or ((ANotes[J].Expressive01 >= 0.75) and (PlanRand01(LRng) < 0.42))) then
         begin
           LEv.Articulation := saSlideLegato;
           LEv.SlideFromFret := LLastFretOnString[LBestS];
@@ -311,6 +321,7 @@ begin
         else
           LEv.Articulation := saPullOff;
         LLastWasLegato := True;
+        Inc(LLegatoRunLen);
       end
       else if LIsSlap then
       begin
@@ -319,63 +330,78 @@ begin
         else
           LEv.Articulation := saPopPull;
         LLastWasLegato := False;
+        LLegatoRunLen := 0;
       end
       else if LIsFingerStyle then
       begin
         LEv.Articulation := saFingerPluck;
         LLastWasLegato := False;
+        LLegatoRunLen := 0;
       end
       else if (ANotes[J].Staccato01 >= 0.50) and (not LIsLead) then
       begin
         LEv.Articulation := saPalmMute;
         LEv.PalmMuteAmount := 0.40 + 0.42 * ANotes[J].Staccato01;
         LLastWasLegato := False;
+        LLegatoRunLen := 0;
       end
       else
       begin
         if LDownStroke then LEv.Articulation := saPickDown
         else LEv.Articulation := saPickUp;
         LLastWasLegato := False;
+        LLegatoRunLen := 0;
       end;
 
       { Pluck coordinate varies organically with expression & pick position }
       if FProfile.Kind = pikElectricGuitarFuzz then
         LEv.ExcitePosRatio := 0.19 + 0.06 * (1.0 - LEv.Velocity01) + 0.025 * (PlanRand01(LRng) - 0.5)
       else if FProfile.Kind = pikElectricGuitarCrunch then
-        LEv.ExcitePosRatio := 0.15 + 0.05 * (1.0 - LEv.Velocity01) + 0.025 * (PlanRand01(LRng) - 0.5)
+        LEv.ExcitePosRatio := 0.125 + 0.045 * (1.0 - LEv.Velocity01) + 0.022 * (PlanRand01(LRng) - 0.5)
       else if LIsBass then
         LEv.ExcitePosRatio := 0.20 + 0.07 * (1.0 - LEv.Velocity01)
       else
         LEv.ExcitePosRatio := 0.19 + 0.08 * (1.0 - LEv.Velocity01);
 
-      { Expressive bends & subtle human vibrato ONLY on rare, long sustained climaxes
-        (never firing back-to-back or turning phrases into a pitch-wheel siren!) }
+      { Expressive singing electric guitar bends (1..2 semitone scoop up into target)
+        and authentic hand vibrato (13..21 cents on sustained electric leads!) }
       Inc(LNotesSinceBend);
-      if (LChordEnd = I) and (LFret >= 4.0) and (LNoteDurSec >= 0.58) and
+      if (LChordEnd = I) and (LFret >= 3.0) and (LNoteDurSec >= 0.38) and
          (FProfile.Kind in [pikElectricGuitarFuzz, pikElectricGuitarClean, pikElectricGuitarCrunch, pikSitar]) then
       begin
-        if (LEv.Velocity01 >= 0.86) and (ANotes[J].Expressive01 >= 0.86) and
-           (LNotesSinceBend >= 6) and (LFret >= 5.0) and (PlanRand01(LRng) < 0.25) then
+        if (LEv.Velocity01 >= 0.84) and (ANotes[J].Expressive01 >= 0.82) and
+           (LNotesSinceBend >= 3) and (LFret >= 4.0) and (PlanRand01(LRng) < 0.72) then
         begin
-          LEv.FretIndex := LFret - 1.0; { Rare climax 1-semitone blues bend up to target }
+          if (LFret >= 5.0) and (PlanRand01(LRng) < 0.50) then
+          begin
+            LEv.FretIndex := LFret - 2.0; { Classic whole-step blues scoop bend up to target }
+            LEv.TargetBendSemitones := 2.0;
+          end
+          else
+          begin
+            LEv.FretIndex := LFret - 1.0; { Expressive half-step vocal bend up to target }
+            LEv.TargetBendSemitones := 1.0;
+          end;
           LEv.BendSemitones := 0.0;
-          LEv.TargetBendSemitones := 1.0;
-          LEv.BendStartFrac := 0.05;
-          LEv.BendPeakFrac := Min(0.24, 0.12 / Max(0.30, LNoteDurSec));
-          LEv.VibratoRateHz := 4.7 + 0.6 * PlanRand01(LRng);
-          LEv.VibratoDepthCents := 8.5 + 3.5 * PlanRand01(LRng);
-          LEv.VibratoDelaySec := 0.34;
+          LEv.BendStartFrac := 0.04;
+          LEv.BendPeakFrac := Min(0.32, 0.17 / Max(0.32, LNoteDurSec));
+          LEv.VibratoRateHz := 4.8 + 0.8 * PlanRand01(LRng);
+          LEv.VibratoDepthCents := 15.0 + 6.0 * PlanRand01(LRng);
+          LEv.VibratoDelaySec := Min(0.30, LNoteDurSec * 0.42);
           LNotesSinceBend := 0;
         end
-        else if LNoteDurSec >= 0.68 then
+        else if LNoteDurSec >= 0.48 then
         begin
-          LEv.VibratoRateHz := 4.6 + 0.6 * PlanRand01(LRng);
-          LEv.VibratoDepthCents := 5.5 + 2.5 * PlanRand01(LRng);
-          LEv.VibratoDelaySec := 0.36;
+          LEv.VibratoRateHz := 4.8 + 0.7 * PlanRand01(LRng);
+          LEv.VibratoDepthCents := 13.0 + 5.5 * PlanRand01(LRng);
+          LEv.VibratoDelaySec := Min(0.32, LNoteDurSec * 0.44);
         end;
       end;
 
-      LEv.PickAngleRad := 0.34 + 0.14 * (PlanRand01(LRng) - 0.5);
+      if (FProfile.Kind = pikElectricGuitarCrunch) and LIsLead and (not LLastWasLegato) then
+        LEv.PickAngleRad := 0.24 + 0.10 * PlanRand01(LRng)
+      else
+        LEv.PickAngleRad := 0.34 + 0.14 * (PlanRand01(LRng) - 0.5);
       AppendEvent(LEv);
 
       { Mirror double-course instruments (mandolin/charango) with tiny 1.5 ms physical pick sweep lag! }
