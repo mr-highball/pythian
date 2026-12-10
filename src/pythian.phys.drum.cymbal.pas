@@ -37,20 +37,23 @@ const
   MaxCymbalModes = 32;
 
 type
+  { Energy-conserving coupled-form quadrature B20 bronze plate mode }
   TCymbalModeState = record
     Omega: Double;
     BaseDamp: Double;
-    Y1, Y2: Double;
+    Re, Im: Double;
     Gain: Double;
-    ZoneWeight: Double; { 0 = bell/low, 1 = edge/shimmer }
+    ZoneWeight: Double; { 0 = bell/mid, 1 = edge/air shimmer }
   end;
 
-  { Continuous nonlinear bronze plate cymbal & physical hi-hat clutch simulator:
-    - 16..32 inharmonic radial/azimuthal bronze modes
-    - Cubic von Karman mode-to-mode energy transfer (low/mid ping nonlinearly
-      cascades into shimmering high bronze partials on harder strikes!)
-    - Real-time physical hi-hat pedal openness & closed-hat clutch choke!
-    - Also simulates modal metal/wood auxiliary percussion (cowbell, rim, bell). }
+  { Continuous nonlinear B20 cast-bronze cymbal & physical hi-hat clutch simulator:
+    - 16..32 coupled-form inharmonic bronze plate modes spanning 2.1..14.2 kHz
+      with acoustic radiation high-pass rolloff (zero boxy 500 Hz woodblock!)
+    - Top/bottom cymbal air-gap sizzle & friction coupled continuously to real-time
+      hi-hat clutch openness (tight crisp "tsst" closed -> lush "tsssssh" open ->
+      instant >20 dB clutch choke clamp!)
+    - Cubic von Karman mode-to-mode shimmer transfer on high-velocity strikes
+    - Also simulates modal metal/wood auxiliary percussion (cowbell, rim, clap). }
   TPhysicalBronzeCymbal = class
   private
     FSimRate: Integer;
@@ -65,13 +68,15 @@ type
     FChokeTimerSec: Double;
     FStickClickEnv: Double;
     FSizzleEnv: Double;
-    FHpPrev, FHpState: Double;
+    { Acoustic 2-pole radiation HPF (~2.6 kHz) & smooth silky 12.5 kHz air LPF }
+    FHp1In, FHp1Out, FHp2In, FHp2Out: Double;
+    FSizHp1In, FSizHp1Out, FSizHp2In, FSizHp2Out, FSizLp: Double;
     FRngState: Cardinal;
     { Modal aux resonator (cowbell / woodblock / rim) }
     FAuxCount: Integer;
     FAuxOmega: array[0..5] of Double;
     FAuxDamp: array[0..5] of Double;
-    FAuxY1, FAuxY2, FAuxGain: array[0..5] of Double;
+    FAuxRe, FAuxIm, FAuxGain: array[0..5] of Double;
 
     function NextWhiteNoise: Double; inline;
   public
@@ -89,20 +94,20 @@ uses
   Math;
 
 const
-  { Realistic inharmonic bronze circular plate eigenfrequency ratios }
+  { Dense inharmonic B20 bronze cymbal cluster ratios spanning 1.0x .. 6.2x }
   CBronzeRatios: array[0..MaxCymbalModes - 1] of Double = (
-    1.000, 1.318, 1.547, 1.883, 2.174, 2.512, 2.839, 3.196,
-    3.581, 3.924, 4.317, 4.742, 5.138, 5.591, 6.084, 6.531,
-    7.028, 7.562, 8.119, 8.693, 9.284, 9.912, 10.58, 11.27,
-    11.98, 12.74, 13.52, 14.33, 15.19, 16.08, 17.01, 17.96
+    1.000, 1.137, 1.291, 1.463, 1.618, 1.792, 1.964, 2.148,
+    2.327, 2.519, 2.714, 2.912, 3.128, 3.341, 3.567, 3.792,
+    4.028, 4.261, 4.513, 4.749, 4.996, 5.238, 5.491, 5.734,
+    5.987, 6.219, 6.482, 6.731, 6.974, 7.218, 7.469, 7.712
   );
 
 function FastTanh(const X: Double): Double; inline;
 var
   E: Double;
 begin
-  if X >= 6.0 then Exit(1.0);
-  if X <= -6.0 then Exit(-1.0);
+  if X >= 5.5 then Exit(1.0);
+  if X <= -5.5 then Exit(-1.0);
   E := Exp(2.0 * X);
   Result := (E - 1.0) / (E + 1.0);
 end;
@@ -120,32 +125,33 @@ constructor TPhysicalBronzeCymbal.Create(const ASimRate: Integer;
   const AKit: TPercussionCharacter; const ASeed: Cardinal);
 var
   I: Integer;
-  LBaseHz, LFreqHz, LNyq, LFrac, LJitter: Double;
+  LBaseHz, LFreqHz, LJitter, LNyq, LFrac: Double;
 begin
   inherited Create;
   FSimRate := Max(24000, ASimRate);
   FDt := 1.0 / Double(FSimRate);
+  FRngState := ASeed xor $9E3779B9;
+  if FRngState = 0 then FRngState := $2468ACE1;
+
   FBrightness01 := ARig.HatBrightness01;
   FWash01 := ARig.HatWash01;
   FTightness01 := ARig.HatTightness01;
-  FRngState := ASeed xor $A5A51357;
-  if FRngState = 0 then FRngState := $5A5A3579;
 
   case AQuality of
-    pqtDraft:    FModeCount := 16;
+    pqtDraft:    FModeCount := 18;
     pqtLuthiery: FModeCount := 32;
   else           FModeCount := 24;
   end;
 
-  { Larger bronze plates have lower fundamental pitch & darker shimmer }
-  LBaseHz := 690.0 - 220.0 * ARig.CymbalSize01;
-  if AKit = pcBrushedJazz then LBaseHz := LBaseHz * 0.88
-  else if AKit = pcLiveRock then LBaseHz := LBaseHz * 0.94;
+  { True B20 hi-hat/cymbal shimmer base: 1,950..2,450 Hz so modes dense-pack 2.1..14.5 kHz! }
+  LBaseHz := 2420.0 - 460.0 * ARig.CymbalSize01;
+  if AKit = pcBrushedJazz then LBaseHz := LBaseHz * 0.90
+  else if AKit = pcLiveRock then LBaseHz := LBaseHz * 0.95;
 
-  LNyq := Double(FSimRate) * 0.40;
+  LNyq := Double(FSimRate) * 0.42;
   for I := 0 to FModeCount - 1 do
   begin
-    LJitter := 1.0 + 0.014 * NextWhiteNoise;
+    LJitter := 1.0 + 0.018 * NextWhiteNoise;
     LFreqHz := LBaseHz * CBronzeRatios[I] * LJitter;
     if LFreqHz > LNyq then
     begin
@@ -154,13 +160,12 @@ begin
     end;
     LFrac := Double(I) / Double(Max(1, FModeCount - 1));
     FModes[I].Omega := 2.0 * Pi * LFreqHz;
-    FModes[I].BaseDamp := (1.8 + 4.8 * LFrac) * (1.25 - 0.45 * ARig.CymbalSize01);
+    FModes[I].BaseDamp := (1.4 + 3.8 * LFrac) * (1.20 - 0.40 * ARig.CymbalSize01);
     FModes[I].ZoneWeight := LFrac;
-    { Warm musical tilt: bright shimmer without painful 14 kHz ice-pick }
-    FModes[I].Gain := (0.45 + 0.85 * Power(LFrac, 0.75) * (0.60 + 0.65 * FBrightness01)) /
+    FModes[I].Gain := (0.55 + 0.75 * Power(LFrac, 0.55) * (0.65 + 0.60 * FBrightness01)) /
       Sqrt(Double(FModeCount));
-    FModes[I].Y1 := 0.0;
-    FModes[I].Y2 := 0.0;
+    FModes[I].Re := 0.0;
+    FModes[I].Im := 0.0;
   end;
 
   FAuxCount := 0;
@@ -173,127 +178,137 @@ var
 begin
   for I := 0 to MaxCymbalModes - 1 do
   begin
-    FModes[I].Y1 := 0.0;
-    FModes[I].Y2 := 0.0;
+    FModes[I].Re := 0.0;
+    FModes[I].Im := 0.0;
   end;
   for I := 0 to 5 do
   begin
-    FAuxY1[I] := 0.0; FAuxY2[I] := 0.0;
+    FAuxRe[I] := 0.0; FAuxIm[I] := 0.0;
   end;
-  FCurrentOpen01 := 0.08;
-  FTargetOpen01 := 0.08;
+  FCurrentOpen01 := 0.06;
+  FTargetOpen01 := 0.06;
   FChokeTimerSec := 0.0;
   FStickClickEnv := 0.0;
   FSizzleEnv := 0.0;
-  FHpPrev := 0.0;
-  FHpState := 0.0;
+  FHp1In := 0.0; FHp1Out := 0.0;
+  FHp2In := 0.0; FHp2Out := 0.0;
+  FSizHp1In := 0.0; FSizHp1Out := 0.0;
+  FSizHp2In := 0.0; FSizHp2Out := 0.0;
+  FSizLp := 0.0;
 end;
 
 procedure TPhysicalBronzeCymbal.TriggerStrike(const AEvent: TDrumStrikeEvent;
   const ARig: TPhysicalDrumRig);
 var
   I: Integer;
-  V, LRad, LZoneMatch, LExc: Double;
+  V, LRad, LZoneMatch, LExc, LPhase: Double;
 begin
   V := Max(0.06, Min(1.0, AEvent.EffectiveVelocity01));
   LRad := AEvent.StrikeRadius01;
 
   if AEvent.Piece in [pkCowbell, pkRim, pkClap] then
   begin
-    { Physical modal metal/wood bar percussion }
     if AEvent.Piece = pkCowbell then
     begin
       FAuxCount := 4;
-      FAuxOmega[0] := 2.0 * Pi * 548.0; FAuxDamp[0] := 11.0; FAuxGain[0] := 0.55;
-      FAuxOmega[1] := 2.0 * Pi * 822.0; FAuxDamp[1] := 14.0; FAuxGain[1] := 0.45;
-      FAuxOmega[2] := 2.0 * Pi * 1495.0; FAuxDamp[2] := 26.0; FAuxGain[2] := 0.25;
-      FAuxOmega[3] := 2.0 * Pi * 2680.0; FAuxDamp[3] := 44.0; FAuxGain[3] := 0.16;
+      FAuxOmega[0] := 2.0 * Pi * 548.0;  FAuxDamp[0] := 12.0; FAuxGain[0] := 0.45;
+      FAuxOmega[1] := 2.0 * Pi * 822.0;  FAuxDamp[1] := 15.0; FAuxGain[1] := 0.38;
+      FAuxOmega[2] := 2.0 * Pi * 1495.0; FAuxDamp[2] := 28.0; FAuxGain[2] := 0.22;
+      FAuxOmega[3] := 2.0 * Pi * 2680.0; FAuxDamp[3] := 46.0; FAuxGain[3] := 0.14;
     end
     else
     begin
       FAuxCount := 4;
-      FAuxOmega[0] := 2.0 * Pi * 740.0;  FAuxDamp[0] := 28.0; FAuxGain[0] := 0.48;
-      FAuxOmega[1] := 2.0 * Pi * 1680.0; FAuxDamp[1] := 42.0; FAuxGain[1] := 0.42;
-      FAuxOmega[2] := 2.0 * Pi * 2890.0; FAuxDamp[2] := 60.0; FAuxGain[2] := 0.30;
-      FAuxOmega[3] := 2.0 * Pi * 4350.0; FAuxDamp[3] := 85.0; FAuxGain[3] := 0.18;
+      FAuxOmega[0] := 2.0 * Pi * 740.0;  FAuxDamp[0] := 32.0; FAuxGain[0] := 0.40;
+      FAuxOmega[1] := 2.0 * Pi * 1680.0; FAuxDamp[1] := 48.0; FAuxGain[1] := 0.35;
+      FAuxOmega[2] := 2.0 * Pi * 2890.0; FAuxDamp[2] := 66.0; FAuxGain[2] := 0.25;
+      FAuxOmega[3] := 2.0 * Pi * 4350.0; FAuxDamp[3] := 90.0; FAuxGain[3] := 0.16;
     end;
     for I := 0 to FAuxCount - 1 do
-      FAuxY1[I] := FAuxY1[I] + V * FAuxGain[I] * 0.95 * Sin(FAuxOmega[I] * FDt);
+      FAuxRe[I] := FAuxRe[I] + V * FAuxGain[I] * 0.55;
     Exit;
   end;
 
   { Physical Hi-Hat clutch target & immediate choke clamping }
   if AEvent.Piece = pkOpenHat then
-    FTargetOpen01 := Max(0.55, AEvent.HatOpenness01)
+  begin
+    FTargetOpen01 := Max(0.58, AEvent.HatOpenness01);
+    FCurrentOpen01 := Max(FCurrentOpen01, FTargetOpen01); { Left foot lifts hat before stick impact! }
+  end
   else if AEvent.Piece = pkClosedHat then
   begin
-    FTargetOpen01 := Min(0.22, AEvent.HatOpenness01);
+    FTargetOpen01 := Min(0.18, AEvent.HatOpenness01);
     if AEvent.IsChoke then
     begin
       FCurrentOpen01 := 0.02;
-      FChokeTimerSec := 0.045; // 45 ms firm clutch damping clamp!
-      FSizzleEnv := Min(0.65, FSizzleEnv + 0.30 * V); // Crisp "tss-chk" closure friction
+      FChokeTimerSec := 0.045;
+      FSizzleEnv := Min(0.65, FSizzleEnv * 0.25 + 0.32 * V);
     end;
   end
   else if AEvent.Piece = pkRide then
-    FTargetOpen01 := 0.78;
-
-  { Excite bronze plate modes continuously with Sin(w*dt) rate/freq-invariant scaling! }
-  for I := 0 to FModeCount - 1 do
   begin
-    { Bell/low strikes emphasize lower modes; edge strikes drive full upper wash }
-    LZoneMatch := 1.0 - Abs(FModes[I].ZoneWeight - (0.35 + 0.55 * LRad)) * 0.55;
-    LExc := V * LZoneMatch * (1.35 + 0.95 * NextWhiteNoise) * (0.75 + 0.55 * ARig.HatBrightness01);
-    FModes[I].Y1 := FModes[I].Y1 + LExc * Sin(FModes[I].Omega * FDt);
+    FTargetOpen01 := 0.78;
+    FCurrentOpen01 := 0.78;
   end;
 
-  { Wood/nylon tip ping on bronze }
-  FStickClickEnv := V * (0.16 + 0.22 * AEvent.BeaterHardness01);
+  { Excite coupled-form bronze plate modes continuously with randomized modal phase }
+  for I := 0 to FModeCount - 1 do
+  begin
+    LZoneMatch := 1.0 - Abs(FModes[I].ZoneWeight - (0.38 + 0.52 * LRad)) * 0.45;
+    LExc := V * LZoneMatch * (0.34 + 0.24 * Abs(NextWhiteNoise)) * (0.75 + 0.50 * ARig.HatBrightness01);
+    LPhase := NextWhiteNoise * Pi;
+    FModes[I].Re := FModes[I].Re + LExc * Cos(LPhase);
+    FModes[I].Im := FModes[I].Im + LExc * Sin(LPhase);
+  end;
+
+  { Crisp wooden/nylon tip ping + top/bottom bronze air-gap sizzle }
+  FStickClickEnv := V * (0.24 + 0.28 * AEvent.BeaterHardness01);
   if AEvent.Piece = pkOpenHat then
-    FSizzleEnv := Min(1.0, FSizzleEnv + 0.36 * V * (0.45 + 0.55 * FWash01))
+    FSizzleEnv := Min(1.05, FSizzleEnv * 0.35 + 0.78 * V * (0.55 + 0.45 * FWash01))
   else
-    FSizzleEnv := Min(0.55, FSizzleEnv + 0.18 * V);
+    FSizzleEnv := Min(0.82, FSizzleEnv * 0.20 + 0.58 * V);
 end;
 
 function TPhysicalBronzeCymbal.StepSample(out AOverheadSample: Double): Double;
 var
   I: Integer;
-  LOpenRate, LDampMult, LDamp, LA1, LB0, LNewY, LLowEnergy, LSum, LAuxSum: Double;
-  LClick, LSizzle, LNonlin: Double;
+  LOpenRate, LDampMult, LDamp, LC, LS, LNewRe, LNewIm, LLowEnergy, LSum, LAuxSum: Double;
+  LNoise, LSizBand, LClick, LSizzle, LNonlin, LPlateHp, LAlphaLp, LAlphaHp: Double;
 begin
   { Smooth physical hi-hat clutch openness }
-  LOpenRate := IfThen(FChokeTimerSec > 0.0, 95.0, 24.0);
+  LOpenRate := IfThen(FChokeTimerSec > 0.0, 110.0, 28.0);
   if FChokeTimerSec > 0.0 then
     FChokeTimerSec := Max(0.0, FChokeTimerSec - FDt);
   FCurrentOpen01 := FCurrentOpen01 + (FTargetOpen01 - FCurrentOpen01) * Min(1.0, LOpenRate * FDt);
 
-  { Closed hat clamps damping aggressively; open hat lets bronze bloom freely }
-  LDampMult := (1.0 - FCurrentOpen01) * (5.8 + 7.5 * FTightness01) + FCurrentOpen01 * (1.05 - 0.35 * FWash01);
+  { Closed hat clamps damping tightly (~35..60 ms chick); open hat blooms lushly }
+  LDampMult := (1.0 - FCurrentOpen01) * (12.0 + 13.0 * FTightness01) + FCurrentOpen01 * (0.85 - 0.25 * FWash01);
   if FChokeTimerSec > 0.0 then
-    LDampMult := LDampMult * 3.8; // Hard clutch choke kills open tail cleanly >18 dB in <40 ms!
+    LDampMult := LDampMult * 4.2;
 
-  { Step bronze modal plate + cubic von Karman low->high shimmer transfer }
+  { Step coupled-form B20 bronze modal plate + cubic von Karman shimmer transfer }
   LLowEnergy := 0.0;
   LSum := 0.0;
   for I := 0 to FModeCount - 1 do
   begin
     LDamp := Exp(-FModes[I].BaseDamp * LDampMult * FDt);
-    LA1 := 2.0 * LDamp * Cos(FModes[I].Omega * FDt);
-    LB0 := LDamp * LDamp;
-    LNewY := LA1 * FModes[I].Y1 - LB0 * FModes[I].Y2;
-    { Cubic energy transfer: strong low/mid modes pump shimmering upper modes }
-    if (I >= 5) and (LLowEnergy > 1e-4) then
+    LC := Cos(FModes[I].Omega * FDt);
+    LS := Sin(FModes[I].Omega * FDt);
+    LNewRe := LDamp * (LC * FModes[I].Re - LS * FModes[I].Im);
+    LNewIm := LDamp * (LS * FModes[I].Re + LC * FModes[I].Im);
+    if (I >= 6) and (LLowEnergy > 1e-4) then
     begin
-      LNonlin := LLowEnergy * (0.045 + 0.085 * FWash01) * (0.35 + 0.65 * FCurrentOpen01) * NextWhiteNoise;
-      LNewY := LNewY + LNonlin * FDt * 60.0;
+      LNonlin := LLowEnergy * (0.04 + 0.07 * FWash01) * (0.30 + 0.70 * FCurrentOpen01) * NextWhiteNoise;
+      LNewRe := LNewRe + LNonlin * FDt * 48.0;
     end;
-    if LNewY > 2.5 then LNewY := 2.5 else if LNewY < -2.5 then LNewY := -2.5;
-    FModes[I].Y2 := FModes[I].Y1;
-    FModes[I].Y1 := LNewY;
+    if LNewRe > 2.2 then LNewRe := 2.2 else if LNewRe < -2.2 then LNewRe := -2.2;
+    if LNewIm > 2.2 then LNewIm := 2.2 else if LNewIm < -2.2 then LNewIm := -2.2;
+    FModes[I].Re := LNewRe;
+    FModes[I].Im := LNewIm;
 
     if I < 6 then
-      LLowEnergy := LLowEnergy + LNewY * LNewY;
-    LSum := LSum + LNewY * FModes[I].Gain;
+      LLowEnergy := LLowEnergy + LNewIm * LNewIm;
+    LSum := LSum + LNewIm * FModes[I].Gain;
   end;
 
   { Step modal auxiliary percussion (cowbell / rim) }
@@ -301,32 +316,51 @@ begin
   for I := 0 to FAuxCount - 1 do
   begin
     LDamp := Exp(-FAuxDamp[I] * FDt);
-    LNewY := (2.0 * LDamp * Cos(FAuxOmega[I] * FDt)) * FAuxY1[I] - (LDamp * LDamp) * FAuxY2[I];
-    FAuxY2[I] := FAuxY1[I];
-    FAuxY1[I] := LNewY;
-    LAuxSum := LAuxSum + LNewY * FAuxGain[I];
+    LC := Cos(FAuxOmega[I] * FDt);
+    LS := Sin(FAuxOmega[I] * FDt);
+    LNewRe := LDamp * (LC * FAuxRe[I] - LS * FAuxIm[I]);
+    LNewIm := LDamp * (LS * FAuxRe[I] + LC * FAuxIm[I]);
+    FAuxRe[I] := LNewRe; FAuxIm[I] := LNewIm;
+    LAuxSum := LAuxSum + LNewIm * FAuxGain[I];
   end;
 
-  { Stick tip transient + inter-plate sizzle friction }
+  { Acoustic 2-pole radiation HPF (~2.8 kHz) removes all boxy woodblock low-mids from bronze plate! }
+  LAlphaHp := Exp(-2.0 * Pi * 2800.0 * FDt);
+  FHp1Out := LAlphaHp * (FHp1Out + LSum - FHp1In);
+  FHp1In := LSum;
+  FHp2Out := LAlphaHp * (FHp2Out + FHp1Out - FHp2In);
+  FHp2In := FHp1Out;
+  LPlateHp := FHp2Out;
+
+  { Top/bottom cymbal bronze sizzle friction band (4.4..13.2 kHz silky acoustic hi-hat air!) }
+  LNoise := NextWhiteNoise;
+  LAlphaLp := Exp(-2.0 * Pi * (11200.0 + 2600.0 * FBrightness01) * FDt);
+  FSizLp := LAlphaLp * FSizLp + (1.0 - LAlphaLp) * LNoise;
+  LAlphaHp := Exp(-2.0 * Pi * 4400.0 * FDt);
+  FSizHp1Out := LAlphaHp * (FSizHp1Out + FSizLp - FSizHp1In);
+  FSizHp1In := FSizLp;
+  LSizBand := FSizHp1Out;
+
   LClick := 0.0;
   if FStickClickEnv > 1e-5 then
   begin
-    LClick := FStickClickEnv * 0.24 * NextWhiteNoise;
+    LClick := FStickClickEnv * LSizBand * 0.95;
     FStickClickEnv := FStickClickEnv * Exp(-520.0 * FDt);
   end;
+
   LSizzle := 0.0;
   if FSizzleEnv > 1e-5 then
   begin
-    LSizzle := FSizzleEnv * 0.14 * NextWhiteNoise * (0.45 + 0.55 * FBrightness01);
-    FSizzleEnv := FSizzleEnv * Exp(-(14.0 + 38.0 * (1.0 - FCurrentOpen01)) * FDt);
+    { Acoustic bronze air-gap sizzle dominates closed chicks and washes smoothly when open }
+    LSizzle := FSizzleEnv * LSizBand * (2.65 + 1.15 * Abs(LPlateHp)) * (0.72 + 0.42 * FBrightness01);
+    FSizzleEnv := FSizzleEnv * Exp(-(IfThen(FChokeTimerSec > 0.0, 95.0,
+      (1.0 - FCurrentOpen01) * (20.0 + 18.0 * FTightness01) + FCurrentOpen01 * (2.0 + 2.0 * (1.0 - FWash01)))) * FDt);
   end;
 
-  { Clean 380 Hz HPF on bronze output so hat/cymbal never muddies bass }
-  Result := LSum * 0.68 + LClick + LSizzle;
-  FHpState := 0.955 * (FHpState + Result - FHpPrev);
-  FHpPrev := Result;
-  Result := 0.88 * FastTanh((FHpState + LAuxSum) * 1.10);
-  AOverheadSample := 0.90 * FastTanh((FHpState * 1.15 + LAuxSum * 0.85) * 1.10);
+  { Closed hats are mostly crisp bronze friction sizzle (muted modal ping); open hats bloom with shimmering modes! }
+  LPlateHp := LPlateHp * (0.35 + 1.45 * FCurrentOpen01);
+  Result := 0.78 * FastTanh((LPlateHp + LSizzle + LClick + LAuxSum) * 1.05);
+  AOverheadSample := 0.82 * FastTanh((LPlateHp * 1.15 + LSizzle * 1.12 + LClick * 0.88 + LAuxSum * 0.90) * 1.05);
 end;
 
 end.

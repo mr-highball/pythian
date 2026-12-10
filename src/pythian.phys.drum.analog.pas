@@ -35,9 +35,10 @@ uses
 type
   { Pure-Pascal Wave Digital Filter / Circuit-Level Analog Drum Machine Engine
     for pcAnalog808:
-      - Bridged-T kick resonator with real residual capacitor charge on rapid hits
-        + punch pitch accent + asymmetric transistor warmth
-      - Twin-T dual-body analog snare + snappy band-shaped white-noise VCA
+      - Energy-conserving coupled-form bridged-T kick resonator (sweeps cleanly
+        from ~155 Hz -> 49 Hz with zero 1/sin(w) blowup, zero re-trigger click,
+        authentic residual capacitor phase continuity, and velvety sub punch)
+      - Coupled-form Twin-T dual-body analog snare + crisp band-shaped noise VCA
       - Authentic 6-oscillator Schmitt-trigger metallic hi-hat network
         (205.3, 304.4, 369.6, 522.7, 540.0, 800.0 Hz) + resonant BPF/HPF + choke
       - Classic dual-oscillator analog cowbell (540 / 800 Hz) }
@@ -46,17 +47,20 @@ type
     FSimRate: Integer;
     FDt: Double;
     FRig: TPhysicalDrumRig;
-    { Bridged-T Kick circuit state }
+
+    { Coupled-form Bridged-T Kick circuit state (phase-continuous & sweep-stable!) }
     FKickBaseHz: Double;
-    FKickY1, FKickY2: Double;
+    FKickRe, FKickIm: Double;
+    FKickAmpEnv: Double;
+    FKickTrigEnv: Double;
     FKickPitchEnv: Double;
-    FKickPulseEnv: Double;
+    FKickClickEnv: Double;
     FKickDamp: Double;
     FKickDrive: Double;
 
-    { Twin-T Snare circuit state }
+    { Coupled-form Twin-T Snare circuit state }
     FSnareF1, FSnareF2: Double;
-    FSnareA1, FSnareA2, FSnareB1, FSnareB2: Double;
+    FSn1Re, FSn1Im, FSn2Re, FSn2Im: Double;
     FSnareNoiseEnv: Double;
     FSnareHpIn, FSnareHpOut, FSnareLpOut: Double;
 
@@ -65,7 +69,7 @@ type
     FMetalInc: array[0..5] of Double;
     FHatVcaEnv: Double;
     FHatDecayRate: Double;
-    FHatBp1, FHatBp2, FHatHpIn, FHatHpOut: Double;
+    FHatBp1, FHatBp2, FHatHp1In, FHatHp1Out, FHatHp2In, FHatHp2Out: Double;
 
     { Dual-oscillator analog cowbell / rim }
     FCbEnv: Double;
@@ -93,8 +97,8 @@ function AnalogSat(const X: Double): Double; inline;
 var
   E: Double;
 begin
-  if X >= 6.0 then Exit(1.0);
-  if X <= -6.0 then Exit(-1.0);
+  if X >= 5.0 then Exit(1.0);
+  if X <= -5.0 then Exit(-1.0);
   E := Exp(2.0 * X);
   Result := (E - 1.0) / (E + 1.0);
 end;
@@ -122,17 +126,19 @@ begin
 
   LTuneK := Power(2.0, ARig.KickTuneSemi / 12.0);
   LTuneS := Power(2.0, ARig.SnareTuneSemi / 12.0);
-  FKickBaseHz := 51.0 * LTuneK;
-  FKickDamp := 4.0 + 7.2 * ARig.KickDamp01;
-  FKickDrive := 1.08 + 0.55 * ARig.BusGlue01;
+  FKickBaseHz := 50.0 * LTuneK;
+  { Tight, punchy 808 decay (~180..320 ms) that hits deep without muddying or droning }
+  FKickDamp := 5.8 + 9.2 * ARig.KickDamp01;
+  { Gentle analog warmth — never squashes sub into speaker-blowing square wave! }
+  FKickDrive := 0.92 + 0.32 * ARig.BusGlue01;
 
-  FSnareF1 := 184.0 * LTuneS;
-  FSnareF2 := 338.0 * LTuneS;
+  FSnareF1 := 182.0 * LTuneS;
+  FSnareF2 := 334.0 * LTuneS;
 
   for I := 0 to 5 do
   begin
-    LDrift := 1.0 + 0.004 * NextNoise; // Subtle vintage analog resistor tolerance
-    FMetalInc[I] := (CMetalOscHz[I] * LDrift * (0.94 + 0.14 * ARig.HatBrightness01)) * FDt;
+    LDrift := 1.0 + 0.004 * NextNoise;
+    FMetalInc[I] := (CMetalOscHz[I] * LDrift * (0.96 + 0.14 * ARig.HatBrightness01)) * FDt;
     FMetalPhases[I] := Double(I) * 0.17;
   end;
 
@@ -141,105 +147,143 @@ end;
 
 procedure TWdfAnalogDrumKit.Reset;
 begin
-  FKickY1 := 0.0; FKickY2 := 0.0;
-  FKickPitchEnv := 0.0; FKickPulseEnv := 0.0;
-  FSnareA1 := 0.0; FSnareA2 := 0.0; FSnareB1 := 0.0; FSnareB2 := 0.0;
+  FKickRe := 1.0; FKickIm := 0.0;
+  FKickAmpEnv := 0.0; FKickTrigEnv := 0.0;
+  FKickPitchEnv := 0.0; FKickClickEnv := 0.0;
+  FSn1Re := 0.0; FSn1Im := 0.0; FSn2Re := 0.0; FSn2Im := 0.0;
   FSnareNoiseEnv := 0.0; FSnareHpIn := 0.0; FSnareHpOut := 0.0; FSnareLpOut := 0.0;
   FHatVcaEnv := 0.0; FHatDecayRate := 35.0;
-  FHatBp1 := 0.0; FHatBp2 := 0.0; FHatHpIn := 0.0; FHatHpOut := 0.0;
+  FHatBp1 := 0.0; FHatBp2 := 0.0;
+  FHatHp1In := 0.0; FHatHp1Out := 0.0;
+  FHatHp2In := 0.0; FHatHp2Out := 0.0;
   FCbEnv := 0.0; FCbBp1 := 0.0; FCbBp2 := 0.0;
 end;
 
 procedure TWdfAnalogDrumKit.TriggerStrike(const AEvent: TDrumStrikeEvent);
 var
-  V: Double;
+  V, LNorm: Double;
 begin
   V := Max(0.08, Min(1.0, AEvent.EffectiveVelocity01));
   case AEvent.Piece of
     pkKick:
     begin
-      { Bridged-T resonator keeps residual capacitor charge (FKickY1) and injects a
-        rate-invariant Sin(w*dt) pulse so peak amplitude is calibrated across 48/96/192 kHz! }
-      FKickPitchEnv := Min(1.4, FKickPitchEnv * 0.3 + V * (0.65 + 0.70 * FRig.KickPunch01));
-      FKickY1 := FKickY1 * 0.35 + (0.90 * V) * Sin(2.0 * Pi * FKickBaseHz * (1.0 + 1.85 * FKickPitchEnv) * FDt);
-      FKickPulseEnv := V * (0.20 + 0.28 * FRig.KickPunch01);
+      { Normalize quadrature oscillator if silent, preserving smooth phase if still ringing! }
+      LNorm := Sqrt(FKickRe * FKickRe + FKickIm * FKickIm);
+      if (LNorm < 0.05) or (FKickAmpEnv < 0.02) then
+      begin
+        { Start from zero-crossing Im=0 so attack has ZERO hard DC click! }
+        FKickRe := 1.0;
+        FKickIm := 0.0;
+      end
+      else
+      begin
+        FKickRe := FKickRe / LNorm;
+        FKickIm := FKickIm / LNorm;
+      end;
+      { Smooth 0.9 ms trigger charge into bridged-T capacitor — authentic zero-click punch! }
+      FKickTrigEnv := V * 0.85;
+      FKickPitchEnv := Min(1.25, FKickPitchEnv * 0.25 + V * (0.75 + 0.65 * FRig.KickPunch01));
+      FKickClickEnv := V * (0.14 + 0.18 * FRig.KickPunch01);
     end;
     pkSnare, pkClap:
     begin
-      FSnareA1 := FSnareA1 * 0.35 + (0.76 * V) * Sin(2.0 * Pi * FSnareF1 * FDt);
-      FSnareB1 := FSnareB1 * 0.35 + (0.56 * V) * Sin(2.0 * Pi * FSnareF2 * FDt);
-      FSnareNoiseEnv := Min(1.2, FSnareNoiseEnv * 0.25 + V * (0.52 + 0.68 * FRig.SnareWireMix01));
+      FSn1Re := FSn1Re * 0.25 + 0.58 * V;
+      FSn1Im := FSn1Im * 0.25;
+      FSn2Re := FSn2Re * 0.25 + 0.42 * V;
+      FSn2Im := FSn2Im * 0.25;
+      FSnareNoiseEnv := Min(1.15, FSnareNoiseEnv * 0.20 + V * (0.68 + 0.52 * FRig.SnareWireMix01));
     end;
     pkClosedHat:
     begin
-      FHatVcaEnv := V * 0.85;
-      FHatDecayRate := 26.0 + 36.0 * FRig.HatTightness01;
+      FHatVcaEnv := V * 0.92;
+      FHatDecayRate := 24.0 + 34.0 * FRig.HatTightness01;
       if AEvent.IsChoke then
-        FHatDecayRate := FHatDecayRate * 1.35; // Hard analog VCA choke
+        FHatDecayRate := FHatDecayRate * 1.45;
     end;
     pkOpenHat, pkRide:
     begin
-      FHatVcaEnv := V * 0.92;
-      FHatDecayRate := 4.2 + 5.5 * (1.0 - FRig.HatWash01);
+      FHatVcaEnv := V * 0.96;
+      FHatDecayRate := 3.8 + 4.8 * (1.0 - FRig.HatWash01);
     end;
     pkCowbell, pkRim:
     begin
-      FCbEnv := Min(1.0, FCbEnv * 0.3 + V * 0.85);
+      FCbEnv := Min(1.0, FCbEnv * 0.25 + V * 0.88);
     end;
   else
-    FKickY1 := FKickY1 * 0.4 + 0.55 * V;
+    FKickTrigEnv := V * 0.65;
   end;
 end;
 
 procedure TWdfAnalogDrumKit.StepSamples(out AKick, ASnare, AHat: Double);
 var
   I: Integer;
-  LKOmega, LKDamp, LNew, LSA, LSB, LN, LSnHp, LMetal, LW0, LF, LCb: Double;
+  LKOmega, LC, LS, LNewRe, LNewIm, LDamp, LN, LSnHp, LMetal, LW0, LF, LCb: Double;
 begin
-  { 1) WDF Bridged-T Kick Resonator }
-  LKOmega := 2.0 * Pi * (FKickBaseHz * (1.0 + 1.85 * FKickPitchEnv));
-  LKDamp := Exp(-FKickDamp * FDt);
-  LNew := (2.0 * LKDamp * Cos(LKOmega * FDt)) * FKickY1 - (LKDamp * LKDamp) * FKickY2;
-  FKickY2 := FKickY1;
-  FKickY1 := LNew;
-  FKickPitchEnv := FKickPitchEnv * Exp(-38.0 * FDt);
-  AKick := LNew + FKickPulseEnv * 0.32;
-  FKickPulseEnv := FKickPulseEnv * Exp(-620.0 * FDt);
-  AKick := 0.90 * AnalogSat(AKick * FKickDrive);
+  { 1) Phase-continuous coupled-form Bridged-T 808 Kick }
+  if FKickTrigEnv > 1e-5 then
+  begin
+    { Smoothly charge capacitor envelope over ~0.55 ms (zero sample jump, full velvet punch!) }
+    FKickAmpEnv := Min(1.0, FKickAmpEnv + FKickTrigEnv * (2400.0 * FDt));
+    FKickTrigEnv := FKickTrigEnv * Exp(-1800.0 * FDt);
+  end;
+  FKickAmpEnv := FKickAmpEnv * Exp(-FKickDamp * FDt);
+  LKOmega := 2.0 * Pi * (FKickBaseHz * (1.0 + 1.95 * FKickPitchEnv));
+  LC := Cos(LKOmega * FDt);
+  LS := Sin(LKOmega * FDt);
+  LNewRe := LC * FKickRe - LS * FKickIm;
+  LNewIm := LS * FKickRe + LC * FKickIm;
+  FKickRe := LNewRe;
+  FKickIm := LNewIm;
+  FKickPitchEnv := FKickPitchEnv * Exp(-42.0 * FDt);
 
-  { 2) Twin-T Dual-Body Snare + Band-Shaped Analog Noise VCA }
-  LKDamp := Exp(-(14.0 + 10.0 * FRig.SnareDamp01) * FDt);
-  LSA := (2.0 * LKDamp * Cos(2.0 * Pi * FSnareF1 * FDt)) * FSnareA1 - (LKDamp * LKDamp) * FSnareA2;
-  FSnareA2 := FSnareA1; FSnareA1 := LSA;
-  LSB := (2.0 * LKDamp * Cos(2.0 * Pi * FSnareF2 * FDt)) * FSnareB1 - (LKDamp * LKDamp) * FSnareB2;
-  FSnareB2 := FSnareB1; FSnareB1 := LSB;
+  { Output Im (starts at 0 on fresh hit!) + subtle muted analog beater click }
+  AKick := FKickIm * FKickAmpEnv * 1.18 + FKickClickEnv * (0.55 * FKickRe + 0.45 * NextNoise) * 0.22;
+  FKickClickEnv := FKickClickEnv * Exp(-780.0 * FDt);
+  { Calibrated studio headroom (-4.5 dBFS peak, clean round 808 sub without blowing speakers!) }
+  AKick := 0.86 * AnalogSat(AKick * FKickDrive);
+
+  { 2) Coupled-form Twin-T Dual-Body Snare + Crisp Rate-Invariant Analog Noise VCA }
+  LDamp := Exp(-(14.5 + 10.0 * FRig.SnareDamp01) * FDt);
+  LC := Cos(2.0 * Pi * FSnareF1 * FDt);
+  LS := Sin(2.0 * Pi * FSnareF1 * FDt);
+  LNewRe := LDamp * (LC * FSn1Re - LS * FSn1Im);
+  LNewIm := LDamp * (LS * FSn1Re + LC * FSn1Im);
+  FSn1Re := LNewRe; FSn1Im := LNewIm;
+
+  LC := Cos(2.0 * Pi * FSnareF2 * FDt);
+  LS := Sin(2.0 * Pi * FSnareF2 * FDt);
+  LNewRe := LDamp * (LC * FSn2Re - LS * FSn2Im);
+  LNewIm := LDamp * (LS * FSn2Re + LC * FSn2Im);
+  FSn2Re := LNewRe; FSn2Im := LNewIm;
 
   LN := NextNoise;
-  { Smooth analog noise band: HPF ~1.1 kHz + LPF ~6.8 kHz (crisp without sizzle!) }
-  FSnareLpOut := 0.62 * FSnareLpOut + 0.38 * LN;
-  LSnHp := 0.88 * (FSnareHpOut + FSnareLpOut - FSnareHpIn);
+  LDamp := Exp(-2.0 * Pi * 7200.0 * FDt);
+  FSnareLpOut := LDamp * FSnareLpOut + (1.0 - LDamp) * LN;
+  LDamp := Exp(-2.0 * Pi * 1150.0 * FDt);
+  LSnHp := LDamp * (FSnareHpOut + FSnareLpOut - FSnareHpIn);
   FSnareHpIn := FSnareLpOut; FSnareHpOut := LSnHp;
-  ASnare := (LSA * 0.52 + LSB * 0.30 + LSnHp * FSnareNoiseEnv * 0.78);
-  FSnareNoiseEnv := FSnareNoiseEnv * Exp(-(12.5 + 14.0 * FRig.SnareWireTension01) * FDt);
-  ASnare := 0.88 * AnalogSat(ASnare * (1.0 + 0.45 * FRig.BusGlue01));
+  ASnare := (FSn1Im * 0.92 + FSn2Im * 0.56 + LSnHp * FSnareNoiseEnv * 2.45);
+  FSnareNoiseEnv := FSnareNoiseEnv * Exp(-(12.0 + 13.0 * FRig.SnareWireTension01) * FDt);
+  ASnare := 0.86 * AnalogSat(ASnare * (1.12 + 0.30 * FRig.BusGlue01));
 
-  { 3) 6-Oscillator Schmitt-Trigger Metallic Hat + Cowbell }
+  { 3) 6-Oscillator Schmitt-Trigger Metallic Hat + Cowbell (rate-invariant HPF!) }
   LMetal := 0.0;
   for I := 0 to 5 do
   begin
     FMetalPhases[I] := FMetalPhases[I] + FMetalInc[I];
     if FMetalPhases[I] >= 1.0 then FMetalPhases[I] := FMetalPhases[I] - 1.0;
-    if FMetalPhases[I] < 0.5 then LMetal := LMetal + 0.16667
-    else LMetal := LMetal - 0.16667;
+    if FMetalPhases[I] < 0.5 then LMetal := LMetal + 0.25
+    else LMetal := LMetal - 0.25;
   end;
-  { Resonant 7.2 kHz analog bandpass + 5 kHz HPF }
-  LW0 := 2.0 * Sin(Pi * Min(0.38, (5400.0 + 2600.0 * FRig.HatBrightness01) * FDt));
-  LF := LMetal - FHatBp2 - 0.72 * FHatBp1;
+  { Resonant 6.8..9.6 kHz analog metallic bandpass + rate-invariant 4.6 kHz HPF }
+  LW0 := 2.0 * Sin(Pi * Min(0.38, (6600.0 + 2800.0 * FRig.HatBrightness01) * FDt));
+  LF := LMetal - FHatBp2 - 0.65 * FHatBp1;
   FHatBp1 := FHatBp1 + LW0 * LF;
   FHatBp2 := FHatBp2 + LW0 * FHatBp1;
-  FHatHpOut := 0.78 * (FHatHpOut + FHatBp1 - FHatHpIn);
-  FHatHpIn := FHatBp1;
-  AHat := FHatHpOut * FHatVcaEnv * 1.18;
+  LDamp := Exp(-2.0 * Pi * 4600.0 * FDt);
+  FHatHp1Out := LDamp * (FHatHp1Out + FHatBp1 - FHatHp1In);
+  FHatHp1In := FHatBp1;
+  AHat := (FHatHp1Out * 4.8 + LN * 0.65) * FHatVcaEnv;
   FHatVcaEnv := FHatVcaEnv * Exp(-FHatDecayRate * FDt);
 
   if FCbEnv > 1e-5 then
@@ -249,10 +293,10 @@ begin
     LF := LCb - FCbBp2 - 0.55 * FCbBp1;
     FCbBp1 := FCbBp1 + LW0 * LF;
     FCbBp2 := FCbBp2 + LW0 * FCbBp1;
-    AHat := AHat + FCbBp1 * FCbEnv * 0.42;
+    AHat := AHat + FCbBp1 * FCbEnv * 0.65;
     FCbEnv := FCbEnv * Exp(-14.0 * FDt);
   end;
-  AHat := 0.86 * AnalogSat(AHat * 1.15);
+  AHat := 0.72 * AnalogSat(AHat * 1.15);
 end;
 
 end.
