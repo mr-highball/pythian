@@ -2031,22 +2031,25 @@ begin
           if ((LResult.Frames[LCell][1].Tones[I].Pitch mod 12) = (LResult.Frames[LCell][2].Tones[0].Pitch mod 12)) then
             K := 1;
 
-        { Isolated 1-cell non-chord spectral Lead blip surrounded by rests -> rest
+        { Isolated 1-cell non-chord spectral Lead blip surrounded by rests or unknown/unpitched gaps -> rest
           (preserve genuine multi-note sub-beat runs and off-beat syncopated pickups!) }
         if (K = 0) and (LCell > 0) and (LCell < LCount - 1) and
            (LResult.LeadGestures[LCell].SubCount <= 1) and
            (LResult.LeadGestures[LCell].SubOffsetQ = 0) and
-           (LResult.Frames[LCell - 1][2].Action = caRest) and
-           (LResult.Frames[LCell + 1][2].Action = caRest) then
+           ((not LResult.Known[LCell - 1]) or (Length(LResult.Frames[LCell - 1]) < 3) or
+            (LResult.Frames[LCell - 1][2].Action = caRest)) and
+           ((not LResult.Known[LCell + 1]) or (Length(LResult.Frames[LCell + 1]) < 3) or
+            (LResult.Frames[LCell + 1][2].Action = caRest)) then
         begin
           LResult.Frames[LCell][2].Action := caRest;
           LResult.Frames[LCell][2].Tones := nil;
           Continue;
         end;
 
-        { Phrase-end cell (followed by caRest or end of track): gravitate <= 2 semitones to chord tone }
+        { Phrase-end cell (followed by caRest, unknown gap, or end of track): gravitate <= 2 semitones to chord tone }
         if (K = 0) and
            ((LCell = LCount - 1) or (not LResult.Known[LCell + 1]) or
+            (Length(LResult.Frames[LCell + 1]) < 3) or
             (LResult.Frames[LCell + 1][2].Action = caRest)) then
         begin
           LBest := LResult.Frames[LCell][2].Tones[0].Pitch;
@@ -2063,6 +2066,7 @@ begin
             LBest := Max(48, Min(88, LBest + LChosen));
             LResult.Frames[LCell][2].Tones[0].Pitch := LBest;
             if (LCell > 0) and (LResult.Frames[LCell][2].Action = caHold) and
+               LResult.Known[LCell - 1] and (Length(LResult.Frames[LCell - 1]) >= 3) and
                (LResult.Frames[LCell - 1][2].Action <> caRest) and
                (Length(LResult.Frames[LCell - 1][2].Tones) > 0) and
                (LResult.Frames[LCell - 1][2].Tones[0].Pitch <> LBest) then

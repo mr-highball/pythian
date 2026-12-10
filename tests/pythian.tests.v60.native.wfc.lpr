@@ -5,7 +5,8 @@ program pythian.tests.v60.native.wfc;
 
 uses
   SysUtils, Math,
-  pythian.audio, pythian.acoustic.profile, pythian.wfc.style.learner,
+  pythian.audio, pythian.acoustic.profile, pythian.music.observations,
+  pythian.music.proposal, pythian.wfc.style.learner,
   pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.rhythm.lattice,
   pythian.phys.types, pythian.phys.performer.fretted;
 
@@ -263,12 +264,67 @@ begin
   end;
 end;
 
+procedure TestProposalUnpitchedNeighborSafety;
+var
+  LSamps: TAudioSamples;
+  LClip: TAudioClip;
+  LObs: TMusicalObservations;
+  LGrid: TProposedMusicalGrid;
+  I, LCell, LUnknownCnt, LKnownCnt: Integer;
+  T, LNoise: Double;
+  LSeed: Cardinal;
+begin
+  { Wide-band 48 kHz clip mixing silence, chord + non-chord spectral lead blips,
+    and flat broadband white-noise cells (LMaximum/LTotal < 0.12 -> Known=False,
+    Frames[cell]=nil) to ensure Pass 2.5 never dereferences nil neighbor frames. }
+  SetLength(LSamps, 48000 * 6 * 2);
+  LSeed := 2463534242;
+  for I := 0 to 48000 * 6 - 1 do
+  begin
+    T := I / 48000.0;
+    LCell := Trunc(T * 4.0); { 250 ms cells @ 120 BPM eighth notes }
+    LSeed := LSeed xor (LSeed shl 13);
+    LSeed := LSeed xor (LSeed shr 17);
+    LSeed := LSeed xor (LSeed shl 5);
+    LNoise := ((LSeed and $FFFF) / 32767.5) - 1.0;
+    if (LCell mod 4) = 0 then
+      LSamps[I * 2] := 0.0 { silence cell }
+    else if (LCell mod 4) = 1 then
+      { Pitched chord (C4+E4+G4) + non-chord lead blip (F#5) flanked by silence & noise }
+      LSamps[I * 2] := Single(
+        0.25 * Sin(2.0 * Pi * 130.81 * T) +
+        0.22 * Sin(2.0 * Pi * 261.63 * T) +
+        0.18 * Sin(2.0 * Pi * 329.63 * T) +
+        0.18 * Sin(2.0 * Pi * 392.00 * T) +
+        0.26 * Sin(2.0 * Pi * 739.99 * T))
+    else
+      { Flat broadband ambient noise -> unpitched cell (Known=False, Frames=nil) }
+      LSamps[I * 2] := Single(0.28 * LNoise);
+    LSamps[I * 2 + 1] := LSamps[I * 2];
+  end;
+  LClip := TAudioClip.Create(48000, 2, LSamps);
+  try
+    LObs := MeasureMusicalObservations(LClip);
+    LGrid := ProposeMusicalGrid(LObs, 48000, LClip.FrameCount, 500000);
+    LKnownCnt := 0;
+    LUnknownCnt := 0;
+    for I := 0 to High(LGrid.Known) do
+      if LGrid.Known[I] then Inc(LKnownCnt) else Inc(LUnknownCnt);
+    AssertTrue(Length(LGrid.Frames) >= 16, 'Proposal grid produced cells across mixed pitched/unpitched clip');
+    AssertTrue(LKnownCnt > 0, 'Proposal grid retained pitched/silent known cells');
+    AssertTrue(LUnknownCnt > 0, 'Regression exercise actually triggered unpitched (Known=False/nil) neighbor cells');
+  finally
+    LClip.Free;
+  end;
+end;
+
 begin
   try
     TestSixPassNativePhraseWfc;
     TestCoupledProductionAndRhythmBreath;
     TestSingingGuitarLegatoBendsAndVibrato;
     TestHalfTimeFoldSafety;
+    TestProposalUnpitchedNeighborSafety;
     WriteLn(Format('v60 native multi-pass WFC tests: %d passed, %d failed', [GPassCount, GFailCount]));
     if GFailCount > 0 then
       ExitCode := 1;
