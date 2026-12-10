@@ -1288,6 +1288,9 @@ begin
       LPhraseJson.Add('mined_motif_count', LPhrasePlan.MinedMotifCount);
       LPhraseJson.Add('donor_summary', LPhrasePlan.DonorSummary);
       LPhraseJson.Add('learned_summary', LPhrasePlan.LearnedSummary);
+      LPhraseJson.Add('sub_beat_run_ratio', Round(LOptions.LearnedMotifs.SubBeatRunRatio * 1000.0) / 1000.0);
+      LPhraseJson.Add('off_beat_entry_ratio', Round(LOptions.LearnedMotifs.OffBeatEntryRatio * 1000.0) / 1000.0);
+      LPhraseJson.Add('dynamic_contour_span', Round(LOptions.LearnedMotifs.DynamicContourSpan * 1000.0) / 1000.0);
       LMotifPrevArr := TJSONArray.Create;
       for I := 0 to High(LOptions.LearnedMotifs.Motifs) do
         LMotifPrevArr.Add(SummarizeMotifItem(LOptions.LearnedMotifs.Motifs[I]));
@@ -1669,6 +1672,9 @@ begin
     LMeta.Add('planned_segments', LStream.PlannedSegments);
     LMeta.Add('peak_voices', LStream.PeakVoices);
     LMeta.Add('percussion_hits', LStream.PercussionHits);
+    LMeta.Add('sub_cell_lead_events', LStream.SubCellLeadEvents);
+    if (LMeta.Find('phrase_graph') <> nil) and (LMeta.Find('phrase_graph').JSONType = jtObject) then
+      LMeta.Objects['phrase_graph'].Add('sub_cell_lead_events', LStream.SubCellLeadEvents);
     LMeta.Add('maximum_queued_cells', LStream.MaximumQueuedCells);
     LMeta.Add('rhythm_lattice', TJSONObject.Create([
       'enabled', LStream.RhythmLatticeBarsSolved > 0,

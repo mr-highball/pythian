@@ -293,6 +293,8 @@ type
     FRhythmSubModeCounts: array[TRhythmSubdivisionMode] of Integer;
     FLastSubMode: TRhythmSubdivisionMode;
     FLastMeterNumerator: Integer;
+    FSubCellLeadEvents: Integer;
+    FLeadRestStreak: Integer;
     FMaxBassStepProb: Double;
     FMaxChordStepProb: Double;
     FLastPerformedFrame: TChordFrame;
@@ -469,6 +471,7 @@ type
     property PlannedSegments: Int64 read FSegments;
     property PeakVoices: Integer read GetPeakVoices;
     property PercussionHits: Int64 read FPercussionHits;
+    property SubCellLeadEvents: Integer read FSubCellLeadEvents;
     { Context and voice lookahead share one provisional graph. Only the
       returned prefix advances PlannedCells; uncommitted suffixes are editable. }
     property ContextLookaheadCells: Integer read FContextLookaheadCells;
@@ -5083,6 +5086,15 @@ var
   LGritVal: Double;
   LSecSlot, LSecSubBar, LBassPkt, LExtPitch, LExtRoot, LExt3rd, LExtInt: Integer;
   LHas7thAlready: Boolean;
+  LLeadSubMode: Integer;
+  LLeadSubOffsetQ, LLeadExprFlags: Byte;
+  LLeadSubP0, LLeadSubP1, LLeadSubP2, LLeadSubV0, LLeadSubV1, LLeadSubV2: Integer;
+  LVarHash: Cardinal;
+  LNextMotifPitch, LPassPitch: Integer;
+const
+  CLgfBend     = 1;
+  CLgfLegato   = 2;
+  CLgfStaccato = 4;
 
   procedure SetDrumHitKey(const ADrumIdx, APitch, AVel: Integer);
   begin
@@ -6426,6 +6438,15 @@ begin
   LDoSplit16 := False;
   LWeaveGapArp := False;
   LDoSoloSplit16 := False;
+  LLeadSubMode := 0;
+  LLeadSubOffsetQ := 0;
+  LLeadExprFlags := 0;
+  LLeadSubP0 := 67;
+  LLeadSubP1 := 69;
+  LLeadSubP2 := 72;
+  LLeadSubV0 := 92;
+  LLeadSubV1 := 84;
+  LLeadSubV2 := 94;
   LSoloP0 := 67;
   LSoloP1 := 69;
   LSoloVel0 := 96;
@@ -6749,8 +6770,11 @@ begin
           if LStepInPhrase >= LBreathCutoff then
             LLearnedAct := lmsRest;
 
-          { Suppress isolated 1-step odd-offbeat orphan blips surrounded by rests }
-          if (LLearnedAct = lmsAttack) and ((LStepInPhrase and 1) = 1) then
+          { Suppress isolated 1-step odd-offbeat orphan blips surrounded by rests
+            (never suppress steps carrying measured sub-beat runs or off-beat pickups!) }
+          if (LLearnedAct = lmsAttack) and ((LStepInPhrase and 1) = 1) and
+             (LLearnedMotif.SubCount[LStepInPhrase] <= 1) and
+             (LLearnedMotif.SubOffsetQ[LStepInPhrase] = 0) then
           begin
             LPrevMotifRest := (LStepInPhrase = 0) or (LLearnedMotif.Action[LStepInPhrase - 1] = lmsRest);
             LNextMotifRest := (LStepInPhrase >= LBreathCutoff - 1) or (LStepInPhrase = 15) or
@@ -6797,10 +6821,21 @@ begin
               Dec(LBaseAnchorRoot, 12);
 
             LPitch := LBaseAnchorRoot + LLearnedMotif.RelSemitone[LStepInPhrase];
+            LLeadExprFlags := LLearnedMotif.ExprFlags[LStepInPhrase];
+            LVarHash := HashMix32(Cardinal(FOptions.Seed) xor
+              Mul32Wrap(Cardinal(LGlobalPhraseIdx + 1), 2654435761) xor
+              Mul32Wrap(Cardinal(LStepInPhrase + 1), 2246822519));
             if (LPhraseCell.Role = prLearnedVar) and (LStepInPhrase >= 8) then
             begin
-              if LBarPlan.Arc in [pakLift, pakPeak] then Inc(LPitch, 2)
-              else if LStepInPhrase >= 12 then LPitch := LBaseAnchorRoot;
+              if LBarPlan.Arc in [pakLift, pakPeak] then
+              begin
+                if ((LVarHash shr 16) and 1) = 0 then Inc(LPitch, 2)
+                else Inc(LPitch, 3);
+              end
+              else if LStepInPhrase >= 12 then
+                LPitch := LBaseAnchorRoot
+              else if ((LVarHash shr 16) and 3) = 1 then
+                Dec(LPitch, 2);
             end;
             { Require true chord-tone resolution on phrase endings & strong beats! }
             LPitch := SnapPitchToHarmony(LPitch, (LStepInPhrase in [0, 4, 8, 12]), LIsPhraseEndStep);
@@ -6811,11 +6846,11 @@ begin
               else if (FLastLeadPitch - LPitch > 7) and (LPitch + 12 <= 80) then
                 Inc(LPitch, 12);
             end;
-            LVel := Max(40, Min(120, (LLearnedMotif.Accent[LStepInPhrase] * LBarPlan.DynamicPercent) div 100));
+            LVel := Max(40, Min(122, (LLearnedMotif.Accent[LStepInPhrase] * LBarPlan.DynamicPercent) div 100));
 
             if LLearnedAct = lmsHold then
             begin
-              if LIsRockTrack then LVel := Min(104, LVel);
+              if LIsRockTrack then LVel := Min(106, LVel);
               if (FLastLeadPitch >= 0) and (not LIsPhraseEndStep) then
                 LPitch := FLastLeadPitch
               else if (FLastLeadPitch >= 0) then
@@ -6825,20 +6860,128 @@ begin
               LFrame[2].Tones[0].Pitch := LPitch;
               LFrame[2].Tones[0].Velocity := LVel;
             end
-            else if LIsRockTrack and (LLearnedMotif.Accent[LStepInPhrase] >= 102) and
-                    (LStepInPhrase in [0, 7, 10]) then
-              TriggerVocalBend(LPitch, 120)
-            else
+            else if LCanSplit and (LLearnedMotif.SubCount[LStepInPhrase] = 3) and (LFrames >= 48) then
             begin
-              if LIsRockTrack then LVel := Min(104, LVel);
+              { Universal corpus-learned 3-note triplet flurry inside this 8th-note cell }
+              LLeadSubMode := 3;
+              LLeadSubP0 := LPitch;
+              LLeadSubP1 := SnapPitchToHarmony(Max(52, Min(82, LPitch + LLearnedMotif.SubDelta1[LStepInPhrase])), False, False);
+              LLeadSubP2 := SnapPitchToHarmony(Max(52, Min(82, LPitch + LLearnedMotif.SubDelta2[LStepInPhrase])), False, LIsPhraseEndStep);
+              LLeadSubV0 := Max(54, Min(114, LVel));
+              LLeadSubV1 := Max(46, Min(106, (LLeadSubV0 * 84) div 100));
+              LLeadSubV2 := Max(52, Min(116, (LLeadSubV0 * 96) div 100));
+              LFrame[2].Action := caAttack;
+              SetLength(LFrame[2].Tones, 1);
+              LFrame[2].Tones[0].Pitch := LLeadSubP0;
+              LFrame[2].Tones[0].Velocity := LLeadSubV0;
+              if Length(LExpr) >= 3 then
+                LExpr[2].GatePercent := 100;
+            end
+            else if LCanSplit and (LLearnedMotif.SubCount[LStepInPhrase] = 2) then
+            begin
+              { Universal corpus-learned 2-note 16th-note melodic run / hammer-on / slide }
+              LLeadSubMode := 2;
+              LDoSoloSplit16 := True;
+              LSoloP0 := LPitch;
+              LSoloP1 := SnapPitchToHarmony(Max(52, Min(82, LPitch + LLearnedMotif.SubDelta1[LStepInPhrase])), False, LIsPhraseEndStep);
+              if (LLeadExprFlags and CLgfLegato) <> 0 then
+              begin
+                LSoloVel0 := Max(56, Min(114, LVel));
+                LSoloVel1 := Max(48, Min(104, (LSoloVel0 * 85) div 100));
+              end
+              else
+              begin
+                LSoloVel0 := Max(50, Min(104, (LVel * 88) div 100));
+                LSoloVel1 := Max(58, Min(118, LVel));
+              end;
+              LFrame[2].Action := caAttack;
+              SetLength(LFrame[2].Tones, 1);
+              LFrame[2].Tones[0].Pitch := LSoloP0;
+              LFrame[2].Tones[0].Velocity := LSoloVel0;
+              if Length(LExpr) >= 3 then
+                LExpr[2].GatePercent := 100;
+            end
+            else if LCanSplit and (LLearnedMotif.SubOffsetQ[LStepInPhrase] in [1..3]) then
+            begin
+              { Universal corpus-learned off-beat / delayed pickup entry (+1/3, +1/2, or +2/3 cell) }
+              LLeadSubMode := 4;
+              LLeadSubOffsetQ := LLearnedMotif.SubOffsetQ[LStepInPhrase];
+              LLeadSubP0 := LPitch;
+              LLeadSubV0 := Max(54, Min(120, LVel));
+              LFrame[2].Action := caAttack;
+              SetLength(LFrame[2].Tones, 1);
+              LFrame[2].Tones[0].Pitch := LPitch;
+              LFrame[2].Tones[0].Velocity := LLeadSubV0;
+              if (Length(LExpr) >= 3) and ((LLeadExprFlags and CLgfStaccato) <> 0) then
+                LExpr[2].GatePercent := 58;
+            end
+            else if LCanSplit and (LPhraseCell.Role = prLearnedVar) and
+                    (FOptions.LearnedMotifs.SubBeatRunRatio >= 0.08) and
+                    (LStepInPhrase < 15) and (LLearnedMotif.Action[LStepInPhrase + 1] = lmsAttack) and
+                    (((LVarHash shr 4) and 3) = 0) then
+            begin
+              { Corpus-justified melodic variation: connect a >= 3 semitone motif leap with
+                a fluid 16th passing tone when the learned corpus itself exhibits sub-beat runs }
+              LNextMotifPitch := LBaseAnchorRoot + LLearnedMotif.RelSemitone[LStepInPhrase + 1];
+              if Abs(LNextMotifPitch - LPitch) >= 3 then
+              begin
+                if LNextMotifPitch > LPitch then LPassPitch := LPitch + 2
+                else LPassPitch := LPitch - 2;
+                LPassPitch := SnapPitchToHarmony(Max(52, Min(82, LPassPitch)), False, False);
+                if LPassPitch <> LPitch then
+                begin
+                  LLeadSubMode := 2;
+                  LDoSoloSplit16 := True;
+                  LSoloP0 := LPitch;
+                  LSoloP1 := LPassPitch;
+                  LSoloVel0 := Max(56, Min(112, LVel));
+                  LSoloVel1 := Max(48, Min(100, (LSoloVel0 * 84) div 100));
+                end;
+              end;
               LFrame[2].Action := caAttack;
               SetLength(LFrame[2].Tones, 1);
               LFrame[2].Tones[0].Pitch := LPitch;
               LFrame[2].Tones[0].Velocity := LVel;
-              if LIsRockTrack and (Length(LExpr) >= 3) and (LExpr[2].VelocityPercent > 100) then
-                LExpr[2].VelocityPercent := 100;
+            end
+            else if LCanSplit and (LPhraseCell.Role = prLearnedVar) and
+                    (FOptions.LearnedMotifs.OffBeatEntryRatio >= 0.18) and
+                    (LStepInPhrase in [0, 8]) and (((LVarHash shr 8) and 3) = 1) then
+            begin
+              { Corpus-justified off-beat phrase entry anticipation/lag on variation phrases }
+              LLeadSubMode := 4;
+              LLeadSubOffsetQ := 2;
+              LLeadSubP0 := LPitch;
+              LLeadSubV0 := Max(56, Min(118, LVel));
+              LFrame[2].Action := caAttack;
+              SetLength(LFrame[2].Tones, 1);
+              LFrame[2].Tones[0].Pitch := LPitch;
+              LFrame[2].Tones[0].Velocity := LLeadSubV0;
+            end
+            else if LIsRockTrack and
+                    (((LLeadExprFlags and CLgfBend) <> 0) or
+                     ((LLearnedMotif.Accent[LStepInPhrase] >= 106) and (LStepInPhrase in [0, 4, 7, 10]))) then
+              TriggerVocalBend(LPitch, Max(116, LVel))
+            else
+            begin
+              if LIsRockTrack and (LLearnedMotif.Accent[LStepInPhrase] < 108) then
+                LVel := Min(106, LVel);
+              LFrame[2].Action := caAttack;
+              SetLength(LFrame[2].Tones, 1);
+              LFrame[2].Tones[0].Pitch := LPitch;
+              LFrame[2].Tones[0].Velocity := LVel;
+              if Length(LExpr) >= 3 then
+              begin
+                if (LLeadExprFlags and CLgfStaccato) <> 0 then
+                  LExpr[2].GatePercent := 55
+                else if (LLeadExprFlags and CLgfLegato) <> 0 then
+                  LExpr[2].GatePercent := 100;
+                if LIsRockTrack and (LVel <= 106) and (LExpr[2].VelocityPercent > 100) then
+                  LExpr[2].VelocityPercent := 100;
+              end;
             end;
-            FLastLeadPitch := LPitch;
+            if LLeadSubMode = 3 then FLastLeadPitch := LLeadSubP2
+            else if LLeadSubMode = 2 then FLastLeadPitch := LSoloP1
+            else FLastLeadPitch := LPitch;
           end;
         end
         else if (LFrame[2].Action <> caRest) then
@@ -6918,6 +7061,35 @@ begin
     LDoSplit16 := LCanSplit and (LArpCount >= 2) and
                   (LBarPlan.ArpStyle in [pasSixteenthUp, pasSixteenthUpDown]);
 
+  { 4B. Universal Dynamic Band Relief (Solo <-> Backing Breathing Space):
+        When Lead is actively phrasing or playing sub-beat runs, give it 3D headroom
+        by relaxing redundant weak-offbeat Harmony re-strums into smooth holds and
+        softening Harmony slightly (-12%); when Lead rests >= 2 steps, lift Harmony
+        back forward so the rhythm section naturally answers the solo's breath. }
+  if (Length(LFrame) >= 3) and (LFrame[2].Action = caRest) and (LLeadSubMode = 0) then
+    Inc(FLeadRestStreak)
+  else
+    FLeadRestStreak := 0;
+
+  if LHasPhrase and (Length(LFrame) >= 3) and (Length(LExpr) >= 2) and
+     (LPhraseCell.Role in [prLearnedMotif, prLearnedVar, prSoloFlurry, prBluesVocal, prCallResponse]) then
+  begin
+    if (LFrame[2].Action <> caRest) or (LLeadSubMode > 0) then
+    begin
+      if LExpr[1].VelocityPercent <= 0 then LExpr[1].VelocityPercent := 100;
+      LExpr[1].VelocityPercent := Max(72, (LExpr[1].VelocityPercent * 88) div 100);
+      if ((LStepInBar and 1) = 1) and (not LChordChangedMidBar) and
+         (LFrame[1].Action = caAttack) and (Length(FLastChordPitches) > 0) and
+         (LBarPlan.GuitarStyle <> pgsPalmChug) and (LBarPlan.Voicing <> pvrOffbeatStab) then
+        LFrame[1].Action := caHold;
+    end
+    else if (FLeadRestStreak >= 2) and (LFrame[1].Action <> caRest) then
+    begin
+      if LExpr[1].VelocityPercent <= 0 then LExpr[1].VelocityPercent := 100;
+      LExpr[1].VelocityPercent := Min(112, (LExpr[1].VelocityPercent * 107) div 100);
+    end;
+  end;
+
   { 5. Universal Multi-Instrument Micro-Timing Pocket (Kick / Snare / Hat / Swing / Guitar Strum) }
   SetLength(LMicro, Length(LFrame));
   for K := 0 to High(LMicro) do
@@ -6930,7 +7102,7 @@ begin
     ((FDrumBarSubVel[0, LStepInBar] > 0) or
      (FDrumBarSubVel[1, LStepInBar] > 0) or
      (FDrumBarSubVel[2, LStepInBar] > 0));
-  if LDoSplit16 or LWeaveGapArp or LDoSoloSplit16 or LDoDrumSplit16 then
+  if LDoSplit16 or LWeaveGapArp or LDoSoloSplit16 or LDoDrumSplit16 or (LLeadSubMode > 0) then
     LMaxMicroFrames := Max(0, Integer((LFrames div 2) div 3))
   else
     LMaxMicroFrames := Max(0, Integer(LFrames div 3));
@@ -7107,7 +7279,7 @@ begin
   LDoSkankSplit := LCanSplit and (LSubMode = rsmOffbeatSkank) and (not LIsEvenCell) and
     (Length(LFrame) >= 2) and (LFrame[1].Action = caAttack) and (Length(LFrame[1].Tones) > 0);
 
-  if LDoSextuplet then
+  if LDoSextuplet or (LCanSplit and (LLeadSubMode = 3) and (LFrames >= 48)) then
   begin
     LSubLen0 := LFrames div 3;
     LSubLen1 := LFrames div 3;
@@ -7125,8 +7297,8 @@ begin
       LSubFrame[I].Action := caRest;  LSubFrame[I].Tones := nil;
       LSubFrame2[I].Action := caRest; LSubFrame2[I].Tones := nil;
     end;
-    { Crisp 6-per-beat hat & lead/arp flurry ticks }
-    if LAllowDrums and (Length(FDrums) >= 3) and (LDrumBase + 2 <= High(LSubFrame)) and
+    { Crisp 6-per-beat hat ticks when sextuplet drum mode is active }
+    if LDoSextuplet and LAllowDrums and (Length(FDrums) >= 3) and (LDrumBase + 2 <= High(LSubFrame)) and
        (LFrame[LDrumBase + 2].Action = caAttack) and (Length(LFrame[LDrumBase + 2].Tones) > 0) then
     begin
       LSubVel := Max(34, (LFrame[LDrumBase + 2].Tones[0].Velocity * 74) div 100);
@@ -7141,7 +7313,23 @@ begin
       LSubFrame2[LDrumBase + 2].Tones[0].Velocity := Max(38, (LSubVel * 112) div 100);
       Inc(LHits, 2);
     end;
-    if (Length(LFrame) >= 3) and (LScaleCount >= 3) and
+    if (LLeadSubMode = 3) and (Length(LFrame) >= 3) then
+    begin
+      LFrame[2].Action := caAttack;
+      SetLength(LFrame[2].Tones, 1);
+      LFrame[2].Tones[0].Pitch := LLeadSubP0;
+      LFrame[2].Tones[0].Velocity := LLeadSubV0;
+      LSubFrame[2].Action := caAttack;
+      SetLength(LSubFrame[2].Tones, 1);
+      LSubFrame[2].Tones[0].Pitch := LLeadSubP1;
+      LSubFrame[2].Tones[0].Velocity := LLeadSubV1;
+      LSubFrame2[2].Action := caAttack;
+      SetLength(LSubFrame2[2].Tones, 1);
+      LSubFrame2[2].Tones[0].Pitch := LLeadSubP2;
+      LSubFrame2[2].Tones[0].Velocity := LLeadSubV2;
+      Inc(FSubCellLeadEvents);
+    end
+    else if (Length(LFrame) >= 3) and (LScaleCount >= 3) and
        (LFrame[2].Action = caAttack) and (Length(LFrame[2].Tones) > 0) then
     begin
       LVel := LFrame[2].Tones[0].Velocity;
@@ -7239,8 +7427,31 @@ begin
         end;
       end;
 
-      { Triplet passing note on Lead during active lyrical/peak/solo beats }
-      if (Length(LFrame) >= 3) and (LScaleCount >= 3) and (LBarPlan.Arc in [pakLift, pakPeak]) and
+      { Triplet passing note on Lead during active lyrical/peak/solo beats, or
+        corpus-learned sub-beat 2-note run / off-beat delayed entry inside triplet feel }
+      if (LLeadSubMode = 2) and (Length(LFrame) >= 3) then
+      begin
+        LFrame[2].Action := caAttack;
+        SetLength(LFrame[2].Tones, 1);
+        LFrame[2].Tones[0].Pitch := LSoloP0;
+        LFrame[2].Tones[0].Velocity := LSoloVel0;
+        LSubFrame[2].Action := caAttack;
+        SetLength(LSubFrame[2].Tones, 1);
+        LSubFrame[2].Tones[0].Pitch := LSoloP1;
+        LSubFrame[2].Tones[0].Velocity := LSoloVel1;
+        Inc(FSubCellLeadEvents);
+      end
+      else if (LLeadSubMode = 4) and (Length(LFrame) >= 3) then
+      begin
+        LFrame[2].Action := caRest;
+        LFrame[2].Tones := nil;
+        LSubFrame[2].Action := caAttack;
+        SetLength(LSubFrame[2].Tones, 1);
+        LSubFrame[2].Tones[0].Pitch := LLeadSubP0;
+        LSubFrame[2].Tones[0].Velocity := LLeadSubV0;
+        Inc(FSubCellLeadEvents);
+      end
+      else if (Length(LFrame) >= 3) and (LScaleCount >= 3) and (LBarPlan.Arc in [pakLift, pakPeak]) and
          (LFrame[2].Action = caAttack) and (Length(LFrame[2].Tones) > 0) and
          (((LBarIdx + LStepInBar) mod 3) = 0) then
       begin
@@ -7328,6 +7539,28 @@ begin
       end;
 
       { Classic 12/8 triplet skip-beat on Hat/Ride at exact 2/3 beat (whenever hats are active) }
+      if (LLeadSubMode = 2) and (Length(LFrame) >= 3) then
+      begin
+        LFrame[2].Action := caAttack;
+        SetLength(LFrame[2].Tones, 1);
+        LFrame[2].Tones[0].Pitch := LSoloP0;
+        LFrame[2].Tones[0].Velocity := LSoloVel0;
+        LSubFrame[2].Action := caAttack;
+        SetLength(LSubFrame[2].Tones, 1);
+        LSubFrame[2].Tones[0].Pitch := LSoloP1;
+        LSubFrame[2].Tones[0].Velocity := LSoloVel1;
+        Inc(FSubCellLeadEvents);
+      end
+      else if (LLeadSubMode = 4) and (Length(LFrame) >= 3) then
+      begin
+        LFrame[2].Action := caRest;
+        LFrame[2].Tones := nil;
+        LSubFrame[2].Action := caAttack;
+        SetLength(LSubFrame[2].Tones, 1);
+        LSubFrame[2].Tones[0].Pitch := LLeadSubP0;
+        LSubFrame[2].Tones[0].Velocity := LLeadSubV0;
+        Inc(FSubCellLeadEvents);
+      end;
       if LAllowDrums and (Length(FDrums) >= 3) and (LDrumBase + 2 <= High(LSubFrame)) and
          (LSubFrame[LDrumBase + 2].Action <> caAttack) and (LBarPlan.DrumDensityPercent >= 50) then
       begin
@@ -7433,9 +7666,19 @@ begin
     Inc(FPercussionHits, LHits);
     Exit;
   end
-  else if LDoSplit16 or LWeaveGapArp or LDoSoloSplit16 or LDoDrumSplit16 then
+  else if LDoSplit16 or LWeaveGapArp or LDoSoloSplit16 or LDoDrumSplit16 or (LCanSplit and (LLeadSubMode = 4)) then
   begin
-    LHalf0 := LFrames div 2;
+    if (LLeadSubMode = 4) and (not LDoSplit16) and (not LWeaveGapArp) and (not LDoSoloSplit16) and (not LDoDrumSplit16) then
+    begin
+      case LLeadSubOffsetQ of
+        1: LHalf0 := Max(16, LFrames div 3);
+        3: LHalf0 := Max(16, (LFrames * 2) div 3);
+      else
+        LHalf0 := LFrames div 2;
+      end;
+    end
+    else
+      LHalf0 := LFrames div 2;
     LHalf1 := LFrames - LHalf0;
     if LDoSoloSplit16 then
     begin
@@ -7451,6 +7694,22 @@ begin
       SetLength(LSubFrame[2].Tones, 1);
       LSubFrame[2].Tones[0].Pitch := LSoloP1;
       LSubFrame[2].Tones[0].Velocity := LSoloVel1;
+      Inc(FSubCellLeadEvents);
+    end
+    else if (LLeadSubMode = 4) and (Length(LFrame) >= 3) then
+    begin
+      { Delayed off-beat single Lead entry: Bass/Harmony/Drums fire cleanly on-beat
+        while Lead breathes in Sub0 and enters off-beat at +1/3, +1/2, or +2/3 cell! }
+      LSubFrame := CopyChordFrame(LFrame);
+      if LSubFrame[0].Action = caAttack then LSubFrame[0].Action := caHold;
+      if LSubFrame[1].Action = caAttack then LSubFrame[1].Action := caHold;
+      LFrame[2].Action := caRest;
+      LFrame[2].Tones := nil;
+      LSubFrame[2].Action := caAttack;
+      SetLength(LSubFrame[2].Tones, 1);
+      LSubFrame[2].Tones[0].Pitch := LLeadSubP0;
+      LSubFrame[2].Tones[0].Velocity := LLeadSubV0;
+      Inc(FSubCellLeadEvents);
     end
     else if LDoSplit16 or LWeaveGapArp then
     begin

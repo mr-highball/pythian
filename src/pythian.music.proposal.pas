@@ -48,32 +48,50 @@ type
     FirstCell: Integer;
     CellCount: Integer;
   end;
-  TProposalBarDiagnostic = record
-    StartFrame: Int64;
-    EndFrame: Int64;
-    LocalBpm: Double;
-    BeatConfidence: Double;
-    ChordConfidence: Double;
-    KnownCells: Integer;
-  end;
-  TProposalBarDiagnostics = array of TProposalBarDiagnostic;
-  TProposedMusicalGrid = record
-    Version: Integer;
-    Policy: String;
-    SampleRate: Integer;
-    SourceFrames: Integer;
-    TempoMicroseconds: Integer;
-    RoleNames: TMusicalProposalNames;
-    RoleOrigins: TMusicalProposalNames;
-    Frames: TMusicalProposalFrames;
-    Known: TMusicalProposalFlags;
-    PitchOrigins: TMusicalProposalPitchOrigins;
-    Drums: TMusicalProposalDrums;
-    HasSound: Boolean;
-    Sound: TMusicalSound;
-    { Optional per-bar beat/chord alignment telemetry (not part of binary hash). }
-    BarDiagnostics: TProposalBarDiagnostics;
-  end;
+  const
+    CLgfBend     = 1;
+    CLgfLegato   = 2;
+    CLgfStaccato = 4;
+
+  type
+    TLeadSubCellGesture = record
+      SubCount: Byte;       { 0/1 = single note, 2 = 16th pair, 3 = triplet flurry }
+      SubOffsetQ: Byte;     { 0 = on-beat, 1 = +1/3, 2 = +1/2 (16th off-beat), 3 = +2/3 }
+      SubDelta1: ShortInt;  { Semitone offset of 2nd sub-note relative to primary pitch }
+      SubDelta2: ShortInt;  { Semitone offset of 3rd sub-note relative to primary pitch }
+      VelRatio01: Single;   { Per-cell lead RMS / clip median active lead RMS (0.40..1.35) }
+      ExprFlags: Byte;      { Bitmask: CLgfBend | CLgfLegato | CLgfStaccato }
+    end;
+    TLeadSubCellGestures = array of TLeadSubCellGesture;
+
+    TProposalBarDiagnostic = record
+      StartFrame: Int64;
+      EndFrame: Int64;
+      LocalBpm: Double;
+      BeatConfidence: Double;
+      ChordConfidence: Double;
+      KnownCells: Integer;
+    end;
+    TProposalBarDiagnostics = array of TProposalBarDiagnostic;
+    TProposedMusicalGrid = record
+      Version: Integer;
+      Policy: String;
+      SampleRate: Integer;
+      SourceFrames: Integer;
+      TempoMicroseconds: Integer;
+      RoleNames: TMusicalProposalNames;
+      RoleOrigins: TMusicalProposalNames;
+      Frames: TMusicalProposalFrames;
+      Known: TMusicalProposalFlags;
+      PitchOrigins: TMusicalProposalPitchOrigins;
+      Drums: TMusicalProposalDrums;
+      HasSound: Boolean;
+      Sound: TMusicalSound;
+      { Optional per-bar beat/chord alignment telemetry (not part of binary hash). }
+      BarDiagnostics: TProposalBarDiagnostics;
+      { Optional per-cell sub-beat lead micro-gestures & dynamics (not part of binary hash). }
+      LeadGestures: TLeadSubCellGestures;
+    end;
 
 { Experimental arrangement, not stem separation or admitted musical truth.
   Reuses the primary pitch-span quantizer. Complete eighth-note cells use
@@ -229,6 +247,7 @@ begin
   Result.PitchOrigins := Copy(AGrid.PitchOrigins);
   Result.Drums := Copy(AGrid.Drums);
   Result.BarDiagnostics := Copy(AGrid.BarDiagnostics);
+  Result.LeadGestures := Copy(AGrid.LeadGestures);
   Result.Frames := nil;
   SetLength(Result.Frames, Length(AGrid.Frames));
   for I := 0 to High(AGrid.Frames) do
@@ -640,6 +659,17 @@ var
   LBarStartFrame, LBarEndFrame, LPrevBarEndFrame, LMinBarFrames, LMaxBarFrames: Int64;
   LBoundaryGapFrames: Int64;
   LCellLeadMidi, LRawCellLead: array of Integer;
+  LCellLeadRms, LLeadRmsSamples: array of Double;
+  LLeadRmsMed, LHopMid, LU, LHalf0Rms, LHalf1Rms, LHalf0FluxPeak, LHalf1FluxPeak, LCellPeakHarmRms, LStrongLeadFrac: Double;
+  LHalfVotes: array[0..1, 60..79] of Integer;
+  LHalfHits: array[0..1] of Integer;
+  LHalfRmsSum: array[0..1] of Double;
+  LHalfCnt: array[0..1] of Integer;
+  LThirdVotes: array[0..2, 60..79] of Integer;
+  LThirdHits: array[0..2] of Integer;
+  LFirstLeadFrac: Double;
+  LH0P, LH0V, LH1P, LH1V, LT0P, LT0V, LT1P, LT1V, LT2P, LT2V, LHIdx, LTIdx, LLeadRmsCnt, LD1, LD2: Integer;
+  LGest: TLeadSubCellGesture;
   LLeadVotes: array[0..127] of Integer;
   LLeadHits, LLeadBestMidi, LLeadBestVotes, LMidiVal: Integer;
   LBandSamples: array of Double;
@@ -923,6 +953,7 @@ begin
     SetLength(LResult.Known, LCount);
     SetLength(LResult.PitchOrigins, LCount);
     SetLength(LResult.Drums, LCount);
+    SetLength(LResult.LeadGestures, LCount);
 
     // Pass 1: Aggregate cell-level acoustic measurements and robust baselines
     SetLength(LCellRms, LCount);
@@ -1044,6 +1075,9 @@ begin
     end;
 
     SetLength(LCellLeadMidi, LCount);
+    SetLength(LCellLeadRms, LCount);
+    SetLength(LLeadRmsSamples, LCount);
+    LLeadRmsCnt := 0;
     SetLength(LFluxSamples, LCount);
     SetLength(LBassFluxSamples, LCount);
     LActiveCount := 0;
@@ -1065,9 +1099,33 @@ begin
       LBassFlux := 0;
       LBandHops := 0;
       LLeadHits := 0;
+      LFirstLeadFrac := -1.0;
+      LHalf0FluxPeak := 0.0;
+      LHalf1FluxPeak := 0.0;
+      LCellPeakHarmRms := 0.0;
+      LStrongLeadFrac := -1.0;
+      LCellLeadRms[LCell] := 0.0;
+      for LHIdx := 0 to 1 do
+      begin
+        LHalfHits[LHIdx] := 0;
+        LHalfRmsSum[LHIdx] := 0.0;
+        LHalfCnt[LHIdx] := 0;
+      end;
+      for LTIdx := 0 to 2 do
+        LThirdHits[LTIdx] := 0;
       if LUseHiResLead then
+      begin
         for J := 0 to 127 do
           LLeadVotes[J] := 0;
+        for J := 60 to 79 do
+        begin
+          LHalfVotes[0, J] := 0;
+          LHalfVotes[1, J] := 0;
+          LThirdVotes[0, J] := 0;
+          LThirdVotes[1, J] := 0;
+          LThirdVotes[2, J] := 0;
+        end;
+      end;
       for J := 0 to 2 do
       begin
         LCellBandPeak[LCell][J] := 0;
@@ -1104,6 +1162,21 @@ begin
         end;
         LFlux := Max(LFlux, LHarmFeat.Flux);
         LBassFlux := Max(LBassFlux, LBassFeat.Flux);
+        LHopMid := LFeature.StartFrame + AObservations.AnalysisOptions.HopFrames * 0.5;
+        LU := (LHopMid - LStart) / Max(1.0, Double(LEnd - LStart));
+        if LU < 0.0 then LU := 0.0 else if LU > 0.9999 then LU := 0.9999;
+        if LU < 0.5 then LHIdx := 0 else LHIdx := 1;
+        if LU < (1.0 / 3.0) then LTIdx := 0
+        else if LU < (2.0 / 3.0) then LTIdx := 1
+        else LTIdx := 2;
+        LHalfRmsSum[LHIdx] := LHalfRmsSum[LHIdx] + LFeature.Rms;
+        Inc(LHalfCnt[LHIdx]);
+        if LFeature.Rms > LCellPeakHarmRms then
+          LCellPeakHarmRms := LFeature.Rms;
+        if (LHIdx = 0) and (LFeature.Flux > LHalf0FluxPeak) then
+          LHalf0FluxPeak := LFeature.Flux
+        else if (LHIdx = 1) and (LFeature.Flux > LHalf1FluxPeak) then
+          LHalf1FluxPeak := LFeature.Flux;
         if LUseHiResLead then
         begin
           LMidiVal := AObservations.LeadSpectralMidi[I];
@@ -1113,6 +1186,13 @@ begin
             while LMidiVal > 79 do Dec(LMidiVal, 12);
             Inc(LLeadVotes[LMidiVal]);
             Inc(LLeadHits);
+            Inc(LHalfVotes[LHIdx, LMidiVal]);
+            Inc(LHalfHits[LHIdx]);
+            Inc(LThirdVotes[LTIdx, LMidiVal]);
+            Inc(LThirdHits[LTIdx]);
+            LCellLeadRms[LCell] := LCellLeadRms[LCell] + LHarmFeat.Rms;
+            if LFirstLeadFrac < 0.0 then
+              LFirstLeadFrac := LU;
           end;
         end;
         Inc(LBandHops);
@@ -1139,7 +1219,9 @@ begin
         end;
       end;
       LCellLeadMidi[LCell] := -1;
-      if LUseHiResLead and (LBandHops > 0) and (LLeadHits * 100 >= LBandHops * 33) then
+      LGest := Default(TLeadSubCellGesture);
+      LGest.VelRatio01 := 1.0;
+      if LUseHiResLead and (LBandHops > 0) and (LLeadHits * 100 >= LBandHops * 30) then
       begin
         LLeadBestMidi := -1;
         LLeadBestVotes := 0;
@@ -1150,7 +1232,120 @@ begin
             LLeadBestMidi := J;
           end;
         LCellLeadMidi[LCell] := LLeadBestMidi;
+        LGest.SubCount := 1;
+
+        if LLeadHits > 0 then
+        begin
+          LCellLeadRms[LCell] := LCellLeadRms[LCell] / LLeadHits;
+          if LCellLeadRms[LCell] > AObservations.AnalysisOptions.SilenceRms then
+          begin
+            LLeadRmsSamples[LLeadRmsCnt] := LCellLeadRms[LCell];
+            Inc(LLeadRmsCnt);
+          end;
+        end;
+
+        { Mine universal sub-beat lead micro-gestures from ~21 ms hop trajectories:
+          3-note triplet flurries, 2-note 16th runs, delayed off-beat pickups,
+          smooth pitch-bend glides, legato slurs, and staccato tails. }
+        LH0P := -1; LH0V := 0; LH1P := -1; LH1V := 0;
+        LT0P := -1; LT0V := 0; LT1P := -1; LT1V := 0; LT2P := -1; LT2V := 0;
+        for J := 60 to 79 do
+        begin
+          if LHalfVotes[0, J] > LH0V then begin LH0V := LHalfVotes[0, J]; LH0P := J; end;
+          if LHalfVotes[1, J] > LH1V then begin LH1V := LHalfVotes[1, J]; LH1P := J; end;
+          if LThirdVotes[0, J] > LT0V then begin LT0V := LThirdVotes[0, J]; LT0P := J; end;
+          if LThirdVotes[1, J] > LT1V then begin LT1V := LThirdVotes[1, J]; LT1P := J; end;
+          if LThirdVotes[2, J] > LT2V then begin LT2V := LThirdVotes[2, J]; LT2P := J; end;
+        end;
+
+        { Compute peak-relative strong-lead onset position & half-cell energy contrast so
+          genuine off-beat lead entries over a ringing backing chord bed are detected
+          cleanly instead of being masked by background chord overtones! }
+        LHalf0Rms := 0.0;
+        LHalf1Rms := 0.0;
+        if LHalfCnt[0] > 0 then LHalf0Rms := LHalfRmsSum[0] / LHalfCnt[0];
+        if LHalfCnt[1] > 0 then LHalf1Rms := LHalfRmsSum[1] / LHalfCnt[1];
+        if LCellPeakHarmRms > AObservations.AnalysisOptions.SilenceRms then
+        begin
+          for I := LFirst to LLast do
+          begin
+            LFeature := AObservations.Features[I];
+            if (AObservations.LeadSpectralMidi[I] >= 0) and
+               (LFeature.Rms >= LCellPeakHarmRms * 0.62) then
+            begin
+              LHopMid := LFeature.StartFrame + AObservations.AnalysisOptions.HopFrames * 0.5;
+              LU := (LHopMid - LStart) / Max(1.0, Double(LEnd - LStart));
+              if LU < 0.0 then LU := 0.0 else if LU > 0.9999 then LU := 0.9999;
+              LStrongLeadFrac := LU;
+              Break;
+            end;
+          end;
+        end;
+
+        if (LStrongLeadFrac >= 0.30) and
+           (LHalf1Rms >= Max(AObservations.AnalysisOptions.SilenceRms, LHalf0Rms * 1.32)) and
+           ((LHalf1FluxPeak >= LHalf0FluxPeak * 1.15) or (LThirdHits[0] = 0)) then
+        begin
+          { Genuine delayed / off-beat pickup entry inside the 8th-note cell
+            (works accurately even over a ringing rhythm chord bed!) }
+          if LH1P >= 60 then
+            LCellLeadMidi[LCell] := LH1P;
+          LGest.SubCount := 1;
+          if LStrongLeadFrac >= 0.60 then LGest.SubOffsetQ := 3
+          else if LStrongLeadFrac >= 0.42 then LGest.SubOffsetQ := 2
+          else LGest.SubOffsetQ := 1;
+        end
+        else if (LBandHops >= 6) and (LT0P >= 60) and (LT1P >= 60) and (LT2P >= 60) and
+           (LT0V >= 2) and (LT1V >= 2) and (LT2V >= 2) and
+           (LT1P <> LT0P) and (LT2P <> LT1P) and
+           (Abs(LT1P - LT0P) <= 12) and (Abs(LT2P - LT1P) <= 12) then
+        begin
+          LD1 := LT1P - LT0P;
+          LD2 := LT2P - LT0P;
+          if (LD1 >= -12) and (LD1 <= 12) and (LD2 >= -12) and (LD2 <= 12) then
+          begin
+            LCellLeadMidi[LCell] := LT0P;
+            LGest.SubCount := 3;
+            LGest.SubDelta1 := ShortInt(LD1);
+            LGest.SubDelta2 := ShortInt(LD2);
+            if LHalf1FluxPeak < LFlux * 0.65 then
+              LGest.ExprFlags := LGest.ExprFlags or CLgfLegato;
+          end;
+        end
+        else if (LBandHops >= 4) and (LH0P >= 60) and (LH1P >= 60) and
+                (LH0P <> LH1P) and (Abs(LH1P - LH0P) <= 12) and
+                (((LBandHops >= 6) and (LH0V >= 2) and (LH1V >= 2)) or
+                 ((LBandHops < 6) and (LH0V >= 1) and (LH1V >= 1))) and
+                (LH0V * 100 >= Max(1, LHalfHits[0]) * 45) and
+                (LH1V * 100 >= Max(1, LHalfHits[1]) * 45) then
+        begin
+          LD1 := LH1P - LH0P;
+          LCellLeadMidi[LCell] := LH0P;
+          LGest.SubCount := 2;
+          LGest.SubDelta1 := ShortInt(LD1);
+          if (LD1 in [1, 2]) and (LHalf1FluxPeak < LFlux * 0.60) then
+            LGest.ExprFlags := LGest.ExprFlags or CLgfBend or CLgfLegato
+          else if LHalf1FluxPeak < LFlux * 0.65 then
+            LGest.ExprFlags := LGest.ExprFlags or CLgfLegato;
+        end
+        else if (LFirstLeadFrac >= 0.28) and
+                ((LThirdHits[0] = 0) or (LHalfHits[0] * 2 < LHalfHits[1])) then
+        begin
+          if LFirstLeadFrac >= 0.60 then LGest.SubOffsetQ := 3
+          else if LFirstLeadFrac >= 0.42 then LGest.SubOffsetQ := 2
+          else LGest.SubOffsetQ := 1;
+        end;
+
+        { Detect crisp intra-cell staccato decay on single on-beat lead hits }
+        if (LGest.SubCount <= 1) and (LGest.SubOffsetQ = 0) and
+           (LHalfCnt[0] > 0) and (LHalfCnt[1] > 0) then
+        begin
+          if (LHalf0Rms > AObservations.AnalysisOptions.SilenceRms) and
+             (LHalf1Rms < LHalf0Rms * 0.42) then
+            LGest.ExprFlags := LGest.ExprFlags or CLgfStaccato;
+        end;
       end;
+      LResult.LeadGestures[LCell] := LGest;
       if LBandHops > 0 then
         for J := 0 to 2 do
           LCellBandMean[LCell][J] := LCellBandMean[LCell][J] / LBandHops;
@@ -1184,6 +1379,13 @@ begin
     SetLength(LBassFluxSamples, LActiveCount);
     LHarmFluxMed := MedianDouble(LFluxSamples);
     LBassFluxMed := MedianDouble(LBassFluxSamples);
+    SetLength(LLeadRmsSamples, LLeadRmsCnt);
+    LLeadRmsMed := MedianDouble(LLeadRmsSamples);
+    if LLeadRmsMed > AObservations.AnalysisOptions.SilenceRms then
+      for LCell := 0 to LCount - 1 do
+        if LCellLeadMidi[LCell] >= 0 then
+          LResult.LeadGestures[LCell].VelRatio01 :=
+            Single(Max(0.42, Min(1.35, LCellLeadRms[LCell] / LLeadRmsMed)));
     { Compute robust 96th-percentile cell peak reference per percussion band so
       a single loud fill or crash transient cannot suppress normal backbeat hits. }
     SetLength(LCellPeaksTmp, LCount);
@@ -1206,6 +1408,9 @@ begin
       for LCell := 1 to LCount - 2 do
       begin
         if LRawCellLead[LCell] < 0 then Continue;
+        { Never erase cells carrying genuine measured multi-note runs or off-beat pickups }
+        if (LResult.LeadGestures[LCell].SubCount >= 2) or
+           (LResult.LeadGestures[LCell].SubOffsetQ > 0) then Continue;
         if (LRawCellLead[LCell - 1] < 0) and (LRawCellLead[LCell + 1] < 0) then
           LCellLeadMidi[LCell] := -1
         else if (LRawCellLead[LCell - 1] >= 0) and (LRawCellLead[LCell + 1] >= 0) and
@@ -1826,8 +2031,11 @@ begin
           if ((LResult.Frames[LCell][1].Tones[I].Pitch mod 12) = (LResult.Frames[LCell][2].Tones[0].Pitch mod 12)) then
             K := 1;
 
-        { Isolated 1-cell non-chord spectral Lead blip surrounded by rests -> rest }
+        { Isolated 1-cell non-chord spectral Lead blip surrounded by rests -> rest
+          (preserve genuine multi-note sub-beat runs and off-beat syncopated pickups!) }
         if (K = 0) and (LCell > 0) and (LCell < LCount - 1) and
+           (LResult.LeadGestures[LCell].SubCount <= 1) and
+           (LResult.LeadGestures[LCell].SubOffsetQ = 0) and
            (LResult.Frames[LCell - 1][2].Action = caRest) and
            (LResult.Frames[LCell + 1][2].Action = caRest) then
         begin

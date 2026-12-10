@@ -481,15 +481,15 @@ function CachedWindow(const ACacheDirectory, AHash: String;
   const AForcedTempoUs: Integer = 0): TBoundMusicalProposal;
 var
   LKeyInput, LKey: String;
-  LPath, LProfilePath, LTempoPath: String;
+  LPath, LProfilePath, LTempoPath, LGesturePath: String;
   LFile: TFileStream;
   LBytes: TAudioBytes;
   LClip, LHarmClip, LPercClip: TAudioClip;
   LMeasured: TMusicalObservations;
   LProposal: TBoundMusicalProposal;
-  LProfJson, LTempoJson: TJSONObject;
-  LTempoArr, LFxArr: TJSONArray;
-  LTempoRow, LFxRow: TJSONObject;
+  LProfJson, LTempoJson, LGestJson: TJSONObject;
+  LTempoArr, LFxArr, LGestArr: TJSONArray;
+  LTempoRow, LFxRow, LGestRow: TJSONObject;
   LTempo, LClampedForcedTempo: Integer;
   LBestChannel, LExpectedBars: Integer;
   I: Integer;
@@ -504,6 +504,35 @@ var
     try
       Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
       ReplaceStudioJSON(LProfilePath, LJ);
+    finally
+      LJ.Free;
+    end;
+  end;
+  procedure SaveLeadGesturesCache(const AGestures: TLeadSubCellGestures);
+  var
+    LJ, LR: TJSONObject;
+    LA: TJSONArray;
+    K: Integer;
+  begin
+    if Length(AGestures) = 0 then Exit;
+    LJ := TJSONObject.Create;
+    try
+      LJ.Add('format', 'pythian.lead.gestures.v1');
+      LA := TJSONArray.Create;
+      for K := 0 to High(AGestures) do
+      begin
+        LR := TJSONObject.Create;
+        LR.Add('sc', AGestures[K].SubCount);
+        LR.Add('so', AGestures[K].SubOffsetQ);
+        LR.Add('d1', AGestures[K].SubDelta1);
+        LR.Add('d2', AGestures[K].SubDelta2);
+        LR.Add('vr', Round(AGestures[K].VelRatio01 * 1000.0) / 1000.0);
+        LR.Add('ef', AGestures[K].ExprFlags);
+        LA.Add(LR);
+      end;
+      LJ.Add('cells', LA);
+      Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
+      ReplaceStudioJSON(LGesturePath, LJ);
     finally
       LJ.Free;
     end;
@@ -565,13 +594,14 @@ begin
   if AForcedTempoUs > 0 then
     LClampedForcedTempo := Max(250000, Min(1500000, AForcedTempoUs));
   LKeyInput := StudioPlaylistAnalysisPolicy + '|' + MusicalProposalPolicy + '|' +
-    AcousticProfilePolicy + '|' + AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames);
+    AcousticProfilePolicy + '|v59-subbeat|' + AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames);
   if LClampedForcedTempo > 0 then
     LKeyInput := LKeyInput + '|tempo=' + IntToStr(LClampedForcedTempo);
   LKey := StudioTextHash(LKeyInput);
   LPath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pmp';
   LProfilePath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pap.json';
   LTempoPath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.pbt.json';
+  LGesturePath := IncludeTrailingPathDelimiter(ACacheDirectory) + LKey + '.plg.json';
   LCacheValid := False;
   ReportWork(AProgress, 'playlist_analysis_cache', wuItems, AStats.Windows, 0);
   if FileExists(NativeFilePath(LPath)) then
@@ -599,6 +629,40 @@ begin
     finally LFile.Free end;
     if LCacheValid then
     begin
+      if FileExists(NativeFilePath(LGesturePath)) then
+      begin
+        try
+          LGestJson := ReadStudioJSON(LGesturePath);
+          try
+            if (LGestJson.Find('cells') <> nil) and (LGestJson.Find('cells').JSONType = jtArray) then
+            begin
+              LGestArr := LGestJson.Arrays['cells'];
+              if LGestArr.Count = Length(LProposal.Grid.Frames) then
+              begin
+                SetLength(LProposal.Grid.LeadGestures, LGestArr.Count);
+                for I := 0 to LGestArr.Count - 1 do
+                begin
+                  LProposal.Grid.LeadGestures[I] := Default(TLeadSubCellGesture);
+                  if LGestArr[I].JSONType = jtObject then
+                  begin
+                    LGestRow := LGestArr.Objects[I];
+                    LProposal.Grid.LeadGestures[I].SubCount := Byte(Max(0, Min(3, LGestRow.Get('sc', 0))));
+                    LProposal.Grid.LeadGestures[I].SubOffsetQ := Byte(Max(0, Min(3, LGestRow.Get('so', 0))));
+                    LProposal.Grid.LeadGestures[I].SubDelta1 := ShortInt(Max(-12, Min(12, LGestRow.Get('d1', 0))));
+                    LProposal.Grid.LeadGestures[I].SubDelta2 := ShortInt(Max(-12, Min(12, LGestRow.Get('d2', 0))));
+                    LProposal.Grid.LeadGestures[I].VelRatio01 := Single(Max(0.30, Min(1.50, LGestRow.Get('vr', 1.0))));
+                    LProposal.Grid.LeadGestures[I].ExprFlags := Byte(Max(0, Min(255, LGestRow.Get('ef', 0))));
+                  end;
+                end;
+              end;
+            end;
+          finally
+            LGestJson.Free;
+          end;
+        except
+          LProposal.Grid.LeadGestures := nil;
+        end;
+      end;
       if FileExists(NativeFilePath(LProfilePath)) then
       begin
         try
@@ -780,6 +844,7 @@ begin
   ReplaceStudioBinary(LPath, LBytes);
   SaveProfileCache(AProfile);
   SaveBarTempoCache(ABarTempos, ABarFx, LProposal.Grid.TempoMicroseconds, AWindowRms, AWindowTempoConf);
+  SaveLeadGesturesCache(LProposal.Grid.LeadGestures);
   Inc(AStats.MeasuredWindows);
   ReportWork(AProgress, 'playlist_measure_window', wuFrames, AFrames, AFrames);
   Result := LProposal;

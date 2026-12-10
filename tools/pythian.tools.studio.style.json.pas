@@ -597,8 +597,10 @@ end;
 function EncodeLearnedMotifBank(const ABank: TLearnedMotifBank): TJSONObject;
 var
   LMotifsArr, LPrevArr, LActArr, LRelArr, LAccArr: TJSONArray;
+  LSubCntArr, LSubOffArr, LSubD1Arr, LSubD2Arr, LExprArr: TJSONArray;
   LMObj: TJSONObject;
   I, S, R, C: Integer;
+  LHasSub: Boolean;
   LFlatRoleTrans: array[0..StyleRoleCount * StyleRoleCount - 1] of Double;
 begin
   Result := TJSONObject.Create;
@@ -616,6 +618,9 @@ begin
   if ABank.MeanBreathSteps > 0.0 then Result.Add('mean_breath_steps', R4(ABank.MeanBreathSteps));
   if ABank.StrongBeatOnsetRatio > 0.0 then Result.Add('strong_beat_onset_ratio', R4(ABank.StrongBeatOnsetRatio));
   if ABank.CadenceToneRatio > 0.0 then Result.Add('cadence_tone_ratio', R4(ABank.CadenceToneRatio));
+  if ABank.SubBeatRunRatio > 0.0 then Result.Add('sub_beat_run_ratio', R4(ABank.SubBeatRunRatio));
+  if ABank.OffBeatEntryRatio > 0.0 then Result.Add('off_beat_entry_ratio', R4(ABank.OffBeatEntryRatio));
+  if ABank.DynamicContourSpan > 0.0 then Result.Add('dynamic_contour_span', R4(ABank.DynamicContourSpan));
   Result.Add('role_weights', EncodeDoubleVec(ABank.RoleWeights));
   Result.Add('density_weights', EncodeDoubleVec(ABank.DensityWeights));
   for R := 0 to StyleRoleCount - 1 do
@@ -640,6 +645,35 @@ begin
     LMObj.Add('actions', LActArr);
     LMObj.Add('rel_semitones', LRelArr);
     LMObj.Add('accents', LAccArr);
+    LHasSub := False;
+    for S := 0 to 15 do
+      if (ABank.Motifs[I].SubCount[S] >= 2) or (ABank.Motifs[I].SubOffsetQ[S] > 0) or
+         (ABank.Motifs[I].ExprFlags[S] <> 0) then
+      begin
+        LHasSub := True;
+        Break;
+      end;
+    if LHasSub then
+    begin
+      LSubCntArr := TJSONArray.Create;
+      LSubOffArr := TJSONArray.Create;
+      LSubD1Arr := TJSONArray.Create;
+      LSubD2Arr := TJSONArray.Create;
+      LExprArr := TJSONArray.Create;
+      for S := 0 to 15 do
+      begin
+        LSubCntArr.Add(ABank.Motifs[I].SubCount[S]);
+        LSubOffArr.Add(ABank.Motifs[I].SubOffsetQ[S]);
+        LSubD1Arr.Add(ABank.Motifs[I].SubDelta1[S]);
+        LSubD2Arr.Add(ABank.Motifs[I].SubDelta2[S]);
+        LExprArr.Add(ABank.Motifs[I].ExprFlags[S]);
+      end;
+      LMObj.Add('sub_counts', LSubCntArr);
+      LMObj.Add('sub_offsets', LSubOffArr);
+      LMObj.Add('sub_delta1', LSubD1Arr);
+      LMObj.Add('sub_delta2', LSubD2Arr);
+      LMObj.Add('expr_flags', LExprArr);
+    end;
     LMObj.Add('active_steps', ABank.Motifs[I].ActiveSteps);
     LMObj.Add('rest_steps', ABank.Motifs[I].RestSteps);
     LMObj.Add('distinct_pitches', ABank.Motifs[I].DistinctPitches);
@@ -674,6 +708,9 @@ begin
   Result.MeanBreathSteps := Max(0.0, Min(16.0, LObj.Get('mean_breath_steps', 0.0)));
   Result.StrongBeatOnsetRatio := Max(0.0, Min(1.0, LObj.Get('strong_beat_onset_ratio', 0.0)));
   Result.CadenceToneRatio := Max(0.0, Min(1.0, LObj.Get('cadence_tone_ratio', 0.0)));
+  Result.SubBeatRunRatio := Max(0.0, Min(1.0, LObj.Get('sub_beat_run_ratio', 0.0)));
+  Result.OffBeatEntryRatio := Max(0.0, Min(1.0, LObj.Get('off_beat_entry_ratio', 0.0)));
+  Result.DynamicContourSpan := Max(0.0, Min(1.0, LObj.Get('dynamic_contour_span', 0.0)));
 
   if (LObj.Find('role_weights') <> nil) and (LObj.Find('role_weights').JSONType = jtArray) then
   begin
@@ -726,6 +763,36 @@ begin
         LAccArr := LMObj.Arrays['accents'];
         for S := 0 to Min(15, LAccArr.Count - 1) do
           Result.Motifs[I].Accent[S] := Byte(Max(0, Min(127, LAccArr.Integers[S])));
+      end;
+      if (LMObj.Find('sub_counts') <> nil) and (LMObj.Find('sub_counts').JSONType = jtArray) then
+      begin
+        LAccArr := LMObj.Arrays['sub_counts'];
+        for S := 0 to Min(15, LAccArr.Count - 1) do
+          Result.Motifs[I].SubCount[S] := Byte(Max(0, Min(3, LAccArr.Integers[S])));
+      end;
+      if (LMObj.Find('sub_offsets') <> nil) and (LMObj.Find('sub_offsets').JSONType = jtArray) then
+      begin
+        LAccArr := LMObj.Arrays['sub_offsets'];
+        for S := 0 to Min(15, LAccArr.Count - 1) do
+          Result.Motifs[I].SubOffsetQ[S] := Byte(Max(0, Min(3, LAccArr.Integers[S])));
+      end;
+      if (LMObj.Find('sub_delta1') <> nil) and (LMObj.Find('sub_delta1').JSONType = jtArray) then
+      begin
+        LAccArr := LMObj.Arrays['sub_delta1'];
+        for S := 0 to Min(15, LAccArr.Count - 1) do
+          Result.Motifs[I].SubDelta1[S] := ShortInt(Max(-12, Min(12, LAccArr.Integers[S])));
+      end;
+      if (LMObj.Find('sub_delta2') <> nil) and (LMObj.Find('sub_delta2').JSONType = jtArray) then
+      begin
+        LAccArr := LMObj.Arrays['sub_delta2'];
+        for S := 0 to Min(15, LAccArr.Count - 1) do
+          Result.Motifs[I].SubDelta2[S] := ShortInt(Max(-12, Min(12, LAccArr.Integers[S])));
+      end;
+      if (LMObj.Find('expr_flags') <> nil) and (LMObj.Find('expr_flags').JSONType = jtArray) then
+      begin
+        LAccArr := LMObj.Arrays['expr_flags'];
+        for S := 0 to Min(15, LAccArr.Count - 1) do
+          Result.Motifs[I].ExprFlags[S] := Byte(Max(0, Min(255, LAccArr.Integers[S])));
       end;
       Result.Motifs[I].ActiveSteps := Byte(Max(0, Min(16, LMObj.Get('active_steps', 0))));
       Result.Motifs[I].RestSteps := Byte(Max(0, Min(16, LMObj.Get('rest_steps', 0))));

@@ -759,6 +759,33 @@ begin
     Exit(True);
   end;
 
+  { 1B. Guarded 2:1 half-time octave fold for slow spacious live grooves (e.g. 60..75 BPM
+        blues/psych jams that locked onto double-time 120..150 BPM): requires near-zero
+        SubBeatDrive & BassPulse, spacious mid tail, low punch, and strict verification
+        that halving the tempo sharpens sub-beat phrasing / rhythmic syncopation while
+        keeping kick downbeat lock tight. Never triggers on driving rock/metal/EDM. }
+  if (LBpm >= 115.0) and (LBpm <= 160.0) and
+     (AProfile.SubBeatDrive01 < 0.10) and (AProfile.BassPulse01 < 0.10) and
+     (AProfile.MidSpaceTail01 >= 0.60) and (AProfile.Punch01 < 0.35) then
+  begin
+    LAltTempoUs := Min(1500000, Round(ATempoMicroseconds * 2.0));
+    if (60000000.0 / LAltTempoUs) >= 54.0 then
+    begin
+      LAltProfile := MeasureAcousticProfileSeparated(AClip, AHarmonic, APercussive, LAltTempoUs, AProgress);
+      if LAltProfile.Valid and LAltProfile.HasBeatPhase and
+         (LAltProfile.BandBeatPhase[0, 0] >= 0.82) and
+         (LAltProfile.EighthCoherence >= AProfile.EighthCoherence * 0.80) and
+         ((LAltProfile.TripletFeel01 >= AProfile.TripletFeel01 + 0.12) or
+          (LAltProfile.SixteenthCoherence > AProfile.SixteenthCoherence * 1.15) or
+          (LAltProfile.Syncopation01 >= AProfile.Syncopation01 + 0.12)) then
+      begin
+        ATempoMicroseconds := LAltTempoUs;
+        AProfile := LAltProfile;
+        Exit(True);
+      end;
+    end;
+  end;
+
   { 2. 4:3 straight-16th un-aliasing: a straight 4/4 track at T_true BPM with
        16th notes (4 * T_true pulses/min) can lock onto 4/3 * T_true (e.g. 120 BPM
        for a 90 BPM track) where 3 * (4/3 * T_true) = 4 * T_true. By Z/3Z modular
@@ -1041,7 +1068,7 @@ var
   LKickCent, LSnareCent, LDeltBins, LLagMs, LHatOnE, LHat16E: Double;
   LHatTrough, LHatFloor, LHat16Avg, LHat16Mod: Double;
   LSwBeatMs, LPercFloor, LPercP35, LPercP95, LJitterSqSum, LPeakBinF, LOffBinF, LDistBins, LDist0, LDist1: Double;
-  LBandDynSum, LBandFloor: Double;
+  LBandDynSum, LBandFloor, LMidSubFloor, LMidOffSum, LMidOnSum, LMidOffRatio, LMidTriPeak: Double;
   LBandDynCnt, LBandIdx: Integer;
   LKickPeakBin, LSnarePeakBin, LPercPeakCnt, LJitterCnt, LFine0, LFine1: Integer;
   LFinePos, LFineFrac: Double;
@@ -2537,6 +2564,22 @@ begin
           0.32 * Clamp01((LCohTriRatio - 0.42) / 0.34) +
           0.22 * Clamp01((Result.SwingRatio01 - 0.55) / 0.40) * (1.0 - Clamp01((LEx6 + LEx18) / Max(1E-9, LMeanBin * 1.4))));
 
+        { Rescue mid-band (solo/lead/guitar) triplet & off-beat syncopation when a
+          sustained bass/reverb floor raises LMeanBin on the full mix }
+        LMidSubFloor := Result.BandBeatPhase[1, 0];
+        for LP12Idx := 1 to 11 do
+          if Result.BandBeatPhase[1, LP12Idx] < LMidSubFloor then
+            LMidSubFloor := Result.BandBeatPhase[1, LP12Idx];
+        LMidTriPeak := Max(
+          Max(Result.BandBeatPhase[1, 4] - LMidSubFloor, Result.BandBeatPhase[1, 8] - LMidSubFloor),
+          0.85 * Max(Result.BandBeatPhase[1, 2] - LMidSubFloor, Result.BandBeatPhase[1, 10] - LMidSubFloor));
+        if (Result.SextupletCoherence >= 0.45) and
+           (LMidTriPeak > Max(0.06, (Result.BandBeatPhase[1, 6] - LMidSubFloor) * 0.65)) and
+           (Result.SixteenthCoherence < 2.0) then
+          Result.TripletFeel01 := Max(Result.TripletFeel01,
+            Clamp01(0.28 + 0.36 * Clamp01((Result.SextupletCoherence - 0.42) / 0.35) *
+                    Clamp01(LMidTriPeak / 0.25)));
+
         { GallopFeel01: asymmetric 1/4 vs 3/4 16th-note push (metal gallop 0-1/2-3/4,
           reverse gallop 0-1/4-1/2, or dotted-8th + 16th), damped on pure triplets
           and guarded against flat sustained fuzz/noise floors without rhythmic peaks }
@@ -2567,6 +2610,21 @@ begin
             0.35 * LMidOffShift)
         else
           Result.Syncopation01 := 0.18;
+
+        { Fold pedestal-subtracted mid-band (lead/snare/guitar) off-beat onset density
+          into Syncopation01 so syncopated solos over lush reverb beds stay measurable }
+        LMidOnSum := Max(0.0, Result.BandBeatPhase[1, 0] - LMidSubFloor) +
+                     0.75 * Max(0.0, Result.BandBeatPhase[1, 6] - LMidSubFloor);
+        LMidOffSum := 0.0;
+        for LP12Idx := 1 to 11 do
+          if LP12Idx <> 6 then
+            LMidOffSum := LMidOffSum + Max(0.0, Result.BandBeatPhase[1, LP12Idx] - LMidSubFloor);
+        if (LMidOnSum + LMidOffSum) > 0.20 then
+        begin
+          LMidOffRatio := (LMidOffSum / 10.0) / Max(1E-6, (LMidOnSum / 1.75) + (LMidOffSum / 10.0));
+          Result.Syncopation01 := Max(Result.Syncopation01,
+            Clamp01((LMidOffRatio - 0.18) / 0.42) * 0.72 + 0.28 * LMidOffShift);
+        end;
 
         { Upgrade PulseSubdivision with anti-alias phase guards:
           6 = sextuplets (requires real odd 1/6 & 5/6 energy, not 2nd harmonic of triplets!)

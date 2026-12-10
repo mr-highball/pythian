@@ -3235,7 +3235,8 @@ begin
     { On full multi-minute chapters (>= 32 bars), keep natural section-contrast
       arcs (drop, lift, peak, resolve) reachable in LCorpusArcs even on compressed
       or legacy window-normalized bulk styles so 64-bar chapters never freeze flat
-      in 64/64 arc_pulse. Short clips (< 32 bars) remain strictly corpus-literal. }
+      in 64/64 arc_pulse. On 16..31 bar previews with real source dynamic contrast,
+      allow a gentle 2-part arc movement (lift/drop); < 16 bar loops stay literal. }
     if LBars >= 32 then
     begin
       AddTex(LCorpusArcs, 'arc_drop');
@@ -3246,6 +3247,14 @@ begin
       LArcW[pakLift] := Max(LArcW[pakLift], 5);
       LArcW[pakPeak] := Max(LArcW[pakPeak], 6);
       LArcW[pakResolve] := Max(LArcW[pakResolve], 3);
+    end
+    else if (LBars >= 16) and AProfile.Valid and
+            ((AProfile.DrumDynContrast01 >= 0.50) or (AProfile.DynamicRange01 >= 0.14)) then
+    begin
+      AddTex(LCorpusArcs, 'arc_lift');
+      AddTex(LCorpusArcs, 'arc_drop');
+      LArcW[pakLift] := Max(LArcW[pakLift], 3);
+      LArcW[pakDrop] := Max(LArcW[pakDrop], 2);
     end;
     for X := 0 to LBars - 1 do
       if LPinArc[X] <> '' then

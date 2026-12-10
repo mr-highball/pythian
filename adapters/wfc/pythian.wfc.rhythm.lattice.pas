@@ -1484,7 +1484,9 @@ var
     end
     else if (LSubDiv = 6) and (LTri >= 0.45) and (AReq.BarPlan.Arc in [pakLift, pakPeak]) then
       Result.SubMode := rsmSextuplet6
-    else if (AReq.BarPlan.Texture = ptkTripletGroove) or (LSubDiv in [3, 6]) or (LTri >= 0.44) then
+    else if (AReq.BarPlan.Texture = ptkTripletGroove) or (LSubDiv in [3, 6]) or (LTri >= 0.44) or
+            ((LTri >= 0.36) and AReq.Profile.Valid and
+             ((AReq.Profile.SextupletCoherence >= 0.45) or (LMidOff >= 0.35))) then
     begin
       if (LSync >= 0.36) or (LRest >= 0.34) or (LMidOff >= 0.65) or
          (AReq.BarPlan.Voicing = pvrOffbeatStab) then
@@ -1504,10 +1506,12 @@ var
             ((LSync >= 0.58) and (LRest >= 0.36)) then
       Result.SubMode := rsmOffbeatSkank
     else if (LSubDiv = 4) or (AReq.BarPlan.ArpStyle in [pasSixteenthUp, pasSixteenthUpDown]) or
-            (AReq.Profile.Valid and (AReq.Profile.HatSubdiv16th01 >= 0.48) and
-             ((AReq.Profile.SubBeatDrive01 >= 0.14) or
-              (AReq.Profile.SixteenthCoherence >= 2.2) or
-              ((AReq.Profile.HatSubdiv16th01 >= 0.65) and (AReq.Profile.CymbalWash01 < 0.22)))) then
+            (AReq.Profile.Valid and
+             (((AReq.Profile.HatSubdiv16th01 >= 0.48) and
+               ((AReq.Profile.SubBeatDrive01 >= 0.14) or
+                (AReq.Profile.SixteenthCoherence >= 2.2) or
+                ((AReq.Profile.HatSubdiv16th01 >= 0.65) and (AReq.Profile.CymbalWash01 < 0.22)))) or
+              ((AReq.Profile.HatSubdiv16th01 >= 0.34) and (LSync >= 0.32)))) then
       Result.SubMode := rsmStraight16
     else
       Result.SubMode := rsmStraight8;

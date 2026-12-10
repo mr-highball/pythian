@@ -207,6 +207,11 @@ type
     Action: array[0..15] of TLearnedMotifStepAction;
     RelSemitone: array[0..15] of SmallInt;
     Accent: array[0..15] of Byte;
+    SubCount: array[0..15] of Byte;
+    SubOffsetQ: array[0..15] of Byte;
+    SubDelta1: array[0..15] of ShortInt;
+    SubDelta2: array[0..15] of ShortInt;
+    ExprFlags: array[0..15] of Byte;
     ActiveSteps: Byte;
     RestSteps: Byte;
     DistinctPitches: Byte;
@@ -231,6 +236,10 @@ type
     MeanBreathSteps: Double;
     StrongBeatOnsetRatio: Double;
     CadenceToneRatio: Double;
+    { [v59] Corpus-learned sub-beat runs, off-beat entries & dynamic contour }
+    SubBeatRunRatio: Double;
+    OffBeatEntryRatio: Double;
+    DynamicContourSpan: Double;
   end;
 
   TOrchestrationAuxKind = (
@@ -2091,12 +2100,15 @@ var
   LFirstActive, LLastActive, LRunCount, LCurRun, LMaxRun, LOneStepBlips, LCurRestRun: Integer;
   LCadPC: Integer;
   LCadStable, LCadHeld, LLeftRest2, LRightRest2: Boolean;
-  LPhraseRunSum, LBreathRunSum: Double;
+  LPhraseRunSum, LBreathRunSum, LDynSpanSum: Double;
   LPhraseRunTotal, LBreathRunTotal, LTotalWinStarts, LStrongStartTotal, LCadStableTotal: Integer;
+  LHasGestures: Boolean;
+  LSubRunStepTotal, LActiveLeadStepTotal, LOffBeatWinTotal, LDynSpanCount, LCandSubRuns: Integer;
 begin
   Result := DefaultLearnedMotifBank;
   LTotalCells := Length(AGrid.Frames);
   if LTotalCells < 16 then Exit;
+  LHasGestures := (Length(AGrid.LeadGestures) = LTotalCells);
 
   LTag := Trim(AOrigin);
   if LTag = '' then LTag := 'corpus-recording';
@@ -2115,6 +2127,11 @@ begin
   LTotalWinStarts := 0;
   LStrongStartTotal := 0;
   LCadStableTotal := 0;
+  LSubRunStepTotal := 0;
+  LActiveLeadStepTotal := 0;
+  LOffBeatWinTotal := 0;
+  LDynSpanSum := 0.0;
+  LDynSpanCount := 0;
 
   // Slide downbeat-aligned 2-bar (16-step) windows with hop = 8 cells
   LStart := ComputeMusicalGridDownbeatShift(AGrid, LAllowDrums);
@@ -2185,6 +2202,18 @@ begin
         if LRel < -12 then LRel := -12
         else if LRel > 24 then LRel := 24;
         LCand.RelSemitone[S] := LRel;
+        if (not LUseSopranoFallback) and LHasGestures then
+        begin
+          LCand.SubCount[S] := AGrid.LeadGestures[C].SubCount;
+          LCand.SubOffsetQ[S] := AGrid.LeadGestures[C].SubOffsetQ;
+          LCand.SubDelta1[S] := AGrid.LeadGestures[C].SubDelta1;
+          LCand.SubDelta2[S] := AGrid.LeadGestures[C].SubDelta2;
+          LCand.ExprFlags[S] := AGrid.LeadGestures[C].ExprFlags;
+          if (LVel = 96) and (AGrid.LeadGestures[C].VelRatio01 > 0.05) then
+            LVel := Max(48, Min(122, Round(86.0 * AGrid.LeadGestures[C].VelRatio01)));
+          if (LCand.ExprFlags[S] and CLgfBend) <> 0 then
+            LVel := Max(LVel, 108);
+        end;
         LCand.Accent[S] := Byte(Max(36, Min(126, LVel)));
       end
       else
@@ -2192,15 +2221,21 @@ begin
         LCand.Action[S] := lmsRest;
         LCand.RelSemitone[S] := 0;
         LCand.Accent[S] := 0;
+        LCand.SubCount[S] := 0;
+        LCand.SubOffsetQ[S] := 0;
+        LCand.SubDelta1[S] := 0;
+        LCand.SubDelta2[S] := 0;
+        LCand.ExprFlags[S] := 0;
       end;
     end;
 
     { [v54-LRN-01] Suppress low-confidence isolated 1-step pitch-tracker blips surrounded
-      by >= 2 rest steps on both sides (preserves genuine loud stabs >= 92 and all
-      contiguous phrase notes!). }
+      by >= 2 rest steps on both sides (preserves genuine loud stabs >= 92, all contiguous
+      phrase notes, and measured sub-beat runs / off-beat pickups!). }
     for S := 0 to 15 do
     begin
-      if (LCand.Action[S] = lmsAttack) and (LCand.Accent[S] < 92) then
+      if (LCand.Action[S] = lmsAttack) and (LCand.Accent[S] < 92) and
+         (LCand.SubCount[S] <= 1) and (LCand.SubOffsetQ[S] = 0) then
       begin
         LLeftRest2 := ((S = 0) or (LCand.Action[S - 1] = lmsRest)) and
                       ((S <= 1) or (LCand.Action[S - 2] = lmsRest));
@@ -2211,6 +2246,11 @@ begin
           LCand.Action[S] := lmsRest;
           LCand.RelSemitone[S] := 0;
           LCand.Accent[S] := 0;
+          LCand.SubCount[S] := 0;
+          LCand.SubOffsetQ[S] := 0;
+          LCand.SubDelta1[S] := 0;
+          LCand.SubDelta2[S] := 0;
+          LCand.ExprFlags[S] := 0;
         end;
       end;
     end;
@@ -2232,6 +2272,7 @@ begin
     LMaxRun := 0;
     LOneStepBlips := 0;
     LCurRestRun := 0;
+    LCandSubRuns := 0;
 
     for S := 0 to 15 do
     begin
@@ -2240,6 +2281,12 @@ begin
 
       if LCand.Action[S] <> lmsRest then
       begin
+        Inc(LActiveLeadStepTotal);
+        if LCand.SubCount[S] >= 2 then
+        begin
+          Inc(LCandSubRuns);
+          Inc(LSubRunStepTotal);
+        end;
         if LCurRestRun > 0 then
         begin
           if LFirstActive >= 0 then
@@ -2303,8 +2350,10 @@ begin
     if (LFirstActive >= 0) and (LLastActive >= 0) then
     begin
       Inc(LTotalWinStarts);
-      if LFirstActive in [0, 4, 7, 8, 12, 15] then
-        Inc(LStrongStartTotal);
+      if (LFirstActive in [0, 4, 7, 8, 12, 15]) and (LCand.SubOffsetQ[LFirstActive] = 0) then
+        Inc(LStrongStartTotal)
+      else
+        Inc(LOffBeatWinTotal);
       LCadPC := ((LCand.RelSemitone[LLastActive] mod 12) + 12) mod 12;
       LCadStable := LCadPC in [0, 3, 4, 7];
       LCadHeld := (LCand.Action[LLastActive] = lmsHold);
@@ -2332,6 +2381,11 @@ begin
         if LCand.RelSemitone[S] < LMinP then LMinP := LCand.RelSemitone[S];
         if LCand.RelSemitone[S] > LMaxP then LMaxP := LCand.RelSemitone[S];
       end;
+    if (LAttackSteps >= 2) and (LMaxA > LMinA) then
+    begin
+      LDynSpanSum := LDynSpanSum + Min(1.0, Double(LMaxA - LMinA) / 56.0);
+      Inc(LDynSpanCount);
+    end;
     if (LAttackSteps >= 2) and (LMaxA - LMinA <= 4) then
     begin
       LSpanP := Max(1, LMaxP - LMinP);
@@ -2406,13 +2460,19 @@ begin
         LScore := LScore + 2.4
       else if LCand.RestSteps >= 1 then
         LScore := LScore + 1.0;
-      // [v54-LRN-01] Reward metric phrase anchoring (downbeat / mid-bar / pickup) & penalize weak off-beat starts
+      // [v54-LRN-01 / v59] Reward clear phrase starts & genuine sub-beat runs/pickups
       if LFirstActive in [0, 8] then
-        LScore := LScore + 2.2
+        LScore := LScore + 2.0
       else if LFirstActive in [4, 7, 12, 15] then
-        LScore := LScore + 1.2
+        LScore := LScore + 1.3
+      else if (LFirstActive >= 0) and ((LCand.SubOffsetQ[LFirstActive] > 0) or (LCand.SubCount[LFirstActive] >= 2)) then
+        LScore := LScore + 1.0
+      else if LFirstActive in [3, 6, 11, 14] then
+        LScore := LScore + 0.2
       else
-        LScore := LScore - 1.6;
+        LScore := LScore - 1.2;
+      if LCandSubRuns >= 1 then
+        LScore := LScore + 0.85 * Min(3, LCandSubRuns);
       // [v54-LRN-01] Reward contiguous melodic phrases & penalize fragmented 1-step confetti
       if (LMaxRun >= 4) and (LRunCount <= 2) then
         LScore := LScore + 2.0
@@ -2514,7 +2574,12 @@ begin
   begin
     Result.StrongBeatOnsetRatio := Max(0.0, Min(1.0, Double(LStrongStartTotal) / Double(LTotalWinStarts)));
     Result.CadenceToneRatio := Max(0.0, Min(1.0, Double(LCadStableTotal) / Double(LTotalWinStarts)));
+    Result.OffBeatEntryRatio := Max(0.0, Min(1.0, Double(LOffBeatWinTotal) / Double(LTotalWinStarts)));
   end;
+  if LActiveLeadStepTotal > 0 then
+    Result.SubBeatRunRatio := Max(0.0, Min(1.0, Double(LSubRunStepTotal) / Double(LActiveLeadStepTotal)));
+  if LDynSpanCount > 0 then
+    Result.DynamicContourSpan := Max(0.0, Min(1.0, LDynSpanSum / Double(LDynSpanCount)));
 
   Result.Valid := (Length(Result.Motifs) > 0) or (Result.SourcePhraseCount >= 2);
   Result.OriginSummary := LTag;
@@ -3205,7 +3270,7 @@ function BlendMotifBanks(const ABanks: array of TLearnedMotifBank;
 var
   I, J, K, R, R2, D, LCount, LIdx, LQuota, LKeep: Integer;
   LW, LSumW, LRowSum, LDonorWeightSum, LFinalWeightSum: Double;
-  LPhraseWSum, LBreathWSum, LStrongWSum, LCadWSum: Double;
+  LPhraseWSum, LBreathWSum, LStrongWSum, LCadWSum, LSubRunWSum, LOffBeatWSum, LDynSpanWSum: Double;
   LPool: TLearnedMotifItems;
   LItem, LTmp: TLearnedMotifItem;
   LLabels: array of String;
@@ -3234,6 +3299,9 @@ begin
   LBreathWSum := 0.0;
   LStrongWSum := 0.0;
   LCadWSum := 0.0;
+  LSubRunWSum := 0.0;
+  LOffBeatWSum := 0.0;
+  LDynSpanWSum := 0.0;
   LIdx := 0;
   for I := 0 to High(ABanks) do
   begin
@@ -3262,6 +3330,21 @@ begin
     begin
       Result.CadenceToneRatio := Result.CadenceToneRatio + LW * ABanks[I].CadenceToneRatio;
       LCadWSum := LCadWSum + LW;
+    end;
+    if ABanks[I].SubBeatRunRatio > 0.0 then
+    begin
+      Result.SubBeatRunRatio := Result.SubBeatRunRatio + LW * ABanks[I].SubBeatRunRatio;
+      LSubRunWSum := LSubRunWSum + LW;
+    end;
+    if ABanks[I].OffBeatEntryRatio > 0.0 then
+    begin
+      Result.OffBeatEntryRatio := Result.OffBeatEntryRatio + LW * ABanks[I].OffBeatEntryRatio;
+      LOffBeatWSum := LOffBeatWSum + LW;
+    end;
+    if ABanks[I].DynamicContourSpan > 0.0 then
+    begin
+      Result.DynamicContourSpan := Result.DynamicContourSpan + LW * ABanks[I].DynamicContourSpan;
+      LDynSpanWSum := LDynSpanWSum + LW;
     end;
     LLabels[LIdx] := ABanks[I].OriginSummary;
     LWts[LIdx] := LW;
@@ -3310,6 +3393,9 @@ begin
   if LBreathWSum > 1e-9 then Result.MeanBreathSteps := Result.MeanBreathSteps / LBreathWSum;
   if LStrongWSum > 1e-9 then Result.StrongBeatOnsetRatio := Result.StrongBeatOnsetRatio / LStrongWSum;
   if LCadWSum > 1e-9 then Result.CadenceToneRatio := Result.CadenceToneRatio / LCadWSum;
+  if LSubRunWSum > 1e-9 then Result.SubBeatRunRatio := Result.SubBeatRunRatio / LSubRunWSum;
+  if LOffBeatWSum > 1e-9 then Result.OffBeatEntryRatio := Result.OffBeatEntryRatio / LOffBeatWSum;
+  if LDynSpanWSum > 1e-9 then Result.DynamicContourSpan := Result.DynamicContourSpan / LDynSpanWSum;
   for I := 0 to High(LPool) - 1 do
     for J := I + 1 to High(LPool) do
       if LPool[J].Weight > LPool[I].Weight then
