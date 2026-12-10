@@ -33,7 +33,7 @@ uses
 
 const
   StudioMcpServerName = 'pythian-studio-mcp';
-  StudioMcpServerVersion = '55.0.0';
+  StudioMcpServerVersion = '56.0.0';
   StudioMcpProtocolVersion = '2025-03-26';
 
 function BuildStudioMcpInstructions: String;
@@ -377,6 +377,7 @@ begin
   P.Add('orchestration_mode', PropStr('Orchestration mode', ['auto', 'dynamic', 'lock_trio']));
   P.Add('aux_percussion', PropStr('Auxiliary percussion', ['auto', 'none', 'cowbell', 'clave', 'shaker', 'tambourine', 'hand_bell', 'woodblock']));
   P.Add('adaptive_timbre_pct', PropInt('Adaptive timbre 0..100'));
+  P.Add('archetype_index', PropInt('Optional 0-based Layer 0 Song Archetype index to pin (omit to sample deterministically from seed)'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the generated track', []));
   P.Add('wait', PropBool('Wait for worker completion (default true)'));
   P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
@@ -446,6 +447,8 @@ begin
   P.Add('parent_job_ids', PropArrStr('One or more completed parent track job_ids'));
   P.Add('variants', PropArrAny('Array of 1..32 variant specs: each {variant_label?, physical_strings?, physical_quality?, harmonic_clash_guard?, adaptive_timbre_pct?, instruments?, percussion_kit?, enabled_parts?, levels?(6 percentage multipliers 0..150 where 100=unchanged), tone_rigs?}'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add all rendered takes', []));
+  P.Add('review_title', PropStr('Optional custom title for the Collaborator Review Center card (default: Batch pedalboard sweep)', []));
+  P.Add('notes', PropStr('Optional producer notes attached to the batch review summary', []));
   P.Add('wait', PropBool('Wait for all variant jobs to finish (default false)'));
   P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
@@ -485,8 +488,10 @@ begin
   { ==== 6. MULTI-TRACK GUIDED INPAINT, GIT-BLAME & SURGICAL REVERT (4) ==== }
   P := TJSONObject.Create;
   P.Add('job_id', PropStr('Track or revision job_id to inspect', []));
-  P.Add('detail', PropStr('compact omits raw cell & per-bar arrays (~2 KB); full includes all bars & score cells', ['compact', 'full']));
+  P.Add('detail', PropStr('compact omits raw cell & per-bar arrays (~2 KB); full includes bars & score cells', ['compact', 'full']));
   P.Add('include_bars', PropBool('Include per-bar chord/BPM/arc array in detail="compact" (default false to save tokens on long-form tracks)'));
+  P.Add('start_bar', PropInt('Optional 0-based inclusive start bar filter to slice bars[] and score.cells[] cleanly for surgical inspection'));
+  P.Add('end_bar', PropInt('Optional 0-based inclusive end bar filter to slice bars[] and score.cells[] cleanly for surgical inspection'));
   AddTool(Result, 'studio_inpaint_history',
     'Inspect a track''s non-destructive revision tree (v0..vK), per-track Git-Blame spans, sibling branches, and current depth (out of 24).',
     MakeSchema(P, ['job_id']), True, False, True);
@@ -499,6 +504,7 @@ begin
   P.Add('commit_label', PropStr('Descriptive git-style revision label (up to 160 chars)', []));
   P.Add('seed', PropInt('Deterministic WFC seed'));
   P.Add('activity_bias', PropInt('Rhythm density bias -100..100 (requires rhythm=true)'));
+  P.Add('lead_density_bias', PropInt('Independent melodic lead note/sustain density bias -100..100 (works even when rhythm=false!)'));
   P.Add('tonic_bias', PropInt('Tonic gravity bias -100..100 (requires harmony=true)'));
   P.Add('min_pitch', PropInt('Optional global min MIDI pitch 0..127 (prefer part_pitch_ranges when arming multiple melodic parts!)'));
   P.Add('max_pitch', PropInt('Optional global max MIDI pitch 0..127 (prefer part_pitch_ranges when arming multiple melodic parts!)'));
@@ -547,7 +553,7 @@ begin
   P := TJSONObject.Create;
   P.Add('job_id', PropStr('Track job_id to master', []));
   P.Add('preset', PropStr('Mastering preset', ['auto', 'streaming_balanced', 'punchy_loud', 'warm_analog', 'open_dynamic', 'bass_club', 'custom']));
-  P.Add('label', PropStr('Optional mastered take label', []));
+  P.Add('label', PropStr('Optional mastered take label (up to 160 chars)', []));
   P.Add('target_lufs', PropNum('Custom target LUFS (-20..-7)'));
   P.Add('ceiling_dbtp', PropNum('Custom true-peak ceiling (-2.0..-0.1)'));
   P.Add('low_db', PropNum('80 Hz shelf (-4..+4 dB)'));
@@ -583,9 +589,10 @@ begin
   P := TJSONObject.Create;
   P.Add('job_id', PropStr('Track job_id', []));
   P.Add('master_id', PropStr('Master take ID (empty string clears default back to original mix)', []));
-  P.Add('action', PropStr('Action to perform', ['set_default', 'delete']));
+  P.Add('action', PropStr('Action to perform', ['set_default', 'delete', 'rename']));
+  P.Add('label', PropStr('New master take label up to 160 chars (required when action="rename")', []));
   AddTool(Result, 'studio_master_manage',
-    'Set a mastered take as default playback version or delete a mastered take.',
+    'Set a mastered take as default playback version, rename its label, or delete a mastered take.',
     MakeSchema(P, ['job_id', 'action']), False, True, True);
 
   P := TJSONObject.Create;
@@ -622,7 +629,13 @@ begin
   P := TJSONObject.Create;
   P.Add('job_id', PropStr('Completed track job_id whose full score will be audited', []));
   AddTool(Result, 'studio_score_audit',
-    'Pure-Pascal score & melodic phrasing critic (100% of cells, ~2 KB): measures per-part beat-anchor entropy (start_cell mod 8), 1-cell blip %, orphan 1-2 note phrase %, stepwise vs leap ratios, Lead-vs-Harmony chord-tone & cadence resolution %, chord stagnation / hold collapse, and automated musical flags.',
+    'Pure-Pascal score & melodic phrasing critic (100% of cells, ~2.5 KB): measures per-part beat-anchor entropy (start_cell mod 8), 1-cell blip %, orphan 1-2 note phrase %, stepwise vs leap ratios, Lead-vs-Harmony chord-tone & cadence resolution %, extended chord color %, top worst_bars hotspots, and automated musical flags.',
+    MakeSchema(P, ['job_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('job_id', PropStr('Completed track job_id to audit against its collapsed Layer 0 Song Archetype', []));
+  AddTool(Result, 'studio_style_fidelity_audit',
+    'Universal perceptual style-fidelity critic (~1.5 KB): compares a rendered track against its collapsed Layer 0 Song Archetype across tempo stability, feel consistency, extended chord richness, spectral/stereo balance, and percussion kit alignment to catch style drift early.',
     MakeSchema(P, ['job_id']), True, False, True);
 
   { ==== 8. JOBS, BLOCKING WAITER, X-RAY, FIT RATINGS & STAGE ALBUMS (9) ==== }

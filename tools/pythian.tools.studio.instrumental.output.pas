@@ -532,6 +532,7 @@ begin
   Result.HatAirSend := ABar.DrumHallSend01 * 0.22;
   Result.SnareGateAmount := ABar.SnareGate01;
   Result.WetMasterGain := ABar.FxWetScale01;
+  Result.SidechainPumpDepth := ABar.SidechainPump01;
 end;
 
 procedure TStudioInstrumentalOutput.UpdateDynamicMixPlan(const APlan: TProductionPlan;

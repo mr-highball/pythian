@@ -34,7 +34,7 @@ uses pythian.audio, pythian.chord, pythian.music.pattern,
 
 const
   MusicalProposalVersion = 1;
-  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v7';
+  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v8';
 
 type
   TMusicalProposalPitchOrigin = (mppUnknown, mppSilence, mppPeriodic, mppSpectral);
@@ -360,6 +360,21 @@ begin
   if P0 > P1 then begin T := P0; P0 := P1; P1 := T; end;
 end;
 
+procedure SortTonePitches(var ATones: TChordTones);
+var
+  I, J: Integer;
+  LTmp: TChordTone;
+begin
+  for I := 0 to High(ATones) - 1 do
+    for J := I + 1 to High(ATones) do
+      if ATones[J].Pitch < ATones[I].Pitch then
+      begin
+        LTmp := ATones[I];
+        ATones[I] := ATones[J];
+        ATones[J] := LTmp;
+      end;
+end;
+
 function InDiatonicScale(const APc, AKeyRoot: Integer; const AKeyMode: TDiatonicMode): Boolean;
 const
   CMaj: array[0..6] of Integer = (0, 2, 4, 5, 7, 9, 11);
@@ -398,8 +413,10 @@ const
   CWeights: array[0..3] of Double = (1.00, 1.00, 0.80, 0.76);
 var
   LRoot, LKind, LT3, LT5, LBestRoot, LBestKind: Integer;
-  LScore, LBestScore: Double;
-  P0, P1, P2: Integer;
+  LScore, LBestScore, LTriadMean, LExtScore, LBestExtScore: Double;
+  LExtInterval, LCandExtPc, P0, P1, P2, P3: Integer;
+  LCands: array[0..2] of Integer;
+  LCandCnt, K: Integer;
 begin
   LBestRoot := 0;
   LBestKind := 0;
@@ -429,14 +446,73 @@ begin
       end;
     end;
   end;
-  AScore := LBestScore;
+
+  { Universal extended harmony preservation (v56 Stage A1): when the measured chroma
+    carries genuine 7th or 9th harmonic energy above background overtone noise on a
+    Major or Minor triad, admit the strongest diatonic extension (maj7, min7, dom7, add9)
+    so lush synthwave/chillwave/jazz/lo-fi voicings aren't flattened into bare triads. }
+  LExtInterval := -1;
+  LBestExtScore := 0.0;
+  if LBestKind in [0, 1] then
+  begin
+    LT3 := (LBestRoot + CThirds[LBestKind]) mod 12;
+    LT5 := (LBestRoot + 7) mod 12;
+    LTriadMean := (AClasses[LBestRoot] + AClasses[LT3] + AClasses[LT5]) / 3.0;
+    if LBestKind = 0 then
+    begin
+      { Major triad: prefer maj7 (11), dom7 (10), add9 (2) }
+      LCands[0] := 11; LCands[1] := 10; LCands[2] := 2;
+      LCandCnt := 3;
+    end
+    else
+    begin
+      { Minor triad: prefer min7 (10), add9 (2) }
+      LCands[0] := 10; LCands[1] := 2;
+      LCandCnt := 2;
+    end;
+    for K := 0 to LCandCnt - 1 do
+    begin
+      LCandExtPc := (LBestRoot + LCands[K]) mod 12;
+      if AHasKey and (not InDiatonicScale(LCandExtPc, AKeyRoot, AKeyMode)) then
+        Continue;
+      if (AClasses[LCandExtPc] >= Max(0.085, LTriadMean * 0.44)) then
+      begin
+        LExtScore := AClasses[LCandExtPc];
+        { Slight preference for 7ths over 9ths when nearly tied }
+        if LCands[K] in [10, 11] then LExtScore := LExtScore * 1.06;
+        if LExtScore > LBestExtScore then
+        begin
+          LBestExtScore := LExtScore;
+          LExtInterval := LCands[K];
+        end;
+      end;
+    end;
+  end;
+
+  AScore := LBestScore + 0.14 * LBestExtScore;
   Result := nil;
-  // Voice triad smoothly inside warm mid register F3..B4 (MIDI 53..71)
+  // Voice chord smoothly inside warm mid register F3..C5 (MIDI 53..72)
   P0 := 53 + ((LBestRoot - 5 + 12) mod 12);
   P1 := P0 + CThirds[LBestKind];
   P2 := P0 + 7;
   if P2 > 71 then Dec(P2, 12);
   if P1 > 71 then Dec(P1, 12);
+  if LExtInterval >= 0 then
+  begin
+    P3 := P0 + LExtInterval;
+    if P3 > 72 then Dec(P3, 12);
+    if P3 < 53 then Inc(P3, 12);
+    if (P3 <> P0) and (P3 <> P1) and (P3 <> P2) then
+    begin
+      SetLength(Result, 4);
+      Result[0].Pitch := P0; Result[0].Velocity := AVelocity;
+      Result[1].Pitch := P1; Result[1].Velocity := AVelocity;
+      Result[2].Pitch := P2; Result[2].Velocity := AVelocity;
+      Result[3].Pitch := P3; Result[3].Velocity := Max(36, AVelocity - 8);
+      SortTonePitches(Result);
+      Exit;
+    end;
+  end;
   SortThreePitches(P0, P1, P2);
   SetLength(Result, 3);
   Result[0].Pitch := P0; Result[0].Velocity := AVelocity;
@@ -459,7 +535,8 @@ begin
   begin
     LPc := ATones[I].Pitch mod 12;
     if I = 0 then Result := Result + 1.05 * AClasses[LPc]
-    else Result := Result + 1.00 * AClasses[LPc];
+    else if I <= 2 then Result := Result + 1.00 * AClasses[LPc]
+    else Result := Result + 0.14 * AClasses[LPc];
     if LPc = ABassPc then LHasBass := True;
     if AHasKey and not InDiatonicScale(LPc, AKeyRoot, AKeyMode) then
       LAllDiatonic := False;

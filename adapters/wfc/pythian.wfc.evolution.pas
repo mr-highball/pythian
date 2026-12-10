@@ -739,13 +739,29 @@ var
     LEdit.Controls := Copy(AReq.Controls);
     LEdit.Tonic := AReq.Tonic;
     LEdit.TonicBias := AReq.TonicBias;
-    LEdit.MaxBacktracks := Min(Max(64, AReq.MaxBacktracks), 256);
-    LEdit.MaxPassBacktracks := Min(Max(16, AReq.MaxPassBacktracks), 32);
+    { Scale backtrack caps smoothly by total learned model state-space so large
+      multi-song styles (e.g. 1,500+ states across 5 rounds) finish briskly
+      instead of hitting quadratic backtrack storms on contradicted seams. }
+    if LTotalStates >= 1200 then
+    begin
+      LEdit.MaxBacktracks := Min(Max(32, AReq.MaxBacktracks), 56);
+      LEdit.MaxPassBacktracks := Min(Max(8, AReq.MaxPassBacktracks), 12);
+    end
+    else if LTotalStates >= 600 then
+    begin
+      LEdit.MaxBacktracks := Min(Max(48, AReq.MaxBacktracks), 112);
+      LEdit.MaxPassBacktracks := Min(Max(12, AReq.MaxPassBacktracks), 18);
+    end
+    else
+    begin
+      LEdit.MaxBacktracks := Min(Max(64, AReq.MaxBacktracks), 256);
+      LEdit.MaxPassBacktracks := Min(Max(16, AReq.MaxPassBacktracks), 32);
+    end;
 
     LSubAfter := Default(TMusicDecisionChunk);
     for LAtt := 0 to AMaxAttempts - 1 do
     begin
-      if LAtt < 2 then
+      if LAtt = 0 then
       begin
         LEdit.Harmony := True;
         LEdit.Rhythm := True;
@@ -1026,7 +1042,7 @@ begin
 
       if (LBatchLast > LBatchFirst) and
          TrySolveMaskedWindow(K, LBatchStart, LBatchEnd, LBatchFirst * 13 + LBatchStart,
-           True, 2, LChangedHere) then
+           True, 1, LChangedHere) then
       begin
         Inc(LRndRep.ChangedCells, LChangedHere);
         Inc(LRndRep.HolesSolved, LBatchLast - LBatchFirst + 1);
@@ -1040,7 +1056,7 @@ begin
           begin
             LChunkEnd := Min(LSlices[LSliceIdx].EndCell, LWinStart + LMaxHoleCells - 1);
             if TrySolveMaskedWindow(K, LWinStart, LChunkEnd, LSliceIdx * 13 + LWinStart,
-                 False, 3, LChangedHere) then
+                 False, 2, LChangedHere) then
             begin
               Inc(LRndRep.ChangedCells, LChangedHere);
               Inc(LRndRep.HolesSolved);

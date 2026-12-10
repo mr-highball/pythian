@@ -81,6 +81,7 @@ var
   LFirstServerArgument: Integer;
   LOpenLan: Boolean;
 begin
+  SetMultiByteConversionCodePage(CP_UTF8);
   try
     if ((ParamCount in [4, 5, 6]) and
       (ParamStr(1) = 'serve')) or

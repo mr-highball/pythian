@@ -1787,7 +1787,10 @@ begin
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/inpaint-history') then
     begin
-      LReport := BuildStudioInpaintHistory(ACatalogRoot, QueryValue(ARequest.Query, 'job'));
+      LReport := BuildStudioInpaintHistory(ACatalogRoot, QueryValue(ARequest.Query, 'job'),
+        MaxStudioInpaintPreviewCells,
+        StrToIntDef(QueryValue(ARequest.Query, 'start_bar'), -1),
+        StrToIntDef(QueryValue(ARequest.Query, 'end_bar'), -1));
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/inpaint-compare') then
@@ -1830,6 +1833,12 @@ begin
       (ARequest.Path = '/api/studio/score-audit') then
     begin
       LReport := AnalyzeStudioScoreAudit(ACatalogRoot,
+        QueryValue(ARequest.Query, 'job'));
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/style-fidelity') then
+    begin
+      LReport := AnalyzeStudioStyleFidelity(ACatalogRoot,
         QueryValue(ARequest.Query, 'job'));
     end
     else if (ARequest.Method = 'GET') and
@@ -1941,6 +1950,13 @@ begin
     begin
       LBody := ParseBodyObject(ARequest.Body);
       LReport := DeleteStudioJobMaster(ACatalogRoot, LBody);
+      GJobsCacheJson := '';
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/master-rename') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := RenameStudioJobMaster(ACatalogRoot, LBody);
       GJobsCacheJson := '';
     end
     else if (ARequest.Method = 'POST') and

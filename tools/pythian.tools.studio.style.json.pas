@@ -211,9 +211,13 @@ begin
     Result.Add('arc_feel_cooccur', EncodeDoubleMat(LFlatArcFeel, StyleArcCount, StyleFeelCount));
     Result.Add('tex_feel_cooccur', EncodeDoubleMat(LFlatTexFeel, StyleTexCount, StyleFeelCount));
     Result.Add('tempo_spread_ratio', R4(ACorpus.TempoSpreadRatio));
+    Result.Add('within_song_tempo_spread', R4(ACorpus.WithinSongTempoSpread));
+    Result.Add('feel_dwell_bars', R4(ACorpus.FeelDwellBars));
     Result.Add('observed_min_tempo_ratio', R4(ACorpus.ObservedMinTempoRatio));
     Result.Add('observed_max_tempo_ratio', R4(ACorpus.ObservedMaxTempoRatio));
   end;
+  Result.Add('chord_extension_ratio', R4(ACorpus.ChordExtensionRatio01));
+  Result.Add('sidechain_pump', R4(ACorpus.SidechainPump01));
   Result.Add('has_learned_groove', ACorpus.HasLearnedGroove);
   if ACorpus.HasLearnedGroove then
   begin
@@ -245,6 +249,13 @@ begin
           LStepsArr.Add(LStepRow);
         end;
         LPatObj.Add('steps', LStepsArr);
+        if ACorpus.DrumPatterns[I].HasBassPocket then
+        begin
+          LStepRow := TJSONArray.Create;
+          for C := 0 to 7 do
+            LStepRow.Add(ACorpus.DrumPatterns[I].BassSteps[C]);
+          LPatObj.Add('bass_steps', LStepRow);
+        end;
         LPatObj.Add('is_fill', ACorpus.DrumPatterns[I].IsFill);
         LPatObj.Add('energy', R4(ACorpus.DrumPatterns[I].Energy01));
         LPatObj.Add('weight', R4(ACorpus.DrumPatterns[I].Weight));
@@ -405,9 +416,13 @@ begin
         end;
     end;
     Result.TempoSpreadRatio := Max(0.0, Min(0.25, LObj.Get('tempo_spread_ratio', 0.0)));
+    Result.WithinSongTempoSpread := Max(0.0, Min(0.25, LObj.Get('within_song_tempo_spread', Result.TempoSpreadRatio)));
+    Result.FeelDwellBars := Max(1.0, Min(128.0, LObj.Get('feel_dwell_bars', 4.0)));
     Result.ObservedMinTempoRatio := Max(0.78, Min(1.0, LObj.Get('observed_min_tempo_ratio', 1.0)));
     Result.ObservedMaxTempoRatio := Max(1.0, Min(1.22, LObj.Get('observed_max_tempo_ratio', 1.0)));
   end;
+  Result.ChordExtensionRatio01 := Max(0.0, Min(1.0, LObj.Get('chord_extension_ratio', 0.0)));
+  Result.SidechainPump01 := Max(0.0, Min(1.0, LObj.Get('sidechain_pump', 0.0)));
   Result.HasLearnedGroove := LObj.Get('has_learned_groove', False);
   if Result.HasLearnedGroove then
   begin
@@ -493,6 +508,13 @@ begin
               for C := 0 to Min(7, LStepRow.Count - 1) do
                 Result.DrumPatterns[I].Steps[R, C] := Byte(Max(0, Min(127, LStepRow.Integers[C])));
             end;
+        end;
+        if (LPatObj.Find('bass_steps') <> nil) and (LPatObj.Find('bass_steps').JSONType = jtArray) then
+        begin
+          LStepRow := LPatObj.Arrays['bass_steps'];
+          Result.DrumPatterns[I].HasBassPocket := True;
+          for C := 0 to Min(7, LStepRow.Count - 1) do
+            Result.DrumPatterns[I].BassSteps[C] := Byte(Max(0, Min(254, LStepRow.Integers[C])));
         end;
         Result.DrumPatterns[I].IsFill := LPatObj.Get('is_fill', False);
         Result.DrumPatterns[I].Energy01 := Max(0.0, Min(1.0, LPatObj.Get('energy', 0.5)));
@@ -935,27 +957,62 @@ begin
 end;
 
 function EncodeLearnedStyleGraph(const AStyle: TLearnedStyleGraph): TJSONObject;
+var
+  I: Integer;
+  LArchArr: TJSONArray;
+  LArchObj: TJSONObject;
 begin
   Result := TJSONObject.Create;
   Result.Add('format', 'pythian.wfc.learned-style-graph.v1');
   Result.Add('valid', AStyle.Valid);
   Result.Add('donor_label', AStyle.DonorLabel);
+  if AStyle.SelectedArchetypeId <> '' then
+    Result.Add('selected_archetype_id', AStyle.SelectedArchetypeId);
+  if AStyle.SelectedArchetypeTempoUs > 0 then
+    Result.Add('selected_archetype_tempo_us', AStyle.SelectedArchetypeTempoUs);
   if AStyle.Profile.Valid then
     Result.Add('acoustic_profile', EncodeStudioAcousticProfile(AStyle.Profile));
   Result.Add('production_corpus', EncodeLearnedProductionCorpus(AStyle.ProductionCorpus));
   Result.Add('motif_bank', EncodeLearnedMotifBank(AStyle.MotifBank));
   if AStyle.OrchestrationCorpus.Valid then
     Result.Add('orchestration_corpus', EncodeLearnedOrchestrationCorpus(AStyle.OrchestrationCorpus));
+  if Length(AStyle.Archetypes) > 0 then
+  begin
+    LArchArr := TJSONArray.Create;
+    for I := 0 to High(AStyle.Archetypes) do
+    begin
+      LArchObj := TJSONObject.Create;
+      LArchObj.Add('archetype_id', AStyle.Archetypes[I].ArchetypeId);
+      LArchObj.Add('label', AStyle.Archetypes[I].LabelText);
+      LArchObj.Add('weight', R4(AStyle.Archetypes[I].Weight));
+      LArchObj.Add('segment_count', AStyle.Archetypes[I].SegmentCount);
+      LArchObj.Add('bar_count', AStyle.Archetypes[I].BarCount);
+      LArchObj.Add('median_tempo_us', AStyle.Archetypes[I].MedianTempoUs);
+      LArchObj.Add('within_song_tempo_spread', R4(AStyle.Archetypes[I].WithinSongTempoSpread));
+      if AStyle.Archetypes[I].Profile.Valid then
+        LArchObj.Add('acoustic_profile', EncodeStudioAcousticProfile(AStyle.Archetypes[I].Profile));
+      LArchObj.Add('production_corpus', EncodeLearnedProductionCorpus(AStyle.Archetypes[I].ProductionCorpus));
+      LArchObj.Add('motif_bank', EncodeLearnedMotifBank(AStyle.Archetypes[I].MotifBank));
+      if AStyle.Archetypes[I].OrchestrationCorpus.Valid then
+        LArchObj.Add('orchestration_corpus', EncodeLearnedOrchestrationCorpus(AStyle.Archetypes[I].OrchestrationCorpus));
+      LArchArr.Add(LArchObj);
+    end;
+    Result.Add('archetypes', LArchArr);
+  end;
 end;
 
 function DecodeLearnedStyleGraph(const AValue: TJSONData): TLearnedStyleGraph;
 var
-  LObj: TJSONObject;
+  LObj, LArchObj: TJSONObject;
+  LArchArr: TJSONArray;
+  I, LArchCnt: Integer;
 begin
   Result := DefaultLearnedStyleGraph;
   if (AValue = nil) or (AValue.JSONType <> jtObject) then Exit;
   LObj := TJSONObject(AValue);
   Result.DonorLabel := LObj.Get('donor_label', '');
+  Result.SelectedArchetypeId := LObj.Get('selected_archetype_id', '');
+  Result.SelectedArchetypeTempoUs := Max(0, LObj.Get('selected_archetype_tempo_us', 0));
   if LObj.Find('acoustic_profile') <> nil then
     Result.Profile := DecodeStudioAcousticProfile(LObj.Find('acoustic_profile'));
   if LObj.Find('production_corpus') <> nil then
@@ -964,6 +1021,33 @@ begin
     Result.MotifBank := DecodeLearnedMotifBank(LObj.Find('motif_bank'));
   if LObj.Find('orchestration_corpus') <> nil then
     Result.OrchestrationCorpus := DecodeLearnedOrchestrationCorpus(LObj.Find('orchestration_corpus'));
+  if (LObj.Find('archetypes') <> nil) and (LObj.Find('archetypes').JSONType = jtArray) then
+  begin
+    LArchArr := LObj.Arrays['archetypes'];
+    LArchCnt := Min(MaximumSongArchetypes, LArchArr.Count);
+    SetLength(Result.Archetypes, LArchCnt);
+    for I := 0 to LArchCnt - 1 do
+    begin
+      Result.Archetypes[I] := DefaultLearnedSongArchetype;
+      if LArchArr[I].JSONType <> jtObject then Continue;
+      LArchObj := LArchArr.Objects[I];
+      Result.Archetypes[I].ArchetypeId := LArchObj.Get('archetype_id', 'arch-' + IntToStr(I + 1));
+      Result.Archetypes[I].LabelText := LArchObj.Get('label', '');
+      Result.Archetypes[I].Weight := Max(0.0, Min(1.0, LArchObj.Get('weight', 1.0)));
+      Result.Archetypes[I].SegmentCount := Max(0, LArchObj.Get('segment_count', 1));
+      Result.Archetypes[I].BarCount := Max(0, LArchObj.Get('bar_count', 0));
+      Result.Archetypes[I].MedianTempoUs := Max(100000, Min(2000000, LArchObj.Get('median_tempo_us', 500000)));
+      Result.Archetypes[I].WithinSongTempoSpread := Max(0.0, Min(0.25, LArchObj.Get('within_song_tempo_spread', 0.0)));
+      if LArchObj.Find('acoustic_profile') <> nil then
+        Result.Archetypes[I].Profile := DecodeStudioAcousticProfile(LArchObj.Find('acoustic_profile'));
+      if LArchObj.Find('production_corpus') <> nil then
+        Result.Archetypes[I].ProductionCorpus := DecodeLearnedProductionCorpus(LArchObj.Find('production_corpus'));
+      if LArchObj.Find('motif_bank') <> nil then
+        Result.Archetypes[I].MotifBank := DecodeLearnedMotifBank(LArchObj.Find('motif_bank'));
+      if LArchObj.Find('orchestration_corpus') <> nil then
+        Result.Archetypes[I].OrchestrationCorpus := DecodeLearnedOrchestrationCorpus(LArchObj.Find('orchestration_corpus'));
+    end;
+  end;
   Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or
     Result.OrchestrationCorpus.Valid or Result.Profile.Valid;
 end;

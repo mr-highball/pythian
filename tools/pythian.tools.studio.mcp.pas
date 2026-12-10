@@ -151,6 +151,7 @@ type
     function ToolWavPatternAudit(const AArgs: TJSONObject): TJSONObject;
     function ToolWavCompare(const AArgs: TJSONObject): TJSONObject;
     function ToolScoreAudit(const AArgs: TJSONObject): TJSONObject;
+    function ToolStyleFidelityAudit(const AArgs: TJSONObject): TJSONObject;
 
     function ToolJobsList(const AArgs: TJSONObject): TJSONObject;
     function ToolJobGet(const AArgs: TJSONObject): TJSONObject;
@@ -1594,6 +1595,20 @@ begin
   Result.Add('tempo_bpm', AX.Get('tempo_bpm', 0));
   Result.Add('tonic', AX.Get('tonic', 0));
   Result.Add('duration_ms', AX.Get('duration_ms', Int64(0)));
+  if AX.Get('sample_rate', 0) > 0 then
+  begin
+    if AX.Get('music_frames', Int64(0)) > 0 then
+      Result.Add('score_duration_sec',
+        Round((Double(AX.Get('music_frames', Int64(0))) / Double(AX.Get('sample_rate', 48000))) * 1000.0) / 1000.0);
+    if (AX.Find('output_resources') <> nil) and (AX.Find('output_resources').JSONType = jtObject) and
+       (AX.Objects['output_resources'].Get('tail_frames', Int64(0)) >= 0) then
+    begin
+      Result.Add('tail_duration_sec',
+        Round((Double(AX.Objects['output_resources'].Get('tail_frames', Int64(0))) / Double(AX.Get('sample_rate', 48000))) * 1000.0) / 1000.0);
+      Result.Add('wav_duration_sec',
+        Round((Double(AX.Get('music_frames', Int64(0)) + AX.Objects['output_resources'].Get('tail_frames', Int64(0))) / Double(AX.Get('sample_rate', 48000))) * 1000.0) / 1000.0);
+    end;
+  end;
   Result.Add('seed', AX.Get('seed', Int64(0)));
   LPlanSha := AX.Get('plan_sha256', '');
   if Length(LPlanSha) > 16 then LPlanSha := Copy(LPlanSha, 1, 16);
@@ -1612,6 +1627,9 @@ begin
     LOutProvs.Add('enabled', LPhys.Get('enabled', False));
     LOutProvs.Add('active', LPhys.Get('active', False));
     if LPhys.Get('quality', '') <> '' then LOutProvs.Add('quality', LPhys.Get('quality', ''));
+    if (LPhys.Find('roles') <> nil) and (LPhys.Find('roles').JSONType = jtArray) and
+       (LPhys.Arrays['roles'].Count > 0) then
+      LOutProvs.Add('roles', LPhys.Arrays['roles'].Clone);
     Result.Add('physical_modeling', LOutProvs);
   end;
   if (AX.Find('aux_percussion') <> nil) and (AX.Find('aux_percussion').JSONType = jtObject) then
@@ -1686,6 +1704,10 @@ begin
     LOutProvs := TJSONObject.Create;
     LOutProvs.Add('learned_from_corpus', LProd.Get('learned_from_corpus', False));
     LOutProvs.Add('learned_bar_count', LProd.Get('learned_bar_count', 0));
+    if LProd.Get('archetype_id', '') <> '' then LOutProvs.Add('archetype_id', LProd.Get('archetype_id', ''));
+    if LProd.Get('archetype_label', '') <> '' then LOutProvs.Add('archetype_label', LProd.Get('archetype_label', ''));
+    if LProd.Get('archetype_count', 0) > 0 then LOutProvs.Add('archetype_count', LProd.Get('archetype_count', 0));
+    if LProd.Get('section_summary', '') <> '' then LOutProvs.Add('section_summary', LProd.Get('section_summary', ''));
     if LProd.Get('arc_summary', '') <> '' then LOutProvs.Add('arc_summary', LProd.Get('arc_summary', ''));
     if LProd.Get('texture_summary', '') <> '' then LOutProvs.Add('texture_summary', LProd.Get('texture_summary', ''));
     if LProd.Get('feel_summary', '') <> '' then LOutProvs.Add('feel_summary', LProd.Get('feel_summary', ''));
@@ -2779,6 +2801,8 @@ begin
       if LEvo > 0 then LMg.Add('evolution_steps', LEvo);
       if (LOrch <> '') and (LOrch <> 'auto') then LMg.Add('orchestration_mode', LOrch);
       if (LAux <> '') and (LAux <> 'auto') then LMg.Add('aux_percussion', LAux);
+      if (AArgs.Find('archetype_index') <> nil) and (AArgs.Find('archetype_index').JSONType = jtNumber) then
+        LMg.Add('archetype_index', JsonInt(AArgs, 'archetype_index', 0));
       if LAdapt > 0 then
       begin
         LMg.Add('adaptive_timbre_enabled', True);
@@ -3246,8 +3270,12 @@ begin
     LSummary := TJSONObject.Create(['parents', LParents.Count, 'variants', LVariants.Count, 'total_takes', LIds.Count]);
     if LFirstJobId <> '' then LSummary.Add('job_id', LFirstJobId);
     LSummary.Add('job_ids', LSumIds);
+    if Trim(JsonStr(AArgs, 'notes', '')) <> '' then
+      LSummary.Add('notes', Copy(Trim(JsonStr(AArgs, 'notes', '')), 1, 1000));
     Result := MaybeGateOutputForCollab('batch',
-      'Batch pedalboard sweep (' + IntToStr(LIds.Count) + ' takes)',
+      IfThen(Trim(JsonStr(AArgs, 'review_title', '')) <> '',
+        Copy(Trim(JsonStr(AArgs, 'review_title', '')), 1, 160),
+        'Batch pedalboard sweep (' + IntToStr(LIds.Count) + ' takes)'),
       LSummary, LOut, JsonBool(AArgs, 'wait_for_review', False));
   finally
     LIds.Free;
@@ -3389,17 +3417,30 @@ end;
 
 function TStudioMcpEngine.ToolInpaintHistory(const AArgs: TJSONObject): TJSONObject;
 var
-  LJobId, LDetail: String;
+  LJobId, LDetail, LUrl: String;
   LRaw: TJSONObject;
+  LHasSlice: Boolean;
 begin
   LJobId := Trim(JsonStr(AArgs, 'job_id', ''));
   Need(LJobId <> '', 'job_id is required');
-  LRaw := FClient.GetJson('/api/studio/inpaint-history?job=' + UrlEncodeParam(LJobId));
-  LDetail := LowerCase(Trim(JsonStr(AArgs, 'detail', 'compact')));
+  LUrl := '/api/studio/inpaint-history?job=' + UrlEncodeParam(LJobId);
+  LHasSlice := False;
+  if (AArgs.Find('start_bar') <> nil) and (AArgs.Find('start_bar').JSONType = jtNumber) then
+  begin
+    LUrl := LUrl + '&start_bar=' + IntToStr(Max(0, JsonInt(AArgs, 'start_bar', 0)));
+    LHasSlice := True;
+  end;
+  if (AArgs.Find('end_bar') <> nil) and (AArgs.Find('end_bar').JSONType = jtNumber) then
+  begin
+    LUrl := LUrl + '&end_bar=' + IntToStr(Max(0, JsonInt(AArgs, 'end_bar', 0)));
+    LHasSlice := True;
+  end;
+  LRaw := FClient.GetJson(LUrl);
+  LDetail := LowerCase(Trim(JsonStr(AArgs, 'detail', IfThen(LHasSlice, 'full', 'compact'))));
   if LDetail = 'full' then
     Exit(LRaw);
   try
-    Result := ProjectCompactInpaintHistory(LRaw, JsonBool(AArgs, 'include_bars', False));
+    Result := ProjectCompactInpaintHistory(LRaw, JsonBool(AArgs, 'include_bars', LHasSlice));
   finally
     LRaw.Free;
   end;
@@ -3413,7 +3454,7 @@ var
   LHist, LEdit, LCtrl, LMeta, LWrite, LEnq, LWait, LSummary: TJSONObject;
   LPartRanges, LRoleRange, LParentPhysObj: TJSONObject;
   LBars, LPartsMask, LCtrlParts: TJSONArray;
-  LB0, LB1, LSeed, LActBias, LTonBias, LMinP, LMaxP, LPMin, LPMax, I: Integer;
+  LB0, LB1, LSeed, LActBias, LLeadDensBias, LTonBias, LMinP, LMaxP, LPMin, LPMax, LRoleAct, I: Integer;
   LStartF, LEndF, LMusicF: Int64;
   LHarm, LRhy, LHasRoleRange: Boolean;
   LIds: TStringList;
@@ -3445,6 +3486,7 @@ begin
           'rhythm when Bass or Kick is armed). Set rhythm=false when inpainting only chords, lead, snare, or hat.');
 
       LActBias := Max(-100, Min(100, JsonInt(AArgs, 'activity_bias', 0)));
+      LLeadDensBias := Max(-100, Min(100, JsonInt(AArgs, 'lead_density_bias', 0)));
       LTonBias := Max(-100, Min(100, JsonInt(AArgs, 'tonic_bias', 0)));
       LMinP := JsonInt(AArgs, 'min_pitch', -1);
       LMaxP := JsonInt(AArgs, 'max_pitch', -1);
@@ -3487,13 +3529,19 @@ begin
             LPMin := LMinP;
             LPMax := LMaxP;
           end;
+          if (I = 2) and LPartsMask.Booleans[2] and (LLeadDensBias <> 0) then
+            LRoleAct := LLeadDensBias
+          else if LRhy then
+            LRoleAct := LActBias
+          else
+            LRoleAct := 0;
           if LPartsMask.Booleans[I] and ((LPMin >= 0) or (LPMax >= 0)) then
           begin
             LCtrlParts.Add(TJSONObject.Create([
               'minimum_pitch', IfThen(LPMin >= 0, Max(0, Min(127, LPMin)), 0),
               'maximum_pitch', Max(IfThen(LPMin >= 0, Max(0, Min(127, LPMin)), 0),
                 IfThen(LPMax >= 0, Max(0, Min(127, LPMax)), 127)),
-              'activity_bias', IfThen(LRhy, LActBias, 0),
+              'activity_bias', LRoleAct,
               'velocity_percent', 100,
               'gate_percent', 100
             ]));
@@ -3503,7 +3551,7 @@ begin
             LCtrlParts.Add(TJSONObject.Create([
               'minimum_pitch', 0,
               'maximum_pitch', 127,
-              'activity_bias', IfThen(LRhy, LActBias, 0),
+              'activity_bias', LRoleAct,
               'velocity_percent', 100,
               'gate_percent', 100
             ]));
@@ -3754,7 +3802,7 @@ begin
   Result.Add('job_id', AJobId);
   Result.Add('preset', LPreset);
   if Trim(JsonStr(AArgs, 'label', '')) <> '' then
-    Result.Add('label', Copy(Trim(JsonStr(AArgs, 'label', '')), 1, 80));
+    Result.Add('label', Copy(Trim(JsonStr(AArgs, 'label', '')), 1, 160));
   if AArgs.Find('target_lufs') <> nil then begin Result.Add('target_lufs', JsonNum(AArgs, 'target_lufs', -14.0)); LHasCustom := True; end;
   if AArgs.Find('ceiling_dbtp') <> nil then begin Result.Add('ceiling_dbtp', JsonNum(AArgs, 'ceiling_dbtp', -1.0)); LHasCustom := True; end;
   if AArgs.Find('hpf_hz') <> nil then begin Result.Add('high_pass_hz', JsonNum(AArgs, 'hpf_hz', 25.0)); LHasCustom := True; end;
@@ -3949,8 +3997,13 @@ begin
       Result := FClient.PostJson('/api/studio/master-default', LReq)
     else if LAction = 'delete' then
       Result := FClient.PostJson('/api/studio/master-delete', LReq)
+    else if LAction = 'rename' then
+    begin
+      LReq.Add('label', Copy(Trim(JsonStr(AArgs, 'label', '')), 1, 160));
+      Result := FClient.PostJson('/api/studio/master-rename', LReq);
+    end
     else
-      raise EAudio.Create('action must be set_default or delete');
+      raise EAudio.Create('action must be set_default, delete, or rename');
   finally
     LReq.Free;
   end;
@@ -4017,6 +4070,16 @@ begin
   LJobId := Trim(JsonStr(AArgs, 'job_id', ''));
   Need(LJobId <> '', 'job_id is required');
   Result := FClient.GetJson('/api/studio/score-audit?job=' + UrlEncodeParam(LJobId));
+end;
+
+function TStudioMcpEngine.ToolStyleFidelityAudit(const AArgs: TJSONObject): TJSONObject;
+var
+  LJobId: String;
+begin
+  { [v56 Stage C] Perceptual style-fidelity audit against collapsed Layer 0 archetype. }
+  LJobId := Trim(JsonStr(AArgs, 'job_id', ''));
+  Need(LJobId <> '', 'job_id is required');
+  Result := FClient.GetJson('/api/studio/style-fidelity?job=' + UrlEncodeParam(LJobId));
 end;
 
 { ==== 8. JOBS, BLOCKING WAITER, X-RAY, FIT RATINGS & STAGE ALBUMS ==== }
@@ -4946,6 +5009,7 @@ begin
   if AName = 'studio_wav_pattern_audit' then Exit(ToolWavPatternAudit(AArgs));
   if AName = 'studio_wav_compare' then Exit(ToolWavCompare(AArgs));
   if AName = 'studio_score_audit' then Exit(ToolScoreAudit(AArgs));
+  if AName = 'studio_style_fidelity_audit' then Exit(ToolStyleFidelityAudit(AArgs));
 
   if AName = 'studio_jobs_list' then Exit(ToolJobsList(AArgs));
   if AName = 'studio_job_get' then Exit(ToolJobGet(AArgs));

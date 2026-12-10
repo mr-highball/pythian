@@ -1408,6 +1408,7 @@ begin
   Result.Add('echo_strength', R3(AProfile.EchoStrength01));
   Result.Add('echo_delay_beat_ratio', R3(AProfile.EchoDelayBeatRatio));
   Result.Add('modulation_depth', R3(AProfile.ModulationDepth01));
+  Result.Add('sidechain_pump', R3(AProfile.SidechainPump01));
   Result.Add('drum_micro_jitter', R3(AProfile.DrumMicroJitter01));
   Result.Add('snare_layback', R3(AProfile.SnareLayback01));
   Result.Add('hat_subdiv_16th', R3(AProfile.HatSubdiv16th01));
@@ -1553,6 +1554,7 @@ begin
   Result.KeyDownBloom01 := Clamp01(LObj.Get('key_down_bloom', 0.0));
   Result.EchoStrength01 := Clamp01(LObj.Get('echo_strength', 0.0));
   Result.ModulationDepth01 := Clamp01(LObj.Get('modulation_depth', 0.0));
+  Result.SidechainPump01 := Clamp01(LObj.Get('sidechain_pump', 0.0));
   Result.DrumMicroJitter01 := Clamp01(LObj.Get('drum_micro_jitter', 0.25));
   Result.SnareLayback01 := Clamp01(LObj.Get('snare_layback', 0.25));
   Result.HatSubdiv16th01 := Clamp01(LObj.Get('hat_subdiv_16th', 0.15));

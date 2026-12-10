@@ -36,7 +36,7 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v13';
+  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v14';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -113,6 +113,7 @@ type
     EchoStrength01: Double;
     EchoDelayBeatRatio: Double;
     ModulationDepth01: Double;
+    SidechainPump01: Double; { Universal kick-to-midband rhythmic ducking depth (0..1) }
     { Universal pure-DSP drum micro-groove & articulation descriptors (0..1) }
     DrumMicroJitter01: Double;
     SnareLayback01: Double;
@@ -274,6 +275,7 @@ begin
   Result.EchoStrength01 := 0.0;
   Result.EchoDelayBeatRatio := 0.75;
   Result.ModulationDepth01 := 0.0;
+  Result.SidechainPump01 := 0.0;
   Result.DrumMicroJitter01 := 0.25;
   Result.SnareLayback01 := 0.25;
   Result.HatSubdiv16th01 := 0.15;
@@ -518,6 +520,7 @@ begin
   Check01(AProfile.KeyDownBloom01, 'KeyDownBloom01');
   Check01(AProfile.EchoStrength01, 'EchoStrength01');
   Check01(AProfile.ModulationDepth01, 'ModulationDepth01');
+  Check01(AProfile.SidechainPump01, 'SidechainPump01');
   Check01(AProfile.DrumMicroJitter01, 'DrumMicroJitter01');
   Check01(AProfile.SnareLayback01, 'SnareLayback01');
   Check01(AProfile.HatSubdiv16th01, 'HatSubdiv16th01');
@@ -1048,6 +1051,8 @@ var
   LGrooveClip: TAudioClip;
   LGrSr, LGrCh, LGrFrames: Integer;
   LPercCheckSq, LMixCheckRms, LPercCheckRms: Double;
+  LPumpSum, LPumpAtKick, LPumpAfter: Double;
+  LPumpCnt: Integer;
 begin
   Result := DefaultAcousticProfile;
   if AClip = nil then
@@ -1583,6 +1588,7 @@ begin
   Result.EchoStrength01 := 0.0;
   Result.EchoDelayBeatRatio := 0.75;
   Result.ModulationDepth01 := 0.0;
+  Result.SidechainPump01 := 0.0;
   if LFxHops >= 8 then
   begin
     SetLength(LFxActiveMid, LFxHops);
@@ -2820,6 +2826,38 @@ begin
   Result.KeyDownBloom01 := Clamp01(
     LRawKeyBloom * (1.0 - 0.65 * Clamp01((Result.GuitarFuzz01 - 0.24) / 0.32)));
 
+  { 10b. Universal kick-to-midband rhythmic sidechain pumping measurement (10 ms M/S envelopes):
+         detects genuine post-kick midband dip -> 110..200 ms recovery swell without genre shortcuts. }
+  LPumpSum := 0.0;
+  LPumpCnt := 0;
+  if LFxHops >= 26 then
+  begin
+    H := 2;
+    while H <= LFxHops - 22 do
+    begin
+      if (LFxLowM[H] > Max(0.014, LFxLowM[H - 2] * 1.42)) and
+         (LFxLowM[H] >= LFxLowM[H - 1]) and (LFxLowM[H] >= LFxLowM[H + 1]) then
+      begin
+        LPumpAtKick := 0.5 * (LFxMidTot[H] + LFxMidTot[H + 1]);
+        LPumpAfter := 0.25 * (LFxMidTot[H + 11] + LFxMidTot[H + 14] +
+                              LFxMidTot[H + 17] + LFxMidTot[H + 20]);
+        if (LPumpAtKick > 0.002) and (LPumpAfter > 0.002) then
+        begin
+          LPumpSum := LPumpSum + Clamp01(((LPumpAfter / LPumpAtKick) - 1.06) / 0.68);
+          Inc(LPumpCnt);
+        end;
+        Inc(H, 12);
+      end
+      else
+        Inc(H);
+    end;
+  end;
+  if LPumpCnt >= 4 then
+    Result.SidechainPump01 := Clamp01((LPumpSum / LPumpCnt) *
+      (1.0 - 0.55 * Clamp01((Result.GuitarFuzz01 - 0.22) / 0.34)))
+  else
+    Result.SidechainPump01 := 0.0;
+
   { 11. Universal AttackSoftness01 (bowed/pad vs hammered/plucked) & DrumPresence01
         (unpitched high-band snare/hat/cymbal bursts + rhythmic sub-kick pulse, attenuated for pure tonal audio) }
   LSharpness := Clamp01(
@@ -2857,7 +2895,7 @@ var
   LW, LSumW, LBestBucketW: Double;
   LB, LSub, LSpace, LWidth, LGrit, LPunch, LDrive, LBassP: Double;
   LPluck, LGFuzz, LCym, LPur, LSoft, LDrums, LDyn, LSwing: Double;
-  LLowW, LMidW, LHighW, LMidSp, LBloom, LEchoS, LModD: Double;
+  LLowW, LMidW, LHighW, LMidSp, LBloom, LEchoS, LModD, LPumpD: Double;
   LDJitter, LDLay, LDHat16, LDDynC: Double;
   LTriFeel, LSyncop, LGallop, LRRest, LMeterConf, LC3, LC6: Double;
   LPhaseAcc: array[0..11] of Double;
@@ -2878,7 +2916,7 @@ begin
   LPluck := 0.0; LGFuzz := 0.0; LCym := 0.0;
   LPur := 0.0; LSoft := 0.0; LDrums := 0.0; LDyn := 0.0; LSwing := 0.0;
   LLowW := 0.0; LMidW := 0.0; LHighW := 0.0; LMidSp := 0.0;
-  LBloom := 0.0; LEchoS := 0.0; LModD := 0.0;
+  LBloom := 0.0; LEchoS := 0.0; LModD := 0.0; LPumpD := 0.0;
   LDJitter := 0.0; LDLay := 0.0; LDHat16 := 0.0; LDDynC := 0.0;
   LTriFeel := 0.0; LSyncop := 0.0; LGallop := 0.0; LRRest := 0.0;
   LMeterConf := 0.0; LC3 := 0.0; LC6 := 0.0; LPhaseW := 0.0;
@@ -2924,6 +2962,7 @@ begin
     LBloom := LBloom + AProfiles[I].KeyDownBloom01 * LW;
     LEchoS := LEchoS + AProfiles[I].EchoStrength01 * LW;
     LModD := LModD + AProfiles[I].ModulationDepth01 * LW;
+    LPumpD := LPumpD + AProfiles[I].SidechainPump01 * LW;
     LDJitter := LDJitter + AProfiles[I].DrumMicroJitter01 * LW;
     LDLay := LDLay + AProfiles[I].SnareLayback01 * LW;
     LDHat16 := LDHat16 + AProfiles[I].HatSubdiv16th01 * LW;
@@ -2998,6 +3037,7 @@ begin
   Result.KeyDownBloom01 := Clamp01(LBloom / LSumW);
   Result.EchoStrength01 := Clamp01(LEchoS / LSumW);
   Result.ModulationDepth01 := Clamp01(LModD / LSumW);
+  Result.SidechainPump01 := Clamp01(LPumpD / LSumW);
   Result.DrumMicroJitter01 := Clamp01(LDJitter / LSumW);
   Result.SnareLayback01 := Clamp01(LDLay / LSumW);
   Result.HatSubdiv16th01 := Clamp01(LDHat16 / LSumW);

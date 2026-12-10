@@ -283,6 +283,7 @@ var
   LTools: TJSONArray;
   LCfg, LRes: TJSONObject;
 begin
+  SetMultiByteConversionCodePage(CP_UTF8);
   LUrl := GetEnvironmentVariable('PYTHIAN_STUDIO_URL');
   if LUrl = '' then LUrl := 'http://127.0.0.1:18097';
   LAccessKey := GetEnvironmentVariable('PYTHIAN_STUDIO_ACCESS_KEY');

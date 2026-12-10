@@ -1185,8 +1185,8 @@ begin
     finally
       LTools.Free;
     end;
-    AssertTrue(LToolCount = 61, '[v55] MCP tools list exposes 61 tools (got ' + IntToStr(LToolCount) + ')');
-    AssertTrue(StudioMcpServerVersion = '55.0.0', '[v55] MCP server version is 55.0.0');
+    AssertTrue(LToolCount = 62, '[v56] MCP tools list exposes 62 tools (got ' + IntToStr(LToolCount) + ')');
+    AssertTrue(StudioMcpServerVersion = '56.0.0', '[v56] MCP server version is 56.0.0');
     AssertTrue(LFoundWavAudit and LFoundWavCompare and LFoundScoreAudit,
       '[v55] studio_wav_pattern_audit, studio_wav_compare & studio_score_audit schemas registered');
     AssertTrue(LFoundBatchOrch and LFoundBatchAux, '[MCP-04] studio_batch_generate schema exposes orchestration_mode & aux_percussion');

@@ -823,6 +823,11 @@ var
   LRunBarTempos: array of TBarTempoObservations;
   LRunBarFx: array of TBarFxObservations;
   LRunWeights: array of Double;
+  LRunTempoUs: TStyleIntegerArray;
+  LSegIds: TStyleIntegerArray;
+  LSegMedTempoUs: TStyleIntegerArray;
+  LSegMedRms: TStyleDoubleArray;
+  LSegId: Integer;
   LRunRms: array of Double;
   LRunProd: array of TLearnedProductionCorpus;
   LRunMotifs: array of TLearnedMotifBank;
@@ -1504,46 +1509,24 @@ begin
     LReceipt.Add('output_tempo_microseconds', Round(LTempoTotal));
     if LBlendedProfile.Valid then
       LReceipt.Add('acoustic_profile', EncodeStudioAcousticProfile(LBlendedProfile));
-    { Data-first WFC corpus mining: extract bar-level Graph 2 arrangement/texture
-      grammars and 2-bar Graph 3 chord-relative melodic motifs across all admitted
-      windows, blended by operator clip influence weights! }
+    { Data-first WFC corpus mining with universal long-form song-boundary
+      segmentation & Layer 0 Song Archetype clustering (v56 Stage A+B):
+      segment ordered windows at genuine source/tempo/timbre boundaries so
+      each window measures tempo/feel & energy arc strictly relative to its
+      own coherent song segment, never fabricating cross-song transitions! }
     SetLength(LRunProd, Length(LRuns));
     SetLength(LRunMotifs, Length(LRuns));
     SetLength(LRunSourceIdx, Length(LRuns));
-    { Compute per-source median physical window RMS across admitted slices so
-      multi-window / bulk-learned recordings preserve true cross-slice quiet vs
-      climax arc contrast instead of normalizing every 30 s window to arc_pulse. }
-    SetLength(LSrcMedRms, Length(LSources));
-    for I := 0 to High(LSources) do
-    begin
-      LSrcMedRms[I] := 0.0;
-      LSrcRmsCnt := 0;
-      SetLength(LSrcRmsBuf, Length(LRuns));
-      for R := 0 to High(LRuns) do
-        if (LRuns[R].SourceIndex = I) and (LRunRms[R] > 1e-6) then
-        begin
-          LSrcRmsBuf[LSrcRmsCnt] := LRunRms[R];
-          Inc(LSrcRmsCnt);
-        end;
-      if LSrcRmsCnt >= 2 then
-      begin
-        for J := 0 to LSrcRmsCnt - 2 do
-          for K := J + 1 to LSrcRmsCnt - 1 do
-            if LSrcRmsBuf[K] < LSrcRmsBuf[J] then
-            begin
-              LTmpRms := LSrcRmsBuf[J];
-              LSrcRmsBuf[J] := LSrcRmsBuf[K];
-              LSrcRmsBuf[K] := LTmpRms;
-            end;
-        if (LSrcRmsCnt and 1) = 1 then
-          LSrcMedRms[I] := LSrcRmsBuf[LSrcRmsCnt div 2]
-        else
-          LSrcMedRms[I] := 0.5 * (LSrcRmsBuf[(LSrcRmsCnt div 2) - 1] + LSrcRmsBuf[LSrcRmsCnt div 2]);
-      end;
-    end;
+    SetLength(LRunTempoUs, Length(LRuns));
     for R := 0 to High(LRuns) do
     begin
       LRunSourceIdx[R] := LRuns[R].SourceIndex;
+      LRunTempoUs[R] := LRuns[R].Grid.TempoMicroseconds;
+    end;
+    SegmentLongFormWindows(LRunSourceIdx, LRunTempoUs, LRunProfiles, LRunRms,
+      LSegIds, LSegMedTempoUs, LSegMedRms);
+    for R := 0 to High(LRuns) do
+    begin
       LRunLabel := '';
       if (LRuns[R].SourceIndex >= 0) and (LRuns[R].SourceIndex < LRows.Count) and
          (LRows.Objects[LRuns[R].SourceIndex].Find('playlist_item') <> nil) then
@@ -1551,23 +1534,32 @@ begin
       if Pos('/', LRunLabel) > 0 then
         LRunLabel := ExtractFileName(StringReplace(LRunLabel, '/', PathDelim, [rfReplaceAll]));
       if LRunLabel = '' then LRunLabel := 'clip-' + IntToStr(R + 1);
-      if (LRuns[R].SourceIndex >= 0) and (LRuns[R].SourceIndex <= High(LSrcMedRms)) and
-         (LSrcMedRms[LRuns[R].SourceIndex] > 1e-6) and (LRunRms[R] > 1e-6) then
-        LWinRelEnergy := LRunRms[R] / LSrcMedRms[LRuns[R].SourceIndex]
+      LSegId := 0;
+      if R <= High(LSegIds) then LSegId := LSegIds[R];
+      if (LSegId >= 0) and (LSegId <= High(LSegMedRms)) and
+         (LSegMedRms[LSegId] > 1e-6) and (LRunRms[R] > 1e-6) then
+        LWinRelEnergy := LRunRms[R] / LSegMedRms[LSegId]
       else
         LWinRelEnergy := 1.0;
-      LRunProd[R] := LearnProductionCorpusFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel,
-        LRunBarTempos[R], Round(LTempoTotal), LRunBarFx[R], LWinRelEnergy);
+      if (LSegId >= 0) and (LSegId <= High(LSegMedTempoUs)) and (LSegMedTempoUs[LSegId] > 100000) then
+        LRunProd[R] := LearnProductionCorpusFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel,
+          LRunBarTempos[R], LSegMedTempoUs[LSegId], LRunBarFx[R], LWinRelEnergy)
+      else
+        LRunProd[R] := LearnProductionCorpusFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel,
+          LRunBarTempos[R], Round(LTempoTotal), LRunBarFx[R], LWinRelEnergy);
       LRunMotifs[R] := LearnMotifBankFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel);
     end;
     LLearnedStyle := DefaultLearnedStyleGraph;
     LLearnedStyle.Profile := LBlendedProfile;
-    LLearnedStyle.ProductionCorpus := BlendProductionCorpora(LRunProd, LRunWeights);
+    LLearnedStyle.ProductionCorpus := BlendProductionCorporaSegmented(LRunProd, LRunWeights, LSegIds);
     LLearnedStyle.MotifBank := BlendMotifBanks(LRunMotifs, LRunWeights);
     LLearnedStyle.DonorLabel := LLearnedStyle.ProductionCorpus.OriginSummary;
     if LLearnedStyle.DonorLabel = '' then LLearnedStyle.DonorLabel := LLearnedStyle.MotifBank.OriginSummary;
     LLearnedStyle.OrchestrationCorpus := LearnOrchestrationCorpusFromWindows(
       LRunProfiles, LRunProd, LRunWeights, LRunSourceIdx, LLearnedStyle.DonorLabel);
+    LLearnedStyle.Archetypes := BuildSongArchetypesFromWindows(
+      LRunProfiles, LRunProd, LRunMotifs, LRunWeights, LRunSourceIdx, LRunTempoUs,
+      LSegIds, LLearnedStyle.DonorLabel);
     LLearnedStyle.Valid := LLearnedStyle.ProductionCorpus.Valid or LLearnedStyle.MotifBank.Valid or
       LLearnedStyle.OrchestrationCorpus.Valid or LLearnedStyle.Profile.Valid;
     if LLearnedStyle.Valid then

@@ -40,7 +40,7 @@ function EditStudioRetainedNotes(const ACatalogRoot, AJobId: String;
 
 implementation
 
-uses SysUtils, pythian.audio, pythian.music.decisions,
+uses SysUtils, Math, pythian.audio, pythian.music.decisions,
   pythian.wfc.layers, pythian.wfc.percussion, pythian.wfc.instrumental.edit,
   pythian.wfc.instrumental.edit.stream,
   pythian.wfc.instrumental.policy,
@@ -50,7 +50,7 @@ uses SysUtils, pythian.audio, pythian.music.decisions,
   pythian.tools.studio.instrumental.config,
   pythian.tools.studio.instrumental.settings,
   wfc_sequence, wfc_sequence_text, wfc_sequence_graph,
-  wfc_music_voices_graph, wfc_music_ensemble_graph;
+  wfc_music, wfc_music_sequence, wfc_music_ensemble, wfc_music_voices_graph, wfc_music_ensemble_graph;
 
 type
   TStoredMusicalModels = class
@@ -215,7 +215,11 @@ var
   LActualEnd: Int64;
   LPolicies: TInstrumentalProviderPolicies;
   LDefinition: TSemanticStyleDefinition;
-  I: Integer;
+  I, LRole, LTokIdx, LFitNonRest, LStep, LOldMin, LOldMax: Integer;
+  LBoundsRelaxed, LTokenFits: Boolean;
+  LFrameCheck: TWfcMusicEnsembleFrame;
+  LToneCheck: TWfcMusicTone;
+  LRelaxedNotes: TJSONArray;
   procedure Reject(const ADetail, AMessage: String);
   var
     LFailure: TJSONObject;
@@ -253,6 +257,61 @@ begin
     LEdit.MaxBacktracks := 256;
     LEdit.MaxPassBacktracks := 16;
     LModels := TStoredMusicalModels.Create(AMeta, AProgress);
+    { [v56 OBS-CW-09] State-coverage guard for narrow part_pitch_ranges:
+      if an armed melodic role's requested pitch window leaves fewer than 3
+      non-rest learned voice tokens, gently widen the bounds outward (up to
+      +/-6 semitones) so WFC never starves the passage into silence! }
+    LBoundsRelaxed := False;
+    LRelaxedNotes := TJSONArray.Create;
+    try
+      for LRole := 0 to Min(2, High(LEdit.Controls)) do
+      begin
+        if (LRole > High(LEdit.Parts)) or (not LEdit.Parts[LRole]) then Continue;
+        if (LEdit.Controls[LRole].MinimumPitch = 0) and (LEdit.Controls[LRole].MaximumPitch = 127) then Continue;
+        if (LRole > High(LModels.Config.Voices)) or (LModels.Config.Voices[LRole].Model = nil) then Continue;
+        LOldMin := LEdit.Controls[LRole].MinimumPitch;
+        LOldMax := LEdit.Controls[LRole].MaximumPitch;
+        for LStep := 0 to 6 do
+        begin
+          LFitNonRest := 0;
+          for LTokIdx := 0 to LModels.Config.Voices[LRole].Model.PublicTokenCount - 1 do
+          begin
+            LFrameCheck := DecodeWfcMusicEnsembleFrame(LModels.Config.Voices[LRole].Model.PublicTokenAt(LTokIdx));
+            if (Length(LFrameCheck.Voices) <> 1) or (LFrameCheck.Voices[0].Action = wmcaRest) or
+               (Length(LFrameCheck.Voices[0].Tones) = 0) then Continue;
+            LTokenFits := True;
+            for LToneCheck in LFrameCheck.Voices[0].Tones do
+              if (LToneCheck.Pitch < LEdit.Controls[LRole].MinimumPitch) or
+                 (LToneCheck.Pitch > LEdit.Controls[LRole].MaximumPitch) then
+              begin
+                LTokenFits := False;
+                Break;
+              end;
+            if LTokenFits then Inc(LFitNonRest);
+            if LFitNonRest >= 3 then Break;
+          end;
+          if LFitNonRest >= 3 then Break;
+          if LStep < 6 then
+          begin
+            if LEdit.Controls[LRole].MinimumPitch > 0 then
+              Dec(LEdit.Controls[LRole].MinimumPitch);
+            if LEdit.Controls[LRole].MaximumPitch < 127 then
+              Inc(LEdit.Controls[LRole].MaximumPitch);
+          end;
+        end;
+        if (LEdit.Controls[LRole].MinimumPitch <> LOldMin) or
+           (LEdit.Controls[LRole].MaximumPitch <> LOldMax) then
+        begin
+          LBoundsRelaxed := True;
+          LRelaxedNotes.Add(Format('%s:%d..%d->%d..%d',
+            [LModels.Names[LRole], LOldMin, LOldMax,
+             LEdit.Controls[LRole].MinimumPitch, LEdit.Controls[LRole].MaximumPitch]));
+        end;
+      end;
+    except
+      LRelaxedNotes.Free;
+      raise;
+    end;
     if AStyle <> nil then
     begin
       LDefinition := AStyle.CopyDefinition(AProgress);
@@ -322,10 +381,19 @@ begin
     LReportJson.Add('active_passes', TJSONArray.Create);
     for I := 0 to LPasses.Count - 1 do
       LReportJson.Arrays['active_passes'].Add(LPasses[I]);
+    if LBoundsRelaxed then
+    begin
+      LReportJson.Add('pitch_bounds_relaxed', True);
+      LReportJson.Add('relaxed_pitch_ranges', LRelaxedNotes);
+      LRelaxedNotes := nil;
+    end
+    else
+      FreeAndNil(LRelaxedNotes);
     ReportWork(AProgress, 'instrumental_edit_complete', wuItems, 1, 1);
     Result := LResult;
     LResult := nil;
   finally
+    LRelaxedNotes.Free;
     LPasses.Free;
     LResult.Free;
     LWriter.Free;

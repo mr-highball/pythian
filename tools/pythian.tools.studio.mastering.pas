@@ -59,6 +59,10 @@ function SetStudioJobDefaultMaster(const ACatalogRoot: String;
 function DeleteStudioJobMaster(const ACatalogRoot: String;
   const ABody: TJSONObject): TJSONObject;
 
+{ Renames a mastered take's label (up to 160 chars) in masters.json. }
+function RenameStudioJobMaster(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+
 { Opens a verified SHA256 mastered WAV stream for HTTP 206 Range streaming or download. }
 function OpenStudioMasterAudio(const ACatalogRoot, AJobId, AMasterId: String;
   out AHash, ALabel: String): TStream;
@@ -427,9 +431,10 @@ var
   LWriter: TListeningAssetWriter;
   LHash, LLabel: String;
   LRep: TMasteringReport;
-  LAsset, LEntry, LMetrics, LManifest: TJSONObject;
+  LAsset, LEntry, LMetrics, LManifest, LJobMeta: TJSONObject;
   LMastersArr: TJSONArray;
-  LNowMs: Int64;
+  LNowMs, LScoreFrames: Int64;
+  LWavDurSec, LScoreDurSec, LTailDurSec: Double;
 begin
   LInStream := nil;
   LReader := nil;
@@ -478,6 +483,28 @@ begin
         LEntry.Add('sample_rate', LAsset.Integers['sample_rate']);
         LEntry.Add('channels', LAsset.Integers['channels']);
         LEntry.Add('frame_count', LAsset.Int64s['frames']);
+        LWavDurSec := Round((Double(LAsset.Int64s['frames']) / Max(1.0, Double(LAsset.Integers['sample_rate']))) * 1000.0) / 1000.0;
+        LScoreDurSec := LWavDurSec;
+        LScoreFrames := 0;
+        try
+          LJobMeta := ReadStudioJob(FCatalogRoot, FJobId);
+          try
+            if (LJobMeta.Find('results') <> nil) and (LJobMeta.Find('results').JSONType = jtObject) and
+               (LJobMeta.Objects['results'].Find('decisions') <> nil) and
+               (LJobMeta.Objects['results'].Find('decisions').JSONType = jtObject) then
+              LScoreFrames := LJobMeta.Objects['results'].Objects['decisions'].Get('music_frames', Int64(0));
+            if LScoreFrames > 0 then
+              LScoreDurSec := Round((Double(LScoreFrames) / Max(1.0, Double(LAsset.Integers['sample_rate']))) * 1000.0) / 1000.0;
+          finally
+            LJobMeta.Free;
+          end;
+        except
+          LScoreDurSec := LWavDurSec;
+        end;
+        LTailDurSec := Max(0.0, Round((LWavDurSec - LScoreDurSec) * 1000.0) / 1000.0);
+        LEntry.Add('score_duration_sec', LScoreDurSec);
+        LEntry.Add('wav_duration_sec', LWavDurSec);
+        LEntry.Add('tail_duration_sec', LTailDurSec);
         LEntry.Add('settings', EncodeMasteringSettings(LRep.Plan.Settings));
 
         LMetrics := TJSONObject.Create;
@@ -573,7 +600,7 @@ begin
   LSeq := InterlockedIncrement(GMasterSeq);
   LMasterId := 'master-' + IntToStr(LNowMs) + '-' + IntToStr(LSeq);
   LTaskId := 'mtask-' + IntToStr(LNowMs) + '-' + IntToStr(LSeq);
-  LLabel := Copy(Trim(ABody.Get('label', '')), 1, 80);
+  LLabel := Copy(Trim(ABody.Get('label', '')), 1, 160);
   LSettings := ParseRequestedSettings(ABody, Cardinal(LNowMs and $FFFFFFFF) xor Cardinal((LSeq * 2654435761) and $FFFFFFFF));
   LProf := LoadJobSourceAcousticProfile(ACatalogRoot, LJobId);
 
@@ -739,6 +766,49 @@ begin
         LManifest.Delete('default_master_id');
         LManifest.Add('default_master_id', '');
       end;
+      ReplaceStudioJSON(MastersManifestPath(ACatalogRoot, LJobId), LManifest);
+      Result := TJSONObject(LManifest.Clone);
+    finally
+      LManifest.Free;
+    end;
+  finally
+    GMasterLock.Release;
+  end;
+end;
+
+function RenameStudioJobMaster(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LJobId, LMasterId, LLabel: String;
+  LManifest: TJSONObject;
+  LArr: TJSONArray;
+  I: Integer;
+  LFound: Boolean;
+begin
+  if ABody = nil then
+    raise EAudio.Create('Master rename payload is required');
+  LJobId := Trim(ABody.Get('job_id', ''));
+  LMasterId := Trim(ABody.Get('master_id', ''));
+  LLabel := Copy(Trim(ABody.Get('label', '')), 1, 160);
+  if (LJobId = '') or (LMasterId = '') or (LLabel = '') then
+    raise EAudio.Create('job_id, master_id, and non-empty label are required');
+
+  GMasterLock.Acquire;
+  try
+    LManifest := ReadStudioJobMastersManifest(ACatalogRoot, LJobId);
+    try
+      LArr := LManifest.Arrays['masters'];
+      LFound := False;
+      for I := 0 to LArr.Count - 1 do
+        if (LArr[I].JSONType = jtObject) and
+           (LArr.Objects[I].Get('master_id', '') = LMasterId) then
+        begin
+          LArr.Objects[I].Strings['label'] := LLabel;
+          LFound := True;
+          Break;
+        end;
+      if not LFound then
+        raise EAudio.Create('Master version not found: ' + LMasterId);
       ReplaceStudioJSON(MastersManifestPath(ACatalogRoot, LJobId), LManifest);
       Result := TJSONObject(LManifest.Clone);
     finally

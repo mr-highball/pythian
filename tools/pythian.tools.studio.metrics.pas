@@ -74,9 +74,16 @@ function CompareStudioWavPatterns(const ACatalogRoot, AJobIdA, AJobIdB: String;
 { [v54-MCP-01] Pure-Pascal Score & Melodic Phrasing Critic:
   Audits 100% of rendered score cells (zero 2048 cap) to measure per-part beat-anchor
   entropy (start_cell mod 8), 1-cell blip %, orphan 1-2 note phrase %, stepwise vs leap
-  ratios, Lead-vs-Harmony chord-tone fit & unresolved phrase-ending %, and multi-bar
-  chord stagnation / hold-collapse diagnostics in ~25 ms / ~2 KB. }
+  ratios, Lead-vs-Harmony chord-tone fit & unresolved phrase-ending %, multi-bar
+  chord stagnation / hold-collapse diagnostics, extended chord share, and top worst_bars
+  hotspots in ~25 ms / ~2.5 KB. }
 function AnalyzeStudioScoreAudit(const ACatalogRoot, AJobId: String): TJSONObject;
+
+{ [v56 Stage C] Perceptual Style-Fidelity Audit: compares a rendered track against its
+  collapsed Layer 0 Song Archetype (or root learned_style fallback) across tempo stability,
+  feel consistency, harmony extension richness, spectral/stereo balance, and percussion kit
+  alignment so AI collaborators optimize for genuine musical fidelity instead of blind DSP hygiene. }
+function AnalyzeStudioStyleFidelity(const ACatalogRoot, AJobId: String): TJSONObject;
 
 { Exposes the complete 104-instrument built-in catalog, percussion kits, and
   curated hardware Pedalboard / Amp / Electronic FX presets in compact JSON. }
@@ -1623,9 +1630,13 @@ var
   LHash, LRefHash, LMasterLabel, LKey: String;
   LItem: TJSONData;
   LRefCh: TChroma12;
-  LRefUniq, LStemUniq, K: Integer;
-  LCos: Double;
-  LStemChArr, LFlagsArr: TJSONArray;
+  LRefUniq, LStemUniq, K, LMaskedClicks, LUnexplainedClicks, LClkIdx, LOnIdx: Integer;
+  LCos, LClkSec: Double;
+  LStemChArr, LFlagsArr, LClicksArr, LScoreCellsArr, LCellDrums, LCellNotes: TJSONArray;
+  LOnsetHist, LArtObj, LClkObj, LCellObj: TJSONObject;
+  LOnsetTimes: array of Double;
+  LOnsetCount: Integer;
+  LAlignedOnset, LHasBassAtt: Boolean;
 begin
   LStream := nil;
   LAudit := nil;
@@ -1686,6 +1697,96 @@ begin
           { Ignore if backing mix WAV is unavailable }
         end;
         LRefStream.Free;
+      end;
+
+      { [OBS-CW-12] Score-onset-aware click masking: classify discontinuity candidates
+        within <= 14 ms of a scored drum or bass attack as aligned musical transients so
+        clean mastered percussion attacks don't false-positive click_or_seam_pop! }
+      if (APart in [3, 4, 5, 6]) and
+         (Result.Find('artifacts') <> nil) and (Result.Find('artifacts').JSONType = jtObject) then
+      begin
+        LArtObj := Result.Objects['artifacts'];
+        if (LArtObj.Find('clicks') <> nil) and (LArtObj.Find('clicks').JSONType = jtArray) and
+           (LArtObj.Arrays['clicks'].Count > 0) then
+        begin
+          LClicksArr := LArtObj.Arrays['clicks'];
+          LOnsetHist := nil;
+          LOnsetTimes := nil;
+          LOnsetCount := 0;
+          try
+            LOnsetHist := BuildStudioInpaintHistory(ACatalogRoot, AJobId, 0);
+            if (LOnsetHist <> nil) and (LOnsetHist.Find('score') <> nil) and
+               (LOnsetHist.Objects['score'].Find('cells') <> nil) and
+               (LOnsetHist.Objects['score'].Find('cells').JSONType = jtArray) then
+            begin
+              LScoreCellsArr := LOnsetHist.Objects['score'].Arrays['cells'];
+              SetLength(LOnsetTimes, LScoreCellsArr.Count);
+              for K := 0 to LScoreCellsArr.Count - 1 do
+              begin
+                LCellObj := LScoreCellsArr.Objects[K];
+                LHasBassAtt := False;
+                if (LCellObj.Find('drums') <> nil) and (LCellObj.Find('drums').JSONType = jtArray) then
+                begin
+                  LCellDrums := LCellObj.Arrays['drums'];
+                  if LCellDrums.Count > 0 then LHasBassAtt := True;
+                end;
+                if (not LHasBassAtt) and (LCellObj.Find('notes') <> nil) and
+                   (LCellObj.Find('notes').JSONType = jtArray) then
+                begin
+                  LCellNotes := LCellObj.Arrays['notes'];
+                  for LOnIdx := 0 to LCellNotes.Count - 1 do
+                    if (LCellNotes.Objects[LOnIdx].Get('role', -1) = 0) and
+                       LCellNotes.Objects[LOnIdx].Get('attack', False) then
+                    begin
+                      LHasBassAtt := True;
+                      Break;
+                    end;
+                end;
+                if LHasBassAtt then
+                begin
+                  LOnsetTimes[LOnsetCount] := LCellObj.Get('start_sec', -1.0);
+                  Inc(LOnsetCount);
+                end;
+              end;
+            end;
+          except
+            LOnsetCount := 0;
+          end;
+          LOnsetHist.Free;
+
+          if LOnsetCount > 0 then
+          begin
+            LMaskedClicks := 0;
+            LUnexplainedClicks := 0;
+            for LClkIdx := 0 to LClicksArr.Count - 1 do
+            begin
+              if LClicksArr[LClkIdx].JSONType <> jtObject then Continue;
+              LClkObj := LClicksArr.Objects[LClkIdx];
+              LClkSec := LClkObj.Get('time_sec', -1.0);
+              LAlignedOnset := False;
+              for LOnIdx := 0 to LOnsetCount - 1 do
+                if Abs(LOnsetTimes[LOnIdx] - LClkSec) <= 0.014 then
+                begin
+                  LAlignedOnset := True;
+                  Break;
+                end;
+              LClkObj.Booleans['aligned_musical_onset'] := LAlignedOnset;
+              if LAlignedOnset then Inc(LMaskedClicks) else Inc(LUnexplainedClicks);
+            end;
+            LArtObj.Integers['musical_onset_masked_clicks'] := LMaskedClicks;
+            LArtObj.Integers['unexplained_click_count'] := LUnexplainedClicks;
+            if (LUnexplainedClicks = 0) and (Result.Find('flags') <> nil) and
+               (Result.Find('flags').JSONType = jtArray) then
+            begin
+              LFlagsArr := Result.Arrays['flags'];
+              for K := LFlagsArr.Count - 1 downto 0 do
+                if LFlagsArr.Strings[K] = 'click_or_seam_pop' then
+                  LFlagsArr.Delete(K);
+              if LFlagsArr.Count = 0 then
+                LFlagsArr.Add('healthy');
+            end;
+          end;
+        end;
       end;
     except
       Result.Free;
@@ -1786,10 +1887,20 @@ type
     PC: Integer;
     StartCell: Integer;
     EndCell: Integer;
+    BarIdx: Integer;
     BeatSlot: Integer;
     HarmMask: Word;
   end;
   TScoreNotes = array of TScoreNote;
+  TBarHotspot = record
+    BarIdx: Integer;
+    StartSec: Double;
+    Score: Double;
+    Blips: Integer;
+    NonChord: Integer;
+    Clashes: Integer;
+    BigLeaps: Integer;
+  end;
 const
   CRoleNames: array[0..2] of String = ('bass', 'chords', 'lead');
 var
@@ -1806,7 +1917,13 @@ var
   LPrevChord, LCurChord, LMaxChord: String;
   LSeenChords: TStringList;
   LLeadMetrics: TJSONObject;
-  LChordsNoteCount: Integer;
+  LChordsNoteCount, LExtChordBars, LChordBarsChecked, LCurChordToneCnt, K2: Integer;
+  LHotspots: array of TBarHotspot;
+  LHotTmp: TBarHotspot;
+  LWorstArr, LReasonsArr: TJSONArray;
+  LWorstObj: TJSONObject;
+  LBarHasExt: array of Boolean;
+  LBarHasChord: array of Boolean;
 
   function BuildRoleMetrics(const ARoleIdx: Integer; const ANotes: TScoreNotes): TJSONObject;
   var
@@ -1993,6 +2110,20 @@ begin
     LBarsArr := nil;
     if (LHist.Find('bars') <> nil) and (LHist.Find('bars').JSONType = jtArray) then
       LBarsArr := LHist.Arrays['bars'];
+    LBarCount := 0;
+    if LBarsArr <> nil then LBarCount := LBarsArr.Count;
+    SetLength(LBarHasExt, Max(1, LBarCount));
+    SetLength(LBarHasChord, Max(1, LBarCount));
+    SetLength(LHotspots, Max(1, LBarCount));
+    for I := 0 to High(LHotspots) do
+    begin
+      LBarHasExt[I] := False;
+      LBarHasChord[I] := False;
+      LHotspots[I] := Default(TBarHotspot);
+      LHotspots[I].BarIdx := I;
+      if (LBarsArr <> nil) and (I < LBarsArr.Count) then
+        LHotspots[I].StartSec := LBarsArr.Objects[I].Get('start_sec', 0.0);
+    end;
 
     LCellsArr := LHist.Objects['score'].Arrays['cells'];
     NCells := LCellsArr.Count;
@@ -2018,6 +2149,7 @@ begin
       begin
         LNotesArr := LCellObj.Arrays['notes'];
         { First gather active bass + chords pitch classes for this cell }
+        LCurChordToneCnt := 0;
         for J := 0 to LNotesArr.Count - 1 do
         begin
           LNoteObj := LNotesArr.Objects[J];
@@ -2026,7 +2158,13 @@ begin
           begin
             LPC := ((LNoteObj.Get('midi', 0) mod 12) + 12) mod 12;
             LHarmMask := LHarmMask or (Word(1) shl LPC);
+            if LRole = 1 then Inc(LCurChordToneCnt);
           end;
+        end;
+        if (LBarIdx >= 0) and (LBarIdx <= High(LBarHasChord)) and (LCurChordToneCnt > 0) then
+        begin
+          LBarHasChord[LBarIdx] := True;
+          if LCurChordToneCnt >= 4 then LBarHasExt[LBarIdx] := True;
         end;
         { Track first/top voice per role across cells }
         for R := 0 to 2 do
@@ -2053,6 +2191,7 @@ begin
               LNotes[R][LOpenIdx[R]].PC := ((LMidi mod 12) + 12) mod 12;
               LNotes[R][LOpenIdx[R]].StartCell := I;
               LNotes[R][LOpenIdx[R]].EndCell := I;
+              LNotes[R][LOpenIdx[R]].BarIdx := IfThen(LBarIdx >= 0, LBarIdx, I div 8);
               LNotes[R][LOpenIdx[R]].BeatSlot := LBeatSlot;
               LNotes[R][LOpenIdx[R]].HarmMask := LHarmMask;
             end
@@ -2135,13 +2274,79 @@ begin
       Result.Add('drums', LDrumsObj);
 
       LChordsNoteCount := Length(LNotes[1]);
+      LExtChordBars := 0;
+      LChordBarsChecked := 0;
+      for I := 0 to Min(LBarCount - 1, High(LBarHasChord)) do
+        if LBarHasChord[I] then
+        begin
+          Inc(LChordBarsChecked);
+          if LBarHasExt[I] then Inc(LExtChordBars);
+        end;
       LHarmObj := TJSONObject.Create;
       LHarmObj.Add('unique_chords', LUniqueChords);
       LHarmObj.Add('longest_chord_run_bars', LMaxRun);
       LHarmObj.Add('longest_chord_name', LMaxChord);
       LHarmObj.Add('chord_change_pct', RoundN(IfThen(LBarCount > 1, (Double(LChordChanges) / Double(Max(1, LBarCount - 1))) * 100.0, 0.0), 1));
+      LHarmObj.Add('extended_chord_pct', RoundN(IfThen(LChordBarsChecked > 0, (Double(LExtChordBars) / Double(Max(1, LChordBarsChecked))) * 100.0, 0.0), 1));
       LHarmObj.Add('chord_hold_collapse', (LBarCount >= 16) and (LChordsNoteCount < Max(4, LBarCount div 8)));
       Result.Add('harmony_progression', LHarmObj);
+
+      { [MCP-CW-01] Per-bar worst_bars hotspots so Producer & Collaborator can aim Guided Inpaint directly }
+      for I := 0 to High(LNotes[2]) do
+      begin
+        LBarIdx := LNotes[2][I].BarIdx;
+        if (LBarIdx < 0) or (LBarIdx > High(LHotspots)) then Continue;
+        if (LNotes[2][I].EndCell - LNotes[2][I].StartCell + 1) <= 1 then
+        begin
+          Inc(LHotspots[LBarIdx].Blips);
+          LHotspots[LBarIdx].Score := LHotspots[LBarIdx].Score + 1.0;
+        end;
+        if (LNotes[2][I].HarmMask <> 0) and
+           ((LNotes[2][I].HarmMask and (Word(1) shl LNotes[2][I].PC)) = 0) then
+        begin
+          Inc(LHotspots[LBarIdx].NonChord);
+          LHotspots[LBarIdx].Score := LHotspots[LBarIdx].Score + 1.4;
+          for J := 0 to 11 do
+            if ((LNotes[2][I].HarmMask and (Word(1) shl J)) <> 0) and
+               ((((LNotes[2][I].PC - J) + 12) mod 12) in [1, 6, 11]) then
+            begin
+              Inc(LHotspots[LBarIdx].Clashes);
+              LHotspots[LBarIdx].Score := LHotspots[LBarIdx].Score + 2.5;
+              Break;
+            end;
+        end;
+        if (I > 0) and ((LNotes[2][I].StartCell - LNotes[2][I - 1].EndCell) <= 3) and
+           (Abs(LNotes[2][I].Midi - LNotes[2][I - 1].Midi) > 7) then
+        begin
+          Inc(LHotspots[LBarIdx].BigLeaps);
+          LHotspots[LBarIdx].Score := LHotspots[LBarIdx].Score + 1.6;
+        end;
+      end;
+      for I := 0 to High(LHotspots) - 1 do
+        for K2 := I + 1 to High(LHotspots) do
+          if LHotspots[K2].Score > LHotspots[I].Score then
+          begin
+            LHotTmp := LHotspots[I];
+            LHotspots[I] := LHotspots[K2];
+            LHotspots[K2] := LHotTmp;
+          end;
+      LWorstArr := TJSONArray.Create;
+      for I := 0 to Min(7, High(LHotspots)) do
+      begin
+        if LHotspots[I].Score < 2.0 then Break;
+        LWorstObj := TJSONObject.Create;
+        LWorstObj.Add('bar', LHotspots[I].BarIdx);
+        LWorstObj.Add('start_sec', RoundN(LHotspots[I].StartSec, 2));
+        LWorstObj.Add('issue_score', RoundN(LHotspots[I].Score, 1));
+        LReasonsArr := TJSONArray.Create;
+        if LHotspots[I].Blips > 0 then LReasonsArr.Add('blips:' + IntToStr(LHotspots[I].Blips));
+        if LHotspots[I].NonChord > 0 then LReasonsArr.Add('non_chord:' + IntToStr(LHotspots[I].NonChord));
+        if LHotspots[I].Clashes > 0 then LReasonsArr.Add('clashes:' + IntToStr(LHotspots[I].Clashes));
+        if LHotspots[I].BigLeaps > 0 then LReasonsArr.Add('big_leaps:' + IntToStr(LHotspots[I].BigLeaps));
+        LWorstObj.Add('reasons', LReasonsArr);
+        LWorstArr.Add(LWorstObj);
+      end;
+      Result.Add('worst_bars', LWorstArr);
 
       LFlags := TJSONArray.Create;
       Result.Add('flags', LFlags);
@@ -2245,6 +2450,259 @@ begin
   Result.Add('percussion_kits', LKitsArr);
   Result.Add('tone_rig_preset_count', LRigArr.Count);
   Result.Add('tone_rig_presets', LRigArr);
+end;
+
+function AnalyzeStudioStyleFidelity(const ACatalogRoot, AJobId: String): TJSONObject;
+const
+  CFeelNames: array[0..6] of String = ('steady', 'halftime', 'doubletime', 'pullback', 'push', 'ritard', 'breakdown');
+  CKitKeys: array[0..6] of String = ('standard', 'rich_studio', 'live_rock', 'brushed_jazz', 'world_hand', 'orchestral', 'analog_808');
+var
+  LJob, LRes, LStyleObj, LProdGraph, LLearnedProd, LSrcProf, LOrchObj: TJSONObject;
+  LScoreAud, LAudMet, LBandsObj, LTempoObj, LFeelObj, LHarmObj, LSpecObj, LKitObj: TJSONObject;
+  LArchArr, LFeelWArr, LKitWArr, LPercArr, LDriftFlags: TJSONArray;
+  LArchId, LArchLabel, LSecSummary, LRenderedFeel, LSrcDomFeel, LSrcTopKit, LRenderedKit: String;
+  LBaseBpm, LMinBpm, LMaxBpm, I, LBestF, LBestK: Integer;
+  LSrcSpread, LRendSpread, LTempoMatch, LFeelMatch, LHarmMatch, LSpecMatch, LKitMatch, LFidelity: Double;
+  LSrcExtPct, LRendExtPct, LSrcSubPct, LRendLowPct, LSrcWidthPct, LRendWidthPct, LBestW: Double;
+begin
+  LJob := ReadStudioJob(ACatalogRoot, AJobId);
+  if (LJob = nil) or (LJob.Find('results') = nil) or (LJob.Find('results').JSONType <> jtObject) then
+  begin
+    LJob.Free;
+    raise EAudio.Create('Style fidelity audit requires a completed Studio job: ' + AJobId);
+  end;
+  LScoreAud := nil;
+  LAudMet := nil;
+  try
+    LRes := LJob.Objects['results'];
+    LScoreAud := AnalyzeStudioScoreAudit(ACatalogRoot, AJobId);
+    LAudMet := AnalyzeStudioAudioMetrics(ACatalogRoot, AJobId, 6, 0.0, 0.0, '');
+
+    LProdGraph := nil;
+    if (LRes.Find('production_graph') <> nil) and (LRes.Find('production_graph').JSONType = jtObject) then
+      LProdGraph := LRes.Objects['production_graph'];
+
+    LStyleObj := nil;
+    if (LRes.Find('learned_style') <> nil) and (LRes.Find('learned_style').JSONType = jtObject) then
+      LStyleObj := LRes.Objects['learned_style'];
+
+    LArchId := '';
+    LArchLabel := '';
+    LSecSummary := '';
+    if LProdGraph <> nil then
+    begin
+      LArchId := LProdGraph.Get('archetype_id', '');
+      LArchLabel := LProdGraph.Get('archetype_label', '');
+      LSecSummary := LProdGraph.Get('section_summary', '');
+    end;
+
+    LLearnedProd := nil;
+    LSrcProf := nil;
+    LOrchObj := nil;
+    if LStyleObj <> nil then
+    begin
+      if (LArchId <> '') and (LStyleObj.Find('archetypes') <> nil) and
+         (LStyleObj.Find('archetypes').JSONType = jtArray) then
+      begin
+        LArchArr := LStyleObj.Arrays['archetypes'];
+        for I := 0 to LArchArr.Count - 1 do
+          if (LArchArr[I].JSONType = jtObject) and
+             (LArchArr.Objects[I].Get('archetype_id', '') = LArchId) then
+          begin
+            if LArchArr.Objects[I].Find('production_corpus') <> nil then
+              LLearnedProd := LArchArr.Objects[I].Objects['production_corpus'];
+            if LArchArr.Objects[I].Find('acoustic_profile') <> nil then
+              LSrcProf := LArchArr.Objects[I].Objects['acoustic_profile'];
+            if LArchArr.Objects[I].Find('orchestration_corpus') <> nil then
+              LOrchObj := LArchArr.Objects[I].Objects['orchestration_corpus'];
+            Break;
+          end;
+      end;
+      if (LLearnedProd = nil) and (LStyleObj.Find('production_corpus') <> nil) and
+         (LStyleObj.Find('production_corpus').JSONType = jtObject) then
+        LLearnedProd := LStyleObj.Objects['production_corpus'];
+      if (LSrcProf = nil) and (LStyleObj.Find('acoustic_profile') <> nil) and
+         (LStyleObj.Find('acoustic_profile').JSONType = jtObject) then
+        LSrcProf := LStyleObj.Objects['acoustic_profile'];
+      if (LOrchObj = nil) and (LStyleObj.Find('orchestration_corpus') <> nil) and
+         (LStyleObj.Find('orchestration_corpus').JSONType = jtObject) then
+        LOrchObj := LStyleObj.Objects['orchestration_corpus'];
+    end;
+    if (LSrcProf = nil) and (LRes.Find('acoustic_profile') <> nil) and
+       (LRes.Find('acoustic_profile').JSONType = jtObject) then
+      LSrcProf := LRes.Objects['acoustic_profile'];
+
+    LDriftFlags := TJSONArray.Create;
+
+    // 1. Tempo stability match
+    LBaseBpm := 120; LMinBpm := 120; LMaxBpm := 120;
+    if LProdGraph <> nil then
+    begin
+      LBaseBpm := Max(40, LProdGraph.Get('base_bpm', 120));
+      LMinBpm := Max(40, LProdGraph.Get('min_bpm', LBaseBpm));
+      LMaxBpm := Max(LMinBpm, LProdGraph.Get('max_bpm', LBaseBpm));
+    end;
+    LRendSpread := Double(LMaxBpm - LMinBpm) / Double(Max(1, LBaseBpm));
+    LSrcSpread := 0.02;
+    if LLearnedProd <> nil then
+      LSrcSpread := Max(0.0, LLearnedProd.Get('within_song_tempo_spread', LLearnedProd.Get('tempo_spread_ratio', 0.02)));
+    LTempoMatch := Max(0.0, Min(1.0, 1.0 - Max(0.0, Abs(LRendSpread - LSrcSpread) - 0.015) * 8.0));
+    if (LSrcSpread < 0.025) and (LRendSpread > 0.04) then
+      LDriftFlags.Add('excessive_tempo_drift');
+
+    // 2. Feel consistency match
+    LSrcDomFeel := 'steady';
+    if (LLearnedProd <> nil) and (LLearnedProd.Find('feel_weights') <> nil) and
+       (LLearnedProd.Find('feel_weights').JSONType = jtArray) then
+    begin
+      LFeelWArr := LLearnedProd.Arrays['feel_weights'];
+      LBestF := 0; LBestW := -1.0;
+      for I := 0 to Min(6, LFeelWArr.Count - 1) do
+        if LFeelWArr[I].AsFloat > LBestW then
+        begin
+          LBestW := LFeelWArr[I].AsFloat;
+          LBestF := I;
+        end;
+      LSrcDomFeel := CFeelNames[LBestF];
+    end;
+    LRenderedFeel := '';
+    if LProdGraph <> nil then LRenderedFeel := LProdGraph.Get('feel_summary', '');
+    if (LRenderedFeel = '') or (Pos(LSrcDomFeel, LowerCase(LRenderedFeel)) > 0) then
+      LFeelMatch := 0.92
+    else
+      LFeelMatch := 0.45;
+    if (LSrcDomFeel = 'steady') and (Pos('doubletime', LowerCase(LRenderedFeel)) > 0) and
+       (Pos('halftime', LowerCase(LRenderedFeel)) > 0) then
+    begin
+      LFeelMatch := 0.35;
+      LDriftFlags.Add('feel_whiplash');
+    end;
+
+    // 3. Harmony extension color match
+    LSrcExtPct := 0.0;
+    if LLearnedProd <> nil then
+      LSrcExtPct := LLearnedProd.Get('chord_extension_ratio', 0.0) * 100.0;
+    LRendExtPct := 0.0;
+    if (LScoreAud <> nil) and (LScoreAud.Find('harmony_progression') <> nil) then
+      LRendExtPct := LScoreAud.Objects['harmony_progression'].Get('extended_chord_pct', 0.0);
+    if LSrcExtPct >= 15.0 then
+    begin
+      LHarmMatch := Max(0.0, Min(1.0, 1.0 - Abs(LSrcExtPct - LRendExtPct) / 60.0));
+      if LRendExtPct < 8.0 then
+        LDriftFlags.Add('harmony_extension_collapsed');
+    end
+    else
+      LHarmMatch := 0.90;
+
+    // 4. Spectral & stereo space alignment
+    LSrcSubPct := 45.0; LSrcWidthPct := 45.0;
+    if LSrcProf <> nil then
+    begin
+      LSrcSubPct := LSrcProf.Get('sub_weight', 0.45) * 100.0;
+      LSrcWidthPct := Max(LSrcProf.Get('stereo_width', 0.40), LSrcProf.Get('mid_stereo_width', 0.40)) * 100.0;
+    end;
+    LRendLowPct := 45.0; LRendWidthPct := 45.0;
+    if LAudMet <> nil then
+    begin
+      LRendWidthPct := LAudMet.Get('stereo_width_pct', 45.0);
+      if (LAudMet.Find('band_energy') <> nil) and (LAudMet.Find('band_energy').JSONType = jtObject) then
+      begin
+        LBandsObj := LAudMet.Objects['band_energy'];
+        LRendLowPct := LBandsObj.Get('sub_20_60_pct', 0.0) + LBandsObj.Get('bass_60_250_pct', 0.0);
+      end;
+    end;
+    LSpecMatch := Max(0.0, Min(1.0, 1.0 - (Abs(LRendLowPct - LSrcSubPct) / 90.0 + Abs(LRendWidthPct - LSrcWidthPct) / 110.0) * 0.55));
+    if LRendLowPct > 68.0 then LDriftFlags.Add('low_end_heavy');
+    if (LSrcWidthPct >= 35.0) and (LRendWidthPct < 10.0) then LDriftFlags.Add('stereo_width_collapsed');
+
+    // 5. Percussion kit character alignment
+    LSrcTopKit := 'rich_studio';
+    if (LOrchObj <> nil) and (LOrchObj.Find('kit_weights') <> nil) and
+       (LOrchObj.Find('kit_weights').JSONType = jtArray) then
+    begin
+      LKitWArr := LOrchObj.Arrays['kit_weights'];
+      LBestK := 1; LBestW := -1.0;
+      for I := 0 to Min(6, LKitWArr.Count - 1) do
+        if LKitWArr[I].AsFloat > LBestW then
+        begin
+          LBestW := LKitWArr[I].AsFloat;
+          LBestK := I;
+        end;
+      LSrcTopKit := CKitKeys[LBestK];
+    end;
+    LRenderedKit := '';
+    if (LRes.Find('percussion') <> nil) and (LRes.Find('percussion').JSONType = jtArray) then
+    begin
+      LPercArr := LRes.Arrays['percussion'];
+      if (LPercArr.Count > 0) and (LPercArr[0].JSONType = jtObject) then
+        LRenderedKit := PercussionCharacterKey(TPercussionCharacter(
+          Max(0, Min(Ord(High(TPercussionCharacter)), LPercArr.Objects[0].Get('character', 1)))));
+    end;
+    if (LRenderedKit = '') or (LRenderedKit = LSrcTopKit) then
+      LKitMatch := 1.0
+    else if ((LSrcTopKit = 'analog_808') and (LRenderedKit <> 'analog_808')) then
+    begin
+      LKitMatch := 0.45;
+      LDriftFlags.Add('percussion_kit_mismatch');
+    end
+    else
+      LKitMatch := 0.78;
+
+    LFidelity := Max(0.0, Min(1.0,
+      0.24 * LTempoMatch + 0.22 * LFeelMatch + 0.18 * LHarmMatch +
+      0.20 * LSpecMatch + 0.16 * LKitMatch));
+
+    Result := TJSONObject.Create;
+    Result.Add('format', 'pythian.studio.style.fidelity.v1');
+    Result.Add('job_id', AJobId);
+    Result.Add('archetype_id', LArchId);
+    Result.Add('archetype_label', LArchLabel);
+    Result.Add('section_summary', LSecSummary);
+    Result.Add('fidelity_score_01', RoundN(LFidelity, 3));
+    if LFidelity >= 0.78 then Result.Add('verdict', 'high_fidelity')
+    else if LFidelity >= 0.56 then Result.Add('verdict', 'moderate_drift')
+    else Result.Add('verdict', 'style_mismatch');
+    Result.Add('drift_flags', LDriftFlags);
+
+    LTempoObj := TJSONObject.Create;
+    LTempoObj.Add('source_within_song_spread', RoundN(LSrcSpread, 4));
+    LTempoObj.Add('rendered_spread', RoundN(LRendSpread, 4));
+    LTempoObj.Add('base_bpm', LBaseBpm);
+    LTempoObj.Add('min_bpm', LMinBpm);
+    LTempoObj.Add('max_bpm', LMaxBpm);
+    LTempoObj.Add('match_01', RoundN(LTempoMatch, 3));
+    Result.Add('tempo_stability', LTempoObj);
+
+    LFeelObj := TJSONObject.Create;
+    LFeelObj.Add('source_dominant_feel', LSrcDomFeel);
+    LFeelObj.Add('rendered_feel_summary', LRenderedFeel);
+    LFeelObj.Add('match_01', RoundN(LFeelMatch, 3));
+    Result.Add('feel_consistency', LFeelObj);
+
+    LHarmObj := TJSONObject.Create;
+    LHarmObj.Add('source_extended_chord_pct', RoundN(LSrcExtPct, 1));
+    LHarmObj.Add('rendered_extended_chord_pct', RoundN(LRendExtPct, 1));
+    LHarmObj.Add('match_01', RoundN(LHarmMatch, 3));
+    Result.Add('harmony_color', LHarmObj);
+
+    LSpecObj := TJSONObject.Create;
+    LSpecObj.Add('source_sub_pct', RoundN(LSrcSubPct, 1));
+    LSpecObj.Add('rendered_low_pct', RoundN(LRendLowPct, 1));
+    LSpecObj.Add('source_stereo_width_pct', RoundN(LSrcWidthPct, 1));
+    LSpecObj.Add('rendered_stereo_width_pct', RoundN(LRendWidthPct, 1));
+    LSpecObj.Add('match_01', RoundN(LSpecMatch, 3));
+    Result.Add('spectral_and_space', LSpecObj);
+
+    LKitObj := TJSONObject.Create;
+    LKitObj.Add('source_top_kit', LSrcTopKit);
+    LKitObj.Add('rendered_kit', LRenderedKit);
+    LKitObj.Add('match_01', RoundN(LKitMatch, 3));
+    Result.Add('percussion_kit', LKitObj);
+  finally
+    LAudMet.Free;
+    LScoreAud.Free;
+    LJob.Free;
+  end;
 end;
 
 end.

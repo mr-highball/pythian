@@ -1614,7 +1614,8 @@ begin
           end;
           LVoice.SourceFactory := FFactories[LIndex];
           LVoice.CutoffHz := Min(ASampleRate * 0.42, Max(ASettings.CutoffHz, 2600.0));
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.78);
+          { [OBS-CW-05] Headroom-calibrated kick body avoids raw stem clipping while preserving punch }
+          LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 1.62, 1.48));
           LVoice.Envelope.AttackSeconds := 0.0005;
           LVoice.Envelope.SustainLevel := 0.0;
           LVoice.Envelope.ReleaseSeconds := Max(0.032, ASettings.ReleaseSeconds);
@@ -1633,7 +1634,7 @@ begin
           LVoice.BiquadKind := bkBandPass;
           LVoice.BiquadQ := 1.15;
           LVoice.CutoffHz := Min(142.0, ASampleRate * 0.35);
-          LVoice.Gain := ClampVoiceGain(ASettings.Gain * 1.18);
+          LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 1.12, 1.00));
           LVoice.Envelope.AttackSeconds := 0.0005;
           LVoice.Envelope.DecaySeconds := 0.028;
           LVoice.Envelope.SustainLevel := 0.0;
@@ -1727,8 +1728,8 @@ begin
               IfThen(ASettings.Character = pcLiveRock, 0.82, 0.84),
               IfThen(ASettings.Character = pcLiveRock, 0.54, 0.52));
             LVoice.SourceFactory := FFactories[LIndex];
-            LVoice.CutoffHz := Min(9200.0, ASampleRate * 0.43);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 2.40, 2.35));
+            LVoice.CutoffHz := Min(IfThen(ASettings.Character = pcLiveRock, 8800.0, 6200.0), ASampleRate * 0.43);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 2.35, 2.15));
             LVoice.Envelope.AttackSeconds := 0.0004;
             LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.74, IfThen(ASettings.Character = pcLiveRock, 0.094, 0.070));
             LVoice.Envelope.SustainLevel := 0.0;
@@ -1736,12 +1737,13 @@ begin
           end;
         else
           begin
+            { [OBS-CW-08] Tame pcRichStudio high-pass snare wire sizzle (was 7.45 kHz bright_or_harsh_top) }
             LVoice.Shape := wsNoise;
             LVoice.FilterModel := vfmBiquad;
-            LVoice.BiquadKind := bkHighPass;
-            LVoice.BiquadQ := IfThen(ASettings.Character = pcLiveRock, 0.72, 0.76);
-            LVoice.CutoffHz := Min(IfThen(ASettings.Character = pcLiveRock, 3600.0, 3800.0), ASampleRate * 0.37);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 1.88, 1.65));
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := IfThen(ASettings.Character = pcLiveRock, 0.68, 0.82);
+            LVoice.CutoffHz := Min(IfThen(ASettings.Character = pcLiveRock, 3400.0, 2850.0), ASampleRate * 0.37);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 1.78, 1.18));
             LVoice.Envelope.AttackSeconds := 0.0004;
             LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * IfThen(ASettings.Character = pcLiveRock, 0.76, 0.54);
             LVoice.Envelope.SustainLevel := IfThen(ASettings.Character = pcLiveRock, 0.03, 0.01);
@@ -1760,8 +1762,8 @@ begin
             FFactories[LIndex] := TPercussionSnareMembraneFactory.Create(
               ASettings.ToneHz * 1.05, 2680.0, 1.08, 0.74);
             LVoice.SourceFactory := FFactories[LIndex];
-            LVoice.CutoffHz := Min(11000.0, ASampleRate * 0.44);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.65);
+            LVoice.CutoffHz := Min(IfThen(ASettings.Character = pcLiveRock, 9600.0, 6800.0), ASampleRate * 0.44);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 2.55, 2.25));
             LVoice.Envelope.AttackSeconds := 0.0003;
             LVoice.Envelope.DecaySeconds := Min(ASettings.GateSeconds * 0.88, 0.112);
             LVoice.Envelope.SustainLevel := 0.0;
@@ -1782,13 +1784,13 @@ begin
           end;
         else
           begin
-            { Wide explosive snare-wire sizzle & air splash }
+            { Wide snare-wire sizzle balanced to avoid >7 kHz harsh top }
             LVoice.Shape := wsNoise;
             LVoice.FilterModel := vfmBiquad;
-            LVoice.BiquadKind := bkHighPass;
-            LVoice.BiquadQ := 0.68;
-            LVoice.CutoffHz := Min(3100.0, ASampleRate * 0.36);
-            LVoice.Gain := ClampVoiceGain(ASettings.Gain * 2.25);
+            LVoice.BiquadKind := bkBandPass;
+            LVoice.BiquadQ := 0.75;
+            LVoice.CutoffHz := Min(IfThen(ASettings.Character = pcLiveRock, 3100.0, 2750.0), ASampleRate * 0.36);
+            LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(ASettings.Character = pcLiveRock, 1.95, 1.48));
             LVoice.Envelope.AttackSeconds := 0.0004;
             LVoice.Envelope.DecaySeconds := ASettings.GateSeconds * 0.90;
             LVoice.Envelope.SustainLevel := 0.06;

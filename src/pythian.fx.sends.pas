@@ -53,6 +53,7 @@ type
     HatAirSend: Double;         { 0..1 }
     SnareGateAmount: Double;    { 0..1 }
     WetMasterGain: Double;      { 0..1.25 }
+    SidechainPumpDepth: Double; { 0..1 universal kick-driven harmony pump depth }
   end;
 
   { Per-stem isolated parallel dynamic FX send rack.
@@ -105,6 +106,12 @@ type
 
     FCurHatAir: Double;
     FCurHatMaster: Double;
+
+    { Universal kick-driven rhythmic sidechain envelope follower (Part 3 -> Part 1) }
+    FKickEnv: Double;
+    FKickAtkCoeff: Double;
+    FKickRelCoeff: Double;
+    FCurSidechainPump: Double;
 
     { Lazy activation guards skip untouched sends until enabled, then stay active }
     FHarmonyBloomActive: Boolean;
@@ -190,6 +197,7 @@ begin
   Result.HatAirSend := 0.0;
   Result.SnareGateAmount := 0.75;
   Result.WetMasterGain := 1.0;
+  Result.SidechainPumpDepth := 0.0;
 end;
 
 { TDynamicFxSendRack }
@@ -209,6 +217,8 @@ begin
     FSmoothCoeff := Exp(-1.0 / (0.045 * ASampleRate))
   else
     FSmoothCoeff := 0.0;
+  FKickAtkCoeff := Exp(-1.0 / Max(1.0, 0.004 * ASampleRate));
+  FKickRelCoeff := Exp(-1.0 / Max(1.0, 0.165 * ASampleRate));
 
   LEchoToneHz := ClampRange(4200.0, 600.0, ASampleRate * 0.42);
   LLowCutHz := ClampRange(190.0, 40.0, ASampleRate * 0.25);
@@ -313,6 +323,8 @@ begin
 
   FCurHatAir := FTarget.HatAirSend;
   FCurHatMaster := FTarget.WetMasterGain;
+  FKickEnv := 0.0;
+  FCurSidechainPump := FTarget.SidechainPumpDepth;
 
   FHarmonyBloomActive := False;
   FHarmonyEchoActive := False;
@@ -367,6 +379,10 @@ begin
   LSafe.HatAirSend := ClampRange(ATarget.HatAirSend, 0.0, 1.0);
   LSafe.SnareGateAmount := ClampRange(ATarget.SnareGateAmount, 0.0, 1.0);
   LSafe.WetMasterGain := ClampRange(ATarget.WetMasterGain, 0.0, 1.25);
+  if IsNan(ATarget.SidechainPumpDepth) or IsInfinite(ATarget.SidechainPumpDepth) then
+    LSafe.SidechainPumpDepth := 0.0
+  else
+    LSafe.SidechainPumpDepth := ClampRange(ATarget.SidechainPumpDepth, 0.0, 1.0);
 
   FTarget := LSafe;
 
@@ -400,7 +416,7 @@ var
   LInL, LInR: Double;
   LWetL, LWetR: Double;
   LSumWetL, LSumWetR: Double;
-  LMid, LSide: Double;
+  LMid, LSide, LKickPeak, LPumpGain: Double;
 begin
   RequireFinite(AInL, 'Dynamic FX stem input');
   RequireFinite(AInR, 'Dynamic FX stem input');
@@ -410,9 +426,18 @@ begin
   LInL := AInL;
   LInR := AInR;
 
-  { Part 0 (Bass) and Part 3 (Kick): exact bit-for-bit dry isolation }
+  { Part 0 (Bass) and Part 3 (Kick): exact bit-for-bit dry isolation;
+    Part 3 also feeds the zero-alloc kick envelope follower for optional sidechain breathing. }
   if (APartIndex = 0) or (APartIndex = 3) or (APartIndex < 0) or (APartIndex > 5) then
   begin
+    if APartIndex = 3 then
+    begin
+      LKickPeak := Max(Abs(LInL), Abs(LInR));
+      if LKickPeak > FKickEnv then
+        FKickEnv := LKickPeak + FKickAtkCoeff * (FKickEnv - LKickPeak)
+      else
+        FKickEnv := LKickPeak + FKickRelCoeff * (FKickEnv - LKickPeak);
+    end;
     AOutL := LInL;
     AOutR := LInR;
     Exit;
@@ -433,6 +458,8 @@ begin
           FSmoothCoeff * (FCurHarmonyWidth - FTarget.StereoWidth);
         FCurHarmonyMaster := FTarget.WetMasterGain +
           FSmoothCoeff * (FCurHarmonyMaster - FTarget.WetMasterGain);
+        FCurSidechainPump := FTarget.SidechainPumpDepth +
+          FSmoothCoeff * (FCurSidechainPump - FTarget.SidechainPumpDepth);
 
         LSumWetL := 0.0;
         LSumWetR := 0.0;
@@ -468,8 +495,12 @@ begin
           LSumWetL := (LMid + FCurHarmonyWidth * LSide) * FCurHarmonyMaster;
           LSumWetR := (LMid - FCurHarmonyWidth * LSide) * FCurHarmonyMaster;
         end;
-        AOutL := LInL + LSumWetL;
-        AOutR := LInR + LSumWetR;
+        if FCurSidechainPump > 0.01 then
+          LPumpGain := 1.0 - Min(0.45, FCurSidechainPump * Min(1.0, FKickEnv * 3.4) * 0.45)
+        else
+          LPumpGain := 1.0;
+        AOutL := (LInL + LSumWetL) * LPumpGain;
+        AOutR := (LInR + LSumWetR) * LPumpGain;
       end;
 
     2: { Lead: Bloom + TapeEcho + Chorus + Phaser }
@@ -521,8 +552,12 @@ begin
           LSumWetL := (LMid + FCurLeadWidth * LSide) * FCurLeadMaster;
           LSumWetR := (LMid - FCurLeadWidth * LSide) * FCurLeadMaster;
         end;
-        AOutL := LInL + LSumWetL;
-        AOutR := LInR + LSumWetR;
+        if FCurSidechainPump > 0.01 then
+          LPumpGain := 1.0 - Min(0.45, FCurSidechainPump * Min(1.0, FKickEnv * 3.4) * 0.45)
+        else
+          LPumpGain := 1.0;
+        AOutL := (LInL + LSumWetL) * LPumpGain;
+        AOutR := (LInR + LSumWetR) * LPumpGain;
       end;
 
     4: { Snare: Gated studio plate/hall }

@@ -2005,11 +2005,12 @@ end;
 
 procedure TStudioLearnWorkbench.SyncVoxelStratumPills;
 var
-  LG2Btn, LG3Btn: TJSElement;
-  LHasG2, LHasG3: Boolean;
+  LG2Btn, LG3Btn, LG4Btn: TJSElement;
+  LHasG2, LHasG3, LHasL1: Boolean;
 begin
   LHasG2 := (FVoxelStage <> nil) and FVoxelStage.HasGraph2;
   LHasG3 := (FVoxelStage <> nil) and FVoxelStage.HasGraph3;
+  LHasL1 := (FVoxelStage <> nil) and FVoxelStage.HasLayer1;
 
   LG2Btn := El('btn-vox-g2');
   if LG2Btn <> nil then
@@ -2048,6 +2049,26 @@ begin
       LG3Btn.classList.add('is-unavailable');
       LG3Btn.setAttribute('aria-disabled', 'true');
       LG3Btn.setAttribute('title', 'Graph 3 (Phrase & Motif Canopy) is unavailable on this track');
+    end;
+  end;
+
+  LG4Btn := El('btn-vox-g4');
+  if LG4Btn <> nil then
+  begin
+    if LHasL1 then
+    begin
+      LG4Btn.classList.remove('is-unavailable');
+      LG4Btn.setAttribute('aria-disabled', 'false');
+      LG4Btn.setAttribute('title', 'Toggle Layer 0 Archetype & Layer 1 Macro Section Form');
+      if FVoxelStage.ShowLayer1 then LG4Btn.classList.add('active')
+      else LG4Btn.classList.remove('active');
+    end
+    else
+    begin
+      LG4Btn.classList.remove('active');
+      LG4Btn.classList.add('is-unavailable');
+      LG4Btn.setAttribute('aria-disabled', 'true');
+      LG4Btn.setAttribute('title', 'Layer 0/1 Macro Form is unavailable on this track');
     end;
   end;
 end;
@@ -2171,6 +2192,11 @@ begin
       AddActionBtn('Seek Phrase', 'is-accent',
         procedure(AE: TJSEvent) begin HandleVoxelSeek(LSeekSec); end);
     end;
+    vkSection, vkArchetype:
+    begin
+      AddActionBtn('Seek Section', 'is-accent',
+        procedure(AE: TJSEvent) begin HandleVoxelSeek(LSeekSec); end);
+    end;
     vkNote, vkDrum:
     begin
       AddActionBtn('Seek Step', 'is-accent',
@@ -2225,6 +2251,7 @@ begin
     else
       LDeltaTxt := '';
     LLiveTxt := 'Bar ' + IntToStr(AHud.BarIndex + 1) + '/' + IntToStr(Max(1, AHud.BarCount)) +
+      IfThen(AHud.HasLayer1 and (AHud.SectionLabel <> ''), ' · ' + AHud.SectionLabel, '') +
       ' · ' + IntToStr(AHud.BarBpm) + ' BPM' + LDeltaTxt + ' · ' + AHud.FeelLabel +
       IfThen(AHud.HasGraph2 and (AHud.FxLabel <> ''), ' · ' + AHud.FxLabel, '');
     LFeelColor := IfThen(AHud.FeelColor <> '', AHud.FeelColor, '#64748b');
@@ -16232,6 +16259,19 @@ begin
       Exit;
     end;
     FVoxelStage.ToggleStratum(3);
+    SyncVoxelStratumPills;
+  end);
+  Listen(El('btn-vox-g4'), 'click', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxelStage;
+    if FVoxelStage = nil then Exit;
+    if not FVoxelStage.HasLayer1 then
+    begin
+      SyncVoxelStratumPills;
+      ShowToast('Layer 0/1 Macro Section Form is unavailable on this track.');
+      Exit;
+    end;
+    FVoxelStage.ToggleStratum(4);
     SyncVoxelStratumPills;
   end);
   Listen(El('btn-vox-explode'), 'click', procedure(AE: TJSEvent)

@@ -79,7 +79,8 @@ function RevertStudioRetainedNotes(const ACatalogRoot, AJobId: String;
   - True per-track x per-cell Git-Blame spans & cell revision matrix
   - Full versioned commit history (v0..vK) & sibling branches off the same root }
 function BuildStudioInpaintHistory(const ACatalogRoot, AJobId: String;
-  const AMaxPreviewCells: Integer = MaxStudioInpaintPreviewCells): TJSONObject;
+  const AMaxPreviewCells: Integer = MaxStudioInpaintPreviewCells;
+  const AStartBar: Integer = -1; const AEndBar: Integer = -1): TJSONObject;
 
 implementation
 
@@ -1026,7 +1027,7 @@ end;
 function InferChordLabelFromCell(const ACell: TFlatCellEntry): String;
 var
   LBass, I, LMinP, LRootPc: Integer;
-  LHasMin3, LHasMaj3, LHas5: Boolean;
+  LHasMin3, LHasMaj3, LHas5, LHasMin7, LHasMaj7, LHas9, LHasSus2, LHasSus4: Boolean;
   LDiff: Integer;
 begin
   Result := '';
@@ -1054,19 +1055,43 @@ begin
   LHasMin3 := False;
   LHasMaj3 := False;
   LHas5 := False;
+  LHasMin7 := False;
+  LHasMaj7 := False;
+  LHas9 := False;
+  LHasSus2 := False;
+  LHasSus4 := False;
   if (Length(ACell.Parts) > 1) and (ACell.Parts[1].Action <> caRest) then
     for I := 0 to High(ACell.Parts[1].Tones) do
     begin
       LDiff := (((ACell.Parts[1].Tones[I].Pitch - LRootPc) mod 12) + 12) mod 12;
-      if LDiff = 3 then LHasMin3 := True
-      else if LDiff = 4 then LHasMaj3 := True
-      else if LDiff = 7 then LHas5 := True;
+      case LDiff of
+        2: begin LHas9 := True; LHasSus2 := True; end;
+        3: LHasMin3 := True;
+        4: LHasMaj3 := True;
+        5: LHasSus4 := True;
+        7: LHas5 := True;
+        10: LHasMin7 := True;
+        11: LHasMaj7 := True;
+      end;
     end;
 
   if LHasMin3 and (not LHasMaj3) then
-    Result := CChromaNames[LRootPc] + 'm'
+  begin
+    if LHasMin7 then Result := CChromaNames[LRootPc] + 'm7'
+    else if LHas9 then Result := CChromaNames[LRootPc] + 'm(add9)'
+    else Result := CChromaNames[LRootPc] + 'm';
+  end
   else if LHasMaj3 then
-    Result := CChromaNames[LRootPc]
+  begin
+    if LHasMaj7 then Result := CChromaNames[LRootPc] + 'maj7'
+    else if LHasMin7 then Result := CChromaNames[LRootPc] + '7'
+    else if LHas9 then Result := CChromaNames[LRootPc] + 'add9'
+    else Result := CChromaNames[LRootPc];
+  end
+  else if LHasSus2 and LHas5 then
+    Result := CChromaNames[LRootPc] + 'sus2'
+  else if LHasSus4 and LHas5 then
+    Result := CChromaNames[LRootPc] + 'sus4'
   else if LHas5 then
     Result := CChromaNames[LRootPc] + '5'
   else
@@ -1074,7 +1099,7 @@ begin
 end;
 
 function BuildStudioInpaintHistory(const ACatalogRoot, AJobId: String;
-  const AMaxPreviewCells: Integer): TJSONObject;
+  const AMaxPreviewCells: Integer; const AStartBar, AEndBar: Integer): TJSONObject;
 type
   TRevEntry = record
     RevIndex: Integer;
@@ -1092,6 +1117,7 @@ type
     StartBar: Integer;
     EndBar: Integer;
     ChangedCells: Int64;
+    SymbolicChangedCells: Int64;
     SourceRevJobId: String;
     RevertedJobId: String;
     PartsTouched: TStudioInpaintPartFlags;
@@ -1297,6 +1323,7 @@ begin
           begin
             LRepObj := LRes.Objects['edit_report'];
             LRevs[I].ChangedCells := LRepObj.Get('changed_cells', Int64(0));
+            LRevs[I].SymbolicChangedCells := LRevs[I].ChangedCells;
             if LRevs[I].EndFrame <= LRevs[I].StartFrame then
             begin
               LRevs[I].StartFrame := Max(Int64(0), LRepObj.Get('actual_start_frame', Int64(0)));
@@ -1439,16 +1466,32 @@ begin
         if LRevs[LRevIdx].OpKind = 'reperform' then
           Continue; // Pure WAV re-renders do not change note ownership
         LRevScore := LoadJobFlatScore(ACatalogRoot, LRevs[LRevIdx].JobId, LActiveIsPerf, LRevIsPerf);
+        { [v56 MCP-CW-04] Count exact changed cells on the active performed score so
+          commits[].changed_cells matches studio_inpaint_compare 1:1 while preserving
+          symbolic_changed_cells from Graph 1 edit_report! }
+        LRevs[LRevIdx].ChangedCells := 0;
         for I := 0 to LFullN - 1 do
         begin
           LMidF := LActiveScore.Cells[I].StartFrame + (LActiveScore.Cells[I].FrameCount div 2);
+          LCurIdx := FindCellAtFrame(LRevScore.Cells, LMidF);
+          LPrevIdx := FindCellAtFrame(LParentScore.Cells, LMidF);
+          if (LCurIdx >= 0) and (LPrevIdx >= 0) then
+          begin
+            for P := 0 to 5 do
+              if (P <= High(LRevScore.Cells[LCurIdx].Parts)) and
+                 (P <= High(LParentScore.Cells[LPrevIdx].Parts)) and
+                 (not SameChordPart(LRevScore.Cells[LCurIdx].Parts[P],
+                                    LParentScore.Cells[LPrevIdx].Parts[P])) then
+              begin
+                Inc(LRevs[LRevIdx].ChangedCells);
+                Break;
+              end;
+          end;
           if (LRevs[LRevIdx].EndFrame > LRevs[LRevIdx].StartFrame) and
              ((LActiveScore.Cells[I].EndFrame <= LRevs[LRevIdx].StartFrame) or
               (LActiveScore.Cells[I].StartFrame >= LRevs[LRevIdx].EndFrame)) then
             Continue;
 
-          LCurIdx := FindCellAtFrame(LRevScore.Cells, LMidF);
-          LPrevIdx := FindCellAtFrame(LParentScore.Cells, LMidF);
           for P := 0 to 5 do
           begin
             if not LRevs[LRevIdx].PartsTouched[P] then Continue;
@@ -1515,10 +1558,12 @@ begin
     if LXRay.Find('phrase_graph') <> nil then
       Result.Add('phrase_graph', LXRay.Objects['phrase_graph'].Clone);
 
-    { Bar grid metadata }
+    { Bar grid metadata (optionally sliced to [AStartBar..AEndBar] for surgical MCP reads) }
     LBarsArr := TJSONArray.Create;
     for I := 0 to LBarCount - 1 do
     begin
+      if (AStartBar >= 0) and (I < AStartBar) then Continue;
+      if (AEndBar >= 0) and (I > AEndBar) then Continue;
       LBarStartF := LBarFrames[I];
       LBarEndF := LBarFrames[I + 1];
       LBarObj := TJSONObject.Create;
@@ -1536,6 +1581,8 @@ begin
          (I < LProdGraph.Arrays['bars'].Count) then
       begin
         LProdBarObj := LProdGraph.Arrays['bars'].Objects[I];
+        if LProdBarObj.Get('section', '') <> '' then
+          LBarObj.Add('section', LProdBarObj.Get('section', ''));
         LBarObj.Add('arc', LProdBarObj.Get('arc', ''));
         LBarObj.Add('texture', LProdBarObj.Get('texture', ''));
         LBarObj.Add('feel', LProdBarObj.Get('feel', ''));
@@ -1553,14 +1600,21 @@ begin
       LBarsArr.Add(LBarObj);
     end;
     Result.Add('bars', LBarsArr);
+    if (AStartBar >= 0) or (AEndBar >= 0) then
+    begin
+      Result.Add('slice_start_bar', Max(0, AStartBar));
+      Result.Add('slice_end_bar', IfThen(AEndBar >= 0, Min(LBarCount - 1, AEndBar), LBarCount - 1));
+    end;
 
-    { Full decoded multi-track score cells }
+    { Full decoded multi-track score cells (sliced cleanly when start_bar/end_bar requested) }
     LCellsArr := TJSONArray.Create;
-    for I := 0 to LPreviewN - 1 do
+    for I := 0 to IfThen((AStartBar >= 0) or (AEndBar >= 0), LFullN - 1, LPreviewN - 1) do
     begin
       LCellStartSec := Double(LActiveScore.Cells[I].StartFrame) / Double(LRate);
       LCellDurSec := Double(LActiveScore.Cells[I].FrameCount) / Double(LRate);
       LBarIdx := FindBarForFrame(LActiveScore.Cells[I].StartFrame);
+      if (AStartBar >= 0) and (LBarIdx < AStartBar) then Continue;
+      if (AEndBar >= 0) and (LBarIdx > AEndBar) then Continue;
 
       LCellObj := TJSONObject.Create;
       LCellObj.Add('cell', I);
@@ -1601,7 +1655,7 @@ begin
       LCellsArr.Add(LCellObj);
     end;
     Result.Add('score', TJSONObject.Create([
-      'preview_cells', LPreviewN,
+      'preview_cells', LCellsArr.Count,
       'total_cells', LActiveScore.TotalCells,
       'sample_rate', LRate,
       'cells', LCellsArr]));
@@ -1692,6 +1746,7 @@ begin
       LCommitObj.Add('start_bar', LRevs[I].StartBar);
       LCommitObj.Add('end_bar', LRevs[I].EndBar);
       LCommitObj.Add('changed_cells', LRevs[I].ChangedCells);
+      LCommitObj.Add('symbolic_changed_cells', LRevs[I].SymbolicChangedCells);
       LCommitObj.Add('source_rev_job_id', LRevs[I].SourceRevJobId);
       LCommitObj.Add('reverted_job_id', LRevs[I].RevertedJobId);
       LCommitObj.Add('harmony_touched', LRevs[I].HarmonyTouched);

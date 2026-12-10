@@ -1304,8 +1304,9 @@ begin
       LMeta.Int64s['tail_frames'] := LResources.Int64s['tail_frames'];
       if (LSettings.Find('sound_design') <> nil) and (LMeta.Find('applied_sound') <> nil) then
         LMeta.Delete('applied_sound');
-      if LPhysEnabled or LPhysAnyRendered or (LMeta.Find('physical_modeling') <> nil) or
-         (ARequest.Find('physical_strings') <> nil) or (ARequest.Find('physical_quality') <> nil) then
+      { [v56 MCP-CW-05] Always persist the child's actual physical_modeling and
+        adaptive_timbre settings onto LMeta so reperform->inpaint children never
+        drift back to the root job's original settings! }
       begin
         case LPhysQuality of
           pqtDraft:    begin LPhysQualStr := 'draft';    LPhysSimRate := LReplayRate; end;
@@ -1336,6 +1337,11 @@ begin
         if LMeta.Find('physical_modeling') <> nil then LMeta.Delete('physical_modeling');
         LMeta.Add('physical_modeling', LPhysMeta);
       end;
+      LAdaptObj := TJSONObject.Create;
+      LAdaptObj.Add('enabled', LAdaptEnabled and (LAdaptPct > 0));
+      LAdaptObj.Add('alignment_pct', LAdaptPct);
+      if LMeta.Find('adaptive_timbre') <> nil then LMeta.Delete('adaptive_timbre');
+      LMeta.Add('adaptive_timbre', LAdaptObj);
       if LHasAnyToneRig then
       begin
         if LMeta.Find('tone_rigs') <> nil then LMeta.Delete('tone_rigs');
@@ -1448,11 +1454,25 @@ begin
     end;
     for I := LResult.Count - 1 downto 0 do
       if Pos('|' + LResult.Names[I] + '|',
-        '|outputs|parts|settings|stream|before|decisions|note_edit|revert_edit|inpaint_op|edit_report|output_resources|instrument_recipes|sound_design_origin|variant_summary|enabled_parts|harmonic_clash_guard|') > 0 then
+        '|outputs|parts|settings|stream|before|decisions|note_edit|revert_edit|inpaint_op|edit_report|output_resources|instrument_recipes|sound_design_origin|variant_summary|enabled_parts|harmonic_clash_guard|physical_modeling|adaptive_timbre|') > 0 then
         LResult.Delete(I);
     LResult.Add('outputs', LStored.Arrays['outputs'].Clone);
     LResult.Add('parts', LStored.Arrays['parts'].Clone);
     LResult.Add('settings', LSettings.Clone);
+    if LNoteEdit then
+    begin
+      if LMeta.Find('physical_modeling') <> nil then
+        LResult.Add('physical_modeling', LMeta.Objects['physical_modeling'].Clone);
+      if LMeta.Find('adaptive_timbre') <> nil then
+        LResult.Add('adaptive_timbre', LMeta.Objects['adaptive_timbre'].Clone);
+    end
+    else
+    begin
+      if (LReplayMeta <> nil) and (LReplayMeta.Find('physical_modeling') <> nil) then
+        LResult.Add('physical_modeling', LReplayMeta.Objects['physical_modeling'].Clone);
+      if (LReplayMeta <> nil) and (LReplayMeta.Find('adaptive_timbre') <> nil) then
+        LResult.Add('adaptive_timbre', LReplayMeta.Objects['adaptive_timbre'].Clone);
+    end;
     LResult.Add('decisions', LDecisions.Clone);
     if LNewPerfDec <> nil then
     begin

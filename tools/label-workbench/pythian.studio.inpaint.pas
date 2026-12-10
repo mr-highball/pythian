@@ -470,6 +470,11 @@ begin
     EnsureVoxel;
     if FVoxel <> nil then begin FVoxel.ToggleStratum(3); UpdateVoxelHudButtons; end;
   end);
+  OnClick('btn-inp-vox-g4', procedure(AE: TJSEvent)
+  begin
+    EnsureVoxel;
+    if FVoxel <> nil then begin FVoxel.ToggleStratum(4); UpdateVoxelHudButtons; end;
+  end);
   OnClick('btn-inp-vox-explode', procedure(AE: TJSEvent)
   begin
     EnsureVoxel;
@@ -1270,6 +1275,7 @@ begin
   LEl := El('inp-vox-live-badge');
   if LEl <> nil then
     LEl.textContent := 'Bar ' + IntToStr(AHud.BarIndex + 1) + ' / ' + IntToStr(Max(1, AHud.BarCount)) +
+      IfThen(AHud.HasLayer1 and (AHud.SectionLabel <> ''), ' · ' + AHud.SectionLabel, '') +
       ' · ' + IntToStr(AHud.BarBpm) + ' BPM' +
       IfThen(AHud.FeelLabel <> '', ' · ' + AHud.FeelLabel, '');
   UpdateVoxelHudButtons;
@@ -1282,7 +1288,7 @@ end;
 
 procedure TStudioInpaintWorkbench.HandleVoxelSelect(const ASel: TVoxelSelection);
 var
-  LB: Integer;
+  LB, LSecStart, LSecEnd: Integer;
 begin
   if ASel.Kind = vkNone then Exit;
   SeekToSec(ASel.TimeSec, FIsPlaying);
@@ -1291,6 +1297,15 @@ begin
     LB := ASel.Index;
     FSelStartSec := BarStartSec(LB);
     FSelEndSec := BarEndSec(LB);
+    RenderSelectionSummary;
+    SyncVoxelState;
+    FNeedsRedraw := True;
+  end
+  else if (ASel.Kind = vkSection) and (FVoxel <> nil) and
+          FVoxel.GetSectionBarRange(ASel.Index, LSecStart, LSecEnd) then
+  begin
+    FSelStartSec := BarStartSec(LSecStart);
+    FSelEndSec := BarEndSec(LSecEnd);
     RenderSelectionSummary;
     SyncVoxelState;
     FNeedsRedraw := True;
@@ -1303,6 +1318,7 @@ begin
   SetCls(El('btn-inp-vox-g1'), 'active', FVoxel.Camera.ShowGraph1);
   SetCls(El('btn-inp-vox-g2'), 'active', FVoxel.Camera.ShowGraph2 and FVoxel.HasGraph2);
   SetCls(El('btn-inp-vox-g3'), 'active', FVoxel.Camera.ShowGraph3 and FVoxel.HasGraph3);
+  SetCls(El('btn-inp-vox-g4'), 'active', FVoxel.ShowLayer1 and FVoxel.HasLayer1);
   SetCls(El('btn-inp-vox-explode'), 'active', FVoxel.Camera.TargetExplode01 > 0.5);
   SetCls(El('btn-inp-vox-blame'), 'active', FVoxel.ShowBlameOverlay);
   SetCls(El('btn-inp-vox-follow'), 'active', FVoxel.Camera.FollowPlayhead);

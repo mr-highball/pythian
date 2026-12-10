@@ -966,7 +966,8 @@ begin
   end;
   AddRecipe(ARecipes, R);
 
-  { Bright Analog Synth Pluck (2-zone: detuned PolyBLEP saw pluck + crisp PM Presence shimmer) }
+  { Bright Analog Synth Pluck (2-zone: detuned PolyBLEP saw pluck + crisp PM Presence shimmer)
+    [OBS-CW-06] Gain & sustain calibrated to match synth-brass / soft-lead mix levels cleanly. }
   R := InitRecipe('synth-pluck', 'Bright analog synth pluck',
     icElectronicSynth, imcElectronicSynth, [irLead, irHarmony], 2);
   with R.Zones[0] do
@@ -976,31 +977,31 @@ begin
     Source.Unison.Voices := 3;
     Source.Unison.DetuneCents := 11.0;
     Source.Unison.StereoSpread := 0.58;
-    Voice.Gain := 0.28;
+    Voice.Gain := 0.46;
     Voice.FilterModel := vfmLadder;
-    Voice.CutoffHz := 2600;
-    Voice.BiquadQ := 1.45;
-    Voice.LadderDrive := 1.25;
+    Voice.CutoffHz := 2900;
+    Voice.BiquadQ := 1.35;
+    Voice.LadderDrive := 1.20;
     Voice.VelocityCutoffAmount := 0.58;
     Voice.KeyTrackAmount := 0.48;
     Voice.Envelope.AttackSeconds := 0.004;
-    Voice.Envelope.DecaySeconds := 0.24;
-    Voice.Envelope.SustainLevel := 0.34;
-    Voice.Envelope.ReleaseSeconds := 0.22;
+    Voice.Envelope.DecaySeconds := 0.28;
+    Voice.Envelope.SustainLevel := 0.44;
+    Voice.Envelope.ReleaseSeconds := 0.34;
     SetLength(Controls, 1);
     Controls[0].Target := ictCutoffHz;
     Controls[0].Curve := DefaultInstrumentCurve;
     Controls[0].Curve.Kind := ickPoints;
     SetLength(Controls[0].Curve.Points, 2);
-    SetPt(Controls[0].Curve.Points, 0, 0.00, 5400, atExponential);
-    SetPt(Controls[0].Curve.Points, 1, 0.18, 1650, atHold);
+    SetPt(Controls[0].Curve.Points, 0, 0.00, 5600, atExponential);
+    SetPt(Controls[0].Curve.Points, 1, 0.20, 1950, atHold);
   end;
   with R.Zones[1] do
   begin
     Source.Kind := iskPm;
     Source.ModulatorRatio := 2.0;
-    Source.ModulationDepth := 1.15;
-    Voice.Gain := 0.16;
+    Source.ModulationDepth := 1.05;
+    Voice.Gain := 0.28;
     Voice.FilterModel := vfmSvf;
     Voice.SvfKind := svfLowPass;
     Voice.CutoffHz := 5800;

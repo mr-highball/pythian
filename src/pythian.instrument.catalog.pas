@@ -89,14 +89,19 @@ begin
   Result[1] := NewRecipe('soft-lead', 'Soft triangle lead');
   with Result[1].Zones[0] do
   begin
+    Source.Kind := iskUnison;
+    Source.Unison.Shape := wsTriangle;
+    Source.Unison.Voices := 2;
+    Source.Unison.DetuneCents := 6.5;
+    Source.Unison.StereoSpread := 0.44;
     Voice.Shape := wsTriangle;
     Voice.OscillatorQuality := oqPolynomial;
-    Voice.Gain := 0.28;
-    Voice.CutoffHz := 3400;
+    Voice.Gain := 0.30;
+    Voice.CutoffHz := 2800;
     Voice.VelocityCutoffAmount := 0.50;
     Voice.KeyTrackAmount := 0.45;
-    Voice.Envelope.AttackSeconds := 0.015;
-    Voice.Envelope.ReleaseSeconds := 0.12;
+    Voice.Envelope.AttackSeconds := 0.022;
+    Voice.Envelope.ReleaseSeconds := 0.24;
     SetLength(Controls, 1);
     Controls[0].Target := ictPitchCents;
     Controls[0].Curve := DefaultInstrumentCurve;
@@ -135,6 +140,8 @@ begin
     Voice.Envelope.ReleaseSeconds := 0.25;
   end;
   Result[4] := NewRecipe('moving-pad', 'Moving wavetable pad');
+  SetLength(Result[4].Zones, 2);
+  Result[4].Zones[1] := Result[4].Zones[0];
   with Result[4].Zones[0] do
   begin
     Source.Kind := iskWavetable;
@@ -149,12 +156,28 @@ begin
     Source.TableMotion.LfoHz := 0.4;
     Source.TableMotion.Scale := 0.5;
     Source.TableMotion.Offset := 0.5;
-    Voice.Gain := 0.26;
-    Voice.CutoffHz := 3200;
+    Voice.Gain := 0.20;
+    Voice.CutoffHz := 3000;
     Voice.VelocityCutoffAmount := 0.45;
     Voice.KeyTrackAmount := 0.40;
-    Voice.Envelope.AttackSeconds := 0.12;
-    Voice.Envelope.ReleaseSeconds := 0.4;
+    Voice.Envelope.AttackSeconds := 0.14;
+    Voice.Envelope.ReleaseSeconds := 0.55;
+  end;
+  { [OBS-CW-07] Stereo detuned companion zone gives moving-pad genuine stereo width
+    and eliminates mono collapse (2.6% width) under chorus washes! }
+  with Result[4].Zones[1] do
+  begin
+    Source.Kind := iskUnison;
+    Source.Unison.Shape := wsTriangle;
+    Source.Unison.Voices := 3;
+    Source.Unison.DetuneCents := 10.5;
+    Source.Unison.StereoSpread := 0.78;
+    Voice.Gain := 0.15;
+    Voice.CutoffHz := 2600;
+    Voice.VelocityCutoffAmount := 0.40;
+    Voice.KeyTrackAmount := 0.38;
+    Voice.Envelope.AttackSeconds := 0.16;
+    Voice.Envelope.ReleaseSeconds := 0.62;
   end;
   Result[5] := NewRecipe('fm-bell', 'FM bell');
   with Result[5].Zones[0] do

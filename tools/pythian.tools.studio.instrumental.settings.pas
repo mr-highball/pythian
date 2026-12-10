@@ -227,8 +227,8 @@ begin
     if I >= 3 then Continue;
     Need(Result.Parts[I] or ((Result.Controls[I].MinimumPitch = 0) and
       (Result.Controls[I].MaximumPitch = 127)), 'Select a part before setting its pitch range');
-    Need(Result.Rhythm or (Result.Controls[I].ActivityBias = 0),
-      'Allow rhythm changes before setting activity');
+    Need(Result.Rhythm or Result.Parts[I] or (Result.Controls[I].ActivityBias = 0),
+      'Select a part or allow rhythm changes before setting activity');
     Need((Result.Controls[I].Expression.VelocityPercent = 100) and
       (Result.Controls[I].Expression.GatePercent = 100), 'Note changes keep the performed expression');
   end;

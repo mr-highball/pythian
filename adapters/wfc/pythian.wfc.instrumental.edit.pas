@@ -107,7 +107,7 @@ implementation
 uses SysUtils, pythian.time, pythian.percussion, pythian.wfc.music,
   pythian.wfc.progress, pythian.wfc.voices,
   pythian.wfc.instrumental.controls, pythian.wfc.musical.context,
-  wfc_sequence_graph;
+  wfc_sequence_graph, wfc_music_sequence;
 
 type
   TEditFlags = array of Boolean;
@@ -246,6 +246,9 @@ var
   LOrigStateKey: String;
   LPassDomain, LPassVals: TGraphValues;
   LPolicyMaskItem: TWfcSequenceTokenConstraint;
+  LVoiceFrame: TWfcMusicEnsembleFrame;
+  LVoiceWeight: Integer;
+  LVoiceTok: String;
   function PolicySupportsDrumRhythm(const ADrum, ACell: Integer; const ARhythm: String): Boolean;
   var T, M, LAt: Integer; LHasDomain, LKeep: Boolean; LToken: String;
   begin
@@ -518,8 +521,8 @@ begin
       ((AEdit.Controls[LRole].MinimumPitch = 0) and
       (AEdit.Controls[LRole].MaximumPitch = 127)),
       'Select a pitched part before requesting a new pitch range');
-    Need(AEdit.Rhythm or (AEdit.Controls[LRole].ActivityBias = 0),
-      'Allow rhythm changes before choosing an activity preference');
+    Need(AEdit.Rhythm or AEdit.Parts[LRole] or (AEdit.Controls[LRole].ActivityBias = 0),
+      'Allow rhythm changes or select the pitched part before choosing an activity preference');
     Need((AEdit.Controls[LRole].Expression.VelocityPercent = 100) and
       (AEdit.Controls[LRole].Expression.GatePercent = 100),
       'Passage graph edits keep performed expression; use the performance controls separately');
@@ -661,6 +664,33 @@ begin
     LCandidate.Previous := CopyChordFrame(AEdges.CandidatePrevious.Cells[High(AEdges.CandidatePrevious.Cells)].Parts);
   LCompiled := CompileInstrumentalControls(AConfig, Length(ABefore.Cells), AEdit.Tonic,
     AEdit.TonicBias, AEdit.Controls, nil, AProgress);
+  { [v56 OBS-CW-11] When Rhythm is held fixed (not re-solved), apply any per-part
+    ActivityBias directly to that armed voice provider's own non-rest vs rest tokens
+    so independent lead_density_bias works without double-counting against Rhythm! }
+  if not AEdit.Rhythm then
+  begin
+    for LRole := 0 to High(AEdit.Controls) do
+    begin
+      if (LRole > High(AEdit.Parts)) or (not AEdit.Parts[LRole]) or
+         (AEdit.Controls[LRole].ActivityBias = 0) or
+         (2 + LRole > High(LCompiled.Preferences)) then Continue;
+      LProvider := 2 + LRole;
+      for LToken := 0 to LModels[LOffset + LProvider].PublicTokenCount - 1 do
+      begin
+        LVoiceTok := LModels[LOffset + LProvider].PublicTokenAt(LToken);
+        LVoiceFrame := DecodeWfcMusicEnsembleFrame(LVoiceTok);
+        if Length(LVoiceFrame.Voices) <> 1 then Continue;
+        LVoiceWeight := MusicalBiasWeight(AEdit.Controls[LRole].ActivityBias,
+          LVoiceFrame.Voices[0].Action <> wmcaRest);
+        if (LVoiceWeight > 1) and (Length(LCompiled.Preferences[LProvider]) < MaximumLayerPreferences) then
+        begin
+          LCount := Length(LCompiled.Preferences[LProvider]);
+          SetLength(LCompiled.Preferences[LProvider], LCount + 1);
+          LCompiled.Preferences[LProvider][LCount] := MakeLayerTokenPreference(LVoiceTok, LVoiceWeight);
+        end;
+      end;
+    end;
+  end;
   LSearch := DefaultGraphNegotiationOptions;
   LSearch.SolveOptions.MaxBacktracks := AEdit.MaxBacktracks;
   LSearch.MaxPassBacktracks := AEdit.MaxPassBacktracks;

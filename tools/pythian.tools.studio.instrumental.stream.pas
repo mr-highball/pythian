@@ -81,6 +81,11 @@ type
     DisabledParts: array[0..5] of Boolean;
     InstrumentSelection: TJSONObject;
     StyleBlendReceipt: TJSONObject;
+    { Layer 0: Collapsed Song Archetype provenance from long-form multi-graph learning }
+    Archetypes: TLearnedSongArchetypes;
+    SelectedArchetypeId: String;
+    SelectedArchetypeLabel: String;
+    SelectedArchetypeTempoUs: Integer;
   end;
 
 { Borrows explicit musical providers, instruments and percussion models. The ordinary
@@ -515,6 +520,9 @@ var
       LBarObj.Add('bar', LGlobalBar);
       LBarObj.Add('start_frame', LBarStartF);
       LBarObj.Add('end_frame', LBarEndF);
+      LBarObj.Add('section', APlan.Bars[LBIdx].SectionToken);
+      LBarObj.Add('section_block', APlan.Bars[LBIdx].SectionBlockIdx);
+      LBarObj.Add('bar_in_section', APlan.Bars[LBIdx].BarInSection);
       LBarObj.Add('arc', APlan.Bars[LBIdx].ArcToken);
       LBarObj.Add('texture', APlan.Bars[LBIdx].TextureToken);
       LBarObj.Add('feel', APlan.Bars[LBIdx].FeelToken);
@@ -547,6 +555,7 @@ var
       LBarObj.Add('phaser_send', Round(APlan.Bars[LBIdx].PhaserSend01 * 100));
       LBarObj.Add('drum_hall_send', Round(APlan.Bars[LBIdx].DrumHallSend01 * 100));
       LBarObj.Add('bloom_duck', Round(APlan.Bars[LBIdx].BloomDuck01 * 100));
+      LBarObj.Add('sidechain_pump', Round(APlan.Bars[LBIdx].SidechainPump01 * 100));
       LBarObj.Add('pinned', APlan.Bars[LBIdx].Pinned);
       LBarsArr.Add(LBarObj);
     end;
@@ -753,6 +762,11 @@ begin
     LActiveStyleGraph.ProductionCorpus := CopyLearnedProductionCorpus(AMaterial.LearnedProduction);
     LActiveStyleGraph.MotifBank := CopyLearnedMotifBank(AMaterial.LearnedMotifs);
     LActiveStyleGraph.OrchestrationCorpus := CopyLearnedOrchestrationCorpus(AMaterial.OrchestrationConfig.Corpus);
+    SetLength(LActiveStyleGraph.Archetypes, Length(AMaterial.Archetypes));
+    for I := 0 to High(AMaterial.Archetypes) do
+      LActiveStyleGraph.Archetypes[I] := CopyLearnedSongArchetype(AMaterial.Archetypes[I]);
+    LActiveStyleGraph.SelectedArchetypeId := AMaterial.SelectedArchetypeId;
+    LActiveStyleGraph.SelectedArchetypeTempoUs := AMaterial.SelectedArchetypeTempoUs;
     LActiveStyleGraph.Valid := LActiveStyleGraph.ProductionCorpus.Valid or
       LActiveStyleGraph.MotifBank.Valid or LActiveStyleGraph.OrchestrationCorpus.Valid or
       LActiveStyleGraph.Profile.Valid;
@@ -1179,6 +1193,25 @@ begin
       LProdJson.Add('total_bars', LStream.TotalBars);
       LProdJson.Add('chapter_count', 1);
       LProdJson.Add('seed', Int64(LProdPlan.Seed));
+      if AMaterial.SelectedArchetypeId <> '' then
+      begin
+        LProdJson.Add('archetype_id', AMaterial.SelectedArchetypeId);
+        LProdJson.Add('archetype_label', AMaterial.SelectedArchetypeLabel);
+        LProdJson.Add('archetype_count', Length(AMaterial.Archetypes));
+        LGraph.Add(TJSONObject.Create([
+          'name', 'Layer 0: Song Archetype selector (' + AMaterial.SelectedArchetypeId + ')',
+          'kind', 'song_archetype_wfc_root',
+          'passes', TJSONArray.Create(['song_archetype']),
+          'transaction', 0,
+          'maximum_width', 1, 'height', 1, 'depth', 1]));
+      end;
+      LProdJson.Add('section_summary', LProdPlan.SectionSummary);
+      LGraph.Add(TJSONObject.Create([
+        'name', 'Layer 1: Macro Section / Form graph (4-bar blocks)',
+        'kind', 'macro_section_form_wfc',
+        'passes', TJSONArray.Create(['macro_section']),
+        'transaction', 1,
+        'maximum_width', Max(1, (LProdPlan.BarCount + 3) div 4), 'height', 1, 'depth', 1]));
       LProdJson.Add('arc_summary', LProdPlan.ArcSummary);
       LProdJson.Add('texture_summary', LProdPlan.TextureSummary);
       LProdJson.Add('feel_summary', LProdPlan.FeelSummary);

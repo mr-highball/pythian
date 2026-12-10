@@ -36,7 +36,7 @@ uses
 
 type
   TVoxelDragMode = (vdmPan, vdmOrbit);
-  TVoxelKind = (vkNone, vkProdBar, vkNote, vkDrum, vkPhrase);
+  TVoxelKind = (vkNone, vkProdBar, vkNote, vkDrum, vkPhrase, vkSection, vkArchetype);
 
   TVoxelSelection = record
     Kind: TVoxelKind;
@@ -67,6 +67,9 @@ type
     FxColor: String;
     HasGraph2: Boolean;
     HasGraph3: Boolean;
+    HasLayer1: Boolean;
+    SectionLabel: String;
+    ArchetypeLabel: String;
     TimeSec: Double;
     DurationSec: Double;
     FollowPlayhead: Boolean;
@@ -115,6 +118,9 @@ type
 
       TVoxelBarData = record
         BarIndex: Integer;
+        Section: String;
+        SectionBlock: Integer;
+        SidechainPumpPct: Integer;
         Arc: String;
         Texture: String;
         Feel: String;
@@ -139,6 +145,14 @@ type
         Density: String;
         BreathPct: Integer;
         Pinned: Boolean;
+      end;
+
+      TVoxelSectionData = record
+        SectionIndex: Integer;
+        StartBar: Integer;
+        EndBar: Integer;
+        Token: String;
+        LabelText: String;
       end;
 
       TVoxelNoteItem = record
@@ -174,11 +188,18 @@ type
       FSpans: TVoxelCellSpans;
       FBars: array of TVoxelBarData;
       FPhrases: array of TVoxelPhraseData;
+      FSections: array of TVoxelSectionData;
       FBaseBpm: Integer;
       FDurationSec: Double;
       FTotalCells: Integer;
       FHasGraph2: Boolean;
       FHasGraph3: Boolean;
+      FShowLayer1: Boolean;
+    FHasLayer1: Boolean;
+      FArchetypeId: String;
+      FArchetypeLabel: String;
+      FArchetypeCount: Integer;
+      FSectionSummary: String;
       FPlayTimeSec: Double;
       FPlayCell: Integer;
       FPlayFrac: Double;
@@ -269,6 +290,7 @@ type
     procedure ToggleFollowPlayhead;
     procedure ToggleExplode;
     procedure ToggleStratum(const AStratum: Integer);
+    function GetSectionBarRange(const ASectionIndex: Integer; out AStartBar, AEndBar: Integer): Boolean;
     procedure SetHighlightRange(const AStartCell, AEndCell: Integer);
     procedure SetPartStates(const AMuted, ATargeted: array of Boolean);
     procedure SetBlameData(const ABlameCells, ACommits: TJSArray; const AShow: Boolean);
@@ -281,6 +303,8 @@ type
     property Selected: TVoxelSelection read FSelected;
     property HasGraph2: Boolean read FHasGraph2;
     property HasGraph3: Boolean read FHasGraph3;
+    property HasLayer1: Boolean read FHasLayer1;
+    property ShowLayer1: Boolean read FShowLayer1;
     property BaseBpm: Integer read FBaseBpm;
     property ShowBlameOverlay: Boolean read FShowBlameOverlay;
     property OnSelect: TVoxelSelectCallback read FOnSelect write FOnSelect;
@@ -452,6 +476,63 @@ begin
   end;
 end;
 
+function SectionFaceColors(const AToken: String; const AActive: Boolean): TStudioVoxelLattice3D.TVoxelFaceColors;
+begin
+  if Pos('intro', AToken) > 0 then
+  begin
+    if AActive then
+      Result := MakeFaceColors('rgba(125,211,252,0.52)', 'rgba(56,189,248,0.44)', 'rgba(2,132,199,0.48)', 'rgba(224,242,254,0.95)')
+    else
+      Result := MakeFaceColors('rgba(56,189,248,0.26)', 'rgba(14,165,233,0.22)', 'rgba(3,105,161,0.26)', 'rgba(125,211,252,0.58)');
+  end
+  else if Pos('contrast_b', AToken) > 0 then
+  begin
+    if AActive then
+      Result := MakeFaceColors('rgba(244,114,182,0.56)', 'rgba(219,39,119,0.48)', 'rgba(157,23,77,0.52)', 'rgba(252,231,243,0.96)')
+    else
+      Result := MakeFaceColors('rgba(236,72,153,0.28)', 'rgba(190,24,93,0.24)', 'rgba(131,24,67,0.28)', 'rgba(244,114,182,0.62)');
+  end
+  else if Pos('theme_a_var', AToken) > 0 then
+  begin
+    if AActive then
+      Result := MakeFaceColors('rgba(196,181,253,0.54)', 'rgba(139,92,246,0.46)', 'rgba(91,33,182,0.50)', 'rgba(237,233,254,0.95)')
+    else
+      Result := MakeFaceColors('rgba(167,139,250,0.27)', 'rgba(124,58,237,0.23)', 'rgba(76,29,149,0.27)', 'rgba(196,181,253,0.60)');
+  end
+  else if Pos('break', AToken) > 0 then
+  begin
+    if AActive then
+      Result := MakeFaceColors('rgba(253,224,71,0.50)', 'rgba(234,179,8,0.42)', 'rgba(161,98,7,0.48)', 'rgba(254,249,195,0.95)')
+    else
+      Result := MakeFaceColors('rgba(250,204,21,0.24)', 'rgba(202,138,4,0.20)', 'rgba(133,77,14,0.24)', 'rgba(253,224,71,0.55)');
+  end
+  else if Pos('outro', AToken) > 0 then
+  begin
+    if AActive then
+      Result := MakeFaceColors('rgba(148,163,184,0.50)', 'rgba(100,116,139,0.42)', 'rgba(51,65,85,0.48)', 'rgba(226,232,240,0.95)')
+    else
+      Result := MakeFaceColors('rgba(148,163,184,0.24)', 'rgba(100,116,139,0.20)', 'rgba(51,65,85,0.24)', 'rgba(203,213,225,0.52)');
+  end
+  else // sec_theme_a - glowing emerald/teal
+  begin
+    if AActive then
+      Result := MakeFaceColors('rgba(52,211,153,0.56)', 'rgba(16,185,129,0.48)', 'rgba(6,95,70,0.52)', 'rgba(209,250,229,0.96)')
+    else
+      Result := MakeFaceColors('rgba(16,185,129,0.28)', 'rgba(5,150,105,0.24)', 'rgba(6,78,59,0.28)', 'rgba(110,231,183,0.60)');
+  end;
+end;
+
+function FormatSectionShortLabel(const AToken: String): String;
+begin
+  if Pos('theme_a_var', AToken) > 0 then Result := 'Theme A'''
+  else if Pos('theme_a', AToken) > 0 then Result := 'Theme A'
+  else if Pos('contrast_b', AToken) > 0 then Result := 'Contrast B'
+  else if Pos('intro', AToken) > 0 then Result := 'Intro'
+  else if Pos('break', AToken) > 0 then Result := 'Break'
+  else if Pos('outro', AToken) > 0 then Result := 'Outro'
+  else Result := StringReplace(AToken, 'sec_', '', []);
+end;
+
 function PhraseFaceColors(const ARole: String; const AActive: Boolean): TStudioVoxelLattice3D.TVoxelFaceColors;
 begin
   if Pos('breath', ARole) > 0 then
@@ -534,6 +615,7 @@ begin
   FCam := DefaultVoxelCamera;
   FDragMode := vdmPan; // Default to tactile timeline pan/drag per operator preference
   FBaseBpm := 120;
+  FShowLayer1 := True;
   FDurationSec := 32.0;
   FTotalCells := 0;
   FPlayTimeSec := 0.0;
@@ -614,8 +696,14 @@ begin
   FSpans := nil;
   FBars := nil;
   FPhrases := nil;
+  FSections := nil;
   FHasGraph2 := False;
   FHasGraph3 := False;
+  FHasLayer1 := False;
+  FArchetypeId := '';
+  FArchetypeLabel := '';
+  FArchetypeCount := 0;
+  FSectionSummary := '';
   FSelected.Kind := vkNone;
   FTotalCells := 0;
   FBaseBpm := 120;
@@ -685,6 +773,10 @@ begin
     LProdObj := TJSObject(AXRay['production_graph']);
     if JNum(LProdObj, 'base_bpm', 0) > 0 then
       FBaseBpm := Trunc(JNum(LProdObj, 'base_bpm', FBaseBpm));
+    FArchetypeId := JStr(LProdObj, 'archetype_id', '');
+    FArchetypeLabel := JStr(LProdObj, 'archetype_label', '');
+    FArchetypeCount := Trunc(JNum(LProdObj, 'archetype_count', 0));
+    FSectionSummary := JStr(LProdObj, 'section_summary', '');
     if isArray(LProdObj['bars']) then
     begin
       LBarsArr := TJSArray(LProdObj['bars']);
@@ -693,6 +785,9 @@ begin
       begin
         LBarObj := TJSObject(LBarsArr[I]);
         FBars[I].BarIndex := Trunc(JNum(LBarObj, 'bar', I));
+        FBars[I].Section := JStr(LBarObj, 'section', '');
+        FBars[I].SectionBlock := Trunc(JNum(LBarObj, 'section_block', I div 4));
+        FBars[I].SidechainPumpPct := Trunc(JNum(LBarObj, 'sidechain_pump', 0));
         FBars[I].Arc := JStr(LBarObj, 'arc', 'arc_pulse');
         FBars[I].Texture := JStr(LBarObj, 'texture', 'tex_warm_pocket');
         FBars[I].Feel := JStr(LBarObj, 'feel', 'feel_steady');
@@ -707,6 +802,28 @@ begin
         FBars[I].BarBpm := Trunc(JNum(LBarObj, 'bar_bpm', FBaseBpm));
         FBars[I].DynPct := Trunc(JNum(LBarObj, 'dyn_pct', 100));
         FBars[I].Pinned := JBool(LBarObj, 'pinned', False);
+      end;
+      // Group contiguous Layer 1 Macro Section bars into 4-bar/multi-bar section arches
+      for I := 0 to High(FBars) do
+      begin
+        if FBars[I].Section = '' then Continue;
+        FHasLayer1 := True;
+        if (Length(FSections) > 0) and
+           (FSections[High(FSections)].Token = FBars[I].Section) and
+           (FSections[High(FSections)].EndBar = FBars[I].BarIndex - 1) then
+        begin
+          FSections[High(FSections)].EndBar := FBars[I].BarIndex;
+        end
+        else
+        begin
+          J := Length(FSections);
+          SetLength(FSections, J + 1);
+          FSections[J].SectionIndex := J;
+          FSections[J].StartBar := FBars[I].BarIndex;
+          FSections[J].EndBar := FBars[I].BarIndex;
+          FSections[J].Token := FBars[I].Section;
+          FSections[J].LabelText := FormatSectionShortLabel(FBars[I].Section);
+        end;
       end;
       FHasGraph2 := Length(FBars) > 0;
     end;
@@ -1611,12 +1728,13 @@ var
   LFaces: TVoxelVisibleFaces;
   LHalfSpan, LMinCellF, LMaxCellF: Double;
   LMinBar, LMaxBar, LMinCell, LMaxCell, LActiveBar, LActivePhrase: Integer;
-  LG1BaseZ, LG3BaseZ, LMaxZ: Double;
-  LBarQueue, LVoxQueue, LPhrQueue: array of TVoxelDrawItem;
-  I, J, K, LBarCount, LVoxCount, LPhrCount, LHarmIdx: Integer;
+  LG1BaseZ, LG3BaseZ, LL1BaseZ, LMaxZ: Double;
+  LBarQueue, LVoxQueue, LPhrQueue, LSecQueue: array of TVoxelDrawItem;
+  I, J, K, LBarCount, LVoxCount, LPhrCount, LSecCount, LHarmIdx: Integer;
   LItem: TVoxelDrawItem;
   LBar: TVoxelBarData;
   LPhr: TVoxelPhraseData;
+  LSec: TVoxelSectionData;
   LCell: TVoxelCellData;
   LP0, LP1, LTagP: TVoxelProjected;
   LNHeight, LZ0, LZ1, LPop: Double;
@@ -1669,7 +1787,11 @@ begin
 
   LG1BaseZ := 0.54 + FCam.Explode01 * 1.25;
   LG3BaseZ := 3.70 + FCam.Explode01 * 2.55;
-  LMaxZ := LG3BaseZ + 0.95;
+  LL1BaseZ := LG3BaseZ + 1.15 + FCam.Explode01 * 0.95;
+  if FHasLayer1 then
+    LMaxZ := LL1BaseZ + 0.95
+  else
+    LMaxZ := LG3BaseZ + 0.95;
 
   LHalfSpan := Max(18.0, Min(44.0, (LCssW / Max(8.0, LBaseScale * FCam.Zoom)) * 0.78));
   LMinCellF := FCam.CenterCell - LHalfSpan;
@@ -1972,6 +2094,102 @@ begin
 
       DrawPrism(LCtx, LPhrQueue[I], LOriginX, LOriginY, LBaseScale, LFaces, True);
     end;
+  end;
+
+  // =========================================================================
+  // STRATUM 3 (CROWN): LAYER 1 MACRO SECTION / FORM ARCHES (4-BAR BLOCKS)
+  // =========================================================================
+  if FShowLayer1 and FHasLayer1 and (Length(FSections) > 0) then
+  begin
+    SetLength(LSecQueue, Length(FSections));
+    LSecCount := 0;
+    for I := 0 to High(FSections) do
+    begin
+      LSec := FSections[I];
+      if ((LSec.EndBar + 1) * 8.0 < LMinCellF) or (LSec.StartBar * 8.0 > LMaxCellF) then Continue;
+      LItem := Default(TVoxelDrawItem);
+      LItem.X0 := LSec.StartBar * 8.0 + 0.35;
+      LItem.X1 := (LSec.EndBar + 1) * 8.0 - 0.35;
+      LItem.Y0 := -0.15;
+      LItem.Y1 := 5.15;
+      LItem.Z0 := LL1BaseZ;
+      LItem.Z1 := LL1BaseZ + 0.42;
+      LIsSel := (FSelected.Kind = vkSection) and (FSelected.Index = I);
+      LItem.IsActive := ((LActiveBar >= LSec.StartBar) and (LActiveBar <= LSec.EndBar)) or LIsSel;
+      LItem.IsPinned := LIsSel;
+      LItem.Colors := SectionFaceColors(LSec.Token, LItem.IsActive);
+      LItem.Alpha := 0.90;
+      LItem.Depth := ProjectVoxelPoint((LItem.X0 + LItem.X1) * 0.5, 2.5,
+        (LItem.Z0 + LItem.Z1) * 0.5, FCam, LOriginX, LOriginY, LBaseScale).Depth;
+      LItem.LabelText := 'L1 · ' + LSec.LabelText;
+      LItem.Sel.Kind := vkSection;
+      LItem.Sel.Index := I;
+      LItem.Sel.SubIndex := 0;
+      LItem.Sel.Title := 'Layer 1 Section: ' + LSec.LabelText + ' (Bars ' +
+        IntToStr(LSec.StartBar + 1) + '–' + IntToStr(LSec.EndBar + 1) + ')';
+      LItem.Sel.Subtitle := 'Macro Form Token: ' + LSec.Token;
+      LItem.Sel.Detail := IfThen(FSectionSummary <> '', 'Form: ' + FSectionSummary, '4-bar recurring WFC section form');
+      if (LSec.StartBar * 8 >= 0) and (LSec.StartBar * 8 <= High(FCells)) then
+        LItem.Sel.TimeSec := FCells[LSec.StartBar * 8].StartSec
+      else
+        LItem.Sel.TimeSec := (LSec.StartBar * 8) * (30.0 / Max(40, FBaseBpm));
+      LItem.Sel.PartIndex := 6;
+      LSecQueue[LSecCount] := LItem;
+      Inc(LSecCount);
+    end;
+    SortByDepth(LSecQueue, LSecCount);
+    for I := 0 to LSecCount - 1 do
+    begin
+      LP0 := ProjectVoxelPoint(LSecQueue[I].X0 + 0.20, 2.5, 0.42, FCam, LOriginX, LOriginY, LBaseScale);
+      LP1 := ProjectVoxelPoint(LSecQueue[I].X0 + 0.20, 2.5, LSecQueue[I].Z0, FCam, LOriginX, LOriginY, LBaseScale);
+      LCtx.save;
+      LCtx.strokeStyle := IfThen(LSecQueue[I].IsActive, 'rgba(110,231,183,0.50)', 'rgba(148,163,184,0.18)');
+      LCtx.lineWidth := 1.2;
+      LCtx.beginPath;
+      LCtx.moveTo(LP0.X, LP0.Y);
+      LCtx.lineTo(LP1.X, LP1.Y);
+      LCtx.stroke();
+      LCtx.restore;
+      DrawPrism(LCtx, LSecQueue[I], LOriginX, LOriginY, LBaseScale, LFaces, True);
+    end;
+  end;
+
+  // =========================================================================
+  // STRATUM 4 (APEX BANNER): LAYER 0 SONG ARCHETYPE HEADER PILL
+  // =========================================================================
+  if FShowLayer1 and ((FArchetypeId <> '') or FHasLayer1) then
+  begin
+    LCtx.save;
+    LCtx.font := '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    LCtx.textAlign := 'left';
+    LCtx.textBaseline := 'middle';
+    if FArchetypeId <> '' then
+    begin
+      LCtx.fillStyle := 'rgba(15,23,42,0.80)';
+      LCtx.strokeStyle := 'rgba(56,189,248,0.55)';
+      LCtx.lineWidth := 1.0;
+      LCtx.beginPath;
+      LCtx.rect(12, 48, Min(LCssW - 24, 460), 22);
+      LCtx.fill();
+      LCtx.stroke();
+      LCtx.fillStyle := '#7dd3fc';
+      LCtx.fillText('L0 ARCHETYPE [' + FArchetypeId +
+        IfThen(FArchetypeCount > 1, '/' + IntToStr(FArchetypeCount), '') + ']: ' +
+        IfThen(FArchetypeLabel <> '', FArchetypeLabel, IntToStr(FBaseBpm) + ' BPM'), 20, 59);
+    end;
+    if FHasLayer1 and (FSectionSummary <> '') then
+    begin
+      LCtx.fillStyle := 'rgba(15,23,42,0.74)';
+      LCtx.strokeStyle := 'rgba(52,211,153,0.45)';
+      LCtx.lineWidth := 1.0;
+      LCtx.beginPath;
+      LCtx.rect(12, IfThen(FArchetypeId <> '', 74, 48), Min(LCssW - 24, 460), 20);
+      LCtx.fill();
+      LCtx.stroke();
+      LCtx.fillStyle := '#6ee7b7';
+      LCtx.fillText('L1 FORM: ' + Copy(FSectionSummary, 1, 64), 20, IfThen(FArchetypeId <> '', 84, 58));
+    end;
+    LCtx.restore;
   end;
 
   LCtx.restore;
@@ -2300,9 +2518,21 @@ begin
     1: FCam.ShowGraph1 := not FCam.ShowGraph1;
     2: FCam.ShowGraph2 := not FCam.ShowGraph2;
     3: FCam.ShowGraph3 := not FCam.ShowGraph3;
+    4: FShowLayer1 := not FShowLayer1;
   end;
   FDirty := True;
   EmitHud(True);
+end;
+
+function TStudioVoxelLattice3D.GetSectionBarRange(const ASectionIndex: Integer;
+  out AStartBar, AEndBar: Integer): Boolean;
+begin
+  AStartBar := 0;
+  AEndBar := 0;
+  if (ASectionIndex < 0) or (ASectionIndex > High(FSections)) then Exit(False);
+  AStartBar := FSections[ASectionIndex].StartBar;
+  AEndBar := FSections[ASectionIndex].EndBar;
+  Result := True;
 end;
 
 function TStudioVoxelLattice3D.LookupCellBlameColor(const APart, ACell: Integer): Integer;
@@ -2518,6 +2748,11 @@ begin
       Result.FeelLabel := StringReplace(FBars[LClampedBar].Feel, 'feel_', '', []);
       Result.FeelColor := FeelAccentColor(FBars[LClampedBar].Feel);
       Result.ArcLabel := StringReplace(FBars[LClampedBar].Arc, 'arc_', '', []);
+      Result.HasLayer1 := FHasLayer1;
+      if FBars[LClampedBar].Section <> '' then
+        Result.SectionLabel := FormatSectionShortLabel(FBars[LClampedBar].Section);
+      if FArchetypeId <> '' then
+        Result.ArchetypeLabel := FArchetypeId + IfThen(FArchetypeLabel <> '', ' · ' + FArchetypeLabel, '');
       if FBars[LClampedBar].FxSpace <> '' then
       begin
         Result.FxLabel := StringReplace(FBars[LClampedBar].FxSpace, 'fx_', '', []);

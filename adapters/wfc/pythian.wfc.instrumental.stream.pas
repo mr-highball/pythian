@@ -297,6 +297,10 @@ type
     FLastLeadPitch: Integer;
     FBarAnchorRoot: Integer;
     FBarAnchorMajor: Boolean;
+    { Layer 1: Recurring 4-bar harmonic cycle memory for ThemeA (0) and ContrastB (1) }
+    FSecChordPitches: array[0..1, 0..3] of array of Integer;
+    FSecBassPitch: array[0..1, 0..3] of Integer;
+    FSecHarmValid: array[0..1, 0..3] of Boolean;
     FPendingSubEvents: array[0..2] of TPendingSubEvent;
     FPendingSubCount: Integer;
     FPendingSubIdx: Integer;
@@ -5060,6 +5064,8 @@ var
   LIsPhraseEndStep, LPrevMotifRest, LNextMotifRest: Boolean;
   LHarmInstId: String;
   LGritVal: Double;
+  LSecSlot, LSecSubBar, LBassPkt, LExtPitch, LExtRoot, LExt3rd, LExtInt: Integer;
+  LHas7thAlready: Boolean;
 
   procedure SetDrumHitKey(const ADrumIdx, APitch, AVel: Integer);
   begin
@@ -5268,6 +5274,22 @@ var
     LCount := Length(FOptions.LearnedMotifs.Motifs);
     if LCount <= 0 then Exit(-1);
     if LCount = 1 then Exit(0);
+    { Layer 1 -> Layer 3 Section-Locked Motif Anchor (v56 Stage B):
+      pin ThemeA to MotifA and ContrastB to distinct MotifB so returning song
+      sections reprise recognizable hooks instead of wandering across random motifs! }
+    if LBarPlan.SectionMotifSlot = 0 then
+    begin
+      Result := PickRaw(0, LH);
+      if (LBarPlan.Section = pskThemeAVar) and ((APhrase and 1) = 1) and (LCount >= 3) then
+        Result := (Result + 1 + Integer((LH shr 20) mod Cardinal(Max(1, LCount - 2)))) mod LCount;
+      Exit;
+    end
+    else if LBarPlan.SectionMotifSlot = 1 then
+    begin
+      LPrevPick := PickRaw(0, LH);
+      Result := (LPrevPick + 1 + Integer((LH shr 16) mod Cardinal(LCount - 1))) mod LCount;
+      Exit;
+    end;
     { [v54-GEN-01] Pair consecutive 2-bar phrases into coherent 4-bar thematic
       sentences (A -> A' variation) instead of jumping to an unrelated motif every 2 bars! }
     LGroup := APhrase div 2;
@@ -5470,6 +5492,49 @@ begin
 
   LDrumBase := Length(FRoleNames);
 
+  { Layer 1 -> Layer 3 Recurring 4-Bar Harmonic Cycle Memory (v56 Stage B):
+    capture ThemeA (slot 0) and ContrastB (slot 1) downbeat chord & bass roots on
+    their first appearance, then reprise them coherently when that Section returns
+    (leaving bar 3 of ThemeA' free for fresh turnaround chords). }
+  if FProductionPlan.Solved and (LBarPlan.SectionMotifSlot in [0, 1]) and
+     (LBarPlan.BarInSection in [0..3]) and (Length(LFrame) >= 2) then
+  begin
+    LSecSlot := LBarPlan.SectionMotifSlot;
+    LSecSubBar := LBarPlan.BarInSection;
+    if (LStepInBar = 0) and (not FSecHarmValid[LSecSlot, LSecSubBar]) and
+       (LFrame[1].Action <> caRest) and (Length(LFrame[1].Tones) > 0) then
+    begin
+      SetLength(FSecChordPitches[LSecSlot, LSecSubBar], Length(LFrame[1].Tones));
+      for I := 0 to High(LFrame[1].Tones) do
+        FSecChordPitches[LSecSlot, LSecSubBar][I] := LFrame[1].Tones[I].Pitch;
+      if (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
+        FSecBassPitch[LSecSlot, LSecSubBar] := LFrame[0].Tones[0].Pitch
+      else
+        FSecBassPitch[LSecSlot, LSecSubBar] := FSecChordPitches[LSecSlot, LSecSubBar][0] - 12;
+      FSecHarmValid[LSecSlot, LSecSubBar] := True;
+    end
+    else if FSecHarmValid[LSecSlot, LSecSubBar] and
+            ((LBarPlan.Section in [pskThemeA, pskContrastB]) or
+             ((LBarPlan.Section = pskThemeAVar) and (LSecSubBar < 3))) and
+            (Length(FSecChordPitches[LSecSlot, LSecSubBar]) > 0) then
+    begin
+      if (LFrame[1].Action <> caRest) and (Length(LFrame[1].Tones) > 0) then
+      begin
+        LVel := LFrame[1].Tones[0].Velocity;
+        SetLength(LFrame[1].Tones, Length(FSecChordPitches[LSecSlot, LSecSubBar]));
+        for I := 0 to High(FSecChordPitches[LSecSlot, LSecSubBar]) do
+        begin
+          LFrame[1].Tones[I].Pitch := FSecChordPitches[LSecSlot, LSecSubBar][I];
+          LFrame[1].Tones[I].Velocity := Max(36, LVel - I * 3);
+        end;
+        if LStepInBar = 0 then LFrame[1].Action := caAttack;
+      end;
+      if (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) and
+         (FSecBassPitch[LSecSlot, LSecSubBar] >= 24) then
+        LFrame[0].Tones[0].Pitch := FSecBassPitch[LSecSlot, LSecSubBar];
+    end;
+  end;
+
   { Track Graph 1's active harmony chord & bass root for cross-graph linkage }
   if (Length(LFrame) >= 2) and (LFrame[1].Action <> caRest) and (Length(LFrame[1].Tones) > 0) then
   begin
@@ -5620,6 +5685,28 @@ begin
     end
     else if LHasLearnedGroove then
     begin
+      { Universal joint GroovePattern -> (Kick, Snare, Hat, Bass-Pulse) pocket lock (v56 Stage A3):
+        when the active learned GroovePattern carries a joint Beat-1-aligned BassSteps pocket,
+        lock Bass attacks and holds directly to the same bar template as the drums! }
+      if (LBarPlan.GroovePatternIndex >= 0) and
+         (LBarPlan.GroovePatternIndex <= High(FOptions.LearnedProduction.DrumPatterns)) and
+         FOptions.LearnedProduction.DrumPatterns[LBarPlan.GroovePatternIndex].HasBassPocket then
+      begin
+        LBassPkt := FOptions.LearnedProduction.DrumPatterns[LBarPlan.GroovePatternIndex].BassSteps[LStepInBar];
+        if (LStepInBar = 0) or ((LBassPkt >= 1) and (LBassPkt <= 127)) then
+        begin
+          LFrame[0].Action := caAttack;
+          if (LBarPlan.BassStyle = pbsOctavePump) and ((LStepInBar and 1) = 1) then
+            LFrame[0].Tones[0].Pitch := Min(62, LRootPitch + 12);
+          if (LBassPkt >= 1) and (LBassPkt <= 127) then
+            LFrame[0].Tones[0].Velocity := Max(40, Min(118,
+              Round(((LBassPkt * 0.55 + LFrame[0].Tones[0].Velocity * 0.45) * LBarPlan.DynamicPercent) / 100.0)));
+        end
+        else
+          LFrame[0].Action := caHold;
+      end
+      else
+      begin
       { Universal corpus-learned bass pocket across all styles & bass articulations }
       LBassP := FOptions.LearnedProduction.BassStepProb[LStepInBar];
       LKickP := FOptions.LearnedProduction.DrumStepProb[0, LStepInBar];
@@ -5669,6 +5756,7 @@ begin
         end
         else if (LBassP < LBassHoldThresh) and (LKickP < LKickHoldThresh) then
           LFrame[0].Action := caHold;
+      end;
       end;
     end
     else
@@ -6186,6 +6274,37 @@ begin
   end;
   if Length(LFrame) >= 2 then
   begin
+    { Universal non-rock extended harmony realization (v56 Stage A1): when Graph 2
+      selects pvrShellSeventh on a clean/non-rock bar and Harmony has a 3-note triad,
+      enrich smoothly with its natural 7th (maj7 on major, min7 on minor) so lush
+      extended voicings aren't stripped to bare triads. }
+    if (not LIsRockTrack) and (LBarPlan.Voicing = pvrShellSeventh) and
+       (LFrame[1].Action = caAttack) and (Length(LFrame[1].Tones) = 3) and
+       ((not FOptions.AcousticProfile.Valid) or (FOptions.AcousticProfile.Grit01 < 0.35)) then
+    begin
+      LExtRoot := LFrame[1].Tones[0].Pitch;
+      if FLastBassPitch >= 0 then
+        for I := 0 to 2 do
+          if (LFrame[1].Tones[I].Pitch mod 12) = (FLastBassPitch mod 12) then
+            LExtRoot := LFrame[1].Tones[I].Pitch;
+      LExt3rd := 0;
+      LHas7thAlready := False;
+      for I := 0 to 2 do
+      begin
+        LExtInt := ((LFrame[1].Tones[I].Pitch - LExtRoot) mod 12 + 12) mod 12;
+        if LExtInt in [3, 4] then LExt3rd := LExtInt;
+        if LExtInt in [10, 11] then LHas7thAlready := True;
+      end;
+      if (not LHas7thAlready) and (LExt3rd in [3, 4]) then
+      begin
+        LExtPitch := LExtRoot + IfThen(LExt3rd = 4, 11, 10);
+        while LExtPitch > 74 do Dec(LExtPitch, 12);
+        while LExtPitch < 55 do Inc(LExtPitch, 12);
+        SetLength(LFrame[1].Tones, 4);
+        LFrame[1].Tones[3].Pitch := LExtPitch;
+        LFrame[1].Tones[3].Velocity := Max(34, LFrame[1].Tones[0].Velocity - 10);
+      end;
+    end;
     { [v53-OBS-01] Universal anti-hold-collapse safety net across ALL track families:
       if Harmony held continuously for >= 2 full bars (16 cells), re-articulate cleanly
       on the bar downbeat so no seed can collapse to a handful of multi-bar drones! }

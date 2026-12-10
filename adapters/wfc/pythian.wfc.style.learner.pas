@@ -123,10 +123,13 @@ const
   SL_DENS_DRIVING_PEAK = 3;
 
 type
-  { Real 1-bar (8-step) multi-band drum velocity pattern mined directly from the
-    source recording's cleanest high-contrast bars (Kick=0, Snare=1, Hat=2). }
+  { Real 1-bar (8-step) multi-band drum + bass joint pocket pattern mined directly
+    from the source recording's cleanest high-contrast bars (Kick=0, Snare=1, Hat=2).
+    BassSteps[0..7]: 0 = rest, 1..127 = attack vel, 128..254 = sustained hold (vel+128). }
   TLearnedDrumPattern = record
     Steps: array[0..2, 0..7] of Byte; // 0 = rest, 1..127 = measured velocity
+    BassSteps: array[0..7] of Byte;   // Joint Beat-1-aligned bass attack/hold pocket
+    HasBassPocket: Boolean;
     IsFill: Boolean;
     Energy01: Double;
     Weight: Double;
@@ -159,8 +162,13 @@ type
     ArcFeelCooccur: array[0..StyleArcCount - 1, 0..StyleFeelCount - 1] of Double;
     TexFeelCooccur: array[0..StyleTexCount - 1, 0..StyleFeelCount - 1] of Double;
     TempoSpreadRatio: Double;
+    WithinSongTempoSpread: Double; // True intra-song tempo drift (excludes cross-song compilation jumps)
+    FeelDwellBars: Double;         // Mean consecutive bars holding the same feel before changing
     ObservedMinTempoRatio: Double;
     ObservedMaxTempoRatio: Double;
+    { Universal chord-extension richness & rhythmic sidechain pump measured from source }
+    ChordExtensionRatio01: Double; // Fraction of active chord bars containing 4+ tone extended harmony
+    SidechainPump01: Double;       // Kick-to-midband rhythmic ducking depth (0..1)
     { Universal downbeat-aligned 8-step rhythmic groove matrix learned directly
       from source bars (Kick=0, Snare=1, Hat=2, Bass, Chord) — zero genre hardcoding }
     HasLearnedGroove: Boolean;
@@ -279,8 +287,29 @@ type
     AuxTrans: array[0..OrchestrationAuxCount - 1, 0..OrchestrationAuxCount - 1] of Double;
   end;
 
-  { Unified learned style package combining physical acoustics (Timbre),
-    learned Graph 2 bar-level arrangement grammar (ProductionCorpus),
+  { Layer 0: Coherent Song Archetype / Sub-Style cluster learned by universally
+    segmenting long-form multi-song audio at tempo/timbre/source boundaries so
+    distinct songs in a multi-hour recording never blur into one flat transition soup. }
+  TLearnedSongArchetype = record
+    ArchetypeId: String;
+    LabelText: String;
+    Weight: Double;
+    SegmentCount: Integer;
+    BarCount: Integer;
+    MedianTempoUs: Integer;
+    WithinSongTempoSpread: Double;
+    Profile: TAcousticProfile;
+    ProductionCorpus: TLearnedProductionCorpus;
+    MotifBank: TLearnedMotifBank;
+    OrchestrationCorpus: TLearnedOrchestrationCorpus;
+  end;
+  TLearnedSongArchetypes = array of TLearnedSongArchetype;
+
+  TStyleIntegerArray = array of Integer;
+  TStyleDoubleArray = array of Double;
+
+  { Unified learned style package combining Layer 0 Song Archetypes, physical
+    acoustics (Timbre), learned Graph 2 bar-level arrangement grammar (ProductionCorpus),
     learned Graph 3 2-bar melodic motif & phrasing grammar (MotifBank), and
     learned Graph 2 multi-instrument orchestration corpus (OrchestrationCorpus). }
   TLearnedStyleGraph = record
@@ -290,15 +319,23 @@ type
     ProductionCorpus: TLearnedProductionCorpus;
     MotifBank: TLearnedMotifBank;
     OrchestrationCorpus: TLearnedOrchestrationCorpus;
+    Archetypes: TLearnedSongArchetypes;
+    SelectedArchetypeId: String;
+    SelectedArchetypeTempoUs: Integer;
   end;
+
+const
+  MaximumSongArchetypes = 6;
 
 function DefaultLearnedProductionCorpus: TLearnedProductionCorpus;
 function DefaultLearnedMotifBank: TLearnedMotifBank;
 function DefaultLearnedOrchestrationCorpus: TLearnedOrchestrationCorpus;
+function DefaultLearnedSongArchetype: TLearnedSongArchetype;
 function DefaultLearnedStyleGraph: TLearnedStyleGraph;
 function CopyLearnedProductionCorpus(const ASource: TLearnedProductionCorpus): TLearnedProductionCorpus;
 function CopyLearnedMotifBank(const ASource: TLearnedMotifBank): TLearnedMotifBank;
 function CopyLearnedOrchestrationCorpus(const ASource: TLearnedOrchestrationCorpus): TLearnedOrchestrationCorpus;
+function CopyLearnedSongArchetype(const ASource: TLearnedSongArchetype): TLearnedSongArchetype;
 function CopyLearnedStyleGraph(const ASource: TLearnedStyleGraph): TLearnedStyleGraph;
 
 function OrchestrationAuxKey(const AKind: TOrchestrationAuxKind): String;
@@ -376,6 +413,28 @@ function LearnMotifBankFromGrid(const AGrid: TProposedMusicalGrid;
   with operator-controlled weights (e.g. 60% Lo-Fi + 40% Stoner Rock). }
 function BlendProductionCorpora(const ACorpora: array of TLearnedProductionCorpus;
   const AWeights: array of Double): TLearnedProductionCorpus;
+function BlendProductionCorporaSegmented(const ACorpora: array of TLearnedProductionCorpus;
+  const AWeights: array of Double;
+  const ASegmentIds: array of Integer): TLearnedProductionCorpus;
+procedure SegmentLongFormWindows(
+  const ASourceIndices: array of Integer;
+  const AWindowTempoUs: array of Integer;
+  const AWindowProfiles: array of TAcousticProfile;
+  const AWindowRms: array of Double;
+  out ASegmentIds: TStyleIntegerArray;
+  out ASegMedianTempoUs: TStyleIntegerArray;
+  out ASegMedianRms: TStyleDoubleArray);
+function BuildSongArchetypesFromWindows(
+  const AProfiles: array of TAcousticProfile;
+  const AProductions: array of TLearnedProductionCorpus;
+  const AMotifs: array of TLearnedMotifBank;
+  const AWeights: array of Double;
+  const ASourceIndices: array of Integer;
+  const AWindowTempoUs: array of Integer;
+  const ASegmentIds: array of Integer;
+  const AOriginSummary: String): TLearnedSongArchetypes;
+function SelectSongArchetypeForSeed(const AStyle: TLearnedStyleGraph;
+  const ASeed: Cardinal; const AExplicitIndex: Integer = -1): TLearnedStyleGraph;
 function BlendMotifBanks(const ABanks: array of TLearnedMotifBank;
   const AWeights: array of Double): TLearnedMotifBank;
 function BlendStyleGraphs(const AStyles: array of TLearnedStyleGraph;
@@ -436,6 +495,10 @@ begin
   Result.Policy := StyleLearnerPolicy;
   Result.ObservedMinTempoRatio := 1.0;
   Result.ObservedMaxTempoRatio := 1.0;
+  Result.WithinSongTempoSpread := 0.0;
+  Result.FeelDwellBars := 4.0;
+  Result.ChordExtensionRatio01 := 0.0;
+  Result.SidechainPump01 := 0.0;
   Result.HasLearnedFxSpace := False;
   Result.ObservedEchoBeatRatio := 0.75;
   Result.ObservedKeyBloom01 := 0.0;
@@ -481,6 +544,17 @@ begin
   Result.AuxWeights[Ord(oakNone)] := 1.0;
 end;
 
+function DefaultLearnedSongArchetype: TLearnedSongArchetype;
+begin
+  Result := Default(TLearnedSongArchetype);
+  Result.Weight := 1.0;
+  Result.MedianTempoUs := 500000;
+  Result.Profile := DefaultAcousticProfile;
+  Result.ProductionCorpus := DefaultLearnedProductionCorpus;
+  Result.MotifBank := DefaultLearnedMotifBank;
+  Result.OrchestrationCorpus := DefaultLearnedOrchestrationCorpus;
+end;
+
 function DefaultLearnedStyleGraph: TLearnedStyleGraph;
 begin
   Result := Default(TLearnedStyleGraph);
@@ -489,6 +563,17 @@ begin
   Result.ProductionCorpus := DefaultLearnedProductionCorpus;
   Result.MotifBank := DefaultLearnedMotifBank;
   Result.OrchestrationCorpus := DefaultLearnedOrchestrationCorpus;
+  Result.Archetypes := nil;
+  Result.SelectedArchetypeId := '';
+  Result.SelectedArchetypeTempoUs := 0;
+end;
+
+function CopyLearnedSongArchetype(const ASource: TLearnedSongArchetype): TLearnedSongArchetype;
+begin
+  Result := ASource;
+  Result.ProductionCorpus := CopyLearnedProductionCorpus(ASource.ProductionCorpus);
+  Result.MotifBank := CopyLearnedMotifBank(ASource.MotifBank);
+  Result.OrchestrationCorpus := CopyLearnedOrchestrationCorpus(ASource.OrchestrationCorpus);
 end;
 
 function CopyLearnedProductionCorpus(const ASource: TLearnedProductionCorpus): TLearnedProductionCorpus;
@@ -520,11 +605,16 @@ begin
 end;
 
 function CopyLearnedStyleGraph(const ASource: TLearnedStyleGraph): TLearnedStyleGraph;
+var
+  I: Integer;
 begin
   Result := ASource;
   Result.ProductionCorpus := CopyLearnedProductionCorpus(ASource.ProductionCorpus);
   Result.MotifBank := CopyLearnedMotifBank(ASource.MotifBank);
   Result.OrchestrationCorpus := CopyLearnedOrchestrationCorpus(ASource.OrchestrationCorpus);
+  SetLength(Result.Archetypes, Length(ASource.Archetypes));
+  for I := 0 to High(ASource.Archetypes) do
+    Result.Archetypes[I] := CopyLearnedSongArchetype(ASource.Archetypes[I]);
 end;
 
 function StyleArcTokenAt(const AIndex: Integer): String;
@@ -908,6 +998,9 @@ type
     DrumHits: Integer;
     DrumBarHits: array[0..2] of Byte;
     DrumVelBar: array[0..2, 0..7] of Byte;
+    BassStepBar: array[0..7] of Byte;
+    HasBassBar: Boolean;
+    HasExtChord: Boolean;
     SnareBackbeatHits: Integer;
     SnareHalfHits: Integer;
     Energy: Double;
@@ -934,6 +1027,7 @@ var
   LTrustTempoObs: Boolean;
   LFrame: TChordFrame;
   LSumBass, LSumChord, LSumPoly, LSumLead, LSumDrums: Double;
+  LExtChordBars, LChordBarsActive, LFeelRunCount, LFeelRunCur: Integer;
   LWinRatio, LBarTempoR, LPrevTempoR, LHalfR, LDblR, LConf: Double;
   LMinTempoR, LMaxTempoR, LSumTempoR, LSumTempoSq, LMeanTempoR, LVarTempoR: Double;
   LRowSum: Double;
@@ -1038,6 +1132,8 @@ begin
       begin
         Inc(LBars[B].ChordActiveCells);
         Inc(LBars[B].ChordPolySum, Length(LFrame[1].Tones));
+        if Length(LFrame[1].Tones) >= 4 then
+          LBars[B].HasExtChord := True;
         if LFrame[1].Action = caAttack then
           Inc(LBars[B].ChordAttacks);
         LBars[B].Energy := LBars[B].Energy +
@@ -1082,8 +1178,17 @@ begin
       begin
         C := LDownbeatShift + B * 8 + S;
         LFrame := AGrid.Frames[C];
-        if (Length(LFrame) > 0) and (LFrame[0].Action = caAttack) and (Length(LFrame[0].Tones) > 0) then
-          LStepBassCnt[S] := LStepBassCnt[S] + 1.0;
+        if (Length(LFrame) > 0) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
+        begin
+          LBars[B].HasBassBar := True;
+          if LFrame[0].Action = caAttack then
+          begin
+            LStepBassCnt[S] := LStepBassCnt[S] + 1.0;
+            LBars[B].BassStepBar[S] := Byte(Max(1, Min(127, LFrame[0].Tones[0].Velocity)));
+          end
+          else
+            LBars[B].BassStepBar[S] := Byte(128 + Max(1, Min(126, LFrame[0].Tones[0].Velocity)));
+        end;
         if (Length(LFrame) > 1) and (LFrame[1].Action = caAttack) and (Length(LFrame[1].Tones) > 0) then
           LStepChordCnt[S] := LStepChordCnt[S] + 1.0;
         if LAllowDrums and (C < Length(AGrid.Drums)) then
@@ -1135,6 +1240,10 @@ begin
   LPrevFx := -1;
   LPrevRatio := 1.0;
   LPrevTempoR := 0.0;
+  LExtChordBars := 0;
+  LChordBarsActive := 0;
+  LFeelRunCount := 0;
+  LFeelRunCur := 0;
   LTempoObsCount := 0;
   LMinTempoR := 1.0;
   LMaxTempoR := 1.0;
@@ -1554,6 +1663,18 @@ begin
       Result.TexTrans[LPrevTex, T] := Result.TexTrans[LPrevTex, T] + 1.0;
     if LPrevFeel >= 0 then
       Result.FeelTrans[LPrevFeel, F] := Result.FeelTrans[LPrevFeel, F] + 1.0;
+    if (LPrevFeel < 0) or (F <> LPrevFeel) then
+    begin
+      Inc(LFeelRunCount);
+      LFeelRunCur := 1;
+    end
+    else
+      Inc(LFeelRunCur);
+    if LBars[B].ChordActiveCells > 0 then
+    begin
+      Inc(LChordBarsActive);
+      if LBars[B].HasExtChord then Inc(LExtChordBars);
+    end;
     if LBars[B].HasFx then
     begin
       X := LBars[B].FxIdx;
@@ -1682,6 +1803,19 @@ begin
     Result.ObservedMinTempoRatio := Max(0.78, Min(1.0, LMinTempoR));
     Result.ObservedMaxTempoRatio := Max(1.0, Min(1.22, LMaxTempoR));
   end;
+  Result.WithinSongTempoSpread := Result.TempoSpreadRatio;
+  if LFeelRunCount > 0 then
+    Result.FeelDwellBars := Max(1.0, Double(LValidBars) / Double(LFeelRunCount))
+  else
+    Result.FeelDwellBars := Max(1.0, Double(LValidBars));
+  if LChordBarsActive > 0 then
+    Result.ChordExtensionRatio01 := Clamp01(Double(LExtChordBars) / Double(LChordBarsActive))
+  else
+    Result.ChordExtensionRatio01 := 0.0;
+  if AProfile.Valid then
+    Result.SidechainPump01 := Clamp01(AProfile.SidechainPump01)
+  else
+    Result.SidechainPump01 := 0.0;
 
   Result.Valid := True;
   Result.SourceBarCount := LValidBars;
@@ -1745,6 +1879,9 @@ begin
             if (S >= 4) and (D = 1) then Inc(LLateSnareHits);
           end;
         end;
+      LPat.HasBassPocket := LBars[B].HasBassBar;
+      for S := 0 to 7 do
+        LPat.BassSteps[S] := LBars[B].BassStepBar[S];
       LPat.HitCount := Byte(Min(255, LBars[B].DrumHits));
       if LMaxEnergy > 1e-6 then
         LPat.Energy01 := Clamp01(LBars[B].Energy / LMaxEnergy)
@@ -2432,6 +2569,13 @@ end;
 
 function BlendProductionCorpora(const ACorpora: array of TLearnedProductionCorpus;
   const AWeights: array of Double): TLearnedProductionCorpus;
+begin
+  Result := BlendProductionCorporaSegmented(ACorpora, AWeights, []);
+end;
+
+function BlendProductionCorporaSegmented(const ACorpora: array of TLearnedProductionCorpus;
+  const AWeights: array of Double;
+  const ASegmentIds: array of Integer): TLearnedProductionCorpus;
 const
   CEchoTaps: array[0..3] of Double = (0.50, 0.75, 1.00, 1.50);
 var
@@ -2448,10 +2592,11 @@ var
   LPatPool: TLearnedDrumPatterns;
   LPatItem, LPatTmp: TLearnedDrumPattern;
   LPatQuota, LCoreKept, LFillKept, LTotalKept: Integer;
-  LPatMerged: Boolean;
+  LPatMerged, LSameSeg: Boolean;
   LPrevValidIdx, LActiveStates: Integer;
   LSeamW, LSeamScale, LAvgSliceBars, LDiagCap, LDampMix, LSliceSpreadSum: Double;
   LMinSliceActive, LMaxSliceActive, LSliceActive: Double;
+  LWithinSpreadSum, LFeelDwellSum, LChordExtSum, LPumpSum: Double;
 begin
   Result := DefaultLearnedProductionCorpus;
   LSumW := 0.0;
@@ -2459,6 +2604,10 @@ begin
   LGrooveSumW := 0.0;
   LFxSumW := 0.0;
   LPhaseSumW := 0.0;
+  LWithinSpreadSum := 0.0;
+  LFeelDwellSum := 0.0;
+  LChordExtSum := 0.0;
+  LPumpSum := 0.0;
   for K := 0 to 3 do LEchoTapVotes[K] := 0.0;
   for K := 1 to 6 do LSubVotes[K] := 0.0;
   for K := 2 to 7 do LMeterVotes[K] := 0.0;
@@ -2489,6 +2638,10 @@ begin
   LPatPool := nil;
   Result.ObservedMinTempoRatio := 1.0;
   Result.ObservedMaxTempoRatio := 1.0;
+  Result.WithinSongTempoSpread := 0.0;
+  Result.FeelDwellBars := 4.0;
+  Result.ChordExtensionRatio01 := 0.0;
+  Result.SidechainPump01 := 0.0;
   LIdx := 0;
   for I := 0 to High(ACorpora) do
   begin
@@ -2532,11 +2685,15 @@ begin
         for F := 0 to StyleFeelCount - 1 do
           Result.TexFeelCooccur[T, F] := Result.TexFeelCooccur[T, F] + LW * ACorpora[I].TexFeelCooccur[T, F];
       Result.TempoSpreadRatio := Result.TempoSpreadRatio + LW * ACorpora[I].TempoSpreadRatio;
+      LWithinSpreadSum := LWithinSpreadSum + LW * ACorpora[I].WithinSongTempoSpread;
+      LFeelDwellSum := LFeelDwellSum + LW * Max(1.0, ACorpora[I].FeelDwellBars);
       if ACorpora[I].ObservedMinTempoRatio < Result.ObservedMinTempoRatio then
         Result.ObservedMinTempoRatio := ACorpora[I].ObservedMinTempoRatio;
       if ACorpora[I].ObservedMaxTempoRatio > Result.ObservedMaxTempoRatio then
         Result.ObservedMaxTempoRatio := ACorpora[I].ObservedMaxTempoRatio;
     end;
+    LChordExtSum := LChordExtSum + LW * Clamp01(ACorpora[I].ChordExtensionRatio01);
+    LPumpSum := LPumpSum + LW * Clamp01(ACorpora[I].SidechainPump01);
     if ACorpora[I].HasLearnedFxSpace and (LFxSumW > 1e-9) then
     begin
       for X := 0 to StyleFxCount - 1 do
@@ -2684,24 +2841,30 @@ begin
       if LSliceActive > LMaxSliceActive then LMaxSliceActive := LSliceActive;
       if LPrevValidIdx >= 0 then
       begin
-        for A := 0 to StyleArcCount - 1 do
-          for A2 := 0 to StyleArcCount - 1 do
-            Result.ArcTrans[A, A2] := Result.ArcTrans[A, A2] +
-              LSeamScale * ACorpora[LPrevValidIdx].ArcWeights[A] * ACorpora[I].ArcWeights[A2];
-        for T := 0 to StyleTexCount - 1 do
-          for T2 := 0 to StyleTexCount - 1 do
-            Result.TexTrans[T, T2] := Result.TexTrans[T, T2] +
-              LSeamScale * ACorpora[LPrevValidIdx].TexWeights[T] * ACorpora[I].TexWeights[T2];
-        if (LFeelSumW > 1e-9) and ACorpora[LPrevValidIdx].HasLearnedTempoFeel and ACorpora[I].HasLearnedTempoFeel then
-          for F := 0 to StyleFeelCount - 1 do
-            for F2 := 0 to StyleFeelCount - 1 do
-              Result.FeelTrans[F, F2] := Result.FeelTrans[F, F2] +
-                LSeamScale * ACorpora[LPrevValidIdx].FeelWeights[F] * ACorpora[I].FeelWeights[F2];
-        if (LFxSumW > 1e-9) and ACorpora[LPrevValidIdx].HasLearnedFxSpace and ACorpora[I].HasLearnedFxSpace then
-          for X := 0 to StyleFxCount - 1 do
-            for X2 := 0 to StyleFxCount - 1 do
-              Result.FxTrans[X, X2] := Result.FxTrans[X, X2] +
-                LSeamScale * ACorpora[LPrevValidIdx].FxWeights[X] * ACorpora[I].FxWeights[X2];
+        LSameSeg := (Length(ASegmentIds) = 0) or
+          ((LPrevValidIdx <= High(ASegmentIds)) and (I <= High(ASegmentIds)) and
+           (ASegmentIds[LPrevValidIdx] = ASegmentIds[I]));
+        if LSameSeg then
+        begin
+          for A := 0 to StyleArcCount - 1 do
+            for A2 := 0 to StyleArcCount - 1 do
+              Result.ArcTrans[A, A2] := Result.ArcTrans[A, A2] +
+                LSeamScale * ACorpora[LPrevValidIdx].ArcWeights[A] * ACorpora[I].ArcWeights[A2];
+          for T := 0 to StyleTexCount - 1 do
+            for T2 := 0 to StyleTexCount - 1 do
+              Result.TexTrans[T, T2] := Result.TexTrans[T, T2] +
+                LSeamScale * ACorpora[LPrevValidIdx].TexWeights[T] * ACorpora[I].TexWeights[T2];
+          if (LFeelSumW > 1e-9) and ACorpora[LPrevValidIdx].HasLearnedTempoFeel and ACorpora[I].HasLearnedTempoFeel then
+            for F := 0 to StyleFeelCount - 1 do
+              for F2 := 0 to StyleFeelCount - 1 do
+                Result.FeelTrans[F, F2] := Result.FeelTrans[F, F2] +
+                  LSeamScale * ACorpora[LPrevValidIdx].FeelWeights[F] * ACorpora[I].FeelWeights[F2];
+          if (LFxSumW > 1e-9) and ACorpora[LPrevValidIdx].HasLearnedFxSpace and ACorpora[I].HasLearnedFxSpace then
+            for X := 0 to StyleFxCount - 1 do
+              for X2 := 0 to StyleFxCount - 1 do
+                Result.FxTrans[X, X2] := Result.FxTrans[X, X2] +
+                  LSeamScale * ACorpora[LPrevValidIdx].FxWeights[X] * ACorpora[I].FxWeights[X2];
+        end;
       end;
       LPrevValidIdx := I;
     end;
@@ -2718,8 +2881,19 @@ begin
     Result.HasLearnedTempoFeel := True;
     NormalizeVector(Result.FeelWeights);
     if LFeelSumW < LSumW then
+    begin
       Result.TempoSpreadRatio := Result.TempoSpreadRatio * (LSumW / LFeelSumW);
+      Result.WithinSongTempoSpread := LWithinSpreadSum * (LSumW / LFeelSumW);
+      Result.FeelDwellBars := Max(1.0, LFeelDwellSum * (LSumW / LFeelSumW));
+    end
+    else
+    begin
+      Result.WithinSongTempoSpread := LWithinSpreadSum;
+      Result.FeelDwellBars := Max(1.0, LFeelDwellSum);
+    end;
   end;
+  Result.ChordExtensionRatio01 := Clamp01(LChordExtSum);
+  Result.SidechainPump01 := Clamp01(LPumpSum);
   if LFxSumW > 1e-9 then
   begin
     Result.HasLearnedFxSpace := True;
@@ -4266,12 +4440,15 @@ function BlendStyleGraphs(const AStyles: array of TLearnedStyleGraph;
   const AWeights: array of Double;
   const ABlendAcoustics: Boolean): TLearnedStyleGraph;
 var
-  I, N: Integer;
+  I, N, LJ, LK, LOutIdx: Integer;
   LCorpora: array of TLearnedProductionCorpus;
   LBanks: array of TLearnedMotifBank;
   LOrchs: array of TLearnedOrchestrationCorpus;
   LProfiles: array of TAcousticProfile;
   LW: array of Double;
+  LArcOut: TLearnedSongArchetypes;
+  LSumW, LDonorW: Double;
+  LTmp: TLearnedSongArchetype;
 begin
   Result := DefaultLearnedStyleGraph;
   N := Length(AStyles);
@@ -4294,6 +4471,45 @@ begin
   Result.OrchestrationCorpus := BlendOrchestrationCorpora(LOrchs, LW);
   if ABlendAcoustics then
     Result.Profile := BlendAcousticProfiles(LProfiles, LW);
+  // Preserve weighted Layer 0 Song Archetypes across blended styles
+  LArcOut := nil;
+  LSumW := 0.0;
+  for I := 0 to N - 1 do
+    if (Length(AStyles[I].Archetypes) > 0) and (LW[I] > 0.0) then
+      LSumW := LSumW + LW[I];
+  if LSumW > 1e-9 then
+  begin
+    for I := 0 to N - 1 do
+    begin
+      if (Length(AStyles[I].Archetypes) = 0) or (LW[I] <= 0.0) then Continue;
+      LDonorW := LW[I] / LSumW;
+      for LJ := 0 to High(AStyles[I].Archetypes) do
+      begin
+        LOutIdx := Length(LArcOut);
+        SetLength(LArcOut, LOutIdx + 1);
+        LArcOut[LOutIdx] := CopyLearnedSongArchetype(AStyles[I].Archetypes[LJ]);
+        LArcOut[LOutIdx].Weight := Max(0.01, LArcOut[LOutIdx].Weight) * LDonorW;
+      end;
+    end;
+    for I := 0 to High(LArcOut) - 1 do
+      for LJ := I + 1 to High(LArcOut) do
+        if LArcOut[LJ].Weight > LArcOut[I].Weight then
+        begin
+          LTmp := LArcOut[I];
+          LArcOut[I] := LArcOut[LJ];
+          LArcOut[LJ] := LTmp;
+        end;
+    if Length(LArcOut) > MaximumSongArchetypes then
+      SetLength(LArcOut, MaximumSongArchetypes);
+    LSumW := 0.0;
+    for LK := 0 to High(LArcOut) do LSumW := LSumW + LArcOut[LK].Weight;
+    for LK := 0 to High(LArcOut) do
+    begin
+      if LSumW > 1e-9 then LArcOut[LK].Weight := LArcOut[LK].Weight / LSumW;
+      LArcOut[LK].ArchetypeId := 'arch-' + IntToStr(LK + 1);
+    end;
+    Result.Archetypes := LArcOut;
+  end;
   Result.Valid := Result.ProductionCorpus.Valid or Result.MotifBank.Valid or
     Result.OrchestrationCorpus.Valid or Result.Profile.Valid;
   if Result.ProductionCorpus.OriginSummary <> '' then
@@ -4401,6 +4617,423 @@ begin
     Result := Result + LSym;
   end;
   Result := Format('[%d%% %s] %s', [Round(AItem.Weight * 100), AItem.SourceTag, Result]);
+end;
+
+function AcousticProfileDistance(const A, B: TAcousticProfile): Double;
+var
+  LSumSq: Double;
+begin
+  if (not A.Valid) or (not B.Valid) then Exit(0.0);
+  LSumSq :=
+    Sqr(A.Brightness01 - B.Brightness01) * 1.15 +
+    Sqr(A.Grit01 - B.Grit01) * 1.40 +
+    Sqr(A.GuitarFuzz01 - B.GuitarFuzz01) * 1.50 +
+    Sqr(A.SubWeight01 - B.SubWeight01) * 1.00 +
+    Sqr(A.DrumPresence01 - B.DrumPresence01) * 1.35 +
+    Sqr(A.SpaceTail01 - B.SpaceTail01) * 0.90 +
+    Sqr(A.SwingRatio01 - B.SwingRatio01) * 1.10 +
+    Sqr(A.SidechainPump01 - B.SidechainPump01) * 0.85;
+  Result := Sqrt(LSumSq / 8.85);
+end;
+
+procedure SortIntSlice(var A: array of Integer; const N: Integer);
+var
+  I, J, T: Integer;
+begin
+  for I := 0 to N - 2 do
+    for J := I + 1 to N - 1 do
+      if A[J] < A[I] then
+      begin
+        T := A[I]; A[I] := A[J]; A[J] := T;
+      end;
+end;
+
+procedure SortDblSlice(var A: array of Double; const N: Integer);
+var
+  I, J: Integer;
+  T: Double;
+begin
+  for I := 0 to N - 2 do
+    for J := I + 1 to N - 1 do
+      if A[J] < A[I] then
+      begin
+        T := A[I]; A[I] := A[J]; A[J] := T;
+      end;
+end;
+
+procedure SegmentLongFormWindows(
+  const ASourceIndices: array of Integer;
+  const AWindowTempoUs: array of Integer;
+  const AWindowProfiles: array of TAcousticProfile;
+  const AWindowRms: array of Double;
+  out ASegmentIds: TStyleIntegerArray;
+  out ASegMedianTempoUs: TStyleIntegerArray;
+  out ASegMedianRms: TStyleDoubleArray);
+var
+  N, I, J, LSegCount, LSegId, LTempoCnt, LRmsCnt: Integer;
+  LNewSeg: Boolean;
+  LPrevTempo, LCurTempo: Double;
+  LDist: Double;
+  LTempoBuf: array of Integer;
+  LRmsBuf: array of Double;
+begin
+  ASegmentIds := nil;
+  ASegMedianTempoUs := nil;
+  ASegMedianRms := nil;
+  N := Length(AWindowTempoUs);
+  if N = 0 then Exit;
+  SetLength(ASegmentIds, N);
+  LSegCount := 1;
+  ASegmentIds[0] := 0;
+  for I := 1 to N - 1 do
+  begin
+    LNewSeg := False;
+    if (I <= High(ASourceIndices)) and (ASourceIndices[I] <> ASourceIndices[I - 1]) then
+      LNewSeg := True;
+    if not LNewSeg then
+    begin
+      LPrevTempo := AWindowTempoUs[I - 1];
+      LCurTempo := AWindowTempoUs[I];
+      if (LPrevTempo > 100000.0) and (LCurTempo > 100000.0) then
+      begin
+        if Abs(LCurTempo - LPrevTempo) / Max(LPrevTempo, LCurTempo) > 0.055 then
+          LNewSeg := True;
+      end;
+    end;
+    if (not LNewSeg) and (I <= High(AWindowProfiles)) and
+       AWindowProfiles[I].Valid and AWindowProfiles[I - 1].Valid then
+    begin
+      LDist := AcousticProfileDistance(AWindowProfiles[I - 1], AWindowProfiles[I]);
+      if (AWindowProfiles[I].TimbreFamily <> AWindowProfiles[I - 1].TimbreFamily) and (LDist >= 0.24) then
+        LNewSeg := True
+      else if LDist >= 0.38 then
+        LNewSeg := True;
+    end;
+    if LNewSeg then
+      Inc(LSegCount);
+    ASegmentIds[I] := LSegCount - 1;
+  end;
+
+  SetLength(ASegMedianTempoUs, LSegCount);
+  SetLength(ASegMedianRms, LSegCount);
+  SetLength(LTempoBuf, N);
+  SetLength(LRmsBuf, N);
+  for LSegId := 0 to LSegCount - 1 do
+  begin
+    LTempoCnt := 0;
+    LRmsCnt := 0;
+    for J := 0 to N - 1 do
+    begin
+      if ASegmentIds[J] <> LSegId then Continue;
+      if AWindowTempoUs[J] > 100000 then
+      begin
+        LTempoBuf[LTempoCnt] := AWindowTempoUs[J];
+        Inc(LTempoCnt);
+      end;
+      if (J <= High(AWindowRms)) and (AWindowRms[J] > 1e-6) then
+      begin
+        LRmsBuf[LRmsCnt] := AWindowRms[J];
+        Inc(LRmsCnt);
+      end;
+    end;
+    if LTempoCnt > 0 then
+    begin
+      SortIntSlice(LTempoBuf, LTempoCnt);
+      if (LTempoCnt and 1) = 1 then
+        ASegMedianTempoUs[LSegId] := LTempoBuf[LTempoCnt div 2]
+      else
+        ASegMedianTempoUs[LSegId] := (LTempoBuf[(LTempoCnt div 2) - 1] + LTempoBuf[LTempoCnt div 2]) div 2;
+    end
+    else
+      ASegMedianTempoUs[LSegId] := 500000;
+    if LRmsCnt > 0 then
+    begin
+      SortDblSlice(LRmsBuf, LRmsCnt);
+      if (LRmsCnt and 1) = 1 then
+        ASegMedianRms[LSegId] := LRmsBuf[LRmsCnt div 2]
+      else
+        ASegMedianRms[LSegId] := 0.5 * (LRmsBuf[(LRmsCnt div 2) - 1] + LRmsBuf[LRmsCnt div 2]);
+    end
+    else
+      ASegMedianRms[LSegId] := 0.0;
+  end;
+end;
+
+function BuildSongArchetypesFromWindows(
+  const AProfiles: array of TAcousticProfile;
+  const AProductions: array of TLearnedProductionCorpus;
+  const AMotifs: array of TLearnedMotifBank;
+  const AWeights: array of Double;
+  const ASourceIndices: array of Integer;
+  const AWindowTempoUs: array of Integer;
+  const ASegmentIds: array of Integer;
+  const AOriginSummary: String): TLearnedSongArchetypes;
+type
+  TSegSummary = record
+    SegId: Integer;
+    Weight: Double;
+    BarCount: Integer;
+    MedianTempoUs: Integer;
+    Profile: TAcousticProfile;
+    ChordExt01: Double;
+    ClusterIdx: Integer;
+  end;
+  TClusterSeed = record
+    MedianTempoUs: Integer;
+    Profile: TAcousticProfile;
+    ChordExt01: Double;
+    Weight: Double;
+    SegCount: Integer;
+  end;
+var
+  N, I, J, K, LMaxSeg, LSegCount, LClusterCount, LBestCl, LWinCnt, LTopTex, LTopFeel: Integer;
+  LSegs: array of TSegSummary;
+  LClusters: array[0..MaximumSongArchetypes - 1] of TClusterSeed;
+  LSegProfs: TAcousticProfiles;
+  LSegW: array of Double;
+  LTempoBuf: array of Integer;
+  LTempoCnt, LBestBpm: Integer;
+  LDist, LBestDist, LTempoDiff, LTotalW, LW, LBpm: Double;
+  LClProfs: TAcousticProfiles;
+  LClProds: array of TLearnedProductionCorpus;
+  LClMotifs: array of TLearnedMotifBank;
+  LClW: array of Double;
+  LClSrcs, LClSegIds: array of Integer;
+  LArchTmp: TLearnedSongArchetype;
+  LFactLabel: String;
+begin
+  Result := nil;
+  N := Length(AProductions);
+  if N = 0 then Exit;
+  LMaxSeg := 0;
+  for I := 0 to High(ASegmentIds) do
+    if ASegmentIds[I] > LMaxSeg then LMaxSeg := ASegmentIds[I];
+  LSegCount := LMaxSeg + 1;
+  SetLength(LSegs, LSegCount);
+  SetLength(LTempoBuf, N);
+  for I := 0 to LSegCount - 1 do
+  begin
+    LSegs[I] := Default(TSegSummary);
+    LSegs[I].SegId := I;
+    LSegs[I].ClusterIdx := -1;
+    LWinCnt := 0;
+    LTempoCnt := 0;
+    for J := 0 to N - 1 do
+    begin
+      if (J <= High(ASegmentIds)) and (ASegmentIds[J] <> I) then Continue;
+      Inc(LWinCnt);
+    end;
+    if LWinCnt = 0 then Continue;
+    SetLength(LSegProfs, LWinCnt);
+    SetLength(LSegW, LWinCnt);
+    K := 0;
+    for J := 0 to N - 1 do
+    begin
+      if (J <= High(ASegmentIds)) and (ASegmentIds[J] <> I) then Continue;
+      if J <= High(AWeights) then LW := Max(0.01, AWeights[J]) else LW := 1.0;
+      LSegs[I].Weight := LSegs[I].Weight + LW;
+      LSegs[I].BarCount := LSegs[I].BarCount + AProductions[J].SourceBarCount;
+      LSegs[I].ChordExt01 := LSegs[I].ChordExt01 + LW * Clamp01(AProductions[J].ChordExtensionRatio01);
+      if J <= High(AProfiles) then LSegProfs[K] := AProfiles[J] else LSegProfs[K] := DefaultAcousticProfile;
+      LSegW[K] := LW;
+      if (J <= High(AWindowTempoUs)) and (AWindowTempoUs[J] > 100000) then
+      begin
+        LTempoBuf[LTempoCnt] := AWindowTempoUs[J];
+        Inc(LTempoCnt);
+      end;
+      Inc(K);
+    end;
+    if LSegs[I].Weight > 1e-9 then
+      LSegs[I].ChordExt01 := Clamp01(LSegs[I].ChordExt01 / LSegs[I].Weight);
+    LSegs[I].Profile := BlendAcousticProfiles(LSegProfs, LSegW);
+    if LTempoCnt > 0 then
+    begin
+      SortIntSlice(LTempoBuf, LTempoCnt);
+      LSegs[I].MedianTempoUs := LTempoBuf[LTempoCnt div 2];
+    end
+    else
+      LSegs[I].MedianTempoUs := 500000;
+  end;
+
+  LClusterCount := 0;
+  for I := 0 to LSegCount - 1 do
+  begin
+    if LSegs[I].Weight <= 0.0 then Continue;
+    LBestCl := -1;
+    LBestDist := 1e9;
+    for K := 0 to LClusterCount - 1 do
+    begin
+      LTempoDiff := Abs(Ln(Max(100000.0, Double(LSegs[I].MedianTempoUs)) /
+                           Max(100000.0, Double(LClusters[K].MedianTempoUs)))) / 0.12;
+      LDist := 0.55 * AcousticProfileDistance(LSegs[I].Profile, LClusters[K].Profile) +
+               0.35 * Min(1.5, LTempoDiff) +
+               0.10 * Abs(LSegs[I].ChordExt01 - LClusters[K].ChordExt01);
+      if LDist < LBestDist then
+      begin
+        LBestDist := LDist;
+        LBestCl := K;
+      end;
+    end;
+    if (LBestCl >= 0) and ((LBestDist <= 0.36) or (LClusterCount >= MaximumSongArchetypes)) then
+    begin
+      LSegs[I].ClusterIdx := LBestCl;
+      LClusters[LBestCl].Weight := LClusters[LBestCl].Weight + LSegs[I].Weight;
+      Inc(LClusters[LBestCl].SegCount);
+    end
+    else
+    begin
+      LBestCl := LClusterCount;
+      Inc(LClusterCount);
+      LClusters[LBestCl].MedianTempoUs := LSegs[I].MedianTempoUs;
+      LClusters[LBestCl].Profile := LSegs[I].Profile;
+      LClusters[LBestCl].ChordExt01 := LSegs[I].ChordExt01;
+      LClusters[LBestCl].Weight := LSegs[I].Weight;
+      LClusters[LBestCl].SegCount := 1;
+      LSegs[I].ClusterIdx := LBestCl;
+    end;
+  end;
+
+  if LClusterCount = 0 then Exit;
+  SetLength(Result, LClusterCount);
+  LTotalW := 0.0;
+  for K := 0 to LClusterCount - 1 do
+    LTotalW := LTotalW + LClusters[K].Weight;
+
+  for K := 0 to LClusterCount - 1 do
+  begin
+    Result[K] := DefaultLearnedSongArchetype;
+    LWinCnt := 0;
+    for J := 0 to N - 1 do
+    begin
+      I := 0;
+      if J <= High(ASegmentIds) then I := ASegmentIds[J];
+      if (I >= 0) and (I < LSegCount) and (LSegs[I].ClusterIdx = K) then
+        Inc(LWinCnt);
+    end;
+    if LWinCnt = 0 then Continue;
+    SetLength(LClProfs, LWinCnt);
+    SetLength(LClProds, LWinCnt);
+    SetLength(LClMotifs, LWinCnt);
+    SetLength(LClW, LWinCnt);
+    SetLength(LClSrcs, LWinCnt);
+    SetLength(LClSegIds, LWinCnt);
+    LTempoCnt := 0;
+    LWinCnt := 0;
+    for J := 0 to N - 1 do
+    begin
+      I := 0;
+      if J <= High(ASegmentIds) then I := ASegmentIds[J];
+      if (I < 0) or (I >= LSegCount) or (LSegs[I].ClusterIdx <> K) then Continue;
+      if J <= High(AProfiles) then LClProfs[LWinCnt] := AProfiles[J] else LClProfs[LWinCnt] := DefaultAcousticProfile;
+      LClProds[LWinCnt] := AProductions[J];
+      if J <= High(AMotifs) then LClMotifs[LWinCnt] := AMotifs[J] else LClMotifs[LWinCnt] := DefaultLearnedMotifBank;
+      if J <= High(AWeights) then LClW[LWinCnt] := Max(0.01, AWeights[J]) else LClW[LWinCnt] := 1.0;
+      if J <= High(ASourceIndices) then LClSrcs[LWinCnt] := ASourceIndices[J] else LClSrcs[LWinCnt] := 0;
+      LClSegIds[LWinCnt] := I;
+      if (J <= High(AWindowTempoUs)) and (AWindowTempoUs[J] > 100000) then
+      begin
+        LTempoBuf[LTempoCnt] := AWindowTempoUs[J];
+        Inc(LTempoCnt);
+      end;
+      Inc(LWinCnt);
+    end;
+    Result[K].Profile := BlendAcousticProfiles(LClProfs, LClW);
+    Result[K].ProductionCorpus := BlendProductionCorporaSegmented(LClProds, LClW, LClSegIds);
+    Result[K].MotifBank := BlendMotifBanks(LClMotifs, LClW);
+    Result[K].OrchestrationCorpus := LearnOrchestrationCorpusFromWindows(
+      LClProfs, LClProds, LClW, LClSrcs, AOriginSummary);
+    Result[K].SegmentCount := LClusters[K].SegCount;
+    Result[K].BarCount := Result[K].ProductionCorpus.SourceBarCount;
+    Result[K].WithinSongTempoSpread := Result[K].ProductionCorpus.WithinSongTempoSpread;
+    if LTotalW > 1e-9 then
+      Result[K].Weight := LClusters[K].Weight / LTotalW
+    else
+      Result[K].Weight := 1.0 / LClusterCount;
+    if LTempoCnt > 0 then
+    begin
+      SortIntSlice(LTempoBuf, LTempoCnt);
+      Result[K].MedianTempoUs := LTempoBuf[LTempoCnt div 2];
+    end
+    else
+      Result[K].MedianTempoUs := LClusters[K].MedianTempoUs;
+
+    LBpm := 60000000.0 / Max(100000.0, Double(Result[K].MedianTempoUs));
+    LBestBpm := Round(LBpm);
+    LTopTex := 0;
+    for I := 1 to StyleTexCount - 1 do
+      if Result[K].ProductionCorpus.TexWeights[I] > Result[K].ProductionCorpus.TexWeights[LTopTex] then
+        LTopTex := I;
+    LTopFeel := 0;
+    for I := 1 to StyleFeelCount - 1 do
+      if Result[K].ProductionCorpus.FeelWeights[I] > Result[K].ProductionCorpus.FeelWeights[LTopFeel] then
+        LTopFeel := I;
+    LFactLabel := Format('%d BPM %s | %s',
+      [LBestBpm, Copy(CStyleFeelTokens[LTopFeel], 6, 24), Copy(CStyleTexTokens[LTopTex], 5, 24)]);
+    if Result[K].ProductionCorpus.ChordExtensionRatio01 >= 0.25 then
+      LFactLabel := LFactLabel + ' | ext-chords';
+    Result[K].LabelText := LFactLabel;
+  end;
+
+  for I := 0 to High(Result) - 1 do
+    for J := I + 1 to High(Result) do
+      if Result[J].Weight > Result[I].Weight then
+      begin
+        LArchTmp := Result[I];
+        Result[I] := Result[J];
+        Result[J] := LArchTmp;
+      end;
+  for I := 0 to High(Result) do
+    Result[I].ArchetypeId := 'arch-' + IntToStr(I + 1);
+end;
+
+function SelectSongArchetypeForSeed(const AStyle: TLearnedStyleGraph;
+  const ASeed: Cardinal; const AExplicitIndex: Integer): TLearnedStyleGraph;
+var
+  N, I, LChosen: Integer;
+  LSumW, LU, LAcc: Double;
+  LH: Cardinal;
+begin
+  Result := CopyLearnedStyleGraph(AStyle);
+  N := Length(AStyle.Archetypes);
+  if (not AStyle.Valid) or (N = 0) then Exit;
+
+  if (AExplicitIndex >= 0) and (AExplicitIndex < N) then
+    LChosen := AExplicitIndex
+  else if N = 1 then
+    LChosen := 0
+  else
+  begin
+    LSumW := 0.0;
+    for I := 0 to N - 1 do
+      LSumW := LSumW + Max(0.01, AStyle.Archetypes[I].Weight);
+    LH := ASeed xor $9E3779B9;
+    LH := (LH xor (LH shr 16)) * $85EBCA6B;
+    LH := (LH xor (LH shr 13)) * $C2B2AE35;
+    LH := LH xor (LH shr 16);
+    LU := (Double(LH and $00FFFFFF) / Double($01000000)) * LSumW;
+    LAcc := 0.0;
+    LChosen := 0;
+    for I := 0 to N - 1 do
+    begin
+      LAcc := LAcc + Max(0.01, AStyle.Archetypes[I].Weight);
+      if LU <= LAcc then
+      begin
+        LChosen := I;
+        Break;
+      end;
+    end;
+  end;
+
+  if AStyle.Archetypes[LChosen].Profile.Valid then
+    Result.Profile := AStyle.Archetypes[LChosen].Profile;
+  if AStyle.Archetypes[LChosen].ProductionCorpus.Valid then
+    Result.ProductionCorpus := CopyLearnedProductionCorpus(AStyle.Archetypes[LChosen].ProductionCorpus);
+  if AStyle.Archetypes[LChosen].MotifBank.Valid and (Length(AStyle.Archetypes[LChosen].MotifBank.Motifs) > 0) then
+    Result.MotifBank := CopyLearnedMotifBank(AStyle.Archetypes[LChosen].MotifBank);
+  if AStyle.Archetypes[LChosen].OrchestrationCorpus.Valid then
+    Result.OrchestrationCorpus := CopyLearnedOrchestrationCorpus(AStyle.Archetypes[LChosen].OrchestrationCorpus);
+  Result.SelectedArchetypeId := AStyle.Archetypes[LChosen].ArchetypeId;
+  Result.SelectedArchetypeTempoUs := AStyle.Archetypes[LChosen].MedianTempoUs;
 end;
 
 end.

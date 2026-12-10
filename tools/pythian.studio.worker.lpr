@@ -34,6 +34,7 @@ uses
 var
   LSlot: Integer;
 begin
+  SetMultiByteConversionCodePage(CP_UTF8);
   try
     if (ParamCount < 3) or (ParamCount > 4) then
     begin

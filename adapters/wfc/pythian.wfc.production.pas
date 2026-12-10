@@ -44,6 +44,15 @@ const
   MaximumProductionBars = 256;
 
 type
+  TProductionSectionKind = (
+    pskIntro,
+    pskThemeA,
+    pskThemeAVar,
+    pskContrastB,
+    pskBreak,
+    pskOutro
+  );
+
   TProductionArcKind = (
     pakIntro,
     pakPulse,
@@ -159,6 +168,12 @@ type
 
   TProductionBarPin = record
     BarIndex: Integer;
+    { Layer 1: Macro Section / Form Graph (4-bar phrase blocks) collapsed ABOVE Layer 2 }
+    Section: TProductionSectionKind;
+    SectionToken: String;
+    SectionBlockIdx: Integer;
+    BarInSection: Integer;      // 0..3 inside 4-bar section block
+    SectionMotifSlot: Integer;  // 0=ThemeA, 1=ContrastB, -1=Intro/Break/Outro
     ArcToken: String;           // '' = unconstrained
     TextureToken: String;       // '' = unconstrained
     FeelToken: String;          // '' = unconstrained
@@ -192,6 +207,12 @@ type
   TProductionBarPlan = record
     BarIndex: Integer;
     Arc: TProductionArcKind;
+    { Layer 1: Macro Section / Form Graph (4-bar phrase blocks) collapsed ABOVE Layer 2 }
+    Section: TProductionSectionKind;
+    SectionToken: String;
+    SectionBlockIdx: Integer;
+    BarInSection: Integer;      // 0..3 inside 4-bar section block
+    SectionMotifSlot: Integer;  // 0=ThemeA, 1=ContrastB, -1=Intro/Break/Outro
     ArcToken: String;
     Texture: TProductionTextureKind;
     TextureToken: String;
@@ -232,6 +253,7 @@ type
     SnareGate01: Double;
     StereoWidth: Double;
     FxWetScale01: Double;
+    SidechainPump01: Double; { Universal kick-driven rhythmic ducking depth (0..1) }
     { Universal rhythmic subdivision & meter DNA propagated from DSP/corpus }
     PulseSubdivision: Integer;
     MeterNumerator: Integer;
@@ -258,6 +280,9 @@ type
     GraphShape: String;
     Profile: TAcousticProfile;
     Bars: TProductionBarPlans;
+    ArchetypeId: String;
+    ArchetypeLabel: String;
+    SectionSummary: String;
     ArcSummary: String;
     TextureSummary: String;
     FeelSummary: String;
@@ -280,6 +305,7 @@ type
 function DefaultProductionOrchestrationConfig: TProductionOrchestrationConfig;
 function CopyProductionOrchestrationConfig(const ASrc: TProductionOrchestrationConfig): TProductionOrchestrationConfig;
 
+function ProductionSectionToken(const ASec: TProductionSectionKind): String;
 function ProductionArcToken(const AArc: TProductionArcKind): String;
 function ProductionTextureToken(const ATexture: TProductionTextureKind): String;
 function ProductionFeelToken(const AFeel: TProductionTempoFeelKind): String;
@@ -290,6 +316,7 @@ function ProductionVoicingToken(const AVoic: TProductionVoicingRole): String;
 function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
 function ProductionArpStyleName(const AStyle: TProductionArpStyle): String;
 function ProductionGuitarStyleName(const AStyle: TProductionGuitarStyle): String;
+function TryParseProductionSectionToken(const AToken: String; out ASec: TProductionSectionKind): Boolean;
 function TryParseProductionArcToken(const AToken: String; out AArc: TProductionArcKind): Boolean;
 function TryParseProductionTextureToken(const AToken: String; out ATexture: TProductionTextureKind): Boolean;
 function TryParseProductionFeelToken(const AToken: String; out AFeel: TProductionTempoFeelKind): Boolean;
@@ -325,6 +352,10 @@ uses
   pythian.instrument.catalog;
 
 const
+  CSectionTokens: array[TProductionSectionKind] of String = (
+    'sec_intro', 'sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break', 'sec_outro'
+  );
+
   CArcTokens: array[TProductionArcKind] of String = (
     'arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_drop', 'arc_resolve'
   );
@@ -388,6 +419,27 @@ begin
   if (AValue <= 0.0) or IsNan(AValue) then Result := 0.0
   else if (AValue >= 1.0) or IsInfinite(AValue) then Result := 1.0
   else Result := AValue;
+end;
+
+function ProductionSectionToken(const ASec: TProductionSectionKind): String;
+begin
+  Result := CSectionTokens[ASec];
+end;
+
+function TryParseProductionSectionToken(const AToken: String; out ASec: TProductionSectionKind): Boolean;
+var
+  S: TProductionSectionKind;
+  LNorm: String;
+begin
+  LNorm := LowerCase(Trim(AToken));
+  for S := Low(TProductionSectionKind) to High(TProductionSectionKind) do
+    if LNorm = CSectionTokens[S] then
+    begin
+      ASec := S;
+      Exit(True);
+    end;
+  ASec := pskThemeA;
+  Result := False;
 end;
 
 function ProductionArcToken(const AArc: TProductionArcKind): String;
@@ -1183,6 +1235,10 @@ var
   LCorePatCount, LFillPatCount: Integer;
   LAllowedTex, LAllTex, LAllArcs, LCorpusArcs: TGraphValues;
   LAllowedFeels, LAllFeels, LNonRitardFeels: TGraphValues;
+  LSectionBlocks: array of TProductionSectionKind;
+  LSectionCount: Integer;
+  LWithinSpread, LPumpBase: Double;
+  LPrevSec: String;
   LAllowedFx, LAllFx: TGraphValues;
   LAllDrums, LNonFillDrums, LAllGrooves, LAllowedGrooves, LNonFillGrooves, LAllVoic: TGraphValues;
   LSeenTex: array[TProductionTextureKind] of Boolean;
@@ -1576,7 +1632,11 @@ var
         if (F <> pfkRitard) and HasTex(LNonRitardFeels, CFeelTokens[F]) and
            (ALearned.FeelWeights[Ord(F)] >= 0.22) then
           Inc(LStrongFeelCount);
-    LNeedVariety := LUseFeelCorpus and (ALearned.TempoSpreadRatio >= 0.12) and
+    LWithinSpread := ALearned.WithinSongTempoSpread;
+    if (LWithinSpread <= 1e-6) and (ALearned.TempoSpreadRatio > 0.0) and (ALearned.SourceClipCount <= 1) then
+      LWithinSpread := ALearned.TempoSpreadRatio;
+    LNeedVariety := LUseFeelCorpus and (LWithinSpread >= 0.12) and
+      (ALearned.FeelDwellBars < 12.0) and
       (LSecCount >= 2) and (LStrongFeelCount >= 2);
 
     for LSecTry := 0 to 3 do
@@ -2340,37 +2400,35 @@ var
             G.SetAllowedValues(Idx, 0, 0, ['arc_pulse', 'arc_lift', 'arc_peak']);
         end;
       end
-      else if AForceCorpusForm and (LBars >= 32) and
-              (HasTex(LCorpusArcs, 'arc_drop') or HasTex(LCorpusArcs, 'arc_peak') or
-               HasTex(LCorpusArcs, 'arc_lift')) then
+      else if AForceCorpusForm and (LBars >= 16) and (Length(LSectionBlocks) >= 4) then
       begin
-        { On full multi-minute chapters (>= 32 bars), shape genuine multi-section
-          macro phrasing (seed-varied mid-chapter breakdown breath, post-drop lift,
-          climax peak, and closing resolve cadence) using the chapter's available
-          learned/corpus arcs while skipping any explicitly pinned bar. Attempt >= 3
-          automatically relaxes if tight cross-pass rules reject the contour. }
-        LSeedShift := Integer((ARunSeed shr 5) mod 5) - 2;
-        LDropLen := Min(5, Max(4, LBars div 14));
-        LPeakLen := Min(6, Max(4, LBars div 12));
-        LDropBar := Max(8, Min(LBars - LDropLen - 8, (LBars * 3) div 8 + LSeedShift));
-        LPeakBar := Max(LDropBar + LDropLen + 3,
-          Min(LBars - LPeakLen - 3, (LBars * 5) div 8 + (LSeedShift div 2)));
-        if HasTex(LCorpusArcs, 'arc_drop') then
-          for Idx := LDropBar to Min(LBars - 5, LDropBar + LDropLen - 1) do
-            if LPinArc[Idx] = '' then
-              G.SetAllowedValues(Idx, 0, 0, ['arc_drop']);
-        if HasTex(LCorpusArcs, 'arc_lift') then
-          for Idx := LDropBar + LDropLen to Min(LPeakBar - 1, LDropBar + LDropLen + 1) do
-            if LPinArc[Idx] = '' then
-              G.SetAllowedValues(Idx, 0, 0, ['arc_lift', 'arc_pulse']);
-        if HasTex(LCorpusArcs, 'arc_peak') then
-          for Idx := LPeakBar to Min(LBars - 3, LPeakBar + LPeakLen - 1) do
-            if LPinArc[Idx] = '' then
-              G.SetAllowedValues(Idx, 0, 0, ['arc_peak']);
-        if HasTex(LCorpusArcs, 'arc_resolve') then
-          for Idx := Max(LPeakBar + LPeakLen + 1, LBars - 2) to LBars - 1 do
-            if LPinArc[Idx] = '' then
-              G.SetAllowedValues(Idx, 0, 0, ['arc_resolve', 'arc_pulse']);
+        { Top-down Layer 1 (Macro Section / Form) -> Layer 2 (Bar Arc) guidance:
+          align each 4-bar section block with its collapsed form role using only
+          arcs present in LCorpusArcs; Attempt >= 3 relaxes cleanly if needed. }
+        for Idx := 0 to LBars - 1 do
+        begin
+          if LPinArc[Idx] <> '' then Continue;
+          if (Idx div 4) > High(LSectionBlocks) then Continue;
+          case LSectionBlocks[Idx div 4] of
+            pskIntro:
+              if HasTex(LCorpusArcs, 'arc_intro') then
+                G.SetAllowedValues(Idx, 0, 0, ['arc_intro', 'arc_pulse']);
+            pskThemeA, pskThemeAVar:
+              if HasTex(LCorpusArcs, 'arc_pulse') then
+                G.SetAllowedValues(Idx, 0, 0, ['arc_pulse', 'arc_lift']);
+            pskContrastB:
+              if HasTex(LCorpusArcs, 'arc_peak') and HasTex(LCorpusArcs, 'arc_lift') then
+                G.SetAllowedValues(Idx, 0, 0, ['arc_lift', 'arc_peak', 'arc_pulse'])
+              else if HasTex(LCorpusArcs, 'arc_peak') then
+                G.SetAllowedValues(Idx, 0, 0, ['arc_peak', 'arc_pulse']);
+            pskBreak:
+              if HasTex(LCorpusArcs, 'arc_drop') then
+                G.SetAllowedValues(Idx, 0, 0, ['arc_drop', 'arc_pulse']);
+            pskOutro:
+              if (Idx >= LBars - 2) and HasTex(LCorpusArcs, 'arc_resolve') then
+                G.SetAllowedValues(Idx, 0, 0, ['arc_resolve', 'arc_pulse']);
+          end;
+        end;
       end;
 
       // Apply operator Pass 0 bar pins directly as hard WFC domain constraints
@@ -3418,10 +3476,23 @@ begin
       end;
     end;
     if LDomW < 0.0 then LDomW := 0.0;
-    LMinFeelThresh := IfThen(LDomW >= 0.50, 0.12, 0.08);
+    if ALearned.Valid and ALearned.HasLearnedTempoFeel then
+    begin
+      LWithinSpread := ALearned.WithinSongTempoSpread;
+      if (LWithinSpread <= 1e-6) and (ALearned.TempoSpreadRatio > 0.0) and (ALearned.SourceClipCount <= 1) then
+        LWithinSpread := ALearned.TempoSpreadRatio;
+    end
+    else
+      LWithinSpread := 0.0;
+    if (LDomFeel = pfkSteady) and (LDomW >= 0.55) and (LWithinSpread < 0.024) then
+      LMinFeelThresh := 0.24
+    else
+      LMinFeelThresh := IfThen(LDomW >= 0.50, 0.12, 0.08);
     for LFeelTmp := Low(TProductionTempoFeelKind) to High(TProductionTempoFeelKind) do
     begin
       LFeelW[LFeelTmp] := Max(1, Round(Power(Max(0.0, ALearned.FeelWeights[Ord(LFeelTmp)]), 0.95) * 40.0));
+      if (LFeelTmp = LDomFeel) and (ALearned.FeelDwellBars >= 4.0) then
+        LFeelW[LFeelTmp] := Round(LFeelW[LFeelTmp] * Min(2.0, 1.0 + ALearned.FeelDwellBars / 16.0));
       if LFeelTmp = pfkRitard then
       begin
         if ALearned.FeelWeights[Ord(LFeelTmp)] >= 0.06 then
@@ -3432,12 +3503,24 @@ begin
     end;
     if Length(LAllowedFeels) = 0 then
       AddTex(LAllowedFeels, CFeelTokens[LDomFeel]);
-    if ALearned.TempoSpreadRatio >= 0.025 then
-      LTempoGain := Max(0.45, Min(1.00, ALearned.TempoSpreadRatio / 0.075))
+    if (LDomFeel = pfkSteady) and (LDomW >= 0.55) and (LWithinSpread < 0.024) then
+    begin
+      LTempoGain := 0.12;
+      LMinScaleBound := 0.985;
+      LMaxScaleBound := 1.015;
+    end
+    else if LWithinSpread >= 0.025 then
+    begin
+      LTempoGain := Max(0.45, Min(1.00, LWithinSpread / 0.075));
+      LMinScaleBound := Max(0.89, Min(0.96, ALearned.ObservedMinTempoRatio));
+      LMaxScaleBound := Min(1.09, Max(1.04, ALearned.ObservedMaxTempoRatio));
+    end
     else
-      LTempoGain := 0.25;
-    LMinScaleBound := Max(0.89, Min(0.96, ALearned.ObservedMinTempoRatio));
-    LMaxScaleBound := Min(1.09, Max(1.04, ALearned.ObservedMaxTempoRatio));
+    begin
+      LTempoGain := 0.22;
+      LMinScaleBound := Max(0.94, Min(0.98, ALearned.ObservedMinTempoRatio));
+      LMaxScaleBound := Min(1.06, Max(1.02, ALearned.ObservedMaxTempoRatio));
+    end;
   end
   else
   begin
@@ -3659,9 +3742,18 @@ begin
       Max(0.0, Clamp01(AProfile.Grit01) - 0.30) * 1.55));
     LSpace := Clamp01(Max(AProfile.SpaceTail01, AProfile.MidSpaceTail01));
     LVoicW[pvrOpenTriad] := 3 + Round(LCleanSpace * 15.0 + Clamp01(AProfile.HarmonicPurity01) * 6.0);
-    LVoicW[pvrPowerStack] := 2 + Round((1.0 - LCleanSpace) * 32.0 + Clamp01(AProfile.GuitarFuzz01) * 14.0);
-    LVoicW[pvrPalmDyad] := 2 + Round((1.0 - LCleanSpace) * 16.0 + Clamp01(AProfile.SubBeatDrive01) * 10.0);
-    LVoicW[pvrShellSeventh] := 1 + Round(LCleanSpace * 19.0 * (0.45 + 0.55 * (1.0 - Clamp01(AProfile.Brightness01))));
+    if LIsRock or (AProfile.GuitarFuzz01 >= 0.24) or (AProfile.Grit01 >= 0.42) then
+    begin
+      LVoicW[pvrPowerStack] := 2 + Round((1.0 - LCleanSpace) * 32.0 + Clamp01(AProfile.GuitarFuzz01) * 14.0);
+      LVoicW[pvrPalmDyad] := 2 + Round((1.0 - LCleanSpace) * 16.0 + Clamp01(AProfile.SubBeatDrive01) * 10.0);
+    end
+    else
+    begin
+      LVoicW[pvrPowerStack] := 1;
+      LVoicW[pvrPalmDyad] := 1;
+    end;
+    LVoicW[pvrShellSeventh] := 2 + Round(LCleanSpace * (19.0 * (0.45 + 0.55 * (1.0 - Clamp01(AProfile.Brightness01))) +
+      Clamp01(ALearned.ChordExtensionRatio01) * 26.0));
     LVoicW[pvrArpRipple] := 1 + Round(LCleanSpace * (Clamp01(AProfile.Pluckiness01) * 16.0 + Clamp01(AProfile.SubBeatDrive01) * 8.0));
     LVoicW[pvrPedalDrone] := 3 + Round(LSpace * 14.0 + Clamp01(AProfile.GuitarFuzz01) * 12.0);
     if (AProfile.RhythmicRest01 >= 0.34) and (AProfile.Syncopation01 >= 0.45) then
@@ -3682,6 +3774,59 @@ begin
 
   LOpts := DefaultGraphSolveOptions;
   LOpts.MaxBacktracks := 2048;
+
+  { Layer 1: Solve coarse Macro Section / Form WFC Graph (4-bar phrase blocks)
+    ABOVE Layer 2 so multi-minute tracks maintain recurring Theme A / Contrast B /
+    Break / Outro form instead of drifting bar-by-bar! }
+  LSectionCount := Max(1, (LBars + 3) div 4);
+  SetLength(LSectionBlocks, LSectionCount);
+  for X := 0 to LSectionCount - 1 do
+    LSectionBlocks[X] := pskThemeA;
+  if LSectionCount >= 2 then
+  begin
+    LGraph := TGraph.Create;
+    try
+      LGraph.Seed := ASeed xor $51EC0001;
+      LGraph.Reshape(LSectionCount, 1, 1);
+      LGraph.SetWrapAxes(False, False, False);
+      LGraph.CurrentPass := 'macro_section';
+      LGraph.PassMode := gpmOverlay;
+      LGraph.AddValue('sec_intro', 8)
+        .NewRule([gdEast], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b'])
+        .NewRule([gdWest], ['sec_intro']);
+      LGraph.AddValue('sec_theme_a', 28)
+        .NewRule([gdEast], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break', 'sec_outro'])
+        .NewRule([gdWest], ['sec_intro', 'sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break']);
+      LGraph.AddValue('sec_theme_a_var', 20)
+        .NewRule([gdEast], ['sec_contrast_b', 'sec_break', 'sec_theme_a', 'sec_outro'])
+        .NewRule([gdWest], ['sec_intro', 'sec_theme_a', 'sec_contrast_b', 'sec_break']);
+      LGraph.AddValue('sec_contrast_b', 24)
+        .NewRule([gdEast], ['sec_contrast_b', 'sec_theme_a', 'sec_theme_a_var', 'sec_break', 'sec_outro'])
+        .NewRule([gdWest], ['sec_intro', 'sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break']);
+      LGraph.AddValue('sec_break', IfThen(LSectionCount >= 5, 10, 4))
+        .NewRule([gdEast], ['sec_contrast_b', 'sec_theme_a', 'sec_theme_a_var', 'sec_outro'])
+        .NewRule([gdWest], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b']);
+      LGraph.AddValue('sec_outro', 8)
+        .NewRule([gdEast], ['sec_outro'])
+        .NewRule([gdWest], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break', 'sec_outro']);
+
+      if LSectionCount >= 4 then
+      begin
+        LGraph.SetAllowedValues(0, 0, 0, ['sec_intro', 'sec_theme_a']);
+        LGraph.SetAllowedValues(1, 0, 0, ['sec_theme_a']);
+        LGraph.SetAllowedValues(LSectionCount - 1, 0, 0, ['sec_outro', 'sec_theme_a_var']);
+        if LSectionCount >= 6 then
+          LGraph.SetAllowedValues(LSectionCount div 2, 0, 0, ['sec_contrast_b', 'sec_break']);
+      end;
+      if LGraph.TrySolve(LOpts, LReport) then
+      begin
+        for X := 0 to LSectionCount - 1 do
+          TryParseProductionSectionToken(LGraph.PassGraph[0].Entry[X, 0, 0].Value, LSectionBlocks[X]);
+      end;
+    finally
+      LGraph.Free;
+    end;
+  end;
 
   LSolved := False;
   LPass0 := nil;
@@ -3752,6 +3897,7 @@ begin
   LPrevEndScale := 1.0;
   Result.ArcSummary := '';
   Result.TextureSummary := '';
+  Result.SectionSummary := '';
   Result.FeelSummary := '';
   Result.FxSummary := '';
   Result.DrumPhraseSummary := '';
@@ -3759,10 +3905,28 @@ begin
   Result.VoicingSummary := '';
   Result.MinTempoScale := 1.0;
   Result.MaxTempoScale := 1.0;
+  LPrevSec := '';
+  if AProfile.Valid then
+    LPumpBase := Max(Clamp01(AProfile.SidechainPump01), Clamp01(ALearned.SidechainPump01))
+  else
+    LPumpBase := Clamp01(ALearned.SidechainPump01);
 
   for X := 0 to LBars - 1 do
   begin
     Result.Bars[X].BarIndex := X;
+    Result.Bars[X].SectionBlockIdx := X div 4;
+    Result.Bars[X].BarInSection := X mod 4;
+    if Result.Bars[X].SectionBlockIdx <= High(LSectionBlocks) then
+      Result.Bars[X].Section := LSectionBlocks[Result.Bars[X].SectionBlockIdx]
+    else
+      Result.Bars[X].Section := pskThemeA;
+    Result.Bars[X].SectionToken := CSectionTokens[Result.Bars[X].Section];
+    case Result.Bars[X].Section of
+      pskThemeA, pskThemeAVar: Result.Bars[X].SectionMotifSlot := 0;
+      pskContrastB: Result.Bars[X].SectionMotifSlot := 1;
+    else
+      Result.Bars[X].SectionMotifSlot := -1;
+    end;
     Result.Bars[X].Pinned := LIsPinned[X];
     if LSolved then
     begin
@@ -3819,6 +3983,10 @@ begin
       end;
     end;
     PopulateBarFxSendParameters(Result.Bars[X], AProfile);
+    if Result.Bars[X].Arc in [pakIntro, pakDrop, pakResolve] then
+      Result.Bars[X].SidechainPump01 := LPumpBase * 0.25
+    else
+      Result.Bars[X].SidechainPump01 := LPumpBase;
     LPrevEndScale := Result.Bars[X].TempoScaleEnd;
   end;
 
@@ -3852,6 +4020,12 @@ begin
       if LBarMaxS > Result.MaxTempoScale then Result.MaxTempoScale := LBarMaxS;
     end;
 
+    if Result.Bars[X].SectionToken <> LPrevSec then
+    begin
+      if Result.SectionSummary <> '' then Result.SectionSummary := Result.SectionSummary + ' -> ';
+      Result.SectionSummary := Result.SectionSummary + Copy(Result.Bars[X].SectionToken, 5, 32);
+      LPrevSec := Result.Bars[X].SectionToken;
+    end;
     if Result.Bars[X].ArcToken <> LPrevArc then
     begin
       if Result.ArcSummary <> '' then Result.ArcSummary := Result.ArcSummary + ' -> ';

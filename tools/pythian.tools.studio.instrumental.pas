@@ -597,7 +597,9 @@ var
   LEnableProd, LLeftProd, LRightProd, LApplyTimbre, LHasMultiGraph, LHasMgPins, LHasAcousticOverrides, LAutoOrchEligible: Boolean;
   LPercKit, LOrchMode, LAuxPerc: String;
   LLeftW, LRightW: Double;
-  I: Integer;
+  I, LArchIdx: Integer;
+  LArchSeed: Cardinal;
+  LArchLabel: String;
 begin
   LStyle := nil;
   LLeftStyle := nil;
@@ -761,6 +763,36 @@ begin
     LMaterial.TempoMicroseconds := LDefinition.Instrumental.Options.TempoMicroseconds;
     LMaterial.Origin := 'Saved style: ' + LSource.Strings['name'] + '; ' + LDefinition.Instrumental.Origin;
     LMaterial.SoundRecipes := LDefinition.Instrumental.Instruments;
+    { Layer 0 Song Archetype collapse (v56 Stage B): when generating from a multi-song
+      style with learned archetypes, deterministically select ONE coherent Song Archetype
+      so tempo, groove, chord extensions, motifs, and timbre stay cohesive! }
+    if (LEnableProd or LHasMultiGraph) and (Length(LLearnedStyle.Archetypes) > 0) then
+    begin
+      LArchSeed := Cardinal(Max(1, ARequest.Get('seed', LSettings.Get('seed', 1))));
+      LArchIdx := -1;
+      if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
+        LArchIdx := ARequest.Objects['multi_graph'].Get('archetype_index', -1);
+      LLearnedStyle := SelectSongArchetypeForSeed(LLearnedStyle, LArchSeed, LArchIdx);
+      if (LLearnedStyle.SelectedArchetypeTempoUs >= 250000) and
+         (LLearnedStyle.SelectedArchetypeTempoUs <= 1500000) then
+      begin
+        LMaterial.TempoMicroseconds := LLearnedStyle.SelectedArchetypeTempoUs;
+        LSettings.Integers['tempo_bpm'] := Max(40, Min(240, Round(60000000.0 / LMaterial.TempoMicroseconds)));
+      end;
+      LArchLabel := '';
+      for I := 0 to High(LLearnedStyle.Archetypes) do
+        if LLearnedStyle.Archetypes[I].ArchetypeId = LLearnedStyle.SelectedArchetypeId then
+        begin
+          LArchLabel := LLearnedStyle.Archetypes[I].LabelText;
+          Break;
+        end;
+      LMaterial.SelectedArchetypeId := LLearnedStyle.SelectedArchetypeId;
+      LMaterial.SelectedArchetypeLabel := LArchLabel;
+      LMaterial.SelectedArchetypeTempoUs := LLearnedStyle.SelectedArchetypeTempoUs;
+      SetLength(LMaterial.Archetypes, Length(LLearnedStyle.Archetypes));
+      for I := 0 to High(LLearnedStyle.Archetypes) do
+        LMaterial.Archetypes[I] := CopyLearnedSongArchetype(LLearnedStyle.Archetypes[I]);
+    end;
     if LEnableProd or LHasMultiGraph then
     begin
       LMaterial.EnableProductionGraph := True;
