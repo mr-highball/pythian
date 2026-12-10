@@ -658,7 +658,9 @@ var
   LDurSec, LWinSec, LSampleL, LSampleR, LMono, LAbsMax: Double;
   LPeakAll, LSumSqAll, LSumLAll, LSumRAll, LSumSqLAll, LSumSqRAll, LSumLRAll: Double;
   LClipAll, LSilentAll, LTrailSilent: Int64;
-  LPrevL, LPrevR, LEnv, LJump: Double;
+  LPrevL, LPrevR, LPrev2L, LPrev2R, LEnv, LJump, LSecondDiff, LClickThresh: Double;
+  LTiltSub, LTiltLow, LTiltMid, LTiltHiMid, LTiltAir, LTiltTot: Double;
+  LTiltObj: TJSONObject;
   LLastClickFrame: Int64;
   LClickCount: Integer;
   LClicks: array of TClickHit;
@@ -780,6 +782,14 @@ var
       else if (LFreq >= 800.0) and (LFreq < 4000.0) then LBins[ABin].EHighMid := LBins[ABin].EHighMid + LPow
       else if LFreq >= 4000.0 then LBins[ABin].EAir := LBins[ABin].EAir + LPow;
 
+      { Global 5-band perceptual tilt accumulation (matches source/mix tilt audit!) }
+      if (LFreq >= 20.0) and (LFreq < 120.0) then LTiltSub := LTiltSub + LPow
+      else if (LFreq >= 120.0) and (LFreq < 500.0) then LTiltLow := LTiltLow + LPow
+      else if (LFreq >= 500.0) and (LFreq < 2000.0) then LTiltMid := LTiltMid + LPow
+      else if (LFreq >= 2000.0) and (LFreq < 6000.0) then LTiltHiMid := LTiltHiMid + LPow
+      else if (LFreq >= 6000.0) and (LFreq <= 16000.0) then LTiltAir := LTiltAir + LPow;
+      if (LFreq >= 20.0) and (LFreq <= 16000.0) then LTiltTot := LTiltTot + LPow;
+
       if (LFreq >= 65.0) and (LFreq <= 2000.0) and (LMag > 1E-7) then
       begin
         LMidi := 69.0 + 12.0 * (Ln(LFreq / 440.0) / Ln(2.0));
@@ -804,14 +814,20 @@ var
     M, LLoBin, LHiBin, LPeakCount, P, Q, LNeighborN: Integer;
     LMagDb: array of Double;
     LPeaks: array of THiPeak;
-    LScale, LMag, LFloor, LDen, LFrac, LFreq, LDelta, LPairDb: Double;
+    LScale, LMag, LFloor, LDen, LFrac, LFreq, LDelta, LPairDb, LWinSq, LWinRmsDb, LPeakMinDb, LPairMinDb: Double;
     LFoundInWin: Boolean;
   begin
+    LWinSq := 0.0;
     for M := 0 to CHiFftN - 1 do
     begin
+      LWinSq := LWinSq + LHiBuf[M] * LHiBuf[M];
       LHiRe[M] := LHiBuf[M] * PeriodicHannWeight(M, CHiFftN);
       LHiIm[M] := 0.0;
     end;
+    LWinRmsDb := LinToDb(Sqrt(LWinSq / Double(CHiFftN)));
+    { Level-normalized thresholds: gain changes (+/-6 dB) never fabricate spurious beating pairs! }
+    LPeakMinDb := Max(-54.0, LWinRmsDb - 24.0);
+    LPairMinDb := Max(-52.0, LWinRmsDb - 22.0);
     Fourier(LHiRe, LHiIm, False);
 
     LLoBin := Max(22, Round((350.0 * Double(CHiFftN)) / Double(LRate)));
@@ -830,7 +846,7 @@ var
     LPeakCount := 0;
     for M := LLoBin to LHiBin do
     begin
-      if (LMagDb[M] > -42.0) and (LMagDb[M] > LMagDb[M - 1]) and (LMagDb[M] >= LMagDb[M + 1]) then
+      if (LMagDb[M] > LPeakMinDb) and (LMagDb[M] > LMagDb[M - 1]) and (LMagDb[M] >= LMagDb[M + 1]) then
       begin
         LFloor := 0.0;
         LNeighborN := 0;
@@ -866,7 +882,7 @@ var
            (Abs(LPeaks[P].Db - LPeaks[Q].Db) <= 10.0) then
         begin
           LPairDb := Min(LPeaks[P].Db, LPeaks[Q].Db);
-          if LPairDb >= -40.0 then
+          if LPairDb >= LPairMinDb then
           begin
             RecordBeating(ATSec, LPeaks[P].FreqHz, LPeaks[Q].FreqHz, LDelta, LPairDb);
             LFoundInWin := True;
@@ -930,7 +946,11 @@ begin
     LTrailSilent := 0;
     LPrevL := 0.0;
     LPrevR := 0.0;
+    LPrev2L := 0.0;
+    LPrev2R := 0.0;
     LEnv := 0.0;
+    LTiltSub := 0.0; LTiltLow := 0.0; LTiltMid := 0.0; LTiltHiMid := 0.0; LTiltAir := 0.0; LTiltTot := 0.0;
+    LClickThresh := IfThen(APartForFlags in [3, 4, 5], 0.68, 0.58);
     LLastClickFrame := -Int64(LRate);
     LClickCount := 0;
     LClicks := nil;
@@ -1012,17 +1032,31 @@ begin
             LHop20AccN := 0;
           end;
 
-          { Chapter-seam / click pop detector }
-          if LFrameIdx >= 2 then
+          { Transient-aware chapter-seam / click pop detector:
+            - At frame 0, only flag a genuine DC start pop (|x[0]| > 0.35), never smooth ramps!
+            - Skip 5 ms startup envelope warmup so initial downbeat attacks don't false-fire.
+            - Require BOTH large 1st-order step AND sharp 2nd-order discontinuity curvature
+              so legitimate acoustic drum transients pass while digital seam clicks trigger! }
+          if (LFrameIdx = 0) and (LAbsMax > 0.35) then
+          begin
+            RecordClick(0.0, LAbsMax, LAbsMax / 0.01);
+            LLastClickFrame := 0;
+          end
+          else if LFrameIdx >= Max(Int64(16), Int64(LRate div 200)) then
           begin
             LJump := Max(Abs(LSampleL - LPrevL), Abs(LSampleR - LPrevR));
-            if (LJump > 0.45) and (LJump > LEnv * 7.5) and (LFrameIdx - LLastClickFrame >= (LRate div 20)) then
+            LSecondDiff := Max(Abs(LSampleL - 2.0 * LPrevL + LPrev2L), Abs(LSampleR - 2.0 * LPrevR + LPrev2R));
+            if (LJump > LClickThresh) and (LSecondDiff > LJump * 1.15) and
+               (LJump > Max(0.04, LEnv) * 9.0) and
+               (LFrameIdx - LLastClickFrame >= (LRate div 20)) then
             begin
-              RecordClick(Double(LFrameIdx) / Double(LRate), LJump, LJump / Max(0.001, LEnv));
+              RecordClick(Double(LFrameIdx) / Double(LRate), LJump, LJump / Max(0.01, LEnv));
               LLastClickFrame := LFrameIdx;
             end;
           end;
           LEnv := 0.996 * LEnv + 0.004 * LAbsMax;
+          LPrev2L := LPrevL;
+          LPrev2R := LPrevR;
           LPrevL := LSampleL;
           LPrevR := LSampleR;
 
@@ -1382,7 +1416,18 @@ begin
       LSummary.Add('active_bins', LActiveBins);
       LSummary.Add('peak_dbfs', RoundN(LPeakAllDb, 2));
       LSummary.Add('rms_dbfs', RoundN(LRmsAllDb, 2));
+      LSummary.Add('crest_db', RoundN(Max(0.0, LPeakAllDb - LRmsAllDb), 2));
       LSummary.Add('rms_span_db', RoundN(Max(0.0, LMaxRms - LMinRms), 2));
+      if LTiltTot > 1E-12 then
+      begin
+        LTiltObj := TJSONObject.Create;
+        LTiltObj.Add('sub_20_120_db', RoundN(10.0 * Log10(Max(1E-12, LTiltSub / LTiltTot)), 1));
+        LTiltObj.Add('low_120_500_db', RoundN(10.0 * Log10(Max(1E-12, LTiltLow / LTiltTot)), 1));
+        LTiltObj.Add('mid_500_2k_db', RoundN(10.0 * Log10(Max(1E-12, LTiltMid / LTiltTot)), 1));
+        LTiltObj.Add('himid_2k_6k_db', RoundN(10.0 * Log10(Max(1E-12, LTiltHiMid / LTiltTot)), 1));
+        LTiltObj.Add('air_6k_16k_db', RoundN(10.0 * Log10(Max(1E-12, LTiltAir / LTiltTot)), 1));
+        LSummary.Add('spectral_tilt_db', LTiltObj);
+      end;
       LSummary.Add('centroid_mean_hz', RoundN(IfThen(LActiveBins > 0, LCentSumAll / Double(Max(1, LActiveBins)), 0.0), 1));
       LSummary.Add('centroid_span_hz', RoundN(Max(0.0, LMaxCent - LMinCent), 1));
       LSummary.Add('stereo_corr_mean', RoundN(IfThen(LCorrCount > 0, LCorrSum / Double(Max(1, LCorrCount)), 1.0), 3));
@@ -1505,6 +1550,9 @@ begin
         LFlags.Add('high_repetition');
       if (LActiveBins >= 4) and ((LMaxRms - LMinRms) < 1.5) and (APartForFlags = 6) then
         LFlags.Add('flat_macro_dynamics');
+      if (APartForFlags = 5) and (LPeakAllDb > -9.0) and
+         (LActiveBins > 0) and ((LCentSumAll / Double(Max(1, LActiveBins))) > 8500.0) then
+        LFlags.Add('overpowering_cymbal_peak');
       if LFlags.Count = 0 then LFlags.Add('healthy');
 
       if AIncludeTimeline then
@@ -2478,9 +2526,10 @@ var
   LScoreAud, LAudMet, LBandsObj, LTempoObj, LFeelObj, LHarmObj, LSpecObj, LKitObj: TJSONObject;
   LArchArr, LFeelWArr, LKitWArr, LPercArr, LDriftFlags: TJSONArray;
   LArchId, LArchLabel, LSecSummary, LRenderedFeel, LSrcDomFeel, LSrcTopKit, LRenderedKit: String;
-  LBaseBpm, LMinBpm, LMaxBpm, I, LBestF, LBestK: Integer;
+  LBaseBpm, LMinBpm, LMaxBpm, I, LBestF, LBestK, LBaseStyleWeight: Integer;
   LSrcSpread, LRendSpread, LTempoMatch, LFeelMatch, LHarmMatch, LSpecMatch, LKitMatch, LFidelity: Double;
-  LSrcExtPct, LRendExtPct, LSrcSubPct, LRendLowPct, LSrcWidthPct, LRendWidthPct, LBestW: Double;
+  LSrcExtPct, LSrcExtEff, LRendExtPct, LSrcSubPct, LRendLowPct, LSrcWidthPct, LRendWidthPct, LBestW: Double;
+  LReqObj, LPhysModObj, LStyleBlendObj: TJSONObject;
 begin
   LJob := ReadStudioJob(ACatalogRoot, AJobId);
   if (LJob = nil) or (LJob.Find('results') = nil) or (LJob.Find('results').JSONType <> jtObject) then
@@ -2503,6 +2552,18 @@ begin
     if (LRes.Find('learned_style') <> nil) and (LRes.Find('learned_style').JSONType = jtObject) then
       LStyleObj := LRes.Objects['learned_style'];
 
+    LReqObj := nil;
+    if (LJob.Find('request') <> nil) and (LJob.Find('request').JSONType = jtObject) then
+      LReqObj := LJob.Objects['request'];
+    LBaseStyleWeight := 100;
+    LStyleBlendObj := nil;
+    if (LRes.Find('style_blend') <> nil) and (LRes.Find('style_blend').JSONType = jtObject) then
+      LStyleBlendObj := LRes.Objects['style_blend'];
+    if LStyleBlendObj <> nil then
+      LBaseStyleWeight := Max(0, Min(100, LStyleBlendObj.Get('base_style_weight', 100)))
+    else if (LReqObj <> nil) and (LReqObj.Find('base_style_weight') <> nil) then
+      LBaseStyleWeight := Max(0, Min(100, LReqObj.Get('base_style_weight', 100)));
+
     LArchId := '';
     LArchLabel := '';
     LSecSummary := '';
@@ -2511,6 +2572,21 @@ begin
       LArchId := LProdGraph.Get('archetype_id', '');
       LArchLabel := LProdGraph.Get('archetype_label', '');
       LSecSummary := LProdGraph.Get('section_summary', '');
+    end;
+    if (LArchId = '') and (LStyleObj <> nil) then
+    begin
+      LArchId := LStyleObj.Get('archetype_id', '');
+      if LArchLabel = '' then LArchLabel := LStyleObj.Get('archetype_label', '');
+    end;
+    if LArchId = '' then
+    begin
+      if LBaseStyleWeight < 50 then
+      begin
+        LArchId := 'clip_anchored';
+        if LArchLabel = '' then LArchLabel := Format('Clip-Anchored (%d%% style prior)', [LBaseStyleWeight]);
+      end
+      else
+        LArchId := 'primary_corpus';
     end;
 
     LLearnedProd := nil;
@@ -2595,16 +2671,19 @@ begin
       LDriftFlags.Add('feel_whiplash');
     end;
 
-    // 3. Harmony extension color match
+    // 3. Harmony extension color match (scaled by base_style_weight when clip-anchored!)
     LSrcExtPct := 0.0;
     if LLearnedProd <> nil then
       LSrcExtPct := LLearnedProd.Get('chord_extension_ratio', 0.0) * 100.0;
     LRendExtPct := 0.0;
     if (LScoreAud <> nil) and (LScoreAud.Find('harmony_progression') <> nil) then
       LRendExtPct := LScoreAud.Objects['harmony_progression'].Get('extended_chord_pct', 0.0);
-    if LSrcExtPct >= 15.0 then
+    LSrcExtEff := LSrcExtPct;
+    if LBaseStyleWeight < 40 then
+      LSrcExtEff := LSrcExtPct * (Double(LBaseStyleWeight) / 100.0);
+    if LSrcExtEff >= 15.0 then
     begin
-      LHarmMatch := Max(0.0, Min(1.0, 1.0 - Abs(LSrcExtPct - LRendExtPct) / 60.0));
+      LHarmMatch := Max(0.0, Min(1.0, 1.0 - Abs(LSrcExtEff - LRendExtPct) / 60.0));
       if LRendExtPct < 8.0 then
         LDriftFlags.Add('harmony_extension_collapsed');
     end
@@ -2648,13 +2727,23 @@ begin
       LSrcTopKit := CKitKeys[LBestK];
     end;
     LRenderedKit := '';
-    if (LRes.Find('percussion') <> nil) and (LRes.Find('percussion').JSONType = jtArray) then
+    if (LRes.Find('physical_modeling') <> nil) and (LRes.Find('physical_modeling').JSONType = jtObject) then
+    begin
+      LPhysModObj := LRes.Objects['physical_modeling'];
+      if (LPhysModObj.Find('drums') <> nil) and (LPhysModObj.Find('drums').JSONType = jtObject) then
+        LRenderedKit := Trim(LPhysModObj.Objects['drums'].Get('kit', ''));
+    end;
+    if (LRenderedKit = '') and (LRes.Find('percussion') <> nil) and (LRes.Find('percussion').JSONType = jtArray) then
     begin
       LPercArr := LRes.Arrays['percussion'];
       if (LPercArr.Count > 0) and (LPercArr[0].JSONType = jtObject) then
         LRenderedKit := PercussionCharacterKey(TPercussionCharacter(
           Max(0, Min(Ord(High(TPercussionCharacter)), LPercArr.Objects[0].Get('character', 1)))));
     end;
+    if (LRenderedKit = '') and (LRes.Find('orchestration') <> nil) and (LRes.Find('orchestration').JSONType = jtObject) then
+      LRenderedKit := Trim(LRes.Objects['orchestration'].Get('percussion_kit', ''));
+    if (LRenderedKit = '') and (LReqObj <> nil) then
+      LRenderedKit := Trim(LReqObj.Get('percussion_kit', ''));
     if (LRenderedKit = '') or (LRenderedKit = LSrcTopKit) then
       LKitMatch := 1.0
     else if ((LSrcTopKit = 'analog_808') and (LRenderedKit <> 'analog_808')) then
@@ -2674,6 +2763,7 @@ begin
     Result.Add('job_id', AJobId);
     Result.Add('archetype_id', LArchId);
     Result.Add('archetype_label', LArchLabel);
+    Result.Add('base_style_weight', LBaseStyleWeight);
     Result.Add('section_summary', LSecSummary);
     Result.Add('fidelity_score_01', RoundN(LFidelity, 3));
     if LFidelity >= 0.78 then Result.Add('verdict', 'high_fidelity')

@@ -1766,10 +1766,15 @@ begin
 end;
 
 function TStudioMcpEngine.ProjectCompactClipXRay(const AX: TJSONObject): TJSONObject;
+var
+  LDurSec: Double;
 begin
   Result := TJSONObject.Create;
   Result.Add('title', AX.Get('title', ''));
-  Result.Add('duration_sec', AX.Get('duration_sec', 0.0));
+  LDurSec := AX.Get('duration_sec', 0.0);
+  if (LDurSec <= 0.0) and (AX.Get('duration_ms', 0.0) > 0.0) then
+    LDurSec := Double(Round((AX.Get('duration_ms', 0.0) / 1000.0) * 100.0)) / 100.0;
+  Result.Add('duration_sec', LDurSec);
   if AX.Find('summary') <> nil then Result.Add('summary', AX.Find('summary').Clone);
   if (AX.Find('acoustic_profile') <> nil) and (AX.Find('acoustic_profile').JSONType = jtObject) then
     Result.Add('acoustic_profile', ProjectCompactAcousticProfile(AX.Objects['acoustic_profile']));
@@ -2636,6 +2641,10 @@ begin
       LMg.Add('physical_strings', True);
       LMg.Add('physical_quality', LPhysQual);
     end;
+    if (AArgs.Find('physical_drums') <> nil) and (Trim(JsonStr(AArgs, 'physical_drums', 'auto')) <> '') then
+      LMg.Add('physical_drums', LowerCase(Trim(JsonStr(AArgs, 'physical_drums', 'auto'))));
+    if AArgs.Find('drum_rig') <> nil then
+      LMg.Add('drum_rig', AArgs.Find('drum_rig').Clone);
     if LMg.Count > 0 then LInst.Add('multi_graph', LMg) else LMg.Free;
 
     LSeeds := TJSONArray.Create([LSeed]);
@@ -2691,9 +2700,26 @@ begin
   end
   else
   begin
+    { Compact queued job response: omit raw request/base_style transition matrices to conserve tokens }
+    LWait := TJSONObject.Create([
+      'job_id', LJobId,
+      'status', LEnq.Get('status', 'queued'),
+      'stage', LEnq.Get('stage', 'queued'),
+      'kind', LEnq.Get('kind', 'instrumental_generate'),
+      'operation', AOperationName,
+      'duration_seconds', LDurSec,
+      'queued', True
+    ]);
+    if LBaseStyle <> '' then
+    begin
+      LWait.Add('base_style_id', LBaseStyle);
+      LWait.Add('base_style_weight', LBaseW);
+    end;
+    if LAutoStyle <> '' then LWait.Add('auto_save_style_name', LAutoStyle);
+    LEnq.Free;
     LSummary := TJSONObject.Create(['job_id', LJobId, 'operation', AOperationName, 'queued', True]);
     Result := MaybeGateOutputForCollab(AOperationName, 'Queued ' + AOperationName + ' ' + LJobId,
-      LSummary, LEnq, LWaitRev);
+      LSummary, LWait, LWaitRev);
   end;
 end;
 
@@ -3852,11 +3878,13 @@ end;
 
 function TStudioMcpEngine.ToolMasterCreate(const AArgs: TJSONObject): TJSONObject;
 var
-  LJobId, LMasterId: String;
+  LJobId, LMasterId, LRevTitle, LRevSum: String;
   LReq, LStart, LFinal, LDefReq, LDefRes, LSummary: TJSONObject;
 begin
   LJobId := Trim(JsonStr(AArgs, 'job_id', ''));
   Need(LJobId <> '', 'job_id is required');
+  LRevTitle := Trim(JsonStr(AArgs, 'review_title', ''));
+  LRevSum := Trim(JsonStr(AArgs, 'review_summary', ''));
   LReq := BuildMasterPayload(LJobId, AArgs);
   try
     LStart := FClient.PostJson('/api/studio/master', LReq);
@@ -3884,13 +3912,22 @@ begin
       end;
     end;
     LSummary := TJSONObject.Create(['job_id', LJobId, 'master_id', LMasterId, 'preset', JsonStr(AArgs, 'preset', 'auto')]);
-    Result := MaybeGateOutputForCollab('master', 'Master ' + LJobId + ' (' + JsonStr(AArgs, 'preset', 'auto') + ')',
+    if LRevSum <> '' then LSummary.Add('summary', LRevSum);
+    if (AArgs.Find('related_job_ids') <> nil) and (AArgs.Find('related_job_ids').JSONType = jtArray) then
+      LSummary.Add('related_job_ids', AArgs.Find('related_job_ids').Clone);
+    if LRevTitle = '' then
+      LRevTitle := 'Master ' + LJobId + ' (' + JsonStr(AArgs, 'preset', 'auto') + ')';
+    Result := MaybeGateOutputForCollab('master', LRevTitle,
       LSummary, LFinal, JsonBool(AArgs, 'wait_for_review', False));
   end
   else
   begin
     LSummary := TJSONObject.Create(['job_id', LJobId, 'task_id', LStart.Get('task_id', ''), 'queued', True]);
-    Result := MaybeGateOutputForCollab('master', 'Queued master ' + LJobId,
+    if LRevSum <> '' then LSummary.Add('summary', LRevSum);
+    if (AArgs.Find('related_job_ids') <> nil) and (AArgs.Find('related_job_ids').JSONType = jtArray) then
+      LSummary.Add('related_job_ids', AArgs.Find('related_job_ids').Clone);
+    if LRevTitle = '' then LRevTitle := 'Queued master ' + LJobId;
+    Result := MaybeGateOutputForCollab('master', LRevTitle,
       LSummary, LStart, JsonBool(AArgs, 'wait_for_review', False));
   end;
 end;
@@ -3909,8 +3946,11 @@ begin
   try
     if (AArgs.Find('job_ids') <> nil) and (AArgs.Find('job_ids').JSONType = jtArray) then
       for I := 0 to AArgs.Arrays['job_ids'].Count - 1 do
-        if Trim(AArgs.Arrays['job_ids'].Strings[I]) <> '' then
-          LIds.Add(Trim(AArgs.Arrays['job_ids'].Strings[I]));
+      begin
+        LJobId := Trim(AArgs.Arrays['job_ids'].Strings[I]);
+        if (LJobId <> '') and (LIds.IndexOf(LJobId) < 0) then
+          LIds.Add(LJobId);
+      end;
     LAlbumId := Trim(JsonStr(AArgs, 'album_id', ''));
     if LAlbumId <> '' then
     begin
@@ -3921,7 +3961,11 @@ begin
           if (LArr[I].JSONType = jtObject) and (LArr.Objects[I].Get('id', '') = LAlbumId) then
           begin
             for J := 0 to LArr.Objects[I].Arrays['job_ids'].Count - 1 do
-              LIds.Add(LArr.Objects[I].Arrays['job_ids'].Strings[J]);
+            begin
+              LJobId := Trim(LArr.Objects[I].Arrays['job_ids'].Strings[J]);
+              if (LJobId <> '') and (LIds.IndexOf(LJobId) < 0) then
+                LIds.Add(LJobId);
+            end;
             Break;
           end;
       finally
@@ -4842,12 +4886,15 @@ begin
   LIds.Duplicates := dupIgnore;
   try
     LId := Trim(JsonStr(AArgs, 'job_id', ''));
-    if LId <> '' then LIds.Add(LId);
+    if (LId <> '') and (LIds.IndexOf(LId) < 0) then LIds.Add(LId);
     if (AArgs.Find('job_ids') <> nil) and (AArgs.Find('job_ids').JSONType = jtArray) then
       for I := 0 to AArgs.Arrays['job_ids'].Count - 1 do
-        if (AArgs.Arrays['job_ids'][I].JSONType = jtString) and
-           (Trim(AArgs.Arrays['job_ids'].Strings[I]) <> '') then
-          LIds.Add(Trim(AArgs.Arrays['job_ids'].Strings[I]));
+        if AArgs.Arrays['job_ids'][I].JSONType = jtString then
+        begin
+          LId := Trim(AArgs.Arrays['job_ids'].Strings[I]);
+          if (LId <> '') and (LIds.IndexOf(LId) < 0) then
+            LIds.Add(LId);
+        end;
     Need(LIds.Count > 0, 'collab_submit_review requires job_id or job_ids');
 
     LJobIdsArr := TJSONArray.Create;
@@ -5253,7 +5300,7 @@ begin
   LResp := nil;
   try
     try
-      LData := GetJSON(ARawText);
+      LData := ParseNativeJSON(ARawText);
     except
       on E: Exception do
       begin

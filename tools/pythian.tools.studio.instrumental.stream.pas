@@ -1465,6 +1465,8 @@ begin
         if LStream.HasPhysicalStringRoles then
         begin
           LPhysLedgers := LStream.CopyPhysicalRoleLedgers;
+          for LPhysRoleIdx := 0 to 2 do
+            LPhysLedgers[LPhysRoleIdx].AdaptiveAlignment01 := LAdaptAlign01;
           RenderPhysicalRoleStemsParallel(LPhysLedgers, StudioInstrumentalRate,
             LRecFrames, LOptions.PhysicalQuality, AMaterial.AcousticProfile,
             LOptions.Tonic, LOptions.Seed, LPhysResults,

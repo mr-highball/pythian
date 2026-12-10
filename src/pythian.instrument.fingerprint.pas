@@ -342,17 +342,17 @@ begin
          low-boost-to-presence-cut tilt span <= 3.6 dB, and keeps HighRollHz >= 3800 Hz
          so lead/snare/hat intelligibility survives dark reference matching. }
   LBodyWeight := ClampRange(-0.70 * LDc - 0.30 * LDh, -1.0, 1.0);
-  Result.LowTiltDb := ClampRange(LBodyWeight * 4.2, -4.2, 2.6);
+  Result.LowTiltDb := ClampRange(LBodyWeight * 4.8, -4.2, 3.6);
 
   Result.FormantF1Hz := ClampRange(Exp(Ln(160.0) + Clamp01(ASourceVec.FormantF101) * (Ln(920.0) - Ln(160.0))), 160.0, 920.0);
-  Result.FormantF1Db := ClampRange((0.50 * (-LDc) + 0.40 * Abs(LDf1) * (1.0 - 0.5 * ASourceVec.Centroid01)) * 3.6 +
-    0.30 * Max(0.0, LDg) * 1.8, -3.5, 3.0);
+  Result.FormantF1Db := ClampRange((0.50 * (-LDc) + 0.40 * Abs(LDf1) * (1.0 - 0.5 * ASourceVec.Centroid01)) * 3.8 +
+    0.30 * Max(0.0, LDg) * 1.8, -3.5, 3.4);
 
   LLowOverlap := Clamp01((380.0 - Result.FormantF1Hz) / 220.0);
   LCombinedLow := Max(0.0, Result.LowTiltDb) + LLowOverlap * Max(0.0, Result.FormantF1Db);
-  if LCombinedLow > 2.8 then
+  if LCombinedLow > 4.0 then
   begin
-    LLowScale := 2.8 / LCombinedLow;
+    LLowScale := 4.0 / LCombinedLow;
     if Result.LowTiltDb > 0.0 then
       Result.LowTiltDb := Result.LowTiltDb * LLowScale;
     if Result.FormantF1Db > 0.0 then
@@ -361,18 +361,18 @@ begin
   end;
 
   Result.FormantF2Hz := ClampRange(Exp(Ln(950.0) + Clamp01(ASourceVec.FormantF201) * (Ln(4100.0) - Ln(950.0))), 950.0, 4100.0);
-  Result.FormantF2Db := ClampRange((0.60 * LDc + 0.40 * LDs + 0.30 * LDf2) * 3.4, -1.5, 3.8);
+  Result.FormantF2Db := ClampRange((0.60 * LDc + 0.40 * LDs + 0.30 * LDf2) * 4.0, -2.8, 3.8);
 
   { Prevent simultaneous warm low boost and upper-mid scoop from collapsing mix clarity }
   LTiltSpan := LCombinedLow - Min(0.0, Result.FormantF2Db);
-  if (LTiltSpan > 3.6) and (Result.FormantF2Db < 0.0) then
-    Result.FormantF2Db := Min(0.0, Result.FormantF2Db + (LTiltSpan - 3.6));
+  if (LTiltSpan > 5.4) and (Result.FormantF2Db < 0.0) then
+    Result.FormantF2Db := Min(0.0, Result.FormantF2Db + (LTiltSpan - 5.4));
 
-  LTargetRollHz := Exp(Ln(3800.0) + Clamp01(0.55 * ASourceVec.HighHarmRoll01 + 0.45 * ASourceVec.Centroid01) * (Ln(14800.0) - Ln(3800.0)));
+  LTargetRollHz := Exp(Ln(2800.0) + Clamp01(0.55 * ASourceVec.HighHarmRoll01 + 0.45 * ASourceVec.Centroid01) * (Ln(14800.0) - Ln(2800.0)));
   if LDh < -0.02 then
-    Result.HighRollHz := ClampRange(LTargetRollHz * (1.0 + 0.18 * LDh), 3800.0, 15000.0)
+    Result.HighRollHz := ClampRange(LTargetRollHz * (1.0 + 0.20 * LDh), 2800.0, 15000.0)
   else
-    Result.HighRollHz := ClampRange(Max(LTargetRollHz, 6500.0 + 7500.0 * Clamp01(ASourceVec.HighHarmRoll01)), 4200.0, 15500.0);
+    Result.HighRollHz := ClampRange(Max(LTargetRollHz, 6000.0 + 8000.0 * Clamp01(ASourceVec.HighHarmRoll01)), 3400.0, 15500.0);
 
   { 2. Nonlinear Harmonic Quirk Transfer:
        - Positive residual Grit + OddHarmonic drives symmetric odd-order fuzz/bite.

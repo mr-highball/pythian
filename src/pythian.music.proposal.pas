@@ -1379,9 +1379,10 @@ begin
           begin
             LPrevChordScore := ScoreExistingChord(LResult.Frames[LCell - 1][1].Tones,
               LSmoothChroma, LBassBest, LHasKey, LKeyRoot, LKeyMode);
-            if ((LHarmHoldRun >= 3) and (LCandScore > LPrevChordScore * 1.15)) or
-              ((LHarmHoldRun >= 2) and (LBassBest <> LPrevBassBest) and (LCandScore > LPrevChordScore * 1.12)) or
-              (LChromaSim < 0.78) then
+            if ((LHarmHoldRun >= 3) and (LCandScore > LPrevChordScore * 1.20)) or
+              ((LHarmHoldRun >= 2) and (LBassBest <> LPrevBassBest) and (LCandScore > LPrevChordScore * 1.15)) or
+              ((LHarmHoldRun >= 2) and (LChromaSim < 0.72)) or
+              (LChromaSim < 0.58) then
               LChordChanged := True;
           end;
         end
@@ -1406,8 +1407,8 @@ begin
             ((LHarmHoldRun >= 2) and (LFlux >= Max(0.38, LHarmFluxMed * 2.10)) and (LHarmRmsRise >= 1.18));
           LBassOnset := LOnset or (LBassBest <> LPrevBassBest) or
             (LBassHoldRun >= 8) or
-            ((LBassRmsRise >= 1.48) and (LBassFlux >= Max(0.32, LBassFluxMed * 1.65))) or
-            ((LBassFlux >= Max(0.48, LBassFluxMed * 2.25)) and (LBassRmsRise >= 1.18));
+            ((LBassHoldRun >= 2) and (LBassRmsRise >= 1.48) and (LBassFlux >= Max(0.32, LBassFluxMed * 1.65))) or
+            ((LBassHoldRun >= 2) and (LBassFlux >= Max(0.48, LBassFluxMed * 2.25)) and (LBassRmsRise >= 1.18));
         end
         else
         begin
@@ -1776,6 +1777,89 @@ begin
             LResult.Drums[LCell][J] := 62
           else
             LResult.Drums[LCell][J] := 42;
+        end;
+      end;
+    end;
+
+    // Pass 2.5 (Universal Sustain & Phrase-End Resolution Polish on Wide-Band Recordings):
+    // 1) De-glitch isolated 1-cell spectral flickers on Bass (part 0) & Chords (part 1)
+    //    when immediately flanked by identical pitches (A -> flicker -> A becomes A -> hold -> hold),
+    //    preserving genuine riffs while cutting choppy 1-cell staccato chatter.
+    // 2) Absorb isolated 1-cell non-chord spectral Lead blips flanked by rests on both sides.
+    // 3) Gravitate spectral Lead phrase endings within <= 2 semitones to the active Harmony
+    //    chord tone (preferring chord root/fifth) so learned phrases resolve musically!
+    if LWideBand and AObservations.HasHiResChroma and (LCount >= 4) then
+    begin
+      { 1) Bass & Chords 1-cell spectral flicker smoothing }
+      for J := 0 to 1 do
+      begin
+        for LCell := 1 to LCount - 2 do
+        begin
+          if (not LResult.Known[LCell - 1]) or (not LResult.Known[LCell]) or (not LResult.Known[LCell + 1]) then
+            Continue;
+          if (Length(LResult.Frames[LCell - 1]) <= J) or (Length(LResult.Frames[LCell]) <= J) or
+             (Length(LResult.Frames[LCell + 1]) <= J) then Continue;
+          if (LResult.Frames[LCell - 1][J].Action <> caRest) and
+             (LResult.Frames[LCell + 1][J].Action <> caRest) and
+             (LResult.Frames[LCell][J].Action = caAttack) and
+             SamePitchSet(LResult.Frames[LCell - 1][J].Tones, LResult.Frames[LCell + 1][J].Tones) then
+          begin
+            LResult.Frames[LCell][J].Tones := Copy(LResult.Frames[LCell - 1][J].Tones);
+            LResult.Frames[LCell][J].Action := caHold;
+            if LResult.Frames[LCell + 1][J].Action = caAttack then
+              LResult.Frames[LCell + 1][J].Action := caHold;
+          end;
+        end;
+      end;
+
+      { 2 & 3) Spectral Lead isolated 1-cell blip cleanup & phrase-end chord-tone magnet }
+      for LCell := 0 to LCount - 1 do
+      begin
+        if (not LResult.Known[LCell]) or (Length(LResult.Frames[LCell]) < 3) then Continue;
+        if LResult.PitchOrigins[LCell] = mppPeriodic then Continue;
+        if (LResult.Frames[LCell][2].Action = caRest) or (Length(LResult.Frames[LCell][2].Tones) = 0) then Continue;
+        if (LResult.Frames[LCell][1].Action = caRest) or (Length(LResult.Frames[LCell][1].Tones) = 0) then Continue;
+
+        { Check if current Lead pitch is already a chord tone of active Harmony }
+        K := 0;
+        for I := 0 to High(LResult.Frames[LCell][1].Tones) do
+          if ((LResult.Frames[LCell][1].Tones[I].Pitch mod 12) = (LResult.Frames[LCell][2].Tones[0].Pitch mod 12)) then
+            K := 1;
+
+        { Isolated 1-cell non-chord spectral Lead blip surrounded by rests -> rest }
+        if (K = 0) and (LCell > 0) and (LCell < LCount - 1) and
+           (LResult.Frames[LCell - 1][2].Action = caRest) and
+           (LResult.Frames[LCell + 1][2].Action = caRest) then
+        begin
+          LResult.Frames[LCell][2].Action := caRest;
+          LResult.Frames[LCell][2].Tones := nil;
+          Continue;
+        end;
+
+        { Phrase-end cell (followed by caRest or end of track): gravitate <= 2 semitones to chord tone }
+        if (K = 0) and
+           ((LCell = LCount - 1) or (not LResult.Known[LCell + 1]) or
+            (LResult.Frames[LCell + 1][2].Action = caRest)) then
+        begin
+          LBest := LResult.Frames[LCell][2].Tones[0].Pitch;
+          LChosen := 99;
+          for I := 0 to High(LResult.Frames[LCell][1].Tones) do
+          begin
+            J := ((LResult.Frames[LCell][1].Tones[I].Pitch mod 12) - (LBest mod 12) + 12) mod 12;
+            if J > 6 then J := J - 12;
+            if (Abs(J) <= 2) and ((Abs(J) < Abs(LChosen)) or ((Abs(J) = Abs(LChosen)) and (I = 0))) then
+              LChosen := J;
+          end;
+          if Abs(LChosen) <= 2 then
+          begin
+            LBest := Max(48, Min(88, LBest + LChosen));
+            LResult.Frames[LCell][2].Tones[0].Pitch := LBest;
+            if (LCell > 0) and (LResult.Frames[LCell][2].Action = caHold) and
+               (LResult.Frames[LCell - 1][2].Action <> caRest) and
+               (Length(LResult.Frames[LCell - 1][2].Tones) > 0) and
+               (LResult.Frames[LCell - 1][2].Tones[0].Pitch <> LBest) then
+              LResult.Frames[LCell][2].Action := caAttack;
+          end;
         end;
       end;
     end;

@@ -247,8 +247,10 @@ var
   LPassDomain, LPassVals: TGraphValues;
   LPolicyMaskItem: TWfcSequenceTokenConstraint;
   LVoiceFrame: TWfcMusicEnsembleFrame;
-  LVoiceWeight: Integer;
+  LVoiceWeight, LExtraMult, LPc, LPrefIdx, LToneIdx: Integer;
   LVoiceTok: String;
+  LChordPcs, LRootFifthPcs: array[0..11] of Boolean;
+  LHasHarmPcs, LIsLeadChord, LIsLeadStrong, LPrefFound: Boolean;
   function PolicySupportsDrumRhythm(const ADrum, ACell: Integer; const ARhythm: String): Boolean;
   var T, M, LAt: Integer; LHasDomain, LKeep: Boolean; LToken: String;
   begin
@@ -687,6 +689,89 @@ begin
           LCount := Length(LCompiled.Preferences[LProvider]);
           SetLength(LCompiled.Preferences[LProvider], LCount + 1);
           LCompiled.Preferences[LProvider][LCount] := MakeLayerTokenPreference(LVoiceTok, LVoiceWeight);
+        end;
+      end;
+    end;
+  end;
+  { [v58] Harmonic chord-tone & sustain gravity for Lead-only Guided Inpainting:
+    when Harmony is held fixed and Lead (role 2) is armed, bias Lead voice tokens
+    toward the active Harmony chord tones (stronger on chord roots/fifths) and
+    favor sustained wmcaHold transitions when ActivityBias <= 0 so edited lead
+    phrases resolve cleanly instead of drifting onto non-chord 1-cell blips. }
+  if (not AEdit.Harmony) and (Length(AEdit.Parts) > 2) and AEdit.Parts[2] and
+     (4 <= High(LCompiled.Preferences)) and (LOffset + 4 <= High(LModels)) then
+  begin
+    for LPc := 0 to 11 do
+    begin
+      LChordPcs[LPc] := False;
+      LRootFifthPcs[LPc] := False;
+    end;
+    LHasHarmPcs := False;
+    for LCell := 0 to High(ABefore.Cells) do
+    begin
+      if not LEditableCells[LCell] then Continue;
+      if (Length(ABefore.Cells[LCell].Parts) > 1) and
+         (ABefore.Cells[LCell].Parts[1].Action <> caRest) and
+         (Length(ABefore.Cells[LCell].Parts[1].Tones) > 0) then
+      begin
+        for LToneIdx := 0 to High(ABefore.Cells[LCell].Parts[1].Tones) do
+        begin
+          LPc := ((ABefore.Cells[LCell].Parts[1].Tones[LToneIdx].Pitch mod 12) + 12) mod 12;
+          LChordPcs[LPc] := True;
+          LHasHarmPcs := True;
+          if LToneIdx = 0 then
+          begin
+            LRootFifthPcs[LPc] := True;
+            LRootFifthPcs[(LPc + 7) mod 12] := True;
+          end;
+        end;
+      end;
+    end;
+    if LHasHarmPcs then
+    begin
+      LProvider := 4;
+      for LToken := 0 to LModels[LOffset + LProvider].PublicTokenCount - 1 do
+      begin
+        LVoiceTok := LModels[LOffset + LProvider].PublicTokenAt(LToken);
+        LVoiceFrame := DecodeWfcMusicEnsembleFrame(LVoiceTok);
+        if (Length(LVoiceFrame.Voices) <> 1) or (LVoiceFrame.Voices[0].Action = wmcaRest) or
+           (Length(LVoiceFrame.Voices[0].Tones) = 0) then Continue;
+        LIsLeadChord := False;
+        LIsLeadStrong := False;
+        for LToneIdx := 0 to High(LVoiceFrame.Voices[0].Tones) do
+        begin
+          LPc := ((LVoiceFrame.Voices[0].Tones[LToneIdx].Pitch mod 12) + 12) mod 12;
+          if LChordPcs[LPc] then LIsLeadChord := True;
+          if LRootFifthPcs[LPc] then LIsLeadStrong := True;
+        end;
+        LExtraMult := 1;
+        if LIsLeadStrong then LExtraMult := 4
+        else if LIsLeadChord then LExtraMult := 3;
+        if (LVoiceFrame.Voices[0].Action = wmcaHold) and
+           (2 <= High(AEdit.Controls)) and (AEdit.Controls[2].ActivityBias <= 0) then
+        begin
+          LExtraMult := LExtraMult * 2;
+          if LExtraMult > 8 then LExtraMult := 8;
+        end;
+        if LExtraMult <= 1 then Continue;
+        LPrefFound := False;
+        for LPrefIdx := 0 to High(LCompiled.Preferences[LProvider]) do
+          if LCompiled.Preferences[LProvider][LPrefIdx].Token = LVoiceTok then
+          begin
+            if LCompiled.Preferences[LProvider][LPrefIdx].Multiplier >
+               (MaximumLayerPreferenceMultiplier div LExtraMult) then
+              LCompiled.Preferences[LProvider][LPrefIdx].Multiplier := MaximumLayerPreferenceMultiplier
+            else
+              LCompiled.Preferences[LProvider][LPrefIdx].Multiplier :=
+                LCompiled.Preferences[LProvider][LPrefIdx].Multiplier * LExtraMult;
+            LPrefFound := True;
+            Break;
+          end;
+        if (not LPrefFound) and (Length(LCompiled.Preferences[LProvider]) < MaximumLayerPreferences) then
+        begin
+          LCount := Length(LCompiled.Preferences[LProvider]);
+          SetLength(LCompiled.Preferences[LProvider], LCount + 1);
+          LCompiled.Preferences[LProvider][LCount] := MakeLayerTokenPreference(LVoiceTok, LExtraMult);
         end;
       end;
     end;

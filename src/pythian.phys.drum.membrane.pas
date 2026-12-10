@@ -226,17 +226,17 @@ begin
       pcOrchestral:  FBaseHz := 224.0 * LTuneRatio;
     else             FBaseHz := 196.0 * LTuneRatio;
     end;
-    { Fast, woody snare shell body (~60..100 ms) — real acoustic crack, zero hollow laser ring! }
-    LDampBase := 16.0 + 20.0 * ARig.SnareDamp01;
+    { Fat, woody acoustic snare shell bloom (~85..140 ms) with strong 180..320 Hz chest cavity }
+    LDampBase := 11.8 + 16.0 * ARig.SnareDamp01;
     FTensionModDepth := 0.30 + 0.22 * (1.0 - ARig.SnareDamp01);
-    FCavityOmega := 2.0 * Pi * (FBaseHz * 1.48);
-    FCavityDamp := 20.0 + 16.0 * ARig.SnareDamp01;
-    FCavGain := 0.34;
+    FCavityOmega := 2.0 * Pi * (FBaseHz * 1.42);
+    FCavityDamp := 14.5 + 13.5 * ARig.SnareDamp01;
+    FCavGain := 0.52;
     FHasSnareWires := (AKit <> pcWorldHand) and (ARig.SnareWireMix01 > 0.02);
-    FWireBpFreq := 1950.0 + 1350.0 * ARig.SnareWireTension01;
-    FWireBpQ := 0.85 + 0.35 * ARig.SnareWireTension01;
-    FBeaterBpFreq := 3100.0 + 1200.0 * ARig.SnareWireTension01;
-    FOutScale := 1.02;
+    FWireBpFreq := 1750.0 + 1250.0 * ARig.SnareWireTension01;
+    FWireBpQ := 0.80 + 0.32 * ARig.SnareWireTension01;
+    FBeaterBpFreq := 2650.0 + 1050.0 * ARig.SnareWireTension01;
+    FOutScale := 0.98;
   end
   else
   begin
@@ -333,8 +333,8 @@ begin
     FBeaterPos := 0.0;
     FBeaterVel := 0.55 + 3.60 * Power(V, 1.22);
     FBeaterActive := True;
-    { Crisp stick-on-coated-head transient crack }
-    FBeaterClickEnv := V * (0.38 + 0.48 * LHard + 0.55 * AEvent.Rimshot01);
+    { Controlled woody stick-on-coated-head crack (prevents 29 dB rimshot needle spikes!) }
+    FBeaterClickEnv := V * (0.22 + 0.28 * LHard + 0.34 * AEvent.Rimshot01);
     if ARig.SnareStick = dbmWireBrush then
       FBrushEnv := Min(1.0, FBrushEnv + 0.78 * V);
     FMembraneEnergy := Min(1.2, FMembraneEnergy + 0.42 * V * V);
@@ -465,10 +465,10 @@ begin
     if (FWireEnv > 1e-5) or (FWireAttackEnv > 1e-5) then
     begin
       LNoise := NextWhiteNoise;
-      { Smooth 6.2 kHz LPF + 680 Hz HPF + warm 2.0..3.3 kHz wire presence }
-      LAlpha := Exp(-2.0 * Pi * 6200.0 * FDt);
+      { Smooth 5.4 kHz LPF + 520 Hz HPF + warm 1.7..3.0 kHz snare-wire body }
+      LAlpha := Exp(-2.0 * Pi * 5400.0 * FDt);
       FWireLp1 := LAlpha * FWireLp1 + (1.0 - LAlpha) * LNoise;
-      FWireHp1 := 0.89 * (FWireHp1 + FWireLp1 - FWireLp2);
+      FWireHp1 := 0.93 * (FWireHp1 + FWireLp1 - FWireLp2);
       FWireLp2 := FWireLp1;
 
       LW0 := 2.0 * Sin(Pi * Min(0.36, FWireBpFreq * FDt));
@@ -478,21 +478,38 @@ begin
       FWireBpS2 := FWireBpS2 + LW0 * FWireBpS1;
       LBand := FWireBpS1;
 
-      LWire := (FWireAttackEnv * 1.85 + FWireEnv * 1.65) * FWireMix01 *
-        (0.58 * LBand + 0.42 * FWireHp1) * (0.80 + 0.32 * FWireTension01);
-      FWireEnv := FWireEnv * Exp(-(17.5 + 18.0 * FWireTension01) * FDt);
-      FWireAttackEnv := FWireAttackEnv * Exp(-(21.0 + 16.0 * FWireTension01) * FDt);
+      LWire := (FWireAttackEnv * 1.35 + FWireEnv * 1.95) * FWireMix01 *
+        (0.60 * LBand + 0.40 * FWireHp1) * (0.82 + 0.30 * FWireTension01);
+      FWireEnv := FWireEnv * Exp(-(12.5 + 14.5 * FWireTension01) * FDt);
+      FWireAttackEnv := FWireAttackEnv * Exp(-(16.0 + 14.0 * FWireTension01) * FDt);
     end;
   end;
 
-  { Combine close mic & overhead radiation + 22 Hz DC blocker + clean headroom soft safety }
-  Result := (LCloseSum * 0.86 + FCavIm * FCavGain + LClick * 1.15 + LWire) * FOutScale;
-  AOverheadSample := (LOverSum * 0.78 + FCavIm * FCavGain * 0.55 + LClick * 1.05 + LWire * 1.15) * FOutScale;
+  { Combine close mic & overhead radiation + 22 Hz DC blocker + natural preamp saturation }
+  if FKind = pkSnare then
+  begin
+    Result := (LCloseSum * 1.02 + FCavIm * FCavGain + LClick * 0.76 + LWire) * FOutScale;
+    AOverheadSample := (LOverSum * 0.88 + FCavIm * FCavGain * 0.65 + LClick * 0.70 + LWire * 1.15) * FOutScale;
+  end
+  else
+  begin
+    Result := (LCloseSum * 0.86 + FCavIm * FCavGain + LClick * 1.15 + LWire) * FOutScale;
+    AOverheadSample := (LOverSum * 0.78 + FCavIm * FCavGain * 0.55 + LClick * 1.05 + LWire * 1.15) * FOutScale;
+  end;
 
   FDcState := Result - FDcPrevIn + 0.9978 * FDcState;
   FDcPrevIn := Result;
-  Result := 0.88 * FastTanh(FDcState * 1.05);
-  AOverheadSample := 0.88 * FastTanh(AOverheadSample * 1.05);
+  if FKind = pkSnare then
+  begin
+    { Console mic-preamp soft limiting rounds needle stick spikes while lifting warm shell body! }
+    Result := 0.74 * FastTanh(FDcState * 1.48);
+    AOverheadSample := 0.78 * FastTanh(AOverheadSample * 1.38);
+  end
+  else
+  begin
+    Result := 0.88 * FastTanh(FDcState * 1.05);
+    AOverheadSample := 0.88 * FastTanh(AOverheadSample * 1.05);
+  end;
 end;
 
 end.

@@ -330,6 +330,8 @@ begin
   P.Add('instruments', PropArrStr('Optional 3 instrument IDs [bass, harmony, lead], default ["auto","auto","auto"]'));
   P.Add('percussion_kit', PropStr('Optional percussion kit key (default auto)', []));
   P.Add('physical_strings', PropBool('Enable Physical String Engine (default true)'));
+  P.Add('physical_drums', PropStr('Physical Percussion Engine override (auto follows physical_strings)', ['auto', 'on', 'off']));
+  P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset/knobs ({preset?, kick_tune?, kick_punch?, kick_damp?, snare_tune?, snare_wires?, snare_damp?, snare_bleed?, hat_brightness?, hat_wash?, hat_tightness?, cymbal_size?, overhead_room?, bus_glue?, human_feel?, beater?})'));
   P.Add('physical_quality', PropStr('Physical engine quality tier', ['draft', 'studio', 'luthiery']));
   P.Add('evolution_steps', PropInt('Multi-scale WFC evolution rounds (0..10, default 0)'));
   P.Add('adaptive_timbre_pct', PropInt('Experimental adaptive timbre alignment 0..100 (0 = off)'));
@@ -589,6 +591,9 @@ begin
   P.Add('wait', PropBool('Wait for 2-pass mastering to complete (default true)'));
   P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
+  P.Add('review_title', PropStr('Optional custom title for the auto-created Collaborator Review', []));
+  P.Add('review_summary', PropStr('Optional producer notes attached to the Collaborator Review artifact_summary', []));
+  P.Add('related_job_ids', PropArrStr('Optional related comparison/control job_ids attached to the Collaborator Review'));
   AddTool(Result, 'studio_master_create',
     'Run 2-pass non-destructive WAV mastering preserving original unmastered mix. Collab-gated on completion.',
     MakeSchema(P, ['job_id']), False, False, False);
@@ -631,7 +636,7 @@ begin
   P.Add('window_sec', PropNum('Timeline bin width in seconds (4..60, default 16; auto-widened so bins <= 48)'));
   P.Add('include_timeline', PropBool('Include compact per-window timeline array [t,rms,cent,bass,mid,hi,air,corr,onset,dom] (default true)'));
   AddTool(Result, 'studio_wav_pattern_audit',
-    'Single-pass pure-Pascal full-WAV pattern analyzer: returns compact timeline curves, WAV-level chroma+spectral self-similarity & repetition score, longest static run, detected acoustic section boundaries, seam-click & 16384-pt narrow-band beating/flutter scans, and a 12s ending decay audit in ~2-4 KB.',
+    'Single-pass pure-Pascal full-WAV pattern analyzer: returns compact timeline curves, crest_db & 5-band spectral_tilt_db, WAV-level chroma+spectral self-similarity & repetition score, longest static run, detected acoustic section boundaries, transient-aware seam-click & level-normalized 8192-pt narrow-band beating scans, and a 12s ending decay audit in ~2-4 KB.',
     MakeSchema(P, ['job_id']), True, False, True);
 
   P := TJSONObject.Create;

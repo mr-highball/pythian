@@ -224,6 +224,7 @@ begin
   try
     while ReadLineBinary(LIn, LLine) do
     begin
+      SetCodePage(LLine, CP_UTF8, False);
       LTrimmed := Trim(String(LLine));
       if LTrimmed = '' then Continue;
 
@@ -234,9 +235,13 @@ begin
         LContentLen := StrToIntDef(Trim(Copy(LTrimmed, 16, Length(LTrimmed))), 0);
         { Consume remaining headers until empty line }
         while ReadLineBinary(LIn, LLine) do
+        begin
+          SetCodePage(LLine, CP_UTF8, False);
           if Trim(String(LLine)) = '' then Break;
+        end;
         if LContentLen <= 0 then Continue;
         if not ReadExactBytes(LIn, LContentLen, LPayload) then Break;
+        SetCodePage(LPayload, CP_UTF8, False);
         LTrimmed := String(LPayload);
       end;
 

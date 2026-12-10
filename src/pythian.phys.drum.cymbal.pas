@@ -67,10 +67,11 @@ type
     FTargetOpen01: Double;
     FChokeTimerSec: Double;
     FStickClickEnv: Double;
+    FStickAttack01: Double;
     FSizzleEnv: Double;
-    { Acoustic 2-pole radiation HPF (~2.6 kHz) & smooth silky 12.5 kHz air LPF }
-    FHp1In, FHp1Out, FHp2In, FHp2Out: Double;
-    FSizHp1In, FSizHp1Out, FSizHp2In, FSizHp2Out, FSizLp: Double;
+    { Acoustic 2-pole radiation HPF (~1.65 kHz) & smooth silky 2-pole air LPF }
+    FHp1In, FHp1Out, FHp2In, FHp2Out, FPlateLp: Double;
+    FSizHp1In, FSizHp1Out, FSizHp2In, FSizHp2Out, FSizLp, FSizLp2: Double;
     FRngState: Cardinal;
     { Modal aux resonator (cowbell / woodblock / rim) }
     FAuxCount: Integer;
@@ -125,7 +126,7 @@ constructor TPhysicalBronzeCymbal.Create(const ASimRate: Integer;
   const AKit: TPercussionCharacter; const ASeed: Cardinal);
 var
   I: Integer;
-  LBaseHz, LFreqHz, LJitter, LNyq, LFrac: Double;
+  LBaseHz, LFreqHz, LJitter, LNyq, LFrac, LModeWeight: Double;
 begin
   inherited Create;
   FSimRate := Max(24000, ASimRate);
@@ -143,10 +144,11 @@ begin
   else           FModeCount := 24;
   end;
 
-  { True B20 hi-hat/cymbal shimmer base: 1,950..2,450 Hz so modes dense-pack 2.1..14.5 kHz! }
-  LBaseHz := 2420.0 - 460.0 * ARig.CymbalSize01;
+  { Natural B20 bronze plate base: 1,420..1,820 Hz so modes pack warmly across 1.5..10.2 kHz
+    with real brassy bronze body instead of a piercing 11.6 kHz needle! }
+  LBaseHz := 1800.0 - 380.0 * ARig.CymbalSize01;
   if AKit = pcBrushedJazz then LBaseHz := LBaseHz * 0.90
-  else if AKit = pcLiveRock then LBaseHz := LBaseHz * 0.95;
+  else if AKit = pcLiveRock then LBaseHz := LBaseHz * 0.92;
 
   LNyq := Double(FSimRate) * 0.42;
   for I := 0 to FModeCount - 1 do
@@ -160,10 +162,12 @@ begin
     end;
     LFrac := Double(I) / Double(Max(1, FModeCount - 1));
     FModes[I].Omega := 2.0 * Pi * LFreqHz;
-    FModes[I].BaseDamp := (1.4 + 3.8 * LFrac) * (1.20 - 0.40 * ARig.CymbalSize01);
+    FModes[I].BaseDamp := (1.25 + 3.6 * LFrac) * (1.18 - 0.40 * ARig.CymbalSize01);
     FModes[I].ZoneWeight := LFrac;
-    FModes[I].Gain := (0.55 + 0.75 * Power(LFrac, 0.55) * (0.65 + 0.60 * FBrightness01)) /
-      Sqrt(Double(FModeCount));
+    { Bell-shaped B20 acoustic radiation contour: rich 2.5..6.8 kHz bronze body with natural condenser air rolloff }
+    LModeWeight := (0.62 + 0.58 * Exp(-Sqr((LFrac - 0.30) / 0.28))) *
+      (1.0 - 0.46 * Power(LFrac, 1.35) * (1.0 - 0.58 * FBrightness01));
+    FModes[I].Gain := LModeWeight / Sqrt(Double(FModeCount));
     FModes[I].Re := 0.0;
     FModes[I].Im := 0.0;
   end;
@@ -189,12 +193,15 @@ begin
   FTargetOpen01 := 0.06;
   FChokeTimerSec := 0.0;
   FStickClickEnv := 0.0;
+  FStickAttack01 := 0.0;
   FSizzleEnv := 0.0;
   FHp1In := 0.0; FHp1Out := 0.0;
   FHp2In := 0.0; FHp2Out := 0.0;
+  FPlateLp := 0.0;
   FSizHp1In := 0.0; FSizHp1Out := 0.0;
   FSizHp2In := 0.0; FSizHp2Out := 0.0;
   FSizLp := 0.0;
+  FSizLp2 := 0.0;
 end;
 
 procedure TPhysicalBronzeCymbal.TriggerStrike(const AEvent: TDrumStrikeEvent;
@@ -261,12 +268,13 @@ begin
     FModes[I].Im := FModes[I].Im + LExc * Sin(LPhase);
   end;
 
-  { Crisp wooden/nylon tip ping + top/bottom bronze air-gap sizzle }
-  FStickClickEnv := V * (0.24 + 0.28 * AEvent.BeaterHardness01);
+  { Smooth wooden/nylon tip ping (0.7 ms finite stick contact rise avoids sample-0 spikes!) + bronze sizzle }
+  FStickClickEnv := V * (0.14 + 0.16 * AEvent.BeaterHardness01);
+  FStickAttack01 := 0.0;
   if AEvent.Piece = pkOpenHat then
-    FSizzleEnv := Min(1.05, FSizzleEnv * 0.35 + 0.78 * V * (0.55 + 0.45 * FWash01))
+    FSizzleEnv := Min(0.95, FSizzleEnv * 0.35 + 0.72 * V * (0.55 + 0.45 * FWash01))
   else
-    FSizzleEnv := Min(0.82, FSizzleEnv * 0.20 + 0.58 * V);
+    FSizzleEnv := Min(0.72, FSizzleEnv * 0.22 + 0.52 * V);
 end;
 
 function TPhysicalBronzeCymbal.StepSample(out AOverheadSample: Double): Double;
@@ -324,43 +332,52 @@ begin
     LAuxSum := LAuxSum + LNewIm * FAuxGain[I];
   end;
 
-  { Acoustic 2-pole radiation HPF (~2.8 kHz) removes all boxy woodblock low-mids from bronze plate! }
-  LAlphaHp := Exp(-2.0 * Pi * 2800.0 * FDt);
+  { Acoustic 2-pole radiation HPF (~1.65 kHz) + 9.2 kHz condenser air rolloff:
+    keeps authentic 1.8..7.5 kHz B20 bronze body with zero boxy woodblock AND zero 12 kHz needle! }
+  LAlphaHp := Exp(-2.0 * Pi * 1650.0 * FDt);
   FHp1Out := LAlphaHp * (FHp1Out + LSum - FHp1In);
   FHp1In := LSum;
   FHp2Out := LAlphaHp * (FHp2Out + FHp1Out - FHp2In);
   FHp2In := FHp1Out;
-  LPlateHp := FHp2Out;
+  LAlphaLp := Exp(-2.0 * Pi * (7800.0 + 3000.0 * FBrightness01) * FDt);
+  FPlateLp := LAlphaLp * FPlateLp + (1.0 - LAlphaLp) * FHp2Out;
+  LPlateHp := FPlateLp;
 
-  { Top/bottom cymbal bronze sizzle friction band (4.4..13.2 kHz silky acoustic hi-hat air!) }
+  { Top/bottom cymbal bronze sizzle friction band (2.1..7.8 kHz 2-pole smooth vintage bronze shimmer!) }
   LNoise := NextWhiteNoise;
-  LAlphaLp := Exp(-2.0 * Pi * (11200.0 + 2600.0 * FBrightness01) * FDt);
+  LAlphaLp := Exp(-2.0 * Pi * (5200.0 + 2600.0 * FBrightness01) * FDt);
   FSizLp := LAlphaLp * FSizLp + (1.0 - LAlphaLp) * LNoise;
-  LAlphaHp := Exp(-2.0 * Pi * 4400.0 * FDt);
-  FSizHp1Out := LAlphaHp * (FSizHp1Out + FSizLp - FSizHp1In);
-  FSizHp1In := FSizLp;
+  FSizLp2 := LAlphaLp * FSizLp2 + (1.0 - LAlphaLp) * FSizLp;
+  LAlphaHp := Exp(-2.0 * Pi * 2100.0 * FDt);
+  FSizHp1Out := LAlphaHp * (FSizHp1Out + FSizLp2 - FSizHp1In);
+  FSizHp1In := FSizLp2;
   LSizBand := FSizHp1Out;
+
+  { Smooth 0.7 ms finite stick-contact attack ramp prevents artificial razor crest spikes }
+  if FStickAttack01 < 1.0 then
+    FStickAttack01 := Min(1.0, FStickAttack01 + FDt * 1450.0);
 
   LClick := 0.0;
   if FStickClickEnv > 1e-5 then
   begin
-    LClick := FStickClickEnv * LSizBand * 0.95;
-    FStickClickEnv := FStickClickEnv * Exp(-520.0 * FDt);
+    LClick := FStickClickEnv * FStickAttack01 * LSizBand * 0.48;
+    FStickClickEnv := FStickClickEnv * Exp(-360.0 * FDt);
   end;
 
   LSizzle := 0.0;
   if FSizzleEnv > 1e-5 then
   begin
-    { Acoustic bronze air-gap sizzle dominates closed chicks and washes smoothly when open }
-    LSizzle := FSizzleEnv * LSizBand * (2.65 + 1.15 * Abs(LPlateHp)) * (0.72 + 0.42 * FBrightness01);
+    { Acoustic bronze air-gap sizzle sits smoothly inside 2.6..8.5 kHz with controlled crest }
+    LSizzle := FastTanh(FSizzleEnv * FStickAttack01 * LSizBand * (1.55 + 0.55 * Min(1.0, Abs(LPlateHp))) *
+      (0.70 + 0.36 * FBrightness01));
     FSizzleEnv := FSizzleEnv * Exp(-(IfThen(FChokeTimerSec > 0.0, 95.0,
-      (1.0 - FCurrentOpen01) * (20.0 + 18.0 * FTightness01) + FCurrentOpen01 * (2.0 + 2.0 * (1.0 - FWash01)))) * FDt);
+      (1.0 - FCurrentOpen01) * (18.0 + 16.0 * FTightness01) + FCurrentOpen01 * (1.9 + 1.9 * (1.0 - FWash01)))) * FDt);
   end;
 
-  { Closed hats are mostly crisp bronze friction sizzle (muted modal ping); open hats bloom with shimmering modes! }
-  LPlateHp := LPlateHp * (0.35 + 1.45 * FCurrentOpen01);
-  Result := 0.78 * FastTanh((LPlateHp + LSizzle + LClick + LAuxSum) * 1.05);
-  AOverheadSample := 0.82 * FastTanh((LPlateHp * 1.15 + LSizzle * 1.12 + LClick * 0.88 + LAuxSum * 0.90) * 1.05);
+  { Closed hats sit musically behind snare/guitars (~-14..-17 dBFS peak); open hats bloom warmly! }
+  LPlateHp := LPlateHp * (0.48 + 1.38 * FCurrentOpen01);
+  Result := 0.50 * FastTanh((LPlateHp + LSizzle * 0.85 + LClick + LAuxSum) * 0.96);
+  AOverheadSample := 0.58 * FastTanh((LPlateHp * 1.15 + LSizzle * 0.92 + LClick * 0.72 + LAuxSum * 0.85) * 0.96);
 end;
 
 end.

@@ -48,7 +48,7 @@ const
   MaximumLayerPositionProjectionWork = 1048576;
   MaximumLayerPreferences = 1024;
   MaximumLayerPreferenceMultiplier = 1024;
-  MaximumLayerPreferencePreparationWork = 16777216;
+  MaximumLayerPreferencePreparationWork = 67108864;
   MaximumSessionSnapshotTextUnits = 16777216;
 
 type
@@ -1721,7 +1721,7 @@ begin
     LLayer := Default(TLearnedLayer);
     LLayer.Model := AModel;
     LLayer.Preferences := LGlobal;
-    LWork := Int64(Length(LRows)) * AModel.StateCount * AModel.StateCount;
+    LWork := Int64(Length(LRows)) * AModel.StateCount;
     ValidatePreferences(LLayer, 1, False, LWork, LPreparation);
     if LWork > MaximumLayerPreferencePreparationWork then
       raise EAudio.Create('Position weight mapping exceeds its preparation work budget');
@@ -1737,7 +1737,7 @@ begin
         LRequested[LPreference] := MakeLayerTokenPreference(AModel.PublicTokenAt(LToken), 1);
       end;
     if Length(LRequested) > 0 then
-      Inc(LWork, Int64(AModel.StateCount) * AModel.StateCount *
+      Inc(LWork, Int64(AModel.StateCount) *
         (AModel.Order + 1) * (Length(LRequested) + 1));
     if LWork > MaximumLayerPreferencePreparationWork then
       raise EAudio.Create('Position weight mapping exceeds its preparation work budget');

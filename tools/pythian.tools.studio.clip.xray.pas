@@ -675,6 +675,7 @@ begin
           Result.Add('start_frame', LStartFrame);
           Result.Add('end_frame', LEndFrame);
           Result.Add('duration_ms', Round((Double(LTotalFrames) * 1000.0) / LSr));
+          Result.Add('duration_sec', Round2(Double(LTotalFrames) / LSr));
           Result.Add('forced_tempo_bpm', LForcedBpm);
 
           LBarsArr := TJSONArray.Create;

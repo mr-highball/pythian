@@ -210,12 +210,18 @@ begin
     if (LStream.Size <= 0) or (LStream.Size > 16 * 1024 * 1024) then Exit;
     SetLength(LRaw, Integer(LStream.Size));
     LStream.ReadBuffer(LRaw[1], Length(LRaw));
+    SetCodePage(LRaw, CP_UTF8, False);
   finally
     LStream.Free;
   end;
   LData := nil;
   try
-    LData := GetJSON(String(LRaw));
+    try
+      LData := ParseNativeJSON(LRaw);
+    except
+      { Fall back cleanly for legacy pre-v58 review JSON files that may contain non-UTF-8 bytes }
+      LData := GetJSON(String(LRaw));
+    end;
     if (LData <> nil) and (LData.JSONType = jtObject) then
     begin
       Result := TJSONObject(LData);

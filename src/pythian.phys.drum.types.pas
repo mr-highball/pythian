@@ -431,7 +431,7 @@ begin
     Result.KickPunch01 := ClampD(Result.KickPunch01 + 0.22 * (LGrit - 0.35), 0.18, 0.92);
     Result.KickDamp01 := ClampD(Result.KickDamp01 - 0.18 * (LSpace - 0.45), 0.14, 0.82);
     Result.SnareDamp01 := ClampD(Result.SnareDamp01 + 0.22 * (0.45 - LBright), 0.12, 0.78);
-    Result.HatBrightness01 := ClampD(0.32 + 0.45 * LBright + 0.18 * LCym, 0.22, 0.88);
+    Result.HatBrightness01 := ClampD(0.22 + 0.52 * LBright + 0.14 * LCym, 0.16, 0.85);
     Result.HatWash01 := ClampD(Result.HatWash01 + 0.30 * (LCym - 0.30), 0.12, 0.85);
     Result.OverheadMix01 := ClampD(Result.OverheadMix01 + 0.26 * (LSpace - 0.40), 0.10, 0.78);
     Result.RoomSize01 := ClampD(Result.RoomSize01 + 0.32 * (LSpace - 0.40), 0.12, 0.85);
@@ -474,8 +474,8 @@ begin
 
   R := DefaultPhysicalDrumRig;
   R.KitOverride := Ord(pcLiveRock); R.KickTuneSemi := -1.8; R.KickPunch01 := 0.78; R.KickDamp01 := 0.22;
-  R.KickBeater := dbmFelt; R.SnareTuneSemi := -1.4; R.SnareDamp01 := 0.16; R.SnareBleed01 := 0.22;
-  R.CymbalSize01 := 0.80; R.HatWash01 := 0.62; R.OverheadMix01 := 0.64; R.RoomSize01 := 0.74; R.BusGlue01 := 0.56;
+  R.KickBeater := dbmFelt; R.SnareTuneSemi := -1.4; R.SnareDamp01 := 0.20; R.SnareBleed01 := 0.22;
+  R.CymbalSize01 := 0.80; R.HatBrightness01 := 0.36; R.HatWash01 := 0.58; R.OverheadMix01 := 0.62; R.RoomSize01 := 0.72; R.BusGlue01 := 0.54;
   R.Performer.HumanFeel01 := 0.76;
   AddPreset('stoner_bonham_room', 'Heavy Stone Room', 'Acoustic', 'Big open 26-inch kick, fat low-tuned snare, lively bronze wash, and cavernous stereo room overheads.', pcLiveRock, R);
 

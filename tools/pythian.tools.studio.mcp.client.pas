@@ -290,9 +290,12 @@ function TStudioHttpClient.ParseJsonResponse(const APath: String; const AStatus:
   const ABytes: RawByteString): TJSONObject;
 var
   LData: TJSONData;
+  LRaw: RawByteString;
   LText: String;
 begin
-  LText := Trim(String(ABytes));
+  LRaw := ABytes;
+  SetCodePage(LRaw, CP_UTF8, False);
+  LText := Trim(String(LRaw));
   if (AStatus < 200) or (AStatus >= 300) then
     raise EAudio.Create('Studio HTTP ' + IntToStr(AStatus) + ' on ' + APath + ': ' +
       Copy(LText, 1, 500));
@@ -300,7 +303,11 @@ begin
     Exit(TJSONObject.Create(['ok', True]));
   LData := nil;
   try
-    LData := fpjson.GetJSON(LText);
+    try
+      LData := ParseNativeJSON(LText);
+    except
+      LData := fpjson.GetJSON(LText);
+    end;
     if (LData <> nil) and (LData.JSONType = jtObject) then
     begin
       Result := TJSONObject(LData);
