@@ -275,8 +275,27 @@ begin
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|physical_drums|drum_rig|harmonic_clash_guard|disable_learned_groove|disable_learned_motifs|disable_dynamic_voices|enabled_parts|') > 0,
+    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|physical_drums|drum_rig|harmonic_clash_guard|disable_learned_groove|disable_learned_motifs|disable_dynamic_voices|enabled_parts|vocal_mode|vocal_level_pct|vocal_muted|vocal_guide_instrument|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
+  end;
+  if AObj.Find('vocal_mode') <> nil then
+  begin
+    Need(AObj.Find('vocal_mode').JSONType = jtString, 'vocal_mode must be text');
+    LKitStr := LowerCase(Trim(AObj.Strings['vocal_mode']));
+    Need((LKitStr = '') or (LKitStr = 'include') or (LKitStr = 'remove') or (LKitStr = 'split'),
+      'Unsupported vocal_mode: ' + AObj.Strings['vocal_mode']);
+  end;
+  if AObj.Find('vocal_level_pct') <> nil then
+    Number(AObj, 'vocal_level_pct', 0, 150);
+  if AObj.Find('vocal_muted') <> nil then
+    Need(AObj.Find('vocal_muted').JSONType = jtBoolean, 'vocal_muted must be boolean');
+  if AObj.Find('vocal_guide_instrument') <> nil then
+  begin
+    Need(AObj.Find('vocal_guide_instrument').JSONType = jtString, 'vocal_guide_instrument must be text');
+    LKitStr := LowerCase(Trim(AObj.Strings['vocal_guide_instrument']));
+    Need((LKitStr = '') or (LKitStr = 'auto') or (LKitStr = 'vocal-guide-ooh') or
+         (LKitStr = 'vocal-guide-aah') or (LKitStr = 'electric-piano') or (LKitStr = 'off'),
+      'Unsupported vocal_guide_instrument: ' + AObj.Strings['vocal_guide_instrument']);
   end;
   if AObj.Find('physical_strings') <> nil then
     Need(AObj.Find('physical_strings').JSONType = jtBoolean,
@@ -299,9 +318,10 @@ begin
     Need(AObj.Find('disable_dynamic_voices').JSONType = jtBoolean, 'disable_dynamic_voices must be boolean');
   if AObj.Find('enabled_parts') <> nil then
   begin
-    Need((AObj.Find('enabled_parts').JSONType = jtArray) and (AObj.Arrays['enabled_parts'].Count = 6),
-      'enabled_parts must be a 6-boolean array');
-    for I := 0 to 5 do
+    Need((AObj.Find('enabled_parts').JSONType = jtArray) and
+         ((AObj.Arrays['enabled_parts'].Count = 6) or (AObj.Arrays['enabled_parts'].Count = 7)),
+      'enabled_parts must be a 6- or 7-boolean array');
+    for I := 0 to AObj.Arrays['enabled_parts'].Count - 1 do
       Need(AObj.Arrays['enabled_parts'][I].JSONType = jtBoolean,
         'enabled_parts items must be boolean');
   end;

@@ -36,6 +36,7 @@ uses pythian.audio, pythian.time, pythian.progress, pythian.bus, pythian.chord,
   pythian.wfc.evolution,
   pythian.phys.types, pythian.phys.performer.fretted, pythian.phys.render,
   pythian.phys.drum.types, pythian.phys.drum.render,
+  pythian.music.observations, pythian.vocal.blueprint,
   pythian.music.decisions, pythian.music.form,
   pythian.music.controls, pythian.music.articulation,
   pythian.percussion, pythian.music.stream, pythian.wfc.instrumental,
@@ -150,6 +151,15 @@ type
       immutable multi-pass Graph 1 TGraph across segments/chapters for O(Cells*States)
       setup with exact deterministic replay; when True, rebuilds TGraph per segment. }
     DisableAnchorGraphCache: Boolean;
+    { Experimental Vocal Separation & dedicated Vocal Track WFC/Blueprint state }
+    VocalMode: TVocalSeparationMode;
+    HasVocalTrack: Boolean;
+    VocalMonoFallback: Boolean;
+    VocalPresence01: Double;
+    VocalGuideInstrument: String;
+    VocalLevelPct: Integer;
+    VocalMuted: Boolean;
+    LearnedVocalMotifs: TLearnedMotifBank;
   end;
   TInstrumentalPendingSegment = record
     Frames: TWfcMusicEnsembleFrames;
@@ -214,6 +224,10 @@ type
     FPerformedCellCount: Int64;
     FPerformedFrameCount: Int64;
     FPerformedPrevFrame: TChordFrame;
+    FVocalEvents: TVocalScoreEvents;
+    FVocalActiveIdx: Integer;
+    FVocalPhraseSeq: Integer;
+    FVocalLastPhraseIdx: Int64;
     FCell: Integer;
     FPlannedCells: Int64;
     FTotalCells: Int64;
@@ -382,6 +396,8 @@ type
       const AAllowDrums, AIsRockTrack, AAllowCrash, AHasLearnedGroove,
       ACorpusIsHalfTime: Boolean; const ADrumScale: Double);
     procedure AdmitProductionCell(const AProgress: TWorkProgressCallback);
+    procedure RecordVocalStepForCell(const AAbsCell: Int64; const AStartFrame, AStepFrames: Int64;
+      const AFrame: TChordFrame);
     procedure BuildAnchorMeta;
     procedure InitAnchorGraphCache;
     function LookupAnchorPassState(const APassIdx: Integer; const AKey: TGraphValue): Integer;
@@ -422,6 +438,7 @@ type
     function GetPlannedCells: Int64;
     function GetDominantRhythmSubMode: TRhythmSubdivisionMode;
     function GetRhythmSubModeSummary: String;
+    function GetHasVocalTrack: Boolean;
   public
     constructor Create(const AConfig: TWfcMusicVoicesGraphConfig;
       const ARoles: TInstrumentalRoles; const APercussion: TPercussionDefinitions;
@@ -462,6 +479,8 @@ type
     function CopyEvolutionReport: TWfcEvolutionReport;
     function CopyPhysicalRoleLedgers: TPhysicalRoleLedgers;
     function CopyPhysicalDrumLedger: TPhysicalDrumLedger;
+    function CopyVocalScoreEvents: TVocalScoreEvents;
+    function CopyVocalScoreMetadata: TVocalScoreMetadata;
     procedure SetPerformedDecisionSink(const ASink: TMusicDecisionSink);
     { Returns the exact cumulative sample frame of each bar's downbeat under
       the actual variable-tempo clock for the active plan/chapter. }
@@ -493,6 +512,7 @@ type
     property RhythmSubModeSummary: String read GetRhythmSubModeSummary;
     property HasPhysicalStringRoles: Boolean read FPhysicalAnyRole;
     property HasPhysicalDrums: Boolean read FPhysicalAnyDrum;
+    property HasVocalTrack: Boolean read GetHasVocalTrack;
     property CurrentArcGain: Double read GetCurrentArcGain;
     property PerformedCells: Int64 read FPerformedCellCount;
   end;
@@ -511,7 +531,7 @@ procedure ApplyAdaptivePercussionProfile(var ADrums: TPercussionDefinitions;
 implementation
 
 uses SysUtils, Math, pythian.synth, pythian.instrument.catalog,
-  pythian.wfc.music,
+  pythian.music.proposal, pythian.wfc.music,
   pythian.wfc.musical.context, pythian.wfc.instrumental.controls,
   pythian.wfc.providers, pythian.wfc.progress,
   wfc_sequence_analyze, wfc_music_arrangement;
@@ -1445,6 +1465,8 @@ begin
       LPhraseOpts := DefaultPhraseGraphOptions(LProvider, FOptions.Seed, FOptions.AcousticProfile, FProductionPlan);
       LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
       LPhraseOpts.Pins := FOptions.PhrasePins;
+      LPhraseOpts.HasVocalTrack := FOptions.HasVocalTrack or (FOptions.VocalMode = vmSplit);
+      LPhraseOpts.VocalMotifCount := Length(FOptions.LearnedVocalMotifs.Motifs);
       FPhrasePlan := SolvePhrasePlan(LPhraseOpts);
       CoupleProductionPlanToSolvedPhrase(LProvider, FOptions.Seed,
         FOptions.ProductionPins, FOptions.OrchestrationConfig, FOptions.OrchestrationConfig.Enabled);
@@ -2011,6 +2033,8 @@ begin
     LPhraseOpts := DefaultPhraseGraphOptions(LChapterBars, LChapterSeed, FOptions.AcousticProfile, FProductionPlan);
     LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
     LPhraseOpts.Pins := LPhrasePins;
+    LPhraseOpts.HasVocalTrack := FOptions.HasVocalTrack or (FOptions.VocalMode = vmSplit);
+    LPhraseOpts.VocalMotifCount := Length(FOptions.LearnedVocalMotifs.Motifs);
     FPhrasePlan := SolvePhrasePlan(LPhraseOpts);
     CoupleProductionPlanToSolvedPhrase(LChapterBars, LChapterSeed,
       LChapterPins, LChapterOrch, FOptions.OrchestrationConfig.Enabled);
@@ -7415,6 +7439,12 @@ begin
     end;
   end;
 
+  { Record dedicated Vocal Track step once per musical cell BEFORE any drum/lead
+    sub-event splits (sextuplet/triplet/gallop/16th) so vocal phrasing stays 100%
+    continuous regardless of accompaniment subdivisions! }
+  if GetHasVocalTrack then
+    RecordVocalStepForCell(LAbsCell, FMusic.AdmittedFrames, LFrames, LFrame);
+
   { 6. Universal Exact-Sum Multi-Subdivision Emission Engine (3-slot queue)
        Guarantees sum(SubEventFrames) == LFrames bit-for-bit on every cell:
          - rsmSextuplet6: 3-way split (L/3, L/3, L - 2*(L/3)) = exact 6/beat
@@ -8008,6 +8038,8 @@ begin
   for I := 0 to FCell - 1 do Inc(LFrameAt, FDecisions.Cells[I].FrameCount);
   if LFrameAt <> FMusic.AdmittedFrames then
     raise EAudio.Create('Decision capture differs from the performed clock');
+  if GetHasVocalTrack then
+    RecordVocalStepForCell(FDecisions.FirstCell + FCell, LFrameAt, LFrames, LFrame);
   AdmitMusicFrame(LFrame, LFrames, AProgress, FDecisions.Cells[FCell].Expression,
     FDecisions.Cells[FCell].Gates, nil);
   Inc(FPercussionHits, LHits);
@@ -8605,6 +8637,261 @@ begin
   finally
     LSimClock.Free;
   end;
+end;
+
+function TInstrumentalMusicStream.GetHasVocalTrack: Boolean;
+begin
+  Result := FOptions.HasVocalTrack or (FOptions.VocalMode = vmSplit);
+end;
+
+function TInstrumentalMusicStream.CopyVocalScoreEvents: TVocalScoreEvents;
+begin
+  Result := Copy(FVocalEvents);
+end;
+
+function TInstrumentalMusicStream.CopyVocalScoreMetadata: TVocalScoreMetadata;
+var
+  LGuide: String;
+begin
+  Result := DefaultVocalScoreMetadata;
+  Result.SampleRate := FClock.Snapshot.SampleRate;
+  if FOptions.TempoMicroseconds > 0 then
+    Result.TempoBpm := 60000000.0 / FOptions.TempoMicroseconds
+  else
+    Result.TempoBpm := 120.0;
+  Result.KeyRootPc := ((FOptions.Tonic mod 12) + 12) mod 12;
+  if Ord(FConfig.HarmonyMode) = 1 then
+    Result.KeyMode := 'minor'
+  else
+    Result.KeyMode := 'major';
+  if FLastMeterNumerator = 3 then
+    Result.TimeSignature := '3/4'
+  else if FLastMeterNumerator = 6 then
+    Result.TimeSignature := '6/8'
+  else
+    Result.TimeSignature := '4/4';
+  Result.TotalBars := Max(1, Integer((FTotalCells + 7) div 8));
+  Result.DurationMs := Round((Double(FOptions.MusicFrames) * 1000.0) / Max(1, Result.SampleRate));
+  Result.VocalMode := FOptions.VocalMode;
+  Result.MonoFallback := FOptions.VocalMonoFallback;
+  Result.VocalPresence01 := FOptions.VocalPresence01;
+  LGuide := Trim(FOptions.VocalGuideInstrument);
+  if (LGuide = '') or (LGuide = 'auto') then LGuide := 'vocal-guide-ooh';
+  Result.GuideInstrument := LGuide;
+  Result.DonorSummary := FOptions.LearnedVocalMotifs.OriginSummary;
+end;
+
+procedure TInstrumentalMusicStream.RecordVocalStepForCell(const AAbsCell: Int64;
+  const AStartFrame, AStepFrames: Int64; const AFrame: TChordFrame);
+var
+  LGlobalBar, LLocalBar, LPhrIdx, LStepInBar, LStepInPhrase: Integer;
+  LPhrCell: TPhraseCellPlan;
+  LHasPhraseCell, LVocalActive, LIsLegato, LIsBend: Boolean;
+  LMotifSlot, LRootPc, LTargetPitch, LVel, LSubCount, LSubDelta1, LSubOff: Integer;
+  LAct: TLearnedMotifStepAction;
+  LStress: Byte;
+  LChordLabel, LSecRole: String;
+  LShift, LD, LBestPitch, LBestDist, I, LPc, LIdx: Integer;
+  LHalf1, LHalf2, LDelay: Int64;
+  LMotif: TLearnedMotifItem;
+  procedure EmitVocalNote(const AOnset, ADur: Int64; const APitch, AVel: Integer;
+    const ABeat: Double; const AStress: Byte; const ALeg, ABnd: Boolean);
+  var
+    LE: Integer;
+  begin
+    if (ADur <= 0) or (APitch < 40) or (APitch > 92) then Exit;
+    LE := Length(FVocalEvents);
+    SetLength(FVocalEvents, LE + 1);
+    FVocalEvents[LE].StartFrame := AOnset;
+    FVocalEvents[LE].DurationFrames := ADur;
+    FVocalEvents[LE].BarIndex := LGlobalBar;
+    FVocalEvents[LE].BeatInBar := ABeat;
+    FVocalEvents[LE].MidiPitch := APitch;
+    FVocalEvents[LE].Velocity := Max(36, Min(120, AVel));
+    FVocalEvents[LE].Stress := AStress;
+    FVocalEvents[LE].PhraseId := FVocalPhraseSeq;
+    FVocalEvents[LE].SectionRole := LSecRole;
+    FVocalEvents[LE].ChordLabel := LChordLabel;
+    FVocalEvents[LE].IsLegato := ALeg;
+    FVocalEvents[LE].IsBend := ABnd;
+    FVocalActiveIdx := LE;
+  end;
+begin
+  if AStepFrames <= 0 then Exit;
+  if AAbsCell = 0 then
+  begin
+    FVocalEvents := nil;
+    FVocalActiveIdx := -1;
+    FVocalPhraseSeq := 0;
+    FVocalLastPhraseIdx := -1;
+  end;
+
+  LGlobalBar := Integer(AAbsCell div 8);
+  LStepInBar := Integer(AAbsCell mod 8);
+  LStepInPhrase := Integer(AAbsCell mod 16);
+  LLocalBar := Integer(LGlobalBar - FProdWindowStartBar);
+  LHasPhraseCell := False;
+  LPhrCell := Default(TPhraseCellPlan);
+  if FPhrasePlan.Enabled and FPhrasePlan.Solved and (Length(FPhrasePlan.Phrases) > 0) then
+  begin
+    LPhrIdx := Max(0, Min(High(FPhrasePlan.Phrases), LLocalBar div 2));
+    LPhrCell := FPhrasePlan.Phrases[LPhrIdx];
+    LHasPhraseCell := True;
+  end;
+
+  if LHasPhraseCell then
+  begin
+    LVocalActive := LPhrCell.VocalActive;
+    LMotifSlot := LPhrCell.VocalMotifSlot;
+    LSecRole := LPhrCell.VocalSectionRole;
+  end
+  else
+  begin
+    { Deterministic fallback when Graph 3 isn't active: 3 singing phrases, 1 breath phrase }
+    LVocalActive := (((LGlobalBar div 2) mod 4) <> 3);
+    LMotifSlot := (LGlobalBar div 2) mod Max(1, Length(FOptions.LearnedVocalMotifs.Motifs));
+    LSecRole := 'verse';
+  end;
+  if LSecRole = '' then LSecRole := 'verse';
+
+  { Advance PhraseId cleanly on each 2-bar vocal phrase boundary or after a breath bar }
+  if (Int64(LGlobalBar div 2) <> FVocalLastPhraseIdx) then
+  begin
+    if (FVocalLastPhraseIdx >= 0) and (Length(FVocalEvents) > 0) then
+      Inc(FVocalPhraseSeq);
+    FVocalLastPhraseIdx := Int64(LGlobalBar div 2);
+    FVocalActiveIdx := -1;
+  end;
+
+  if not LVocalActive then
+  begin
+    FVocalActiveIdx := -1;
+    Exit;
+  end;
+
+  { Anchor singing pitch to current Harmony chord root & chord tones }
+  LRootPc := ((FOptions.Tonic mod 12) + 12) mod 12;
+  LChordLabel := PitchClassToName(LRootPc);
+  if (Length(AFrame) > 1) and (AFrame[1].Action <> caRest) and (Length(AFrame[1].Tones) > 0) then
+  begin
+    LRootPc := ((AFrame[1].Tones[0].Pitch mod 12) + 12) mod 12;
+    LChordLabel := DescribeChordLabel(AFrame[1].Tones);
+  end
+  else if (Length(AFrame) > 0) and (AFrame[0].Action <> caRest) and (Length(AFrame[0].Tones) > 0) then
+  begin
+    LRootPc := ((AFrame[0].Tones[0].Pitch mod 12) + 12) mod 12;
+    LChordLabel := PitchClassToName(LRootPc);
+  end;
+
+  LAct := lmsRest;
+  LTargetPitch := 60 + LRootPc;
+  LVel := 86;
+  LSubCount := 1;
+  LSubDelta1 := 0;
+  LSubOff := 0;
+  LIsLegato := False;
+  LIsBend := False;
+
+  if FOptions.LearnedVocalMotifs.Valid and (Length(FOptions.LearnedVocalMotifs.Motifs) > 0) then
+  begin
+    LIdx := Abs(LMotifSlot) mod Length(FOptions.LearnedVocalMotifs.Motifs);
+    LMotif := FOptions.LearnedVocalMotifs.Motifs[LIdx];
+    LAct := LMotif.Action[LStepInPhrase];
+    LTargetPitch := 60 + LRootPc + LMotif.RelSemitone[LStepInPhrase];
+    if LMotif.Accent[LStepInPhrase] > 0 then
+      LVel := Max(54, Min(116, LMotif.Accent[LStepInPhrase]))
+    else
+      LVel := 86;
+    LSubCount := LMotif.SubCount[LStepInPhrase];
+    LSubDelta1 := LMotif.SubDelta1[LStepInPhrase];
+    LSubOff := LMotif.SubOffsetQ[LStepInPhrase];
+    LIsLegato := (LMotif.ExprFlags[LStepInPhrase] and CLgfLegato) <> 0;
+    LIsBend := (LMotif.ExprFlags[LStepInPhrase] and CLgfBend) <> 0;
+  end
+  else
+  begin
+    { Clean chord-anchored singable fallback melody when source had minimal detected vocals }
+    case LStepInPhrase of
+      0:  begin LAct := lmsAttack; LTargetPitch := 60 + LRootPc;     LVel := 96; end;
+      1:  begin LAct := lmsHold;   LTargetPitch := 60 + LRootPc;     LVel := 92; end;
+      2:  begin LAct := lmsAttack; LTargetPitch := 60 + LRootPc + 2; LVel := 84; end;
+      3:  begin LAct := lmsAttack; LTargetPitch := 60 + LRootPc + 4; LVel := 90; end;
+      4:  begin LAct := lmsAttack; LTargetPitch := 60 + LRootPc + 7; LVel := 98; end;
+      5:  begin LAct := lmsHold;   LTargetPitch := 60 + LRootPc + 7; LVel := 94; end;
+      6:  begin LAct := lmsAttack; LTargetPitch := 60 + LRootPc + 4; LVel := 82; end;
+      7:  begin LAct := lmsRest; end;
+      8:  begin LAct := lmsAttack; LTargetPitch := 60 + LRootPc + 5; LVel := 92; end;
+      9:  begin LAct := lmsAttack; LTargetPitch := 60 + LRootPc + 4; LVel := 86; end;
+      10: begin LAct := lmsAttack; LTargetPitch := 60 + LRootPc + 2; LVel := 84; end;
+      11: begin LAct := lmsAttack; LTargetPitch := 60 + LRootPc;     LVel := 94; end;
+      12: begin LAct := lmsHold;   LTargetPitch := 60 + LRootPc;     LVel := 90; end;
+      13: begin LAct := lmsHold;   LTargetPitch := 60 + LRootPc;     LVel := 88; end;
+      14, 15: begin LAct := lmsRest; end;
+    end;
+  end;
+
+  if LAct = lmsRest then
+  begin
+    FVocalActiveIdx := -1;
+    Exit;
+  end;
+
+  { Keep vocal melody squarely in natural singing register (E3=52 .. E5=76) }
+  while LTargetPitch < 52 do Inc(LTargetPitch, 12);
+  while LTargetPitch > 76 do Dec(LTargetPitch, 12);
+
+  { Eliminate harsh semitone clashes against active Harmony chord tones }
+  if (Length(AFrame) > 1) and (AFrame[1].Action <> caRest) and (Length(AFrame[1].Tones) > 0) then
+  begin
+    LShift := 0;
+    LBestDist := 99;
+    LBestPitch := LTargetPitch;
+    for I := 0 to High(AFrame[1].Tones) do
+    begin
+      LPc := ((AFrame[1].Tones[I].Pitch mod 12) + 12) mod 12;
+      LD := (LPc - ((LTargetPitch mod 12) + 12) mod 12 + 12) mod 12;
+      if LD > 6 then LD := LD - 12;
+      if LD = 0 then begin LBestDist := 0; LBestPitch := LTargetPitch; Break; end;
+      if (Abs(LD) = 1) then LShift := 1;
+      if Abs(LD) < LBestDist then
+      begin
+        LBestDist := Abs(LD);
+        LBestPitch := LTargetPitch + LD;
+      end;
+    end;
+    if (LBestDist > 0) and (LShift = 1) then
+      LTargetPitch := Max(52, Min(76, LBestPitch));
+  end;
+
+  if (LAct = lmsHold) and (FVocalActiveIdx >= 0) and (FVocalActiveIdx <= High(FVocalEvents)) and
+     (FVocalEvents[FVocalActiveIdx].MidiPitch = LTargetPitch) and
+     (FVocalEvents[FVocalActiveIdx].PhraseId = FVocalPhraseSeq) then
+  begin
+    { Extend sustained vowel continuously into a single held vocal note }
+    Inc(FVocalEvents[FVocalActiveIdx].DurationFrames, AStepFrames);
+    Exit;
+  end;
+
+  if (LStepInBar = 0) or (LVel >= 98) then LStress := 2
+  else if (LStepInBar = 4) or (((LStepInBar mod 2) = 0) and (LVel >= 84)) then LStress := 1
+  else LStress := 0;
+
+  if (LSubCount >= 2) and (LSubDelta1 <> 0) and (AStepFrames >= 960) then
+  begin
+    LHalf1 := AStepFrames div 2;
+    LHalf2 := AStepFrames - LHalf1;
+    EmitVocalNote(AStartFrame, LHalf1, LTargetPitch, LVel, LStepInBar * 0.5, LStress, False, LIsBend);
+    EmitVocalNote(AStartFrame + LHalf1, LHalf2, Max(52, Min(76, LTargetPitch + LSubDelta1)),
+      Max(48, LVel - 6), LStepInBar * 0.5 + 0.25, 0, True, False);
+  end
+  else if (LSubOff >= 2) and (AStepFrames >= 960) then
+  begin
+    LDelay := AStepFrames div 2;
+    EmitVocalNote(AStartFrame + LDelay, AStepFrames - LDelay, LTargetPitch, LVel,
+      LStepInBar * 0.5 + 0.25, LStress, LIsLegato, LIsBend);
+  end
+  else
+    EmitVocalNote(AStartFrame, AStepFrames, LTargetPitch, LVel, LStepInBar * 0.5, LStress, LIsLegato, LIsBend);
 end;
 
 end.

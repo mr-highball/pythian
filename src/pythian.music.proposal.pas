@@ -73,6 +73,21 @@ type
       KnownCells: Integer;
     end;
     TProposalBarDiagnostics = array of TProposalBarDiagnostic;
+
+    { Optional dedicated Vocal track cell mined when VocalMode = vmSplit.
+      Carries lyric-ready syllable stress, breath phrase boundaries, and
+      sub-beat melisma gestures without altering the 3-role Frames[] contract. }
+    TVocalProposalCell = record
+      Action: TChordAction;       { caRest, caAttack (new syllable), caHold (sustained vowel) }
+      Pitch: Integer;             { MIDI 45..85 when sounding, 0 on rest }
+      Velocity: Integer;          { 36..122 dynamics }
+      Prominence01: Single;       { 0..1 center-vocal mask confidence }
+      SyllableStress: Byte;       { 0=weak/hold, 1=secondary, 2=strong accented syllable }
+      PhraseBreakAfter: Boolean;  { True when followed by >=2 rest cells or clip end }
+      Gesture: TLeadSubCellGesture;
+    end;
+    TVocalProposalCells = array of TVocalProposalCell;
+
     TProposedMusicalGrid = record
       Version: Integer;
       Policy: String;
@@ -91,6 +106,11 @@ type
       BarDiagnostics: TProposalBarDiagnostics;
       { Optional per-cell sub-beat lead micro-gestures & dynamics (not part of binary hash). }
       LeadGestures: TLeadSubCellGestures;
+      { Optional experimental Vocal Separation metadata & dedicated Vocal track }
+      VocalMode: TVocalSeparationMode;
+      VocalMonoFallback: Boolean;
+      VocalPresence01: Double;
+      VocalCells: TVocalProposalCells;
     end;
 
 { Experimental arrangement, not stem separation or admitted musical truth.
@@ -248,6 +268,10 @@ begin
   Result.Drums := Copy(AGrid.Drums);
   Result.BarDiagnostics := Copy(AGrid.BarDiagnostics);
   Result.LeadGestures := Copy(AGrid.LeadGestures);
+  Result.VocalMode := AGrid.VocalMode;
+  Result.VocalMonoFallback := AGrid.VocalMonoFallback;
+  Result.VocalPresence01 := AGrid.VocalPresence01;
+  Result.VocalCells := Copy(AGrid.VocalCells);
   Result.Frames := nil;
   SetLength(Result.Frames, Length(AGrid.Frames));
   for I := 0 to High(AGrid.Frames) do
@@ -667,7 +691,8 @@ var
   LHalfCnt: array[0..1] of Integer;
   LThirdVotes: array[0..2, 60..79] of Integer;
   LThirdHits: array[0..2] of Integer;
-  LFirstLeadFrac: Double;
+  LFirstLeadFrac, LVoxFrac: Double;
+  LVoxVotes, LVoxH0Votes, LVoxH1Votes: array[45..85] of Integer;
   LH0P, LH0V, LH1P, LH1V, LT0P, LT0V, LT1P, LT1V, LT2P, LT2V, LHIdx, LTIdx, LLeadRmsCnt, LD1, LD2: Integer;
   LGest: TLeadSubCellGesture;
   LLeadVotes: array[0..127] of Integer;
@@ -2123,6 +2148,182 @@ begin
         end;
       end;
     end;
+    { Pass 4 (Experimental Vocal Split): Quantize vocal-isolated stream into
+      syllable-aware, breath-segmented TVocalProposalCells when VocalMode = vmSplit. }
+    LResult.VocalMode := AObservations.VocalMode;
+    LResult.VocalMonoFallback := AObservations.VocalMonoFallback;
+    LResult.VocalPresence01 := AObservations.VocalPresenceRatio;
+    if (AObservations.VocalMode = vmSplit) and (LCount > 0) and
+       (Length(AObservations.VocalSpectralMidi) = Length(AObservations.Features)) and
+       (Length(AObservations.VocalEnv) = Length(AObservations.Features)) then
+    begin
+      SetLength(LResult.VocalCells, LCount);
+      { Collect cell-level vocal pitches, envelopes, sub-half melisma splits, and median RMS }
+      LLeadRmsCnt := 0;
+      SetLength(LLeadRmsSamples, LCount);
+      for LCell := 0 to LCount - 1 do
+      begin
+        LResult.VocalCells[LCell] := Default(TVocalProposalCell);
+        LResult.VocalCells[LCell].Action := caRest;
+        LResult.VocalCells[LCell].Gesture.VelRatio01 := 1.0;
+
+        LStart := LCellStarts[LCell];
+        LEnd := LCellStarts[LCell + 1];
+        FillChar(LVoxVotes, SizeOf(LVoxVotes), 0);
+        FillChar(LVoxH0Votes, SizeOf(LVoxH0Votes), 0);
+        FillChar(LVoxH1Votes, SizeOf(LVoxH1Votes), 0);
+        LHalfHits[0] := 0;
+        LHalfHits[1] := 0;
+        LHalf0Rms := 0.0;
+        LHalf1Rms := 0.0;
+        LHalfCnt[0] := 0;
+        LHalfCnt[1] := 0;
+        LPower := 0.0;
+        LWeight := 0.0;
+        LMaxC := 0.0; { reuse for prominence accumulator }
+        LBandHops := 0;
+        for I := 0 to High(AObservations.Features) do
+        begin
+          LOverlap := Min(LEnd, AObservations.Features[I].StartFrame + AObservations.Features[I].ValidFrames) -
+            Max(LStart, AObservations.Features[I].StartFrame);
+          if LOverlap <= 0 then Continue;
+          Inc(LBandHops);
+          LPower := LPower + Sqr(AObservations.VocalEnv[I]) * LOverlap;
+          LWeight := LWeight + LOverlap;
+          if I <= High(AObservations.VocalProminence) then
+            LMaxC := LMaxC + AObservations.VocalProminence[I];
+          LVoxFrac := ((AObservations.Features[I].StartFrame + AObservations.Features[I].ValidFrames * 0.5) - LStart) /
+            Max(1.0, Double(LEnd - LStart));
+          if LVoxFrac < 0.5 then
+          begin
+            LHalf0Rms := LHalf0Rms + AObservations.VocalEnv[I];
+            Inc(LHalfCnt[0]);
+          end
+          else
+          begin
+            LHalf1Rms := LHalf1Rms + AObservations.VocalEnv[I];
+            Inc(LHalfCnt[1]);
+          end;
+          J := AObservations.VocalSpectralMidi[I];
+          if (J >= 45) and (J <= 85) then
+          begin
+            Inc(LVoxVotes[J]);
+            if LVoxFrac < 0.5 then
+            begin
+              Inc(LVoxH0Votes[J]);
+              Inc(LHalfHits[0]);
+            end
+            else
+            begin
+              Inc(LVoxH1Votes[J]);
+              Inc(LHalfHits[1]);
+            end;
+          end;
+        end;
+        LBest := -1;
+        LChosen := 0;
+        for J := 45 to 85 do
+          if LVoxVotes[J] > LChosen then
+          begin
+            LChosen := LVoxVotes[J];
+            LBest := J;
+          end;
+        if LWeight > 0 then
+          LRms := Sqrt(LPower / LWeight)
+        else
+          LRms := 0.0;
+        if (LBest >= 45) and (LChosen >= 1) and (LRms > AObservations.AnalysisOptions.SilenceRms * 1.1) then
+        begin
+          LResult.VocalCells[LCell].Pitch := LBest;
+          LResult.VocalCells[LCell].Prominence01 := Single(Max(0.0, Min(1.0, LMaxC / Max(1, LBandHops))));
+          LResult.VocalCells[LCell].Action := caAttack;
+          LLeadRmsSamples[LLeadRmsCnt] := LRms;
+          Inc(LLeadRmsCnt);
+          { Check 2-note sub-beat vocal melisma / slide within the eighth-note cell }
+          LH0P := -1; LH0V := 0;
+          LH1P := -1; LH1V := 0;
+          for J := 45 to 85 do
+          begin
+            if LVoxH0Votes[J] > LH0V then begin LH0V := LVoxH0Votes[J]; LH0P := J; end;
+            if LVoxH1Votes[J] > LH1V then begin LH1V := LVoxH1Votes[J]; LH1P := J; end;
+          end;
+          if (LH0P >= 45) and (LH1P >= 45) and (LH0P <> LH1P) and
+             (Abs(LH1P - LH0P) <= 7) and (LH0V >= 1) and (LH1V >= 1) then
+          begin
+            LResult.VocalCells[LCell].Pitch := LH0P;
+            LResult.VocalCells[LCell].Gesture.SubCount := 2;
+            LResult.VocalCells[LCell].Gesture.SubDelta1 := ShortInt(LH1P - LH0P);
+            LResult.VocalCells[LCell].Gesture.ExprFlags := CLgfLegato;
+            if Abs(LH1P - LH0P) <= 2 then
+              LResult.VocalCells[LCell].Gesture.ExprFlags :=
+                LResult.VocalCells[LCell].Gesture.ExprFlags or CLgfBend;
+          end
+          else if (LHalfHits[0] = 0) and (LHalfHits[1] >= 1) then
+            LResult.VocalCells[LCell].Gesture.SubOffsetQ := 2;
+          LCellLeadRms[LCell] := LRms;
+        end
+        else
+          LCellLeadRms[LCell] := 0.0;
+      end;
+
+      { Normalize vocal velocity, classify caHold vs fresh syllable caAttack,
+        compute syllable stress (strong/secondary/weak), and mark breath phrase breaks! }
+      SetLength(LLeadRmsSamples, LLeadRmsCnt);
+      LLeadRmsMed := MedianDouble(LLeadRmsSamples);
+      if LLeadRmsMed <= AObservations.AnalysisOptions.SilenceRms then
+        LLeadRmsMed := Max(AObservations.AnalysisOptions.SilenceRms * 2.0, 0.05);
+      LLeadHoldRun := 0;
+      for LCell := 0 to LCount - 1 do
+      begin
+        if LResult.VocalCells[LCell].Action = caRest then
+        begin
+          LLeadHoldRun := 0;
+          Continue;
+        end;
+        LVoxFrac := Max(0.45, Min(1.38, LCellLeadRms[LCell] / LLeadRmsMed));
+        LResult.VocalCells[LCell].Gesture.VelRatio01 := Single(LVoxFrac);
+        LResult.VocalCells[LCell].Velocity := Max(48, Min(118, Round(86.0 * LVoxFrac)));
+
+        { Decide sustained vowel (caHold) vs fresh syllable attack (caAttack) }
+        if (LCell > 0) and (LResult.VocalCells[LCell - 1].Action <> caRest) and
+           (LResult.VocalCells[LCell - 1].Pitch = LResult.VocalCells[LCell].Pitch) and
+           (LResult.VocalCells[LCell].Gesture.SubCount <= 1) and
+           (LResult.VocalCells[LCell].Gesture.SubOffsetQ = 0) and
+           (LLeadHoldRun < 6) and
+           (LCellLeadRms[LCell] < LCellLeadRms[LCell - 1] * 1.24) then
+        begin
+          LResult.VocalCells[LCell].Action := caHold;
+          LResult.VocalCells[LCell].Velocity := LResult.VocalCells[LCell - 1].Velocity;
+          LResult.VocalCells[LCell].SyllableStress := 0;
+          Inc(LLeadHoldRun);
+        end
+        else
+        begin
+          LResult.VocalCells[LCell].Action := caAttack;
+          LLeadHoldRun := 1;
+          { Syllable stress: 2 = strong (downbeat or loud accented pickup),
+            1 = secondary (beat 3 / beat 2/4 strong), 0 = weak unstressed syllable }
+          if ((LCell mod 8) = 0) or (LVoxFrac >= 1.14) then
+            LResult.VocalCells[LCell].SyllableStress := 2
+          else if ((LCell mod 8) = 4) or (((LCell mod 2) = 0) and (LVoxFrac >= 0.94)) then
+            LResult.VocalCells[LCell].SyllableStress := 1
+          else
+            LResult.VocalCells[LCell].SyllableStress := 0;
+        end;
+      end;
+
+      { Mark natural breath phrase breaks whenever >=2 rest cells follow a sung note }
+      for LCell := 0 to LCount - 1 do
+      begin
+        if LResult.VocalCells[LCell].Action = caRest then Continue;
+        if LCell = LCount - 1 then
+          LResult.VocalCells[LCell].PhraseBreakAfter := True
+        else if (LResult.VocalCells[LCell + 1].Action = caRest) and
+                ((LCell + 2 >= LCount) or (LResult.VocalCells[LCell + 2].Action = caRest)) then
+          LResult.VocalCells[LCell].PhraseBreakAfter := True;
+      end;
+    end;
+
     { Populate per-bar diagnostic alignment telemetry for Clip X-Ray inspection }
     if LCount >= 8 then
     begin

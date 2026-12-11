@@ -1723,6 +1723,18 @@ begin
     Result.Add('parts', LPartsMetaArr);
     Result.Add('blame_cells', LBlameArr);
 
+    { Optional dedicated Vocal Track score & metadata for Guided Inpaint + 3D Voxel Graph }
+    if FileExists(StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'vocal-score.json') then
+    begin
+      try
+        Result.Add('vocal_score', ReadStudioJSON(StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'vocal-score.json'));
+      except
+        { Keep inpaint history resilient if optional sidecar is absent or unreadable }
+      end;
+    end;
+    if (LXRay.Find('vocal_track') <> nil) and (LXRay.Find('vocal_track').JSONType = jtObject) then
+      Result.Add('vocal_track', LXRay.Objects['vocal_track'].Clone);
+
     { Git-Log style revision commits (v0..vK) }
     LCommitsArr := TJSONArray.Create;
     for I := 0 to LChainCount - 1 do

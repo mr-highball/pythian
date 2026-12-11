@@ -1795,6 +1795,13 @@ begin
       (LStreamObj.Find('physical_modeling').JSONType = jtObject) then
       Result.Add('physical_modeling', LStreamObj.Objects['physical_modeling'].Clone);
 
+    if (LResults <> nil) and (LResults.Find('vocal_track') <> nil) and
+      (LResults.Find('vocal_track').JSONType = jtObject) then
+      Result.Add('vocal_track', LResults.Objects['vocal_track'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('vocal_track') <> nil) and
+      (LStreamObj.Find('vocal_track').JSONType = jtObject) then
+      Result.Add('vocal_track', LStreamObj.Objects['vocal_track'].Clone);
+
     if (LReperfObj <> nil) then
     begin
       Result.Add('parent_job_id', LReperfObj.Get('parent_job_id', ''));

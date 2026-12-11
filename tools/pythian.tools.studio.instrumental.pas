@@ -56,7 +56,7 @@ uses SysUtils, Math,
   pythian.audio, pythian.time, pythian.instrument, pythian.instrument.recipe,
   pythian.mix.recipe, pythian.percussion, pythian.phys.types,
   pythian.wfc.style.learner,
-  pythian.music.pattern, pythian.music.sound, pythian.music.form, pythian.music.blend,
+  pythian.music.observations, pythian.music.pattern, pythian.music.sound, pythian.music.form, pythian.music.blend,
   pythian.wfc.instrumental, pythian.wfc.instrumental.starter,
   pythian.wfc.percussion, pythian.wfc.musical.context,
   pythian.wfc.musical.corpus, wfc_music_voices_graph,
@@ -799,6 +799,11 @@ begin
       LMaterial.AcousticProfile := LLearnedStyle.Profile;
       LMaterial.LearnedProduction := CopyLearnedProductionCorpus(LLearnedStyle.ProductionCorpus);
       LMaterial.LearnedMotifs := CopyLearnedMotifBank(LLearnedStyle.MotifBank);
+      LMaterial.VocalMode := LLearnedStyle.VocalMode;
+      LMaterial.HasVocalTrack := LLearnedStyle.HasVocalTrack;
+      LMaterial.VocalMonoFallback := LLearnedStyle.VocalMonoFallback;
+      LMaterial.VocalPresence01 := LLearnedStyle.VocalPresence01;
+      LMaterial.LearnedVocalMotifs := CopyLearnedMotifBank(LLearnedStyle.VocalMotifBank);
       LMaterial.ProductionPins := LProdPins;
       LMaterial.PhrasePins := LPhrasePins;
       LMaterial.StyleBlendReceipt := LStyleBlendReceipt;
@@ -830,9 +835,26 @@ begin
       LMaterial.DisableDynamicVoices := ARequest.Objects['multi_graph'].Get('disable_dynamic_voices', False);
       if (ARequest.Objects['multi_graph'].Find('enabled_parts') <> nil) and
          (ARequest.Objects['multi_graph'].Find('enabled_parts').JSONType = jtArray) and
-         (ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Count = 6) then
+         (ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Count >= 6) then
+      begin
         for I := 0 to 5 do
           LMaterial.DisabledParts[I] := not ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Booleans[I];
+        if (ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Count >= 7) and
+           (not ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Booleans[6]) then
+          LMaterial.VocalMuted := True;
+      end;
+      if ARequest.Objects['multi_graph'].Find('vocal_mode') <> nil then
+      begin
+        LMaterial.VocalMode := StringToVocalMode(ARequest.Objects['multi_graph'].Get('vocal_mode', 'include'));
+        if LMaterial.VocalMode = vmSplit then LMaterial.HasVocalTrack := True
+        else if LMaterial.VocalMode = vmRemove then LMaterial.HasVocalTrack := False;
+      end;
+      if ARequest.Objects['multi_graph'].Find('vocal_level_pct') <> nil then
+        LMaterial.VocalLevelPct := Max(0, Min(150, ARequest.Objects['multi_graph'].Get('vocal_level_pct', 78)));
+      if ARequest.Objects['multi_graph'].Find('vocal_muted') <> nil then
+        LMaterial.VocalMuted := ARequest.Objects['multi_graph'].Get('vocal_muted', False);
+      if ARequest.Objects['multi_graph'].Find('vocal_guide_instrument') <> nil then
+        LMaterial.VocalGuideInstrument := Trim(ARequest.Objects['multi_graph'].Get('vocal_guide_instrument', 'vocal-guide-ooh'));
     end;
     SetLength(LMaterial.Models, Length(LDefinition.Providers));
     SetLength(LMaterial.Labels, Length(LDefinition.Providers));
@@ -1031,9 +1053,20 @@ begin
       if LCache = '' then LCache := SysUtils.GetEnvironmentVariable('PYTHIAN_STUDIO_LEARNING_CACHE_ROOT');
       if LCache = '' then LCache := IncludeTrailingPathDelimiter(ACatalogRoot) +
         'studio' + PathDelim + 'musical-cache';
-      LCorpus := LearnStudioPlaylist(ACatalogRoot, ALibraryRoot, LCache, AJobId,
-        ARequest.Objects['project_snapshot'].Objects['playlist'], LLearning, AProgress,
-        ALibraryProgress);
+      if (LConfig.Find('multi_graph') <> nil) and (LConfig.Find('multi_graph').JSONType = jtObject) and
+         (LConfig.Objects['multi_graph'].Find('vocal_mode') <> nil) then
+        LCorpus := LearnStudioPlaylist(ACatalogRoot, ALibraryRoot, LCache, AJobId,
+          ARequest.Objects['project_snapshot'].Objects['playlist'], LLearning, AProgress,
+          ALibraryProgress, StringToVocalMode(LConfig.Objects['multi_graph'].Get('vocal_mode', 'include')))
+      else if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) and
+              (ARequest.Objects['multi_graph'].Find('vocal_mode') <> nil) then
+        LCorpus := LearnStudioPlaylist(ACatalogRoot, ALibraryRoot, LCache, AJobId,
+          ARequest.Objects['project_snapshot'].Objects['playlist'], LLearning, AProgress,
+          ALibraryProgress, StringToVocalMode(ARequest.Objects['multi_graph'].Get('vocal_mode', 'include')))
+      else
+        LCorpus := LearnStudioPlaylist(ACatalogRoot, ALibraryRoot, LCache, AJobId,
+          ARequest.Objects['project_snapshot'].Objects['playlist'], LLearning, AProgress,
+          ALibraryProgress);
       LModelArtifact := StudioMusicalVocabulary(LCorpus, True, AProgress, LLearning.Arrays['audio_sources']);
       try
         WriteStudioJSONNew(LDirectory + PathDelim + 'musical-vocabulary.json', LModelArtifact);
@@ -1303,9 +1336,25 @@ begin
       LStreamMaterial.DisableDynamicVoices := LConfig.Objects['multi_graph'].Get('disable_dynamic_voices', False);
       if (LConfig.Objects['multi_graph'].Find('enabled_parts') <> nil) and
          (LConfig.Objects['multi_graph'].Find('enabled_parts').JSONType = jtArray) and
-         (LConfig.Objects['multi_graph'].Arrays['enabled_parts'].Count = 6) then
+         (LConfig.Objects['multi_graph'].Arrays['enabled_parts'].Count >= 6) then
+      begin
         for LRole := 0 to 5 do
           LStreamMaterial.DisabledParts[LRole] := not LConfig.Objects['multi_graph'].Arrays['enabled_parts'].Booleans[LRole];
+        if (LConfig.Objects['multi_graph'].Arrays['enabled_parts'].Count >= 7) and
+           (not LConfig.Objects['multi_graph'].Arrays['enabled_parts'].Booleans[6]) then
+          LStreamMaterial.VocalMuted := True;
+      end;
+      if LConfig.Objects['multi_graph'].Find('vocal_mode') <> nil then
+      begin
+        LStreamMaterial.VocalMode := StringToVocalMode(LConfig.Objects['multi_graph'].Get('vocal_mode', 'include'));
+        if LStreamMaterial.VocalMode = vmSplit then LStreamMaterial.HasVocalTrack := True;
+      end;
+      if LConfig.Objects['multi_graph'].Find('vocal_level_pct') <> nil then
+        LStreamMaterial.VocalLevelPct := Max(0, Min(150, LConfig.Objects['multi_graph'].Get('vocal_level_pct', 78)));
+      if LConfig.Objects['multi_graph'].Find('vocal_muted') <> nil then
+        LStreamMaterial.VocalMuted := LConfig.Objects['multi_graph'].Get('vocal_muted', False);
+      if LConfig.Objects['multi_graph'].Find('vocal_guide_instrument') <> nil then
+        LStreamMaterial.VocalGuideInstrument := Trim(LConfig.Objects['multi_graph'].Get('vocal_guide_instrument', 'vocal-guide-ooh'));
     end
     else if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
     begin
@@ -1334,9 +1383,25 @@ begin
       LStreamMaterial.DisableDynamicVoices := ARequest.Objects['multi_graph'].Get('disable_dynamic_voices', False);
       if (ARequest.Objects['multi_graph'].Find('enabled_parts') <> nil) and
          (ARequest.Objects['multi_graph'].Find('enabled_parts').JSONType = jtArray) and
-         (ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Count = 6) then
+         (ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Count >= 6) then
+      begin
         for LRole := 0 to 5 do
           LStreamMaterial.DisabledParts[LRole] := not ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Booleans[LRole];
+        if (ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Count >= 7) and
+           (not ARequest.Objects['multi_graph'].Arrays['enabled_parts'].Booleans[6]) then
+          LStreamMaterial.VocalMuted := True;
+      end;
+      if ARequest.Objects['multi_graph'].Find('vocal_mode') <> nil then
+      begin
+        LStreamMaterial.VocalMode := StringToVocalMode(ARequest.Objects['multi_graph'].Get('vocal_mode', 'include'));
+        if LStreamMaterial.VocalMode = vmSplit then LStreamMaterial.HasVocalTrack := True;
+      end;
+      if ARequest.Objects['multi_graph'].Find('vocal_level_pct') <> nil then
+        LStreamMaterial.VocalLevelPct := Max(0, Min(150, ARequest.Objects['multi_graph'].Get('vocal_level_pct', 78)));
+      if ARequest.Objects['multi_graph'].Find('vocal_muted') <> nil then
+        LStreamMaterial.VocalMuted := ARequest.Objects['multi_graph'].Get('vocal_muted', False);
+      if ARequest.Objects['multi_graph'].Find('vocal_guide_instrument') <> nil then
+        LStreamMaterial.VocalGuideInstrument := Trim(ARequest.Objects['multi_graph'].Get('vocal_guide_instrument', 'vocal-guide-ooh'));
     end;
     if LIsPlaylist then
     begin
@@ -1356,6 +1421,11 @@ begin
       LStreamMaterial.AcousticProfile := LAcousticProfile;
       LStreamMaterial.LearnedProduction := CopyLearnedProductionCorpus(LLearnedStyle.ProductionCorpus);
       LStreamMaterial.LearnedMotifs := CopyLearnedMotifBank(LLearnedStyle.MotifBank);
+      LStreamMaterial.VocalMode := LLearnedStyle.VocalMode;
+      if LLearnedStyle.HasVocalTrack then LStreamMaterial.HasVocalTrack := True;
+      LStreamMaterial.VocalMonoFallback := LLearnedStyle.VocalMonoFallback;
+      LStreamMaterial.VocalPresence01 := LLearnedStyle.VocalPresence01;
+      LStreamMaterial.LearnedVocalMotifs := CopyLearnedMotifBank(LLearnedStyle.VocalMotifBank);
       LStreamMaterial.EnableProductionGraph := LUseAdaptiveProduction;
       LStreamMaterial.ProductionPins := LProdPins;
       LStreamMaterial.PhrasePins := LPhrasePins;

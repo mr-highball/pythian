@@ -87,6 +87,9 @@ type
     ProductionPlan: TProductionPlan;
     LearnedMotifs: TLearnedMotifBank;
     Pins: TPhrasePins;
+    { Optional dedicated Vocal Track call-and-response coupling }
+    HasVocalTrack: Boolean;
+    VocalMotifCount: Integer;
   end;
 
   TPhraseCellPlan = record
@@ -105,6 +108,11 @@ type
     RegisterShift: Integer; // -12..+12 semitone suggestion (-3, 0, +4, +7/+12)
     BreathPct: Integer;     // 0..100 target breathing rest share
     Pinned: Boolean;
+    { Dedicated Vocal Track phrase plan (active when VocalMode = vmSplit) }
+    VocalActive: Boolean;
+    VocalBreathBar: Boolean;
+    VocalMotifSlot: Integer;
+    VocalSectionRole: String;
   end;
   TPhraseCellPlans = array of TPhraseCellPlan;
 
@@ -204,6 +212,8 @@ begin
   Result.ProductionPlan := CopyProductionPlan(AProductionPlan);
   Result.LearnedMotifs := DefaultLearnedMotifBank;
   Result.Pins := nil;
+  Result.HasVocalTrack := False;
+  Result.VocalMotifCount := 0;
 end;
 
 function PhraseRoleTokenName(const ARole: TPhraseRoleKind): String;
@@ -1183,6 +1193,87 @@ begin
   end;
 
   Result.Solved := LSolved;
+
+  { Native Vocal Track <-> Lead Guitar/Synth Call-and-Response Coupling:
+    When HasVocalTrack is enabled, schedule authentic vocal lyric phrases
+    (2-3 phrases followed by a breathing instrumental break), select non-cloning
+    VocalMotifSlots deterministically, and yield Lead density when Vocal sings
+    while stepping Lead forward to answer in Vocal breath bars! }
+  if AOptions.HasVocalTrack and (LPhraseCount > 0) then
+  begin
+    I := Max(1, AOptions.VocalMotifCount);
+    for P := 0 to LPhraseCount - 1 do
+    begin
+      { Intro bar (on tracks >= 6 phrases) or every 4th phrase drop gives Vocal a natural breath }
+      if PhraseHasArc(P, pakPeak) then
+        Result.Phrases[P].VocalSectionRole := 'chorus'
+      else if PhraseHasArc(P, pakDrop) then
+        Result.Phrases[P].VocalSectionRole := 'bridge'
+      else if (P = LPhraseCount - 1) and (LPhraseCount >= 4) then
+        Result.Phrases[P].VocalSectionRole := 'outro'
+      else
+        Result.Phrases[P].VocalSectionRole := 'verse';
+
+      if ((LPhraseCount >= 6) and (P = 0) and PhraseHasArc(P, pakIntro)) or
+         ((P > 0) and (((P mod 4) = 3) or (PhraseHasArc(P, pakDrop) and ((P mod 2) = 1)))) then
+      begin
+        Result.Phrases[P].VocalActive := False;
+        Result.Phrases[P].VocalBreathBar := True;
+        Result.Phrases[P].VocalMotifSlot := -1;
+        { Instrumental Lead answers inside the Vocal breath bar unless explicitly pinned! }
+        if not Result.Phrases[P].Pinned then
+        begin
+          if Result.Phrases[P].Role = prBreath then
+          begin
+            if AOptions.LearnedMotifs.Valid and (Length(AOptions.LearnedMotifs.Motifs) > 0) then
+            begin
+              Result.Phrases[P].Role := prLearnedMotif;
+              Result.Phrases[P].RoleToken := 'phr_learned_motif';
+            end
+            else
+            begin
+              Result.Phrases[P].Role := prCallResponse;
+              Result.Phrases[P].RoleToken := 'phr_call_resp';
+            end;
+          end;
+          if Result.Phrases[P].Density = pcdTacet then
+          begin
+            Result.Phrases[P].Density := pcdLyricalHook;
+            Result.Phrases[P].DensityToken := 'cd_lyrical_hook';
+            Result.Phrases[P].BreathPct := 28;
+          end;
+        end;
+      end
+      else
+      begin
+        Result.Phrases[P].VocalActive := True;
+        Result.Phrases[P].VocalBreathBar := False;
+        { Deterministic non-cloning vocal motif slot progression }
+        Result.Phrases[P].VocalMotifSlot :=
+          Integer((Cardinal((QWord(P + 1) * QWord(2654435761)) and $FFFFFFFF) xor AOptions.Seed) mod Cardinal(I));
+        if (P > 0) and Result.Phrases[P - 1].VocalActive and (I > 1) and
+           (Result.Phrases[P].VocalMotifSlot = Result.Phrases[P - 1].VocalMotifSlot) then
+          Result.Phrases[P].VocalMotifSlot := (Result.Phrases[P].VocalMotifSlot + 1) mod I;
+        { While Vocal sings, yield Lead density into sparse supportive pocket unless pinned! }
+        if not Result.Phrases[P].Pinned then
+        begin
+          if Result.Phrases[P].Density = pcdDrivingPeak then
+          begin
+            Result.Phrases[P].Density := pcdSparseSing;
+            Result.Phrases[P].DensityToken := 'cd_sparse_sing';
+            Result.Phrases[P].BreathPct := Max(Result.Phrases[P].BreathPct, 48);
+          end
+          else if Result.Phrases[P].Density = pcdLyricalHook then
+          begin
+            Result.Phrases[P].Density := pcdSparseSing;
+            Result.Phrases[P].DensityToken := 'cd_sparse_sing';
+            Result.Phrases[P].BreathPct := Max(Result.Phrases[P].BreathPct, 52);
+          end;
+        end;
+      end;
+    end;
+  end;
+
   Result.RoleSummary := '';
   LPrevTok := '';
   LUniqueDens := '|';

@@ -1608,6 +1608,23 @@ SOFTWARE.
                     <option value="woodblock">Woodblock (Crisp Tick)</option>
                   </select>
                 </label>
+                <label class="field">
+                  <span>Vocal Separation (Experimental · Mid/Side DSP)</span>
+                  <select id="bulk-vocal-mode">
+                    <option value="include" selected>Include in Lead &amp; Harmony (Default)</option>
+                    <option value="remove">Remove Vocals (Pure Instrumental)</option>
+                    <option value="split">Split to Dedicated Vocal Track</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Vocal Guide Voice (when Split)</span>
+                  <select id="bulk-vocal-guide">
+                    <option value="vocal-guide-ooh" selected>Guide Vocal · Warm Ooh</option>
+                    <option value="vocal-guide-aah">Guide Vocal · Open Aah</option>
+                    <option value="electric-piano">Electric Piano Guide</option>
+                    <option value="off">Silent · Blueprint Only</option>
+                  </select>
+                </label>
                 <label class="field field-wide">
                   <span>Start from Saved Style (Optional · applies prior WFC graphs before learning)</span>
                   <select id="bulk-base-style">
@@ -2423,6 +2440,16 @@ SOFTWARE.
                 </div>
                 <div id="reperf-children-list" class="reperf-children-list"></div>
               </div>
+              <div id="stage-vocal-blueprint-box" class="reperf-isolation-box" style="margin-top:10px;">
+                <div class="reperf-iso-head">
+                  <span class="field-k">Vocal Track &amp; LLM Lyric Blueprint</span>
+                  <span id="stage-vocal-badge" class="badge">Ready</span>
+                </div>
+                <div class="slicer-action-bar" style="margin-top:6px; gap:8px; flex-wrap:wrap;">
+                  <button id="btn-export-vocal-blueprint" type="button" class="mini-btn">Export LLM Blueprint (JSON + MIDI)</button>
+                  <button id="btn-play-vocal-stem" type="button" class="mini-btn" hidden>Solo Vocal Stem</button>
+                </div>
+              </div>
             </div>
 
             <div class="tool-subcard">
@@ -2760,6 +2787,29 @@ SOFTWARE.
         <div class="phys-sim-subrow" role="group" aria-label="Physical simulation engines">
           <label class="reperf-part-pill"><input id="learn-pop-phys-strings" type="checkbox" checked autocomplete="off"><span>Strings</span></label>
           <label class="reperf-part-pill"><input id="learn-pop-phys-drums" type="checkbox" checked autocomplete="off"><span>Percussion</span></label>
+        </div>
+      </div>
+
+      <div class="learn-pop-adapt-box vocal-sep-box">
+        <div class="learn-pop-weight-head">
+          <label class="learn-pop-adapt-toggle" for="learn-pop-vocal-mode">
+            <span>Vocal Separation</span>
+            <span class="learn-pop-exp-pill">Experimental</span>
+          </label>
+          <select id="learn-pop-vocal-mode" class="phys-sim-quality" aria-label="Vocal separation mode">
+            <option value="include" selected>Include in Lead</option>
+            <option value="remove">Remove Vocals</option>
+            <option value="split">Split to Vocal Track</option>
+          </select>
+        </div>
+        <div id="learn-pop-vocal-split-wrap" class="phys-sim-subrow" hidden>
+          <select id="learn-pop-vocal-guide" class="phys-sim-quality" aria-label="Split vocal guide voice">
+            <option value="vocal-guide-ooh" selected>Guide · Warm Ooh</option>
+            <option value="vocal-guide-aah">Guide · Open Aah</option>
+            <option value="electric-piano">Guide · Keys</option>
+            <option value="off">Silent · Blueprint Only</option>
+          </select>
+          <label class="reperf-part-pill"><input id="learn-pop-vocal-muted" type="checkbox" autocomplete="off"><span>Mute Guide</span></label>
         </div>
       </div>
 

@@ -32,6 +32,7 @@ interface
 uses
   SysUtils,
   pythian.chord,
+  pythian.music.observations,
   pythian.music.proposal,
   pythian.instrument.recipe,
   pythian.percussion,
@@ -331,6 +332,12 @@ type
     Archetypes: TLearnedSongArchetypes;
     SelectedArchetypeId: String;
     SelectedArchetypeTempoUs: Integer;
+    { Experimental stereo Mid/Side Vocal Separation & dedicated Vocal Track motif bank }
+    VocalMode: TVocalSeparationMode;
+    HasVocalTrack: Boolean;
+    VocalMonoFallback: Boolean;
+    VocalPresence01: Double;
+    VocalMotifBank: TLearnedMotifBank;
   end;
 
 const
@@ -415,6 +422,11 @@ function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
   distributions and contour-density statistics directly from a TProposedMusicalGrid.
   Pure Pascal, deterministic, zero ML. }
 function LearnMotifBankFromGrid(const AGrid: TProposedMusicalGrid;
+  const AProfile: TAcousticProfile; const AOrigin: String = ''): TLearnedMotifBank;
+{ Mines a dedicated Vocal motif & phrasing bank from AGrid.VocalCells when
+  VocalMode = vmSplit, anchored to active Harmony chord roots while preserving
+  vocal breath gaps, dynamics, and sub-beat melisma gestures. }
+function LearnVocalMotifBankFromGrid(const AGrid: TProposedMusicalGrid;
   const AProfile: TAcousticProfile; const AOrigin: String = ''): TLearnedMotifBank;
 
 { Exact weighted multi-corpus blending for Graph 2 (ProductionCorpus), Graph 3
@@ -575,6 +587,11 @@ begin
   Result.Archetypes := nil;
   Result.SelectedArchetypeId := '';
   Result.SelectedArchetypeTempoUs := 0;
+  Result.VocalMode := vmInclude;
+  Result.HasVocalTrack := False;
+  Result.VocalMonoFallback := False;
+  Result.VocalPresence01 := 0.0;
+  Result.VocalMotifBank := DefaultLearnedMotifBank;
 end;
 
 function CopyLearnedSongArchetype(const ASource: TLearnedSongArchetype): TLearnedSongArchetype;
@@ -621,6 +638,7 @@ begin
   Result.ProductionCorpus := CopyLearnedProductionCorpus(ASource.ProductionCorpus);
   Result.MotifBank := CopyLearnedMotifBank(ASource.MotifBank);
   Result.OrchestrationCorpus := CopyLearnedOrchestrationCorpus(ASource.OrchestrationCorpus);
+  Result.VocalMotifBank := CopyLearnedMotifBank(ASource.VocalMotifBank);
   SetLength(Result.Archetypes, Length(ASource.Archetypes));
   for I := 0 to High(ASource.Archetypes) do
     Result.Archetypes[I] := CopyLearnedSongArchetype(ASource.Archetypes[I]);
@@ -2583,6 +2601,48 @@ begin
 
   Result.Valid := (Length(Result.Motifs) > 0) or (Result.SourcePhraseCount >= 2);
   Result.OriginSummary := LTag;
+end;
+
+function LearnVocalMotifBankFromGrid(const AGrid: TProposedMusicalGrid;
+  const AProfile: TAcousticProfile; const AOrigin: String): TLearnedMotifBank;
+var
+  LVoxGrid: TProposedMusicalGrid;
+  I, LActiveCnt: Integer;
+begin
+  Result := DefaultLearnedMotifBank;
+  if (Length(AGrid.VocalCells) < 16) or (Length(AGrid.VocalCells) <> Length(AGrid.Frames)) then Exit;
+  LActiveCnt := 0;
+  for I := 0 to High(AGrid.VocalCells) do
+    if (AGrid.VocalCells[I].Action <> caRest) and (AGrid.VocalCells[I].Pitch >= 45) then
+      Inc(LActiveCnt);
+  if LActiveCnt < 2 then Exit;
+
+  LVoxGrid := CopyProposedMusicalGrid(AGrid);
+  SetLength(LVoxGrid.LeadGestures, Length(AGrid.VocalCells));
+  for I := 0 to High(AGrid.VocalCells) do
+  begin
+    LVoxGrid.LeadGestures[I] := AGrid.VocalCells[I].Gesture;
+    if Length(LVoxGrid.Frames[I]) < 3 then
+      SetLength(LVoxGrid.Frames[I], 3);
+    if (AGrid.VocalCells[I].Action <> caRest) and (AGrid.VocalCells[I].Pitch >= 45) then
+    begin
+      LVoxGrid.Frames[I][2].Action := AGrid.VocalCells[I].Action;
+      SetLength(LVoxGrid.Frames[I][2].Tones, 1);
+      LVoxGrid.Frames[I][2].Tones[0].Pitch := AGrid.VocalCells[I].Pitch;
+      LVoxGrid.Frames[I][2].Tones[0].Velocity := Max(36, Min(122, AGrid.VocalCells[I].Velocity));
+      LVoxGrid.Known[I] := True;
+    end
+    else
+    begin
+      LVoxGrid.Frames[I][2].Action := caRest;
+      LVoxGrid.Frames[I][2].Tones := nil;
+    end;
+  end;
+  if Trim(AOrigin) <> '' then
+    Result := LearnMotifBankFromGrid(LVoxGrid, AProfile, Trim(AOrigin) + ' [vocal]')
+  else
+    Result := LearnMotifBankFromGrid(LVoxGrid, AProfile, 'vocal-track');
+  Result.Policy := 'wfc-vocal-motif-bank-v1';
 end;
 
 function FormatBlendedOrigin(const ALabels: array of String;

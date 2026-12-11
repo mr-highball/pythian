@@ -894,6 +894,26 @@ begin
     0.36, 4600, 1.05, 0.18, 0.35, 0.94, 0.52,
     0.45, 0.48));
 
+  { Warm Singing Guide Vocal ("Ooh" formant) for dedicated Vocal Track auditioning }
+  AddRecipe(ARecipes, MakeWorldWind(
+    'vocal-guide-ooh', 'Guide vocal (warm Ooh)',
+    icVocalChoir, [irLead, irHarmony],
+    wekVocalFormant, 0.18, 0.14, 0.52, 0.24,
+    380, 920, 2600, 4.2, 0.84,
+    5.3, 14.0, 0.22,
+    0.38, 4200, 0.95, 0.055, 0.24, 0.88, 0.32,
+    0.35, 0.30));
+
+  { Expressive Open Guide Vocal ("Aah" formant) for clear lyric/melody phrasing }
+  AddRecipe(ARecipes, MakeWorldWind(
+    'vocal-guide-aah', 'Guide vocal (open Aah)',
+    icVocalChoir, [irLead, irHarmony],
+    wekVocalFormant, 0.22, 0.16, 0.62, 0.28,
+    690, 1280, 2750, 3.8, 0.80,
+    5.5, 16.0, 0.20,
+    0.36, 4800, 0.92, 0.048, 0.22, 0.86, 0.30,
+    0.38, 0.32));
+
   { ====================== ELECTRONIC & SYNTH (+2) ====================== }
   { Classic 80s Polysynth Brass }
   R := InitRecipe('synth-brass', 'Classic analog synth brass',

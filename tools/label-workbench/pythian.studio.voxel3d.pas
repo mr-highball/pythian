@@ -145,6 +145,9 @@ type
         Density: String;
         BreathPct: Integer;
         Pinned: Boolean;
+        VocalActive: Boolean;
+        VocalBreath: Boolean;
+        VocalSectionRole: String;
       end;
 
       TVoxelSectionData = record
@@ -847,6 +850,9 @@ begin
         FPhrases[I].Density := JStr(LPhrObj, 'density', 'cd_lyrical_hook');
         FPhrases[I].BreathPct := Trunc(JNum(LPhrObj, 'breath_pct', 30));
         FPhrases[I].Pinned := JBool(LPhrObj, 'pinned', False);
+        FPhrases[I].VocalActive := JBool(LPhrObj, 'vocal_active', False);
+        FPhrases[I].VocalBreath := JBool(LPhrObj, 'vocal_breath', False);
+        FPhrases[I].VocalSectionRole := JStr(LPhrObj, 'vocal_section_role', '');
       end;
       FHasGraph3 := Length(FPhrases) > 0;
     end;
@@ -2093,6 +2099,24 @@ begin
       LCtx.restore;
 
       DrawPrism(LCtx, LPhrQueue[I], LOriginX, LOriginY, LBaseScale, LFaces, True);
+      // Glowing rose-magenta Vocal Track Canopy Ribbon whenever VocalActive = True
+      if (LPhrQueue[I].Sel.Index >= 0) and (LPhrQueue[I].Sel.Index <= High(FPhrases)) and
+         FPhrases[LPhrQueue[I].Sel.Index].VocalActive then
+      begin
+        LItem := LPhrQueue[I];
+        LItem.Y0 := 2.75;
+        LItem.Y1 := 3.65;
+        LItem.Z0 := LG3BaseZ + 0.25;
+        LItem.Z1 := LG3BaseZ + 0.62;
+        LItem.Colors.Top := IfThen(LItem.IsActive, '#f9a8d4', '#f472b6');
+        LItem.Colors.Left := IfThen(LItem.IsActive, '#ec4899', '#db2777');
+        LItem.Colors.Right := IfThen(LItem.IsActive, '#be185d', '#9d174d');
+        LItem.Colors.Stroke := '#fbcfe8';
+        LItem.LabelText := 'VOX · ' + IfThen(FPhrases[LPhrQueue[I].Sel.Index].VocalSectionRole <> '',
+          FPhrases[LPhrQueue[I].Sel.Index].VocalSectionRole, 'sing');
+        LItem.Alpha := 0.90;
+        DrawPrism(LCtx, LItem, LOriginX, LOriginY, LBaseScale, LFaces, False);
+      end;
     end;
   end;
 

@@ -89,7 +89,8 @@ procedure RenderPhysicalRoleStem(const ALedger: TPhysicalRoleLedger;
   const AQuality: TPhysicalQualityTier; const AAcoustic: TAcousticProfile;
   const ATonicPitchClass: Integer; const ASeed: Cardinal;
   out AResult: TPhysicalRoleRenderResult;
-  const ACheck: TPhysicalRenderCheck = nil);
+  const ACheck: TPhysicalRenderCheck = nil
+  {$IFNDEF PAS2JS}; const AProgressFrames: PInt64 = nil{$ENDIF});
 
 { Renders all active physical roles (0=Bass, 1=Harmony, 2=Lead) concurrently on
   dedicated native threads (sequential fallback under pas2js) with 100% bit-exact
@@ -395,7 +396,8 @@ procedure RenderPhysicalRoleStem(const ALedger: TPhysicalRoleLedger;
   const AQuality: TPhysicalQualityTier; const AAcoustic: TAcousticProfile;
   const ATonicPitchClass: Integer; const ASeed: Cardinal;
   out AResult: TPhysicalRoleRenderResult;
-  const ACheck: TPhysicalRenderCheck);
+  const ACheck: TPhysicalRenderCheck
+  {$IFNDEF PAS2JS}; const AProgressFrames: PInt64{$ENDIF});
 type
   TInstBucket = record
     InstId: String;
@@ -506,8 +508,15 @@ begin
       LEndF := Min(LFrameCount, Integer(LBuckets[B].LastFrame + Int64(ASampleRate) * 3));
       for F := 0 to LEndF - 1 do
       begin
-        if Assigned(ACheck) and ((F and 16383) = 0) then
-          ACheck;
+        if ((F and 4095) = 0) then
+        begin
+          if Assigned(ACheck) then
+            ACheck;
+          {$IFNDEF PAS2JS}
+          if AProgressFrames <> nil then
+            AProgressFrames^ := (Int64(B) * Int64(LFrameCount) + Int64(F)) div Int64(Max(1, LBucketCount));
+          {$ENDIF}
+        end;
         LSec.ReadFrame(LL, LR);
         if ALedger.RoleIndex = 0 then
         begin
@@ -557,6 +566,10 @@ begin
   AResult.RmsLevel := Sqrt(LSumSq / Double(Max(1, LFrameCount)));
   AResult.PeakLevel := LPeak;
   AResult.Active := True;
+  {$IFNDEF PAS2JS}
+  if AProgressFrames <> nil then
+    AProgressFrames^ := LFrameCount;
+  {$ENDIF}
 end;
 
 {$IFNDEF PAS2JS}
@@ -573,6 +586,7 @@ type
     FResult: TPhysicalRoleRenderResult;
     FErrorMessage: String;
     FDone: Boolean;
+    FFramesDone: Int64;
     procedure CheckTerminated;
   protected
     procedure Execute; override;
@@ -584,6 +598,7 @@ type
     property RenderResult: TPhysicalRoleRenderResult read FResult;
     property ErrorMessage: String read FErrorMessage;
     property Done: Boolean read FDone;
+    property FramesDone: Int64 read FFramesDone;
   end;
 
 constructor TPhysicalRoleWorkerThread.CreateWorker(
@@ -604,6 +619,7 @@ begin
   FSeed := ASeed;
   FErrorMessage := '';
   FDone := False;
+  FFramesDone := 0;
 end;
 
 procedure TPhysicalRoleWorkerThread.CheckTerminated;
@@ -617,7 +633,7 @@ begin
   try
     try
       RenderPhysicalRoleStem(FLedger, FSampleRate, FTotalFrames, FQuality,
-        FAcoustic, FTonic, FSeed, FResult, CheckTerminated);
+        FAcoustic, FTonic, FSeed, FResult, CheckTerminated, @FFramesDone);
     except
       on E: EAbort do
         FErrorMessage := 'cancelled';
@@ -638,11 +654,15 @@ procedure RenderPhysicalRoleStemsParallel(const ALedgers: TPhysicalRoleLedgers;
   const ACheck: TPhysicalRenderCheck;
   const AProgress: TWorkProgressCallback);
 var
-  I, LActiveCount, LDoneCount: Integer;
-{$IFNDEF PAS2JS}
+  I, LActiveCount: Integer;
+  LTotalWorkFrames: Int64;
+{$IFDEF PAS2JS}
+  LDoneCount: Integer;
+{$ELSE}
   LThreads: array[0..2] of TPhysicalRoleWorkerThread;
   LErr: String;
   LAllDone: Boolean;
+  LSumFrames, LLastReportedFrames, LRoleDone: Int64;
 {$ENDIF}
 begin
   LActiveCount := 0;
@@ -655,7 +675,8 @@ begin
   end;
   if LActiveCount = 0 then Exit;
 
-  ReportWork(AProgress, 'instrumental_physical_strings', wuItems, 0, LActiveCount);
+  LTotalWorkFrames := Int64(LActiveCount) * Max(Int64(1), ATotalFrames);
+  ReportWork(AProgress, 'instrumental_physical_strings', wuFrames, 0, LTotalWorkFrames);
 
 {$IFDEF PAS2JS}
   LDoneCount := 0;
@@ -666,7 +687,8 @@ begin
       RenderPhysicalRoleStem(ALedgers[I], ASampleRate, ATotalFrames, AQuality,
         AAcoustic, ATonicPitchClass, ASeed, AResults[I], ACheck);
       Inc(LDoneCount);
-      ReportWork(AProgress, 'instrumental_physical_strings', wuItems, LDoneCount, LActiveCount);
+      ReportWork(AProgress, 'instrumental_physical_strings', wuFrames,
+        Int64(LDoneCount) * Max(Int64(1), ATotalFrames), LTotalWorkFrames);
     end;
   end;
 {$ELSE}
@@ -683,24 +705,37 @@ begin
       end;
     end;
 
+    LLastReportedFrames := 0;
     repeat
-      LDoneCount := 0;
+      LSumFrames := 0;
       LAllDone := True;
       for I := 0 to 2 do
       begin
         if LThreads[I] <> nil then
         begin
           if LThreads[I].Done then
-            Inc(LDoneCount)
+            Inc(LSumFrames, Max(Int64(1), ATotalFrames))
           else
+          begin
             LAllDone := False;
+            LRoleDone := LThreads[I].FramesDone;
+            if LRoleDone < 0 then LRoleDone := 0
+            else if LRoleDone > ATotalFrames then LRoleDone := ATotalFrames;
+            Inc(LSumFrames, LRoleDone);
+          end;
         end;
       end;
-      ReportWork(AProgress, 'instrumental_physical_strings', wuItems, LDoneCount, LActiveCount);
+      if LSumFrames > LTotalWorkFrames then LSumFrames := LTotalWorkFrames;
+      if (LSumFrames <> LLastReportedFrames) or LAllDone then
+      begin
+        ReportWork(AProgress, 'instrumental_physical_strings', wuFrames,
+          LSumFrames, LTotalWorkFrames);
+        LLastReportedFrames := LSumFrames;
+      end;
       if not LAllDone then
       begin
         if Assigned(ACheck) then ACheck;
-        Sleep(25);
+        Sleep(50);
       end;
     until LAllDone;
 

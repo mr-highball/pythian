@@ -72,6 +72,7 @@ uses
   pythian.tools.studio.collab,
   pythian.tools.studio.metrics,
   pythian.tools.studio.mastering,
+  pythian.tools.studio.vocal.master,
   pythian.tools.studio.clip.xray,
   pythian.tools.studio.tone,
   pythian.tools.studio.supervisor
@@ -1856,6 +1857,31 @@ begin
     begin
       LReport := AnalyzeStudioStyleFidelity(ACatalogRoot,
         QueryValue(ARequest.Query, 'job'));
+    end
+    else if ((ARequest.Method = 'GET') or (ARequest.Method = 'POST')) and
+      (ARequest.Path = '/api/studio/vocal-blueprint') then
+    begin
+      if ARequest.Method = 'POST' then
+      begin
+        LBody := ParseBodyObject(ARequest.Body);
+        LReport := ExportStudioVocalBlueprint(ACatalogRoot,
+          Trim(LBody.Get('job_id', '')),
+          Trim(LBody.Get('format', 'both')),
+          Trim(LBody.Get('output_dir', '')),
+          LBody.Get('include_chords', True));
+      end
+      else
+        LReport := ExportStudioVocalBlueprint(ACatalogRoot,
+          QueryValue(ARequest.Query, 'job'),
+          QueryValue(ARequest.Query, 'format'),
+          QueryValue(ARequest.Query, 'output_dir'),
+          QueryValue(ARequest.Query, 'include_chords') <> '0');
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/vocal-import-master') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := ImportAndMasterStudioVocalStem(ACatalogRoot, LBody);
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/instruments') then

@@ -153,6 +153,8 @@ type
     function ToolWavCompare(const AArgs: TJSONObject): TJSONObject;
     function ToolScoreAudit(const AArgs: TJSONObject): TJSONObject;
     function ToolStyleFidelityAudit(const AArgs: TJSONObject): TJSONObject;
+    function ToolVocalScoreExport(const AArgs: TJSONObject): TJSONObject;
+    function ToolImportVocalStem(const AArgs: TJSONObject): TJSONObject;
 
     function ToolJobsList(const AArgs: TJSONObject): TJSONObject;
     function ToolJobGet(const AArgs: TJSONObject): TJSONObject;
@@ -2645,6 +2647,14 @@ begin
       LMg.Add('physical_drums', LowerCase(Trim(JsonStr(AArgs, 'physical_drums', 'auto'))));
     if AArgs.Find('drum_rig') <> nil then
       LMg.Add('drum_rig', AArgs.Find('drum_rig').Clone);
+    if (AArgs.Find('vocal_mode') <> nil) and (Trim(JsonStr(AArgs, 'vocal_mode', '')) <> '') then
+      LMg.Add('vocal_mode', LowerCase(Trim(JsonStr(AArgs, 'vocal_mode', 'include'))));
+    if (AArgs.Find('vocal_guide_instrument') <> nil) and (Trim(JsonStr(AArgs, 'vocal_guide_instrument', '')) <> '') then
+      LMg.Add('vocal_guide_instrument', LowerCase(Trim(JsonStr(AArgs, 'vocal_guide_instrument', 'auto'))));
+    if AArgs.Find('vocal_level_pct') <> nil then
+      LMg.Add('vocal_level_pct', Max(0, Min(150, JsonInt(AArgs, 'vocal_level_pct', 78))));
+    if AArgs.Find('vocal_muted') <> nil then
+      LMg.Add('vocal_muted', JsonBool(AArgs, 'vocal_muted', False));
     if LMg.Count > 0 then LInst.Add('multi_graph', LMg) else LMg.Free;
 
     LSeeds := TJSONArray.Create([LSeed]);
@@ -2848,6 +2858,14 @@ begin
         LMg.Add('physical_drums', LowerCase(Trim(JsonStr(AArgs, 'physical_drums', 'auto'))));
       if AArgs.Find('drum_rig') <> nil then
         LMg.Add('drum_rig', AArgs.Find('drum_rig').Clone);
+      if (AArgs.Find('vocal_mode') <> nil) and (Trim(JsonStr(AArgs, 'vocal_mode', '')) <> '') then
+        LMg.Add('vocal_mode', LowerCase(Trim(JsonStr(AArgs, 'vocal_mode', 'include'))));
+      if (AArgs.Find('vocal_guide_instrument') <> nil) and (Trim(JsonStr(AArgs, 'vocal_guide_instrument', '')) <> '') then
+        LMg.Add('vocal_guide_instrument', LowerCase(Trim(JsonStr(AArgs, 'vocal_guide_instrument', 'auto'))));
+      if AArgs.Find('vocal_level_pct') <> nil then
+        LMg.Add('vocal_level_pct', Max(0, Min(150, JsonInt(AArgs, 'vocal_level_pct', 78))));
+      if AArgs.Find('vocal_muted') <> nil then
+        LMg.Add('vocal_muted', JsonBool(AArgs, 'vocal_muted', False));
       if LMg.Count > 0 then LWrite.Add('multi_graph', LMg) else LMg.Free;
 
       Result := FClient.PostJson('/api/studio/job', LWrite);
@@ -4158,6 +4176,63 @@ begin
   Result := FClient.GetJson('/api/studio/style-fidelity?job=' + UrlEncodeParam(LJobId));
 end;
 
+function TStudioMcpEngine.ToolVocalScoreExport(const AArgs: TJSONObject): TJSONObject;
+var
+  LJobId, LFmt, LOutDir: String;
+  LBody: TJSONObject;
+begin
+  LJobId := Trim(JsonStr(AArgs, 'job_id', ''));
+  Need(LJobId <> '', 'job_id is required');
+  LFmt := LowerCase(Trim(JsonStr(AArgs, 'format', 'both')));
+  LOutDir := Trim(JsonStr(AArgs, 'output_dir', ''));
+  LBody := TJSONObject.Create;
+  try
+    LBody.Add('job_id', LJobId);
+    LBody.Add('format', LFmt);
+    if LOutDir <> '' then LBody.Add('output_dir', LOutDir);
+    LBody.Add('include_chords', JsonBool(AArgs, 'include_chords', True));
+    Result := FClient.PostJson('/api/studio/vocal-blueprint', LBody);
+  finally
+    LBody.Free;
+  end;
+end;
+
+function TStudioMcpEngine.ToolImportVocalStem(const AArgs: TJSONObject): TJSONObject;
+var
+  LJobId, LVoxPath, LPreset, LLabel: String;
+  LBody, LOut, LSummary: TJSONObject;
+  LWaitRev: Boolean;
+begin
+  LJobId := Trim(JsonStr(AArgs, 'job_id', ''));
+  LVoxPath := Trim(JsonStr(AArgs, 'vocal_wav_path', ''));
+  Need(LJobId <> '', 'job_id is required');
+  Need(LVoxPath <> '', 'vocal_wav_path is required');
+  LPreset := LowerCase(Trim(JsonStr(AArgs, 'master_preset', 'transparent_glue')));
+  LLabel := Trim(JsonStr(AArgs, 'variant_label', ''));
+  LWaitRev := JsonBool(AArgs, 'wait_for_review', False);
+  LBody := TJSONObject.Create;
+  try
+    LBody.Add('job_id', LJobId);
+    LBody.Add('vocal_wav_path', LVoxPath);
+    LBody.Add('offset_ms', JsonNum(AArgs, 'offset_ms', 0.0));
+    LBody.Add('vocal_gain_db', JsonNum(AArgs, 'vocal_gain_db', 0.0));
+    LBody.Add('duck_backing_db', JsonNum(AArgs, 'duck_backing_db', 2.5));
+    LBody.Add('vocal_reverb_pct', JsonNum(AArgs, 'vocal_reverb_pct', 18.0));
+    LBody.Add('master_preset', LPreset);
+    if LLabel <> '' then LBody.Add('variant_label', LLabel);
+    LBody.Add('set_default', JsonBool(AArgs, 'set_default', True));
+    LOut := FClient.PostJson('/api/studio/vocal-import-master', LBody);
+  finally
+    LBody.Free;
+  end;
+  LSummary := TJSONObject.Create([
+    'job_id', LJobId,
+    'master_id', LOut.Get('master_id', ''),
+    'operation', 'vocal_import_master'
+  ]);
+  Result := MaybeGateOutputForCollab('master', 'Vocal Master ' + LJobId, LSummary, LOut, LWaitRev);
+end;
+
 { ==== 8. JOBS, BLOCKING WAITER, X-RAY, FIT RATINGS & STAGE ALBUMS ==== }
 
 function TStudioMcpEngine.ToolJobsList(const AArgs: TJSONObject): TJSONObject;
@@ -5090,6 +5165,8 @@ begin
   if AName = 'studio_wav_compare' then Exit(ToolWavCompare(AArgs));
   if AName = 'studio_score_audit' then Exit(ToolScoreAudit(AArgs));
   if AName = 'studio_style_fidelity_audit' then Exit(ToolStyleFidelityAudit(AArgs));
+  if AName = 'studio_vocal_score_export' then Exit(ToolVocalScoreExport(AArgs));
+  if AName = 'studio_import_vocal_stem' then Exit(ToolImportVocalStem(AArgs));
 
   if AName = 'studio_jobs_list' then Exit(ToolJobsList(AArgs));
   if AName = 'studio_job_get' then Exit(ToolJobGet(AArgs));

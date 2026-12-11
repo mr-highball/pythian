@@ -55,6 +55,7 @@ uses
   SysUtils,
   Math,
   pythian.audio,
+  pythian.music.observations,
   pythian.instrument.fingerprint,
   pythian.percussion,
   pythian.tools.studio.jobs,
@@ -1043,6 +1044,15 @@ begin
   Result.Add('motif_bank', EncodeLearnedMotifBank(AStyle.MotifBank));
   if AStyle.OrchestrationCorpus.Valid then
     Result.Add('orchestration_corpus', EncodeLearnedOrchestrationCorpus(AStyle.OrchestrationCorpus));
+  if (AStyle.VocalMode <> vmInclude) or AStyle.HasVocalTrack or AStyle.VocalMotifBank.Valid then
+  begin
+    Result.Add('vocal_mode', VocalModeToString(AStyle.VocalMode));
+    Result.Add('has_vocal_track', AStyle.HasVocalTrack);
+    Result.Add('vocal_mono_fallback', AStyle.VocalMonoFallback);
+    Result.Add('vocal_presence', R4(AStyle.VocalPresence01));
+    if AStyle.VocalMotifBank.Valid then
+      Result.Add('vocal_motif_bank', EncodeLearnedMotifBank(AStyle.VocalMotifBank));
+  end;
   if Length(AStyle.Archetypes) > 0 then
   begin
     LArchArr := TJSONArray.Create;
@@ -1088,6 +1098,15 @@ begin
     Result.MotifBank := DecodeLearnedMotifBank(LObj.Find('motif_bank'));
   if LObj.Find('orchestration_corpus') <> nil then
     Result.OrchestrationCorpus := DecodeLearnedOrchestrationCorpus(LObj.Find('orchestration_corpus'));
+  if LObj.Find('vocal_mode') <> nil then
+    Result.VocalMode := StringToVocalMode(LObj.Get('vocal_mode', 'include'));
+  Result.HasVocalTrack := LObj.Get('has_vocal_track', False);
+  Result.VocalMonoFallback := LObj.Get('vocal_mono_fallback', False);
+  Result.VocalPresence01 := Max(0.0, Min(1.0, LObj.Get('vocal_presence', 0.0)));
+  if LObj.Find('vocal_motif_bank') <> nil then
+    Result.VocalMotifBank := DecodeLearnedMotifBank(LObj.Find('vocal_motif_bank'));
+  if Result.VocalMotifBank.Valid then
+    Result.HasVocalTrack := True;
   if (LObj.Find('archetypes') <> nil) and (LObj.Find('archetypes').JSONType = jtArray) then
   begin
     LArchArr := LObj.Arrays['archetypes'];

@@ -115,6 +115,9 @@ begin
     'instrumental_evolve':
       Result := '2 · Evolve WFC slices (bidirectional inpainting)';
     'instrumental_render': Result := '3 · Synthesize mix and parts';
+    'instrumental_physical_strings': Result := '3 · Synthesize physical strings';
+    'physical_drums_render': Result := '3 · Synthesize physical percussion';
+    'instrumental_vocal_guide': Result := '3 · Synthesize guide vocal stem';
     'instrumental_publish': Result := '4 · Save audio parts';
     'instrumental_save': Result := '4 · Finish your track';
     'instrument_stream_render', 'instrument_stream_ready': Result := '3 · Synthesize audio';
@@ -309,8 +312,18 @@ begin
   LPhase := Max(1, Min(4, Trunc(StudioNumber(LWorkflow, 'phase'))));
   LDone := StudioNumber(LWorkflow, 'done');
   LTotal := StudioNumber(LWorkflow, 'total');
+  LStage := StudioText(AJob, 'stage');
   LValue := LPhase - 1;
-  if LTotal > 0 then LValue := LValue + Min(1, Max(0, LDone / LTotal));
+  if (LPhase = 3) and ((LStage = 'instrumental_physical_strings') or
+    (LStage = 'physical_drums_render')) and (StudioNumber(AJob, 'total') > 0) then
+  begin
+    { Show real live physical engine progress across Step 3 instead of flat 0%! }
+    if LStage = 'instrumental_physical_strings' then
+      LValue := LValue + 0.72 * Min(1, Max(0, StudioNumber(AJob, 'done') / StudioNumber(AJob, 'total')))
+    else
+      LValue := LValue + 0.72 + 0.20 * Min(1, Max(0, StudioNumber(AJob, 'done') / StudioNumber(AJob, 'total')));
+  end
+  else if LTotal > 0 then LValue := LValue + Min(1, Max(0, LDone / LTotal));
   LDetail := 'Step ' + IntToStr(LPhase) + ' of 4 · ' + LNames[LPhase];
   Add(LRoot, 'p', LDetail).className := 'progress-heading';
   LBar := Add(LRoot, 'progress', '');
@@ -326,7 +339,6 @@ begin
     if I < LPhase then LItem.className := 'phase-complete'
     else if I = LPhase then LItem.setAttribute('aria-current', 'step');
   end;
-  LStage := StudioText(AJob, 'stage');
   LFileCheck := (LStage = 'verifying_original_bytes') or
     (LStage = 'verifying_catalog_bytes') or (LStage = 'verifying_source_bytes') or
     (LStage = 'hashing_source_bytes');
@@ -340,6 +352,12 @@ begin
     Add(LRoot, 'p', IntToStr(Trunc(LDone)) + ' / ' + IntToStr(Trunc(LTotal)) + ' musical steps checked')
   else if (LTotal > 0) and (LPhase = 1) and (StudioText(LWorkflow, 'unit') = 'items') then
     Add(LRoot, 'p', IntToStr(Trunc(LDone)) + ' of ' + IntToStr(Trunc(LTotal)) + ' saved styles opened')
+  else if (LPhase = 3) and (LStage = 'instrumental_physical_strings') and (StudioNumber(AJob, 'total') > 0) then
+    Add(LRoot, 'p', IntToStr(Trunc(100 * Min(StudioNumber(AJob, 'done'), StudioNumber(AJob, 'total')) /
+      StudioNumber(AJob, 'total'))) + '% of physical string simulation rendered')
+  else if (LPhase = 3) and (LStage = 'physical_drums_render') and (StudioNumber(AJob, 'total') > 0) then
+    Add(LRoot, 'p', IntToStr(Trunc(100 * Min(StudioNumber(AJob, 'done'), StudioNumber(AJob, 'total')) /
+      StudioNumber(AJob, 'total'))) + '% of physical percussion simulation rendered')
   else if (LTotal > 0) and (LPhase = 3) then
     Add(LRoot, 'p', IntToStr(Trunc(100 * LDone / LTotal)) +
       '% of mix and instrument audio synthesized');
@@ -354,7 +372,8 @@ begin
   LOperation := StudioStageText(LStage);
   if Pos(' · ', LOperation) = 2 then Delete(LOperation, 1, 4);
   LActivity := StudioOperationDetail(AJob,
-    (LPhase <> 3) or (StudioText(AJob, 'progress_unit') <> 'frames'));
+    (LPhase <> 3) or (StudioText(AJob, 'progress_unit') <> 'frames') or
+    (LStage = 'instrumental_physical_strings') or (LStage = 'physical_drums_render'));
   if LActivity <> '' then LOperation := LOperation + ' · ' + LActivity
   else LOperation := LOperation + '…';
   Add(LRoot, 'p', LOperation).className := 'progress-activity';

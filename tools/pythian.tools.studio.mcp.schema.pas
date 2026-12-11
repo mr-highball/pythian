@@ -335,6 +335,10 @@ begin
   P.Add('physical_quality', PropStr('Physical engine quality tier', ['draft', 'studio', 'luthiery']));
   P.Add('evolution_steps', PropInt('Multi-scale WFC evolution rounds (0..10, default 0)'));
   P.Add('adaptive_timbre_pct', PropInt('Experimental adaptive timbre alignment 0..100 (0 = off)'));
+  P.Add('vocal_mode', PropStr('Experimental pure-Pascal Mid/Side vocal handling: include (default, vocals feed Lead/Harmony), remove (attenuate center vocals before learning), or split (mine dedicated Vocal track + call-and-response)', ['include', 'remove', 'split']));
+  P.Add('vocal_guide_instrument', PropStr('Guide voice for split Vocal track auditioning', ['auto', 'vocal-guide-ooh', 'vocal-guide-aah', 'electric-piano', 'off']));
+  P.Add('vocal_level_pct', PropInt('Split Vocal track mix level 0..150 (default 78)'));
+  P.Add('vocal_muted', PropBool('Mute the synthetic guide vocal in the master mix while still exporting vocal-score.json and Vocal stem'));
   P.Add('base_style_id', PropStr('Optional saved style_id prior to blend while learning', []));
   P.Add('base_style_weight', PropInt('Prior weight 10..90 when base_style_id is set (default 50)'));
   P.Add('base_style_sound', PropBool('Inherit base style sound when base_style_id is set (default true)'));
@@ -360,6 +364,10 @@ begin
   P.Add('physical_quality', PropStr('Physical engine tier', ['draft', 'studio', 'luthiery']));
   P.Add('evolution_steps', PropInt('WFC evolution rounds (0..10)'));
   P.Add('adaptive_timbre_pct', PropInt('Adaptive timbre 0..100 (default 0)'));
+  P.Add('vocal_mode', PropStr('Experimental pure-Pascal vocal handling: include (default), remove, or split (dedicated Vocal track)', ['include', 'remove', 'split']));
+  P.Add('vocal_guide_instrument', PropStr('Guide voice for split Vocal track', ['auto', 'vocal-guide-ooh', 'vocal-guide-aah', 'electric-piano', 'off']));
+  P.Add('vocal_level_pct', PropInt('Split Vocal track mix level 0..150 (default 78)'));
+  P.Add('vocal_muted', PropBool('Mute synthetic guide vocal in mix while retaining Vocal blueprint/stem'));
   P.Add('base_style_id', PropStr('Optional base style prior ID', []));
   P.Add('base_style_weight', PropInt('Base style prior weight 10..90'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the completed showcase track', []));
@@ -383,6 +391,10 @@ begin
   P.Add('orchestration_mode', PropStr('Orchestration mode', ['auto', 'dynamic', 'lock_trio']));
   P.Add('aux_percussion', PropStr('Auxiliary percussion', ['auto', 'none', 'cowbell', 'clave', 'shaker', 'tambourine', 'hand_bell', 'woodblock']));
   P.Add('adaptive_timbre_pct', PropInt('Adaptive timbre 0..100'));
+  P.Add('vocal_mode', PropStr('Optional vocal mode override (include, remove, split)', ['include', 'remove', 'split']));
+  P.Add('vocal_guide_instrument', PropStr('Guide voice for split Vocal track', ['auto', 'vocal-guide-ooh', 'vocal-guide-aah', 'electric-piano', 'off']));
+  P.Add('vocal_level_pct', PropInt('Split Vocal track mix level 0..150 (default 78)'));
+  P.Add('vocal_muted', PropBool('Mute guide vocal in master mix (default false)'));
   P.Add('archetype_index', PropInt('Optional 0-based Layer 0 Song Archetype index to pin (omit to sample deterministically from seed)'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the generated track', []));
   P.Add('wait', PropBool('Wait for worker completion (default true)'));
@@ -423,6 +435,10 @@ begin
   P.Add('orchestration_mode', PropStr('Orchestration mode', ['auto', 'dynamic', 'lock_trio']));
   P.Add('aux_percussion', PropStr('Auxiliary percussion', ['auto', 'none', 'cowbell', 'clave', 'shaker', 'tambourine', 'hand_bell', 'woodblock']));
   P.Add('adaptive_timbre_pct', PropInt('Adaptive timbre 0..100'));
+  P.Add('vocal_mode', PropStr('Optional vocal mode override (include, remove, split)', ['include', 'remove', 'split']));
+  P.Add('vocal_guide_instrument', PropStr('Guide voice for split Vocal track', ['auto', 'vocal-guide-ooh', 'vocal-guide-aah', 'electric-piano', 'off']));
+  P.Add('vocal_level_pct', PropInt('Split Vocal track mix level 0..150 (default 78)'));
+  P.Add('vocal_muted', PropBool('Mute guide vocal in master mix (default false)'));
   P.Add('album_id', PropStr('Optional custom album_id (all tracks added automatically)', []));
   P.Add('wait', PropBool('Wait for all batch jobs to complete before returning (default false for large batches, set true to block)'));
   P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
@@ -661,6 +677,30 @@ begin
   AddTool(Result, 'studio_style_fidelity_audit',
     'Universal perceptual style-fidelity critic (~1.5 KB): compares a rendered track against its collapsed Layer 0 Song Archetype across tempo stability, feel consistency, extended chord richness, spectral/stereo balance, and percussion kit alignment to catch style drift early.',
     MakeSchema(P, ['job_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('job_id', PropStr('Completed track job_id to export Vocal blueprint/MIDI from', []));
+  P.Add('format', PropStr('Output format: both (default, returns compact LLM syllable-slot JSON + writes .json & .mid), json, or midi', ['both', 'json', 'midi']));
+  P.Add('output_dir', PropStr('Optional filesystem directory to write <job_id>-vocal-blueprint.json and <job_id>-vocal.mid', []));
+  P.Add('include_chords', PropBool('Include active chord_context per phrase for lyric writing (default true)'));
+  AddTool(Result, 'studio_vocal_score_export',
+    'Export a completed track''s solved Vocal track (or Lead fallback) as a token-efficient LLM Syllable-Slot Blueprint JSON (phrase bars, syllable counts, stress patterns S/s/w, MIDI pitches, durations, chord context & breath gaps) and/or Standard MIDI (.mid) file for singing/speech synthesis.',
+    MakeSchema(P, ['job_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('job_id', PropStr('Completed parent track job_id whose instrumental backing stems will be ducked and mastered under the imported vocal', []));
+  P.Add('vocal_wav_path', PropStr('Absolute path to external synthesized speech or singing vocal WAV file (mono or stereo, auto-resampled to 48 kHz)', []));
+  P.Add('offset_ms', PropNum('Optional timing alignment shift in milliseconds (-60000..+60000, default 0)'));
+  P.Add('vocal_gain_db', PropNum('Vocal gain trim in dB (-24..+18, default 0)'));
+  P.Add('duck_backing_db', PropNum('Smooth sidechain presence-pocket ducking applied to Harmony & Lead stems when vocal is active (0..8 dB, default 2.5)'));
+  P.Add('vocal_reverb_pct', PropNum('Subtle stereo vocal air/space percentage (0..100, default 18)'));
+  P.Add('master_preset', PropStr('2-pass mastering preset', ['transparent_glue', 'streaming_balanced', 'warm_analog', 'punchy_modern', 'wide_cinematic', 'auto']));
+  P.Add('variant_label', PropStr('Optional label for the non-destructive mastered take on Stage', []));
+  P.Add('set_default', PropBool('Promote the vocal-mastered take as the track''s default playback master (default true)'));
+  P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
+  AddTool(Result, 'studio_import_vocal_stem',
+    'Import an external synthesized speech or singing vocal WAV onto a completed track, carve a smooth presence pocket in Harmony & Lead stems, run Pythian''s 2-pass master, and publish non-destructively to Stage.',
+    MakeSchema(P, ['job_id', 'vocal_wav_path']), False, False, False);
 
   { ==== 8. JOBS, BLOCKING WAITER, X-RAY, FIT RATINGS & STAGE ALBUMS (9) ==== }
   P := TJSONObject.Create;

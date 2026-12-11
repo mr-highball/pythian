@@ -1823,6 +1823,36 @@ begin
     end;
   end;
 
+  // 5B. Optional Split Vocal Track Melody & Syllable Overlay Ribbon (when vocal_score is present)
+  if (FData <> nil) and isObject(FData['vocal_score']) and
+     isArray(TJSObject(FData['vocal_score'])['events']) then
+  begin
+    LNotes := JArr(TJSObject(FData['vocal_score']), 'events');
+    if (LNotes <> nil) and (LNotes.Length > 0) then
+    begin
+      LNormP := Max(8000.0, JNum(TJSObject(FData['vocal_score']), 'sample_rate', 48000.0));
+      LY := CRulerHeight + 2 * CLaneHeight; { Overlay cleanly along top band of Lead lane }
+      for J := 0 to LNotes.Length - 1 do
+      begin
+        LNoteObj := TJSObject(LNotes[J]);
+        LStartS := JNum(LNoteObj, 'start_frame', 0.0) / LNormP;
+        LDurS := Max(0.05, JNum(LNoteObj, 'duration_frames', 6000.0) / LNormP);
+        LX0 := SecToX(LStartS, LW);
+        LX1 := SecToX(LStartS + LDurS, LW);
+        if (LX1 < 0) or (LX0 > LW) then Continue;
+        LMidi := Trunc(JNum(LNoteObj, 'midi', 64));
+        LNoteY := LY + 6.0 + (1.0 - Max(0.0, Min(1.0, (LMidi - 50.0) / 28.0))) * 14.0;
+        LCtx.fillStyle := 'rgba(244,114,182,0.88)';
+        LCtx.fillRect(LX0 + 0.5, LNoteY - 2.5, Max(3.0, LX1 - LX0 - 1.0), 5.0);
+        if Trunc(JNum(LNoteObj, 'stress', 0)) >= 2 then
+        begin
+          LCtx.fillStyle := '#fde047';
+          LCtx.fillRect(LX0 + 0.5, LNoteY - 3.5, 2.5, 7.0);
+        end;
+      end;
+    end;
+  end;
+
   // 6. Active Guided Inpaint Selection Overlay & Target Zone Glow
   LX0 := SecToX(FSelStartSec, LW);
   LX1 := SecToX(FSelEndSec, LW);

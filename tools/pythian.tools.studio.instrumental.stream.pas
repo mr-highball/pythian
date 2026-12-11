@@ -26,7 +26,8 @@ unit pythian.tools.studio.instrumental.stream;
 {$H+}
 
 interface
-uses fpjson, pythian.progress, pythian.music.form, pythian.music.sound, pythian.instrument.recipe,
+uses fpjson, pythian.progress, pythian.music.observations, pythian.vocal.blueprint,
+  pythian.music.form, pythian.music.sound, pythian.instrument.recipe,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.evolution,
   pythian.phys.types, pythian.phys.render, pythian.phys.drum.types, pythian.phys.drum.render,
@@ -89,6 +90,15 @@ type
     SelectedArchetypeId: String;
     SelectedArchetypeLabel: String;
     SelectedArchetypeTempoUs: Integer;
+    { Experimental Vocal Separation & dedicated Vocal Track state }
+    VocalMode: TVocalSeparationMode;
+    HasVocalTrack: Boolean;
+    VocalMonoFallback: Boolean;
+    VocalPresence01: Double;
+    VocalGuideInstrument: String;
+    VocalLevelPct: Integer;
+    VocalMuted: Boolean;
+    LearnedVocalMotifs: TLearnedMotifBank;
   end;
 
 { Borrows explicit musical providers, instruments and percussion models. The ordinary
@@ -105,13 +115,15 @@ uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.con
   pythian.effects, pythian.effects.catalog, pythian.effects.rack, pythian.instrument.fingerprint,
   pythian.music.stream, pythian.wave.stream, pythian.wfc.instrumental.controls,
   pythian.wfc.instrumental.policy, pythian.wfc.rhythm.lattice,
+  pythian.tools.listen.assets,
   pythian.tools.studio.jobs, pythian.tools.studio.projects,
   pythian.tools.studio.instrumental.output, pythian.tools.studio.instrumental.config,
   pythian.tools.studio.form,
   pythian.tools.studio.material.reference, pythian.tools.studio.decisions,
   pythian.tools.studio.instrumental.settings, pythian.tools.studio.sounds,
   pythian.tools.studio.style.json,
-  pythian.tools.studio.style.candidate;
+  pythian.tools.studio.style.candidate,
+  pythian.tools.studio.vocal.master;
 
 function EncodeWfcEvolutionReport(const ARep: TWfcEvolutionReport): TJSONObject;
 var
@@ -399,6 +411,14 @@ var
   LPhysQualStr: String;
   LPhysSimRate: Integer;
   LPhysAnyRendered: Boolean;
+  LVocalStemBuf: TAudioSamples;
+  LVocalEvents: TVocalScoreEvents;
+  LVocalMeta: TVocalScoreMetadata;
+  LVocalScoreJson, LVocalTrackMeta, LVocalAsset, LVocalPartRow: TJSONObject;
+  LVocalAssetWriter: TListeningAssetWriter;
+  LVocalWavWriter: TWavePcm16Writer;
+  LVocalPhrCount, LVocalLastPhrId, LVocalIdx: Integer;
+  LVocalGain: Double;
   procedure PrependAdaptiveFx(var AList: TCatalogEffectRecipes;
     const AXfer: TAdaptiveTimbreTransfer; const ASampleRate: Integer;
     const AForceInstall: Boolean = False);
@@ -595,6 +615,14 @@ var
       LItemObj.Add('harmonic_cadence', APlan.Phrases[LPIdx].CadenceToken);
       LItemObj.Add('breath_pct', APlan.Phrases[LPIdx].BreathPct);
       LItemObj.Add('pinned', APlan.Phrases[LPIdx].Pinned);
+      if APlan.Phrases[LPIdx].VocalActive or APlan.Phrases[LPIdx].VocalBreathBar then
+      begin
+        LItemObj.Add('vocal_active', APlan.Phrases[LPIdx].VocalActive);
+        LItemObj.Add('vocal_breath', APlan.Phrases[LPIdx].VocalBreathBar);
+        LItemObj.Add('vocal_motif_slot', APlan.Phrases[LPIdx].VocalMotifSlot);
+        if APlan.Phrases[LPIdx].VocalSectionRole <> '' then
+          LItemObj.Add('vocal_section_role', APlan.Phrases[LPIdx].VocalSectionRole);
+      end;
       LPhrasesArr.Add(LItemObj);
     end;
   end;
@@ -778,6 +806,11 @@ begin
       LActiveStyleGraph.Archetypes[I] := CopyLearnedSongArchetype(AMaterial.Archetypes[I]);
     LActiveStyleGraph.SelectedArchetypeId := AMaterial.SelectedArchetypeId;
     LActiveStyleGraph.SelectedArchetypeTempoUs := AMaterial.SelectedArchetypeTempoUs;
+    LActiveStyleGraph.VocalMode := AMaterial.VocalMode;
+    LActiveStyleGraph.HasVocalTrack := AMaterial.HasVocalTrack;
+    LActiveStyleGraph.VocalMonoFallback := AMaterial.VocalMonoFallback;
+    LActiveStyleGraph.VocalPresence01 := AMaterial.VocalPresence01;
+    LActiveStyleGraph.VocalMotifBank := CopyLearnedMotifBank(AMaterial.LearnedVocalMotifs);
     LActiveStyleGraph.Valid := LActiveStyleGraph.ProductionCorpus.Valid or
       LActiveStyleGraph.MotifBank.Valid or LActiveStyleGraph.OrchestrationCorpus.Valid or
       LActiveStyleGraph.Profile.Valid;
@@ -1108,7 +1141,9 @@ begin
     else
       LUsePhysicalDrums := AMaterial.PhysicalStringsEnabled and (not LOutput.MasterOnly) and
         (LEstimate.Int64s['frame_count'] <= LMaxPhysFrames);
-    LUsePhysicalPath := LUsePhysicalStrings or LUsePhysicalDrums;
+    LUsePhysicalPath := LUsePhysicalStrings or LUsePhysicalDrums or
+      ((AMaterial.HasVocalTrack or (AMaterial.VocalMode = vmSplit)) and
+       (not LOutput.MasterOnly) and (LEstimate.Int64s['frame_count'] <= LMaxPhysFrames));
     LOptions.EnablePhysicalStrings := LUsePhysicalStrings;
     LOptions.EnablePhysicalDrums := LUsePhysicalDrums;
     LOptions.HasCustomDrumRig := AMaterial.HasCustomDrumRig;
@@ -1120,6 +1155,16 @@ begin
     LOptions.DisableDynamicVoices := AMaterial.DisableDynamicVoices;
     for I := 0 to 5 do
       LOptions.DisabledParts[I] := AMaterial.DisabledParts[I];
+    LOptions.VocalMode := AMaterial.VocalMode;
+    LOptions.HasVocalTrack := AMaterial.HasVocalTrack or (AMaterial.VocalMode = vmSplit);
+    LOptions.VocalMonoFallback := AMaterial.VocalMonoFallback;
+    LOptions.VocalPresence01 := AMaterial.VocalPresence01;
+    LOptions.VocalGuideInstrument := AMaterial.VocalGuideInstrument;
+    if LOptions.VocalGuideInstrument = '' then LOptions.VocalGuideInstrument := 'vocal-guide-ooh';
+    if AMaterial.VocalLevelPct > 0 then LOptions.VocalLevelPct := AMaterial.VocalLevelPct
+    else LOptions.VocalLevelPct := 78;
+    LOptions.VocalMuted := AMaterial.VocalMuted;
+    LOptions.LearnedVocalMotifs := CopyLearnedMotifBank(AMaterial.LearnedVocalMotifs);
     LDecisions := TStudioDecisionWriter.Create(ACatalogRoot, AJobId);
     if LOptions.EnableProductionGraph or LOptions.HarmonicClashGuard then
       LPerformedDecisions := TStudioDecisionWriter.Create(ACatalogRoot, AJobId, '.perf');
@@ -1310,6 +1355,7 @@ begin
     LHeaderBytes := Length(WavePcm16Header(StudioInstrumentalRate, 2, LEstimate.Int64s['frame_count']));
     LStagePath := LOutput.MasterStagePath;
     LPhysAnyRendered := False;
+    LVocalStemBuf := nil;
     LPhysDrumResult := Default(TPhysicalDrumRenderResult);
     for LPhysRoleIdx := 0 to 2 do
       LPhysResults[LPhysRoleIdx] := Default(TPhysicalRoleRenderResult);
@@ -1451,7 +1497,7 @@ begin
       if LStream.State <> issCompleted then
         raise EAudio.Create('Instrumental stream ended before the requested clock');
 
-      if (LStream.HasPhysicalStringRoles or LStream.HasPhysicalDrums) and (LRecFrames > 0) then
+      if (LStream.HasPhysicalStringRoles or LStream.HasPhysicalDrums or LStream.HasVocalTrack) and (LRecFrames > 0) then
       begin
         if (not LMixRecipe.BypassEffects) and (Length(LMixRecipe.MasterEffects) > 0) then
           LPhysDeltaScale := 0.90
@@ -1534,6 +1580,18 @@ begin
                 LPhysDrumResult.Stems[LDrumStemIdx] := nil;
               end;
             end;
+          end;
+        end;
+        if LStream.HasVocalTrack and (LRecFrames > 0) then
+        begin
+          LVocalEvents := LStream.CopyVocalScoreEvents;
+          LVocalStemBuf := RenderVocalGuideStem(LVocalEvents, LOptions.VocalGuideInstrument,
+            StudioInstrumentalRate, LRecFrames, LOptions.Seed xor $70CA1);
+          if (not LOptions.VocalMuted) and (Length(LVocalStemBuf) >= SizeInt(LRecFrames) * 2) then
+          begin
+            LVocalGain := Max(0.0, Min(1.5, LOptions.VocalLevelPct / 100.0));
+            MixVocalStemWithPresenceDucking(LPbufMaster, LPbufStems[1], LPbufStems[2],
+              LVocalStemBuf, LVocalGain, 2.2, 16.0, LPhysDeltaScale, StudioInstrumentalRate);
           end;
         end;
       end;
@@ -1654,6 +1712,77 @@ begin
     end;
     ReportWork(AProgress, 'instrumental_save', wuItems, 0, 1);
     LStored := LOutput.Finish(AProgress);
+    if LStream.HasVocalTrack or (AMaterial.VocalMode <> vmInclude) then
+    begin
+      LVocalEvents := LStream.CopyVocalScoreEvents;
+      LVocalMeta := LStream.CopyVocalScoreMetadata;
+      if LStream.HasVocalTrack then
+      begin
+        LVocalScoreJson := EncodeVocalScoreJSON(LVocalEvents, LVocalMeta);
+        try
+          ReplaceStudioJSON(LDirectory + PathDelim + 'vocal-score.json', LVocalScoreJson);
+        finally
+          LVocalScoreJson.Free;
+        end;
+        if (Length(LVocalStemBuf) >= 2) and (not LOutput.MasterOnly) and
+           (LStored.Find('parts') <> nil) and (LStored.Find('parts').JSONType = jtArray) then
+        begin
+          LVocalAssetWriter := TListeningAssetWriter.Create(ACatalogRoot, AJobId + '-part-6-vocal');
+          LVocalWavWriter := nil;
+          LVocalAsset := nil;
+          try
+            LVocalWavWriter := TWavePcm16Writer.Create(LVocalAssetWriter,
+              StudioInstrumentalRate, 2, Length(LVocalStemBuf) div 2);
+            LVocalWavWriter.AppendSamples(LVocalStemBuf);
+            LVocalWavWriter.Finish;
+            LVocalAsset := LVocalAssetWriter.Finish;
+            LVocalPartRow := TJSONObject.Create;
+            LVocalPartRow.Add('storage', 'listening');
+            LVocalPartRow.Add('wav_sha256', LVocalAsset.Strings['sha256']);
+            LVocalPartRow.Add('wav_bytes', LVocalAsset.Int64s['bytes']);
+            LVocalPartRow.Add('sample_rate', LVocalAsset.Integers['sample_rate']);
+            LVocalPartRow.Add('channels', LVocalAsset.Integers['channels']);
+            LVocalPartRow.Add('frame_count', LVocalAsset.Int64s['frames']);
+            LVocalPartRow.Add('seed', Int64(LOptions.Seed));
+            LVocalPartRow.Add('status', 'verified');
+            LVocalPartRow.Add('name', 'Vocal');
+            LVocalPartRow.Add('part_index', 6);
+            LStored.Arrays['parts'].Add(LVocalPartRow);
+          finally
+            LVocalAsset.Free;
+            LVocalWavWriter.Free;
+            LVocalAssetWriter.Free;
+          end;
+        end;
+      end;
+      LVocalPhrCount := 0;
+      LVocalLastPhrId := -1;
+      for LVocalIdx := 0 to High(LVocalEvents) do
+        if LVocalEvents[LVocalIdx].PhraseId <> LVocalLastPhrId then
+        begin
+          Inc(LVocalPhrCount);
+          LVocalLastPhrId := LVocalEvents[LVocalIdx].PhraseId;
+        end;
+      LVocalTrackMeta := TJSONObject.Create;
+      LVocalTrackMeta.Add('mode', VocalModeToString(AMaterial.VocalMode));
+      LVocalTrackMeta.Add('has_vocal_track', LStream.HasVocalTrack);
+      LVocalTrackMeta.Add('mono_fallback', AMaterial.VocalMonoFallback);
+      LVocalTrackMeta.Add('vocal_presence', Round(AMaterial.VocalPresence01 * 1000.0) / 1000.0);
+      LVocalTrackMeta.Add('guide_instrument', LVocalMeta.GuideInstrument);
+      LVocalTrackMeta.Add('vocal_level_pct', LOptions.VocalLevelPct);
+      LVocalTrackMeta.Add('vocal_muted', LOptions.VocalMuted);
+      LVocalTrackMeta.Add('syllable_count', Length(LVocalEvents));
+      LVocalTrackMeta.Add('phrase_count', LVocalPhrCount);
+      LVocalTrackMeta.Add('mined_vocal_motifs', Length(LOptions.LearnedVocalMotifs.Motifs));
+      if LStream.HasVocalTrack then
+      begin
+        LVocalTrackMeta.Add('vocal_score_artifact', 'vocal-score.json');
+        LVocalTrackMeta.Add('part_index', 6);
+        LVocalTrackMeta.Add('audio_part_query', 8);
+      end;
+      LMeta.Add('vocal_track', LVocalTrackMeta);
+    end;
+    LVocalStemBuf := nil;
     if FileExists(LDirectory + PathDelim + 'stream-checkpoint.json') then
       SysUtils.DeleteFile(LDirectory + PathDelim + 'stream-checkpoint.json');
     LMeta.Add('decisions', LDecisions.Finish(LStream.TotalCells,
@@ -1793,6 +1922,7 @@ begin
       if LMeta.Find('evolution') <> nil then Result.Add('evolution', LMeta.Objects['evolution'].Clone);
       if LMeta.Find('adaptive_timbre') <> nil then Result.Add('adaptive_timbre', LMeta.Objects['adaptive_timbre'].Clone);
       if LMeta.Find('physical_modeling') <> nil then Result.Add('physical_modeling', LMeta.Objects['physical_modeling'].Clone);
+      if LMeta.Find('vocal_track') <> nil then Result.Add('vocal_track', LMeta.Objects['vocal_track'].Clone);
       if ALearning <> nil then Result.Add('playlist_learning', ALearning.Clone);
       if AMaterial.SavedStyle <> nil then
       begin

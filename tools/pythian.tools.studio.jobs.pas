@@ -2053,7 +2053,7 @@ var
   LRate, LChans: Integer;
   LHeader: TAudioBytes;
 begin
-  Need((APart >= 0) and (APart <= 7), 'Choose a part, mix or original reference');
+  Need((APart >= 0) and (APart <= 8), 'Choose a part, mix, original reference or vocal stem');
   LJob := ReadStudioJob(ACatalogRoot, AJobId);
   try
     Need(IsStudioInstrumentalJob(LJob.Strings['kind']), 'Select an instrumental job');
@@ -2090,7 +2090,14 @@ begin
       Exit;
     end;
     Need(LJob.Strings['status'] = 'completed', 'Select a completed instrumental job');
-    if APart = 7 then
+    if APart = 8 then
+    begin
+      Need((LJob.Objects['results'].Find('parts') <> nil) and
+        (LJob.Objects['results'].Arrays['parts'].Count > 6),
+        'This track does not have a split Vocal stem');
+      LAsset := LJob.Objects['results'].Arrays['parts'].Objects[6];
+    end
+    else if APart = 7 then
     begin
       Need(LJob.Objects['results'].Find('original_reference') <> nil,
         'This instrumental job has no original reference');

@@ -1036,7 +1036,8 @@ var
   LTools: TJSONArray;
   I: Integer;
   LFoundBatchOrch, LFoundBatchAux, LFoundReperfLevels, LFoundGenWait: Boolean;
-  LFoundWavAudit, LFoundWavCompare, LFoundScoreAudit, LFoundRootLineage: Boolean;
+  LFoundWavAudit, LFoundWavCompare, LFoundScoreAudit, LFoundRootLineage,
+  LFoundVocalExport, LFoundVocalImport: Boolean;
   LToolCount: Integer;
   LFullXRaySize, LCompactXRaySize: Integer;
 begin
@@ -1162,6 +1163,7 @@ begin
     LTools := BuildStudioMcpToolsList;
     LFoundBatchOrch := False; LFoundBatchAux := False; LFoundReperfLevels := False; LFoundGenWait := False;
     LFoundWavAudit := False; LFoundWavCompare := False; LFoundScoreAudit := False;
+    LFoundVocalExport := False; LFoundVocalImport := False;
     LToolCount := LTools.Count;
     try
       for I := 0 to LTools.Count - 1 do
@@ -1180,12 +1182,18 @@ begin
         else if LTools.Objects[I].Get('name', '') = 'studio_wav_compare' then
           LFoundWavCompare := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('job_b') <> nil
         else if LTools.Objects[I].Get('name', '') = 'studio_score_audit' then
-          LFoundScoreAudit := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('job_id') <> nil;
+          LFoundScoreAudit := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('job_id') <> nil
+        else if LTools.Objects[I].Get('name', '') = 'studio_vocal_score_export' then
+          LFoundVocalExport := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('job_id') <> nil
+        else if LTools.Objects[I].Get('name', '') = 'studio_import_vocal_stem' then
+          LFoundVocalImport := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('vocal_wav_path') <> nil;
       end;
     finally
       LTools.Free;
     end;
-    AssertTrue(LToolCount = 63, '[v57] MCP tools list exposes 63 tools (got ' + IntToStr(LToolCount) + ')');
+    AssertTrue(LToolCount = 65, '[v61] MCP tools list exposes 65 tools (got ' + IntToStr(LToolCount) + ')');
+    AssertTrue(LFoundVocalExport and LFoundVocalImport,
+      '[v61] studio_vocal_score_export & studio_import_vocal_stem schemas registered');
     AssertTrue(StudioMcpServerVersion = '57.0.0', '[v57] MCP server version is 57.0.0');
     AssertTrue(LFoundWavAudit and LFoundWavCompare and LFoundScoreAudit,
       '[v55] studio_wav_pattern_audit, studio_wav_compare & studio_score_audit schemas registered');

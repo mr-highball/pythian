@@ -5682,9 +5682,9 @@ var
   LProjWrite, LSavedProj, LJobWrite, LInst, LRespObj, LEvoMg: TJSObject;
   LLevels: TJSArray;
   LResp: TJSResponse;
-  LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LTrimAutoSave, LPercKit, LOrchMode, LAuxPerc, LPhysQual: String;
+  LProjId, LJobId, LP0, LP1, LP2, LTrimBase, LTrimAutoSave, LPercKit, LOrchMode, LAuxPerc, LPhysQual, LVocalMode, LVocalGuide: String;
   LDurSec, LSeed, LBpm, LTonic, LBaseWeight, LEvoSteps, LAdaptPct: Integer;
-  LAdaptEnabled, LIsoAnyEnabled, LPhysStrOn, LPhysDrumOn: Boolean;
+  LAdaptEnabled, LIsoAnyEnabled, LPhysStrOn, LPhysDrumOn, LVocalMuted: Boolean;
 begin
   if not FOnline then
   begin
@@ -5724,6 +5724,9 @@ begin
   LPhysQual := 'studio';
   LPhysStrOn := True;
   LPhysDrumOn := True;
+  LVocalMode := 'include';
+  LVocalGuide := 'vocal-guide-ooh';
+  LVocalMuted := False;
   if AFromLearnPopover then
   begin
     if SelectEl('learn-pop-phys-quality') <> nil then
@@ -5732,6 +5735,19 @@ begin
       LPhysStrOn := InputEl('learn-pop-phys-strings').checked;
     if InputEl('learn-pop-phys-drums') <> nil then
       LPhysDrumOn := InputEl('learn-pop-phys-drums').checked;
+    if SelectEl('learn-pop-vocal-mode') <> nil then
+      LVocalMode := LowerCase(Trim(SelectEl('learn-pop-vocal-mode').value));
+    if SelectEl('learn-pop-vocal-guide') <> nil then
+      LVocalGuide := LowerCase(Trim(SelectEl('learn-pop-vocal-guide').value));
+    if InputEl('learn-pop-vocal-muted') <> nil then
+      LVocalMuted := InputEl('learn-pop-vocal-muted').checked;
+  end
+  else
+  begin
+    if SelectEl('bulk-vocal-mode') <> nil then
+      LVocalMode := LowerCase(Trim(SelectEl('bulk-vocal-mode').value));
+    if SelectEl('bulk-vocal-guide') <> nil then
+      LVocalGuide := LowerCase(Trim(SelectEl('bulk-vocal-guide').value));
   end;
   if AFromLearnPopover then
   begin
@@ -5813,6 +5829,7 @@ begin
        ((LAuxPerc <> '') and (LAuxPerc <> 'auto')) or
        (LAdaptEnabled and (LAdaptPct > 0)) or
        (not LPhysStrOn) or (not LPhysDrumOn) or
+       ((LVocalMode <> '') and (LVocalMode <> 'include')) or
        ((LPhysQual <> '') and (LPhysQual <> 'studio')) then
     begin
       if LEvoMg = nil then
@@ -5834,6 +5851,15 @@ begin
       LEvoMg['physical_drums'] := IfThen(LPhysDrumOn, 'on', 'off');
       if (LPhysStrOn or LPhysDrumOn) and ((LPhysQual = 'draft') or (LPhysQual = 'studio') or (LPhysQual = 'luthiery')) then
         LEvoMg['physical_quality'] := LPhysQual;
+      if (LVocalMode = 'remove') or (LVocalMode = 'split') then
+      begin
+        LEvoMg['vocal_mode'] := LVocalMode;
+        if LVocalMode = 'split' then
+        begin
+          if LVocalGuide <> '' then LEvoMg['vocal_guide_instrument'] := LVocalGuide;
+          if LVocalMuted then LEvoMg['vocal_muted'] := True;
+        end;
+      end;
       LInst['multi_graph'] := LEvoMg;
     end;
     LJobWrite['instrumental'] := LInst;
@@ -8512,6 +8538,22 @@ begin
       FActiveScore := TJSObject(LData['score'])
     else
       FActiveScore := nil;
+    if El('btn-play-vocal-stem') <> nil then
+    begin
+      if isObject(LData['vocal_track']) and JBool(TJSObject(LData['vocal_track']), 'has_vocal_track', False) then
+      begin
+        El('btn-play-vocal-stem').removeAttribute('hidden');
+        if El('stage-vocal-badge') <> nil then
+          El('stage-vocal-badge').textContent := 'Split · ' +
+            IntToStr(Trunc(JNum(TJSObject(LData['vocal_track']), 'syllable_count', 0))) + ' syl';
+      end
+      else
+      begin
+        El('btn-play-vocal-stem').setAttribute('hidden', 'hidden');
+        if El('stage-vocal-badge') <> nil then
+          El('stage-vocal-badge').textContent := 'Lead fallback';
+      end;
+    end;
     DrawXRayViews;
     SyncXRaySongHeader;
   except
@@ -15689,6 +15731,83 @@ begin
       InputEl('bulk-adapt-enabled').checked := InputEl('learn-pop-adapt-enabled').checked;
     SyncAdaptiveTimbreUI;
     SyncParentAdaptiveTimbreUI;
+  end);
+  Listen(El('learn-pop-vocal-mode'), 'change', procedure(AE: TJSEvent)
+  var
+    LWrap: TJSElement;
+  begin
+    LWrap := El('learn-pop-vocal-split-wrap');
+    if (LWrap <> nil) and (SelectEl('learn-pop-vocal-mode') <> nil) then
+    begin
+      if SelectEl('learn-pop-vocal-mode').value = 'split' then
+        LWrap.removeAttribute('hidden')
+      else
+        LWrap.setAttribute('hidden', 'hidden');
+    end;
+  end);
+  Listen(El('btn-export-vocal-blueprint'), 'click', procedure(AE: TJSEvent)
+  var
+    LJobId: String;
+  begin
+    LJobId := FResultJobId;
+    if LJobId = '' then LJobId := FActiveXRayJobId;
+    if LJobId = '' then
+    begin
+      SetLearnStatus('Select a completed track first to export its Vocal Blueprint.', True);
+      Exit;
+    end;
+    ApiFetch('/api/studio/vocal-blueprint?job=' + encodeURIComponent(LJobId) + '&format=both', 'GET', '')._then(
+      function(AResp: JSValue): JSValue
+      begin
+        Result := TJSResponse(AResp).json;
+      end)._then(
+      function(AData: JSValue): JSValue
+      var
+        LO: TJSObject;
+        LBlobOpts: TJSBlobInit;
+        LBlob: TJSBlob;
+        LUrl: String;
+        LA: TJSHTMLAnchorElement;
+      begin
+        Result := nil;
+        if not isObject(AData) then Exit;
+        LO := TJSObject(AData);
+        if JStr(LO, 'error', '') <> '' then
+        begin
+          SetLearnStatus('Vocal export error: ' + JStr(LO, 'error'), True);
+          Exit;
+        end;
+        LBlobOpts := TJSBlobInit(TJSObject.new);
+        TJSObject(LBlobOpts)['type'] := 'application/json';
+        LBlob := TJSBlob.new(TJSArray.new(TJSJSON.stringify(LO['blueprint'], nil, 2)),
+          LBlobOpts);
+        LUrl := TJSURL.createObjectURL(LBlob);
+        LA := TJSHTMLAnchorElement(document.createElement('a'));
+        LA.href := LUrl;
+        LA.setAttribute('download', LJobId + '-vocal-blueprint.json');
+        document.body.appendChild(LA);
+        LA.click;
+        document.body.removeChild(LA);
+        TJSURL.revokeObjectURL(LUrl);
+        SetLearnStatus('Exported Vocal Blueprint (' + IntToStr(Trunc(JNum(LO, 'total_phrases', 0))) +
+          ' phrases, ' + IntToStr(Trunc(JNum(LO, 'total_syllables', 0))) + ' syllables) + MIDI saved on server.', False);
+      end);
+  end);
+  Listen(El('btn-play-vocal-stem'), 'click', procedure(AE: TJSEvent)
+  var
+    LJobId: String;
+    LAudio: TJSHTMLAudioElement;
+  begin
+    LJobId := FResultJobId;
+    if LJobId = '' then LJobId := FActiveXRayJobId;
+    if LJobId = '' then Exit;
+    LAudio := TJSHTMLAudioElement(El('stage-audio'));
+    if LAudio <> nil then
+    begin
+      LAudio.src := '/api/studio/instrumental-audio?job=' + encodeURIComponent(LJobId) + '&part=8';
+      LAudio.play;
+      SetLearnStatus('Playing isolated Vocal Track stem (part 8).', False);
+    end;
   end);
   Listen(El('learn-pop-adapt-pct'), 'input', procedure(AE: TJSEvent)
   begin

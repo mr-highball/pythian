@@ -29,7 +29,7 @@ unit pythian.tools.studio.playlist.learning;
 
 interface
 
-uses fpjson, pythian.progress, pythian.wfc.musical.corpus,
+uses fpjson, pythian.progress, pythian.music.observations, pythian.wfc.musical.corpus,
   pythian.tools.studio.&library;
 
 const
@@ -47,7 +47,8 @@ const
 function LearnStudioPlaylist(const ACatalogRoot, ALibraryRoot, ACacheRoot,
   AJobId: String; const APlaylist: TJSONObject; out AReceipt: TJSONObject;
   const AProgress: TWorkProgressCallback = nil;
-  const ALibraryProgress: TStudioLibraryProgress = nil): TMusicalCorpus;
+  const ALibraryProgress: TStudioLibraryProgress = nil;
+  const AVocalMode: TVocalSeparationMode = vmInclude): TMusicalCorpus;
 { Presentation of the shared corpus contract. Summary receipts omit token text;
   the native worker saves the full ordered bindings beside its provider models. }
 function StudioMusicalVocabulary(const ACorpus: TMusicalCorpus;
@@ -58,8 +59,8 @@ function StudioMusicalVocabulary(const ACorpus: TMusicalCorpus;
 implementation
 
 uses {$IFDEF MSWINDOWS}Windows, {$ELSE}BaseUnix, Unix, {$ENDIF}
-  Classes, SysUtils, Math, pythian.audio, pythian.time, pythian.wave.read,
-  pythian.hash, pythian.stream.bytes, pythian.music.observations, pythian.music.selection,
+  Classes, SysUtils, Math, pythian.audio, pythian.chord, pythian.time, pythian.wave.read,
+  pythian.hash, pythian.stream.bytes, pythian.music.selection,
   pythian.acoustic.profile, pythian.wfc.style.learner,
   pythian.tools.studio.sounds, pythian.tools.studio.style.json,
   pythian.tools.path,
@@ -478,7 +479,8 @@ function CachedWindow(const ACacheDirectory, AHash: String;
   out ABarFx: TBarFxObservations;
   out AWindowRms, AWindowTempoConf: Double;
   const AProgress: TWorkProgressCallback;
-  const AForcedTempoUs: Integer = 0): TBoundMusicalProposal;
+  const AForcedTempoUs: Integer = 0;
+  const AVocalMode: TVocalSeparationMode = vmInclude): TBoundMusicalProposal;
 var
   LKeyInput, LKey: String;
   LPath, LProfilePath, LTempoPath, LGesturePath: String;
@@ -508,29 +510,54 @@ var
       LJ.Free;
     end;
   end;
-  procedure SaveLeadGesturesCache(const AGestures: TLeadSubCellGestures);
+  procedure SaveLeadGesturesCache(const AGrid: TProposedMusicalGrid);
   var
     LJ, LR: TJSONObject;
-    LA: TJSONArray;
+    LA, LVA: TJSONArray;
     K: Integer;
   begin
-    if Length(AGestures) = 0 then Exit;
+    if (Length(AGrid.LeadGestures) = 0) and (Length(AGrid.VocalCells) = 0) then Exit;
     LJ := TJSONObject.Create;
     try
-      LJ.Add('format', 'pythian.lead.gestures.v1');
+      LJ.Add('format', 'pythian.lead.gestures.v2');
       LA := TJSONArray.Create;
-      for K := 0 to High(AGestures) do
+      for K := 0 to High(AGrid.LeadGestures) do
       begin
         LR := TJSONObject.Create;
-        LR.Add('sc', AGestures[K].SubCount);
-        LR.Add('so', AGestures[K].SubOffsetQ);
-        LR.Add('d1', AGestures[K].SubDelta1);
-        LR.Add('d2', AGestures[K].SubDelta2);
-        LR.Add('vr', Round(AGestures[K].VelRatio01 * 1000.0) / 1000.0);
-        LR.Add('ef', AGestures[K].ExprFlags);
+        LR.Add('sc', AGrid.LeadGestures[K].SubCount);
+        LR.Add('so', AGrid.LeadGestures[K].SubOffsetQ);
+        LR.Add('d1', AGrid.LeadGestures[K].SubDelta1);
+        LR.Add('d2', AGrid.LeadGestures[K].SubDelta2);
+        LR.Add('vr', Round(AGrid.LeadGestures[K].VelRatio01 * 1000.0) / 1000.0);
+        LR.Add('ef', AGrid.LeadGestures[K].ExprFlags);
         LA.Add(LR);
       end;
       LJ.Add('cells', LA);
+      LJ.Add('vocal_mode', VocalModeToString(AGrid.VocalMode));
+      LJ.Add('vocal_mono_fallback', AGrid.VocalMonoFallback);
+      LJ.Add('vocal_presence', Round(AGrid.VocalPresence01 * 10000.0) / 10000.0);
+      if Length(AGrid.VocalCells) > 0 then
+      begin
+        LVA := TJSONArray.Create;
+        for K := 0 to High(AGrid.VocalCells) do
+        begin
+          LR := TJSONObject.Create;
+          LR.Add('a', Ord(AGrid.VocalCells[K].Action));
+          LR.Add('p', AGrid.VocalCells[K].Pitch);
+          LR.Add('v', AGrid.VocalCells[K].Velocity);
+          LR.Add('pr', Round(AGrid.VocalCells[K].Prominence01 * 1000.0) / 1000.0);
+          LR.Add('st', AGrid.VocalCells[K].SyllableStress);
+          LR.Add('pb', AGrid.VocalCells[K].PhraseBreakAfter);
+          LR.Add('sc', AGrid.VocalCells[K].Gesture.SubCount);
+          LR.Add('so', AGrid.VocalCells[K].Gesture.SubOffsetQ);
+          LR.Add('d1', AGrid.VocalCells[K].Gesture.SubDelta1);
+          LR.Add('d2', AGrid.VocalCells[K].Gesture.SubDelta2);
+          LR.Add('vr', Round(AGrid.VocalCells[K].Gesture.VelRatio01 * 1000.0) / 1000.0);
+          LR.Add('ef', AGrid.VocalCells[K].Gesture.ExprFlags);
+          LVA.Add(LR);
+        end;
+        LJ.Add('vocal_cells', LVA);
+      end;
       Need(ForceDirectories(NativeFilePath(ACacheDirectory)), 'Cannot create the private musical analysis cache');
       ReplaceStudioJSON(LGesturePath, LJ);
     finally
@@ -595,6 +622,8 @@ begin
     LClampedForcedTempo := Max(250000, Min(1500000, AForcedTempoUs));
   LKeyInput := StudioPlaylistAnalysisPolicy + '|' + MusicalProposalPolicy + '|' +
     AcousticProfilePolicy + '|v59-subbeat|' + AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames);
+  if AVocalMode <> vmInclude then
+    LKeyInput := LKeyInput + '|vocal=' + VocalModeToString(AVocalMode);
   if LClampedForcedTempo > 0 then
     LKeyInput := LKeyInput + '|tempo=' + IntToStr(LClampedForcedTempo);
   LKey := StudioTextHash(LKeyInput);
@@ -652,6 +681,39 @@ begin
                     LProposal.Grid.LeadGestures[I].SubDelta2 := ShortInt(Max(-12, Min(12, LGestRow.Get('d2', 0))));
                     LProposal.Grid.LeadGestures[I].VelRatio01 := Single(Max(0.30, Min(1.50, LGestRow.Get('vr', 1.0))));
                     LProposal.Grid.LeadGestures[I].ExprFlags := Byte(Max(0, Min(255, LGestRow.Get('ef', 0))));
+                  end;
+                end;
+              end;
+            end;
+            LProposal.Grid.VocalMode := StringToVocalMode(LGestJson.Get('vocal_mode', VocalModeToString(AVocalMode)));
+            LProposal.Grid.VocalMonoFallback := LGestJson.Get('vocal_mono_fallback', False);
+            LProposal.Grid.VocalPresence01 := Max(0.0, Min(1.0, LGestJson.Get('vocal_presence', 0.0)));
+            if (LGestJson.Find('vocal_cells') <> nil) and (LGestJson.Find('vocal_cells').JSONType = jtArray) then
+            begin
+              LGestArr := LGestJson.Arrays['vocal_cells'];
+              if LGestArr.Count = Length(LProposal.Grid.Frames) then
+              begin
+                SetLength(LProposal.Grid.VocalCells, LGestArr.Count);
+                for I := 0 to LGestArr.Count - 1 do
+                begin
+                  LProposal.Grid.VocalCells[I] := Default(TVocalProposalCell);
+                  LProposal.Grid.VocalCells[I].Action := caRest;
+                  LProposal.Grid.VocalCells[I].Gesture.VelRatio01 := 1.0;
+                  if LGestArr[I].JSONType = jtObject then
+                  begin
+                    LGestRow := LGestArr.Objects[I];
+                    LProposal.Grid.VocalCells[I].Action := TChordAction(Max(0, Min(2, LGestRow.Get('a', 0))));
+                    LProposal.Grid.VocalCells[I].Pitch := Max(0, Min(127, LGestRow.Get('p', 0)));
+                    LProposal.Grid.VocalCells[I].Velocity := Max(0, Min(127, LGestRow.Get('v', 0)));
+                    LProposal.Grid.VocalCells[I].Prominence01 := Single(Max(0.0, Min(1.0, LGestRow.Get('pr', 0.0))));
+                    LProposal.Grid.VocalCells[I].SyllableStress := Byte(Max(0, Min(2, LGestRow.Get('st', 0))));
+                    LProposal.Grid.VocalCells[I].PhraseBreakAfter := LGestRow.Get('pb', False);
+                    LProposal.Grid.VocalCells[I].Gesture.SubCount := Byte(Max(0, Min(3, LGestRow.Get('sc', 0))));
+                    LProposal.Grid.VocalCells[I].Gesture.SubOffsetQ := Byte(Max(0, Min(3, LGestRow.Get('so', 0))));
+                    LProposal.Grid.VocalCells[I].Gesture.SubDelta1 := ShortInt(Max(-12, Min(12, LGestRow.Get('d1', 0))));
+                    LProposal.Grid.VocalCells[I].Gesture.SubDelta2 := ShortInt(Max(-12, Min(12, LGestRow.Get('d2', 0))));
+                    LProposal.Grid.VocalCells[I].Gesture.VelRatio01 := Single(Max(0.30, Min(1.50, LGestRow.Get('vr', 1.0))));
+                    LProposal.Grid.VocalCells[I].Gesture.ExprFlags := Byte(Max(0, Min(255, LGestRow.Get('ef', 0))));
                   end;
                 end;
               end;
@@ -785,7 +847,7 @@ begin
   try
     Need(LClip.FrameCount = AFrames, 'Selected music ended before its saved source extent');
     AWindowRms := ComputeClipRms(LClip);
-    LMeasured := MeasureMusicalObservationsWithClips(LClip, LHarmClip, LPercClip, AProgress);
+    LMeasured := MeasureMusicalObservationsWithClips(LClip, AVocalMode, LHarmClip, LPercClip, AProgress);
     LBestChannel := 0;
     LScore := -1;
     for I := 0 to High(LMeasured.ChannelBeats) do
@@ -844,7 +906,7 @@ begin
   ReplaceStudioBinary(LPath, LBytes);
   SaveProfileCache(AProfile);
   SaveBarTempoCache(ABarTempos, ABarFx, LProposal.Grid.TempoMicroseconds, AWindowRms, AWindowTempoConf);
-  SaveLeadGesturesCache(LProposal.Grid.LeadGestures);
+  SaveLeadGesturesCache(LProposal.Grid);
   Inc(AStats.MeasuredWindows);
   ReportWork(AProgress, 'playlist_measure_window', wuFrames, AFrames, AFrames);
   Result := LProposal;
@@ -853,7 +915,8 @@ end;
 function LearnStudioPlaylist(const ACatalogRoot, ALibraryRoot, ACacheRoot,
   AJobId: String; const APlaylist: TJSONObject; out AReceipt: TJSONObject;
   const AProgress: TWorkProgressCallback;
-  const ALibraryProgress: TStudioLibraryProgress): TMusicalCorpus;
+  const ALibraryProgress: TStudioLibraryProgress;
+  const AVocalMode: TVocalSeparationMode): TMusicalCorpus;
 var
   LPlaylist: TJSONObject;
   LItems: TJSONArray;
@@ -896,6 +959,9 @@ var
   LRunRms: array of Double;
   LRunProd: array of TLearnedProductionCorpus;
   LRunMotifs: array of TLearnedMotifBank;
+  LRunVocalMotifs: array of TLearnedMotifBank;
+  LVocalPresSum, LVocalPresW: Double;
+  LVocalMonoAny: Boolean;
   LRunSourceIdx: array of Integer;
   LSrcRmsBuf: array of Double;
   LSrcMedRms: array of Double;
@@ -1224,7 +1290,7 @@ begin
                 LFrames := LRemaining - (Int64(LReader.SampleRate) * 3 + 3) div 4;
               LWindowEnd := LPosition + LFrames;
               LBound := CachedWindow(LSourceCache, LHash, LReader, LPosition, LFrames,
-                LStats[I], LWinProfile, LWinBarTempos, LWinBarFx, LWinRms, LWinTempoConf, AProgress, 0);
+                LStats[I], LWinProfile, LWinBarTempos, LWinBarFx, LWinRms, LWinTempoConf, AProgress, 0, AVocalMode);
               Inc(LStats[I].Windows);
               Inc(LStats[I].AnalyzedFrames, LFrames);
               ReportWork(AProgress, 'playlist_selection_progress', wuMilliseconds,
@@ -1344,7 +1410,7 @@ begin
                       LSourceWindows[W].StartFrame, LSourceWindows[W].Frames,
                       LRegridStats, LSourceWindows[W].Profile, LSourceWindows[W].BarTempos,
                       LSourceWindows[W].BarFx,
-                      LRegridRms, LRegridConf, AProgress, LConsensusTempoUs);
+                      LRegridRms, LRegridConf, AProgress, LConsensusTempoUs, AVocalMode);
                     Inc(LStats[I].RejectedCaches, LRegridStats.RejectedCaches);
                     if LRegridRms > 0.0 then
                       LSourceWindows[W].WindowRms := LRegridRms;
@@ -1581,8 +1647,12 @@ begin
       own coherent song segment, never fabricating cross-song transitions! }
     SetLength(LRunProd, Length(LRuns));
     SetLength(LRunMotifs, Length(LRuns));
+    SetLength(LRunVocalMotifs, Length(LRuns));
     SetLength(LRunSourceIdx, Length(LRuns));
     SetLength(LRunTempoUs, Length(LRuns));
+    LVocalPresSum := 0.0;
+    LVocalPresW := 0.0;
+    LVocalMonoAny := False;
     for R := 0 to High(LRuns) do
     begin
       LRunSourceIdx[R] := LRuns[R].SourceIndex;
@@ -1613,11 +1683,32 @@ begin
         LRunProd[R] := LearnProductionCorpusFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel,
           LRunBarTempos[R], Round(LTempoTotal), LRunBarFx[R], LWinRelEnergy);
       LRunMotifs[R] := LearnMotifBankFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel);
+      if AVocalMode = vmSplit then
+      begin
+        LRunVocalMotifs[R] := LearnVocalMotifBankFromGrid(LRuns[R].Grid, LRunProfiles[R], LRunLabel);
+        LVocalPresSum := LVocalPresSum + LRuns[R].Grid.VocalPresence01 * Max(1.0, LRunWeights[R]);
+        LVocalPresW := LVocalPresW + Max(1.0, LRunWeights[R]);
+        if LRuns[R].Grid.VocalMonoFallback then LVocalMonoAny := True;
+      end
+      else
+      begin
+        LRunVocalMotifs[R] := DefaultLearnedMotifBank;
+        if LRuns[R].Grid.VocalMonoFallback then LVocalMonoAny := True;
+      end;
     end;
     LLearnedStyle := DefaultLearnedStyleGraph;
     LLearnedStyle.Profile := LBlendedProfile;
     LLearnedStyle.ProductionCorpus := BlendProductionCorporaSegmented(LRunProd, LRunWeights, LSegIds);
     LLearnedStyle.MotifBank := BlendMotifBanks(LRunMotifs, LRunWeights);
+    LLearnedStyle.VocalMode := AVocalMode;
+    LLearnedStyle.VocalMonoFallback := LVocalMonoAny;
+    if LVocalPresW > 0.0 then
+      LLearnedStyle.VocalPresence01 := Max(0.0, Min(1.0, LVocalPresSum / LVocalPresW));
+    if AVocalMode = vmSplit then
+    begin
+      LLearnedStyle.VocalMotifBank := BlendMotifBanks(LRunVocalMotifs, LRunWeights);
+      LLearnedStyle.HasVocalTrack := True;
+    end;
     LLearnedStyle.DonorLabel := LLearnedStyle.ProductionCorpus.OriginSummary;
     if LLearnedStyle.DonorLabel = '' then LLearnedStyle.DonorLabel := LLearnedStyle.MotifBank.OriginSummary;
     LLearnedStyle.OrchestrationCorpus := LearnOrchestrationCorpusFromWindows(
