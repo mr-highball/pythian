@@ -41,6 +41,8 @@ const
   LegacyGenericStudioFailureMessage =
     'Native Studio work failed; inspect retained details and correct the input';
   MaximumStudioJobs = 4096;
+  StudioJobRecyclePercent = 10;
+  StudioJobTrashLimit = 1024;
   MaximumStudioQueuedJobs = 128;
   MaximumStudioJobSeconds = 600;
   MaximumStudioTrainingSeconds = 7200;
@@ -68,6 +70,13 @@ function PrepareStudioJob(const ACatalogRoot: String;
   const AWrite: TJSONObject): TJSONObject;
 function EnqueueStudioJob(const ACatalogRoot: String;
   const AWrite: TJSONObject): TJSONObject;
+{ Automatically recycles oldest terminal jobs into catalog/studio/trash when
+  retained jobs reach ACap (freeing at least ARecyclePercent% of ACap).
+  Priority: already-removed -> utility/failed/cancelled -> ungrouped completed
+  -> album/parent tracks; never recycles queued or running jobs. }
+function RecycleOldestStudioJobs(const ACatalogRoot: String;
+  const ACap: Integer = MaximumStudioJobs;
+  const ARecyclePercent: Integer = StudioJobRecyclePercent): Integer;
 function ListStudioJobs(const ACatalogRoot: String): TJSONObject;
 function ReadStudioJob(const ACatalogRoot, AJobId: String): TJSONObject;
 function CancelStudioJob(const ACatalogRoot, AJobId: String): TJSONObject;
@@ -2130,6 +2139,298 @@ begin
   end;
 end;
 
+procedure RemoveDirectoryTree(const ADir: String);
+var
+  LFound: TSearchRec;
+  LStatus: Integer;
+  LChild: String;
+begin
+  if not DirectoryExists(ADir) then Exit;
+  LStatus := FindFirst(ADir + PathDelim + '*', faAnyFile, LFound);
+  if LStatus = 0 then
+  begin
+    try
+      while LStatus = 0 do
+      begin
+        if (LFound.Name <> '.') and (LFound.Name <> '..') then
+        begin
+          LChild := ADir + PathDelim + LFound.Name;
+          if (LFound.Attr and faDirectory) <> 0 then
+            RemoveDirectoryTree(LChild)
+          else
+            SysUtils.DeleteFile(LChild);
+        end;
+        LStatus := FindNext(LFound);
+      end;
+    finally
+      SysUtils.FindClose(LFound);
+    end;
+  end;
+  RemoveDir(ADir);
+end;
+
+procedure PruneStudioTrashLocked(const ACatalogRoot: String);
+type
+  TTrashEntry = record
+    Name: String;
+    TimeStamp: LongInt;
+  end;
+var
+  LTrashRoot, LDir: String;
+  LFound: TSearchRec;
+  LStatus, LCount, I, J, LToDelete: Integer;
+  LEntries: array of TTrashEntry;
+  LKey: TTrashEntry;
+begin
+  LTrashRoot := ACatalogRoot + PathDelim + 'studio' + PathDelim + 'trash';
+  if not DirectoryExists(LTrashRoot) then Exit;
+  LEntries := nil;
+  LCount := 0;
+  LStatus := FindFirst(LTrashRoot + PathDelim + '*', faAnyFile, LFound);
+  if LStatus = 0 then
+  begin
+    try
+      while LStatus = 0 do
+      begin
+        if ((LFound.Attr and faDirectory) <> 0) and (LFound.Name <> '.') and (LFound.Name <> '..') then
+        begin
+          if LCount >= Length(LEntries) then
+            SetLength(LEntries, Max(64, Length(LEntries) * 2));
+          LEntries[LCount].Name := LFound.Name;
+          LEntries[LCount].TimeStamp := LFound.Time;
+          Inc(LCount);
+        end;
+        LStatus := FindNext(LFound);
+      end;
+    finally
+      SysUtils.FindClose(LFound);
+    end;
+  end;
+  if LCount <= StudioJobTrashLimit then Exit;
+  for I := 1 to LCount - 1 do
+  begin
+    LKey := LEntries[I];
+    J := I - 1;
+    while (J >= 0) and ((LEntries[J].TimeStamp > LKey.TimeStamp) or
+      ((LEntries[J].TimeStamp = LKey.TimeStamp) and (LEntries[J].Name > LKey.Name))) do
+    begin
+      LEntries[J + 1] := LEntries[J];
+      Dec(J);
+    end;
+    LEntries[J + 1] := LKey;
+  end;
+  LToDelete := LCount - StudioJobTrashLimit;
+  for I := 0 to LToDelete - 1 do
+  begin
+    LDir := LTrashRoot + PathDelim + LEntries[I].Name;
+    if DirectoryExists(LDir) then
+      RemoveDirectoryTree(LDir);
+  end;
+end;
+
+function RecycleOldestStudioJobsLocked(const ACatalogRoot: String;
+  const ANames: TStringList; const ATargetCount: Integer): Integer;
+type
+  TRecycleCandidate = record
+    JobId: String;
+    Tier: Integer;       { 0=removed, 1=utility/failed/cancelled, 2=ungrouped completed, 3=album/parent }
+    CreatedMs: Int64;
+  end;
+var
+  LProtectedAlbumJobs, LParentRefs: TStringList;
+  LAlbumsPath, LRoot, LTrashRoot, LName, LDir, LMetaPath, LSumPath, LStatus, LKind, LParentId, LDstDir: String;
+  LAlbumsObj, LMetaObj, LSumObj: TJSONObject;
+  LAlbsArr, LJobsArr: TJSONArray;
+  LCands: array of TRecycleCandidate;
+  LCandCount, I, J, LTier, LToMove: Integer;
+  LRemoved: Boolean;
+  LCreatedMs: Int64;
+  LKey: TRecycleCandidate;
+begin
+  Result := 0;
+  if (ANames = nil) or (ANames.Count = 0) or (ATargetCount <= 0) then Exit;
+
+  LProtectedAlbumJobs := TStringList.Create;
+  LProtectedAlbumJobs.Sorted := True;
+  LProtectedAlbumJobs.Duplicates := dupIgnore;
+  LParentRefs := TStringList.Create;
+  LParentRefs.Sorted := True;
+  LParentRefs.Duplicates := dupIgnore;
+  try
+    LAlbumsPath := ACatalogRoot + PathDelim + 'studio' + PathDelim + 'albums.json';
+    if FileExists(LAlbumsPath) then
+    begin
+      LAlbumsObj := nil;
+      try
+        LAlbumsObj := ReadStudioJSONFast(LAlbumsPath);
+        if (LAlbumsObj <> nil) and (LAlbumsObj.Find('albums') <> nil) and
+           (LAlbumsObj.Find('albums').JSONType = jtArray) then
+        begin
+          LAlbsArr := LAlbumsObj.Arrays['albums'];
+          for I := 0 to LAlbsArr.Count - 1 do
+            if (LAlbsArr[I].JSONType = jtObject) and
+               (LAlbsArr.Objects[I].Find('job_ids') <> nil) and
+               (LAlbsArr.Objects[I].Find('job_ids').JSONType = jtArray) then
+            begin
+              LJobsArr := LAlbsArr.Objects[I].Arrays['job_ids'];
+              for J := 0 to LJobsArr.Count - 1 do
+                if LJobsArr[J].JSONType = jtString then
+                  LProtectedAlbumJobs.Add(LJobsArr.Strings[J]);
+            end;
+        end;
+      except
+      end;
+      LAlbumsObj.Free;
+    end;
+
+    LRoot := JobsRoot(ACatalogRoot);
+
+    for I := 0 to ANames.Count - 1 do
+    begin
+      LSumPath := LRoot + PathDelim + ANames[I] + PathDelim + 'summary.json';
+      if not FileExists(LSumPath) then Continue;
+      LSumObj := nil;
+      try
+        LSumObj := ReadStudioJSONFast(LSumPath);
+        if LSumObj <> nil then
+        begin
+          LParentId := Trim(LSumObj.Get('parent_job_id', ''));
+          if LParentId <> '' then
+            LParentRefs.Add(LParentId);
+        end;
+      except
+      end;
+      LSumObj.Free;
+    end;
+
+    SetLength(LCands, ANames.Count);
+    LCandCount := 0;
+    for I := 0 to ANames.Count - 1 do
+    begin
+      LName := ANames[I];
+      LDir := LRoot + PathDelim + LName;
+      LSumPath := LDir + PathDelim + 'summary.json';
+      LStatus := '';
+      LKind := '';
+      LCreatedMs := 0;
+      LSumObj := nil;
+      try
+        if FileExists(LSumPath) then
+          LSumObj := ReadStudioJSONFast(LSumPath)
+        else
+          LSumObj := ReadStudioJobSummary(ACatalogRoot, LName);
+        if LSumObj <> nil then
+        begin
+          LStatus := LSumObj.Get('status', '');
+          LKind := LSumObj.Get('kind', '');
+          LCreatedMs := LSumObj.Get('created_at_ms', Int64(0));
+        end;
+      except
+        LStatus := '';
+      end;
+      LSumObj.Free;
+
+      if (LStatus = '') or (not Terminal(LStatus)) then
+        Continue;
+
+      LRemoved := False;
+      LMetaPath := LDir + PathDelim + 'operator-meta.json';
+      if FileExists(LMetaPath) then
+      begin
+        LMetaObj := nil;
+        try
+          LMetaObj := ReadStudioJSONFast(LMetaPath);
+          if LMetaObj <> nil then
+            LRemoved := LMetaObj.Get('removed', False);
+        except
+          LRemoved := False;
+        end;
+        LMetaObj.Free;
+      end;
+
+      if LRemoved then
+        LTier := 0
+      else if (LStatus = 'failed') or (LStatus = 'cancelled') or
+              (LKind = 'library_refresh') or (LKind = 'library_prepare') or (LKind = 'clip_save') then
+        LTier := 1
+      else if (LProtectedAlbumJobs.IndexOf(LName) < 0) and (LParentRefs.IndexOf(LName) < 0) then
+        LTier := 2
+      else
+        LTier := 3;
+
+      LCands[LCandCount].JobId := LName;
+      LCands[LCandCount].Tier := LTier;
+      LCands[LCandCount].CreatedMs := LCreatedMs;
+      Inc(LCandCount);
+    end;
+
+    if LCandCount = 0 then Exit;
+
+    for I := 1 to LCandCount - 1 do
+    begin
+      LKey := LCands[I];
+      J := I - 1;
+      while (J >= 0) and
+            ((LCands[J].Tier > LKey.Tier) or
+             ((LCands[J].Tier = LKey.Tier) and (LCands[J].CreatedMs > LKey.CreatedMs)) or
+             ((LCands[J].Tier = LKey.Tier) and (LCands[J].CreatedMs = LKey.CreatedMs) and
+              (LCands[J].JobId > LKey.JobId))) do
+      begin
+        LCands[J + 1] := LCands[J];
+        Dec(J);
+      end;
+      LCands[J + 1] := LKey;
+    end;
+
+    LTrashRoot := ACatalogRoot + PathDelim + 'studio' + PathDelim + 'trash';
+    if not DirectoryExists(LTrashRoot) then
+      ForceDirectories(LTrashRoot);
+
+    LToMove := Min(ATargetCount, LCandCount);
+    for I := 0 to LToMove - 1 do
+    begin
+      LDir := LRoot + PathDelim + LCands[I].JobId;
+      LDstDir := LTrashRoot + PathDelim + LCands[I].JobId;
+      if DirectoryExists(LDstDir) then
+        LDstDir := LDstDir + '-' + IntToStr(GetTickCount64) + '-' + IntToStr(I);
+      if DirectoryExists(LDir) and RenameFile(LDir, LDstDir) then
+        Inc(Result);
+    end;
+
+    if Result > 0 then
+    begin
+      PruneStudioTrashLocked(ACatalogRoot);
+      TouchStudioJobsListingStamp(ACatalogRoot);
+    end;
+  finally
+    LParentRefs.Free;
+    LProtectedAlbumJobs.Free;
+  end;
+end;
+
+function RecycleOldestStudioJobs(const ACatalogRoot: String;
+  const ACap: Integer; const ARecyclePercent: Integer): Integer;
+var
+  LNames: TStringList;
+  LTarget: Integer;
+begin
+  Result := 0;
+  if ACap <= 0 then Exit;
+  LockJobs(ACatalogRoot);
+  try
+    LNames := JobNames(ACatalogRoot);
+    try
+      if LNames.Count < ACap then Exit(0);
+      LTarget := Max(1, (ACap * Max(1, Min(90, ARecyclePercent))) div 100);
+      Result := RecycleOldestStudioJobsLocked(ACatalogRoot, LNames, LTarget);
+    finally
+      LNames.Free;
+    end;
+  finally
+    UnlockJobs(ACatalogRoot);
+  end;
+end;
+
 function EnqueueStudioJob(const ACatalogRoot: String;
   const AWrite: TJSONObject): TJSONObject;
 var
@@ -2142,6 +2443,8 @@ var
   LKind: String;
   LName: String;
   LQueued: Integer;
+  LRecycled: Integer;
+  LRecycleTarget: Integer;
 begin
   Need(AWrite <> nil, 'Job write is required');
   LJobId := Text(AWrite, 'job_id');
@@ -2198,8 +2501,19 @@ begin
         Result.Add('already_queued', True);
         Exit;
       end;
+      LRecycled := 0;
       LNames := JobNames(ACatalogRoot);
       try
+        if LNames.Count >= MaximumStudioJobs then
+        begin
+          LRecycleTarget := Max(1, (MaximumStudioJobs * StudioJobRecyclePercent) div 100);
+          LRecycled := RecycleOldestStudioJobsLocked(ACatalogRoot, LNames, LRecycleTarget);
+          if LRecycled > 0 then
+          begin
+            LNames.Free;
+            LNames := JobNames(ACatalogRoot);
+          end;
+        end;
         Need(LNames.Count < MaximumStudioJobs, 'Retained job limit reached');
         LQueued := 0;
         for LName in LNames do
@@ -2247,6 +2561,8 @@ begin
       end;
       Result := ReadStudioJob(ACatalogRoot, LJobId);
       Result.Add('already_queued', False);
+      if LRecycled > 0 then
+        Result.Add('recycled_jobs', LRecycled);
     finally
       UnlockJobs(ACatalogRoot);
     end;
