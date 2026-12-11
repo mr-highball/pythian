@@ -91,6 +91,28 @@ type
   end;
   TOpenMicDrumEvents = array of TOpenMicDrumEvent;
 
+  TOpenMicVocalFx = record
+    Enabled: Boolean;
+    PresetId: String;
+    HighPassHz: Double;       { 20..400 Hz rumble cut (default 90) }
+    PresenceBoostDb: Double;  { -6..+9 dB clarity peak at 2.9 kHz }
+    AirBoostDb: Double;       { -4..+6 dB high shelf at 9.5 kHz }
+    DeEss01: Double;          { 0..1 sibilance tamer around 6.8 kHz }
+    CompAmount01: Double;     { 0..1 smooth optical vocal leveler }
+    Drive01: Double;          { 0..1 warm analog tube/tape grit }
+    DelayMix01: Double;       { 0..0.75 stereo tape echo mix }
+    DelayMs: Double;          { 25..900 ms (overridden when DelaySync <> 'off') }
+    DelaySync: String;        { 'off' | '1/16' | '1/8' | '1/8d' | '1/4' }
+    DelayFeedback01: Double;  { 0..0.78 }
+    DelayPingPong01: Double;  { 0..1 stereo ping-pong width }
+    ReverbMix01: Double;      { 0..0.75 ducked FDN vocal plate/hall mix }
+    ReverbDecaySec: Double;   { 0.3..6.5 s }
+    ReverbPreDelayMs: Double; { 0..120 ms vocal upfront pre-delay }
+    ReverbDuck01: Double;     { 0..0.95 real-time key-down reverb ducking }
+    ReverbShimmer01: Double;  { 0..0.60 ethereal upper-octave shimmer }
+    StereoWidth01: Double;    { 0..1.50 wet stereo image width }
+  end;
+
   TOpenMicPartScore = record
     RoleId: String;
     InstrumentId: String;
@@ -103,6 +125,9 @@ type
     DrumRigPresetId: String;
     HasCustomDrumRig: Boolean;
     DrumRig: TPhysicalDrumRig;
+    VocalFxPresetId: String;
+    HasVocalFx: Boolean;
+    VocalFx: TOpenMicVocalFx;
     ExternalWavPath: String;
     ExternalOffsetMs: Double;
     GainDb: Double;
@@ -142,6 +167,15 @@ type
   end;
   TOpenMicClashEvents = array of TOpenMicClashEvent;
 
+  TOpenMicVocalOffGridEvent = record
+    Bar: Integer;
+    Step16: Double;
+    NearestStep16: Double;
+    ErrorMs: Double;
+    Lyric: String;
+  end;
+  TOpenMicVocalOffGridEvents = array of TOpenMicVocalOffGridEvent;
+
   TOpenMicCrossPartAudit = record
     TotalBars: Integer;
     ActiveRoles: Integer;
@@ -152,11 +186,25 @@ type
     BassKickLockPct: Double;
     BarCoveragePct: Double;
     DynamicSpanVel: Integer;
+    VocalNoteCount: Integer;
+    VocalGridLockPct: Double;
+    VocalOffGridCount: Integer;
+    VocalMeanGridErrorMs: Double;
+    VocalMaxGridErrorMs: Double;
+    VocalOffGridExamples: TOpenMicVocalOffGridEvents;
     Flags: array of String;
     Summary: String;
   end;
 
 function DefaultOpenMicTimebase: TOpenMicTimebase;
+function DefaultOpenMicVocalFx: TOpenMicVocalFx;
+function TryFindOpenMicVocalFxPreset(const APresetId: String; out AFx: TOpenMicVocalFx): Boolean;
+procedure ApplyVocalFxJsonOverrides(var AFx: TOpenMicVocalFx; const AObj: TJSONObject);
+function EncodeOpenMicVocalFxJSON(const AFx: TOpenMicVocalFx): TJSONObject;
+function ListOpenMicVocalFxPresetsJSON: TJSONArray;
+procedure ApplyOpenMicVocalFxStereo(var ASamples: TPhysFloatSamples;
+  const AFrameCount: Int64; const ASampleRate: Integer;
+  const ATempoBpm: Double; const AFx: TOpenMicVocalFx);
 function DefaultOpenMicPartScore(const ARoleId: String): TOpenMicPartScore;
 function NormalizeOpenMicRoleId(const ARoleId: String): String;
 function OpenMicRoleToPhysicalIndex(const ARoleId: String): Integer;
@@ -197,6 +245,15 @@ procedure RenderOpenMicPartStereo(const APart: TOpenMicPartScore;
 function AuditOpenMicCrossPartScores(const AParts: TOpenMicPartScores;
   const ATimebase: TOpenMicTimebase): TOpenMicCrossPartAudit;
 function EncodeOpenMicCrossPartAuditJSON(const AAudit: TOpenMicCrossPartAudit): TJSONObject;
+{ Pure-Pascal beat-aligned vocal audio sync & 1-4 kHz presence-band SNR audit.
+  Measures each scored vocal word's acoustic onset & vowel peak in AVocalSamples
+  against both the scored note start and the nearest clean 8th/16th/triplet grid,
+  computes systemic external_offset_ms drift, and compares vocal 1-4 kHz energy
+  against ABackingSamples during active sung slots. }
+function AuditOpenMicVocalAudioSyncJSON(const AVocalPart: TOpenMicPartScore;
+  const ATimebase: TOpenMicTimebase;
+  const AVocalSamples, ABackingSamples: TPhysFloatSamples;
+  const AFrameCount: Int64): TJSONObject;
 
 implementation
 
@@ -204,6 +261,8 @@ uses
   Classes,
   Math,
   SysUtils,
+  pythian.biquad,
+  pythian.effects.studio,
   pythian.instrument,
   pythian.instrument.catalog,
   pythian.instrument.recipe,
@@ -294,6 +353,418 @@ begin
   else Result := '';
 end;
 
+function DefaultOpenMicVocalFx: TOpenMicVocalFx;
+begin
+  Result := Default(TOpenMicVocalFx);
+  Result.Enabled := False;
+  Result.PresetId := 'dry';
+  Result.HighPassHz := 90.0;
+  Result.PresenceBoostDb := 0.0;
+  Result.AirBoostDb := 0.0;
+  Result.DeEss01 := 0.0;
+  Result.CompAmount01 := 0.0;
+  Result.Drive01 := 0.0;
+  Result.DelayMix01 := 0.0;
+  Result.DelayMs := 140.0;
+  Result.DelaySync := 'off';
+  Result.DelayFeedback01 := 0.22;
+  Result.DelayPingPong01 := 0.45;
+  Result.ReverbMix01 := 0.0;
+  Result.ReverbDecaySec := 1.4;
+  Result.ReverbPreDelayMs := 28.0;
+  Result.ReverbDuck01 := 0.50;
+  Result.ReverbShimmer01 := 0.0;
+  Result.StereoWidth01 := 1.0;
+end;
+
+function TryFindOpenMicVocalFxPreset(const APresetId: String; out AFx: TOpenMicVocalFx): Boolean;
+var
+  K: String;
+begin
+  AFx := DefaultOpenMicVocalFx;
+  K := LowerCase(Trim(APresetId));
+  if (K = '') or (K = 'dry') or (K = 'off') or (K = 'none') then
+  begin
+    AFx.PresetId := 'dry';
+    AFx.Enabled := False;
+    Exit(True);
+  end;
+  Result := True;
+  AFx.Enabled := True;
+  AFx.PresetId := K;
+  if K = 'intimate_studio' then
+  begin
+    AFx.HighPassHz := 85.0;
+    AFx.PresenceBoostDb := 2.2;
+    AFx.AirBoostDb := 1.8;
+    AFx.DeEss01 := 0.25;
+    AFx.CompAmount01 := 0.45;
+    AFx.Drive01 := 0.12;
+    AFx.DelayMix01 := 0.06;
+    AFx.DelayMs := 95.0;
+    AFx.DelaySync := 'off';
+    AFx.DelayFeedback01 := 0.12;
+    AFx.DelayPingPong01 := 0.35;
+    AFx.ReverbMix01 := 0.14;
+    AFx.ReverbDecaySec := 0.95;
+    AFx.ReverbPreDelayMs := 22.0;
+    AFx.ReverbDuck01 := 0.55;
+    AFx.StereoWidth01 := 1.0;
+  end
+  else if K = 'rock_plate' then
+  begin
+    AFx.HighPassHz := 105.0;
+    AFx.PresenceBoostDb := 3.4;
+    AFx.AirBoostDb := 1.6;
+    AFx.DeEss01 := 0.30;
+    AFx.CompAmount01 := 0.62;
+    AFx.Drive01 := 0.28;
+    AFx.DelayMix01 := 0.14;
+    AFx.DelayMs := 125.0;
+    AFx.DelaySync := 'off';
+    AFx.DelayFeedback01 := 0.16;
+    AFx.DelayPingPong01 := 0.40;
+    AFx.ReverbMix01 := 0.22;
+    AFx.ReverbDecaySec := 1.65;
+    AFx.ReverbPreDelayMs := 34.0;
+    AFx.ReverbDuck01 := 0.68;
+    AFx.StereoWidth01 := 1.12;
+  end
+  else if K = 'arena_rock' then
+  begin
+    AFx.HighPassHz := 110.0;
+    AFx.PresenceBoostDb := 3.8;
+    AFx.AirBoostDb := 2.2;
+    AFx.DeEss01 := 0.32;
+    AFx.CompAmount01 := 0.68;
+    AFx.Drive01 := 0.34;
+    AFx.DelayMix01 := 0.22;
+    AFx.DelaySync := '1/8d';
+    AFx.DelayFeedback01 := 0.32;
+    AFx.DelayPingPong01 := 0.65;
+    AFx.ReverbMix01 := 0.32;
+    AFx.ReverbDecaySec := 2.85;
+    AFx.ReverbPreDelayMs := 48.0;
+    AFx.ReverbDuck01 := 0.72;
+    AFx.StereoWidth01 := 1.25;
+  end
+  else if K = 'desert_slapback' then
+  begin
+    AFx.HighPassHz := 115.0;
+    AFx.PresenceBoostDb := 3.2;
+    AFx.AirBoostDb := 0.8;
+    AFx.DeEss01 := 0.22;
+    AFx.CompAmount01 := 0.58;
+    AFx.Drive01 := 0.42;
+    AFx.DelayMix01 := 0.28;
+    AFx.DelayMs := 118.0;
+    AFx.DelaySync := 'off';
+    AFx.DelayFeedback01 := 0.22;
+    AFx.DelayPingPong01 := 0.30;
+    AFx.ReverbMix01 := 0.16;
+    AFx.ReverbDecaySec := 1.35;
+    AFx.ReverbPreDelayMs := 26.0;
+    AFx.ReverbDuck01 := 0.60;
+    AFx.StereoWidth01 := 1.08;
+  end
+  else if K = 'dreamy_hall' then
+  begin
+    AFx.HighPassHz := 95.0;
+    AFx.PresenceBoostDb := 1.6;
+    AFx.AirBoostDb := 2.8;
+    AFx.DeEss01 := 0.35;
+    AFx.CompAmount01 := 0.48;
+    AFx.Drive01 := 0.08;
+    AFx.DelayMix01 := 0.24;
+    AFx.DelaySync := '1/8';
+    AFx.DelayFeedback01 := 0.38;
+    AFx.DelayPingPong01 := 0.78;
+    AFx.ReverbMix01 := 0.42;
+    AFx.ReverbDecaySec := 3.80;
+    AFx.ReverbPreDelayMs := 42.0;
+    AFx.ReverbDuck01 := 0.62;
+    AFx.ReverbShimmer01 := 0.22;
+    AFx.StereoWidth01 := 1.32;
+  end
+  else if K = 'gritty_megaphone' then
+  begin
+    AFx.HighPassHz := 320.0;
+    AFx.PresenceBoostDb := 6.5;
+    AFx.AirBoostDb := -3.5;
+    AFx.DeEss01 := 0.15;
+    AFx.CompAmount01 := 0.82;
+    AFx.Drive01 := 0.78;
+    AFx.DelayMix01 := 0.18;
+    AFx.DelayMs := 92.0;
+    AFx.DelaySync := 'off';
+    AFx.DelayFeedback01 := 0.20;
+    AFx.DelayPingPong01 := 0.20;
+    AFx.ReverbMix01 := 0.15;
+    AFx.ReverbDecaySec := 0.85;
+    AFx.ReverbPreDelayMs := 16.0;
+    AFx.ReverbDuck01 := 0.45;
+    AFx.StereoWidth01 := 0.85;
+  end
+  else if K = 'space_echo' then
+  begin
+    AFx.HighPassHz := 105.0;
+    AFx.PresenceBoostDb := 2.8;
+    AFx.AirBoostDb := 2.0;
+    AFx.DeEss01 := 0.28;
+    AFx.CompAmount01 := 0.56;
+    AFx.Drive01 := 0.32;
+    AFx.DelayMix01 := 0.36;
+    AFx.DelaySync := '1/8d';
+    AFx.DelayFeedback01 := 0.48;
+    AFx.DelayPingPong01 := 0.85;
+    AFx.ReverbMix01 := 0.30;
+    AFx.ReverbDecaySec := 3.10;
+    AFx.ReverbPreDelayMs := 46.0;
+    AFx.ReverbDuck01 := 0.70;
+    AFx.ReverbShimmer01 := 0.16;
+    AFx.StereoWidth01 := 1.30;
+  end
+  else
+  begin
+    AFx := DefaultOpenMicVocalFx;
+    Result := False;
+  end;
+end;
+
+procedure ApplyVocalFxJsonOverrides(var AFx: TOpenMicVocalFx; const AObj: TJSONObject);
+var
+  LSync: String;
+begin
+  if AObj = nil then Exit;
+  if AObj.Find('enabled') <> nil then AFx.Enabled := AObj.Get('enabled', AFx.Enabled)
+  else AFx.Enabled := True;
+  if AObj.Find('highpass_hz') <> nil then AFx.HighPassHz := ClampD(AObj.Get('highpass_hz', AFx.HighPassHz), 20.0, 400.0);
+  if AObj.Find('presence_boost_db') <> nil then AFx.PresenceBoostDb := ClampD(AObj.Get('presence_boost_db', AFx.PresenceBoostDb), -6.0, 9.0);
+  if AObj.Find('air_boost_db') <> nil then AFx.AirBoostDb := ClampD(AObj.Get('air_boost_db', AFx.AirBoostDb), -4.0, 6.0);
+  if AObj.Find('deess') <> nil then AFx.DeEss01 := ClampD(AObj.Get('deess', AFx.DeEss01), 0.0, 1.0);
+  if AObj.Find('comp_amount') <> nil then AFx.CompAmount01 := ClampD(AObj.Get('comp_amount', AFx.CompAmount01), 0.0, 1.0);
+  if AObj.Find('drive') <> nil then AFx.Drive01 := ClampD(AObj.Get('drive', AFx.Drive01), 0.0, 1.0);
+  if AObj.Find('delay_mix') <> nil then AFx.DelayMix01 := ClampD(AObj.Get('delay_mix', AFx.DelayMix01), 0.0, 0.75);
+  if AObj.Find('delay_ms') <> nil then AFx.DelayMs := ClampD(AObj.Get('delay_ms', AFx.DelayMs), 25.0, 900.0);
+  if AObj.Find('delay_sync') <> nil then
+  begin
+    LSync := LowerCase(Trim(AObj.Get('delay_sync', 'off')));
+    if (LSync = '1/16') or (LSync = '1/8') or (LSync = '1/8d') or (LSync = '1/4') then
+      AFx.DelaySync := LSync
+    else
+      AFx.DelaySync := 'off';
+  end;
+  if AObj.Find('delay_feedback') <> nil then AFx.DelayFeedback01 := ClampD(AObj.Get('delay_feedback', AFx.DelayFeedback01), 0.0, 0.78);
+  if AObj.Find('delay_ping_pong') <> nil then AFx.DelayPingPong01 := ClampD(AObj.Get('delay_ping_pong', AFx.DelayPingPong01), 0.0, 1.0);
+  if AObj.Find('reverb_mix') <> nil then AFx.ReverbMix01 := ClampD(AObj.Get('reverb_mix', AFx.ReverbMix01), 0.0, 0.75);
+  if AObj.Find('reverb_decay_sec') <> nil then AFx.ReverbDecaySec := ClampD(AObj.Get('reverb_decay_sec', AFx.ReverbDecaySec), 0.3, 6.5);
+  if AObj.Find('reverb_predelay_ms') <> nil then AFx.ReverbPreDelayMs := ClampD(AObj.Get('reverb_predelay_ms', AFx.ReverbPreDelayMs), 0.0, 120.0);
+  if AObj.Find('reverb_duck') <> nil then AFx.ReverbDuck01 := ClampD(AObj.Get('reverb_duck', AFx.ReverbDuck01), 0.0, 0.95);
+  if AObj.Find('reverb_shimmer') <> nil then AFx.ReverbShimmer01 := ClampD(AObj.Get('reverb_shimmer', AFx.ReverbShimmer01), 0.0, 0.60);
+  if AObj.Find('stereo_width') <> nil then AFx.StereoWidth01 := ClampD(AObj.Get('stereo_width', AFx.StereoWidth01), 0.0, 1.50);
+end;
+
+function EncodeOpenMicVocalFxJSON(const AFx: TOpenMicVocalFx): TJSONObject;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('enabled', AFx.Enabled);
+  Result.Add('preset_id', AFx.PresetId);
+  Result.Add('highpass_hz', Round2(AFx.HighPassHz));
+  Result.Add('presence_boost_db', Round2(AFx.PresenceBoostDb));
+  Result.Add('air_boost_db', Round2(AFx.AirBoostDb));
+  Result.Add('deess', Round2(AFx.DeEss01));
+  Result.Add('comp_amount', Round2(AFx.CompAmount01));
+  Result.Add('drive', Round2(AFx.Drive01));
+  Result.Add('delay_mix', Round2(AFx.DelayMix01));
+  Result.Add('delay_ms', Round2(AFx.DelayMs));
+  Result.Add('delay_sync', AFx.DelaySync);
+  Result.Add('delay_feedback', Round2(AFx.DelayFeedback01));
+  Result.Add('delay_ping_pong', Round2(AFx.DelayPingPong01));
+  Result.Add('reverb_mix', Round2(AFx.ReverbMix01));
+  Result.Add('reverb_decay_sec', Round2(AFx.ReverbDecaySec));
+  Result.Add('reverb_predelay_ms', Round2(AFx.ReverbPreDelayMs));
+  Result.Add('reverb_duck', Round2(AFx.ReverbDuck01));
+  Result.Add('reverb_shimmer', Round2(AFx.ReverbShimmer01));
+  Result.Add('stereo_width', Round2(AFx.StereoWidth01));
+end;
+
+function ListOpenMicVocalFxPresetsJSON: TJSONArray;
+const
+  CNames: array[0..7] of String = (
+    'dry', 'intimate_studio', 'rock_plate', 'arena_rock',
+    'desert_slapback', 'dreamy_hall', 'gritty_megaphone', 'space_echo');
+  CDescs: array[0..7] of String = (
+    'Unprocessed dry vocal stem (bypass all vocal FX)',
+    'Clean studio voice: gentle 2.9 kHz presence, optical leveler, tight room reverb',
+    'Classic rock vocal plate: upfront compression, warm grit, ducked plate reverb & short slap',
+    'Big stadium chorus: strong presence, dotted-8th stereo echo & long ducked hall reverb',
+    'Stoner/desert rock tape slapback (118 ms), warm tube saturation & tight dry-forward room',
+    'Chillwave/shoegaze dreamy hall: airy top shelf, 8th ping-pong echo & subtle shimmer bloom',
+    'Band-limited saturated lo-fi/megaphone rock grit (320 Hz HPF + strong presence & drive)',
+    'Psychedelic space rock dotted-8th ping-pong tape echo + wide ducked bloom reverb');
+var
+  I: Integer;
+  LFx: TOpenMicVocalFx;
+  LRow: TJSONObject;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(CNames) do
+  begin
+    TryFindOpenMicVocalFxPreset(CNames[I], LFx);
+    LRow := EncodeOpenMicVocalFxJSON(LFx);
+    LRow.Add('description', CDescs[I]);
+    Result.Add(LRow);
+  end;
+end;
+
+procedure ApplyOpenMicVocalFxStereo(var ASamples: TPhysFloatSamples;
+  const AFrameCount: Int64; const ASampleRate: Integer;
+  const ATempoBpm: Double; const AFx: TOpenMicVocalFx);
+var
+  LHpf, LPres, LAir, LDeEss: TBiquadFilter;
+  LS: TBiquadSettings;
+  LEcho: TTapeEchoEffect;
+  LReverb: TBloomReverbEffect;
+  LDelayMs, LBeatMs, LDriveG, LCompAtk, LCompRel, LCompEnv, LThresh, LRatio: Double;
+  LMakeup, LPeak, LGainRed, LInL, LInR, LOutL, LOutR, LMid, LSide: Double;
+  I: Int64;
+begin
+  if (not AFx.Enabled) or (AFrameCount <= 0) or (Length(ASamples) < SizeInt(AFrameCount) * 2) then
+    Exit;
+
+  LHpf := nil; LPres := nil; LAir := nil; LDeEss := nil;
+  LEcho := nil; LReverb := nil;
+  try
+    if AFx.HighPassHz > 25.0 then
+    begin
+      LS := DefaultBiquadSettings;
+      LS.Kind := bkHighPass;
+      LS.FrequencyHz := ClampD(AFx.HighPassHz, 25.0, 400.0);
+      LS.Q := 0.707;
+      LHpf := TBiquadFilter.Create(ASampleRate, LS, 2);
+    end;
+    if Abs(AFx.PresenceBoostDb) > 0.05 then
+    begin
+      LS := DefaultBiquadSettings;
+      LS.Kind := bkPeak;
+      LS.FrequencyHz := 2900.0;
+      LS.Q := 1.15;
+      LS.GainDb := ClampD(AFx.PresenceBoostDb, -6.0, 9.0);
+      LPres := TBiquadFilter.Create(ASampleRate, LS, 2);
+    end;
+    if Abs(AFx.AirBoostDb) > 0.05 then
+    begin
+      LS := DefaultBiquadSettings;
+      LS.Kind := bkHighShelf;
+      LS.FrequencyHz := 9500.0;
+      LS.Q := 0.707;
+      LS.GainDb := ClampD(AFx.AirBoostDb, -4.0, 6.0);
+      LAir := TBiquadFilter.Create(ASampleRate, LS, 2);
+    end;
+    if AFx.DeEss01 > 0.02 then
+    begin
+      LS := DefaultBiquadSettings;
+      LS.Kind := bkPeak;
+      LS.FrequencyHz := 6800.0;
+      LS.Q := 2.4;
+      LS.GainDb := -5.5 * ClampD(AFx.DeEss01, 0.0, 1.0);
+      LDeEss := TBiquadFilter.Create(ASampleRate, LS, 2);
+    end;
+
+    if AFx.DelayMix01 > 0.005 then
+    begin
+      LBeatMs := 60000.0 / ClampD(ATempoBpm, 35.0, 260.0);
+      if AFx.DelaySync = '1/16' then LDelayMs := LBeatMs * 0.25
+      else if AFx.DelaySync = '1/8' then LDelayMs := LBeatMs * 0.5
+      else if AFx.DelaySync = '1/8d' then LDelayMs := LBeatMs * 0.75
+      else if AFx.DelaySync = '1/4' then LDelayMs := LBeatMs
+      else LDelayMs := AFx.DelayMs;
+      LDelayMs := ClampD(LDelayMs, 25.0, 950.0);
+      LEcho := TTapeEchoEffect.Create(ASampleRate, LDelayMs,
+        ClampD(AFx.DelayFeedback01, 0.0, 0.78),
+        ClampD(AFx.DelayPingPong01, 0.0, 1.0),
+        4600.0, 240.0, 0.15, ClampD(0.15 + AFx.Drive01 * 0.35, 0.0, 0.8),
+        ClampD(AFx.DelayMix01, 0.0, 0.75));
+    end;
+
+    if AFx.ReverbMix01 > 0.005 then
+    begin
+      LReverb := TBloomReverbEffect.Create(ASampleRate,
+        ClampD(AFx.ReverbDecaySec, 0.3, 6.5),
+        ClampD(AFx.ReverbPreDelayMs, 0.0, 120.0),
+        0.38, 220.0,
+        ClampD(AFx.ReverbDuck01, 0.0, 0.85),
+        160.0,
+        ClampD(AFx.ReverbShimmer01, 0.0, 0.60),
+        ClampD(AFx.StereoWidth01, 0.2, 1.0),
+        ClampD(AFx.ReverbMix01, 0.0, 0.75));
+    end;
+
+    LCompAtk := Exp(-1.0 / Max(1.0, ASampleRate * 0.008));
+    LCompRel := Exp(-1.0 / Max(1.0, ASampleRate * 0.140));
+    LCompEnv := 0.0;
+    LThresh := 0.28 - 0.18 * ClampD(AFx.CompAmount01, 0.0, 1.0);
+    LRatio := 1.0 + 4.5 * ClampD(AFx.CompAmount01, 0.0, 1.0);
+    LMakeup := 1.0 + 0.65 * ClampD(AFx.CompAmount01, 0.0, 1.0);
+    LDriveG := 1.0 + 3.2 * ClampD(AFx.Drive01, 0.0, 1.0);
+
+    for I := 0 to AFrameCount - 1 do
+    begin
+      LInL := Double(ASamples[SizeInt(I) * 2]);
+      LInR := Double(ASamples[SizeInt(I) * 2 + 1]);
+
+      if LHpf <> nil then begin LHpf.ProcessStereo(LInL, LInR, LOutL, LOutR); LInL := LOutL; LInR := LOutR; end;
+      if LPres <> nil then begin LPres.ProcessStereo(LInL, LInR, LOutL, LOutR); LInL := LOutL; LInR := LOutR; end;
+      if LAir <> nil then begin LAir.ProcessStereo(LInL, LInR, LOutL, LOutR); LInL := LOutL; LInR := LOutR; end;
+      if LDeEss <> nil then begin LDeEss.ProcessStereo(LInL, LInR, LOutL, LOutR); LInL := LOutL; LInR := LOutR; end;
+
+      { Smooth optical vocal compressor }
+      if AFx.CompAmount01 > 0.01 then
+      begin
+        LPeak := Max(Abs(LInL), Abs(LInR));
+        if LPeak > LCompEnv then LCompEnv := LCompAtk * LCompEnv + (1.0 - LCompAtk) * LPeak
+        else LCompEnv := LCompRel * LCompEnv + (1.0 - LCompRel) * LPeak;
+        if LCompEnv > LThresh then
+          LGainRed := (LThresh + (LCompEnv - LThresh) / LRatio) / Max(1E-6, LCompEnv)
+        else
+          LGainRed := 1.0;
+        LInL := LInL * LGainRed * LMakeup;
+        LInR := LInR * LGainRed * LMakeup;
+      end;
+
+      { Warm analog tube/tape vocal saturation }
+      if AFx.Drive01 > 0.01 then
+      begin
+        LInL := Tanh(LInL * LDriveG) / Tanh(LDriveG);
+        LInR := Tanh(LInR * LDriveG) / Tanh(LDriveG);
+      end;
+
+      { Stereo tape delay -> ducked studio FDN bloom reverb }
+      if LEcho <> nil then begin LEcho.Process(LInL, LInR, LOutL, LOutR); LInL := LOutL; LInR := LOutR; end;
+      if LReverb <> nil then begin LReverb.Process(LInL, LInR, LOutL, LOutR); LInL := LOutL; LInR := LOutR; end;
+
+      { Mid/Side stereo width adjustment }
+      if Abs(AFx.StereoWidth01 - 1.0) > 0.01 then
+      begin
+        LMid := 0.5 * (LInL + LInR);
+        LSide := 0.5 * (LInL - LInR) * ClampD(AFx.StereoWidth01, 0.0, 1.5);
+        LInL := LMid + LSide;
+        LInR := LMid - LSide;
+      end;
+
+      ASamples[SizeInt(I) * 2] := Single(SoftLimit(LInL));
+      ASamples[SizeInt(I) * 2 + 1] := Single(SoftLimit(LInR));
+    end;
+  finally
+    LReverb.Free;
+    LEcho.Free;
+    LDeEss.Free;
+    LAir.Free;
+    LPres.Free;
+    LHpf.Free;
+  end;
+end;
+
 function DefaultOpenMicPartScore(const ARoleId: String): TOpenMicPartScore;
 begin
   Result := Default(TOpenMicPartScore);
@@ -304,6 +775,7 @@ begin
   Result.UsePhysicalDrums := True;
   Result.ToneRig := DefaultRoleToneRig;
   Result.DrumRig := DefaultPhysicalDrumRig;
+  Result.VocalFx := DefaultOpenMicVocalFx;
   Result.GainDb := 0.0;
   Result.Pan := 0.0;
   if Result.RoleId = 'harmony' then Result.Pan := -0.35
@@ -673,6 +1145,33 @@ begin
     end;
   end;
 
+  { Vocal Post-Processing FX: accepts vocal_fx_preset string OR vocal_fx JSON object }
+  LPreset := Trim(AObj.Get('vocal_fx_preset', ''));
+  LData := AObj.Find('vocal_fx');
+  if LData <> nil then
+  begin
+    if LData.JSONType = jtString then
+      LPreset := Trim(LData.AsString)
+    else if LData.JSONType = jtObject then
+    begin
+      LRigObj := TJSONObject(LData);
+      if Trim(LRigObj.Get('preset_id', '')) <> '' then
+        LPreset := Trim(LRigObj.Get('preset_id', ''));
+      if (LPreset <> '') and TryFindOpenMicVocalFxPreset(LPreset, Result.VocalFx) then
+        Result.VocalFxPresetId := LPreset;
+      ApplyVocalFxJsonOverrides(Result.VocalFx, LRigObj);
+      Result.HasVocalFx := Result.VocalFx.Enabled;
+    end;
+  end;
+  if (LPreset <> '') and (not Result.HasVocalFx) then
+  begin
+    if TryFindOpenMicVocalFxPreset(LPreset, Result.VocalFx) then
+    begin
+      Result.VocalFxPresetId := LPreset;
+      Result.HasVocalFx := Result.VocalFx.Enabled;
+    end;
+  end;
+
   { Pitched Note Events }
   LData := AObj.Find('notes');
   if (LData <> nil) and (LData.JSONType = jtArray) then
@@ -823,6 +1322,9 @@ begin
   Result.Add('drum_rig_preset', APart.DrumRigPresetId);
   if APart.HasCustomDrumRig then
     Result.Add('drum_rig', EncodeDrumRigCompactJSON(APart.DrumRig));
+  Result.Add('vocal_fx_preset', APart.VocalFxPresetId);
+  if APart.HasVocalFx then
+    Result.Add('vocal_fx', EncodeOpenMicVocalFxJSON(APart.VocalFx));
   if APart.ExternalWavPath <> '' then
   begin
     Result.Add('external_wav_path', APart.ExternalWavPath);
@@ -1014,11 +1516,21 @@ begin
     end;
     AResult.Active := True;
     AResult.EventCount := 1;
-    AResult.EngineUsed := 'external_wav';
+    if APart.HasVocalFx and APart.VocalFx.Enabled then
+    begin
+      ApplyOpenMicVocalFxStereo(AResult.Samples, ATotalFrames, LRate, ATimebase.TempoBpm, APart.VocalFx);
+      AResult.EngineUsed := 'external_wav+vocal_fx:' + APart.VocalFx.PresetId;
+    end
+    else
+      AResult.EngineUsed := 'external_wav';
     ComputeStemStatsAndGainPan(AResult.Samples, ATotalFrames, APart.GainDb, APart.Pan,
       AResult.PeakDbFs, AResult.RmsDbFs);
-    AResult.Summary := Format('External WAV stem (%s, %.1f dBFS peak)',
-      [ExtractFileName(APart.ExternalWavPath), AResult.PeakDbFs]);
+    if APart.HasVocalFx and APart.VocalFx.Enabled then
+      AResult.Summary := Format('External WAV stem (%s + Vocal FX "%s", %.1f dBFS peak)',
+        [ExtractFileName(APart.ExternalWavPath), APart.VocalFx.PresetId, AResult.PeakDbFs])
+    else
+      AResult.Summary := Format('External WAV stem (%s, %.1f dBFS peak)',
+        [ExtractFileName(APart.ExternalWavPath), AResult.PeakDbFs]);
   finally
     LResamp.Free;
     LRawClip.Free;
@@ -1255,6 +1767,8 @@ begin
       if APart.HasCustomToneRig and IsRoleToneRigActive(APart.ToneRig) then
         ApplyToneRigPostChainToStereoSamples(AResult.Samples, Integer(LTotalFrames),
           LRate, APart.ToneRig, False);
+      if APart.HasVocalFx and APart.VocalFx.Enabled then
+        ApplyOpenMicVocalFxStereo(AResult.Samples, LTotalFrames, LRate, ATimebase.TempoBpm, APart.VocalFx);
       AResult.Active := True;
     end;
     AResult.EventCount := Length(APart.Notes);
@@ -1285,7 +1799,21 @@ var
   LBarActive: array of Boolean;
   LBassStepOnset: array of Boolean;
   LKickTotal, LKickLocked, LActiveBars, LIdx, LDiff, LPcDiff, LClashCap: Integer;
-  LStepIdx: Integer;
+  LStepIdx, LVocLocked, LVocExCap: Integer;
+  LStepSec, LBestGrid, LGridErrSteps, LGridErrMs, LVocErrSum: Double;
+
+  function NearestCleanStep16(const AStep: Double): Double;
+  var
+    LN16, LNTrip, D16, DTrip: Double;
+  begin
+    { Clean 16th-note grid (0, 1, 2, ..., 15) OR clean 8th-note triplet grid (k * 4/3) }
+    LN16 := Round(AStep);
+    LNTrip := Round(AStep * 0.75) * (4.0 / 3.0);
+    D16 := Abs(AStep - LN16);
+    DTrip := Abs(AStep - LNTrip);
+    if (DTrip + 0.05) < D16 then Result := LNTrip
+    else Result := LN16;
+  end;
 
   procedure AddFlag(const AFlag: String);
   var
@@ -1327,6 +1855,8 @@ begin
   LMaxVel := 0;
   LKickTotal := 0;
   LKickLocked := 0;
+  LVocLocked := 0;
+  LVocErrSum := 0.0;
 
   for P := 0 to High(AParts) do
   begin
@@ -1342,6 +1872,32 @@ begin
       if AParts[P].Notes[I].Velocity > LMaxVel then LMaxVel := AParts[P].Notes[I].Velocity;
       B := ClampI(AParts[P].Notes[I].Bar - 1, 0, LBars - 1);
       LBarActive[B] := True;
+      if NormalizeOpenMicRoleId(AParts[P].RoleId) = 'vocal' then
+      begin
+        Inc(Result.VocalNoteCount);
+        LStepSec := (60.0 / OpenMicTempoAtBar(ATimebase, AParts[P].Notes[I].Bar)) * 0.25;
+        LBestGrid := NearestCleanStep16(AParts[P].Notes[I].Step16);
+        LGridErrSteps := Abs(AParts[P].Notes[I].Step16 - LBestGrid);
+        LGridErrMs := LGridErrSteps * LStepSec * 1000.0;
+        LVocErrSum := LVocErrSum + LGridErrMs;
+        if LGridErrMs > Result.VocalMaxGridErrorMs then Result.VocalMaxGridErrorMs := LGridErrMs;
+        if LGridErrMs <= 25.0 then
+          Inc(LVocLocked)
+        else
+        begin
+          Inc(Result.VocalOffGridCount);
+          if Length(Result.VocalOffGridExamples) < 8 then
+          begin
+            LVocExCap := Length(Result.VocalOffGridExamples);
+            SetLength(Result.VocalOffGridExamples, LVocExCap + 1);
+            Result.VocalOffGridExamples[LVocExCap].Bar := AParts[P].Notes[I].Bar;
+            Result.VocalOffGridExamples[LVocExCap].Step16 := Round2(AParts[P].Notes[I].Step16);
+            Result.VocalOffGridExamples[LVocExCap].NearestStep16 := Round2(LBestGrid);
+            Result.VocalOffGridExamples[LVocExCap].ErrorMs := Round2(LGridErrMs);
+            Result.VocalOffGridExamples[LVocExCap].Lyric := AParts[P].Notes[I].Lyric;
+          end;
+        end;
+      end;
       LStepIdx := B * LStepsPerBar + ClampI(Round(AParts[P].Notes[I].Step16), 0, LStepsPerBar - 1);
       if (LStepIdx >= 0) and (LStepIdx < LTotalSteps) then
       begin
@@ -1415,21 +1971,33 @@ begin
   else
     Result.DynamicSpanVel := 0;
 
+  if Result.VocalNoteCount > 0 then
+  begin
+    Result.VocalGridLockPct := Round2(100.0 * LVocLocked / Result.VocalNoteCount);
+    Result.VocalMeanGridErrorMs := Round2(LVocErrSum / Result.VocalNoteCount);
+    Result.VocalMaxGridErrorMs := Round2(Result.VocalMaxGridErrorMs);
+  end;
+
   if Result.HarmonicClashCount > 4 then AddFlag('cross_part_minor2nd_clashes');
   if (LKickTotal >= 4) and (Result.BassKickLockPct < 35.0) then AddFlag('low_bass_kick_pocket_lock');
   if Result.BarCoveragePct < 60.0 then AddFlag('incomplete_bar_coverage');
   if (Result.TotalNoteEvents >= 16) and (Result.DynamicSpanVel < 12) then AddFlag('flat_velocity_dynamics');
+  if (Result.VocalNoteCount >= 4) and ((Result.VocalGridLockPct < 70.0) or (Result.VocalMeanGridErrorMs > 25.0)) then
+    AddFlag('vocal_off_grid_phrasing');
 
   Result.Summary := Format(
     '%d active role(s), %d notes, %d drum hits | bar coverage %.0f%% | bass-kick lock %.0f%% | %d harmonic clash(es) | vel span %d',
     [Result.ActiveRoles, Result.TotalNoteEvents, Result.TotalDrumEvents,
      Result.BarCoveragePct, Result.BassKickLockPct, Result.HarmonicClashCount,
      Result.DynamicSpanVel]);
+  if Result.VocalNoteCount > 0 then
+    Result.Summary := Result.Summary + Format(' | vocal grid lock %.0f%% (mean err %.0f ms, %d off-grid)',
+      [Result.VocalGridLockPct, Result.VocalMeanGridErrorMs, Result.VocalOffGridCount]);
 end;
 
 function EncodeOpenMicCrossPartAuditJSON(const AAudit: TOpenMicCrossPartAudit): TJSONObject;
 var
-  LClashes, LFlags: TJSONArray;
+  LClashes, LFlags, LVocOff: TJSONArray;
   LItem: TJSONObject;
   I: Integer;
 begin
@@ -1442,7 +2010,25 @@ begin
   Result.Add('bass_kick_lock_pct', Round2(AAudit.BassKickLockPct));
   Result.Add('bar_coverage_pct', Round2(AAudit.BarCoveragePct));
   Result.Add('dynamic_span_vel', AAudit.DynamicSpanVel);
+  Result.Add('vocal_note_count', AAudit.VocalNoteCount);
+  Result.Add('vocal_grid_lock_pct', Round2(AAudit.VocalGridLockPct));
+  Result.Add('vocal_off_grid_count', AAudit.VocalOffGridCount);
+  Result.Add('vocal_mean_grid_error_ms', Round2(AAudit.VocalMeanGridErrorMs));
+  Result.Add('vocal_max_grid_error_ms', Round2(AAudit.VocalMaxGridErrorMs));
   Result.Add('summary', AAudit.Summary);
+
+  LVocOff := TJSONArray.Create;
+  for I := 0 to High(AAudit.VocalOffGridExamples) do
+  begin
+    LItem := TJSONObject.Create;
+    LItem.Add('bar', AAudit.VocalOffGridExamples[I].Bar);
+    LItem.Add('step16', Round2(AAudit.VocalOffGridExamples[I].Step16));
+    LItem.Add('nearest_clean_step16', Round2(AAudit.VocalOffGridExamples[I].NearestStep16));
+    LItem.Add('error_ms', Round2(AAudit.VocalOffGridExamples[I].ErrorMs));
+    LItem.Add('lyric', AAudit.VocalOffGridExamples[I].Lyric);
+    LVocOff.Add(LItem);
+  end;
+  Result.Add('vocal_off_grid_examples', LVocOff);
 
   LClashes := TJSONArray.Create;
   for I := 0 to High(AAudit.Clashes) do
@@ -1464,6 +2050,215 @@ begin
   for I := 0 to High(AAudit.Flags) do
     LFlags.Add(AAudit.Flags[I]);
   Result.Add('flags', LFlags);
+end;
+
+function AuditOpenMicVocalAudioSyncJSON(const AVocalPart: TOpenMicPartScore;
+  const ATimebase: TOpenMicTimebase;
+  const AVocalSamples, ABackingSamples: TPhysFloatSamples;
+  const AFrameCount: Int64): TJSONObject;
+var
+  LRate, LHopFrames, LHops, H, I, J, W0, W1, LBestPeakH, LOnsetH: Integer;
+  LActiveSlots, LSilentSlots, LAudioGridLocked, LMeasuredCnt, LPresSamples: Integer;
+  LRms: array of Double;
+  LDeltas: array of Double;
+  LScoredMs, LDurMs, LPeakVal, LThresh, LMeasuredOnsetMs, LMeasuredPeakMs: Double;
+  LDeltaMs, LGridStepMs, LNearestGridMs, LAudioGridErrMs, LGridErrSum, LMedianDelta: Double;
+  LSumSq, LVal, LTmp, LVocPresSum, LBackPresSum, LPresSnrDb, LSuggestOffset: Double;
+  LSlotsArr, LFlagsArr: TJSONArray;
+  LSlotObj: TJSONObject;
+  LBpVoc, LBpBack: TBiquadFilter;
+  LBpSet: TBiquadSettings;
+  LHasBacking: Boolean;
+  F, F0, F1: Int64;
+begin
+  Result := TJSONObject.Create;
+  LRate := Max(8000, ATimebase.SampleRate);
+  LHopFrames := Max(64, Round(LRate * 0.010)); { 10 ms hop }
+  if (AFrameCount <= 0) or (Length(AVocalSamples) < SizeInt(AFrameCount) * 2) then
+  begin
+    Result.Add('available', False);
+    Exit;
+  end;
+
+  LHops := Integer(AFrameCount div LHopFrames);
+  SetLength(LRms, LHops);
+  for H := 0 to LHops - 1 do
+  begin
+    LSumSq := 0.0;
+    F0 := Int64(H) * LHopFrames;
+    for I := 0 to LHopFrames - 1 do
+    begin
+      LVal := 0.5 * (Double(AVocalSamples[SizeInt(F0 + I) * 2]) +
+                     Double(AVocalSamples[SizeInt(F0 + I) * 2 + 1]));
+      LSumSq := LSumSq + LVal * LVal;
+    end;
+    LRms[H] := Sqrt(LSumSq / LHopFrames);
+  end;
+
+  LHasBacking := (Length(ABackingSamples) >= SizeInt(AFrameCount) * 2);
+  LBpSet := DefaultBiquadSettings;
+  LBpSet.Kind := bkBandPass;
+  LBpSet.FrequencyHz := 2200.0; { 1-4 kHz vocal intelligibility presence band }
+  LBpSet.Q := 0.85;
+  LBpVoc := TBiquadFilter.Create(LRate, LBpSet, 1);
+  LBpBack := TBiquadFilter.Create(LRate, LBpSet, 1);
+  LSlotsArr := TJSONArray.Create;
+  LFlagsArr := TJSONArray.Create;
+  try
+    LActiveSlots := 0;
+    LSilentSlots := 0;
+    LAudioGridLocked := 0;
+    LMeasuredCnt := 0;
+    LGridErrSum := 0.0;
+    LVocPresSum := 0.0;
+    LBackPresSum := 0.0;
+    LPresSamples := 0;
+    SetLength(LDeltas, Length(AVocalPart.Notes));
+
+    for I := 0 to High(AVocalPart.Notes) do
+    begin
+      if AVocalPart.Notes[I].OnsetMs >= 0.0 then
+        LScoredMs := AVocalPart.Notes[I].OnsetMs
+      else
+        LScoredMs := OpenMicBarStepToSeconds(ATimebase, AVocalPart.Notes[I].Bar,
+          AVocalPart.Notes[I].Step16) * 1000.0;
+      LGridStepMs := (60000.0 / OpenMicTempoAtBar(ATimebase, AVocalPart.Notes[I].Bar)) * 0.25;
+      if AVocalPart.Notes[I].DurationMs > 0.0 then
+        LDurMs := AVocalPart.Notes[I].DurationMs
+      else
+        LDurMs := Max(80.0, AVocalPart.Notes[I].DurationSteps * LGridStepMs);
+
+      W0 := ClampI(Round((LScoredMs - 220.0) / 10.0), 0, LHops - 1);
+      W1 := ClampI(Round((LScoredMs + Min(LDurMs, 700.0) + 120.0) / 10.0), W0, LHops - 1);
+      LPeakVal := 0.0;
+      LBestPeakH := W0;
+      for H := W0 to W1 do
+        if LRms[H] > LPeakVal then
+        begin
+          LPeakVal := LRms[H];
+          LBestPeakH := H;
+        end;
+
+      LSlotObj := TJSONObject.Create;
+      LSlotObj.Add('bar', AVocalPart.Notes[I].Bar);
+      LSlotObj.Add('step16', Round2(AVocalPart.Notes[I].Step16));
+      LSlotObj.Add('lyric', AVocalPart.Notes[I].Lyric);
+      LSlotObj.Add('scored_ms', Round2(LScoredMs));
+
+      if LPeakVal < 0.012 then
+      begin
+        Inc(LSilentSlots);
+        LSlotObj.Add('silent', True);
+        LSlotObj.Add('peak_dbfs', Round2(LinToDbFs(LPeakVal)));
+      end
+      else
+      begin
+        Inc(LActiveSlots);
+        { Walk backward from peak to locate acoustic consonant/vowel onset (28% of slot peak) }
+        LThresh := Max(0.012, LPeakVal * 0.28);
+        LOnsetH := LBestPeakH;
+        while (LOnsetH > W0) and (LRms[LOnsetH - 1] >= LThresh) do
+          Dec(LOnsetH);
+        LMeasuredOnsetMs := LOnsetH * 10.0;
+        LMeasuredPeakMs := LBestPeakH * 10.0;
+        LDeltaMs := LMeasuredOnsetMs - LScoredMs;
+        LNearestGridMs := Round(LMeasuredOnsetMs / Max(10.0, LGridStepMs)) * LGridStepMs;
+        LAudioGridErrMs := Abs(LMeasuredOnsetMs - LNearestGridMs);
+
+        LDeltas[LMeasuredCnt] := LDeltaMs;
+        Inc(LMeasuredCnt);
+        LGridErrSum := LGridErrSum + LAudioGridErrMs;
+        if LAudioGridErrMs <= 28.0 then Inc(LAudioGridLocked);
+
+        LSlotObj.Add('silent', False);
+        LSlotObj.Add('measured_onset_ms', Round2(LMeasuredOnsetMs));
+        LSlotObj.Add('measured_peak_ms', Round2(LMeasuredPeakMs));
+        LSlotObj.Add('onset_delta_ms', Round2(LDeltaMs));
+        LSlotObj.Add('audio_grid_error_ms', Round2(LAudioGridErrMs));
+        LSlotObj.Add('peak_dbfs', Round2(LinToDbFs(LPeakVal)));
+
+        { Measure 1-4 kHz vocal presence energy vs backing band during active sung slot }
+        F0 := ClampI(Round((LMeasuredOnsetMs / 1000.0) * LRate), 0, Integer(AFrameCount) - 1);
+        F1 := ClampI(Round(((LMeasuredOnsetMs + Min(LDurMs, 600.0)) / 1000.0) * LRate), F0, Integer(AFrameCount) - 1);
+        LBpVoc.Reset;
+        LBpBack.Reset;
+        for F := F0 to F1 do
+        begin
+          LVal := LBpVoc.Process(0.5 * (Double(AVocalSamples[SizeInt(F) * 2]) +
+                                        Double(AVocalSamples[SizeInt(F) * 2 + 1])));
+          LVocPresSum := LVocPresSum + LVal * LVal;
+          if LHasBacking then
+          begin
+            LVal := LBpBack.Process(0.5 * (Double(ABackingSamples[SizeInt(F) * 2]) +
+                                           Double(ABackingSamples[SizeInt(F) * 2 + 1])));
+            LBackPresSum := LBackPresSum + LVal * LVal;
+          end;
+          Inc(LPresSamples);
+        end;
+      end;
+
+      if LSlotsArr.Count < 32 then
+        LSlotsArr.Add(LSlotObj)
+      else
+        LSlotObj.Free;
+    end;
+
+    { Sort deltas for median systemic onset offset }
+    LMedianDelta := 0.0;
+    if LMeasuredCnt > 0 then
+    begin
+      for I := 0 to LMeasuredCnt - 2 do
+        for J := I + 1 to LMeasuredCnt - 1 do
+          if LDeltas[J] < LDeltas[I] then
+          begin
+            LTmp := LDeltas[I]; LDeltas[I] := LDeltas[J]; LDeltas[J] := LTmp;
+          end;
+      LMedianDelta := LDeltas[LMeasuredCnt div 2];
+    end;
+
+    LSuggestOffset := 0.0;
+    if Abs(LMedianDelta) >= 25.0 then
+      LSuggestOffset := Round((-LMedianDelta) / 5.0) * 5.0;
+
+    if (LPresSamples > 0) and LHasBacking and (LBackPresSum > 1E-12) then
+      LPresSnrDb := 10.0 * Log10(Max(1E-12, LVocPresSum) / LBackPresSum)
+    else
+      LPresSnrDb := 0.0;
+
+    if (LMeasuredCnt >= 4) and ((100.0 * LAudioGridLocked / LMeasuredCnt) < 70.0) then
+      LFlagsArr.Add('vocal_audio_off_grid');
+    if Abs(LMedianDelta) >= 35.0 then
+      LFlagsArr.Add('vocal_systemic_offset_detected');
+    if LSilentSlots > 0 then
+      LFlagsArr.Add('vocal_silent_slots');
+    if LHasBacking and (LPresSamples > 0) and (LPresSnrDb < -2.0) then
+      LFlagsArr.Add('vocal_masked_by_backing');
+
+    Result.Add('available', True);
+    Result.Add('scored_notes', Length(AVocalPart.Notes));
+    Result.Add('measured_active_slots', LActiveSlots);
+    Result.Add('silent_slots', LSilentSlots);
+    Result.Add('median_onset_delta_ms', Round2(LMedianDelta));
+    if LMeasuredCnt > 0 then
+    begin
+      Result.Add('mean_abs_audio_grid_error_ms', Round2(LGridErrSum / LMeasuredCnt));
+      Result.Add('audio_grid_lock_pct', Round2(100.0 * LAudioGridLocked / LMeasuredCnt));
+    end
+    else
+    begin
+      Result.Add('mean_abs_audio_grid_error_ms', 0.0);
+      Result.Add('audio_grid_lock_pct', 0.0);
+    end;
+    Result.Add('suggested_external_offset_ms', Round2(LSuggestOffset));
+    Result.Add('presence_snr_1k_4k_db', Round2(LPresSnrDb));
+    Result.Add('vocal_fx_preset', AVocalPart.VocalFx.PresetId);
+    Result.Add('vocal_fx_enabled', AVocalPart.HasVocalFx and AVocalPart.VocalFx.Enabled);
+    Result.Add('flags', LFlagsArr);
+    Result.Add('slots', LSlotsArr);
+  finally
+    LBpBack.Free;
+    LBpVoc.Free;
+  end;
 end;
 
 end.

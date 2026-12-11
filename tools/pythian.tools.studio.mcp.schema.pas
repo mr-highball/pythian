@@ -33,7 +33,7 @@ uses
 
 const
   StudioMcpServerName = 'pythian-studio-mcp';
-  StudioMcpServerVersion = '63.0.0';
+  StudioMcpServerVersion = '63.3.0';
   StudioMcpProtocolVersion = '2025-03-26';
 
 function BuildStudioMcpInstructions: String;
@@ -970,6 +970,8 @@ begin
   P.Add('drum_hits', PropArrAny('Drum strike events: [{bar, step16, piece (kick|snare|closed_hat|open_hat|tom|rim|ride|clap|cowbell), vel, is_fill, is_peak}]'));
   P.Add('external_wav_path', PropStr('Optional absolute path to external rendered WAV stem (e.g. OpenUtau/DiffSinger vocal stem from E:\pythian-vocals)', []));
   P.Add('external_offset_ms', PropNum('Timing offset ms for external_wav_path (-60000..+60000)'));
+  P.Add('vocal_fx_preset', PropStr('Optional vocal post-processing preset (dry, intimate_studio, rock_plate, arena_rock, desert_slapback, dreamy_hall, gritty_megaphone, space_echo)', ['dry', 'intimate_studio', 'rock_plate', 'arena_rock', 'desert_slapback', 'dreamy_hall', 'gritty_megaphone', 'space_echo']));
+  P.Add('vocal_fx', PropObj('Optional custom vocal post-processing FX chain: {preset_id, highpass_hz, presence_boost_db, air_boost_db, deess, comp_amount, drive, delay_mix, delay_ms, delay_sync (off|1/16|1/8|1/8d|1/4), delay_feedback, delay_ping_pong, reverb_mix, reverb_decay_sec, reverb_predelay_ms, reverb_duck, reverb_shimmer, stereo_width}'));
   P.Add('lyrics', PropStr('Optional full lyric sheet when role_id="vocal"', []));
   P.Add('note', PropStr('Short summary of this take posted to the live Jam Feed', []));
   AddTool(Result, 'openmic_submit_part',
@@ -990,7 +992,7 @@ begin
   P.Add('take', PropInt('Optional take number when auditing a specific role stem'));
   P.Add('window_seconds', PropNum('WAV pattern audit window size in seconds (2..30, default 8)'));
   AddTool(Result, 'openmic_audit_audio',
-    'Run Pythian''s full pure-Pascal WAV pattern & DSP metrics audit (peak/RMS/clipping/beating/spectral balance/timeline) combined with Cross-Part Harmonic Clash & Bass-Kick Pocket Lock auditing.',
+    'Run Pythian''s full pure-Pascal WAV pattern & DSP metrics audit combined with Cross-Part Harmonic Clash, Bass-Kick Pocket Lock, Vocal Grid Lock (off-grid phrasing detection), beat-aligned Vocal Audio Sync (measured onset/peak delta & suggested_external_offset_ms), and 1-4 kHz Vocal Presence SNR vs backing band.',
     MakeSchema(P, ['session_id']), True, False, True);
 
   P := TJSONObject.Create;
@@ -1015,6 +1017,19 @@ begin
   AddTool(Result, 'openmic_mix_control',
     'Adjust live rehearsal mix gain/pan/mute/solo or non-destructively revert any role to an earlier take and rebuild the live rehearsal mix WAV.',
     MakeSchema(P, ['session_id', 'role_id']), False, False, False);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID', []));
+  P.Add('vocal_fx_preset', PropStr('Vocal post-processing preset to load as base', ['dry', 'intimate_studio', 'rock_plate', 'arena_rock', 'desert_slapback', 'dreamy_hall', 'gritty_megaphone', 'space_echo']));
+  P.Add('vocal_fx', PropObj('Custom vocal FX overrides: {enabled, preset_id, highpass_hz, presence_boost_db, air_boost_db, deess, comp_amount, drive, delay_mix, delay_ms, delay_sync (off|1/16|1/8|1/8d|1/4), delay_feedback, delay_ping_pong, reverb_mix, reverb_decay_sec, reverb_predelay_ms, reverb_duck, reverb_shimmer, stereo_width}'));
+  P.Add('external_offset_ms', PropNum('Optional timing alignment trim in ms for external_wav_path (-60000..+60000; use suggested_external_offset_ms from openmic_audit_audio!)'));
+  P.Add('gain_db', PropNum('Optional vocal stem gain trim in dB (-36..+12)'));
+  P.Add('pan', PropNum('Optional vocal stereo pan (-1.0..+1.0)'));
+  P.Add('agent_id', PropStr('Optional agent identifier (defaults to MCP --agent-id)', []));
+  P.Add('note', PropStr('Short note describing this vocal FX pass for the Jam Feed', []));
+  AddTool(Result, 'openmic_set_vocal_fx',
+    'Non-destructively apply or tweak vocal post-processing (EQ, optical compression, warm saturation, BPM-synced tape echo, ducked FDN reverb/shimmer, stereo width) and/or external_offset_ms timing trim on the current vocal take without re-rendering DiffSinger. Creates a revertible new vocal take, updates rehearsal mix, and returns live vocal_sync_audit + 1-4 kHz presence SNR.',
+    MakeSchema(P, ['session_id']), False, False, False);
 
   P := TJSONObject.Create;
   P.Add('session_id', PropStr('Open Mic session ID', []));

@@ -1106,6 +1106,8 @@ begin
 
   if SelEl('openmic-vocal-mode') <> nil then SelEl('openmic-vocal-mode').value := 'off';
   if SelEl('openmic-vocal-writer') <> nil then SelEl('openmic-vocal-writer').value := 'off';
+  if SelEl('openmic-vocal-profile') <> nil then SelEl('openmic-vocal-profile').value := 'auto';
+  if InpEl('openmic-vocal-voice-notes') <> nil then InpEl('openmic-vocal-voice-notes').value := '';
   if TxtEl('openmic-vocal-theme') <> nil then TxtEl('openmic-vocal-theme').value := '';
   if El('openmic-vocal-details') <> nil then El('openmic-vocal-details').setAttribute('hidden', 'hidden');
 
@@ -1176,6 +1178,10 @@ begin
   RebuildAgentSelects(True);
   if SelEl('openmic-vocal-writer') <> nil then
     SelEl('openmic-vocal-writer').value := IfThen(JStr(ASess, 'vocal_writer_agent_id', '') = '', 'off', JStr(ASess, 'vocal_writer_agent_id', ''));
+  if SelEl('openmic-vocal-profile') <> nil then
+    SelEl('openmic-vocal-profile').value := JStr(ASess, 'vocal_voice_profile', 'auto');
+  if InpEl('openmic-vocal-voice-notes') <> nil then
+    InpEl('openmic-vocal-voice-notes').value := JStr(ASess, 'vocal_voice_notes', '');
   if TxtEl('openmic-vocal-theme') <> nil then
     TxtEl('openmic-vocal-theme').value := JStr(ASess, 'vocal_theme_prompt', '');
   if El('openmic-vocal-details') <> nil then
@@ -1718,6 +1724,8 @@ begin
     if LAgent = 'off' then LAgent := '';
     Result['vocal_writer_agent_id'] := LAgent;
   end;
+  if SelEl('openmic-vocal-profile') <> nil then Result['vocal_voice_profile'] := SelEl('openmic-vocal-profile').value;
+  if InpEl('openmic-vocal-voice-notes') <> nil then Result['vocal_voice_notes'] := Trim(InpEl('openmic-vocal-voice-notes').value);
   if TxtEl('openmic-vocal-theme') <> nil then Result['vocal_theme_prompt'] := Trim(TxtEl('openmic-vocal-theme').value);
 
   { Collect selected rule chips + custom rules }

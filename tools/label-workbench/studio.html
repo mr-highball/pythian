@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage, Styles &amp; Open Mic</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=65">
+  <link rel="stylesheet" href="studio.css?v=66">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -2182,6 +2182,26 @@ SOFTWARE.
                     <span>Assigned Vocalist / Lyricist Agent</span>
                     <select id="openmic-vocal-writer" class="om-agent-select" aria-label="Vocalist agent"></select>
                   </label>
+                  <div class="openmic-grid-2">
+                    <label class="openmic-field">
+                      <span>Singer Voice Profile / Register</span>
+                      <select id="openmic-vocal-profile" aria-label="Singer voice profile">
+                        <option value="auto" selected>Auto (Match Genre &amp; Key)</option>
+                        <option value="female_soprano">Female Soprano — Bright &amp; Soaring (D4–A5)</option>
+                        <option value="female_mezzo_rock">Female Mezzo-Rock — Punchy &amp; Gritty (G3–E5)</option>
+                        <option value="female_alto_warm">Female Alto — Warm &amp; Smoky (E3–C5)</option>
+                        <option value="male_tenor_rock">Male Tenor — High Rock Belter (E3–B4)</option>
+                        <option value="male_baritone_deep">Male Baritone — Deep &amp; Commanding (A2–E4)</option>
+                        <option value="male_bass_gravel">Male Bass — Heavy Gravel / Doom (E2–Bb3)</option>
+                        <option value="androgynous_ethereal">Ethereal / Androgynous — Airy &amp; Dreamy (A3–F5)</option>
+                        <option value="duet_call_response">Duet / Call &amp; Response — Dual Register</option>
+                      </select>
+                    </label>
+                    <label class="openmic-field">
+                      <span>Voice Tone &amp; Delivery Notes (Optional)</span>
+                      <input type="text" id="openmic-vocal-voice-notes" maxlength="240" placeholder="e.g. raspy blues grit, dry verses + huge arena reverb chorus">
+                    </label>
+                  </div>
                   <div class="openmic-field">
                     <span>Vocal Theme / Lyric Direction</span>
                     <div class="openmic-chip-bar" id="openmic-vocal-theme-chips">
@@ -3557,7 +3577,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=65"></script>
+  <script src="studio.js?v=66"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

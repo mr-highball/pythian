@@ -192,6 +192,7 @@ type
     function ToolOpenMicAuditAudio(const AArgs: TJSONObject): TJSONObject;
     function ToolOpenMicPostNote(const AArgs: TJSONObject): TJSONObject;
     function ToolOpenMicMixControl(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicSetVocalFx(const AArgs: TJSONObject): TJSONObject;
     function ToolOpenMicRequestPublish(const AArgs: TJSONObject): TJSONObject;
 
     function ReadResourceUri(const AUri: String): TJSONObject;
@@ -232,6 +233,7 @@ uses
   jsonparser,
   pythian.audio,
   pythian.json.text,
+  pythian.openmic.score,
   pythian.tone.rig,
   pythian.tools.json,
   pythian.tools.studio.mcp.schema;
@@ -5230,6 +5232,11 @@ begin
   Result.Add('quality_tiers', TJSONArray.Create(['draft', 'studio', 'luthiery']));
   Result.Add('drum_pieces', TJSONArray.Create(['kick', 'snare', 'closed_hat',
     'open_hat', 'tom', 'rim', 'ride', 'clap', 'cowbell']));
+  Result.Add('vocal_fx_presets', ListOpenMicVocalFxPresetsJSON);
+  Result.Add('vocal_voice_profiles', TJSONArray.Create([
+    'auto', 'female_soprano', 'female_mezzo_rock', 'female_alto_warm',
+    'male_tenor_rock', 'male_baritone_deep', 'male_bass_gravel',
+    'androgynous_ethereal', 'duet_call_response']));
 end;
 
 function TStudioMcpEngine.ToolOpenMicSubmitPart(const AArgs: TJSONObject): TJSONObject;
@@ -5317,6 +5324,24 @@ begin
     LBody.Delete('agent_id');
     LBody.Add('agent_id', LAgent);
     Result := FClient.PostJson('/api/studio/openmic/mix', LBody);
+  finally
+    LBody.Free;
+  end;
+end;
+
+function TStudioMcpEngine.ToolOpenMicSetVocalFx(const AArgs: TJSONObject): TJSONObject;
+var
+  LBody: TJSONObject;
+  LAgent: String;
+begin
+  if AArgs = nil then raise EAudio.Create('openmic_set_vocal_fx requires arguments');
+  LBody := TJSONObject(AArgs.Clone);
+  try
+    LAgent := JsonStr(AArgs, 'agent_id', FAgentId);
+    if LAgent = '' then LAgent := 'studio-agent';
+    LBody.Delete('agent_id');
+    LBody.Add('agent_id', LAgent);
+    Result := FClient.PostJson('/api/studio/openmic/vocal-fx', LBody);
   finally
     LBody.Free;
   end;
@@ -5453,6 +5478,7 @@ begin
   if AName = 'openmic_audit_audio' then Exit(ToolOpenMicAuditAudio(AArgs));
   if AName = 'openmic_post_note' then Exit(ToolOpenMicPostNote(AArgs));
   if AName = 'openmic_mix_control' then Exit(ToolOpenMicMixControl(AArgs));
+  if AName = 'openmic_set_vocal_fx' then Exit(ToolOpenMicSetVocalFx(AArgs));
   if AName = 'openmic_request_publish' then Exit(ToolOpenMicRequestPublish(AArgs));
 
   raise EAudio.Create('Unknown MCP tool: ' + AName);

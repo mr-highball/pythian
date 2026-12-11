@@ -63,6 +63,8 @@ function GetOpenMicPartScore(const ACatalogRoot, ASessionId, ARoleId: String;
   const ATake: Integer = 0): TJSONObject;
 function UpdateOpenMicMixControl(const ACatalogRoot: String;
   const ABody: TJSONObject): TJSONObject;
+function SetOpenMicVocalFx(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
 function AuditOpenMicSessionAudio(const ACatalogRoot: String;
   const ABody: TJSONObject): TJSONObject;
 function PostOpenMicFeedNote(const ACatalogRoot: String;
@@ -476,6 +478,86 @@ begin
   end;
 end;
 
+function NormalizeVoiceProfileKey(const ARaw: String): String;
+var
+  K: String;
+begin
+  K := LowerCase(Trim(ARaw));
+  if (K = 'female_soprano') or (K = 'female_mezzo_rock') or (K = 'female_alto_warm') or
+     (K = 'male_tenor_rock') or (K = 'male_baritone_deep') or (K = 'male_bass_gravel') or
+     (K = 'androgynous_ethereal') or (K = 'duet_call_response') then
+    Result := K
+  else
+    Result := 'auto';
+end;
+
+function DescribeVoiceProfileJSON(const AProfile, ANotes: String): TJSONObject;
+var
+  K, LLabel, LGuide: String;
+  LMinMidi, LMaxMidi: Integer;
+begin
+  K := NormalizeVoiceProfileKey(AProfile);
+  LMinMidi := 55; LMaxMidi := 74;
+  LLabel := 'Auto (Match Genre & Key)';
+  LGuide := 'Choose natural singer register and tone matching the session style prompt and key.';
+  if K = 'female_soprano' then
+  begin
+    LMinMidi := 62; LMaxMidi := 81;
+    LLabel := 'Female Soprano (Bright & Soaring, D4-A5)';
+    LGuide := 'Bright agile female lead soprano; clear upper-register hooks, crisp diction, airy chorus sustain.';
+  end
+  else if K = 'female_mezzo_rock' then
+  begin
+    LMinMidi := 55; LMaxMidi := 76;
+    LLabel := 'Female Mezzo-Rock (Punchy & Gritty, G3-E5)';
+    LGuide := 'Powerful rock/desert female mezzo chest-mix belt; punchy mid-register phrasing locked to snare/kick.';
+  end
+  else if K = 'female_alto_warm' then
+  begin
+    LMinMidi := 52; LMaxMidi := 72;
+    LLabel := 'Female Alto (Warm & Smoky, E3-C5)';
+    LGuide := 'Rich low-register smoky contralto/alto; soulful warm chest voice, intimate verses, grounded delivery.';
+  end
+  else if K = 'male_tenor_rock' then
+  begin
+    LMinMidi := 52; LMaxMidi := 71;
+    LLabel := 'Male Tenor (High Rock / Belter, E3-B4)';
+    LGuide := 'Cutting rock tenor lead; soaring high choruses with energetic grit and clear consonant attack.';
+  end
+  else if K = 'male_baritone_deep' then
+  begin
+    LMinMidi := 45; LMaxMidi := 64;
+    LLabel := 'Male Baritone (Deep & Commanding, A2-E4)';
+    LGuide := 'Deep resonant male baritone; authoritative low-mid chest voice that sits cleanly below crunchy guitars.';
+  end
+  else if K = 'male_bass_gravel' then
+  begin
+    LMinMidi := 40; LMaxMidi := 58;
+    LLabel := 'Male Bass (Heavy Gravel / Doom, E2-Bb3)';
+    LGuide := 'Low gravelly bass voice for doom/stoner/heavy passages; unhurried resonant phrasing on strong downbeats.';
+  end
+  else if K = 'androgynous_ethereal' then
+  begin
+    LMinMidi := 57; LMaxMidi := 77;
+    LLabel := 'Ethereal / Androgynous (Airy & Dreamy, A3-F5)';
+    LGuide := 'Breathy dreamy voice for chillwave/shoegaze/space rock; smooth legato phrasing with atmospheric tails.';
+  end
+  else if K = 'duet_call_response' then
+  begin
+    LMinMidi := 48; LMaxMidi := 76;
+    LLabel := 'Duet / Call & Response (Dual Register, C3-E5)';
+    LGuide := 'Alternating low/high call-and-response vocal lines (verse vs chorus harmony/response).';
+  end;
+
+  Result := TJSONObject.Create;
+  Result.Add('profile_id', K);
+  Result.Add('label', LLabel);
+  Result.Add('recommended_midi_min', LMinMidi);
+  Result.Add('recommended_midi_max', LMaxMidi);
+  Result.Add('delivery_guidance', LGuide);
+  Result.Add('operator_voice_notes', Trim(ANotes));
+end;
+
 function BuildEnrichedSessionResponse(const ACatalogRoot, ASessionId: String;
   const ASession: TJSONObject): TJSONObject;
 var
@@ -509,6 +591,10 @@ begin
   end;
   Result.Delete('has_rehearsal_mix');
   Result.Add('has_rehearsal_mix', FileExists(MixWavPath(ACatalogRoot, ASessionId)));
+  Result.Delete('vocal_voice_guidance');
+  Result.Add('vocal_voice_guidance', DescribeVoiceProfileJSON(
+    ASession.Get('vocal_voice_profile', 'auto'),
+    ASession.Get('vocal_voice_notes', '')));
 
   LFeed := LoadFeedObject(ACatalogRoot, ASessionId);
   try
@@ -1085,6 +1171,8 @@ begin
       LSess.Add('physical_drums', ABody.Get('physical_drums', True));
       LSess.Add('vocal_mode', LVocalMode);
       LSess.Add('vocal_writer_agent_id', Trim(ABody.Get('vocal_writer_agent_id', '')));
+      LSess.Add('vocal_voice_profile', NormalizeVoiceProfileKey(ABody.Get('vocal_voice_profile', 'auto')));
+      LSess.Add('vocal_voice_notes', Copy(Trim(ABody.Get('vocal_voice_notes', '')), 1, 1000));
       LSess.Add('vocal_theme_prompt', Copy(Trim(ABody.Get('vocal_theme_prompt', '')), 1, 4000));
       LSess.Add('references', BuildNormalizedRefsObj(ABody, nil));
       LSess.Add('roles', BuildNormalizedRolesArray(ABody, nil));
@@ -1204,6 +1292,10 @@ begin
       end;
       if ABody.Find('vocal_writer_agent_id') <> nil then
         LSess.Strings['vocal_writer_agent_id'] := Trim(ABody.Get('vocal_writer_agent_id', ''));
+      if ABody.Find('vocal_voice_profile') <> nil then
+        LSess.Strings['vocal_voice_profile'] := NormalizeVoiceProfileKey(ABody.Get('vocal_voice_profile', 'auto'));
+      if ABody.Find('vocal_voice_notes') <> nil then
+        LSess.Strings['vocal_voice_notes'] := Copy(Trim(ABody.Get('vocal_voice_notes', '')), 1, 1000);
       if ABody.Find('vocal_theme_prompt') <> nil then
         LSess.Strings['vocal_theme_prompt'] := Copy(Trim(ABody.Get('vocal_theme_prompt', '')), 1, 4000);
       if ABody.Find('require_collab_mode') <> nil then
@@ -1453,6 +1545,11 @@ begin
     Result.Add('rules', LSess.Arrays['rules'].Clone);
     Result.Add('vocal_mode', LSess.Get('vocal_mode', 'off'));
     Result.Add('vocal_writer_agent_id', LSess.Get('vocal_writer_agent_id', ''));
+    Result.Add('vocal_voice_profile', NormalizeVoiceProfileKey(LSess.Get('vocal_voice_profile', 'auto')));
+    Result.Add('vocal_voice_notes', LSess.Get('vocal_voice_notes', ''));
+    Result.Add('vocal_voice_guidance', DescribeVoiceProfileJSON(
+      LSess.Get('vocal_voice_profile', 'auto'),
+      LSess.Get('vocal_voice_notes', '')));
     Result.Add('vocal_theme_prompt', LSess.Get('vocal_theme_prompt', ''));
     Result.Add('timebase', LSess.Objects['timebase'].Clone);
 
@@ -1815,17 +1912,216 @@ begin
   end;
 end;
 
+function SetOpenMicVocalFx(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LSessId, LAgentId, LPreset, LStageState, LNote: String;
+  LSess, LRole, LPrevJson, LScoreJson, LFxObj, LVocSync: TJSONObject;
+  LData: TJSONData;
+  LTb: TOpenMicTimebase;
+  LPart: TOpenMicPartScore;
+  LRenderRes: TOpenMicStemRenderResult;
+  LAcoustic: TAcousticProfile;
+  LQuality: TPhysicalQualityTier;
+  LCurTake, LNextTake, LSr, I: Integer;
+  LMixPeakDb: Double;
+  LBackingBuf, LStemBuf: TPhysFloatSamples;
+  LTotalFrames, F: Int64;
+  LRoles: TJSONArray;
+  LRId, LWav: String;
+  LTk: Integer;
+begin
+  if ABody = nil then raise EAudio.Create('Vocal FX update requires a JSON body');
+  LSessId := Trim(ABody.Get('session_id', ''));
+  LAgentId := Trim(ABody.Get('agent_id', 'operator'));
+  if LAgentId = '' then LAgentId := 'operator';
+
+  GOpenMicLock.Enter;
+  try
+    LSess := LoadSessionObject(ACatalogRoot, LSessId);
+    try
+      LStageState := LSess.Get('stage_state', 'lobby');
+      if (LStageState <> 'live_jam') and (LStageState <> 'paused') and (LStageState <> 'published') then
+        raise EOpenMicStageLocked.Create('Cannot apply vocal FX while session is in ' + LStageState + ' state');
+      LRole := FindRoleObj(LSess, 'vocal');
+      if LRole = nil then raise EOpenMicNotFound.Create('Vocal role not found in session');
+      LCurTake := LRole.Get('current_take', 0);
+      if LCurTake <= 0 then
+        raise EAudio.Create('No vocal take recorded yet; submit a vocal take first via openmic_submit_part');
+      if not FileExists(TakeScorePath(ACatalogRoot, LSessId, 'vocal', LCurTake)) then
+        raise EAudio.Create('Current vocal take score file not found');
+
+      LTb := ParseOpenMicTimebaseJSON(LSess.Objects['timebase']);
+      LQuality := ParseQualityStr(LSess.Get('rehearsal_quality', 'draft'), pqtDraft);
+      LNextTake := LRole.Get('take_count', 0) + 1;
+      LPrevJson := ReadStudioJSON(TakeScorePath(ACatalogRoot, LSessId, 'vocal', LCurTake));
+      try
+        LPart := ParseOpenMicPartJSON(LPrevJson, 'vocal');
+      finally
+        LPrevJson.Free;
+      end;
+    finally
+      LSess.Free;
+    end;
+  finally
+    GOpenMicLock.Leave;
+  end;
+
+  { Apply requested vocal FX preset / custom knobs / offset / gain / pan non-destructively }
+  LPreset := Trim(ABody.Get('vocal_fx_preset', ABody.Get('preset_id', '')));
+  LData := ABody.Find('vocal_fx');
+  if (LPreset <> '') then
+  begin
+    if not TryFindOpenMicVocalFxPreset(LPreset, LPart.VocalFx) then
+      raise EAudio.Create('Unknown vocal_fx_preset: ' + LPreset);
+    LPart.VocalFxPresetId := LPart.VocalFx.PresetId;
+    LPart.HasVocalFx := LPart.VocalFx.Enabled;
+  end;
+  if LData <> nil then
+  begin
+    if LData.JSONType = jtString then
+    begin
+      if not TryFindOpenMicVocalFxPreset(Trim(LData.AsString), LPart.VocalFx) then
+        raise EAudio.Create('Unknown vocal_fx preset: ' + Trim(LData.AsString));
+      LPart.VocalFxPresetId := LPart.VocalFx.PresetId;
+      LPart.HasVocalFx := LPart.VocalFx.Enabled;
+    end
+    else if LData.JSONType = jtObject then
+    begin
+      LFxObj := TJSONObject(LData);
+      if Trim(LFxObj.Get('preset_id', '')) <> '' then
+      begin
+        if not TryFindOpenMicVocalFxPreset(Trim(LFxObj.Get('preset_id', '')), LPart.VocalFx) then
+          raise EAudio.Create('Unknown vocal_fx.preset_id: ' + Trim(LFxObj.Get('preset_id', '')));
+        LPart.VocalFxPresetId := LPart.VocalFx.PresetId;
+      end;
+      ApplyVocalFxJsonOverrides(LPart.VocalFx, LFxObj);
+      LPart.HasVocalFx := LPart.VocalFx.Enabled;
+    end;
+  end
+  else if LPreset = '' then
+  begin
+    { Also allow top-level FX knobs directly in ABody for agent ergonomics }
+    if (ABody.Find('reverb_mix') <> nil) or (ABody.Find('delay_mix') <> nil) or
+       (ABody.Find('presence_boost_db') <> nil) or (ABody.Find('comp_amount') <> nil) or
+       (ABody.Find('drive') <> nil) or (ABody.Find('highpass_hz') <> nil) or
+       (ABody.Find('air_boost_db') <> nil) or (ABody.Find('deess') <> nil) or
+       (ABody.Find('enabled') <> nil) then
+    begin
+      ApplyVocalFxJsonOverrides(LPart.VocalFx, ABody);
+      LPart.HasVocalFx := LPart.VocalFx.Enabled;
+    end;
+  end;
+  if ABody.Find('external_offset_ms') <> nil then
+    LPart.ExternalOffsetMs := ClampD(ABody.Get('external_offset_ms', LPart.ExternalOffsetMs), -60000.0, 60000.0);
+  if ABody.Find('gain_db') <> nil then
+    LPart.GainDb := ClampD(ABody.Get('gain_db', LPart.GainDb), -36.0, 12.0);
+  if ABody.Find('pan') <> nil then
+    LPart.Pan := ClampD(ABody.Get('pan', LPart.Pan), -1.0, 1.0);
+  LNote := Trim(ABody.Get('note', ''));
+  if LNote <> '' then LPart.SummaryNote := LNote;
+
+  { Re-render vocal stem cleanly from raw source through new Vocal FX chain }
+  LAcoustic := DefaultAcousticProfile;
+  RenderOpenMicPartStereo(LPart, LTb, LQuality, LAcoustic, Cardinal(LNextTake * 7919 + 1337), LRenderRes);
+
+  LScoreJson := EncodeOpenMicPartJSON(LPart);
+  try
+    LScoreJson.Add('session_id', LSessId);
+    LScoreJson.Add('take', LNextTake);
+    LScoreJson.Add('agent_id', LAgentId);
+    LScoreJson.Add('engine_used', LRenderRes.EngineUsed);
+    LScoreJson.Add('peak_dbfs', LRenderRes.PeakDbFs);
+    LScoreJson.Add('rms_dbfs', LRenderRes.RmsDbFs);
+    LScoreJson.Add('created_at_ms', OpenMicNowMs);
+
+    ForceDirectories(PartDir(ACatalogRoot, LSessId, 'vocal'));
+    ReplaceStudioJSON(TakeScorePath(ACatalogRoot, LSessId, 'vocal', LNextTake), LScoreJson);
+    WriteStereoFloatWavFile(TakeWavPath(ACatalogRoot, LSessId, 'vocal', LNextTake),
+      LRenderRes.Samples, LRenderRes.SampleRate, LRenderRes.FrameCount);
+  finally
+    LScoreJson.Free;
+  end;
+
+  { Sum non-vocal stems for immediate presence-SNR & vocal sync audit }
+  LTotalFrames := LRenderRes.FrameCount;
+  SetLength(LBackingBuf, SizeInt(LTotalFrames) * 2);
+  GOpenMicLock.Enter;
+  try
+    LSess := LoadSessionObject(ACatalogRoot, LSessId);
+    try
+      LRole := FindRoleObj(LSess, 'vocal');
+      LRole.Integers['take_count'] := LNextTake;
+      LRole.Integers['current_take'] := LNextTake;
+      LRole.Strings['last_engine'] := LRenderRes.EngineUsed;
+      LRole.Floats['last_peak_dbfs'] := LRenderRes.PeakDbFs;
+      LRole.Floats['last_rms_dbfs'] := LRenderRes.RmsDbFs;
+      LRole.Floats['gain_db'] := Round2(LPart.GainDb);
+      LRole.Floats['pan'] := Round2(LPart.Pan);
+
+      RebuildRehearsalMix(ACatalogRoot, LSessId, LSess, LMixPeakDb);
+      SaveSessionObject(ACatalogRoot, LSessId, LSess);
+      AppendFeedEntry(ACatalogRoot, LSessId, LAgentId,
+        IfThen(LowerCase(LAgentId) = 'operator', 'operator', 'agent'), 'vocal',
+        Format('Updated vocal FX -> Take #%d (%s · reverb=%.0f%% · delay=%.0f%% · offset=%.0f ms · %.1f dBFS peak)%s',
+          [LNextTake, LPart.VocalFx.PresetId, LPart.VocalFx.ReverbMix01 * 100.0,
+           LPart.VocalFx.DelayMix01 * 100.0, LPart.ExternalOffsetMs, LRenderRes.PeakDbFs,
+           IfThen(LNote <> '', ' — ' + LNote, '')]), 0, 0, LNextTake);
+
+      LRoles := LSess.Arrays['roles'];
+      for I := 0 to LRoles.Count - 1 do
+      begin
+        LRId := LRoles.Objects[I].Get('role_id', '');
+        LTk := LRoles.Objects[I].Get('current_take', 0);
+        if (LRId = 'vocal') or (LRId = 'producer') or (LTk <= 0) or LRoles.Objects[I].Get('muted', False) then Continue;
+        LWav := TakeWavPath(ACatalogRoot, LSessId, LRId, LTk);
+        if not FileExists(LWav) then Continue;
+        LStemBuf := ReadStereoWavToFloats(LWav, LSr);
+        for F := 0 to Min(LTotalFrames, Int64(Length(LStemBuf) div 2)) - 1 do
+        begin
+          LBackingBuf[SizeInt(F) * 2] := LBackingBuf[SizeInt(F) * 2] + LStemBuf[SizeInt(F) * 2];
+          LBackingBuf[SizeInt(F) * 2 + 1] := LBackingBuf[SizeInt(F) * 2 + 1] + LStemBuf[SizeInt(F) * 2 + 1];
+        end;
+      end;
+    finally
+      LSess.Free;
+    end;
+  finally
+    GOpenMicLock.Leave;
+  end;
+
+  LVocSync := AuditOpenMicVocalAudioSyncJSON(LPart, LTb, LRenderRes.Samples, LBackingBuf, LTotalFrames);
+  Result := TJSONObject.Create;
+  Result.Add('session_id', LSessId);
+  Result.Add('role_id', 'vocal');
+  Result.Add('take', LNextTake);
+  Result.Add('previous_take', LCurTake);
+  Result.Add('engine_used', LRenderRes.EngineUsed);
+  Result.Add('peak_dbfs', LRenderRes.PeakDbFs);
+  Result.Add('rms_dbfs', LRenderRes.RmsDbFs);
+  Result.Add('rehearsal_mix_peak_dbfs', LMixPeakDb);
+  Result.Add('external_offset_ms', Round2(LPart.ExternalOffsetMs));
+  Result.Add('vocal_fx', EncodeOpenMicVocalFxJSON(LPart.VocalFx));
+  Result.Add('vocal_sync_audit', LVocSync);
+  Result.Add('summary', LRenderRes.Summary);
+end;
+
 function AuditOpenMicSessionAudio(const ACatalogRoot: String;
   const ABody: TJSONObject): TJSONObject;
 var
-  LSessId, LTarget, LWavPath: String;
-  LTake: Integer;
+  LSessId, LTarget, LWavPath, LVocWavPath, LRId, LStemPath: String;
+  LTake, LVocTake, LIdx, LSr, I, LTk: Integer;
   LWinSec: Double;
   LSess, LRole, LMetrics, LPattern: TJSONObject;
   LTb: TOpenMicTimebase;
   LParts: TOpenMicPartScores;
   LCrossAudit: TOpenMicCrossPartAudit;
   LFs: TFileStream;
+  LVocBuf, LBackBuf, LStemBuf: TPhysFloatSamples;
+  LVocFrames, F: Int64;
+  LRoles: TJSONArray;
+  LHasVocPart: Boolean;
+  LVocPart: TOpenMicPartScore;
 begin
   if ABody = nil then raise EAudio.Create('Audit requires a JSON body');
   LSessId := Trim(ABody.Get('session_id', ''));
@@ -1833,6 +2129,12 @@ begin
   if LTarget = '' then LTarget := 'mix';
   LTake := ABody.Get('take', 0);
   LWinSec := ClampD(ABody.Get('window_seconds', 8.0), 2.0, 30.0);
+  LVocWavPath := '';
+  LVocTake := 0;
+  LHasVocPart := False;
+  LVocPart := DefaultOpenMicPartScore('vocal');
+  LVocBuf := nil;
+  LBackBuf := nil;
 
   GOpenMicLock.Enter;
   try
@@ -1850,6 +2152,46 @@ begin
         if LTake <= 0 then raise EAudio.Create('No take recorded yet for role: ' + LTarget);
         LWavPath := TakeWavPath(ACatalogRoot, LSessId, LTarget, LTake);
       end;
+
+      LRole := FindRoleObj(LSess, 'vocal');
+      if LRole <> nil then
+      begin
+        LVocTake := LRole.Get('current_take', 0);
+        if LVocTake > 0 then
+          LVocWavPath := TakeWavPath(ACatalogRoot, LSessId, 'vocal', LVocTake);
+      end;
+      for LIdx := 0 to High(LParts) do
+        if NormalizeOpenMicRoleId(LParts[LIdx].RoleId) = 'vocal' then
+        begin
+          LVocPart := LParts[LIdx];
+          LHasVocPart := True;
+          Break;
+        end;
+
+      if LHasVocPart and (LVocWavPath <> '') and FileExists(LVocWavPath) then
+      begin
+        LVocBuf := ReadStereoWavToFloats(LVocWavPath, LSr);
+        LVocFrames := Length(LVocBuf) div 2;
+        if LVocFrames > 0 then
+        begin
+          SetLength(LBackBuf, SizeInt(LVocFrames) * 2);
+          LRoles := LSess.Arrays['roles'];
+          for I := 0 to LRoles.Count - 1 do
+          begin
+            LRId := LRoles.Objects[I].Get('role_id', '');
+            LTk := LRoles.Objects[I].Get('current_take', 0);
+            if (LRId = 'vocal') or (LRId = 'producer') or (LTk <= 0) or LRoles.Objects[I].Get('muted', False) then Continue;
+            LStemPath := TakeWavPath(ACatalogRoot, LSessId, LRId, LTk);
+            if not FileExists(LStemPath) then Continue;
+            LStemBuf := ReadStereoWavToFloats(LStemPath, LSr);
+            for F := 0 to Min(LVocFrames, Int64(Length(LStemBuf) div 2)) - 1 do
+            begin
+              LBackBuf[SizeInt(F) * 2] := LBackBuf[SizeInt(F) * 2] + LStemBuf[SizeInt(F) * 2];
+              LBackBuf[SizeInt(F) * 2 + 1] := LBackBuf[SizeInt(F) * 2 + 1] + LStemBuf[SizeInt(F) * 2 + 1];
+            end;
+          end;
+        end;
+      end;
     finally
       LSess.Free;
     end;
@@ -1863,6 +2205,9 @@ begin
     Result.Add('session_id', LSessId);
     Result.Add('target', LTarget);
     Result.Add('cross_part_audit', EncodeOpenMicCrossPartAuditJSON(LCrossAudit));
+    if LHasVocPart and (Length(LVocBuf) > 0) then
+      Result.Add('vocal_sync_audit', AuditOpenMicVocalAudioSyncJSON(
+        LVocPart, LTb, LVocBuf, LBackBuf, Length(LVocBuf) div 2));
 
     if FileExists(LWavPath) then
     begin

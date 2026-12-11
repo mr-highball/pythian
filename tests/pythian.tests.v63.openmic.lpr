@@ -421,6 +421,90 @@ begin
       LBody.Free;
     end;
 
+    { 10b. v63.3 Vocal Voice Profile + Off-Grid Sync Audit + Non-Destructive Vocal FX Chain }
+    LBody := TJSONObject.Create;
+    try
+      LBody.Add('session_id', LSessId);
+      LBody.Add('vocal_mode', 'guide_only');
+      LBody.Add('vocal_writer_agent_id', 'sol');
+      LBody.Add('vocal_voice_profile', 'male_baritone_deep');
+      LBody.Add('vocal_voice_notes', 'Deep gritty desert baritone with warm plate reverb');
+      LResp := UpdateOpenMicSession(LRoot, LBody);
+      try
+        Check(LResp.Get('vocal_voice_profile', '') = 'male_baritone_deep',
+          'Session stores structured vocal_voice_profile');
+        Check(LResp.Objects['vocal_voice_guidance'].Get('recommended_midi_min', 0) = 45,
+          'Enriched session provides exact baritone MIDI register guidance');
+      finally
+        LResp.Free;
+      end;
+    finally
+      LBody.Free;
+    end;
+
+    { Submit intentionally off-grid vocal take (mimicking 0.75/5.75/10.25) to verify off-grid audit catches it! }
+    LBody := TJSONObject.Create;
+    try
+      LBody.Add('session_id', LSessId);
+      LBody.Add('agent_id', 'sol');
+      LBody.Add('role_id', 'vocal');
+      LBody.Add('instrument_id', 'vocal-guide-ooh');
+      LNotes := TJSONArray.Create;
+      LNotes.Add(MakeNoteObj(1, 0.75, 4, 53, 108));
+      LNotes.Add(MakeNoteObj(1, 5.75, 4, 55, 102));
+      LNotes.Add(MakeNoteObj(1, 10.25, 4, 58, 108));
+      LNotes.Add(MakeNoteObj(2, 0.75, 4, 53, 108));
+      LBody.Add('notes', LNotes);
+      LResp := SubmitOpenMicPart(LRoot, LBody);
+      try
+        Check(LResp.Get('take', 0) = 2, 'Sol submitted Vocal Take #2 (off-grid test)');
+        Check(LResp.Objects['cross_part_audit'].Get('vocal_off_grid_count', 0) >= 3,
+          'Cross-part audit catches off-grid 0.75/5.75/10.25 vocal phrasing');
+        Check(LResp.Objects['cross_part_audit'].Get('vocal_grid_lock_pct', 100.0) < 50.0,
+          'Off-grid vocal scores low vocal_grid_lock_pct');
+      finally
+        LResp.Free;
+      end;
+    finally
+      LBody.Free;
+    end;
+
+    { Apply non-destructive Vocal Post-Processing FX (rock_plate + dotted-8th delay + reverb) }
+    LBody := TJSONObject.Create;
+    try
+      LBody.Add('session_id', LSessId);
+      LBody.Add('agent_id', 'sol');
+      LBody.Add('vocal_fx_preset', 'rock_plate');
+      LBody.Add('vocal_fx', TJSONObject.Create(['reverb_mix', 0.30, 'delay_sync', '1/8d', 'delay_mix', 0.18]));
+      LBody.Add('note', 'Add ducked rock plate reverb + dotted-8th echo');
+      LResp := SetOpenMicVocalFx(LRoot, LBody);
+      try
+        Check(LResp.Get('take', 0) = 3, 'SetOpenMicVocalFx created non-destructive Vocal Take #3');
+        Check(LResp.Objects['vocal_fx'].Get('preset_id', '') = 'rock_plate', 'Vocal FX stored preset_id=rock_plate');
+        Check(LResp.Objects['vocal_fx'].Get('delay_sync', '') = '1/8d', 'Vocal FX applied custom delay_sync=1/8d');
+        Check(LResp.Objects['vocal_sync_audit'].Get('available', False),
+          'SetOpenMicVocalFx returns live beat-aligned vocal_sync_audit');
+      finally
+        LResp.Free;
+      end;
+    finally
+      LBody.Free;
+    end;
+
+    LBody := TJSONObject.Create(['session_id', LSessId, 'role_id', 'mix']);
+    try
+      LAudit := AuditOpenMicSessionAudio(LRoot, LBody);
+      try
+        Check((LAudit.Find('vocal_sync_audit') <> nil) and
+          LAudit.Objects['vocal_sync_audit'].Get('available', False),
+          'AuditOpenMicSessionAudio includes live vocal_sync_audit + 1-4 kHz presence SNR');
+      finally
+        LAudit.Free;
+      end;
+    finally
+      LBody.Free;
+    end;
+
     { 11. Agent requests publish -> Operator chooses Final Render & Publish to Stage }
     LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'antigravity', 'note', 'Ready for final master!']);
     try

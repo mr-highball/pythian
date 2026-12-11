@@ -2054,6 +2054,12 @@ begin
       LReport := UpdateOpenMicMixControl(ACatalogRoot, LBody);
     end
     else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/vocal-fx') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := SetOpenMicVocalFx(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and
       (ARequest.Path = '/api/studio/openmic/audit') then
     begin
       LBody := ParseBodyObject(ARequest.Body);
