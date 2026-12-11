@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage, Styles &amp; Open Mic</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=63">
+  <link rel="stylesheet" href="studio.css?v=64">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -2012,9 +2012,9 @@ SOFTWARE.
       <div class="openmic-shell">
         <div class="card openmic-header-card">
           <div class="openmic-top-row">
-            <div>
+            <div class="openmic-title-wrap">
               <h2 class="openmic-title">Open Mic · Multi-Agent Jam Bench</h2>
-              <p class="muted">Assign AI bandmates to roles, attach 1:N reference audio or learned styles, wait in the Green Room under Collab Mode, flip Open Mic to jam on Pythian's raw engines, and choose final master settings when ready.</p>
+              <p class="muted">Set the musical brief, attach 1:N styles or recordings, assign band roles, flip Open Mic when everyone is ready, and choose final master settings when the jam shines.</p>
             </div>
             <div class="openmic-session-bar">
               <select id="openmic-session-select" aria-label="Select Open Mic Session">
@@ -2030,7 +2030,7 @@ SOFTWARE.
             <div class="openmic-stage-status">
               <span id="openmic-stage-badge" class="openmic-stage-badge state-lobby">SETUP</span>
               <span id="openmic-session-id-pill" class="openmic-id-pill">Unsaved Draft</span>
-              <div id="openmic-stage-readiness" class="openmic-stage-meta">Configure your brief &amp; lineup, then create the session.</div>
+              <div id="openmic-stage-readiness" class="openmic-stage-meta">Configure your brief &amp; lineup below, then create the session.</div>
             </div>
             <div class="openmic-mic-controls">
               <label class="openmic-override-chk" title="Allow opening the mic even if Collab Mode is off or fewer required agents are ready">
@@ -2049,44 +2049,124 @@ SOFTWARE.
         </div>
 
         <div class="openmic-grid">
-          <!-- LEFT COLUMN: Operator Brief, Rules, 1:N References, Vocals & Band Roster -->
+          <!-- LEFT COLUMN: Operator Brief, Pickers, 1:N References, Vocals & Band Roster -->
           <div class="openmic-col">
             <div class="card openmic-card">
-              <h3>1. Session Brief, Style &amp; Rules</h3>
+              <h3>1. Session Brief, Feel &amp; Rules</h3>
               <div class="openmic-form-grid">
                 <label class="openmic-field om-span-2">
                   <span>Jam Title</span>
                   <input id="openmic-title" type="text" value="Desert Fuzz Open Mic Jam" placeholder="e.g. Heavy Fuzz Desert Jam">
                 </label>
+
                 <label class="openmic-field">
-                  <span>Key / Mode</span>
-                  <input id="openmic-key" type="text" value="F minor" placeholder="F minor">
+                  <span>Root Key</span>
+                  <select id="openmic-key-root" aria-label="Root key">
+                    <option value="C">C</option>
+                    <option value="C#">C# / Db</option>
+                    <option value="D">D</option>
+                    <option value="Eb">Eb / D#</option>
+                    <option value="E">E</option>
+                    <option value="F" selected>F</option>
+                    <option value="F#">F# / Gb</option>
+                    <option value="G">G</option>
+                    <option value="Ab">Ab / G#</option>
+                    <option value="A">A</option>
+                    <option value="Bb">Bb / A#</option>
+                    <option value="B">B</option>
+                  </select>
                 </label>
+
                 <label class="openmic-field">
-                  <span>Tempo (BPM)</span>
-                  <input id="openmic-bpm" type="number" min="35" max="260" value="84">
+                  <span>Scale / Mode</span>
+                  <select id="openmic-key-mode" aria-label="Scale or mode">
+                    <option value="minor" selected>Minor (Aeolian)</option>
+                    <option value="major">Major (Ionian)</option>
+                    <option value="dorian">Dorian</option>
+                    <option value="mixolydian">Mixolydian</option>
+                    <option value="phrygian">Phrygian</option>
+                    <option value="blues">Blues</option>
+                    <option value="pentatonic minor">Minor Pentatonic</option>
+                    <option value="harmonic minor">Harmonic Minor</option>
+                  </select>
                 </label>
+
                 <label class="openmic-field">
                   <span>Length (Bars)</span>
-                  <input id="openmic-bars" type="number" min="2" max="256" value="16">
+                  <select id="openmic-bars" aria-label="Track length in bars">
+                    <option value="8">8 bars (~23s)</option>
+                    <option value="16" selected>16 bars (~46s)</option>
+                    <option value="24">24 bars (~1m 09s)</option>
+                    <option value="32">32 bars (~1m 31s)</option>
+                    <option value="48">48 bars (~2m 17s)</option>
+                    <option value="64">64 bars (~3m 03s)</option>
+                    <option value="96">96 bars (~4m 34s)</option>
+                    <option value="128">128 bars (~6m 06s)</option>
+                  </select>
                 </label>
+
                 <label class="openmic-field">
-                  <span>Rehearsal Render Speed</span>
+                  <span>Time Signature</span>
+                  <select id="openmic-timesig" aria-label="Time signature">
+                    <option value="4/4" selected>4/4 (Common)</option>
+                    <option value="3/4">3/4 (Waltz)</option>
+                    <option value="6/8">6/8 (Compound)</option>
+                    <option value="5/4">5/4 (Odd)</option>
+                    <option value="7/8">7/8 (Prog/Odd)</option>
+                  </select>
+                </label>
+
+                <div class="openmic-field om-span-2">
+                  <div class="openmic-slider-head">
+                    <span>Tempo</span>
+                    <strong id="openmic-bpm-readout" class="openmic-readout-pill">84 BPM</strong>
+                  </div>
+                  <div class="openmic-bpm-row">
+                    <input id="openmic-bpm-range" type="range" min="40" max="200" step="1" value="84" aria-label="Tempo slider">
+                    <input id="openmic-bpm" type="number" min="35" max="260" value="84" class="openmic-bpm-num" aria-label="Tempo BPM">
+                  </div>
+                  <div class="openmic-chip-bar" id="openmic-bpm-presets">
+                    <button type="button" class="openmic-chip" data-bpm="72">72 Doom</button>
+                    <button type="button" class="openmic-chip" data-bpm="84">84 Stoner</button>
+                    <button type="button" class="openmic-chip" data-bpm="96">96 Chill</button>
+                    <button type="button" class="openmic-chip" data-bpm="112">112 Groove</button>
+                    <button type="button" class="openmic-chip" data-bpm="128">128 Drive</button>
+                    <button type="button" class="openmic-chip" data-bpm="144">144 Fast</button>
+                  </div>
+                </div>
+
+                <label class="openmic-field om-span-2">
+                  <span>Rehearsal Render Speed (Fast Jam Loop)</span>
                   <select id="openmic-rehearsal-qual">
-                    <option value="draft" selected>Draft · 48 kHz (Fast Jam)</option>
-                    <option value="studio">Studio · 96 kHz</option>
-                    <option value="luthiery">Luthiery · 192 kHz</option>
+                    <option value="draft" selected>Draft · 48 kHz (Fast Iteration)</option>
+                    <option value="studio">Studio · 96 kHz (High Detail)</option>
+                    <option value="luthiery">Luthiery · 192 kHz (Ultra)</option>
                   </select>
                 </label>
               </div>
-              <label class="openmic-field">
+
+              <div class="openmic-field">
                 <span>Style &amp; Vibe Direction</span>
-                <textarea id="openmic-style-prompt" rows="3" placeholder="Describe groove feel, riff energy, guitar/amp tone, drum room, arrangement arc..."></textarea>
-              </label>
-              <label class="openmic-field">
-                <span>Musical Rules (one per line)</span>
-                <textarea id="openmic-rules" rows="3" placeholder="Lock Bass and Rhythm Guitar on the main riff&#10;No static whole-note pad chords"></textarea>
-              </label>
+                <div class="openmic-chip-bar" id="openmic-vibe-chips">
+                  <button type="button" class="openmic-chip" data-vibe="Heavy fuzz stoner rock riff groove with big Bonham room drums">Heavy Stoner Fuzz</button>
+                  <button type="button" class="openmic-chip" data-vibe="Warm dreamy analog chillwave synths, lush tape echo and deep bass">Dreamy Chillwave</button>
+                  <button type="button" class="openmic-chip" data-vibe="Blues-psych jam with expressive bent guitar solo and organ swell">Blues-Psych Jam</button>
+                  <button type="button" class="openmic-chip" data-vibe="Slow hypnotic doom riff with half-time breakdown and massive climax">Hypnotic Doom</button>
+                </div>
+                <textarea id="openmic-style-prompt" rows="2" placeholder="Tap a vibe above or describe groove feel, guitar/amp tone, drum pocket, arrangement arc..."></textarea>
+              </div>
+
+              <div class="openmic-field">
+                <span>Musical Rules (Tap to Toggle)</span>
+                <div class="openmic-chip-bar" id="openmic-rule-chips">
+                  <button type="button" class="openmic-chip is-selected" data-rule="Lock Bass and Rhythm Guitar on the main unison riff">Unison Bass+Rhythm Riff</button>
+                  <button type="button" class="openmic-chip is-selected" data-rule="Dynamic arc: solo riff intro -> snare pickup -> full band slam -> finale">Dynamic Arrangement Arc</button>
+                  <button type="button" class="openmic-chip is-selected" data-rule="Zero minor-2nd harmonic clashes across parts">Zero Clashes</button>
+                  <button type="button" class="openmic-chip" data-rule="Drop into a heavy half-time bridge before the final chorus">Half-Time Bridge</button>
+                  <button type="button" class="openmic-chip" data-rule="Leave midrange space for lead and vocals during verses">Vocal Pocket Space</button>
+                </div>
+                <textarea id="openmic-rules" rows="2" placeholder="Optional extra custom rules (one per line)..."></textarea>
+              </div>
 
               <div class="openmic-vocal-box">
                 <div class="openmic-vocal-head">
@@ -2094,42 +2174,68 @@ SOFTWARE.
                   <select id="openmic-vocal-mode" aria-label="Vocal mode">
                     <option value="off" selected>No Vocals (Instrumental)</option>
                     <option value="guide_only">Include Vocal Guide Melody</option>
-                    <option value="external_voice_stem">Include External Voice Track (OpenUtau / DiffSinger)</option>
+                    <option value="external_voice_stem">External Voice Track (OpenUtau / DiffSinger)</option>
                   </select>
                 </div>
                 <div id="openmic-vocal-details" class="openmic-vocal-details" hidden>
                   <label class="openmic-field">
                     <span>Assigned Vocalist / Lyricist Agent</span>
-                    <input id="openmic-vocal-writer" type="text" placeholder="e.g. sol, antigravity, or open">
+                    <select id="openmic-vocal-writer" class="om-agent-select" aria-label="Vocalist agent"></select>
                   </label>
-                  <label class="openmic-field">
-                    <span>Vocal Theme / Lyric Prompt</span>
+                  <div class="openmic-field">
+                    <span>Vocal Theme / Lyric Direction</span>
+                    <div class="openmic-chip-bar" id="openmic-vocal-theme-chips">
+                      <button type="button" class="openmic-chip" data-vtheme="Desert riders chasing a crimson moon across endless canyons">Cosmic Desert</button>
+                      <button type="button" class="openmic-chip" data-vtheme="Late-night neon highway memories, warm rain and distant streetlights">Midnight Neon</button>
+                      <button type="button" class="openmic-chip" data-vtheme="Ancient mountain storm rising with mythic heavy imagery">Mythic Storm</button>
+                    </div>
                     <textarea id="openmic-vocal-theme" rows="2" placeholder="Mood, story, themes, chorus hook imagery for the writer agent..."></textarea>
-                  </label>
+                  </div>
                 </div>
               </div>
             </div>
 
             <div class="card openmic-card">
-              <h3>2. Attach 1:N Reference Audio, Clips &amp; Learned Styles</h3>
-              <p class="muted">Agents inspect all checked references in one compact MCP call (<code>openmic_inspect_references</code>).</p>
-              <div id="openmic-refs-picker" class="openmic-refs-picker">
-                <span class="muted">Loading library, clips &amp; styles...</span>
+              <div class="openmic-card-head">
+                <h3>2. Reference Audio, Clips &amp; Learned Styles (1:N)</h3>
+                <span id="openmic-refs-count-badge" class="openmic-readout-pill">0 selected</span>
+              </div>
+              <div id="openmic-refs-selected-bar" class="openmic-selected-chips" hidden></div>
+              <div class="openmic-ref-toolbar">
+                <div class="openmic-ref-tabs" role="tablist">
+                  <button type="button" class="openmic-ref-tab active" data-reftab="styles">Styles (<span id="om-cnt-styles">0</span>)</button>
+                  <button type="button" class="openmic-ref-tab" data-reftab="audio">Recordings (<span id="om-cnt-audio">0</span>)</button>
+                  <button type="button" class="openmic-ref-tab" data-reftab="clips">Clips (<span id="om-cnt-clips">0</span>)</button>
+                </div>
+                <input id="openmic-refs-search" type="search" placeholder="Filter by title, collection, tag..." aria-label="Filter references">
+              </div>
+              <div id="openmic-refs-picker" class="openmic-refs-picker-list">
+                <span class="muted">Loading styles, recordings &amp; clips...</span>
               </div>
             </div>
 
             <div class="card openmic-card">
-              <h3>3. Band Role Assignments</h3>
-              <p class="muted">Type an agent ID (e.g. <code>sol</code>, <code>antigravity</code>), <code>open</code> for any agent to claim, or <code>off</code> to disable.</p>
+              <div class="openmic-card-head">
+                <h3>3. Band Role Assignments</h3>
+                <div class="openmic-add-agent-row">
+                  <input id="openmic-custom-agent-input" type="text" placeholder="Add agent ID..." aria-label="Add custom agent ID">
+                  <button id="btn-openmic-add-agent" type="button" class="btn btn-sm">+ Add</button>
+                </div>
+              </div>
+              <div class="openmic-chip-bar" id="openmic-lineup-presets">
+                <button type="button" class="openmic-chip" data-lineup="sol_bass">Sol Bass + Antigravity Band</button>
+                <button type="button" class="openmic-chip" data-lineup="all_open">All Open Jam</button>
+                <button type="button" class="openmic-chip" data-lineup="ag_solo">Antigravity Full Band</button>
+              </div>
               <div class="openmic-roles-grid">
-                <div class="openmic-role-row"><span>Bass</span><input id="om-role-agent-bass" type="text" value="sol"><label><input id="om-role-req-bass" type="checkbox" checked> Req</label></div>
-                <div class="openmic-role-row"><span>Harmony / Rhythm</span><input id="om-role-agent-harmony" type="text" value="antigravity"><label><input id="om-role-req-harmony" type="checkbox" checked> Req</label></div>
-                <div class="openmic-role-row"><span>Lead</span><input id="om-role-agent-lead" type="text" value="antigravity"><label><input id="om-role-req-lead" type="checkbox" checked> Req</label></div>
-                <div class="openmic-role-row"><span>Drums</span><input id="om-role-agent-drums" type="text" value="antigravity"><label><input id="om-role-req-drums" type="checkbox" checked> Req</label></div>
-                <div class="openmic-role-row"><span>Vocal / Lyrics</span><input id="om-role-agent-vocal" type="text" value="off"><label><input id="om-role-req-vocal" type="checkbox"> Req</label></div>
-                <div class="openmic-role-row"><span>Aux 1 (Keys/Synth)</span><input id="om-role-agent-aux1" type="text" value="off"><label><input id="om-role-req-aux1" type="checkbox"> Req</label></div>
-                <div class="openmic-role-row"><span>Aux 2 (Pad/FX)</span><input id="om-role-agent-aux2" type="text" value="off"><label><input id="om-role-req-aux2" type="checkbox"> Req</label></div>
-                <div class="openmic-role-row"><span>Producer / Critic</span><input id="om-role-agent-producer" type="text" value="off"><label><input id="om-role-req-producer" type="checkbox"> Req</label></div>
+                <div class="openmic-role-row"><span>Bass</span><select id="om-role-agent-bass" class="om-agent-select" data-role="bass"></select><label><input id="om-role-req-bass" type="checkbox" checked> Req</label></div>
+                <div class="openmic-role-row"><span>Harmony / Rhythm</span><select id="om-role-agent-harmony" class="om-agent-select" data-role="harmony"></select><label><input id="om-role-req-harmony" type="checkbox" checked> Req</label></div>
+                <div class="openmic-role-row"><span>Lead</span><select id="om-role-agent-lead" class="om-agent-select" data-role="lead"></select><label><input id="om-role-req-lead" type="checkbox" checked> Req</label></div>
+                <div class="openmic-role-row"><span>Drums</span><select id="om-role-agent-drums" class="om-agent-select" data-role="drums"></select><label><input id="om-role-req-drums" type="checkbox" checked> Req</label></div>
+                <div class="openmic-role-row"><span>Vocal / Lyrics</span><select id="om-role-agent-vocal" class="om-agent-select" data-role="vocal"></select><label><input id="om-role-req-vocal" type="checkbox"> Req</label></div>
+                <div class="openmic-role-row"><span>Aux 1 (Keys/Synth)</span><select id="om-role-agent-aux1" class="om-agent-select" data-role="aux1"></select><label><input id="om-role-req-aux1" type="checkbox"> Req</label></div>
+                <div class="openmic-role-row"><span>Aux 2 (Pad/FX)</span><select id="om-role-agent-aux2" class="om-agent-select" data-role="aux2"></select><label><input id="om-role-req-aux2" type="checkbox"> Req</label></div>
+                <div class="openmic-role-row"><span>Producer / Critic</span><select id="om-role-agent-producer" class="om-agent-select" data-role="producer"></select><label><input id="om-role-req-producer" type="checkbox"> Req</label></div>
               </div>
               <div class="openmic-save-row">
                 <button id="btn-openmic-save" type="button" class="btn btn-primary">Create Open Mic Session</button>
@@ -2176,7 +2282,7 @@ SOFTWARE.
 
             <div class="card openmic-card openmic-publish-card">
               <h3>Operator Final Render &amp; Publish to Stage</h3>
-              <p class="muted">Agents collaborate on the authoring bench above — you choose the final render engine quality, mastering chain, and when to publish permanently to Stage.</p>
+              <p class="muted">Agents iterate freely on the authoring bench — you choose final engine resolution, mastering chain, and when to publish permanently to Stage.</p>
               <div id="openmic-publish-request-banner" class="openmic-pub-banner" hidden></div>
               <div class="openmic-form-grid">
                 <label class="openmic-field">
@@ -3440,7 +3546,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=63"></script>
+  <script src="studio.js?v=64"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

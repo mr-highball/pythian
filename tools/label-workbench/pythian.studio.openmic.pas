@@ -39,11 +39,11 @@ type
   TOpenMicOpenJobProc = procedure(const AJobId: String) of object;
   TOpenMicToastProc = procedure(const AMsg: String; const AIsErr: Boolean) of object;
 
-  { Pythian Studio Open Mic — Multi-Agent Authoring Bench & Operator Stage Console.
-    Operators define style/rules, attach 1:N reference audio/clips/styles, assign
-    band roles & optional vocalist/lyric theme, verify Green Room readiness in
-    Collab Mode, flip the physical OPEN MIC switch, audition/mix live agent takes,
-    run WAV/pocket audits, and choose final render quality to Publish to Stage. }
+  { Pythian Studio Open Mic — Polished Multi-Agent Authoring Bench & Stage Console.
+    Zero raw hashes in pickers; structured Key/Mode/TimeSig/BPM/Bars pickers,
+    interactive agent lineup dropdowns + quick presets, searchable 1:N Styles /
+    Recordings / Clips cards with selected chip summary, live Gain/Pan stem
+    faders, WAV/Pocket audit, and Operator-only Final Render & Publish. }
   TStudioOpenMicPanel = class
   private
     FFetch: TOpenMicApiFetch;
@@ -54,9 +54,15 @@ type
     FSessions: TJSArray;
     FActiveSessionId: String;
     FActiveSession: TJSObject;
-    FLibEntries: TJSArray;
-    FSavedClips: TJSArray;
-    FSavedStyles: TJSArray;
+    FLibRecordings: TJSArray;  // normalized id, title, collection, meta
+    FSavedClips: TJSArray;     // normalized id, title, meta, tag
+    FSavedStyles: TJSArray;    // normalized id, title, meta, tag
+    FSelAudio: TJSArray;
+    FSelClips: TJSArray;
+    FSelStyles: TJSArray;
+    FRefTab: String;           // 'styles' | 'audio' | 'clips'
+    FRefSearch: String;
+    FKnownAgents: TJSArray;    // 'sol', 'antigravity', custom/live
     FPollTimer: NativeInt;
     FLastAudit: TJSObject;
     FLastMixCacheBust: Integer;
@@ -72,7 +78,19 @@ type
     function JArr(const AObj: TJSObject; const AKey: String): TJSArray;
     function JObj(const AObj: TJSObject; const AKey: String): TJSObject;
     function EscHtml(const S: String): String;
+    function FormatSecMMSS(const ASec: Double): String;
+    function FormatBytesHuman(const ABytes: Double): String;
+    function CleanTrackTitle(const ARaw: String): String;
     function FetchJson(const AUrl, AMethod, ABody: String): TJSObject; async;
+
+    function ArrHasStr(const AArr: TJSArray; const AVal: String): Boolean;
+    procedure ArrToggleStr(const AArr: TJSArray; const AVal: String; const AAdd: Boolean);
+    procedure RegisterAgentName(const AName: String);
+    procedure RebuildAgentSelects(const APreserveValues: Boolean);
+    procedure ApplyLineupPreset(const APreset: String);
+    procedure SyncTempoAndDurationLabels;
+    procedure ParseKeyIntoPickers(const AKeyStr: String);
+    function ComposeKeyFromPickers: String;
 
     procedure StopPoll;
     procedure StartPoll;
@@ -81,7 +99,8 @@ type
     procedure LoadSessionDetail(const ASessId: String; const ASyncForm: Boolean); async;
 
     procedure RenderSessionSelector;
-    procedure RenderReferencePickers;
+    procedure RenderReferencePicker;
+    procedure RenderSelectedRefsBar;
     procedure PopulateFormFromSession(const ASess: TJSObject);
     procedure ResetFormForNewSession;
     procedure RenderStageControlBar;
@@ -118,9 +137,6 @@ const
   COpenMicRoles: array[0..7] of String = (
     'bass', 'harmony', 'lead', 'drums', 'vocal', 'aux1', 'aux2', 'producer'
   );
-  COpenMicRoleLabels: array[0..7] of String = (
-    'Bass', 'Harmony / Rhythm', 'Lead', 'Drums', 'Vocal / Lyrics', 'Aux 1', 'Aux 2', 'Producer / Critic'
-  );
 
 constructor TStudioOpenMicPanel.Create(const AFetch: TOpenMicApiFetch;
   const AOnOpenJob: TOpenMicOpenJobProc;
@@ -135,9 +151,17 @@ begin
   FSessions := TJSArray.new;
   FActiveSessionId := '';
   FActiveSession := nil;
-  FLibEntries := TJSArray.new;
+  FLibRecordings := TJSArray.new;
   FSavedClips := TJSArray.new;
   FSavedStyles := TJSArray.new;
+  FSelAudio := TJSArray.new;
+  FSelClips := TJSArray.new;
+  FSelStyles := TJSArray.new;
+  FRefTab := 'styles';
+  FRefSearch := '';
+  FKnownAgents := TJSArray.new;
+  FKnownAgents.push('sol');
+  FKnownAgents.push('antigravity');
   FPollTimer := 0;
   FLastAudit := nil;
   FLastMixCacheBust := 1;
@@ -233,6 +257,46 @@ begin
   Result := StringReplace(Result, '"', '&quot;', [rfReplaceAll]);
 end;
 
+function TStudioOpenMicPanel.FormatSecMMSS(const ASec: Double): String;
+var
+  LTotal, LMins, LSecs, LHrs: Integer;
+begin
+  LTotal := Max(0, Round(ASec));
+  LHrs := LTotal div 3600;
+  LMins := (LTotal mod 3600) div 60;
+  LSecs := LTotal mod 60;
+  if LHrs > 0 then
+    Result := IntToStr(LHrs) + ':' + Format('%.2d:%.2d', [LMins, LSecs])
+  else
+    Result := Format('%.2d:%.2d', [LMins, LSecs]);
+end;
+
+function TStudioOpenMicPanel.FormatBytesHuman(const ABytes: Double): String;
+begin
+  if ABytes >= 1073741824.0 then
+    Result := FloatToStr(Round((ABytes / 1073741824.0) * 100.0) / 100.0) + ' GB'
+  else if ABytes >= 1048576.0 then
+    Result := FloatToStr(Round((ABytes / 1048576.0) * 10.0) / 10.0) + ' MB'
+  else if ABytes >= 1024.0 then
+    Result := IntToStr(Round(ABytes / 1024.0)) + ' KB'
+  else
+    Result := IntToStr(Round(ABytes)) + ' B';
+end;
+
+function TStudioOpenMicPanel.CleanTrackTitle(const ARaw: String): String;
+var
+  S: String;
+  LP: SizeInt;
+begin
+  S := Trim(ARaw);
+  LP := Pos('/', S);
+  if LP > 0 then S := Trim(Copy(S, LP + 1, Length(S)));
+  if SameText(Copy(S, Length(S) - 3, 4), '.wav') or SameText(Copy(S, Length(S) - 3, 4), '.mp3') then
+    S := Copy(S, 1, Length(S) - 4);
+  S := StringReplace(S, '_', ' ', [rfReplaceAll]);
+  Result := Trim(S);
+end;
+
 function TStudioOpenMicPanel.FetchJson(const AUrl, AMethod, ABody: String): TJSObject;
 var
   LHttp: TJSResponse;
@@ -248,6 +312,169 @@ begin
     raise Exception.Create(LErrTxt);
   end;
   Result := TJSObject(await(JSValue, LHttp.json));
+end;
+
+function TStudioOpenMicPanel.ArrHasStr(const AArr: TJSArray; const AVal: String): Boolean;
+var I: Integer;
+begin
+  Result := False;
+  if AArr = nil then Exit;
+  for I := 0 to AArr.length - 1 do
+    if SameText(String(AArr[I]), AVal) then Exit(True);
+end;
+
+procedure TStudioOpenMicPanel.ArrToggleStr(const AArr: TJSArray; const AVal: String; const AAdd: Boolean);
+var I: Integer;
+begin
+  if AArr = nil then Exit;
+  for I := AArr.length - 1 downto 0 do
+    if String(AArr[I]) = AVal then
+      AArr.splice(I, 1);
+  if AAdd and (AVal <> '') then
+    AArr.push(AVal);
+end;
+
+procedure TStudioOpenMicPanel.RegisterAgentName(const AName: String);
+var S: String;
+begin
+  S := Trim(AName);
+  if (S = '') or SameText(S, 'off') or SameText(S, 'open') then Exit;
+  if not ArrHasStr(FKnownAgents, S) then
+    FKnownAgents.push(S);
+end;
+
+procedure TStudioOpenMicPanel.RebuildAgentSelects(const APreserveValues: Boolean);
+var
+  LNodes: TJSNodeList;
+  LSel: TJSHTMLSelectElement;
+  LPrev, LHtml, LAg: String;
+  I, J: Integer;
+begin
+  LNodes := document.querySelectorAll('.om-agent-select');
+  for I := 0 to LNodes.length - 1 do
+  begin
+    LSel := TJSHTMLSelectElement(LNodes[I]);
+    LPrev := '';
+    if APreserveValues then LPrev := LSel.value;
+    LHtml := '<option value="off">Off (Disabled)</option>' +
+             '<option value="open">Open (Any Agent)</option>';
+    for J := 0 to FKnownAgents.length - 1 do
+    begin
+      LAg := String(FKnownAgents[J]);
+      LHtml := LHtml + '<option value="' + EscHtml(LAg) + '">' + EscHtml(LAg) + '</option>';
+    end;
+    LSel.innerHTML := LHtml;
+    if APreserveValues and (LPrev <> '') then
+      LSel.value := LPrev;
+  end;
+end;
+
+procedure TStudioOpenMicPanel.ApplyLineupPreset(const APreset: String);
+var I: Integer;
+    LR: String;
+begin
+  for I := 0 to High(COpenMicRoles) do
+  begin
+    LR := COpenMicRoles[I];
+    if SelEl('om-role-agent-' + LR) = nil then Continue;
+    if APreset = 'sol_bass' then
+    begin
+      if LR = 'bass' then SelEl('om-role-agent-' + LR).value := 'sol'
+      else if (LR = 'harmony') or (LR = 'lead') or (LR = 'drums') then SelEl('om-role-agent-' + LR).value := 'antigravity'
+      else SelEl('om-role-agent-' + LR).value := 'off';
+      if InpEl('om-role-req-' + LR) <> nil then InpEl('om-role-req-' + LR).checked := (I <= 3);
+    end
+    else if APreset = 'all_open' then
+    begin
+      if I <= 3 then SelEl('om-role-agent-' + LR).value := 'open'
+      else SelEl('om-role-agent-' + LR).value := 'off';
+      if InpEl('om-role-req-' + LR) <> nil then InpEl('om-role-req-' + LR).checked := (I <= 3);
+    end
+    else if APreset = 'ag_solo' then
+    begin
+      if I <= 3 then SelEl('om-role-agent-' + LR).value := 'antigravity'
+      else SelEl('om-role-agent-' + LR).value := 'off';
+      if InpEl('om-role-req-' + LR) <> nil then InpEl('om-role-req-' + LR).checked := (I <= 3);
+    end;
+  end;
+end;
+
+procedure TStudioOpenMicPanel.SyncTempoAndDurationLabels;
+const
+  CBarChoices: array[0..7] of Integer = (8, 16, 24, 32, 48, 64, 96, 128);
+var
+  LBpm, LBeats, LSec: Double;
+  LSel: TJSHTMLSelectElement;
+  LPrev, LSig, LHtml: String;
+  I: Integer;
+begin
+  LBpm := 84.0;
+  if InpEl('openmic-bpm') <> nil then
+    LBpm := Max(35.0, Min(260.0, StrToFloatDef(InpEl('openmic-bpm').value, 84.0)));
+  if El('openmic-bpm-readout') <> nil then
+    El('openmic-bpm-readout').textContent := IntToStr(Round(LBpm)) + ' BPM';
+  if InpEl('openmic-bpm-range') <> nil then
+    InpEl('openmic-bpm-range').value := IntToStr(Max(40, Min(200, Round(LBpm))));
+
+  LBeats := 4.0;
+  if SelEl('openmic-timesig') <> nil then
+  begin
+    LSig := SelEl('openmic-timesig').value;
+    if LSig = '3/4' then LBeats := 3.0
+    else if LSig = '6/8' then LBeats := 3.0
+    else if LSig = '5/4' then LBeats := 5.0
+    else if LSig = '7/8' then LBeats := 3.5;
+  end;
+
+  LSel := SelEl('openmic-bars');
+  if LSel <> nil then
+  begin
+    LPrev := LSel.value;
+    if LPrev = '' then LPrev := '16';
+    LHtml := '';
+    for I := 0 to High(CBarChoices) do
+    begin
+      LSec := (60.0 / LBpm) * LBeats * CBarChoices[I];
+      LHtml := LHtml + '<option value="' + IntToStr(CBarChoices[I]) + '"' +
+        IfThen(IntToStr(CBarChoices[I]) = LPrev, ' selected', '') + '>' +
+        IntToStr(CBarChoices[I]) + ' bars (~' + FormatSecMMSS(LSec) + ')</option>';
+    end;
+    LSel.innerHTML := LHtml;
+    LSel.value := LPrev;
+  end;
+end;
+
+procedure TStudioOpenMicPanel.ParseKeyIntoPickers(const AKeyStr: String);
+var
+  S, LRoot, LMode: String;
+  LSp: SizeInt;
+begin
+  S := Trim(AKeyStr);
+  LRoot := 'F';
+  LMode := 'minor';
+  if S <> '' then
+  begin
+    LSp := Pos(' ', S);
+    if LSp > 1 then
+    begin
+      LRoot := Copy(S, 1, LSp - 1);
+      LMode := LowerCase(Trim(Copy(S, LSp + 1, Length(S))));
+    end
+    else
+      LRoot := S;
+  end;
+  if SelEl('openmic-key-root') <> nil then SelEl('openmic-key-root').value := LRoot;
+  if SelEl('openmic-key-mode') <> nil then SelEl('openmic-key-mode').value := LMode;
+end;
+
+function TStudioOpenMicPanel.ComposeKeyFromPickers: String;
+var LRoot, LMode: String;
+begin
+  LRoot := 'F';
+  LMode := 'minor';
+  if SelEl('openmic-key-root') <> nil then LRoot := SelEl('openmic-key-root').value;
+  if SelEl('openmic-key-mode') <> nil then LMode := SelEl('openmic-key-mode').value;
+  Result := Trim(LRoot + ' ' + LMode);
 end;
 
 procedure TStudioOpenMicPanel.StopPoll;
@@ -293,54 +520,33 @@ begin
 end;
 
 procedure TStudioOpenMicPanel.BindEvents;
+var
+  LNodes: TJSNodeList;
+  I: Integer;
 begin
+  RebuildAgentSelects(False);
+  ApplyLineupPreset('sol_bass');
+  SyncTempoAndDurationLabels;
+
   Listen(El('openmic-session-select'), 'change', procedure(AE: TJSEvent)
   var LId: String;
   begin
     if SelEl('openmic-session-select') = nil then Exit;
     LId := Trim(SelEl('openmic-session-select').value);
-    if LId = '__new__' then
-      ResetFormForNewSession
-    else if LId <> '' then
-      LoadSessionDetail(LId, True);
+    if LId = '__new__' then ResetFormForNewSession
+    else if LId <> '' then LoadSessionDetail(LId, True);
   end);
 
-  Listen(El('btn-openmic-new'), 'click', procedure(AE: TJSEvent)
-  begin
-    ResetFormForNewSession;
-  end);
-
-  Listen(El('btn-openmic-refresh'), 'click', procedure(AE: TJSEvent)
-  begin
-    RefreshNow;
-  end);
-
-  Listen(El('btn-openmic-save'), 'click', procedure(AE: TJSEvent)
-  begin
-    SubmitCreateOrSave;
-  end);
-
-  Listen(El('btn-openmic-mic-switch'), 'click', procedure(AE: TJSEvent)
-  begin
-    ToggleMicSwitch;
-  end);
-
+  Listen(El('btn-openmic-new'), 'click', procedure(AE: TJSEvent) begin ResetFormForNewSession; end);
+  Listen(El('btn-openmic-refresh'), 'click', procedure(AE: TJSEvent) begin RefreshNow; end);
+  Listen(El('btn-openmic-save'), 'click', procedure(AE: TJSEvent) begin SubmitCreateOrSave; end);
+  Listen(El('btn-openmic-mic-switch'), 'click', procedure(AE: TJSEvent) begin ToggleMicSwitch; end);
   Listen(El('btn-openmic-play-mix'), 'click', procedure(AE: TJSEvent)
   begin
-    if FActiveSessionId <> '' then
-      PlayAudioUrl('mix', 0, 'Live Rehearsal Mix');
+    if FActiveSessionId <> '' then PlayAudioUrl('mix', 0, 'Live Rehearsal Mix');
   end);
-
-  Listen(El('btn-openmic-audit'), 'click', procedure(AE: TJSEvent)
-  begin
-    RunAudioAudit;
-  end);
-
-  Listen(El('btn-openmic-post-note'), 'click', procedure(AE: TJSEvent)
-  begin
-    PostOperatorNote;
-  end);
-
+  Listen(El('btn-openmic-audit'), 'click', procedure(AE: TJSEvent) begin RunAudioAudit; end);
+  Listen(El('btn-openmic-post-note'), 'click', procedure(AE: TJSEvent) begin PostOperatorNote; end);
   Listen(El('openmic-note-input'), 'keydown', procedure(AE: TJSEvent)
   begin
     if TJSKeyboardEvent(AE).key = 'Enter' then
@@ -349,68 +555,243 @@ begin
       PostOperatorNote;
     end;
   end);
-
-  Listen(El('btn-openmic-publish'), 'click', procedure(AE: TJSEvent)
-  begin
-    SubmitFinalPublish;
-  end);
-
+  Listen(El('btn-openmic-publish'), 'click', procedure(AE: TJSEvent) begin SubmitFinalPublish; end);
   Listen(El('btn-openmic-open-stage'), 'click', procedure(AE: TJSEvent)
   var LJobId: String;
   begin
     LJobId := JStr(FActiveSession, 'published_job_id', '');
-    if (LJobId <> '') and Assigned(FOnOpenJob) then
-      FOnOpenJob(LJobId);
+    if (LJobId <> '') and Assigned(FOnOpenJob) then FOnOpenJob(LJobId);
   end);
 
+  { Tempo slider + numeric + presets + time signature }
+  Listen(El('openmic-bpm-range'), 'input', procedure(AE: TJSEvent)
+  begin
+    if (InpEl('openmic-bpm') <> nil) and (InpEl('openmic-bpm-range') <> nil) then
+      InpEl('openmic-bpm').value := InpEl('openmic-bpm-range').value;
+    SyncTempoAndDurationLabels;
+  end);
+  Listen(El('openmic-bpm'), 'change', procedure(AE: TJSEvent) begin SyncTempoAndDurationLabels; end);
+  Listen(El('openmic-timesig'), 'change', procedure(AE: TJSEvent) begin SyncTempoAndDurationLabels; end);
+
+  LNodes := document.querySelectorAll('#openmic-bpm-presets .openmic-chip');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
+    var LB: String;
+    begin
+      LB := TJSElement(AE.currentTarget).getAttribute('data-bpm');
+      if InpEl('openmic-bpm') <> nil then InpEl('openmic-bpm').value := LB;
+      SyncTempoAndDurationLabels;
+    end);
+
+  { Vibe quick chips }
+  LNodes := document.querySelectorAll('#openmic-vibe-chips .openmic-chip');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
+    var LV: String;
+    begin
+      LV := TJSElement(AE.currentTarget).getAttribute('data-vibe');
+      if TxtEl('openmic-style-prompt') <> nil then TxtEl('openmic-style-prompt').value := LV;
+    end);
+
+  { Rule toggle chips }
+  LNodes := document.querySelectorAll('#openmic-rule-chips .openmic-chip');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
+    var LEl: TJSElement;
+    begin
+      LEl := TJSElement(AE.currentTarget);
+      if LEl.classList.contains('is-selected') then LEl.classList.remove('is-selected')
+      else LEl.classList.add('is-selected');
+    end);
+
+  { Vocal mode + theme chips + sync with Vocal role dropdown }
   Listen(El('openmic-vocal-mode'), 'change', procedure(AE: TJSEvent)
   var LMode: String;
       LWrap: TJSElement;
   begin
     LMode := 'off';
-    if SelEl('openmic-vocal-mode') <> nil then
-      LMode := SelEl('openmic-vocal-mode').value;
+    if SelEl('openmic-vocal-mode') <> nil then LMode := SelEl('openmic-vocal-mode').value;
     LWrap := El('openmic-vocal-details');
     if LWrap <> nil then
     begin
       if LMode = 'off' then LWrap.setAttribute('hidden', 'hidden')
       else LWrap.removeAttribute('hidden');
     end;
+    if (LMode <> 'off') and (SelEl('openmic-vocal-writer') <> nil) and
+       (SelEl('openmic-vocal-writer').value = 'off') then
+      SelEl('openmic-vocal-writer').value := 'sol';
+    if (SelEl('om-role-agent-vocal') <> nil) and (SelEl('openmic-vocal-writer') <> nil) then
+      SelEl('om-role-agent-vocal').value := IfThen(LMode = 'off', 'off', SelEl('openmic-vocal-writer').value);
   end);
+
+  Listen(El('openmic-vocal-writer'), 'change', procedure(AE: TJSEvent)
+  begin
+    if (SelEl('om-role-agent-vocal') <> nil) and (SelEl('openmic-vocal-writer') <> nil) then
+      SelEl('om-role-agent-vocal').value := SelEl('openmic-vocal-writer').value;
+  end);
+
+  LNodes := document.querySelectorAll('#openmic-vocal-theme-chips .openmic-chip');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
+    begin
+      if TxtEl('openmic-vocal-theme') <> nil then
+        TxtEl('openmic-vocal-theme').value := TJSElement(AE.currentTarget).getAttribute('data-vtheme');
+    end);
+
+  { Reference category tabs & live search }
+  LNodes := document.querySelectorAll('.openmic-ref-tab');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
+    var LT: String;
+        J: Integer;
+        LAll: TJSNodeList;
+    begin
+      LT := TJSElement(AE.currentTarget).getAttribute('data-reftab');
+      FRefTab := LT;
+      LAll := document.querySelectorAll('.openmic-ref-tab');
+      for J := 0 to LAll.length - 1 do
+        if TJSElement(LAll[J]).getAttribute('data-reftab') = LT then
+          TJSElement(LAll[J]).classList.add('active')
+        else
+          TJSElement(LAll[J]).classList.remove('active');
+      RenderReferencePicker;
+    end);
+
+  Listen(El('openmic-refs-search'), 'input', procedure(AE: TJSEvent)
+  begin
+    if InpEl('openmic-refs-search') <> nil then
+      FRefSearch := LowerCase(Trim(InpEl('openmic-refs-search').value));
+    RenderReferencePicker;
+  end);
+
+  { Add custom agent ID to all role pickers }
+  Listen(El('btn-openmic-add-agent'), 'click', procedure(AE: TJSEvent)
+  var LNew: String;
+  begin
+    if InpEl('openmic-custom-agent-input') = nil then Exit;
+    LNew := Trim(InpEl('openmic-custom-agent-input').value);
+    if LNew = '' then Exit;
+    RegisterAgentName(LNew);
+    RebuildAgentSelects(True);
+    InpEl('openmic-custom-agent-input').value := '';
+    if Assigned(FOnToast) then FOnToast('Added agent "' + LNew + '" to role pickers.', False);
+  end);
+
+  { Quick lineup presets }
+  LNodes := document.querySelectorAll('#openmic-lineup-presets .openmic-chip');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
+    begin
+      ApplyLineupPreset(TJSElement(AE.currentTarget).getAttribute('data-lineup'));
+    end);
 end;
 
 procedure TStudioOpenMicPanel.LoadReferenceCatalogs;
 var
-  LResp: TJSObject;
-  LArr: TJSArray;
+  LResp, LColl, LMem, LClip, LMeta, LRec, LStyle, LNorm: TJSObject;
+  LColls, LMems, LClips, LStyles, LCls: TJSArray;
+  I, J: Integer;
+  LCollName, LSha, LName, LTag, LRange: String;
+  LSr, LStartF, LEndF: Double;
 begin
   if not Assigned(FFetch) then Exit;
+
+  { 1. Library recordings: collections[].memberships[] }
   try
     LResp := await(TJSObject, FetchJson('/api/studio/library', 'GET', ''));
-    LArr := JArr(LResp, 'entries');
-    if LArr <> nil then FLibEntries := LArr;
+    FLibRecordings := TJSArray.new;
+    LColls := JArr(LResp, 'collections');
+    if LColls <> nil then
+      for I := 0 to LColls.length - 1 do
+      begin
+        LColl := TJSObject(LColls[I]);
+        LCollName := JStr(LColl, 'name', 'Library');
+        LMems := JArr(LColl, 'memberships');
+        if LMems = nil then Continue;
+        for J := 0 to LMems.length - 1 do
+        begin
+          LMem := TJSObject(LMems[J]);
+          LSha := JStr(LMem, 'source_sha256', '');
+          LName := JStr(LMem, 'original_name', '');
+          if (LSha = '') or (LName = '') then Continue;
+          LNorm := TJSObject.new;
+          LNorm['id'] := LSha;
+          LNorm['title'] := CleanTrackTitle(LName);
+          LNorm['collection'] := LCollName;
+          LNorm['meta'] := FormatBytesHuman(JNum(LMem, 'source_bytes', 0)) + ' · ' + LName;
+          FLibRecordings.push(LNorm);
+        end;
+      end;
   except
   end;
+
+  { 2. Saved Clips: parent_metadata.title + recipe start/end range + classifications }
   try
     LResp := await(TJSObject, FetchJson('/api/studio/saved-clips', 'GET', ''));
-    LArr := JArr(LResp, 'clips');
-    if LArr <> nil then FSavedClips := LArr;
+    FSavedClips := TJSArray.new;
+    LClips := JArr(LResp, 'clips');
+    if LClips <> nil then
+      for I := 0 to LClips.length - 1 do
+      begin
+        LClip := TJSObject(LClips[I]);
+        LSha := JStr(LClip, 'clip_id', '');
+        if LSha = '' then Continue;
+        LMeta := JObj(LClip, 'parent_metadata');
+        LRec := JObj(LClip, 'recipe');
+        LCls := JArr(LClip, 'classifications');
+        LName := CleanTrackTitle(JStr(LMeta, 'title', 'Sliced Clip'));
+        LSr := Max(8000.0, JNum(LRec, 'sample_rate', 48000.0));
+        LStartF := JNum(LRec, 'start_frame', 0.0);
+        LEndF := JNum(LRec, 'end_frame', 0.0);
+        LRange := FormatSecMMSS(LStartF / LSr) + ' → ' + FormatSecMMSS(LEndF / LSr) +
+          ' (' + FormatSecMMSS(Max(0.0, (LEndF - LStartF) / LSr)) + ')';
+        LTag := '';
+        if (LCls <> nil) and (LCls.length > 0) then LTag := String(LCls[0]);
+        LNorm := TJSObject.new;
+        LNorm['id'] := LSha;
+        LNorm['title'] := LName;
+        LNorm['meta'] := LRange;
+        LNorm['tag'] := LTag;
+        FSavedClips.push(LNorm);
+      end;
   except
   end;
+
+  { 3. Saved Learned Styles }
   try
     LResp := await(TJSObject, FetchJson('/api/studio/styles', 'GET', ''));
-    LArr := JArr(LResp, 'styles');
-    if LArr <> nil then FSavedStyles := LArr;
+    FSavedStyles := TJSArray.new;
+    LStyles := JArr(LResp, 'styles');
+    if LStyles <> nil then
+      for I := 0 to LStyles.length - 1 do
+      begin
+        LStyle := TJSObject(LStyles[I]);
+        LSha := JStr(LStyle, 'id', JStr(LStyle, 'style_id', ''));
+        if LSha = '' then Continue;
+        LNorm := TJSObject.new;
+        LNorm['id'] := LSha;
+        LNorm['title'] := JStr(LStyle, 'name', 'Saved Style');
+        LNorm['meta'] := IntToStr(Round(JNum(LStyle, 'learned_bar_count', 0))) + ' bars · ' +
+          IntToStr(Round(JNum(LStyle, 'mined_motif_count', 0))) + ' motifs' +
+          IfThen(JBool(LStyle, 'adaptive_timbre_enabled', False),
+            ' · Adaptive ' + IntToStr(Round(JNum(LStyle, 'adaptive_timbre_pct', 0))) + '%', '');
+        LNorm['tag'] := 'Style';
+        FSavedStyles.push(LNorm);
+      end;
   except
   end;
-  RenderReferencePickers;
+
+  if El('om-cnt-styles') <> nil then El('om-cnt-styles').textContent := IntToStr(FSavedStyles.length);
+  if El('om-cnt-audio') <> nil then El('om-cnt-audio').textContent := IntToStr(FLibRecordings.length);
+  if El('om-cnt-clips') <> nil then El('om-cnt-clips').textContent := IntToStr(FSavedClips.length);
+  RenderSelectedRefsBar;
+  RenderReferencePicker;
 end;
 
 procedure TStudioOpenMicPanel.LoadSessionsList(const AAutoSelect: Boolean);
 var
-  LResp: TJSObject;
+  LResp, LFirst: TJSObject;
   LArr: TJSArray;
-  LFirst: TJSObject;
 begin
   if not Assigned(FFetch) then Exit;
   try
@@ -439,6 +820,8 @@ procedure TStudioOpenMicPanel.LoadSessionDetail(const ASessId: String;
   const ASyncForm: Boolean);
 var
   LResp: TJSObject;
+  LParts, LRoles: TJSArray;
+  I: Integer;
 begin
   if (not Assigned(FFetch)) or (ASessId = '') then Exit;
   try
@@ -446,6 +829,18 @@ begin
       encodeURIComponent(ASessId), 'GET', ''));
     FActiveSessionId := JStr(LResp, 'session_id', ASessId);
     FActiveSession := LResp;
+
+    { Auto-register any live participants or role owners into dropdown pickers }
+    LParts := JArr(LResp, 'participants');
+    if LParts <> nil then
+      for I := 0 to LParts.length - 1 do
+        RegisterAgentName(JStr(TJSObject(LParts[I]), 'agent_id', ''));
+    LRoles := JArr(LResp, 'roles');
+    if LRoles <> nil then
+      for I := 0 to LRoles.length - 1 do
+        RegisterAgentName(JStr(TJSObject(LRoles[I]), 'assigned_agent_id', ''));
+    RebuildAgentSelects(True);
+
     RenderSessionSelector;
     if ASyncForm then
       PopulateFormFromSession(LResp);
@@ -461,10 +856,9 @@ end;
 procedure TStudioOpenMicPanel.RenderSessionSelector;
 var
   LSel: TJSHTMLSelectElement;
-  LHtml: String;
+  LHtml, LId, LTitle, LState: String;
   I: Integer;
   LS: TJSObject;
-  LId, LTitle, LState: String;
 begin
   LSel := SelEl('openmic-session-select');
   if LSel = nil then Exit;
@@ -484,117 +878,203 @@ begin
   else LSel.value := FActiveSessionId;
 end;
 
-procedure TStudioOpenMicPanel.RenderReferencePickers;
+procedure TStudioOpenMicPanel.RenderSelectedRefsBar;
 var
-  LHost: TJSElement;
-  LHtml, LId, LName, LColl: String;
-  I: Integer;
-  LItem: TJSObject;
-  LSelAudio, LSelClips, LSelStyles: TJSArray;
-  LRefs: TJSObject;
+  LHost, LBadge: TJSElement;
+  LTotal, I: Integer;
+  LHtml, LId, LLabel: String;
+  LBtns: TJSNodeList;
 
-  function HasId(const AArr: TJSArray; const AId: String): Boolean;
+  function LookupLabel(const ACat: TJSArray; const AId, AFallback: String): String;
   var K: Integer;
+      LO: TJSObject;
   begin
-    Result := False;
-    if AArr = nil then Exit;
-    for K := 0 to AArr.length - 1 do
-      if String(AArr[K]) = AId then Exit(True);
+    Result := AFallback;
+    if ACat = nil then Exit;
+    for K := 0 to ACat.length - 1 do
+    begin
+      LO := TJSObject(ACat[K]);
+      if JStr(LO, 'id', '') = AId then Exit(JStr(LO, 'title', AFallback));
+    end;
   end;
 
 begin
-  LHost := El('openmic-refs-picker');
+  LTotal := FSelStyles.length + FSelAudio.length + FSelClips.length;
+  LBadge := El('openmic-refs-count-badge');
+  if LBadge <> nil then LBadge.textContent := IntToStr(LTotal) + ' selected';
+
+  LHost := El('openmic-refs-selected-bar');
   if LHost = nil then Exit;
-  LRefs := JObj(FActiveSession, 'references');
-  LSelAudio := JArr(LRefs, 'audio_entries');
-  LSelClips := JArr(LRefs, 'clips');
-  LSelStyles := JArr(LRefs, 'style_ids');
+  if LTotal = 0 then
+  begin
+    LHost.setAttribute('hidden', 'hidden');
+    LHost.innerHTML := '';
+    Exit;
+  end;
 
-  LHtml := '<div class="openmic-ref-col"><h4>Saved Learned Styles (' + IntToStr(FSavedStyles.length) + ')</h4><div class="openmic-ref-list">';
-  if FSavedStyles.length = 0 then
-    LHtml := LHtml + '<span class="muted">No saved styles yet</span>'
-  else
-    for I := 0 to FSavedStyles.length - 1 do
-    begin
-      LItem := TJSObject(FSavedStyles[I]);
-      LId := JStr(LItem, 'style_id', JStr(LItem, 'id', ''));
-      LName := JStr(LItem, 'name', LId);
-      LHtml := LHtml + '<label class="openmic-ref-chip"><input type="checkbox" class="om-ref-style" value="' +
-        EscHtml(LId) + '"' + IfThen(HasId(LSelStyles, LId), ' checked', '') + '> <span>' +
-        EscHtml(LName) + '</span></label>';
-    end;
-  LHtml := LHtml + '</div></div>';
-
-  LHtml := LHtml + '<div class="openmic-ref-col"><h4>Reference Recordings (' + IntToStr(FLibEntries.length) + ')</h4><div class="openmic-ref-list">';
-  if FLibEntries.length = 0 then
-    LHtml := LHtml + '<span class="muted">No library audio yet</span>'
-  else
-    for I := 0 to Min(24, FLibEntries.length - 1) do
-    begin
-      LItem := TJSObject(FLibEntries[I]);
-      LId := JStr(LItem, 'entry_id', '');
-      LName := JStr(LItem, 'name', LId);
-      LColl := JStr(LItem, 'collection', '');
-      LHtml := LHtml + '<label class="openmic-ref-chip"><input type="checkbox" class="om-ref-audio" value="' +
-        EscHtml(LId) + '"' + IfThen(HasId(LSelAudio, LId), ' checked', '') + '> <span>' +
-        EscHtml(LName) + IfThen(LColl <> '', ' · ' + EscHtml(LColl), '') + '</span></label>';
-    end;
-  LHtml := LHtml + '</div></div>';
-
-  LHtml := LHtml + '<div class="openmic-ref-col"><h4>Saved Clips (' + IntToStr(FSavedClips.length) + ')</h4><div class="openmic-ref-list">';
-  if FSavedClips.length = 0 then
-    LHtml := LHtml + '<span class="muted">No sliced clips yet</span>'
-  else
-    for I := 0 to Min(24, FSavedClips.length - 1) do
-    begin
-      LItem := TJSObject(FSavedClips[I]);
-      LId := JStr(LItem, 'clip_id', '');
-      LName := JStr(LItem, 'label', JStr(LItem, 'source_name', LId));
-      LHtml := LHtml + '<label class="openmic-ref-chip"><input type="checkbox" class="om-ref-clip" value="' +
-        EscHtml(LId) + '"' + IfThen(HasId(LSelClips, LId), ' checked', '') + '> <span>' +
-        EscHtml(LName) + '</span></label>';
-    end;
-  LHtml := LHtml + '</div></div>';
+  LHtml := '';
+  for I := 0 to FSelStyles.length - 1 do
+  begin
+    LId := String(FSelStyles[I]);
+    LLabel := LookupLabel(FSavedStyles, LId, 'Saved Style');
+    LHtml := LHtml + '<span class="openmic-sel-chip"><span class="openmic-sel-chip-txt">Style: ' +
+      EscHtml(LLabel) + '</span><button type="button" class="openmic-sel-chip-rm" data-kind="styles" data-id="' +
+      EscHtml(LId) + '">×</button></span>';
+  end;
+  for I := 0 to FSelAudio.length - 1 do
+  begin
+    LId := String(FSelAudio[I]);
+    LLabel := LookupLabel(FLibRecordings, LId, 'Recording');
+    LHtml := LHtml + '<span class="openmic-sel-chip"><span class="openmic-sel-chip-txt">Track: ' +
+      EscHtml(LLabel) + '</span><button type="button" class="openmic-sel-chip-rm" data-kind="audio" data-id="' +
+      EscHtml(LId) + '">×</button></span>';
+  end;
+  for I := 0 to FSelClips.length - 1 do
+  begin
+    LId := String(FSelClips[I]);
+    LLabel := LookupLabel(FSavedClips, LId, 'Clip');
+    LHtml := LHtml + '<span class="openmic-sel-chip"><span class="openmic-sel-chip-txt">Clip: ' +
+      EscHtml(LLabel) + '</span><button type="button" class="openmic-sel-chip-rm" data-kind="clips" data-id="' +
+      EscHtml(LId) + '">×</button></span>';
+  end;
 
   LHost.innerHTML := LHtml;
+  LHost.removeAttribute('hidden');
+
+  LBtns := LHost.querySelectorAll('.openmic-sel-chip-rm');
+  for I := 0 to LBtns.length - 1 do
+    Listen(TJSElement(LBtns[I]), 'click', procedure(AE: TJSEvent)
+    var LKind, LRmId: String;
+    begin
+      LKind := TJSElement(AE.currentTarget).getAttribute('data-kind');
+      LRmId := TJSElement(AE.currentTarget).getAttribute('data-id');
+      if LKind = 'styles' then ArrToggleStr(FSelStyles, LRmId, False)
+      else if LKind = 'audio' then ArrToggleStr(FSelAudio, LRmId, False)
+      else ArrToggleStr(FSelClips, LRmId, False);
+      RenderSelectedRefsBar;
+      RenderReferencePicker;
+    end);
+end;
+
+procedure TStudioOpenMicPanel.RenderReferencePicker;
+var
+  LHost: TJSElement;
+  LSrc, LSelArr: TJSArray;
+  LItem: TJSObject;
+  I, LShown: Integer;
+  LHtml, LId, LTitle, LMeta, LTag, LHay: String;
+  LChecked: Boolean;
+  LChecks: TJSNodeList;
+begin
+  LHost := El('openmic-refs-picker');
+  if LHost = nil then Exit;
+
+  if FRefTab = 'audio' then
+  begin
+    LSrc := FLibRecordings;
+    LSelArr := FSelAudio;
+  end
+  else if FRefTab = 'clips' then
+  begin
+    LSrc := FSavedClips;
+    LSelArr := FSelClips;
+  end
+  else
+  begin
+    LSrc := FSavedStyles;
+    LSelArr := FSelStyles;
+  end;
+
+  LHtml := '';
+  LShown := 0;
+  for I := 0 to LSrc.length - 1 do
+  begin
+    LItem := TJSObject(LSrc[I]);
+    LId := JStr(LItem, 'id', '');
+    LTitle := JStr(LItem, 'title', '');
+    LMeta := JStr(LItem, 'meta', '');
+    LTag := JStr(LItem, 'tag', JStr(LItem, 'collection', ''));
+    if FRefSearch <> '' then
+    begin
+      LHay := LowerCase(LTitle + ' ' + LMeta + ' ' + LTag);
+      if Pos(FRefSearch, LHay) = 0 then Continue;
+    end;
+    LChecked := ArrHasStr(LSelArr, LId);
+    LHtml := LHtml +
+      '<label class="openmic-ref-row' + IfThen(LChecked, ' is-checked', '') + '">' +
+      '  <input type="checkbox" class="om-ref-chk" data-id="' + EscHtml(LId) + '"' +
+         IfThen(LChecked, ' checked', '') + '>' +
+      '  <span class="openmic-ref-copy">' +
+      '    <span class="openmic-ref-title">' + EscHtml(LTitle) + '</span>' +
+      '    <span class="openmic-ref-meta">' + EscHtml(LMeta) + '</span>' +
+      '  </span>' +
+      IfThen(LTag <> '', '  <span class="openmic-ref-tag">' + EscHtml(LTag) + '</span>', '') +
+      '</label>';
+    Inc(LShown);
+  end;
+
+  if LShown = 0 then
+    LHtml := '<span class="muted">No matching items in this category.</span>';
+  LHost.innerHTML := LHtml;
+
+  LChecks := LHost.querySelectorAll('.om-ref-chk');
+  for I := 0 to LChecks.length - 1 do
+    Listen(TJSElement(LChecks[I]), 'change', procedure(AE: TJSEvent)
+    var LInp: TJSHTMLInputElement;
+        LCId: String;
+    begin
+      LInp := TJSHTMLInputElement(AE.currentTarget);
+      LCId := LInp.getAttribute('data-id');
+      if FRefTab = 'audio' then ArrToggleStr(FSelAudio, LCId, LInp.checked)
+      else if FRefTab = 'clips' then ArrToggleStr(FSelClips, LCId, LInp.checked)
+      else ArrToggleStr(FSelStyles, LCId, LInp.checked);
+      if LInp.parentElement <> nil then
+      begin
+        if LInp.checked then LInp.parentElement.classList.add('is-checked')
+        else LInp.parentElement.classList.remove('is-checked');
+      end;
+      RenderSelectedRefsBar;
+    end);
 end;
 
 procedure TStudioOpenMicPanel.ResetFormForNewSession;
 var
+  LChips: TJSNodeList;
   I: Integer;
 begin
   FActiveSessionId := '';
   FActiveSession := nil;
   FLastAudit := nil;
+  FSelStyles := TJSArray.new;
+  FSelAudio := TJSArray.new;
+  FSelClips := TJSArray.new;
+
   if InpEl('openmic-title') <> nil then InpEl('openmic-title').value := 'Desert Fuzz Open Mic Jam';
-  if InpEl('openmic-key') <> nil then InpEl('openmic-key').value := 'F minor';
+  ParseKeyIntoPickers('F minor');
   if InpEl('openmic-bpm') <> nil then InpEl('openmic-bpm').value := '84';
-  if InpEl('openmic-bars') <> nil then InpEl('openmic-bars').value := '16';
+  if SelEl('openmic-timesig') <> nil then SelEl('openmic-timesig').value := '4/4';
+  if SelEl('openmic-bars') <> nil then SelEl('openmic-bars').value := '16';
+  SyncTempoAndDurationLabels;
   if SelEl('openmic-rehearsal-qual') <> nil then SelEl('openmic-rehearsal-qual').value := 'draft';
   if TxtEl('openmic-style-prompt') <> nil then TxtEl('openmic-style-prompt').value := '';
-  if TxtEl('openmic-rules') <> nil then TxtEl('openmic-rules').value :=
-    'Lock Bass and Rhythm Guitar on the main unison riff'#10'Keep dynamic arc: solo riff intro -> full band slam -> half-time bridge -> big finale';
+  if TxtEl('openmic-rules') <> nil then TxtEl('openmic-rules').value := '';
+
+  LChips := document.querySelectorAll('#openmic-rule-chips .openmic-chip');
+  for I := 0 to LChips.length - 1 do
+    if I <= 2 then TJSElement(LChips[I]).classList.add('is-selected')
+    else TJSElement(LChips[I]).classList.remove('is-selected');
+
   if SelEl('openmic-vocal-mode') <> nil then SelEl('openmic-vocal-mode').value := 'off';
-  if InpEl('openmic-vocal-writer') <> nil then InpEl('openmic-vocal-writer').value := '';
+  if SelEl('openmic-vocal-writer') <> nil then SelEl('openmic-vocal-writer').value := 'off';
   if TxtEl('openmic-vocal-theme') <> nil then TxtEl('openmic-vocal-theme').value := '';
   if El('openmic-vocal-details') <> nil then El('openmic-vocal-details').setAttribute('hidden', 'hidden');
 
-  for I := 0 to High(COpenMicRoles) do
-  begin
-    if InpEl('om-role-agent-' + COpenMicRoles[I]) <> nil then
-    begin
-      if COpenMicRoles[I] = 'bass' then InpEl('om-role-agent-bass').value := 'sol'
-      else if (COpenMicRoles[I] = 'harmony') or (COpenMicRoles[I] = 'lead') or (COpenMicRoles[I] = 'drums') then
-        InpEl('om-role-agent-' + COpenMicRoles[I]).value := 'antigravity'
-      else
-        InpEl('om-role-agent-' + COpenMicRoles[I]).value := 'off';
-    end;
-    if InpEl('om-role-req-' + COpenMicRoles[I]) <> nil then
-      InpEl('om-role-req-' + COpenMicRoles[I]).checked := (I <= 3);
-  end;
+  ApplyLineupPreset('sol_bass');
+  if El('btn-openmic-save') <> nil then El('btn-openmic-save').textContent := 'Create Open Mic Session';
 
   RenderSessionSelector;
-  RenderReferencePickers;
+  RenderSelectedRefsBar;
+  RenderReferencePicker;
   RenderStageControlBar;
   RenderGreenRoomAndMixer;
   RenderAuditCard;
@@ -604,36 +1084,58 @@ end;
 
 procedure TStudioOpenMicPanel.PopulateFormFromSession(const ASess: TJSObject);
 var
-  LTb, LRole: TJSObject;
-  LRules, LRoles: TJSArray;
-  LRuleTxt, LVMode, LRoleId: String;
-  I: Integer;
+  LTb, LRole, LRefs: TJSObject;
+  LRules, LRoles, LArr: TJSArray;
+  LCustomRules, LVMode, LRoleId, LRStr: String;
+  I, J: Integer;
+  LChips: TJSNodeList;
+  LMatchedChip: Boolean;
 begin
   if ASess = nil then Exit;
   LTb := JObj(ASess, 'timebase');
   if InpEl('openmic-title') <> nil then InpEl('openmic-title').value := JStr(ASess, 'title', '');
-  if InpEl('openmic-key') <> nil then InpEl('openmic-key').value := JStr(ASess, 'key', 'E minor');
-  if InpEl('openmic-bpm') <> nil then InpEl('openmic-bpm').value := IntToStr(Round(JNum(LTb, 'tempo_bpm', 96)));
-  if InpEl('openmic-bars') <> nil then InpEl('openmic-bars').value := IntToStr(Round(JNum(LTb, 'total_bars', 16)));
+  ParseKeyIntoPickers(JStr(ASess, 'key', 'F minor'));
+  if InpEl('openmic-bpm') <> nil then InpEl('openmic-bpm').value := IntToStr(Round(JNum(LTb, 'tempo_bpm', 84)));
+  if SelEl('openmic-timesig') <> nil then SelEl('openmic-timesig').value := JStr(LTb, 'time_signature', '4/4');
+  SyncTempoAndDurationLabels;
+  if SelEl('openmic-bars') <> nil then SelEl('openmic-bars').value := IntToStr(Round(JNum(LTb, 'total_bars', 16)));
   if SelEl('openmic-rehearsal-qual') <> nil then
     SelEl('openmic-rehearsal-qual').value := JStr(ASess, 'rehearsal_quality', 'draft');
   if TxtEl('openmic-style-prompt') <> nil then
     TxtEl('openmic-style-prompt').value := JStr(ASess, 'style_prompt', '');
 
-  LRuleTxt := '';
+  { Map saved rules back to toggle chips + custom rules box }
+  LChips := document.querySelectorAll('#openmic-rule-chips .openmic-chip');
+  for J := 0 to LChips.length - 1 do
+    TJSElement(LChips[J]).classList.remove('is-selected');
+  LCustomRules := '';
   LRules := JArr(ASess, 'rules');
   if LRules <> nil then
     for I := 0 to LRules.length - 1 do
     begin
-      if I > 0 then LRuleTxt := LRuleTxt + #10;
-      LRuleTxt := LRuleTxt + String(LRules[I]);
+      LRStr := Trim(String(LRules[I]));
+      LMatchedChip := False;
+      for J := 0 to LChips.length - 1 do
+        if SameText(TJSElement(LChips[J]).getAttribute('data-rule'), LRStr) then
+        begin
+          TJSElement(LChips[J]).classList.add('is-selected');
+          LMatchedChip := True;
+          Break;
+        end;
+      if not LMatchedChip then
+      begin
+        if LCustomRules <> '' then LCustomRules := LCustomRules + #10;
+        LCustomRules := LCustomRules + LRStr;
+      end;
     end;
-  if TxtEl('openmic-rules') <> nil then TxtEl('openmic-rules').value := LRuleTxt;
+  if TxtEl('openmic-rules') <> nil then TxtEl('openmic-rules').value := LCustomRules;
 
   LVMode := JStr(ASess, 'vocal_mode', 'off');
   if SelEl('openmic-vocal-mode') <> nil then SelEl('openmic-vocal-mode').value := LVMode;
-  if InpEl('openmic-vocal-writer') <> nil then
-    InpEl('openmic-vocal-writer').value := JStr(ASess, 'vocal_writer_agent_id', '');
+  RegisterAgentName(JStr(ASess, 'vocal_writer_agent_id', ''));
+  RebuildAgentSelects(True);
+  if SelEl('openmic-vocal-writer') <> nil then
+    SelEl('openmic-vocal-writer').value := IfThen(JStr(ASess, 'vocal_writer_agent_id', '') = '', 'off', JStr(ASess, 'vocal_writer_agent_id', ''));
   if TxtEl('openmic-vocal-theme') <> nil then
     TxtEl('openmic-vocal-theme').value := JStr(ASess, 'vocal_theme_prompt', '');
   if El('openmic-vocal-details') <> nil then
@@ -642,14 +1144,26 @@ begin
     else El('openmic-vocal-details').removeAttribute('hidden');
   end;
 
+  { Populate selected 1:N reference arrays }
+  FSelStyles := TJSArray.new;
+  FSelAudio := TJSArray.new;
+  FSelClips := TJSArray.new;
+  LRefs := JObj(ASess, 'references');
+  LArr := JArr(LRefs, 'style_ids');
+  if LArr <> nil then for I := 0 to LArr.length - 1 do FSelStyles.push(String(LArr[I]));
+  LArr := JArr(LRefs, 'audio_entries');
+  if LArr <> nil then for I := 0 to LArr.length - 1 do FSelAudio.push(String(LArr[I]));
+  LArr := JArr(LRefs, 'clips');
+  if LArr <> nil then for I := 0 to LArr.length - 1 do FSelClips.push(String(LArr[I]));
+
   LRoles := JArr(ASess, 'roles');
   if LRoles <> nil then
     for I := 0 to LRoles.length - 1 do
     begin
       LRole := TJSObject(LRoles[I]);
       LRoleId := JStr(LRole, 'role_id', '');
-      if InpEl('om-role-agent-' + LRoleId) <> nil then
-        InpEl('om-role-agent-' + LRoleId).value := JStr(LRole, 'assigned_agent_id', 'off');
+      if SelEl('om-role-agent-' + LRoleId) <> nil then
+        SelEl('om-role-agent-' + LRoleId).value := JStr(LRole, 'assigned_agent_id', 'off');
       if InpEl('om-role-req-' + LRoleId) <> nil then
         InpEl('om-role-req-' + LRoleId).checked := JBool(LRole, 'required', False);
     end;
@@ -663,7 +1177,8 @@ begin
   if InpEl('openmic-phys-drums') <> nil then
     InpEl('openmic-phys-drums').checked := JBool(ASess, 'physical_drums', True);
 
-  RenderReferencePickers;
+  RenderSelectedRefsBar;
+  RenderReferencePicker;
 end;
 
 procedure TStudioOpenMicPanel.RenderStageControlBar;
@@ -671,7 +1186,7 @@ var
   LState, LBadgeText, LBtnText, LDetail: String;
   LReady: TJSObject;
   LReqCnt, LReadyCnt: Integer;
-  LAllReady, LCollabOn, LCanOpen, LIsLive: Boolean;
+  LCollabOn, LCanOpen, LIsLive: Boolean;
   LBtn: TJSHTMLButtonElement;
   LBadge, LMeta, LSessPill: TJSElement;
 begin
@@ -689,7 +1204,7 @@ begin
     end;
     if LSessPill <> nil then LSessPill.textContent := 'Unsaved Draft';
     if LMeta <> nil then
-      LMeta.textContent := 'Configure your style, 1:N references, vocal options & band roles below, then click Create Session.';
+      LMeta.textContent := 'Configure your brief, references & band lineup below, then click Create Open Mic Session.';
     if LBtn <> nil then
     begin
       LBtn.disabled := True;
@@ -703,13 +1218,11 @@ begin
   LReady := JObj(FActiveSession, 'readiness');
   LReqCnt := Round(JNum(LReady, 'required_agents', 1));
   LReadyCnt := Round(JNum(LReady, 'ready_agents', 0));
-  LAllReady := JBool(LReady, 'all_ready', False);
   LCollabOn := JBool(LReady, 'collab_mode_enabled', False);
   LCanOpen := JBool(LReady, 'can_open_mic', False);
   LIsLive := (LState = 'live_jam');
 
-  if LSessPill <> nil then
-    LSessPill.textContent := 'Session: ' + FActiveSessionId;
+  if LSessPill <> nil then LSessPill.textContent := 'Session: ' + FActiveSessionId;
 
   if LState = 'live_jam' then LBadgeText := 'ON AIR · LIVE JAM'
   else if LState = 'armed' then LBadgeText := 'ARMED · ALL READY'
@@ -759,12 +1272,11 @@ var
   LParts, LRoles: TJSArray;
   LP, LR: TJSObject;
   I, T, LCurTake, LTakeCnt: Integer;
-  LHtml, LRoleId, LLabel, LAssign, LInst, LSumm, LTakeOpts: String;
+  LHtml, LRoleId, LLabel, LAssign, LInst, LSumm, LTakeOpts, LPanTxt: String;
   LMuted, LSolo, LReady: Boolean;
   LGain, LPan: Double;
-  LPlayBtns, LMuteBtns, LSoloBtns, LTakesSel: TJSNodeList;
+  LNodes: TJSNodeList;
 begin
-  { 1. Green Room Participant Pills }
   LPartsHost := El('openmic-participants-bar');
   if LPartsHost <> nil then
   begin
@@ -788,7 +1300,6 @@ begin
     end;
   end;
 
-  { 2. Live Multi-Agent Stem Mixer Strips }
   LHost := El('openmic-mixer-list');
   if LHost = nil then Exit;
   LRoles := JArr(FActiveSession, 'roles');
@@ -816,6 +1327,10 @@ begin
     LGain := JNum(LR, 'gain_db', 0.0);
     LPan := JNum(LR, 'pan', 0.0);
 
+    if Abs(LPan) < 0.03 then LPanTxt := 'C'
+    else if LPan < 0 then LPanTxt := 'L' + IntToStr(Round(Abs(LPan) * 100))
+    else LPanTxt := 'R' + IntToStr(Round(LPan * 100));
+
     LTakeOpts := '';
     if LTakeCnt > 0 then
       for T := LTakeCnt downto 1 do
@@ -836,7 +1351,10 @@ begin
       '    <button type="button" class="btn btn-sm om-btn-mute' + IfThen(LMuted, ' is-on', '') + '" data-role="' + EscHtml(LRoleId) + '">M</button>' +
       '    <button type="button" class="btn btn-sm om-btn-solo' + IfThen(LSolo, ' is-on', '') + '" data-role="' + EscHtml(LRoleId) + '">S</button>' +
       '    <select class="om-sel-take" data-role="' + EscHtml(LRoleId) + '"' + IfThen(LTakeCnt <= 0, ' disabled', '') + '>' + LTakeOpts + '</select>' +
-      '    <span class="openmic-strip-vals">Gain ' + FloatToStr(Round(LGain * 10) / 10) + ' dB · Pan ' + FloatToStr(Round(LPan * 100) / 100) + '</span>' +
+      '  </div>' +
+      '  <div class="openmic-strip-faders">' +
+      '    <label class="openmic-fader-cell"><span>Gain</span><input type="range" class="om-rng-gain" data-role="' + EscHtml(LRoleId) + '" min="-18" max="6" step="0.5" value="' + FloatToStr(LGain) + '"><span>' + FloatToStr(Round(LGain * 10) / 10) + ' dB</span></label>' +
+      '    <label class="openmic-fader-cell"><span>Pan</span><input type="range" class="om-rng-pan" data-role="' + EscHtml(LRoleId) + '" min="-1" max="1" step="0.05" value="' + FloatToStr(LPan) + '"><span>' + LPanTxt + '</span></label>' +
       '  </div>' +
       IfThen(LSumm <> '', '  <div class="openmic-strip-summary">' + EscHtml(LSumm) + '</div>', '') +
       '</div>';
@@ -845,23 +1363,19 @@ begin
     LHtml := '<p class="muted">Assign at least one active musical role above to see mixer strips.</p>';
   LHost.innerHTML := LHtml;
 
-  { Wire dynamic strip controls cleanly }
-  LPlayBtns := LHost.querySelectorAll('.om-btn-play');
-  for I := 0 to LPlayBtns.length - 1 do
-    Listen(TJSElement(LPlayBtns[I]), 'click', procedure(AE: TJSEvent)
+  LNodes := LHost.querySelectorAll('.om-btn-play');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
     var LRId: String;
     begin
       LRId := TJSElement(AE.currentTarget).getAttribute('data-role');
       PlayAudioUrl(LRId, 0, UpperCase(LRId) + ' Isolated Stem');
     end);
 
-  LMuteBtns := LHost.querySelectorAll('.om-btn-mute');
-  for I := 0 to LMuteBtns.length - 1 do
-    Listen(TJSElement(LMuteBtns[I]), 'click', procedure(AE: TJSEvent)
-    var LRId: String;
-        LRObj: TJSObject;
-        K: Integer;
-        LRs: TJSArray;
+  LNodes := LHost.querySelectorAll('.om-btn-mute');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
+    var LRId: String; LRObj: TJSObject; K: Integer; LRs: TJSArray;
     begin
       LRId := TJSElement(AE.currentTarget).getAttribute('data-role');
       LRs := JArr(FActiveSession, 'roles');
@@ -878,13 +1392,10 @@ begin
       end;
     end);
 
-  LSoloBtns := LHost.querySelectorAll('.om-btn-solo');
-  for I := 0 to LSoloBtns.length - 1 do
-    Listen(TJSElement(LSoloBtns[I]), 'click', procedure(AE: TJSEvent)
-    var LRId: String;
-        LRObj: TJSObject;
-        K: Integer;
-        LRs: TJSArray;
+  LNodes := LHost.querySelectorAll('.om-btn-solo');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
+    var LRId: String; LRObj: TJSObject; K: Integer; LRs: TJSArray;
     begin
       LRId := TJSElement(AE.currentTarget).getAttribute('data-role');
       LRs := JArr(FActiveSession, 'roles');
@@ -901,14 +1412,10 @@ begin
       end;
     end);
 
-  LTakesSel := LHost.querySelectorAll('.om-sel-take');
-  for I := 0 to LTakesSel.length - 1 do
-    Listen(TJSElement(LTakesSel[I]), 'change', procedure(AE: TJSEvent)
-    var LEl: TJSHTMLSelectElement;
-        LRId: String;
-        LTake, K: Integer;
-        LRs: TJSArray;
-        LRObj: TJSObject;
+  LNodes := LHost.querySelectorAll('.om-sel-take');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'change', procedure(AE: TJSEvent)
+    var LEl: TJSHTMLSelectElement; LRId: String; LTake, K: Integer; LRs: TJSArray; LRObj: TJSObject;
     begin
       LEl := TJSHTMLSelectElement(AE.currentTarget);
       LRId := LEl.getAttribute('data-role');
@@ -928,6 +1435,48 @@ begin
       end;
     end);
 
+  LNodes := LHost.querySelectorAll('.om-rng-gain');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'change', procedure(AE: TJSEvent)
+    var LEl: TJSHTMLInputElement; LRId: String; K: Integer; LRs: TJSArray; LRObj: TJSObject;
+    begin
+      LEl := TJSHTMLInputElement(AE.currentTarget);
+      LRId := LEl.getAttribute('data-role');
+      LRs := JArr(FActiveSession, 'roles');
+      if LRs = nil then Exit;
+      for K := 0 to LRs.length - 1 do
+      begin
+        LRObj := TJSObject(LRs[K]);
+        if JStr(LRObj, 'role_id', '') = LRId then
+        begin
+          SendMixUpdate(LRId, StrToFloatDef(LEl.value, 0), JNum(LRObj, 'pan', 0),
+            JBool(LRObj, 'muted', False), JBool(LRObj, 'solo', False), 0);
+          Break;
+        end;
+      end;
+    end);
+
+  LNodes := LHost.querySelectorAll('.om-rng-pan');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes[I]), 'change', procedure(AE: TJSEvent)
+    var LEl: TJSHTMLInputElement; LRId: String; K: Integer; LRs: TJSArray; LRObj: TJSObject;
+    begin
+      LEl := TJSHTMLInputElement(AE.currentTarget);
+      LRId := LEl.getAttribute('data-role');
+      LRs := JArr(FActiveSession, 'roles');
+      if LRs = nil then Exit;
+      for K := 0 to LRs.length - 1 do
+      begin
+        LRObj := TJSObject(LRs[K]);
+        if JStr(LRObj, 'role_id', '') = LRId then
+        begin
+          SendMixUpdate(LRId, JNum(LRObj, 'gain_db', 0), StrToFloatDef(LEl.value, 0),
+            JBool(LRObj, 'muted', False), JBool(LRObj, 'solo', False), 0);
+          Break;
+        end;
+      end;
+    end);
+
   if El('btn-openmic-play-mix') <> nil then
     TJSHTMLButtonElement(El('btn-openmic-play-mix')).disabled :=
       not JBool(FActiveSession, 'has_rehearsal_mix', False);
@@ -942,8 +1491,7 @@ begin
   LHost := El('openmic-audit-readout');
   if LHost = nil then Exit;
   LCross := JObj(FLastAudit, 'cross_part_audit');
-  if LCross = nil then
-    LCross := JObj(FActiveSession, 'last_cross_part_audit');
+  if LCross = nil then LCross := JObj(FActiveSession, 'last_cross_part_audit');
   if LCross = nil then
   begin
     LHost.innerHTML := '<span class="muted">Submit takes and click Run WAV &amp; Pocket Audit to measure Bass↔Kick lock, clashes, and WAV health.</span>';
@@ -1036,7 +1584,7 @@ end;
 
 function TStudioOpenMicPanel.CollectFormPayload: TJSObject;
 var
-  LRulesArr, LRolesArr, LAudioArr, LClipArr, LStyleArr, LLines: TJSArray;
+  LRulesArr, LRolesArr, LLines: TJSArray;
   LRefsObj, LRoleObj: TJSObject;
   LNodes: TJSNodeList;
   I: Integer;
@@ -1045,9 +1593,10 @@ begin
   Result := TJSObject.new;
   if FActiveSessionId <> '' then Result['session_id'] := FActiveSessionId;
   if InpEl('openmic-title') <> nil then Result['title'] := Trim(InpEl('openmic-title').value);
-  if InpEl('openmic-key') <> nil then Result['key'] := Trim(InpEl('openmic-key').value);
-  if InpEl('openmic-bpm') <> nil then Result['tempo_bpm'] := StrToFloatDef(InpEl('openmic-bpm').value, 96.0);
-  if InpEl('openmic-bars') <> nil then Result['total_bars'] := StrToIntDef(InpEl('openmic-bars').value, 16);
+  Result['key'] := ComposeKeyFromPickers;
+  if InpEl('openmic-bpm') <> nil then Result['tempo_bpm'] := StrToFloatDef(InpEl('openmic-bpm').value, 84.0);
+  if SelEl('openmic-timesig') <> nil then Result['time_signature'] := SelEl('openmic-timesig').value;
+  if SelEl('openmic-bars') <> nil then Result['total_bars'] := StrToIntDef(SelEl('openmic-bars').value, 16);
   if SelEl('openmic-rehearsal-qual') <> nil then Result['rehearsal_quality'] := SelEl('openmic-rehearsal-qual').value;
   if SelEl('openmic-publish-qual') <> nil then Result['publish_quality'] := SelEl('openmic-publish-qual').value;
   if SelEl('openmic-master-preset') <> nil then Result['master_preset'] := SelEl('openmic-master-preset').value;
@@ -1055,10 +1604,19 @@ begin
   if InpEl('openmic-phys-drums') <> nil then Result['physical_drums'] := InpEl('openmic-phys-drums').checked;
   if TxtEl('openmic-style-prompt') <> nil then Result['style_prompt'] := Trim(TxtEl('openmic-style-prompt').value);
   if SelEl('openmic-vocal-mode') <> nil then Result['vocal_mode'] := SelEl('openmic-vocal-mode').value;
-  if InpEl('openmic-vocal-writer') <> nil then Result['vocal_writer_agent_id'] := Trim(InpEl('openmic-vocal-writer').value);
+  if SelEl('openmic-vocal-writer') <> nil then
+  begin
+    LAgent := Trim(SelEl('openmic-vocal-writer').value);
+    if LAgent = 'off' then LAgent := '';
+    Result['vocal_writer_agent_id'] := LAgent;
+  end;
   if TxtEl('openmic-vocal-theme') <> nil then Result['vocal_theme_prompt'] := Trim(TxtEl('openmic-vocal-theme').value);
 
+  { Collect selected rule chips + custom rules }
   LRulesArr := TJSArray.new;
+  LNodes := document.querySelectorAll('#openmic-rule-chips .openmic-chip.is-selected');
+  for I := 0 to LNodes.length - 1 do
+    LRulesArr.push(TJSElement(LNodes[I]).getAttribute('data-rule'));
   if TxtEl('openmic-rules') <> nil then
   begin
     LLines := TJSArray(JSValue(TJSString(TxtEl('openmic-rules').value).split(#10)));
@@ -1070,25 +1628,10 @@ begin
   end;
   Result['rules'] := LRulesArr;
 
-  LAudioArr := TJSArray.new;
-  LNodes := document.querySelectorAll('.om-ref-audio:checked');
-  for I := 0 to LNodes.length - 1 do
-    LAudioArr.push(TJSHTMLInputElement(LNodes[I]).value);
-
-  LClipArr := TJSArray.new;
-  LNodes := document.querySelectorAll('.om-ref-clip:checked');
-  for I := 0 to LNodes.length - 1 do
-    LClipArr.push(TJSHTMLInputElement(LNodes[I]).value);
-
-  LStyleArr := TJSArray.new;
-  LNodes := document.querySelectorAll('.om-ref-style:checked');
-  for I := 0 to LNodes.length - 1 do
-    LStyleArr.push(TJSHTMLInputElement(LNodes[I]).value);
-
   LRefsObj := TJSObject.new;
-  LRefsObj['audio_entries'] := LAudioArr;
-  LRefsObj['clips'] := LClipArr;
-  LRefsObj['style_ids'] := LStyleArr;
+  LRefsObj['audio_entries'] := FSelAudio;
+  LRefsObj['clips'] := FSelClips;
+  LRefsObj['style_ids'] := FSelStyles;
   Result['references'] := LRefsObj;
 
   LRolesArr := TJSArray.new;
@@ -1097,8 +1640,8 @@ begin
     LRoleObj := TJSObject.new;
     LRoleObj['role_id'] := COpenMicRoles[I];
     LAgent := 'off';
-    if InpEl('om-role-agent-' + COpenMicRoles[I]) <> nil then
-      LAgent := Trim(InpEl('om-role-agent-' + COpenMicRoles[I]).value);
+    if SelEl('om-role-agent-' + COpenMicRoles[I]) <> nil then
+      LAgent := Trim(SelEl('om-role-agent-' + COpenMicRoles[I]).value);
     if LAgent = '' then LAgent := 'off';
     LRoleObj['assigned_agent_id'] := LAgent;
     if InpEl('om-role-req-' + COpenMicRoles[I]) <> nil then

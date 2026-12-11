@@ -1353,9 +1353,9 @@ end;
 
 function InspectOpenMicReferences(const ACatalogRoot, ASessionId: String): TJSONObject;
 var
-  LSess, LRefs, LLib, LClips, LStyleMeta, LItem, LRow: TJSONObject;
+  LSess, LRefs, LLib, LClips, LStyleMeta, LItem, LRow, LMem: TJSONObject;
   LAudioArr, LClipArr, LStyleArr, LOutAudio, LOutClips, LOutStyles: TJSONArray;
-  I, J: Integer;
+  I, J, LIdx, LSr: Integer;
   LId: String;
 begin
   GOpenMicLock.Enter;
@@ -1384,7 +1384,7 @@ begin
     Result.Add('clip_references', LOutClips);
     Result.Add('style_references', LOutStyles);
 
-    { 1. Library audio entry metadata }
+    { 1. Library audio entry metadata (collections[].memberships[]) }
     LAudioArr := LRefs.Arrays['audio_entries'];
     if LAudioArr.Count > 0 then
     begin
@@ -1393,29 +1393,38 @@ begin
         for I := 0 to LAudioArr.Count - 1 do
         begin
           LId := LAudioArr.Items[I].AsString;
-          if LLib.Find('entries') <> nil then
-            for J := 0 to LLib.Arrays['entries'].Count - 1 do
+          if (LLib.Find('collections') <> nil) and (LLib.Find('collections').JSONType = jtArray) then
+          begin
+            for J := 0 to LLib.Arrays['collections'].Count - 1 do
             begin
-              LRow := LLib.Arrays['entries'].Objects[J];
-              if (LRow.Get('entry_id', '') = LId) or (LRow.Get('name', '') = LId) then
+              LRow := LLib.Arrays['collections'].Objects[J];
+              if (LRow.Find('memberships') <> nil) and (LRow.Find('memberships').JSONType = jtArray) then
               begin
-                LItem := TJSONObject.Create;
-                LItem.Add('entry_id', LRow.Get('entry_id', LId));
-                LItem.Add('name', LRow.Get('name', ''));
-                LItem.Add('collection', LRow.Get('collection', ''));
-                LItem.Add('duration_ms', LRow.Get('duration_ms', Int64(0)));
-                LItem.Add('sample_rate', LRow.Get('sample_rate', 48000));
-                LOutAudio.Add(LItem);
-                Break;
+                for LIdx := 0 to LRow.Arrays['memberships'].Count - 1 do
+                begin
+                  LMem := LRow.Arrays['memberships'].Objects[LIdx];
+                  if (LMem.Get('source_sha256', '') = LId) or
+                     (LMem.Get('original_name', '') = LId) then
+                  begin
+                    LItem := TJSONObject.Create;
+                    LItem.Add('source_sha256', LMem.Get('source_sha256', LId));
+                    LItem.Add('name', LMem.Get('original_name', LId));
+                    LItem.Add('collection', LRow.Get('name', ''));
+                    LItem.Add('source_bytes', LMem.Get('source_bytes', Int64(0)));
+                    LOutAudio.Add(LItem);
+                    Break;
+                  end;
+                end;
               end;
             end;
+          end;
         end;
       finally
         LLib.Free;
       end;
     end;
 
-    { 2. Saved clip references }
+    { 2. Saved clip references (parent_metadata.title + recipe frame range + classifications) }
     LClipArr := LRefs.Arrays['clips'];
     if LClipArr.Count > 0 then
     begin
@@ -1432,10 +1441,18 @@ begin
               begin
                 LItem := TJSONObject.Create;
                 LItem.Add('clip_id', LId);
-                LItem.Add('entry_id', LRow.Get('entry_id', ''));
-                LItem.Add('label', LRow.Get('label', LRow.Get('source_name', '')));
-                LItem.Add('start_ms', LRow.Get('start_ms', Int64(0)));
-                LItem.Add('end_ms', LRow.Get('end_ms', Int64(0)));
+                if (LRow.Find('parent_metadata') <> nil) and (LRow.Find('parent_metadata').JSONType = jtObject) then
+                  LItem.Add('title', LRow.Objects['parent_metadata'].Get('title', LId))
+                else
+                  LItem.Add('title', LId);
+                if (LRow.Find('recipe') <> nil) and (LRow.Find('recipe').JSONType = jtObject) then
+                begin
+                  LSr := Max(8000, LRow.Objects['recipe'].Get('sample_rate', 48000));
+                  LItem.Add('start_sec', Round2(LRow.Objects['recipe'].Get('start_frame', Int64(0)) / LSr));
+                  LItem.Add('end_sec', Round2(LRow.Objects['recipe'].Get('end_frame', Int64(0)) / LSr));
+                end;
+                if (LRow.Find('classifications') <> nil) and (LRow.Find('classifications').JSONType = jtArray) then
+                  LItem.Add('classifications', LRow.Arrays['classifications'].Clone);
                 LOutClips.Add(LItem);
                 Break;
               end;
@@ -1459,11 +1476,9 @@ begin
           LItem := TJSONObject.Create;
           LItem.Add('style_id', LId);
           LItem.Add('name', LStyleMeta.Get('name', LId));
-          LItem.Add('summary', LStyleMeta.Get('summary', ''));
-          LItem.Add('bar_count', LStyleMeta.Get('bar_count', 0));
-          LItem.Add('tempo_bpm', LStyleMeta.Get('tempo_bpm', 0));
-          LItem.Add('timbre_family', LStyleMeta.Get('timbre_family', ''));
-          LItem.Add('instruments', LStyleMeta.Find('instruments').Clone);
+          LItem.Add('learned_bar_count', LStyleMeta.Get('learned_bar_count', 0));
+          LItem.Add('mined_motif_count', LStyleMeta.Get('mined_motif_count', 0));
+          LItem.Add('adaptive_timbre_pct', LStyleMeta.Get('adaptive_timbre_pct', 0));
           LOutStyles.Add(LItem);
         end;
       except
