@@ -40,8 +40,8 @@ const
   StudioTimeoutMessage = 'Time limit reached. Try a shorter selection or smaller operation.';
   LegacyGenericStudioFailureMessage =
     'Native Studio work failed; inspect retained details and correct the input';
-  MaximumStudioJobs = 256;
-  MaximumStudioQueuedJobs = 32;
+  MaximumStudioJobs = 4096;
+  MaximumStudioQueuedJobs = 128;
   MaximumStudioJobSeconds = 600;
   MaximumStudioTrainingSeconds = 7200;
   MaximumStudioLibrarySeconds = 7200;
