@@ -33,6 +33,7 @@ uses
   Math,
   fpjson,
   pythian.audio,
+  pythian.hash,
   pythian.openmic.score,
   pythian.tools.studio.collab,
   pythian.tools.studio.jobs,
@@ -367,7 +368,14 @@ begin
       LBody.Free;
     end;
 
-    { 9. Full Pure-Pascal WAV Pattern + Cross-Part Pocket Audit }
+    { 9. Full Pure-Pascal WAV Pattern + Cross-Part Pocket Audit + Real WAV SHA-256 Stream Check }
+    LStream := OpenOpenMicAudioStream(LRoot, LSessId, 'mix', 0, LHash);
+    try
+      Check(LHash = Sha256Stream(LStream, LStream.Size),
+        'OpenOpenMicAudioStream returns true on-disk WAV SHA-256 (fixes HTTP 422)');
+    finally
+      LStream.Free;
+    end;
     LBody := TJSONObject.Create(['session_id', LSessId, 'role_id', 'mix']);
     try
       LAudit := AuditOpenMicSessionAudio(LRoot, LBody);

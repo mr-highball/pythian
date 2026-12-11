@@ -2075,8 +2075,13 @@ begin
       (ARequest.Path = '/api/studio/openmic/publish') then
     begin
       LBody := ParseBodyObject(ARequest.Body);
-      LReport := PublishOpenMicSessionToStage(ACatalogRoot, LBody);
-      GJobsCacheJson := '';
+      if LBody.Get('sync', False) then
+      begin
+        LReport := PublishOpenMicSessionToStage(ACatalogRoot, LBody);
+        GJobsCacheJson := '';
+      end
+      else
+        LReport := StartOpenMicPublishAsync(ACatalogRoot, LBody);
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/masters') then

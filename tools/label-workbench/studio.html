@@ -28,7 +28,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage, Styles &amp; Open Mic</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=64">
+  <link rel="stylesheet" href="studio.css?v=65">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -2239,6 +2239,7 @@ SOFTWARE.
               </div>
               <div class="openmic-save-row">
                 <button id="btn-openmic-save" type="button" class="btn btn-primary">Create Open Mic Session</button>
+                <span id="openmic-dirty-badge" class="openmic-dirty-badge" hidden>Unsaved brief changes — tap Save</span>
               </div>
             </div>
           </div>
@@ -2308,6 +2309,16 @@ SOFTWARE.
               <div class="openmic-phys-toggles">
                 <label><input id="openmic-phys-strings" type="checkbox" checked> Physical String Engine</label>
                 <label><input id="openmic-phys-drums" type="checkbox" checked> Physical Percussion Engine</label>
+              </div>
+              <div id="openmic-publish-progress" class="openmic-pub-progress" hidden>
+                <div class="openmic-pub-prog-head">
+                  <span id="openmic-pub-prog-stage">Rendering final stems...</span>
+                  <strong id="openmic-pub-prog-pct">0%</strong>
+                </div>
+                <div class="openmic-pub-prog-track">
+                  <div id="openmic-pub-prog-fill" class="openmic-pub-prog-fill" style="width: 0%"></div>
+                </div>
+                <div id="openmic-pub-prog-err" class="openmic-pub-prog-err" hidden></div>
               </div>
               <div class="openmic-publish-actions">
                 <button id="btn-openmic-publish" type="button" class="btn btn-primary" disabled>Final Render &amp; Publish to Stage</button>
@@ -3546,7 +3557,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=64"></script>
+  <script src="studio.js?v=65"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

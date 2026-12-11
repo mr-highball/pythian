@@ -66,6 +66,9 @@ type
     FPollTimer: NativeInt;
     FLastAudit: TJSObject;
     FLastMixCacheBust: Integer;
+    FDirtyBrief: Boolean;
+    FWatchedPublishRunning: Boolean;
+    FLastPollIntervalMs: Integer;
 
     function El(const AId: String): TJSElement;
     function InpEl(const AId: String): TJSHTMLInputElement;
@@ -93,7 +96,8 @@ type
     function ComposeKeyFromPickers: String;
 
     procedure StopPoll;
-    procedure StartPoll;
+    procedure StartPoll(const AIntervalMs: Integer = 4000);
+    procedure SetDirtyBrief(const ADirty: Boolean);
     procedure LoadReferenceCatalogs; async;
     procedure LoadSessionsList(const AAutoSelect: Boolean); async;
     procedure LoadSessionDetail(const ASessId: String; const ASyncForm: Boolean); async;
@@ -165,6 +169,9 @@ begin
   FPollTimer := 0;
   FLastAudit := nil;
   FLastMixCacheBust := 1;
+  FDirtyBrief := False;
+  FWatchedPublishRunning := False;
+  FLastPollIntervalMs := 0;
 end;
 
 function TStudioOpenMicPanel.El(const AId: String): TJSElement;
@@ -483,12 +490,15 @@ begin
   begin
     window.clearInterval(FPollTimer);
     FPollTimer := 0;
+    FLastPollIntervalMs := 0;
   end;
 end;
 
-procedure TStudioOpenMicPanel.StartPoll;
+procedure TStudioOpenMicPanel.StartPoll(const AIntervalMs: Integer);
 begin
+  if (FPollTimer <> 0) and (FLastPollIntervalMs = AIntervalMs) then Exit;
   StopPoll;
+  FLastPollIntervalMs := AIntervalMs;
   FPollTimer := window.setInterval(procedure
   begin
     if FVisible and (not FBusy) then
@@ -498,7 +508,19 @@ begin
       else
         LoadSessionsList(False);
     end;
-  end, 4000);
+  end, AIntervalMs);
+end;
+
+procedure TStudioOpenMicPanel.SetDirtyBrief(const ADirty: Boolean);
+var LB: TJSElement;
+begin
+  FDirtyBrief := ADirty and (FActiveSessionId <> '');
+  LB := El('openmic-dirty-badge');
+  if LB <> nil then
+  begin
+    if FDirtyBrief then LB.removeAttribute('hidden')
+    else LB.setAttribute('hidden', 'hidden');
+  end;
 end;
 
 procedure TStudioOpenMicPanel.SetTabVisible(const AVisible: Boolean);
@@ -683,7 +705,25 @@ begin
     Listen(TJSElement(LNodes[I]), 'click', procedure(AE: TJSEvent)
     begin
       ApplyLineupPreset(TJSElement(AE.currentTarget).getAttribute('data-lineup'));
+      SetDirtyBrief(True);
     end);
+
+  { Mark brief dirty on any form edit so operator knows to tap Save Brief }
+  LNodes := document.querySelectorAll('#tab-openmic input, #tab-openmic select, #tab-openmic textarea');
+  for I := 0 to LNodes.length - 1 do
+    if (TJSElement(LNodes[I]).id <> 'openmic-session-select') and
+       (TJSElement(LNodes[I]).id <> 'openmic-refs-search') and
+       (TJSElement(LNodes[I]).id <> 'openmic-note-input') and
+       (TJSElement(LNodes[I]).id <> 'openmic-custom-agent-input') and
+       (TJSElement(LNodes[I]).id <> 'openmic-override-ready') and
+       (TJSElement(LNodes[I]).id <> 'openmic-publish-qual') and
+       (TJSElement(LNodes[I]).id <> 'openmic-master-preset') and
+       (TJSElement(LNodes[I]).id <> 'openmic-phys-strings') and
+       (TJSElement(LNodes[I]).id <> 'openmic-phys-drums') then
+      Listen(TJSElement(LNodes[I]), 'change', procedure(AE: TJSEvent)
+      begin
+        SetDirtyBrief(True);
+      end);
 end;
 
 procedure TStudioOpenMicPanel.LoadReferenceCatalogs;
@@ -1543,17 +1583,85 @@ end;
 
 procedure TStudioOpenMicPanel.RenderPublishPanel;
 var
-  LReqBanner, LPubLink: TJSElement;
+  LReqBanner, LPubLink, LProgBox, LProgStage, LProgPct, LProgFill, LProgErr: TJSElement;
   LBtnPub: TJSHTMLButtonElement;
-  LReqBy, LReqNote, LPubJob: String;
+  LReqBy, LReqNote, LPubJob, LPubState, LStageTxt, LErrTxt: String;
+  LProg: TJSObject;
+  LPct: Integer;
+  LIsRunning: Boolean;
 begin
   LReqBanner := El('openmic-publish-request-banner');
   LPubLink := El('btn-openmic-open-stage');
   LBtnPub := TJSHTMLButtonElement(El('btn-openmic-publish'));
+  LProgBox := El('openmic-publish-progress');
+  LProgStage := El('openmic-pub-prog-stage');
+  LProgPct := El('openmic-pub-prog-pct');
+  LProgFill := El('openmic-pub-prog-fill');
+  LProgErr := El('openmic-pub-prog-err');
+
+  LProg := JObj(FActiveSession, 'publish_progress');
+  LPubState := JStr(LProg, 'state', '');
+  LPct := Round(JNum(LProg, 'pct', 0));
+  LStageTxt := JStr(LProg, 'stage', '');
+  LErrTxt := JStr(LProg, 'error', '');
+  LIsRunning := (LPubState = 'running');
+
+  if LIsRunning then
+  begin
+    FWatchedPublishRunning := True;
+    if FVisible then StartPoll(1500);
+  end
+  else
+  begin
+    if FWatchedPublishRunning and (LPubState = 'completed') then
+    begin
+      FWatchedPublishRunning := False;
+      if Assigned(FOnToast) then
+        FOnToast('Final Render Published to Stage! (' + JStr(FActiveSession, 'published_job_id', '') + ')', False);
+    end
+    else if FWatchedPublishRunning and (LPubState = 'failed') then
+    begin
+      FWatchedPublishRunning := False;
+      if Assigned(FOnToast) then
+        FOnToast('Final Render failed: ' + LErrTxt, True);
+    end;
+    if FVisible then StartPoll(4000);
+  end;
+
+  if LProgBox <> nil then
+  begin
+    if (LPubState = 'running') or (LPubState = 'failed') or
+       ((LPubState = 'completed') and (LStageTxt <> '')) then
+    begin
+      LProgBox.removeAttribute('hidden');
+      LProgBox.className := 'openmic-pub-progress' +
+        IfThen(LIsRunning, ' is-running', '') +
+        IfThen(LPubState = 'failed', ' is-failed', '');
+      if LProgStage <> nil then LProgStage.textContent := LStageTxt;
+      if LProgPct <> nil then LProgPct.textContent := IntToStr(LPct) + '%';
+      if LProgFill <> nil then TJSHTMLElement(LProgFill).style.setProperty('width', IntToStr(LPct) + '%');
+      if LProgErr <> nil then
+      begin
+        if LErrTxt <> '' then
+        begin
+          LProgErr.textContent := LErrTxt;
+          LProgErr.removeAttribute('hidden');
+        end
+        else
+          LProgErr.setAttribute('hidden', 'hidden');
+      end;
+    end
+    else
+      LProgBox.setAttribute('hidden', 'hidden');
+  end;
 
   if LBtnPub <> nil then
-    LBtnPub.disabled := FBusy or (FActiveSession = nil) or
+  begin
+    LBtnPub.disabled := FBusy or LIsRunning or (FActiveSession = nil) or
       (not JBool(FActiveSession, 'has_rehearsal_mix', False));
+    if LIsRunning then LBtnPub.textContent := 'Rendering Final Master (' + IntToStr(LPct) + '%)...'
+    else LBtnPub.textContent := 'Final Render & Publish to Stage';
+  end;
 
   LReqBy := JStr(FActiveSession, 'publish_requested_by', '');
   LReqNote := JStr(FActiveSession, 'publish_request_note', '');
@@ -1572,7 +1680,7 @@ begin
   LPubJob := JStr(FActiveSession, 'published_job_id', '');
   if LPubLink <> nil then
   begin
-    if LPubJob <> '' then
+    if (LPubJob <> '') and (not LIsRunning) then
     begin
       LPubLink.textContent := 'Open Published Track on Stage (' + LPubJob + ')';
       LPubLink.removeAttribute('hidden');
@@ -1667,6 +1775,7 @@ begin
     LResp := await(TJSObject, FetchJson(LUrl, 'POST', TJSJSON.stringify(LPayload)));
     FActiveSessionId := JStr(LResp, 'session_id', FActiveSessionId);
     FActiveSession := LResp;
+    SetDirtyBrief(False);
     if Assigned(FOnToast) then
       FOnToast('Open Mic session saved: ' + JStr(LResp, 'title', FActiveSessionId), False);
     LoadSessionsList(False);
@@ -1806,14 +1915,11 @@ end;
 procedure TStudioOpenMicPanel.SubmitFinalPublish;
 var
   LBody, LResp: TJSObject;
-  LJobId: String;
 begin
   if (not Assigned(FFetch)) or (FActiveSessionId = '') or FBusy then Exit;
   FBusy := True;
   RenderPublishPanel;
   try
-    if Assigned(FOnToast) then
-      FOnToast('Rendering final high-resolution stems & 2-pass master for Stage...', False);
     LBody := TJSObject.new;
     LBody['session_id'] := FActiveSessionId;
     if SelEl('openmic-publish-qual') <> nil then
@@ -1825,11 +1931,11 @@ begin
     if InpEl('openmic-phys-drums') <> nil then
       LBody['physical_drums'] := InpEl('openmic-phys-drums').checked;
     LResp := await(TJSObject, FetchJson('/api/studio/openmic/publish', 'POST', TJSJSON.stringify(LBody)));
-    LJobId := JStr(LResp, 'job_id', '');
+    FActiveSession := LResp;
+    FWatchedPublishRunning := True;
     if Assigned(FOnToast) then
-      FOnToast('Published to Stage! (' + LJobId + ' · ' +
-        FloatToStr(JNum(LResp, 'integrated_lufs', -14)) + ' LUFS)', False);
-    LoadSessionDetail(FActiveSessionId, False);
+      FOnToast('Final render started — tracking live per-stem progress below!', False);
+    StartPoll(1500);
   except
     on E: Exception do
       if Assigned(FOnToast) then FOnToast('Final Publish failed: ' + E.Message, True);

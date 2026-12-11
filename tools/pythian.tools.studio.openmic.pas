@@ -71,6 +71,8 @@ function RequestOpenMicPublish(const ACatalogRoot: String;
   const ABody: TJSONObject): TJSONObject;
 function PublishOpenMicSessionToStage(const ACatalogRoot: String;
   const ABody: TJSONObject): TJSONObject;
+function StartOpenMicPublishAsync(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
 
 function OpenOpenMicAudioStream(const ACatalogRoot, ASessionId, ARoleId: String;
   const ATake: Integer; out AHash: String): TStream;
@@ -92,6 +94,7 @@ uses
   pythian.phys.drum.types,
   pythian.tone.rig,
   pythian.mastering,
+  pythian.hash,
   pythian.wave,
   pythian.wave.read,
   pythian.wave.stream,
@@ -525,6 +528,8 @@ var
   LWriter: TWavePcm16Writer;
   LBuf: TAudioSamples;
   I: Int64;
+  LHash: String;
+  LHashFs: TFileStream;
 begin
   ForceDirectories(ExtractFileDir(APath));
   SetLength(LBuf, SizeInt(AFrameCount) * 2);
@@ -547,6 +552,74 @@ begin
     LWriter.Free;
     LSink.Free;
     LFs.Free;
+  end;
+  { Persist canonical SHA-256 sidecar so browser/HTTP streaming verifies cleanly in O(1) }
+  LFs := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
+  try
+    LHash := Sha256Stream(LFs, LFs.Size);
+  finally
+    LFs.Free;
+  end;
+  LHashFs := TFileStream.Create(APath + '.sha256', fmCreate);
+  try
+    if Length(LHash) > 0 then
+      LHashFs.WriteBuffer(LHash[1], Length(LHash));
+  finally
+    LHashFs.Free;
+  end;
+end;
+
+function ComputeOrReadWavSha256(const AWavPath: String; const AStream: TFileStream): String;
+var
+  LSidePath: String;
+  LSl: TStringList;
+  LS: String;
+begin
+  Result := '';
+  LSidePath := AWavPath + '.sha256';
+  if FileExists(LSidePath) and (FileAge(LSidePath) >= FileAge(AWavPath)) then
+  begin
+    LSl := TStringList.Create;
+    try
+      LSl.LoadFromFile(LSidePath);
+      LS := LowerCase(Trim(LSl.Text));
+      if Length(LS) = 64 then Exit(LS);
+    finally
+      LSl.Free;
+    end;
+  end;
+  AStream.Position := 0;
+  Result := Sha256Stream(AStream, AStream.Size);
+  AStream.Position := 0;
+end;
+
+procedure UpdateOpenMicPublishProgress(const ACatalogRoot, ASessionId, AState,
+  AStage: String; const ADone, ATotal: Integer; const AError: String = '');
+var
+  LSess: TJSONObject;
+  LPubObj: TJSONObject;
+begin
+  GOpenMicLock.Enter;
+  try
+    if not FileExists(SessionFilePath(ACatalogRoot, ASessionId)) then Exit;
+    LSess := LoadSessionObject(ACatalogRoot, ASessionId);
+    try
+      LPubObj := TJSONObject.Create;
+      LPubObj.Add('state', AState);
+      LPubObj.Add('stage', AStage);
+      LPubObj.Add('done', ADone);
+      LPubObj.Add('total', Max(1, ATotal));
+      LPubObj.Add('pct', Min(100, Max(0, Round(100.0 * ADone / Max(1, ATotal)))));
+      LPubObj.Add('error', Copy(AError, 1, 400));
+      LPubObj.Add('updated_at_ms', OpenMicNowMs);
+      LSess.Delete('publish_progress');
+      LSess.Add('publish_progress', LPubObj);
+      SaveSessionObject(ACatalogRoot, ASessionId, LSess);
+    finally
+      LSess.Free;
+    end;
+  finally
+    GOpenMicLock.Leave;
   end;
 end;
 
@@ -1152,6 +1225,13 @@ begin
 
       RefreshStageReadinessState(ACatalogRoot, LSess);
       SaveSessionObject(ACatalogRoot, LSessId, LSess);
+      if (ABody.Find('total_bars') <> nil) or (ABody.Find('tempo_bpm') <> nil) or
+         (ABody.Find('key') <> nil) then
+        AppendFeedEntry(ACatalogRoot, LSessId, 'operator', 'operator', '',
+          Format('Updated session brief: %d bars · %.0f BPM · %s',
+            [LSess.Objects['timebase'].Get('total_bars', 16),
+             LSess.Objects['timebase'].Get('tempo_bpm', 96.0),
+             LSess.Get('key', 'F minor')]));
       Result := BuildEnrichedSessionResponse(ACatalogRoot, LSessId, LSess);
     finally
       LSess.Free;
@@ -1945,8 +2025,14 @@ begin
       SetLength(LStemBufs[S], SizeInt(LTotalFrames) * 2);
 
     { 1. Final high-res render of every active unmuted role at Operator's chosen publish_quality! }
+    UpdateOpenMicPublishProgress(ACatalogRoot, LSessId, 'running',
+      Format('Rendering %d final stems (%s)...', [Length(LParts), PhysicalQualityTierKey(LPubQuality)]),
+      0, Length(LParts) + 2);
     for I := 0 to High(LParts) do
     begin
+      UpdateOpenMicPublishProgress(ACatalogRoot, LSessId, 'running',
+        Format('Rendering %s (%s · %d/%d)...', [LParts[I].RoleId, PhysicalQualityTierKey(LPubQuality), I + 1, Length(LParts)]),
+        I, Length(LParts) + 2);
       LParts[I].UsePhysicalStrings := LPhysStrings;
       LParts[I].UsePhysicalDrums := LPhysDrums;
       LRole := nil;
@@ -2027,6 +2113,9 @@ begin
     end;
 
     { 2. Sum stems into pre-master stereo bus + vocal presence ducking if vocal stem active }
+    UpdateOpenMicPublishProgress(ACatalogRoot, LSessId, 'running',
+      Format('Mixing stems & running 2-pass %s master...', [LMasterPresetStr]),
+      Length(LParts), Length(LParts) + 2);
     SetLength(LMasterBuf, SizeInt(LTotalFrames) * 2);
     for F := 0 to LTotalFrames - 1 do
     begin
@@ -2197,7 +2286,8 @@ begin
       LResObj.Add('outputs', LOutputsArr);
       LResObj.Add('parts', LPartsArr);
       ReplaceStudioJSON(LJobDir + PathDelim + 'result.json', LResObj);
-
+      UpdateOpenMicPublishProgress(ACatalogRoot, LSessId, 'running',
+        'Publishing verified stems & master to Stage...', Length(LParts) + 1, Length(LParts) + 2);
       AdvanceStudioJob(ACatalogRoot, LJobId, 'completed', 'openmic_published', 1, 1, LResObj);
     finally
       LResObj.Free;
@@ -2226,6 +2316,9 @@ begin
     finally
       GOpenMicLock.Leave;
     end;
+    UpdateOpenMicPublishProgress(ACatalogRoot, LSessId, 'completed',
+      Format('Published to Stage (%s · %.1f LUFS)', [LJobId, LMasterRep.OutputMetrics.IntegratedLufs]),
+      Length(LParts) + 2, Length(LParts) + 2);
 
     Result := TJSONObject.Create;
     Result.Add('session_id', LSessId);
@@ -2243,12 +2336,94 @@ begin
   end;
 end;
 
+type
+  TOpenMicPublishThread = class(TThread)
+  private
+    FCatalogRoot: String;
+    FSessionId: String;
+    FBodyJson: String;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const ACatalogRoot, ASessionId, ABodyJson: String);
+  end;
+
+constructor TOpenMicPublishThread.Create(const ACatalogRoot, ASessionId, ABodyJson: String);
+begin
+  inherited Create(False);
+  FreeOnTerminate := True;
+  FCatalogRoot := ACatalogRoot;
+  FSessionId := ASessionId;
+  FBodyJson := ABodyJson;
+end;
+
+procedure TOpenMicPublishThread.Execute;
+var
+  LData: TJSONData;
+  LRes: TJSONObject;
+begin
+  LData := nil;
+  LRes := nil;
+  try
+    LData := GetJSON(FBodyJson);
+    if (LData = nil) or (LData.JSONType <> jtObject) then
+      raise EAudio.Create('Invalid publish payload');
+    LRes := PublishOpenMicSessionToStage(FCatalogRoot, TJSONObject(LData));
+  except
+    on E: Exception do
+      UpdateOpenMicPublishProgress(FCatalogRoot, FSessionId, 'failed',
+        'Final render failed', 0, 1, E.Message);
+  end;
+  LRes.Free;
+  LData.Free;
+end;
+
+function StartOpenMicPublishAsync(const ACatalogRoot: String;
+  const ABody: TJSONObject): TJSONObject;
+var
+  LSessId: String;
+  LSess, LPrevProg: TJSONObject;
+  LParts: TOpenMicPartScores;
+begin
+  if ABody = nil then raise EAudio.Create('Publish requires a JSON body');
+  LSessId := Trim(ABody.Get('session_id', ''));
+
+  GOpenMicLock.Enter;
+  try
+    LSess := LoadSessionObject(ACatalogRoot, LSessId);
+    try
+      if (LSess.Find('publish_progress') <> nil) and
+         (LSess.Find('publish_progress').JSONType = jtObject) then
+      begin
+        LPrevProg := LSess.Objects['publish_progress'];
+        if LPrevProg.Get('state', '') = 'running' then
+          raise EOpenMicStageLocked.Create('Final render is already running for this Open Mic session');
+      end;
+      LParts := LoadAllCurrentPartScores(ACatalogRoot, LSessId, LSess);
+      if Length(LParts) = 0 then
+        raise EAudio.Create('Cannot publish an Open Mic session with zero recorded takes');
+    finally
+      LSess.Free;
+    end;
+  finally
+    GOpenMicLock.Leave;
+  end;
+
+  UpdateOpenMicPublishProgress(ACatalogRoot, LSessId, 'running',
+    'Starting final high-resolution render...', 0, Length(LParts) + 2);
+  TOpenMicPublishThread.Create(ACatalogRoot, LSessId, ABody.AsJSON);
+
+  Result := GetOpenMicSession(ACatalogRoot, LSessId);
+  Result.Add('publish_started', True);
+end;
+
 function OpenOpenMicAudioStream(const ACatalogRoot, ASessionId, ARoleId: String;
   const ATake: Integer; out AHash: String): TStream;
 var
   LRoleNorm, LWavPath: String;
   LSess, LRole: TJSONObject;
   LTake: Integer;
+  LFs: TFileStream;
 begin
   LRoleNorm := LowerCase(Trim(ARoleId));
   if (LRoleNorm = '') or (LRoleNorm = 'mix') or (LRoleNorm = 'rehearsal') then
@@ -2256,8 +2431,14 @@ begin
     LWavPath := MixWavPath(ACatalogRoot, ASessionId);
     if not FileExists(LWavPath) then
       raise EOpenMicNotFound.Create('Rehearsal mix audio has not been rendered yet');
-    AHash := StudioTextHash('openmic|mix|' + ASessionId + '|' + IntToStr(FileAge(LWavPath)));
-    Result := TFileStream.Create(LWavPath, fmOpenRead or fmShareDenyWrite);
+    LFs := TFileStream.Create(LWavPath, fmOpenRead or fmShareDenyWrite);
+    try
+      AHash := ComputeOrReadWavSha256(LWavPath, LFs);
+      Result := LFs;
+    except
+      LFs.Free;
+      raise;
+    end;
     Exit;
   end;
 
@@ -2281,8 +2462,14 @@ begin
 
   if not FileExists(LWavPath) then
     raise EOpenMicNotFound.Create('Take audio file does not exist');
-  AHash := StudioTextHash('openmic|' + ASessionId + '|' + LRoleNorm + '|' + IntToStr(LTake));
-  Result := TFileStream.Create(LWavPath, fmOpenRead or fmShareDenyWrite);
+  LFs := TFileStream.Create(LWavPath, fmOpenRead or fmShareDenyWrite);
+  try
+    AHash := ComputeOrReadWavSha256(LWavPath, LFs);
+    Result := LFs;
+  except
+    LFs.Free;
+    raise;
+  end;
 end;
 
 initialization

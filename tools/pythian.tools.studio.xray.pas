@@ -167,10 +167,11 @@ var
   LFitRating, LFitNote, LSliceLabel, LStoredSliceLabel, LFallbackTitle, LFallbackClipId: String;
   LDisplayTitle, LKind, LCreatedIso, LStyleBlendSummary, LFeelSummary: String;
   LParentJobId, LReplaySourceJobId, LVariantSummary: String;
+  LOpenMicSessionId, LOpenMicQuality, LOpenMicMaster: String;
   LIsChildRender: Boolean;
   LStartSec, LEndSec, LFallbackStartSec, LFallbackEndSec, LRate, LDurMs, LDurSec, LBpm, LMinBpm, LMaxBpm, LCreatedMs: Int64;
   LHops, I, J, K, LLearnedBarCount, LMinedMotifCount: Integer;
-  LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc, LStyleProv, LProdObj, LPhraseObj: TJSONObject;
+  LCurJob, LCurReq, LCurRes, LOpMeta, LSrcObj, LPlItem, LOrigRef, LStyleSrc, LStyleProv, LProdObj, LPhraseObj, LOpenMicObj: TJSONObject;
   LTags, LInsts, LAudSrcs, LClips, LCls: TJSONArray;
   LHasSlice, LIsWholeTrack, LHasAuthoritativeExtent, LFallbackHasSlice, LIsStyleBlend, LHasTempoVar, LLearnedFromCorpus: Boolean;
   function PickParent(const Rq, Rs: TJSONObject; const Excl: String): String;
@@ -245,6 +246,9 @@ begin
   LParentJobId := '';
   LReplaySourceJobId := '';
   LVariantSummary := '';
+  LOpenMicSessionId := '';
+  LOpenMicQuality := '';
+  LOpenMicMaster := '';
   LIsChildRender := False;
 
   // Read operator metadata saved on this job
@@ -337,6 +341,43 @@ begin
         end;
         if LDurMs > 0 then
           LDurSec := Round(Double(LDurMs) / 1000.0);
+      end;
+
+      // Open Mic published jam lineage (works for direct publish AND child re-renders/inpaints)
+      if (LCurReq <> nil) and (LOpenMicSessionId = '') then
+        LOpenMicSessionId := Trim(LCurReq.Get('openmic_session_id', ''));
+      if (LCurRes <> nil) and (LCurRes.Find('openmic_lineage') <> nil) and
+        (LCurRes.Find('openmic_lineage').JSONType = jtObject) then
+      begin
+        LOpenMicObj := LCurRes.Objects['openmic_lineage'];
+        if LOpenMicSessionId = '' then
+          LOpenMicSessionId := Trim(LOpenMicObj.Get('session_id', ''));
+        if LOpenMicQuality = '' then
+          LOpenMicQuality := Trim(LOpenMicObj.Get('publish_quality', ''));
+        if LOpenMicMaster = '' then
+          LOpenMicMaster := Trim(LOpenMicObj.Get('master_preset', ''));
+      end;
+      if LOpenMicSessionId <> '' then
+      begin
+        if (LSourceTitle = '') and (LCurRes <> nil) then
+          LSourceTitle := Trim(LCurRes.Get('title', ''));
+        if (LSourceTitle = '') and (LCurReq <> nil) then
+          LSourceTitle := Trim(LCurReq.Get('title', ''));
+        if (LSourceTitle = '') and (LCurReq <> nil) then
+          LSourceTitle := Trim(LCurReq.Get('source_name', ''));
+        if LStyleName = '' then
+          LStyleName := 'Open Mic';
+        AppendUniqueTag(LTags, 'Open Mic');
+        if not LHasAuthoritativeExtent then
+        begin
+          if (LOpenMicQuality <> '') and (LOpenMicMaster <> '') then
+            LStoredSliceLabel := 'Open Mic: ' + LOpenMicQuality + ' / ' + LOpenMicMaster
+          else if LOpenMicQuality <> '' then
+            LStoredSliceLabel := 'Open Mic: ' + LOpenMicQuality
+          else
+            LStoredSliceLabel := 'Open Mic Jam';
+          LHasAuthoritativeExtent := True;
+        end;
       end;
 
       // Saved style / blend source
@@ -616,6 +657,7 @@ begin
   Result.Add('parent_job_id', LParentJobId);
   Result.Add('replay_source_job_id', LReplaySourceJobId);
   Result.Add('variant_summary', LVariantSummary);
+  Result.Add('openmic_session_id', LOpenMicSessionId);
   if LSourceTitle <> '' then
     Result.Add('short_title', ExtractShortFileLabel(LSourceTitle))
   else if LStyleName <> '' then
@@ -1015,7 +1057,7 @@ begin
       try
         LCached := ReadStudioJSON(LCachePath);
         if (LCached <> nil) and
-          (LCached.Get('format', '') = 'pythian.studio.provenance.cache.v5') and
+          (LCached.Get('format', '') = 'pythian.studio.provenance.cache.v6') and
           (LCached.Get('cache_status', '') = LStatus) and
           (LCached.Get('cache_rev', -1) = LRev) and
           (LCached.Get('cache_meta_ms', Int64(-1)) = LMetaStamp) and
@@ -1038,7 +1080,7 @@ begin
         begin
           LCacheDoc := TJSONObject.Create;
           try
-            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v5');
+            LCacheDoc.Add('format', 'pythian.studio.provenance.cache.v6');
             LCacheDoc.Add('cache_status', LStatus);
             LCacheDoc.Add('cache_rev', LRev);
             LCacheDoc.Add('cache_meta_ms', LMetaStamp);
