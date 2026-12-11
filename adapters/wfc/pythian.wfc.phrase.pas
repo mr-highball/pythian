@@ -613,7 +613,7 @@ begin
   if LHasLearnedMotifs then
   begin
     LWSolo := 1;
-    LWRiff := IfThen(LIsRock, 2, 1);
+    LWRiff := IfThen(LIsRock, 2, 1) + Round(Min(1.0, Max(0.0, AOptions.LearnedMotifs.UnisonRiffRatio01)) * 14.0);
     LWBluesVocal := IfThen(LIsSpaciousBlues, 3, 1);
   end
   else
@@ -628,13 +628,18 @@ begin
 
   if LHasLearnedMotifs then
   begin
-    { Keep breathing space natural without letting sparse audio-extraction tacet
-      observations mute mined motifs across most of a long-form render. }
-    LWTacet := Min(5, Max(2, 1 + Round(Min(0.40, AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET]) * 7.0)));
+    { Keep breathing space faithful to measured corpus rest density without
+      muting continuous riff-driven recordings! }
+    if AOptions.AcousticProfile.Valid and (AOptions.AcousticProfile.RhythmicRest01 < 0.08) and
+       (AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET] < 0.14) then
+      LWTacet := 1
+    else
+      LWTacet := Min(5, Max(2, 1 + Round(Min(0.40, AOptions.LearnedMotifs.DensityWeights[SL_DENS_TACET]) * 7.0)));
     LWSparse := Max(5, 4 + IfThen(AOptions.LearnedMotifs.MeanBreathSteps >= 1.8, 3, 0) +
       Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_SPARSE_SING] * 10.0));
     LWLyric := Max(6, 5 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_LYRICAL_HOOK] * 10.0));
-    LWDrive := Max(3, 3 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_DRIVING_PEAK] * 8.0));
+    LWDrive := Max(3, 3 + Round(AOptions.LearnedMotifs.DensityWeights[SL_DENS_DRIVING_PEAK] * 8.0) +
+      Round(Min(1.0, Max(0.0, AOptions.LearnedMotifs.UnisonRiffRatio01)) * 6.0));
   end
   else
   begin
@@ -776,12 +781,17 @@ begin
       else if LAttempt < 6 then
       begin
         // Stage-1 relaxed fallback: loosen horizontal neighbors while PRESERVING vertical
-        // cross-resolution drop & drum_fill_big constraints!
+        // cross-resolution drop & drum_fill_big constraints and never injecting unlearned arps!
         for I := 0 to High(CRoleTokens) do
+        begin
+          if (CRoleTokens[I] = 'phr_arp_counter') and (not LHasAnyArpDrive) and
+             ((not AOptions.AcousticProfile.Valid) or (AOptions.AcousticProfile.Pluckiness01 < 0.32)) then
+            Continue;
           AddRulePair(CRoleTokens[I], 3, CRoleTokens, CRoleTokens,
             (CRoleTokens[I] = 'phr_motif_b') or (CRoleTokens[I] = 'phr_arp_counter') or
             (CRoleTokens[I] = 'phr_solo_flurry') or (CRoleTokens[I] = 'phr_riff_unison'),
             (CRoleTokens[I] = 'phr_solo_flurry'));
+        end;
       end
       else
       begin
@@ -937,10 +947,11 @@ begin
       end
       else if LAttempt < 6 then
       begin
-        for I := 0 to High(CDensityTokens) do
-          AddDensValue(CDensityTokens[I], 3, CRoleTokens, CDensityTokens,
-            (CDensityTokens[I] = 'cd_lyrical_hook') or (CDensityTokens[I] = 'cd_driving_peak'),
-            (CDensityTokens[I] = 'cd_driving_peak'));
+        { Even in relaxed fallback, never attach cd_tacet (90% silence!) to active solo/motif/riff roles! }
+        AddDensValue('cd_tacet', LWTacet, ['phr_breath', 'phr_call_resp'], CDensityTokens);
+        AddDensValue('cd_sparse_sing', LWSparse, CRoleTokens, CDensityTokens);
+        AddDensValue('cd_lyrical_hook', LWLyric, CRoleTokens, CDensityTokens, True, False);
+        AddDensValue('cd_driving_peak', LWDrive, CRoleTokens, CDensityTokens, True, True);
       end
       else
       begin

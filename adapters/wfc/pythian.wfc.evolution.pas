@@ -116,6 +116,9 @@ type
     OrchestrationConfig: TProductionOrchestrationConfig;
     OperatorProductionPins: TProductionBarPins;
     OperatorPhrasePins: TPhrasePins;
+    { Preserve dedicated Vocal Track call-and-response coupling across Evolution re-solves }
+    HasVocalTrack: Boolean;
+    VocalMotifCount: Integer;
     RhythmTemplate: TRhythmBarRequest;
     ChapterStartBar: Int64;
     { When True, preserves the final cell of AChunks (and any sustained articulated
@@ -1007,6 +1010,15 @@ begin
           AReq.AcousticProfile, AProductionPlan);
         LPhrOpts.LearnedMotifs := CopyLearnedMotifBank(AReq.LearnedMotifs);
         LPhrOpts.Pins := LPhrPins;
+        LPhrOpts.HasVocalTrack := AReq.HasVocalTrack;
+        LPhrOpts.VocalMotifCount := AReq.VocalMotifCount;
+        if not LPhrOpts.HasVocalTrack then
+          for I := 0 to LPhrCount - 1 do
+            if APhrasePlan.Phrases[I].VocalActive or APhrasePlan.Phrases[I].VocalBreathBar then
+            begin
+              LPhrOpts.HasVocalTrack := True;
+              Break;
+            end;
         LNewPhr := SolvePhrasePlan(LPhrOpts);
         if LNewPhr.Solved and (Length(LNewPhr.Phrases) = LPhrCount) then
         begin

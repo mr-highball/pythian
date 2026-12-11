@@ -4530,6 +4530,8 @@ begin
   LEvoReq.RhythmTemplate := LTemplate;
   LEvoReq.ChapterStartBar := FProdWindowStartBar;
   LEvoReq.PinFinalCell := (LCollectedCells < FTotalCells);
+  LEvoReq.HasVocalTrack := FOptions.HasVocalTrack or (FOptions.VocalMode = vmSplit);
+  LEvoReq.VocalMotifCount := Length(FOptions.LearnedVocalMotifs.Motifs);
 
   RunWfcMultiGraphEvolution(LEvoReq, LChunks, FProductionPlan, FPhrasePlan,
     LRhythmBars, FEvolutionReport, AProgress);
@@ -7158,6 +7160,69 @@ begin
             if LLeadSubMode = 3 then FLastLeadPitch := LLeadSubP2
             else if LLeadSubMode = 2 then FLastLeadPitch := LSoloP1
             else FLastLeadPitch := LPitch;
+
+            { [v62] Universal Unison Riff Bass + Harmony Locking:
+              When source audio exhibits high moving Bass<->Harmony/Lead unison
+              correlation (UnisonRiffRatio01 >= 0.30), lock Bass & Rhythm Harmony
+              onto the active learned riff pitch contour instead of freezing Harmony
+              on a static 2-bar chord drone! Zero genre hardcoding. }
+            if (FOptions.LearnedMotifs.UnisonRiffRatio01 >= 0.30) and
+               (LBarPlan.Arc <> pakDrop) and (LFrame[2].Action <> caRest) then
+            begin
+              { Bass: fold riff pitch cleanly into Bass register (28..45) }
+              LRiffPitch := LPitch;
+              while LRiffPitch > 45 do Dec(LRiffPitch, 12);
+              while LRiffPitch < 28 do Inc(LRiffPitch, 12);
+              LFrame[0].Action := LFrame[2].Action;
+              SetLength(LFrame[0].Tones, 1);
+              LFrame[0].Tones[0].Pitch := LRiffPitch;
+              LFrame[0].Tones[0].Velocity := Max(62, Min(120, LVel));
+              { Harmony/Rhythm: fold into 40..55 — power chord [R, R+7] on strong
+                riff accents (0, 4, 8, 12) and tight palm-muted single-note chug on passing steps }
+              LRiffRoot := LRiffPitch + 12;
+              while LRiffRoot > 55 do Dec(LRiffRoot, 12);
+              while LRiffRoot < 40 do Inc(LRiffRoot, 12);
+              LFrame[1].Action := LFrame[2].Action;
+              if (LStepInBar in [0, 4]) and (LFrame[2].Action = caAttack) then
+              begin
+                SetLength(LFrame[1].Tones, 2);
+                LFrame[1].Tones[0].Pitch := LRiffRoot;
+                LFrame[1].Tones[0].Velocity := Max(66, Min(118, LVel));
+                LFrame[1].Tones[1].Pitch := LRiffRoot + 7;
+                LFrame[1].Tones[1].Velocity := Max(60, Min(112, (LVel * 92) div 100));
+                if Length(LExpr) >= 2 then LExpr[1].GatePercent := 88;
+              end
+              else
+              begin
+                SetLength(LFrame[1].Tones, 1);
+                LFrame[1].Tones[0].Pitch := LRiffRoot;
+                LFrame[1].Tones[0].Velocity := Max(56, Min(110, (LVel * 90) div 100));
+                if (Length(LExpr) >= 2) and (LFrame[2].Action = caAttack) then
+                  LExpr[1].GatePercent := 64;
+              end;
+            end;
+
+            { [v62] Universal Solo-Riff Intro & Beat-4 Pickup (Bar 0 only when source
+              has strong unison riff DNA and Bar 0 is an Intro arc) }
+            if ((LAbsCell div 8) = 0) and (LBarPlan.Arc = pakIntro) and
+               (FOptions.LearnedMotifs.UnisonRiffRatio01 >= 0.32) then
+            begin
+              LFrame[0].Action := caRest; LFrame[0].Tones := nil;
+              if LStepInBar < 6 then
+                for I := LDrumBase to High(LFrame) do
+                begin
+                  LFrame[I].Action := caRest;
+                  LFrame[I].Tones := nil;
+                end
+              else if (LStepInBar >= 6) and (LDrumBase + 1 <= High(LFrame)) then
+              begin
+                { Crisp beat-4 snare pickup launching the full band on Bar 1! }
+                LFrame[LDrumBase + 1].Action := caAttack;
+                SetLength(LFrame[LDrumBase + 1].Tones, 1);
+                LFrame[LDrumBase + 1].Tones[0].Pitch := PercussionKey(FDefinitions[1].Settings.Kind);
+                LFrame[LDrumBase + 1].Tones[0].Velocity := 96 + (LStepInBar - 6) * 14;
+              end;
+            end;
           end;
         end
         else if (LFrame[2].Action <> caRest) then

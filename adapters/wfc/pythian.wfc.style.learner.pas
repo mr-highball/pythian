@@ -241,6 +241,8 @@ type
     SubBeatRunRatio: Double;
     OffBeatEntryRatio: Double;
     DynamicContourSpan: Double;
+    { [v62] Universal Bass<->Harmony/Lead moving unison riff coupling (0..1) }
+    UnisonRiffRatio01: Double;
   end;
 
   TOrchestrationAuxKind = (
@@ -2122,6 +2124,7 @@ var
   LPhraseRunTotal, LBreathRunTotal, LTotalWinStarts, LStrongStartTotal, LCadStableTotal: Integer;
   LHasGestures: Boolean;
   LSubRunStepTotal, LActiveLeadStepTotal, LOffBeatWinTotal, LDynSpanCount, LCandSubRuns: Integer;
+  LPrevBassPitch, LBP: Integer;
 begin
   Result := DefaultLearnedMotifBank;
   LTotalCells := Length(AGrid.Frames);
@@ -2598,6 +2601,38 @@ begin
     Result.SubBeatRunRatio := Max(0.0, Min(1.0, Double(LSubRunStepTotal) / Double(LActiveLeadStepTotal)));
   if LDynSpanCount > 0 then
     Result.DynamicContourSpan := Max(0.0, Min(1.0, LDynSpanSum / Double(LDynSpanCount)));
+
+  { [v62] Measure universal Bass <-> Harmony/Lead moving unison riff coupling (0..1):
+    Count active cells where Bass and Harmony/Lead share the same moving pitch class. }
+  LSubRunStepTotal := 0;
+  LActiveLeadStepTotal := 0;
+  LPrevBassPitch := -1;
+  for I := 0 to High(AGrid.Frames) do
+  begin
+    if (Length(AGrid.Frames[I]) >= 3) and
+       (AGrid.Frames[I][0].Action <> caRest) and (Length(AGrid.Frames[I][0].Tones) > 0) then
+    begin
+      LBP := AGrid.Frames[I][0].Tones[0].Pitch;
+      if (LPrevBassPitch >= 0) and (LBP <> LPrevBassPitch) then
+      begin
+        if ((AGrid.Frames[I][2].Action <> caRest) and (Length(AGrid.Frames[I][2].Tones) > 0)) or
+           ((AGrid.Frames[I][1].Action <> caRest) and (Length(AGrid.Frames[I][1].Tones) > 0)) then
+        begin
+          Inc(LActiveLeadStepTotal);
+          if ((AGrid.Frames[I][2].Action <> caRest) and (Length(AGrid.Frames[I][2].Tones) > 0) and
+              (((AGrid.Frames[I][2].Tones[0].Pitch mod 12) + 12) mod 12 = ((LBP mod 12) + 12) mod 12)) or
+             ((AGrid.Frames[I][1].Action <> caRest) and (Length(AGrid.Frames[I][1].Tones) > 0) and
+              (((AGrid.Frames[I][1].Tones[0].Pitch mod 12) + 12) mod 12 = ((LBP mod 12) + 12) mod 12)) then
+            Inc(LSubRunStepTotal);
+        end;
+      end;
+      LPrevBassPitch := LBP;
+    end;
+  end;
+  if LActiveLeadStepTotal >= 4 then
+    Result.UnisonRiffRatio01 := Max(0.0, Min(1.0, Double(LSubRunStepTotal) / Double(LActiveLeadStepTotal)))
+  else
+    Result.UnisonRiffRatio01 := 0.0;
 
   Result.Valid := (Length(Result.Motifs) > 0) or (Result.SourcePhraseCount >= 2);
   Result.OriginSummary := LTag;

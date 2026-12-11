@@ -786,6 +786,35 @@ begin
     end;
   end;
 
+  { 1C. Universal 2:1 high-BPM double-time un-aliasing (>=148 BPM):
+        When a driving 74..108 BPM 16th-note groove aliases onto 148..215 BPM,
+        its real 16th-note drive appears as 8th-note coherence while
+        SixteenthCoherence collapses near zero. Probe half-tempo (2x period):
+        if halving sharply restores true 16th-note coherence (>= 2.5x and >= 3.2)
+        while preserving locked kick downbeat (BandBeatPhase[0,0] >= 0.78),
+        fold back to the true half-tempo! Never fires on genuine high-BPM
+        tracks with real 16ths (e.g. DnB/thrash where SixteenthCoherence >= 2.2). }
+  if (LBpm >= 148.0) and (LBpm <= 215.0) and
+     ((AProfile.SixteenthCoherence < 2.2) or
+      (AProfile.EighthCoherence >= Max(3.5, AProfile.SixteenthCoherence * 4.0))) then
+  begin
+    LAltTempoUs := Min(1500000, Round(ATempoMicroseconds * 2.0));
+    if (60000000.0 / LAltTempoUs) >= 68.0 then
+    begin
+      LAltProfile := MeasureAcousticProfileSeparated(AClip, AHarmonic, APercussive, LAltTempoUs, AProgress);
+      if LAltProfile.Valid and LAltProfile.HasBeatPhase and
+         (LAltProfile.BandBeatPhase[0, 0] >= 0.78) and
+         (((LAltProfile.SixteenthCoherence >= Max(3.2, AProfile.SixteenthCoherence * 2.5)) and
+           (AProfile.EighthCoherence >= 2.2)) or
+          (LAltProfile.BandBeatPhase[1, 6] >= AProfile.BandBeatPhase[1, 6] * 1.18)) then
+      begin
+        ATempoMicroseconds := LAltTempoUs;
+        AProfile := LAltProfile;
+        Exit(True);
+      end;
+    end;
+  end;
+
   { 2. 4:3 straight-16th un-aliasing: a straight 4/4 track at T_true BPM with
        16th notes (4 * T_true pulses/min) can lock onto 4/3 * T_true (e.g. 120 BPM
        for a 90 BPM track) where 3 * (4/3 * T_true) = 4 * T_true. By Z/3Z modular
@@ -2877,12 +2906,28 @@ begin
     (0.38 + 0.62 * LSubPenalty) * LDrivePenalty *
     (1.0 - 0.76 * Clamp01((Result.HarmonicPurity01 - 0.58) / 0.36)));
 
-  { Penalize raw fuzzy distortion masquerading as reverb tail or synth bloom }
-  Result.SpaceTail01 := Clamp01(
-    (0.45 * LSpaceTail + 0.35 * LSpaceFloor + 0.20 * LSpaceWidth) *
-    (1.0 - 0.45 * Max(0.0, Result.Grit01 - 0.42)));
+  { Penalize raw fuzzy/compressed distortion wall masquerading as cavernous
+    reverb tail, chorus modulation, or soft pad attacks while preserving genuine
+    lush stereo reverb (high KeyDownBloom01 / high DynamicRange01) and clean synth pads (low Grit01). }
   Result.KeyDownBloom01 := Clamp01(
     LRawKeyBloom * (1.0 - 0.65 * Clamp01((Result.GuitarFuzz01 - 0.24) / 0.32)));
+  LGritTerm := Max(
+    Clamp01((Result.GuitarFuzz01 - 0.18) / 0.34) *
+      Clamp01((Result.Grit01 - 0.30) / 0.34) *
+      Clamp01((0.30 - Result.DynamicRange01) / 0.24),
+    0.85 * Clamp01((0.12 - Result.DynamicRange01) / 0.10) *
+      Clamp01((0.14 - Result.KeyDownBloom01) / 0.12) *
+      Clamp01((Result.Grit01 - 0.18) / 0.28));
+  Result.SpaceTail01 := Clamp01(
+    (0.45 * LSpaceTail + 0.35 * LSpaceFloor + 0.20 * LSpaceWidth) *
+    (1.0 - 0.45 * Max(0.0, Result.Grit01 - 0.42)) *
+    (1.0 - 0.56 * LGritTerm * (1.0 - 0.55 * Result.KeyDownBloom01)));
+  Result.MidSpaceTail01 := Clamp01(
+    Result.MidSpaceTail01 *
+    (1.0 - 0.65 * LGritTerm * (1.0 - 0.55 * Result.KeyDownBloom01)));
+  Result.ModulationDepth01 := Clamp01(
+    Result.ModulationDepth01 *
+    (1.0 - 0.58 * LGritTerm * (1.0 - 0.50 * Result.KeyDownBloom01)));
 
   { 10b. Universal kick-to-midband rhythmic sidechain pumping measurement (10 ms M/S envelopes):
          detects genuine post-kick midband dip -> 110..200 ms recovery swell without genre shortcuts. }
@@ -2916,11 +2961,14 @@ begin
   else
     Result.SidechainPump01 := 0.0;
 
-  { 11. Universal AttackSoftness01 (bowed/pad vs hammered/plucked) & DrumPresence01
-        (unpitched high-band snare/hat/cymbal bursts + rhythmic sub-kick pulse, attenuated for pure tonal audio) }
+  { 11. Universal AttackSoftness01 (bowed/pad vs hammered/plucked/picked) & DrumPresence01
+        (unpitched high-band snare/hat/cymbal bursts + rhythmic sub-kick pulse, attenuated for pure tonal audio).
+        In loud compressed fuzz mixes (high LGritTerm), raw floor-to-peak mid ratio collapses even
+        when pick & drum transients are sharp — rescue true transient bite via high-band flux & drum contrast. }
   LSharpness := Clamp01(
     0.55 * Clamp01((LMidFluxP90 / LMidFluxMed - 1.35) / 2.6) +
-    0.45 * Result.Pluckiness01);
+    0.45 * Result.Pluckiness01 +
+    0.46 * LGritTerm * Max(Clamp01((LHighFluxP95 - 0.05) / 0.26), Result.DrumDynContrast01 * 0.80));
   Result.AttackSoftness01 := Clamp01(1.0 - LSharpness);
 
   LHighPerc := Clamp01((LAirRms / LBandTotalRms - 0.008) / 0.065) *
