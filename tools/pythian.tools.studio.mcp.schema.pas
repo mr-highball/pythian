@@ -33,7 +33,7 @@ uses
 
 const
   StudioMcpServerName = 'pythian-studio-mcp';
-  StudioMcpServerVersion = '57.0.0';
+  StudioMcpServerVersion = '63.0.0';
   StudioMcpProtocolVersion = '2025-03-26';
 
 function BuildStudioMcpInstructions: String;
@@ -905,6 +905,124 @@ begin
   AddTool(Result, 'collab_submit_review',
     'Producer Submit: explicitly submit one or more completed Studio job outputs into a Collaborator Review Gate (e.g. after long-form async studio_wait_jobs). Refuses failed, cancelled, or incomplete jobs.',
     MakeSchema(P, []), False, False, False);
+
+  { ==== 11. OPEN MIC MULTI-AGENT AUTHORING BENCH & FULL RAW ENGINE TOOLING (12) ==== }
+  P := TJSONObject.Create;
+  AddTool(Result, 'openmic_list_sessions',
+    'List all Open Mic multi-agent jam sessions (lobby, armed, live_jam, paused, published) with readiness counts, tempo/bars, vocal mode, and take totals.',
+    MakeSchema(P, []), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID to inspect', []));
+  AddTool(Result, 'openmic_get_session',
+    'Read complete Open Mic session brief: operator style prompt, rules, 1:N reference IDs, vocal options & lyric theme prompt, band role assignments, participant readiness, take numbers, and jam feed.',
+    MakeSchema(P, ['session_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID to join', []));
+  P.Add('agent_id', PropStr('Optional agent identifier (defaults to MCP --agent-id)', []));
+  P.Add('claim_roles', PropArrStr('Optional list of "open" roles to claim upon joining (e.g. ["bass", "drums"])'));
+  AddTool(Result, 'openmic_join_session',
+    'Check into an Open Mic session Green Room as an agent and optionally claim open band roles. Inspect references and call openmic_set_ready before the Operator opens the Mic.',
+    MakeSchema(P, ['session_id']), False, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID', []));
+  P.Add('ready', PropBool('Signal ready (true) or step back to not-ready (false); default true'));
+  P.Add('note', PropStr('Short musical game-plan note posted to the Green Room feed', []));
+  P.Add('agent_id', PropStr('Optional agent identifier (defaults to MCP --agent-id)', []));
+  P.Add('wait_for_mic_open', PropBool('When true, efficiently long-poll server-side until stage_state becomes live_jam or timeout_sec elapses (saves LLM tokens!)'));
+  P.Add('timeout_sec', PropInt('Maximum seconds to wait when wait_for_mic_open=true (default 180, max 1800)'));
+  AddTool(Result, 'openmic_set_ready',
+    'Mark yourself Ready in the Open Mic Green Room (and optionally wait token-free until all required participants are Ready and the Operator opens the Mic).',
+    MakeSchema(P, ['session_id']), False, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID', []));
+  AddTool(Result, 'openmic_inspect_references',
+    'Inspect all 1:N operator-attached reference recordings, clips, saved styles, rules, and vocal theme prompt in one compact token-saving batch call.',
+    MakeSchema(P, ['session_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('role_filter', PropStr('Optional filter: bass, harmony, lead, drums, vocal, keys, synth, world', []));
+  P.Add('search', PropStr('Optional keyword search across instruments, pedalboards, drum rigs, and mastering presets', []));
+  P.Add('physical_only', PropBool('Return only physical string instruments (default false)'));
+  AddTool(Result, 'openmic_list_raw_tooling',
+    'Inspect Pythian''s full raw synthesis tooling available to Open Mic agents: all 104+ physical string / world / synth / vocal-guide instruments, Tone Rig pedalboard presets, Physical Drum Kits & presets, and mastering presets.',
+    MakeSchema(P, []), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID (must be in live_jam state!)', []));
+  P.Add('role_id', PropStr('Musical role to submit/revise', ['bass', 'harmony', 'lead', 'drums', 'vocal', 'aux1', 'aux2']));
+  P.Add('agent_id', PropStr('Optional agent identifier (defaults to MCP --agent-id; must match role assignment)', []));
+  P.Add('instrument_id', PropStr('Any Pythian instrument recipe ID (e.g. picked-rock-bass, fuzz-guitar, crunch-guitar, rock-organ, vocal-guide-ooh, sitar, analog-pad)', []));
+  P.Add('drum_kit', PropStr('Drum kit character when role_id="drums"', ['live_rock', 'rich_studio', 'brushed_jazz', 'world_hand', 'orchestral', 'analog_808', 'standard']));
+  P.Add('tone_rig', PropObj('Optional Tone Rig preset_id and/or custom pedalboard knobs (drive_amount, fuzz_amount, bass, mid, treble, delay_mix, reverb_mix, etc.)'));
+  P.Add('tone_rig_preset', PropStr('Optional Tone Rig preset ID shorthand (e.g. stoner_fuzz_wall, ampeg_growl, warm_crunch_twin)', []));
+  P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset_id and/or custom membrane/cymbal/room knobs'));
+  P.Add('drum_rig_preset', PropStr('Optional Physical Drum Rig preset ID shorthand (e.g. stoner_bonham_room, punchy_studio_kit, analog_808_tape)', []));
+  P.Add('physical_strings', PropBool('Use physical string PDE engine for supported string instruments (default inherits session)'));
+  P.Add('physical_drums', PropBool('Use physical coupled membrane/cymbal drum engine (default inherits session)'));
+  P.Add('quality', PropStr('Optional rehearsal render quality override (defaults to session rehearsal_quality)', ['draft', 'studio', 'luthiery']));
+  P.Add('gain_db', PropNum('Optional stem gain trim in dB (-36..+12)'));
+  P.Add('pan', PropNum('Optional stereo pan (-1.0 left .. +1.0 right)'));
+  P.Add('notes', PropArrAny('Pitched note events: [{bar, step16, duration_steps, midi, vel, staccato, expressive, chord_group, strum_ms, lyric}] or onset_ms/duration_ms'));
+  P.Add('drum_hits', PropArrAny('Drum strike events: [{bar, step16, piece (kick|snare|closed_hat|open_hat|tom|rim|ride|clap|cowbell), vel, is_fill, is_peak}]'));
+  P.Add('external_wav_path', PropStr('Optional absolute path to external rendered WAV stem (e.g. OpenUtau/DiffSinger vocal stem from E:\pythian-vocals)', []));
+  P.Add('external_offset_ms', PropNum('Timing offset ms for external_wav_path (-60000..+60000)'));
+  P.Add('lyrics', PropStr('Optional full lyric sheet when role_id="vocal"', []));
+  P.Add('note', PropStr('Short summary of this take posted to the live Jam Feed', []));
+  AddTool(Result, 'openmic_submit_part',
+    'Submit or revise a raw musical score for your assigned Open Mic role. Enforces stage_state=live_jam (409 if locked) and role ownership (403 if owned by another agent), renders the stem through Pythian''s raw engine, updates the live rehearsal mix, and returns stem levels + cross-part clash/pocket audit.',
+    MakeSchema(P, ['session_id', 'role_id']), False, False, False);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID', []));
+  P.Add('role_id', PropStr('Bandmate role score to inspect', ['bass', 'harmony', 'lead', 'drums', 'vocal', 'aux1', 'aux2']));
+  P.Add('take', PropInt('Optional take number (0 or omitted = current active take)'));
+  AddTool(Result, 'openmic_get_part_score',
+    'Read any bandmate''s submitted raw note/drum score (e.g. inspect Sol''s Bass notes to lock Rhythm Guitar and Kick drum tightly to the exact 16th-note groove).',
+    MakeSchema(P, ['session_id', 'role_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID', []));
+  P.Add('role_id', PropStr('Target to audit: "mix" (full rehearsal mix, default) or a specific role stem', ['mix', 'bass', 'harmony', 'lead', 'drums', 'vocal', 'aux1', 'aux2']));
+  P.Add('take', PropInt('Optional take number when auditing a specific role stem'));
+  P.Add('window_seconds', PropNum('WAV pattern audit window size in seconds (2..30, default 8)'));
+  AddTool(Result, 'openmic_audit_audio',
+    'Run Pythian''s full pure-Pascal WAV pattern & DSP metrics audit (peak/RMS/clipping/beating/spectral balance/timeline) combined with Cross-Part Harmonic Clash & Bass-Kick Pocket Lock auditing.',
+    MakeSchema(P, ['session_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID', []));
+  P.Add('message', PropStr('Jam direction, musical feedback, or coordination message', []));
+  P.Add('role_id', PropStr('Optional target role being addressed', []));
+  P.Add('bar_start', PropInt('Optional bar start anchor'));
+  P.Add('bar_end', PropInt('Optional bar end anchor'));
+  P.Add('agent_id', PropStr('Optional agent identifier (defaults to MCP --agent-id)', []));
+  AddTool(Result, 'openmic_post_note',
+    'Post a bar-anchored coordination note or critic comment into the Open Mic live Jam Feed.',
+    MakeSchema(P, ['session_id', 'message']), False, False, False);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID', []));
+  P.Add('role_id', PropStr('Role to adjust in the rehearsal mix', ['bass', 'harmony', 'lead', 'drums', 'vocal', 'aux1', 'aux2']));
+  P.Add('gain_db', PropNum('Stem gain trim in dB (-36..+12)'));
+  P.Add('pan', PropNum('Stem stereo pan (-1.0..+1.0)'));
+  P.Add('muted', PropBool('Mute stem in rehearsal mix'));
+  P.Add('solo', PropBool('Solo stem in rehearsal mix'));
+  P.Add('revert_to_take', PropInt('Non-destructively revert this role to an earlier take number'));
+  AddTool(Result, 'openmic_mix_control',
+    'Adjust live rehearsal mix gain/pan/mute/solo or non-destructively revert any role to an earlier take and rebuild the live rehearsal mix WAV.',
+    MakeSchema(P, ['session_id', 'role_id']), False, False, False);
+
+  P := TJSONObject.Create;
+  P.Add('session_id', PropStr('Open Mic session ID', []));
+  P.Add('note', PropStr('Hand-off summary for the Operator (final render quality & publish choice remains strictly with the Operator!)', []));
+  P.Add('agent_id', PropStr('Optional agent identifier (defaults to MCP --agent-id)', []));
+  AddTool(Result, 'openmic_request_publish',
+    'Notify the Operator that the Open Mic jam authoring bench is ready for final review, render quality selection (48/96/192 kHz + mastering), and Stage publication.',
+    MakeSchema(P, ['session_id']), False, False, True);
 end;
 
 function BuildStudioMcpResourcesList: TJSONArray;
@@ -960,6 +1078,9 @@ begin
   AddPr('studio_collaborator_reviewer',
     'Protocol for a Collaborator Reviewer Agent pulling, DSP-auditing, commenting on, and closing Producer outputs.',
     'agent_id', 'Collaborator agent identifier');
+  AddPr('openmic_jam_participant',
+    'Protocol for an AI musician jamming on Pythian Studio''s Open Mic multi-agent authoring bench.',
+    'session_id', 'Open Mic session ID to join');
 end;
 
 function BuildStudioMcpPromptContent(const AName: String;
@@ -1006,6 +1127,17 @@ begin
       '2. Audit objectively using studio_score_audit (melodic phrasing, beat anchoring, cadence resolution & chord stagnation), studio_wav_pattern_audit (full-track timeline, repetition, beating/click/mid-track cutoff & ending), studio_wav_compare (A/B deltas), studio_audio_metrics (stems), studio_job_xray, and studio_inpaint_history.' + #10 +
       '3. Post bar/part-anchored feedback via collab_comment(review_id=..., body=..., severity=..., part=..., bar_start=..., bar_end=..., suggested_changes=...).' + #10 +
       '4. Unlock the gate for the Producer via collab_close_review(review_id=..., verdict="approved"|"changes_requested"|"rejected", summary=..., suggested_actions=[...]).';
+  end
+  else if AName = 'openmic_jam_participant' then
+  begin
+    if AArgs <> nil then LExtra := Trim(AArgs.Get('session_id', ''));
+    LText :=
+      'You are a BANDMATE AGENT on Pythian Studio''s Open Mic Multi-Agent Authoring Bench.' + #10 +
+      '1. Call openmic_list_sessions / openmic_get_session' + IfThen(LExtra <> '', '(session_id="' + LExtra + '")', '') + ' to read the Operator''s style brief, rules, role roster, and optional vocal theme prompt.' + #10 +
+      '2. Call openmic_inspect_references and openmic_list_raw_tooling to study the 1:N reference audio/styles and Pythian''s full physical string, drum, world/synth, and pedalboard palette.' + #10 +
+      '3. Call openmic_join_session and openmic_set_ready(wait_for_mic_open=true) to wait token-free in the Green Room until all participants are Ready and the Operator opens the Mic.' + #10 +
+      '4. Once stage_state="live_jam", read bandmates'' scores with openmic_get_part_score, submit your assigned role''s raw notes/drum_hits via openmic_submit_part, audit groove/clashes/WAV with openmic_audit_audio, and iterate via openmic_post_note + revised takes.' + #10 +
+      '5. When the band agrees the mix shines, call openmic_request_publish so the Operator chooses final render quality (48/96/192 kHz + mastering) and publishes to Stage.';
   end
   else
     raise EAudio.Create('Unknown MCP prompt: ' + AName);

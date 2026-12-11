@@ -181,6 +181,19 @@ type
     function ToolCollabWithdrawReview(const AArgs: TJSONObject): TJSONObject;
     function ToolCollabSubmitReview(const AArgs: TJSONObject): TJSONObject;
 
+    function ToolOpenMicListSessions: TJSONObject;
+    function ToolOpenMicGetSession(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicJoinSession(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicSetReady(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicInspectReferences(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicListRawTooling(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicSubmitPart(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicGetPartScore(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicAuditAudio(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicPostNote(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicMixControl(const AArgs: TJSONObject): TJSONObject;
+    function ToolOpenMicRequestPublish(const AArgs: TJSONObject): TJSONObject;
+
     function ReadResourceUri(const AUri: String): TJSONObject;
     function DispatchTool(const AName: String; const AArgs: TJSONObject): TJSONObject;
     function MakeJsonRpcResult(const AId: TJSONData; const AResult: TJSONObject): TJSONObject;
@@ -5092,6 +5105,242 @@ begin
   end;
 end;
 
+{ ==== OPEN MIC MULTI-AGENT AUTHORING BENCH TOOLS (12) ==== }
+
+function TStudioMcpEngine.ToolOpenMicListSessions: TJSONObject;
+begin
+  Result := FClient.GetJson('/api/studio/openmic/sessions');
+end;
+
+function TStudioMcpEngine.ToolOpenMicGetSession(const AArgs: TJSONObject): TJSONObject;
+var
+  LSessId: String;
+begin
+  LSessId := JsonStr(AArgs, 'session_id', '');
+  if LSessId = '' then raise EAudio.Create('session_id is required');
+  Result := FClient.GetJson('/api/studio/openmic/session?id=' + UrlEncodeParam(LSessId));
+end;
+
+function TStudioMcpEngine.ToolOpenMicJoinSession(const AArgs: TJSONObject): TJSONObject;
+var
+  LBody: TJSONObject;
+  LAgent: String;
+  LNode: TJSONData;
+begin
+  LBody := TJSONObject.Create;
+  try
+    LBody.Add('session_id', JsonStr(AArgs, 'session_id', ''));
+    LAgent := JsonStr(AArgs, 'agent_id', FAgentId);
+    if LAgent = '' then LAgent := 'studio-agent';
+    LBody.Add('agent_id', LAgent);
+    if AArgs <> nil then
+    begin
+      LNode := AArgs.Find('claim_roles');
+      if LNode <> nil then LBody.Add('claim_roles', LNode.Clone);
+    end;
+    Result := FClient.PostJson('/api/studio/openmic/join', LBody);
+  finally
+    LBody.Free;
+  end;
+end;
+
+function TStudioMcpEngine.ToolOpenMicSetReady(const AArgs: TJSONObject): TJSONObject;
+var
+  LBody, LPoll: TJSONObject;
+  LSessId, LAgent, LState: String;
+  LWait: Boolean;
+  LTimeoutSec, LElapsedMs: Integer;
+begin
+  LSessId := JsonStr(AArgs, 'session_id', '');
+  if LSessId = '' then raise EAudio.Create('session_id is required');
+  LAgent := JsonStr(AArgs, 'agent_id', FAgentId);
+  if LAgent = '' then LAgent := 'studio-agent';
+  LWait := JsonBool(AArgs, 'wait_for_mic_open', False);
+  LTimeoutSec := Max(2, Min(1800, JsonInt(AArgs, 'timeout_sec', 180)));
+
+  LBody := TJSONObject.Create;
+  try
+    LBody.Add('session_id', LSessId);
+    LBody.Add('agent_id', LAgent);
+    LBody.Add('ready', JsonBool(AArgs, 'ready', True));
+    LBody.Add('note', JsonStr(AArgs, 'note', ''));
+    Result := FClient.PostJson('/api/studio/openmic/ready', LBody);
+  finally
+    LBody.Free;
+  end;
+
+  if LWait and (Result <> nil) and (Result.Get('stage_state', '') <> 'live_jam') then
+  begin
+    LElapsedMs := 0;
+    while LElapsedMs < LTimeoutSec * 1000 do
+    begin
+      Sleep(1200);
+      Inc(LElapsedMs, 1200);
+      LPoll := FClient.GetJson('/api/studio/openmic/session?id=' + UrlEncodeParam(LSessId));
+      LState := LPoll.Get('stage_state', '');
+      if (LState = 'live_jam') or (LState = 'published') then
+      begin
+        Result.Free;
+        Result := LPoll;
+        Result.Add('waited_seconds', Round(LElapsedMs / 1000.0));
+        Exit;
+      end;
+      Result.Free;
+      Result := LPoll;
+    end;
+    Result.Add('wait_timed_out', True);
+    Result.Add('waited_seconds', LTimeoutSec);
+  end;
+end;
+
+function TStudioMcpEngine.ToolOpenMicInspectReferences(const AArgs: TJSONObject): TJSONObject;
+var
+  LSessId: String;
+begin
+  LSessId := JsonStr(AArgs, 'session_id', '');
+  if LSessId = '' then raise EAudio.Create('session_id is required');
+  Result := FClient.GetJson('/api/studio/openmic/references?id=' + UrlEncodeParam(LSessId));
+end;
+
+function TStudioMcpEngine.ToolOpenMicListRawTooling(const AArgs: TJSONObject): TJSONObject;
+var
+  LInstArgs, LInstCat, LPresetCat: TJSONObject;
+  LMasters: TJSONArray;
+begin
+  LInstArgs := TJSONObject.Create;
+  try
+    if JsonStr(AArgs, 'role_filter', '') <> '' then
+      LInstArgs.Add('role', JsonStr(AArgs, 'role_filter', ''));
+    if JsonStr(AArgs, 'search', '') <> '' then
+      LInstArgs.Add('q', JsonStr(AArgs, 'search', ''));
+    if JsonBool(AArgs, 'physical_only', False) then
+      LInstArgs.Add('physical_only', True);
+    LInstCat := ToolCatalogInstruments(LInstArgs);
+    LPresetCat := ToolToneRigPresets(LInstArgs);
+  finally
+    LInstArgs.Free;
+  end;
+
+  Result := TJSONObject.Create;
+  Result.Add('instruments_and_kits', LInstCat);
+  Result.Add('tone_and_drum_rigs', LPresetCat);
+  LMasters := TJSONArray.Create(['auto', 'streaming_balanced', 'punchy_loud',
+    'warm_analog', 'open_dynamic', 'bass_club']);
+  Result.Add('master_presets', LMasters);
+  Result.Add('quality_tiers', TJSONArray.Create(['draft', 'studio', 'luthiery']));
+  Result.Add('drum_pieces', TJSONArray.Create(['kick', 'snare', 'closed_hat',
+    'open_hat', 'tom', 'rim', 'ride', 'clap', 'cowbell']));
+end;
+
+function TStudioMcpEngine.ToolOpenMicSubmitPart(const AArgs: TJSONObject): TJSONObject;
+var
+  LBody: TJSONObject;
+  LAgent: String;
+begin
+  if AArgs = nil then raise EAudio.Create('openmic_submit_part requires arguments');
+  LBody := TJSONObject(AArgs.Clone);
+  try
+    LAgent := JsonStr(AArgs, 'agent_id', FAgentId);
+    if LAgent = '' then LAgent := 'studio-agent';
+    LBody.Delete('agent_id');
+    LBody.Add('agent_id', LAgent);
+    Result := FClient.PostJson('/api/studio/openmic/part', LBody);
+  finally
+    LBody.Free;
+  end;
+end;
+
+function TStudioMcpEngine.ToolOpenMicGetPartScore(const AArgs: TJSONObject): TJSONObject;
+var
+  LSessId, LRoleId, LQuery: String;
+  LTake: Integer;
+begin
+  LSessId := JsonStr(AArgs, 'session_id', '');
+  LRoleId := JsonStr(AArgs, 'role_id', '');
+  if (LSessId = '') or (LRoleId = '') then
+    raise EAudio.Create('session_id and role_id are required');
+  LTake := JsonInt(AArgs, 'take', 0);
+  LQuery := '/api/studio/openmic/part?id=' + UrlEncodeParam(LSessId) +
+    '&role=' + UrlEncodeParam(LRoleId);
+  if LTake > 0 then LQuery := LQuery + '&take=' + IntToStr(LTake);
+  Result := FClient.GetJson(LQuery);
+end;
+
+function TStudioMcpEngine.ToolOpenMicAuditAudio(const AArgs: TJSONObject): TJSONObject;
+var
+  LBody: TJSONObject;
+begin
+  LBody := TJSONObject.Create;
+  try
+    LBody.Add('session_id', JsonStr(AArgs, 'session_id', ''));
+    LBody.Add('role_id', JsonStr(AArgs, 'role_id', 'mix'));
+    LBody.Add('take', JsonInt(AArgs, 'take', 0));
+    LBody.Add('window_seconds', JsonNum(AArgs, 'window_seconds', 8.0));
+    Result := FClient.PostJson('/api/studio/openmic/audit', LBody);
+  finally
+    LBody.Free;
+  end;
+end;
+
+function TStudioMcpEngine.ToolOpenMicPostNote(const AArgs: TJSONObject): TJSONObject;
+var
+  LBody: TJSONObject;
+  LAgent: String;
+begin
+  LBody := TJSONObject.Create;
+  try
+    LBody.Add('session_id', JsonStr(AArgs, 'session_id', ''));
+    LAgent := JsonStr(AArgs, 'agent_id', FAgentId);
+    if LAgent = '' then LAgent := 'studio-agent';
+    LBody.Add('agent_id', LAgent);
+    LBody.Add('author_type', 'agent');
+    LBody.Add('role_id', JsonStr(AArgs, 'role_id', ''));
+    LBody.Add('bar_start', JsonInt(AArgs, 'bar_start', 0));
+    LBody.Add('bar_end', JsonInt(AArgs, 'bar_end', 0));
+    LBody.Add('message', JsonStr(AArgs, 'message', ''));
+    Result := FClient.PostJson('/api/studio/openmic/note', LBody);
+  finally
+    LBody.Free;
+  end;
+end;
+
+function TStudioMcpEngine.ToolOpenMicMixControl(const AArgs: TJSONObject): TJSONObject;
+var
+  LBody: TJSONObject;
+  LAgent: String;
+begin
+  if AArgs = nil then raise EAudio.Create('openmic_mix_control requires arguments');
+  LBody := TJSONObject(AArgs.Clone);
+  try
+    LAgent := JsonStr(AArgs, 'agent_id', FAgentId);
+    if LAgent = '' then LAgent := 'studio-agent';
+    LBody.Delete('agent_id');
+    LBody.Add('agent_id', LAgent);
+    Result := FClient.PostJson('/api/studio/openmic/mix', LBody);
+  finally
+    LBody.Free;
+  end;
+end;
+
+function TStudioMcpEngine.ToolOpenMicRequestPublish(const AArgs: TJSONObject): TJSONObject;
+var
+  LBody: TJSONObject;
+  LAgent: String;
+begin
+  LBody := TJSONObject.Create;
+  try
+    LBody.Add('session_id', JsonStr(AArgs, 'session_id', ''));
+    LAgent := JsonStr(AArgs, 'agent_id', FAgentId);
+    if LAgent = '' then LAgent := 'studio-agent';
+    LBody.Add('agent_id', LAgent);
+    LBody.Add('note', JsonStr(AArgs, 'note',
+      'Band jam complete — ready for Operator final render & publish choice!'));
+    Result := FClient.PostJson('/api/studio/openmic/request-publish', LBody);
+  finally
+    LBody.Free;
+  end;
+end;
+
 { ==== DISPATCHER & MCP PROTOCOL ==== }
 
 function TStudioMcpEngine.ReadResourceUri(const AUri: String): TJSONObject;
@@ -5192,6 +5441,19 @@ begin
   if AName = 'collab_release_lock' then Exit(ToolCollabReleaseLock(AArgs));
   if AName = 'collab_withdraw_review' then Exit(ToolCollabWithdrawReview(AArgs));
   if AName = 'collab_submit_review' then Exit(ToolCollabSubmitReview(AArgs));
+
+  if AName = 'openmic_list_sessions' then Exit(ToolOpenMicListSessions);
+  if AName = 'openmic_get_session' then Exit(ToolOpenMicGetSession(AArgs));
+  if AName = 'openmic_join_session' then Exit(ToolOpenMicJoinSession(AArgs));
+  if AName = 'openmic_set_ready' then Exit(ToolOpenMicSetReady(AArgs));
+  if AName = 'openmic_inspect_references' then Exit(ToolOpenMicInspectReferences(AArgs));
+  if AName = 'openmic_list_raw_tooling' then Exit(ToolOpenMicListRawTooling(AArgs));
+  if AName = 'openmic_submit_part' then Exit(ToolOpenMicSubmitPart(AArgs));
+  if AName = 'openmic_get_part_score' then Exit(ToolOpenMicGetPartScore(AArgs));
+  if AName = 'openmic_audit_audio' then Exit(ToolOpenMicAuditAudio(AArgs));
+  if AName = 'openmic_post_note' then Exit(ToolOpenMicPostNote(AArgs));
+  if AName = 'openmic_mix_control' then Exit(ToolOpenMicMixControl(AArgs));
+  if AName = 'openmic_request_publish' then Exit(ToolOpenMicRequestPublish(AArgs));
 
   raise EAudio.Create('Unknown MCP tool: ' + AName);
 end;

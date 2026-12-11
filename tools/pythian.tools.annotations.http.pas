@@ -73,6 +73,7 @@ uses
   pythian.tools.studio.metrics,
   pythian.tools.studio.mastering,
   pythian.tools.studio.vocal.master,
+  pythian.tools.studio.openmic,
   pythian.tools.studio.clip.xray,
   pythian.tools.studio.tone,
   pythian.tools.studio.supervisor
@@ -719,7 +720,8 @@ begin
        (ARequest.Path = '/api/studio/library-audio') or
        (ARequest.Path = '/api/studio/clip-audio') or
        (ARequest.Path = '/api/studio/xray-audio') or
-       (ARequest.Path = '/api/studio/instrumental-audio'))) then
+       (ARequest.Path = '/api/studio/instrumental-audio') or
+       (ARequest.Path = '/api/studio/openmic/audio'))) then
   begin
     Result := 405;
     AFailure := 'unsupported request method';
@@ -1403,7 +1405,8 @@ begin
     (ARequest.Path = '/api/studio/clip-audio') or
     (ARequest.Path = '/api/studio/xray-audio') or
     (ARequest.Path = '/api/studio/source-audio') or
-    (ARequest.Path = '/api/studio/instrumental-audio') then
+    (ARequest.Path = '/api/studio/instrumental-audio') or
+    (ARequest.Path = '/api/studio/openmic/audio') then
   begin
     Need((ARequest.Token = AToken) or
       MediaCookieValid(ARequest.Cookie, AToken, ASocket),
@@ -1603,6 +1606,30 @@ begin
         else
           AHandedOff := DispatchListeningMedia(ASocket, LLibraryAudio,
             ARequest.Method, ARequest.Range, ARequest.IfRange, LHash, '', 0, '', LDownloadName);
+        if AHandedOff then LLibraryAudio := nil;
+      finally
+        LLibraryAudio.Free;
+      end;
+      Exit;
+    end
+    else if ((ARequest.Method = 'GET') or (ARequest.Method = 'HEAD')) and
+      (ARequest.Path = '/api/studio/openmic/audio') then
+    begin
+      LLibraryAudio := OpenOpenMicAudioStream(ACatalogRoot,
+        QueryValue(ARequest.Query, 'id'),
+        QueryValue(ARequest.Query, 'role'),
+        StrToIntDef(QueryValue(ARequest.Query, 'take'), 0), LHash);
+      try
+        if LLibraryAudio is TFileStream then
+        begin
+          LText := TFileStream(LLibraryAudio).FileName;
+          AHandedOff := DispatchListeningMedia(ASocket, LLibraryAudio,
+            ARequest.Method, ARequest.Range, ARequest.IfRange, LHash, LText,
+            LLibraryAudio.Size, '', '');
+        end
+        else
+          AHandedOff := DispatchListeningMedia(ASocket, LLibraryAudio,
+            ARequest.Method, ARequest.Range, ARequest.IfRange, LHash, '', 0, '', '');
         if AHandedOff then LLibraryAudio := nil;
       finally
         LLibraryAudio.Free;
@@ -1962,6 +1989,96 @@ begin
       LReport := ReleaseStudioCollabLock(ACatalogRoot, LBody.Get('review_id', ''), LBody);
     end
     else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/openmic/sessions') then
+    begin
+      LReport := ListOpenMicSessions(ACatalogRoot);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/create') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := CreateOpenMicSession(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/openmic/session') then
+    begin
+      LReport := GetOpenMicSession(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/update') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := UpdateOpenMicSession(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/mic') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := SetOpenMicStageMic(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/join') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := JoinOpenMicSession(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/ready') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := SetOpenMicParticipantReady(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/openmic/references') then
+    begin
+      LReport := InspectOpenMicReferences(ACatalogRoot, QueryValue(ARequest.Query, 'id'));
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/part') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := SubmitOpenMicPart(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/openmic/part') then
+    begin
+      LReport := GetOpenMicPartScore(ACatalogRoot,
+        QueryValue(ARequest.Query, 'id'),
+        QueryValue(ARequest.Query, 'role'),
+        StrToIntDef(QueryValue(ARequest.Query, 'take'), 0));
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/mix') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := UpdateOpenMicMixControl(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/audit') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := AuditOpenMicSessionAudio(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/note') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := PostOpenMicFeedNote(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/request-publish') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := RequestOpenMicPublish(ACatalogRoot, LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/openmic/publish') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := PublishOpenMicSessionToStage(ACatalogRoot, LBody);
+      GJobsCacheJson := '';
+    end
+    else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/masters') then
     begin
       LReport := ListStudioJobMasters(ACatalogRoot, QueryValue(ARequest.Query, 'job'));
@@ -2294,24 +2411,22 @@ begin
   except
     on LError: Exception do
     begin
-      if (LError is EStudioConflict) or
+      if (LError is EStudioConflict) or (LError is EOpenMicStageLocked) or
         (Pos('revision conflict', LowerCase(LError.Message)) > 0) then
       begin
         LStatus := 409;
       end
-      else if (Pos('session token', LowerCase(LError.Message)) > 0) or
+      else if (LError is EOpenMicForbidden) or
+        (Pos('session token', LowerCase(LError.Message)) > 0) or
         (Pos('media session', LowerCase(LError.Message)) > 0) or
-        (Pos('access key', LowerCase(LError.Message)) > 0) then
+        (Pos('access key', LowerCase(LError.Message)) > 0) or
+        (Pos('evaluation proposals', LowerCase(LError.Message)) > 0) then
       begin
         LStatus := 403;
       end
-      else if Pos('evaluation proposals',
-        LowerCase(LError.Message)) > 0 then
-      begin
-        LStatus := 403;
-      end
-      else if Pos('stored proposal packet does not exist',
-        LowerCase(LError.Message)) > 0 then
+      else if (LError is EOpenMicNotFound) or
+        (Pos('stored proposal packet does not exist',
+          LowerCase(LError.Message)) > 0) then
       begin
         LStatus := 404;
       end

@@ -573,6 +573,8 @@ begin
     UpdateRackReadouts
   else if ATab = 'library' then
     RefreshNativeData;
+  if FLearn <> nil then
+    FLearn.SetOpenMicTabVisible(ATab = 'openmic');
 end;
 
 procedure TStudioApp.UpdateCompareButtons;

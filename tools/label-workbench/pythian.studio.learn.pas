@@ -41,7 +41,8 @@ uses
   pythian.studio.voxel3d,
   pythian.studio.xray,
   pythian.studio.inpaint,
-  pythian.studio.collab;
+  pythian.studio.collab,
+  pythian.studio.openmic;
 
 type
   TLearnEventProc = reference to procedure(AE: TJSEvent);
@@ -170,6 +171,7 @@ type
     FVoxelStage: TStudioVoxelLattice3D;
     FInpaintStudio: TStudioInpaintWorkbench;
     FCollabPanel: TStudioCollabPanel;
+    FOpenMicPanel: TStudioOpenMicPanel;
     FClipXRay: TStudioClipXRay;
     FModalMgr: TStudioModalManager;
     FToneRigModal: TStudioToneRigModal;
@@ -517,6 +519,7 @@ type
     procedure TickPlayhead;
     procedure ShowToast(const AText: String; const AIsError: Boolean = False);
     procedure SwitchStageMode(const AMode: String);
+    procedure SetOpenMicTabVisible(const AVisible: Boolean);
   end;
 
 implementation
@@ -1490,6 +1493,7 @@ begin
   FVoxelStage := nil;
   FInpaintStudio := nil;
   FCollabPanel := nil;
+  FOpenMicPanel := nil;
   FVoxelLoadedJobId := '';
   FVoxelScrubbing := False;
   FLastTickMs := 0.0;
@@ -1624,6 +1628,12 @@ begin
     FInpaintStudio.SetVisible(False);
   if Assigned(FTabSwitcher) then
     FTabSwitcher(ATab);
+end;
+
+procedure TStudioLearnWorkbench.SetOpenMicTabVisible(const AVisible: Boolean);
+begin
+  if FOpenMicPanel <> nil then
+    FOpenMicPanel.SetTabVisible(AVisible);
 end;
 
 procedure TStudioLearnWorkbench.ShowToast(const AText: String; const AIsError: Boolean);
@@ -15986,6 +15996,9 @@ begin
   FCollabPanel := TStudioCollabPanel.Create(@XRayApiFetch,
     @HandleCollabOpenJob, @HandleInpaintToast);
   FCollabPanel.BindEvents;
+  FOpenMicPanel := TStudioOpenMicPanel.Create(@XRayApiFetch,
+    @HandleCollabOpenJob, @HandleInpaintToast);
+  FOpenMicPanel.BindEvents;
   Listen(El('btn-tone-rig-0'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(0); end);
   Listen(El('btn-tone-rig-1'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(1); end);
   Listen(El('btn-tone-rig-2'), 'click', procedure(AE: TJSEvent) begin OpenReperfToneRig(2); end);

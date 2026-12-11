@@ -1191,10 +1191,10 @@ begin
     finally
       LTools.Free;
     end;
-    AssertTrue(LToolCount = 65, '[v61] MCP tools list exposes 65 tools (got ' + IntToStr(LToolCount) + ')');
+    AssertTrue(LToolCount = 77, '[v63] MCP tools list exposes 77 tools (got ' + IntToStr(LToolCount) + ')');
     AssertTrue(LFoundVocalExport and LFoundVocalImport,
       '[v61] studio_vocal_score_export & studio_import_vocal_stem schemas registered');
-    AssertTrue(StudioMcpServerVersion = '57.0.0', '[v57] MCP server version is 57.0.0');
+    AssertTrue(StudioMcpServerVersion = '63.0.0', '[v63] MCP server version is 63.0.0');
     AssertTrue(LFoundWavAudit and LFoundWavCompare and LFoundScoreAudit,
       '[v55] studio_wav_pattern_audit, studio_wav_compare & studio_score_audit schemas registered');
     AssertTrue(LFoundBatchOrch and LFoundBatchAux, '[MCP-04] studio_batch_generate schema exposes orchestration_mode & aux_percussion');
