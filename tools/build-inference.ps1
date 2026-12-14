@@ -1,0 +1,52 @@
+<#
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+#>
+param([string]$Compiler = 'fpc', [string]$OutputRoot = '')
+
+$ErrorActionPreference = 'Stop'
+$projectRoot = Split-Path -Parent $PSScriptRoot
+$compilerPath = (Get-Command $Compiler -ErrorAction Stop).Source
+$compilerVersion = (& $compilerPath '-iV' | Out-String).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Compiler version probe failed' }
+$targetFlags = @('-Twin64', '-Px86_64')
+$compilerCpu = (& $compilerPath @targetFlags '-iTP' | Out-String).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Compiler CPU probe failed' }
+$compilerOs = (& $compilerPath @targetFlags '-iTO' | Out-String).Trim()
+if ($LASTEXITCODE -ne 0) { throw 'Compiler OS probe failed' }
+if ($compilerVersion -ne '3.2.2' -or $compilerCpu -ne 'x86_64' -or $compilerOs -ne 'win64') {
+  throw 'The supervised Pascal inference consumer currently requires an x86_64-win64 compiler'
+}
+
+$outputBase = if ($OutputRoot -eq '') { Join-Path $projectRoot 'build' } else { [IO.Path]::GetFullPath($OutputRoot) }
+$buildRoot = Join-Path $outputBase "inference-$compilerVersion-$compilerCpu-$compilerOs"
+$unitRoot = Join-Path $buildRoot 'units'
+New-Item -ItemType Directory -Force $unitRoot | Out-Null
+Write-Output "Compiler: $compilerPath ($compilerVersion $compilerCpu-$compilerOs)"
+Push-Location $projectRoot
+try {
+  $compilerArgs = @('-Twin64', '-Px86_64', '-O2', '-Sa', '-Cr', '-Co', '-Ci', '-gh', '-gl',
+    '-Fusrc', '-Futools', '-Fuadapters/inference', "-FU$unitRoot", "-FE$buildRoot")
+  & $compilerPath '-B' @compilerArgs 'tools/pythian.inference.wav.lpr'
+  if ($LASTEXITCODE -ne 0) { throw 'Pascal inference consumer compilation failed' }
+  & $compilerPath @compilerArgs 'tests/pythian.tests.inference.sparsepeak.lpr'
+  if ($LASTEXITCODE -ne 0) { throw 'Sparse peak backend fixture compilation failed' }
+  & $compilerPath @compilerArgs 'tests/pythian.tests.inference.wave.lpr'
+  if ($LASTEXITCODE -ne 0) { throw 'Sparse peak WAV geometry fixture compilation failed' }
+  & $compilerPath @compilerArgs 'tests/pythian.tests.inference.corpus.lpr'
+  if ($LASTEXITCODE -ne 0) { throw 'Inference corpus reader fixture compilation failed' }
+  & $compilerPath @compilerArgs 'tests/pythian.tests.inference.append.telemetry.lpr'
+  if ($LASTEXITCODE -ne 0) { throw 'Inference append telemetry fixture compilation failed' }
+  & $compilerPath @compilerArgs 'tests/pythian.tests.inference.progress.lpr'
+  if ($LASTEXITCODE -ne 0) { throw 'Inference supervisor progress fixture compilation failed' }
+  & $compilerPath @compilerArgs 'tests/pythian.tests.inference.corpus.progress.lpr'
+  if ($LASTEXITCODE -ne 0) { throw 'Inference corpus progress fixture compilation failed' }
+  & $compilerPath @compilerArgs 'tools/pythian.inference.corpus.audit.lpr'
+  if ($LASTEXITCODE -ne 0) { throw 'Inference corpus auditor compilation failed' }
+  Write-Output "Pascal inference consumer and backend fixtures compiled: $buildRoot"
+  Write-Output 'Compilation only; recorded fidelity and long-source qualification remain separate.'
+} finally {
+  Pop-Location
+}

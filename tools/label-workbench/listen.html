@@ -1,0 +1,87 @@
+<!--
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+-->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pythian · Listening reviews</title>
+  <link rel="stylesheet" href="listen.css">
+  <link rel="stylesheet" href="workspace-nav.css">
+</head>
+<body class="listening-page">
+  <header class="studio-sub-header">
+    <a class="brand-link" href="studio.html" aria-label="Back to Pythian Studio">
+      <span class="brand-mark" aria-hidden="true">Ψ</span>
+      <div>
+        <div class="brand-title">PYTHIAN STUDIO</div>
+        <h1>Listening reviews</h1>
+      </div>
+    </a>
+    <div class="header-actions">
+      <a class="nav-pill" href="phone-setup.html">HTTPS</a>
+      <button type="button" class="guide-context" data-guide-topic="listening-review">Help</button>
+    </div>
+  </header>
+  <div id="workspace-navigation"></div>
+  <div id="workspace-next-action"></div>
+  <p id="status" class="status" role="status" aria-live="polite">Loading Pythian application…</p>
+  <div id="loading-progress" class="loading-progress" role="progressbar" aria-label="Loading Pythian application" aria-valuetext="Loading Pythian application">
+    <span id="loading-progress-text">Loading Pythian application…</span><span class="loading-progress-track"><span></span></span>
+  </div>
+  <button id="retry" type="button" hidden>Retry connection</button>
+  <main id="workspace" hidden>
+    <section class="review-toolbar" aria-label="Your review queue">
+      <button id="open-review-queue" type="button" aria-haspopup="dialog" aria-controls="review-queue-dialog">Choose review</button>
+    </section>
+    <section class="panel work">
+      <p id="empty">No listening review is selected.</p>
+      <div id="packet" hidden>
+        <p id="task" class="eyebrow"></p>
+        <h2 id="packet-title" tabindex="-1"></h2>
+        <p id="question" class="packet-question"></p>
+        <details id="experiment-brief" class="experiment-brief" hidden>
+          <summary>What changed?</summary>
+          <div id="experiment-context"></div>
+        </details>
+        <div id="assets" class="assets"></div>
+        <div id="ranges" class="ranges"></div>
+        <p id="media-gate" class="muted" role="status" aria-live="polite">Play each WAV before answering.</p>
+        <section id="answer" class="answer" hidden>
+          <h3>Your response</h3>
+          <div id="choices" class="dimensions"></div>
+          <div id="scores" class="dimensions"></div>
+          <details id="note-details"><summary>Optional note</summary>
+          <p class="muted">Pause at the moment you mean, then add a note.</p>
+          <div class="comment-entry"><select id="comment-asset" aria-label="Recording to comment on"></select>
+            <input id="comment-text" type="text" maxlength="512" placeholder="What happened at this moment?">
+            <button id="add-comment" type="button">Add note here</button></div>
+          <div id="comments" class="comments"></div>
+          </details>
+          <div class="actions"><button id="save" type="button" class="primary">Save &amp; next</button>
+            <button id="reset" type="button">Reload saved answer</button></div>
+          <p id="feedback" role="status" aria-live="polite"></p>
+        </section>
+        <details class="request-details"><summary>Technical details</summary><p id="identity" class="muted"></p></details>
+      </div>
+    </section>
+  </main>
+  <dialog id="review-queue-dialog" class="review-queue-dialog" aria-labelledby="queue-title">
+      <div class="queue-head"><h2 id="queue-title" tabindex="-1">Your reviews</h2><button id="close-review-queue" type="button">Close</button></div>
+      <p id="progress" class="progress" role="status">Loading queue…</p>
+      <p id="queue-status" class="muted" role="status"></p>
+      <div class="queue-head"><p>Choose one question to review.</p><button id="reload" type="button">Refresh</button></div>
+      <div id="pending" class="queue"></div>
+      <details id="completed-group" class="completed-group">
+        <summary>Completed reviews</summary>
+        <div id="completed" class="queue"></div>
+      </details>
+  </dialog>
+  <script src="listen.js"></script>
+  <script>rtl.run();</script>
+</body>
+</html>

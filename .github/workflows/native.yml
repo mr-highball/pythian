@@ -1,0 +1,125 @@
+# Copyright (c) 2026 mr-highball
+# SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+# Pythian - noncommercial research and use with attribution.
+# Commercial use requires written permission. See LICENSE and NOTICE.md.
+#
+
+name: Native FPC
+
+'on':
+  push:
+    branches: [main, hello-pythian]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: native-fpc-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    # CI568 finished integration at the old deadline; setup/cleanup still cancelled
+    # the whole job. Keep every consumer and give native qualification headroom.
+    timeout-minutes: 40
+    steps:
+      - name: Check out pinned companion sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install the native compiler and standard units
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fp-compiler-3.2.2 fp-units-base-3.2.2 fp-units-fcl-3.2.2
+          test "$(fpc -iV)" = "3.2.2"
+          fpc -iTP
+          fpc -iTO
+
+      - name: Run the maintained integration build
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force build | Out-Null
+          try {
+            ./tools/build.ps1 -Compiler fpc *> build/ci-build.log
+            if (-not (Select-String -LiteralPath build/ci-build.log -SimpleMatch 'PYTHIAN_NATIVE_BUILD_COMPLETED: all selected consumers passed' -Quiet)) {
+              throw 'The maintained native build did not reach its completion marker'
+            }
+          } catch {
+            Get-Content -LiteralPath build/ci-build.log -Tail 100
+            throw
+          }
+
+      - name: Retain integration logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: native-fpc-logs
+          path: build/**/*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Each package check runs from a fresh checkout alongside native integration.
+  packages:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out pinned companion sources
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Install the native compiler and standard units
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fp-compiler-3.2.2 fp-units-base-3.2.2 fp-units-fcl-3.2.2
+          test "$(fpc -iV)" = "3.2.2"
+          fpc -iTP
+          fpc -iTO
+
+      - name: Package and verify extracted consumers
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force build | Out-Null
+          try {
+            ./tools/package.ps1 -Compiler fpc -OutputDirectory build/ci-package-core *> build/ci-package-core.log
+            ./tools/package.ps1 -Compiler fpc -WithWfc -OutputDirectory build/ci-package-wfc *> build/ci-package-wfc.log
+          } catch {
+            foreach ($log in @('build/ci-package-core.log', 'build/ci-package-wfc.log')) {
+              if (Test-Path -LiteralPath $log) {
+                Write-Output "Failure context: $log"
+                Get-Content -LiteralPath $log -Tail 100
+              }
+            }
+            throw
+          }
+
+      - name: Retain verified development packages
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: pythian-source-packages
+          path: |
+            build/ci-package-core/pythian-source.zip
+            build/ci-package-wfc/pythian-source.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Retain extracted consumer logs
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: extracted-consumer-logs
+          path: build/**/*.log
+          if-no-files-found: ignore
+          retention-days: 14
