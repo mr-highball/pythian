@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program StudioFormConsumer;
 {$mode delphi}
@@ -27,9 +10,10 @@ program StudioFormConsumer;
 uses {$ifdef unix}cthreads,{$endif} Classes, SysUtils, fpjson,
   pythian.audio, pythian.music.form, pythian.music.decisions,
   pythian.tools.studio.form, pythian.tools.studio.instrumental.settings,
+  pythian.tools.studio.instrumental.config,
   pythian.tools.studio.projects, pythian.tools.studio.jobs,
   pythian.tools.studio.worker, pythian.tools.studio.decisions,
-  pythian.tools.listen.assets, pythian.wave.read;
+  pythian.tools.listen.assets, pythian.wave.read, pythian.tools.studio.xray;
 
 var GChecks: Integer;
 procedure Check(const AValue: Boolean; const AMessage: String);
@@ -58,6 +42,7 @@ var
   LReader: TMusicDecisionReader;
   LChunk: TMusicDecisionChunk;
   LSource: array[0..3] of TMusicDecisionChunk;
+  LRate: Integer;
   LChunks: Integer;
   LIndex: Integer;
   I: Integer;
@@ -70,8 +55,9 @@ begin
     Check(LJob.Strings['status'] = 'completed', 'The actual Studio arrangement completed');
     Check(LJob.Objects['results'].Arrays['sections'].Count = 3,
       'Actual Studio output exposes all three musical sections');
-    Check((LJob.Objects['results'].Arrays['sections'].Objects[2].Int64s['start_frame'] = 768000) and
-      (LJob.Objects['results'].Arrays['sections'].Objects[2].Int64s['end_frame'] = 1152000),
+    LRate := LJob.Objects['results'].Arrays['outputs'].Objects[0].Integers['sample_rate'];
+    Check((LJob.Objects['results'].Arrays['sections'].Objects[2].Int64s['start_frame'] = 32 * LRate) and
+      (LJob.Objects['results'].Arrays['sections'].Objects[2].Int64s['end_frame'] = 48 * LRate),
       'Return playback uses the actual 32 to 48 second musical interval');
     LInput := OpenStudioDecisionJournal(ARoot, LJob.Objects['results'].Objects['decisions']);
     LReader := TMusicDecisionReader.Create(LInput);
@@ -98,7 +84,7 @@ begin
       Inc(LChunks);
     end;
     Check((LChunks = 12) and (LReader.CellCount = 192) and
-      (LReader.FrameCount = 1152000), 'Actual arrangement journal covers the full 48 seconds');
+      (LReader.FrameCount = 48 * LRate), 'Actual arrangement journal covers the full 48 seconds');
   finally
     LReader.Free;
     LInput.Free;
@@ -156,7 +142,7 @@ end;
 
 procedure Followups(const ARoot: String);
 var
-  LParent, LWrite, LJob, LEdit, LControls: TJSONObject;
+  LParent, LWrite, LJob, LEdit, LControls, LOriginal, LReplay: TJSONObject;
   LParts, LRows: TJSONArray;
   I: Integer;
 begin
@@ -188,7 +174,7 @@ begin
     for I := 0 to 2 do LRows.Add(TJSONObject.Create(['minimum_pitch', 0, 'maximum_pitch', 127,
       'activity_bias', 0, 'velocity_percent', 100, 'gate_percent', 100]));
     LControls := TJSONObject.Create(['guide', False, 'tonic_bias', 0, 'parts', LRows]);
-    LEdit := TJSONObject.Create(['start_frame', 48000, 'end_frame', 144000,
+    LEdit := TJSONObject.Create(['start_frame', 2 * StudioInstrumentalRate, 'end_frame', 6 * StudioInstrumentalRate,
       'parts', LParts, 'harmony', False, 'rhythm', False, 'tonic', 0,
       'controls', LControls, 'seed', 17]);
     LWrite := TJSONObject.Create(['format', StudioJobWriteFormat,
@@ -205,11 +191,38 @@ begin
     try
       Check(LJob.Objects['results'].Objects['edit_report'].Int64s['changed_cells'] > 0,
         'Targeted regeneration changes actual musical cells');
-      Check(LJob.Objects['results'].Objects['edit_report'].Int64s['actual_start_frame'] = 48000,
+      Check(LJob.Objects['results'].Objects['edit_report'].Int64s['actual_start_frame'] = 2 * StudioInstrumentalRate,
         'Targeted section change begins at the native section boundary');
-      Check(LJob.Objects['results'].Objects['edit_report'].Int64s['actual_end_frame'] = 144000,
+      Check(LJob.Objects['results'].Objects['edit_report'].Int64s['actual_end_frame'] = 6 * StudioInstrumentalRate,
         'Targeted section change ends at the native section boundary');
+      FreeAndNil(LWrite);
+      LWrite := TJSONObject.Create(['format', StudioJobWriteFormat,
+        'job_id', 'structure-replay-notes', 'kind', 'instrumental_reperform',
+        'project_id', 'structure', 'project_revision', LJob.Objects['results'].Int64s['project_revision'],
+        'project_snapshot_sha256', LJob.Objects['results'].Strings['project_snapshot_sha256'],
+        'parent_job_id', 'structure-notes',
+        'parent_plan_sha256', LJob.Objects['results'].Strings['plan_sha256'],
+        'instruments', TJSONArray.Create(['sine', 'triangle', 'square'])]);
     finally LJob.Free end;
+    LJob := EnqueueStudioJob(ARoot, LWrite);
+    LJob.Free;
+    Check(RunStudioWorker(ARoot, 'structure-replay-notes', ARoot + '-absent-library'),
+      'Change the sound of a regenerated section');
+    LOriginal := ReadStudioJobXRay(ARoot, 'structure-notes');
+    try
+      Check((LOriginal.Objects['passage_edit'].Strings['parent_job_id'] = 'structure-run') and
+        (LOriginal.Objects['passage_edit'].Objects['note_edit'].Integers['seed'] = 17),
+        'X-Ray exposes the original section edit and its parent');
+      LReplay := ReadStudioJobXRay(ARoot, 'structure-replay-notes');
+      try
+        Check(LReplay.Objects['passage_edit'].AsJSON = LOriginal.Objects['passage_edit'].AsJSON,
+          'Reopening the regenerated score retains the original edit across sound changes');
+      finally LReplay.Free end;
+      LReplay := ReadStudioJobXRay(ARoot, 'structure-sounds');
+      try
+        Check(LReplay.Find('passage_edit') = nil, 'A sound change alone has no note edit');
+      finally LReplay.Free end;
+    finally LOriginal.Free end;
   finally
     LWrite.Free;
     LParent.Free;
@@ -424,6 +437,11 @@ begin
     LForm := DecodeStudioForm(LRows);
     Check((StudioFormCells(LForm) = 24) and (StudioFormFrames(LForm, 120, 8000) = 48000),
       'Form transport reuses the primary cell and rational frame clocks');
+    Check((StudioFormFramesAtTempo(LForm, 780234, 48000) =
+      Int64(12) * 780234 * 48000 div 1000000) and
+      (StudioFormFramesAtTempo(LForm, 563362, 48000) =
+      Int64(12) * 563362 * 48000 div 1000000),
+      'A clip and its child need separate clocks with fractional frames carried across sections');
     Check((LForm[0].DensityOffset = -50) and (LForm[1].DensityOffset = 50),
       'Native form transport retains the actual sparse/busy section controls');
     LRows.Objects[0].Integers['density'] := 101;
@@ -487,8 +505,10 @@ begin
     Check(CanonicalFormJSON(LJob.Objects['results'].Objects['settings'].Arrays['form']) =
       CanonicalFormJSON(LRows),
       'Completed result binds the saved arrangement');
-    Check((LJob.Objects['results'].Arrays['sections'].Objects[1].Int64s['start_frame'] = 48000) and
-      (LJob.Objects['results'].Arrays['sections'].Objects[1].Int64s['end_frame'] = 144000),
+    Check(LJob.Objects['results'].Arrays['outputs'].Objects[0].Integers['sample_rate'] =
+      StudioInstrumentalRate, 'Section playback uses the Studio output rate');
+    Check((LJob.Objects['results'].Arrays['sections'].Objects[1].Int64s['start_frame'] = 2 * StudioInstrumentalRate) and
+      (LJob.Objects['results'].Arrays['sections'].Objects[1].Int64s['end_frame'] = 6 * StudioInstrumentalRate),
       'Playback and targeted changes share exact native section clocks');
     LMeta := ReadStudioJSON(StudioJobDirectory(ARoot, 'structure-run') + '/instrumental-stream-completed.json');
     Check((LMeta.Arrays['models'].Count = 8) and (LMeta.Strings['context_binding'] = 'none'),
@@ -512,7 +532,7 @@ begin
           50 + 100 * Ord(LChunk.FirstCell >= 8)),
         'The actual native worker records each section performance strength');
     end;
-    Check((LCells = 24) and (LChunks = 3) and (LReader.FrameCount = 144000),
+    Check((LCells = 24) and (LChunks = 3) and (LReader.FrameCount = 6 * StudioInstrumentalRate),
       'Saved actual decisions cover the exact six-second musical clock');
   finally
     LReader.Free;

@@ -1,7 +1,6 @@
 # Shared recorded-event learning
 
-[Home](../README.md) · [Event learning](EVENT-LEARNING.md) ·
-[Pulse admission](PULSE-EVENTS.md) · [Layered style](LAYERED-STYLE.md) · [Work](WORK.md)
+[Home](../README.md) · [Event learning](EVENT-LEARNING.md) · [Pulse admission](PULSE-EVENTS.md) · [Layered style](LAYERED-STYLE.md)
 
 `pythian.wfc.event.corpus` learns one event vocabulary from selected recordings in
 an existing measured acoustic corpus. It reuses native passage measurements and

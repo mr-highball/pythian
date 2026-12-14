@@ -1,13 +1,13 @@
 # Musical precursor boundaries
 
-[Home](../README.md) · [Extraction inventory](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [Extraction inventory](PROVENANCE.md)
 
 This review covers the complete WFC score, MIDI import/export/stream transport,
 form, monophonic sequence/training/projection and score/composition text units,
 ensemble and independent-voice training, graph, pass and stream units, the sequence-domain
 analyzer, and Phanes's music types, dimension
 widget and audio browser entry point. It uses the pinned revisions in the
-[project profile](../PROJECT.md#dependencies). Source review alone does not prove
+project profile. Source review alone does not prove
 runtime behavior; linked consumer evidence identifies the executed contracts.
 The subsequent [reference removal audit](REFERENCE-REMOVAL.md) passed; Phanes's
 temporary submodule is removed, while WFC remains the companion.
@@ -427,4 +427,4 @@ retained notices and independent 52-unit packaged consumers, including the lates
 chord MIDI path. Phanes's temporary reference is now removed. No further audio
 behavior was identified for extraction from these six WFC support units or the
 reconciled Phanes MIDI helper. Synthesis expansion, WAV musical learning and
-delivery retain their outstanding scope in the work record.
+delivery remain separate concerns.

@@ -1,8 +1,5 @@
 # Operator review queue
 
-[Work](WORK.md) · [Authoring task](TODO/DONE/NS-6_authoring_01.md) ·
-[Catalog task](TODO/DONE/NS-3_labeling_01.md)
-
 The producer prepares a JSON request file after its source WAVs are imported,
 then publishes it with:
 
@@ -160,8 +157,8 @@ changes. Version-1-only exports retain their original bytes; mixed histories
 use packet version 2 and clean replay checks those bytes.
 
 This source-label queue remains bounded to 30-second source regions. The
-separate [full-output listening packet](TODO/DONE/NS-5_evaluation_03.md) owns
+separate full-output listening packet owns
 continuous whole-asset/120-second playback, paired comparisons, timestamped
 comments, finite choices and 0–3 scores. The actual
-[style comparison task](TODO/RETIRED/2026-10-29/NS-5_evaluation_02.md) must consume saved reviewer
+style comparison task must consume saved reviewer
 responses from that packet before counting a full-duration listening case.

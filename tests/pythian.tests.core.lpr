@@ -1,4 +1,11 @@
 (*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0 AND MIT
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+The MIT notice below applies only to inherited portions.
+*)
+(*
 MIT License
 
 Copyright (c) 2021 mr-highball
@@ -48,6 +55,23 @@ begin
   begin
     raise Exception.Create(AMessage);
   end;
+end;
+
+procedure CheckNumericConversions;
+var
+  LIndex: Integer;
+  LFrame: Int64;
+  LSample: Single;
+  LGain: Double;
+begin
+  LIndex := -17;
+  LFrame := Int64(1) shl 36;
+  LSample := 0.125;
+  LGain := -0.25;
+  Check(ToFloat64(LFrame) = 68719476736.0, '64-bit frame index converts by value');
+  Check(ToFloat32(LIndex) = -17.0, '32-bit sample index converts by value');
+  Check(ToFloat64(LSample) = 0.125, 'A single-precision sample widens by value');
+  Check(ToFloat32(LGain) = -0.25, 'Double-precision gain narrows by value');
 end;
 
 procedure CheckWave;
@@ -395,6 +419,7 @@ end;
 
 begin
   try
+    CheckNumericConversions;
     CheckSampleTime;
     CheckWave;
     CheckWaveEncodings;

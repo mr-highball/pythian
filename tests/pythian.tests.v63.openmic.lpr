@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian.tests.v63.openmic;
 
@@ -120,7 +103,8 @@ var
   LStream: TStream;
 begin
   WriteLn('=== v63 Open Mic Multi-Agent Authoring Bench & Raw Engine Suite ===');
-  LRoot := 'E:\CodexWork\pythian\tests\v63_openmic_cat';
+  LRoot := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    'pythian-openmic-' + IntToStr(GetProcessID) + '-' + IntToStr(GetTickCount64);
   RemoveDirRecursive(LRoot);
   ForceDirectories(LRoot + PathDelim + 'studio');
 
@@ -138,16 +122,16 @@ begin
       LBody.Add('publish_quality', 'draft');
       LBody.Add('master_preset', 'warm_analog');
       LBody.Add('vocal_mode', 'guide_only');
-      LBody.Add('vocal_writer_agent_id', 'sol');
+      LBody.Add('vocal_writer_agent_id', 'collaborator-critic');
       LBody.Add('vocal_theme_prompt', 'Desert riders under a crimson moon');
       LRules := TJSONArray.Create(['Lock bass and kick on bar downbeats', 'Zero minor-2nd clashes']);
       LBody.Add('rules', LRules);
       LRoles := TJSONArray.Create;
-      LRoles.Add(TJSONObject.Create(['role_id', 'bass', 'assigned_agent_id', 'sol', 'required', True]));
-      LRoles.Add(TJSONObject.Create(['role_id', 'harmony', 'assigned_agent_id', 'antigravity', 'required', True]));
-      LRoles.Add(TJSONObject.Create(['role_id', 'lead', 'assigned_agent_id', 'antigravity', 'required', True]));
-      LRoles.Add(TJSONObject.Create(['role_id', 'drums', 'assigned_agent_id', 'antigravity', 'required', True]));
-      LRoles.Add(TJSONObject.Create(['role_id', 'vocal', 'assigned_agent_id', 'sol', 'required', True]));
+      LRoles.Add(TJSONObject.Create(['role_id', 'bass', 'assigned_agent_id', 'collaborator-critic', 'required', True]));
+      LRoles.Add(TJSONObject.Create(['role_id', 'harmony', 'assigned_agent_id', 'producer-agent', 'required', True]));
+      LRoles.Add(TJSONObject.Create(['role_id', 'lead', 'assigned_agent_id', 'producer-agent', 'required', True]));
+      LRoles.Add(TJSONObject.Create(['role_id', 'drums', 'assigned_agent_id', 'producer-agent', 'required', True]));
+      LRoles.Add(TJSONObject.Create(['role_id', 'vocal', 'assigned_agent_id', 'collaborator-critic', 'required', True]));
       LBody.Add('roles', LRoles);
       LSess := CreateOpenMicSession(LRoot, LBody);
       try
@@ -166,7 +150,7 @@ begin
 
     { 2. Gate Enforcement: Submitting a part in lobby MUST raise EOpenMicStageLocked }
     LThrownLocked := False;
-    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'sol', 'role_id', 'bass']);
+    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'collaborator-critic', 'role_id', 'bass']);
     try
       try
         LResp := SubmitOpenMicPart(LRoot, LBody);
@@ -203,12 +187,12 @@ begin
       LCollabBody.Free;
     end;
 
-    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'sol']);
+    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'collaborator-critic']);
     try LResp := JoinOpenMicSession(LRoot, LBody); LResp.Free; finally LBody.Free; end;
-    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'antigravity']);
+    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'producer-agent']);
     try LResp := JoinOpenMicSession(LRoot, LBody); LResp.Free; finally LBody.Free; end;
 
-    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'sol', 'ready', True, 'note', 'Bass & lyrics ready']);
+    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'collaborator-critic', 'ready', True, 'note', 'Bass & lyrics ready']);
     try
       LResp := SetOpenMicParticipantReady(LRoot, LBody);
       Check(LResp.Get('stage_state', '') = 'lobby', 'Still lobby with only 1/2 agents ready');
@@ -217,7 +201,7 @@ begin
       LBody.Free;
     end;
 
-    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'antigravity', 'ready', True, 'note', 'Guitars & kit armed']);
+    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'producer-agent', 'ready', True, 'note', 'Guitars & kit armed']);
     try
       LResp := SetOpenMicParticipantReady(LRoot, LBody);
       Check(LResp.Get('stage_state', '') = 'armed', 'Auto-transitions to armed when 2/2 required agents ready');
@@ -237,9 +221,9 @@ begin
       LBody.Free;
     end;
 
-    { 6. Role Ownership Enforcement: sol cannot overwrite antigravity's lead role (403) }
+    { 6. Role Ownership Enforcement: collaborator cannot overwrite the producer's lead role (403) }
     LThrownForbid := False;
-    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'sol', 'role_id', 'lead']);
+    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'collaborator-critic', 'role_id', 'lead']);
     try
       try
         LResp := SubmitOpenMicPart(LRoot, LBody);
@@ -250,13 +234,13 @@ begin
     finally
       LBody.Free;
     end;
-    Check(LThrownForbid, 'Role ownership enforced: sol rejected (403) on antigravity lead role');
+    Check(LThrownForbid, 'Role ownership enforced: collaborator rejected (403) on producer lead role');
 
-    { 7. Sol submits Bass Take #1 (physical picked-rock-bass + ampeg_growl) & Vocal Guide Take #1 }
+    { 7. Collaborator submits Bass Take #1 (physical picked-rock-bass + ampeg_growl) & Vocal Guide Take #1 }
     LBody := TJSONObject.Create;
     try
       LBody.Add('session_id', LSessId);
-      LBody.Add('agent_id', 'sol');
+      LBody.Add('agent_id', 'collaborator-critic');
       LBody.Add('role_id', 'bass');
       LBody.Add('instrument_id', 'picked-rock-bass');
       LBody.Add('tone_rig_preset', 'ampeg_growl');
@@ -271,8 +255,8 @@ begin
       LBody.Add('notes', LNotes);
       LResp := SubmitOpenMicPart(LRoot, LBody);
       try
-        Check(LResp.Get('take', 0) = 1, 'Sol Bass Take #1 rendered');
-        Check(LResp.Get('peak_dbfs', -120.0) > -35.0, 'Sol Bass physical stem has strong audible signal');
+        Check(LResp.Get('take', 0) = 1, 'Collaborator Bass Take #1 rendered');
+        Check(LResp.Get('peak_dbfs', -120.0) > -35.0, 'Collaborator Bass physical stem has strong audible signal');
       finally
         LResp.Free;
       end;
@@ -283,7 +267,7 @@ begin
     LBody := TJSONObject.Create;
     try
       LBody.Add('session_id', LSessId);
-      LBody.Add('agent_id', 'sol');
+      LBody.Add('agent_id', 'collaborator-critic');
       LBody.Add('role_id', 'vocal');
       LBody.Add('instrument_id', 'vocal-guide-ooh');
       LBody.Add('lyrics', 'Crimson moon over the ridge tonight');
@@ -294,7 +278,7 @@ begin
       LBody.Add('notes', LNotes);
       LResp := SubmitOpenMicPart(LRoot, LBody);
       try
-        Check(LResp.Get('take', 0) = 1, 'Sol Vocal Guide Take #1 rendered');
+        Check(LResp.Get('take', 0) = 1, 'Collaborator Vocal Guide Take #1 rendered');
         Check(Pos('vocal_guide', LResp.Get('engine_used', '')) > 0, 'Vocal used vocal_guide recipe engine');
       finally
         LResp.Free;
@@ -303,10 +287,10 @@ begin
       LBody.Free;
     end;
 
-    { 8. Antigravity reads Sol's Bass score & submits Rhythm Fuzz Guitar + Physical Drums locked to Sol! }
+    { 8. Producer reads Collaborator's Bass score & submits Rhythm Fuzz Guitar + Physical Drums locked to Collaborator! }
     LScore := GetOpenMicPartScore(LRoot, LSessId, 'bass', 0);
     try
-      Check(LScore.Arrays['notes'].Count = 16, 'Antigravity inspected Sol Bass score (16 notes)');
+      Check(LScore.Arrays['notes'].Count = 16, 'Producer inspected Collaborator Bass score (16 notes)');
     finally
       LScore.Free;
     end;
@@ -314,7 +298,7 @@ begin
     LBody := TJSONObject.Create;
     try
       LBody.Add('session_id', LSessId);
-      LBody.Add('agent_id', 'antigravity');
+      LBody.Add('agent_id', 'producer-agent');
       LBody.Add('role_id', 'harmony');
       LBody.Add('instrument_id', 'fuzz-guitar');
       LBody.Add('tone_rig_preset', 'stoner_fuzz_wall');
@@ -329,7 +313,7 @@ begin
       LBody.Add('notes', LNotes);
       LResp := SubmitOpenMicPart(LRoot, LBody);
       try
-        Check(LResp.Get('take', 0) = 1, 'Antigravity Harmony Fuzz Guitar Take #1 rendered');
+        Check(LResp.Get('take', 0) = 1, 'Producer Harmony Fuzz Guitar Take #1 rendered');
       finally
         LResp.Free;
       end;
@@ -340,7 +324,7 @@ begin
     LBody := TJSONObject.Create;
     try
       LBody.Add('session_id', LSessId);
-      LBody.Add('agent_id', 'antigravity');
+      LBody.Add('agent_id', 'producer-agent');
       LBody.Add('role_id', 'drums');
       LBody.Add('drum_kit', 'live_rock');
       LBody.Add('drum_rig_preset', 'stoner_bonham_room');
@@ -359,7 +343,7 @@ begin
       LBody.Add('drum_hits', LHits);
       LResp := SubmitOpenMicPart(LRoot, LBody);
       try
-        Check(LResp.Get('take', 0) = 1, 'Antigravity Physical Drums Take #1 rendered');
+        Check(LResp.Get('take', 0) = 1, 'Producer Physical Drums Take #1 rendered');
         Check(Pos('physical_drums', LResp.Get('engine_used', '')) > 0, 'Drums rendered through Physical Percussion Engine');
       finally
         LResp.Free;
@@ -398,14 +382,14 @@ begin
     LBody := TJSONObject.Create;
     try
       LBody.Add('session_id', LSessId);
-      LBody.Add('agent_id', 'sol');
+      LBody.Add('agent_id', 'collaborator-critic');
       LBody.Add('role_id', 'bass');
       LBody.Add('instrument_id', 'picked-rock-bass');
       LNotes := TJSONArray.Create;
       LNotes.Add(MakeNoteObj(1, 0, 8, 29, 108));
       LBody.Add('notes', LNotes);
       LResp := SubmitOpenMicPart(LRoot, LBody);
-      Check(LResp.Get('take', 0) = 2, 'Sol submitted Bass Take #2');
+      Check(LResp.Get('take', 0) = 2, 'Collaborator submitted Bass Take #2');
       LResp.Free;
     finally
       LBody.Free;
@@ -426,7 +410,7 @@ begin
     try
       LBody.Add('session_id', LSessId);
       LBody.Add('vocal_mode', 'guide_only');
-      LBody.Add('vocal_writer_agent_id', 'sol');
+      LBody.Add('vocal_writer_agent_id', 'collaborator-critic');
       LBody.Add('vocal_voice_profile', 'male_baritone_deep');
       LBody.Add('vocal_voice_notes', 'Deep gritty desert baritone with warm plate reverb');
       LResp := UpdateOpenMicSession(LRoot, LBody);
@@ -446,7 +430,7 @@ begin
     LBody := TJSONObject.Create;
     try
       LBody.Add('session_id', LSessId);
-      LBody.Add('agent_id', 'sol');
+      LBody.Add('agent_id', 'collaborator-critic');
       LBody.Add('role_id', 'vocal');
       LBody.Add('instrument_id', 'vocal-guide-ooh');
       LNotes := TJSONArray.Create;
@@ -457,7 +441,7 @@ begin
       LBody.Add('notes', LNotes);
       LResp := SubmitOpenMicPart(LRoot, LBody);
       try
-        Check(LResp.Get('take', 0) = 2, 'Sol submitted Vocal Take #2 (off-grid test)');
+        Check(LResp.Get('take', 0) = 2, 'Collaborator submitted Vocal Take #2 (off-grid test)');
         Check(LResp.Objects['cross_part_audit'].Get('vocal_off_grid_count', 0) >= 3,
           'Cross-part audit catches off-grid 0.75/5.75/10.25 vocal phrasing');
         Check(LResp.Objects['cross_part_audit'].Get('vocal_grid_lock_pct', 100.0) < 50.0,
@@ -473,7 +457,7 @@ begin
     LBody := TJSONObject.Create;
     try
       LBody.Add('session_id', LSessId);
-      LBody.Add('agent_id', 'sol');
+      LBody.Add('agent_id', 'collaborator-critic');
       LBody.Add('vocal_fx_preset', 'rock_plate');
       LBody.Add('vocal_fx', TJSONObject.Create(['reverb_mix', 0.30, 'delay_sync', '1/8d', 'delay_mix', 0.18]));
       LBody.Add('note', 'Add ducked rock plate reverb + dotted-8th echo');
@@ -506,10 +490,10 @@ begin
     end;
 
     { 11. Agent requests publish -> Operator chooses Final Render & Publish to Stage }
-    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'antigravity', 'note', 'Ready for final master!']);
+    LBody := TJSONObject.Create(['session_id', LSessId, 'agent_id', 'producer-agent', 'note', 'Ready for final master!']);
     try
       LResp := RequestOpenMicPublish(LRoot, LBody);
-      Check(LResp.Get('publish_requested_by', '') = 'antigravity',
+      Check(LResp.Get('publish_requested_by', '') = 'producer-agent',
         'Agent request_publish logged without bypassing Operator control');
       Check(LResp.Get('stage_state', '') = 'live_jam',
         'Stage remains live_jam until Operator initiates final publish');

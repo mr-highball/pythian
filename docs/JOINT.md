@@ -1,7 +1,6 @@
 # Joint acoustic and activity generation
 
-[Home](../README.md) · [Corpus](CORPUS.md) · [Activity](ACTIVITY.md) ·
-[WAV learning](WAV-LEARNING.md) · [Work](WORK.md)
+[Home](../README.md) · [Corpus](CORPUS.md) · [Activity](ACTIVITY.md) · [WAV learning](WAV-LEARNING.md)
 
 ## One observed pair per analysis hop
 

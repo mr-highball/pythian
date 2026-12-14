@@ -1,7 +1,6 @@
 # Fractional delay and stereo modulation
 
-[Home](../README.md) · [Automation](MODULATION.md) ·
-[Effect chains](EFFECTS.md) · [Bus routing](BUSES.md) · [Work](WORK.md)
+[Home](../README.md) · [Automation](MODULATION.md) · [Effect chains](EFFECTS.md) · [Bus routing](BUSES.md)
 
 ## Reusable delay history
 
@@ -110,7 +109,7 @@ Each section includes an explicit half-second tail/silence allowance.
 The result is 324000 stereo frames at 24000 Hz (13.5 seconds), with measured
 pre-encoding peak 0.1629921645. The comparison is not loudness matched and
 operator listening quality is not established by the numerical fixture. The later
-[bounded stereo-speaker review](SYNTHESIS-QUALITY.md#ns-2-synthesis-quality-02-matrix)
+[bounded stereo-speaker review](SYNTHESIS-QUALITY.md#finite-processing-matrix)
 judged the complete declared chorus/flanger example good overall, without a
 separate spatial-motion description.
 Both compiler WAVs match byte-for-byte, SHA256:

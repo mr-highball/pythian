@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.acoustic.profile;
@@ -36,7 +19,9 @@ uses
 
 const
   AcousticProfileVersion = 1;
-  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v14';
+  AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v16';
+  PreviousAcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v15';
+  MixedAcousticProfilePolicy = 'mixed';
 
 type
   { Experimental pure-DSP timbre family proposal derived strictly from measured
@@ -52,12 +37,17 @@ type
   );
   TAcousticFamilyScores = array[TAcousticTimbreFamily] of Double;
 
+  { Measurement provenance is distinct from the profile's data format.
+    Combining saved profiles cannot remeasure their source recordings. }
+  TAcousticBandMeasurement = (abmNativeRate, abmLegacyStride, abmMixed, abmUnknown);
+
   { Deterministic pure-DSP acoustic & rhythmic pulse fingerprint measured from a
     recording window. Experimental control signals for adaptive sound/FX mapping
     and linked WFC production texture weighting — never claimed as instrument
     identification, stem separation, or source timbre cloning. }
   TAcousticProfile = record
     Valid: Boolean;
+    BandMeasurement: TAcousticBandMeasurement;
     Version: Integer;
     { Normalized 0..1 descriptors }
     Brightness01: Double;
@@ -204,7 +194,8 @@ function MeasureBarTempoObservations(const AClip: TAudioClip;
   log-energy flux (Full, Low <= 160 Hz, High >= 1800 Hz) comb autocorrelation
   (0.50*r(lag) + 0.35*r(2*lag) + 0.15*r(4*lag)) over 55..175 BPM, scoring optional
   beat-tracker candidates (and their 0.5x/2x octave partners) against the full-window
-  curve so quiet/ambient intros cannot hijack a steady groove. Returns consensus BPM
+  curve. A weak result may be disambiguated by a pulse and longer figure
+  that recur in both low and high bands. Returns consensus BPM
   and AConfidence (0..1). Pure Pascal DSP with no beat-unit dependency. }
 function EstimateWindowTempoConsensusBpm(const AClip: TAudioClip;
   const ACandidateBpms, ACandidateScores: array of Double;
@@ -900,9 +891,24 @@ procedure PopulateProfileBandTimbres(const AClip, AHarmonic, APercussive: TAudio
   var AProfile: TAcousticProfile);
 var
   LHarmSrc, LPercSrc: TAudioClip;
-  LHarmMono, LPercMono: array of Double;
-  LMaxSamp, LStep, LOutN, LIdx, LFrm, LSrcCh: Integer;
-  LVal: Double;
+  LMono: TFourierValues;
+
+  procedure ReadWindow(const ASource: TAudioClip);
+  var
+    I, Count: Integer;
+  begin
+    { Bound time and keep the recording clock. Both fingerprint routines
+      already cap the number of FFT windows. Skipping individual samples
+      folds treble into lower bands and can drop the rate below 8 kHz. }
+    Count := Min(ASource.FrameCount, ASource.SampleRate * 6);
+    SetLength(LMono, Count);
+    if ASource.Channels = 1 then
+      for I := 0 to Count - 1 do LMono[I] := ASource.SampleAt(I, 0)
+    else
+      for I := 0 to Count - 1 do
+        LMono[I] := 0.5 * (ASource.SampleAt(I, 0) + ASource.SampleAt(I, 1));
+  end;
+
 begin
   LHarmSrc := AHarmonic;
   if (LHarmSrc = nil) or (LHarmSrc.FrameCount < 1024) then LHarmSrc := AClip;
@@ -910,48 +916,16 @@ begin
   if (LPercSrc = nil) or (LPercSrc.FrameCount < 1024) then LPercSrc := AClip;
   if LHarmSrc <> nil then
   begin
-    LMaxSamp := Min(LHarmSrc.FrameCount, LHarmSrc.SampleRate * 6);
-    LStep := Max(1, LMaxSamp div 44100);
-    LOutN := LMaxSamp div LStep;
-    if (LOutN >= 1024) and ((LHarmSrc.SampleRate div LStep) >= 8000) then
-    begin
-      SetLength(LHarmMono, LOutN);
-      LSrcCh := LHarmSrc.Channels;
-      for LIdx := 0 to LOutN - 1 do
-      begin
-        LFrm := LIdx * LStep;
-        if LSrcCh >= 2 then
-          LVal := 0.5 * (LHarmSrc.SampleAt(LFrm, 0) + LHarmSrc.SampleAt(LFrm, 1))
-        else
-          LVal := LHarmSrc.SampleAt(LFrm, 0);
-        LHarmMono[LIdx] := LVal;
-      end;
-      AProfile.LowBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 38.0, 900.0);
-      AProfile.MidBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 185.0, 4200.0);
-      AProfile.HighBand := ExtractTimbreVectorFromMono(LHarmMono, LHarmSrc.SampleRate div LStep, 420.0, 8800.0);
-    end;
+    ReadWindow(LHarmSrc);
+    AProfile.LowBand := ExtractTimbreVectorFromMono(LMono, LHarmSrc.SampleRate, 38.0, 900.0);
+    AProfile.MidBand := ExtractTimbreVectorFromMono(LMono, LHarmSrc.SampleRate, 185.0, 4200.0);
+    AProfile.HighBand := ExtractTimbreVectorFromMono(LMono, LHarmSrc.SampleRate, 420.0, 8800.0);
   end;
   if LPercSrc <> nil then
   begin
-    LMaxSamp := Min(LPercSrc.FrameCount, LPercSrc.SampleRate * 6);
-    LStep := Max(1, LMaxSamp div 44100);
-    LOutN := LMaxSamp div LStep;
-    if (LOutN >= 1024) and ((LPercSrc.SampleRate div LStep) >= 8000) then
-    begin
-      SetLength(LPercMono, LOutN);
-      LSrcCh := LPercSrc.Channels;
-      for LIdx := 0 to LOutN - 1 do
-      begin
-        LFrm := LIdx * LStep;
-        if LSrcCh >= 2 then
-          LVal := 0.5 * (LPercSrc.SampleAt(LFrm, 0) + LPercSrc.SampleAt(LFrm, 1))
-        else
-          LVal := LPercSrc.SampleAt(LFrm, 0);
-        LPercMono[LIdx] := LVal;
-      end;
-      AProfile.PercBand := ExtractTimbreVectorFromMono(LPercMono, LPercSrc.SampleRate div LStep, 38.0, 9500.0);
-      AProfile.PercAux := ExtractPercussionAuxFromMono(LPercMono, LPercSrc.SampleRate div LStep);
-    end;
+    if LPercSrc <> LHarmSrc then ReadWindow(LPercSrc);
+    AProfile.PercBand := ExtractTimbreVectorFromMono(LMono, LPercSrc.SampleRate, 38.0, 9500.0);
+    AProfile.PercAux := ExtractPercussionAuxFromMono(LMono, LPercSrc.SampleRate);
   end;
   AProfile.HasBandTimbres := AProfile.LowBand.Valid or AProfile.MidBand.Valid or
     AProfile.HighBand.Valid or AProfile.PercBand.Valid;
@@ -2974,8 +2948,12 @@ begin
   LHighPerc := Clamp01((LAirRms / LBandTotalRms - 0.008) / 0.065) *
                Clamp01((LHighFluxP95 - 0.04) / 0.28);
   LPercDrive := Max(Result.SubBeatDrive01 * 0.85, Result.BassPulse01 * 0.75);
+  { Low keys and sustained pads can have considerable bass weight and crest.
+    Count those as drum evidence only to the extent that a pulse or a
+    broadband percussion transient corroborates them. }
   LBassTrans := Clamp01((Result.SubWeight01 - 0.22) / 0.34) *
-                Clamp01((Result.Punch01 - 0.14) / 0.38);
+                Clamp01((Result.Punch01 - 0.14) / 0.38) *
+                Clamp01(2.0 * Max(LPercDrive, Max(LHighPerc, Result.CymbalWash01)));
   LPurityDamp := (1.0 - 0.60 * Clamp01((Result.HarmonicPurity01 - 0.58) / 0.36)) *
                  (1.0 - 0.32 * Clamp01((Result.DynamicRange01 - 0.52) / 0.40));
   Result.DrumPresence01 := Clamp01(
@@ -3044,6 +3022,9 @@ begin
     else
       LW := 1.0;
     if LW <= 0.0 then Continue;
+    if LSumW = 0.0 then Result.BandMeasurement := AProfiles[I].BandMeasurement
+    else if Result.BandMeasurement <> AProfiles[I].BandMeasurement then
+      Result.BandMeasurement := abmMixed;
     LSumW := LSumW + LW;
     LB := LB + AProfiles[I].Brightness01 * LW;
     LSub := LSub + AProfiles[I].SubWeight01 * LW;
@@ -3784,6 +3765,66 @@ var
     end;
   end;
 
+  { A pulse can be clearer at the end of a repeating figure than at
+    its midpoint. Test the existing peak and its compound-meter rivals
+    against both bands. Allow one hop of onset uncertainty per band
+    and up to a quarter beat of drift over a three- or four-beat figure.
+    This resolves a clock only. It does not label the time signature. }
+  procedure CheckRepeatedPulse(var AEstimate: Double);
+  var
+    LFamily, LBeat, LBeats, LCycle, LBest, LFrom, LTo: Integer;
+    LCenter, LBeatSupport, LCycleSupport, LBestSupport, LSupport: Double;
+
+    function CommonPeak(const ALag: Integer): Double;
+    begin
+      Result := Min(LAutoCorr[ALag],
+        Min(Max(LAutoLow[ALag - 1], Max(LAutoLow[ALag], LAutoLow[ALag + 1])),
+            Max(LAutoHigh[ALag - 1], Max(LAutoHigh[ALag], LAutoHigh[ALag + 1]))));
+    end;
+
+  begin
+    if (AConfidence < 0.08) or (AConfidence >= 0.25) then Exit;
+    LBest := 0;
+    LBestSupport := 0;
+    for LFamily := 0 to 2 do
+    begin
+      LCenter := 60.0 / (LPeakBpm * LHopSec);
+      case LFamily of
+        1: LCenter := LCenter * 1.5;
+        2: LCenter := LCenter / 1.5;
+      end;
+      for LBeat := Round(LCenter) - 2 to Round(LCenter) + 2 do
+      begin
+        if (LBeat < Ceil(60.0 / (CMaxBpm * LHopSec))) or
+           (LBeat > Floor(60.0 / (CMinBpm * LHopSec))) or (LBeat >= LMaxLag) then Continue;
+        LBeatSupport := CommonPeak(LBeat);
+        if LBeatSupport < 0.08 then Continue;
+        for LBeats := 3 to 4 do
+        begin
+          LFrom := LBeat * LBeats - LBeat div 4;
+          LTo := Min(Min(LMaxLag - 1, LHops div 3), LBeat * LBeats + LBeat div 4);
+          for LCycle := LFrom to LTo do
+          begin
+            LCycleSupport := CommonPeak(LCycle);
+            if LCycleSupport < 0.08 then Continue;
+            LSupport := LBeatSupport * LCycleSupport;
+            if LSupport <= LBestSupport then Continue;
+            LBestSupport := LSupport;
+            LBest := LBeat;
+          end;
+        end;
+      end;
+    end;
+    { The lag search can distinguish a rival pulse, but not refine
+      timing within its own two-hop search radius. Keep the finer
+      external estimate there so later octave checks see the same grid. }
+    if (LBest = 0) or (Abs(60.0 / (AEstimate * LHopSec) - LBest) <= 2.0) then Exit;
+    AEstimate := 60.0 / (LBest * LHopSec);
+    { Corroboration can settle an ambiguity, never increase confidence. }
+    AConfidence := Min(AConfidence, Clamp01((EvalRawComb(AEstimate) - Max(0.0, LBaseMean)) *
+      1.85) * LFluxActivity);
+  end;
+
   function TryPromotePolymetricCandidate(var ABpm, ARaw, AWeighted: Double;
     const ARatio: Double): Boolean;
   var
@@ -4065,6 +4106,7 @@ begin
   if (LPeakRaw < 0.08) or (AConfidence < 0.08) then
   begin
     Result := LFallbackBpm;
+    CheckRepeatedPulse(Result);
     Exit;
   end;
 
@@ -4130,6 +4172,7 @@ begin
 
   Result := LBestCandBpm;
   AConfidence := Clamp01((Max(LPeakRaw, LBestCandRaw) - Max(0.0, LBaseMean)) * 1.85) * LFluxActivity;
+  CheckRepeatedPulse(Result);
 end;
 
 function MeasureBarFxObservations(const AClip: TAudioClip;

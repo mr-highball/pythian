@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.tempo;
@@ -64,6 +47,22 @@ type
     Candidates: TTempoCandidates;
   end;
 
+  { A measured window contributes its duration once. A faster hypothesized
+    pulse creates more grid cells within that time, but no extra evidence. }
+  TTempoWindowVote = record
+    MicrosecondsPerQuarter: Integer;
+    Seconds: Double;
+    Confidence: Double;
+    Influence: Integer;
+  end;
+  TTempoWindowVotes = array of TTempoWindowVote;
+
+{ Select the strongest cluster of observed periods within 7% of a candidate.
+  Confidence scales the vote, retaining some evidence for uncertain windows.
+  Omit excluded windows. Zero influence or duration contributes nothing, even
+  as a possible cluster center. Ties keep the first observed center. }
+function ConsensusTempoMicroseconds(const AVotes: array of TTempoWindowVote): Integer;
+
 function DefaultTempoOptions: TTempoOptions;
 { Ranks global periodicity in existing nonnegative spectral-flux measurements.
   Uses complete windows, removes local mean and retains positive onset strength.
@@ -85,6 +84,73 @@ uses
 
 type
   TTempoNumbers = array of Double;
+
+function ConsensusTempoMicroseconds(const AVotes: array of TTempoWindowVote): Integer;
+const
+  Tolerance = 0.07;
+  UncertainWeight = 0.35;
+var
+  LMass: TTempoNumbers;
+  LCenter: Integer;
+  LPeriod: Integer;
+  LTotal: Double;
+  LSum: Double;
+  LBest: Double;
+  I: Integer;
+  J: Integer;
+begin
+  Result := 0;
+  LBest := 0;
+  SetLength(LMass, Length(AVotes));
+  for I := 0 to High(AVotes) do
+  begin
+    RequireFinite(AVotes[I].Seconds, 'Tempo window duration');
+    RequireFinite(AVotes[I].Confidence, 'Tempo window confidence');
+    if (AVotes[I].Seconds < 0) or (AVotes[I].Influence < 0) or
+      (AVotes[I].Confidence < 0) or (AVotes[I].Confidence > 1) then
+    begin
+      raise EAudio.Create('Invalid tempo window weight');
+    end;
+    if (AVotes[I].Seconds = 0) or (AVotes[I].Influence = 0) then
+    begin
+      Continue;
+    end;
+    if AVotes[I].MicrosecondsPerQuarter <= 0 then
+    begin
+      raise EAudio.Create('Invalid tempo window period');
+    end;
+    LMass[I] := AVotes[I].Seconds * AVotes[I].Influence *
+      (UncertainWeight + (1.0 - UncertainWeight) * AVotes[I].Confidence);
+  end;
+  for I := 0 to High(AVotes) do
+  begin
+    if LMass[I] = 0 then
+    begin
+      Continue;
+    end;
+    LCenter := AVotes[I].MicrosecondsPerQuarter;
+    LTotal := 0;
+    LSum := 0;
+    for J := 0 to High(AVotes) do
+    begin
+      if LMass[J] = 0 then
+      begin
+        Continue;
+      end;
+      LPeriod := AVotes[J].MicrosecondsPerQuarter;
+      if Abs(LPeriod - LCenter) <= LCenter * Tolerance then
+      begin
+        LTotal := LTotal + LMass[J];
+        LSum := LSum + LPeriod * LMass[J];
+      end;
+    end;
+    if LTotal > LBest then
+    begin
+      LBest := LTotal;
+      Result := Round(LSum / LTotal);
+    end;
+  end;
+end;
 
 function DefaultTempoOptions: TTempoOptions;
 begin

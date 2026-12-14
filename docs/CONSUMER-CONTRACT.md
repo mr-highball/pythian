@@ -1,14 +1,11 @@
 # Supported native consumer and distribution contract
 
-[Home](../README.md) · [Project policy](../PROJECT.md) ·
-[Package evidence](PACKAGING.md) · [Capability map](FUNDAMENTALS.md) ·
-[Delivery acceptance](history/MILESTONES-2026-10-29.md#delivery-release)
+[Home](../README.md) · [Package evidence](PACKAGING.md) · [Capability map](FUNDAMENTALS.md)
 
 This contract defines the supported development surface and the acceptance needed
 for final independent delivery. Dated build/package evidence applies to its exact
 snapshot; it does not certify later changes. The intended learned workflow still
-requires the musical, style and independent-consumer acceptance in the
-[task catalog](TODO/README.md).
+requires musical, style and independent-consumer validation.
 
 ## Compiler, target and dependency scope
 
@@ -33,29 +30,15 @@ learning, named sessions and saved-style providers use this companion. WFC types
 belong at that boundary. Athena supplies repository standards, not a runtime
 dependency; Phanes is removed and contributes only retained extraction provenance.
 
-WFC is integral to the full composition and audio synthesis product: its
-learned constraints and independently controlled passes feed Pythian's native
-sound realization, saved styles, selective blends and further blends. Core-only
-distribution is a required independent foundation, while a companion consumer
-explicitly selects the WFC source closure. This distribution choice does not
-make full-product WFC acceptance optional. The
-[minimal package](TODO/DONE/NS-6_delivery_06.md) verifies both subsets; final recorded
-workflow acceptance remains [integration](TODO/RETIRED/2026-10-29/NS-4_integration_01.md) and
-[delivery](TODO/RETIRED/2026-10-29/NS-6_delivery_03.md).
-
-Audio DSP, provider vocabularies/codecs, musical clocks, source evidence,
-uncertainty and sound mapping belong in Pythian. Only a reproduced generic
-solver/learner contract gap belongs in WFC's separate local repository, on a
-new branch with the user informed before edits, under the
-[cross-repository procedure](TASKFLOW.MD#cross-repository-wfc-gaps). Do not patch
-the dependency source in this checkout. The current
-[boundary audit](CODEBASE-ASSESSMENT.md#wfc-boundary-audit) found no demonstrated
-generic defect and made no WFC branch or dependency change.
+Pythian maps recordings to musical evidence, keeps time, encodes provider
+data and synthesizes the result. The WFC adapter passes observations and
+constraints to the pinned solver and maps its decisions back to instruments.
+The standalone audio library can render a supplied performance without WFC.
 
 The former [external-runtime observation adapter](PROVENANCE.md#optional-native-observation-adapter)
 is historical evidence and is outside the supported Pascal-only workflow. The
-[accepted Pascal execution task](TODO/DONE/NS-3_validation_02.md) qualifies the
-owned replacement. [Final workflow delivery](TODO/RETIRED/2026-10-29/NS-6_delivery_03.md) must supply and
+validated Pascal execution work qualifies the
+owned replacement. Final delivery must supply and
 exercise that producer on each declared stable target before claiming the
 workflow is delivered; compiled core consumers alone cannot prove that step.
 
@@ -74,7 +57,7 @@ additional supported entry points. No stable binary ABI, semantic-versioned API
 freeze or perpetual source compatibility is promised. Consumers pin a snapshot,
 recompile against it and review changed contracts before upgrading.
 
-The [development format policy](../PROJECT.md#development-format-policy) owns the
+The development format policy owns the
 rule: one current native format for each distinct artifact contract. Regenerate
 superseded development artifacts from retained inputs when the schema changes.
 Current identifiers and measurement-policy identities support validation and
@@ -86,15 +69,12 @@ their explicitly documented interoperable subsets.
 
 ### Identify and retain the accepted snapshot
 
-`hello-pythian` moves as development continues; its latest commit is not an
-acceptance verdict. The [minimal consumer packet](MINIMAL-CONSUMER-HANDOFF.md)
-identifies the accepted `bdd55eb04a89d0271241da6111f42e47039055d6` core/companion
-archives, hashes, exact CI run and supported targets. Retain the selected ZIP,
-`PACKAGE-INFO.txt`, `SHA256SUMS`, notices and your own caller/input evidence.
-Verify the ZIP before extraction and its inventory afterward. Metadata records
-the base revision, clean/dirty state, compiler and WFC pin; a dirty candidate's
-base revision alone does not identify its bytes. If the frozen download has
-expired, request a qualified replacement rather than substituting branch HEAD.
+Record the selected revision and keep its ZIP, `PACKAGE-INFO.txt`,
+`SHA256SUMS`, notices and your own input evidence together. Verify the archive
+inventory after extraction. The package metadata includes the base revision,
+working tree state, compiler and WFC pin. For a modified checkout, also
+preserve the actual source bytes. The commands below reproduce the
+[historical provider example](PACKAGING.md#accepted-caller-provider-artifact--2026-09-30).
 
 For a Git source checkout, use a fresh destination and pin the same revision:
 
@@ -138,14 +118,13 @@ snapshots; v1/v2 development artifacts must be regenerated.
 
 Build the candidate with the declared compiler/target and matching RTL/FCL in
 fresh unit/executable directories. Probe `fpc -iV`, `fpc -iTP` and `fpc -iTO`,
-including any target flags used for compilation. Follow the packet's extracted
-commands or the [checkout build commands](PACKAGING.md#build-and-package);
+including any target flags used for compilation. Follow the extracted archive's instructions or the [checkout build commands](PACKAGING.md#build-and-package);
 `tools/build.ps1 -Compiler EXISTING_STABLE_FPC -CoreOnly` selects the core build,
 and omitting `-CoreOnly` includes the companion. Replace the compiler placeholder
 with your existing verified executable. Keep a changed compiler, dependency pin,
 configuration or generated browser assets explicit; rebuild affected consumers
 with the matched toolchain rather than mixing old compiled units or JS/RTL.
-Operator staging follows the [fixed-slot LAN procedure](LAN-REVIEW-SERVICE.md).
+Operator staging follows the fixed-slot LAN procedure.
 
 ### Regenerate affected artifacts from retained inputs
 
@@ -186,9 +165,7 @@ review. Do not relabel old qualified archives as a later revision.
 Prepare a small redacted report for the
 [repository issue tracker](https://github.com/mr-highball/pythian/issues) if your
 account can submit there, or the maintainer-agreed consumer review channel.
-Public issue creation is currently restricted; the
-[consumer handoff](MINIMAL-CONSUMER-HANDOFF.md#return-these-results) supplies report
-fields, not a promise of unrestricted submissions or a response time. Include:
+For a reproducible failure report, include the following details.
 
 - Old/new source revisions, ZIP/inventory hashes, subset, clean/dirty state and
   companion pin; identify any local caller or library changes.
@@ -201,8 +178,7 @@ fields, not a promise of unrestricted submissions or a response time. Include:
 
 Keep private paths, credentials and unlicensed media out of the report. Preserve
 the failed candidate separately. A correction needs affected-path rechecking
-against its exact revised source/package; actual outside-user maintenance
-acceptance remains the [support task](TODO/RETIRED/2026-10-29/NS-6_support_01.md).
+against the exact revised source or package.
 
 ## Entry points and runtime obligations
 
@@ -290,8 +266,8 @@ musical correctness and listening quality do not follow from deterministic token
 ## Independent-consumer success checklist
 
 This is the required acceptance protocol, not a claim that an independent consumer
-has already passed it. [Final packaging](TODO/RETIRED/2026-10-29/NS-6_delivery_03.md) supplies the
-accepted workflow and inputs; [independent acceptance](TODO/RETIRED/2026-10-29/NS-6_delivery_04.md)
+has already passed it. Final packaging supplies the
+accepted workflow and inputs; independent acceptance
 owns the external reproduction and verdict. Current packaged authored-audio
 examples demonstrate mechanics and cannot substitute for accepted recorded styles.
 
@@ -326,17 +302,10 @@ examples demonstrate mechanics and cannot substitute for accepted recorded style
 
 ## Distribution, notices and unclaimed scope
 
-The maintainer-selected policy is development source snapshots on `hello-pythian`
-for ongoing review, as recorded in the [project profile](../PROJECT.md). Core and
-companion source ZIPs are the existing delivery artifacts; they are not installed
-compilers, precompiled libraries or tagged releases. No new release platform,
-release cadence or long-term compatibility tier is selected by this contract.
-Final accepted packages and independent handoff follow the checklist and existing
-delivery tasks. This documentation task alone authorizes no root commit,
-publication, release or external message; separate maintainer instructions govern
-those actions.
+The core and companion ZIPs are source snapshots. Compile them with the
+selected Free Pascal toolchain.
 
-Keep the complete [project MIT license](../LICENSE), original copyright holders,
+Keep the [Pythian license](../LICENSE), [notices](../NOTICE.md), original copyright holders,
 all applicable derived-file notices, the companion's full license when included,
 and [precursor provenance](PROVENANCE.md). Preserve Phanes-derived attribution
 after removal of its source. Record exact included revisions and complete package

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian.tests.universal.learner;
 
@@ -99,14 +82,14 @@ begin
   for K := 0 to LLen - 1 do
   begin
     if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
-    LT := K / Double(ASr);
+    LT := K / ToFloat64(ASr);
     { Clean studio sub-kick (112 Hz -> 48 Hz, smooth 3.5 ms attack) so its energy
       stays cleanly inside 0..200 Hz without mid-band 200..2000 Hz chirp bleed. }
     LFreq := 48.0 + 64.0 * Exp(-LT * 42.0);
     LPhase := LPhase + 2.0 * Pi * LFreq / ASr;
     LEnv := Exp(-LT * 32.0) * Min(1.0, LT / 0.0035);
     LSamp := AGain * LEnv * Sin(LPhase);
-    ASamples[AStart + K] := ASamples[AStart + K] + Single(LSamp);
+    ASamples[AStart + K] := ASamples[AStart + K] + ToFloat32(LSamp);
   end;
 end;
 
@@ -125,7 +108,7 @@ begin
   for K := 0 to LLen - 1 do
   begin
     if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
-    LT := K / Double(ASr);
+    LT := K / ToFloat64(ASr);
     LBody := Exp(-LT * 44.0) * (Sin(2.0 * Pi * 315.0 * LT) + 0.55 * Sin(2.0 * Pi * 610.0 * LT));
     LNoise := NextRand01(ASeed) * 2.0 - 1.0;
     LPrevHp := LPrevHp + LAlphaHp * (LNoise - LPrevHp);
@@ -133,7 +116,7 @@ begin
     LPrevLp := LPrevLp + LAlphaLp * (LBand - LPrevLp);
     LEnv := Exp(-LT * 36.0) * Min(1.0, LT / 0.0012);
     ASamples[AStart + K] := ASamples[AStart + K] +
-      Single(AGain * (0.48 * LBody + 1.15 * LEnv * LPrevLp));
+      ToFloat32(AGain * (0.48 * LBody + 1.15 * LEnv * LPrevLp));
   end;
 end;
 
@@ -148,12 +131,12 @@ begin
   for K := 0 to LLen - 1 do
   begin
     if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
-    LT := K / Double(ASr);
+    LT := K / ToFloat64(ASr);
     LNoise := NextRand01(ASeed) * 2.0 - 1.0;
     LHigh := LNoise - LPrevN;
     LPrevN := LNoise;
     LEnv := Exp(-LT * 80.0) * Min(1.0, LT / 0.001);
-    ASamples[AStart + K] := ASamples[AStart + K] + Single(AGain * LEnv * LHigh * 0.65);
+    ASamples[AStart + K] := ASamples[AStart + K] + ToFloat32(AGain * LEnv * LHigh * 0.65);
   end;
 end;
 
@@ -164,14 +147,14 @@ var
   LT, LFade, LDur: Double;
 begin
   if ALen <= 0 then Exit;
-  LDur := ALen / Double(ASr);
+  LDur := ALen / ToFloat64(ASr);
   for K := 0 to ALen - 1 do
   begin
     if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
-    LT := K / Double(ASr);
+    LT := K / ToFloat64(ASr);
     LFade := Min(1.0, LT / 0.015) * Min(1.0, (LDur - LT) / 0.020);
     ASamples[AStart + K] := ASamples[AStart + K] +
-      Single(AGain * LFade * (0.86 * Sin(2.0 * Pi * AFreqHz * LT) +
+      ToFloat32(AGain * LFade * (0.86 * Sin(2.0 * Pi * AFreqHz * LT) +
                               0.14 * Sin(4.0 * Pi * AFreqHz * LT)));
   end;
 end;
@@ -185,10 +168,10 @@ begin
   for K := 0 to ALen - 1 do
   begin
     if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
-    LT := K / Double(ASr);
+    LT := K / ToFloat64(ASr);
     LEnv := Exp(-LT * 18.0) * Min(1.0, LT / 0.003);
     ASamples[AStart + K] := ASamples[AStart + K] +
-      Single(AGain * LEnv * (0.68 * Sin(2.0 * Pi * AFreqHz * LT) +
+      ToFloat32(AGain * LEnv * (0.68 * Sin(2.0 * Pi * AFreqHz * LT) +
                              0.24 * Sin(4.0 * Pi * AFreqHz * LT) +
                              0.12 * Sin(6.0 * Pi * AFreqHz * LT)));
   end;
@@ -202,11 +185,11 @@ var
   LT, LDur, LEnv, LSum, LF: Double;
 begin
   if (ALen <= 0) or (Length(AMidis) = 0) then Exit;
-  LDur := ALen / Double(ASr);
+  LDur := ALen / ToFloat64(ASr);
   for K := 0 to ALen - 1 do
   begin
     if (AStart + K < 0) or (AStart + K >= Length(ASamples)) then Continue;
-    LT := K / Double(ASr);
+    LT := K / ToFloat64(ASr);
     LEnv := Min(1.0, LT / 0.035) * Min(1.0, (LDur - LT) / 0.035) * (0.58 + 0.42 * Exp(-LT * 2.0));
     LSum := 0.0;
     for M := 0 to High(AMidis) do
@@ -216,7 +199,7 @@ begin
         AH2 * Sin(4.0 * Pi * LF * LT) +
         AH3 * Sin(6.0 * Pi * LF * LT);
     end;
-    ASamples[AStart + K] := ASamples[AStart + K] + Single(AGain * LEnv * LSum / Length(AMidis));
+    ASamples[AStart + K] := ASamples[AStart + K] + ToFloat32(AGain * LEnv * LSum / Length(AMidis));
   end;
 end;
 
@@ -232,7 +215,7 @@ begin
   begin
     LScale := ATargetPeak / LPeak;
     for I := 0 to High(ASamples) do
-      ASamples[I] := Single(ASamples[I] * LScale);
+      ASamples[I] := ToFloat32(ASamples[I] * LScale);
   end;
 end;
 
@@ -695,9 +678,164 @@ begin
   end;
 end;
 
+procedure TestRepeatedPulseLowConfidence;
+const
+  CSr = 24000;
+  CBeatSec = 0.600;
+var
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LCandBpms, LCandScores: array of Double;
+  LBpm, LConf, LCycleSec, LT: Double;
+  LSeed: Cardinal;
+  LFigureBeats, LCycle, P, J: Integer;
+begin
+  WriteLn('--- Test 3F: Low-Confidence Repeated-Pulse Clock ---');
+  SetLength(LCandBpms, 1);
+  SetLength(LCandScores, 1);
+  LCandBpms[0] := 150.0;
+  LCandScores[0] := 0.98;
+
+  { Both bands repeat a sparse three- or four-pulse figure at 100 BPM. A denser,
+    high-only 150 BPM subdivision is deliberately the stronger external rival. }
+  for LFigureBeats := 3 to 4 do
+  begin
+    SetLength(LSamples, 30 * CSr);
+    FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+    LSeed := 3500 + Cardinal(LFigureBeats);
+    LCycleSec := LFigureBeats * CBeatSec;
+    LCycle := 0;
+    while LCycle * LCycleSec < 5.5 do
+    begin
+      for P := 0 to LFigureBeats - 1 do
+      begin
+        LT := LCycle * LCycleSec + P * CBeatSec;
+        AddKick(LSamples, CSr, Round(LT * CSr), 0.22 + 0.03 * ((LCycle + P) mod 3));
+        AddSnare(LSamples, CSr, Round(LT * CSr), 0.18, LSeed);
+      end;
+      Inc(LCycle);
+    end;
+    { Competing 150 BPM upper-band subdivision, with omissions preventing it
+      from forming a matching low/high repeated figure. }
+    for J := 0 to 74 do
+      if (J mod 5) <> 2 then
+        AddHat(LSamples, CSr, Round(J * 0.400 * CSr), 0.12, LSeed);
+    { Unrelated weak transients keep this an honestly uncertain clock rather
+      than an unrealistically perfect metronome. }
+    for J := 0 to 74 do
+    begin
+      LT := 0.15 + NextRand01(LSeed) * 29.6;
+      AddKick(LSamples, CSr, Round(LT * CSr), 0.22);
+      AddSnare(LSamples, CSr, Round(LT * CSr), 0.18, LSeed);
+    end;
+    NormalizePeak(LSamples, 0.88);
+    LClip := TAudioClip.Create(CSr, 1, LSamples);
+    try
+      LBpm := EstimateWindowTempoConsensusBpm(LClip, LCandBpms, LCandScores, LConf);
+      WriteLn(Format('  %d-pulse figure: %.2f BPM (conf=%.3f)',
+        [LFigureBeats, LBpm, LConf]));
+      Check((Abs(LBpm - 100.0) <= 2.0) and (LConf >= 0.08) and (LConf < 0.25),
+        Format('%d-pulse figure must resolve 100 BPM over 150 BPM rival at low confidence (got %.2f, conf=%.3f)',
+          [LFigureBeats, LBpm, LConf]));
+      { A beat tracker can resolve smaller differences than the 10 ms
+        correlation hop. Do not quantize this estimate before folding. }
+      LCandBpms[0] := 100.125;
+      LBpm := EstimateWindowTempoConsensusBpm(LClip, LCandBpms, LCandScores, LConf);
+      Check(Abs(LBpm - LCandBpms[0]) < 1E-6,
+        'A corroborating figure rounded a finer pulse estimate');
+      LCandBpms[0] := 150.0;
+    finally
+      LClip.Free;
+    end;
+  end;
+
+  { A high-only subdivision has no corroborating low-band beat and cycle. It
+    must not be reinterpreted as a repeated cross-band figure. }
+  SetLength(LSamples, 30 * CSr);
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  LSeed := 3599;
+  for J := 0 to 74 do
+    AddHat(LSamples, CSr, Round(J * 0.400 * CSr), 0.10, LSeed);
+  NormalizePeak(LSamples, 0.88);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    LBpm := EstimateWindowTempoConsensusBpm(LClip, LCandBpms, LCandScores, LConf);
+    WriteLn(Format('  unsupported control: %.2f BPM (conf=%.3f)', [LBpm, LConf]));
+    Check(Abs(LBpm - 150.0) <= 2.0,
+      Format('Unsupported high-only control must retain the 150 BPM clock (got %.2f)', [LBpm]));
+  finally
+    LClip.Free;
+  end;
+end;
+
 { ============================================================================
   TEST 4: Bass Sustain vs 8th-Drive + Lead Overtone Rejection & Motif Ranking
   ============================================================================ }
+procedure TestOvertoneAndOctave;
+type
+  TCase = (tcBriefFade, tcOctave, tcLongFade, tcChangingOdd);
+const
+  Rate = 24000;
+  Beat = 5760;
+  Tones: array[0..7] of Double = (187.5, 156.25, 125, 125, 125, 125, 156.25, 187.5);
+var
+  S: TAudioSamples;
+  Clip: TAudioClip;
+  O: TMusicalObservations;
+  Trial: TCase;
+  I, J, C, Center, HalfGap, Inside, LowNote, HighNote: Integer;
+  Phase, Value: Double;
+begin
+  SetLength(S, Beat * 8);
+  Center := Beat * 4;
+  { A moving line surrounds a 125 Hz note. Its second harmonic is
+    strongest. Remove the base briefly, keeping the third and fifth
+    partials, then compare with an actual jump to 250 Hz. }
+  for Trial := Low(TCase) to High(TCase) do
+  begin
+    HalfGap := Rate * 80 div 1000;
+    if Trial = tcLongFade then HalfGap := Rate * 192 div 1000;
+    Phase := 0;
+    for I := 0 to High(S) do
+    begin
+      Phase := Phase + 2 * Pi * Tones[I div Beat] / Rate;
+      Value := Sin(2 * Phase) + 0.47 * Sin(4 * Phase) + 0.33 * Sin(6 * Phase);
+      if Abs(I - Center) >= HalfGap then Value := Value + 0.30 * Sin(Phase);
+      if (Abs(I - Center) >= HalfGap) or (Trial in [tcBriefFade, tcLongFade]) or
+         ((Trial = tcChangingOdd) and (I < Center)) then
+        Value := Value + 0.24 * Sin(3 * Phase);
+      if (Abs(I - Center) >= HalfGap) or (Trial in [tcBriefFade, tcLongFade]) or
+         ((Trial = tcChangingOdd) and (I >= Center)) then
+        Value := Value + 0.19 * Sin(5 * Phase);
+      S[I] := 0.31 * Value;
+    end;
+    Clip := TAudioClip.Create(Rate, 1, S);
+    try
+      O := MeasureMusicalObservations(Clip);
+      Inside := 0;
+      LowNote := 0;
+      HighNote := 0;
+      for J := 0 to High(O.MovingMidi) do
+      begin
+        C := O.Features[J].StartFrame + O.Features[J].ValidFrames div 2;
+        if Abs(C - Center) > Rate * 40 div 1000 then Continue;
+        Inc(Inside);
+        if O.MovingMidi[J] = 47 then Inc(LowNote);
+        if O.MovingMidi[J] = 59 then Inc(HighNote);
+      end;
+      Check(Inside > 0, 'Missing observations inside octave test');
+      case Trial of
+        tcBriefFade: Check(LowNote = Inside, 'Lost the lower line under a strong overtone');
+        tcOctave: Check(HighNote = Inside, 'Flattened a played octave');
+        tcLongFade: Check(HighNote = Inside, 'Extended a correction beyond a single analysis window');
+        tcChangingOdd: Check(HighNote = Inside, 'Joined unrelated partials across an octave');
+      end;
+    finally
+      Clip.Free;
+    end;
+  end;
+end;
+
 procedure Test4BassSustainAndLeadMotifHygiene;
 const
   CSr = 24000;
@@ -714,6 +852,9 @@ var
   I, C, B, S, LActiveHops, LTotalHops: Integer;
   LFreq: Double;
   LLeadRatio: Double;
+  LMovingHops, LPaired, LCorrect: Integer;
+const
+  CRun: array[0..7] of Integer = (45, 48, 50, 48, 52, 50, 48, 45);
 begin
   WriteLn('--- Test 4: Bass Sustain vs 8th-Drive & Lead/Motif Hygiene ---');
 
@@ -801,9 +942,10 @@ begin
     LObs := MeasureMusicalObservations(LClip);
     LTotalHops := Length(LObs.LeadSpectralMidi);
     LActiveHops := 0;
+    Check(Length(LObs.MovingMidi) = LTotalHops, 'Short and long pitch observations must align');
     for I := 0 to LTotalHops - 1 do
-      if LObs.LeadSpectralMidi[I] >= 0 then Inc(LActiveHops);
-    if LTotalHops > 0 then LLeadRatio := LActiveHops / Double(LTotalHops) else LLeadRatio := 0.0;
+      if (LObs.LeadSpectralMidi[I] >= 0) or (LObs.MovingMidi[I] >= 0) then Inc(LActiveHops);
+    if LTotalHops > 0 then LLeadRatio := LActiveHops / ToFloat64(LTotalHops) else LLeadRatio := 0.0;
     WriteLn(Format('  4B Lead Overtone Rejection (harmonic-rich chords, no lead): activeLeadHops=%.1f%%',
       [LLeadRatio * 100.0]));
     Check(LLeadRatio <= 0.25,
@@ -896,6 +1038,53 @@ begin
   Check((LBank.Motifs[0].MeanInterval <= 5.5) and (LBank.Motifs[0].RestSteps >= 3),
     Format('Singable motif must outrank jagged chatter (meanInt=%.2f rests=%d)',
       [LBank.Motifs[0].MeanInterval, LBank.Motifs[0].RestSteps]));
+
+  { 4D: A short low-register line. Each note has three partials and lasts
+    160 ms. Verify the order and interval of the notes, not just activity. }
+  SetLength(LSamples, 32 * (CSr * 16 div 100));
+  FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
+  for I := 0 to 31 do
+    AddWarmChord(LSamples, CSr, I * (CSr * 16 div 100), CSr * 16 div 100,
+      [CRun[I mod 8]], 0.45, 0.82, 0.70);
+  LClip := TAudioClip.Create(CSr, 1, LSamples);
+  try
+    LObs := MeasureMusicalObservations(LClip);
+    LMovingHops := 0;
+    LCorrect := 0;
+    for I := 0 to High(LObs.MovingMidi) do
+      if LObs.MovingMidi[I] >= 0 then
+      begin
+        Inc(LMovingHops);
+        S := (LObs.Features[I].StartFrame + LObs.Features[I].ValidFrames div 2) div
+          (CSr * 16 div 100);
+        if LObs.MovingMidi[I] = CRun[S mod 8] then Inc(LCorrect);
+      end;
+    Check((LMovingHops > Length(LObs.Features) div 2) and
+      (LCorrect * 10 >= LMovingHops * 9), 'Recover moving low fundamentals at their original octave');
+    LGrid := ProposeMusicalGrid(LObs, CSr, LClip.FrameCount, 640000, 0);
+    LPaired := 0;
+    for I := 0 to High(LGrid.LeadGestures) do
+      if (LGrid.LeadGestures[I].ExprFlags and CLgfMoving <> 0) and
+         (LGrid.LeadGestures[I].SubCount = 2) and
+         (LGrid.LeadGestures[I].SubDelta1 = CRun[(2*I+1) mod 8] - CRun[(2*I) mod 8]) and
+         (Length(LGrid.Frames[I]) >= 3) and (LGrid.Frames[I][2].Action = caAttack) then
+        Inc(LPaired);
+    WriteLn(Format('  4D Moving series: %d/%d aligned hops, %d ordered pairs',
+      [LCorrect, LMovingHops, LPaired]));
+    Check(LPaired >= 12, 'Retain passing intervals and split attacks in the grid');
+    LBank := LearnMotifBankFromGrid(LGrid, LProf, 'moving-series');
+    Check(LBank.Valid and (Length(LBank.Motifs) > 0) and
+      (LBank.Motifs[0].DistinctPitches >= 3),
+      'Changing harmony cannot flatten an entire moving line');
+    { Shift just the observed line across the former 79/80 octave boundary. }
+    for I := 0 to High(LObs.MovingMidi) do
+      if LObs.MovingMidi[I] >= 0 then Inc(LObs.MovingMidi[I], 19);
+    LGrid := ProposeMusicalGrid(LObs, CSr, LClip.FrameCount, 640000, 0);
+    Check((LGrid.LeadGestures[1].SubCount = 2) and (LGrid.LeadGestures[1].SubDelta1 = -2),
+      'Changing register must preserve the direction of a measured interval');
+  finally
+    LClip.Free;
+  end;
 end;
 
 { ============================================================================
@@ -1092,8 +1281,8 @@ begin
     LFrames := 0;
     while LStream.ReadOutputs(2048, [3, 4], LBlock, LTaps) do
     begin
-      for I := 0 to High(LTaps[0]) do LKickSq := LKickSq + Sqr(Double(LTaps[0][I]));
-      for I := 0 to High(LTaps[1]) do LSnareSq := LSnareSq + Sqr(Double(LTaps[1][I]));
+      for I := 0 to High(LTaps[0]) do LKickSq := LKickSq + Sqr(ToFloat64(LTaps[0][I]));
+      for I := 0 to High(LTaps[1]) do LSnareSq := LSnareSq + Sqr(ToFloat64(LTaps[1][I]));
       Inc(LFrames, Length(LBlock) div 2);
     end;
     LKickRms := Sqrt(LKickSq / Max(Int64(1), LFrames * 2));
@@ -1248,7 +1437,7 @@ begin
     Fourier(LRe, LIm, False);
     for LBin := 1 to CN div 2 do
     begin
-      LFreq := LBin * Double(ASr) / CN;
+      LFreq := LBin * ToFloat64(ASr) / CN;
       LMagSq := LRe[LBin] * LRe[LBin] + LIm[LBin] * LIm[LBin];
       if LFreq < 250.0 then LLowE := LLowE + LMagSq
       else if LFreq < 800.0 then LMidE := LMidE + LMagSq
@@ -1385,14 +1574,14 @@ begin
         end;
         if LWritePos <= LOpts.MusicFrames * 2 then
         begin
-          LMasterSq := LMasterSq + Sqr(Double(LBlock[I]));
+          LMasterSq := LMasterSq + Sqr(ToFloat64(LBlock[I]));
           if Abs(LBlock[I]) > LMasterPeak then LMasterPeak := Abs(LBlock[I]);
         end;
       end;
       if LWritePos <= LOpts.MusicFrames * 2 then
         for S := 0 to 5 do
           for I := 0 to High(LTaps[S]) do
-            LStemSq[S] := LStemSq[S] + Sqr(Double(LTaps[S][I]));
+            LStemSq[S] := LStemSq[S] + Sqr(ToFloat64(LTaps[S][I]));
     end;
     LTotalSamples := Min(LWritePos, Integer(LOpts.MusicFrames * 2));
     SetLength(LMasterAll, LTotalSamples);
@@ -1533,6 +1722,40 @@ var
   LSeed: Cardinal;
   LOutBpm, LWinBpm, LMinWinBpm, LMaxWinBpm: Double;
   I, LShift: Integer;
+  procedure CheckActivity(const AReceipt: TJSONObject);
+  var
+    Rows: TJSONArray;
+    Counts, Total: TJSONObject;
+    J, N, K, H: Integer;
+  begin
+    Rows := AReceipt.Arrays['provider_windows'];
+    Total := AReceipt.Objects['source_activity'];
+    N := 0;
+    K := 0;
+    H := 0;
+    for J := 0 to Rows.Count - 1 do
+    begin
+      Counts := Rows.Objects[J].Objects['source_activity'];
+      Check((Counts.Integers['cells'] >= Rows.Objects[J].Arrays['admitted_cells'].Count) and
+        (Counts.Integers['cells'] = Counts.Integers['periodic'] + Counts.Integers['spectral'] +
+          Counts.Integers['unknown'] + Counts.Integers['silence']),
+        'Every source step must have one pitch origin before admission');
+      Check((Counts.Integers['bass_in_chord'] <= Counts.Integers['bass_with_chord']) and
+        (Counts.Integers['three_voices'] <= Counts.Integers['bass_with_chord']) and
+        (Counts.Integers['bass_with_chord'] <= Counts.Integers['periodic'] + Counts.Integers['spectral']),
+        'Joint voicing counts must fit the pitched source steps');
+      Inc(N, Counts.Integers['cells']);
+      if Counts.Booleans['kit_eligible'] then
+      begin
+        Inc(K);
+        Inc(H, Counts.Integers['drum_candidates']);
+      end;
+    end;
+    Check((Total.Integers['windows'] = Rows.Count) and (N > 0) and
+      (Total.Integers['cells'] = N) and (Total.Integers['kit_windows'] = K) and
+      (Total.Integers['kit_eligible_candidates'] = H),
+      'Full provider windows must count once, with percussion eligibility applied separately');
+  end;
 begin
   WriteLn('--- Test 7: End-to-End LearnStudioPlaylist (Multi-Window, Tail Guard, Consensus & Beat-1) ---');
   LCatalog := IncludeTrailingPathDelimiter(ARoot) + 'catalog';
@@ -1606,6 +1829,7 @@ begin
           (LReceipt.Arrays['sources'].Objects[0].Integers['measured_windows'] = 3) and
           (LReceipt.Arrays['sources'].Objects[0].Integers['cache_hits'] = 0),
       'Cold 66s clip must measure all 3 windows');
+    CheckActivity(LReceipt);
 
     LProvWins := LReceipt.Arrays['provider_windows'];
     Check(LProvWins.Count = 2,
@@ -1658,6 +1882,9 @@ begin
       'Warm run must hit v4 caches for all 3 windows with 0 WAV re-measures');
     Check(LWarm.RevisionIdentity = LCold.RevisionIdentity,
       'Warm cache reuse must produce bit-identical corpus revision');
+    CheckActivity(LWarmReceipt);
+    Check(LWarmReceipt.Objects['source_activity'].AsJSON = LReceipt.Objects['source_activity'].AsJSON,
+      'Warm proposal cache must reproduce the same source activity');
 
     FreeAndNil(LCold);
     FreeAndNil(LWarm);
@@ -1678,7 +1905,14 @@ begin
     LMaxWinBpm := 0.0;
     for I := 0 to LProvWins.Count - 1 do
     begin
-      LWinBpm := 60000000.0 / LProvWins.Objects[I].Integers['tempo_microseconds'];
+      LWinObj := LProvWins.Objects[I];
+      Check((LWinObj.Integers['measured_tempo_microseconds'] > 0) and
+        (LWinObj.Floats['tempo_confidence'] >= 0) and
+        (LWinObj.Floats['tempo_confidence'] <= 1) and
+        (LWinObj.Booleans['tempo_regridded'] =
+          (LWinObj.Integers['measured_tempo_microseconds'] <>
+           LWinObj.Integers['tempo_microseconds'])), 'Trace original and applied window clocks');
+      LWinBpm := 60000000.0 / LWinObj.Integers['tempo_microseconds'];
       if LWinBpm < LMinWinBpm then LMinWinBpm := LWinBpm;
       if LWinBpm > LMaxWinBpm then LMaxWinBpm := LWinBpm;
     end;
@@ -1696,6 +1930,10 @@ begin
       'Warm run of re-gridded clip must reuse both default and |tempo= caches');
     Check(LWarm.RevisionIdentity = LCold.RevisionIdentity,
       'Warm re-grid run must preserve exact revision identity');
+    Check((LReceipt.Integers['output_tempo_microseconds'] =
+      LWarmReceipt.Integers['output_tempo_microseconds']) and
+      (LProvWins.AsJSON = LWarmReceipt.Arrays['provider_windows'].AsJSON),
+      'Cached timing evidence and final tempo must replay exactly');
   finally
     SetCurrentDir(LOldDir);
     LCold.Free;
@@ -1842,13 +2080,13 @@ begin
   FillChar(LSamples[0], Length(LSamples) * SizeOf(Single), 0);
   for I := 0 to 8 * CSr - 1 do
   begin
-    LV := I / Double(CSr);
+    LV := I / ToFloat64(CSr);
     LSumL := (0.24 * Sin(2.0 * Pi * 220.0 * LV) + 0.18 * Sin(2.0 * Pi * 261.63 * LV) +
               0.15 * Sin(2.0 * Pi * 329.63 * LV)) * Min(1.0, LV / 0.35);
     LSumR := (0.24 * Sin(2.0 * Pi * 220.6 * LV + 0.7) + 0.18 * Sin(2.0 * Pi * 262.2 * LV + 1.1) +
               0.15 * Sin(2.0 * Pi * 330.3 * LV + 0.5)) * Min(1.0, LV / 0.35);
-    LSamples[2 * I] := Single(LSumL);
-    LSamples[2 * I + 1] := Single(LSumR);
+    LSamples[2 * I] := ToFloat32(LSumL);
+    LSamples[2 * I + 1] := ToFloat32(LSumR);
   end;
   LClip := TAudioClip.Create(CSr, 2, LSamples);
   try
@@ -2010,7 +2248,7 @@ begin
     begin
       LFrame := B * 2 * CSr + I;
       if LFrame >= 16 * CSr then Break;
-      LV := I / Double(CSr);
+      LV := I / ToFloat64(CSr);
       LSumL := 0.22 * Exp(-LV * 1.4) * (Sin(2.0 * Pi * 261.63 * LV) + Sin(2.0 * Pi * 329.63 * LV));
       LSumR := 0.22 * Exp(-LV * 1.4) * (Sin(2.0 * Pi * 262.1 * LV + 0.4) + Sin(2.0 * Pi * 330.2 * LV + 0.8));
       { Swelling stereo side bloom 0.20..0.90s after key-down }
@@ -2022,8 +2260,8 @@ begin
       { Dotted-eighth (0.375s) echo burst }
       if (LV >= 0.375) and (LV < 0.65) then
         LSumR := LSumR + 0.18 * Exp(-(LV - 0.375) * 9.0) * Sin(2.0 * Pi * 659.25 * LV);
-      LSamples[2 * LFrame] := LSamples[2 * LFrame] + Single(LSumL);
-      LSamples[2 * LFrame + 1] := LSamples[2 * LFrame + 1] + Single(LSumR);
+      LSamples[2 * LFrame] := LSamples[2 * LFrame] + ToFloat32(LSumL);
+      LSamples[2 * LFrame + 1] := LSamples[2 * LFrame + 1] + ToFloat32(LSumR);
     end;
   end;
   NormalizePeak(LSamples, 0.88);
@@ -2230,35 +2468,35 @@ begin
       for F := 0 to LChunk - 1 do
       begin
         LGlobalF := LPos + F;
-        LV := LGlobalF / Double(CSr);
+        LV := LGlobalF / ToFloat64(CSr);
         { Part 0 (Bass): 100 Hz burst ONLY in [0..6000) }
         if LGlobalF < 6000 then
         begin
-          LBlkStems[0][2 * F] := Single(0.25 * Sin(2.0 * Pi * 100.0 * LV));
+          LBlkStems[0][2 * F] := ToFloat32(0.25 * Sin(2.0 * Pi * 100.0 * LV));
           LBlkStems[0][2 * F + 1] := LBlkStems[0][2 * F];
         end;
         { Part 1 (Harmony): 440+660 Hz burst ONLY in [0..6000) }
         if LGlobalF < 6000 then
         begin
-          LBlkStems[1][2 * F] := Single(0.22 * Sin(2.0 * Pi * 440.0 * LV));
-          LBlkStems[1][2 * F + 1] := Single(0.22 * Sin(2.0 * Pi * 660.0 * LV));
+          LBlkStems[1][2 * F] := ToFloat32(0.22 * Sin(2.0 * Pi * 440.0 * LV));
+          LBlkStems[1][2 * F + 1] := ToFloat32(0.22 * Sin(2.0 * Pi * 660.0 * LV));
         end;
         { Part 2 (Lead): 880 Hz burst ONLY in [48000..52000) }
         if (LGlobalF >= 48000) and (LGlobalF < 52000) then
         begin
-          LBlkStems[2][2 * F] := Single(0.22 * Sin(2.0 * Pi * 880.0 * LV));
+          LBlkStems[2][2 * F] := ToFloat32(0.22 * Sin(2.0 * Pi * 880.0 * LV));
           LBlkStems[2][2 * F + 1] := LBlkStems[2][2 * F];
         end;
         { Part 3 (Kick): 70 Hz burst ONLY in [0..3000) }
         if LGlobalF < 3000 then
         begin
-          LBlkStems[3][2 * F] := Single(0.25 * Sin(2.0 * Pi * 70.0 * LV));
+          LBlkStems[3][2 * F] := ToFloat32(0.25 * Sin(2.0 * Pi * 70.0 * LV));
           LBlkStems[3][2 * F + 1] := LBlkStems[3][2 * F];
         end;
         { Part 4 (Snare): burst ONLY in [4000..6000) }
         if (LGlobalF >= 4000) and (LGlobalF < 6000) then
         begin
-          LBlkStems[4][2 * F] := Single(0.20 * (NextRand01(LSeedRng) * 2.0 - 1.0));
+          LBlkStems[4][2 * F] := ToFloat32(0.20 * (NextRand01(LSeedRng) * 2.0 - 1.0));
           LBlkStems[4][2 * F + 1] := LBlkStems[4][2 * F];
         end;
         { Pre-master sum }
@@ -2269,8 +2507,8 @@ begin
           LSumL := LSumL + LBlkStems[I][2 * F];
           LSumR := LSumR + LBlkStems[I][2 * F + 1];
         end;
-        LBlkMaster[2 * F] := Single(LSumL);
-        LBlkMaster[2 * F + 1] := Single(LSumR);
+        LBlkMaster[2 * F] := ToFloat32(LSumL);
+        LBlkMaster[2 * F + 1] := ToFloat32(LSumR);
       end;
       LOut.Append(LBlkMaster, LBlkStems);
       Inc(LPos, LChunk);
@@ -2298,13 +2536,13 @@ begin
         LKickTailPeak := Max(LKickTailPeak, Max(Abs(LStemClips[3].SampleAt(F, 0)), Abs(LStemClips[3].SampleAt(F, 1))));
       end;
       if (F >= 12000) and (F < 46000) then
-        LHarmTailSq := LHarmTailSq + Sqr(Double(LStemClips[1].SampleAt(F, 0))) + Sqr(Double(LStemClips[1].SampleAt(F, 1)));
+        LHarmTailSq := LHarmTailSq + Sqr(ToFloat64(LStemClips[1].SampleAt(F, 0))) + Sqr(ToFloat64(LStemClips[1].SampleAt(F, 1)));
       if F < 47999 then
         LLeadEarlyPeak := Max(LLeadEarlyPeak, Max(Abs(LStemClips[2].SampleAt(F, 0)), Abs(LStemClips[2].SampleAt(F, 1))));
       if (F >= 58000) and (F < 94000) then
-        LLeadEchoSq := LLeadEchoSq + Sqr(Double(LStemClips[2].SampleAt(F, 0))) + Sqr(Double(LStemClips[2].SampleAt(F, 1)));
+        LLeadEchoSq := LLeadEchoSq + Sqr(ToFloat64(LStemClips[2].SampleAt(F, 0))) + Sqr(ToFloat64(LStemClips[2].SampleAt(F, 1)));
       if (F >= 8000) and (F < 24000) then
-        LSnareTailSq := LSnareTailSq + Sqr(Double(LStemClips[4].SampleAt(F, 0))) + Sqr(Double(LStemClips[4].SampleAt(F, 1)));
+        LSnareTailSq := LSnareTailSq + Sqr(ToFloat64(LStemClips[4].SampleAt(F, 0))) + Sqr(ToFloat64(LStemClips[4].SampleAt(F, 1)));
 
       LSumL := 0.0;
       LSumR := 0.0;
@@ -2638,12 +2876,15 @@ begin
     if ParamCount >= 1 then
       LRoot := ExpandFileName(ParamStr(1))
     else
-      LRoot := 'E:\CodexWork\pythian\tests\ul';
+      LRoot := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+        'pythian-universal-learner-' + IntToStr(GetProcessID) + '-' + IntToStr(GetTickCount64);
     Check(ForceDirectories(LRoot), 'Create universal learner test root');
 
     Test1SubBeatPhaseInvariance;
     Test2JointDownbeatRotations;
     Test3TempoConsensusSwingAndHalfTime;
+    TestRepeatedPulseLowConfidence;
+    TestOvertoneAndOctave;
     Test4BassSustainAndLeadMotifHygiene;
     Test5Graph2FeelTrapSnapAndRelativeDrums;
     Test6MultiProfileMixCalibration;

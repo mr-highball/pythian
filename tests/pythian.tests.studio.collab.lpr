@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian.tests.studio.collab;
 
@@ -32,6 +15,8 @@ uses
   Math,
   fpjson,
   pythian.audio,
+  pythian.text,
+  pythian.tools.json,
   pythian.wave,
   pythian.tools.studio.collab,
   pythian.tools.studio.metrics,
@@ -75,6 +60,56 @@ begin
     FindClose(SR);
   end;
   RemoveDir(ADir);
+end;
+
+procedure CheckStoredReviews;
+var
+  LLegacy, LExpected, LModern: RawByteString;
+  LResult: TJSONData;
+  LFailed: Boolean;
+
+  procedure Reject(const ABytes: RawByteString; const AMessage: String);
+  begin
+    LFailed := False;
+    try
+      ParseStoredReviewJSON(ABytes).Free;
+    except
+      on E: Exception do LFailed := True;
+    end;
+    AssertTrue(LFailed, AMessage);
+  end;
+
+begin
+  { Both the musical symbol and the Japanese character include bytes
+    that would be mangled by a global Windows code-page conversion. }
+  LModern := ScalarText($1D157) + ScalarText($65E5) + ScalarText($2014);
+  LLegacy := '{"reviews":[{"title":"' + LModern + #$97 + 'bass' + #$85 + '"}]}';
+  LExpected := LModern + ScalarText($2014) + 'bass' + ScalarText($2026);
+  LResult := ParseStoredReviewJSON(LLegacy);
+  try
+    AssertTrue(RawByteString(TJSONObject(LResult).Arrays['reviews'].Objects[0].Strings['title']) =
+      LExpected, 'Legacy punctuation decoded once alongside valid multi-byte text');
+    LModern := WriteNativeJSON(LResult, 1024);
+  finally
+    LResult.Free;
+  end;
+  LResult := ParseStoredReviewJSON(LModern);
+  try
+    AssertTrue(WriteNativeJSON(LResult, 1024) = LModern,
+      'Already-canonical reviews remain byte stable');
+  finally
+    LResult.Free;
+  end;
+  LFailed := False;
+  try
+    ParseNativeJSON(LLegacy).Free;
+  except
+    on E: ETextValidation do LFailed := True;
+  end;
+  AssertTrue(LFailed, 'New submissions still require canonical UTF-8');
+  Reject('{"title":"x' + #$97#$E2#$82 + '"}', 'Reject incomplete UTF-8 after legacy text');
+  Reject('{"title":"x' + #$FF + '"}', 'Reject unsupported invalid bytes');
+  Reject('{"title":"x' + #$97 + '\uD800"}', 'Reject invalid escapes in migrated text');
 end;
 
 procedure RunCollabTests(const ARoot: String);
@@ -392,14 +427,14 @@ begin
   LSeen.Sorted := True;
   LDups := False;
   try
-    AssertTrue(LTools.Count = 63, 'MCP schema registers exactly 63 comprehensive Studio tools');
+    AssertTrue(LTools.Count = 78, 'MCP schema registers exactly 78 comprehensive Studio tools');
     for I := 0 to LTools.Count - 1 do
     begin
       LName := LTools.Objects[I].Get('name', '');
       if LSeen.IndexOf(LName) >= 0 then LDups := True
       else LSeen.Add(LName);
     end;
-    AssertTrue(not LDups, 'All 63 MCP tool names are strictly unique');
+    AssertTrue(not LDups, 'All 78 MCP tool names are strictly unique');
     AssertTrue(LSeen.IndexOf('studio_style_fidelity_audit') >= 0, '[v56] Schema registers studio_style_fidelity_audit');
     AssertTrue(LSeen.IndexOf('collab_withdraw_review') >= 0, '[MCP-08] Schema registers collab_withdraw_review');
     AssertTrue(LSeen.IndexOf('collab_submit_review') >= 0, '[MCP-10] Schema registers collab_submit_review');
@@ -420,7 +455,7 @@ begin
 
   LPrompts := BuildStudioMcpPromptsList;
   try
-    AssertTrue(LPrompts.Count = 3, 'MCP schema registers 3 multi-agent/album workflow prompts');
+    AssertTrue(LPrompts.Count = 4, 'MCP schema registers 4 workflow prompts');
     for I := 0 to LPrompts.Count - 1 do
     begin
       LName := LPrompts.Objects[I].Strings['name'];
@@ -439,9 +474,11 @@ end;
 var
   LTempRoot: String;
 begin
-  LTempRoot := 'E:\CodexWork\pythian\tests\collab-unit-' + IntToStr(GetTickCount64);
+  LTempRoot := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    'pythian-collab-' + IntToStr(GetProcessID) + '-' + IntToStr(GetTickCount64);
   ForceDirectories(LTempRoot);
   try
+    CheckStoredReviews;
     RunCollabTests(LTempRoot);
     RunMetricsAndSchemaTests;
   finally

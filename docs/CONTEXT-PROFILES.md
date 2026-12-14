@@ -1,7 +1,6 @@
 # Selective context profiles
 
-[Home](../README.md) · [Learning bundles](CONTEXT-ARCHIVE.md) ·
-[Layered style direction](LAYERED-STYLE.md) · [Work](WORK.md)
+[Home](../README.md) · [Learning bundles](CONTEXT-ARCHIVE.md) · [Layered style direction](LAYERED-STYLE.md)
 
 [pythian.wfc.context.profile](../adapters/wfc/pythian.wfc.context.profile.pas)
 adds immutable, persisted selection of independent key and tempo providers.

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.studio.tonerig;
 
@@ -49,11 +32,16 @@ type
     FOnApply: TToneApplyCallback;
     FRole: Integer;
     FJobId: String;
+    FStartFrame: Double;
+    FReturnFocus: TJSElement;
+    FSongLabel: String;
     FInstrumentId: String;
     FInstrumentCaption: String;
     FPhysicalStrings: Boolean;
     FHarmonicGuard: Boolean;
     FFamily: TToneRigFamily;
+    FPhysicalVoice: Boolean;
+    FPickSeparationSupported: Boolean;
     FRig: TRoleToneRig;
     FSourceMode: String;  // 'song' | 'riff'
     FDryBypass: Boolean;
@@ -95,17 +83,21 @@ type
     constructor Create(const AApiFetch: TToneApiFetch; const AOnApply: TToneApplyCallback);
     procedure BindEvents;
     procedure OpenForRole(const ARole: Integer; const AJobId, AInstrumentId, AInstrumentCaption: String;
-      const APhysicalStrings, AHarmonicGuard: Boolean; const ACurrentRig: TRoleToneRig);
+      const APhysicalStrings, AHarmonicGuard: Boolean; const ACurrentRig: TRoleToneRig;
+      const AStartFrame: Double = -1; const ACueLabel: String = '');
     procedure Close;
     function IsOpen: Boolean;
+    class procedure WriteRoleRigs(const ARequest, AParent: TJSObject; const ARigs: TRoleToneRigs);
     class function EncodeRigToJS(const ARig: TRoleToneRig): TJSObject;
     class function DecodeRigFromJS(const AObj: TJSObject): TRoleToneRig;
+    class function SanitizePickSeparation(const AInstrumentId: String;
+      const APhysicalStrings: Boolean; var ARig: TRoleToneRig): Boolean;
   end;
 
 implementation
 
 uses
-  StrUtils;
+  StrUtils, pythian.phys.types;
 
 const
   CKnobArcRadius = 24.0;
@@ -199,6 +191,7 @@ begin
   FPhysicalStrings := True;
   FHarmonicGuard := True;
   FFamily := trfElectricGuitar;
+  FPickSeparationSupported := False;
   FRig := DefaultRoleToneRig;
   FSourceMode := 'song';
   FDryBypass := False;
@@ -238,6 +231,17 @@ begin
   if E <> nil then Result := TJSHTMLAudioElement(E) else Result := nil;
 end;
 
+class procedure TStudioToneRigModal.WriteRoleRigs(const ARequest, AParent: TJSObject;
+  const ARigs: TRoleToneRigs);
+begin
+  { Send an explicit stock array when resetting an inherited pedalboard.
+    Omitting the field would bring back the parent rig. }
+  if IsRoleToneRigActive(ARigs[0]) or IsRoleToneRigActive(ARigs[1]) or
+     IsRoleToneRigActive(ARigs[2]) or ((AParent <> nil) and isArray(AParent['tone_rigs'])) then
+    ARequest['tone_rigs'] := TJSArray.new(
+      EncodeRigToJS(ARigs[0]), EncodeRigToJS(ARigs[1]), EncodeRigToJS(ARigs[2]));
+end;
+
 class function TStudioToneRigModal.EncodeRigToJS(const ARig: TRoleToneRig): TJSObject;
 var
   R: TRoleToneRig;
@@ -257,6 +261,13 @@ begin
   Result['mid'] := R.Mid;
   Result['treble'] := R.Treble;
   Result['presence'] := R.Presence;
+  Result['tone_motion'] := R.ToneMotion;
+  Result['pitch_motion'] := R.PitchMotion;
+  Result['pick_dynamics'] := R.PickDynamics;
+  Result['attack_dynamics'] := R.AttackDynamics;
+  if R.PickSeparation > 0 then
+    Result['pick_separation'] := R.PickSeparation;
+  Result['double_track'] := R.DoubleTrack;
   Result['cabinet_index'] := R.CabinetIndex;
   Result['pickup_index'] := R.PickupIndex;
   Result['mod_enabled'] := R.ModEnabled;
@@ -284,7 +295,6 @@ var
 begin
   Result := DefaultRoleToneRig;
   if AObj = nil then Exit;
-  Result.Enabled := JBool(AObj, 'enabled', False);
   Result.PresetId := JStr(AObj, 'preset_id', 'stock');
   Result.PresetLabel := JStr(AObj, 'preset_label', '');
   Result.DriveEnabled := JBool(AObj, 'drive_enabled', False);
@@ -296,6 +306,13 @@ begin
   Result.Mid := JNum(AObj, 'mid', Result.Mid);
   Result.Treble := JNum(AObj, 'treble', Result.Treble);
   Result.Presence := JNum(AObj, 'presence', Result.Presence);
+  Result.ToneMotion := JNum(AObj, 'tone_motion', Result.ToneMotion);
+  Result.PitchMotion := JNum(AObj, 'pitch_motion', Result.PitchMotion);
+  Result.PickDynamics := JNum(AObj, 'pick_dynamics', Result.PickDynamics);
+  Result.AttackDynamics := JNum(AObj, 'attack_dynamics', Result.AttackDynamics);
+  Result.PickSeparation := JNum(AObj, 'pick_separation', Result.PickSeparation);
+  Result.Enabled := JBool(AObj, 'enabled', Result.PickSeparation > 0);
+  Result.DoubleTrack := JNum(AObj, 'double_track', Result.DoubleTrack);
   Result.CabinetIndex := Trunc(JNum(AObj, 'cabinet_index', -1));
   Result.PickupIndex := Trunc(JNum(AObj, 'pickup_index', -1));
   Result.ModEnabled := JBool(AObj, 'mod_enabled', False);
@@ -317,6 +334,22 @@ begin
   Result.TapeWarmth := JNum(AObj, 'tape_warmth', Result.TapeWarmth);
   Result.StereoWidth := JNum(AObj, 'stereo_width', Result.StereoWidth);
   NormalizeRoleToneRig(Result);
+end;
+
+class function TStudioToneRigModal.SanitizePickSeparation(
+  const AInstrumentId: String; const APhysicalStrings: Boolean;
+  var ARig: TRoleToneRig): Boolean;
+var
+  LKind: TPhysicalInstrumentKind;
+begin
+  Result := APhysicalStrings and
+    TryMapRecipeIdToPhysicalKind(AInstrumentId, LKind) and
+    IsPhysicalPickSeparationKind(LKind);
+  if not Result and (ARig.PickSeparation <> 0) then
+  begin
+    ARig.PickSeparation := 0;
+    NormalizeRoleToneRig(ARig);
+  end;
 end;
 
 function TStudioToneRigModal.KnobValue(const AKey: String): Double;
@@ -548,6 +581,44 @@ var
     else LCard.classList.remove('is-on');
   end;
 begin
+  if El('double-track') <> nil then
+  begin
+    TJSHTMLElement(El('double-track')).hidden := not (FPhysicalStrings and CanDoubleTrackGuitar(FInstrumentId));
+    InputEl('double-track-depth').value := IntToStr(Round(FRig.DoubleTrack * 100));
+    El('double-track-value').textContent := InputEl('double-track-depth').value + '%';
+  end;
+  if El('pick-dynamics') <> nil then
+  begin
+    TJSHTMLElement(El('pick-dynamics')).hidden := not FPhysicalStrings or
+      (LowerCase(FInstrumentId) <> 'fuzz-guitar');
+    InputEl('pick-dynamics-depth').value := IntToStr(Round(FRig.PickDynamics * 100));
+    El('pick-dynamics-value').textContent := InputEl('pick-dynamics-depth').value + '%';
+  end;
+  if El('attack-dynamics') <> nil then
+  begin
+    TJSHTMLElement(El('attack-dynamics')).hidden := FRole <> 2;
+    InputEl('attack-dynamics-depth').value := IntToStr(Round(FRig.AttackDynamics * 100));
+    InputEl('attack-dynamics-depth').setAttribute('aria-valuetext',
+      InputEl('attack-dynamics-depth').value + '% performed accent dynamics');
+    El('attack-dynamics-value').textContent := InputEl('attack-dynamics-depth').value + '%';
+  end;
+  if El('pick-separation') <> nil then
+  begin
+    TJSHTMLElement(El('pick-separation')).hidden := not FPickSeparationSupported;
+    InputEl('pick-separation-depth').value := IntToStr(Round(FRig.PickSeparation * 100));
+    InputEl('pick-separation-depth').setAttribute('aria-valuetext',
+      InputEl('pick-separation-depth').value + '% repeated pick separation');
+    El('pick-separation-value').textContent := InputEl('pick-separation-depth').value + '%';
+  end;
+  if El('tone-motion') <> nil then
+  begin
+    TJSHTMLElement(El('tone-motion')).hidden := (FRole <> 2) or
+      (FPhysicalVoice and (FFamily <> trfElectricGuitar));
+    InputEl('tone-motion-depth').value := IntToStr(Round(FRig.ToneMotion * 100));
+    El('tone-motion-value').textContent := InputEl('tone-motion-depth').value + '%';
+    InputEl('pitch-motion-depth').value := IntToStr(Round(FRig.PitchMotion * 100));
+    El('pitch-motion-value').textContent := InputEl('pitch-motion-depth').value + '%';
+  end;
   for I := 0 to High(CKeys) do
     SyncKnobVisual(CKeys[I]);
 
@@ -586,7 +657,21 @@ begin
   if El('tone-rig-active-badge') <> nil then
   begin
     if IsRoleToneRigActive(FRig) then
-      El('tone-rig-active-badge').textContent := IfThen(Trim(FRig.PresetLabel) <> '', FRig.PresetLabel, 'Custom Rig')
+    begin
+      El('tone-rig-active-badge').textContent := IfThen(Trim(FRig.PresetLabel) <> '', FRig.PresetLabel, 'Custom Rig');
+      if FPhysicalStrings and CanDoubleTrackGuitar(FInstrumentId) and (FRig.DoubleTrack > 0) then
+        El('tone-rig-active-badge').textContent := El('tone-rig-active-badge').textContent +
+          ' · 2nd' + #160 + IntToStr(Round(FRig.DoubleTrack * 100)) + '%';
+      if FPhysicalStrings and (LowerCase(FInstrumentId) = 'fuzz-guitar') and (FRig.PickDynamics < 1) then
+        El('tone-rig-active-badge').textContent := El('tone-rig-active-badge').textContent +
+          ' · Pick' + #160 + IntToStr(Round(FRig.PickDynamics * 100)) + '%';
+      if (FRole = 2) and (FRig.ToneMotion < 1) then
+        El('tone-rig-active-badge').textContent := El('tone-rig-active-badge').textContent +
+          ' · Tone' + #160 + IntToStr(Round(FRig.ToneMotion * 100)) + '%';
+      if (FRole = 2) and (FRig.PitchMotion < 1) then
+        El('tone-rig-active-badge').textContent := El('tone-rig-active-badge').textContent +
+          ' · Pitch' + #160 + IntToStr(Round(FRig.PitchMotion * 100)) + '%';
+    end
     else
       El('tone-rig-active-badge').textContent := 'Stock (Bypassed)';
   end;
@@ -622,6 +707,35 @@ begin
       LPid := TJSElement(AE.currentTarget).getAttribute('data-preset-id');
       if FindToneRigPreset(FFamily, LPid, LP) then
       begin
+        { A different amp should keep the independent performance setting.
+          Reset to Stock still resets the entire rig. }
+        if (FRole = 2) and ((not FPhysicalVoice) or (FFamily = trfElectricGuitar)) and
+           ((FRig.ToneMotion < 1.0) or (FRig.PitchMotion < 1.0)) then
+        begin
+          LP.Rig.ToneMotion := FRig.ToneMotion;
+          LP.Rig.PitchMotion := FRig.PitchMotion;
+          LP.Rig.Enabled := True;
+        end;
+        if (FRole = 2) and (FRig.AttackDynamics < 1.0) then
+        begin
+          LP.Rig.AttackDynamics := FRig.AttackDynamics;
+          LP.Rig.Enabled := True;
+        end;
+        if FPickSeparationSupported and (FRig.PickSeparation > 0) then
+        begin
+          LP.Rig.PickSeparation := FRig.PickSeparation;
+          LP.Rig.Enabled := True;
+        end;
+        if FPhysicalStrings and CanDoubleTrackGuitar(FInstrumentId) and (FRig.DoubleTrack > 0) then
+        begin
+          LP.Rig.DoubleTrack := FRig.DoubleTrack;
+          LP.Rig.Enabled := True;
+        end;
+        if FPhysicalStrings and (LowerCase(FInstrumentId) = 'fuzz-guitar') and (FRig.PickDynamics < 1.0) then
+        begin
+          LP.Rig.PickDynamics := FRig.PickDynamics;
+          LP.Rig.Enabled := True;
+        end;
         FRig := LP.Rig;
         FDryBypass := False;
         SyncAllVisuals;
@@ -914,9 +1028,8 @@ begin
       else if LPedal = 'reverb' then FRig.ReverbEnabled := not FRig.ReverbEnabled
       else if LPedal = 'warmth' then FRig.WarmthEnabled := not FRig.WarmthEnabled;
 
-      FRig.Enabled := FRig.DriveEnabled or FRig.ToneEnabled or FRig.ModEnabled or
-        FRig.DelayEnabled or FRig.ReverbEnabled or FRig.WarmthEnabled or
-        (FRig.CabinetIndex >= 0) or (FRig.PickupIndex >= 0);
+      FRig.Enabled := True;
+      NormalizeRoleToneRig(FRig);
       if FRig.Enabled then
       begin
         FRig.PresetId := 'custom';
@@ -1051,6 +1164,17 @@ begin
     end;
   end;
 
+  if El('tone-motion-hint') <> nil then
+  begin
+    if FSourceMode <> 'song' then
+      El('tone-motion-hint').textContent := 'Test Riff has no recorded gestures. Choose a song excerpt to hear these controls.'
+    else if FDryBypass then
+      El('tone-motion-hint').textContent := 'Dry uses the original patch with full recorded motion. Switch back to compare your settings.'
+    else if FPhysicalVoice then
+      El('tone-motion-hint').textContent := 'Measured notes can change the guitar tone and pitch. At 0% the player uses its usual technique.'
+    else
+      El('tone-motion-hint').textContent := 'Tone moves low-pass filters on measured notes and holds. Pitch follows measured attacks. At 0% the patch keeps its own movement.';
+  end;
   if El('btn-tone-src-song') <> nil then
   begin
     if FSourceMode = 'song' then El('btn-tone-src-song').classList.add('is-active')
@@ -1121,6 +1245,8 @@ begin
   LBody['physical_strings'] := FPhysicalStrings;
   LBody['harmonic_clash_guard'] := FHarmonicGuard;
   LBody['source_mode'] := FSourceMode;
+  if (FSourceMode = 'song') and (FStartFrame >= 0) then
+    LBody['start_frame'] := FStartFrame;
   LBody['dry_bypass'] := FDryBypass;
   LBody['tone_rig'] := EncodeRigToJS(FRig);
 
@@ -1159,7 +1285,7 @@ begin
     end;
     SetAuditionStatus(
       IfThen(FDryBypass, 'Dry Stock', IfThen(IsRoleToneRigActive(FRig), FRig.PresetLabel, 'Stock')) +
-      ' · ' + IfThen(FSourceMode = 'song', 'Song Excerpt', 'Test Riff') +
+      ' · ' + IfThen(FSourceMode = 'song', FSongLabel, 'Test Riff') +
       ' (' + IntToStr(Round(TJSDate.now - LStartMs)) + ' ms)',
       False, False);
   except
@@ -1240,6 +1366,84 @@ begin
     SyncTransportUI;
     RunAuditionAsync;
   end);
+  ListenTone(InputEl('double-track-depth'), 'input', procedure(AE: TJSEvent)
+  begin
+    FRig.DoubleTrack := Clamp01(StrToIntDef(InputEl('double-track-depth').value, 0) / 100.0);
+    FRig.Enabled := True;
+    NormalizeRoleToneRig(FRig);
+    FDryBypass := False;
+    SyncAllVisuals;
+  end);
+  ListenTone(InputEl('double-track-depth'), 'change', procedure(AE: TJSEvent)
+  begin
+    if FAutoAudition then RunAuditionAsync;
+  end);
+  ListenTone(InputEl('pick-dynamics-depth'), 'input', procedure(AE: TJSEvent)
+  begin
+    FRig.PickDynamics := Clamp01(StrToIntDef(InputEl('pick-dynamics-depth').value, 100) / 100.0);
+    FRig.Enabled := True;
+    NormalizeRoleToneRig(FRig);
+    FDryBypass := False;
+    SyncAllVisuals;
+  end);
+  ListenTone(InputEl('pick-dynamics-depth'), 'change', procedure(AE: TJSEvent)
+  begin
+    if FAutoAudition then RunAuditionAsync;
+  end);
+  ListenTone(InputEl('attack-dynamics-depth'), 'input', procedure(AE: TJSEvent)
+  begin
+    FRig.AttackDynamics := Clamp01(
+      StrToIntDef(InputEl('attack-dynamics-depth').value, 100) / 100.0);
+    FRig.Enabled := True;
+    FRig.PresetId := 'custom';
+    FRig.PresetLabel := 'Custom Rig';
+    NormalizeRoleToneRig(FRig);
+    FDryBypass := False;
+    SyncAllVisuals;
+  end);
+  ListenTone(InputEl('attack-dynamics-depth'), 'change', procedure(AE: TJSEvent)
+  begin
+    if FAutoAudition and (FSourceMode = 'song') then RunAuditionAsync;
+  end);
+  ListenTone(InputEl('pick-separation-depth'), 'input', procedure(AE: TJSEvent)
+  begin
+    FRig.PickSeparation := Clamp01(
+      StrToIntDef(InputEl('pick-separation-depth').value, 0) / 100.0);
+    FRig.Enabled := True;
+    FRig.PresetId := 'custom';
+    FRig.PresetLabel := 'Custom Rig';
+    NormalizeRoleToneRig(FRig);
+    FDryBypass := False;
+    SyncAllVisuals;
+  end);
+  ListenTone(InputEl('pick-separation-depth'), 'change', procedure(AE: TJSEvent)
+  begin
+    if FAutoAudition and (FSourceMode = 'song') then RunAuditionAsync;
+  end);
+  ListenTone(InputEl('tone-motion-depth'), 'input', procedure(AE: TJSEvent)
+  begin
+    FRig.ToneMotion := Clamp01(StrToIntDef(InputEl('tone-motion-depth').value, 100) / 100.0);
+    FRig.Enabled := True;
+    NormalizeRoleToneRig(FRig);
+    FDryBypass := False;
+    SyncAllVisuals;
+  end);
+  ListenTone(InputEl('tone-motion-depth'), 'change', procedure(AE: TJSEvent)
+  begin
+    if FAutoAudition and (FSourceMode = 'song') then RunAuditionAsync;
+  end);
+  ListenTone(InputEl('pitch-motion-depth'), 'input', procedure(AE: TJSEvent)
+  begin
+    FRig.PitchMotion := Clamp01(StrToIntDef(InputEl('pitch-motion-depth').value, 100) / 100.0);
+    FRig.Enabled := True;
+    NormalizeRoleToneRig(FRig);
+    FDryBypass := False;
+    SyncAllVisuals;
+  end);
+  ListenTone(InputEl('pitch-motion-depth'), 'change', procedure(AE: TJSEvent)
+  begin
+    if FAutoAudition and (FSourceMode = 'song') then RunAuditionAsync;
+  end);
   ListenTone(InputEl('tone-rig-auto-audition'), 'change', procedure(AE: TJSEvent)
   begin
     FAutoAudition := InputEl('tone-rig-auto-audition').checked;
@@ -1256,22 +1460,32 @@ end;
 
 procedure TStudioToneRigModal.OpenForRole(const ARole: Integer;
   const AJobId, AInstrumentId, AInstrumentCaption: String;
-  const APhysicalStrings, AHarmonicGuard: Boolean; const ACurrentRig: TRoleToneRig);
+  const APhysicalStrings, AHarmonicGuard: Boolean; const ACurrentRig: TRoleToneRig;
+  const AStartFrame: Double; const ACueLabel: String);
 const
   CRoleNames: array[0..2] of String = ('Bass', 'Chords / Harmony', 'Lead');
 var
   LModal: TJSElement;
+  LKind: TPhysicalInstrumentKind;
 begin
+  if not IsOpen then FReturnFocus := document.activeElement;
   StopAudition;
   FRole := Max(0, Min(2, ARole));
   FJobId := Trim(AJobId);
+  FStartFrame := AStartFrame;
+  FSongLabel := 'Song Excerpt';
+  if (FStartFrame >= 0) and (ACueLabel <> '') then FSongLabel := ACueLabel;
+  if El('btn-tone-src-song') <> nil then El('btn-tone-src-song').textContent := FSongLabel;
   FInstrumentId := Trim(AInstrumentId);
   FInstrumentCaption := IfThen(Trim(AInstrumentCaption) <> '', Trim(AInstrumentCaption), FInstrumentId);
   FPhysicalStrings := APhysicalStrings;
   FHarmonicGuard := AHarmonicGuard;
   FFamily := ClassifyInstrumentToneFamily(FInstrumentId);
+  FPhysicalVoice := FPhysicalStrings and TryMapRecipeIdToPhysicalKind(FInstrumentId, LKind);
   FRig := ACurrentRig;
   NormalizeRoleToneRig(FRig);
+  FPickSeparationSupported := SanitizePickSeparation(FInstrumentId,
+    FPhysicalStrings, FRig);
   FDryBypass := False;
   FSourceMode := IfThen(FJobId <> '', 'song', 'riff');
 
@@ -1280,17 +1494,23 @@ begin
   if El('tone-rig-sub') <> nil then
     El('tone-rig-sub').textContent :=
       CRoleNames[FRole] + ' · ' + FInstrumentCaption +
-      IfThen(FPhysicalStrings, ' · Physical Engine', ' · Studio Synth Engine');
+      IfThen(FPhysicalVoice, ' · Physical Engine', ' · Studio Synth Engine');
   if InputEl('tone-rig-auto-audition') <> nil then
     InputEl('tone-rig-auto-audition').checked := FAutoAudition;
 
   RenderPresets;
   RenderPedalboard;
-  SetAuditionStatus('Pick a preset or turn any knob, then click ▶ Audition Rig to hear real Pythian DSP.', False, False);
+  if FStartFrame >= 0 then
+    SetAuditionStatus('Audition Rig starts on your selected note. Change the sound and play again.')
+  else
+    SetAuditionStatus('Choose a sound, then use Audition Rig to hear it.');
 
   LModal := El('tone-rig-modal');
   if LModal <> nil then
+  begin
     LModal.removeAttribute('hidden');
+    if El('btn-tone-rig-play') <> nil then TJSHTMLElement(El('btn-tone-rig-play')).focus;
+  end;
 end;
 
 procedure TStudioToneRigModal.Close;
@@ -1301,6 +1521,11 @@ begin
   LModal := El('tone-rig-modal');
   if LModal <> nil then
     LModal.setAttribute('hidden', 'hidden');
+  if FReturnFocus <> nil then
+  begin
+    TJSHTMLElement(FReturnFocus).focus;
+    FReturnFocus := nil;
+  end;
 end;
 
 function TStudioToneRigModal.IsOpen: Boolean;

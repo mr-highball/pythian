@@ -1,6 +1,6 @@
 # Periodic pitch measurement and WAV-derived note learning
 
-[Home](../README.md) · [Tonal profiles](TONAL.md) · [WAV styles](WAVE-STYLE.md) · [Work](WORK.md)
+[Home](../README.md) · [Tonal profiles](TONAL.md) · [WAV styles](WAVE-STYLE.md)
 
 For multi-note recordings, reference timing and the predeclared evaluation
 protocol, see [recorded phrases](PHRASE-EVALUATION.md).
@@ -110,7 +110,7 @@ OUTPUT.json`. The directory contains the previously prepared
 `PSBassoon_C2_v1_rr1.wav` and `PSBassoon_A2_v1_rr1.wav`; reports retain their
 source hashes and exact window coordinates. All runs are terminal.
 
-This clears a timing prerequisite for [WAV-03-TIMBRE](history/MILESTONES-2026-10-29.md#wav-03-timbre),
+This clears a timing prerequisite for WAV-03-TIMBRE,
 not changing-pitch style admission. Automatic use still needs register ambiguity
 handling, declared event ownership and saved per-knot measurement policy; the
 current saved trajectory learner continues to require a declared fixed frequency.
@@ -576,7 +576,7 @@ cross-loads and checks the saved output. Evidence:
 `build/onset-duration-{stable,trunk,win64}/`, including `checks.log` and trunk
 `replay.log`. The full stable Win32 workflow passes (`full-build.log`,
 `full-status.log`); the final capability guard and valid replay additionally pass
-on all three targets in `final-boundary-checks.log`. [Work](WORK.md) records scope.
+on all three targets in `final-boundary-checks.log`. Work records scope.
 
 ### Duration generation
 
@@ -631,8 +631,8 @@ pass independent 1/3/6-cell prefix/whole/wrapped layouts, detached scope ownersh
 per-layer masks and selective state preservation. The recorded three-span example
 and controlled eight-span example pass every audible pitch, unknown/silence gate
 and clock check; selecting 750000-us tempo preserves performance and scales time
-by 3:2. Default sequence audio remains unchanged. Evidence and remaining temporal
-mapping limits are recorded in [the current work record](WORK.md).
+by 3:2. Default sequence audio remains unchanged. Temporal mapping limits remain
+outside this result.
 
 The [duration voice mode](INDEPENDENT-VOICES.md#measured-duration-driving-dependent-voices)
 now feeds saved pitch/kind/duration spans into the actual five-pass accompaniment

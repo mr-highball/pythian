@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.drum.cymbal;
 
@@ -66,6 +49,7 @@ type
     FCurrentOpen01: Double;
     FTargetOpen01: Double;
     FChokeTimerSec: Double;
+    FPhaseSpread, FFreeDamping: Double;
     FStickClickEnv: Double;
     FStickAttack01: Double;
     FSizzleEnv: Double;
@@ -92,6 +76,7 @@ type
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 const
@@ -118,7 +103,7 @@ begin
   FRngState := FRngState xor (FRngState shl 13);
   FRngState := FRngState xor (FRngState shr 17);
   FRngState := FRngState xor (FRngState shl 5);
-  Result := (Double(FRngState and $00FFFFFF) / Double($00800000)) - 1.0;
+  Result := (ToFloat64(FRngState and $00FFFFFF) / ToFloat64($00800000)) - 1.0;
 end;
 
 constructor TPhysicalBronzeCymbal.Create(const ASimRate: Integer;
@@ -130,7 +115,7 @@ var
 begin
   inherited Create;
   FSimRate := Max(24000, ASimRate);
-  FDt := 1.0 / Double(FSimRate);
+  FDt := 1.0 / ToFloat64(FSimRate);
   FRngState := ASeed xor $9E3779B9;
   if FRngState = 0 then FRngState := $2468ACE1;
 
@@ -150,7 +135,7 @@ begin
   if AKit = pcBrushedJazz then LBaseHz := LBaseHz * 0.90
   else if AKit = pcLiveRock then LBaseHz := LBaseHz * 0.92;
 
-  LNyq := Double(FSimRate) * 0.42;
+  LNyq := ToFloat64(FSimRate) * 0.42;
   for I := 0 to FModeCount - 1 do
   begin
     LJitter := 1.0 + 0.018 * NextWhiteNoise;
@@ -160,14 +145,14 @@ begin
       FModeCount := I;
       Break;
     end;
-    LFrac := Double(I) / Double(Max(1, FModeCount - 1));
+    LFrac := ToFloat64(I) / ToFloat64(Max(1, FModeCount - 1));
     FModes[I].Omega := 2.0 * Pi * LFreqHz;
     FModes[I].BaseDamp := (1.25 + 3.6 * LFrac) * (1.18 - 0.40 * ARig.CymbalSize01);
     FModes[I].ZoneWeight := LFrac;
     { Bell-shaped B20 acoustic radiation contour: rich 2.5..6.8 kHz bronze body with natural condenser air rolloff }
     LModeWeight := (0.62 + 0.58 * Exp(-Sqr((LFrac - 0.30) / 0.28))) *
       (1.0 - 0.46 * Power(LFrac, 1.35) * (1.0 - 0.58 * FBrightness01));
-    FModes[I].Gain := LModeWeight / Sqrt(Double(FModeCount));
+    FModes[I].Gain := LModeWeight / Sqrt(ToFloat64(FModeCount));
     FModes[I].Re := 0.0;
     FModes[I].Im := 0.0;
   end;
@@ -192,6 +177,8 @@ begin
   FCurrentOpen01 := 0.06;
   FTargetOpen01 := 0.06;
   FChokeTimerSec := 0.0;
+  FPhaseSpread := 0.0;
+  FFreeDamping := 0.0;
   FStickClickEnv := 0.0;
   FStickAttack01 := 0.0;
   FSizzleEnv := 0.0;
@@ -209,7 +196,9 @@ procedure TPhysicalBronzeCymbal.TriggerStrike(const AEvent: TDrumStrikeEvent;
 var
   I: Integer;
   V, LRad, LZoneMatch, LExc, LPhase: Double;
+  LCrash: Boolean;
 begin
+  LCrash := (AEvent.Piece = pkRide) and (AEvent.MidiNote = PhysicalCrashNote);
   V := Max(0.06, Min(1.0, AEvent.EffectiveVelocity01));
   LRad := AEvent.StrikeRadius01;
 
@@ -236,6 +225,8 @@ begin
     Exit;
   end;
 
+  { A ride or crash is on its own stand, independent of pedal tension. }
+  FFreeDamping := 0.0;
   { Physical Hi-Hat clutch target & immediate choke clamping }
   if AEvent.Piece = pkOpenHat then
   begin
@@ -254,15 +245,35 @@ begin
   end
   else if AEvent.Piece = pkRide then
   begin
-    FTargetOpen01 := 0.78;
-    FCurrentOpen01 := 0.78;
+    { A freely swinging edge strike excites a longer, more diffuse wash
+      than the stick on the ride bow. }
+    FFreeDamping := IfThen(LCrash, 1.95 - 0.45 * FWash01, 3.2 - 0.6 * FWash01);
+    FChokeTimerSec := 0.0;
+    FTargetOpen01 := IfThen(LCrash, 0.90, 0.78);
+    FCurrentOpen01 := FTargetOpen01;
   end;
+
+  { Approximate an unresolved band of neighbouring resonances at each mode.
+    A uniform phase step has variance spread^2/3. Scaling by sqrt(dt) keeps
+    the bandwidth independent of oversampling. A bow hit has a narrower
+    spectrum than a loose clutch or an edge strike. }
+  if LCrash then
+    FPhaseSpread := Sqrt(6.0 * Pi * 220.0 * FDt)
+  else if AEvent.Piece = pkRide then
+    FPhaseSpread := Sqrt(6.0 * Pi * 64.0 * FDt)
+  else if AEvent.Piece = pkOpenHat then
+    FPhaseSpread := Sqrt(6.0 * Pi * 145.0 * FDt)
+  else
+    FPhaseSpread := 0.0;
 
   { Excite coupled-form bronze plate modes continuously with randomized modal phase }
   for I := 0 to FModeCount - 1 do
   begin
     LZoneMatch := 1.0 - Abs(FModes[I].ZoneWeight - (0.38 + 0.52 * LRad)) * 0.45;
     LExc := V * LZoneMatch * (0.34 + 0.24 * Abs(NextWhiteNoise)) * (0.75 + 0.50 * ARig.HatBrightness01);
+    if LCrash then LExc := LExc * 0.36
+    else if AEvent.Piece = pkOpenHat then LExc := LExc * 0.56
+    else if AEvent.Piece = pkRide then LExc := LExc * 0.69;
     LPhase := NextWhiteNoise * Pi;
     FModes[I].Re := FModes[I].Re + LExc * Cos(LPhase);
     FModes[I].Im := FModes[I].Im + LExc * Sin(LPhase);
@@ -271,7 +282,9 @@ begin
   { Smooth wooden/nylon tip ping (0.7 ms finite stick contact rise avoids sample-0 spikes!) + bronze sizzle }
   FStickClickEnv := V * (0.14 + 0.16 * AEvent.BeaterHardness01);
   FStickAttack01 := 0.0;
-  if AEvent.Piece = pkOpenHat then
+  if LCrash then
+    FSizzleEnv := Min(0.95, FSizzleEnv * 0.35 + V * (0.64 + 0.30 * FWash01))
+  else if AEvent.Piece = pkOpenHat then
     FSizzleEnv := Min(0.95, FSizzleEnv * 0.35 + 0.72 * V * (0.55 + 0.45 * FWash01))
   else
     FSizzleEnv := Min(0.72, FSizzleEnv * 0.22 + 0.52 * V);
@@ -280,7 +293,7 @@ end;
 function TPhysicalBronzeCymbal.StepSample(out AOverheadSample: Double): Double;
 var
   I: Integer;
-  LOpenRate, LDampMult, LDamp, LC, LS, LNewRe, LNewIm, LLowEnergy, LSum, LAuxSum: Double;
+  LAngle, LSpread, LOpenRate, LDampMult, LDamp, LC, LS, LNewRe, LNewIm, LLowEnergy, LSum, LAuxSum: Double;
   LNoise, LSizBand, LClick, LSizzle, LNonlin, LPlateHp, LAlphaLp, LAlphaHp: Double;
 begin
   { Smooth physical hi-hat clutch openness }
@@ -290,18 +303,25 @@ begin
   FCurrentOpen01 := FCurrentOpen01 + (FTargetOpen01 - FCurrentOpen01) * Min(1.0, LOpenRate * FDt);
 
   { Closed hat clamps damping tightly (~35..60 ms chick); open hat blooms lushly }
-  LDampMult := (1.0 - FCurrentOpen01) * (12.0 + 13.0 * FTightness01) + FCurrentOpen01 * (0.85 - 0.25 * FWash01);
+  if FFreeDamping > 0.0 then
+    LDampMult := FFreeDamping
+  else
+    LDampMult := (1.0 - FCurrentOpen01) * (12.0 + 13.0 * FTightness01) + FCurrentOpen01 * (0.85 - 0.25 * FWash01);
   if FChokeTimerSec > 0.0 then
     LDampMult := LDampMult * 4.2;
 
   { Step coupled-form B20 bronze modal plate + cubic von Karman shimmer transfer }
+  LSpread := FPhaseSpread * Min(1.0, 0.5 + 4.0 * FSizzleEnv);
   LLowEnergy := 0.0;
   LSum := 0.0;
   for I := 0 to FModeCount - 1 do
   begin
     LDamp := Exp(-FModes[I].BaseDamp * LDampMult * FDt);
-    LC := Cos(FModes[I].Omega * FDt);
-    LS := Sin(FModes[I].Omega * FDt);
+    LAngle := FModes[I].Omega * FDt;
+    if LSpread > 0.0 then
+      LAngle := LAngle + LSpread * (0.6 + 0.9 * FModes[I].ZoneWeight) * NextWhiteNoise;
+    LC := Cos(LAngle);
+    LS := Sin(LAngle);
     LNewRe := LDamp * (LC * FModes[I].Re - LS * FModes[I].Im);
     LNewIm := LDamp * (LS * FModes[I].Re + LC * FModes[I].Im);
     if (I >= 6) and (LLowEnergy > 1e-4) then
@@ -370,8 +390,13 @@ begin
     { Acoustic bronze air-gap sizzle sits smoothly inside 2.6..8.5 kHz with controlled crest }
     LSizzle := FastTanh(FSizzleEnv * FStickAttack01 * LSizBand * (1.55 + 0.55 * Min(1.0, Abs(LPlateHp))) *
       (0.70 + 0.36 * FBrightness01));
-    FSizzleEnv := FSizzleEnv * Exp(-(IfThen(FChokeTimerSec > 0.0, 95.0,
-      (1.0 - FCurrentOpen01) * (18.0 + 16.0 * FTightness01) + FCurrentOpen01 * (1.9 + 1.9 * (1.0 - FWash01)))) * FDt);
+    if FFreeDamping > 0.0 then
+      LDamp := FFreeDamping * 1.65
+    else if FChokeTimerSec > 0.0 then
+      LDamp := 95.0
+    else
+      LDamp := (1.0 - FCurrentOpen01) * (18.0 + 16.0 * FTightness01) + FCurrentOpen01 * (1.9 + 1.9 * (1.0 - FWash01));
+    FSizzleEnv := FSizzleEnv * Exp(-LDamp * FDt);
   end;
 
   { Closed hats sit musically behind snare/guitars (~-14..-17 dBFS peak); open hats bloom warmly! }

@@ -1,7 +1,6 @@
 # Persisted joint acoustic/activity models
 
-[Home](../README.md) · [Joint generation](JOINT.md) · [Corpus format](CORPUS.md) ·
-[Articulation](ARTICULATION.md) · [Work](WORK.md)
+[Home](../README.md) · [Joint generation](JOINT.md) · [Corpus format](CORPUS.md) · [Articulation](ARTICULATION.md)
 
 ## Train once, reuse the actual paired model
 

@@ -1,7 +1,6 @@
 # Filters, dynamics and effect chains
 
-[Home](../README.md) · [Sources](SOURCES.md) · [Modulation](MODULATION.md) ·
-[Bus routing](BUSES.md) · [Work](WORK.md)
+[Home](../README.md) · [Sources](SOURCES.md) · [Modulation](MODULATION.md) · [Bus routing](BUSES.md)
 
 ## Shared effects catalog
 
@@ -42,7 +41,7 @@ the recipe's original start/end frames exclude the appended tail. Eight stages,
 enforced. Delay history is bounded by 2,030 ms per channel per active stage
 (under 50 MB for eight stages at Studio's maximum 192 kHz); rendering uses
 2,048-frame blocks. No full-output buffer or additional recording is allocated.
-Qualification is owned by [studio_15](TODO/DONE/NS-6_studio_15.md).
+Qualification is owned by studio_15.
 
 ## Biquad filtering
 
@@ -250,7 +249,7 @@ Final `effects.wav` has 288000 frames and SHA256
 `b70a06ffa11df7fc4d146c19d6b5296fd4e45d5832d880c9073ee35c02d77db1`.
 PCM peak in each channel is 0.8912658691 after quantization.
 Combined-file metrics are in `build/effects-metrics.json`.
-The later [bounded stereo-speaker review](SYNTHESIS-QUALITY.md#ns-2-synthesis-quality-02-matrix)
+The later [bounded stereo-speaker review](SYNTHESIS-QUALITY.md#finite-processing-matrix)
 judged this complete dry/processed example good at its declared settings.
 Legacy synthesis retains SHA256
 `07094fc2d977c43a0d96242b93bdb6ee4c806da7d9bfe1da6a40fa2351fcb3f9`.

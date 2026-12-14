@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.performer.bowed;
 
@@ -53,6 +36,7 @@ type
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 function BowPlanRand01(var AState: Cardinal): Double; inline;
@@ -112,8 +96,8 @@ begin
     LBestCost := 1e12;
     for S := 0 to SCount - 1 do
     begin
-      LFret := Double(LTargetMidi - FProfile.Strings[S].OpenMidiNote);
-      if (LFret < 0.0) or (LFret > Double(FProfile.Strings[S].MaxFret)) then Continue;
+      LFret := ToFloat64(LTargetMidi - FProfile.Strings[S].OpenMidiNote);
+      if (LFret < 0.0) or (LFret > ToFloat64(FProfile.Strings[S].MaxFret)) then Continue;
       LCost := Abs(LFret - LHandPos) * 1.1;
       { Prefer slightly warmer stopped notes over brittle open strings in expressive melody }
       if (LFret < 0.5) and (S > 0) and (ANotes[I].Expressive01 > 0.35) then
@@ -130,8 +114,8 @@ begin
       end;
     end;
 
-    LFret := Max(0.0, Min(Double(FProfile.Strings[LBestS].MaxFret),
-      Double(LTargetMidi - FProfile.Strings[LBestS].OpenMidiNote)));
+    LFret := Max(0.0, Min(ToFloat64(FProfile.Strings[LBestS].MaxFret),
+      ToFloat64(LTargetMidi - FProfile.Strings[LBestS].OpenMidiNote)));
 
     LEv := Default(TStringGestureEvent);
     LEv.StartFrame := ANotes[I].StartFrame;
@@ -142,8 +126,8 @@ begin
     LEv.SlideFromFret := -1.0;
     LEv.Velocity01 := Max(0.12, Min(1.0, ANotes[I].Velocity01));
 
-    LNoteDurSec := Double(LEv.EndFrame - LEv.StartFrame) / Double(FSampleRate);
-    LGapSec := Double(LEv.StartFrame - LLastEnd) / Double(FSampleRate);
+    LNoteDurSec := ToFloat64(LEv.EndFrame - LEv.StartFrame) / ToFloat64(FSampleRate);
+    LGapSec := ToFloat64(LEv.StartFrame - LLastEnd) / ToFloat64(FSampleRate);
 
     { Decide bow direction & articulation: spiccato vs legato slur vs détaché alternation }
     if ANotes[I].Staccato01 >= 0.65 then

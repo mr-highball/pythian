@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 program pythian.tests.wfc.evolution;
@@ -370,7 +353,8 @@ procedure RunStreamWithEvolution(const AStarter: TInstrumentalStarter;
   const AEvolutionSteps: Integer; const ASeed: Cardinal;
   const AMusicSeconds: Integer;
   out AReport: TWfcEvolutionReport; out ASamples: TAudioSamples;
-  out ATotalCells: Int64; out ADecisionFrames: Int64; out ALimbCollisions: Integer);
+  out ATotalCells: Int64; out ADecisionFrames: Int64; out ALimbCollisions: Integer;
+  const APinBar: Integer = -1);
 const
   CSr = 8000;
 var
@@ -403,6 +387,12 @@ begin
     LOpts.AcousticProfile := LProf;
     LOpts.LearnedProduction := MakeRichLearnedCorpus;
     LOpts.EvolutionSteps := AEvolutionSteps;
+    if APinBar >= 0 then
+    begin
+      SetLength(LOpts.ProductionPins, 1);
+      LOpts.ProductionPins[0].BarIndex := APinBar;
+      LOpts.ProductionPins[0].FeelToken := 'feel_steady';
+    end;
     LOpts.Tonic := 0;
     LOpts.TonicBias := 0;
 
@@ -438,6 +428,10 @@ begin
     LProdPlan := LStream.CopyProductionPlan;
     for B := 0 to High(LProdPlan.Bars) do
     begin
+      Require(LProdPlan.Bars[B].Pinned = (APinBar = B),
+        Format('Evo=%d bar %d leaked or lost an operator pin', [AEvolutionSteps, B]));
+      if APinBar = B then
+        Require(LProdPlan.Bars[B].Feel = pfkSteady, 'Evolution replaced a pinned feel');
       if LProdPlan.Bars[B].DrumPhrase in [dprFillLight, dprFillBig] then
         Require(LProdPlan.Bars[B].GroovePattern in [pgkFill0, pgkFill1],
           Format('Evo=%d bar %d fill drum_phrase (%s) must use gp_fill_* (got %s)',
@@ -560,6 +554,7 @@ begin
     LPeak := MeasurePeakAndFinite(LSmp6, LFinite);
     Require(LFinite and (LPeak > 0.01) and (LPeak <= 1.05), Format('Evo=6 audio finite and bounded (peak=%.3f)', [LPeak]));
 
+    RunStreamWithEvolution(LStarter, 2, 202612, 8, LRep6, LSmp6, LCells6, LFrm6, LLimb6, 2);
     WriteLn(Format('  PASS Test 3 (Evo1: %d holes/%d mut %dms; Evo3: %d holes/%d mut G2=%d G3=%d G4=%d %dms; Evo6: %d holes/%d mut %dms)',
       [LRep1.TotalHolesSolved, LRep1.TotalCellsMutated, LRep1.ElapsedMs,
        LRep3A.TotalHolesSolved, LRep3A.TotalCellsMutated, LRep3A.Graph2BarsMutated, LRep3A.Graph3PhrasesMutated, LRep3A.Graph4BarsMutated, LRep3A.ElapsedMs,

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.synth;
 
@@ -137,6 +120,7 @@ type
     FRight: Double;
     FCutoff: Double;
     FCutoffMult: Double;
+    FMotionCutoff, FStagedCutoff: TAutomationCurve;
     FNoteOff: Boolean;
     FFailed: Boolean;
     procedure Initialize(const ASampleRate: Integer; const ATone: TTone;
@@ -150,6 +134,11 @@ type
     constructor CreatePrepared(const ASampleRate: Integer; const ATone: TTone;
       const AGateFrames, AFrameCount: Int64);
     destructor Destroy; override;
+    { Linear offsets relative to the patch's minimum low-pass cutoff.
+      Frames are local to this update. Returns additional reserved work.
+      Finish before rendering. Discard on a failed batch. }
+    function StageLowPass(const AOffsets: TAutomationPoints): Integer;
+    procedure FinishLowPass(const APublish: Boolean);
     procedure Release;
     function ReadFrame(out ALeft, ARight: Double): Boolean;
     property Frame: Int64 read FFrame;
@@ -443,7 +432,7 @@ function SynthFrameCost(const AVoice: TSynthVoice; const ASampleRate: Integer): 
     if ACurve <> nil then
     begin
       { Match the gate-envelope convention. Depth includes the bounded point
-        lookup or LFO leaf and every affine evaluation, not CPU cycles. }
+        lookup or LFO leaf and each affine or point-offset layer. }
       Result := 16 * ACurve.Depth;
     end;
   end;
@@ -673,6 +662,8 @@ begin
   FFilter.Free;
   FSource.Free;
   FOscillator.Free;
+  FStagedCutoff.Free;
+  FMotionCutoff.Free;
   FTone.Voice.Automation.CutoffHz.Free;
   FTone.Voice.Automation.Pan.Free;
   FTone.Voice.Automation.GainMultiplier.Free;
@@ -684,6 +675,87 @@ end;
 function TPlayingTone.GetFinished: Boolean;
 begin
   Result := FFrame >= FFrameCount;
+end;
+
+function TPlayingTone.StageLowPass(const AOffsets: TAutomationPoints): Integer;
+var
+  LBase: TAutomationCurve;
+  LPoints: TAutomationPoints;
+  LMin, LMax, LScale, LConstant, LDelta: Double;
+  I: Integer;
+begin
+  Result := 0;
+  if FStagedCutoff <> nil then
+    raise EAudio.Create('A filter change is already staged');
+  if FFailed then raise EAudio.Create('Failed voice cannot be reused');
+  if (Length(AOffsets) = 0) or (FFrame >= FGateFrames) then Exit;
+  case FTone.Voice.FilterModel of
+    vfmOnePole: if FTone.Voice.FilterKind <> fkLowPass then Exit;
+    vfmBiquad: if FTone.Voice.BiquadKind <> bkLowPass then Exit;
+    vfmSvf: if FTone.Voice.SvfKind <> svfLowPass then Exit;
+    vfmLadder: ;
+  end;
+  if Length(AOffsets) > MaximumAutomationPoints then
+    raise EAudio.Create('Too many low-pass control points');
+  LDelta := 0;
+  for I := 0 to High(AOffsets) do
+  begin
+    RequireFinite(AOffsets[I].Value, 'Relative cutoff offset');
+    if (AOffsets[I].Frame < 0) or (AOffsets[I].Frame > Int64(FSampleRate) * 86400) or
+       ((I > 0) and (AOffsets[I].Frame <= AOffsets[I-1].Frame)) or
+       (AOffsets[I].Transition <> atLinear) or (Abs(AOffsets[I].Value) > MaximumAutomationMagnitude) then
+      raise EAudio.Create('Invalid linear low-pass gesture');
+    LDelta := Max(LDelta, Abs(AOffsets[I].Value));
+  end;
+  if LDelta = 0 then Exit;
+  { Use the immutable patch each time. A new gesture replaces the prior
+    gesture, while the original cutoff sweep keeps its note clock. }
+  LBase := FTone.Voice.Automation.CutoffHz;
+  if LBase = nil then
+  begin
+    LConstant := FTone.Voice.CutoffHz;
+    LMin := LConstant;
+    LMax := LConstant;
+  end
+  else
+  begin
+    LConstant := 0;
+    LMin := LBase.Minimum;
+    LMax := LBase.Maximum;
+  end;
+  LScale := Min(0.5 * LMin, Min(LMin - FSampleRate * MinimumBiquadFrequencyRatio,
+    0.44 * FSampleRate - LMax));
+  if LScale <= 0 then Exit;
+  if LDelta > LScale / LMin then LScale := LScale / LDelta
+  else LScale := LMin;
+
+  LPoints := Copy(AOffsets);
+  for I := 0 to High(LPoints) do
+  begin
+    Inc(LPoints[I].Frame, FFrame);
+    LPoints[I].Value := LConstant + LScale * AOffsets[I].Value;
+  end;
+  if (FFrame > 0) and (FMotionCutoff <> nil) and (LPoints[0].Frame = FFrame) then
+  begin
+    { Meet the old curve exactly at a new boundary. }
+    LPoints[0].Value := FMotionCutoff.ValueAt(FFrame);
+    if LBase <> nil then LPoints[0].Value := LPoints[0].Value - LBase.ValueAt(FFrame);
+  end;
+  FStagedCutoff := TAutomationCurve.CreateWithOffsets(LBase, LPoints);
+  if FMotionCutoff = nil then Result := 16;
+end;
+
+procedure TPlayingTone.FinishLowPass(const APublish: Boolean);
+begin
+  if FStagedCutoff = nil then Exit;
+  if APublish then
+  begin
+    FMotionCutoff.Free;
+    FMotionCutoff := FStagedCutoff;
+    FHasAnyAutomation := True;
+  end
+  else FStagedCutoff.Free;
+  FStagedCutoff := nil;
 end;
 
 procedure TPlayingTone.Release;
@@ -723,6 +795,7 @@ function TPlayingTone.ReadValues(out AValue, ARightValue, ALeftPan, ARightPan: D
 var
   LFrequency: Double;
   LNextCutoff: Double;
+  LCutoff: TAutomationCurve;
   LPan: Double;
   LSourceLeft: Double;
   LSourceRight: Double;
@@ -752,9 +825,11 @@ begin
       if FTone.Voice.Automation.PitchCents <> nil then
         LFrequency := FrequencyWithCents(LFrequency,
           FTone.Voice.Automation.PitchCents.ValueAt(FFrame));
-      if FTone.Voice.Automation.CutoffHz <> nil then
+      LCutoff := FMotionCutoff;
+      if LCutoff = nil then LCutoff := FTone.Voice.Automation.CutoffHz;
+      if LCutoff <> nil then
       begin
-        LNextCutoff := EffectiveToneCutoff(FTone.Voice.Automation.CutoffHz.ValueAt(FFrame),
+        LNextCutoff := EffectiveToneCutoff(LCutoff.ValueAt(FFrame),
           FCutoffMult, FSampleRate, FTone.Voice.FilterModel);
         if LNextCutoff <> FCutoff then
         begin

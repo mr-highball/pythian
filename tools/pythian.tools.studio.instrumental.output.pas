@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.instrumental.output;
 {$mode delphi}
@@ -28,7 +11,7 @@ unit pythian.tools.studio.instrumental.output;
 interface
 
 uses fpjson, pythian.audio, pythian.bus, pythian.dynamics, pythian.mix.recipe,
-  pythian.wave.stream,
+  pythian.wave.stream, pythian.phys.types, pythian.phys.render, pythian.phys.drum.render,
   pythian.acoustic.profile, pythian.fx.sends, pythian.wfc.production,
   pythian.tools.listen.assets, pythian.progress;
 
@@ -41,6 +24,10 @@ const
 
 type
   TStudioStemBuses = array[0..5] of Integer;
+  TStudioMixBar = record
+    CutoffScale: Double;
+    Fx: TDynamicFxBarTarget;
+  end;
   { One shared graph and bounded PCM sinks. Tracks <=10m retain mix + 6 stems;
     marathon streaming tracks (>10m, up to 24h) stream Master-Only to save 85%
     disk I/O while keeping full 6-bus DSP & hot-loaded dynamic mix in RAM. }
@@ -63,7 +50,16 @@ type
     { Opt-in macro-arc continuous filter sweep, kick-to-bass/pad sidechain ducking
       & Graph 2 Pass 3 per-stem isolated parallel dynamic FX send rack }
     FDynamicEnabled: Boolean;
-    FDynamicPlan: TProductionPlan;
+    FMixBars: array of TStudioMixBar;
+    FRecordedBars, FRecordedArc: TJSONArray;
+    FLastArcTarget: Double;
+    FReplayArc: array of record
+      FirstFrame: Int64;
+      Target: Double;
+    end;
+    FArcGain: TGainSmoother;
+    FArcCursor: Integer;
+    FArcPosition: Int64;
     FWindowStartBar: Int64;
     FDynamicProfile: TAcousticProfile;
     FFramesPerBar: Int64;
@@ -83,7 +79,10 @@ type
     FBaseLeadCutoffHz: Double;
     FBypassFilterSweep: Boolean;
     procedure AssignBarStartFrames(const ABarStartFrames: array of Int64);
-    function BuildBarFxTarget(const ABar: TProductionBarPlan): TDynamicFxBarTarget;
+    procedure LoadMixBars(const APlan: TProductionPlan);
+    procedure StartDynamicMix(const AProfile: TAcousticProfile);
+    function BuildBarFxTarget(const ABar: TProductionBarPlan;
+      const AProfile: TAcousticProfile): TDynamicFxBarTarget;
     procedure WriteMasterBlock(const ASamples: TAudioSamples);
     procedure DrainMasterTruePeak;
   public
@@ -96,6 +95,12 @@ type
       const AFrames: Int64; const ALevels: TJSONArray; const ASeed: Cardinal;
       const AMix: TStemMixRecipe; const ACleanParts: TPartMixRecipes); overload;
     destructor Destroy; override;
+    procedure RecordArcTarget(const AFrame: Int64; const ATarget: Double);
+    procedure SaveProductionPlayback(const AMeta: TJSONObject);
+    function RestoreProductionPlayback(const AMeta: TJSONObject;
+      const AProfile: TAcousticProfile; const AFrames: Int64): Boolean;
+    function ApplyReplayArc(const AMaster: TAudioSamples;
+      const AStems: TBusSampleBlocks): Single;
     procedure ConfigureDynamicMix(const APlan: TProductionPlan;
       const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
       const ABaseTempoUs: Integer = 500000); overload;
@@ -137,9 +142,16 @@ procedure AdmitStudioInstrumentalOutputFrames(const ACatalogRoot: String;
   const AMusicFrames: Int64; const ATailFrames: Int64 = -1;
   const ASampleRate: Integer = 0);
 
+{ Encode the players that rendered the stems, including paired voices.
+  The configured role or recipe alone need not identify those players. }
+function EncodeStudioPhysicalPerformance(const ARoles: TJSONArray;
+  const AResults: TPhysicalRoleRenderResults; const ADrums: TPhysicalDrumRenderResult;
+  const AStringsEnabled, ARendered, ADrumsEnabled: Boolean;
+  const AQuality: TPhysicalQualityTier; const ASampleRate: Integer): TJSONObject;
+
 implementation
 
-uses Classes, SysUtils,
+uses Classes, SysUtils, pythian.percussion,
   {$IFDEF MSWINDOWS}Windows,{$ENDIF}
   {$IFDEF UNIX}Unix, BaseUnix,{$ENDIF}
   Math, pythian.effects, pythian.effects.catalog, pythian.effects.rack,
@@ -147,6 +159,68 @@ uses Classes, SysUtils,
 
 const
   CPartNames: array[0..5] of String = ('Bass', 'Harmony', 'Lead', 'Kick', 'Snare', 'Hat');
+
+function EncodeStudioPhysicalPerformance(const ARoles: TJSONArray;
+  const AResults: TPhysicalRoleRenderResults; const ADrums: TPhysicalDrumRenderResult;
+  const AStringsEnabled, ARendered, ADrumsEnabled: Boolean;
+  const AQuality: TPhysicalQualityTier; const ASampleRate: Integer): TJSONObject;
+var
+  LQuality, LRoleName: String;
+  LRate, I, J: Integer;
+  LRoles, LPlayers: TJSONArray;
+  LRole, LPlayer, LKit: TJSONObject;
+  LVoice: TPhysicalPlayerInfo;
+begin
+  case AQuality of
+    pqtDraft:    begin LQuality := 'draft';    LRate := ASampleRate; end;
+    pqtLuthiery: begin LQuality := 'luthiery'; LRate := ASampleRate * 4; end;
+  else             begin LQuality := 'studio';   LRate := ASampleRate * 2; end;
+  end;
+  Result := TJSONObject.Create(['enabled', AStringsEnabled, 'active', ARendered,
+    'quality', LQuality, 'sim_rate_hz', LRate]);
+  try
+    LRoles := TJSONArray.Create;
+    Result.Add('roles', LRoles);
+    for I := 0 to High(AResults) do
+      if AResults[I].Active then
+      begin
+        LRoleName := IntToStr(I);
+        if I < ARoles.Count then LRoleName := ARoles.Objects[I].Get('name', LRoleName);
+        LRole := TJSONObject.Create(['role', LRoleName, 'notes', AResults[I].NoteCount,
+          'rigs', AResults[I].RigCount, 'rms', Round(AResults[I].RmsLevel * 10000) / 10000,
+          'peak', Round(AResults[I].PeakLevel * 10000) / 10000, 'instruments', AResults[I].Summary]);
+        LRoles.Add(LRole);
+        LPlayers := TJSONArray.Create;
+        LRole.Add('players', LPlayers);
+        for J := 0 to High(AResults[I].Players) do
+        begin
+          LVoice := AResults[I].Players[J];
+          LPlayer := TJSONObject.Create(['instrument', LVoice.InstrumentId,
+            'notes', LVoice.NoteCount, 'paired', LVoice.Partner]);
+          LPlayers.Add(LPlayer);
+          if LVoice.Amplified then
+          begin
+            LPlayer.Add('amp_gain_db', Round(LVoice.InputGainDb * 10) / 10);
+            LPlayer.Add('direct_low_pct', Round(LVoice.DirectLowMix * 100));
+          end;
+        end;
+      end;
+    LKit := TJSONObject.Create(['enabled', ADrumsEnabled, 'active', ADrums.Active]);
+    Result.Add('drums', LKit);
+    if ADrums.Active then
+    begin
+      LKit.Add('engine_mode', ADrums.EngineMode);
+      LKit.Add('kit', PercussionCharacterKey(ADrums.KitCharacter));
+      LKit.Add('hits', ADrums.HitCount);
+      LKit.Add('sim_rate_hz', ADrums.SimRateHz);
+      LKit.Add('human_feel_pct', ADrums.HumanFeelPct);
+      LKit.Add('summary', ADrums.Summary);
+    end;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
 
 procedure ApplyPartLevelScale(var APart: TPartMixRecipe; const ALevelPct: Double);
 var
@@ -495,15 +569,181 @@ begin
     FBarStartFrames[I] := ABarStartFrames[I];
 end;
 
+{ Save the targets that actually reached the mixer, including the first frame
+  after a chapter swap. The graph shown in Studio rounds many of these values. }
+function EncodeMixBar(const AFrame: Int64; const ABar: TStudioMixBar): TJSONObject;
+begin
+  Result := TJSONObject.Create(['frame', AFrame, 'cutoff_scale', ABar.CutoffScale]);
+  Result.Add('harmony_bloom_send', ABar.Fx.HarmonyBloomSend);
+  Result.Add('lead_bloom_send', ABar.Fx.LeadBloomSend);
+  Result.Add('bloom_duck_depth', ABar.Fx.BloomDuckDepth);
+  Result.Add('bloom_shimmer', ABar.Fx.BloomShimmer);
+  Result.Add('harmony_echo_send', ABar.Fx.HarmonyEchoSend);
+  Result.Add('lead_echo_send', ABar.Fx.LeadEchoSend);
+  Result.Add('echo_feedback', ABar.Fx.EchoFeedback);
+  Result.Add('echo_delay_seconds', ABar.Fx.EchoDelaySeconds);
+  Result.Add('harmony_chorus_send', ABar.Fx.HarmonyChorusSend);
+  Result.Add('lead_chorus_send', ABar.Fx.LeadChorusSend);
+  Result.Add('harmony_phaser_send', ABar.Fx.HarmonyPhaserSend);
+  Result.Add('lead_phaser_send', ABar.Fx.LeadPhaserSend);
+  Result.Add('stereo_width', ABar.Fx.StereoWidth);
+  Result.Add('snare_hall_send', ABar.Fx.SnareHallSend);
+  Result.Add('hat_air_send', ABar.Fx.HatAirSend);
+  Result.Add('snare_gate_amount', ABar.Fx.SnareGateAmount);
+  Result.Add('wet_master_gain', ABar.Fx.WetMasterGain);
+  Result.Add('sidechain_pump_depth', ABar.Fx.SidechainPumpDepth);
+end;
+
+procedure TStudioInstrumentalOutput.RecordArcTarget(const AFrame: Int64; const ATarget: Double);
+begin
+  if (FRecordedArc = nil) or ((FRecordedArc.Count > 0) and (FLastArcTarget = ATarget)) then Exit;
+  FRecordedArc.Add(TJSONObject.Create(['frame', AFrame, 'gain', ATarget]));
+  FLastArcTarget := ATarget;
+end;
+
+procedure TStudioInstrumentalOutput.SaveProductionPlayback(const AMeta: TJSONObject);
+var
+  LObject: TJSONObject;
+begin
+  if (FRecordedBars = nil) or (FRecordedBars.Count = 0) or (FRecordedArc.Count = 0) then Exit;
+  LObject := TJSONObject.Create(['format', 'pythian.studio.production.playback.v1',
+    'sample_rate', FSampleRate, 'frames', FProcessedFrames]);
+  AMeta.Add('production_playback', LObject);
+  LObject.Add('bars', FRecordedBars);
+  FRecordedBars := nil;
+  LObject.Add('arc', FRecordedArc);
+  FRecordedArc := nil;
+end;
+
+function PlaybackNumber(const ARow: TJSONObject; const AField: String;
+  const AMinimum, AMaximum: Double): Double;
+begin
+  if (ARow.Find(AField) = nil) or (ARow.Find(AField).JSONType <> jtNumber) then
+    raise EAudio.Create('Missing production playback value ' + AField);
+  Result := ARow.Floats[AField];
+  if IsNan(Result) or IsInfinite(Result) or (Result < AMinimum) or (Result > AMaximum) then
+    raise EAudio.Create('Invalid production playback value ' + AField);
+end;
+
+function DecodeMixBar(const ARow: TJSONObject): TStudioMixBar;
+begin
+  Result.CutoffScale := PlaybackNumber(ARow, 'cutoff_scale', 0.45, 1.60);
+  Result.Fx.HarmonyBloomSend := PlaybackNumber(ARow, 'harmony_bloom_send', 0, 1);
+  Result.Fx.LeadBloomSend := PlaybackNumber(ARow, 'lead_bloom_send', 0, 1);
+  Result.Fx.BloomDuckDepth := PlaybackNumber(ARow, 'bloom_duck_depth', 0, 1);
+  Result.Fx.BloomShimmer := PlaybackNumber(ARow, 'bloom_shimmer', 0, 1);
+  Result.Fx.HarmonyEchoSend := PlaybackNumber(ARow, 'harmony_echo_send', 0, 1);
+  Result.Fx.LeadEchoSend := PlaybackNumber(ARow, 'lead_echo_send', 0, 1);
+  Result.Fx.EchoFeedback := PlaybackNumber(ARow, 'echo_feedback', 0, 0.75);
+  Result.Fx.EchoDelaySeconds := PlaybackNumber(ARow, 'echo_delay_seconds', 0.06, 1.50);
+  Result.Fx.HarmonyChorusSend := PlaybackNumber(ARow, 'harmony_chorus_send', 0, 1);
+  Result.Fx.LeadChorusSend := PlaybackNumber(ARow, 'lead_chorus_send', 0, 1);
+  Result.Fx.HarmonyPhaserSend := PlaybackNumber(ARow, 'harmony_phaser_send', 0, 1);
+  Result.Fx.LeadPhaserSend := PlaybackNumber(ARow, 'lead_phaser_send', 0, 1);
+  Result.Fx.StereoWidth := PlaybackNumber(ARow, 'stereo_width', 0.5, 1.6);
+  Result.Fx.SnareHallSend := PlaybackNumber(ARow, 'snare_hall_send', 0, 1);
+  Result.Fx.HatAirSend := PlaybackNumber(ARow, 'hat_air_send', 0, 1);
+  Result.Fx.SnareGateAmount := PlaybackNumber(ARow, 'snare_gate_amount', 0, 1);
+  Result.Fx.WetMasterGain := PlaybackNumber(ARow, 'wet_master_gain', 0, 1.25);
+  Result.Fx.SidechainPumpDepth := PlaybackNumber(ARow, 'sidechain_pump_depth', 0, 1);
+end;
+
+function TStudioInstrumentalOutput.RestoreProductionPlayback(const AMeta: TJSONObject;
+  const AProfile: TAcousticProfile; const AFrames: Int64): Boolean;
+var
+  LObject: TJSONObject;
+  LBars, LArc: TJSONArray;
+  I: Integer;
+  function EventFrame(const AEvents: TJSONArray; const AIndex: Integer): Int64;
+  begin
+    Result := AEvents.Objects[AIndex].Int64s['frame'];
+    if (Result < 0) or (Result >= AFrames) or
+       ((AIndex = 0) and (Result <> 0)) or
+       ((AIndex > 0) and (Result <= AEvents.Objects[AIndex - 1].Int64s['frame'])) then
+      raise EAudio.Create('Invalid production playback event clock');
+  end;
+begin
+  Result := AMeta.Find('production_playback') <> nil;
+  if not Result then Exit;
+  LObject := AMeta.Objects['production_playback'];
+  if (LObject.Strings['format'] <> 'pythian.studio.production.playback.v1') or
+     (LObject.Integers['sample_rate'] <> FSampleRate) or
+     (LObject.Int64s['frames'] <> AFrames) then
+    raise EAudio.Create('Incompatible production playback clock or format');
+  LBars := LObject.Arrays['bars'];
+  LArc := LObject.Arrays['arc'];
+  if (LBars.Count = 0) or (LArc.Count = 0) then
+    raise EAudio.Create('Missing production playback events');
+  SetLength(FBarStartFrames, LBars.Count);
+  SetLength(FMixBars, LBars.Count);
+  for I := 0 to LBars.Count - 1 do
+  begin
+    FBarStartFrames[I] := EventFrame(LBars, I);
+    FMixBars[I] := DecodeMixBar(LBars.Objects[I]);
+  end;
+  SetLength(FReplayArc, LArc.Count);
+  for I := 0 to LArc.Count - 1 do
+  begin
+    FReplayArc[I].FirstFrame := EventFrame(LArc, I);
+    FReplayArc[I].Target := PlaybackNumber(LArc.Objects[I], 'gain', 0.5, 2);
+  end;
+  FArcPosition := 0;
+  FArcCursor := 0;
+  FBarCursor := 0;
+  FreeAndNil(FArcGain);
+  FArcGain := TGainSmoother.Create(FSampleRate, FReplayArc[0].Target,
+    ProductionArcSmoothingSeconds);
+  FDynamicEnabled := True;
+  StartDynamicMix(AProfile);
+end;
+
+function TStudioInstrumentalOutput.ApplyReplayArc(const AMaster: TAudioSamples;
+  const AStems: TBusSampleBlocks): Single;
+var
+  LOffset, LCount: Integer;
+begin
+  if FArcGain = nil then Exit(1.0);
+  LOffset := 0;
+  while LOffset < Length(AMaster) div 2 do
+  begin
+    if (FArcCursor < High(FReplayArc)) and
+       (FArcPosition = FReplayArc[FArcCursor + 1].FirstFrame) then
+    begin
+      Inc(FArcCursor);
+      FArcGain.SetTarget(FReplayArc[FArcCursor].Target);
+    end;
+    LCount := Length(AMaster) div 2 - LOffset;
+    if FArcCursor < High(FReplayArc) then
+      LCount := Min(Int64(LCount), FReplayArc[FArcCursor + 1].FirstFrame - FArcPosition);
+    ApplySmoothedBusGain(FArcGain, AMaster, AStems, LOffset, LCount);
+    Inc(FArcPosition, LCount);
+    Inc(LOffset, LCount);
+  end;
+  { Physical voices use the same end-of-block gain as the original render. }
+  Result := ToFloat32(FArcGain.Current);
+end;
+
+procedure TStudioInstrumentalOutput.LoadMixBars(const APlan: TProductionPlan);
+var
+  I: Integer;
+begin
+  SetLength(FMixBars, Length(APlan.Bars));
+  for I := 0 to High(FMixBars) do
+  begin
+    FMixBars[I].CutoffScale := Max(0.45, Min(1.60, APlan.Bars[I].FilterCutoffScale));
+    FMixBars[I].Fx := BuildBarFxTarget(APlan.Bars[I], APlan.Profile);
+  end;
+end;
+
 function TStudioInstrumentalOutput.BuildBarFxTarget(
-  const ABar: TProductionBarPlan): TDynamicFxBarTarget;
+  const ABar: TProductionBarPlan; const AProfile: TAcousticProfile): TDynamicFxBarTarget;
 var
   LBarTempoUs: Double;
   LEchoRatio: Double;
 begin
   Result := DefaultDynamicFxBarTarget;
-  LEchoRatio := FDynamicPlan.Profile.EchoDelayBeatRatio;
-  if (not FDynamicPlan.Profile.Valid) or IsNan(LEchoRatio) or IsInfinite(LEchoRatio) or
+  LEchoRatio := AProfile.EchoDelayBeatRatio;
+  if (not AProfile.Valid) or IsNan(LEchoRatio) or IsInfinite(LEchoRatio) or
      (LEchoRatio < 0.25) or (LEchoRatio > 2.0) then
   begin
     if FDynamicProfile.Valid and (not IsNan(FDynamicProfile.EchoDelayBeatRatio)) and
@@ -550,7 +790,7 @@ begin
     FBaseTempoUs := Max(100000, Min(2000000, ABaseTempoUs));
   if APlan.Enabled and APlan.Solved and (Length(APlan.Bars) > 0) then
   begin
-    FDynamicPlan := CopyProductionPlan(APlan);
+    LoadMixBars(APlan);
     FWindowStartBar := AWindowStartBar;
     AssignBarStartFrames(ABarStartFrames);
     if FFxSendRack = nil then
@@ -579,6 +819,9 @@ begin
     FAssets[I].Free;
   end;
   FMasterTruePeak.Free;
+  FArcGain.Free;
+  FRecordedArc.Free;
+  FRecordedBars.Free;
   FFxSendRack.Free;
   FGraph.Free;
   inherited Destroy;
@@ -594,13 +837,10 @@ end;
 procedure TStudioInstrumentalOutput.ConfigureDynamicMix(const APlan: TProductionPlan;
   const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
   const ABarStartFrames: array of Int64; const ABaseTempoUs: Integer);
-var
-  LPulse: Double;
 begin
   FDynamicEnabled := APlan.Enabled and APlan.Solved and
     (Length(APlan.Bars) > 0) and (AFramesPerBar > 0) and (FSampleRate >= 8000);
   if not FDynamicEnabled then Exit;
-  FDynamicPlan := CopyProductionPlan(APlan);
   FDynamicProfile := AProfile;
   FFramesPerBar := AFramesPerBar;
   if ABaseTempoUs > 0 then
@@ -608,6 +848,23 @@ begin
   else
     FBaseTempoUs := 500000;
   AssignBarStartFrames(ABarStartFrames);
+  LoadMixBars(APlan);
+  StartDynamicMix(AProfile);
+  { Only six-stem jobs support a bounded playback record. Keep marathon
+    master streaming independent of the number of chapters played. }
+  if not FMasterOnly then
+  begin
+    FreeAndNil(FRecordedBars);
+    FreeAndNil(FRecordedArc);
+    FRecordedBars := TJSONArray.Create;
+    FRecordedArc := TJSONArray.Create;
+  end;
+end;
+
+procedure TStudioInstrumentalOutput.StartDynamicMix(const AProfile: TAcousticProfile);
+var
+  LPulse: Double;
+begin
   if FFxSendRack = nil then
     FFxSendRack := TDynamicFxSendRack.Create(FSampleRate)
   else
@@ -615,7 +872,7 @@ begin
   FLastFxBarIdx := -1;
   FProcessedFrames := 0;
   FKickEnv := 0.0;
-  FSmoothCutoffScale := Max(0.45, Min(1.60, FDynamicPlan.Bars[0].FilterCutoffScale));
+  FSmoothCutoffScale := FMixBars[0].CutoffScale;
   FPadLpL := 0.0;
   FPadLpR := 0.0;
   FLeadLpL := 0.0;
@@ -743,16 +1000,18 @@ begin
         while (FBarCursor + 1 < Length(FBarStartFrames)) and
           (LAbsFrame >= FBarStartFrames[FBarCursor + 1]) do
           Inc(FBarCursor);
-        LBarIdx := Min(High(FDynamicPlan.Bars), Max(0, FBarCursor));
+        LBarIdx := Min(High(FMixBars), Max(0, FBarCursor));
       end
       else
-        LBarIdx := Min(High(FDynamicPlan.Bars), Max(0, Integer((LAbsFrame div FFramesPerBar) - FWindowStartBar)));
+        LBarIdx := Min(High(FMixBars), Max(0, Integer((LAbsFrame div FFramesPerBar) - FWindowStartBar)));
       if (FFxSendRack <> nil) and (LBarIdx <> FLastFxBarIdx) then
       begin
         FLastFxBarIdx := LBarIdx;
-        FFxSendRack.SetBarTarget(BuildBarFxTarget(FDynamicPlan.Bars[LBarIdx]));
+        FFxSendRack.SetBarTarget(FMixBars[LBarIdx].Fx);
+        if FRecordedBars <> nil then
+          FRecordedBars.Add(EncodeMixBar(LAbsFrame, FMixBars[LBarIdx]));
       end;
-      LTargetScale := Max(0.45, Min(1.60, FDynamicPlan.Bars[LBarIdx].FilterCutoffScale));
+      LTargetScale := FMixBars[LBarIdx].CutoffScale;
       FSmoothCutoffScale := FSmoothCutoffScale + LCutAlpha * (LTargetScale - FSmoothCutoffScale);
 
       { Envelope follower on Kick stem (Part 3) }

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.wfc.musical.corpus;
@@ -111,7 +94,7 @@ type
   TMusicalCorpusContributions = array of TMusicalCorpusContribution;
   TMusicalProviderSamples = array of TWeightedSequenceSamples;
 
-  { Big Boss: owns learned symbolic models and detached source/proposal evidence.
+  { owns learned symbolic models and detached source/proposal evidence.
     It owns no source PCM or instrument. Every known run is a separate open
     sample; unknowns, omitted time and different recordings never gain joins.
     Starting holds are explicitly rearticulated at each admitted sample boundary.
@@ -218,7 +201,7 @@ begin
   ATokens[High(ATokens)] := AToken;
 end;
 
-{ Big Boss: primary UTF-8/binary/SHA own encoding and hashing. Length-framed
+{ primary UTF-8/binary/SHA own encoding and hashing. Length-framed
   fields avoid separator ambiguity and native-byte/pas2js UTF-16 differences. }
 function HashFields(const ADomain: String; const AFields: array of String): String;
 var

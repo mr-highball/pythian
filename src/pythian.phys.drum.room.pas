@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.drum.room;
 
@@ -69,6 +52,7 @@ type
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 function FastSat(const X: Double): Double; inline;
@@ -107,7 +91,7 @@ begin
 
   { Power-of-two ring buffer >= 120 ms for fast bitmask indexing }
   FBufSize := 1;
-  while FBufSize < Round(Double(FRate) * 0.14) do
+  while FBufSize < Round(ToFloat64(FRate) * 0.14) do
     FBufSize := FBufSize shl 1;
   FBufMask := FBufSize - 1;
   for I := 0 to 2 do
@@ -117,9 +101,9 @@ begin
   for I := 0 to 5 do
   begin
     LMs := CRoomMsL[I] * LScale;
-    FTapDelaysL[I] := Max(4, Min(FBufMask - 2, Round(LMs * 0.001 * Double(FRate))));
+    FTapDelaysL[I] := Max(4, Min(FBufMask - 2, Round(LMs * 0.001 * ToFloat64(FRate))));
     LMs := CRoomMsR[I] * LScale;
-    FTapDelaysR[I] := Max(4, Min(FBufMask - 2, Round(LMs * 0.001 * Double(FRate))));
+    FTapDelaysR[I] := Max(4, Min(FBufMask - 2, Round(LMs * 0.001 * ToFloat64(FRate))));
     FTapGains[I] := CRoomG[I] * (0.45 + 0.65 * FRoomSize01);
   end;
 
@@ -138,9 +122,9 @@ begin
   end;
 
   { Physical inter-mic arrival delays to Left/Right stereo overheads (ms) }
-  FOhDelayL[0] := Max(1, Round(0.0028 * Double(FRate))); FOhDelayR[0] := Max(1, Round(0.0029 * Double(FRate)));
-  FOhDelayL[1] := Max(1, Round(0.0021 * Double(FRate))); FOhDelayR[1] := Max(1, Round(0.0029 * Double(FRate)));
-  FOhDelayL[2] := Max(1, Round(0.0031 * Double(FRate))); FOhDelayR[2] := Max(1, Round(0.0016 * Double(FRate)));
+  FOhDelayL[0] := Max(1, Round(0.0028 * ToFloat64(FRate))); FOhDelayR[0] := Max(1, Round(0.0029 * ToFloat64(FRate)));
+  FOhDelayL[1] := Max(1, Round(0.0021 * ToFloat64(FRate))); FOhDelayR[1] := Max(1, Round(0.0029 * ToFloat64(FRate)));
+  FOhDelayL[2] := Max(1, Round(0.0031 * ToFloat64(FRate))); FOhDelayR[2] := Max(1, Round(0.0016 * ToFloat64(FRate)));
 
   Reset;
 end;

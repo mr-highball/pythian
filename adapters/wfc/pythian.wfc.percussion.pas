@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.wfc.percussion;
 
@@ -107,13 +90,13 @@ function AppendPercussionDecisions(const APitched: TChordFrame;
   const ATokens: TWfcModelTokens; const ADefinitions: TPercussionDefinitions): TChordFrame;
 function AllowedPercussionRhythms(const ARhythmModel: TWfcSequenceModel;
   const ADefinition: TPercussionDefinition; const AToken: String): TWfcModelTokens;
-{ Big Boss: unpitched parts participate in the primary musical transaction.
+{ unpitched parts participate in the primary musical transaction.
   Rhythm gating reuses AllowedPercussionRhythms; generic WFC owns negotiation,
   projection proof and the shared frontier. Returned arrays are detached. }
 function ComposePercussionGraph(const AConfig: TWfcMusicVoicesGraphConfig;
   const ADefinitions: TPercussionDefinitions;
   const AProgress: TWorkProgressCallback = nil): TWfcMusicVoicesGraphConfig;
-{ Big Boss: one actual dependent graph with an exactly pinned rhythm-input pass
+{ one actual dependent graph with an exactly pinned rhythm-input pass
   and one unpitched pass per drum. It does not alter/re-solve pitched providers.
   Generic WFC layers own learning/projections/solve. This adapter owns event and
   sound semantics. False/exception preserves APlan; success replaces/frees it.
@@ -261,7 +244,7 @@ begin
   end
   else
   begin
-    { Big Boss: inherited hit restrictions are a whitelist over the selected
+    { inherited hit restrictions are a whitelist over the selected
       groove domain. Intersect without changing the retained definition. An
       empty intersection forbids this hit; it is never an unrestricted rule. }
     SetLength(Result, Length(ADefinition.AllowedHitRhythms));

@@ -1,7 +1,6 @@
 # Incremental chord-frame MIDI
 
-[Home](../README.md) · [MIDI byte streams](MIDI-STREAMS.md) ·
-[Finite note export](MIDI-EXPORT.md) · [Independent voices](INDEPENDENT-VOICES.md)
+[Home](../README.md) · [MIDI byte streams](MIDI-STREAMS.md) · [Finite note export](MIDI-EXPORT.md) · [Independent voices](INDEPENDENT-VOICES.md)
 
 [pythian.midi.chord](../src/pythian.midi.chord.pas) extracts WFC's complete
 ensemble MIDI transport. It accepts native rest/attack/hold frames, counts

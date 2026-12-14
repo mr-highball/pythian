@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.mcp.client;
 
@@ -93,6 +76,7 @@ uses
   pythian.fourier,
   pythian.hash,
   pythian.wave.read,
+  pythian.tools.studio.collab,
   pythian.tools.json;
 
 function UrlEncodeParam(const S: String): String;
@@ -303,11 +287,16 @@ begin
     Exit(TJSONObject.Create(['ok', True]));
   LData := nil;
   try
-    try
-      LData := ParseNativeJSON(LText);
-    except
-      LData := fpjson.GetJSON(LText);
-    end;
+    if (APath = '/api/studio/collab/reviews') or
+       StartsStr('/api/studio/collab/reviews?', APath) or
+       StartsStr('/api/studio/collab/review?', APath) then
+      LData := ParseStoredReviewJSON(ABytes)
+    else
+      try
+        LData := ParseNativeJSON(LText);
+      except
+        LData := fpjson.GetJSON(LText);
+      end;
     if (LData <> nil) and (LData.JSONType = jtObject) then
     begin
       Result := TJSONObject(LData);
@@ -448,7 +437,7 @@ begin
     LRate := Max(1, LReader.SampleRate);
     LCh := Max(1, LReader.Channels);
     LTotalFrames := Min(LReader.FrameCount, Int64(CMaxPreviewFrames));
-    LDurSec := Double(LReader.FrameCount) / Double(LRate);
+    LDurSec := ToFloat64(LReader.FrameCount) / ToFloat64(LRate);
 
     LPeak := 0.0;
     LSumSq := 0.0;
@@ -545,7 +534,7 @@ begin
             for LBin := 1 to LMaxBin - 1 do
             begin
               LMag := Sqrt(LRe[LBin] * LRe[LBin] + LIm[LBin] * LIm[LBin]);
-              LFreq := (Double(LBin) * Double(LRate)) / Double(CFftN);
+              LFreq := (ToFloat64(LBin) * ToFloat64(LRate)) / ToFloat64(CFftN);
               LSpecSum := LSpecSum + LMag * LMag;
               LWeightedFreq := LWeightedFreq + LFreq * (LMag * LMag);
               LLogSum := LLogSum + Ln(Max(1E-9, LMag));
@@ -581,7 +570,7 @@ begin
     if LFramesDone > 0 then
     begin
       LRmsDb := LinToDb(Sqrt(LSumSq / LFramesDone));
-      LSilencePct := (Double(LSilentFrames) / Double(LFramesDone)) * 100.0;
+      LSilencePct := (ToFloat64(LSilentFrames) / ToFloat64(LFramesDone)) * 100.0;
       LDcOffset := 0.5 * ((LSumL + LSumR) / LFramesDone);
     end
     else

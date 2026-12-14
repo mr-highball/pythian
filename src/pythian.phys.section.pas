@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.section;
 
@@ -45,9 +28,11 @@ type
     FProfile: TPhysicalRigProfile;
     FOutputRate: Integer;
     FPlayerCount: Integer;
+    FDoubleTrack: Boolean;
     FPlayers: array of TPhysicalStringRig;
     FPanL, FPanR: array of Double;
     FSeed: Cardinal;
+    procedure ScheduleGuitars(const ANotes: TMusicalNoteRequests);
   public
     constructor Create(const AProfile: TPhysicalRigProfile;
       const AOutputRate: Integer; const ASeed: Cardinal = 1);
@@ -80,7 +65,7 @@ var
   I, J: Integer;
   LSubProf: TPhysicalRigProfile;
   LRng: Cardinal;
-  LPan, LScale: Double;
+  LPan, LScale, LOffset, LLevel, LWidth: Double;
 begin
   inherited Create;
   FProfile := AProfile;
@@ -97,18 +82,20 @@ begin
     FPlayerCount := Max(1, Min(4, FProfile.SectionPlayerCount));
   end;
 
+  FDoubleTrack := (FPlayerCount = 2) and (FProfile.DoubleTrack > 0) and
+    IsPhysicalElectricGuitar(FProfile.Kind);
   SetLength(FPlayers, FPlayerCount);
   SetLength(FPanL, FPlayerCount);
   SetLength(FPanR, FPlayerCount);
 
-  LScale := 1.0 / Sqrt(Double(FPlayerCount));
+  LScale := 1.0 / Sqrt(ToFloat64(FPlayerCount));
   for I := 0 to FPlayerCount - 1 do
   begin
     LSubProf := FProfile;
     LSubProf.Strings := Copy(FProfile.Strings);
     LSubProf.SectionPlayerCount := 1;
 
-    if FPlayerCount > 1 then
+    if (FPlayerCount > 1) and ((not FDoubleTrack) or (I > 0)) then
     begin
       { Distinct instrument luthiery per section player: +/- 3% wood & plate variation! }
       LSubProf.Body.LengthM := FProfile.Body.LengthM * (1.0 + 0.03 * SecRand(LRng));
@@ -117,17 +104,37 @@ begin
       LSubProf.Body.BracingAsymmetry := Max(0.05, FProfile.Body.BracingAsymmetry + 0.06 * SecRand(LRng));
       for J := 0 to High(LSubProf.Strings) do
       begin
-        LSubProf.Strings[J].DetuneCents := FProfile.Strings[J].DetuneCents + 3.2 * SecRand(LRng);
+        { The solver takes its initial pitch from tension. Apply just
+          this player's offset so an existing course tuning stays intact. }
+        LOffset := 3.2 * SecRand(LRng);
+        LSubProf.Strings[J].DetuneCents := FProfile.Strings[J].DetuneCents + LOffset;
+        LSubProf.Strings[J].TensionN := FProfile.Strings[J].TensionN * Power(2.0, LOffset / 600.0);
         LSubProf.Strings[J].Sigma0 := FProfile.Strings[J].Sigma0 * (1.0 + 0.08 * SecRand(LRng));
       end;
-      LPan := ((Double(I) / Double(FPlayerCount - 1)) * 2.0 - 1.0) * FProfile.SectionSpread;
+      LPan := ((ToFloat64(I) / ToFloat64(FPlayerCount - 1)) * 2.0 - 1.0) * FProfile.SectionSpread;
     end
     else
       LPan := 0.0;
 
     FPanL[I] := Cos((LPan + 1.0) * Pi * 0.25) * LScale;
     FPanR[I] := Sin((LPan + 1.0) * Pi * 0.25) * LScale;
-    FPlayers[I] := TPhysicalStringRig.Create(LSubProf, FOutputRate, FSeed + Cardinal(I * 104729));
+    if FDoubleTrack and (I = 1) then
+      FPlayers[I] := TPhysicalStringRig.Create(LSubProf, FOutputRate, FSeed xor $79B9A79D)
+    else
+      FPlayers[I] := TPhysicalStringRig.Create(LSubProf, FOutputRate, FSeed + Cardinal(I * 104729));
+  end;
+
+  if FDoubleTrack then
+  begin
+    { Keep the original rig centred at zero and balance the expected
+      power of the two channels as the second player comes up. }
+    LLevel := Min(1.0, FProfile.DoubleTrack);
+    LWidth := Max(0.0, Min(1.0, FProfile.SectionSpread));
+    LScale := 1.0 / Sqrt(1.0 + Sqr(LLevel));
+    FPanL[0] := LScale * Sqrt(1.0 + Sqr(LLevel) * LWidth);
+    FPanR[0] := LScale * Sqrt(1.0 - Sqr(LLevel) * LWidth);
+    FPanL[1] := LScale * LLevel * Sqrt(1.0 - LWidth);
+    FPanR[1] := LScale * LLevel * Sqrt(1.0 + LWidth);
   end;
 end;
 
@@ -156,6 +163,40 @@ begin
     FPlayers[I].ClearScheduledGestures;
 end;
 
+procedure TStringSectionEnsemble.ScheduleGuitars(const ANotes: TMusicalNoteRequests);
+var
+  LEvents: TStringGestureEvents;
+  LRng: Cardinal;
+  I: Integer;
+  LDelay, LEnd: Int64;
+begin
+  { Plan once so changes of hand, bends, slides and strums agree.
+    ScheduleGestures copies the events before the second hand varies them. }
+  LEvents := FPlayers[0].PlanFrettedGestures(ANotes);
+  FPlayers[0].ScheduleGestures(LEvents);
+  LRng := FSeed xor $BB67AE85;
+  LEnd := 0;
+  LDelay := 0;
+  for I := 0 to High(LEvents) do
+    with LEvents[I] do
+    begin
+      { One entrance per connected phrase. Varying adjacent notes
+        separately would open gaps in a slide or reverse a strum. }
+      if (I = 0) or (StartFrame - LEnd > FOutputRate div 50) then
+        LDelay := Round(FOutputRate * (0.009 + 0.005 * SecRand(LRng)));
+      LEnd := Max(LEnd, EndFrame);
+      Inc(StartFrame, LDelay);
+      Inc(EndFrame, LDelay);
+      if Articulation in [saPickDown, saPickUp, saPalmMute] then
+      begin
+        Velocity01 := Min(1.0, Velocity01 * (1.0 + 0.08 * SecRand(LRng)));
+        ExcitePosRatio := Max(0.06, ExcitePosRatio * (0.82 + 0.10 * SecRand(LRng)));
+        PickAngleRad := PickAngleRad + 0.08 * SecRand(LRng);
+      end;
+    end;
+  FPlayers[1].ScheduleGestures(LEvents);
+end;
+
 procedure TStringSectionEnsemble.PlanAndScheduleNotes(const ANotes: TMusicalNoteRequests);
 var
   I, J: Integer;
@@ -170,6 +211,12 @@ begin
     Exit;
   end;
 
+  if FDoubleTrack then
+  begin
+    ScheduleGuitars(ANotes);
+    Exit;
+  end;
+
   LRng := FSeed xor $BB67AE85;
   SetLength(LPlayerNotes, Length(ANotes));
   for I := 0 to FPlayerCount - 1 do
@@ -180,10 +227,10 @@ begin
       { Natural human ensemble onset micro-spread (+/- 14 ms) }
       if I > 0 then
       begin
-        LJitterFrames := Round(Double(FOutputRate) * 0.014 * Abs(SecRand(LRng)));
+        LJitterFrames := Round(ToFloat64(FOutputRate) * 0.014 * Abs(SecRand(LRng)));
         LPlayerNotes[J].StartFrame := ANotes[J].StartFrame + LJitterFrames;
         LPlayerNotes[J].EndFrame := Max(LPlayerNotes[J].StartFrame + FOutputRate div 30,
-          ANotes[J].EndFrame + Round(Double(FOutputRate) * 0.010 * SecRand(LRng)));
+          ANotes[J].EndFrame + Round(ToFloat64(FOutputRate) * 0.010 * SecRand(LRng)));
         LPlayerNotes[J].Velocity01 := Max(0.10, Min(1.0, ANotes[J].Velocity01 * (1.0 + 0.08 * SecRand(LRng))));
       end;
     end;
@@ -199,6 +246,14 @@ begin
   if FPlayerCount = 1 then
   begin
     FPlayers[0].ReadFrame(ALeft, ARight);
+    Exit;
+  end;
+  if FDoubleTrack then
+  begin
+    FPlayers[0].ReadFrame(ALeft, ARight);
+    FPlayers[1].ReadFrame(LL, LR);
+    ALeft := ALeft * FPanL[0] + LL * FPanL[1];
+    ARight := ARight * FPanR[0] + LR * FPanR[1];
     Exit;
   end;
   ALeft := 0.0;

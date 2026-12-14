@@ -1,6 +1,6 @@
 # Oscillators and sample-rate conversion
 
-[Home](../README.md) · [Architecture](ARCHITECTURE.md) · [Work](WORK.md)
+[Home](../README.md) · [Architecture](ARCHITECTURE.md)
 
 ## Oscillator quality
 

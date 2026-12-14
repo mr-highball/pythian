@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.amp.wdf;
 
@@ -117,6 +100,7 @@ type
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 function AmpFastTanh(const X: Double): Double; inline;
@@ -161,37 +145,39 @@ begin
     and clean 2-stage amps keep deep 42 Hz lows! }
   if FSpec.PreampStages >= 3 then
   begin
-    FPreHpAlpha := Exp(-2.0 * Pi * 92.0 / Double(FSimRate));
-    FBrightHpAlpha := Exp(-2.0 * Pi * 1550.0 / Double(FSimRate));
+    FPreHpAlpha := Exp(-2.0 * Pi * 92.0 / ToFloat64(FSimRate));
+    FBrightHpAlpha := Exp(-2.0 * Pi * 1550.0 / ToFloat64(FSimRate));
     FBrightGain := 0.30;
   end
   else
   begin
-    FPreHpAlpha := Exp(-2.0 * Pi * 42.0 / Double(FSimRate));
-    FBrightHpAlpha := Exp(-2.0 * Pi * 1250.0 / Double(FSimRate));
+    FPreHpAlpha := Exp(-2.0 * Pi * 42.0 / ToFloat64(FSimRate));
+    FBrightHpAlpha := Exp(-2.0 * Pi * 1250.0 / ToFloat64(FSimRate));
     FBrightGain := 0.22;
   end;
 
+  FBrightGain := FBrightGain + Max(0.0, Min(3.0, FSpec.BrightBypassGain));
+
   { Interstage coupling cap HPF (~55 Hz) prevents sub-DC blocking collapse }
-  FStageHpAlpha := Exp(-2.0 * Pi * 55.0 / Double(FSimRate));
+  FStageHpAlpha := Exp(-2.0 * Pi * 55.0 / ToFloat64(FSimRate));
   { Triode Miller capacitance LPF (~10.5 kHz) smooths ultrasonic fizz without killing bite }
-  FMillerLpAlpha := 1.0 - Exp(-2.0 * Pi * Min(FSimRate * 0.42, 10500.0) / Double(FSimRate));
+  FMillerLpAlpha := 1.0 - Exp(-2.0 * Pi * Min(FSimRate * 0.42, 10500.0) / ToFloat64(FSimRate));
 
   LCathSec := Max(0.012, Min(0.20, FSpec.CathodeTimeMs * 0.001));
-  FCathodeAttackAlpha := 1.0 - Exp(-1.0 / (0.006 * Double(FSimRate)));
-  FCathodeReleaseAlpha := 1.0 - Exp(-1.0 / (LCathSec * Double(FSimRate)));
+  FCathodeAttackAlpha := 1.0 - Exp(-1.0 / (0.006 * ToFloat64(FSimRate)));
+  FCathodeReleaseAlpha := 1.0 - Exp(-1.0 / (LCathSec * ToFloat64(FSimRate)));
 
   { Tube rectifier B+ rail sag dynamics (~18 ms droop, ~110 ms recovery) }
-  FSagAttackAlpha := 1.0 - Exp(-1.0 / (0.018 * Double(FSimRate)));
-  FSagReleaseAlpha := 1.0 - Exp(-1.0 / (0.110 * Double(FSimRate)));
+  FSagAttackAlpha := 1.0 - Exp(-1.0 / (0.018 * ToFloat64(FSimRate)));
+  FSagReleaseAlpha := 1.0 - Exp(-1.0 / (0.110 * ToFloat64(FSimRate)));
 
   { Passive FMV tone stack splits (Bass ~160 Hz, Mid ~620 Hz, Treble ~1850 Hz) }
-  FBassAlpha := 1.0 - Exp(-2.0 * Pi * 165.0 / Double(FSimRate));
-  FTrebleAlpha := Exp(-2.0 * Pi * 1850.0 / Double(FSimRate));
+  FBassAlpha := 1.0 - Exp(-2.0 * Pi * 165.0 / ToFloat64(FSimRate));
+  FTrebleAlpha := Exp(-2.0 * Pi * 1850.0 / ToFloat64(FSimRate));
 
   LGainDb := (FSpec.ToneMid - 0.5) * 11.0;
   LA := Power(10.0, LGainDb / 40.0);
-  LW0 := 2.0 * Pi * 620.0 / Double(FSimRate);
+  LW0 := 2.0 * Pi * 620.0 / ToFloat64(FSimRate);
   LCosW0 := Cos(LW0);
   LSinW0 := Sin(LW0);
   LAlpha := LSinW0 / (2.0 * 0.92);
@@ -202,11 +188,11 @@ begin
   FMidA1 := (-2.0 * LCosW0) / LA0;
   FMidA2 := (1.0 - LAlpha / LA) / LA0;
 
-  FXfmrLpAlpha := 1.0 - Exp(-2.0 * Pi * Min(FSimRate * 0.40, 6200.0) / Double(FSimRate));
-  FPresAlpha := Exp(-2.0 * Pi * 2100.0 / Double(FSimRate));
-  FDcAlpha := Exp(-2.0 * Pi * 10.0 / Double(FSimRate));
+  FXfmrLpAlpha := 1.0 - Exp(-2.0 * Pi * Min(FSimRate * 0.40, 6200.0) / ToFloat64(FSimRate));
+  FPresAlpha := Exp(-2.0 * Pi * 2100.0 / ToFloat64(FSimRate));
+  FDcAlpha := Exp(-2.0 * Pi * 10.0 / ToFloat64(FSimRate));
   if FInternalOversample > 1 then
-    FDownLpAlpha := 1.0 - Exp(-2.0 * Pi * (0.42 * Double(FSimRate div FInternalOversample)) / Double(FSimRate))
+    FDownLpAlpha := 1.0 - Exp(-2.0 * Pi * (0.42 * ToFloat64(FSimRate div FInternalOversample)) / ToFloat64(FSimRate))
   else
     FDownLpAlpha := 1.0;
 
@@ -216,7 +202,7 @@ begin
   LPlate0 := Power(Ln(1.0 + Exp(1.35 * 1.45)), 1.38);
   for LI := 0 to 2048 do
   begin
-    LV := FKorenMinV + Double(LI) / FKorenScale;
+    LV := FKorenMinV + ToFloat64(LI) / FKorenScale;
     if LV > 0.0 then LGridClip := LV / (1.0 + 0.52 * LV)
     else LGridClip := LV;
     LArg := (LGridClip + 1.35) * 1.45;
@@ -266,7 +252,7 @@ begin
   else
   begin
     LIdx := Trunc(LPos);
-    LFrac := LPos - Double(LIdx);
+    LFrac := LPos - ToFloat64(LIdx);
     LDeltaI := FKorenTable[LIdx] + LFrac * (FKorenTable[LIdx + 1] - FKorenTable[LIdx]);
   end;
   Result := -AmpFastTanh(LDeltaI / LScale) * LScale;

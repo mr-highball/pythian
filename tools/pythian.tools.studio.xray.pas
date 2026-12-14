@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.xray;
 
@@ -74,7 +57,8 @@ uses
   pythian.text,
   pythian.chord,
   pythian.percussion,
-  pythian.music.decisions,
+  pythian.phys.drum.types,
+  pythian.music.articulation, pythian.music.decisions,
   pythian.tools.studio.jobs,
   pythian.tools.studio.decisions,
   pythian.tools.studio.mastering;
@@ -340,7 +324,7 @@ begin
           LMinedMotifCount := LPhraseObj.Get('mined_motif_count', 0);
         end;
         if LDurMs > 0 then
-          LDurSec := Round(Double(LDurMs) / 1000.0);
+          LDurSec := Round(ToFloat64(LDurMs) / 1000.0);
       end;
 
       // Open Mic published jam lineage (works for direct publish AND child re-renders/inpaints)
@@ -1307,14 +1291,48 @@ const
   CPartLabels: array[0..5] of String = ('Bass', 'Chords', 'Lead', 'Kick', 'Snare', 'Hat');
 var
   LJob, LReq, LResults, LSettings, LMeta, LVocab, LStreamObj, LStyleSrcObj, LTopStyleSrc: TJSONObject;
-  LExtract, LGraph, LScore, LProvRow, LCellObj, LNoteObj, LDrumObj, LPartObj: TJSONObject;
-  LProvsArr, LSamplesArr, LCellsArr, LNotesArr, LDrumsArr, LPartsArr, LSourcesArr: TJSONArray;
+  LExtract, LGraph, LScore, LProvRow, LPartObj: TJSONObject;
+  LProvsArr, LSamplesArr, LCellsArr, LBarFrames, LPlayed, LPartsArr, LSourcesArr: TJSONArray;
   LJournalStream: TFileStream;
   LReader: TMusicDecisionReader;
   LChunk: TMusicDecisionChunk;
   LCellIdx, I, J, K, LRate, LTotTokens, LTotStates, LWeakCount, LSingleCount: Integer;
   LTokCnt, LStateCnt, LStartCnt, LEndCnt, LMinP, LMaxP: Integer;
   LMinPitch, LMaxPitch, LAttackCounts, LHoldCounts, LRestCounts: array[0..5] of Integer;
+  LPlayedAttacks: array[0..5] of Integer;
+  LTopKeys: array[0..127] of Integer;
+  LLeadJoins: Integer;
+  LStepFrames: array of Int64;
+  LFirstLead: array of SmallInt;
+  LDrumSteps: array of array[0..2] of Byte;
+  LBackingSteps: array of array[0..1, 0..1] of Byte;
+  LBackingRole: Integer;
+  LChordReleases: array of array[0..7] of Byte;
+  LReleaseRows, LReleaseRow: TJSONArray;
+  LPlayedRelease: array[0..2] of Int64;
+  LChordActive: Boolean;
+  LStep, LBar: Integer;
+  LDrumRows, LBackingRows, LLeadRows, LEntries, LJoined: TJSONArray;
+  LLeadSummary, LCurves, LToneCurves, LHolds: TJSONObject;
+  LLastLeadBar, LHold: Integer;
+  LHoldRows, LAttackPitches, LNoteGroup: TJSONArray;
+  LLeadBars: array of record
+    Attacks, JoinRequests, ToneAttacks: Integer;
+    Entries: array of record
+      Frame: Int64;
+      Velocity: Integer;
+      StepIndex: Integer;
+      PlayedPitches: array of Integer;
+      JoinPrevious: Boolean;
+      PitchCents: TMusicPitchCurve;
+      ToneHz: TMusicToneCurve;
+      Holds: array of record
+        Frame: Int64;
+        Centers: TMusicToneCurve;
+      end;
+    end;
+  end;
+  LPhysical, LDrumModel: TJSONObject;
   LChordHoldPct, LTotalPitchedCells: Integer;
   LTimeFrames, LMusicFrames, LTotalCells: Int64;
   LVocabPath, LStreamPath, LReperfPath, LKey, LHealth, LWeakName, LDiag, LStatus, LErr: String;
@@ -1338,7 +1356,516 @@ var
   LPerfFrame: Int64;
   LBarCur, LHatPitch: Integer;
   LCowbellKey, LRimKey: Integer;
-  LHasExactBarFrames: Boolean;
+  LHasExactBarFrames, LClockValid, LHasPerformed: Boolean;
+
+  procedure CopyPassageEdit;
+  var
+    SourceJob, Origin, Edit, Report, Parent, Scope, Saved, Played: TJSONObject;
+    SourceId, ParentId, Plan: String;
+  begin
+    if (LResults = nil) or (LStatus <> 'completed') or
+       (LResults.Find('revert_edit') <> nil) then Exit;
+    SourceJob := nil;
+    try
+      Origin := LResults;
+      if Origin.Find('note_edit') = nil then
+      begin
+        { A sound-only replay may find an older generation stream first.
+          Follow only its bound score, never an arbitrary ancestor. }
+        SourceId := LResults.Get('replay_source_job_id', '');
+        Plan := LResults.Get('replay_source_plan_sha256', '');
+        if (SourceId = '') or (SourceId = AJobId) or (Length(Plan) <> 64) then Exit;
+        try
+          SourceJob := ReadStudioJob(ACatalogRoot, SourceId);
+        except
+          on E: Exception do Exit;
+        end;
+        if (SourceJob = nil) or (SourceJob.Get('status', '') <> 'completed') or
+           not SourceJob.Find('results', Origin) or (Origin.Get('plan_sha256', '') <> Plan) or
+           not Origin.Find('decisions', Saved) or not LResults.Find('decisions', Played) or
+           (Length(Saved.Get('sha256', '')) <> 64) or
+           (Saved.Strings['sha256'] <> Played.Get('sha256', '')) then Exit;
+      end;
+      if (Origin.Find('revert_edit') <> nil) or not Origin.Find('note_edit', Edit) or
+         not Origin.Find('edit_report', Report) or not Origin.Find('before', Parent) then Exit;
+      ParentId := Parent.Get('job_id', '');
+      Plan := Parent.Get('plan_sha256', '');
+      if (ParentId = '') or (Length(Plan) <> 64) or
+         (Edit.Get('seed', Int64(0)) <= 0) or (Edit.Get('start_frame', Int64(-1)) < 0) or
+         (Edit.Get('end_frame', Int64(0)) <= Edit.Int64s['start_frame']) then Exit;
+      Scope := TJSONObject.Create;
+      Result.Add('passage_edit', Scope);
+      Scope.Add('parent_job_id', ParentId);
+      Scope.Add('parent_plan_sha256', Plan);
+      Scope.Add('note_edit', Edit.Clone);
+      Scope.Add('edit_report', Report.Clone);
+    finally
+      SourceJob.Free;
+    end;
+  end;
+
+  procedure CopyPlayerSettings;
+  const
+    Fields: array[0..5] of String = ('physical_strings', 'physical_quality',
+      'physical_drums', 'drum_rig', 'adaptive_timbre_enabled', 'adaptive_timbre_pct');
+  var
+    Choices, RequestGraph, SavedGraph, Instrumental: TJSONObject;
+    V: TJSONData;
+    N: Integer;
+    Seed: Int64;
+  begin
+    { The legacy seed field has a display default. Offer reuse only for
+      the actual single output, never a guessed seed or an ambiguous set. }
+    if (LResults = nil) or (LStatus <> 'completed') then Exit;
+    if LResults.Find('lead_pick_clock') is TJSONString then
+      Result.Add('lead_pick_clock', LResults.Strings['lead_pick_clock']);
+    if (LResults.Find('outputs') <> nil) and (LResults.Arrays['outputs'].Count = 1) then
+    begin
+      Seed := LResults.Arrays['outputs'].Objects[0].Get('seed', Int64(0));
+      if (Seed > 0) and (Seed <= High(Integer)) then Result.Add('take_seed', Seed);
+    end;
+    RequestGraph := nil;
+    SavedGraph := nil;
+    if LSettings <> nil then LSettings.Find('multi_graph', SavedGraph);
+    if (LReq <> nil) and not LReq.Find('multi_graph', RequestGraph) and
+       LReq.Find('instrumental', Instrumental) then
+      Instrumental.Find('multi_graph', RequestGraph);
+    Choices := TJSONObject.Create;
+    try
+      for N := Low(Fields) to High(Fields) do
+      begin
+        V := nil;
+        if RequestGraph <> nil then V := RequestGraph.Find(Fields[N]);
+        if (V = nil) and (LReq <> nil) then V := LReq.Find(Fields[N]);
+        if (V = nil) and (SavedGraph <> nil) then V := SavedGraph.Find(Fields[N]);
+        if V <> nil then Choices.Add(Fields[N], V.Clone);
+      end;
+      if Choices.Count > 0 then
+      begin
+        Result.Add('player_settings', Choices);
+        Choices := nil;
+      end;
+    finally
+      Choices.Free;
+    end;
+  end;
+
+  { Project the measured fragments against the performed journal. A bar
+    can contain chords and subdivisions. Use the first onset of each
+    eighth for timing, and only unambiguous single notes for intervals. }
+  procedure AddHookComparisons;
+  var
+    LOpen, LRow, LVariant, LHead, LAnswer, LComparison, LDonor: TJSONObject;
+    LPhrases, LBank, LExamples: TJSONData;
+    LSteps, LPlanned, LPlayedSteps: TJSONArray;
+    P, B, S, LSplit, LEnd, LStart, K, E: Integer;
+
+    function SourceMatches(const AVariant, AExample: TJSONObject): Boolean;
+    var
+      LSource: TJSONObject;
+      LKey: String;
+    begin
+      if AVariant.Find('source') = nil then Exit(AVariant.Get('kind', '') <> 'backed');
+      if not AVariant.Find('source', LSource) then Exit(False);
+      for LKey in ['source_id', 'sample_rate', 'first_frame', 'end_frame'] do
+        if (LSource.Find(LKey) = nil) or (AExample.Find(LKey) = nil) or
+           (LSource.Find(LKey).AsJSON <> AExample.Find(LKey).AsJSON) then Exit(False);
+      Result := True;
+    end;
+
+    function Fragment(const ASource, ADonor: TJSONObject;
+      const AFrom, ATo, AOffset: Integer): TJSONObject;
+    var
+      LSource, LReference, LNotes: TJSONArray;
+      I, LNote, LRef, LPrevious, LPreviousRef, LShared, LMatches, LCompared: Integer;
+      LHavePair: Boolean;
+      LGroups: TJSONArray;
+      V: TJSONData;
+      LKey: String;
+
+      { The original head and ending share the assembled opening clock.
+        A varied ending takes its subdivisions from the selected example's
+        motif at the source offset, never from the original ending. }
+      function SubValue(const AField, ABankField: String; const ADefault: Integer): Integer;
+      var
+        A: TJSONArray;
+        D: TJSONData;
+      begin
+        Result := ADefault;
+        if ADonor = nil then D := LSteps.Objects[I].Find(AField)
+        else
+        begin
+          if not ADonor.Find(ABankField, A) or (A.Count <> 16) then Exit;
+          D := A.Items[AOffset + I - AFrom];
+        end;
+        if (D <> nil) and (D.JSONType = jtNumber) and (Abs(D.AsFloat) <= 127) and
+           (Frac(D.AsFloat) = 0) then Result := D.AsInteger;
+      end;
+
+      procedure AddStrikeGroup(const AFragment: TJSONObject);
+      var
+        LBar, J, N, LDelta: Integer;
+        LHeard, LMeasured: TJSONArray;
+      begin
+        LBar := B + I div 8;
+        if (LBar < 0) or (LBar > High(LLeadBars)) then Exit;
+        LHeard := TJSONArray.Create;
+        try
+          for J := 0 to High(LLeadBars[LBar].Entries) do
+            with LLeadBars[LBar].Entries[J] do
+              if StepIndex = B * 8 + I then
+              begin
+                if Length(PlayedPitches) = 1 then LHeard.Add(PlayedPitches[0])
+                else LHeard.Add(-1);
+              end;
+          N := SubValue('sub_count', 'sub_counts', 0);
+          if (N > 3) or (LRef < 0) then N := 0;
+          if (N < 2) and (LHeard.Count < 2) then Exit;
+          if LGroups = nil then
+          begin
+            LGroups := TJSONArray.Create;
+            AFragment.Add('strike_groups', LGroups);
+          end;
+          LMeasured := TJSONArray.Create;
+          LGroups.Add(TJSONObject.Create(['step', I, 'reference', LMeasured, 'performed', LHeard]));
+          LHeard := nil;
+          if LRef >= 0 then LMeasured.Add(LRef);
+          for J := 1 to N - 1 do
+          begin
+            LDelta := SubValue('sub_delta_' + IntToStr(J), 'sub_delta' + IntToStr(J), 256);
+            if (LRef + LDelta >= 0) and (LRef + LDelta <= 127) then LMeasured.Add(LRef + LDelta)
+            else LMeasured.Add(-1);
+          end;
+        finally
+          LHeard.Free;
+        end;
+      end;
+
+    begin
+      Result := nil;
+      if (AOffset < 0) or (AOffset > 16 - (ATo - AFrom)) or
+         not ASource.Find('lead_attacks', LSource) or (LSource.Count <> 16) then Exit;
+      for I := AOffset to AOffset + (ATo - AFrom) - 1 do
+      begin
+        V := LSource.Items[I];
+        if (V.JSONType <> jtNumber) or (V.AsFloat < -1) or (V.AsFloat > 127) or
+           (Frac(V.AsFloat) <> 0) then Exit;
+      end;
+      LReference := TJSONArray.Create;
+      LNotes := TJSONArray.Create;
+      Result := TJSONObject.Create(['start_step', AFrom, 'end_step', ATo,
+        'source_start_step', AOffset, 'reference', LReference, 'performed', LNotes]);
+      for LKey in ['source_id', 'sample_rate', 'first_frame', 'end_frame'] do
+        if ASource.Find(LKey) <> nil then Result.Add(LKey, ASource.Find(LKey).Clone);
+      LShared := 0;
+      LMatches := 0;
+      LCompared := 0;
+      LHavePair := False;
+      LGroups := nil;
+      LPrevious := 0;
+      LPreviousRef := 0;
+      for I := AFrom to ATo - 1 do
+      begin
+        LRef := LSource.Integers[AOffset + I - AFrom];
+        LNote := LFirstLead[B * 8 + I];
+        LReference.Add(LRef);
+        LNotes.Add(Max(-1, LNote));
+        AddStrikeGroup(Result);
+        if (LRef < 0) or (LNote < 0) then
+        begin
+          { Preserve a common gap. A missed, added or polyphonic attack
+            breaks adjacency, so it cannot earn a matching interval. }
+          if (LRef >= 0) or (LNote <> -1) or (LSteps.Objects[I].Get('action', -1) = 1) then
+            LHavePair := False;
+          Continue;
+        end;
+        if LHavePair then
+        begin
+          Inc(LCompared);
+          if LRef - LPreviousRef = LNote - LPrevious then Inc(LMatches);
+        end;
+        LHavePair := True;
+        LPreviousRef := LRef;
+        LPrevious := LNote;
+        Inc(LShared);
+      end;
+      Result.Add('shared_steps', LShared);
+      Result.Add('compared_intervals', LCompared);
+      Result.Add('matching_intervals', LMatches);
+    end;
+
+  begin
+    LPhrases := Result.FindPath('phrase_graph.phrases');
+    if not (LPhrases is TJSONArray) or
+       not (Result.FindPath('phrase_graph.opening') is TJSONObject) then Exit;
+    LOpen := TJSONObject(Result.FindPath('phrase_graph.opening'));
+    if not LOpen.Find('head', LHead) or not LOpen.Find('steps', LSteps) then Exit;
+    LSplit := LOpen.Get('split_step', -1);
+    LEnd := LOpen.Get('phrase_end_step', -1);
+    if (LSplit <= 0) or (LSplit >= LEnd) or (LEnd > 16) or (LSteps.Count < LEnd) then Exit;
+    for S := 0 to LEnd - 1 do
+      if not (LSteps.Items[S] is TJSONObject) or
+         not (LSteps.Objects[S].Get('action', -1) in [0..2]) then Exit;
+    LBank := Result.FindPath('learned_style.motif_bank.motifs');
+    for P := 0 to LPhrases.Count - 1 do
+    begin
+      if not (LPhrases.Items[P] is TJSONObject) then Continue;
+      LRow := TJSONObject(LPhrases.Items[P]);
+      B := LRow.Get('start_bar', -1);
+      if not LRow.Get('plays_hook', False) or (LRow.Get('phrase', -1) <> P) or
+         (B < 0) or (Int64(B) * 8 + LEnd > Length(LFirstLead)) or
+         (LRow.Find('hook_comparison') <> nil) then Continue;
+      LDonor := nil;
+      if LRow.Find('hook_answer', LVariant) then
+      begin
+        K := LVariant.Get('slot', -1);
+        E := LVariant.Get('example', -1);
+        if not (LBank is TJSONArray) or (K < 0) or (K >= LBank.Count) or
+           not (LBank.Items[K] is TJSONObject) then Continue;
+        LDonor := TJSONObject(LBank.Items[K]);
+        LExamples := LDonor.Find('examples');
+        if not (LExamples is TJSONArray) or (E < 0) or (E >= LExamples.Count) or
+           not (LExamples.Items[E] is TJSONObject) then Continue;
+        LAnswer := TJSONObject(LExamples.Items[E]);
+        if not SourceMatches(LVariant, LAnswer) then Continue;
+        LStart := LVariant.Get('start_step', -1);
+      end
+      else
+      begin
+        if (LRow.Find('hook_answer') <> nil) or not LOpen.Find('answer', LAnswer) then Continue;
+        LStart := LOpen.Get('answer_start_step', -1);
+      end;
+      LComparison := TJSONObject.Create;
+      try
+        LComparison.Add('head', Fragment(LHead, nil, 0, LSplit, 0));
+        LComparison.Add('ending', Fragment(LAnswer, LDonor, LSplit, LEnd, LStart));
+        if not (LComparison.Find('head') is TJSONObject) or
+           not (LComparison.Find('ending') is TJSONObject) then Continue;
+        LPlanned := TJSONArray.Create;
+        LComparison.Add('planned_steps', LPlanned);
+        LPlayedSteps := TJSONArray.Create;
+        LComparison.Add('played_steps', LPlayedSteps);
+        for S := 0 to LEnd - 1 do
+        begin
+          if LSteps.Objects[S].Get('action', -1) = 1 then LPlanned.Add(S);
+          if LFirstLead[B * 8 + S] <> -1 then LPlayedSteps.Add(S);
+        end;
+        LRow.Add('hook_comparison', LComparison);
+        LComparison := nil;
+      finally
+        LComparison.Free;
+      end;
+    end;
+  end;
+
+  procedure AddThemePitches;
+  var
+    LPhrases, LBank, LExamples, LSource: TJSONData;
+    LRow, LLine: TJSONObject;
+    LRows, LPlayedPitches: TJSONArray;
+    P, B, K, E, S, LAnchor, LShared, LSame, LNote, LShift: Integer;
+    LValid: Boolean;
+  begin
+    LPhrases := Result.FindPath('phrase_graph.phrases');
+    LBank := Result.FindPath('learned_style.motif_bank.motifs');
+    if not (LPhrases is TJSONArray) or not (LBank is TJSONArray) then Exit;
+    LRows := nil;
+    for P := 0 to LPhrases.Count - 1 do
+    begin
+      if not (LPhrases.Items[P] is TJSONObject) then Continue;
+      LRow := TJSONObject(LPhrases.Items[P]);
+      if (LRow.Get('phrase', -1) <> P) or not LRow.Find('theme_line', LLine) then Continue;
+      K := LRow.Get('motif_slot', -1);
+      if (K < 0) or (K >= LBank.Count) or not (LBank.Items[K] is TJSONObject) then Continue;
+      LExamples := TJSONObject(LBank.Items[K]).Find('examples');
+      E := LLine.Get('example_index', -1);
+      if not (LExamples is TJSONArray) or (E < 0) or (E >= LExamples.Count) or
+         not (LExamples.Items[E] is TJSONObject) then Continue;
+      LSource := TJSONObject(LExamples.Items[E]).Find('lead_attacks');
+      B := LRow.Get('start_bar', -1);
+      if not (LSource is TJSONArray) or (LSource.Count <> 16) or (B < 0) or
+         (B + Int64(2) > Length(LFirstLead) div 8) or (LRow.Get('end_bar', -1) <> B + 1) then Continue;
+
+      { Align once at the first common attack. Count signed semitone
+        distances, so playing an octave as a unison remains visible. }
+      LAnchor := -1;
+      LShift := 0;
+      LShared := 0;
+      LSame := 0;
+      LValid := True;
+      for S := 0 to 15 do
+      begin
+        if (LSource.Items[S].JSONType <> jtNumber) or (LSource.Items[S].AsFloat < -1) or
+           (LSource.Items[S].AsFloat > 127) or (Frac(LSource.Items[S].AsFloat) <> 0) then
+        begin
+          LValid := False;
+          Break;
+        end;
+        LNote := LFirstLead[B * 8 + S];
+        if (LNote < 0) or (LSource.Items[S].AsInteger < 0) then Continue;
+        Inc(LShared);
+        if LAnchor < 0 then
+        begin
+          LAnchor := S;
+          LShift := LNote - LSource.Items[S].AsInteger;
+        end
+        else if LNote - LSource.Items[S].AsInteger = LShift then Inc(LSame);
+      end;
+      if not LValid or (LShared < 2) then Continue;
+      if LRows = nil then
+      begin
+        LRows := TJSONArray.Create;
+        LScore.Add('theme_pitches', LRows);
+      end;
+      while LRows.Count < P do LRows.Add;
+      LPlayedPitches := TJSONArray.Create;
+      LRows.Add(TJSONObject.Create(['anchor_step', LAnchor, 'shared_steps', LShared,
+        'matching_intervals', LSame, 'reference', LSource.Clone, 'performed', LPlayedPitches]));
+      for S := 0 to 15 do LPlayedPitches.Add(Max(-1, LFirstLead[B * 8 + S]));
+    end;
+  end;
+
+  procedure CopyDirections(const AOwner: TJSONObject);
+  var
+    LMulti: TJSONObject;
+  begin
+    if (AOwner = nil) or (Result.Find('directions') <> nil) or
+       (AOwner.Find('multi_graph') = nil) or (AOwner.Find('multi_graph').JSONType <> jtObject) then Exit;
+    LMulti := AOwner.Objects['multi_graph'];
+    if (LMulti.Find('directions') <> nil) and (LMulti.Find('directions').JSONType = jtObject) then
+      Result.Add('directions', LMulti.Objects['directions'].Clone);
+  end;
+
+  function PitchPoints(const ACurve: TMusicPitchCurve): TJSONArray;
+  var
+    P: Integer;
+  begin
+    Result := TJSONArray.Create;
+    for P := 0 to High(ACurve) do Result.Add(ACurve[P]);
+  end;
+
+  procedure TrackPerformedReleases(const ACell: TMusicDecisionCell);
+  var
+    V, LReleaseStep: Integer;
+    LRelease, LStepLimit: Int64;
+  begin
+    { A hold is still part of the written score after an early release.
+      Keep the score intact and mark the actual gate for the player view. }
+    LRelease := 0;
+    for V := 0 to Min(2, High(ACell.Parts)) do
+      case ACell.Parts[V].Action of
+        caRest:
+          begin
+            if (V = 1) and LChordActive then LRelease := LPerfFrame;
+            LPlayedRelease[V] := 0;
+          end;
+        caAttack:
+          begin
+            LPlayedRelease[V] := 0;
+            if (V <= High(ACell.Gates)) and (ACell.Gates[V].GateFrames > 0) then
+              LPlayedRelease[V] := LPerfFrame + ACell.Gates[V].GateFrames;
+          end;
+      end;
+    if Length(ACell.Parts) < 2 then Exit;
+    LChordActive := (ACell.Parts[1].Action <> caRest) and
+      ((LPlayedRelease[1] = 0) or (LPlayedRelease[1] > LPerfFrame));
+    if LChordActive and (LPlayedRelease[1] > 0) and
+       (LPlayedRelease[1] <= LPerfFrame + ACell.FrameCount) then
+    begin
+      LRelease := LPlayedRelease[1];
+      LChordActive := False;
+    end;
+    if LRelease = 0 then Exit;
+    { A release exactly on a step boundary belongs to the preceding step. }
+    LReleaseStep := LStep;
+    if (LStep > 0) and (LRelease = LStepFrames[LStep]) then Dec(LReleaseStep);
+    while (LReleaseStep + 1 < LTotalCells) and
+          (LStepFrames[LReleaseStep + 1] < LRelease) do Inc(LReleaseStep);
+    if LReleaseStep + 1 < LTotalCells then LStepLimit := LStepFrames[LReleaseStep + 1]
+    else LStepLimit := LMusicFrames;
+    if (LStepLimit > LStepFrames[LReleaseStep]) and
+       (LChordReleases[LReleaseStep div 8, LReleaseStep mod 8] = 0) then
+      LChordReleases[LReleaseStep div 8, LReleaseStep mod 8] := Max(1, Min(100,
+        Round(100.0 * (LRelease - LStepFrames[LReleaseStep]) /
+          (LStepLimit - LStepFrames[LReleaseStep]))));
+  end;
+
+  { The logical score still owns pins and bar numbers. The performed
+    journal can have multiple events per cell. Use the same bounded
+    encoding for both and keep the exact frame clock for audition. }
+  procedure AppendPreview(const ADest: TJSONArray; const ACell: TMusicDecisionCell;
+    const AStart: Int64; const APerformed: Boolean);
+  var
+    LItem, LNote: TJSONObject;
+    LNotes, LDrums: TJSONArray;
+    V, T: Integer;
+    Offset: Int64;
+
+    procedure AddExpression(const APart: Integer);
+    var
+      Percent: Integer;
+    begin
+      { The renderer consumes both fields. Physical and synth voices
+        round differently, so keep the actual input pair intact. }
+      if not APerformed or (ACell.Parts[APart].Action <> caAttack) then Exit;
+      Percent := 100;
+      if APart < Length(ACell.Expression) then
+        Percent := ACell.Expression[APart].VelocityPercent;
+      LNote.Add('velocity_percent', Percent);
+    end;
+
+  begin
+    if ADest.Count >= CMaxPreviewCells then Exit;
+    LItem := TJSONObject.Create;
+    ADest.Add(LItem);
+    LItem.Add('cell', ADest.Count - 1);
+    LItem.Add('start_frame', AStart);
+    LItem.Add('frame_count', ACell.FrameCount);
+    LItem.Add('start_sec', Round((AStart / LRate) * 1000.0) / 1000.0);
+    LItem.Add('dur_sec', Round((ACell.FrameCount / LRate) * 1000.0) / 1000.0);
+    LNotes := TJSONArray.Create;
+    LItem.Add('notes', LNotes);
+    LDrums := TJSONArray.Create;
+    LItem.Add('drums', LDrums);
+    for V := 0 to Min(2, High(ACell.Parts)) do
+      if ACell.Parts[V].Action <> caRest then
+        for T := 0 to High(ACell.Parts[V].Tones) do
+        begin
+          LNote := TJSONObject.Create;
+          LNotes.Add(LNote);
+          LNote.Add('role', V);
+          LNote.Add('midi', ACell.Parts[V].Tones[T].Pitch);
+          LNote.Add('vel', ACell.Parts[V].Tones[T].Velocity);
+          LNote.Add('attack', ACell.Parts[V].Action = caAttack);
+          AddExpression(V);
+          if APerformed and (LPlayedRelease[V] > 0) then
+            LNote.Add('release_frame', LPlayedRelease[V]);
+          if (V <= High(ACell.Gates)) and (ACell.Parts[V].Action = caAttack) then
+            with ACell.Gates[V].Timing do
+            begin
+              Offset := MusicAttackOffset(DelayFrames, StrumStepFrames, T, Length(ACell.Parts[V].Tones));
+              if Offset > 0 then LNote.Add('attack_offset_frames', Offset);
+            end;
+          if (V < Length(ACell.Gates)) and ACell.Gates[V].JoinPrevious then
+            LNote.Add('join_previous', True);
+          if (V < Length(ACell.Gates)) and HasMusicTone(ACell.Gates[V].ToneHz) then
+            with ACell.Gates[V] do
+              LNote.Add('tone_hz', TJSONArray.Create([ToneHz[0], ToneHz[1], ToneHz[2]]));
+          if (V < Length(ACell.Gates)) and HasMusicPitchMotion(ACell.Gates[V].PitchCents) then
+            LNote.Add('pitch_cents', PitchPoints(ACell.Gates[V].PitchCents));
+        end;
+    for V := 3 to Min(5, High(ACell.Parts)) do
+      if (ACell.Parts[V].Action = caAttack) and (Length(ACell.Parts[V].Tones) > 0) then
+      begin
+        LNote := TJSONObject.Create(['drum', V - 3, 'midi', ACell.Parts[V].Tones[0].Pitch,
+          'vel', ACell.Parts[V].Tones[0].Velocity]);
+        LDrums.Add(LNote);
+        AddExpression(V);
+        if (V <= High(ACell.Gates)) and (ACell.Gates[V].Timing.DelayFrames > 0) then
+          LNote.Add('attack_offset_frames', ACell.Gates[V].Timing.DelayFrames);
+      end;
+  end;
+
 begin
   LJob := ReadStudioJob(ACatalogRoot, AJobId);
   LReq := nil;
@@ -1399,6 +1926,7 @@ begin
     LHasOrig := False;
     LStyleReady := False;
     LRate := 24000;
+    LClockValid := False;
     LMusicFrames := 0;
     LTotalCells := 0;
     LSettings := nil;
@@ -1420,7 +1948,12 @@ begin
         LTotalCells := LResults.Objects['decisions'].Get('cells', Int64(0));
       end;
       if (LResults.Find('outputs') <> nil) and (LResults.Arrays['outputs'].Count > 0) then
+      begin
         LRate := Max(1, LResults.Arrays['outputs'].Objects[0].Get('sample_rate', 24000));
+        LClockValid := (LResults.Arrays['outputs'].Objects[0].Get('sample_rate', 0) > 0) and
+          (LMusicFrames > 0) and
+          (LResults.Arrays['outputs'].Objects[0].Get('frame_count', Int64(0)) >= LMusicFrames);
+      end;
       Result.Add('material_origin', LResults.Get('material_origin', ''));
       Result.Add('runtime', LResults.Get('runtime', ''));
       Result.Add('learning_performed', LResults.Get('learning_performed', False));
@@ -1446,8 +1979,13 @@ begin
     begin
       Result.Add('tempo_bpm', LSettings.Get('tempo_bpm', 116));
       Result.Add('tonic', LSettings.Get('tonic', 0));
-      if LSettings.Find('instruments') <> nil then
-        Result.Add('instruments', LSettings.Arrays['instruments'].Clone)
+      if LSettings.Find('instruments') is TJSONArray then
+      begin
+        { Retain the saved recipe separately. Older jobs may have only
+          editor defaults, which say nothing about who actually played. }
+        Result.Add('recipe_instruments', LSettings.Arrays['instruments'].Clone);
+        Result.Add('instruments', LSettings.Arrays['instruments'].Clone);
+      end
       else
         Result.Add('instruments', TJSONArray.Create(['analog-bass', 'unison-pad', 'acid-lead']));
     end
@@ -1458,12 +1996,19 @@ begin
       Result.Add('instruments', TJSONArray.Create(['analog-bass', 'unison-pad', 'acid-lead']));
     end;
 
+    { A phrase edit re-solves the same take. Preserve explicit opening and
+      reply directions in the same priority order as the worker. }
+    CopyDirections(LReq);
+    CopyDirections(LSettings);
+    CopyPlayerSettings;
+
     // 1. Decode bounded musical score directly from the completed decision journal
     for I := 0 to 5 do
     begin
       LMinPitch[I] := 999;
       LMaxPitch[I] := -1;
       LAttackCounts[I] := 0;
+      LPlayedAttacks[I] := 0;
       LHoldCounts[I] := 0;
       LRestCounts[I] := 0;
     end;
@@ -1474,6 +2019,8 @@ begin
     LScore.Add('total_cells', LTotalCells);
     LScore.Add('sample_rate', LRate);
     LScore.Add('cells', LCellsArr);
+    LBarFrames := TJSONArray.Create;
+    LScore.Add('bar_frames', LBarFrames);
 
     if (LResults <> nil) and (LResults.Find('decisions') <> nil) and
       (LResults.Objects['decisions'].Get('status', '') = 'completed') then
@@ -1511,53 +2058,25 @@ begin
               end;
             end;
 
-            // Emit bounded Piano Roll cells (first CMaxPreviewCells cells)
-            if LCellIdx < CMaxPreviewCells then
-            begin
-              LCellObj := TJSONObject.Create;
-              LCellObj.Add('cell', LCellIdx);
-              LCellObj.Add('start_sec', Round((LTimeFrames / LRate) * 1000.0) / 1000.0);
-              LCellObj.Add('dur_sec', Round((LChunk.Cells[I].FrameCount / LRate) * 1000.0) / 1000.0);
-              LNotesArr := TJSONArray.Create;
-              LDrumsArr := TJSONArray.Create;
-              for J := 0 to Min(2, High(LChunk.Cells[I].Parts)) do
-              begin
-                if LChunk.Cells[I].Parts[J].Action <> caRest then
-                begin
-                  for K := 0 to High(LChunk.Cells[I].Parts[J].Tones) do
-                  begin
-                    LNoteObj := TJSONObject.Create;
-                    LNoteObj.Add('role', J);
-                    LNoteObj.Add('midi', LChunk.Cells[I].Parts[J].Tones[K].Pitch);
-                    LNoteObj.Add('vel', LChunk.Cells[I].Parts[J].Tones[K].Velocity);
-                    LNoteObj.Add('attack', LChunk.Cells[I].Parts[J].Action = caAttack);
-                    LNotesArr.Add(LNoteObj);
-                  end;
-                end;
-              end;
-              for J := 3 to Min(5, High(LChunk.Cells[I].Parts)) do
-              begin
-                if (LChunk.Cells[I].Parts[J].Action = caAttack) and
-                  (Length(LChunk.Cells[I].Parts[J].Tones) > 0) then
-                begin
-                  LDrumObj := TJSONObject.Create;
-                  LDrumObj.Add('drum', J - 3);
-                  LDrumObj.Add('vel', LChunk.Cells[I].Parts[J].Tones[0].Velocity);
-                  LDrumsArr.Add(LDrumObj);
-                end;
-              end;
-              LCellObj.Add('notes', LNotesArr);
-              LCellObj.Add('drums', LDrumsArr);
-              LCellsArr.Add(LCellObj);
-            end;
+            if (LCellIdx mod 8) = 0 then LBarFrames.Add(LTimeFrames);
+            { Derive the step boundaries from the decoded clock. Never size
+              a buffer from an unverified manifest count. }
+            if LCellIdx >= Length(LStepFrames) then
+              SetLength(LStepFrames, LCellIdx + 256);
+            LStepFrames[LCellIdx] := LTimeFrames;
+            AppendPreview(LCellsArr, LChunk.Cells[I], LTimeFrames, False);
             Inc(LTimeFrames, LChunk.Cells[I].FrameCount);
             Inc(LCellIdx);
           end;
         end;
         LScore.Integers['preview_cells'] := LCellsArr.Count;
+        LClockValid := LClockValid and (LTimeFrames = LMusicFrames) and (LCellIdx = LTotalCells);
       except
-        // Keep X-Ray resilient even if a journal is missing or partial
+        LClockValid := False;
       end;
+      if LClockValid then LBarFrames.Add(LTimeFrames)
+      else LBarFrames.Clear;
+      if LScore.Integers['preview_cells'] = 0 then LCellsArr.Clear;
       LReader.Free;
       LJournalStream.Free;
     end;
@@ -1569,6 +2088,8 @@ begin
     if (LResults <> nil) and (LResults.Find('playlist_learning') <> nil) and
       (LResults.Objects['playlist_learning'].Find('sources') <> nil) then
     begin
+      if LResults.Objects['playlist_learning'].Find('source_activity') is TJSONObject then
+        LExtract.Add('source_activity', LResults.Objects['playlist_learning'].Objects['source_activity'].Clone);
       for I := 0 to LResults.Objects['playlist_learning'].Arrays['sources'].Count - 1 do
         LSourcesArr.Add(LResults.Objects['playlist_learning'].Arrays['sources'][I].Clone);
     end;
@@ -1616,11 +2137,11 @@ begin
     else if (LAttackCounts[0] + LAttackCounts[1] + LAttackCounts[2] = 0) then
     begin
       LExtract.Add('health', 'warn');
-      LExtract.Add('diagnosis', 'No pitched notes performed - check source gain or slice range.');
+      LExtract.Add('diagnosis', 'The logical score has no pitched attacks. Check source gain or slice range.');
     end
     else
     begin
-      LDiag := IntToStr(LAttackCounts[0]) + ' bass (' + LExtract.Strings['bass_range'] + '), ' +
+      LDiag := 'Logical score · ' + IntToStr(LAttackCounts[0]) + ' bass (' + LExtract.Strings['bass_range'] + '), ' +
         IntToStr(LAttackCounts[1]) + ' chords (' + IntToStr(LChordHoldPct) + '% held), ' +
         IntToStr(LAttackCounts[2]) + ' lead (' + LExtract.Strings['lead_range'] + '), ' +
         IntToStr(LAttackCounts[3] + LAttackCounts[4] + LAttackCounts[5]) + ' drums (K:' +
@@ -1656,6 +2177,7 @@ begin
     try LVocab := ReadStudioJSON(LVocabPath); except LVocab := nil; end;
     if LStreamPath <> '' then
     try LStreamObj := ReadStudioJSON(LStreamPath); except LStreamObj := nil; end;
+    CopyPassageEdit;
     LReperfPath := StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'instrumental-reperformance.json';
     if FileExists(LReperfPath) then
     try LReperfObj := ReadStudioJSON(LReperfPath); except LReperfObj := nil; end;
@@ -2001,7 +2523,7 @@ begin
     LEffLevelsArr := TJSONArray.Create;
     for I := 0 to 5 do
     begin
-      LEffGains[I] := LMixGains[I] * (Double(LFaderLevels[I]) / 100.0);
+      LEffGains[I] := LMixGains[I] * (ToFloat64(LFaderLevels[I]) / 100.0);
       if not LPartEnabled[I] then
         LEffGains[I] := 0.0;
       LEffLevels[I] := Max(0, Round(LEffGains[I] * 100.0));
@@ -2056,7 +2578,7 @@ begin
         if LHasExactBarFrames and (LProdBarsArr[I].JSONType = jtObject) then
           LBarStartsF[I] := LProdBarsArr.Objects[I].Get('start_frame', Int64(0))
         else if (LAuxTotalBars > 0) and (LMusicFrames > 0) then
-          LBarStartsF[I] := Round((Double(I) / Double(LAuxTotalBars)) * Double(LMusicFrames))
+          LBarStartsF[I] := Round((ToFloat64(I) / ToFloat64(LAuxTotalBars)) * ToFloat64(LMusicFrames))
         else
           LBarStartsF[I] := 0;
         if LProdBarsArr[I].JSONType = jtObject then
@@ -2092,6 +2614,24 @@ begin
 
     if LPerfDecObj <> nil then
     begin
+      LHasPerformed := (LBarFrames.Count > 1) and
+        (LPerfDecObj <> LResults.Find('decisions'));
+      LPlayed := TJSONArray.Create;
+      FillChar(LTopKeys, SizeOf(LTopKeys), 0);
+      LLeadJoins := 0;
+      LLastLeadBar := -1;
+      LStep := 0;
+      if LHasPerformed then
+      begin
+        SetLength(LDrumSteps, LBarFrames.Count - 1);
+        SetLength(LBackingSteps, LBarFrames.Count - 1);
+        SetLength(LChordReleases, LBarFrames.Count - 1);
+        LChordActive := False;
+        for I := 0 to High(LPlayedRelease) do LPlayedRelease[I] := 0;
+        SetLength(LLeadBars, LBarFrames.Count - 1);
+        SetLength(LFirstLead, LTotalCells);
+        for I := 0 to High(LFirstLead) do LFirstLead[I] := -1;
+      end;
       LCowbellKey := PercussionKey(pkCowbell);
       LRimKey := PercussionKey(pkRim);
       LPerfStream := nil;
@@ -2106,6 +2646,89 @@ begin
         begin
           for I := 0 to High(LPerfChunk.Cells) do
           begin
+            if LHasPerformed then
+            begin
+              { An eighth can contain several performed cells. The display
+                marks occupancy, keeping the exact attack counts separate. }
+              while (LStep + 1 < LTotalCells) and (LStepFrames[LStep + 1] <= LPerfFrame) do
+                Inc(LStep);
+              LBar := LStep div 8;
+              TrackPerformedReleases(LPerfChunk.Cells[I]);
+              AppendPreview(LPlayed, LPerfChunk.Cells[I], LPerfFrame, True);
+              for LBackingRole := 0 to Min(1, High(LPerfChunk.Cells[I].Parts)) do
+                case LPerfChunk.Cells[I].Parts[LBackingRole].Action of
+                  caAttack: LBackingSteps[LBar, LBackingRole, 0] :=
+                    LBackingSteps[LBar, LBackingRole, 0] or (1 shl (LStep mod 8));
+                  caHold:
+                    if (LPlayedRelease[LBackingRole] = 0) or (LPlayedRelease[LBackingRole] > LPerfFrame) then
+                      LBackingSteps[LBar, LBackingRole, 1] :=
+                        LBackingSteps[LBar, LBackingRole, 1] or (1 shl (LStep mod 8));
+                end;
+              { Index a held update by its original attack, including a
+                sustain into the next bar. It never adds an entry tick. }
+              if Length(LPerfChunk.Cells[I].Parts) > 2 then
+                case LPerfChunk.Cells[I].Parts[2].Action of
+                  caRest: LLastLeadBar := -1;
+                  caAttack: LLastLeadBar := LBar;
+                  caHold:
+                    if (LLastLeadBar >= 0) and (Length(LPerfChunk.Cells[I].Gates) > 2) and
+                       HasMusicTone(LPerfChunk.Cells[I].Gates[2].ToneHz) then
+                      with LLeadBars[LLastLeadBar] do
+                        if Attacks > 0 then
+                          with Entries[Attacks - 1] do
+                          begin
+                            LHold := Length(Holds);
+                            SetLength(Holds, LHold + 1);
+                            Holds[LHold].Frame := LPerfFrame;
+                            Holds[LHold].Centers := LPerfChunk.Cells[I].Gates[2].ToneHz;
+                          end;
+                end;
+              for J := 0 to Min(5, High(LPerfChunk.Cells[I].Parts)) do
+                if LPerfChunk.Cells[I].Parts[J].Action = caAttack then
+                begin
+                  Inc(LPlayedAttacks[J]);
+                  if J = 2 then
+                  begin
+                    { One tick per performed attack, including inner
+                      notes. A chord shares a tick at its peak velocity. }
+                    with LLeadBars[LBar] do
+                    begin
+                      SetLength(Entries, Attacks + 1);
+                      Entries[Attacks].StepIndex := LStep;
+                      Entries[Attacks].Frame := LPerfFrame;
+                      if Length(LPerfChunk.Cells[I].Gates) > 2 then
+                      begin
+                        Inc(Entries[Attacks].Frame, LPerfChunk.Cells[I].Gates[2].Timing.DelayFrames);
+                        Entries[Attacks].JoinPrevious := LPerfChunk.Cells[I].Gates[2].JoinPrevious;
+                        if Entries[Attacks].JoinPrevious then
+                        begin
+                          Inc(JoinRequests);
+                          Inc(LLeadJoins);
+                        end;
+                        Entries[Attacks].PitchCents := LPerfChunk.Cells[I].Gates[2].PitchCents;
+                        Entries[Attacks].ToneHz := LPerfChunk.Cells[I].Gates[2].ToneHz;
+                        if HasMusicTone(Entries[Attacks].ToneHz) then Inc(ToneAttacks);
+                      end;
+                      SetLength(Entries[Attacks].PlayedPitches, Length(LPerfChunk.Cells[I].Parts[J].Tones));
+                      for K := 0 to High(LPerfChunk.Cells[I].Parts[J].Tones) do
+                      begin
+                        Entries[Attacks].PlayedPitches[K] := LPerfChunk.Cells[I].Parts[J].Tones[K].Pitch;
+                        Entries[Attacks].Velocity := Max(Entries[Attacks].Velocity,
+                          LPerfChunk.Cells[I].Parts[J].Tones[K].Velocity);
+                      end;
+                      Inc(Attacks);
+                    end;
+                    { Keep only the first onset in an eighth. A chord
+                      has no unique lead pitch, even if a solo follows. }
+                    if LFirstLead[LStep] = -1 then
+                      if Length(LPerfChunk.Cells[I].Parts[J].Tones) = 1 then
+                        LFirstLead[LStep] := LPerfChunk.Cells[I].Parts[J].Tones[0].Pitch
+                      else LFirstLead[LStep] := -2;
+                  end
+                  else if J >= 3 then
+                    LDrumSteps[LBar, J - 3] := LDrumSteps[LBar, J - 3] or (1 shl (LStep mod 8));
+                end;
+            end;
             if (LAuxTotalBars > 0) then
               while (LBarCur + 1 < LAuxTotalBars) and (LPerfFrame >= LBarStartsF[LBarCur + 1]) do
                 Inc(LBarCur);
@@ -2114,6 +2737,7 @@ begin
                (Length(LPerfChunk.Cells[I].Parts[5].Tones) > 0) then
             begin
               LHatPitch := LPerfChunk.Cells[I].Parts[5].Tones[0].Pitch;
+              if LHasPerformed and (LHatPitch in [0..127]) then Inc(LTopKeys[LHatPitch]);
               if LHatPitch = LCowbellKey then
                 Inc(LCowbellHits)
               else if LHatPitch = LRimKey then
@@ -2124,9 +2748,140 @@ begin
             Inc(LPerfFrame, LPerfChunk.Cells[I].FrameCount);
           end;
         end;
+        if LHasPerformed and (LPerfFrame = LMusicFrames) and
+           (LPerfFrame = LPerfDecObj.Get('music_frames', Int64(0))) and
+           (LPerfReader.CellCount = LPerfDecObj.Get('cells', Int64(0))) then
+        begin
+          LScore.Add('performed', LPlayed);
+          LPlayed := nil;
+          LScore.Add('performed_count', LPerfReader.CellCount);
+          Result.Add('can_limit_note_length', (LResults.Find('performed_decisions') is TJSONObject) and
+            (LPerfDecObj.Get('record_version', 0) >= MusicDecisionGateVersion));
+          if LResults.Find('note_length_edit') is TJSONObject then
+            Result.Add('note_length_edit', LResults.Objects['note_length_edit'].Clone);
+          LDrumRows := TJSONArray.Create;
+          LScore.Add('drum_step_masks', LDrumRows);
+          for I := 0 to High(LDrumSteps) do
+            LDrumRows.Add(TJSONArray.Create([LDrumSteps[I, 0], LDrumSteps[I, 1], LDrumSteps[I, 2]]));
+          { A held subdivision after an attack is part of that attack.
+            Column two counts only steps carried without a new strike. }
+          for LBackingRole := 0 to 1 do
+            if LPartEnabled[LBackingRole] then
+            begin
+              LBackingRows := TJSONArray.Create;
+              if LBackingRole = 0 then LScore.Add('bass_step_masks', LBackingRows)
+              else LScore.Add('chord_step_masks', LBackingRows);
+              for I := 0 to High(LBackingSteps) do
+                LBackingRows.Add(TJSONArray.Create([LBackingSteps[I, LBackingRole, 0],
+                  LBackingSteps[I, LBackingRole, 1] and not LBackingSteps[I, LBackingRole, 0]]));
+            end;
+          if LPartEnabled[1] then
+          begin
+            LReleaseRows := nil;
+            for I := 0 to High(LChordReleases) do
+            begin
+              LReleaseRow := nil;
+              for J := 0 to 7 do
+                if LChordReleases[I, J] > 0 then
+                begin
+                  if LReleaseRows = nil then
+                  begin
+                    LReleaseRows := TJSONArray.Create;
+                    LScore.Add('played_chord_releases', LReleaseRows);
+                  end;
+                  while LReleaseRows.Count < I do LReleaseRows.Add(TJSONNull.Create);
+                  LReleaseRow := TJSONArray.Create;
+                  LReleaseRows.Add(LReleaseRow);
+                  for K := 0 to 7 do LReleaseRow.Add(LChordReleases[I, K]);
+                  Break;
+                end;
+            end;
+          end;
+          { The player may still re-pick an unreachable transition. }
+          if LPartEnabled[2] then
+          begin
+            if LLeadJoins > 0 then LScore.Add('lead_join_requests', LLeadJoins);
+            LLeadRows := TJSONArray.Create;
+            LScore.Add('lead_by_bar', LLeadRows);
+            AddThemePitches;
+            AddHookComparisons;
+            for I := 0 to High(LLeadBars) do
+            begin
+              LEntries := TJSONArray.Create;
+              LLeadSummary := TJSONObject.Create(['attacks', LLeadBars[I].Attacks,
+                'join_requests', LLeadBars[I].JoinRequests,
+                'tone_attacks', LLeadBars[I].ToneAttacks, 'entries', LEntries]);
+              LLeadRows.Add(LLeadSummary);
+              LAttackPitches := TJSONArray.Create;
+              LLeadSummary.Add('pitches', LAttackPitches);
+              LJoined := nil;
+              LCurves := nil;
+              LToneCurves := nil;
+              LHolds := nil;
+              for J := 0 to High(LLeadBars[I].Entries) do
+                with LLeadBars[I].Entries[J] do
+                begin
+                  LEntries.Add(TJSONArray.Create([Frame, Velocity]));
+                  LNoteGroup := TJSONArray.Create;
+                  LAttackPitches.Add(LNoteGroup);
+                  for K := 0 to High(PlayedPitches) do LNoteGroup.Add(PlayedPitches[K]);
+                  if JoinPrevious then
+                  begin
+                    if LJoined = nil then
+                    begin
+                      LJoined := TJSONArray.Create;
+                      LLeadSummary.Add('join_entries', LJoined);
+                    end;
+                    LJoined.Add(J);
+                  end;
+                  if HasMusicTone(ToneHz) then
+                  begin
+                    if LToneCurves = nil then
+                    begin
+                      LToneCurves := TJSONObject.Create;
+                      LLeadSummary.Add('tone_hz', LToneCurves);
+                    end;
+                    LToneCurves.Add(IntToStr(J), TJSONArray.Create([ToneHz[0], ToneHz[1], ToneHz[2]]));
+                  end;
+                  if Length(Holds) > 0 then
+                  begin
+                    if LHolds = nil then
+                    begin
+                      LHolds := TJSONObject.Create;
+                      LLeadSummary.Add('held_tone_hz', LHolds);
+                    end;
+                    LHoldRows := TJSONArray.Create;
+                    LHolds.Add(IntToStr(J), LHoldRows);
+                    for LHold := 0 to High(Holds) do
+                      with Holds[LHold] do
+                        LHoldRows.Add(TJSONArray.Create([Frame, Centers[0], Centers[1], Centers[2]]));
+                  end;
+                  if HasMusicPitchMotion(PitchCents) then
+                  begin
+                    if LCurves = nil then
+                    begin
+                      LCurves := TJSONObject.Create;
+                      LLeadSummary.Add('pitch_cents', LCurves);
+                    end;
+                    LCurves.Add(IntToStr(J), PitchPoints(PitchCents));
+                  end;
+                end;
+            end;
+          end;
+          { Count the complete validated performance, including strokes
+            beyond the preview. Only physical kits select cymbals by key. }
+          if LPartEnabled[5] and Result.Find('physical_modeling', LPhysical) and
+             LPhysical.Find('drums', LDrumModel) and LDrumModel.Get('active', False) then
+            LScore.Add('cymbals', TJSONObject.Create([
+              'closed', LTopKeys[PercussionKey(pkClosedHat)],
+              'open', LTopKeys[PercussionKey(pkOpenHat)],
+              'ride', LTopKeys[PercussionKey(pkRide)],
+              'crash', LTopKeys[PhysicalCrashNote]]));
+        end;
       except
-        // Keep X-Ray resilient if performed decision journal is unreadable
+        // Keep the logical preview if the performance is unavailable.
       end;
+      LPlayed.Free;
       LPerfReader.Free;
       LPerfStream.Free;
     end;
@@ -2154,7 +2909,11 @@ begin
       LPartObj := TJSONObject.Create;
       LPartObj.Add('index', I);
       LPartObj.Add('name', CPartLabels[I]);
-      LPartObj.Add('attacks', LAttackCounts[I]);
+      LPartObj.Add('logical_attacks', LAttackCounts[I]);
+      if LScore.Find('performed_count') <> nil then
+        LPartObj.Add('attacks', LPlayedAttacks[I])
+      else
+        LPartObj.Add('attacks', LAttackCounts[I]);
       if (I < 3) and (LSettings <> nil) and (LSettings.Find('instruments') <> nil) and
         (I < LSettings.Arrays['instruments'].Count) then
         LPartObj.Add('patch', LSettings.Arrays['instruments'].Strings[I])

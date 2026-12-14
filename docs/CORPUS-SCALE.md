@@ -1,20 +1,15 @@
 # Corpus workload and bounded raw qualification
 
-[Corpus identity](CORPUS-EVALUATION.md) · [Native observations](NATIVE-INFERENCE.md) ·
-[Accepted raw scale task](TODO/DONE/NS-5_scale_03.md) ·
-[Semantic scale task](TODO/RETIRED/2026-10-29/NS-5_scale_01.md)
+[Corpus identity](CORPUS-EVALUATION.md) · [Native observations](NATIVE-INFERENCE.md)
 
-The 2026-09-25 task-flow split assigns source-bound multi-recording Pascal raw
-observation assembly and its actual measured workload to `NS-5_scale_03`.
-`NS-5_scale_01` retains admitted events, semantic learning and complete
-pipeline qualification. The credit total and all original scope are unchanged.
-The raw task is now accepted; semantic learning and full-pipeline qualification
-remain open in `NS-5_scale_01`. The schedule and source packet below originated
-as prospective preparation and retain that history.
+The 2026-09-25 study separated source-bound multi-recording Pascal raw
+observation assembly from admitted events, semantic learning and complete
+pipeline qualification. The raw observation result below is qualified. Semantic
+learning and full-pipeline qualification remain outside its scope.
 
 ## Bounded admitted-event contribution recovery — 2026-09-25
 
-The accepted [contribution journal](TODO/DONE/NS-5_scale_04.md) stores complete
+The accepted contribution journal stores complete
 source-bound admitted pitch-duration inputs in canonical versioned text before
 rebuilding through the existing WFC learner. Append accepts an exact duplicate
 without a second contribution; a conflicting source or admission policy leaves
@@ -26,12 +21,10 @@ and uncovered intervals remain training boundaries.
 The checked reference-event integration used three distinct published
 recordings in two work groups. A fresh three-source build and a persisted
 two-source reload plus third append produce the same journal, WFC model,
-evidence and fixed-seed tokens on Win32 and Win64. The full result and
-limitations are in the [task record](TODO/DONE/NS-5_scale_04.md). This is a
+evidence and fixed-seed tokens on Win32 and Win64. This is a
 deterministic full rebuild from completed contributions. Process-interruption
 publication, many-hour multi-provider learning, inferred WAV notes and
-selective policy/vocabulary invalidation remain in
-[NS-5_scale_02](TODO/RETIRED/2026-10-29/NS-5_scale_02.md) and its recorded prerequisites.
+selective policy/vocabulary invalidation remain outside this result.
 
 ## Accepted Pascal raw corpus — 2026-09-25
 
@@ -49,8 +42,8 @@ worker-private peak was **6,586,368 bytes**. The five PINFs occupy
 they occupy 1,752,246,579 bytes, below the 8-GiB working limit. The five
 successful jobs performed ten full-source producer verification passes. Checked
 Win32/Win64 boundary/replay/failure fixtures and the full Win64 read passed with
-zero unfreed blocks; Salty Boi independently reviewed the code and final
-accounting. Exact hashes, commands, the failed-first-run cost and the pilot
+zero unfreed blocks. An independent review checked the code and final accounting.
+Exact hashes, commands, the failed-first-run cost and the pilot
 setup-report limitation are in ignored `build/scale-raw-corpus/RESULT.md`.
 
 This accepts source-bound raw salience only. C's internal song boundaries,
@@ -77,7 +70,7 @@ unqualified. The progress record did not isolate
 backend work from source or output I/O during the stalled interval. Stop this
 attempt under its declared first-failure rule; a phase-specific diagnosis must
 precede any new frozen qualification. Exact private commands and observations
-are under ignored `build/scale-raw-corpus/`. No semantic learning or task credit
+are under ignored `build/scale-raw-corpus/`. No semantic learning or broader acceptance
 follows from the pilot.
 
 One fixed 128-observation diagnostic beginning at the first unreported center
@@ -154,7 +147,7 @@ measurements are separately scoped and do not establish a fresh whole-pipeline r
 
 ## Missing admission and capacity boundaries
 
-[Recorded phrase admission](TODO/RETIRED/2026-10-29/NS-3_notes_03.md) owns the missing bridge from
+Recorded phrase admission owns the missing bridge from
 the requalified Pascal-only observations to admitted pitch/kind/duration, unknown intervals and
 saved actual WFC learning. The semantic container validates supplied typed evidence;
 it does not execute an extraction policy. Rejected frame admission, reference
@@ -179,7 +172,7 @@ All applicable limits must hold without increasing private caps. Bounded journal
 reading exists, but its acoustic palette does not supply missing musical admission.
 Future segmentation must retain exact original ranges and unknown/run semantics.
 
-The [semantic scale task](TODO/RETIRED/2026-10-29/NS-5_scale_01.md) remains open with no credit of
+Semantic scale qualification remains open with no completion claim for
 its own. The accepted raw packet supplies executable Pascal observation commands
 and measurements; it does not provide admitted-event aggregation, semantic
 learning or whole-pipeline measurements. The ignored qualification packet

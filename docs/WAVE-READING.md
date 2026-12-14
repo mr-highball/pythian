@@ -1,7 +1,6 @@
 # Bounded WAV input and RF64 reading
 
-[Home](../README.md) · [Architecture](ARCHITECTURE.md) ·
-[WAV learning](WAV-LEARNING.md) · [Work](WORK.md)
+[Home](../README.md) · [Architecture](ARCHITECTURE.md) · [WAV learning](WAV-LEARNING.md)
 
 ## Reader and ownership
 

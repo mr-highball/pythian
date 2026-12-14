@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.studio.webaudio;
 
@@ -32,25 +15,10 @@ interface
 uses
   JS,
   Web,
-  pythian.audio;
+  pythian.audio,
+  pythian.studio.monitor;
 
 type
-  TWebAudioNode = class external name 'AudioNode'
-    procedure connect(const ADestination: TWebAudioNode); overload;
-    procedure disconnect;
-  end;
-
-  TWebAudioDestinationNode = class external name 'AudioDestinationNode' (TWebAudioNode)
-  end;
-
-  TWebAudioParam = class external name 'AudioParam'
-    value: Double;
-  end;
-
-  TWebAudioGainNode = class external name 'GainNode' (TWebAudioNode)
-    gain: TWebAudioParam;
-  end;
-
   TWebAudioAnalyserNode = class external name 'AnalyserNode' (TWebAudioNode)
     fftSize: Integer;
     frequencyBinCount: Integer;
@@ -68,22 +36,20 @@ type
   TWebAudioBufferSourceNode = class external name 'AudioBufferSourceNode' (TWebAudioNode)
     buffer: TWebAudioBuffer;
     loop: Boolean;
+    loopStart, loopEnd: Double;
     onended: JSValue;
-    procedure start(const AWhen: Double = 0);
+    procedure start(const AWhen: Double = 0; const AOffset: Double = 0);
     procedure stop(const AWhen: Double = 0);
   end;
 
-  TWebAudioContext = class external name 'AudioContext'
+  TWebAudioContext = class external name 'AudioContext' (TMonitorContext)
     currentTime: Double;
     sampleRate: Double;
-    state: String;
-    destination: TWebAudioDestinationNode;
     constructor new;
     function createBuffer(const AChannels, ALength: Integer;
       const ASampleRate: Double): TWebAudioBuffer;
     function createBufferSource: TWebAudioBufferSourceNode;
     function createAnalyser: TWebAudioAnalyserNode;
-    function createGain: TWebAudioGainNode;
     function resume: TJSPromise;
   end;
 
@@ -95,6 +61,7 @@ type
     FAnalyser: TWebAudioAnalyserNode;
     FMasterGain: TWebAudioGainNode;
     FMainSource: TWebAudioBufferSourceNode;
+    FOneShots: array of TWebAudioBufferSourceNode;
     FMainPlaying: Boolean;
     FMainLoop: Boolean;
     FMainStartTime: Double;
@@ -103,6 +70,8 @@ type
     FLastPreviewLeft: array of Double;
     FOnEnded: TStudioNotify;
     procedure EnsureContext;
+    procedure StopOneShots;
+    procedure PausePlayback;
     function ClipToBuffer(const AClip: TAudioClip): TWebAudioBuffer;
   public
     constructor Create;
@@ -147,6 +116,10 @@ end;
 destructor TStudioAudioPlayer.Destroy;
 begin
   StopMain;
+  StopOneShots;
+  ReleaseMonitorGain(FMasterGain);
+  if FAnalyser <> nil then FAnalyser.disconnect;
+  if (FCtx <> nil) and (FCtx.state <> 'closed') then FCtx.close;
   inherited Destroy;
 end;
 
@@ -155,11 +128,9 @@ begin
   if FCtx = nil then
   begin
     FCtx := TWebAudioContext.new;
-    FMasterGain := FCtx.createGain;
-    FMasterGain.gain.value := 0.92;
     FAnalyser := FCtx.createAnalyser;
     FAnalyser.fftSize := 1024;
-    FMasterGain.connect(FAnalyser);
+    FMasterGain := CreateMonitorGain(FCtx, 0.92, FAnalyser, @PausePlayback);
     FAnalyser.connect(FCtx.destination);
     FScopeBuf := TJSFloat32Array.new(1024);
   end;
@@ -240,6 +211,27 @@ begin
   FMainPlaying := False;
 end;
 
+procedure TStudioAudioPlayer.StopOneShots;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FOneShots) do
+  begin
+    FOneShots[I].onended := nil;
+    FOneShots[I].stop;
+    FOneShots[I].disconnect;
+  end;
+  FOneShots := nil;
+end;
+
+procedure TStudioAudioPlayer.PausePlayback;
+begin
+  StopOneShots;
+  if not FMainPlaying then Exit;
+  StopMain;
+  if Assigned(FOnEnded) then FOnEnded();
+end;
+
 procedure TStudioAudioPlayer.PlayMainClip(const AClip: TAudioClip; const ALoop: Boolean);
 var
   LBuf: TWebAudioBuffer;
@@ -271,6 +263,7 @@ begin
   FMainStartTime := FCtx.currentTime;
   FMainPlaying := True;
   LSrc.start(0);
+  PauseOtherPlayback(FMasterGain);
 end;
 
 procedure TStudioAudioPlayer.PlayOneShot(const AClip: TAudioClip);
@@ -285,7 +278,23 @@ begin
   LSrc.buffer := LBuf;
   LSrc.loop := False;
   LSrc.connect(FMasterGain);
+  LSrc.onended := procedure
+  var
+    I: Integer;
+  begin
+    LSrc.disconnect;
+    for I := 0 to High(FOneShots) do
+      if FOneShots[I] = LSrc then
+      begin
+        FOneShots[I] := FOneShots[High(FOneShots)];
+        SetLength(FOneShots, High(FOneShots));
+        Break;
+      end;
+  end;
   LSrc.start(0);
+  SetLength(FOneShots, Length(FOneShots) + 1);
+  FOneShots[High(FOneShots)] := LSrc;
+  PauseOtherPlayback(FMasterGain);
 end;
 
 procedure TStudioAudioPlayer.SetLoop(const ALoop: Boolean);

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.pickup;
 
@@ -80,7 +63,7 @@ type
     FDcPrevIn, FDcState: Double;
     FLastVoltage: Double;
 
-    procedure InitCircuit;
+    procedure InitCircuit(const APedalLoadOhm: Double);
     procedure BuildKernels(const AStrings: TSavStringArray);
     procedure InitCoilKernel(const AString: TSavPhysicalString;
       const APosFromBridgeM, ACoilWeight: Double; const AApplyPull: Boolean;
@@ -88,7 +71,8 @@ type
     function EvalKernelFlux(const AString: TSavPhysicalString;
       const AKernel: TPickupCoilKernel; const APullScale: Double): Double; inline;
   public
-    constructor Create(const ASpec: TPickupSpec; const ASimRate, AStringCount: Integer);
+    constructor Create(const ASpec: TPickupSpec; const ASimRate, AStringCount: Integer;
+      const APedalLoadOhm: Double = 0.0);
     procedure Reset;
     function ProcessStrings(const AStrings: TSavStringArray): Double;
     property LastVoltage: Double read FLastVoltage;
@@ -97,26 +81,27 @@ type
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 constructor TMagneticPickup.Create(const ASpec: TPickupSpec;
-  const ASimRate, AStringCount: Integer);
+  const ASimRate, AStringCount: Integer; const APedalLoadOhm: Double);
 begin
   inherited Create;
   FSpec := ASpec;
   FSimRate := Max(24000, ASimRate);
-  FK := 1.0 / Double(FSimRate);
-  FInvK := Double(FSimRate);
+  FK := 1.0 / ToFloat64(FSimRate);
+  FInvK := ToFloat64(FSimRate);
   SetLength(FPrevFlux, Max(1, AStringCount));
   FCacheBuilt := False;
-  InitCircuit;
+  InitCircuit(APedalLoadOhm);
   Reset;
 end;
 
-procedure TMagneticPickup.InitCircuit;
+procedure TMagneticPickup.InitCircuit(const APedalLoadOhm: Double);
 var
   LCtotal, LRcoil, LRload, LL, LOmega0, LFres, LQ, LW0, LCosW0, LSinW0, LAlpha, LA0: Double;
-  LToneHz: Double;
+  LToneHz, LLoadFactor, LGain: Double;
 begin
   FZ0 := Max(0.0012, FSpec.StringHeightM);
   FApSq := Sqr(Max(0.0015, FSpec.ApertureWidthM * 0.42));
@@ -131,30 +116,44 @@ begin
   LRcoil := Max(500.0, FSpec.ResistanceOhm);
   LRload := Max(50000.0, FSpec.LoadResistanceOhm);
 
-  LOmega0 := 1.0 / Sqrt(LL * LCtotal);
+  { A passive pickup feeds the pots and any unbuffered pedal in
+    parallel. The denominator of the voltage divider is
+    LC s^2 + (Rcoil C + L/Rload) s + 1 + Rcoil/Rload.
+    Reference the level to the existing pot-only calibration. }
+  LGain := 1.0;
+  LLoadFactor := 1.0;
+  if APedalLoadOhm > 0.0 then
+  begin
+    LGain := 1.0 + LRcoil / LRload;
+    LRload := 1.0 / (1.0 / LRload + 1.0 / Max(1000.0, APedalLoadOhm));
+    LLoadFactor := 1.0 + LRcoil / LRload;
+    LGain := LGain / LLoadFactor;
+  end;
+  LOmega0 := Sqrt(LLoadFactor) / Sqrt(LL * LCtotal);
   LFres := LOmega0 / (2.0 * Pi);
   LFres := LFres * (1.0 - 0.36 * Max(0.0, Min(1.0, FSpec.ToneRollOff01)));
   LFres := Max(900.0, Min(FSimRate * 0.40, LFres));
 
-  LQ := 1.0 / (LRcoil * Sqrt(LCtotal / LL) + (1.0 / LRload) * Sqrt(LL / LCtotal));
+  LQ := Sqrt(LLoadFactor) / (LRcoil * Sqrt(LCtotal / LL) + (1.0 / LRload) * Sqrt(LL / LCtotal));
   LQ := LQ * (1.0 - 0.42 * Max(0.0, Min(1.0, FSpec.ToneRollOff01)));
-  LQ := Max(0.75, Min(3.6, LQ));
+  if APedalLoadOhm > 0.0 then LQ := Max(0.01, Min(3.6, LQ))
+  else LQ := Max(0.75, Min(3.6, LQ));
 
-  LW0 := 2.0 * Pi * LFres / Double(FSimRate);
+  LW0 := 2.0 * Pi * LFres / ToFloat64(FSimRate);
   LCosW0 := Cos(LW0);
   LSinW0 := Sin(LW0);
   LAlpha := LSinW0 / (2.0 * LQ);
   LA0 := 1.0 + LAlpha;
 
-  FB0 := ((1.0 - LCosW0) * 0.5) / LA0;
-  FB1 := (1.0 - LCosW0) / LA0;
+  FB0 := LGain * ((1.0 - LCosW0) * 0.5) / LA0;
+  FB1 := LGain * (1.0 - LCosW0) / LA0;
   FB2 := FB0;
   FA1 := (-2.0 * LCosW0) / LA0;
   FA2 := (1.0 - LAlpha) / LA0;
 
   LToneHz := 14000.0 * Power(0.11, Max(0.0, Min(1.0, FSpec.ToneRollOff01)));
   LToneHz := Max(1100.0, Min(FSimRate * 0.42, LToneHz));
-  FToneAlpha := 1.0 - Exp(-2.0 * Pi * LToneHz / Double(FSimRate));
+  FToneAlpha := 1.0 - Exp(-2.0 * Pi * LToneHz / ToFloat64(FSimRate));
 end;
 
 procedure TMagneticPickup.InitCoilKernel(const AString: TSavPhysicalString;
@@ -182,7 +181,7 @@ begin
   LWSum := 0.0;
   for I := AKernel.IMin to AKernel.IMax do
   begin
-    LX := Double(I + 1) * LH;
+    LX := ToFloat64(I + 1) * LH;
     LDistX := LX - LXCenter;
     AKernel.Weights[I - AKernel.IMin] := Exp(-LDistX * LDistX * LInvTwoSig2);
     AKernel.Ratios[I - AKernel.IMin] := LX / LLen;

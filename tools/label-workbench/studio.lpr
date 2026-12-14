@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program PythianStudio;
 
@@ -566,6 +549,7 @@ begin
       LB.classList.remove('active');
     end;
   end;
+  if FLearn <> nil then FLearn.SetVisibleTab(ATab);
   if ATab = 'compose' then
     DrawPianoRoll(CanvasEl('piano-roll-canvas'), FSolved, FMuted, FSoloRole,
       FPlayer.PlaybackFraction, FPlayer.IsPlaying, FSelectedEventIdx)
@@ -573,8 +557,6 @@ begin
     UpdateRackReadouts
   else if ATab = 'library' then
     RefreshNativeData;
-  if FLearn <> nil then
-    FLearn.SetOpenMicTabVisible(ATab = 'openmic');
 end;
 
 procedure TStudioApp.UpdateCompareButtons;
@@ -757,8 +739,6 @@ var
   LBtn: TJSElement;
   LClip: TAudioClip;
   LT0, LT1: Double;
-  LMedia: TJSNodeList;
-  LIdx: Integer;
 begin
   LBtn := El('btn-play');
   if FPlayer.IsPlaying then
@@ -773,11 +753,6 @@ begin
   end;
 
   SetStatus('Synthesizing 4-part stereo audio via Pythian Pascal engine…');
-  // Mutual exclusion: silence any Samples/Stage <audio> before the sandbox speaks
-  LMedia := document.querySelectorAll('audio, video');
-  for LIdx := 0 to LMedia.length - 1 do
-    if not TJSHTMLMediaElement(LMedia.item(LIdx)).paused then
-      TJSHTMLMediaElement(LMedia.item(LIdx)).pause;
   LT0 := window.performance.now;
   LClip := RenderCurrentAudio(22050);
   LT1 := window.performance.now;
@@ -1367,17 +1342,8 @@ var
   LNodes: TJSNodeList;
   I: Integer;
   LEl: TJSElement;
-  LSandboxGuard: TStudioEventProc;
 begin
   Listen(El('btn-play'), 'click', procedure(AE: TJSEvent) begin PlayOrStop; end);
-  { Mutual exclusion: when any Samples/Stage <audio> starts, stop the 3D Sandbox
-    WebAudio mix so two tracks never play over each other. }
-  LSandboxGuard := procedure(AE: TJSEvent)
-  begin
-    if FPlayer.IsPlaying then
-      PlayOrStop;
-  end;
-  document.addEventListener('play', JSValue(LSandboxGuard), True);
   Listen(El('btn-loop'), 'click', procedure(AE: TJSEvent)
   begin
     FLoopPlayback := not FLoopPlayback;

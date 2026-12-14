@@ -1,7 +1,6 @@
 # Scheduled synthesis and future edits
 
-[Home](../README.md) · [Sources](SOURCES.md) · [Buses](BUSES.md) ·
-[Exact MIDI timing](MIDI.md) · [Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [Sources](SOURCES.md) · [Buses](BUSES.md) · [Exact MIDI timing](MIDI.md) · [Provenance](PROVENANCE.md)
 
 ## Shared note renderer
 
@@ -214,8 +213,7 @@ behavior. This does not claim Web Audio sample parity.
 Phrase placement in the native demo now uses the extracted
 [incremental PPQ clock](MIDI.md#incremental-streaming-clock), with exact
 fractional carry and explicit tempo intervals. Existing frame placements and
-the seven-second WAV remain unchanged; clock extraction evidence is recorded
-in [the work record](WORK.md).
+the seven-second WAV remain unchanged.
 
 Full checked build: `build/schedule-validation.log`, existing FPC 3.3.1
 i386-win32. All 37 core units compile without vendor paths, followed by actual

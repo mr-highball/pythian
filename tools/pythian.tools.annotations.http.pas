@@ -1,4 +1,11 @@
 (*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0 AND MIT
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+The MIT notice below applies only to inherited portions.
+*)
+(*
 MIT License
 
 Copyright (c) 2021 mr-highball
@@ -44,6 +51,9 @@ uses
   Sockets,
   base64,
   zstream,
+  {$if not declared(TGZipCompressionStream)}
+  paszlib,
+  {$endif}
   fpjson, pythian.tools.json,
   jsonparser,
   pythian.audio,
@@ -247,20 +257,40 @@ begin
 end;
 
 function GzipRawBytes(const AData: RawByteString): RawByteString;
+{$if not declared(TGZipCompressionStream)}
+const
+  GzipHeader: array[0..9] of Byte = ($1f, $8b, 8, 0, 0, 0, 0, 0, 0, 255);
+{$endif}
 var
   LOut: TMemoryStream;
+  {$if declared(TGZipCompressionStream)}
   LGz: TGZipCompressionStream;
+  {$else}
+  LGz: TCompressionStream;
+  LTrailer: array[0..1] of Cardinal;
+  {$endif}
 begin
   Result := '';
   if AData = '' then Exit;
   LOut := TMemoryStream.Create;
   try
+    {$if declared(TGZipCompressionStream)}
     LGz := TGZipCompressionStream.Create(clDefault, LOut);
+    {$else}
+    { FPC 3.2.2 provides raw DEFLATE. Supply the RFC 1952 envelope. }
+    LOut.WriteBuffer(GzipHeader, SizeOf(GzipHeader));
+    LGz := TCompressionStream.Create(clDefault, LOut, True);
+    {$endif}
     try
       LGz.WriteBuffer(AData[1], Length(AData));
     finally
       LGz.Free;
     end;
+    {$if not declared(TGZipCompressionStream)}
+    LTrailer[0] := NtoLE(paszlib.crc32(0, PChar(AData), Length(AData)));
+    LTrailer[1] := NtoLE(Cardinal(Length(AData)));
+    LOut.WriteBuffer(LTrailer, SizeOf(LTrailer));
+    {$endif}
     SetLength(Result, LOut.Size);
     if LOut.Size > 0 then
       Move(LOut.Memory^, Result[1], LOut.Size);
@@ -1748,7 +1778,7 @@ begin
     begin
       LBody := ParseStudioProjectWrite(ARequest.Body);
       LReport := SaveStudioProject(ACatalogRoot, LBody);
-      { Big Boss: the immutable draft is already saved. Queue failure must not
+      { the immutable draft is already saved. Queue failure must not
         disguise that successful write; the operator can retry clip saving.
         Keep transient job state outside the signed project response. }
       try
@@ -2625,7 +2655,7 @@ var
     {$ELSE}Result := fpFD_ISSET(ASocket, LSet) <> 0;{$ENDIF}
   end;
 begin
-  { Big Boss: browsers reserve connections before sending bytes. Keep these
+  { browsers reserve connections before sending bytes. Keep these
     bounded raw sockets outside TLS/routing until readable; one idle preconnect
     must not serialize a five-second wait ahead of every page/API request. }
   while True do

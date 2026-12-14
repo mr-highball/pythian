@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.collab;
 
@@ -87,6 +70,10 @@ function ReleaseStudioCollabLock(const ACatalogRoot, AReviewId: String;
 function WithdrawStudioCollabReview(const ACatalogRoot, AReviewId: String;
   const ABody: TJSONObject): TJSONObject;
 
+{ Read-only boundary shared with clients of older Studio servers. Never use
+  this compatibility reader for submitted reviews or other JSON inputs. }
+function ParseStoredReviewJSON(const ABytes: RawByteString): TJSONData;
+
 implementation
 
 uses
@@ -96,10 +83,9 @@ uses
   DateUtils,
   Math,
   SyncObjs,
-  jsonparser,
   pythian.audio,
-  pythian.tools.json,
-  pythian.tools.studio.jobs;
+  pythian.text,
+  pythian.tools.json;
 
 const
   CDefaultGatedOps: array[0..8] of String = (
@@ -168,9 +154,63 @@ begin
   Result := CollabReviewsDir(ACatalogRoot) + PathDelim + AReviewId + '.json';
 end;
 
+function ParseStoredReviewJSON(const ABytes: RawByteString): TJSONData;
+const
+  { Standalone Windows punctuation in old comments. A valid UTF-8 scalar
+    may contain these bytes too, so consume it as one unit. }
+  QuotesAndDashes: array[$91..$97] of Word =
+    ($2018, $2019, $201C, $201D, $2022, $2013, $2014);
+var
+  LFixed, LMark: RawByteString;
+  LPos, LStart, LWritten, LWidth: Integer;
+  LByte: Byte;
+begin
+  try
+    Exit(ParseNativeJSON(ABytes));
+  except
+    on E: ETextValidation do
+    begin
+      if Length(ABytes) > High(Integer) div 3 then raise;
+      LStart := 1;
+      LPos := 1;
+      LWritten := 0;
+      while LPos <= Length(ABytes) do
+      begin
+        LByte := Ord(ABytes[LPos]);
+        case LByte of
+          0..127:
+            begin
+              Inc(LPos);
+              Continue;
+            end;
+          $85: LMark := ScalarText($2026);
+          $91..$97: LMark := ScalarText(QuotesAndDashes[LByte]);
+        else
+          ReadTextScalar(ABytes, LPos, LWidth);
+          Continue;
+        end;
+        if LWritten = 0 then SetLength(LFixed, Length(ABytes) * 3);
+        if LPos > LStart then
+          Move(ABytes[LStart], LFixed[LWritten + 1], LPos - LStart);
+        Inc(LWritten, LPos - LStart);
+        Move(LMark[1], LFixed[LWritten + 1], Length(LMark));
+        Inc(LWritten, Length(LMark));
+        Inc(LPos);
+        LStart := LPos;
+      end;
+      if LWritten = 0 then raise;
+      if LPos > LStart then
+        Move(ABytes[LStart], LFixed[LWritten + 1], LPos - LStart);
+      SetLength(LFixed, LWritten + LPos - LStart);
+      Result := ParseNativeJSON(LFixed);
+    end;
+  end;
+end;
+
 procedure WriteJsonAtomic(const APath: String; const AObj: TJSONObject);
 var
-  LDir, LTmp, LText: String;
+  LDir, LTmp: String;
+  LText: RawByteString;
   LStream: TFileStream;
   LSeq: Int64;
 begin
@@ -216,12 +256,10 @@ begin
   end;
   LData := nil;
   try
-    try
-      LData := ParseNativeJSON(LRaw);
-    except
-      { Fall back cleanly for legacy pre-v58 review JSON files that may contain non-UTF-8 bytes }
-      LData := GetJSON(String(LRaw));
-    end;
+    if ExtractFileName(APath) = 'config.json' then
+      LData := ParseNativeJSON(LRaw)
+    else
+      LData := ParseStoredReviewJSON(LRaw);
     if (LData <> nil) and (LData.JSONType = jtObject) then
     begin
       Result := TJSONObject(LData);
@@ -360,7 +398,7 @@ begin
   Result.Add('timeout_minutes', ARaw.Get('timeout_minutes', DefaultStudioCollabTimeoutMinutes));
   Result.Add('expires_at_ms', LExp);
   Result.Add('remaining_ms', LRemMs);
-  Result.Add('remaining_sec', Double(Round((Double(LRemMs) / 1000.0) * 10.0)) / 10.0);
+  Result.Add('remaining_sec', ToFloat64(Round((ToFloat64(LRemMs) / 1000.0) * 10.0)) / 10.0);
 
   if AIncludeArtifact and (ARaw.Find('artifact_summary') <> nil) and
      (ARaw.Find('artifact_summary').JSONType = jtObject) then
@@ -593,9 +631,9 @@ begin
     Result.Add('config', LCfg);
     Result.Add('counts', LCounts);
     if LNextExpMs > LNow then
-      Result.Add('next_expiry_sec', Double(Round((Double(LNextExpMs - LNow) / 1000.0) * 10.0)) / 10.0)
+      Result.Add('next_expiry_sec', ToFloat64(Round((ToFloat64(LNextExpMs - LNow) / 1000.0) * 10.0)) / 10.0)
     else
-      Result.Add('next_expiry_sec', Double(0.0));
+      Result.Add('next_expiry_sec', ToFloat64(0.0));
   finally
     GCollabLock.Release;
   end;

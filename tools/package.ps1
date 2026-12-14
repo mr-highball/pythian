@@ -1,26 +1,10 @@
 <#
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 #>
+
 param(
   [string]$Compiler = 'fpc',
   [switch]$WithWfc,
@@ -82,8 +66,16 @@ New-Item -ItemType Directory -Force $stage, $binRoot | Out-Null
 $nativeUnitContext = New-PythianNativeUnitContext $checkRoot
 Copy-SourceDirectory (Join-Path $projectRoot 'src') (Join-Path $stage 'src')
 Copy-Item -LiteralPath (Join-Path $projectRoot 'LICENSE') -Destination $stage
-Copy-Item -LiteralPath (Join-Path $projectRoot 'packaging/README.md') -Destination $stage
-Copy-Item -LiteralPath (Join-Path $projectRoot 'packaging/PROVENANCE.md') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $projectRoot 'NOTICE.md') -Destination $stage
+# These guides move up one directory in the standalone archive.
+foreach ($guide in @('README.md', 'PROVENANCE.md')) {
+  $text = [IO.File]::ReadAllText((Join-Path $projectRoot "packaging/$guide"))
+  $text = $text.Replace('](../', '](')
+  if (-not $WithWfc) {
+    $text = $text.Replace('[the caller-provider guide](docs/CALLER-PROVIDERS.md)', 'the caller-provider guide in the WFC package')
+  }
+  [IO.File]::WriteAllText((Join-Path $stage $guide), $text, [Text.UTF8Encoding]::new($false))
+}
 $exampleRoot = Join-Path $stage 'examples'
 New-Item -ItemType Directory -Path $exampleRoot | Out-Null
 Copy-Item -LiteralPath (Join-Path $projectRoot 'examples/pythian.example.core.lpr') -Destination $exampleRoot

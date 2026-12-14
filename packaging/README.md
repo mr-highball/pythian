@@ -26,7 +26,7 @@ fixed gain/seed replay reproduces the saved bytes on the same target. Library
 units have no WFC, Phanes, engine, browser or playback-device dependency.
 
 The caller-owned source/effect consumer and conformance source are also included.
-See [the offline extension guide](docs/CALLER-EXTENSIONS.md) for checked commands,
+See [the offline extension guide](../docs/CALLER-EXTENSIONS.md) for checked commands,
 parameters, ownership, declared work policy, reset/recreation and finite tail
 handling. Compile with `-Fusrc -Fuexamples` only, including in the WFC archive;
 these callers use no companion or tool units. The generated source/effect
@@ -151,7 +151,7 @@ generation mechanics, without recorded-learning or musical-quality acceptance.
 The companion archive also includes a genuinely caller-defined harmonic-balance
 codec in external Pascal units. It uses `spvCaller`, explicit borrowed registration
 and actual pitch-to-balance WFC projections, then drives the caller harmonic
-source. See [the caller-provider guide](docs/CALLER-PROVIDERS.md) for meaning,
+source. See [the caller-provider guide](../docs/CALLER-PROVIDERS.md) for meaning,
 ownership, numeric limits and failure behavior:
 
 ```text
@@ -285,7 +285,10 @@ included WFC revision. This snapshot excludes Phanes and external music assets.
 `SHA256SUMS` lists every other delivered file with its SHA256 digest and relative
 path. Packaging verifies the extracted ZIP's complete inventory and bytes before
 compiling the examples. The manifest detects content changes; it is not a signature.
-See [provenance](PROVENANCE.md) and the [MIT license](LICENSE).
+Pythian permits noncommercial research and use with attribution.
+Commercial use requires prior written permission from the repository
+owner. See [LICENSE](../LICENSE), [notices](../NOTICE.md) and
+[provenance](PROVENANCE.md). WFC retains its MIT license.
 
 Finite output tempo providers use `TempoClockFromTokens` independently of learned
 performance spans. Core `TTempoMap.Intervals` partitions tick ranges at changes;

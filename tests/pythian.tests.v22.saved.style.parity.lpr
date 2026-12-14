@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program V22SavedStyleParity;
 {$mode delphi}
@@ -50,6 +33,7 @@ uses
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.jobs,
   pythian.tools.studio.styles,
+  pythian.tools.studio.openmic,
   pythian.tools.studio.blend,
   pythian.tools.studio.worker,
   pythian.tools.studio.xray;
@@ -146,7 +130,7 @@ begin
       LLeadHz := LRootHz * 2.0 * Power(2.0, ((LStep mod 3) * 2) / 12.0);
       for K := 0 to LLen - 1 do
       begin
-        LT := K / Double(ARate);
+        LT := K / ToFloat64(ARate);
         LVal := 0.0;
         { Bass + power-chord / triad stack }
         LEnv := Exp(-LT * 2.4);
@@ -173,7 +157,7 @@ begin
         { Hat / cymbal wash }
         if ((LStep and 1) = 0) and (LT < 0.07) then
           LVal := LVal + (0.14 + Ord(ARockStyle) * 0.10) * Exp(-LT * 35.0) * NextNoise;
-        LSamples[LStart + K] := Single(Max(-0.95, Min(0.95, LVal)));
+        LSamples[LStart + K] := ToFloat32(Max(-0.95, Min(0.95, LVal)));
       end;
       LPos := LPos + LStepSec;
     end;
@@ -332,6 +316,74 @@ begin
     LStream.Free;
     LGraph.Free;
     LStarter.Free;
+  end;
+end;
+
+procedure CheckSessionStyle(const ACatalog, AFirst, ASecond: String; const ARows: TJSONArray);
+var
+  LWrite, LSession, LRefs, LRef, LRow, LSaved, LCue, LBank, LExample: TJSONObject;
+  LNotes, LAttacks: TJSONArray;
+  I, J, K, N: Integer;
+begin
+  LWrite := TJSONObject.Create(['title', 'Style references', 'total_bars', 4,
+    'references', TJSONObject.Create(['style_ids', TJSONArray.Create([AFirst, ASecond])])]);
+  try
+    LSession := CreateOpenMicSession(ACatalog, LWrite);
+    try
+      LRefs := InspectOpenMicReferences(ACatalog, LSession.Strings['session_id']);
+      try
+        Check(LRefs.Arrays['style_references'].Count = 2, 'Lost a named reference');
+        for I := 0 to 1 do
+        begin
+          LRef := LRefs.Arrays['style_references'].Objects[I];
+          J := 0;
+          while (J < ARows.Count) and (ARows.Objects[J].Strings['id'] <> LRef.Strings['style_id']) do Inc(J);
+          Check(J < ARows.Count, 'Referenced style is absent from the library');
+          LRow := ARows.Objects[J];
+          Check((LRef.Booleans['has_learned_style']) and
+            (LRef.Integers['learned_bar_count'] > 0) and
+            (LRef.Integers['learned_bar_count'] = LRow.Integers['learned_bar_count']) and
+            (LRef.Integers['mined_motif_count'] = LRow.Integers['mined_motif_count']) and
+            (LRef.Integers['adaptive_timbre_pct'] = LRow.Integers['adaptive_timbre_pct']) and
+            (LRef.Booleans['adaptive_timbre_enabled'] = LRow.Booleans['adaptive_timbre_enabled']),
+            'Open Mic lost nested style evidence');
+          Check((LRef.Find('learned_style') = nil) and (LRef.Find('settings') = nil),
+            'Open Mic exposed the entire style');
+          LSaved := ReadStudioNamedStyle(ACatalog, LRef.Strings['style_id']);
+          try
+            LBank := LSaved.Objects['learned_style'].Objects['motif_bank'];
+            Check(LRef.Objects['learned_ratios'].Floats['unison_riff_ratio'] =
+              LBank.Floats['unison_riff_ratio'], 'Lost the stored shared motion ratio');
+            LCue := LRef.Objects['estimated_phrase'];
+            LExample := LBank.Arrays['motifs'].Objects[LCue.Integers['motif_index']]
+              .Arrays['examples'].Objects[LCue.Integers['example_index']];
+            Check((LCue.Integers['step_base'] = 0) and (LCue.Integers['steps_per_bar'] = 8) and
+              (LCue.Integers['bars'] = 2) and (LCue.Arrays['lead_bass_steps'].Count > 0) and
+              (LCue.Arrays['lead_bass_steps'].AsJSON = LExample.Arrays['lead_bass_steps'].AsJSON),
+              'Session lost the timing of a pitch-class match');
+            LNotes := LExample.Arrays['lead_attacks'];
+            LAttacks := LCue.Arrays['lead_attacks'];
+            N := 0;
+            for K := 0 to 15 do
+              if LNotes.Integers[K] >= 0 then
+              begin
+                Check((N < LAttacks.Count) and (LAttacks.Integers[N] = K),
+                  'Session omitted or shifted an observed attack');
+                Inc(N);
+              end;
+            Check(LAttacks.Count = N, 'Session invented an attack');
+          finally
+            LSaved.Free;
+          end;
+        end;
+      finally
+        LRefs.Free;
+      end;
+    finally
+      LSession.Free;
+    end;
+  finally
+    LWrite.Free;
   end;
 end;
 
@@ -519,6 +571,7 @@ begin
         LListRow.Get('has_learned_style', False) and
         (LListRow.Get('learned_bar_count', 0) > 0),
         'ListStudioStyles exposes lightweight learned summary scalars');
+      CheckSessionStyle(LCatalog, LSavedIdA, LSavedIdB, LList.Arrays['styles']);
     finally
       LList.Free;
     end;

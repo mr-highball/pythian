@@ -1,3 +1,9 @@
+(*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+*)
 program pythian.tests.v59.expressive.phrasing;
 
 {$mode delphi}
@@ -50,8 +56,8 @@ begin
   begin
     C := I div CCellFrames;
     LRel := I - C * CCellFrames;
-    LU := LRel / Double(CCellFrames);
-    T := I / Double(CSr);
+    LU := LRel / ToFloat64(CCellFrames);
+    T := I / ToFloat64(CSr);
 
     { Warm steady low E2 bass + subtle E3/B3 harmony bed }
     LBase := 0.12 * Sin(2.0 * Pi * MidiToHz(40) * T) +
@@ -101,7 +107,7 @@ begin
     if LLeadHz > 0.0 then
       LLead := LLeadAmp * (0.78 * Sin(2.0 * Pi * LLeadHz * T) + 0.22 * Sin(4.0 * Pi * LLeadHz * T));
 
-    LSamps[I * 2] := Single(Max(-0.95, Min(0.95, LBase + LLead)));
+    LSamps[I * 2] := ToFloat32(Max(-0.95, Min(0.95, LBase + LLead)));
     LSamps[I * 2 + 1] := LSamps[I * 2];
   end;
 
@@ -137,13 +143,13 @@ begin
   SetLength(LSamps, CCells * CCellFrames * 2);
   for I := 0 to CCells * CCellFrames - 1 do
   begin
-    T := I / Double(CSr);
+    T := I / ToFloat64(CSr);
     LBase := 0.20 * Sin(2.0 * Pi * MidiToHz(48) * T) +
              0.18 * Sin(2.0 * Pi * MidiToHz(60) * T) +
              0.18 * Sin(2.0 * Pi * MidiToHz(67) * T) +
              0.28 * Sin(2.0 * Pi * MidiToHz(72) * T);
-    LSamps[I * 2] := Single(LBase);
-    LSamps[I * 2 + 1] := Single(LBase);
+    LSamps[I * 2] := ToFloat32(LBase);
+    LSamps[I * 2 + 1] := ToFloat32(LBase);
   end;
   LClip := TAudioClip.Create(CSr, 2, LSamps);
   try
@@ -224,6 +230,12 @@ begin
   LProf.TimbreFamily := atfRockGuitar;
   LProf.DrumPresence01 := 0.60;
 
+  SetLength(LGrid.LeadConnections, 32);
+  for C := 0 to 31 do
+    case C mod 16 of
+      0, 4, 8: LGrid.LeadConnections[C] := CLgfJoinFirst; { boundary, hold, rest before attack }
+      2: LGrid.LeadConnections[C] := CLgfJoinFirst or CLgfJoinThird;
+    end;
   LBank := LearnMotifBankFromGrid(LGrid, LProf, 'test-solo.wav');
   AssertTrue(LBank.Valid and (Length(LBank.Motifs) >= 1), 'LearnMotifBankFromGrid mines expressive motif');
   AssertTrue(LBank.SubBeatRunRatio > 0.20, 'MotifBank records SubBeatRunRatio (' + FormatFloat('0.00', LBank.SubBeatRunRatio) + ')');
@@ -254,6 +266,13 @@ begin
     AssertTrue(LDecoded.Motifs[0].SubDelta2[2] = LBank.Motifs[0].SubDelta2[2], 'SubDelta2[2] round-trips');
     AssertTrue(LDecoded.Motifs[0].ExprFlags[3] = LBank.Motifs[0].ExprFlags[3], 'ExprFlags[3] round-trips');
 
+    with LDecoded.Motifs[0] do
+    begin
+      AssertTrue(ExprFlags[2] = (CLgfJoinFirst or CLgfJoinThird), 'Approach and last turn survive saving');
+      AssertTrue(((ExprFlags[0] or ExprFlags[4] or ExprFlags[8]) and CLgfJoinFirst) = 0,
+        'No connection from a different phrase, over a rest or onto a hold');
+    end;
+
     { Legacy v58 JSON compatibility: strip v59 fields and verify safe decode }
     LJson.Delete('sub_beat_run_ratio');
     LJson.Delete('off_beat_entry_ratio');
@@ -267,6 +286,7 @@ begin
     LLegacy := DecodeLearnedMotifBank(LJson);
     AssertTrue(LLegacy.Valid and (Length(LLegacy.Motifs) >= 1) and (LLegacy.Motifs[0].SubCount[2] = 0),
       'Legacy v58 motif JSON decodes cleanly with 0 defaults');
+    AssertTrue(LLegacy.Motifs[0].ExprFlags[2] = 0, 'No invented join on a legacy motif');
   finally
     LJson.Free;
   end;
@@ -275,6 +295,8 @@ begin
   LBlended := BlendMotifBanks([LBank, LDecoded], [0.7, 0.3]);
   AssertTrue(LBlended.Valid and (LBlended.SubBeatRunRatio > 0.20) and (LBlended.OffBeatEntryRatio > 0.50),
     'BlendMotifBanks preserves SubBeatRunRatio & OffBeatEntryRatio');
+  AssertTrue(LBlended.Motifs[0].ExprFlags[2] = (CLgfJoinFirst or CLgfJoinThird),
+    'Blended motif keeps its own approach');
 end;
 
 procedure TestGrooveSubModeAndShortPreviewArcs;
@@ -354,7 +376,7 @@ begin
     T := I / 48000.0;
     BeatPos := Frac(T * (128.0 / 60.0));
     Env := Exp(-BeatPos * 18.0);
-    LSamps[I * 2] := Single(0.75 * Env * Sin(2.0 * Pi * (55.0 + 90.0 * Exp(-BeatPos * 45.0)) * BeatPos) +
+    LSamps[I * 2] := ToFloat32(0.75 * Env * Sin(2.0 * Pi * (55.0 + 90.0 * Exp(-BeatPos * 45.0)) * BeatPos) +
                             0.25 * Exp(-Frac(BeatPos * 4.0) * 28.0) * Sin(2.0 * Pi * 6000.0 * T));
     LSamps[I * 2 + 1] := LSamps[I * 2];
   end;

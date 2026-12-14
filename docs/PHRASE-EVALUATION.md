@@ -1,18 +1,15 @@
 # Recorded phrase evaluation
 
-[Home](../README.md) · [Pitch contracts](PITCH.md) · [Milestones](MILESTONES.md) ·
-[Work](WORK.md)
+[Home](../README.md) · [Pitch contracts](PITCH.md)
 
 The dated checkpoints below preserve source identities, failures and verdicts
 at their recorded revisions. Their percentages, execution assignments and next
-steps are historical. Use the [current task catalog](TODO/README.md) and
-[current credit basis](REBALANCE-2026-09-29.md#current-credit-basis) for active
-scope and accounting; these studies earn no new acceptance from the replan.
+steps are historical and do not direct current development. They remain useful
+as bounded research evidence and do not make a current accuracy claim.
 
 The TensorFlow C observations documented in the dated studies below are
-historical experiments. The user now requires a Pascal-only execution path;
-[NS-3_validation_02](TODO/DONE/NS-3_validation_02.md) now qualifies the selected
-Pascal execution path. The former observations do not qualify its recorded
+historical experiments. The maintained implementation uses a Pascal-only
+execution path. The former observations do not qualify its recorded
 accuracy or cost; its separate Pascal evidence does.
 
 ## NSynth acoustic-flute octave inventory stopped — 2026-09-23
@@ -32,8 +29,8 @@ octave pairs from 33 instruments. Test contains 55 acoustic-flute IDs but
 Stop this NSynth route without changing its pitch, velocity or split rules.
 The exact policy, pair rows and identity hashes remain under ignored `build/`.
 No WAV extraction, TensorFlow execution, register inference or independent
-pitch-accuracy claim followed. [NS-3_notes_01](TODO/RETIRED/2026-10-29/NS-3_notes_01.md)
-criterion 1 and task credit remain open; the recorded flute ambiguity still
+pitch-accuracy claim followed. The phrase-evaluation study
+criterion 1 and broader acceptance remain open; the recorded flute ambiguity still
 needs genuinely contrasting evidence and a prospective abstention contract.
 
 ## Cross-part register-peak attribution screen — 2026-09-23
@@ -68,7 +65,7 @@ recording bleed; nominal derived-stem timing also has unresolved converter
 detail. This evidence rejects a broad active-violin-note explanation in the
 tested windows, not every cross-part contribution or an actual lower flute
 fundamental. It supplies no blind octave decision, calibrated confidence,
-low/quiet/short protection, held-out accuracy or task credit. Stop this
+low/quiet/short protection, held-out accuracy or broader acceptance. Stop this
 source-attribution screen after the fixed report; a register rule still needs
 independent source ownership and prospective ambiguity/coverage evidence.
 
@@ -117,7 +114,7 @@ Pythian's admitted-note precision, active coverage, false-rest count and event
 gates; the published result does not establish flute-specific performance on
 the source-separated URMP challenge. The described estimator selects the
 maximum activation frequency bin and supplies no calibrated abstention or
-note-presence decision. The earlier [Pascal PESTO prescreen](TODO/RETIRED/2026-10-29/NS-3_notes_01.md)
+note-presence decision. The earlier Pascal PESTO prescreen
 already demonstrated high-confidence lower-octave flute errors for another
 published pitch model on that challenge.
 
@@ -125,7 +122,7 @@ Do not port HarmoF0 merely from its aggregate paper score or run its PyTorch
 inference. A future Pascal-owned probe would need a frozen, source-disjoint
 flute/violin gate and prospective ambiguity/coverage policy before any score,
 with low, quiet and short-note protections. No checkpoint was acquired or
-executed in this screen; no existing inference, reference, task credit or
+executed in this screen; no existing inference, reference, broader acceptance or
 development score changes.
 
 The core now supports [harmonic fitting along a declared changing phase](SOURCES.md#phase-harmonic-fitting).
@@ -133,8 +130,8 @@ Known glide/vibrato controls recover constant harmonic coefficients and render
 through the native source; stationary-fit consumers retain their evidence.
 This supplies a primitive for investigating the drift confound below. It does
 not infer a trustworthy phase path, select register or alter any recorded phrase
-score. Those admission steps remain [WAV-03-REGISTER](history/MILESTONES-2026-10-29.md#wav-03-register)
-and [WAV-03-TIMBRE](history/MILESTONES-2026-10-29.md#wav-03-timbre); held-out recordings remain unused.
+score. Those admission steps remain WAV-03-REGISTER
+and WAV-03-TIMBRE; held-out recordings remain unused.
 
 ## NSynth note-presence listening packet — partial review — 2026-09-22
 
@@ -151,12 +148,12 @@ being fitted to them.
 
 | Source note | Instrument group | Continuation candidate | Post-gate tail candidate | Distant-rest candidate |
 | --- | --- | --- | --- | --- |
-| `brass_acoustic_046-084-075` | brass | [2.50, 2.75) s | [3.00, 3.25) s; [3.75, 4.00) s late check | unknown |
+| `brass_acoustic_046-084-075` | brass | 2.50, 2.75) s | [3.00, 3.25) s; [3.75, 4.00) s late check | unknown |
 | `guitar_acoustic_030-061-100` | guitar | [2.50, 2.75) s | [3.00, 3.25) s; [3.75, 4.00) s late check | unknown |
 | `guitar_acoustic_014-080-100` | guitar | unknown: near silence before note-off | unknown: near silence after note-off | [3.75, 4.00) s |
 | `mallet_acoustic_056-050-075` | mallet | unknown: silent well before note-off | unknown: no observed post-gate sound | [3.75, 4.00) s |
 
-The user reviewed the four named clips in the 2026-09-22 handoff chat. They
+A listener reviewed the four named clips on 2026-09-22. They
 described the brass as extremely harsh/noisy, the long-release guitar as a
 strummed sound fading away, and initially described the fast-decay guitar as a
 tiny bell-like hit and the mallet as inaudible. In a later numbered review of
@@ -223,10 +220,10 @@ evidence of rest. The four clips are all development reference material.
 Attack, short, quiet continuation, repeated notes, gaps in recorded phrases
 and source-independent transfer remain uncovered. The fixed activity
 comparison below is a development diagnostic; no independent score, decoder
-or task credit follows until the source-separated role requirement in
-`NS-3_notes_04` is satisfied.
+or broader acceptance follows until the source-separated role requirement in
+the phrase measurement criterion is satisfied.
 
-The tracked Pascal [reference checker](../tools/pythian.presence.reference.lpr)
+The tracked Pascal [reference checker
 binds the four WAV SHA256 identities, mono 16-kHz PCM16/64,000-frame geometry,
 3.0-second note-off and eight named windows. It emits one TSV row per window;
 `pending` is a request for review, not an acoustic label. The optional review
@@ -264,7 +261,7 @@ for the two fast-decay sources. No acoustic silence endpoint for the two
 long-release notes is available; the reference task still needs an independent
 source role and admitted consumer check.
 
-The fixed Pascal [activity consumer](../tools/pythian.presence.decision.lpr)
+The fixed Pascal activity consumer
 uses the existing default 4,096-frame analysis window, 1,024-frame hop,
 `SilenceRms=0.0001` and activity options on each exact 4,000-frame crop.
 It decides activity from the silence/action flags without pitch identity and
@@ -326,7 +323,7 @@ exposed test-development instrument. The note identities and WAV SHA256s are:
 
 The Pascal WAV reader confirmed each 128,044-byte source is mono PCM16 at
 16 kHz with 64,000 frames and fully decodes. The same eight coordinates as the
-development packet were frozen before audio: continuation [40000,44000),
+development packet were frozen before audio: continuation 40000,44000),
 early post-control tail [48000,52000), late tail [60000,64000) for each
 long-release note, and a [60000,64000) rest candidate for each fast-decay note.
 The checked stable FPC 3.2.2 Win32/Win64 Pascal listening aids repeat exact
@@ -367,7 +364,7 @@ The flute late tail has nonzero PCM and measured RMS 0.000999 but was not
 audible to the listener; the guitar late tail has RMS 0.002285 and was audible
 but quiet. The label convention is any audible source sound, whether pitched
 or static-like. These are user observations, not thresholds inferred from PCM.
-The frozen [Pascal activity consumer](../tools/pythian.presence.decision.lpr)
+The frozen [Pascal activity consumer
 then ran one eight-window independent pass with unchanged analysis and activity
 defaults. It computed every decision from the WAVs before opening the reviewed
 packet. Checked stable FPC 3.2.2 Win32/Win64 passed source-free zero, below-floor
@@ -377,7 +374,7 @@ and produced identical independent TSV SHA256
 `0062fedae4de606fd0073c49ac372106eddce271cfeb2e948a8ccf1eecf984dd`.
 Both targets reported zero unfreed blocks. Seven of eight decisions matched the
 user's labels. The sole mismatch is flute `flute_acoustic_028-049-075` late
-tail [60000,64000): `activity_present` with four active features and RMS
+tail 60000,64000): `activity_present` with four active features and RMS
 0.000999, versus `not_audible` from the listener. The guitar late tail, audible
 but quiet, remained `activity_present` at RMS 0.002285. Both exact-zero bass
 and brass rest windows returned `no_activity`. This is a fixed observation
@@ -400,14 +397,12 @@ Source control note-off remains a separate three-second renderer fact, not an
 acoustic endpoint. The packet covers isolated synthetic 250-ms continuation,
 tail and exact-zero rest windows from four instruments. It lacks attacks,
 short/repeated notes, gaps, overlap, background noise, recorded-phrase transfer
-and a proven audible ending. The qualifying reference task
-[NS-3_notes_04](TODO/DONE/NS-3_notes_04.md) accepts this bounded source packet;
-the mismatch and broader presence decision belong to
-[NS-3_notes_02](TODO/RETIRED/2026-10-29/NS-3_notes_02.md).
+and a proven audible ending. This qualifies the bounded source packet while
+leaving the mismatch and broader presence decision unresolved.
 
 ## Guitar-TECHS P1 reference screen stopped — 2026-09-22
 
-After the known-gate slope stop, [NS-3_notes_04](TODO/DONE/NS-3_notes_04.md) now
+After the known-gate slope stop, the phrase-evaluation study now
 owns the qualified note-presence reference prerequisite. The official
 [Guitar-TECHS v1 record](https://zenodo.org/records/14963133) offers CC BY 4.0
 electric-guitar audio captured by direct input and microphone, with per-string
@@ -489,11 +484,11 @@ The fixed policy, source and candidate rows remain ignored under
 `build/presence-contrast/`; all four WAV identities match the prior packet.
 No new instruments, Spring development audio or reserved phrase material were
 scored. Stop this slope rule without changing its floor, grid or source list.
-This is the second nonclosing batch after the source change: reassess the
+Further analysis should preserve the
 distinction between audible activity, latent key/gate status and annotated
 musical note boundaries before another presence observation. Obtain separately
 supported acoustic tail/rest labels and preserve unknown status where source
-evidence cannot determine the gate. No task criterion or completion credit closes.
+evidence cannot determine the gate. No task criterion or completion claim closes.
 
 ## Fixed-gate release controls — 2026-09-22
 
@@ -544,7 +539,7 @@ Neither metadata nor aggregate RMS resolves every audible tail frame or proves
 recorded phrase presence, attacks, endings, short notes or transfer. A presence
 observation needs a separate frozen test on these controls and then qualified
 recorded-music validation. No maintained inference path, task criterion or
-completion credit changes. Two Pascal selection/audit replays produced identical
+completion claim changes. Two Pascal selection/audit replays produced identical
 hashes; the audit CSV SHA256 is
 `7538077674cb73be552bfb68746fd6a9e81fd596c25160b86d7b1e4592d32ecf`.
 The archive, chosen WAVs, Pascal sources and reports stay ignored under
@@ -620,7 +615,7 @@ Runs take 18290/18349 ms with at most 28,684,288 sampled private bytes, within
 
 This scientific rejection is distinct from an implementation QA defect; both
 component failure counters remain zero. No existing reference, provider or
-musical gate changes, and no task criterion or completion credit closes.
+musical gate changes, and no task criterion or completion claim closes.
 The next observation/admission design must address unresolved candidate ambiguity
 and presence using separately justified evidence. An always-ranked candidate
 challenge is stricter than a system that can abstain; this failure is not a proof
@@ -661,7 +656,7 @@ envelopes are useless. Missing upper measurements are not evidence for an octave
 change, and a favorable upper measurement does not erase opposing lower evidence.
 Do not weaken the guards, force register changes or alter presence boundaries.
 
-The next bounded diagnostic belongs to [note identity](TODO/RETIRED/2026-10-29/NS-3_notes_01.md):
+The next bounded diagnostic belongs to note identity:
 first inspect retained fit caches, then, if needed, predeclare an unchanged-algorithm
 measurement that records exact unavailability reasons, first/second-window AC
 energies, second-harmonic power ratios, proposed frequency correction, target
@@ -670,7 +665,7 @@ cache retains only an availability Boolean. Fixed-frequency ablation shares the
 same harmonic support floor, so it is not an independently available phase-free
 test. Explaining missing measurements will not itself resolve a coherent stack
 compatible with two registers; a new identity observation still needs independent
-discrimination controls. [Presence](TODO/RETIRED/2026-10-29/NS-3_notes_02.md) remains separately open.
+discrimination controls. Presence remains separately open.
 
 Evidence is retained under `build/phrase-identity-reassessment/` and
 `build/qa-batch-10/`. Checked stable Win64 audit execution takes 2,959 ms with
@@ -687,7 +682,7 @@ evidence. SHA256 identities:
 - Summary source: `e518f82ff7ca13042d723684f853aba69686a3cf57b1f0030945098e227d866f`.
 - Summary policy: `11eb360aaec189220e6148996395b237e8612139f83f342dbf1a9bead69fd6f0`.
 
-Both note tasks remain open without additional completion credit. The failed
+Both note tasks remain open without additional completion claim. The failed
 scientific correction gate is distinct from the repaired control cleanup defect.
 
 ## Cached availability attribution — 2026-09-21
@@ -740,7 +735,7 @@ Evidence and frozen packets are under `build/phrase-availability/` and
 `0dcfd9fdc31890b6ca199111d91940cfc34d7ec28fd739cafc03f682ae75fa8d`;
 stage summary SHA256:
 `d6a60004cae4778f192e07b73634764f89e81c17124d67f0cdda855b189777e0`.
-No task status, musical score, completion credit or failed-submission count changes.
+No task status, musical score, completion claim or failed-submission count changes.
 
 ## Cached contour support does not recover both short notes — 2026-09-21
 
@@ -780,7 +775,7 @@ memory; the 9,720,456-byte output fits the fixed bounds. Evidence and all ordina
 quiet-note and rest regions remain under `build/note-contour-diagnosis/` and
 `build/qa-batch-13/`. Report SHA256:
 `03de2a17db27458848c726cc6905b8ee423bdcdfc298b537ebac3d78d434d71a`.
-No task closure, musical score, maintained provider or completion credit changes.
+No task closure, musical score, maintained provider or completion claim changes.
 
 ## Exact availability trace replay — 2026-09-21
 
@@ -829,7 +824,7 @@ and `build/qa-batch-12/`. Trace SHA256 identities:
 - Violin: `a774b1c066555d9f8d0b4116d5da1978c8d6b5c265d508c8ae05494ed5fcf5aa`.
 
 The diagnostic introduces no blocking implementation failure, task closure or
-completion credit. The note-identity task owns the ensuing design reassessment.
+completion claim. Note identity requires a separate design reassessment.
 
 <a id="predictive-phase"></a>
 ## Predictive harmonic phase comparison — 2026-09-21
@@ -876,7 +871,7 @@ policy argument did not rerun inference or alter the rule.
 
 **Decision:** reject this predictive rule without tuning. Its constructed
 separation does not resolve the actual errors; no maintained provider, default,
-format, independent evaluation or completion credit changes. Reassess source
+format, independent evaluation or completion claim changes. Reassess source
 evidence for identity and presence together before declaring another hypothesis.
 The private frozen policy, native study, measurements, process records and
 scoring remain under `build/phrase-predictive-phase/`; final controls, hashes and
@@ -948,8 +943,8 @@ Policy, native helper/controls/inference/audit, per-frame peaks and all terminal
 logs remain under ignored `build/phrase-rate-strength/`. Final checked builds have
 no warnings, and successful runs report no Pascal heap leaks. These checks do
 not establish calibrated observations or production many-hour cost. This supports
-[register](history/MILESTONES-2026-10-29.md#wav-03-register) and
-[boundaries](history/MILESTONES-2026-10-29.md#wav-03-boundaries), without milestone completion credit.
+register and
+boundaries, without milestone completion claim.
 
 <a id="playback-rate-observations"></a>
 ## Playback-rate observations and unchanged decoding — 2026-09-20
@@ -1127,7 +1122,7 @@ errors were corrected before the accepted checks; their failure logs are retaine
 **Decision:** keep the preferred baseline. This result rejects the tested
 drop-in replacement, not every possible calibrated use of a larger model.
 Do not undertake a full native port on the strength of capacity alone. The next
-[register](history/MILESTONES-2026-10-29.md#wav-03-register)/[boundary](history/MILESTONES-2026-10-29.md#wav-03-boundaries)
+register/boundary
 approach needs discriminating pitch-identity and presence evidence, preserving
 short/quiet notes and genuine octave changes. Calibration or representation
 changes require their own declared controls and paired evaluation. Held-out
@@ -1174,11 +1169,11 @@ rest errors do not establish a leakage classifier. No waveform separation,
 reference relabeling, note correction, model comparison or held-out evaluation
 was performed. Preferred inference and all four recorded gates remain unchanged.
 
-Keep [register](history/MILESTONES-2026-10-29.md#wav-03-register) and
-[boundaries](history/MILESTONES-2026-10-29.md#wav-03-boundaries) independently actionable. Their next
+Keep register and
+boundaries independently actionable. Their next
 observation model must resolve pitch identity and presence/rest ambiguity in the
 target recording; they do not acquire a new dependency on general
-[mixed-part admission](history/MILESTONES-2026-10-29.md#wav-03-parts) from these errors. Preserve the
+mixed-part admission from these errors. Preserve the
 known articulation, weak-fundamental and short-note counterexamples when comparing
 a richer representation. The existing tests do not justify another unconditional
 periodicity/coherence cutoff or removal of companion-like notes.
@@ -1188,7 +1183,7 @@ ignored under `build/phrase-companion-ownership/`. Checked stable Win64 compilat
 has no warnings and final runs report zero Pascal heap leaks. An initial reporting
 assertion used incorrect score-field names and rejected before publication; those
 names were corrected to the unchanged scorer contract. No production API, format,
-dependency or package changes, and no additional completion credit, follow.
+dependency or package changes, and no additional completion claim, follow.
 
 <a id="coherent-cycle-hybrid-checkpoint"></a>
 ## Coherent short-note support and actual-estimator hybrid — 2026-09-20
@@ -1264,9 +1259,9 @@ The next approach must represent coherent harmonic/changing sound and competing
 pitch identities, retaining uncertainty and the now-passing low/quiet/gap/mixture
 controls. Do not widen this fit's thresholds to force recorded coverage or treat
 the fixed added support as calibrated confidence. This remains
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries), coordinated with
-[register](history/MILESTONES-2026-10-29.md#wav-03-register) and
-[validation](history/MILESTONES-2026-10-29.md#wav-validation); phrase freeze is still blocked.
+WAV-03-BOUNDARIES, coordinated with
+register and
+validation; phrase freeze is still blocked.
 
 Policy, native sources, full diagnostics, compact score inputs and terminal logs
 are ignored under `build/cycle-coherent-support/`. The existing scorer's 2-MiB
@@ -1313,9 +1308,9 @@ short/quiet/gated controls. A small local residual cannot establish pitch identi
 The declared policy therefore stops actual cached-model hybrid and recorded
 comparison. Neither is evidenced by these logs. Preferred inference, recorded
 scores and held-out material remain unchanged. The work stays under
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries), coordinated with
-[register](history/MILESTONES-2026-10-29.md#wav-03-register) and
-[validation](history/MILESTONES-2026-10-29.md#wav-validation); it earns no additional goal credit.
+WAV-03-BOUNDARIES, coordinated with
+register and
+validation; it earns no additional goal credit.
 
 <a id="short-note-admission-checkpoint"></a>
 ## Native low-short-note admission and cycle-support experiment — 2026-09-20
@@ -1541,7 +1536,7 @@ preserves the initial source/results. This changes no inference. Policy, correct
 record, native source, synthetic/per-cut/per-reference reports and logs remain
 ignored under `build/note-head-diagnosis/`. Existing audit identities bind the
 cached measurements and inferred events; reference identities bind the diagnostic
-annotations. No new saved format, production dependency or completion credit.
+annotations. No new saved format, production dependency or completion claim.
 
 <a id="note-head-recorded-checkpoint"></a>
 ## Separate note/onset recorded comparison — 2026-09-20
@@ -1625,9 +1620,9 @@ at true repeated notes versus within an existing attack/sustain. Declare the nex
 observation contract before scoring another candidate. Preserve explicit unknowns,
 the preferred baseline, quiet/low/short-note controls and the unused held-out split.
 Do not launch a production port or reinterpret activations as calibrated confidence
-on this result. [Register](history/MILESTONES-2026-10-29.md#wav-03-register),
-[boundaries](history/MILESTONES-2026-10-29.md#wav-03-boundaries) and applicable
-[validation](history/MILESTONES-2026-10-29.md#wav-validation) still block phrase acceptance.
+on this result. Register,
+boundaries and applicable
+validation still block phrase acceptance.
 
 The checked stable Win64 study/audit builds have no compiler warnings; native
 controls, measurement, audit, existing score and paired accounting runs finish
@@ -1683,7 +1678,7 @@ existing short-note requirement and must not silently replace that scope.
 Preserve the existing independent coverage/precision/onset/full-note gates and
 held-out split. Compare recorded musical results before investing in a production
 port; any chosen native implementation still needs numerical fidelity, cost,
-provenance and downstream-use evidence under [WAV-VALIDATION](history/MILESTONES-2026-10-29.md#wav-validation).
+provenance and downstream-use evidence under WAV-VALIDATION.
 
 Checked stable Win64 compilation finishes without warnings after explicit
 initialization of the retained output arrays. The run reports zero Pascal heap
@@ -1789,7 +1784,7 @@ legitimate attacks. Evaluate it alongside register evidence and the established
 counterexamples before changing the event graph. Treat energy, periodicity and
 pitch salience as conditional evidence; none alone identifies a musical note or
 its annotated boundary. Any learned/calibrated observation must follow the shared
-[validation requirements](history/MILESTONES-2026-10-29.md#wav-validation), with independent recording
+validation requirements, with independent recording
 splits and explicit uncertainty. Temporal evidence remains useful and must not be
 removed solely because an individual frame favors unknown.
 
@@ -2387,8 +2382,8 @@ sample visits per center, bounded by 480000 visits. Baseline replay and changed
 inference each retain the existing 3000-frame/20-million-edge decoder limits.
 The changed runs consider 18617391/18619767 edges. Existing waveform/qualified
 attack work remains separately bounded. This is development evidence for
-[boundaries](history/MILESTONES-2026-10-29.md#wav-03-boundaries), not accepted inference, synthesis
-listening, genre quality or additional overall completion credit.
+boundaries, not accepted inference, synthesis
+listening, genre quality or additional overall completion claim.
 
 <a id="pitch-conditioned-timbre-checkpoint"></a>
 ## Pitch-conditioned neighboring timbre — 2026-09-20
@@ -2559,9 +2554,9 @@ Final second-condition audits are `flute-energy-verified` and
 `violin-energy-verified`. Checked builds have no warnings; controls, measurements
 and audits terminate with zero reported leaks. Conservative work is
 140661248/123069128 units, below 268435456. No learned network rerun, held-out
-input, listening verdict, native format, library inference or completion credit
-changes. [Register](history/MILESTONES-2026-10-29.md#wav-03-register),
-[boundaries](history/MILESTONES-2026-10-29.md#wav-03-boundaries) and independent admission stay open.
+input, listening verdict, native format, library inference or completion claim
+changes. Register,
+boundaries and independent admission stay open.
 
 <a id="native-model-fidelity-checkpoint"></a>
 ## Native model execution fidelity — 2026-09-20
@@ -2600,8 +2595,8 @@ development inputs. A transcription/layout error in native execution does not
 explain their large octave-support differences. Preserve this comparator for
 future arithmetic changes; do not schedule the same unresolved parity check again.
 Musical interpretation, confidence calibration, native execution cost and frozen
-independent evaluation remain open under [WAV-VALIDATION](history/MILESTONES-2026-10-29.md#wav-validation)
-and [register admission](history/MILESTONES-2026-10-29.md#wav-03-register). Agreement with a framework
+independent evaluation remain open under WAV-VALIDATION
+and register admission. Agreement with a framework
 is not a musical admission result.
 
 All study sources, downloaded reference runtime, original runtime licenses,
@@ -2674,7 +2669,7 @@ removed. Existing coverage, precision and note-F1 gates remain unchanged.
 
 **Decision:** retain register as a genuine unresolved musical inference outcome.
 Do not pursue global octave doubling, trim edges to hide it, or replace note labels
-with whichever reference favors the estimator. [WAV-VALIDATION](history/MILESTONES-2026-10-29.md#wav-validation)
+with whichever reference favors the estimator. WAV-VALIDATION
 must distinguish acoustic frame evidence from note-event labels and retain their
 uncertainty. Boundary diagnosis can use this comparison descriptively; automatic
 cuts still require reference-free evidence. The next register hypothesis must
@@ -2743,7 +2738,7 @@ decoder-cost change, require a hypothesis that can distinguish the wholly wrong
 events while protecting genuine short/quiet lower notes and octave changes.
 Raw local salience already favors the wrong identity on almost every wrong
 center, so treating its maximum as reliable confidence is unsupported. Model
-numerical fidelity remains an independent [adoption gate](history/MILESTONES-2026-10-29.md#wav-validation);
+numerical fidelity remains an independent adoption gate;
 this audit neither proves nor disproves a model-implementation defect.
 
 Evidence is ignored under `build/phrase-residual-events/`. Build `residuals.lpr`
@@ -2936,7 +2931,7 @@ unchanged. Backpointer/feature storage is preflighted against 16 MiB and 3000 fr
 Final controls, inference, scoring, paired audits and event diagnostics terminate
 with zero reported leaks and no compiler warnings. The initial failed control's
 exception report is retained separately. No production code, dependency, format,
-held-out input, listening verdict or goal completion credit changes.
+held-out input, listening verdict or goal completion claim changes.
 
 Evidence is ignored under `build/phrase-joint-events/`. Build `controls`, `infer`,
 `score` and `event.diagnostics` with checked stable Win64, `-B -O2 -Sa -Cr -Co -Ci
@@ -3046,14 +3041,14 @@ then `score PREFIX ORIGINAL_WAV NOTES POLICY.md SCORE.json` and
 refuse existing outputs; incomplete raw files without final metadata are not
 accepted. `controls MODEL_DIR` and `stress MODEL_DIR` exercise the native controls.
 
-The next [register decision](history/MILESTONES-2026-10-29.md#wav-03-register) must distinguish a
+The next register decision must distinguish a
 numerically faithful evidence provider from the joint attack/sustain/ending model
 that consumes it. Retained salience permits investigation without another costly
 measurement run, but a new joint policy needs declared counterexamples and the
 unchanged recorded gates. Upstream numerical fidelity and resource cost remain
 additional requirements before any model adoption. This checkpoint establishes
 native feasibility and rejects the tested admission shortcut; it earns no new
-musical acceptance or completion credit.
+musical acceptance or completion claim.
 
 <a id="normalized-correlation-checkpoint"></a>
 ## Independent normalized-correlation comparison — 2026-09-20
@@ -3116,12 +3111,12 @@ pairs with `PREFIX 0 30`. `paired BASE_REPORT NEW_REPORT NOTES ORIGINAL_WAV`
 checks the comparison; the preceding `note.changes` audit checks note eligibility.
 
 This rules out this local estimator replacement and simple agreement as solutions
-to the remaining admission gate. The next [register decision](history/MILESTONES-2026-10-29.md#wav-03-register)
+to the remaining admission gate. The next register decision
 needs an explicit joint note-event hypothesis retaining attack/sustain register
 alternatives and genuine short lower notes, with unknowns where the acoustic
 evidence cannot decide. A different scalar periodicity score alone has not supplied
 that distinction. No maintained inference/default/format, held-out evaluation,
-saved-style admission, listening verdict or completion credit changes.
+saved-style admission, listening verdict or completion claim changes.
 
 <a id="spectral-register-checkpoint"></a>
 ## Independent spectral register ranking — 2026-09-20
@@ -3260,7 +3255,7 @@ prototype, declared policy, reports and paired audits in `competition/`.
 events; the existing `audit REPORT REFERENCES` verifies scores and tuning.
 Source/result hash ledgers bind the checkpoint. No maintained inference code,
 default, saved format or held-out input changed. Register and phrase acceptance
-remain open; this rejected policy earns no milestone credit.
+remain open; this rejected policy earns no broader acceptance.
 
 <a id="even-harmonic-phase-checkpoint"></a>
 ## Waveform phase from an even harmonic — 2026-09-20
@@ -3323,8 +3318,8 @@ Checked stable Win64 measurement/audit runs are terminal with no compiler warnin
 Policy, native sources, correction knots, paired JSON, hashes and logs are ignored
 under `build/phrase-even-phase/`.
 
-Keep this conditional phase evidence with [WAV-03-TIMBRE](history/MILESTONES-2026-10-29.md#wav-03-timbre).
-The next [register investigation](history/MILESTONES-2026-10-29.md#wav-03-register) should examine
+Keep this conditional phase evidence with WAV-03-TIMBRE.
+The next register investigation should examine
 acoustic candidate likelihood and temporal/attack support, retaining genuine
 octave changes and quiet notes. Further unconditional coherence-threshold searches
 are unsupported by these probes. Register work need not wait for a general
@@ -3435,9 +3430,9 @@ are correct. Thus both error and correct-note cases span low and high coherence;
 fixed event frequency, changing phase and available window count matter.
 
 Do not promote this scalar into pitch doubling, rejection or candidate weighting.
-Further [register work](history/MILESTONES-2026-10-29.md#wav-03-register) needs event/attack context
+Further register work needs event/attack context
 and evidence that distinguishes frequency drift and short transients from competing
-registers. [Boundary work](history/MILESTONES-2026-10-29.md#wav-03-boundaries) remains independently
+registers. Boundary work remains independently
 ready; both still gate phrase freeze. Held-out recordings remain unused.
 
 Evidence is ignored under `build/phrase-harmonic-coherence/`: `POLICY.md`, native
@@ -3446,7 +3441,7 @@ Checked stable Win64 builds use `-B -Sa -Cr -Co -Ci -gl -Fusrc -Futools` with lo
 unit/output directories. Run `coherence CANDIDATE_REPORT ORIGINAL_WAV OUTPUT_JSON`,
 then `audit CANDIDATE_REPORT REFERENCE_NOTES OUTPUT_JSON`. All runs are terminal.
 No maintained implementation/default, new audition, listening verdict, held-out
-admission or completion credit is claimed.
+admission or completion claim is claimed.
 
 ## First evaluation protocol — declared before measurements
 
@@ -3464,7 +3459,7 @@ preparation mirrored in `J1mmymm/MIMuT_Data_v2`, revision
 `3a62b3a1c8bb263a6a6ac37559070339ddb81080`. Record exact SHA256 identities and
 preparation provenance. The original URMP sample download currently returns 404.
 Keep external recordings and annotations under ignored build output; they are
-evaluation inputs, not files in Pythian's MIT source packages.
+evaluation inputs, not files in Pythian's source packages.
 
 - Development: first 30 seconds of `08_Spring_fl_vn`, separate flute and violin.
 - Held out for the selected policy: first 30 seconds of `03_Dance_fl_cl`, separate
@@ -3514,7 +3509,7 @@ frequency range remain in coverage. Empty reference sets count every admitted
 pitch as false; ratios with zero denominators report zero. Both reference and
 estimated notes must lie wholly inside the common note-scoring edge exclusion.
 
-The [native operator](../tools/pythian.phrase.wav.lpr) reads aligned note rows,
+The native operator reads aligned note rows,
 fingerprints both inputs, extracts and resamples one declared mono region, then
 measures and evaluates it without supplying reference notes to the estimator:
 
@@ -3607,7 +3602,7 @@ Next address the demonstrated octave ambiguity and fragmentation using developme
 evidence and controlled counterexamples. Preserve uncertainty and reference-free
 estimation; do not merely relax tuning thresholds to increase coverage. Then
 freeze the revised policy and use held-out recordings for the declared acceptance
-decision. No phrase milestone points are earned by this baseline.
+decision. This baseline does not establish broader phrase quality.
 
 ## Musical note regions — 2026-09-15
 
@@ -3703,7 +3698,7 @@ pitch support, explicitly testing repeated notes, real octave jumps, weak attack
 and background noise. Better boundaries must improve the detected condition;
 the reference-boundary diagnostic cannot close that requirement. Validate frame
 coverage/false admissions and held-out note accuracy before saving inferred note
-behavior into reusable styles or assigning milestone credit.
+behavior into reusable styles or assigning broader acceptance.
 
 ## Support-bin endings — 2026-09-15
 
@@ -3778,7 +3773,7 @@ Next improve event segmentation jointly with pitch support, addressing excess
 splits and missed attacks while retaining actual repeated-note and octave
 transitions. Compare coverage, false admissions and complete-note accuracy to all
 existing study conditions; simple endpoint trimming is insufficient. Do not use
-the held-out recordings to select that policy or award phrase milestone credit.
+the held-out recordings to select that policy or award phrase broader acceptance.
 
 <a id="phrase-partition-checkpoint"></a>
 ## Pitch-supported partition experiment — 2026-09-19
@@ -3844,7 +3839,7 @@ contrast and pitch agreement alone are therefore insufficient to choose which
 boundaries may be removed in this experiment.
 
 The experiment is **not adopted**. The next linked work is
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries): support missing-boundary
+WAV-03-BOUNDARIES: support missing-boundary
 proposals and repeated-attack preservation together, then compare all admission
 metrics per recording before freezing a policy. Keep source-derived uncertainty,
 rests, weak attacks, real octave changes and held notes in the controls. Neither
@@ -3913,7 +3908,7 @@ development set, not note-attack accuracy or general repeated-note acceptance.
 Controlled native examples explain the remaining limit: one smoothly modulated
 held tone produces four correctly measured valleys, while a constant-power octave
 transition produces none. The new measurement passes both controls. The next
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries) result must distinguish
+WAV-03-BOUNDARIES result must distinguish
 articulation from modulation, combine pitch-change evidence where energy is
 uninformative, and retain coverage before deciding which boundaries to protect.
 Adding every valley or merging by pitch agreement alone is insufficient.
@@ -3934,7 +3929,7 @@ hashes remain unchanged. The final experimental `.partition.wav` hashes are
 `3dec5e2ec6d4c29a4bb3bb352f32bb2674fb1666366a5b40558da96056b47b2e` and
 `4b2c8a48001935dadd27e3320e7de8bee8442f69bcee696d7afe363593f8dd0b`.
 These are diagnostic sine resyntheses, not learned WFC output or listener approval.
-The held-out recordings remain unused; no musical milestone credit is awarded.
+The held-out recordings remain unused; no musical broader acceptance is awarded.
 
 <a id="periodicity-boundary-checkpoint"></a>
 ## Periodicity-qualified boundaries and register diagnosis — 2026-09-19
@@ -4001,8 +3996,8 @@ These targeted nearest-note counts are not admission scores or end-to-end accura
 No track or generated audition changes. The result does not justify adopting a
 full temporal pass as the solution to these longer octave-ambiguous attacks.
 
-Next address [WAV-03-REGISTER](history/MILESTONES-2026-10-29.md#wav-03-register) alongside
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries): infer a musical note from
+Next address WAV-03-REGISTER alongside
+WAV-03-BOUNDARIES: infer a musical note from
 event-level competing registers while retaining measured periodic evidence and
 explicit ambiguity. Both feed phrase admission; their investigation can proceed
 together without a circular completion dependency. Protect genuine low notes,
@@ -4060,11 +4055,11 @@ not evidence that quiet notes lack measurable pitch.
 
 **Reject this objective for adoption.** Region-local energy share can make a
 valid quiet event cheap to discard when grouped with a louder neighbor. The next
-[register investigation](history/MILESTONES-2026-10-29.md#wav-03-register) must distinguish competing
+register investigation must distinguish competing
 octave interpretations from genuine transitions using corroborating event evidence,
 and preserve these counterexamples. Do not simply raise a merge penalty until
 these controls pass. Coordinate that evidence with
-[boundary inference](history/MILESTONES-2026-10-29.md#wav-03-boundaries); phrase-policy freeze remains
+boundary inference; phrase-policy freeze remains
 gated by both development results before held-out evaluation.
 
 Checked FPC 3.2.2 stable Win64 builds have no warnings. Count controls exit zero;
@@ -4080,7 +4075,7 @@ Diagnostic sine WAV SHA-256 values, flute then violin, are
 `5c8810aa103cec584ff4150d7bbbf2075f7747df5b792239210610ef61060759` and
 `7c989a5d940a67ad6515de94a71757f1c773080b0b2e753f6b79e06214ac99bf`.
 No Win32 parity, held-out evaluation, learned WFC performance or listener acceptance
-is claimed. Maintained code and defaults remain unchanged; no milestone credit.
+is claimed. Maintained code and defaults remain unchanged; no broader acceptance.
 
 <a id="pitch-candidate-checkpoint"></a>
 ## Retained pitch candidates and temporal decoding — 2026-09-19
@@ -4151,8 +4146,8 @@ Next retain continuous pitch/tuning alternatives through event inference rather
 than discarding off-grid candidates early, and combine candidate evidence with
 the existing articulation proposals. Evaluate that hypothesis against both the
 raw path and qualified-boundary baseline; do not relax acceptance or overwrite
-raw pitch measurements. This is [WAV-03-REGISTER](history/MILESTONES-2026-10-29.md#wav-03-register)
-work coordinated with [WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries).
+raw pitch measurements. This is WAV-03-REGISTER
+work coordinated with WAV-03-BOUNDARIES.
 Combined-policy freeze and held-out phrase admission remain downstream.
 
 Evidence is under ignored `build/phrase-candidates-study/`: native candidate unit,
@@ -4227,10 +4222,10 @@ establish exact attack/release timing or arbitrary noise/mixture behavior.
 Next separate register selection failures from absent candidate support, and use
 event/attack context to interpret transient periodicity without erasing true
 octave changes. Retain the tuning evidence and counterexamples. Coordinate
-[WAV-03-REGISTER](history/MILESTONES-2026-10-29.md#wav-03-register) with
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries); candidate generation,
+WAV-03-REGISTER with
+WAV-03-BOUNDARIES; candidate generation,
 temporal selection, event tuning and articulation must remain independently
-inspectable. [Phrase admission](history/MILESTONES-2026-10-29.md#wav-03-phrases) still waits for both
+inspectable. Phrase admission still waits for both
 development parts before policy freeze and held-out evaluation.
 
 All study, twelve-control and independent-audit runs are terminal on checked
@@ -4247,7 +4242,7 @@ Audition hashes, all diagnostic sine synthesis rather than learned performances:
 | Violin | `4544f2d6e0e8afef3b2f27e3520314adfafb3dc2e9aed1bf8cb2e400fe431b92` | `e82293e7cc61dcd34b125da22b0a745dd3492bf39a7ded4be5aca72ff18da529` |
 
 Held-out recordings remain unused. No maintained API/default, format, package,
-cross-target parity, WFC/listening acceptance or milestone credit changes.
+cross-target parity, WFC/listening acceptance or broader acceptance changes.
 
 <a id="candidate-note-projection-checkpoint"></a>
 ## Adjacent-note projection counterexample — 2026-09-19
@@ -4275,12 +4270,12 @@ is 74 of 106 wrong centers; 32 still lack support for the reference note. These
 annotation-selected diagnostics cannot be used as inference inputs.
 
 Do not adopt this projection as a replacement or tune further scalar weights to
-these two excerpts. Continue [WAV-03-REGISTER](history/MILESTONES-2026-10-29.md#wav-03-register) with
+these two excerpts. Continue WAV-03-REGISTER with
 explicit event/register context and a distinction between absent support and
 wrong selection, coordinated with the attack evidence in
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries). Keep the preceding baselines
+WAV-03-BOUNDARIES. Keep the preceding baselines
 and their counterexamples. The independent
-[synthesis-quality outcome](history/MILESTONES-2026-10-29.md#fund-quality) remains ready and should
+synthesis-quality outcome remains ready and should
 receive the next engineering work alongside this unresolved musical research.
 
 The twelve existing analytic controls pass. Independent native audits reproduce
@@ -4350,14 +4345,14 @@ development diagnostic, not a many-hour inference implementation.
 
 Next investigate short-window harmonic alternatives and event/attack context,
 retaining ambiguity where evidence is insufficient. Coordinate
-[WAV-03-REGISTER](history/MILESTONES-2026-10-29.md#wav-03-register) and
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries), without making either wait
+WAV-03-REGISTER and
+WAV-03-BOUNDARIES, without making either wait
 for the other. Protect true lower/quiet notes, missing fundamentals and real
 octave changes, and distinguish fast passing notes/glides from transition errors.
 Both development gates must clear before
-[WAV-03-PHRASES](history/MILESTONES-2026-10-29.md#wav-03-phrases) freezes policy and evaluates the
+WAV-03-PHRASES freezes policy and evaluates the
 reserved recordings; that admission supplies
-[WAV-04-INTEGRATION](history/MILESTONES-2026-10-29.md#wav-04-integration).
+WAV-04-INTEGRATION.
 
 Evidence is ignored under `build/phrase-register-context/`: `audit.lpr`,
 `harmonics.lpr`, build logs, `fl.log` / `vn.log` and `fl-harmonics` /
@@ -4422,14 +4417,14 @@ diagnosis. The flute gains one complete match: reference 29's onset error change
 from 427 to 347 frames, crossing the fixed 400-frame onset tolerance. These are
 boundary effects, not evidence for a global timing shift or different thresholds.
 
-The next [WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries) result should combine
+The next WAV-03-BOUNDARIES result should combine
 independent attack and release evidence with pitch support. A continuous
 periodicity path must not erase an audible repeated attack, and a support-bin
 ending must not be treated as a physical release without evidence. Retain weak
 attacks, rests, glides and genuine short/passing notes. Continue
-[WAV-03-REGISTER](history/MILESTONES-2026-10-29.md#wav-03-register) on the remaining interior/octave
+WAV-03-REGISTER on the remaining interior/octave
 errors. Neither investigation waits for the other; both still gate the combined
-policy freeze and held-out [phrase evaluation](history/MILESTONES-2026-10-29.md#wav-03-phrases).
+policy freeze and held-out phrase evaluation.
 
 The twelve existing analytic candidate controls pass. Independent native audits
 reproduce candidate-mass totals, event-tuning means and all three conditions'
@@ -4487,8 +4482,8 @@ from a following attack, with explicit uncertainty when signal level, noise,
 modulation or overlapping sources do not establish an ending. Retain the
 independent attack decisions that restored the repeated-note pair; do not infer
 release from the last stable pitch bin or the strongest decline alone.
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries) remains runnable alongside
-[WAV-03-REGISTER](history/MILESTONES-2026-10-29.md#wav-03-register), and both still gate phrase policy
+WAV-03-BOUNDARIES remains runnable alongside
+WAV-03-REGISTER, and both still gate phrase policy
 freeze and held-out evaluation.
 
 The native probe verifies original WAV/reference hashes, recreates the excerpt
@@ -4508,7 +4503,7 @@ Diagnostic WAV hashes are
 (flute) and
 `8306a853764be9d88ff355c2aa6f2830569095fa90a1364162903de12e70895d`
 (violin). These document the rejected rule, not accepted learned performances.
-No held-out material, saved-style policy, listening approval or milestone credit
+No held-out material, saved-style policy, listening approval or broader acceptance
 changes. The reusable primitive is maintained; this gate rule remains experimental
 and unadmitted. Source packages still need their affected API refresh.
 
@@ -4569,8 +4564,8 @@ Next distinguish pitch-supported continuation of an existing event from
 uncertain residual sound, using event context and independent attack boundaries.
 Keep unknown activity distinct from silence, preserve quiet notes and repeated
 attacks, and do not bridge rests merely because energy remains. This extends
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries)'s evidence requirements;
-[WAV-03-REGISTER](history/MILESTONES-2026-10-29.md#wav-03-register) remains the separate prerequisite
+WAV-03-BOUNDARIES's evidence requirements;
+WAV-03-REGISTER remains the separate prerequisite
 for trusting inferred note identity. Neither investigation waits for the other,
 and both still precede combined-policy freeze and held-out phrase evaluation.
 
@@ -4622,6 +4617,6 @@ Checked stable Win64 controls and recorded runs are terminal under ignored
 `build/phrase-pitch-continuation/`: `continuation.evidence.pas`, `controls.lpr`,
 `release.lpr`, build/run logs, reports and diagnostic sine auditions. No maintained
 API/default, saved contract or held-out evaluation changes. Further policy
-admission remains under [WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries) and
-[WAV-03-REGISTER](history/MILESTONES-2026-10-29.md#wav-03-register); this experiment earns no separate
-milestone credit.
+admission remains under WAV-03-BOUNDARIES and
+WAV-03-REGISTER; this experiment earns no separate
+broader acceptance.

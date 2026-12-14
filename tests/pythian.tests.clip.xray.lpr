@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 program pythian.tests.clip.xray;
@@ -243,7 +226,8 @@ begin
   if ParamCount >= 1 then
     LWorkRoot := ExpandFileName(ParamStr(1))
   else
-    LWorkRoot := 'E:\CodexWork\pythian\tests\inpaint-stream\clip-xray-test';
+    LWorkRoot := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+      'pythian-clip-xray-' + IntToStr(GetProcessID) + '-' + IntToStr(GetTickCount64);
   LLibDir := IncludeTrailingPathDelimiter(LWorkRoot) + 'library';
   LStageDir := IncludeTrailingPathDelimiter(LWorkRoot) + 'stage';
   LCatalogDir := IncludeTrailingPathDelimiter(LWorkRoot) + 'catalog';
@@ -293,6 +277,11 @@ begin
       Require(LRes.Arrays['waveform_bins'].Count = 120, 'waveform_bins must match requested 120 bins');
       Require(LRes.Arrays['bars'].Count = LSummary.Get('bar_count', 0), 'bars array must match summary bar_count');
       Require(LRes.Find('step_probs') <> nil, 'step_probs object must be emitted');
+      Require(LRes.Arrays['bars'].Objects[0].Arrays['steps'].Objects[0].Get('low_band_dbfs', 1.0) < 0,
+        'Opening step must report the mixed low band in dBFS');
+      Require((LRes.Arrays['drum_patterns'].Count > 0) and
+        (LRes.Arrays['drum_patterns'].Objects[0].Arrays['bass_steps'].Count = 8),
+        'Pattern must include its joint bass pocket');
       Require(LRes.Find('acoustic_profile') <> nil, 'acoustic_profile must be emitted');
 
       LAudioObj := LRes.Objects['hpss_audio'];

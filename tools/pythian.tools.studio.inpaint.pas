@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.inpaint;
 
@@ -64,7 +47,9 @@ function SpliceStudioDecisionJournal(const ACatalogRoot, AJobId, ASuffix: String
   const ASpliceProviders, ASpliceAllProviders: Boolean;
   out AChangedCells: Int64;
   out AActualStartFrame, AActualEndFrame: Int64;
-  const AProgress: TWorkProgressCallback = nil): TJSONObject;
+  const AProgress: TWorkProgressCallback = nil;
+  const APreviousLogical: TStream = nil; const AGuardLead: Boolean = False;
+  const APerformanceReport: TJSONObject = nil): TJSONObject;
 
 { Executes a surgical non-destructive git-style revert on the retained WFC decisions
   journal by splicing ARevert.parts inside [start_frame..end_frame) from source_job_id
@@ -72,6 +57,11 @@ function SpliceStudioDecisionJournal(const ACatalogRoot, AJobId, ASuffix: String
 function RevertStudioRetainedNotes(const ACatalogRoot, AJobId: String;
   const AMeta, ARevert: TJSONObject; const ABaseSource: TStream;
   const AProgress: TWorkProgressCallback = nil): TJSONObject;
+
+{ Returns an owned receipt for the selected take. Callers opening audio
+  edits and callers inspecting history must agree on its performed score. }
+function LoadStudioJournalReceipt(const ACatalogRoot, AJobId: String;
+  const APreferPerformed: Boolean; out AIsPerformed: Boolean): TJSONObject;
 
 { Builds the complete Guided Inpaint session payload for GET /api/studio/inpaint-history:
   - Decoded multi-track score (up to 2048 cells, preferring performed_decisions)
@@ -417,6 +407,13 @@ begin
         LChunk.Cells[I].Expression := Copy(AData.Cells[LOffset + I].Expression);
       if LChunk.Version >= MusicDecisionGateVersion then
         LChunk.Cells[I].Gates := Copy(AData.Cells[LOffset + I].Gates);
+      if LChunk.Version >= MusicDecisionTimingVersion then
+        for P := 0 to High(LChunk.Cells[I].Gates) do
+          with LChunk.Cells[I] do
+            if Parts[P].Action = caAttack then
+              Gates[P].Timing := FitAttackTiming(Gates[P].Timing,
+                Length(Parts[P].Tones), FrameCount, Gates[P].GateFrames)
+            else Gates[P].Timing := Default(TMusicMicroTiming);
       LPrev := CopyChordFrame(LChunk.Cells[I].Parts);
     end;
     if AIncludeProviders and (Length(AData.Providers) > 0) then
@@ -597,15 +594,134 @@ function SpliceStudioDecisionJournal(const ACatalogRoot, AJobId, ASuffix: String
   const ASpliceProviders, ASpliceAllProviders: Boolean;
   out AChangedCells: Int64;
   out AActualStartFrame, AActualEndFrame: Int64;
-  const AProgress: TWorkProgressCallback): TJSONObject;
+  const AProgress: TWorkProgressCallback;
+  const APreviousLogical: TStream; const AGuardLead: Boolean;
+  const APerformanceReport: TJSONObject): TJSONObject;
 var
   LBase, LOver, LOut: TFlatJournalData;
   LWriter: TStudioDecisionWriter;
   I, P, LProvPart, LBi, LOi, LPartCount, LBreakCount: Integer;
   LBreaks: array of Int64;
   LF0, LF1, LMid: Int64;
-  LCellChanged, LSameGrid: Boolean;
+  LCellChanged, LSameGrid, LPitchesTransferred: Boolean;
   LPartNew: TChordVoice;
+
+  function AttackTraits(const AJ: TFlatJournalData; const AIndex, APart: Integer;
+    const AFrame: Int64): TMusicAttackGate;
+  begin
+    Result := Default(TMusicAttackGate);
+    if (AIndex >= 0) and (AFrame = AJ.Cells[AIndex].StartFrame) and
+       (APart <= High(AJ.Cells[AIndex].Gates)) then
+    begin
+      Result.JoinPrevious := AJ.Cells[AIndex].Gates[APart].JoinPrevious;
+      Result.ToneHz := AJ.Cells[AIndex].Gates[APart].ToneHz;
+      Result.PitchCents := AJ.Cells[AIndex].Gates[APart].PitchCents;
+      Result.Timing := AJ.Cells[AIndex].Gates[APart].Timing;
+    end;
+  end;
+
+  function SameRelease(const A, B: TFlatJournalData; const AIndex, APart: Integer): Boolean;
+  var
+    X, Y: TMusicAttackGate;
+  begin
+    X := Default(TMusicAttackGate);
+    Y := Default(TMusicAttackGate);
+    if APart <= High(A.Cells[AIndex].Gates) then X := A.Cells[AIndex].Gates[APart];
+    if APart <= High(B.Cells[AIndex].Gates) then Y := B.Cells[AIndex].Gates[APart];
+    Result := (X.Mode = Y.Mode) and (X.SpanFrames = Y.SpanFrames) and
+      (X.GateFrames = Y.GateFrames);
+  end;
+
+  function SameTraits(const A, B: TMusicAttackGate): Boolean;
+  var
+    P: Integer;
+  begin
+    for P := 0 to High(A.PitchCents) do
+      if A.PitchCents[P] <> B.PitchCents[P] then Exit(False);
+    Result := (A.Timing.DelayFrames = B.Timing.DelayFrames) and
+      (A.Timing.StrumStepFrames = B.Timing.StrumStepFrames) and
+      (A.JoinPrevious = B.JoinPrevious) and (A.ToneHz[0] = B.ToneHz[0]) and
+      (A.ToneHz[1] = B.ToneHz[1]) and (A.ToneHz[2] = B.ToneHz[2]);
+  end;
+
+  { A pitch-only WFC change on the nominal clock can land inside a
+    performed subdivision. Resolve only unambiguous one-to-one attacks,
+    keeping the actual pick time, expression, holds and tone. Validate
+    the entire edit before changing any performance cell. }
+  function TransferLeadPitches: Boolean;
+  var
+    Prior: TFlatJournalData;
+    Changes: array of Integer;
+    N, K, J, Hit, Changed: Integer;
+    OldVoice, NewVoice, Played: TChordVoice;
+    X, Y: TMusicalExpression;
+    Candidate: TChordFrame;
+  begin
+    Result := False;
+    if (APreviousLogical = nil) or (LPartCount < 3) then Exit;
+    Prior := ReadFlatJournal(APreviousLogical, AProgress);
+    if (Prior.TotalCells <> LOver.TotalCells) or (Prior.TotalFrames <> LOver.TotalFrames) then Exit;
+    SetLength(Changes, LBase.TotalCells);
+    Changed := 0;
+    K := 0;
+    for N := 0 to LOver.TotalCells - 1 do
+    begin
+      if (Prior.Cells[N].StartFrame <> LOver.Cells[N].StartFrame) or
+         (Prior.Cells[N].EndFrame <> LOver.Cells[N].EndFrame) then Exit;
+      if (LOver.Cells[N].EndFrame <= AStartFrame) or
+         (LOver.Cells[N].StartFrame >= AEndFrame) then Continue;
+      if (Length(Prior.Cells[N].Parts) < 3) or (Length(LOver.Cells[N].Parts) < 3) then Exit;
+      OldVoice := Prior.Cells[N].Parts[2];
+      NewVoice := LOver.Cells[N].Parts[2];
+      X := DefaultMusicalExpression;
+      Y := DefaultMusicalExpression;
+      if Length(Prior.Cells[N].Expression) > 2 then X := Prior.Cells[N].Expression[2];
+      if Length(LOver.Cells[N].Expression) > 2 then Y := LOver.Cells[N].Expression[2];
+      if (X.VelocityPercent <> Y.VelocityPercent) or (X.GatePercent <> Y.GatePercent) or
+         not SameRelease(Prior, LOver, N, 2) or
+         not SameTraits(AttackTraits(Prior, N, 2, Prior.Cells[N].StartFrame),
+           AttackTraits(LOver, N, 2, LOver.Cells[N].StartFrame)) then Exit;
+      if SameChordPart(OldVoice, NewVoice) then Continue;
+      if (OldVoice.Action <> caAttack) or (NewVoice.Action <> caAttack) or
+         (Length(OldVoice.Tones) <> 1) or (Length(NewVoice.Tones) <> 1) or
+         (OldVoice.Tones[0].Velocity <> NewVoice.Tones[0].Velocity) then Exit;
+      while (K < LBase.TotalCells) and (LBase.Cells[K].StartFrame < LOver.Cells[N].StartFrame) do Inc(K);
+      Hit := -1;
+      while (K < LBase.TotalCells) and (LBase.Cells[K].StartFrame < LOver.Cells[N].EndFrame) do
+      begin
+        Played := LBase.Cells[K].Parts[2];
+        if Played.Action = caAttack then
+        begin
+          if (Hit >= 0) or (Length(Played.Tones) <> 1) or
+             (Played.Tones[0].Pitch <> OldVoice.Tones[0].Pitch) then Exit;
+          Hit := K;
+        end;
+        Inc(K);
+      end;
+      if Hit < 0 then Exit;
+      Candidate := CopyChordFrame(LBase.Cells[Hit].Parts);
+      Candidate[2].Tones[0].Pitch := NewVoice.Tones[0].Pitch;
+      if AGuardLead then ApplyLeadHarmonicGuard(Candidate);
+      { The guard can resolve a requested pitch back to the played note. }
+      if Candidate[2].Tones[0].Pitch = OldVoice.Tones[0].Pitch then Continue;
+      J := Hit;
+      repeat
+        if (LBase.Cells[J].StartFrame < AStartFrame) or (LBase.Cells[J].EndFrame > AEndFrame) or
+           (Length(LBase.Cells[J].Parts[2].Tones) <> 1) or
+           (LBase.Cells[J].Parts[2].Tones[0].Pitch <> OldVoice.Tones[0].Pitch) then Exit;
+        Changes[J] := 1 + Candidate[2].Tones[0].Pitch;
+        Inc(Changed);
+        Inc(J);
+      until (J >= LBase.TotalCells) or (LBase.Cells[J].Parts[2].Action <> caHold);
+    end;
+    LOut := LBase;
+    for J := 0 to LOut.TotalCells - 1 do
+      if Changes[J] > 0 then LOut.Cells[J].Parts[2].Tones[0].Pitch := Changes[J] - 1;
+    AActualStartFrame := AStartFrame;
+    AActualEndFrame := AEndFrame;
+    AChangedCells := Changed;
+    Result := True;
+  end;
 
   procedure AddBreak(const AF: Int64);
   begin
@@ -694,11 +810,21 @@ begin
         Break;
       end;
 
-  if ASpliceProviders or LSameGrid then
+  Need(not AGuardLead or (APreviousLogical <> nil), 'Missing parent score for the lead guard');
+  LPitchesTransferred := False;
+  if APreviousLogical <> nil then
+  begin
+    Need((not ASpliceProviders) and AParts[2] and not (AParts[0] or AParts[1] or
+      AParts[3] or AParts[4] or AParts[5]), 'A performed pitch edit requires lead only');
+    LPitchesTransferred := TransferLeadPitches;
+  end;
+
+  if not LPitchesTransferred and (ASpliceProviders or LSameGrid) then
   begin
     { Exact 1:1 cell-clock splice (standard for decisions & matching performed_decisions) }
     Need(LSameGrid, 'Decision journals have mismatched cell clocks');
     LOut := LBase;
+    LOut.RecordVersion := Max(LBase.RecordVersion, LOver.RecordVersion);
     SetLength(LOut.Cells, LBase.TotalCells);
     for I := 0 to LBase.TotalCells - 1 do
     begin
@@ -706,6 +832,18 @@ begin
       LOut.Cells[I].Parts := CopyChordFrame(LBase.Cells[I].Parts);
       LOut.Cells[I].Expression := Copy(LBase.Cells[I].Expression);
       LOut.Cells[I].Gates := Copy(LBase.Cells[I].Gates);
+      { A single explicit join can raise the output version. Fill the
+        neutral controls on earlier records without changing their notes. }
+      if (LOut.RecordVersion >= MusicDecisionExpressionVersion) and
+         (Length(LOut.Cells[I].Expression) = 0) then
+      begin
+        SetLength(LOut.Cells[I].Expression, LPartCount);
+        for P := 0 to LPartCount - 1 do
+          LOut.Cells[I].Expression[P] := DefaultMusicalExpression;
+      end;
+      if (LOut.RecordVersion >= MusicDecisionGateVersion) and
+         (Length(LOut.Cells[I].Gates) = 0) then
+        SetLength(LOut.Cells[I].Gates, LPartCount);
     end;
     if ASpliceProviders and (Length(LBase.Providers) > 0) then
     begin
@@ -732,13 +870,24 @@ begin
         if not AParts[P] then Continue;
         if P <= High(LOver.Cells[I].Parts) then
         begin
-          if not SameChordPart(LOut.Cells[I].Parts[P], LOver.Cells[I].Parts[P]) then
+          if not SameChordPart(LOut.Cells[I].Parts[P], LOver.Cells[I].Parts[P]) or
+             not SameRelease(LBase, LOver, I, P) or
+             not SameTraits(AttackTraits(LBase, I, P, LBase.Cells[I].StartFrame),
+              AttackTraits(LOver, I, P, LOver.Cells[I].StartFrame)) then
             LCellChanged := True;
           LOut.Cells[I].Parts[P] := CopyPartState(LOver.Cells[I].Parts[P]);
-          if (P <= High(LOut.Cells[I].Expression)) and (P <= High(LOver.Cells[I].Expression)) then
-            LOut.Cells[I].Expression[P] := LOver.Cells[I].Expression[P];
-          if (P <= High(LOut.Cells[I].Gates)) and (P <= High(LOver.Cells[I].Gates)) then
-            LOut.Cells[I].Gates[P] := LOver.Cells[I].Gates[P];
+          if P <= High(LOut.Cells[I].Expression) then
+          begin
+            if P <= High(LOver.Cells[I].Expression) then
+              LOut.Cells[I].Expression[P] := LOver.Cells[I].Expression[P]
+            else LOut.Cells[I].Expression[P] := DefaultMusicalExpression;
+          end;
+          if P <= High(LOut.Cells[I].Gates) then
+          begin
+            if P <= High(LOver.Cells[I].Gates) then
+              LOut.Cells[I].Gates[P] := LOver.Cells[I].Gates[P]
+            else LOut.Cells[I].Gates[P] := Default(TMusicAttackGate);
+          end;
         end;
       end;
       if ASpliceProviders and (Length(LOut.Providers) = Length(LOver.Providers)) then
@@ -759,7 +908,7 @@ begin
         Inc(AChangedCells);
     end;
   end
-  else
+  else if not LPitchesTransferred then
   begin
     { Mixed-subdivision splice (e.g. 16th-note performed_decisions + 8th-note decisions):
       preserve exact Base cells outside [AStartFrame..AEndFrame) and take the union of
@@ -811,7 +960,8 @@ begin
           if AActualStartFrame < 0 then AActualStartFrame := LF0;
           AActualEndFrame := LF1;
           LPartNew := SamplePartAt(LOver, LOi, P, LF0);
-          if not SameChordPart(SamplePartAt(LBase, LBi, P, LF0), LPartNew) then
+          if not SameChordPart(SamplePartAt(LBase, LBi, P, LF0), LPartNew) or
+             not SameTraits(AttackTraits(LBase, LBi, P, LF0), AttackTraits(LOver, LOi, P, LF0)) then
             LCellChanged := True;
           LOut.Cells[I].Parts[P] := LPartNew;
           if LOut.RecordVersion >= MusicDecisionExpressionVersion then
@@ -823,7 +973,7 @@ begin
           end;
           if LOut.RecordVersion >= MusicDecisionGateVersion then
           begin
-            LOut.Cells[I].Gates[P] := Default(TMusicAttackGate);
+            LOut.Cells[I].Gates[P] := AttackTraits(LOver, LOi, P, LF0);
             if (LPartNew.Action = caAttack) and (LOut.RecordVersion >= MusicDecisionExpressionVersion) and
                (LOut.Cells[I].Expression[P].GatePercent < 100) then
             begin
@@ -847,7 +997,7 @@ begin
           end;
           if LOut.RecordVersion >= MusicDecisionGateVersion then
           begin
-            LOut.Cells[I].Gates[P] := Default(TMusicAttackGate);
+            LOut.Cells[I].Gates[P] := AttackTraits(LBase, LBi, P, LF0);
             if (LPartNew.Action = caAttack) and (LBi >= 0) and (P <= High(LBase.Cells[LBi].Gates)) and
                (LBase.Cells[LBi].Gates[P].Mode <> mgUnspecified) and
                (LF1 - LF0 = LBase.Cells[LBi].FrameCount) then
@@ -867,6 +1017,19 @@ begin
     end;
   end;
 
+  if AGuardLead and not LPitchesTransferred then
+    for I := 0 to LOut.TotalCells - 1 do
+      if (LOut.Cells[I].StartFrame >= AStartFrame) and (LOut.Cells[I].StartFrame < AEndFrame) then
+        ApplyLeadHarmonicGuard(LOut.Cells[I].Parts);
+  if (APreviousLogical <> nil) and (APerformanceReport <> nil) then
+  begin
+    if LPitchesTransferred then
+    begin
+      APerformanceReport.Add('lead_mapping', 'played_attacks');
+      APerformanceReport.Add('repitched_cells', AChangedCells);
+    end
+    else APerformanceReport.Add('lead_mapping', 'score_overlay');
+  end;
   LWriter := TStudioDecisionWriter.Create(ACatalogRoot, AJobId, ASuffix);
   try
     WriteFlatJournalChunks(LWriter, LOut, ASpliceProviders);
@@ -939,7 +1102,7 @@ begin
   end;
 end;
 
-function LoadJobJournalReceipt(const ACatalogRoot, AJobId: String;
+function LoadStudioJournalReceipt(const ACatalogRoot, AJobId: String;
   const APreferPerformed: Boolean; out AIsPerformed: Boolean): TJSONObject;
 var
   LJob, LRes, LMeta: TJSONObject;
@@ -955,6 +1118,16 @@ begin
     LRes := LJob.Objects['results'];
     if APreferPerformed then
     begin
+      { A release edit shares the root notes but owns its own performance.
+        Fall back to sidecars only for older results without this receipt. }
+      if LRes.Find('performed_decisions') <> nil then
+      begin
+        Need((LRes.Find('performed_decisions') is TJSONObject) and
+          (LRes.Objects['performed_decisions'].Get('status', '') = 'completed'),
+          'Invalid performed journal for the selected take');
+        AIsPerformed := True;
+        Exit(TJSONObject(LRes.Objects['performed_decisions'].Clone));
+      end;
       LMetaPath := StudioJobDirectory(ACatalogRoot, AJobId) + PathDelim + 'instrumental-stream-completed.json';
       if FileExists(LMetaPath) then
       try
@@ -970,7 +1143,7 @@ begin
       except
         FreeAndNil(LMeta);
       end;
-      { Re-perform child takes point at replay_source_job_id for their performed journal }
+      { Older unedited replay jobs only identified their original performance. }
       if (LRes.Get('replay_source_job_id', '') <> '') and (LRes.Get('replay_source_job_id', '') <> AJobId) then
       begin
         LMetaPath := StudioJobDirectory(ACatalogRoot, LRes.Strings['replay_source_job_id']) +
@@ -1008,7 +1181,7 @@ var
 begin
   Result := Default(TFlatJournalData);
   AIsPerformed := False;
-  LRec := LoadJobJournalReceipt(ACatalogRoot, AJobId, APreferPerformed, AIsPerformed);
+  LRec := LoadStudioJournalReceipt(ACatalogRoot, AJobId, APreferPerformed, AIsPerformed);
   if LRec = nil then Exit;
   LS := nil;
   try
@@ -1354,7 +1527,7 @@ begin
     LMusicFrames := Max(Int64(1), LXRay.Get('music_frames', Int64(LRate)));
     LBpm := Max(40, Min(240, LXRay.Get('tempo_bpm', 116)));
     LTonic := LXRay.Get('tonic', 0);
-    LTotalSec := Double(LMusicFrames) / Double(LRate);
+    LTotalSec := ToFloat64(LMusicFrames) / ToFloat64(LRate);
 
     { 3. Decode active score (preferring performed_decisions so UI matches heard audio 1:1!) }
     LActiveScore := LoadJobFlatScore(ACatalogRoot, AJobId, True, LActiveIsPerf);
@@ -1377,7 +1550,7 @@ begin
     LMeterNum := 4;
     if (LXRay.Find('rhythm_lattice') <> nil) and (LXRay.Find('rhythm_lattice').JSONType = jtObject) then
       LMeterNum := Max(2, Min(12, LXRay.Objects['rhythm_lattice'].Get('meter_numerator', 4)));
-    LBarDurSec := (Double(LMeterNum) * 60.0) / Double(LBpm);
+    LBarDurSec := (ToFloat64(LMeterNum) * 60.0) / ToFloat64(LBpm);
 
     LBarCount := 0;
     LUseProdExactFrames := False;
@@ -1387,7 +1560,7 @@ begin
     begin
       LProdTotalBars := LProdGraph.Get('total_bars', LProdGraph.Arrays['bars'].Count);
       LProdCoversTrack := (LProdGraph.Arrays['bars'].Count >= LProdTotalBars) and
-        ((LTotalSec / Double(LProdGraph.Arrays['bars'].Count)) <= (LBarDurSec * 1.45));
+        ((LTotalSec / ToFloat64(LProdGraph.Arrays['bars'].Count)) <= (LBarDurSec * 1.45));
       if LProdCoversTrack then
       begin
         LBarCount := LProdGraph.Arrays['bars'].Count;
@@ -1398,7 +1571,7 @@ begin
           LUseProdExactFrames := True;
       end
       else if (LProdTotalBars > LProdGraph.Arrays['bars'].Count) and
-              ((LTotalSec / Double(LProdTotalBars)) <= (LBarDurSec * 1.45)) then
+              ((LTotalSec / ToFloat64(LProdTotalBars)) <= (LBarDurSec * 1.45)) then
         LBarCount := LProdTotalBars;
     end;
     if LBarCount <= 0 then
@@ -1408,8 +1581,8 @@ begin
       if LRawTotalCells > 0 then
       begin
         LBarCount := Max(1, Integer((LRawTotalCells + LCellsPerBar - 1) div LCellsPerBar));
-        if ((LTotalSec / Double(LBarCount)) > (LBarDurSec * 1.45)) or
-           ((LTotalSec / Double(LBarCount)) < (LBarDurSec * 0.55)) then
+        if ((LTotalSec / ToFloat64(LBarCount)) > (LBarDurSec * 1.45)) or
+           ((LTotalSec / ToFloat64(LBarCount)) < (LBarDurSec * 0.55)) then
           LBarCount := Max(1, Round(LTotalSec / Max(0.25, LBarDurSec)));
       end
       else
@@ -1433,7 +1606,7 @@ begin
     else
     begin
       for I := 0 to LBarCount do
-        LBarFrames[I] := Round((Double(I) / Double(LBarCount)) * Double(LMusicFrames));
+        LBarFrames[I] := Round((ToFloat64(I) / ToFloat64(LBarCount)) * ToFloat64(LMusicFrames));
       LBarFrames[0] := 0;
       LBarFrames[LBarCount] := LMusicFrames;
     end;
@@ -1570,8 +1743,8 @@ begin
       LBarObj.Add('bar', I);
       LBarObj.Add('start_frame', LBarStartF);
       LBarObj.Add('end_frame', LBarEndF);
-      LBarObj.Add('start_sec', Round((Double(LBarStartF) / Double(LRate)) * 1000.0) / 1000.0);
-      LBarObj.Add('end_sec', Round((Double(LBarEndF) / Double(LRate)) * 1000.0) / 1000.0);
+      LBarObj.Add('start_sec', Round((ToFloat64(LBarStartF) / ToFloat64(LRate)) * 1000.0) / 1000.0);
+      LBarObj.Add('end_sec', Round((ToFloat64(LBarEndF) / ToFloat64(LRate)) * 1000.0) / 1000.0);
       LChordLbl := '';
       LCurIdx := FindCellAtFrame(LActiveScore.Cells, LBarStartF + ((LBarEndF - LBarStartF) div 8));
       if (LCurIdx >= 0) and (LCurIdx < LActiveScore.TotalCells) then
@@ -1610,8 +1783,8 @@ begin
     LCellsArr := TJSONArray.Create;
     for I := 0 to IfThen((AStartBar >= 0) or (AEndBar >= 0), LFullN - 1, LPreviewN - 1) do
     begin
-      LCellStartSec := Double(LActiveScore.Cells[I].StartFrame) / Double(LRate);
-      LCellDurSec := Double(LActiveScore.Cells[I].FrameCount) / Double(LRate);
+      LCellStartSec := ToFloat64(LActiveScore.Cells[I].StartFrame) / ToFloat64(LRate);
+      LCellDurSec := ToFloat64(LActiveScore.Cells[I].FrameCount) / ToFloat64(LRate);
       LBarIdx := FindBarForFrame(LActiveScore.Cells[I].StartFrame);
       if (AStartBar >= 0) and (LBarIdx < AStartBar) then Continue;
       if (AEndBar >= 0) and (LBarIdx > AEndBar) then Continue;
@@ -1695,8 +1868,8 @@ begin
             LSpanObj.Add('end_cell', I - 1);
             LSpanObj.Add('start_frame', LActiveScore.Cells[LSpanStart].StartFrame);
             LSpanObj.Add('end_frame', LActiveScore.Cells[I - 1].EndFrame);
-            LSpanObj.Add('start_sec', Round((Double(LActiveScore.Cells[LSpanStart].StartFrame) / Double(LRate)) * 1000.0) / 1000.0);
-            LSpanObj.Add('end_sec', Round((Double(LActiveScore.Cells[I - 1].EndFrame) / Double(LRate)) * 1000.0) / 1000.0);
+            LSpanObj.Add('start_sec', Round((ToFloat64(LActiveScore.Cells[LSpanStart].StartFrame) / ToFloat64(LRate)) * 1000.0) / 1000.0);
+            LSpanObj.Add('end_sec', Round((ToFloat64(LActiveScore.Cells[I - 1].EndFrame) / ToFloat64(LRate)) * 1000.0) / 1000.0);
             LSpanObj.Add('start_bar', FindBarForFrame(LActiveScore.Cells[LSpanStart].StartFrame));
             LSpanObj.Add('end_bar', FindBarForFrame(Max(Int64(0), LActiveScore.Cells[I - 1].EndFrame - 1)));
             LSpanObj.Add('rev_index', LSpanRev);

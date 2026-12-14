@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.music.form;
 
@@ -54,7 +37,7 @@ type
   end;
   TMusicForm = array of TMusicFormPhrase;
 
-  { Big Boss: an explicit caller-authored musical form, not solver chunk names.
+  { an explicit caller-authored musical form, not solver chunk names.
     Carries sequential decision provenance and caches only phrases referenced
     later, within a fixed cell/text budget. Locks copy public musical tokens,
     never authorize latent states or manufacture model transitions. The musical
@@ -96,13 +79,17 @@ type
   end;
 
 function CopyMusicForm(const AForm: TMusicForm): TMusicForm;
+{ Compute the full duration on one clock. The cursor validates named
+  providers and phrase references when binding the form to a score. }
+function MusicFormFrames(const AForm: TMusicForm; const ATicksPerQuarter,
+  AStepTicks, ATempoMicroseconds, ASampleRate: Integer): Int64;
 { Largest fixed lookahead <= AMaximum that divides every declared phrase.
   Thus musical boundaries can never be crossed by an indivisible solve window. }
 function MusicFormLookahead(const AForm: TMusicForm; const AMaximum: Integer): Integer;
 
 implementation
 
-uses SysUtils, Math, pythian.audio;
+uses SysUtils, Math, pythian.audio, pythian.time;
 
 procedure Need(const AValue: Boolean; const AMessage: String);
 begin
@@ -119,6 +106,27 @@ var I: Integer;
 begin
   Result := Copy(AForm);
   for I := 0 to High(Result) do Result[I].Keep := Copy(AForm[I].Keep);
+end;
+
+function MusicFormFrames(const AForm: TMusicForm; const ATicksPerQuarter,
+  AStepTicks, ATempoMicroseconds, ASampleRate: Integer): Int64;
+var
+  I: Integer;
+  Clock: TIncrementalTempoClock;
+begin
+  Need(Whole(Length(AForm), 1, MaximumMusicFormPhrases), 'Invalid number of phrases');
+  Need(AStepTicks > 0, 'Form needs a positive step size');
+  Clock := TIncrementalTempoClock.Create(ATicksPerQuarter, ASampleRate);
+  try
+    Result := 0;
+    for I := 0 to High(AForm) do
+    begin
+      Need(Whole(AForm[I].Cells, 1, MaximumMusicDecisionCells), 'Phrase length must be 1..256 cells');
+      Inc(Result, Clock.Advance(Int64(AForm[I].Cells) * AStepTicks, ATempoMicroseconds));
+    end;
+  finally
+    Clock.Free;
+  end;
 end;
 
 function MusicFormLookahead(const AForm: TMusicForm; const AMaximum: Integer): Integer;

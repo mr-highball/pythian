@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian_tests_dsp_tone_rig;
 
@@ -86,7 +69,7 @@ begin
   SetLength(ASamples, AFrames * 2);
   for I := 0 to AFrames - 1 do
   begin
-    T := I / Double(ASampleRate);
+    T := I / ToFloat64(ASampleRate);
     if I < (AFrames * 3) div 4 then
       LEnv := 0.72 * Exp(-1.3 * (T - Floor(T * 2.0) * 0.5))
     else
@@ -105,13 +88,13 @@ begin
         0.18 * Cos(2.0 * Pi * 329.63 * T) +
         0.15 * Sin(2.0 * Pi * 880.00 * T + 1.1) +
         0.10 * Cos(2.0 * Pi * 1760.0 * T + 0.7));
-      ASamples[I * 2] := Single(LSig + LSide);
-      ASamples[I * 2 + 1] := Single(LSig - LSide);
+      ASamples[I * 2] := ToFloat32(LSig + LSide);
+      ASamples[I * 2 + 1] := ToFloat32(LSig - LSide);
     end
     else
     begin
-      ASamples[I * 2] := Single(LSig);
-      ASamples[I * 2 + 1] := Single(LSig);
+      ASamples[I * 2] := ToFloat32(LSig);
+      ASamples[I * 2 + 1] := ToFloat32(LSig);
     end;
   end;
 end;
@@ -231,8 +214,8 @@ begin
         LInputs[0].Left := LSamples[F * 2];
         LInputs[0].Right := LSamples[F * 2 + 1];
         LGraph.Process(LInputs, LOutL, LOutR);
-        LGraphOut[F * 2] := Single(LOutL);
-        LGraphOut[F * 2 + 1] := Single(LOutR);
+        LGraphOut[F * 2] := ToFloat32(LOutL);
+        LGraphOut[F * 2 + 1] := ToFloat32(LOutR);
       end;
       LCorr := ComputeStereoCorrelation(LGraphOut, CFrames);
       Check(LCorr > 0.15, Format('LIB-10 CreateStemMixGraph %s (pre-wide, w=1.0) corr=%.3f <= 0.15',
@@ -253,8 +236,8 @@ begin
         LInputs[0].Left := LSamples[F * 2];
         LInputs[0].Right := LSamples[F * 2 + 1];
         LGraph.Process(LInputs, LOutL, LOutR);
-        LGraphOut[F * 2] := Single(LOutL);
-        LGraphOut[F * 2 + 1] := Single(LOutR);
+        LGraphOut[F * 2] := ToFloat32(LOutL);
+        LGraphOut[F * 2 + 1] := ToFloat32(LOutR);
       end;
       LCorr := ComputeStereoCorrelation(LGraphOut, CFrames);
       Check(LCorr > 0.15, Format('LIB-10 CreateDualClassStemMixGraph %s (pre-wide, w=1.0) corr=%.3f <= 0.15',
@@ -305,7 +288,7 @@ begin
     for LBin := 1 to (CN div 2) - 1 do
     begin
       LMag := Sqrt(LRe[LBin] * LRe[LBin] + LIm[LBin] * LIm[LBin]);
-      LFreq := (Double(LBin) * ASampleRate) / CN;
+      LFreq := (ToFloat64(LBin) * ASampleRate) / CN;
       LSpecSum := LSpecSum + LMag * LMag;
       LWeighted := LWeighted + LFreq * (LMag * LMag);
       if (LFreq >= 20.0) and (LFreq < 60.0) then LESub := LESub + LMag * LMag
@@ -389,7 +372,7 @@ begin
   SetLength(LWet, CFrames);
   for I := 0 to CFrames - 1 do
   begin
-    T := I / Double(CRate);
+    T := I / ToFloat64(CRate);
     LDry[I] := 0.14 * Sin(2.0 * Pi * 220.0 * T) +
                0.11 * Sin(2.0 * Pi * 440.0 * T) +
                0.08 * Sin(2.0 * Pi * 660.0 * T) +
@@ -426,14 +409,14 @@ begin
   SetLength(LClipSamples, CRate * 2); { 1.0 s stereo }
   for I := 0 to CRate - 1 do
   begin
-    T := I / Double(CRate);
+    T := I / ToFloat64(CRate);
     LOutL := 0.58 * Sin(2.0 * Pi * 70.0 * T) +
              0.10 * Sin(2.0 * Pi * 1100.0 * T) +
              0.09 * Sin(2.0 * Pi * 2200.0 * T) +
              0.08 * Sin(2.0 * Pi * 3300.0 * T) +
              0.07 * Sin(2.0 * Pi * 4400.0 * T);
-    LClipSamples[I * 2] := Single(LOutL);
-    LClipSamples[I * 2 + 1] := Single(LOutL);
+    LClipSamples[I * 2] := ToFloat32(LOutL);
+    LClipSamples[I * 2 + 1] := ToFloat32(LOutL);
   end;
   LClip := TAudioClip.Create(CRate, 2, LClipSamples);
   try
@@ -571,8 +554,8 @@ begin
       LWidth.Process(LOutL, LOutR, LOutL, LOutR);
     end;
     T1 := GetTickCount64;
-    LElapsedMs := Max(1.0, Double(T1 - T0));
-    LFps := (Double(CFrames) * 1000.0) / LElapsedMs;
+    LElapsedMs := Max(1.0, ToFloat64(T1 - T0));
+    LFps := (ToFloat64(CFrames) * 1000.0) / LElapsedMs;
     Check(LFps > 100000.0,
       Format('LIB-02c 6-stage pedalboard throughput below 100k f/s floor: %.0f f/s', [LFps]));
     WriteLn(Format('3) LIB-02c passed: IsSilent quiescence + bit-exact Reset + 6-stage pedalboard %.0f f/s (%.2fx RT)',

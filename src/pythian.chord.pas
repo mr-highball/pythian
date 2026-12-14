@@ -1,4 +1,11 @@
 (*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0 AND MIT
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+The MIT notice below applies only to inherited portions.
+*)
+(*
 MIT License
 
 Copyright (c) 2021 mr-highball
@@ -59,6 +66,13 @@ procedure ValidateChordTransition(const AFrame, APrevious: TChordFrame;
   const ACapacities: TChordCapacities);
 function CopyChordFrame(const AFrame: TChordFrame): TChordFrame;
 
+{ Restore ascending order after octave folding or inserting a chord colour.
+  Coincident pitches retain their strongest velocity. }
+procedure SortChordTonesAscending(var ATones: TChordTones);
+
+{ A new lead over an already performed backing can only change the lead. }
+procedure ApplyLeadHarmonicGuard(var AFrame: TChordFrame);
+
 { Universal harmonic consonance & driven-amp voicing guard (portable, zero genre
   branches). Eliminates accidental bass/lead semitone clashes against active chords
   (e.g. noisy audio-chroma minor-9th/major-7th rubs) and prevents close-voiced
@@ -66,6 +80,11 @@ function CopyChordFrame(const AFrame: TChordFrame): TChordFrame;
 procedure ApplyUniversalHarmonicGuard(var AFrame: TChordFrame;
   const AStepInBar: Integer; const AHarmonyInstrumentId: String;
   const AGrit01: Double);
+
+{ Apply a proposed bass sustain after resolving the attack pitch. If the
+  sounding note cannot continue, leave the attack and its velocity intact. }
+procedure TrySustainBass(var AFrame: TChordFrame; const APrevious: TChordFrame;
+  const ARequireChordTone: Boolean);
 
 { Ensures caHold frames match APrevious pitch/velocity exactly (promoting changed
   pitches to caAttack and empty attacks to caRest) and updates APrevious. }
@@ -214,7 +233,7 @@ procedure ApplyUniversalHarmonicGuard(var AFrame: TChordFrame;
   const AGrit01: Double);
 var
   I, J, K, LRootPc, LRootPitch, LBaseVel, LBPitch, LBPc, LCPc, LDiff: Integer;
-  LBestPitch, LBestDist, LCandDist, LCandPitch, LLPitch, LLPc: Integer;
+  LBestPitch, LBestDist, LCandDist, LCandPitch: Integer;
   LIsHighGainGtr, LAlreadyPower, LHasCloseCluster, LInChord, LSemiClash, LTritoneClash: Boolean;
   LFiltered: TChordTones;
   LKeep: Boolean;
@@ -344,8 +363,17 @@ begin
     end;
   end;
 
-  { 3. Universal Lead-vs-Chord semitone clash guard }
-  if (Length(AFrame) >= 3) and (AFrame[2].Action <> caRest) and (Length(AFrame[2].Tones) > 0) then
+  ApplyLeadHarmonicGuard(AFrame);
+end;
+
+procedure ApplyLeadHarmonicGuard(var AFrame: TChordFrame);
+var
+  I, K, LCPc, LDiff, LBestPitch, LBestDist, LCandPitch, LLPitch, LLPc: Integer;
+  LInChord, LSemiClash: Boolean;
+begin
+  if (Length(AFrame) < 3) or (AFrame[1].Action = caRest) or
+     (Length(AFrame[1].Tones) = 0) then Exit;
+  if (AFrame[2].Action <> caRest) and (Length(AFrame[2].Tones) > 0) then
   begin
     for K := 0 to High(AFrame[2].Tones) do
     begin
@@ -382,6 +410,26 @@ begin
     if Length(AFrame[2].Tones) > 1 then
       SortChordTonesAscending(AFrame[2].Tones);
   end;
+end;
+
+procedure TrySustainBass(var AFrame: TChordFrame; const APrevious: TChordFrame;
+  const ARequireChordTone: Boolean);
+var
+  I, LPitch: Integer;
+begin
+  if (Length(AFrame) = 0) or (Length(APrevious) = 0) or
+     (AFrame[0].Action <> caAttack) or (APrevious[0].Action = caRest) or
+     (Length(AFrame[0].Tones) <> 1) or (Length(APrevious[0].Tones) <> 1) then Exit;
+  LPitch := AFrame[0].Tones[0].Pitch;
+  if APrevious[0].Tones[0].Pitch <> LPitch then Exit;
+  if ARequireChordTone and (Length(AFrame) > 1) and (AFrame[1].Action <> caRest) then
+  begin
+    I := High(AFrame[1].Tones);
+    while (I >= 0) and (AFrame[1].Tones[I].Pitch mod 12 <> LPitch mod 12) do Dec(I);
+    if I < 0 then Exit;
+  end;
+  AFrame[0].Action := caHold;
+  AFrame[0].Tones := Copy(APrevious[0].Tones);
 end;
 
 procedure SanitizeChordFrameTransition(var AFrame, APrevious: TChordFrame);

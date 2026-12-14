@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.performer.percussion;
 
@@ -45,11 +28,13 @@ uses
     4. Physical hi-hat open/closed choke detection & strike-radius placement }
 function PlanBiomechanicalPercussion(const AHits: TPhysicalDrumHitInputs;
   const ARig: TPhysicalDrumRig; const ASampleRate: Integer;
-  const ATotalFrames: Int64; const ASeed: Cardinal): TDrumStrikeEvents;
+  const ATotalFrames: Int64; const ASeed: Cardinal;
+  const AEarliestFrame: Int64 = 0): TDrumStrikeEvents;
 
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 type
@@ -60,6 +45,14 @@ type
     ReboundEnergy01: Double;
     RunCount: Integer;
   end;
+
+{ Only the low 32 bits contribute to a salt. Bound the partial products
+  so the same sequence works with range checks and JavaScript numbers. }
+function HitSalt(const AIndex, AMultiplier: Cardinal): Cardinal; inline;
+begin
+  Result := Cardinal(((Int64(AIndex and $FFFF) * AMultiplier) +
+    Int64(AIndex shr 16) * (AMultiplier and $FFFF) * 65536) and $FFFFFFFF);
+end;
 
 function MixSeed(const ASeed, ASalt: Cardinal): Cardinal; inline;
 var
@@ -76,7 +69,7 @@ end;
 { Deterministic zero-mean signed jitter in [-1.0 .. +1.0] }
 function SignedJitter(const ASeed, ASalt: Cardinal): Double; inline;
 begin
-  Result := (Double(MixSeed(ASeed, ASalt) and $00FFFFFF) / Double($00800000)) - 1.0;
+  Result := (ToFloat64(MixSeed(ASeed, ASalt) and $00FFFFFF) / ToFloat64($00800000)) - 1.0;
 end;
 
 function Clamp01(const V: Double): Double; inline;
@@ -103,7 +96,8 @@ end;
 
 function PlanBiomechanicalPercussion(const AHits: TPhysicalDrumHitInputs;
   const ARig: TPhysicalDrumRig; const ASampleRate: Integer;
-  const ATotalFrames: Int64; const ASeed: Cardinal): TDrumStrikeEvents;
+  const ATotalFrames: Int64; const ASeed: Cardinal;
+  const AEarliestFrame: Int64): TDrumStrikeEvents;
 var
   N, I, J, LLimbIdx, LHand: Integer;
   LRate, LHitSec, LDeltaSec, LNextDeltaSec: Double;
@@ -127,7 +121,7 @@ begin
   N := Length(AHits);
   if (N = 0) or (ASampleRate <= 0) then Exit;
 
-  LRate := Double(ASampleRate);
+  LRate := ToFloat64(ASampleRate);
   SetLength(Result, N);
 
   for I := 0 to 3 do LLimbs[I] := Default(TDrumLimbState);
@@ -152,15 +146,15 @@ begin
     if LIsAnalog then
       LHuman := Min(LHuman, 0.25);
 
-    LHitSec := Double(AHits[I].Frame) / LRate;
-    LScoreVel := Clamp01(Double(Max(1, Min(127, AHits[I].Velocity))) / 127.0);
+    LHitSec := ToFloat64(AHits[I].Frame) / LRate;
+    LScoreVel := Clamp01(ToFloat64(Max(1, Min(127, AHits[I].Velocity))) / 127.0);
 
     { Look ahead slightly to find the gap to the next hit on the same piece }
     LNextDeltaSec := 1.0;
     for J := I + 1 to Min(N - 1, I + 8) do
       if AHits[J].Piece = LKind then
       begin
-        LNextDeltaSec := Max(0.0, (Double(AHits[J].Frame) / LRate) - LHitSec);
+        LNextDeltaSec := Max(0.0, (ToFloat64(AHits[J].Frame) / LRate) - LHitSec);
         Break;
       end;
 
@@ -249,7 +243,7 @@ begin
     end;
 
     { 3) Alternating L/R hand micro-asymmetry + deterministic bounded wiggle }
-    LWiggle := SignedJitter(ASeed xor AHits[I].Seed, Cardinal(I + 1) * 2654435761) *
+    LWiggle := SignedJitter(ASeed xor AHits[I].Seed, HitSalt(I + 1, 2654435761)) *
       ARig.Performer.WiggleAmount01 * LHuman;
     if (LHand = 1) and (LKind <> pkSnare) then
       LHandBias := -0.55 * ARig.Performer.HandAsymmetry01 * LHuman
@@ -269,10 +263,12 @@ begin
     else if LKind in [pkClosedHat, pkOpenHat, pkRide] then
     begin
       { Bow (0.42) on steady groove, edge/wash (0.72) on loud open/peak hits, bell (0.22) on loud ride }
-      if LKind = pkRide then
+      if (LKind = pkRide) and (AHits[I].MidiNote = PhysicalCrashNote) then
+        LRadius := 0.85
+      else if LKind = pkRide then
         LRadius := IfThen(AHits[I].IsPeakBar and (LTargetVel > 0.78), 0.22, 0.48 + 0.14 * LTargetVel)
       else if LKind = pkOpenHat then
-        LRadius := Clamp01(0.60 + 0.20 * LTargetVel + 0.06 * SignedJitter(ASeed, Cardinal(I) * 2246822519) * LHuman)
+        LRadius := Clamp01(0.60 + 0.20 * LTargetVel + 0.06 * SignedJitter(ASeed, HitSalt(I, 2246822519)) * LHuman)
       else
         LRadius := Clamp01(0.38 + 0.16 * LTargetVel + 0.05 * IfThen(LHand = 1, 1.0, -0.5) * LHuman);
     end
@@ -281,7 +277,7 @@ begin
       { Snare / Tom / Hand: strong accents hit near center (0.10..0.18), soft ghosts hit off-center (0.28..0.46) }
       LRadius := Clamp01(0.10 + 0.34 * Power(1.0 - LTargetVel, 1.2) +
         0.06 * IfThen(LHand = 1, 0.7, -0.4) * LHuman +
-        0.05 * SignedJitter(ASeed xor AHits[I].Seed, Cardinal(I + 7) * 3266489917) * LHuman);
+        0.05 * SignedJitter(ASeed xor AHits[I].Seed, HitSalt(I + 7, 3266489917)) * LHuman);
     end;
 
     { 5) Beater hardness & rimshot blend }
@@ -316,16 +312,17 @@ begin
       LHatOpen := 0.0;
 
     { 7) Subtle deterministic micro-timing humanization (never shifts downbeat kick past +/-1.5 ms) }
-    LShiftMs := SignedJitter(ASeed xor AHits[I].Seed, Cardinal(I + 19) * 1597334677) *
+    LShiftMs := SignedJitter(ASeed xor AHits[I].Seed, HitSalt(I + 19, 1597334677)) *
       ARig.Performer.MicroTimingMs * LHuman;
     if (LKind = pkKick) and LIsMetricAccent then
       LShiftMs := LShiftMs * 0.35;
     LOutFrame := AHits[I].Frame + Round((LShiftMs * 0.001) * LRate);
-    if LOutFrame < 0 then LOutFrame := 0;
+    if LOutFrame < AEarliestFrame then LOutFrame := AEarliestFrame;
     if (ATotalFrames > 0) and (LOutFrame >= ATotalFrames) then LOutFrame := ATotalFrames - 1;
 
     Result[I].Frame := LOutFrame;
     Result[I].Piece := LKind;
+    Result[I].MidiNote := AHits[I].MidiNote;
     Result[I].Kit := LKit;
     Result[I].RawVelocity01 := LScoreVel;
     Result[I].EffectiveVelocity01 := LTargetVel;
@@ -335,7 +332,7 @@ begin
     Result[I].HatOpenness01 := LHatOpen;
     Result[I].IsChoke := LIsChoke;
     Result[I].HandIndex := LHand;
-    Result[I].Seed := MixSeed(ASeed, AHits[I].Seed xor Cardinal(I * 7919));
+    Result[I].Seed := MixSeed(ASeed, AHits[I].Seed xor HitSalt(I, 7919));
 
     { Update per-piece & per-limb state }
     LPiecePrevSec[LKind] := LHitSec;

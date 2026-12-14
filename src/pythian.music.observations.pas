@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.music.observations;
@@ -45,6 +28,12 @@ type
   TChannelBeatEvidence = array of TWaveBeatEvidence;
   TLeadMidiSeries = array of Integer;
   TEnvelopeSeries = array of Double;
+  TMovingSpectrum = record
+    PitchHz: Double; { harmonic estimate before MIDI rounding }
+    CenterFrame: Integer; { source time of this FFT, shared by several feature hops }
+    CenterHz, Power: Double; { matched peaks of the accepted series only }
+  end;
+  TMovingSpectra = array of TMovingSpectrum;
   TMusicalObservations = record
     AnalysisOptions: TAnalysisOptions;
     Features: TAudioFeatures;
@@ -68,7 +57,10 @@ type
     HarmonicFeatures: TAudioFeatures;
     BassFeatures: TAudioFeatures;
     LeadSpectralMidi: TLeadMidiSeries;
+    MovingMidi: TLeadMidiSeries; { experimental short-window harmonic runs, -1 if ambiguous }
+    MovingSpectra: TMovingSpectra;
     PercussiveBands: TAudioBandSeriesArray;
+    UpperAttacks: TEnvelopeSeries; { optional full-rate broadband attack strength per FFT window }
     { Aligned per-feature-hop RMS envelopes for Input WAV Clip X-Ray visualization }
     HarmonicEnv: TEnvelopeSeries;
     PercussiveEnv: TEnvelopeSeries;
@@ -135,6 +127,103 @@ begin
     Result := vmInclude;
 end;
 
+{ The separated percussion pass runs at a lower rate on large recordings.
+  Keep short, broad attacks above 4 kHz from the original spectrum. A rise
+  in a single harmonic, a broadband body transient or a continuous wash
+  is insufficient. These are experimental attack strengths, not stems. }
+function MeasureMusicalBands(const AClip: TAudioClip; const AOptions: TAnalysisOptions;
+  out AUpperAttacks: TEnvelopeSeries; const AProgress: TWorkProgressCallback): TAudioBandAnalysis;
+var
+  I, J, N, LPre, LNear, LAfter, LHold, LAttack, LLast: Integer;
+  LMean, LLevel, LRise: array[1..5] of Double;
+  LWidth, LContrast, LAir, LScore, LFloor, LStepMs: Double;
+  LBands: TAudioBandSeriesArray;
+
+  function Level(const ABand, AFirst, ALast: Integer): Double;
+  var
+    K: Integer;
+  begin
+    Result := 0.0;
+    for K := AFirst to ALast do
+      Result := Result + LBands[ABand].Magnitude[K];
+    Result := Result / (ALast - AFirst + 1);
+  end;
+
+begin
+  AUpperAttacks := nil;
+  if AClip.SampleRate < 32000 then
+    Exit(AnalyzeAudioBands(AClip, AOptions, [0, 200, 2000, AClip.SampleRate / 2], AProgress));
+
+  Result := AnalyzeAudioBands(AClip, AOptions,
+    [0, 200, 2000, 4100, 6200, 9400, 14500, AClip.SampleRate / 2], AProgress);
+  LBands := Result.Bands;
+  N := Length(Result.Features);
+  LStepMs := 1000.0 * AOptions.HopFrames / AClip.SampleRate;
+  LPre := Round(52.0 / LStepMs);
+  LNear := Round(23.0 / LStepMs);
+  LAfter := Round(58.0 / LStepMs);
+  LHold := Round(70.0 / LStepMs);
+  if N > LPre + LAfter then
+  begin
+    SetLength(AUpperAttacks, N);
+    for J := 1 to 5 do
+      LMean[J] := Level(J, 0, N - 1);
+    LLast := -LHold;
+    for I := LPre to N - LAfter - 1 do
+    begin
+      if Result.Features[I].Silent or
+         (Result.Features[I + LAfter].ValidFrames < AOptions.WindowFrames) then Continue;
+      LWidth := 10.0;
+      LContrast := 10.0;
+      for J := 1 to 5 do
+      begin
+        LLevel[J] := Level(J, I, I + 1);
+        LFloor := Max(1E-7, Max(0.05 * LMean[J], Level(J, I - LPre, I - LNear)));
+        LRise[J] := LLevel[J] / LFloor;
+        if J < 3 then Continue;
+        { Require energy in every upper band, with some ring after the edge. }
+        if Level(J, I + LNear, I + LAfter) < LLevel[J] / 3.0 then
+        begin
+          LWidth := 0.0;
+          Break;
+        end;
+        LWidth := Min(LWidth, LLevel[J] / Max(1E-7, LMean[J]));
+        LContrast := Min(LContrast, LRise[J]);
+      end;
+      if (LWidth < 1.15) or (LContrast < 1.5) then Continue;
+      LAir := LLevel[3] + LLevel[4] + LLevel[5];
+      if (LAir < 0.22 * LLevel[1]) or
+         (LLevel[4] + LLevel[5] < 0.52 * LLevel[2]) or
+         (LLevel[5] < 0.21 * (LLevel[3] + LLevel[4])) or
+         ((LRise[1] > 1.65) and (LLevel[1] > LAir)) or
+         ((LRise[2] > LContrast) and (LLevel[2] > LAir * 0.5)) then Continue;
+
+      { One maximum per transient, with strength relative to the local
+        background and this window's upper-band level. }
+      LScore := Min(1.0, Sqrt(LWidth) * (1.0 - 1.0 / LContrast));
+      LAttack := I;
+      if LAttack - LLast < LHold then
+      begin
+        if AUpperAttacks[LLast] >= LScore then Continue;
+        AUpperAttacks[LLast] := 0.0;
+      end;
+      AUpperAttacks[LAttack] := LScore;
+      LLast := LAttack;
+    end;
+  end;
+
+  { Return the usual three bands. Positive flux was normalized by the
+    same full-spectrum magnitude in all sub-bands. }
+  for J := 3 to High(LBands) do
+    for I := 0 to N - 1 do
+    begin
+      LBands[2].Magnitude[I] := LBands[2].Magnitude[I] + LBands[J].Magnitude[I];
+      LBands[2].PositiveFlux[I] := LBands[2].PositiveFlux[I] + LBands[J].PositiveFlux[I];
+    end;
+  Result.Bands[2].UpperHz := AClip.SampleRate / 2;
+  SetLength(Result.Bands, 3);
+end;
+
 function LowPassBassClip(const ASource: TAudioClip): TAudioClip;
 var
   LFilter: TBiquadFilter;
@@ -168,12 +257,232 @@ end;
   4096-point Hann FFT (1.953 Hz bin spacing, <0.3 semitone accuracy down to E1).
   Avoids the 46.875 Hz bin aliasing of 1024-point onset FFTs at 48 kHz while
   mapping aligned feature entries back onto the base observation grid. }
+{ Experimental short-window fundamental tracking. A dense group of partials
+  changing together can be a passing note below the lead band's cutoff.
+  Keep the longer window for harmony and for ambiguous mixtures. }
+procedure MovingFundamentals(const AMono: TAudioClip;
+  const AFeatures: TAudioFeatures; const ASampleRate: Integer;
+  const ASilence: Double; out APitches: TLeadMidiSeries; out ASpectra: TMovingSpectra;
+  const AProgress: TWorkProgressCallback);
+const
+  WindowSize = 1024;  { 128 ms at MusicalPitchRate }
+  Hop = 256;
+  PeakLimit = 16;
+  PartialLimit = 12;
+type
+  TPeak = record
+    Hz, Power: Double;
+  end;
+  TPartials = set of 1..PartialLimit;
+  TSupport = record
+    HasBase: Boolean;
+    LowerOdd: TPartials;
+    Spectrum: TMovingSpectrum;
+  end;
+var
+  LWindow, LReal, LImag: TFourierValues;
+  LPower: array[0..WindowSize div 2] of Double;
+  LPeaks: array[0..PeakLimit-1] of TPeak;
+  LRaw, LStable: TLeadMidiSeries;
+  LSupport: array of TSupport;
+  LFrames, H, I, J, LFirst, LLast, LChanges, LPrevious: Integer;
+  LCenter: Double;
+
+  function Fundamental(const ACenter: Integer; out ASupport: TSupport): Integer;
+  var
+    B, K, N, D, P, LIndex, LCount, LHits: Integer;
+    LTotal, LOffset, LFrequency, LCandidate, LError, LMatched, LScore,
+      LBest, LEnergy, LMissingPower, LWeightedHz: Double;
+    LSeen, LOdd: TPartials;
+    LMissingPitch: Integer;
+  begin
+    Result := -1;
+    ASupport := Default(TSupport);
+    LMissingPower := 0;
+    LMissingPitch := -1;
+    LOdd := [];
+    LEnergy := 0;
+    for B := 0 to WindowSize - 1 do
+    begin
+      LIndex := ACenter + B - WindowSize div 2;
+      if (LIndex >= 0) and (LIndex < AMono.FrameCount) then
+        LReal[B] := AMono.SampleAt(LIndex, 0) * LWindow[B]
+      else LReal[B] := 0;
+      LImag[B] := 0;
+      LEnergy := LEnergy + Sqr(LReal[B]);
+    end;
+    if LEnergy <= Sqr(ASilence) * WindowSize * 0.375 then Exit;
+    Fourier(LReal, LImag);
+    for B := 0 to High(LPower) do
+      LPower[B] := Sqr(LReal[B]) + Sqr(LImag[B]);
+    LCount := 0;
+    LTotal := 0;
+    for B := 10 to 384 do
+    begin
+      if (LPower[B] <= LPower[B-1]) or (LPower[B] < LPower[B+1]) then Continue;
+      LTotal := LTotal + LPower[B];
+      K := LCount;
+      while (K > 0) and (LPower[B] > LPeaks[K-1].Power) do
+      begin
+        if K < PeakLimit then LPeaks[K] := LPeaks[K-1];
+        Dec(K);
+      end;
+      if K = PeakLimit then Continue;
+      LOffset := 0.5 * (LPower[B-1] - LPower[B+1]) /
+        (LPower[B-1] + LPower[B+1] - 2 * LPower[B]);
+      LPeaks[K].Hz := (B + LOffset) * (MusicalPitchRate / WindowSize);
+      LPeaks[K].Power := LPower[B];
+      if LCount < PeakLimit then Inc(LCount);
+    end;
+    if (LCount < 3) or (LTotal <= 0) then Exit;
+    LBest := 0;
+    { Test subharmonics of the strongest peaks. Weight by explained power,
+      require distinct partials, penalize missing fundamentals and reject
+      even-only series that would invent a lower octave. }
+    for N := 0 to Min(5, LCount-1) do
+      for D := 1 to 9 do
+      begin
+        LCandidate := LPeaks[N].Hz / D;
+        if (LCandidate < 80) or (LCandidate > 660) then Continue;
+        LSeen := [];
+        LHits := 0;
+        LMatched := 0;
+        LWeightedHz := 0;
+        LFrequency := 0;
+        for K := 0 to LCount - 1 do
+        begin
+          if LPeaks[K].Power < LTotal * 0.012 then Break;
+          P := Round(LPeaks[K].Hz / LCandidate);
+          if (P < 1) or (P > PartialLimit) or (P in LSeen) then Continue;
+          LError := Abs(LPeaks[K].Hz - P * LCandidate);
+          if LError > Max(4.0, LPeaks[K].Hz * 0.016) then Continue;
+          Include(LSeen, P);
+          Inc(LHits);
+          LMatched := LMatched + LPeaks[K].Power;
+          LWeightedHz := LWeightedHz + LPeaks[K].Power * LPeaks[K].Hz;
+          LFrequency := LFrequency + LPeaks[K].Power * LPeaks[K].Hz / P;
+        end;
+        if (LHits < 3) or (LMatched < 0.57 * LTotal) or
+           (LSeen * [1,3,5,7,9,11] = []) or (LSeen * [1,2,3] = []) then Continue;
+        LScore := LMatched;
+        if not (1 in LSeen) then
+        begin
+          { Retain an octave alternative before penalizing the missing
+            fundamental. Its second partial must actually be present. }
+          if (2 in LSeen) and (LMatched > LMissingPower) then
+          begin
+            LMissingPower := LMatched;
+            LMissingPitch := Round(69 + 12 * Log2(LFrequency / (440 * LMatched)));
+            LOdd := LSeen * [3,5,7,9,11];
+          end;
+          LScore := LScore * 0.83;
+        end;
+        if LScore <= LBest then Continue;
+        LBest := LScore;
+        ASupport.HasBase := 1 in LSeen;
+        ASupport.Spectrum.PitchHz := LFrequency / LMatched;
+        ASupport.Spectrum.CenterFrame := Round(ACenter * (ASampleRate / MusicalPitchRate));
+        ASupport.Spectrum.Power := LMatched;
+        ASupport.Spectrum.CenterHz := LWeightedHz / LMatched;
+        Result := Round(69 + 12 * Log2(LFrequency / (440 * LMatched)));
+      end;
+    if ASupport.HasBase and (LMissingPitch = Result - 12) and (LMissingPower > LBest) then
+      ASupport.LowerOdd := LOdd;
+  end;
+
+  procedure ResolveBriefOctaves;
+  var
+    A, B, K: Integer;
+    LCommon: TPartials;
+  begin
+    { A fading fundamental can make the second harmonic briefly win.
+      Require a measured base twice on both sides, the same odd partial
+      throughout, and no more than one analysis window of ambiguity. }
+    A := 2;
+    while A + 2 < LFrames do
+    begin
+      if (LSupport[A].LowerOdd = []) or not LSupport[A-2].HasBase or
+         not LSupport[A-1].HasBase or (LRaw[A-2] <> LRaw[A-1]) or
+         (LRaw[A] <> LRaw[A-1] + 12) then
+      begin
+        Inc(A);
+        Continue;
+      end;
+      LCommon := LSupport[A].LowerOdd;
+      B := A;
+      while (B < LFrames) and (LRaw[B] = LRaw[A]) do
+      begin
+        LCommon := LCommon * LSupport[B].LowerOdd;
+        Inc(B);
+      end;
+      if (B - A <= WindowSize div Hop) and (LCommon <> []) and (B + 1 < LFrames) and
+         LSupport[B].HasBase and LSupport[B+1].HasBase and
+         (LRaw[B] = LRaw[A-1]) and (LRaw[B+1] = LRaw[B]) then
+        for K := A to B - 1 do
+        begin
+          LRaw[K] := LRaw[B];
+          LSupport[K].Spectrum.PitchHz := LSupport[K].Spectrum.PitchHz * 0.5;
+        end;
+      A := B;
+    end;
+  end;
+
+begin
+  LFrames := (AMono.FrameCount + Hop - 1) div Hop;
+  SetLength(LWindow, WindowSize);
+  SetLength(LReal, WindowSize);
+  SetLength(LImag, WindowSize);
+  for I := 0 to WindowSize - 1 do LWindow[I] := PeriodicHannWeight(I, WindowSize);
+  SetLength(LRaw, LFrames);
+  SetLength(LStable, LFrames);
+  SetLength(LSupport, LFrames);
+  for H := 0 to LFrames - 1 do
+  begin
+    if H mod 32 = 0 then ReportWork(AProgress, 'musical_moving_pitch', wuItems, H, LFrames);
+    LRaw[H] := Fundamental(H * Hop + Hop div 2, LSupport[H]);
+    LStable[H] := -1;
+  end;
+  ReportWork(AProgress, 'musical_moving_pitch', wuItems, LFrames, LFrames);
+  ResolveBriefOctaves;
+  { Three successive observations protect against attack noise. Require at
+    least two nearby changes of pitch class before admitting any run. }
+  for H := 1 to LFrames - 2 do
+    if (LRaw[H] >= 0) and (LRaw[H-1] = LRaw[H]) and (LRaw[H+1] = LRaw[H]) then
+      for I := H-1 to H+1 do LStable[I] := LRaw[H];
+  SetLength(APitches, Length(AFeatures));
+  SetLength(ASpectra, Length(AFeatures));
+  for I := 0 to High(AFeatures) do
+  begin
+    APitches[I] := -1;
+    LCenter := (AFeatures[I].StartFrame + AFeatures[I].ValidFrames * 0.5) *
+      (MusicalPitchRate * 1.0 / ASampleRate);
+    H := Min(LFrames-1, Max(0, Trunc(LCenter / Hop)));
+    if (H < 0) or (LStable[H] < 0) then Continue;
+    LFirst := Max(0, H - 24);
+    LLast := Min(LFrames - 1, H + 24);
+    LPrevious := -1;
+    LChanges := 0;
+    for J := LFirst to LLast do
+      if LStable[J] >= 0 then
+      begin
+        if (LPrevious >= 0) and (LStable[J] mod 12 <> LPrevious) then Inc(LChanges);
+        LPrevious := LStable[J] mod 12;
+      end;
+    if LChanges >= 2 then
+    begin
+      APitches[I] := LStable[H];
+      ASpectra[I] := LSupport[H].Spectrum;
+    end;
+  end;
+end;
+
 procedure ComputeHiResHarmonicStreams(const AHarmonic, AStereoSource: TAudioClip;
   const AVocalMode: TVocalSeparationMode;
   const ABaseSampleRate: Integer;
   const ABaseFeatures: TAudioFeatures; const AOptions: TAnalysisOptions;
   out AHarmonicFeatures, ABassFeatures: TAudioFeatures;
-  out ALeadMidi, AVocalMidi: TLeadMidiSeries;
+  out ALeadMidi, AMovingMidi, AVocalMidi: TLeadMidiSeries;
+  out AMovingSpectra: TMovingSpectra;
   out AVocalEnv, AVocalProm: TEnvelopeSeries;
   out AVocalSepAvail, AVocalMonoFallback: Boolean;
   out AVocalPresenceRatio: Double;
@@ -193,10 +502,12 @@ var
   LBinMidi, LBinPc: array of Integer;
   LHiHarmChroma, LHiBassChroma: array of TPitchClassWeights;
   LHiHarmRms, LHiBassRms, LHiHarmFlux, LHiBassFlux, LHiVoxRms, LHiVoxProm: array of Double;
-  LHiLeadMidi, LRawLeadMidi, LHiVoxMidi, LRawVoxMidi: array of Integer;
+  LHiLeadMidi, LLowMidi, LRawLeadMidi, LHiVoxMidi, LRawVoxMidi: array of Integer;
   LFreq, LMidiF, LFrac, LPeakFactor, LW, LParsevalScale: Double;
   LBassPow, LHarmPow, LVoxPow, LBassSum, LHarmSum, LBassMagTot, LHarmMagTot, LVoxMagTot: Double;
   LPrevBassTot, LPrevHarmTot, LBassFluxVal, LHarmFluxVal: Double;
+  LLowPeak: Integer;
+  LCompetitor: Double;
   LLeadMax, LVoxMax, LNbSum, LCenter8k, LMaxSub2, LMaxSub3: Double;
   LMidEnergy, LSideEnergy, LStereoSpread, LStereoCenter, LMVocal, LInstScale, LPromSum: Double;
   LMidiNote, LActiveHops, LVoxActiveHops: Integer;
@@ -204,6 +515,8 @@ begin
   AHarmonicFeatures := nil;
   ABassFeatures := nil;
   ALeadMidi := nil;
+  AMovingMidi := nil;
+  AMovingSpectra := nil;
   AVocalMidi := nil;
   AVocalEnv := nil;
   AVocalProm := nil;
@@ -227,6 +540,9 @@ begin
   LUseMonoVoxSplit := False;
   try
     LMono8k := ResampleClip(LMonoClip, CHiResRate, AProgress);
+    if AVocalMode = vmInclude then
+      MovingFundamentals(LMono8k, ABaseFeatures, ABaseSampleRate,
+        AOptions.SilenceRms, AMovingMidi, AMovingSpectra, AProgress);
     if AVocalMode <> vmInclude then
     begin
       if (AStereoSource <> nil) and (AStereoSource.Channels = 2) and (AStereoSource.FrameCount >= 512) then
@@ -331,6 +647,7 @@ begin
     SetLength(LHiHarmFlux, LHiCount);
     SetLength(LHiBassFlux, LHiCount);
     SetLength(LHiLeadMidi, LHiCount);
+    SetLength(LLowMidi, LHiCount);
     SetLength(LHiVoxMidi, LHiCount);
     SetLength(LHiVoxRms, LHiCount);
     SetLength(LHiVoxProm, LHiCount);
@@ -447,6 +764,7 @@ begin
       LHarmFluxVal := 0;
       LLeadMax := 0;
       LBestLeadBin := -1;
+      LLowPeak := -1;
       LVoxMax := 0;
       LBestVoxBin := -1;
 
@@ -487,6 +805,14 @@ begin
           LHarmSum := LHarmSum + LW;
         end;
 
+        { A low melody can sit below middle C. Retain a separate candidate
+          supported by a harmonic, without displacing a clear upper voice. }
+        if (LBinFreq[B] >= 110.0) and (LBinFreq[B] < 260.0) and
+           (LPeakFactor >= 0.99) and (LInstMag[B] > 0) and
+           ((LLowPeak < 0) or (LInstMag[B] > LInstMag[LLowPeak])) and
+           (Max(Max(LInstMag[2 * B - 1], LInstMag[2 * B + 1]),
+             Max(LInstMag[2 * B], LInstMag[3 * B])) > LInstMag[B] * 0.18) then
+          LLowPeak := B;
         if (LBinFreq[B] >= 260.0) and (LBinFreq[B] <= 2200.0) and
           (LPeakFactor >= 0.99) and (LInstMag[B] > LLeadMax) then
         begin
@@ -589,6 +915,28 @@ begin
         end;
       end;
 
+      LLowMidi[H] := -1;
+      if (LHiLeadMidi[H] < 0) and (LLowPeak > 0) and
+         (LHiHarmRms[H] > AOptions.SilenceRms) and (LHarmMagTot > 1E-12) and
+         (LInstMag[LLowPeak] >= LHarmMagTot * 0.04) and
+         (LInstMag[LLowPeak] > Max(LInstMag[LLowPeak div 2],
+           LInstMag[(LLowPeak + 1) div 2]) * 1.15) then
+      begin
+        { A chord can supply a strong lower fundamental too. Only use a
+          foreground line when unrelated peaks are clearly quieter. }
+        LCompetitor := 0;
+        for K := 1 to LHalf - 1 do
+        begin
+          if LBinFreq[K] > 620 then Break;
+          if (LBinFreq[K] < 100) or (Abs(K - LLowPeak) <= 2) or
+             (Abs(K - 2 * LLowPeak) <= 2) or (Abs(K - 3 * LLowPeak) <= 2) then Continue;
+          if (LInstMag[K] >= LInstMag[K - 1]) and (LInstMag[K] >= LInstMag[K + 1]) then
+            LCompetitor := Max(LCompetitor, LInstMag[K]);
+        end;
+        if LInstMag[LLowPeak] > 1.6 * LCompetitor then
+          LLowMidi[H] := LBinMidi[LLowPeak];
+      end;
+
       { Dedicated Vocal Pitch Extraction in vmSplit mode }
       LHiVoxMidi[H] := -1;
       if (AVocalMode = vmSplit) and (LBestVoxBin > 0) and
@@ -638,6 +986,21 @@ begin
       AVocalPresenceRatio := Max(0.0, Min(1.0, LVoxActiveHops / Max(1, LActiveHops)));
 
     // 3-hop temporal debounce filter: reject isolated 1-hop (~64 ms) pitch flickers
+    { A static bass fundamental alone says little about a lead line.
+      Require another stable, distinct pitch within half a second. }
+    for H := 0 to LHiCount - 1 do
+      if (LLowMidi[H] >= 0) and
+         (((H > 0) and (LLowMidi[H - 1] = LLowMidi[H])) or
+          ((H + 1 < LHiCount) and (LLowMidi[H + 1] = LLowMidi[H]))) then
+        for K := Max(1, H - CHiResRate div (2 * CHiResHop)) to
+          Min(LHiCount - 1, H + CHiResRate div (2 * CHiResHop)) do
+          if (LLowMidi[K] >= 0) and (LLowMidi[K] = LLowMidi[K - 1]) and
+             (LLowMidi[K] <> LLowMidi[H]) then
+          begin
+            LHiLeadMidi[H] := LLowMidi[H];
+            Break;
+          end;
+
     if LHiCount >= 3 then
     begin
       SetLength(LRawLeadMidi, LHiCount);
@@ -783,8 +1146,8 @@ begin
   LResult := Default(TMusicalObservations);
   LResult.VocalMode := AVocalMode;
   LResult.AnalysisOptions := DefaultOnsetAnalysisOptions(AClip.SampleRate);
-  LBandAnalysis := AnalyzeAudioBands(AClip, LResult.AnalysisOptions,
-    [0, 200, 2000, AClip.SampleRate / 2], AProgress);
+  LBandAnalysis := MeasureMusicalBands(AClip, LResult.AnalysisOptions,
+    LResult.UpperAttacks, AProgress);
   LResult.Features := LBandAnalysis.Features;
   LResult.Bands := LBandAnalysis.Bands;
   LResult.Tonal := RankDiatonicFits(FeaturePitchClassWeights(LResult.Features,
@@ -885,8 +1248,8 @@ begin
             ComputeHiResHarmonicStreams(LHpss.Harmonic, AClip, AVocalMode, AClip.SampleRate,
               LResult.Features, LResult.AnalysisOptions,
               LResult.HarmonicFeatures, LResult.BassFeatures,
-              LResult.LeadSpectralMidi, LResult.VocalSpectralMidi,
-              LResult.VocalEnv, LResult.VocalProminence,
+              LResult.LeadSpectralMidi, LResult.MovingMidi, LResult.VocalSpectralMidi,
+              LResult.MovingSpectra, LResult.VocalEnv, LResult.VocalProminence,
               LResult.VocalSeparationAvailable, LResult.VocalMonoFallback,
               LResult.VocalPresenceRatio, AProgress);
             LResult.HasHiResChroma :=

@@ -1,4 +1,11 @@
 (*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0 AND MIT
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+The MIT notice below applies only to inherited portions.
+*)
+(*
 MIT License
 
 Copyright (c) 2021 mr-highball
@@ -72,7 +79,7 @@ function ProjectRetimedWfcNotes(const AScore: TWfcMusicScore;
 function ProjectWfcEnsembleNotes(const AFrames: TWfcMusicEnsembleFrames;
   const AQuantumTicks: Integer; const ATemplate: TWfcMusicScore): TNoteSequence; overload;
 
-{ Big Boss: finite generated voices need no artificial whole-measure score
+{ finite generated voices need no artificial whole-measure score
   padding. WFC still owns rest/attack/hold reconstruction; native PPQ clocks
   own timing. Roles map to Voice, Track=0, Channel=-1; tempos are explicit. }
 function ProjectWfcEnsembleNotes(const AFrames: TWfcMusicEnsembleFrames;

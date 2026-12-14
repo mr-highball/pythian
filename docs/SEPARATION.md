@@ -1,7 +1,6 @@
 # Harmonic/percussive separation and shared Fourier transforms
 
-[Home](../README.md) · [Architecture](ARCHITECTURE.md) ·
-[WAV learning](WAV-LEARNING.md) · [Layered style](LAYERED-STYLE.md)
+[Home](../README.md) · [Architecture](ARCHITECTURE.md) · [WAV learning](WAV-LEARNING.md) · [Layered style](LAYERED-STYLE.md)
 
 `pythian.separation.THarmonicPercussive` separates a native clip into harmonic
 and percussive components for listening, remixing and subsequent analysis.

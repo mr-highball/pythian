@@ -1,4 +1,11 @@
 (*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0 AND MIT
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+The MIT notice below applies only to inherited portions.
+*)
+(*
 MIT License
 
 Copyright (c) 2026 mr-highball

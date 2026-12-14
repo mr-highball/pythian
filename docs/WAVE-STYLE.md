@@ -1,7 +1,6 @@
 # Reusable WAV styles and independent musical dimensions
 
-[Home](../README.md) · [Milestones](MILESTONES.md) · [Context profiles](CONTEXT-PROFILES.md) ·
-[Independent voices](INDEPENDENT-VOICES.md) · [Work](WORK.md)
+[Home](../README.md) · [Context profiles](CONTEXT-PROFILES.md) · [Independent voices](INDEPENDENT-VOICES.md)
 
 The native workflow now learns a reusable onset-presence model from a recording,
 saves it together with selected key/tempo context, combines rhythm evidence from
@@ -76,8 +75,8 @@ stable Win32/Win64 and development Win32, with zero reported fixture leaks. A
 stable Win64 duration render changes with the preference, replays exactly and
 returns to baseline WAV bytes when cleared. The later grid checkpoint below closes
 the earlier grid-consumer evidence gap. General role controls and recorded
-semantic acceptance remain under [layers](history/MILESTONES-2026-10-29.md#wfc-layers) and
-[integration](history/MILESTONES-2026-10-29.md#wav-04-integration).
+semantic acceptance remain under layers and
+integration.
 
 ### Grid preference consumer checkpoint — 2026-09-20
 
@@ -323,7 +322,7 @@ pythian.voices.demo generated.wav --style reblend.pys --duration-spans 3 --verif
 
 No cross-target relearning identity, changing-pitch admission, listening approval
 or general style-quality result is claimed. Remaining work and downstream gates
-are linked in [WAV-03-TIMBRE](history/MILESTONES-2026-10-29.md#wav-03-timbre).
+are linked in WAV-03-TIMBRE.
 
 The subsequent [centered pitch study](PITCH.md#centered-timbre-measurement-checkpoint--2026-09-19)
 improves spectral fitting on controlled glides/vibrato by aligning measurement
@@ -427,7 +426,7 @@ frame offset, finite cell count and tempo changes. Regenerate superseded
 development artifacts from source evidence; only the current reader is retained.
 Subsets such as onset-only or
 pitch-without-intensity are capabilities of the current format, not separate
-versions. See the [development format policy](../PROJECT.md#development-format-policy).
+versions. See the development format policy.
 
 `HasPitchRhythm` identifies observed same-cell pitch/onset/intensity history when
 the normalized rhythm and pitch source vectors agree. `CopyPitchRhythmModel`

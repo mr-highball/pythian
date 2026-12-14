@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.vocal.blueprint;
@@ -438,8 +421,8 @@ var
 begin
   LSr := Max(8000, AMeta.SampleRate);
   LTempoUs := Round(60000000.0 / Max(40.0, Min(240.0, AMeta.TempoBpm)));
-  LTicksPerFrame := (Double(CPpq) * 1000000.0) / (Double(LTempoUs) * LSr);
-  LMaxTick := Max(CPpq * 4, Round(Double(Max(Int64(1), AMeta.DurationMs)) * Double(CPpq) * 1000.0 / Double(LTempoUs)));
+  LTicksPerFrame := (ToFloat64(CPpq) * 1000000.0) / (ToFloat64(LTempoUs) * LSr);
+  LMaxTick := Max(CPpq * 4, Round(ToFloat64(Max(Int64(1), AMeta.DurationMs)) * ToFloat64(CPpq) * 1000.0 / ToFloat64(LTempoUs)));
 
   SetLength(LGates, Length(AEvents));
   for I := 0 to High(AEvents) do

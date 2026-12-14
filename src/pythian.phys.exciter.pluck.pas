@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.exciter.pluck;
 
@@ -55,22 +38,65 @@ type
     FDirV: Double;              { Parallel polarization unit component }
     FPickDisp: Double;
     FScrapePhase: Double;
-    FRng: Cardinal;
+    FRng, FStrokeRng: Cardinal;
+    function ScrapeNoise: Double; inline;
   public
     constructor Create(const ASimRate: Integer; const ASeed: Cardinal = 1);
     procedure Reset;
     procedure Trigger(const AArticulation: TStringArticulation;
       const APosRatio, AVelocity01, APickAngleRad: Double;
-      const AStringTensionN: Double);
+      const AStringTensionN: Double; const AStrokeSeed: Cardinal = 0);
     { Steps exciter and applies exact force onto AString (returns True while active) }
     function Step(const AString: TSavPhysicalString): Boolean;
     property Active: Boolean read FActive;
   end;
 
+function PhysicalPickSeed(const ARigSeed: Cardinal; const AFrame: Int64;
+  const ANote, AString: Integer; const AStroke: TStringArticulation): Cardinal;
+
 implementation
 
 uses
+  pythian.audio,
   Math;
+
+{ The low 32 bits of the product are sufficient. Split one operand so
+  the intermediate integers are also exact on the browser target. }
+function PickMul(const A, B: Cardinal): Cardinal; inline;
+begin
+  Result := Cardinal(((Int64(A and $FFFF) * B) +
+    (((Int64(A shr 16) * B) and $FFFF) shl 16)) and $FFFFFFFF);
+end;
+
+function PickMix(const AWord: Cardinal): Cardinal; inline;
+begin
+  Result := PickMul(AWord xor (AWord shr 16), $85EBCA6B);
+  Result := PickMul(Result xor (Result shr 13), $C2B2AE35);
+  Result := Result xor (Result shr 16);
+end;
+
+function PhysicalPickSeed(const ARigSeed: Cardinal; const AFrame: Int64;
+  const ANote, AString: Integer; const AStroke: TStringArticulation): Cardinal;
+var
+  LHash: Cardinal;
+
+  procedure AddWord(const AWord: Cardinal);
+  begin
+    LHash := PickMix(Cardinal((Int64(LHash xor AWord) + $9E3779B9) and $FFFFFFFF));
+  end;
+
+begin
+  LHash := $5049434B; { PICK }
+  AddWord(ARigSeed);
+  AddWord(Cardinal(AFrame and $FFFFFFFF));
+  AddWord(Cardinal(AFrame shr 32));
+  AddWord(Cardinal(ANote));
+  AddWord(Cardinal(AString));
+  AddWord(Ord(AStroke));
+  if LHash = 0 then LHash := $9E3779B9;
+  Result := PickMix(LHash xor $9E3779B9);
+  if Result = 0 then Result := $6D2B79F5;
+end;
 
 function PluckRand(var AState: Cardinal): Double; inline;
 begin
@@ -81,17 +107,26 @@ begin
   Result := (AState / 4294967295.0) * 2.0 - 1.0;
 end;
 
+function TPluckExciter.ScrapeNoise: Double;
+begin
+  { A keyed stroke never advances the sequential generator. Nonzero
+    xorshift states cannot reach zero. }
+  if FStrokeRng <> 0 then Result := PluckRand(FStrokeRng)
+  else Result := PluckRand(FRng);
+end;
+
 constructor TPluckExciter.Create(const ASimRate: Integer; const ASeed: Cardinal);
 begin
   inherited Create;
   FSimRate := Max(24000, ASimRate);
-  FK := 1.0 / Double(FSimRate);
+  FK := 1.0 / ToFloat64(FSimRate);
   FRng := ASeed xor $A5A55A5A;
   Reset;
 end;
 
 procedure TPluckExciter.Reset;
 begin
+  FStrokeRng := 0;
   FActive := False;
   FElapsedSec := 0.0;
   FContactDurationSec := 0.004;
@@ -101,10 +136,12 @@ begin
 end;
 
 procedure TPluckExciter.Trigger(const AArticulation: TStringArticulation;
-  const APosRatio, AVelocity01, APickAngleRad, AStringTensionN: Double);
+  const APosRatio, AVelocity01, APickAngleRad, AStringTensionN: Double;
+  const AStrokeSeed: Cardinal);
 var
   LVel, LBaseForce, LAng: Double;
 begin
+  FStrokeRng := AStrokeSeed;
   FArticulation := AArticulation;
   FPosRatio := Max(0.05, Min(0.90, APosRatio));
   LVel := Max(0.05, Min(1.0, AVelocity01));
@@ -321,10 +358,10 @@ begin
       FScrapePhase := FScrapePhase + LScrapeHz * FK;
       if FScrapePhase >= 1.0 then FScrapePhase := FScrapePhase - Trunc(FScrapePhase);
       LScrape := FPeakForceN * 0.24 * LEnv *
-        (0.55 * Sin(2.0 * Pi * FScrapePhase) + 0.45 * PluckRand(FRng));
+        (0.55 * Sin(2.0 * Pi * FScrapePhase) + 0.45 * ScrapeNoise);
     end
     else if (LPhase < 0.18) or (LPhase > 0.86) then
-      LScrape := FPeakForceN * 0.16 * PluckRand(FRng);
+      LScrape := FPeakForceN * 0.16 * ScrapeNoise;
   end;
 
   LFu := LForce * FDirU + LScrape * 0.55;

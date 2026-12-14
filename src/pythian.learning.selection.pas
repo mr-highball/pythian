@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.learning.selection;
@@ -49,7 +32,7 @@ type
   { Copies coordinates only; the reader and palette are borrowed during construction.
     Each token/segment has up to 32 temporal bins, with its nearest assigned
     observation retained in each bin. No whole recording or feature array is kept.
-    Keep the original source/palette bindings with this pool. Big Boss: optional
+    Keep the original source/palette bindings with this pool. optional
     constructor observers are call-scoped, include nested journal decoding and
     may abort before publication. A failed read requires journal/reader reopen;
     allocation and RTL array copies remain synchronous. }
@@ -218,7 +201,7 @@ uses
   pythian.learning.binding,
   pythian.granular;
 
-{ Big Boss: count real owned loop visits; neither callback nor mutable progress
+{ count real owned loop visits; neither callback nor mutable progress
   state is retained by the pool/selector. The last report precedes publication. }
 procedure SelectionVisit(var AVisits: Int64; const AStage: String;
   const AProgress: TWorkProgressCallback);

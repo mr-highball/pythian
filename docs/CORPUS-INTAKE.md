@@ -1,7 +1,6 @@
 # Caller-defined corpus intake
 
-[Project](../PROJECT.md) · [Corpus evaluation](CORPUS-EVALUATION.md) ·
-[Accepted intake](TODO/DONE/NS-5_corpus_05.md) · [Style cards](STYLE-CARDS.md)
+[Corpus evaluation](CORPUS-EVALUATION.md) · Accepted intake · [Style cards](STYLE-CARDS.md)
 
 The portable [intake API](../src/pythian.corpus.intake.pas) accepts an opaque
 caller style ID, work/recording families, WAV declarations, partitions and
@@ -117,8 +116,7 @@ Weighted totals reject before exceeding the exact `MaximumIntakeFrame` integer
 budget. Existing coverage remains available for otherwise valid plans even when
 their declaration-weight total exceeds that budget. Native checked fixtures and
 independent native consumer learning/replay pass. Shared declaration and
-accounting parity also passes actual pas2js execution under
-[portability_02](TODO/DONE/NS-6_portability_02.md); browser presentation and WASM
+accounting parity also passes pas2js execution. Browser presentation and WASM
 remain outside that qualification.
 
 ### Caller-declared section occurrences
@@ -165,8 +163,7 @@ these fields, mapped occurrences and evidence under `declared_contributions`;
 nonempty annotations use `repeated_section_identity:
 "caller_asserted_not_verified"`. No annotated identity becomes acoustic truth.
 Training ranges, multiplicity, admission, analysis, WFC model and playback
-preferences are unchanged. This closes the declaration-only AC1 scope in
-[vocabulary_01](TODO/RETIRED/2026-10-29/NS-5_vocabulary_01.md); representative musical selection,
+preferences are unchanged. The evidence covers declarations only. Representative musical selection,
 normalization and quality comparisons remain open. Studio has no new section
 annotation UI from this component.
 

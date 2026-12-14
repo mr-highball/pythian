@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian.tests.wfc.production;
 
@@ -33,11 +16,64 @@ uses
 
 procedure Require(const ACondition: Boolean; const AMessage: String);
 begin
-  if not ACondition then
+  if not ACondition then raise Exception.Create('FAIL: ' + AMessage);
+end;
+
+procedure CheckVoicings(const APlan: TProductionPlan; const APinnedBar: Integer);
+var
+  I: Integer;
+  Old: TProductionVoicingRole;
+begin
+  for I := 0 to High(APlan.Bars) do
+    with APlan.Bars[I] do
+    begin
+      if I = APinnedBar then
+      begin
+        Require((Voicing = pvrOffbeatStab) and (Texture = ptkHalfTimeHeavy) and
+          VoicingPinConflict and (DisplacedVoicingToken = ''), 'Changed or hid the explicit voicing conflict');
+        Continue;
+      end;
+      Require(ProductionVoicingFits(Voicing, Arc, Texture) and not VoicingPinConflict,
+        'Unpinned voicing outside its domain at bar ' + IntToStr(I));
+      if DisplacedVoicingToken = '' then Continue;
+      Require(TryParseProductionVoicingToken(DisplacedVoicingToken, Old) and
+        not ProductionVoicingFits(Old, Arc, Texture), 'Replaced a valid choice');
+    end;
+end;
+
+procedure CheckVoicingRetry(const AProfile: TAcousticProfile);
+var
+  A, B: TProductionPlan;
+  Pins: TProductionBarPins;
+  I, Changes: Integer;
+begin
+  SetLength(Pins, 8);
+  for I := 0 to High(Pins) do
   begin
-    WriteLn('FAIL: ', AMessage);
-    Halt(1);
+    Pins[I].BarIndex := I;
+    Pins[I].ArcToken := 'arc_pulse';
+    Pins[I].TextureToken := 'tex_halftime_heavy';
   end;
+  Pins[0].VoicingToken := 'voic_offbeat_stab';
+  Pins[7].VoicingToken := 'voic_power_stack';
+  A := SolveWfcProductionPlan(8, AProfile, 2026, Pins);
+  B := SolveWfcProductionPlan(8, AProfile, 2026, Pins);
+  Require(A.Solved and B.Solved, 'Relaxed production solve failed');
+  CheckVoicings(A, 0);
+  Require(A.Bars[7].Voicing = pvrPowerStack, 'Compatible pin changed');
+  Changes := 0;
+  for I := 0 to High(A.Bars) do
+  begin
+    Require((A.Bars[I].Voicing = B.Bars[I].Voicing) and
+      (A.Bars[I].DisplacedVoicingToken = B.Bars[I].DisplacedVoicingToken),
+      'Replaying the voicing solve changed the result');
+    if A.Bars[I].DisplacedVoicingToken = '' then Continue;
+    Inc(Changes);
+    if (I > 0) and (A.Bars[I].DisplacedVoicingToken = A.Bars[I-1].DisplacedVoicingToken) then
+      Require(A.Bars[I].Voicing = A.Bars[I-1].Voicing, 'Split one voicing run');
+  end;
+  WriteLn('Reconsidered ', Changes, ' unpinned voicings');
+  Require(Changes > 0, 'Retry fixture missed the final voicing solve');
 end;
 
 var
@@ -138,10 +174,16 @@ begin
   WriteLn('Rock24 Tex: ', PlanRock.TextureSummary, ' (guitar-riff/chug/halftime bars=', LRockDrive, ')');
   Require(LRockDrive >= 6, 'Rock guitar profile must unlock power-riff, palm-chug or halftime-heavy bars');
 
+  CheckVoicings(PlanArp1, -1);
+  CheckVoicings(PlanLofi, -1);
+  CheckVoicings(PlanRock, -1);
+  CheckVoicingRetry(PRock);
+
   { 4. Edge-case bar counts (1..32 bars across multiple seeds) }
   for I := 1 to 32 do
   begin
     PlanShort := SolveWfcProductionPlan(I, PArp, Cardinal(100 + I * 37));
+    CheckVoicings(PlanShort, -1);
     Require(PlanShort.Solved and (Length(PlanShort.Bars) = I),
       'Production WFC must solve cleanly for bar count ' + IntToStr(I));
   end;

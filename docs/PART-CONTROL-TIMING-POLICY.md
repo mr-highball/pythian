@@ -1,9 +1,6 @@
 # Authored part timing control policy
 
-The maintained [part control tool](PART-CONTROL-POLICY.md) also consumes its
-source-bound authored events through `pythian.evaluation.notes`. These checks
-score exact nominal construction gates, not inferred acoustic onsets or offsets.
-They require no private assets.
+The maintained [part control tool](PART-CONTROL-POLICY.md) also consumes its source-bound authored events through `pythian.evaluation.notes`. These checks score exact nominal construction gates, not inferred acoustic onsets or offsets. They require no private assets.
 
 Each role retains stable source event IDs and original sample-frame coordinates.
 Reference event counts are bass 4, chordal 9, lead 5 and other 3. Prediction IDs
@@ -45,4 +42,4 @@ The timing checks share the packet's 30-second execution, 256 MiB private memory
 and 8 MiB output budgets. They participate in deterministic artifact replay.
 Frame-set reports still mark interval multiplicity as unscored because their
 separate timing reports carry that evidence. External annotation, source timing
-qualification and full NS-3_parts_01 acceptance remain separate requirements.
+qualification and full role-evaluation acceptance remain separate requirements.

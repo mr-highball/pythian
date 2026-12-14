@@ -1,7 +1,6 @@
 # Preparing reviewed role references
 
-[Role evaluation](PART-EVALUATION.md) · [Interval timing](OVERLAPPING-NOTES.md) ·
-[File operator](EVALUATION-OPERATOR.md) · [Task](TODO/DONE/NS-3_parts_01.md)
+[Role evaluation](PART-EVALUATION.md) · [Interval timing](OVERLAPPING-NOTES.md) · [File operator](EVALUATION-OPERATOR.md)
 
 `pythian.evaluation.reference.BuildPartReferenceCells` expands explicitly supplied
 note intervals and complete annotation regions into the center cells consumed by
@@ -177,8 +176,8 @@ are documented alongside the current coverage audit.
 
 This accepts policy application to the assembled incomplete development cases
 (AC4). It neither fills the remaining external annotation/scenario gaps nor
-qualifies a reserved evaluation family. The external-packet task remains open
-without additional completion credit.
+qualifies a reserved evaluation family. The external packet remains incomplete
+without additional completion claim.
 
 ## Verification
 

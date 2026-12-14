@@ -1,8 +1,6 @@
 # Reusable semantic style graphs
 
-[Home](../README.md) · [Layered style](LAYERED-STYLE.md) ·
-[Provider compatibility](INDEPENDENT-VOICES.md#provider-compatibility-and-replacement) ·
-[WAV styles](WAVE-STYLE.md)
+[Home](../README.md) · [Layered style](LAYERED-STYLE.md) · [Provider compatibility](INDEPENDENT-VOICES.md#provider-compatibility-and-replacement) · [WAV styles](WAVE-STYLE.md)
 
 [`pythian.wfc.semantic.style`](../adapters/wfc/pythian.wfc.semantic.style.pas)
 provides immutable `TSemanticStyle` definitions for actual reusable WFC provider
@@ -27,7 +25,7 @@ their original eight-occurrence bound. Their exact bytes, identities, model
 meaning and parent IDs remain intact when embedded in a newer graph. Regenerate
 V1–V3 development artifacts; those readers remain removed.
 
-The [accepted ancestry task](TODO/DONE/NS-5_style-ancestry_01.md) records native/
+The validated ancestry result records native/
 actual JS edited-artifact and complete-corpus mix/stem replay, cancellation,
 ordinary jobs, actual Studio and complete CI561/extracted qualification. Matching
 server/worker bytes and browser assets are deployed to the fixed review slot.
@@ -43,7 +41,7 @@ generation, derived again and selected as a blend/reblend parent. Cancellation,
 incompatible recipes/clocks and the existing ancestry/byte limits still reject
 without changing the parent. V5 cannot silently carry a different node kind or
 rewrite frozen definition fields. Passage-scoped preferences require the linked
-[style-control consumer](TODO/DONE/NS-4_scoped-style-controls_01.md); a global token
+style-control consumer; a global token
 preference does not represent a short excerpt's scope.
 
 ## Time-scoped instrumental controls
@@ -76,7 +74,7 @@ Callbacks preserve cancellation at validation and bounded window preparation.
 The accepted shared-ancestry implementation removes the eight-occurrence limit
 that blocked an actual edited style. It retains that six-node input, blends at
 seven unique nodes, then reblends at eight. The
-[ancestry task](TODO/DONE/NS-5_style-ancestry_01.md) records complete qualification
+ancestry task records complete qualification
 and deployment; ordinary selective blending remains the parent Studio outcome.
 
 Ordinary Studio capture uses the actual edited frame range and completed clock
@@ -84,14 +82,14 @@ to retain musical ticks. If performed length/tempo/seed differs from the source
 artifact, its actual recipe variant remains a parent of the scoped derivation.
 Naming/reuse retain those ancestors and the original source context. Exact
 audition notes remain in the song's decision journal, separately from style
-policy. See [the scoped-control task](TODO/DONE/NS-4_scoped-style-controls_01.md) and
-[WORK](WORK.md) for qualification and deployment status; no musical-usefulness
+policy. See the scoped-control task and
+WORK for qualification and deployment status; no musical-usefulness
 claim follows from persistence or a successful new performance.
 
 The [selective blend/reblend extension](SEMANTIC-BLENDS.md) adds independent
 provider contributions and retained multi-parent evidence to this same current
 encoding. Final checked Win32/Win64 QA accepts
-[the semantic blend task](TODO/DONE/NS-4_styles_02.md). The source-observation rules
+the semantic blend task. The source-observation rules
 below continue to apply to source archives; inherited joint evidence is kept
 separate from independently weighted blend contributions.
 
@@ -197,7 +195,7 @@ The later Studio save/blend interface remains separate from this native artifact
 instrumental parent choices and actual weighted vocabulary unions, with saved
 lineage and further blends. See the [instrumental blend contract](SEMANTIC-BLENDS.md#instrumental-parent-choices).
 Ordinary Studio style saving/blending and operator usefulness remain tracked in
-[instrumental styles](TODO/NS-5_instrumental-styles_01.md); a library replay does
+instrumental styles; a library replay does
 not qualify that missing interface or musical preference.
 
 ## Definition and actual consumers

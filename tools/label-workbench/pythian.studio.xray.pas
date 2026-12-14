@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.studio.xray;
 
@@ -31,7 +14,8 @@ interface
 
 uses
   JS,
-  Web;
+  Web,
+  pythian.studio.monitor;
 
 type
   TXRayEventProc = reference to procedure(AE: TJSEvent);
@@ -55,10 +39,12 @@ type
     FAudioEl: TJSHTMLAudioElement;
     FAudioBlobUrl: String;
     FAudioLoadedMode: String;
-    FWebAudioCtx: JSValue;
+    FWebAudioCtx: TMonitorContext;
+    FTranscribedGain: TWebAudioGainNode;
     FTranscribedBuf: JSValue;
     FTranscribedSrc: JSValue;
     FTranscribedPlaying: Boolean;
+    FPlaybackRequest: Integer;
     FTranscribedStartCtxTime: Double;
     FTranscribedOffsetSec: Double;
     FTranscribedDurSec: Double;
@@ -66,6 +52,7 @@ type
     FRafId: NativeInt;
     FLoading: Boolean;
     procedure StopPlayback(const AResetPos: Boolean);
+    procedure PauseTranscription;
     procedure StopTranscribedSource;
     procedure ClearBlobUrl;
     procedure StartRaf;
@@ -83,12 +70,14 @@ type
     procedure RebuildTranscribedBuffer;
     procedure PlayTranscribedFrom(const AOffsetSec: Double);
     procedure StartOrTogglePlay; async;
-    procedure SeekToFraction(const AFrac: Double);
+    procedure SeekToFraction(const AFrac: Double; const AKeepBar: Integer = -1);
+    procedure CueUpperAttack(const ABar, AStep: Integer);
     procedure RunInspect(const AForcedBpm: Integer); async;
     procedure OnCanvasClick(AE: TJSEvent);
     procedure BindDom;
   public
     constructor Create(const AFetch: TXRayFetchFunc; const AOnApplyBpm: TXRayApplyBpmProc);
+    destructor Destroy; override;
     procedure OpenForSlice(const ARevision: Integer; const AEntryId, ASnapshot: String;
       const AStartFrame, AEndFrame: Double; const AOriginalUrl, ATitle: String);
     procedure OpenForSavedClip(const AClipId, AOriginalUrl, ATitle: String);
@@ -217,6 +206,18 @@ begin
   BindDom;
 end;
 
+destructor TStudioClipXRay.Destroy;
+begin
+  Inc(FPlaybackRequest);
+  StopRaf;
+  StopTranscribedSource;
+  ReleaseMonitorGain(FTranscribedGain);
+  if (FWebAudioCtx <> nil) and (FWebAudioCtx.state <> 'closed') then FWebAudioCtx.close;
+  if FAudioEl <> nil then FAudioEl.pause;
+  ClearBlobUrl;
+  inherited Destroy;
+end;
+
 procedure TStudioClipXRay.BindDom;
 var
   LBack: TJSHTMLElement;
@@ -249,7 +250,7 @@ begin
     });
   end;
 
-  Listen(El('btn-xray-play'), 'click', procedure(AE: TJSEvent) begin StartOrTogglePlay; end);
+  Listen(El('btn-clip-xray-play'), 'click', procedure(AE: TJSEvent) begin StartOrTogglePlay; end);
   Listen(El('btn-xray-stop'), 'click', procedure(AE: TJSEvent) begin StopPlayback(True); end);
 
   Listen(El('btn-xray-mode-original'), 'click', procedure(AE: TJSEvent) begin SetMode('original'); end);
@@ -361,6 +362,7 @@ begin
     asm
       try { this.FTranscribedSrc.onended = null; this.FTranscribedSrc.stop(); } catch (e) {}
     end;
+    TWebAudioNode(FTranscribedSrc).disconnect;
     FTranscribedSrc := nil;
   end;
   FTranscribedPlaying := False;
@@ -368,6 +370,7 @@ end;
 
 procedure TStudioClipXRay.StopPlayback(const AResetPos: Boolean);
 begin
+  Inc(FPlaybackRequest);
   StopTranscribedSource;
   if FAudioEl <> nil then
   begin
@@ -380,6 +383,15 @@ begin
     FPlayheadSec := 0.0;
     FTranscribedOffsetSec := 0.0;
   end;
+  StopRaf;
+  UpdateTransportUi;
+  RenderCanvas;
+end;
+
+procedure TStudioClipXRay.PauseTranscription;
+begin
+  if not FTranscribedPlaying then Exit;
+  StopTranscribedSource;
   StopRaf;
   UpdateTransportUi;
   RenderCanvas;
@@ -505,7 +517,7 @@ begin
   LPlaying := FTranscribedPlaying or
     ((FAudioEl <> nil) and (not FAudioEl.paused) and (not FAudioEl.ended));
   LDurSec := JNum(FData, 'duration_ms', 0) / 1000.0;
-  LBtn := El('btn-xray-play');
+  LBtn := El('btn-clip-xray-play');
   if LBtn <> nil then
   begin
     if LPlaying then LBtn.textContent := 'Pause'
@@ -703,6 +715,8 @@ begin
   if FTranscribedBuf = nil then
     RebuildTranscribedBuffer;
   if FTranscribedBuf = nil then Exit;
+  if FTranscribedGain = nil then
+    FTranscribedGain := CreateMonitorGain(FWebAudioCtx, 1.0, nil, @PauseTranscription);
   LOff := Max(0.0, Min(Max(0.0, FTranscribedDurSec - 0.05), AOffsetSec));
   FTranscribedOffsetSec := LOff;
   asm
@@ -710,9 +724,10 @@ begin
     if (ctx && ctx.state === 'suspended') { ctx.resume(); }
     var src = ctx.createBufferSource();
     src.buffer = this.FTranscribedBuf;
-    src.connect(ctx.destination);
+    src.connect(this.FTranscribedGain);
     var self = this;
     src.onended = function() {
+      src.disconnect();
       if (self.FTranscribedSrc === src) {
         self.FTranscribedPlaying = false;
         self.FTranscribedSrc = null;
@@ -724,6 +739,7 @@ begin
     this.FTranscribedPlaying = true;
     src.start(0, LOff);
   end;
+  PauseOtherPlayback(FTranscribedGain);
   FPlayheadSec := LOff;
   UpdateTransportUi;
   StartRaf;
@@ -736,8 +752,11 @@ var
   LResp: TJSResponse;
   LBlob: JSValue;
   LTargetSec: Double;
+  LRequest: Integer;
 begin
   if FData = nil then Exit;
+  Inc(FPlaybackRequest);
+  LRequest := FPlaybackRequest;
   if FAuditionMode = 'transcribed' then
   begin
     if FTranscribedPlaying then
@@ -778,12 +797,14 @@ begin
     SetStatus('Loading ' + FAuditionMode + ' audio…', False);
     try
       LResp := await(TJSResponse, FFetch(LUrl, 'GET', ''));
+      if LRequest <> FPlaybackRequest then Exit;
       if not LResp.ok then
       begin
         SetStatus('Failed to load ' + FAuditionMode + ' audio (HTTP ' + IntToStr(LResp.status) + ')', True);
         Exit;
       end;
       LBlob := await(JSValue, LResp.blob);
+      if LRequest <> FPlaybackRequest then Exit;
       ClearBlobUrl;
       asm
         this.FAudioBlobUrl = URL.createObjectURL(LBlob);
@@ -794,6 +815,7 @@ begin
     except
       on E: Exception do
       begin
+        if LRequest <> FPlaybackRequest then Exit;
         SetStatus('Audio load error: ' + E.Message, True);
         Exit;
       end;
@@ -812,7 +834,25 @@ begin
   StartRaf;
 end;
 
-procedure TStudioClipXRay.SeekToFraction(const AFrac: Double);
+procedure TStudioClipXRay.CueUpperAttack(const ABar, AStep: Integer);
+var
+  LBars, LSteps: TJSArray;
+  LMs, LDuration: Double;
+begin
+  LBars := JArr(FData, 'bars');
+  if (LBars = nil) or (ABar < 0) or (ABar >= LBars.length) then Exit;
+  LSteps := JArr(TJSObject(LBars[ABar]), 'steps');
+  if (LSteps = nil) or (AStep < 0) or (AStep >= LSteps.length) then Exit;
+  LMs := JNum(TJSObject(LSteps[AStep]), 'upper_attack_ms', -1);
+  LDuration := JNum(FData, 'duration_ms', 0);
+  if (LDuration <= 0) or (LMs < 0) or (LMs >= LDuration) then Exit;
+  { Leave the attack's bar selected even when its lead-in crosses a bar line. }
+  SeekToFraction(Max(0, LMs - 150) / LDuration, ABar);
+  if El('xray-rise-' + IntToStr(AStep)) <> nil then
+    El('xray-rise-' + IntToStr(AStep)).focus;
+end;
+
+procedure TStudioClipXRay.SeekToFraction(const AFrac: Double; const AKeepBar: Integer);
 var
   LDurSec, LSec: Double;
   LBars: TJSArray;
@@ -827,7 +867,9 @@ begin
 
   { Select the bar containing the clicked timestamp }
   LBars := JArr(FData, 'bars');
-  if LBars <> nil then
+  if (LBars <> nil) and (AKeepBar >= 0) and (AKeepBar < LBars.length) then
+    FSelectedBar := AKeepBar
+  else if LBars <> nil then
   begin
     for B := 0 to LBars.length - 1 do
     begin
@@ -1254,8 +1296,44 @@ var
   LBars, LSteps, LChords: TJSArray;
   LBar, LStepObj: TJSObject;
   LE: TJSHTMLElement;
-  LH, LChStr: String;
+  LH, LChStr, LLevel, LBassNote: String;
+  LDb: Double;
+  LShowLevels: Boolean;
   S, K, LBassM, LLeadM, LKV, LSV, LHV: Integer;
+  LNextBar, LNextStep: Integer;
+  LRises, LLabel, LAction, LHint: String;
+  LHasRise: Boolean;
+  LMs: Double;
+
+  procedure BindCue(const AId: String; const ABar, AStep: Integer);
+  begin
+    Listen(El(AId), 'click', procedure(AE: TJSEvent)
+      begin CueUpperAttack(ABar, AStep); end);
+  end;
+
+  procedure FindNextHat;
+  var
+    I, J, B: Integer;
+    LOther: TJSArray;
+  begin
+    LNextBar := -1;
+    for I := 1 to LBars.length - 1 do
+    begin
+      B := (FSelectedBar + I) mod LBars.length;
+      LOther := JArr(TJSObject(LBars[B]), 'steps');
+      if LOther = nil then Continue;
+      for J := 0 to LOther.length - 1 do
+        if JBool(TJSObject(LOther[J]), 'hat_from_attack', False) and
+           (JNum(TJSObject(LOther[J]), 'upper_attack_ms', -1) >= 0) and
+           (JNum(TJSObject(LOther[J]), 'upper_attack_ms', -1) < JNum(FData, 'duration_ms', 0)) then
+        begin
+          LNextBar := B;
+          LNextStep := J;
+          Exit;
+        end;
+    end;
+  end;
+
 begin
   LE := El('clip-xray-bar-detail');
   if LE = nil then Exit;
@@ -1267,6 +1345,49 @@ begin
   end;
   if (FSelectedBar < 0) or (FSelectedBar >= LBars.length) then FSelectedBar := 0;
   LBar := TJSObject(LBars[FSelectedBar]);
+  LSteps := JArr(LBar, 'steps');
+  LShowLevels := False;
+  LRises := '';
+  LHasRise := False;
+  if LSteps <> nil then
+    for S := 0 to LSteps.length - 1 do
+    begin
+      LStepObj := TJSObject(LSteps[S]);
+      if JNum(LStepObj, 'low_band_dbfs', 1) <= 0 then LShowLevels := True;
+      LMs := JNum(LStepObj, 'upper_attack_ms', -1);
+      if (LMs < 0) or (LMs >= JNum(FData, 'duration_ms', 0)) then
+      begin
+        LRises := LRises + '<span class="xray-no-rise" aria-hidden="true">' +
+          IntToStr(S + 1) + '</span>';
+        Continue;
+      end;
+      LHasRise := True;
+      LAction := '';
+      if JBool(LStepObj, 'hat_from_attack', False) then
+      begin
+        LLabel := '+ Hat';
+        LAction := ' is-proposal';
+      end
+      else if JNum(LStepObj, 'hat', 0) > 0 then LLabel := 'Hat'
+      else if JNum(LStepObj, 'snare', 0) > 0 then LLabel := 'Snare'
+      else LLabel := 'No vote';
+      LHint := 'Cue step ' + IntToStr(S + 1) + ', ' +
+        IfThen(LAction <> '', 'Hat proposed', LLabel) + ', ' + Format('%.2f', [LMs / 1000]) + ' seconds';
+      LRises := LRises + '<button type="button" id="xray-rise-' + IntToStr(S) +
+        '" class="xray-rise' + LAction + '" aria-label="' + LHint + '" title="' + LHint + '">' +
+        IntToStr(S + 1) + '<b>' + LLabel + '</b></button>';
+    end;
+  FindNextHat;
+  if LHasRise then
+    LRises := '<div class="xray-pulse">' + LRises + '</div>' +
+      '<small>+ Hat is a suggestion. Choose a step to cue 150 ms before the attack.</small>'
+  else LRises := '';
+  if LNextBar >= 0 then
+    LRises := '<button type="button" class="xray-rise is-next" id="xray-next-hat">' +
+      'Next + Hat · bar ' + IntToStr(LNextBar + 1) + ' →</button>' + LRises;
+  if LRises <> '' then
+    LRises := '<div class="xray-rises"><span>Bright attacks · Experimental</span>' +
+      LRises + '</div>';
 
   LH :=
     '<div class="xray-bar-head">' +
@@ -1278,11 +1399,12 @@ begin
       '<span class="badge">FX ' + EscHtml(JStr(LBar, 'fx_space', '')) + '</span> ' +
       '<span class="badge">' + IntToStr(Round(JNum(LBar, 'drum_hits', 0))) + ' drum hits</span>' +
     '</div>' +
-    '<div class="xray-step-table-wrap"><table class="xray-step-table"><thead><tr>' +
-      '<th>Step</th><th>Origin</th><th>Bass</th><th>Chord</th><th>Lead</th><th>Kick</th><th>Snare</th><th>Hat</th>' +
+    LRises + '<div class="xray-step-table-wrap"><table class="xray-step-table"><thead><tr>' +
+      '<th>Step</th><th>Origin</th><th>Bass</th>' +
+      IfThen(LShowLevels, '<th title="Low frequencies in the full mix, RMS in dBFS">Low dBFS</th>', '') +
+      '<th>Chord</th><th>Lead</th><th>Kick</th><th>Snare</th><th>Hat</th>' +
     '</tr></thead><tbody>';
 
-  LSteps := JArr(LBar, 'steps');
   if LSteps <> nil then
   begin
     for S := 0 to LSteps.length - 1 do
@@ -1293,6 +1415,16 @@ begin
       LKV := Round(JNum(LStepObj, 'kick', 0));
       LSV := Round(JNum(LStepObj, 'snare', 0));
       LHV := Round(JNum(LStepObj, 'hat', 0));
+      LBassNote := MidiNoteName(LBassM);
+      if (LBassM >= 0) and (JNum(LStepObj, 'bass_act', -1) = 2) then
+        LBassNote := LBassNote + ' hold';
+      LLevel := '';
+      if LShowLevels then
+      begin
+        LDb := JNum(LStepObj, 'low_band_dbfs', 1);
+        if LDb <= 0 then LLevel := Format('%.1f', [LDb]) else LLevel := '—';
+        LLevel := '<td data-label="Low dBFS">' + LLevel + '</td>';
+      end;
       LChStr := '—';
       LChords := JArr(LStepObj, 'chord');
       if (LChords <> nil) and (LChords.length > 0) then
@@ -1306,29 +1438,91 @@ begin
       end;
       LH := LH +
         '<tr class="' + IfThen(not JBool(LStepObj, 'known', True), 'is-unknown', '') + '">' +
-        '<td>' + IntToStr(S + 1) + '</td>' +
-        '<td>' + EscHtml(JStr(LStepObj, 'origin', '')) + '</td>' +
-        '<td>' + MidiNoteName(LBassM) + '</td>' +
-        '<td>' + EscHtml(LChStr) + '</td>' +
-        '<td>' + MidiNoteName(LLeadM) + '</td>' +
-        '<td>' + IfThen(LKV > 0, IntToStr(LKV), '·') + '</td>' +
-        '<td>' + IfThen(LSV > 0, IntToStr(LSV), '·') + '</td>' +
-        '<td>' + IfThen(LHV > 0, IntToStr(LHV), '·') + '</td>' +
+        '<td data-label="Step">' + IntToStr(S + 1) + '</td>' +
+        '<td data-label="Origin">' + EscHtml(JStr(LStepObj, 'origin', '')) + '</td>' +
+        '<td data-label="Bass">' + LBassNote + '</td>' + LLevel +
+        '<td data-label="Chord">' + EscHtml(LChStr) + '</td>' +
+        '<td data-label="Lead">' + MidiNoteName(LLeadM) + '</td>' +
+        '<td data-label="Kick">' + IfThen(LKV > 0, IntToStr(LKV), '·') + '</td>' +
+        '<td data-label="Snare">' + IfThen(LSV > 0, IntToStr(LSV), '·') + '</td>' +
+        '<td data-label="Hat">' + IfThen(LHV > 0, IntToStr(LHV), '·') + '</td>' +
         '</tr>';
     end;
   end;
   LH := LH + '</tbody></table></div>';
   LE.innerHTML := LH;
+  if LRises <> '' then
+  begin
+    if LSteps <> nil then
+      for S := 0 to LSteps.length - 1 do
+        BindCue('xray-rise-' + IntToStr(S), FSelectedBar, S);
+    if LNextBar >= 0 then BindCue('xray-next-hat', LNextBar, LNextStep);
+  end;
 end;
 
 procedure TStudioClipXRay.RenderPatternsAndProbs;
 var
-  LPats, LKick, LSnare, LHat, LBass, LChord: TJSArray;
+  LPats, LBass, LReleases: TJSArray;
   LProbs, LPat: TJSObject;
   LE: TJSHTMLElement;
   LH: String;
-  I, S, V: Integer;
-  P: Double;
+  I: Integer;
+  LHasBass, LHasChords: Boolean;
+
+  function PatternLane(const AName, AKey: String; const ACarry: Integer = 0): String;
+  var
+    K, V: Integer;
+    LValues: TJSArray;
+    LClass, LText, LDescription: String;
+  begin
+    Result := '';
+    LValues := JArr(LPat, AKey);
+    if (LValues = nil) or (LValues.length <> 8) then Exit;
+    Result := '<div class="xray-pat-lane"><span class="xray-prob-lbl">' + AName + '</span>';
+    for K := 0 to 7 do
+    begin
+      V := Round(Double(LValues[K]));
+      LClass := '';
+      LDescription := AName + ' step ' + IntToStr(K + 1);
+      if V = 0 then
+      begin
+        LText := '·';
+        if AKey = 'chord_steps' then LDescription := LDescription + ' · No proposal'
+        else LDescription := LDescription + ' · No strike';
+      end
+      else if V >= 128 then
+      begin
+        LText := '—';
+        LDescription := LDescription + ' · Hold';
+        LClass := ' is-held';
+      end
+      else
+      begin
+        LText := IntToStr(V);
+        LDescription := LDescription + ' · Velocity ' + LText;
+        if V >= 96 then LClass := ' is-strong' else LClass := ' is-hit';
+        if (ACarry and (1 shl K)) <> 0 then
+        begin
+          LClass := LClass + ' can-hold';
+          LDescription := LDescription + ' · WFC can sustain a repeated note';
+        end;
+      end;
+      if (AKey = 'bass_steps') and ((Round(JNum(LPat, 'bass_optional_mask', 0)) and (1 shl K)) <> 0) then
+      begin
+        LClass := LClass + ' rest-option';
+        LDescription := LDescription + ' · Optional bass due to weak low frequencies';
+      end;
+      if (AKey = 'chord_steps') and (LReleases <> nil) and (LReleases.length = 8) and
+         (Integer(LReleases[K]) > 0) then
+      begin
+        LText := IntToStr(Integer(LReleases[K])) + '%';
+        LDescription := LDescription + ' · Release at ' + LText + ' of step';
+      end;
+      Result := Result + '<span class="xray-pat-dot' + LClass +
+        '" title="' + LDescription + '" role="img" aria-label="' + LDescription + '">' + LText + '</span>';
+    end;
+    Result := Result + '</div>';
+  end;
 
   function ProbRowHtml(const ALabel, AColor: String; const AArr: TJSArray): String;
   var
@@ -1369,35 +1563,35 @@ begin
   LPats := JArr(FData, 'drum_patterns');
   if (LPats <> nil) and (LPats.length > 0) then
   begin
-    LH := LH + '<div class="xray-subblock"><h4>Mined 1-Bar Drum Patterns (' +
-      IntToStr(LPats.length) + ')</h4><div class="xray-pat-grid">';
+    LH := LH + '<div class="xray-subblock"><h4>One-bar patterns · velocity</h4>' +
+      '<div class="xray-pat-grid">';
+    LHasBass := False;
+    LHasChords := False;
     for I := 0 to LPats.length - 1 do
     begin
       LPat := TJSObject(LPats[I]);
-      LKick := JArr(LPat, 'kick');
-      LSnare := JArr(LPat, 'snare');
-      LHat := JArr(LPat, 'hat');
+      LBass := JArr(LPat, 'bass_steps');
+      if JArr(LPat, 'chord_steps') <> nil then LHasChords := True;
+      LReleases := JArr(LPat, 'chord_releases');
+      if (LBass <> nil) and (LBass.length = 8) then LHasBass := True;
       LH := LH + '<div class="xray-pat-card">' +
         '<div class="xray-pat-title">' +
-        IfThen(JBool(LPat, 'is_fill', False), 'Fill #' + IntToStr(I + 1), 'Core #' + IntToStr(I + 1)) +
-        ' <span class="muted">w=' + Format('%.1f', [JNum(LPat, 'weight', 1)]) + '</span></div>';
-      for S := 0 to 2 do
-      begin
-        LH := LH + '<div class="xray-pat-lane">';
-        for V := 0 to 7 do
-        begin
-          if S = 0 then P := Double(LKick[V])
-          else if S = 1 then P := Double(LSnare[V])
-          else P := Double(LHat[V]);
-          LH := LH + '<span class="xray-pat-dot' + IfThen(P > 0, ' is-hit', '') +
-            '" style="opacity:' + Format('%.2f', [IfThen(P > 0, 0.35 + 0.65 * (P / 127.0), 0.12)]) +
-            '"></span>';
-        end;
-        LH := LH + '</div>';
-      end;
-      LH := LH + '</div>';
+        IfThen(JBool(LPat, 'is_fill', False), 'Fill ', 'Core ') + IntToStr(I + 1) +
+        ' <span class="muted">· Weight ' + Format('%.2f', [JNum(LPat, 'weight', 1)]) + '</span></div>' +
+        IfThen(JBool(LPat, 'kit_unknown', False), '<p class="muted">Drum pattern unknown</p>',
+          PatternLane('Kick', 'kick') + PatternLane('Snare', 'snare') + PatternLane('Hat', 'hat')) +
+        PatternLane('Bass', 'bass_steps', Round(JNum(LPat, 'bass_carry_mask', 0))) +
+        PatternLane('Chords', 'chord_steps') +
+        '</div>';
     end;
-    LH := LH + '</div></div>';
+    LH := LH + '</div>';
+    if LHasChords then
+      LH := LH + '<p class="xray-pat-key">Chords · Experimental. Numbers show proposed attack velocity. ' +
+        'A dash holds the chord. A percentage marks a release within that step. A dot means no proposal.</p>';
+    if LHasBass then
+      LH := LH + '<p class="xray-pat-key">Bass · Experimental. A dash holds the note. ' +
+        'An outline offers a sustain. A dotted edge offers a rest. Low dBFS measures low frequencies in the full mix.</p>';
+    LH := LH + '</div>';
   end;
   LE.innerHTML := LH;
 end;
@@ -1506,6 +1700,7 @@ var
   LModal: TJSHTMLElement;
 begin
   StopPlayback(True);
+  ReleaseMonitorGain(FTranscribedGain);
   ClearBlobUrl;
   LModal := El('clip-xray-backdrop');
   if LModal <> nil then LModal.hidden := True;

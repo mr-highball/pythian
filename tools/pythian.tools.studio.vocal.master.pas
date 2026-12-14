@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.tools.studio.vocal.master;
@@ -184,9 +167,9 @@ begin
     LCopyFrames := Min(LOutFrames, LClip.FrameCount);
     for I := 0 to LCopyFrames - 1 do
     begin
-      Result[SizeInt(I) * 2] := Single(SoftSat(LClip.SampleAt(I, 0) * 1.15));
+      Result[SizeInt(I) * 2] := ToFloat32(SoftSat(LClip.SampleAt(I, 0) * 1.15));
       if LClip.Channels >= 2 then
-        Result[SizeInt(I) * 2 + 1] := Single(SoftSat(LClip.SampleAt(I, 1) * 1.15))
+        Result[SizeInt(I) * 2 + 1] := ToFloat32(SoftSat(LClip.SampleAt(I, 1) * 1.15))
       else
         Result[SizeInt(I) * 2 + 1] := Result[SizeInt(I) * 2];
     end;
@@ -231,8 +214,8 @@ begin
   LEnv := 0.0;
   for I := 0 to LFrames - 1 do
   begin
-    LVoxL := Double(AVocalStem[SizeInt(I) * 2]) * AVocalGain;
-    LVoxR := Double(AVocalStem[SizeInt(I) * 2 + 1]) * AVocalGain;
+    LVoxL := ToFloat64(AVocalStem[SizeInt(I) * 2]) * AVocalGain;
+    LVoxR := ToFloat64(AVocalStem[SizeInt(I) * 2 + 1]) * AVocalGain;
     LVoxAbs := Max(Abs(LVoxL), Abs(LVoxR));
     if LVoxAbs > LEnv then
       LEnv := LEnv + LAtk * (LVoxAbs - LEnv)
@@ -266,8 +249,8 @@ begin
       LOldHR := AHarmStem[SizeInt(I) * 2 + 1];
       LNewHL := LOldHL * LDuckG;
       LNewHR := LOldHR * LDuckG;
-      AHarmStem[SizeInt(I) * 2] := Single(LNewHL);
-      AHarmStem[SizeInt(I) * 2 + 1] := Single(LNewHR);
+      AHarmStem[SizeInt(I) * 2] := ToFloat32(LNewHL);
+      AHarmStem[SizeInt(I) * 2 + 1] := ToFloat32(LNewHR);
     end;
 
     LOldLL := 0.0; LOldLR := 0.0; LNewLL := 0.0; LNewLR := 0.0;
@@ -277,16 +260,16 @@ begin
       LOldLR := ALeadStem[SizeInt(I) * 2 + 1];
       LNewLL := LOldLL * LDuckG;
       LNewLR := LOldLR * LDuckG;
-      ALeadStem[SizeInt(I) * 2] := Single(LNewLL);
-      ALeadStem[SizeInt(I) * 2 + 1] := Single(LNewLR);
+      ALeadStem[SizeInt(I) * 2] := ToFloat32(LNewLL);
+      ALeadStem[SizeInt(I) * 2 + 1] := ToFloat32(LNewLR);
     end;
 
-    AMaster[SizeInt(I) * 2] := Single(SoftSat(
-      Double(AMaster[SizeInt(I) * 2]) +
+    AMaster[SizeInt(I) * 2] := ToFloat32(SoftSat(
+      ToFloat64(AMaster[SizeInt(I) * 2]) +
       ADeltaScale * ((LNewHL - LOldHL) + (LNewLL - LOldLL)) +
       LOutVoxL * ADeltaScale));
-    AMaster[SizeInt(I) * 2 + 1] := Single(SoftSat(
-      Double(AMaster[SizeInt(I) * 2 + 1]) +
+    AMaster[SizeInt(I) * 2 + 1] := ToFloat32(SoftSat(
+      ToFloat64(AMaster[SizeInt(I) * 2 + 1]) +
       ADeltaScale * ((LNewHR - LOldHR) + (LNewLR - LOldLR)) +
       LOutVoxR * ADeltaScale));
   end;
@@ -408,7 +391,7 @@ begin
         Inc(LStartF, LDurF);
       end;
       if AMeta.DurationMs <= 0 then
-        AMeta.DurationMs := Round((Double(LStartF) * 1000.0) / AMeta.SampleRate);
+        AMeta.DurationMs := Round((ToFloat64(LStartF) * 1000.0) / AMeta.SampleRate);
       Result := True;
     finally
       LDec.Free;
@@ -612,14 +595,14 @@ begin
     SetLength(LMasterBuf, SizeInt(LTargetFrames) * 2);
     for I := 0 to LTargetFrames - 1 do
     begin
-      LMasterBuf[SizeInt(I) * 2] := Single(
-        Double(LStemBufs[0][SizeInt(I) * 2]) + Double(LStemBufs[1][SizeInt(I) * 2]) +
-        Double(LStemBufs[2][SizeInt(I) * 2]) + Double(LStemBufs[3][SizeInt(I) * 2]) +
-        Double(LStemBufs[4][SizeInt(I) * 2]) + Double(LStemBufs[5][SizeInt(I) * 2]));
-      LMasterBuf[SizeInt(I) * 2 + 1] := Single(
-        Double(LStemBufs[0][SizeInt(I) * 2 + 1]) + Double(LStemBufs[1][SizeInt(I) * 2 + 1]) +
-        Double(LStemBufs[2][SizeInt(I) * 2 + 1]) + Double(LStemBufs[3][SizeInt(I) * 2 + 1]) +
-        Double(LStemBufs[4][SizeInt(I) * 2 + 1]) + Double(LStemBufs[5][SizeInt(I) * 2 + 1]));
+      LMasterBuf[SizeInt(I) * 2] := ToFloat32(
+        ToFloat64(LStemBufs[0][SizeInt(I) * 2]) + ToFloat64(LStemBufs[1][SizeInt(I) * 2]) +
+        ToFloat64(LStemBufs[2][SizeInt(I) * 2]) + ToFloat64(LStemBufs[3][SizeInt(I) * 2]) +
+        ToFloat64(LStemBufs[4][SizeInt(I) * 2]) + ToFloat64(LStemBufs[5][SizeInt(I) * 2]));
+      LMasterBuf[SizeInt(I) * 2 + 1] := ToFloat32(
+        ToFloat64(LStemBufs[0][SizeInt(I) * 2 + 1]) + ToFloat64(LStemBufs[1][SizeInt(I) * 2 + 1]) +
+        ToFloat64(LStemBufs[2][SizeInt(I) * 2 + 1]) + ToFloat64(LStemBufs[3][SizeInt(I) * 2 + 1]) +
+        ToFloat64(LStemBufs[4][SizeInt(I) * 2 + 1]) + ToFloat64(LStemBufs[5][SizeInt(I) * 2 + 1]));
     end;
   end
   else

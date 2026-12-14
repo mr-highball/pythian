@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.tools.studio.instrumental;
@@ -55,7 +38,7 @@ implementation
 uses SysUtils, Math,
   pythian.audio, pythian.time, pythian.instrument, pythian.instrument.recipe,
   pythian.mix.recipe, pythian.percussion, pythian.phys.types,
-  pythian.wfc.style.learner,
+  pythian.wfc.style.learner, pythian.wfc.hook,
   pythian.music.observations, pythian.music.pattern, pythian.music.sound, pythian.music.form, pythian.music.blend,
   pythian.wfc.instrumental, pythian.wfc.instrumental.starter,
   pythian.wfc.percussion, pythian.wfc.musical.context,
@@ -90,7 +73,7 @@ begin
   LWork := AWork;
   if LWork.Stage = 'studio_style_read' then
   begin
-    { Big Boss: individual files have different byte clocks. Keep their detail,
+    { individual files have different byte clocks. Keep their detail,
       while the workflow counts complete parent files once through style_open. }
     LWork.Stage := 'studio_style_parent_read';
   end;
@@ -133,7 +116,9 @@ begin
     LDonorStyles[LPinIdx] := LoadJobLearnedStyleGraph(ACatalogRoot, LDonorId, LDonorLbl);
     LDonorLabels[LPinIdx] := LDonorLbl;
   end;
-  LBlendedStyle := BlendStyleGraphs(LDonorStyles, LDonorWeights, LApplyBlendTimbre);
+  LBlendedStyle := BlendStoredStyleGraphs(LDonorStyles, LDonorWeights, LApplyBlendTimbre);
+  for LPinIdx := 0 to High(ALearnedStyle.Archetypes) do
+    InheritBlendedLayers(ALearnedStyle.Archetypes[LPinIdx], LBlendedStyle);
   if LBlendedStyle.ProductionCorpus.Valid then
     ALearnedStyle.ProductionCorpus := CopyLearnedProductionCorpus(LBlendedStyle.ProductionCorpus);
   if LBlendedStyle.MotifBank.Valid then
@@ -421,6 +406,22 @@ begin
   end;
 end;
 
+{ A direct oscillator performance replays the original decisions and dry
+  kit. A physical kit or a post-solve pitch edit needs a different performer.
+  Use the same defaults when learning and reopening the saved recipe. }
+function DirectOscillators(const ASettings, ARequest: TJSONObject;
+  const AProduction: Boolean): Boolean;
+var
+  LNames: TJSONArray;
+begin
+  Result := False;
+  if AProduction or (ASettings.Find('multi_graph') <> nil) or
+     (ARequest.Find('multi_graph') <> nil) or (ASettings.Find('instruments') = nil) then Exit;
+  LNames := ASettings.Arrays['instruments'];
+  Result := (LNames.Count = 3) and StudioRawOscillator(LNames.Strings[0]) and
+    StudioRawOscillator(LNames.Strings[1]) and StudioRawOscillator(LNames.Strings[2]);
+end;
+
 procedure LoadSavedStyleLearnedGraph(const ACatalogRoot: String;
   const AStyleObj: TJSONObject; out AEnableProd: Boolean;
   out AGraph: TLearnedStyleGraph);
@@ -671,7 +672,6 @@ begin
       LArchive := nil;
       FreeAndNil(LLeftStyle);
       FreeAndNil(LRightStyle);
-      LEnableProd := LLeftProd or LRightProd;
       LLeftW := 0.0;
       LRightW := 0.0;
       for I := 0 to High(LBlendPlan.Providers) do
@@ -679,17 +679,13 @@ begin
         LLeftW := LLeftW + LBlendPlan.Providers[I].LeftWeight;
         LRightW := LRightW + LBlendPlan.Providers[I].RightWeight;
       end;
-      if (LLeftW <= 0.0) and (LRightW <= 0.0) then
-      begin
-        LLeftW := 1.0;
-        LRightW := 1.0;
-      end;
+      LEnableProd := (LLeftProd and (LLeftW > 0)) or (LRightProd and (LRightW > 0));
       LApplyTimbre := LLeftGraph.Profile.Valid or LRightGraph.Profile.Valid;
-      if LLeftGraph.Valid and LRightGraph.Valid then
-        LLearnedStyle := BlendStyleGraphs([LLeftGraph, LRightGraph], [LLeftW, LRightW], LApplyTimbre)
-      else if LLeftGraph.Valid then
+      if LLeftGraph.Valid and LRightGraph.Valid and (LLeftW > 0) and (LRightW > 0) then
+        LLearnedStyle := BlendStoredStyleGraphs([LLeftGraph, LRightGraph], [LLeftW, LRightW], LApplyTimbre)
+      else if LLeftGraph.Valid and (LLeftW > 0) then
         LLearnedStyle := LLeftGraph
-      else if LRightGraph.Valid then
+      else if LRightGraph.Valid and (LRightW > 0) then
         LLearnedStyle := LRightGraph;
       ReportWork(LBlendWork.Observe, 'studio_style_blend', wuItems, 1, 1);
     end;
@@ -727,12 +723,23 @@ begin
     LSource.Integers['contribution_count'] := Length(LDefinition.Runs);
     LSource.Strings['corpus_revision'] := LDefinition.Corpus.RevisionIdentity;
     LSettings := TJSONObject(LSource.Objects['settings'].Clone);
+    if LStyle.BlendTempoMode <> mbtBase then
+      LSettings.Integers['tempo_bpm'] := Round(60000000.0 /
+        LDefinition.Instrumental.Options.TempoMicroseconds);
     if ARequest.Find('style_blend') <> nil then
     begin
       { Flat settings from the base are not the combined provider policy. Actual
         selected rules remain in the semantic archive and the explicit plan. }
       LSettings.Delete('controls');
       LSettings.Delete('form');
+      { The catalog fallback for a custom instrument must follow the selected
+        sound parent, even when the base timing comes from the other side. }
+      LSettings.Delete('instruments');
+      LRecipes := TJSONArray.Create;
+      LSettings.Add('instruments', LRecipes);
+      for I := 0 to High(LDefinition.Instrumental.Instruments) do
+        LRecipes.Add(LSource.Arrays['parents'].Objects[LBlendPlan.Parts[I].InstrumentParent]
+          .Objects['settings'].Arrays['instruments'].Strings[I]);
       if Length(LDefinition.Instrumental.Form) > 0 then
       begin
         LSettings.Add('form', EncodeStudioForm(LDefinition.Instrumental.Form));
@@ -773,7 +780,8 @@ begin
       if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
         LArchIdx := ARequest.Objects['multi_graph'].Get('archetype_index', -1);
       LLearnedStyle := SelectSongArchetypeForSeed(LLearnedStyle, LArchSeed, LArchIdx);
-      if (LLearnedStyle.SelectedArchetypeTempoUs >= 250000) and
+      if (LStyle.BlendTempoMode = mbtBase) and
+         (LLearnedStyle.SelectedArchetypeTempoUs >= 250000) and
          (LLearnedStyle.SelectedArchetypeTempoUs <= 1500000) then
       begin
         LMaterial.TempoMicroseconds := LLearnedStyle.SelectedArchetypeTempoUs;
@@ -808,16 +816,17 @@ begin
       LMaterial.PhrasePins := LPhrasePins;
       LMaterial.StyleBlendReceipt := LStyleBlendReceipt;
     end;
-    LMaterial.PhysicalStringsEnabled := True;
+    LMaterial.PhysicalStringsEnabled := not DirectOscillators(LSettings, ARequest,
+      LMaterial.EnableProductionGraph);
     LMaterial.PhysicalQuality := pqtStudio;
-    LMaterial.HarmonicClashGuard := True;
+    LMaterial.HarmonicClashGuard := LMaterial.PhysicalStringsEnabled;
     if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) then
     begin
       LMaterial.EvolutionSteps := Max(0, Min(10, ARequest.Objects['multi_graph'].Get('evolution_steps', 0)));
       LMaterial.AdaptiveTimbreEnabled := ARequest.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
       LMaterial.AdaptiveTimbrePct := Max(0, Min(100, ARequest.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
       LMaterial.PhysicalStringsEnabled := ARequest.Objects['multi_graph'].Get('physical_strings', True);
-      LMaterial.PhysicalDrumsMode := LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_drums', 'auto')));
+      LMaterial.PhysicalDrumsMode := StudioPhysicalDrumsMode(ARequest.Objects['multi_graph']);
       if ARequest.Objects['multi_graph'].Find('drum_rig') <> nil then
       begin
         LMaterial.HasCustomDrumRig := True;
@@ -831,6 +840,8 @@ begin
         LMaterial.PhysicalQuality := pqtStudio;
       LMaterial.HarmonicClashGuard := ARequest.Objects['multi_graph'].Get('harmonic_clash_guard', True);
       LMaterial.DisableLearnedGroove := ARequest.Objects['multi_graph'].Get('disable_learned_groove', False);
+      LMaterial.DisableLearnedEntries := ARequest.Objects['multi_graph'].Get('disable_learned_entries', False);
+      LMaterial.MatchPhraseBacking := ARequest.Objects['multi_graph'].Get('match_phrase_backing', False);
       LMaterial.DisableLearnedMotifs := ARequest.Objects['multi_graph'].Get('disable_learned_motifs', False);
       LMaterial.DisableDynamicVoices := ARequest.Objects['multi_graph'].Get('disable_dynamic_voices', False);
       if (ARequest.Objects['multi_graph'].Find('enabled_parts') <> nil) and
@@ -950,6 +961,8 @@ var
   LGraphConfig: TWfcMusicVoicesGraphConfig;
   LContextModel: TWfcSequenceModel;
   LCache: String;
+  LPassage: TPassageSelection;
+  LPlaylistVocalMode: TVocalSeparationMode;
   LTempo: Integer;
   LModelArtifact: TJSONObject;
   LStreamMaterial: TStudioStreamMaterial;
@@ -972,7 +985,7 @@ var
   LBaseStyleSrc, LMergedStyleSource, LMergedDesign, LEstClip: TJSONObject;
   LMergedRecipes: TJSONArray;
   LBaseStyleName, LPercKit, LOrchMode, LAuxPerc, LOrchBass, LOrchHarm, LOrchLead: String;
-  LBaseStyleWeightPct, LWeightIntPrior, LWeightIntClip, I: Integer;
+  LEnrichPct, LBaseStyleWeightPct, LWeightIntPrior, LWeightIntClip, I: Integer;
   LBaseStyleSound, LPriorProdEnabled, LAutoOrchEligible: Boolean;
   LWeightPrior, LWeightClip: Double;
   LPriorPlan: TMusicBlendPlan;
@@ -1026,6 +1039,7 @@ begin
   LBaseStyleSrc := nil;
   LBaseStyleName := '';
   LBaseStyleWeightPct := 50;
+  LEnrichPct := 0;
   LBaseStyleSound := True;
   LPriorProdEnabled := False;
   LWeightPrior := 0.5;
@@ -1053,20 +1067,16 @@ begin
       if LCache = '' then LCache := SysUtils.GetEnvironmentVariable('PYTHIAN_STUDIO_LEARNING_CACHE_ROOT');
       if LCache = '' then LCache := IncludeTrailingPathDelimiter(ACatalogRoot) +
         'studio' + PathDelim + 'musical-cache';
-      if (LConfig.Find('multi_graph') <> nil) and (LConfig.Find('multi_graph').JSONType = jtObject) and
-         (LConfig.Objects['multi_graph'].Find('vocal_mode') <> nil) then
-        LCorpus := LearnStudioPlaylist(ACatalogRoot, ALibraryRoot, LCache, AJobId,
-          ARequest.Objects['project_snapshot'].Objects['playlist'], LLearning, AProgress,
-          ALibraryProgress, StringToVocalMode(LConfig.Objects['multi_graph'].Get('vocal_mode', 'include')))
-      else if (ARequest.Find('multi_graph') <> nil) and (ARequest.Find('multi_graph').JSONType = jtObject) and
-              (ARequest.Objects['multi_graph'].Find('vocal_mode') <> nil) then
-        LCorpus := LearnStudioPlaylist(ACatalogRoot, ALibraryRoot, LCache, AJobId,
-          ARequest.Objects['project_snapshot'].Objects['playlist'], LLearning, AProgress,
-          ALibraryProgress, StringToVocalMode(ARequest.Objects['multi_graph'].Get('vocal_mode', 'include')))
-      else
-        LCorpus := LearnStudioPlaylist(ACatalogRoot, ALibraryRoot, LCache, AJobId,
-          ARequest.Objects['project_snapshot'].Objects['playlist'], LLearning, AProgress,
-          ALibraryProgress);
+      LPassage := Default(TPassageSelection);
+      LPassage.Focus := StudioCompositionDirections(LConfig, ARequest).GuitarFocus;
+      LPlaylistVocalMode := vmInclude;
+      if (LConfig.Find('multi_graph') <> nil) and (LConfig.Objects['multi_graph'].Find('vocal_mode') <> nil) then
+        LPlaylistVocalMode := StringToVocalMode(LConfig.Objects['multi_graph'].Strings['vocal_mode'])
+      else if (ARequest.Find('multi_graph') <> nil) and (ARequest.Objects['multi_graph'].Find('vocal_mode') <> nil) then
+        LPlaylistVocalMode := StringToVocalMode(ARequest.Objects['multi_graph'].Strings['vocal_mode']);
+      LCorpus := LearnStudioPlaylist(ACatalogRoot, ALibraryRoot, LCache, AJobId,
+        ARequest.Objects['project_snapshot'].Objects['playlist'], LLearning, AProgress,
+        ALibraryProgress, LPlaylistVocalMode, @LPassage);
       LModelArtifact := StudioMusicalVocabulary(LCorpus, True, AProgress, LLearning.Arrays['audio_sources']);
       try
         WriteStudioJSONNew(LDirectory + PathDelim + 'musical-vocabulary.json', LModelArtifact);
@@ -1089,7 +1099,8 @@ begin
       begin
         LBaseStyleSrc := ARequest.Objects['base_style_source'];
         LBaseStyleName := Trim(LBaseStyleSrc.Get('name', 'Saved style'));
-        LBaseStyleWeightPct := Max(10, Min(90, ARequest.Get('base_style_weight', 50)));
+        LBaseStyleWeightPct := Max(0, Min(90, ARequest.Get('base_style_weight', 50)));
+        LEnrichPct := ARequest.Get('base_style_enrichment', 0);
         LBaseStyleSound := ARequest.Get('base_style_sound', True);
         LWeightPrior := LBaseStyleWeightPct / 100.0;
         LWeightClip := 1.0 - LWeightPrior;
@@ -1108,20 +1119,28 @@ begin
           (Length(LPriorDef.Instrumental.Percussion) <> 3) then
           raise EAudio.Create('This saved style needs the Studio three-voice/three-drum layout at 48 kHz (or legacy 24 kHz)');
         ReportWork(AProgress, 'studio_style_open', wuItems, 1, 1);
-        if LPriorLearnedStyle.Valid and LLearnedStyle.Valid then
-          LLearnedStyle := BlendStyleGraphs([LPriorLearnedStyle, LLearnedStyle],
+        if LBaseStyleWeightPct = 0 then
+        begin
+          LBaseStyleSound := False;
+          FreeAndNil(LPriorStyle);
+        end
+        else if LPriorLearnedStyle.Valid and LLearnedStyle.Valid then
+          LLearnedStyle := BlendStoredStyleGraphs([LPriorLearnedStyle, LLearnedStyle],
             [LWeightPrior, LWeightClip], True)
         else if LPriorLearnedStyle.Valid then
           LLearnedStyle := LPriorLearnedStyle;
         if LLearnedStyle.Profile.Valid then
           LAcousticProfile := LLearnedStyle.Profile;
-        if LPriorDef.Instrumental.Options.TempoMicroseconds > 0 then
+        EnrichDrumPossibilities(LLearnedStyle.ProductionCorpus,
+          LPriorLearnedStyle.ProductionCorpus, LEnrichPct);
+        if LBaseStyleWeightPct > 0 then
         begin
-          LTempo := Round(LPriorDef.Instrumental.Options.TempoMicroseconds * LWeightPrior +
-            LTempo * LWeightClip);
+          MusicBlendWeights(LBaseStyleWeightPct, LWeightIntClip, LWeightIntPrior);
+          LTempo := MusicBlendPeriod(LPriorDef.Instrumental.Options.TempoMicroseconds,
+            LTempo, LWeightIntPrior, LWeightIntClip);
           LConfig.Integers['tempo_bpm'] := Max(40, Min(240, Round(60000000.0 / Max(1, LTempo))));
         end;
-        if LPriorProdEnabled or LLearnedStyle.Valid then
+        if ((LBaseStyleWeightPct > 0) and LPriorProdEnabled) or LLearnedStyle.Valid then
           LUseAdaptiveProduction := True;
       end;
       LProdPins := nil;
@@ -1171,8 +1190,18 @@ begin
         if LConfig.Arrays['instruments'].Strings[2] = 'auto' then
           LConfig.Arrays['instruments'].Strings[2] := LPropI2;
         if LAllAuto then
+        begin
+          { The track average can hide the kit in a locally measured
+            pattern. WFC still decides whether any of it is played. }
+          if LAcousticProfile.Valid and (LAcousticProfile.DrumPresence01 < 0.20) and
+             LLearnedStyle.ProductionCorpus.Valid and LLearnedStyle.ProductionCorpus.HasLearnedGroove and
+             HasObservedKit(LLearnedStyle.ProductionCorpus) and
+             (LPropLv[3] + LPropLv[4] + LPropLv[5] = 0) then
+            StudioKitLevels(LAcousticProfile.DrumPresence01, LPropLv[3], LPropLv[4], LPropLv[5]);
           for LRole := 0 to 5 do
-            LConfig.Arrays['levels'].Integers[LRole] := LPropLv[LRole];
+            if LConfig.Arrays['levels'].Integers[LRole] <> 0 then
+              LConfig.Arrays['levels'].Integers[LRole] := LPropLv[LRole];
+        end;
         LInstSelection := TJSONObject.Create;
         LInstSelection.Add('mode', 'audio_proposed');
         LInstSelection.Add('experimental', True);
@@ -1201,7 +1230,7 @@ begin
         LAutoDesign := StudioAdaptiveSoundDesign(LStyleHint, LAcousticProfile, LTempo,
           LConfig.Arrays['instruments'].Strings[0],
           LConfig.Arrays['instruments'].Strings[1],
-          LConfig.Arrays['instruments'].Strings[2], StudioInstrumentalRate);
+          LConfig.Arrays['instruments'].Strings[2], StudioInstrumentalRate, LAllAuto);
         if LAutoDesign <> nil then
         begin
           LConfig.Add('sound_design', LAutoDesign);
@@ -1309,6 +1338,11 @@ begin
     LStreamMaterial.PhysicalStringsEnabled := True;
     LStreamMaterial.PhysicalQuality := pqtStudio;
     LStreamMaterial.HarmonicClashGuard := LIsPlaylist or LUseAdaptiveProduction;
+    if LIsPlaylist and DirectOscillators(LConfig, ARequest, LUseAdaptiveProduction) then
+    begin
+      LStreamMaterial.PhysicalStringsEnabled := False;
+      LStreamMaterial.HarmonicClashGuard := False;
+    end;
     if (LConfig.Find('multi_graph') <> nil) and (LConfig.Find('multi_graph').JSONType = jtObject) then
     begin
       LStreamMaterial.EvolutionSteps := Max(0, Min(10, LConfig.Objects['multi_graph'].Get('evolution_steps', 0)));
@@ -1318,7 +1352,7 @@ begin
       LStreamMaterial.AdaptiveTimbreEnabled := LConfig.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
       LStreamMaterial.AdaptiveTimbrePct := Max(0, Min(100, LConfig.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
       LStreamMaterial.PhysicalStringsEnabled := LConfig.Objects['multi_graph'].Get('physical_strings', True);
-      LStreamMaterial.PhysicalDrumsMode := LowerCase(Trim(LConfig.Objects['multi_graph'].Get('physical_drums', 'auto')));
+      LStreamMaterial.PhysicalDrumsMode := StudioPhysicalDrumsMode(LConfig.Objects['multi_graph']);
       if LConfig.Objects['multi_graph'].Find('drum_rig') <> nil then
       begin
         LStreamMaterial.HasCustomDrumRig := True;
@@ -1332,6 +1366,8 @@ begin
         LStreamMaterial.PhysicalQuality := pqtStudio;
       LStreamMaterial.HarmonicClashGuard := LConfig.Objects['multi_graph'].Get('harmonic_clash_guard', LIsPlaylist or LUseAdaptiveProduction);
       LStreamMaterial.DisableLearnedGroove := LConfig.Objects['multi_graph'].Get('disable_learned_groove', False);
+      LStreamMaterial.DisableLearnedEntries := LConfig.Objects['multi_graph'].Get('disable_learned_entries', False);
+      LStreamMaterial.MatchPhraseBacking := LConfig.Objects['multi_graph'].Get('match_phrase_backing', False);
       LStreamMaterial.DisableLearnedMotifs := LConfig.Objects['multi_graph'].Get('disable_learned_motifs', False);
       LStreamMaterial.DisableDynamicVoices := LConfig.Objects['multi_graph'].Get('disable_dynamic_voices', False);
       if (LConfig.Objects['multi_graph'].Find('enabled_parts') <> nil) and
@@ -1365,7 +1401,7 @@ begin
       LStreamMaterial.AdaptiveTimbreEnabled := ARequest.Objects['multi_graph'].Get('adaptive_timbre_enabled', False);
       LStreamMaterial.AdaptiveTimbrePct := Max(0, Min(100, ARequest.Objects['multi_graph'].Get('adaptive_timbre_pct', 0)));
       LStreamMaterial.PhysicalStringsEnabled := ARequest.Objects['multi_graph'].Get('physical_strings', True);
-      LStreamMaterial.PhysicalDrumsMode := LowerCase(Trim(ARequest.Objects['multi_graph'].Get('physical_drums', 'auto')));
+      LStreamMaterial.PhysicalDrumsMode := StudioPhysicalDrumsMode(ARequest.Objects['multi_graph']);
       if ARequest.Objects['multi_graph'].Find('drum_rig') <> nil then
       begin
         LStreamMaterial.HasCustomDrumRig := True;
@@ -1379,6 +1415,8 @@ begin
         LStreamMaterial.PhysicalQuality := pqtStudio;
       LStreamMaterial.HarmonicClashGuard := ARequest.Objects['multi_graph'].Get('harmonic_clash_guard', LIsPlaylist or LUseAdaptiveProduction);
       LStreamMaterial.DisableLearnedGroove := ARequest.Objects['multi_graph'].Get('disable_learned_groove', False);
+      LStreamMaterial.DisableLearnedEntries := ARequest.Objects['multi_graph'].Get('disable_learned_entries', False);
+      LStreamMaterial.MatchPhraseBacking := ARequest.Objects['multi_graph'].Get('match_phrase_backing', False);
       LStreamMaterial.DisableLearnedMotifs := ARequest.Objects['multi_graph'].Get('disable_learned_motifs', False);
       LStreamMaterial.DisableDynamicVoices := ARequest.Objects['multi_graph'].Get('disable_dynamic_voices', False);
       if (ARequest.Objects['multi_graph'].Find('enabled_parts') <> nil) and
@@ -1421,6 +1459,7 @@ begin
       LStreamMaterial.AcousticProfile := LAcousticProfile;
       LStreamMaterial.LearnedProduction := CopyLearnedProductionCorpus(LLearnedStyle.ProductionCorpus);
       LStreamMaterial.LearnedMotifs := CopyLearnedMotifBank(LLearnedStyle.MotifBank);
+      if LIsPlaylist then ReservePassage(LPassage, LStreamMaterial.LearnedMotifs);
       LStreamMaterial.VocalMode := LLearnedStyle.VocalMode;
       if LLearnedStyle.HasVocalTrack then LStreamMaterial.HasVocalTrack := True;
       LStreamMaterial.VocalMonoFallback := LLearnedStyle.VocalMonoFallback;
@@ -1430,6 +1469,13 @@ begin
       LStreamMaterial.ProductionPins := LProdPins;
       LStreamMaterial.PhrasePins := LPhrasePins;
       LStreamMaterial.InstrumentSelection := LInstSelection;
+      if (LBaseStyleSrc <> nil) and (LBaseStyleWeightPct = 0) and
+         (LStyleBlendReceipt = nil) then
+        LStyleBlendReceipt := TJSONObject.Create(['mode', 'drum_suggestions',
+          'base_style_id', LBaseStyleSrc.Get('id', ''), 'base_style_weight', 0,
+          'base_style_enrichment', LEnrichPct, 'base_style_sound', False,
+          'applied', (LEnrichPct > 0) and LPriorLearnedStyle.ProductionCorpus.HasLearnedGroove
+            and LLearnedStyle.ProductionCorpus.HasLearnedGroove]);
       LStreamMaterial.StyleBlendReceipt := LStyleBlendReceipt;
       if LPriorStyle <> nil then
       begin
@@ -1443,7 +1489,12 @@ begin
           LClipRecipe.Origin := LOrigin;
           LClipRecipe.SampleRate := StudioInstrumentalRate;
           LClipRecipe.Options := DefaultInstrumentalStreamOptions(LEstClip.Int64s['music_frames']);
-          LClipRecipe.Options.TempoMicroseconds := LTempo;
+          { Keep the measured clip clock in its own parent. The combined
+            recipe below resolves the output period exactly once. }
+          LClipRecipe.Options.TempoMicroseconds := LLearning.Integers['output_tempo_microseconds'];
+          if LHasForm then
+            LClipRecipe.Options.MusicFrames := StudioFormFramesAtTempo(LForm,
+              LClipRecipe.Options.TempoMicroseconds, StudioInstrumentalRate);
           LClipRecipe.Options.ContextBinding := icbChordRhythm;
           LClipRecipe.Options.TailFrames := StudioSoundTailFrames(LConfig, StudioInstrumentalRate);
           LClipRecipe.Instruments := LSoundRecipes;
@@ -1472,23 +1523,7 @@ begin
         LPriorPlan.FormParent := 1;
         LPriorPlan.Context := mbcKeepBase;
         LPriorPlan.UnionPitchRanges := True;
-        LWeightIntPrior := Max(1, Min(MaximumMusicBlendWeight, Round(LWeightPrior * 10)));
-        LWeightIntClip := Max(1, Min(MaximumMusicBlendWeight, Round(LWeightClip * 10)));
-        { Reduce prior/clip integer ratio by GCD (e.g. 5:5 -> 1:1, 4:6 -> 2:3) to
-          keep weighted sample multiplicity compact before blending. }
-        I := LWeightIntPrior;
-        LRole := LWeightIntClip;
-        while LRole <> 0 do
-        begin
-          LTagIdx := I mod LRole;
-          I := LRole;
-          LRole := LTagIdx;
-        end;
-        if I > 1 then
-        begin
-          LWeightIntPrior := LWeightIntPrior div I;
-          LWeightIntClip := LWeightIntClip div I;
-        end;
+        LPriorPlan.TempoMode := mbtWeighted;
         SetLength(LPriorPlan.Providers, StudioBlendProviders);
         for I := 0 to StudioBlendProviders - 1 do
         begin
@@ -1522,6 +1557,11 @@ begin
         LMergedDef := LMergedStyle.CopyDefinition(AProgress);
         { Sync settings levels & sound_design to the merged semantic mix so output
           gains are applied once and Sound Editor reflects the actual performed mix. }
+        if LBaseStyleSound then
+        begin
+          LConfig.Delete('instruments');
+          LConfig.Add('instruments', LBaseStyleSrc.Objects['settings'].Arrays['instruments'].Clone);
+        end;
         LConfig.Delete('levels');
         LConfig.Add('levels', TJSONArray.Create([100, 100, 100, 100, 100, 100]));
         LConfig.Delete('sound_design');
@@ -1556,7 +1596,7 @@ begin
         LStreamMaterial.Config := SemanticStyleVoiceLayout(LMergedDef);
         LStreamMaterial.ContextBinding := LMergedDef.Instrumental.Options.ContextBinding;
         LStreamMaterial.Form := LMergedDef.Instrumental.Form;
-        LStreamMaterial.TempoMicroseconds := LTempo;
+        LStreamMaterial.TempoMicroseconds := LMergedDef.Instrumental.Options.TempoMicroseconds;
         LStreamMaterial.Origin := 'Saved style prior (' + LBaseStyleName + ', ' +
           IntToStr(LBaseStyleWeightPct) + '%) + ' + LOrigin;
         LStreamMaterial.SoundRecipes := LMergedDef.Instrumental.Instruments;
@@ -1594,6 +1634,7 @@ begin
           LStyleBlendReceipt.Add('base_style_id', LBaseStyleSrc.Get('id', ''));
           LStyleBlendReceipt.Add('base_style_name', LBaseStyleName);
           LStyleBlendReceipt.Add('base_style_weight', LBaseStyleWeightPct);
+          LStyleBlendReceipt.Add('base_style_enrichment', LEnrichPct);
           LStyleBlendReceipt.Add('base_style_sound', LBaseStyleSound);
           LStyleBlendReceipt.Add('donor_summary', LBaseStyleName + ' (' +
             IntToStr(LBaseStyleWeightPct) + '% prior) + Clip (' +
@@ -1631,7 +1672,7 @@ begin
       if (LConfig.Find('controls') = nil) or LConfig.Objects['controls'].Booleans['guide'] then
       begin
         LStreamMaterial.DomainProvider := LStarter.GuideMasksRange;
-        { Big Boss: actual authored domains already bind all parts. The paired
+        { actual authored domains already bind all parts. The paired
           context remains only when it carries the operator's selected notes. }
         if Length(LPattern) = 0 then LStreamMaterial.Context := nil;
       end;

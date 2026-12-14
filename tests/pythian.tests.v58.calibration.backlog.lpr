@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian.tests.v58.calibration.backlog;
 
@@ -67,8 +50,8 @@ begin
   SetLength(LSamps, Length(ASamplesL) * 2);
   for I := 0 to High(ASamplesL) do
   begin
-    LSamps[I * 2] := Single(ASamplesL[I]);
-    LSamps[I * 2 + 1] := Single(ASamplesR[I]);
+    LSamps[I * 2] := ToFloat32(ASamplesL[I]);
+    LSamps[I * 2 + 1] := ToFloat32(ASamplesR[I]);
   end;
   LClip := TAudioClip.Create(ARate, 2, LSamps);
   try
@@ -118,7 +101,7 @@ begin
     end;
     LHatRms := Sqrt(LHatSq / 4800.0);
     LHatCrest := 20.0 * Log10(Max(1E-9, LHatPeak) / Max(1E-9, LHatRms));
-    LCrossHz := (LCross * 0.5) * (Double(CRate) / 4800.0);
+    LCrossHz := (LCross * 0.5) * (ToFloat64(CRate) / 4800.0);
     AssertTrue((LHatPeak > 0.04) and (LHatPeak <= 0.42),
       'Calibrated hi-hat keeps studio headroom <= 0.42 instead of overpowering mix (peak=' +
       FormatFloat('0.000', LHatPeak) + ')');
@@ -171,11 +154,11 @@ var
     K: Integer;
     A, St, M, EBand, ETot, V: Double;
   begin
-    A := Exp(-2.0 * Pi * ACutHz / Double(CRate));
+    A := Exp(-2.0 * Pi * ACutHz / ToFloat64(CRate));
     St := 0.0; EBand := 0.0; ETot := 0.0;
     for K := 0 to CN - 1 do
     begin
-      M := 0.5 * (Double(ASamp[K * 2]) + Double(ASamp[K * 2 + 1]));
+      M := 0.5 * (ToFloat64(ASamp[K * 2]) + ToFloat64(ASamp[K * 2 + 1]));
       St := A * St + (1.0 - A) * M;
       if AIsHigh then V := M - St else V := St;
       EBand := EBand + V * V;
@@ -191,10 +174,10 @@ var
     S := 0.0;
     for K := 0 to CN - 1 do
     begin
-      M := 0.5 * (Double(ASamp[K * 2]) + Double(ASamp[K * 2 + 1]));
+      M := 0.5 * (ToFloat64(ASamp[K * 2]) + ToFloat64(ASamp[K * 2 + 1]));
       S := S + M * M;
     end;
-    Result := Sqrt(S / Double(CN));
+    Result := Sqrt(S / ToFloat64(CN));
   end;
 var
   LBaseLo, LDarkLo, LBaseHi, LDarkHi, LBrightHi, LBaseRms, LDarkRms: Double;
@@ -203,12 +186,12 @@ begin
   SetLength(LBase, CN * 2);
   for I := 0 to CN - 1 do
   begin
-    T := Double(I) / Double(CRate);
+    T := ToFloat64(I) / ToFloat64(CRate);
     X := 0.14 * Sin(2.0 * Pi * 220.0 * T) +
          0.28 * Sin(2.0 * Pi * 1100.0 * T) +
          0.24 * Sin(2.0 * Pi * 3400.0 * T);
-    LBase[I * 2] := Single(X);
-    LBase[I * 2 + 1] := Single(X);
+    LBase[I * 2] := ToFloat32(X);
+    LBase[I * 2 + 1] := ToFloat32(X);
   end;
 
   LDarkProf := DefaultAcousticProfile;
@@ -277,10 +260,10 @@ begin
   { 3A: Clean smooth startup (+0.020 at frame 0) + 2 beating tones (934 Hz + 949 Hz) }
   for I := 0 to CN - 1 do
   begin
-    T := Double(I) / Double(CRate);
+    T := ToFloat64(I) / ToFloat64(CRate);
     V := 0.10 * Sin(2.0 * Pi * 934.0 * T) + 0.09 * Sin(2.0 * Pi * 949.0 * T) +
          0.08 * Sin(2.0 * Pi * 220.0 * T);
-    if I < 20 then V := V + 0.015 * (1.0 - Double(I) / 20.0);
+    if I < 20 then V := V + 0.015 * (1.0 - ToFloat64(I) / 20.0);
     SL[I] := V;
     SR[I] := V;
   end;
@@ -295,7 +278,7 @@ begin
   { 3B: Genuine mid-track 1-sample digital seam click (+0.85 spike in quiet passage) }
   for I := 0 to CN - 1 do
   begin
-    T := Double(I) / Double(CRate);
+    T := ToFloat64(I) / ToFloat64(CRate);
     SL[I] := 0.04 * Sin(2.0 * Pi * 330.0 * T);
     SR[I] := SL[I];
   end;
@@ -346,20 +329,20 @@ begin
   LOut := TJSONObject.Create(['ok', True]);
   LRev := nil; LCmtReq := nil; LCmtRes := nil; LList := nil;
   try
-    LRev := CreateStudioCollabReview(LTmpDir, 'antigravity', 'reperform', 'UTF-8 Test', LSum, LOut, 15.0);
+    LRev := CreateStudioCollabReview(LTmpDir, 'test-producer', 'reperform', 'UTF-8 Test', LSum, LOut, 15.0);
     LRevId := LRev.Get('review_id', '');
     AssertTrue(LRevId <> '', 'Collab review created for UTF-8 round-trip test');
 
     LCmtReq := TJSONObject.Create([
       'body', CUtf8Sample,
-      'agent_id', 'sol-critic',
+      'agent_id', 'test-critic',
       'role', 'collaborator',
       'severity', 'info'
     ]);
     LCmtRes := AddStudioCollabComment(LTmpDir, LRevId, LCmtReq);
     AssertTrue(LCmtRes.Get('comment_count', 0) = 1, 'UTF-8 collab comment persisted');
 
-    LList := GetStudioCollabReview(LTmpDir, LRevId, 'antigravity');
+    LList := GetStudioCollabReview(LTmpDir, LRevId, 'test-producer');
     LReadBody := '';
     if (LList.Find('review') <> nil) and (LList.Objects['review'].Find('comments') <> nil) and
        (LList.Objects['review'].Arrays['comments'].Count > 0) then

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian_tests_listen_catalog;
 
@@ -39,8 +22,10 @@ uses
   pythian.tools.json;
 
 const
+  { The public fixture uses 'listening-evaluation'. That ID is part
+    of the canonical request bytes and their three saved digests. }
   CLegacyExportSha256 =
-    '79f465907dbb16b97b5944d133adad360feff9b7088410781206c0259b617142';
+    'cfb576af32ef43a453e5175a707e79ff656ee8c4da74889b2f15f701b535a0cf';
 
 procedure Need(const ACondition: Boolean; const AMessage: String);
 begin
@@ -279,7 +264,7 @@ var
 begin
   Result := TJSONObject.Create;
   Result.Add('id', AId);
-  Result.Add('task_id', 'NS-5_evaluation_03');
+  Result.Add('task_id', 'listening-evaluation');
   Result.Add('kind', AKind);
   Result.Add('question', 'Does this fixed authored fixture meet its prompt?');
   LAssets := TJSONArray.Create;
@@ -450,7 +435,7 @@ begin
     LDefinition := TJSONObject.Create;
     try
       LDefinition.Add('id', 'guided-single');
-      LDefinition.Add('task_id', 'NS-6_studio_03');
+      LDefinition.Add('task_id', 'studio-audition');
       LDefinition.Add('comparison_id', 'single-generated');
       LDefinition.Add('reference_id', 'original-reference');
       LDefinition.Add('title', 'Authored comparison');

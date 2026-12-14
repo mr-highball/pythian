@@ -1,7 +1,6 @@
 # Persisted acoustic corpora
 
-[Home](../README.md) · [WAV learning](WAV-LEARNING.md) ·
-[Architecture](ARCHITECTURE.md) · [Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [WAV learning](WAV-LEARNING.md) · [Architecture](ARCHITECTURE.md) · [Provenance](PROVENANCE.md)
 
 The optional [activity and continuity workflow](ACTIVITY.md) derives onset
 candidates and plans source-continuous grains from these saved measurements.

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.instrument.fingerprint;
@@ -32,6 +15,7 @@ interface
 uses
   SysUtils,
   pythian.audio,
+  pythian.envelope,
   pythian.instrument.recipe,
   pythian.percussion;
 
@@ -163,6 +147,10 @@ procedure ValidateTimbreVector(var AVec: TTimbreVector);
 procedure ValidatePercussionAuxSignature(var AAux: TPercussionAuxSignature);
 function SolveAdaptiveTimbreTransfer(const ASourceVec, ACatalogVec: TTimbreVector;
   const AAlignment01: Double): TAdaptiveTimbreTransfer;
+{ Match a faster rise and a weaker post-peak body only when both
+  observations agree. Never infer a note-off from a mixed recording. }
+function FitInstrumentEnvelope(const AObserved, ACatalog: TTimbreVector;
+  const AOriginal: TAdsr; out AFitted: TAdsr): Boolean;
 function BlendTimbreVectors(const AVectors: array of TTimbreVector;
   const AWeights: array of Double): TTimbreVector;
 function BlendPercussionAuxSignatures(const ASigs: array of TPercussionAuxSignature;
@@ -301,6 +289,34 @@ begin
   else if AValue < AMin then Result := AMin
   else if AValue > AMax then Result := AMax
   else Result := AValue;
+end;
+
+function FitInstrumentEnvelope(const AObserved, ACatalog: TTimbreVector;
+  const AOriginal: TAdsr; out AFitted: TAdsr): Boolean;
+var
+  LRiseDifference: Double;
+  LRatio: Double;
+begin
+  Result := False;
+  AFitted := AOriginal;
+  if not AObserved.Valid or not ACatalog.Valid or
+     (AObserved.EnergyRms <= 0) or (ACatalog.EnergyRms <= 0) or
+     (AObserved.AttackSharp01 <= ACatalog.AttackSharp01) or
+     (AObserved.SustainRatio01 >= ACatalog.SustainRatio01) or
+     (ACatalog.SustainRatio01 <= 0) or (AOriginal.SustainLevel <= 0) then Exit;
+
+  { ExtractTimbreVectorFromMono expresses rise over 140 ms and averages
+    retained amplitude 140..260 ms after the peak. Scale the original
+    sustain and tail by that relative amplitude, with at most a 6 dB
+    reduction. Keep the attack peak and the performer's gate intact. }
+  LRiseDifference := 0.14 * (AObserved.AttackSharp01 - ACatalog.AttackSharp01);
+  LRatio := Max(0.5, AObserved.SustainRatio01 / ACatalog.SustainRatio01);
+  AFitted.AttackSeconds := Max(AOriginal.AttackSeconds * LRatio,
+    AOriginal.AttackSeconds - LRiseDifference);
+  AFitted.DecaySeconds := AOriginal.DecaySeconds * LRatio;
+  AFitted.SustainLevel := AOriginal.SustainLevel * LRatio;
+  AFitted.ReleaseSeconds := AOriginal.ReleaseSeconds * LRatio;
+  Result := True;
 end;
 
 function SolveAdaptiveTimbreTransfer(const ASourceVec, ACatalogVec: TTimbreVector;
@@ -610,11 +626,11 @@ begin
   LHop := LFftSize div 4;
   if (ASampleRate < 8000) or (LTotal < LFftSize) then Exit;
 
-  LBinHz := Double(ASampleRate) / Double(LFftSize);
+  LBinHz := ToFloat64(ASampleRate) / ToFloat64(LFftSize);
   LMinBin := Max(1, Round(ALowHz / LBinHz));
   LMaxBin := Min((LFftSize div 2) - 1, Round(Min(AHighHz, ASampleRate * 0.45) / LBinHz));
   if LMaxBin <= LMinBin + 2 then Exit;
-  LParsevalNorm := Double(LFftSize) * Double(LFftSize) * 0.375;
+  LParsevalNorm := ToFloat64(LFftSize) * ToFloat64(LFftSize) * 0.375;
   { Measure spectral grit over a fixed physical presence band (500..3400 Hz on
     mid/high/full bands, or upper half of low bass bands <= 1100 Hz) so wider
     upper bands (e.g. up to 8500 Hz) never dilute guitar/amp grit with empty
@@ -643,10 +659,10 @@ begin
   LFrames := 1 + (LTotal - LFftSize) div LHop;
   if LFrames > 220 then LFrames := 220;
   if LTotal > LFftSize + (LFrames - 1) * LHop then
-    LStrideSamples := Double(LTotal - LFftSize) / Double(Max(1, LFrames - 1))
+    LStrideSamples := ToFloat64(LTotal - LFftSize) / ToFloat64(Max(1, LFrames - 1))
   else
-    LStrideSamples := Double(LHop);
-  LStepSec := Max(0.002, LStrideSamples / Double(ASampleRate));
+    LStrideSamples := ToFloat64(LHop);
+  LStepSec := Max(0.002, LStrideSamples / ToFloat64(ASampleRate));
   SetLength(LFrameRms, LFrames);
   SetLength(LFrameCent, LFrames);
   SetLength(LRe, LFftSize);
@@ -668,7 +684,7 @@ begin
 
   for F := 0 to LFrames - 1 do
   begin
-    I := Round(Double(F) * LStrideSamples);
+    I := Round(ToFloat64(F) * LStrideSamples);
     if I > LTotal - LFftSize then I := LTotal - LFftSize;
     LFrameRms[F] := 0.0;
     LRawSq := 0.0;
@@ -678,7 +694,7 @@ begin
       LIm[B] := 0.0;
       LRawSq := LRawSq + AMono[I + B] * AMono[I + B];
     end;
-    if (LRawSq / Double(LFftSize)) < 1e-10 then
+    if (LRawSq / ToFloat64(LFftSize)) < 1e-10 then
     begin
       LFrameCent[F] := 0.0;
       Continue;
@@ -751,13 +767,13 @@ begin
     LSpreadAcc := LSpreadAcc + Clamp01(Sqrt(LSpreadNum / LMagSum) / 1.45) * LW;
 
     { 3. Spectral flatness (breath/noise vs pure harmonics) }
-    LDev := Exp(LLogSum / Double(LMaxBin - LMinBin + 1)) / (LMagSum / Double(LMaxBin - LMinBin + 1));
+    LDev := Exp(LLogSum / ToFloat64(LMaxBin - LMinBin + 1)) / (LMagSum / ToFloat64(LMaxBin - LMinBin + 1));
     LFlatAcc := LFlatAcc + Clamp01(Power(Max(0.0, LDev), 0.38)) * LW;
 
     { 4. Estimate lowest significant fundamental near peak (handles strong 2nd/3rd harmonics) }
     for H := 3 downto 2 do
     begin
-      LHarmBin := Round((LF0Hz / Double(H)) / LBinHz);
+      LHarmBin := Round((LF0Hz / ToFloat64(H)) / LBinHz);
       if (LHarmBin >= LMinBin) and (LHarmBin <= LMaxBin) then
       begin
         if LMag[LHarmBin] >= LPeakMag * 0.24 then
@@ -777,7 +793,7 @@ begin
     LEvenE := 0.0;
     for H := 1 to 8 do
     begin
-      LHarmBin := Round((LF0Hz * Double(H)) / LBinHz);
+      LHarmBin := Round((LF0Hz * ToFloat64(H)) / LBinHz);
       if (LHarmBin < LMinBin) or (LHarmBin > LMaxBin) then Continue;
       LMagVal := LMag[LHarmBin];
       if (LHarmBin - 1 >= LMinBin) and (LMag[LHarmBin - 1] > LMagVal) then LMagVal := LMag[LHarmBin - 1];
@@ -866,7 +882,7 @@ begin
   end;
 
   Result.Valid := True;
-  Result.EnergyRms := Sqrt(LGlobalMeanSq / Double(Max(1, LFrames)));
+  Result.EnergyRms := Sqrt(LGlobalMeanSq / ToFloat64(Max(1, LFrames)));
   Result.Centroid01 := LCentAcc / LWSum;
   Result.Spread01 := LSpreadAcc / LWSum;
   Result.Flatness01 := LFlatAcc / LWSum;
@@ -911,7 +927,7 @@ begin
         Break;
       end;
     LRiseFrames := Max(0, LIdx90 - LIdx10);
-    LAtkAcc := LAtkAcc + Clamp01(1.0 - (Double(LRiseFrames) * LStepSec) / 0.14);
+    LAtkAcc := LAtkAcc + Clamp01(1.0 - (ToFloat64(LRiseFrames) * LStepSec) / 0.14);
 
     LSustLocalSum := 0.0;
     LSustLocalCnt := 0.0;
@@ -928,8 +944,8 @@ begin
   end;
   if LPeakCount > 0 then
   begin
-    Result.AttackSharp01 := LAtkAcc / Double(LPeakCount);
-    Result.SustainRatio01 := LSustAcc / Double(LPeakCount);
+    Result.AttackSharp01 := LAtkAcc / ToFloat64(LPeakCount);
+    Result.SustainRatio01 := LSustAcc / ToFloat64(LPeakCount);
   end
   else
   begin
@@ -981,7 +997,7 @@ begin
   if (ASampleRate < 8000) or (LTotal < LFftSize) then Exit;
 
   LHalf := LFftSize div 2;
-  LBinHz := Double(ASampleRate) / Double(LFftSize);
+  LBinHz := ToFloat64(ASampleRate) / ToFloat64(LFftSize);
   SetLength(LHann, LFftSize);
   for I := 0 to LFftSize - 1 do
     LHann[I] := PeriodicHannWeight(I, LFftSize);
@@ -1007,7 +1023,7 @@ begin
   begin
     I := F * LHop;
     if LTotal > LFftSize + (LFrames - 1) * LHop then
-      I := Round(Double(F) * Double(LTotal - LFftSize) / Double(Max(1, LFrames - 1)));
+      I := Round(ToFloat64(F) * ToFloat64(LTotal - LFftSize) / ToFloat64(Max(1, LFrames - 1)));
     LRms := 0.0;
     for B := 0 to LFftSize - 1 do
     begin
@@ -1015,7 +1031,7 @@ begin
       LIm[B] := 0.0;
       LRms := LRms + AMono[I + B] * AMono[I + B];
     end;
-    LRms := Sqrt(LRms / Double(LFftSize));
+    LRms := Sqrt(LRms / ToFloat64(LFftSize));
     if LRms > LPeakRms then LPeakRms := LRms;
     if LRms < 1e-4 then Continue;
 
@@ -1214,19 +1230,19 @@ begin
       begin
         LDrive := 2.4;
         LAsym := 0.12;
-        LCabA := 1.0 - Exp(-2.0 * Pi * 2400.0 / Double(FingerprintSampleRate));
+        LCabA := 1.0 - Exp(-2.0 * Pi * 2400.0 / ToFloat64(FingerprintSampleRate));
       end
       else if ARecipe.Id = 'fuzz-guitar' then
       begin
         LDrive := 4.8;
         LAsym := 0.20;
-        LCabA := 1.0 - Exp(-2.0 * Pi * 4200.0 / Double(FingerprintSampleRate));
+        LCabA := 1.0 - Exp(-2.0 * Pi * 4200.0 / ToFloat64(FingerprintSampleRate));
       end
       else
       begin
         LDrive := 3.2;
         LAsym := 0.14;
-        LCabA := 1.0 - Exp(-2.0 * Pi * 3800.0 / Double(FingerprintSampleRate));
+        LCabA := 1.0 - Exp(-2.0 * Pi * 3800.0 / ToFloat64(FingerprintSampleRate));
       end;
       LAsymBias := PortableTanh(LAsym);
       LLp1 := 0.0;
@@ -1424,6 +1440,7 @@ var
   LMinDist, LTemp, LSumExp, LDist: Double;
   LMixDensity, LGlobalDrive, LBandDrive, LPure01, LSynth01, LAmbient01, LClassPen: Double;
   LEffObs: TTimbreVector;
+  LSoftTonal: Double;
 begin
   Result := nil;
   if not AObserved.Valid then Exit;
@@ -1437,6 +1454,7 @@ begin
   LPure01 := 0.5;
   LSynth01 := 0.0;
   LAmbient01 := 0.0;
+  LSoftTonal := 0.0;
   LEffObs := AObserved;
   if AContext.Valid then
   begin
@@ -1458,8 +1476,14 @@ begin
       0.52 * AContext.HarmonicPurity01 +
       0.28 * AContext.DynamicRange01 +
       0.20 * (1.0 - AContext.Grit01));
+    { A dark, pitched sustain is a poor indicator of an electronic bass
+      oscillator. Require low-band modulation before counting bass weight. }
+    LSoftTonal := Clamp01((AContext.HarmonicPurity01 - 0.40) / 0.35) *
+      (1.0 - AContext.Brightness01) * (1.0 - AContext.DrumPresence01) *
+      AContext.AttackSoftness01;
     LSynth01 := Clamp01(
-      0.46 * Clamp01((AContext.SubWeight01 - 0.42) / 0.30) +
+      0.46 * Clamp01((AContext.SubWeight01 - 0.42) / 0.30) *
+        Clamp01(Max(AContext.SubBeatDrive01, AContext.DrumPresence01) / 0.30) +
       0.28 * Clamp01((AContext.SubBeatDrive01 - 0.18) / 0.42) +
       0.16 * Clamp01((0.58 - AContext.HarmonicPurity01) / 0.35) +
       0.10 * Clamp01((0.16 - AContext.CymbalWash01) / 0.16)) *
@@ -1532,7 +1556,22 @@ begin
         electronic/sub bass over acoustic slap/picked basses. }
       if (ARole = irBass) and (LSynth01 > 0.45) and (LFps[I].MixClass <> imcElectronicSynth) then
         LClassPen := LClassPen + 0.18 * (LSynth01 - 0.32);
-      LDist := LDist + LClassPen;
+      { In a sparse, dark mix the measured noise and modulation floors
+        are useful upper bounds on individual voices. A penetrating or
+        strongly beating voice cannot hide behind other parts here. }
+      LClassPen := LClassPen + LSoftTonal * (
+        Max(0.0, LFps[I].Vector.Grit01 - AObserved.Grit01) +
+        0.7 * Max(0.0, LFps[I].Vector.ModDepth01 - AObserved.ModDepth01) +
+        0.6 * Max(0.0, LFps[I].Vector.Centroid01 - AObserved.Centroid01) +
+        Max(0.0, LFps[I].Vector.SustainRatio01 - AObserved.SustainRatio01 +
+          IfThen(ARole = irBass, 0.0, AContext.SpaceTail01 * AObserved.AttackSharp01 * 0.65)));
+      { Fast pulses with short, distinct attacks need space before the
+        following onset. Long sustained leads can mask those gaps. }
+      if ARole = irLead then
+        LClassPen := LClassPen + 0.24 * AContext.SubBeatDrive01 *
+          AContext.Pluckiness01 * Max(0.0, LFps[I].Vector.SustainRatio01 -
+          AObserved.SustainRatio01);
+      LDist := Max(0.0, LDist + LClassPen);
     end
     else
       LDist := TimbreVectorDistance(AObserved, LFps[I].Vector, ARole = irPercussive);

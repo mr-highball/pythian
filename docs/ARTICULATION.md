@@ -1,7 +1,6 @@
 # Output articulation on explicit musical clocks
 
-[Home](../README.md) · [MIDI timing](MIDI.md) · [Joint learning](JOINT.md) ·
-[Architecture](ARCHITECTURE.md) · [Work](WORK.md)
+[Home](../README.md) · [MIDI timing](MIDI.md) · [Joint learning](JOINT.md) · [Architecture](ARCHITECTURE.md)
 
 ## Scope and signal contract
 
@@ -85,7 +84,7 @@ rendering allocation. Invalid input raises `EAudio`; borrowed state is unchanged
 
 ## Native workflow and metadata
 
-The [native tool](../tools/pythian.articulate.lpr) accepts:
+The native tool accepts:
 
 ```text
 pythian.articulate INPUT.wav OUTPUT.wav grid MICROSECONDS_PER_QUARTER GRID_TICKS PATTERN [ATTACK_FRAMES RELEASE_FRAMES]

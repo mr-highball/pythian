@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.types;
 
@@ -29,7 +12,7 @@ unit pythian.phys.types;
 interface
 
 uses
-  pythian.audio;
+  pythian.audio, pythian.music.articulation;
 
 const
   PhysicalModelVersion = 1;
@@ -258,6 +241,9 @@ type
     Enabled: Boolean;
     PreampStages: Integer;        { 1..4 cascaded 12AX7 Koren triode stages }
     InputGainDb: Double;          { Preamp drive (dB) }
+    BrightBypassGain: Double;     { Additional treble feed around the input pad }
+    PickDynamics: Double;         { 0..1 pickup envelope in the physical fuzz rig }
+    FuzzInputOhm: Double;        { Full-wet pedal input resistance. Zero selects a buffered input. }
     FuzzPedalAmount: Double;      { 0..1 Big Muff / Fuzz Face front-end }
     FuzzAsymmetry: Double;        { Even vs odd transistor/diode clip bias }
     CathodeBiasShift: Double;     { Dynamic cathode bypass bias-shift depth (0..1) }
@@ -325,6 +311,8 @@ type
     FretIndex: Double;            { Continuous fret coordinate (0 = open) }
     SlideFromFret: Double;        { < 0 none; >= 0 smooth physical finger slide from fret }
     SlideDurationSec: Double;     { Slide travel time in seconds }
+    HasPitchMotion: Boolean;
+    PitchCents: TMusicPitchCurve;
     BendSemitones: Double;        { Initial bend offset in semitones }
     TargetBendSemitones: Double;  { Peak bend target in semitones }
     BendStartFrac: Double;        { Fraction of note duration when bend begins }
@@ -339,11 +327,20 @@ type
     PalmMuteAmount: Double;       { 0 = open ring, 1 = tight chug mute }
     BowForceN: Double;            { Bowed normal force (N) }
     BowVelocityMs: Double;        { Bowed speed (+ down-bow, - up-bow, m/s) }
-    PhraseFinal: Boolean;         { [v54-SYN-01] True when note ends into open phrase breath (>=280ms) -> gentle ring-out }
+    PreparePickFrames: Integer;   { Contact before the next same-string pick, in output frames }
+    MuteAtEnd: Boolean;           { Release into an adjacent pick on another string }
+    PhraseFinal: Boolean;         { [v54-SYN-01] Allow natural ring-out at the end of the part }
   end;
   TStringGestureEvents = array of TStringGestureEvent;
 
   { Complete physical luthiery + signal-chain blueprint for one instrument rig }
+  { Relative note times in a cropped performance still refer to the
+    original take. A zero-initialized clock preserves sequential noise. }
+  TPhysicalPickClock = record
+    ByFrame: Boolean;
+    Origin: Int64;
+  end;
+
   TPhysicalRigProfile = record
     Kind: TPhysicalInstrumentKind;
     ExciterFamily: TPhysicalExciterFamily;
@@ -359,6 +356,10 @@ type
     Hammer: THammerSpec;
     SectionPlayerCount: Integer;  { 1 = solo instrument; 2..8 = distinct multi-player section }
     SectionSpread: Double;        { 3D stereo stage spread for multi-player sections }
+    PickSeparation: Double;       { 0..1 preparation on repeated fretted picks }
+    PickClock: TPhysicalPickClock;
+    DoubleTrack: Double;          { Second electric guitar relative to the first, 0..1 }
+    DirectLowMix: Double;         { 0..1 parallel low-passed pickup feed after the cabinet }
     OutputTrimGain: Double;       { Calibrated nominal level into Pythian TBusGraph }
   end;
 
@@ -390,10 +391,14 @@ function MakeStringSpec(const AOpenMidi: Integer; const ALengthM,
   const AEnableTorsion: Boolean = False; const AIsSympathetic: Boolean = False;
   const ACourseGroup: Integer = -1; const ADetuneCents: Double = 0.0;
   const AMaxFret: Integer = 22): TStringSpec;
+function IsPhysicalPickSeparationKind(const AKind: TPhysicalInstrumentKind): Boolean;
+function IsPhysicalElectricGuitar(const AKind: TPhysicalInstrumentKind): Boolean;
 function TryMapRecipeIdToPhysicalKind(const ARecipeId: String;
   out AKind: TPhysicalInstrumentKind): Boolean;
 function DefaultPhysicalRigProfile(const AKind: TPhysicalInstrumentKind;
   const AQuality: TPhysicalQualityTier = pqtStudio): TPhysicalRigProfile;
+function PhysicalDirectLowMix(const AProfile: TPhysicalRigProfile): Double;
+function PhysicalPedalLoadOhm(const AAmp: TTubeAmpSpec): Double;
 procedure AdaptPhysicalRigProfile(var AProfile: TPhysicalRigProfile;
   const ABrightness01, AGuitarFuzz01, AHarmonicGrit01, ASubWeight01,
   AAttackSharp01, ASpaceTail01, AStereoWidth01, ADynamicRange01: Double);
@@ -411,6 +416,25 @@ begin
   if X < 0.0 then Result := 0.0
   else if X > 1.0 then Result := 1.0
   else Result := X;
+end;
+
+function PhysicalPedalLoadOhm(const AAmp: TTubeAmpSpec): Double;
+begin
+  { The dry branch is buffered. Fade the parallel input conductance
+    with the engaged portion of the fuzz path, matching its bypass. }
+  Result := 0.0;
+  if AAmp.Enabled and (AAmp.FuzzPedalAmount > 0.002) and (AAmp.FuzzInputOhm > 0.0) then
+    Result := AAmp.FuzzInputOhm / Min(1.0, AAmp.FuzzPedalAmount);
+end;
+
+function PhysicalDirectLowMix(const AProfile: TPhysicalRigProfile): Double;
+begin
+  Result := 0.0;
+  if AProfile.Pickup.Enabled and (AProfile.Pickup.Kind <> pkNone) and
+    AProfile.Amp.Enabled and AProfile.Speaker.Enabled and
+    (AProfile.Speaker.Kind <> ckNone) and
+    (AProfile.Speaker.MicOnAxisMix + AProfile.Speaker.MicOffAxisMix > 0) then
+    Result := Clamp01(AProfile.DirectLowMix);
 end;
 
 function LerpD(const A, B, T: Double): Double; inline;
@@ -486,6 +510,20 @@ begin
   Result.CoupledCourseGroup := ACourseGroup;
   Result.DetuneCents := ADetuneCents;
   Result.MaxFret := AMaxFret;
+end;
+
+function IsPhysicalPickSeparationKind(const AKind: TPhysicalInstrumentKind): Boolean;
+begin
+  { Resonant bodies need a different contact model. For now use only
+    the solid-body players with repeated picked articulations. }
+  Result := AKind in [pikElectricGuitarClean, pikElectricGuitarCrunch,
+    pikElectricGuitarFuzz, pikElectricBassPicked];
+end;
+
+function IsPhysicalElectricGuitar(const AKind: TPhysicalInstrumentKind): Boolean;
+begin
+  Result := AKind in [pikElectricGuitarClean, pikElectricGuitarCrunch,
+    pikElectricGuitarFuzz, pikHollowbodyJazzGuitar];
 end;
 
 function TryMapRecipeIdToPhysicalKind(const ARecipeId: String;
@@ -614,7 +652,10 @@ begin
   Result.Quality := AQuality;
   Result.ExciterFamily := pefPlucked;
   Result.SectionPlayerCount := 1;
-  Result.SectionSpread := 0.0;
+  if IsPhysicalElectricGuitar(AKind) then
+    Result.SectionSpread := 0.60
+  else
+    Result.SectionSpread := 0.0;
   Result.OutputTrimGain := 1.0;
 
   case AKind of
@@ -683,7 +724,10 @@ begin
     pikElectricGuitarCrunch:
       begin
         Result.Caption := 'Physical Les Paul Crunch Rhythm Guitar';
-        InitElectricGuitarStrings(Result.Strings, 0.62865, 0.30, 0.00009);
+        { A low wound string already loses treble faster than a plain
+          string at the same frequency. Keep the upper partials alive
+          during a hold. The left hand damps the actual gaps. }
+        InitElectricGuitarStrings(Result.Strings, 0.62865, 1.12, 0.00029);
         Result.Fretboard := DefaultFretboard(True, 22, 0.52, 1.80);
         Result.Body.Enabled := True;
         Result.Body.Kind := bkSolidMahogany;
@@ -702,7 +746,7 @@ begin
         Result.Pickup.Kind := pkHumbuckerPAF;
         Result.Pickup.PositionFromBridgeM := 0.046; { Bridge PAF humbucker }
         Result.Pickup.SecondPositionFromBridgeM := 0.152;
-        Result.Pickup.SecondPickupMix := 0.18;
+        Result.Pickup.SecondPickupMix := 0.06;
         Result.Pickup.CoilSpacingM := 0.0190;
         Result.Pickup.ApertureWidthM := 0.0068;
         Result.Pickup.StringHeightM := 0.0022;
@@ -718,13 +762,14 @@ begin
 
         Result.Amp.Enabled := True;
         Result.Amp.PreampStages := 3;
-        Result.Amp.InputGainDb := 14.0;
+        Result.Amp.InputGainDb := 6.0;
+        Result.Amp.BrightBypassGain := 1.85;
         Result.Amp.FuzzPedalAmount := 0.06;
         Result.Amp.FuzzAsymmetry := 0.32;
         Result.Amp.CathodeBiasShift := 0.52;
         Result.Amp.CathodeTimeMs := 52.0;
-        Result.Amp.ToneBass := 0.52; Result.Amp.ToneMid := 0.62; Result.Amp.ToneTreble := 0.64;
-        Result.Amp.PowerAmpDrive := 0.54;
+        Result.Amp.ToneBass := 0.52; Result.Amp.ToneMid := 0.20; Result.Amp.ToneTreble := 0.74;
+        Result.Amp.PowerAmpDrive := 0.34;
         Result.Amp.SupplySagAmount := 0.36;
         Result.Amp.TransformerHysteresis := 0.38;
         Result.Amp.PresenceAmount := 0.58;
@@ -745,7 +790,7 @@ begin
     pikElectricGuitarFuzz:
       begin
         Result.Caption := 'Physical Neck-Humbucker Stoner/Tube Fuzz Lead Guitar';
-        InitElectricGuitarStrings(Result.Strings, 0.62865, 0.25, 0.00009);
+        InitElectricGuitarStrings(Result.Strings, 0.62865, 0.90, 0.00022);
         Result.Fretboard := DefaultFretboard(True, 22, 0.55, 1.85);
         Result.Body.Enabled := True;
         Result.Body.Kind := bkSolidMahogany;
@@ -764,7 +809,7 @@ begin
         Result.Pickup.Kind := pkHumbuckerPAF;
         Result.Pickup.PositionFromBridgeM := 0.148; { Warm singing neck humbucker }
         Result.Pickup.SecondPositionFromBridgeM := 0.048;
-        Result.Pickup.SecondPickupMix := 0.24;
+        Result.Pickup.SecondPickupMix := 0.68;
         Result.Pickup.CoilSpacingM := 0.0195;
         Result.Pickup.ApertureWidthM := 0.0072;
         Result.Pickup.StringHeightM := 0.0020;
@@ -780,13 +825,17 @@ begin
 
         Result.Amp.Enabled := True;
         Result.Amp.PreampStages := 3;
-        Result.Amp.InputGainDb := 14.5;
+        Result.Amp.InputGainDb := 7.0;
+        Result.Amp.BrightBypassGain := 1.55;
+        Result.OutputTrimGain := 1.18;
+        Result.Amp.FuzzInputOhm := 56000.0;
         Result.Amp.FuzzPedalAmount := 0.32;
+        Result.Amp.PickDynamics := 1.0;
         Result.Amp.FuzzAsymmetry := 0.40;
         Result.Amp.CathodeBiasShift := 0.60;
         Result.Amp.CathodeTimeMs := 58.0;
-        Result.Amp.ToneBass := 0.54; Result.Amp.ToneMid := 0.64; Result.Amp.ToneTreble := 0.66;
-        Result.Amp.PowerAmpDrive := 0.54;
+        Result.Amp.ToneBass := 0.54; Result.Amp.ToneMid := 0.32; Result.Amp.ToneTreble := 0.76;
+        Result.Amp.PowerAmpDrive := 0.38;
         Result.Amp.SupplySagAmount := 0.42;
         Result.Amp.TransformerHysteresis := 0.40;
         Result.Amp.PresenceAmount := 0.60;
@@ -874,6 +923,8 @@ begin
           Result.Caption := 'Physical Fingered P-Bass Electric Bass';
         if AKind = pikElectricBassFingered then
           InitElectricBassStrings(Result.Strings, 0.8636, 0.44, 0.00022)
+        else if AKind = pikElectricBassPicked then
+          InitElectricBassStrings(Result.Strings, 0.8636, 0.94, 0.0016)
         else
           InitElectricBassStrings(Result.Strings, 0.8636, 0.38, 0.00013);
         if AKind = pikElectricBassSlap then
@@ -930,7 +981,8 @@ begin
         Result.Amp.PreampStages := 2;
         if AKind = pikElectricBassPicked then
         begin
-          Result.Amp.InputGainDb := 12.5;
+          Result.DirectLowMix := 0.46;
+          Result.Amp.InputGainDb := 8.5;
           Result.Amp.FuzzPedalAmount := 0.16;
           Result.Amp.PowerAmpDrive := 0.48;
           Result.Amp.SupplySagAmount := 0.34;
@@ -1480,6 +1532,9 @@ begin
   LAtt := Clamp01(AAttackSharp01);
   LSpace := Clamp01(ASpaceTail01);
   LWidth := Clamp01(AStereoWidth01);
+  { The mix describes the space available. Player count is an explicit choice. }
+  if IsPhysicalElectricGuitar(AProfile.Kind) then
+    AProfile.SectionSpread := LWidth;
   LDyn := Clamp01(ADynamicRange01);
 
   { String viscoelastic damping scales inversely with measured brightness & space tail }

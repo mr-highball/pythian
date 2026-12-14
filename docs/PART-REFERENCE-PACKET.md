@@ -1,7 +1,6 @@
 # Using the external part-reference packet
 
-[Evaluation](PART-EVALUATION.md) · [Preparation](PART-PREPARATION.md) ·
-[File operator](EVALUATION-OPERATOR.md) · [Task](TODO/DONE/NS-3_parts_01.md)
+[Evaluation](PART-EVALUATION.md) · [Preparation](PART-PREPARATION.md) · [File operator](EVALUATION-OPERATOR.md)
 
 The two-family packet combines bounded WAV sources, source-local annotations,
 explicit unknowns and reproducible native scoring cases. It supplies reference

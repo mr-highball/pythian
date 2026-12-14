@@ -1,25 +1,8 @@
 <!--
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 -->
 <!doctype html>
 <html lang="en">
@@ -28,7 +11,7 @@ SOFTWARE.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage, Styles &amp; Open Mic</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=66">
+  <link rel="stylesheet" href="studio.css?v=116">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -197,12 +180,12 @@ SOFTWARE.
     </defs>
   </svg>
 
-  <!-- Clean Single-Row App Header (3 Focused Tabs: Samples -> Stage -> Styles) -->
+  <!-- Navigation and the shared listening level. -->
   <header class="app-bar" role="banner">
     <div class="app-bar-left">
       <div class="brand-mark" aria-hidden="true">Ψ</div>
       <div class="brand-copy">
-        <span class="brand-title">PYTHIAN</span>
+        <span class="brand-title">Pythian</span>
         <span id="server-pill" class="sr-only">Local</span>
       </div>
     </div>
@@ -227,14 +210,53 @@ SOFTWARE.
       </button>
     </nav>
 
-    <button id="btn-open-collab-modal" type="button" class="collab-hdr-pill" aria-pressed="false" title="Multi-Collaborator MCP Mode &amp; Review Center">
+    <div class="app-bar-right">
+      <div id="monitor-home">
+        <div id="studio-monitor" class="monitor-volume" role="group" aria-label="Listening volume" title="Playback only. Saved mixes keep their levels.">
+          <button id="btn-monitor-mute" class="monitor-mute" type="button" aria-label="Mute playback" aria-pressed="false" title="Mute playback">
+            <svg class="ico" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 9h4l5-4v14l-5-4H3z"/>
+              <path class="monitor-waves" d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
+              <path class="monitor-cross" d="m16 9 6 6m-6 0 6-6"/>
+            </svg>
+          </button>
+          <input type="range" id="monitor-volume" min="0" max="100" step="1" value="100" aria-label="Playback volume">
+          <output id="monitor-value" for="monitor-volume">100%</output>
+        </div>
+      </div>
+    <button type="button" class="runs-toggle" id="btn-studio-runs" aria-haspopup="dialog" aria-controls="studio-runs">
+      <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-activity"/></svg>
+      Runs <span id="runs-count" aria-live="polite" hidden></span>
+    </button>
+    <button id="btn-open-collab-modal" aria-label="Collaboration" type="button" class="collab-hdr-pill" aria-pressed="false" title="Multi-Collaborator MCP Mode &amp; Review Center">
       <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-collab"/></svg>
       <span id="collab-pill-label">Collab</span>
       <span id="collab-pill-badge" class="collab-pill-badge" hidden>0</span>
     </button>
+    </div>
   </header>
 
+  <dialog id="studio-runs" aria-labelledby="runs-title">
+    <div class="runs-cap">
+      <h2 id="runs-title">Generations</h2>
+      <form method="dialog"><button type="submit" class="btn" autofocus>Close</button></form>
+    </div>
+    <div id="runs-list"></div>
+    <div class="runs-foot">
+      <span>Open a take paused. Retry creates a new run.</span>
+      <button id="runs-activity" type="button" class="btn">Full history</button>
+    </div>
+  </dialog>
+
   <main class="workspace">
+    <div id="workspace-offline" hidden>
+      <span role="status">Connection lost. Keep this tab open to retain your edits.</span>
+      <button type="button" class="mini-btn" id="workspace-retry">Reconnect</button>
+    </div>
+    <div id="audition-error" role="alert" hidden>
+      <span id="audition-error-text"></span>
+      <button type="button" class="mini-btn" id="audition-error-close">Dismiss</button>
+    </div>
     <!-- Global LAN Key Bar (hidden unless keyed LAN requires unlock) -->
     <div id="lan-key-bar" class="lan-key-bar card" hidden>
       <input id="lan-key-input" type="password" placeholder="Enter LAN access key (from catalog .access-key)" autocomplete="off">
@@ -266,7 +288,8 @@ SOFTWARE.
         </div>
         <div class="global-job-head-actions">
           <span id="global-job-slots-pill" class="queue-slots-pill" hidden>2 parallel workers</span>
-          <button id="btn-global-open-activity" type="button" class="mini-btn" title="Open full Worker Job History">Activity</button>
+          <button id="btn-job-detail" type="button" class="mini-btn" aria-controls="global-job-queue" aria-expanded="false">Details</button>
+          <button id="btn-global-open-activity" type="button" class="mini-btn" title="Open run history">History</button>
           <button id="btn-cancel-learn" type="button" class="btn btn-danger" hidden>
             <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-stop"/></svg> Cancel
           </button>
@@ -281,7 +304,7 @@ SOFTWARE.
       <div class="learn-topbar">
         <div>
           <h2 class="section-heading">Samples</h2>
-          <p class="muted">Upload recordings, organize clips under parent tracks, audition cleanly, and slice regions with touch handles.</p>
+          <p class="muted">Learn from a full recording or slice out a phrase.</p>
         </div>
         <div class="learn-top-actions">
           <button id="btn-open-upload-modal" type="button" class="btn btn-primary">
@@ -297,7 +320,7 @@ SOFTWARE.
       </div>
 
       <!-- Slim one-line hint shown instead of an empty Clip Slicer until a recording is chosen -->
-      <div id="slicer-empty-tip" class="slicer-empty-tip" hidden>
+      <div id="slicer-empty-tip" class="sr-only" hidden>
         <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-scissors"/></svg>
         <span>Tap any recording below to open it in the <strong>Clip Slicer</strong>, or press <strong>▶</strong> to preview it.</span>
       </div>
@@ -307,8 +330,8 @@ SOFTWARE.
         <div class="slicer-head-bar">
           <div class="slicer-head-info">
             <div class="slicer-title-row">
-              <h2 class="slicer-heading">Clip Slicer</h2>
-              <span id="slicer-title" class="accent-text slicer-track-chip">Select a recording</span>
+              <span class="slicer-heading">Selected recording</span>
+              <h2 id="slicer-title" class="slicer-track-chip">Select a recording</h2>
             </div>
             <p id="slicer-meta" class="muted slicer-meta-line">Drag the handles or tap the waveform to drop markers &amp; select any passage.</p>
           </div>
@@ -421,26 +444,25 @@ SOFTWARE.
           </div>
         </div>
 
-        <div class="slicer-action-bar">
-          <button id="btn-slicer-save-clip" type="button" class="btn btn-primary">
-            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"/></svg> Save Clip
+        <div class="clip-actions">
+          <button id="btn-slicer-learn-now" type="button" class="btn btn-primary"
+            aria-haspopup="dialog" aria-controls="learn-style-popover" aria-describedby="slicer-learn-settings-text">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> Learn selection
           </button>
-          <button id="btn-slicer-learn-now" type="button" class="btn btn-accent">
-            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> Quick Learn Slice
+          <button id="btn-slicer-save-clip" type="button" class="btn">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-save"/></svg> Save clip
           </button>
-          <button id="btn-slicer-xray" type="button" class="btn" title="Inspect what Pythian's DSP learner extracts from this slice (key, beat grid, HPSS split, notes, drums)">
-            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-scan"/></svg> X-Ray Slice
+          <button id="btn-slicer-xray" type="button" class="btn" title="Inspect the notes, beat grid and instruments in this selection">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-scan"/></svg> Inspect
           </button>
-          <button id="btn-slicer-learn-settings" type="button" class="settings-chip" title="Quick Learn uses these Output Length, WFC Seed and Palette settings from Styles › Bulk Learn — tap to change">
-            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg>
-            <span id="slicer-learn-settings-text">00:32 · seed 2026 · Auto palette</span>
-          </button>
-          <button id="btn-slicer-add-clip" type="button" class="btn">
-            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg> Send to Styles
-          </button>
-          <button id="btn-slicer-add-whole" type="button" class="btn">
-            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-plus"/></svg> Whole Track to Styles
-          </button>
+          <details class="clip-to-style">
+            <summary>Add to Styles</summary>
+            <div>
+              <button id="btn-slicer-add-clip" type="button" class="btn">Selection</button>
+              <button id="btn-slicer-add-whole" type="button" class="btn">Whole recording</button>
+            </div>
+          </details>
+          <span id="slicer-learn-settings-text"></span>
         </div>
 
         <div id="slicer-status-row" class="slicer-status-row" hidden>
@@ -455,8 +477,7 @@ SOFTWARE.
       <div id="samples-tree-card" class="card">
         <div class="card-head samples-tree-head">
           <div>
-            <h2>Source Media &amp; Clips</h2>
-            <p class="muted">Expand any source recording to play, edit, learn, or clean up its sliced clips.</p>
+            <h2>Library</h2>
           </div>
           <div class="samples-tree-badges">
             <span id="library-count" class="badge">0 sources</span>
@@ -519,6 +540,49 @@ SOFTWARE.
 
         <!-- Active Music Library -->
         <div id="learn-result-box" class="stage-library-shell" hidden>
+          <section class="listening-seat" id="stage-listen" aria-label="Current take" hidden>
+            <div class="seat-info">
+              <div class="seat-kicker">On stage <span id="seat-position"></span></div>
+              <h2 id="seat-title"></h2>
+              <div id="seat-detail"></div>
+              <p id="seat-draft-question" class="listen-prompt" hidden></p>
+              <div id="seat-audition" hidden>
+                <div id="seat-audition-part"></div>
+                <p id="seat-question"></p>
+                <div class="seat-audition-tools">
+                  <button id="seat-recue" type="button" class="mini-btn">Reset to shared take</button>
+                  <details>
+                    <summary>Audio details</summary>
+                    <div id="seat-receipt"></div>
+                  </details>
+                </div>
+              </div>
+              <div class="seat-actions">
+                <button type="button" id="seat-review" class="btn btn-primary" aria-controls="studio-tools-drawer">
+                  <svg class="ico" aria-hidden="true"><use href="#ico-check"/></svg> Review
+                </button>
+                <button id="seat-compare" type="button" class="btn" aria-controls="studio-tools-drawer">Compare &amp; loop</button>
+              </div>
+            </div>
+            <div id="seat-score" hidden>
+              <div class="seat-caption">Performed attacks <span>Select a part to solo</span></div>
+              <div class="seat-timeline">
+                <div class="seat-parts" role="group" aria-label="Solo a part or select again to hear the mix">
+                  <button type="button" class="part-play-btn lane-0" data-part="0" aria-pressed="false">Bass</button>
+                  <button type="button" class="part-play-btn lane-1" data-part="1" aria-pressed="false">Chords</button>
+                  <button type="button" class="part-play-btn lane-2" data-part="2" aria-pressed="false">Lead</button>
+                  <button type="button" class="part-play-btn lane-3" data-part="3" aria-pressed="false">Kick</button>
+                  <button type="button" class="part-play-btn lane-4" data-part="4" aria-pressed="false">Snare</button>
+                  <button type="button" class="part-play-btn lane-5" data-part="5" aria-pressed="false">Hat</button>
+                </div>
+                <div class="seat-plot">
+                  <div id="seat-range" aria-hidden="true" hidden></div>
+                  <div id="seat-notes"></div>
+                  <input type="range" id="seat-cursor" min="0" max="10000" value="0" aria-label="Seek in the performed score">
+                </div>
+              </div>
+            </div>
+          </section>
           <div class="player-topbar">
             <div class="player-search-wrap">
               <svg class="ico ico-sm player-search-ico" aria-hidden="true"><use href="#ico-scan"/></svg>
@@ -528,17 +592,13 @@ SOFTWARE.
               </button>
             </div>
             <div class="player-topbar-actions">
-              <button id="btn-player-filters-toggle" type="button" class="btn player-filters-toggle" aria-expanded="false" aria-controls="player-filter-bar" title="Show fit &amp; date filters">
-                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg>
-                <span>Filters</span>
-              </button>
               <button id="btn-new-album" type="button" class="btn btn-accent">
                 <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-folder-plus"/></svg>
-                <span>New Album</span>
+                <span>New album</span>
               </button>
               <button id="btn-stage-open-inpaint" type="button" class="btn btn-primary" title="Open Multi-Track Guided Inpaint Studio with 3D Voxel Graph and Git-Blame History">
                 <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-brush"/></svg>
-                <span>Inpaint Studio</span>
+                <span>Edit parts</span>
               </button>
               <button type="button" class="btn" data-stage-mode="sandbox" title="Open interactive 3D WFC Sandbox">
                 <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
@@ -549,29 +609,46 @@ SOFTWARE.
 
           <div id="player-filter-bar" class="player-filter-bar">
             <div class="shelf-pills" role="tablist" aria-label="Library view">
-              <button type="button" class="shelf-pill active" data-shelf="all" role="tab" aria-selected="true">All Albums</button>
-              <button type="button" class="shelf-pill" data-shelf="tags" role="tab" aria-selected="false">By Tag / Genre</button>
-              <button type="button" class="shelf-pill" data-shelf="custom" role="tab" aria-selected="false">Custom Albums</button>
-              <button type="button" class="shelf-pill" data-shelf="tracks" role="tab" aria-selected="false">All Tracks</button>
+              <button type="button" class="shelf-pill active" data-shelf="tracks" role="tab" aria-selected="true">All Tracks</button>
+              <button type="button" class="shelf-pill" data-shelf="all" role="tab" aria-selected="false" tabindex="-1">All Albums</button>
+              <button type="button" class="shelf-pill" data-shelf="tags" role="tab" aria-selected="false" tabindex="-1">By Tag<span> / Genre</span></button>
+              <button type="button" class="shelf-pill" data-shelf="custom" role="tab" aria-selected="false" tabindex="-1">Custom<span> Albums</span></button>
             </div>
-            <div class="fit-filter-pills" role="group" aria-label="Filter by style fit">
-              <button type="button" class="fit-filter-pill active" data-player-fit="">Any Fit</button>
-              <button type="button" class="fit-filter-pill" data-player-fit="fits">Fits</button>
-              <button type="button" class="fit-filter-pill" data-player-fit="close">Close</button>
-              <button type="button" class="fit-filter-pill" data-player-fit="unreviewed">Unreviewed</button>
+            <div class="player-filter-controls">
+              <button id="btn-player-filters-toggle" type="button" class="btn player-filters-toggle" aria-expanded="false" aria-controls="player-filter-options">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg>
+                Filters
+                <span class="player-filter-count" aria-live="polite" aria-atomic="true"><span id="player-filter-count">0</span><span class="sr-only"> active</span></span>
+                <svg class="ico ico-sm player-filter-chevron" aria-hidden="true"><use href="#ico-chevron-down"/></svg>
+              </button>
+              <button id="btn-player-filters-clear" type="button" class="btn player-filters-clear" title="Clear date and fit filters and keep your search" hidden>Clear filters</button>
             </div>
-            <div class="date-filter-bar" role="group" aria-label="Filter by creation date">
-              <div class="date-filter-pills">
-                <button type="button" class="date-filter-pill active" data-player-date="">Any Date</button>
-                <button type="button" class="date-filter-pill" data-player-date="30m">Last 30m</button>
-                <button type="button" class="date-filter-pill" data-player-date="today">Today</button>
-                <button type="button" class="date-filter-pill" data-player-date="7d">7 Days</button>
+            <div id="player-filter-options" class="player-filter-options" hidden>
+              <div role="group" aria-labelledby="player-fit-label">
+                <span id="player-fit-label" class="player-filter-label">Style fit</span>
+                <div class="fit-filter-pills">
+                  <button type="button" class="fit-filter-pill" data-player-fit="" aria-pressed="true">Any fit</button>
+                  <button type="button" class="fit-filter-pill" data-player-fit="fits" aria-pressed="false">Fits</button>
+                  <button type="button" class="fit-filter-pill" data-player-fit="close" aria-pressed="false">Close</button>
+                  <button type="button" class="fit-filter-pill" data-player-fit="unreviewed" aria-pressed="false">Unreviewed</button>
+                </div>
               </div>
-              <div class="date-picker-wrap">
-                <input id="player-date-input" class="date-picker-input" type="date" aria-label="Filter by specific creation date" title="Filter tracks by specific creation date">
-                <button id="btn-player-date-clear" type="button" class="date-clear-btn" aria-label="Clear date filter" hidden>
-                  <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
-                </button>
+              <div role="group" aria-labelledby="player-date-label">
+                <span id="player-date-label" class="player-filter-label">Created</span>
+                <div class="date-filter-bar">
+                  <div class="date-filter-pills">
+                    <button type="button" class="date-filter-pill" data-player-date="" aria-pressed="true">Any date</button>
+                    <button type="button" class="date-filter-pill" data-player-date="30m" aria-pressed="false">Last 30 min</button>
+                    <button type="button" class="date-filter-pill" data-player-date="today" aria-pressed="false">Today</button>
+                    <button type="button" class="date-filter-pill" data-player-date="7d" aria-pressed="false">Last 7 days</button>
+                  </div>
+                  <div class="date-picker-wrap">
+                    <input id="player-date-input" class="date-picker-input" type="date" aria-label="Specific creation date">
+                    <button id="btn-player-date-clear" type="button" class="date-clear-btn" aria-label="Clear date filter" hidden>
+                      <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -728,13 +805,17 @@ SOFTWARE.
 
         <div class="stage-mode-bar">
           <div class="segmented-group" role="tablist" aria-label="Song Studio view">
+            <button type="button" class="seg-btn" data-graph-mode="mixer" role="tab" aria-selected="false">
+              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg>
+              <span>Mixer</span>
+            </button>
             <button type="button" class="seg-btn" data-graph-mode="inpaint" role="tab" aria-selected="false">
               <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-brush"/></svg>
               <span>Guided Inpaint</span>
             </button>
             <button type="button" class="seg-btn active" data-graph-mode="xray" role="tab" aria-selected="true">
               <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-activity"/></svg>
-              <span>Song WFC X-Ray &amp; Style Blender</span>
+              <span>X-Ray &amp; Blend</span>
             </button>
             <button type="button" class="seg-btn" data-graph-mode="lattice" role="tab" aria-selected="false">
               <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-layers"/></svg>
@@ -769,8 +850,8 @@ SOFTWARE.
 
           <!-- Multi-Track DAW Explorer & Live 6-Stem Mixer -->
           <div class="card inpaint-daw-card">
-            <div class="inpaint-toolbar">
-              <div class="inpaint-transport-group" role="group" aria-label="Multi-track transport">
+            <div class="inpaint-toolbar" id="inp-toolbar">
+              <div class="inpaint-transport-group" id="inp-transport" role="group" aria-label="Multi-track transport">
                 <button id="btn-inp-play" type="button" class="btn btn-primary btn-sm">
                   <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-play"/></svg> Play
                 </button>
@@ -805,6 +886,21 @@ SOFTWARE.
               </div>
             </div>
 
+            <div class="mixer-only" id="mixer-loop" hidden>
+              <span id="mixer-loop-range"></span>
+              <button type="button" id="btn-mixer-loop-clear" class="mini-btn" title="Clear the loop in Mixer and the player">Clear loop</button>
+            </div>
+            <div class="mixer-only mixer-summary" id="mixer-summary">
+              <label for="mixer-seek" id="mixer-seek-time">00:00.0</label>
+              <input type="range" id="mixer-seek" min="0" max="1000" value="0" aria-label="Mixer playback position">
+            </div>
+            <div class="mixer-only mixer-balance" id="mixer-balance">
+              <button type="button" id="btn-mixer-compare" class="mini-btn" disabled aria-describedby="mixer-tip" title="Compare your faders with the original stem levels. Mute and solo stay on.">Hear take levels</button>
+              <button type="button" id="btn-mixer-reset" class="mini-btn" title="Restore the original stem levels and clear mute and solo">Reset mix</button>
+              <label class="mixer-memory"><input type="checkbox" id="mixer-remember" disabled>Remember on this device</label>
+            </div>
+            <p class="mixer-only listen-prompt" id="mixer-question" hidden></p>
+            <div class="mixer-only mixer-tip" id="mixer-tip" role="status">Preview only · M mutes a part, S solos it. Your saved mix stays the same.</div>
             <!-- Full-Song Overview Minimap -->
             <div class="inpaint-minimap-wrap" title="Click or drag minimap to pan zoomed timeline">
               <canvas id="inpaint-minimap-canvas" class="inpaint-minimap-canvas" height="28" aria-label="Full song overview minimap"></canvas>
@@ -1060,10 +1156,10 @@ SOFTWARE.
           <div id="xray-phys-card" class="card slicer-card" hidden>
             <div class="card-head">
               <div>
-                <h2>Physical Simulation Engine</h2>
-                <p id="xray-phys-summary" class="muted">Pure-Pascal SAV stiff strings, WDF tube amps, coupled drum membranes, B20 bronze cymbals, WDF analog 808 circuits &amp; biomechanical kinematics.</p>
+                <h2>Modeled instruments</h2>
+                <p id="xray-phys-summary" class="muted"></p>
               </div>
-              <span id="xray-phys-badge" class="badge">Studio 96 kHz</span>
+              <span id="xray-phys-badge" class="badge"></span>
             </div>
             <div id="xray-phys-rows" class="xray-adapt-rows"></div>
           </div>
@@ -1084,16 +1180,21 @@ SOFTWARE.
           <div id="xray-prod-card" class="card slicer-card" hidden>
             <div class="card-head">
               <div>
-                <h2>Linked WFC Production &amp; Orchestration Graph (Graph 2 + Graph 4)</h2>
-                <p id="xray-prod-summary" class="muted">11-pass bar-level WFC (arc → tex → feel → fx → drum → pat → voic → bass → harm → lead → perc) linked to Graph 4's 2D 8×4 rhythm lattice. Tap any bar or instrument chip to pin constraints.</p>
+                <h2>Arrange by bar</h2>
+                <p class="muted">Select a bar to inspect the rhythm or pin a choice for the next solve.</p>
               </div>
-              <span id="xray-prod-badge" class="badge">11-Pass WFC</span>
+              <span id="xray-prod-badge" class="badge"></span>
             </div>
-            <div id="xray-prod-arc-flow" class="xray-prod-arc-flow"></div>
-            <div id="xray-prod-feel-flow" class="xray-prod-arc-flow xray-prod-feel-flow" hidden></div>
-            <div id="xray-prod-fx-flow" class="xray-prod-arc-flow xray-prod-flow xray-prod-fx-flow" hidden></div>
-            <div id="xray-prod-rhythm-flow" class="xray-prod-arc-flow" hidden></div>
             <div id="xray-prod-bars" class="xray-prod-bars"></div>
+            <details class="bar-passes">
+              <summary>WFC passes and timing</summary>
+              <p id="xray-prod-shape" class="muted"></p>
+              <p id="xray-prod-summary" class="muted"></p>
+              <div id="xray-prod-arc-flow" class="xray-prod-arc-flow"></div>
+              <div id="xray-prod-feel-flow" class="xray-prod-arc-flow xray-prod-feel-flow" hidden></div>
+              <div id="xray-prod-fx-flow" class="xray-prod-arc-flow xray-prod-flow xray-prod-fx-flow" hidden></div>
+              <div id="xray-prod-rhythm-flow" class="xray-prod-arc-flow" hidden></div>
+            </details>
           </div>
 
           <!-- Learned / Blended WFC Orchestration Neighbor Graph (Passes 7-10) -->
@@ -1114,13 +1215,17 @@ SOFTWARE.
           <div id="xray-phrase-card" class="card slicer-card" hidden>
             <div class="card-head">
               <div>
-                <h2>Linked Melodic Motif &amp; Phrase Graph (Graph 3)</h2>
-                <p id="xray-phrase-summary" class="muted">3-pass multi-resolution WFC (bar_context[@1] → phrase_role[@2] → contour_density[@2]). Tap any phrase to pin a role.</p>
+                <h2>Melody and backing</h2>
+                <div id="xray-opening" class="opening-score" hidden></div>
+                <p id="xray-phrase-summary" class="muted">Inspect the melody and backing in each phrase.</p>
               </div>
-              <span id="xray-phrase-badge" class="badge">3-Pass Linked WFC</span>
+              <span id="xray-phrase-badge" class="badge">Phrase WFC</span>
             </div>
-            <div id="xray-phrase-flow" class="xray-prod-arc-flow"></div>
-            <div id="xray-mined-motifs" class="xray-mined-motifs" hidden></div>
+            <details class="phrase-details">
+              <summary>Phrase graph and learned motifs</summary>
+              <div id="xray-phrase-flow" class="xray-prod-arc-flow"></div>
+              <div id="xray-mined-motifs" class="xray-mined-motifs" hidden></div>
+            </details>
             <div id="xray-phrase-cells" class="xray-phrase-grid"></div>
           </div>
 
@@ -1129,7 +1234,7 @@ SOFTWARE.
             <div class="card-head">
               <div>
                 <h2>Steer Multi-Graph Solve &amp; Style Graph Blender</h2>
-                <p id="mg-pins-summary" class="muted">Tap bars in Graph 2, phrases in Graph 3, tune DSP overrides, or blend learned style graphs from other tracks onto this song's Graph 1 harmony.</p>
+                <p id="mg-pins-summary" class="muted">Choose a bar or phrase to edit the next solve. You can also adjust the sound or blend a saved style.</p>
               </div>
               <span id="mg-pins-badge" class="badge">0 pins</span>
             </div>
@@ -1155,8 +1260,15 @@ SOFTWARE.
               </label>
             </div>
 
+            <div id="mg-compare" class="mg-compare" hidden>
+              <button type="button" class="btn" id="btn-mg-reuse" hidden>Reuse take seed</button>
+              <label id="mg-keep-wrap" class="fx-toggle" hidden>
+                <input type="checkbox" id="mg-keep-players" checked>
+                <span id="mg-keep-caption">Keep saved synthesis settings</span>
+              </label>
+            </div>
             <div class="xray-mg-controls">
-              <label class="field"><span>Multi-Graph Seed</span><input id="mg-seed" type="number" min="1" max="9999999" value="2027"></label>
+              <label class="field"><span>Seed for next solve</span><input id="mg-seed" type="number" min="1" max="2147483647" value="2027"></label>
               <label class="field">
                 <span>Orchestration Mode</span>
                 <select id="mg-orch-mode">
@@ -1195,17 +1307,25 @@ SOFTWARE.
           <div id="regen-card" class="card">
             <div class="card-head">
               <div>
-                <h2>Re-Solve Notes Through Learned Graph (No Re-Learning)</h2>
-                <p class="muted">Select which parts to re-solve with WFC while untouched stems (like drums) remain bit-exact.</p>
+                <h2>Try a variation</h2>
+                <p class="muted">WFC uses the saved musical choices to make a new take. Your original stays available.</p>
               </div>
-              <span class="badge">instrumental_regenerate</span>
+              <span class="badge">WFC</span>
             </div>
+            <div id="regen-scope" hidden>
+              <strong id="regen-hook-title" aria-live="polite"></strong>
+              <p class="muted">Only the lead changes in this passage. The new notes can depart from the original figure.</p>
+              <button type="button" class="btn btn-sm" id="regen-reset-scope">Use whole take</button>
+            </div>
+            <div id="regen-parts">
+            <p class="muted">Whole take · choose parts to regenerate</p>
             <div class="regen-checks">
               <label class="fx-toggle"><input id="regen-p0" type="checkbox"> <span>Bass</span></label>
               <label class="fx-toggle"><input id="regen-p1" type="checkbox"> <span>Chords</span></label>
               <label class="fx-toggle"><input id="regen-p2" type="checkbox" checked> <span>Lead</span></label>
               <label class="fx-toggle"><input id="regen-harmony" type="checkbox"> <span>Re-solve Harmony</span></label>
               <label class="fx-toggle"><input id="regen-rhythm" type="checkbox"> <span>Re-solve Rhythm</span></label>
+            </div>
             </div>
             <div class="slicer-form-grid">
               <label class="field"><span>Lead Min MIDI (0–127)</span><input id="regen-min-pitch" type="number" min="0" max="127" value="0"></label>
@@ -1214,7 +1334,7 @@ SOFTWARE.
             </div>
             <div class="slicer-action-bar">
               <button id="btn-regen-passage" type="button" class="btn btn-primary">
-                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> Re-Solve Selected Parts
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg> <span id="regen-label">Regenerate selected parts</span>
               </button>
             </div>
           </div>
@@ -1475,28 +1595,27 @@ SOFTWARE.
       <div id="synth-sub-bulk" class="stage-panel active">
         <div class="bulk-styles-grid">
           <!-- Left: Samples & Clips Multi-Source Picker -->
-          <div class="card">
+          <div class="card bulk-picker-card">
             <div class="card-head">
               <div>
-                <h2>1. Choose Source Songs &amp; Clips</h2>
-                <p class="muted">Pick any mix of full recordings and sliced clips from your Samples catalog.</p>
+                <h2 id="bulk-source-title">1. Choose songs or clips</h2>
               </div>
               <div class="graph-actions">
-                <button id="btn-bulk-select-all" type="button" class="btn btn-sm">Select Visible Clips</button>
-                <button id="btn-bulk-clear-all" type="button" class="btn btn-sm">Clear</button>
+                <button id="btn-bulk-select-all" type="button" class="btn btn-sm" disabled>Add matching clips</button>
+                <button id="btn-bulk-clear-all" type="button" class="btn btn-sm" disabled>Clear selection</button>
               </div>
             </div>
 
             <div class="samples-filter-bar">
               <div class="player-search-wrap">
                 <svg class="ico ico-sm player-search-ico" aria-hidden="true"><use href="#ico-scan"/></svg>
-                <input id="bulk-picker-search" type="search" placeholder="Filter songs, clips, collections…" aria-label="Filter bulk learning sources" autocomplete="off">
+                <input id="bulk-picker-search" type="search" placeholder="Find a song, clip or collection" aria-label="Find a song, clip or collection" autocomplete="off">
               </div>
               <div id="bulk-picker-collections" class="samples-collection-chips"></div>
             </div>
 
-            <div id="bulk-source-picker" class="samples-tree-list bulk-picker-list">
-              <p class="muted">Loading Samples catalog…</p>
+            <div id="bulk-source-picker" class="samples-tree-list bulk-picker-list" role="region" aria-labelledby="bulk-source-title" tabindex="0">
+              <p class="muted">Loading songs and clips…</p>
             </div>
           </div>
 
@@ -1504,50 +1623,40 @@ SOFTWARE.
           <div class="card bulk-author-card">
             <div class="card-head">
               <div>
-                <h2>2. Author &amp; Learn Style</h2>
-                <p class="muted">Dial source influence weights, pick unified vs. batch mode, and train new WFC style graphs.</p>
+                <h2>2. Learn a style</h2>
               </div>
-              <span id="bulk-selected-count" class="badge">0 selected</span>
+              <span id="bulk-selected-count" class="badge" role="status" aria-atomic="true">0 selected</span>
             </div>
 
             <div class="bulk-form-stack">
-              <label class="field">
-                <span>Style Name / Genre Tag</span>
-                <input id="bulk-style-name" type="text" maxlength="80" placeholder="e.g. Desert Stoner Doom, Solo Romantic Piano, Lo-Fi Rain">
-              </label>
-
               <div class="bulk-mode-group" role="radiogroup" aria-label="Learning mode">
                 <label class="bulk-mode-card">
                   <input id="bulk-mode-unified" type="radio" name="bulk-learn-mode" value="unified" checked>
-                  <div>
-                    <strong>Unified Multi-Source Style</strong>
-                    <span>Combines all selected songs &amp; clips into one weighted WFC style graph</span>
-                  </div>
+                  <strong>Combine into one style</strong>
                 </label>
                 <label class="bulk-mode-card">
                   <input id="bulk-mode-batch" type="radio" name="bulk-learn-mode" value="batch">
-                  <div>
-                    <strong>Batch Learn Separately</strong>
-                    <span>Queues an independent style job for each checked clip or song</span>
-                  </div>
+                  <strong>One style per source</strong>
                 </label>
               </div>
 
               <div class="bulk-basket-wrap">
                 <div class="bulk-basket-head">
-                  <span class="field-k">Selected Training Sources &amp; Influence</span>
+                  <span id="bulk-basket-title" class="field-k">Source weights</span>
                 </div>
-                <div id="bulk-basket-list" class="bulk-basket-list">
-                  <p class="muted">Check full songs or sliced clips on the left to build your style training set.</p>
+                <div id="bulk-basket-list" class="bulk-basket-list" role="group" aria-labelledby="bulk-basket-title">
+                  <p class="muted">Select a full song or a clip to get started.</p>
                 </div>
               </div>
 
-              <div class="slicer-form-grid">
+              <div class="slicer-form-grid bulk-output">
                 <label class="field">
-                  <span>Output Length (Streams up to 24h)</span>
+                  <span>Output length</span>
                   <select id="learn-duration">
-                    <option value="32" selected>32s (Quick preview)</option>
+                    <option value="32" selected>32 sec preview</option>
                     <option value="60">1 min</option>
+                    <option value="75">1 min 15 sec</option>
+                    <option value="90">1 min 30 sec</option>
                     <option value="180">3 min</option>
                     <option value="600">10 min</option>
                     <option value="1800">30 min (Streaming)</option>
@@ -1556,118 +1665,129 @@ SOFTWARE.
                     <option value="14400">4 hours (Streaming)</option>
                     <option value="36000">10 hours (Streaming)</option>
                     <option value="86400">24 hours (Streaming)</option>
-                    <option value="custom">Custom (MM:SS or HH:MM:SS)…</option>
+                    <option value="custom">Custom…</option>
                   </select>
                 </label>
-                <label id="learn-duration-custom-wrap" class="field" hidden>
-                  <span>Custom Duration</span>
-                  <input id="learn-duration-custom" type="text" maxlength="16" placeholder="e.g. 10:00, 10h, or 10:00:00" value="10:00">
-                </label>
                 <label class="field">
-                  <span>WFC Seed</span>
+                  <span>Seed</span>
                   <input id="bulk-seed" type="number" min="1" max="9999999" value="2026">
                 </label>
-                <label class="field field-wide evo-slider-field">
-                  <span class="evo-slider-head"><span>WFC Evolution (Multi-Scale Hole Inpainting)</span><strong id="bulk-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong></span>
-                  <input id="bulk-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="WFC Evolution steps (0 to 10)">
-                </label>
-                <div id="bulk-adapt-box" class="learn-pop-adapt-box field-wide">
-                  <div class="evo-slider-head">
-                    <label class="learn-pop-adapt-toggle" for="bulk-adapt-enabled">
-                      <input id="bulk-adapt-enabled" type="checkbox">
-                      <span>Adaptive Timbre</span>
-                      <span class="learn-pop-exp-pill">Experimental</span>
-                    </label>
-                    <strong id="bulk-adapt-label" class="evo-slider-badge">Off</strong>
-                  </div>
-                  <div id="bulk-adapt-slider-wrap" class="learn-pop-adapt-slider-wrap" hidden>
-                    <input id="bulk-adapt-pct" type="range" min="0" max="100" step="5" value="55" aria-label="Bulk Learn adaptive timbre alignment percentage (0 to 100%)">
-                    <p class="learn-pop-adapt-note">Solves per-instrument class residual A<sub>k</sub>·X + β<sub>k</sub> (formants, 2× odd/even grit &amp; envelope-coupled fuzz/air quirks) across multi-track styles and applies first before all effects.</p>
-                  </div>
-                </div>
-                <label class="field field-wide">
-                  <span>Instrument Palette (Authored Starting Ensembles · Auto uses Pure-DSP)</span>
-                  <select id="learn-sound-palette">
-                    <option value="auto" selected>Auto · Measure from Audio (Experimental · Recommended)</option>
-                  </select>
+                <label id="learn-duration-custom-wrap" class="field field-wide" hidden>
+                  <span>Custom length (MM:SS or HH:MM:SS)</span>
+                  <input id="learn-duration-custom" type="text" maxlength="16" placeholder="10:00" value="10:00">
                 </label>
                 <label class="field field-wide">
-                  <span>Percussion Kit (Auto matches Audio &amp; Ensemble)</span>
-                  <select id="learn-drum-kit">
-                    <option value="auto" selected>Auto · Match Audio &amp; Palette</option>
-                  </select>
+                  <span>Style name (optional)</span>
+                  <input id="bulk-style-name" type="text" maxlength="80" placeholder="Use the source name">
                 </label>
-                <label class="field">
-                  <span>Orchestration Mode (Experimental)</span>
-                  <select id="learn-orch-mode">
-                    <option value="auto" selected>Auto · Dynamic WFC on Auto/Blends</option>
-                    <option value="dynamic">Always Dynamic Multi-Instrument WFC</option>
-                    <option value="lock_trio">Lock Single Trio (Fixed Palette)</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>Auxiliary Percussion (Learned from Audio)</span>
-                  <select id="learn-aux-perc">
-                    <option value="auto" selected>Auto · Learned from Source Audio</option>
-                    <option value="none">None (Core Kick / Snare / Hat)</option>
-                    <option value="cowbell">Cowbell (Metallic Rock / Latin)</option>
-                    <option value="clave">Wood Clave (Hardwood Pulse)</option>
-                    <option value="shaker">Shaker (Maraca / Caxixi)</option>
-                    <option value="tambourine">Tambourine (Bright Jingle)</option>
-                    <option value="hand_bell">Hand Bell / Agogô (Bronze Bell)</option>
-                    <option value="woodblock">Woodblock (Crisp Tick)</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>Vocal Separation (Experimental · Mid/Side DSP)</span>
-                  <select id="bulk-vocal-mode">
-                    <option value="include" selected>Include in Lead &amp; Harmony (Default)</option>
-                    <option value="remove">Remove Vocals (Pure Instrumental)</option>
-                    <option value="split">Split to Dedicated Vocal Track</option>
-                  </select>
-                </label>
-                <label class="field">
-                  <span>Vocal Guide Voice (when Split)</span>
-                  <select id="bulk-vocal-guide">
-                    <option value="vocal-guide-ooh" selected>Guide Vocal · Warm Ooh</option>
-                    <option value="vocal-guide-aah">Guide Vocal · Open Aah</option>
-                    <option value="electric-piano">Electric Piano Guide</option>
-                    <option value="off">Silent · Blueprint Only</option>
-                  </select>
-                </label>
-                <label class="field field-wide">
-                  <span>Start from Saved Style (Optional · applies prior WFC graphs before learning)</span>
-                  <select id="bulk-base-style">
-                    <option value="">None · Learn fresh from selected audio only</option>
-                  </select>
-                </label>
-                <label id="bulk-base-weight-wrap" class="field field-wide" hidden>
-                  <span>Prior Style vs Audio Balance (<strong id="bulk-base-weight-label">50% Style · 50% Audio</strong>)</span>
-                  <input id="bulk-base-weight" type="range" min="10" max="90" step="10" value="50">
-                </label>
-                <div id="bulk-parent-adapt-row" class="learn-pop-parent-adapt field-wide" hidden title="Read-only: shows whether the selected parent style was learned with Adaptive Timbre">
-                  <div class="learn-pop-weight-head">
-                    <label class="learn-pop-parent-adapt-toggle">
-                      <input id="bulk-parent-adapt-chk" type="checkbox" disabled>
-                      <span>Parent Style Adaptive Timbre</span>
-                    </label>
-                    <strong id="bulk-parent-adapt-badge" class="evo-slider-badge is-muted">Off</strong>
-                  </div>
-                  <p id="bulk-parent-adapt-hint" class="learn-pop-parent-adapt-hint" hidden></p>
-                </div>
               </div>
 
-              <label class="fx-toggle">
-                <input id="bulk-auto-save-style" type="checkbox" checked>
-                <span>Automatically save completed style into Saved Styles library</span>
-              </label>
-
-              <div class="slicer-action-bar">
-                <button id="btn-bulk-learn-start" type="button" class="btn btn-primary btn-lg">
+              <div class="slicer-action-bar bulk-run">
+                <label class="fx-toggle">
+                  <input id="bulk-auto-save-style" type="checkbox" checked>
+                  <span>Save style automatically</span>
+                </label>
+                <button id="btn-bulk-learn-start" type="button" class="btn btn-primary btn-lg" disabled>
                   <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
-                  <span id="bulk-learn-cta-text">Learn Style</span>
+                  <span id="bulk-learn-cta-text">Learn and generate</span>
                 </button>
               </div>
+              <p class="muted bulk-opening-hint">For a single song, choose <strong>Learn</strong> in Samples, then <strong>Opening and guitar replies</strong>.</p>
+
+              <details class="bulk-advanced">
+                <summary>Sound, routing and WFC evolution</summary>
+                <div class="slicer-form-grid">
+                  <label class="field field-wide">
+                    <span>Instrument palette</span>
+                    <select id="learn-sound-palette" aria-describedby="bulk-palette-note">
+                      <option value="auto" selected>Auto · Estimate from audio</option>
+                    </select>
+                    <small id="bulk-palette-note">Choose an authored palette or let Auto estimate one from the audio (Experimental).</small>
+                  </label>
+                  <label class="field field-wide">
+                    <span>Drum kit</span>
+                    <select id="learn-drum-kit">
+                      <option value="auto" selected>Auto · Match recording and palette</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Orchestration (Experimental)</span>
+                    <select id="learn-orch-mode">
+                      <option value="auto" selected>Auto · Vary for blends and automatic palettes</option>
+                      <option value="dynamic">Let WFC vary instruments</option>
+                      <option value="lock_trio">Keep a fixed trio</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Extra percussion</span>
+                    <select id="learn-aux-perc">
+                      <option value="auto" selected>Auto · Learn from audio</option>
+                      <option value="none">None · Kick, snare and hi-hat only</option>
+                      <option value="cowbell">Cowbell</option>
+                      <option value="clave">Wood clave</option>
+                      <option value="shaker">Shaker</option>
+                      <option value="tambourine">Tambourine</option>
+                      <option value="hand_bell">Hand bell / agogô</option>
+                      <option value="woodblock">Woodblock</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Vocal routing (Experimental)</span>
+                    <select id="bulk-vocal-mode">
+                      <option value="include" selected>Keep in lead and harmony</option>
+                      <option value="remove">Reduce vocals</option>
+                      <option value="split">Separate vocal track</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>Guide for a separate vocal track</span>
+                    <select id="bulk-vocal-guide">
+                      <option value="vocal-guide-ooh" selected>Warm ooh</option>
+                      <option value="vocal-guide-aah">Open aah</option>
+                      <option value="electric-piano">Electric piano</option>
+                      <option value="off">Silent guide</option>
+                    </select>
+                  </label>
+                  <label class="field field-wide evo-slider-field">
+                    <span class="evo-slider-head"><span>WFC evolution steps</span><strong id="bulk-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong></span>
+                    <input id="bulk-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="WFC evolution steps">
+                  </label>
+                  <div id="bulk-adapt-box" class="learn-pop-adapt-box field-wide">
+                    <div class="evo-slider-head">
+                      <label class="learn-pop-adapt-toggle" for="bulk-adapt-enabled">
+                        <input id="bulk-adapt-enabled" type="checkbox">
+                        <span>Adaptive timbre</span>
+                        <span class="learn-pop-exp-pill">Experimental</span>
+                      </label>
+                      <strong id="bulk-adapt-label" class="evo-slider-badge">Off</strong>
+                    </div>
+                    <div id="bulk-adapt-slider-wrap" class="learn-pop-adapt-slider-wrap" hidden>
+                      <input id="bulk-adapt-pct" type="range" min="0" max="100" step="5" value="55" aria-label="Adaptive timbre strength in percent">
+                      <p class="learn-pop-adapt-note">Adjust the tone of each instrument toward the recordings before applying effects.</p>
+                    </div>
+                  </div>
+                  <label class="field field-wide">
+                    <span>Start from a saved style (optional)</span>
+                    <select id="bulk-base-style">
+                      <option value="">None · Use only the selected audio</option>
+                    </select>
+                  </label>
+                  <label id="bulk-base-weight-wrap" class="field field-wide" hidden>
+                    <span>Balance <strong id="bulk-base-weight-label">50% Style · 50% Audio</strong></span>
+                    <input id="bulk-base-weight" type="range" min="10" max="90" step="10" value="50">
+                  </label>
+                  <div id="bulk-parent-adapt-row" class="learn-pop-parent-adapt field-wide" hidden>
+                    <div class="learn-pop-weight-head">
+                      <label class="learn-pop-parent-adapt-toggle">
+                        <input id="bulk-parent-adapt-chk" type="checkbox" disabled>
+                        <span>Adaptive timbre in the saved style</span>
+                      </label>
+                      <strong id="bulk-parent-adapt-badge" class="evo-slider-badge is-muted">Off</strong>
+                    </div>
+                    <p id="bulk-parent-adapt-hint" class="learn-pop-parent-adapt-hint" hidden></p>
+                  </div>
+                </div>
+              </details>
             </div>
           </div>
         </div>
@@ -1741,6 +1861,47 @@ SOFTWARE.
                   <p class="learn-pop-adapt-note">Applies per-instrument class A<sub>k</sub>·X + β<sub>k</sub> timbre alignment (with smooth live morphing across section voice switches) first before all effects on Generate &amp; Blend.</p>
                 </div>
               </div>
+              <details class="learn-pop-adapt-box opening-guide field-wide">
+                <summary>Opening and guitar replies · Experimental</summary>
+                <label class="learn-pop-field">Replies in learned phrases
+                  <select id="style-gen-replies">
+                    <option value="auto" selected>Let WFC use breaks and paired notes</option>
+                    <option value="single">Allow breaks with a solo lead</option>
+                    <option value="through">Keep the backing playing</option>
+                  </select>
+                </label>
+                <label><input type="checkbox" id="style-gen-hook"> Compose a new guitar hook</label>
+                <label><input type="checkbox" id="style-gen-figure" aria-describedby="style-gen-figure-note" autocomplete="off"> Require the focused rhythm to repeat</label>
+                <small id="style-gen-figure-note">Hard requirement · choose a source passage below and keep Learned Groove and Learned Motifs enabled. Match phrasing is optional.</small>
+                <div class="opening-range">
+                  <label>Source start (s)<input type="number" id="style-gen-start" min="0" max="2147483" value="0"></label>
+                  <label>Source end (s)<input type="number" id="style-gen-end" min="0" max="2147483" value="12"></label>
+                  <label>Hook returns<select id="style-gen-returns"><option value="auto">Let WFC decide</option><option value="vary">Vary if it returns</option><option value="off">Opening only</option><option value="pin">Require at bar</option><option value="vary-pin">Vary at bar</option></select></label>
+                  <label>Required bar (odd)<input id="style-gen-bar" type="number" min="3" step="2" value="9" disabled></label>
+                  <label>Phrase end<select id="style-gen-boundary"><option value="0">Let WFC decide</option><option value="2">2 eighths</option><option value="3">3 eighths</option><option value="4">4 eighths</option><option value="5">5 eighths</option><option value="6">6 eighths</option><option value="7">7 eighths</option><option value="8">8 eighths</option><option value="9">9 eighths</option><option value="10">10 eighths</option><option value="11">11 eighths</option><option value="12">12 eighths</option><option value="13">13 eighths</option><option value="14">14 eighths</option><option value="15">15 eighths</option><option value="16">16 eighths</option></select></label>
+                </div>
+                <small>A varied return prefers a different measured ending while preserving the hook timing. Without one, WFC can retain the hook or use its usual variation.</small>
+                <small>Favor picking and articulation from this passage in each recording. Set both times to zero for the whole recording.</small>
+                <label><input type="checkbox" id="style-gen-follow" checked> Prefer shared bass accents</label>
+                <div class="opening-range">
+                  <label>Lead pitch in each fragment
+                    <select id="style-gen-contour">
+                      <option value="free">Let WFC reshape the line</option>
+                      <option value="single">Follow the line solo</option>
+                      <option value="pairs" selected>Follow the line · allow pairs in breaks</option>
+                    </select>
+                  </label>
+                  <label>Backing breaks under the lead
+                    <select id="style-gen-breaks" aria-describedby="style-gen-breaks-note">
+                      <option value="off">Off</option>
+                      <option value="auto" selected>Let WFC choose</option>
+                      <option value="require">Require an observed break</option>
+                    </select>
+                  </label>
+                </div>
+                <small id="style-gen-breaks-note">A dip in low frequencies can suggest a break even while individual parts keep playing. If you require a break, WFC cannot compose the opening without at least one lead note with this evidence.</small>
+                <label><input type="checkbox" id="style-gen-wait" checked> Keep drums silent until the guitar phrase ends</label>
+              </details>
               <div class="learn-pop-adapt-box phys-sim-box field-wide">
                 <div class="learn-pop-weight-head phys-sim-head">
                   <label class="learn-pop-adapt-toggle" for="style-gen-phys-enabled">
@@ -1759,7 +1920,7 @@ SOFTWARE.
                 </div>
               </div>
               <details class="learn-pop-isolation field-wide">
-                <summary>Part &amp; Learned-Layer Isolation (Debug)</summary>
+                <summary>Parts, learned layers and phrasing</summary>
                 <div class="iso-section-label">Parts to Render</div>
                 <div class="reperf-parts-strip">
                   <label class="reperf-part-pill"><input id="style-part-0" type="checkbox" checked autocomplete="off"><span>Bass</span></label>
@@ -1769,12 +1930,17 @@ SOFTWARE.
                   <label class="reperf-part-pill"><input id="style-part-4" type="checkbox" checked autocomplete="off"><span>Snare</span></label>
                   <label class="reperf-part-pill"><input id="style-part-5" type="checkbox" checked autocomplete="off"><span>Hat</span></label>
                 </div>
-                <div class="iso-section-label">Learned Layers</div>
+                <div class="iso-section-label">Learned layers</div>
                 <div class="reperf-parts-strip">
                   <label class="reperf-part-pill"><input id="style-layer-harm-guard" type="checkbox" checked autocomplete="off"><span>Harmonic Guard</span></label>
                   <label class="reperf-part-pill"><input id="style-layer-groove" type="checkbox" checked autocomplete="off"><span>Learned Groove</span></label>
+                  <label class="reperf-part-pill" title="Experimental. Let WFC delay the bass, lead or drums when the recording builds from a quieter opening."><input id="style-layer-entries" type="checkbox" checked autocomplete="off"><span>Follow entrances</span></label>
                   <label class="reperf-part-pill"><input id="style-layer-motifs" type="checkbox" checked autocomplete="off"><span>Learned Motifs</span></label>
                   <label class="reperf-part-pill"><input id="style-layer-dyn-voices" type="checkbox" checked autocomplete="off"><span>Dynamic Voices</span></label>
+                </div>
+                <div class="phrase-match">
+                  <label class="reperf-part-pill"><input id="style-layer-match" aria-describedby="style-match-help" type="checkbox" autocomplete="off"><span>Match phrasing</span></label>
+                  <span id="style-match-help">Experimental · Match melodies to bass and drums across two bars. A focused opening can keep a repeated rhythm. Requires Learned Groove and Learned Motifs.</span>
                 </div>
               </details>
             </div>
@@ -1788,18 +1954,28 @@ SOFTWARE.
               <h2>Style Blender (A × B)</h2>
               <span class="badge">Multi-Pass WFC</span>
             </div>
-            <p class="muted" style="margin-bottom:10px">Tip: To apply blended learned styles onto another song's Graph 1 chords &amp; chorus, open any track's <strong>X-Ray</strong> tool in Stage.</p>
+            <p class="muted">Blend the musical ideas from two styles. Choose the tempo and starting sounds separately.</p>
             <div class="blend-controls">
               <label class="field"><span>Style A</span><select id="blend-style-a"></select></label>
               <label class="field"><span>Style B</span><select id="blend-style-b"></select></label>
               <label class="field field-wide">
-                <span>Mix Balance <strong id="blend-mix-val">50% A / 50% B</strong></span>
-                <input id="blend-mix" type="range" min="0" max="100" value="50">
+                <span>Musical influence <strong id="blend-mix-val">50% A / 50% B</strong></span>
+                <input id="blend-mix" type="range" min="0" max="100" step="5" value="50" aria-describedby="blend-preview">
               </label>
-              <label class="field field-wide">
-                <span>Sound &amp; FX Parent</span>
+              <label class="field">
+                <span>Tempo</span>
+                <select id="blend-tempo">
+                  <option value="weighted">Follow influence</option>
+                  <option value="a">Style A</option>
+                  <option value="b">Style B</option>
+                </select>
+                <strong id="blend-tempo-form" hidden>Style A · fixed form</strong>
+              </label>
+              <label class="field">
+                <span>Starting sounds &amp; FX</span>
                 <select id="blend-sound-parent"><option value="0">Style A</option><option value="1">Style B</option></select>
               </label>
+              <div id="blend-preview" class="muted field-wide" role="status"></div>
             </div>
             <button id="btn-blend-generate" type="button" class="btn btn-primary">
               <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg> Blend &amp; Synthesize
@@ -1971,14 +2147,8 @@ SOFTWARE.
             </div>
           </div>
 
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2>Worker Job History</h2>
-                <p class="muted">Filter your generated tracks by source style, clip, or fit verdict.</p>
-              </div>
-              <span id="jobs-count" class="badge">0 jobs</span>
-            </div>
+          <div class="card" id="jobs-history" tabindex="-1">
+            <div class="card-head"><h2>Run history</h2></div>
             <div class="jobs-filter-bar">
               <select id="jobs-filter-style" aria-label="Filter by style">
                 <option value="">All Styles</option>
@@ -1997,7 +2167,12 @@ SOFTWARE.
                 <option value="miss">Off-Style</option>
                 <option value="unreviewed">Unreviewed</option>
               </select>
-              <input id="jobs-filter-search" type="text" placeholder="Filter by clip, slice, or note…" aria-label="Search generations">
+              <input id="jobs-filter-search" type="text" placeholder="Search title, clip, note or job ID…" aria-label="Search generations">
+            </div>
+            <div class="jobs-pages">
+              <button type="button" class="btn" id="jobs-newer" disabled>Newer</button>
+              <span id="jobs-count" role="status">0 jobs</span>
+              <button type="button" class="btn" id="jobs-older" disabled>Older</button>
             </div>
             <div id="jobs-list" class="item-list">
               <p class="muted">No worker jobs recorded in this catalog.</p>
@@ -2243,9 +2418,9 @@ SOFTWARE.
                 </div>
               </div>
               <div class="openmic-chip-bar" id="openmic-lineup-presets">
-                <button type="button" class="openmic-chip" data-lineup="sol_bass">Sol Bass + Antigravity Band</button>
+                <button type="button" class="openmic-chip" data-lineup="split_band">Collaborator on bass, producer on band</button>
                 <button type="button" class="openmic-chip" data-lineup="all_open">All Open Jam</button>
-                <button type="button" class="openmic-chip" data-lineup="ag_solo">Antigravity Full Band</button>
+                <button type="button" class="openmic-chip" data-lineup="one_player">Producer plays all parts</button>
               </div>
               <div class="openmic-roles-grid">
                 <div class="openmic-role-row"><span>Bass</span><select id="om-role-agent-bass" class="om-agent-select" data-role="bass"></select><label><input id="om-role-req-bass" type="checkbox" checked> Req</label></div>
@@ -2363,51 +2538,50 @@ SOFTWARE.
               <strong id="tools-track-title">No track loaded</strong>
             </div>
             <div id="tools-track-sub" class="muted">Select a track to inspect stems, WFC X-Ray, and remix controls</div>
-            <span id="learn-result-id" class="tools-job-id" title="Job id">Ready</span>
           </div>
         </div>
+        <div id="monitor-tools"></div>
         <div class="tools-drawer-head-actions">
-          <button id="btn-tools-open-inpaint" type="button" class="btn btn-sm btn-primary" title="Open Multi-Track Guided Inpaint Studio">
-            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-brush"/></svg> Inpaint
-          </button>
-          <button id="btn-tools-open-xray" type="button" class="btn btn-sm btn-accent">
-            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-layers"/></svg> Full X-Ray
-          </button>
-          <button id="btn-close-tools" type="button" class="btn btn-sm">
+          <button id="btn-close-tools" type="button" aria-label="Close tools" class="btn btn-sm">
             <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-chevron-down"/></svg>
             <span>Hide</span>
           </button>
         </div>
       </div>
 
-      <div class="tools-subtab-bar" role="tablist" aria-label="Studio tools sections">
-        <button type="button" class="tool-tab-btn active" data-tool-tab="stems" role="tab" aria-selected="true">Stems &amp; A/B</button>
-        <button type="button" class="tool-tab-btn" data-tool-tab="master" role="tab" aria-selected="false">Master <span id="tool-master-badge" class="sub-badge" hidden>0</span></button>
-        <button type="button" class="tool-tab-btn" data-tool-tab="xray" role="tab" aria-selected="false">Score &amp; X-Ray</button>
-        <button type="button" class="tool-tab-btn" data-tool-tab="organize" role="tab" aria-selected="false">Rate &amp; Albums</button>
-        <button type="button" class="tool-tab-btn" data-tool-tab="remix" role="tab" aria-selected="false">Remix &amp; Save</button>
+      <div class="tools-subtab-bar" id="tools-subtabs" role="tablist" aria-label="Studio tools sections">
+        <button type="button" class="tool-tab-btn active" data-tool-tab="stems" role="tab" id="tool-tab-stems" aria-controls="tool-panel-stems" aria-selected="true">Stems</button>
+        <button type="button" class="tool-tab-btn" data-tool-tab="master" role="tab" id="tool-tab-master" aria-controls="tool-panel-master" aria-selected="false">Master <span id="tool-master-badge" class="sub-badge" hidden>0</span></button>
+        <button type="button" class="tool-tab-btn" data-tool-tab="xray" role="tab" id="tool-tab-xray" aria-controls="tool-panel-xray" aria-selected="false" title="Score and X-Ray">Score</button>
+        <button type="button" class="tool-tab-btn" data-tool-tab="organize" role="tab" id="tool-tab-organize" aria-controls="tool-panel-organize" aria-selected="false" title="Rate this take and manage albums">Review</button>
+        <button type="button" class="tool-tab-btn" data-tool-tab="remix" role="tab" id="tool-tab-remix" aria-controls="tool-panel-remix" aria-selected="false" title="Remix and save">Remix</button>
       </div>
 
       <div class="tools-drawer-body">
         <!-- TOOL TAB 1: STEMS & A/B COMPARE -->
-        <div id="tool-panel-stems" class="tool-panel active">
-          <div id="stage-provenance-bar" class="provenance-bar">
-            <span id="prov-style-badge" class="cat-badge">Unlabeled</span>
-            <span id="prov-source-text" class="prov-item">Source: —</span>
-            <span id="prov-slice-badge" class="badge" hidden>00:00-01:00</span>
-            <span id="prov-bpm-badge" class="badge">— BPM</span>
-            <span id="prov-learner-badge" class="badge learner-badge" hidden></span>
-            <span id="prov-date-badge" class="badge" hidden></span>
-            <span id="prov-fit-pill" class="fit-pill fit-unreviewed">Unreviewed</span>
+        <div id="tool-panel-stems" role="tabpanel" aria-labelledby="tool-tab-stems" class="tool-panel active">
+          <p class="listen-prompt" id="compare-question" hidden></p>
+          <div class="take-pair" role="group" aria-label="Compare two takes">
+            <div class="take-pin">
+              <button type="button" id="pin-A" class="pin-pick"><b>A</b><span><strong id="pin-A-title">Pin this take</strong><small id="pin-A-cue"></small></span></button>
+              <button type="button" id="pin-A-clear" class="pin-clear" aria-label="Clear A" hidden>×</button>
+            </div>
+            <div class="take-pin">
+              <button type="button" id="pin-B" class="pin-pick"><b>B</b><span><strong id="pin-B-title">Pin this take</strong><small id="pin-B-cue"></small></span></button>
+              <button type="button" id="pin-B-clear" class="pin-clear" aria-label="Clear B" hidden>×</button>
+            </div>
+            <div class="pin-options">
+              <button type="button" class="mini-btn" id="pin-link" aria-pressed="false" aria-describedby="pin-note" hidden>Link playheads</button>
+              <div id="pin-note" role="status">Pin a mix or solo here, then choose another take to compare.</div>
+            </div>
           </div>
-
           <div class="tool-controls-row">
             <div class="tool-group">
-              <span class="tool-label">A/B Compare</span>
-              <div class="compare-group" role="group" aria-label="Original, Before, After compare">
-                <button id="btn-cmp-orig" type="button" class="cmp-btn" disabled title="Hear original source recording slice">Original</button>
-                <button id="btn-cmp-before" type="button" class="cmp-btn" disabled title="Hear parent track before this change">Before</button>
-                <button id="btn-cmp-after" type="button" class="cmp-btn active" title="Hear current synthesized track">After</button>
+              <span class="tool-label">Listen to</span>
+              <div class="compare-group" role="group" aria-label="Recording, previous take and current mix">
+                <button id="btn-cmp-orig" hidden type="button" class="cmp-btn" disabled title="Hear original source recording slice">Source</button>
+                <button id="btn-cmp-before" hidden type="button" class="cmp-btn" disabled title="Hear parent track before this change">Parent</button>
+                <button id="btn-cmp-after" type="button" class="cmp-btn active" title="Hear current synthesized track">Full Mix</button>
               </div>
             </div>
 
@@ -2422,7 +2596,6 @@ SOFTWARE.
             <div class="tool-group">
               <span class="tool-label">Solo Stems</span>
               <div class="part-solo-bar" role="group" aria-label="Solo synthesized stems">
-                <button type="button" class="mini-btn part-play-btn active" data-part="6">Full Mix</button>
                 <button type="button" class="mini-btn part-play-btn" data-part="0">Bass</button>
                 <button type="button" class="mini-btn part-play-btn" data-part="1">Chords</button>
                 <button type="button" class="mini-btn part-play-btn" data-part="2">Lead</button>
@@ -2433,15 +2606,38 @@ SOFTWARE.
             </div>
           </div>
 
-          <div id="cmp-availability-note" class="cmp-availability-note muted">Stems from this render keep your listening position.</div>
+          <div id="cmp-availability-note" class="cmp-availability-note muted">Select a soloed part again to return to the mix at the same point.</div>
+
+          <div class="phrase-loop" role="group" aria-label="Repeat a phrase across the mix and stems">
+            <span class="tool-label">Repeat phrase</span>
+            <div class="loop-markers">
+              <button type="button" id="btn-loop-start" class="mini-btn">Set start</button>
+              <button type="button" id="btn-loop-end" class="mini-btn" disabled>Set end</button>
+              <button type="button" id="btn-loop-clear" class="mini-btn" disabled>Clear</button>
+            </div>
+            <span id="loop-hint" class="muted" aria-live="polite">Set the start and end while listening or paused.</span>
+          </div>
+          <details class="take-details">
+            <summary>Take details</summary>
+            <div id="stage-provenance-bar" class="provenance-bar">
+              <span id="prov-style-badge" class="cat-badge">Unlabeled</span>
+              <span id="prov-source-text" class="prov-item">Source: —</span>
+              <span id="prov-slice-badge" class="badge" hidden>00:00-01:00</span>
+              <span id="prov-bpm-badge" class="badge">— BPM</span>
+              <span id="prov-learner-badge" class="badge learner-badge" hidden></span>
+              <span id="prov-date-badge" class="badge" hidden></span>
+              <span id="prov-fit-pill" class="fit-pill fit-unreviewed">Unreviewed</span>
+            </div>
+            <span id="learn-result-id" class="tools-job-id" title="Job id">Ready</span>
+            <div id="learn-status" class="native-status">Ready.</div>
+          </details>
 
           <!-- Hidden engine: the Now Playing dock drives Play / Pause / Seek for this element -->
           <audio id="learn-result-audio" preload="none" hidden></audio>
-          <div id="learn-status" class="native-status">Ready.</div>
         </div>
 
         <!-- TOOL TAB 2: NON-DESTRUCTIVE MASTERING & A/B -->
-        <div id="tool-panel-master" class="tool-panel" hidden>
+        <div id="tool-panel-master" role="tabpanel" aria-labelledby="tool-tab-master" class="tool-panel" hidden>
           <div class="master-ab-bar">
             <div class="master-ab-left">
               <span class="tool-label">Audition A/B</span>
@@ -2573,7 +2769,7 @@ SOFTWARE.
         </div>
 
         <!-- TOOL TAB 2: SCORE & X-RAY DIAGNOSTICS -->
-        <div id="tool-panel-xray" class="tool-panel" hidden>
+        <div id="tool-panel-xray" role="tabpanel" aria-labelledby="tool-tab-xray" class="tool-panel" hidden>
           <div id="xray-strip" class="xray-strip">
             <div class="xray-pill" id="xray-ext-card">
               <div class="xray-pill-head">
@@ -2597,12 +2793,13 @@ SOFTWARE.
               <div id="xray-perf-text" class="xray-v">6 stems rendered at 24 kHz</div>
             </div>
           </div>
+          <div id="xray-source-activity" hidden></div>
 
           <div class="tool-piano-block">
             <div class="card-head">
               <div>
                 <h3>Synthesized Score &amp; Drum Timeline</h3>
-                <p id="learned-score-meta" class="muted">Actual cell-by-cell WFC decisions decoded from the completed decision journal</p>
+                <p id="learned-score-meta" class="muted">Performed notes and drums appear when the journal is available.</p>
               </div>
               <div class="legend">
                 <span class="dot dot-bass"></span>Bass
@@ -2614,26 +2811,57 @@ SOFTWARE.
             <div class="canvas-wrap">
               <canvas id="learned-piano-canvas" width="960" height="260"></canvas>
             </div>
+            <div id="roll-attacks" class="event-inspector" role="group" aria-label="Performed attacks in this preview" hidden>
+              <button id="roll-attack-prev" type="button" class="mini-btn" aria-label="Previous attack">‹</button>
+              <output aria-live="polite" aria-atomic="true">
+                <strong id="roll-attack-note"></strong>
+                <span id="roll-attack-level"></span>
+              </output>
+              <button id="roll-attack-next" type="button" class="mini-btn" aria-label="Next attack">›</button>
+            </div>
           </div>
         </div>
 
         <!-- TOOL TAB 3: STYLE FIT & CUSTOM ALBUMS -->
-        <div id="tool-panel-organize" class="tool-panel" hidden>
+        <div id="tool-panel-organize" role="tabpanel" aria-labelledby="tool-tab-organize" class="tool-panel" hidden>
+          <div class="listening-question">
+            <label for="audition-question">Listen together</label>
+            <span id="audition-scope" aria-live="polite">Choose a completed take</span>
+            <input id="audition-question" type="text" maxlength="240" placeholder="What should we listen for?" aria-describedby="audition-scope audition-help">
+            <div class="audition-actions">
+              <button id="audition-submit" class="btn btn-primary" type="button" disabled>Share in Studio</button>
+              <button id="audition-link" class="btn" type="button" aria-controls="audition-link-box" disabled>Get link</button>
+            </div>
+            <small id="audition-help">Share saves to Collab. Get link includes your question without saving a review.</small>
+            <div id="audition-link-box" hidden>
+              <input id="audition-url" type="text" aria-label="Listening link" readonly spellcheck="false">
+              <small>Copy this link for someone on your Studio network.</small>
+            </div>
+          </div>
+
           <div id="fit-review-bar" class="fit-review-bar">
+            <div class="review-intro">
+              <div><h3>Does this take fit?</h3><p>Your draft stays in this tab until you save. Reviews leave the music and style unchanged.</p></div>
+              <button type="button" id="fit-cue" class="btn">Mark this moment</button>
+            </div>
+            <div class="review-draft">
+              <span id="fit-context" class="muted" role="status"></span>
+              <button type="button" class="mini-btn" id="fit-discard" hidden>Discard edits</button>
+            </div>
             <div class="fit-verdict-row">
-              <span class="field-k">Style Fit</span>
+              <span class="field-k">Rating</span>
               <div class="fit-btn-group" role="group" aria-label="Does this track fit its source style">
                 <button type="button" class="fit-btn" data-fit="fits">Fits Style</button>
-                <button type="button" class="fit-btn" data-fit="close">Close</button>
+                <button type="button" class="fit-btn" data-fit="close">Almost</button>
                 <button type="button" class="fit-btn" data-fit="miss">Off-Style</button>
                 <button type="button" class="fit-btn active" data-fit="unreviewed">Unreviewed</button>
               </div>
             </div>
             <div class="fit-meta-inputs">
-              <input id="fit-style-input" type="text" placeholder="Style tag (e.g. chillwave, lofi, stoner-rock)" aria-label="Style tag">
-              <input id="fit-note-input" type="text" placeholder="Review note (e.g. smooth pad hold, drums sit gently)" aria-label="Fit review note">
+              <input id="fit-style-input" type="text" placeholder="Style label" aria-label="Style tag">
+              <input id="fit-note-input" type="text" placeholder="What should we keep or change?" aria-label="Fit review note">
               <button id="btn-save-fit-meta" type="button" class="btn btn-accent">
-                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg> Save Fit
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-check"/></svg> Save review
               </button>
             </div>
           </div>
@@ -2660,7 +2888,7 @@ SOFTWARE.
         </div>
 
         <!-- TOOL TAB 4: REMIX, RE-PERFORM & SAVE STYLE -->
-        <div id="tool-panel-remix" class="tool-panel" hidden>
+        <div id="tool-panel-remix" role="tabpanel" aria-labelledby="tool-tab-remix" class="tool-panel" hidden>
           <div class="library-grid">
             <div class="tool-subcard">
               <h3>Re-Render WAV (Keep Exact Music)</h3>
@@ -2778,6 +3006,29 @@ SOFTWARE.
                   <label class="reperf-part-pill"><input id="reperf-part-5" type="checkbox" checked><span>Hat</span></label>
                 </div>
               </div>
+              <div id="reperf-note-length-box" class="reperf-note-length-box" hidden aria-labelledby="reperf-note-length-title">
+                <div class="reperf-note-length-head">
+                  <div>
+                    <span id="reperf-note-length-title" class="field-k">Note length</span>
+                    <p class="muted">Limit how long each part rings. 100% keeps the take as played. Shorter notes stay short. Other controls on this panel are ignored.</p>
+                  </div>
+                  <button id="btn-reperf-note-length" type="button" class="btn btn-sm btn-secondary">Apply lengths only</button>
+                </div>
+                <div class="reperf-note-length-controls" role="group" aria-label="Performed note length limits">
+                  <label class="reperf-note-length-control" for="reperf-note-length-bass">
+                    <span>Bass <output id="reperf-note-length-bass-value" for="reperf-note-length-bass">100%</output></span>
+                    <input id="reperf-note-length-bass" type="range" min="25" max="100" step="5" value="100" aria-label="Bass note length percent">
+                  </label>
+                  <label class="reperf-note-length-control" for="reperf-note-length-harmony">
+                    <span>Chords <output id="reperf-note-length-harmony-value" for="reperf-note-length-harmony">100%</output></span>
+                    <input id="reperf-note-length-harmony" type="range" min="25" max="100" step="5" value="100" aria-label="Chord note length percent">
+                  </label>
+                  <label class="reperf-note-length-control" for="reperf-note-length-lead">
+                    <span>Lead <output id="reperf-note-length-lead-value" for="reperf-note-length-lead">100%</output></span>
+                    <input id="reperf-note-length-lead" type="range" min="25" max="100" step="5" value="100" aria-label="Lead note length percent">
+                  </label>
+                </div>
+              </div>
               <div class="slicer-action-bar">
                 <button id="btn-reperform" type="button" class="btn btn-primary">
                   <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg> Re-Render Child WAV
@@ -2808,6 +3059,13 @@ SOFTWARE.
             <div class="tool-subcard">
               <h3>Save as Reusable Style</h3>
               <p class="muted">Freeze this learned WFC model + instrument setup to generate unlimited tracks or blend styles.</p>
+              <label id="save-entrance-wrap" hidden>Remember this guitar and drum entrance
+                <select id="save-entrance">
+                  <option value="">This take only</option>
+                  <option value="prefer">Prefer in future takes</option>
+                  <option value="lock">Lock the phrase end and drum window</option>
+                </select>
+              </label>
               <div class="save-style-row">
                 <input id="save-style-name" type="text" placeholder="Style name (e.g. Stoner Rock v1)">
                 <button id="btn-save-style" type="button" class="btn btn-accent">
@@ -2832,11 +3090,12 @@ SOFTWARE.
   <!-- Sleek Persistent Bottom Now Playing Dock -->
   <aside id="now-playing-dock" class="now-playing-dock" role="region" aria-label="Now Playing" hidden>
     <div class="np-inner">
-      <button id="btn-np-info" type="button" class="np-track-btn" title="Open Song Tools for current track">
+      <button id="btn-np-info" type="button" class="np-track-btn" title="Rate this take and manage albums" aria-controls="studio-tools-drawer">
         <div id="np-art" class="np-art" aria-hidden="true"></div>
         <div class="np-meta">
           <div id="np-title" class="np-title">No track selected</div>
           <div id="np-sub" class="np-sub">Tap an album or track to listen</div>
+          <span class="np-part"><span id="np-part">Full Mix</span><span id="np-loop-label"></span></span>
         </div>
       </button>
 
@@ -2859,18 +3118,20 @@ SOFTWARE.
         <span id="np-time-dur" class="np-clock">00:00</span>
       </div>
 
+      <div id="np-mixer" hidden></div>
+      <div id="monitor-dock" class="audition-monitor-slot"></div>
       <div class="np-actions">
-        <button id="btn-np-inpaint" type="button" class="btn np-inpaint-btn" title="Open Guided Inpaint Studio for current track">
-          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-brush"/></svg>
-          <span>Inpaint</span>
+        <button id="btn-np-inpaint" type="button" class="btn np-inpaint-btn" title="Adjust instrument levels and edit the performance" aria-label="Open six-track preview mixer">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg>
+          <span>Mixer</span>
         </button>
         <button id="btn-np-xray" type="button" class="btn np-xray-btn" title="Open Graph X-Ray for current track">
           <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-layers"/></svg>
           <span>X-Ray</span>
         </button>
-        <button id="btn-toggle-tools" type="button" class="btn np-tools-btn" aria-expanded="false" aria-controls="studio-tools-drawer">
-          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-sliders"/></svg>
-          <span>Tools</span>
+        <button id="btn-np-stems" type="button" class="btn np-tools-btn" aria-expanded="false" aria-controls="studio-tools-drawer" title="Solo instruments, compare the source and repeat a phrase">
+          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-waveform"/></svg>
+          <span>Stems</span>
           <span id="np-tools-dot" class="np-health-dot" hidden title="Track has an X-Ray notice"></span>
           <svg id="np-tools-chevron" class="ico ico-sm np-chevron" aria-hidden="true"><use href="#ico-chevron-up"/></svg>
         </button>
@@ -3062,195 +3323,257 @@ SOFTWARE.
 
   <!-- Floating Popup Menu: Learn Fresh or Apply Saved Style First -->
   <div id="learn-menu-backdrop" class="learn-menu-backdrop" hidden></div>
-  <div id="learn-style-popover" class="learn-style-popover card" role="dialog" aria-modal="true" aria-labelledby="learn-pop-title" hidden>
+  <div id="learn-style-popover" class="learn-style-popover card" role="dialog" aria-modal="true"
+    aria-labelledby="learn-pop-title" aria-describedby="learn-pop-target" hidden>
     <div class="learn-pop-head">
       <div class="learn-pop-head-copy">
         <div class="learn-pop-kicker">
-          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
+          <svg class="ico" aria-hidden="true"><use href="#ico-waveform"/></svg>
           <span id="learn-pop-title">Learn Options</span>
         </div>
-        <div id="learn-pop-target" class="learn-pop-target muted">Selected clip</div>
+        <div id="learn-pop-target" class="learn-pop-target">Selected audio</div>
       </div>
-      <button id="btn-learn-pop-close" type="button" class="mini-btn" aria-label="Close learn menu">
-        <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-close"/></svg>
+      <button id="btn-learn-pop-close" type="button" class="mini-btn" aria-label="Close Learn Options">
+        <svg class="ico" aria-hidden="true"><use href="#ico-close"/></svg>
       </button>
     </div>
 
     <div class="learn-pop-body">
-      <div class="learn-pop-col-left">
-      <div class="learn-pop-dur-box">
-        <div class="learn-pop-weight-head">
-          <span>Output Length (up to 24h)</span>
-          <strong id="learn-pop-duration-badge" class="evo-slider-badge">00:32 · Preview</strong>
+      <div class="learn-pop-basics">
+        <div class="learn-pop-field">
+          <div class="learn-pop-weight-head">
+            <label for="learn-pop-duration">Output length</label>
+            <strong id="learn-pop-duration-badge" class="evo-slider-badge">00:32 · Preview</strong>
+          </div>
+          <select id="learn-pop-duration">
+            <option value="32" selected>32 sec preview</option>
+            <option value="60">1 min</option>
+            <option value="75">1 min 15 sec</option>
+            <option value="90">1 min 30 sec</option>
+            <option value="180">3 min</option>
+            <option value="600">10 min</option>
+            <option value="1800">30 min (Streaming)</option>
+            <option value="3600">1 hour (Streaming)</option>
+            <option value="7200">2 hours (Streaming)</option>
+            <option value="14400">4 hours (Streaming)</option>
+            <option value="36000">10 hours (Streaming)</option>
+            <option value="86400">24 hours (Streaming)</option>
+            <option value="custom">Custom…</option>
+          </select>
+          <div id="learn-pop-duration-custom-wrap" class="learn-pop-custom-dur" hidden>
+            <input id="learn-pop-duration-custom" type="text" class="learn-pop-save-input" maxlength="16"
+              value="10:00" placeholder="1:15 or 75s" aria-label="Custom output length" aria-describedby="learn-pop-length-help">
+            <small id="learn-pop-length-help">Enter 2 seconds to 24 hours, such as 1:15, 5m or 2h.</small>
+          </div>
         </div>
-        <select id="learn-pop-duration" class="learn-pop-select" aria-label="Generation output length">
-          <option value="32" selected>32s (Quick preview)</option>
-          <option value="60">1 min</option>
-          <option value="180">3 min</option>
-          <option value="600">10 min</option>
-          <option value="1800">30 min (Streaming)</option>
-          <option value="3600">1 hour (Streaming)</option>
-          <option value="7200">2 hours (Streaming)</option>
-          <option value="14400">4 hours (Streaming)</option>
-          <option value="36000">10 hours (Streaming)</option>
-          <option value="86400">24 hours (Streaming)</option>
-          <option value="custom">Custom (MM:SS, HH:MM:SS, 10m, 10h)…</option>
-        </select>
-        <div id="learn-pop-duration-custom-wrap" class="learn-pop-custom-dur" hidden>
-          <input id="learn-pop-duration-custom" type="text" class="learn-pop-save-input" maxlength="16"
-            placeholder="e.g. 10:00, 10m, 10h, or 10:00:00" value="10:00" aria-label="Custom generation duration">
-        </div>
-      </div>
-
-      <div class="learn-pop-evo-box">
-        <div class="learn-pop-weight-head">
-          <span>WFC Evolution (Multi-Scale Inpainting)</span>
-          <strong id="learn-pop-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong>
-        </div>
-        <input id="learn-pop-evolution" type="range" min="0" max="10" step="1" value="0" aria-label="WFC Evolution steps (0 to 10)">
-      </div>
-
-      <div class="learn-pop-adapt-box">
-        <div class="learn-pop-weight-head">
-          <label class="learn-pop-adapt-toggle" for="learn-pop-adapt-enabled">
-            <input id="learn-pop-adapt-enabled" type="checkbox">
-            <span>Adaptive Timbre</span>
-            <span class="learn-pop-exp-pill">Experimental</span>
-          </label>
-          <strong id="learn-pop-adapt-label" class="evo-slider-badge">Off</strong>
-        </div>
-        <div id="learn-pop-adapt-slider-wrap" class="learn-pop-adapt-slider-wrap" hidden>
-          <input id="learn-pop-adapt-pct" type="range" min="0" max="100" step="5" value="55" aria-label="Adaptive timbre alignment percentage (0 to 100%)">
-          <p class="learn-pop-adapt-note">Solves per-instrument class residual A<sub>k</sub>·X + β<sub>k</sub> (formants, odd/even grit &amp; envelope-coupled fuzz/air quirks) vs source bands and applies first before all effects.</p>
-        </div>
-      </div>
-
-      <div class="learn-pop-adapt-box phys-sim-box">
-        <div class="learn-pop-weight-head phys-sim-head">
-          <label class="learn-pop-adapt-toggle" for="learn-pop-phys-enabled">
-            <input id="learn-pop-phys-enabled" type="checkbox" checked autocomplete="off">
-            <span>Physical Simulation</span>
-          </label>
-          <select id="learn-pop-phys-quality" class="phys-sim-quality" aria-label="Physical simulation quality">
+        <div class="learn-pop-field">
+          <label for="learn-pop-phys-quality">Physical quality</label>
+          <select id="learn-pop-phys-quality" class="phys-sim-quality">
             <option value="studio" selected>Studio · 96 kHz</option>
             <option value="draft">Draft · 48 kHz</option>
             <option value="luthiery">Luthiery · 192 kHz</option>
           </select>
         </div>
-        <div class="phys-sim-subrow" role="group" aria-label="Physical simulation engines">
-          <label class="reperf-part-pill"><input id="learn-pop-phys-strings" type="checkbox" checked autocomplete="off"><span>Strings</span></label>
-          <label class="reperf-part-pill"><input id="learn-pop-phys-drums" type="checkbox" checked autocomplete="off"><span>Percussion</span></label>
+      </div>
+      <div class="learn-pop-engines" role="group" aria-label="Physical simulation">
+        <label class="learn-pop-adapt-toggle" for="learn-pop-phys-enabled">
+          <input id="learn-pop-phys-enabled" type="checkbox" checked autocomplete="off">
+          Physical simulation
+        </label>
+        <div class="phys-sim-subrow">
+          <label class="reperf-part-pill"><input id="learn-pop-phys-strings" type="checkbox" checked autocomplete="off">Strings</label>
+          <label class="reperf-part-pill"><input id="learn-pop-phys-drums" type="checkbox" checked autocomplete="off">Percussion</label>
         </div>
       </div>
 
-      <div class="learn-pop-adapt-box vocal-sep-box">
-        <div class="learn-pop-weight-head">
-          <label class="learn-pop-adapt-toggle" for="learn-pop-vocal-mode">
-            <span>Vocal Separation</span>
-            <span class="learn-pop-exp-pill">Experimental</span>
+      <details class="learn-pop-options opening-guide">
+        <summary tabindex="0">
+          <span>Opening and guitar replies <span class="learn-pop-exp-pill">Experimental</span>
+            <small>Learned breaks and optional opening hook</small>
+          </span>
+          <svg class="ico" aria-hidden="true"><use href="#ico-chevron-down"/></svg>
+        </summary>
+        <div class="learn-pop-opening">
+          <label class="learn-pop-field">Replies in learned phrases
+            <select id="learn-pop-replies">
+              <option value="auto" selected>Let WFC use breaks and paired notes</option>
+              <option value="single">Allow breaks with a solo lead</option>
+              <option value="through">Keep the backing playing</option>
+            </select>
           </label>
-          <select id="learn-pop-vocal-mode" class="phys-sim-quality" aria-label="Vocal separation mode">
-            <option value="include" selected>Include in Lead</option>
-            <option value="remove">Remove Vocals</option>
-            <option value="split">Split to Vocal Track</option>
-          </select>
+          <label><input type="checkbox" id="learn-pop-hook" aria-describedby="learn-pop-hook-note"> Compose a new guitar hook</label>
+          <small id="learn-pop-hook-note">Enable the hook to use the opening settings below.</small>
+          <label><input type="checkbox" id="learn-pop-figure" aria-describedby="learn-pop-figure-note" autocomplete="off"> Require the focused rhythm to repeat</label>
+          <small id="learn-pop-figure-note">Hard requirement · choose a source passage below and keep Learned Groove and Learned Motifs enabled. Match phrasing is optional.</small>
+          <label class="learn-pop-field">Backing breaks under the lead
+            <select id="learn-pop-breaks" aria-describedby="learn-pop-breaks-note">
+              <option value="off">Off</option>
+              <option value="auto" selected>Let WFC choose</option>
+              <option value="require">Require an observed break</option>
+            </select>
+          </label>
+          <small id="learn-pop-breaks-note">Studio estimates breaks from dips in bass energy. Requiring a break can stop generation if the recording has no matching lead note.</small>
+          <div class="opening-range">
+            <label>Source start (s)<input type="number" id="learn-pop-start" min="0" max="2147483" value="0"></label>
+            <label>Source end (s)<input type="number" id="learn-pop-end" min="0" max="2147483" value="12"></label>
+          </div>
+          <small>Use the picking and phrasing from this passage. Set both times to zero for the whole recording.</small>
+          <div class="opening-range">
+          <label>Hook returns<select id="learn-pop-returns"><option value="auto">Let WFC decide</option><option value="vary">Vary if it returns</option><option value="off">Opening only</option><option value="pin">Require at bar</option><option value="vary-pin">Vary at bar</option></select></label>
+            <label>Required bar (odd)<input id="learn-pop-bar" type="number" min="3" step="2" value="9" disabled></label>
+          </div>
+          <label class="learn-pop-field">Phrase end<select id="learn-pop-boundary"><option value="0">Let WFC decide</option><option value="2">2 eighths</option><option value="3">3 eighths</option><option value="4">4 eighths</option><option value="5">5 eighths</option><option value="6">6 eighths</option><option value="7">7 eighths</option><option value="8">8 eighths</option><option value="9">9 eighths</option><option value="10">10 eighths</option><option value="11">11 eighths</option><option value="12">12 eighths</option><option value="13">13 eighths</option><option value="14">14 eighths</option><option value="15">15 eighths</option><option value="16">16 eighths</option></select></label>
+          <label><input type="checkbox" id="learn-pop-follow" checked> Prefer shared bass accents</label>
+          <label class="learn-pop-field">Lead pitch in each fragment
+            <select id="learn-pop-contour">
+              <option value="free">Let WFC reshape the line</option>
+              <option value="single">Follow the line solo</option>
+              <option value="pairs" selected>Follow the line · allow pairs in breaks</option>
+            </select>
+          </label>
+          <label><input type="checkbox" id="learn-pop-wait" checked> Keep drums silent until the guitar phrase ends</label>
         </div>
-        <div id="learn-pop-vocal-split-wrap" class="phys-sim-subrow" hidden>
-          <select id="learn-pop-vocal-guide" class="phys-sim-quality" aria-label="Split vocal guide voice">
-            <option value="vocal-guide-ooh" selected>Guide · Warm Ooh</option>
-            <option value="vocal-guide-aah">Guide · Open Aah</option>
-            <option value="electric-piano">Guide · Keys</option>
-            <option value="off">Silent · Blueprint Only</option>
-          </select>
-          <label class="reperf-part-pill"><input id="learn-pop-vocal-muted" type="checkbox" autocomplete="off"><span>Mute Guide</span></label>
-        </div>
-      </div>
+          <small>A varied return prefers a different measured ending while preserving the hook timing. Without one, WFC can retain the hook or use its usual variation.</small>
+      </details>
 
-      <details class="learn-pop-isolation">
-        <summary>Part &amp; Learned-Layer Isolation (Debug)</summary>
-        <div class="iso-section-label">Parts to Render</div>
-        <div class="reperf-parts-strip">
-          <label class="reperf-part-pill"><input id="learn-part-0" type="checkbox" checked autocomplete="off"><span>Bass</span></label>
-          <label class="reperf-part-pill"><input id="learn-part-1" type="checkbox" checked autocomplete="off"><span>Harmony</span></label>
-          <label class="reperf-part-pill"><input id="learn-part-2" type="checkbox" checked autocomplete="off"><span>Lead</span></label>
-          <label class="reperf-part-pill"><input id="learn-part-3" type="checkbox" checked autocomplete="off"><span>Kick</span></label>
-          <label class="reperf-part-pill"><input id="learn-part-4" type="checkbox" checked autocomplete="off"><span>Snare</span></label>
-          <label class="reperf-part-pill"><input id="learn-part-5" type="checkbox" checked autocomplete="off"><span>Hat</span></label>
+      <details class="learn-pop-options">
+        <summary tabindex="0">
+          <span>More sound options</span>
+          <svg class="ico" aria-hidden="true"><use href="#ico-chevron-down"/></svg>
+        </summary>
+        <div class="learn-pop-field">
+          <div class="learn-pop-weight-head">
+            <label for="learn-pop-evolution">WFC evolution</label>
+            <strong id="learn-pop-evolution-label" class="evo-slider-badge">0 · Off (1-pass)</strong>
+          </div>
+          <input id="learn-pop-evolution" type="range" min="0" max="10" step="1" value="0">
+          <small>Extra passes refine the composition and take longer.</small>
         </div>
-        <div class="iso-section-label">Learned Layers</div>
-        <div class="reperf-parts-strip">
-          <label class="reperf-part-pill"><input id="learn-layer-harm-guard" type="checkbox" checked autocomplete="off"><span>Harmonic Guard</span></label>
-          <label class="reperf-part-pill"><input id="learn-layer-groove" type="checkbox" checked autocomplete="off"><span>Learned Groove</span></label>
-          <label class="reperf-part-pill"><input id="learn-layer-motifs" type="checkbox" checked autocomplete="off"><span>Learned Motifs</span></label>
-          <label class="reperf-part-pill"><input id="learn-layer-dyn-voices" type="checkbox" checked autocomplete="off"><span>Dynamic Voices</span></label>
+        <div class="learn-pop-field">
+          <div class="learn-pop-weight-head">
+            <label class="learn-pop-adapt-toggle" for="learn-pop-adapt-enabled">
+              <input id="learn-pop-adapt-enabled" type="checkbox">
+              Adaptive timbre <span class="learn-pop-exp-pill">Experimental</span>
+            </label>
+            <strong id="learn-pop-adapt-label" class="evo-slider-badge">Off</strong>
+          </div>
+          <div id="learn-pop-adapt-slider-wrap" class="learn-pop-adapt-slider-wrap" hidden>
+            <input id="learn-pop-adapt-pct" type="range" min="0" max="100" step="5" value="55" aria-label="Adaptive timbre strength">
+            <small>Adjust each instrument’s tone toward the recording before applying effects.</small>
+          </div>
+        </div>
+        <div class="learn-pop-field">
+          <label for="learn-pop-vocal-mode">Vocal separation <span class="learn-pop-exp-pill">Experimental</span></label>
+          <select id="learn-pop-vocal-mode">
+            <option value="include" selected>Include in lead</option>
+            <option value="remove">Remove vocals</option>
+            <option value="split">Split to vocal track</option>
+          </select>
+          <div id="learn-pop-vocal-split-wrap" class="phys-sim-subrow" hidden>
+            <select id="learn-pop-vocal-guide" aria-label="Vocal guide voice">
+              <option value="vocal-guide-ooh" selected>Guide · Warm Ooh</option>
+              <option value="vocal-guide-aah">Guide · Open Aah</option>
+              <option value="electric-piano">Guide · Keys</option>
+              <option value="off">Silent · Blueprint only</option>
+            </select>
+            <label class="reperf-part-pill"><input id="learn-pop-vocal-muted" type="checkbox" autocomplete="off">Mute guide</label>
+          </div>
+        </div>
+        <details class="learn-pop-isolation">
+          <summary tabindex="0">Parts, learned layers and phrasing</summary>
+          <div class="iso-section-label">Parts to render</div>
+          <div class="reperf-parts-strip">
+            <label class="reperf-part-pill"><input id="learn-part-0" type="checkbox" checked autocomplete="off"><span>Bass</span></label>
+            <label class="reperf-part-pill"><input id="learn-part-1" type="checkbox" checked autocomplete="off"><span>Harmony</span></label>
+            <label class="reperf-part-pill"><input id="learn-part-2" type="checkbox" checked autocomplete="off"><span>Lead</span></label>
+            <label class="reperf-part-pill"><input id="learn-part-3" type="checkbox" checked autocomplete="off"><span>Kick</span></label>
+            <label class="reperf-part-pill"><input id="learn-part-4" type="checkbox" checked autocomplete="off"><span>Snare</span></label>
+            <label class="reperf-part-pill"><input id="learn-part-5" type="checkbox" checked autocomplete="off"><span>Hat</span></label>
+          </div>
+          <div class="iso-section-label">Learned layers</div>
+          <div class="reperf-parts-strip">
+            <label class="reperf-part-pill"><input id="learn-layer-harm-guard" type="checkbox" checked autocomplete="off"><span>Harmonic Guard</span></label>
+            <label class="reperf-part-pill"><input id="learn-layer-groove" type="checkbox" checked autocomplete="off"><span>Learned Groove</span></label>
+            <label class="reperf-part-pill" title="Experimental. Let WFC delay the bass, lead or drums when the recording builds from a quieter opening."><input id="learn-layer-entries" type="checkbox" checked autocomplete="off"><span>Follow entrances</span></label>
+            <label class="reperf-part-pill"><input id="learn-layer-motifs" type="checkbox" checked autocomplete="off"><span>Learned Motifs</span></label>
+            <label class="reperf-part-pill"><input id="learn-layer-dyn-voices" type="checkbox" checked autocomplete="off"><span>Dynamic Voices</span></label>
+          </div>
+          <div class="phrase-match">
+            <label class="reperf-part-pill"><input id="learn-layer-match" aria-describedby="learn-match-help" type="checkbox" autocomplete="off"><span>Match phrasing</span></label>
+            <span id="learn-match-help">Experimental · Match melodies to bass and drums across two bars. A focused opening can keep a repeated rhythm. Requires Learned Groove and Learned Motifs.</span>
+          </div>
+        </details>
+      </details>
+
+      <details class="learn-pop-options learn-pop-saved">
+        <summary tabindex="0">
+          <span>Blend with a saved style</span>
+          <svg class="ico" aria-hidden="true"><use href="#ico-chevron-down"/></svg>
+        </summary>
+        <div id="learn-pop-styles" class="learn-pop-styles" role="radiogroup" aria-label="Saved styles"></div>
+        <div id="learn-pop-prior-opts" class="learn-pop-prior-opts" hidden>
+          <button id="btn-learn-pop-with-style" type="button" class="btn btn-accent learn-pop-apply-btn">
+            <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg>
+            <span id="learn-pop-apply-text">Generate with saved style</span>
+          </button>
+          <div class="learn-pop-weight-head">
+            <label for="learn-pop-weight">Style influence</label>
+            <strong id="learn-pop-weight-label" class="learn-pop-weight-badge">50% style · 50% selection</strong>
+          </div>
+          <input id="learn-pop-weight" type="range" min="0" max="90" step="10" value="50" aria-describedby="learn-pop-weight-label">
+          <div class="learn-pop-presets" role="group" aria-label="Style influence presets">
+            <button type="button" class="learn-pop-preset" data-weight="70">70% style</button>
+            <button type="button" class="learn-pop-preset is-active" data-weight="50">50% style</button>
+            <button type="button" class="learn-pop-preset" data-weight="30">30% style</button>
+          </div>
+          <div class="learn-pop-sound-row">
+            <span class="learn-pop-sound-label">Instruments and mix</span>
+            <div class="learn-pop-seg" role="group" aria-label="Instruments and mix">
+              <button id="btn-learn-pop-sound-style" type="button" class="learn-pop-seg-btn is-active">Saved style</button>
+              <button id="btn-learn-pop-sound-clip" type="button" class="learn-pop-seg-btn">Selection</button>
+            </div>
+          </div>
+          <label for="learn-pop-enrichment">Drum enrichment <span class="learn-pop-exp-pill">Experimental</span></label>
+          <select id="learn-pop-enrichment">
+            <option value="0">Off</option><option value="25">25%</option>
+            <option value="50">50%</option><option value="75">75%</option><option value="100">100%</option>
+          </select>
+          <small>Suggest hits in uncertain gaps. With 0% style influence, the selection keeps its tempo and sound.</small>
+          <div id="learn-pop-parent-adapt-row" class="learn-pop-parent-adapt">
+            <div class="learn-pop-weight-head">
+              <label class="learn-pop-parent-adapt-toggle">
+                <input id="learn-pop-parent-adapt-chk" type="checkbox" aria-describedby="learn-pop-parent-adapt-hint" disabled>
+                Style timbre adjustment
+              </label>
+              <strong id="learn-pop-parent-adapt-badge" class="evo-slider-badge is-muted">Off</strong>
+            </div>
+            <p id="learn-pop-parent-adapt-hint" class="learn-pop-parent-adapt-hint" hidden></p>
+          </div>
         </div>
       </details>
 
-      <div class="learn-pop-save-box">
+      <div class="learn-pop-field">
         <div class="learn-pop-weight-head">
           <label class="learn-pop-adapt-toggle" for="learn-pop-auto-save">
             <input id="learn-pop-auto-save" type="checkbox">
-            <span>Auto-save to Saved Styles</span>
+            Save as a new style
           </label>
           <strong id="learn-pop-save-badge" class="evo-slider-badge">Off</strong>
         </div>
         <div id="learn-pop-save-name-wrap" class="learn-pop-save-name-wrap" hidden>
           <input id="learn-pop-save-name" type="text" class="learn-pop-save-input" maxlength="80"
-            placeholder="Style name (auto-filled from source)…">
+            placeholder="Style name" aria-label="New style name">
         </div>
       </div>
-      </div>
+    </div>
 
-      <div class="learn-pop-col-right">
-      <button id="btn-learn-pop-fresh" type="button" class="learn-pop-fresh-btn">
-        <span class="learn-pop-fresh-top">
-          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-spark"/></svg>
-          <strong>Learn Fresh (Clip Only)</strong>
-        </span>
-        <span class="learn-pop-fresh-sub">Learn purely from this clip with no saved style applied</span>
+    <div class="learn-pop-footer">
+      <p id="learn-pop-error" role="alert" hidden></p>
+      <button id="btn-learn-pop-fresh" type="button" class="btn learn-pop-fresh-btn" aria-describedby="learn-pop-fresh-note">
+        <svg class="ico" aria-hidden="true"><use href="#ico-spark"/></svg>
+        Learn &amp; generate
       </button>
-
-      <div class="learn-pop-divider"><span>or apply a saved style first</span></div>
-
-      <div id="learn-pop-styles" class="learn-pop-styles" role="radiogroup" aria-label="Saved styles"></div>
-
-      <div id="learn-pop-prior-opts" class="learn-pop-prior-opts" hidden>
-        <div class="learn-pop-weight-head">
-          <span>Influence Balance</span>
-          <strong id="learn-pop-weight-label" class="learn-pop-weight-badge">50% Style · 50% Clip</strong>
-        </div>
-        <input id="learn-pop-weight" type="range" min="10" max="90" step="10" value="50" aria-label="Saved style prior weight">
-        <div class="learn-pop-presets" role="group" aria-label="Weight presets">
-          <button type="button" class="learn-pop-preset" data-weight="70">70/30 Style</button>
-          <button type="button" class="learn-pop-preset is-active" data-weight="50">50/50 Even</button>
-          <button type="button" class="learn-pop-preset" data-weight="30">30/70 Clip</button>
-        </div>
-
-        <div class="learn-pop-sound-row">
-          <span class="learn-pop-sound-label">Instrument &amp; Mix Sound</span>
-          <div class="learn-pop-seg" role="group" aria-label="Sound source">
-            <button id="btn-learn-pop-sound-style" type="button" class="learn-pop-seg-btn is-active">Style Sound</button>
-            <button id="btn-learn-pop-sound-clip" type="button" class="learn-pop-seg-btn">Clip Auto</button>
-          </div>
-        </div>
-
-        <div id="learn-pop-parent-adapt-row" class="learn-pop-parent-adapt" title="Read-only: shows whether the selected parent style was learned with Adaptive Timbre">
-          <div class="learn-pop-weight-head">
-            <label class="learn-pop-parent-adapt-toggle">
-              <input id="learn-pop-parent-adapt-chk" type="checkbox" disabled>
-              <span>Parent Style Adaptive Timbre</span>
-            </label>
-            <strong id="learn-pop-parent-adapt-badge" class="evo-slider-badge is-muted">Off</strong>
-          </div>
-          <p id="learn-pop-parent-adapt-hint" class="learn-pop-parent-adapt-hint" hidden></p>
-        </div>
-
-        <button id="btn-learn-pop-with-style" type="button" class="btn btn-primary learn-pop-apply-btn">
-          <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg>
-          <span id="learn-pop-apply-text">Apply Style &amp; Learn Clip</span>
-        </button>
-      </div>
-      </div>
+      <small id="learn-pop-fresh-note">Learn from the selection without a saved style.</small>
     </div>
   </div>
 
@@ -3272,6 +3595,7 @@ SOFTWARE.
 
       <div class="tone-rig-audition-bar">
         <button id="btn-tone-rig-play" type="button" class="btn btn-primary tone-rig-play-btn">▶ Audition Rig</button>
+        <div class="audition-monitor-slot"></div>
         <div class="tone-rig-seg" role="group" aria-label="Audition excerpt source">
           <button id="btn-tone-src-song" type="button" class="tone-seg-btn is-active" title="Audition real notes from this song">Song Excerpt</button>
           <button id="btn-tone-src-riff" type="button" class="tone-seg-btn" title="Audition a clean reference riff in key">Test Riff</button>
@@ -3289,6 +3613,43 @@ SOFTWARE.
       </div>
 
       <div class="modal-body tone-rig-body">
+        <div class="hw-performance">
+          <div id="double-track" class="hw-motion" hidden>
+            <label for="double-track-depth">Second guitar <span class="learn-pop-exp-pill">Experimental</span></label>
+            <input id="double-track-depth" type="range" min="0" max="100" step="1" value="0" aria-describedby="double-track-hint">
+            <output for="double-track-depth" id="double-track-value">0%</output>
+            <span id="double-track-hint">0% plays solo. A second player follows the same notes and adds render time.</span>
+          </div>
+          <div id="pick-dynamics" class="hw-motion" hidden>
+            <label for="pick-dynamics-depth">Pick dynamics</label>
+            <input id="pick-dynamics-depth" type="range" min="0" max="100" step="1" value="100" aria-describedby="pick-dynamics-hint">
+            <output for="pick-dynamics-depth" id="pick-dynamics-value">100%</output>
+            <span id="pick-dynamics-hint">With fuzz on, raise this to hear the pick and the note fading.</span>
+          </div>
+          <div id="attack-dynamics" class="hw-motion hw-performance-accent" hidden>
+            <label for="attack-dynamics-depth">Lead attack dynamics</label>
+            <input id="attack-dynamics-depth" type="range" min="0" max="100" step="1" value="100"
+              aria-describedby="attack-dynamics-hint" aria-valuetext="100% performed accent dynamics">
+            <output for="attack-dynamics-depth" id="attack-dynamics-value">100%</output>
+            <span id="attack-dynamics-hint"><strong>Performed accents only.</strong> 100% keeps the played lead velocities. 0% gives every lead attack the same medium touch (velocity 80). Timing and recorded pitch and tone settings stay in place.</span>
+          </div>
+          <div id="pick-separation" class="hw-motion hw-performance-accent" hidden>
+            <label for="pick-separation-depth">Pick separation</label>
+            <input id="pick-separation-depth" type="range" min="0" max="100" step="1" value="0"
+              aria-describedby="pick-separation-hint" aria-valuetext="0% repeated pick separation">
+            <output for="pick-separation-depth" id="pick-separation-value">0%</output>
+            <span id="pick-separation-hint"><strong>Repeated physical picks only.</strong> 0% keeps the existing player; 100% gives the full picked touch when the same note repeats on the same string. Works with clean, crunch or fuzz guitar and picked bass. Held notes, legato, synths and drums are unchanged.</span>
+          </div>
+          <div id="tone-motion" class="hw-motion" hidden>
+            <label for="tone-motion-depth">Recorded tone motion <span class="learn-pop-exp-pill">Experimental</span></label>
+            <input id="tone-motion-depth" type="range" min="0" max="100" step="1" value="100" aria-describedby="tone-motion-hint">
+            <output for="tone-motion-depth" id="tone-motion-value">100%</output>
+            <label for="pitch-motion-depth">Recorded pitch motion <span class="learn-pop-exp-pill">Experimental</span></label>
+            <input id="pitch-motion-depth" type="range" min="0" max="100" step="1" value="100" aria-describedby="tone-motion-hint">
+            <output for="pitch-motion-depth" id="pitch-motion-value">100%</output>
+            <span id="tone-motion-hint">Use Song Excerpt to hear recorded changes. At 0% the player uses the usual technique.</span>
+          </div>
+        </div>
         <div class="tone-rig-section-head">
           <span class="field-k">Curated Rig &amp; Pedal Presets</span>
           <span class="muted tone-rig-hint">Drag knobs vertically (Shift = fine) · Scroll wheel · Double-click knob to reset · Click chrome switch to stomp</span>
@@ -3301,7 +3662,7 @@ SOFTWARE.
         <button id="btn-tone-rig-reset" type="button" class="btn">Reset to Stock</button>
         <div class="tone-rig-actions-right">
           <button id="btn-tone-rig-cancel" type="button" class="btn">Cancel</button>
-          <button id="btn-tone-rig-apply" type="button" class="btn btn-primary">Apply Rig to Child WAV</button>
+          <button id="btn-tone-rig-apply" type="button" class="btn btn-primary" title="Use these settings for the next child render">Apply Rig</button>
         </div>
       </div>
     </div>
@@ -3325,6 +3686,7 @@ SOFTWARE.
 
       <div class="tone-rig-audition-bar">
         <button id="btn-drum-rig-play" type="button" class="btn btn-primary tone-rig-play-btn">▶ Audition Kit</button>
+        <div class="audition-monitor-slot"></div>
         <div class="tone-rig-seg" role="group" aria-label="Physical percussion engine mode">
           <button id="btn-drum-mode-auto" type="button" class="tone-seg-btn is-active" title="Follow Physical Modeling Engine setting automatically">Auto</button>
           <button id="btn-drum-mode-on" type="button" class="tone-seg-btn" title="Force Physical Percussion Engine On">Phys On</button>
@@ -3391,9 +3753,10 @@ SOFTWARE.
 
         <div class="clip-xray-transport">
           <div class="clip-xray-modes" role="group" aria-label="X-Ray audition source">
-            <button id="btn-xray-play" type="button" class="btn btn-sm btn-primary">Play</button>
+            <button id="btn-clip-xray-play" type="button" class="btn btn-sm btn-primary">Play</button>
             <button id="btn-xray-stop" type="button" class="btn btn-sm">Stop</button>
             <span id="clip-xray-clock" class="badge">00:00 / 00:00</span>
+            <div class="audition-monitor-slot"></div>
             <button id="btn-xray-mode-original" type="button" class="mini-btn active">Original WAV</button>
             <button id="btn-xray-mode-harmonic" type="button" class="mini-btn">HPSS Harm</button>
             <button id="btn-xray-mode-percussive" type="button" class="mini-btn">HPSS Perc</button>
@@ -3439,6 +3802,7 @@ SOFTWARE.
         <h2 id="inst-picker-title">Choose Instrument</h2>
         <span id="inst-picker-count" class="badge">104 Instruments</span>
       </div>
+      <div class="audition-monitor-slot"></div>
       <button id="btn-inst-picker-close" type="button" class="inst-modal-close" aria-label="Close instrument browser">×</button>
     </div>
     <div class="inst-modal-toolbar">
@@ -3577,7 +3941,7 @@ SOFTWARE.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=66"></script>
+  <script src="studio.js?v=141"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

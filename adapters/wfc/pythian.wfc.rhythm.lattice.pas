@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.wfc.rhythm.lattice;
@@ -91,6 +74,7 @@ type
     (7-pass production plan), TLearnedProductionCorpus and TAcousticProfile —
     zero genre-hardcoded groove branches. }
   TRhythmBarRequest = record
+    KitRestMask: Byte;
     Seed: Cardinal;
     GlobalBarIndex: Int64;
     BarIndex: Integer;
@@ -124,9 +108,13 @@ type
     PinnedKick: array[0..7] of TRhythmKickToken;
     PinnedSnare: array[0..7] of TRhythmSnareToken;
     PinnedHat: array[0..7] of TRhythmHatToken;
+    PinnedMeasuredOpenMask: Byte;
+    PinnedShortenedFrom: array[0..7] of TRhythmHatToken;
   end;
 
   TRhythmBarSolution = record
+    KitRestMask: Byte;
+    SearchStatus: TGraphSolveStatus;
     Solved: Boolean;
     AttemptUsed: Integer;
     Backtracks: Integer;
@@ -138,9 +126,13 @@ type
     KickCount: Integer;
     SnareMainCount: Integer;
     SnareGhostCount: Integer;
+    PatternFill: Boolean; { the selected fill supplied the snare and tom rhythm }
+    PatternDrop: Boolean; { quieter kit chosen only from the selected source bar }
     TomCount: Integer;
     HatCount: Integer;
     OpenHatCount: Integer;
+    MeasuredOpenMask: Byte;  { open articulation, original strike strength and subdivision }
+    ShortenedFrom: array[0..7] of TRhythmHatToken; { rhtRest unless a long stroke was closed }
     CrashCount: Integer;
     AuxCount: Integer;
     BassAttackCount: Integer;
@@ -155,7 +147,27 @@ type
     RhythmicRest01: Double;
   end;
 
+{ Resolve weak low-register evidence after the linked rhythm pass.
+  A set bit is an optional rest chosen by WFC for this performance. }
+function SolveBassSpace(const APlan: TProductionBarPlan;
+  const ACorpus: TLearnedProductionCorpus; const ASeed: TGraphSeed;
+  const ALocked: Byte; const APreviousRest: Boolean): Byte;
 function DefaultRhythmBarRequest: TRhythmBarRequest;
+{ The selected joint pattern supplies timing only. Unknown steps (0)
+  leave the existing voicing and corpus-wide articulation available. }
+function SelectedChordStep(const APlan: TProductionBarPlan;
+  const ACorpus: TLearnedProductionCorpus; const AStep: Integer): Byte;
+{ A missing observation (-1) differs from a measured rest (0). }
+function SelectedBassStep(const APlan: TProductionBarPlan;
+  const ACorpus: TLearnedProductionCorpus; const AStep: Integer): Integer;
+function SelectedBassCarry(const APlan: TProductionBarPlan;
+  const ACorpus: TLearnedProductionCorpus; const AStep: Integer): Boolean;
+function SelectedCorePattern(const APlan: TProductionBarPlan;
+  const ACorpus: TLearnedProductionCorpus): Boolean;
+{ Signed MIDI velocity difference between a measured core strike and the
+  corpus mean at this step. Missing evidence leaves the played level alone. }
+function SelectedDrumVelocityOffset(const AReq: TRhythmBarRequest;
+  const ADrum, AStep: Integer): Integer;
 procedure PopulateRhythmBarPins(var AReq: TRhythmBarRequest;
   const ASol: TRhythmBarSolution; const APinSteps: array of Boolean);
 function RhythmBassTokenName(const AToken: TRhythmBassToken): String;
@@ -235,6 +247,128 @@ begin
   Result := X;
 end;
 
+function SelectedCorePattern(const APlan: TProductionBarPlan;
+  const ACorpus: TLearnedProductionCorpus): Boolean;
+begin
+  Result := (APlan.GroovePatternIndex >= 0) and
+    (APlan.GroovePatternIndex < Length(ACorpus.DrumPatterns)) and
+    not ACorpus.DrumPatterns[APlan.GroovePatternIndex].IsFill and
+    not ACorpus.DrumPatterns[APlan.GroovePatternIndex].KitUnknown;
+end;
+
+function SelectedDrumVelocityOffset(const AReq: TRhythmBarRequest;
+  const ADrum, AStep: Integer): Integer;
+var
+  LIndex, LVelocity: Integer;
+  LMean: Double;
+begin
+  Result := 0;
+  if not AReq.HasLearnedGroove or AReq.BarPlan.Pinned or
+     (AReq.BarPlan.DrumPhrase in [dprFillLight, dprFillBig]) or
+     not SelectedCorePattern(AReq.BarPlan, AReq.Learned) or
+     (ADrum < 0) or (ADrum > 1) or (AStep < 0) or (AStep > 7) then Exit;
+  LIndex := AReq.BarPlan.GroovePatternIndex;
+  if (AReq.HasPinnedSteps and AReq.PinnedSteps[AStep]) or
+     (((AReq.KitRestMask or AReq.Learned.DrumPatterns[LIndex].SilentSteps) and
+       (1 shl AStep)) <> 0) then Exit;
+  LVelocity := AReq.Learned.DrumPatterns[LIndex].Steps[ADrum, AStep];
+  LMean := AReq.Learned.DrumStepVel[ADrum, AStep];
+  if (LVelocity in [65..127]) and (AReq.Learned.DrumStepProb[ADrum, AStep] > 0) and
+     (LMean > 0) and (LMean <= 1) then
+    Result := LVelocity - Round(127 * LMean);
+end;
+
+function SelectedBassStep(const APlan: TProductionBarPlan;
+  const ACorpus: TLearnedProductionCorpus; const AStep: Integer): Integer;
+var
+  LIndex: Integer;
+begin
+  LIndex := APlan.GroovePatternIndex;
+  if (LIndex < 0) or (LIndex >= Length(ACorpus.DrumPatterns)) or
+    not ACorpus.DrumPatterns[LIndex].HasBassPocket or (AStep < 0) or (AStep > 7) then
+    Exit(-1);
+  if (ACorpus.DrumPatterns[LIndex].UnknownSteps and (1 shl AStep)) <> 0 then Exit(-1);
+  Result := ACorpus.DrumPatterns[LIndex].BassSteps[AStep];
+end;
+
+function SelectedChordStep(const APlan: TProductionBarPlan;
+  const ACorpus: TLearnedProductionCorpus; const AStep: Integer): Byte;
+var
+  LIndex: Integer;
+begin
+  LIndex := APlan.GroovePatternIndex;
+  if (LIndex < 0) or (LIndex >= Length(ACorpus.DrumPatterns)) or
+    (AStep < 0) or (AStep > 7) then Exit(0);
+  Result := ACorpus.DrumPatterns[LIndex].ChordSteps[AStep];
+end;
+
+function SelectedBassCarry(const APlan: TProductionBarPlan;
+  const ACorpus: TLearnedProductionCorpus; const AStep: Integer): Boolean;
+begin
+  Result := (AStep > 0) and (AStep < 8) and
+    (SelectedBassStep(APlan, ACorpus, AStep) in [1..127]) and
+    (SelectedBassStep(APlan, ACorpus, AStep - 1) > 0) and
+    ((ACorpus.DrumPatterns[APlan.GroovePatternIndex].BassCarryMask and (1 shl AStep)) <> 0);
+end;
+
+function SolveBassSpace(const APlan: TProductionBarPlan;
+  const ACorpus: TLearnedProductionCorpus; const ASeed: TGraphSeed;
+  const ALocked: Byte; const APreviousRest: Boolean): Byte;
+var
+  I, S: Integer;
+  Options: TGraphSolveOptions;
+  Report: TGraphSolveReport;
+  G: TGraph;
+  Choices: Byte;
+begin
+  Result := 0;
+  I := APlan.GroovePatternIndex;
+  if (I < 0) or (I >= Length(ACorpus.DrumPatterns)) then Exit;
+  with ACorpus.DrumPatterns[I] do
+  begin
+    if not HasBassPocket then Exit;
+    Choices := BassOptionalMask and not (ALocked or SilentSteps or UnknownSteps);
+    if Choices = 0 then Exit;
+    for S := 0 to 7 do
+      if (BassSteps[S] = 0) or (Steps[0, S] <> 0) then
+        Choices := Choices and not (1 shl S);
+  end;
+  if Choices = 0 then Exit;
+  { This overlay can run with no kit. It never re-rolls a solved drum
+    bar. A weak continuation can release, but cannot restart an omitted
+    note. The next independent attack or supported step ends the chain. }
+  G := TGraph.Create;
+  try
+    G.Seed := ASeed;
+    G.Reshape(8, 1, 1);
+    G.SetWrapAxes(False, False, False);
+    G.CurrentPass := 'bass-space';
+    G.PassMode := gpmOverlay;
+    G.AddValue('keep', 1).NewRule([gdWest, gdEast], ['keep', 'rest', 'carry']);
+    G.AddValue('rest', 1).NewRule([gdWest], ['keep', 'rest'])
+      .NewRule([gdEast], ['keep', 'rest', 'carry']);
+    G.AddValue('carry', 1).NewRule([gdWest], ['keep', 'rest', 'carry'])
+      .NewRule([gdEast], ['keep', 'carry']);
+    for S := 0 to 7 do
+      if (Choices and (1 shl S)) = 0 then
+        G.SetAllowedValues(S, 0, 0, ['keep'])
+      else if ACorpus.DrumPatterns[I].BassSteps[S] < 128 then
+        G.SetAllowedValues(S, 0, 0, ['keep', 'rest'])
+      else if (S = 0) and APreviousRest then
+        G.SetAllowedValues(S, 0, 0, ['rest'])
+      else
+        G.SetAllowedValues(S, 0, 0, ['carry', 'rest']);
+    Options := DefaultGraphSolveOptions;
+    if not G.TrySolve(Options, Report) then
+      raise Exception.Create('Bass continuity conflicts with the selected rhythm');
+    for S := 0 to 7 do
+      if G.PassGraph[0].Entry[S, 0, 0].Value = 'rest' then
+        Result := Result or (1 shl S);
+  finally
+    G.Free;
+  end;
+end;
+
 function DefaultRhythmBarRequest: TRhythmBarRequest;
 begin
   Result := Default(TRhythmBarRequest);
@@ -270,7 +404,9 @@ begin
     AReq.PinnedKick[S] := ASol.Kick[S];
     AReq.PinnedSnare[S] := ASol.Snare[S];
     AReq.PinnedHat[S] := ASol.Hat[S];
+    AReq.PinnedShortenedFrom[S] := ASol.ShortenedFrom[S];
   end;
+  AReq.PinnedMeasuredOpenMask := ASol.MeasuredOpenMask;
   AReq.HasPinnedSteps := LAny;
 end;
 
@@ -395,8 +531,12 @@ var
   LIsFillLight, LIsFillBig, LIsFlatCurve, LIsBeat1SnareOutlier: Boolean;
   LSolvedSubMode: TRhythmSubdivisionMode;
   LSolvedRest01: Double;
-  LHasCorePat, LHasFillPat, LAllowRimStep: Boolean;
-  LDynContrast, LCymWash, LScaleDens, LContrast, LProbScore, LGhostSum, LMaxBassProb: Double;
+  LHasCorePat, LHasFillPat, LAllowRimStep, LUseSparseHats: Boolean;
+  LKitRestMask, LPatternHats: Byte;
+  LHatBudget, LFillBudget: Integer;
+  LPatternFill, LPatternDrop: Boolean;
+  LLocalSnare, LOptionalMain, LAdjacentMain: Boolean;
+  LCymWash, LScaleDens, LContrast, LProbScore, LGhostSum, LMaxBassProb: Double;
   LPat, LFillPat: TLearnedDrumPattern;
   LAllBass, LAllKick, LAllSnare, LAllHat: TGraphValues;
   LNonTomSnare, LNonCrashHat, LNonOpenHat, LActiveBass: TGraphValues;
@@ -432,12 +572,53 @@ var
     AW[N] := MakeGraphValueWeight(AVal, AWeight);
   end;
 
+  procedure ApplyPatternSnare;
+  var
+    Step, MainCount, GhostCount: Integer;
+    MainMask: Byte;
+    HasMain: Boolean;
+  begin
+    { Only the core actually selected by the production pass supplies a
+      local budget. Do not use an energy-matched substitute or a fill. }
+    if not LHasCorePat or (LPatIdx <> AReq.BarPlan.GroovePatternIndex) or
+       LIsFillLight or LIsFillBig or not AReq.AllowSnare then Exit;
+    MainCount := 0;
+    GhostCount := 0;
+    MainMask := 0;
+    HasMain := False;
+    for Step := 0 to 7 do
+    begin
+      if (LPat.Steps[0, Step] > 0) or (LPat.Steps[1, Step] > 0) or
+         (LPat.Steps[2, Step] > 0) then LLocalSnare := True;
+      if LPat.Steps[1, Step] = 0 then Continue;
+      if LPat.Steps[1, Step] >= 65 then HasMain := True;
+      if ((AReq.KitRestMask or LPat.SilentSteps) and (1 shl Step)) <> 0 then Continue;
+      if LPat.Steps[1, Step] >= 65 then
+      begin
+        Inc(MainCount);
+        MainMask := MainMask or (1 shl Step);
+      end
+      else
+        Inc(GhostCount);
+    end;
+    if not LLocalSnare then Exit;
+    { A positive observation can change the quota. An unidentified snare
+      leaves the corpus ceiling available with no mandatory backbeat. }
+    LOptionalMain := not HasMain;
+    if HasMain then LTargetMainSnare := MainCount;
+    if GhostCount > 0 then LTargetGhostSnare := GhostCount;
+    LAdjacentMain := (MainMask and (MainMask shr 1)) <> 0;
+  end;
+
   procedure PrepareTargetsAndScores;
   var
     LD, LS, LI, LCoreCnt, LFillCnt: Integer;
     LBestDist, LDist, LTargetEnergy: Double;
     LMaxB: Double;
   begin
+    LLocalSnare := False;
+    LOptionalMain := False;
+    LAdjacentMain := False;
     LMaxProb[0] := 0.0; LMaxProb[1] := 0.0; LMaxProb[2] := 0.0;
     LMeanProb[0] := 0.0; LMeanProb[1] := 0.0; LMeanProb[2] := 0.0;
     LMeasDens[0] := 0.0; LMeasDens[1] := 0.0; LMeasDens[2] := 0.0;
@@ -474,17 +655,26 @@ var
 
     if AReq.Profile.Valid then
     begin
-      LDynContrast := Clamp01(AReq.Profile.DrumDynContrast01);
       LCymWash := Clamp01(AReq.Profile.CymbalWash01);
     end
     else
     begin
-      LDynContrast := 0.55;
       LCymWash := 0.25;
     end;
 
     LScaleDens := Max(0.35, Min(1.15, AReq.BarPlan.DrumDensityPercent / 100.0));
     LIsDrop := (AReq.BarPlan.Arc = pakDrop) or (AReq.BarPlan.Feel = pfkBreakdown);
+    { A learned drop describes a change of energy. Keep the selected
+      bass and kit together when its original bar is known. Explicit
+      breakdowns, pinned arrangements and unobserved bars retain their
+      existing rest policy. }
+    LPatternDrop := False;
+    if (AReq.BarPlan.Arc = pakDrop) and (AReq.BarPlan.Feel <> pfkBreakdown) and
+       AReq.HasLearnedGroove and not AReq.BarPlan.Pinned and
+       not AReq.BarPlan.MeasuredKitOnly and (AReq.BarPlan.GroovePatternIndex >= 0) and
+       (AReq.BarPlan.GroovePatternIndex < Length(AReq.Learned.DrumPatterns)) then
+      with AReq.Learned.DrumPatterns[AReq.BarPlan.GroovePatternIndex] do
+        LPatternDrop := not KitUnknown and ValidLearnedBarSource(Example);
     LIsSparseIntro := (AReq.BarPlan.Arc = pakIntro) or
       ((AReq.BarPlan.Arc = pakResolve) and (AReq.BarPlan.DrumPhrase = dprSparse)) or
       ((AReq.BarPlan.GroovePattern = pgkSparse) and (AReq.BarPlan.DrumPhrase = dprSparse));
@@ -493,6 +683,12 @@ var
        (AReq.BarPlan.DrumPhrase <> dprFillBig));
     LIsFillBig := (AReq.BarPlan.DrumPhrase = dprFillBig) or
       (AReq.IsSoloBreathBar and AReq.IsTurnaroundBar and (not LIsDrop) and (not LIsSparseIntro));
+    if AReq.HasLearnedGroove and not AReq.BarPlan.Pinned and
+      SelectedCorePattern(AReq.BarPlan, AReq.Learned) then
+    begin
+      LIsFillLight := False;
+      LIsFillBig := False;
+    end;
 
     LUseCorpusGroove := AReq.HasLearnedGroove and
       (not LIsDrop) and (not LIsSparseIntro) and
@@ -524,11 +720,13 @@ var
         begin
           LPatIdx := AReq.BarPlan.GroovePatternIndex;
           LPat := AReq.Learned.DrumPatterns[LPatIdx];
-          LHasCorePat := True;
+          LHasCorePat := not LPat.KitUnknown;
         end;
       end;
 
-      if not LHasCorePat then
+      { A pitched-only choice leaves drum steps to the pooled probabilities.
+        Do not substitute the nearest unrelated drum template. }
+      if LPatIdx < 0 then
       begin
         case AReq.BarPlan.DrumPhrase of
           dprSparse:  LTargetEnergy := 0.35;
@@ -541,7 +739,8 @@ var
         LBestDist := 1e9;
         LCoreCnt := 0;
         for LI := 0 to High(AReq.Learned.DrumPatterns) do
-          if not AReq.Learned.DrumPatterns[LI].IsFill then
+          if not AReq.Learned.DrumPatterns[LI].IsFill and
+             not AReq.Learned.DrumPatterns[LI].KitUnknown then
           begin
             Inc(LCoreCnt);
             LDist := Abs(AReq.Learned.DrumPatterns[LI].Energy01 - LTargetEnergy) -
@@ -555,7 +754,8 @@ var
         if (LCoreCnt >= 2) and (AReq.BarPlan.DrumPhrase = dprPocketB) then
         begin
           for LI := 0 to High(AReq.Learned.DrumPatterns) do
-            if (not AReq.Learned.DrumPatterns[LI].IsFill) and (LI <> LPatIdx) then
+            if not AReq.Learned.DrumPatterns[LI].IsFill and
+               not AReq.Learned.DrumPatterns[LI].KitUnknown and (LI <> LPatIdx) then
             begin
               LPatIdx := LI;
               Break;
@@ -604,6 +804,12 @@ var
         LBassScore[LS] := Max(LBassScore[LS], 0.85);
     end;
 
+    { Use isolated proposals from the selected core or Graph 1. A single
+      recurrent step cannot justify the regular lane's two-hit minimum
+      if even the unscaled corpus density is below that budget. }
+    LUseSparseHats := AReq.HasLearnedGroove and
+      ((LMaxProb[2] < 0.16) or (LMeasDens[2] < 2.0));
+
     // Default hit budgets by mode
     LTargetKick := 0;
     LTargetMainSnare := 0;
@@ -621,6 +827,7 @@ var
 
     if LIsDrop then
     begin
+      if LPatternDrop then Exit;
       if AReq.AllowKick then
       begin
         LTargetKick := 1;
@@ -649,7 +856,7 @@ var
         if AReq.CorpusIsHalfTime then LStepScore[1, 4] := 1.00
         else LStepScore[1, 6] := 1.00;
       end;
-      if AReq.AllowHat and ((not AReq.HasLearnedGroove) or (LMaxProb[2] >= 0.16)) then
+      if AReq.AllowHat and not LUseSparseHats then
       begin
         LTargetHat := 4;
         for LS := 0 to 7 do
@@ -678,7 +885,7 @@ var
           LStepScore[1, 7] := 0.65;
         end;
       end;
-      if AReq.AllowHat or AReq.AllowCrash then
+      if (AReq.AllowHat or AReq.AllowCrash) and not LUseSparseHats then
       begin
         LTargetHat := IfThen(AReq.BarPlan.DrumPhrase in [dprPocketB, dprDrive], 8, 4);
         for LS := 0 to 7 do
@@ -705,7 +912,7 @@ var
         LStepScore[1, 1] := 0.88; LStepScore[1, 3] := 0.94;
         LStepScore[1, 5] := 0.86; LStepScore[1, 7] := 0.98;
       end;
-      if AReq.AllowHat or AReq.AllowCrash then
+      if (AReq.AllowHat or AReq.AllowCrash) and not LUseSparseHats then
       begin
         LTargetHat := 8;
         for LS := 0 to 7 do LStepScore[2, LS] := IfThen((LS and 1) = 0, 0.92, 0.72);
@@ -744,17 +951,12 @@ var
 
         if LGhostSum >= 0.45 then
           LTargetGhostSnare := Min(2, Max(1, Round(LGhostSum * LScaleDens)))
-        else if (LDynContrast >= 0.30) and (LMeasDens[1] >= 1.8) and
-                (AReq.BarPlan.DrumPhrase in [dprPocketB, dprDrive, dprFillLight]) then
-          LTargetGhostSnare := 1
-        else if (LDynContrast >= 0.55) and (LMeasDens[1] >= 2.2) and
-                (AReq.BarPlan.DrumPhrase = dprPocketA) then
-          LTargetGhostSnare := 1
         else
           LTargetGhostSnare := 0;
       end;
 
-      if (not AReq.AllowHat) or (LMaxProb[2] < 0.16) then
+      ApplyPatternSnare;
+      if (not AReq.AllowHat) or LUseSparseHats then
         LTargetHat := 0
       else
       begin
@@ -782,10 +984,22 @@ var
         for LS := 0 to 7 do
         begin
           LProbScore := AReq.Learned.DrumStepProb[LD, LS] / Max(0.05, LMaxProb[LD]);
-          if LIsFlatCurve then LStepScore[LD, LS] := 0.52 * LProbScore
+          if (LD = 1) and LLocalSnare then
+          begin
+            { Give the chosen bar and the corpus one vote each. Normalizing
+              by the strongest step makes even a weak peak look certain. }
+            LProbScore := 0.5 * (AReq.Learned.DrumStepProb[LD, LS] +
+              Ord(LPat.Steps[LD, LS] >= 65));
+            { Sharpen agreement in either direction by squaring the odds.
+              A split vote stays neutral. The other graph and enrichment
+              can still offer alternatives before WFC chooses a step. }
+            LStepScore[LD, LS] := Sqr(LProbScore) /
+              (Sqr(LProbScore) + Sqr(1.0 - LProbScore));
+          end
+          else if LIsFlatCurve then LStepScore[LD, LS] := 0.52 * LProbScore
           else LStepScore[LD, LS] := 1.00 * LProbScore;
 
-          if LHasCorePat then
+          if LHasCorePat and not ((LD = 1) and LLocalSnare) then
           begin
             if LPat.Steps[LD, LS] >= 65 then
               LStepScore[LD, LS] := LStepScore[LD, LS] + IfThen(LIsFlatCurve, 0.56, 0.42)
@@ -794,6 +1008,15 @@ var
           end;
           if LHasFillPat and (LS >= 4) and (LFillPat.Steps[LD, LS] > 0) then
             LStepScore[LD, LS] := LStepScore[LD, LS] + 0.35;
+          { An enrichment is optional only where there is no local evidence.
+            Retain rests in the domain. A known strike, silence, a pin, or a
+            locked window always wins over donor probability. }
+          if LHasCorePat and (LPat.Steps[LD, LS] = 0) and
+             ((LPat.SilentSteps and (1 shl LS)) = 0) and
+             ((AReq.KitRestMask and (1 shl LS)) = 0) and
+             not (AReq.HasPinnedSteps and AReq.PinnedSteps[LS]) and
+             not (LHasFillPat and (LS >= 4) and (LFillPat.Steps[LD, LS] > 0)) then
+            LStepScore[LD, LS] := LStepScore[LD, LS] + AReq.Learned.DrumSuggestions[LD, LS];
           if AReq.Graph1DrumVotes[LD, LS] then
             LStepScore[LD, LS] := LStepScore[LD, LS] + 0.20;
 
@@ -802,6 +1025,7 @@ var
             (Integer((LStepHash shr 16) mod 17) - 8) *
             IfThen(AReq.BarPlan.DrumPhrase = dprPocketB, 0.016, 0.008);
 
+          if (LD = 1) and LLocalSnare then Continue;
           if LIsFlatCurve then
           begin
             case LD of
@@ -842,7 +1066,7 @@ var
         end;
       end;
 
-      LWantCrash := AReq.AllowCrash and (LMaxProb[2] >= 0.16) and
+      LWantCrash := AReq.AllowCrash and not LUseSparseHats and
         (AReq.SectionEntry or (((AReq.BarIndex mod 8) = 0) and (AReq.BarPlan.Arc in [pakLift, pakPeak])));
       LWantOpenHat := AReq.AllowCrash and (LCymWash >= 0.16) and (LTargetHat >= 4) and
         (not LIsFillLight) and (not LIsFillBig) and
@@ -882,18 +1106,217 @@ var
     end;
   end;
 
+  procedure PrepareFill;
+  var
+    Step, Available: Integer;
+  begin
+    LPatternFill := False;
+    LFillBudget := 0;
+    if LPatternDrop or not LHasFillPat or (LFillPatIdx <> AReq.BarPlan.GroovePatternIndex) or
+       AReq.BarPlan.Pinned or AReq.BarPlan.MeasuredKitOnly or
+       not (LIsFillLight or LIsFillBig) then Exit;
+    Available := 0;
+    for Step := 0 to 7 do
+    begin
+      if LFillPat.Steps[1, Step] > 0 then LPatternFill := True;
+      if AReq.HasPinnedSteps and AReq.PinnedSteps[Step] then
+      begin
+        if not (AReq.PinnedSnare[Step] in [rstRest, rstGhost]) then Inc(LFillBudget);
+      end
+      else if AReq.AllowSnare and (LFillPat.Steps[1, Step] >= 65) and
+              (((AReq.KitRestMask or LFillPat.SilentSteps) and (1 shl Step)) = 0) then
+        Inc(Available);
+    end;
+    { Scale the observed strong strokes once. Pins have their own count.
+      The graph chooses which survive, their articulation and any ghosts. }
+    if not LIsDrop then
+      Inc(LFillBudget, Round(Available * Clamp01(AReq.BarPlan.DrumDensityPercent / 100.0)));
+  end;
+
+  procedure PrepareSparsePattern;
+  var
+    Step: Integer;
+  begin
+    LPatternHats := 0;
+    LHatBudget := 0;
+    if not LUseSparseHats or not LUseCorpusGroove or not LHasCorePat or
+       (LPatIdx <> AReq.BarPlan.GroovePatternIndex) or LIsFillLight or LIsFillBig or
+       not AReq.AllowHat or (AReq.BarPlan.DrumDensityPercent <= 0) then Exit;
+    for Step := 0 to 7 do
+    begin
+      { Keep the original mask distinct from the surviving count. Even
+        a budget reduced to zero still constrains competing votes. }
+      if LPat.Steps[2, Step] > 0 then
+        LPatternHats := LPatternHats or (1 shl Step);
+      if AReq.HasPinnedSteps and AReq.PinnedSteps[Step] then
+      begin
+        if AReq.PinnedHat[Step] <> rhtRest then Inc(LHatBudget);
+      end
+      else if (LPat.Steps[2, Step] > 0) and ((LKitRestMask and (1 shl Step)) = 0) then
+        Inc(LHatBudget);
+    end;
+  end;
+
+  function SparseHatToken(const AStep: Integer): TRhythmHatToken;
+  begin
+    Result := rhtRest;
+    if not AReq.AllowHat or (AReq.BarPlan.DrumDensityPercent <= 0) or LIsDrop or
+       ((LKitRestMask and (1 shl AStep)) <> 0) or
+       (LIsFillBig and (AStep >= 5)) or (LIsFillLight and (AStep = 7)) then Exit;
+    { Without a local budget these supported Graph 1 strikes are exact.
+      With a budget they compete with the selected core's proposals. }
+    if AReq.Graph1DrumVotes[2, AStep] and
+       (AReq.Learned.DrumStepProb[2, AStep] > 0.0) then
+      Result := rhtClosed;
+  end;
+
+  { Keep all four solved rhythms. Sparse hats can ring where measured.
+    On a fuller kit a long accent can close instead. The envelope says
+    how long a strike lasted, not which cymbal the musician played. }
+  procedure ResolveHatDecay(var ASol: TRhythmBarSolution);
+  var
+    Step: Integer;
+    Options: Byte;
+    G: TGraph;
+    Report: TGraphSolveReport;
+    Change: String;
+    Decay, Ring, Chance: Double;
+    Weights: TGraphValueWeights;
+  begin
+    if not AReq.HasLearnedGroove or not AReq.AllowHat then Exit;
+    Options := 0;
+    for Step := 0 to 7 do
+    begin
+      if LUseSparseHats and (ASol.Hat[Step] = rhtOpen) then Exit;
+      if AReq.HasPinnedSteps and AReq.PinnedSteps[Step] then Continue;
+      Decay := AReq.Learned.HatDecayProb[Step];
+      Ring := AReq.Learned.HatRingProb[Step];
+      if not ((Decay > 0) and (Decay <= AReq.Learned.DrumStepProb[2, Step]) and
+              (Decay <= 1) and (Ring >= 0) and (Ring <= Decay)) then Continue;
+      if LUseSparseHats then
+      begin
+        if (Ring = 0) or (ASol.Hat[Step] <> rhtClosed) or
+           ((Step > 0) and not (ASol.Hat[Step - 1] in [rhtClosed, rhtRest, rhtRide])) then Continue;
+      end
+      else if (Ring = Decay) or not (ASol.Hat[Step] in [rhtCrash, rhtRide, rhtOpen]) then
+        Continue;
+      Options := Options or (1 shl Step);
+    end;
+    if Options = 0 then Exit;
+    G := TGraph.Create;
+    try
+      G.Seed := TGraphSeed(Max(1, Integer((LBarHash xor $5C346751) and $7FFFFFFF)));
+      G.Reshape(8, 1, 1);
+      G.SetWrapAxes(False, False, False);
+      G.CurrentPass := 'hat_decay';
+      if LUseSparseHats then Change := 'ring' else Change := 'short';
+      G.AddValue('keep', 1).NewRule([gdWest, gdEast], MakeGV(['keep', Change]));
+      if LUseSparseHats then
+        G.AddValue(Change, 1).NewRule([gdWest, gdEast], MakeGV(['keep']))
+      else
+        G.AddValue(Change, 1).NewRule([gdWest, gdEast], MakeGV(['keep', Change]));
+      for Step := 0 to 7 do
+        if (Options and (1 shl Step)) = 0 then
+          G.SetAllowedValues(Step, 0, 0, MakeGV(['keep']))
+        else if not LUseSparseHats and (AReq.Learned.HatRingProb[Step] = 0) then
+          G.SetAllowedValues(Step, 0, 0, MakeGV([Change]))
+        else
+        begin
+          Chance := AReq.Learned.HatRingProb[Step] / AReq.Learned.HatDecayProb[Step];
+          if not LUseSparseHats then Chance := 1 - Chance;
+          Weights := nil;
+          PushWeight(Weights, 'keep', ClampW(100 * (1 - Chance)));
+          PushWeight(Weights, Change, ClampW(100 * Chance));
+          G.SetCellValueWeights(Step, 0, 0, Weights);
+        end;
+      if LUseSparseHats then
+        G.RequireValueQuota(MakeGraphValueQuotaConstraint('max_ring', MakeGV(['ring']), 0, 1));
+      if not G.TrySolve(LOpts, Report) then
+        raise EInvalidOp.Create('Hat decay could not preserve the solved rhythm');
+      ASol.GraphShape := ASol.GraphShape + ' + 8x1 hat_decay';
+      if Length(Report.Passes) > 0 then Inc(ASol.Backtracks, Report.Passes[0].Backtracks);
+      for Step := 0 to 7 do
+        if G.PassGraph[0].Entry[Step, 0, 0].Value = Change then
+          if LUseSparseHats then
+          begin
+            ASol.Hat[Step] := rhtOpen;
+            ASol.MeasuredOpenMask := ASol.MeasuredOpenMask or (1 shl Step);
+          end
+          else
+          begin
+            ASol.ShortenedFrom[Step] := ASol.Hat[Step];
+            ASol.Hat[Step] := rhtClosed;
+          end;
+    finally
+      G.Free;
+    end;
+  end;
+
   function BuildRhythmGraph(const ARunSeed: TGraphSeed; const AAttemptIdx: Integer): TGraph;
   var
     G: TGraph;
-    SX, LMinK, LMaxK, LMinS, LMaxS, LMinG, LMaxG, LMinH, LMaxH, LMaxHatSlots: Integer;
+    SX, LBassStep, LMinK, LMaxK, LMinS, LMaxS, LMinG, LMaxG, LMinH, LMaxH, LMaxHatSlots: Integer;
     LUseStrictQuotas, LUseLooseQuotas, LUseBassLock, LUseSnareSpacing, LUseTomsHere: Boolean;
     LGhostW, LKScore, LSScore, LHScore, LBScore: Double;
     LKickOnStep0, LAllowOpenOnStep: Boolean;
+    procedure OfferPatternStrike(const ADrum: Integer; const AEnabled: Boolean;
+      const ARest, AHit: String);
+    var
+      Index, Velocity, Weight: Integer;
+      Weights: TGraphValueWeights;
+    begin
+      Index := AReq.BarPlan.GroovePatternIndex;
+      Velocity := 0;
+      if AEnabled and AReq.HasLearnedGroove and (Index >= 0) and
+         (Index < Length(AReq.Learned.DrumPatterns)) and
+         ((LKitRestMask and (1 shl SX)) = 0) then
+        Velocity := AReq.Learned.DrumPatterns[Index].Steps[ADrum, SX];
+      if (Velocity <= 0) or (AReq.BarPlan.DrumDensityPercent <= 0) then
+      begin
+        G.SetAllowedValues(SX, ADrum + 1, 0, MakeGV([ARest]));
+        Exit;
+      end;
+      { Positive local evidence makes a hit possible. Its strength and
+        the phrase density compete with rest on every solve attempt. }
+      Weight := Max(1, Min(99, (Velocity * AReq.BarPlan.DrumDensityPercent) div 127));
+      G.SetAllowedValues(SX, ADrum + 1, 0, MakeGV([ARest, AHit]));
+      Weights := nil;
+      PushWeight(Weights, ARest, 100 - Weight);
+      PushWeight(Weights, AHit, Weight);
+      G.SetCellValueWeights(SX, ADrum + 1, 0, Weights);
+    end;
+
+    procedure OfferFillStroke;
+    var
+      Velocity: Integer;
+      Weights: TGraphValueWeights;
+    begin
+      Velocity := LFillPat.Steps[1, SX];
+      if (Velocity < 65) or not AReq.AllowSnare or LIsDrop then
+        OfferPatternStrike(1, AReq.AllowSnare and not LIsDrop, 's_rest', 's_ghost')
+      else if LUseTomsHere and ((LIsFillBig and (SX >= 5)) or (LIsFillLight and (SX = 7))) then
+      begin
+        { A measured onset leaves the drum uncertain. Existing limb and
+          contour rules decide whether a tom can replace the snare. }
+        G.SetAllowedValues(SX, 2, 0,
+          MakeGV(['s_rest', 's_backbeat', 's_tom_hi', 's_tom_mid', 's_tom_floor']));
+        Weights := nil;
+        PushWeight(Weights, 's_rest', Max(1, 127 - Velocity));
+        PushWeight(Weights, 's_backbeat', Velocity);
+        PushWeight(Weights, 's_tom_hi', Velocity div 3);
+        PushWeight(Weights, 's_tom_mid', Velocity div 3);
+        PushWeight(Weights, 's_tom_floor', Velocity div 3);
+        G.SetCellValueWeights(SX, 2, 0, Weights);
+      end
+      else
+        OfferPatternStrike(1, True, 's_rest', 's_backbeat');
+    end;
   begin
     LUseStrictQuotas := (AAttemptIdx = 0);
     LUseLooseQuotas := (AAttemptIdx = 1);
     LUseBassLock := (AAttemptIdx < 3) and AReq.AllowBass and AReq.AllowKick and (LTargetKick > 0);
-    LUseSnareSpacing := (AAttemptIdx < 2) and (not LIsDoubleTimeTransform) and
+    LUseSnareSpacing := (AAttemptIdx < 2) and not LAdjacentMain and
+      (not LIsDoubleTimeTransform) and
       (not LIsFillLight) and (not LIsFillBig);
     LUseTomsHere := AReq.AllowToms and (LIsFillBig or (LIsFillLight and (((LBarHash shr 4) and 1) = 1))) and
       (AReq.AllowSnare or AReq.AllowKick) and (AReq.BarPlan.DrumDensityPercent > 0);
@@ -1090,8 +1513,22 @@ var
         end;
 
         // --- Y=0: Bass Rhythm ---
-        if not AReq.AllowBass then
+        LBassStep := -1;
+        if AReq.HasLearnedGroove then
+          LBassStep := SelectedBassStep(AReq.BarPlan, AReq.Learned, SX);
+        if not AReq.AllowBass or (LBassStep = 0) then
           G.SetAllowedValues(SX, 0, 0, MakeGV(['b_rest']))
+        else if (LBassStep > 0) and SelectedBassCarry(AReq.BarPlan, AReq.Learned, SX) then
+        begin
+          G.SetAllowedValues(SX, 0, 0, MakeGV(['b_root', 'b_accent', 'b_hold']));
+          LCellW := nil;
+          PushWeight(LCellW, 'b_root', 8);
+          PushWeight(LCellW, 'b_accent', 2);
+          PushWeight(LCellW, 'b_hold', 28);
+          G.SetCellValueWeights(SX, 0, 0, LCellW);
+        end
+        else if (LBassStep > 0) and (LBassStep < 128) then
+          G.SetAllowedValues(SX, 0, 0, MakeGV(['b_root', 'b_accent']))
         else
         begin
           if SX = 0 then
@@ -1114,6 +1551,22 @@ var
             PushWeight(LCellW, 'b_rest', ClampW(16.0 - LBScore * 12.0));
           end;
           G.SetCellValueWeights(SX, 0, 0, LCellW);
+        end;
+
+        if AReq.BarPlan.MeasuredKitOnly or LPatternDrop then
+        begin
+          { The same density and measured velocity weight every legal hit
+            against rest, with no required count or downbeat. }
+          if LPatternDrop and (AReq.Learned.DrumPatterns[AReq.BarPlan.GroovePatternIndex].Steps[0, SX] >= 65) then
+            OfferPatternStrike(0, AReq.AllowKick, 'k_rest', 'k_anchor')
+          else
+            OfferPatternStrike(0, AReq.AllowKick, 'k_rest', 'k_soft');
+          if LPatternDrop and (AReq.Learned.DrumPatterns[AReq.BarPlan.GroovePatternIndex].Steps[1, SX] >= 65) then
+            OfferPatternStrike(1, AReq.AllowSnare, 's_rest', 's_backbeat')
+          else
+            OfferPatternStrike(1, AReq.AllowSnare, 's_rest', 's_ghost');
+          OfferPatternStrike(2, AReq.AllowHat, 'h_rest', 'h_closed');
+          Continue;
         end;
 
         // --- Y=1: Kick ---
@@ -1146,7 +1599,9 @@ var
         end;
 
         // --- Y=2: Snare / Tom ---
-        if (not (AReq.AllowSnare or AReq.AllowKick)) or
+        if LPatternFill then
+          OfferFillStroke
+        else if (not (AReq.AllowSnare or AReq.AllowKick)) or
            ((LTargetMainSnare + LTargetGhostSnare <= 0) and (not LIsFillLight) and (not LIsFillBig)) then
           G.SetAllowedValues(SX, 2, 0, MakeGV(['s_rest']))
         else
@@ -1178,7 +1633,8 @@ var
             else
               G.SetAllowedValues(SX, 2, 0, MakeGV(['s_backbeat']));
           end
-          else if (SX = 0) and (not LIsBeat1SnareOutlier) and LKickOnStep0 and (not LIsDoubleTimeTransform) then
+          else if (SX = 0) and not LLocalSnare and (not LIsBeat1SnareOutlier) and
+                  LKickOnStep0 and (not LIsDoubleTimeTransform) then
             G.SetAllowedValues(SX, 2, 0, MakeGV(['s_rest']))
           else if LUseCorpusGroove and ((LMaxProb[1] / Max(0.01, LMeanProb[1])) >= 1.35) and
                   (AReq.Learned.DrumStepProb[1, SX] < 0.05) and (LStepScore[1, SX] < 0.15) then
@@ -1223,7 +1679,25 @@ var
         end;
 
         // --- Y=3: Hat / Cymbal ---
-        if (not AReq.AllowHat) and (not LWantCrash) then
+        if LPatternHats <> 0 then
+        begin
+          { A competing Graph 1 proposal can move a strike. It must have
+            source support and cannot create an extra stroke. }
+          if ((LPatternHats and (1 shl SX)) <> 0) or (SparseHatToken(SX) <> rhtRest) then
+          begin
+            G.SetAllowedValues(SX, 3, 0, MakeGV(['h_closed', 'h_rest']));
+            LCellW := nil;
+            LHScore := 0.5 * (Ord(LPat.Steps[2, SX] > 0) + AReq.Learned.DrumStepProb[2, SX]);
+            PushWeight(LCellW, 'h_closed', ClampW(100 * LHScore));
+            PushWeight(LCellW, 'h_rest', ClampW(100 * (1 - LHScore)));
+            G.SetCellValueWeights(SX, 3, 0, LCellW);
+          end
+          else
+            G.SetAllowedValues(SX, 3, 0, MakeGV(['h_rest']));
+        end
+        else if LUseSparseHats then
+          G.SetAllowedValues(SX, 3, 0, MakeGV([CHatTokens[SparseHatToken(SX)]]))
+        else if (not AReq.AllowHat) and (not LWantCrash) then
           G.SetAllowedValues(SX, 3, 0, MakeGV(['h_rest']))
         else if (LTargetHat <= 0) and (not (LWantCrash and (SX = 0))) then
           G.SetAllowedValues(SX, 3, 0, MakeGV(['h_rest']))
@@ -1272,10 +1746,26 @@ var
       end;
 
       // =====================================================================
+      // A missing hit leaves the alternatives open. Only confirmed silence
+      // constrains all lanes. Explicit musician pins still take precedence.
+      for SX := 0 to 7 do
+          if (LKitRestMask and (1 shl SX)) <> 0 then
+          begin
+            G.SetAllowedValues(SX, 1, 0, MakeGV(['k_rest']));
+            G.SetAllowedValues(SX, 2, 0, MakeGV(['s_rest']));
+            G.SetAllowedValues(SX, 3, 0, MakeGV(['h_rest']));
+          end;
       // EXACT PER-VOICE DENSITY CONSERVATION QUOTAS (RequireValueQuota)
       // =====================================================================
       // Open hi-hat ceiling ALWAYS <= 1 per bar (eliminates cymbal-clapping monkey wash!)
       G.RequireValueQuota(MakeGraphValueQuotaConstraint('max_open_hat', MakeGV(['h_open']), 0, 1));
+      if LPatternFill then
+        G.RequireValueQuota(MakeGraphValueQuotaConstraint('fill_strokes',
+          MakeGV(['s_backbeat', 's_rim', 's_tom_hi', 's_tom_mid', 's_tom_floor']),
+          LFillBudget, LFillBudget));
+      if (LPatternHats <> 0) and not AReq.BarPlan.MeasuredKitOnly then
+        G.RequireValueQuota(MakeGraphValueQuotaConstraint('pattern_hats',
+          MakeGV(['h_closed', 'h_ride', 'h_open', 'h_crash', 'h_aux']), LHatBudget, LHatBudget));
 
       if AReq.HasPinnedSteps then
       begin
@@ -1283,7 +1773,8 @@ var
         LUseLooseQuotas := (AAttemptIdx = 0);
       end;
 
-      if LUseStrictQuotas or LUseLooseQuotas then
+      if (LUseStrictQuotas or LUseLooseQuotas) and
+         not (AReq.BarPlan.MeasuredKitOnly or LPatternDrop) then
       begin
         // Kick hit quota
         if AReq.AllowKick and (LTargetKick > 0) then
@@ -1304,13 +1795,17 @@ var
         end;
 
         // Snare main backbeat + ghost quotas (outside big tom fills where toms replace backbeat steps)
-        if (AReq.AllowSnare or AReq.AllowKick) and (not LIsFillBig) then
+        if (AReq.AllowSnare or AReq.AllowKick) and not LIsFillBig and not LPatternFill then
         begin
           if LTargetMainSnare > 0 then
           begin
             LMinS := IfThen(LUseStrictQuotas, LTargetMainSnare, Max(1, LTargetMainSnare - 1));
-            LMaxS := IfThen(LIsFillLight, Min(4, LTargetMainSnare + 1),
-              IfThen(LUseStrictQuotas, LTargetMainSnare, Min(4, LTargetMainSnare + 1)));
+            if LOptionalMain then LMinS := 0;
+            if LLocalSnare then
+              LMaxS := Min(8, LTargetMainSnare + Ord(not LUseStrictQuotas))
+            else
+              LMaxS := IfThen(LIsFillLight, Min(4, LTargetMainSnare + 1),
+                IfThen(LUseStrictQuotas, LTargetMainSnare, Min(4, LTargetMainSnare + 1)));
             G.RequireValueQuota(MakeGraphValueQuotaConstraint('snare_main',
               MakeGV(['s_backbeat', 's_rim']), LMinS, LMaxS));
           end;
@@ -1388,7 +1883,9 @@ var
       else
         Result.Snare[SX] := rstRest;
 
-      if (SX = 0) and LWantCrash then
+      if LUseSparseHats then
+        Result.Hat[SX] := SparseHatToken(SX)
+      else if (SX = 0) and LWantCrash then
         Result.Hat[SX] := rhtCrash
       else if AReq.AllowHat and (LTargetHat > 0) and (((SX and 1) = 0) or (LTargetHat >= 6)) then
         Result.Hat[SX] := rhtClosed
@@ -1545,6 +2042,34 @@ begin
   LNonOpenHat := MakeGV(['h_rest', 'h_closed', 'h_ride', 'h_crash', 'h_aux']);
 
   PrepareTargetsAndScores;
+  PrepareFill;
+  Result.PatternFill := LPatternFill;
+  Result.PatternDrop := LPatternDrop;
+  LKitRestMask := AReq.KitRestMask;
+  for S := 0 to 7 do
+    if AReq.HasPinnedSteps and AReq.PinnedSteps[S] then
+    begin
+      if AReq.PinnedHat[S] = rhtOpen then
+        Result.MeasuredOpenMask := Result.MeasuredOpenMask or (AReq.PinnedMeasuredOpenMask and (1 shl S))
+      else if (AReq.PinnedHat[S] = rhtClosed) and
+              (AReq.PinnedShortenedFrom[S] in [rhtOpen, rhtRide, rhtCrash]) then
+        Result.ShortenedFrom[S] := AReq.PinnedShortenedFrom[S];
+      if ((AReq.KitRestMask and (1 shl S)) <> 0) and
+         ((AReq.PinnedKick[S] <> rktRest) or (AReq.PinnedSnare[S] <> rstRest) or
+          (AReq.PinnedHat[S] <> rhtRest)) then
+        raise EArgumentException.CreateFmt('Drum pin at bar %d step %d conflicts with the guitar window',
+          [AReq.GlobalBarIndex, S]);
+    end
+    else if AReq.BarPlan.MeasuredKitOnly or LPatternFill or LPatternDrop then
+    begin
+      LPatIdx := AReq.BarPlan.GroovePatternIndex;
+      if AReq.HasLearnedGroove and (LPatIdx >= 0) and (LPatIdx < Length(AReq.Learned.DrumPatterns)) then
+        LKitRestMask := LKitRestMask or (AReq.Learned.DrumPatterns[LPatIdx].SilentSteps and (1 shl S));
+    end
+    else if LHasCorePat and ((LPat.SilentSteps and (1 shl S)) <> 0) then
+      LKitRestMask := LKitRestMask or (1 shl S);
+  Result.KitRestMask := LKitRestMask;
+  PrepareSparsePattern;
 
   LOpts := DefaultGraphSolveOptions;
   LOpts.MaxBacktracks := 512;
@@ -1575,9 +2100,21 @@ begin
     end;
   end;
 
+  Result.SearchStatus := LReport.Status;
   if not Result.Solved then
+  begin
+    if AReq.BarPlan.MeasuredKitOnly or LPatternFill or LPatternDrop then Exit;
     ApplySafeFallback;
+    for S := 0 to 7 do
+      if (LKitRestMask and (1 shl S)) <> 0 then
+      begin
+        Result.Kick[S] := rktRest;
+        Result.Snare[S] := rstRest;
+        Result.Hat[S] := rhtRest;
+      end;
+  end;
 
+  if Result.Solved and not AReq.BarPlan.MeasuredKitOnly then ResolveHatDecay(Result);
   ComputeSolutionMetrics(Result);
 end;
 

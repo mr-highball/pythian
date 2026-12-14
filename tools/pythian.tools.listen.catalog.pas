@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.listen.catalog;
 
@@ -333,7 +316,7 @@ end;
 
 function HashJson(const AObject: TJSONObject): String;
 begin
-  { Big Boss: the reader, signed identity and stored bytes share the primary
+  { the reader, signed identity and stored bytes share the primary
     UTF-8 writer. A host String assignment can transcode fpjson.AsJSON before
     publication, leaving a queue that cannot read its own Unicode content. }
   Result := HashNativeText(WriteNativeJSON(AObject, CMaximumPacketBytes));
@@ -913,7 +896,7 @@ var
 const
   CBindings: array[0..3] of String = ('reference', 'replaces', 'parent', 'reviewed_from');
 begin
-  { Big Boss: resolve within a complete imported packet before consulting the
+  { resolve within a complete imported packet before consulting the
     current catalog. A fresh replay must not require prior publication. }
   LExisting := ReadQueueManifest(ACatalogRoot);
   try
@@ -1101,7 +1084,7 @@ end;
 
 procedure ValidateStoredEvent(const AEvent, ARequest: TJSONObject); forward;
 
-{ Big Boss: bind a submitted historical response, including its immutable request
+{ bind a submitted historical response, including its immutable request
   snapshot. This never interprets a preference as training or source truth. }
 procedure VerifyFeedbackEvent(const ABinding, ARequest, AEvent: TJSONObject);
 begin

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.linalg;
 
@@ -46,6 +29,9 @@ type
     procedure Init(const ASize: Integer);
     procedure Factorize(const ASub2, ASub1, ADiag, ASup1, ASup2: TPhysDoubleArray);
     procedure Solve(const ARhs: TPhysDoubleArray; var ASol: TPhysDoubleArray);
+    { Two independent right hand sides, with distinct solution arrays. }
+    procedure SolvePair(const ARhsU, ARhsV: array of Double;
+      var AU, AV: array of Double);
   end;
 
   { Zero-allocation tridiagonal Thomas solver for 2nd-order torsional / 1D wave PDEs }
@@ -170,6 +156,61 @@ begin
     LSum := WorkY[I] - U1[I] * ASol[I + 1] - U2[I] * ASol[I + 2];
     ASol[I] := LSum * InvU0[I];
   end;
+end;
+
+procedure TBanded5Solver.SolvePair(const ARhsU, ARhsV: array of Double;
+  var AU, AV: array of Double);
+  { Supply each band as an open array. The native compiler receives
+    the bounds once and can check each access without a runtime call. }
+  procedure Substitute(const AFirst, ASecond, BFirst, BSecond, AInv: array of Double);
+  var
+    I: Integer;
+    LU1, LU2, LV1, LV2, LU, LV: Double;
+  begin
+    LU2 := ARhsU[0];
+    LV2 := ARhsV[0];
+    AU[0] := LU2;
+    AV[0] := LV2;
+    if Size > 1 then
+    begin
+      LU1 := ARhsU[1] - AFirst[1] * LU2;
+      LV1 := ARhsV[1] - AFirst[1] * LV2;
+      AU[1] := LU1;
+      AV[1] := LV1;
+    end;
+    for I := 2 to Size - 1 do
+    begin
+      LU := ARhsU[I] - AFirst[I] * LU1 - ASecond[I] * LU2;
+      LV := ARhsV[I] - AFirst[I] * LV1 - ASecond[I] * LV2;
+      AU[I] := LU;
+      AV[I] := LV;
+      LU2 := LU1; LU1 := LU;
+      LV2 := LV1; LV1 := LV;
+    end;
+    LU2 := AU[Size - 1] * AInv[Size - 1];
+    LV2 := AV[Size - 1] * AInv[Size - 1];
+    AU[Size - 1] := LU2;
+    AV[Size - 1] := LV2;
+    if Size > 1 then
+    begin
+      I := Size - 2;
+      LU1 := (AU[I] - BFirst[I] * LU2) * AInv[I];
+      LV1 := (AV[I] - BFirst[I] * LV2) * AInv[I];
+      AU[I] := LU1;
+      AV[I] := LV1;
+    end;
+    for I := Size - 3 downto 0 do
+    begin
+      LU := (AU[I] - BFirst[I] * LU1 - BSecond[I] * LU2) * AInv[I];
+      LV := (AV[I] - BFirst[I] * LV1 - BSecond[I] * LV2) * AInv[I];
+      AU[I] := LU;
+      AV[I] := LV;
+      LU2 := LU1; LU1 := LU;
+      LV2 := LV1; LV1 := LV;
+    end;
+  end;
+begin
+  Substitute(L1, L2, U1, U2, InvU0);
 end;
 
 procedure TTridiagSolver.Init(const ASize: Integer);
@@ -377,7 +418,7 @@ begin
   if LIdx < 0 then LIdx := 0
   else if LIdx > AGridSize - 4 then LIdx := AGridSize - 4;
   ABaseIndex := LIdx;
-  LAlpha := AFracIndex - Double(LIdx);
+  LAlpha := AFracIndex - ToFloat64(LIdx);
   { Clamp evaluation inside stencil span [0..3] }
   if LAlpha < 0.0 then LAlpha := 0.0
   else if LAlpha > 3.0 then LAlpha := 3.0;

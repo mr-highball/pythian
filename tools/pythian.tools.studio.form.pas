@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.form;
 
@@ -30,7 +13,7 @@ interface
 
 uses fpjson, pythian.music.form;
 
-{ Big Boss: transport only. The primary portable form cursor owns names,
+{ transport only. The primary portable form cursor owns names,
   clocks, motif references, retained providers and capacity validation. }
 function DecodeStudioForm(const AValue: TJSONData): TMusicForm;
 function EncodeStudioForm(const AForm: TMusicForm): TJSONArray;
@@ -154,16 +137,11 @@ end;
 
 function StudioFormFramesAtTempo(const AForm: TMusicForm;
   const ATempoMicroseconds, ASampleRate: Integer): Int64;
-var LClock: TIncrementalTempoClock;
 begin
   Need((ATempoMicroseconds >= 250000) and (ATempoMicroseconds <= 1500000),
     'Section tempo must be 40..240 BPM');
-  LClock := TIncrementalTempoClock.Create(480, ASampleRate);
-  try
-    Result := LClock.Advance(StudioFormCells(AForm) * 240, ATempoMicroseconds);
-  finally
-    LClock.Free;
-  end;
+  StudioFormCells(AForm);  { validate the Studio provider names and references }
+  Result := MusicFormFrames(AForm, 480, 240, ATempoMicroseconds, ASampleRate);
 end;
 
 function StudioFormTimeline(const AForm: TMusicForm;

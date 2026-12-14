@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.performer.fretted;
 
@@ -29,9 +12,15 @@ unit pythian.phys.performer.fretted;
 interface
 
 uses
-  pythian.phys.types;
+  pythian.phys.types, pythian.music.articulation;
 
 type
+  THeldTone = record
+    StartFrame: Int64; { absolute frame in the performance }
+    ToneHz: TMusicToneCurve;
+  end;
+  THeldTones = array of THeldTone;
+
   { Raw musical note input from WFC / MIDI / Studio score before biomechanical planning }
   TMusicalNoteRequest = record
     StartFrame: Int64;
@@ -42,12 +31,16 @@ type
     Expressive01: Double;       { 0 = plain, 1 = peak expressive solo accent }
     ChordGroupId: Integer;      { Notes sharing same ChordGroupId >= 0 belong to one strum }
     StrumStepFrames: Integer;   { >0 downstroke stagger, <0 upstroke stagger, 0 auto }
+    JoinPrevious: Boolean;    { Prefer one fretting-hand motion from the preceding note. }
+    ToneHz: TMusicToneCurve;
+    HeldTones: THeldTones;
+    PitchCents: TMusicPitchCurve;
+    RoleContinues: Boolean;     { A later attack belongs to another player in this role }
   end;
   TMusicalNoteRequests = array of TMusicalNoteRequest;
 
-  { Offline Lookahead Biomechanical Guitarist / Bassist / Lutist Performer Planner.
-    Uses dynamic-programming hand-position optimization over the entire upcoming
-    score window to decide:
+  { Offline fretted performer. Uses local phrase evidence, hand travel
+    and one-note lookahead to choose:
       - Exact physical string index & fret coordinate (never stacking two chord
         tones onto the same physical string; honoring wound vs plain registers)
       - Continuous same-string hammer-on, pull-off, and legato finger slides
@@ -65,10 +58,35 @@ type
     function PlanGestures(const ANotes: TMusicalNoteRequests): TStringGestureEvents;
   end;
 
+{ Keep the player's legato window and the physical string handoff in sync. }
+function FrettedLegatoGap(const AGapSec: Double): Boolean;
+
+{ Last index of the onset group beginning at AFirst, inclusive. }
+function FrettedChordEnd(const ANotes: TMusicalNoteRequests;
+  const AFirst, ASampleRate: Integer): Integer;
+
 implementation
 
 uses
+  pythian.audio,
   Math;
+
+function FrettedLegatoGap(const AGapSec: Double): Boolean;
+begin
+  Result := (AGapSec >= -0.025) and (AGapSec <= 0.020);
+end;
+
+function FrettedChordEnd(const ANotes: TMusicalNoteRequests;
+  const AFirst, ASampleRate: Integer): Integer;
+begin
+  Result := AFirst;
+  while (Result < High(ANotes)) and
+    ((Abs(ANotes[Result + 1].StartFrame - ANotes[AFirst].StartFrame) <= ASampleRate div 400) or
+     ((ANotes[AFirst].ChordGroupId >= 0) and
+      (ANotes[Result + 1].ChordGroupId = ANotes[AFirst].ChordGroupId) and
+      (Abs(ANotes[Result + 1].StartFrame - ANotes[AFirst].StartFrame) <= ASampleRate div 8))) do
+    Inc(Result);
+end;
 
 function PlanRand01(var AState: Cardinal): Double; inline;
 begin
@@ -93,7 +111,7 @@ function TFrettedPerformerPlanner.PlanGestures(
 var
   LPlayableIdx: array of Integer;
   LPlayCount, N, I, J, S, LBestS, LChordEnd, K, LStrIdx: Integer;
-  LHandFret, LBestCost, LCost, LFret, LNoteDurSec, LGapSec, LNextGapSec: Double;
+  LHandFret, LBestCost, LCost, LFret, LNoteDurSec, LGapSec: Double;
   LUsedString: array of Boolean;
   LLastNoteOnString: array of Integer;
   LLastEndOnString: array of Int64;
@@ -102,7 +120,8 @@ var
   LOutCount, LOutCap, LStepFrames, LNotesSinceBend, LLegatoRunLen: Integer;
   LEv: TStringGestureEvent;
   LRng: Cardinal;
-  LTargetMidi, LDiffSemi: Integer;
+  LTargetMidi, LDiffSemi, LPreviousString: Integer;
+  LCanJoin: Boolean;
 
   procedure AppendEvent(const AEv: TStringGestureEvent);
   begin
@@ -115,6 +134,126 @@ var
     Inc(LOutCount);
   end;
 
+  function PickDistance(const AVelocity: Double): Double;
+  begin
+    case FProfile.Kind of
+      pikElectricGuitarFuzz: Result := 0.19 + 0.06 * (1.0 - AVelocity);
+      pikElectricGuitarCrunch: Result := 0.125 + 0.045 * (1.0 - AVelocity);
+    else
+      Result := 0.19 + 0.08 * (1.0 - AVelocity);
+    end;
+  end;
+
+  { Estimate the relative power of the plucked string's partials before
+    distortion. For a triangular pluck the displacement falls as 1/h².
+    The pickup senses velocity, giving 1/h before the position factors.
+    Use the same harmonic range as the moving-pitch measurement. }
+  function PickupCenter(const AString: TStringSpec; const ARequest: TMusicalNoteRequest): Double;
+  var
+    LHz, LLength, LPick, LMix, LWave, LGain, LPower, LMass, LTotal: Double;
+    H: Integer;
+  begin
+    LHz := MidiNoteToHz(ARequest.MidiNote);
+    LLength := AString.LengthM * Power(2.0, (AString.OpenMidiNote - ARequest.MidiNote) / 12.0);
+    LPick := AString.LengthM * PickDistance(Max(0.08, Min(1.0, ARequest.Velocity01)));
+    LMix := FProfile.Pickup.SecondPickupMix;
+    if FProfile.Pickup.SecondPositionFromBridgeM <= 0.01 then LMix := 0;
+    LMass := 0;
+    LTotal := 0;
+    for H := 1 to 12 do
+    begin
+      if H * LHz > 3100 then Break;
+      LWave := Pi * H / LLength;
+      LGain := (1.0 - LMix) * Sin(LWave * FProfile.Pickup.PositionFromBridgeM) +
+        LMix * Sin(LWave * FProfile.Pickup.SecondPositionFromBridgeM);
+      LPower := Sqr(Sin(LWave * LPick) * LGain / H);
+      LTotal := LTotal + LPower;
+      LMass := LMass + LPower * H;
+    end;
+    if LTotal > 1e-12 then Result := LHz * LMass / LTotal
+    else Result := LHz;
+  end;
+
+  procedure PlaceHand(const AFirst: Integer);
+  var
+    LLast, LAt, LSlot, LPart, LSupport, LPosition, LChosen, LReadings: Integer;
+    LEnd: Int64;
+    LString: TStringSpec;
+    LDistance, LBest, LCenter: Double;
+    LValid: Boolean;
+    LCosts: array of Double;
+  begin
+    if not (FProfile.Kind in [pikElectricGuitarClean, pikElectricGuitarCrunch,
+      pikElectricGuitarFuzz]) or not FProfile.Pickup.Enabled then Exit;
+    { An earlier string may still be sounding after the last attack.
+      Give the hand half a second of clear space to move freely. }
+    if AFirst > 0 then
+    begin
+      LEnd := 0;
+      for LSlot := 0 to LPlayCount - 1 do
+        LEnd := Max(LEnd, LLastEndOnString[LSlot]);
+      if ANotes[AFirst].StartFrame - LEnd < FSampleRate div 2 then Exit;
+    end;
+    { Listen to the start of one connected figure. A leap, gap or
+      chord ends the comparison. A single estimate cannot place a run. }
+    LLast := AFirst;
+    while (LLast + 1 < N) and (LLast < AFirst + 3) and
+      (FrettedChordEnd(ANotes, LLast + 1, FSampleRate) = LLast + 1) and
+      (Abs(ANotes[LLast + 1].MidiNote - ANotes[LLast].MidiNote) <= 4) and
+      FrettedLegatoGap((ANotes[LLast + 1].StartFrame - ANotes[LLast].EndFrame) / FSampleRate) do
+      Inc(LLast);
+    LSupport := 0;
+    LReadings := 0;
+    for LAt := AFirst to LLast do
+      if HasMusicTone(ANotes[LAt].ToneHz) then
+      begin
+        Inc(LSupport);
+        for LPart := 0 to High(TMusicToneCurve) do
+          if ANotes[LAt].ToneHz[LPart] > 0 then Inc(LReadings);
+      end;
+    if LSupport < 2 then Exit;
+    LBest := 1e9;
+    SetLength(LCosts, LPlayCount);
+    for LSlot := 0 to LPlayCount - 1 do
+    begin
+      LString := FProfile.Strings[LPlayableIdx[LSlot]];
+      LCosts[LSlot] := -1;
+      if LString.LengthM <= 0 then Continue;
+      LDistance := 0;
+      LValid := True;
+      for LAt := AFirst to LLast do
+      begin
+        LPosition := ANotes[LAt].MidiNote - LString.OpenMidiNote;
+        if (LPosition < 1) or (LPosition > LString.MaxFret) then
+        begin
+          LValid := False;
+          Break;
+        end;
+        if not HasMusicTone(ANotes[LAt].ToneHz) then Continue;
+        LCenter := PickupCenter(LString, ANotes[LAt]);
+        for LPart := 0 to High(TMusicToneCurve) do
+          if ANotes[LAt].ToneHz[LPart] > 0 then
+            LDistance := LDistance + Abs(Log2(LCenter / ANotes[LAt].ToneHz[LPart]));
+      end;
+      if not LValid then Continue;
+      { Above fret 17 a small improvement in tone alone should not
+        send the hand up the neck. Charge one semitone of fit per
+        extra fret at the start. High notes remain fully reachable. }
+      LPosition := ANotes[AFirst].MidiNote - LString.OpenMidiNote;
+      LCosts[LSlot] := LDistance / LReadings + Max(0, LPosition - 17) / 12.0;
+      LBest := Min(LBest, LCosts[LSlot]);
+    end;
+
+    { Within a semitone of the best mean fit, prefer the lower fret.
+      This is a starting position. Joins and actual reach still decide. }
+    LChosen := MaxInt;
+    for LSlot := 0 to LPlayCount - 1 do
+      if (LCosts[LSlot] >= 0) and (LCosts[LSlot] <= LBest + 1.0 / 12.0) then
+        LChosen := Min(LChosen, ANotes[AFirst].MidiNote -
+          FProfile.Strings[LPlayableIdx[LSlot]].OpenMidiNote);
+    if LChosen <> MaxInt then LHandFret := LChosen;
+  end;
+
   function FindStringCost(const AStrArrIdx, AMidi: Integer;
     const AHandPos: Double; const APreferHighNeck: Boolean): Double;
   var
@@ -122,8 +261,8 @@ var
     LF: Double;
   begin
     LSpec := FProfile.Strings[AStrArrIdx];
-    LF := Double(AMidi - LSpec.OpenMidiNote);
-    if (LF < 0.0) or (LF > Double(LSpec.MaxFret)) then
+    LF := ToFloat64(AMidi - LSpec.OpenMidiNote);
+    if (LF < 0.0) or (LF > ToFloat64(LSpec.MaxFret)) then
       Exit(1e9);
     { Biomechanical hand-travel cost + ergonomic mid-neck preference }
     if LF < 0.5 then
@@ -183,6 +322,7 @@ begin
   LDownStroke := True;
   LLastWasLegato := False;
   LLegatoRunLen := 0;
+  LPreviousString := -1;
   LNotesSinceBend := 5;
   LRng := FSeed;
   LOutCount := 0;
@@ -192,19 +332,18 @@ begin
   I := 0;
   while I < N do
   begin
-    { Group simultaneous chord tones sharing start frame or ChordGroupId }
-    LChordEnd := I;
-    while (LChordEnd + 1 < N) and
-          ((Abs(ANotes[LChordEnd + 1].StartFrame - ANotes[I].StartFrame) <= FSampleRate div 400) or
-           ((ANotes[I].ChordGroupId >= 0) and (ANotes[LChordEnd + 1].ChordGroupId = ANotes[I].ChordGroupId) and
-            (Abs(ANotes[LChordEnd + 1].StartFrame - ANotes[I].StartFrame) <= FSampleRate div 8))) do
-      Inc(LChordEnd);
+    LChordEnd := FrettedChordEnd(ANotes, I, FSampleRate);
+    if LChordEnd = I then PlaceHand(I);
 
     for S := 0 to LPlayCount - 1 do LUsedString[S] := False;
 
     { Determine chord strum direction & stagger }
     if ANotes[I].StrumStepFrames <> 0 then
-      LStepFrames := ANotes[I].StrumStepFrames
+    begin
+      LStepFrames := ANotes[I].StrumStepFrames;
+      { Contact force and polarity must agree with the order of the strings. }
+      if LChordEnd > I then LDownStroke := LStepFrames > 0;
+    end
     else if LChordEnd > I then
     begin
       if LDownStroke then LStepFrames := Round(FSampleRate * (0.013 + 0.009 * PlanRand01(LRng)))
@@ -223,6 +362,15 @@ begin
                           FProfile.Strings[LPlayableIdx[LPlayCount - 1]].MaxFret do
         Dec(LTargetMidi, 12);
 
+      { A cue is local to a single-note transition. Never reach back to
+        an earlier string across a chord or a released note. }
+      LCanJoin := (J > 0) and ANotes[J].JoinPrevious and (LChordEnd = I) and
+        (LPreviousString >= 0) and not LIsBass and FProfile.Fretboard.Fretted and
+        (ANotes[J].Staccato01 < 0.15) and (ANotes[J-1].Staccato01 < 0.15) and
+        (Abs(LTargetMidi - LLastNoteOnString[LPreviousString]) in [1..4]) and
+        FrettedLegatoGap(ToFloat64(ANotes[J].StartFrame -
+          LLastEndOnString[LPreviousString]) / ToFloat64(FSampleRate));
+
       { Pick optimal unused physical string via biomechanical cost + 1-note lookahead }
       LBestS := -1;
       LBestCost := 1e12;
@@ -230,6 +378,11 @@ begin
       begin
         if LUsedString[S] then Continue;
         LCost := FindStringCost(LPlayableIdx[S], LTargetMidi, LHandFret, LIsLead);
+        if LCanJoin and (S = LPreviousString) and (LCost < 1e8) then
+        begin
+          LBestS := S;
+          Break;
+        end;
         { Reward staying on the same string for melodic legato phrases (enables hammer-on/slide!) }
         if (LChordEnd = I) and (LLastNoteOnString[S] >= 0) and
            (Abs(ANotes[J].StartFrame - LLastEndOnString[S]) <= FSampleRate div 6) and
@@ -243,9 +396,9 @@ begin
         { 1-step lookahead to next note minimizes awkward position jumps }
         if (LChordEnd + 1 < N) and (LCost < 1e8) then
         begin
-          LFret := Double(LTargetMidi - FProfile.Strings[LPlayableIdx[S]].OpenMidiNote);
+          LFret := ToFloat64(LTargetMidi - FProfile.Strings[LPlayableIdx[S]].OpenMidiNote);
           LCost := LCost + 0.25 * Min(12.0, Abs(LFret -
-            Max(0.0, Double(ANotes[LChordEnd + 1].MidiNote - FProfile.Strings[LPlayableIdx[S]].OpenMidiNote))));
+            Max(0.0, ToFloat64(ANotes[LChordEnd + 1].MidiNote - FProfile.Strings[LPlayableIdx[S]].OpenMidiNote))));
         end;
         if LCost < LBestCost then
         begin
@@ -272,8 +425,8 @@ begin
 
       LUsedString[LBestS] := True;
       LStrIdx := LPlayableIdx[LBestS];
-      LFret := Max(0.0, Min(Double(FProfile.Strings[LStrIdx].MaxFret),
-        Double(LTargetMidi - FProfile.Strings[LStrIdx].OpenMidiNote)));
+      LFret := Max(0.0, Min(ToFloat64(FProfile.Strings[LStrIdx].MaxFret),
+        ToFloat64(LTargetMidi - FProfile.Strings[LStrIdx].OpenMidiNote)));
 
       LEv := Default(TStringGestureEvent);
       LEv.StringIndex := LStrIdx;
@@ -283,32 +436,31 @@ begin
       LEv.Velocity01 := Max(0.08, Min(1.0, ANotes[J].Velocity01));
 
       { Apply natural strum micro-stagger for multi-note chords }
-      if LStepFrames >= 0 then
-        LEv.StartFrame := ANotes[J].StartFrame + Int64(J - I) * Int64(LStepFrames)
-      else
-        LEv.StartFrame := ANotes[J].StartFrame + Int64(LChordEnd - J) * Int64(-LStepFrames);
+      LEv.StartFrame := ANotes[J].StartFrame +
+        MusicAttackOffset(0, LStepFrames, J - I, LChordEnd - I + 1);
       LEv.EndFrame := Max(LEv.StartFrame + FSampleRate div 40, ANotes[J].EndFrame);
 
-      LNoteDurSec := Double(LEv.EndFrame - LEv.StartFrame) / Double(FSampleRate);
-      LGapSec := Double(LEv.StartFrame - LLastEndOnString[LBestS]) / Double(FSampleRate);
-      if LChordEnd + 1 < N then
-        LNextGapSec := Double(ANotes[LChordEnd + 1].StartFrame - LEv.EndFrame) / Double(FSampleRate)
-      else
-        LNextGapSec := 99.0;
-      LEv.PhraseFinal := (LNextGapSec >= 0.28) and (ANotes[J].Staccato01 < 0.45);
+      LNoteDurSec := ToFloat64(LEv.EndFrame - LEv.StartFrame) / ToFloat64(FSampleRate);
+      LGapSec := ToFloat64(LEv.StartFrame - LLastEndOnString[LBestS]) / ToFloat64(FSampleRate);
+      { A written rest still needs a fretting-hand release. Only the last
+        onset group has open space for an unconstrained ring-out. }
+      LEv.PhraseFinal := (LChordEnd = N - 1) and not ANotes[J].RoleContinues and
+        (ANotes[J].Staccato01 < 0.45);
       LDiffSemi := LTargetMidi - LLastNoteOnString[LBestS];
+      LCanJoin := LCanJoin and (LBestS = LPreviousString);
 
       { Choose authentic articulation: allow fluent 2..4 note chained hammer-ons,
         pull-offs & finger slides on contiguous legato lead phrases while keeping
         rhythmic notes crisply picked! }
       if (LChordEnd = I) and (LLastNoteOnString[LBestS] >= 0) and
-         (LGapSec >= -0.025) and (LGapSec <= 0.020) and
+         FrettedLegatoGap(LGapSec) and
          (LDiffSemi <> 0) and (Abs(LDiffSemi) <= 4) and
          (not LIsSlap) and (not LIsBass) and
          (((ANotes[J].Staccato01 < 0.15) and (LLegatoRunLen < 4) and (LIsLead or (not FProfile.Fretboard.Fretted)) and
            ((ANotes[J].Velocity01 < 0.84) or (LLegatoRunLen >= 1)) and (PlanRand01(LRng) < 0.78)) or
           ((not LLastWasLegato) and (Abs(LDiffSemi) <= 3) and (ANotes[J].Velocity01 < 0.72) and
-           ((not FProfile.Fretboard.Fretted) or (PlanRand01(LRng) < 0.30)))) then
+           ((not FProfile.Fretboard.Fretted) or (PlanRand01(LRng) < 0.30))) or
+          LCanJoin) then
       begin
         if (Abs(LDiffSemi) >= 2) and ((not FProfile.Fretboard.Fretted) or ((ANotes[J].Expressive01 >= 0.75) and (PlanRand01(LRng) < 0.42))) then
         begin
@@ -355,13 +507,13 @@ begin
 
       { Pluck coordinate varies organically with expression & pick position }
       if FProfile.Kind = pikElectricGuitarFuzz then
-        LEv.ExcitePosRatio := 0.19 + 0.06 * (1.0 - LEv.Velocity01) + 0.025 * (PlanRand01(LRng) - 0.5)
+        LEv.ExcitePosRatio := PickDistance(LEv.Velocity01) + 0.025 * (PlanRand01(LRng) - 0.5)
       else if FProfile.Kind = pikElectricGuitarCrunch then
-        LEv.ExcitePosRatio := 0.125 + 0.045 * (1.0 - LEv.Velocity01) + 0.022 * (PlanRand01(LRng) - 0.5)
+        LEv.ExcitePosRatio := PickDistance(LEv.Velocity01) + 0.022 * (PlanRand01(LRng) - 0.5)
       else if LIsBass then
         LEv.ExcitePosRatio := 0.20 + 0.07 * (1.0 - LEv.Velocity01)
       else
-        LEv.ExcitePosRatio := 0.19 + 0.08 * (1.0 - LEv.Velocity01);
+        LEv.ExcitePosRatio := PickDistance(LEv.Velocity01);
 
       { Expressive singing electric guitar bends (1..2 semitone scoop up into target)
         and authentic hand vibrato (13..21 cents on sustained electric leads!) }
@@ -398,10 +550,49 @@ begin
         end;
       end;
 
+      { Keep the seeded hand plan identical for later notes. Where the
+        source supplied motion, replace the fallback scoop and vibrato.
+        The planned slide, if any, still carries the interval. }
+      if (LChordEnd = I) and FProfile.Fretboard.Fretted and not LIsBass and
+         HasMusicPitchMotion(ANotes[J].PitchCents) then
+      begin
+        LEv.FretIndex := LFret;
+        LEv.BendSemitones := 0;
+        LEv.TargetBendSemitones := 0;
+        LEv.VibratoDepthCents := 0;
+        LEv.HasPitchMotion := True;
+        LEv.PitchCents := ANotes[J].PitchCents;
+      end;
       if (FProfile.Kind = pikElectricGuitarCrunch) and LIsLead and (not LLastWasLegato) then
         LEv.PickAngleRad := 0.24 + 0.10 * PlanRand01(LRng)
       else
         LEv.PickAngleRad := 0.34 + 0.14 * (PlanRand01(LRng) - 0.5);
+      { The pick can touch a ringing string before it strikes again.
+        Keep both attack times and the written end. Only two contiguous
+        single picks on the same fret provide a preparation window.
+        Limit that window to the final quarter of the outgoing note. }
+      if (FProfile.PickSeparation > 0) and IsPhysicalPickSeparationKind(FProfile.Kind) and
+         FProfile.Fretboard.Fretted and
+         (FProfile.ExciterFamily = pefPlucked) and (LChordEnd = I) and
+         (LPreviousString = LBestS) and (LOutCount > 0) and
+         (LEv.Articulation in [saPickDown, saPickUp, saPalmMute]) then
+        with Result[LOutCount - 1] do
+          if (StringIndex = LEv.StringIndex) and (MidiNote = LEv.MidiNote) and
+             (EndFrame = LEv.StartFrame) and
+             (Articulation in [saPickDown, saPickUp, saPalmMute]) then
+            PreparePickFrames := Round(Min(1.0, FProfile.PickSeparation) *
+              Min(Int64(FSampleRate * 45 div 1000), (EndFrame - StartFrame) div 4));
+
+      { A single picked line can change strings with no gap. Dampen
+        the departing string at its written end so it does not keep
+        driving the same amp through the next attack. Leave deliberate
+        overlap, space, chords and same-string connections alone. }
+      if (LChordEnd = I) and (LPreviousString >= 0) and (LPreviousString <> LBestS) and
+         (FProfile.Kind in [pikElectricGuitarClean, pikElectricGuitarCrunch,
+           pikElectricGuitarFuzz, pikHollowbodyJazzGuitar]) and
+         (LEv.Articulation in [saPickDown, saPickUp, saPalmMute]) and
+         (LOutCount > 0) and (Result[LOutCount - 1].EndFrame = LEv.StartFrame) then
+        Result[LOutCount - 1].MuteAtEnd := True;
       AppendEvent(LEv);
 
       { Mirror double-course instruments (mandolin/charango) with tiny 1.5 ms physical pick sweep lag! }
@@ -415,6 +606,8 @@ begin
         AppendEvent(LEv);
       end;
 
+      if LChordEnd = I then LPreviousString := LBestS
+      else LPreviousString := -1;
       LLastNoteOnString[LBestS] := LTargetMidi;
       LLastEndOnString[LBestS] := LEv.EndFrame;
       LLastFretOnString[LBestS] := LFret;

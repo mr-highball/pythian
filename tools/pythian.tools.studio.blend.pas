@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.blend;
 
@@ -86,13 +69,22 @@ begin
   Result := Default(TMusicBlendPlan);
   Need((AValue <> nil) and (AValue.JSONType = jtObject), 'Blend settings must be an object');
   LObject := TJSONObject(AValue);
-  Need((LObject.Count = 9) and (LObject.Get('format', '') = StudioBlendFormat),
+  Need((LObject.Count = 9 + Ord(LObject.Find('tempo_mode') <> nil)) and
+    (LObject.Get('format', '') = StudioBlendFormat),
     'Unsupported blend settings');
   Need((LObject.Find('right_style_id') <> nil) and
     (LObject.Find('right_style_id').JSONType = jtString), 'Choose style B');
   Need((LObject.Find('union_pitch_ranges') <> nil) and
     (LObject.Find('union_pitch_ranges').JSONType = jtBoolean), 'Choose whether to combine pitch ranges');
   Result.BaseParent := Whole(LObject, 'base_parent', 1);
+  if LObject.Find('tempo_mode') <> nil then
+  begin
+    Need(LObject.Find('tempo_mode').JSONType = jtString, 'Choose a blend tempo mode');
+    if LObject.Strings['tempo_mode'] = 'weighted' then Result.TempoMode := mbtWeighted
+    else if LObject.Strings['tempo_mode'] = 'a' then Result.TempoMode := mbtLeft
+    else if LObject.Strings['tempo_mode'] = 'b' then Result.TempoMode := mbtRight
+    else Need(LObject.Strings['tempo_mode'] = 'base', 'Choose weighted, a, b or base for the blend tempo');
+  end;
   Result.MasterParent := Whole(LObject, 'master_parent', 1);
   Result.FormParent := Whole(LObject, 'form_parent', 1);
   Result.Context := TMusicBlendContext(Whole(LObject, 'context', Ord(High(TMusicBlendContext))));

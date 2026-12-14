@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.body.modal;
 
@@ -100,6 +83,7 @@ type
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 function BodyHashRand(var AState: Cardinal): Double; inline;
@@ -117,8 +101,8 @@ begin
   inherited Create;
   FSpec := ASpec;
   FSimRate := Max(24000, ASimRate);
-  FK := 1.0 / Double(FSimRate);
-  FHalfSimRate := 0.5 * Double(FSimRate);
+  FK := 1.0 / ToFloat64(FSimRate);
+  FHalfSimRate := 0.5 * ToFloat64(FSimRate);
   FBridgeScale := FSpec.BridgeAdmittanceScale * 0.08;
   FNormOut := 0.0;
   FModeCount := 0;
@@ -152,9 +136,9 @@ begin
     FModes[I].Q := 0.0;
     FModes[I].QPrev := 0.0;
   end;
-  FHalfSimRate := 0.5 * Double(FSimRate);
+  FHalfSimRate := 0.5 * ToFloat64(FSimRate);
   FBridgeScale := FSpec.BridgeAdmittanceScale * 0.08;
-  FNormOut := (FSpec.RadiationGain * 11.5) / Sqrt(Max(16.0, Double(FModeCount)));
+  FNormOut := (FSpec.RadiationGain * 11.5) / Sqrt(Max(16.0, ToFloat64(FModeCount)));
 end;
 
 procedure TBodyModalBank.BuildCircularMembraneModes;
@@ -184,7 +168,7 @@ begin
       LFreq := LF0 * (CBesselZeros[I] / CBesselZeros[0]) * (1.0 + 0.015 * BodyHashRand(LRng))
     else
       LFreq := LF0 * (CBesselZeros[High(CBesselZeros)] / CBesselZeros[0]) *
-        Power(Double(I + 1) / Double(Length(CBesselZeros)), 0.88) *
+        Power(ToFloat64(I + 1) / ToFloat64(Length(CBesselZeros)), 0.88) *
         (1.0 + 0.03 * BodyHashRand(LRng));
 
     if LFreq > FSimRate * 0.40 then
@@ -194,10 +178,10 @@ begin
     end;
 
     LZeta := 0.014 + 0.004 * Sqrt(LFreq / LF0);
-    LPhiU := (0.45 + 0.55 * Abs(Cos(Double(I) * 1.17))) / Sqrt(LMass);
+    LPhiU := (0.45 + 0.55 * Abs(Cos(ToFloat64(I) * 1.17))) / Sqrt(LMass);
     LPhiV := LPhiU * 0.28;
     LRad := (1.0 / Power(Max(1.0, LFreq / LF0), 0.35)) * (0.65 + 0.35 * Abs(BodyHashRand(LRng)));
-    LPan := BodyHashRand(LRng) * FSpec.MicStereoSpread * Min(1.0, Double(I) / 10.0);
+    LPan := BodyHashRand(LRng) * FSpec.MicStereoSpread * Min(1.0, ToFloat64(I) / 10.0);
 
     FModes[I].FreqHz := LFreq;
     FModes[I].DampingRatio := LZeta;
@@ -260,9 +244,9 @@ begin
     for N := 1 to 28 do
     begin
       LFmn := (Pi * 0.5) * Sqrt(
-        (LDx * Power(Double(M) / LLx, 4) +
-         2.0 * LH * Sqr(Double(M) / LLx) * Sqr(Double(N) / LLy) +
-         LDy * Power(Double(N) / LLy, 4)) / Max(1e-4, FSpec.DensityKgM3 * LThickness));
+        (LDx * Power(ToFloat64(M) / LLx, 4) +
+         2.0 * LH * Sqr(ToFloat64(M) / LLx) * Sqr(ToFloat64(N) / LLy) +
+         LDy * Power(ToFloat64(N) / LLy, 4)) / Max(1e-4, FSpec.DensityKgM3 * LThickness));
       { Internal X-bracing / bass-bar + soundpost slight mode-splitting asymmetry }
       LAsym := 1.0 + FSpec.BracingAsymmetry * 0.14 * BodyHashRand(LRng);
       LFmn := LFmn * LAsym;
@@ -270,19 +254,19 @@ begin
 
       { Evaluate exact 2D mode shape at bridge (violin/cello bridge rocking strongly
         converts lateral bowing force F_v into normal top-plate pumping via bass-bar/soundpost!) }
-      LPhiU := 2.0 * Sin(Double(M) * Pi * LBx) * Sin(Double(N) * Pi * (LBy + 0.04 * FSpec.BracingAsymmetry));
+      LPhiU := 2.0 * Sin(ToFloat64(M) * Pi * LBx) * Sin(ToFloat64(N) * Pi * (LBy + 0.04 * FSpec.BracingAsymmetry));
       if FSpec.Kind in [bkViolinSpruceMaple, bkViolaSpruceMaple, bkCelloSpruceMaple, bkContrabassSpruce] then
-        LPhiV := 0.92 * LPhiU + 0.30 * 2.0 * Cos(Double(M) * Pi * LBx) * Sin(Double(N) * Pi * LBy)
+        LPhiV := 0.92 * LPhiU + 0.30 * 2.0 * Cos(ToFloat64(M) * Pi * LBx) * Sin(ToFloat64(N) * Pi * LBy)
       else
-        LPhiV := 0.36 * 2.0 * Cos(Double(M) * Pi * LBx) * Sin(Double(N) * Pi * LBy);
+        LPhiV := 0.36 * 2.0 * Cos(ToFloat64(M) * Pi * LBx) * Sin(ToFloat64(N) * Pi * LBy);
       { Skip modes with exact zero admittance at the bridge }
       if (Abs(LPhiU) + Abs(LPhiV)) < 0.08 then Continue;
 
       { Monopole net volume-displacement coupling strength (largest for odd m, odd n!) }
       if ((M mod 2) = 1) and ((N mod 2) = 1) then
-        LMono := 1.0 / Double(M * N)
+        LMono := 1.0 / ToFloat64(M * N)
       else
-        LMono := 0.08 / Double(M * N);
+        LMono := 0.08 / ToFloat64(M * N);
 
       LRaw[LCount].FreqHz := LFmn;
       LRaw[LCount].M := M;
@@ -398,7 +382,7 @@ begin
       LFmn := LRaw[I].FreqHz;
       LZeta := 0.010 + 0.005 * Sqrt(LFmn / 260.0);
       LRad := (0.68 + 0.32 * LRaw[I].MonoStrength) / Power(Max(1.0, LFmn / 420.0), 0.30);
-      LPan := BodyHashRand(LRng) * FSpec.MicStereoSpread * Min(1.0, Double(I) / 14.0);
+      LPan := BodyHashRand(LRng) * FSpec.MicStereoSpread * Min(1.0, ToFloat64(I) / 14.0);
 
       FModes[I].FreqHz := LFmn;
       FModes[I].DampingRatio := LZeta;
@@ -482,23 +466,24 @@ begin
   LMaxQ := 0.0;
 
   for I := 0 to FModeCount - 1 do
-  begin
-    LFModal := FModes[I].PhiBridgeU * ABridgeForceU + FModes[I].PhiBridgeV * ABridgeForceV;
-    LQNew := FModes[I].A1 * FModes[I].Q + FModes[I].A2 * FModes[I].QPrev + FModes[I].BForce * LFModal;
-    if Abs(LQNew) < 1e-28 then LQNew := 0.0;
-    if Abs(LQNew) > LMaxQ then LMaxQ := Abs(LQNew);
-    LQVel := (LQNew - FModes[I].QPrev) * FHalfSimRate;
-    FModes[I].QPrev := FModes[I].Q;
-    FModes[I].Q := LQNew;
+    with FModes[I] do
+    begin
+      LFModal := PhiBridgeU * ABridgeForceU + PhiBridgeV * ABridgeForceV;
+      LQNew := A1 * Q + A2 * QPrev + BForce * LFModal;
+      if Abs(LQNew) < 1e-28 then LQNew := 0.0;
+      if Abs(LQNew) > LMaxQ then LMaxQ := Abs(LQNew);
+      LQVel := (LQNew - QPrev) * FHalfSimRate;
+      QPrev := Q;
+      Q := LQNew;
 
-    { Sum physical bridge displacement (m) feeding BACK into all coupled strings! }
-    LDispU := LDispU + LQNew * FModes[I].PhiBridgeU;
-    LDispV := LDispV + LQNew * FModes[I].PhiBridgeV;
+      { Sum physical bridge displacement (m) feeding BACK into all coupled strings! }
+      LDispU := LDispU + LQNew * PhiBridgeU;
+      LDispV := LDispV + LQNew * PhiBridgeV;
 
-    { Far-field acoustic sound pressure is proportional to modal surface velocity/acceleration }
-    LRadL := LRadL + LQVel * FModes[I].RadGainL;
-    LRadR := LRadR + LQVel * FModes[I].RadGainR;
-  end;
+      { Far-field acoustic sound pressure is proportional to modal surface velocity/acceleration }
+      LRadL := LRadL + LQVel * RadGainL;
+      LRadR := LRadR + LQVel * RadGainR;
+    end;
 
   if (LMaxQ < 1e-19) and (Abs(ABridgeForceU) < 1e-12) and (Abs(ABridgeForceV) < 1e-12) then
     FIsQuiescent := True;
@@ -524,12 +509,12 @@ end;
 
 function TBodyModalBank.BridgeVelU: Double;
 begin
-  Result := (FBridgeU - FPrevBridgeU) * Double(FSimRate);
+  Result := (FBridgeU - FPrevBridgeU) * ToFloat64(FSimRate);
 end;
 
 function TBodyModalBank.BridgeVelV: Double;
 begin
-  Result := (FBridgeV - FPrevBridgeV) * Double(FSimRate);
+  Result := (FBridgeV - FPrevBridgeV) * ToFloat64(FSimRate);
 end;
 
 function TBodyModalBank.GetMode(const AIndex: Integer): TBodyEigenMode;

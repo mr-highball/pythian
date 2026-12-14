@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian_tests_studio_sounds;
 
@@ -27,7 +10,7 @@ program pythian_tests_studio_sounds;
 
 uses Classes, SysUtils, fpjson, pythian.audio, pythian.text, pythian.synth,
   pythian.instrument.recipe, pythian.instrument.catalog,
-  pythian.mix.recipe, pythian.tools.studio.sounds, pythian.tools.json,
+  pythian.mix.recipe, pythian.acoustic.profile, pythian.tools.studio.sounds, pythian.tools.json,
   pythian.tests.text.fixture,
   pythian.tools.studio.jobs, pythian.tools.studio.projects,
   pythian.tools.studio.worker, pythian.effects.catalog, pythian.wave.read;
@@ -39,6 +22,108 @@ procedure Check(const ACondition: Boolean; const AMessage: String);
 begin
   Inc(GChecks);
   if not ACondition then raise Exception.Create(AMessage);
+end;
+
+procedure CheckAutomaticHarmony;
+var
+  LProfile: TAcousticProfile;
+  LPlain: TJSONObject;
+  LFitted: TJSONObject;
+  LRecipe: TInstrumentRecipe;
+  LAdjusted: TInstrumentRecipe;
+
+  function Design(const AAuto: Boolean): TJSONObject;
+  begin
+    Result := StudioAdaptiveSoundDesign('', LProfile, 500000,
+      'analog-bass', 'unison-pad', 'acid-lead', 48000, AAuto);
+  end;
+
+begin
+  LProfile := DefaultAcousticProfile;
+  LProfile.Valid := True;
+  LProfile.BandMeasurement := abmNativeRate;
+  LProfile.HasBandTimbres := True;
+  LProfile.MidBand.Valid := True;
+  LProfile.MidBand.EnergyRms := 0.09;
+  LProfile.MidBand.AttackSharp01 := 0.6;
+  LProfile.MidBand.SustainRatio01 := 0.65;
+  LPlain := Design(False);
+  try
+    LRecipe := DecodeStudioInstrumentRecipe(LPlain.Arrays['instruments'].Items[1]);
+    LFitted := Design(True);
+    try
+      LAdjusted := DecodeStudioInstrumentRecipe(LFitted.Arrays['instruments'].Items[1]);
+      Check((LAdjusted.Id = LRecipe.Id) and
+        (LAdjusted.Zones[0].Voice.Envelope.SustainLevel <
+         LRecipe.Zones[0].Voice.Envelope.SustainLevel),
+        'Proposed harmony must carry the measured decay into its saved recipe');
+      Check((LPlain.Arrays['instruments'].Items[0].AsJSON =
+        LFitted.Arrays['instruments'].Items[0].AsJSON) and
+        (LPlain.Arrays['instruments'].Items[2].AsJSON =
+        LFitted.Arrays['instruments'].Items[2].AsJSON) and
+        (LPlain.Objects['mix'].AsJSON = LFitted.Objects['mix'].AsJSON),
+        'Fitting the harmony changed another voice or the mix');
+    finally
+      LFitted.Free;
+    end;
+    LProfile.BandMeasurement := abmLegacyStride;
+    LFitted := Design(True);
+    try
+      Check(LFitted.AsJSON = LPlain.AsJSON, 'Legacy band history changed the design');
+    finally
+      LFitted.Free;
+    end;
+    LProfile.BandMeasurement := abmNativeRate;
+    LProfile.HasBandTimbres := False;
+    LFitted := Design(True);
+    try
+      Check(LFitted.AsJSON = LPlain.AsJSON, 'Missing band evidence changed the design');
+    finally
+      LFitted.Free;
+    end;
+  finally
+    LPlain.Free;
+  end;
+end;
+
+procedure CheckSavedProfileFamily;
+var
+  Profile, Saved, Blend: TAcousticProfile;
+  Data, CopyData: TJSONObject;
+begin
+  Profile := DefaultAcousticProfile;
+  Profile.Valid := True;
+  if ClassifyAcousticTimbreFamily(Profile) = atfRockGuitar then
+    Profile.TimbreFamily := atfCleanPlucked
+  else Profile.TimbreFamily := atfRockGuitar;
+  Data := EncodeStudioAcousticProfile(Profile);
+  try
+    Check(Data.Get('policy', '') = AcousticProfilePolicy, 'Missing measurement policy');
+    Data.Strings['policy'] := 'pure-dsp-spectral-fx-groove-v15';
+    Saved := DecodeStudioAcousticProfile(Data);
+    Check(Saved.Valid and (Saved.TimbreFamily = Profile.TimbreFamily),
+      'A saved family must survive the band analysis policy change');
+    Check(not Saved.HasBandTimbres, 'Do not invent missing bands for a saved style');
+    CopyData := EncodeStudioAcousticProfile(Saved);
+    try
+      Check(CopyData.Strings['policy'] = Data.Strings['policy'], 'Saving must not relabel old evidence');
+    finally
+      CopyData.Free;
+    end;
+    Blend := BlendAcousticProfiles([Saved, Profile], [1.0, 0.0]);
+    Check(Blend.BandMeasurement = abmLegacyStride, 'Ignore zero-weight measurement policies');
+    Blend := BlendAcousticProfiles([Saved, Profile], [0.5, 0.5]);
+    CopyData := EncodeStudioAcousticProfile(Blend);
+    try
+      Check((CopyData.Strings['policy'] = MixedAcousticProfilePolicy) and
+        (DecodeStudioAcousticProfile(CopyData).BandMeasurement = abmMixed),
+        'A blend must retain its mixed measurement history');
+    finally
+      CopyData.Free;
+    end;
+  finally
+    Data.Free;
+  end;
 end;
 
 procedure CheckRoundTrip;
@@ -57,7 +142,7 @@ var
   I, J, K, R, LRate: Integer;
 begin
   LRecipes := BuiltInInstrumentRecipes;
-  Check(Length(LRecipes) = 105, 'Expected all 105 built-in instrument recipes');
+  Check(Length(LRecipes) = 107, 'Expected all 107 built-in instrument recipes');
   for I := 0 to High(LRecipes) do
   begin
     LRecipe := CopyInstrumentRecipe(LRecipes[I]);
@@ -165,7 +250,7 @@ var
 begin
   LCatObj := StudioSoundCatalog;
   try
-    Check(LCatObj.Arrays['instruments'].Count = 105, 'StudioSoundCatalog instrument count differs');
+    Check(LCatObj.Arrays['instruments'].Count = Length(BuiltInInstrumentRecipes), 'StudioSoundCatalog instrument count differs');
     Check(LCatObj.Arrays['categories'].Count = 10, 'StudioSoundCatalog category count differs');
     Check(LCatObj.Arrays['percussion_kits'].Count = 7, 'StudioSoundCatalog percussion_kit count differs');
   finally
@@ -342,6 +427,8 @@ begin
 end;
 
 begin
+  CheckAutomaticHarmony;
+  CheckSavedProfileFamily;
   CheckRoundTrip;
   CheckDesign;
   if (ParamCount = 2) and (ParamStr(1) = '--worker') then

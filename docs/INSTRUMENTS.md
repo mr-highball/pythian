@@ -1,6 +1,6 @@
 # Pitch and velocity instruments
 
-[Home](../README.md) · [Sources](SOURCES.md) · [Scheduling](SCHEDULING.md) · [Work](WORK.md)
+[Home](../README.md) · [Sources](SOURCES.md) · [Scheduling](SCHEDULING.md)
 
 `pythian.instrument` maps a key and velocity to one or more existing synthesis
 voices. It adds reusable instrument selection through the existing frame renderer
@@ -48,7 +48,7 @@ release history, gain edits, repeatability, key/velocity layers, detached nested
 data and an explicit sampler after its original clip is freed. The library
 catalog is available independently of WFC. The optional Studio sound editor
 uses these same definitions; its current release qualification is recorded in
-[sound design](TODO/DONE/NS-2_sound-design_01.md).
+sound design.
 
 ## Reusable stem and effect recipes
 
@@ -242,7 +242,7 @@ The native study exercises saved stationary timbre through the actual companion
 `TStyleInstrument`, `PlanNote` and core `TFrameToneStream`. Three profiles supply
 24, 16 and 24 harmonics: two measured notes and a derived blend. Only their timbre
 is bound; the envelope is authored so its reference can be calculated independently.
-This supplies scoped evidence to [FUND-QUALITY](history/MILESTONES-2026-10-29.md#fund-quality).
+This supplies scoped evidence to FUND-QUALITY.
 
 The fixed workload contains 252 static conditions: three profiles, rates 8000,
 16000, 44100 and 48000 Hz, sampled MIDI keys 36, 48, 60, 69, 72, 84 and 96, and
@@ -293,7 +293,7 @@ overlapping layers and headroom, sample-loop transitions, broader modulation
 bandwidth, declared workload limits and listening. No listener approval, timbral
 realism, general genre learning, Linux run or current-package acceptance follows.
 The following checkpoint supplies measured-envelope and overlapping-layer evidence
-on this same instrument path; the [backlog](history/MILESTONES-2026-10-29.md#fund-quality) retains the
+on this same instrument path; the backlog retains the
 larger quality gate and its downstream integration link.
 
 ## Measured-envelope and layer checkpoint — 2026-09-19
@@ -363,7 +363,7 @@ PCM difference across mix and stems, retaining notes and instrument bindings.
 This verifies the changed measured listening path; it is not listener approval.
 
 These results clear scoped envelope/layer and operator headroom checks in
-[FUND-QUALITY](history/MILESTONES-2026-10-29.md#fund-quality). They do not close sample-loop joins,
+FUND-QUALITY. They do not close sample-loop joins,
 arbitrary modulation bandwidth, general instrument realism or listening acceptance.
 Next exercise loop and modulation transitions through the same integrated path,
 with explicit input/range limits and audible evidence. No separate percentage
@@ -376,7 +376,7 @@ and said all four clips sounded good. Its three profile windows at each rate
 cover the sampled seven-key/three-velocity sequences, short pitch glides and
 the authored short/long-gate envelope examples. No fault time was reported in
 response to a prompt naming clicks, rough pitch changes, unwanted noise and
-cut-off endings. The [source-quality acceptance](TODO/DONE/NS-2_synthesis-quality_01.md)
+cut-off endings. The source-quality acceptance
 is bounded to those audible examples and the separate numerical/replay ranges
 above; the 16/44.1-kHz static/glide and 22.05-kHz envelope files have no
 distinct listener verdict. Instrument realism and arbitrary settings remain

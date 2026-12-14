@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.instrument.catalog;
 
@@ -27,7 +10,26 @@ unit pythian.instrument.catalog;
 
 interface
 
-uses pythian.instrument.recipe, pythian.text;
+uses pythian.instrument.recipe, pythian.instrument, pythian.text;
+
+type
+  { Live orchestration and journal replay must keep the same instruments
+    alive until every pending release has drained. The caller owns the
+    original instrument and borrows all replacements from this bank. }
+  TCatalogVoiceBank = class
+  private
+    FSampleRate: Integer;
+    FVoices: array of record
+      Id: String;
+      Clean: Boolean;
+      Voice: TRecipeInstrument;
+    end;
+  public
+    constructor Create(const ASampleRate: Integer);
+    destructor Destroy; override;
+    function Resolve(const AId, ADefaultId: String; AOriginal: TInstrument;
+      const ARole, AOriginalBus, ACleanOffset: Integer; out ABus: Integer): TInstrument;
+  end;
 
 { Detached authored starting points, not learned instrument identifications.
   Callers may edit, append or replace recipes; no global registry owns them.
@@ -42,6 +44,43 @@ implementation
 uses pythian.audio, pythian.oscillator, pythian.synth, pythian.svf,
   pythian.biquad, pythian.automation, pythian.additive,
   pythian.instrument.catalog.acoustic, pythian.instrument.catalog.world;
+
+constructor TCatalogVoiceBank.Create(const ASampleRate: Integer);
+begin
+  inherited Create;
+  FSampleRate := ASampleRate;
+end;
+
+destructor TCatalogVoiceBank.Destroy;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FVoices) do FVoices[I].Voice.Free;
+  inherited Destroy;
+end;
+
+function TCatalogVoiceBank.Resolve(const AId, ADefaultId: String;
+  AOriginal: TInstrument; const ARole, AOriginalBus, ACleanOffset: Integer;
+  out ABus: Integer): TInstrument;
+var
+  I: Integer;
+  LRecipe: TInstrumentRecipe;
+begin
+  ABus := AOriginalBus;
+  if (AId = ADefaultId) and (AOriginal <> nil) then Exit(AOriginal);
+  I := 0;
+  while (I < Length(FVoices)) and (FVoices[I].Id <> AId) do Inc(I);
+  if I = Length(FVoices) then
+  begin
+    LRecipe := FindInstrumentRecipe(BuiltInInstrumentRecipes, AId);
+    SetLength(FVoices, I + 1);
+    FVoices[I].Voice := TRecipeInstrument.Create(LRecipe, FSampleRate);
+    FVoices[I].Id := AId;
+    FVoices[I].Clean := LRecipe.MixClass in [imcAcousticNatural, imcElectricClean, imcAmbientPad];
+  end;
+  if FVoices[I].Clean and (ACleanOffset >= 0) then ABus := ACleanOffset + ARole;
+  Result := FVoices[I].Voice.Instrument;
+end;
 
 function NewRecipe(const AId, ACaption: String): TInstrumentRecipe;
 begin
@@ -391,8 +430,8 @@ begin
     Voice.VelocityCutoffAmount := 0.55;
     Voice.KeyTrackAmount := 0.45;
     Voice.Envelope.AttackSeconds := 0.008;
-    Voice.Envelope.DecaySeconds := 0.65;
-    Voice.Envelope.SustainLevel := 0.44;
+    Voice.Envelope.DecaySeconds := 0.46;
+    Voice.Envelope.SustainLevel := 0.30;
     Voice.Envelope.ReleaseSeconds := 0.36;
     SetLength(Controls, 1);
     Controls[0].Target := ictPitchCents;

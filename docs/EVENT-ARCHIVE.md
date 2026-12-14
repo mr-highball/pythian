@@ -1,7 +1,6 @@
 # Persisted recorded-event learning
 
-[Home](../README.md) · [Shared events](EVENT-CORPUS.md) ·
-[Corpus envelope](../src/pythian.corpus.archive.pas) · [Layered style](LAYERED-STYLE.md) · [Work](WORK.md)
+[Home](../README.md) · [Shared events](EVENT-CORPUS.md) · [Corpus envelope](../src/pythian.corpus.archive.pas) · [Layered style](LAYERED-STYLE.md)
 
 `pythian.wfc.event.archive` saves and admits reusable recorded-event learning.
 The native measured-corpus envelope remains unchanged; an opaque attachment uses

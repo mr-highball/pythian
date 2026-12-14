@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.jobs;
 
@@ -140,6 +123,7 @@ uses
   Math,
   jsonparser,
   jsonscanner,
+  pythian.music.decisions,
   pythian.hash,
   pythian.percussion,
   pythian.tone.rig,
@@ -607,7 +591,7 @@ begin
       LFrames := LOut.Get('frame_count', Int64(0));
       LRate := LOut.Get('sample_rate', 0);
       if (LFrames > 0) and (LRate > 0) then
-        Exit(Round((Double(LFrames) * 1000.0) / Double(LRate)));
+        Exit(Round((ToFloat64(LFrames) * 1000.0) / ToFloat64(LRate)));
     end;
     if (AResults.Find('output_resources') <> nil) and
       (AResults.Find('output_resources').JSONType = jtObject) then
@@ -618,7 +602,7 @@ begin
         LFrames := LRes.Get('music_frames', Int64(0));
       LRate := LRes.Get('sample_rate', StudioInstrumentalRate);
       if (LFrames > 0) and (LRate > 0) then
-        Exit(Round((Double(LFrames) * 1000.0) / Double(LRate)));
+        Exit(Round((ToFloat64(LFrames) * 1000.0) / ToFloat64(LRate)));
     end;
     if (AResults.Find('decisions') <> nil) and
       (AResults.Find('decisions').JSONType = jtObject) then
@@ -626,7 +610,7 @@ begin
       LDec := AResults.Objects['decisions'];
       LFrames := LDec.Get('music_frames', Int64(0));
       if LFrames > 0 then
-        Exit(Round((Double(LFrames) * 1000.0) / Double(StudioInstrumentalRate)));
+        Exit(Round((ToFloat64(LFrames) * 1000.0) / ToFloat64(StudioInstrumentalRate)));
     end;
   end;
   if ARequest <> nil then
@@ -1041,7 +1025,7 @@ begin
     Need(ForceDirectories(JobsRoot(ACatalogRoot)), 'Cannot create Studio job storage');
     LLock := JobsRoot(ACatalogRoot) + PathDelim + '.write-lock';
     LStarted := GetTickCount64;
-    { Big Boss: the service and worker publish through the same directory lock.
+    { the service and worker publish through the same directory lock.
       A live progress write is ordinary contention, not an interrupted writer.
       Wait briefly for its owner; never remove or take over an occupied lock. }
     while not CreateDir(LLock) do
@@ -1319,9 +1303,9 @@ begin
     'duration_ms|seeds|parent_job_id|retry_of|' +
     'discovery_revision|entries|instrumental|parent_plan_sha256|instruments|note_edit|revert_edit|inpaint_meta|sound_design|' +
     'percussion_kit|orchestration_mode|aux_percussion|style_id|style_blend|multi_graph|' +
-    'auto_save_style_name|base_style_id|base_style_weight|base_style_sound|' +
+    'auto_save_style_name|base_style_id|base_style_weight|base_style_enrichment|base_style_sound|' +
     'physical_strings|physical_quality|physical_drums|drum_rig|adaptive_timbre_enabled|adaptive_timbre_pct|' +
-    'harmonic_clash_guard|enabled_parts|levels|variant_label|tone_rigs|');
+    'harmonic_clash_guard|enabled_parts|levels|variant_label|tone_rigs|note_length_pct|');
   Need(Text(AWrite, 'format') = StudioJobWriteFormat, 'Unsupported Studio job format');
   LJobId := Text(AWrite, 'job_id');
   Need(SafeId(LJobId), 'Invalid job identifier');
@@ -1481,10 +1465,13 @@ begin
           begin
             if AWrite.Find('base_style_weight') <> nil then
             begin
-              Need((Number(AWrite, 'base_style_weight') >= 10) and
+              Need((Number(AWrite, 'base_style_weight') >= 0) and
                 (Number(AWrite, 'base_style_weight') <= 90),
-                'Base style weight must be between 10 and 90 percent');
+                'Base style weight must be between 0 and 90 percent');
             end;
+            if AWrite.Find('base_style_enrichment') <> nil then
+              Need((Number(AWrite, 'base_style_enrichment') >= 0) and
+                (Number(AWrite, 'base_style_enrichment') <= 100), 'Invalid drum enrichment');
             if AWrite.Find('base_style_sound') <> nil then
             begin
               Need(AWrite.Find('base_style_sound').JSONType = jtBoolean,
@@ -1499,7 +1486,8 @@ begin
           end
           else
           begin
-            Need((AWrite.Find('base_style_weight') = nil) and
+            Need((AWrite.Find('base_style_enrichment') = nil) and
+              (AWrite.Find('base_style_weight') = nil) and
               (AWrite.Find('base_style_sound') = nil),
               'Choose a saved style before setting base style weight or sound');
           end;
@@ -1509,6 +1497,7 @@ begin
           Need(AWrite.Find('duration_ms') = nil,
             'Duration in seconds belongs to playlist learning; authored experiments use cells');
           Need((AWrite.Find('base_style_id') = nil) and
+            (AWrite.Find('base_style_enrichment') = nil) and
             (AWrite.Find('base_style_weight') = nil) and
             (AWrite.Find('base_style_sound') = nil),
             'Applying a saved style prior requires playlist or clip learning');
@@ -1666,7 +1655,26 @@ begin
                 'tone_rigs entries must be objects or null');
             LChanged := True;
           end;
-          Need(LChanged, 'Change a sound, engine, tone rig, or part toggle before rendering again');
+          if AWrite.Find('note_length_pct') <> nil then
+          begin
+            Need((LParentResult.Find('performed_decisions') is TJSONObject) and
+              (LParentResult.Objects['performed_decisions'].Get('status', '') = 'completed') and
+              (LParentResult.Objects['performed_decisions'].Get('record_version', 0) >= MusicDecisionGateVersion),
+              'Note length needs a saved performed score');
+            Need((AWrite.Find('note_length_pct') is TJSONArray) and
+              (AWrite.Arrays['note_length_pct'].Count = 3),
+              'Choose note length for bass, harmony and lead');
+            for LIndex := 0 to 2 do
+            begin
+              Need((AWrite.Arrays['note_length_pct'][LIndex] is TJSONNumber) and
+                (TJSONNumber(AWrite.Arrays['note_length_pct'][LIndex]).NumberType in [ntInteger, ntInt64]) and
+                (AWrite.Arrays['note_length_pct'].Int64s[LIndex] >= 25) and
+                (AWrite.Arrays['note_length_pct'].Int64s[LIndex] <= 100),
+                'Note lengths must be whole percentages from 25 to 100');
+              LChanged := LChanged or (AWrite.Arrays['note_length_pct'].Integers[LIndex] < 100);
+            end;
+          end;
+          Need(LChanged, 'Change note length, a sound, engine, tone rig, or part toggle before rendering again');
         end
         else
         begin
@@ -2456,7 +2464,7 @@ begin
       LExisting.Delete('project_snapshot');
       LExisting.Delete('worker_seconds');
       LExisting.Delete('comparison_before');
-      { Big Boss: style_source and base_style_source are native immutable snapshots,
+      { style_source and base_style_source are native immutable snapshots,
         never fields accepted in the submitted write. Retry compares the submitted payload;
         the stored snapshot and request identity remain untouched. }
       LExisting.Delete('style_source');
@@ -2741,7 +2749,7 @@ var
   LJob: TJSONObject;
 begin
   Need((AStatus = 'running') or Terminal(AStatus), 'Invalid worker job status');
-  { Big Boss: total zero retains the primary progress contract's unknown total;
+  { total zero retains the primary progress contract's unknown total;
     positive activity is real work, never an implied completion percentage. }
   Need((ADone >= 0) and (ATotal >= 0) and
     ((ATotal = 0) or (ADone <= ATotal)) and (Length(AStage) <= 64),
@@ -2794,7 +2802,7 @@ var
   LMarker: TJSONObject;
   LUpdated: Boolean;
 begin
-  { Big Boss: a finite native progress commit can outlive the ordinary two-second
+  { a finite native progress commit can outlive the ordinary two-second
     writer wait. Cancel gets ten seconds, still inside the app's fifteen-second
     request bound. Do not remove another writer's lock or bypass its journal. }
   LUpdated := False;

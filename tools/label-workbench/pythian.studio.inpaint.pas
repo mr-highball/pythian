@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.studio.inpaint;
 
@@ -33,12 +16,14 @@ interface
 uses
   JS,
   Web,
+  pythian.studio.monitor,
   pythian.studio.voxel3d;
 
 type
   TInpaintFetchFunc = function(const AUrl, AMethod, ABody: String): TJSPromise of object;
-  TInpaintJobSubmittedProc = procedure(const AJobId: String) of object;
+  TInpaintJobSubmittedProc = procedure(const AJobId, ARequest: String) of object;
   TInpaintSwitchJobProc = procedure(const AJobId: String) of object;
+  TInpaintPlaybackClock = function(const AJobId: String): Double of object;
   TInpaintToastProc = procedure(const AMsg: String; const AIsError: Boolean) of object;
 
   { Dedicated Pure-Pascal Multi-Track Guided Inpainting Studio:
@@ -70,7 +55,8 @@ type
       TPartTrackState = record
         Muted: Boolean;
         Solo: Boolean;
-        Gain: Double;
+        Gain, TakeGain: Double;
+        Tag: String;
         TargetPaint: Boolean;
         Patch: String;
         Name: String;
@@ -110,19 +96,24 @@ type
       FSelEndSec: Double;
       FSnapMode: String;          // 'bar' | 'half' | 'beat' | 'step'
       FLoopSelection: Boolean;
+      FMixerView, FMixerScrubbing, FMixerFollow, FCompareLevels, FBufferPending: Boolean;
+      FPlaybackClock: TInpaintPlaybackClock;
+      FMixerStart, FDecodedDuration: Double;
+      FMixerLoopJob: String;
+      FMixerFrom, FMixerTo: Double;
       FShowBlame: Boolean;
       FVoxelExpanded: Boolean;
       FHasStems: Boolean;
 
       // Per-part tracks & Web Audio 6-stem engine
       FTracks: array[0..5] of TPartTrackState;
-      FAudioCtx: JSValue;
-      FMasterGainNode: JSValue;
-      FGainNodes: array[0..5] of JSValue;
+      FAudioCtx: TMonitorContext;
+      FMasterGainNode: TWebAudioGainNode;
+      FGainNodes: array[0..5] of TWebAudioGainNode;
       FActiveSources: array[0..5] of JSValue;
       FMasterFallbackBuf: JSValue;
       FMasterFallbackSrc: JSValue;
-      FMasterFallbackGain: JSValue;
+      FMasterFallbackGain: TWebAudioGainNode;
       FIsPlaying: Boolean;
       FPlayOffsetSec: Double;
       FPlayStartedCtxTime: Double;
@@ -146,12 +137,28 @@ type
     procedure EnsureVoxel;
     procedure EnsureAudioCtx;
     procedure StopAudioSources(const AKeepOffset: Boolean);
+    function TransportDuration: Double;
+    function MixerLoopActive: Boolean;
+    function MixerPosition(const ASec: Double): Double;
+    function MixerSeekTime: Double;
+    procedure UpdateMixerRange;
+    procedure ClearStemBuffers;
     procedure StartPlaybackFrom(const AOffsetSec: Double);
     procedure TogglePlay;
     procedure SeekToSec(const ASec: Double; const ARestartIfPlaying: Boolean = True);
+    procedure SyncLevelComparison;
     procedure UpdateAudioGains;
+    procedure ResetMixer;
+    procedure DockMixer;
+    function MixerKey: String;
+    function MixerSettings: TJSObject;
+    function ApplyMixerSettings(const AState: TJSObject): Boolean;
+    procedure RecallMixer;
+    procedure RememberMixer(const AExplicit: Boolean);
     procedure LoadAllStemBuffers(const AJobId: String; const AGen: Integer); async;
-    procedure FetchOneStem(const AJobId: String; const APart, AGen: Integer); async;
+    function MixerAsset(const AJob, AHistory: TJSObject; const APart: Integer): TJSObject;
+    function MixerBufferMatches(const AAsset: TJSObject; const ATag: String; const ABuffer: JSValue): Boolean;
+    procedure FetchOneStem(const AJobId: String; const APart, AGen: Integer; const AAsset: TJSObject); async;
     procedure ExtractWaveformPeaks(const APart: Integer; const AAudioBuf: JSValue);
     function CurrentPlaySec: Double;
     procedure StartRaf;
@@ -202,13 +209,20 @@ type
       const AOnJobSubmitted: TInpaintJobSubmittedProc;
       const AOnSwitchJob: TInpaintSwitchJobProc;
       const AOnToast: TInpaintToastProc);
+    destructor Destroy; override;
     procedure OpenJob(const AJobId: String; const AForceReload: Boolean = False); async;
     procedure SubmitSurgicalRevert(const ASourceJobId, ARevertedJobId, AMode, ALabel: String;
       const AStartFrame, AEndFrame: Double; const AStartBar, AEndBar: Integer;
       const AParts: array of Boolean); async;
+    procedure SetMixerView(const AMixer: Boolean; const AStart: Double);
+    procedure SetMixerLoop(const AJobId: String; const AStart, AStop: Double);
+    function PlayingMixerTime(const AJobId: String): Double;
+    function MixerCue(const AJob: String): Double;
+    procedure FollowPlayingTake;
+    property PlaybackClock: TInpaintPlaybackClock read FPlaybackClock write FPlaybackClock;
     procedure SetVisible(const AVisible: Boolean);
     procedure PauseAudio;
-    procedure NotifyExternalJobCompleted(const AJobId: String);
+    procedure NotifyRevisionFinished(const AJobId: String; const AReady: Boolean);
     property ActiveJobId: String read FJobId;
     property PendingJobId: String read FPendingJobId;
   end;
@@ -218,7 +232,9 @@ implementation
 uses
   SysUtils,
   StrUtils,
-  Math;
+  Math,
+  pythian.studio.audition,
+  pythian.studio.webaudio;
 
 const
   CRulerHeight = 36;
@@ -318,15 +334,8 @@ begin
 end;
 
 function FmtSecMs(const ASec: Double): String;
-var
-  LS: Double;
-  LM, LI, LT: Integer;
 begin
-  LS := Max(0.0, ASec);
-  LM := Trunc(LS) div 60;
-  LI := Trunc(LS) mod 60;
-  LT := Trunc((LS - Floor(LS)) * 10.0);
-  Result := Format('%.2d:%.2d.%d', [LM, LI, LT]);
+  Result := PlaybackClockText(ASec, True);
 end;
 
 function BlameColor(const AColorIdx: Integer): String;
@@ -402,6 +411,7 @@ begin
   FSelEndSec := 8.0;
   FSnapMode := 'bar';
   FLoopSelection := True;
+  FMixerStart := -1;
   FShowBlame := True;
   FVoxelExpanded := False;
   FHasStems := True;
@@ -421,6 +431,7 @@ begin
     FActiveSources[I] := nil;
     FTracks[I].Name := CPartLabels[I];
     FTracks[I].Gain := 1.0;
+    FTracks[I].TakeGain := 1.0;
     FTracks[I].Muted := False;
     FTracks[I].Solo := False;
     FTracks[I].TargetPaint := (I = 2); // Default Lead armed for quick guided inpaint
@@ -429,6 +440,16 @@ begin
   end;
 
   BindDom;
+end;
+
+destructor TStudioInpaintWorkbench.Destroy;
+begin
+  Inc(FAudioLoadGen);
+  StopRaf;
+  StopAudioSources(False);
+  ReleaseMonitorGain(FMasterGainNode);
+  if (FAudioCtx <> nil) and (FAudioCtx.state <> 'closed') then FAudioCtx.close;
+  inherited Destroy;
 end;
 
 procedure TStudioInpaintWorkbench.BindDom;
@@ -512,12 +533,112 @@ begin
     if FVoxel <> nil then FVoxel.Render;
   end);
 
+  // One listener survives header rebuilds. Keep live gain gestures on the
+  // same range element and update its numeric label without interrupting drag.
+  OnEvt(El('inpaint-track-headers'), 'input', procedure(AE: TJSEvent)
+  var
+    LInput: TJSHTMLInputElement;
+    LIdx, LValue: Integer;
+  begin
+    LInput := TJSHTMLInputElement(AE.target);
+    if not LInput.hasAttribute('data-g') then Exit;
+    LIdx := StrToIntDef(LInput.getAttribute('data-g'), -1);
+    if (LIdx < 0) or (LIdx > High(FTracks)) then Exit;
+    LValue := Max(0, Min(125, StrToIntDef(LInput.value, 100)));
+    FCompareLevels := False;
+    FTracks[LIdx].Gain := LValue / 100.0;
+    LInput.setAttribute('aria-valuetext', IntToStr(LValue) + ' percent');
+    El('mixer-level-' + IntToStr(LIdx)).textContent := IntToStr(LValue) + '%';
+    UpdateAudioGains;
+  end);
+  OnEvt(El('inpaint-track-headers'), 'change', procedure(AE: TJSEvent)
+  begin
+    if TJSHTMLElement(AE.target).hasAttribute('data-g') then RememberMixer(False);
+  end);
+  OnEvt(El('mixer-remember'), 'change', procedure(AE: TJSEvent) begin RememberMixer(True); end);
+  OnEvt(El('inpaint-track-headers'), 'click', procedure(AE: TJSEvent)
+  var
+    LButton, LNext: TJSHTMLElement;
+    LAttr: String;
+    LIdx, K: Integer;
+  begin
+    LButton := TJSHTMLElement(AE.target);
+    if LButton.hasAttribute('data-m') then LAttr := 'data-m'
+    else if LButton.hasAttribute('data-s') then LAttr := 'data-s'
+    else if LButton.hasAttribute('data-p') then LAttr := 'data-p'
+    else if LButton.hasAttribute('data-blame-part') then LAttr := 'data-blame-part'
+    else Exit;
+    LIdx := StrToIntDef(LButton.getAttribute(LAttr), -1);
+    if (LIdx < 0) or (LIdx > High(FTracks)) then Exit;
+    if LAttr = 'data-blame-part' then
+    begin
+      for K := 0 to High(FTracks[LIdx].BlameSpans) do
+        if FTracks[LIdx].BlameSpans[K].RevIndex > 0 then
+        begin
+          FSelectedBlamePart := LIdx;
+          FSelectedBlameSpanIdx := K;
+          RenderBlameInspector;
+          FNeedsRedraw := True;
+          Exit;
+        end;
+      if Assigned(FOnToast) then FOnToast(FTracks[LIdx].Name + ' still uses the original take.', False);
+      Exit;
+    end;
+    if LAttr = 'data-p' then
+    begin
+      FTracks[LIdx].TargetPaint := not FTracks[LIdx].TargetPaint;
+      RenderSelectionSummary;
+      SyncVoxelState;
+    end
+    else
+    begin
+      if LAttr = 'data-m' then FTracks[LIdx].Muted := not FTracks[LIdx].Muted
+      else FTracks[LIdx].Solo := not FTracks[LIdx].Solo;
+      RememberMixer(False);
+      UpdateAudioGains;
+    end;
+    RenderTrackHeaders;
+    LNext := TJSHTMLElement(El('inpaint-track-headers').querySelector('[' + LAttr + '="' + IntToStr(LIdx) + '"]'));
+    if LNext <> nil then LNext.focus;
+    FNeedsRedraw := True;
+  end);
+  OnClick('btn-mixer-compare', procedure(AE: TJSEvent)
+  begin
+    if not FMixerView or not FHasStems or (FStemsLoadedCount = 0) then Exit;
+    FCompareLevels := not FCompareLevels;
+    UpdateAudioGains;
+  end);
+  OnClick('btn-mixer-reset', procedure(AE: TJSEvent)
+  begin
+    ResetMixer;
+    RememberMixer(False);
+    UpdateAudioGains;
+    RenderTrackHeaders;
+    FNeedsRedraw := True;
+  end);
+  OnEvt(InpEl('mixer-seek'), 'input', procedure(AE: TJSEvent)
+  begin
+    FMixerScrubbing := True;
+    El('mixer-seek-time').textContent := FmtSecMs(MixerSeekTime);
+  end);
+  OnEvt(InpEl('mixer-seek'), 'change', procedure(AE: TJSEvent)
+  begin
+    FMixerScrubbing := False;
+    SeekToSec(MixerSeekTime, FIsPlaying);
+  end);
+  OnEvt(InpEl('mixer-seek'), 'pointercancel', procedure(AE: TJSEvent)
+  begin
+    FMixerScrubbing := False;
+    UpdateTransportHud;
+  end);
+
   // Transport & Zoom Toolbar
   OnClick('btn-inp-play', procedure(AE: TJSEvent) begin TogglePlay; end);
   OnClick('btn-inp-stop', procedure(AE: TJSEvent)
   begin
+    FMixerFollow := False;
     StopAudioSources(False);
-    FPlayOffsetSec := IfThen(FLoopSelection, FSelStartSec, 0.0);
+    FPlayOffsetSec := IfThen(FLoopSelection and not FMixerView, FSelStartSec, MixerPosition(0.0));
     if FVoxel <> nil then FVoxel.UpdatePlayback(FPlayOffsetSec, False);
     UpdateTransportHud;
     FNeedsRedraw := True;
@@ -710,35 +831,25 @@ begin
   asm
     if (!this.FAudioCtx) {
       var AC = window.AudioContext || window.webkitAudioContext;
-      if (AC) {
-        this.FAudioCtx = new AC();
-        this.FMasterGainNode = this.FAudioCtx.createGain();
-        this.FMasterGainNode.gain.value = 0.95;
-        this.FMasterGainNode.connect(this.FAudioCtx.destination);
-      }
+      if (AC) this.FAudioCtx = new AC();
     }
     if (this.FAudioCtx && this.FAudioCtx.state === 'suspended') {
       try { this.FAudioCtx.resume(); } catch (ex) {}
     }
   end;
-  for I := 0 to 5 do
-  begin
-    asm
-      if (this.FAudioCtx && !this.FGainNodes[I]) {
-        var g = this.FAudioCtx.createGain();
-        g.gain.value = 1.0;
-        g.connect(this.FMasterGainNode);
-        this.FGainNodes[I] = g;
-      }
+  if FAudioCtx = nil then Exit;
+  if FMasterGainNode = nil then
+    FMasterGainNode := CreateMonitorGain(FAudioCtx, 0.95, nil, @PauseAudio);
+  for I := 0 to High(FGainNodes) do
+    if FGainNodes[I] = nil then
+    begin
+      FGainNodes[I] := FAudioCtx.createGain;
+      FGainNodes[I].connect(FMasterGainNode);
     end;
-  end;
-  asm
-    if (this.FAudioCtx && !this.FMasterFallbackGain) {
-      var mg = this.FAudioCtx.createGain();
-      mg.gain.value = 1.0;
-      mg.connect(this.FMasterGainNode);
-      this.FMasterFallbackGain = mg;
-    }
+  if FMasterFallbackGain = nil then
+  begin
+    FMasterFallbackGain := FAudioCtx.createGain;
+    FMasterFallbackGain.connect(FMasterGainNode);
   end;
 end;
 
@@ -750,7 +861,7 @@ begin
   if AKeepOffset and FIsPlaying then
   begin
     LCur := CurrentPlaySec;
-    FPlayOffsetSec := Max(0.0, Min(FDurationSec, LCur));
+    FPlayOffsetSec := Max(0.0, Min(TransportDuration, LCur));
   end;
   FIsPlaying := False;
   for I := 0 to 5 do
@@ -772,6 +883,40 @@ begin
   end;
 end;
 
+procedure TStudioInpaintWorkbench.SyncLevelComparison;
+var
+  I: Integer;
+  LChanged: Boolean;
+  LButton: TJSHTMLButtonElement;
+  LHint: TJSHTMLElement;
+  LText: String;
+begin
+  LChanged := False;
+  if FMixerView and FHasStems and not FBufferPending and (FStemsLoadedCount > 0) then
+    for I := 0 to High(FTracks) do
+      if FTracks[I].Loaded and (FTracks[I].Gain <> FTracks[I].TakeGain) then LChanged := True;
+  if not LChanged then FCompareLevels := False;
+  LButton := TJSHTMLButtonElement(El('btn-mixer-compare'));
+  if LButton = nil then Exit;
+  LButton.disabled := not LChanged;
+  SetCls(LButton, 'active', FCompareLevels);
+  LText := IfThen(FCompareLevels, 'Hear my levels', 'Hear take levels');
+  if LButton.textContent <> LText then LButton.textContent := LText;
+  LHint := El('mixer-tip');
+  if LHint = nil then Exit;
+  if FBufferPending then
+    LText := 'Loading the six parts together…'
+  else if FCompareLevels then
+    LText := 'Using the original stem levels. Mute and solo still apply.'
+  else if not FHasStems and (FMasterFallbackBuf = nil) then
+    LText := 'Audio unavailable. Reopen the take to try again.'
+  else if not FHasStems then
+    LText := 'Playing the saved mix. Studio could not verify all six parts together.'
+  else
+    LText := 'M mutes a part. S solos it. The saved audio stays unchanged.';
+  if LHint.textContent <> LText then LHint.textContent := LText;
+end;
+
 procedure TStudioInpaintWorkbench.UpdateAudioGains;
 var
   I: Integer;
@@ -783,11 +928,14 @@ begin
   for I := 0 to 5 do
     if FTracks[I].Solo then LAnySolo := True;
 
+  SyncLevelComparison;
   LUseStems := FHasStems and (FStemsLoadedCount > 0);
   for I := 0 to 5 do
   begin
     if FTracks[I].Muted or (LAnySolo and (not FTracks[I].Solo)) then
       LGain := 0.0
+    else if FCompareLevels then
+      LGain := FTracks[I].TakeGain
     else
       LGain := FTracks[I].Gain;
     asm
@@ -809,15 +957,29 @@ var
   I: Integer;
   LOff: Double;
   LAnyLoaded: Boolean;
+  function StartSource(const ABuffer: JSValue; const AGain: TWebAudioGainNode): TWebAudioBufferSourceNode;
+  begin
+    Result := TWebAudioContext(FAudioCtx).createBufferSource;
+    Result.buffer := TWebAudioBuffer(ABuffer);
+    if MixerLoopActive then
+    begin
+      Result.loopStart := FMixerFrom;
+      Result.loopEnd := FMixerTo;
+      Result.loop := True;
+    end;
+    Result.connect(AGain);
+    Result.start(FPlayStartedCtxTime, LOff);
+  end;
 begin
+  if not FVisible or FBufferPending then Exit;
   EnsureAudioCtx;
+  if FMasterGainNode = nil then Exit;
   StopAudioSources(False);
-  LOff := Max(0.0, Min(Max(0.0, FDurationSec - 0.02), AOffsetSec));
+  LOff := Max(0.0, Min(Max(0.0, TransportDuration - 1.0 / FSampleRate), AOffsetSec));
+  LOff := MixerPosition(LOff);
   FPlayOffsetSec := LOff;
 
-  LAnyLoaded := False;
-  for I := 0 to 5 do
-    if FTracks[I].Loaded then LAnyLoaded := True;
+  LAnyLoaded := FHasStems and (FStemsLoadedCount = Length(FTracks));
   if (not LAnyLoaded) and (FMasterFallbackBuf = nil) then
   begin
     if Assigned(FOnToast) then
@@ -826,43 +988,28 @@ begin
   end;
 
   UpdateAudioGains;
-  asm
-    var now = this.FAudioCtx ? this.FAudioCtx.currentTime : 0;
-    this.FPlayStartedCtxTime = now;
-  end;
-
-  if LAnyLoaded then
-  begin
-    for I := 0 to 5 do
+  { Schedule each part on the same clock. Range playback continues
+    between UI frames even when the browser throttles drawing. }
+  FPlayStartedCtxTime := TWebAudioContext(FAudioCtx).currentTime + 0.015;
+  try
+    if LAnyLoaded then
     begin
-      if FTracks[I].Loaded then
-      begin
-        asm
-          try {
-            var src = this.FAudioCtx.createBufferSource();
-            src.buffer = this.FTracks[I].AudioBuf;
-            src.connect(this.FGainNodes[I]);
-            src.start(0, LOff);
-            this.FActiveSources[I] = src;
-          } catch (e) {}
-        end;
-      end;
-    end;
-  end
-  else if FMasterFallbackBuf <> nil then
-  begin
-    asm
-      try {
-        var msrc = this.FAudioCtx.createBufferSource();
-        msrc.buffer = this.FMasterFallbackBuf;
-        msrc.connect(this.FMasterFallbackGain);
-        msrc.start(0, LOff);
-        this.FMasterFallbackSrc = msrc;
-      } catch (e) {}
-    end;
+      for I := 0 to 5 do
+        if FTracks[I].Loaded then
+          FActiveSources[I] := StartSource(FTracks[I].AudioBuf, FGainNodes[I]);
+    end
+    else
+      FMasterFallbackSrc := StartSource(FMasterFallbackBuf, FMasterFallbackGain);
+  except
+    StopAudioSources(False);
+    if Assigned(FOnToast) then FOnToast('Could not start the audio preview.', True);
+    Exit;
   end;
 
-  FIsPlaying := True;
+  FIsPlaying := FMasterFallbackSrc <> nil;
+  for I := 0 to High(FActiveSources) do
+    if FActiveSources[I] <> nil then FIsPlaying := True;
+  if FIsPlaying then PauseOtherPlayback(FMasterGainNode);
   StartRaf;
   UpdateTransportHud;
 end;
@@ -880,8 +1027,10 @@ begin
   end
   else
   begin
-    LStart := FPlayOffsetSec;
-    if FLoopSelection and ((LStart < FSelStartSec - 0.05) or (LStart >= FSelEndSec - 0.05)) then
+    LStart := -1;
+    if FMixerView and FMixerFollow and Assigned(FPlaybackClock) then LStart := FPlaybackClock(FJobId);
+    if LStart < 0 then LStart := FPlayOffsetSec;
+    if FLoopSelection and not FMixerView and ((LStart < FSelStartSec - 0.05) or (LStart >= FSelEndSec - 0.05)) then
       LStart := FSelStartSec;
     StartPlaybackFrom(LStart);
   end;
@@ -891,7 +1040,8 @@ procedure TStudioInpaintWorkbench.SeekToSec(const ASec: Double; const ARestartIf
 var
   LClamped: Double;
 begin
-  LClamped := Max(0.0, Min(FDurationSec, ASec));
+  FMixerFollow := False;
+  LClamped := MixerPosition(Max(0.0, Min(TransportDuration, ASec)));
   FPlayOffsetSec := LClamped;
   if FIsPlaying and ARestartIfPlaying then
     StartPlaybackFrom(LClamped)
@@ -908,11 +1058,10 @@ var
   LCtxNow: Double;
 begin
   if not FIsPlaying then Exit(FPlayOffsetSec);
-  LCtxNow := 0.0;
-  asm
-    LCtxNow = this.FAudioCtx ? this.FAudioCtx.currentTime : 0;
-  end;
+  LCtxNow := TWebAudioContext(FAudioCtx).currentTime;
   Result := FPlayOffsetSec + Max(0.0, LCtxNow - FPlayStartedCtxTime);
+  if MixerLoopActive and (Result >= FMixerTo) then
+    Result := FMixerFrom + Frac((Result - FMixerFrom) / (FMixerTo - FMixerFrom)) * (FMixerTo - FMixerFrom);
 end;
 
 procedure TStudioInpaintWorkbench.ExtractWaveformPeaks(const APart: Integer; const AAudioBuf: JSValue);
@@ -961,43 +1110,96 @@ begin
   end;
 end;
 
-procedure TStudioInpaintWorkbench.FetchOneStem(const AJobId: String; const APart, AGen: Integer);
+function TStudioInpaintWorkbench.MixerAsset(const AJob, AHistory: TJSObject;
+  const APart: Integer): TJSObject;
+var
+  Saved, Mix, Part, Track: TJSObject;
+  Outputs, Parts, Tracks: TJSArray;
+  Rate, Frames: Double;
+  Plan: String;
+begin
+  Result := nil;
+  Saved := JObj(AJob, 'results');
+  Plan := JStr(AHistory, 'plan_sha256');
+  if (JStr(AJob, 'status') <> 'completed') or (JStr(AJob, 'job_id') = '') or
+     (JStr(AJob, 'job_id') <> JStr(AHistory, 'job_id')) or not IsAuditionHash(Plan) or
+     (Plan <> JStr(Saved, 'plan_sha256')) then Exit;
+  Outputs := JArr(Saved, 'outputs');
+  if (Outputs = nil) or (Outputs.length = 0) or not isObject(Outputs[0]) then Exit;
+  Mix := TJSObject(Outputs[0]);
+  Rate := JNum(Mix, 'sample_rate');
+  Frames := JNum(Mix, 'frame_count');
+  if (Rate <= 0) or (Frames < 1) or (Trunc(Rate) <> Rate) or (Trunc(Frames) <> Frames) or
+     (Rate <> JNum(AHistory, 'sample_rate')) or (Frames < JNum(AHistory, 'music_frames')) or
+     not IsAuditionHash(JStr(Mix, 'wav_sha256')) then Exit;
+  if APart = 6 then Exit(Mix);
+  Parts := JArr(Saved, 'parts');
+  Tracks := JArr(AHistory, 'parts');
+  if (APart < 0) or (APart > 5) or (Parts = nil) or (Tracks = nil) or
+     (Parts.length <= APart) or (Tracks.length <= APart) or
+     not isObject(Parts[APart]) or not isObject(Tracks[APart]) then Exit;
+  Part := TJSObject(Parts[APart]);
+  Track := TJSObject(Tracks[APart]);
+  if (JNum(Part, 'part_index', -1) <> APart) or (JNum(Track, 'index', -1) <> APart) or
+     (JNum(Part, 'wav_bytes') <> JNum(Track, 'wav_bytes')) or
+     (JNum(Part, 'sample_rate') <> Rate) or (JNum(Part, 'frame_count') <> Frames) or
+     not IsAuditionHash(JStr(Part, 'wav_sha256')) then Exit;
+  Result := Part;
+end;
+
+function TStudioInpaintWorkbench.MixerBufferMatches(const AAsset: TJSObject;
+  const ATag: String; const ABuffer: JSValue): Boolean;
+var
+  Buffer: TWebAudioBuffer;
+  Rate: Double;
+begin
+  Result := False;
+  if (ABuffer = nil) or not WavTagMatches(JStr(AAsset, 'wav_sha256'), ATag) then Exit;
+  Rate := JNum(AAsset, 'sample_rate');
+  Buffer := TWebAudioBuffer(ABuffer);
+  { decodeAudioData can resample to the device clock. Allow one output
+    frame of rounding, without allowing the source clocks to diverge. }
+  Result := (Rate > 0) and (Buffer.sampleRate > 0) and
+    (Buffer.numberOfChannels = JNum(AAsset, 'channels')) and
+    (Abs(Buffer.length - JNum(AAsset, 'frame_count') * Buffer.sampleRate / Rate) <= 1);
+end;
+
+procedure TStudioInpaintWorkbench.FetchOneStem(const AJobId: String; const APart, AGen: Integer; const AAsset: TJSObject);
 var
   LUrl: String;
   LResp: TJSResponse;
   LArrBuf, LDecBuf: JSValue;
-  LI: Integer;
+  LTag: String;
 begin
-  LUrl := '/api/studio/instrumental-audio?job=' + encodeURIComponent(AJobId) + '&part=' + IntToStr(APart);
+  if AAsset = nil then Exit;
+  LUrl := AuditionAudioPath(AJobId, APart, '');
   if APart < 6 then FTracks[APart].Loading := True;
   try
     LResp := await(TJSResponse, FFetch(LUrl, 'GET', ''));
-    if (AGen <> FAudioLoadGen) or (not LResp.ok) then
-    begin
-      if APart < 6 then FTracks[APart].Loading := False;
-      Exit;
-    end;
+    if AGen <> FAudioLoadGen then Exit;
+    if APart < 6 then FTracks[APart].Loading := False;
+    if not LResp.ok or not LResp.headers.has('ETag') then Exit;
+    LTag := LResp.headers.get('ETag');
+    if not WavTagMatches(JStr(AAsset, 'wav_sha256'), LTag) then Exit;
     LArrBuf := await(JSValue, LResp.arrayBuffer);
     if AGen <> FAudioLoadGen then Exit;
     EnsureAudioCtx;
     LDecBuf := nil;
     if FAudioCtx <> nil then
       LDecBuf := await(JSValue, DecodeAudioBuf(FAudioCtx, LArrBuf));
-    if (AGen <> FAudioLoadGen) or (LDecBuf = nil) then Exit;
+    if (AGen <> FAudioLoadGen) or not MixerBufferMatches(AAsset, LTag, LDecBuf) then Exit;
     if APart = 6 then
     begin
       FMasterFallbackBuf := LDecBuf;
     end
     else
     begin
+      FTracks[APart].Tag := LTag;
       FTracks[APart].AudioBuf := LDecBuf;
       FTracks[APart].Loaded := True;
       FTracks[APart].Loading := False;
       ExtractWaveformPeaks(APart, LDecBuf);
       Inc(FStemsLoadedCount);
-      { If currently playing in fallback mode, seamlessly upgrade into live 6-stem playback }
-      if FIsPlaying and (FStemsLoadedCount = 6) then
-        StartPlaybackFrom(CurrentPlaySec);
     end;
     UpdateAudioGains;
     UpdateTransportHud;
@@ -1005,43 +1207,91 @@ begin
   except
     on E: Exception do
     begin
+      if AGen <> FAudioLoadGen then Exit;
       if APart < 6 then FTracks[APart].Loading := False;
       asm
         console.warn('[Pythian Inpaint] stem decode failed part=' + APart + ':', E);
       end;
     end;
   end;
-  LI := APart;
-  if LI >= 0 then FNeedsRedraw := True;
+  FNeedsRedraw := True;
+end;
+
+procedure TStudioInpaintWorkbench.ClearStemBuffers;
+var
+  I: Integer;
+begin
+  FStemsLoadedCount := 0;
+  FDecodedDuration := 0;
+  SyncLevelComparison;
+  FMasterFallbackBuf := nil;
+  for I := 0 to 5 do
+  begin
+    FTracks[I].AudioBuf := nil;
+    FTracks[I].Tag := '';
+    FTracks[I].Loaded := False;
+    FTracks[I].Loading := False;
+    SetLength(FTracks[I].Peaks, 0);
+  end;
 end;
 
 procedure TStudioInpaintWorkbench.LoadAllStemBuffers(const AJobId: String; const AGen: Integer);
 var
   I: Integer;
+  Response: TJSResponse;
+  Job, Mix: TJSObject;
 begin
-  FStemsLoadedCount := 0;
-  FMasterFallbackBuf := nil;
-  for I := 0 to 5 do
-  begin
-    FTracks[I].AudioBuf := nil;
-    FTracks[I].Loaded := False;
-    FTracks[I].Loading := False;
-    SetLength(FTracks[I].Peaks, 0);
-  end;
   UpdateTransportHud;
-  { Fetch stems sequentially (master fallback only if no stems) so single-threaded HTTP
-    servers & mobile browsers decode reliably without 240 MB simultaneous RAM spikes! }
-  if FHasStems then
+  Job := nil;
+  try
+    Response := await(TJSResponse, FFetch('/api/studio/job?id=' + encodeURIComponent(AJobId), 'GET', ''));
+    if Response.ok then Job := TJSObject(await(JSValue, Response.json));
+  except
+    Job := nil;
+  end;
+  if AGen <> FAudioLoadGen then Exit;
+  if JStr(Job, 'job_id') <> AJobId then Job := nil;
+  Mix := MixerAsset(Job, FData, 6);
+  { Check the saved job against the history and each returned WAV before
+    exposing the controls. Decode sequentially to bound transient memory. }
+  if FHasStems and (Mix <> nil) then
   begin
     for I := 0 to 5 do
     begin
       if AGen <> FAudioLoadGen then Exit;
-      if FTracks[I].WavBytes > 0 then
-        await(JSValue, FetchOneStem(AJobId, I, AGen));
+      if FTracks[I].WavBytes <= 0 then Break;
+      await(JSValue, FetchOneStem(AJobId, I, AGen, MixerAsset(Job, FData, I)));
+      if FStemsLoadedCount <> I + 1 then Break;
     end;
-  end
-  else
-    await(JSValue, FetchOneStem(AJobId, 6, AGen));
+  end;
+  if AGen <> FAudioLoadGen then Exit;
+  { A partial group cannot stand in for the saved performance. }
+  FHasStems := FStemsLoadedCount = Length(FTracks);
+  if FHasStems then
+  begin
+    FDecodedDuration := TWebAudioBuffer(FTracks[0].AudioBuf).duration;
+    for I := 1 to High(FTracks) do
+      if Abs(TWebAudioBuffer(FTracks[I].AudioBuf).duration - FDecodedDuration) > 1.0 / FSampleRate then
+        FHasStems := False;
+  end;
+  if not FHasStems then
+  begin
+    ClearStemBuffers;
+    if Mix <> nil then await(JSValue, FetchOneStem(AJobId, 6, AGen, Mix));
+    if AGen <> FAudioLoadGen then Exit;
+    if FMasterFallbackBuf <> nil then FDecodedDuration := TWebAudioBuffer(FMasterFallbackBuf).duration;
+  end;
+  FBufferPending := False;
+  if FMixerView then
+  begin
+    if FMixerFollow and (FMixerStart >= 0) then FPlayOffsetSec := Min(FMixerStart, TransportDuration);
+    FPlayOffsetSec := MixerPosition(FPlayOffsetSec);
+    UpdateMixerRange;
+  end;
+  RecallMixer;
+  UpdateAudioGains;
+  RenderTrackHeaders;
+  UpdateTransportHud;
 end;
 
 procedure TStudioInpaintWorkbench.StartRaf;
@@ -1073,15 +1323,15 @@ begin
   if FIsPlaying then
   begin
     LCur := CurrentPlaySec;
-    if FLoopSelection and (FSelEndSec > FSelStartSec + 0.05) and (LCur >= FSelEndSec) then
+    if FLoopSelection and not FMixerView and (FSelEndSec > FSelStartSec + 0.05) and (LCur >= FSelEndSec) then
     begin
       StartPlaybackFrom(FSelStartSec);
       LCur := FSelStartSec;
     end
-    else if LCur >= FDurationSec then
+    else if LCur >= TransportDuration then
     begin
       StopAudioSources(False);
-      FPlayOffsetSec := IfThen(FLoopSelection, FSelStartSec, 0.0);
+      FPlayOffsetSec := IfThen(FLoopSelection and not FMixerView, FSelStartSec, MixerPosition(0.0));
       LCur := FPlayOffsetSec;
     end;
     if FVoxel <> nil then FVoxel.UpdatePlayback(LCur, FIsPlaying);
@@ -1089,10 +1339,10 @@ begin
     FNeedsRedraw := True;
   end;
 
-  if FVoxel <> nil then
+  if (FVoxel <> nil) and not FMixerView then
     FVoxel.Tick(LDt);
 
-  if FNeedsRedraw then
+  if FNeedsRedraw and not FMixerView then
   begin
     FNeedsRedraw := False;
     RenderMinimap;
@@ -1340,32 +1590,59 @@ begin
   LB := SecToBarIndex(LCur) + 1;
   if El('inp-clock-readout') <> nil then
     El('inp-clock-readout').textContent := 'Bar ' + IntToStr(LB) + ' / ' + IntToStr(Max(1, FBarCount)) +
-      ' · ' + FmtSecMs(LCur) + ' / ' + FmtSecMs(FDurationSec) + ' · ' + IntToStr(FBpm) + ' BPM';
+      ' · ' + FmtSecMs(LCur) + ' / ' + FmtSecMs(TransportDuration) + ' · ' + IntToStr(FBpm) + ' BPM';
 
+  if FMixerView and not FMixerScrubbing and (FDurationSec > 0) and (InpEl('mixer-seek') <> nil) then
+  begin
+    if MixerLoopActive then
+    begin
+      InpEl('mixer-seek').value := IntToStr(Round(1000.0 * (LCur - FMixerFrom) / (FMixerTo - FMixerFrom)));
+      InpEl('mixer-seek').setAttribute('aria-valuetext', FmtSecMs(LCur) + ' in loop ' +
+        FmtSecMs(FMixerFrom) + ' to ' + FmtSecMs(FMixerTo));
+    end
+    else
+    begin
+      InpEl('mixer-seek').value := IntToStr(Round(1000.0 * LCur / TransportDuration));
+      InpEl('mixer-seek').setAttribute('aria-valuetext', FmtSecMs(LCur) + ' of ' + FmtSecMs(TransportDuration));
+    end;
+    El('mixer-seek-time').textContent := FmtSecMs(LCur);
+  end;
   LZoomX := FDurationSec / Max(0.2, FViewEndSec - FViewStartSec);
   if El('inp-zoom-readout') <> nil then
     El('inp-zoom-readout').textContent := FloatToStr(Round(LZoomX * 10.0) / 10.0) + 'x';
 
+  if FBufferPending and (FData = nil) and (El('inp-clock-readout') <> nil) then
+    El('inp-clock-readout').textContent := 'Loading score…';
   LPlayBtn := El('btn-inp-play');
   if LPlayBtn <> nil then
   begin
+    TJSHTMLButtonElement(LPlayBtn).disabled := FBufferPending or
+      ((not FHasStems) and (FMasterFallbackBuf = nil));
     SetCls(LPlayBtn, 'is-playing', FIsPlaying);
-    LPlayBtn.innerHTML := IfThen(FIsPlaying,
-      '<svg class="ico ico-sm" aria-hidden="true"><use href="#ico-pause"/></svg> Pause',
-      '<svg class="ico ico-sm" aria-hidden="true"><use href="#ico-play"/></svg> Play');
+    if FIsPlaying then LPlayBtn.setAttribute('aria-label', 'Pause preview')
+    else LPlayBtn.setAttribute('aria-label', 'Play preview');
+    if LPlayBtn.getAttribute('data-playing') <> IfThen(FIsPlaying, '1', '0') then
+    begin
+      LPlayBtn.setAttribute('data-playing', IfThen(FIsPlaying, '1', '0'));
+      LPlayBtn.innerHTML := IfThen(FIsPlaying,
+        '<svg class="ico ico-sm" aria-hidden="true"><use href="#ico-pause"/></svg> Pause',
+        '<svg class="ico ico-sm" aria-hidden="true"><use href="#ico-play"/></svg> Play');
+    end;
   end;
 
   LAudioPill := El('inp-stem-status-pill');
   if LAudioPill <> nil then
   begin
-    if FHasStems and (FStemsLoadedCount >= 6) then
+    if FBufferPending then
+      LAudioPill.textContent := 'Loading ' + IntToStr(FStemsLoadedCount) + '/6'
+    else if FHasStems and (FStemsLoadedCount >= 6) then
       LAudioPill.textContent := '6 Live Stems Ready'
     else if FHasStems and (FStemsLoadedCount > 0) then
       LAudioPill.textContent := 'Stems ' + IntToStr(FStemsLoadedCount) + '/6…'
     else if FMasterFallbackBuf <> nil then
       LAudioPill.textContent := 'Master Audio Ready'
     else
-      LAudioPill.textContent := 'Loading Stems…';
+      LAudioPill.textContent := 'Audio unavailable';
   end;
 end;
 
@@ -1373,8 +1650,7 @@ procedure TStudioInpaintWorkbench.RenderTrackHeaders;
 var
   LBox: TJSHTMLElement;
   I, LEditsCount, S: Integer;
-  LRow, LBtnM, LBtnS, LBtnP, LBtnBlame: TJSHTMLElement;
-  LGainInp: TJSHTMLInputElement;
+  LRow: TJSHTMLElement;
   LLatestRev: Integer;
   LLatestCol: String;
   LAnySolo: Boolean;
@@ -1422,66 +1698,26 @@ begin
         '</button>' +
       '</div>' +
       '<div class="inp-hdr-controls">' +
-        '<button type="button" class="inp-ms-btn' + IfThen(FTracks[I].Muted, ' is-mute', '') + '" data-m="' + IntToStr(I) + '" title="Mute ' + EscH(FTracks[I].Name) + '">M</button>' +
-        '<button type="button" class="inp-ms-btn' + IfThen(FTracks[I].Solo, ' is-solo', '') + '" data-s="' + IntToStr(I) + '" title="Solo ' + EscH(FTracks[I].Name) + '">S</button>' +
+        '<button type="button" class="inp-ms-btn' + IfThen(FTracks[I].Muted, ' is-mute', '') + '" data-m="' + IntToStr(I) + '" aria-label="Mute ' + EscH(FTracks[I].Name) + '" aria-pressed="' + IfThen(FTracks[I].Muted, 'true', 'false') + '" title="Mute ' + EscH(FTracks[I].Name) + '">M</button>' +
+        '<button type="button" class="inp-ms-btn' + IfThen(FTracks[I].Solo, ' is-solo', '') + '" data-s="' + IntToStr(I) + '" aria-label="Solo ' + EscH(FTracks[I].Name) + '" aria-pressed="' + IfThen(FTracks[I].Solo, 'true', 'false') + '" title="Solo ' + EscH(FTracks[I].Name) + '">S</button>' +
         '<input type="range" class="inp-vol-slider" min="0" max="125" value="' + IntToStr(Round(FTracks[I].Gain * 100.0)) +
-          '" data-g="' + IntToStr(I) + '" aria-label="' + EscH(FTracks[I].Name) + ' gain">' +
+          '" data-g="' + IntToStr(I) + '" aria-valuetext="' + IntToStr(Round(FTracks[I].Gain * 100.0)) +
+          ' percent" aria-label="' + EscH(FTracks[I].Name) + ' gain">' +
+        '<span class="mixer-level" id="mixer-level-' + IntToStr(I) + '">' +
+          IntToStr(Round(FTracks[I].Gain * 100.0)) + '%</span>' +
         '<button type="button" class="inp-paint-btn' + IfThen(FTracks[I].TargetPaint, ' active', '') + '" data-p="' + IntToStr(I) +
           '" title="Toggle WFC Guided Inpaint target on ' + EscH(FTracks[I].Name) + '">' +
           IfThen(FTracks[I].TargetPaint, 'Paint ON', 'Lock') +
         '</button>' +
       '</div>';
 
-    LBox.appendChild(LRow);
-
-    // Wire per-track controls with captured loop index
-    LBtnM := TJSHTMLElement(LRow.querySelector('[data-m]'));
-    LBtnS := TJSHTMLElement(LRow.querySelector('[data-s]'));
-    LBtnP := TJSHTMLElement(LRow.querySelector('[data-p]'));
-    LBtnBlame := TJSHTMLElement(LRow.querySelector('[data-blame-part]'));
-    LGainInp := TJSHTMLInputElement(LRow.querySelector('[data-g]'));
-
-    asm
-      (function(self, idx, bm, bs, bp, bb, gi) {
-        if (bm) bm.addEventListener('click', function() {
-          self.FTracks[idx].Muted = !self.FTracks[idx].Muted;
-          self.UpdateAudioGains();
-          self.RenderTrackHeaders();
-          self.FNeedsRedraw = true;
-        });
-        if (bs) bs.addEventListener('click', function() {
-          self.FTracks[idx].Solo = !self.FTracks[idx].Solo;
-          self.UpdateAudioGains();
-          self.RenderTrackHeaders();
-          self.FNeedsRedraw = true;
-        });
-        if (bp) bp.addEventListener('click', function() {
-          self.FTracks[idx].TargetPaint = !self.FTracks[idx].TargetPaint;
-          self.RenderTrackHeaders();
-          self.RenderSelectionSummary();
-          self.SyncVoxelState();
-          self.FNeedsRedraw = true;
-        });
-        if (gi) gi.addEventListener('input', function() {
-          self.FTracks[idx].Gain = Math.max(0, Math.min(1.25, parseFloat(gi.value || '100') / 100.0));
-          self.UpdateAudioGains();
-        });
-        if (bb) bb.addEventListener('click', function() {
-          // Jump to first edited blame span on this track (or highlight in history)
-          var spans = self.FTracks[idx].BlameSpans;
-          for (var k = 0; k < spans.length; k++) {
-            if (spans[k].RevIndex > 0) {
-              self.FSelectedBlamePart = idx;
-              self.FSelectedBlameSpanIdx = k;
-              self.RenderBlameInspector();
-              self.FNeedsRedraw = true;
-              return;
-            }
-          }
-          if (self.FOnToast) self.FOnToast(self.FTracks[idx].Name + ' is untouched Original (v0).', false);
-        });
-      })(this, I, LBtnM, LBtnS, LBtnP, LBtnBlame, LGainInp);
+    if FBufferPending or not FHasStems then
+    begin
+      TJSHTMLButtonElement(LRow.querySelector('[data-m]')).disabled := True;
+      TJSHTMLButtonElement(LRow.querySelector('[data-s]')).disabled := True;
+      TJSHTMLInputElement(LRow.querySelector('[data-g]')).disabled := True;
     end;
+    LBox.appendChild(LRow);
   end;
 end;
 
@@ -2654,8 +2890,8 @@ begin
     LRespObj := TJSObject(await(JSValue, LResp.json));
     FPendingJobId := JStr(LRespObj, 'job_id', LJobId);
     if InpEl('inp-seed') <> nil then InpEl('inp-seed').value := IntToStr(LSeed + 17);
-    if Assigned(FOnJobSubmitted) then FOnJobSubmitted(FPendingJobId);
-    SetPanelStatus('Queued ' + FPendingJobId + ' — will load automatically when rendered…', False, True);
+    if Assigned(FOnJobSubmitted) then FOnJobSubmitted(FPendingJobId, JStr(LRespObj, 'request_sha256'));
+    SetPanelStatus('Rendering a revision. Open it from Runs when ready.', False, True);
   except
     on E: Exception do
       SetPanelStatus('Guided Inpaint error: ' + E.Message, True);
@@ -2722,7 +2958,7 @@ begin
     end;
     LRespObj := TJSObject(await(JSValue, LResp.json));
     FPendingJobId := JStr(LRespObj, 'job_id', LJobId);
-    if Assigned(FOnJobSubmitted) then FOnJobSubmitted(FPendingJobId);
+    if Assigned(FOnJobSubmitted) then FOnJobSubmitted(FPendingJobId, JStr(LRespObj, 'request_sha256'));
     SetPanelStatus('Queued non-destructive revert ' + FPendingJobId + '…', False, True);
   except
     on E: Exception do
@@ -2736,11 +2972,12 @@ var
   LResp: TJSResponse;
   LObj, LPartObj, LSpanObj, LPhys: TJSObject;
   LParts, LSpans: TJSArray;
-  I, S: Integer;
+  I, S, LGen: Integer;
   LAnyStemBytes: Boolean;
 begin
   if Trim(AJobId) = '' then Exit;
-  if (not AForceReload) and (FJobId = AJobId) and (FData <> nil) then
+  if (not AForceReload) and (FJobId = AJobId) and (FData <> nil) and
+     (FBufferPending or FHasStems or (FMasterFallbackBuf <> nil)) then
   begin
     RenderAll;
     if FVoxel <> nil then FVoxel.Render;
@@ -2748,22 +2985,39 @@ begin
   end;
 
   PauseAudio;
+  { Invalidate the previous job before waiting for the new history.
+    A late decode or a failed fetch must never play the old take. }
+  Inc(FAudioLoadGen);
+  LGen := FAudioLoadGen;
+  FBufferPending := True;
+  ClearStemBuffers;
+  RecallMixer;
+  ResetMixer;
+  RenderTrackHeaders;
+  FData := nil;
   FJobId := AJobId;
+  UpdateMixerRange;
   FLoading := True;
+  UpdateTransportHud;
   FSelectedBlamePart := -1;
   FSelectedBlameSpanIdx := -1;
   SetPanelStatus('Loading multi-track score, 3D WFC voxel lattice & Git-Blame history…', False, True);
 
   try
     LResp := await(TJSResponse, FFetch('/api/studio/inpaint-history?job=' + encodeURIComponent(AJobId), 'GET', ''));
+    if FAudioLoadGen <> LGen then Exit;
     if not LResp.ok then
     begin
       SetPanelStatus('Could not load Guided Inpaint session (HTTP ' + IntToStr(LResp.status) + ').', True);
       FLoading := False;
+      FBufferPending := False;
+      FHasStems := False;
+      UpdateTransportHud;
+      SyncLevelComparison;
       Exit;
     end;
     LObj := TJSObject(await(JSValue, LResp.json));
-    if FJobId <> AJobId then Exit;
+    if FAudioLoadGen <> LGen then Exit;
     FData := LObj;
     FLoading := False;
 
@@ -2786,7 +3040,9 @@ begin
       FSelStartSec := 0.0;
       FSelEndSec := BarEndSec(Min(FBarCount - 1, 1));
     end;
-    FPlayOffsetSec := FSelStartSec;
+    if FMixerView then FPlayOffsetSec := MixerPosition(Max(0.0, Min(FMixerStart, FDurationSec)))
+    else FPlayOffsetSec := FSelStartSec;
+    UpdateMixerRange;
 
     LAnyStemBytes := False;
     LParts := JArr(FData, 'parts');
@@ -2794,11 +3050,13 @@ begin
     begin
       FTracks[I].Patch := '';
       FTracks[I].WavBytes := 0;
+      FTracks[I].TakeGain := 1.0;
       SetLength(FTracks[I].BlameSpans, 0);
       if (LParts <> nil) and (I < LParts.Length) and isObject(LParts[I]) then
       begin
         LPartObj := TJSObject(LParts[I]);
         FTracks[I].Patch := JStr(LPartObj, 'patch', '');
+        FTracks[I].TakeGain := Max(0.0, Min(125.0, JNum(LPartObj, 'level', 100))) / 100;
         FTracks[I].WavBytes := JNum(LPartObj, 'wav_bytes', 0);
         if FTracks[I].WavBytes > 0 then LAnyStemBytes := True;
         LSpans := JArr(LPartObj, 'blame_spans');
@@ -2829,6 +3087,8 @@ begin
       end;
     end;
     FHasStems := LAnyStemBytes;
+    ResetMixer;
+    SyncLevelComparison;
 
     // Sync Harmonic Guard checkbox & Physical engine default from active revision
     if InpEl('inp-harm-guard') <> nil then
@@ -2851,22 +3111,299 @@ begin
     SetPanelStatus('Ready · Drag any track lane to select bars, arm Paint, and click Re-Imagine Selection.', False, False);
     RenderAll;
 
-    // Kick off non-blocking parallel Web Audio 6-stem decoding + waveform peak extraction!
-    Inc(FAudioLoadGen);
+    // Decode this take's stems and extract waveform peaks.
     LoadAllStemBuffers(AJobId, FAudioLoadGen);
     if FVisible then StartRaf;
   except
     on E: Exception do
     begin
+      if FAudioLoadGen <> LGen then Exit;
       FLoading := False;
+      FBufferPending := False;
+      FHasStems := False;
+      UpdateTransportHud;
+      SyncLevelComparison;
       SetPanelStatus('Failed to load Guided Inpaint: ' + E.Message, True);
     end;
   end;
 end;
 
+procedure TStudioInpaintWorkbench.DockMixer;
+var
+  Dock, Keys, Rail, Pill, Target: TJSHTMLElement;
+  UseDock: Boolean;
+begin
+  Dock := El('np-mixer');
+  Keys := El('inp-transport');
+  Rail := El('mixer-summary');
+  Pill := El('inp-stem-status-pill');
+  if (Dock = nil) or (Keys = nil) or (Rail = nil) or (Pill = nil) then Exit;
+  UseDock := FVisible and FMixerView and not El('now-playing-dock').hasAttribute('hidden');
+  if UseDock then
+  begin
+    if Keys.parentElement <> Dock then
+    begin
+      El('mixer-balance').appendChild(Pill);
+      Dock.appendChild(Keys);
+      Dock.appendChild(Rail);
+    end;
+    Dock.removeAttribute('hidden');
+  end
+  else
+  begin
+    if Keys.parentElement = Dock then
+    begin
+      Target := El('inp-toolbar');
+      Target.insertBefore(Keys, Target.firstChild);
+      Keys.appendChild(Pill);
+      Target.parentElement.insertBefore(Rail, El('mixer-balance'));
+    end;
+    Dock.setAttribute('hidden', '');
+  end;
+end;
+
+function TStudioInpaintWorkbench.MixerCue(const AJob: String): Double;
+begin
+  Result := -1;
+  if FVisible and FMixerView and (FJobId = AJob) and (FData <> nil) and
+     not FBufferPending then Result := CurrentPlaySec;
+end;
+
+function TStudioInpaintWorkbench.MixerKey: String;
+var
+  I: Integer;
+begin
+  Result := '';
+  if (FJobId = '') or (JStr(FData, 'job_id') <> FJobId) or
+     (Length(JStr(FData, 'plan_sha256')) <> 64) or
+     (FStemsLoadedCount <> Length(FTracks)) or not FHasStems or FBufferPending then Exit;
+  for I := 0 to High(FTracks) do
+    if not FTracks[I].Loaded or (Length(FTracks[I].Tag) <> 66) or
+       (Copy(FTracks[I].Tag, 1, 1) <> '"') or (Copy(FTracks[I].Tag, 66, 1) <> '"') then Exit;
+  Result := 'pythian.studio.balance.v1.' + FJobId;
+end;
+
+function TStudioInpaintWorkbench.MixerSettings: TJSObject;
+var
+  I: Integer;
+  Parts: TJSArray;
+  Part: TJSObject;
+begin
+  Result := nil;
+  if MixerKey = '' then Exit;
+  Result := TJSObject.new;
+  Result['job'] := FJobId;
+  Result['plan'] := JStr(FData, 'plan_sha256');
+  Parts := TJSArray.new;
+  Result['parts'] := Parts;
+  for I := 0 to High(FTracks) do
+  begin
+    Part := TJSObject.new;
+    Part['tag'] := FTracks[I].Tag;
+    Part['gain'] := Round(100 * FTracks[I].Gain);
+    Part['mute'] := FTracks[I].Muted;
+    Part['solo'] := FTracks[I].Solo;
+    Parts.push(Part);
+  end;
+end;
+
+function TStudioInpaintWorkbench.ApplyMixerSettings(const AState: TJSObject): Boolean;
+var
+  I: Integer;
+  Parts: TJSArray;
+  Part: TJSObject;
+  Level: Double;
+begin
+  Result := False;
+  if (MixerKey = '') or (AState = nil) or (JStr(AState, 'job') <> FJobId) or
+     (JStr(AState, 'plan') <> JStr(FData, 'plan_sha256')) then Exit;
+  Parts := JArr(AState, 'parts');
+  if (Parts = nil) or (Parts.length <> Length(FTracks)) then Exit;
+  { Reject the whole balance before applying even one fader. }
+  for I := 0 to High(FTracks) do
+  begin
+    if not isObject(Parts[I]) then Exit;
+    Part := TJSObject(Parts[I]);
+    Level := JNum(Part, 'gain', -1);
+    if (JStr(Part, 'tag') <> FTracks[I].Tag) or (Level < 0) or (Level > 125) or
+       (Level <> Round(Level)) or not isBoolean(Part['mute']) or not isBoolean(Part['solo']) then Exit;
+  end;
+  for I := 0 to High(FTracks) do
+  begin
+    Part := TJSObject(Parts[I]);
+    FTracks[I].Gain := JNum(Part, 'gain') / 100;
+    FTracks[I].Muted := JBool(Part, 'mute');
+    FTracks[I].Solo := JBool(Part, 'solo');
+  end;
+  FCompareLevels := False;
+  Result := True;
+end;
+
+procedure TStudioInpaintWorkbench.RecallMixer;
+var
+  Toggle: TJSHTMLInputElement;
+  Saved: String;
+  State: JSValue;
+begin
+  Toggle := InpEl('mixer-remember');
+  if Toggle = nil then Exit;
+  Toggle.checked := False;
+  Toggle.disabled := MixerKey = '';
+  if Toggle.disabled then Exit;
+  try
+    State := window.localStorage.getItem(MixerKey);
+  except
+    { A browser can deny storage. Faders remain available for this session. }
+    Toggle.disabled := True;
+    Exit;
+  end;
+  { Web Storage returns null on first use, even though the RTL declares String. }
+  if not isString(State) then Exit;
+  Saved := String(State);
+  if (Saved = '') or (Length(Saved) > 8192) then Exit;
+  try
+    State := TJSJSON.parse(Saved);
+    if isObject(State) and ApplyMixerSettings(TJSObject(State)) then
+      Toggle.checked := True;
+  except
+    { A malformed balance must not disable a later explicit save. }
+    Exit;
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.RememberMixer(const AExplicit: Boolean);
+var
+  Toggle: TJSHTMLInputElement;
+  Key: String;
+begin
+  if not FMixerView then Exit;
+  Toggle := InpEl('mixer-remember');
+  if (Toggle = nil) or Toggle.disabled or (not Toggle.checked and not AExplicit) then Exit;
+  Key := MixerKey;
+  if Key = '' then Exit;
+  try
+    if Toggle.checked then window.localStorage.setItem(Key, TJSJSON.stringify(MixerSettings))
+    else window.localStorage.removeItem(Key);
+  except
+    Toggle.checked := False;
+    if Assigned(FOnToast) then FOnToast('This browser could not update the saved balance.', True);
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.ResetMixer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FTracks) do
+  begin
+    FTracks[I].Muted := False;
+    FTracks[I].Solo := False;
+    FTracks[I].Gain := FTracks[I].TakeGain;
+  end;
+  FCompareLevels := False;
+end;
+
+function TStudioInpaintWorkbench.PlayingMixerTime(const AJobId: String): Double;
+begin
+  Result := -1;
+  if FMixerView and FVisible and FIsPlaying and (FJobId = AJobId) then
+    Result := CurrentPlaySec;
+end;
+
+procedure TStudioInpaintWorkbench.FollowPlayingTake;
+begin
+  if FMixerView then FMixerFollow := True;
+end;
+
+function TStudioInpaintWorkbench.TransportDuration: Double;
+begin
+  { The score ends at the last written bar. Released strings, effects and
+    percussion can still be audible afterwards in every rendered part. }
+  if FMixerView and (FDecodedDuration > 0) then Result := FDecodedDuration
+  else Result := FDurationSec;
+end;
+
+function TStudioInpaintWorkbench.MixerLoopActive: Boolean;
+begin
+  Result := FMixerView and (FMixerLoopJob <> '') and (FMixerLoopJob = FJobId) and
+    (FMixerFrom >= 0) and (FMixerTo > FMixerFrom) and (FMixerTo <= TransportDuration + 0.5 / FSampleRate);
+end;
+
+function TStudioInpaintWorkbench.MixerPosition(const ASec: Double): Double;
+begin
+  Result := ASec;
+  if MixerLoopActive and ((ASec < FMixerFrom) or (ASec >= FMixerTo)) then
+    Result := FMixerFrom;
+end;
+
+function TStudioInpaintWorkbench.MixerSeekTime: Double;
+var
+  LF: Double;
+begin
+  LF := StrToIntDef(InpEl('mixer-seek').value, 0) / 1000.0;
+  if MixerLoopActive then
+    Result := Min(FMixerTo - 1.0 / FSampleRate, FMixerFrom + (FMixerTo - FMixerFrom) * LF)
+  else Result := TransportDuration * LF;
+end;
+
+procedure TStudioInpaintWorkbench.UpdateMixerRange;
+var
+  LEl: TJSElement;
+begin
+  LEl := El('mixer-loop');
+  if LEl = nil then Exit;
+  if MixerLoopActive then
+  begin
+    El('mixer-loop-range').textContent := 'Loop ' + FmtSecMs(FMixerFrom) + ' – ' + FmtSecMs(FMixerTo);
+    LEl.removeAttribute('hidden');
+  end
+  else LEl.setAttribute('hidden', 'hidden');
+end;
+
+procedure TStudioInpaintWorkbench.SetMixerLoop(const AJobId: String; const AStart, AStop: Double);
+var
+  LResume: Boolean;
+begin
+  if (FMixerLoopJob = AJobId) and (FMixerFrom = AStart) and (FMixerTo = AStop) then Exit;
+  LResume := FMixerView and FIsPlaying and (MixerLoopActive or
+    ((FJobId = AJobId) and (AStart >= 0) and (AStop > AStart) and (AStop <= TransportDuration + 0.5 / FSampleRate)));
+  if LResume then StopAudioSources(True);
+  FMixerLoopJob := AJobId;
+  FMixerFrom := AStart;
+  FMixerTo := AStop;
+  if not FMixerView then Exit;
+  FPlayOffsetSec := MixerPosition(FPlayOffsetSec);
+  FMixerScrubbing := False;
+  UpdateMixerRange;
+  if LResume and (AJobId = FJobId) then StartPlaybackFrom(FPlayOffsetSec)
+  else UpdateTransportHud;
+end;
+
+procedure TStudioInpaintWorkbench.SetMixerView(const AMixer: Boolean; const AStart: Double);
+begin
+  if FMixerView <> AMixer then PauseAudio;
+  FMixerView := AMixer;
+  if not AMixer then FPlayOffsetSec := Min(FPlayOffsetSec, FDurationSec);
+  DockMixer;
+  SyncLevelComparison;
+  FMixerFollow := AMixer;
+  FMixerScrubbing := False;
+  FMixerStart := AStart;
+  if AMixer and not FIsPlaying then
+  begin
+    if AStart >= 0 then FPlayOffsetSec := Min(AStart, TransportDuration);
+    FPlayOffsetSec := MixerPosition(FPlayOffsetSec);
+  end;
+  UpdateMixerRange;
+  SetCls(El('stage-xray-panel'), 'is-mixer', AMixer);
+  UpdateTransportHud;
+  FNeedsRedraw := True;
+end;
+
 procedure TStudioInpaintWorkbench.SetVisible(const AVisible: Boolean);
 begin
   FVisible := AVisible;
+  DockMixer;
   if not AVisible then
   begin
     PauseAudio;
@@ -2891,15 +3428,12 @@ begin
   end;
 end;
 
-procedure TStudioInpaintWorkbench.NotifyExternalJobCompleted(const AJobId: String);
+procedure TStudioInpaintWorkbench.NotifyRevisionFinished(const AJobId: String; const AReady: Boolean);
 begin
-  if (FPendingJobId <> '') and (AJobId = FPendingJobId) then
-  begin
-    FPendingJobId := '';
-    SetPanelStatus('Completed ' + AJobId + ' — loaded new revision as HEAD!', False, False);
-    if Assigned(FOnSwitchJob) then FOnSwitchJob(AJobId)
-    else OpenJob(AJobId, True);
-  end;
+  if (FPendingJobId = '') or (AJobId <> FPendingJobId) then Exit;
+  FPendingJobId := '';
+  if AReady then SetPanelStatus('Revision ready. Open it from Runs to compare.', False, False)
+  else SetPanelStatus('Revision unavailable. Check Runs for details.', True, False);
 end;
 
 end.

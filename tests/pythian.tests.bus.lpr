@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian_tests_bus;
 
@@ -33,6 +16,7 @@ uses
   pythian.ieee754,
   pythian.effects,
   pythian.echo,
+  pythian.dynamics,
   pythian.bus;
 
 type
@@ -262,6 +246,43 @@ begin
   end;
 end;
 
+procedure CheckStereoEnvelope;
+var
+  LGain: TGainSmoother;
+  LMaster: TAudioSamples;
+  LOutputs: TBusSampleBlocks;
+  I: Integer;
+  LRejected: Boolean;
+begin
+  SetLength(LMaster, 8);
+  SetLength(LOutputs, 2);
+  SetLength(LOutputs[0], 8);
+  SetLength(LOutputs[1], 4);
+  for I := 0 to 7 do
+  begin
+    LMaster[I] := 1;
+    LOutputs[0][I] := -0.5;
+    if I < 4 then LOutputs[1][I] := 0.25;
+  end;
+  LGain := TGainSmoother.Create(1000, 1, 0.035);
+  try
+    LGain.SetTarget(0);
+    LRejected := False;
+    try ApplySmoothedBusGain(LGain, LMaster, LOutputs, 3, 2)
+    except on EAudio do LRejected := True end;
+    Check(LRejected and (LGain.Current = 1), 'Invalid range leaves the gain clock intact');
+    ApplySmoothedBusGain(LGain, LMaster, LOutputs, 1, 2);
+    Near(LGain.Current, Exp(-2 / 35), 1E-13, 'Advance once per stereo frame');
+    for I := 0 to 7 do
+    begin
+      if (I < 2) or (I >= 6) then Near(LMaster[I], 1, 0, 'Outside envelope range')
+      else Near(LMaster[I], Exp(-(I div 2) / 35), 1E-7, 'Stereo master envelope');
+      Near(LOutputs[0][I], -0.5 * LMaster[I], 1E-7, 'Stereo stem envelope');
+      if I < 4 then Near(LOutputs[1][I], 0.25 * LMaster[I], 1E-7, 'Short stem envelope');
+    end;
+  finally LGain.Free end;
+end;
+
 procedure CheckSmoothingAndFailure;
 var
   LSettings: array[0..1] of TBusSettings;
@@ -306,7 +327,9 @@ begin
         LInputs[1].Right := 0;
       end;
       LGraph.Process(LInputs, LLeft, LRight);
-      Near(LLeft, Exp(-LIndex / 35) * Exp(-LIndex / 15), 1E-13,
+      { Evaluate the same decay at a reduced argument. The Win64 Exp
+        error at -35/15 exceeds the precision checked here. }
+      Near(LLeft, IntPower(Exp(-LIndex / (32 * 35) - LIndex / (32 * 15)), 32), 1E-13,
         'Separate music/send time constants');
       Near(LRight, -0.5 * LLeft, 1E-13, 'Smoothed gains preserve stereo');
     end;
@@ -563,6 +586,7 @@ begin
   try
     CheckEcho;
     CheckRouting;
+    CheckStereoEnvelope;
     CheckSmoothingAndFailure;
     CheckMusicReturn;
     CheckClipContinuity;

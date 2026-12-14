@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.automation;
 
@@ -36,7 +19,7 @@ const
 
 type
   TAutomationTransition = (atHold, atLinear, atExponential);
-  TAutomationKind = (akPoints, akLfo, akAffine);
+  TAutomationKind = (akPoints, akLfo, akAffine, akOffsets);
   TAutomationLfoShape = (alsSine, alsTriangle);
   TAutomationPoint = record
     Frame: Int64;
@@ -46,8 +29,8 @@ type
   end;
   TAutomationPoints = array of TAutomationPoint;
 
-  { Immutable, owning, integer-frame curve: points, periodic controls or affine
-    composition. Point curves hold outside their extent. }
+  { Immutable, owning, integer-frame curve: points, periodic controls,
+    affine transformations or additive point offsets. Point curves hold outside their extent. }
   TAutomationCurve = class
   strict private
     FPoints: TAutomationPoints;
@@ -61,6 +44,7 @@ type
     FSource: TAutomationCurve;
     FScale: Double;
     FOffset: Double;
+    function PointValue(const AFrame: Int64): Double;
   public
     constructor Create(const APoints: TAutomationPoints);
     { Bipolar [-1,1], sampled at an exact integer-frame period. Phase is an
@@ -70,6 +54,10 @@ type
     { Owns a clone of Source and evaluates Offset + Scale * Source(Frame).
       Bounds are conservative over the complete source extent. }
     constructor CreateAffine(const ASource: TAutomationCurve; const AScale, AOffset: Double);
+    { Add a finite offset contour to a borrowed curve. Owns a clone of
+      the source. A nil source gives a plain point curve. }
+    constructor CreateWithOffsets(const ASource: TAutomationCurve;
+      const AOffsets: TAutomationPoints);
     destructor Destroy; override;
     function ValueAt(const AFrame: Int64): Double;
     function Clone: TAutomationCurve;
@@ -184,6 +172,22 @@ begin
   FSource := ASource.Clone;
 end;
 
+constructor TAutomationCurve.CreateWithOffsets(const ASource: TAutomationCurve;
+  const AOffsets: TAutomationPoints);
+begin
+  Create(AOffsets);
+  if ASource = nil then Exit;
+  if ASource.Depth >= MaximumAutomationDepth then
+    raise EAudio.Create('Automation offsets exceed the depth budget');
+  FMinimum := FMinimum + ASource.Minimum;
+  FMaximum := FMaximum + ASource.Maximum;
+  if (Abs(FMinimum) > MaximumAutomationMagnitude) or (Abs(FMaximum) > MaximumAutomationMagnitude) then
+    raise EAudio.Create('Automation sum exceeds bounds');
+  FKind := akOffsets;
+  FDepth := ASource.Depth + 1;
+  FSource := ASource.Clone;
+end;
+
 destructor TAutomationCurve.Destroy;
 begin
   FSource.Free;
@@ -192,12 +196,7 @@ end;
 
 function TAutomationCurve.ValueAt(const AFrame: Int64): Double;
 var
-  LLow: Integer;
-  LHigh: Integer;
-  LMiddle: Integer;
   LRatio: Double;
-  LStart: Double;
-  LEnd: Double;
   LPhase: Int64;
 begin
   if AFrame < 0 then
@@ -240,6 +239,16 @@ begin
     end;
     Exit(Max(FMinimum, Min(FMaximum, Result)));
   end;
+  Result := PointValue(AFrame);
+  if FKind = akOffsets then
+    Result := Max(FMinimum, Min(FMaximum, Result + FSource.ValueAt(AFrame)));
+end;
+
+function TAutomationCurve.PointValue(const AFrame: Int64): Double;
+var
+  LLow, LHigh, LMiddle: Integer;
+  LStart, LEnd, LRatio: Double;
+begin
   if AFrame <= FPoints[0].Frame then
   begin
     Exit(FPoints[0].Value);
@@ -310,9 +319,9 @@ begin
       Result := TAutomationCurve.CreateLfo(FPeriodFrames, FLfoShape, FPhaseFrames);
     end;
     akAffine:
-    begin
       Result := TAutomationCurve.CreateAffine(FSource, FScale, FOffset);
-    end;
+    akOffsets:
+      Result := TAutomationCurve.CreateWithOffsets(FSource, FPoints);
   end;
 end;
 

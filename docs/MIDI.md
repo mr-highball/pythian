@@ -1,7 +1,6 @@
 # MIDI and exact timing
 
-[Home](../README.md) · [Architecture](ARCHITECTURE.md) ·
-[Provenance](PROVENANCE.md) · [Work and gates](WORK.md)
+[Home](../README.md) · [Architecture](ARCHITECTURE.md) · [Provenance](PROVENANCE.md) · Work and gates
 
 For two-pass forward file output, see [MIDI streams](MIDI-STREAMS.md):
 the native writer accepts absolute-tick events, emits bounded blocks and bridges
@@ -119,8 +118,8 @@ and the maintained state comparator agree exactly on the shared supported domain
 
 Use [the maintained cross-target check](../tools/check-synthesis-portability.ps1)
 with verified native/pas2js compiler paths, matched RTL source/JavaScript, optional
-native target arguments and an explicit output root. On this workstation that
-root belongs below `E:/CodexWork/pythian/build/`. The command compiles/runs shared
+native target arguments and an explicit output root.
+The command compiles and runs shared
 render, synthesis and timing consumers, invokes Pascal comparators over complete
 sample/state rows and rejects empty/truncated logs. Both new fixtures also run
 in the ordinary native build; their sample logs stay under its output root.
@@ -131,8 +130,8 @@ provide an allocator/FFT/stream deadline. Node qualification is not actual
 browser presentation, phone playback or WASM. Studio's native worker architecture
 is unchanged, and recorded musical learning/continuity/style gates remain open.
 Acceptance and retained failure evidence:
-[synthesis](TODO/DONE/NS-6_portability_03.md),
-[timing](TODO/DONE/NS-6_portability_04.md).
+synthesis,
+timing.
 
 ## Raw MIDI and note extraction
 
@@ -280,7 +279,7 @@ the precursor preview report is in `build/midi-mutopia-validation.log`.
 - Actual WFC ensemble reconstruction retains a held chord and independent bass
   through a tempo change, rejects changed-velocity holds and preserves source
   identity and the detached clock. Evidence: `build/ensemble-focused.log`,
-  `build/voice-bindings-focused.log`; complete caller rebuild in [Work](WORK.md).
+  `build/voice-bindings-focused.log`; complete caller rebuild in Work.
 - The existing seconds-based synthesis demo retains SHA256
   `07094fc2d977c43a0d96242b93bdb6ee4c806da7d9bfe1da6a40fa2351fcb3f9`.
 

@@ -1,7 +1,6 @@
 # Reusable context-learning bundles
 
-[Home](../README.md) · [Musical context](MUSIC-CONTEXT.md) ·
-[Layered style](LAYERED-STYLE.md) · [Work](WORK.md)
+[Home](../README.md) · [Musical context](MUSIC-CONTEXT.md) · [Layered style](LAYERED-STYLE.md)
 
 ## Owned evidence and actual models
 
@@ -37,7 +36,7 @@ there is no silent deduplication or equal-song weighting.
 The current development layout includes the source frame offset. Regenerate
 earlier `.ptc`, `.pcp` and containing `.pys` artifacts; no historical reader is
 retained. This consolidates the current contract under the
-[development format policy](../PROJECT.md#development-format-policy).
+development format policy.
 
 `EncodeContextLearning(Bundle)` returns detached bytes.
 `DecodeContextLearning(Bytes)` returns an owned bundle. Loading checks the
@@ -134,6 +133,6 @@ WAVs match the earlier direct-learning outputs. Comparisons and hashes are in
 `5ecd85bda1061e8da2373356e42fffe828938198436104b25dd55046f1fa827b`.
 Normal builds include this fixture and demo. These paths/hashes identify the
 historical fixture revision. Current source/package qualification is recorded in
-[Work](WORK.md) and the operation map. The callback batch is qualified at `dde2df3`
+Work and the operation map. The callback batch is qualified at `dde2df3`
 after [CI458](https://github.com/mr-highball/pythian/actions/runs/40630263217),
 including its named native API/CLI scope and extracted consumer packages.

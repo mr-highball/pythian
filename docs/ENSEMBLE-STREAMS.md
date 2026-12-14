@@ -1,7 +1,6 @@
 # Learned ensemble planning and streamed audio
 
-[Home](../README.md) · [Chord renderer](CHORD-STREAMS.md) ·
-[Negotiated layers](LAYERS.md) · [Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [Chord renderer](CHORD-STREAMS.md) · [Negotiated layers](LAYERS.md) · [Provenance](PROVENANCE.md)
 
 The native ensemble example learns actual WFC harmony, rhythm and complete-voice
 models from two authored four-bar phrases. It plans a bounded phrase with a

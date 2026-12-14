@@ -1,7 +1,6 @@
 # Pitch-class profiles and diatonic fit inspection
 
-[Home](../README.md) · [Provenance](PROVENANCE.md) · [MIDI](MIDI.md) ·
-[WAV learning](WAV-LEARNING.md) · [Corpus](CORPUS.md) · [Work](WORK.md)
+[Home](../README.md) · [Provenance](PROVENANCE.md) · [MIDI](MIDI.md) · [WAV learning](WAV-LEARNING.md) · [Corpus](CORPUS.md)
 
 ## Extracted behavior
 
@@ -90,7 +89,7 @@ profiles well below the general weight bound.
 
 ## Recorded key reference comparison
 
-The next [local-key task](TODO/RETIRED/2026-10-29/NS-3_context_01.md) comparison separates the
+The next local-key task comparison separates the
 existing waveform representation from tonal interpretation. It uses the two
 already audited external WAV/note references in the
 [reference screen](STYLE-CARDS.md#reference-screening-and-musical-controls--2026-09-21),
@@ -142,7 +141,7 @@ The two observation passes used 127,746,048 / 156,991,488 planned FFT work units
 and 4,500 / 5,484 ms, within the fixed budget. Exact source/observation/comparison
 identities and the original failed comparison remain in
 `build/local-key-reference/` and `build/qa-batch-08/`. No maintained algorithm,
-confidence threshold, automatic admission or completion credit changes.
+confidence threshold, automatic admission or completion claim changes.
 
 Source inspection identifies a concrete representation limit: the current
 extractor assigns power using each FFT bin's center frequency. At 44,100 Hz with
@@ -227,7 +226,7 @@ Full-coverage disagreement does not require three distinct keys. Original annota
 12/5/9 and 3/3/4. Five/two partially covered regions also disagree. Preflight
 takes 329 / 438 ms, without waveform scoring. The exact packets and original
 notices remain under `build/local-key-reference/swd/`; no reference-packet pass
-earns task credit or changes the recorded material's development exposure.
+earns broader acceptance or changes the recorded material's development exposure.
 
 The related [cross-version study](https://www.audiolabs-erlangen.de/content/05_fau/professor/00_mueller/03_publications/2020_SchreiberWM_LocalKey_ICASSP_PrintedVersion.pdf)
 demonstrates why unseen performances of a familiar composition are insufficient
@@ -236,7 +235,7 @@ likely key to ambiguous passages. Therefore inspect each supplied annotation
 policy, preserve disagreement and unknown regions, and group all versions of a
 composition together before choosing development and untouched evaluation cases.
 
-The next admission step belongs to [local-key acceptance](TODO/RETIRED/2026-10-29/NS-3_context_01.md).
+The next admission step belongs to local-key acceptance.
 The fixed development comparison below uses the accepted reference preparation;
 supported change/coverage limits and calibrated uncertainty remain prerequisites
 to maintained admission and independent evaluation. Reference preparation alone
@@ -291,7 +290,7 @@ the comparison is `e878b267b6f0e653d117f19d72b3c0e27257aec8ace904468d7256f2dad91
 The final verdict is in `build/qa-batch-09/report.txt`. Preserve this result and
 inspect its errors/alternatives before declaring another hypothesis. Do not tune
 these two recordings until they pass, adopt the candidate, claim independent
-accuracy or earn task credit. Other compositions remain untouched.
+accuracy or earn broader acceptance. Other compositions remain untouched.
 
 ## Frozen key-error audit
 
@@ -345,7 +344,7 @@ Controls, the full audit and existing-output rejection now pass with zero leaks.
 The successful audit takes 1,568 ms, produces 768,557 bytes and reaches
 20,414,464 bytes sampled private memory; this is not an exact OS peak.
 Report SHA256: `5c2156f540c9186f55235b714c13a1711c003a6df71d1c4bba852c4673f7466e`.
-Original failed logs and source identities remain retained. No task credit changes.
+Original failed logs and source identities remain retained. no broader acceptance changes.
 
 ## Fixed key-profile comparison
 
@@ -391,7 +390,7 @@ mechanics, not key accuracy. Source, frozen policy, predictions and comparison a
 `d92c4efc4f9bfafb6e3559c33c49004836618dbc917742b5ff011534f92ee561`;
 comparison SHA256 is
 `12f369f486a6fd4761bb1ff086de0b81f1d8f18421b5227a3d46d4a98bc1d74b`.
-No maintained admission behavior, task status or completion credit changes.
+No maintained admission behavior, task status or completion claim changes.
 
 ## Rejected-profile decision audit
 
@@ -495,7 +494,7 @@ No maintained ranker, source split, task completion or credit changes.
 
 ## Authored tonal-negative screen — 2026-09-23
 
-One frozen [NS-3_context_01](TODO/RETIRED/2026-10-29/NS-3_context_01.md) control screen asked whether
+One frozen tonal-control screen asked whether
 the existing positive top-two diatonic score gap also occurs after native
 FFT/chroma analysis of signals with no single supported major/minor key. The
 ignored `build/tonal-negative-screen/POLICY.md` fixed five 8-second, 22,050-Hz
@@ -527,7 +526,7 @@ limit; the checked stable FPC 3.2.2 Win64 run reports a 3,211,264-byte heap
 size and zero unfreed blocks. The combined local output hash is
 `a5361300c02a99f571534ce49903d7965abb7a8abb2a448b7bdc91191aa725f0`;
 the source, frozen policy and output remain ignored under `build/`. No
-maintained inference behavior, acceptance criterion or task credit changes.
+maintained inference behavior, acceptance criterion or broader acceptance changes.
 Stop authored gap variants here. A later admission proposal needs independent
 recorded positive and non-tonal/ambiguous references, temporal context and a
 prospective threshold and coverage rule before any scored acceptance run.
@@ -569,7 +568,7 @@ Stable FPC 3.2.2 Win64 reported 97,763,328 analysis-work units against the
 source/feature storage bound against 64 MiB and zero unfreed blocks. Full
 local output SHA-256 is
 `da26fcc7a3ed29545804952763df5fd16b35a314ec03c6694957a931b7f09f33`.
-This closes no [local-key task](TODO/RETIRED/2026-10-29/NS-3_context_01.md) criterion or credit.
+This closes no local-key task criterion or credit.
 Stop source-specific gap testing here; the next admission decision needs
 multiple independently verified tonal and no-key/ambiguous intervals with a
 prospective temporal and coverage rule.
@@ -615,14 +614,12 @@ and both negative candidates are CC0. Do not silently treat this selected
 loop as a verified D-sharp-major positive or swap in another ID after seeing
 the metadata. The frozen four-source screen **stopped before WAV analysis**;
 there is no gap comparison, admission threshold, false-admission result or
-local-key task credit. No held-out Schubert composition or user style mix was
+local-key broader acceptance. No held-out Schubert composition or user style mix was
 opened.
 
-The prior performed-percussion screen and this stopped qualification are two
-nonclosing batches. Reassess at the task-flow checkpoint: independently
-qualifying exact positive, no-key and ambiguous *intervals* is a reusable
+Independently qualifying exact positive, no-key and ambiguous *intervals* is a reusable
 reference deliverable separate from key inference. The new
-[reference task](TODO/DONE/NS-3_context_03.md) owns that source/label packet before
+reference study requires that source/label packet before
 another local-key scoring policy is frozen. Keep uploader descriptions,
 researcher disagreements, automatic pre-analysis exposure, source licenses and
 whole-loop versus timed-label scope explicit.
@@ -668,7 +665,7 @@ unfreed blocks. The ignored policy, Pascal source and result SHA-256 values
 are `ce227456c3f1e7a02a4964afc8424585aa86cfc29e745a0bc17babb8b1ca931c`,
 `22fbf0cb378975714e460e0a3d8bb794ee1fa56812718b2027fd79cf44065991`
 and `db20b9c74842ae8eccf0512133fc853ccdb3257ca05e49ad11c582c2d93d31b`.
-This advances the [reference task](TODO/DONE/NS-3_context_03.md) but closes no
+This advances the reference task but closes no
 complete criterion or credit: source-group-independent evaluation material,
 reviewed acoustic no-key contrasts, a packet checker and frozen coverage
 denominators are still required.
@@ -719,7 +716,7 @@ are the same exact entries bound in the development packet below.
 | `02_Annotations/ann_audio_localkey-ann3/Schubert_D911-NN_HU33.csv` | `973b18ae3845654720e85db8f37e7021a739feda6fbb7714c0bbe347586fd15a` | `2ffae95e1f2a4f3cd964ca6a8bf647b4bfc5623dc875112115abc80d455af33e` |
 | `02_Annotations/ann_score_localkey-ann2/Schubert_D911-NN.csv` | `66cc556d624a645b451d3f40aea63586a8bfb95690c16465c2ca7493099f8708` | `ff0566b89d17ad746673e04cea678147e22acf53e4009559271cd744920979e9` |
 
-The [tracked Pascal checker](../tools/pythian.localkey.reference.lpr)
+The tracked Pascal checker
 rejects a composition ID or identical WAV digest shared by development and
 evaluation. Its `verify-evaluation` command checks every reserved entry's
 exact hash and reports only group identity and WAV digest. Stable Win32 and
@@ -728,7 +725,7 @@ two sets are different compositions but share the HU33 performer and transfer
 chain, so future scoring measures unseen compositions within that chain;
 it cannot establish new-performer generalization. Every performance,
 derivative and adjacent excerpt inherits its composition's frozen role.
-This closes the [reference task's](TODO/DONE/NS-3_context_03.md) group-role
+This closes the reference task's group-role
 criterion before admission scoring. Evaluation interval qualification,
 coordinate reproduction and separate coverage denominators remain open.
 
@@ -773,7 +770,7 @@ unanimous D minor to unanimous D major. A few source frames near a transferred
 boundary remain timing-uncertain because measure alignment is not a sample-level
 acoustic onset annotation.
 
-| Group | Seconds [start, end) | Frames [start, end) | Reference interpretation |
+| Group | Seconds start, end) | Frames start, end) | Reference interpretation |
 | --- | --- | --- | --- |
 | D911-02 HU33 | 0.3–18.86 | 6,615–415,863 | unanimous G minor stable region |
 | D911-02 HU33 | 25.62–42.22 | 564,921–930,951 | ann2 score-transferred ambiguity; ann1/3 alternatives below |
@@ -812,8 +809,7 @@ are development evidence and cannot set an independent accuracy or false-
 admission rate. This completes source/edition and reviewed interval
 qualification for these two development groups. The later Pascal checker and
 reserved-group replay close group isolation and coordinate reproduction;
-separate scoring denominators remain open in
-[NS-3_context_03](TODO/DONE/NS-3_context_03.md).
+separate scoring denominators remain open.
 
 ### Audio-annotator conflict intervals — 2026-09-23
 
@@ -825,7 +821,7 @@ estimator's ability to abstain; it does not prove the sound has no tonal center.
 The annotators saw earlier analyses, so their labels are not independent votes.
 Preserve the original spelling and all alternatives.
 
-| Development group | Original seconds [start, end) | Original frames [start, end) | Ann1 | Ann2 | Ann3 |
+| Development group | Original seconds start, end) | Original frames [start, end) | Ann1 | Ann2 | Ann3 |
 | --- | --- | ---: | --- | --- | --- |
 | D911-02 HU33 | 18.86–21.84 | 415,863–481,572 | `A#:maj` | `A#:maj` | `G:min` |
 | D911-02 HU33 | 21.84–22.66 | 481,572–499,653 | `A#:maj` | `A#:maj` | `D:min` |
@@ -840,7 +836,7 @@ two fresh development reports byte for byte to the previously accepted reports
 (`e3c3f71cc6d56023498dffdf60f0349e2a786d92db049b680e809f73b78b4936`
 and `e92896a0ea0d762d7bc8d0d290a9992de47c3b5a7d9004f80eb502e21d44dae0`).
 Together with the published stable-key and D911-16 change intervals, these
-direct audio-annotation conflicts satisfy the [reference task's](TODO/DONE/NS-3_context_03.md)
+direct audio-annotation conflicts satisfy the [reference task's
 two tonal-group and two *ambiguous*-group alternatives in criteria 1 and 2.
 They supply no expert acoustic no-key denominator; one must be acquired
 separately before making a no-key performance claim.
@@ -856,7 +852,7 @@ the reserved evaluation compositions.
 
 ### Reproducible Pascal reference checker
 
-The tracked [local-key reference command](../tools/pythian.localkey.reference.lpr)
+The tracked [local-key reference command
 rebuilds the full per-annotator source-frame partition from the acquired WAV
 and audio CSVs. It also reads the original score-ann2 CSVs, verifies each
 score/audio row's mode and fixed semitone transposition, and derives substantial
@@ -896,7 +892,7 @@ blocks. Only ignored local artifacts were written.
 
 ### Reserved interval coordinate replay — 2026-09-23
 
-The [same Pascal reader](../tools/pythian.localkey.reference.lpr) processed
+The same Pascal reader processed
 the hash-bound D911-05/19 HU33 assets after the whole-composition roles were
 fixed. The longer D911-05 source required an explicit 360-second source and
 decimal-time bound; its 22,050-Hz mono WAV has 6,050,816 frames. D911-19 has
@@ -926,7 +922,7 @@ transposition, and group-role checks with zero unfreed blocks. Their evaluation
 JSON files are byte identical. A fresh development replay remained byte
 identical to both previously accepted reports. An occupied evaluation report
 directory rejects before writing. This closes
-[NS-3_context_03](TODO/DONE/NS-3_context_03.md) criterion 4's Pascal reader and
+the reference study's Pascal reader and
 coordinate reproduction. Separate key/unknown/change scoring denominators and
 any acoustic no-key qualification remain open.
 
@@ -963,7 +959,7 @@ denominator as unavailable, not a 0% or 100% result. Never pool development
 and independent evaluation into one score. Freeze these rules before running
 any inference output or selecting a threshold against reserved compositions.
 
-The maintained [Pascal packet scorer](../tools/pythian.localkey.score.lpr)
+The maintained Pascal packet scorer
 implements this rule as `score <bound-reference.json> <predictions.json>`.
 Prediction JSON names `composition_group`, `source_sha256`, integer
 `source_frames`, `prediction_kind` (`synthetic_control` or
@@ -1000,9 +996,9 @@ both architectures with zero unfreed blocks. On current bound reports,
 wrong-source predictions, an initial prediction gap and a non-bound reference
 hash reject before scoring with zero unfreed blocks. No actual estimator was
 run; no acoustic no-key rate or key-inference accuracy is asserted. This
-closes [NS-3_context_03](TODO/DONE/NS-3_context_03.md) criterion 5.
+closes the study's label-preservation criterion.
 
-The task remains open for its separately stated acoustic no-key requirement.
+The separately stated acoustic no-key requirement remains open.
 The [MTG-Jamendo derived annotation release](https://github.com/MTG/mtg-jamendo-dataset/blob/master/derived/music-classification-annotations/README.md)
 offers three-annotator tonal/atonal labels for tracks, but its single-label
 taxonomy and forced track-level choice do not provide reviewed source-clock
@@ -1047,7 +1043,7 @@ The development WAV is PCM16 stereo, 44,100 Hz and 1,512,630 frames. The
 evaluation Ogg was converted outside the repository with `ffmpeg -map 0:a:0
 -c:a pcm_s16le -bitexact`; the resulting WAV is PCM16 mono, 44,100 Hz and
 2,592,389 frames. `atrim` at fixed sample bounds made each 441,000-frame WAV:
-development [352,800, 793,800), evaluation [793,800, 1,234,800). A one-off
+development 352,800, 793,800), evaluation [793,800, 1,234,800). A one-off
 Pascal checker under ignored `build/context-reference-nokey/` verified the
 SHA-256 of each WAV source and equality of every decoded sample in each crop
 against its original-WAV span using Pythian's reader. It passed on stable FPC
@@ -1056,7 +1052,7 @@ media conversion, not an inference/analysis path. At this preparation
 checkpoint, the candidate labels and false-admission denominator remained
 **unavailable** pending time-local review.
 
-The [maintained Pascal checker](../tools/pythian.localkey.nokey.reference.lpr)
+The [maintained Pascal checker
 binds the two original media hashes, the converted WAV and window hashes,
 source clocks, roles and exact sample equality. At this preparation checkpoint
 it emitted `label_status=pending_time_local_review` and accepted no prediction.
@@ -1103,7 +1099,7 @@ remain historical preparation evidence and cannot be scored as reviewed.
 Capture each checker's single JSON stdout line as UTF-8 without BOM or a
 trailing newline before hashing or passing it to the scorer.
 
-The same maintained [Pascal packet scorer](../tools/pythian.localkey.score.lpr)
+The same maintained Pascal packet scorer
 now accepts `score-nokey <reviewed-reference.json>
 <window-predictions.json>` separately from its original tonal mode. Predictions
 must bind the same exact WAV and window hashes, rate, source extent and
@@ -1116,7 +1112,7 @@ unreviewed reports, gaps and malformed keys reject.
 
 | Reviewed role and window | No-key frames | Authored control prediction | False-key frames |
 | --- | ---: | --- | ---: |
-| Rain/wind development [8,18) s | 441,000 | Unknown for first half, C major for second half | 220,500 |
+| Rain/wind development 8,18) s | 441,000 | Unknown for first half, C major for second half | 220,500 |
 | Applause independent [18,28) s | 441,000 | Unknown throughout | 0 |
 
 These authored controls verify denominator wiring and source binding, **not**
@@ -1132,7 +1128,7 @@ calibrate an unknown threshold or prove independent key-inference accuracy.
 
 ### Prospective local-key admission gates — 2026-09-23
 
-For [NS-3_context_01](TODO/RETIRED/2026-10-29/NS-3_context_01.md), freeze this source and decision
+Freeze this source and decision
 policy **before candidate inference on the independent groups**. The existing
 packet defines the scoring windows. Score all original frames in each HU33 WAV,
 while using only its fully covered, unanimous major/minor frames as supported
@@ -1144,7 +1140,7 @@ these four recordings. Other modes must remain unsupported/unknown.
 
 | Role | Exact source-clock window | Required reference cases |
 | --- | --- | --- |
-| Development | D911-02 HU33 [0, 2,230,272) frames at 22,050 Hz | Stable G minor [6,615,415,863); direct audio-label conflicts [415,863,564,921); preserve ann2 transfer gaps and other alternatives |
+| Development | D911-02 HU33 0, 2,230,272) frames at 22,050 Hz | Stable G minor [6,615,415,863); direct audio-label conflicts [415,863,564,921); preserve ann2 transfer gaps and other alternatives |
 | Development | D911-16 HU33 [0, 3,053,568) frames at 22,050 Hz | Stable D major and D minor, direct conflict [1,180,116,1,264,347), agreed D minor to D major change at 1,761,795 |
 | Independent evaluation | D911-05 HU33 [0, 6,050,816) frames at 22,050 Hz | Full original partition, four eligible agreed changes; zero conflict denominator remains unavailable |
 | Independent evaluation | D911-19 HU33 [0, 1,563,648) frames at 22,050 Hz | Full original partition and annotator conflict; zero eligible-change denominator remains unavailable |
@@ -1196,7 +1192,7 @@ denominators and failed cases. The independent sources may be scored once
 under the frozen candidate for acceptance. If evaluation fails, retain that
 failure and use newly isolated recordings for any later independent acceptance
 after a changed inference policy; do not tune on the held-out errors and then
-call the same groups independent again. This policy grants no task credit or
+call the same groups independent again. This policy grants no broader acceptance or
 automatic key claim by itself.
 
 ### Frozen note-aware local-key candidate stopped — 2026-09-23
@@ -1235,7 +1231,7 @@ thresholds or inspect the untouched D911-05/D911-19/applause evaluation
 groups. The counts diagnose insufficient key admission and excessive confident
 switching; they do not isolate whether pitch identity, simultaneous-note
 ownership, tonic evidence or the chosen context rule caused the errors. No
-maintained key estimator, independent accuracy or task credit follows.
+maintained key estimator, independent accuracy or broader acceptance follows.
 
 The Pascal projection checked the original rain WAV and exact reviewed window
 hashes, source geometry and PCM equality, then clipped the existing decision
@@ -1278,7 +1274,7 @@ of acoustically audible notes. They may support a development-only comparison
 of recorded evidence with score events; they cannot feed inference, replace
 the independent local-key annotations, or establish key accuracy. No new
 ranker, threshold, classifier or held-out run follows from this reference
-binding. [NS-3_context_01](TODO/RETIRED/2026-10-29/NS-3_context_01.md) criterion 2 remains open;
+binding. The corresponding context criterion remains open;
 a prospective observation hypothesis and fixed stop gate must precede another
 acoustic experiment.
 
@@ -1307,9 +1303,8 @@ and exact counts remain under ignored `build/`.
 
 The long interior eligibility rule excluded many shorter score notes. Do not
 relax it after this result or infer a voice observation verdict from the small
-cohort. The reference binding and this screen are two nonclosing batches;
-return to independently reviewed acoustic activity evidence before another
-key-observation candidate. Criterion 2, independent evaluation and task credit
+cohort. Review independent acoustic activity evidence before another
+key-observation candidate. Criterion 2, independent evaluation and broader acceptance
 remain open.
 
 ## Native inspection

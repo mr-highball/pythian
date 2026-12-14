@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian.tests.wav.pattern.audit;
 
@@ -94,15 +77,15 @@ begin
   SetLength(LSamples, LFrames * 2);
   for I := 0 to LFrames - 1 do
   begin
-    T := Double(I) / Double(CRate);
+    T := ToFloat64(I) / ToFloat64(CRate);
     LEnv := 1.0;
     if T > (CDurSec - 3.0) then
       LEnv := Max(0.0, (CDurSec - T) / 3.0);
     V := LEnv * (0.28 * Sin(2.0 * Pi * 110.0 * T) +
                  0.18 * Sin(2.0 * Pi * 165.0 * T) +
                  0.12 * Sin(2.0 * Pi * 220.0 * T));
-    LSamples[I * 2] := Single(V);
-    LSamples[I * 2 + 1] := Single(V * 0.96);
+    LSamples[I * 2] := ToFloat32(V);
+    LSamples[I * 2 + 1] := ToFloat32(V * 0.96);
   end;
   LClip := TAudioClip.Create(CRate, 2, LSamples);
   try
@@ -148,7 +131,7 @@ begin
   SetLength(LSamples, LFrames * 2);
   for I := 0 to LFrames - 1 do
   begin
-    T := Double(I) / Double(CRate);
+    T := ToFloat64(I) / ToFloat64(CRate);
     if T < 12.0 then
     begin
       { Section 1: Deep C bass + soft low-mid }
@@ -175,8 +158,8 @@ begin
     V := LGain * LEnv * (0.45 * Sin(2.0 * Pi * F1 * T) +
                          0.35 * Sin(2.0 * Pi * F2 * T) +
                          0.20 * Sin(2.0 * Pi * F3 * T));
-    LSamples[I * 2] := Single(V);
-    LSamples[I * 2 + 1] := Single(V * 0.90);
+    LSamples[I * 2] := ToFloat32(V);
+    LSamples[I * 2 + 1] := ToFloat32(V * 0.90);
   end;
   LClip := TAudioClip.Create(CRate, 2, LSamples);
   try
@@ -221,14 +204,14 @@ begin
   LClickFrame := Round(6.25 * CRate);
   for I := 0 to LFrames - 1 do
   begin
-    T := Double(I) / Double(CRate);
-    { Two strong tones 15 Hz apart (recreating Sol's 934 Hz + 949 Hz flutter case!)
+    T := ToFloat64(I) / ToFloat64(CRate);
+    { Two strong tones 15 Hz apart (934 Hz and 949 Hz flutter case)
       over a quiet base tone so LEnv stays low enough for our click test. }
     V := 0.05 * Sin(2.0 * Pi * 934.0 * T) + 0.045 * Sin(2.0 * Pi * 949.0 * T);
     if I = LClickFrame then
       V := 0.88; { Sharp single-sample seam pop at t = 6.25s }
-    LSamples[I * 2] := Single(V);
-    LSamples[I * 2 + 1] := Single(V);
+    LSamples[I * 2] := ToFloat32(V);
+    LSamples[I * 2 + 1] := ToFloat32(V);
   end;
   LClip := TAudioClip.Create(CRate, 2, LSamples);
   try
@@ -299,7 +282,7 @@ begin
     SetLength(LSamples, LFrames * 2);
     for I := 0 to LFrames - 1 do
     begin
-      T := Double(I) / Double(CRate);
+      T := ToFloat64(I) / ToFloat64(CRate);
       LLocal := T - Floor(T / CPhrasePeriod) * CPhrasePeriod;
       LFreq := 220.0 + 55.0 * (Floor(T / CPhrasePeriod) mod 4);
       if LLocal < 0.02 then
@@ -321,8 +304,8 @@ begin
       V := 0.35 * LEnv * (0.60 * Sin(2.0 * Pi * LFreq * T) +
                           0.28 * Sin(2.0 * Pi * LFreq * 2.0 * T) +
                           0.12 * Sin(2.0 * Pi * LFreq * 3.0 * T));
-      LSamples[I * 2] := Single(V);
-      LSamples[I * 2 + 1] := Single(V * 0.94);
+      LSamples[I * 2] := ToFloat32(V);
+      LSamples[I * 2 + 1] := ToFloat32(V * 0.94);
     end;
     LClip := TAudioClip.Create(CRate, 2, LSamples);
     try

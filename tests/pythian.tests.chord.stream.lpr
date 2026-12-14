@@ -1,4 +1,11 @@
 (*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0 AND MIT
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+The MIT notice below applies only to inherited portions.
+*)
+(*
 MIT License
 
 Copyright (c) 2021 mr-highball
@@ -500,6 +507,13 @@ begin
   LFrame[2].Tones[0].Pitch := 74; // D5 (semitone clash vs C#!)
   LFrame[2].Tones[0].Velocity := 90;
 
+  LPrev := CopyChordFrame(LFrame);
+  ApplyLeadHarmonicGuard(LPrev);
+  Check((LPrev[2].Tones[0].Pitch <> 74) and (LPrev[2].Tones[0].Velocity = 90),
+    'Lead-only correction resolves the semitone without changing its dynamics');
+  Check((LPrev[0].Tones[0].Pitch = 40) and (LPrev[1].Tones[0].Pitch = 61) and
+    (LPrev[1].Tones[1].Pitch = 63) and (LPrev[1].Tones[2].Pitch = 68),
+    'Lead-only correction leaves the retained bass and harmony intact');
   ApplyUniversalHarmonicGuard(LFrame, 0, 'fuzz-guitar', 0.80);
   Check(Length(LFrame[1].Tones) = 3, 'Fuzz guitar re-voices to 3-tone power stack');
   Check((LFrame[1].Tones[1].Pitch - LFrame[1].Tones[0].Pitch) = 7, 'Fuzz stack has pure 5th');

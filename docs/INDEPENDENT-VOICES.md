@@ -1,8 +1,6 @@
 # Independent learned voices and native synthesis
 
-[Home](../README.md) · [Ensemble streams](ENSEMBLE-STREAMS.md) ·
-[Chord renderer](CHORD-STREAMS.md) · [Precursor review](PRECURSOR-BOUNDARIES.md) ·
-[Work](WORK.md)
+[Home](../README.md) · [Ensemble streams](ENSEMBLE-STREAMS.md) · [Chord renderer](CHORD-STREAMS.md) · [Precursor review](PRECURSOR-BOUNDARIES.md)
 
 The native example learns five actual WFC models: harmony, a shared rhythm-action
 vector, bass, chords and melody. Each voice has its own singleton-frame vocabulary
@@ -95,7 +93,7 @@ edits, unchanged training model text, exact unrelated latent states and rendered
 role samples, and independent pitch/gain/pan/cutoff/timbre/envelope sample comparisons
 after freeing input definitions. Final checked stable Win32/Win64 fixtures and
 six demo runs pass without leaks; all 24 baseline artifacts match. QA accepted
-all five criteria in [NS-4_layers_03](TODO/DONE/NS-4_layers_03.md). Commands,
+all five granular-control criteria. Commands,
 source identities and the corrected no-op timbre fixture failure are retained
 under `build/granular-controls/` and `build/qa-batch-04/`. Historical grid,
 recorded instrument and modulation evidence retains its documented scope.
@@ -156,7 +154,7 @@ FPC 3.2.2 Win32/Win64 fixtures pass, with no unfreed blocks. Three demo scenario
 per target retain all 24 baseline WAV/preview/MIDI/JSON artifacts exactly.
 Commands and logs are under `build/provider-compatibility/`; the five-criterion
 review and tested source identities are in `build/qa-batch-03/`.
-[NS-4_layers_02](TODO/DONE/NS-4_layers_02.md) is accepted. This verifies explicit
+The provider-compatibility result is validated. This verifies explicit
 provider semantics and replacement, not role inference or listening quality.
 
 ## Named independent-voice API
@@ -259,7 +257,7 @@ changing-tempo duration path on both targets, with identical seeds/options and
 frozen input artifacts. Two-target builds, commands, input hashes and replay logs
 remain under `build/semantic-voices/`; the criterion audit is under
 `build/qa-batch-02/`. No broad suite was repeated. This accepts
-[named voice mechanics](TODO/DONE/NS-4_layers_01.md), +6 NS-4 points (+0.90 overall),
+named voice mechanics,
 without claiming inferred roles or listening quality.
 
 ## Reusable capacity admission
@@ -332,8 +330,7 @@ five voice models and paths, logical score/segment positions, realized segment
 positions and output hashes. Retain the input PYS for complete evidence/lineage.
 The ordinary offline build checks an eight-span second blend and independent
 tempo selection. The optional [recorded workflow](../tools/recorded-pitch.ps1)
-checks a three-span acoustic second blend and an observed duration edit. See
-[the work record](WORK.md) for compiler evidence and remaining scope.
+checks a three-span acoustic second blend and an observed duration edit.
 
 ## Independent tempo scope for measured performance
 

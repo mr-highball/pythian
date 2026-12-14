@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian_tests_provider_progress;
 
@@ -288,7 +271,7 @@ begin
   GObserver.Stage := AStage;
   GObserver.Point := APoint;
   GObserver.Minimum := AMinimum;
-  GObserver.Marker := Exception.Create('Big Boss provider observer marker');
+  GObserver.Marker := Exception.Create('provider observer marker');
   LExact := False;
   try
     try
@@ -349,7 +332,7 @@ begin
   GObserver.Stage := 'provider_codec_dispatches';
   GObserver.Point := apSpentDispatch;
   GObserver.Minimum := 1;
-  GObserver.Marker := Exception.Create('Big Boss spent-budget marker');
+  GObserver.Marker := Exception.Create('spent-budget marker');
   LExact := False;
   try
     try
@@ -422,7 +405,7 @@ begin
     GObserver.Stage := 'text_validate_bytes';
     GObserver.Minimum := 1024;
   end;
-  GObserver.Marker := Exception.Create('Big Boss decode-budget marker');
+  GObserver.Marker := Exception.Create('decode-budget marker');
   LExact := False;
   try
     try
@@ -489,7 +472,7 @@ begin
     GObserver.Stage := 'provider_registry_entries';
     GObserver.Point := apFinal;
     GObserver.Minimum := 1;
-    GObserver.Marker := Exception.Create('Big Boss registry marker');
+    GObserver.Marker := Exception.Create('registry marker');
     LExact := False;
     try
       LRegistry.RegisterCodec(Declaration(31), GCodec, GObserver.Observe);
@@ -546,7 +529,7 @@ begin
         GObserver.Minimum := 256;
         GObserver.Point := apSpentDispatch;
         if LFinal then GObserver.Point := apFinal;
-        GObserver.Marker := Exception.Create('Big Boss capacity marker');
+        GObserver.Marker := Exception.Create('capacity marker');
         LExact := False;
         try
           if LKind = 0 then
@@ -639,7 +622,7 @@ begin
   GObserver.Stage := 'provider_codec_compare_bytes';
   GObserver.Point := apFinal;
   GObserver.Minimum := 1;
-  GObserver.Marker := Exception.Create('Big Boss comparison marker');
+  GObserver.Marker := Exception.Create('comparison marker');
   LMatches := True;
   LExact := False;
   try

@@ -1,7 +1,6 @@
 # Bounded WFC harmony composition
 
-[Home](../README.md) · [Architecture](ARCHITECTURE.md) ·
-[Task](TODO/DONE/NS-4_composition_02.md) · [Work](WORK.md)
+[Home](../README.md) · [Architecture](ARCHITECTURE.md)
 
 The portable [`pythian.music.compose`](../src/pythian.music.compose.pas)
 accepts a caller-owned 16-bar chord schedule and generates an owned two-part
@@ -49,17 +48,17 @@ three bars from the accepted fixed schedule. Three of four aligned chord
 phrases occur in its source union; one phrase is new. The resulting 35.56-second
 WAV changes 8 bass and 9 melody pitches against the accepted seed-1731
 composition while keeping the same note timing. The producer, consumer and
-WAV identities are in ignored `build/wfc-chord-composition/RESULT.md` and the
-[work record](WORK.md). This is a core recording-free WFC composition exercise,
+WAV identities are in ignored `build/wfc-chord-composition/RESULT.md`. This is
+a core recording-free WFC composition exercise,
 not recorded-WAV learning or genre style acceptance. The listener accepted its
 simple coherence but rejected novelty against the closest rendered source;
-the task remains open.
+novelty remained unresolved at that checkpoint.
 
 ## Sustained chord-informed candidate
 
 The user heard that short passage as coherent but almost identical to the
 closest rendered source outline, so it **failed the novelty listening gate**.
-The accepted [composition task](TODO/DONE/NS-4_composition_02.md) demonstrates
+The validated composition result demonstrates
 sustained development. The portable [`pythian.music.compose.longform`](../src/pythian.music.compose.longform.pas)
 accepts a caller-owned 144-bar chord path and projects it into one owned
 two-part, exact-clock sequence. Its nine-span macroform, motifs, rhythm,

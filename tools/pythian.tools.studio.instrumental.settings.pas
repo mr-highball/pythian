@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.tools.studio.instrumental.settings;
@@ -29,7 +12,7 @@ unit pythian.tools.studio.instrumental.settings;
 
 interface
 
-uses fpjson, pythian.music.controls;
+uses fpjson, pythian.music.controls, pythian.music.directions;
 
 const
   StudioInstrumentalMaximumCells = 256;
@@ -47,11 +30,14 @@ type
     Seed: Integer;
   end;
 
-{ Big Boss: one native JSON boundary for saved experiment settings and jobs.
+{ one native JSON boundary for saved experiment settings and jobs.
   No WFC/model construction, source access or inference occurs here. }
 procedure ValidateStudioInstrumentalConfig(const AConfig: TJSONObject);
 procedure ValidateStudioMultiGraphOverrides(const AObj: TJSONObject);
+function StudioRawOscillator(const AName: String): Boolean;
 procedure ValidateStudioInstrumentNames(const ANames: TJSONArray);
+function StudioCompositionDirections(const ASettings, ARequest: TJSONObject): TCompositionDirections;
+function DecodeCompositionDirections(const AGraph: TJSONObject): TCompositionDirections;
 function DecodeStudioMusicalControls(const AControls: TJSONObject): TMusicalPartControls;
 function DecodeStudioPassageEdit(const AEdit: TJSONObject;
   const AMusicFrames: Int64): TStudioPassageEdit;
@@ -235,6 +221,11 @@ begin
   Need(LAny, 'Choose at least one part to change');
 end;
 
+function StudioRawOscillator(const AName: String): Boolean;
+begin
+  Result := (AName = 'sine') or (AName = 'triangle') or (AName = 'square') or (AName = 'saw');
+end;
+
 procedure ValidateStudioInstrumentNames(const ANames: TJSONArray);
 var
   I, J: Integer;
@@ -246,9 +237,7 @@ begin
   for I := 0 to 2 do
   begin
     Need(ANames[I].JSONType = jtString, 'Instrument name must be text');
-    LOk := (ANames.Strings[I] = 'auto') or
-      (ANames.Strings[I] = 'sine') or (ANames.Strings[I] = 'triangle') or
-      (ANames.Strings[I] = 'square') or (ANames.Strings[I] = 'saw');
+    LOk := (ANames.Strings[I] = 'auto') or StudioRawOscillator(ANames.Strings[I]);
     if not LOk then
       for J := 0 to High(LCatalog) do
         if LCatalog[J].Id = ANames.Strings[I] then
@@ -258,6 +247,84 @@ begin
         end;
     Need(LOk, 'Choose a supported instrument sound');
   end;
+end;
+
+function StudioCompositionDirections(const ASettings, ARequest: TJSONObject): TCompositionDirections;
+begin
+  if (ARequest.Find('multi_graph') <> nil) and
+     (ARequest.Objects['multi_graph'].Find('directions') <> nil) then
+    Result := DecodeCompositionDirections(ARequest.Objects['multi_graph'])
+  else if ASettings.Find('multi_graph') <> nil then
+    Result := DecodeCompositionDirections(ASettings.Objects['multi_graph'])
+  else
+    Result := Default(TCompositionDirections);
+end;
+
+function DecodeCompositionDirections(const AGraph: TJSONObject): TCompositionDirections;
+var
+  LObj: TJSONObject;
+  LKey, LError: String;
+  I: Integer;
+begin
+  Result := Default(TCompositionDirections);
+  if (AGraph = nil) or (AGraph.Find('directions') = nil) then Exit;
+  Need(AGraph.Find('directions').JSONType = jtObject, 'directions must be an object');
+  LObj := AGraph.Objects['directions'];
+  Result := DefaultCompositionDirections;
+  Need(Number(LObj, 'version', 1, 1) = 1, 'Unsupported directions version');
+  if LObj.Find('opening') <> nil then
+  begin
+    Need(LObj.Find('opening').JSONType = jtBoolean, 'opening must be boolean');
+    Result.Enabled := LObj.Booleans['opening'];
+  end;
+  for I := 0 to LObj.Count - 1 do
+  begin
+    LKey := LObj.Names[I];
+    if (LKey = 'version') or (LKey = 'opening') then Continue;
+    if LKey = 'replies' then
+    begin
+      Need(LObj.Items[I].JSONType = jtString, 'replies must be a mode');
+      if LObj.Strings[LKey] = 'auto' then Result.Replies := rmExplore
+      else if LObj.Strings[LKey] = 'single' then Result.Replies := rmSingle
+      else if LObj.Strings[LKey] = 'through' then Result.Replies := rmThrough
+      else Need(False, 'replies must be auto, single or through');
+      Continue;
+    end;
+    Need(Result.Enabled, 'Opening directions conflict with opening disabled');
+    if LKey = 'source_id' then
+    begin
+      Need((LObj.Items[I].JSONType = jtString) and (Length(LObj.Items[I].AsString) <= 128),
+        'Invalid guitar source id');
+      Result.GuitarFocus.SourceId := LObj.Items[I].AsString;
+    end
+    else if LKey = 'focus_start_ms' then
+      Result.GuitarFocus.StartMs := Number(LObj, LKey, 0, High(Integer))
+    else if LKey = 'focus_end_ms' then
+      Result.GuitarFocus.EndMs := Number(LObj, LKey, 0, High(Integer))
+    else if LKey = 'return_bar' then
+      Result.ReturnBar := Number(LObj, LKey, -1, High(Integer))
+    else if LKey = 'phrase_end_step' then
+      Result.PhraseEndStep := Number(LObj, LKey, 0, 16)
+    else if LKey = 'latest_eligible_step' then
+      Result.LatestEligibleStep := Number(LObj, LKey, 0, 16)
+    else if (LKey = 'prefer_bass_accents') or (LKey = 'wait_for_guitar') or
+            (LKey = 'follow_contour') or (LKey = 'follow_breaks') or (LKey = 'follow_pairs') or
+            (LKey = 'require_figure') or (LKey = 'develop_answer') or (LKey = 'require_breaks') then
+    begin
+      Need(LObj.Items[I].JSONType = jtBoolean, LKey + ' must be boolean');
+      if LKey = 'prefer_bass_accents' then Result.PreferBassAccents := LObj.Booleans[LKey]
+      else if LKey = 'follow_contour' then Result.FollowContour := LObj.Booleans[LKey]
+      else if LKey = 'follow_breaks' then Result.FollowBreaks := LObj.Booleans[LKey]
+      else if LKey = 'follow_pairs' then Result.FollowPairs := LObj.Booleans[LKey]
+      else if LKey = 'require_breaks' then Result.RequireBreaks := LObj.Booleans[LKey]
+      else if LKey = 'require_figure' then Result.RequireFigure := LObj.Booleans[LKey]
+      else if LKey = 'develop_answer' then Result.DevelopAnswer := LObj.Booleans[LKey]
+      else Result.WaitForGuitar := LObj.Booleans[LKey];
+    end
+    else Need(False, 'Unknown composition direction ' + LKey);
+  end;
+  LError := DirectionError(Result);
+  Need(LError = '', LError);
 end;
 
 procedure ValidateStudioMultiGraphOverrides(const AObj: TJSONObject);
@@ -270,14 +337,16 @@ var
   LPercKit: TPercussionCharacter;
   LKitStr: String;
   LJobId: String;
+  LDirections: TCompositionDirections;
 begin
   Need((AObj <> nil) and (AObj.JSONType = jtObject), 'Multi-graph overrides must be an object');
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|physical_drums|drum_rig|harmonic_clash_guard|disable_learned_groove|disable_learned_motifs|disable_dynamic_voices|enabled_parts|vocal_mode|vocal_level_pct|vocal_muted|vocal_guide_instrument|') > 0,
+    Need(Pos('|' + LKey + '|', '|directions|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|physical_drums|drum_rig|harmonic_clash_guard|disable_learned_groove|disable_learned_entries|match_phrase_backing|disable_learned_motifs|disable_dynamic_voices|enabled_parts|vocal_mode|vocal_level_pct|vocal_muted|vocal_guide_instrument|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
   end;
+  LDirections := DecodeCompositionDirections(AObj);
   if AObj.Find('vocal_mode') <> nil then
   begin
     Need(AObj.Find('vocal_mode').JSONType = jtString, 'vocal_mode must be text');
@@ -310,10 +379,20 @@ begin
   end;
   if AObj.Find('harmonic_clash_guard') <> nil then
     Need(AObj.Find('harmonic_clash_guard').JSONType = jtBoolean, 'harmonic_clash_guard must be boolean');
+  if AObj.Find('match_phrase_backing') <> nil then
+    Need(AObj.Find('match_phrase_backing').JSONType = jtBoolean, 'match_phrase_backing must be boolean');
+  if AObj.Find('disable_learned_entries') <> nil then
+    Need(AObj.Find('disable_learned_entries').JSONType = jtBoolean, 'disable_learned_entries must be boolean');
   if AObj.Find('disable_learned_groove') <> nil then
     Need(AObj.Find('disable_learned_groove').JSONType = jtBoolean, 'disable_learned_groove must be boolean');
   if AObj.Find('disable_learned_motifs') <> nil then
     Need(AObj.Find('disable_learned_motifs').JSONType = jtBoolean, 'disable_learned_motifs must be boolean');
+  if LDirections.DevelopAnswer then
+    Need(not (AObj.Get('disable_learned_groove', False) or AObj.Get('disable_learned_motifs', False)),
+      'A different answer needs Learned Groove and Learned Motifs');
+  if LDirections.RequireFigure then
+    Need(not (AObj.Get('disable_learned_groove', False) or AObj.Get('disable_learned_motifs', False)),
+      'A required rhythm needs Learned Groove and Learned Motifs');
   if AObj.Find('disable_dynamic_voices') <> nil then
     Need(AObj.Find('disable_dynamic_voices').JSONType = jtBoolean, 'disable_dynamic_voices must be boolean');
   if AObj.Find('enabled_parts') <> nil then

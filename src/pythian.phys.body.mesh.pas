@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.body.mesh;
 
@@ -260,12 +243,12 @@ begin
   LVIdx := 0;
   for IX := 0 to LN - 1 do
   begin
-    LU := Double(IX) / Double(LN - 1);
+    LU := ToFloat64(IX) / ToFloat64(LN - 1);
     { Authentic guitar/violin waist contour narrowing around mid-length }
     LPinch := 1.0 - 0.24 * Exp(-Sqr((LU - 0.56) / 0.16));
     for IY := 0 to LM - 1 do
     begin
-      LV := Double(IY) / Double(LM - 1);
+      LV := ToFloat64(IY) / ToFloat64(LM - 1);
       LX := LU * ALengthM;
       LY := (LV - 0.5) * AWidthM * LPinch;
       LZ := AArchHeightM * Sin(Pi * LU) * Sin(Pi * LV);
@@ -352,7 +335,7 @@ begin
   LSpan.Y := Max(1e-4, LMaxV.Y - LMinV.Y);
   LSpan.Z := Max(1e-4, LMaxV.Z - LMinV.Z);
 
-  LGridSide := Max(3, Min(10, Round(Sqrt(Max(9.0, Double(Min(96, AMaxNodes)))))));
+  LGridSide := Max(3, Min(10, Round(Sqrt(Max(9.0, ToFloat64(Min(96, AMaxNodes)))))));
   SetLength(LCellToNode, LGridSide * LGridSide * 4);
   for I := 0 to High(LCellToNode) do LCellToNode[I] := -1;
   SetLength(LNodeMap, LVCount);
@@ -392,9 +375,9 @@ begin
   SetLength(LIsBoundary, LNodes);
   for I := 0 to LNodes - 1 do
   begin
-    LNodePos[I].X := LNodePos[I].X / Double(Max(1, LNodeWeight[I]));
-    LNodePos[I].Y := LNodePos[I].Y / Double(Max(1, LNodeWeight[I]));
-    LNodePos[I].Z := LNodePos[I].Z / Double(Max(1, LNodeWeight[I]));
+    LNodePos[I].X := LNodePos[I].X / ToFloat64(Max(1, LNodeWeight[I]));
+    LNodePos[I].Y := LNodePos[I].Y / ToFloat64(Max(1, LNodeWeight[I]));
+    LNodePos[I].Z := LNodePos[I].Z / ToFloat64(Max(1, LNodeWeight[I]));
     { Perimeter ribs/kerfing clamp boundary nodes along outer rim }
     LRimThresh := 0.08;
     LIsBoundary[I] :=
@@ -446,9 +429,9 @@ begin
   for I := 0 to LNodes - 1 do
   begin
     if LMassDiag[I] < 1e-6 then
-      LMassDiag[I] := Max(1e-4, (LTotalArea / Double(LNodes)) * LThick * LRho);
+      LMassDiag[I] := Max(1e-4, (LTotalArea / ToFloat64(LNodes)) * LThick * LRho);
     if LIsBoundary[I] then
-      LKMat[I][I] := LKMat[I][I] + (LDx / Max(1e-4, Sqr(LSpan.X / Double(LGridSide)))) * 18.0
+      LKMat[I][I] := LKMat[I][I] + (LDx / Max(1e-4, Sqr(LSpan.X / ToFloat64(LGridSide)))) * 18.0
     else
       LKMat[I][I] := LKMat[I][I] + 12.0; { Gentle air-spring floor }
   end;
@@ -494,7 +477,7 @@ begin
       LRad := LRad + LEvecs[I][J] * LMassDiag[J];
     LRad := (0.35 + 1.8 * Abs(LRad) / Max(1e-4, Sqrt(LTotalArea * LThick * LRho))) /
             Max(0.04, LTotalArea * LThick * LRho * 0.38);
-    LPan := Max(-0.85, Min(0.85, Sin(Double(I) * 2.13) * ASpec.MicStereoSpread));
+    LPan := Max(-0.85, Min(0.85, Sin(ToFloat64(I) * 2.13) * ASpec.MicStereoSpread));
     LZeta := 0.011 + 0.004 * Sqrt(LFreq / 250.0);
 
     Result[LModeIdx].FreqHz := LFreq;

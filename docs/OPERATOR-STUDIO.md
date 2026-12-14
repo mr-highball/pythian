@@ -1,7 +1,5 @@
 # Studio: Library → Selection → Generate
 
-[Goal](GOAL.md) · [Tasks](TODO/README.md) · [LAN setup](LAN-REVIEW-SERVICE.md) · [Work](WORK.md)
-
 **Help** opens the lesson for your current step. Clip and import dialogs have
 their own Help buttons. **Show me the controls** highlights the actual tool;
 **Back to guide** returns to its lesson. Close returns to your current work.
@@ -25,7 +23,7 @@ not delete the saved clip file.
 
 **Add music** imports a WAV. **Record** opens microphone recording directly.
 Stop recording, inspect it, then add it to a collection. Phone recording needs
-the existing [HTTPS setup](LAN-REVIEW-SERVICE.md#phone-microphone-over-the-lan).
+the existing HTTPS setup.
 The dialog also retains optional analysis, Experimental MIDI/note preview and
 effects tools. These are optional exploration, not required Generate steps.
 Importing identical audio reuses its catalog recording and existing title.
@@ -83,11 +81,25 @@ saved and reused too. Passage edits retain the requested limits/preferences at
 their musical positions when saved as a style. Longer tracks keep those
 positions; a track too short for them asks for a longer length. Exact audition
 notes stay with the song. Saving never treats them as new training or invented
-locks. The [scoped-control consumer — DONE](TODO/DONE/NS-4_scoped-style-controls_01.md) records
+locks. The scoped-control consumer — DONE records
 its qualification status. Those saved passage controls were deployed after
 complete CI559; WORK records subsequent deliveries and preserved data.
 
-**Blend styles** in the saved-style chooser combines two saved styles. **Music**
+In the **Styles** panel, **Style Blender** combines two saved styles.
+**Musical influence** sets the same weight for all nine musical providers.
+At either end, only the selected side supplies their examples. The stronger
+side supplies rules and expression, with A winning ties. Both styles remain
+in the history. **Starting sounds & FX** is independent. Automatic
+orchestration can still change instruments during the song.
+
+**Tempo** defaults to **Follow influence**. It averages how long a quarter
+note lasts. With 173 and 77 BPM parents, equal influence gives about 107 BPM.
+The preview uses rounded tempos. The performance uses the saved beat lengths.
+Choose **Style A** or **Style B** to keep one tempo while moving the slider.
+A supplies the form. When A has fixed sections, this panel keeps A's timing.
+Save the result as a new style to use its tempo in the next blend.
+
+The separate **Blend styles** dialog in the saved-style chooser combines two saved styles. **Music**
 sets each musical idea's A/B weight and separately chooses whose note limits and
 preferences apply. **Sounds** independently chooses each part's instrument,
 effects and expression. **Timing** chooses tempo, master effects, sections and
@@ -105,7 +117,7 @@ blends use their actual retained tails without scanning recordings or models.
 An older browser draft may need its style selected again to load this metadata.
 This estimate correction is delivered after native/JS/desktop/phone checks and
 complete CI565. Actual musical usefulness remains in the
-[style task](TODO/NS-5_instrumental-styles_01.md) and WORK.
+style task and WORK.
 
 While generation starts or runs, a visible status and **Stop generation** remain
 available across the three steps. Returning from background reconnects to the
@@ -219,7 +231,7 @@ successful synthesis does not establish transcription accuracy.
 
 ## Current experimental limits
 
-The [long-generation task is accepted](TODO/DONE/NS-6_instrumental-streams_01.md):
+The long-generation result is validated:
 actual hour playback/seeking, ordinary two-minute generation/reopen and24hour
 admission/cancellation pass. A full24hour render has not been tested. Unsupported
 learned constraints can still fail with an explanation; duration is never silently
@@ -241,28 +253,27 @@ by label**, where they select the sources/clips that teach. Influence changes
 actual training counts. A genre label alone does not choose an instrument.
 
 Source verification and first analysis can take time. Saved proposal caches are
-reused. This workstation also showed seconds of latency closing small files on
-its E drive; retain this measured limitation when assessing job speed.
+reused. Disk latency can also affect jobs that process many small files.
 
 Open **Songs**, open a finished track, then choose **Sounds & effects** to edit
 its instruments and racks. **Create new version** keeps the saved notes and
 learning model; compare Before/After or expand **Hear individual parts**.
 **Saved sound setups** saves the complete sound settings without starting a job.
 The editor is optional; the main Library → Selection → Generate flow stays simple.
-See the accepted [sound-design scope](TODO/DONE/NS-2_sound-design_01.md).
+See the accepted sound-design scope.
 
-The [listening workbench](TODO/DONE/NS-6_synthesis-reviews_01.md) puts one question
+The listening workbench puts one question
 and its player first. Choose review opens pending/completed questions; Help stays
 in place. Hear selects the mix or a part, and Before/After keep the same position.
 Notes show time; Save & next records feedback without retraining. Original context
 is available when the experiment has a real recording reference.
 
-The [graph workbench](TODO/NS-4_graph-workbench_01.md) and operator usefulness of
-styles/blends remain open. The broader [current Studio guide](TODO/DONE/NS-6_current-studio-guide_01.md)
+The graph workbench and operator usefulness of
+styles/blends remain open. The broader current Studio guide
 is delivered. Existing library foundations do not imply that the simple Studio
 exposes every graph control.
 Optional correction/bypass of recording-derived musical proposals is
-[delivered](TODO/DONE/NS-3_experimental-learning_01.md). Importing/analyzing recordings and
+delivered. Importing/analyzing recordings and
 automatic playlist learning do not require that editor.
-Historical operator workflows are retained in [the work history](WORK-HISTORY.md),
-not required steps in this interface.
+Historical operator workflows are development records, not required steps in
+this interface.

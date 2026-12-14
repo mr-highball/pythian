@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.speaker;
 
@@ -74,8 +57,8 @@ type
     FLpOnAlpha, FLpOffAlpha: Double;
     FCabHpAlpha, FCabHpIn, FCabHpOut: Double;
 
-    { Off-axis mic micro-delay, studio room early reflections & stage SPL feedback }
-    FMicDelayBuf: array of Double;
+    { Dual-mic delay, studio room early reflections & stage SPL feedback }
+    FMicOnDelayBuf, FMicOffDelayBuf: array of Double;
     FMicDelayPos: Integer;
     FMicDelayLen: Integer;
     FRoomBuf: array of Double;
@@ -87,7 +70,7 @@ type
     FFeedPos: Integer;
     FFeedLen: Integer;
     FFeedEnv: Double;
-    FFeedLp: Double;
+    FFeedLp, FFeedLpAlpha: Double;
     FFeedHpIn, FFeedHpOut: Double;
 
     procedure InitCabinetPhysics;
@@ -104,6 +87,7 @@ type
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 constructor TPhysicalSpeakerCabinet.Create(const ASpec: TSpeakerSpec;
@@ -112,12 +96,23 @@ begin
   inherited Create;
   FSpec := ASpec;
   FSimRate := Max(24000, ASimRate);
-  FK := 1.0 / Double(FSimRate);
+  FK := 1.0 / ToFloat64(FSimRate);
   InitCabinetPhysics;
   Reset;
 end;
 
 procedure TPhysicalSpeakerCabinet.InitCabinetPhysics;
+  function RadiationAlpha(const ACutoffHz: Double): Double;
+  var
+    LRatio: Double;
+  begin
+    { Three identical digital poles together pass half power at the axis
+      cutoff. Each pole must therefore pass 2^(-1/3) of the input power.
+      Solve alpha^2 / (1 - alpha) for that response at the simulation rate. }
+    LRatio := 4.0 * Sqr(Sin(Pi * ACutoffHz * FK)) / (Power(2.0, 1.0 / 3.0) - 1.0);
+    Result := 0.5 * (Sqrt(LRatio * (LRatio + 4.0)) - LRatio);
+  end;
+
   procedure SetMode(const AIdx: Integer; const AFreqHz, AQ, AOn, AOff: Double);
   var
     LF, LW, LT60: Double;
@@ -129,7 +124,7 @@ procedure TPhysicalSpeakerCabinet.InitCabinetPhysics;
     FModes[AIdx].FreqHz := LF;
     FModes[AIdx].CosW := Cos(LW);
     FModes[AIdx].SinW := Sin(LW);
-    FModes[AIdx].Decay := Exp(-6.907755 / (LT60 * Double(FSimRate)));
+    FModes[AIdx].Decay := Exp(-6.907755 / (LT60 * ToFloat64(FSimRate)));
     { Exact sample-rate & frequency-invariant peak normalization: gain at resonance = 1.0! }
     FModes[AIdx].InputScale := 1.0 - FModes[AIdx].Decay;
     FModes[AIdx].GainOnAxis := AOn;
@@ -201,7 +196,7 @@ begin
        Controlled Celestion presence bite — woody and smooth, never ice-pick kazoo! }
   for I := 10 to FModeCount - 1 do
   begin
-    LRat := Double(I - 10) / Double(FModeCount - 10);
+    LRat := ToFloat64(I - 10) / ToFloat64(FModeCount - 10);
     if FSpec.Kind = ckClosed4x12V30 then
     begin
       LOn := (0.24 - 0.16 * LRat) * IfThen((I mod 3) = 2, -0.35, 1.0);
@@ -225,12 +220,15 @@ begin
   { Steep 3-pole cabinet radiation beaming rolloff: warm vintage 4x12 top-end }
   LCutOn := Max(2100.0, Min(FSimRate * 0.40, FSpec.CabinetCutoffHz * 1.12));
   LCutOff := Max(1600.0, Min(FSimRate * 0.40, FSpec.CabinetCutoffHz * 0.82));
-  FLpOnAlpha := 1.0 - Exp(-2.0 * Pi * LCutOn * FK);
-  FLpOffAlpha := 1.0 - Exp(-2.0 * Pi * LCutOff * FK);
+  FLpOnAlpha := RadiationAlpha(LCutOn);
+  FLpOffAlpha := RadiationAlpha(LCutOff);
+  { The acoustic return keeps its own single-pole bandwidth. }
+  FFeedLpAlpha := 0.42 * (1.0 - Exp(-2.0 * Pi * LCutOff * FK));
   FCabHpAlpha := Exp(-2.0 * Pi * LHpHz * FK);
 
   FMicDelayLen := Max(4, Round(FSimRate * 0.00085));
-  SetLength(FMicDelayBuf, FMicDelayLen);
+  SetLength(FMicOnDelayBuf, FMicDelayLen);
+  SetLength(FMicOffDelayBuf, FMicDelayLen);
   FRoomLen := Max(32, Round(FSimRate * 0.015));
   SetLength(FRoomBuf, FRoomLen);
   FRoomTap1 := Max(4, Round(FSimRate * 0.0043));
@@ -255,7 +253,11 @@ begin
   FLp1A := 0.0; FLp2A := 0.0; FLp3A := 0.0;
   FLp1B := 0.0; FLp2B := 0.0; FLp3B := 0.0;
   FCabHpIn := 0.0; FCabHpOut := 0.0;
-  for I := 0 to High(FMicDelayBuf) do FMicDelayBuf[I] := 0.0;
+  for I := 0 to FMicDelayLen - 1 do
+  begin
+    FMicOnDelayBuf[I] := 0.0;
+    FMicOffDelayBuf[I] := 0.0;
+  end;
   FMicDelayPos := 0;
   for I := 0 to High(FRoomBuf) do FRoomBuf[I] := 0.0;
   FRoomPos := 0;
@@ -271,7 +273,8 @@ procedure TPhysicalSpeakerCabinet.ProcessSample(const AAmpVoltage: Double;
   out ALeft, ARight, AAcousticFeedbackForceN: Double);
 var
   LVin, LNormX, LBl, LKms, LForce, LAcc, LAccelRad, LNewX, LNewY: Double;
-  LOnSum, LOffSum, LOn, LOff, LOffDel, LM, LS, LWidth, LRawFeed, LFeedScale: Double;
+  LOnSum, LOffSum, LOn, LOff, LOnDel, LOffDel, LM, LS, LWidth: Double;
+  LRawFeed, LFeedScale, LReturn: Double;
   I: Integer;
 begin
   if (not FSpec.Enabled) or (FSpec.Kind = ckNone) then
@@ -313,21 +316,21 @@ begin
   LOnSum := LAccelRad * 0.85;
   LOffSum := LAccelRad * 0.82;
   for I := 0 to FModeCount - 1 do
-  begin
-    FModes[I].X := FModes[I].X + LAccelRad * FModes[I].InputScale;
-    LNewX := FModes[I].Decay * (FModes[I].CosW * FModes[I].X - FModes[I].SinW * FModes[I].Y);
-    LNewY := FModes[I].Decay * (FModes[I].SinW * FModes[I].X + FModes[I].CosW * FModes[I].Y);
-    if Abs(LNewX) < 1e-24 then LNewX := 0.0;
-    if Abs(LNewY) < 1e-24 then LNewY := 0.0;
-    FModes[I].X := LNewX;
-    FModes[I].Y := LNewY;
+    with FModes[I] do
+    begin
+      X := X + LAccelRad * InputScale;
+      LNewX := Decay * (CosW * X - SinW * Y);
+      LNewY := Decay * (SinW * X + CosW * Y);
+      if Abs(LNewX) < 1e-24 then LNewX := 0.0;
+      if Abs(LNewY) < 1e-24 then LNewY := 0.0;
+      X := LNewX;
+      Y := LNewY;
 
-    LOnSum := LOnSum + LNewX * FModes[I].GainOnAxis * FSpec.ConeBreakupMix;
-    LOffSum := LOffSum + LNewX * FModes[I].GainOffAxis * FSpec.ConeBreakupMix;
-  end;
+      LOnSum := LOnSum + LNewX * GainOnAxis * FSpec.ConeBreakupMix;
+      LOffSum := LOffSum + LNewX * GainOffAxis * FSpec.ConeBreakupMix;
+    end;
 
-  { 3. Physical cabinet acoustic beaming & steep 3-pole high rolloff (kills >5.5 kHz digital fizz
-       while preserving the full 1.2..4.5 kHz Celestion/Ampeg presence roar!) }
+  { 3. Three-pole radiation rolloff for each microphone axis. }
   FLp1A := FLp1A + FLpOnAlpha * (LOnSum - FLp1A);
   FLp2A := FLp2A + FLpOnAlpha * (FLp1A - FLp2A);
   FLp3A := FLp3A + FLpOnAlpha * (FLp2A - FLp3A);
@@ -338,17 +341,23 @@ begin
   FLp3B := FLp3B + FLpOffAlpha * (FLp2B - FLp3B);
   LOff := FLp3B;
 
-  { Off-axis virtual ribbon mic micro-delay for true stereo cabinet depth }
-  LOffDel := FMicDelayBuf[FMicDelayPos];
-  FMicDelayBuf[FMicDelayPos] := LOff;
+  { Read both axes at the same delay for stereo decorrelation. }
+  LOnDel := FMicOnDelayBuf[FMicDelayPos];
+  FMicOnDelayBuf[FMicDelayPos] := LOn;
+  LOffDel := FMicOffDelayBuf[FMicDelayPos];
+  FMicOffDelayBuf[FMicDelayPos] := LOff;
   FMicDelayPos := (FMicDelayPos + 1) mod FMicDelayLen;
 
-  { Blend SM57 on-axis + R121 off-axis + subtle 3D amp-room early reflections }
-  LM := LOn * FSpec.MicOnAxisMix + LOffDel * FSpec.MicOffAxisMix;
-  LS := (LOn - LOffDel) * 0.5 * FSpec.MicStereoWidth;
+  { Align the two direct mics in the centre. Their decorrelation delay
+    belongs to the stereo difference only. Limit that difference to the
+    quieter mic so a muted mic cannot leak into either channel. }
   LWidth := 1.0 / Max(0.2, FSpec.MicOnAxisMix + FSpec.MicOffAxisMix);
-  LM := LM * LWidth;
-  LS := LS * LWidth;
+  LM := (LOn * FSpec.MicOnAxisMix + LOff * FSpec.MicOffAxisMix) * LWidth;
+  LS := (LOnDel - LOffDel) * Min(FSpec.MicOnAxisMix, FSpec.MicOffAxisMix) *
+    FSpec.MicStereoWidth * LWidth;
+  { Retain the existing acoustic path to the string independently of
+    time alignment in the monitoring mix. }
+  LReturn := (LOn * FSpec.MicOnAxisMix + LOffDel * FSpec.MicOffAxisMix) * LWidth;
 
   FRoomBuf[FRoomPos] := LM;
   LOn := FRoomBuf[(FRoomPos + FRoomLen - FRoomTap1) mod FRoomLen] * 0.11 -
@@ -365,13 +374,13 @@ begin
   if FSpec.AcousticFeedbackGain > 0.002 then
   begin
     LRawFeed := FFeedBuf[FFeedPos];
-    FFeedBuf[FFeedPos] := LM;
+    FFeedBuf[FFeedPos] := LReturn;
     FFeedPos := (FFeedPos + 1) mod FFeedLen;
 
     { Band-limit acoustic feedback to warm fundamental/body coupling band (~110..1150 Hz) }
     FFeedHpOut := 0.992 * (FFeedHpOut + LRawFeed - FFeedHpIn);
     FFeedHpIn := LRawFeed;
-    FFeedLp := FFeedLp + (FLpOffAlpha * 0.42) * (FFeedHpOut - FFeedLp);
+    FFeedLp := FFeedLp + FFeedLpAlpha * (FFeedHpOut - FFeedLp);
 
     { Self-regulating acoustic ceiling keeps feedback bloom organic with zero comb-wobble }
     FFeedEnv := FFeedEnv + 0.0020 * (Abs(FFeedLp) - FFeedEnv);

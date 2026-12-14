@@ -1,4 +1,11 @@
 (*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0 AND MIT
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+The MIT notice below applies only to inherited portions.
+*)
+(*
 MIT License
 
 Copyright (c) 2021 mr-highball
@@ -214,7 +221,7 @@ begin
   begin
     Dec(LCount);
     LCarry := 0;
-    { Big Boss: modular addition uses subtraction before doubling, so even a
+    { modular addition uses subtraction before doubling, so even a
       divisor near the target's exact integer limit has no larger intermediate. }
     if LRemainder >= ADivisor - LRemainder then
     begin

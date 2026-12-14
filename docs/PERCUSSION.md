@@ -1,7 +1,6 @@
 # Synthesized percussion and rhythm-dependent WFC parts
 
-[Instrumental runtime](INSTRUMENTAL.md) · [Task](TODO/DONE/NS-2_percussion_01.md) ·
-[Instruments](INSTRUMENTS.md) · [Milestones](MILESTONES.md)
+[Instrumental runtime](INSTRUMENTAL.md) · [Instruments](INSTRUMENTS.md)
 
 ## Core recipes
 

@@ -1,7 +1,6 @@
 # Recorded musical passages
 
-[Home](../README.md) · [WAV learning](WAV-LEARNING.md) ·
-[Learned streams](LEARNED-STREAMS.md) · [Work](WORK.md)
+[Home](../README.md) · [WAV learning](WAV-LEARNING.md) · [Learned streams](LEARNED-STREAMS.md)
 
 The passage path retains whole source bars and provides an explicit opening,
 reprise and ending for listening evaluation. The earlier `shared-stream.wav`
@@ -106,7 +105,7 @@ Left/right peaks are 0.773529/0.738983; RMS 0.135497/0.133061.
 The [core fixture](../tests/pythian.tests.passage.lpr) covers independently authored
 ACID bytes, missing/malformed metadata, duration and meter rejection, 4/4 and 6/8
 grids, partial-hop feature weights, exact stereo copying and fades at source jumps.
-The [published checker](../tests/pythian.tests.passage.output.lpr) verifies source
+The published checker verifies source
 and model binding, concrete form pins, an independent reachable latent-state path
 with observed endpoints, and every PCM sample against source/fade coordinates
 within PCM16 quantization. It does not call the WFC solver for its path check.
@@ -116,7 +115,7 @@ source hash and contradictory form with a 32-token palette reject while preservi
 the prior files. Evidence: `build/passage-focused.log`,
 `build/passage-published-validation.log`, `build/corpus/pixel-passages.log`,
 `pixel-passages-replay.log`, `pixel-passages-rejection.log` and
-`pixel-passages-inspect.json`. Compiler/full-build status is in [Work](WORK.md).
+`pixel-passages-inspect.json`. Compiler/full-build status is in Work.
 
 Operator listening remains unverified. Preserved bar content and an authored
 reprise are concrete structural advances; acoustic classes still permit harmonic

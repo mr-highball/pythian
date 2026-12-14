@@ -1,7 +1,6 @@
 # Audio architecture and contracts
 
-[Home](../README.md) · [Profile](../PROJECT.md) · [Provenance](PROVENANCE.md) ·
-[Work](WORK.md)
+[Home](../README.md) · [Provenance](PROVENANCE.md)
 
 For operator commands, recorded-grain semantics and real-recording evidence,
 see [WAV learning and listening](WAV-LEARNING.md).
@@ -38,13 +37,12 @@ those relationships through selective blending and further blending.
 | Audio data, DSP, synthesis, codecs, source clocks and musical observation/admission | Pythian portable core and Pascal-owned inference/tools |
 | Musical roles, trait/provider vocabulary, key/tempo/time mappings, note/sound realization, evidence/lineage, style codecs and audio-specific blend policies | Pythian `adapters/wfc/` and its consumers |
 | Domain-independent tokens/models, constraints, propagation, pass DAGs/mapping, generic negotiation, transactional regeneration and solver budgets | WFC's separate repository |
-| Current core-only and integrated WFC source delivery, consumer guidance and demonstrated reuse | Pythian delivery tasks, using the reviewed WFC pin |
+| Current core-only and integrated WFC source delivery, consumer guidance and demonstrated reuse | Pythian source packages with the pinned WFC revision |
 
-The bounded caller codec/provider contract is accepted under
-[providers_01](TODO/DONE/NS-4_providers_01.md). Its generic traits retain explicit
+The caller codec and provider contract has a bounded scope. Its generic traits retain explicit
 meaning, clock and admission limits; named voices keep their fixed schema.
-[Recorded integration](TODO/RETIRED/2026-10-29/NS-4_integration_01.md) owns the complete evidence ->
-WFC -> synthesis path and unknown propagation. [Minimal delivery](TODO/DONE/NS-6_delivery_06.md)
+Recorded integration owns the complete evidence ->
+WFC -> synthesis path and unknown propagation. Minimal delivery
 must demonstrate both an isolated core and the opted-in companion closure;
 core independence cannot declare the full product complete without WFC.
 
@@ -53,7 +51,7 @@ sequence tokens, mapped pass dependencies, bounded negotiation, selective
 regeneration and immutable composition sufficient for the currently identified
 adapter gaps. No generic failing reproduction was established, no upstream
 change was made, and no new solver correctness claim follows. If a concrete
-generic defect appears, follow [WFC gap handling](TASKFLOW.MD#cross-repository-wfc-gaps).
+generic defect appears, follow WFC gap handling.
 
 Use actual WFC passes to compose small, independently controllable musical
 layers. Explicit key/tonal and tempo context should feed harmony/rhythm and
@@ -224,7 +222,7 @@ as one JavaScript integer. Native memory reinterpretation and the standard
 pas2js numerical bit view stay inside this primary boundary; no browser/device
 API or borrowed scratch buffer enters the format adapters.
 
-[Qualification](TODO/DONE/NS-6_binary-codec_01.md) covers scalar execution and actual
+Qualification covers scalar execution and actual
 format consumers. It does not imply complete WFC/pas2js, phone or WASM support.
 
 ## Synthesis

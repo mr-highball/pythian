@@ -1,8 +1,6 @@
 # Reusable saved-style grid API
 
-[Home](../README.md) · [Layered style](LAYERED-STYLE.md) ·
-[Named sessions](LAYERS.md) · [Duration performance](PERFORMANCE.md) ·
-[Independent voices](INDEPENDENT-VOICES.md)
+[Home](../README.md) · [Layered style](LAYERED-STYLE.md) · [Named sessions](LAYERS.md) · [Duration performance](PERFORMANCE.md) · [Independent voices](INDEPENDENT-VOICES.md)
 
 [`pythian.wfc.grid`](../adapters/wfc/pythian.wfc.grid.pas) owns the uniform-grid
 providers of a current saved WAV style. It builds actual WFC passes and captures
@@ -138,7 +136,7 @@ model. Their enum identifies supported decoding, not arbitrary model compatibili
 Inspect again after rebuilding a definition. Existing PYS reload/blend semantics
 remain authoritative; this API adds no archive, historical reader, registry or
 stream-edit policy. General voice/harmony descriptors remain in
-[WFC-LAYERS](history/MILESTONES-2026-10-29.md#wfc-layers).
+WFC-LAYERS.
 
 The checkout's existing style tool provides read-only inspection:
 
@@ -214,4 +212,4 @@ diagnostic and zero reported leaks.
 
 Focused evidence is under ignored `build/grid-api/`; this does not refresh source
 packages or claim independent ecosystem adoption. Recorded musical admission and
-general semantic role controls remain under [WFC-LAYERS](history/MILESTONES-2026-10-29.md#wfc-layers).
+general semantic role controls remain under WFC-LAYERS.

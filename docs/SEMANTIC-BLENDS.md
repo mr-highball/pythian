@@ -1,7 +1,6 @@
 # Selective semantic blends and further blends
 
-[Semantic styles](SEMANTIC-STYLES.md) · [Independent voices](INDEPENDENT-VOICES.md) ·
-[WAV sound profiles](WAVE-STYLE.md)
+[Semantic styles](SEMANTIC-STYLES.md) · [Independent voices](INDEPENDENT-VOICES.md) · [WAV sound profiles](WAVE-STYLE.md)
 
 `TSemanticStyle.CreateBlend(Left, Right, Recipe)` creates an immutable reusable
 semantic style by independently selecting and weighting compatible providers.
@@ -53,7 +52,7 @@ Identical retry returns the same job/event/hash, ignoring only native-added
 comparison/source snapshots in payload comparison; changed settings still reject.
 The primary selected tail is preserved even when it exceeds the selected master's
 tail. UI/native/actual-JavaScript, complete CI565 and matching deployment pass;
-[WORK](WORK.md) records evidence. Usefulness still awaits operator judgment.
+WORK records evidence. Usefulness still awaits operator judgment.
 
 ## Independent provider controls
 
@@ -275,7 +274,7 @@ archives and within-target mix/stem/decision replay match. Missing selected
 control tokens, different role schemas and cancellation reject while preserving
 parents. These checks qualify the library mechanism; the ordinary Studio
 save/blend interface and actual operator usefulness remain under
-[instrumental styles](TODO/NS-5_instrumental-styles_01.md).
+instrumental styles.
 
 [Caller codecs](CALLER-PROVIDERS.md) retain their identity/version, canonical
 configuration, units and unknown/clock meaning in every root and nested parent.
@@ -294,9 +293,9 @@ ancestors including the root. `blend(A,B)` has3 nodes;
 retains4. A further diamond can retain5 without duplicating its source models
 and evidence. These are semantic artifact bounds, separate from PYS bounds.
 The bounded legacy importer preserves V4–V6 identities within their original
-eight-occurrence trees. The [accepted ancestry task](TODO/DONE/NS-5_style-ancestry_01.md)
+eight-occurrence trees. The validated ancestry result
 records complete CI561, native/actual JS/Studio and deployment evidence; ordinary blend selection remains the
-[parent Studio task](TODO/NS-5_instrumental-styles_01.md).
+parent Studio task.
 
 Limits remain explicit:32MiB per archive,15 archived providers,128 prepared sources,
 4096 canonical runs,262144 weighted observations per provider and bounded integer
@@ -316,10 +315,9 @@ blend/reblend/diamond reload, zero-selected exposure, incompatibility and overla
 rejection, and native sound replay. With a prefix it retains `.pysg` archives,
 controlled source sound evidence and paired blend/timbre/envelope WAVs. Existing
 semantic-style fixtures remain required for original source/control derivation
-and preparation guarantees. Compilation alone is not final acceptance; task-flow
-QA records execution, replay and listening results separately.
+and preparation guarantees. Execution, replay and listening require separate checks.
 
-Final QA on 2026-09-21 accepts the [selective blend task](TODO/DONE/NS-4_styles_02.md)
+Final QA on 2026-09-21 accepts the selective blend task
 on checked stable FPC 3.2.2 Win32/Win64. Existing source/control fixtures and new
 blend fixtures pass with zero unfreed blocks; all 28 target-local artifact replay
 comparisons match. Paired native renders differ under isolated timbre/envelope

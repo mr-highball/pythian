@@ -1,31 +1,31 @@
 {
   "mcpServers": {
     "pythian-studio-producer": {
-      "command": "D:/Docs/GitHub/pythian/build/label-service/stable/bin/pythian.studio.mcp.exe",
+      "command": "C:/path/to/pythian/build/label-service/stable/bin/pythian.studio.mcp.exe",
       "args": [
         "--url",
-        "http://192.168.12.108:18097",
+        "http://127.0.0.1:18097",
         "--agent-id",
         "producer-agent",
         "--role",
         "producer"
       ],
       "env": {
-        "PYTHIAN_MCP_TEMP_DIR": "E:/CodexWork/pythian/cache/mcp-tmp"
+        "PYTHIAN_MCP_TEMP_DIR": "C:/path/to/writable/pythian-mcp-cache"
       }
     },
     "pythian-studio-collaborator": {
-      "command": "D:/Docs/GitHub/pythian/build/label-service/stable/bin/pythian.studio.mcp.exe",
+      "command": "C:/path/to/pythian/build/label-service/stable/bin/pythian.studio.mcp.exe",
       "args": [
         "--url",
-        "http://192.168.12.108:18097",
+        "http://127.0.0.1:18097",
         "--agent-id",
         "collaborator-critic",
         "--role",
         "collaborator"
       ],
       "env": {
-        "PYTHIAN_MCP_TEMP_DIR": "E:/CodexWork/pythian/cache/mcp-tmp"
+        "PYTHIAN_MCP_TEMP_DIR": "C:/path/to/writable/pythian-mcp-cache"
       }
     }
   }

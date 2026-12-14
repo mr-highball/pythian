@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.wfc.duration.stream;
 
@@ -102,7 +85,7 @@ type
       out ASequence: TWfcGeneratedSequenceSegment;
       const AProgress: TWorkProgressCallback): Boolean;
   public
-    { Big Boss: the optional call-scoped observer reaches primary model cloning
+    { the optional call-scoped observer reaches primary model cloning
       and generic voice-config preparation. Other duration/scheduler interiors
       retain their separate contracts; do not mutate borrowed inputs. }
     constructor Create(const AModels: TDurationModels;
@@ -112,7 +95,7 @@ type
       const ABus: TBusGraph; const AOptions: TDurationStreamOptions;
       const AProgress: TWorkProgressCallback = nil);
     destructor Destroy; override;
-    { Big Boss: the optional synchronous observer is borrowed for this edit.
+    { the optional synchronous observer is borrowed for this edit.
       Owned planning visits and primary graph/sequence/scheduler work are
       observed before publication. Do not re-enter editing/processing or mutate
       borrowed inputs. No callback follows native scheduler admission.

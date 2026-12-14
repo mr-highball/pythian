@@ -1,7 +1,6 @@
 # Stereo reverberation
 
-[Home](../README.md) · [Effects](EFFECTS.md) · [Delay storage](MODULATED-DELAY.md) ·
-[Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [Effects](EFFECTS.md) · [Delay storage](MODULATED-DELAY.md) · [Provenance](PROVENANCE.md)
 
 `TReverbEffect` in [pythian.reverb](../src/pythian.reverb.pas) provides a native
 stereo reverberator through the existing effect-chain and bus interfaces. It owns
@@ -111,6 +110,6 @@ Logs/artifacts: `build/reverb-{stable,trunk}/` and `build/reverb-replay.log`.
 The focused builds have no warnings. The normal build includes the fixture
 and demo; this checkpoint does not claim a full-suite run or package refresh.
 Signal tests and deterministic PCM alone do not establish subjective quality.
-The later [bounded stereo-speaker review](SYNTHESIS-QUALITY.md#ns-2-synthesis-quality-02-matrix)
+The later [bounded stereo-speaker review](SYNTHESIS-QUALITY.md#finite-processing-matrix)
 judged the complete declared reverb example good overall, without a separate
 spatial-motion or decay-time description.

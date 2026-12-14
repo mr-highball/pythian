@@ -1,7 +1,6 @@
 # Learning and reconstructing measured source events
 
-[Home](../README.md) · [Onset timing](ONSETS.md) · [Passages](PASSAGES.md) ·
-[WAV learning](WAV-LEARNING.md) · [Work](WORK.md)
+[Home](../README.md) · [Onset timing](ONSETS.md) · [Passages](PASSAGES.md) · [WAV learning](WAV-LEARNING.md)
 
 This path learns transitions between recorded intervals delimited by admitted
 onset estimates. Each WFC token retains an acoustic class, a measured duration
@@ -138,7 +137,7 @@ through unequal intervals. Its WFC mode checks canonical symbols, duration round
 observed acoustic/duration correlation, a complete alternating generated path,
 contradiction preservation and detached learned-model ownership.
 
-The [published-output checker](../tests/pythian.tests.events.output.lpr) verifies
+The published-output checker verifies
 input identities, candidate decisions, interval/class mapping, exact actual learned
 model text and every selected source duration. It independently checks reachability
 through WFC latent states without invoking the solver, then compares every decoded

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 program DrumRealismAndGrooveTests;
@@ -86,7 +69,7 @@ begin
     LFreq := 48.0 + 64.0 * Exp(-LT * 42.0);
     LPhase := LPhase + 2.0 * Pi * LFreq / ASr;
     LEnv := Exp(-LT * 32.0) * Min(1.0, LT / 0.0035);
-    ASamples[LPos] := ASamples[LPos] + Single(AAmp * LEnv * Sin(LPhase));
+    ASamples[LPos] := ASamples[LPos] + ToFloat32(AAmp * LEnv * Sin(LPhase));
   end;
 end;
 
@@ -112,7 +95,7 @@ begin
     LBand := LNoise - LPrevHp;
     LPrevLp := LPrevLp + LAlphaLp * (LBand - LPrevLp);
     LEnv := Exp(-LT * 36.0) * Min(1.0, LT / 0.0012);
-    ASamples[LPos] := ASamples[LPos] + Single(AAmp * (0.48 * LBody + 1.15 * LEnv * LPrevLp));
+    ASamples[LPos] := ASamples[LPos] + ToFloat32(AAmp * (0.48 * LBody + 1.15 * LEnv * LPrevLp));
   end;
 end;
 
@@ -138,7 +121,7 @@ begin
       0.26 * Sin(2.0 * Pi * 8300.0 * LT);
     LP2 := LP1;
     LP1 := LN;
-    ASamples[LPos] := ASamples[LPos] + Single(AAmp * LEnv * LHp);
+    ASamples[LPos] := ASamples[LPos] + ToFloat32(AAmp * LEnv * LHp);
   end;
 end;
 
@@ -216,7 +199,7 @@ begin
   begin
     LMag := Sqrt(LRe[LBin] * LRe[LBin] + LIm[LBin] * LIm[LBin]);
     LSumW := LSumW + LMag;
-    LSumF := LSumF + LMag * (LBin * Double(ASr) / CN);
+    LSumF := LSumF + LMag * (LBin * ToFloat64(ASr) / CN);
   end;
   if LSumW > 1E-12 then Result := LSumF / LSumW else Result := 0.0;
 end;
@@ -231,7 +214,7 @@ begin
   if L1 < L0 then Exit(0.0);
   LSq := 0.0;
   for I := L0 to L1 do
-    LSq := LSq + Double(AMono[I]) * Double(AMono[I]);
+    LSq := LSq + ToFloat64(AMono[I]) * ToFloat64(AMono[I]);
   Result := Sqrt(LSq / (L1 - L0 + 1));
 end;
 
@@ -785,6 +768,7 @@ var
   LProf, LProfDec, LProfLeg: TAcousticProfile;
   LCorp, LCorpDec, LCorpLeg: TLearnedProductionCorpus;
   LObj, LLegObj: TJSONObject;
+  LFailed: Boolean;
 begin
   WriteLn('--- Test 6: AcousticProfile & ProductionCorpus JSON Round-Trip + Legacy .pysg ---');
   LProf := DefaultAcousticProfile;
@@ -850,6 +834,9 @@ begin
     Check((Length(LCorpDec.DrumPatterns) = 2) and (LCorpDec.DrumPatterns[0].Steps[1, 5] = 44) and
           LCorpDec.DrumPatterns[1].IsFill and (LCorpDec.DrumPatterns[1].HitCount = 13),
       'Round-trip drum_patterns[]');
+    Check((LCorpDec.DrumPatterns[0].Example.SourceId = '') and
+      (LObj.Arrays['drum_patterns'].Objects[0].Find('bar_source_v1') = nil),
+      'Legacy patterns have no inferred recording');
     { Legacy .pysg without drum_bar_density / drum_patterns must derive density cleanly }
     LLegObj := TJSONObject(LObj.Clone);
     try
@@ -864,6 +851,48 @@ begin
     finally
       LLegObj.Free;
     end;
+  finally
+    LObj.Free;
+  end;
+  SetLength(LCorp.DrumPatterns, 1);
+  LCorp.DrumPatterns[0] := Default(TLearnedDrumPattern);
+  with LCorp.DrumPatterns[0] do
+  begin
+    KitUnknown := True;
+    Example.SourceId := StringOfChar('a', 64);
+    Example.SampleRate := 48000;
+    Example.FirstFrame := 5000000000;
+    Example.EndFrame := 5000144000;
+    ChordSteps[1] := 83;
+    ChordAttacks[1].Level := 120000;
+    ChordReleases[1] := 74;
+  end;
+  LObj := EncodeLearnedProductionCorpus(LCorp);
+  try
+    LCorpDec := DecodeLearnedProductionCorpus(LObj);
+    with LCorpDec.DrumPatterns[0] do
+      Check(KitUnknown and not HasObservedKit(LCorpDec) and (ChordSteps[1] = 83) and
+        (ChordAttacks[1].Level = 120000) and (ChordReleases[1] = 74), 'Unknown kit round trip');
+    with LCorpDec.DrumPatterns[0].Example do
+      Check((SourceId = LCorp.DrumPatterns[0].Example.SourceId) and (SampleRate = 48000) and
+        (FirstFrame = 5000000000) and (EndFrame = 5000144000), 'Groove source uses absolute frames');
+    LObj.Arrays['drum_patterns'].Objects[0].Arrays['steps'].Arrays[1].Integers[3] := 116;
+    LFailed := False;
+    try
+      LCorpDec := DecodeLearnedProductionCorpus(LObj);
+    except
+      on E: EAudio do LFailed := True;
+    end;
+    Check(LFailed, 'Unknown kit cannot also claim a snare hit');
+    LObj.Arrays['drum_patterns'].Objects[0].Arrays['steps'].Arrays[1].Integers[3] := 0;
+    LObj.Arrays['drum_patterns'].Objects[0].Objects['bar_source_v1'].Int64s['end_frame'] := 5000000000;
+    LFailed := False;
+    try
+      LCorpDec := DecodeLearnedProductionCorpus(LObj);
+    except
+      on E: EAudio do LFailed := True;
+    end;
+    Check(LFailed, 'Reject a groove source with an empty frame interval');
   finally
     LObj.Free;
   end;

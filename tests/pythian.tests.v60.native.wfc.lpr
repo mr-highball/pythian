@@ -1,3 +1,9 @@
+(*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+*)
 program pythian.tests.v60.native.wfc;
 
 {$mode delphi}
@@ -152,6 +158,8 @@ begin
   LRefined := RefineProductionPlanWithPhraseSignals(16, LProf, 2026, LOpPins, LLearned, LNoOrch, False, LBreath, LClimax);
   AssertTrue(LRefined.Solved, 'Coupled RefineProductionPlanWithPhraseSignals solves cleanly');
   AssertTrue(LRefined.Bars[3].DrumPhrase = dprPocketA, 'Operator pin on bar 3 strictly preserved');
+  AssertTrue(LRefined.Bars[3].Pinned and not LRefined.Bars[7].Pinned and not LRefined.Bars[10].Pinned,
+    'Phrase requests must not reach the rhythm solver as operator locks');
   AssertTrue(LRefined.Bars[7].DrumPhrase in [dprFillLight, dprFillBig], 'Unpinned breath bar 7 natively receives turnaround drum fill');
   AssertTrue(LRefined.Bars[10].Arc = pakLift, 'Unpinned climax bar 10 natively receives arc_lift');
 
@@ -248,7 +256,7 @@ begin
     T := I / 48000.0;
     BeatPos := Frac(T * (128.0 / 60.0));
     Env := Exp(-BeatPos * 18.0);
-    LSamps[I * 2] := Single(0.75 * Env * Sin(2.0 * Pi * (55.0 + 90.0 * Exp(-BeatPos * 45.0)) * BeatPos) +
+    LSamps[I * 2] := ToFloat32(0.75 * Env * Sin(2.0 * Pi * (55.0 + 90.0 * Exp(-BeatPos * 45.0)) * BeatPos) +
                             0.25 * Exp(-Frac(BeatPos * 4.0) * 28.0) * Sin(2.0 * Pi * 6000.0 * T));
     LSamps[I * 2 + 1] := LSamps[I * 2];
   end;
@@ -291,7 +299,7 @@ begin
       LSamps[I * 2] := 0.0 { silence cell }
     else if (LCell mod 4) = 1 then
       { Pitched chord (C4+E4+G4) + non-chord lead blip (F#5) flanked by silence & noise }
-      LSamps[I * 2] := Single(
+      LSamps[I * 2] := ToFloat32(
         0.25 * Sin(2.0 * Pi * 130.81 * T) +
         0.22 * Sin(2.0 * Pi * 261.63 * T) +
         0.18 * Sin(2.0 * Pi * 329.63 * T) +
@@ -299,7 +307,7 @@ begin
         0.26 * Sin(2.0 * Pi * 739.99 * T))
     else
       { Flat broadband ambient noise -> unpitched cell (Known=False, Frames=nil) }
-      LSamps[I * 2] := Single(0.28 * LNoise);
+      LSamps[I * 2] := ToFloat32(0.28 * LNoise);
     LSamps[I * 2 + 1] := LSamps[I * 2];
   end;
   LClip := TAudioClip.Create(48000, 2, LSamps);

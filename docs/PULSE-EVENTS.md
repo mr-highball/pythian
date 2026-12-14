@@ -1,7 +1,6 @@
 # Learning from tracked pulse intervals
 
-[Home](../README.md) · [Event learning](EVENT-LEARNING.md) ·
-[Local tracking](BEAT-TRACKING.md) · [Work](WORK.md)
+[Home](../README.md) · [Event learning](EVENT-LEARNING.md) · [Local tracking](BEAT-TRACKING.md)
 
 Pulse mode connects the local tracker to the actual WFC event learner. It learns
 acoustic/duration/onset symbols from admitted recorded intervals, then reconstructs
@@ -95,7 +94,7 @@ A,A,B transition, while the actual separately trained order-2 model rejects it.
 An invalid run that resumes across an exclusion also rejects.
 
 Checked FPC 3.2.2 and 3.3.1 i386-win32 builds and focused fixtures pass. The
-[published-output checker](../tests/pythian.tests.events.output.lpr) reconstructs
+published-output checker reconstructs
 the admission/palette/model, checks report and source identities, proves a latent
 WFC path without solving, rejects excluded selected events, and independently
 compares every PCM sample with its source and edge gain. Admission replay shares

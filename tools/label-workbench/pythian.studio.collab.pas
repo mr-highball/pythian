@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.studio.collab;
 
@@ -34,9 +17,11 @@ uses
   SysUtils;
 
 type
+  EAuditionInterrupted = class(Exception);
   TCollabEventProc = reference to procedure(AE: TJSEvent);
   TCollabApiFetch = function(const AUrl, AMethod, ABody: String): TJSPromise of object;
   TCollabOpenJobProc = procedure(const AJobId: String) of object;
+  TCollabOpenAuditionProc = procedure(const ASummary: TJSObject) of object;
   TCollabToastProc = procedure(const AMsg: String; const AIsErr: Boolean) of object;
 
   { Studio Web UI Operator Control & Live Multi-Collaborator Review Center.
@@ -47,7 +32,9 @@ type
   TStudioCollabPanel = class
   private
     FFetch: TCollabApiFetch;
+    function ReadCueData(const APath, AMethod: String): TJSResponse; async;
     FOnOpenJob: TCollabOpenJobProc;
+    FOnOpenAudition: TCollabOpenAuditionProc;
     FOnToast: TCollabToastProc;
     FIsOpen: Boolean;
     FEnabled: Boolean;
@@ -87,6 +74,18 @@ type
     constructor Create(const AFetch: TCollabApiFetch;
       const AOnOpenJob: TCollabOpenJobProc;
       const AOnToast: TCollabToastProc);
+    function AuditionSummary(const AJob, AMasters: TJSObject;
+      const AJobId, AMasterId, AQuestion, AETag: String; const APart: Integer;
+      const AStartSec, AEndSec: Double): TJSObject;
+    function CheckedReference(const AJob: TJSObject;
+      const AJobId, ATarget, AETag: String; const APart: Integer): TJSObject;
+    function ResolveReference(const AJobId, ATarget: String; const APart: Integer): TJSObject; async;
+    function AuditionMatches(const AStored, ACurrent: TJSObject): Boolean;
+    function AuditionFragment(const ACue: TJSObject): String;
+    function ParseAuditionFragment(const AHash: String): TJSObject;
+    function ResolveAudition(const AJobId, AMasterId, AQuestion: String;
+      const APart: Integer; const AStartSec, AEndSec: Double): TJSObject; async;
+    property OnOpenAudition: TCollabOpenAuditionProc write FOnOpenAudition;
     procedure BindEvents;
     procedure OpenModal;
     procedure CloseModal;
@@ -98,7 +97,8 @@ implementation
 
 uses
   Math,
-  StrUtils;
+  StrUtils,
+  pythian.studio.audition;
 
 constructor TStudioCollabPanel.Create(const AFetch: TCollabApiFetch;
   const AOnOpenJob: TCollabOpenJobProc;
@@ -187,6 +187,247 @@ begin
   V := AObj[AKey];
   if isObject(V) and (not isArray(V)) then Exit(TJSObject(V));
   Result := nil;
+end;
+
+function TStudioCollabPanel.AuditionSummary(const AJob, AMasters: TJSObject;
+  const AJobId, AMasterId, AQuestion, AETag: String; const APart: Integer;
+  const AStartSec, AEndSec: Double): TJSObject;
+const
+  Names: array[0..6] of String = ('Bass', 'Harmony', 'Lead', 'Kick', 'Snare', 'Hat', 'Full mix');
+var
+  Saved, Audio, Source: TJSObject;
+  Items: TJSArray;
+  I: Integer;
+  Rate, Frames, First, Limit: Double;
+  Hash, RequestHash, Question: String;
+begin
+  { This is a projection of a finished job. Never put a source URL, session
+    token, style matrices or browser volume in the durable review. }
+  Question := Trim(AQuestion);
+  if (Question = '') or (Length(Question) > 240) then
+    raise Exception.Create('Ask one musical question in 240 characters or fewer.');
+  if (AJobId = '') or (JStr(AJob, 'job_id') <> AJobId) or
+     (JStr(AJob, 'status') <> 'completed') or (APart < 0) or (APart > 6) or
+     ((AMasterId <> '') and (APart <> 6)) then
+    raise Exception.Create('Select a completed mix or one of its six parts.');
+  Saved := JObj(AJob, 'results');
+  Audio := nil;
+  if AMasterId <> '' then
+  begin
+    Items := JArr(AMasters, 'masters');
+    if (JStr(AMasters, 'job_id') = AJobId) and (Items <> nil) then
+      for I := 0 to Items.length - 1 do
+        if JStr(TJSObject(Items[I]), 'master_id') = AMasterId then
+        begin
+          Audio := TJSObject(Items[I]);
+          Break;
+        end;
+  end
+  else if APart = 6 then
+  begin
+    Items := JArr(Saved, 'outputs');
+    if (Items <> nil) and (Items.length > 0) then Audio := TJSObject(Items[0]);
+  end
+  else
+  begin
+    Items := JArr(Saved, 'parts');
+    if (Items <> nil) and (Items.length > APart) then Audio := TJSObject(Items[APart]);
+    if JNum(Audio, 'part_index', APart) <> APart then Audio := nil;
+  end;
+  Hash := JStr(Audio, 'wav_sha256');
+  RequestHash := JStr(AJob, 'request_sha256');
+  if not IsAuditionHash(RequestHash) or not WavTagMatches(Hash, AETag) then
+    raise Exception.Create('This audio is missing or has changed. Reopen the take before sharing.');
+  Rate := JNum(Audio, 'sample_rate');
+  Frames := JNum(Audio, 'frame_count', JNum(Audio, 'frames'));
+  if (Rate < 1) or (Frames < 1) or (Rate <> Trunc(Rate)) or
+     (Frames <> Trunc(Frames)) then
+    raise Exception.Create('This take has no verified playback clock.');
+  First := 0;
+  Limit := Frames;
+  if (AStartSec <> -1) or (AEndSec <> -1) then
+  begin
+    if (AStartSec < 0) or (AEndSec <= AStartSec) or (AEndSec > (Frames + 0.5) / Rate) then
+      raise Exception.Create('Finish the loop or clear it to share the whole take.');
+    First := Round(AStartSec * Rate);
+    Limit := Round(AEndSec * Rate);
+    if (First >= Limit) or (Limit > Frames) then
+      raise Exception.Create('This phrase falls outside the saved performance.');
+  end;
+  Result := TJSObject.new;
+  Result['format'] := 'pythian.studio.audition.v1';
+  Result['job_id'] := AJobId;
+  Result['request_sha256'] := RequestHash;
+  Result['plan_sha256'] := JStr(Saved, 'plan_sha256');
+  Result['project_snapshot_sha256'] := JStr(Saved, 'project_snapshot_sha256',
+    JStr(JObj(AJob, 'request'), 'project_snapshot_sha256'));
+  Source := JObj(Saved, 'before');
+  Result['parent_job_id'] := JStr(Source, 'job_id', JStr(Saved, 'parent_job_id'));
+  Result['replay_source_job_id'] := JStr(Saved, 'replay_source_job_id');
+  Result['master_id'] := AMasterId;
+  Result['part_index'] := APart;
+  Result['part'] := Names[APart];
+  if AMasterId <> '' then Result['part'] := 'Mastered mix';
+  Result['wav_sha256'] := Hash;
+  Result['sample_rate'] := Rate;
+  Result['frame_count'] := Frames;
+  Result['start_frame'] := First;
+  Result['end_frame'] := Limit;
+  Result['question'] := Question;
+end;
+
+function TStudioCollabPanel.CheckedReference(const AJob: TJSObject;
+  const AJobId, ATarget, AETag: String; const APart: Integer): TJSObject;
+var
+  Saved: TJSObject;
+  Hash: String;
+begin
+  Result := nil;
+  if (AJobId = '') or (JStr(AJob, 'job_id') <> AJobId) or
+     (JStr(AJob, 'status') <> 'completed') then Exit;
+  Saved := JObj(AJob, 'results');
+  if (APart = 7) and (ATarget = AJobId) then
+    Result := JObj(Saved, 'original_reference')
+  else if (APart = 6) and (ATarget <> '') and (ATarget <> AJobId) then
+  begin
+    Result := JObj(Saved, 'before');
+    if JStr(Result, 'job_id') <> ATarget then Exit(nil);
+  end;
+  Hash := JStr(Result, 'wav_sha256');
+  if not WavTagMatches(Hash, AETag) then Result := nil;
+end;
+
+function TStudioCollabPanel.ResolveReference(const AJobId, ATarget: String;
+  const APart: Integer): TJSObject;
+var
+  Response: TJSResponse;
+  Job: TJSObject;
+begin
+  { The child owns both reference hashes. Verify the saved relation even
+    when the parent also appears independently in the library. }
+  Response := await(TJSResponse, FFetch('/api/studio/job?id=' + encodeURIComponent(AJobId), 'GET', ''));
+  if not Response.ok then raise Exception.Create('The selected take is unavailable.');
+  Job := TJSObject(await(JSValue, Response.json));
+  Response := await(TJSResponse, FFetch(AuditionAudioPath(ATarget, APart, ''), 'HEAD', ''));
+  if not Response.ok or not Response.headers.has('ETag') then
+    raise Exception.Create('Reference audio unavailable. The current take is unchanged.');
+  Result := CheckedReference(Job, AJobId, ATarget, Response.headers.get('ETag'), APart);
+  if Result = nil then
+    raise Exception.Create('Reference does not match this take. Playback was left alone.');
+end;
+
+function TStudioCollabPanel.AuditionMatches(const AStored, ACurrent: TJSObject): Boolean;
+var
+  Keys: TJSStringDynArray;
+  I: Integer;
+begin
+  if (AStored = nil) or (ACurrent = nil) or
+     (JStr(ACurrent, 'format') <> 'pythian.studio.audition.v1') then Exit(False);
+  Keys := TJSObject.keys(ACurrent);
+  for I := 0 to High(Keys) do
+    if TJSJSON.stringify(AStored[Keys[I]]) <> TJSJSON.stringify(ACurrent[Keys[I]]) then Exit(False);
+  Result := True;
+end;
+
+function TStudioCollabPanel.AuditionFragment(const ACue: TJSObject): String;
+begin
+  { Keep the question and identity out of HTTP requests and server logs.
+    Only a freshly verified, projected review is offered to the clipboard. }
+  Result := '#listen=' + encodeURIComponent(TJSJSON.stringify(ACue));
+end;
+
+function TStudioCollabPanel.ParseAuditionFragment(const AHash: String): TJSObject;
+var
+  Parsed: JSValue;
+  Cue: TJSObject;
+  Rate, First, Limit, Frames, Part: Double;
+
+  function SafeId(const S: String; const Optional: Boolean): Boolean;
+  var
+    I: Integer;
+  begin
+    if S = '' then Exit(Optional);
+    if Length(S) > 160 then Exit(False);
+    for I := 1 to Length(S) do
+      if not (S[I] in ['a'..'z', 'A'..'Z', '0'..'9', '_', '-']) then Exit(False);
+    Result := True;
+  end;
+
+  function Coordinate(const Key: String): Double;
+  begin
+    Result := -1;
+    if not isNumber(Cue[Key]) then Exit;
+    Result := Double(Cue[Key]);
+    if (Result < 0) or (Result > 9007199254740991.0) or
+       (Trunc(Result) <> Result) then Result := -1;
+  end;
+
+begin
+  Result := nil;
+  if (Copy(AHash, 1, 8) <> '#listen=') or (Length(AHash) > 8192) then Exit;
+  try
+    Parsed := TJSJSON.parse(decodeURIComponent(Copy(AHash, 9, Length(AHash))));
+  except
+    Exit;
+  end;
+  if not isObject(Parsed) or isNull(Parsed) or isArray(Parsed) then Exit;
+  Cue := TJSObject(Parsed);
+  if (JStr(Cue, 'format') <> 'pythian.studio.audition.v1') or
+     not SafeId(JStr(Cue, 'job_id'), False) or not SafeId(JStr(Cue, 'master_id'), True) or
+     not IsAuditionHash(JStr(Cue, 'request_sha256')) or
+     not IsAuditionHash(JStr(Cue, 'wav_sha256')) or
+     (Trim(JStr(Cue, 'question')) = '') or (Length(JStr(Cue, 'question')) > 240) then Exit;
+  Part := Coordinate('part_index');
+  Rate := Coordinate('sample_rate');
+  Frames := Coordinate('frame_count');
+  First := Coordinate('start_frame');
+  Limit := Coordinate('end_frame');
+  if (Part < 0) or (Part > 6) or ((Part <> 6) and (JStr(Cue, 'master_id') <> '')) or
+     (Rate <= 0) or (First < 0) or (Limit <= First) or (Limit > Frames) then Exit;
+  { These are still untrusted coordinates. ResolveAudition and AuditionMatches
+    recheck every field against the current job and WAV before changing Stage. }
+  Result := Cue;
+end;
+
+function TStudioCollabPanel.ReadCueData(const APath, AMethod: String): TJSResponse;
+const
+  Interrupted = 'Waiting for Studio to verify this passage.';
+begin
+  try
+    Result := await(TJSResponse, FFetch(APath, AMethod, ''));
+  except
+    raise EAuditionInterrupted.Create(Interrupted);
+  end;
+  if (Result = nil) or (Result.status >= 500) or (Result.status = 408) then
+    raise EAuditionInterrupted.Create(Interrupted);
+end;
+
+function TStudioCollabPanel.ResolveAudition(const AJobId, AMasterId, AQuestion: String;
+  const APart: Integer; const AStartSec, AEndSec: Double): TJSObject;
+var
+  Response: TJSResponse;
+  Job, Masters: TJSObject;
+  Tag: String;
+begin
+  if (AJobId = '') or (APart < 0) or (APart > 6) or
+     ((AMasterId <> '') and (APart <> 6)) then
+    raise Exception.Create('Choose a generated mix or one of its parts.');
+  Response := await(TJSResponse, ReadCueData('/api/studio/job?id=' + encodeURIComponent(AJobId), 'GET'));
+  if not Response.ok then raise Exception.Create('This take is no longer available.');
+  Job := TJSObject(await(JSValue, Response.json));
+  if JStr(Job, 'status') <> 'completed' then raise Exception.Create('Wait for the take to finish rendering.');
+  Masters := nil;
+  if AMasterId <> '' then
+  begin
+    Response := await(TJSResponse, ReadCueData('/api/studio/masters?job=' + encodeURIComponent(AJobId), 'GET'));
+    if not Response.ok then raise Exception.Create('The saved master is unavailable.');
+    Masters := TJSObject(await(JSValue, Response.json));
+  end;
+  Response := await(TJSResponse, ReadCueData(AuditionAudioPath(AJobId, APart, AMasterId), 'HEAD'));
+  if (not Response.ok) or (not Response.headers.has('ETag')) then
+    raise Exception.Create('The saved audio could not be verified.');
+  Tag := Response.headers.get('ETag');
+  Result := AuditionSummary(Job, Masters, AJobId, AMasterId, AQuestion, Tag, APart, AStartSec, AEndSec);
 end;
 
 procedure TStudioCollabPanel.SetStatusNote(const AText: String; const AIsErr: Boolean);
@@ -352,6 +593,13 @@ var
       if Assigned(FOnOpenJob) then FOnOpenJob(AJob);
     end);
   end;
+  procedure BindOpenAudition(const AButton: TJSElement; const ACue: TJSObject);
+  begin
+    Listen(AButton, 'click', procedure(AE: TJSEvent)
+    begin
+      if Assigned(FOnOpenAudition) then FOnOpenAudition(ACue);
+    end);
+  end;
   procedure BindPostComment(const AButton: TJSElement; const AInput: TJSHTMLInputElement; const ARid: String);
   begin
     Listen(AButton, 'click', procedure(AE: TJSEvent)
@@ -513,8 +761,18 @@ begin
           LBtn := document.createElement('button');
           LBtn.setAttribute('type', 'button');
           LBtn.className := 'mini-btn';
-          LBtn.textContent := 'Open in Stage';
-          BindOpenJob(LBtn, LJobId);
+          if LOp = 'audition' then
+          begin
+            LChip.textContent := JStr(LSum, 'part') + ' · ' + JStr(LSum, 'question');
+            LChip.className := 'collab-question';
+            LBtn.textContent := 'Open exact take';
+            BindOpenAudition(LBtn, LSum);
+          end
+          else
+          begin
+            LBtn.textContent := 'Open in Stage';
+            BindOpenJob(LBtn, LJobId);
+          end;
           LSumRow.appendChild(LBtn);
           LCard.appendChild(LSumRow);
         end;

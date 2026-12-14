@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.wfc.semantic.style;
 
@@ -174,6 +157,7 @@ type
       The base supplies clocks/search/pair policy; provider ControlParent supplies
       pitch bounds and token locks/preferences. Form must fit the chosen clock. }
     BaseParent: Integer;
+    TempoMode: TMusicBlendTempo;
     MasterParent: Integer;
     FormParent: Integer;
     { Explicitly combine the register bounds of positive musical parents.
@@ -259,6 +243,7 @@ type
       const AProgress: TWorkProgressCallback = nil;
       const AWork: TSemanticArchiveWork = nil);
     function CopyBlendRecipe: TSemanticBlendRecipe;
+    function BlendTempoMode: TMusicBlendTempo;
     function CopyParent(const ASide: Integer; const ARegistry: TProviderCodecRegistry = nil;
       const AAdmission: TProviderCodecAdmission = nil;
       const AProgress: TWorkProgressCallback = nil): TSemanticStyle;
@@ -672,7 +657,7 @@ begin
     end;
   end;
   AIO.MarkSection;
-  { Big Boss: only encounter-order values are serialized. The host's lexical
+  { only encounter-order values are serialized. The host's lexical
     ordering is an internal lookup index, so UTF-8/UTF-16 ordering differences
     cannot alter the archive. Zero-weight parent observations remain retained. }
   SetLength(LTables, Length(ADefinition.Providers));
@@ -959,6 +944,17 @@ begin
         AIO.Count(ARecipe.Instrumental.Parts[LIndex].EffectsParent, 1);
       ARecipe.Instrumental.Parts[LIndex].ExpressionParent :=
         AIO.Count(ARecipe.Instrumental.Parts[LIndex].ExpressionParent, 1);
+    end;
+    { Preserve the original bytes and identities of every base-clock recipe.
+      Only an explicit clock selection carries the tagged extension. }
+    if AIO.Reading then ARecipe.Instrumental.TempoMode := mbtBase;
+    if (AIO.Reading and (AIO.Position < AIO.Size)) or
+       (ARecipe.Instrumental.TempoMode <> mbtBase) then
+    begin
+      Require(AIO.Text('quarter-period.v1', 32) = 'quarter-period.v1', 'Invalid blend tempo tag');
+      ARecipe.Instrumental.TempoMode := TMusicBlendTempo(AIO.Count(
+        Ord(ARecipe.Instrumental.TempoMode), Ord(High(TMusicBlendTempo))));
+      Require(ARecipe.Instrumental.TempoMode <> mbtBase, 'Redundant blend tempo choice');
     end;
   end;
 end;
@@ -3276,6 +3272,9 @@ begin
   ADefinition.Instrumental.Options.TailFrames := MusicBlendSoundTailFrames(
     ARecipe.Instrumental.BaseParent, ARecipe.Instrumental.MasterParent,
     ARecipe.Instrumental.Parts, LTails[0], LTails[1]);
+  ADefinition.Instrumental.Options.TempoMicroseconds := MusicBlendTempo(
+    ARecipe.Instrumental.TempoMode, ARecipe.Instrumental.BaseParent, ARecipe.Providers,
+    ALeft.Instrumental.Options.TempoMicroseconds, ARight.Instrumental.Options.TempoMicroseconds);
   ADefinition.Instrumental.LabelText := ARecipe.Instrumental.LabelText;
   ADefinition.Instrumental.Origin :=
     'Experimental selective instrumental blend; actual source and operator origins remain in both parents';
@@ -3283,6 +3282,11 @@ begin
     LParents[ARecipe.Instrumental.MasterParent].Instrumental.Mix);
   ADefinition.Instrumental.Form := CopyMusicForm(
     LParents[ARecipe.Instrumental.FormParent].Instrumental.Form);
+  if (ARecipe.Instrumental.TempoMode <> mbtBase) and
+     (Length(ADefinition.Instrumental.Form) > 0) then
+    with ADefinition.Instrumental do
+      Options.MusicFrames := MusicFormFrames(Form, Options.TicksPerQuarter,
+        Options.StepTicks, Options.TempoMicroseconds, SampleRate);
   if ARecipe.Instrumental.OverrideContextBinding then
   begin
     ADefinition.Instrumental.Options.ContextBinding := ARecipe.Instrumental.ContextBinding;
@@ -3585,6 +3589,12 @@ begin
   end;
   Finish(LDefinition, ALeft, ARight, ARegistry, AAdmission, AProgress, LBuildWork);
   finally if LBuildWork <> AWork then LBuildWork.Free end;
+end;
+
+function TSemanticStyle.BlendTempoMode: TMusicBlendTempo;
+begin
+  Result := mbtBase;
+  if FKind = 3 then Result := FRecipe.Instrumental.TempoMode;
 end;
 
 function TSemanticStyle.CopyBlendRecipe: TSemanticBlendRecipe;

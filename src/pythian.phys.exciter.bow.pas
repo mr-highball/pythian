@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.exciter.bow;
 
@@ -73,6 +56,7 @@ type
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 function BowRand(var AState: Cardinal): Double; inline;
@@ -90,9 +74,9 @@ begin
   inherited Create;
   FSpec := ASpec;
   FSimRate := Max(24000, ASimRate);
-  FK := 1.0 / Double(FSimRate);
+  FK := 1.0 / ToFloat64(FSimRate);
   { Smooth physical bow arm inertia (~8 ms force/velocity transition) }
-  FForceSmoothAlpha := 1.0 - Exp(-1.0 / (0.008 * Double(FSimRate)));
+  FForceSmoothAlpha := 1.0 - Exp(-1.0 / (0.008 * ToFloat64(FSimRate)));
   FRng := ASeed xor $7F4A7C15;
   Reset;
 end;
@@ -209,7 +193,7 @@ begin
     LFric := 2.33164398 * (LDissPower * LVrel) *
       Exp(-Sqr(LDissPower * LVrel) - 0.18 * FContacts[I].RosinTemp);
     LFric := 0.30 * (FSpec.BristleStiffness * LNewZ +
-                     FSpec.BristleDamping * (LNewZ - FContacts[I].BristleZ) * Double(FSimRate)) +
+                     FSpec.BristleDamping * (LNewZ - FContacts[I].BristleZ) * ToFloat64(FSimRate)) +
              0.70 * (LSubForceN * FSpec.MuStatic * LFric);
     LFric := LFric * LRosinRough;
     LFric := Max(-1.45 * FSpec.MuStatic * LSubForceN,

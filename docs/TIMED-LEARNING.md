@@ -1,7 +1,6 @@
 # Musical timing in learned WAV generation
 
-[Home](../README.md) · [Joint archives](JOINT-ARCHIVE.md) ·
-[Output articulation](ARTICULATION.md) · [MIDI clocks](MIDI.md) · [Work](WORK.md)
+[Home](../README.md) · [Joint archives](JOINT-ARCHIVE.md) · [Output articulation](ARTICULATION.md) · [MIDI clocks](MIDI.md)
 
 ## Two timing contracts
 
@@ -82,7 +81,7 @@ the timing request, changes the model or publishes output.
 
 ## Native grid and MIDI workflow
 
-The [native timed remix tool](../tools/pythian.timed.remix.lpr) accepts a saved
+The native timed remix tool accepts a saved
 joint archive and all source WAV files:
 
 ```text
@@ -110,7 +109,7 @@ Overlapping MIDI gates use the existing maximum-envelope composition.
 The tool admits the stored paired model and activity policy without learning,
 binds source files to exact archived SHA256 identities and retains their order
 by those identities. Source order on the command line may change. The archive
-and timed tools share [one source-binding helper](../tools/pythian.tools.sources.pas);
+and timed tools share one source-binding helper;
 stored display names and provenance are never opened as paths.
 
 Granular rendering includes the requested plan length, with zero-filled

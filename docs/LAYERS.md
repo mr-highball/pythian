@@ -1,7 +1,6 @@
 # Coupled learned layers
 
-[Home](../README.md) · [Provenance](PROVENANCE.md) ·
-[Joint WAV learning](JOINT.md) · [Work](WORK.md)
+[Home](../README.md) · [Provenance](PROVENANCE.md) · [Joint WAV learning](JOINT.md)
 
 [pythian.wfc.layers](../adapters/wfc/pythian.wfc.layers.pas) exposes the reusable
 negotiated-pass mechanism used by Phanes's musical generator. A consumer can
@@ -18,7 +17,7 @@ their companion adapters.
 The [duration/stream adapter](DURATION-STREAMS.md) adds staged learned durations,
 finite key/tempo coverage and transactional future musical edits through the
 native scheduler. Its checked-target validation is accepted under the
-[changing-duration task](TODO/DONE/NS-4_layers_04.md); the contracts below retain their
+changing-duration task; the contracts below retain their
 existing fixed-plan and selective-layer scope.
 
 ## Contract
@@ -102,7 +101,7 @@ same models, ordered settings, masks, timing, seeds and solver/API versions.
 `LearnedLayersVersion = 4` identifies this API behavior; it adds no saved-format
 version or historical reader. [Saved style preferences](WAVE-STYLE.md#saved-generation-preferences)
 now retain supported settings through reload and repeated blends. General role
-controls remain under [WFC-LAYERS](history/MILESTONES-2026-10-29.md#wfc-layers).
+controls remain under WFC-LAYERS.
 
 ### Preference checkpoint — 2026-09-20
 
@@ -284,7 +283,7 @@ Listening remains unassessed; these are authored controls, not learned voice rol
 This completes fixed-plan timing support, not WFC-LAYERS as a whole. Durations
 selected during the same solve still require a cumulative-time or staged-planning
 contract. Semantic provider registration, persistence and recorded integration
-remain in [WFC-LAYERS](history/MILESTONES-2026-10-29.md#wfc-layers).
+remain in WFC-LAYERS.
 
 ### Mapped-layer checkpoint — 2026-09-20
 
@@ -368,7 +367,7 @@ resolved by the maintained partition adapter below; the later
 [duration/stream adapter](DURATION-STREAMS.md) supplies the accepted staged policy
 for generated durations and dependent context.
 
-This was a scoped prerequisite under [WFC-LAYERS](history/MILESTONES-2026-10-29.md#wfc-layers), not a
+This was a scoped prerequisite under WFC-LAYERS, not a
 blocker for uniform-grid providers, corpus work or inference. This study left
 maintained APIs unchanged. Checked FPC 3.2.2 Win64 execution is terminal with zero
 reported leaks and no authored-source warnings; existing RTL/companion warnings

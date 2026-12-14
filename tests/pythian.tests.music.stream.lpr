@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program InstrumentMusicStreamConformance;
 
@@ -27,6 +10,7 @@ program InstrumentMusicStreamConformance;
 {$H+}
 
 uses SysUtils, Math, pythian.audio, pythian.source, pythian.synth,
+  pythian.automation, pythian.oscillator,
   pythian.instrument, pythian.bus, pythian.echo, pythian.chord,
   pythian.music.stream, pythian.progress, pythian.music.controls,
   pythian.music.articulation;
@@ -45,6 +29,7 @@ type
   TProbeFactory = class(TAudioSourceFactory)
     Created: Integer;
     Destroyed: Integer;
+    Frequencies: array[0..511] of Double;
     OffCount: Integer;
     OffFrame: Integer;
     Reads: Integer;
@@ -100,6 +85,7 @@ end;
 function TProbeSource.ReadFrame(const AFrequencyHz: Double;
   out ALeft, ARight: Double): Boolean;
 begin
+  if Frames <= High(Factory.Frequencies) then Factory.Frequencies[Frames] := AFrequencyHz;
   Inc(Frames);
   Inc(Factory.Reads);
   ALeft := Sin(Frames * 0.17) * 0.1;
@@ -162,7 +148,8 @@ begin
   end;
 end;
 
-function Instrument(const AFactory: TAudioSourceFactory = nil): TInstrument;
+function Instrument(const AFactory: TAudioSourceFactory = nil;
+  const APitch: TAutomationCurve = nil; const ACutoff: TAutomationCurve = nil): TInstrument;
 var
   LZone: TInstrumentZone;
 begin
@@ -172,6 +159,8 @@ begin
   LZone.MaximumVelocity := 127;
   LZone.Voice := DefaultSynthVoice;
   LZone.Voice.SourceFactory := AFactory;
+  LZone.Voice.Automation.PitchCents := APitch;
+  LZone.Voice.Automation.CutoffHz := ACutoff;
   LZone.Voice.Envelope.AttackSeconds := 0.002;
   LZone.Voice.Envelope.DecaySeconds := 0.003;
   LZone.Voice.Envelope.SustainLevel := 0.6;
@@ -202,7 +191,9 @@ end;
 
 function Render(const ASplit: Boolean; const APull: Integer;
   const AAttackPercent: Integer = 100; const AHoldPercent: Integer = 100;
-  const AChangeInput: Boolean = False; const AKnownGatePercent: Integer = 0): TAudioSamples;
+  const AChangeInput: Boolean = False; const AKnownGatePercent: Integer = 0;
+  const ACutoff: TAutomationCurve = nil; const AControls: TMusicAttackGates = nil;
+  const ADynamics: Double = 1): TAudioSamples;
 var
   LInstrument: TInstrument;
   LGraph: TBusGraph;
@@ -217,7 +208,8 @@ var
   LGates: TMusicAttackGates;
 begin
   Result := nil;
-  LInstrument := Instrument;
+  LInstrument := Instrument(nil, nil, ACutoff);
+  LGates := Copy(AControls);
   LGraph := Graph(8000, True);
   LOptions := DefaultInstrumentStreamOptions(1600);
   LOptions.TailFrames := 400;
@@ -233,6 +225,7 @@ begin
     LProgress := LObserver.Receive;
   end;
   try
+    LStream.SetMotionDepth(0, 1, 1, ADynamics);
     SetLength(Result, 4000);
     LAt := 0;
     while LStream.State = issReady do
@@ -278,6 +271,77 @@ begin
     LGraph.Free;
     LInstrument.Free;
   end;
+end;
+
+procedure CheckPitchedProjection;
+var
+  Gate, Saved: TMusicAttackGate;
+  Percent: Integer;
+  Failed: Boolean;
+begin
+  Gate := MakeMusicAttackGate(400, 75, mgOneShot);
+  Gate.Timing.DelayFrames := 17;
+  Gate.Timing.StrumStepFrames := -3;
+  Gate.JoinPrevious := True;
+  Gate.ToneHz[0] := 880;
+  Gate.PitchCents[0] := 15;
+  Gate.PitchCents[2] := -15;
+  Saved := Gate;
+  Percent := 75;
+  ProjectPitchedSynthAttack(Gate, Percent);
+  ValidateMusicAttackGate(Gate, caAttack, Percent);
+  Check((Percent = 100) and (Gate.Mode = mgUnspecified) and
+    (Gate.GateFrames = 0) and (Gate.SpanFrames = 0) and Gate.JoinPrevious and
+    (Gate.Timing.DelayFrames = 17) and (Gate.Timing.StrumStepFrames = -3) and
+    (Gate.ToneHz[0] = 880) and (Gate.PitchCents[2] = -15),
+    'Projected production attack must keep all the performed gestures');
+  Check((Saved.Mode = mgOneShot) and (Saved.GateFrames = 300), 'Original player gate changed');
+  Gate := MakeMusicAttackGate(400, 75, mgSustained);
+  Percent := 75;
+  ProjectPitchedSynthAttack(Gate, Percent);
+  Check((Percent = 75) and (Gate.Mode = mgSustained) and (Gate.GateFrames = 300),
+    'Do not lose a sustained length edit');
+  Gate := Saved;
+  Inc(Gate.GateFrames);
+  Failed := False;
+  try
+    ProjectPitchedSynthAttack(Gate, Percent);
+  except
+    on EAudio do Failed := True;
+  end;
+  Check(Failed and (Percent = 75) and (Gate.Mode = mgOneShot), 'Do not conceal a broken physical release');
+end;
+
+procedure CheckAttackDynamics;
+var
+  LFlat, LHot, LNeutral, LHalf, LMedium, LTie, LUp: TAudioSamples;
+  I: Integer;
+  Rejected: Boolean;
+begin
+  { Fixture velocity 90. Expression 44, 67 and 89% yield 40, 60 and
+    80. Changing the expression of a hold cannot rescale the attack. }
+  LFlat := Render(True, 17, 44, 200, False, 0, nil, nil, 0);
+  LHot := Render(False, 2048, 200, 100, False, 0, nil, nil, 0);
+  LNeutral := Render(False, 173, 89);
+  LHalf := Render(True, 1, 44, 1, False, 0, nil, nil, 0.5);
+  LMedium := Render(False, 2048, 67);
+  { 46% of the fixture velocity gives 41. Half depth gives 60.5. }
+  LTie := Render(False, 17, 46, 100, False, 0, nil, nil, 0.5);
+  LUp := Render(False, 17, 68);
+  for I := 0 to High(LFlat) do
+  begin
+    Check((LFlat[I] = LNeutral[I]) and (LHot[I] = LFlat[I]),
+      'Zero depth must play velocity 80 for both soft and saturated attacks');
+    Check(LHalf[I] = LMedium[I], 'Interpolate velocity after expression, before instrument response');
+    Check(LTie[I] = LUp[I], 'Velocity ties round up on every target');
+  end;
+  Rejected := False;
+  try
+    Render(False, 1, 100, 100, False, 0, nil, nil, -0.1);
+  except
+    on EAudio do Rejected := True;
+  end;
+  Check(Rejected, 'Out-of-range dynamics accepted');
 end;
 
 procedure Continuity;
@@ -350,6 +414,7 @@ var
   LFrame: TChordFrame;
   LSamples: TAudioSamples;
   LRejected: Boolean;
+  LGates: TMusicAttackGates;
   LBefore: Int64;
 begin
   LFactory := TProbeFactory.Create;
@@ -367,9 +432,16 @@ begin
     LStream.AdmitFrame(LFrame, 320);
     while LStream.ReadSamples(173, LSamples) do ;
     LFrame[1] := Frame(caAttack)[0];
+    { The second part owns both temporary curves while the first has
+      none. Failure, cancellation and retry must release each clone. }
+    SetLength(LGates, 2);
+    LGates[1].PitchCents[0] := -20;
+    LGates[1].PitchCents[4] := 20;
+    LGates[1].ToneHz[0] := 300;
+    LGates[1].ToneHz[1] := 850;
     LBadFactory.Fail := True;
     LRejected := False;
-    try LStream.AdmitFrame(LFrame, 320);
+    try LStream.AdmitFrame(LFrame, 320, nil, nil, LGates);
     except on EAudio do LRejected := True end;
     Check(LRejected and LStream.NeedsInput and (LStream.AdmittedFrames = 320) and
       (LStream.State = issReady), 'A failed second layer preserves the musical cursor');
@@ -378,16 +450,19 @@ begin
     LBadFactory.Fail := False;
     LObserver.AbortStage := 'schedule_batch_ready';
     LRejected := False;
-    try LStream.AdmitFrame(LFrame, 320, LObserver.Receive);
+    try LStream.AdmitFrame(LFrame, 320, LObserver.Receive, nil, LGates);
     except on EAudio do LRejected := True end;
     Check(LRejected and (LStream.AdmittedFrames = 320) and (LFactory.OffCount = 0),
       'Cancelled source staging does not release the current sound');
     LObserver.AbortStage := '';
     LObserver.Reenter := True;
-    LStream.AdmitFrame(LFrame, 320, LObserver.Receive);
+    LStream.AdmitFrame(LFrame, 320, LObserver.Receive, nil, LGates);
     Check(LObserver.Rejected > 0, 'Admission callbacks cannot stop or reenter the stream');
     LObserver.Reenter := False;
     Check(LStream.ReadSamples(17, LSamples), 'Admitted audio can be pulled');
+    Check((Abs(LFactory.Frequencies[0] - MidiFrequency(60)) < 0.000001) and
+      (Abs(LBadFactory.Frequencies[0] - FrequencyWithCents(MidiFrequency(60), -20)) < 0.000001),
+      'Retry must keep both gestures local to the second part');
     LBefore := LStream.Position;
     LStream.Pause;
     Check(not LStream.ReadSamples(17, LSamples) and (LSamples = nil) and
@@ -644,8 +719,16 @@ begin
   LGraph := Graph(8000);
   LStream := TInstrumentMusicStream.Create([Binding(LInstrument, 600)], LGraph, LOptions);
   try
-    LStream.AdmitFrame(Frame(caAttack), 200, nil, LExpression);
+    LGates[0] := Default(TMusicAttackGate);
+    LGates[0].Timing.DelayFrames := 13;
+    LGates[0].PitchCents[0] := 24;
+    LGates[0].PitchCents[4] := -24;
+    LStream.AdmitFrame(Frame(caAttack), 200, nil, LExpression, LGates);
     while LStream.ReadSamples(17, LSamples) do ;
+    Check((LFactory.Reads = 187) and
+      (Abs(LFactory.Frequencies[45] - FrequencyWithCents(MidiFrequency(60), 24)) < 0.000001) and
+      (Abs(LFactory.Frequencies[135] - MidiFrequency(60)) < 0.000001),
+      'Implicit shortened gate retains onset and its own pitch clock');
     LStream.AdmitFrame(Frame(caRest), 800);
     while LStream.ReadSamples(17, LSamples) do ;
     Check((LFactory.OffFrame = 450) and (LFactory.OffCount = 1),
@@ -655,6 +738,343 @@ begin
     LGraph.Free;
     LInstrument.Free;
     LFactory.Free;
+  end;
+end;
+
+procedure CheckHeldTone;
+type
+  TMode = (hmBare, hmReference, hmObserved, hmCancel, hmLimit, hmBypass);
+var
+  LReference, LPlayed, LSplit, LBare, LCancelled, LRejected, LBypassed: TAudioSamples;
+  LChange: Double;
+  I: Integer;
+
+  function Perform(const AMode: TMode; const APull: Integer): TAudioSamples;
+  var
+    LFactory: TProbeFactory;
+    LPatch: TAutomationCurve;
+    LPoints: TAutomationPoints;
+    LVoice, LReplacement: TInstrument;
+    LGraph: TBusGraph;
+    LPlayer: TInstrumentMusicStream;
+    LOptions: TInstrumentStreamOptions;
+    LGates: TMusicAttackGates;
+    LSamples, LAudio: TAudioSamples;
+    LAt, H: Integer;
+    LObserver: TObserver;
+    LFailed: Boolean;
+
+    procedure Point(const AFrame, AOffset: Integer);
+    var
+      K: Integer;
+    begin
+      K := Length(LPoints);
+      SetLength(LPoints, K + 1);
+      LPoints[K].Frame := AFrame;
+      LPoints[K].Value := 1800 - AFrame + AOffset;
+      LPoints[K].Transition := atLinear;
+    end;
+
+    procedure Drain;
+    var
+      K: Integer;
+    begin
+      while LPlayer.ReadSamples(APull, LSamples) do
+        for K := 0 to High(LSamples) do
+        begin
+          LAudio[LAt] := LSamples[K];
+          Inc(LAt);
+        end;
+    end;
+
+  begin
+    LPoints := nil;
+    Point(0, 0);
+    if AMode = hmReference then
+    begin
+      { Note age is eight frames behind the absolute clock. }
+      Point(120, 0);
+      Point(140, -300);
+      Point(180, 0);
+      Point(220, 300);
+      Point(240, 0);
+      Point(260, 120);
+      Point(280, 0);
+      Point(320, 0);
+      Point(340, -120);
+      Point(360, 0);
+    end;
+    Point(600, 0);
+    LPatch := TAutomationCurve.Create(LPoints);
+    LFactory := TProbeFactory.Create;
+    LVoice := Instrument(LFactory, nil, LPatch);
+    LReplacement := Instrument;
+    LGraph := Graph(8000, True);
+    LOptions := DefaultInstrumentStreamOptions(472);
+    LOptions.WorkLimit := 49;
+    if AMode = hmLimit then LOptions.WorkLimit := 33;
+    LObserver := TObserver.Create;
+    LPlayer := TInstrumentMusicStream.Create([Binding(LVoice)], LGraph, LOptions);
+    try
+      if AMode = hmBypass then LPlayer.SetMotionDepth(0, 0, 1);
+      if AMode = hmObserved then
+      begin
+        LFailed := False;
+        try LPlayer.SetMotionDepth(0, 0, 1.01);
+        except on EAudio do LFailed := True end;
+        Check(LFailed, 'Invalid pitch depth accepted');
+      end;
+      SetLength(LAudio, 944);
+      LAt := 0;
+      SetLength(LGates, 1);
+      LGates[0].Timing.DelayFrames := 8;
+      LPlayer.AdmitFrame(Frame(caAttack), 128, nil, nil, LGates);
+      Drain;
+      LPlayer.SetBindingTarget(0, LReplacement, 0);
+      for H := 0 to 1 do
+      begin
+        LGates[0] := Default(TMusicAttackGate);
+        if H = 0 then
+        begin
+          LGates[0].ToneHz[0] := 225;
+          LGates[0].ToneHz[1] := 300;
+          LGates[0].ToneHz[2] := 375;
+        end
+        else
+        begin
+          LGates[0].ToneHz[0] := 330;
+          LGates[0].ToneHz[2] := 270;
+        end;
+        if AMode in [hmCancel, hmLimit] then
+        begin
+          if AMode = hmCancel then LObserver.AbortStage := 'schedule_batch_ready';
+          LFailed := False;
+          try LPlayer.AdmitFrame(Frame(caHold), 120, LObserver.Receive, nil, LGates);
+          except on EAudio do LFailed := True end;
+          Check(LFailed and LPlayer.NeedsInput and (LPlayer.AdmittedFrames = 128 + H * 120),
+            'Cancelled or over-budget hold must leave the gate and cursor unchanged');
+        end;
+        if AMode in [hmObserved, hmBypass] then
+          LPlayer.AdmitFrame(Frame(caHold), 120, nil, nil, LGates)
+        else LPlayer.AdmitFrame(Frame(caHold), 120);
+        LGates[0] := Default(TMusicAttackGate);
+        Drain;
+      end;
+      LPlayer.AdmitFrame(Frame(caRest), 104);
+      Drain;
+      Check((LAt = 944) and (LFactory.Created = 1) and (LFactory.OffCount = 1) and
+        (LFactory.OffFrame = 360), 'Held tone restarted or lost the original instrument');
+      Result := LAudio;
+    finally
+      LPlayer.Free;
+      LObserver.Free;
+      LGraph.Free;
+      LReplacement.Free;
+      LVoice.Free;
+      LFactory.Free;
+      LPatch.Free;
+    end;
+  end;
+
+begin
+  LReference := Perform(hmReference, 2048);
+  LPlayed := Perform(hmObserved, 1);
+  LSplit := Perform(hmObserved, 17);
+  LBare := Perform(hmBare, 2048);
+  LCancelled := Perform(hmCancel, 17);
+  LRejected := Perform(hmLimit, 1);
+  LBypassed := Perform(hmBypass, 17);
+  LChange := 0;
+  for I := 0 to High(LReference) do
+  begin
+    Check(Abs(LReference[I] - LPlayed[I]) < 0.000001,
+      'Held sweep lost its patch or time at sample ' + IntToStr(I));
+    Check(LPlayed[I] = LSplit[I], 'Held sweep depends on pull size');
+    Check(LBypassed[I] = LBare[I], 'Zero depth changed the original held sweep');
+    Check((LCancelled[I] = LBare[I]) and (LRejected[I] = LBare[I]),
+      'Rejected hold changed later playback');
+    if I < 256 then Check(LBare[I] = LPlayed[I], 'Hold changed the preceding attack');
+    LChange := LChange + Abs(LPlayed[I] - LBare[I]);
+  end;
+  Check(LChange > 0.01, 'No response to measured holds');
+end;
+
+procedure CheckToneMotion;
+var
+  LBase, LReference: TAutomationCurve;
+  LPoints: TAutomationPoints;
+  LGates: TMusicAttackGates;
+  LWave, LPulls, LExpected, LNeutral, LSingle, LFlat: TAudioSamples;
+  I: Integer;
+  LChange: Double;
+
+  procedure Point(const AIndex, AFrame, ACutoff: Integer);
+  begin
+    LPoints[AIndex].Frame := AFrame;
+    LPoints[AIndex].Value := ACutoff;
+    LPoints[AIndex].Transition := atLinear;
+  end;
+
+begin
+  { The patch sweeps down at 1 Hz/frame. The two observations sit
+    25% below and above their mean. The missing middle third and
+    all later holds must retain the patch's own sweep. }
+  SetLength(LPoints, 2);
+  Point(0, 0, 1800);
+  Point(1, 600, 1200);
+  LBase := TAutomationCurve.Create(LPoints);
+  LReference := nil;
+  try
+    SetLength(LPoints, 7);
+    Point(0, 0, 1500);
+    Point(1, 53, 1447);
+    Point(2, 106, 1694);
+    Point(3, 213, 1587);
+    Point(4, 266, 1834);
+    Point(5, 320, 1480);
+    Point(6, 600, 1200);
+    LReference := TAutomationCurve.Create(LPoints);
+    LNeutral := Render(True, 2048, 100, 100, False, 0, LBase);
+    LExpected := Render(True, 17, 100, 100, False, 0, LReference);
+    SetLength(LGates, 1);
+    LGates[0].ToneHz[0] := 225;
+    LSingle := Render(True, 2048, 100, 100, False, 0, LBase, LGates);
+    LGates[0].ToneHz[2] := 225;
+    LFlat := Render(True, 2048, 100, 100, False, 0, LBase, LGates);
+    LGates[0].ToneHz[2] := 375;
+    LWave := Render(True, 1, 100, 100, False, 0, LBase, LGates);
+    LPulls := Render(True, 2048, 100, 100, False, 0, LBase, LGates);
+    LChange := 0;
+    for I := 0 to High(LWave) do
+    begin
+      Check((LSingle[I] = LNeutral[I]) and (LFlat[I] = LNeutral[I]),
+        'A single or flat observation must leave the patch alone');
+      Check(Abs(LWave[I] - LExpected[I]) < 0.000001,
+        'Measured and authored sweeps disagree at sample ' + IntToStr(I));
+      Check(LWave[I] = LPulls[I], 'Tone motion depends on pull size');
+      LChange := LChange + Abs(LWave[I] - LNeutral[I]);
+    end;
+    Check(LChange > 0.01, 'Tone curve never reached the filter');
+  finally
+    LReference.Free;
+    LBase.Free;
+  end;
+end;
+
+procedure CheckOffsetLayers;
+var
+  LBase, LComposed, LNext: TAutomationCurve;
+  LOffsets: TAutomationPoints;
+  LRejected: Boolean;
+begin
+  SetLength(LOffsets, 2);
+  LOffsets[0].Frame := 0;
+  LOffsets[0].Value := 2;
+  LOffsets[0].Transition := atLinear;
+  LOffsets[1].Frame := 8;
+  LOffsets[1].Value := -2;
+  LOffsets[1].Transition := atHold;
+  LBase := TAutomationCurve.CreateWithOffsets(nil, LOffsets);
+  LComposed := nil;
+  try
+    Check((LBase.Kind = akPoints) and (LBase.Depth = 1) and (LBase.ValueAt(4) = 0),
+      'Standalone offsets need only one point curve');
+    LComposed := TAutomationCurve.CreateWithOffsets(LBase, LOffsets);
+    LOffsets[0].Value := 0;
+    FreeAndNil(LBase);
+    LBase := LComposed.Clone;
+    FreeAndNil(LComposed);
+    Check((LBase.Depth = 2) and (LBase.Minimum = -4) and (LBase.Maximum = 4) and
+      (LBase.ValueAt(2) = 2) and (LBase.ValueAt(9) = -4),
+      'Offset clone retains independent points and combined bounds');
+    LOffsets[0].Value := MaximumAutomationMagnitude;
+    LRejected := False;
+    try LComposed := TAutomationCurve.CreateWithOffsets(LBase, LOffsets);
+    except on EAudio do LRejected := True end;
+    Check(LRejected, 'Combined bounds must be checked');
+    LOffsets[0].Value := 1;
+    while LBase.Depth < MaximumAutomationDepth do
+    begin
+      LNext := TAutomationCurve.CreateWithOffsets(LBase, LOffsets);
+      LBase.Free;
+      LBase := LNext;
+    end;
+    LRejected := False;
+    try LComposed := TAutomationCurve.CreateWithOffsets(LBase, LOffsets);
+    except on EAudio do LRejected := True end;
+    Check(LRejected and (LBase.ValueAt(0) = MaximumAutomationDepth + 2),
+      'Offset depth rejection leaves the source intact');
+  finally
+    LComposed.Free;
+    LBase.Free;
+  end;
+end;
+
+procedure CheckPitchMotion(const AKnown: Boolean; const APull: Integer;
+  const ADepth: Double = 1.0);
+const
+  Onset = 17;
+  Interval = 220;
+  Span = 500;
+var
+  Factory: TProbeFactory;
+  Authored: TAutomationCurve;
+  Definition: TInstrument;
+  Mixer: TBusGraph;
+  Player: TInstrumentMusicStream;
+  Options: TInstrumentStreamOptions;
+  Wave: TAudioSamples;
+  Gates: TMusicAttackGates;
+  Motion: TMusicPitchCurve;
+  I, Duration: Integer;
+  Expected, Cents: Double;
+begin
+  Factory := TProbeFactory.Create;
+  Authored := TAutomationCurve.CreateLfo(61, alsSine);
+  Definition := Instrument(Factory, Authored);
+  Mixer := Graph(8000);
+  Options := DefaultInstrumentStreamOptions(Span + 100);
+  Player := TInstrumentMusicStream.Create([Binding(Definition)], Mixer, Options);
+  try
+    Player.SetMotionDepth(0, 1, ADepth);
+    Motion[0] := -20;
+    Motion[1] := 14;
+    Motion[2] := 22;
+    Motion[3] := -9;
+    Motion[4] := -7;
+    SetLength(Gates, 1);
+    if AKnown then
+      Gates[0] := MakeMusicAttackGate(Span, 100, mgSustained);
+    Gates[0].Timing.DelayFrames := Onset;
+    Gates[0].PitchCents := Motion;
+    Player.AdmitFrame(Frame(caAttack), Interval, nil, nil, Gates);
+    Gates[0] := Default(TMusicAttackGate);
+    while Player.ReadSamples(APull, Wave) do Continue;
+    Player.AdmitFrame(Frame(caHold), Span - Interval);
+    while Player.ReadSamples(APull, Wave) do Continue;
+    Player.AdmitFrame(Frame(caRest), 100);
+    while Player.ReadSamples(APull, Wave) do Continue;
+    Check(Factory.Created = 1, 'A pitch gesture restarted the instrument');
+    Check(Factory.OffFrame = Span - Onset, 'Pitch automation moved the performed release');
+    if AKnown then Duration := Span
+    else Duration := Interval - Onset;
+    for I := 0 to Span - Onset - 1 do
+    begin
+      Cents := Authored.ValueAt(I);
+      if AKnown or (I * 10 <= 9 * Duration) then
+        Cents := Cents + ADepth * 100 * MusicPitchOffset(Motion, I / Duration)
+      else if I < Duration then
+        Cents := Cents + ADepth * Motion[4] * (Duration - I) / (Duration - (Duration * 9 div 10 + 1));
+      Expected := FrequencyWithCents(MidiFrequency(60), Cents);
+      Check(Abs(Factory.Frequencies[I] - Expected) < 0.000001,
+        'Lost the authored or measured pitch at frame ' + IntToStr(I));
+    end;
+  finally
+    Player.Free;
+    Mixer.Free;
+    Definition.Free;
+    Authored.Free;
+    Factory.Free;
   end;
 end;
 
@@ -678,7 +1098,17 @@ end;
 
 begin
   KnownArticulation;
+  CheckOffsetLayers;
+  CheckToneMotion;
+  CheckHeldTone;
+  CheckPitchMotion(True, 1);
+  CheckPitchMotion(True, 17, 0);
+  CheckPitchMotion(False, 17, 0.5);
+  CheckPitchMotion(False, 17);
+  CheckPitchMotion(False, 2048);
   MultiOutput;
+  CheckPitchedProjection;
+  CheckAttackDynamics;
   Continuity;
   OneShots;
   AdmissionAndControl;

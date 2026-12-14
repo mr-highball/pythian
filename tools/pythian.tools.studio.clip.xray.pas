@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.clip.xray;
 
@@ -65,6 +48,8 @@ uses
   pythian.wave.read,
   pythian.music.observations,
   pythian.music.proposal,
+  pythian.music.backing, pythian.music.connections,
+  pythian.tools.studio.style.json,
   pythian.acoustic.profile,
   pythian.wfc.style.learner,
   pythian.tools.path,
@@ -429,7 +414,7 @@ begin
           LStartSecVal := ABody.Floats['start_sec'];
           Need((not IsNan(LStartSecVal)) and (not IsInfinite(LStartSecVal)) and (LStartSecVal >= 0.0),
             'start_sec must be a non-negative finite number');
-          LStartFrame := Round(LStartSecVal * Double(LSr));
+          LStartFrame := Round(LStartSecVal * ToFloat64(LSr));
         end
         else
           LStartFrame := 0;
@@ -441,7 +426,7 @@ begin
           LEndSecVal := ABody.Floats['end_sec'];
           Need((not IsNan(LEndSecVal)) and (not IsInfinite(LEndSecVal)) and (LEndSecVal > 0.0),
             'end_sec must be a positive finite number');
-          LEndFrame := Min(LReader.FrameCount, Round(LEndSecVal * Double(LSr)));
+          LEndFrame := Min(LReader.FrameCount, Round(LEndSecVal * ToFloat64(LSr)));
         end
         else
           LEndFrame := 0;
@@ -530,6 +515,8 @@ begin
           end;
           LWinGrids[W] := ProposeMusicalGrid(LWinMeasured[W], LSr,
             LWinClips[W].FrameCount, LTempoUs, LBestCh);
+          MeasureBackingPerformance(LWinClips[W], LWinGrids[W]);
+          LWinGrids[W].LeadConnections := MeasureLeadConnections(LWinClips[W], LWinGrids[W]);
           LExpectedBars := Length(LWinGrids[W].Frames) div 8;
           if LExpectedBars > 0 then
           begin
@@ -539,7 +526,7 @@ begin
           end;
           LWinProds[W] := LearnProductionCorpusFromGrid(LWinGrids[W], LWinProfiles[W],
             'clip-xray', LWinBarTempos[W], LTempoUs, LWinBarFx[W]);
-          LWinWeights[W] := Max(0.1, Double(LWinClips[W].FrameCount) / Double(LSr));
+          LWinWeights[W] := Max(0.1, ToFloat64(LWinClips[W].FrameCount) / ToFloat64(LSr));
         end;
 
         LBlendedProfile := BlendAcousticProfiles(LWinProfiles, LWinWeights);
@@ -579,7 +566,7 @@ begin
               LHarmSumSq := LHarmSumSq + LHarmS * LHarmS;
               LPercSumSq := LPercSumSq + LPercS * LPercS;
               LBinIdx := Min(LBins - 1,
-                Integer(((LWinStart + Round(LHpssF * (Double(LSr) / LHarmClips[W].SampleRate))) * LBins) div LTotalFrames));
+                Integer(((LWinStart + Round(LHpssF * (ToFloat64(LSr) / LHarmClips[W].SampleRate))) * LBins) div LTotalFrames));
               LBinHarmSq[LBinIdx] := LBinHarmSq[LBinIdx] + LHarmS * LHarmS;
               LBinPercSq[LBinIdx] := LBinPercSq[LBinIdx] + LPercS * LPercS;
               Inc(LBinHpssCnt[LBinIdx]);
@@ -674,8 +661,8 @@ begin
           Result.Add('channels', LCh);
           Result.Add('start_frame', LStartFrame);
           Result.Add('end_frame', LEndFrame);
-          Result.Add('duration_ms', Round((Double(LTotalFrames) * 1000.0) / LSr));
-          Result.Add('duration_sec', Round2(Double(LTotalFrames) / LSr));
+          Result.Add('duration_ms', Round((ToFloat64(LTotalFrames) * 1000.0) / LSr));
+          Result.Add('duration_sec', Round2(ToFloat64(LTotalFrames) / LSr));
           Result.Add('forced_tempo_bpm', LForcedBpm);
 
           LBarsArr := TJSONArray.Create;
@@ -692,8 +679,8 @@ begin
             begin
               if B <= High(LWinGrids[W].BarDiagnostics) then
               begin
-                LBarStartMs := LWinStartMs[W] + (Double(LWinGrids[W].BarDiagnostics[B].StartFrame) * 1000.0) / LSr;
-                LBarEndMs := LWinStartMs[W] + (Double(LWinGrids[W].BarDiagnostics[B].EndFrame) * 1000.0) / LSr;
+                LBarStartMs := LWinStartMs[W] + (ToFloat64(LWinGrids[W].BarDiagnostics[B].StartFrame) * 1000.0) / LSr;
+                LBarEndMs := LWinStartMs[W] + (ToFloat64(LWinGrids[W].BarDiagnostics[B].EndFrame) * 1000.0) / LSr;
                 LLocalBpm := LWinGrids[W].BarDiagnostics[B].LocalBpm;
                 LBeatConf := LWinGrids[W].BarDiagnostics[B].BeatConfidence;
                 LChordConf := LWinGrids[W].BarDiagnostics[B].ChordConfidence;
@@ -781,6 +768,10 @@ begin
                 else
                   LStepObj.Add('origin', 'unknown');
                 LStepObj.Add('bass', LBassMidi);
+                if (LCellIdx < Length(LWinGrids[W].LowBandLevels)) and
+                   (LWinGrids[W].LowBandLevels[LCellIdx] > 0) then
+                  LStepObj.Add('low_band_dbfs', Round2(20 * Log10(
+                    LWinGrids[W].LowBandLevels[LCellIdx] / 1000000)));
                 if (LCellIdx < Length(LWinGrids[W].Frames)) and (Length(LWinGrids[W].Frames[LCellIdx]) >= 1) then
                   LStepObj.Add('bass_act', Ord(LWinGrids[W].Frames[LCellIdx][0].Action))
                 else
@@ -807,6 +798,13 @@ begin
                   LStepObj.Add('snare', 0);
                   LStepObj.Add('hat', 0);
                 end;
+                if B <= High(LWinGrids[W].BarDiagnostics) then
+                  with LWinGrids[W].BarDiagnostics[B].UpperAttacks[LStep] do
+                    if Frame > 0 then
+                    begin
+                      LStepObj.Add('upper_attack_ms', Round(LWinStartMs[W] + 1000.0 * Frame / LSr));
+                      LStepObj.Add('hat_from_attack', ProposedHat);
+                    end;
                 LStepsArr.Add(LStepObj);
               end;
 
@@ -968,6 +966,7 @@ begin
             LPatObj.Add('kick', LKickA);
             LPatObj.Add('snare', LSnareA);
             LPatObj.Add('hat', LHatA);
+            AddLearnedPitchedSteps(LPatObj, LBlendedProd.DrumPatterns[I]);
             LPatsArr.Add(LPatObj);
           end;
           Result.Add('drum_patterns', LPatsArr);

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 program pythian_tests_context_admission;
@@ -370,6 +353,63 @@ begin
   end;
 end;
 
+procedure WindowTempoChecks;
+var
+  LVotes: TTempoWindowVotes;
+  LRejected: Boolean;
+
+  procedure SetVote(const AIndex, APeriod: Integer; const ASeconds,
+    AConfidence: Double; const AInfluence: Integer = 1);
+  begin
+    LVotes[AIndex].MicrosecondsPerQuarter := APeriod;
+    LVotes[AIndex].Seconds := ASeconds;
+    LVotes[AIndex].Confidence := AConfidence;
+    LVotes[AIndex].Influence := AInfluence;
+  end;
+
+begin
+  Check(ConsensusTempoMicroseconds([]) = 0, 'Empty vote has no measured tempo');
+  SetLength(LVotes, 4);
+  SetVote(0, 597015, 30, 0.0559);
+  SetVote(1, 556845, 30, 0.0478);
+  SetVote(2, 780234, 30, 0.2202);
+  SetVote(3, 780234, 30, 0.2518);
+  Check(ConsensusTempoMicroseconds(LVotes) = 780234,
+    'Two stronger windows outweigh the same time at a faster pulse');
+  SetLength(LVotes, 2);
+  SetVote(0, 500000, 24, 0.6);
+  SetVote(1, 750000, 24, 0.8);
+  Check(ConsensusTempoMicroseconds(LVotes) = 750000,
+    'Eight confident bars can outweigh twelve in equal time');
+  SetVote(0, 500000, 16, 1, 2);
+  SetVote(1, 750000, 40, 1);
+  Check(ConsensusTempoMicroseconds(LVotes) = 750000, 'Apply influence only once');
+  LVotes[0].Seconds := 24;
+  Check(ConsensusTempoMicroseconds(LVotes) = 500000, 'Retain playlist influence');
+  SetVote(0, 500000, 24, 0.8);
+  SetVote(1, 530000, 12, 0.8);
+  Check(ConsensusTempoMicroseconds(LVotes) = 510000, 'Weight nearby periods by duration');
+  SetLength(LVotes, 3);
+  SetVote(0, 500000, 20, 1);
+  SetVote(1, 560000, 22, 1);
+  SetVote(2, 530000, 30, 1, 0);
+  Check(ConsensusTempoMicroseconds(LVotes) = 560000, 'Excluded center cannot bridge tempos');
+  LVotes[1].Seconds := 0;
+  Check(ConsensusTempoMicroseconds(LVotes) = 500000, 'No vote for absent time');
+  LVotes[0].Confidence := -0.01;
+  LRejected := False;
+  try
+    ConsensusTempoMicroseconds(LVotes);
+  except
+    on EAudio do
+    begin
+      LRejected := True;
+    end;
+  end;
+  Check(LRejected, 'Out-of-range tempo confidence must fail');
+  WriteLn('PASS window tempo consensus');
+end;
+
 procedure TempoChecks;
 var
   LFeatures: TAudioFeatures;
@@ -515,6 +555,7 @@ begin
   try
     Run;
     PhaseChecks;
+    WindowTempoChecks;
     TempoChecks;
     if (ParamCount = 2) and (ParamStr(1) = 'local-keys') then
     begin

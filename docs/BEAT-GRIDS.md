@@ -1,7 +1,6 @@
 # Beat-grid candidates from WAV onsets
 
-[Home](../README.md) · [Onsets](ONSETS.md) · [Recorded events](EVENT-LEARNING.md) ·
-[Explicit timing](TIMED-LEARNING.md) · [Work](WORK.md)
+[Home](../README.md) · [Onsets](ONSETS.md) · [Recorded events](EVENT-LEARNING.md) · [Explicit timing](TIMED-LEARNING.md)
 
 For changing tempo, the separate [local tracker](BEAT-TRACKING.md) now combines
 window candidates and retains explicit source-onset adjustments.
@@ -176,8 +175,8 @@ accuracy result. Reports: `build/corpus/pixel-beats.json` and `opening-beats.jso
 
 FPC 3.2.2 and 3.3.1 i386-win32 compile/run the fixture, laboratory and inspection
 smoke. Final logs: `build/beat-3.2.2-checked.log` and
-`build/beat-3.3.1-checked.log`. Replay, rejection and inspection evidence is in
-the work record. The normal build includes these focused checks. No fresh full
+`build/beat-3.3.1-checked.log`. The normal build includes the replay, rejection
+and inspection checks. No fresh full
 suite or source package is claimed; preceding ZIPs contain the earlier 45-core-unit
 event checkpoint.
 

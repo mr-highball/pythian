@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 program pythian_tests_music_observations;
@@ -28,8 +11,8 @@ program pythian_tests_music_observations;
 uses SysUtils, Math, pythian.audio, pythian.progress, pythian.music.observations,
   pythian.tonal, pythian.pitch.track, pythian.pitch.regions,
   pythian.music.sound, pythian.music.proposal, pythian.music.proposal.codec,
-  pythian.hash, pythian.chord,
-  pythian.synth, pythian.automation;
+  pythian.hash, pythian.chord, pythian.music.articulation,
+  pythian.synth, pythian.automation, pythian.music.connections;
 
 type
   ECancelled = class(Exception);
@@ -174,6 +157,452 @@ begin
     except on E: EAudio do LFailed := True end;
     Check(LFailed, 'Existing automation is not silently overridden');
   finally LCurve.Free end;
+end;
+
+procedure RunLeadConnections;
+const
+  CStep = 2400;
+  CRate = 8000;
+var
+  LGrid, LCopy: TProposedMusicalGrid;
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LPhase: Double;
+  I, J, LNote: Integer;
+
+  function Measure: TLeadConnections;
+  begin
+    LClip := TAudioClip.Create(CRate, 2, LSamples);
+    try
+      Result := MeasureLeadConnections(LClip, LGrid);
+    finally
+      LClip.Free;
+    end;
+  end;
+begin
+  LGrid := Default(TProposedMusicalGrid);
+  LGrid.SampleRate := CRate;
+  SetLength(LGrid.Frames, 3);
+  SetLength(LGrid.CellOffsets, 4);
+  SetLength(LGrid.Known, 3);
+  SetLength(LGrid.LeadGestures, 3);
+  for I := 0 to 2 do
+  begin
+    LGrid.Known[I] := True;
+    LGrid.CellOffsets[I+1] := (I+1) * CStep;
+    SetLength(LGrid.Frames[I], 3);
+    LGrid.Frames[I][2].Action := caAttack;
+    SetLength(LGrid.Frames[I][2].Tones, 1);
+    LGrid.Frames[I][2].Tones[0].Pitch := 57 + I * 2;
+    with LGrid.LeadGestures[I] do
+    begin
+      SubCount := 1;
+      ExprFlags := CLgfMoving;
+      for J := 0 to 2 do Touches[J].ToneHz[1] := 450;
+    end;
+  end;
+  with LGrid.LeadGestures[1] do
+  begin
+    SubCount := 3;
+    SubDelta1 := 2;
+    SubDelta2 := 1;
+    Touches[1].EntryPermille := 250;
+  end;
+  SetLength(LSamples, 6 * CStep);
+  LPhase := 0;
+  for I := 0 to 3 * CStep - 1 do
+  begin
+    if I < CStep then LNote := 0
+    else if I < CStep + 600 then LNote := 2
+    else if I < CStep + 1600 then LNote := 4
+    else if I < 2 * CStep then LNote := 3
+    else LNote := 4;
+    LPhase := LPhase + 2 * Pi * 220 * Power(2, LNote / 12) / CRate;
+    LSamples[2*I] := 0.1 * Sin(LPhase);
+    LSamples[2*I+1] := -LSamples[2*I];
+  end;
+  LGrid.LeadConnections := Measure;
+  Check((LGrid.LeadConnections[0] = 0) and
+    (LGrid.LeadConnections[1] = CLgfConnectionMask) and
+    (LGrid.LeadConnections[2] = CLgfJoinFirst), 'Opposed channels lost a smooth transition');
+  LCopy := CopyProposedMusicalGrid(LGrid);
+  LCopy.LeadConnections[1] := 0;
+  Check(LGrid.LeadConnections[1] = CLgfConnectionMask, 'Connection evidence was aliased');
+  LGrid.Known[0] := False;
+  Check(Measure[1] = (CLgfJoinSecond or CLgfJoinThird), 'Connected through an unknown step');
+  LGrid.Known[0] := True;
+  LGrid.Frames[0][2].Action := caRest;
+  Check(Measure[1] = (CLgfJoinSecond or CLgfJoinThird), 'Connected over a rest');
+  LGrid.Frames[0][2].Action := caAttack;
+  LGrid.Frames[0][2].Tones[0].Pitch := 54;
+  Check(Measure[1] = (CLgfJoinSecond or CLgfJoinThird), 'Joined a wide leap');
+  LGrid.Frames[0][2].Tones[0].Pitch := 59;
+  Check(Measure[1] = (CLgfJoinSecond or CLgfJoinThird), 'Joined a repeated pitch');
+  LGrid.Frames[0][2].Tones[0].Pitch := 57;
+  LGrid.LeadGestures[1].Touches[1].ToneHz[1] := 0;
+  Check(Measure[1] = CLgfJoinFirst, 'Missing pitched support was ignored');
+  LGrid.LeadGestures[1].Touches[1].ToneHz[1] := 450;
+  LGrid.LeadGestures[1].SubOffsetQ := 1;
+  Check((Measure[1] = 0) and (Measure[2] = 0), 'Connected over a delayed entry');
+  LGrid.LeadGestures[1].SubOffsetQ := 0;
+  for I := CStep + 600 to CStep + 639 do
+    LSamples[2*I] := LSamples[2*I] + 0.12 * Sin(2 * Pi * 3200 * I / CRate);
+  Check(Measure[1] = (CLgfJoinFirst or CLgfJoinThird), 'Missed a pick at the measured inner entry');
+  for I := 2 * (2*CStep - 90) to 4*CStep - 1 do LSamples[I] := 0;
+  Check(Measure[2] = 0, 'Connected through a silent gap');
+end;
+
+procedure RunLeadJoins;
+const
+  CRate = 24000;
+  CStep = CRate * 32 div 100;
+var
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LObs: TMusicalObservations;
+  I: Integer;
+
+  procedure CheckJoin(const ACount: Integer;
+    const AMixA, AMixB, AHarmA, AHarmB: Double;
+    const AFlags: Byte; const ALabel: String);
+  var
+    J, LOffset: Integer;
+    LGrid: TProposedMusicalGrid;
+  begin
+    { Control the pitch and attack evidence independently. Keep the
+      measured analysis windows, energy and feature alignment. }
+    for J := 0 to High(LObs.Features) do
+    begin
+      LOffset := (LObs.Features[J].StartFrame +
+        LObs.AnalysisOptions.HopFrames div 2) mod CStep;
+      LObs.MovingMidi[J] := 52 + 2 * ((ACount * LOffset) div CStep);
+      if LOffset < CStep div 2 then
+      begin
+        LObs.Features[J].Flux := AMixA;
+        LObs.HarmonicFeatures[J].Flux := AHarmA;
+      end
+      else
+      begin
+        LObs.Features[J].Flux := AMixB;
+        LObs.HarmonicFeatures[J].Flux := AHarmB;
+      end;
+    end;
+    LGrid := ProposeMusicalGrid(LObs, CRate, LClip.FrameCount, 640000);
+    with LGrid.LeadGestures[1] do
+    begin
+      Check((SubCount = ACount) and (SubDelta1 = 2), ALabel + ' lost its interval');
+      Check((ExprFlags and (CLgfBend or CLgfLegato)) = AFlags,
+        ALabel + ' unexpected expression ' + IntToStr(ExprFlags));
+    end;
+  end;
+
+  procedure CheckPitchShape(const AShift: Integer; const AGap, AFlat: Boolean);
+  var
+    J, B, D, LAt: Integer;
+    LGrid: TProposedMusicalGrid;
+  begin
+    for J := 0 to High(LObs.Features) do
+    begin
+      LAt := LObs.Features[J].StartFrame + LObs.Features[J].ValidFrames div 2;
+      B := (LAt mod CStep) * 5 div CStep;
+      D := AShift;
+      if not AFlat then Inc(D, (2 - Abs(2 - B)) * 20);
+      LObs.MovingMidi[J] := 52;
+      with LObs.MovingSpectra[J] do
+      begin
+        CenterFrame := LAt;
+        CenterHz := 460;
+        Power := 1;
+        PitchHz := 440 * Math.Power(2, (52 - 69 + D * 0.01) / 12);
+        if AGap and (B = 2) then PitchHz := 0;
+      end;
+    end;
+    LGrid := ProposeMusicalGrid(LObs, CRate, LClip.FrameCount, 640000);
+    with LGrid.LeadGestures[1] do
+    begin
+      Check(SubCount = 1, 'Small pitch motion created an extra note');
+      if AGap or AFlat then
+        Check(not HasMusicPitchMotion(Touches[0].PitchCents), 'Gap or tuning invented a bend')
+      else
+        Check((Touches[0].PitchCents[0] = -16) and (Touches[0].PitchCents[1] = 4) and
+          (Touches[0].PitchCents[2] = 24) and (Touches[0].PitchCents[3] = 4) and
+          (Touches[0].PitchCents[4] = -16), 'Pitch shape changed with tuning');
+    end;
+  end;
+
+  procedure CheckTiming(const ACount: Integer; const ACompeting: Boolean);
+  var
+    J, LOffset: Integer;
+    LGrid: TProposedMusicalGrid;
+  begin
+    for J := 0 to High(LObs.Features) do
+    begin
+      LOffset := (LObs.Features[J].StartFrame + LObs.Features[J].ValidFrames div 2) mod CStep;
+      if ACount = 2 then
+      begin
+        if LOffset < CStep * 3 div 5 then LObs.MovingMidi[J] := 52
+        else LObs.MovingMidi[J] := 54;
+      end
+      else if LOffset < CStep div 4 then LObs.MovingMidi[J] := 52
+      else if LOffset < CStep * 7 div 10 then LObs.MovingMidi[J] := 54
+      else LObs.MovingMidi[J] := 52;
+      if ACompeting and (LOffset >= CStep div 4) and
+        (LOffset < CStep div 4 + LObs.AnalysisOptions.HopFrames) then
+        LObs.MovingMidi[J] := 59;
+    end;
+    LGrid := ProposeMusicalGrid(LObs, CRate, LClip.FrameCount, 640000);
+    with LGrid.LeadGestures[1] do
+    begin
+      Check(SubCount = ACount, 'Shifted entry changed the note count');
+      Check(Touches[0].EntryPermille = 0, 'Moved the downbeat');
+      if ACount = 2 then Check(Abs(Integer(Touches[1].EntryPermille) - 600) <= 17,
+        'Pair did not keep its late second attack')
+      else
+      begin
+        if ACompeting then
+          Check(Touches[1].EntryPermille = 0, 'Guessed through a competing pitch')
+        else
+          Check(Abs(Integer(Touches[1].EntryPermille) - 250) <= 17, 'Lost early second attack');
+        Check((SubDelta2 = 0) and (Abs(Integer(Touches[2].EntryPermille) - 700) <= 17),
+          'Returning pitch lost its own timing');
+      end;
+    end;
+  end;
+
+  procedure CheckEarlyAccent(const ARepeatOnly: Boolean);
+  var
+    J, LCenter, LOffset, LInner: Integer;
+    LGrid: TProposedMusicalGrid;
+  begin
+    CheckTiming(3, False);
+    { The second note starts a quarter of the way through the cell.
+      Its bright onset lies before an evenly divided triplet would play it.
+      Two feature hops may point at the same measured FFT. }
+    LInner := 0;
+    for J := 0 to High(LObs.Features) do
+    begin
+      LCenter := LObs.Features[J].StartFrame + LObs.Features[J].ValidFrames div 2;
+      LOffset := LCenter - CStep;
+      with LObs.MovingSpectra[J] do
+      begin
+        Power := 0;
+        if (LOffset < 0) or (LOffset >= CStep) then Continue;
+        CenterFrame := LCenter;
+        CenterHz := 360;
+        Power := 4;
+        if LObs.MovingMidi[J] <> 54 then Continue;
+        Inc(LInner);
+        case LInner of
+          1, 2:
+            begin
+              CenterFrame := CStep + 29 * CStep div 100;
+              CenterHz := 940;
+              Power := 16;
+            end;
+          3:
+            begin
+              CenterFrame := CStep + 39 * CStep div 100;
+              CenterHz := 440;
+              if ARepeatOnly then Power := 0;
+            end;
+        else
+          Power := 0;
+        end;
+      end;
+    end;
+    Check(LInner >= 3, 'Missing middle feature hops');
+    LGrid := ProposeMusicalGrid(LObs, CRate, LClip.FrameCount, 640000);
+    with LGrid.LeadGestures[1] do
+    begin
+      Check((SubCount = 3) and (Touches[1].EntryPermille > 0), 'Lost shifted triplet');
+      if ARepeatOnly then
+        Check((Touches[0].AccentPercent = 0) and (Touches[1].AccentPercent = 0) and
+          (Touches[2].AccentPercent = 0), 'Repeated spectrum invented a measured accent')
+      else
+      begin
+        Check((Touches[1].ToneHz[0] = 840) and (Touches[1].ToneHz[1] = 0),
+          'A shifted attack used the grid clock or counted a spectrum twice');
+        Check((Touches[0].AccentPercent = 84) and (Touches[1].AccentPercent = 132) and
+          (Touches[2].AccentPercent = 84), 'Accent depends on repeated feature hops');
+      end;
+    end;
+  end;
+
+  procedure CheckTriplet(const AFirst, ASecond, AThird: Double;
+    const AFlags: Byte; const AGap: Boolean = False);
+  var
+    J, K, LOffset, LThird: Integer;
+    LGrid: TProposedMusicalGrid;
+  begin
+    for J := 0 to High(LObs.Features) do
+    begin
+      LOffset := (LObs.Features[J].StartFrame +
+        LObs.AnalysisOptions.HopFrames div 2) mod CStep;
+      LThird := (3 * LOffset) div CStep;
+      LObs.MovingMidi[J] := 52 + 2 * LThird;
+      LObs.MovingSpectra[J].CenterFrame := LObs.Features[J].StartFrame +
+        LObs.AnalysisOptions.HopFrames div 2;
+      LObs.MovingSpectra[J].CenterHz := 320 + 240 * LThird;
+      LObs.MovingSpectra[J].Power := Sqr(2 + LThird);
+      if AGap and (LThird = 1) then LObs.MovingSpectra[J].Power := 0;
+      case LThird of
+        0: LObs.Features[J].Flux := AFirst;
+        1: LObs.Features[J].Flux := ASecond;
+        2: LObs.Features[J].Flux := AThird;
+      end;
+      if AGap and (LThird = 1) then
+      begin
+        LObs.Features[J].Rms := 0;
+        LObs.Features[J].Silent := True;
+        for K := 0 to 11 do LObs.Features[J].Chroma[K] := 0;
+      end;
+    end;
+    LGrid := ProposeMusicalGrid(LObs, CRate, LClip.FrameCount, 640000);
+    with LGrid.LeadGestures[1] do
+    begin
+      Check((SubCount = 3) and (SubDelta1 = 2) and (SubDelta2 = 4), 'Triplet notes changed');
+      if AGap then
+        Check((Touches[1].EntryPermille = 0) and (Touches[2].EntryPermille = 0) and
+          (Touches[0].AccentPercent = 0) and (Touches[1].ToneHz[1] = 0) and
+          (Touches[2].AccentPercent = 0), 'Gap invented an accent or a tone')
+      else
+        Check((Touches[0].ToneHz[1] = 320) and (Touches[1].ToneHz[1] = 560) and
+          (Touches[2].ToneHz[1] = 800) and (Touches[0].AccentPercent = 67) and
+          (Touches[1].AccentPercent = 100) and (Touches[2].AccentPercent = 133),
+          'Measured harmonic energy should govern the triplet');
+      Check((ExprFlags and (CLgfLegato or CLgfJoinSecond or CLgfJoinThird)) = AFlags,
+        'Unexpected triplet joins ' + IntToStr(ExprFlags) + ', expected ' + IntToStr(AFlags));
+    end;
+  end;
+
+begin
+  SetLength(LSamples, CStep * 5);
+  for I := 0 to High(LSamples) do
+    LSamples[I] := 0.22 * Sin(2 * Pi * 165 * I / CRate);
+  LClip := TAudioClip.Create(CRate, 1, LSamples);
+  try
+    LObs := MeasureMusicalObservations(LClip);
+    Check(LObs.HasSeparatedFeatures and (Length(LObs.MovingMidi) > 0),
+      'Missing separated lead measurements');
+    LObs.PercussiveRatio := 0.3;  { Exercise the separated feature path. }
+    CheckJoin(2, 0.40, 0.18, 0.12, 0.12, CLgfLegato, 'Soft continuation');
+    CheckJoin(2, 0.40, 0.18, 0.22, 0.08, CLgfLegato or CLgfBend, 'Rising candidate');
+    CheckJoin(2, 0.24, 0.24, 0.73, 0.12, 0, 'Second pick');
+    CheckJoin(2, 0.00, 0.00, 0.73, 0.12, 0, 'No attack evidence');
+    CheckTriplet(0.40, 0.18, 0.18, CLgfLegato);
+    CheckTriplet(0.40, 0.18, 0.40, CLgfJoinSecond);
+    CheckTriplet(0.18, 0.40, 0.18, CLgfJoinThird);
+    CheckTriplet(0.00, 0.00, 0.00, 0);
+    CheckJoin(3, 0.40, 0.18, 0.12, 0.12, 0, 'Middle note still picked');
+    CheckJoin(3, 0.24, 0.24, 0.73, 0.12, 0, 'Picked triplet');
+    LObs.PercussiveRatio := 0.0;
+    CheckJoin(2, 0.40, 0.18, 0.12, 0.12, CLgfLegato or CLgfBend, 'Full-band fallback');
+    CheckJoin(2, 0.24, 0.24, 0.73, 0.12, 0, 'Full-band re-attack');
+    CheckPitchShape(0, False, False);
+    CheckPitchShape(-23, False, False);
+    CheckPitchShape(-23, True, False);
+    CheckPitchShape(17, False, True);
+    CheckTiming(2, False);
+    CheckTiming(3, False);
+    CheckTiming(3, True);
+    CheckEarlyAccent(False);
+    CheckEarlyAccent(True);
+    CheckTriplet(0.40, 0.18, 0.18, 0, True);
+  finally
+    LClip.Free;
+  end;
+end;
+
+procedure RunUpperAttacks;
+const
+  CRate = 32000;
+  CStep = CRate div 4;
+var
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LObs: TMusicalObservations;
+  LBase, LGrid: TProposedMusicalGrid;
+  LStrength: TEnvelopeSeries;
+  LRejected: Boolean;
+  I, K, LState, LFound: Integer;
+  LTime, LAge, LSignal, LNoise, LPrev, LGain: Double;
+begin
+  SetLength(LSamples, CStep * 10);
+  LState := 39;
+  LPrev := 0.0;
+  for I := 0 to High(LSamples) do
+  begin
+    LTime := I / CRate;
+    K := I div CStep;
+    LAge := (I mod CStep) / CRate;
+    { Sustained clipped harmonics and a continuous bright floor. }
+    LSignal := 0.14 * (2.0 / (1.0 + Exp(-6.0 * Sin(2 * Pi * 220 * LTime))) - 1.0) +
+      0.04 * Sin(2 * Pi * 330 * LTime);
+    LState := (LState * 16807) mod 65537;
+    LNoise := LState / 32768.0 - 1.0;
+    LGain := 0.016;
+    if K in [2, 4, 9] then
+      LGain := LGain + 0.19 * Exp(-LAge * 17.0);
+    LSamples[I] := LSignal + LGain * (LNoise - LPrev);
+    LPrev := LNoise;
+  end;
+  LClip := TAudioClip.Create(CRate, 1, LSamples);
+  try
+    LObs := MeasureMusicalObservations(LClip);
+    Check((Length(LObs.UpperAttacks) = Length(LObs.Features)) and
+      LObs.HasSeparatedFeatures, 'Missing full-rate percussion measurements');
+    LFound := 0;
+    for I := 0 to High(LObs.UpperAttacks) do
+      if LObs.UpperAttacks[I] > 0 then
+      begin
+        Inc(LFound);
+        K := Round((LObs.Features[I].StartFrame +
+          LObs.AnalysisOptions.WindowFrames div 2) / CStep);
+        Check(K in [2, 4, 9], 'Sustained sound created an upper attack');
+      end;
+    Check(LFound = 3, 'Expected two early rises and a separate late one');
+
+    { Remove the separated high-band cue to isolate the second path.
+      The isolated rise at step 9 lacks local support. }
+    for I := 0 to High(LObs.Features) do
+      LObs.PercussiveBands[2].PositiveFlux[I] := 0.0;
+    LStrength := LObs.UpperAttacks;
+    LObs.UpperAttacks := nil;
+    LBase := ProposeMusicalGrid(LObs, CRate, LClip.FrameCount, 500000);
+    LObs.UpperAttacks := LStrength;
+    LGrid := ProposeMusicalGrid(LObs, CRate, LClip.FrameCount, 500000);
+    Check(Length(LGrid.Drums) = 10, 'Upper attack fixture clock');
+    Check((Length(LGrid.BarDiagnostics) = 1) and
+      LGrid.BarDiagnostics[0].UpperAttacks[2].ProposedHat and
+      (Abs(LGrid.BarDiagnostics[0].UpperAttacks[2].Frame - 2 * CStep) < CRate div 40),
+      'Diagnostic points to the recorded rise, relative to the measured window');
+    Check((LGrid.BarDiagnostics[0].UpperAttacks[3].Frame = 0) and
+      (LBase.BarDiagnostics[0].UpperAttacks[2].Frame = 0),
+      'No diagnostic without a measured rise');
+    for I := 0 to High(LGrid.Drums) do
+    begin
+      Check(LBase.Drums[I][2] = 0, 'Invented high stroke without evidence');
+      Check((LGrid.Drums[I][2] > 0) = (I in [2, 4]),
+        'Wrong supported stroke at step ' + IntToStr(I));
+      Check((LBase.Drums[I][0] = LGrid.Drums[I][0]) and
+        (LBase.Drums[I][1] = LGrid.Drums[I][1]), 'Changed kick or snare');
+    end;
+    LObs.UpperAttacks[0] := 1.1;
+    LRejected := False;
+    try
+      LGrid := ProposeMusicalGrid(LObs, CRate, LClip.FrameCount, 500000);
+    except on E: EAudio do LRejected := True end;
+    Check(LRejected, 'Out-of-range rise was accepted');
+    SetLength(LObs.UpperAttacks, 1);
+    LObs.UpperAttacks[0] := 0.0;
+    LRejected := False;
+    try
+      LGrid := ProposeMusicalGrid(LObs, CRate, LClip.FrameCount, 500000);
+    except on E: EAudio do LRejected := True end;
+    Check(LRejected, 'Truncated upper attack timeline was accepted');
+  finally
+    LClip.Free;
+  end;
 end;
 
 procedure Run;
@@ -327,6 +756,7 @@ begin
     Check((Length(LMeasured.ChannelPitches) = 1) and
       (Length(LMeasured.ChannelPitches[0]) = 0), 'Very short audio keeps spectral evidence without inventing pitches');
     Check(Length(LMeasured.Features) = 1, 'Very short spectral window retained');
+    Check(Length(LMeasured.UpperAttacks) = 0, 'Low-rate source has no measured upper range');
   finally
     LClip.Free;
   end;
@@ -353,6 +783,9 @@ end;
 
 begin
   RunSound;
+  RunLeadJoins;
+  RunLeadConnections;
+  RunUpperAttacks;
   Run;
   WriteLn('PASS musical observations: ', GChecks, ' checks');
 end.

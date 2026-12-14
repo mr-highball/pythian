@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.drum.analog;
 
@@ -33,6 +16,13 @@ uses
   pythian.phys.drum.types;
 
 type
+  TAnalogTomState = record
+    Re: Double;
+    Im: Double;
+    DampedCos: Double;
+    DampedSin: Double;
+  end;
+
   { Pure-Pascal Wave Digital Filter / Circuit-Level Analog Drum Machine Engine
     for pcAnalog808:
       - Energy-conserving coupled-form bridged-T kick resonator (sweeps cleanly
@@ -64,6 +54,10 @@ type
     FSnareNoiseEnv: Double;
     FSnareHpIn, FSnareHpOut, FSnareLpOut: Double;
 
+    { Each tom keeps its own resonator and bypasses the snare noise circuit. }
+    FToms: array[TPhysicalTom] of TAnalogTomState;
+    FActiveToms: set of TPhysicalTom;
+
     { 6-Oscillator Schmitt Metallic Hat + Choke circuit state }
     FMetalPhases: array[0..5] of Double;
     FMetalInc: array[0..5] of Double;
@@ -88,6 +82,7 @@ type
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 const
@@ -108,7 +103,7 @@ begin
   FRngState := FRngState xor (FRngState shl 13);
   FRngState := FRngState xor (FRngState shr 17);
   FRngState := FRngState xor (FRngState shl 5);
-  Result := (Double(FRngState and $00FFFFFF) / Double($00800000)) - 1.0;
+  Result := (ToFloat64(FRngState and $00FFFFFF) / ToFloat64($00800000)) - 1.0;
 end;
 
 constructor TWdfAnalogDrumKit.Create(const ASimRate: Integer;
@@ -116,10 +111,13 @@ constructor TWdfAnalogDrumKit.Create(const ASimRate: Integer;
 var
   I: Integer;
   LTuneK, LTuneS, LDrift: Double;
+  LTom: TPhysicalTom;
+  LAngle: Double;
+  LDamp: Double;
 begin
   inherited Create;
   FSimRate := Max(24000, ASimRate);
-  FDt := 1.0 / Double(FSimRate);
+  FDt := 1.0 / ToFloat64(FSimRate);
   FRig := ARig;
   FRngState := ASeed xor $80800808;
   if FRngState = 0 then FRngState := $80808081;
@@ -135,23 +133,39 @@ begin
   FSnareF1 := 182.0 * LTuneS;
   FSnareF2 := 334.0 * LTuneS;
 
+  LDamp := Exp(-(9.5 + 14.0 * FRig.SnareDamp01) * FDt);
+  for LTom := Low(TPhysicalTom) to High(TPhysicalTom) do
+  begin
+    LAngle := 2.0 * Pi * PhysicalTomBaseHz[LTom] * LTuneS * FDt;
+    FToms[LTom].DampedCos := LDamp * Cos(LAngle);
+    FToms[LTom].DampedSin := LDamp * Sin(LAngle);
+  end;
+
   for I := 0 to 5 do
   begin
     LDrift := 1.0 + 0.004 * NextNoise;
     FMetalInc[I] := (CMetalOscHz[I] * LDrift * (0.96 + 0.14 * ARig.HatBrightness01)) * FDt;
-    FMetalPhases[I] := Double(I) * 0.17;
+    FMetalPhases[I] := ToFloat64(I) * 0.17;
   end;
 
   Reset;
 end;
 
 procedure TWdfAnalogDrumKit.Reset;
+var
+  LTom: TPhysicalTom;
 begin
   FKickRe := 1.0; FKickIm := 0.0;
   FKickAmpEnv := 0.0; FKickTrigEnv := 0.0;
   FKickPitchEnv := 0.0; FKickClickEnv := 0.0;
   FSn1Re := 0.0; FSn1Im := 0.0; FSn2Re := 0.0; FSn2Im := 0.0;
   FSnareNoiseEnv := 0.0; FSnareHpIn := 0.0; FSnareHpOut := 0.0; FSnareLpOut := 0.0;
+  FActiveToms := [];
+  for LTom := Low(TPhysicalTom) to High(TPhysicalTom) do
+  begin
+    FToms[LTom].Re := 0.0;
+    FToms[LTom].Im := 0.0;
+  end;
   FHatVcaEnv := 0.0; FHatDecayRate := 35.0;
   FHatBp1 := 0.0; FHatBp2 := 0.0;
   FHatHp1In := 0.0; FHatHp1Out := 0.0;
@@ -162,6 +176,7 @@ end;
 procedure TWdfAnalogDrumKit.TriggerStrike(const AEvent: TDrumStrikeEvent);
 var
   V, LNorm: Double;
+  LTom: TPhysicalTom;
 begin
   V := Max(0.08, Min(1.0, AEvent.EffectiveVelocity01));
   case AEvent.Piece of
@@ -193,6 +208,13 @@ begin
       FSn2Im := FSn2Im * 0.25;
       FSnareNoiseEnv := Min(1.15, FSnareNoiseEnv * 0.20 + V * (0.68 + 0.52 * FRig.SnareWireMix01));
     end;
+    pkTom:
+    begin
+      LTom := PhysicalTomForNote(AEvent.MidiNote);
+      FToms[LTom].Re := FToms[LTom].Re * 0.25 + 0.62 * V;
+      FToms[LTom].Im := FToms[LTom].Im * 0.25;
+      Include(FActiveToms, LTom);
+    end;
     pkClosedHat:
     begin
       FHatVcaEnv := V * 0.92;
@@ -217,6 +239,7 @@ end;
 procedure TWdfAnalogDrumKit.StepSamples(out AKick, ASnare, AHat: Double);
 var
   I: Integer;
+  LTom: TPhysicalTom;
   LKOmega, LC, LS, LNewRe, LNewIm, LDamp, LN, LSnHp, LMetal, LW0, LF, LCb: Double;
 begin
   { 1) Phase-continuous coupled-form Bridged-T 808 Kick }
@@ -262,8 +285,20 @@ begin
   LDamp := Exp(-2.0 * Pi * 1150.0 * FDt);
   LSnHp := LDamp * (FSnareHpOut + FSnareLpOut - FSnareHpIn);
   FSnareHpIn := FSnareLpOut; FSnareHpOut := LSnHp;
-  ASnare := (FSn1Im * 0.92 + FSn2Im * 0.56 + LSnHp * FSnareNoiseEnv * 2.45);
+  ASnare := (FSn1Im * 0.92 + FSn2Im * 0.56 + LSnHp * FSnareNoiseEnv * 1.65);
   FSnareNoiseEnv := FSnareNoiseEnv * Exp(-(12.0 + 13.0 * FRig.SnareWireTension01) * FDt);
+  if FActiveToms <> [] then
+    for LTom := Low(TPhysicalTom) to High(TPhysicalTom) do
+      if LTom in FActiveToms then
+      begin
+        LNewRe := FToms[LTom].DampedCos * FToms[LTom].Re - FToms[LTom].DampedSin * FToms[LTom].Im;
+        LNewIm := FToms[LTom].DampedSin * FToms[LTom].Re + FToms[LTom].DampedCos * FToms[LTom].Im;
+        FToms[LTom].Re := LNewRe;
+        FToms[LTom].Im := LNewIm;
+        ASnare := ASnare + LNewIm;
+        if Sqr(LNewRe) + Sqr(LNewIm) < 1e-16 then
+          Exclude(FActiveToms, LTom);
+      end;
   ASnare := 0.86 * AnalogSat(ASnare * (1.12 + 0.30 * FRig.BusGlue01));
 
   { 3) 6-Oscillator Schmitt-Trigger Metallic Hat + Cowbell (rate-invariant HPF!) }

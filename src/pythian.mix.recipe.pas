@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.mix.recipe;
 
@@ -72,9 +55,48 @@ function CreateDualClassStemMixGraph(const ARecipe: TStemMixRecipe;
   const ACleanParts: TPartMixRecipes; const ASampleRate: Integer;
   out ACleanBusOffset, AStemBusOffset, AMasterBus: Integer): TBusGraph;
 
+{ Mix a separately rendered stereo performance into its stem and the master
+  at the original block levels. Source and outputs start at the same frame. }
+procedure AccumulateStemBlocks(const ASamples: array of Single;
+  var AStem, AMaster: array of Single; const ABlockStart, ABlockLength: array of Int64;
+  const ABlockGain: array of Single; const ACount: Integer;
+  const ALevel, AMasterScale: Double);
+
 implementation
 
 uses pythian.audio, pythian.effects, pythian.effects.studio;
+
+procedure AccumulateStemBlocks(const ASamples: array of Single;
+  var AStem, AMaster: array of Single; const ABlockStart, ABlockLength: array of Int64;
+  const ABlockGain: array of Single; const ACount: Integer;
+  const ALevel, AMasterScale: Double);
+var
+  I: Integer;
+  J, LStart, LEnd: SizeInt;
+  LGain, LSample: Double;
+begin
+  if (ACount < 0) or (ACount > Length(ABlockStart)) or (ACount > Length(ABlockLength)) or
+     (ACount > Length(ABlockGain)) then
+    raise EAudio.Create('Missing stem block levels or clock');
+  LEnd := 0;
+  for I := 0 to ACount - 1 do
+  begin
+    if (ABlockStart[I] <> LEnd div 2) or (ABlockLength[I] <= 0) or
+       (ABlockLength[I] > (Length(ASamples) - LEnd) div 2) or
+       (ABlockLength[I] > (Length(AStem) - LEnd) div 2) or
+       (ABlockLength[I] > (Length(AMaster) - LEnd) div 2) then
+      raise EAudio.Create('Invalid stem block clock');
+    LStart := LEnd;
+    Inc(LEnd, SizeInt(ABlockLength[I]) * 2);
+    LGain := ToFloat64(ABlockGain[I]) * ALevel;
+    for J := LStart to LEnd - 1 do
+    begin
+      LSample := ToFloat64(ASamples[J]) * LGain;
+      AStem[J] := AStem[J] + ToFloat32(LSample);
+      AMaster[J] := AMaster[J] + ToFloat32(LSample * AMasterScale);
+    end;
+  end;
+end;
 
 function OutputLimiterSettings(const ARecipe: TStemMixRecipe): TCatalogEffectSettings;
 var

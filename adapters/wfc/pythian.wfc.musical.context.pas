@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.wfc.musical.context;
@@ -77,7 +60,7 @@ function BindMusicalContextTokens(const ATokens: TWfcModelTokens;
   const AAllRoles: Boolean = False;
   const AProgress: TWorkProgressCallback = nil): TVoiceMasks;
 
-{ Big Boss: declare this musical provider in the primary negotiated voice graph.
+{ declare this musical provider in the primary negotiated voice graph.
   The source and H/R/selected roles then share one future window and frontier.
   Reuses BindMusicalContextTokens for musical semantics; WFC owns composition,
   solving and independent proof. Models remain borrowed and immutable. }
@@ -117,7 +100,7 @@ procedure BuildChordRhythmQuotientModelsFromSamples(
 
 implementation
 
-uses Classes, SysUtils, pythian.audio, wfc_music_sequence, wfc_music_ensemble, wfc_music_ensemble_graph;
+uses Classes, Types, SysUtils, pythian.audio, wfc_music_sequence, wfc_music_ensemble, wfc_music_ensemble_graph;
 
 function TokenAllowed(const AMasks: TVoiceMasks; const AProvider, ACell: Integer;
   const AToken: String): Boolean;

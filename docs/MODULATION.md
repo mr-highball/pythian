@@ -1,6 +1,6 @@
 # Automation, additive synthesis and modulation
 
-[Home](../README.md) · [DSP](DSP.md) · [Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [DSP](DSP.md) · [Provenance](PROVENANCE.md)
 
 ## Immutable frame curves
 
@@ -104,8 +104,8 @@ freeing definitions, and duration/work rejection. The authored instrument render
 16 notes / 20 layers / 91728 frames; a MIDI audition of the recorded-style second
 blend renders five notes / 19845 frames. Both WAVs match across all three targets.
 The stable core workflow passes, six preceding ADSR WAVs retain their hashes, and
-the rebuilt WFC saved-timbre path retains exact WAV/MIDI/preview output. Evidence:
-`build/gate-envelope-{stable,trunk,win64}/` and the [work record](WORK.md).
+the rebuilt WFC saved-timbre path retains exact WAV/MIDI/preview output. Evidence
+is retained under `build/gate-envelope-{stable,trunk,win64}/`.
 
 ## Measured amplitude envelopes
 
@@ -326,7 +326,7 @@ samples within the vibrato section and zero elsewhere;
 the revised peak is 0.124268. After hearing the bound before/after pair, the
 user said the revised vibrato "seems better on the after." This selects the
 narrower demo setting for this audition; it does not judge the remaining
-processing and routing cases. No processing-quality criterion or task credit closes.
+processing and routing cases. No processing-quality criterion or broader acceptance closes.
 
 ### Earlier additive/FM checkpoint
 

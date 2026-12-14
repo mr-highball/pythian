@@ -1,8 +1,6 @@
 # Layered musical context and reusable style
 
-[Home](../README.md) · [Architecture](ARCHITECTURE.md) ·
-[Coupled passes](LAYERS.md) · [Independent voices](INDEPENDENT-VOICES.md) ·
-[Work](WORK.md)
+[Home](../README.md) · [Architecture](ARCHITECTURE.md) · [Coupled passes](LAYERS.md) · [Independent voices](INDEPENDENT-VOICES.md)
 
 ## Accepted direction and priority
 
@@ -18,21 +16,15 @@ WFC. This implementation boundary does not make learned WFC generation,
 granular provider control or blend/reblend optional full-product outcomes.
 
 Keep audio/musical vocabularies, provider codecs, source clocks, uncertainty,
-recording evidence and sound realization here. A reproduced domain-independent
-WFC contract failure follows the
-[separate-repository/new-branch procedure](TASKFLOW.MD#cross-repository-wfc-gaps),
-with the user informed before upstream edits; do not modify this checkout's
-dependency source. The [current audit](CODEBASE-ASSESSMENT.md#wfc-boundary-audit)
-found no demonstrated generic WFC defect, so no branch or dependency change
-was needed. Caller-provider extension and recorded integration remain owned by
-[accepted providers_01](TODO/DONE/NS-4_providers_01.md) and
-[integration_01](TODO/RETIRED/2026-10-29/NS-4_integration_01.md), rather than duplicate upstream work.
+recording evidence and sound realization here. The WFC dependency owns generic
+constraint solving. Caller-defined providers and audio integration live in
+Pythian's adapter.
 
 The public scope is **any caller-defined style within declared support**.
 The initial chillwave, stoner rock and lofi preferences are internal regression
 inputs, never required profile names, classifiers or release prerequisites.
 Unknown or unsupported traits remain explicit. The
-[current delivery sequence](REBALANCE-2026-09-29.md#delivery-order) separates
+current delivery sequence separates
 bounded one-recording usefulness from complete many-hour and new-caller
 acceptance; later full-provider requirements remain required.
 
@@ -196,7 +188,7 @@ This extends the existing architecture through the following open requirements:
   probes. An explicit local swap radius now admits sustained passages within the
   same work budget. The [paired study](WAV-STUDIES.md#journal-sustained-checkpoint)
   exposes repeated short-window use and reduced effective diversity despite lower
-  seam mismatch. [Continuation work](history/MILESTONES-2026-10-29.md#wav-04-continuation) therefore
+  seam mismatch. Continuation work therefore
   remains linked to musical acceptance. Sustained phrase quality and independently reusable semantic providers
   remain open; matching token names alone cannot make
   different palettes mergeable. Source-grain shares do not measure perceptual blend.
@@ -287,7 +279,7 @@ semantic schema registration, model migration and scoped recompilation across
 resolutions remain planned. Runtime [token preferences](LAYERS.md#generation-preferences)
 and [saved preference derivations](WAVE-STYLE.md#saved-generation-preferences) are
 implemented; general semantic role controls remain under
-[WFC-LAYERS](history/MILESTONES-2026-10-29.md#wfc-layers).
+WFC-LAYERS.
 Declared uniform grids and [fixed unequal partitions](LAYERS.md#fixed-time-partitions)
 support explicit start-tick and whole-cell relationships between unequal pass
 scopes. Durations selected during a solve and source-to-musical-time admission
@@ -370,13 +362,13 @@ palettes or treating arbitrary generated output as verified training evidence
 is not a supported merge method. Weighted source learning is implemented for the
 current onset, intensity, pitch and duration capabilities, including repeated
 derivations. General model composition remains under
-[WFC-STYLE](history/MILESTONES-2026-10-29.md#wfc-style). The generic
+WFC-STYLE. The generic
 [layer API](LAYERS.md#generation-preferences) now supports positive per-token
 generation multipliers, owned session edits and selective regeneration without
 altering training counts. [Saved preferences](WAVE-STYLE.md#saved-generation-preferences)
 retain supported provider settings through reload and repeated blends. General
-semantic role controls remain under [WFC-LAYERS](history/MILESTONES-2026-10-29.md#wfc-layers), and
-broader recorded/consumer acceptance under [integration](history/MILESTONES-2026-10-29.md#wav-04-integration).
+semantic role controls remain under WFC-LAYERS, and
+broader recorded/consumer acceptance under integration.
 Historical format readers are not a roadmap milestone;
 superseded development artifacts are regenerated under the project format policy.
 Do not assume repeated blends are associative or order-independent unless the
@@ -395,10 +387,10 @@ defined policy and evidence prove it.
 | Reusable saved learning | Current styles retain context, weighted onset/intensity/pitch/duration models, independently selected measured envelopes and saved spectral trajectories, supported joint constraints and repeated-blend lineage | Admitted learned voice roles and changing-pitch timbre, phrase/section dimensions and semantic provider composition |
 | Rendering modularity | Native sources, envelopes, modulation, effects and buses; [public performance API](PERFORMANCE.md) provides owned providers, typed locks and detached timed plans | Broader admitted layered outputs without inferring unsupported WAV voices |
 
-The [current north stars and active backlog](MILESTONES.md#north-star-assessment)
-own these remaining outcomes. Musical inference belongs to NS-3, composition and
-control to NS-4, and many-recording style quality/structure to NS-5; none is
-completed by an authored accompaniment example. Cross-contract normalization
+These remaining outcomes have separate scopes. Musical inference, composition
+and control, and many-recording style quality and structure each require their
+own evidence. None is established by an authored accompaniment example.
+Cross-contract normalization
 means explicit vocabulary and musical-time mapping, not retaining obsolete file
 format readers. Saved evolution and measured-envelope mechanisms are implemented;
 their automatic recorded admission and listening acceptance remain separate.
@@ -479,7 +471,7 @@ modeled level and independent envelopes remain separate controls. Paired role
 edits preserve unrelated audio and MIDI. Stationary-only styles retain their
 existing amplitude behavior; mixed trajectory/static styles explicitly normalize
 both kinds of source. This is not perceptual loudness matching.
-[WAV-03-TIMBRE](history/MILESTONES-2026-10-29.md#wav-03-timbre) retains the recorded-quality and
+WAV-03-TIMBRE retains the recorded-quality and
 changing-pitch gates. Declared-region evaluation is independent of phrase
 admission; automatic event assignment depends on it. No general mixture ownership
 or listening acceptance is supplied by saved control isolation.

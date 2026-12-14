@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.music.decisions;
 
@@ -38,6 +21,13 @@ const
     performed attack expression separately from the model's logical tokens. }
   MusicDecisionExpressionVersion = 2;
   MusicDecisionGateVersion = 3;
+  MusicDecisionJoinVersion = 4;
+  MusicDecisionToneVersion = 5;
+  MusicDecisionPitchVersion = 6;
+  { Same layout as v6. A single-note hold can update timbre without
+    supplying a second pick, new pitch motion or release timing. }
+  MusicDecisionHeldToneVersion = 7;
+  MusicDecisionTimingVersion = 8;
   MaximumMusicDecisionCells = 256;
   MaximumMusicArticulationCells = 512;
   MaximumMusicDecisionParts = 12;
@@ -150,6 +140,20 @@ function TryArticulateMusicDecisions(const AChunks: TMusicDecisionChunks;
   const AEndOfMusic: Boolean; var AResult: TMusicDecisionChunk;
   const AProgress: TWorkProgressCallback = nil): Boolean;
 
+type
+  TMusicLengthEdit = record
+    Shortened: Int64;
+    PeakCells: Integer;
+  end;
+
+{ Bound the release of each selected part in an already performed journal.
+  100 keeps existing gates. Shorter limits apply to a complete attack and its
+  holds, never prolong a prior release and never move a delayed strum. The
+  borrowed sink must discard partial output if the operation fails. }
+function LimitPerformedNoteLengths(const AReader: TMusicDecisionReader;
+  const ALimits: array of Integer; const ASink: TMusicDecisionSink;
+  const AProgress: TWorkProgressCallback = nil): TMusicLengthEdit;
+
 implementation
 
 uses SysUtils, pythian.binary, pythian.time, pythian.stream.bytes;
@@ -201,6 +205,7 @@ var
   LCaps: TChordCapacities;
   LPrevious: TChordFrame;
   LNoteEnds: TMusicGateEnds;
+  LTiming: TMusicMicroTiming;
   LFrameAt: Int64;
   I, J: Integer;
   procedure CheckFrame(const AFrame: TChordFrame);
@@ -215,7 +220,7 @@ var
   end;
 begin
   Need((AChunk.Version >= MusicDecisionVersion) and
-    (AChunk.Version <= MusicDecisionGateVersion), 'Unsupported music decision version');
+    (AChunk.Version <= MusicDecisionTimingVersion), 'Unsupported music decision version');
   RequireExactTimingCounter(AChunk.FirstCell, 'Decision first cell');
   RequireExactTimingCounter(AChunk.StartFrame, 'Decision first frame');
   Need((Length(AChunk.Cells) > 0) and
@@ -265,8 +270,33 @@ begin
       Need(Length(AChunk.Cells[I].Gates) = Length(AChunk.Previous),
         'Gate decisions require one timing per part');
       for J := 0 to High(AChunk.Previous) do
+      begin
         ValidateMusicAttackGate(AChunk.Cells[I].Gates[J], AChunk.Cells[I].Parts[J].Action,
           AChunk.Cells[I].Expression[J].GatePercent);
+        with AChunk.Cells[I].Gates[J] do
+          if (Timing.DelayFrames <> 0) or (Timing.StrumStepFrames <> 0) then
+          begin
+            Need(AChunk.Version >= MusicDecisionTimingVersion, 'Old decision cannot store a timed attack');
+            LTiming := FitAttackTiming(Timing, Length(AChunk.Cells[I].Parts[J].Tones),
+              AChunk.Cells[I].FrameCount, GateFrames);
+            Need((LTiming.DelayFrames = Timing.DelayFrames) and
+              (LTiming.StrumStepFrames = Timing.StrumStepFrames), 'Attack timing exceeds its window');
+          end;
+        if AChunk.Cells[I].Gates[J].JoinPrevious then
+          Need((AChunk.Version >= MusicDecisionJoinVersion) and
+            (Length(AChunk.Cells[I].Parts[J].Tones) = 1),
+            'A joined attack requires a single note and a join-aware record');
+        if HasMusicTone(AChunk.Cells[I].Gates[J].ToneHz) then
+          Need((AChunk.Version >= MusicDecisionToneVersion) and
+            ((AChunk.Cells[I].Parts[J].Action <> caHold) or
+             (AChunk.Version >= MusicDecisionHeldToneVersion)) and
+            (Length(AChunk.Cells[I].Parts[J].Tones) = 1),
+            'A tone curve requires a single note and a tone-aware record');
+        if HasMusicPitchMotion(AChunk.Cells[I].Gates[J].PitchCents) then
+          Need((AChunk.Version >= MusicDecisionPitchVersion) and
+            (Length(AChunk.Cells[I].Parts[J].Tones) = 1),
+            'Pitch motion requires a single note and a pitch-aware record');
+      end;
     end;
     LNoteEnds := NextMusicGateEnds(AChunk.Cells[I].Parts, LFrameAt,
       AChunk.Cells[I].FrameCount, AChunk.Cells[I].Gates, LNoteEnds);
@@ -358,7 +388,7 @@ begin
         for J := 0 to High(LResult.Previous) do
           LResult.Cells[I].Expression[J] := DefaultMusicalExpression;
       end;
-  if LResult.Version = MusicDecisionGateVersion then
+  if LResult.Version >= MusicDecisionGateVersion then
     for I := 0 to High(LResult.Cells) do
       if Length(LResult.Cells[I].Gates) = 0 then
         SetLength(LResult.Cells[I].Gates, Length(LResult.Previous));
@@ -425,7 +455,7 @@ var
   LStream: TAudioBytesStream;
   LWord, LText, LBytes: TAudioBytes;
   LHash: String;
-  I, J: Integer;
+  I, J, K: Integer;
   procedure Number(const AValue: Integer);
   begin
     WriteInt32LE(LWord, 0, AValue);
@@ -476,12 +506,28 @@ begin
         for J := 0 to High(AChunk.Cells[I].Expression) do
         begin
           Number(AChunk.Cells[I].Expression[J].VelocityPercent);
-          if AChunk.Version = MusicDecisionGateVersion then
+          if AChunk.Version >= MusicDecisionGateVersion then
           begin
             Number(AChunk.Cells[I].Expression[J].GatePercent);
             Number(Ord(AChunk.Cells[I].Gates[J].Mode));
             Wide(AChunk.Cells[I].Gates[J].SpanFrames);
             Wide(AChunk.Cells[I].Gates[J].GateFrames);
+            if AChunk.Version >= MusicDecisionJoinVersion then
+              Number(Ord(AChunk.Cells[I].Gates[J].JoinPrevious));
+            if AChunk.Version >= MusicDecisionToneVersion then
+            begin
+              Number(AChunk.Cells[I].Gates[J].ToneHz[0]);
+              Number(AChunk.Cells[I].Gates[J].ToneHz[1]);
+              Number(AChunk.Cells[I].Gates[J].ToneHz[2]);
+            end;
+            if AChunk.Version >= MusicDecisionPitchVersion then
+              for K := 0 to High(TMusicPitchCurve) do
+                Number(AChunk.Cells[I].Gates[J].PitchCents[K]);
+            if AChunk.Version >= MusicDecisionTimingVersion then
+            begin
+              Number(AChunk.Cells[I].Gates[J].Timing.DelayFrames);
+              Number(AChunk.Cells[I].Gates[J].Timing.StrumStepFrames);
+            end;
           end;
         end;
     end;
@@ -511,7 +557,7 @@ function DecodeMusicDecisions(const ABytes: TAudioBytes;
 var
   LChunk: TMusicDecisionChunk;
   LPayload: TAudioBytes;
-  LAt, LCells, LParts, LTones, LProviders, I, J: Integer;
+  LAt, LCells, LParts, LTones, LProviders, I, J, K: Integer;
   function Number(const AMinimum, AMaximum: Integer): Integer;
   begin
     Need(LAt <= Length(LPayload) - 4, 'Truncated music decision number');
@@ -561,7 +607,7 @@ begin
   LAt := 0;
   Number(CMagic, CMagic);
   LChunk := Default(TMusicDecisionChunk);
-  LChunk.Version := Number(MusicDecisionVersion, MusicDecisionGateVersion);
+  LChunk.Version := Number(MusicDecisionVersion, MusicDecisionTimingVersion);
   LChunk.FirstCell := Wide;
   LChunk.StartFrame := Wide;
   LChunk.Previous := Frame;
@@ -578,13 +624,29 @@ begin
       begin
         LChunk.Cells[I].Expression[J] := DefaultMusicalExpression;
         LChunk.Cells[I].Expression[J].VelocityPercent := Number(1, 200);
-        if LChunk.Version = MusicDecisionGateVersion then
+        if LChunk.Version >= MusicDecisionGateVersion then
         begin
           if J = 0 then SetLength(LChunk.Cells[I].Gates, Length(LChunk.Previous));
           LChunk.Cells[I].Expression[J].GatePercent := Number(1, 100);
           LChunk.Cells[I].Gates[J].Mode := TMusicGateMode(Number(0, 2));
           LChunk.Cells[I].Gates[J].SpanFrames := Wide;
           LChunk.Cells[I].Gates[J].GateFrames := Wide;
+          if LChunk.Version >= MusicDecisionJoinVersion then
+            LChunk.Cells[I].Gates[J].JoinPrevious := Number(0, 1) = 1;
+          if LChunk.Version >= MusicDecisionToneVersion then
+          begin
+            LChunk.Cells[I].Gates[J].ToneHz[0] := Number(0, 3100);
+            LChunk.Cells[I].Gates[J].ToneHz[1] := Number(0, 3100);
+            LChunk.Cells[I].Gates[J].ToneHz[2] := Number(0, 3100);
+          end;
+          if LChunk.Version >= MusicDecisionPitchVersion then
+            for K := 0 to High(TMusicPitchCurve) do
+              LChunk.Cells[I].Gates[J].PitchCents[K] := Number(-100, 100);
+          if LChunk.Version >= MusicDecisionTimingVersion then
+          begin
+            LChunk.Cells[I].Gates[J].Timing.DelayFrames := Number(0, High(Integer));
+            LChunk.Cells[I].Gates[J].Timing.StrumStepFrames := Number(-High(Integer), High(Integer));
+          end;
         end;
       end;
     end;
@@ -853,6 +915,124 @@ begin
     Length(LResult.Cells), Length(LResult.Cells));
   AResult := LResult;
   Result := True;
+end;
+
+function LimitPerformedNoteLengths(const AReader: TMusicDecisionReader;
+  const ALimits: array of Integer; const ASink: TMusicDecisionSink;
+  const AProgress: TWorkProgressCallback): TMusicLengthEdit;
+type
+  TOpenNote = record
+    Slot, Cell: Integer;
+    StartFrame: Int64;
+  end;
+  TPending = record
+    Chunk: TMusicDecisionChunk;
+    OpenNotes: Integer;
+  end;
+var
+  LQueue: array of TPending;
+  LOpen: array of TOpenNote;
+  LLimits: array of Integer;
+  LStats: TMusicLengthEdit;
+  LChunk: TMusicDecisionChunk;
+  LFrame: Int64;
+  LFirst, LCount, LCells, LSlot, I, P: Integer;
+
+  procedure CloseNote(const APart: Integer);
+  var
+    LNote: TOpenNote;
+    LLimit: TMusicAttackGate;
+    LOld: TMusicAttackGate;
+    LTiming: TMusicMicroTiming;
+  begin
+    LNote := LOpen[APart];
+    if LNote.Slot < 0 then Exit;
+    LOpen[APart].Slot := -1;
+    Dec(LQueue[LNote.Slot].OpenNotes);
+    LLimit := MakeMusicAttackGate(LFrame - LNote.StartFrame, LLimits[APart]);
+    with LQueue[LNote.Slot].Chunk.Cells[LNote.Cell] do
+    begin
+      LOld := Gates[APart];
+      if (LOld.Mode <> mgUnspecified) and (LOld.GateFrames <= LLimit.GateFrames) then Exit;
+      LTiming := FitAttackTiming(LOld.Timing, Length(Parts[APart].Tones),
+        FrameCount, LLimit.GateFrames);
+      Need((LTiming.DelayFrames = LOld.Timing.DelayFrames) and
+        (LTiming.StrumStepFrames = LOld.Timing.StrumStepFrames),
+        'Note length would move an attack. Choose a longer note.');
+      { Keep recorded microtiming, connection, pitch and tone curves. }
+      Gates[APart].Mode := LLimit.Mode;
+      Gates[APart].SpanFrames := LLimit.SpanFrames;
+      Gates[APart].GateFrames := LLimit.GateFrames;
+      Expression[APart].GatePercent := LLimits[APart];
+      Inc(LStats.Shortened);
+    end;
+  end;
+
+  procedure FlushReady;
+  begin
+    while (LCount > 0) and (LQueue[LFirst].OpenNotes = 0) do
+    begin
+      ValidateMusicDecisionChunk(LQueue[LFirst].Chunk, AProgress);
+      ASink(LQueue[LFirst].Chunk);
+      Dec(LCells, Length(LQueue[LFirst].Chunk.Cells));
+      LQueue[LFirst] := Default(TPending);
+      LFirst := (LFirst + 1) mod Length(LQueue);
+      Dec(LCount);
+    end;
+  end;
+
+begin
+  Need((AReader <> nil) and Assigned(ASink) and (AReader.CellCount = 0),
+    'Note length needs a fresh decision reader and output');
+  Need((Length(ALimits) > 0) and (Length(ALimits) <= MaximumMusicDecisionParts),
+    'Choose the parts to shorten');
+  LStats := Default(TMusicLengthEdit);
+  SetLength(LLimits, Length(ALimits));
+  SetLength(LOpen, Length(ALimits));
+  for P := 0 to High(ALimits) do
+  begin
+    MusicalExpressionGateLength(1, ALimits[P]);
+    LLimits[P] := ALimits[P];
+    LOpen[P].Slot := -1;
+  end;
+  LFirst := 0;
+  LCount := 0;
+  LCells := 0;
+  LFrame := 0;
+  SetLength(LQueue, MaximumMusicArticulationCells);
+  while AReader.TryNext(LChunk, AProgress) do
+  begin
+    Need((LChunk.Version >= MusicDecisionGateVersion) and
+      (Length(LChunk.Previous) >= Length(LLimits)), 'Note length requires performed parts');
+    Need(LCells <= MaximumMusicArticulationCells - Length(LChunk.Cells),
+      'Held note exceeds the bounded performance lookahead');
+    Inc(LCells, Length(LChunk.Cells));
+    if LCells > LStats.PeakCells then LStats.PeakCells := LCells;
+    LSlot := (LFirst + LCount) mod Length(LQueue);
+    LQueue[LSlot].Chunk := LChunk;
+    Inc(LCount);
+    for I := 0 to High(LChunk.Cells) do
+    begin
+      for P := 0 to High(LLimits) do
+      begin
+        if (LLimits[P] = 100) or (LChunk.Cells[I].Parts[P].Action = caHold) then Continue;
+        CloseNote(P);
+        if LChunk.Cells[I].Parts[P].Action = caAttack then
+        begin
+          LOpen[P].Slot := LSlot;
+          LOpen[P].Cell := I;
+          LOpen[P].StartFrame := LFrame;
+          Inc(LQueue[LSlot].OpenNotes);
+        end;
+      end;
+      Inc(LFrame, LChunk.Cells[I].FrameCount);
+    end;
+    FlushReady;
+  end;
+  Need(AReader.CellCount > 0, 'Cannot shorten an empty performance');
+  for P := 0 to High(LLimits) do CloseNote(P);
+  FlushReady;
+  Result := LStats;
 end;
 
 end.

@@ -1,7 +1,6 @@
 # Bus routing and filtered echo
 
-[Home](../README.md) · [Effects](EFFECTS.md) · [Sources](SOURCES.md) ·
-[Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [Effects](EFFECTS.md) · [Sources](SOURCES.md) · [Provenance](PROVENANCE.md)
 
 ## Extracted music/echo/effects layout
 
@@ -143,7 +142,7 @@ history and must not be used for future cancellation.
 Checked compiler: existing FPC 3.3.1 i386-win32, flags
 `-B -Sa -Cr -Co -Ci -gl`. Focused log:
 `build/bus-focused-validation.log`; native example:
-`build/bus-demo.log`. Full integration evidence is recorded in [Work](WORK.md).
+`build/bus-demo.log`. Full integration evidence is recorded in Work.
 
 The fixtures check an independent closed-loop impulse recurrence at a
 quarter-rate cutoff, stereo independence, rejected-input history preservation,
@@ -178,7 +177,7 @@ RMS 0.0402339613/0.0330484801. Full metrics:
 
 `a9ff4f72f18cfb45c7a7af5190368a802a55638a2b1d1dffb12702873fbcc198`
 
-The later [bounded stereo-speaker review](SYNTHESIS-QUALITY.md#ns-2-synthesis-quality-02-matrix)
+The later [bounded stereo-speaker review](SYNTHESIS-QUALITY.md#finite-processing-matrix)
 judged the complete declared bus example good overall, including its presented
 mute/return and tail. No cross-platform parity or real-time deadline
 measurement is claimed. Subsequent stable compiler/package evidence and the

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.studio.openmic;
 
@@ -62,7 +45,7 @@ type
     FSelStyles: TJSArray;
     FRefTab: String;           // 'styles' | 'audio' | 'clips'
     FRefSearch: String;
-    FKnownAgents: TJSArray;    // 'sol', 'antigravity', custom/live
+    FKnownAgents: TJSArray;    // Sample MCP roles and names discovered from the session
     FPollTimer: NativeInt;
     FLastAudit: TJSObject;
     FLastMixCacheBust: Integer;
@@ -164,8 +147,8 @@ begin
   FRefTab := 'styles';
   FRefSearch := '';
   FKnownAgents := TJSArray.new;
-  FKnownAgents.push('sol');
-  FKnownAgents.push('antigravity');
+  FKnownAgents.push('collaborator-critic');
+  FKnownAgents.push('producer-agent');
   FPollTimer := 0;
   FLastAudit := nil;
   FLastMixCacheBust := 1;
@@ -384,10 +367,10 @@ begin
   begin
     LR := COpenMicRoles[I];
     if SelEl('om-role-agent-' + LR) = nil then Continue;
-    if APreset = 'sol_bass' then
+    if APreset = 'split_band' then
     begin
-      if LR = 'bass' then SelEl('om-role-agent-' + LR).value := 'sol'
-      else if (LR = 'harmony') or (LR = 'lead') or (LR = 'drums') then SelEl('om-role-agent-' + LR).value := 'antigravity'
+      if LR = 'bass' then SelEl('om-role-agent-' + LR).value := 'collaborator-critic'
+      else if (LR = 'harmony') or (LR = 'lead') or (LR = 'drums') then SelEl('om-role-agent-' + LR).value := 'producer-agent'
       else SelEl('om-role-agent-' + LR).value := 'off';
       if InpEl('om-role-req-' + LR) <> nil then InpEl('om-role-req-' + LR).checked := (I <= 3);
     end
@@ -397,9 +380,9 @@ begin
       else SelEl('om-role-agent-' + LR).value := 'off';
       if InpEl('om-role-req-' + LR) <> nil then InpEl('om-role-req-' + LR).checked := (I <= 3);
     end
-    else if APreset = 'ag_solo' then
+    else if APreset = 'one_player' then
     begin
-      if I <= 3 then SelEl('om-role-agent-' + LR).value := 'antigravity'
+      if I <= 3 then SelEl('om-role-agent-' + LR).value := 'producer-agent'
       else SelEl('om-role-agent-' + LR).value := 'off';
       if InpEl('om-role-req-' + LR) <> nil then InpEl('om-role-req-' + LR).checked := (I <= 3);
     end;
@@ -547,7 +530,7 @@ var
   I: Integer;
 begin
   RebuildAgentSelects(False);
-  ApplyLineupPreset('sol_bass');
+  ApplyLineupPreset('all_open');
   SyncTempoAndDurationLabels;
 
   Listen(El('openmic-session-select'), 'change', procedure(AE: TJSEvent)
@@ -641,7 +624,7 @@ begin
     end;
     if (LMode <> 'off') and (SelEl('openmic-vocal-writer') <> nil) and
        (SelEl('openmic-vocal-writer').value = 'off') then
-      SelEl('openmic-vocal-writer').value := 'sol';
+      SelEl('openmic-vocal-writer').value := 'collaborator-critic';
     if (SelEl('om-role-agent-vocal') <> nil) and (SelEl('openmic-vocal-writer') <> nil) then
       SelEl('om-role-agent-vocal').value := IfThen(LMode = 'off', 'off', SelEl('openmic-vocal-writer').value);
   end);
@@ -1111,7 +1094,7 @@ begin
   if TxtEl('openmic-vocal-theme') <> nil then TxtEl('openmic-vocal-theme').value := '';
   if El('openmic-vocal-details') <> nil then El('openmic-vocal-details').setAttribute('hidden', 'hidden');
 
-  ApplyLineupPreset('sol_bass');
+  ApplyLineupPreset('all_open');
   if El('btn-openmic-save') <> nil then El('btn-openmic-save').textContent := 'Create Open Mic Session';
 
   RenderSessionSelector;

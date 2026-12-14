@@ -1,4 +1,11 @@
 (*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0 AND MIT
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+The MIT notice below applies only to inherited portions.
+*)
+(*
 MIT License
 
 Copyright (c) 2021 mr-highball
@@ -117,7 +124,7 @@ type
       const ABins: Integer; const ASampled: Boolean): TWaveformOverview;
     procedure SeekFrame(const AFrame: Int64);
     function SampleFormat: TWaveSampleFormat;
-    { Big Boss: lossless half-open range export through the same parsed reader.
+    { lossless half-open range export through the same parsed reader.
       Copies only selected raw sample bytes in bounded blocks; no decode,
       conversion or full-source hash. The sink must not wrap the input stream.
       Borrows a synchronous sink/callback; neither may reenter this reader.
@@ -591,7 +598,7 @@ var
 
   function Boundary(const AOrdinal: Integer): Int64;
   begin
-    { Big Boss: quotient/remainder avoids multiplying a long RF64 span. }
+    { quotient/remainder avoids multiplying a long RF64 span. }
     Result := AStartFrame + (LSpan div ABins) * AOrdinal +
       ((LSpan mod ABins) * AOrdinal) div ABins;
   end;

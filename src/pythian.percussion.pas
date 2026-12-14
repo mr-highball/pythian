@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.percussion;
 
@@ -57,7 +40,7 @@ type
     Character: TPercussionCharacter;
   end;
 
-  { Big Boss: primary percussion recipes. Standard character stays source-free
+  { primary percussion recipes. Standard character stays source-free
     on core oscillators/noise; studio and live-rock kits layer acoustic modal,
     membrane and beater physics via core TAudioSourceFactory contracts.
     Owns its curves, factories and instrument. Keep this definition alive
@@ -579,7 +562,7 @@ begin
     FActive[0] := True;
     LActiveCount := 1;
   end;
-  FNormGain := 1.0 / Sqrt(Double(LActiveCount));
+  FNormGain := 1.0 / Sqrt(ToFloat64(LActiveCount));
   FPrevSum := 0.0;
 end;
 

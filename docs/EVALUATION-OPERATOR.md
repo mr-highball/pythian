@@ -1,7 +1,6 @@
 # File-bound musical evaluation
 
-[Home](../README.md) · [Scoring contracts](MUSICAL-EVALUATION.md) ·
-[Validation task](TODO/DONE/NS-3_validation_01.md) · [Work](WORK.md)
+[Home](../README.md) · [Scoring contracts](MUSICAL-EVALUATION.md)
 
 Prediction-ancestry repair (2026-09-21) passed final checked stable Win32/Win64 QA
 and all shared-validation criteria. Eighteen new controls exercise the repaired
@@ -324,7 +323,7 @@ are compiled and await final QA.
 Phrase controls additionally reject inconsistent cell/interval evidence and a
 relaxed precision gate; a deliberately wrong duration fails full-note F1 despite
 perfect cell coverage, precision and onset F1.
-It and the [operator](../tools/pythian.evaluate.lpr) are in the native core build.
+It and the operator are in the native core build.
 Checked stable Win32 and Win64 pass with no unfreed blocks.
 
 Recorded verification under ignored `build/evaluation-operator/` reconstructs
@@ -363,11 +362,11 @@ These authored reference controls test scoring semantics, not inferred WAV truth
 
 Evidence and the all-criteria review are retained under `build/qa-batch-02/`.
 No owned compiler warnings or unfreed blocks were found. This evidence originally
-accepted [shared validation](TODO/DONE/NS-3_validation_01.md), +2 NS-3 points
-(+0.50 overall). Infrastructure review on 2026-09-21 reopened that task: the ledger
+validated the shared mechanism. Infrastructure review on 2026-09-21 reopened the
+result because the ledger
 never requires or traverses the scored prediction node, allowing declared direct
 or transitive reference ancestry to evade independent-admission checks. Existing
-passing fixtures omit this counterexample. The completion credit is withdrawn
+passing fixtures omit this counterexample. The completion claim is withdrawn
 until the prediction boundary is repaired and validated. Historical scoring
 results remain evidence of those checks, not complete ancestry admission.
 Provider accuracy remains separate; current experiment outcomes are recorded in

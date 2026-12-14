@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program instrumental_style_checks;
 
@@ -33,7 +16,7 @@ uses SysUtils, Math, pythian.audio, pythian.time, pythian.hash, pythian.text,
   pythian.instrument.catalog, pythian.instrument.recipe, pythian.sound.recipe.codec,
   pythian.mix.recipe, pythian.effects.catalog, pythian.effects.rack,
   pythian.percussion, pythian.bus, pythian.progress,
-  pythian.music.controls, pythian.music.decisions, pythian.music.blend,
+  pythian.music.controls, pythian.music.decisions, pythian.music.blend, pythian.music.form,
   pythian.chord, pythian.music.proposal,
   pythian.wfc.semantic.corpus, pythian.wfc.musical.corpus,
   pythian.wfc.music,
@@ -1116,6 +1099,84 @@ begin
   end;
 end;
 
+procedure BlendTempoChoices;
+var
+  Left, Right, Child, Reopened, Again: TSemanticStyle;
+  A, B: TSemanticStyleDefinition;
+  Plan: TMusicBlendPlan;
+  M, L, R: Integer;
+  Rejected: Boolean;
+begin
+  for M := 0 to 100 do
+  begin
+    MusicBlendWeights(M, L, R);
+    Check((L >= 0) and (R >= 0) and (L + R > 0) and
+      (L <= MaximumMusicBlendWeight) and (R <= MaximumMusicBlendWeight),
+      'Blend weights outside the semantic archive range');
+    Check((L = 0) = (M = 100), 'A weight at endpoint');
+    Check((R = 0) = (M = 0), 'B weight at endpoint');
+    if M mod 5 = 0 then
+      Check(100 * R = M * (L + R), 'Slider does not represent its shown percentage');
+  end;
+  MusicBlendWeights(50, L, R);
+  Check((L = 1) and (R = 1), 'Equal shares amplified the corpus');
+  Rejected := False;
+  try MusicBlendWeights(-1, L, R) except on EAudio do Rejected := True end;
+  Check(Rejected, 'Invalid percentage accepted');
+
+  A := Definition;
+  B := OtherDefinition;
+  A.Instrumental.Options.TempoMicroseconds := 346489;
+  B.Instrumental.Options.TempoMicroseconds := 780234;
+  with A.Instrumental do
+    Options.MusicFrames := MusicFormFrames(Form, Options.TicksPerQuarter, Options.StepTicks,
+      Options.TempoMicroseconds, SampleRate);
+  with B.Instrumental do
+    Options.MusicFrames := MusicFormFrames(Form, Options.TicksPerQuarter, Options.StepTicks,
+      Options.TempoMicroseconds, SampleRate);
+  Plan := DefaultMusicBlendPlan(9, 6);
+  Plan.MasterParent := 1;
+  Check(MusicBlendTempo(mbtLeft, 1, Plan.Providers, 346489, 780234) = 346489,
+    'Base overrode explicit tempo A');
+  Check(MusicBlendTempo(mbtRight, 0, Plan.Providers, 346489, 780234) = 780234,
+    'Base overrode explicit tempo B');
+  Left := TSemanticStyle.CreateSource(A);
+  Right := nil;
+  Child := nil;
+  Reopened := nil;
+  Again := nil;
+  try
+    Right := TSemanticStyle.CreateSource(B);
+    Plan.TempoMode := mbtWeighted;
+    Child := BlendInstrumentalStyles(Left, Right, Plan, 'Shared pulse');
+    Check(Child.CopyDefinition.Instrumental.Options.TempoMicroseconds = 563362,
+      'Equal share did not average the beat periods');
+    Check(Child.CopyDefinition.Instrumental.Options.MusicFrames =
+      (Int64(4) * CRate * 563362) div 1000000, 'Changed tempo lost the eight-cell form');
+    Reopened := DecodeSemanticStyle(Child.Encode);
+    Check((Reopened.Identity = Child.Identity) and (Reopened.BlendTempoMode = mbtWeighted) and
+      (Reopened.CopyDefinition.Instrumental.Options.TempoMicroseconds = 563362),
+      'Archive lost the blend tempo');
+    Again := BlendInstrumentalStyles(Reopened, Right, Plan, 'Another generation');
+    Check(Again.CopyDefinition.Instrumental.Options.TempoMicroseconds = 671798,
+      'Reblend forgot its child clock');
+    FreeAndNil(Again);
+    Plan.TempoMode := mbtBase;
+    Again := BlendInstrumentalStyles(Left, Right, Plan, 'Base pulse');
+    Check((Again.CopyDefinition.Instrumental.Options.TempoMicroseconds = 346489) and
+      (Again.BlendTempoMode = mbtBase), 'Legacy timing changed');
+    Check((Left.CopyDefinition.Instrumental.Options.TempoMicroseconds = 346489) and
+      (Right.CopyDefinition.Instrumental.Options.TempoMicroseconds = 780234),
+      'Blend edited its parent');
+  finally
+    Again.Free;
+    Reopened.Free;
+    Child.Free;
+    Right.Free;
+    Left.Free;
+  end;
+end;
+
 procedure Blends;
 var
   LLeft: TSemanticStyle;
@@ -1136,6 +1197,7 @@ var
   I: Integer;
 begin
   BlendSoundTails;
+  BlendTempoChoices;
   SelectiveRhythmDomains;
   LLeft := TSemanticStyle.CreateSource(Definition);
   LRight := nil;
@@ -1203,7 +1265,7 @@ begin
     Check(LCopy.Instrumental.Expression[0].VelocityPercent =
       LRightDefinition.Instrumental.Expression[0].VelocityPercent,
       'Instrumental blend loses the independently selected expression');
-    { Big Boss: compare the stored Double with its selected parent. An untyped
+    { compare the stored Double with its selected parent. An untyped
       decimal literal can retain higher precision on Extended targets. }
     Check(LCopy.Instrumental.Mix.Parts[0].Gain =
       LRightDefinition.Instrumental.Mix.Parts[0].Gain,

@@ -1,28 +1,11 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
-{ Big Boss: real persisted Unicode publication, feedback and replay. Fixture
+{ real persisted Unicode publication, feedback and replay. Fixture
   strings enter through the primary parser, independent of host source encoding. }
 procedure CheckUnicodeListening(const ARoot, AInbox, ASourceHash,
   AGeneratedPath: String; const AGenerated: TJSONObject);
@@ -51,7 +34,7 @@ begin
     LReport := PublishListeningQueue(LCatalog, LInput);
     FreeAndNil(LReport);
     LDefinition := TJSONObject(ParseNativeJSON(
-      '{"id":"unicode-review","task_id":"NS-6_listening-utf8_01",' +
+      '{"id":"unicode-review","task_id":"listening-utf8",' +
       '"comparison_id":"unicode-base","title":"Return \u00b7 \ud83c\udfb5",' +
       '"question":"Does the melody return \u2014 caf\u00e9?",' +
       '"change":"Lead returns \u2192 ending.","decision":"Keep \u97f3 or revise."}'));

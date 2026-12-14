@@ -1,7 +1,6 @@
 # Forward MIDI streaming
 
-[Home](../README.md) · [MIDI and timing](MIDI.md) ·
-[Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [MIDI and timing](MIDI.md) · [Provenance](PROVENANCE.md)
 
 For rest/attack/hold input with bounded active state, the
 [chord-frame MIDI layer](CHORD-MIDI.md) supplies counting and replay over this

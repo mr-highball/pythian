@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian.tests.v16.tempo.feel;
 
@@ -124,9 +107,9 @@ begin
         for K := 0 to LLen - 1 do
           if LStart + K < Length(LSamples) then
           begin
-            LT := K / Double(CSr);
+            LT := K / ToFloat64(CSr);
             LEnv := Exp(-LT * 24.0);
-            LSamples[LStart + K] := LSamples[LStart + K] + Single(0.75 * LEnv * Sin(2.0 * Pi * LFreq * LT));
+            LSamples[LStart + K] := LSamples[LStart + K] + ToFloat32(0.75 * LEnv * Sin(2.0 * Pi * LFreq * LT));
           end;
       end
       else
@@ -138,9 +121,9 @@ begin
           for K := 0 to LLen - 1 do
             if LStart + K < Length(LSamples) then
             begin
-              LT := K / Double(CSr);
+              LT := K / ToFloat64(CSr);
               LEnv := Exp(-LT * 16.0);
-              LSamples[LStart + K] := LSamples[LStart + K] + Single(0.85 * LEnv * Sin(2.0 * Pi * LFreq * LT));
+              LSamples[LStart + K] := LSamples[LStart + K] + ToFloat32(0.85 * LEnv * Sin(2.0 * Pi * LFreq * LT));
             end;
         end;
       end;
@@ -655,12 +638,12 @@ begin
             LScale := LPlan.Bars[LBar].TempoScaleStart
           else
           begin
-            LFrac := Double(LStep) / 8.0;
+            LFrac := ToFloat64(LStep) / 8.0;
             LFrac := 0.5 - 0.5 * Cos(Pi * LFrac);
             LScale := LPlan.Bars[LBar].TempoScaleStart +
               (LPlan.Bars[LBar].TempoScaleEnd - LPlan.Bars[LBar].TempoScaleStart) * LFrac;
           end;
-          LTempoUs := Max(1000, Round(Double(LOpts.TempoMicroseconds) / LScale));
+          LTempoUs := Max(1000, Round(ToFloat64(LOpts.TempoMicroseconds) / LScale));
           LExpectedFrames := LSimClock.Advance(LOpts.StepTicks, LTempoUs);
           Require(LCol.CellFrames[LIdx] = LExpectedFrames,
             Format('Bar %d step %d cell frames (%d) must match cosine S-curve clock (%d)',
@@ -843,12 +826,12 @@ begin
 
     LSustainSumSq := 0.0;
     for LPos := 400 to 780 do
-      LSustainSumSq := LSustainSumSq + Sqr(Double(LOutSwing[LPos * 2]));
+      LSustainSumSq := LSustainSumSq + Sqr(ToFloat64(LOutSwing[LPos * 2]));
     LSustainRms := Sqrt(LSustainSumSq / 381.0);
 
     LPreSwingSumSq := 0.0;
     for LPos := 840 to 955 do
-      LPreSwingSumSq := LPreSwingSumSq + Sqr(Double(LOutSwing[LPos * 2]));
+      LPreSwingSumSq := LPreSwingSumSq + Sqr(ToFloat64(LOutSwing[LPos * 2]));
     LPreSwingRms := Sqrt(LPreSwingSumSq / 116.0);
 
     Require(LSustainRms > 0.10, 'Baseline sustained note must have strong RMS');
@@ -861,7 +844,7 @@ begin
     LOutRest := RenderAll(LStreamRest, LFrameRest, LMicroSwing);
     LRestSumSq := 0.0;
     for LPos := 840 to 955 do
-      LRestSumSq := LRestSumSq + Sqr(Double(LOutRest[LPos * 2]));
+      LRestSumSq := LRestSumSq + Sqr(ToFloat64(LOutRest[LPos * 2]));
     LRestRms := Sqrt(LRestSumSq / 116.0);
     Require(LRestRms < 0.001,
       Format('caRest must still release immediately at cell start (restWindowRms=%.6f)', [LRestRms]));

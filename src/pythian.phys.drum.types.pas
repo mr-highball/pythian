@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.drum.types;
 
@@ -33,6 +16,11 @@ uses
   pythian.percussion,
   pythian.acoustic.profile,
   pythian.phys.types;
+
+const
+  { The crash is an edge strike on a free bronze plate. Keep the distinct
+    score key through replay even though it shares the ride performer. }
+  PhysicalCrashNote = 49;
 
 type
   TDrumBeaterMaterial = (
@@ -95,10 +83,13 @@ type
   end;
   TPhysicalDrumPresets = array of TPhysicalDrumPresetInfo;
 
+  TPhysicalTom = (phtFloor, phtMid, phtHigh);
+
   { One planned physical strike emitted by TBiomechanicalDrumPerformer }
   TDrumStrikeEvent = record
     Frame: Int64;
     Piece: TPercussionKind;
+    MidiNote: Integer;           { Original key, or zero for an unpitched hit }
     Kit: TPercussionCharacter;
     RawVelocity01: Double;
     EffectiveVelocity01: Double;
@@ -116,6 +107,7 @@ type
   TPhysicalDrumHitInput = record
     Frame: Int64;
     Piece: TPercussionKind;
+    MidiNote: Integer;           { Original key, or zero for an unpitched hit }
     Velocity: Integer;            { 1..127 }
     Kit: TPercussionCharacter;
     BarIndex: Integer;
@@ -126,6 +118,14 @@ type
   end;
   TPhysicalDrumHitInputs = array of TPhysicalDrumHitInput;
 
+const
+  { Same scored keys and resting shell frequencies as the Part 4 tom zones
+    in pythian.percussion. The keys select drums, not equal-tempered tones. }
+  PhysicalTomMidiNotes: array[TPhysicalTom] of Integer = (41, 45, 48);
+  PhysicalTomBaseHz: array[TPhysicalTom] of Double = (68.0, 98.0, 130.0);
+
+function IsPhysicalTomNote(const AMidi: Integer): Boolean;
+function PhysicalTomForNote(const AMidi: Integer): TPhysicalTom;
 function DefaultDrumPerformerSpec(const AIsAnalog: Boolean = False): TDrumPerformerSpec;
 function DefaultPhysicalDrumRig: TPhysicalDrumRig;
 procedure SanitizePhysicalDrumRig(var ARig: TPhysicalDrumRig);
@@ -150,6 +150,22 @@ implementation
 
 uses
   SysUtils, Math;
+
+function PhysicalTomForNote(const AMidi: Integer): TPhysicalTom;
+var
+  LTom: TPhysicalTom;
+begin
+  for LTom := Low(TPhysicalTom) to High(TPhysicalTom) do
+    if PhysicalTomMidiNotes[LTom] = AMidi then
+      Exit(LTom);
+  { An explicit pkTom with no recognized key uses the kit's middle tom. }
+  Result := phtMid;
+end;
+
+function IsPhysicalTomNote(const AMidi: Integer): Boolean;
+begin
+  Result := PhysicalTomMidiNotes[PhysicalTomForNote(AMidi)] = AMidi;
+end;
 
 function ClampD(const AValue, AMin, AMax: Double): Double; inline;
 begin

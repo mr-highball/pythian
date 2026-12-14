@@ -188,12 +188,12 @@ authored mechanical evidence. Clean companion archives at frozen
 `bdd55eb04a89d0271241da6111f42e47039055d6` pass stable Win32/Win64 and the
 matching Linux integration/extracted-consumer run; actual delivered inventories
 and archive bytes are verified in the repository's
-[package evidence](https://github.com/mr-highball/pythian/blob/hello-pythian/docs/PACKAGING.md#accepted-caller-provider-artifact--2026-09-30).
+[package evidence](PACKAGING.md#accepted-caller-provider-artifact--2026-09-30).
 The example's public-package mechanics do not establish actual third-party
 adoption or learned acoustic truth.
 
-Pythian and these examples use the [MIT license](../LICENSE); source files carry
-complete notices. The included WFC dependency retains its
-[license](../vendor/wfc/LICENSE) and exact revision. A source package's
+The [Pythian license](../LICENSE) covers these examples. Retain the
+[notices](../NOTICE.md) when sharing them. The WFC dependency keeps its
+[license](../NOTICE.md#wfc-portions) and exact revision. A source package's
 `PROVENANCE.md` records precursor provenance; preserve its notices when reusing
 sources. No dependency source edits are required for this example.

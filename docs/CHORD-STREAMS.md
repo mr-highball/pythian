@@ -1,7 +1,6 @@
 # Streaming chords with delayed release
 
-[Home](../README.md) · [MIDI and clocks](MIDI.md) · [General scheduled synthesis](SCHEDULING.md) ·
-[Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [MIDI and clocks](MIDI.md) · [General scheduled synthesis](SCHEDULING.md) · [Provenance](PROVENANCE.md)
 
 `pythian.chord.stream` extracts WFC's incremental ensemble preview renderer into
 a standalone native API. It accepts one bounded frame of independent chords at

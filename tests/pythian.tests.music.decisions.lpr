@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian_tests_music_decisions;
 
@@ -29,7 +12,8 @@ program pythian_tests_music_decisions;
 uses SysUtils, Classes, pythian.audio, pythian.chord, pythian.text,
   pythian.progress, pythian.hash, pythian.binary, pythian.time, pythian.stream.bytes,
   pythian.music.decisions, pythian.music.replay, pythian.music.controls,
-  pythian.music.articulation;
+  pythian.music.articulation, pythian.synth, pythian.instrument, pythian.bus,
+  pythian.music.stream;
 
 type
   TObserver = class
@@ -241,7 +225,92 @@ begin
     (LHead.Version = 3) and (LHead.Cells[0].Gates[0].SpanFrames = 5001) and
     (LHead.Cells[0].Gates[0].GateFrames = 3750),
     'Actual committed future rest resolves a held note across prefixes');
+  LBad := CopyMusicDecisionChunk(LHead);
+  LBad.Cells[0].Gates[0].JoinPrevious := True;
+  RejectChunk(LBad);
+  LBad.Version := MusicDecisionJoinVersion;
+  LRead := DecodeMusicDecisions(EncodeMusicDecisions(LBad));
+  Check(LRead.Cells[0].Gates[0].JoinPrevious and not LRead.Cells[1].Gates[0].JoinPrevious and
+    (LRead.Cells[0].Gates[0].GateFrames = 3750), 'V4 join is independent of the exact release');
+  LBad.Cells[0].Gates[0].ToneHz[1] := 720;
+  RejectChunk(LBad);
+  LBad.Version := MusicDecisionToneVersion;
+  LRead := DecodeMusicDecisions(EncodeMusicDecisions(LBad));
+  Check((LRead.Cells[0].Gates[0].ToneHz[1] = 720) and
+    (LRead.Cells[0].Gates[0].ToneHz[0] = 0) and LRead.Cells[0].Gates[0].JoinPrevious,
+    'V5 measurement must preserve unavailable samples and the connected attack');
+  LBad.Cells[0].Gates[0].PitchCents[0] := -35;
+  LBad.Cells[0].Gates[0].PitchCents[3] := 35;
+  RejectChunk(LBad);
+  LBad.Version := MusicDecisionPitchVersion;
+  LRead := DecodeMusicDecisions(EncodeMusicDecisions(LBad));
+  Check((LRead.Cells[0].Gates[0].PitchCents[0] = -35) and
+    (LRead.Cells[0].Gates[0].PitchCents[3] = 35) and
+    (LRead.Cells[0].Gates[0].ToneHz[1] = 720) and LRead.Cells[0].Gates[0].JoinPrevious,
+    'V6 signed pitch motion lost tone or join');
+  LBad.Cells[1].Gates[0].PitchCents := LBad.Cells[0].Gates[0].PitchCents;
+  RejectChunk(LBad);
+  LBad.Cells[1].Gates[0].PitchCents := Default(TMusicPitchCurve);
+  LBad.Cells[0].Gates[0].PitchCents[4] := 25;
+  RejectChunk(LBad);
+  LBad.Cells[0].Gates[0].PitchCents := Default(TMusicPitchCurve);
+  LBad.Cells[0].Gates[0].PitchCents[0] := -101;
+  LBad.Cells[0].Gates[0].PitchCents[1] := 101;
+  RejectChunk(LBad);
+  LBad.Cells[0].Gates[0].PitchCents := Default(TMusicPitchCurve);
+  LBad.Cells[1].Gates[0].ToneHz[2] := 820;
+  RejectChunk(LBad);
+  LBad.Version := MusicDecisionHeldToneVersion;
+  LRead := DecodeMusicDecisions(EncodeMusicDecisions(LBad));
+  Check((LRead.Cells[1].Parts[0].Action = caHold) and
+    (LRead.Cells[1].Gates[0].ToneHz[2] = 820) and
+    (LRead.Cells[1].Gates[0].Mode = mgUnspecified) and
+    (LRead.Cells[0].Gates[0].GateFrames = 3750),
+    'V7 must keep the held curve and the original attack timing');
+  LBad.Cells[1].Gates[0].ToneHz[2] := 3101;
+  RejectChunk(LBad);
+  LBad.Cells[1].Gates[0].ToneHz[2] := 0;
+  LBad.Cells[0].Gates[0].ToneHz[1] := 1;
+  RejectChunk(LBad);
+  LBad.Cells[0].Gates[0].ToneHz[1] := 0;
+  LBad.Cells[1].Gates[0].JoinPrevious := True;
+  RejectChunk(LBad);
+  LBad := CopyMusicDecisionChunk(LHead);
+  for I := 0 to 1 do
+  begin
+    SetLength(LBad.Cells[I].Parts[0].Tones, 2);
+    LBad.Cells[I].Parts[0].Tones[1].Pitch := 67;
+    LBad.Cells[I].Parts[0].Tones[1].Velocity := 79;
+  end;
+  LBad.Cells[0].Gates[0].Timing.DelayFrames := 110;
+  LBad.Cells[0].Gates[0].Timing.StrumStepFrames := -487;
+  LBad.Version := MusicDecisionHeldToneVersion;
+  RejectChunk(LBad);
+  LBad.Version := MusicDecisionTimingVersion;
+  LRead := DecodeMusicDecisions(EncodeMusicDecisions(LBad));
+  Check((LRead.Cells[0].Gates[0].Timing.DelayFrames = 110) and
+    (LRead.Cells[0].Gates[0].Timing.StrumStepFrames = -487) and
+    (LRead.Cells[0].Gates[0].GateFrames = 3750), 'Signed strum or gate lost in V8');
+  LBad.Cells[0].Gates[0].Timing.StrumStepFrames := 1890;
+  RejectChunk(LBad);
+  LBad.Cells[0].Gates[0].Timing.StrumStepFrames := 1889;
+  LRead := DecodeMusicDecisions(EncodeMusicDecisions(LBad));
+  Check(LRead.Cells[0].Gates[0].Timing.StrumStepFrames = 1889, 'Last in-window string');
+  LBad.Cells[1].Gates[0].Timing.DelayFrames := 1;
+  RejectChunk(LBad);
+  LBad.Cells[1].Gates[0].Timing.DelayFrames := 0;
+  LBad.Cells[0].Gates[0].Timing.DelayFrames := -1;
+  RejectChunk(LBad);
+  LBad := CopyMusicDecisionChunk(LHead);
+  LBad.Version := MusicDecisionTimingVersion;
+  LBad.Cells[0].Gates[0].Timing.StrumStepFrames := 1;
+  RejectChunk(LBad);
+  LBad.Cells[0].Gates[0].Timing.StrumStepFrames := -500;
+  LBad.Cells[0].Gates[0].Timing.DelayFrames := 10;
+  Check(FitAttackTiming(LBad.Cells[0].Gates[0].Timing, 3, 500, 101).StrumStepFrames = -45,
+    'Splice failed to fit the sweep within the shorter release');
   LRead := DecodeMusicDecisions(EncodeMusicDecisions(LHead));
+  Check(not LRead.Cells[0].Gates[0].JoinPrevious, 'V3 invented a join');
   Check((LRead.Cells[0].Expression[0].GatePercent = 75) and
     (LRead.Cells[0].Gates[0].GateFrames = 3750), 'V3 retains exact release and its control lineage');
   LRead.Cells[0].Gates[0].GateFrames := 1;
@@ -319,6 +388,400 @@ begin
   Check(LRejected, 'Articulation cannot buffer beyond its explicit committed-cell bound');
 end;
 
+procedure CheckReplayInput(const AJournal: TStream);
+var
+  LInput: TMusicReplayInput;
+  LCell: TMusicDecisionCell;
+  LRejected: Boolean;
+  I: Integer;
+
+  procedure RejectNext(const AMessage: String);
+  begin
+    LRejected := False;
+    try LCell := LInput.ReadCell;
+    except on EAudio do LRejected := True; end;
+    Check(LRejected, AMessage);
+  end;
+
+begin
+  AJournal.Position := 0;
+  LInput := TMusicReplayInput.Create(AJournal, 8002);
+  try
+    LCell := LInput.ReadCell;
+    Check((LCell.Parts[0].Action = caAttack) and (LInput.Stats.DecodedCells = 2) and
+      (LInput.Stats.ReadCells = 1) and (LInput.Stats.ReadFrames = 2000) and
+      (LInput.Stats.Chunks = 1), 'Replay reads only the first chunk on demand');
+    for I := 2 to 4 do
+    begin
+      LCell := LInput.ReadCell;
+      Check(LCell.Parts[0].Action = caHold, 'Replay preserves a hold across chunks');
+    end;
+    Check((LInput.Stats.Chunks = 2) and (LInput.Stats.MaximumQueuedCells = 2) and
+      (LInput.Stats.ReadCells = 4) and (LInput.Stats.ReadFrames = 8002),
+      'Replay queue peak counts the largest loaded chunk, independent of total length');
+  finally
+    LInput.Free;
+  end;
+  AJournal.Position := 0;
+  LInput := TMusicReplayInput.Create(AJournal, 4001);
+  try
+    LCell := LInput.ReadCell;
+    RejectNext('A trailing chunk rejects before the apparent last cell is consumed');
+    RejectNext('A failed playback input cannot be resumed');
+    Check(LInput.Stats.ReadCells = 1, 'Rejected cell never advances the consumed clock');
+  finally
+    LInput.Free;
+  end;
+  AJournal.Position := 0;
+  LInput := TMusicReplayInput.Create(AJournal, 4000);
+  try
+    RejectNext('Reject a chunk crossing the declared music clock');
+    Check(LInput.Stats.ReadCells = 0, 'Oversized chunk exposes no cells');
+  finally
+    LInput.Free;
+  end;
+  AJournal.Position := 0;
+  LInput := TMusicReplayInput.Create(AJournal, 8003);
+  try
+    for I := 1 to 4 do LCell := LInput.ReadCell;
+    RejectNext('A short journal cannot manufacture a missing frame');
+  finally
+    LInput.Free;
+  end;
+end;
+
+procedure CheckRepeatedLegatoBoundary;
+var
+  LSource, LTail: TMusicDecisionChunks;
+  LFirst, LRepeat, LRest, LRead: TMusicDecisionChunk;
+  LStorage: TAudioBytesStream;
+  LWriter: TMusicDecisionWriter;
+  LReader: TMusicDecisionReader;
+  LReplay: TMusicReplayInput;
+  LCell: TMusicDecisionCell;
+  LActions: array[0..5] of TChordAction;
+  I: Integer;
+begin
+  SetLength(LSource, 3);
+  LSource[0] := Chunk;
+  LSource[1] := Chunk;
+  LSource[1].FirstCell := 2;
+  LSource[1].StartFrame := 4001;
+  LSource[1].Previous := CopyChordFrame(LSource[0].Cells[1].Parts);
+  LSource[1].Cells[0].FrameCount := 1000;
+  LSource[1].Cells[1].FrameCount := 1500;
+  LSource[2] := Chunk;
+  LSource[2].FirstCell := 4;
+  LSource[2].StartFrame := 6501;
+  LSource[2].Previous := CopyChordFrame(LSource[1].Cells[1].Parts);
+  LSource[2].Cells[0].FrameCount := 800;
+  LSource[2].Cells[0].Parts[0] := Default(TChordVoice);
+  LSource[2].Cells[1].FrameCount := 700;
+  LSource[2].Cells[1].Parts[0] := Default(TChordVoice);
+
+  Check(TryArticulateMusicDecisions(LSource, [75], [0], False, LFirst),
+    'A committed repeated attack must close the preceding held attack');
+  Check((LFirst.Cells[0].Gates[0].SpanFrames = 4001) and
+    (LFirst.Cells[0].Gates[0].GateFrames = 3000) and
+    not LFirst.Cells[0].Gates[0].JoinPrevious,
+    'The first bounded gate ends at the repeated attack, not after its legato continuation');
+
+  SetLength(LTail, 2);
+  LTail[0] := CopyMusicDecisionChunk(LSource[1]);
+  LTail[1] := CopyMusicDecisionChunk(LSource[2]);
+  Check(TryArticulateMusicDecisions(LTail, [75], [0], False, LRepeat),
+    'A committed rest must close the repeated held attack');
+  LRepeat.Version := MusicDecisionJoinVersion;
+  LRepeat.Cells[0].Gates[0].JoinPrevious := True;
+  ValidateMusicDecisionChunk(LRepeat);
+  Check((LRepeat.Cells[0].Gates[0].SpanFrames = 2500) and
+    (LRepeat.Cells[0].Gates[0].GateFrames = 1875) and
+    LRepeat.Cells[0].Gates[0].JoinPrevious and
+    not LRepeat.Cells[1].Gates[0].JoinPrevious,
+    'Legato marks only the repeated attack and retains its own bounded release');
+
+  SetLength(LTail, 1);
+  LTail[0] := CopyMusicDecisionChunk(LSource[2]);
+  Check(TryArticulateMusicDecisions(LTail, [75], [0], True, LRest) and
+    (LRest.Cells[0].Parts[0].Action = caRest) and
+    (LRest.Cells[0].Gates[0].Mode = mgUnspecified) and
+    not LRest.Cells[0].Gates[0].JoinPrevious,
+    'A rest boundary cannot acquire an attack gate or legato mark');
+
+  LStorage := TAudioBytesStream.Create(65536);
+  LWriter := TMusicDecisionWriter.Create(LStorage);
+  LReader := nil;
+  LReplay := nil;
+  try
+    LWriter.Append(LFirst);
+    LWriter.Append(LRepeat);
+    LWriter.Append(LRest);
+    Check(Length(LWriter.Seal) = 64, 'Repeated legato journal seals on its exact rest boundary');
+    LStorage.Position := 0;
+    LReader := TMusicDecisionReader.Create(LStorage);
+    Check(LReader.TryNext(LRead) and (LRead.Cells[0].Gates[0].GateFrames = 3000),
+      'Journal replay retains the first held attack gate');
+    Check(LReader.TryNext(LRead) and LRead.Cells[0].Gates[0].JoinPrevious and
+      (LRead.Cells[0].Gates[0].GateFrames = 1875),
+      'Journal replay retains the distinct repeated legato attack');
+    Check(LReader.TryNext(LRead) and LReader.AtEnd and
+      (LReader.CellCount = 6) and (LReader.FrameCount = 8001),
+      'Journal replay closes on the six-cell attack, repeat, hold and rest clock');
+    FreeAndNil(LReader);
+
+    LStorage.Position := 0;
+    LReplay := TMusicReplayInput.Create(LStorage, 8001);
+    for I := 0 to 5 do
+    begin
+      LCell := LReplay.ReadCell;
+      LActions[I] := LCell.Parts[0].Action;
+      if I = 0 then Check(LCell.Gates[0].GateFrames = 3000, 'Cell replay lost first bounded gate');
+      if I = 2 then Check(LCell.Gates[0].JoinPrevious and
+        (LCell.Gates[0].GateFrames = 1875), 'Cell replay lost repeated legato gate');
+      if I >= 4 then Check((LCell.Parts[0].Action = caRest) and
+        not LCell.Gates[0].JoinPrevious, 'Cell replay turned a rest into legato articulation');
+    end;
+    Check((LActions[0] = caAttack) and (LActions[1] = caHold) and
+      (LActions[2] = caAttack) and (LActions[3] = caHold) and
+      (LActions[4] = caRest) and (LActions[5] = caRest) and
+      (LReplay.Stats.ReadFrames = 8001) and (LReplay.Stats.MaximumQueuedCells = 2),
+      'Bounded replay preserves the exact attack/hold/repeat/hold/rest sequence across records');
+  finally
+    LReplay.Free;
+    LReader.Free;
+    LWriter.Free;
+    LStorage.Free;
+  end;
+end;
+
+procedure CheckPerformedLengths;
+var
+  LLogical: TMusicDecisionChunks;
+  LOpen, LRepeat, LRead, LHold: TMusicDecisionChunk;
+  LInput, LOutput: TAudioBytesStream;
+  LWriter, LSink: TMusicDecisionWriter;
+  LReader: TMusicDecisionReader;
+  LStats: TMusicLengthEdit;
+  I: Integer;
+  LRejected: Boolean;
+  LOriginalSmall, LOriginalLarge, LNeutral, LShortSmall, LShortLarge: TAudioSamples;
+
+  function Render(const AStorage: TAudioBytesStream; const APull: Integer): TAudioSamples;
+  var
+    LSettings: array[0..0] of TBusSettings;
+    LGraph: TBusGraph;
+    LZone: TInstrumentZone;
+    LInstrument: TInstrument;
+    LBinding: TInstrumentStreamBinding;
+    LOptions: TInstrumentStreamOptions;
+    LReplay: TMusicDecisionReplay;
+    LBlock: TAudioSamples;
+    LOutputs: TBusSampleBlocks;
+    LFirst, J: Integer;
+  begin
+    Result := nil;
+    AStorage.Position := 0;
+    LSettings[0] := DefaultBusSettings;
+    LGraph := TBusGraph.Create(8000, LSettings);
+    LZone := Default(TInstrumentZone);
+    LZone.MaximumKey := 127;
+    LZone.MinimumVelocity := 1;
+    LZone.MaximumVelocity := 127;
+    LZone.Voice := DefaultSynthVoice;
+    LZone.Voice.Envelope.AttackSeconds := 0.002;
+    LZone.Voice.Envelope.DecaySeconds := 0.003;
+    LZone.Voice.Envelope.SustainLevel := 0.6;
+    LZone.Voice.Envelope.ReleaseSeconds := 0.005;
+    LInstrument := TInstrument.Create([LZone]);
+    LBinding := Default(TInstrumentStreamBinding);
+    LBinding.Instrument := LInstrument;
+    LBinding.MaximumTones := 1;
+    LOptions := DefaultInstrumentStreamOptions(12003);
+    LOptions.TailFrames := 80;
+    LReplay := TMusicDecisionReplay.Create(AStorage, [LBinding], LGraph, LOptions);
+    try
+      while LReplay.ReadOutputs(APull, [], LBlock, LOutputs) do
+      begin
+        LFirst := Length(Result);
+        SetLength(Result, LFirst + Length(LBlock));
+        for J := 0 to High(LBlock) do Result[LFirst + J] := LBlock[J];
+      end;
+      Check(LReplay.State = issCompleted, 'Decision replay completes the performed journal');
+      Check(LReplay.Stats.ReadFrames = 12003, 'Decision replay consumes the exact music clock');
+    finally
+      LReplay.Free;
+      LInstrument.Free;
+      LGraph.Free;
+    end;
+  end;
+
+  function SameSamples(const A, B: TAudioSamples): Boolean;
+  var J: Integer;
+  begin
+    Result := Length(A) = Length(B);
+    if not Result then Exit;
+    for J := 0 to High(A) do
+      if A[J] <> B[J] then Exit(False);
+  end;
+
+  procedure WritePair;
+  begin
+    LInput.Size := 0;
+    LInput.Position := 0;
+    LWriter := TMusicDecisionWriter.Create(LInput);
+    try
+      LWriter.Append(LOpen);
+      LWriter.Append(LHold);
+      LWriter.Append(LRepeat);
+      LWriter.Seal;
+    finally
+      LWriter.Free;
+    end;
+  end;
+
+  procedure Limit(const APercent: Integer);
+  begin
+    LInput.Position := 0;
+    LOutput.Size := 0;
+    LOutput.Position := 0;
+    LReader := TMusicDecisionReader.Create(LInput);
+    try
+      LSink := TMusicDecisionWriter.Create(LOutput);
+      try
+        LStats := LimitPerformedNoteLengths(LReader, [APercent], LSink.Append);
+        LSink.Seal;
+      finally
+        LSink.Free;
+      end;
+    finally
+      LReader.Free;
+    end;
+  end;
+
+begin
+  SetLength(LLogical, 1);
+  LLogical[0] := Chunk;
+  Check(TryArticulateMusicDecisions(LLogical, [100], [0], True, LOpen),
+    'Prepare neutral performed cells');
+  LOpen.Version := MusicDecisionTimingVersion;
+  LOpen.Cells[0].Gates[0].Timing.DelayFrames := 121;
+  LOpen.Cells[0].Gates[0].ToneHz[0] := 550;
+  LOpen.Cells[0].Gates[0].PitchCents[0] := 3;
+  LOpen.Cells[0].Gates[0].PitchCents[1] := -3;
+  LHold := CopyMusicDecisionChunk(LOpen);
+  LHold.Previous := CopyChordFrame(LOpen.Cells[1].Parts);
+  LHold.Cells[0].Parts := CopyChordFrame(LHold.Previous);
+  LHold.Cells[0].Gates[0] := Default(TMusicAttackGate);
+  LHold.FirstCell := 2;
+  LHold.StartFrame := 4001;
+  LRepeat := CopyMusicDecisionChunk(LOpen);
+  LRepeat.FirstCell := 4;
+  LRepeat.StartFrame := 8002;
+  LRepeat.Previous := CopyChordFrame(LHold.Cells[1].Parts);
+  LRepeat.Cells[0].Expression[0].GatePercent := 40;
+  LRepeat.Cells[1].Parts[0] := Default(TChordVoice);
+  LRepeat.Cells[0].Gates[0] := MakeMusicAttackGate(LRepeat.Cells[0].FrameCount, 40);
+  LRepeat.Cells[0].Gates[0].JoinPrevious := True;
+
+  LInput := TAudioBytesStream.Create(1048576);
+  LOutput := TAudioBytesStream.Create(1048576);
+  try
+    WritePair;
+    LOriginalSmall := Render(LInput, 37);
+    LOriginalLarge := Render(LInput, 503);
+    Check(SameSamples(LOriginalSmall, LOriginalLarge),
+      'Primary synth replay is independent of PCM pull boundaries');
+    Limit(100);
+    Check((LStats.Shortened = 0) and (LStats.PeakCells = 2),
+      'Neutral performance preserves all existing releases without lookahead');
+    LNeutral := Render(LOutput, 173);
+    Check(SameSamples(LOriginalSmall, LNeutral),
+      'Neutral note length is sample-identical and does not truncate performance');
+    Limit(50);
+    Check((LStats.Shortened = 1) and (LStats.PeakCells = 6),
+      'Only one note needs shortening across the held record');
+    LShortSmall := Render(LOutput, 41);
+    LShortLarge := Render(LOutput, 601);
+    Check(SameSamples(LShortSmall, LShortLarge),
+      'Shortened held and joined notes replay identically at different PCM pulls');
+    Check(not SameSamples(LOriginalSmall, LShortSmall),
+      'Shortening changes the sounding held note before the repeated attack');
+    LOutput.Position := 0;
+    LReader := TMusicDecisionReader.Create(LOutput);
+    try
+      Check(LReader.TryNext(LRead) and (LRead.Cells[0].Gates[0].SpanFrames = 8002) and
+        (LRead.Cells[0].Gates[0].GateFrames = 4001) and
+        (LRead.Cells[0].Gates[0].Timing.DelayFrames = 121) and
+        (LRead.Cells[0].Gates[0].ToneHz[0] = 550) and
+        (LRead.Cells[0].Gates[0].PitchCents[1] = -3),
+        'Half a four-cell note preserves its timing, tone and pitch');
+      Check(LReader.TryNext(LRead) and (LRead.Cells[0].Parts[0].Action = caHold) and
+        (LRead.Cells[1].Parts[0].Action = caHold), 'No extra pick at release');
+      Check(LReader.TryNext(LRead) and LRead.Cells[0].Gates[0].JoinPrevious and
+        (LRead.Cells[0].Gates[0].GateFrames = 800) and
+        (LRead.Cells[1].Parts[0].Action = caRest) and LReader.AtEnd,
+        'Never extend the shorter repeated pick or erase its following rest');
+    finally
+      LReader.Free;
+    end;
+    Limit(25);
+    LOutput.Position := 0;
+    LReader := TMusicDecisionReader.Create(LOutput);
+    try
+      Check(LReader.TryNext(LRead) and LReader.TryNext(LRead) and LReader.TryNext(LRead) and
+        (LRead.Cells[0].Gates[0].GateFrames = 500) and LRead.Cells[0].Gates[0].JoinPrevious and
+        (LRead.Cells[1].Parts[0].Action = caRest),
+        'A shorter joined repeat closes before the observed rest');
+    finally
+      LReader.Free;
+    end;
+    LRepeat.Cells[0].Gates[0].Timing.DelayFrames := 600;
+    WritePair;
+    LRejected := False;
+    try Limit(25);
+    except on EAudio do LRejected := True; end;
+    Check(LRejected, 'A shorter note cannot move its late pick');
+    { The last committed note can still be open at music end. }
+    LRepeat.Cells[0].Expression[0].GatePercent := 100;
+    LRepeat.Cells[0].Gates[0] := Default(TMusicAttackGate);
+    LRepeat.Cells[1].Parts := CopyChordFrame(LOpen.Cells[1].Parts);
+    WritePair;
+    Limit(50);
+    LOutput.Position := 0;
+    LReader := TMusicDecisionReader.Create(LOutput);
+    try
+      Check(LReader.TryNext(LRead) and LReader.TryNext(LRead) and LReader.TryNext(LRead) and
+        (LRead.Cells[0].Gates[0].SpanFrames = 4001) and
+        (LRead.Cells[0].Gates[0].GateFrames = 2000) and LReader.AtEnd,
+        'Music end closes a previously open hold at its complete played duration');
+    finally
+      LReader.Free;
+    end;
+    LInput.Size := 0;
+    LInput.Position := 0;
+    LWriter := TMusicDecisionWriter.Create(LInput);
+    try
+      LWriter.Append(LOpen);
+      for I := 1 to MaximumMusicArticulationCells div 2 do
+      begin
+        LHold.FirstCell := I * 2;
+        LHold.StartFrame := I * 4001;
+        LWriter.Append(LHold);
+      end;
+      LWriter.Seal;
+    finally
+      LWriter.Free;
+    end;
+    LRejected := False;
+    try Limit(50);
+    except on EAudio do LRejected := True; end;
+    Check(LRejected and (LOutput.Size = 0), 'Reject an unbounded hold without guessing its duration');
+  finally
+    LOutput.Free;
+    LInput.Free;
+  end;
+end;
+
 procedure Run;
 var
   A, B, C: TMusicDecisionChunk;
@@ -332,6 +795,8 @@ var
   I: Integer;
 begin
   CheckArticulation;
+  CheckRepeatedLegatoBoundary;
+  CheckPerformedLengths;
   CheckExpression;
   CheckViews;
   A := Chunk;
@@ -457,6 +922,7 @@ begin
     try LWriter.Append(C);
     except on EAudio do LRejected := True; end;
     Check(LRejected, 'Sealed journals cannot change');
+    CheckReplayInput(LStorage);
     LStorage.Position := 0;
     LReader := TMusicDecisionReader.Create(LStorage);
     LObserver.Reader := LReader;

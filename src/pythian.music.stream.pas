@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.music.stream;
 
@@ -56,11 +39,8 @@ type
   { Optional per-part micro-timing & guitar chord strum spread for AdmitFrame.
     DelayFrames shifts attack start forward within the current interval;
     StrumStepFrames staggers multi-tone chord attacks (>0 downstroke, <0 upstroke). }
-  TMusicMicroTiming = record
-    DelayFrames: Integer;
-    StrumStepFrames: Integer;
-  end;
-  TMusicMicroTimings = array of TMusicMicroTiming;
+  TMusicMicroTiming = pythian.music.articulation.TMusicMicroTiming;
+  TMusicMicroTimings = pythian.music.articulation.TMusicMicroTimings;
   TInstrumentStreamOptions = record
     MusicFrames: Int64;
     TailFrames: Int64;
@@ -69,7 +49,7 @@ type
     Seed: Cardinal;
   end;
 
-  { Big Boss: bounded stereo performance of native rest/attack/hold frames.
+  { bounded stereo performance of native rest/attack/hold frames.
     Instruments/factories and the bus graph are borrowed and immutable except
     for deliberate external bus controls between calls. Graph processing is
     exclusive to this stream; no reset occurs at musical/planning boundaries.
@@ -86,6 +66,9 @@ type
   TInstrumentMusicStream = class
   private
     FBindings: TInstrumentStreamBindings;
+    FDepth: array of record
+      Tone, Pitch, AttackDynamics: Double;
+    end;
     FCapacities: TChordCapacities;
     FPrevious: TChordFrame;
     FNoteEnds: TMusicGateEnds;
@@ -111,8 +94,8 @@ type
       const AGraph: TBusGraph; const AOptions: TInstrumentStreamOptions);
     destructor Destroy; override;
     { Optional role expression is copied before callbacks, consumed here and
-      never retained. Only new attacks change. Logical frames/frontiers stay
-      exact and held voices keep their original velocity.
+      never retained. Velocity applies to new attacks. Held voices keep
+      their original velocity and can receive fresh filter gestures.
       Shortened sustained attacks require explicit complete-span/gate timing.
       Fixed one-shots already have known default spans. Timing is copied before
       callbacks; declared logical ends must agree with subsequent input. }
@@ -139,6 +122,10 @@ type
       all subsequent attacks plan on AInstrument routed to ABus. }
     procedure SetBindingTarget(const AVoiceIndex: Integer;
       const AInstrument: TInstrument; const ABus: Integer);
+    { Future attacks only. All depths default to one. At zero the attack
+      uses velocity 80, while tone and pitch retain their patch motion. }
+    procedure SetMotionDepth(const AVoiceIndex: Integer; const ATone, APitch: Double;
+      const AAttackDynamics: Double = 1.0);
     procedure Pause;
     procedure Resume;
     procedure Stop;
@@ -156,7 +143,7 @@ function DefaultInstrumentStreamOptions(const AMusicFrames: Int64): TInstrumentS
 
 implementation
 
-uses Math, SysUtils, pythian.synth, pythian.time;
+uses Math, SysUtils, pythian.synth, pythian.time, pythian.automation;
 
 function DefaultInstrumentStreamOptions(const AMusicFrames: Int64): TInstrumentStreamOptions;
 begin
@@ -191,6 +178,7 @@ begin
   FOptions := AOptions;
   FFrameCount := AOptions.MusicFrames + AOptions.TailFrames;
   FBindings := Copy(ABindings);
+  SetLength(FDepth, Length(FBindings));
   SetLength(FCapacities, Length(FBindings));
   SetLength(FPrevious, Length(FBindings));
   for LIndex := 0 to High(FBindings) do
@@ -203,6 +191,9 @@ begin
       raise EAudio.Create('Instrument stream binding is invalid');
     end;
     FCapacities[LIndex] := FBindings[LIndex].MaximumTones;
+    FDepth[LIndex].Tone := 1;
+    FDepth[LIndex].Pitch := 1;
+    FDepth[LIndex].AttackDynamics := 1;
   end;
   ValidateChordTransition(FPrevious, FPrevious, FCapacities);
   FSynth := TScheduledSynth.Create(AGraph, AOptions.VoiceLimit, AOptions.WorkLimit);
@@ -248,17 +239,108 @@ begin
   if FSynth <> nil then Result := FSynth.ScheduledCount;
 end;
 
+function PitchPoints(const ACurve: TMusicPitchCurve; const ASpan: Int64;
+  const AOpen: Boolean; const ADepth: Double): TAutomationPoints;
+var
+  LPoints: TAutomationPoints;
+  I, N: Integer;
+  LCenter: Int64;
+
+  procedure Add(const AFrame: Int64; const ACents: Double);
+  begin
+    if (N > 0) and (LPoints[N - 1].Frame >= AFrame) then Exit;
+    LPoints[N].Frame := AFrame;
+    LPoints[N].Value := ACents * ADepth;
+    LPoints[N].Transition := atLinear;
+    Inc(N);
+  end;
+
+begin
+  { A center can fall between samples. Keep both neighboring frame
+    values so the linear pieces meet at the same samples as the
+    continuous physical gesture, even for short notes. }
+  SetLength(LPoints, 2 * Length(ACurve) + 1);
+  N := 0;
+  for I := 0 to High(ACurve) do
+  begin
+    LCenter := ASpan * (2 * I + 1) div (2 * Length(ACurve));
+    Add(LCenter, 100.0 * MusicPitchOffset(ACurve, LCenter / ASpan));
+    if LCenter + 1 < ASpan then
+      Add(LCenter + 1, 100.0 * MusicPitchOffset(ACurve, (LCenter + 1) / ASpan));
+  end;
+  { An open attack carries observations for this interval only. End
+    its gesture at center without shortening the gate or guessing
+    when a subsequent hold will release. }
+  if AOpen then Add(ASpan, 0);
+  SetLength(LPoints, N);
+  Result := LPoints;
+end;
+
+function ToneMotionPoints(const ACurve: TMusicToneCurve; const ASpan: Int64;
+  const AOpen, AHeld: Boolean; const ADepth: Double): TAutomationPoints;
+var
+  LPoints: TAutomationPoints;
+  LCenter: Double;
+  LCount, N, I: Integer;
+
+  procedure Add(const AFrame: Int64; const AOffset: Double);
+  begin
+    if (N > 0) and (AFrame <= LPoints[N - 1].Frame) then Exit;
+    LPoints[N].Frame := AFrame;
+    LPoints[N].Value := AOffset * ADepth;
+    LPoints[N].Transition := atLinear;
+    Inc(N);
+  end;
+
+begin
+  Result := nil;
+  if ASpan < 6 then Exit;
+  { A harmonic center is not a filter cutoff. Transfer only the relative
+    change within the segment. A single reading gives no direction. }
+  LCenter := 0;
+  LCount := 0;
+  for I := 0 to High(ACurve) do
+    if ACurve[I] > 0 then
+    begin
+      LCenter := LCenter + ACurve[I];
+      Inc(LCount);
+    end;
+  if LCount < 2 then Exit;
+  LCenter := LCenter / LCount;
+  SetLength(LPoints, 2 * Length(ACurve) + 2);
+  N := 0;
+  { A held voice must meet its current cutoff before moving again. }
+  if AHeld then Add(0, 0);
+  for I := 0 to High(ACurve) do
+    if ACurve[I] > 0 then
+      Add(ASpan * (2 * I + 1) div (2 * Length(ACurve)), (ACurve[I] - LCenter) / LCenter)
+    else
+    begin
+      { Stay at the patch cutoff over the entire missing third. }
+      Add(ASpan * I div Length(ACurve), 0);
+      Add(ASpan * (I + 1) div Length(ACurve), 0);
+    end;
+  if AOpen then Add(ASpan, 0);
+  SetLength(LPoints, N);
+  Result := LPoints;
+end;
+
 procedure TInstrumentMusicStream.AdmitFrame(const AFrame: TChordFrame;
   const AFrameCount: Int64; const AProgress: TWorkProgressCallback;
   const AExpression: TMusicalExpressions; const AGates: TMusicAttackGates;
   const AMicroTimings: TMusicMicroTimings);
 var
   LPrepared: TScheduledTones;
+  LMotion: array of TAutomationCurve;
+  LStarts, LHolds: TScheduledFilterMotions;
+  LToneOffsets: TAutomationPoints;
+  LHasTone, LHasPitch: Boolean;
+  LOffsets: TAutomationPoints;
+  LOpen: Boolean;
+  LSpan: Int64;
   LPart: TFrameTones;
   LFrame: TChordFrame;
-  LRelease: array of Integer;
   LDeferredReleases: TScheduledGroupReleases;
-  LHasDeferredRelease: Boolean;
   LReleaseDelay: Int64;
   LVoice: Integer;
   LTone: Integer;
@@ -310,9 +392,10 @@ begin
   LMicro := Copy(AMicroTimings);
   FBusy := True;
   LPrepared := nil;
-  LRelease := nil;
+  LMotion := nil;
+  LStarts := nil;
+  LHolds := nil;
   LDeferredReleases := nil;
-  LHasDeferredRelease := False;
   try
     try
       ValidateChordTransition(AFrame, FPrevious, FCapacities);
@@ -323,8 +406,14 @@ begin
         if Length(LExpression) > 0 then LPercent := LExpression[LVoice].GatePercent;
         if (LFrame[LVoice].Action = caAttack) and (LPercent <> 100) and
           (LGates[LVoice].Mode = mgUnspecified) and (FBindings[LVoice].GateFrames > 0) then
-          LGates[LVoice] := MakeMusicAttackGate(FBindings[LVoice].GateFrames,
-            LPercent, mgOneShot);
+        begin
+          { Infer the duration only. Keep the supplied attack controls. }
+          ValidateMusicAttackGate(LGates[LVoice], caAttack, 100);
+          LGates[LVoice].Mode := mgOneShot;
+          LGates[LVoice].SpanFrames := FBindings[LVoice].GateFrames;
+          LGates[LVoice].GateFrames := MusicalExpressionGateLength(
+            FBindings[LVoice].GateFrames, LPercent);
+        end;
         ValidateMusicAttackGate(LGates[LVoice], LFrame[LVoice].Action, LPercent);
         if LGates[LVoice].Mode = mgSustained then
         begin
@@ -343,14 +432,24 @@ begin
       for LVoice := 0 to High(LFrame) do
       begin
         ReportWork(AProgress, 'instrument_stream_prepare', wuItems, LVoice, Length(LFrame));
-        if LFrame[LVoice].Action = caHold then Continue;
+        if LFrame[LVoice].Action = caHold then
+        begin
+          { A fixed one-shot may overlap unrelated earlier hits. Only a
+            sustained binding has a continuing voice for this hold. }
+          if (FBindings[LVoice].GateFrames = 0) and (FDepth[LVoice].Tone > 0) and
+            HasMusicTone(LGates[LVoice].ToneHz) then
+          begin
+            if Length(LHolds) = 0 then SetLength(LHolds, Length(LFrame));
+            LHolds[LVoice] := ToneMotionPoints(LGates[LVoice].ToneHz, AFrameCount,
+              True, True, FDepth[LVoice].Tone);
+          end;
+          Continue;
+        end;
         if LFrame[LVoice].Action <> caAttack then
         begin
           if FBindings[LVoice].GateFrames = 0 then
           begin
-            LCount := Length(LRelease);
-            SetLength(LRelease, LCount + 1);
-            LRelease[LCount] := LVoice;
+            LCount := Length(LDeferredReleases);
             SetLength(LDeferredReleases, LCount + 1);
             LDeferredReleases[LCount].Group := LVoice;
             LDeferredReleases[LCount].ReleaseFrame := FAdmittedFrames;
@@ -366,8 +465,8 @@ begin
         else
           LMaxOffset := Min(AFrameCount - 1, FOptions.MusicFrames - FAdmittedFrames - 1);
         if LMaxOffset < 0 then LMaxOffset := 0;
-        LBaseDelay := 0;
-        LStrumStep := 0;
+        LBaseDelay := LGates[LVoice].Timing.DelayFrames;
+        LStrumStep := LGates[LVoice].Timing.StrumStepFrames;
         if Length(LMicro) > 0 then
         begin
           LBaseDelay := Max(0, LMicro[LVoice].DelayFrames);
@@ -377,10 +476,7 @@ begin
         begin
           LReleaseDelay := Min(LBaseDelay, LMaxOffset);
           if LReleaseDelay < 0 then LReleaseDelay := 0;
-          if LReleaseDelay > 0 then LHasDeferredRelease := True;
-          LCount := Length(LRelease);
-          SetLength(LRelease, LCount + 1);
-          LRelease[LCount] := LVoice;
+          LCount := Length(LDeferredReleases);
           SetLength(LDeferredReleases, LCount + 1);
           LDeferredReleases[LCount].Group := LVoice;
           LDeferredReleases[LCount].ReleaseFrame := FAdmittedFrames + LReleaseDelay;
@@ -394,10 +490,7 @@ begin
           begin
             LReleaseDelay := Min(LBaseDelay, LMaxOffset);
             if LReleaseDelay < 0 then LReleaseDelay := 0;
-            if LReleaseDelay > 0 then LHasDeferredRelease := True;
-            LCount := Length(LRelease);
-            SetLength(LRelease, LCount + 1);
-            LRelease[LCount] := LVoice;
+            LCount := Length(LDeferredReleases);
             SetLength(LDeferredReleases, LCount + 1);
             LDeferredReleases[LCount].Group := LVoice;
             LDeferredReleases[LCount].ReleaseFrame := FAdmittedFrames + LReleaseDelay;
@@ -411,10 +504,9 @@ begin
           LVelocity := LFrame[LVoice].Tones[LTone].Velocity;
           if Length(LExpression) > 0 then
             LVelocity := MusicalExpressionVelocity(LVelocity, LExpression[LVoice].VelocityPercent);
-          if LStrumStep >= 0 then
-            LToneOffset := LBaseDelay + Int64(LTone) * LStrumStep
-          else
-            LToneOffset := LBaseDelay + Int64(LToneCount - 1 - LTone) * (-LStrumStep);
+          if FDepth[LVoice].AttackDynamics < 1 then
+            LVelocity := Trunc(MusicalAttackVelocity(LVelocity, FDepth[LVoice].AttackDynamics) + 0.5);
+          LToneOffset := MusicAttackOffset(LBaseDelay, LStrumStep, LTone, LToneCount);
           if LToneOffset < 0 then LToneOffset := 0
           else if LToneOffset > LMaxOffset then LToneOffset := LMaxOffset;
           LStartFrame := FAdmittedFrames + LToneOffset;
@@ -433,19 +525,43 @@ begin
              (FBindings[LVoice].ChokeExcludeMinVelocity > 0) and
              (LVelocity >= FBindings[LVoice].ChokeExcludeMinVelocity) then
             LVoiceGroup := LVoice + 64;
+          LOffsets := nil;
+          LHasTone := (FDepth[LVoice].Tone > 0) and HasMusicTone(LGates[LVoice].ToneHz);
+          LHasPitch := (FDepth[LVoice].Pitch > 0) and HasMusicPitchMotion(LGates[LVoice].PitchCents);
+          if LHasTone or LHasPitch then
+          begin
+            LOpen := (LGates[LVoice].Mode = mgUnspecified) and (FBindings[LVoice].GateFrames = 0);
+            if LOpen then LSpan := Max(Int64(1), AFrameCount - LToneOffset)
+            else LSpan := LToneGate;
+            if LHasPitch then
+            begin
+              LOffsets := PitchPoints(LGates[LVoice].PitchCents, LSpan, LOpen, FDepth[LVoice].Pitch);
+              SetLength(LMotion, LCount + Length(LPart));
+            end;
+            if LHasTone then
+            begin
+              LToneOffsets := ToneMotionPoints(LGates[LVoice].ToneHz, LSpan, LOpen, False, FDepth[LVoice].Tone);
+              SetLength(LStarts, LCount + Length(LPart));
+            end;
+          end;
           SetLength(LPrepared, LCount + Length(LPart));
           for LLayer := 0 to High(LPart) do
           begin
             LPrepared[LCount + LLayer].Tone := LPart[LLayer];
+            if Length(LOffsets) > 0 then
+            begin
+              LMotion[LCount + LLayer] := TAutomationCurve.CreateWithOffsets(
+                LPart[LLayer].Voice.Automation.PitchCents, LOffsets);
+              LPrepared[LCount + LLayer].Tone.Voice.Automation.PitchCents := LMotion[LCount + LLayer];
+            end;
+            if LHasTone then LStarts[LCount + LLayer] := LToneOffsets;
             LPrepared[LCount + LLayer].Bus := FBindings[LVoice].Bus;
             LPrepared[LCount + LLayer].Group := LVoiceGroup;
           end;
         end;
       end;
-      if LHasDeferredRelease then
-        LResult := FSynth.TryScheduleBatchDeferred(LPrepared, LDeferredReleases, LId, AProgress)
-      else
-        LResult := FSynth.TryScheduleBatch(LPrepared, LRelease, LId, AProgress);
+      LResult := FSynth.TryScheduleBatchDeferred(LPrepared, LDeferredReleases, LId,
+        AProgress, LStarts, LHolds);
       if LResult <> srScheduled then
       begin
         raise EAudio.Create('Instrument frame exceeds its active voice or work budget');
@@ -460,6 +576,9 @@ begin
       raise;
     end;
   finally
+    { The scheduler owns its clones, including when a later voice
+      rejected the batch. Never release a borrowed recipe curve. }
+    for LLayer := 0 to High(LMotion) do LMotion[LLayer].Free;
     FBusy := False;
   end;
 end;
@@ -593,6 +712,23 @@ begin
     raise EAudio.Create('Dynamic instrument stream binding target is invalid');
   FBindings[AVoiceIndex].Instrument := AInstrument;
   FBindings[AVoiceIndex].Bus := ABus;
+end;
+
+procedure TInstrumentMusicStream.SetMotionDepth(const AVoiceIndex: Integer;
+  const ATone, APitch, AAttackDynamics: Double);
+begin
+  RequireIdle;
+  RequireReady;
+  RequireFinite(ATone, 'Tone motion');
+  RequireFinite(APitch, 'Pitch motion');
+  RequireFinite(AAttackDynamics, 'Attack dynamics');
+  if (AVoiceIndex < 0) or (AVoiceIndex > High(FDepth)) or
+    (ATone < 0) or (ATone > 1) or (APitch < 0) or (APitch > 1) or
+    (AAttackDynamics < 0) or (AAttackDynamics > 1) then
+    raise EAudio.Create('Motion depth requires a bound voice and values in 0..1');
+  FDepth[AVoiceIndex].Tone := ATone;
+  FDepth[AVoiceIndex].Pitch := APitch;
+  FDepth[AVoiceIndex].AttackDynamics := AAttackDynamics;
 end;
 
 procedure TInstrumentMusicStream.Pause;

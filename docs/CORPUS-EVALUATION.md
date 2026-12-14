@@ -1,12 +1,10 @@
 # Style corpus coverage and evaluation
 
-[Home](../README.md) · [Milestones](history/MILESTONES-2026-10-29.md#corpus-setup) ·
-[Style architecture](LAYERED-STYLE.md#learning-a-style-from-many-hours) ·
-[WAV studies](WAV-STUDIES.md) · [Work](WORK.md)
+[Home](../README.md) · [Style architecture](LAYERED-STYLE.md#learning-a-style-from-many-hours) · [WAV studies](WAV-STUDIES.md)
 
 This is the reusable development protocol for caller-defined musical styles.
 Chillwave, stoner rock and lofi are internal test preferences only. The
-[2026-09-29 reassessment](REBALANCE-2026-09-29.md) replaces label-specific
+2026-09-29 reassessment replaces label-specific
 gates with generic intake, qualified corpora and one/many-recording acceptance.
 It defines the evidence to prepare before an independent style verdict. It does
 not certify the original inventory recordings, assign their style labels or
@@ -73,7 +71,7 @@ the earlier inventory's development exposure and uncertainty remain intact.
 <a id="verified-identity-pilot"></a>
 ## Verified identity pilot — 2026-09-20
 
-The first [corpus identity task](TODO/DONE/NS-5_corpus_01.md) is accepted. The
+The first corpus identity pilot is validated. The
 existing manifest-bound recordings supply two verified recording groups:
 [Pixel Sprinter](https://opengameart.org/content/pixel-sprinter) by Zane Little Music
 and [Opening Theme](https://opengameart.org/content/opening-theme-actionsuspense)
@@ -126,8 +124,8 @@ identity declarations; it does not discover recording relationships or carry thi
 external ledger automatically. Every new source or reuse requires the complete
 audit; unknown ancestry is not acceptable evidence. Persisted semantic lineage
 and many-hour invalidation/recovery remain owned by
-[saved providers](TODO/DONE/NS-4_styles_01.md) and
-[semantic corpus training](TODO/RETIRED/2026-10-29/NS-5_scale_02.md).
+saved providers and
+semantic corpus training.
 
 Checked stable Win64 compilation, source/cache/profile binding, replay and the
 eight rejection controls pass with no unfreed blocks in the accepted runs.
@@ -138,7 +136,7 @@ binding fields separately from generated-use counters; no library fix was needed
 Final inventory SHA256:
 `b16d2de7dcf7d98d2cd43679867e2c400111c43d7699c10736591a36314695d1`.
 There are still **zero untouched style-evaluation seconds and zero accepted
-genre styles**. Preparation acceptance earns +2 NS-5 points (+0.4 overall).
+genre styles**. This result validates preparation only, not style quality.
 
 ## Source identity and split rules
 
@@ -263,7 +261,7 @@ gaps and provider-specific shuffle semantics. Its genre cards are not yet frozen
 The following are **planning floors for the first evaluation**, not measured
 genre sufficiency. Change them only before freezing/using evaluation material,
 with a recorded coverage rationale. Meeting hours or counts alone does not close
-[CORPUS-SETUP](history/MILESTONES-2026-10-29.md#corpus-setup) or [STYLE-EVAL](history/MILESTONES-2026-10-29.md#style-eval).
+CORPUS-SETUP or STYLE-EVAL.
 
 | Split, per style | Initial coverage floor | Required declaration |
 | --- | --- | --- |
@@ -278,14 +276,14 @@ or unsupported, with observable examples and uncertainty. A caller's genre label
 is not a learned feature or an accuracy reference. Do not infer trait cards from
 the current unreliable note/beat outputs.
 
-The [bounded single-recording result](TODO/RETIRED/2026-10-29/NS-5_style_01.md) has its own
+The bounded single-recording result has its own
 declared note/duration contract and makes no many-hour claim. The complete
-[many-hour result](TODO/RETIRED/2026-10-29/NS-5_style_02.md) accepts two contrasting profiles;
-[new-caller transfer](TODO/RETIRED/2026-10-29/NS-5_style_03.md) qualifies the third under the same
-full protocol. [Qualified corpora](TODO/RETIRED/2026-10-29/NS-5_corpus_06.md) retain the floors
-above for each full profile. [Cross-style reuse](TODO/RETIRED/2026-10-29/NS-5_blends_01.md) still
+many-hour result accepts two contrasting profiles;
+new-caller transfer qualifies the third under the same
+full protocol. Qualified corpora retain the floors
+above for each full profile. Cross-style reuse still
 requires all three accepted parents. Each learned provider must satisfy its own
-[WAV validation](history/MILESTONES-2026-10-29.md#wav-validation) and musical acceptance scope.
+WAV validation and musical acceptance scope.
 Audit training-data overlap for any external learned estimator separately from
 the project's training/development/evaluation split.
 
@@ -338,26 +336,26 @@ weights. Record inherited and selected traits, unknowns and ancestry overlap.
 The cross-style task adds all three pairwise blends and one further blend involving
 all three styles, with the same fixed seeds and trait-preservation checks.
 
-## Backlog ownership and remaining decisions
+## Open research questions
 
-- [CORPUS-SETUP](history/MILESTONES-2026-10-29.md#corpus-setup): obtain/verify identities, style cards,
+- CORPUS-SETUP: obtain/verify identities, style cards,
   groups, references and evaluation splits; maintain the parent-range/derivative
   audit and truthful declarations as the corpus grows. The CLI selection path
   and two-entry inventory binding are complete; an automatic inventory importer,
   verified recording identities and representative corpus coverage are not.
-- [VOCABULARY](history/MILESTONES-2026-10-29.md#wav-04-vocabulary) and
-  [CORPUS-SCALE](history/MILESTONES-2026-10-29.md#corpus-scale): freeze representation, contribution
+- VOCABULARY and
+  CORPUS-SCALE: freeze representation, contribution
   policy and measurable memory/time limits before a many-hour training run.
   The coverage floors do not override existing source/state/lineage bounds.
-- [CONTINUITY](history/MILESTONES-2026-10-29.md#wav-04-continuity) and
-  [SONG-STRUCTURE](history/MILESTONES-2026-10-29.md#song-structure): implement applicable full-duration
+- CONTINUITY and
+  SONG-STRUCTURE: implement applicable full-duration
   measures and references; prepare the fixed listening packet.
-- [INTEGRATION](history/MILESTONES-2026-10-29.md#wav-04-integration) and
-  [STYLE-EVAL](history/MILESTONES-2026-10-29.md#style-eval): implement provider-specific comparators,
+- INTEGRATION and
+  STYLE-EVAL: implement provider-specific comparators,
   trait measurements, paired controls and saved blend/reblend evaluation. Freeze
   quantitative trait/error limits alongside their supported providers before
   evaluation; the generic listening rubric does not replace those limits.
 
 All three styles remain unaccepted. The initial provisional inventory and written
-protocol earned no completion credit. The subsequently accepted verified-identity
+protocol earned no completion claim. The subsequently accepted verified-identity
 pilot earns only its allocated preparation credit; no new listening evidence is claimed.

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.tools.studio.style.json;
@@ -31,17 +14,32 @@ interface
 
 uses
   fpjson,
-  pythian.acoustic.profile,
+  pythian.music.proposal,
+  pythian.acoustic.profile, pythian.wfc.entrance,
   pythian.wfc.style.learner;
 
+function EncodeChordAttacks(const AValues: array of TChordAttack): TJSONArray;
+function DecodeChordAttacks(const AData: TJSONData; const ACount: Integer): TChordAttacks;
+function EncodeLeadTouches(const AValues: TLeadTouches; const ACount: Integer): TJSONArray;
+function DecodeLeadTouches(const AValue: TJSONData; const ACount: Integer): TLeadTouches;
+function EncodePitchPairs(const ACells: array of TPitchPairCell): TJSONArray;
+function DecodePitchPairs(const AValue: TJSONData; const ABreaks: TMusicalProposalFlags): TPitchPairCells;
+function EncodeReplyLink(const ALink: TReplyLink): TJSONObject;
+function DecodeReplyLink(const ARow: TJSONData; const ACells: Integer;
+  const AFrames: Int64): TReplyLink;
+
+procedure AddLearnedPitchedSteps(const ATo: TJSONObject; const APattern: TLearnedDrumPattern);
 function EncodeLearnedProductionCorpus(const ACorpus: TLearnedProductionCorpus): TJSONObject;
 function DecodeLearnedProductionCorpus(const AValue: TJSONData): TLearnedProductionCorpus;
+function EncodeMotifExample(const AExample: TMotifExample): TJSONObject;
 function EncodeLearnedMotifBank(const ABank: TLearnedMotifBank): TJSONObject;
 function DecodeLearnedMotifBank(const AValue: TJSONData): TLearnedMotifBank;
 function EncodeLearnedOrchestrationCorpus(const ACorpus: TLearnedOrchestrationCorpus): TJSONObject;
 function DecodeLearnedOrchestrationCorpus(const AValue: TJSONData): TLearnedOrchestrationCorpus;
 function EncodeLearnedStyleGraph(const AStyle: TLearnedStyleGraph): TJSONObject;
 function DecodeLearnedStyleGraph(const AValue: TJSONData): TLearnedStyleGraph;
+function BlendStoredStyleGraphs(const AStyles: array of TLearnedStyleGraph;
+  const AWeights: array of Double; const ABlendAcoustics: Boolean): TLearnedStyleGraph;
 
 { Loads a completed Studio job's learned style graphs (ProductionCorpus,
   MotifBank & AcousticProfile) as a Style Graph Donor for cross-song style
@@ -55,11 +53,196 @@ uses
   SysUtils,
   Math,
   pythian.audio,
+  pythian.music.articulation,
   pythian.music.observations,
   pythian.instrument.fingerprint,
   pythian.percussion,
   pythian.tools.studio.jobs,
+  pythian.tools.studio.style.evidence,
   pythian.tools.studio.sounds;
+
+procedure AddWindowCounts(const AObject: TJSONObject; const ARows: TLearnedWindowCounts);
+var
+  Items: TJSONArray;
+  I: Integer;
+begin
+  if Length(ARows) = 0 then Exit;
+  Items := TJSONArray.Create;
+  AObject.Add('window_counts_v1', Items);
+  for I := 0 to High(ARows) do
+    Items.Add(TJSONArray.Create([ARows[I].Id, ARows[I].Observations]));
+end;
+
+function ReadWindowCounts(const AObject: TJSONObject; const ATotal: Integer;
+  const AWindows: Integer = -1): TLearnedWindowCounts;
+var
+  Value: TJSONData;
+  Items, Row: TJSONArray;
+  I, J, Count, Remaining: Integer;
+  Id: String;
+begin
+  Result := nil;
+  Value := AObject.Find('window_counts_v1');
+  if Value = nil then Exit;
+  if not (Value is TJSONArray) or (Value.Count < 1) or
+     (Value.Count > MaximumLearnedWindowCounts) or
+     ((AWindows >= 0) and (Value.Count <> AWindows)) then
+    raise EAudio.Create('Invalid style window count');
+  Items := TJSONArray(Value);
+  SetLength(Result, Items.Count);
+  Remaining := ATotal;
+  for I := 0 to Items.Count - 1 do
+  begin
+    if not (Items[I] is TJSONArray) then
+      raise EAudio.Create('Invalid style window row');
+    Row := Items.Arrays[I];
+    if (Row.Count <> 2) or (Row[0].JSONType <> jtString) or
+       (Row[1].JSONType <> jtNumber) or (not TryStrToInt(Row[1].AsJSON, Count)) or
+       (Count <= 0) or (Count > Remaining) then
+      raise EAudio.Create('Invalid observation count for style window');
+    Id := Row.Strings[0];
+    if (Length(Id) <> 64) or ((I > 0) and (Id <= Result[I - 1].Id)) then
+      raise EAudio.Create('Invalid or repeated style window');
+    for J := 1 to 64 do
+      if not (Id[J] in ['0'..'9', 'a'..'f']) then
+        raise EAudio.Create('Invalid style window identity');
+    Result[I].Id := Id;
+    Result[I].Observations := Count;
+    Dec(Remaining, Count);
+  end;
+  if Remaining <> 0 then raise EAudio.Create('Style window counts disagree with total');
+end;
+
+function EncodeChordAttacks(const AValues: array of TChordAttack): TJSONArray;
+var
+  I: Integer;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(AValues) do
+    if AValues[I].Level > 0 then
+      Result.Add(TJSONArray.Create([AValues[I].Level, AValues[I].SpreadMS]))
+    else Result.Add(0);
+end;
+
+function DecodeChordAttacks(const AData: TJSONData; const ACount: Integer): TChordAttacks;
+var
+  I: Integer;
+  Row: TJSONArray;
+  Item: TJSONData;
+begin
+  Result := nil;
+  if not (AData is TJSONArray) or (AData.Count <> ACount) then Exit;
+  SetLength(Result, ACount);
+  for I := 0 to ACount - 1 do
+  begin
+    Item := AData.Items[I];
+    if (Item.JSONType = jtNumber) and (Item.AsFloat = 0) then Continue;
+    if not (Item is TJSONArray) or (Item.Count <> 2) then Exit(nil);
+    Row := TJSONArray(Item);
+    if (Row[0].JSONType <> jtNumber) or (Row[0].AsFloat < 1) or
+       (Row[0].AsFloat > 1000000) or (Frac(Row[0].AsFloat) <> 0) or
+       (Row[1].JSONType <> jtNumber) or (Abs(Row[1].AsFloat) > 40) or
+       (Frac(Row[1].AsFloat) <> 0) then Exit(nil);
+    Result[I].Level := Row.Integers[0];
+    Result[I].SpreadMS := Row.Integers[1];
+  end;
+end;
+
+function EncodeLeadTouches(const AValues: TLeadTouches; const ACount: Integer): TJSONArray;
+var
+  I, J: Integer;
+  LHasPitch: Boolean;
+begin
+  Result := nil;
+  if (ACount < 0) or (ACount > 3) then raise EAudio.Create('Invalid lead touch count');
+  if not ValidLeadEntries(AValues, ACount) then raise EAudio.Create('Invalid lead timing');
+  LHasPitch := False;
+  for I := 0 to ACount - 1 do
+  begin
+    ValidateMusicPitchMotion(AValues[I].PitchCents);
+    if HasMusicPitchMotion(AValues[I].PitchCents) then LHasPitch := True;
+  end;
+  for I := 0 to ACount - 1 do
+    if LHasPitch or HasMusicTone(AValues[I].ToneHz) or (AValues[I].EntryPermille <> 0) then
+    begin
+      Result := TJSONArray.Create;
+      Break;
+    end;
+  if Result = nil then Exit;
+  for I := 0 to ACount - 1 do
+  begin
+    for J := 0 to 2 do Result.Add(AValues[I].ToneHz[J]);
+    Result.Add(AValues[I].AccentPercent);
+  end;
+  { A pitch tail always follows all the interior timing slots. Older
+    rows without pitch retain their original length. }
+  if LHasPitch or (AValues[1].EntryPermille <> 0) or (AValues[2].EntryPermille <> 0) then
+    for I := 1 to ACount - 1 do Result.Add(AValues[I].EntryPermille);
+  if LHasPitch then
+    for I := 0 to ACount - 1 do
+      for J := 0 to High(TMusicPitchCurve) do Result.Add(AValues[I].PitchCents[J]);
+end;
+
+function DecodeLeadTouches(const AValue: TJSONData; const ACount: Integer): TLeadTouches;
+var
+  I, J, N, LAccented: Integer;
+  LRow: TJSONArray;
+begin
+  Result := Default(TLeadTouches);
+  if (AValue = nil) or (AValue.JSONType = jtNull) then Exit;
+  if (AValue.JSONType <> jtArray) or (ACount < 1) or (ACount > 3) or
+     ((TJSONArray(AValue).Count <> ACount * 4) and
+      (TJSONArray(AValue).Count <> ACount * 5 - 1) and
+      (TJSONArray(AValue).Count <> ACount * (5 + Length(TMusicPitchCurve)) - 1)) then
+    raise EAudio.Create('Invalid lead touch count');
+  LRow := TJSONArray(AValue);
+  LAccented := 0;
+  for I := 0 to ACount - 1 do
+  begin
+    for J := 0 to 3 do
+    begin
+      N := I * 4 + J;
+      if (LRow[N].JSONType <> jtNumber) or (LRow[N].AsFloat < 0) or
+         (LRow[N].AsFloat > 3100) or (Frac(LRow[N].AsFloat) <> 0) then
+        raise EAudio.Create('Invalid lead measurement');
+      if J < 3 then Result[I].ToneHz[J] := LRow.Integers[N]
+      else if LRow.Integers[N] <> 0 then
+      begin
+        if not HasMusicTone(Result[I].ToneHz) or (LRow.Integers[N] < 50) or
+           (LRow.Integers[N] > 150) then raise EAudio.Create('Invalid lead accent');
+        Result[I].AccentPercent := LRow.Integers[N];
+        Inc(LAccented);
+      end;
+    end;
+    ValidateMusicTone(Result[I].ToneHz);
+  end;
+  if (LAccented > 0) and ((LAccented <> ACount) or (ACount < 2)) then
+    raise EAudio.Create('Incomplete lead accents');
+  if LRow.Count > ACount * 4 then
+    for I := 1 to ACount - 1 do
+    begin
+      N := ACount * 4 + I - 1;
+      if (LRow[N].JSONType <> jtNumber) or (LRow[N].AsFloat < 0) or
+         (LRow[N].AsFloat >= 1000) or (Frac(LRow[N].AsFloat) <> 0) then
+        raise EAudio.Create('Invalid lead entry');
+      Result[I].EntryPermille := LRow.Integers[N];
+    end;
+  if not ValidLeadEntries(Result, ACount) then raise EAudio.Create('Invalid lead timing');
+  N := ACount * 5 - 1;
+  if LRow.Count > N then
+    for I := 0 to ACount - 1 do
+    begin
+      for J := 0 to High(TMusicPitchCurve) do
+      begin
+        if (LRow[N].JSONType <> jtNumber) or (LRow[N].AsFloat < -100) or
+           (LRow[N].AsFloat > 100) or (Frac(LRow[N].AsFloat) <> 0) then
+          raise EAudio.Create('Invalid lead pitch motion');
+        Result[I].PitchCents[J] := LRow.Integers[N];
+        Inc(N);
+      end;
+      ValidateMusicPitchMotion(Result[I].PitchCents);
+    end;
+end;
 
 function R4(const V: Double): Double;
 begin
@@ -142,6 +325,77 @@ begin
   end;
 end;
 
+function ReadBarSource(const AValue: TJSONData): TLearnedBarSource;
+var
+  Obj: TJSONObject;
+  Rate: Int64;
+  function Number(const AKey: String): Int64;
+  var
+    Value: TJSONData;
+  begin
+    Value := Obj.Find(AKey);
+    if (Value = nil) or (Value.JSONType <> jtNumber) or not TryStrToInt64(Value.AsJSON, Result) then
+      raise EAudio.Create('Invalid groove source coordinate');
+  end;
+begin
+  Result := Default(TLearnedBarSource);
+  if AValue = nil then Exit;
+  if not (AValue is TJSONObject) then raise EAudio.Create('Expected a groove source object');
+  Obj := TJSONObject(AValue);
+  Result.SourceId := Obj.Get('source_id', '');
+  Rate := Number('sample_rate');
+  if (Rate < 1) or (Rate > High(Integer)) then raise EAudio.Create('Invalid groove source rate');
+  Result.SampleRate := Rate;
+  Result.FirstFrame := Number('first_frame');
+  Result.EndFrame := Number('end_frame');
+  if not ValidLearnedBarSource(Result) then raise EAudio.Create('Invalid groove source');
+end;
+
+procedure AddLearnedPitchedSteps(const ATo: TJSONObject; const APattern: TLearnedDrumPattern);
+var
+  LSteps: TJSONArray;
+  I, C: Integer;
+begin
+  if APattern.Example.SourceId <> '' then
+  begin
+    if not ValidLearnedBarSource(APattern.Example) then raise EAudio.Create('Invalid groove source');
+    with APattern.Example do
+      ATo.Add('bar_source_v1', TJSONObject.Create(['source_id', SourceId, 'sample_rate', SampleRate,
+        'first_frame', FirstFrame, 'end_frame', EndFrame]));
+  end;
+  if APattern.KitUnknown then ATo.Add('kit_unknown', True);
+  for C := 0 to 7 do
+    if APattern.ChordSteps[C] <> 0 then
+    begin
+      LSteps := TJSONArray.Create;
+      ATo.Add('chord_steps', LSteps);
+      for I := 0 to 7 do LSteps.Add(APattern.ChordSteps[I]);
+      Break;
+    end;
+  for C := 0 to 7 do
+    if APattern.ChordReleases[C] <> 0 then
+    begin
+      LSteps := TJSONArray.Create;
+      ATo.Add('chord_releases', LSteps);
+      for I := 0 to 7 do LSteps.Add(APattern.ChordReleases[I]);
+      Break;
+    end;
+  for C := 0 to 7 do
+    if APattern.ChordAttacks[C].Level > 0 then
+    begin
+      ATo.Add('chord_attacks_v1', EncodeChordAttacks(APattern.ChordAttacks));
+      Break;
+    end;
+  if not APattern.HasBassPocket then Exit;
+  LSteps := TJSONArray.Create;
+  ATo.Add('bass_steps', LSteps);
+  for C := 0 to 7 do LSteps.Add(APattern.BassSteps[C]);
+  if APattern.BassCarryMask <> 0 then
+    ATo.Add('bass_carry_mask', Integer(APattern.BassCarryMask));
+  if APattern.BassOptionalMask <> 0 then
+    ATo.Add('bass_optional_mask', Integer(APattern.BassOptionalMask));
+end;
+
 function EncodeLearnedProductionCorpus(const ACorpus: TLearnedProductionCorpus): TJSONObject;
 var
   R, C: Integer;
@@ -154,21 +408,37 @@ var
   LFlatFxTrans: array[0..StyleFxCount * StyleFxCount - 1] of Double;
   LFlatArcFx: array[0..StyleArcCount * StyleFxCount - 1] of Double;
   LFlatTexFx: array[0..StyleTexCount * StyleFxCount - 1] of Double;
-  LFlatDrumProb: array[0..23] of Double;
+  LFlatDrumProb, LSuggestions: array[0..23] of Double;
   LFlatDrumVel: array[0..23] of Double;
   LFlatDrumGhost: array[0..23] of Double;
   LFlatBeatPhase: array[0..35] of Double;
   LPatsArr, LStepsArr, LStepRow: TJSONArray;
+  Role: TEntryRole;
+  Cues: TJSONObject;
   LPatObj: TJSONObject;
   I: Integer;
 begin
   Result := TJSONObject.Create;
   Result.Add('format', 'pythian.wfc.learned-production.v1');
+  Cues := nil;
+  for Role := Low(Role) to High(Role) do
+    with ACorpus.EntryCues[Role] do
+      if Support > 0 then
+      begin
+        if Cues = nil then
+        begin
+          Cues := TJSONObject.Create;
+          Result.Add('entry_cues_v1', Cues);
+        end;
+        Cues.Add(EntryNames[Role], TJSONObject.Create(['position', Position,
+          'support', Min(1.0, Support), 'level', Level]));
+      end;
   Result.Add('valid', ACorpus.Valid);
   Result.Add('version', ACorpus.Version);
   Result.Add('policy', ACorpus.Policy);
   Result.Add('source_bar_count', ACorpus.SourceBarCount);
   Result.Add('source_clip_count', ACorpus.SourceClipCount);
+  AddWindowCounts(Result, ACorpus.WindowCounts);
   Result.Add('origin_summary', ACorpus.OriginSummary);
   Result.Add('summary', SummarizeLearnedProductionCorpus(ACorpus));
   if not ACorpus.Valid then Exit;
@@ -225,14 +495,29 @@ begin
     for R := 0 to 2 do
       for C := 0 to 7 do
       begin
+        LSuggestions[R * 8 + C] := ACorpus.DrumSuggestions[R, C];
         LFlatDrumProb[R * 8 + C] := ACorpus.DrumStepProb[R, C];
         LFlatDrumVel[R * 8 + C] := ACorpus.DrumStepVel[R, C];
         LFlatDrumGhost[R * 8 + C] := ACorpus.DrumGhostProb[R, C];
       end;
+    Result.Add('drum_suggestions', EncodeDoubleMat(LSuggestions, 3, 8));
     Result.Add('drum_step_prob', EncodeDoubleMat(LFlatDrumProb, 3, 8));
     Result.Add('drum_step_vel', EncodeDoubleMat(LFlatDrumVel, 3, 8));
+    for C := 0 to 7 do
+      if ACorpus.HatDecayProb[C] > 0 then
+      begin
+        Result.Add('hat_decay_prob', EncodeDoubleVec(ACorpus.HatDecayProb));
+        Result.Add('hat_ring_prob', EncodeDoubleVec(ACorpus.HatRingProb));
+        Break;
+      end;
     Result.Add('drum_ghost_prob', EncodeDoubleMat(LFlatDrumGhost, 3, 8));
     Result.Add('drum_bar_density', EncodeDoubleVec(ACorpus.DrumBarDensity));
+    if ACorpus.HasStepCoverage then
+    begin
+      LStepRow := TJSONArray.Create;
+      Result.Add('step_coverage', LStepRow);
+      for C := 0 to 7 do LStepRow.Add(ACorpus.StepCoverage[C]);
+    end;
     Result.Add('bass_step_prob', EncodeDoubleVec(ACorpus.BassStepProb));
     Result.Add('chord_step_prob', EncodeDoubleVec(ACorpus.ChordStepProb));
     if Length(ACorpus.DrumPatterns) > 0 then
@@ -250,13 +535,11 @@ begin
           LStepsArr.Add(LStepRow);
         end;
         LPatObj.Add('steps', LStepsArr);
-        if ACorpus.DrumPatterns[I].HasBassPocket then
-        begin
-          LStepRow := TJSONArray.Create;
-          for C := 0 to 7 do
-            LStepRow.Add(ACorpus.DrumPatterns[I].BassSteps[C]);
-          LPatObj.Add('bass_steps', LStepRow);
-        end;
+        if ACorpus.DrumPatterns[I].UnknownSteps <> 0 then
+          LPatObj.Add('unknown_steps', Integer(ACorpus.DrumPatterns[I].UnknownSteps));
+        if ACorpus.DrumPatterns[I].SilentSteps <> 0 then
+          LPatObj.Add('silent_steps', Integer(ACorpus.DrumPatterns[I].SilentSteps));
+        AddLearnedPitchedSteps(LPatObj, ACorpus.DrumPatterns[I]);
         LPatObj.Add('is_fill', ACorpus.DrumPatterns[I].IsFill);
         LPatObj.Add('energy', R4(ACorpus.DrumPatterns[I].Energy01));
         LPatObj.Add('weight', R4(ACorpus.DrumPatterns[I].Weight));
@@ -304,11 +587,22 @@ begin
 end;
 
 function DecodeLearnedProductionCorpus(const AValue: TJSONData): TLearnedProductionCorpus;
+  function Fraction(const AData: TJSONObject; const AKey: String): Double;
+  begin
+    if (AData.Find(AKey) = nil) or (AData.Find(AKey).JSONType <> jtNumber) then
+      raise EAudio.Create('Missing entry cue fraction');
+    Result := AData.Floats[AKey];
+    if IsNan(Result) or (Result <= 0) or (Result > 1) then
+      raise EAudio.Create('Invalid entry cue fraction');
+  end;
 var
+  Role: TEntryRole;
+  Cues, Cue: TJSONObject;
   LObj, LPatObj: TJSONObject;
   LArr, LRow, LStepsArr, LStepRow: TJSONArray;
   R, C, I, LPatCount: Integer;
   LDensSum: Double;
+  LAttacks: TChordAttacks;
 begin
   Result := DefaultLearnedProductionCorpus;
   if (AValue = nil) or (AValue.JSONType <> jtObject) then Exit;
@@ -320,6 +614,7 @@ begin
   Result.Policy := LObj.Get('policy', StyleLearnerPolicy);
   Result.SourceBarCount := Max(0, LObj.Get('source_bar_count', 0));
   Result.SourceClipCount := Max(1, LObj.Get('source_clip_count', 1));
+  Result.WindowCounts := ReadWindowCounts(LObj, Result.SourceBarCount, Result.SourceClipCount);
   Result.OriginSummary := LObj.Get('origin_summary', '');
 
   if (LObj.Find('arc_weights') <> nil) and (LObj.Find('arc_weights').JSONType = jtArray) then
@@ -425,8 +720,55 @@ begin
   Result.ChordExtensionRatio01 := Max(0.0, Min(1.0, LObj.Get('chord_extension_ratio', 0.0)));
   Result.SidechainPump01 := Max(0.0, Min(1.0, LObj.Get('sidechain_pump', 0.0)));
   Result.HasLearnedGroove := LObj.Get('has_learned_groove', False);
+  if LObj.Find('entry_cues_v1') <> nil then
+  begin
+    if not (LObj.Find('entry_cues_v1') is TJSONObject) then raise EAudio.Create('Invalid entry cues');
+    Cues := LObj.Objects['entry_cues_v1'];
+    for Role := Low(Role) to High(Role) do
+      if Cues.Find(EntryNames[Role]) <> nil then
+      begin
+        if not (Cues.Find(EntryNames[Role]) is TJSONObject) then raise EAudio.Create('Invalid role cue');
+        Cue := Cues.Objects[EntryNames[Role]];
+        Result.EntryCues[Role].Position := Fraction(Cue, 'position');
+        Result.EntryCues[Role].Support := Fraction(Cue, 'support');
+        Result.EntryCues[Role].Level := Fraction(Cue, 'level');
+        if Result.EntryCues[Role].Position >= 1 then raise EAudio.Create('Entry must precede the end');
+      end;
+  end;
   if Result.HasLearnedGroove then
   begin
+    if LObj.Find('step_coverage') <> nil then
+    begin
+      if not (LObj.Find('step_coverage') is TJSONArray) or
+         (LObj.Arrays['step_coverage'].Count <> 8) then raise EAudio.Create('Expected eight coverage fractions');
+      LArr := LObj.Arrays['step_coverage'];
+      for C := 0 to 7 do
+      begin
+        if (LArr[C].JSONType <> jtNumber) or IsNan(LArr[C].AsFloat) or
+          (LArr[C].AsFloat < 0) or (LArr[C].AsFloat > 1) then raise EAudio.Create('Invalid step coverage');
+        Result.StepCoverage[C] := LArr[C].AsFloat;
+      end;
+      Result.HasStepCoverage := True;
+    end;
+    if LObj.Find('drum_suggestions') <> nil then
+    begin
+      if (LObj.Find('drum_suggestions').JSONType <> jtArray) or
+         (LObj.Arrays['drum_suggestions'].Count <> 3) then
+        raise EAudio.Create('Invalid drum suggestion lanes');
+      LArr := LObj.Arrays['drum_suggestions'];
+      for R := 0 to 2 do
+      begin
+        if (LArr[R].JSONType <> jtArray) or (LArr.Arrays[R].Count <> 8) then
+          raise EAudio.Create('Invalid drum suggestion steps');
+        LRow := LArr.Arrays[R];
+        for C := 0 to 7 do
+        begin
+          if (LRow[C].JSONType <> jtNumber) or (LRow[C].AsFloat < 0) or
+             (LRow[C].AsFloat > 1) then raise EAudio.Create('Invalid drum suggestion');
+          Result.DrumSuggestions[R, C] := LRow[C].AsFloat;
+        end;
+      end;
+    end;
     if (LObj.Find('drum_step_prob') <> nil) and (LObj.Find('drum_step_prob').JSONType = jtArray) then
     begin
       LArr := LObj.Arrays['drum_step_prob'];
@@ -448,6 +790,20 @@ begin
           for C := 0 to Min(7, LRow.Count - 1) do
             Result.DrumStepVel[R, C] := Max(0.0, Min(1.0, LRow[C].AsFloat));
         end;
+    end;
+    if (LObj.Find('hat_decay_prob') is TJSONArray) and (LObj.Find('hat_ring_prob') is TJSONArray) then
+    begin
+      LArr := LObj.Arrays['hat_decay_prob'];
+      LRow := LObj.Arrays['hat_ring_prob'];
+      if (LArr.Count = 8) and (LRow.Count = 8) then
+        for C := 0 to 7 do
+          if (LArr[C].JSONType = jtNumber) and (LRow[C].JSONType = jtNumber) and
+             (LRow[C].AsFloat >= 0) and (LRow[C].AsFloat <= LArr[C].AsFloat) and
+             (LArr[C].AsFloat <= Result.DrumStepProb[2, C]) then
+          begin
+            Result.HatDecayProb[C] := LArr[C].AsFloat;
+            Result.HatRingProb[C] := LRow[C].AsFloat;
+          end;
     end;
     if (LObj.Find('bass_step_prob') <> nil) and (LObj.Find('bass_step_prob').JSONType = jtArray) then
     begin
@@ -499,6 +855,7 @@ begin
         Result.DrumPatterns[I] := Default(TLearnedDrumPattern);
         if LArr[I].JSONType <> jtObject then Continue;
         LPatObj := LArr.Objects[I];
+        Result.DrumPatterns[I].Example := ReadBarSource(LPatObj.Find('bar_source_v1'));
         if (LPatObj.Find('steps') <> nil) and (LPatObj.Find('steps').JSONType = jtArray) then
         begin
           LStepsArr := LPatObj.Arrays['steps'];
@@ -510,6 +867,46 @@ begin
                 Result.DrumPatterns[I].Steps[R, C] := Byte(Max(0, Min(127, LStepRow.Integers[C])));
             end;
         end;
+        if LPatObj.Find('chord_steps') <> nil then
+        begin
+          if LPatObj.Find('chord_steps').JSONType <> jtArray then
+            raise EAudio.Create('Expected chord steps');
+          LStepRow := LPatObj.Arrays['chord_steps'];
+          if LStepRow.Count <> 8 then raise EAudio.Create('Expected eight chord steps');
+          for C := 0 to 7 do
+          begin
+            if (LStepRow[C].JSONType <> jtNumber) or (LStepRow[C].AsFloat < 0) or
+               (LStepRow[C].AsFloat > 128) or (Frac(LStepRow[C].AsFloat) <> 0) then
+              raise EAudio.Create('Invalid chord step');
+            Result.DrumPatterns[I].ChordSteps[C] := Byte(LStepRow.Integers[C]);
+          end;
+        end;
+        if LPatObj.Find('chord_releases') <> nil then
+        begin
+          if not (LPatObj.Find('chord_releases') is TJSONArray) then
+            raise EAudio.Create('Expected chord releases');
+          LStepRow := LPatObj.Arrays['chord_releases'];
+          if LStepRow.Count <> 8 then raise EAudio.Create('Expected eight chord releases');
+          for C := 0 to 7 do
+          begin
+            if (LStepRow[C].JSONType <> jtNumber) or (LStepRow[C].AsFloat < 0) or
+               (LStepRow[C].AsFloat > 100) or (Frac(LStepRow[C].AsFloat) <> 0) or
+               ((LStepRow[C].AsFloat > 0) and (Result.DrumPatterns[I].ChordSteps[C] = 0)) then
+              raise EAudio.Create('Invalid chord release');
+            Result.DrumPatterns[I].ChordReleases[C] := Byte(LStepRow.Integers[C]);
+          end;
+        end;
+        if LPatObj.Find('chord_attacks_v1') <> nil then
+        begin
+          LAttacks := DecodeChordAttacks(LPatObj.Find('chord_attacks_v1'), 8);
+          if Length(LAttacks) <> 8 then raise EAudio.Create('Invalid chord attack data');
+          for C := 0 to 7 do
+          begin
+            if (LAttacks[C].Level > 0) and not (Result.DrumPatterns[I].ChordSteps[C] in [1..127]) then
+              raise EAudio.Create('Unexpected chord attack on an unplayed step');
+            Result.DrumPatterns[I].ChordAttacks[C] := LAttacks[C];
+          end;
+        end;
         if (LPatObj.Find('bass_steps') <> nil) and (LPatObj.Find('bass_steps').JSONType = jtArray) then
         begin
           LStepRow := LPatObj.Arrays['bass_steps'];
@@ -517,10 +914,81 @@ begin
           for C := 0 to Min(7, LStepRow.Count - 1) do
             Result.DrumPatterns[I].BassSteps[C] := Byte(Max(0, Min(254, LStepRow.Integers[C])));
         end;
+        C := LPatObj.Get('bass_carry_mask', 0);
+        if (C < 0) or (C > 254) or Odd(C) then raise EAudio.Create('Invalid bass carry mask');
+        Result.DrumPatterns[I].BassCarryMask := Byte(C);
+        for C := 1 to 7 do
+          if ((Result.DrumPatterns[I].BassCarryMask and (1 shl C)) <> 0) and
+            ((Result.DrumPatterns[I].BassSteps[C - 1] = 0) or
+             not (Result.DrumPatterns[I].BassSteps[C] in [1..127])) then
+            raise EAudio.Create('Bass carry requires adjacent notes and a proposed attack');
+        C := LPatObj.Get('silent_steps', 0);
+        if (C < 0) or (C > 255) then raise EAudio.Create('Invalid silence mask');
+        Result.DrumPatterns[I].SilentSteps := Byte(C);
+        if LPatObj.Find('unknown_steps') <> nil then
+        begin
+          if (LPatObj.Find('unknown_steps').JSONType <> jtNumber) or
+             (LPatObj.Floats['unknown_steps'] < 0) or (LPatObj.Floats['unknown_steps'] > 255) or
+             (Frac(LPatObj.Floats['unknown_steps']) <> 0) then raise EAudio.Create('Invalid missing step mask');
+          with Result.DrumPatterns[I] do
+          begin
+            UnknownSteps := Byte(LPatObj.Integers['unknown_steps']);
+            if (UnknownSteps and (SilentSteps or BassCarryMask)) <> 0 then
+              raise EAudio.Create('Unknown step cannot claim silence or carry');
+            for C := 0 to 7 do
+              if (UnknownSteps and (1 shl C)) <> 0 then
+              begin
+                if (BassSteps[C] <> 0) or (ChordSteps[C] <> 0) then
+                  raise EAudio.Create('Unknown step cannot claim a pitched note');
+                { An independent drum candidate can survive an unknown pitch. }
+              end;
+          end;
+        end;
+        for C := 0 to 7 do
+          if (Result.DrumPatterns[I].SilentSteps and (1 shl C)) <> 0 then
+          begin
+            if Result.DrumPatterns[I].ChordSteps[C] <> 0 then
+              raise EAudio.Create('A chord contradicts measured silence');
+            for R := 0 to 2 do
+              if Result.DrumPatterns[I].Steps[R, C] > 0 then
+                raise EAudio.Create('A drum hit contradicts measured silence');
+          end;
+        if LPatObj.Find('bass_optional_mask') <> nil then
+        begin
+          if (LPatObj.Find('bass_optional_mask').JSONType <> jtNumber) or
+             (LPatObj.Floats['bass_optional_mask'] < 0) or (LPatObj.Floats['bass_optional_mask'] > 255) or
+             (Frac(LPatObj.Floats['bass_optional_mask']) <> 0) then
+            raise EAudio.Create('Invalid optional bass mask');
+          with Result.DrumPatterns[I] do
+          begin
+            BassOptionalMask := Byte(LPatObj.Integers['bass_optional_mask']);
+            for C := 0 to 7 do
+              if ((BassOptionalMask and (1 shl C)) <> 0) and
+                 ((BassSteps[C] = 0) or (Steps[0, C] <> 0) or
+                  (((UnknownSteps or SilentSteps) and (1 shl C)) <> 0)) then
+                raise EAudio.Create('Optional bass needs a pitch proposal without a kick or silence');
+          end;
+        end;
         Result.DrumPatterns[I].IsFill := LPatObj.Get('is_fill', False);
         Result.DrumPatterns[I].Energy01 := Max(0.0, Min(1.0, LPatObj.Get('energy', 0.5)));
         Result.DrumPatterns[I].Weight := Max(0.0, LPatObj.Get('weight', 0.0));
         Result.DrumPatterns[I].HitCount := Byte(Max(0, Min(24, LPatObj.Get('hit_count', 0))));
+        if LPatObj.Find('kit_unknown') <> nil then
+        begin
+          if LPatObj.Find('kit_unknown').JSONType <> jtBoolean then
+            raise EAudio.Create('Expected a boolean for kit_unknown');
+          Result.DrumPatterns[I].KitUnknown := LPatObj.Get('kit_unknown', False);
+          if Result.DrumPatterns[I].KitUnknown then
+            with Result.DrumPatterns[I] do
+            begin
+              if IsFill or (HitCount <> 0) or (SilentSteps <> 0) then
+                raise EAudio.Create('Unknown percussion cannot assert fills, hits or silence');
+              for R := 0 to 2 do
+                for C := 0 to 7 do
+                  if Steps[R, C] <> 0 then
+                    raise EAudio.Create('Unknown percussion cannot assert drum steps');
+            end;
+        end;
       end;
     end;
   end;
@@ -595,105 +1063,466 @@ begin
   end;
 end;
 
+procedure AddSharedRiff(const ATarget: TJSONObject; const ARiff: TSharedRiff);
+var
+  LRows: TJSONArray;
+  LStep: Integer;
+begin
+  LRows := nil;
+  for LStep := 0 to High(ARiff) do
+    if ARiff[LStep].Partners <> 0 then
+    begin
+      if LRows = nil then
+      begin
+        LRows := TJSONArray.Create;
+        ATarget.Add('shared_riff', LRows);
+      end;
+      LRows.Add(TJSONObject.Create(['step', LStep, 'semitones', ARiff[LStep].Semitones,
+        'partners', ARiff[LStep].Partners, 'attacks', ARiff[LStep].Attacks]));
+    end;
+end;
+
+function DecodeSharedRiff(const AValue: TJSONData): TSharedRiff;
+var
+  LRows: TJSONArray;
+  LRow: TJSONObject;
+  LStep: Integer;
+  LPrevious: Integer;
+  I: Integer;
+
+  function Field(const AKey: String; const ALow, AHigh: Integer): Integer;
+  var
+    LValue: TJSONData;
+  begin
+    LValue := LRow.Find(AKey);
+    if (LValue = nil) or (LValue.JSONType <> jtNumber) or
+       (LValue.AsFloat < ALow) or (LValue.AsFloat > AHigh) or
+       (Frac(LValue.AsFloat) <> 0) then
+      raise EAudio.Create('Invalid shared riff ' + AKey);
+    Result := LValue.AsInteger;
+  end;
+
+begin
+  Result := Default(TSharedRiff);
+  if AValue = nil then
+    Exit;
+  if (AValue.JSONType <> jtArray) or (AValue.Count > Length(Result)) then
+    raise EAudio.Create('Invalid shared riff steps');
+  LRows := TJSONArray(AValue);
+  LPrevious := -1;
+  for I := 0 to LRows.Count - 1 do
+  begin
+    if LRows[I].JSONType <> jtObject then
+      raise EAudio.Create('Invalid shared riff row');
+    LRow := LRows.Objects[I];
+    LStep := Field('step', LPrevious + 1, High(Result));
+    LPrevious := LStep;
+    Result[LStep].Semitones := Field('semitones', -11, 11);
+    Result[LStep].Partners := Field('partners', 1, RiffHarmony or RiffLead);
+    Result[LStep].Attacks := Field('attacks', 0, RiffHarmony or RiffLead);
+    if (Result[LStep].Attacks and Result[LStep].Partners) <> Result[LStep].Attacks then
+      raise EAudio.Create('Shared riff attack has no matching partner');
+  end;
+end;
+
+function EncodePitchPairs(const ACells: array of TPitchPairCell): TJSONArray;
+var
+  I, H: Integer;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(ACells) do
+    for H := 0 to 1 do
+      with ACells[I][H] do
+        if Approach <> 0 then
+          Result.Add(TJSONArray.Create([I, H, Lower, Upper, ResolveTo, Approach]))
+        else if ResolveTo <> 0 then
+          Result.Add(TJSONArray.Create([I, H, Lower, Upper, ResolveTo]))
+        else if Lower <> 0 then Result.Add(TJSONArray.Create([I, H, Lower, Upper]));
+end;
+
+function DecodePitchPairs(const AValue: TJSONData; const ABreaks: TMusicalProposalFlags): TPitchPairCells;
+var
+  I, H, K, LPrevious: Integer;
+  LRow: TJSONData;
+  function Number(const AIndex, ALimit: Integer): Integer;
+  var
+    V: TJSONData;
+  begin
+    V := TJSONArray(LRow)[AIndex];
+    if (V.JSONType <> jtNumber) or (V.AsFloat < 0) or
+      (V.AsFloat > ALimit) or (Frac(V.AsFloat) <> 0) then
+      raise EAudio.Create('Invalid observed pitch pair value');
+    Result := V.AsInteger;
+  end;
+begin
+  Result := nil;
+  if (AValue.JSONType <> jtArray) or (AValue.Count > 2 * Length(ABreaks)) then
+    raise EAudio.Create('Invalid observed pitch pairs');
+  SetLength(Result, Length(ABreaks));
+  LPrevious := -1;
+  for K := 0 to AValue.Count - 1 do
+  begin
+    LRow := TJSONArray(AValue)[K];
+    if (LRow.JSONType <> jtArray) or not (LRow.Count in [4, 5, 6]) then
+      raise EAudio.Create('Expected step, half, two pitches and optional resolution and approach');
+    I := Number(0, High(ABreaks));
+    H := Number(1, 1);
+    Result[I][H].Lower := Number(2, 127);
+    Result[I][H].Upper := Number(3, 127);
+    if LRow.Count = 6 then
+    begin
+      Result[I][H].Approach := Number(5, 127);
+      if (Result[I][H].Approach = 0) or (I = 0) or not ABreaks[I - 1] then
+        raise EAudio.Create('Unsupported pitch pair approach');
+    end;
+    if LRow.Count >= 5 then
+    begin
+      Result[I][H].ResolveTo := Number(4, 127);
+      if (LRow.Count = 5) and (Result[I][H].ResolveTo = 0) then
+        raise EAudio.Create('Empty pitch pair resolution');
+    end;
+    if (2 * I + H <= LPrevious) or (Result[I][H].Lower = 0) or
+      not ValidPitchPairCell(Result[I], ABreaks[I]) then
+      raise EAudio.Create('Invalid or unsupported observed pitch pair');
+    LPrevious := 2 * I + H;
+  end;
+end;
+
+function EncodeReplyLink(const ALink: TReplyLink): TJSONObject;
+begin
+  Result := TJSONObject.Create(['first_step', ALink.First, 'second_step', ALink.Second,
+    'steps', ALink.Span, 'lag_frames', ALink.LagFrames, 'similarity_1000', ALink.Similarity1000]);
+end;
+
+function DecodeReplyLink(const ARow: TJSONData; const ACells: Integer;
+  const AFrames: Int64): TReplyLink;
+  function Number(const AName: String): Integer;
+  var
+    V: TJSONData;
+  begin
+    V := TJSONObject(ARow).Find(AName);
+    if (V = nil) or (V.JSONType <> jtNumber) or (V.AsFloat < 0) or
+      (V.AsFloat > High(Integer)) or (Frac(V.AsFloat) <> 0) then
+      raise EAudio.Create('Invalid reply link field ' + AName);
+    Result := V.AsInteger;
+  end;
+begin
+  if (ARow = nil) or (ARow.JSONType <> jtObject) then
+    raise EAudio.Create('Expected a reply link object');
+  Result.First := Number('first_step');
+  Result.Second := Number('second_step');
+  Result.Span := Number('steps');
+  Result.LagFrames := Number('lag_frames');
+  Result.Similarity1000 := Number('similarity_1000');
+  if not ValidReplyLink(Result, ACells, AFrames) then
+    raise EAudio.Create('Invalid reply link range or evidence');
+end;
+
+{ Sparse rows [step, action, count, offset, delta1, delta2, touches].
+  An empty list records a passage without usable measurements. }
+function EncodeExampleTouches(const ASteps: TExampleTouchSteps): TJSONArray;
+var
+  I: Integer;
+  LRow, LTouches: TJSONArray;
+begin
+  if Length(ASteps) <> 16 then raise EAudio.Create('Invalid source touch span');
+  Result := TJSONArray.Create;
+  try
+    for I := 0 to 15 do
+      with ASteps[I] do
+      begin
+        if Action = lmsRest then Continue;
+        LTouches := EncodeLeadTouches(Touches, SubCount);
+        if LTouches = nil then Continue;
+        LRow := TJSONArray.Create([I, Ord(Action), Integer(SubCount), Integer(SubOffsetQ),
+          Integer(SubDelta1), Integer(SubDelta2)]);
+        Result.Add(LRow);
+        LRow.Add(LTouches);
+      end;
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
+function DecodeExampleTouches(const AData: TJSONData; const ALead: TLeadContour): TExampleTouchSteps;
+var
+  I, S, LLast: Integer;
+  LRow: TJSONArray;
+  function ReadInt(const N, AMin, AMax: Integer): Integer;
+  begin
+    if (LRow[N].JSONType <> jtNumber) or (LRow[N].AsFloat < AMin) or
+       (LRow[N].AsFloat > AMax) or (Frac(LRow[N].AsFloat) <> 0) then
+      raise EAudio.Create('Invalid source touch field');
+    Result := LRow.Integers[N];
+  end;
+begin
+  Result := nil;
+  if AData = nil then Exit;
+  if (AData.JSONType <> jtArray) or (TJSONArray(AData).Count > 16) then
+    raise EAudio.Create('Invalid source touch steps');
+  SetLength(Result, 16);
+  LLast := -1;
+  for I := 0 to TJSONArray(AData).Count - 1 do
+  begin
+    if TJSONArray(AData)[I].JSONType <> jtArray then raise EAudio.Create('Invalid source touch row');
+    LRow := TJSONArray(AData).Arrays[I];
+    if (LRow.Count <> 7) or (LRow[6].JSONType <> jtArray) then
+      raise EAudio.Create('Invalid source touch shape');
+    S := ReadInt(0, LLast + 1, 15);
+    LLast := S;
+    with Result[S] do
+    begin
+      Action := TLearnedMotifStepAction(ReadInt(1, Ord(lmsAttack), Ord(lmsHold)));
+      if (Action = lmsAttack) <> (S in ALead.Known) then raise EAudio.Create('Unmatched source attack');
+      SubCount := ReadInt(2, 1, 3);
+      SubOffsetQ := ReadInt(3, 0, 3);
+      SubDelta1 := ReadInt(4, -12, 12);
+      SubDelta2 := ReadInt(5, -12, 12);
+      Touches := DecodeLeadTouches(LRow[6], SubCount);
+    end;
+  end;
+end;
+
+function EncodeMotifExample(const AExample: TMotifExample): TJSONObject;
+var
+  LNotes: TJSONArray;
+  LBacking: TJSONObject;
+  I: Integer;
+begin
+  if ((AExample.Backing.SplitFrame <> 0) or (AExample.Backing.Known <> 0) or
+      (AExample.Backing.Silent <> 0) or (AExample.Backing.BassAttack <> 0) or
+      (AExample.Backing.BassHold <> 0) or (AExample.Backing.Kit[0] <> 0) or
+      (AExample.Backing.Kit[1] <> 0) or (AExample.Backing.Kit[2] <> 0)) and
+     not ValidMotifBacking(AExample) then
+    raise EAudio.Create('Invalid motif backing observation');
+  Result := TJSONObject.Create(['source_id', AExample.SourceId, 'sample_rate', AExample.SampleRate,
+    'first_frame', AExample.FirstFrame, 'end_frame', AExample.EndFrame]);
+  try
+    if AExample.Backing.SplitFrame <> 0 then
+    begin
+      LBacking := TJSONObject.Create(['split_frame', AExample.Backing.SplitFrame,
+        'known', Integer(AExample.Backing.Known),
+        'silent', Integer(AExample.Backing.Silent),
+        'bass_attack', Integer(AExample.Backing.BassAttack),
+        'bass_hold', Integer(AExample.Backing.BassHold)]);
+      LBacking.Add('kit', TJSONArray.Create([Integer(AExample.Backing.Kit[0]),
+        Integer(AExample.Backing.Kit[1]), Integer(AExample.Backing.Kit[2])]));
+      Result.Add('backing_v1', LBacking);
+    end;
+    if Length(AExample.TouchSteps) > 0 then
+      Result.Add('lead_touch_steps', EncodeExampleTouches(AExample.TouchSteps));
+    if AExample.Lead.Known <> [] then
+    begin
+      LNotes := TJSONArray.Create;
+      Result.Add('lead_attacks', LNotes);
+      for I := 0 to 15 do
+        if I in AExample.Lead.Known then LNotes.Add(AExample.Lead.Pitch[I])
+        else LNotes.Add(-1);
+    end;
+    if AExample.Lead.BassMatches <> [] then
+    begin
+      LNotes := TJSONArray.Create;
+      Result.Add('lead_bass_steps', LNotes);
+      for I := 0 to 15 do
+        if I in AExample.Lead.BassMatches then LNotes.Add(I);
+    end;
+    if AExample.Lead.BackingBreaks <> [] then
+    begin
+      LNotes := TJSONArray.Create;
+      Result.Add('backing_break_steps', LNotes);
+      for I := 0 to 15 do
+        if I in AExample.Lead.BackingBreaks then LNotes.Add(I);
+      LNotes := EncodePitchPairs(AExample.Lead.Pairs);
+      if LNotes.Count > 0 then Result.Add('lead_pairs', LNotes)
+      else LNotes.Free;
+    end;
+    if AExample.ReplyLink.Span > 0 then
+      Result.Add('reply_link', EncodeReplyLink(AExample.ReplyLink));
+    if AExample.ReplyLowPercent > 0 then
+      Result.Add('reply_low_rms_pct', AExample.ReplyLowPercent);
+    with AExample.Recurrence do
+      if Lag > 0 then
+        Result.Add('recurrence', TJSONObject.Create(['lag_phrases', Lag,
+          'role', Role, 'shift', Shift, 'matches', Matches, 'lead_matches', LeadMatches,
+          'first_frame', FirstFrame, 'end_frame', EndFrame]));
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
 function EncodeLearnedMotifBank(const ABank: TLearnedMotifBank): TJSONObject;
 var
   LMotifsArr, LPrevArr, LActArr, LRelArr, LAccArr: TJSONArray;
-  LSubCntArr, LSubOffArr, LSubD1Arr, LSubD2Arr, LExprArr: TJSONArray;
+  LSubCntArr, LSubOffArr, LSubD1Arr, LSubD2Arr, LExprArr, LTouch: TJSONArray;
   LMObj: TJSONObject;
   I, S, R, C: Integer;
   LHasSub: Boolean;
   LFlatRoleTrans: array[0..StyleRoleCount * StyleRoleCount - 1] of Double;
 begin
   Result := TJSONObject.Create;
-  Result.Add('format', 'pythian.wfc.learned-motifs.v1');
-  Result.Add('valid', ABank.Valid);
-  Result.Add('version', ABank.Version);
-  Result.Add('policy', ABank.Policy);
-  Result.Add('source_phrase_count', ABank.SourcePhraseCount);
-  Result.Add('motif_count', Length(ABank.Motifs));
-  Result.Add('origin_summary', ABank.OriginSummary);
-  Result.Add('summary', SummarizeLearnedMotifBank(ABank));
-  if not ABank.Valid then Exit;
-
-  if ABank.MeanPhraseSteps > 0.0 then Result.Add('mean_phrase_steps', R4(ABank.MeanPhraseSteps));
-  if ABank.MeanBreathSteps > 0.0 then Result.Add('mean_breath_steps', R4(ABank.MeanBreathSteps));
-  if ABank.StrongBeatOnsetRatio > 0.0 then Result.Add('strong_beat_onset_ratio', R4(ABank.StrongBeatOnsetRatio));
-  if ABank.CadenceToneRatio > 0.0 then Result.Add('cadence_tone_ratio', R4(ABank.CadenceToneRatio));
-  if ABank.SubBeatRunRatio > 0.0 then Result.Add('sub_beat_run_ratio', R4(ABank.SubBeatRunRatio));
-  if ABank.OffBeatEntryRatio > 0.0 then Result.Add('off_beat_entry_ratio', R4(ABank.OffBeatEntryRatio));
-  if ABank.DynamicContourSpan > 0.0 then Result.Add('dynamic_contour_span', R4(ABank.DynamicContourSpan));
-  Result.Add('role_weights', EncodeDoubleVec(ABank.RoleWeights));
-  Result.Add('density_weights', EncodeDoubleVec(ABank.DensityWeights));
-  for R := 0 to StyleRoleCount - 1 do
-    for C := 0 to StyleRoleCount - 1 do
-      LFlatRoleTrans[R * StyleRoleCount + C] := ABank.RoleTrans[R, C];
-  Result.Add('role_trans', EncodeDoubleMat(LFlatRoleTrans, StyleRoleCount, StyleRoleCount));
-
-  LMotifsArr := TJSONArray.Create;
-  LPrevArr := TJSONArray.Create;
-  for I := 0 to High(ABank.Motifs) do
-  begin
-    LMObj := TJSONObject.Create;
-    LActArr := TJSONArray.Create;
-    LRelArr := TJSONArray.Create;
-    LAccArr := TJSONArray.Create;
-    for S := 0 to 15 do
+  try
+    Result.Add('format', 'pythian.wfc.learned-motifs.v1');
+    Result.Add('valid', ABank.Valid);
+    Result.Add('version', ABank.Version);
+    Result.Add('policy', ABank.Policy);
+    Result.Add('source_phrase_count', ABank.SourcePhraseCount);
+    AddWindowCounts(Result, ABank.WindowCounts);
+    if Length(ABank.Entrances) > 0 then
     begin
-      LActArr.Add(Ord(ABank.Motifs[I].Action[S]));
-      LRelArr.Add(ABank.Motifs[I].RelSemitone[S]);
-      LAccArr.Add(ABank.Motifs[I].Accent[S]);
+      LPrevArr := TJSONArray.Create;
+      Result.Add('kept_entrances', LPrevArr);
+      for I := 0 to High(ABank.Entrances) do
+        LPrevArr.Add(TJSONObject.Create(['job_id', ABank.Entrances[I].JobId,
+          'end_step', ABank.Entrances[I].EndStep, 'locked', ABank.Entrances[I].Locked]));
     end;
-    LMObj.Add('actions', LActArr);
-    LMObj.Add('rel_semitones', LRelArr);
-    LMObj.Add('accents', LAccArr);
-    LHasSub := False;
-    for S := 0 to 15 do
-      if (ABank.Motifs[I].SubCount[S] >= 2) or (ABank.Motifs[I].SubOffsetQ[S] > 0) or
-         (ABank.Motifs[I].ExprFlags[S] <> 0) then
-      begin
-        LHasSub := True;
-        Break;
-      end;
-    if LHasSub then
+    Result.Add('motif_count', Length(ABank.Motifs));
+    Result.Add('origin_summary', ABank.OriginSummary);
+    Result.Add('summary', SummarizeLearnedMotifBank(ABank));
+    if not ABank.Valid then Exit;
+
+    if ABank.MeanPhraseSteps > 0.0 then Result.Add('mean_phrase_steps', R4(ABank.MeanPhraseSteps));
+    if ABank.MeanBreathSteps > 0.0 then Result.Add('mean_breath_steps', R4(ABank.MeanBreathSteps));
+    if ABank.StrongBeatOnsetRatio > 0.0 then Result.Add('strong_beat_onset_ratio', R4(ABank.StrongBeatOnsetRatio));
+    if ABank.CadenceToneRatio > 0.0 then Result.Add('cadence_tone_ratio', R4(ABank.CadenceToneRatio));
+    if ABank.SubBeatRunRatio > 0.0 then Result.Add('sub_beat_run_ratio', R4(ABank.SubBeatRunRatio));
+    if ABank.OffBeatEntryRatio > 0.0 then Result.Add('off_beat_entry_ratio', R4(ABank.OffBeatEntryRatio));
+    if ABank.DynamicContourSpan > 0.0 then Result.Add('dynamic_contour_span', R4(ABank.DynamicContourSpan));
+    Result.Add('unison_riff_ratio', R4(ABank.UnisonRiffRatio01));
+    Result.Add('role_weights', EncodeDoubleVec(ABank.RoleWeights));
+    Result.Add('density_weights', EncodeDoubleVec(ABank.DensityWeights));
+    for R := 0 to StyleRoleCount - 1 do
+      for C := 0 to StyleRoleCount - 1 do
+        LFlatRoleTrans[R * StyleRoleCount + C] := ABank.RoleTrans[R, C];
+    Result.Add('role_trans', EncodeDoubleMat(LFlatRoleTrans, StyleRoleCount, StyleRoleCount));
+
+    LMotifsArr := TJSONArray.Create;
+    Result.Add('motifs', LMotifsArr);
+    LPrevArr := TJSONArray.Create;
+    Result.Add('motifs_preview', LPrevArr);
+    for I := 0 to High(ABank.Motifs) do
     begin
-      LSubCntArr := TJSONArray.Create;
-      LSubOffArr := TJSONArray.Create;
-      LSubD1Arr := TJSONArray.Create;
-      LSubD2Arr := TJSONArray.Create;
-      LExprArr := TJSONArray.Create;
+      LMObj := TJSONObject.Create;
+      LMotifsArr.Add(LMObj);
+      LActArr := TJSONArray.Create;
+      LRelArr := TJSONArray.Create;
+      LAccArr := TJSONArray.Create;
       for S := 0 to 15 do
       begin
-        LSubCntArr.Add(ABank.Motifs[I].SubCount[S]);
-        LSubOffArr.Add(ABank.Motifs[I].SubOffsetQ[S]);
-        LSubD1Arr.Add(ABank.Motifs[I].SubDelta1[S]);
-        LSubD2Arr.Add(ABank.Motifs[I].SubDelta2[S]);
-        LExprArr.Add(ABank.Motifs[I].ExprFlags[S]);
+        LActArr.Add(Ord(ABank.Motifs[I].Action[S]));
+        LRelArr.Add(ABank.Motifs[I].RelSemitone[S]);
+        LAccArr.Add(ABank.Motifs[I].Accent[S]);
       end;
-      LMObj.Add('sub_counts', LSubCntArr);
-      LMObj.Add('sub_offsets', LSubOffArr);
-      LMObj.Add('sub_delta1', LSubD1Arr);
-      LMObj.Add('sub_delta2', LSubD2Arr);
-      LMObj.Add('expr_flags', LExprArr);
+      LMObj.Add('actions', LActArr);
+      LMObj.Add('rel_semitones', LRelArr);
+      LMObj.Add('accents', LAccArr);
+      AddSharedRiff(LMObj, ABank.Motifs[I].SharedRiff);
+      LHasSub := False;
+      for S := 0 to 15 do
+        if (ABank.Motifs[I].SubCount[S] >= 1) or (ABank.Motifs[I].SubOffsetQ[S] > 0) or
+           (ABank.Motifs[I].ExprFlags[S] <> 0) then
+        begin
+          LHasSub := True;
+          Break;
+        end;
+      if LHasSub then
+      begin
+        { Validate touches before allocating the parallel arrays. Keep the
+          original key order for replay and saved style hashes. }
+        for S := 0 to 15 do
+        begin
+          LTouch := EncodeLeadTouches(ABank.Motifs[I].Touches[S], ABank.Motifs[I].SubCount[S]);
+          if LTouch <> nil then
+          begin
+            if LMObj.Find('lead_touches') = nil then LMObj.Add('lead_touches', TJSONArray.Create);
+            while LMObj.Arrays['lead_touches'].Count < S do LMObj.Arrays['lead_touches'].Add;
+            LMObj.Arrays['lead_touches'].Add(LTouch);
+          end;
+        end;
+        LSubCntArr := TJSONArray.Create;
+        LSubOffArr := TJSONArray.Create;
+        LSubD1Arr := TJSONArray.Create;
+        LSubD2Arr := TJSONArray.Create;
+        LExprArr := TJSONArray.Create;
+        for S := 0 to 15 do
+        begin
+          LSubCntArr.Add(ABank.Motifs[I].SubCount[S]);
+          LSubOffArr.Add(ABank.Motifs[I].SubOffsetQ[S]);
+          LSubD1Arr.Add(ABank.Motifs[I].SubDelta1[S]);
+          LSubD2Arr.Add(ABank.Motifs[I].SubDelta2[S]);
+          LExprArr.Add(ABank.Motifs[I].ExprFlags[S]);
+        end;
+        LMObj.Add('sub_counts', LSubCntArr);
+        LMObj.Add('sub_offsets', LSubOffArr);
+        LMObj.Add('sub_delta1', LSubD1Arr);
+        LMObj.Add('sub_delta2', LSubD2Arr);
+        LMObj.Add('expr_flags', LExprArr);
+      end;
+      LMObj.Add('active_steps', ABank.Motifs[I].ActiveSteps);
+      LMObj.Add('rest_steps', ABank.Motifs[I].RestSteps);
+      LMObj.Add('distinct_pitches', ABank.Motifs[I].DistinctPitches);
+      LMObj.Add('mean_interval', R4(ABank.Motifs[I].MeanInterval));
+      LMObj.Add('weight', R4(ABank.Motifs[I].Weight));
+      LMObj.Add('source_tag', ABank.Motifs[I].SourceTag);
+      if ABank.Motifs[I].ExampleCount > 0 then
+      begin
+        LMObj.Add('examples', TJSONArray.Create);
+        for S := 0 to ABank.Motifs[I].ExampleCount - 1 do
+          LMObj.Arrays['examples'].Add(EncodeMotifExample(ABank.Motifs[I].Examples[S]));
+      end;
+      LMObj.Add('preview', SummarizeMotifItem(ABank.Motifs[I]));
+      LPrevArr.Add(SummarizeMotifItem(ABank.Motifs[I]));
     end;
-    LMObj.Add('active_steps', ABank.Motifs[I].ActiveSteps);
-    LMObj.Add('rest_steps', ABank.Motifs[I].RestSteps);
-    LMObj.Add('distinct_pitches', ABank.Motifs[I].DistinctPitches);
-    LMObj.Add('mean_interval', R4(ABank.Motifs[I].MeanInterval));
-    LMObj.Add('weight', R4(ABank.Motifs[I].Weight));
-    LMObj.Add('source_tag', ABank.Motifs[I].SourceTag);
-    LMObj.Add('preview', SummarizeMotifItem(ABank.Motifs[I]));
-    LMotifsArr.Add(LMObj);
-    LPrevArr.Add(SummarizeMotifItem(ABank.Motifs[I]));
+  except
+    Result.Free;
+    raise;
   end;
-  Result.Add('motifs', LMotifsArr);
-  Result.Add('motifs_preview', LPrevArr);
+end;
+
+function DecodeLeadAttacks(const AValue, ABreaks, APairs, ABass: TJSONData): TLeadContour;
+var
+  LBreaks: TMusicalProposalFlags;
+  LPairs: TPitchPairCells;
+  I: Integer;
+begin
+  Result := Default(TLeadContour);
+  if (APairs <> nil) and (ABreaks = nil) then raise EAudio.Create('Pitch pairs require measured breaks');
+  if (AValue = nil) and (ABreaks = nil) and (ABass = nil) then Exit;
+  if AValue = nil then raise EAudio.Create('Backing evidence requires observed lead attacks');
+  Result.Known := ReadObservedAttacks(AValue);
+  for I in Result.Known do Result.Pitch[I] := TJSONArray(AValue).Integers[I];
+  Result.BassMatches := ReadLinkedSteps(ABass, Result.Known, 'bass match');
+  Result.BackingBreaks := ReadLinkedSteps(ABreaks, Result.Known, 'backing break');
+  if APairs <> nil then
+  begin
+    SetLength(LBreaks, 16);
+    for I := 0 to 15 do LBreaks[I] := I in Result.BackingBreaks;
+    LPairs := DecodePitchPairs(APairs, LBreaks);
+    for I := 0 to 15 do Result.Pairs[I] := LPairs[I];
+  end;
 end;
 
 function DecodeLearnedMotifBank(const AValue: TJSONData): TLearnedMotifBank;
 var
+  LExample: TMotifExample;
+  LKept: TKeptEntrance;
+  LExampleObj, LReturn: TJSONObject;
+  LContrast, LBackingValue, LField: TJSONData;
   LObj, LMObj: TJSONObject;
   LArr, LRow, LActArr, LRelArr, LAccArr: TJSONArray;
   I, S, R, C, LCount: Integer;
+  LBackingNumber: Int64;
+  function BackingNumber(const AObject: TJSONObject; const AName: String;
+    const AMaximum: Int64): Int64;
+  begin
+    LField := AObject.Find(AName);
+    if (LField = nil) or (LField.JSONType <> jtNumber) or
+       not TryStrToInt64(LField.AsJSON, LBackingNumber) or
+       (LBackingNumber < 0) or (LBackingNumber > AMaximum) then
+      raise EAudio.Create('Invalid motif backing field ' + AName);
+    Result := LBackingNumber;
+  end;
 begin
   Result := DefaultLearnedMotifBank;
   if (AValue = nil) or (AValue.JSONType <> jtObject) then Exit;
@@ -704,6 +1533,27 @@ begin
   Result.Version := LObj.Get('version', StyleLearnerVersion);
   Result.Policy := LObj.Get('policy', StyleLearnerPolicy);
   Result.SourcePhraseCount := Max(0, LObj.Get('source_phrase_count', 0));
+  Result.WindowCounts := ReadWindowCounts(LObj, Result.SourcePhraseCount);
+  if LObj.Find('kept_entrances') <> nil then
+  begin
+    if (LObj.Find('kept_entrances').JSONType <> jtArray) or
+       (LObj.Arrays['kept_entrances'].Count > 64) then
+      raise EAudio.Create('Invalid saved entrances');
+    LArr := LObj.Arrays['kept_entrances'];
+    for I := 0 to LArr.Count - 1 do
+    begin
+      if LArr[I].JSONType <> jtObject then raise EAudio.Create('Invalid entrance');
+      LMObj := LArr.Objects[I];
+      if (LMObj.Find('locked') = nil) or (LMObj.Find('locked').JSONType <> jtBoolean) or
+         (LMObj.Find('end_step') = nil) or (LMObj.Find('end_step').JSONType <> jtNumber) or
+         (LMObj.Floats['end_step'] <> LMObj.Integers['end_step']) then
+        raise EAudio.Create('Invalid saved entrance lock or step');
+      LKept.JobId := LMObj.Get('job_id', '');
+      LKept.EndStep := LMObj.Integers['end_step'];
+      LKept.Locked := LMObj.Booleans['locked'];
+      KeepEntrance(Result, LKept);
+    end;
+  end;
   Result.OriginSummary := LObj.Get('origin_summary', '');
   Result.MeanPhraseSteps := Max(0.0, Min(16.0, LObj.Get('mean_phrase_steps', 0.0)));
   Result.MeanBreathSteps := Max(0.0, Min(16.0, LObj.Get('mean_breath_steps', 0.0)));
@@ -712,6 +1562,7 @@ begin
   Result.SubBeatRunRatio := Max(0.0, Min(1.0, LObj.Get('sub_beat_run_ratio', 0.0)));
   Result.OffBeatEntryRatio := Max(0.0, Min(1.0, LObj.Get('off_beat_entry_ratio', 0.0)));
   Result.DynamicContourSpan := Max(0.0, Min(1.0, LObj.Get('dynamic_contour_span', 0.0)));
+  Result.UnisonRiffRatio01 := Max(0.0, Min(1.0, LObj.Get('unison_riff_ratio', 0.0)));
 
   if (LObj.Find('role_weights') <> nil) and (LObj.Find('role_weights').JSONType = jtArray) then
   begin
@@ -747,6 +1598,7 @@ begin
       Result.Motifs[I] := Default(TLearnedMotifItem);
       if LArr[I].JSONType <> jtObject then Continue;
       LMObj := LArr.Objects[I];
+      Result.Motifs[I].SharedRiff := DecodeSharedRiff(LMObj.Find('shared_riff'));
       if (LMObj.Find('actions') <> nil) and (LMObj.Find('actions').JSONType = jtArray) then
       begin
         LActArr := LMObj.Arrays['actions'];
@@ -795,12 +1647,98 @@ begin
         for S := 0 to Min(15, LAccArr.Count - 1) do
           Result.Motifs[I].ExprFlags[S] := Byte(Max(0, Min(255, LAccArr.Integers[S])));
       end;
+      if LMObj.Find('lead_touches') <> nil then
+      begin
+        if (LMObj.Find('lead_touches').JSONType <> jtArray) or
+           (LMObj.Arrays['lead_touches'].Count > 16) then raise EAudio.Create('Invalid lead steps');
+        LAccArr := LMObj.Arrays['lead_touches'];
+        for S := 0 to LAccArr.Count - 1 do
+          Result.Motifs[I].Touches[S] := DecodeLeadTouches(LAccArr[S], Result.Motifs[I].SubCount[S]);
+      end;
       Result.Motifs[I].ActiveSteps := Byte(Max(0, Min(16, LMObj.Get('active_steps', 0))));
       Result.Motifs[I].RestSteps := Byte(Max(0, Min(16, LMObj.Get('rest_steps', 0))));
       Result.Motifs[I].DistinctPitches := Byte(Max(0, Min(16, LMObj.Get('distinct_pitches', 0))));
       Result.Motifs[I].MeanInterval := Max(0.0, LMObj.Get('mean_interval', 0.0));
       Result.Motifs[I].Weight := Max(0.001, LMObj.Get('weight', 0.1));
       Result.Motifs[I].SourceTag := LMObj.Get('source_tag', Result.OriginSummary);
+      if LMObj.Find('examples') <> nil then
+      begin
+        LRow := LMObj.Arrays['examples'];
+        if LRow.Count > MaximumMotifExamples then
+          raise EAudio.Create('Too many source examples for a motif');
+        for S := 0 to LRow.Count - 1 do
+        begin
+          LExampleObj := LRow.Objects[S];
+          LExample := Default(TMotifExample);
+          LExample.SourceId := LExampleObj.Get('source_id', '');
+          LExample.SampleRate := LExampleObj.Get('sample_rate', 0);
+          LExample.FirstFrame := LExampleObj.Get('first_frame', Int64(-1));
+          LExample.EndFrame := LExampleObj.Get('end_frame', Int64(-1));
+          LBackingValue := LExampleObj.Find('backing_v1');
+          if LBackingValue <> nil then
+          begin
+            if LBackingValue.JSONType <> jtObject then
+              raise EAudio.Create('Invalid motif backing observation');
+            LReturn := TJSONObject(LBackingValue);
+            LExample.Backing.SplitFrame := BackingNumber(LReturn, 'split_frame', High(Int64));
+            LExample.Backing.Known := Word(BackingNumber(LReturn, 'known', High(Word)));
+            LExample.Backing.Silent := Word(BackingNumber(LReturn, 'silent', High(Word)));
+            LExample.Backing.BassAttack := Word(BackingNumber(LReturn, 'bass_attack', High(Word)));
+            LExample.Backing.BassHold := Word(BackingNumber(LReturn, 'bass_hold', High(Word)));
+            LField := LReturn.Find('kit');
+            if (LField = nil) or (LField.JSONType <> jtArray) or (LField.Count <> 3) then
+              raise EAudio.Create('Invalid motif backing kit');
+            for C := 0 to 2 do
+            begin
+              LField := TJSONArray(LReturn.Find('kit'))[C];
+              if (LField.JSONType <> jtNumber) or not TryStrToInt64(LField.AsJSON, LBackingNumber) or
+                 (LBackingNumber < 0) or (LBackingNumber > High(Word)) then
+                raise EAudio.Create('Invalid motif backing kit mask');
+              LExample.Backing.Kit[C] := Word(LBackingNumber);
+            end;
+            if (LExample.Backing.SplitFrame <= 0) or not ValidMotifBacking(LExample) then
+              raise EAudio.Create('Invalid motif backing observation');
+          end;
+          LExample.Lead := DecodeLeadAttacks(LExampleObj.Find('lead_attacks'),
+            LExampleObj.Find('backing_break_steps'), LExampleObj.Find('lead_pairs'),
+            LExampleObj.Find('lead_bass_steps'));
+          LExample.TouchSteps := DecodeExampleTouches(LExampleObj.Find('lead_touch_steps'), LExample.Lead);
+          if LExampleObj.Find('reply_link') <> nil then
+          begin
+            if (LExample.FirstFrame < 0) or (LExample.EndFrame <= LExample.FirstFrame) then
+              raise EAudio.Create('Missing source clock for a reply link');
+            LExample.ReplyLink := DecodeReplyLink(LExampleObj.Find('reply_link'), 16,
+              LExample.EndFrame - LExample.FirstFrame);
+          end;
+          LContrast := LExampleObj.Find('reply_low_rms_pct');
+          if LContrast <> nil then
+          begin
+            if (LExample.ReplyLink.Span = 0) or (LContrast.JSONType <> jtNumber) or
+               (LContrast.AsFloat < 1) or (LContrast.AsFloat > 50) or (Frac(LContrast.AsFloat) <> 0) then
+              raise EAudio.Create('Invalid reply low-band level');
+            LExample.ReplyLowPercent := LContrast.AsInteger;
+          end;
+          if LExampleObj.Find('recurrence') <> nil then
+          begin
+            if LExampleObj.Find('recurrence').JSONType <> jtObject then
+              raise EAudio.Create('Invalid motif recurrence');
+            LReturn := LExampleObj.Objects['recurrence'];
+            with LExample.Recurrence do
+            begin
+              Lag := LReturn.Get('lag_phrases', -1);
+              if Lag < 1 then raise EAudio.Create('Invalid motif return interval');
+              Role := LReturn.Get('role', -1);
+              Shift := LReturn.Get('shift', -1);
+              Matches := LReturn.Get('matches', -1);
+              LeadMatches := LReturn.Get('lead_matches', -1);
+              FirstFrame := LReturn.Get('first_frame', Int64(-1));
+              EndFrame := LReturn.Get('end_frame', Int64(-1));
+            end;
+          end;
+          if not AddMotifExample(Result.Motifs[I], LExample) then
+            raise EAudio.Create('Invalid or duplicate motif source example');
+        end;
+      end;
     end;
   end;
 end;
@@ -816,6 +1754,7 @@ begin
   Result.Add('valid', ACorpus.Valid);
   Result.Add('version', ACorpus.Version);
   Result.Add('source_window_count', ACorpus.SourceWindowCount);
+  AddWindowCounts(Result, ACorpus.WindowCounts);
   Result.Add('origin_summary', ACorpus.OriginSummary);
   Result.Add('summary', SummarizeLearnedOrchestrationCorpus(ACorpus));
   N := Length(ACorpus.Voices);
@@ -930,6 +1869,7 @@ begin
   Result.Valid := True;
   Result.Version := LObj.Get('version', OrchestrationCorpusVersion);
   Result.SourceWindowCount := Max(1, LObj.Get('source_window_count', 1));
+  Result.WindowCounts := ReadWindowCounts(LObj, Result.SourceWindowCount, Result.SourceWindowCount);
   Result.OriginSummary := LObj.Get('origin_summary', '');
 
   SetLength(Result.Voices, N);
@@ -1075,6 +2015,21 @@ begin
       LArchArr.Add(LArchObj);
     end;
     Result.Add('archetypes', LArchArr);
+  end;
+end;
+
+function BlendStoredStyleGraphs(const AStyles: array of TLearnedStyleGraph;
+  const AWeights: array of Double; const ABlendAcoustics: Boolean): TLearnedStyleGraph;
+var
+  Saved: TJSONObject;
+begin
+  { The saved graph gives the performance its precision. Playing the
+    intermediate arithmetic directly can move attacks on the next open. }
+  Saved := EncodeLearnedStyleGraph(BlendStyleGraphs(AStyles, AWeights, ABlendAcoustics));
+  try
+    Result := DecodeLearnedStyleGraph(Saved);
+  finally
+    Saved.Free;
   end;
 end;
 

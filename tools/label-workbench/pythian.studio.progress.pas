@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.studio.progress;
 
@@ -117,6 +100,7 @@ begin
     'instrumental_render': Result := '3 · Synthesize mix and parts';
     'instrumental_physical_strings': Result := '3 · Synthesize physical strings';
     'physical_drums_render': Result := '3 · Synthesize physical percussion';
+    'physical_drums_mix': Result := '3 · Mix kick, snare and cymbals';
     'instrumental_vocal_guide': Result := '3 · Synthesize guide vocal stem';
     'instrumental_publish': Result := '4 · Save audio parts';
     'instrumental_save': Result := '4 · Finish your track';
@@ -315,13 +299,16 @@ begin
   LStage := StudioText(AJob, 'stage');
   LValue := LPhase - 1;
   if (LPhase = 3) and ((LStage = 'instrumental_physical_strings') or
-    (LStage = 'physical_drums_render')) and (StudioNumber(AJob, 'total') > 0) then
+    (LStage = 'physical_drums_render') or (LStage = 'physical_drums_mix')) and
+    (StudioNumber(AJob, 'total') > 0) then
   begin
     { Show real live physical engine progress across Step 3 instead of flat 0%! }
     if LStage = 'instrumental_physical_strings' then
       LValue := LValue + 0.72 * Min(1, Max(0, StudioNumber(AJob, 'done') / StudioNumber(AJob, 'total')))
+    else if LStage = 'physical_drums_render' then
+      LValue := LValue + 0.72 + 0.16 * Min(1, Max(0, StudioNumber(AJob, 'done') / StudioNumber(AJob, 'total')))
     else
-      LValue := LValue + 0.72 + 0.20 * Min(1, Max(0, StudioNumber(AJob, 'done') / StudioNumber(AJob, 'total')));
+      LValue := LValue + 0.88 + 0.04 * Min(1, Max(0, StudioNumber(AJob, 'done') / StudioNumber(AJob, 'total')));
   end
   else if LTotal > 0 then LValue := LValue + Min(1, Max(0, LDone / LTotal));
   LDetail := 'Step ' + IntToStr(LPhase) + ' of 4 · ' + LNames[LPhase];
@@ -358,6 +345,9 @@ begin
   else if (LPhase = 3) and (LStage = 'physical_drums_render') and (StudioNumber(AJob, 'total') > 0) then
     Add(LRoot, 'p', IntToStr(Trunc(100 * Min(StudioNumber(AJob, 'done'), StudioNumber(AJob, 'total')) /
       StudioNumber(AJob, 'total'))) + '% of physical percussion simulation rendered')
+  else if (LPhase = 3) and (LStage = 'physical_drums_mix') and (StudioNumber(AJob, 'total') > 0) then
+    Add(LRoot, 'p', IntToStr(Trunc(100 * Min(StudioNumber(AJob, 'done'), StudioNumber(AJob, 'total')) /
+      StudioNumber(AJob, 'total'))) + '% of drum audio mixed')
   else if (LTotal > 0) and (LPhase = 3) then
     Add(LRoot, 'p', IntToStr(Trunc(100 * LDone / LTotal)) +
       '% of mix and instrument audio synthesized');
@@ -373,7 +363,8 @@ begin
   if Pos(' · ', LOperation) = 2 then Delete(LOperation, 1, 4);
   LActivity := StudioOperationDetail(AJob,
     (LPhase <> 3) or (StudioText(AJob, 'progress_unit') <> 'frames') or
-    (LStage = 'instrumental_physical_strings') or (LStage = 'physical_drums_render'));
+    (LStage = 'instrumental_physical_strings') or (LStage = 'physical_drums_render') or
+    (LStage = 'physical_drums_mix'));
   if LActivity <> '' then LOperation := LOperation + ' · ' + LActivity
   else LOperation := LOperation + '…';
   Add(LRoot, 'p', LOperation).className := 'progress-activity';

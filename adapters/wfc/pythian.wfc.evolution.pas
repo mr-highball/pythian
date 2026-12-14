@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.wfc.evolution;
 
@@ -42,7 +25,7 @@ uses
   pythian.wfc.percussion,
   pythian.wfc.style.learner,
   pythian.wfc.production,
-  pythian.wfc.phrase,
+  pythian.wfc.phrase, pythian.wfc.hook,
   pythian.wfc.rhythm.lattice,
   pythian.wfc.instrumental.policy,
   pythian.wfc.instrumental.edit,
@@ -112,10 +95,13 @@ type
     EnableProductionGraph: Boolean;
     AcousticProfile: TAcousticProfile;
     LearnedProduction: TLearnedProductionCorpus;
+    CompleteBackingCells: Int64;
+    MatchPhraseBacking: Boolean;
     LearnedMotifs: TLearnedMotifBank;
     OrchestrationConfig: TProductionOrchestrationConfig;
     OperatorProductionPins: TProductionBarPins;
     OperatorPhrasePins: TPhrasePins;
+    Opening: THookPlan;
     { Preserve dedicated Vocal Track call-and-response coupling across Evolution re-solves }
     HasVocalTrack: Boolean;
     VocalMotifCount: Integer;
@@ -245,13 +231,13 @@ var
 begin
   Result := nil;
   if (ATotalCells < 3) or (ACount < 1) or (AWidth < 1) then Exit;
-  LPeriod := Double(ATotalCells) / Double(ACount);
+  LPeriod := ToFloat64(ATotalCells) / ToFloat64(ACount);
   SetLength(Result, ACount);
   LOut := 0;
   for I := 0 to ACount - 1 do
   begin
-    LCenter := (Double(I) + APhaseFrac) * LPeriod;
-    LS := Round(LCenter - Double(AWidth) * 0.5);
+    LCenter := (ToFloat64(I) + APhaseFrac) * LPeriod;
+    LS := Round(LCenter - ToFloat64(AWidth) * 0.5);
     LE := LS + AWidth - 1;
     if LS < 0 then
     begin
@@ -286,7 +272,7 @@ function ComputeEvolutionRoundSlices(const ATotalCells, ARoundIndex: Integer;
   const APreviousMask: TBooleanMask;
   out ATargetWidthCells: Integer): TWfcEvolutionSlices;
 const
-  CInfCost: Int64 = Int64($3FFFFFFFFFFFFFFF);
+  CInfCost: Int64 = High(Int64) div 2;
   COverlapWeight: Int64 = 100000;
 var
   LRnd, LShift, LMinGap, LMaxCount, LCount, LRawCount: Integer;
@@ -309,7 +295,7 @@ begin
   LShift := LRnd - 1;
   LScale := Power(2.0, LShift);
   LRawCount := Round(3.0 * LScale);
-  ATargetWidthCells := Max(1, Round((0.20 * Double(ATotalCells)) / LScale));
+  ATargetWidthCells := Max(1, Round((0.20 * ToFloat64(ATotalCells)) / LScale));
 
   // Strictly keep >= 1 untouched pinned anchor cell between every adjacent hole.
   // At 1-cell resolution, capping LMaxCount at N div 3 leaves U >= 2*(N div 3)
@@ -322,7 +308,7 @@ begin
   begin
     LMaxCount := Max(1, ATotalCells div (ATargetWidthCells + LMinGap));
     if LRnd >= 2 then
-      LMaxCount := Min(LMaxCount, Max(1, Trunc(0.62 * Double(ATotalCells)) div ATargetWidthCells));
+      LMaxCount := Min(LMaxCount, Max(1, Trunc(0.62 * ToFloat64(ATotalCells)) div ATargetWidthCells));
   end;
   LCount := Min(LRawCount, LMaxCount);
 
@@ -357,7 +343,7 @@ begin
   SetLength(LPrefMin, ATotalCells);
   SetLength(LPrefArg, ATotalCells);
   SetLength(LBack, LCount, ATotalCells);
-  LPhaseTie := 0.25 + 0.25 * Double(LRnd mod 3);
+  LPhaseTie := 0.25 + 0.25 * ToFloat64(LRnd mod 3);
 
   for K := 0 to LCount - 1 do
   begin
@@ -389,13 +375,13 @@ begin
       end;
     end;
 
-    LIdealCenter := ((Double(K) + LPhaseTie) / Double(LCount)) * Double(ATotalCells);
+    LIdealCenter := ((ToFloat64(K) + LPhaseTie) / ToFloat64(LCount)) * ToFloat64(ATotalCells);
     LMinEnd := (K + 1) * ATargetWidthCells + K * LMinGap - 1;
     for E := LMinEnd to ATotalCells - 1 do
     begin
       S := E - ATargetWidthCells + 1;
       LOverlap := LPrefixPrev[E + 1] - LPrefixPrev[S];
-      LCenter := 0.5 * Double(S + E);
+      LCenter := 0.5 * ToFloat64(S + E);
       LSliceCost := Int64(LOverlap) * COverlapWeight +
         Round(Abs(LCenter - LIdealCenter) * 4.0);
       if K = 0 then
@@ -817,7 +803,7 @@ begin
   if AReq.PinFinalCell then
   begin
     LPinFromCell := LFlat.TotalCells - 1;
-    if LFlat.Version = MusicDecisionGateVersion then
+    if LFlat.Version >= MusicDecisionGateVersion then
     begin
       LChapterEndFrame := LFlat.CellStartFrames[LFlat.TotalCells - 1] +
         LFlat.Cells[LFlat.TotalCells - 1].FrameCount;
@@ -959,6 +945,10 @@ begin
       begin
         for B := 0 to LBarCount - 1 do
         begin
+          { The solve temporarily fixes the unedited columns. Those
+            constraints belong to this round. Only the musician's pins
+            should restrict subsequent groove choices and appear in Studio. }
+          LNewProd.Bars[B].Pinned := HasOperatorBarPin(AReq.OperatorProductionPins, B, LOpBarPin);
           // Preserve exact snapped bar tempo scales so audio duration remains bit-locked
           LNewProd.Bars[B].TempoScaleStart := AProductionPlan.Bars[B].TempoScaleStart;
           LNewProd.Bars[B].TempoScaleEnd := AProductionPlan.Bars[B].TempoScaleEnd;
@@ -1009,7 +999,15 @@ begin
           Cardinal(DeriveEvolutionSeed(AReq.BaseSeed, K, 0, 3)),
           AReq.AcousticProfile, AProductionPlan);
         LPhrOpts.LearnedMotifs := CopyLearnedMotifBank(AReq.LearnedMotifs);
+        if AReq.MatchPhraseBacking and AReq.RhythmTemplate.HasLearnedGroove then
+        begin
+          LPhrOpts.Grooves := AReq.LearnedProduction.DrumPatterns;
+          LPhrOpts.CompleteBackingCells := LFlat.TotalCells;
+          if AReq.CompleteBackingCells > 0 then
+            LPhrOpts.CompleteBackingCells := Min(Int64(LFlat.TotalCells), AReq.CompleteBackingCells);
+        end;
         LPhrOpts.Pins := LPhrPins;
+        LPhrOpts.Opening := AReq.Opening;
         LPhrOpts.HasVocalTrack := AReq.HasVocalTrack;
         LPhrOpts.VocalMotifCount := AReq.VocalMotifCount;
         if not LPhrOpts.HasVocalTrack then

@@ -1,3 +1,9 @@
+(*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+*)
 program pythian.tests.v61.vocal.track;
 
 {$mode delphi}
@@ -67,10 +73,10 @@ begin
       LVoxC := 0.0;
     end;
     LVoxC := LVoxC * LVoxEnv;
-    LSamps[I * 2]     := Single(LBass + LPadL + LVoxC);
-    LSamps[I * 2 + 1] := Single(LBass + LLeadR + LVoxC);
+    LSamps[I * 2]     := ToFloat32(LBass + LPadL + LVoxC);
+    LSamps[I * 2 + 1] := ToFloat32(LBass + LLeadR + LVoxC);
     if I < 48000 * 4 then
-      LMonoSamps[I] := Single(LBass + LVoxC);
+      LMonoSamps[I] := ToFloat32(LBass + LVoxC);
   end;
 
   LStereoClip := TAudioClip.Create(48000, 2, LSamps);
@@ -199,9 +205,9 @@ begin
   SetLength(LLead, 144000 * 2);
   for I := 0 to 144000 - 1 do
   begin
-    LHarm[I * 2] := Single(0.30 * Sin(2.0 * Pi * 330.0 * (I / 48000.0)));
+    LHarm[I * 2] := ToFloat32(0.30 * Sin(2.0 * Pi * 330.0 * (I / 48000.0)));
     LHarm[I * 2 + 1] := LHarm[I * 2];
-    LLead[I * 2] := Single(0.20 * Sin(2.0 * Pi * 440.0 * (I / 48000.0)));
+    LLead[I * 2] := ToFloat32(0.20 * Sin(2.0 * Pi * 440.0 * (I / 48000.0)));
     LLead[I * 2 + 1] := LLead[I * 2];
     LMaster[I * 2] := LHarm[I * 2] + LLead[I * 2];
     LMaster[I * 2 + 1] := LHarm[I * 2 + 1] + LLead[I * 2 + 1];

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian.tests.acoustic.profile;
 
@@ -34,11 +17,7 @@ uses
 
 procedure Require(const ACondition: Boolean; const AMessage: String);
 begin
-  if not ACondition then
-  begin
-    WriteLn('FAIL: ', AMessage);
-    Halt(1);
-  end;
+  if not ACondition then raise Exception.Create('FAIL: ' + AMessage);
 end;
 
 function MakeDarkSlowPad(const ASr, ASeconds: Integer): TAudioClip;
@@ -188,11 +167,45 @@ begin
   Result := TAudioClip.Create(ASr, 1, S);
 end;
 
+procedure CheckBandRate(const ARate: Integer);
+var
+  S: TAudioSamples;
+  I: Integer;
+  T: Double;
+  Clip: TAudioClip;
+  P: TAcousticProfile;
+begin
+  { Measurement fixture only. At an unfiltered 8 kHz a 6.5 kHz tone
+    folds to 1.5 kHz, so the middle band would receive both tones. }
+  SetLength(S, ARate * 6);
+  for I := 0 to High(S) do
+  begin
+    T := I / ARate;
+    S[I] := 0.10 * Sin(2 * Pi * 320 * T) + 0.30 * Sin(2 * Pi * 6500 * T);
+  end;
+  Clip := TAudioClip.Create(ARate, 1, S);
+  try
+    P := MeasureAcousticProfile(Clip, 500000);
+    WriteLn('Rate ', ARate, ' mid ', P.MidBand.EnergyRms:0:4, ' high ', P.HighBand.EnergyRms:0:4);
+    Require(P.Valid and P.HasBandTimbres and P.LowBand.Valid and P.MidBand.Valid and
+      P.HighBand.Valid and P.PercBand.Valid and P.PercAux.Valid, 'Missing six-second band profile');
+    Require(Abs(P.MidBand.EnergyRms - 0.10 / Sqrt(2)) < 0.004, 'Treble folded into the middle band');
+    Require(Abs(P.HighBand.EnergyRms - 0.30 / Sqrt(2)) < 0.004, 'Lost high-band energy');
+  finally
+    Clip.Free;
+  end;
+end;
+
 var
   LPad, LArp, LRock, LClean, LSil: TAudioClip;
   PPad, PPad2, PArp, PRock, PClean, PSil, PBlend: TAcousticProfile;
   LArr: TAcousticProfiles;
 begin
+  { Studio separates the 44.1 and 48 kHz sources at their half rates. }
+  CheckBandRate(22050);
+  CheckBandRate(24000);
+  CheckBandRate(44100);
+  CheckBandRate(48000);
   LPad := MakeDarkSlowPad(24000, 8);
   LArp := MakeBrightArp16(24000, 8, 96.0);
   LRock := MakeFuzzRockRiff(24000, 8, 108.0);

@@ -1,7 +1,6 @@
 # Shared musical evaluation
 
-[Home](../README.md) · [Validation task](TODO/DONE/NS-3_validation_01.md) ·
-[Corpus protocol](CORPUS-EVALUATION.md) · [Work](WORK.md)
+[Home](../README.md) · [Corpus protocol](CORPUS-EVALUATION.md)
 
 `pythian.evaluation` supplies portable evidence-binding checks, ordered event
 matching and aligned categorical/scalar scoring. It depends only on the native
@@ -35,7 +34,7 @@ The recording family, experiment partition, previous tuning exposure and known
 external-model training overlap are explicit declarations.
 
 References and predictions share an absolute prepared-source sample clock and
-a nonempty half-open `[first,end)` scope. Integer-millisecond timing tolerances
+a nonempty half-open `first,end)` scope. Integer-millisecond timing tolerances
 round to the nearest frame, with exact positive half ties rounding up. This is
 an explicit new helper contract; it does not change existing pitch annotation
 conversion or its recorded rounding policy. A different preparation or boundary
@@ -117,7 +116,7 @@ accurate or that all annotations and admission thresholds already exist.
 | Evolving sound / supported recorded source classes | Source-bound normalized spectral/envelope features and reconstruction evidence | Scalar error with finite units, coverage and explicit unsupported observations. Learned pitch must not substitute for timbre fit; listening/reconstruction and calibrated limits remain with timbre tasks. |
 
 Do not derive annotation truth from the estimator under evaluation. Shared
-work in [NS-3_validation_01](TODO/DONE/NS-3_validation_01.md) binds each
+Each comparison must bind
 comparison to its declared input class, output/role, annotation convention and
 frozen vocabulary/unit, and exercises reference-preserving versus reference-breaking
 controls across those outputs. The structured annotation/input/output contract
@@ -133,8 +132,8 @@ integration remain with the named tempo, context, notes, parts, harmony, groove
 and timbre tasks. Their criteria must freeze before their independent evaluation;
 the shared task does not need their final accuracy results to finish. This keeps
 its existing scope of shared scoring/admission semantics separate from the
-provider outcomes that depend on it. Native inference execution/cost is owned by
-[NS-3_validation_02](TODO/DONE/NS-3_validation_02.md).
+provider outcomes that depend on it. Native inference execution and cost remain
+separate concerns.
 
 ## Fixed next-experiment budgets
 
@@ -148,8 +147,8 @@ Previously untouched evaluation stays closed until inference and admission freez
 
 ### Pitch identity and presence
 
-Owner: [recorded identity](TODO/RETIRED/2026-10-29/NS-3_notes_01.md), coordinated with
-[presence and boundaries](TODO/RETIRED/2026-10-29/NS-3_notes_02.md).
+Owner: recorded identity, coordinated with
+presence and boundaries.
 
 - Baseline: the preferred entry-activity inference in the
   [recorded phrase evidence](PHRASE-EVALUATION.md#rate-view-strength), reproduced
@@ -190,8 +189,8 @@ Reassess discriminating identity/presence evidence before a new preregistration.
 
 ### Metrical selection and changing clocks
 
-Owners: [beat level](TODO/RETIRED/2026-10-29/NS-3_tempo_01.md) and
-[changing clocks](TODO/RETIRED/2026-10-29/NS-3_tempo_02.md).
+Owners: beat level and
+changing clocks.
 
 - Baselines: the native/default and model-plus-candidate results for the nine
   existing cases in the [joint comparison](BEAT-TRACKING.md#model-candidate-comparison).
@@ -227,7 +226,7 @@ ablation-parity and resource audits passed QA; the independent audit's clamp
 precision correction changed no prediction or acceptance threshold.
 
 Production backend selection, native arithmetic fidelity and aggregate many-hour
-cost are owned by [accepted native execution](TODO/DONE/NS-3_validation_02.md),
+cost are owned by accepted native execution,
 with the selected Pascal scope qualified separately from these small studies.
 Experimental budgets are fixed stop conditions, not
 claims that existing or proposed code already meets them.

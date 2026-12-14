@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.mcp.schema;
 
@@ -33,7 +16,7 @@ uses
 
 const
   StudioMcpServerName = 'pythian-studio-mcp';
-  StudioMcpServerVersion = '63.3.0';
+  StudioMcpServerVersion = '63.4.0';
   StudioMcpProtocolVersion = '2025-03-26';
 
 function BuildStudioMcpInstructions: String;
@@ -111,6 +94,70 @@ begin
     for I := Low(ARequired) to High(ARequired) do LReq.Add(ARequired[I]);
     Result.Add('required', LReq);
   end;
+end;
+
+function PinRows(const APhrase: Boolean): TJSONObject;
+const
+  BarFields: array[0..10] of String = ('arc', 'texture', 'feel', 'fx',
+    'drum_phrase', 'groove_pattern', 'voicing_role', 'orch_bass',
+    'orch_harmony', 'orch_lead', 'orch_perc');
+var
+  Props, Row: TJSONObject;
+  I, Limit: Integer;
+  Key: String;
+begin
+  Props := TJSONObject.Create;
+  if APhrase then
+  begin
+    Key := 'phrase';
+    Limit := 128;
+    Props.Add('role', PropStr('Phrase role from the phrase graph', []));
+    Props.Add('density', PropStr('Lead density', ['cd_tacet', 'cd_sparse_sing',
+      'cd_lyrical_hook', 'cd_driving_peak']));
+  end
+  else
+  begin
+    Key := 'bar';
+    Limit := 256;
+    for I := Low(BarFields) to High(BarFields) do
+      Props.Add(BarFields[I], PropStr('Production graph token or instrument ID', []));
+  end;
+  Props.Add(Key, TJSONObject.Create(['type', 'integer', 'minimum', 0, 'maximum', Limit - 1]));
+  Row := MakeSchema(Props, [Key]);
+  Row.Add('additionalProperties', False);
+  Row.Add('minProperties', 2);
+  Result := TJSONObject.Create(['type', 'array', 'items', Row, 'maxItems', Limit,
+    'description', 'Use one row per zero-based ' + Key + ' with the choices to pin.']);
+end;
+
+function DirectionSchema: TJSONObject;
+var
+  P: TJSONObject;
+begin
+  P := TJSONObject.Create;
+  P.Add('version', TJSONObject.Create(['type', 'integer', 'enum', TJSONArray.Create([1])]));
+  P.Add('opening', PropBool('Default true. For replies alone set false and omit all opening fields.'));
+  P.Add('replies', PropStr('Ordinary learned phrases. Allow pairs, solo breaks or continuous backing.',
+    ['auto', 'single', 'through']));
+  P.Add('source_id', PropStr('Optional recording hash for the opening.', []));
+  P.Add('focus_start_ms', PropInt('Start of source passage.'));
+  P.Add('focus_end_ms', PropInt('Exclusive end. Two zeros select the whole recording.'));
+  P.Add('prefer_bass_accents', PropBool('Favor shared attacks.'));
+  P.Add('follow_contour', PropBool('Follow the lead line. Default true.'));
+  P.Add('follow_breaks', PropBool('Allow measured breaks. Default true.'));
+  P.Add('follow_pairs', PropBool('Allow paired notes within those breaks. Default true.'));
+  P.Add('require_breaks', PropBool('Require an observed opening break.'));
+  P.Add('require_figure', PropBool('Keep a repeated lead rhythm with a common bass and drum ' +
+    'accent in the source. Requires a focused opening, Learned Groove and Learned Motifs.'));
+  P.Add('develop_answer', PropBool('Prefer a different measured ending with the same rhythm on a return. ' +
+    'Requires follow_contour, Learned Groove and Learned Motifs. Leave return_bar at 0 for automatic placement.'));
+  P.Add('wait_for_guitar', PropBool('Delay drums until the guitar finishes.'));
+  P.Add('phrase_end_step', PropInt('Opening length in eighth notes. Use 0 or 2 to 16.'));
+  P.Add('latest_eligible_step', PropInt('Latest drum eligibility in eighth notes. Use 0 to 16.'));
+  P.Add('return_bar', PropInt('Use -1 for no return, 0 for automatic or an odd bar from 3 onward.'));
+  Result := MakeSchema(P, ['version']);
+  Result.Add('description', 'Experimental guitar directions. Omit for automatic generation.');
+  Result.Add('additionalProperties', False);
 end;
 
 procedure AddTool(const AList: TJSONArray; const AName, ADesc: String;
@@ -300,6 +347,7 @@ begin
   P := TJSONObject.Create;
   P.Add('job_id', PropStr('Completed instrumental job_id whose learned WFC style will be saved', []));
   P.Add('name', PropStr('Name for the saved reusable style', []));
+  P.Add('keep_entrance', PropStr('Explicitly remember a directed guitar and drum entrance for future takes', ['prefer', 'lock']));
   AddTool(Result, 'studio_style_save',
     'Save a completed track''s learned WFC model and sound profile as a reusable Style.',
     MakeSchema(P, ['job_id', 'name']), False, False, False);
@@ -333,6 +381,9 @@ begin
   P.Add('physical_drums', PropStr('Physical Percussion Engine override (auto follows physical_strings)', ['auto', 'on', 'off']));
   P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset/knobs ({preset?, kick_tune?, kick_punch?, kick_damp?, snare_tune?, snare_wires?, snare_damp?, snare_bleed?, hat_brightness?, hat_wash?, hat_tightness?, cymbal_size?, overhead_room?, bus_glue?, human_feel?, beater?})'));
   P.Add('physical_quality', PropStr('Physical engine quality tier', ['draft', 'studio', 'luthiery']));
+  P.Add('directions', DirectionSchema);
+  P.Add('match_phrase_backing', PropBool('Experimental. Prefer learned lead rhythms that fit ' +
+    'the bass and drums across two bars. A focused opening may keep a repeated figure.'));
   P.Add('evolution_steps', PropInt('Multi-scale WFC evolution rounds (0..10, default 0)'));
   P.Add('adaptive_timbre_pct', PropInt('Experimental adaptive timbre alignment 0..100 (0 = off)'));
   P.Add('vocal_mode', PropStr('Experimental pure-Pascal Mid/Side vocal handling: include (default, vocals feed Lead/Harmony), remove (attenuate center vocals before learning), or split (mine dedicated Vocal track + call-and-response)', ['include', 'remove', 'split']));
@@ -340,7 +391,8 @@ begin
   P.Add('vocal_level_pct', PropInt('Split Vocal track mix level 0..150 (default 78)'));
   P.Add('vocal_muted', PropBool('Mute the synthetic guide vocal in the master mix while still exporting vocal-score.json and Vocal stem'));
   P.Add('base_style_id', PropStr('Optional saved style_id prior to blend while learning', []));
-  P.Add('base_style_weight', PropInt('Prior weight 10..90 when base_style_id is set (default 50)'));
+  P.Add('base_style_enrichment', PropInt('Optional drum suggestions 0..100 on uncertain steps only, default 0'));
+  P.Add('base_style_weight', PropInt('Identity 0..90 (zero retains clip sound) when base_style_id is set (default 50)'));
   P.Add('base_style_sound', PropBool('Inherit base style sound when base_style_id is set (default true)'));
   P.Add('auto_save_style_name', PropStr('Optional style name to automatically save on completion', []));
   P.Add('album_id', PropStr('Optional custom album_id to automatically append the completed track to', []));
@@ -362,6 +414,9 @@ begin
   P.Add('physical_drums', PropStr('Physical Percussion Engine override (auto follows physical_strings)', ['auto', 'on', 'off']));
   P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset/knobs ({preset?, kick_tune?, kick_punch?, kick_damp?, snare_tune?, snare_wires?, snare_damp?, snare_bleed?, hat_brightness?, hat_wash?, hat_tightness?, cymbal_size?, overhead_room?, bus_glue?, human_feel?, beater?})'));
   P.Add('physical_quality', PropStr('Physical engine tier', ['draft', 'studio', 'luthiery']));
+  P.Add('directions', DirectionSchema);
+  P.Add('match_phrase_backing', PropBool('Experimental. Prefer learned lead rhythms that fit ' +
+    'the bass and drums across two bars. A focused opening may keep a repeated figure.'));
   P.Add('evolution_steps', PropInt('WFC evolution rounds (0..10)'));
   P.Add('adaptive_timbre_pct', PropInt('Adaptive timbre 0..100 (default 0)'));
   P.Add('vocal_mode', PropStr('Experimental pure-Pascal vocal handling: include (default), remove, or split (dedicated Vocal track)', ['include', 'remove', 'split']));
@@ -369,7 +424,8 @@ begin
   P.Add('vocal_level_pct', PropInt('Split Vocal track mix level 0..150 (default 78)'));
   P.Add('vocal_muted', PropBool('Mute synthetic guide vocal in mix while retaining Vocal blueprint/stem'));
   P.Add('base_style_id', PropStr('Optional base style prior ID', []));
-  P.Add('base_style_weight', PropInt('Base style prior weight 10..90'));
+  P.Add('base_style_enrichment', PropInt('Optional drum suggestions 0..100 on uncertain steps only, default 0'));
+  P.Add('base_style_weight', PropInt('Base style identity 0..90 (zero retains clip sound)'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the completed showcase track', []));
   P.Add('wait', PropBool('Wait for bulk learning completion (default true)'));
   P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
@@ -387,6 +443,9 @@ begin
   P.Add('physical_drums', PropStr('Physical Percussion Engine override (auto follows physical_strings)', ['auto', 'on', 'off']));
   P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset/knobs ({preset?, kick_tune?, kick_punch?, kick_damp?, snare_tune?, snare_wires?, snare_damp?, snare_bleed?, hat_brightness?, hat_wash?, hat_tightness?, cymbal_size?, overhead_room?, bus_glue?, human_feel?, beater?})'));
   P.Add('physical_quality', PropStr('Physical engine tier', ['draft', 'studio', 'luthiery']));
+  P.Add('directions', DirectionSchema);
+  P.Add('match_phrase_backing', PropBool('Experimental. Prefer learned lead rhythms that fit ' +
+    'the bass and drums across two bars. A focused opening may keep a repeated figure.'));
   P.Add('evolution_steps', PropInt('Multi-scale WFC evolution rounds (0..10)'));
   P.Add('orchestration_mode', PropStr('Orchestration mode', ['auto', 'dynamic', 'lock_trio']));
   P.Add('aux_percussion', PropStr('Auxiliary percussion', ['auto', 'none', 'cowbell', 'clave', 'shaker', 'tambourine', 'hand_bell', 'woodblock']));
@@ -407,7 +466,9 @@ begin
   P := TJSONObject.Create;
   P.Add('left_style_id', PropStr('Primary saved style_id (Style A)', []));
   P.Add('right_style_id', PropStr('Secondary saved style_id (Style B)', []));
-  P.Add('mix_percent', PropInt('Blend ratio 10..90 (% of Style B, default 50)'));
+  P.Add('mix_percent', PropInt('Style B musical share 0..100 (default 50). Nearest whole weights up to 64 per side.'));
+  P.Add('tempo_mode', PropStr('Weighted quarter-note duration (default), A, B or the base sound parent',
+    ['weighted', 'a', 'b', 'base']));
   P.Add('sound_parent', PropInt('Which style owns instrument/FX sound: 0=Style A, 1=Style B (default 0)'));
   P.Add('duration_seconds', PropInt('Output length in seconds (default 60)'));
   P.Add('seed', PropInt('Deterministic WFC seed'));
@@ -415,6 +476,9 @@ begin
   P.Add('physical_drums', PropStr('Physical Percussion Engine override (auto follows physical_strings)', ['auto', 'on', 'off']));
   P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset/knobs ({preset?, kick_tune?, kick_punch?, kick_damp?, snare_tune?, snare_wires?, snare_damp?, snare_bleed?, hat_brightness?, hat_wash?, hat_tightness?, cymbal_size?, overhead_room?, bus_glue?, human_feel?, beater?})'));
   P.Add('physical_quality', PropStr('Physical engine tier', ['draft', 'studio', 'luthiery']));
+  P.Add('directions', DirectionSchema);
+  P.Add('match_phrase_backing', PropBool('Experimental. Prefer learned lead rhythms that fit ' +
+    'the bass and drums across two bars. A focused opening may keep a repeated figure.'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the track', []));
   P.Add('wait', PropBool('Wait for worker completion (default true)'));
   P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
@@ -431,6 +495,9 @@ begin
   P.Add('seed_step', PropInt('Seed increment per track (default 17)'));
   P.Add('physical_strings', PropBool('Enable Physical String Engine (default true)'));
   P.Add('physical_quality', PropStr('Physical quality tier', ['draft', 'studio', 'luthiery']));
+  P.Add('directions', DirectionSchema);
+  P.Add('match_phrase_backing', PropBool('Experimental. Prefer learned lead rhythms that fit ' +
+    'the bass and drums across two bars. A focused opening may keep a repeated figure.'));
   P.Add('evolution_steps', PropInt('WFC evolution rounds (0..10)'));
   P.Add('orchestration_mode', PropStr('Orchestration mode', ['auto', 'dynamic', 'lock_trio']));
   P.Add('aux_percussion', PropStr('Auxiliary percussion', ['auto', 'none', 'cowbell', 'clave', 'shaker', 'tambourine', 'hand_bell', 'woodblock']));
@@ -450,6 +517,7 @@ begin
   P := TJSONObject.Create;
   P.Add('parent_job_id', PropStr('Completed track job_id whose exact musical score will be re-rendered', []));
   P.Add('variant_label', PropStr('Human-readable label for this child WAV take', []));
+  P.Add('note_length_pct', PropArrAny('Limit held note length in the saved performance. Three whole percentages for bass, harmony and lead, 25..100. 100 keeps existing releases. Never lengthens notes. Requires a performed score.'));
   P.Add('physical_strings', PropBool('Enable Physical String Engine'));
   P.Add('physical_drums', PropStr('Physical Percussion Engine override (auto follows physical_strings)', ['auto', 'on', 'off']));
   P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset or custom knobs ({preset?, kick_tune?, kick_punch?, snare_tune?, snare_wires?, muffling?, cymbal_wash?, overhead_room?, human_feel?, snare_bleed?, beater?})'));
@@ -460,7 +528,7 @@ begin
   P.Add('percussion_kit', PropStr('Optional percussion kit key', []));
   P.Add('enabled_parts', PropArrAny('Optional 6 booleans [bass, harmony, lead, kick, snare, hat] for part isolation'));
   P.Add('levels', PropArrAny('Optional 6 stem mix percentage multipliers 0..150 [bass, chords, lead, kick, snare, hat] applied to parent stem gains (100=unchanged, 120=+20% boost, 80=-20% trim)'));
-  P.Add('tone_rigs', PropArrAny('Optional array of 3 role pedalboard specs [bass, harmony, lead]: each can be null, a preset_id string, or {preset?, enabled?, drive_amount?, fuzz_amount?, drive_tone?, bass?, mid?, treble?, presence?, cabinet_index?, pickup_index?, mod_kind?, mod_rate?, mod_depth?, mod_mix?, delay_time?, delay_feedback?, delay_mix?, reverb_decay?, reverb_shimmer?, reverb_mix?, comp_punch?, tape_warmth?, stereo_width?}'));
+  P.Add('tone_rigs', PropArrAny('Optional array of 3 role pedalboard specs [bass, harmony, lead]: each can be null, a preset_id string, or {preset?, enabled?, drive_amount?, fuzz_amount?, drive_tone?, bass?, mid?, treble?, presence?, tone_motion? (0..1, amplified guitar or synth low-pass lead), pitch_motion? (0..1, fretted or synth lead), attack_dynamics? (0..1, lead only: 1 keeps performed velocities, 0 gives every attack MIDI 80), pick_dynamics? (0..1, physical fuzz guitar), pick_separation? (0..1, repeated picks on solid electric guitar or picked bass), double_track? (0..1, second physical electric guitar), cabinet_index?, pickup_index?, mod_kind?, mod_rate?, mod_depth?, mod_mix?, delay_time?, delay_feedback?, delay_mix?, reverb_decay?, reverb_shimmer?, reverb_mix?, comp_punch?, tape_warmth?, stereo_width?}'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add the child WAV take', []));
   P.Add('wait', PropBool('Wait for worker completion (default true)'));
   P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
@@ -471,7 +539,7 @@ begin
 
   P := TJSONObject.Create;
   P.Add('parent_job_ids', PropArrStr('One or more completed parent track job_ids'));
-  P.Add('variants', PropArrAny('Array of 1..32 variant specs: each {variant_label?, physical_strings?, physical_drums?, drum_rig?, physical_quality?, harmonic_clash_guard?, adaptive_timbre_pct?, instruments?, percussion_kit?, enabled_parts?, levels?(6 percentage multipliers 0..150 where 100=unchanged), tone_rigs?}'));
+  P.Add('variants', PropArrAny('Array of 1..32 variant specs: each {variant_label?, note_length_pct? (bass, harmony, lead 25..100), physical_strings?, physical_drums?, drum_rig?, physical_quality?, harmonic_clash_guard?, adaptive_timbre_pct?, instruments?, percussion_kit?, enabled_parts?, levels?(6 percentage multipliers 0..150 where 100=unchanged), tone_rigs?}'));
   P.Add('album_id', PropStr('Optional custom album_id to auto-add all rendered takes', []));
   P.Add('review_title', PropStr('Optional custom title for the Collaborator Review Center card (default: Batch pedalboard sweep)', []));
   P.Add('notes', PropStr('Optional producer notes attached to the batch review summary', []));
@@ -487,9 +555,10 @@ begin
   P.Add('role', PropInt('Role index: 0=Bass, 1=Chords, 2=Lead'));
   P.Add('instrument_id', PropStr('Instrument recipe ID (e.g. fuzz-guitar, picked-rock-bass)', []));
   P.Add('source_mode', PropStr('Excerpt source', ['song', 'riff']));
+  P.Add('start_frame', PropInt('Optional exact attack frame from the saved song for this role. Fails if missing.'));
   P.Add('physical_strings', PropBool('Use Physical String Engine (default true)'));
   P.Add('dry_bypass', PropBool('Bypass pedalboard for dry comparison (default false)'));
-  P.Add('tone_rig', PropObj('Pedalboard rig object or {preset: "<preset_id>", ...overrides}'));
+  P.Add('tone_rig', PropObj('Pedalboard rig object with optional preset. For role=2 lead, attack_dynamics 1 keeps performed velocities and 0 gives every attack MIDI 80. It has no effect on timing or direct sample level. Set pick_separation from 0 (off) to 1 for a brief touch before contiguous repeated picks on physical clean, crunch or fuzz guitar or picked bass. Set pick_dynamics from 0 (amp alone) to 1 (stock pick response) on physical fuzz guitar. Set double_track from 0 (solo) to 1 (equal levels) for physical electric guitar.'));
   AddTool(Result, 'studio_tone_preview',
     'Synthesize a fast pedalboard/amp preview excerpt and return compact peak/RMS/SHA256, spectral centroid, 5-band FFT energy, stereo correlation, and diagnostic flags (zero raw PCM bytes).',
     MakeSchema(P, ['role', 'instrument_id']), True, False, True);
@@ -508,8 +577,9 @@ begin
   P := TJSONObject.Create;
   P.Add('parent_job_id', PropStr('Completed track job_id whose Multi-Graph WFC will be re-solved', []));
   P.Add('seed', PropInt('New Multi-Graph WFC seed'));
-  P.Add('bar_pins', PropObj('Optional Graph 2 bar pin maps {arc?, texture?, feel?, fx_space?, drum_phrase?, groove_pattern?, voicing_role?}'));
-  P.Add('phrase_pins', PropObj('Optional Graph 3 phrase role pin map'));
+  P.Add('bar_pins', PinRows(False));
+  P.Add('phrase_pins', PinRows(True));
+  P.Add('keep_player_settings', PropBool('Reuse saved synthesis settings when available. Default true.'));
   P.Add('acoustic_overrides', PropObj('Optional DSP overrides {timbre_family?, brightness?, space_tail?, grit?, sub_beat_drive?, bass_pulse?, pluckiness?, guitar_fuzz?, cymbal_wash?, harmonic_purity?, attack_softness?, drum_presence?, dynamic_range?}'));
   P.Add('style_blend', PropObj('Optional Cross-Song Style Graph Blender {apply_timbre?: bool, donors: [{job_id, weight(1..100)}]}'));
   P.Add('evolution_steps', PropInt('WFC evolution rounds (0..10)'));
@@ -748,6 +818,7 @@ begin
   P := TJSONObject.Create;
   P.Add('job_id', PropStr('Completed track job_id', []));
   P.Add('detail', PropStr('compact returns a crisp <3 KB summary of WFC graph, extraction, aux_percussion, real part levels, acoustic/timbre summary, and active rigs; full returns entire X-Ray JSON', ['compact', 'full']));
+  P.Add('phrase', PropInt('Optional zero-based phrase index for compact detail. Returns the lead plan, reference and performed theme pitches, bars, lead attack and join request counts, drum masks, proposed chord steps, performed chord masks and release timing when available.'));
   AddTool(Result, 'studio_job_xray',
     'Inspect a generated track''s WFC Graph X-Ray: 9 providers, acoustic fingerprint, aux_percussion, real stem levels, Graph 2/3 summaries, physical string telemetry, adaptive timbre receipt.',
     MakeSchema(P, ['job_id']), True, False, True);
@@ -940,7 +1011,7 @@ begin
   P := TJSONObject.Create;
   P.Add('session_id', PropStr('Open Mic session ID', []));
   AddTool(Result, 'openmic_inspect_references',
-    'Inspect all 1:N operator-attached reference recordings, clips, saved styles, rules, and vocal theme prompt in one compact token-saving batch call.',
+    'Inspect attached recordings, clips, styles, rules and vocal theme. Optional learned_ratios and estimated_phrase guide writing. In the two-bar estimate, lead_bass_steps mark pitch-class matches among lead_attacks (zero-based eighth notes). Missing steps are unknown. References never change a submitted part.',
     MakeSchema(P, ['session_id']), True, False, True);
 
   P := TJSONObject.Create;
@@ -957,7 +1028,7 @@ begin
   P.Add('agent_id', PropStr('Optional agent identifier (defaults to MCP --agent-id; must match role assignment)', []));
   P.Add('instrument_id', PropStr('Any Pythian instrument recipe ID (e.g. picked-rock-bass, fuzz-guitar, crunch-guitar, rock-organ, vocal-guide-ooh, sitar, analog-pad)', []));
   P.Add('drum_kit', PropStr('Drum kit character when role_id="drums"', ['live_rock', 'rich_studio', 'brushed_jazz', 'world_hand', 'orchestral', 'analog_808', 'standard']));
-  P.Add('tone_rig', PropObj('Optional Tone Rig preset_id and/or custom pedalboard knobs (drive_amount, fuzz_amount, bass, mid, treble, delay_mix, reverb_mix, etc.)'));
+  P.Add('tone_rig', PropObj('Optional Tone Rig preset_id and/or custom pedalboard knobs (drive_amount, fuzz_amount, bass, mid, treble, delay_mix, reverb_mix, etc.). attack_dynamics is 0..1 and changes performed attack velocity only when role_id="lead".'));
   P.Add('tone_rig_preset', PropStr('Optional Tone Rig preset ID shorthand (e.g. stoner_fuzz_wall, ampeg_growl, warm_crunch_twin)', []));
   P.Add('drum_rig', PropObj('Optional Physical Drum Rig preset_id and/or custom membrane/cymbal/room knobs'));
   P.Add('drum_rig_preset', PropStr('Optional Physical Drum Rig preset ID shorthand (e.g. stoner_bonham_room, punchy_studio_kit, analog_808_tape)', []));

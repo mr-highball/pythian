@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.styles;
 
@@ -41,6 +24,7 @@ procedure RetainStudioStyleBytes(const ACatalogRoot, ASha256: String;
 function ReadStudioStyleBytes(const ACatalogRoot, ASha256: String;
   const AProgress: TWorkProgressCallback = nil): TAudioBytes;
 function ReadStudioNamedStyle(const ACatalogRoot, AId: String): TJSONObject;
+procedure AddStudioStyleSummary(const ARecord, ARow: TJSONObject);
 function ListStudioStyles(const ACatalogRoot: String): TJSONObject;
 function SaveStudioStyle(const ACatalogRoot: String; const AWrite: TJSONObject): TJSONObject;
 function RenameStudioStyle(const ACatalogRoot: String; const ABody: TJSONObject): TJSONObject;
@@ -238,7 +222,7 @@ begin
       (Result.Int64s['bytes'] <= MaximumStudioStyleBytes), 'Saved style byte count is invalid');
     if (Result.Find('sample_rate') = nil) and (Result.Find('tail_frames') = nil) then
     begin
-      { Big Boss: older private references keep their bytes. Recover only proven
+      { older private references keep their bytes. Recover only proven
         clock metadata from their actual completed song, never from a model/PCM scan. }
       LJob := ReadStudioJob(ACatalogRoot, Result.Strings['source_job_id']);
       try
@@ -570,16 +554,60 @@ begin
   end;
 end;
 
+procedure AddStudioStyleSummary(const ARecord, ARow: TJSONObject);
+var
+  LLearnedObj, LSettingsObj, LMgObj: TJSONObject;
+  LBarCount, LMotifCount, LAdaptPct: Integer;
+  LHasLearned, LAdaptEnabled: Boolean;
+begin
+  LHasLearned := False;
+  LBarCount := 0;
+  LMotifCount := 0;
+  LAdaptEnabled := False;
+  LAdaptPct := 0;
+  if (ARecord.Find('learned_style') <> nil) and
+    (ARecord.Find('learned_style').JSONType = jtObject) then
+  begin
+    LLearnedObj := ARecord.Objects['learned_style'];
+    LHasLearned := LLearnedObj.Get('valid', False);
+    if (LLearnedObj.Find('production_corpus') <> nil) and
+      (LLearnedObj.Find('production_corpus').JSONType = jtObject) then
+      LBarCount := LLearnedObj.Objects['production_corpus'].Get('source_bar_count', 0);
+    if (LLearnedObj.Find('motif_bank') <> nil) and
+      (LLearnedObj.Find('motif_bank').JSONType = jtObject) then
+      LMotifCount := LLearnedObj.Objects['motif_bank'].Get('motif_count', 0);
+  end;
+  if (ARecord.Find('settings') <> nil) and
+    (ARecord.Find('settings').JSONType = jtObject) then
+  begin
+    LSettingsObj := ARecord.Objects['settings'];
+    if LSettingsObj.Get('tempo_bpm', 0) > 0 then
+      ARow.Add('tempo_bpm', LSettingsObj.Integers['tempo_bpm']);
+    if (LSettingsObj.Find('multi_graph') <> nil) and
+      (LSettingsObj.Find('multi_graph').JSONType = jtObject) then
+    begin
+      LMgObj := LSettingsObj.Objects['multi_graph'];
+      LAdaptEnabled := LMgObj.Get('adaptive_timbre_enabled', False);
+      LAdaptPct := Max(0, Min(100, LMgObj.Get('adaptive_timbre_pct', 0)));
+      if LAdaptPct <= 0 then LAdaptEnabled := False;
+    end;
+  end;
+  ARow.Add('has_learned_style', LHasLearned);
+  ARow.Add('learned_bar_count', LBarCount);
+  ARow.Add('mined_motif_count', LMotifCount);
+  ARow.Add('adaptive_timbre_enabled', LAdaptEnabled);
+  ARow.Add('adaptive_timbre_pct', LAdaptPct);
+end;
+
 function ListStudioStyles(const ACatalogRoot: String): TJSONObject;
 var
   LSearch: TSearchRec;
   LRows, LErrors: TJSONArray;
-  LRecord, LRow, LLearnedObj, LSettingsObj, LMgObj, LSwap: TJSONObject;
+  LRecord, LRow, LSwap: TJSONObject;
   LItems: array of TJSONObject;
   LId: String;
-  LCount, LItemCount, LBarCount, LMotifCount, LAdaptPct, I, J: Integer;
+  LCount, LItemCount, I, J: Integer;
   LCreatedMs, LMsA, LMsB: Int64;
-  LHasLearned, LAdaptEnabled: Boolean;
 begin
   Result := TJSONObject.Create(['format', 'pythian.studio.styles.v1']);
   LRows := TJSONArray.Create;
@@ -602,36 +630,6 @@ begin
               Need((LSearch.Attr and faDirectory) = 0, 'Unexpected directory in saved styles');
               LRecord := ReadStudioNamedStyle(ACatalogRoot, LId);
               try
-                LHasLearned := False;
-                LBarCount := 0;
-                LMotifCount := 0;
-                LAdaptEnabled := False;
-                LAdaptPct := 0;
-                if (LRecord.Find('learned_style') <> nil) and
-                  (LRecord.Find('learned_style').JSONType = jtObject) then
-                begin
-                  LLearnedObj := LRecord.Objects['learned_style'];
-                  LHasLearned := LLearnedObj.Get('valid', False);
-                  if (LLearnedObj.Find('production_corpus') <> nil) and
-                    (LLearnedObj.Find('production_corpus').JSONType = jtObject) then
-                    LBarCount := LLearnedObj.Objects['production_corpus'].Get('source_bar_count', 0);
-                  if (LLearnedObj.Find('motif_bank') <> nil) and
-                    (LLearnedObj.Find('motif_bank').JSONType = jtObject) then
-                    LMotifCount := LLearnedObj.Objects['motif_bank'].Get('motif_count', 0);
-                end;
-                if (LRecord.Find('settings') <> nil) and
-                  (LRecord.Find('settings').JSONType = jtObject) then
-                begin
-                  LSettingsObj := LRecord.Objects['settings'];
-                  if (LSettingsObj.Find('multi_graph') <> nil) and
-                    (LSettingsObj.Find('multi_graph').JSONType = jtObject) then
-                  begin
-                    LMgObj := LSettingsObj.Objects['multi_graph'];
-                    LAdaptEnabled := LMgObj.Get('adaptive_timbre_enabled', False);
-                    LAdaptPct := Max(0, Min(100, LMgObj.Get('adaptive_timbre_pct', 0)));
-                    if LAdaptPct <= 0 then LAdaptEnabled := False;
-                  end;
-                end;
                 LCreatedMs := StyleCreatedAtMs(ACatalogRoot, LId, LRecord);
                 LRow := TJSONObject.Create(['id', LId, 'name', LRecord.Find('name').Clone,
                   'sha256', LRecord.Strings['sha256'], 'bytes', LRecord.Int64s['bytes'],
@@ -643,12 +641,13 @@ begin
                   'tail_frames', LRecord.Int64s['tail_frames'],
                   'preferred_duration_ms', LRecord.Int64s['preferred_duration_ms'],
                   'has_form', LRecord.Booleans['has_form'],
-                  'production_enabled', LRecord.Get('production_enabled', False),
-                  'has_learned_style', LHasLearned,
-                  'learned_bar_count', LBarCount,
-                  'mined_motif_count', LMotifCount,
-                  'adaptive_timbre_enabled', LAdaptEnabled,
-                  'adaptive_timbre_pct', LAdaptPct]);
+                  'production_enabled', LRecord.Get('production_enabled', False)]);
+                try
+                  AddStudioStyleSummary(LRecord, LRow);
+                except
+                  LRow.Free;
+                  raise;
+                end;
                 SetLength(LItems, LItemCount + 1);
                 LItems[LItemCount] := LRow;
                 Inc(LItemCount);
@@ -691,17 +690,24 @@ end;
 function SaveStudioStyle(const ACatalogRoot: String; const AWrite: TJSONObject): TJSONObject;
 var
   LJob, LResults, LCandidate, LRecord, LList, LLearnedStyle, LSrcProv: TJSONObject;
+  LOpening, LBank, LSettings: TJSONObject;
+  LKept: TJSONArray;
+  LMode: String;
+  LEnd, I: Integer;
   LName: TScalarText;
   LId, LPath, LHash: String;
   LBytes: TAudioBytes;
   LProductionEnabled: Boolean;
 begin
-  Need((AWrite <> nil) and (AWrite.Count = 3) and
+  Need((AWrite <> nil) and (AWrite.Count = 3 + Ord(AWrite.Find('keep_entrance') <> nil)) and
     (AWrite.Strings['format'] = 'pythian.studio.style.write.v1') and
     (AWrite.Find('name') <> nil) and (AWrite.Find('name').JSONType = jtString),
     'Choose a finished track and a style name');
   LName := AWrite.Strings['name'];
   ValidateScalarText(LName, 128, False);
+  LMode := AWrite.Get('keep_entrance', '');
+  if AWrite.Find('keep_entrance') <> nil then
+    Need((LMode = 'prefer') or (LMode = 'lock'), 'Choose prefer or lock for the drum entrance');
   LJob := ReadStudioJob(ACatalogRoot, AWrite.Strings['job_id']);
   LRecord := nil;
   try
@@ -716,7 +722,11 @@ begin
     Need(Length(LBytes) = LCandidate.Int64s['bytes'], 'Saved style length differs from its job');
     LId := NameIdentity(LName, LHash);
     LPath := StyleRoot(ACatalogRoot) + LId + '.json';
-    if FileExists(NativeFilePath(LPath)) then Exit(ReadStudioNamedStyle(ACatalogRoot, LId));
+    if FileExists(NativeFilePath(LPath)) then
+    begin
+      Need(LMode = '', 'Keep a discovery under a new style name to preserve the earlier version');
+      Exit(ReadStudioNamedStyle(ACatalogRoot, LId));
+    end;
     LList := ListStudioStyles(ACatalogRoot);
     try
       Need(LList.Arrays['styles'].Count + LList.Arrays['errors'].Count < CMaximumStyles,
@@ -738,12 +748,34 @@ begin
       'has_form', LResults.Find('sections') <> nil,
       'production_enabled', LProductionEnabled]);
     AddPerformedClock(LRecord, LJob);
-    LRecord.Add('settings', LResults.Objects['settings'].Clone);
+    LSettings := TJSONObject(LResults.Objects['settings'].Clone);
+    LRecord.Add('settings', LSettings);
+    { A take's one-off instructions are not a durable preference. }
+    if LSettings.Find('multi_graph') <> nil then LSettings.Objects['multi_graph'].Delete('directions');
     if LResults.Find('original_reference') <> nil then
       LRecord.Add('original_reference', LResults.Objects['original_reference'].Clone);
     LLearnedStyle := ExtractStyleLearnedGraphJSON(LResults, LName);
     if LLearnedStyle <> nil then
       LRecord.Add('learned_style', LLearnedStyle);
+    if LMode <> '' then
+    begin
+      Need((LLearnedStyle <> nil) and (LLearnedStyle.Find('motif_bank') <> nil) and
+        (LResults.Find('phrase_graph') <> nil) and
+        (LResults.Objects['phrase_graph'].Find('opening') <> nil),
+        'This take has no directed guitar opening');
+      LOpening := LResults.Objects['phrase_graph'].Objects['opening'];
+      LEnd := LOpening.Get('phrase_end_step', 0);
+      Need((LEnd >= 2) and (LEnd <= 16) and (LOpening.Get('kit_eligible_step', 0) = LEnd),
+        'Only a solved wait for the guitar can be kept');
+      LBank := LLearnedStyle.Objects['motif_bank'];
+      if LBank.Find('kept_entrances') = nil then LBank.Add('kept_entrances', TJSONArray.Create);
+      LKept := LBank.Arrays['kept_entrances'];
+      Need(LKept.Count < 64, 'Style already has 64 saved entrances');
+      for I := 0 to LKept.Count - 1 do
+        Need(LKept.Objects[I].Get('job_id', '') <> LJob.Strings['job_id'], 'Entrance already kept');
+      LKept.Add(TJSONObject.Create(['job_id', LJob.Strings['job_id'], 'end_step', LEnd,
+        'locked', LMode = 'lock']));
+    end;
     LSrcProv := ExtractStyleSourceProvenance(ACatalogRoot, LJob);
     if LSrcProv <> nil then
       LRecord.Add('source_provenance', LSrcProv);

@@ -1,7 +1,6 @@
 # Simultaneous notes and role evaluation
 
-[Shared evaluation](MUSICAL-EVALUATION.md) · [File operator](EVALUATION-OPERATOR.md) ·
-[Task](TODO/DONE/NS-3_parts_01.md) · [Separation](SEPARATION.md)
+[Shared evaluation](MUSICAL-EVALUATION.md) · [File operator](EVALUATION-OPERATOR.md) · [Separation](SEPARATION.md)
 
 `pythian.evaluation.parts` compares simultaneous MIDI pitch sets for explicitly
 named roles. Bass, chordal and lead parts can contain different numbers of notes
@@ -25,8 +24,8 @@ final checked Win32/Win64 validation passes. The [part-notes file metric](OVERLA
 combines interval and center evidence; the center-only diagnostic below remains
 available for callers without complete event annotations.
 
-The [maintained measurement/control task](TODO/DONE/NS-3_parts_04.md) is accepted;
-the [external reference packet](TODO/DONE/NS-3_parts_01.md) is also accepted. Center agreement does
+The maintained measurement and control result is validated;
+the external reference packet is also accepted. Center agreement does
 not establish event timing, continuous identity through a crossing, acoustic
 source separation or an accepted mixture learner. Those criteria remain open.
 
@@ -107,8 +106,7 @@ The scenario ledger retains external crossings, acoustic unison/multiplicity,
 bound quiet-part ownership and broader role/timing coverage as gaps. Existing
 authored controls and sparse external triad centers remain separately identified.
 Reference preparation can close with these explicit uncertainties under the
-frozen policy; actual attributed inference and independent accuracy still belong
-to parts_02/parts_03. Batch evidence is under `build/qa-batch-27/` and the three
+frozen policy; attributed inference and independent accuracy require separate evaluation. Batch evidence is under `build/qa-batch-27/` and the three
 `build/role-urmp-*` preparation/reference/case directories.
 
 ## Two-family packet and reserved acoustic limits — 2026-09-21
@@ -157,7 +155,7 @@ and 217-file combined container, exact replay, preservation, seven malformed-inp
 controls and all sixteen relocated maintained CLI reports. All successful and
 rejection runs have zero leaks. The single bass annotation is reviewed separately
 from scripted metrics. This closes AC5; AC2's acoustic coverage remains partial.
-No task completion credit is earned.
+No task completion claim is earned.
 
 Reserved assembly takes 9040/8876 ms, at most 58,585,088 sampled private bytes,
 within 60 seconds/128 MiB/32 MiB output. Container assembly takes 2279/2325 ms,
@@ -173,8 +171,8 @@ No inference, listening, complete-reference or independent accuracy is claimed.
 ## Preparation coverage audit — 2026-09-21
 
 This inventory applies the [frozen policy](PART-MIXTURE-POLICY.md) to the current
-packet. The [external-packet task](TODO/DONE/NS-3_parts_01.md) is accepted; remaining
-inference coverage belongs to [role learning](TODO/RETIRED/2026-10-29/NS-3_parts_02.md).
+packet. The external packet is validated; remaining
+inference coverage belongs to role learning.
 Authored controls establish measurement behavior, while external annotations
 must establish what sounds and which musical functions the source supplies.
 
@@ -217,7 +215,7 @@ criteria without expanding preparation into an indefinite investigation.
 The bounded seven-event review now produces a usable source-local reference
 through the maintained builder. Original keys, renderer triggers and reviewed
 acoustic pitches remain distinct. At 16000 Hz, the first S03 event is annotated
-as bass, note 38, on `[48047,70950)`: its separately reviewed low harmonic family
+as bass, note 38, on `48047,70950)`: its separately reviewed low harmonic family
 supports the pitch, and exact stored support supplies the declared endpoints.
 The component has 22573 nonzero and 330 internal zero samples; internal zeros
 do not split the event. Bordering zero runs are 48047 and 1080 samples.
@@ -254,7 +252,7 @@ excerpts remain unchanged; scoring uses `[0,128000)` at 16000 Hz. Only note 38
 on `[48047,70950)` has a complete reviewed acoustic interval. Other active
 regions and all full-mixture role pitch sets remain unknown.
 
-The [maintained evaluator](../tools/pythian.evaluate.lpr) scores the bundled
+The [maintained evaluator scores the bundled
 relative cases. With the accepted packet available locally, from the repository
 root:
 
@@ -658,7 +656,7 @@ a demonstrated cause of the residual or permission to widen its bound. The
 [derived preparation operator](PART-PREPARATION.md) supplies a separate construction
 from the stored stems, with its own identities and fixed quantization/gain policy.
 It does not qualify the original mixture. These are existing task criteria, not
-a new allocation. The task remains open without partial credit.
+a new allocation. The broader evaluation remains open.
 
 ### Derived external development packet — 2026-09-21
 
@@ -827,7 +825,7 @@ and regression above 2^31 pass the repaired submission without changing limits.
 The private report `build/role-review/qa-a.json` has SHA256
 `13703fce36ff2c5d54a8bf68ee0780d5e1adbf0c644045c039859281153b3e15`;
 its source, policy, input bindings and complete QA remain in `build/qa-batch-19/`.
-This review closes no task and changes no milestone credit.
+This review closes no task and changes no broader acceptance.
 
 ### Fixed acoustic support review — 2026-09-21
 
@@ -856,7 +854,7 @@ fundamental estimates. This is score/spectral review with no listening verdict.
 | S00, 103968 | Strongest remaining local peak 582.03125 Hz, about -56.82 dB relative to that stem's maximum | Stored spectral support persists after symbolic key-off; this is neither exact sounding duration nor perceptual presence |
 
 The primary reviewer now assigns **source functions** over the explicit review
-scope `[52000,112000)` (3.25–7 seconds): **S03 bass; S02 and S05 chordal**.
+scope `52000,112000)` (3.25–7 seconds): **S03 bass; S02 and S05 chordal**.
 The low repeated/changing line coordinates with measured sustained multi-frequency
 accompaniment and the separately retained score relationships. These bounds identify the
 reviewed passage, not detected role changes or note endpoints. This is one primary
@@ -871,9 +869,9 @@ cause. Preserve source-key identity separately from observed register, harmonic
 layers and uncertainty. The short S03 transition at marker 92768 straddles a
 256-ms window, so it does not supply a clean stationary reference. Overlapping
 tails and S00's bends likewise remain unresolved. These findings belong to the
-existing [reference preparation](TODO/DONE/NS-3_parts_01.md) criteria; they coordinate
-with [pitch identity](TODO/RETIRED/2026-10-29/NS-3_notes_01.md) and
-[evolving sound](TODO/RETIRED/2026-10-29/NS-3_timbre_01.md) without adding a dependency cycle.
+existing [reference preparation criteria; they coordinate
+with pitch identity and
+evolving sound without adding a dependency cycle.
 No learner correction or newly scored estimator follows from this review.
 
 Final checked Win64 export and view controls, full packet replay and rejection/
@@ -891,7 +889,8 @@ The primary interpretation is retained in `build/role-support-view/ANNOTATION.md
 complete commands and final QA remain in `build/qa-batch-20/`. Runtime verification
 accepts the diagnostic mechanics, not the musical labels or independent inference.
 Next resolve the demonstrated register/registration distinctions and acoustic
-boundaries before constructing reference events. No task closes or earns credit.
+boundaries before constructing reference events. This result does not establish
+broader role accuracy.
 
 ### Original-to-trigger bass correspondence — 2026-09-21
 
@@ -941,7 +940,7 @@ event counts. The private report `build/role-register-compare/qa-a/report.json`
 has SHA256 `febb9855cc4a10cc9a59a91bf8a93b2681c580fdeab5d6e6ed89801dd367a3fc`.
 It retains source identities, raw performance evidence, all pitch pairs and
 explicitly false acoustic-truth/producer-proof claims. Full QA is in
-`build/qa-batch-21/`; the owning preparation task remains open without credit.
+`build/qa-batch-21/`; preparation remains incomplete.
 
 <a id="authored-stem-mix-controls--2026-09-21"></a>
 ### Authored stem/mix controls — 2026-09-21
@@ -984,12 +983,12 @@ estimator case, and it does not repair the external bundle's preparation failure
 The maintained operator below publishes the reproducible construction. Next
 establish representative frozen reference groups, including external role and
 acoustic timing evidence.
-The owning task remains open with unchanged completion credit.
+The broader evaluation remains open with an unchanged completion claim.
 
 ### Maintained packet operator
 
 The accepted authored construction is now available from maintained source as
-[`pythian.part.controls`](../tools/pythian.part.controls.lpr), with the
+`pythian.part.controls`, with the
 [source policy](PART-CONTROL-POLICY.md) and
 [timing policy](PART-CONTROL-TIMING-POLICY.md). It needs the repository's native
 units and existing FPC toolchain, with no private reference assets or downloaded

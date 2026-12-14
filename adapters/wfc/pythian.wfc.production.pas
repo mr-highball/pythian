@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.wfc.production;
@@ -41,6 +24,7 @@ const
   WfcProductionPassCount = 7;
   WfcProductionOrchestratedPassCount = 11;
   WfcProductionCellsPerBar = 8;
+  ProductionArcSmoothingSeconds = 0.180;
   MaximumProductionBars = 256;
 
 type
@@ -152,8 +136,16 @@ type
     pgkCore3,
     pgkCore4,
     pgkCore5,
+    pgkCore6,
+    pgkCore7,
     pgkFill0,
-    pgkFill1
+    pgkFill1,
+    pgkFill2,
+    pgkFill3,
+    pgkFill4,
+    pgkFill5,
+    pgkFill6,
+    pgkFill7
   );
 
   TProductionVoicingRole = (
@@ -227,6 +219,7 @@ type
     GuitarStyle: TProductionGuitarStyle;
     DynamicPercent: Integer;
     DrumDensityPercent: Integer;
+    MeasuredKitOnly: Boolean;  { weak overall presence, locally supported strikes }
     DrumPhrase: TProductionDrumPhraseRole;
     DrumPhraseToken: String;
     GroovePattern: TProductionGroovePatternKind;
@@ -234,6 +227,8 @@ type
     GroovePatternIndex: Integer; // -1 = auto/unlearned, 0..7 = learned DrumPatterns[] index
     Voicing: TProductionVoicingRole;
     VoicingToken: String;
+    DisplacedVoicingToken: String; { nonempty when WFC resolved a stale choice }
+    VoicingPinConflict: Boolean;
     { Passes 7..10: Per-bar collapsed WFC orchestration & percussion variety }
     BassInstId: String;
     HarmInstId: String;
@@ -289,6 +284,7 @@ type
     FxSummary: String;
     DrumPhraseSummary: String;
     GroovePatternSummary: String;
+    CorePatternCount, FillPatternCount: Integer;
     VoicingSummary: String;
     MinTempoScale: Double;
     MaxTempoScale: Double;
@@ -313,6 +309,8 @@ function ProductionFxSpaceToken(const AFx: TProductionFxSpaceKind): String;
 function ProductionDrumPhraseToken(const ARole: TProductionDrumPhraseRole): String;
 function ProductionGroovePatternToken(const APat: TProductionGroovePatternKind): String;
 function ProductionVoicingToken(const AVoic: TProductionVoicingRole): String;
+function ProductionVoicingFits(const AVoicing: TProductionVoicingRole;
+  const AArc: TProductionArcKind; const ATexture: TProductionTextureKind): Boolean;
 function ProductionBassStyleName(const AStyle: TProductionBassStyle): String;
 function ProductionArpStyleName(const AStyle: TProductionArpStyle): String;
 function ProductionGuitarStyleName(const AStyle: TProductionGuitarStyle): String;
@@ -357,6 +355,7 @@ function RefineProductionPlanWithPhraseSignals(const ABarCount: Integer;
 implementation
 
 uses
+  pythian.audio,
   Math,
   pythian.instrument.recipe,
   pythian.instrument.catalog;
@@ -396,13 +395,54 @@ const
   CGroovePatternTokens: array[TProductionGroovePatternKind] of String = (
     'gp_auto', 'gp_sparse',
     'gp_core_0', 'gp_core_1', 'gp_core_2', 'gp_core_3', 'gp_core_4', 'gp_core_5',
-    'gp_fill_0', 'gp_fill_1'
+    'gp_core_6', 'gp_core_7',
+    'gp_fill_0', 'gp_fill_1', 'gp_fill_2', 'gp_fill_3',
+    'gp_fill_4', 'gp_fill_5', 'gp_fill_6', 'gp_fill_7'
   );
 
   CVoicingTokens: array[TProductionVoicingRole] of String = (
     'voic_open_triad', 'voic_power_stack', 'voic_palm_dyad',
     'voic_shell_7th', 'voic_arp_ripple', 'voic_pedal_drone', 'voic_offbeat_stab'
   );
+
+type
+  TVoicingDomain = record
+    Arcs: set of TProductionArcKind;
+    Textures: set of TProductionTextureKind;
+  end;
+
+const
+  { Pass 6 and the final voicing check must use exactly the same domains. }
+  VoicingDomains: array[TProductionVoicingRole] of TVoicingDomain = (
+    (Arcs: [pakIntro..pakResolve]; Textures: [ptkOpenWash..ptkWaltzSway]),
+    (Arcs: [pakPulse, pakLift, pakPeak, pakResolve];
+     Textures: [ptkPowerRiff, ptkPalmChug, ptkHalfTimeHeavy, ptkEighthDrive,
+       ptkOctavePump, ptkStrumGroove, ptkBluesPocket, ptkWarmPocket,
+       ptkTripletGroove, ptkGallopDrive]),
+    (Arcs: [pakPulse, pakLift, pakPeak];
+     Textures: [ptkPalmChug, ptkPowerRiff, ptkEighthDrive, ptkHalfTimeHeavy,
+       ptkGatedPulse, ptkTripletGroove, ptkGallopDrive]),
+    (Arcs: [pakIntro..pakResolve];
+     Textures: [ptkWarmPocket, ptkOpenWash, ptkBluesPocket, ptkStrumGroove,
+       ptkChamberPoly, ptkChimeEighth, ptkArpeggioFlow, ptkTripletGroove,
+       ptkSyncopatedChop, ptkWaltzSway]),
+    (Arcs: [pakIntro, pakPulse, pakLift, pakPeak, pakResolve];
+     Textures: [ptkArpeggioFlow, ptkArp16Up, ptkArp16UpDown, ptkChimeEighth,
+       ptkChamberPoly, ptkOpenWash, ptkWarmPocket, ptkStrumGroove, ptkWaltzSway]),
+    (Arcs: [pakIntro, pakDrop, pakResolve, pakPulse, pakLift];
+     Textures: [ptkOpenWash, ptkHalfTimeHeavy, ptkBluesPocket, ptkWarmPocket,
+       ptkPowerRiff, ptkGatedPulse, ptkTripletGroove, ptkWaltzSway]),
+    (Arcs: [pakIntro, pakPulse, pakLift, pakPeak, pakResolve];
+     Textures: [ptkSyncopatedChop, ptkTripletGroove, ptkStrumGroove,
+       ptkBluesPocket, ptkWarmPocket, ptkPowerRiff])
+  );
+
+function ProductionVoicingFits(const AVoicing: TProductionVoicingRole;
+  const AArc: TProductionArcKind; const ATexture: TProductionTextureKind): Boolean;
+begin
+  Result := (AArc in VoicingDomains[AVoicing].Arcs) and
+    (ATexture in VoicingDomains[AVoicing].Textures);
+end;
 
 function DefaultProductionOrchestrationConfig: TProductionOrchestrationConfig;
 begin
@@ -945,11 +985,12 @@ begin
     ABar.MeterNumerator := 3;
   end;
 
-  { Honor measured physical DrumPresence01 & DynamicRange01: drumless recordings
-    get zero drum density, and expressive dynamic corpora expand pp..ff contrast. }
+  { A quiet average can include individual windows that passed the
+    learner's percussion checks. Only the selected pattern may supply
+    hits in such a bar. Without one the drumless policy still applies. }
   if AProfile.Valid then
   begin
-    if AProfile.DrumPresence01 < 0.20 then
+    if (AProfile.DrumPresence01 < 0.20) and not ABar.MeasuredKitOnly then
       ABar.DrumDensityPercent := 0
     else if AProfile.DrumPresence01 < 0.32 then
       ABar.DrumDensityPercent := Round(ABar.DrumDensityPercent * (0.45 + AProfile.DrumPresence01));
@@ -1232,7 +1273,7 @@ var
   LAllowChamberPoly, LAllowArpFlow: Boolean;
   LAllowTriplet, LAllowSyncChop, LAllowGallop, LAllowWaltz: Boolean;
   LIsRock, LIsSpaciousBlues, LIsCleanPluck, LIsAcoustic: Boolean;
-  LUseCorpus, LUseFeelCorpus, LUseFxCorpus, LHasMidIntroPin, LHasNonSeamPins: Boolean;
+  LUseCorpus, LUsePatterns, LUseFeelCorpus, LUseFxCorpus, LHasMidIntroPin, LHasNonSeamPins: Boolean;
   LArcW: array[TProductionArcKind] of Integer;
   LTexW: array[TProductionTextureKind] of Integer;
   LFeelW: array[TProductionTempoFeelKind] of Integer;
@@ -1240,8 +1281,9 @@ var
   LDrumW: array[TProductionDrumPhraseRole] of Integer;
   LGrooveW: array[TProductionGroovePatternKind] of Integer;
   LVoicW: array[TProductionVoicingRole] of Integer;
-  LCorePatMap: array[0..5] of Integer;
-  LFillPatMap: array[0..1] of Integer;
+  LBeforeVoicingSolve: TGraphValues;
+  LVoicArcs, LVoicTextures: array[TProductionVoicingRole] of TGraphValues;
+  LCorePatMap, LFillPatMap: array[0..MaximumLearnedDrumPatterns - 1] of Integer;
   LCorePatCount, LFillPatCount: Integer;
   LAllowedTex, LAllTex, LAllArcs, LCorpusArcs: TGraphValues;
   LAllowedFeels, LAllFeels, LNonRitardFeels: TGraphValues;
@@ -1888,6 +1930,64 @@ var
         LPass2[LX] := LPinFeel[LX];
   end;
 
+  { A relaxed solve or a later change to the arc or texture can leave
+    unpinned voicings outside their original domains. Keep every valid
+    choice. Each uninterrupted run with one context and one displaced
+    voicing gets a single WFC decision so the riff stays together. }
+  function ResolveVoicingRuns: Boolean;
+  var
+    G: TGraph;
+    Runs: array of Integer;
+    LX, N: Integer;
+    V: TProductionVoicingRole;
+    Allowed: TGraphValues;
+    Report: TGraphSolveReport;
+  begin
+    Result := True;
+    SetLength(Runs, LBars);
+    N := 0;
+    for LX := 0 to LBars - 1 do
+    begin
+      Runs[LX] := -1;
+      if (LPinVoic[LX] <> '') or ProductionVoicingFits(ParseVoicingToken(LPass6[LX]),
+         ParseArcToken(LPass0[LX]), ParseTextureToken(LPass1[LX])) then Continue;
+      if (LX = 0) or (Runs[LX-1] < 0) or (LPass0[LX] <> LPass0[LX-1]) or
+         (LPass1[LX] <> LPass1[LX-1]) or (LPass6[LX] <> LPass6[LX-1]) then Inc(N);
+      Runs[LX] := N - 1;
+    end;
+    if N = 0 then Exit;
+    G := TGraph.Create;
+    try
+      G.Seed := ASeed xor $564F4943;
+      G.Reshape(N, 1, 1);
+      G.SetWrapAxes(False, False, False);
+      G.CurrentPass := 'voicing_role';
+      G.PassMode := gpmOverlay;
+      for V := Low(TProductionVoicingRole) to High(TProductionVoicingRole) do
+        G.AddValue(CVoicingTokens[V], LVoicW[V]).NewRule([gdEast, gdWest], LAllVoic);
+      for LX := 0 to LBars - 1 do
+      begin
+        if (Runs[LX] < 0) or ((LX > 0) and (Runs[LX] = Runs[LX-1])) then Continue;
+        Allowed := nil;
+        for V := Low(TProductionVoicingRole) to High(TProductionVoicingRole) do
+          if ProductionVoicingFits(V, ParseArcToken(LPass0[LX]), ParseTextureToken(LPass1[LX])) then
+            AddTex(Allowed, CVoicingTokens[V]);
+        if Length(Allowed) = 0 then Exit(False);
+        G.SetAllowedValues(Runs[LX], 0, 0, Allowed);
+      end;
+      if not G.TrySolve(LOpts, Report) then Exit(False);
+      SetLength(LBeforeVoicingSolve, LBars);
+      for LX := 0 to LBars - 1 do
+        if Runs[LX] >= 0 then
+        begin
+          LBeforeVoicingSolve[LX] := LPass6[LX];
+          LPass6[LX] := G.PassGraph[0].Entry[Runs[LX], 0, 0].Value;
+        end;
+    finally
+      G.Free;
+    end;
+  end;
+
   procedure SmoothUnpinnedArcAndTextureIslands;
   var
     LPassIdx, LX, LPeakCount, LLeftRun, LRightRun, LK, LDropRun: Integer;
@@ -1908,41 +2008,6 @@ var
         Exit(False);
       if (AFx = 'fx_wide_chorus') and (AArc = 'arc_drop') then
         Exit(False);
-    end;
-    function VoicCompatibleWithArcTex(const AVoic, AArc, ATex: String): Boolean;
-    begin
-      Result := True;
-      if AVoic = 'voic_open_triad' then Exit(True);
-      if AVoic = 'voic_power_stack' then
-        Exit(((AArc = 'arc_pulse') or (AArc = 'arc_lift') or (AArc = 'arc_peak') or (AArc = 'arc_resolve')) and
-             ((ATex = 'tex_power_riff') or (ATex = 'tex_palm_chug') or (ATex = 'tex_halftime_heavy') or
-              (ATex = 'tex_eighth_drive') or (ATex = 'tex_octave_pump') or (ATex = 'tex_strum_groove') or
-              (ATex = 'tex_blues_pocket') or (ATex = 'tex_warm_pocket') or (ATex = 'tex_triplet_groove') or
-              (ATex = 'tex_gallop_drive')));
-      if AVoic = 'voic_palm_dyad' then
-        Exit(((AArc = 'arc_pulse') or (AArc = 'arc_lift') or (AArc = 'arc_peak')) and
-             ((ATex = 'tex_palm_chug') or (ATex = 'tex_power_riff') or (ATex = 'tex_eighth_drive') or
-              (ATex = 'tex_halftime_heavy') or (ATex = 'tex_gated_pulse') or (ATex = 'tex_triplet_groove') or
-              (ATex = 'tex_gallop_drive')));
-      if AVoic = 'voic_shell_7th' then
-        Exit((ATex = 'tex_warm_pocket') or (ATex = 'tex_open_wash') or (ATex = 'tex_blues_pocket') or
-             (ATex = 'tex_strum_groove') or (ATex = 'tex_chamber_poly') or (ATex = 'tex_chime_eighth') or
-             (ATex = 'tex_arpeggio_flow') or (ATex = 'tex_triplet_groove') or (ATex = 'tex_syncopated_chop') or
-             (ATex = 'tex_waltz_sway'));
-      if AVoic = 'voic_arp_ripple' then
-        Exit((AArc <> 'arc_drop') and
-             ((ATex = 'tex_arpeggio_flow') or (ATex = 'tex_arp16_up') or (ATex = 'tex_arp16_updown') or
-              (ATex = 'tex_chime_eighth') or (ATex = 'tex_chamber_poly') or (ATex = 'tex_open_wash') or
-              (ATex = 'tex_warm_pocket') or (ATex = 'tex_strum_groove') or (ATex = 'tex_waltz_sway')));
-      if AVoic = 'voic_pedal_drone' then
-        Exit((AArc <> 'arc_peak') and
-             ((ATex = 'tex_open_wash') or (ATex = 'tex_halftime_heavy') or (ATex = 'tex_blues_pocket') or
-              (ATex = 'tex_warm_pocket') or (ATex = 'tex_power_riff') or (ATex = 'tex_gated_pulse') or
-              (ATex = 'tex_triplet_groove') or (ATex = 'tex_waltz_sway')));
-      if AVoic = 'voic_offbeat_stab' then
-        Exit((AArc <> 'arc_drop') and
-             ((ATex = 'tex_syncopated_chop') or (ATex = 'tex_triplet_groove') or (ATex = 'tex_strum_groove') or
-              (ATex = 'tex_blues_pocket') or (ATex = 'tex_warm_pocket') or (ATex = 'tex_power_riff')));
     end;
     function TexCompatibleWithArc(const ATex, AArc: String): Boolean;
     var
@@ -2132,7 +2197,7 @@ var
       if not LChanged then Break;
     end;
 
-    { Step 3: Smooth isolated 1-bar unpinned A-B-A fx_space, groove_pattern &
+    { Step 3: Smooth isolated 1-bar unpinned A-B-A fx_space and
       voicing_role flips plus 4-bar phrase inertia on longer tracks (>= 8 bars)
       while strictly preserving explicit operator pins, cross-pass rules, and
       drum fill patterns. }
@@ -2194,7 +2259,7 @@ var
         if (Length(LPass4) = LBars) and
            ((LPass4[LX] = 'drum_fill_light') or (LPass4[LX] = 'drum_fill_big')) then
         begin
-          if (LFillPatCount > 0) and (LPass5[LX] <> 'gp_fill_0') and (LPass5[LX] <> 'gp_fill_1') then
+          if (LFillPatCount > 0) and not (ParseGroovePatternToken(LPass5[LX]) in [pgkFill0..pgkFill7]) then
           begin
             if (LPass4[LX] = 'drum_fill_big') and (LFillPatCount >= 2) then
               LPass5[LX] := 'gp_fill_1'
@@ -2202,7 +2267,7 @@ var
               LPass5[LX] := 'gp_fill_0';
           end;
         end
-        else if (LPass5[LX] = 'gp_fill_0') or (LPass5[LX] = 'gp_fill_1') then
+        else if (ParseGroovePatternToken(LPass5[LX]) in [pgkFill0..pgkFill7]) then
         begin
           if LCorePatCount > 0 then
             LPass5[LX] := 'gp_core_0'
@@ -2210,16 +2275,19 @@ var
             LPass5[LX] := 'gp_auto';
         end;
       end;
-      for LX := 1 to LBars - 2 do
-      begin
-        if LPinGroove[LX] <> '' then Continue;
-        if (Length(LPass4) = LBars) and
-           ((LPass4[LX] = 'drum_fill_light') or (LPass4[LX] = 'drum_fill_big')) then
-          Continue;
-        if (LPass5[LX - 1] = LPass5[LX + 1]) and (LPass5[LX] <> LPass5[LX - 1]) and
-           (LPass5[LX - 1] <> 'gp_fill_0') and (LPass5[LX - 1] <> 'gp_fill_1') then
-          LPass5[LX] := LPass5[LX - 1];
-      end;
+      { A learned B between two A bars can be a bass or chord answer.
+        Preserve the actual groove collapse, including sparse choices. }
+      if not LUsePatterns then
+        for LX := 1 to LBars - 2 do
+        begin
+          if LPinGroove[LX] <> '' then Continue;
+          if (Length(LPass4) = LBars) and
+             ((LPass4[LX] = 'drum_fill_light') or (LPass4[LX] = 'drum_fill_big')) then
+            Continue;
+          if (LPass5[LX - 1] = LPass5[LX + 1]) and (LPass5[LX] <> LPass5[LX - 1]) and
+             not (ParseGroovePatternToken(LPass5[LX - 1]) in [pgkFill0..pgkFill7]) then
+            LPass5[LX] := LPass5[LX - 1];
+        end;
     end;
     if Length(LPass6) = LBars then
     begin
@@ -2277,7 +2345,8 @@ var
             end;
             if LBestTok <> '' then
               for LX := LP0 to LP1 do
-                if VoicCompatibleWithArcTex(LBestTok, LPass0[LX], LPass1[LX]) then
+                if ProductionVoicingFits(ParseVoicingToken(LBestTok),
+                   ParseArcToken(LPass0[LX]), ParseTextureToken(LPass1[LX])) then
                   LPass6[LX] := LBestTok;
           end;
           Inc(LP0, 4);
@@ -2290,10 +2359,10 @@ var
   begin
     Result := -1;
     case APat of
-      pgkCore0..pgkCore5:
+      pgkCore0..pgkCore7:
         if (Ord(APat) - Ord(pgkCore0)) < LCorePatCount then
           Result := LCorePatMap[Ord(APat) - Ord(pgkCore0)];
-      pgkFill0..pgkFill1:
+      pgkFill0..pgkFill7:
         if (Ord(APat) - Ord(pgkFill0)) < LFillPatCount then
           Result := LFillPatMap[Ord(APat) - Ord(pgkFill0)];
     else
@@ -2318,6 +2387,17 @@ var
     LDropLen, LPeakLen, LSeedShift, LSecSlot, LTargetTexIdx: Integer;
     LPinnedBigFills, LPinnedLightFills: Integer;
     LAllowResolveAnywhere, LIsTurnaround4, LIsTurnaround8, LAdjPinnedFill, LHasFillPinConflict: Boolean;
+    LForcedPair: Boolean;
+
+    function PinnedFill(const X: Integer): Boolean;
+    begin
+      if (X < 0) or (X >= LBars) then Exit(False);
+      if LPinDrum[X] <> '' then
+        Result := (LPinDrum[X] = 'drum_fill_light') or (LPinDrum[X] = 'drum_fill_big')
+      else
+        Result := ParseGroovePatternToken(LPinGroove[X]) in [pgkFill0..pgkFill7];
+    end;
+
   begin
     G := TGraph.Create;
     try
@@ -2743,12 +2823,25 @@ var
       G.SwitchToPass('drum_phrase');
       G.PassMode := gpmOverlay;
 
+      { Relaxing an arc or texture should not put two fills in a row
+        around a phrase pin. Only an explicitly adjacent pair requires
+        relaxing that edge. In that case keep the ordinary domains on
+        all unpinned bars, including the neighbors of the pair. }
+      LForcedPair := False;
+      for Idx := 1 to LBars - 1 do
+        if PinnedFill(Idx - 1) and PinnedFill(Idx) then LForcedPair := True;
       if ARelaxRules then
       begin
         for DR := Low(TProductionDrumPhraseRole) to High(TProductionDrumPhraseRole) do
+        begin
+          if (DR in [dprFillLight, dprFillBig]) and not LForcedPair then
+            LBarDrums := LNonFillDrums
+          else
+            LBarDrums := LAllDrums;
           G.AddValue(CDrumPhraseTokens[DR], LDrumW[DR])
             .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs)
-            .NewRule([gdEast, gdWest], LAllDrums);
+            .NewRule([gdEast, gdWest], LBarDrums);
+        end;
       end
       else
       begin
@@ -2798,13 +2891,16 @@ var
       begin
         if LPinDrum[Idx] <> '' then
           G.SetAllowedValues(Idx, 0, 0, [LPinDrum[Idx]])
-        else if ARelaxRules then
+        else if PinnedFill(Idx) then
+          G.SetAllowedValues(Idx, 0, 0, ['drum_fill_light', 'drum_fill_big'])
+        else if (LPinGroove[Idx] <> '') and (LFillPatCount > 0) and
+                (ParseGroovePatternToken(LPinGroove[Idx]) in [pgkCore0..pgkCore7]) then
+          G.SetAllowedValues(Idx, 0, 0, LNonFillDrums)
+        else if ARelaxRules and not LForcedPair then
           G.SetAllowedValues(Idx, 0, 0, LAllDrums)
         else
         begin
-          LAdjPinnedFill :=
-            ((Idx > 0) and ((LPinDrum[Idx - 1] = 'drum_fill_light') or (LPinDrum[Idx - 1] = 'drum_fill_big'))) or
-            ((Idx + 1 < LBars) and ((LPinDrum[Idx + 1] = 'drum_fill_light') or (LPinDrum[Idx + 1] = 'drum_fill_big')));
+          LAdjPinnedFill := PinnedFill(Idx - 1) or PinnedFill(Idx + 1);
           LIsTurnaround8 := (not LAdjPinnedFill) and (LBars >= 8) and (((Idx + 1) mod 8) = 0) and (Idx < LBars - 1);
           LIsTurnaround4 := (not LAdjPinnedFill) and (LBars >= 4) and (((Idx + 1) mod 4) = 0) and (Idx < LBars - 1);
           if LIsTurnaround8 then
@@ -2872,19 +2968,20 @@ var
       for Idx := 0 to LBars - 1 do
         if (LPinDrum[Idx] <> '') and (LPinGroove[Idx] <> '') then
           if ((LPinDrum[Idx] = 'drum_fill_light') or (LPinDrum[Idx] = 'drum_fill_big')) <>
-             ((LPinGroove[Idx] = 'gp_fill_0') or (LPinGroove[Idx] = 'gp_fill_1')) then
+             ((ParseGroovePatternToken(LPinGroove[Idx]) in [pgkFill0..pgkFill7])) then
             LHasFillPinConflict := True;
 
       if ARelaxRules then
       begin
         for GP := Low(TProductionGroovePatternKind) to High(TProductionGroovePatternKind) do
         begin
-          if (not LHasFillPinConflict) and (GP in [pgkFill0, pgkFill1]) then
+          if (not LHasFillPinConflict) and (GP in [pgkFill0..pgkFill7]) then
             G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
               .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0),
                 ['drum_fill_light', 'drum_fill_big'])
               .NewRule([gdEast, gdWest], LAllGrooves)
-          else if (not LHasFillPinConflict) and (LFillPatCount > 0) and (GP in [pgkCore0..pgkCore5]) then
+          else if (not LHasFillPinConflict) and (LFillPatCount > 0) and
+                  (GP in [pgkCore0..pgkCore7, pgkSparse, pgkAuto]) then
             G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
               .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LNonFillDrums)
               .NewRule([gdEast, gdWest], LAllGrooves)
@@ -2910,12 +3007,12 @@ var
         else
           LCoreDrumReqs := Copy(LAllDrums);
 
-        for GP := pgkCore0 to pgkCore5 do
+        for GP := pgkCore0 to pgkCore7 do
           G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
             .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LCoreDrumReqs)
             .NewRule([gdEast, gdWest], LAllowedGrooves);
 
-        for GP := pgkFill0 to pgkFill1 do
+        for GP := pgkFill0 to pgkFill7 do
           G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
             .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0),
               ['drum_fill_light', 'drum_fill_big'])
@@ -2946,60 +3043,14 @@ var
       end
       else
       begin
-        // Universal open triad stays compatible with every arc & texture as safe glue
         G.AddValue('voic_open_triad', LVoicW[pvrOpenTriad])
           .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs)
           .NewRule([gdEast, gdWest], LAllVoic);
-
-        G.AddValue('voic_power_stack', LVoicW[pvrPowerStack])
-          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-            ['arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
-          .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
-            ['tex_power_riff', 'tex_palm_chug', 'tex_halftime_heavy', 'tex_eighth_drive',
-             'tex_octave_pump', 'tex_strum_groove', 'tex_blues_pocket', 'tex_warm_pocket',
-             'tex_triplet_groove', 'tex_gallop_drive'])
-          .NewRule([gdEast, gdWest], LAllVoic);
-
-        G.AddValue('voic_palm_dyad', LVoicW[pvrPalmDyad])
-          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-            ['arc_pulse', 'arc_lift', 'arc_peak'])
-          .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
-            ['tex_palm_chug', 'tex_power_riff', 'tex_eighth_drive',
-             'tex_halftime_heavy', 'tex_gated_pulse', 'tex_triplet_groove', 'tex_gallop_drive'])
-          .NewRule([gdEast, gdWest], LAllVoic);
-
-        G.AddValue('voic_shell_7th', LVoicW[pvrShellSeventh])
-          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LAllArcs)
-          .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
-            ['tex_warm_pocket', 'tex_open_wash', 'tex_blues_pocket', 'tex_strum_groove',
-             'tex_chamber_poly', 'tex_chime_eighth', 'tex_arpeggio_flow',
-             'tex_triplet_groove', 'tex_syncopated_chop', 'tex_waltz_sway'])
-          .NewRule([gdEast, gdWest], LAllVoic);
-
-        G.AddValue('voic_arp_ripple', LVoicW[pvrArpRipple])
-          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
-          .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
-            ['tex_arpeggio_flow', 'tex_arp16_up', 'tex_arp16_updown', 'tex_chime_eighth',
-             'tex_chamber_poly', 'tex_open_wash', 'tex_warm_pocket', 'tex_strum_groove',
-             'tex_waltz_sway'])
-          .NewRule([gdEast, gdWest], LAllVoic);
-
-        G.AddValue('voic_pedal_drone', LVoicW[pvrPedalDrone])
-          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-            ['arc_intro', 'arc_drop', 'arc_resolve', 'arc_pulse', 'arc_lift'])
-          .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
-            ['tex_open_wash', 'tex_halftime_heavy', 'tex_blues_pocket', 'tex_warm_pocket',
-             'tex_power_riff', 'tex_gated_pulse', 'tex_triplet_groove', 'tex_waltz_sway'])
-          .NewRule([gdEast, gdWest], LAllVoic);
-
-        G.AddValue('voic_offbeat_stab', LVoicW[pvrOffbeatStab])
-          .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0),
-            ['arc_intro', 'arc_pulse', 'arc_lift', 'arc_peak', 'arc_resolve'])
-          .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0),
-            ['tex_syncopated_chop', 'tex_triplet_groove', 'tex_strum_groove', 'tex_blues_pocket',
-             'tex_warm_pocket', 'tex_power_riff'])
-          .NewRule([gdEast, gdWest], LAllVoic);
+        for VR := pvrPowerStack to High(TProductionVoicingRole) do
+          G.AddValue(CVoicingTokens[VR], LVoicW[VR])
+            .RequireFromPassAt('macro_arc', MakeGraphOffset(0, 0, 0), LVoicArcs[VR])
+            .RequireFromPassAt('texture', MakeGraphOffset(0, 0, 0), LVoicTextures[VR])
+            .NewRule([gdEast, gdWest], LAllVoic);
       end;
 
       for Idx := 0 to LBars - 1 do
@@ -3029,14 +3080,22 @@ begin
   Result.GraphShape := Format('%dx1 · 7-pass WFC (arc→tex→feel→fx→drum→pat→voic)', [LBars]);
 
   LUseCorpus := ALearned.Valid and (ALearned.SourceBarCount >= 2);
+  { A single complete bar can supply a groove even when there are no
+    inter-bar transitions from which to estimate form. }
+  LUsePatterns := ALearned.Valid and (ALearned.SourceBarCount > 0) and
+    ALearned.HasLearnedGroove and (Length(ALearned.DrumPatterns) > 0);
+  { The voicing pass runs on both paths. Keep the family prior confined
+    to fallback so a learned run uses measured grit and fuzz. }
+  LIsRock := (not LUseCorpus) and AProfile.Valid and (AProfile.TimbreFamily = atfRockGuitar);
   LUseFeelCorpus := LUseCorpus and ALearned.HasLearnedTempoFeel;
   LUseFxCorpus := LUseCorpus and ALearned.HasLearnedFxSpace;
-  Result.LearnedFromCorpus := LUseCorpus;
-  if LUseCorpus then
+  Result.LearnedFromCorpus := LUseCorpus or LUsePatterns;
+  if Result.LearnedFromCorpus then
   begin
     Result.LearnedBarCount := ALearned.SourceBarCount;
     Result.DonorSummary := ALearned.OriginSummary;
     Result.LearnedSummary := SummarizeLearnedProductionCorpus(ALearned);
+    if not LUseCorpus then Result.LearnedSummary := 'One observed groove bar, form uses priors';
   end
   else
   begin
@@ -3104,7 +3163,15 @@ begin
   LAllVoic := nil;
   SetLength(LAllVoic, Length(CVoicingTokens));
   for LVoicTmp := Low(TProductionVoicingRole) to High(TProductionVoicingRole) do
+  begin
     LAllVoic[Ord(LVoicTmp)] := CVoicingTokens[LVoicTmp];
+    for LArcTmp := Low(TProductionArcKind) to High(TProductionArcKind) do
+      if LArcTmp in VoicingDomains[LVoicTmp].Arcs then
+        AddTex(LVoicArcs[LVoicTmp], CArcTokens[LArcTmp]);
+    for LTexTmp := Low(TProductionTextureKind) to High(TProductionTextureKind) do
+      if LTexTmp in VoicingDomains[LVoicTmp].Textures then
+        AddTex(LVoicTextures[LVoicTmp], CTextureTokens[LTexTmp]);
+  end;
 
   SetLength(LPinArc, LBars);
   SetLength(LPinTex, LBars);
@@ -3286,7 +3353,6 @@ begin
   begin
     { Fallback Physical Acoustic Priors when no corpus grammar was supplied }
     LIsAcoustic := AProfile.Valid and (AProfile.TimbreFamily in [atfAcousticPiano, atfChamberStrings]);
-    LIsRock := AProfile.Valid and (AProfile.TimbreFamily = atfRockGuitar);
     LIsSpaciousBlues := LIsRock and (AProfile.Grit01 < 0.40) and (AProfile.SpaceTail01 >= 0.50) and
       (AProfile.SubBeatDrive01 < 0.25) and (AProfile.Punch01 < 0.42);
     LIsCleanPluck := AProfile.Valid and (AProfile.TimbreFamily = atfCleanPlucked);
@@ -3472,9 +3538,9 @@ begin
           LDomTex := LTexTmp;
         end;
       end
-      else if Double(LTexW[LTexTmp]) > LDomTexW then
+      else if ToFloat64(LTexW[LTexTmp]) > LDomTexW then
       begin
-        LDomTexW := Double(LTexW[LTexTmp]);
+        LDomTexW := ToFloat64(LTexW[LTexTmp]);
         LDomTex := LTexTmp;
       end;
     end;
@@ -3694,18 +3760,21 @@ begin
   // Populate Pass 5 (groove_pattern) domain & weights from mined ALearned.DrumPatterns
   LCorePatCount := 0;
   LFillPatCount := 0;
-  for I := 0 to 5 do LCorePatMap[I] := -1;
-  for I := 0 to 1 do LFillPatMap[I] := -1;
+  for I := 0 to High(LCorePatMap) do
+  begin
+    LCorePatMap[I] := -1;
+    LFillPatMap[I] := -1;
+  end;
   LAllowedGrooves := nil;
   LNonFillGrooves := nil;
 
-  if LUseCorpus and ALearned.HasLearnedGroove and (Length(ALearned.DrumPatterns) > 0) then
+  if LUsePatterns then
   begin
     for I := 0 to High(ALearned.DrumPatterns) do
     begin
       if ALearned.DrumPatterns[I].IsFill then
       begin
-        if LFillPatCount < 2 then
+        if LFillPatCount < MaximumLearnedDrumPatterns then
         begin
           LFillPatMap[LFillPatCount] := I;
           LGrooveW[TProductionGroovePatternKind(Ord(pgkFill0) + LFillPatCount)] :=
@@ -3715,7 +3784,7 @@ begin
       end
       else
       begin
-        if LCorePatCount < 6 then
+        if LCorePatCount < MaximumLearnedDrumPatterns then
         begin
           LCorePatMap[LCorePatCount] := I;
           LGrooveW[TProductionGroovePatternKind(Ord(pgkCore0) + LCorePatCount)] :=
@@ -3750,7 +3819,7 @@ begin
     if LPinGroove[X] <> '' then
     begin
       AddTex(LAllowedGrooves, LPinGroove[X]);
-      if (LPinGroove[X] <> 'gp_fill_0') and (LPinGroove[X] <> 'gp_fill_1') then
+      if not (ParseGroovePatternToken(LPinGroove[X]) in [pgkFill0..pgkFill7]) then
         AddTex(LNonFillGrooves, LPinGroove[X]);
     end;
 
@@ -3894,10 +3963,11 @@ begin
     end;
   end;
 
-  { Smooth isolated single-bar unpinned arc, texture, fx_space, groove & voicing
+  { Smooth isolated single-bar unpinned arc, texture, fx_space and voicing
     islands while preserving cross-pass arc_drop safety and explicit bar pins. }
   if LSolved and (LBars >= 3) then
     SmoothUnpinnedArcAndTextureIslands;
+  if LSolved then LSolved := ResolveVoicingRuns;
 
   { Lock unpinned tempo feels into coherent 4-bar musical sections (eliminating
     drunk 1-bar tempo whiplash and mid-song ritards) while preserving exact pins. }
@@ -3921,6 +3991,8 @@ begin
   Result.FxSummary := '';
   Result.DrumPhraseSummary := '';
   Result.GroovePatternSummary := '';
+  Result.CorePatternCount := LCorePatCount;
+  Result.FillPatternCount := LFillPatCount;
   Result.VoicingSummary := '';
   Result.MinTempoScale := 1.0;
   Result.MaxTempoScale := 1.0;
@@ -3979,6 +4051,15 @@ begin
     Result.Bars[X].GroovePatternToken := CGroovePatternTokens[Result.Bars[X].GroovePattern];
     Result.Bars[X].GroovePatternIndex := ResolveGroovePatternIndex(Result.Bars[X].GroovePattern);
     Result.Bars[X].VoicingToken := CVoicingTokens[Result.Bars[X].Voicing];
+    if X < Length(LBeforeVoicingSolve) then
+      Result.Bars[X].DisplacedVoicingToken := LBeforeVoicingSolve[X];
+    Result.Bars[X].VoicingPinConflict := (LPinVoic[X] <> '') and
+      not ProductionVoicingFits(Result.Bars[X].Voicing, Result.Bars[X].Arc, Result.Bars[X].Texture);
+    with Result.Bars[X] do
+      MeasuredKitOnly := AProfile.Valid and (AProfile.DrumPresence01 < 0.20) and
+        ALearned.Valid and ALearned.HasLearnedGroove and (GroovePatternIndex >= 0) and
+        (GroovePatternIndex < Length(ALearned.DrumPatterns)) and
+        (ALearned.DrumPatterns[GroovePatternIndex].HitCount > 0);
     PopulateBarParameters(Result.Bars[X], AProfile, LTempoGain, LMinScaleBound,
       LMaxScaleBound, LPrevEndScale, LPinFeel[X] <> '');
     { Also incorporate blended corpus rhythm/meter DNA when a saved style prior supplies it }
@@ -4605,7 +4686,7 @@ begin
           for I := 0 to High(LLeadPool) do
           begin
             LVIdx1 := SafeVoiceIndex(LLeadPool[I]);
-            LScore := Double(LLeadW[I]);
+            LScore := ToFloat64(LLeadW[I]);
             if LVIdx1 >= 0 then
             begin
               LVal := AOrch.Corpus.ArcLeadCooccur[Ord(APlan.Bars[X0].Arc) * N + LVIdx1];
@@ -4656,7 +4737,7 @@ begin
           LCellW := nil;
           for I := 0 to High(LPercPool) do
           begin
-            LScore := Double(LPercW[I]);
+            LScore := ToFloat64(LPercW[I]);
             if TryParseOrchestrationPercToken(LPercPool[I], LKit, LAux) then
             begin
               LVal := 0.55 * AOrch.Corpus.ArcAuxCooccur[Ord(APlan.Bars[X0].Arc), Ord(LAux)] +
@@ -4829,6 +4910,11 @@ begin
     Result := SolveWfcProductionPlan(LBars, AProfile, ASeed, LMerged, ALearned, AOrch)
   else
     Result := SolveWfcProductionPlan(LBars, AProfile, ASeed, LMerged, ALearned);
+
+  { Phrase requests constrain this solve only. Carrying them forward
+    as operator locks would disable the selected groove in Graph 4. }
+  for B := 0 to High(Result.Bars) do
+    if not LHasOp[B] then Result.Bars[B].Pinned := False;
 end;
 
 end.

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 program pythian.tests.wfc.rhythm;
@@ -31,7 +14,9 @@ uses
   SysUtils,
   Math,
   wfc,
+  pythian.audio, pythian.chord, pythian.music.proposal, pythian.music.backing,
   pythian.acoustic.profile,
+  pythian.percussion,
   pythian.wfc.style.learner,
   pythian.wfc.production,
   pythian.wfc.phrase,
@@ -417,6 +402,1320 @@ begin
     'Sparse Lo-Fi hit density must stay distinctly sparser than Rock via universal RequireValueQuota');
 end;
 
+procedure TestJointBarSelection;
+var
+  Grid: TProposedMusicalGrid;
+  P, Left, Right, Pooled: TLearnedProductionCorpus;
+  I, S, Bar, H, B, Releases: Integer;
+  Profile: TAcousticProfile;
+  UnknownWeight: Double;
+  BarPlan: TProductionBarPlan;
+begin
+  { Same drums in all four bars. The second changes only the harmony,
+    the third only the bass and the last cuts the first chord short. }
+  Grid := Default(TProposedMusicalGrid);
+  SetLength(Grid.Frames, 32);
+  SetLength(Grid.Known, 32);
+  SetLength(Grid.Drums, 32);
+  SetLength(Grid.ChordReleases, 32);
+  for I := 0 to 31 do
+  begin
+    S := I mod 8;
+    Bar := I div 8;
+    Grid.Known[I] := True;
+    if S = 0 then Grid.Drums[I][0] := 118;
+    if S = 4 then Grid.Drums[I][0] := 88;
+    if S in [2, 6] then Grid.Drums[I][1] := 105;
+    SetLength(Grid.Frames[I], 2);
+    with Grid.Frames[I][0] do
+    begin
+      SetLength(Tones, 1);
+      Tones[0].Pitch := 45;
+      Tones[0].Velocity := 84;
+      if (S = 0) or ((Bar = 2) and (S = 3)) then Action := caAttack
+      else Action := caHold;
+    end;
+    with Grid.Frames[I][1] do
+    begin
+      SetLength(Tones, 2);
+      Tones[0].Pitch := 57;
+      Tones[0].Velocity := 92;
+      Tones[1].Pitch := 64;
+      Tones[1].Velocity := 78;
+      if (S = 0) or ((Bar = 1) and (S = 3)) then Action := caAttack
+      else Action := caHold;
+    end;
+  end;
+  Grid.ChordReleases[31] := 52;
+  P := LearnProductionCorpusFromGrid(Grid, DefaultAcousticProfile, 'joint');
+  Require(P.Valid and (P.SourceBarCount = 4) and (Length(P.DrumPatterns) = 4),
+    'Identical drum lanes swallowed a chord, bass or release change');
+  H := 0;
+  B := 0;
+  Releases := 0;
+  for I := 0 to High(P.DrumPatterns) do
+    with P.DrumPatterns[I] do
+    begin
+      if ChordSteps[3] = 92 then Inc(H);
+      if BassSteps[3] = 84 then Inc(B);
+      if ChordReleases[7] = 52 then Inc(Releases);
+    end;
+  Require((H = 1) and (B = 1) and (Releases = 1), 'Lost the position of a measured change');
+  Left := CopyLearnedProductionCorpus(P);
+  Right := CopyLearnedProductionCorpus(P);
+  SetLength(Left.DrumPatterns, 1);
+  SetLength(Right.DrumPatterns, 1);
+  Right.DrumPatterns[0] := Left.DrumPatterns[0];
+  Right.DrumPatterns[0].ChordSteps[0] := 97;
+  Pooled := BlendProductionCorpora([Left, Right], [1.0, 1.0]);
+  Require(Length(Pooled.DrumPatterns) = 1, 'A small accent change split one rhythm');
+  Right.DrumPatterns[0].BassCarryMask := Right.DrumPatterns[0].BassCarryMask xor 2;
+  Pooled := BlendProductionCorpora([Left, Right], [1.0, 1.0]);
+  Require(Length(Pooled.DrumPatterns) = 2, 'Window pooling lost a bass carry option');
+  Right.DrumPatterns[0] := Left.DrumPatterns[0];
+  Right.DrumPatterns[0].ChordSteps[0] := 0;
+  Pooled := BlendProductionCorpora([Left, Right], [1.0, 1.0]);
+  Require(Length(Pooled.DrumPatterns) = 2, 'Unknown chord became a confirmed attack');
+  { Six equal analysis windows each start with two high ranked fills.
+    The ordinary bars must reach the final core selection as well. }
+  Left := CopyLearnedProductionCorpus(P);
+  for I := 0 to High(Left.DrumPatterns) do
+    Left.DrumPatterns[I].IsFill := I < 2;
+  Pooled := BlendProductionCorpora([Left, Left, Left, Left, Left, Left],
+    [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+  B := 0;
+  for I := 0 to High(Pooled.DrumPatterns) do
+    if not Pooled.DrumPatterns[I].IsFill then Inc(B);
+  Require((Length(Pooled.DrumPatterns) = 4) and (B = 2),
+    'High scoring fills hid every ordinary groove in the recording');
+
+  { The same competition also occurs before there is a pool of windows.
+    Sixteen bars, with the same kit and eight bass variations in each half.
+    Truncating in input order would remove every second chord. }
+  SetLength(Grid.Frames, 128);
+  SetLength(Grid.Known, 128);
+  SetLength(Grid.Drums, 128);
+  SetLength(Grid.ChordAttacks, 128);
+  Grid.ChordReleases := nil;
+  for I := 0 to 127 do
+  begin
+    Bar := I div 8;
+    S := I mod 8;
+    Grid.Known[I] := True;
+    Grid.Drums[I] := Grid.Drums[S];
+    Grid.Frames[I] := Copy(Grid.Frames[S]);
+    if (S = 0) or (S = Bar mod 8) then Grid.Frames[I][0].Action := caAttack
+    else Grid.Frames[I][0].Action := caHold;
+    if (Bar >= 8) and (S = 4) then
+    begin
+      Grid.Frames[I][1].Action := caAttack;
+      Grid.ChordAttacks[I].Level := 140000;
+    end;
+  end;
+  P := LearnProductionCorpusFromGrid(Grid, DefaultAcousticProfile, 'alternatives');
+  Require((P.SourceBarCount = 16) and (Length(P.DrumPatterns) = 8),
+    'Single window did not retain a full bank');
+  H := 0;
+  for I := 0 to High(P.DrumPatterns) do
+    with P.DrumPatterns[I] do
+      if ChordSteps[4] in [1..127] then
+      begin
+        Inc(H);
+        Require(ChordAttacks[4].Level = 140000, 'Lost the later chord accent');
+      end;
+  Require(H = 4, 'Single window dropped one half of the recording');
+
+  { The same harmony should survive when the analysis cannot support
+    the kit. Discarding kit evidence must not imply measured rests. }
+  Profile := DefaultAcousticProfile;
+  Profile.Valid := True;
+  Profile.DrumPresence01 := 0.12;
+  Left := LearnProductionCorpusFromGrid(Grid, Profile, 'quiet');
+  Require(Length(Left.DrumPatterns) > 0, 'Weak drums erased measured chord attacks');
+  Require(not HasObservedKit(Left) and HasObservedKit(P), 'Auto kit needs an observed pattern');
+  BarPlan := Default(TProductionBarPlan);
+  for I := 0 to High(Left.DrumPatterns) do
+    with Left.DrumPatterns[I] do
+    begin
+      Require((HitCount = 0) and not IsFill and (SilentSteps = 0), 'Kit evidence invented');
+      Require(HasBassPocket and (ChordAttacks[4].Level = 140000), 'Lost pitched evidence');
+      BarPlan.GroovePatternIndex := I;
+      Require(not SelectedCorePattern(BarPlan, Left), 'Bass and chords became a drum template');
+      Require((SelectedBassStep(BarPlan, Left, 0) > 0) and
+        (SelectedChordStep(BarPlan, Left, 4) = 92), 'WFC lost the pitched bar');
+    end;
+  Pooled := BlendProductionCorpora([Left, P], [3.0, 1.0]);
+  UnknownWeight := 0;
+  H := 0;
+  for I := 0 to High(Pooled.DrumPatterns) do
+    with Pooled.DrumPatterns[I] do
+      if HitCount = 0 then
+      begin
+        Inc(H);
+        UnknownWeight := UnknownWeight + Weight;
+      end;
+  Require((H = 6) and (Abs(UnknownWeight - 0.75) < 1e-6),
+    'Unknown percussion took votes from observed kits');
+  Grid.ChordAttacks := nil;
+  Left := LearnProductionCorpusFromGrid(Grid, Profile, 'unsupported');
+  Require(Length(Left.DrumPatterns) = 0, 'Unmeasured placeholders became a groove');
+  SetLength(Grid.LowBandLevels, Length(Grid.Frames));
+  Grid.LowBandLevels[0] := 87000;
+  Grid.SourceId := StringOfChar('a', 64);
+  Grid.SourceOffset := 48000;
+  Grid.SourceFrames := 1280100;
+  Grid.SampleRate := 48000;
+  SetLength(Grid.CellOffsets, 129);
+  for I := 0 to 128 do Grid.CellOffsets[I] := 80 + 10000 * I;
+  Left := LearnProductionCorpusFromGrid(Grid, Profile, 'measured bass');
+  Require((Length(Left.DrumPatterns) = 1) and Left.DrumPatterns[0].KitUnknown and
+    Left.DrumPatterns[0].HasBassPocket, 'Bass evidence requires no chord attack');
+  Pooled := BlendProductionCorpora([Left, Left], [1.0, 1.0]);
+  with Pooled.DrumPatterns[0].Example do
+    Require((SourceId = Grid.SourceId) and (SampleRate = Grid.SampleRate) and
+      (FirstFrame = 48080) and (EndFrame = 128080), 'Lost original recording coordinates');
+  Grid.CellOffsets[5] := Grid.CellOffsets[4];
+  Left := LearnProductionCorpusFromGrid(Grid, Profile, 'invalid clock');
+  Require(Left.DrumPatterns[0].Example.SourceId = '', 'Invented a range from an invalid clock');
+end;
+
+procedure TestWindowGrooveCoverage;
+var
+  Left, Right, Pool: TLearnedProductionCorpus;
+  I: Integer;
+
+  procedure CheckPool(const ALeft, ARight, AExpected: Integer);
+  var
+    J, K, Count: Integer;
+    Mass, AttackMass: Double;
+    Seen: array[0..7, 0..1] of Boolean;
+  begin
+    Pool := BlendProductionCorpora([Left, Right], [ALeft, ARight]);
+    Require(Length(Pool.DrumPatterns) = 8, 'Window selection discarded regular bars');
+    for J := 0 to 7 do
+      for K := 0 to 1 do Seen[J, K] := False;
+    Count := 0;
+    Mass := 0.0;
+    AttackMass := 0.0;
+    for J := 0 to High(Pool.DrumPatterns) do
+      with Pool.DrumPatterns[J] do
+      begin
+        Mass := Mass + Weight;
+        if ChordSteps[4] = 90 then
+        begin
+          Inc(Count);
+          AttackMass := AttackMass + Weight;
+          Require((ChordReleases[6] = 50) and (ChordAttacks[4].Level = 120000),
+            'Lost the observed chord shape when selecting an example');
+        end
+        else
+          Require((ChordSteps[4] = 128) and (ChordReleases[6] = 0) and
+            (ChordAttacks[4].Level = 0), 'Transferred a chord attack into a hold');
+        for K := 0 to 7 do
+          if BassSteps[K] > 0 then
+          begin
+            Require(not Seen[K, Ord(ChordSteps[4] = 90)], 'Selected the same bar twice');
+            Seen[K, Ord(ChordSteps[4] = 90)] := True;
+          end;
+      end;
+    Require(Abs(Mass - 1.0) < 1e-8, 'Retained groove weights lost normalization');
+    Require(Count = AExpected, 'Window ranking lost the observed balance of attacks and holds');
+    if (Count > 0) and (Count < 8) then
+      Require(Abs(AttackMass - ARight / (ALeft + ARight)) < 1e-8,
+        'A second application of the window weights distorted the groove balance');
+  end;
+begin
+  { Eight different bass entrances. Each one occurs with both chord rhythms.
+    A small weight difference must not let one window occupy the whole bank. }
+  Left := MakeTestCorpusWithPatterns(False);
+  SetLength(Left.DrumPatterns, 8);
+  for I := 0 to 7 do
+  begin
+    Left.DrumPatterns[I] := Left.DrumPatterns[0];
+    with Left.DrumPatterns[I] do
+    begin
+      IsFill := False;
+      HasBassPocket := True;
+      BassSteps[0] := 0;
+      BassSteps[I] := 89;
+      ChordSteps[0] := 84;
+      ChordSteps[4] := 128;
+      ChordSteps[5] := 128;
+      ChordSteps[6] := 128;
+      Weight := 0.125;
+    end;
+  end;
+  Right := CopyLearnedProductionCorpus(Left);
+  for I := 0 to 7 do
+    with Right.DrumPatterns[I] do
+    begin
+      ChordSteps[4] := 90;
+      ChordAttacks[4].Level := 120000;
+      ChordReleases[6] := 50;
+    end;
+  CheckPool(51, 49, 4);
+  CheckPool(25, 75, 6);
+  CheckPool(99, 1, 0);
+  CheckPool(0, 1, 8);
+  Require((Left.DrumPatterns[0].ChordSteps[4] = 128) and
+    (Right.DrumPatterns[0].ChordSteps[4] = 90), 'Window selection mutated the inputs');
+end;
+
+procedure TestGrooveAnswersAndFillPins;
+var
+  Corpus: TLearnedProductionCorpus;
+  Pins: TProductionBarPins;
+  Plan: TProductionPlan;
+  Seed, Answers, I: Integer;
+begin
+  Corpus := MakeTestCorpusWithPatterns(False);
+  SetLength(Pins, 2);
+  for I := 0 to 1 do
+  begin
+    Pins[I].BarIndex := I * 2;
+    Pins[I].GroovePatternToken := 'gp_core_0';
+  end;
+  Answers := 0;
+  for Seed := 1 to 12 do
+  begin
+    Plan := SolveWfcProductionPlan(4, DefaultAcousticProfile, Seed, Pins, Corpus);
+    Require(Plan.Solved and (Plan.Bars[0].GroovePatternIndex = 0) and
+      (Plan.Bars[2].GroovePatternIndex = 0), 'Outside groove pins moved');
+    if Plan.Bars[1].GroovePatternIndex = 1 then Inc(Answers);
+  end;
+  Require(Answers > 0, 'Postprocessing erased every different middle groove');
+
+  { An intro and fill on the same bar require the relaxed arc path.
+    Relaxing that edge must not also erase spacing in the drum pass. }
+  SetLength(Pins, 1);
+  Pins[0] := Default(TProductionBarPin);
+  Pins[0].BarIndex := 1;
+  Pins[0].ArcToken := 'arc_intro';
+  Pins[0].DrumPhraseToken := 'drum_fill_light';
+  for Seed := 1 to 8 do
+  begin
+    Plan := SolveWfcProductionPlan(8, DefaultAcousticProfile, Seed, Pins, Corpus);
+    Require(Plan.Solved and (Plan.Bars[1].DrumPhrase = dprFillLight) and
+      (Plan.Bars[1].GroovePatternIndex = 2), 'Relaxed solve lost the fill or groove');
+    for I := 1 to High(Plan.Bars) do
+      Require(not ((Plan.Bars[I-1].DrumPhrase in [dprFillLight, dprFillBig]) and
+        (Plan.Bars[I].DrumPhrase in [dprFillLight, dprFillBig])),
+        'An unrelated relaxation allowed back-to-back fills');
+  end;
+  SetLength(Pins, 2);
+  Pins[1] := Default(TProductionBarPin);
+  Pins[1].BarIndex := 2;
+  Pins[1].GroovePatternToken := 'gp_fill_0';
+  Plan := SolveWfcProductionPlan(8, DefaultAcousticProfile, 37, Pins, Corpus);
+  Require(Plan.Solved and (Plan.Bars[1].GroovePatternIndex = 2) and
+    (Plan.Bars[2].GroovePatternIndex = 2) and
+    (Plan.Bars[2].DrumPhrase in [dprFillLight, dprFillBig]) and
+    not (Plan.Bars[0].DrumPhrase in [dprFillLight, dprFillBig]) and
+    not (Plan.Bars[3].DrumPhrase in [dprFillLight, dprFillBig]),
+    'A deliberately adjacent groove pin should affect only the requested pair');
+end;
+
+procedure TestJointPatternCapacity;
+var
+  A, B, Child, Next: TLearnedStyleGraph;
+  Parents: array[0..1] of TLearnedStyleGraph;
+  Plan: TProductionPlan;
+  Pins: TProductionBarPins;
+  I, FillCount, PatternIndex: Integer;
+  Total: Double;
+begin
+  A := DefaultLearnedStyleGraph;
+  A.Valid := True;
+  A.ProductionCorpus := MakeTestCorpusWithPatterns(False);
+  A.OrchestrationCorpus := MakeAuthoredOrchestrationCorpus('', '', '', pcRichStudio);
+  A.OrchestrationCorpus.ArcAuxCooccur[0, 0] := 3;
+  A.OrchestrationCorpus.ArcAuxCooccur[0, 1] := 1;
+  SetLength(A.ProductionCorpus.DrumPatterns, 4);
+  A.ProductionCorpus.DrumPatterns[3] := A.ProductionCorpus.DrumPatterns[2];
+  for I := 0 to 3 do
+  begin
+    A.ProductionCorpus.DrumPatterns[I].HasBassPocket := True;
+    A.ProductionCorpus.DrumPatterns[I].BassSteps[0] := 100 + I;
+    A.ProductionCorpus.DrumPatterns[I].BassSteps[1] := 104;
+    A.ProductionCorpus.DrumPatterns[I].Weight := 0.25;
+  end;
+  B := CopyLearnedStyleGraph(A);
+  for I := 0 to 3 do
+  begin
+    B.ProductionCorpus.DrumPatterns[I].BassSteps[1] := 60;
+    B.ProductionCorpus.DrumPatterns[I].BassCarryMask := 2;
+  end;
+  Parents[0] := A;
+  Parents[1] := B;
+  Child := BlendStyleGraphs(Parents, [1.0, 1.0]);
+  Require(Child.OrchestrationCorpus.Valid and
+    (Abs(Child.OrchestrationCorpus.ArcAuxCooccur[0, 0] - 0.75) < 1e-6),
+    'Orchestration row must stay normalized in both runtimes');
+  Require(Length(Child.ProductionCorpus.DrumPatterns) = 8, 'Discarded joint fills before reaching capacity');
+  Parents[0] := Child;
+  Next := BlendStyleGraphs(Parents, [1.0, 1.0]);
+  Require(Length(Next.ProductionCorpus.DrumPatterns) = 8, 'Quota removed variants before shared-parent pooling');
+  FillCount := 0;
+  Total := 0;
+  for I := 0 to 7 do
+  begin
+    if Next.ProductionCorpus.DrumPatterns[I].IsFill then Inc(FillCount);
+    if Next.ProductionCorpus.DrumPatterns[I].BassCarryMask = 2 then
+      Total := Total + Next.ProductionCorpus.DrumPatterns[I].Weight;
+  end;
+  Require((FillCount = 4) and (Abs(Total - 0.75) < 1e-6), 'Reblend changed fill coverage or identity weight');
+  SetLength(Pins, 1);
+  Pins[0].BarIndex := 3;
+  Pins[0].DrumPhraseToken := 'drum_fill_big';
+  Pins[0].GroovePatternToken := 'gp_fill_3';
+  Plan := SolveWfcProductionPlan(12, DefaultAcousticProfile, 9999, Pins, Next.ProductionCorpus);
+  Require(Plan.Solved and (Plan.FillPatternCount = 4) and (Plan.CorePatternCount = 4),
+    'Pattern options did not reach the solved bar plan');
+  PatternIndex := Plan.Bars[3].GroovePatternIndex;
+  Require((PatternIndex >= 0) and Next.ProductionCorpus.DrumPatterns[PatternIndex].IsFill and
+    (Plan.Bars[3].GroovePattern = pgkFill3), 'Fourth fill pin is not playable');
+  for I := 0 to 7 do Next.ProductionCorpus.DrumPatterns[I].IsFill := False;
+  Pins[0].DrumPhraseToken := 'drum_pocket_a';
+  Pins[0].GroovePatternToken := 'gp_core_7';
+  Plan := SolveWfcProductionPlan(12, DefaultAcousticProfile, 9999, Pins, Next.ProductionCorpus);
+  Require(Plan.Solved and (Plan.CorePatternCount = 8) and
+    (Plan.Bars[3].GroovePatternIndex = 7), 'Eighth core pin is not playable');
+end;
+
+procedure TestChordReleases(const Rate, Step: Integer; const ShortHold: Integer = 0);
+var
+  Cut, HoldFrames: Integer;
+  Grid, Other: TProposedMusicalGrid;
+  Clip: TAudioClip;
+  Samples: TAudioSamples;
+  I, Mode: Integer;
+  Time, Body, Answer: Double;
+begin
+  HoldFrames := Step;
+  if ShortHold > 0 then HoldFrames := ShortHold;
+  Cut := Step + HoldFrames div 3;
+  Grid := Default(TProposedMusicalGrid);
+  SetLength(Grid.Frames, 4);
+  SetLength(Grid.Known, 4);
+  SetLength(Grid.CellOffsets, 5);
+  for I := 0 to 3 do
+  begin
+    Grid.CellOffsets[I] := I * Step;
+    Grid.Known[I] := True;
+    SetLength(Grid.Frames[I], 2);
+    with Grid.Frames[I][1] do
+    begin
+      if Odd(I) then Action := caHold else Action := caAttack;
+      SetLength(Tones, 2);
+      Tones[0].Pitch := 57;
+      Tones[1].Pitch := 64;
+      Tones[0].Velocity := 96;
+      Tones[1].Velocity := 92;
+    end;
+  end;
+  Grid.CellOffsets[4] := 4 * Step;
+  SetLength(Samples, 8 * Step);
+  for Mode := 0 to 5 do
+  begin
+    for I := 0 to 4 * Step - 1 do
+    begin
+      Time := I / Rate;
+      Body := 0.22 * Sin(2 * Pi * 220 * Time) + 0.16 * Sin(2 * Pi * 330 * Time);
+      Answer := 0;
+      if (I >= Cut) and (I < Step + HoldFrames) then
+      begin
+        Answer := 0.45 * Sin(2 * Pi * 880 * Time);
+        if (Mode in [0, 2, 4, 5]) or ((Mode = 3) and (I < Cut + HoldFrames div 6)) then
+          Body := 0;
+      end;
+      if Mode = 5 then
+      begin
+        Body := Body * 0.1;
+        Answer := Answer * 0.1;
+      end;
+      Samples[2 * I] := Body + Answer;
+      Samples[2 * I + 1] := Answer - Body;
+    end;
+    Grid.Known[1] := Mode <> 2;
+    Grid.CellOffsets[2] := Step + HoldFrames;
+    if Mode = 4 then
+    begin
+      { A tie has no attack to measure after a collapsed step. }
+      Grid.CellOffsets[2] := Step;
+      Grid.Frames[2][1].Action := caHold;
+    end
+    else Grid.Frames[2][1].Action := caAttack;
+    Clip := TAudioClip.Create(Rate, 2, Samples);
+    try
+      MeasureBackingPerformance(Clip, Grid);
+    finally
+      Clip.Free;
+    end;
+    Require(Length(Grid.ChordReleases) = 4, 'Chord release clock');
+    for I := 0 to 3 do
+      if (I = 1) and (Mode in [0, 5]) then
+      begin
+        Require(Grid.ChordReleases[I] = 33, 'Lost chord cutoff under a moving answer');
+        Other := CopyProposedMusicalGrid(Grid);
+        Other.ChordReleases[I] := 0;
+        Require(Grid.ChordReleases[I] = 33, 'Shared release evidence between grids');
+      end
+      else
+        Require(Grid.ChordReleases[I] = 0, 'Cut a sustained chord or crossed a missing step');
+  end;
+end;
+
+procedure TestChordAttack(const Step: Integer);
+const
+  Rate = 48000;
+var
+  Samples: TAudioSamples;
+  Clip: TAudioClip;
+  Grid, CopyGrid: TProposedMusicalGrid;
+  Mode, I, LowStart, HighStart, Reference: Integer;
+  V: Double;
+begin
+  Grid := Default(TProposedMusicalGrid);
+  SetLength(Grid.Frames, 2);
+  SetLength(Grid.Known, 2);
+  SetLength(Grid.CellOffsets, 3);
+  Grid.CellOffsets[1] := Step;
+  Grid.CellOffsets[2] := 2 * Step;
+  SetLength(Grid.Frames[1], 2);
+  SetLength(Grid.Frames[1][1].Tones, 2);
+  SetLength(Samples, Step * 4);
+  Reference := 0;
+  for Mode := 0 to 7 do
+  begin
+    LowStart := Step;
+    HighStart := Step + 1200;
+    if Mode = 1 then
+    begin
+      LowStart := Step + 1200;
+      HighStart := Step;
+    end;
+    if Mode = 2 then HighStart := Step;
+    if Mode = 3 then
+    begin
+      LowStart := 0;
+      HighStart := 0;
+    end;
+    if Mode = 4 then HighStart := Step + 3840;
+    Grid.Known[1] := Mode <> 5;
+    Grid.Frames[1][1].Action := caAttack;
+    if Mode = 6 then Grid.Frames[1][1].Action := caHold;
+    for I := 0 to 2 * Step - 1 do
+    begin
+      V := 0;
+      if I >= LowStart then V := 0.19 * Sin(2 * Pi * 220 * I / Rate);
+      if I >= HighStart then V := V + 0.19 * Sin(2 * Pi * 660 * I / Rate);
+      if Mode = 7 then V := V * 0.5;
+      Samples[2 * I] := V;
+      Samples[2 * I + 1] := -V;
+    end;
+    Clip := TAudioClip.Create(Rate, 2, Samples);
+    try
+      MeasureBackingPerformance(Clip, Grid);
+    finally
+      Clip.Free;
+    end;
+    Require((Length(Grid.ChordAttacks) = 2) and (Grid.ChordAttacks[0].Level = 0),
+      'Chord attack clock or missing step');
+    with Grid.ChordAttacks[1] do
+    begin
+      if Mode = 0 then Reference := Level;
+      if Mode in [3, 5, 6] then Require(Level = 0, 'Invented fresh chord power')
+      else Require(Level > 0, 'Lost a measured chord');
+      case Mode of
+        0, 7: Require(Abs(SpreadMS - 25) <= 5, 'Lost low-first attack');
+        1: Require(Abs(SpreadMS + 25) <= 5, 'Lost high-first attack');
+      else
+        Require(SpreadMS = 0, 'Invented strum on simultaneous, unrelated or missing tones');
+      end;
+      if Mode = 7 then
+        Require(Abs(2 * Level - Reference) <= 2, 'Attack level failed to follow the source');
+    end;
+    CopyGrid := CopyProposedMusicalGrid(Grid);
+    CopyGrid.ChordAttacks[1].Level := 123;
+    Require(Grid.ChordAttacks[1].Level <> 123, 'Shared chord attack buffer');
+  end;
+end;
+
+procedure TestHatEnvelope;
+const
+  Rate = 48000;
+  Step = Rate div 3;
+var
+  Grid, Other: TProposedMusicalGrid;
+  Clip: TAudioClip;
+  Samples: TAudioSamples;
+  I, Seed, Mode: Integer;
+  Time, Envelope, Signal: Double;
+  Expected: THatDecay;
+begin
+  Grid := Default(TProposedMusicalGrid);
+  SetLength(Grid.Frames, 2);
+  SetLength(Grid.Known, 2);
+  SetLength(Grid.Drums, 2);
+  SetLength(Grid.CellOffsets, 3);
+  Grid.CellOffsets[1] := Step;
+  Grid.CellOffsets[2] := 2 * Step;
+  Grid.Known[0] := True;
+  Grid.Drums[0][2] := 60;
+  SetLength(Samples, Step * 4);
+  for Mode := 0 to 10 do
+  begin
+    Seed := 37;
+    Grid.Known[1] := Mode <> 5;
+    Grid.Drums[1][2] := 72;
+    if Mode = 6 then Grid.Drums[1][2] := 0;
+    Grid.Drums[1][1] := 0;
+    if Mode = 7 then Grid.Drums[1][1] := 105;
+    for I := 0 to 2 * Step - 1 do
+    begin
+      Time := (I - Step) / Rate - 0.030;
+      Seed := (Seed * 16807) mod 65521;
+      Envelope := 0;
+      if Time >= 0 then
+        case Mode of
+          1: Envelope := Exp(-Time / 0.018);
+          2: Envelope := 1;
+          3: begin
+            Envelope := Exp(-Time / 0.014);
+            if Time >= 0.080 then Envelope := Envelope + 0.65 * Exp(-(Time - 0.080) / 0.03);
+          end;
+        else
+          Envelope := Exp(-Time / 0.100);
+        end;
+      Signal := (Seed / 65521 - 0.5) * Envelope;
+      if Mode = 4 then
+        Signal := 0.15 * Envelope * (Sin(2 * Pi * 7200 * Time) + Sin(2 * Pi * 11000 * Time));
+      if Mode = 8 then Signal := 0.03 * Signal;
+      if Mode = 9 then Signal := 0;
+      Samples[I * 2] := Signal;
+      Samples[I * 2 + 1] := -Signal;
+    end;
+    if Mode = 10 then Clip := TAudioClip.Create(22050, 2, Samples)
+    else Clip := TAudioClip.Create(Rate, 2, Samples);
+    try
+      Grid.HatDecays := MeasureHatDecays(Clip, Grid);
+    finally
+      Clip.Free;
+    end;
+    Expected := hdUnknown;
+    if Mode in [0, 8] then Expected := hdRinging;
+    if Mode = 1 then Expected := hdShort;
+    Require((Length(Grid.HatDecays) = 2) and (Grid.HatDecays[0] = hdUnknown) and
+      (Grid.HatDecays[1] = Expected), Format('Top-lane decay mode %d got %d',
+      [Mode, Ord(Grid.HatDecays[1])]));
+    Other := CopyProposedMusicalGrid(Grid);
+    Other.HatDecays[1] := hdUnknown;
+    Require(Grid.HatDecays[1] = Expected, 'Hat evidence shared between grids');
+  end;
+end;
+
+procedure TestRepeatedBassChoices;
+var
+  Request: TRhythmBarRequest;
+  Solution: TRhythmBarSolution;
+  I, Holds, Attacks: Integer;
+begin
+  Request := DefaultRhythmBarRequest;
+  Request.HasLearnedGroove := True;
+  Request.Learned.Valid := True;
+  Request.Learned.HasLearnedGroove := True;
+  Request.BarPlan.GroovePatternIndex := 0;
+  Require(not SelectedBassCarry(Request.BarPlan, Request.Learned, 3), 'Unknown pocket offered hold');
+  SetLength(Request.Learned.DrumPatterns, 1);
+  Request.Learned.DrumPatterns[0].HasBassPocket := True;
+  for I := 0 to 7 do Request.Learned.DrumPatterns[0].BassSteps[I] := 104;
+  Request.Learned.DrumPatterns[0].BassSteps[3] := 62;
+  Request.Learned.DrumPatterns[0].BassCarryMask := 8;
+  Request.AllowKick := False;
+  Holds := 0;
+  Attacks := 0;
+  for I := 1 to 24 do
+  begin
+    Request.Seed := I;
+    Solution := SolveWfcRhythmBar(Request);
+    Require(Solution.Solved, 'Optional sustain blocked the bar');
+    Require(Solution.Bass[2] in [rbtRoot, rbtAccent], 'Unmarked attack changed');
+    case Solution.Bass[3] of
+      rbtHold: Inc(Holds);
+      rbtRoot, rbtAccent: Inc(Attacks);
+      else Require(False, 'Repeat became silence');
+    end;
+  end;
+  Require((Holds > 0) and (Attacks > 0), 'Repeated pitch did not offer both choices');
+  Request.Learned.DrumPatterns[0].BassSteps[2] := 0;
+  Require(not SelectedBassCarry(Request.BarPlan, Request.Learned, 3), 'Sustained across silence');
+end;
+
+procedure TestSelectedDrumDynamics;
+var
+  LReq: TRhythmBarRequest;
+begin
+  LReq := DefaultRhythmBarRequest;
+  LReq.HasLearnedGroove := True;
+  LReq.Learned.Valid := True;
+  LReq.Learned.HasLearnedGroove := True;
+  SetLength(LReq.Learned.DrumPatterns, 2);
+  LReq.BarPlan.DrumPhrase := dprPocketA;
+  LReq.BarPlan.GroovePatternIndex := 0;
+  LReq.Learned.DrumStepProb[1, 2] := 0.5;
+  LReq.Learned.DrumStepProb[1, 6] := 0.5;
+  LReq.Learned.DrumStepVel[1, 2] := 100 / 127;
+  LReq.Learned.DrumStepVel[1, 6] := 100 / 127;
+  LReq.Learned.DrumPatterns[0].Steps[1, 2] := 92;
+  LReq.Learned.DrumPatterns[0].Steps[1, 6] := 108;
+  LReq.Learned.DrumPatterns[1].Steps[1, 2] := 108;
+  LReq.Learned.DrumPatterns[1].Steps[1, 6] := 92;
+  Require((SelectedDrumVelocityOffset(LReq, 1, 2) = -8) and
+    (SelectedDrumVelocityOffset(LReq, 1, 6) = 8), 'Rising snare pair');
+  LReq.BarPlan.GroovePatternIndex := 1;
+  Require((SelectedDrumVelocityOffset(LReq, 1, 2) = 8) and
+    (SelectedDrumVelocityOffset(LReq, 1, 6) = -8), 'Falling snare pair at identical step means');
+  LReq.Learned.DrumStepProb[0, 2] := 0.25;
+  LReq.Learned.DrumStepVel[0, 2] := 105 / 127;
+  Require(SelectedDrumVelocityOffset(LReq, 0, 2) = 0, 'No local kick observation');
+  LReq.Learned.DrumPatterns[1].Steps[0, 2] := 64;
+  Require(SelectedDrumVelocityOffset(LReq, 0, 2) = 0, 'Ghost evidence cannot retune a main attack');
+  LReq.Learned.DrumPatterns[1].Steps[0, 2] := 95;
+  Require(SelectedDrumVelocityOffset(LReq, 0, 2) = -10, 'Kick uses its own measured contour');
+  LReq.Learned.DrumStepVel[0, 2] := 0;
+  Require(SelectedDrumVelocityOffset(LReq, 0, 2) = 0, 'Missing aggregate velocity');
+  LReq.KitRestMask := 1 shl 2;
+  Require(SelectedDrumVelocityOffset(LReq, 1, 2) = 0, 'Kit rest');
+  LReq.KitRestMask := 0;
+  LReq.Learned.DrumPatterns[1].SilentSteps := 1 shl 2;
+  Require(SelectedDrumVelocityOffset(LReq, 1, 2) = 0, 'Confirmed silence');
+  LReq.Learned.DrumPatterns[1].SilentSteps := 0;
+  LReq.HasPinnedSteps := True;
+  LReq.PinnedSteps[2] := True;
+  Require(SelectedDrumVelocityOffset(LReq, 1, 2) = 0, 'Step pin');
+  LReq.HasPinnedSteps := False;
+  LReq.BarPlan.Pinned := True;
+  Require(SelectedDrumVelocityOffset(LReq, 1, 2) = 0, 'Bar pin');
+  LReq.BarPlan.Pinned := False;
+  LReq.BarPlan.DrumPhrase := dprFillLight;
+  Require(SelectedDrumVelocityOffset(LReq, 1, 2) = 0, 'Planned fill');
+  LReq.BarPlan.DrumPhrase := dprPocketA;
+  LReq.Learned.DrumPatterns[1].IsFill := True;
+  Require(SelectedDrumVelocityOffset(LReq, 1, 2) = 0, 'Measured fill');
+  LReq.BarPlan.GroovePatternIndex := -1;
+  Require(SelectedDrumVelocityOffset(LReq, 1, 2) = 0, 'Unknown pattern');
+  LReq.BarPlan.GroovePatternIndex := 0;
+  LReq.HasLearnedGroove := False;
+  Require(SelectedDrumVelocityOffset(LReq, 1, 2) = 0, 'Learned groove disabled');
+end;
+
+procedure TestQuietKit;
+var
+  Corpus: TLearnedProductionCorpus;
+  Profile: TAcousticProfile;
+  Plan: TProductionPlan;
+  R: TRhythmBarRequest;
+  Sol, RepeatSol: TRhythmBarSolution;
+  Seen, Skipped, I, S, N: Integer;
+  procedure CheckSilent(const AWhy: String);
+  begin
+    Sol := SolveWfcRhythmBar(R);
+    Require(Sol.Solved and (Sol.KickCount + Sol.SnareMainCount + Sol.SnareGhostCount +
+      Sol.TomCount + Sol.HatCount = 0), AWhy);
+  end;
+begin
+  Corpus := MakeTestCorpusWithPatterns(True);
+  SetLength(Corpus.DrumPatterns, 1);
+  Corpus.DrumPatterns[0].HitCount := 8;
+  Corpus.DrumPatterns[0].SilentSteps := 1 shl 3;
+  Profile := DefaultAcousticProfile;
+  Profile.Valid := True;
+  Profile.DrumPresence01 := 0.13;
+  Plan := SolveWfcProductionPlan(16, Profile, 2026, nil, Corpus);
+  Require(Plan.Solved, 'Quiet production plan');
+  N := 0;
+  for I := 0 to High(Plan.Bars) do
+    with Plan.Bars[I] do
+    begin
+      Require(MeasuredKitOnly = (GroovePatternIndex = 0), 'Wrong quiet pattern eligibility');
+      if MeasuredKitOnly then
+      begin
+        Require(DrumDensityPercent > 0, 'Lost a measured pattern to the global gate');
+        Inc(N);
+      end
+      else Require(DrumDensityPercent = 0, 'Enabled an unmeasured quiet bar');
+    end;
+  Require(N > 0, 'No selected patterns in quiet production plan');
+  Profile.DrumPresence01 := 0.20;
+  Plan := SolveWfcProductionPlan(16, Profile, 2026, nil, Corpus);
+  for I := 0 to High(Plan.Bars) do
+    Require(not Plan.Bars[I].MeasuredKitOnly, 'Changed the normal kit at the threshold');
+
+  R := DefaultRhythmBarRequest;
+  R.HasLearnedGroove := True;
+  R.Learned := Corpus;
+  R.BarPlan.MeasuredKitOnly := True;
+  R.BarPlan.GroovePatternIndex := 0;
+  R.BarPlan.DrumDensityPercent := 55;
+  R.BarPlan.DrumPhrase := dprFillBig;
+  R.SectionEntry := True;
+  R.AllowCrash := True;
+  R.AllowToms := True;
+  R.KitRestMask := 1;
+  Seen := 0;
+  Skipped := 0;
+  for I := 1 to 32 do
+  begin
+    R.Seed := I;
+    Sol := SolveWfcRhythmBar(R);
+    Require(Sol.Solved and (Sol.LimbCollisions = 0) and (Sol.KitRestMask = 9),
+      'Quiet kit ignored a window, invented silence or used fallback');
+    RepeatSol := SolveWfcRhythmBar(R);
+    for S := 0 to 7 do
+    begin
+      Require((Sol.Kick[S] = RepeatSol.Kick[S]) and (Sol.Snare[S] = RepeatSol.Snare[S]) and
+        (Sol.Hat[S] = RepeatSol.Hat[S]), 'Quiet kit replay');
+      Require((Sol.Kick[S] = rktRest) or ((S = 4) and (Sol.Kick[S] = rktSoft)),
+        'Kick displaced or added on a quiet bar');
+      Require((Sol.Snare[S] = rstRest) or ((S in [2, 6]) and (Sol.Snare[S] = rstGhost)),
+        'Fill overrode measured snare');
+      Require((Sol.Hat[S] = rhtRest) or ((S in [2, 4, 6]) and (Sol.Hat[S] = rhtClosed)),
+        'Cymbal overrode measured hat');
+    end;
+    if Sol.Kick[4] = rktRest then Skipped := Skipped or 1 else Seen := Seen or 1;
+    if Sol.Snare[2] = rstRest then Skipped := Skipped or 2 else Seen := Seen or 2;
+    if Sol.Hat[6] = rhtRest then Skipped := Skipped or 4 else Seen := Seen or 4;
+  end;
+  Require((Seen = 7) and (Skipped = 7), 'Quiet strike or rest unreachable');
+  R.AllowKick := False;
+  R.AllowSnare := False;
+  R.AllowHat := False;
+  CheckSilent('Muted quiet kit');
+  R.AllowKick := True;
+  R.AllowSnare := True;
+  R.AllowHat := True;
+  R.BarPlan.GroovePatternIndex := -1;
+  CheckSilent('Substitute pattern leaked in');
+  R.BarPlan.GroovePatternIndex := 0;
+  R.HasLearnedGroove := False;
+  CheckSilent('Disabled groove');
+  R.HasLearnedGroove := True;
+  R.KitRestMask := 255;
+  CheckSilent('Locked kit entrance');
+  WriteLn('PASS quiet percussion, optional local hits, explicit mutes and replay');
+end;
+
+procedure TestLocalSnareCounts;
+var
+  R: TRhythmBarRequest;
+  Sol, Replay: TRhythmBarSolution;
+  S, Seed, Fewest, Most, Hits: Integer;
+begin
+  R := DefaultRhythmBarRequest;
+  R.HasLearnedGroove := True;
+  R.Learned.Valid := True;
+  R.Learned.HasLearnedGroove := True;
+  R.Learned.DrumBarDensity[1] := 2;
+  R.Learned.DrumStepProb[0, 0] := 0.8;
+  R.Learned.DrumStepProb[1, 2] := 0.8;
+  R.Learned.DrumStepProb[1, 6] := 0.8;
+  R.Learned.DrumStepProb[1, 0] := 0.2;
+  R.Learned.DrumStepProb[1, 4] := 0.2;
+  SetLength(R.Learned.DrumPatterns, 2);
+  R.Learned.DrumPatterns[0].Steps[0, 0] := 112;
+  R.Learned.DrumPatterns[1].Steps[0, 0] := 112;
+  R.Learned.DrumPatterns[1].Steps[1, 4] := 92;
+  R.BarPlan.Arc := pakPulse;
+  R.BarPlan.Feel := pfkSteady;
+  R.BarPlan.DrumPhrase := dprPocketA;
+  R.BarPlan.DrumDensityPercent := 100;
+  R.BarPlan.GroovePattern := pgkCore1;
+  R.BarPlan.GroovePatternIndex := 1;
+  Sol := SolveWfcRhythmBar(R);
+  Require(Sol.Solved and (Sol.SnareMainCount = 1),
+    'Single snare proposal became the corpus-wide two attacks');
+  for S := 0 to 3 do R.Learned.DrumPatterns[1].Steps[1, 2*S] := 104;
+  Sol := SolveWfcRhythmBar(R);
+  Require(Sol.Solved and (Sol.AttemptUsed = 0) and (Sol.SnareMainCount = 4) and
+    (Sol.Snare[0] = rstBackbeat), 'Downbeat snare and kick cannot coexist in the learned bar');
+  R.KitRestMask := 1 shl 4;
+  Sol := SolveWfcRhythmBar(R);
+  Require(Sol.Solved and (Sol.SnareMainCount = 3) and (Sol.Snare[4] = rstRest),
+    'An excluded snare attack migrated to another step');
+  R.KitRestMask := 0;
+  R.BarPlan.GroovePattern := pgkCore0;
+  R.BarPlan.GroovePatternIndex := 0;
+  Fewest := 8;
+  Most := 0;
+  for Seed := 1 to 32 do
+  begin
+    R.Seed := Seed;
+    Sol := SolveWfcRhythmBar(R);
+    Replay := SolveWfcRhythmBar(R);
+    Require(Sol.Solved and Replay.Solved and (Sol.SnareMainCount <= 2),
+      'Unknown snare lane exceeded the measured budget');
+    for S := 0 to 7 do
+      Require(Sol.Snare[S] = Replay.Snare[S], 'Unknown snare replay changed');
+    Fewest := Min(Fewest, Sol.SnareMainCount);
+    Most := Max(Most, Sol.SnareMainCount);
+  end;
+  Require((Fewest < 2) and (Most > 0) and (Fewest < Most),
+    'Missing snare evidence forced silence or a fixed beat');
+  R.HasPinnedSteps := True;
+  R.PinnedSteps[3] := True;
+  R.PinnedSnare[3] := rstBackbeat;
+  Sol := SolveWfcRhythmBar(R);
+  Require(Sol.Solved and (Sol.Snare[3] = rstBackbeat), 'A pin must override a missing vote');
+
+  { The corpus and selected bar agree at two positions. The remaining
+    six still carry half as much corpus support. Check the preference
+    across seeds without prescribing which collapse must move a hit. }
+  R.HasPinnedSteps := False;
+  R.BarPlan.GroovePattern := pgkCore1;
+  R.BarPlan.GroovePatternIndex := 1;
+  for S := 0 to 7 do
+  begin
+    R.Learned.DrumPatterns[1].Steps[1, S] := 0;
+    R.Learned.DrumStepProb[1, S] := 0.3;
+  end;
+  R.Learned.DrumStepProb[1, 2] := 0.6;
+  R.Learned.DrumStepProb[1, 6] := 0.6;
+  R.Learned.DrumPatterns[1].Steps[1, 2] := 109;
+  R.Learned.DrumPatterns[1].Steps[1, 6] := 118;
+  Hits := 0;
+  for Seed := 1 to 32 do
+  begin
+    R.Seed := Seed;
+    Sol := SolveWfcRhythmBar(R);
+    Require(Sol.Solved and (Sol.SnareMainCount = 2), 'Agreement changed the budget');
+    for S := 0 to 7 do
+      if (S in [2, 6]) and (Sol.Snare[S] in [rstBackbeat, rstRim]) then Inc(Hits);
+  end;
+  Require((Hits > 48) and (Hits < 64),
+    'Agreed snare steps lost priority or became compulsory: ' + IntToStr(Hits));
+end;
+
+procedure TestSparseCymbalVotes;
+var
+  LReq: TRhythmBarRequest;
+  LSol, Original, Again: TRhythmBarSolution;
+  S, K, Opened: Integer;
+
+  procedure CheckSteps(const AExpected: Byte; const AContext: String);
+  var
+    K: Integer;
+  begin
+    LSol := SolveWfcRhythmBar(LReq);
+    Require(LSol.Solved and (LSol.LimbCollisions = 0), AContext + ' solve');
+    for K := 0 to 7 do
+      Require((LSol.Hat[K] <> rhtRest) = ((AExpected and (1 shl K)) <> 0),
+        Format('%s step %d', [AContext, K]));
+  end;
+
+begin
+  LReq := DefaultRhythmBarRequest;
+  LReq.HasLearnedGroove := True;
+  LReq.Learned.Valid := True;
+  LReq.Learned.HasLearnedGroove := True;
+  LReq.Learned.SourceBarCount := 64;
+  SetLength(LReq.Learned.DrumPatterns, 1);
+  LReq.BarPlan.Arc := pakPulse;
+  LReq.BarPlan.Feel := pfkSteady;
+  LReq.BarPlan.DrumPhrase := dprDrive;
+  LReq.BarPlan.DrumDensityPercent := 100;
+  LReq.BarPlan.GroovePattern := pgkCore0;
+  LReq.BarPlan.GroovePatternIndex := 0;
+  LReq.SectionEntry := True;
+  LReq.Profile.Valid := True;
+  LReq.Profile.CymbalWash01 := 0.8;
+  for S := 0 to 7 do
+    LReq.Learned.DrumStepProb[2, S] := 4 / 64;
+  LReq.Learned.DrumStepProb[2, 2] := 0;
+  LReq.Learned.DrumSuggestions[2, 2] := 1;
+  CheckSteps(0, 'No local strikes');
+  LReq.Graph1DrumVotes[2, 3] := True;
+  CheckSteps(1 shl 3, 'One isolated strike');
+  for S := 2 to 7 do LReq.Graph1DrumVotes[2, S] := True;
+  CheckSteps($F8, 'Burst on measured steps only');
+  LReq.KitRestMask := 1 shl 3;
+  LReq.Learned.DrumPatterns[0].SilentSteps := 1 shl 6;
+  LReq.HasPinnedSteps := True;
+  LReq.PinnedSteps[5] := True;
+  LReq.PinnedHat[5] := rhtRest;
+  LReq.PinnedSteps[1] := True;
+  LReq.PinnedHat[1] := rhtRide;
+  CheckSteps($92, 'Window, confirmed silence and musician pins');
+  Require(LSol.Hat[1] = rhtRide, 'Keep explicit cymbal articulation');
+  LReq.HasPinnedSteps := False;
+  LReq.KitRestMask := 0;
+  LReq.Learned.DrumPatterns[0].SilentSteps := 0;
+  LReq.BarPlan.GroovePatternIndex := -1;
+  LReq.BarPlan.DrumPhrase := dprFillLight;
+  CheckSteps($78, 'Light fill clears final step');
+  LReq.BarPlan.DrumPhrase := dprFillBig;
+  CheckSteps($18, 'Big fill clears last three steps');
+  LReq.BarPlan.DrumPhrase := dprPocketA;
+  LReq.AllowHat := False;
+  CheckSteps(0, 'Muted lane');
+  LReq.AllowHat := True;
+  LReq.BarPlan.DrumDensityPercent := 0;
+  CheckSteps(0, 'Muted bar');
+  LReq.BarPlan.DrumDensityPercent := 100;
+  LReq.BarPlan.Arc := pakDrop;
+  CheckSteps(0, 'Drop');
+  LReq.BarPlan.Arc := pakPulse;
+  for S := 0 to 7 do LReq.Learned.DrumStepProb[2, S] := 0;
+  CheckSteps(0, 'No measured strikes');
+  LReq.BarPlan.Feel := pfkHalfTime;
+  CheckSteps(0, 'No measured strikes at half time');
+  LReq.BarPlan.Feel := pfkDoubleTime;
+  CheckSteps(0, 'No measured strikes at double time');
+
+  { One extra vote at a single position crosses the peak threshold
+    without supporting a two-hit budget on every bar. }
+  LReq.BarPlan.Feel := pfkSteady;
+  LReq.BarPlan.DrumPhrase := dprDrive;
+  LReq.Profile.CymbalWash01 := 0.22;
+  LReq.Learned.SourceBarCount := 67;
+  for S := 0 to 7 do
+  begin
+    LReq.Graph1DrumVotes[2, S] := False;
+    LReq.Learned.DrumStepProb[2, S] := 8 / 67;
+  end;
+  LReq.Learned.DrumStepProb[2, 2] := 6 / 67;
+  LReq.Learned.DrumStepProb[2, 3] := 11 / 67;
+  LReq.Learned.DrumBarDensity[2] := 65 / 67;
+  CheckSteps(0, 'Sparse lane just above the peak threshold');
+  LReq.Graph1DrumVotes[2, 3] := True;
+  CheckSteps(1 shl 3, 'One local stroke above the peak threshold');
+  LReq.Graph1DrumVotes[2, 4] := True;
+  LReq.Graph1DrumVotes[2, 5] := True;
+  CheckSteps($38, 'Preserve local run above the peak threshold');
+
+  LReq.BarPlan.GroovePatternIndex := 0;
+  for S := 0 to 7 do LReq.Graph1DrumVotes[2, S] := False;
+  LReq.Learned.DrumPatterns[0].Steps[2, 5] := 114;
+  LReq.Learned.DrumPatterns[0].Steps[2, 7] := 99;
+  CheckSteps($A0, 'Selected sparse hats survive an empty Graph 1 lane');
+  LReq.Graph1DrumVotes[2, 3] := True;
+  LReq.KitRestMask := $A0;
+  CheckSteps(0, 'A masked pattern cannot be refilled by a competing vote');
+  LReq.KitRestMask := 0;
+  LReq.HasPinnedSteps := True;
+  LReq.PinnedSteps[1] := False;
+  LReq.PinnedSteps[5] := True;
+  LReq.PinnedHat[5] := rhtRest;
+  LReq.PinnedSteps[7] := True;
+  LReq.PinnedHat[7] := rhtOpen;
+  CheckSteps($80, 'Pinned rest and open hat consume the whole pattern');
+  Require(LSol.Hat[7] = rhtOpen, 'Keep the pinned open hat');
+  LReq.PinnedSteps[5] := False;
+  LReq.PinnedSteps[7] := False;
+  LReq.HasPinnedSteps := False;
+  for S := 1 to 16 do
+  begin
+    LReq.Seed := S;
+    LSol := SolveWfcRhythmBar(LReq);
+    Require(LSol.Solved and (LSol.HatCount = 2) and
+      (Ord(LSol.Hat[3] = rhtClosed) + Ord(LSol.Hat[5] = rhtClosed) +
+      Ord(LSol.Hat[7] = rhtClosed) = 2), 'Competing vote added or displaced an unsupported hit');
+  end;
+  LReq.Graph1DrumVotes[2, 3] := False;
+  LReq.KitRestMask := 1 shl 7;
+  CheckSteps($20, 'Protected rest removes one proposed hit');
+  LReq.HasPinnedSteps := True;
+  LReq.PinnedSteps[1] := True;
+  LReq.PinnedHat[1] := rhtRide;
+  LReq.PinnedSteps[5] := False;
+  CheckSteps($22, 'Include the pinned ride in the new budget');
+  LReq.HasPinnedSteps := False;
+  LReq.KitRestMask := 0;
+  LReq.BarPlan.GroovePatternIndex := -1;
+  CheckSteps(0, 'An unselected pattern must not supply a budget');
+
+  { Ambiguity is local to the measured stroke. Geometry, attack counts
+    and the decisions of every other player survive the second solve. }
+  LReq.BarPlan.GroovePatternIndex := 0;
+  Opened := 0;
+  for S := 1 to 32 do
+  begin
+    LReq.Seed := S;
+    LReq.Learned.HatRingProb[7] := 0;
+    LReq.Learned.HatDecayProb[7] := 4 / 67;
+    LReq.Learned.HatDecayProb[5] := 4 / 67;
+    Original := SolveWfcRhythmBar(LReq);
+    Require(Original.OpenHatCount = 0, 'Short-only evidence opened a hat');
+    LReq.Learned.HatRingProb[7] := 2 / 67;
+    CheckSteps($A0, 'Articulate original strikes');
+    Again := SolveWfcRhythmBar(LReq);
+    Require((LSol.Hat[5] = rhtClosed) and (LSol.Hat[7] = Again.Hat[7]) and
+      (LSol.MeasuredOpenMask = Ord(LSol.Hat[7] = rhtOpen) * 128), 'Unstable hat articulation');
+    Inc(Opened, LSol.OpenHatCount);
+    for K := 0 to 7 do
+      Require((Original.Kick[K] = LSol.Kick[K]) and (Original.Snare[K] = LSol.Snare[K]) and
+        (Original.Bass[K] = LSol.Bass[K]), 'Pedal moved a player');
+  end;
+  Require((Opened > 0) and (Opened < 32), 'Ambiguous decays should allow both readings');
+  LReq.Learned.HatRingProb[5] := 4 / 67;
+  LReq.Learned.HatRingProb[7] := 4 / 67;
+  for S := 1 to 16 do
+  begin
+    LReq.Seed := S;
+    CheckSteps($A0, 'Competing sustained strokes');
+    Require(LSol.OpenHatCount <= 1, 'Exceeded open hat quota');
+  end;
+  PopulateRhythmBarPins(LReq, LSol, [False, False, False, False, False, True, False, True]);
+  Again := SolveWfcRhythmBar(LReq);
+  Require(Again.Solved and (LSol.Hat[5] = Again.Hat[5]) and (LSol.Hat[7] = Again.Hat[7]) and
+    (LSol.MeasuredOpenMask = Again.MeasuredOpenMask), 'Lost pinned pedal or performance');
+  LReq.PinnedHat[5] := rhtOpen;
+  LReq.PinnedSteps[7] := False;
+  CheckSteps($A0, 'One pinned open stroke');
+  Require((LSol.Hat[7] = rhtClosed) and (LSol.OpenHatCount = 1), 'Reused a pinned open slot');
+  LReq.HasPinnedSteps := False;
+  LReq.KitRestMask := $A0;
+  CheckSteps(0, 'Sustain cannot create strikes in a rest');
+end;
+
+procedure TestObservedDrop;
+var
+  R: TRhythmBarRequest;
+  A, B: TRhythmBarSolution;
+  S, I, Heard, Rested: Integer;
+begin
+  R := DefaultRhythmBarRequest;
+  R.HasLearnedGroove := True;
+  R.Learned := MakeTestCorpusWithPatterns(False);
+  R.BarPlan.Arc := pakDrop;
+  R.BarPlan.Feel := pfkSteady;
+  R.BarPlan.DrumDensityPercent := 34;
+  R.BarPlan.DrumPhrase := dprFillLight;
+  R.BarPlan.GroovePatternIndex := 2;
+  with R.Learned.DrumPatterns[2] do
+  begin
+    Example.SourceId := '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+    Example.SampleRate := 48000;
+    Example.FirstFrame := 48000;
+    Example.EndFrame := 144000;
+    IsFill := True;
+    KitUnknown := False;
+    SilentSteps := 1 shl 3;
+    for S := 0 to 7 do
+    begin
+      Steps[0, S] := 0;
+      Steps[1, S] := 0;
+      Steps[2, S] := 0;
+    end;
+    Steps[0, 1] := 110;
+    Steps[0, 3] := 108;
+    Steps[1, 4] := 114;
+    Steps[2, 5] := 94;
+    Steps[2, 7] := 107;
+    HitCount := 5;
+  end;
+  R.KitRestMask := 1 shl 7;
+  Heard := 0;
+  Rested := 0;
+  for I := 1 to 32 do
+  begin
+    R.Seed := I;
+    A := SolveWfcRhythmBar(R);
+    B := SolveWfcRhythmBar(R);
+    Require(A.Solved and A.PatternDrop and not A.PatternFill and
+      (A.LimbCollisions = 0), 'Source drop must resolve on the selected bar');
+    for S := 0 to 7 do
+    begin
+      Require((A.Kick[S] = B.Kick[S]) and (A.Snare[S] = B.Snare[S]) and
+        (A.Hat[S] = B.Hat[S]), 'Seeded drop changed across replay');
+      Require(((S = 1) or (A.Kick[S] = rktRest)) and
+        ((S = 4) or (A.Snare[S] = rstRest)) and
+        ((S = 5) or (A.Hat[S] = rhtRest)), 'Drop ignored silence or introduced unsupported hits');
+    end;
+    if A.Snare[4] <> rstRest then Inc(Heard) else Inc(Rested);
+  end;
+  Require((Heard > 0) and (Rested > 0), 'WFC must be able to play or rest on a supported stroke');
+  R.Learned.DrumPatterns[2].IsFill := False;
+  R.BarPlan.DrumPhrase := dprPocketA;
+  R.HasPinnedSteps := True;
+  R.PinnedSteps[2] := True;
+  R.PinnedHat[2] := rhtRide;
+  R.PinnedBass[2] := rbtRoot;
+  A := SolveWfcRhythmBar(R);
+  Require(A.Solved and A.PatternDrop and (A.Hat[2] = rhtRide), 'A manual step takes priority');
+  R.HasPinnedSteps := False;
+  R.KitRestMask := 0;
+  R.Learned.DrumPatterns[2].SilentSteps := 255;
+  A := SolveWfcRhythmBar(R);
+  Require(A.Solved and A.PatternDrop and (A.KickCount + A.SnareMainCount +
+    A.SnareGhostCount + A.TomCount + A.HatCount = 0), 'Observed silence acquired a downbeat');
+  R.Learned.DrumPatterns[2].SilentSteps := 0;
+  R.BarPlan.Feel := pfkBreakdown;
+  A := SolveWfcRhythmBar(R);
+  Require(A.Solved and not A.PatternDrop, 'A breakdown keeps its explicit rest policy');
+  R.BarPlan.Feel := pfkSteady;
+  R.BarPlan.Pinned := True;
+  A := SolveWfcRhythmBar(R);
+  Require(A.Solved and not A.PatternDrop, 'A pinned production bar changed');
+  R.BarPlan.Pinned := False;
+  R.Learned.DrumPatterns[2].KitUnknown := True;
+  A := SolveWfcRhythmBar(R);
+  Require(A.Solved and not A.PatternDrop, 'Pitched-only evidence invented an observed kit');
+  R.Learned.DrumPatterns[2].KitUnknown := False;
+  R.Learned.DrumPatterns[2].Example := Default(TLearnedBarSource);
+  A := SolveWfcRhythmBar(R);
+  Require(A.Solved and not A.PatternDrop and (A.KickCount = 1),
+    'Unobserved bar lost the existing arrangement fallback');
+end;
+
+procedure TestSelectedFill;
+var
+  R: TRhythmBarRequest;
+  A, B: TRhythmBarSolution;
+  I, S: Integer;
+begin
+  R := DefaultRhythmBarRequest;
+  R.HasLearnedGroove := True;
+  R.Learned := MakeTestCorpusWithPatterns(False);
+  R.BarPlan.Arc := pakPulse;
+  R.BarPlan.Feel := pfkSteady;
+  R.BarPlan.DrumDensityPercent := 100;
+  R.BarPlan.GroovePatternIndex := 2;
+  for S := 0 to 7 do R.Learned.DrumPatterns[2].Steps[1, S] := 0;
+  R.Learned.DrumPatterns[2].Steps[1, 4] := 110;
+  R.BarPlan.DrumPhrase := dprFillBig;
+  A := SolveWfcRhythmBar(R);
+  Require(A.Solved and (A.Snare[4] = rstBackbeat) and
+    (A.SnareMainCount + A.TomCount + A.SnareGhostCount = 1),
+    'One measured fill reply acquired a stock turnaround');
+  R.BarPlan.Arc := pakDrop;
+  A := SolveWfcRhythmBar(R);
+  Require(A.Solved and A.PatternFill and (A.SnareMainCount + A.TomCount + A.SnareGhostCount = 0),
+    'A fill must respect a quiet break');
+  R.BarPlan.Arc := pakPulse;
+
+  R.Learned.DrumPatterns[2].Steps[1, 1] := 96;
+  R.Learned.DrumPatterns[2].Steps[1, 5] := 108;
+  R.Learned.DrumPatterns[2].Steps[1, 6] := 102;
+  R.Learned.DrumPatterns[2].Steps[1, 3] := 40;
+  for I := 1 to 16 do
+  begin
+    R.Seed := I;
+    if Odd(I) then R.BarPlan.DrumPhrase := dprFillLight
+    else R.BarPlan.DrumPhrase := dprFillBig;
+    A := SolveWfcRhythmBar(R);
+    B := SolveWfcRhythmBar(R);
+    Require(A.Solved and (A.LimbCollisions = 0) and (A.SnareMainCount + A.TomCount = 4),
+      'Keep the measured main fill attacks');
+    for S := 0 to 7 do
+    begin
+      Require(A.Snare[S] = B.Snare[S], 'Fill replay');
+      case S of
+        1, 4, 5, 6: Require(not (A.Snare[S] in [rstRest, rstGhost]), 'Fill lost an attack');
+        3: Require(A.Snare[S] in [rstRest, rstGhost], 'Ghost became a main stroke');
+      else
+        Require(A.Snare[S] = rstRest, 'Fill gained a stroke');
+      end;
+    end;
+  end;
+  R.Learned.DrumPatterns[2].SilentSteps := 1 shl 1;
+  R.Learned.DrumPatterns[0].SilentSteps := 1 shl 4;
+  R.Learned.DrumPatterns[1].SilentSteps := 1 shl 4;
+  R.KitRestMask := 1 shl 6;
+  R.AllowToms := False;
+  A := SolveWfcRhythmBar(R);
+  Require(A.Solved and (A.Snare[1] = rstRest) and (A.Snare[6] = rstRest) and
+    (A.Snare[4] = rstBackbeat) and (A.Snare[5] = rstBackbeat) and (A.TomCount = 0),
+    'Selected fill must own its silences and respect the kit window');
+  A.Snare[0] := rstBackbeat;
+  A.Snare[4] := rstRest;
+  PopulateRhythmBarPins(R, A, [True, False, False, False, True]);
+  B := SolveWfcRhythmBar(R);
+  Require(B.Solved and (B.Snare[0] = rstBackbeat) and (B.Snare[4] = rstRest) and
+    (B.Snare[5] = rstBackbeat) and (B.SnareMainCount = 2), 'Fill moved a locked strike or rest');
+  R.HasPinnedSteps := False;
+  R.KitRestMask := 0;
+  R.BarPlan.Pinned := True;
+  R.AllowToms := True;
+  A := SolveWfcRhythmBar(R);
+  Require(A.Solved and (A.Snare[7] in [rstTomMid, rstTomFloor]), 'Pinned turnaround lost its ending');
+end;
+
+procedure TestCymbalDecay;
+var
+  R: TRhythmBarRequest;
+  Original, Short, Mixed, Again: TRhythmBarSolution;
+  I, S, Kept: Integer;
+begin
+  R := DefaultRhythmBarRequest;
+  R.HasLearnedGroove := True;
+  R.Learned.Valid := True;
+  R.Learned.HasLearnedGroove := True;
+  R.Learned.SourceBarCount := 64;
+  R.Learned.DrumBarDensity[2] := 4;
+  for S := 0 to 7 do R.Learned.DrumStepProb[2, S] := 0.5;
+  R.BarPlan.Arc := pakPulse;
+  R.BarPlan.Feel := pfkSteady;
+  R.BarPlan.DrumPhrase := dprPocketA;
+  R.BarPlan.DrumDensityPercent := 100;
+  R.SectionEntry := True;
+  R.AllowHat := True;
+  R.AllowCrash := True;
+  Kept := 0;
+  for I := 1 to 32 do
+  begin
+    R.Seed := I;
+    R.Learned.HatDecayProb[0] := 0;
+    R.Learned.HatRingProb[0] := 0;
+    Original := SolveWfcRhythmBar(R);
+    Require(Original.Solved and (Original.Hat[0] = rhtCrash), 'Unmeasured section accent');
+    R.Learned.HatDecayProb[0] := 0.25;
+    Short := SolveWfcRhythmBar(R);
+    Require(Short.Solved and (Short.Hat[0] = rhtClosed) and (Short.CrashCount = 0) and
+      (Short.ShortenedFrom[0] = rhtCrash) and (Short.HatCount = Original.HatCount) and
+      (Pos('hat_decay', Short.GraphShape) > 0),
+      'A short downbeat acquired a section crash');
+    R.Learned.HatRingProb[0] := 0.125;
+    Mixed := SolveWfcRhythmBar(R);
+    Again := SolveWfcRhythmBar(R);
+    Require(Mixed.Solved and (Mixed.Hat[0] in [rhtClosed, rhtCrash]) and
+      (Mixed.Hat[0] = Again.Hat[0]) and (Mixed.ShortenedFrom[0] = Again.ShortenedFrom[0]) and
+      ((Mixed.ShortenedFrom[0] = rhtCrash) = (Mixed.Hat[0] = rhtClosed)), 'Unstable mixed downbeat');
+    if Mixed.Hat[0] = rhtCrash then Inc(Kept);
+    for S := 0 to 7 do
+    begin
+      Require((Original.Kick[S] = Short.Kick[S]) and (Original.Snare[S] = Short.Snare[S]) and
+        (Original.Bass[S] = Short.Bass[S]) and (Original.Bass[S] = Mixed.Bass[S]) and
+        (Original.Kick[S] = Mixed.Kick[S]) and (Original.Snare[S] = Mixed.Snare[S]),
+        'Cymbal decay moved a player');
+      if S > 0 then
+        Require((Original.Hat[S] = Short.Hat[S]) and (Original.Hat[S] = Mixed.Hat[S]),
+          'Downbeat evidence changed another stroke');
+    end;
+  end;
+  Require((Kept > 0) and (Kept < 32), 'Mixed decays need both interpretations');
+  R.Learned.HatRingProb[0] := 0.25;
+  Again := SolveWfcRhythmBar(R);
+  Require(Again.Hat[0] = rhtCrash, 'Keep a ringing accent');
+  PopulateRhythmBarPins(R, Short, [True]);
+  Again := SolveWfcRhythmBar(R);
+  Require(Again.Solved and (Again.Hat[0] = rhtClosed) and (Again.ShortenedFrom[0] = rhtCrash),
+    'Locked short stroke lost its original subdivision');
+  R.HasPinnedSteps := False;
+  R.Learned.HatRingProb[0] := 0;
+  R.Learned.HatDecayProb[0] := 0.75;
+  Again := SolveWfcRhythmBar(R);
+  Require((Again.Hat[0] = rhtCrash) and (Again.ShortenedFrom[0] = rhtRest),
+    'Impossible evidence changed the kit');
+  R.Learned.HatDecayProb[0] := 0.25;
+  PopulateRhythmBarPins(R, Original, [True]);
+  Again := SolveWfcRhythmBar(R);
+  Require(Again.Solved and (Again.Hat[0] = rhtCrash), 'Retain a locked crash');
+  R.HasPinnedSteps := False;
+  R.KitRestMask := 1;
+  Again := SolveWfcRhythmBar(R);
+  Require(Again.Solved and (Again.Hat[0] = rhtRest), 'Decay crossed a wait');
+end;
+
 procedure TestUniversalRhythmSubModesAndMeters;
 var
   LProf: TAcousticProfile;
@@ -546,6 +1845,26 @@ begin
   TestGraph2SevenPassAndPins;
   TestGraph2ToGraph3MultiResolutionLinkage;
   TestGraph4TwoDimensionalRhythmLattice;
+  TestQuietKit;
+  TestLocalSnareCounts;
+  TestChordAttack(14400);
+  TestChordAttack(6000);
+  TestHatEnvelope;
+  TestSparseCymbalVotes;
+  TestSelectedFill;
+  TestObservedDrop;
+  TestCymbalDecay;
+  TestSelectedDrumDynamics;
+  TestChordReleases(12000, 3600);
+  TestChordReleases(44100, 7350);
+  TestChordReleases(48000, 6000);
+  { A wide attack tied into a short cell needs the same bins throughout. }
+  TestChordReleases(48000, 14400, 6000);
+  TestRepeatedBassChoices;
+  TestJointBarSelection;
+  TestWindowGrooveCoverage;
+  TestGrooveAnswersAndFillPins;
+  TestJointPatternCapacity;
   TestUniversalRhythmSubModesAndMeters;
   WriteLn(Format('PASS: pythian.tests.wfc.rhythm (%d checks passed)', [GChecks]));
 end.

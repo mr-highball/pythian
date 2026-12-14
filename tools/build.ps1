@@ -1,29 +1,13 @@
 <#
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 #>
 param(
   [string]$Compiler = 'fpc',
   [switch]$CoreOnly,
+  [switch]$StudioOnly,
   [string]$OutputRoot = $env:PYTHIAN_BUILD_ROOT
 )
 
@@ -55,6 +39,30 @@ function Build-And-Run([string]$Source, [string[]]$CompilerArgs, [string[]]$RunA
 
 Push-Location $projectRoot
 try {
+  if ($StudioOnly -and $CoreOnly) { throw 'Choose either StudioOnly or CoreOnly.' }
+  $adapterArgs = @('-Sa', '-Cr', '-Co', '-Ci', '-gl', '-O2', '-Fusrc',
+    '-Fuadapters/wfc', '-Fuvendor/wfc/src', '-Futools', "-FE$buildRoot")
+  function Build-StudioPrograms {
+    # Production Studio service & worker binaries
+    Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @adapterArgs 'tools/pythian.label.catalog.lpr'
+    if ($LASTEXITCODE -ne 0) { throw 'Studio server compilation failed' }
+    Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @adapterArgs 'tools/pythian.studio.worker.lpr'
+    if ($LASTEXITCODE -ne 0) { throw 'Studio worker compilation failed' }
+  }
+  if ($StudioOnly) {
+    # Use the same native inputs as a full build. One invocation owns one
+    # fresh catalog. Never run a service or write into either deployment slot.
+    $buildRoot = Join-Path $buildRoot ('studio-check-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $buildRoot -ErrorAction Stop | Out-Null
+    $adapterArgs[-1] = "-FE$buildRoot"
+    Build-StudioPrograms
+    Build-And-Run 'tests/pythian.tests.studio.instrumental.lpr' $adapterArgs @((Join-Path $buildRoot 'catalog'))
+    & (Join-Path $PSScriptRoot 'build-label-workbench.ps1') -OutputRoot $buildRoot -VerifyCodec
+    if ($LASTEXITCODE -ne 0) { throw 'Studio browser verification failed' }
+    Write-Output "PYTHIAN_STUDIO_CHECK_COMPLETED: $buildRoot"
+    return
+  }
+
   $coreArgs = @('-Sa', '-Cr', '-Co', '-Ci', '-gl', '-Fusrc', "-FE$buildRoot")
   $coreHeapArgs = $coreArgs + @('-gh')
   $coreToolArgs = $coreHeapArgs + @('-Futools')
@@ -130,27 +138,24 @@ try {
   Build-And-Run 'examples/pythian.example.notes.lpr' $coreArgs @((Join-Path $deliveryRoot 'notes-example'))
   Build-And-Run 'examples/pythian.example.midi.stream.lpr' $coreArgs @((Join-Path $deliveryRoot 'streamed.mid'))
 
-  # Studio core storage/project/job/effect/capture tests (WFC-free)
-  foreach ($studioCore in @('projects', 'paths', 'material', 'library', 'jobs', 'progress', 'effects', 'capture', 'preparation')) {
+  # These Studio consumers do not import the instrumental graph.
+  foreach ($studioCore in @('library', 'progress')) {
     $freshRoot = Join-Path $buildRoot ("studio-$studioCore-" + [Guid]::NewGuid().ToString('N'))
     Build-And-Run "tests/pythian.tests.studio.$studioCore.lpr" $coreToolArgs @($freshRoot)
   }
 
   # ---- 2. WFC Musical Adapters, 3D Lattice & Full Studio Service/Worker ----
   if (-not $CoreOnly) {
-    $adapterArgs = @('-Sa', '-Cr', '-Co', '-Ci', '-gl', '-O2', '-Fusrc',
-      '-Fuadapters/wfc', '-Fuvendor/wfc/src', '-Futools', "-FE$buildRoot")
     $adapterHeapArgs = $adapterArgs + @('-gh')
 
-    # Production Studio service & worker binaries
-    Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @adapterArgs 'tools/pythian.label.catalog.lpr'
-    if ($LASTEXITCODE -ne 0) { throw 'Studio server compilation failed' }
-    Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @adapterArgs 'tools/pythian.studio.worker.lpr'
-    if ($LASTEXITCODE -ne 0) { throw 'Studio worker compilation failed' }
+    Build-StudioPrograms
 
     # 3D Multi-Dimensional WFC Music Lattice + core WFC instrumental suites
     foreach ($wt in @(
       'tests/pythian.tests.wfc.lattice.music.lpr',
+      'tests/pythian.tests.shared.riff.lpr',
+      'tests/pythian.tests.motif.backing.codec.lpr',
+      'tests/pythian.tests.wfc.phrase.lpr',
       'tests/pythian.tests.wfc.music.lpr',
       'tests/pythian.tests.percussion.wfc.lpr',
       'tests/pythian.tests.cell.preferences.lpr',
@@ -174,11 +179,15 @@ try {
     Build-And-Run 'tests/pythian.tests.semantic.style.lpr' $adapterArgs @((Join-Path $buildRoot ('semantic-style-' + [Guid]::NewGuid().ToString('N'))))
     Build-And-Run 'tests/pythian.tests.semantic.blend.lpr' $adapterArgs @((Join-Path $buildRoot ('semantic-blend-' + [Guid]::NewGuid().ToString('N'))))
 
-    # Full Studio end-to-end tests
-    foreach ($st in @('instrumental', 'material.generation', 'sounds', 'playlist', 'clips', 'form', 'reviews')) {
+    # Project and path checks inspect jobs, including WFC output estimates.
+    foreach ($st in @('projects', 'paths', 'instrumental', 'sounds', 'playlist', 'clips', 'form', 'recycle')) {
       $freshRoot = Join-Path $buildRoot ("studio-$st-" + [Guid]::NewGuid().ToString('N'))
       Build-And-Run "tests/pythian.tests.studio.$st.lpr" $adapterHeapArgs @($freshRoot)
     }
+    Build-And-Run 'tests/pythian.tests.studio.collab.lpr' $adapterArgs
+    Build-And-Run 'tests/pythian.tests.studio.mcp.lpr' $adapterArgs
+    Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @adapterArgs 'tools/pythian.studio.mcp.lpr'
+    if ($LASTEXITCODE -ne 0) { throw 'Studio MCP compilation failed' }
 
     # WFC examples
     Build-And-Run 'examples/pythian.example.instrumental.lpr' $adapterArgs @((Join-Path $deliveryRoot 'instrumental.wav'), '16', '731', '120', '0', '--drums')

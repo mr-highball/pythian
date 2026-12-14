@@ -1,8 +1,5 @@
 # Prepared WAV catalog import
 
-[Work record](WORK.md) · [Native catalog task](TODO/DONE/NS-3_labeling_01.md) ·
-[Browser workbench task](TODO/DONE/NS-6_authoring_01.md)
-
 The catalog stores original WAVs, source metadata, separate Pascal proposals,
 explicit operator review events, and a reviewed export packet. A prepared
 inbox or a proposal alone never becomes a reviewed training label.
@@ -226,11 +223,11 @@ resolves from PATH; both matched RTL locations are still required. Generated
 assets remain under ignored `build/label-workbench/`.
 
 Stage and launch **only from the fixed stable/QA slots** using the
-[LAN procedure](LAN-REVIEW-SERVICE.md), including native HTTP QA. The procedure
+LAN procedure, including native HTTP QA. The procedure
 owns local address/root selection, exact-path firewall rules and browser cleanup;
 compiler-output paths are not server-launch paths.
 
-The Pascal [laboratory recovery checks](../tests/pythian.tests.studio.recovery.lpr)
+The Pascal laboratory recovery checks
 exercise the actual optional controls, saved/pending drafts, transport failures,
 explicit generation, late replies and shared progress labels with mocked transport.
 Native jobs and actual browser checks cover cancellation/reconnect separately.
@@ -260,7 +257,7 @@ explicit WFC generation jobs, effects, comparisons, WAV import and experimental
 MIDI playback. The maintained browser build compiles its microphone AudioWorklet
 from Pascal with the same matched RTL, using the module target and a fixed
 `capture-worklet.js` asset. See the [Studio contract](OPERATOR-STUDIO.md) for
-current bounds and the [LAN procedure](LAN-REVIEW-SERVICE.md) for the host-computer
+current bounds and the LAN procedure for the host-computer
 microphone route.
 
 The assistant prepares optional `review-queue.json` in the private catalog root
@@ -288,7 +285,7 @@ window; the operator's answer is saved only through an explicit review event.
 Remove or replace completed prompts in the private queue after checking the
 saved decision. The catalog can be explored without a request, but those
 recordings are not themselves assignments.
-The [editor/queue controls](TODO/DONE/NS-6_authoring_01.md) are accepted;
-[physical LAN and full operator use](TODO/RETIRED/2026-10-29/NS-6_authoring_02.md) remain open.
+The editor/queue controls are accepted;
+physical LAN and full operator use remain open.
 Store a real operator catalog
 outside `build/`; the catalog under `build/label-catalog/` is a test fixture.

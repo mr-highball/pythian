@@ -1,7 +1,6 @@
 # Phanes reference removal audit
 
-[Home](../README.md) · [Inventory](PROVENANCE.md) ·
-[Source dispositions](PRECURSOR-BOUNDARIES.md) · [Work](WORK.md)
+[Home](../README.md) · [Inventory](PROVENANCE.md) · [Source dispositions](PRECURSOR-BOUNDARIES.md)
 
 Completed on 2026-09-14 for Phanes revision
 `21cbefee1de7c41c468751246354f846711e07c8`. WFC remains the pinned companion at
@@ -14,7 +13,7 @@ Completed on 2026-09-14 for Phanes revision
 | Standalone native and WFC consumers | Fresh core ZIP compiles all 52 native units; WFC ZIP compiles those plus 12 adapters. Both run all delivered examples on FPC 3.2.2 and 3.3.1 i386-win32 with identical MIDI/WAV artifacts. All project search paths point inside the extracted packages, which exclude Phanes. |
 | Expanded WAV learning/listening | The external stable pulse consumer admits the recorded source/archive, learns 36 joint tokens and 71 WFC states from 79 intervals, and verifies all 1207932 stereo frames. WAV, JSON and model match previous recorded-music artifacts exactly. Earlier packaged onset audition retains its documented scope. |
 | Latest frame audio/MIDI consumer | External chord MIDI fixture compares complete bytes/plans with actual WFC. Independent voices verifies all preview PCM, all 88 exported note gates and complete full-score MIDI bytes. Stereo WAV, preview, MIDI and JSON all match current checkout artifacts. |
-| Retain notices and provenance | ZIP inspection finds complete applicable MIT notices in every delivered owned unit/example, matching current source, plus the WFC license/revision. Phanes is MIT 2026 mr-highball; its applicable notice remains in derived owned source and the root license. Root and packaged provenance retain source URL and exact revision. |
+| Retain notices and provenance | The 2026-09-14 ZIP contained MIT notices in each unit and example plus the WFC license and revision. The Phanes MIT notice remains in derived source and [NOTICE.md](../NOTICE.md). Root and packaged provenance retain source URL and exact revision. |
 | Preserve final reference-only regression | Immediately before removal, actual Phanes `ExtractSamples` and native tonal selection agree on all 32 existing transposed/mixed-duration fixtures. Captured root/mode pairs now live in the ordinary native tonal fixture, which passes on both compilers without Phanes imports. |
 
 Fresh artifacts are `build/package-complete-core/pythian-source.zip` (59 files)
@@ -46,13 +45,13 @@ remaining Phanes unit references were found. Existing companion/FCL warnings
 remain. No full development-compiler suite was repeated; its current coverage is
 the complete package compilation/examples and focused regression described above.
 
-This gate is narrower than the full project goal. Further synthesis controls,
-WAV musical structure/accuracy, semantic styles and clean Git/CI delivery remain
-tracked in the work record; removing the reference does not mark them complete.
+This gate is narrower than the complete product. Further synthesis controls,
+WAV musical structure and accuracy, semantic styles and clean Git/CI delivery
+remain separate concerns; removing the reference does not complete them.
 
-2026-10-27, Big Boss: subsequent owned-code consolidation moves common WAV and
+2026-10-27: subsequent owned-code consolidation moves common WAV and
 archive field primitives into [pythian.binary](../src/pythian.binary.pas).
 The extracted unit retains the WAV code's complete 2021/2026 MIT notice; the
 original units and precursor records remain intact. This is reuse of Pythian's
 owned implementation, not a new dependency extraction or a reopened removal
-gate. [Its task](TODO/DONE/NS-6_binary-codec_01.md) owns current target/consumer evidence.
+gate. Current target and consumer evidence remains part of that implementation.

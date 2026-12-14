@@ -1,7 +1,6 @@
 # Instrumental musical WFC runtime
 
-[Home](../README.md) · [Goal](GOAL.md) · [Tasks](TODO/README.md) ·
-[Named voices](INDEPENDENT-VOICES.md) · [Instruments](INSTRUMENTS.md)
+[Home](../README.md) · [Named voices](INDEPENDENT-VOICES.md) · [Instruments](INSTRUMENTS.md)
 
 ## What this provides
 
@@ -27,7 +26,7 @@ source clocks, proposal origins and coverage. The host keeps working when the
 page closes. Ordinary recording-based generation supports2seconds–24hours with
 bounded lookahead; actual hour rendering/playback and24hour admission/cancellation
 are accepted. Full24hour rendering is not claimed. Deeper graph inspection and
-sound design retain their linked [tasks](TODO/README.md).
+sound design retain their linked tasks.
 
 ## Public API and ownership
 
@@ -93,7 +92,7 @@ explicit role binding rejects that conflicting choice. Finite capture and a
 bounded stream exercise the same actual typed provider. This API is the shared
 prerequisite. The ordinary Studio free-form planning path now passes the original
 192cell request at unchanged seed/limits after
-[unguided-form integration](TODO/DONE/NS-4_unguided-form_01.md), complete CI547
+unguided-form integration, complete CI547
 and checked fixed-slot deployment. Musical form judgment remains separate.
 
 ## Retain the score while changing sound
@@ -132,7 +131,7 @@ This operation addresses an in-memory finite plan. Durable Studio sound changes
 use the decision journal/replayer below; scoped note changes additionally use the
 [bounded graph editor](ACCEPTED-SESSIONS.md#current-boundary). The optional Lab
 now exposes authored tempo/key, per-part expression and editable affect mappings;
-[graph controls](TODO/DONE/NS-4_graph-controls_01.md) is accepted. Saving feedback
+graph controls is accepted. Saving feedback
 invokes none of these changes.
 
 The new [experimental musical form API](MUSICAL-FORM.md) gives the bounded stream
@@ -217,11 +216,11 @@ numbers, ? for unknown and r for rest. Each entered note is an explicit attack.
 For example, append '--drums' '--motif=60,?,r,62' to a sixteen-cell invocation.
 The sidecar records the actual context model, seed, tokens and conditional groups.
 
-Compile from the repository root with the existing FPC toolchain, choosing
-explicit E-drive unit/executable output folders on this workstation:
+Compile from the repository root with the existing FPC toolchain, choosing an
+ignored unit and executable output directory:
 
 ~~~powershell
-$build = 'E:/CodexWork/pythian/build/instrumental-example'
+$build = Join-Path $PWD 'build/instrumental-example'
 New-Item -ItemType Directory -Force "$build/units" | Out-Null
 fpc -Fusrc -Fuadapters/wfc -Fuvendor/wfc/src "-FU$build/units" "-FE$build" examples/pythian.example.instrumental.lpr
 & "$build/pythian.example.instrumental.exe" "$build/music.wav" 64 731 120 0
@@ -272,7 +271,7 @@ hash/size check; primary per-record checks remain active during consumption.
 
 Journal storage grows with duration and is additional to the WAV disk estimate;
 working memory remains bounded. Native partial files preserve failure evidence.
-This supplies the replay path for [selective Studio follow-ups](TODO/DONE/NS-4_graph-controls_01.md).
+This supplies the replay path for selective Studio follow-ups.
 The optional Change sounds action keeps these decisions; Change notes reconstructs
 bounded graphs from verified models and latent states, then replays its accepted
 candidate. See [Studio](OPERATOR-STUDIO.md) and [accepted sessions](ACCEPTED-SESSIONS.md)
@@ -340,7 +339,7 @@ The automatic Studio consumer uses the existing durable instrumental job with
 a48hour wall-clock limit for playlist generation and explicit progress/cancellation.
 Other training jobs retain their two-hour limit; requested music is at most24hours.
 Rebuild identities and source contributions are now explicit, as described below.
-Coarse [style-vocabulary learning](TODO/DONE/NS-3_style-vocabulary_01.md) is
+Coarse style-vocabulary learning is
 accepted through the real native/Studio consumer. This is not universal
 transcription or complete musical coverage of all traversed time.
 
@@ -414,7 +413,7 @@ This generated JSON artifact shares the existing1MiB local-record bound; larger
 metadata rejects explicitly rather than truncating or silently changing meaning.
 No extra UI setup or automatic retraining is introduced.
 
-Big Boss's native and actual pas2js rebuild checks cover source addition/reorder,
+Native and actual pas2js rebuild checks cover source addition/reorder,
 real index changes, reweighting, removal, Unicode schema edits, unknown/omitted
 boundaries, detached records and cancellation. Saved models still drive actual
 six-part synthesis; changing8:1 to1:8 source influence changes the rendered music.

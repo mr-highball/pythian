@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.phys.rig;
 
@@ -100,6 +83,10 @@ type
     { Bidirectional coupling state }
     FLastBridgeDispU, FLastBridgeDispV: Double;
     FLastFeedbackForceN: Double;
+    FDirectMix, FDirectAlpha: Double;
+    FFuzzTouch, FPickAlpha, FBodyAlpha: Double;
+    FPickPower, FBodyPower: Double;
+    FDirectLow: array[0..3] of Double;
 
     { Anti-aliasing decimation LPF state (when FOversample > 1) }
     FDecimL1, FDecimL2, FDecimR1, FDecimR2: Double;
@@ -112,6 +99,7 @@ type
 
     procedure ActivateGesture(const AEvent: TStringGestureEvent);
     procedure UpdateStringControls(const AStrIdx: Integer);
+    function FuzzTouchGain(const APickupV: Double): Double; inline;
     procedure StepInternal(out ALeft, ARight: Double);
     procedure EmitTelemetrySnapshot;
   public
@@ -131,6 +119,7 @@ type
 
     { Schedule pre-planned physical gestures directly }
     procedure ScheduleGestures(const AGestures: TStringGestureEvents);
+    function PlanFrettedGestures(const ANotes: TMusicalNoteRequests): TStringGestureEvents;
 
     { Run appropriate offline biomechanical performer planner (fretted / bowed /
       hammered) on musical note requests and schedule the resulting gestures! }
@@ -157,7 +146,7 @@ type
 implementation
 
 uses
-  Math;
+  Math, pythian.music.articulation;
 
 function RigSoftClip(const X: Double): Double; inline;
 var
@@ -212,7 +201,8 @@ begin
 
   FBody := TBodyModalBank.Create(FProfile.Body, FSimRate, FSeed + 101);
   if FProfile.Pickup.Enabled then
-    FPickup := TMagneticPickup.Create(FProfile.Pickup, FSimRate, LCount)
+    FPickup := TMagneticPickup.Create(FProfile.Pickup, FSimRate, LCount,
+      PhysicalPedalLoadOhm(FProfile.Amp))
   else
     FPickup := nil;
   if FProfile.Amp.Enabled then
@@ -224,8 +214,27 @@ begin
   else
     FSpeaker := nil;
 
+  { Pick up the bass below the cabinet's useful range in parallel.
+    Only a connected, audible amplifier and mic pair can open this path. }
+  FDirectMix := PhysicalDirectLowMix(FProfile);
+  FDirectAlpha := 1.0 - Exp(-2.0 * Pi * 150.0 / FSimRate);
+
+  { In the high-gain lead rig even a fading string can saturate the
+    three preamp stages. Compare the pickup's last few cycles to its
+    recent sustain. Both time constants run at the simulation rate. }
+  FFuzzTouch := 0;
+  if (FProfile.Kind = pikElectricGuitarFuzz) and (FAmp <> nil) and
+     (FSpeaker <> nil) and (FProfile.Amp.PreampStages >= 3) and
+     (FProfile.Amp.FuzzPedalAmount > 0.002) then
+  begin
+    FFuzzTouch := Min(0.60, 2.0 * FProfile.Amp.FuzzPedalAmount) *
+      Max(0.0, Min(1.0, FProfile.Amp.PickDynamics));
+    FPickAlpha := 1.0 - Exp(-1.0 / (0.005 * FSimRate));
+    FBodyAlpha := 1.0 - Exp(-1.0 / (0.115 * FSimRate));
+  end;
+
   { Anti-aliasing decimation cutoff at 0.43 * OutputRate }
-  FDecimAlpha := 1.0 - Exp(-2.0 * Pi * (FOutputRate * 0.43) / Double(FSimRate));
+  FDecimAlpha := 1.0 - Exp(-2.0 * Pi * (FOutputRate * 0.43) / ToFloat64(FSimRate));
   FTelemetry := nil;
   FTelemetryStrideFrames := FSimRate div 60;
   Reset;
@@ -257,6 +266,10 @@ begin
   FLastBridgeDispU := 0.0;
   FLastBridgeDispV := 0.0;
   FLastFeedbackForceN := 0.0;
+  FPickPower := 0.0;
+  FBodyPower := 0.0;
+  for I := Low(FDirectLow) to High(FDirectLow) do
+    FDirectLow[I] := 0.0;
   FDecimL1 := 0.0; FDecimL2 := 0.0;
   FDecimR1 := 0.0; FDecimR2 := 0.0;
   FNextTelemetryFrame := 0;
@@ -287,7 +300,7 @@ procedure TPhysicalStringRig.SetTelemetryWriter(const AWriter: TPhysicalTelemetr
   const ACaptureHz: Double);
 begin
   FTelemetry := AWriter;
-  FTelemetryStrideFrames := Max(1, Round(Double(FSimRate) / Max(1.0, ACaptureHz)));
+  FTelemetryStrideFrames := Max(1, Round(ToFloat64(FSimRate) / Max(1.0, ACaptureHz)));
   FNextTelemetryFrame := FSimFrame;
   if FTelemetry <> nil then
     FTelemetry.WriteHeader(FProfile, FSimRate);
@@ -325,9 +338,20 @@ begin
   end;
 end;
 
+function TPhysicalStringRig.PlanFrettedGestures(const ANotes: TMusicalNoteRequests): TStringGestureEvents;
+var
+  LPlan: TFrettedPerformerPlanner;
+begin
+  LPlan := TFrettedPerformerPlanner.Create(FProfile, FOutputRate, FSeed);
+  try
+    Result := LPlan.PlanGestures(ANotes);
+  finally
+    LPlan.Free;
+  end;
+end;
+
 procedure TPhysicalStringRig.PlanAndScheduleNotes(const ANotes: TMusicalNoteRequests);
 var
-  LFretPlan: TFrettedPerformerPlanner;
   LBowPlan: TBowedPerformerPlanner;
   LGest: TStringGestureEvents;
   I, LCourseCount, LCIdx: Integer;
@@ -370,12 +394,7 @@ begin
   end
   else
   begin
-    LFretPlan := TFrettedPerformerPlanner.Create(FProfile, FOutputRate, FSeed);
-    try
-      LGest := LFretPlan.PlanGestures(ANotes);
-    finally
-      LFretPlan.Free;
-    end;
+    LGest := PlanFrettedGestures(ANotes);
     ScheduleGestures(LGest);
   end;
 end;
@@ -383,10 +402,30 @@ end;
 procedure TPhysicalStringRig.ActivateGesture(const AEvent: TStringGestureEvent);
 var
   LS, LPartner: Integer;
-  LPos: Double;
+  LPos, LReleasePos: Double;
+  LStrokeSeed: Cardinal;
+  LCarrySlide: Boolean;
 begin
   LS := AEvent.StringIndex;
   if (LS < 0) or (LS >= Length(FStrings)) then Exit;
+
+  { Read the departing hand before replacing the gesture. A decaying tail
+    may still be active long after the player has lifted the finger. }
+  LReleasePos := 0.0;
+  LCarrySlide := False;
+  if (AEvent.Articulation in [saPullOff, saSlideLegato]) and
+     FActiveGestures[LS].Active and (FStrings[LS].StopRatio > 0.0) and
+     (FActiveGestures[LS].Event.Articulation <> saDampRest) and
+     FrettedLegatoGap(ToFloat64(AEvent.StartFrame - FActiveGestures[LS].Event.EndFrame) /
+       ToFloat64(FOutputRate)) then
+  begin
+    if (AEvent.Articulation = saPullOff) and
+       (FActiveGestures[LS].Event.FretIndex > AEvent.FretIndex) then
+      LReleasePos := FStrings[LS].StopRatio;
+    LCarrySlide := (AEvent.Articulation = saSlideLegato) and
+      (AEvent.SlideDurationSec > 0.005) and
+      (Abs(AEvent.SlideFromFret - FActiveGestures[LS].Event.FretIndex) < 0.01);
+  end;
 
   FActiveGestures[LS].Active := True;
   FActiveGestures[LS].Event := AEvent;
@@ -433,6 +472,10 @@ begin
     Exit;
   end;
 
+  { A connected slide moves the stop on a ringing string. Standalone
+    slides still need the initial stroke below. }
+  if LCarrySlide then Exit;
+
   { Plucked / fretted / slapped / hammered-on string excitation }
   LPos := Max(0.06, Min(0.92, 1.0 - AEvent.ExcitePosRatio));
   { Ensure pluck coordinate lies cleanly inside speaking segment ahead of stopped fret! }
@@ -444,12 +487,25 @@ begin
   if AEvent.Articulation = saHammerOn then
     LPos := Max(0.05, Min(0.84, 1.0 - Power(2.0, -AEvent.FretIndex / 12.0) + 0.025));
 
+  { The departing fingertip flicks the newly exposed string at its old stop. }
+  if LReleasePos > 0.0 then
+    LPos := LReleasePos;
+
+  LStrokeSeed := 0;
+  if FProfile.PickClock.ByFrame and (AEvent.Articulation in [saPickDown, saPickUp]) then
+  begin
+    if (FProfile.PickClock.Origin < 0) or (AEvent.StartFrame < 0) or
+       (AEvent.StartFrame > High(Int64) - FProfile.PickClock.Origin) then
+      raise EAudio.Create('Invalid physical pick frame');
+    LStrokeSeed := PhysicalPickSeed(FSeed, FProfile.PickClock.Origin + AEvent.StartFrame,
+      AEvent.MidiNote, LS, AEvent.Articulation);
+  end;
   if AEvent.Articulation = saSlideLegato then
     FPluckers[LS].Trigger(saPickDown, LPos, Max(0.35, AEvent.Velocity01 * 0.65),
       AEvent.PickAngleRad, FStrings[LS].Spec.TensionN)
   else
     FPluckers[LS].Trigger(AEvent.Articulation, LPos, AEvent.Velocity01,
-      AEvent.PickAngleRad, FStrings[LS].Spec.TensionN);
+      AEvent.PickAngleRad, FStrings[LS].Spec.TensionN, LStrokeSeed);
 end;
 
 procedure TPhysicalStringRig.UpdateStringControls(const AStrIdx: Integer);
@@ -466,8 +522,8 @@ begin
     Exit;
   end;
 
-  LElapsedSec := Double(FSimFrame - LG^.StartSimFrame) / Double(FSimRate);
-  LDurSec := Max(0.02, Double(LG^.EndSimFrame - LG^.StartSimFrame) / Double(FSimRate));
+  LElapsedSec := ToFloat64(FSimFrame - LG^.StartSimFrame) / ToFloat64(FSimRate);
+  LDurSec := Max(0.02, ToFloat64(LG^.EndSimFrame - LG^.StartSimFrame) / ToFloat64(FSimRate));
   LFrac := Max(0.0, Min(1.0, LElapsedSec / LDurSec));
 
   { Continuous slide interpolation on SAME string (excites wound-string slide squeaks!) }
@@ -481,7 +537,9 @@ begin
 
   { Physical Kirchhoff tension bend trajectory }
   LBend := LG^.Event.BendSemitones;
-  if Abs(LG^.Event.TargetBendSemitones - LG^.Event.BendSemitones) > 0.01 then
+  if LG^.Event.HasPitchMotion then
+    LBend := MusicPitchOffset(LG^.Event.PitchCents, LFrac)
+  else if Abs(LG^.Event.TargetBendSemitones - LG^.Event.BendSemitones) > 0.01 then
   begin
     if LFrac <= LG^.Event.BendStartFrac then
       LBend := LG^.Event.BendSemitones
@@ -504,7 +562,12 @@ begin
   end;
 
   if FProfile.Fretboard.Fretted then
-    LBend := LBend + LVib { On fretted guitars, vibrato bends tension! }
+  begin
+    { Finger vibrato can release back to the fret. A measured pitch
+      curve has its own signed center and may also go below it. }
+    if LG^.Event.HasPitchMotion then LBend := LBend + LVib
+    else LBend := Max(0.0, LBend + LVib);
+  end
   else if LFret >= 0.3 then
     LFret := Max(0.0, LFret + LVib); { On fretless violin/cello, vibrato rolls fingertip position! }
 
@@ -543,7 +606,7 @@ begin
     begin
       { Guitar/Bass note-off: crisp left-hand mute on damped rests & rapid riffs;
         [v54-SYN-01] smooth natural phrase-final ring-out when ending into open space! }
-      if LG^.Event.Articulation = saDampRest then
+      if (LG^.Event.Articulation = saDampRest) or LG^.Event.MuteAtEnd then
       begin
         LExtraDamp := 0.88;
         if (FSimFrame - LG^.EndSimFrame) > (FSimRate div 4) then
@@ -551,7 +614,7 @@ begin
       end
       else if LG^.Event.PhraseFinal then
       begin
-        LRelSec := Double(FSimFrame - LG^.EndSimFrame) / Double(FSimRate);
+        LRelSec := ToFloat64(FSimFrame - LG^.EndSimFrame) / ToFloat64(FSimRate);
         if LRelSec > 0.16 then
         begin
           if (FPickup <> nil) and (FProfile.Body.CavityVolumeM3 <= 0.0) then
@@ -569,20 +632,20 @@ begin
           end;
         end;
       end
+      else if (FPickup <> nil) and (FProfile.Body.CavityVolumeM3 <= 0.0) then
+      begin
+        { Start releasing on the requested frame. Increase finger contact
+          gradually so a short gap retains some resonance into the next pick. }
+        LRelSec := ToFloat64(FSimFrame - LG^.EndSimFrame) / ToFloat64(FSimRate);
+        LExtraDamp := 0.56 * Min(1.0, LRelSec / 0.080);
+        if LRelSec > 0.75 then
+          LG^.Active := False;
+      end
       else if (FSimFrame - LG^.EndSimFrame) > (FSimRate div 16) then
       begin
-        if (FPickup <> nil) and (FProfile.Body.CavityVolumeM3 <= 0.0) then
-        begin
-          LExtraDamp := 0.56;
-          if (FSimFrame - LG^.EndSimFrame) > ((FSimRate * 3) div 4) then
-            LG^.Active := False;
-        end
-        else
-        begin
-          LExtraDamp := 0.22;
-          if (FSimFrame - LG^.EndSimFrame) > (FSimRate * 2) then
-            LG^.Active := False;
-        end;
+        LExtraDamp := 0.22;
+        if (FSimFrame - LG^.EndSimFrame) > (FSimRate * 2) then
+          LG^.Active := False;
       end;
     end;
   end
@@ -603,7 +666,30 @@ begin
     FBowers[AStrIdx].Step(FStrings[AStrIdx], LBowF, LBowV, LG^.TargetBowBeta);
   end;
 
+  { Bring the pick into contact over the first fifth of its approach.
+    Damping acts on the vibrating string before pickup and amplifier.
+    The following gesture supplies its own fresh excitation. }
+  if (FProfile.PickSeparation > 0.0) and (LG^.Event.PreparePickFrames > 0) and
+     IsPhysicalPickSeparationKind(FProfile.Kind) and (FSimFrame < LG^.EndSimFrame) and
+     (LG^.EndSimFrame - FSimFrame <= Int64(LG^.Event.PreparePickFrames) * FOversample) then
+    LExtraDamp := Min(1.0, 5.0 * (1.0 - (LG^.EndSimFrame - FSimFrame) /
+      (Int64(LG^.Event.PreparePickFrames) * FOversample)));
+
   FStrings[AStrIdx].SetLeftHandState(LFret, LStopF, LBend, LHarm, LPalm, LExtraDamp);
+end;
+
+function TPhysicalStringRig.FuzzTouchGain(const APickupV: Double): Double;
+const
+  { Refer both readings to the same floor so the gain returns to unity
+    in silence. Limit a fresh pick to at most 1.45 times the mic level. }
+  FloorPower = 0.00001;
+var
+  LRatio: Double;
+begin
+  FPickPower := FPickPower + FPickAlpha * (Sqr(APickupV) - FPickPower);
+  FBodyPower := FBodyPower + FBodyAlpha * (FPickPower - FBodyPower);
+  LRatio := Sqrt((FPickPower + FloorPower) / (FBodyPower + FloorPower));
+  Result := 1.0 + FFuzzTouch * (Min(1.75, LRatio) - 1.0);
 end;
 
 procedure TPhysicalStringRig.StepInternal(out ALeft, ARight: Double);
@@ -611,7 +697,7 @@ var
   I, LPartner: Integer;
   LSumBridgeFu, LSumBridgeFv, LStrFu, LStrFv: Double;
   LBodyDispU, LBodyDispV, LBodyMicL, LBodyMicR: Double;
-  LPickupV, LAmpV, LSpkL, LSpkR, LFeedN: Double;
+  LPickupV, LAmpV, LSpkL, LSpkR, LFeedN, LDirect, LTouch: Double;
   LCurOutFrame: Int64;
 begin
   LCurOutFrame := FSimFrame div Int64(FOversample);
@@ -692,6 +778,28 @@ begin
       LFeedN := 0.0;
     end;
     FLastFeedbackForceN := LFeedN;
+    if FFuzzTouch > 0 then
+    begin
+      { Link the two microphones. Leave the force back into the
+        vibrating string, the dry body and the amp circuit alone. }
+      LTouch := FuzzTouchGain(LPickupV);
+      LSpkL := LSpkL * LTouch;
+      LSpkR := LSpkR * LTouch;
+    end;
+    if FDirectMix > 0.0 then
+    begin
+      { Four RC sections keep pick noise and drive on the cabinet path.
+        The direct feed never excites the acoustic feedback loop. }
+      LDirect := LPickupV;
+      for I := Low(FDirectLow) to High(FDirectLow) do
+      begin
+        FDirectLow[I] := FDirectLow[I] + FDirectAlpha * (LDirect - FDirectLow[I]);
+        LDirect := FDirectLow[I];
+      end;
+      LDirect := RigSoftClip(5.0 * LDirect) * FProfile.Amp.MasterLevel;
+      LSpkL := LSpkL + FDirectMix * (LDirect - LSpkL);
+      LSpkR := LSpkR + FDirectMix * (LDirect - LSpkR);
+    end;
     { Blend subtle acoustic body air (significant on hollowbody jazz guitar!) + amplified cabinet }
     ALeft := LSpkL + LBodyMicL;
     ARight := LSpkR + LBodyMicR;
@@ -722,7 +830,7 @@ begin
   if LCount = 0 then Exit;
   LN := FStrings[0].GridCount;
   LFrame := Default(TPhysicalTelemetryFrame);
-  LFrame.TimeSeconds := Double(FSimFrame) / Double(FSimRate);
+  LFrame.TimeSeconds := ToFloat64(FSimFrame) / ToFloat64(FSimRate);
   LFrame.StringCount := LCount;
   LFrame.GridPointsPerString := LN;
   SetLength(LFrame.StringDisplacementU, LCount * LN);

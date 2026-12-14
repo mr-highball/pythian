@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.tools.studio.instrumental.publication;
@@ -64,8 +47,8 @@ begin
     LItem := TJSONObject.Create;
     LQueue.Add('items', TJSONArray.Create([LItem]));
     LItem.Add('id', LId);
-    LItem.Add('task_id', 'NS-6_instrumental-studio_01');
-    if AIsPlaylist then LItem.Strings['task_id'] := 'NS-3_style-vocabulary_01';
+    LItem.Add('task_id', 'instrumental-fit');
+    if AIsPlaylist then LItem.Strings['task_id'] := 'playlist-learning';
     LItem.Add('kind', 'single');
     LItem.Add('question', 'Do these instruments work together as music you want to develop?');
     if AReference <> nil then
@@ -75,7 +58,7 @@ begin
     end;
     if AIsPlaylist and (ARequest.Int64s['duration_ms'] > 30000) then
     begin
-      LItem.Strings['task_id'] := 'NS-6_instrumental-streams_01';
+      LItem.Strings['task_id'] := 'stream-continuity';
       LItem.Strings['question'] := 'Can you hear distracting restarts or gaps in this longer track?';
     end;
     LAssets := TJSONArray.Create;
@@ -135,13 +118,13 @@ begin
     LChoice.Add('values', TJSONArray.Create(['yes', 'no', 'unknown']));
     if AResult.Objects['settings'].Find('form') <> nil then
     begin
-      LItem.Strings['task_id'] := 'NS-5_musical-form_01';
+      LItem.Strings['task_id'] := 'section-flow';
       LItem.Strings['question'] := 'Do the sections and repeated parts work together?';
       LChoice.Strings['id'] := 'section_flow';
     end;
     if AResult.Find('style_source') <> nil then
     begin
-      LItem.Strings['task_id'] := 'NS-5_instrumental-styles_01';
+      LItem.Strings['task_id'] := 'saved-style-fit';
       LItem.Strings['question'] := 'Does this saved style make music you want to keep developing?';
       LChoice.Strings['id'] := 'saved_style_fit';
       LAsset := LAssets.Objects[0];

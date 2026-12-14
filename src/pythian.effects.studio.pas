@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.effects.studio;
 
@@ -839,6 +822,15 @@ begin
     FShimmerActive := True;
 end;
 
+{ Keep this virtual call out of the large bloom processing routine. With
+  checked Win64 builds at -O2, FPC 3.2.2 can dispatch through the instance
+  instead of its method table when the call is made there. }
+procedure ProcessBloomTank(const ATank: TFdnReverbEffect;
+  const ALeft, ARight: Double; out AWetLeft, AWetRight: Double);
+begin
+  ATank.Process(ALeft, ARight, AWetLeft, AWetRight);
+end;
+
 procedure TBloomReverbEffect.Process(const ALeft, ARight: Double;
   out AOutputLeft, AOutputRight: Double);
 var
@@ -970,7 +962,7 @@ begin
   end;
 
   { 4. Run 8-line FDN (atomic internally) and apply ducked bloom envelope }
-  FFdn.Process(LTankInL, LTankInR, LWetL, LWetR);
+  ProcessBloomTank(FFdn, LTankInL, LTankInR, LWetL, LWetR);
 
   LDuckGain := 1.0 - LNextDuckDepth * LNextDuckEnv;
   if FShimmerActive then
@@ -3114,7 +3106,7 @@ begin
   begin
     ProcessBank(FBanks[FPrevBank], LInL, LInR, FFastEnv, FSlowEnv, LRandL, LRandR, FModSin, FModCos,
       LOldL, LOldR);
-    LBlend := (FXfadePos + 1) / Double(FXfadeLen);
+    LBlend := (FXfadePos + 1) / ToFloat64(FXfadeLen);
     LOutL := (1.0 - LBlend) * LOldL + LBlend * LOutL;
     LOutR := (1.0 - LBlend) * LOldR + LBlend * LOutR;
     Inc(FXfadePos);

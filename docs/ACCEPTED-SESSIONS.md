@@ -1,8 +1,6 @@
 # Reopen accepted musical sessions
 
-[Musical controls](MUSICAL-CONTROLS.md) · [Named voices](INDEPENDENT-VOICES.md) ·
-[Instrumental runtime](INSTRUMENTAL.md) ·
-[Restoration task — DONE](TODO/DONE/NS-4_assignment-restore_01.md)
+[Musical controls](MUSICAL-CONTROLS.md) · [Named voices](INDEPENDENT-VOICES.md) · [Instrumental runtime](INSTRUMENTAL.md) · Restoration task — DONE
 
 `TNamedVoiceSession` and `TLearnedLayerSession` expose `CopyAcceptedSnapshot`
 and static `FromAcceptedSnapshot`. These Pascal records retain the actual
@@ -110,7 +108,7 @@ Change notes retains instruments, rendering randomness, source lineage and
 learning receipts. Change sounds retains the accepted notes. Both can be followed
 by further edits. A failed or cancelled child leaves its parent available.
 Before/After and individual-part playback compare actual saved performances.
-The [graph-controls task](TODO/DONE/NS-4_graph-controls_01.md) and its optional
+The graph-controls task and its optional
 authored/affect UI consumer are accepted. These operations do not imply musical
 quality approval or universal edit solvability.
 
@@ -125,8 +123,7 @@ Lead edit with its exact seed and controls. Unselected states and all five other
 PCM stems remain exact. No duration-sized score, new solver, learning or source
 audio scan is introduced. The full source journal still needs its accepted receipt.
 
-The generic assignment operation lives in the separate WFC branch
-[`codex/pythian-accepted-assignments`](https://github.com/mr-highball/wfc/tree/codex/pythian-accepted-assignments),
-commit `b04a9e4e26130c5e00ae0c7100dfc34be99576c4`.
+The generic assignment operation was developed in WFC and is retained by its
+current dependency revision.
 Musical configuration, model text, independent musical validation and session
 ownership remain Pythian adapter responsibilities. Core-only use has no WFC import.

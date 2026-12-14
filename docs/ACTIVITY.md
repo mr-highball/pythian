@@ -1,7 +1,6 @@
 # Acoustic activity and continuity
 
-[Home](../README.md) · [Persisted corpora](CORPUS.md) ·
-[WAV learning](WAV-LEARNING.md) · [Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [Persisted corpora](CORPUS.md) · [WAV learning](WAV-LEARNING.md) · [Provenance](PROVENANCE.md)
 
 ## Activity on an explicit sample grid
 
@@ -179,8 +178,7 @@ source-coordinate measurements, not admitted sustained notes or musical quality.
 Levels also change: raw RMS is 0.0853 versus 0.1337, and peak 0.4388 versus 0.8932;
 the outputs are not loudness matched. Retain that distinction during listening.
 Private reproducible outputs and experiment notes are under
-`build/source-successor-20261013/`; the scoped task is
-[continuity_03](TODO/DONE/NS-5_continuity_03.md), with no additional milestone credit.
+`build/source-successor-20261013/`. The results apply only to source continuity.
 
 ```text
 pythian.archive remix-continuous INPUT.pyac OUTPUT.wav SEED ACOUSTIC_FRAMES SOURCE.wav [SOURCE.wav ...]

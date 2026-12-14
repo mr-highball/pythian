@@ -1,7 +1,6 @@
 # Reusable saved-style performance API
 
-[Home](../README.md) · [Layered style](LAYERED-STYLE.md) ·
-[Named WFC sessions](LAYERS.md) · [Independent voices](INDEPENDENT-VOICES.md)
+[Home](../README.md) · [Layered style](LAYERED-STYLE.md) · [Named WFC sessions](LAYERS.md) · [Independent voices](INDEPENDENT-VOICES.md)
 
 `pythian.wfc.performance` turns a current saved duration style into independently
 controlled key, tempo and performance passes, then captures their result on a

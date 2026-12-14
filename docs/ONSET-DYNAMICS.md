@@ -1,6 +1,6 @@
 # Measured onset dynamics in reusable styles
 
-[Home](../README.md) · [WAV styles](WAVE-STYLE.md) · [Named passes](LAYERS.md#named-sessions-and-selective-regeneration) · [Work](WORK.md)
+[Home](../README.md) · [WAV styles](WAVE-STYLE.md) · [Named passes](LAYERS.md#named-sessions-and-selective-regeneration)
 
 Saved WAV styles can retain measured attack intensity as well as onset presence.
 Actual WFC learns their joint history from independent weighted source samples.

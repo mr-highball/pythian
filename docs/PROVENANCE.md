@@ -1,7 +1,6 @@
 # Extraction provenance
 
-[Home](../README.md) · [Profile and pins](../PROJECT.md#dependencies) ·
-[Architecture](ARCHITECTURE.md) · [Work](WORK.md)
+[Home](../README.md) · [Architecture](ARCHITECTURE.md) · [Notices](../NOTICE.md)
 
 `pythian.beat.wave` extracts the existing native beat operator's analysis,
 localization, event admission and weighting into a reusable core unit. Beat
@@ -15,8 +14,7 @@ The corpus facade and caller-provider codec use it; no host conversion,
 normalization or external Unicode implementation is introduced. Context
 archive/profile scalar fields reuse the existing primary `pythian.binary`.
 Superseded private algorithms are removed, with their original MIT attribution
-retained. Native/pas2js and prior-consumer evidence belongs to
-[metadata reuse](TODO/DONE/NS-6_metadata_01.md).
+retained.
 
 Extensible WAV decoding is new native Pythian code within the existing bounded
 reader. Its subtype identifiers, valid-bit alignment and speaker-mask meanings
@@ -25,9 +23,9 @@ follow Microsoft's
 and [GUID mapping](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/converting-between-format-tags-and-subformat-guids),
 checked 2026-09-15. No external decoder code or platform units are copied.
 
-The root license is MIT, copyright 2026 mr-highball. WFC's applicable copyright
-is 2021 mr-highball; Phanes's is 2026 mr-highball. Adapted files retain complete
-MIT notices and applicable attribution. No source music or application assets
+The [Pythian license](../LICENSE) permits noncommercial research and use
+with attribution. Inherited portions of WFC and Phanes keep their
+[MIT notices](../NOTICE.md). No source music or application assets
 are bundled in the library. The demonstration phrase is authored here. Two
 optional published CC0 recordings were downloaded under ignored build output
 for [WAV learning evidence](WAV-LEARNING.md#published-recording-evidence);
@@ -50,7 +48,7 @@ pulse markers. No source media or external implementation is bundled in the libr
 
 ## Attributed mixture development source
 
-The [part-evaluation task](TODO/DONE/NS-3_parts_01.md) uses one synthetic development
+The part evaluation uses one synthetic development
 group from [BabySlakh, record 4603870](https://zenodo.org/records/4603870), by Ethan
 Manilow, Gordon Wichern, Prem Seetharaman and Jonathan Le Roux, associated with
 *Cutting Music Source Separation Some Slakh* (WASPAA 2019). The source is
@@ -113,13 +111,12 @@ no additional source media or saved format is introduced.
 <a id="optional-native-observation-adapter"></a>
 ## Historical external-runtime observation adapter
 
-[NS-3_validation_02](TODO/DONE/NS-3_validation_02.md) previously selected a Win64 CPU
+An earlier validation study selected a Win64 CPU
 observation adapter as a bounded route from the private model study to a
 maintained native consumer. Controlled/recorded fidelity, performance, memory
 and representative cancellation checks passed, including one continuous hour.
-A subsequent progress snapshot race was repaired. The user has since required
-Pascal-only inference without this runtime; the task was reopened, then
-accepted through the owned Pascal replacement. These former identities,
+A subsequent progress snapshot race was repaired. Pythian subsequently replaced
+this runtime with its own Pascal inference code. These former identities,
 notices and results are historical provenance, not
 the current backend strategy or a Pascal-only qualification. See the
 [historical qualification](NATIVE-INFERENCE.md#qualification--2026-09-21).
@@ -673,7 +670,7 @@ corpus learner; neither its solver nor a precursor learner is copied. Pulse
 remixes contain attributed recording slices. The controlled smoke uses the
 existing native percussion WAV, with no new external assets.
 
-The initial revisions are recorded in the [project profile](../PROJECT.md).
+The [source inventory](../packaging/PROVENANCE.md) records the initial revisions.
 
 The [independent-voice consumer](INDEPENDENT-VOICES.md) uses the actual WFC
 training bundle, training-document learner, separate voice graph and stream.

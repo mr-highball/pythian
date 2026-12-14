@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program PythianV62UniversalLearnerTests;
 
@@ -74,15 +57,16 @@ begin
   LSeed := $62C0DE;
   for I := 0 to LFrames - 1 do
   begin
-    T := Double(I) / Double(CSr);
+    T := ToFloat64(I) / ToFloat64(CSr);
     { True 84 BPM (1.4 Hz beat = 5.6 Hz 16th groove with sinusoidal envelope modulation
       so 16th energy lives at 5.6 Hz without fake 11.2 Hz sawtooth harmonics!) }
     LBeatPhase16 := Frac(T * (84.0 / 60.0) * 4.0);
     LEnv16 := 0.52 + 0.48 * Power(0.5 + 0.5 * Cos(2.0 * Pi * LBeatPhase16), 2.0);
     LEnvKick := Exp(-Frac(T * (84.0 / 60.0)) * 16.0);
     LEnvSnare := Exp(-Frac(T * (84.0 / 60.0) * 0.5 + 0.5) * 20.0);
-    LSeed := LSeed * 1664525 + 1013904223;
-    LNoise := (Double(Integer(LSeed shr 16) and $FFFF) / 32768.0 - 1.0);
+    { The fixture uses a 32-bit generator even with range checks enabled. }
+    LSeed := Cardinal((QWord(LSeed) * 1664525 + 1013904223) and $FFFFFFFF);
+    LNoise := (ToFloat64(Integer(LSeed shr 16) and $FFFF) / 32768.0 - 1.0);
     { Heavy saturated fuzz guitar wall (continuous floor, crisp 16th chug + high-band snare crack) }
     LGtr := Tanh((Sin(2.0 * Pi * 174.61 * T) + 0.65 * Sin(2.0 * Pi * 261.63 * T) +
                   0.45 * Sin(2.0 * Pi * 349.23 * T) + 0.14 * LNoise) * 5.2 * LEnv16);

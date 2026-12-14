@@ -1,14 +1,12 @@
 # Synthesis quality: accepted scope and remaining review
 
-[Home](../README.md) · [Milestones](history/MILESTONES-2026-10-29.md#fund-quality) ·
-[Capability map](FUNDAMENTALS.md) · [Instruments](INSTRUMENTS.md) ·
-[Sources](SOURCES.md) · [Modulation](MODULATION.md)
+[Home](../README.md) · [Capability map](FUNDAMENTALS.md) · [Instruments](INSTRUMENTS.md) · [Sources](SOURCES.md) · [Modulation](MODULATION.md)
 
 The current evidence verifies numerical behavior, scoped bandwidth and bounded
 rendering on stable/development Win32 and stable Win64. The declared
-[source/articulation](TODO/DONE/NS-2_synthesis-quality_01.md),
-[processing/routing](TODO/DONE/NS-2_synthesis-quality_02.md) and
-[combined interaction](TODO/DONE/NS-2_synthesis-quality_03.md) examples have
+source/articulation,
+processing/routing and
+combined interaction examples have
 bounded listener acceptance. These results do not establish instrument realism,
 general genre learning or device deadlines.
 This page consolidates the existing fundamentals outcome; it adds no percentage
@@ -21,7 +19,7 @@ allocation and does not replace the separate recorded-style acceptance gates.
 | Instrument export | Explicit common gain and overload rejection before accepted outputs change | [FUND-EXPORT](INSTRUMENTS.md#measured-envelope-and-layer-checkpoint--2026-09-19). Floating headroom and low-level PCM saturation remain distinct from the consumer's rejection policy. |
 | Sample loops and controls | Smooth authored stereo loop; one-octave pitch ramp with cutoff/pan/gain motion; 8/16/48-kHz output; early and later release | [Analytic transition and paired bandwidth evidence](SOURCES.md#sample-loop-and-automation-quality-checkpoint--2026-09-19). Discontinuous recorded loop endpoints and arbitrary fast automation are outside this result. |
 | Streamed FM/PM conversion | 4-kHz carrier / 6-kHz modulator, FM deviation 10 kHz or PM index 3; native versus fourfold rendering and bounded downsampling | [Bessel/filter and folded-component evidence](MODULATION.md#streamed-fmpm-bandwidth-checkpoint--2026-09-19). Selected coherent bins, not a universal oversampling factor or all modulation settings. |
-| Spectral trajectories | Bounded adjacent-bank interpolation, raw phase or normalized magnitude shape, source-bound saved blends and independent envelopes | [Source references](SOURCES.md#spectral-trajectory-checkpoint) and [saved-provider controls](WAVE-STYLE.md#saved-spectral-trajectories) pass on three targets. Recorded changing-pitch admission and listening remain open under [WAV-03-TIMBRE](history/MILESTONES-2026-10-29.md#wav-03-timbre). |
+| Spectral trajectories | Bounded adjacent-bank interpolation, raw phase or normalized magnitude shape, source-bound saved blends and independent envelopes | [Source references](SOURCES.md#spectral-trajectory-checkpoint) and [saved-provider controls](WAVE-STYLE.md#saved-spectral-trajectories) pass on three targets. Recorded changing-pitch admission and listening remain open under WAV-03-TIMBRE. |
 
 All these paths have generated auditions and explicit limits. Read-size replay
 and cross-target WAV identity are checked only for the workloads recorded in
@@ -130,7 +128,7 @@ sample-identical streamed renders already bind those frame placements; the
 does not demonstrate an unexpected timing defect. It is a broad whole-passage
 impression, not a timestamped verdict on attacks, releases, joins, balance,
 spectral motion or the final tail. Separate source-family and processing
-listening remains open, with no quality-task credit.
+listening remains open.
 
 ### Combined interaction coverage review — 2026-09-23
 
@@ -142,11 +140,11 @@ Their local WAV hashes were rechecked against the identities below.
 | --- | --- |
 | Simultaneous source families, automation, tempo change, bus return and final tail | Full 11-second `build/automation-work/win64/block-257.wav`, SHA-256 `7c0c5a40979a39301ce4dc842d0caabd193dd120c6a474857404dd3505472022`; four families and four buses, with beat spacing changing at 3.2 s and release/effect tail after the last onset at 6.325 s. The 1/257/4096-frame scheduled and direct renders are sample-identical under the checked plan. |
 | Sustained layered voices, overlap, saved sound edits and intact musical timing | Full `build/saved-trajectory-win64/measured.wav`, SHA-256 `cba63b4fd6678d7406994e83efe16e8acf7e819726bb8cce0746fad2b7555ab6`, plus `timbre-edit.wav`, SHA-256 `37eba7675e627c4ee25154a6acfaa3687f7cf3c57f9418447c0f6888f4c32de1`, and `envelope-edit.wav`, SHA-256 `34ca2f3c667f12d955ee00723f810eb88abda77124bd9550c2a99fed1ebbac4f`. The 88-note plan includes 1920-tick chord holds, reaches 12 overlapping voices and replays exactly across 127/2048-frame reads; its melody edits retain bass/chord stems and MIDI. |
-| Processing/routing transitions and release history | The [finite processing matrix](#ns-2-synthesis-quality-02-matrix) includes dry/processed repeats, modulated delay, reverb, bus mute/return and a zero-fed effect tail, with fixed native levels. These cases can isolate an audible defect found in the combined mix. |
+| Processing/routing transitions and release history | The [finite processing matrix](#finite-processing-matrix) includes dry/processed repeats, modulated delay, reverb, bus mute/return and a zero-fed effect tail, with fixed native levels. These cases can isolate an audible defect found in the combined mix. |
 | Listener-copy relation to original synthesis | `build/listener-preview-20260923/combined-11s-gain3.wav`, SHA-256 `02f158afa8ee2af3418237c37daf2d4be97ef5b96a676aadef6dcbfc3f47b913`, is a 44.1-kHz conversion of the native 11-second mix with uniform 3× gain. The [30-second paired preview](#thirty-second-listener-preview--2026-09-20), SHA-256 `9952e5fd009689dd766473796a273bfb096cbc85fd7887b2d9f625560155a6ec`, joins two 15-second excerpts with common 12× gain and 10-ms cut-edge fades. Neither gain nor fade is an original synthesis change or an independently approved source family. |
 
-At this checkpoint, the artifact and scope review met the first criterion of
-[NS-2_synthesis-quality_03](TODO/DONE/NS-2_synthesis-quality_03.md). The later
+At this checkpoint, the artifact and scope review met the first listening
+criterion. The later
 listener observation identifies the intended tempo change and a music-like
 whole-passage impression; it does not judge attacks, holds, joins, balance,
 spectral motion or tails. The separate source-family and processing matrices,
@@ -198,8 +196,7 @@ also checks each exported MIDI gate against its planned span endpoints. This
 MIDI check belongs to that 88-note plan; the separate 40-note workload has no
 MIDI artifact. Fresh checked logs and outputs are ignored under
 `build/quality-plan-20260923/`. This closes the numerical timing, duration,
-headroom and work-bound criterion of
-[NS-2_synthesis-quality_03](TODO/DONE/NS-2_synthesis-quality_03.md); it does not
+headroom and work-bound criterion; it does not
 establish audible quality, family verdicts or a device deadline.
 
 ## Thirty-second listener preview — 2026-09-20
@@ -225,15 +222,15 @@ measured performance at 0–15 seconds and its timbre edit at 15–30 seconds;
 it does not distinguish individual attacks, releases or source families, or
 establish that no defect is audible. The wider audition suite below remains
 necessary for those verdicts. Link any later heard defect and timestamp to
-FUND-QUALITY and the corresponding source/control contract. No task credit
-follows from this single observation. The later targeted review and union
+FUND-QUALITY and the corresponding source/control contract. No broader quality
+claim follows from this single observation. The later targeted review and union
 acceptance are recorded below.
 
 ## FUND-QUALITY bounded acceptance — 2026-09-23
 
-The [source/articulation](TODO/DONE/NS-2_synthesis-quality_01.md),
-[processing/routing](TODO/DONE/NS-2_synthesis-quality_02.md) and
-[combined interaction](TODO/DONE/NS-2_synthesis-quality_03.md) tasks form one
+The source/articulation,
+processing/routing and
+combined interaction tasks form one
 accepted fundamentals quality scope. The user reviewed the entire 11-second
 `build/listener-preview-20260923/combined-11s-gain3.wav` (SHA-256
 `02f158afa8ee2af3418237c37daf2d4be97ef5b96a676aadef6dcbfc3f47b913`)
@@ -307,7 +304,7 @@ adds `build/saved-trajectory-win64/measured.wav`, `timbre-edit.wav` and
 Review spectral motion, attacks and level balance in the paired outputs. Numeric
 stem/MIDI isolation is verified; no listening verdict is inferred from it.
 
-### Finite listening matrix — NS-2_synthesis-quality_01
+### Finite listening matrix
 
 The following existing artifacts form the finite listening packet. They are
 generated artifacts under ignored `build/`; paths and hashes identify the local
@@ -349,7 +346,7 @@ intermediate or arbitrary keys, velocities, rates, loop points or edits.
 No source/articulation defect was demonstrated in the reviewed examples, so
 there is no before/after source repair. The favorable verdict does not certify
 realistic instruments, absence of every click or alias, or universal release
-quality. The [bounded source acceptance](TODO/DONE/NS-2_synthesis-quality_01.md)
+quality. The bounded source acceptance
 keeps those limits explicit.
 
 ### First isolated-source listening copy — 2026-09-23
@@ -374,7 +371,7 @@ in the finite matrix above. The user subsequently described this complete
 6.72-second copy as **smooth**. That is a positive, source-bound impression for
 profile 1 at 48 kHz; no individual note time, pitch accuracy, aliasing,
 short/long gate or sample-loop judgment was supplied. The remaining family
-matrix and any final operating-range acceptance stay open, with no task credit.
+matrix and any final operating-range acceptance stay open.
 
 ### Measured-profile range listening packet — 2026-09-23
 
@@ -405,8 +402,8 @@ noise and ending checks. The 16/44.1-kHz static/glide and 22.05-kHz envelope fil
 retain numerical and native artifact evidence but have no separate listener
 verdict.
 
-<a id="ns-2-synthesis-quality-02-matrix"></a>
-### Finite processing and routing matrix — NS-2_synthesis-quality_02
+<a id="finite-processing-matrix"></a>
+### Finite processing and routing matrix
 
 This matrix reuses existing rendered files; it creates no new comparison
 renders. Keep the encoded level and order as supplied: do not peak-normalize or
@@ -460,8 +457,7 @@ better and good overall, including its 4.5–7.5-second FM/PM portion. This give
 the supported FM/PM sound an audible positive example without turning the
 high-carrier stress file into a pleasant musical audition.
 
-This is the accepted finite processing/routing coverage packet for
-[NS-2_synthesis-quality_02](TODO/DONE/NS-2_synthesis-quality_02.md). Relevant limits
+This is the validated finite processing and routing coverage packet. Relevant limits
 are attached to each comparison: single-setting FM/PM bandwidth, authored smooth
 sample loop, preset native levels, documented filter/dynamics settings, explicit
 tail lengths, and one declared bus topology. No level correction is allowed to
@@ -476,7 +472,7 @@ component documents. The high-carrier folded band is not perceptually approved.
 
 Review audible attacks, releases, joins, roughness and level balance on these
 declared paths. Record the exact artifact and transition if a defect is heard,
-then link it to [FUND-QUALITY](history/MILESTONES-2026-10-29.md#fund-quality) and its affected consumer.
+then link it to FUND-QUALITY and its affected consumer.
 Numerical agreement does not replace this observation, and subjective preference
 alone should not silently expand the engineering contract. The broad 11-second
 review does not approve the individual processing cases in this set.
@@ -484,6 +480,6 @@ review does not approve the individual processing cases in this set.
 The bounded fundamentals quality union is accepted under the
 [capability/failure and workload contract](FUNDAMENTALS.md#contract-review).
 Independent context, phrase and corpus
-work remains ready in the [execution order](history/MILESTONES-2026-10-29.md#execution-order-and-blocking-links).
+work remains ready in the execution order.
 If the declared coverage proves insufficient, revise that outcome's scope
 explicitly rather than adding isolated feature counts or compatibility formats.

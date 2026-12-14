@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program phys_rigs_checks;
 
@@ -88,8 +71,8 @@ begin
   end;
   if LFrames > 0 then
   begin
-    Result := Sqrt(LSumSq / Double(LFrames));
-    AZeroCrossHz := (Double(LZC) * 0.5 * Double(CRate)) / Double(LFrames);
+    Result := Sqrt(LSumSq / ToFloat64(LFrames));
+    AZeroCrossHz := (ToFloat64(LZC) * 0.5 * ToFloat64(CRate)) / ToFloat64(LFrames);
   end
   else
   begin
@@ -149,6 +132,130 @@ begin
   AArr[LIdx].ChordGroupId := AChordId;
   AArr[LIdx].StrumStepFrames := 0;
   Result := LIdx;
+end;
+
+procedure TestCabinetRadiation;
+
+  procedure CheckAxis(const AKind: TPhysicalInstrumentKind; const ARate: Integer;
+    const AOnAxis: Boolean);
+  var
+    LProfile: TPhysicalRigProfile;
+    LSpec: TSpeakerSpec;
+    LCutoff, LPower, LReference, LRatio: Double;
+
+    function MeasurePower: Double;
+    var
+      LCabinet: TPhysicalSpeakerCabinet;
+      I: Integer;
+      LLeft, LRight, LFeedback: Double;
+    begin
+      Result := 0.0;
+      LCabinet := TPhysicalSpeakerCabinet.Create(LSpec, ARate);
+      try
+        for I := 0 to ARate div 10 - 1 do
+        begin
+          LCabinet.ProcessSample(0.1 * Sin(2.0 * Pi * LCutoff * I / ARate),
+            LLeft, LRight, LFeedback);
+          if I >= ARate div 20 then
+            Result := Result + Sqr(LLeft);
+        end;
+      finally
+        LCabinet.Free;
+      end;
+    end;
+
+  begin
+    LProfile := DefaultPhysicalRigProfile(AKind);
+    LSpec := LProfile.Speaker;
+    LSpec.MicStereoWidth := 0.0;
+    LSpec.MotorNonlinearity := 0.0;
+    LSpec.MicOnAxisMix := Ord(AOnAxis);
+    LSpec.MicOffAxisMix := Ord(not AOnAxis);
+    if AOnAxis then
+      LCutoff := LSpec.CabinetCutoffHz * 1.12
+    else
+      LCutoff := LSpec.CabinetCutoffHz * 0.82;
+    LPower := MeasurePower;
+    { Compare the same driver and mic with the cutoff raised to the 0.4 Fs
+      limit. Cancel that reference filter's small residual attenuation. }
+    LSpec.CabinetCutoffHz := ARate;
+    LReference := MeasurePower;
+    LRatio := Sqr(Sin(Pi * LCutoff / ARate) / Sin(Pi * 0.40));
+    LReference := LReference * Power(1.0 + (Power(2.0, 1.0 / 3.0) - 1.0) * LRatio, 3);
+    LRatio := LPower / Max(1e-12, LReference);
+    Check(Abs(LRatio - 0.5) < 0.01,
+      Format('Cabinet %.1f Hz at %d Hz should pass half power, got %.4f',
+        [LCutoff, ARate, LRatio]));
+  end;
+
+var
+  LRate: Integer;
+begin
+  LRate := 48000;
+  while LRate <= 192000 do
+  begin
+    CheckAxis(pikElectricGuitarClean, LRate, True);
+    CheckAxis(pikElectricGuitarFuzz, LRate, False);
+    CheckAxis(pikElectricGuitarCrunch, LRate, True);
+    CheckAxis(pikElectricBassPicked, LRate, False);
+    LRate := LRate * 2;
+  end;
+end;
+
+procedure TestCabinetMicMix;
+var
+  LProfile: TPhysicalRigProfile;
+  LSpec: TSpeakerSpec;
+  LMono, LWide, LMuted: TPhysicalSpeakerCabinet;
+  LInput, LM, LS, LLeft, LRight, LFeed, LWideFeed, LMuteFeed: Double;
+  LMidPower, LSidePower, LMutedPeak, LWidthError, LWidthChange: Double;
+  LMonoLeft, LMonoRight: Double;
+  I: Integer;
+begin
+  LProfile := DefaultPhysicalRigProfile(pikElectricGuitarFuzz);
+  LSpec := LProfile.Speaker;
+  LMono := nil;
+  LWide := nil;
+  LMuted := nil;
+  try
+    LSpec.MicStereoWidth := 0.0;
+    LMono := TPhysicalSpeakerCabinet.Create(LSpec, CRate);
+    LSpec.MicStereoWidth := 1.0;
+    LWide := TPhysicalSpeakerCabinet.Create(LSpec, CRate);
+    LSpec.MicOnAxisMix := 0.0;
+    LSpec.MicOffAxisMix := 0.0;
+    LMuted := TPhysicalSpeakerCabinet.Create(LSpec, CRate);
+    LMidPower := 0.0;
+    LSidePower := 0.0;
+    LWidthError := 0.0;
+    LWidthChange := 0.0;
+    LMutedPeak := 0.0;
+    for I := 0 to CRate div 10 - 1 do
+    begin
+      { D5 has a half-period close to the stereo decorrelation delay. }
+      LInput := 0.2 * Sin(2.0 * Pi * MidiNoteToHz(74) * I / CRate);
+      LMono.ProcessSample(LInput, LMonoLeft, LMonoRight, LFeed);
+      LWide.ProcessSample(LInput, LLeft, LRight, LWideFeed);
+      LM := 0.5 * (LLeft + LRight);
+      LS := 0.5 * (LLeft - LRight);
+      LMidPower := LMidPower + Sqr(LM);
+      LSidePower := LSidePower + Sqr(LS);
+      LWidthChange := LWidthChange + Sqr(LLeft - LMonoLeft);
+      LWidthError := Max(LWidthError, Abs(LM - 0.5 * (LMonoLeft + LMonoRight)));
+      LWidthError := Max(LWidthError, Abs(LWideFeed - LFeed));
+      LMuted.ProcessSample(LInput, LLeft, LRight, LMuteFeed);
+      LMutedPeak := Max(LMutedPeak, Max(Abs(LLeft), Abs(LRight)));
+    end;
+    Check((LMidPower > 1e-6) and (LSidePower < LMidPower * 0.25),
+      'The direct cabinet tone survives mono playback at full stereo width');
+    Check((LWidthChange > 1e-8) and (LWidthError < 1e-10),
+      'Stereo width changes the sides while preserving mono and acoustic return');
+    Check(LMutedPeak = 0.0, 'Muted cabinet mics cannot leak into the stereo difference');
+  finally
+    LMuted.Free;
+    LWide.Free;
+    LMono.Free;
+  end;
 end;
 
 procedure TestElectricGuitarAndBass;
@@ -501,7 +608,7 @@ procedure TestPickupHarmonicTuning;
     for S := 0 to LSteps - 1 do
     begin
       LFreq := AF0 + S * AStep;
-      LOmega := 2.0 * Pi * LFreq / Double(CRate);
+      LOmega := 2.0 * Pi * LFreq / ToFloat64(CRate);
       LCosS := Cos(LOmega); LSinS := Sin(LOmega);
       LCR := 1.0; LSR := 0.0; LRe := 0.0; LIm := 0.0;
       for I := 0 to N - 1 do
@@ -561,11 +668,167 @@ procedure TestPickupHarmonicTuning;
     Check(LCents < 12.0, Format('%s H%d stays within 12 cents (no Stratitis/SAV drift; got %.1fc)',
       [ALabel, AHarm, LCents]));
   end;
+
+  procedure CheckBendTravel;
+  var
+    LProfile: TPhysicalRigProfile;
+    LRig: TPhysicalStringRig;
+    LNotes: TStringGestureEvents;
+    LSamples: TAudioSamples;
+    I: Integer;
+
+    procedure CheckPitch(const AStart, AEnd: Double; const AMidiNote: Integer);
+    var
+      LMeasured: Double;
+      LTarget: Double;
+    begin
+      LMeasured := PeakHzInBand(LSamples, AStart, AEnd, 180.0, 235.0, 0.25);
+      LTarget := MidiNoteToHz(AMidiNote);
+      Check(Abs(1200.0 * Log2(LMeasured / LTarget)) < 15.0,
+        Format('Bend at %.2fs measured %.2f Hz, expected %.2f Hz',
+          [AStart, LMeasured, LTarget]));
+    end;
+
+    procedure CheckVibratoCycle(const APeakTime: Double);
+    var
+      LPeak: Double;
+      LReleased: Double;
+      LTravel: Double;
+    begin
+      LPeak := PeakHzInBand(LSamples, APeakTime - 0.03, APeakTime + 0.03,
+        180.0, 215.0, 0.125);
+      LReleased := PeakHzInBand(LSamples, APeakTime + 0.07, APeakTime + 0.13,
+        180.0, 215.0, 0.125);
+      LTravel := 1200.0 * Log2(LPeak / LReleased);
+      Check((LTravel > 12.0) and (LTravel < 24.0),
+        Format('18-cent vibrato at %.2fs moved %.2f cents', [APeakTime, LTravel]));
+      Check(Abs(1200.0 * Log2(LReleased / MidiNoteToHz(55))) < 12.0,
+        'Releasing a fretted bend returns to the unbent pitch');
+    end;
+
+    procedure CheckOffset(const ATime, ACents: Double);
+    var
+      LMeasured, LOffset: Double;
+    begin
+      LMeasured := PeakHzInBand(LSamples, ATime - 0.04, ATime + 0.04,
+        180.0, 215.0, 0.125);
+      LOffset := 1200.0 * Log2(LMeasured / MidiNoteToHz(55));
+      Check(Abs(LOffset - ACents) < 12.0,
+        Format('Pitch offset at %.2fs was %.2f cents, expected %.2f',
+          [ATime, LOffset, ACents]));
+    end;
+
+  begin
+    { Four picks on the D string. Bend up, release a pre-bend, play
+      ordinary finger vibrato, then cross both sides of a measured G. }
+    LProfile := DefaultPhysicalRigProfile(pikElectricGuitarFuzz, pqtDraft);
+    LProfile.Amp.Enabled := False;
+    LProfile.Speaker.Enabled := False;
+    SetLength(LNotes, 4);
+    for I := 0 to High(LNotes) do
+    begin
+      LNotes[I] := Default(TStringGestureEvent);
+      LNotes[I].StartFrame := I * CRate;
+      LNotes[I].EndFrame := (I + 1) * CRate;
+      LNotes[I].StringIndex := 2;
+      LNotes[I].MidiNote := 55;
+      LNotes[I].FretIndex := 5.0;
+      LNotes[I].SlideFromFret := -1.0;
+      LNotes[I].Articulation := saPickDown;
+      LNotes[I].Velocity01 := 0.65;
+      LNotes[I].ExcitePosRatio := 0.19;
+      LNotes[I].PickAngleRad := 0.33;
+      LNotes[I].BendStartFrac := 0.20;
+      LNotes[I].BendPeakFrac := 0.40;
+    end;
+    LNotes[0].TargetBendSemitones := 2.0;
+    LNotes[1].BendSemitones := 2.0;
+    LNotes[2].VibratoDepthCents := 18.0;
+    LNotes[2].VibratoRateHz := 5.0;
+    LNotes[2].VibratoDelaySec := 0.10;
+    LNotes[3].HasPitchMotion := True;
+    LNotes[3].PitchCents[0] := -35;
+    LNotes[3].PitchCents[1] := -35;
+    LNotes[3].PitchCents[3] := 35;
+    LNotes[3].PitchCents[4] := 35;
+    LRig := TPhysicalStringRig.Create(LProfile, CRate, 12345);
+    try
+      LRig.ScheduleGestures(LNotes);
+      LRig.RenderFrames(4 * CRate, LSamples);
+    finally
+      LRig.Free;
+    end;
+    CheckPitch(0.04, 0.18, 55);
+    CheckPitch(0.45, 0.60, 57);
+    CheckPitch(0.75, 0.94, 57);
+    CheckPitch(1.04, 1.18, 57);
+    CheckPitch(1.45, 1.65, 55);
+    CheckVibratoCycle(2.35);
+    CheckVibratoCycle(2.75);
+    CheckOffset(3.20, -35);
+    CheckOffset(3.50, 0);
+    CheckOffset(3.80, 35);
+  end;
+
+  procedure CheckFretReturn;
+  const
+    COnsets: array[0..3] of Double = (0.0, 0.25, 0.50, 1.55);
+  var
+    LProfile: TPhysicalRigProfile;
+    LRig: TPhysicalStringRig;
+    LNotes: TStringGestureEvents;
+    LSamples: TAudioSamples;
+    I: Integer;
+    LMeasured: Double;
+    LExpected: Double;
+  begin
+    { On the same G string, return to C after an open note, then again
+      after an 800 ms rest that fully releases the fretting hand. }
+    LProfile := DefaultPhysicalRigProfile(pikElectricGuitarFuzz, pqtDraft);
+    LProfile.Amp.Enabled := False;
+    LProfile.Speaker.Enabled := False;
+    SetLength(LNotes, Length(COnsets));
+    for I := 0 to High(LNotes) do
+    begin
+      LNotes[I] := Default(TStringGestureEvent);
+      LNotes[I].StartFrame := Round(COnsets[I] * CRate);
+      LNotes[I].EndFrame := LNotes[I].StartFrame + CRate div 4;
+      LNotes[I].StringIndex := 3;
+      LNotes[I].MidiNote := 60;
+      LNotes[I].FretIndex := 5.0;
+      LNotes[I].SlideFromFret := -1.0;
+      LNotes[I].Articulation := saPickDown;
+      LNotes[I].Velocity01 := 0.66;
+      LNotes[I].ExcitePosRatio := 0.19;
+      LNotes[I].PickAngleRad := 0.34;
+    end;
+    LNotes[1].MidiNote := 55;
+    LNotes[1].FretIndex := 0.0;
+    LRig := TPhysicalStringRig.Create(LProfile, CRate, 12345);
+    try
+      LRig.ScheduleGestures(LNotes);
+      LRig.RenderFrames(LNotes[High(LNotes)].EndFrame, LSamples);
+    finally
+      LRig.Free;
+    end;
+    for I := 0 to High(LNotes) do
+    begin
+      { Include both open and fretted fundamentals in the search. }
+      LMeasured := PeakHzInBand(LSamples, COnsets[I] + 0.05, COnsets[I] + 0.21,
+        180.0, 290.0, 0.25);
+      LExpected := MidiNoteToHz(LNotes[I].MidiNote);
+      Check(Abs(1200.0 * Log2(LMeasured / LExpected)) < 18.0,
+        Format('G string at %.2fs measured %.2f Hz, expected %.2f Hz',
+          [COnsets[I], LMeasured, LExpected]));
+    end;
+  end;
 begin
   { Guard against Stratitis magnetic pull, decoupled SAV psi drift, and fretted FD dispersion }
   CheckFrettedPickupNote('Bb3(G-f3)', 3, 3.0, 58, 0.66, 4);
   CheckFrettedPickupNote('Eb4(B-f4)', 4, 4.0, 63, 0.63, 7);
   CheckFrettedPickupNote('Bb4(e-f6)', 5, 6.0, 70, 0.94, 2);
+  CheckBendTravel;
+  CheckFretReturn;
 end;
 
 begin
@@ -578,6 +841,8 @@ begin
     TestBowedAndSectionAndPiano
   else
   begin
+    TestCabinetRadiation;
+    TestCabinetMicMix;
     TestElectricGuitarAndBass;
     TestPickupHarmonicTuning;
     TestAcousticWorldAndSympatheticCoupling;

@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian_tests_mix_recipe;
 
@@ -38,6 +21,31 @@ begin
   begin
     raise Exception.Create(AMessage);
   end;
+end;
+
+procedure CheckStemLevels;
+var
+  LSource, LStem, LMaster: array[0..5] of Single;
+  LRejected: Boolean;
+  I: Integer;
+begin
+  for I := 0 to 5 do
+  begin
+    LSource[I] := (I + 1) / 8;
+    LStem[I] := 0.125;
+    LMaster[I] := -0.0625;
+  end;
+  AccumulateStemBlocks(LSource, LStem, LMaster, [0, 2], [2, 1], [0.5, 1.0], 2, 0.5, 0.25);
+  for I := 0 to 5 do
+  begin
+    if I < 4 then Check(LStem[I] = 0.125 + LSource[I] * 0.25, 'Initial physical block gain')
+    else Check(LStem[I] = 0.125 + LSource[I] * 0.5, 'New physical block gain');
+    Check(LMaster[I] = -0.0625 + (LStem[I] - 0.125) * 0.25, 'Physical master delta');
+  end;
+  LRejected := False;
+  try AccumulateStemBlocks(LSource, LStem, LMaster, [0], [4], [1.0], 1, 1, 1)
+  except on EAudio do LRejected := True end;
+  Check(LRejected, 'Cannot read past a physical stem');
 end;
 
 procedure CheckEffects;
@@ -79,6 +87,12 @@ begin
       begin
         LRecipe.Parts[0].Effects[0].Settings.Values[J] := -12;
       end
+      { Adaptive timbre defaults to a transparent alignment. Give the wet
+        graph an audible formant adjustment before comparing with bypass. }
+      else if (LKind = ceAdaptiveTimbre) and (LDefinition.Parameters[J].Key = 'alignment') then
+        LRecipe.Parts[0].Effects[0].Settings.Values[J] := 0.75
+      else if (LKind = ceAdaptiveTimbre) and (LDefinition.Parameters[J].Key = 'formant1_db') then
+        LRecipe.Parts[0].Effects[0].Settings.Values[J] := 4
       else if LDefinition.Parameters[J].Key = 'pan' then
       begin
         LRecipe.Parts[0].Effects[0].Settings.Values[J] := -0.5;
@@ -205,6 +219,7 @@ end;
 
 begin
   CheckEffects;
+  CheckStemLevels;
   CheckPartPan;
   CheckFailure;
   WriteLn('Mix recipe checks=', GChecks, '; all catalog effects, isolated stems, balance and dry bypass');

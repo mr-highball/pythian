@@ -1,4 +1,11 @@
 (*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0 AND MIT
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+The MIT notice below applies only to inherited portions.
+*)
+(*
 MIT License
 
 Copyright (c) 2021 mr-highball
@@ -40,7 +47,7 @@ uses
   sequences. History crosses storage batches and resets only at declared
   segments. Positive segment multiplicity exactly repeats that segment's state,
   start and end evidence. Existing companion state/sample/Integer limits apply.
-  Reader and palette are borrowed and remain caller-owned. Big Boss: a call-scoped
+  Reader and palette are borrowed and remain caller-owned. a call-scoped
   optional observer covers preparation, nested journal reads and the companion's
   existing model builder. No partial model is returned on callback failure. }
 function LearnJournalAcousticModel(const AReader: TJournalTrainingReader;

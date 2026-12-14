@@ -1,7 +1,6 @@
 # Continuing learned audio sequences
 
-[Home](../README.md) · [Joint models](JOINT-ARCHIVE.md) ·
-[Activity and continuity](ACTIVITY.md) · [Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [Joint models](JOINT-ARCHIVE.md) · [Activity and continuity](ACTIVITY.md) · [Provenance](PROVENANCE.md)
 
 For generated duration plans and edits that preserve committed native audio,
 see the accepted [duration/stream adapter](DURATION-STREAMS.md).
@@ -190,4 +189,3 @@ Logs: `build/sequence-stream-validation.log`,
 `shared-stream-replay.log`, `shared-stream-rejection.log`,
 `shared-stream-late-rejection.log`,
 `shared-stream-inspect.json` and `saved-stream-regression.log`.
-Compiler/target and full-build status are in the [work record](WORK.md).

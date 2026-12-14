@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian.tests.v56.multigraph;
 
@@ -129,8 +112,10 @@ var
   LWeightSum: Double;
 begin
   WriteLn('=== 1. Stage A: Universal Segmentation, Layer 0 Archetypes & JSON Round-Trip ===');
-  AssertTrue(Pos('v8', MusicalProposalPolicy) > 0, 'MusicalProposalPolicy bumped to v8 (invalidates stale 3-note caches)');
-  AssertTrue(Pos('v14', AcousticProfilePolicy) > 0, 'AcousticProfilePolicy bumped to v14 (invalidates stale sidechain caches)');
+  AssertTrue(MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v18',
+    'Measured attack boundaries invalidate stale proposal caches');
+  AssertTrue(AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v16',
+    'AcousticProfilePolicy invalidates stale band and drum estimates');
 
   LWarmProf := DefaultAcousticProfile;
   LWarmProf.Valid := True;
@@ -312,9 +297,9 @@ begin
     LRmsDry := 0.0; LRmsPump := 0.0;
     for I := 0 to N - 1 do
     begin
-      LHarmS := 0.35 * Sin(2.0 * Pi * 330.0 * Double(I) / 48000.0);
+      LHarmS := 0.35 * Sin(2.0 * Pi * 330.0 * ToFloat64(I) / 48000.0);
       if I < 960 then
-        LKickS := 0.85 * Exp(-Double(I) / 360.0) * Sin(2.0 * Pi * 60.0 * Double(I) / 48000.0)
+        LKickS := 0.85 * Exp(-ToFloat64(I) / 360.0) * Sin(2.0 * Pi * 60.0 * ToFloat64(I) / 48000.0)
       else
         LKickS := 0.0;
 
@@ -423,8 +408,9 @@ var
   LParsed: TJSONData;
   LOutText: String;
 begin
-  WriteLn('=== 4. Phase II: MCP v57.0.0 (63 Tools) & UTF-8 Arrow Round-Trip ===');
-  AssertTrue(StudioMcpServerVersion = '57.0.0', 'StudioMcpServerVersion = 57.0.0');
+  WriteLn('=== 4. Phase II: MCP ', StudioMcpServerVersion, ' & UTF-8 Arrow Round-Trip ===');
+  AssertTrue(StrToIntDef(Copy(StudioMcpServerVersion, 1, Pos('.', StudioMcpServerVersion) - 1), 0) >= 57,
+    'Studio MCP must support the v57 tool surface');
 
   LTools := BuildStudioMcpToolsList;
   try

@@ -1,24 +1,7 @@
-# MIT License
-#
 # Copyright (c) 2026 mr-highball
-#
-# Permission is hereby granted, free of charge, to any person obtaining a copy
-# of this software and associated documentation files (the "Software"), to deal
-# in the Software without restriction, including without limitation the rights
-# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-# copies of the Software, and to permit persons to whom the Software is
-# furnished to do so, subject to the following conditions:
-#
-# The above copyright notice and this permission notice shall be included in all
-# copies or substantial portions of the Software.
-#
-# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-# SOFTWARE.
+# SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+# Pythian - noncommercial research and use with attribution.
+# Commercial use requires written permission. See LICENSE and NOTICE.md.
 [CmdletBinding()]
 param(
   [Parameter(Mandatory=$true)][string] $NativeCompiler,
@@ -28,7 +11,8 @@ param(
   [string[]] $NativeTargetArguments = @(),
   [string] $Node = 'node',
   [string] $OutputRoot = $env:PYTHIAN_BUILD_ROOT,
-  [switch] $IncludeWfc
+  [switch] $IncludeWfc,
+  [string] $JsonSource
 )
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent $PSScriptRoot
@@ -44,6 +28,18 @@ if (-not (Test-Path -LiteralPath $RtlJavascript -PathType Leaf) -or
     -not (Test-Path -LiteralPath (Join-Path $RtlSource 'sysutils.pas') -PathType Leaf)) {
   throw 'Supply the RTL sources and JavaScript matching the verified pas2js compiler.'
 }
+$jsPackages = @()
+if ($IncludeWfc) {
+  # The recording blueprint uses the JSON unit shipped with pas2js.
+  if ([string]::IsNullOrWhiteSpace($JsonSource)) {
+    $packages = Split-Path -Parent (Split-Path -Parent ([IO.Path]::GetFullPath($RtlSource).TrimEnd('\','/')))
+    $JsonSource = Join-Path $packages 'fcl-json/src'
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $JsonSource 'fpjson.pp') -PathType Leaf)) {
+    throw 'Supply the matching pas2js fcl-json source directory with -JsonSource.'
+  }
+  $jsPackages += "-Fu$JsonSource"
+}
 $targetOs = (& $nativePath @NativeTargetArguments '-iTO' | Out-String).Trim()
 if ($LASTEXITCODE -ne 0) { throw 'Native target probe failed' }
 $suffix = if ($targetOs -in @('win32','win64')) { '.exe' } else { '' }
@@ -51,7 +47,8 @@ $units = Join-Path $output 'units'
 New-Item -ItemType Directory -Force -Path $units | Out-Null
 $fixtures = @('pythian.tests.render.progress', 'pythian.tests.synthesis.portable',
   'pythian.tests.time.portable', 'pythian.tests.music.stream', 'pythian.tests.music.form',
-  'pythian.tests.instrument.recipe', 'pythian.tests.mix.recipe')
+  'pythian.tests.instrument.recipe', 'pythian.tests.mix.recipe', 'pythian.tests.phys.portable',
+  'pythian.tests.music.pairs')
 if ($IncludeWfc) { $fixtures += @('pythian.tests.instrumental.stream',
   'pythian.tests.instrumental.decisions', 'pythian.tests.instrumental.passage',
   'pythian.tests.instrumental.edit.stream',
@@ -81,7 +78,7 @@ foreach ($program in $fixtures) {
   if ($LASTEXITCODE -ne 0) { throw "Native checks failed: $program (see $output)" }
   $script = Join-Path $output "$program.js"
   & $compilerPath '-B' '-Tnodejs' '-Mdelphi' '-Jc' "-Ji$RtlJavascript" `
-    @fixtureArguments "-Fu$RtlSource" "-Fu$(Join-Path $repository 'src')" "-o$script" $source `
+    @fixtureArguments @jsPackages "-Fu$RtlSource" "-Fu$(Join-Path $repository 'src')" "-o$script" $source `
     *> (Join-Path $output "$program.pas2js-build.log")
   if ($LASTEXITCODE -ne 0) { throw "pas2js compilation failed: $program (see $output)" }
   # Test-host startup only. All synthesis, timing and comparisons are Pascal.

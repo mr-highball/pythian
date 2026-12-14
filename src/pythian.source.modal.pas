@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.source.modal;
 
@@ -367,7 +350,7 @@ begin
       LPan := 0.0
     else
     begin
-      LPan := (Double(I) / Double(Max(1, LCount - 1))) * FSettings.StereoSpread;
+      LPan := (ToFloat64(I) / ToFloat64(Max(1, LCount - 1))) * FSettings.StereoSpread;
       if (I mod 2) = 1 then
         LPan := -LPan;
     end;
@@ -438,8 +421,8 @@ begin
   LNoise := 0.0;
   if FFrameAge < FStrikeFrames then
   begin
-    LStrikePos := FFrameAge / Double(FStrikeFrames);
-    LImpulse := (0.5 - 0.5 * Cos(2.0 * Pi * LStrikePos)) * (2.6 / Double(FStrikeFrames));
+    LStrikePos := FFrameAge / ToFloat64(FStrikeFrames);
+    LImpulse := (0.5 - 0.5 * Cos(2.0 * Pi * LStrikePos)) * (2.6 / ToFloat64(FStrikeFrames));
     if FSettings.StrikeNoise > 0.0 then
     begin
       FNoiseLp := FNoiseLp + FNoiseLpAlpha * (ModalNextNoise(FNoiseState) - FNoiseLp);

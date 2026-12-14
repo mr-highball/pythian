@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 program pythian.tests.instrument.fingerprint;
@@ -31,6 +14,7 @@ uses
   SysUtils,
   Math,
   pythian.audio,
+  pythian.envelope,
   pythian.synth,
   pythian.instrument.recipe,
   pythian.instrument.catalog,
@@ -45,6 +29,45 @@ begin
   Inc(GChecks);
   if not ACondition then
     raise Exception.Create('FAIL: ' + AMessage);
+end;
+
+procedure CheckEnvelopeFit;
+var
+  LReference: TTimbreVector;
+  LObserved: TTimbreVector;
+  LBase: TAdsr;
+  LFit: TAdsr;
+begin
+  LBase.AttackSeconds := 0.14;
+  LBase.DecaySeconds := 0.40;
+  LBase.SustainLevel := 0.72;
+  LBase.ReleaseSeconds := 0.45;
+  LReference := DefaultTimbreVector;
+  LReference.Valid := True;
+  LReference.EnergyRms := 0.04;
+  LReference.AttackSharp01 := 0.25;
+  LReference.SustainRatio01 := 1.0;
+  LObserved := LReference;
+  Check(not FitInstrumentEnvelope(LObserved, LReference, LBase, LFit) and
+    (LFit.SustainLevel = LBase.SustainLevel), 'Matched sustain must stay intact');
+  LObserved.AttackSharp01 := 0.5;
+  Check(not FitInstrumentEnvelope(LObserved, LReference, LBase, LFit),
+    'Fast attack alone must not remove sustain');
+  LObserved.SustainRatio01 := 0.6;
+  Check(FitInstrumentEnvelope(LObserved, LReference, LBase, LFit) and
+    (Abs(LFit.AttackSeconds - 0.105) < 1e-7) and (Abs(LFit.DecaySeconds - 0.24) < 1e-7) and
+    (Abs(LFit.SustainLevel - 0.432) < 1e-7) and (Abs(LFit.ReleaseSeconds - 0.27) < 1e-7),
+    'Match rise and relative retention on a measured attack');
+  LObserved.SustainRatio01 := 0;
+  Check(FitInstrumentEnvelope(LObserved, LReference, LBase, LFit) and
+    (LFit.SustainLevel = LBase.SustainLevel * 0.5), 'One weak body must not silence a chord');
+  LObserved.AttackSharp01 := LReference.AttackSharp01;
+  Check(not FitInstrumentEnvelope(LObserved, LReference, LBase, LFit),
+    'Weaker body without a quicker rise must keep the original envelope');
+  LObserved.AttackSharp01 := 0.9;
+  LObserved.EnergyRms := 0;
+  Check(not FitInstrumentEnvelope(LObserved, LReference, LBase, LFit),
+    'No evidence in a silent band');
 end;
 
 procedure RunChecks;
@@ -67,7 +90,7 @@ var
   LSec, LEnv: Double;
 begin
   LFps := BuiltInInstrumentFingerprints;
-  Check(Length(LFps) = 105, 'Fingerprints should cover all 105 built-in catalog instruments');
+  Check(Length(LFps) = Length(BuiltInInstrumentRecipes), 'Fingerprints must cover every catalog instrument');
 
   LTop1Hits := 0;
   LTotalRoleTests := 0;
@@ -91,7 +114,7 @@ begin
     end;
   end;
   Check(LTop1Hits = LTotalRoleTests,
-    Format('Expected 100%% self-retrieval across all 105 instruments (%d/%d)', [LTop1Hits, LTotalRoleTests]));
+    Format('Expected 100%% self-retrieval across all catalog instruments (%d/%d)', [LTop1Hits, LTotalRoleTests]));
 
   { Determinism check: re-measuring didgeridoo and cowbell produces identical vector }
   LRe := MeasureInstrumentRecipeFingerprint(FindInstrumentRecipe(BuiltInInstrumentRecipes, 'didgeridoo'));
@@ -140,7 +163,7 @@ begin
   SetLength(LTwoBand, FingerprintSampleRate * 2);
   for I := 0 to High(LTwoBand) do
   begin
-    LSec := Double(I) / Double(FingerprintSampleRate);
+    LSec := ToFloat64(I) / ToFloat64(FingerprintSampleRate);
     LEnv := Exp(-Frac(LSec * 3.0) * 18.0);
     LTwoBand[I] := 0.35 * Sin(2.0 * Pi * 90.0 * LSec) +
       0.22 * LEnv * Sin(2.0 * Pi * 1400.0 * LSec);
@@ -277,5 +300,6 @@ begin
 end;
 
 begin
+  CheckEnvelopeFit;
   RunChecks;
 end.

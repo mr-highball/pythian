@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.instrumental.stream;
 {$mode delphi}
@@ -29,9 +12,10 @@ interface
 uses fpjson, pythian.progress, pythian.music.observations, pythian.vocal.blueprint,
   pythian.music.form, pythian.music.sound, pythian.instrument.recipe,
   pythian.acoustic.profile, pythian.wfc.style.learner,
-  pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.evolution,
+  pythian.music.directions, pythian.wfc.hook, pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.evolution,
   pythian.phys.types, pythian.phys.render, pythian.phys.drum.types, pythian.phys.drum.render,
-  pythian.wfc.layers, pythian.wfc.voices, pythian.wfc.instrumental.stream,
+  pythian.phys.drum.score,
+  pythian.wfc.entrance, pythian.wfc.layers, pythian.wfc.voices, pythian.wfc.instrumental.stream,
   wfc_sequence, wfc_music_voices_graph,
   pythian.wfc.instrumental, pythian.wfc.percussion,
   pythian.wfc.musical.corpus, pythian.wfc.semantic.style,
@@ -80,6 +64,8 @@ type
     PhysicalQuality: TPhysicalQualityTier;
     HarmonicClashGuard: Boolean;
     DisableLearnedGroove: Boolean;
+    DisableLearnedEntries: Boolean;
+    MatchPhraseBacking: Boolean;
     DisableLearnedMotifs: Boolean;
     DisableDynamicVoices: Boolean;
     DisabledParts: array[0..5] of Boolean;
@@ -110,9 +96,9 @@ function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
   const ACheck: TInstrumentalWorkCheck; const AProgress: TWorkProgressCallback): TJSONObject;
 
 implementation
-uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.controls,
+uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.controls, pythian.music.proposal,
   pythian.percussion, pythian.mix.recipe,
-  pythian.effects, pythian.effects.catalog, pythian.effects.rack, pythian.instrument.fingerprint,
+  pythian.tools.studio.adaptive, pythian.instrument.fingerprint,
   pythian.music.stream, pythian.wave.stream, pythian.wfc.instrumental.controls,
   pythian.wfc.instrumental.policy, pythian.wfc.rhythm.lattice,
   pythian.tools.listen.assets,
@@ -358,7 +344,7 @@ var
   LProdPlan: TProductionPlan;
   LPhrasePlan, LHotPhrasePlan: TPhrasePlan;
   LProdJson, LPhraseJson: TJSONObject;
-  LBarsArr, LPhrasesArr, LMotifPrevArr: TJSONArray;
+  LBarsArr, LPhrasesArr, LMotifPrevArr, LGrooveOptions: TJSONArray;
   LAllBarStarts: TInt64Array;
   LActiveStyleGraph: TLearnedStyleGraph;
   LFramesPerBar, LLastFlushFrame, LHeaderBytes: Int64;
@@ -402,14 +388,10 @@ var
   LPhysDrumLedger: TPhysicalDrumLedger;
   LPhysDrumResult: TPhysicalDrumRenderResult;
   LUsePhysicalStrings, LUsePhysicalDrums: Boolean;
-  LPhysDrumJson: TJSONObject;
   LUserLevels: array[0..5] of Double;
   LDrumStemIdx: Integer;
-  LPhysDeltaScale, LArcG, LPL, LPR: Double;
-  LPhysMeta, LPhysRoleJson: TJSONObject;
-  LPhysRolesArr: TJSONArray;
-  LPhysQualStr: String;
-  LPhysSimRate: Integer;
+  LPhysDeltaScale: Double;
+  LPhysMeta: TJSONObject;
   LPhysAnyRendered: Boolean;
   LVocalStemBuf: TAudioSamples;
   LVocalEvents: TVocalScoreEvents;
@@ -419,68 +401,6 @@ var
   LVocalWavWriter: TWavePcm16Writer;
   LVocalPhrCount, LVocalLastPhrId, LVocalIdx: Integer;
   LVocalGain: Double;
-  procedure PrependAdaptiveFx(var AList: TCatalogEffectRecipes;
-    const AXfer: TAdaptiveTimbreTransfer; const ASampleRate: Integer;
-    const AForceInstall: Boolean = False);
-  var
-    LMaxHz: Double;
-    LAt, LParIdx, LShIdx: Integer;
-    LRec: TCatalogEffectRecipe;
-    LDef: TEffectDefinition;
-  begin
-    if (not AForceInstall) and ((not AXfer.Valid) or (AXfer.Alignment01 <= 0.001)) then Exit;
-    LMaxHz := ASampleRate * 0.42;
-    LRec := DefaultEffectRecipe(ceAdaptiveTimbre);
-    LDef := EffectDefinition(ceAdaptiveTimbre);
-    if AXfer.Valid and (AXfer.Alignment01 > 0.001) then
-      for LParIdx := 0 to High(LDef.Parameters) do
-      begin
-        if LDef.Parameters[LParIdx].Key = 'alignment' then LRec.Settings.Values[LParIdx] := AXfer.Alignment01
-        else if LDef.Parameters[LParIdx].Key = 'low_tilt_db' then LRec.Settings.Values[LParIdx] := AXfer.LowTiltDb
-        else if LDef.Parameters[LParIdx].Key = 'formant1_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.FormantF1Hz)
-        else if LDef.Parameters[LParIdx].Key = 'formant1_db' then LRec.Settings.Values[LParIdx] := AXfer.FormantF1Db
-        else if LDef.Parameters[LParIdx].Key = 'formant2_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.FormantF2Hz)
-        else if LDef.Parameters[LParIdx].Key = 'formant2_db' then LRec.Settings.Values[LParIdx] := AXfer.FormantF2Db
-        else if LDef.Parameters[LParIdx].Key = 'high_roll_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.HighRollHz)
-        else if LDef.Parameters[LParIdx].Key = 'odd_drive' then LRec.Settings.Values[LParIdx] := AXfer.OddDrive
-        else if LDef.Parameters[LParIdx].Key = 'even_drive' then LRec.Settings.Values[LParIdx] := AXfer.EvenDrive
-        else if LDef.Parameters[LParIdx].Key = 'noise_fuzz' then LRec.Settings.Values[LParIdx] := AXfer.NoiseFuzz
-        else if LDef.Parameters[LParIdx].Key = 'noise_hz' then LRec.Settings.Values[LParIdx] := Min(LMaxHz, AXfer.NoiseToneHz)
-        else if LDef.Parameters[LParIdx].Key = 'transient_punch' then LRec.Settings.Values[LParIdx] := AXfer.TransientPunch
-        else if LDef.Parameters[LParIdx].Key = 'mod_quirk' then LRec.Settings.Values[LParIdx] := AXfer.ModQuirk;
-      end;
-    { Insert strictly at index 0: FIRST-CLASS PRIORITY before all other part effects! }
-    LAt := Length(AList);
-    if LAt >= MaximumEffects then
-      Exit;
-    SetLength(AList, LAt + 1);
-    for LShIdx := LAt downto 1 do
-      AList[LShIdx] := AList[LShIdx - 1];
-    AList[0] := LRec;
-  end;
-  function BuildAdaptJson(const ARoleName, AInstId, ABand: String;
-    const AXfer: TAdaptiveTimbreTransfer; const AIsConditional: Boolean): TJSONObject;
-  begin
-    Result := TJSONObject.Create;
-    Result.Add('role', ARoleName);
-    Result.Add('instrument_id', AInstId);
-    Result.Add('source_band', ABand);
-    if AIsConditional then Result.Add('mode', 'class_conditional')
-    else Result.Add('mode', 'band_fallback');
-    Result.Add('vector_distance', Round(AXfer.VectorDistance * 1000) / 1000);
-    Result.Add('low_tilt_db', Round(AXfer.LowTiltDb * 100) / 100);
-    Result.Add('formant1_hz', Round(AXfer.FormantF1Hz));
-    Result.Add('formant1_db', Round(AXfer.FormantF1Db * 100) / 100);
-    Result.Add('formant2_hz', Round(AXfer.FormantF2Hz));
-    Result.Add('formant2_db', Round(AXfer.FormantF2Db * 100) / 100);
-    Result.Add('high_roll_hz', Round(AXfer.HighRollHz));
-    Result.Add('odd_drive', Round(AXfer.OddDrive * 1000) / 1000);
-    Result.Add('even_drive', Round(AXfer.EvenDrive * 1000) / 1000);
-    Result.Add('noise_fuzz', Round(AXfer.NoiseFuzz * 1000) / 1000);
-    Result.Add('noise_hz', Round(AXfer.NoiseToneHz));
-    Result.Add('transient_punch', Round(AXfer.TransientPunch * 1000) / 1000);
-    Result.Add('mod_quirk', Round(AXfer.ModQuirk * 1000) / 1000);
-  end;
   procedure BuildGlobalBarStartFrames(const AStreamObj: TInstrumentalMusicStream;
     out AStarts: TInt64Array);
   var
@@ -563,10 +483,15 @@ var
       LBarObj.Add('guitar', ProductionGuitarStyleName(APlan.Bars[LBIdx].GuitarStyle));
       LBarObj.Add('dyn_pct', APlan.Bars[LBIdx].DynamicPercent);
       LBarObj.Add('drum_pct', APlan.Bars[LBIdx].DrumDensityPercent);
+      if APlan.Bars[LBIdx].MeasuredKitOnly then LBarObj.Add('measured_kit_only', True);
       LBarObj.Add('drum_phrase', APlan.Bars[LBIdx].DrumPhraseToken);
       LBarObj.Add('groove_pattern', APlan.Bars[LBIdx].GroovePatternToken);
       LBarObj.Add('groove_pattern_index', APlan.Bars[LBIdx].GroovePatternIndex);
       LBarObj.Add('voicing_role', APlan.Bars[LBIdx].VoicingToken);
+      if APlan.Bars[LBIdx].DisplacedVoicingToken <> '' then
+        LBarObj.Add('replaced_voicing', APlan.Bars[LBIdx].DisplacedVoicingToken);
+      if APlan.Bars[LBIdx].VoicingPinConflict then
+        LBarObj.Add('voicing_pin_conflict', True);
       if APlan.OrchestrationEnabled then
       begin
         LBarObj.Add('orch_bass', APlan.Bars[LBIdx].BassInstId);
@@ -588,9 +513,204 @@ var
       LBarsArr.Add(LBarObj);
     end;
   end;
+  function OpeningJson(const APlan: THookPlan): TJSONObject;
+  var
+    LSteps, LEnds: TJSONArray;
+    I: Integer;
+  begin
+    Result := TJSONObject.Create(['version', 1, 'experimental', True,
+      'clock', 'eighth_notes', 'candidate_count', APlan.CandidateCount,
+      'pair_count', APlan.PairCount, 'focus_matches', APlan.FocusMatches,
+      'focus_factor', APlan.FocusFactor, 'harmony_velocity_pct', APlan.HarmonyVelocityPercent,
+      'kept_count', APlan.KeptCount, 'inherited_lock', APlan.InheritedLock,
+      'head_slot', APlan.Head, 'answer_slot', APlan.Answer,
+      'split_step', APlan.Split, 'answer_start_step', APlan.AnswerStart,
+      'phrase_end_step', APlan.PhraseEnd, 'kit_eligible_step', APlan.KitEligible,
+      'bass_links', APlan.BassLinks, 'closest_differences', APlan.ClosestDifferences]);
+    LEnds := TJSONArray.Create;
+    Result.Add('ending_counts', LEnds);
+    for I := 0 to 16 do LEnds.Add(APlan.EndingCounts[I]);
+    Result.Add('return_bar', APlan.ReturnBar);
+    Result.Add('follow_contour', APlan.FollowContour);
+    Result.Add('follow_breaks', APlan.FollowBreaks);
+    Result.Add('require_breaks', APlan.RequireBreaks);
+    if APlan.AutomaticFigure then Result.Add('automatic_figure', True);
+    if APlan.AutomaticAnswers then
+    begin
+      Result.Add('automatic_answers', True);
+      Result.Add('backed_answers', Length(APlan.Answers));
+    end;
+    if APlan.RequireFigure then Result.Add('require_figure', True);
+    if APlan.DevelopAnswer then
+    begin
+      Result.Add('develop_answer', True);
+      if APlan.ExchangeSelected then Result.Add('backed_answers', 0)
+      else Result.Add('backed_answers', Length(APlan.Answers));
+    end;
+    Result.Add('follow_pairs', APlan.FollowPairs);
+    if APlan.ExchangeCandidates > 0 then
+    begin
+      Result.Add('exchange_candidates', APlan.ExchangeCandidates);
+      Result.Add('exchange_weight', APlan.ExchangeWeight);
+      Result.Add('exchange_selected', APlan.ExchangeSelected);
+      if APlan.ExchangeSelected then
+      begin
+        Result.Add('exchange_groups', APlan.ExchangeGroups);
+        LSteps := TJSONArray.Create;
+        Result.Add('exchange_steps', LSteps);
+        for I := 0 to 15 do
+          if I in APlan.ExchangeSteps then LSteps.Add(I);
+      end;
+    end;
+    if APlan.FigureCandidates > 0 then
+    begin
+      Result.Add('figure_candidates', APlan.FigureCandidates);
+      Result.Add('figure_weight', APlan.FigureWeight);
+      Result.Add('figure_selected', APlan.FigureSelected);
+    end;
+    Result.Add('head', EncodeMotifExample(APlan.HeadExample));
+    Result.Add('answer', EncodeMotifExample(APlan.AnswerExample));
+    LSteps := TJSONArray.Create;
+    Result.Add('steps', LSteps);
+    for I := 0 to APlan.PhraseEnd - 1 do
+      LSteps.Add(TJSONObject.Create(['action', Ord(APlan.Motif.Action[I]),
+        'accent', APlan.Motif.Accent[I], 'sub_count', APlan.Motif.SubCount[I],
+        'relative_pitch', APlan.Motif.RelSemitone[I],
+        'contour_evidence', I in APlan.Contour.Known,
+        'backing_break_evidence', I in APlan.BreakEvidence,
+        'backing_break', I in APlan.BreakSteps,
+        'pair_eligible', I in APlan.PairEvidence, 'paired', I in APlan.PairSteps,
+        'resolve_pitch', APlan.Contour.Pairs[I][0].ResolveTo,
+        'first_interval', APlan.Contour.Pairs[I][0].Upper - APlan.Contour.Pairs[I][0].Lower,
+        'second_interval', APlan.Contour.Pairs[I][1].Upper - APlan.Contour.Pairs[I][1].Lower,
+        'moving_series', (APlan.Motif.ExprFlags[I] and CLgfMoving) <> 0,
+        'sub_offset', APlan.Motif.SubOffsetQ[I],
+        'sub_delta_1', APlan.Motif.SubDelta1[I], 'sub_delta_2', APlan.Motif.SubDelta2[I],
+        'shared_parts', APlan.Motif.SharedRiff[I].Partners,
+        'shared_pitch', APlan.Motif.SharedRiff[I].Semitones]));
+    if APlan.FigureSelected then
+      for I := 0 to APlan.PhraseEnd - 1 do
+        if I in APlan.FigureSteps then
+        begin
+          LSteps.Objects[I].Add('figure_attack', True);
+          LSteps.Objects[I].Add('source_band_accent', I in APlan.FigureAnchors);
+        end;
+  end;
+
+  function StepList(const ASteps: THookSteps): TJSONArray;
+  var
+    S: Integer;
+  begin
+    Result := TJSONArray.Create;
+    for S := 0 to 15 do
+      if S in ASteps then Result.Add(S);
+  end;
+
+  function ThemeLineJson(const ALine: TThemeLine): TJSONObject;
+  var
+    LAnswer: TJSONObject;
+    LNotes, LSteps, LFigures: TJSONArray;
+    I: Integer;
+  begin
+    Result := TJSONObject.Create(['example_index', ALine.Example, 'step_budget', ALine.Budget]);
+    if ALine.SinglePassage then Result.Add('single_passage', True);
+    Result.Add('selected_steps', StepList(ALine.Played));
+    Result.Add('backing_accents', StepList(ALine.BackingAccents));
+    if ALine.BassAnchors <> [] then
+    begin
+      Result.Add('bass_anchors', StepList(ALine.BassAnchors));
+      Result.Add('fitted_shift', ALine.FittedShift);
+    end;
+    if ALine.Turns.Steps <> [] then
+      Result.Add('turn', TJSONObject.Create(['steps', StepList(ALine.Turns.Steps),
+        'octave_choices', StepList(ALine.Turns.Options), 'returns', StepList(ALine.Turns.Returns)]));
+    with ALine.Answer do
+      if Count > 0 then
+      begin
+        LAnswer := TJSONObject.Create(['join_at', JoinAt, 'root', Root]);
+        Result.Add('answer', LAnswer);
+        LNotes := TJSONArray.Create;
+        LSteps := TJSONArray.Create;
+        LFigures := TJSONArray.Create;
+        LAnswer.Add('pitches', LNotes);
+        LAnswer.Add('steps', LSteps);
+        LAnswer.Add('figures', LFigures);
+        for I := 0 to Count - 1 do
+        begin
+          LNotes.Add(Integer(Notes[I]));
+          LSteps.Add(Integer(Steps[I]));
+          if I < Count - 2 then
+            LFigures.Add(TJSONObject.Create(['slot', Integer(Slots[I]), 'example', Integer(Examples[I]),
+              'attack', Integer(Offsets[I]), 'choices', Choices[I]]));
+        end;
+      end;
+  end;
+
+  function ReplyJson(const ACell: TPhraseCellPlan): TJSONObject;
+  var
+    I: Integer;
+    LResolved: THookSteps;
+    procedure AddSteps(const AName: String; const ASteps: THookSteps);
+    begin
+      Result.Add(AName, StepList(ASteps));
+    end;
+  begin
+    Result := TJSONObject.Create;
+    I := ACell.Reply.SourceIndex;
+    Result.Add('example_index', I);
+    if (I >= 0) and (ACell.MotifSlot >= 0) and (ACell.MotifSlot < Length(LOptions.LearnedMotifs.Motifs)) then
+      with LOptions.LearnedMotifs.Motifs[ACell.MotifSlot] do
+        if I < ExampleCount then Result.Add('example', EncodeMotifExample(Examples[I]));
+    if ACell.Reply.LinkOffered then
+    begin
+      if ACell.Reply.Linked then Result.Add('link_choice', 'linked')
+      else Result.Add('link_choice', 'local');
+      AddSteps('lead_rest_steps', ACell.Reply.LeadRests);
+      if ACell.Reply.KitChoice then
+        Result.Add('kit_velocity_pct', ACell.Reply.KitVelocityPercent);
+    end;
+    AddSteps('eligible_steps', ACell.Reply.Offered);
+    AddSteps('break_steps', ACell.Reply.BreakSteps);
+    AddSteps('pair_eligible_steps', ACell.Reply.PairEvidence);
+    AddSteps('paired_steps', ACell.Reply.PairSteps);
+    if ACell.Reply.OctaveOptions <> [] then
+    begin
+      AddSteps('octave_options', ACell.Reply.OctaveOptions);
+      AddSteps('lower_octaves', ACell.Reply.LowerOctaves);
+    end;
+    LResolved := [];
+    for I := 0 to 15 do
+      if (I in ACell.Reply.PairSteps) and
+        (ACell.Reply.Contour.Pairs[I][0].ResolveTo <> 0) then Include(LResolved, I);
+    AddSteps('resolution_steps', LResolved);
+  end;
+
+  function HookAnswerJson(const A: THookAnswer): TJSONObject;
+  begin
+    Result := TJSONObject.Create(['choices', A.Choices, 'slot', A.Slot, 'example', A.Example,
+      'start_step', A.Start, 'first_step', A.FirstStep, 'first_pitch', A.FirstPitch,
+      'low_pitch', A.LowPitch, 'high_pitch', A.HighPitch]);
+    if not A.BackedReturn then Exit;
+    if A.PriorWeight > 0 then
+    begin
+      Result.Add('prior_weight', A.PriorWeight);
+      Result.Add('weight', A.Weight);
+      Result.Add('motion', A.Motion);
+    end;
+    Result.Add('kind', 'backed');
+    if (A.Slot >= 0) and (A.Slot < Length(LOptions.LearnedMotifs.Motifs)) then
+      with LOptions.LearnedMotifs.Motifs[A.Slot] do
+        if (A.Example >= 0) and (A.Example < ExampleCount) then
+          with Examples[A.Example] do
+            Result.Add('source', TJSONObject.Create(['source_id', SourceId, 'sample_rate', SampleRate,
+              'first_frame', FirstFrame, 'end_frame', EndFrame]));
+  end;
+
   procedure AppendPhraseChapterItems(const APlan: TPhrasePlan; const AChapterStartBar: Int64);
   var
-    LPIdx: Integer;
+    LPIdx, K: Integer;
+    LDensity: TPhraseContourDensity;
+    LTheme: TJSONArray;
     LStartB, LEndB, LMaxB: Int64;
     LItemObj: TJSONObject;
   begin
@@ -609,8 +729,65 @@ var
       LItemObj.Add('start_bar', LStartB);
       LItemObj.Add('end_bar', LEndB);
       LItemObj.Add('role', APlan.Phrases[LPIdx].RoleToken);
+      LItemObj.Add('plays_hook', APlan.Phrases[LPIdx].PlaysHook);
+      LItemObj.Add('return_suggested', APlan.Phrases[LPIdx].ReturnSuggested);
+      LItemObj.Add('return_pinned', APlan.Phrases[LPIdx].ReturnPinned);
+      LItemObj.Add('return_weight', APlan.Phrases[LPIdx].ReturnWeight);
+      if APlan.Phrases[LPIdx].HookAnswer.Choices > 0 then
+        LItemObj.Add('hook_answer', HookAnswerJson(APlan.Phrases[LPIdx].HookAnswer));
       LItemObj.Add('density', APlan.Phrases[LPIdx].DensityToken);
       LItemObj.Add('motif_slot', APlan.Phrases[LPIdx].MotifSlot);
+      { These indices describe the input to the phrase solve. A subsequent
+        production refinement may choose a different performed groove. }
+      LTheme := nil;
+      for K := 0 to High(APlan.Phrases[LPIdx].Backing) do
+        with APlan.Phrases[LPIdx].Backing[K] do
+          if BaseWeight > 0 then
+          begin
+            if LTheme = nil then
+            begin
+              LTheme := TJSONArray.Create;
+              LItemObj.Add('backing_preferences_v1', LTheme);
+              LItemObj.Add('input_groove_a', APlan.Phrases[LPIdx].BackingFirst);
+              LItemObj.Add('input_groove_b', APlan.Phrases[LPIdx].BackingSecond);
+            end;
+            LTheme.Add(TJSONObject.Create(['slot', K, 'example', Example,
+              'first_matches', FirstMatches, 'second_matches', SecondMatches,
+              'before', BaseWeight, 'weight', Weight]));
+          end;
+      LTheme := nil;
+      for LDensity := Low(TThemeDensity) to High(TThemeDensity) do
+        with APlan.Phrases[LPIdx].ThemeDensity[LDensity] do
+          if Weight > BaseWeight then
+          begin
+            if LTheme = nil then
+            begin
+              LTheme := TJSONArray.Create;
+              LItemObj.Add('density_preferences', LTheme);
+            end;
+            LTheme.Add(TJSONObject.Create(['density', PhraseDensityTokenName(LDensity),
+              'steps', PhraseDensityBudget(LDensity), 'before', BaseWeight, 'weight', Weight]));
+          end;
+      LTheme := nil;
+      for K := 0 to High(APlan.Phrases[LPIdx].Theme) do
+        with APlan.Phrases[LPIdx].Theme[K] do
+          if (Weight <> BaseWeight) or (SoundingSteps > 0) or
+             ((K = APlan.Phrases[LPIdx].MotifSlot) and not APlan.Phrases[LPIdx].ThemeLine.SinglePassage and
+              (APlan.Phrases[LPIdx].ThemeLine.Played <> [])) then
+          begin
+            if LTheme = nil then
+            begin
+              LTheme := TJSONArray.Create;
+              LItemObj.Add('theme_preferences', LTheme);
+            end;
+            LTheme.Add(TJSONObject.Create(['slot', K, 'before', BaseWeight, 'weight', Weight,
+              'example', Example, 'support_steps', SupportSteps]));
+            if SoundingSteps > 0 then LTheme.Objects[LTheme.Count - 1].Add('sounding_steps', SoundingSteps);
+          end;
+      if APlan.Phrases[LPIdx].ThemeLine.Played <> [] then
+        LItemObj.Add('theme_line', ThemeLineJson(APlan.Phrases[LPIdx].ThemeLine));
+      if APlan.Phrases[LPIdx].Reply.Offered <> [] then
+        LItemObj.Add('reply', ReplyJson(APlan.Phrases[LPIdx]));
       LItemObj.Add('register_arc', APlan.Phrases[LPIdx].RegisterToken);
       LItemObj.Add('harmonic_cadence', APlan.Phrases[LPIdx].CadenceToken);
       LItemObj.Add('breath_pct', APlan.Phrases[LPIdx].BreathPct);
@@ -637,7 +814,7 @@ begin
   LStored := nil;
   if AMaterial.Style <> nil then
   begin
-    { Big Boss: the primary blend already chose its complete parent tail. Use
+    { the primary blend already chose its complete parent tail. Use
       that exact frame clock instead of deriving it again from the master mix. }
     LTailFrames := AMaterial.StyleOptions.TailFrames;
   end
@@ -679,6 +856,7 @@ begin
     LOptions.PhrasePins := Copy(AMaterial.PhrasePins);
     LOptions.OrchestrationConfig := CopyProductionOrchestrationConfig(AMaterial.OrchestrationConfig);
     LOptions.EvolutionSteps := AMaterial.EvolutionSteps;
+    LOptions.Directions := StudioCompositionDirections(ASettings, ARequest);
     LOptions.Tonic := ASettings.Get('tonic', 0);
     LOptions.TonicBias := 0;
     if (ASettings.Find('controls') <> nil) and (ASettings.Find('controls').JSONType = jtObject) then
@@ -750,6 +928,8 @@ begin
     LModelHash := StudioTextHash(LModelText);
     LMeta.Add('format', 'pythian.studio.instrumental.stream.v1');
     LMeta.Add('runtime_version', InstrumentalStreamVersion);
+    LMeta.Add('drum_seed_clock', DrumFrameSeedClock);
+    LMeta.Add('lead_pick_clock', LeadPickFrameClock);
     LMeta.Add('math_target', {$I %FPCTARGETCPU%} + '-' + {$I %FPCTARGETOS%} + '/FPC' + {$I %FPCVERSION%});
     LMeta.Add('material_origin', AMaterial.Origin);
     LMeta.Add('instrument_template', 'primary-synth-v1');
@@ -891,6 +1071,7 @@ begin
       into TInstrumentalMusicStream for click-free 35 ms live bus morphing on every
       dynamic section voice switch! }
     LOptions.AdaptiveTimbreVoices := nil;
+    LAdaptAlign01 := 0.0;
     LAdaptPct := Max(0, Min(100, AMaterial.AdaptiveTimbrePct));
     if AMaterial.AdaptiveTimbreEnabled and (LAdaptPct > 0) and
        ((AMaterial.AcousticProfile.Valid and AMaterial.AcousticProfile.HasBandTimbres) or
@@ -1151,6 +1332,8 @@ begin
     LOptions.PhysicalQuality := AMaterial.PhysicalQuality;
     LOptions.HarmonicClashGuard := AMaterial.HarmonicClashGuard;
     LOptions.DisableLearnedGroove := AMaterial.DisableLearnedGroove;
+    LOptions.DisableLearnedEntries := AMaterial.DisableLearnedEntries;
+    LOptions.MatchPhraseBacking := AMaterial.MatchPhraseBacking;
     LOptions.DisableLearnedMotifs := AMaterial.DisableLearnedMotifs;
     LOptions.DisableDynamicVoices := AMaterial.DisableDynamicVoices;
     for I := 0 to 5 do
@@ -1203,7 +1386,7 @@ begin
         'transaction', 0,
         'maximum_width', LDrumWidth, 'height', 1, 'depth', 1]));
     if AMaterial.AcousticProfile.Valid then
-      LMeta.Add('acoustic_profile', EncodeStudioAcousticProfile(AMaterial.AcousticProfile));
+      LMeta.Add('acoustic_profile', EncodeStudioAcousticProfile(AMaterial.AcousticProfile, True));
     LProdJson := nil;
     LBarsArr := nil;
     LPhraseJson := nil;
@@ -1258,6 +1441,11 @@ begin
           'drum_phrase', 'groove_pattern', 'voicing_role']));
       LProdJson.Add('bar_count', LProdPlan.BarCount);
       LProdJson.Add('total_bars', LStream.TotalBars);
+      if LStream.EntryPlan.Solved then
+        with LStream.EntryPlan do
+          LProdJson.Add('entry_plan', TJSONObject.Create(['pass', 'entry',
+            'experimental', True, 'bass', FirstBar[erBass], 'lead', FirstBar[erLead],
+            'kit', FirstBar[erKit], 'opening_level', OpeningLevel]));
       LProdJson.Add('chapter_count', 1);
       LProdJson.Add('seed', Int64(LProdPlan.Seed));
       if AMaterial.SelectedArchetypeId <> '' then
@@ -1285,6 +1473,12 @@ begin
       LProdJson.Add('fx_summary', LProdPlan.FxSummary);
       LProdJson.Add('drum_phrase_summary', LProdPlan.DrumPhraseSummary);
       LProdJson.Add('groove_pattern_summary', LProdPlan.GroovePatternSummary);
+      LGrooveOptions := TJSONArray.Create(['gp_auto', 'gp_sparse']);
+      LProdJson.Add('groove_options', LGrooveOptions);
+      for I := 0 to LProdPlan.CorePatternCount - 1 do
+        LGrooveOptions.Add(ProductionGroovePatternToken(TProductionGroovePatternKind(Ord(pgkCore0) + I)));
+      for I := 0 to LProdPlan.FillPatternCount - 1 do
+        LGrooveOptions.Add(ProductionGroovePatternToken(TProductionGroovePatternKind(Ord(pgkFill0) + I)));
       LProdJson.Add('voicing_summary', LProdPlan.VoicingSummary);
       LProdJson.Add('orchestration_enabled', LProdPlan.OrchestrationEnabled);
       LProdJson.Add('orchestration_dynamic', LOptions.OrchestrationConfig.DynamicMode);
@@ -1321,8 +1515,16 @@ begin
         'maximum_width', LPhrasePlan.PhraseCount, 'height', 1, 'depth', 1]));
       LPhraseJson := TJSONObject.Create;
       LPhraseJson.Add('format', 'pythian.wfc.phrase.v3');
+      case LOptions.Directions.Replies of
+        rmThrough: LPhraseJson.Add('replies', 'through');
+        rmSingle: LPhraseJson.Add('replies', 'single');
+        rmExplore: LPhraseJson.Add('replies', 'auto');
+      end;
       LPhraseJson.Add('enabled', LPhrasePlan.Enabled);
       LPhraseJson.Add('solved', LPhrasePlan.Solved);
+      LPhraseJson.Add('fallback', LPhrasePlan.Fallback);
+      if LStream.Opening.Enabled then
+        LPhraseJson.Add('opening', OpeningJson(LStream.Opening));
       LPhraseJson.Add('pass_count', 6);
       LPhraseJson.Add('linked_to_production', True);
       LPhraseJson.Add('shape', LPhrasePlan.GraphShape);
@@ -1336,6 +1538,7 @@ begin
       LPhraseJson.Add('mined_motif_count', LPhrasePlan.MinedMotifCount);
       LPhraseJson.Add('donor_summary', LPhrasePlan.DonorSummary);
       LPhraseJson.Add('learned_summary', LPhrasePlan.LearnedSummary);
+      LPhraseJson.Add('unison_riff_ratio', LOptions.LearnedMotifs.UnisonRiffRatio01);
       LPhraseJson.Add('sub_beat_run_ratio', Round(LOptions.LearnedMotifs.SubBeatRunRatio * 1000.0) / 1000.0);
       LPhraseJson.Add('off_beat_entry_ratio', Round(LOptions.LearnedMotifs.OffBeatEntryRatio * 1000.0) / 1000.0);
       LPhraseJson.Add('dynamic_contour_span', Round(LOptions.LearnedMotifs.DynamicContourSpan * 1000.0) / 1000.0);
@@ -1365,6 +1568,7 @@ begin
       while LStream.ReadOutputs(2048, LOutput.StemBusIndices, LMaster, LStems, AProgress) do
       begin
         if Assigned(ACheck) then ACheck;
+        LOutput.RecordArcTarget(LStream.Position - Length(LMaster) div 2, LStream.ArcGainTarget);
         if LStream.CurrentChapterIndex <> LLastChapter then
         begin
           LLastChapter := LStream.CurrentChapterIndex;
@@ -1445,6 +1649,7 @@ begin
       while LStream.ReadOutputs(2048, LOutput.StemBusIndices, LMaster, LStems, AProgress) do
       begin
         if Assigned(ACheck) then ACheck;
+        LOutput.RecordArcTarget(LStream.Position - Length(LMaster) div 2, LStream.ArcGainTarget);
         if LStream.CurrentChapterIndex <> LLastChapter then
         begin
           LLastChapter := LStream.CurrentChapterIndex;
@@ -1476,18 +1681,18 @@ begin
           SetLength(LPbufBlockStart, Length(LPbufArc));
           SetLength(LPbufBlockLen, Length(LPbufArc));
         end;
-        LPbufArc[LRecBlocks] := Single(LStream.CurrentArcGain);
+        LPbufArc[LRecBlocks] := ToFloat32(LStream.CurrentArcGain);
         LPbufBlockStart[LRecBlocks] := LRecFrames;
         LPbufBlockLen[LRecBlocks] := LBlockLen;
         for LFrameIdx := 0 to Integer(LBlockLen) - 1 do
         begin
           LGlobalFrameIdx := LRecFrames + LFrameIdx;
-          LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := Single(LMaster[LFrameIdx * 2]);
-          LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := Single(LMaster[LFrameIdx * 2 + 1]);
+          LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := ToFloat32(LMaster[LFrameIdx * 2]);
+          LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := ToFloat32(LMaster[LFrameIdx * 2 + 1]);
           for LStemIdx := 0 to 5 do
           begin
-            LPbufStems[LStemIdx][SizeInt(LGlobalFrameIdx) * 2]     := Single(LStems[LStemIdx][LFrameIdx * 2]);
-            LPbufStems[LStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := Single(LStems[LStemIdx][LFrameIdx * 2 + 1]);
+            LPbufStems[LStemIdx][SizeInt(LGlobalFrameIdx) * 2]     := ToFloat32(LStems[LStemIdx][LFrameIdx * 2]);
+            LPbufStems[LStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := ToFloat32(LStems[LStemIdx][LFrameIdx * 2 + 1]);
           end;
         end;
         Inc(LRecFrames, LBlockLen);
@@ -1517,6 +1722,7 @@ begin
         if LStream.HasPhysicalStringRoles then
         begin
           LPhysLedgers := LStream.CopyPhysicalRoleLedgers;
+          LPhysLedgers[2].PickClock.ByFrame := True;
           for LPhysRoleIdx := 0 to 2 do
             LPhysLedgers[LPhysRoleIdx].AdaptiveAlignment01 := LAdaptAlign01;
           RenderPhysicalRoleStemsParallel(LPhysLedgers, StudioInstrumentalRate,
@@ -1529,21 +1735,9 @@ begin
             if LPhysResults[LPhysRoleIdx].Active and (Length(LPhysResults[LPhysRoleIdx].Samples) >= SizeInt(LRecFrames) * 2) then
             begin
               LPhysAnyRendered := True;
-              for LBlockIdx := 0 to LRecBlocks - 1 do
-              begin
-                LArcG := Double(LPbufArc[LBlockIdx]) * LUserLevels[LPhysRoleIdx];
-                LBlockStart := LPbufBlockStart[LBlockIdx];
-                LBlockLen := LPbufBlockLen[LBlockIdx];
-                for LGlobalFrameIdx := LBlockStart to LBlockStart + LBlockLen - 1 do
-                begin
-                  LPL := Double(LPhysResults[LPhysRoleIdx].Samples[SizeInt(LGlobalFrameIdx) * 2]) * LArcG;
-                  LPR := Double(LPhysResults[LPhysRoleIdx].Samples[SizeInt(LGlobalFrameIdx) * 2 + 1]) * LArcG;
-                  LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2]     := LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL);
-                  LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufStems[LPhysRoleIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR);
-                  LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL * LPhysDeltaScale);
-                  LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR * LPhysDeltaScale);
-                end;
-              end;
+              AccumulateStemBlocks(LPhysResults[LPhysRoleIdx].Samples,
+                LPbufStems[LPhysRoleIdx], LPbufMaster, LPbufBlockStart, LPbufBlockLen,
+                LPbufArc, LRecBlocks, LUserLevels[LPhysRoleIdx], LPhysDeltaScale);
               LPhysResults[LPhysRoleIdx].Samples := nil;
             end;
           end;
@@ -1558,25 +1752,16 @@ begin
           if LPhysDrumResult.Active then
           begin
             LPhysAnyRendered := True;
+            MixPhysicalDrumStems(LPhysDrumResult, LOutput.CopyMixRecipe, StudioInstrumentalRate,
+              TPhysicalRenderCheck(ACheck), AProgress);
             for LDrumStemIdx := 0 to 2 do
             begin
+              if AMaterial.DisabledParts[3 + LDrumStemIdx] then Continue;
               if Length(LPhysDrumResult.Stems[LDrumStemIdx]) >= SizeInt(LRecFrames) * 2 then
               begin
-                for LBlockIdx := 0 to LRecBlocks - 1 do
-                begin
-                  LArcG := Double(LPbufArc[LBlockIdx]) * LUserLevels[3 + LDrumStemIdx];
-                  LBlockStart := LPbufBlockStart[LBlockIdx];
-                  LBlockLen := LPbufBlockLen[LBlockIdx];
-                  for LGlobalFrameIdx := LBlockStart to LBlockStart + LBlockLen - 1 do
-                  begin
-                    LPL := Double(LPhysDrumResult.Stems[LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]) * LArcG;
-                    LPR := Double(LPhysDrumResult.Stems[LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1]) * LArcG;
-                    LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]     := LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL);
-                    LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufStems[3 + LDrumStemIdx][SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR);
-                    LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2]     + Single(LPL * LPhysDeltaScale);
-                    LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] := LPbufMaster[SizeInt(LGlobalFrameIdx) * 2 + 1] + Single(LPR * LPhysDeltaScale);
-                  end;
-                end;
+                AccumulateStemBlocks(LPhysDrumResult.Stems[LDrumStemIdx],
+                  LPbufStems[3 + LDrumStemIdx], LPbufMaster, LPbufBlockStart, LPbufBlockLen,
+                  LPbufArc, LRecBlocks, 1.0, LPhysDeltaScale);
                 LPhysDrumResult.Stems[LDrumStemIdx] := nil;
               end;
             end;
@@ -1668,50 +1853,14 @@ begin
     end;
     if LUsePhysicalPath or AMaterial.PhysicalStringsEnabled then
     begin
-      case LOptions.PhysicalQuality of
-        pqtDraft:    begin LPhysQualStr := 'draft';    LPhysSimRate := StudioInstrumentalRate; end;
-        pqtLuthiery: begin LPhysQualStr := 'luthiery'; LPhysSimRate := StudioInstrumentalRate * 4; end;
-      else           begin LPhysQualStr := 'studio';   LPhysSimRate := StudioInstrumentalRate * 2; end;
-      end;
-      LPhysMeta := TJSONObject.Create;
-      LPhysMeta.Add('enabled', AMaterial.PhysicalStringsEnabled);
-      LPhysMeta.Add('active', LPhysAnyRendered);
-      LPhysMeta.Add('quality', LPhysQualStr);
-      LPhysMeta.Add('sim_rate_hz', LPhysSimRate);
-      LPhysRolesArr := TJSONArray.Create;
-      for LPhysRoleIdx := 0 to 2 do
-        if LPhysResults[LPhysRoleIdx].Active then
-        begin
-          LPhysRoleJson := TJSONObject.Create;
-          if LPhysRoleIdx <= High(ARoles) then
-            LPhysRoleJson.Add('role', ARoles[LPhysRoleIdx].Name)
-          else
-            LPhysRoleJson.Add('role', IntToStr(LPhysRoleIdx));
-          LPhysRoleJson.Add('notes', LPhysResults[LPhysRoleIdx].NoteCount);
-          LPhysRoleJson.Add('rigs', LPhysResults[LPhysRoleIdx].RigCount);
-          LPhysRoleJson.Add('rms', Round(LPhysResults[LPhysRoleIdx].RmsLevel * 10000) / 10000);
-          LPhysRoleJson.Add('peak', Round(LPhysResults[LPhysRoleIdx].PeakLevel * 10000) / 10000);
-          LPhysRoleJson.Add('instruments', LPhysResults[LPhysRoleIdx].Summary);
-          LPhysRolesArr.Add(LPhysRoleJson);
-        end;
-      LPhysMeta.Add('roles', LPhysRolesArr);
-      LPhysDrumJson := TJSONObject.Create;
-      LPhysDrumJson.Add('enabled', LUsePhysicalDrums);
-      LPhysDrumJson.Add('active', LPhysDrumResult.Active);
-      if LPhysDrumResult.Active then
-      begin
-        LPhysDrumJson.Add('engine_mode', LPhysDrumResult.EngineMode);
-        LPhysDrumJson.Add('kit', PercussionCharacterKey(LPhysDrumResult.KitCharacter));
-        LPhysDrumJson.Add('hits', LPhysDrumResult.HitCount);
-        LPhysDrumJson.Add('sim_rate_hz', LPhysDrumResult.SimRateHz);
-        LPhysDrumJson.Add('human_feel_pct', LPhysDrumResult.HumanFeelPct);
-        LPhysDrumJson.Add('summary', LPhysDrumResult.Summary);
-      end;
-      LPhysMeta.Add('drums', LPhysDrumJson);
+      LPhysMeta := EncodeStudioPhysicalPerformance(LMeta.Arrays['roles'], LPhysResults,
+        LPhysDrumResult, AMaterial.PhysicalStringsEnabled, LPhysAnyRendered,
+        LUsePhysicalDrums, LOptions.PhysicalQuality, StudioInstrumentalRate);
       LMeta.Add('physical_modeling', LPhysMeta);
     end;
     ReportWork(AProgress, 'instrumental_save', wuItems, 0, 1);
     LStored := LOutput.Finish(AProgress);
+    LOutput.SaveProductionPlayback(LMeta);
     if LStream.HasVocalTrack or (AMaterial.VocalMode <> vmInclude) then
     begin
       LVocalEvents := LStream.CopyVocalScoreEvents;
@@ -1796,6 +1945,8 @@ begin
     LIsolObj := TJSONObject.Create;
     LIsolObj.Add('harmonic_clash_guard', AMaterial.HarmonicClashGuard);
     LIsolObj.Add('disable_learned_groove', AMaterial.DisableLearnedGroove);
+    if AMaterial.DisableLearnedEntries then LIsolObj.Add('disable_learned_entries', True);
+    if AMaterial.MatchPhraseBacking then LIsolObj.Add('match_phrase_backing', True);
     LIsolObj.Add('disable_learned_motifs', AMaterial.DisableLearnedMotifs);
     LIsolObj.Add('disable_dynamic_voices', AMaterial.DisableDynamicVoices);
     LIsolObj.Add('enabled_parts', LEnabledPartsArr);
@@ -1880,6 +2031,8 @@ begin
     try
       Result.Add('kind', 'instrumental');
       Result.Add('runtime', 'bounded_instrumental_stream');
+      Result.Add('drum_seed_clock', DrumFrameSeedClock);
+      Result.Add('lead_pick_clock', LeadPickFrameClock);
       Result.Add('completed_render_count', 1);
       Result.Add('expected_render_count', 1);
       Result.Add('experimental', True);

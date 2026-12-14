@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.openmic;
 
@@ -109,6 +92,7 @@ uses
   pythian.tools.studio.jobs,
   pythian.tools.studio.clips,
   pythian.tools.studio.styles,
+  pythian.tools.studio.style.evidence,
   pythian.tools.studio.&library,
   pythian.tools.studio.metrics,
   pythian.tools.studio.vocal.master;
@@ -791,8 +775,8 @@ begin
     LGainR := LGain * Sin(LPan01 * Pi * 0.5) * 1.41421356;
     for F := 0 to Min(LTotalFrames, Int64(LStemFrames)) - 1 do
     begin
-      LMix[SizeInt(F) * 2] := LMix[SizeInt(F) * 2] + Single(Double(LStem[SizeInt(F) * 2]) * LGainL);
-      LMix[SizeInt(F) * 2 + 1] := LMix[SizeInt(F) * 2 + 1] + Single(Double(LStem[SizeInt(F) * 2 + 1]) * LGainR);
+      LMix[SizeInt(F) * 2] := LMix[SizeInt(F) * 2] + ToFloat32(ToFloat64(LStem[SizeInt(F) * 2]) * LGainL);
+      LMix[SizeInt(F) * 2 + 1] := LMix[SizeInt(F) * 2 + 1] + ToFloat32(ToFloat64(LStem[SizeInt(F) * 2 + 1]) * LGainR);
     end;
   end;
 
@@ -801,14 +785,14 @@ begin
   LPeak := 0.0;
   for F := 0 to LTotalFrames - 1 do
   begin
-    LVL := Double(LMix[SizeInt(F) * 2]);
-    LVR := Double(LMix[SizeInt(F) * 2 + 1]);
+    LVL := ToFloat64(LMix[SizeInt(F) * 2]);
+    LVR := ToFloat64(LMix[SizeInt(F) * 2 + 1]);
     if LVL > 0.88 then LVL := 0.88 + 0.10 * Tanh((LVL - 0.88) / 0.10)
     else if LVL < -0.88 then LVL := -0.88 + 0.10 * Tanh((LVL + 0.88) / 0.10);
     if LVR > 0.88 then LVR := 0.88 + 0.10 * Tanh((LVR - 0.88) / 0.10)
     else if LVR < -0.88 then LVR := -0.88 + 0.10 * Tanh((LVR + 0.88) / 0.10);
-    LMix[SizeInt(F) * 2] := Single(LVL);
-    LMix[SizeInt(F) * 2 + 1] := Single(LVR);
+    LMix[SizeInt(F) * 2] := ToFloat32(LVL);
+    LMix[SizeInt(F) * 2 + 1] := ToFloat32(LVR);
     if Abs(LVL) > LPeak then LPeak := Abs(LVL);
     if Abs(LVR) > LPeak then LPeak := Abs(LVR);
   end;
@@ -1523,6 +1507,74 @@ begin
   end;
 end;
 
+{ The saved style is a reference for the writer. Keep the catalog reader
+  independent of WFC and never turn a missing observation into a rest.
+  Only expose attack positions and supported links, not source notes. }
+procedure AddStyleCues(const AStyle, AItem: TJSONObject);
+const
+  Fields: array[0..2] of String = ('off_beat_entry_ratio', 'sub_beat_run_ratio', 'unison_riff_ratio');
+var
+  LBank, LCues, LExample: TJSONObject;
+  LMotifs, LExamples, LNotes, LLinks, LAttacks: TJSONArray;
+  LField: String;
+  LData: TJSONData;
+  I, J, K: Integer;
+  LKnown, LMatches: TStudioLeadSteps;
+begin
+  if not AItem.Get('has_learned_style', False) then Exit;
+  LData := AStyle.FindPath('learned_style.motif_bank');
+  if not (LData is TJSONObject) then Exit;
+  LBank := TJSONObject(LData);
+  if not LBank.Get('valid', False) then Exit;
+  LCues := TJSONObject.Create;
+  try
+    for LField in Fields do
+    begin
+      LData := LBank.Find(LField);
+      if (LData <> nil) and (LData.JSONType = jtNumber) and
+        (LData.AsFloat >= 0) and (LData.AsFloat <= 1) then LCues.Add(LField, LData.Clone);
+    end;
+    if LCues.Count <> 0 then AItem.Add('learned_ratios', LCues.Clone);
+  finally
+    LCues.Free;
+  end;
+  if not (LBank.Find('motifs') is TJSONArray) then Exit;
+  LMotifs := LBank.Arrays['motifs'];
+  for I := 0 to LMotifs.Count - 1 do
+  begin
+    if not (LMotifs[I] is TJSONObject) or
+       not (LMotifs.Objects[I].Find('examples') is TJSONArray) then Continue;
+    LExamples := LMotifs.Objects[I].Arrays['examples'];
+    for J := 0 to LExamples.Count - 1 do
+    begin
+      if not (LExamples[J] is TJSONObject) then Continue;
+      LExample := LExamples.Objects[J];
+      if not (LExample.Find('lead_bass_steps') is TJSONArray) or
+         not (LExample.Find('lead_attacks') is TJSONArray) then Continue;
+      LNotes := LExample.Arrays['lead_attacks'];
+      LLinks := LExample.Arrays['lead_bass_steps'];
+      if (LNotes.Count <> 16) or not (LLinks.Count in [1..16]) then Continue;
+      try
+        LKnown := ReadObservedAttacks(LNotes);
+        LMatches := ReadLinkedSteps(LLinks, LKnown, 'bass match');
+      except
+        on E: EAudio do Continue;
+      end;
+      if LMatches = [] then Continue;
+      LAttacks := TJSONArray.Create;
+      try
+        for K in LKnown do LAttacks.Add(K);
+        AItem.Add('estimated_phrase', TJSONObject.Create(['motif_index', I, 'example_index', J,
+          'steps_per_bar', 8, 'bars', 2, 'step_base', 0,
+          'lead_attacks', LAttacks.Clone, 'lead_bass_steps', LLinks.Clone]));
+        Exit;
+      finally
+        LAttacks.Free;
+      end;
+    end;
+  end;
+end;
+
 function InspectOpenMicReferences(const ACatalogRoot, ASessionId: String): TJSONObject;
 var
   LSess, LRefs, LLib, LClips, LStyleMeta, LItem, LRow, LMem: TJSONObject;
@@ -1651,12 +1703,16 @@ begin
         if LStyleMeta <> nil then
         begin
           LItem := TJSONObject.Create;
-          LItem.Add('style_id', LId);
-          LItem.Add('name', LStyleMeta.Get('name', LId));
-          LItem.Add('learned_bar_count', LStyleMeta.Get('learned_bar_count', 0));
-          LItem.Add('mined_motif_count', LStyleMeta.Get('mined_motif_count', 0));
-          LItem.Add('adaptive_timbre_pct', LStyleMeta.Get('adaptive_timbre_pct', 0));
-          LOutStyles.Add(LItem);
+          try
+            LItem.Add('style_id', LId);
+            LItem.Add('name', LStyleMeta.Get('name', LId));
+            AddStudioStyleSummary(LStyleMeta, LItem);
+            AddStyleCues(LStyleMeta, LItem);
+            LOutStyles.Add(LItem);
+          except
+            LItem.Free;
+            raise;
+          end;
         end;
       except
         { Missing style id skipped safely }
@@ -2411,18 +2467,18 @@ begin
             for F := 0 to LTotalFrames - 1 do
             begin
               LStemBufs[3 + S][SizeInt(F) * 2] := LStemBufs[3 + S][SizeInt(F) * 2] +
-                Single(Double(LRenderRes.DrumSubStems[S][SizeInt(F) * 2]) * LGain);
+                ToFloat32(ToFloat64(LRenderRes.DrumSubStems[S][SizeInt(F) * 2]) * LGain);
               LStemBufs[3 + S][SizeInt(F) * 2 + 1] := LStemBufs[3 + S][SizeInt(F) * 2 + 1] +
-                Single(Double(LRenderRes.DrumSubStems[S][SizeInt(F) * 2 + 1]) * LGain);
+                ToFloat32(ToFloat64(LRenderRes.DrumSubStems[S][SizeInt(F) * 2 + 1]) * LGain);
             end;
         end
         else
           for F := 0 to LTotalFrames - 1 do
           begin
             LStemBufs[3][SizeInt(F) * 2] := LStemBufs[3][SizeInt(F) * 2] +
-              Single(Double(LRenderRes.Samples[SizeInt(F) * 2]) * LGain);
+              ToFloat32(ToFloat64(LRenderRes.Samples[SizeInt(F) * 2]) * LGain);
             LStemBufs[3][SizeInt(F) * 2 + 1] := LStemBufs[3][SizeInt(F) * 2 + 1] +
-              Single(Double(LRenderRes.Samples[SizeInt(F) * 2 + 1]) * LGain);
+              ToFloat32(ToFloat64(LRenderRes.Samples[SizeInt(F) * 2 + 1]) * LGain);
           end;
       end
       else
@@ -2450,9 +2506,9 @@ begin
         for F := 0 to LTotalFrames - 1 do
         begin
           LStemBufs[LTargetIdx][SizeInt(F) * 2] := LStemBufs[LTargetIdx][SizeInt(F) * 2] +
-            Single(Double(LRenderRes.Samples[SizeInt(F) * 2]) * LGainL);
+            ToFloat32(ToFloat64(LRenderRes.Samples[SizeInt(F) * 2]) * LGainL);
           LStemBufs[LTargetIdx][SizeInt(F) * 2 + 1] := LStemBufs[LTargetIdx][SizeInt(F) * 2 + 1] +
-            Single(Double(LRenderRes.Samples[SizeInt(F) * 2 + 1]) * LGainR);
+            ToFloat32(ToFloat64(LRenderRes.Samples[SizeInt(F) * 2 + 1]) * LGainR);
         end;
       end;
     end;
@@ -2464,14 +2520,14 @@ begin
     SetLength(LMasterBuf, SizeInt(LTotalFrames) * 2);
     for F := 0 to LTotalFrames - 1 do
     begin
-      LVL := Double(LStemBufs[0][SizeInt(F) * 2]) + Double(LStemBufs[1][SizeInt(F) * 2]) +
-             Double(LStemBufs[2][SizeInt(F) * 2]) + Double(LStemBufs[3][SizeInt(F) * 2]) +
-             Double(LStemBufs[4][SizeInt(F) * 2]) + Double(LStemBufs[5][SizeInt(F) * 2]);
-      LVR := Double(LStemBufs[0][SizeInt(F) * 2 + 1]) + Double(LStemBufs[1][SizeInt(F) * 2 + 1]) +
-             Double(LStemBufs[2][SizeInt(F) * 2 + 1]) + Double(LStemBufs[3][SizeInt(F) * 2 + 1]) +
-             Double(LStemBufs[4][SizeInt(F) * 2 + 1]) + Double(LStemBufs[5][SizeInt(F) * 2 + 1]);
-      LMasterBuf[SizeInt(F) * 2] := Single(LVL);
-      LMasterBuf[SizeInt(F) * 2 + 1] := Single(LVR);
+      LVL := ToFloat64(LStemBufs[0][SizeInt(F) * 2]) + ToFloat64(LStemBufs[1][SizeInt(F) * 2]) +
+             ToFloat64(LStemBufs[2][SizeInt(F) * 2]) + ToFloat64(LStemBufs[3][SizeInt(F) * 2]) +
+             ToFloat64(LStemBufs[4][SizeInt(F) * 2]) + ToFloat64(LStemBufs[5][SizeInt(F) * 2]);
+      LVR := ToFloat64(LStemBufs[0][SizeInt(F) * 2 + 1]) + ToFloat64(LStemBufs[1][SizeInt(F) * 2 + 1]) +
+             ToFloat64(LStemBufs[2][SizeInt(F) * 2 + 1]) + ToFloat64(LStemBufs[3][SizeInt(F) * 2 + 1]) +
+             ToFloat64(LStemBufs[4][SizeInt(F) * 2 + 1]) + ToFloat64(LStemBufs[5][SizeInt(F) * 2 + 1]);
+      LMasterBuf[SizeInt(F) * 2] := ToFloat32(LVL);
+      LMasterBuf[SizeInt(F) * 2 + 1] := ToFloat32(LVR);
     end;
     if LHasVocal then
       MixVocalStemWithPresenceDucking(LMasterBuf, LStemBufs[1], LStemBufs[2],

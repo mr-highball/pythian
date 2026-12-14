@@ -19,9 +19,14 @@ dependencies inside Pythian itself.
    3D soundboard modal shapes without ever linking CGE into Pythian's audio engine.
 
 ## Build (Headless Inspector)
+Run this from `tools/luthier-viewer`:
+
 ```powershell
-fpc -Px86_64 -Twin64 -O2 -Sa -FuD:\Docs\GitHub\pythian\src `
-  -FUE:\CodexWork\pythian\build\luthier-viewer\units `
-  -FEE:\CodexWork\pythian\build\luthier-viewer `
-  D:\Docs\GitHub\pythian\tools\luthier-viewer\pythian.luthier.viewer.lpr
+$repo = (Resolve-Path ../..).Path
+$output = Join-Path $env:TEMP 'pythian-luthier-viewer'
+New-Item -ItemType Directory -Force -Path $output | Out-Null
+fpc -Px86_64 -Twin64 -O2 -Sa "-Fu$repo/src" `
+  "-FU$output/units" `
+  "-FE$output" `
+  "$repo/tools/luthier-viewer/pythian.luthier.viewer.lpr"
 ```

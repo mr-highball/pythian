@@ -1,7 +1,6 @@
 # Locating source energy rises
 
-[Home](../README.md) · [Activity](ACTIVITY.md) ·
-[Musical timing](TIMED-LEARNING.md) · [Beat-grid candidates](BEAT-GRIDS.md) · [Work](WORK.md)
+[Home](../README.md) · [Activity](ACTIVITY.md) · [Musical timing](TIMED-LEARNING.md) · [Beat-grid candidates](BEAT-GRIDS.md)
 
 `pythian.onset` adds optional PCM timing estimates to existing acoustic onset
 candidates. A candidate describes a forward FFT window; its left edge can precede
@@ -88,7 +87,7 @@ checks. Logs are ignored under `build/release-evidence-{win64,stable,trunk}/`.
 The [recorded release probe](PHRASE-EVALUATION.md#energy-fall-release-checkpoint)
 rejects using the strongest local fall as an automatic note ending: it severely
 reduces complete-note matches on both development parts. That finding belongs to
-[WAV-03-BOUNDARIES](history/MILESTONES-2026-10-29.md#wav-03-boundaries); it does not invalidate the
+WAV-03-BOUNDARIES; it does not invalidate the
 scoped energy measurement or admit a replacement gate policy.
 
 The subsequent [sustained-tail condition](PHRASE-EVALUATION.md#sustained-tail-checkpoint)

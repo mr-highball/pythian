@@ -1,8 +1,5 @@
 # Source-grounded presence evidence
 
-[Work record](WORK.md) · [Observation task](TODO/RETIRED/2026-10-29/NS-3_notes_05.md) ·
-[Event task](TODO/RETIRED/2026-10-29/NS-3_notes_02.md)
-
 Pythian keeps four different facts separate:
 
 1. **Control:** a MIDI note-off or a dataset's annotated note end is a control
@@ -15,7 +12,7 @@ Pythian keeps four different facts separate:
    room noise, and electronic noise remain different labels.
 4. **Event:** an attack, continuation, release or rest decision combines
    qualified presence evidence with musical context and pitch. It is owned by
-   [NS-3_notes_02](TODO/RETIRED/2026-10-29/NS-3_notes_02.md), not by the observation API.
+   role inference, not by the observation API.
 
 ## First maintained observation boundary
 
@@ -83,7 +80,7 @@ exited before output. The inspector now hashes the complete input again after
 observation and before output; fresh checked Win32/Win64 builds preserve the
 same TSV bytes and zero-leak result. This second full-file pass is part of its
 cost. This meets the API and consumer acceptance criteria of
-[NS-3_notes_05](TODO/RETIRED/2026-10-29/NS-3_notes_05.md) at their source-free scope; it does not
+the source-free API and consumer criteria. It does not
 meet the remaining source-grounded acoustic and recorded-calibration criteria.
 
 ## Frozen direct-MAESTRO comparison — 2026-09-28
@@ -97,10 +94,10 @@ The Pascal reviewed export (SHA-256
 binds approved, exact `presence=rest` and `presence=audible` intervals to each
 of two original MAESTRO recordings: Berg development and composition/file/year-
 disjoint Scriabin independent evaluation. Performer identity is unknown. The
-operator confirmed physical-phone playback and Save; Salty Boi independently
+operator confirmed physical-phone playback and Save. An independent review
 checked source identities, geometry, gate chronology, controls and replay.
 
-For each source, the rest candidate [11025,22050) was compared with reviewed
+For each source, the rest candidate 11025,22050) was compared with reviewed
 rest [0,11025), and the audible candidate [220500,441000) with reviewed rest
 [0,22050). Berg and Scriabin each returned `compatible_with_reviewed_rest`
 for rest and `above_reviewed_rest` for audible: 2/2 covered per source, zero
@@ -111,9 +108,9 @@ rows and hashes are in `build/maestro-presence-recorded-20260928/RESULT.md`.
 These are bounded activity contrasts, not claims of piano identity, note
 boundaries or audible endings.
 
-[NS-3_notes_05](TODO/RETIRED/2026-10-29/NS-3_notes_05.md) criterion 3 remains open because the
+The corresponding presence criterion remains open because the
 comparison contains no reviewed audible quiet-tail case. The accepted
-[NSynth packet](TODO/DONE/NS-3_notes_04.md) already has a listener-reviewed
+NSynth packet already has a listener-reviewed
 quiet audible guitar late tail `guitar_acoustic_008-048-075` [60000,64000),
 but it has no disjoint reviewed rest in that same WAV for the maintained
 rest-contrast observation. Its older activity consumer's positive result
@@ -138,23 +135,21 @@ from the noise-floor file to a mono PCM24 WAV, preserving its 319,620 frames
 and 48-kHz source coordinates. Checked Win32/Win64 outputs have the same
 SHA-256 `42fc947dbaf71684d0e2760a136a4d51d028878c6fc04f60d14b82ce53783f2d`.
 The unchanged `pythian.presence.inspect` then compared two 0.5-second
-no-playing windows, [132,000,156,000) and [228,000,252,000), with the
+no-playing windows, 132,000,156,000) and [228,000,252,000), with the
 publisher-supported no-playing reference [36,000,60,000) in the **same file**.
 Both candidates contained nonzero signal; the fixed policy reported
 `compatible_with_reviewed_rest` with candidate RMS 0.0005121119 and
 0.0004206582 versus reference RMS 0.0006818820. The two checked-target rows
-and leak/failure evidence are in the private result packet; Salty Boi's
-focused QA independently checked every extracted sample and both target
+and leak/failure evidence are in the private result packet. A focused independent
+review checked every extracted sample and both target
 row pairs. This is a recorded room-noise negative control, not an audible-note
 or note-off decision.
 
-Together, source qualification and this maintained rest check are two
-nonclosing batches for the source route. Stop rest-only variants. A future
-criterion-3 result needs a prospectively supported playing/rest comparison
+Rest-only observations cannot establish presence. This requires a playing/rest comparison
 and source-disjoint independent cases with false-active, missed-active and
 unknown coverage. Separate-file gain comparability is still unproved; do not
 infer it from the shared publisher or from these same-file rest results. No
-task credit or listening item follows.
+broader acceptance or listening item follows.
 
 ## First listener-bound GuitarSet comparison — 2026-09-23
 
@@ -200,12 +195,12 @@ from scoring. No source lacked a reference; all nine listener labels are known.
 The fixed fourfold/1.5-fold observation ratios were not retuned.
 
 This closes the source-bound acoustic-label and source-group convention in
-[NS-3_notes_05](TODO/RETIRED/2026-10-29/NS-3_notes_05.md) criterion 1 at this packet scope;
+The corresponding presence criterion is met at this packet scope;
 it does not validate clips 1 and 4 as generic rests.
 Its original development sources have **no scored guitar-positive windows**,
 so they cannot establish positive detection or calibration. The two originally
 reserved positive windows yield one candidate and one abstention, not
-independent phrase accuracy. Criterion 3 and task credit remain open. The
+independent phrase accuracy. Criterion 3 and broader acceptance remain open. The
 exposed player-05 source can now serve as development evidence, while a
 replacement rule requires fresh independent validation. Player 05 cannot be
 recycled as held-out evidence after tuning.
@@ -240,11 +235,8 @@ acoustic claim follows from that screen.
 
 ## Dataset evidence allocation — 2026-09-23
 
-The user wants recorded-dataset quality to bear the labeling burden and their
-listening time reserved mainly for Pythian's generated music. The already
-reviewed GuitarSet windows retain their exact acoustic labels, but no further
-routine GuitarSet microclip review is planned. The earlier suggested budget of
-eight additional user labels is withdrawn.
+The study retains acoustic labels for the reviewed GuitarSet windows.
+Additional evidence should come from independently annotated recordings.
 
 The [GuitarSet authors' annotation method](https://guitarset.weebly.com/uploads/1/2/1/6/121620128/xi_ismir_2018.pdf)
 supports carefully checked performed-note onsets: the six-string pickup gave
@@ -263,7 +255,7 @@ checks.
 
 ## Stem-supported source-contribution control — 2026-09-23
 
-The user-directed source-quality path screened a development-exposed URMP
+The source-quality study screened a development-exposed URMP
 Nocturne flute stem. The fixed annotation-only natural-rest screen found a
 250-ms flute-note interior but no 250-ms flute rest with a half-second margin
 and another active instrument in the first 30 seconds. Checked stable Pascal
@@ -310,13 +302,8 @@ stopped at its first 32-byte validator probe: HEAD had no ETag, and the valid
 206 range response supplied neither ETag nor Last-Modified. No archive index,
 MIDI, WAV or presence score was opened. The 209,244,160-byte interrupted
 download is unverified; the publisher MD5 was not checked. This is an access
-integrity stop, not evidence that MAPS lacks a usable rest. The partial file
-remains in ignored build because automatic policy review rejected its removal.
-Together with MedleyDB's dependent annotations, this is two nonclosing source
-batches; stop the source-search sequence. Criterion 3 and task credit remain
-open. The paired Pythian listening comparison is resolved: both the direct
-published-note solo render and the reference-trained WFC render stumbled to
-the user. The direct render is not a positive musical control, so this does
+integrity stop, not evidence that MAPS lacks a usable rest. In the paired listening comparison, a listener heard timing problems in both
+the published-note solo render and the reference-trained WFC render. The direct render is not a positive musical control, so this does
 not justify another presence-source or scorer variant. Its quality follow-up
 is owned by the phrase task; presence criterion 3 remains open.
 
@@ -339,7 +326,7 @@ The result is **zero qualified rest windows**, no nonzero rest reference, and
 no presence score. A zero F0 annotation in this source is not evidence that
 the PCM contains no audible instrument. No threshold, stem, gain or window was
 changed after this result. The exact source, policy and 351-row report remain
-ignored under `build/presence-full-recording/`. Salty Boi's checked stable
+ignored under `build/presence-full-recording/`. Independent review of the stable
 Win64 QA reproduced the report twice byte-identically (SHA-256
 `ae07a08fa40fd68176ac31a2dde5cb45af7b69e35a998d1a71891d2a4b0cca4f`),
 with zero unfreed blocks and no source-gate/scorer mismatch. No task criterion
@@ -373,7 +360,7 @@ qualified physical no-guitar reference under this policy, and no presence
 score. Do not shift these windows or relax the gate. Reserved player 00 and
 other untouched groups remain unopened. The exact Pascal screen and TSV are
 ignored under `build/guitarset-hex-source/`; criterion 3 stays open.
-Salty Boi independently reproduced the checked stable Win64 report byte for
+An independent reviewer reproduced the checked stable Win64 report byte for
 byte (SHA-256
 `3fdc579f97da1e8a5e04f681f2b739272acdf2292926c6abdd25929814e75418`),
 verified the hashes, CRC, geometry, listener bindings and RMS formula, and
@@ -396,11 +383,11 @@ The private `build/maps-presence-source/RESULT.md` and transfer log
 retain the exact HTTP range and stop evidence. No ZIP directory was parsed and
 no MIDI/WAV member was extracted. The archive length alone cannot authenticate the concatenated bytes,
 so this is an **integrity failure**, not a MAPS acoustic result. No presence
-score, criterion or task credit follows. The one-attempt route is stopped.
+score, criterion or broader acceptance follows. The one-attempt route is stopped.
 The corrupt 2.66-GB ignored archive remains on disk because automatic command
 review rejected its exact-path deletion; it is not used as source evidence.
 
-Salty Boi passed source-free synthetic QA of the prepared Pascal MIDI tempo/
+Independent review passed source-free synthetic QA of the prepared Pascal MIDI tempo/
 pedal gate and sparse WAV-window gate after one pre-execution hash-length fix.
 That QA does not qualify this source. Continue the core note/admission work
 through a changed, independently grounded strategy; do not retune the fixed

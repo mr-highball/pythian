@@ -69,7 +69,7 @@ real source match.
   "version": 1,
   "items": [{
     "id": "browser_pair_48k_120s",
-    "task_id": "NS-5_evaluation_03",
+    "task_id": "evaluation_example",
     "kind": "pair",
     "question": "Can you hear and seek both authored fixture tones?",
     "assets": [
@@ -111,7 +111,7 @@ real source match.
 Every choice vocabulary must explicitly contain `unknown`; each submitted
 response supplies a value for every declared choice and score. Scores are
 integers 0–3 or the string `unknown`. Listening ranges use half-open asset
-frames `[start_frame,end_frame)` and must fit the verified asset. Timestamped
+frames `start_frame,end_frame)` and must fit the verified asset. Timestamped
 comments must fall inside a declared range of their named asset. A generated
 asset binds source, model, policy, parameters, split, and seed; that lineage
 does not itself prove that an audio rendering corresponds to a particular
@@ -210,7 +210,7 @@ Saved live excerpts retain their actual session offset and original selections.
 They ask one continuity question and never acquire an unrelated finite Before
 example simply because seed and length match. This is acoustic reconstruction,
 without a claim of learned notes, sustained music or style quality.
-The [long-playback integration](TODO/RETIRED/2026-10-29/NS-5_continuity_05.md) passes native and
+The [long-playback integration passes native and
 pas2js/DOM mechanics; actual desktop/narrow playback remains an open gate.
 When a completed standard audition has the exact training/model identity, seed,
 duration and audio geometry, Studio can publish a Before/After continuity

@@ -1,26 +1,10 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
+
 
 unit pythian.music.controls;
 
@@ -62,6 +46,9 @@ procedure ValidateMusicalExpression(const AExpression: TMusicalExpression);
 { Primary saturating attack-velocity mapping, shared by finite and streamed
   performance. A hold retains its already playing attack's expression. }
 function MusicalExpressionVelocity(const AVelocity, APercent: Integer): Integer;
+{ Interpolate between a medium attack and the velocity after expression.
+  A physical player can retain fractional MIDI velocities until synthesis. }
+function MusicalAttackVelocity(const APlayedVelocity, ADepth: Double): Double;
 { Positive complete durations, in caller units (ticks or sample frames).
   Floor the percentage and retain at least one unit without wide multiplication. }
 function MusicalExpressionGateLength(const ALength: Int64; const APercent: Integer): Int64;
@@ -90,6 +77,15 @@ implementation
 uses
   pythian.audio,
   pythian.time;
+
+function MusicalAttackVelocity(const APlayedVelocity, ADepth: Double): Double;
+begin
+  RequireFinite(APlayedVelocity, 'Played velocity');
+  RequireFinite(ADepth, 'Attack dynamics');
+  if (APlayedVelocity < 0) or (APlayedVelocity > 127) or (ADepth < 0) or (ADepth > 1) then
+    raise EAudio.Create('Expected MIDI velocity in 0..127 and dynamics in 0..1');
+  Result := 80.0 + (APlayedVelocity - 80.0) * ADepth;
+end;
 
 procedure IntegerRange(const AValue, AMinimum, AMaximum: Integer; const AName: String);
 begin

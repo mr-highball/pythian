@@ -1,3 +1,9 @@
+(*
+Copyright (c) 2026 mr-highball
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
+*)
 program pythian.tests.wfc.style.learner;
 
 {$mode delphi}

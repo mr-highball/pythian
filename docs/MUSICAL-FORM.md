@@ -1,6 +1,6 @@
 # Experimental musical form
 
-[Instrumental runtime](INSTRUMENTAL.md) · [Current task](TODO/NS-5_musical-form_01.md)
+[Instrumental runtime](INSTRUMENTAL.md) · Current task
 
 The shared library accepts an explicit caller-authored section/phrase arrangement.
 It generates instrumental decisions through actual WFC providers and performs them
@@ -170,7 +170,7 @@ its original playable parent remain preserved. No seed sweep or relaxed Keep is
 used. Full form acceptance remains open. The first deliberate unguided48second
 form review failed at cell0's pass-backtrack limit; the original request, models
 and seed remain preserved in the private job. This does not prove incompatibility.
-The linked [unguided-form repair — DONE](TODO/DONE/NS-4_unguided-form_01.md) now
+The linked unguided-form repair — DONE now
 completes that original request on native/actual pas2js and ordinary Studio,
 with complete CI547 and checked deployment. The failure remains historical;
 form's musical judgment is still open. Explicit guided listening uses the same seed,
@@ -216,10 +216,8 @@ runtime version; never silently change a seed or invent a transition.
 Planning is bounded and conditional, with no cross-group/global backtracking
 guarantee. The retained no-context authored guide with8/16cell phrases exposed a
 generic short-prefix dead end at cell16 despite a feasible complete24cell graph.
-The original failures stay under `musical-form-20261031-boss`; the accepted
-[future-domain repair](TODO/DONE/NS-4_future-domains_01.md) and exact consumer live
-under `form-frontier-20261031-boss`. Upstream CI63 and downstream CI533/packages
-pass. The sustained
+The original failures and the future-domain repair remain in private evidence
+packets. Upstream and downstream CI passed at the recorded revisions. The sustained
 form consumer supplies an explicit authored context; the unequal-phrase consumer
 uses the original authored guide without a context provider. This is not
 recording-derived structure learning, proof that all arrangements fit, or a

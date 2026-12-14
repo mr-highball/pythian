@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tone.rig;
 
@@ -63,11 +46,17 @@ type
     { Pedal 1: Overdrive / Fuzz front-end }
     DriveEnabled: Boolean;
     DriveAmount: Double;      { 0..1 tube / overdrive gain }
+    PickDynamics: Double;     { 0..1 attack and decay of the physical fuzz guitar }
+    PickSeparation: Double;   { 0..1 touch before a repeated physical pick }
+    DoubleTrack: Double;      { 0..1 relative level of a second physical guitar }
     FuzzAmount: Double;       { 0..1 fuzz diode/transistor saturation }
     DriveTone: Double;        { 0..1 post-drive tone filter }
 
     { Pedal 2: Amp Tone Stack / Filter + Hardware Pickup & Cab selector }
     ToneEnabled: Boolean;
+    AttackDynamics: Double;   { 0..1 played lead velocities around MIDI 80 }
+    PitchMotion: Double;      { 0..1 measured pitch movement on fretted leads }
+    ToneMotion: Double;       { 0..1 measured harmonic movement on amplified leads }
     Bass: Double;             { 0..1 (0.5 = flat) }
     Mid: Double;              { 0..1 (0.5 = flat) }
     Treble: Double;           { 0..1 (0.5 = flat) }
@@ -120,6 +109,7 @@ function IsRoleToneRigActive(const ARig: TRoleToneRig): Boolean;
 function ToneModKindToKey(const AKind: TToneModKind): String;
 function TryParseToneModKind(const AKey: String; out AKind: TToneModKind): Boolean;
 
+function CanDoubleTrackGuitar(const AInstrumentId: String): Boolean;
 function ClassifyInstrumentToneFamily(const AInstrumentId: String): TToneRigFamily;
 function ToneRigFamilyLabel(const AFamily: TToneRigFamily): String;
 function ToneRigButtonLabel(const AFamily: TToneRigFamily): String;
@@ -202,6 +192,10 @@ begin
   Result.FuzzAmount := 0.0;
   Result.DriveTone := 0.58;
   Result.ToneEnabled := False;
+  Result.AttackDynamics := 1.0;
+  Result.ToneMotion := 1.0;
+  Result.PitchMotion := 1.0;
+  Result.PickDynamics := 1.0;
   Result.Bass := 0.50;
   Result.Mid := 0.50;
   Result.Treble := 0.50;
@@ -254,6 +248,12 @@ begin
   ARig.ModRate := Clamp01(ARig.ModRate);
   ARig.ModDepth := Clamp01(ARig.ModDepth);
   ARig.ModMix := Clamp01(ARig.ModMix);
+  ARig.AttackDynamics := Clamp01(ARig.AttackDynamics);
+  ARig.ToneMotion := Clamp01(ARig.ToneMotion);
+  ARig.PitchMotion := Clamp01(ARig.PitchMotion);
+  ARig.PickDynamics := Clamp01(ARig.PickDynamics);
+  ARig.PickSeparation := Clamp01(ARig.PickSeparation);
+  ARig.DoubleTrack := Clamp01(ARig.DoubleTrack);
   ARig.DelayTime := Clamp01(ARig.DelayTime);
   ARig.DelayFeedback := Clamp01(ARig.DelayFeedback);
   ARig.DelayMix := Clamp01(ARig.DelayMix);
@@ -263,10 +263,7 @@ begin
   ARig.CompPunch := Clamp01(ARig.CompPunch);
   ARig.TapeWarmth := Clamp01(ARig.TapeWarmth);
   ARig.StereoWidth := Clamp01(ARig.StereoWidth);
-  if not (ARig.DriveEnabled or ARig.ToneEnabled or ARig.ModEnabled or
-          ARig.DelayEnabled or ARig.ReverbEnabled or ARig.WarmthEnabled or
-          (ARig.CabinetIndex >= 0) or (ARig.PickupIndex >= 0)) then
-    ARig.Enabled := False;
+  ARig.Enabled := IsRoleToneRigActive(ARig);
 end;
 
 function IsRoleToneRigActive(const ARig: TRoleToneRig): Boolean;
@@ -274,6 +271,9 @@ begin
   Result := ARig.Enabled and
     (ARig.DriveEnabled or ARig.ToneEnabled or ARig.ModEnabled or
      ARig.DelayEnabled or ARig.ReverbEnabled or ARig.WarmthEnabled or
+     (ARig.AttackDynamics < 1.0) or
+     (ARig.ToneMotion < 1.0) or (ARig.PitchMotion < 1.0) or (ARig.PickDynamics < 1.0) or
+     (ARig.PickSeparation > 0.0) or (ARig.DoubleTrack > 0.0) or
      (ARig.CabinetIndex >= 0) or (ARig.PickupIndex >= 0));
 end;
 
@@ -308,6 +308,13 @@ begin
     AKind := tmkChorus;
     Result := False;
   end;
+end;
+
+function CanDoubleTrackGuitar(const AInstrumentId: String): Boolean;
+var
+  LKind: TPhysicalInstrumentKind;
+begin
+  Result := TryMapRecipeIdToPhysicalKind(AInstrumentId, LKind) and IsPhysicalElectricGuitar(LKind);
 end;
 
 function ClassifyInstrumentToneFamily(const AInstrumentId: String): TToneRigFamily;
@@ -632,6 +639,10 @@ begin
   NormalizeRoleToneRig(LRig);
   if not IsRoleToneRigActive(LRig) then Exit;
 
+  if IsPhysicalPickSeparationKind(AProfile.Kind) and
+     (AProfile.ExciterFamily = pefPlucked) and AProfile.Fretboard.Fretted then
+    AProfile.PickSeparation := LRig.PickSeparation;
+
   { 1. Pickup selector & tone control (only for pickup-equipped electric strings) }
   if AProfile.Pickup.Enabled then
   begin
@@ -655,6 +666,12 @@ begin
   { 2. Drive / Fuzz stompbox -> WDF Tube Amp + Fuzz front-end }
   if AProfile.Amp.Enabled then
   begin
+    if AProfile.Kind = pikElectricGuitarFuzz then AProfile.Amp.PickDynamics := LRig.PickDynamics;
+    if (LRig.DoubleTrack > 0) and IsPhysicalElectricGuitar(AProfile.Kind) then
+    begin
+      AProfile.SectionPlayerCount := 2;
+      AProfile.DoubleTrack := LRig.DoubleTrack;
+    end;
     if LRig.DriveEnabled then
     begin
       AProfile.Amp.InputGainDb := 4.0 + LRig.DriveAmount * 28.0;
@@ -983,9 +1000,9 @@ begin
         TStereoWidthEffect(LChain.EffectAt(F)).SetMaxSideRatio(0.72);
     for F := 0 to AFrameCount - 1 do
     begin
-      LChain.Process(Double(ASamples[F * 2]), Double(ASamples[F * 2 + 1]), LOutL, LOutR);
-      ASamples[F * 2]     := Single(LOutL);
-      ASamples[F * 2 + 1] := Single(LOutR);
+      LChain.Process(ToFloat64(ASamples[F * 2]), ToFloat64(ASamples[F * 2 + 1]), LOutL, LOutR);
+      ASamples[F * 2]     := ToFloat32(LOutL);
+      ASamples[F * 2 + 1] := ToFloat32(LOutR);
     end;
   finally
     LChain.Free;

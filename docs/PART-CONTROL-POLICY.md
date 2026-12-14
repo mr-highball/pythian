@@ -105,4 +105,4 @@ prediction and verification artifacts exactly. The manifest's elapsed time is
 observational and need not match. Policy and renderer hash changes necessarily
 change provenance-bearing artifacts; they do not change the frozen authored
 score or audio semantics. This packet supplies constructed controls under
-NS-3_parts_01, not complete external role-accuracy or timing acceptance.
+this control study, not complete external role-accuracy or timing acceptance.

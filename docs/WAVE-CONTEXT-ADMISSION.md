@@ -1,7 +1,6 @@
 # Explicit WAV context admission
 
-[Home](../README.md) · [Typed context](MUSIC-CONTEXT.md) ·
-[Reusable profiles](CONTEXT-PROFILES.md) · [Style direction](LAYERED-STYLE.md)
+[Home](../README.md) · [Typed context](MUSIC-CONTEXT.md) · [Reusable profiles](CONTEXT-PROFILES.md) · [Style direction](LAYERED-STYLE.md)
 
 ## Changing-tempo pulse ranges
 
@@ -138,7 +137,7 @@ library units; its report/profile/WAV match the workspace artifacts exactly.
 Evidence is under `build/clock-context-adoption/`. This closes the explicit
 reconstruction-to-context connection, while automatic arrangement/rate decisions,
 change timing, endpoint coverage, local-key calibration and independent musical
-acceptance remain in [PULSE/CONTEXT](history/MILESTONES-2026-10-29.md#wav-02-context).
+acceptance remain in PULSE/CONTEXT.
 
 ## Global context admission
 
@@ -284,7 +283,7 @@ floor 1000 / ceiling 1001. Frame zero is a clock origin, not a verified downbeat
 
 ## Operator workflow
 
-The normal build includes [pythian.context.wav](../tools/pythian.context.wav.lpr):
+The normal build includes pythian.context.wav:
 
 ```text
 pythian.context.wav inspect INPUT.wav REPORT.json
@@ -474,7 +473,7 @@ all focused runs report zero unfreed blocks. Commands and exact outputs remain
 under ignored `build/context-key-criterion4/`.
 
 This verifies the source-frame, musical-time and manual-selection provenance
-contract of [NS-3_context_01 criterion 4](TODO/RETIRED/2026-10-29/NS-3_context_01.md). Rank 18
+contract for manual context admission. Rank 18
 is intentionally a poor musical choice: successful admission does not make it
 an inferred key. Automatic choice, calibrated unknowns and independent local-key
 accuracy remain open.

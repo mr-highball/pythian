@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program StudioPlaylistConformance;
 {$mode delphi}
@@ -30,7 +13,7 @@ uses Classes, SysUtils, Math, fpjson, pythian.audio, pythian.wave, pythian.progr
   pythian.tools.studio.worker, pythian.tools.listen.catalog,
   pythian.wfc.musical.corpus, pythian.wfc.layers, pythian.hash,
   pythian.instrument, pythian.synth, pythian.oscillator, pythian.percussion, pythian.bus,
-  pythian.time, pythian.music.sound, pythian.music.stream, pythian.music.replay,
+  pythian.time, pythian.chord, pythian.music.sound, pythian.music.stream, pythian.music.replay,
   pythian.wave.read, pythian.wfc.semantic.style,
   pythian.wfc.instrumental.stream,
   pythian.music.decisions,
@@ -130,6 +113,7 @@ var
   LReceipt: TJSONObject;
   LBefore: TLayerModelTexts;
   LAfter: TLayerModelTexts;
+  LColdStyle, LColdProfile: String;
   LClip: TJSONObject;
   LItem: TJSONObject;
   LClips: TJSONArray;
@@ -146,7 +130,7 @@ begin
   LDirectory := GetCurrentDir;
   try
     { Existing native importer staging is relative to runtime cwd. Keep it in
-      this isolated E-drive fixture, as the deployed service does. }
+      the isolated fixture so the checkout remains untouched. }
     SetCurrentDir(ARoot);
     LCold := LearnStudioPlaylist(ACatalog, ALibrary, ARoot + '/cache',
       'playlist-learning', APlaylist, LReceipt, LProgress.Observe);
@@ -168,6 +152,8 @@ begin
           'Model-used coverage is separate from analyzed duration');
       end;
       LBefore := LCold.CopyModelTexts;
+      LColdStyle := LReceipt.Objects['learned_style'].AsJSON;
+      LColdProfile := LReceipt.Objects['acoustic_profile'].AsJSON;
       Check((LReceipt.Objects['vocabulary'].Strings['revision_sha256'] = LCold.RevisionIdentity) and
         (LReceipt.Objects['vocabulary'].Arrays['providers'].Count = 9) and
         (LReceipt.Objects['vocabulary'].Arrays['contributions'].Count = Length(LCold.CopyContributions)),
@@ -186,6 +172,10 @@ begin
           (LReceipt.Arrays['sources'].Objects[I].Integers['cache_hits'] = 3 - I),
           'Unchanged source-bound measurements reuse all cached windows');
       LAfter := LWarm.CopyModelTexts;
+      Check(LColdProfile = LReceipt.Objects['acoustic_profile'].AsJSON,
+        'Acoustic measurements changed across cache reload');
+      Check(LColdStyle = LReceipt.Objects['learned_style'].AsJSON,
+        'Learned style changed across cache reload');
       for I := 0 to High(LBefore) do
         Check(LBefore[I] = LAfter[I], 'Warm reuse preserves every actual musical provider');
       Check(LWarm.RevisionIdentity = LCold.RevisionIdentity,
@@ -932,6 +922,7 @@ var
   LClip: TJSONObject;
   LCanonical: TJSONObject;
   LUnicode: TJSONObject;
+  LMeta: TJSONObject;
   LCorpus: TMusicalCorpus;
   LGuard: TFileStream;
   LAudio: TStream;
@@ -956,6 +947,7 @@ begin
     LSaved := nil;
     LJob := nil;
     LStatus := nil;
+    LMeta := nil;
     try
       LWrite.Add('sources', TJSONArray.Create);
       LPlaylist := TJSONObject(APlaylist.Clone);
@@ -1016,6 +1008,26 @@ begin
       Check((LReceipt.Arrays['sources'].Objects[0].Arrays['providers_taught'].Count = 9) and
         (LStatus.Objects['results'].Arrays['parts'].Count = 6),
         'Selected source teaches actual providers performed through all six instrumental parts');
+      Check(LReceipt.Arrays['provider_windows'].Count > 0,
+        'Selected recording publishes its actual proposal windows');
+      for J := 0 to LReceipt.Arrays['provider_windows'].Count - 1 do
+        Check((LReceipt.Arrays['provider_windows'].Objects[J].Integers['source_index'] = 0) and
+          (Length(LReceipt.Arrays['provider_windows'].Objects[J].Strings['proposal_sha256']) = 64) and
+          (LReceipt.Arrays['provider_windows'].Objects[J].Strings['proposal_sha256'] <>
+            StringOfChar('0', 64)),
+          'Every proposal window belongs to the one selected source and keeps its measured identity');
+      LMeta := ReadStudioJSON(StudioJobDirectory(ACatalog, LId) + PathDelim +
+        'instrumental-stream-completed.json');
+      Check((LStatus.Objects['results'].Objects['decisions'].Int64s['music_frames'] =
+          Int64(StudioInstrumentalRate) * 2) and
+        (LStatus.Objects['results'].Objects['stream'].Int64s['frame_count'] =
+          Int64(StudioInstrumentalRate) * 3) and
+        (LStatus.Objects['results'].Arrays['parts'].Count = 6) and
+        (LStatus.Objects['results'].Arrays['outputs'].Count = 1) and
+        (Length(LStatus.Objects['results'].Strings['model_sha256']) = 64) and
+        (LStatus.Objects['results'].Strings['model_sha256'] = LMeta.Strings['model_sha256']),
+        'Single-source proposals feed one model and the expected two-second six-part performance clock');
+      FreeAndNil(LMeta);
       LModels[I] := LStatus.Objects['results'].Strings['model_sha256'];
       LAudio := OpenStudioInstrumentalAudio(ACatalog, LId, 6, LHash);
       try
@@ -1026,6 +1038,7 @@ begin
         LAudio.Free;
       end;
     finally
+      LMeta.Free;
       LStatus.Free;
       LJob.Free;
       LSaved.Free;
@@ -1121,7 +1134,9 @@ var
   LMaster: TAudioSamples;
   LStems: TBusSampleBlocks;
   LName: String;
-  I: Integer;
+  I, C, P: Integer;
+  LExpectedCell, LExpectedFrame, LMaxChunkCells: Int64;
+  LPrevious: TChordFrame;
   LRejected: Boolean;
 begin
   LMeta := ReadStudioJSON(StudioJobDirectory(ACatalog, AJobId) +
@@ -1142,6 +1157,33 @@ begin
         AResult.Objects['output_resources'].Int64s['music_frames']) and
       (AResult.Objects['decisions'].Int64s['cells'] = LMeta.Int64s['total_cells']),
       'Actual worker binds complete decisions to the same job/model/settings clock');
+    Check((AResult.Strings['runtime'] = 'bounded_instrumental_stream') and
+      (AResult.Objects['stream'].Int64s['frame_count'] =
+        AResult.Objects['output_resources'].Int64s['frame_count']) and
+      (AResult.Objects['stream'].Integers['lookahead_cells'] > 0) and
+      (AResult.Objects['stream'].Integers['planned_segments'] > 0) and
+      (AResult.Objects['stream'].Integers['maximum_queued_cells'] >= 0) and
+      (AResult.Objects['stream'].Integers['maximum_queued_cells'] <=
+        Min(AResult.Objects['stream'].Integers['articulation_lookahead_cells'],
+          AResult.Objects['stream'].Integers['total_cells'])),
+      'Ordinary playlist job publishes its shared bounded stream and measured queue bound');
+    Check((AResult.Arrays['parts'].Count = 6) and (AResult.Arrays['outputs'].Count = 1),
+      'Ordinary bounded stream publishes one mix and all six stems');
+    Check((AResult.Objects['settings'].Arrays['levels'].Count = 6) and
+      (AResult.Objects['settings'].Arrays['levels'].AsJSON =
+        LMeta.Objects['settings'].Arrays['levels'].AsJSON),
+      'Actual six-part level controls remain bound to the completed performance');
+    for I := 0 to 5 do
+      Check((AResult.Arrays['parts'].Objects[I].Integers['part_index'] = I) and
+        (AResult.Arrays['parts'].Objects[I].Integers['sample_rate'] = StudioInstrumentalRate) and
+        (AResult.Arrays['parts'].Objects[I].Int64s['frame_count'] =
+          AResult.Objects['output_resources'].Int64s['frame_count']) and
+        (AResult.Arrays['parts'].Objects[I].Int64s['seed'] = LMeta.Int64s['seed']),
+        'Each actual stem shares the accepted output clock and generation seed');
+    Check((AResult.Arrays['outputs'].Objects[0].Integers['sample_rate'] = StudioInstrumentalRate) and
+      (AResult.Arrays['outputs'].Objects[0].Int64s['frame_count'] =
+        AResult.Objects['output_resources'].Int64s['frame_count']),
+      'The actual mix and six stems close on one output clock');
     LFile := OpenStudioDecisionJournal(ACatalog, AResult.Objects['decisions']);
     SetLength(LBindings, 6);
     for I := 0 to 2 do
@@ -1209,7 +1251,39 @@ begin
     LFile.Position := 0;
     LReader := TMusicDecisionReader.Create(LFile);
     LDuplicate := TStudioDecisionWriter.Create(ACatalog, AJobId + '-duplicate');
-    while LReader.TryNext(LChunk) do LDuplicate.Append(LChunk);
+    LExpectedCell := 0;
+    LExpectedFrame := 0;
+    LMaxChunkCells := 0;
+    LPrevious := nil;
+    while LReader.TryNext(LChunk) do
+    begin
+      if Length(LChunk.Cells) > LMaxChunkCells then LMaxChunkCells := Length(LChunk.Cells);
+      Check((LChunk.FirstCell = LExpectedCell) and (LChunk.StartFrame = LExpectedFrame) and
+        ((LExpectedCell = 0) or SameMusicDecisionFrame(LChunk.Previous, LPrevious)),
+        'Decision chunks retain their actual adjacent cell, frame and predecessor lineage');
+      for C := 0 to High(LChunk.Cells) do
+      begin
+        Check(((LChunk.Version = MusicDecisionVersion) and
+            (Length(LChunk.Cells[C].Expression) = 0)) or
+          ((LChunk.Version <> MusicDecisionVersion) and
+            (Length(LChunk.Cells[C].Expression) = Length(LChunk.Previous))),
+          'Every performed decision retains controls for its actual ordered parts');
+        for P := 0 to High(LChunk.Cells[C].Expression) do
+          Check((LChunk.Cells[C].Expression[P].VelocityPercent >= 0) and
+            (LChunk.Cells[C].Expression[P].VelocityPercent <= 200) and
+            (LChunk.Cells[C].Expression[P].GatePercent >= 1) and
+            (LChunk.Cells[C].Expression[P].GatePercent <= 200),
+            'Actual performed velocity and gate controls stay attached to the decision');
+        Inc(LExpectedFrame, LChunk.Cells[C].FrameCount);
+        LPrevious := LChunk.Cells[C].Parts;
+      end;
+      Inc(LExpectedCell, Length(LChunk.Cells));
+      LDuplicate.Append(LChunk);
+    end;
+    Check((LExpectedCell = AResult.Objects['decisions'].Int64s['cells']) and
+      (LExpectedFrame = AResult.Objects['decisions'].Int64s['music_frames']) and
+      (LMaxChunkCells <= AResult.Objects['stream'].Integers['lookahead_cells']),
+      'Actual controls and decision lineage cover the complete accepted musical clock');
     LDuplicateReceipt := LDuplicate.Finish(LReader.CellCount, LReader.FrameCount);
     Check(LDuplicateReceipt.AsJSON = AResult.Objects['decisions'].AsJSON,
       'A duplicate publisher verifies/reuses the same flushed immutable journal');
@@ -1399,7 +1473,7 @@ begin
           LPacket.Add('version', 1);
           LPacket.Add('items', TJSONArray.Create([LVoting]));
           LVoting.Add('id', 'parts-voting-' + AJobId);
-          LVoting.Add('task_id', 'NS-6_synthesis-reviews_01');
+          LVoting.Add('task_id', 'synthesis-review');
           LVoting.Add('kind', 'single');
           LVoting.Add('question', 'Synthetic generated-only voting fixture');
           LVoting.Add('assets', TJSONArray.Create([LOriginal.Arrays['assets'].Objects[0].Clone]));
@@ -1416,7 +1490,7 @@ begin
         LQueue.Free;
       end;
       LDefinition.Add('id', LPreparedId);
-      LDefinition.Add('task_id', 'NS-6_synthesis-reviews_01');
+      LDefinition.Add('task_id', 'synthesis-review');
       LDefinition.Add('comparison_id', 'parts-voting-' + AJobId);
       LDefinition.Add('title', 'Synthetic review binding fixture');
       LDefinition.Add('question', 'Do these instrumental parts fit together?');
@@ -1502,6 +1576,9 @@ begin
         not LState.Objects['results'].Booleans['learning_performed'] and
         not LState.Objects['results'].Booleans['notes_changed'],
         'Durable sound edit completes its native progress without retraining');
+      Check((AParentResult.Get('drum_seed_clock', '') <> '') and
+        (LState.Objects['results'].Get('drum_seed_clock', '') = AParentResult.Strings['drum_seed_clock']),
+        'Chained sound edits retain the original drum timing convention');
       Check((LState.Objects['results'].Objects['decisions'].AsJSON =
           AParentResult.Objects['decisions'].AsJSON) and
         (LState.Objects['results'].Strings['model_sha256'] = AParentResult.Strings['model_sha256']) and
@@ -1898,7 +1975,7 @@ begin
         LResult := ReadListeningQueue(LCatalog);
         try
           Check(LResult.Arrays['items'].Objects[0].Strings['task_id'] =
-            'NS-3_style-vocabulary_01', 'Review names the actual playlist-learning task');
+            'playlist-learning', 'Review names the actual playlist-learning task');
         finally LResult.Free end;
       finally
         LJob.Free;

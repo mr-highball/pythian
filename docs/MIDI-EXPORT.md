@@ -1,7 +1,6 @@
 # Native note-to-MIDI export
 
-[Home](../README.md) · [MIDI and timing](MIDI.md) ·
-[Byte streaming](MIDI-STREAMS.md) · [Independent voices](INDEPENDENT-VOICES.md)
+[Home](../README.md) · [MIDI and timing](MIDI.md) · [Byte streaming](MIDI-STREAMS.md) · [Independent voices](INDEPENDENT-VOICES.md)
 
 [pythian.midi.export](../src/pythian.midi.export.pas) turns a native
 `TNoteSequence` into ordered MIDI note and tempo events. It distills the

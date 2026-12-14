@@ -1,7 +1,6 @@
 # Typed musical context and WFC providers
 
-[Home](../README.md) · [Layered style](LAYERED-STYLE.md) ·
-[Coupled passes](LAYERS.md) · [Native clock](../src/pythian.time.pas) · [Work](WORK.md)
+[Home](../README.md) · [Layered style](LAYERED-STYLE.md) · [Coupled passes](LAYERS.md) · [Native clock](../src/pythian.time.pas)
 
 ## Native timeline and scope
 

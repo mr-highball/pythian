@@ -1,7 +1,6 @@
 # WAV learning and listening
 
-[Home](../README.md) · [Architecture](ARCHITECTURE.md) ·
-[Provenance](PROVENANCE.md) · [Work](WORK.md)
+[Home](../README.md) · [Architecture](ARCHITECTURE.md) · [Provenance](PROVENANCE.md)
 
 For saved shared vocabularies, multiple recordings and generation without
 relearning, see [persisted acoustic corpora](CORPUS.md).
@@ -81,8 +80,7 @@ chunks with matching tokens; zero keeps it disabled. Probe count and chunk searc
 radius are independently saved. See [context boundary refinement](ANALYSIS-WAVE.md#context-boundary-refinement).
 `learn` writes a `.wfcs` model and a palette/frame-token `.json` sidecar. Source
 and model SHA256 values bind those records to their inputs. Native file hashing
-uses the shared native `pythian.hash` implementation. Later stable/development
-compiler and persistence evidence is recorded in [the work record](WORK.md).
+uses the shared native `pythian.hash` implementation.
 
 `remix` learns from the supplied recording and generates an acoustic fragment
 through WFC. Defaults are seed 731, 256 acoustic frames, and 256 allowed

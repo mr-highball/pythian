@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.schedule;
 
@@ -31,6 +14,7 @@ interface
 uses
   pythian.audio,
   pythian.synth,
+  pythian.automation,
   pythian.bus,
   pythian.progress;
 
@@ -51,6 +35,7 @@ type
     ReleaseFrame: Int64;
   end;
   TScheduledGroupReleases = array of TScheduledGroupRelease;
+  TScheduledFilterMotions = array of TAutomationPoints;
 
   { Owns admitted voices; borrows graph and factories. NextFrame is the next
     unrendered absolute frame. Pending starts >= NextFrame are cancellable.
@@ -95,7 +80,7 @@ type
     destructor Destroy; override;
     function TrySchedule(const ATone: TFrameTone; const ABus, AGroup: Integer;
       out AId: Int64): TScheduleResult;
-    { Big Boss: validate and construct all new voices before releasing groups
+    { validate and construct all new voices before releasing groups
       or admitting any tone. Staging failure/cancellation preserves state and
       IDs. Released voices keep their native release tails. Unexpected failures
       during release/publication poison the scheduler, as StopGroup does.
@@ -107,12 +92,17 @@ type
       ReleaseFrame >= NextFrame (e.g. aligned to a swung or delayed attack).
       Existing voices in Group with StartFrame >= ReleaseFrame are dropped;
       existing voices with StartFrame < ReleaseFrame sustain until ReleaseFrame
-      and release cleanly right at ReleaseFrame before rendering that frame. }
+      and release cleanly right at ReleaseFrame before rendering that frame.
+      Optional relative low-pass gestures address new tones by index and
+      sounding voices by nonnegative group. Empty entries leave them alone.
+      They publish atomically with the new tones and releases. }
     function TryScheduleBatchDeferred(const ATones: TScheduledTones;
       const AReleases: TScheduledGroupReleases; out AFirstId: Int64;
-      const AProgress: TWorkProgressCallback = nil): TScheduleResult;
+      const AProgress: TWorkProgressCallback = nil;
+      const AStartMotions: TScheduledFilterMotions = nil;
+      const AHoldMotions: TScheduledFilterMotions = nil): TScheduleResult;
     function CancelFuture(const AGroup: Integer; const AFromFrame: Int64): Integer;
-    { Big Boss: build a complete future replacement before publishing. Failed
+    { build a complete future replacement before publishing. Failed
       admission, source construction or the optional borrowed work callback
       preserves existing voices, IDs and bus history. Preparation reports real
       scan/validation/construction items; the final ready callback precedes
@@ -136,7 +126,7 @@ type
     property Failed: Boolean read FFailed;
   end;
 
-{ Big Boss: render a private clip while reporting relative completed frames at
+{ render a private clip while reporting relative completed frames at
   most 256 apart. The optional observer is synchronous/borrowed; scheduler
   mutation/reentry from it rejects. No callback follows clip publication.
   Once rendering starts, any exception (including callback cancellation) keeps
@@ -276,9 +266,12 @@ end;
 
 function TScheduledSynth.TryScheduleBatchDeferred(const ATones: TScheduledTones;
   const AReleases: TScheduledGroupReleases; out AFirstId: Int64;
-  const AProgress: TWorkProgressCallback): TScheduleResult;
+  const AProgress: TWorkProgressCallback;
+  const AStartMotions, AHoldMotions: TScheduledFilterMotions): TScheduleResult;
 var
   LVoices: array of TPlayingTone;
+  LHoldCosts: array of Integer;
+  LExtra: Integer;
   LCosts: array of Integer;
   LIndex: Integer;
   LGroupIndex: Integer;
@@ -289,6 +282,8 @@ var
   LPublishing: Boolean;
 begin
   RequireReady;
+  if Length(AStartMotions) > Length(ATones) then
+    raise EAudio.Create('More filter motions than scheduled voices');
   for LGroupIndex := 0 to High(AReleases) do
   begin
     RequireExactTimingCounter(AReleases[LGroupIndex].ReleaseFrame, 'Scheduled release frame');
@@ -307,6 +302,7 @@ begin
     try
       LKept := 0;
       LWork := 0;
+      if Length(AHoldMotions) > 0 then SetLength(LHoldCosts, FCount);
       for LIndex := 0 to FCount - 1 do
       begin
         LRetired := False;
@@ -326,6 +322,14 @@ begin
         begin
           Inc(LKept);
           Inc(LWork, FSlots[LIndex].Cost);
+          LGroupIndex := FSlots[LIndex].Group;
+          if (LGroupIndex >= 0) and (LGroupIndex < Length(AHoldMotions)) and
+            (FSlots[LIndex].StartFrame < FNextFrame) and
+            (Length(AHoldMotions[LGroupIndex]) > 0) then
+          begin
+            LHoldCosts[LIndex] := FSlots[LIndex].Voice.StageLowPass(AHoldMotions[LGroupIndex]);
+            Inc(LWork, LHoldCosts[LIndex]);
+          end;
         end;
       end;
       SetLength(LCosts, Length(ATones));
@@ -362,9 +366,26 @@ begin
       begin
         ReportWork(AProgress, 'schedule_batch_construct', wuItems, LIndex, Length(ATones));
         LVoices[LIndex] := TPlayingTone.Create(FGraph.SampleRate, ATones[LIndex].Tone);
+        if (LIndex < Length(AStartMotions)) and (Length(AStartMotions[LIndex]) > 0) then
+        begin
+          LExtra := LVoices[LIndex].StageLowPass(AStartMotions[LIndex]);
+          Inc(LCosts[LIndex], LExtra);
+          Inc(LWork, LExtra);
+          if LWork > FWorkLimit then Exit(srWorkLimit);
+          LVoices[LIndex].FinishLowPass(True);
+        end;
       end;
       ReportWork(AProgress, 'schedule_batch_ready', wuItems, Length(ATones), Length(ATones));
       LPublishing := True;
+      { Publish before releases compact the slots. No later callback can
+        cancel only one side of a combined hold and attack. }
+      for LIndex := 0 to High(LHoldCosts) do
+      begin
+        FSlots[LIndex].Voice.FinishLowPass(True);
+        Inc(FSlots[LIndex].Cost, LHoldCosts[LIndex]);
+        Inc(FReservedWork, LHoldCosts[LIndex]);
+      end;
+      LHoldCosts := nil;
       for LGroupIndex := 0 to High(AReleases) do
       begin
         if AReleases[LGroupIndex].ReleaseFrame <= FNextFrame then
@@ -420,6 +441,7 @@ begin
       raise;
     end;
   finally
+    for LIndex := 0 to High(LHoldCosts) do FSlots[LIndex].Voice.FinishLowPass(False);
     for LIndex := 0 to High(LVoices) do
     begin
       LVoices[LIndex].Free;

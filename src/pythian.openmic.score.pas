@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.openmic.score;
 
@@ -710,8 +693,8 @@ begin
 
     for I := 0 to AFrameCount - 1 do
     begin
-      LInL := Double(ASamples[SizeInt(I) * 2]);
-      LInR := Double(ASamples[SizeInt(I) * 2 + 1]);
+      LInL := ToFloat64(ASamples[SizeInt(I) * 2]);
+      LInR := ToFloat64(ASamples[SizeInt(I) * 2 + 1]);
 
       if LHpf <> nil then begin LHpf.ProcessStereo(LInL, LInR, LOutL, LOutR); LInL := LOutL; LInR := LOutR; end;
       if LPres <> nil then begin LPres.ProcessStereo(LInL, LInR, LOutL, LOutR); LInL := LOutL; LInR := LOutR; end;
@@ -752,8 +735,8 @@ begin
         LInR := LMid - LSide;
       end;
 
-      ASamples[SizeInt(I) * 2] := Single(SoftLimit(LInL));
-      ASamples[SizeInt(I) * 2 + 1] := Single(SoftLimit(LInR));
+      ASamples[SizeInt(I) * 2] := ToFloat32(SoftLimit(LInL));
+      ASamples[SizeInt(I) * 2 + 1] := ToFloat32(SoftLimit(LInR));
     end;
   finally
     LReverb.Free;
@@ -1467,10 +1450,10 @@ begin
   LSumSq := 0.0;
   for I := 0 to AFrameCount - 1 do
   begin
-    LValL := SoftLimit(Double(ASamples[SizeInt(I) * 2]) * LGainL);
-    LValR := SoftLimit(Double(ASamples[SizeInt(I) * 2 + 1]) * LGainR);
-    ASamples[SizeInt(I) * 2] := Single(LValL);
-    ASamples[SizeInt(I) * 2 + 1] := Single(LValR);
+    LValL := SoftLimit(ToFloat64(ASamples[SizeInt(I) * 2]) * LGainL);
+    LValR := SoftLimit(ToFloat64(ASamples[SizeInt(I) * 2 + 1]) * LGainR);
+    ASamples[SizeInt(I) * 2] := ToFloat32(LValL);
+    ASamples[SizeInt(I) * 2 + 1] := ToFloat32(LValR);
     if Abs(LValL) > LPeak then LPeak := Abs(LValL);
     if Abs(LValR) > LPeak then LPeak := Abs(LValR);
     LSumSq := LSumSq + 0.5 * (LValL * LValL + LValR * LValR);
@@ -2088,8 +2071,8 @@ begin
     F0 := Int64(H) * LHopFrames;
     for I := 0 to LHopFrames - 1 do
     begin
-      LVal := 0.5 * (Double(AVocalSamples[SizeInt(F0 + I) * 2]) +
-                     Double(AVocalSamples[SizeInt(F0 + I) * 2 + 1]));
+      LVal := 0.5 * (ToFloat64(AVocalSamples[SizeInt(F0 + I) * 2]) +
+                     ToFloat64(AVocalSamples[SizeInt(F0 + I) * 2 + 1]));
       LSumSq := LSumSq + LVal * LVal;
     end;
     LRms[H] := Sqrt(LSumSq / LHopFrames);
@@ -2184,13 +2167,13 @@ begin
         LBpBack.Reset;
         for F := F0 to F1 do
         begin
-          LVal := LBpVoc.Process(0.5 * (Double(AVocalSamples[SizeInt(F) * 2]) +
-                                        Double(AVocalSamples[SizeInt(F) * 2 + 1])));
+          LVal := LBpVoc.Process(0.5 * (ToFloat64(AVocalSamples[SizeInt(F) * 2]) +
+                                        ToFloat64(AVocalSamples[SizeInt(F) * 2 + 1])));
           LVocPresSum := LVocPresSum + LVal * LVal;
           if LHasBacking then
           begin
-            LVal := LBpBack.Process(0.5 * (Double(ABackingSamples[SizeInt(F) * 2]) +
-                                           Double(ABackingSamples[SizeInt(F) * 2 + 1])));
+            LVal := LBpBack.Process(0.5 * (ToFloat64(ABackingSamples[SizeInt(F) * 2]) +
+                                           ToFloat64(ABackingSamples[SizeInt(F) * 2 + 1])));
             LBackPresSum := LBackPresSum + LVal * LVal;
           end;
           Inc(LPresSamples);

@@ -1,7 +1,6 @@
 # Style references and comparator specification
 
-[Corpus protocol](CORPUS-EVALUATION.md) · [Specification task](TODO/RETIRED/2026-10-29/NS-5_evaluation_01.md) ·
-[Musical evaluation](MUSICAL-EVALUATION.md) · [Milestones](MILESTONES.md#ns-5)
+[Corpus protocol](CORPUS-EVALUATION.md) · Specification task · [Musical evaluation](MUSICAL-EVALUATION.md)
 
 ## Status and reference requirements
 
@@ -26,10 +25,9 @@ CLI progress uses stderr, preserving JSON stdout and existing exit semantics.
 The native JSON bridge copies canonical scalar bytes into fpjson's UTF8String
 without host transcoding. Shared native `WriteTextFile` also writes supplied bytes
 without interpreting their code-page tag. This changes no JSON schema or score.
-Core/native/actual pas2js checks pass under accepted
-[portability_06](TODO/DONE/NS-6_portability_06.md). Published source `1ed5e34`
+Core, native and pas2js checks pass. Published source `1ed5e34`
 passes Ubuntu CI460 integration and both extracted consumer packages.
-The accepted [serialization boundary](TODO/DONE/NS-6_serialization_01.md) replaces whole-card
+The accepted serialization boundary replaces whole-card
 and comparison-report `AsJSON` with one native iterative tree adapter and the
 primary portable scalar buffer. It preserves field order, exact current bytes
 and RTL finite-number formatting while exposing emitted-byte/item callbacks.
@@ -67,7 +65,7 @@ out-of-range limits and invalid policy/clock/exposure declarations reject before
 scoring. JSON is bounded to 8 MiB and depth 16; total asset hashing per card is
 bounded to 1 GiB, including repeated paths. No legacy-format support is promised.
 
-The maintained [CLI](../tools/pythian.style.card.lpr) exposes:
+The maintained CLI exposes:
 
 ```text
 pythian.style.card roundtrip <card.json>
@@ -103,10 +101,10 @@ The task earns no credit until all criteria pass. Final developer logs are under
 ignored `build/style-card-contract/`; source investigations stopped below remain
 stopped.
 
-Current scope (2026-09-29): [evaluation_01](TODO/RETIRED/2026-10-29/NS-5_evaluation_01.md) owns the
+The September 2026 evaluation covers the
 reusable Pascal style-card/comparator contract and a complete bounded
-note/duration instance. [evaluation_04](TODO/RETIRED/2026-10-29/NS-5_evaluation_04.md) owns the full
-six-dimension musical grounding and gates below. A card is supplied by the
+note/duration instance. A separate evaluation covers the six musical
+dimensions below. A card is supplied by the
 caller; the three named preferences are internal examples. All required final
 dimensions remain pending until independently grounded and prospectively frozen.
 The split earns no credit and does not freeze the historical draft below.
@@ -116,7 +114,7 @@ This is the working specification for chillwave, stoner rock and lofi, dated
 three original source families remain development material with unverified genre
 assignments, song boundaries and musical annotations. Their measured signal features
 below support a controlled measurement example, not complete musical style cards.
-The specification task stays open with no completion credit until its reference
+The specification task stays open with no completion claim until its reference
 grounding and quantitative criteria are complete.
 
 User clarification 2026-09-23: these names identify the user's test preferences,
@@ -213,7 +211,7 @@ declared chapter boundary. B-middle avoids that declared crossing; it is not new
 or untouched evidence, and neither candidate creates a new independent group.
 Do not tune a comparator to make these candidates pass before the missing packet
 and numerical criteria are frozen. The existing evaluation/corpus tasks own this
-work; no additional task, completion credit or artifact format is introduced.
+work; no additional task, completion claim or artifact format is introduced.
 
 ### Recording correspondence screen — 2026-09-22
 
@@ -259,7 +257,7 @@ Across both channels the decoded peak is 0.979950, RMS is 0.251012 and zero
 samples reach an encoding endpoint. The ignored audit source, binary and local
 WAV are retained under that build directory; the recording is not committed.
 
-The user listened to the **full 230-second file** in the 2026-09-22 handoff chat.
+A listener reviewed the **full 230-second file** on 2026-09-22.
 They described a dreary or ominous, spooky sound and an unsuitable tempo feel,
 and explicitly rejected it as a **holistic chillwave reference**. They could not
 identify clear beat, bass, lead or section-change times. Playback device and
@@ -490,8 +488,7 @@ musical providers fixed; compare musical relationships with rendering fixed.
 
 ### Bounded note-duration execution
 
-The maintained companion execution component of
-[evaluation_01](TODO/RETIRED/2026-10-29/NS-5_evaluation_01.md) uses the additional dimension tag
+The companion uses the additional dimension tag
 `note_duration_order_v1`. It does not replace any of the six full-provider
 dimensions. Its single-recording candidate is its own single-recording baseline.
 The other cases are a within-recording shuffled/relearned model and a declared
@@ -551,7 +548,7 @@ training events, independent reference/calibration evidence, trait ground truth
 or the required listening verdict. The original core-only card consumer stays
 independent of this WFC companion.
 
-The companion [CLI](../tools/pythian.style.comparators.lpr) takes a manifest and
+The companion CLI takes a manifest and
 a fresh output directory:
 
 ```text
@@ -598,7 +595,7 @@ packet there. Only nine complete outputs permit publication under the requested
 fresh directory, whose parent must already exist. Existing directories are never
 overwritten. A generated
 conformance fixture is available by running the maintained
-[test consumer](../tests/pythian.tests.wfc.style.comparators.lpr) with a fresh
+test consumer with a fresh
 directory below ignored `build/`; it writes `manifest.json` and its declared
 synthetic assets. That fixture is for mechanical replay, not recorded evidence.
 After executing the CLI, the same test consumer's
@@ -611,9 +608,8 @@ stable Win32/Win64 each pass 133 conformance and 30,192 saved-packet assertions
 with zero leaks. One Win64 packet produced all nine exact 120-second outputs in
 11.4600149 seconds. An integer cross-count metric repair preserves exact zero
 across targets; ordinary verifier completion fixes leaked argument temporaries.
-Both initial blocking submissions and Big Boss's required takeover remain in
-the [work record](WORK.md#current-priority-decision--2026-09-30). The final verifier
-checked the same saved packet; no second generation run occurred. This does not
+The final verifier checked the same saved packet; no second generation run
+occurred. This does not
 close AC2, full AC3/AC5, recorded inference, style acceptance or listening.
 
 ## Fixed execution and listening packet
@@ -634,8 +630,8 @@ No metric substitutes for that listening verdict.
 Use seed 731 for paired **15-second** key, BPM, rhythm, bass, voice and sound edits.
 Verify intended changed and preserved WFC states and audio. Save/reload, blend and
 blend again with predeclared per-provider weights and complete inherited ancestry.
-The later [comparison implementation task](TODO/RETIRED/2026-10-29/NS-5_evaluation_02.md) owns the
-full operator packet; this specification does not claim it has been executed.
+The later comparison implementation must provide the full operator packet. This
+specification does not claim it has been executed.
 
 ## Remaining specification work
 
@@ -669,7 +665,7 @@ notes, all with unspecified confidence, all six string arrays and the 17-block
 annotation inventory. Derived counts/frame rows match; one semitone distance
 differs by about 1.11e-16 across targets, within the declared 1e-12 tolerance.
 Original JAMS bytes remain authoritative. Evidence is in `build/qa-batch-07/`.
-No numerical genre threshold, listening verdict or completion credit is claimed.
+No numerical genre threshold, listening verdict or completion claim is claimed.
 
 The retained descriptions for the original WAV families also contain declared
 track titles and boundary times. In particular, **B-early spans 120..150 seconds
@@ -691,7 +687,6 @@ uncertainty from those references, exercise relevant preserving/breaking control
 then freeze the packet before evaluation. Existing evidence supports acoustic
 level and external note-register/pitch-class distribution controls. Genre labels,
 complete musical annotations, calibrated trait
-thresholds and complete provider-specific controls remain unresolved in
-[NS-5_evaluation_04](TODO/RETIRED/2026-10-29/NS-5_evaluation_04.md), after the reusable bounded
-contract in [NS-5_evaluation_01](TODO/RETIRED/2026-10-29/NS-5_evaluation_01.md). The 2026-09-29
+thresholds and complete provider-specific controls remain unresolved after the
+reusable bounded contract. The 2026-09-29
 split preserves their original combined four-point allocation.

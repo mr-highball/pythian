@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 
 unit pythian.wfc.style.learner;
@@ -37,7 +20,7 @@ uses
   pythian.instrument.recipe,
   pythian.percussion,
   pythian.instrument.fingerprint,
-  pythian.acoustic.profile;
+  pythian.wfc.entrance, pythian.acoustic.profile;
 
 const
   StyleLearnerPolicy = 'pure-pascal-wfc-corpus-style-v1';
@@ -50,6 +33,10 @@ const
   StyleRoleCount = 12;
   StyleDensCount = 4;
   MaximumLearnedMotifs = 12;
+  MaximumMotifExamples = 8;
+  MaximumReturnLag = 8; { complete, non-overlapping two-bar phrases }
+  RiffHarmony = 1;
+  RiffLead = 2;
   MaximumLearnedDrumPatterns = 8;
   MaximumOrchestrationVoices = 24;
   OrchestrationKitCount = 7;
@@ -124,13 +111,38 @@ const
   SL_DENS_DRIVING_PEAK = 3;
 
 type
-  { Real 1-bar (8-step) multi-band drum + bass joint pocket pattern mined directly
+  { Eight aligned chord proposals. Zero is unknown, 1..127 is a proposed
+    attack velocity and 128 a tie. Positive silence lives in SilentSteps.
+    Pitch and voicing still belong to the generated score. }
+  TLearnedChordSteps = array[0..7] of Byte;
+
+  { Real 1-bar (8-step) drum, bass and harmony pattern mined directly
     from the source recording's cleanest high-contrast bars (Kick=0, Snare=1, Hat=2).
     BassSteps[0..7]: 0 = rest, 1..127 = attack vel, 128..254 = sustained hold (vel+128). }
+  { The representative that supplied the notes. Other, similar bars may
+    contribute weight without changing the representative's source. }
+  TLearnedBarSource = record
+    SourceId: String;
+    SampleRate: Integer;
+    FirstFrame, EndFrame: Int64;
+  end;
+
   TLearnedDrumPattern = record
-    Steps: array[0..2, 0..7] of Byte; // 0 = rest, 1..127 = measured velocity
+    Example: TLearnedBarSource;
+    KitUnknown: Boolean; // pitched evidence only, no local drum or rest proposals
+    Steps: array[0..2, 0..7] of Byte; // 0 = no hit identified, 1..127 = velocity
+    SilentSteps: Byte; // bit S = positive evidence of silence across the mix
+    UnknownSteps: Byte; // no pitch proposal for the cell, distinct from a bass rest
     BassSteps: array[0..7] of Byte;   // Joint Beat-1-aligned bass attack/hold pocket
     HasBassPocket: Boolean;
+    ChordSteps: TLearnedChordSteps;
+    ChordAttacks: array[0..7] of TChordAttack;  { inseparable from this bar's voicing rhythm }
+    ChordReleases: array[0..7] of Byte; // 0 unknown, 1..100 percent into this step
+    { Bit S adds a sustain alternative to a quieter repeated attack. }
+    BassCarryMask: Byte;
+    { Weak low-band support at the retained source step. An attack
+      can rest and its weak continuations can stay quiet. }
+    BassOptionalMask: Byte;
     IsFill: Boolean;
     Energy01: Double;
     Weight: Double;
@@ -138,12 +150,22 @@ type
   end;
   TLearnedDrumPatterns = array of TLearnedDrumPattern;
 
+  { Evidence counts are separate from musical weights. For saved styles a
+    positive share of the same source window can arrive through both parents.
+    Empty arrays mean the aggregate has no complete window history. }
+  TLearnedWindowCount = record
+    Id: String;
+    Observations: Integer;
+  end;
+  TLearnedWindowCounts = array of TLearnedWindowCount;
+
   TLearnedProductionCorpus = record
     Valid: Boolean;
     Version: Integer;
     Policy: String;
     SourceBarCount: Integer;
     SourceClipCount: Integer;
+    WindowCounts: TLearnedWindowCounts;
     OriginSummary: String;
     ArcWeights: array[0..StyleArcCount - 1] of Double;
     ArcTrans: array[0..StyleArcCount - 1, 0..StyleArcCount - 1] of Double;
@@ -173,8 +195,17 @@ type
     { Universal downbeat-aligned 8-step rhythmic groove matrix learned directly
       from source bars (Kick=0, Snare=1, Hat=2, Bass, Chord) — zero genre hardcoding }
     HasLearnedGroove: Boolean;
+    EntryCues: TEntryCues;
+    { Optional fraction of valid bars with a readable cell at each step.
+      Older corpora retain their original full-window weighting. }
+    HasStepCoverage: Boolean;
+    StepCoverage: array[0..7] of Double;
     DrumStepProb: array[0..2, 0..7] of Double;
+    DrumSuggestions: array[0..2, 0..7] of Double; // soft donor evidence, separate from measured hits
     DrumStepVel: array[0..2, 0..7] of Double;
+    { Per valid bar at each step. Ringing is a subset of measured decays.
+      Keep both masses through blends so an unknown contributes neither. }
+    HatDecayProb, HatRingProb: array[0..7] of Double;
     BassStepProb: array[0..7] of Double;
     ChordStepProb: array[0..7] of Double;
     DrumGhostProb: array[0..2, 0..7] of Double;
@@ -204,7 +235,68 @@ type
 
   TLearnedMotifStepAction = (lmsRest, lmsAttack, lmsHold);
 
+  { Experimental pitch-class agreement in the proposed grid. Zero partners
+    leaves all voices independent. Offsets share one anchor across both bars. }
+  TSharedRiffStep = record
+    Partners: Byte;
+    Attacks: Byte;
+    Semitones: ShortInt;
+  end;
+  TSharedRiff = array[0..15] of TSharedRiffStep;
+
+  TMotifReturn = record
+    Lag, Role, Shift, Matches, LeadMatches: Integer;
+    FirstFrame, EndFrame: Int64;  { same source clock as parent, Lag=0 means unobserved }
+  end;
+
+  TLeadStepSet = set of 0..15;
+
+  TLeadContour = record
+    { Lead attack estimates from one example, before chord-relative encoding.
+      A missing estimate supplies no interval constraint. }
+    Known: TLeadStepSet;
+    BackingBreaks: TLeadStepSet;  { subset of observed lead attacks }
+    BassMatches: TLeadStepSet;    { lead attack matches the sounding bass pitch class }
+    Pairs: array[0..15] of TPitchPairCell;
+    Pitch: array[0..15] of Byte;
+  end;
+
+  { A performance belongs to one occurrence. Its rhythm and relative
+    intervals describe where the touches fit, never a second score. }
+  TExampleTouchStep = record
+    Action: TLearnedMotifStepAction;
+    SubCount, SubOffsetQ: Byte;
+    SubDelta1, SubDelta2: ShortInt;
+    Touches: TLeadTouches;
+  end;
+  TExampleTouchSteps = array of TExampleTouchStep;
+
+  { An observation from this exact two-bar occurrence, before pooling.
+    The split is on the original recording clock. A zero bit outside
+    Known is missing evidence. Silent requires positive silence evidence. }
+  TMotifBacking = record
+    SplitFrame: Int64;
+    Known, Silent, BassAttack, BassHold: Word;
+    Kit: array[0..2] of Word;
+  end;
+
+  TMotifExample = record
+    Backing: TMotifBacking;
+    TouchSteps: TExampleTouchSteps;  { absent on older banks, otherwise 16 steps }
+    Recurrence: TMotifReturn;
+    ReplyLink: TReplyLink;
+    ReplyLowPercent: Integer;  { low-band RMS relative to surrounding hits, zero when unavailable }
+    Lead: TLeadContour;
+    SourceId: String;
+    SampleRate: Integer;
+    FirstFrame: Int64;
+    EndFrame: Int64;
+  end;
+
   TLearnedMotifItem = record
+    ExampleCount: Integer;
+    Examples: array[0..MaximumMotifExamples - 1] of TMotifExample;
+    SharedRiff: TSharedRiff;
     Action: array[0..15] of TLearnedMotifStepAction;
     RelSemitone: array[0..15] of SmallInt;
     Accent: array[0..15] of Byte;
@@ -212,6 +304,7 @@ type
     SubOffsetQ: array[0..15] of Byte;
     SubDelta1: array[0..15] of ShortInt;
     SubDelta2: array[0..15] of ShortInt;
+    Touches: array[0..15] of TLeadTouches;
     ExprFlags: array[0..15] of Byte;
     ActiveSteps: Byte;
     RestSteps: Byte;
@@ -222,11 +315,20 @@ type
   end;
   TLearnedMotifItems = array of TLearnedMotifItem;
 
+  TKeptEntrance = record
+    JobId: String;
+    EndStep: Integer;
+    Locked: Boolean;
+  end;
+  TKeptEntrances = array of TKeptEntrance;
+
   TLearnedMotifBank = record
+    Entrances: TKeptEntrances;
     Valid: Boolean;
     Version: Integer;
     Policy: String;
     SourcePhraseCount: Integer;
+    WindowCounts: TLearnedWindowCounts;
     OriginSummary: String;
     Motifs: TLearnedMotifItems;
     RoleWeights: array[0..StyleRoleCount - 1] of Double;
@@ -267,6 +369,8 @@ type
     LeadTimbre: TTimbreVector;
   end;
   TOrchestrationVoiceEntries = array of TOrchestrationVoiceEntry;
+  TOrchestrationKitRow = array[0..OrchestrationKitCount - 1] of Double;
+  TOrchestrationAuxRow = array[0..OrchestrationAuxCount - 1] of Double;
 
   { Learned & blendable multi-instrument orchestration corpus mined from
     single clips, multi-hour recordings, or saved/blended styles. Captures:
@@ -279,24 +383,25 @@ type
     Valid: Boolean;
     Version: Integer;
     SourceWindowCount: Integer;
+    WindowCounts: TLearnedWindowCounts;
     OriginSummary: String;
     Voices: TOrchestrationVoiceEntries;
     BassWeights: array of Double;
     HarmWeights: array of Double;
     LeadWeights: array of Double;
-    KitWeights: array[0..OrchestrationKitCount - 1] of Double;
-    AuxWeights: array[0..OrchestrationAuxCount - 1] of Double;
+    KitWeights: TOrchestrationKitRow;
+    AuxWeights: TOrchestrationAuxRow;
     BassHarmCooccur: array of Double; // N x N flattened [B * N + H]
     HarmLeadCooccur: array of Double; // N x N flattened [H * N + L]
     HarmKitCooccur: array of Double;  // N x 7 flattened [H * 7 + K]
     ArcLeadCooccur: array of Double;  // 6 x N flattened [Arc * N + L]
-    ArcAuxCooccur: array[0..StyleArcCount - 1, 0..OrchestrationAuxCount - 1] of Double;
-    TexAuxCooccur: array[0..StyleTexCount - 1, 0..OrchestrationAuxCount - 1] of Double;
+    ArcAuxCooccur: array[0..StyleArcCount - 1] of TOrchestrationAuxRow;
+    TexAuxCooccur: array[0..StyleTexCount - 1] of TOrchestrationAuxRow;
     BassTrans: array of Double;       // N x N flattened
     HarmTrans: array of Double;       // N x N flattened
     LeadTrans: array of Double;       // N x N flattened
-    KitTrans: array[0..OrchestrationKitCount - 1, 0..OrchestrationKitCount - 1] of Double;
-    AuxTrans: array[0..OrchestrationAuxCount - 1, 0..OrchestrationAuxCount - 1] of Double;
+    KitTrans: array[0..OrchestrationKitCount - 1] of TOrchestrationKitRow;
+    AuxTrans: array[0..OrchestrationAuxCount - 1] of TOrchestrationAuxRow;
   end;
 
   { Layer 0: Coherent Song Archetype / Sub-Style cluster learned by universally
@@ -344,13 +449,25 @@ type
 
 const
   MaximumSongArchetypes = 6;
+  MaximumLearnedWindowCounts = 8192;
+
+function SingleWindowCount(const AId: String; const ACount: Integer): TLearnedWindowCounts;
 
 function DefaultLearnedProductionCorpus: TLearnedProductionCorpus;
+function ValidLearnedBarSource(const ASource: TLearnedBarSource): Boolean;
+function ValidMotifBacking(const AExample: TMotifExample): Boolean;
+function HasObservedKit(const ACorpus: TLearnedProductionCorpus): Boolean;
 function DefaultLearnedMotifBank: TLearnedMotifBank;
 function DefaultLearnedOrchestrationCorpus: TLearnedOrchestrationCorpus;
 function DefaultLearnedSongArchetype: TLearnedSongArchetype;
 function DefaultLearnedStyleGraph: TLearnedStyleGraph;
+procedure EnrichDrumPossibilities(var ATarget: TLearnedProductionCorpus;
+  const ADonor: TLearnedProductionCorpus; const APercent: Integer);
 function CopyLearnedProductionCorpus(const ASource: TLearnedProductionCorpus): TLearnedProductionCorpus;
+function ExampleTouches(const AItem: TLearnedMotifItem; const AExample: TMotifExample;
+  const AStep: Integer): TLeadTouches;
+function AddMotifExample(var AItem: TLearnedMotifItem; const AExample: TMotifExample): Boolean;
+procedure KeepEntrance(var ABank: TLearnedMotifBank; const AEntry: TKeptEntrance);
 function CopyLearnedMotifBank(const ASource: TLearnedMotifBank): TLearnedMotifBank;
 function CopyLearnedOrchestrationCorpus(const ASource: TLearnedOrchestrationCorpus): TLearnedOrchestrationCorpus;
 function CopyLearnedSongArchetype(const ASource: TLearnedSongArchetype): TLearnedSongArchetype;
@@ -396,6 +513,8 @@ function FindStyleFeelIndex(const AToken: String): Integer;
 function FindStyleFxIndex(const AToken: String): Integer;
 function FindStyleRoleIndex(const AToken: String): Integer;
 function FindStyleDensIndex(const AToken: String): Integer;
+
+function ProductionKitEligible(const AProfile: TAcousticProfile): Boolean;
 
 { Computes the universal circular 8-step downbeat shift (0..7) for an extracted
   musical grid by jointly scoring Beat-1 kick/chord/bass anchor, standard 2&4 or
@@ -463,6 +582,8 @@ function BlendMotifBanks(const ABanks: array of TLearnedMotifBank;
 function BlendStyleGraphs(const AStyles: array of TLearnedStyleGraph;
   const AWeights: array of Double;
   const ABlendAcoustics: Boolean = True): TLearnedStyleGraph;
+procedure InheritBlendedLayers(var AArchetype: TLearnedSongArchetype;
+  const ABlend: TLearnedStyleGraph);
 
 { Human-readable ASCII summaries for Graph X-Ray transparency. }
 function SummarizeLearnedProductionCorpus(const ACorpus: TLearnedProductionCorpus): String;
@@ -472,6 +593,7 @@ function SummarizeMotifItem(const AItem: TLearnedMotifItem): String;
 implementation
 
 uses
+  pythian.audio,
   Math;
 
 const
@@ -508,6 +630,118 @@ begin
   if (AValue <= 0.0) or IsNan(AValue) then Result := 0.0
   else if (AValue >= 1.0) or IsInfinite(AValue) then Result := 1.0
   else Result := AValue;
+end;
+
+function ValidLearnedBarSource(const ASource: TLearnedBarSource): Boolean;
+var
+  I: Integer;
+begin
+  with ASource do
+  begin
+    Result := (Length(SourceId) = 64) and (SampleRate >= 8000) and (SampleRate <= 192000) and
+      (FirstFrame >= 0) and (FirstFrame < EndFrame) and (EndFrame <= 9007199254740991) and
+      (EndFrame - FirstFrame <= Int64(SampleRate) * MusicalObservationSeconds);
+    if not Result then Exit;
+    for I := 1 to 64 do
+      if not (SourceId[I] in ['0'..'9', 'a'..'f']) then Exit(False);
+  end;
+end;
+
+function ObservedBarSource(const AGrid: TProposedMusicalGrid;
+  const AStart: Integer): TLearnedBarSource;
+var
+  I: Integer;
+begin
+  Result := Default(TLearnedBarSource);
+  if (AGrid.SourceId = '') or (AGrid.SourceOffset < 0) or
+     (AGrid.SourceFrames <= 0) or (AGrid.SourceOffset > 9007199254740991 - AGrid.SourceFrames) or
+     (AStart < 0) or (AStart + 8 >= Length(AGrid.CellOffsets)) then Exit;
+  if (AGrid.CellOffsets[AStart] < 0) or
+     (AGrid.CellOffsets[AStart + 8] > AGrid.SourceFrames) then Exit;
+  for I := AStart to AStart + 7 do
+    if AGrid.CellOffsets[I] >= AGrid.CellOffsets[I + 1] then Exit;
+  Result.SourceId := AGrid.SourceId;
+  Result.SampleRate := AGrid.SampleRate;
+  Result.FirstFrame := AGrid.SourceOffset + AGrid.CellOffsets[AStart];
+  Result.EndFrame := AGrid.SourceOffset + AGrid.CellOffsets[AStart + 8];
+  if not ValidLearnedBarSource(Result) then Result := Default(TLearnedBarSource);
+end;
+
+function ValidMotifBacking(const AExample: TMotifExample): Boolean;
+var
+  LSource: TLearnedBarSource;
+  LEvents: Word;
+begin
+  Result := False;
+  with AExample.Backing do
+  begin
+    LEvents := BassAttack or BassHold or Kit[0] or Kit[1] or Kit[2];
+    if SplitFrame = 0 then Exit((Known or Silent or LEvents) = 0);
+    if (Known = 0) or ((BassAttack and BassHold) <> 0) or
+       ((Silent and LEvents) <> 0) or (((LEvents or Silent) and Known) <> (LEvents or Silent)) then Exit;
+    LSource.SourceId := AExample.SourceId;
+    LSource.SampleRate := AExample.SampleRate;
+    LSource.FirstFrame := AExample.FirstFrame;
+    LSource.EndFrame := SplitFrame;
+    if not ValidLearnedBarSource(LSource) or (SplitFrame - LSource.FirstFrame < 8) then Exit;
+    LSource.FirstFrame := SplitFrame;
+    LSource.EndFrame := AExample.EndFrame;
+    Result := ValidLearnedBarSource(LSource) and (LSource.EndFrame - SplitFrame >= 8);
+  end;
+end;
+
+procedure ObserveMotifBacking(const AGrid: TProposedMusicalGrid;
+  const AStart: Integer; var AExample: TMotifExample);
+var
+  LFirst, LSecond: TLearnedBarSource;
+  LCell, S, D: Integer;
+  LBit: Word;
+  LSilent, LBass: Boolean;
+begin
+  if (Length(AGrid.Drums) <> Length(AGrid.Frames)) or
+     (Length(AGrid.Known) <> Length(AGrid.Frames)) then Exit;
+  LFirst := ObservedBarSource(AGrid, AStart);
+  LSecond := ObservedBarSource(AGrid, AStart + 8);
+  if (LFirst.SourceId = '') or (LSecond.SourceId = '') or
+     (LFirst.EndFrame <> LSecond.FirstFrame) then Exit;
+  with AExample.Backing do
+  begin
+    SplitFrame := LFirst.EndFrame;
+    for S := 0 to 15 do
+    begin
+      LCell := AStart + S;
+      if not AGrid.Known[LCell] or (Length(AGrid.Frames[LCell]) = 0) then Continue;
+      LBit := Word(1 shl S);
+      LSilent := (LCell < Length(AGrid.PitchOrigins)) and (AGrid.PitchOrigins[LCell] = mppSilence);
+      LBass := (AGrid.Frames[LCell][0].Action <> caRest) and
+        (Length(AGrid.Frames[LCell][0].Tones) > 0);
+      if LSilent then
+      begin
+        if LBass or (AGrid.Drums[LCell][0] > 0) or (AGrid.Drums[LCell][1] > 0) or
+           (AGrid.Drums[LCell][2] > 0) then Continue;
+        Silent := Silent or LBit;
+      end;
+      Known := Known or LBit;
+      if LBass then
+        case AGrid.Frames[LCell][0].Action of
+          caAttack: BassAttack := BassAttack or LBit;
+          caHold: BassHold := BassHold or LBit;
+        end;
+      for D := 0 to 2 do
+        if AGrid.Drums[LCell][D] > 0 then Kit[D] := Kit[D] or LBit;
+    end;
+  end;
+  if not ValidMotifBacking(AExample) then AExample.Backing := Default(TMotifBacking);
+end;
+
+function HasObservedKit(const ACorpus: TLearnedProductionCorpus): Boolean;
+var
+  I: Integer;
+begin
+  for I := 0 to High(ACorpus.DrumPatterns) do
+    if not ACorpus.DrumPatterns[I].KitUnknown and (ACorpus.DrumPatterns[I].HitCount > 0) then
+      Exit(True);
+  Result := False;
 end;
 
 function DefaultLearnedProductionCorpus: TLearnedProductionCorpus;
@@ -604,21 +838,75 @@ begin
   Result.OrchestrationCorpus := CopyLearnedOrchestrationCorpus(ASource.OrchestrationCorpus);
 end;
 
+procedure EnrichDrumPossibilities(var ATarget: TLearnedProductionCorpus;
+  const ADonor: TLearnedProductionCorpus; const APercent: Integer);
+var
+  D, S: Integer;
+begin
+  if (APercent < 0) or (APercent > 100) then
+    raise ERangeError.Create('Drum enrichment needs a percentage from 0 to 100');
+  if (APercent = 0) or not ATarget.HasLearnedGroove or not ADonor.HasLearnedGroove then Exit;
+  for D := 0 to 2 do
+    for S := 0 to 7 do
+      ATarget.DrumSuggestions[D, S] := Max(ATarget.DrumSuggestions[D, S],
+        ADonor.DrumStepProb[D, S] * APercent / 100.0);
+end;
+
 function CopyLearnedProductionCorpus(const ASource: TLearnedProductionCorpus): TLearnedProductionCorpus;
 begin
   Result := ASource;
+  Result.WindowCounts := Copy(ASource.WindowCounts);
   Result.DrumPatterns := Copy(ASource.DrumPatterns);
 end;
 
+procedure KeepEntrance(var ABank: TLearnedMotifBank; const AEntry: TKeptEntrance);
+var
+  I: Integer;
+begin
+  if (AEntry.JobId = '') or (Length(AEntry.JobId) > 128) or
+     (AEntry.EndStep < 2) or (AEntry.EndStep > 16) then
+    raise EArgumentException.Create('Invalid saved entrance origin or step');
+  for I := 0 to High(ABank.Entrances) do
+    if ABank.Entrances[I].JobId = AEntry.JobId then
+    begin
+      if ABank.Entrances[I].EndStep <> AEntry.EndStep then
+        raise EArgumentException.Create('Inconsistent entrance for the same take');
+      if AEntry.Locked and not ABank.Entrances[I].Locked then
+      begin
+        ABank.Entrances := Copy(ABank.Entrances);
+        ABank.Entrances[I].Locked := True;
+      end;
+      Exit;
+    end;
+  if Length(ABank.Entrances) >= 64 then
+    raise EArgumentException.Create('Style already has 64 saved entrances');
+  SetLength(ABank.Entrances, Length(ABank.Entrances) + 1);
+  ABank.Entrances[High(ABank.Entrances)] := AEntry;
+end;
+
+procedure DetachTouchSteps(var AItem: TLearnedMotifItem);
+var
+  I: Integer;
+begin
+  for I := 0 to AItem.ExampleCount - 1 do
+    AItem.Examples[I].TouchSteps := Copy(AItem.Examples[I].TouchSteps);
+end;
+
 function CopyLearnedMotifBank(const ASource: TLearnedMotifBank): TLearnedMotifBank;
+var
+  I: Integer;
 begin
   Result := ASource;
+  Result.WindowCounts := Copy(ASource.WindowCounts);
+  Result.Entrances := Copy(ASource.Entrances);
   Result.Motifs := Copy(ASource.Motifs);
+  for I := 0 to High(Result.Motifs) do DetachTouchSteps(Result.Motifs[I]);
 end;
 
 function CopyLearnedOrchestrationCorpus(const ASource: TLearnedOrchestrationCorpus): TLearnedOrchestrationCorpus;
 begin
   Result := ASource;
+  Result.WindowCounts := Copy(ASource.WindowCounts);
   Result.Voices := Copy(ASource.Voices);
   Result.BassWeights := Copy(ASource.BassWeights);
   Result.HarmWeights := Copy(ASource.HarmWeights);
@@ -789,6 +1077,11 @@ begin
     Result := LTmp[ACount div 2]
   else
     Result := 0.5 * (LTmp[(ACount div 2) - 1] + LTmp[ACount div 2]);
+end;
+
+function ProductionKitEligible(const AProfile: TAcousticProfile): Boolean;
+begin
+  Result := (not AProfile.Valid) or (AProfile.DrumPresence01 >= 0.20);
 end;
 
 function ComputeMusicalGridDownbeatShift(const AGrid: TProposedMusicalGrid;
@@ -979,7 +1272,29 @@ var
   D, S: Integer;
   LScore, LTotal, LW: Double;
   LA, LB: Byte;
+
+  function ActionKind(const AStep: Byte): Integer;
+  begin
+    if AStep = 0 then Result := 0
+    else if AStep < 128 then Result := 1
+    else Result := 2;
+  end;
+
 begin
+  { The selected bar plays all three parts. Two identical drum lanes
+    can accompany opposite chord rhythms. Keep attacks, ties, releases
+    and available bass carries distinct both when mining one recording
+    and when pooling its analysis windows. Levels may vary between
+    performances of the same rhythm. }
+  if (A.UnknownSteps <> B.UnknownSteps) or
+     (A.KitUnknown <> B.KitUnknown) or (A.SilentSteps <> B.SilentSteps) or
+     (A.HasBassPocket <> B.HasBassPocket) then Exit(0.0);
+  if A.HasBassPocket and (A.BassCarryMask <> B.BassCarryMask) then Exit(0.0);
+  for S := 0 to 7 do
+    if (ActionKind(A.ChordSteps[S]) <> ActionKind(B.ChordSteps[S])) or
+       ((A.ChordReleases[S] > 0) <> (B.ChordReleases[S] > 0)) or
+       (A.HasBassPocket and (ActionKind(A.BassSteps[S]) <> ActionKind(B.BassSteps[S]))) then
+      Exit(0.0);
   LScore := 0.0;
   LTotal := 0.0;
   for D := 0 to 2 do
@@ -1007,6 +1322,213 @@ begin
     Result := 0.0;
 end;
 
+{ Compress whole observed bars, both inside one analysis window and
+  when pooling windows. Each lane votes on the location of its events
+  and on how many occurred in a bar. A hold, an unobserved step and a
+  measured silence are distinct. }
+function RepresentativeGrooves(const APool: TLearnedDrumPatterns;
+  const AStyleParents: Boolean): TLearnedDrumPatterns;
+const
+  BarTotal = 8;
+type
+  TEvent = (geKick, geSnare, geHat, geBassAttack, geBassHold, geCarry,
+    geChordAttack, geChordHold, geRelease, geSilence);
+  TShape = array[0..BarTotal, TEvent] of Byte;
+  TCounts = array[0..BarTotal, TEvent] of Double;
+var
+  LShapes: array of TShape;
+  LKept: array of Boolean;
+  LIndices: array[0..MaximumLearnedDrumPatterns - 1] of Integer;
+  LWeights: array[0..MaximumLearnedDrumPatterns - 1] of Double;
+  I, J, S, LFillCount, LCount, LCoreSlots, LUnknownSlots, LMinUnknown, LMaxUnknown: Integer;
+  LCoreCount: array[Boolean] of Integer;
+  LCoreMass: array[Boolean] of Double;
+  E: TEvent;
+  LTotal: Double;
+  LSwap: TLearnedDrumPattern;
+
+  procedure AddBar(var ASum: TCounts; const ABar: TShape; const AWeight: Double);
+  var
+    Step: Integer;
+    Kind: TEvent;
+  begin
+    for Step := 0 to BarTotal do
+      for Kind := Low(TEvent) to High(TEvent) do
+        ASum[Step, Kind] := ASum[Step, Kind] + AWeight * ABar[Step, Kind];
+  end;
+
+  procedure SelectBars(const AFill, AUnknown: Boolean; const ALimit: Integer);
+  var
+    LRate, LCounts: TCounts;
+    LMass, LBest, LError: Double;
+    K, N, Step, LBestIndex, LAvailable: Integer;
+    Kind: TEvent;
+  begin
+    if ALimit <= 0 then Exit;
+    LRate := Default(TCounts);
+    LCounts := Default(TCounts);
+    LMass := 0.0;
+    LAvailable := 0;
+    for N := 0 to High(APool) do
+      if (APool[N].IsFill = AFill) and (APool[N].KitUnknown = AUnknown) then
+      begin
+        Inc(LAvailable);
+        LMass := LMass + APool[N].Weight;
+        AddBar(LRate, LShapes[N], APool[N].Weight);
+      end;
+    if LAvailable <= ALimit then
+    begin
+      for N := 0 to High(APool) do
+        if (APool[N].IsFill = AFill) and (APool[N].KitUnknown = AUnknown) then LKept[N] := True;
+      Exit;
+    end;
+    for Step := 0 to BarTotal do
+      for Kind := Low(TEvent) to High(TEvent) do
+        LRate[Step, Kind] := LRate[Step, Kind] / LMass;
+    { At slot K, choose the bar that brings the running counts closest
+      to K bars of the pool. The supplied rank breaks exact ties. }
+    for K := 1 to ALimit do
+    begin
+      LBestIndex := -1;
+      LBest := 0.0;
+      for N := 0 to High(APool) do
+        if not LKept[N] and (APool[N].IsFill = AFill) and (APool[N].KitUnknown = AUnknown) then
+        begin
+          LError := 0.0;
+          for Step := 0 to BarTotal do
+            for Kind := Low(TEvent) to High(TEvent) do
+              LError := LError + Sqr(LCounts[Step, Kind] + LShapes[N][Step, Kind] -
+                K * LRate[Step, Kind]);
+          if (LBestIndex < 0) or (LError < LBest - 1e-9) then
+          begin
+            LBestIndex := N;
+            LBest := LError;
+          end;
+        end;
+      LKept[LBestIndex] := True;
+      AddBar(LCounts, LShapes[LBestIndex], 1.0);
+    end;
+  end;
+
+  procedure AssignWeight(const AIndex: Integer);
+  var
+    N, Step, LDistance, LBest, LTies: Integer;
+    Kind: TEvent;
+    LNearest: array[0..MaximumLearnedDrumPatterns - 1] of Integer;
+  begin
+    { Count each observation once. Share the weight of a dropped bar
+      among its nearest retained rhythms without copying any notes. }
+    LBest := MaxInt;
+    LTies := 0;
+    for N := 0 to LCount - 1 do
+      if (APool[LIndices[N]].IsFill = APool[AIndex].IsFill) and
+         (APool[LIndices[N]].KitUnknown = APool[AIndex].KitUnknown) then
+      begin
+        LDistance := 0;
+        for Step := 0 to BarTotal do
+          for Kind := Low(TEvent) to High(TEvent) do
+            Inc(LDistance, Sqr(Integer(LShapes[LIndices[N]][Step, Kind]) - LShapes[AIndex][Step, Kind]));
+        if LDistance < LBest then
+        begin
+          LBest := LDistance;
+          LTies := 0;
+        end;
+        if LDistance = LBest then
+        begin
+          LNearest[LTies] := N;
+          Inc(LTies);
+        end;
+      end;
+    for N := 0 to LTies - 1 do
+      LWeights[LNearest[N]] := LWeights[LNearest[N]] + APool[AIndex].Weight / LTies;
+  end;
+
+begin
+  Result := nil;
+  SetLength(LKept, Length(APool));
+  if AStyleParents then
+  begin
+    { A saved style has already reduced its windows. Preserve explicit
+      influence ranking and the full capacity for shared variants. }
+    for I := 0 to Min(MaximumLearnedDrumPatterns, Length(APool)) - 1 do LKept[I] := True;
+  end
+  else
+  begin
+    SetLength(LShapes, Length(APool));
+    LFillCount := 0;
+    LCoreCount[False] := 0;
+    LCoreCount[True] := 0;
+    LCoreMass[False] := 0;
+    LCoreMass[True] := 0;
+    for I := 0 to High(APool) do
+      with APool[I] do
+      begin
+        if IsFill then Inc(LFillCount)
+        else
+        begin
+          Inc(LCoreCount[KitUnknown]);
+          LCoreMass[KitUnknown] := LCoreMass[KitUnknown] + Weight;
+        end;
+        for S := 0 to 7 do
+        begin
+          LShapes[I][S, geKick] := Ord(Steps[0, S] > 0);
+          LShapes[I][S, geSnare] := Ord(Steps[1, S] > 0);
+          LShapes[I][S, geHat] := Ord(Steps[2, S] > 0);
+          LShapes[I][S, geBassAttack] := Ord(HasBassPocket and (BassSteps[S] in [1..127]));
+          LShapes[I][S, geBassHold] := Ord(HasBassPocket and (BassSteps[S] >= 128));
+          LShapes[I][S, geCarry] := Ord(HasBassPocket and ((BassCarryMask and (1 shl S)) <> 0));
+          LShapes[I][S, geChordAttack] := Ord(ChordSteps[S] in [1..127]);
+          LShapes[I][S, geChordHold] := Ord(ChordSteps[S] = 128);
+          LShapes[I][S, geRelease] := Ord(ChordReleases[S] > 0);
+          LShapes[I][S, geSilence] := Ord((SilentSteps and (1 shl S)) <> 0);
+          for E := Low(TEvent) to High(TEvent) do
+            Inc(LShapes[I][BarTotal, E], LShapes[I][S, E]);
+        end;
+      end;
+    LFillCount := Min(2, LFillCount);
+    SelectBars(True, False, LFillCount);
+    { Quiet windows vote on pitched phrasing without adding zeroes to the
+      kit target. Keep each present group and give unused places back. }
+    LCoreSlots := Min(MaximumLearnedDrumPatterns - LFillCount, LCoreCount[False] + LCoreCount[True]);
+    LUnknownSlots := Round(LCoreSlots * LCoreMass[True] / Max(1e-9, LCoreMass[True] + LCoreMass[False]));
+    LMinUnknown := Max(Ord(LCoreCount[True] > 0), LCoreSlots - LCoreCount[False]);
+    LMaxUnknown := Min(LCoreCount[True], LCoreSlots - Ord(LCoreCount[False] > 0));
+    LUnknownSlots := Max(LMinUnknown, Min(LMaxUnknown, LUnknownSlots));
+    SelectBars(False, True, LUnknownSlots);
+    SelectBars(False, False, LCoreSlots - LUnknownSlots);
+  end;
+  LCount := 0;
+  for I := 0 to High(APool) do
+    if LKept[I] then
+    begin
+      LIndices[LCount] := I;
+      LWeights[LCount] := 0.0;
+      Inc(LCount);
+    end;
+  if not AStyleParents then
+    for I := 0 to High(APool) do
+      if not LKept[I] then AssignWeight(I);
+  SetLength(Result, LCount);
+  LTotal := 0;
+  for I := 0 to LCount - 1 do
+  begin
+    Result[I] := APool[LIndices[I]];
+    Result[I].Weight := Result[I].Weight + LWeights[I];
+    LTotal := LTotal + Result[I].Weight;
+  end;
+  for I := 0 to LCount - 2 do
+    for J := I + 1 to LCount - 1 do
+      if Result[J].Weight > Result[I].Weight then
+      begin
+        LSwap := Result[I];
+        Result[I] := Result[J];
+        Result[J] := LSwap;
+      end;
+  if LTotal > 0 then
+    for I := 0 to High(Result) do
+      Result[I].Weight := Result[I].Weight / LTotal;
+end;
+
 function LearnProductionCorpusFromGrid(const AGrid: TProposedMusicalGrid;
   const AProfile: TAcousticProfile; const AOrigin: String;
   const ABarTempos: TBarTempoObservations;
@@ -1025,10 +1547,11 @@ type
     LeadAttacks: Integer;
     LeadActiveCells: Integer;
     DrumHits: Integer;
-    DrumBarHits: array[0..2] of Byte;
     DrumVelBar: array[0..2, 0..7] of Byte;
     BassStepBar: array[0..7] of Byte;
+    BassCarryMask: Byte;
     HasBassBar: Boolean;
+    ChordSteps: TLearnedChordSteps;
     HasExtChord: Boolean;
     SnareBackbeatHits: Integer;
     SnareHalfHits: Integer;
@@ -1066,12 +1589,15 @@ var
   LStepDrumGhostCnt: array[0..2, 0..7] of Double;
   LBarDrumDensitySum: array[0..2] of Double;
   LStepBassCnt, LStepChordCnt: array[0..7] of Double;
+  LStepCount: array[0..7] of Integer;
+  LReadCount: Integer;
   LCandPats: array of TCandidateDrumPattern;
   LPat: TLearnedDrumPattern;
   LTmpPat: TCandidateDrumPattern;
-  LPatScore, LPatWeightSum: Double;
-  LPatMinVel, LPatMaxVel, LLateHits, LLateSnareHits, LCoreKept, LFillKept, LTotalKept: Integer;
-  LPatMerged, LNextDiffSection: Boolean;
+  LPatPool: TLearnedDrumPatterns;
+  LPatScore: Double;
+  LPatMinVel, LPatMaxVel, LLateHits, LLateSnareHits: Integer;
+  LPatMerged, LNextDiffSection, LHasPitchedEvidence: Boolean;
   LProfFuzz, LProfGrit, LProfBloom, LProfEcho, LProfSpace, LProfMidW: Double;
   LProfMod, LProfDrums, LProfPunch, LCleanSpaceFactor: Double;
   LMeanWet, LMeanBloom, LMeanEcho, LMeanMod, LMeanSnHall, LMeanGrit: Double;
@@ -1081,17 +1607,65 @@ var
   LChordAct, LHighEnergy, LBestFxScore: Double;
   LFxScore: array[0..StyleFxCount - 1] of Double;
   LBestFx: Integer;
+  function HasPitchObservation(const ACell: Integer): Boolean;
+  begin
+    Result := (Length(AGrid.Known) = 0) or
+      ((ACell < Length(AGrid.Known)) and AGrid.Known[ACell]);
+  end;
+  procedure LearnBassExpression(var ABar: TBarStats; const AStart: Integer);
+  var
+    K, P, N, LPeak, LReference, LValue, LVelocity: Integer;
+    LLevel: array[0..7] of Integer;
+  begin
+    { Experimental mixed low-band evidence only affects performance.
+      One isolated kick cannot define the reference level for the bar. }
+    if not ABar.HasBassBar or (Length(AGrid.LowBandLevels) <> LTotalCells) then Exit;
+    N := 0;
+    LPeak := 0;
+    LReference := 0;
+    for K := 0 to 7 do
+    begin
+      P := AStart + K;
+      LLevel[K] := 0;
+      if (ABar.BassStepBar[K] = 0) or (P >= Length(AGrid.Known)) or
+        not AGrid.Known[P] or ((P < Length(AGrid.BackingBreaks)) and
+        AGrid.BackingBreaks[P]) then Continue;
+      LValue := AGrid.LowBandLevels[P];
+      if (LValue <= 0) or (LValue > 1000000) then Continue;
+      LLevel[K] := LValue;
+      if ABar.BassStepBar[K] >= 128 then Continue;
+      Inc(N);
+      LReference := Max(LReference, Min(LPeak, LValue));
+      LPeak := Max(LPeak, LValue);
+    end;
+    if (N < 3) or (LReference <= 0) then Exit;
+    for K := 0 to 7 do
+    begin
+      LValue := LLevel[K];
+      if (LValue = 0) or (ABar.BassStepBar[K] >= 128) then Continue;
+      LVelocity := ABar.BassStepBar[K];
+      ABar.BassStepBar[K] := Byte(Max(1, Min(127, Round(LVelocity *
+        Max(0.40, Min(1.14, LValue / LReference))))));
+      { Below -2 dB, with no clear rise from the previous sounding cell,
+        a repeated pitch may be decay. The rhythm graph resolves it. }
+      P := AStart + K;
+      if (K > 0) and (LValue < 0.79 * LReference) and
+        (LValue <= 1.12 * LLevel[K - 1]) and
+        (AGrid.Frames[P][0].Tones[0].Pitch = AGrid.Frames[P - 1][0].Tones[0].Pitch) then
+        ABar.BassCarryMask := ABar.BassCarryMask or (1 shl K);
+    end;
+  end;
 begin
   Result := DefaultLearnedProductionCorpus;
   LTotalCells := Length(AGrid.Frames);
   if LTotalCells < 8 then Exit;
 
   if (AReferenceTempoUs > 0) and (AGrid.TempoMicroseconds > 0) then
-    LWinRatio := Max(0.78, Min(1.22, Double(AReferenceTempoUs) / Double(AGrid.TempoMicroseconds)))
+    LWinRatio := Max(0.78, Min(1.22, ToFloat64(AReferenceTempoUs) / ToFloat64(AGrid.TempoMicroseconds)))
   else
     LWinRatio := 1.0;
 
-  LAllowDrums := (not AProfile.Valid) or (AProfile.DrumPresence01 >= 0.20);
+  LAllowDrums := ProductionKitEligible(AProfile);
   LIsAcoustic := AProfile.Valid and
     ((AProfile.TimbreFamily in [atfAcousticPiano, atfChamberStrings]) or
      ((AProfile.HarmonicPurity01 >= 0.72) and (AProfile.DrumPresence01 < 0.22)));
@@ -1122,6 +1696,7 @@ begin
     LBarDrumDensitySum[D] := 0.0;
   for S := 0 to 7 do
   begin
+    LStepCount[S] := 0;
     LStepBassCnt[S] := 0.0;
     LStepChordCnt[S] := 0.0;
     for D := 0 to 2 do
@@ -1141,7 +1716,12 @@ begin
       C := LDownbeatShift + B * 8 + S;
       if (C < Length(AGrid.Known)) and AGrid.Known[C] then
         Inc(LBars[B].KnownCells);
-      LFrame := AGrid.Frames[C];
+      if HasPitchObservation(C) then LFrame := AGrid.Frames[C]
+      else
+      begin
+        LFrame := nil;
+        LPrevBassPitch := -1;
+      end;
       // Role 0: Bass
       if (Length(LFrame) > 0) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
       begin
@@ -1206,7 +1786,12 @@ begin
       for S := 0 to 7 do
       begin
         C := LDownbeatShift + B * 8 + S;
-        LFrame := AGrid.Frames[C];
+        if HasPitchObservation(C) then
+        begin
+          Inc(LStepCount[S]);
+          LFrame := AGrid.Frames[C];
+        end
+        else LFrame := nil;
         if (Length(LFrame) > 0) and (LFrame[0].Action <> caRest) and (Length(LFrame[0].Tones) > 0) then
         begin
           LBars[B].HasBassBar := True;
@@ -1220,19 +1805,37 @@ begin
         end;
         if (Length(LFrame) > 1) and (LFrame[1].Action = caAttack) and (Length(LFrame[1].Tones) > 0) then
           LStepChordCnt[S] := LStepChordCnt[S] + 1.0;
+        if (C < Length(AGrid.Known)) and AGrid.Known[C] and
+           (Length(LFrame) > 1) and (Length(LFrame[1].Tones) > 0) and
+           ((C >= Length(AGrid.PitchOrigins)) or (AGrid.PitchOrigins[C] <> mppSilence)) then
+          case LFrame[1].Action of
+            caHold: LBars[B].ChordSteps[S] := 128;
+            caAttack:
+              for I := 0 to High(LFrame[1].Tones) do
+                LBars[B].ChordSteps[S] := Max(LBars[B].ChordSteps[S],
+                  Min(127, LFrame[1].Tones[I].Velocity));
+          end;
         if LAllowDrums and (C < Length(AGrid.Drums)) then
           for D := 0 to 2 do
             if AGrid.Drums[C][D] > 0 then
             begin
               LStepDrumCnt[D, S] := LStepDrumCnt[D, S] + 1.0;
+              if (D = 2) and (Length(AGrid.HatDecays) = LTotalCells) and
+                 (AGrid.HatDecays[C] <> hdUnknown) and
+                 (C < Length(AGrid.Known)) and AGrid.Known[C] then
+              begin
+                Result.HatDecayProb[S] := Result.HatDecayProb[S] + 1;
+                if AGrid.HatDecays[C] = hdRinging then
+                  Result.HatRingProb[S] := Result.HatRingProb[S] + 1;
+              end;
               LStepDrumVel[D, S] := LStepDrumVel[D, S] + AGrid.Drums[C][D] / 127.0;
               if AGrid.Drums[C][D] <= 64 then
                 LStepDrumGhostCnt[D, S] := LStepDrumGhostCnt[D, S] + 1.0;
               LBarDrumDensitySum[D] := LBarDrumDensitySum[D] + 1.0;
               LBars[B].DrumVelBar[D, S] := Byte(Min(127, AGrid.Drums[C][D]));
-              Inc(LBars[B].DrumBarHits[D]);
             end;
       end;
+      LearnBassExpression(LBars[B], LDownbeatShift + B * 8);
     end;
   end;
 
@@ -1834,11 +2437,11 @@ begin
   end;
   Result.WithinSongTempoSpread := Result.TempoSpreadRatio;
   if LFeelRunCount > 0 then
-    Result.FeelDwellBars := Max(1.0, Double(LValidBars) / Double(LFeelRunCount))
+    Result.FeelDwellBars := Max(1.0, ToFloat64(LValidBars) / ToFloat64(LFeelRunCount))
   else
-    Result.FeelDwellBars := Max(1.0, Double(LValidBars));
+    Result.FeelDwellBars := Max(1.0, ToFloat64(LValidBars));
   if LChordBarsActive > 0 then
-    Result.ChordExtensionRatio01 := Clamp01(Double(LExtChordBars) / Double(LChordBarsActive))
+    Result.ChordExtensionRatio01 := Clamp01(ToFloat64(LExtChordBars) / ToFloat64(LChordBarsActive))
   else
     Result.ChordExtensionRatio01 := 0.0;
   if AProfile.Valid then
@@ -1867,8 +2470,16 @@ begin
     Result.DrumBarDensity[D] := LBarDrumDensitySum[D] / LValidBars;
   for S := 0 to 7 do
   begin
-    Result.BassStepProb[S] := Min(1.0, LStepBassCnt[S] / LValidBars);
-    Result.ChordStepProb[S] := Min(1.0, LStepChordCnt[S] / LValidBars);
+    { Missing pitch evidence is neutral for bass and chord attacks. A
+      measured silence is a negative vote. Drum evidence is independent
+      of the pitch mask and keeps its own full-bar denominator. }
+    Result.StepCoverage[S] := LStepCount[S] / LValidBars;
+    if LStepCount[S] <> LValidBars then Result.HasStepCoverage := True;
+    LReadCount := Max(1, LStepCount[S]);
+    Result.BassStepProb[S] := Min(1.0, LStepBassCnt[S] / LReadCount);
+    Result.ChordStepProb[S] := Min(1.0, LStepChordCnt[S] / LReadCount);
+    Result.HatDecayProb[S] := Result.HatDecayProb[S] / LValidBars;
+    Result.HatRingProb[S] := Result.HatRingProb[S] / LValidBars;
     for D := 0 to 2 do
     begin
       Result.DrumStepProb[D, S] := Min(1.0, LStepDrumCnt[D, S] / LValidBars);
@@ -1880,35 +2491,56 @@ begin
     end;
   end;
 
-  { Mine up to MaximumLearnedDrumPatterns (<=6 core pockets + <=2 turnaround fills)
-    directly from the cleanest, highest-contrast individual bars of the recording. }
+  { Mine complete bars. Up to two fills can accompany the regular
+    grooves. A missing fill leaves space for another regular bar. }
   LCandPats := nil;
-  if LAllowDrums and (Result.AvgDrumHits >= 1.5) then
+  if (Result.AvgDrumHits >= 1.5) or not LAllowDrums then
   begin
     for B := 0 to LBarCount - 1 do
     begin
-      if (not LBars[B].Valid) or (LBars[B].DrumHits < 3) then Continue;
-      if (LBars[B].DrumBarHits[0] = 0) and (LBars[B].DrumBarHits[1] = 0) and
-         (LBars[B].DrumBarHits[2] < 3) then Continue;
-
+      if not LBars[B].Valid or (LAllowDrums and (LBars[B].DrumHits < 3)) then Continue;
       LPat := Default(TLearnedDrumPattern);
-      LPatMinVel := 127;
-      LPatMaxVel := 0;
-      LLateHits := 0;
-      LLateSnareHits := 0;
-      for D := 0 to 2 do
-        for S := 0 to 7 do
+      LPat.KitUnknown := not LAllowDrums;
+      LHasPitchedEvidence := False;
+      for S := 0 to 7 do
+      begin
+        C := LDownbeatShift + B * 8 + S;
+        if not HasPitchObservation(C) then
         begin
-          LPat.Steps[D, S] := LBars[B].DrumVelBar[D, S];
-          if LPat.Steps[D, S] > 0 then
-          begin
-            if LPat.Steps[D, S] < LPatMinVel then LPatMinVel := LPat.Steps[D, S];
-            if LPat.Steps[D, S] > LPatMaxVel then LPatMaxVel := LPat.Steps[D, S];
-            if (S >= 5) and (D <= 1) then Inc(LLateHits);
-            if (S >= 4) and (D = 1) then Inc(LLateSnareHits);
-          end;
+          LPat.UnknownSteps := LPat.UnknownSteps or (1 shl S);
+          Continue;
         end;
+        if (LBars[B].ChordSteps[S] in [1..127]) and (Length(AGrid.ChordAttacks) = LTotalCells) and
+           (AGrid.ChordAttacks[C].Level > 0) and (AGrid.ChordAttacks[C].Level <= 1000000) and
+           (AGrid.ChordAttacks[C].SpreadMS >= -40) and (AGrid.ChordAttacks[C].SpreadMS <= 40) then
+        begin
+          LPat.ChordAttacks[S] := AGrid.ChordAttacks[C];
+          LHasPitchedEvidence := True;
+        end;
+        if LBars[B].HasBassBar and (LBars[B].BassStepBar[S] > 0) and
+           (Length(AGrid.WeakLowBand) = LTotalCells) and AGrid.WeakLowBand[C] and
+           (C < Length(AGrid.Known)) and AGrid.Known[C] and
+           ((C >= Length(AGrid.BackingBreaks)) or not AGrid.BackingBreaks[C]) and
+           (LPat.KitUnknown or (LBars[B].DrumVelBar[0, S] = 0)) then
+          LPat.BassOptionalMask := LPat.BassOptionalMask or (1 shl S);
+        if LPat.KitUnknown and (LBars[B].BassStepBar[S] in [1..127]) and
+           (Length(AGrid.LowBandLevels) = LTotalCells) and (AGrid.LowBandLevels[C] > 0) and
+           (AGrid.LowBandLevels[C] <= 1000000) and (C < Length(AGrid.Known)) and AGrid.Known[C] and
+           ((C >= Length(AGrid.BackingBreaks)) or not AGrid.BackingBreaks[C]) then
+          LHasPitchedEvidence := True;
+        if (LBars[B].ChordSteps[S] <> 0) and (Length(AGrid.ChordReleases) = LTotalCells) and
+           (AGrid.ChordReleases[C] <= 100) then
+          LPat.ChordReleases[S] := AGrid.ChordReleases[C];
+        if not LPat.KitUnknown and (C < Length(AGrid.PitchOrigins)) and
+          (AGrid.PitchOrigins[C] = mppSilence) and (LBars[B].DrumVelBar[0, S] = 0) and (LBars[B].DrumVelBar[1, S] = 0) and
+          (LBars[B].DrumVelBar[2, S] = 0) then
+          LPat.SilentSteps := LPat.SilentSteps or (1 shl S);
+      end;
+      if LPat.KitUnknown and not LHasPitchedEvidence then Continue;
+      LPat.Example := ObservedBarSource(AGrid, LDownbeatShift + B * 8);
+      LPat.ChordSteps := LBars[B].ChordSteps;
       LPat.HasBassPocket := LBars[B].HasBassBar;
+      LPat.BassCarryMask := LBars[B].BassCarryMask;
       for S := 0 to 7 do
         LPat.BassSteps[S] := LBars[B].BassStepBar[S];
       LPat.HitCount := Byte(Min(255, LBars[B].DrumHits));
@@ -1918,36 +2550,55 @@ begin
         LPat.Energy01 := 0.5;
       LPat.Weight := 1.0;
 
-      LNextDiffSection := (B + 1 < LBarCount) and LBars[B + 1].Valid and
-        ((LBars[B + 1].ArcIdx <> LBars[B].ArcIdx) or (LBars[B + 1].FeelIdx <> LBars[B].FeelIdx));
-      LPat.IsFill :=
-        ((((B + 1) mod 4 = 0) or LNextDiffSection) and
-         ((LBars[B].DrumHits >= Round(Result.AvgDrumHits * 1.15)) or (LLateHits >= 3))) or
-        ((LLateSnareHits >= 2) and (LBars[B].DrumHits >= Round(Result.AvgDrumHits * 1.30)));
-
-      { Score bar pattern cleanliness & musicality (reward crisp rhythm & velocity contrast,
-        penalize smeared wall-of-20+ bars where every single slot fired indiscriminately). }
       LPatScore := 1.0;
-      if (LBars[B].DrumHits >= 4) and (LBars[B].DrumHits <= 14) then
-        LPatScore := LPatScore + 2.2
-      else if LBars[B].DrumHits <= 16 then
-        LPatScore := LPatScore + 1.0
-      else
-        LPatScore := LPatScore - 1.5;
-      if LPatMaxVel - LPatMinVel >= 25 then
-        LPatScore := LPatScore + 1.4
-      else if LPatMaxVel - LPatMinVel >= 12 then
-        LPatScore := LPatScore + 0.6;
-      if (LPat.Steps[0, 0] > 0) or (LPat.Steps[0, 4] > 0) then
-        LPatScore := LPatScore + 1.1;
-      if (LPat.Steps[1, 2] > 0) or (LPat.Steps[1, 6] > 0) or (LPat.Steps[1, 4] > 0) then
-        LPatScore := LPatScore + 1.1;
-      if (LPat.Steps[1, 0] >= 80) and (LPat.Steps[0, 0] >= 80) then
-        LPatScore := LPatScore - 0.8;
-      if LPat.IsFill then
-        LPatScore := LPatScore + Min(1.8, LLateHits * 0.55);
-      if LPatScore < 0.25 then
-        LPatScore := 0.25;
+      if not LPat.KitUnknown then
+      begin
+        LPatMinVel := 127;
+        LPatMaxVel := 0;
+        LLateHits := 0;
+        LLateSnareHits := 0;
+        for D := 0 to 2 do
+          for S := 0 to 7 do
+          begin
+            LPat.Steps[D, S] := LBars[B].DrumVelBar[D, S];
+            if LPat.Steps[D, S] > 0 then
+            begin
+              if LPat.Steps[D, S] < LPatMinVel then LPatMinVel := LPat.Steps[D, S];
+              if LPat.Steps[D, S] > LPatMaxVel then LPatMaxVel := LPat.Steps[D, S];
+              if (S >= 5) and (D <= 1) then Inc(LLateHits);
+              if (S >= 4) and (D = 1) then Inc(LLateSnareHits);
+            end;
+          end;
+        LNextDiffSection := (B + 1 < LBarCount) and LBars[B + 1].Valid and
+          ((LBars[B + 1].ArcIdx <> LBars[B].ArcIdx) or (LBars[B + 1].FeelIdx <> LBars[B].FeelIdx));
+        LPat.IsFill :=
+          ((((B + 1) mod 4 = 0) or LNextDiffSection) and
+           ((LBars[B].DrumHits >= Round(Result.AvgDrumHits * 1.15)) or (LLateHits >= 3))) or
+          ((LLateSnareHits >= 2) and (LBars[B].DrumHits >= Round(Result.AvgDrumHits * 1.30)));
+
+        { Score bar pattern cleanliness & musicality (reward crisp rhythm & velocity contrast,
+          penalize smeared wall-of-20+ bars where every single slot fired indiscriminately). }
+        if (LBars[B].DrumHits >= 4) and (LBars[B].DrumHits <= 14) then
+          LPatScore := LPatScore + 2.2
+        else if LBars[B].DrumHits <= 16 then
+          LPatScore := LPatScore + 1.0
+        else
+          LPatScore := LPatScore - 1.5;
+        if LPatMaxVel - LPatMinVel >= 25 then
+          LPatScore := LPatScore + 1.4
+        else if LPatMaxVel - LPatMinVel >= 12 then
+          LPatScore := LPatScore + 0.6;
+        if (LPat.Steps[0, 0] > 0) or (LPat.Steps[0, 4] > 0) then
+          LPatScore := LPatScore + 1.1;
+        if (LPat.Steps[1, 2] > 0) or (LPat.Steps[1, 6] > 0) or (LPat.Steps[1, 4] > 0) then
+          LPatScore := LPatScore + 1.1;
+        if (LPat.Steps[1, 0] >= 80) and (LPat.Steps[0, 0] >= 80) then
+          LPatScore := LPatScore - 0.8;
+        if LPat.IsFill then
+          LPatScore := LPatScore + Min(1.8, LLateHits * 0.55);
+        if LPatScore < 0.25 then
+          LPatScore := 0.25;
+      end;
 
       LPatMerged := False;
       for I := 0 to High(LCandPats) do
@@ -1985,69 +2636,14 @@ begin
           LCandPats[J] := LTmpPat;
         end;
 
-    LCoreKept := 0;
-    LFillKept := 0;
-    LTotalKept := 0;
-    SetLength(Result.DrumPatterns, Min(MaximumLearnedDrumPatterns, Length(LCandPats)));
-    { First pass: reserve up to 6 core pockets and up to 2 turnaround fills }
+    SetLength(LPatPool, Length(LCandPats));
     for I := 0 to High(LCandPats) do
     begin
-      if LTotalKept >= MaximumLearnedDrumPatterns then Break;
-      if LCandPats[I].Pattern.IsFill then
-      begin
-        if LFillKept < 2 then
-        begin
-          Result.DrumPatterns[LTotalKept] := LCandPats[I].Pattern;
-          Result.DrumPatterns[LTotalKept].Weight := LCandPats[I].Score * Sqrt(LCandPats[I].Pattern.Weight);
-          Inc(LFillKept);
-          Inc(LTotalKept);
-        end;
-      end
-      else
-      begin
-        if LCoreKept < 6 then
-        begin
-          Result.DrumPatterns[LTotalKept] := LCandPats[I].Pattern;
-          Result.DrumPatterns[LTotalKept].Weight := LCandPats[I].Score * Sqrt(LCandPats[I].Pattern.Weight);
-          Inc(LCoreKept);
-          Inc(LTotalKept);
-        end;
-      end;
+      LPatPool[I] := LCandPats[I].Pattern;
+      LPatPool[I].Weight := LCandPats[I].Score * Sqrt(LCandPats[I].Pattern.Weight);
     end;
-    { Second pass: if fewer than 2 fills were present, allow additional strong core pockets up to 8 }
-    if LTotalKept < Min(MaximumLearnedDrumPatterns, Length(LCandPats)) then
-    begin
-      for I := 0 to High(LCandPats) do
-      begin
-        if LTotalKept >= MaximumLearnedDrumPatterns then Break;
-        if not LCandPats[I].Pattern.IsFill then
-        begin
-          LPatMerged := False;
-          for J := 0 to LTotalKept - 1 do
-            if (not Result.DrumPatterns[J].IsFill) and
-               (DrumPatternSimilarity(Result.DrumPatterns[J], LCandPats[I].Pattern) >= 0.99) then
-            begin
-              LPatMerged := True;
-              Break;
-            end;
-          if not LPatMerged then
-          begin
-            Result.DrumPatterns[LTotalKept] := LCandPats[I].Pattern;
-            Result.DrumPatterns[LTotalKept].Weight := LCandPats[I].Score * Sqrt(LCandPats[I].Pattern.Weight);
-            Inc(LTotalKept);
-          end;
-        end;
-      end;
-    end;
-    SetLength(Result.DrumPatterns, LTotalKept);
-    LPatWeightSum := 0.0;
-    for I := 0 to LTotalKept - 1 do
-      LPatWeightSum := LPatWeightSum + Result.DrumPatterns[I].Weight;
-    if LPatWeightSum > 1e-9 then
-      for I := 0 to LTotalKept - 1 do
-        Result.DrumPatterns[I].Weight := Result.DrumPatterns[I].Weight / LPatWeightSum;
+    Result.DrumPatterns := RepresentativeGrooves(LPatPool, False);
   end;
-
   Result.HasLearnedGroove := True;
 
   { Persist measured universal 12-slot sub-beat phase & meter DNA into corpus }
@@ -2070,6 +2666,216 @@ begin
   end;
 end;
 
+function SharedPartners(const AFrame: TChordFrame; out ABass: Integer): Byte;
+var
+  LRole: Integer;
+  LTone: Integer;
+begin
+  Result := 0;
+  ABass := -1;
+  if (Length(AFrame) = 0) or (AFrame[0].Action = caRest) or
+     (Length(AFrame[0].Tones) = 0) then
+    Exit;
+  ABass := AFrame[0].Tones[0].Pitch mod 12;
+  for LRole := 1 to Min(2, High(AFrame)) do
+  begin
+    if (AFrame[LRole].Action = caRest) or (Length(AFrame[LRole].Tones) = 0) then
+      Continue;
+    LTone := 0;
+    if LRole = 2 then
+      LTone := High(AFrame[LRole].Tones);
+    if (AFrame[LRole].Tones[LTone].Pitch mod 12) = ABass then
+      Result := Result or LRole;
+  end;
+end;
+
+{ Count a move only when the same partner agrees at both ends. A stationary
+  chord under a walking bass must not become a series of unison events. }
+function MeasureSharedMotion(const AGrid: TProposedMusicalGrid): Double;
+var
+  LCell: Integer;
+  LBass: Integer;
+  LPrevious: Integer;
+  LPartners: Byte;
+  LPreviousPartners: Byte;
+  LMoves: Integer;
+  LShared: Integer;
+begin
+  Result := 0;
+  LPrevious := -1;
+  LPreviousPartners := 0;
+  LMoves := 0;
+  LShared := 0;
+  for LCell := 0 to High(AGrid.Frames) do
+  begin
+    LPartners := SharedPartners(AGrid.Frames[LCell], LBass);
+    if (LBass >= 0) and (LPrevious >= 0) and (LBass <> LPrevious) then
+    begin
+      Inc(LMoves);
+      if (LPartners and LPreviousPartners) <> 0 then
+        Inc(LShared);
+    end;
+    LPrevious := LBass;
+    LPreviousPartners := LPartners;
+  end;
+  if LMoves >= 2 then
+    Result := LShared / LMoves;
+end;
+
+function MineSharedRiff(const AGrid: TProposedMusicalGrid; const AStart: Integer;
+  out ARiff: TSharedRiff): Boolean;
+var
+  LBass: array[0..15] of Integer;
+  LPartners: array[0..15] of Byte;
+  LMoves: array[1..2] of Integer;
+  LRole: Integer;
+  LStep: Integer;
+  LFirst: Integer;
+  LLast: Integer;
+  LPrevious: Integer;
+  LOffset: Integer;
+  LFrame: TChordFrame;
+begin
+  ARiff := Default(TSharedRiff);
+  LMoves[1] := 0;
+  LMoves[2] := 0;
+  for LStep := 0 to 15 do
+  begin
+    LFrame := AGrid.Frames[AStart + LStep];
+    LPartners[LStep] := SharedPartners(LFrame, LBass[LStep]);
+    if (LStep = 0) or (LBass[LStep] = LBass[LStep - 1]) then
+      Continue;
+    for LRole := 1 to 2 do
+      if (LPartners[LStep] and LPartners[LStep - 1] and LRole) <> 0 then
+        Inc(LMoves[LRole]);
+  end;
+  Result := (LMoves[1] >= 2) or (LMoves[2] >= 2);
+  if not Result then
+    Exit;
+
+  { Include repeated attacks and sustains touching a confirmed change, but
+    exclude isolated coincidences and never carry a link across a rest. }
+  for LRole := 1 to 2 do
+  begin
+    if LMoves[LRole] < 2 then
+      Continue;
+    LFirst := 0;
+    while LFirst <= 15 do
+    begin
+      if (LPartners[LFirst] and LRole) = 0 then
+      begin
+        Inc(LFirst);
+        Continue;
+      end;
+      LLast := LFirst;
+      while (LLast < 15) and ((LPartners[LLast + 1] and LRole) <> 0) do
+        Inc(LLast);
+      for LStep := LFirst + 1 to LLast do
+        if LBass[LStep] <> LBass[LFirst] then
+        begin
+          while LFirst <= LLast do
+          begin
+            ARiff[LFirst].Partners := ARiff[LFirst].Partners or LRole;
+            LFrame := AGrid.Frames[AStart + LFirst];
+            if (LFrame[0].Action = caAttack) and (LFrame[LRole].Action = caAttack) then
+              ARiff[LFirst].Attacks := ARiff[LFirst].Attacks or LRole;
+            Inc(LFirst);
+          end;
+          Break;
+        end;
+      LFirst := LLast + 1;
+    end;
+  end;
+
+  { Proposals only resolve pitch classes. Unwrap the shortest successive
+    intervals across B/C, keeping the contour within one octave of its origin. }
+  LPrevious := -1;
+  LOffset := 0;
+  for LStep := 0 to 15 do
+    if ARiff[LStep].Partners <> 0 then
+    begin
+      if LPrevious >= 0 then
+        LOffset := LOffset + (LBass[LStep] - LPrevious + 17) mod 12 - 5;
+      if LOffset > 11 then
+        Dec(LOffset, 12)
+      else if LOffset < -11 then
+        Inc(LOffset, 12);
+      ARiff[LStep].Semitones := LOffset;
+      LPrevious := LBass[LStep];
+    end;
+end;
+
+{ Look for the same moving line under one transposition, before either
+  window can be discarded or its pitches re-anchored to changing chords.
+  A repeating bass alone is not evidence of a returning lead. }
+function MeasureMotifReturn(const AGrid: TProposedMusicalGrid;
+  const AStart: Integer): TMotifReturn;
+var
+  LLag, LNext, S, R, D, LRole, LBest, LPrevious, LChanges, LNotes: Integer;
+  LHere, LThere: array[0..2, 0..15] of Integer;
+  LHits: array[0..2, 0..11] of Integer;
+  LClasses: set of 0..11;
+
+  function NoteAt(const ACell, ARole: Integer): Integer;
+  begin
+    Result := -1;
+    if (ACell >= Length(AGrid.Frames)) or (ARole >= Length(AGrid.Frames[ACell])) or
+       ((Length(AGrid.Known) > 0) and ((ACell >= Length(AGrid.Known)) or not AGrid.Known[ACell])) then Exit;
+    with AGrid.Frames[ACell][ARole] do
+      if (Action <> caRest) and (Length(Tones) > 0) then Result := Tones[0].Pitch mod 12;
+  end;
+
+begin
+  Result := Default(TMotifReturn);
+  LBest := 0;
+  for LLag := 1 to MaximumReturnLag do
+  begin
+    LNext := AStart + LLag * 16;
+    if (LNext + 16 > Length(AGrid.Frames)) or (LNext + 16 >= Length(AGrid.CellOffsets)) then Break;
+    for R := 0 to 2 do
+    begin
+      for D := 0 to 11 do LHits[R, D] := 0;
+      for S := 0 to 15 do
+      begin
+        LHere[R, S] := NoteAt(AStart + S, R);
+        LThere[R, S] := NoteAt(LNext + S, R);
+        if (LHere[R, S] >= 0) and (LThere[R, S] >= 0) then
+          Inc(LHits[R, (LThere[R, S] + 12 - LHere[R, S]) mod 12]);
+      end;
+    end;
+    for D := 0 to 11 do
+    begin
+      if LHits[2, D] < 4 then Continue;
+      for LRole := 2 downto 0 do
+      begin
+        if LHits[LRole, D] < 9 then Continue;
+        LClasses := [];
+        LPrevious := -1;
+        LChanges := 0;
+        for S := 0 to 15 do
+          if (LHere[LRole, S] >= 0) and
+             ((LHere[LRole, S] + D) mod 12 = LThere[LRole, S]) then
+          begin
+            Include(LClasses, LHere[LRole, S]);
+            if (LPrevious >= 0) and (LPrevious <> LHere[LRole, S]) then Inc(LChanges);
+            LPrevious := LHere[LRole, S];
+          end;
+        LNotes := 0;
+        for S := 0 to 11 do if S in LClasses then Inc(LNotes);
+        if (LChanges < 2) or (LNotes < 3) or (LHits[LRole, D] + LHits[2, D] <= LBest) then Continue;
+        LBest := LHits[LRole, D] + LHits[2, D];
+        Result.Lag := LLag;
+        Result.Role := LRole;
+        Result.Shift := D;
+        Result.Matches := LHits[LRole, D];
+        Result.LeadMatches := LHits[2, D];
+        Result.FirstFrame := AGrid.SourceOffset + AGrid.CellOffsets[LNext];
+        Result.EndFrame := AGrid.SourceOffset + AGrid.CellOffsets[LNext + 16];
+      end;
+    end;
+  end;
+end;
+
 function MotifSimilarity(const A, B: TLearnedMotifItem): Double;
 var
   S, LRhythmMatch, LPitchPairs: Integer;
@@ -2080,6 +2886,11 @@ begin
   LPitchDiffSum := 0.0;
   for S := 0 to 15 do
   begin
+    { Never fold a different shared contour into a similar lead line. }
+    if (A.SharedRiff[S].Partners <> B.SharedRiff[S].Partners) or
+       (A.SharedRiff[S].Attacks <> B.SharedRiff[S].Attacks) or
+       (A.SharedRiff[S].Semitones <> B.SharedRiff[S].Semitones) then
+      Exit(0);
     if A.Action[S] = B.Action[S] then Inc(LRhythmMatch);
     if (A.Action[S] <> lmsRest) and (B.Action[S] <> lmsRest) then
     begin
@@ -2093,21 +2904,191 @@ begin
     Result := LRhythmMatch / 16.0;
 end;
 
-function LearnMotifBankFromGrid(const AGrid: TProposedMusicalGrid;
-  const AProfile: TAcousticProfile; const AOrigin: String): TLearnedMotifBank;
+function SupportsReplyLink(const ALead: TLeadContour; const ALink: TReplyLink;
+  const AFrames: Int64): Boolean;
+var
+  S: Integer;
+begin
+  Result := False;
+  if not ValidReplyLink(ALink, 16, AFrames) then Exit;
+  for S := 0 to ALink.Span - 1 do
+    if not ((ALink.First + S) in ALead.BackingBreaks) or
+       not ((ALink.Second + S) in ALead.BackingBreaks) then Exit;
+  Result := True;
+end;
+
+function ExampleTouches(const AItem: TLearnedMotifItem; const AExample: TMotifExample;
+  const AStep: Integer): TLeadTouches;
+begin
+  Result := Default(TLeadTouches);
+  if (AStep < 0) or (AStep > 15) or (AItem.Action[AStep] = lmsRest) then Exit;
+  if Length(AExample.TouchSteps) = 0 then
+  begin
+    { Older banks recorded only the representative. It cannot identify
+      a second occurrence's timing. }
+    if AItem.ExampleCount <= 1 then Result := AItem.Touches[AStep];
+    Exit;
+  end;
+  if Length(AExample.TouchSteps) <> 16 then Exit;
+  with AExample.TouchSteps[AStep] do
+    if (Action = AItem.Action[AStep]) and (SubCount = AItem.SubCount[AStep]) and
+       (SubOffsetQ = AItem.SubOffsetQ[AStep]) and
+       ((SubCount < 2) or (SubDelta1 = AItem.SubDelta1[AStep])) and
+       ((SubCount < 3) or (SubDelta2 = AItem.SubDelta2[AStep])) then
+      Result := Touches;
+end;
+
+function AddMotifExample(var AItem: TLearnedMotifItem; const AExample: TMotifExample): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if not ValidMotifBacking(AExample) then Exit;
+  if not (Length(AExample.TouchSteps) in [0, 16]) then Exit;
+  if (AExample.SourceId = '') or (AExample.SampleRate <= 0) or
+    (AExample.FirstFrame < 0) or (AExample.EndFrame <= AExample.FirstFrame) or
+    (AItem.ExampleCount >= MaximumMotifExamples) then Exit;
+  for I := 0 to 15 do
+    if (I in AExample.Lead.Known) and (AExample.Lead.Pitch[I] > 127) then Exit;
+  if not (AExample.Lead.BackingBreaks <= AExample.Lead.Known) or
+     not (AExample.Lead.BassMatches <= AExample.Lead.Known) then Exit;
+  if (AExample.ReplyLowPercent < 0) or (AExample.ReplyLowPercent > 50) or
+     ((AExample.ReplyLowPercent > 0) and ((AExample.ReplyLink.Span = 0) or
+       (AExample.ReplyLink.First < 1) or
+       (AExample.ReplyLink.Second + AExample.ReplyLink.Span >= 16))) then Exit;
+  if (AExample.ReplyLink.Span <> 0) and not SupportsReplyLink(AExample.Lead,
+    AExample.ReplyLink, AExample.EndFrame - AExample.FirstFrame) then Exit;
+  for I := 0 to 15 do
+    if not ValidPitchPairCell(AExample.Lead.Pairs[I], I in AExample.Lead.BackingBreaks) or
+      ((AExample.Lead.Pairs[I][0].Approach <> 0) and
+       ((I = 0) or not ((I - 1) in AExample.Lead.BackingBreaks))) then Exit;
+  with AExample.Recurrence do
+    if (Lag <> 0) and ((Lag < 1) or (Lag > MaximumReturnLag) or
+       (Role < 0) or (Role > 2) or (Shift < 0) or (Shift > 11) or
+       (Matches < 9) or (Matches > 16) or (LeadMatches < 4) or (LeadMatches > 16) or
+       ((Role = 2) and (Matches <> LeadMatches)) or
+       (FirstFrame < AExample.EndFrame) or (EndFrame <= FirstFrame)) then Exit;
+  for I := 0 to AItem.ExampleCount - 1 do
+    if (AItem.Examples[I].SourceId = AExample.SourceId) and
+      (AItem.Examples[I].SampleRate = AExample.SampleRate) and
+      (AItem.Examples[I].FirstFrame = AExample.FirstFrame) and
+      (AItem.Examples[I].EndFrame = AExample.EndFrame) then Exit;
+  AItem.Examples[AItem.ExampleCount] := AExample;
+  Inc(AItem.ExampleCount);
+  Result := True;
+end;
+
+procedure MergeMotifExamples(var ATarget: TLearnedMotifItem; const ASource: TLearnedMotifItem);
+var
+  I: Integer;
+begin
+  for I := 0 to ASource.ExampleCount - 1 do
+    AddMotifExample(ATarget, ASource.Examples[I]);
+end;
+
+function ReplyLowPercent(const AGrid: TProposedMusicalGrid; const AStart: Integer;
+  const ALink: TReplyLink): Integer;
+var
+  I, J, LAt, LCount, LBefore: Integer;
+  LBody, LBreak, LRatio, LLevel: Double;
+begin
+  { A missing hit is not silence. Require a measured contrast in *both*
+    breaks, with local kick or snare proposals on both sides. A positive
+    proposal under either answer rules out the softer interpretation. }
+  Result := 0;
+  if (ALink.Span < 2) or (ALink.First < 1) or
+     (ALink.Second + ALink.Span >= 16) or
+     (Length(AGrid.LowBandLevels) <> Length(AGrid.Frames)) or
+     (Length(AGrid.Known) <> Length(AGrid.Frames)) or
+     (Length(AGrid.Drums) <> Length(AGrid.Frames)) then Exit;
+  LRatio := 0;
+  for I := 0 to 1 do
+  begin
+    if I = 0 then LAt := ALink.First else LAt := ALink.Second;
+    LBefore := Max(0, LAt - ALink.Span);
+    if I = 1 then LBefore := Max(LBefore, ALink.First + ALink.Span);
+    LBody := 0;
+    LBreak := 0;
+    LCount := 0;
+    for J := LBefore to LAt + ALink.Span do
+    begin
+      if not AGrid.Known[AStart + J] then Exit;
+      LLevel := AGrid.LowBandLevels[AStart + J];
+      if (J >= LAt) and (J < LAt + ALink.Span) then
+      begin
+        if (AGrid.Drums[AStart + J][0] > 0) or (AGrid.Drums[AStart + J][1] > 0) then Exit;
+        LBreak := LBreak + Sqr(LLevel);
+      end
+      else if (AGrid.Drums[AStart + J][0] > 0) or (AGrid.Drums[AStart + J][1] > 0) then
+      begin
+        if (J > LAt) and (LCount = 0) then Exit;
+        Inc(LCount);
+        LBody := LBody + Sqr(LLevel);
+      end
+      else if J > LAt then Exit;
+    end;
+    if (LBody <= 0) or (LBreak <= 0) then Exit;
+    { Apply the shallower contrast to both answers. }
+    LRatio := Max(LRatio, Sqrt(LBreak * LCount / (LBody * ALink.Span)));
+  end;
+  if LRatio < 0.5 then Result := Max(1, Round(100 * LRatio));
+end;
+
+{ A return may agree in the bass while the lead is mostly unrelated.
+  Count actual upper-voice attacks at the measured shift, excluding holds
+  and unknown cells. Require a moving line and majority lead support. }
+function RepeatedLeadAttacks(const AGrid: TProposedMusicalGrid;
+  const AStart: Integer; const AExample: TMotifExample): Integer;
+var
+  S, C, LPitch, LClasses: Integer;
+  LSeen: set of 0..11;
+begin
+  Result := 0;
+  if (AExample.Recurrence.Lag = 0) or (AExample.Recurrence.LeadMatches <= 8) then Exit;
+  LSeen := [];
+  LClasses := 0;
+  for S := 0 to 15 do
+    if S in AExample.Lead.Known then
+    begin
+      C := AStart + AExample.Recurrence.Lag * 16 + S;
+      if (C >= Length(AGrid.Frames)) or (Length(AGrid.Frames[C]) < 3) then Continue;
+      if (Length(AGrid.Known) > 0) and
+        ((C >= Length(AGrid.Known)) or not AGrid.Known[C]) then Continue;
+      LPitch := AExample.Lead.Pitch[S] mod 12;
+      with AGrid.Frames[C][2] do
+        if (Action = caAttack) and (Length(Tones) > 0) and
+           ((LPitch + AExample.Recurrence.Shift) mod 12 = Tones[High(Tones)].Pitch mod 12) then
+        begin
+          Inc(Result);
+          if not (LPitch in LSeen) then
+          begin
+            Include(LSeen, LPitch);
+            Inc(LClasses);
+          end;
+        end;
+    end;
+  if LClasses < 3 then Result := 0;
+end;
+
+function MineMotifBank(const AGrid: TProposedMusicalGrid;
+  const AProfile: TAcousticProfile; const AOrigin: String;
+  const AInstrumental: Boolean): TLearnedMotifBank;
 type
   TCandidateMotif = record
     Item: TLearnedMotifItem;
     Score: Double;
+    RepeatedAttacks: Integer;
   end;
 var
   LTotalCells, LStart, S, C, I, J, K, LRootPC, LAnchorMidi: Integer;
+  LLink: TReplyLink;
   LUseSopranoFallback: Boolean;
   LLeadCountInWin, LPrevPitch, LIntervalCount, LDistinctCount, LAttackSteps, LHoldSteps: Integer;
   LPitch, LVel, LRel, LCurRole, LPrevRole, LDensIdx: Integer;
   LIntervalSum, LScore, LRowSum, LWeightSum: Double;
   LFrame: TChordFrame;
   LCand: TLearnedMotifItem;
+  LExample: TMotifExample;
   LCands: array of TCandidateMotif;
   LSeenPC: array[-12..24] of Boolean;
   LMerged: Boolean;
@@ -2123,8 +3104,10 @@ var
   LPhraseRunSum, LBreathRunSum, LDynSpanSum: Double;
   LPhraseRunTotal, LBreathRunTotal, LTotalWinStarts, LStrongStartTotal, LCadStableTotal: Integer;
   LHasGestures: Boolean;
+  LMovingAnchor: Integer;
   LSubRunStepTotal, LActiveLeadStepTotal, LOffBeatWinTotal, LDynSpanCount, LCandSubRuns: Integer;
-  LPrevBassPitch, LBP: Integer;
+  LHasSharedRiff: Boolean;
+  LSharedSteps, LSharedMoves, LBassPC: Integer;
 begin
   Result := DefaultLearnedMotifBank;
   LTotalCells := Length(AGrid.Frames);
@@ -2133,7 +3116,7 @@ begin
 
   LTag := Trim(AOrigin);
   if LTag = '' then LTag := 'corpus-recording';
-  LAllowDrums := (not AProfile.Valid) or (AProfile.DrumPresence01 >= 0.20);
+  LAllowDrums := ProductionKitEligible(AProfile);
   LIsAcoustic := AProfile.Valid and (AProfile.TimbreFamily in [atfAcousticPiano, atfChamberStrings]);
   LIsRock := AProfile.Valid and (AProfile.TimbreFamily = atfRockGuitar);
   LIsSpaciousBlues := LIsRock and (AProfile.Grit01 < 0.40) and (AProfile.SpaceTail01 >= 0.50);
@@ -2173,8 +3156,62 @@ begin
 
     LCand := Default(TLearnedMotifItem);
     LCand.SourceTag := LTag;
+    LExample := Default(TMotifExample);
+    if (LStart + 16 < Length(AGrid.CellOffsets)) and (AGrid.SourceId <> '') then
+    begin
+      if AInstrumental then
+      begin
+        LExample.Recurrence := MeasureMotifReturn(AGrid, LStart);
+        if not LUseSopranoFallback then
+          for S := 0 to 15 do
+          begin
+            C := LStart + S;
+            if (Length(AGrid.Known) > 0) and
+               ((C >= Length(AGrid.Known)) or not AGrid.Known[C]) then Continue;
+            if Length(AGrid.Frames[C]) < 3 then Continue;
+            with AGrid.Frames[C][2] do
+              if (Action = caAttack) and (Length(Tones) > 0) then
+              begin
+                Include(LExample.Lead.Known, S);
+                if (SharedPartners(AGrid.Frames[C], LBassPC) and RiffLead) <> 0 then
+                  Include(LExample.Lead.BassMatches, S);
+                if (Length(AGrid.BackingBreaks) = LTotalCells) and AGrid.BackingBreaks[C] then
+                begin
+                  Include(LExample.Lead.BackingBreaks, S);
+                  if Length(AGrid.LeadPairs) = LTotalCells then
+                  begin
+                    LExample.Lead.Pairs[S] := AGrid.LeadPairs[C];
+                    if (S = 0) or not ((S - 1) in LExample.Lead.BackingBreaks) then
+                      LExample.Lead.Pairs[S][0].Approach := 0;
+                  end;
+                end;
+                LExample.Lead.Pitch[S] := Tones[High(Tones)].Pitch;
+              end;
+          end;
+      end;
+      LExample.SourceId := AGrid.SourceId;
+      LExample.SampleRate := AGrid.SampleRate;
+      LExample.FirstFrame := AGrid.SourceOffset + AGrid.CellOffsets[LStart];
+      LExample.EndFrame := AGrid.SourceOffset + AGrid.CellOffsets[LStart + 16];
+      if AInstrumental and LAllowDrums then ObserveMotifBacking(AGrid, LStart, LExample);
+      if AInstrumental and (Length(AGrid.ReplyLinks) = LTotalCells) then
+        for S := 0 to 15 do
+        begin
+          LLink := AGrid.ReplyLinks[LStart + S];
+          if (LLink.First <> LStart + S) or
+             (LLink.Similarity1000 <= LExample.ReplyLink.Similarity1000) then Continue;
+          Dec(LLink.First, LStart);
+          Dec(LLink.Second, LStart);
+          if SupportsReplyLink(LExample.Lead, LLink, LExample.EndFrame - LExample.FirstFrame) then
+            LExample.ReplyLink := LLink;
+        end;
+      LExample.ReplyLowPercent := ReplyLowPercent(AGrid, LStart, LExample.ReplyLink);
+    end;
+    LHasSharedRiff := AInstrumental and MineSharedRiff(AGrid, LStart, LCand.SharedRiff);
 
-    { Pass 1: Extract raw 16-step contour anchored to active Bass/Harmony root }
+    { A moving harmonic series can drive the chord estimate itself. Measure
+      those intervals against one anchor, or each change becomes unison. }
+    LMovingAnchor := -1;
     for S := 0 to 15 do
     begin
       C := LStart + S;
@@ -2217,6 +3254,12 @@ begin
       if (LCand.Action[S] <> lmsRest) and (LPitch >= 0) then
       begin
         LAnchorMidi := 60 + LRootPC;
+        if LHasGestures and not LUseSopranoFallback and
+           ((AGrid.LeadGestures[C].ExprFlags and CLgfMoving) <> 0) then
+        begin
+          if LMovingAnchor < 0 then LMovingAnchor := LPitch;
+          LAnchorMidi := LMovingAnchor;
+        end;
         LRel := LPitch - LAnchorMidi;
         while LRel > 14 do Dec(LRel, 12);
         while LRel < -5 do Inc(LRel, 12);
@@ -2229,7 +3272,16 @@ begin
           LCand.SubOffsetQ[S] := AGrid.LeadGestures[C].SubOffsetQ;
           LCand.SubDelta1[S] := AGrid.LeadGestures[C].SubDelta1;
           LCand.SubDelta2[S] := AGrid.LeadGestures[C].SubDelta2;
+          LCand.Touches[S] := AGrid.LeadGestures[C].Touches;
           LCand.ExprFlags[S] := AGrid.LeadGestures[C].ExprFlags;
+          if (Length(AGrid.LeadConnections) = LTotalCells) and
+             (LCand.Action[S] = lmsAttack) then
+          begin
+            LCand.ExprFlags[S] := LCand.ExprFlags[S] or
+              (AGrid.LeadConnections[C] and (CLgfJoinSecond or CLgfJoinThird));
+            if (S > 0) and (LCand.Action[S - 1] = lmsAttack) then
+              LCand.ExprFlags[S] := LCand.ExprFlags[S] or (AGrid.LeadConnections[C] and CLgfJoinFirst);
+          end;
           if (LVel = 96) and (AGrid.LeadGestures[C].VelRatio01 > 0.05) then
             LVel := Max(48, Min(122, Round(86.0 * AGrid.LeadGestures[C].VelRatio01)));
           if (LCand.ExprFlags[S] and CLgfBend) <> 0 then
@@ -2271,9 +3323,41 @@ begin
           LCand.SubOffsetQ[S] := 0;
           LCand.SubDelta1[S] := 0;
           LCand.SubDelta2[S] := 0;
+          LCand.Touches[S] := Default(TLeadTouches);
           LCand.ExprFlags[S] := 0;
         end;
       end;
+    end;
+
+    if LExample.SourceId <> '' then
+    begin
+      { Capture after cleaning. A missing step in a measured passage is
+        silent evidence, never permission to borrow from another take. }
+      if AInstrumental and LHasGestures then
+      begin
+        SetLength(LExample.TouchSteps, 16);
+        for S := 0 to 15 do
+        begin
+          C := LStart + S;
+          if LUseSopranoFallback or (LCand.Action[S] = lmsRest) or
+             (LCand.SubCount[S] = 0) or ((Length(AGrid.Known) > 0) and
+             ((C >= Length(AGrid.Known)) or not AGrid.Known[C])) then Continue;
+          with LExample.TouchSteps[S] do
+          begin
+            { A playable motif restarts a hold cut by the window or a
+              gap. Keep the recorded gesture tied to the actual event.
+              A generated restart must not become evidence of a pick. }
+            if AGrid.Frames[C][2].Action = caHold then Action := lmsHold
+            else Action := lmsAttack;
+            SubCount := LCand.SubCount[S];
+            SubOffsetQ := LCand.SubOffsetQ[S];
+            SubDelta1 := LCand.SubDelta1[S];
+            SubDelta2 := LCand.SubDelta2[S];
+            Touches := LCand.Touches[S];
+          end;
+        end;
+      end;
+      AddMotifExample(LCand, LExample);
     end;
 
     { Pass 2: Compute exact post-cleanup melodic, contiguity, metric & cadence stats }
@@ -2404,7 +3488,7 @@ begin
       end;
     if (LAttackSteps >= 2) and (LMaxA > LMinA) then
     begin
-      LDynSpanSum := LDynSpanSum + Min(1.0, Double(LMaxA - LMinA) / 56.0);
+      LDynSpanSum := LDynSpanSum + Min(1.0, ToFloat64(LMaxA - LMinA) / 56.0);
       Inc(LDynSpanCount);
     end;
     if (LAttackSteps >= 2) and (LMaxA - LMinA <= 4) then
@@ -2421,7 +3505,7 @@ begin
           else Dec(LShaped, 5);
           // Natural melodic contour swell toward the phrase's highest pitch
           if LMaxP > LMinP then
-            Inc(LShaped, Round(((LCand.RelSemitone[S] - LMinP) / Double(LSpanP) - 0.5) * 14.0));
+            Inc(LShaped, Round(((LCand.RelSemitone[S] - LMinP) / ToFloat64(LSpanP) - 0.5) * 14.0));
           // Gentle taper on trailing pickup steps
           if S >= 13 then Dec(LShaped, 8);
           LCand.Accent[S] := Byte(Max(52, Min(118, LShaped)));
@@ -2442,7 +3526,9 @@ begin
       LDensIdx := SL_DENS_DRIVING_PEAK;
     Result.DensityWeights[LDensIdx] := Result.DensityWeights[LDensIdx] + 1.0;
 
-    if LCand.ActiveSteps <= 2 then
+    if LHasSharedRiff then
+      LCurRole := SL_ROLE_LEARNED_MOTIF
+    else if LCand.ActiveSteps <= 2 then
       LCurRole := SL_ROLE_BREATH
     else if (LDistinctCount >= 3) and (LCand.ActiveSteps >= 4) then
     begin
@@ -2466,7 +3552,8 @@ begin
     LPrevRole := LCurRole;
 
     // Score candidate motif singability, metric anchoring, contiguity & cadential closure
-    if (LCand.ActiveSteps >= 3) and (LDistinctCount >= 2) and (LMaxRun >= 2) then
+    if LHasSharedRiff or
+       ((LCand.ActiveSteps >= 3) and (LDistinctCount >= 2) and (LMaxRun >= 2)) then
     begin
       LScore := 1.0;
       // Reward melodic pitch variety
@@ -2500,9 +3587,9 @@ begin
       else if LMaxRun >= 3 then
         LScore := LScore + 0.8;
       if LRunCount >= 3 then
-        LScore := LScore - 1.6 * Double(LRunCount - 2);
+        LScore := LScore - 1.6 * ToFloat64(LRunCount - 2);
       if LOneStepBlips >= 1 then
-        LScore := LScore - 1.1 * Double(LOneStepBlips);
+        LScore := LScore - 1.1 * ToFloat64(LOneStepBlips);
       // [v54-LRN-01] Reward cadentially resolved phrase endings (chord-tone & held sustain)
       if LCadStable and LCadHeld then
         LScore := LScore + 2.0
@@ -2522,6 +3609,24 @@ begin
         LScore := LScore - 2.0;
       if not LUseSopranoFallback then
         LScore := LScore + 0.8;
+      { A moving bass/harmony phrase may have very little independent
+        soprano motion. Score its own contiguous evidence on the same
+        sixteen-step scale so a missing lead cannot erase the hook. }
+      if LHasSharedRiff then
+      begin
+        LSharedSteps := 0;
+        LSharedMoves := 0;
+        for S := 0 to 15 do
+          if LCand.SharedRiff[S].Partners <> 0 then
+          begin
+            Inc(LSharedSteps);
+            if (S > 0) and
+              ((LCand.SharedRiff[S].Partners and LCand.SharedRiff[S - 1].Partners) <> 0) and
+              (LCand.SharedRiff[S].Semitones <> LCand.SharedRiff[S - 1].Semitones) then
+              Inc(LSharedMoves);
+          end;
+        LScore := Max(LScore, LSharedSteps + Min(5, LSharedMoves));
+      end;
       if LScore < 0.25 then
         LScore := 0.25;
 
@@ -2532,6 +3637,7 @@ begin
         if MotifSimilarity(LCands[I].Item, LCand) >= 0.84 then
         begin
           LCands[I].Item.Weight := LCands[I].Item.Weight + 1.0;
+          MergeMotifExamples(LCands[I].Item, LCand);
           if LScore > LCands[I].Score then
             LCands[I].Score := LScore;
           LMerged := True;
@@ -2544,6 +3650,8 @@ begin
         SetLength(LCands, K + 1);
         LCands[K].Item := LCand;
         LCands[K].Score := LScore;
+        if AInstrumental and (LCand.ExampleCount > 0) then
+          LCands[K].RepeatedAttacks := RepeatedLeadAttacks(AGrid, LStart, LCand.Examples[0]);
       end;
     end;
 
@@ -2551,6 +3659,12 @@ begin
   end;
 
   if Result.SourcePhraseCount < 1 then Exit;
+
+  { A varied return contributes only the fraction of the 16 steps with
+    corroborated attacks. Already merged repetitions have full observations. }
+  for I := 0 to High(LCands) do
+    if LCands[I].Item.Weight = 1.0 then
+      LCands[I].Item.Weight := 1.0 + LCands[I].RepeatedAttacks / 16.0;
 
   // Sort candidates by (Score * Sqrt(Weight)) descending
   for I := 0 to High(LCands) - 1 do
@@ -2588,54 +3702,31 @@ begin
   end;
 
   if LPhraseRunTotal > 0 then
-    Result.MeanPhraseSteps := Max(2.0, Min(16.0, LPhraseRunSum / Double(LPhraseRunTotal)));
+    Result.MeanPhraseSteps := Max(2.0, Min(16.0, LPhraseRunSum / ToFloat64(LPhraseRunTotal)));
   if LBreathRunTotal > 0 then
-    Result.MeanBreathSteps := Max(1.0, Min(16.0, LBreathRunSum / Double(LBreathRunTotal)));
+    Result.MeanBreathSteps := Max(1.0, Min(16.0, LBreathRunSum / ToFloat64(LBreathRunTotal)));
   if LTotalWinStarts > 0 then
   begin
-    Result.StrongBeatOnsetRatio := Max(0.0, Min(1.0, Double(LStrongStartTotal) / Double(LTotalWinStarts)));
-    Result.CadenceToneRatio := Max(0.0, Min(1.0, Double(LCadStableTotal) / Double(LTotalWinStarts)));
-    Result.OffBeatEntryRatio := Max(0.0, Min(1.0, Double(LOffBeatWinTotal) / Double(LTotalWinStarts)));
+    Result.StrongBeatOnsetRatio := Max(0.0, Min(1.0, ToFloat64(LStrongStartTotal) / ToFloat64(LTotalWinStarts)));
+    Result.CadenceToneRatio := Max(0.0, Min(1.0, ToFloat64(LCadStableTotal) / ToFloat64(LTotalWinStarts)));
+    Result.OffBeatEntryRatio := Max(0.0, Min(1.0, ToFloat64(LOffBeatWinTotal) / ToFloat64(LTotalWinStarts)));
   end;
   if LActiveLeadStepTotal > 0 then
-    Result.SubBeatRunRatio := Max(0.0, Min(1.0, Double(LSubRunStepTotal) / Double(LActiveLeadStepTotal)));
+    Result.SubBeatRunRatio := Max(0.0, Min(1.0, ToFloat64(LSubRunStepTotal) / ToFloat64(LActiveLeadStepTotal)));
   if LDynSpanCount > 0 then
-    Result.DynamicContourSpan := Max(0.0, Min(1.0, LDynSpanSum / Double(LDynSpanCount)));
+    Result.DynamicContourSpan := Max(0.0, Min(1.0, LDynSpanSum / ToFloat64(LDynSpanCount)));
 
-  { [v62] Measure universal Bass <-> Harmony/Lead moving unison riff coupling (0..1):
-    Count active cells where Bass and Harmony/Lead share the same moving pitch class. }
-  LSubRunStepTotal := 0;
-  LActiveLeadStepTotal := 0;
-  LPrevBassPitch := -1;
-  for I := 0 to High(AGrid.Frames) do
-  begin
-    if (Length(AGrid.Frames[I]) >= 3) and
-       (AGrid.Frames[I][0].Action <> caRest) and (Length(AGrid.Frames[I][0].Tones) > 0) then
-    begin
-      LBP := AGrid.Frames[I][0].Tones[0].Pitch;
-      if (LPrevBassPitch >= 0) and (LBP <> LPrevBassPitch) then
-      begin
-        if ((AGrid.Frames[I][2].Action <> caRest) and (Length(AGrid.Frames[I][2].Tones) > 0)) or
-           ((AGrid.Frames[I][1].Action <> caRest) and (Length(AGrid.Frames[I][1].Tones) > 0)) then
-        begin
-          Inc(LActiveLeadStepTotal);
-          if ((AGrid.Frames[I][2].Action <> caRest) and (Length(AGrid.Frames[I][2].Tones) > 0) and
-              (((AGrid.Frames[I][2].Tones[0].Pitch mod 12) + 12) mod 12 = ((LBP mod 12) + 12) mod 12)) or
-             ((AGrid.Frames[I][1].Action <> caRest) and (Length(AGrid.Frames[I][1].Tones) > 0) and
-              (((AGrid.Frames[I][1].Tones[0].Pitch mod 12) + 12) mod 12 = ((LBP mod 12) + 12) mod 12)) then
-            Inc(LSubRunStepTotal);
-        end;
-      end;
-      LPrevBassPitch := LBP;
-    end;
-  end;
-  if LActiveLeadStepTotal >= 4 then
-    Result.UnisonRiffRatio01 := Max(0.0, Min(1.0, Double(LSubRunStepTotal) / Double(LActiveLeadStepTotal)))
-  else
-    Result.UnisonRiffRatio01 := 0.0;
+  if AInstrumental then
+    Result.UnisonRiffRatio01 := MeasureSharedMotion(AGrid);
 
   Result.Valid := (Length(Result.Motifs) > 0) or (Result.SourcePhraseCount >= 2);
   Result.OriginSummary := LTag;
+end;
+
+function LearnMotifBankFromGrid(const AGrid: TProposedMusicalGrid;
+  const AProfile: TAcousticProfile; const AOrigin: String): TLearnedMotifBank;
+begin
+  Result := MineMotifBank(AGrid, AProfile, AOrigin, True);
 end;
 
 function LearnVocalMotifBankFromGrid(const AGrid: TProposedMusicalGrid;
@@ -2653,6 +3744,7 @@ begin
   if LActiveCnt < 2 then Exit;
 
   LVoxGrid := CopyProposedMusicalGrid(AGrid);
+  LVoxGrid.LeadConnections := nil;
   SetLength(LVoxGrid.LeadGestures, Length(AGrid.VocalCells));
   for I := 0 to High(AGrid.VocalCells) do
   begin
@@ -2674,9 +3766,9 @@ begin
     end;
   end;
   if Trim(AOrigin) <> '' then
-    Result := LearnMotifBankFromGrid(LVoxGrid, AProfile, Trim(AOrigin) + ' [vocal]')
+    Result := MineMotifBank(LVoxGrid, AProfile, Trim(AOrigin) + ' [vocal]', False)
   else
-    Result := LearnMotifBankFromGrid(LVoxGrid, AProfile, 'vocal-track');
+    Result := MineMotifBank(LVoxGrid, AProfile, 'vocal-track', False);
   Result.Policy := 'wfc-vocal-motif-bank-v1';
 end;
 
@@ -2733,30 +3825,127 @@ begin
   Result := BlendProductionCorporaSegmented(ACorpora, AWeights, []);
 end;
 
-function BlendProductionCorporaSegmented(const ACorpora: array of TLearnedProductionCorpus;
-  const AWeights: array of Double;
-  const ASegmentIds: array of Integer): TLearnedProductionCorpus;
+function SingleWindowCount(const AId: String; const ACount: Integer): TLearnedWindowCounts;
+begin
+  Result := nil;
+  if (AId = '') or (ACount <= 0) then Exit;
+  SetLength(Result, 1);
+  Result[0].Id := AId;
+  Result[0].Observations := ACount;
+end;
+
+{ Both inputs are sorted and unique. Preserve the ordinary aggregate for
+  legacy parents and for competing analyses of the same window. Neither
+  gives us a defensible distinct count. Never change a parent's rows. }
+procedure UnionWindows(var ADest: TLearnedWindowCounts;
+  const AIncoming: TLearnedWindowCounts; const AFirst: Boolean);
+var
+  Rows: TLearnedWindowCounts;
+  I, J, N: Integer;
+begin
+  if AFirst then
+  begin
+    ADest := Copy(AIncoming);
+    Exit;
+  end;
+  if (Length(ADest) = 0) or (Length(AIncoming) = 0) then
+  begin
+    ADest := nil;
+    Exit;
+  end;
+  I := 0;
+  J := 0;
+  N := 0;
+  SetLength(Rows, Length(ADest) + Length(AIncoming));
+  while (I < Length(ADest)) or (J < Length(AIncoming)) do
+  begin
+    if (J >= Length(AIncoming)) or
+       ((I < Length(ADest)) and (ADest[I].Id < AIncoming[J].Id)) then
+    begin
+      Rows[N] := ADest[I];
+      Inc(I);
+    end
+    else
+    begin
+      if (I < Length(ADest)) and (ADest[I].Id = AIncoming[J].Id) then
+      begin
+        if ADest[I].Observations <> AIncoming[J].Observations then
+        begin
+          ADest := nil;
+          Exit;
+        end;
+        Inc(I);
+      end;
+      Rows[N] := AIncoming[J];
+      Inc(J);
+    end;
+    Inc(N);
+    if N > MaximumLearnedWindowCounts then
+    begin
+      ADest := nil;
+      Exit;
+    end;
+  end;
+  SetLength(Rows, N);
+  ADest := Rows;
+end;
+
+function CountObservations(const ARows: TLearnedWindowCounts): Integer;
+var
+  I: Integer;
+begin
+  Result := 0;
+  for I := 0 to High(ARows) do Inc(Result, ARows[I].Observations);
+end;
+
+function PoolProductionCorpora(const ACorpora: array of TLearnedProductionCorpus;
+  const AWeights: array of Double; const ASegmentIds: array of Integer;
+  const AStyleParents: Boolean): TLearnedProductionCorpus;
 const
   CEchoTaps: array[0..3] of Double = (0.50, 0.75, 1.00, 1.50);
 var
   I, J, A, A2, T, T2, F, F2, X, X2, D, S, K, LBestTap, LCount, LIdx: Integer;
   LW, LSumW, LFeelSumW, LGrooveSumW, LFxSumW, LPhaseSumW, LRowSum, LBestDist, LDist, LR, LBestVote: Double;
   LDrumVelWeight: array[0..2, 0..7] of Double;
+  LObservedWeight, LStepScale: Double;
   LEchoTapVotes: array[0..3] of Double;
   LSubVotes: array[1..6] of Double;
   LMeterVotes: array[2..7] of Double;
   LPIdx, LBestSub, LBestMet: Integer;
   LLabels: array of String;
   LWts: array of Double;
-  LDensitySum, LDonorDens, LDonorPatWeightSum, LFinalPatWeightSum: Double;
+  LDensitySum, LDonorDens, LDonorPatWeightSum: Double;
   LPatPool: TLearnedDrumPatterns;
   LPatItem, LPatTmp: TLearnedDrumPattern;
-  LPatQuota, LCoreKept, LFillKept, LTotalKept: Integer;
+  LPatQuota: Integer;
   LPatMerged, LSameSeg: Boolean;
   LPrevValidIdx, LActiveStates: Integer;
   LSeamW, LSeamScale, LAvgSliceBars, LDiagCap, LDampMix, LSliceSpreadSum: Double;
   LMinSliceActive, LMaxSliceActive, LSliceActive: Double;
   LWithinSpreadSum, LFeelDwellSum, LChordExtSum, LPumpSum: Double;
+  function MayMerge(const Left, Right: TLearnedDrumPattern): Boolean;
+  var
+    Step: Integer;
+  begin
+    { Neighbouring windows still elect representative drum bars. Saved
+      styles have already done that reduction. Their bass and harmony choices
+      must agree before pooling weight behind one representative. }
+    if Left.UnknownSteps <> Right.UnknownSteps then Exit(False);
+    if not AStyleParents then Exit(True);
+    if (Left.SilentSteps <> Right.SilentSteps) or
+       (Left.HasBassPocket <> Right.HasBassPocket) then Exit(False);
+    for Step := 0 to 7 do
+      if (Left.ChordSteps[Step] <> Right.ChordSteps[Step]) or
+         (Left.ChordAttacks[Step].Level <> Right.ChordAttacks[Step].Level) or
+         (Left.ChordAttacks[Step].SpreadMS <> Right.ChordAttacks[Step].SpreadMS) or
+         (Left.ChordReleases[Step] <> Right.ChordReleases[Step]) then Exit(False);
+    if not Left.HasBassPocket then Exit(True);
+    if (Left.BassCarryMask <> Right.BassCarryMask) or
+       (Left.BassOptionalMask <> Right.BassOptionalMask) then Exit(False);
+    for Step := 0 to 7 do
+      if Left.BassSteps[Step] <> Right.BassSteps[Step] then Exit(False);
+    Result := True;
+  end;
 begin
   Result := DefaultLearnedProductionCorpus;
   LSumW := 0.0;
@@ -2810,6 +3999,8 @@ begin
     if LW <= 0.0 then Continue;
     LW := LW / LSumW;
 
+    PoolEntryCues(Result.EntryCues, ACorpora[I].EntryCues, LW);
+    UnionWindows(Result.WindowCounts, ACorpora[I].WindowCounts, LIdx = 0);
     Result.SourceBarCount := Result.SourceBarCount + ACorpora[I].SourceBarCount;
     Result.SourceClipCount := Result.SourceClipCount + Max(1, ACorpora[I].SourceClipCount);
     LLabels[LIdx] := ACorpora[I].OriginSummary;
@@ -2902,10 +4093,20 @@ begin
       end;
       for S := 0 to 7 do
       begin
-        Result.BassStepProb[S] := Result.BassStepProb[S] + LW * ACorpora[I].BassStepProb[S];
-        Result.ChordStepProb[S] := Result.ChordStepProb[S] + LW * ACorpora[I].ChordStepProb[S];
+        LObservedWeight := LW;
+        if ACorpora[I].HasStepCoverage then
+        begin
+          Result.HasStepCoverage := True;
+          LObservedWeight := LW * ACorpora[I].StepCoverage[S];
+        end;
+        Result.StepCoverage[S] := Result.StepCoverage[S] + LObservedWeight;
+        Result.BassStepProb[S] := Result.BassStepProb[S] + LObservedWeight * ACorpora[I].BassStepProb[S];
+        Result.ChordStepProb[S] := Result.ChordStepProb[S] + LObservedWeight * ACorpora[I].ChordStepProb[S];
+        Result.HatDecayProb[S] := Result.HatDecayProb[S] + LW * ACorpora[I].HatDecayProb[S];
+        Result.HatRingProb[S] := Result.HatRingProb[S] + LW * ACorpora[I].HatRingProb[S];
         for D := 0 to 2 do
         begin
+          Result.DrumSuggestions[D, S] := Result.DrumSuggestions[D, S] + LW * ACorpora[I].DrumSuggestions[D, S];
           Result.DrumStepProb[D, S] := Result.DrumStepProb[D, S] + LW * ACorpora[I].DrumStepProb[D, S];
           Result.DrumGhostProb[D, S] := Result.DrumGhostProb[D, S] + LW * ACorpora[I].DrumGhostProb[D, S];
           Result.DrumStepVel[D, S] := Result.DrumStepVel[D, S] + LW * ACorpora[I].DrumStepProb[D, S] * ACorpora[I].DrumStepVel[D, S];
@@ -2914,7 +4115,11 @@ begin
       end;
       if Length(ACorpora[I].DrumPatterns) > 0 then
       begin
-        LPatQuota := Min(Length(ACorpora[I].DrumPatterns), Max(2, Round(LW * MaximumLearnedDrumPatterns) + 1));
+        { Weight the whole window before reserving core and fill slots.
+          A short prefix can contain only fills even when every window
+          has regular bars. Parent styles also pool shared ancestors
+          before the final eight-pattern limit. }
+        LPatQuota := Min(Length(ACorpora[I].DrumPatterns), MaximumLearnedDrumPatterns);
         LDonorPatWeightSum := 0.0;
         for J := 0 to LPatQuota - 1 do
           LDonorPatWeightSum := LDonorPatWeightSum + Max(0.01, ACorpora[I].DrumPatterns[J].Weight);
@@ -2925,7 +4130,7 @@ begin
           LPatMerged := False;
           for K := 0 to High(LPatPool) do
           begin
-            if (LPatPool[K].IsFill = LPatItem.IsFill) and
+            if (LPatPool[K].IsFill = LPatItem.IsFill) and MayMerge(LPatPool[K], LPatItem) and
                (DrumPatternSimilarity(LPatPool[K], LPatItem) >= 0.88) then
             begin
               LPatPool[K].Weight := LPatPool[K].Weight + LPatItem.Weight;
@@ -2979,7 +4184,7 @@ begin
     while preserving 100% pure single-state behavior when only 1 state exists. }
   if LCount >= 2 then
   begin
-    LAvgSliceBars := Max(4.0, Double(Result.SourceBarCount) / Double(LCount));
+    LAvgSliceBars := Max(4.0, ToFloat64(Result.SourceBarCount) / ToFloat64(LCount));
     LSeamW := Max(0.06, Min(0.18, 1.25 / LAvgSliceBars));
     LSeamScale := LSeamW / Max(1, LCount - 1);
     LPrevValidIdx := -1;
@@ -3248,10 +4453,20 @@ begin
       Result.DrumBarDensity[D] := Min(8.0, Max(0.0, Result.DrumBarDensity[D] * LRowSum));
     for S := 0 to 7 do
     begin
-      Result.BassStepProb[S] := Min(1.0, Result.BassStepProb[S] * LRowSum);
-      Result.ChordStepProb[S] := Min(1.0, Result.ChordStepProb[S] * LRowSum);
+      LStepScale := LRowSum;
+      if Result.HasStepCoverage then
+      begin
+        if Result.StepCoverage[S] > 0 then LStepScale := 1.0 / Result.StepCoverage[S]
+        else LStepScale := 0.0;
+        Result.StepCoverage[S] := Clamp01(Result.StepCoverage[S] * LRowSum);
+      end;
+      Result.BassStepProb[S] := Min(1.0, Result.BassStepProb[S] * LStepScale);
+      Result.ChordStepProb[S] := Min(1.0, Result.ChordStepProb[S] * LStepScale);
+      Result.HatDecayProb[S] := Min(1.0, Result.HatDecayProb[S] * LRowSum);
+      Result.HatRingProb[S] := Min(Result.HatDecayProb[S], Result.HatRingProb[S] * LRowSum);
       for D := 0 to 2 do
       begin
+        Result.DrumSuggestions[D, S] := Min(1.0, Result.DrumSuggestions[D, S] * LRowSum);
         Result.DrumStepProb[D, S] := Min(1.0, Result.DrumStepProb[D, S] * LRowSum);
         Result.DrumGhostProb[D, S] := Min(1.0, Result.DrumGhostProb[D, S] * LRowSum);
         if LDrumVelWeight[D, S] > 1e-9 then
@@ -3270,59 +4485,7 @@ begin
             LPatPool[I] := LPatPool[J];
             LPatPool[J] := LPatTmp;
           end;
-      LCoreKept := 0;
-      LFillKept := 0;
-      LTotalKept := 0;
-      SetLength(Result.DrumPatterns, Min(MaximumLearnedDrumPatterns, Length(LPatPool)));
-      for I := 0 to High(LPatPool) do
-      begin
-        if LTotalKept >= MaximumLearnedDrumPatterns then Break;
-        if LPatPool[I].IsFill then
-        begin
-          if LFillKept < 2 then
-          begin
-            Result.DrumPatterns[LTotalKept] := LPatPool[I];
-            Inc(LFillKept);
-            Inc(LTotalKept);
-          end;
-        end
-        else if LCoreKept < 6 then
-        begin
-          Result.DrumPatterns[LTotalKept] := LPatPool[I];
-          Inc(LCoreKept);
-          Inc(LTotalKept);
-        end;
-      end;
-      if LTotalKept < Min(MaximumLearnedDrumPatterns, Length(LPatPool)) then
-      begin
-        for I := 0 to High(LPatPool) do
-        begin
-          if LTotalKept >= MaximumLearnedDrumPatterns then Break;
-          if not LPatPool[I].IsFill then
-          begin
-            LPatMerged := False;
-            for J := 0 to LTotalKept - 1 do
-              if (not Result.DrumPatterns[J].IsFill) and
-                 (DrumPatternSimilarity(Result.DrumPatterns[J], LPatPool[I]) >= 0.99) then
-              begin
-                LPatMerged := True;
-                Break;
-              end;
-            if not LPatMerged then
-            begin
-              Result.DrumPatterns[LTotalKept] := LPatPool[I];
-              Inc(LTotalKept);
-            end;
-          end;
-        end;
-      end;
-      SetLength(Result.DrumPatterns, LTotalKept);
-      LFinalPatWeightSum := 0.0;
-      for I := 0 to LTotalKept - 1 do
-        LFinalPatWeightSum := LFinalPatWeightSum + Result.DrumPatterns[I].Weight;
-      if LFinalPatWeightSum > 1e-9 then
-        for I := 0 to LTotalKept - 1 do
-          Result.DrumPatterns[I].Weight := Result.DrumPatterns[I].Weight / LFinalPatWeightSum;
+      Result.DrumPatterns := RepresentativeGrooves(LPatPool, AStyleParents);
     end;
   end;
 
@@ -3356,8 +4519,20 @@ begin
     Result.LearnedMeterNumerator := LBestMet;
   end;
 
+  if Length(Result.WindowCounts) > 0 then
+  begin
+    Result.SourceBarCount := CountObservations(Result.WindowCounts);
+    Result.SourceClipCount := Length(Result.WindowCounts);
+  end;
   Result.Valid := True;
   Result.OriginSummary := FormatBlendedOrigin(LLabels, LWts);
+end;
+
+function BlendProductionCorporaSegmented(const ACorpora: array of TLearnedProductionCorpus;
+  const AWeights: array of Double;
+  const ASegmentIds: array of Integer): TLearnedProductionCorpus;
+begin
+  Result := PoolProductionCorpora(ACorpora, AWeights, ASegmentIds, False);
 end;
 
 function BlendMotifBanks(const ABanks: array of TLearnedMotifBank;
@@ -3367,14 +4542,62 @@ var
   LW, LSumW, LRowSum, LDonorWeightSum, LFinalWeightSum: Double;
   LPhraseWSum, LBreathWSum, LStrongWSum, LCadWSum, LSubRunWSum, LOffBeatWSum, LDynSpanWSum: Double;
   LPool: TLearnedMotifItems;
-  LItem, LTmp: TLearnedMotifItem;
+  LTmp: TLearnedMotifItem;
   LLabels: array of String;
   LWts: array of Double;
-  LMerged, LTagSeen, LDiverse: Boolean;
+  LExpand, LSkipped, LTagSeen, LDiverse: Boolean;
   LPicked: array of Boolean;
   LPickCount: Integer;
+  LRetained: array[0..MaximumLearnedMotifs - 1] of Double;
+
+  function DonorLimit(const AIndex: Integer; const AShare: Double): Integer;
+  begin
+    Result := Min(Length(ABanks[AIndex].Motifs), MaximumLearnedMotifs);
+    if not LExpand then
+      Result := Min(Result, Max(2, Round(AShare * MaximumLearnedMotifs) + 1));
+  end;
+
+  procedure CollectDonor(const I: Integer; const LW: Double);
+  var
+    LItem: TLearnedMotifItem;
+    LQuota, J, K: Integer;
+    LDonorWeightSum: Double;
+    LMerged: Boolean;
+  begin
+    LQuota := DonorLimit(I, LW);
+    if LQuota < Length(ABanks[I].Motifs) then LSkipped := True;
+    LDonorWeightSum := 0.0;
+    for J := 0 to LQuota - 1 do
+      LDonorWeightSum := LDonorWeightSum + Max(0.01, ABanks[I].Motifs[J].Weight);
+
+    for J := 0 to LQuota - 1 do
+    begin
+      LItem := ABanks[I].Motifs[J];
+      LItem.Weight := LW * (Max(0.01, LItem.Weight) / Max(1e-6, LDonorWeightSum));
+      LMerged := False;
+      for K := 0 to High(LPool) do
+      begin
+        if (LPool[K].SourceTag = LItem.SourceTag) and (MotifSimilarity(LPool[K], LItem) >= 0.90) then
+        begin
+          LPool[K].Weight := LPool[K].Weight + LItem.Weight;
+          MergeMotifExamples(LPool[K], LItem);
+          LMerged := True;
+          Break;
+        end;
+      end;
+      if not LMerged then
+      begin
+        K := Length(LPool);
+        SetLength(LPool, K + 1);
+        LPool[K] := LItem;
+      end;
+    end;
+  end;
+
 begin
   Result := DefaultLearnedMotifBank;
+  LExpand := False;
+  LSkipped := False;
   LSumW := 0.0;
   LCount := 0;
   for I := 0 to High(ABanks) do
@@ -3405,7 +4628,13 @@ begin
     if LW <= 0.0 then Continue;
     LW := LW / LSumW;
 
+    for J := 0 to High(ABanks[I].Entrances) do
+      KeepEntrance(Result, ABanks[I].Entrances[J]);
+    UnionWindows(Result.WindowCounts, ABanks[I].WindowCounts, LIdx = 0);
     Result.SourcePhraseCount := Result.SourcePhraseCount + ABanks[I].SourcePhraseCount;
+    { A donor with no shared motion still contributes its full blend weight. }
+    Result.UnisonRiffRatio01 := Result.UnisonRiffRatio01 +
+      LW * Clamp01(ABanks[I].UnisonRiffRatio01);
     if ABanks[I].MeanPhraseSteps > 0.0 then
     begin
       Result.MeanPhraseSteps := Result.MeanPhraseSteps + LW * ABanks[I].MeanPhraseSteps;
@@ -3454,32 +4683,22 @@ begin
     for D := 0 to StyleDensCount - 1 do
       Result.DensityWeights[D] := Result.DensityWeights[D] + LW * ABanks[I].DensityWeights[D];
 
-    // Proportionally pull top motifs from every active donor so blends preserve BOTH donors!
-    LQuota := Min(Length(ABanks[I].Motifs), Max(2, Round(LW * MaximumLearnedMotifs) + 1));
-    LDonorWeightSum := 0.0;
-    for J := 0 to LQuota - 1 do
-      LDonorWeightSum := LDonorWeightSum + Max(0.01, ABanks[I].Motifs[J].Weight);
+    CollectDonor(I, LW);
+  end;
 
-    for J := 0 to LQuota - 1 do
+  { Parents can share several top motifs, particularly after a reblend.
+    If their quotas leave empty slots, reconsider all bounded candidates.
+    Recompute the shares from scratch, without merging statistics or kept
+    entrances a second time. Use the same domain when redistributing mass. }
+  if LSkipped and (Length(LPool) < MaximumLearnedMotifs) then
+  begin
+    LPool := nil;
+    LExpand := True;
+    for I := 0 to High(ABanks) do
     begin
-      LItem := ABanks[I].Motifs[J];
-      LItem.Weight := LW * (Max(0.01, LItem.Weight) / Max(1e-6, LDonorWeightSum));
-      LMerged := False;
-      for K := 0 to High(LPool) do
-      begin
-        if (LPool[K].SourceTag = LItem.SourceTag) and (MotifSimilarity(LPool[K], LItem) >= 0.90) then
-        begin
-          LPool[K].Weight := LPool[K].Weight + LItem.Weight;
-          LMerged := True;
-          Break;
-        end;
-      end;
-      if not LMerged then
-      begin
-        K := Length(LPool);
-        SetLength(LPool, K + 1);
-        LPool[K] := LItem;
-      end;
+      if not ABanks[I].Valid then Continue;
+      if I <= High(AWeights) then LW := Max(0.0, AWeights[I]) else LW := 1.0;
+      if LW > 0.0 then CollectDonor(I, LW / LSumW);
     end;
   end;
 
@@ -3556,6 +4775,36 @@ begin
     Inc(LPickCount);
   end;
 
+  { Pruning can remove more slots from one donor than another. Distribute
+    each represented donor's requested share over just its retained motifs.
+    Count by input bank because two parents may share a source label. }
+  if LKeep < Length(LPool) then
+  begin
+    for K := 0 to LKeep - 1 do Result.Motifs[K].Weight := 0.0;
+    for I := 0 to High(ABanks) do
+    begin
+      if not ABanks[I].Valid then Continue;
+      if I <= High(AWeights) then LW := Max(0.0, AWeights[I]) else LW := 1.0;
+      if LW <= 0.0 then Continue;
+      LW := LW / LSumW;
+      LQuota := DonorLimit(I, LW);
+      LDonorWeightSum := 0.0;
+      for K := 0 to LKeep - 1 do LRetained[K] := 0.0;
+      for J := 0 to LQuota - 1 do
+        for K := 0 to LKeep - 1 do
+          if (ABanks[I].Motifs[J].SourceTag = Result.Motifs[K].SourceTag) and
+            (MotifSimilarity(ABanks[I].Motifs[J], Result.Motifs[K]) >= 0.90) then
+          begin
+            LRetained[K] := LRetained[K] + Max(0.01, ABanks[I].Motifs[J].Weight);
+            LDonorWeightSum := LDonorWeightSum + Max(0.01, ABanks[I].Motifs[J].Weight);
+            Break;
+          end;
+      if LDonorWeightSum > 0.0 then
+        for K := 0 to LKeep - 1 do
+          Result.Motifs[K].Weight := Result.Motifs[K].Weight +
+            LW * LRetained[K] / LDonorWeightSum;
+    end;
+  end;
   LFinalWeightSum := 0.0;
   for I := 0 to LKeep - 1 do
     LFinalWeightSum := LFinalWeightSum + Result.Motifs[I].Weight;
@@ -3573,6 +4822,9 @@ begin
       for R2 := 0 to StyleRoleCount - 1 do Result.RoleTrans[R, R2] := Result.RoleTrans[R, R2] / LRowSum;
   end;
 
+  for I := 0 to High(Result.Motifs) do DetachTouchSteps(Result.Motifs[I]);
+  if Length(Result.WindowCounts) > 0 then
+    Result.SourcePhraseCount := CountObservations(Result.WindowCounts);
   Result.Valid := (Length(Result.Motifs) > 0) or (Result.SourcePhraseCount >= 2);
   Result.OriginSummary := FormatBlendedOrigin(LLabels, LWts);
 end;
@@ -3918,7 +5170,7 @@ begin
   for I := 0 to N - 1 do
   begin
     Result.Voices[I].InstrumentId := LUnique[I];
-    Result.Voices[I].ObservedWeight := 1.0 / Double(N);
+    Result.Voices[I].ObservedWeight := 1.0 / ToFloat64(N);
     Result.Voices[I].AuthoredBoost := True;
   end;
   LB := LMap[0]; LH := LMap[1]; LL := LMap[2];
@@ -4019,6 +5271,19 @@ var
   LTmpId: String;
   LTmpM: Double;
 
+  procedure WeightWindowChoice(var AMatches: TInstrumentMatches);
+  var
+    LChoice: Integer;
+  begin
+    { Balance the best match in this window with its full set of candidate
+      scores. Otherwise four near-ties in a stationary recording look like
+      four equally frequent instrument changes to the transition learner. }
+    if Length(AMatches) = 0 then Exit;
+    for LChoice := 0 to High(AMatches) do
+      AMatches[LChoice].Probability := AMatches[LChoice].Probability * 0.5;
+    AMatches[0].Probability := AMatches[0].Probability + 0.5;
+  end;
+
   procedure AddCandMass(const AId: String; const AMass: Double);
   var
     X: Integer;
@@ -4073,6 +5338,9 @@ begin
         AcousticProfileToMixContext(AProfiles[W]), irHarmony, 4, 0.22);
       LWins[W].LeadM := ScoreCatalogInstrumentsForContext(AProfiles[W].HighBand,
         AcousticProfileToMixContext(AProfiles[W]), irLead, 4, 0.22);
+      WeightWindowChoice(LWins[W].BassM);
+      WeightWindowChoice(LWins[W].HarmM);
+      WeightWindowChoice(LWins[W].LeadM);
       LWins[W].KitM := ScorePercussionKitsForContext(AProfiles[W].PercBand,
         AProfiles[W].PercAux, AcousticProfileToMixContext(AProfiles[W]), 0.26);
     end;
@@ -4141,6 +5409,11 @@ begin
     for I := 0 to High(LWins[W].BassM) do AddCandMass(LWins[W].BassM[I].InstrumentId, LW * LWins[W].BassM[I].Probability);
     for I := 0 to High(LWins[W].HarmM) do AddCandMass(LWins[W].HarmM[I].InstrumentId, LW * LWins[W].HarmM[I].Probability);
     for I := 0 to High(LWins[W].LeadM) do AddCandMass(LWins[W].LeadM[I].InstrumentId, LW * LWins[W].LeadM[I].Probability);
+    if (W <= High(AProductions)) and (Length(AProductions[W].WindowCounts) = 1) then
+      UnionWindows(Result.WindowCounts,
+        SingleWindowCount(AProductions[W].WindowCounts[0].Id, 1), LValidWins = 0)
+    else
+      Result.WindowCounts := nil;
     Inc(LValidWins);
     LTotW := LTotW + LW;
   end;
@@ -4165,7 +5438,7 @@ begin
   begin
     Result.Voices[I].InstrumentId := LCandIds[I];
     if LSum > 1e-12 then Result.Voices[I].ObservedWeight := LCandMass[I] / LSum
-    else Result.Voices[I].ObservedWeight := 1.0 / Double(N);
+    else Result.Voices[I].ObservedWeight := 1.0 / ToFloat64(N);
     Result.Voices[I].AuthoredBoost := False;
   end;
   for K := 0 to OrchestrationKitCount - 1 do Result.KitWeights[K] := 0.0;
@@ -4343,7 +5616,10 @@ begin
   for A1 := 0 to OrchestrationAuxCount - 1 do NormalizeVector(Result.AuxTrans[A1]);
 
   Result.Valid := (N > 0) and (LValidWins > 0);
-  Result.SourceWindowCount := LValidWins;
+  if Length(Result.WindowCounts) > 0 then
+    Result.SourceWindowCount := Length(Result.WindowCounts)
+  else
+    Result.SourceWindowCount := LValidWins;
   Result.OriginSummary := AOrigin;
 end;
 
@@ -4433,7 +5709,7 @@ begin
   begin
     Result.Voices[I].InstrumentId := LCandIds[I];
     if LSum > 1e-12 then Result.Voices[I].ObservedWeight := LCandMass[I] / LSum
-    else Result.Voices[I].ObservedWeight := 1.0 / Double(N);
+    else Result.Voices[I].ObservedWeight := 1.0 / ToFloat64(N);
     Result.Voices[I].AuthoredBoost := LCandAuth[I];
   end;
   for K := 0 to OrchestrationKitCount - 1 do Result.KitWeights[K] := 0.0;
@@ -4455,6 +5731,7 @@ begin
     if C <= High(AWeights) then LW := Max(0.0, AWeights[C]) else LW := 1.0;
     if LW <= 0.0 then Continue;
     LW := LW / LTotW;
+    UnionWindows(Result.WindowCounts, ACorpora[C].WindowCounts, Result.SourceWindowCount = 0);
     Result.SourceWindowCount := Result.SourceWindowCount + ACorpora[C].SourceWindowCount;
     SetLength(LMap[C], Length(ACorpora[C].Voices));
     for I := 0 to High(ACorpora[C].Voices) do
@@ -4577,6 +5854,8 @@ begin
   for K := 0 to OrchestrationKitCount - 1 do NormalizeVector(Result.KitTrans[K]);
   for A1 := 0 to OrchestrationAuxCount - 1 do NormalizeVector(Result.AuxTrans[A1]);
 
+  if Length(Result.WindowCounts) > 0 then
+    Result.SourceWindowCount := Length(Result.WindowCounts);
   Result.Valid := (N > 0);
   Result.OriginSummary := FormatBlendedOrigin(LLabels, LWts);
 end;
@@ -4617,11 +5896,27 @@ begin
      OrchestrationAuxKey(TOrchestrationAuxKind(LBestA))]);
 end;
 
+procedure InheritBlendedLayers(var AArchetype: TLearnedSongArchetype;
+  const ABlend: TLearnedStyleGraph);
+begin
+  { A song still supplies its tempo and identity. Empty local layers inherit
+    the explicit blend on selection, including after a save and reload. }
+  if ABlend.ProductionCorpus.Valid then
+    AArchetype.ProductionCorpus := DefaultLearnedProductionCorpus;
+  if ABlend.MotifBank.Valid and (Length(ABlend.MotifBank.Motifs) > 0) then
+    AArchetype.MotifBank := DefaultLearnedMotifBank;
+  if ABlend.OrchestrationCorpus.Valid then
+    AArchetype.OrchestrationCorpus := DefaultLearnedOrchestrationCorpus;
+  if ABlend.Profile.Valid then
+    AArchetype.Profile := DefaultAcousticProfile;
+end;
+
 function BlendStyleGraphs(const AStyles: array of TLearnedStyleGraph;
   const AWeights: array of Double;
   const ABlendAcoustics: Boolean): TLearnedStyleGraph;
 var
   I, N, LJ, LK, LOutIdx: Integer;
+  LDonors: Integer;
   LCorpora: array of TLearnedProductionCorpus;
   LBanks: array of TLearnedMotifBank;
   LOrchs: array of TLearnedOrchestrationCorpus;
@@ -4639,6 +5934,7 @@ begin
   SetLength(LOrchs, N);
   SetLength(LProfiles, N);
   SetLength(LW, N);
+  LDonors := 0;
   for I := 0 to N - 1 do
   begin
     LCorpora[I] := AStyles[I].ProductionCorpus;
@@ -4646,8 +5942,11 @@ begin
     LOrchs[I] := AStyles[I].OrchestrationCorpus;
     LProfiles[I] := AStyles[I].Profile;
     if I <= High(AWeights) then LW[I] := AWeights[I] else LW[I] := 1.0;
+    if (LW[I] > 0) and (LCorpora[I].Valid or LBanks[I].Valid or LOrchs[I].Valid or
+       (ABlendAcoustics and LProfiles[I].Valid)) then
+      Inc(LDonors);
   end;
-  Result.ProductionCorpus := BlendProductionCorpora(LCorpora, LW);
+  Result.ProductionCorpus := PoolProductionCorpora(LCorpora, LW, [], True);
   Result.MotifBank := BlendMotifBanks(LBanks, LW);
   Result.OrchestrationCorpus := BlendOrchestrationCorpora(LOrchs, LW);
   if ABlendAcoustics then
@@ -4669,6 +5968,8 @@ begin
         LOutIdx := Length(LArcOut);
         SetLength(LArcOut, LOutIdx + 1);
         LArcOut[LOutIdx] := CopyLearnedSongArchetype(AStyles[I].Archetypes[LJ]);
+        if LDonors > 1 then
+          InheritBlendedLayers(LArcOut[LOutIdx], Result);
         LArcOut[LOutIdx].Weight := Max(0.01, LArcOut[LOutIdx].Weight) * LDonorW;
       end;
     end;
@@ -4780,10 +6081,27 @@ function SummarizeMotifItem(const AItem: TLearnedMotifItem): String;
 var
   S: Integer;
   LSym: String;
+  LShared: String;
+  LHasShared: Boolean;
 begin
   Result := '';
+  LShared := '';
+  LHasShared := False;
   for S := 0 to 15 do
   begin
+    if S = 8 then
+      LShared := LShared + ' |';
+    if AItem.SharedRiff[S].Partners = 0 then
+      LShared := LShared + ' .'
+    else
+    begin
+      LHasShared := True;
+      LShared := LShared + ' ' + IntToStr(AItem.SharedRiff[S].Semitones);
+      if (AItem.SharedRiff[S].Partners and RiffHarmony) <> 0 then
+        LShared := LShared + 'H';
+      if (AItem.SharedRiff[S].Partners and RiffLead) <> 0 then
+        LShared := LShared + 'L';
+    end;
     if S = 8 then Result := Result + '|';
     case AItem.Action[S] of
       lmsRest: LSym := '.';
@@ -4798,6 +6116,8 @@ begin
     Result := Result + LSym;
   end;
   Result := Format('[%d%% %s] %s', [Round(AItem.Weight * 100), AItem.SourceTag, Result]);
+  if LHasShared then
+    Result := Result + ' / Experimental bass (H harmony, L lead)' + LShared;
 end;
 
 function AcousticProfileDistance(const A, B: TAcousticProfile): Double;
@@ -5044,8 +6364,8 @@ begin
     LBestDist := 1e9;
     for K := 0 to LClusterCount - 1 do
     begin
-      LTempoDiff := Abs(Ln(Max(100000.0, Double(LSegs[I].MedianTempoUs)) /
-                           Max(100000.0, Double(LClusters[K].MedianTempoUs)))) / 0.12;
+      LTempoDiff := Abs(Ln(Max(100000.0, ToFloat64(LSegs[I].MedianTempoUs)) /
+                           Max(100000.0, ToFloat64(LClusters[K].MedianTempoUs)))) / 0.12;
       LDist := 0.55 * AcousticProfileDistance(LSegs[I].Profile, LClusters[K].Profile) +
                0.35 * Min(1.5, LTempoDiff) +
                0.10 * Abs(LSegs[I].ChordExt01 - LClusters[K].ChordExt01);
@@ -5138,7 +6458,7 @@ begin
     else
       Result[K].MedianTempoUs := LClusters[K].MedianTempoUs;
 
-    LBpm := 60000000.0 / Max(100000.0, Double(Result[K].MedianTempoUs));
+    LBpm := 60000000.0 / Max(100000.0, ToFloat64(Result[K].MedianTempoUs));
     LBestBpm := Round(LBpm);
     LTopTex := 0;
     for I := 1 to StyleTexCount - 1 do
@@ -5191,7 +6511,7 @@ begin
     LH := (LH xor (LH shr 16)) * $85EBCA6B;
     LH := (LH xor (LH shr 13)) * $C2B2AE35;
     LH := LH xor (LH shr 16);
-    LU := (Double(LH and $00FFFFFF) / Double($01000000)) * LSumW;
+    LU := (ToFloat64(LH and $00FFFFFF) / ToFloat64($01000000)) * LSumW;
     LAcc := 0.0;
     LChosen := 0;
     for I := 0 to N - 1 do
@@ -5213,6 +6533,9 @@ begin
     Result.MotifBank := CopyLearnedMotifBank(AStyle.Archetypes[LChosen].MotifBank);
   if AStyle.Archetypes[LChosen].OrchestrationCorpus.Valid then
     Result.OrchestrationCorpus := CopyLearnedOrchestrationCorpus(AStyle.Archetypes[LChosen].OrchestrationCorpus);
+  Result.MotifBank.Entrances := Copy(AStyle.MotifBank.Entrances);
+  Result.ProductionCorpus.DrumSuggestions := AStyle.ProductionCorpus.DrumSuggestions;
+  Result.ProductionCorpus.EntryCues := AStyle.ProductionCorpus.EntryCues;
   Result.SelectedArchetypeId := AStyle.Archetypes[LChosen].ArchetypeId;
   Result.SelectedArchetypeTempoUs := AStyle.Archetypes[LChosen].MedianTempoUs;
 end;

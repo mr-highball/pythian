@@ -1,7 +1,6 @@
 # Musical controls
 
-[Studio](OPERATOR-STUDIO.md) · [Instrumental runtime](INSTRUMENTAL.md) ·
-[Current task](TODO/DONE/NS-4_graph-controls_01.md)
+[Studio](OPERATOR-STUDIO.md) · [Instrumental runtime](INSTRUMENTAL.md) · Current task
 
 Ordinary Studio keeps Library → Selection → Generate. A completed retained track
 offers optional Change sounds and Change notes actions. Change notes selects a

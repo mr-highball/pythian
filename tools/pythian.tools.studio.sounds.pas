@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.sounds;
 
@@ -63,15 +46,18 @@ function StudioCleanCompanionParts(const AProfile: TAcousticProfile;
 function StudioAdaptiveSoundDesign(const AStyleHint: String;
   const AProfile: TAcousticProfile; const ATempoMicroseconds: Integer;
   const AInstrument0, AInstrument1, AInstrument2: String;
-  const ASampleRate: Integer): TJSONObject;
+  const ASampleRate: Integer; const AAutomaticHarmony: Boolean = False): TJSONObject;
 { Experimental pure-DSP instrument proposal derived from measured TAcousticProfile
   (zero ML; always overridable by explicit operator selection). }
 procedure StudioProposeInstrumentsFromAcoustics(const AProfile: TAcousticProfile;
   const AStyleHint: String; out AInst0, AInst1, AInst2: String;
   out ALevel0, ALevel1, ALevel2, ALevel3, ALevel4, ALevel5: Integer;
   out AReason: String);
-function EncodeStudioAcousticProfile(const AProfile: TAcousticProfile): TJSONObject;
+function EncodeStudioAcousticProfile(const AProfile: TAcousticProfile;
+  const AFullPrecision: Boolean = False): TJSONObject;
 function DecodeStudioAcousticProfile(const AValue: TJSONData): TAcousticProfile;
+
+procedure StudioKitLevels(const APresence: Double; out AKick, ASnare, AHat: Integer);
 
 implementation
 
@@ -80,7 +66,7 @@ uses pythian.tools.effects.json, SysUtils, Math, pythian.audio, pythian.text,
   pythian.synth, pythian.svf, pythian.source.wavetable, pythian.source.sample,
   pythian.source.karplus, pythian.source.unison,
   pythian.source.wind, pythian.source.modal, pythian.percussion,
-  pythian.instrument.fingerprint,
+  pythian.instrument.fingerprint, pythian.envelope,
   pythian.oscillator, pythian.biquad, pythian.filter,
   pythian.instrument.catalog, pythian.effects.catalog, pythian.effects.rack, pythian.effects,
   pythian.tools.json, pythian.time;
@@ -1323,17 +1309,20 @@ begin
   end;
 end;
 
-function EncodeStudioAcousticProfile(const AProfile: TAcousticProfile): TJSONObject;
+function EncodeStudioAcousticProfile(const AProfile: TAcousticProfile;
+  const AFullPrecision: Boolean): TJSONObject;
 var
   LScores: TAcousticFamilyScores;
   LScoreObj: TJSONObject;
   F: TAcousticTimbreFamily;
   function R3(const V: Double): Double;
   begin
+    if AFullPrecision then Exit(V);
     Result := Round(V * 1000.0) / 1000.0;
   end;
   function R1(const V: Double): Double;
   begin
+    if AFullPrecision then Exit(V);
     Result := Round(V * 10.0) / 10.0;
   end;
   function EncodeTimbreVec(const AVec: TTimbreVector): TJSONArray;
@@ -1359,7 +1348,12 @@ var
 begin
   Result := TJSONObject.Create;
   Result.Add('format', 'pythian.acoustic.profile.v1');
-  Result.Add('policy', AcousticProfilePolicy);
+  case AProfile.BandMeasurement of
+    abmNativeRate: Result.Add('policy', AcousticProfilePolicy);
+    abmLegacyStride: Result.Add('policy', PreviousAcousticProfilePolicy);
+    abmMixed: Result.Add('policy', MixedAcousticProfilePolicy);
+    abmUnknown: Result.Add('policy', 'unknown');
+  end;
   Result.Add('experimental', True);
   Result.Add('valid', AProfile.Valid);
   Result.Add('version', AProfile.Version);
@@ -1395,8 +1389,16 @@ begin
   for F := Low(TAcousticTimbreFamily) to High(TAcousticTimbreFamily) do
     LScoreObj.Add(AcousticTimbreFamilyKey(F), R1(LScores[F]));
   Result.Add('family_scores', LScoreObj);
-  Result.Add('spectral_centroid_hz', Round(AProfile.SpectralCentroidHz));
-  Result.Add('rolloff85_hz', Round(AProfile.Rolloff85Hz));
+  if AFullPrecision then
+  begin
+    Result.Add('spectral_centroid_hz', AProfile.SpectralCentroidHz);
+    Result.Add('rolloff85_hz', AProfile.Rolloff85Hz);
+  end
+  else
+  begin
+    Result.Add('spectral_centroid_hz', Round(AProfile.SpectralCentroidHz));
+    Result.Add('rolloff85_hz', Round(AProfile.Rolloff85Hz));
+  end;
   Result.Add('coherence_8th', R3(AProfile.EighthCoherence));
   Result.Add('coherence_16th', R3(AProfile.SixteenthCoherence));
   Result.Add('coherence_bass_8th', R3(AProfile.BassEighthCoherence));
@@ -1473,6 +1475,7 @@ end;
 function DecodeStudioAcousticProfile(const AValue: TJSONData): TAcousticProfile;
 var
   LObj, LBandObj, LAuxObj: TJSONObject;
+  LPolicy: String;
   LEchoRatio: Double;
   LPIdx: Integer;
   function Clamp01(const V: Double): Double;
@@ -1539,7 +1542,14 @@ begin
   Result.MeterConfidence01 := Clamp01(LObj.Get('meter_confidence', 0.0));
   Result.TripletCoherence := Max(0.0, LObj.Get('coherence_triplet', 0.0));
   Result.SextupletCoherence := Max(0.0, LObj.Get('coherence_sextuplet', 0.0));
-  if (LObj.Get('policy', '') <> AcousticProfilePolicy) or
+  { v16 changed how new windows are measured. A saved v15 family is
+    still a valid decision. Only the analysis cache requires v16. }
+  LPolicy := LObj.Get('policy', '');
+  if LPolicy = AcousticProfilePolicy then Result.BandMeasurement := abmNativeRate
+  else if LPolicy = PreviousAcousticProfilePolicy then Result.BandMeasurement := abmLegacyStride
+  else if LPolicy = MixedAcousticProfilePolicy then Result.BandMeasurement := abmMixed
+  else Result.BandMeasurement := abmUnknown;
+  if (Result.BandMeasurement = abmUnknown) or
      (not TryParseAcousticTimbreFamily(LObj.Get('timbre_family', ''), Result.TimbreFamily)) then
     Result.TimbreFamily := ClassifyAcousticTimbreFamily(Result);
   Result.SpectralCentroidHz := Max(0.0, LObj.Get('spectral_centroid_hz', 1400.0));
@@ -1616,6 +1626,16 @@ begin
   ValidateAcousticProfile(Result);
 end;
 
+procedure StudioKitLevels(const APresence: Double; out AKick, ASnare, AHat: Integer);
+var
+  Strength: Double;
+begin
+  Strength := Min(1.0, APresence * 1.35);
+  AKick := Round(62.0 + 26.0 * Strength);
+  ASnare := Round(58.0 + 30.0 * Strength);
+  AHat := Round(44.0 + 28.0 * Strength);
+end;
+
 procedure StudioProposeInstrumentsFromAcoustics(const AProfile: TAcousticProfile;
   const AStyleHint: String; out AInst0, AInst1, AInst2: String;
   out ALevel0, ALevel1, ALevel2, ALevel3, ALevel4, ALevel5: Integer;
@@ -1629,7 +1649,7 @@ var
   LBassM, LHarmM, LLeadM: TInstrumentMatches;
   LKitM: TPercussionKitMatches;
   LMixCtx: TFullMixAcousticContext;
-  LHarmProb: Double;
+  LHarmProb, LBassActivity, LLowPulse: Double;
 begin
   LSecond := atfElectronicSynth;
   LHasHybrid := False;
@@ -1662,27 +1682,28 @@ begin
         LHarmProb := LHarmM[1].Probability;
       end;
       LDrv := AProfile.DrumPresence01;
-      ALevel0 := 80;
-      ALevel1 := 82;
-      ALevel2 := 84;
+      { A low part inferred from sustained key harmonics needs less space
+        than an independent pulsing bass. Leave room for repeated low
+        attacks by backing off the sustained accompaniment. }
+      LBassActivity := Min(1.0, Max(AProfile.BassPulse01, Max(AProfile.SubBeatDrive01, LDrv)) * 2.0);
+      LLowPulse := AProfile.SubWeight01 * AProfile.SubBeatDrive01;
+      ALevel0 := Round(20 + 60 * LBassActivity + 12 * LLowPulse);
+      ALevel1 := Round(82 - 46 * LLowPulse);
+      ALevel2 := Round(100 - 16 * LBassActivity - 16 * LLowPulse);
       if LDrv < 0.18 then
       begin
         ALevel3 := 0; ALevel4 := 0; ALevel5 := 0;
       end
       else
-      begin
-        ALevel3 := Round(62.0 + 26.0 * Min(1.0, LDrv * 1.35));
-        ALevel4 := Round(58.0 + 30.0 * Min(1.0, LDrv * 1.35));
-        ALevel5 := Round(44.0 + 28.0 * Min(1.0, LDrv * 1.35));
-      end;
+        StudioKitLevels(LDrv, ALevel3, ALevel4, ALevel5);
       if Length(LKitM) > 0 then
-        AReason := Format('Experimental pure-DSP 104-catalog match (Bass %s %d%%, Harm %s %d%%, Lead %s %d%%, Kit %s %d%%).',
+        AReason := Format('Experimental pure-DSP catalog match (Bass %s %d%%, Harm %s %d%%, Lead %s %d%%, Kit %s %d%%).',
           [AInst0, Round(LBassM[0].Probability * 100),
            AInst1, Round(LHarmProb * 100),
            AInst2, Round(LLeadM[0].Probability * 100),
            LKitM[0].Key, Round(LKitM[0].Probability * 100)])
       else
-        AReason := Format('Experimental pure-DSP 104-catalog match (Bass %s %d%%, Harm %s %d%%, Lead %s %d%%).',
+        AReason := Format('Experimental pure-DSP catalog match (Bass %s %d%%, Harm %s %d%%, Lead %s %d%%).',
           [AInst0, Round(LBassM[0].Probability * 100),
            AInst1, Round(LHarmProb * 100),
            AInst2, Round(LLeadM[0].Probability * 100)]);
@@ -1992,7 +2013,7 @@ var
   LB, LSpace, LWidth: Double;
   function SafeHz(const AHz: Double): Double;
   begin
-    Result := Max(40.0, Min(Double(ASampleRate) * 0.42, AHz));
+    Result := Max(40.0, Min(ToFloat64(ASampleRate) * 0.42, AHz));
   end;
   function Lerp(const A, B, T: Double): Double;
   begin
@@ -2069,8 +2090,10 @@ end;
 function StudioAdaptiveSoundDesign(const AStyleHint: String;
   const AProfile: TAcousticProfile; const ATempoMicroseconds: Integer;
   const AInstrument0, AInstrument1, AInstrument2: String;
-  const ASampleRate: Integer): TJSONObject;
+  const ASampleRate: Integer; const AAutomaticHarmony: Boolean): TJSONObject;
 var
+  LFingerprints: TInstrumentFingerprints;
+  LFitted: TAdsr;
   LCatalog: TInstrumentRecipes;
   LNames: array[0..2] of String;
   LRecipes: array[0..2] of TInstrumentRecipe;
@@ -2377,6 +2400,24 @@ begin
     end;
   end;
 
+  { Shape the proposed voice before it is archived. A saved sound, a
+    layered voice and an explicit envelope retain their own articulation. }
+  if AAutomaticHarmony and AProfile.Valid and AProfile.HasBandTimbres and
+     (AProfile.BandMeasurement = abmNativeRate) and
+     not LIsAcoustic1 and not LIsGuitarRhythm and not LIsCleanGuitarRhythm and
+     (Length(LRecipes[1].Zones) = 1) and not LRecipes[1].Zones[0].Gate.Enabled then
+  begin
+    LFingerprints := BuiltInInstrumentFingerprints;
+    for I := 0 to High(LFingerprints) do
+      if LFingerprints[I].Id = LRecipes[1].Id then
+      begin
+        if FitInstrumentEnvelope(AProfile.MidBand, LFingerprints[I].Vector,
+          LRecipes[1].Zones[0].Voice.Envelope, LFitted) then
+          LRecipes[1].Zones[0].Voice.Envelope := LFitted;
+        Break;
+      end;
+  end;
+
   if Length(LRecipes[2].Zones) > 0 then
   begin
     if LRecipes[2].Id = 'grand-piano' then
@@ -2611,6 +2652,10 @@ begin
         [0.32, 1.6, Lerp(0.06, 0.16, LWidth)]);
     end;
   end;
+
+  { Remove DC introduced by asymmetric low-frequency waveforms and drive
+    before the bass is mixed with the kick or exported as a stem. }
+  AddFx(LMix.Parts[0].Effects, ceHighPass, ['frequency_hz', 'q'], [20.0, 0.707]);
 
   { Part 1: Harmony / Rhythm Guitar Bus }
   if LIsAcoustic1 then
@@ -2898,38 +2943,22 @@ begin
        Lerp(0.20, 0.36, 0.5 * LPunch + 0.5 * LGrit)]);
   end;
 
-  { Part 4: Snare Bus }
-  if LIsRockBand then
-  begin
-    { Natural live-room rock snare bus: deep shell chest + studio drum-room bloom
-      so snare sits inside the band room instead of sounding like a dry drum machine. }
-    AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'], [4.8]);
-    AddFx(LMix.Parts[4].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'], [185.0, 1.15, 3.8]);
-    AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'],
-      [SafeHz(Lerp(5600.0, 10200.0, LB)), 0.707]);
-    AddFx(LMix.Parts[4].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
-      [Lerp(5.0, 9.2, Max(LPunch, LGrit)), Min(18000.0, SafeHz(Lerp(4200.0, 7400.0, LB))),
-       Lerp(0.24, 0.40, Max(LPunch, LGrit))]);
-    AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [Lerp(1.30, 2.15, LSpace), 0.46, 0.80, Lerp(0.92, 0.99, LWidth), Lerp(0.21, 0.33, LSpace)]);
-  end
-  else
-  begin
-    AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'],
-      [Lerp(4.8, 6.6, LPunch)]);
-    AddFx(LMix.Parts[4].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
-      [220.0, 1.2, 2.0]);
-    AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'],
-      [SafeHz(Lerp(4800.0, 12500.0, LB)), 0.707]);
-    AddFx(LMix.Parts[4].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
-      [Lerp(4.2, 7.2, 0.5 * LPunch + 0.5 * LGrit),
-       Min(18000.0, SafeHz(Lerp(4500.0, 9500.0, LB))),
-       Lerp(0.26, 0.44, 0.5 * LPunch + 0.5 * LGrit)]);
-    LSnareRevDecay := Lerp(0.65, 1.65, LSpace);
-    LSnareRevMix := Lerp(0.10, 0.18, LSpace);
-    AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
-      [LSnareRevDecay, Lerp(0.52, 0.28, LB), 0.78, Lerp(0.84, 0.96, LWidth), LSnareRevMix]);
-  end;
+  { Use the measured transient, brightness and space for the snare bus.
+    A driven guitar elsewhere in the mix is no evidence of a louder kit. }
+  AddFx(LMix.Parts[4].Effects, ceGain, ['gain_db'],
+    [Lerp(0.0, 3.0, LPunch)]);
+  AddFx(LMix.Parts[4].Effects, cePeak, ['frequency_hz', 'q', 'gain_db'],
+    [220.0, 1.2, 2.0]);
+  AddFx(LMix.Parts[4].Effects, ceLowPass, ['frequency_hz', 'q'],
+    [SafeHz(Lerp(3600.0, 9600.0, LB)), 0.707]);
+  AddFx(LMix.Parts[4].Effects, ceDrive, ['drive_db', 'tone_hz', 'mix'],
+    [Lerp(4.2, 7.2, 0.5 * LPunch + 0.5 * LGrit),
+     Min(18000.0, SafeHz(Lerp(4500.0, 9500.0, LB))),
+     Lerp(0.26, 0.44, 0.5 * LPunch + 0.5 * LGrit)]);
+  LSnareRevDecay := Lerp(0.65, 1.65, LSpace);
+  LSnareRevMix := Lerp(0.10, 0.18, LSpace);
+  AddFx(LMix.Parts[4].Effects, ceReverb, ['decay_seconds', 'damping', 'diffusion', 'width', 'mix'],
+    [LSnareRevDecay, Lerp(0.52, 0.28, LB), 0.78, Lerp(0.84, 0.96, LWidth), LSnareRevMix]);
 
   { Part 5: Hat / Bronze Cymbal Bus }
   if LIsRockBand or (LCym >= 0.30) then

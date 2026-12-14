@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program V14BackendRegression;
 {$mode delphi}
@@ -259,14 +242,14 @@ begin
     'SanitizeStudioFailureLine parses exception class prefix');
 
   S := SanitizeStudioFailureText('EFOpenError',
-    'Unable to open file "D:\Docs\GitHub\pythian-operator-phone-20260930\catalog\studio\jobs\x\secret.wav"');
-  Check((Pos('D:\', S) = 0) and (Pos('pythian-operator-phone', S) = 0) and (Pos('catalog', S) = 0),
+    'Unable to open file "C:\private-workspace\audio-project\catalog\studio\jobs\x\secret.wav"');
+  Check((Pos('C:\', S) = 0) and (Pos('private-workspace', S) = 0) and (Pos('catalog', S) = 0),
     'Redacts quoted Windows host path');
   Check(Pos('"secret.wav"', S) > 0, 'Preserves safe filename leaf for quoted Windows path');
 
   S := SanitizeStudioFailureText('EInOutError',
-    'Cannot write E:/CodexWork/pythian/runs/stage/mix.wav.');
-  Check((Pos('E:/', S) = 0) and (Pos('CodexWork', S) = 0) and (Pos('mix.wav.', S) > 0),
+    'Cannot write /private-workspace/audio-project/runs/stage/mix.wav.');
+  Check((Pos('/private-workspace', S) = 0) and (Pos('audio-project', S) = 0) and (Pos('mix.wav.', S) > 0),
     'Redacts unquoted forward-slash Windows drive path');
 
   S := SanitizeStudioFailureText('EFOpenError',
@@ -275,8 +258,8 @@ begin
     'Redacts UNC host path');
 
   S := SanitizeStudioFailureText('EFOpenError',
-    'Failed opening /home/operator/music/rock/clip.wav: permission denied');
-  Check((Pos('/home/', S) = 0) and (Pos('operator', S) = 0) and (Pos('clip.wav', S) > 0),
+    'Failed opening /home/example-user/music/collection/clip.wav: permission denied');
+  Check((Pos('/home/', S) = 0) and (Pos('example-user', S) = 0) and (Pos('clip.wav', S) > 0),
     'Redacts Unix absolute host path');
 
   S := SanitizeStudioFailureText('EAudio',
@@ -296,7 +279,7 @@ procedure WriteJobFixture(const ACatalogRoot, AJobId, AKind, AStatus, AErrMsg: S
   const AWriteStaleSummary: Boolean; const ATimestampAge: LongInt);
 var
   LDir, LReqPath, LEvtPath, LSumPath, LFailPath: String;
-  LReq, LEvt, LSum: TJSONObject;
+  LReq, LEvt, LFirst, LSum: TJSONObject;
   LHash: String;
   LStream: TFileStream;
   LTxt: RawByteString;
@@ -348,6 +331,20 @@ begin
       LEvt.Add('error_code', '');
     LEvt.Add('error_message', AErrMsg);
     LEvt.Add('project_id', 'proj-reg');
+    LFirst := TJSONObject(LEvt.Clone);
+    try
+      LFirst.Integers['event_revision'] := 1;
+      LFirst.Strings['status'] := 'queued';
+      LFirst.Strings['stage'] := 'queued';
+      LFirst.Integers['done'] := 0;
+      LFirst.Strings['error_code'] := '';
+      LFirst.Strings['error_message'] := '';
+      LFirst.Delete('results');
+      LFirst.Add('results', TJSONObject.Create);
+      WriteStudioJSONNew(LDir + PathDelim + '00000001.event.json', LFirst);
+    finally
+      LFirst.Free;
+    end;
     LEvtPath := LDir + PathDelim + '00000002.event.json';
     WriteStudioJSONNew(LEvtPath, LEvt);
 

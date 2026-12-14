@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 program pythian.tests.studio.mcp;
 
@@ -39,6 +22,7 @@ uses
   pythian.audio,
   pythian.wave,
   pythian.tools.studio.collab,
+  pythian.tools.studio.instrumental.settings,
   pythian.tools.studio.mcp.client,
   pythian.tools.studio.mcp.schema,
   pythian.tools.studio.mcp;
@@ -95,8 +79,8 @@ begin
   SetLength(LSamples, AFrames * 2);
   for I := 0 to AFrames - 1 do
   begin
-    V := Single(0.45 * Sin(2.0 * Pi * AFreqHz * Double(I) / Double(ASampleRate)) +
-                0.20 * Sin(2.0 * Pi * (AFreqHz * 2.0) * Double(I) / Double(ASampleRate)));
+    V := ToFloat32(0.45 * Sin(2.0 * Pi * AFreqHz * ToFloat64(I) / ToFloat64(ASampleRate)) +
+                0.20 * Sin(2.0 * Pi * (AFreqHz * 2.0) * ToFloat64(I) / ToFloat64(ASampleRate)));
     LSamples[I * 2] := V;
     LSamples[I * 2 + 1] := V;
   end;
@@ -127,7 +111,7 @@ type
     persistence so TStudioHttpClient + TStudioMcpEngine run full real-wire tests. }
   TMockStudioServer = class
   private
-    FServer: TFPHTTPServer;
+    FServer: TStudioMcpHttpServer;
     FThread: TMockServerThread;
     FLock: TCriticalSection;
     FStopRequested: Boolean;
@@ -207,7 +191,7 @@ begin
     LSb := LSb + '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123';
   FBigStylePayload := LSb;
 
-  FServer := TFPHTTPServer.Create(nil);
+  FServer := TStudioMcpHttpServer.Create(nil);
   FServer.Address := '127.0.0.1';
   FServer.Port := APort;
   FServer.Threaded := False;
@@ -390,6 +374,7 @@ begin
   Result.Add('project_snapshot_sha256', StringOfChar('d', 64));
   Result.Add('instruments', TJSONArray.Create(['picked-rock-bass', 'fuzz-guitar', 'crunch-guitar']));
   Result.Add('levels', TJSONArray.Create([80, 82, 84, 77, 75, 60]));
+  Result.Add('player_settings', TJSONObject.Create(['physical_quality', 'draft', 'physical_strings', True]));
   Result.Add('harmonic_clash_guard', True);
   Result.Add('physical_modeling', TJSONObject.Create([
     'enabled', True, 'active', True, 'quality', 'draft', 'sim_rate_hz', 48000,
@@ -487,6 +472,10 @@ begin
     'chord_hold_pct', 42, 'kick_hits', 788, 'snare_hits', 638, 'hat_hits', 463, 'aux_hits', 142,
     'bass_range', 'C2-B2', 'harmony_range', 'C3-G4', 'lead_range', 'C4-E5'
   ]);
+  LExt.Add('source_activity', TJSONObject.Create(['cells', 16, 'unknown', 3, 'silence', 1,
+    'periodic', 5, 'spectral', 7, 'kit_windows', 1, 'windows', 2,
+    'bass_with_chord', 6, 'bass_in_chord', 4, 'three_voices', 3,
+    'drum_candidates', 8, 'kit_eligible_candidates', 2]));
   Result.Add('extraction', LExt);
 
   LProvs := TJSONArray.Create;
@@ -500,8 +489,27 @@ begin
 
   LBars := TJSONArray.Create;
   for I := 0 to 63 do LBars.Add(TJSONObject.Create(['bar', I, 'arc', 'arc_pulse', 'texture', 'tex_drive']));
+  LBars.Objects[0].Strings['texture'] := 'tex_halftime_heavy';
+  LBars.Objects[0].Add('voicing_role', 'voic_power_stack');
+  LBars.Objects[0].Add('replaced_voicing', 'voic_offbeat_stab');
+  LBars.Objects[2].Strings['texture'] := 'tex_halftime_heavy';
+  LBars.Objects[2].Add('voicing_pin_conflict', True);
+  LBars.Objects[0].Add('groove_pattern_index', 1);
+  LBars.Objects[3].Add('groove_pattern_index', 0);
+  Result.Add('learned_style', TJSONObject.Create(['production_corpus', TJSONObject.Create([
+    'drum_patterns', TJSONArray.Create([TJSONObject.Create([
+      'kit_unknown', True,
+      'bass_steps', TJSONArray.Create([100, 210, 75, 0, 0, 0, 0, 0]), 'bass_carry_mask', 4,
+      'bass_optional_mask', 2,
+      'unknown_steps', 16, 'silent_steps', 32,
+      'chord_steps', TJSONArray.Create([128, 91, 128, 128, 0, 0, 0, 0]),
+      'chord_releases', TJSONArray.Create([0, 0, 0, 33, 0, 0, 0, 0])]),
+      TJSONObject.Create(['bar_source_v1', TJSONObject.Create(['source_id', StringOfChar('b', 64),
+        'sample_rate', 48000, 'first_frame', 1440000, 'end_frame', 1584000])])])])]));
   LProd := TJSONObject.Create([
     'learned_from_corpus', True, 'learned_bar_count', 1622,
+    'entry_plan', TJSONObject.Create(['pass', 'entry', 'experimental', True, 'bass', 7,
+      'lead', 8, 'kit', 7, 'opening_level', 62]),
     'arc_summary', 'intro->pulse->peak->release', 'texture_summary', 'driving->halftime->open',
     'feel_summary', 'steady->push->pullback', 'fx_summary', 'warm_room->gated_hall',
     'bars', LBars
@@ -512,7 +520,64 @@ begin
     'learned_from_corpus', True, 'mined_motif_count', 12,
     'phrase_summary', 'motif_a->motif_b->solo'
   ]);
+  LPhr.Add('phrases', TJSONArray.Create([
+    TJSONObject.Create(['phrase', 0, 'start_bar', 0, 'end_bar', 0]),
+    TJSONObject.Create(['phrase', 1, 'start_bar', 2, 'end_bar', 3,
+      'role', 'phr_learned_motif', 'density_preferences', TJSONArray.Create([
+        TJSONObject.Create(['density', 'cd_driving_peak', 'steps', 13, 'before', 6, 'weight', 55])]),
+      'theme_line', TJSONObject.Create([
+        'selected_steps', TJSONArray.Create([2, 9, 10, 11]),
+        'answer', TJSONObject.Create(['join_at', 3, 'root', 58,
+          'steps', TJSONArray.Create([9, 10, 10, 11]), 'pitches', TJSONArray.Create([58, 55, 56, 56]),
+          'figures', TJSONArray.Create([
+            TJSONObject.Create(['slot', 5, 'example', 0, 'attack', 2, 'choices', 12]),
+            TJSONObject.Create(['slot', 0, 'example', 0, 'attack', 3, 'choices', 18])])])])])]));
+  LPhr.Add('opening', TJSONObject.Create(['clock', 'eighth_notes', 'figure_candidates', 4,
+    'figure_selected', True, 'require_figure', True, 'automatic_figure', True,
+    'automatic_answers', True, 'split_step', 14,
+    'head', TJSONObject.Create(['source_id', StringOfChar('b', 64), 'sample_rate', 48000,
+      'first_frame', 8000, 'end_frame', 248000, 'lead_attacks', TJSONArray.Create([60, 62])]),
+    'steps', TJSONArray.Create([
+      TJSONObject.Create(['figure_attack', True, 'source_band_accent', True]),
+      TJSONObject.Create(['figure_attack', True]),
+      TJSONObject.Create(['figure_attack', True]), TJSONObject.Create,
+      TJSONObject.Create, TJSONObject.Create, TJSONObject.Create, TJSONObject.Create,
+      TJSONObject.Create(['figure_attack', True, 'source_band_accent', True]),
+      TJSONObject.Create(['figure_attack', True]),
+      TJSONObject.Create(['figure_attack', True])])]));
+  LPhr.Objects['opening'].Add('develop_answer', True);
+  LPhr.Objects['opening'].Add('backed_answers', 3);
+  LPhr.Arrays['phrases'].Add(TJSONObject.Create(['phrase', 2, 'start_bar', 4, 'end_bar', 5,
+    'role', 'phr_learned_var', 'plays_hook', True, 'return_pinned', True,
+    'hook_answer', TJSONObject.Create(['kind', 'backed', 'choices', 3, 'slot', 3,
+      'prior_weight', 17, 'weight', 29, 'motion', -7]),
+    'hook_comparison', TJSONObject.Create(['ending', TJSONObject.Create([
+      'reference', TJSONArray.Create([65, 58]), 'performed', TJSONArray.Create([62, 55])])])]));
   Result.Add('phrase_graph', LPhr);
+  Result.Add('take_seed', 2034);
+  Result.Add('lead_pick_clock', 'lead-stroke-frame-v1');
+  Result.Add('recipe_instruments', TJSONArray.Create(['picked-rock-bass', 'fuzz-guitar', 'crunch-guitar']));
+  Result.Add('directions', TJSONObject.Create(['return_bar', 5, 'develop_answer', True]));
+  Result.Add('passage_edit', TJSONObject.Create([
+    'parent_job_id', 'parent-hook', 'parent_plan_sha256', StringOfChar('c', 64),
+    'note_edit', TJSONObject.Create(['seed', 9917, 'start_frame', 477913, 'end_frame', 717777]),
+    'edit_report', TJSONObject.Create(['active_passes', TJSONArray.Create(['pitched parts/voice.2'])])]));
+  Result.Add('sample_rate', 48000);
+  Result.Add('score', TJSONObject.Create(['theme_pitches', TJSONArray.Create([
+    TJSONNull.Create, TJSONObject.Create(['anchor_step', 2, 'matching_intervals', 5])]),
+    'lead_by_bar', TJSONArray.Create([
+    TJSONObject.Create(['attacks', 3, 'join_requests', 1, 'join_entries', TJSONArray.Create([1]),
+      'entries', TJSONArray.Create([
+      TJSONArray.Create([0, 100]), TJSONArray.Create([3180, 90]), TJSONArray.Create([8400, 108])])])]),
+    'played_chord_releases', TJSONArray.Create([TJSONNull.Create, TJSONNull.Create, TJSONNull.Create,
+      TJSONArray.Create([0, 0, 0, 67, 0, 0, 0, 0])]),
+    'bass_step_masks', TJSONArray.Create([TJSONNull.Create, TJSONNull.Create,
+      TJSONArray.Create([1, 2]), TJSONArray.Create([5, 2])]),
+    'chord_step_masks', TJSONArray.Create([TJSONArray.Create([0, 0]), TJSONArray.Create([1, 0]),
+      TJSONArray.Create([0, 0]), TJSONArray.Create([3, 12])]),
+    'drum_step_masks', TJSONArray.Create([
+    TJSONArray.Create([0, 0, 0]), TJSONArray.Create([1, 0, 0]),
+    TJSONArray.Create([4, 0, 0]), TJSONArray.Create([0, 64, 0])])]));
 
   { [LIB-07] real rendered mix levels on parts }
   LParts := TJSONArray.Create;
@@ -593,6 +658,12 @@ begin
         LResp := TJSONObject.Create(['styles', TJSONArray.Create([
           TJSONObject.Create(['id', 'style-stoner-1', 'name', 'Stoner Rock', 'learned_bar_count', 1622])
         ])])
+
+      else if (LPath = '/api/studio/openmic/references') and (LQuery = 'id=practice') then
+        LResp := TJSONObject.Create(['style_references', TJSONArray.Create([
+          TJSONObject.Create(['mined_motif_count', 3, 'estimated_phrase',
+            TJSONObject.Create(['lead_attacks', TJSONArray.Create([0, 1, 5]),
+              'lead_bass_steps', TJSONArray.Create([0, 5])])])])])
 
       else if LPath = '/api/studio/albums' then
       begin
@@ -1042,9 +1113,9 @@ var
   LFullXRaySize, LCompactXRaySize: Integer;
 begin
   LProdClient := TStudioHttpClient.Create('http://127.0.0.1:' + IntToStr(AServer.Port));
-  LProd := TStudioMcpEngine.Create(LProdClient, True, 'antigravity-producer', 'producer');
+  LProd := TStudioMcpEngine.Create(LProdClient, True, 'test-producer', 'producer');
   LCollabClient := TStudioHttpClient.Create('http://127.0.0.1:' + IntToStr(AServer.Port));
-  LCollab := TStudioMcpEngine.Create(LCollabClient, True, 'sol-collaborator', 'collaborator');
+  LCollab := TStudioMcpEngine.Create(LCollabClient, True, 'test-collaborator', 'collaborator');
   try
     WriteLn('=== 2. [MCP-01] studio_overview Sorting, Counters & Deduplication ===');
     LOut := CallMcpTool(LProd, 'studio_overview', nil, LWire, LIsErr);
@@ -1096,6 +1167,22 @@ begin
       LArgs.Free;
     end;
 
+    LArgs := TJSONObject.Create(['session_id', 'practice']);
+    try
+      LOut := CallMcpTool(LProd, 'openmic_inspect_references', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil) and
+          (LOut.Arrays['style_references'].Objects[0].Integers['mined_motif_count'] = 3) and
+          (LOut.Arrays['style_references'].Objects[0].Objects['estimated_phrase']
+            .Arrays['lead_bass_steps'].Integers[1] = 5),
+          'Open Mic reference tool carries the saved bass matches');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
     LArgs := TJSONObject.Create(['clip_id', 'clip-stoner-riff-01']);
     try
       LOut := CallMcpTool(LProd, 'studio_clip_xray', LArgs, LWire, LIsErr);
@@ -1124,6 +1211,126 @@ begin
       LArgs.Free;
     end;
 
+    LArgs := TJSONObject.Create(['job_id', 'music-track-01', 'phrase', 2]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_job_xray', LArgs, LWire, LIsErr);
+      try
+        AssertTrue(not LIsErr and (LOut <> nil) and (LOut.Find('opening') = nil) and
+          LOut.Get('return_pinned', False) and (LOut.Objects['hook_answer'].Strings['kind'] = 'backed') and
+          (LOut.Objects['hook_answer'].Integers['prior_weight'] = 17) and
+          (LOut.Objects['hook_answer'].Integers['weight'] = 29) and
+          (LOut.Objects['hook_answer'].Integers['motion'] = -7) and
+          (LOut.Objects['hook_comparison'].Objects['ending'].Arrays['performed'].Integers[1] = 55),
+          'A returning hook keeps its measured answer and performed contour in compact X-Ray');
+        AssertTrue((LOut.Get('take_seed', 0) = 2034) and
+          (LOut.Get('lead_pick_clock', '') = 'lead-stroke-frame-v1') and
+          (LOut.Arrays['recipe_instruments'].Strings[2] = 'crunch-guitar') and
+          (LOut.Objects['directions'].Integers['return_bar'] = 5) and
+          (LOut.Objects['passage_edit'].Strings['parent_job_id'] = 'parent-hook') and
+          (LOut.Objects['passage_edit'].Objects['note_edit'].Integers['seed'] = 9917) and
+          (LOut.Objects['passage_edit'].Objects['edit_report'].Arrays['active_passes'].Strings[0] = 'pitched parts/voice.2'),
+          'A compact phrase retains both seeds, edit lineage, lead clock, instruments and directions');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create(['job_id', 'music-track-01', 'phrase', 1]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_job_xray', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil) and (LOut.Get('phrase', -1) = 1)
+          and (LOut.Find('opening') = nil)
+          and (LOut.Find('theme_line') <> nil) and (LOut.Find('theme_pitches') <> nil)
+          and (LOut.Objects['theme_pitches'].Integers['anchor_step'] = 2)
+          and (LOut.Arrays['density_preferences'].Objects[0].Integers['weight'] = 55) and
+          (LOut.Objects['theme_line'].Arrays['selected_steps'].Integers[1] = 9) and
+          (LOut.Objects['theme_line'].Objects['answer'].Integers['join_at'] = 3) and
+          (LOut.Objects['theme_line'].Objects['answer'].Arrays['figures'].Objects[1].Integers['choices'] = 18),
+          'Phrase X-Ray projects the chosen lead plan');
+        AssertTrue((LOut.Find('bars') <> nil) and (LOut.Arrays['bars'].Count = 2) and
+          (LOut.Arrays['bars'].Objects[0].Get('bar', -1) = 2) and
+          (LOut.Arrays['bars'].Objects[0].Find('lead') = nil) and
+          (LOut.Arrays['bars'].Objects[0].Find('chord_steps') = nil) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['chord_steps'].Integers[1] = 91) and
+          (LOut.Arrays['bars'].Objects[0].Find('played_chord_releases') = nil) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['chord_releases'].Integers[3] = 33) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['played_chord_releases'].Integers[3] = 67) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['chord_step_masks'].Integers[1] = 12) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['drum_step_masks'].Integers[1] = 64) and
+          (LOut.Get('sample_rate', 0) = 48000) and (Length(WriteCompactMcpJSON(LOut)) < 1024),
+          'Phrase X-Ray keeps only the corresponding bars and performed drum steps');
+        AssertTrue((LOut.Arrays['bars'].Objects[0].Find('kit_unknown') = nil) and
+          LOut.Arrays['bars'].Objects[1].Get('kit_unknown', False),
+          'Phrase X-Ray distinguishes the unknown local kit from the played snare');
+        AssertTrue((LOut.Arrays['bars'].Objects[0].Find('bass_steps') = nil) and
+          (LOut.Arrays['bars'].Objects[0].Arrays['bass_step_masks'].Integers[0] = 1) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['bass_step_masks'].Integers[0] = 5) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['bass_step_masks'].Integers[1] = 2) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['bass_steps'].Integers[1] = 210) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['pitch_masks'].Integers[0] = 16) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['pitch_masks'].Integers[1] = 32) and
+          (LOut.Arrays['bars'].Objects[1].Integers['bass_carry_mask'] = 4) and
+          (LOut.Arrays['bars'].Objects[1].Arrays['pitch_masks'].Integers[2] = 2),
+          'Phrase X-Ray keeps bass proposals separate from attacks and ties');
+        AssertTrue(LOut.Arrays['bars'].Objects[0].Get('voicing_pin_conflict', False)
+          and (LOut.Arrays['bars'].Objects[1].Find('voicing_pin_conflict') = nil),
+          'Phrase X-Ray reports a conflict only where present');
+      finally
+        LOut.Free;
+      end;
+      LArgs.Integers['phrase'] := 0;
+      LOut := CallMcpTool(LProd, 'studio_job_xray', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut.Get('phrase', -1) = 0) and
+          (LOut.Find('theme_line') = nil) and (LOut.Find('theme_pitches') = nil) and
+          (LOut.Find('density_preferences') = nil) and
+          (LOut.Arrays['bars'].Count = 1) and
+          (LOut.Arrays['bars'].Objects[0].Objects['lead'].Integers['join_requests'] = 1) and
+          (LOut.Arrays['bars'].Objects[0].Objects['lead'].Arrays['join_entries'].Integers[0] = 1) and
+          (LOut.Arrays['bars'].Objects[0].Objects['lead'].Arrays['entries'].Arrays[1].Integers[0] = 3180),
+          'Phrase X-Ray accepts a single bar without inventing lead choices');
+        AssertTrue((LOut.Find('opening') is TJSONObject) and
+          LOut.Objects['opening'].Get('require_figure', False) and
+          LOut.Objects['opening'].Get('develop_answer', False) and
+          LOut.Objects['opening'].Get('automatic_figure', False) and
+          LOut.Objects['opening'].Get('automatic_answers', False) and
+          (LOut.Objects['opening'].Integers['backed_answers'] = 3) and
+          (LOut.Objects['opening'].Arrays['figure_steps'].Count = 6) and
+          (LOut.Objects['opening'].Arrays['source_band_accents'].Integers[1] = 8) and
+          (LOut.Objects['opening'].Objects['head'].Integers['first_frame'] = 8000) and
+          (LOut.Objects['opening'].Objects['head'].Find('lead_attacks') = nil) and
+          (LOut.Objects['opening'].Find('steps') = nil),
+          'Opening X-Ray keeps the repeat and source accents separate from the played bars');
+        AssertTrue((LOut.Arrays['bars'].Objects[0].Objects['bar_source_v1'].Get('first_frame', 0) = 1440000) and
+          (LOut.Arrays['bars'].Objects[0].Objects['bar_source_v1'].Get('source_id', '') = StringOfChar('b', 64)),
+          'Phrase X-Ray keeps the exact coordinates of the representative bar');
+        AssertTrue((LOut.Arrays['bars'].Objects[0].Get('voicing_role', '') = 'voic_power_stack') and
+          (LOut.Arrays['bars'].Objects[0].Get('replaced_voicing', '') = 'voic_offbeat_stab') and
+          (LOut.Arrays['bars'].Objects[0].Find('voicing_pin_conflict') = nil),
+          'Phrase X-Ray reports both voicings without inventing a pin conflict');
+      finally
+        LOut.Free;
+      end;
+      LArgs.Integers['phrase'] := 3;
+      LOut := CallMcpTool(LProd, 'studio_job_xray', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(LIsErr, 'Phrase X-Ray rejects an absent phrase');
+      LArgs.Floats['phrase'] := 0.5;
+      LOut := CallMcpTool(LProd, 'studio_job_xray', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(LIsErr, 'Phrase X-Ray rejects fractional indices');
+      LArgs.Integers['phrase'] := 1;
+      LArgs.Add('detail', 'full');
+      LOut := CallMcpTool(LProd, 'studio_job_xray', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(LIsErr, 'Phrase X-Ray never silently returns a full score');
+    finally
+      LArgs.Free;
+    end;
+
     LArgs := TJSONObject.Create(['job_id', 'music-track-01', 'detail', 'compact']);
     try
       LOut := CallMcpTool(LProd, 'studio_job_xray', LArgs, LWire, LIsErr);
@@ -1145,6 +1352,11 @@ begin
           '[MCP-03] Compact X-Ray projects wfc_graph with 9 providers');
         AssertTrue((LOut.Find('aux_percussion') <> nil) and (LOut.Objects['aux_percussion'].Get('hits', 0) = 142),
           '[MCP-14] Compact X-Ray exposes aux_percussion summary (hits=142)');
+        AssertTrue((LOut.Objects['extraction'].Objects['source_activity'].Get('unknown', -1) = 3) and
+          (LOut.Objects['extraction'].Objects['source_activity'].Get('kit_eligible_candidates', -1) = 2),
+          'Compact X-Ray keeps source coverage and eligible drum proposals separate from score counts');
+        AssertTrue(LOut.Objects['production_graph'].Objects['entry_plan'].Integers['lead'] = 8,
+          'Compact X-Ray preserves optional WFC entrances');
         AssertTrue(LOut.Objects['extraction'].Get('aux_hits', 0) = 142,
           '[MCP-14] Compact X-Ray exposes extraction.aux_hits=142');
         AssertTrue((LOut.Find('levels') <> nil) and (LOut.Arrays['levels'].Integers[5] = 60),
@@ -1168,6 +1380,21 @@ begin
     try
       for I := 0 to LTools.Count - 1 do
       begin
+        if LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('directions') <> nil then
+          with LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Objects['directions'] do
+            AssertTrue((Arrays['required'].Strings[0] = 'version') and
+              (Objects['properties'].Objects['opening'].Strings['type'] = 'boolean') and
+              (Objects['properties'].Objects['require_figure'].Strings['type'] = 'boolean') and
+              (Objects['properties'].Objects['develop_answer'].Strings['type'] = 'boolean') and
+              (LTools.Objects[I].Objects['inputSchema'].Objects['properties'].
+                Objects['match_phrase_backing'].Strings['type'] = 'boolean') and
+              (Objects['properties'].Objects['replies'].Arrays['enum'].Strings[2] = 'through'),
+              'Guitar directions expose the opening switch and reply choices');
+        if (LTools.Objects[I].Get('name', '') = 'studio_learn_clip') or
+           (LTools.Objects[I].Get('name', '') = 'studio_learn_bulk_style') then
+          AssertTrue((LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('directions') <> nil) and
+            (LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('base_style_enrichment') <> nil),
+            'Learning exposes directions and independent enrichment');
         if LTools.Objects[I].Get('name', '') = 'studio_batch_generate' then
         begin
           LFoundBatchOrch := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('orchestration_mode') <> nil;
@@ -1177,6 +1404,14 @@ begin
           LFoundReperfLevels := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('levels') <> nil
         else if LTools.Objects[I].Get('name', '') = 'studio_generate_from_style' then
           LFoundGenWait := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('wait_timeout_sec') <> nil
+        else if LTools.Objects[I].Get('name', '') = 'studio_resolve_multigraph' then
+        begin
+          with LTools.Objects[I].Objects['inputSchema'].Objects['properties'] do
+            AssertTrue((Objects['bar_pins'].Strings['type'] = 'array') and
+              (Objects['phrase_pins'].Strings['type'] = 'array') and
+              (Objects['phrase_pins'].Objects['items'].Objects['properties'].Find('density') <> nil),
+              'Re-solve advertises pin rows and phrase density');
+        end
         else if LTools.Objects[I].Get('name', '') = 'studio_wav_pattern_audit' then
           LFoundWavAudit := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('window_sec') <> nil
         else if LTools.Objects[I].Get('name', '') = 'studio_wav_compare' then
@@ -1191,19 +1426,49 @@ begin
     finally
       LTools.Free;
     end;
-    AssertTrue(LToolCount = 77, '[v63] MCP tools list exposes 77 tools (got ' + IntToStr(LToolCount) + ')');
+    AssertTrue(LToolCount = 78, '[v63] MCP tools list exposes 78 tools (got ' + IntToStr(LToolCount) + ')');
     AssertTrue(LFoundVocalExport and LFoundVocalImport,
       '[v61] studio_vocal_score_export & studio_import_vocal_stem schemas registered');
-    AssertTrue(StudioMcpServerVersion = '63.0.0', '[v63] MCP server version is 63.0.0');
+    AssertTrue(StudioMcpServerVersion = '63.4.0', '[v63] MCP server version is 63.4.0');
     AssertTrue(LFoundWavAudit and LFoundWavCompare and LFoundScoreAudit,
       '[v55] studio_wav_pattern_audit, studio_wav_compare & studio_score_audit schemas registered');
     AssertTrue(LFoundBatchOrch and LFoundBatchAux, '[MCP-04] studio_batch_generate schema exposes orchestration_mode & aux_percussion');
     AssertTrue(LFoundReperfLevels, '[MCP-12] studio_reperform schema exposes levels');
     AssertTrue(LFoundGenWait, '[MCP-10] studio_generate_from_style schema exposes wait_timeout_sec');
 
+    LArgs := TJSONObject.Create(['left_style_id', 'style-first', 'right_style_id', 'style-second',
+      'mix_percent', 100, 'sound_parent', 0, 'tempo_mode', 'b', 'wait', False,
+      'directions', TJSONObject.Create(['version', 1, 'return_bar', 9, 'develop_answer', True])]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_blend_styles', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil), 'Blend command accepts an exact endpoint');
+        LReqParsed := TJSONObject(GetJSON(AServer.GetLastJobWriteBody));
+        try
+          AssertTrue(DecodeCompositionDirections(LReqParsed.Objects['multi_graph']).DevelopAnswer,
+            'A blend can ask for a varied return');
+          AssertTrue((LReqParsed.Objects['style_blend'].Strings['tempo_mode'] = 'b') and
+            (LReqParsed.Objects['style_blend'].Integers['master_parent'] = 0) and
+            (LReqParsed.Objects['style_blend'].Arrays['providers'].Objects[0].Integers['left_weight'] = 0) and
+            (LReqParsed.Objects['style_blend'].Arrays['providers'].Objects[8].Integers['right_weight'] = 1),
+            'Blend command separates the tempo, musical endpoints and sound choice');
+        finally
+          LReqParsed.Free;
+        end;
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
     LArgs := TJSONObject.Create([
       'style_id', 'style-stoner-1', 'count', 2, 'duration_seconds', 60,
-      'orchestration_mode', 'dynamic', 'aux_percussion', 'cowbell', 'wait', False
+      'orchestration_mode', 'dynamic', 'aux_percussion', 'cowbell', 'wait', False,
+      'match_phrase_backing', False,
+      'directions', TJSONObject.Create(['version', 1, 'return_bar', 9,
+        'focus_end_ms', 12000, 'require_figure', True, 'wait_for_guitar', True, 'follow_contour', False,
+        'replies', 'single'])
     ]);
     try
       LOut := CallMcpTool(LProd, 'studio_batch_generate', LArgs, LWire, LIsErr);
@@ -1215,6 +1480,109 @@ begin
             '[MCP-04] Client sends orchestration_mode="dynamic" in multi_graph');
           AssertTrue(LReqParsed.Objects['multi_graph'].Get('aux_percussion', '') = 'cowbell',
             '[MCP-04] Client sends aux_percussion="cowbell" in multi_graph');
+          ValidateStudioMultiGraphOverrides(LReqParsed.Objects['multi_graph']);
+          AssertTrue(not LReqParsed.Objects['multi_graph'].Get('match_phrase_backing', True) and
+            DecodeCompositionDirections(LReqParsed.Objects['multi_graph']).RequireFigure,
+            'Explicit repeat survives with an independent disabled preference');
+          AssertTrue((LReqParsed.Objects['multi_graph'].Objects['directions'].Get('return_bar', 0) = 9) and
+            LReqParsed.Objects['multi_graph'].Objects['directions'].Get('wait_for_guitar', False) and
+            (LReqParsed.Objects['multi_graph'].Objects['directions'].Get('replies', '') = 'single') and
+            not LReqParsed.Objects['multi_graph'].Objects['directions'].Get('follow_contour', True),
+            'Batch transport keeps the bar and entrance directions together');
+        finally
+          LReqParsed.Free;
+        end;
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    { Exercise the emitted job, including the real settings validator.
+      An array sent under the wrong key would otherwise lose all pins. }
+    LArgs := TJSONObject.Create(['parent_job_id', 'music-track-01', 'seed', 2026, 'wait', False,
+      'bar_pins', TJSONArray.Create([TJSONObject.Create(['bar', 1, 'groove_pattern', 'gp_core_1'])]),
+      'phrase_pins', TJSONArray.Create([TJSONObject.Create(['phrase', 0,
+        'role', 'phr_learned_motif', 'density', 'cd_lyrical_hook'])])]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_resolve_multigraph', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(not LIsErr, 'Re-solve accepts linked bar and phrase rows');
+      LReqParsed := TJSONObject(GetJSON(AServer.GetLastJobWriteBody));
+      try
+        ValidateStudioInstrumentalConfig(LReqParsed.Objects['instrumental']);
+        with LReqParsed.Objects['instrumental'] do
+        begin
+          AssertTrue(Arrays['levels'].Integers[0] = 80, 'Re-solve preserves the saved mix');
+          with Objects['multi_graph'] do
+          begin
+            AssertTrue((Get('physical_quality', '') = 'draft') and Get('physical_strings', False),
+              'Re-solve keeps player settings');
+            AssertTrue((Find('production_pins') <> nil) and
+              (Arrays['production_pins'].Objects[0].Integers['bar'] = 1) and
+              (Arrays['production_pins'].Objects[0].Strings['groove_pattern'] = 'gp_core_1'),
+              'The job carries the bar groove');
+            AssertTrue((Find('phrase_pins') <> nil) and
+              (Arrays['phrase_pins'].Objects[0].Integers['phrase'] = 0) and
+              (Arrays['phrase_pins'].Objects[0].Strings['role'] = 'phr_learned_motif') and
+              (Arrays['phrase_pins'].Objects[0].Strings['density'] = 'cd_lyrical_hook'),
+              'The job carries the role and density together');
+          end;
+        end;
+      finally
+        LReqParsed.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+    LLastBody := AServer.GetLastJobWriteBody;
+    LArgs := TJSONObject.Create(['parent_job_id', 'music-track-01', 'wait', False,
+      'bar_pins', TJSONObject.Create(['0', 'pulse'])]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_resolve_multigraph', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(LIsErr and (AServer.GetLastJobWriteBody = LLastBody),
+        'A malformed pin cannot trigger an unpinned re-solve');
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create(['parent_job_id', 'music-track-01', 'wait', False,
+      'tone_rigs', TJSONArray.Create([TJSONNull.Create, TJSONNull.Create, TJSONNull.Create])]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_reperform', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(not LIsErr, 'Clear inherited pedalboards');
+      LReqParsed := TJSONObject(GetJSON(AServer.GetLastJobWriteBody));
+      try
+        AssertTrue((LReqParsed.Find('tone_rigs') is TJSONArray) and
+          (LReqParsed.Arrays['tone_rigs'].Count = 3) and
+          not LReqParsed.Arrays['tone_rigs'].Objects[2].Get('enabled', True) and
+          (LReqParsed.Find('harmonic_clash_guard') = nil),
+          'Explicit reset must not inherit or change the clash guard');
+      finally
+        LReqParsed.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    { Editing releases alone must not implicitly enable a guard or a player. }
+    LArgs := TJSONObject.Create(['parent_job_id', 'music-track-01',
+      'note_length_pct', TJSONArray.Create([100, 55, 100]), 'wait', False]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_reperform', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil), 'Note length reperform succeeds');
+        LReqParsed := TJSONObject(GetJSON(AServer.GetLastJobWriteBody));
+        try
+          AssertTrue((LReqParsed.Find('note_length_pct') is TJSONArray) and
+            (LReqParsed.Arrays['note_length_pct'].AsJSON = LArgs.Arrays['note_length_pct'].AsJSON),
+            'Per-part lengths reach the server unchanged');
+          AssertTrue((LReqParsed.Find('harmonic_clash_guard') = nil) and
+            (LReqParsed.Find('physical_strings') = nil) and (LReqParsed.Find('levels') = nil),
+            'Note length alone retains guard, engine and mix');
         finally
           LReqParsed.Free;
         end;
@@ -1365,6 +1733,115 @@ begin
           '[MCP-06] Wire JSON formats -9.1800003051757812 as compact -9.18 (no scientific notation)');
       finally
         LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create(['role', 2, 'instrument_id', 'fuzz-guitar',
+      'job_id', 'cue', 'start_frame', Int64(3100000000),
+      'tone_rig', TJSONObject.Create(['tone_motion', 0.35, 'pitch_motion', 0.60,
+        'attack_dynamics', 0.40, 'pick_dynamics', 0.25, 'pick_separation', 0.6])]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_tone_preview', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(not LIsErr, 'Independent motion preview request');
+      LReqParsed := TJSONObject(GetJSON(AServer.GetLastTonePreviewBody));
+      try
+        AssertTrue((LReqParsed.Strings['source_mode'] = 'song') and
+          (LReqParsed.Int64s['start_frame'] = 3100000000), 'Exact long song cue');
+        with LReqParsed.Objects['tone_rig'] do
+          AssertTrue(Get('enabled', False) and not Get('tone_enabled', True) and
+            (Abs(Get('pitch_motion', -1.0) - 0.60) < 0.0001) and
+            (Abs(Get('attack_dynamics', -1.0) - 0.40) < 0.0001) and
+            (Abs(Get('pick_separation', -1.0) - 0.6) < 0.0001) and
+            (Abs(Get('pick_dynamics', -1.0) - 0.25) < 0.0001) and
+            (Abs(Get('tone_motion', -1.0) - 0.35) < 0.0001), 'Motion depth must not switch on amp EQ');
+      finally
+        LReqParsed.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create(['role', 0, 'instrument_id', 'picked-rock-bass',
+      'tone_rig', TJSONObject.Create(['attack_dynamics', 0.5])]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_tone_preview', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(LIsErr, 'Lead-only attack dynamics rejects a bass preview');
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create(['role', 2, 'instrument_id', 'fuzz-guitar',
+      'tone_rig', TJSONObject.Create(['attack_dynamics', 1.01])]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_tone_preview', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(LIsErr, 'MCP rejects out-of-range attack dynamics');
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create(['role', 2, 'instrument_id', 'fuzz-guitar',
+      'tone_rig', TJSONObject.Create(['pick_dynamics', 0.0])]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_tone_preview', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(not LIsErr, 'Pick dynamics as the only override');
+      LReqParsed := TJSONObject(GetJSON(AServer.GetLastTonePreviewBody));
+      try
+        with LReqParsed.Objects['tone_rig'] do
+          AssertTrue(Get('enabled', False) and not Get('drive_enabled', True) and
+            not Get('tone_enabled', True) and (Get('pick_dynamics', -1.0) = 0.0) and
+            (Get('pitch_motion', -1.0) = 1.0) and (Get('tone_motion', -1.0) = 1.0),
+            'Keep zero pick dynamics and the stock pedal and motion settings');
+      finally
+        LReqParsed.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create(['role', 0, 'instrument_id', 'picked-rock-bass',
+      'tone_rig', TJSONObject.Create(['pick_separation', 0.75])]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_tone_preview', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(not LIsErr, 'Pick separation as the only override');
+      LReqParsed := TJSONObject(GetJSON(AServer.GetLastTonePreviewBody));
+      try
+        with LReqParsed.Objects['tone_rig'] do
+          AssertTrue(Get('enabled', False) and not Get('drive_enabled', True) and
+            not Get('tone_enabled', True) and (Get('pick_dynamics', -1.0) = 1.0) and
+            (Get('pick_separation', -1.0) = 0.75),
+            'Repeated picks preserve the stock pedal and dynamics');
+      finally
+        LReqParsed.Free;
+      end;
+      LArgs.Objects['tone_rig'].Floats['pick_separation'] := 1.1;
+      LOut := CallMcpTool(LProd, 'studio_tone_preview', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(LIsErr, 'Reject out-of-range pick separation');
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create(['role', 1, 'instrument_id', 'clean-guitar',
+      'tone_rig', TJSONObject.Create(['double_track', 0.65])]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_tone_preview', LArgs, LWire, LIsErr);
+      LOut.Free;
+      AssertTrue(not LIsErr, 'Second guitar with the stock amp');
+      LReqParsed := TJSONObject(GetJSON(AServer.GetLastTonePreviewBody));
+      try
+        with LReqParsed.Objects['tone_rig'] do
+          AssertTrue(Get('enabled', False) and not Get('drive_enabled', True) and
+            not Get('tone_enabled', True) and (Abs(Get('double_track', 0.0) - 0.65) < 0.0001),
+            'Second guitar preserves the pedal settings and level');
+      finally
+        LReqParsed.Free;
       end;
     finally
       LArgs.Free;
@@ -1544,7 +2021,7 @@ begin
       LArgs.Free;
     end;
 
-    LRevObj := GetStudioCollabReview(ACatalogRoot, LRid, 'sol-collaborator', 'collaborator');
+    LRevObj := GetStudioCollabReview(ACatalogRoot, LRid, 'test-collaborator', 'collaborator');
     try
       AssertTrue((LRevObj.Objects['artifact_summary'].Get('job_id', '') <> '') and
         (LRevObj.Objects['artifact_summary'].Arrays['job_ids'].Count = 2),
@@ -1625,7 +2102,7 @@ begin
       LArgs.Free;
     end;
 
-    LRevObj := GetStudioCollabReview(ACatalogRoot, LRid, 'sol-collaborator', 'collaborator');
+    LRevObj := GetStudioCollabReview(ACatalogRoot, LRid, 'test-collaborator', 'collaborator');
     try
       AssertTrue((LRevObj.Objects['artifact_summary'].Get('job_id', '') <> '') and
         (LRevObj.Objects['artifact_summary'].Arrays['job_ids'].Count = 2),
@@ -1668,7 +2145,7 @@ begin
       LArgs.Free;
     end;
 
-    LRevObj := GetStudioCollabReview(ACatalogRoot, LRid, 'sol-collaborator', 'collaborator');
+    LRevObj := GetStudioCollabReview(ACatalogRoot, LRid, 'test-collaborator', 'collaborator');
     try
       AssertTrue((LRevObj.Objects['artifact_summary'].Get('job_id', '') = 'music-track-01') and
         (LRevObj.Objects['artifact_summary'].Arrays['job_ids'].Count = 2),
@@ -1734,7 +2211,7 @@ begin
 
     LArgs := TJSONObject.Create([
       'job_ids', TJSONArray.Create(['async-long-1', 'music-track-01']),
-      'title', 'Curated Shortlist For Sol',
+      'title', 'Curated shortlist for review',
       'notes', 'Compare Cand A vs Cand B'
     ]);
     try
@@ -1750,7 +2227,7 @@ begin
       LArgs.Free;
     end;
 
-    LRevObj := GetStudioCollabReview(ACatalogRoot, LRid, 'sol-collaborator', 'collaborator');
+    LRevObj := GetStudioCollabReview(ACatalogRoot, LRid, 'test-collaborator', 'collaborator');
     try
       AssertTrue((LRevObj.Objects['artifact_summary'].Get('job_id', '') = 'async-long-1') and
         (LRevObj.Objects['artifact_summary'].Arrays['job_ids'].Count = 2) and
@@ -1921,7 +2398,8 @@ var
   LPort: Word;
   LServer: TMockStudioServer;
 begin
-  LTempRoot := 'E:\CodexWork\pythian\tests\mcp-collab\run-' + IntToStr(GetTickCount64);
+  LTempRoot := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    'pythian-mcp-collab-' + IntToStr(GetProcessID) + '-' + IntToStr(GetTickCount64);
   ForceDirectories(LTempRoot);
   LPort := Word(28100 + (GetTickCount64 mod 1000));
   LServer := TMockStudioServer.Create(LTempRoot, LPort);

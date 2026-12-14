@@ -1,25 +1,8 @@
 (*
-MIT License
-
 Copyright (c) 2026 mr-highball
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+SPDX-License-Identifier: LicenseRef-Pythian-NC-1.0
+Pythian - noncommercial research and use with attribution.
+Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.music.replay;
 
@@ -32,7 +15,30 @@ uses Classes, pythian.audio, pythian.progress, pythian.bus,
   pythian.music.stream, pythian.music.decisions;
 
 type
-  { Big Boss: performs a retained source-free score with the primary instrument
+  TMusicReplayStats = record
+    DecodedCells, ReadCells, ReadFrames, Chunks: Int64;
+    MaximumQueuedCells: Integer;
+  end;
+
+  { Shared clock for ordinary replay and callers that transform individual
+    cells before admission. The journal is borrowed. Only one decoded chunk
+    is queued. A read or timing error is terminal. }
+  TMusicReplayInput = class
+  private
+    FReader: TMusicDecisionReader;
+    FChunk: TMusicDecisionChunk;
+    FCell: Integer;
+    FMusicFrames: Int64;
+    FStats: TMusicReplayStats;
+    FFailed, FBusy: Boolean;
+  public
+    constructor Create(const AJournal: TStream; const AMusicFrames: Int64);
+    destructor Destroy; override;
+    function ReadCell(const AProgress: TWorkProgressCallback = nil): TMusicDecisionCell;
+    property Stats: TMusicReplayStats read FStats;
+  end;
+
+  { performs a retained source-free score with the primary instrument
     stream. No WFC/model/learning dependency. Borrowed stream, instruments and bus
     graph must outlive this object. Retains one bounded chunk and normal active
     voices/effects. Sound changes are caller instrument bindings, not score edits.
@@ -41,11 +47,8 @@ type
     Pull/admission/observer/I/O failures are terminal and publish no failed block. }
   TMusicDecisionReplay = class
   private
-    FReader: TMusicDecisionReader;
+    FInput: TMusicReplayInput;
     FMusic: TInstrumentMusicStream;
-    FChunk: TMusicDecisionChunk;
-    FCell: Integer;
-    FOptions: TInstrumentStreamOptions;
     FFailed: Boolean;
     FBusy: Boolean;
     procedure RequireIdle;
@@ -53,6 +56,7 @@ type
     function GetState: TInstrumentStreamState;
     function GetPosition: Int64;
     function GetCellCount: Int64;
+    function GetStats: TMusicReplayStats;
   public
     constructor Create(const AJournal: TStream;
       const ABindings: TInstrumentStreamBindings; const AGraph: TBusGraph;
@@ -61,6 +65,8 @@ type
     function ReadOutputs(const AMaximumFrames: Integer; const ABuses: array of Integer;
       out ASamples: TAudioSamples; out AOutputs: TBusSampleBlocks;
       const AProgress: TWorkProgressCallback = nil): Boolean;
+    procedure SetMotionDepth(const AVoiceIndex: Integer; const ATone, APitch: Double;
+      const AAttackDynamics: Double = 1.0);
     procedure Pause;
     procedure Resume;
     procedure Stop;
@@ -68,25 +74,76 @@ type
     { Decoded retained cells, including the loaded chunk. At completion this is
       the complete journal extent, for binding to the caller's owning receipt. }
     property CellCount: Int64 read GetCellCount;
+    property Stats: TMusicReplayStats read GetStats;
     property State: TInstrumentStreamState read GetState;
   end;
 
 implementation
+
+constructor TMusicReplayInput.Create(const AJournal: TStream; const AMusicFrames: Int64);
+begin
+  inherited Create;
+  if AMusicFrames <= 0 then raise EAudio.Create('Replay requires a positive music clock');
+  FMusicFrames := AMusicFrames;
+  FReader := TMusicDecisionReader.Create(AJournal);
+end;
+
+destructor TMusicReplayInput.Destroy;
+begin
+  FReader.Free;
+  inherited Destroy;
+end;
+
+function TMusicReplayInput.ReadCell(const AProgress: TWorkProgressCallback): TMusicDecisionCell;
+begin
+  if FFailed or FBusy then raise EAudio.Create('Decision replay input is failed or busy');
+  FBusy := True;
+  try
+    try
+      if FCell = Length(FChunk.Cells) then
+      begin
+        FChunk := Default(TMusicDecisionChunk);
+        if not FReader.TryNext(FChunk, AProgress) then
+          raise EAudio.Create('Decision journal ended before the requested music clock');
+        if FReader.FrameCount > FMusicFrames then
+          raise EAudio.Create('Decision journal exceeds the requested music clock');
+        FCell := 0;
+        Inc(FStats.Chunks);
+        FStats.DecodedCells := FReader.CellCount;
+        if Length(FChunk.Cells) > FStats.MaximumQueuedCells then
+          FStats.MaximumQueuedCells := Length(FChunk.Cells);
+      end;
+      { Validate the end, including any outstanding gates, before handing
+        the last cell to either player. }
+      if (FReader.FrameCount = FMusicFrames) and (FCell = High(FChunk.Cells)) and
+         not FReader.AtEnd then
+        raise EAudio.Create('Decision journal continues beyond the requested music');
+      Result := FChunk.Cells[FCell];
+      Inc(FStats.ReadCells);
+      Inc(FStats.ReadFrames, Result.FrameCount);
+      Inc(FCell);
+    except
+      FFailed := True;
+      raise;
+    end;
+  finally
+    FBusy := False;
+  end;
+end;
 
 constructor TMusicDecisionReplay.Create(const AJournal: TStream;
   const ABindings: TInstrumentStreamBindings; const AGraph: TBusGraph;
   const AOptions: TInstrumentStreamOptions);
 begin
   inherited Create;
-  FOptions := AOptions;
-  FReader := TMusicDecisionReader.Create(AJournal);
+  FInput := TMusicReplayInput.Create(AJournal, AOptions.MusicFrames);
   FMusic := TInstrumentMusicStream.Create(ABindings, AGraph, AOptions);
 end;
 
 destructor TMusicDecisionReplay.Destroy;
 begin
   FMusic.Free;
-  FReader.Free;
+  FInput.Free;
   inherited Destroy;
 end;
 
@@ -96,22 +153,11 @@ begin
 end;
 
 procedure TMusicDecisionReplay.Admit(const AProgress: TWorkProgressCallback);
+var
+  LCell: TMusicDecisionCell;
 begin
-  if FCell = Length(FChunk.Cells) then
-  begin
-    if not FReader.TryNext(FChunk, AProgress) then
-      raise EAudio.Create('Decision journal ended before the requested music clock');
-    if FReader.FrameCount > FOptions.MusicFrames then
-      raise EAudio.Create('Decision journal exceeds the requested music clock');
-    FCell := 0;
-  end;
-  { Check the complete final boundary before admitting its last musical cell. }
-  if (FReader.FrameCount = FOptions.MusicFrames) and
-    (FCell = High(FChunk.Cells)) and not FReader.AtEnd then
-    raise EAudio.Create('Decision journal continues beyond the requested music');
-  FMusic.AdmitFrame(FChunk.Cells[FCell].Parts, FChunk.Cells[FCell].FrameCount,
-    AProgress, FChunk.Cells[FCell].Expression, FChunk.Cells[FCell].Gates);
-  Inc(FCell);
+  LCell := FInput.ReadCell(AProgress);
+  FMusic.AdmitFrame(LCell.Parts, LCell.FrameCount, AProgress, LCell.Expression, LCell.Gates);
 end;
 
 function TMusicDecisionReplay.ReadOutputs(const AMaximumFrames: Integer;
@@ -152,7 +198,19 @@ end;
 
 function TMusicDecisionReplay.GetCellCount: Int64;
 begin
-  Result := FReader.CellCount;
+  Result := FInput.Stats.DecodedCells;
+end;
+
+function TMusicDecisionReplay.GetStats: TMusicReplayStats;
+begin
+  Result := FInput.Stats;
+end;
+
+procedure TMusicDecisionReplay.SetMotionDepth(const AVoiceIndex: Integer;
+  const ATone, APitch, AAttackDynamics: Double);
+begin
+  RequireIdle;
+  FMusic.SetMotionDepth(AVoiceIndex, ATone, APitch, AAttackDynamics);
 end;
 
 procedure TMusicDecisionReplay.Pause;
