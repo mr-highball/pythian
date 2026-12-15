@@ -466,7 +466,9 @@ begin
   P := TJSONObject.Create;
   P.Add('left_style_id', PropStr('Primary saved style_id (Style A)', []));
   P.Add('right_style_id', PropStr('Secondary saved style_id (Style B)', []));
-  P.Add('mix_percent', PropInt('Style B musical share 0..100 (default 50). Nearest whole weights up to 64 per side.'));
+  P.Add('mix_percent', PropInt('Style B musical share 0..100 (default 50). Used when dimensions is omitted.'));
+  P.Add('dimensions', PropObj('Optional per-dimension identity vs enrichment controls keyed by harmony, rhythm, melody, expression, form, sound, instruments: each {identity_percent: 0..100, enrichment_percent: 0..100, lock_mode?: learned_preference|explicit_lock, locked_parent?: -1|0|1}'));
+  P.Add('constraints', PropArrAny('Optional relationship preference/lock rules: [{dimension, provider_index?, parent_side?: 0|1, mode: learned_preference|explicit_lock, label?, origin?, allowed_tokens?, min_pitch?, max_pitch?}]'));
   P.Add('tempo_mode', PropStr('Weighted quarter-note duration (default), A, B or the base sound parent',
     ['weighted', 'a', 'b', 'base']));
   P.Add('sound_parent', PropInt('Which style owns instrument/FX sound: 0=Style A, 1=Style B (default 0)'));
@@ -484,8 +486,14 @@ begin
   P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_blend_styles',
-    'Blend two saved WFC Styles with custom mix ratio and synthesize a new track. Collab-gated on completion.',
+    'Blend two saved WFC Styles with legacy mix ratio OR separate per-dimension identity vs enrichment controls and explicit relationship locks. Collab-gated on completion.',
     MakeSchema(P, ['left_style_id', 'right_style_id']), False, False, False);
+
+  P := TJSONObject.Create;
+  P.Add('style_id', PropStr('Saved style_id to inspect', []));
+  AddTool(Result, 'studio_style_inspect',
+    'Inspect a saved WFC Style''s immutable ancestry DAG, unique vs duplicate source evidence count, dimensional provenance, blend plan, and parent references.',
+    MakeSchema(P, ['style_id']), True, False, True);
 
   P := TJSONObject.Create;
   P.Add('style_id', PropStr('Saved style_id to batch-generate tracks from', []));
@@ -605,8 +613,10 @@ begin
 
   P := TJSONObject.Create;
   P.Add('parent_job_id', PropStr('Current HEAD (or branch point) job_id to inpaint from', []));
-  P.Add('start_bar', PropInt('0-based start bar index (inclusive)'));
-  P.Add('end_bar', PropInt('0-based end bar index (inclusive)'));
+  P.Add('section_id', PropStr('Optional solved section_id from composition_sections (e.g. "sec-2-contrast_b"); auto-fills bar/frame bounds when set', []));
+  P.Add('section_index', PropInt('Optional 0-based section index into composition_sections; auto-fills bar/frame bounds when set'));
+  P.Add('start_bar', PropInt('0-based start bar index (inclusive; required unless section_id or section_index is provided)'));
+  P.Add('end_bar', PropInt('0-based end bar index (inclusive; required unless section_id or section_index is provided)'));
   P.Add('parts', PropArrAny('Parts to inpaint: either named array e.g. ["lead","snare"] or 6 booleans [bass,chords,lead,kick,snare,hat]'));
   P.Add('commit_label', PropStr('Descriptive git-style revision label (up to 160 chars)', []));
   P.Add('seed', PropInt('Deterministic WFC seed'));
@@ -624,8 +634,8 @@ begin
   P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
   P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
   AddTool(Result, 'studio_inpaint',
-    'Run non-destructive Guided WFC Inpaint on exact bar range & armed tracks while all untouched parts/bars remain bit-exact. Collab-gated on completion.',
-    MakeSchema(P, ['parent_job_id', 'start_bar', 'end_bar', 'parts']), False, False, False);
+    'Run non-destructive Guided WFC Inpaint on a solved section (section_id/section_index) or exact bar range (start_bar/end_bar) & armed tracks while all untouched parts/bars remain bit-exact. Collab-gated on completion.',
+    MakeSchema(P, ['parent_job_id', 'parts']), False, False, False);
 
   P := TJSONObject.Create;
   P.Add('parent_job_id', PropStr('Current HEAD job_id onto which the revert commit will be created', []));
@@ -649,6 +659,32 @@ begin
   AddTool(Result, 'studio_inpaint_compare',
     'Compare two track revisions returning exact changed cells per track plus RMS/peak/spectral audio deltas.',
     MakeSchema(P, ['job_a', 'job_b']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('job_id', PropStr('Completed instrumental job_id to inspect', []));
+  P.Add('bar', PropInt('Optional 0-based bar index to focus (default 0)'));
+  P.Add('cell', PropInt('Optional 0-based cell index (overrides bar when >= 0)'));
+  P.Add('role', PropStr('Role or provider key to inspect (default lead)',
+    ['bass', 'harmony', 'lead', 'kick', 'snare', 'hat', 'chords', 'rhythm', 'musical-context',
+     'voice:bass', 'voice:harmony', 'voice:lead', 'percussion:kick', 'percussion:snare', 'percussion:hat']));
+  P.Add('pass_id', PropStr('Optional unique pass_id from passes[] (e.g. layer2.production_graph, layer3.phrase_graph, graph1.voice.lead)', []));
+  AddTool(Result, 'studio_wfc_graph_inspect',
+    'Inspect the actual musical WFC graph of a completed track: layers/passes, dependencies, composition sections, synchronized role lanes, seam-compatible domain_before/domain_after, valid_alternatives, origins, and performed notes.',
+    MakeSchema(P, ['job_id']), True, False, True);
+
+  P := TJSONObject.Create;
+  P.Add('parent_job_id', PropStr('Completed instrumental track job_id to edit or dry-run evaluate', []));
+  P.Add('wfc_script', PropStr('Declarative WFC direction script, e.g. "prefer lead bars 4..7 pitch 60..76 weight 6 label \"bright\"; lock bass bars 4..7 pitch 36..48;"', []));
+  P.Add('wfc_directives', PropArrAny('Structured WFC edit directives [{strength: prefer|require|lock|forbid, kind: tokens|pitch_range|density|arc_pin|cadence_pin, role, start_bar?, end_bar?, start_cell?, end_cell?, section_id?, tokens?, min_pitch?, max_pitch?, density?, weight?, label?, origin?}]'));
+  P.Add('seed', PropInt('Deterministic WFC seed (0 inherits parent seed)'));
+  P.Add('label', PropStr('Optional revision label (up to 160 chars)', []));
+  P.Add('evaluate_only', PropBool('When true, run read-only constraint/contradiction analysis without creating a new job (default false)'));
+  P.Add('wait', PropBool('Wait for worker completion when evaluate_only=false (default true)'));
+  P.Add('wait_timeout_sec', PropInt('Max wait seconds when wait=true (default 1800, max 7200)'));
+  P.Add('wait_for_review', PropBool('When Collaborator Mode is active, wait for review closure or timeout'));
+  AddTool(Result, 'studio_wfc_edit',
+    'Evaluate or apply surgical WFC graph directives (prefer/require/lock/forbid) over bars, cells, or composition sections. Explicitly surfaces soft_exceptions vs hard_contradictions with suggested_relaxation, preserves unrelated parts, and records a full wfc_edit_trail.',
+    MakeSchema(P, ['parent_job_id']), False, False, False);
 
   { ==== 7. MASTERING & OBJECTIVE DSP AUDIO CRITIQUE (5) ==== }
   P := TJSONObject.Create;

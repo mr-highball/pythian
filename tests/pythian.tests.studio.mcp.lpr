@@ -852,6 +852,59 @@ begin
         end;
       end
 
+      else if LPath = '/api/studio/wfc-graph' then
+      begin
+        LResp := TJSONObject.Create([
+          'format', 'pythian.studio.wfc.graph.v1',
+          'job_id', QueryParam(LQuery, 'job'),
+          'active_role', QueryParam(LQuery, 'role'),
+          'active_pass_id', IfThen(QueryParam(LQuery, 'pass') <> '', QueryParam(LQuery, 'pass'), 'graph1.voice.lead'),
+          'bar', StrToIntDef(QueryParam(LQuery, 'bar'), -1),
+          'cell', StrToIntDef(QueryParam(LQuery, 'cell'), -1),
+          'domain_source', 'inferred_neighbor_seam',
+          'has_seam_contradiction', False,
+          'passes', TJSONArray.Create([
+            TJSONObject.Create(['pass_id', 'layer2.production_graph', 'name', 'Production Form', 'layer', 2, 'state_count', 12]),
+            TJSONObject.Create(['pass_id', 'layer3.phrase_graph', 'name', 'Phrase Arc', 'layer', 3, 'state_count', 24]),
+            TJSONObject.Create(['pass_id', 'graph1.voice.lead', 'name', 'Lead Motifs', 'layer', 1, 'state_count', 48])
+          ]),
+          'active_constraints', TJSONArray.Create([
+            TJSONObject.Create(['origin', 'operator', 'scope', 'bars 5..8', 'text', 'rest lead bars 5..8'])
+          ])
+        ]);
+      end
+
+      else if LPath = '/api/studio/wfc-evaluate' then
+      begin
+        if (LBody <> nil) and (Pos('CONTRADICT', UpperCase(LBody.Get('wfc_script', ''))) > 0) then
+          LResp := TJSONObject.Create([
+            'valid', False,
+            'has_hard_contradiction', True,
+            'rule_count', 2,
+            'contradictions', TJSONArray.Create([
+              TJSONObject.Create(['message', 'Incompatible rest and pin directives on bars 5..8'])
+            ])
+          ])
+        else
+          LResp := TJSONObject.Create([
+            'valid', True,
+            'has_hard_contradiction', False,
+            'rule_count', 1,
+            'affected_bars', 4,
+            'contradictions', TJSONArray.Create
+          ]);
+      end
+
+      else if LPath = '/api/studio/wfc-edit' then
+      begin
+        if LBody <> nil then FLastJobWriteBody := LBody.AsJSON;
+        LResp := TJSONObject.Create([
+          'job_id', 'music-wfc-edit-01',
+          'status', 'queued',
+          'parent_job_id', IfThen(LBody <> nil, LBody.Get('parent_job_id', ''), '')
+        ]);
+      end
+
       else if LPath = '/api/studio/inpaint-history' then
       begin
         LResp := TJSONObject.Create([
@@ -1421,12 +1474,26 @@ begin
         else if LTools.Objects[I].Get('name', '') = 'studio_vocal_score_export' then
           LFoundVocalExport := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('job_id') <> nil
         else if LTools.Objects[I].Get('name', '') = 'studio_import_vocal_stem' then
-          LFoundVocalImport := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('vocal_wav_path') <> nil;
+          LFoundVocalImport := LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('vocal_wav_path') <> nil
+        else if LTools.Objects[I].Get('name', '') = 'studio_style_inspect' then
+          AssertTrue(LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('style_id') <> nil,
+            '[M5] studio_style_inspect schema exposes style_id')
+        else if LTools.Objects[I].Get('name', '') = 'studio_blend_styles' then
+          AssertTrue((LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('dimensions') <> nil) and
+            (LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('constraints') <> nil),
+            '[M5] studio_blend_styles schema exposes dimensions & constraints')
+        else if LTools.Objects[I].Get('name', '') = 'studio_wfc_graph_inspect' then
+          AssertTrue(LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('job_id') <> nil,
+            '[M5] studio_wfc_graph_inspect schema exposes job_id')
+        else if LTools.Objects[I].Get('name', '') = 'studio_wfc_edit' then
+          AssertTrue((LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('wfc_script') <> nil) and
+            (LTools.Objects[I].Objects['inputSchema'].Objects['properties'].Find('evaluate_only') <> nil),
+            '[M5] studio_wfc_edit schema exposes wfc_script & evaluate_only');
       end;
     finally
       LTools.Free;
     end;
-    AssertTrue(LToolCount = 78, '[v63] MCP tools list exposes 78 tools (got ' + IntToStr(LToolCount) + ')');
+    AssertTrue(LToolCount = 81, '[M5] MCP tools list exposes 81 tools (got ' + IntToStr(LToolCount) + ')');
     AssertTrue(LFoundVocalExport and LFoundVocalImport,
       '[v61] studio_vocal_score_export & studio_import_vocal_stem schemas registered');
     AssertTrue(StudioMcpServerVersion = '63.4.0', '[v63] MCP server version is 63.4.0');
@@ -2377,6 +2444,101 @@ begin
             '[v54-OBS-01] engine="inherit" explicitly preserves parent physical_quality="draft"');
           AssertTrue(Length(LReqParsed.Get('variant_label', '')) = 120,
             '[v53-OBS-08] commit_label preserves >80 chars up to 160 (got ' + IntToStr(Length(LReqParsed.Get('variant_label', ''))) + ')');
+        finally
+          LReqParsed.Free;
+        end;
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    WriteLn('--- [G1/G2] Behavioral MCP WFC graph inspection & WFC edit tests ---');
+    LArgs := TJSONObject.Create([
+      'job_id', 'music-track-01',
+      'role', 'harmony',
+      'bar', 4,
+      'cell', 32,
+      'pass_id', 'layer3.phrase_graph'
+    ]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_wfc_graph_inspect', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil), '[G1] studio_wfc_graph_inspect succeeds with explicit pass_id');
+        AssertTrue(LOut.Get('active_pass_id', '') = 'layer3.phrase_graph',
+          '[G1] studio_wfc_graph_inspect forwards &pass=layer3.phrase_graph');
+        AssertTrue((LOut.Get('active_role', '') = 'harmony') and (LOut.Get('bar', -1) = 4) and (LOut.Get('cell', -1) = 32),
+          '[G1] studio_wfc_graph_inspect forwards role, bar, and cell query params');
+        AssertTrue(LOut.Get('domain_source', '') = 'inferred_neighbor_seam',
+          '[G1] studio_wfc_graph_inspect preserves domain_source honesty metadata');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create([
+      'parent_job_id', 'music-track-01',
+      'wfc_script', 'rest lead bars 5..8',
+      'evaluate_only', True
+    ]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_wfc_edit', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil), '[G2] studio_wfc_edit evaluate_only=true succeeds');
+        AssertTrue(LOut.Get('evaluate_only', False) and LOut.Get('valid', False) and
+          (not LOut.Get('has_hard_contradiction', True)),
+          '[G2] studio_wfc_edit evaluate_only returns valid evaluation without queueing');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create([
+      'parent_job_id', 'music-track-01',
+      'wfc_script', 'CONTRADICT lead bars 5..8',
+      'evaluate_only', False,
+      'wait', False
+    ]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_wfc_edit', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil), '[G2] studio_wfc_edit contradiction returns structured block response');
+        AssertTrue((not LOut.Get('applied', True)) and LOut.Get('blocked_by_contradiction', False) and
+          LOut.Get('last_valid_audition_preserved', False),
+          '[G2] studio_wfc_edit blocks hard contradiction and preserves last valid audition');
+      finally
+        LOut.Free;
+      end;
+    finally
+      LArgs.Free;
+    end;
+
+    LArgs := TJSONObject.Create([
+      'parent_job_id', 'music-track-01',
+      'wfc_script', 'rest lead bars 5..8',
+      'label', 'thin bridge lead',
+      'seed', 909,
+      'evaluate_only', False,
+      'wait', False
+    ]);
+    try
+      LOut := CallMcpTool(LProd, 'studio_wfc_edit', LArgs, LWire, LIsErr);
+      try
+        AssertTrue((not LIsErr) and (LOut <> nil), '[G2] studio_wfc_edit valid non-waiting submit succeeds');
+        AssertTrue(LOut.Get('applied', False) and (LOut.Get('job_id', '') = 'music-wfc-edit-01'),
+          '[G2] studio_wfc_edit queues wfc-edit job and returns applied=true');
+        LReqParsed := TJSONObject(GetJSON(AServer.GetLastJobWriteBody));
+        try
+          AssertTrue((LReqParsed.Get('origin', '') = 'mcp') and
+            (LReqParsed.Get('wfc_script', '') = 'rest lead bars 5..8') and
+            (LReqParsed.Get('label', '') = 'thin bridge lead') and
+            (LReqParsed.Get('seed', 0) = 909),
+            '[G2] studio_wfc_edit POST payload carries origin=mcp, wfc_script, label, and seed');
         finally
           LReqParsed.Free;
         end;

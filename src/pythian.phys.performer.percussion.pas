@@ -348,12 +348,48 @@ begin
       LLimbs[LLimbIdx].RunCount := 0;
   end;
 
-  { Insertion sort by Frame in case tiny micro-timing nudged two simultaneous hits }
+  { Insertion sort by Frame in case tiny micro-timing nudged two simultaneous hits;
+    tie-break same-frame open hat BEFORE closed hat so clutch closure always dominates. }
   for I := 1 to N - 1 do
   begin
     LTmp := Result[I];
     J := I - 1;
-    while (J >= 0) and (Result[J].Frame > LTmp.Frame) do
+    while (J >= 0) and
+          ((Result[J].Frame > LTmp.Frame) or
+           ((Result[J].Frame = LTmp.Frame) and
+            (Result[J].Piece = pkClosedHat) and (LTmp.Piece = pkOpenHat))) do
+    begin
+      Result[J + 1] := Result[J];
+      Dec(J);
+    end;
+    Result[J + 1] := LTmp;
+  end;
+
+  { Simultaneous/near-simultaneous (<= 5 ms) open + closed hat physical clutch guard:
+    a hi-hat stand cannot be both open and closed on the same beat; even if random
+    micro-timing jitter nudges the open hat a few samples after the closed hat,
+    snap the closed hat to fire at >= open-hat frame with IsChoke := True so the
+    clutch always clamps deterministically regardless of input order. }
+  for I := 0 to N - 1 do
+    if Result[I].Piece = pkClosedHat then
+      for J := 0 to N - 1 do
+        if (J <> I) and (Result[J].Piece = pkOpenHat) and
+           (Abs(Result[I].Frame - Result[J].Frame) <= Round(0.005 * LRate)) then
+        begin
+          if Result[I].Frame < Result[J].Frame then
+            Result[I].Frame := Result[J].Frame;
+          Result[I].IsChoke := True;
+        end;
+
+  { Re-sort cleanly if any simultaneous closed hat was snapped forward to match its open hat. }
+  for I := 1 to N - 1 do
+  begin
+    LTmp := Result[I];
+    J := I - 1;
+    while (J >= 0) and
+          ((Result[J].Frame > LTmp.Frame) or
+           ((Result[J].Frame = LTmp.Frame) and
+            (Result[J].Piece = pkClosedHat) and (LTmp.Piece = pkOpenHat))) do
     begin
       Result[J + 1] := Result[J];
       Dec(J);

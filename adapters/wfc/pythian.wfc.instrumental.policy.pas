@@ -18,7 +18,9 @@ const MaximumInstrumentalControlScopes = 128;
 
 type
   { Half-open musical ticks on the declared uniform provider clock. Extending
-    a performance leaves the scope fixed; shortening below EndTick rejects.
+    a performance leaves a finite passage scope fixed; shortening below a finite
+    EndTick rejects. StartTick=0 and EndTick=0 denotes a style-wide unbounded
+    domain/preference scope that applies across every cell of any track length.
     A positive preference never relaxes a hard domain. Origin describes an
     explicit request, not a stochastic audition promoted to training/locks. }
   TInstrumentalControlScope = record
@@ -206,7 +208,8 @@ begin
       begin
         LCell := AFirstCell + C;
         if (LCell >= LScope.StartTick div LScope.StepTicks) and
-          (LCell < LScope.EndTick div LScope.StepTicks) then
+          (((LScope.StartTick = 0) and (LScope.EndTick = 0)) or
+           (LCell < LScope.EndTick div LScope.StepTicks)) then
           Intersect(Result[P], C, LScope.AllowedTokens, AKeys[P], LWork, AProgress);
       end;
     end;
@@ -241,7 +244,8 @@ begin
       begin
         Need(LScope.StepTicks > 0, 'Policy scope requires its actual tick grid');
         if (LCell >= LScope.StartTick div LScope.StepTicks) and
-          (LCell < LScope.EndTick div LScope.StepTicks) then
+          (((LScope.StartTick = 0) and (LScope.EndTick = 0)) or
+           (LCell < LScope.EndTick div LScope.StepTicks)) then
           MergePreferences(LPreferences, LScope.Preferences, LWork, AProgress);
       end;
     end;
@@ -257,7 +261,7 @@ procedure ValidateInstrumentalPolicies(const APolicies: TInstrumentalProviderPol
   const AKeys: TLayerNames; const AModels: TInstrumentalPolicyModels;
   const ATotalCells: Int64; const ATicksPerQuarter, AStepTicks: Integer;
   const AProgress: TWorkProgressCallback);
-var P, I, LCount: Integer; J: Int64; LFound: Boolean; LScope: TInstrumentalControlScope;
+var P, I, LCount: Integer; J: Int64; LFound, LUnbounded: Boolean; LScope: TInstrumentalControlScope;
   LRows: TLayerPositionPreferences; LMasks: TWfcSequenceTokenConstraints;
   LWindow: TVoiceMasks; LModel: TWfcSequenceModel;
   procedure CheckPoint(const ACell: Int64);
@@ -294,11 +298,12 @@ begin
       LScope := APolicies[P].Scopes[I];
       RequireExactTimingCounter(LScope.StartTick, 'Policy scope start');
       RequireExactTimingCounter(LScope.EndTick, 'Policy scope end');
+      LUnbounded := (LScope.StartTick = 0) and (LScope.EndTick = 0);
       Need((LScope.TicksPerQuarter = ATicksPerQuarter) and (LScope.StepTicks = AStepTicks) and
-        (LScope.StartTick >= 0) and (LScope.EndTick > LScope.StartTick) and
+        (LScope.StartTick >= 0) and (LUnbounded or (LScope.EndTick > LScope.StartTick)) and
         (LScope.StartTick mod AStepTicks = 0) and (LScope.EndTick mod AStepTicks = 0),
         'Policy scope differs from its musical clock or has invalid tick bounds');
-      Need(LScope.EndTick div AStepTicks <= ATotalCells,
+      Need(LUnbounded or (LScope.EndTick div AStepTicks <= ATotalCells),
         'Choose a longer track: saved passage controls extend beyond this length');
       Need((Trim(LScope.Origin) <> '') and (Length(LScope.Origin) <= 4096),
         'Policy scope requires actual request origin');
@@ -319,8 +324,11 @@ begin
     for I := 0 to High(APolicies[P].Scopes) do
     begin
       CheckPoint(APolicies[P].Scopes[I].StartTick div AStepTicks);
-      J := APolicies[P].Scopes[I].EndTick div AStepTicks;
-      if J < ATotalCells then CheckPoint(J);
+      if not ((APolicies[P].Scopes[I].StartTick = 0) and (APolicies[P].Scopes[I].EndTick = 0)) then
+      begin
+        J := APolicies[P].Scopes[I].EndTick div AStepTicks;
+        if J < ATotalCells then CheckPoint(J);
+      end;
     end;
   end;
   ReportWork(AProgress, 'instrumental_policy_ready', wuItems, Length(APolicies), Length(APolicies));

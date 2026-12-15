@@ -70,6 +70,7 @@ type
     ProductionPlan: TProductionPlan;
     LearnedMotifs: TLearnedMotifBank;
     Grooves: TLearnedDrumPatterns;
+    TwoBarPockets: TLearnedTwoBarPockets;
     CompleteBackingCells: Int64; // excludes a clipped last cell when the clock is known
     Pins: TPhrasePins;
     Opening: THookPlan;
@@ -120,6 +121,12 @@ type
     RegisterShift: Integer; // -12..+12 semitone suggestion (-3, 0, +4, +7/+12)
     BreathPct: Integer;     // 0..100 target breathing rest share
     Pinned: Boolean;
+    { Macro section linkage & returning-hook provenance }
+    SectionToken: String;
+    IsHookReturn: Boolean;
+    VariationContourShift: Integer;
+    VariationEndingDelta: Integer;
+    VariationStep: Integer;
     { Dedicated Vocal Track phrase plan (active when VocalMode = vmSplit) }
     VocalActive: Boolean;
     VocalBreathBar: Boolean;
@@ -143,6 +150,8 @@ type
     MinedMotifCount: Integer;
     DonorSummary: String;
     LearnedSummary: String;
+    PrimaryHookSlot: Integer;
+    ContrastHookSlot: Integer;
     Phrases: TPhraseCellPlans;
   end;
 
@@ -439,8 +448,11 @@ var
   LMotifCount, M, M2, LMIdx, LMW: Integer;
   LLinked, LIndependent: TGraphValues;
   LLinkedShare, LPhase: Double;
-  LReturnAt, LSlotMass: Integer;
+  LReturnAt, LSlotMass, LThemeASlot, LContrastBSlot, LBestW, LSecBestW: Integer;
   LReturnW: array of Integer;
+  LHasSectionForm, LIsReturnPhrase, LIsExitPhrase, LIsFinalPhrase, LIsPenultPhrase: Boolean;
+  LSecKind: TProductionSectionKind;
+  LVarShift, LVarDelta, LVarStep, LReturnOrd: Integer;
   LSlotWeights, LSlotGroup: array[0..MaximumLearnedMotifs - 1] of Integer;
   LThemes: array of TThemePreferences;
   LBacking: array of TBackingPreferences;
@@ -574,6 +586,54 @@ var
       if AOptions.ProductionPlan.Bars[LB].DrumPhrase = dprFillBig then Exit(True);
   end;
 
+  function PhraseSectionKind(const APhrase: Integer): TProductionSectionKind;
+  var
+    LB: Integer;
+  begin
+    Result := pskThemeA;
+    if (not AOptions.ProductionPlan.Enabled) or (Length(AOptions.ProductionPlan.Bars) = 0) then Exit;
+    LB := Max(0, Min(High(AOptions.ProductionPlan.Bars), APhrase * 2));
+    Result := AOptions.ProductionPlan.Bars[LB].Section;
+  end;
+
+  function PhraseIsSectionEntry(const APhrase: Integer): Boolean;
+  var
+    LB: Integer;
+  begin
+    Result := False;
+    if (not AOptions.ProductionPlan.Enabled) or (Length(AOptions.ProductionPlan.Bars) = 0) then Exit;
+    LB := APhrase * 2;
+    if LB > High(AOptions.ProductionPlan.Bars) then Exit;
+    Result := (AOptions.ProductionPlan.Bars[LB].BarInSection = 0);
+  end;
+
+  function PhraseIsSectionExit(const APhrase: Integer): Boolean;
+  var
+    LB1: Integer;
+  begin
+    Result := False;
+    if (not AOptions.ProductionPlan.Enabled) or (not AOptions.ProductionPlan.Solved) or
+       (Length(AOptions.ProductionPlan.Bars) = 0) then Exit;
+    LB1 := Min(High(AOptions.ProductionPlan.Bars), APhrase * 2 + 1);
+    if LB1 + 1 > High(AOptions.ProductionPlan.Bars) then Exit;
+    Result := AOptions.ProductionPlan.Bars[LB1 + 1].Section <> AOptions.ProductionPlan.Bars[LB1].Section;
+  end;
+
+  function PhraseIsHookReturn(const APhrase: Integer): Boolean;
+  var
+    LB, K: Integer;
+  begin
+    Result := False;
+    if (not AOptions.ProductionPlan.Enabled) or (not AOptions.ProductionPlan.Solved) or
+       (Length(AOptions.ProductionPlan.Bars) < 12) then Exit;
+    LB := APhrase * 2;
+    if LB > High(AOptions.ProductionPlan.Bars) then Exit;
+    if not (AOptions.ProductionPlan.Bars[LB].Section in [pskThemeA, pskThemeAVar]) then Exit;
+    for K := 0 to LB - 1 do
+      if AOptions.ProductionPlan.Bars[K].Section in [pskContrastB, pskBreak] then
+        Exit(True);
+  end;
+
   function PhraseHasArpTexture(const APhrase: Integer): Boolean;
   var
     LB: Integer;
@@ -664,12 +724,13 @@ var
 
   procedure PrepareBacking(const AIndex: Integer);
   var
-    First, Second, K, E, A, B, Best, Group: Integer;
+    First, Second, K, E, A, B, Best, Group, PIdx, LPocketBonus, LMatchPocket: Integer;
     Mass, Weighted, Running, Prev, Next: Int64;
     Row: TBackingPreferences;
+    LScores: array[0..MaximumLearnedMotifs - 1] of Integer;
     Item: TLearnedMotifItem;
     Origin: TLearnedBarSource;
-    Compatible: Boolean;
+    Compatible, LHasPocketCue, LExpectContrast, LHasContrast: Boolean;
 
     function PatternIndex(const ABar: Integer): Integer;
     var
@@ -684,6 +745,35 @@ var
           Result := N;
     end;
 
+    function MotifHasSecondBarContrast(const AMotif: TLearnedMotifItem): Boolean;
+    var
+      S, LA, LB, LSumA, LSumB, LMaxDelta: Integer;
+      LMeanA, LMeanB: Double;
+    begin
+      LA := 0; LB := 0; LSumA := 0; LSumB := 0; LMaxDelta := 0;
+      for S := 0 to 7 do
+      begin
+        if AMotif.Action[S] = lmsAttack then
+        begin
+          Inc(LA);
+          Inc(LSumA, AMotif.RelSemitone[S]);
+        end;
+        if AMotif.Action[S + 8] = lmsAttack then
+        begin
+          Inc(LB);
+          Inc(LSumB, AMotif.RelSemitone[S + 8]);
+        end;
+        if (AMotif.Action[S] = lmsAttack) and (AMotif.Action[S + 8] = lmsAttack) then
+          if Abs(AMotif.RelSemitone[S + 8] - AMotif.RelSemitone[S]) > LMaxDelta then
+            LMaxDelta := Abs(AMotif.RelSemitone[S + 8] - AMotif.RelSemitone[S]);
+      end;
+      if (LA = 0) and (LB = 0) then Exit(False);
+      if (LA = 0) <> (LB = 0) then Exit(True);
+      LMeanA := (1.0 * LSumA) / (1.0 * LA);
+      LMeanB := (1.0 * LSumB) / (1.0 * LB);
+      Result := (Abs(LMeanB - LMeanA) >= 2.0) or (LMaxDelta >= 3) or (Abs(LB - LA) >= 2);
+    end;
+
   begin
     if (Length(AOptions.Grooves) = 0) or (LAttempt >= 4) or (LMotifCount < 2) or
        (Int64(AIndex + 1) * 16 > LCompleteCells) or LIsPinned[AIndex] or
@@ -696,7 +786,39 @@ var
     Origin := AOptions.Grooves[First].Example;
     if (AOptions.Grooves[Second].Example.SourceId <> Origin.SourceId) or
        (AOptions.Grooves[Second].Example.SampleRate <> Origin.SampleRate) then Exit;
+
+    { Couple learned two-bar harmonic/energy pockets into melodic answer preference }
+    LHasPocketCue := False;
+    LExpectContrast := False;
+    LMatchPocket := -1;
+    for PIdx := 0 to High(AOptions.TwoBarPockets) do
+    begin
+      if (DrumPatternSimilarity(AOptions.TwoBarPockets[PIdx].BarA, AOptions.Grooves[First]) >= 0.72) and
+         (DrumPatternSimilarity(AOptions.TwoBarPockets[PIdx].BarB, AOptions.Grooves[Second]) >= 0.72) then
+      begin
+        LMatchPocket := PIdx;
+        Break;
+      end;
+    end;
+    if LMatchPocket >= 0 then
+    begin
+      if AOptions.TwoBarPockets[LMatchPocket].ChordMovementKnown then
+      begin
+        LHasPocketCue := True;
+        LExpectContrast := AOptions.TwoBarPockets[LMatchPocket].ChordMoved or
+          (Abs(Integer(AOptions.TwoBarPockets[LMatchPocket].LeadActiveB) -
+               Integer(AOptions.TwoBarPockets[LMatchPocket].LeadActiveA)) >= 2);
+      end
+      else if Abs(Integer(AOptions.TwoBarPockets[LMatchPocket].LeadActiveB) -
+                  Integer(AOptions.TwoBarPockets[LMatchPocket].LeadActiveA)) >= 2 then
+      begin
+        LHasPocketCue := True;
+        LExpectContrast := True;
+      end;
+    end;
+
     Row := Default(TBackingPreferences);
+    FillChar(LScores, SizeOf(LScores), 0);
     Mass := 0;
     Weighted := 0;
     Group := SlotGroup(AIndex);
@@ -704,36 +826,48 @@ var
     begin
       if (Group <> 0) and (LSlotGroup[K] <> Group) then Continue;
       Item := AOptions.LearnedMotifs.Motifs[K];
-      if (Item.ExampleCount < 1) or (Item.ExampleCount > MaximumMotifExamples) or
-         (Item.Weight <= 0) then Continue;
+      if (Item.Weight <= 0) then Continue;
       Best := -1;
       Compatible := True;
-      for E := 0 to Item.ExampleCount - 1 do
-        with Item.Examples[E] do
-        begin
-          if (SourceId <> Origin.SourceId) or (SampleRate <> Origin.SampleRate) then
+      if (Item.ExampleCount >= 1) and (Item.ExampleCount <= MaximumMotifExamples) then
+      begin
+        for E := 0 to Item.ExampleCount - 1 do
+          with Item.Examples[E] do
           begin
-            Compatible := False;
-            Break;
+            if (SourceId <> Origin.SourceId) or (SampleRate <> Origin.SampleRate) then
+            begin
+              Compatible := False;
+              Break;
+            end;
+            if (Backing.SplitFrame = 0) or not ValidMotifBacking(Item.Examples[E]) or
+               ((Backing.Known and 255) = 0) or ((Backing.Known shr 8) = 0) then Continue;
+            BackingVotes(AOptions.Grooves[First], Backing, 0, A);
+            BackingVotes(AOptions.Grooves[Second], Backing, 8, B);
+            { Count cross-bar combinations from one occurrence. Never
+              combine the best first half with a different second half. }
+            if A * B <= Best then Continue;
+            Best := A * B;
+            Row[K].Example := E;
+            Row[K].FirstMatches := A;
+            Row[K].SecondMatches := B;
           end;
-          if (Backing.SplitFrame = 0) or not ValidMotifBacking(Item.Examples[E]) or
-             ((Backing.Known and 255) = 0) or ((Backing.Known shr 8) = 0) then Continue;
-          BackingVotes(AOptions.Grooves[First], Backing, 0, A);
-          BackingVotes(AOptions.Grooves[Second], Backing, 8, B);
-          { Count cross-bar combinations from one occurrence. Never
-            combine the best first half with a different second half. }
-          if A * B <= Best then Continue;
-          Best := A * B;
-          Row[K].Example := E;
-          Row[K].FirstMatches := A;
-          Row[K].SecondMatches := B;
-        end;
-      if not Compatible or (Best < 0) then Continue;
+      end;
+      if not Compatible then Continue;
+      LPocketBonus := 0;
+      if LHasPocketCue then
+      begin
+        LHasContrast := MotifHasSecondBarContrast(Item);
+        if LHasContrast = LExpectContrast then
+          LPocketBonus := 6;
+      end;
+      if (Best < 0) and (not LHasPocketCue) then Continue;
+      if Best < 0 then Best := 0;
+      LScores[K] := Best + LPocketBonus;
       Row[K].BaseWeight := LSlotWeights[K];
       if (AIndex < Length(LThemes)) and (LThemes[AIndex][K].Weight > 0) then
         Row[K].BaseWeight := LThemes[AIndex][K].Weight;
       Inc(Mass, Row[K].BaseWeight - 1);
-      Inc(Weighted, (Row[K].BaseWeight - 1) * (1 + Best));
+      Inc(Weighted, (Row[K].BaseWeight - 1) * (1 + LScores[K]));
     end;
     if Weighted <= Mass then Exit;
     { Condition only this recording's share of this WFC domain. Keep
@@ -744,7 +878,7 @@ var
       with Row[K] do
         if BaseWeight > 0 then
         begin
-          Inc(Running, (BaseWeight - 1) * (1 + FirstMatches * SecondMatches));
+          Inc(Running, (BaseWeight - 1) * (1 + LScores[K]));
           Next := (Running * Mass + Weighted div 2) div Weighted;
           Weight := 1 + Integer(Next - Prev);
           Prev := Next;
@@ -1146,6 +1280,45 @@ begin
     LActiveMotifs[M] := 'm_' + IntToStr(M);
   end;
   GroupMotifSlots;
+  LHasSectionForm := AOptions.ProductionPlan.Enabled and AOptions.ProductionPlan.Solved and
+    (Length(AOptions.ProductionPlan.Bars) >= 12);
+  LThemeASlot := -1;
+  LContrastBSlot := -1;
+  if LMotifCount > 0 then
+  begin
+    if AOptions.Opening.Enabled then
+      LThemeASlot := AOptions.Opening.Head
+    else
+    begin
+      LBestW := -1;
+      for M := 0 to LMotifCount - 1 do
+        if LSlotWeights[M] > LBestW then
+        begin
+          LBestW := LSlotWeights[M];
+          LThemeASlot := M;
+        end;
+    end;
+    if LMotifCount >= 2 then
+    begin
+      { Choose a distinct contrasting motif for Contrast B sections, breaking
+        near-ties deterministically from Result.Seed so different seeds explore
+        contrasting source ideas while keeping LContrastBSlot <> LThemeASlot. }
+      LSecBestW := -1;
+      for M := 0 to LMotifCount - 1 do
+      begin
+        if M = LThemeASlot then Continue;
+        LMW := LSlotWeights[M] +
+          Integer(Mul32Wrap(Result.Seed xor Cardinal(M * 1664525 + 1013904223), 2654435761) mod 180);
+        if LMW > LSecBestW then
+        begin
+          LSecBestW := LMW;
+          LContrastBSlot := M;
+        end;
+      end;
+    end;
+  end;
+  Result.PrimaryHookSlot := LThemeASlot;
+  Result.ContrastHookSlot := LContrastBSlot;
   if AOptions.Opening.Enabled and ((AOptions.Opening.Head < 0) or
      (AOptions.Opening.Head >= LMotifCount)) then
     raise EArgumentException.Create('Opening motif is missing from the phrase graph');
@@ -1406,6 +1579,36 @@ begin
           end;
           LGraph.SetCellValueWeights(P, 0, 0, LCellW);
         end
+        else if (LAttempt < 4) and (LPinRole[P] = '') and LHasSectionForm and
+                PhraseIsHookReturn(P) and (not LHasDrop) then
+        begin
+          { Returning Theme A section after Contrast B/Break carries explicit
+            returning-hook variation (phr_learned_var / phr_motif_a_var). }
+          SetLength(LCellW, 2);
+          if LHasLearnedMotifs then
+          begin
+            LCellW[0] := MakeGraphValueWeight('phr_learned_var', Max(28, LWLearnedVar * 4));
+            LCellW[1] := MakeGraphValueWeight('phr_learned_motif', Max(10, LWLearned));
+          end
+          else
+          begin
+            LCellW[0] := MakeGraphValueWeight('phr_motif_a_var', Max(24, LWAVar * 4));
+            LCellW[1] := MakeGraphValueWeight('phr_motif_a', Max(10, LWA * 2));
+          end;
+          LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+        end
+        else if (LAttempt < 4) and (LPinRole[P] = '') and LHasSectionForm and
+                (PhraseSectionKind(P) = pskOutro) and (P = LPhraseCount - 1) and
+                (LPhraseCount >= 4) then
+        begin
+          SetLength(LCellW, 2);
+          LCellW[0] := MakeGraphValueWeight('phr_breath', Max(16, LWBreath * 3));
+          if LHasLearnedMotifs then
+            LCellW[1] := MakeGraphValueWeight('phr_learned_var', Max(8, LWLearnedVar))
+          else
+            LCellW[1] := MakeGraphValueWeight('phr_motif_a_var', Max(8, LWAVar));
+          LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+        end
         else if (LAttempt < 4) and (LPinRole[P] = '') and LHasFillBig then
         begin
           SetLength(LCellW, 2);
@@ -1537,24 +1740,64 @@ begin
           end
           else
           begin
-            case SlotGroup(P) of
-              1: LGraph.SetAllowedValues(P, 0, 0, LLinked);
-              2: LGraph.SetAllowedValues(P, 0, 0, LIndependent);
-            else
-              if LAttempt < 4 then LGraph.SetAllowedValues(P, 0, 0, LAllMotifs)
-              else LGraph.SetAllowedValues(P, 0, 0, LActiveMotifs);
-            end;
-            PrepareBacking(P);
-            SetLength(LCellW, 0);
-            for M := 0 to LMotifCount - 1 do
+            LSecKind := PhraseSectionKind(P);
+            if (LAttempt < 4) and LHasSectionForm and PhraseIsSectionEntry(P) and
+               (((LSecKind in [pskThemeA, pskThemeAVar]) and (LThemeASlot >= 0)) or
+                ((LSecKind = pskContrastB) and (LContrastBSlot >= 0))) then
             begin
-              LMW := LBacking[P][M].Weight;
-              if (LMW = 0) and (P < Length(LThemes)) then LMW := LThemes[P][M].Weight;
-              if (LMW <= 0) or (LMW = LSlotWeights[M]) then Continue;
-              SetLength(LCellW, Length(LCellW) + 1);
-              LCellW[High(LCellW)] := MakeGraphValueWeight(LActiveMotifs[M], LMW);
+              { Anchor section-entry phrase to the section's learned motif identity
+                via native WFC AC-3 propagation (preserving 'm_none' for tacet/breath)
+                so the preceding phrase never collides with the incoming section hook;
+                relaxes to weighted LAllMotifs on LAttempt >= 2 if needed. }
+              if LAttempt < 2 then
+              begin
+                if LSecKind in [pskThemeA, pskThemeAVar] then
+                  LGraph.SetAllowedValues(P, 0, 0, [LActiveMotifs[LThemeASlot], 'm_none'])
+                else
+                  LGraph.SetAllowedValues(P, 0, 0, [LActiveMotifs[LContrastBSlot], 'm_none']);
+              end
+              else
+                LGraph.SetAllowedValues(P, 0, 0, LAllMotifs);
+              PrepareBacking(P);
+              SetLength(LCellW, 0);
+              for M := 0 to LMotifCount - 1 do
+              begin
+                LMW := LBacking[P][M].Weight;
+                if (LMW = 0) and (P < Length(LThemes)) then LMW := LThemes[P][M].Weight;
+                if LMW <= 0 then LMW := LSlotWeights[M];
+                if (LSecKind in [pskThemeA, pskThemeAVar]) and (M = LThemeASlot) then
+                  LMW := Max(4000, LMW * 4)
+                else if (LSecKind = pskContrastB) and (M = LContrastBSlot) then
+                  LMW := Max(4000, LMW * 4)
+                else if (LSecKind = pskContrastB) and (M = LThemeASlot) then
+                  LMW := Max(1, LMW div 3);
+                if (LMW <= 0) or (LMW = LSlotWeights[M]) then Continue;
+                SetLength(LCellW, Length(LCellW) + 1);
+                LCellW[High(LCellW)] := MakeGraphValueWeight(LActiveMotifs[M], LMW);
+              end;
+              if Length(LCellW) > 0 then LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+            end
+            else
+            begin
+              case SlotGroup(P) of
+                1: LGraph.SetAllowedValues(P, 0, 0, LLinked);
+                2: LGraph.SetAllowedValues(P, 0, 0, LIndependent);
+              else
+                if LAttempt < 4 then LGraph.SetAllowedValues(P, 0, 0, LAllMotifs)
+                else LGraph.SetAllowedValues(P, 0, 0, LActiveMotifs);
+              end;
+              PrepareBacking(P);
+              SetLength(LCellW, 0);
+              for M := 0 to LMotifCount - 1 do
+              begin
+                LMW := LBacking[P][M].Weight;
+                if (LMW = 0) and (P < Length(LThemes)) then LMW := LThemes[P][M].Weight;
+                if (LMW <= 0) or (LMW = LSlotWeights[M]) then Continue;
+                SetLength(LCellW, Length(LCellW) + 1);
+                LCellW[High(LCellW)] := MakeGraphValueWeight(LActiveMotifs[M], LMW);
+              end;
+              if Length(LCellW) > 0 then LGraph.SetCellValueWeights(P, 0, 0, LCellW);
             end;
-            if Length(LCellW) > 0 then LGraph.SetCellValueWeights(P, 0, 0, LCellW);
           end;
         end;
       end;
@@ -1656,17 +1899,34 @@ begin
         LGraph.SetAllowedValues(P, 0, 0, LAllCads);
         if LAttempt < 4 then
         begin
+          LIsFinalPhrase := (P = LPhraseCount - 1);
+          LIsPenultPhrase := (LPhraseCount >= 3) and (P = LPhraseCount - 2);
+          LIsExitPhrase := PhraseIsSectionExit(P);
           if (P = 0) then
           begin
             SetLength(LCellW, 1);
             LCellW[0] := MakeGraphValueWeight('cad_anchor', 14);
             LGraph.SetCellValueWeights(P, 0, 0, LCellW);
           end
-          else if ((P mod 4) = 3) or (P = LPhraseCount - 1) then
+          else if LIsFinalPhrase and (LPhraseCount >= 3) then
+          begin
+            { Complete compositions resolve harmonically onto cad_anchor at the
+              ending instead of looping back via cad_turnaround! }
+            if (LAttempt < 2) and LHasSectionForm and (PhraseSectionKind(P) = pskOutro) then
+              LGraph.SetAllowedValues(P, 0, 0, ['cad_anchor'])
+            else
+            begin
+              SetLength(LCellW, 2);
+              LCellW[0] := MakeGraphValueWeight('cad_anchor', 28);
+              LCellW[1] := MakeGraphValueWeight('cad_move', 4);
+              LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+            end;
+          end
+          else if LIsPenultPhrase or LIsExitPhrase or ((P mod 4) = 3) then
           begin
             SetLength(LCellW, 2);
             LCellW[0] := MakeGraphValueWeight('cad_turnaround', 18);
-            LCellW[1] := MakeGraphValueWeight('cad_lift', 8);
+            LCellW[1] := MakeGraphValueWeight('cad_lift', 10);
             LGraph.SetCellValueWeights(P, 0, 0, LCellW);
           end;
         end;
@@ -1676,6 +1936,7 @@ begin
       LSolveOpts.MaxBacktracks := 320;
       if LGraph.TrySolve(LSolveOpts, LReport) then
       begin
+        LReturnOrd := 0;
         for P := 0 to LPhraseCount - 1 do
         begin
           B0 := P * 2;
@@ -1699,6 +1960,10 @@ begin
             Result.Phrases[P].BackingFirst := AOptions.ProductionPlan.Bars[B0].GroovePatternIndex;
             Result.Phrases[P].BackingSecond := AOptions.ProductionPlan.Bars[B1].GroovePatternIndex;
           end;
+          if AOptions.ProductionPlan.Enabled and (B0 < Length(AOptions.ProductionPlan.Bars)) then
+            Result.Phrases[P].SectionToken := AOptions.ProductionPlan.Bars[B0].SectionToken
+          else
+            Result.Phrases[P].SectionToken := '';
           Result.Phrases[P].ReturnWeight := LReturnW[P];
           Result.Phrases[P].ReturnSuggested := LReturnW[P] > 0;
           Result.Phrases[P].ReturnPinned := LReturnAt = P;
@@ -1708,6 +1973,28 @@ begin
             (Result.Phrases[P].Role in [prLearnedMotif, prLearnedVar]) and
             (Result.Phrases[P].MotifSlot = AOptions.Opening.Head) and
             (Result.Phrases[P].Density <> pcdTacet);
+          LIsReturnPhrase := (Result.Phrases[P].PlaysHook and (P > 0)) or
+            (LHasSectionForm and PhraseIsHookReturn(P) and
+             (Result.Phrases[P].Density <> pcdTacet) and
+             (((LThemeASlot >= 0) and (Result.Phrases[P].MotifSlot = LThemeASlot)) or
+              (Result.Phrases[P].Role in [prLearnedVar, prMotifAVar])));
+          Result.Phrases[P].IsHookReturn := LIsReturnPhrase;
+          Result.Phrases[P].VariationContourShift := 0;
+          Result.Phrases[P].VariationEndingDelta := 0;
+          Result.Phrases[P].VariationStep := -1;
+          if LIsReturnPhrase and (Result.Phrases[P].Role in [prLearnedVar, prMotifAVar]) and
+             (Result.Phrases[P].MotifSlot >= 0) and
+             (Result.Phrases[P].MotifSlot < Length(AOptions.LearnedMotifs.Motifs)) then
+          begin
+            Inc(LReturnOrd);
+            if TryBuildMotifVariationStep(AOptions.LearnedMotifs.Motifs[Result.Phrases[P].MotifSlot],
+              Result.Seed xor Cardinal(P * 7919), LReturnOrd, LVarShift, LVarDelta, LVarStep) then
+            begin
+              Result.Phrases[P].VariationContourShift := LVarShift;
+              Result.Phrases[P].VariationEndingDelta := LVarDelta;
+              Result.Phrases[P].VariationStep := LVarStep;
+            end;
+          end;
         end;
         LSolved := True;
         Break;

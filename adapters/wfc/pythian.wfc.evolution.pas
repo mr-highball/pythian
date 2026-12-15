@@ -24,6 +24,7 @@ uses
   pythian.wfc.layers,
   pythian.wfc.percussion,
   pythian.wfc.style.learner,
+  pythian.wfc.source.activity,
   pythian.wfc.production,
   pythian.wfc.phrase, pythian.wfc.hook,
   pythian.wfc.rhythm.lattice,
@@ -44,6 +45,18 @@ type
   end;
   TWfcEvolutionSlices = array of TWfcEvolutionSlice;
 
+  TWfcEvolutionFirstChange = record
+    Detected: Boolean;
+    Role: TSourceActivityRole;
+    CellIndex: Integer;
+    Frame: Int64;
+    BeforeState: TRoleEvidenceState;
+    AfterState: TRoleEvidenceState;
+    BeforePitch: Integer;
+    AfterPitch: Integer;
+    Reason: String;
+  end;
+
   TWfcEvolutionRoundReport = record
     RoundIndex: Integer;         // 1..10
     SliceCount: Integer;
@@ -55,6 +68,15 @@ type
     Graph2BarsChanged: Integer;
     Graph3PhrasesChanged: Integer;
     Graph4BarsChanged: Integer;
+    Graph1FallbackCount: Integer;
+    Graph1ContradictionCount: Integer;
+    Graph2ContradictionCount: Integer;
+    Graph3ContradictionCount: Integer;
+    Graph4ContradictionCount: Integer;
+    GrooveTransPreserved: Boolean;
+    BeforeActivity: TSourceActivityStage;
+    AfterActivity: TSourceActivityStage;
+    FirstChange: TWfcEvolutionFirstChange;
     Slices: TWfcEvolutionSlices;
   end;
   TWfcEvolutionRoundReports = array of TWfcEvolutionRoundReport;
@@ -70,6 +92,11 @@ type
     Graph2BarsMutated: Integer;
     Graph3PhrasesMutated: Integer;
     Graph4BarsMutated: Integer;
+    TotalGraph1Fallbacks: Integer;
+    TotalGraph2Contradictions: Integer;
+    TotalGraph3Contradictions: Integer;
+    TotalGraph4Contradictions: Integer;
+    BaselineActivity: TSourceActivityStage;
     ElapsedMs: Int64;
     Rounds: TWfcEvolutionRoundReports;
   end;
@@ -116,6 +143,7 @@ type
 
 function DefaultWfcEvolutionRequest: TWfcEvolutionRequest;
 function CopyWfcEvolutionReport(const AReport: TWfcEvolutionReport): TWfcEvolutionReport;
+function DetectFirstActivityTimelineChange(const ABefore, AAfter: TSourceActivityStage): TWfcEvolutionFirstChange;
 
 { Computes the deterministic alternating-phase multi-scale slice intervals for
   evolution round ARoundIndex (1..10) over ATotalCells cells:
@@ -215,11 +243,17 @@ var
   I: Integer;
 begin
   Result := AReport;
+  Result.BaselineActivity.MissingFields := Copy(AReport.BaselineActivity.MissingFields);
+  Result.BaselineActivity.Timeline := Copy(AReport.BaselineActivity.Timeline);
   SetLength(Result.Rounds, Length(AReport.Rounds));
   for I := 0 to High(AReport.Rounds) do
   begin
     Result.Rounds[I] := AReport.Rounds[I];
     Result.Rounds[I].Slices := Copy(AReport.Rounds[I].Slices);
+    Result.Rounds[I].BeforeActivity.MissingFields := Copy(AReport.Rounds[I].BeforeActivity.MissingFields);
+    Result.Rounds[I].BeforeActivity.Timeline := Copy(AReport.Rounds[I].BeforeActivity.Timeline);
+    Result.Rounds[I].AfterActivity.MissingFields := Copy(AReport.Rounds[I].AfterActivity.MissingFields);
+    Result.Rounds[I].AfterActivity.Timeline := Copy(AReport.Rounds[I].AfterActivity.Timeline);
   end;
 end;
 
@@ -649,6 +683,115 @@ begin
   Result := False;
 end;
 
+function DetectFirstActivityTimelineChange(const ABefore, AAfter: TSourceActivityStage): TWfcEvolutionFirstChange;
+var
+  LMinLen, I, LBp, LAp, LBv, LAv: Integer;
+  LBeforeOnset, LAfterOnset, LBeforeDur, LAfterDur: Int64;
+  R, LLenRole: TSourceActivityRole;
+begin
+  Result := Default(TWfcEvolutionFirstChange);
+  Result.CellIndex := -1;
+  Result.BeforePitch := -1;
+  Result.AfterPitch := -1;
+  if (not ABefore.Available) or (not AAfter.Available) then Exit;
+  LMinLen := Min(Length(ABefore.Timeline), Length(AAfter.Timeline));
+  for I := 0 to LMinLen - 1 do
+    for R := Low(TSourceActivityRole) to High(TSourceActivityRole) do
+    begin
+      if Ord(R) <= 2 then
+      begin
+        LBp := ABefore.Timeline[I].Pitches[Ord(R)];
+        LAp := AAfter.Timeline[I].Pitches[Ord(R)];
+      end
+      else
+      begin
+        LBp := -1;
+        LAp := -1;
+      end;
+      LBv := ABefore.Timeline[I].Velocities[R];
+      LAv := AAfter.Timeline[I].Velocities[R];
+      LBeforeOnset := ABefore.Timeline[I].StartFrame + ABefore.Timeline[I].OnsetOffsets[R];
+      LAfterOnset := AAfter.Timeline[I].StartFrame + AAfter.Timeline[I].OnsetOffsets[R];
+      if ABefore.Timeline[I].GateFrames[R] > 0 then
+        LBeforeDur := ABefore.Timeline[I].GateFrames[R]
+      else
+        LBeforeDur := Max(Int64(0), ABefore.Timeline[I].EndFrame - ABefore.Timeline[I].StartFrame);
+      if AAfter.Timeline[I].GateFrames[R] > 0 then
+        LAfterDur := AAfter.Timeline[I].GateFrames[R]
+      else
+        LAfterDur := Max(Int64(0), AAfter.Timeline[I].EndFrame - AAfter.Timeline[I].StartFrame);
+
+      if (ABefore.Timeline[I].States[R] <> AAfter.Timeline[I].States[R]) or
+         (LBp <> LAp) or
+         (LBeforeOnset <> LAfterOnset) or
+         (LBeforeDur <> LAfterDur) or
+         (LBv <> LAv) then
+      begin
+        Result.Detected := True;
+        Result.Role := R;
+        Result.CellIndex := I;
+        Result.Frame := LAfterOnset;
+        Result.BeforeState := ABefore.Timeline[I].States[R];
+        Result.AfterState := AAfter.Timeline[I].States[R];
+        Result.BeforePitch := LBp;
+        Result.AfterPitch := LAp;
+        if Result.BeforeState <> Result.AfterState then
+          Result.Reason := 'state_shifted:' + RoleEvidenceStateKey(Result.BeforeState) +
+            '->' + RoleEvidenceStateKey(Result.AfterState)
+        else if LBp <> LAp then
+          Result.Reason := Format('pitch_shifted:%d->%d', [Result.BeforePitch, Result.AfterPitch])
+        else if LBeforeOnset <> LAfterOnset then
+          Result.Reason := Format('timing_shifted:%d->%d(delta=%d)',
+            [LBeforeOnset, LAfterOnset, LAfterOnset - LBeforeOnset])
+        else if LBeforeDur <> LAfterDur then
+          Result.Reason := Format('duration_shifted:%d->%d(delta=%d)',
+            [LBeforeDur, LAfterDur, LAfterDur - LBeforeDur])
+        else
+          Result.Reason := Format('velocity_shifted:%d->%d(delta=%d)', [LBv, LAv, LAv - LBv]);
+        Exit;
+      end;
+    end;
+
+  if Length(ABefore.Timeline) <> Length(AAfter.Timeline) then
+  begin
+    Result.Detected := True;
+    Result.CellIndex := LMinLen;
+    LLenRole := sarBass;
+    if Length(AAfter.Timeline) > Length(ABefore.Timeline) then
+    begin
+      Result.Frame := AAfter.Timeline[LMinLen].StartFrame;
+      for R := Low(TSourceActivityRole) to High(TSourceActivityRole) do
+        if AAfter.Timeline[LMinLen].States[R] in [resMeasuredAttack, resMeasuredHold, resWeakUncertain] then
+        begin
+          LLenRole := R;
+          Break;
+        end;
+      Result.Role := LLenRole;
+      Result.BeforeState := resUnknownMissing;
+      Result.AfterState := AAfter.Timeline[LMinLen].States[LLenRole];
+      if Ord(LLenRole) <= 2 then Result.AfterPitch := AAfter.Timeline[LMinLen].Pitches[Ord(LLenRole)];
+      Result.Reason := Format('timeline_extended:%d->%d',
+        [Length(ABefore.Timeline), Length(AAfter.Timeline)]);
+    end
+    else
+    begin
+      Result.Frame := ABefore.Timeline[LMinLen].StartFrame;
+      for R := Low(TSourceActivityRole) to High(TSourceActivityRole) do
+        if ABefore.Timeline[LMinLen].States[R] in [resMeasuredAttack, resMeasuredHold, resWeakUncertain] then
+        begin
+          LLenRole := R;
+          Break;
+        end;
+      Result.Role := LLenRole;
+      Result.BeforeState := ABefore.Timeline[LMinLen].States[LLenRole];
+      Result.AfterState := resUnknownMissing;
+      if Ord(LLenRole) <= 2 then Result.BeforePitch := ABefore.Timeline[LMinLen].Pitches[Ord(LLenRole)];
+      Result.Reason := Format('timeline_truncated:%d->%d',
+        [Length(ABefore.Timeline), Length(AAfter.Timeline)]);
+    end;
+  end;
+end;
+
 procedure RunWfcMultiGraphEvolution(const AReq: TWfcEvolutionRequest;
   var AChunks: TMusicDecisionChunks;
   var AProductionPlan: TProductionPlan;
@@ -679,8 +822,10 @@ var
   { Graph 1 bidirectional hole inpainting locals }
   LWinStart, LChunkEnd, LChangedHere: Integer;
   LBatchLimit, LBatchFirst, LBatchLast, LBatchStart, LBatchEnd, LSliceIdx: Integer;
-  LPinFromCell, LOutSlices: Integer;
+  LPinFromCell, LOpeningEndCell, LOutSlices, LMaskedInPhr: Integer;
   LChapterEndFrame: Int64;
+  LOrigProdSeed, LOrigPhrSeed: TGraphSeed;
+  LUsedFallback, LIsOpeningBar, LIsBreathingBar, LPreserveMacro: Boolean;
   { Graph 4 2D 8x4 rhythm lattice locals }
   LRReq: TRhythmBarRequest;
   LRSol: TRhythmBarSolution;
@@ -688,9 +833,19 @@ var
   LDrumBase, LCellIdx, D: Integer;
   LGlobalBar: Int64;
 
+  function SnapshotFlatActivity(const ADetails: String): TSourceActivityStage;
+  var
+    LView: TMusicDecisionChunks;
+  begin
+    LView := RebuildChunks(LFlat);
+    Result := AnalyzeDecisionChunksActivity(LView, saskLogicalJournal, 0,
+      saoRecordedRuntime, True);
+    Result.Details := ADetails;
+  end;
+
   function TrySolveMaskedWindow(const ARoundIdx, AStart, AEnd, AItemTag: Integer;
     const AUseMask: Boolean; const AMaxAttempts: Integer;
-    out AChanged: Integer): Boolean;
+    out AChanged: Integer; out AUsedFallback: Boolean): Boolean;
   var
     LWLen, LAtt, LIdx: Integer;
     LSubBefore, LSubAfter, LPrevCellChunk, LNextCellChunk: TMusicDecisionChunk;
@@ -700,6 +855,7 @@ var
   begin
     Result := False;
     AChanged := 0;
+    AUsedFallback := False;
     LWLen := AEnd - AStart + 1;
     if LWLen < 1 then Exit;
     LSubBefore := ExtractSubChunk(LFlat, AStart, LWLen);
@@ -770,6 +926,7 @@ var
           nil, AReq.Policies, AReq.TicksPerQuarter, AReq.StepTicks) then
         begin
           AChanged := ApplySubChunkBack(LFlat, AStart, LSubAfter);
+          AUsedFallback := LAtt > 0;
           Exit(True);
         end;
       except
@@ -790,6 +947,7 @@ begin
   AReport.Enabled := True;
   AReport.StepsRequested := LSteps;
   AReport.TotalCells := LFlat.TotalCells;
+  AReport.BaselineActivity := SnapshotFlatActivity('pre_evolution_primary_wfc');
   SetLength(AReport.Rounds, LSteps);
 
   LTotalStates := CountTotalModelStates(AReq);
@@ -798,6 +956,9 @@ begin
   LBarCount := Length(AProductionPlan.Bars);
   LPhrCount := Length(APhrasePlan.Phrases);
   LDrumBase := Length(AReq.RoleNames);
+  LOpeningEndCell := 0;
+  if AReq.Opening.Enabled and (AReq.Opening.Status = gnsSolved) and (AReq.Opening.PhraseEnd > 0) then
+    LOpeningEndCell := Min(LFlat.TotalCells, AReq.Opening.PhraseEnd);
 
   LPinFromCell := LFlat.TotalCells;
   if AReq.PinFinalCell then
@@ -829,15 +990,18 @@ begin
     ReportWork(AProgress, 'instrumental_evolve', wuItems, K - 1, LSteps);
     LRndRep := Default(TWfcEvolutionRoundReport);
     LRndRep.RoundIndex := K;
+    LRndRep.BeforeActivity := SnapshotFlatActivity(Format('before_round_%d', [K]));
+    LRndRep.GrooveTransPreserved := AProductionPlan.UsedGrooveTransitions;
 
     LSlices := ComputeEvolutionRoundSlices(LFlat.TotalCells, K, LPrevMask, LTargetW);
-    if AReq.PinFinalCell then
+    if AReq.PinFinalCell or (LOpeningEndCell > 0) then
     begin
       LOutSlices := 0;
       for I := 0 to High(LSlices) do
       begin
-        if LSlices[I].StartCell >= LPinFromCell then Continue;
-        if LSlices[I].EndCell >= LPinFromCell then
+        if (LOpeningEndCell > 0) and (LSlices[I].StartCell < LOpeningEndCell) then
+          LSlices[I].StartCell := LOpeningEndCell;
+        if AReq.PinFinalCell and (LSlices[I].EndCell >= LPinFromCell) then
           LSlices[I].EndCell := LPinFromCell - 1;
         if LSlices[I].EndCell >= LSlices[I].StartCell then
         begin
@@ -884,9 +1048,16 @@ begin
         // to the Graph 1 cell FrameCounts and dynamic FX bar boundaries!
         LProdPins[LPinIdx].FeelToken := AProductionPlan.Bars[B].FeelToken;
 
-        if LMaskedInBar < 4 then
+        LIsOpeningBar := (LOpeningEndCell > 0) and (B * 8 < LOpeningEndCell);
+        LIsBreathingBar := (AProductionPlan.Bars[B].DrumPhrase = dprSparse) or
+          (AProductionPlan.Bars[B].DrumDensityPercent = 0);
+        LPreserveMacro := (LSteps = 1) or ((K >= 4) and (LTargetW < 32)) or
+          (AProductionPlan.Bars[B].Arc = pakDrop);
+
+        if LIsOpeningBar or (LMaskedInBar < 6) or LIsBreathingBar then
         begin
-          // Untouched anchor bar: pin all 11 passes as rigid left/right WFC walls
+          // Untouched anchor, locked opening, or breathing/tacet bar: pin all passes
+          // so evolution preserves negative space and locked framing cleanly.
           LProdPins[LPinIdx].ArcToken := AProductionPlan.Bars[B].ArcToken;
           LProdPins[LPinIdx].TextureToken := AProductionPlan.Bars[B].TextureToken;
           LProdPins[LPinIdx].FxToken := AProductionPlan.Bars[B].FxSpaceToken;
@@ -897,12 +1068,25 @@ begin
           LProdPins[LPinIdx].HarmInstId := AProductionPlan.Bars[B].HarmInstId;
           LProdPins[LPinIdx].LeadInstId := AProductionPlan.Bars[B].LeadInstId;
           LProdPins[LPinIdx].PercToken := AProductionPlan.Bars[B].PercToken;
+          if HasOperatorBarPin(AReq.OperatorProductionPins, B, LOpBarPin) then
+          begin
+            if LOpBarPin.ArcToken <> '' then LProdPins[LPinIdx].ArcToken := LOpBarPin.ArcToken;
+            if LOpBarPin.TextureToken <> '' then LProdPins[LPinIdx].TextureToken := LOpBarPin.TextureToken;
+            if LOpBarPin.FxToken <> '' then LProdPins[LPinIdx].FxToken := LOpBarPin.FxToken;
+            if LOpBarPin.DrumPhraseToken <> '' then LProdPins[LPinIdx].DrumPhraseToken := LOpBarPin.DrumPhraseToken;
+            if LOpBarPin.GroovePatternToken <> '' then LProdPins[LPinIdx].GroovePatternToken := LOpBarPin.GroovePatternToken;
+            if LOpBarPin.VoicingToken <> '' then LProdPins[LPinIdx].VoicingToken := LOpBarPin.VoicingToken;
+            if LOpBarPin.BassInstId <> '' then LProdPins[LPinIdx].BassInstId := LOpBarPin.BassInstId;
+            if LOpBarPin.HarmInstId <> '' then LProdPins[LPinIdx].HarmInstId := LOpBarPin.HarmInstId;
+            if LOpBarPin.LeadInstId <> '' then LProdPins[LPinIdx].LeadInstId := LOpBarPin.LeadInstId;
+            if LOpBarPin.PercToken <> '' then LProdPins[LPinIdx].PercToken := LOpBarPin.PercToken;
+          end;
         end
-        else if (K >= 4) and (LTargetW < 32) then
+        else if LPreserveMacro then
         begin
-          // Fine-scale refinement rounds (sub-4-bar micro-holes): lock macro section
-          // identity (arc, texture, FX space, voicing & orchestration) so late evolution
-          // polishes drum phrases, lead phrasing & notes without fragmenting sections!
+          // Single-step or fine-scale refinement: lock macro section identity
+          // (arc, texture, FX space, voicing & orchestration) so evolution refines
+          // drum phrases, groove pockets & phrasing without destabilizing macro feel.
           LProdPins[LPinIdx].ArcToken := AProductionPlan.Bars[B].ArcToken;
           LProdPins[LPinIdx].TextureToken := AProductionPlan.Bars[B].TextureToken;
           LProdPins[LPinIdx].FxToken := AProductionPlan.Bars[B].FxSpaceToken;
@@ -933,6 +1117,7 @@ begin
         end;
       end;
 
+      LOrigProdSeed := AProductionPlan.Seed;
       if AReq.OrchestrationConfig.Enabled then
         LNewProd := SolveWfcProductionPlan(LBarCount, AReq.AcousticProfile,
           Cardinal(DeriveEvolutionSeed(AReq.BaseSeed, K, 0, 2)),
@@ -941,7 +1126,15 @@ begin
         LNewProd := SolveWfcProductionPlan(LBarCount, AReq.AcousticProfile,
           Cardinal(DeriveEvolutionSeed(AReq.BaseSeed, K, 0, 2)),
           LProdPins, AReq.LearnedProduction);
-      if LNewProd.Solved and (Length(LNewProd.Bars) = LBarCount) then
+      if (not LNewProd.Solved) or (Length(LNewProd.Bars) <> LBarCount) or
+         (AProductionPlan.UsedGrooveTransitions and LNewProd.GrooveTransRelaxed) then
+      begin
+        // Honest contradiction accounting: never silently downgrade valid observed
+        // two-bar groove transitions into a relaxed fallback during evolution.
+        Inc(LRndRep.Graph2ContradictionCount);
+        LRndRep.GrooveTransPreserved := AProductionPlan.UsedGrooveTransitions;
+      end
+      else
       begin
         for B := 0 to LBarCount - 1 do
         begin
@@ -955,31 +1148,36 @@ begin
           if ProductionBarDiffers(AProductionPlan.Bars[B], LNewProd.Bars[B]) then
             Inc(LRndRep.Graph2BarsChanged);
         end;
+        LNewProd.Seed := LOrigProdSeed;
         LNewProd.MinTempoScale := AProductionPlan.MinTempoScale;
         LNewProd.MaxTempoScale := AProductionPlan.MaxTempoScale;
         LNewProd.HasTempoVariation := AProductionPlan.HasTempoVariation;
         AProductionPlan := LNewProd;
+        LRndRep.GrooveTransPreserved := AProductionPlan.UsedGrooveTransitions;
       end;
 
       { Evolve Linked Graph 3 (3-pass multi-resolution phrase WFC) conditioned on evolved Graph 2 }
       if APhrasePlan.Solved and (LPhrCount > 0) then
       begin
+        LOrigPhrSeed := APhrasePlan.Seed;
         LPhrPins := nil;
         for I := 0 to LPhrCount - 1 do
         begin
           LBarStart := APhrasePlan.Phrases[I].StartBar;
           LBarEnd := APhrasePlan.Phrases[I].EndBar;
-          LPhrTouched := False;
+          LMaskedInPhr := 0;
           for B := LBarStart to LBarEnd do
             for S := 0 to 7 do
             begin
               LCellIdx := B * 8 + S;
               if (LCellIdx < LFlat.TotalCells) and LCurMask[LCellIdx] then
-              begin
-                LPhrTouched := True;
-                Break;
-              end;
+                Inc(LMaskedInPhr);
             end;
+          LPhrTouched := (LMaskedInPhr >= 8) and
+            ((LOpeningEndCell <= 0) or (LBarStart * 8 >= LOpeningEndCell)) and
+            ((not ((APhrasePlan.Phrases[I].Density = pcdTacet) or
+                   (APhrasePlan.Phrases[I].Role = prBreath))) or
+             (LMaskedInPhr >= 12));
           if not LPhrTouched then
           begin
             LPinIdx := Length(LPhrPins);
@@ -999,9 +1197,11 @@ begin
           Cardinal(DeriveEvolutionSeed(AReq.BaseSeed, K, 0, 3)),
           AReq.AcousticProfile, AProductionPlan);
         LPhrOpts.LearnedMotifs := CopyLearnedMotifBank(AReq.LearnedMotifs);
+        LPhrOpts.TotalCells := LFlat.TotalCells;
         if AReq.MatchPhraseBacking and AReq.RhythmTemplate.HasLearnedGroove then
         begin
           LPhrOpts.Grooves := AReq.LearnedProduction.DrumPatterns;
+          LPhrOpts.TwoBarPockets := AReq.LearnedProduction.TwoBarPockets;
           LPhrOpts.CompleteBackingCells := LFlat.TotalCells;
           if AReq.CompleteBackingCells > 0 then
             LPhrOpts.CompleteBackingCells := Min(Int64(LFlat.TotalCells), AReq.CompleteBackingCells);
@@ -1017,15 +1217,24 @@ begin
               LPhrOpts.HasVocalTrack := True;
               Break;
             end;
-        LNewPhr := SolvePhrasePlan(LPhrOpts);
+        LNewPhr := Default(TPhrasePlan);
+        try
+          LNewPhr := SolvePhrasePlan(LPhrOpts);
+        except
+          on E: EArgumentException do
+            LNewPhr.Solved := False;
+        end;
         if LNewPhr.Solved and (Length(LNewPhr.Phrases) = LPhrCount) then
         begin
           for I := 0 to LPhrCount - 1 do
             if (APhrasePlan.Phrases[I].Role <> LNewPhr.Phrases[I].Role) or
                (APhrasePlan.Phrases[I].Density <> LNewPhr.Phrases[I].Density) then
               Inc(LRndRep.Graph3PhrasesChanged);
+          LNewPhr.Seed := LOrigPhrSeed;
           APhrasePlan := LNewPhr;
-        end;
+        end
+        else
+          Inc(LRndRep.Graph3ContradictionCount);
       end;
     end;
 
@@ -1052,10 +1261,12 @@ begin
 
       if (LBatchLast > LBatchFirst) and
          TrySolveMaskedWindow(K, LBatchStart, LBatchEnd, LBatchFirst * 13 + LBatchStart,
-           True, 1, LChangedHere) then
+           True, 1, LChangedHere, LUsedFallback) then
       begin
         Inc(LRndRep.ChangedCells, LChangedHere);
         Inc(LRndRep.HolesSolved, LBatchLast - LBatchFirst + 1);
+        if LUsedFallback then
+          Inc(LRndRep.Graph1FallbackCount, LBatchLast - LBatchFirst + 1);
       end
       else
       begin
@@ -1066,13 +1277,18 @@ begin
           begin
             LChunkEnd := Min(LSlices[LSliceIdx].EndCell, LWinStart + LMaxHoleCells - 1);
             if TrySolveMaskedWindow(K, LWinStart, LChunkEnd, LSliceIdx * 13 + LWinStart,
-                 False, 2, LChangedHere) then
+                 False, 2, LChangedHere, LUsedFallback) then
             begin
               Inc(LRndRep.ChangedCells, LChangedHere);
               Inc(LRndRep.HolesSolved);
+              if LUsedFallback then
+                Inc(LRndRep.Graph1FallbackCount);
             end
             else
+            begin
               Inc(LRndRep.HolesPreserved);
+              Inc(LRndRep.Graph1ContradictionCount);
+            end;
             LWinStart := LChunkEnd + 1;
           end;
         end;
@@ -1140,13 +1356,17 @@ begin
           if RhythmBarDiffers(ARhythmBars[B], LRSol) then
             Inc(LRndRep.Graph4BarsChanged);
           ARhythmBars[B] := LRSol;
-        end;
+        end
+        else
+          Inc(LRndRep.Graph4ContradictionCount);
       end;
     end;
 
     // Rotate mask for opposing-region computation on Round K+1
     for I := 0 to LFlat.TotalCells - 1 do LPrevMask[I] := LCurMask[I];
 
+    LRndRep.AfterActivity := SnapshotFlatActivity(Format('after_round_%d', [K]));
+    LRndRep.FirstChange := DetectFirstActivityTimelineChange(LRndRep.BeforeActivity, LRndRep.AfterActivity);
     AReport.Rounds[K - 1] := LRndRep;
     Inc(AReport.StepsCompleted);
     Inc(AReport.TotalCellsMutated, LRndRep.ChangedCells);
@@ -1155,6 +1375,10 @@ begin
     Inc(AReport.Graph2BarsMutated, LRndRep.Graph2BarsChanged);
     Inc(AReport.Graph3PhrasesMutated, LRndRep.Graph3PhrasesChanged);
     Inc(AReport.Graph4BarsMutated, LRndRep.Graph4BarsChanged);
+    Inc(AReport.TotalGraph1Fallbacks, LRndRep.Graph1FallbackCount);
+    Inc(AReport.TotalGraph2Contradictions, LRndRep.Graph2ContradictionCount);
+    Inc(AReport.TotalGraph3Contradictions, LRndRep.Graph3ContradictionCount);
+    Inc(AReport.TotalGraph4Contradictions, LRndRep.Graph4ContradictionCount);
   end;
 
   AChunks := RebuildChunks(LFlat);

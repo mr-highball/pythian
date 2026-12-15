@@ -121,6 +121,7 @@ type
       const ADurSec, ASeed: Integer; const AArgs: TJSONObject): TJSONObject;
     function ToolGenerateFromStyle(const AArgs: TJSONObject): TJSONObject;
     function ToolBlendStyles(const AArgs: TJSONObject): TJSONObject;
+    function ToolStyleInspect(const AArgs: TJSONObject): TJSONObject;
     function ToolBatchGenerate(const AArgs: TJSONObject): TJSONObject;
     function SubmitReperformOne(const AParentId: String; const AVariant: TJSONObject;
       const AParentXRayCache: TJSONObject = nil): TJSONObject;
@@ -134,6 +135,8 @@ type
     function ToolInpaint(const AArgs: TJSONObject): TJSONObject;
     function ToolRevert(const AArgs: TJSONObject): TJSONObject;
     function ToolInpaintCompare(const AArgs: TJSONObject): TJSONObject;
+    function ToolWfcGraphInspect(const AArgs: TJSONObject): TJSONObject;
+    function ToolWfcEdit(const AArgs: TJSONObject): TJSONObject;
 
     function ToolMastersList(const AArgs: TJSONObject): TJSONObject;
     function BuildMasterPayload(const AJobId: String; const AArgs: TJSONObject): TJSONObject;
@@ -1776,6 +1779,23 @@ begin
     end;
     Result.Add('production_graph', LOutProvs);
   end;
+  if (AX.Find('composition_sections') <> nil) and (AX.Find('composition_sections').JSONType = jtArray) then
+    Result.Add('composition_sections', AX.Arrays['composition_sections'].Clone);
+  if (AX.Find('hook_kinship') <> nil) and (AX.Find('hook_kinship').JSONType = jtObject) then
+  begin
+    LPhr := AX.Objects['hook_kinship'];
+    LOutProvs := TJSONObject.Create;
+    LOutProvs.Add('source_motif_count', LPhr.Get('source_motif_count', 0));
+    LOutProvs.Add('generated_phrase_count', LPhr.Get('generated_phrase_count', 0));
+    LOutProvs.Add('best_kinship_01', LPhr.Get('best_kinship_01', 0.0));
+    LOutProvs.Add('mean_kinship_01', LPhr.Get('mean_kinship_01', 0.0));
+    LOutProvs.Add('shared_motion_count', LPhr.Get('shared_motion_count', 0));
+    LOutProvs.Add('exact_copy_count', LPhr.Get('exact_copy_count', 0));
+    LOutProvs.Add('exact_copy_flagged', LPhr.Get('exact_copy_flagged', False));
+    Result.Add('hook_kinship', LOutProvs);
+  end;
+  if (AX.Find('hook_return_constraints') <> nil) and (AX.Find('hook_return_constraints').JSONType = jtArray) then
+    Result.Add('hook_return_constraints', AX.Arrays['hook_return_constraints'].Clone);
   if (AX.Find('phrase_graph') <> nil) and (AX.Find('phrase_graph').JSONType = jtObject) then
   begin
     LPhr := AX.Objects['phrase_graph'];
@@ -1865,6 +1885,8 @@ begin
   Result.Add('remaining_depth', Max(0, LMaxDepth - LDepth));
   if AH.Find('commits') <> nil then Result.Add('commits', AH.Find('commits').Clone);
   if AH.Find('branches') <> nil then Result.Add('branches', AH.Find('branches').Clone);
+  if (AH.Find('composition_sections') <> nil) and (AH.Find('composition_sections').JSONType = jtArray) then
+    Result.Add('composition_sections', AH.Arrays['composition_sections'].Clone);
   { [v54-OBS-03] Omit verbose per-bar bars[] map by default in compact mode
     (~68 KB -> ~2.5 KB on 10-minute tracks) unless include_bars=true is passed. }
   if AIncludeBars and (AH.Find('bars') <> nil) then
@@ -3001,6 +3023,7 @@ var
   LBlend, LEnq, LWait, LSummary: TJSONObject;
   LProvs, LParts: TJSONArray;
   LIds: TStringList;
+  LHasDims: Boolean;
 begin
   LLeftId := Trim(JsonStr(AArgs, 'left_style_id', ''));
   LRightId := Trim(JsonStr(AArgs, 'right_style_id', ''));
@@ -3013,25 +3036,43 @@ begin
   if LSeed <= 0 then LSeed := RandomSeed;
   LAlbumId := Trim(JsonStr(AArgs, 'album_id', ''));
 
-  LProvs := TJSONArray.Create;
-  for I := 0 to 8 do
-    LProvs.Add(TJSONObject.Create(['left_weight', LLeftW, 'right_weight', LRightW, 'control_parent', LSoundP]));
-  LParts := TJSONArray.Create;
-  for I := 0 to 5 do
-    LParts.Add(TJSONObject.Create(['instrument_parent', LSoundP, 'effects_parent', LSoundP, 'expression_parent', LSoundP]));
+  LHasDims := (AArgs.Find('dimensions') <> nil) and (AArgs.Find('dimensions').JSONType = jtObject);
+  if LHasDims then
+  begin
+    LBlend := TJSONObject.Create([
+      'format', 'pythian.studio.blend.v1',
+      'right_style_id', LRightId,
+      'tempo_mode', JsonStr(AArgs, 'tempo_mode', 'weighted'),
+      'context', 0
+    ]);
+    LBlend.Add('dimensions', AArgs.Objects['dimensions'].Clone);
+    if (AArgs.Find('constraints') <> nil) and (AArgs.Find('constraints').JSONType = jtArray) then
+      LBlend.Add('constraints', AArgs.Arrays['constraints'].Clone);
+  end
+  else
+  begin
+    LProvs := TJSONArray.Create;
+    for I := 0 to 8 do
+      LProvs.Add(TJSONObject.Create(['left_weight', LLeftW, 'right_weight', LRightW, 'control_parent', LSoundP]));
+    LParts := TJSONArray.Create;
+    for I := 0 to 5 do
+      LParts.Add(TJSONObject.Create(['instrument_parent', LSoundP, 'effects_parent', LSoundP, 'expression_parent', LSoundP]));
 
-  LBlend := TJSONObject.Create([
-    'format', 'pythian.studio.blend.v1',
-    'right_style_id', LRightId,
-    'base_parent', LSoundP,
-    'tempo_mode', JsonStr(AArgs, 'tempo_mode', 'weighted'),
-    'master_parent', LSoundP,
-    'form_parent', LSoundP,
-    'context', 0,
-    'union_pitch_ranges', True,
-    'providers', LProvs,
-    'parts', LParts
-  ]);
+    LBlend := TJSONObject.Create([
+      'format', 'pythian.studio.blend.v1',
+      'right_style_id', LRightId,
+      'base_parent', LSoundP,
+      'tempo_mode', JsonStr(AArgs, 'tempo_mode', 'weighted'),
+      'master_parent', LSoundP,
+      'form_parent', LSoundP,
+      'context', 0,
+      'union_pitch_ranges', True,
+      'providers', LProvs,
+      'parts', LParts
+    ]);
+    if (AArgs.Find('constraints') <> nil) and (AArgs.Find('constraints').JSONType = jtArray) then
+      LBlend.Add('constraints', AArgs.Arrays['constraints'].Clone);
+  end;
   try
     LEnq := SubmitStyleGenOne(LLeftId, LBlend, LDurSec, LSeed, AArgs);
   finally
@@ -3059,6 +3100,120 @@ begin
     LSummary := TJSONObject.Create(['job_id', LJobId, 'queued', True]);
     Result := MaybeGateOutputForCollab('generate', 'Queued style blend ' + LJobId,
       LSummary, LEnq, JsonBool(AArgs, 'wait_for_review', False));
+  end;
+end;
+
+function TStudioMcpEngine.ToolStyleInspect(const AArgs: TJSONObject): TJSONObject;
+var
+  LStyleId: String;
+begin
+  LStyleId := Trim(JsonStr(AArgs, 'style_id', ''));
+  Need(LStyleId <> '', 'style_id is required');
+  Result := FClient.GetJson('/api/studio/style-inspect?id=' + UrlEncodeParam(LStyleId));
+end;
+
+function TStudioMcpEngine.ToolWfcGraphInspect(const AArgs: TJSONObject): TJSONObject;
+var
+  LJobId, LRole, LPassId, LPath: String;
+  LBar, LCell: Integer;
+begin
+  LJobId := Trim(JsonStr(AArgs, 'job_id', ''));
+  Need(LJobId <> '', 'job_id is required');
+  LBar := JsonInt(AArgs, 'bar', -1);
+  LCell := JsonInt(AArgs, 'cell', -1);
+  LRole := Trim(JsonStr(AArgs, 'role', 'lead'));
+  LPassId := Trim(JsonStr(AArgs, 'pass_id', ''));
+  LPath := '/api/studio/wfc-graph?job=' + UrlEncodeParam(LJobId) +
+    '&role=' + UrlEncodeParam(LRole);
+  if LBar >= 0 then LPath := LPath + '&bar=' + IntToStr(LBar);
+  if LCell >= 0 then LPath := LPath + '&cell=' + IntToStr(LCell);
+  if LPassId <> '' then LPath := LPath + '&pass=' + UrlEncodeParam(LPassId);
+  Result := FClient.GetJson(LPath);
+end;
+
+function TStudioMcpEngine.ToolWfcEdit(const AArgs: TJSONObject): TJSONObject;
+var
+  LParentId, LJobId, LScriptStr, LLabel: String;
+  LReq, LEval, LEnq, LWait, LSummary: TJSONObject;
+  LSeed: Integer;
+  LEvalOnly: Boolean;
+  LIds: TStringList;
+begin
+  LParentId := Trim(JsonStr(AArgs, 'parent_job_id', ''));
+  Need(LParentId <> '', 'parent_job_id is required');
+  LScriptStr := Trim(JsonStr(AArgs, 'wfc_script', ''));
+  Need((LScriptStr <> '') or ((AArgs.Find('wfc_directives') <> nil) and (AArgs.Find('wfc_directives').JSONType = jtArray)),
+    'Supply wfc_script or wfc_directives');
+  LSeed := JsonInt(AArgs, 'seed', 0);
+  LLabel := Trim(JsonStr(AArgs, 'label', ''));
+  LEvalOnly := JsonBool(AArgs, 'evaluate_only', False);
+
+  LReq := TJSONObject.Create;
+  try
+    LReq.Add('parent_job_id', LParentId);
+    LReq.Add('origin', 'mcp');
+    if LScriptStr <> '' then LReq.Add('wfc_script', LScriptStr);
+    if (AArgs.Find('wfc_directives') <> nil) and (AArgs.Find('wfc_directives').JSONType = jtArray) then
+      LReq.Add('wfc_directives', AArgs.Arrays['wfc_directives'].Clone);
+    if LSeed > 0 then LReq.Add('seed', LSeed);
+    if LLabel <> '' then LReq.Add('label', LLabel);
+
+    LEval := FClient.PostJson('/api/studio/wfc-evaluate', LReq);
+    try
+      if LEvalOnly then
+      begin
+        LEval.Add('evaluate_only', True);
+        Result := LEval;
+        LEval := nil;
+        Exit;
+      end;
+      if LEval.Get('has_hard_contradiction', False) or (not LEval.Get('valid', False)) then
+      begin
+        Result := TJSONObject.Create;
+        Result.Add('applied', False);
+        Result.Add('blocked_by_contradiction', True);
+        Result.Add('last_valid_audition_preserved', True);
+        Result.Add('parent_job_id', LParentId);
+        Result.Add('evaluation', LEval);
+        LEval := nil;
+        Exit;
+      end;
+
+      LEnq := FClient.PostJson('/api/studio/wfc-edit', LReq);
+      LJobId := LEnq.Get('job_id', '');
+      if JsonBool(AArgs, 'wait', True) then
+      begin
+        LIds := TStringList.Create;
+        try
+          LIds.Add(LJobId);
+          LWait := WaitForJobsInternal(LIds, 'all', ResolveWaitTimeoutSec(AArgs, 1800), 1000, '');
+        finally
+          LIds.Free;
+          LEnq.Free;
+        end;
+        LWait.Add('job_id', LJobId);
+        LWait.Add('parent_job_id', LParentId);
+        LWait.Add('applied', True);
+        LWait.Add('evaluation', LEval);
+        LEval := nil;
+        LSummary := TJSONObject.Create(['job_id', LJobId, 'parent_job_id', LParentId, 'mode', 'wfc_edit']);
+        Result := MaybeGateOutputForCollab('inpaint', 'WFC Edit -> ' + LJobId,
+          LSummary, LWait, JsonBool(AArgs, 'wait_for_review', False));
+      end
+      else
+      begin
+        LEnq.Add('applied', True);
+        LEnq.Add('evaluation', LEval);
+        LEval := nil;
+        LSummary := TJSONObject.Create(['job_id', LJobId, 'parent_job_id', LParentId, 'queued', True]);
+        Result := MaybeGateOutputForCollab('inpaint', 'Queued WFC edit ' + LJobId,
+          LSummary, LEnq, JsonBool(AArgs, 'wait_for_review', False));
+      end;
+    finally
+      LEval.Free;
+    end;
+  finally
+    LReq.Free;
   end;
 end;
 
@@ -3432,10 +3587,15 @@ begin
     LRigObj := ResolveToneRigJson(AArgs.Find('tone_rig'));
     if LRigObj <> nil then
     begin
-      Need((LReq.Get('role', 1) = 2) or
-        (LRigObj.Get('attack_dynamics', 1.0) = 1.0),
-        'attack_dynamics changes the lead role only');
-      LReq.Add('tone_rig', LRigObj);
+      try
+        Need((LReq.Get('role', 1) = 2) or
+          (LRigObj.Get('attack_dynamics', 1.0) = 1.0),
+          'attack_dynamics changes the lead role only');
+        LReq.Add('tone_rig', LRigObj);
+        LRigObj := nil;
+      finally
+        LRigObj.Free;
+      end;
     end;
     Result := FClient.PostTonePreviewMetrics(LReq);
   finally
@@ -3627,11 +3787,11 @@ function TStudioMcpEngine.ToolInpaint(const AArgs: TJSONObject): TJSONObject;
 const
   CRoleNames: array[0..2] of String = ('bass', 'chords', 'lead');
 var
-  LParentId, LJobId, LLabel, LEng, LParentQual: String;
-  LHist, LEdit, LCtrl, LMeta, LWrite, LEnq, LWait, LSummary: TJSONObject;
+  LParentId, LJobId, LLabel, LEng, LParentQual, LSecId, LSecKind, LWantSec: String;
+  LHist, LEdit, LCtrl, LMeta, LWrite, LEnq, LWait, LSummary, LSecObj: TJSONObject;
   LPartRanges, LRoleRange, LParentPhysObj: TJSONObject;
-  LBars, LPartsMask, LCtrlParts: TJSONArray;
-  LB0, LB1, LSeed, LActBias, LLeadDensBias, LTonBias, LMinP, LMaxP, LPMin, LPMax, LRoleAct, I: Integer;
+  LBars, LPartsMask, LCtrlParts, LCompSecs: TJSONArray;
+  LB0, LB1, LSeed, LActBias, LLeadDensBias, LTonBias, LMinP, LMaxP, LPMin, LPMax, LRoleAct, LSecIdx, I: Integer;
   LStartF, LEndF, LMusicF: Int64;
   LHarm, LRhy, LHasRoleRange: Boolean;
   LIds: TStringList;
@@ -3644,10 +3804,60 @@ begin
       (LHist.Arrays['bars'].Count > 0), 'Parent track has no bar map for Guided Inpaint');
     LBars := LHist.Arrays['bars'];
     LMusicF := LHist.Get('music_frames', Int64(0));
-    LB0 := Max(0, Min(LBars.Count - 1, JsonInt(AArgs, 'start_bar', 0)));
-    LB1 := Max(LB0, Min(LBars.Count - 1, JsonInt(AArgs, 'end_bar', LB0)));
-    LStartF := LBars.Objects[LB0].Get('start_frame', Int64(0));
-    LEndF := LBars.Objects[LB1].Get('end_frame', LMusicF);
+    LSecId := Trim(JsonStr(AArgs, 'section_id', ''));
+    LSecIdx := JsonInt(AArgs, 'section_index', -1);
+    LSecKind := '';
+    LSecObj := nil;
+    if (LSecId <> '') or (LSecIdx >= 0) then
+    begin
+      if (LHist.Find('composition_sections') <> nil) and
+         (LHist.Find('composition_sections').JSONType = jtArray) then
+      begin
+        LCompSecs := LHist.Arrays['composition_sections'];
+        LWantSec := LowerCase(LSecId);
+        if LWantSec <> '' then
+        begin
+          for I := 0 to LCompSecs.Count - 1 do
+            if (LCompSecs[I].JSONType = jtObject) and
+               (LowerCase(Trim(LCompSecs.Objects[I].Get('section_id', ''))) = LWantSec) then
+            begin
+              LSecObj := LCompSecs.Objects[I];
+              Break;
+            end;
+        end
+        else
+        begin
+          for I := 0 to LCompSecs.Count - 1 do
+            if (LCompSecs[I].JSONType = jtObject) and
+               (LCompSecs.Objects[I].Get('index', I) = LSecIdx) then
+            begin
+              LSecObj := LCompSecs.Objects[I];
+              Break;
+            end;
+          if (LSecObj = nil) and (LSecIdx >= 0) and (LSecIdx < LCompSecs.Count) and
+             (LCompSecs[LSecIdx].JSONType = jtObject) then
+            LSecObj := LCompSecs.Objects[LSecIdx];
+        end;
+      end;
+      Need(LSecObj <> nil, 'Composition section not found in parent track: ' +
+        IfThen(LSecId <> '', LSecId, IntToStr(LSecIdx)));
+      LSecId := Trim(LSecObj.Get('section_id', LSecId));
+      LSecKind := Trim(LSecObj.Get('kind', ''));
+      LB0 := Max(0, Min(LBars.Count - 1, LSecObj.Get('start_bar', 0)));
+      LB1 := Max(LB0, Min(LBars.Count - 1, LSecObj.Get('end_bar', LB0)));
+      LStartF := LSecObj.Get('start_frame', LBars.Objects[LB0].Get('start_frame', Int64(0)));
+      LEndF := LSecObj.Get('end_frame', LBars.Objects[LB1].Get('end_frame', LMusicF));
+      if LEndF <= LStartF then LEndF := LBars.Objects[LB1].Get('end_frame', LMusicF);
+    end
+    else
+    begin
+      Need((AArgs.Find('start_bar') <> nil) and (AArgs.Find('end_bar') <> nil),
+        'Provide either section_id/section_index or start_bar and end_bar');
+      LB0 := Max(0, Min(LBars.Count - 1, JsonInt(AArgs, 'start_bar', 0)));
+      LB1 := Max(LB0, Min(LBars.Count - 1, JsonInt(AArgs, 'end_bar', LB0)));
+      LStartF := LBars.Objects[LB0].Get('start_frame', Int64(0));
+      LEndF := LBars.Objects[LB1].Get('end_frame', LMusicF);
+    end;
     if LEndF <= LStartF then LEndF := LMusicF;
 
     LPartsMask := ParsePartsMask(AArgs.Find('parts'), False);
@@ -3670,8 +3880,11 @@ begin
       LPartRanges := nil;
       if (AArgs.Find('part_pitch_ranges') <> nil) and (AArgs.Find('part_pitch_ranges').JSONType = jtObject) then
         LPartRanges := AArgs.Objects['part_pitch_ranges'];
-      LLabel := Copy(Trim(JsonStr(AArgs, 'commit_label',
-        'Inpaint Bars ' + IntToStr(LB0 + 1) + '-' + IntToStr(LB1 + 1))), 1, 160);
+      if LSecId <> '' then
+        LLabel := Copy(Trim(JsonStr(AArgs, 'commit_label', 'Inpaint ' + LSecId)), 1, 160)
+      else
+        LLabel := Copy(Trim(JsonStr(AArgs, 'commit_label',
+          'Inpaint Bars ' + IntToStr(LB0 + 1) + '-' + IntToStr(LB1 + 1))), 1, 160);
 
       { [v53-OBS-06] Resolve per-part pitch bounds and guard against a high global
         min_pitch accidentally choking bass or chords when multiple parts are armed. }
@@ -3766,6 +3979,8 @@ begin
       'end_bar', LB1,
       'mode', 'guided_inpaint'
     ]);
+    if LSecId <> '' then LMeta.Add('section_id', LSecId);
+    if LSecKind <> '' then LMeta.Add('section_kind', LSecKind);
 
     LJobId := NextId('inpaint');
     LWrite := TJSONObject.Create;
@@ -3835,7 +4050,10 @@ begin
     LWait.Add('parent_job_id', LParentId);
     LWait.Add('start_bar', LB0);
     LWait.Add('end_bar', LB1);
+    if LSecId <> '' then LWait.Add('section_id', LSecId);
+    if LSecKind <> '' then LWait.Add('section_kind', LSecKind);
     LSummary := TJSONObject.Create(['job_id', LJobId, 'parent_job_id', LParentId, 'label', LLabel, 'bars', IntToStr(LB0 + 1) + '-' + IntToStr(LB1 + 1)]);
+    if LSecId <> '' then LSummary.Add('section_id', LSecId);
     Result := MaybeGateOutputForCollab('inpaint', LLabel, LSummary, LWait, JsonBool(AArgs, 'wait_for_review', False));
   end
   else
@@ -5661,6 +5879,7 @@ begin
 
   if AName = 'studio_generate_from_style' then Exit(ToolGenerateFromStyle(AArgs));
   if AName = 'studio_blend_styles' then Exit(ToolBlendStyles(AArgs));
+  if AName = 'studio_style_inspect' then Exit(ToolStyleInspect(AArgs));
   if AName = 'studio_batch_generate' then Exit(ToolBatchGenerate(AArgs));
   if AName = 'studio_reperform' then Exit(ToolReperform(AArgs));
   if AName = 'studio_batch_reperform' then Exit(ToolBatchReperform(AArgs));
@@ -5672,6 +5891,8 @@ begin
   if AName = 'studio_inpaint' then Exit(ToolInpaint(AArgs));
   if AName = 'studio_revert' then Exit(ToolRevert(AArgs));
   if AName = 'studio_inpaint_compare' then Exit(ToolInpaintCompare(AArgs));
+  if AName = 'studio_wfc_graph_inspect' then Exit(ToolWfcGraphInspect(AArgs));
+  if AName = 'studio_wfc_edit' then Exit(ToolWfcEdit(AArgs));
 
   if AName = 'studio_masters_list' then Exit(ToolMastersList(AArgs));
   if AName = 'studio_master_create' then Exit(ToolMasterCreate(AArgs));

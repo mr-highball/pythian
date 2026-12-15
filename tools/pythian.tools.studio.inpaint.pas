@@ -23,6 +23,11 @@ const
 
 type
   TStudioInpaintPartFlags = array[0..5] of Boolean;
+  TStudioFrameSpan = record
+    StartFrame: Int64;
+    EndFrame: Int64;
+  end;
+  TStudioFrameSpans = array of TStudioFrameSpan;
 
 { Counts non-destructive inpaint/revert revision depth from AParentJobId up to its
   root instrumental_generate / instrumental_style ancestor. }
@@ -30,6 +35,12 @@ function ComputeStudioInpaintDepth(const ACatalogRoot, AParentJobId: String): In
 
 { Validates optional operator metadata attached to a guided inpaint or revert job. }
 procedure ValidateStudioInpaintMeta(const AMeta: TJSONObject);
+
+{ Finds a solved composition section inside an inpaint-history payload by exact
+  section_id (case-insensitive) or 0-based section_index. Returns a borrowed
+  TJSONObject owned by AHistory, or nil if not found. }
+function FindStudioCompositionSection(const AHistory: TJSONObject;
+  const ASectionId: String; const ASectionIndex: Integer = -1): TJSONObject;
 
 { Validates a surgical non-destructive revert request against parent & source jobs. }
 procedure ValidateStudioRevertEdit(const ACatalogRoot, AParentJobId: String;
@@ -49,7 +60,8 @@ function SpliceStudioDecisionJournal(const ACatalogRoot, AJobId, ASuffix: String
   out AActualStartFrame, AActualEndFrame: Int64;
   const AProgress: TWorkProgressCallback = nil;
   const APreviousLogical: TStream = nil; const AGuardLead: Boolean = False;
-  const APerformanceReport: TJSONObject = nil): TJSONObject;
+  const APerformanceReport: TJSONObject = nil;
+  const AIncludedSpans: TStudioFrameSpans = nil): TJSONObject;
 
 { Executes a surgical non-destructive git-style revert on the retained WFC decisions
   journal by splicing ARevert.parts inside [start_frame..end_frame) from source_job_id
@@ -85,6 +97,7 @@ uses
   pythian.music.controls,
   pythian.music.articulation,
   pythian.music.decisions,
+  pythian.wfc.production,
   pythian.tools.studio.jobs,
   pythian.tools.studio.decisions,
   pythian.tools.studio.xray;
@@ -495,7 +508,7 @@ begin
   for I := 0 to AMeta.Count - 1 do
   begin
     LK := AMeta.Names[I];
-    Need(Pos('|' + LK + '|', '|label|start_bar|end_bar|mode|guidance_summary|') > 0,
+    Need(Pos('|' + LK + '|', '|label|start_bar|end_bar|mode|guidance_summary|section_id|section_kind|') > 0,
       'Unsupported inpaint_meta field: ' + LK);
   end;
   if AMeta.Find('label') <> nil then
@@ -508,6 +521,14 @@ begin
     Need((AMeta.Find('guidance_summary').JSONType = jtString) and
       (Length(Trim(AMeta.Strings['guidance_summary'])) <= 140),
       'inpaint_meta.guidance_summary must be text up to 140 chars');
+  if AMeta.Find('section_id') <> nil then
+    Need((AMeta.Find('section_id').JSONType = jtString) and
+      (Length(Trim(AMeta.Strings['section_id'])) <= 64),
+      'inpaint_meta.section_id must be text up to 64 chars');
+  if AMeta.Find('section_kind') <> nil then
+    Need((AMeta.Find('section_kind').JSONType = jtString) and
+      (Length(Trim(AMeta.Strings['section_kind'])) <= 32),
+      'inpaint_meta.section_kind must be text up to 32 chars');
   LSb := 0;
   if AMeta.Find('start_bar') <> nil then
     LSb := ExactInt64Field(AMeta, 'start_bar', 0, 10000);
@@ -515,6 +536,45 @@ begin
   begin
     LEb := ExactInt64Field(AMeta, 'end_bar', 0, 10000);
     Need(LEb >= LSb, 'inpaint_meta.end_bar must be >= start_bar');
+  end;
+end;
+
+function FindStudioCompositionSection(const AHistory: TJSONObject;
+  const ASectionId: String; const ASectionIndex: Integer): TJSONObject;
+var
+  LArr: TJSONArray;
+  LObj: TJSONObject;
+  LWantId: String;
+  I: Integer;
+begin
+  Result := nil;
+  if (AHistory = nil) or (AHistory.Find('composition_sections') = nil) or
+     (AHistory.Find('composition_sections').JSONType <> jtArray) then
+    Exit;
+  LArr := AHistory.Arrays['composition_sections'];
+  LWantId := LowerCase(Trim(ASectionId));
+  if LWantId <> '' then
+  begin
+    for I := 0 to LArr.Count - 1 do
+    begin
+      if LArr[I].JSONType <> jtObject then Continue;
+      LObj := LArr.Objects[I];
+      if LowerCase(Trim(LObj.Get('section_id', ''))) = LWantId then
+        Exit(LObj);
+    end;
+    Exit(nil);
+  end;
+  if ASectionIndex >= 0 then
+  begin
+    for I := 0 to LArr.Count - 1 do
+    begin
+      if LArr[I].JSONType <> jtObject then Continue;
+      LObj := LArr.Objects[I];
+      if LObj.Get('index', I) = ASectionIndex then
+        Exit(LObj);
+    end;
+    if (ASectionIndex < LArr.Count) and (LArr[ASectionIndex].JSONType = jtObject) then
+      Exit(LArr.Objects[ASectionIndex]);
   end;
 end;
 
@@ -596,7 +656,8 @@ function SpliceStudioDecisionJournal(const ACatalogRoot, AJobId, ASuffix: String
   out AActualStartFrame, AActualEndFrame: Int64;
   const AProgress: TWorkProgressCallback;
   const APreviousLogical: TStream; const AGuardLead: Boolean;
-  const APerformanceReport: TJSONObject): TJSONObject;
+  const APerformanceReport: TJSONObject;
+  const AIncludedSpans: TStudioFrameSpans): TJSONObject;
 var
   LBase, LOver, LOut: TFlatJournalData;
   LWriter: TStudioDecisionWriter;
@@ -605,6 +666,20 @@ var
   LF0, LF1, LMid: Int64;
   LCellChanged, LSameGrid, LPitchesTransferred: Boolean;
   LPartNew: TChordVoice;
+
+  function FrameInEditSpans(const AF0, AF1: Int64): Boolean;
+  var
+    S: Integer;
+  begin
+    if Length(AIncludedSpans) > 0 then
+    begin
+      for S := 0 to High(AIncludedSpans) do
+        if (AF1 > AIncludedSpans[S].StartFrame) and (AF0 < AIncludedSpans[S].EndFrame) then
+          Exit(True);
+      Exit(False);
+    end;
+    Result := (AF1 > AStartFrame) and (AF0 < AEndFrame);
+  end;
 
   function AttackTraits(const AJ: TFlatJournalData; const AIndex, APart: Integer;
     const AFrame: Int64): TMusicAttackGate;
@@ -668,8 +743,7 @@ var
     begin
       if (Prior.Cells[N].StartFrame <> LOver.Cells[N].StartFrame) or
          (Prior.Cells[N].EndFrame <> LOver.Cells[N].EndFrame) then Exit;
-      if (LOver.Cells[N].EndFrame <= AStartFrame) or
-         (LOver.Cells[N].StartFrame >= AEndFrame) then Continue;
+      if not FrameInEditSpans(LOver.Cells[N].StartFrame, LOver.Cells[N].EndFrame) then Continue;
       if (Length(Prior.Cells[N].Parts) < 3) or (Length(LOver.Cells[N].Parts) < 3) then Exit;
       OldVoice := Prior.Cells[N].Parts[2];
       NewVoice := LOver.Cells[N].Parts[2];
@@ -860,7 +934,7 @@ begin
 
     for I := 0 to LOut.TotalCells - 1 do
     begin
-      if (LOut.Cells[I].EndFrame <= AStartFrame) or (LOut.Cells[I].StartFrame >= AEndFrame) then
+      if not FrameInEditSpans(LOut.Cells[I].StartFrame, LOut.Cells[I].EndFrame) then
         Continue;
       if AActualStartFrame < 0 then AActualStartFrame := LOut.Cells[I].StartFrame;
       AActualEndFrame := LOut.Cells[I].EndFrame;
@@ -922,7 +996,7 @@ begin
     end;
     for I := 0 to LOver.TotalCells - 1 do
     begin
-      if (LOver.Cells[I].EndFrame > AStartFrame) and (LOver.Cells[I].StartFrame < AEndFrame) then
+      if FrameInEditSpans(LOver.Cells[I].StartFrame, LOver.Cells[I].EndFrame) then
       begin
         AddBreak(LOver.Cells[I].StartFrame);
         AddBreak(LOver.Cells[I].EndFrame);
@@ -955,7 +1029,7 @@ begin
       LCellChanged := False;
       for P := 0 to LPartCount - 1 do
       begin
-        if (P <= 5) and AParts[P] and (LF1 > AStartFrame) and (LF0 < AEndFrame) then
+        if (P <= 5) and AParts[P] and FrameInEditSpans(LF0, LF1) then
         begin
           if AActualStartFrame < 0 then AActualStartFrame := LF0;
           AActualEndFrame := LF1;
@@ -1282,6 +1356,8 @@ type
     OpKind: String;       // 'origin' | 'inpaint' | 'revert' | 'reperform'
     LabelText: String;
     GuidanceSummary: String;
+    SectionId: String;
+    SectionKind: String;
     CreatedAtMs: Int64;
     CreatedIso: String;
     Seed: Int64;
@@ -1319,6 +1395,16 @@ var
   LProdGraph, LProdBarObj: TJSONObject;
   LAllJobsReport, LAllJobsRow, LAllJobsProv: TJSONObject;
   LAllJobsArr: TJSONArray;
+  LCompSecsArr: TJSONArray;
+  LCompSecObj, LPhrGraphObj, LPhrItemObj: TJSONObject;
+  LSynthPlan: TProductionPlan;
+  LSynthStarts: TProductionBarFrames;
+  LSynthSecs: TCompositionSections;
+  LSynthSecKind: TProductionSectionKind;
+  LSynthDrumRole: TProductionDrumPhraseRole;
+  LSynthCadSum, LSynthPrevCad, LSynthCadTok: String;
+  LSynthHasRet: Boolean;
+  LSynthMotif, LSynthS, LSynthP: Integer;
   LSibId, LSibParent, LSibRoot, LMetaPath, LChordLbl: String;
   LColorCounter: Integer;
   LUtc: TDateTime;
@@ -1454,6 +1540,8 @@ begin
             LRevs[I].OpKind := LOpObj.Get('op_kind', 'inpaint');
             LRevs[I].LabelText := Trim(LOpObj.Get('label', ''));
             LRevs[I].GuidanceSummary := Trim(LOpObj.Get('guidance_summary', ''));
+            LRevs[I].SectionId := Trim(LOpObj.Get('section_id', ''));
+            LRevs[I].SectionKind := Trim(LOpObj.Get('section_kind', ''));
             LRevs[I].Seed := LOpObj.Get('seed', Int64(0));
             LRevs[I].StartFrame := LOpObj.Get('start_frame', Int64(0));
             LRevs[I].EndFrame := LOpObj.Get('end_frame', Int64(0));
@@ -1730,6 +1818,99 @@ begin
       Result.Add('production_graph', LXRay.Objects['production_graph'].Clone);
     if LXRay.Find('phrase_graph') <> nil then
       Result.Add('phrase_graph', LXRay.Objects['phrase_graph'].Clone);
+    if (LXRay.Find('hook_kinship') <> nil) and (LXRay.Find('hook_kinship').JSONType = jtObject) then
+      Result.Add('hook_kinship', LXRay.Objects['hook_kinship'].Clone);
+    if (LXRay.Find('hook_return_constraints') <> nil) and (LXRay.Find('hook_return_constraints').JSONType = jtArray) then
+      Result.Add('hook_return_constraints', LXRay.Arrays['hook_return_constraints'].Clone);
+
+    { Expose solved composition_sections directly, or synthesize cleanly from
+      production_graph.bars for legacy tracks that predate explicit section arrays. }
+    if (LXRay.Find('composition_sections') <> nil) and
+       (LXRay.Find('composition_sections').JSONType = jtArray) and
+       (LXRay.Arrays['composition_sections'].Count > 0) then
+      Result.Add('composition_sections', LXRay.Arrays['composition_sections'].Clone)
+    else if (LProdGraph <> nil) and (LProdGraph.Find('bars') <> nil) and
+            (LProdGraph.Find('bars').JSONType = jtArray) and
+            (LProdGraph.Arrays['bars'].Count > 0) and (LBarCount > 0) then
+    begin
+      LSynthPlan := Default(TProductionPlan);
+      LSynthPlan.Enabled := True;
+      LSynthPlan.Solved := True;
+      LSynthPlan.BarCount := Min(LBarCount, LProdGraph.Arrays['bars'].Count);
+      SetLength(LSynthPlan.Bars, LSynthPlan.BarCount);
+      SetLength(LSynthStarts, LSynthPlan.BarCount);
+      for I := 0 to LSynthPlan.BarCount - 1 do
+      begin
+        LProdBarObj := LProdGraph.Arrays['bars'].Objects[I];
+        LSynthStarts[I] := LBarFrames[I];
+        LSynthSecKind := pskThemeA;
+        if not TryParseProductionSectionToken(LProdBarObj.Get('section', ''), LSynthSecKind) then
+          LSynthSecKind := pskThemeA;
+        LSynthDrumRole := dprPocketA;
+        if not TryParseProductionDrumPhraseToken(LProdBarObj.Get('drum_phrase', ''), LSynthDrumRole) then
+          LSynthDrumRole := dprPocketA;
+        LSynthPlan.Bars[I].BarIndex := I;
+        LSynthPlan.Bars[I].Section := LSynthSecKind;
+        LSynthPlan.Bars[I].SectionToken := ProductionSectionToken(LSynthSecKind);
+        LSynthPlan.Bars[I].ArcToken := LProdBarObj.Get('arc', '');
+        LSynthPlan.Bars[I].DrumPhrase := LSynthDrumRole;
+        if LSynthSecKind in [pskThemeA, pskThemeAVar] then
+          LSynthPlan.Bars[I].SectionMotifSlot := 0
+        else if LSynthSecKind = pskContrastB then
+          LSynthPlan.Bars[I].SectionMotifSlot := 1
+        else
+          LSynthPlan.Bars[I].SectionMotifSlot := -1;
+      end;
+      LSynthSecs := BuildCompositionSections(LSynthPlan, LSynthStarts, LMusicFrames);
+      LPhrGraphObj := nil;
+      if (LXRay.Find('phrase_graph') <> nil) and (LXRay.Find('phrase_graph').JSONType = jtObject) then
+        LPhrGraphObj := LXRay.Objects['phrase_graph'];
+      LCompSecsArr := TJSONArray.Create;
+      for LSynthS := 0 to High(LSynthSecs) do
+      begin
+        LSynthCadSum := '';
+        LSynthPrevCad := '';
+        LSynthHasRet := LSynthSecs[LSynthS].HasHookReturn;
+        LSynthMotif := LSynthSecs[LSynthS].MotifSlot;
+        if (LPhrGraphObj <> nil) and (LPhrGraphObj.Find('phrases') <> nil) and
+           (LPhrGraphObj.Find('phrases').JSONType = jtArray) then
+        begin
+          for LSynthP := 0 to LPhrGraphObj.Arrays['phrases'].Count - 1 do
+          begin
+            if LPhrGraphObj.Arrays['phrases'][LSynthP].JSONType <> jtObject then Continue;
+            LPhrItemObj := LPhrGraphObj.Arrays['phrases'].Objects[LSynthP];
+            if (LPhrItemObj.Get('end_bar', 0) < LSynthSecs[LSynthS].StartBar) or
+               (LPhrItemObj.Get('start_bar', 0) > LSynthSecs[LSynthS].EndBar) then Continue;
+            if LPhrItemObj.Get('is_hook_return', False) then LSynthHasRet := True;
+            LSynthCadTok := LPhrItemObj.Get('harmonic_cadence', '');
+            if (LSynthCadTok <> '') and (LSynthCadTok <> LSynthPrevCad) then
+            begin
+              if LSynthCadSum <> '' then LSynthCadSum := LSynthCadSum + ' -> ';
+              LSynthCadSum := LSynthCadSum + LSynthCadTok;
+              LSynthPrevCad := LSynthCadTok;
+            end;
+          end;
+        end;
+        LCompSecObj := TJSONObject.Create;
+        LCompSecObj.Add('index', LSynthSecs[LSynthS].Index);
+        LCompSecObj.Add('section_id', LSynthSecs[LSynthS].SectionId);
+        LCompSecObj.Add('kind', LSynthSecs[LSynthS].LabelName);
+        LCompSecObj.Add('token', LSynthSecs[LSynthS].Token);
+        LCompSecObj.Add('start_bar', LSynthSecs[LSynthS].StartBar);
+        LCompSecObj.Add('end_bar', LSynthSecs[LSynthS].EndBar);
+        LCompSecObj.Add('start_frame', LSynthSecs[LSynthS].StartFrame);
+        LCompSecObj.Add('end_frame', LSynthSecs[LSynthS].EndFrame);
+        LCompSecObj.Add('start_sec', Round((ToFloat64(LSynthSecs[LSynthS].StartFrame) / ToFloat64(LRate)) * 1000.0) / 1000.0);
+        LCompSecObj.Add('end_sec', Round((ToFloat64(LSynthSecs[LSynthS].EndFrame) / ToFloat64(LRate)) * 1000.0) / 1000.0);
+        LCompSecObj.Add('motif_slot', LSynthMotif);
+        LCompSecObj.Add('arc_summary', LSynthSecs[LSynthS].ArcSummary);
+        LCompSecObj.Add('cadence_summary', LSynthCadSum);
+        LCompSecObj.Add('transition_kind', LSynthSecs[LSynthS].TransitionKind);
+        LCompSecObj.Add('has_hook_return', LSynthHasRet);
+        LCompSecsArr.Add(LCompSecObj);
+      end;
+      Result.Add('composition_sections', LCompSecsArr);
+    end;
 
     { Bar grid metadata (optionally sliced to [AStartBar..AEndBar] for surgical MCP reads) }
     LBarsArr := TJSONArray.Create;
@@ -1923,6 +2104,10 @@ begin
       LCommitObj.Add('op_kind', LRevs[I].OpKind);
       LCommitObj.Add('label', LRevs[I].LabelText);
       LCommitObj.Add('guidance_summary', LRevs[I].GuidanceSummary);
+      if LRevs[I].SectionId <> '' then
+        LCommitObj.Add('section_id', LRevs[I].SectionId);
+      if LRevs[I].SectionKind <> '' then
+        LCommitObj.Add('section_kind', LRevs[I].SectionKind);
       LCommitObj.Add('created_at_ms', LRevs[I].CreatedAtMs);
       LCommitObj.Add('created_at_iso', LRevs[I].CreatedIso);
       LCommitObj.Add('seed', LRevs[I].Seed);

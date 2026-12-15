@@ -91,11 +91,11 @@ var
 begin
   Result := Default(TStudioPassageEdit);
   Need((AMusicFrames > 0) and (AMusicFrames <= High(Int64) div 4) and
-    (AEdit <> nil) and (AEdit.Count >= 6) and (AEdit.Count <= 8),
+    (AEdit <> nil) and (AEdit.Count >= 6) and (AEdit.Count <= 12),
     'Note changes need a saved track and explicit choices');
   for I := 0 to AEdit.Count - 1 do
     Need(Pos('|' + AEdit.Names[I] + '|',
-      '|start_frame|end_frame|parts|harmony|rhythm|tonic|controls|seed|') > 0,
+      '|start_frame|end_frame|parts|harmony|rhythm|tonic|controls|seed|wfc_script|wfc_script_display|wfc_directives|resolved_spans|') > 0,
       'Unsupported note change');
   Result.StartFrame := Number64(AEdit, 'start_frame', 0, AMusicFrames - 1);
   Result.EndFrame := Number64(AEdit, 'end_frame', 1, AMusicFrames);

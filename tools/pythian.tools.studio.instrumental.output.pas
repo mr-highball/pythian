@@ -16,6 +16,7 @@ uses fpjson, pythian.audio, pythian.bus, pythian.dynamics, pythian.mix.recipe,
   pythian.tools.listen.assets, pythian.progress;
 
 const
+  PhysicalArcFrameClock = 'frame_arc_v1';
   StudioInstrumentalOutputCount = 7;
   StudioInstrumentalTailSeconds = 1;
   StudioInstrumentalOutputReserve: Int64 = 268435456;
@@ -23,6 +24,7 @@ const
   StudioInstrumentalStemBuses: array[0..5] of Integer = (6, 7, 8, 9, 10, 11);
 
 type
+  TPhysicalArcCurve = array of Single;
   TStudioStemBuses = array[0..5] of Integer;
   TStudioMixBar = record
     CutoffScale: Double;
@@ -101,6 +103,7 @@ type
       const AProfile: TAcousticProfile; const AFrames: Int64): Boolean;
     function ApplyReplayArc(const AMaster: TAudioSamples;
       const AStems: TBusSampleBlocks): Single;
+    function BuildPhysicalArcCurve(const AFrames: Int64): TPhysicalArcCurve;
     procedure ConfigureDynamicMix(const APlan: TProductionPlan;
       const AProfile: TAcousticProfile; const AFramesPerBar: Int64;
       const ABaseTempoUs: Integer = 500000); overload;
@@ -721,6 +724,63 @@ begin
   end;
   { Physical voices use the same end-of-block gain as the original render. }
   Result := ToFloat32(FArcGain.Current);
+end;
+
+function TStudioInstrumentalOutput.BuildPhysicalArcCurve(const AFrames: Int64): TPhysicalArcCurve;
+var
+  LSmoother: TGainSmoother;
+  LCursor, LCount: Integer;
+  LF: Int64;
+  LInitial: Double;
+begin
+  Result := nil;
+  if AFrames <= 0 then Exit;
+  SetLength(Result, SizeInt(AFrames));
+  if Length(FReplayArc) > 0 then
+  begin
+    LCursor := 0;
+    LSmoother := TGainSmoother.Create(FSampleRate, FReplayArc[0].Target,
+      ProductionArcSmoothingSeconds);
+    try
+      for LF := 0 to AFrames - 1 do
+      begin
+        if (LCursor < High(FReplayArc)) and (LF = FReplayArc[LCursor + 1].FirstFrame) then
+        begin
+          Inc(LCursor);
+          LSmoother.SetTarget(FReplayArc[LCursor].Target);
+        end;
+        Result[SizeInt(LF)] := ToFloat32(LSmoother.Next);
+      end;
+    finally
+      LSmoother.Free;
+    end;
+  end
+  else if (FRecordedArc <> nil) and (FRecordedArc.Count > 0) then
+  begin
+    LCount := FRecordedArc.Count;
+    LCursor := 0;
+    LInitial := FRecordedArc.Objects[0].Floats['gain'];
+    LSmoother := TGainSmoother.Create(FSampleRate, LInitial,
+      ProductionArcSmoothingSeconds);
+    try
+      for LF := 0 to AFrames - 1 do
+      begin
+        if (LCursor + 1 < LCount) and (LF = FRecordedArc.Objects[LCursor + 1].Int64s['frame']) then
+        begin
+          Inc(LCursor);
+          LSmoother.SetTarget(FRecordedArc.Objects[LCursor].Floats['gain']);
+        end;
+        Result[SizeInt(LF)] := ToFloat32(LSmoother.Next);
+      end;
+    finally
+      LSmoother.Free;
+    end;
+  end
+  else
+  begin
+    for LF := 0 to AFrames - 1 do
+      Result[SizeInt(LF)] := 1.0;
+  end;
 end;
 
 procedure TStudioInstrumentalOutput.LoadMixBars(const APlan: TProductionPlan);

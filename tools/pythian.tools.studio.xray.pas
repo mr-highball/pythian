@@ -61,6 +61,7 @@ uses
   pythian.music.articulation, pythian.music.decisions,
   pythian.tools.studio.jobs,
   pythian.tools.studio.decisions,
+  pythian.tools.studio.hook.compare,
   pythian.tools.studio.mastering;
 
 const
@@ -2310,6 +2311,26 @@ begin
     else if (LStreamObj <> nil) and (LStreamObj.Find('production_graph') <> nil) and
       (LStreamObj.Find('production_graph').JSONType = jtObject) then
       Result.Add('production_graph', LStreamObj.Objects['production_graph'].Clone);
+
+    if (LResults <> nil) and (LResults.Find('composition_sections') <> nil) and
+      (LResults.Find('composition_sections').JSONType = jtArray) then
+      Result.Add('composition_sections', LResults.Arrays['composition_sections'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('composition_sections') <> nil) and
+      (LStreamObj.Find('composition_sections').JSONType = jtArray) then
+      Result.Add('composition_sections', LStreamObj.Arrays['composition_sections'].Clone);
+
+    if (LResults <> nil) and (LResults.Find('hook_return_constraints') <> nil) and
+      (LResults.Find('hook_return_constraints').JSONType = jtArray) then
+      Result.Add('hook_return_constraints', LResults.Arrays['hook_return_constraints'].Clone)
+    else if (LStreamObj <> nil) and (LStreamObj.Find('hook_return_constraints') <> nil) and
+      (LStreamObj.Find('hook_return_constraints').JSONType = jtArray) then
+      Result.Add('hook_return_constraints', LStreamObj.Arrays['hook_return_constraints'].Clone);
+
+    try
+      Result.Add('hook_kinship', CompareStudioJobHooks(ACatalogRoot, AJobId));
+    except
+      { Leave hook_kinship absent on non-instrumental or legacy incomplete jobs. }
+    end;
 
     if (LResults <> nil) and (LResults.Find('orchestration_summary') <> nil) and
       (LResults.Find('orchestration_summary').JSONType = jtObject) then

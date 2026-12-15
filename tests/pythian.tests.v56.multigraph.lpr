@@ -112,7 +112,7 @@ var
   LWeightSum: Double;
 begin
   WriteLn('=== 1. Stage A: Universal Segmentation, Layer 0 Archetypes & JSON Round-Trip ===');
-  AssertTrue(MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v18',
+  AssertTrue(MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v19',
     'Measured attack boundaries invalidate stale proposal caches');
   AssertTrue(AcousticProfilePolicy = 'pure-dsp-spectral-fx-groove-v16',
     'AcousticProfilePolicy invalidates stale band and drum estimates');

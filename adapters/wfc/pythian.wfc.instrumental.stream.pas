@@ -1549,6 +1549,7 @@ begin
         FEntryPlan := SolveEntryPlan(FOptions.LearnedProduction.EntryCues, FProdTotalBars, FOptions.Seed);
       LPhraseOpts := DefaultPhraseGraphOptions(LProvider, FOptions.Seed, FOptions.AcousticProfile, FProductionPlan);
       LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
+      LPhraseOpts.TwoBarPockets := FOptions.LearnedProduction.TwoBarPockets;
       LPhraseOpts.Pins := FOptions.PhrasePins;
       if FOpening.AutomaticFigure and ((FOpening.Status <> gnsSolved) or
          (FTotalCells < 16 + FOpening.PhraseEnd)) then FOpening := Default(THookPlan);
@@ -2096,6 +2097,7 @@ begin
       end;
     LPhraseOpts := DefaultPhraseGraphOptions(LChapterBars, LChapterSeed, FOptions.AcousticProfile, FProductionPlan);
     LPhraseOpts.LearnedMotifs := CopyLearnedMotifBank(FOptions.LearnedMotifs);
+    LPhraseOpts.TwoBarPockets := FOptions.LearnedProduction.TwoBarPockets;
     LPhraseOpts.CompleteBackingCells := FTotalCells - LStartBar * 8;
     LPhraseOpts.Pins := LPhrasePins;
     LPhraseOpts.HasVocalTrack := FOptions.HasVocalTrack or (FOptions.VocalMode = vmSplit);
@@ -2136,6 +2138,7 @@ begin
   for B := 0 to High(FProductionPlan.Bars) do
     AOptions.ProductionPlan.Bars[B].GroovePatternIndex := FProductionPlan.Bars[B].GroovePatternIndex;
   AOptions.Grooves := FOptions.LearnedProduction.DrumPatterns;
+  AOptions.TwoBarPockets := FOptions.LearnedProduction.TwoBarPockets;
   LFit := SolvePhrasePlan(AOptions);
   if not LFit.Solved or (Length(LFit.Phrases) <> Length(FPhrasePlan.Phrases)) then Exit;
   for P := 0 to High(FPhrasePlan.Phrases) do
@@ -3533,11 +3536,52 @@ var
   LFirstCell, LNeeded: Int64;
   LTokOk: array of Boolean;
   LAllowed: TWfcModelTokens;
+  LBarRel, LCellInBar: Integer;
+  LIsEndingBar, LIsDrumTacetBar, LIsHookClearCell: Boolean;
+  LRowPrefs, LHoldPrefs, LRestPrefs, LAnchorPrefs: TLayerTokenPreferences;
   LHasDeadEnd: Boolean;
   LAltToken: String;
   LMaxPolicyMult, LRowBudget, LPolIdx, LScopeIdx, LPrefIdx: Integer;
   LStuckA, LStuckB: String;
   LIsStuckVoice: Boolean;
+
+  procedure MergeCellRowPrefs(var ARows: TLayerPositionPreferences;
+    const ACell: Integer; const APrefs: TLayerTokenPreferences;
+    const ABudget: Integer);
+  var
+    LI, LJ, LK, LNewMult: Integer;
+    LMatched: Boolean;
+  begin
+    if (Length(APrefs) = 0) or (ABudget < 2) then Exit;
+    for LI := 0 to High(ARows) do
+    begin
+      if ARows[LI].Position <> ACell then Continue;
+      for LJ := 0 to High(APrefs) do
+      begin
+        LMatched := False;
+        for LK := 0 to High(ARows[LI].Preferences) do
+        begin
+          if ARows[LI].Preferences[LK].Token <> APrefs[LJ].Token then Continue;
+          if ARows[LI].Preferences[LK].Multiplier <= ABudget div Max(1, APrefs[LJ].Multiplier) then
+            LNewMult := ARows[LI].Preferences[LK].Multiplier * APrefs[LJ].Multiplier
+          else
+            LNewMult := ABudget;
+          ARows[LI].Preferences[LK].Multiplier := Max(1, Min(ABudget, LNewMult));
+          LMatched := True;
+          Break;
+        end;
+        if (not LMatched) and (Length(ARows[LI].Preferences) < MaximumLayerPreferences) then
+        begin
+          SetLength(ARows[LI].Preferences, Length(ARows[LI].Preferences) + 1);
+          ARows[LI].Preferences[High(ARows[LI].Preferences)] :=
+            MakeLayerTokenPreference(APrefs[LJ].Token, Max(1, Min(ABudget, APrefs[LJ].Multiplier)));
+        end;
+      end;
+      Exit;
+    end;
+    SetLength(ARows, Length(ARows) + 1);
+    ARows[High(ARows)] := MakeLayerPositionPreference(ACell, Copy(APrefs));
+  end;
 begin
   { prune states whose structural continuation cannot reach the
     requested duration before PrepareProjectedDomains runs, and apply one
@@ -3760,71 +3804,177 @@ begin
         end;
       end;
     end;
-    { Fundamental Native Graph 1 WFC Coupling from Solved Phrase & Cadence Passes:
-      1) On harmonic_cadence = cad_turnaround / cad_lift bars, softly prefer non-anchor
-         corpus chords on Harmony (LIndex = 0) so Graph 1 natively collapses genuine
-         harmonic turnarounds on the very first solve instead of droning flat!
-      2) On phrase_role = phr_breath / cd_tacet bars, softly prefer Lead rests on
-         voice:lead (LIndex = 4) so base voice decisions breathe with Graph 3. }
-    if (not FSoftNudgeRelaxed) and FPhrasePlan.Enabled and FPhrasePlan.Solved and
-       (Length(FPhrasePlan.Phrases) > 0) and (LRowBudget >= 2) and (Length(LRows) = 0) then
+    { Fundamental Native Graph 1 WFC Coupling from Solved Production, Phrase & Cadence Passes:
+      1) Harmony chord pass (LIndex = 0): cad_turnaround/cad_lift prefer non-anchor
+         corpus chords; solved pskOutro ending bar step 0 prefers tonic/anchor chord.
+      2) Bass voice pass (LIndex = 2): solved pskOutro ending bar steps 2..7 prefer
+         hold/rest so the final downbeat resolves into the release tail.
+      3) Harmony voice pass (LIndex = 3): returning hook answers prefer sustained
+         hold tokens on off-beats (clearance); pskOutro ending bar steps 1..7 prefer hold/rest.
+      4) Lead voice pass (LIndex = 4): pcdTacet prefers rest across ALL 8 cells;
+         prBreath prefers rest on even/phrase-tail cells; pskOutro ending bar steps 2..7
+         prefer hold/rest.
+      All row preferences merge cleanly into LRows via MergeCellRowPrefs so existing
+      density/anchor rows never suppress Graph 2/3 coupling! }
+    if (not FSoftNudgeRelaxed) and (LRowBudget >= 2) and
+       ((FPhrasePlan.Enabled and FPhrasePlan.Solved and (Length(FPhrasePlan.Phrases) > 0)) or
+        (FProductionPlan.Enabled and FProductionPlan.Solved and (Length(FProductionPlan.Bars) >= 8))) then
     begin
       if LIndex = 0 then
       begin
         LModel := WfcMusicVoicesModelAt(FConfig, 0);
-        if LModel.PublicTokenCount >= 3 then
+        if LModel.PublicTokenCount >= 2 then
         begin
           if FHeldHarmonyToken <> '' then LStuckA := FHeldHarmonyToken
           else LStuckA := LModel.PublicTokenAt(0);
           LBoost := Min(3, LRowBudget);
-          LDrumPreferences := nil;
-          for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
+          LRowPrefs := nil;
+          if LModel.PublicTokenCount >= 3 then
           begin
-            LAltToken := LModel.PublicTokenAt(LTokIdx);
-            if (LAltToken = LStuckA) or (Length(LDrumPreferences) >= MaximumLayerPreferences) then Continue;
-            SetLength(LDrumPreferences, Length(LDrumPreferences) + 1);
-            LDrumPreferences[High(LDrumPreferences)] := MakeLayerTokenPreference(LAltToken, LBoost);
-          end;
-          if Length(LDrumPreferences) > 0 then
-            for LCell := 0 to ACellCount - 1 do
+            for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
             begin
-              LProvider := Integer(((LFirstCell + LCell) div 8) - FProdWindowStartBar) div 2;
+              LAltToken := LModel.PublicTokenAt(LTokIdx);
+              if (LAltToken = LStuckA) or (Length(LRowPrefs) >= MaximumLayerPreferences) then Continue;
+              SetLength(LRowPrefs, Length(LRowPrefs) + 1);
+              LRowPrefs[High(LRowPrefs)] := MakeLayerTokenPreference(LAltToken, LBoost);
+            end;
+          end;
+          LAnchorPrefs := nil;
+          for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
+            if LModel.PublicTokenAt(LTokIdx) = LStuckA then
+            begin
+              SetLength(LAnchorPrefs, 1);
+              LAnchorPrefs[0] := MakeLayerTokenPreference(LStuckA, Min(5, LRowBudget));
+              Break;
+            end;
+          for LCell := 0 to ACellCount - 1 do
+          begin
+            LBarRel := Integer(((LFirstCell + LCell) div 8) - FProdWindowStartBar);
+            LCellInBar := Integer((LFirstCell + LCell) mod 8);
+            LIsEndingBar := IsProductionEndingBar(FProductionPlan, LBarRel);
+            if LIsEndingBar and (LCellInBar = 0) and (Length(LAnchorPrefs) > 0) then
+              MergeCellRowPrefs(LRows, LCell, LAnchorPrefs, LRowBudget)
+            else if (not LIsEndingBar) and FPhrasePlan.Enabled and FPhrasePlan.Solved and
+                    (Length(LRowPrefs) > 0) then
+            begin
+              LProvider := LBarRel div 2;
               LTokIdx := Integer((LFirstCell + LCell) mod 16);
               if (LProvider >= 0) and (LProvider <= High(FPhrasePlan.Phrases)) and
                  (((FPhrasePlan.Phrases[LProvider].Cadence = pcadTurnaround) and (LTokIdx in [12, 14])) or
                   ((FPhrasePlan.Phrases[LProvider].Cadence = pcadLift) and (LTokIdx = 8))) then
-              begin
-                SetLength(LRows, Length(LRows) + 1);
-                LRows[High(LRows)] := MakeLayerPositionPreference(LCell, LDrumPreferences);
-              end;
+                MergeCellRowPrefs(LRows, LCell, LRowPrefs, LRowBudget);
             end;
+          end;
+        end;
+      end
+      else if (LIndex = 2) and (Length(FRoleNames) >= 1) and
+              FProductionPlan.Enabled and FProductionPlan.Solved and (Length(FProductionPlan.Bars) >= 8) then
+      begin
+        LModel := WfcMusicVoicesModelAt(FConfig, 2);
+        LBoost := Min(4, LRowBudget);
+        LHoldPrefs := nil;
+        for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
+        begin
+          LAltToken := LModel.PublicTokenAt(LTokIdx);
+          if ((LAltToken = 'wme1:1:r') or (Copy(LAltToken, 1, 9) = 'wme1:1:h:')) and
+             (Length(LHoldPrefs) < MaximumLayerPreferences) then
+          begin
+            SetLength(LHoldPrefs, Length(LHoldPrefs) + 1);
+            LHoldPrefs[High(LHoldPrefs)] := MakeLayerTokenPreference(LAltToken, LBoost);
+          end;
+        end;
+        if Length(LHoldPrefs) > 0 then
+          for LCell := 0 to ACellCount - 1 do
+          begin
+            LBarRel := Integer(((LFirstCell + LCell) div 8) - FProdWindowStartBar);
+            LCellInBar := Integer((LFirstCell + LCell) mod 8);
+            if IsProductionEndingBar(FProductionPlan, LBarRel) and (LCellInBar >= 2) then
+              MergeCellRowPrefs(LRows, LCell, LHoldPrefs, LRowBudget);
+          end;
+      end
+      else if (LIndex = 3) and (Length(FRoleNames) >= 2) then
+      begin
+        LModel := WfcMusicVoicesModelAt(FConfig, 3);
+        LHoldPrefs := nil;
+        LRowPrefs := nil;
+        for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
+        begin
+          LAltToken := LModel.PublicTokenAt(LTokIdx);
+          if (Copy(LAltToken, 1, 9) = 'wme1:1:h:') and (Length(LHoldPrefs) < MaximumLayerPreferences) then
+          begin
+            SetLength(LHoldPrefs, Length(LHoldPrefs) + 1);
+            LHoldPrefs[High(LHoldPrefs)] := MakeLayerTokenPreference(LAltToken, Min(3, LRowBudget));
+          end;
+          if ((LAltToken = 'wme1:1:r') or (Copy(LAltToken, 1, 9) = 'wme1:1:h:')) and
+             (Length(LRowPrefs) < MaximumLayerPreferences) then
+          begin
+            SetLength(LRowPrefs, Length(LRowPrefs) + 1);
+            LRowPrefs[High(LRowPrefs)] := MakeLayerTokenPreference(LAltToken, Min(4, LRowBudget));
+          end;
+        end;
+        for LCell := 0 to ACellCount - 1 do
+        begin
+          LBarRel := Integer(((LFirstCell + LCell) div 8) - FProdWindowStartBar);
+          LCellInBar := Integer((LFirstCell + LCell) mod 8);
+          LIsEndingBar := IsProductionEndingBar(FProductionPlan, LBarRel);
+          if LIsEndingBar and (LCellInBar >= 1) and (Length(LRowPrefs) > 0) then
+            MergeCellRowPrefs(LRows, LCell, LRowPrefs, LRowBudget)
+          else if (not LIsEndingBar) and ((LCellInBar and 1) = 1) and
+                  (Length(LHoldPrefs) > 0) and FPhrasePlan.Enabled and FPhrasePlan.Solved then
+          begin
+            LProvider := LBarRel div 2;
+            LIsHookClearCell := (LProvider >= 0) and (LProvider <= High(FPhrasePlan.Phrases)) and
+              (FPhrasePlan.Phrases[LProvider].PlaysHook or FPhrasePlan.Phrases[LProvider].IsHookReturn) and
+              (FPhrasePlan.Phrases[LProvider].Density <> pcdTacet);
+            if LIsHookClearCell then
+              MergeCellRowPrefs(LRows, LCell, LHoldPrefs, LRowBudget);
+          end;
         end;
       end
       else if (LIndex = 4) and (Length(FRoleNames) >= 3) then
       begin
         LModel := WfcMusicVoicesModelAt(FConfig, 4);
-        LBoost := Min(3, LRowBudget);
-        LDrumPreferences := nil;
+        LRestPrefs := nil;
+        LRowPrefs := nil;
+        LHoldPrefs := nil;
         for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
-          if LModel.PublicTokenAt(LTokIdx) = 'wme1:1:r' then
+        begin
+          LAltToken := LModel.PublicTokenAt(LTokIdx);
+          if LAltToken = 'wme1:1:r' then
           begin
-            SetLength(LDrumPreferences, 1);
-            LDrumPreferences[0] := MakeLayerTokenPreference('wme1:1:r', LBoost);
-            Break;
+            SetLength(LRestPrefs, 1);
+            LRestPrefs[0] := MakeLayerTokenPreference('wme1:1:r', Min(6, LRowBudget));
+            SetLength(LRowPrefs, 1);
+            LRowPrefs[0] := MakeLayerTokenPreference('wme1:1:r', Min(3, LRowBudget));
           end;
-        if Length(LDrumPreferences) > 0 then
-          for LCell := 0 to ACellCount - 1 do
+          if ((LAltToken = 'wme1:1:r') or (Copy(LAltToken, 1, 9) = 'wme1:1:h:')) and
+             (Length(LHoldPrefs) < MaximumLayerPreferences) then
           begin
-            LProvider := Integer(((LFirstCell + LCell) div 8) - FProdWindowStartBar) div 2;
-            if (LProvider >= 0) and (LProvider <= High(FPhrasePlan.Phrases)) and
-               ((FPhrasePlan.Phrases[LProvider].Role = prBreath) or
-                (FPhrasePlan.Phrases[LProvider].Density = pcdTacet)) and
-               (((LFirstCell + LCell) mod 2) = 0) then
+            SetLength(LHoldPrefs, Length(LHoldPrefs) + 1);
+            LHoldPrefs[High(LHoldPrefs)] := MakeLayerTokenPreference(LAltToken, Min(4, LRowBudget));
+          end;
+        end;
+        for LCell := 0 to ACellCount - 1 do
+        begin
+          LBarRel := Integer(((LFirstCell + LCell) div 8) - FProdWindowStartBar);
+          LCellInBar := Integer((LFirstCell + LCell) mod 8);
+          LIsEndingBar := IsProductionEndingBar(FProductionPlan, LBarRel);
+          if LIsEndingBar and (LCellInBar >= 2) and (Length(LHoldPrefs) > 0) then
+            MergeCellRowPrefs(LRows, LCell, LHoldPrefs, LRowBudget)
+          else if FPhrasePlan.Enabled and FPhrasePlan.Solved then
+          begin
+            LProvider := LBarRel div 2;
+            if (LProvider >= 0) and (LProvider <= High(FPhrasePlan.Phrases)) then
             begin
-              SetLength(LRows, Length(LRows) + 1);
-              LRows[High(LRows)] := MakeLayerPositionPreference(LCell, LDrumPreferences);
+              if (FPhrasePlan.Phrases[LProvider].Density = pcdTacet) and (Length(LRestPrefs) > 0) then
+                MergeCellRowPrefs(LRows, LCell, LRestPrefs, LRowBudget)
+              else if (FPhrasePlan.Phrases[LProvider].Role = prBreath) and
+                      (((LCellInBar mod 2) = 0) or (LCellInBar >= 6)) and
+                      (Length(LRowPrefs) > 0) then
+                MergeCellRowPrefs(LRows, LCell, LRowPrefs, LRowBudget);
             end;
           end;
+        end;
       end;
     end;
     for LOther := 0 to High(FDefinitions) do
@@ -3833,6 +3983,34 @@ begin
       if FHasDensity then
         LRows := DensityRows(LOther + 2, AStartTick div FOptions.StepTicks,
           ACellCount, FVoiceProgress);
+      { Graph 2 -> Graph 1 drum tacet & outro ending bar rest coupling }
+      if (not FSoftNudgeRelaxed) and FProductionPlan.Enabled and FProductionPlan.Solved and
+         (LRowBudget >= 2) then
+      begin
+        LModel := WfcMusicVoicesModelAt(FConfig, LIndex);
+        LRestPrefs := nil;
+        for LTokIdx := 0 to LModel.PublicTokenCount - 1 do
+          if LModel.PublicTokenAt(LTokIdx) = 'rest' then
+          begin
+            SetLength(LRestPrefs, 1);
+            LRestPrefs[0] := MakeLayerTokenPreference('rest', Min(6, LRowBudget));
+            Break;
+          end;
+        if Length(LRestPrefs) > 0 then
+          for LCell := 0 to ACellCount - 1 do
+          begin
+            LBarRel := Integer(((LFirstCell + LCell) div 8) - FProdWindowStartBar);
+            LCellInBar := Integer((LFirstCell + LCell) mod 8);
+            LIsEndingBar := IsProductionEndingBar(FProductionPlan, LBarRel);
+            LIsDrumTacetBar := (LBarRel >= 0) and (LBarRel <= High(FProductionPlan.Bars)) and
+              (FProductionPlan.Bars[LBarRel].DrumPhrase = dprSparse) and
+              (FProductionPlan.Bars[LBarRel].GroovePattern = pgkSparse) and
+              FOptions.LearnedProduction.Valid and FOptions.LearnedProduction.HasLearnedGroove and
+              (FOptions.LearnedProduction.AvgDrumHits <= 0.15);
+            if LIsDrumTacetBar or (LIsEndingBar and (LCellInBar >= 1)) then
+              MergeCellRowPrefs(LRows, LCell, LRestPrefs, LRowBudget);
+          end;
+      end;
       LDrumPreferences := PercussionPreferences(FDefinitions[LOther]);
       for LToken := 0 to High(LDrumPreferences) do
       begin
@@ -6653,7 +6831,9 @@ begin
     if not LIsChamberBar and not LIsArpFlowBar and (LSubMode <> rsmOffbeatSkank) and
        (LBarPlan.GuitarStyle <> pgsOffbeatChop) and (LBarPlan.Voicing <> pvrOffbeatStab) then
       LChordStep := SelectedChordStep(LBarPlan, FOptions.LearnedProduction, LStepInBar);
-    if LChordStep in [1..127] then
+    if LChordStep = 255 then
+      LChordAction := caRest
+    else if LChordStep in [1..127] then
     begin
       LChordAction := caAttack;
       LChordVelocity := LChordStep;
@@ -6730,6 +6910,11 @@ begin
         else
           SetBluesChord(LGtrRoot, Max(72, Min(108, Round(90 * LMeterGain))), caAttack, FBarAnchorMajor);
       end;
+    end
+    else if LChordStep = 255 then
+    begin
+      LFrame[1].Action := caRest;
+      LFrame[1].Tones := nil;
     end
     else if LChordStep <> 0 then
     begin
@@ -7016,7 +7201,13 @@ begin
       LChordPool[I] := LPitch;
     end;
     SetLength(LFrame[1].Tones, LStrumCount);
-    if LChordStep <> 0 then
+    if LChordStep = 255 then
+    begin
+      LFrame[1].Action := caRest;
+      LFrame[1].Tones := nil;
+      LStrumCount := 0;
+    end
+    else if LChordStep <> 0 then
     begin
       LFrame[1].Action := LChordAction;
       LStrumStepMs := IfThen(LIsEvenCell, 16.0, -14.0);
@@ -7058,7 +7249,8 @@ begin
       LFrame[1].Tones[I].Pitch := LChordPool[I];
       LFrame[1].Tones[I].Velocity := Max(34, LVel - I * 4);
     end;
-    SortChordTonesAscending(LFrame[1].Tones);
+    if LStrumCount > 0 then
+      SortChordTonesAscending(LFrame[1].Tones);
   end
   else if LIsChamberBar and (Length(LFrame) >= 2) then
   begin
@@ -7110,6 +7302,11 @@ begin
     LFrame[1].Action := caAttack;
     for I := 0 to High(LFrame[1].Tones) do
       LFrame[1].Tones[I].Velocity := Max(36, (LFrame[1].Tones[I].Velocity * 84) div 100);
+  end
+  else if (LChordStep = 255) and (Length(LFrame) >= 2) then
+  begin
+    LFrame[1].Action := caRest;
+    LFrame[1].Tones := nil;
   end
   else if (LChordStep <> 0) and (Length(LFrame) >= 2) and
           (LFrame[1].Action <> caRest) and (Length(LFrame[1].Tones) > 0) then
@@ -7820,7 +8017,18 @@ begin
             if (LPhraseCell.Role = prLearnedVar) and (LStepInPhrase >= 8) and
                (LPhraseCell.ThemeLine.Answer.Count = 0) then
             begin
-              if LBarPlan.Arc in [pakLift, pakPeak] then
+              if LPhraseCell.IsHookReturn and (LPhraseCell.VariationStep >= 0) then
+              begin
+                { Apply Graph 3 deterministic contour-preserving hook variation:
+                  keep opening head intact, optionally shift second half, and
+                  inflect the cadence/answer note cleanly inside the motif span. }
+                if LPhraseCell.VariationContourShift <> 0 then
+                  Inc(LPitch, LPhraseCell.VariationContourShift);
+                if (LStepInPhrase = LPhraseCell.VariationStep) and
+                   (LPhraseCell.VariationEndingDelta <> 0) then
+                  Inc(LPitch, LPhraseCell.VariationEndingDelta);
+              end
+              else if LBarPlan.Arc in [pakLift, pakPeak] then
               begin
                 if ((LVarHash shr 16) and 1) = 0 then Inc(LPitch, 2)
                 else Inc(LPitch, 3);
@@ -8166,7 +8374,10 @@ begin
     if (LFrame[2].Action <> caRest) or (LLeadSubMode > 0) then
     begin
       if LExpr[1].VelocityPercent <= 0 then LExpr[1].VelocityPercent := 100;
-      LExpr[1].VelocityPercent := Max(72, (LExpr[1].VelocityPercent * 88) div 100);
+      if LPhraseCell.IsHookReturn then
+        LExpr[1].VelocityPercent := Max(68, (LExpr[1].VelocityPercent * 82) div 100)
+      else
+        LExpr[1].VelocityPercent := Max(72, (LExpr[1].VelocityPercent * 88) div 100);
       if (LChordStep = 0) and ((LStepInBar and 1) = 1) and (not LChordChangedMidBar) and
          (LFrame[1].Action = caAttack) and (Length(FLastChordPitches) > 0) and
          (LBarPlan.GuitarStyle <> pgsPalmChug) and (LBarPlan.Voicing <> pvrOffbeatStab) then
@@ -8185,6 +8396,27 @@ begin
     if LExpr[1].VelocityPercent <= 0 then LExpr[1].VelocityPercent := 100;
     LExpr[1].VelocityPercent := Max(1, (LExpr[1].VelocityPercent *
       FOpening.HarmonyVelocityPercent) div 100);
+  end;
+
+  { 4C. Musical Ending Cadence on Solved Outro Final Bar:
+        On steps 2..7 of the final bar of a solved pskOutro (>= 8 bars), hold the
+        resolved downbeat chord/bass/lead smoothly into TailFrames and clear late
+        percussion bursts so complete songs resolve instead of cutting mid-phrase. }
+  if IsProductionEndingBar(FProductionPlan, LBarIdx) and (LStepInBar >= 2) then
+  begin
+    LDoSplit16 := False;
+    LWeaveGapArp := False;
+    LDoSoloSplit16 := False;
+    LLeadSubMode := 0;
+    LAllowDrums := False;
+    for K := 0 to Min(2, High(LFrame)) do
+      if LFrame[K].Action <> caRest then
+        SustainPlayedPart(K);
+    for K := 3 to High(LFrame) do
+    begin
+      LFrame[K].Action := caRest;
+      LFrame[K].Tones := nil;
+    end;
   end;
 
   { A production pin can select a kit, feel, voice or texture without
@@ -8376,7 +8608,7 @@ begin
   if (LStepInBar = 0) or (LChordStep <> 128) or LChordChangedMidBar or
      (Length(LFrame) < 2) or (LFrame[1].Action <> caHold) then
     FChordReleaseFrame := 0;
-  if (LChordStep <> 0) and (Length(LFrame) > 1) and
+  if (LChordStep <> 0) and (LChordStep <> 255) and (Length(LFrame) > 1) and
      (LFrame[1].Action <> caRest) and not FBackingBreak then
   begin
     if FChordReleaseFrame > 0 then

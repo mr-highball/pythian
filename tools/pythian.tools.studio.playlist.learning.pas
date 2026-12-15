@@ -17,7 +17,7 @@ uses fpjson, pythian.progress, pythian.music.observations, pythian.wfc.musical.c
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v19';
+  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v20';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 
@@ -46,6 +46,7 @@ uses {$IFDEF MSWINDOWS}Windows, {$ELSE}BaseUnix, Unix, {$ENDIF}
   Classes, SysUtils, Math, pythian.audio, pythian.chord, pythian.time, pythian.tempo, pythian.wave.read,
   pythian.hash, pythian.stream.bytes, pythian.music.selection,
   pythian.acoustic.profile, pythian.wfc.entrance, pythian.wfc.style.learner,
+  pythian.wfc.source.activity,
   pythian.tools.studio.sounds, pythian.tools.studio.style.json,
   pythian.tools.path,
   pythian.music.proposal, pythian.music.proposal.codec, pythian.music.backing,
@@ -1318,18 +1319,26 @@ var
   procedure RecordActivity(const AGrid: TProposedMusicalGrid; const AWindow: TJSONObject;
     const AKitEligible: Boolean);
   var
-    Summary: TJSONObject;
+    Summary, RolesObj, TotalRolesObj, RoleObj, TotRoleObj: TJSONObject;
     Cell, K, Silent, Missing, Periodic, Spectral, Joint, Aligned, Trio, Hits: Integer;
     Frame: TChordFrame;
-    function Sounds(const Role: Integer): Boolean;
+    Stage: TSourceActivityStage;
+    Role: TSourceActivityRole;
+    RoleKey: String;
+    function Sounds(const RoleIdx: Integer): Boolean;
     begin
-      Result := (Role < Length(Frame)) and (Frame[Role].Action <> caRest) and
-        (Length(Frame[Role].Tones) > 0);
+      Result := (RoleIdx < Length(Frame)) and (Frame[RoleIdx].Action <> caRest) and
+        (Length(Frame[RoleIdx].Tones) > 0);
     end;
     procedure Tally(const Key: String; const Value: Integer);
     begin
       Summary.Add(Key, Value);
       LProposalTotals.Int64s[Key] := LProposalTotals.Get(Key, Int64(0)) + Value;
+    end;
+    procedure AddRoleTally(const AWinObj, ATotObj: TJSONObject; const AKey: String; const AVal: Int64);
+    begin
+      AWinObj.Add(AKey, AVal);
+      ATotObj.Int64s[AKey] := ATotObj.Get(AKey, Int64(0)) + AVal;
     end;
   begin
     Summary := TJSONObject.Create;
@@ -1386,6 +1395,42 @@ var
     Summary.Add('kit_eligible', AKitEligible);
     LProposalTotals.Integers['kit_windows'] := LProposalTotals.Get('kit_windows', 0) + Ord(AKitEligible);
     LProposalTotals.Integers['windows'] := LProviderWindows.Count;
+
+    { Additive per-role proposal evidence counts (NS-3_source-activity_01) }
+    Stage := AnalyzeProposalGridActivity(AGrid, saoRecordedRuntime, False, AKitEligible);
+    RolesObj := TJSONObject.Create;
+    Summary.Add('roles', RolesObj);
+    if (LProposalTotals.Find('roles') = nil) or not (LProposalTotals.Find('roles') is TJSONObject) then
+    begin
+      TotalRolesObj := TJSONObject.Create;
+      LProposalTotals.Add('roles', TotalRolesObj);
+    end
+    else
+      TotalRolesObj := LProposalTotals.Objects['roles'];
+    for Role := Low(TSourceActivityRole) to High(TSourceActivityRole) do
+    begin
+      RoleKey := SourceActivityRoleKey(Role);
+      RoleObj := TJSONObject.Create;
+      RolesObj.Add(RoleKey, RoleObj);
+      if (TotalRolesObj.Find(RoleKey) = nil) or not (TotalRolesObj.Find(RoleKey) is TJSONObject) then
+      begin
+        TotRoleObj := TJSONObject.Create;
+        TotalRolesObj.Add(RoleKey, TotRoleObj);
+      end
+      else
+        TotRoleObj := TotalRolesObj.Objects[RoleKey];
+      AddRoleTally(RoleObj, TotRoleObj, 'measured_attack', Stage.Roles[Role].AttackCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'measured_hold', Stage.Roles[Role].HoldCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'measured_rest', Stage.Roles[Role].RestCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'weak_uncertain', Stage.Roles[Role].WeakUncertainCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'unknown_missing', Stage.Roles[Role].UnknownMissingCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'unrecorded', Stage.Roles[Role].UnrecordedCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'emitted_attack', Stage.Roles[Role].EmittedAttackCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'emitted_hold', Stage.Roles[Role].EmittedHoldCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'periodic_pitch_cells', Stage.Roles[Role].PeriodicPitchCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'spectral_pitch_cells', Stage.Roles[Role].SpectralPitchCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'silent_mix_cells', Stage.Roles[Role].SilentMixCells);
+    end;
   end;
   function ItemFrames(const AItem: TJSONObject): Int64;
   var

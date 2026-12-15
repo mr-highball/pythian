@@ -61,6 +61,11 @@ procedure AccumulateStemBlocks(const ASamples: array of Single;
   var AStem, AMaster: array of Single; const ABlockStart, ABlockLength: array of Int64;
   const ABlockGain: array of Single; const ACount: Integer;
   const ALevel, AMasterScale: Double);
+{ Mix a separately rendered stereo performance into its stem and master using
+  a frame-exact smoothed arc gain curve independent of stream block boundaries. }
+procedure AccumulateStemFrames(const ASamples: array of Single;
+  var AStem, AMaster: array of Single; const AFrameGain: array of Single;
+  const AFrames: Int64; const ALevel, AMasterScale: Double);
 
 implementation
 
@@ -95,6 +100,30 @@ begin
       AStem[J] := AStem[J] + ToFloat32(LSample);
       AMaster[J] := AMaster[J] + ToFloat32(LSample * AMasterScale);
     end;
+  end;
+end;
+
+procedure AccumulateStemFrames(const ASamples: array of Single;
+  var AStem, AMaster: array of Single; const AFrameGain: array of Single;
+  const AFrames: Int64; const ALevel, AMasterScale: Double);
+var
+  F, J: SizeInt;
+  LGain, LSample: Double;
+begin
+  if (AFrames < 0) or (AFrames > Length(AFrameGain)) or
+     (AFrames > Length(ASamples) div 2) or (AFrames > Length(AStem) div 2) or
+     (AFrames > Length(AMaster) div 2) then
+    raise EAudio.Create('Invalid per-frame stem arc length or clock');
+  for F := 0 to SizeInt(AFrames) - 1 do
+  begin
+    LGain := ToFloat64(AFrameGain[F]) * ALevel;
+    J := F * 2;
+    LSample := ToFloat64(ASamples[J]) * LGain;
+    AStem[J] := AStem[J] + ToFloat32(LSample);
+    AMaster[J] := AMaster[J] + ToFloat32(LSample * AMasterScale);
+    LSample := ToFloat64(ASamples[J + 1]) * LGain;
+    AStem[J + 1] := AStem[J + 1] + ToFloat32(LSample);
+    AMaster[J + 1] := AMaster[J + 1] + ToFloat32(LSample * AMasterScale);
   end;
 end;
 

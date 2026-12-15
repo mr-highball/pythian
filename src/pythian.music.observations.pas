@@ -60,6 +60,7 @@ type
     MovingMidi: TLeadMidiSeries; { experimental short-window harmonic runs, -1 if ambiguous }
     MovingSpectra: TMovingSpectra;
     PercussiveBands: TAudioBandSeriesArray;
+    SubKickShare01: TEnvelopeSeries; { 0..1 fraction of 0..200 Hz percussive magnitude below 105 Hz }
     UpperAttacks: TEnvelopeSeries; { optional full-rate broadband attack strength per FFT window }
     { Aligned per-feature-hop RMS envelopes for Input WAV Clip X-Ray visualization }
     HarmonicEnv: TEnvelopeSeries;
@@ -911,7 +912,25 @@ begin
             end;
           if (LNbCount > 0) and (LBinFreq[LBestLeadBin] >= 260.0) and
             (LLeadMax >= (LNbSum / LNbCount) * 2.85) then
-            LHiLeadMidi[H] := LBinMidi[LBestLeadBin];
+          begin
+            { A sustained chord pad supplies several comparable peaks in
+              260..2200 Hz. Require the foreground upper melodic peak to stand
+              above unrelated non-harmonic competing peaks so chorus/LFO
+              beating inside a held chord does not read as a frantic lead line. }
+            LCompetitor := 0;
+            for K := 1 to LHalf - 1 do
+            begin
+              if LBinFreq[K] > 2200.0 then Break;
+              if (LBinFreq[K] < 260.0) or (Abs(K - LBestLeadBin) <= 2) or
+                 (Abs(K - 2 * LBestLeadBin) <= 3) or (Abs(K - 3 * LBestLeadBin) <= 4) or
+                 (Abs(2 * K - LBestLeadBin) <= 3) or (Abs(3 * K - LBestLeadBin) <= 4) then Continue;
+              if (LInstMag[K] >= LInstMag[K - 1]) and (LInstMag[K] >= LInstMag[K + 1]) then
+                LCompetitor := Max(LCompetitor, LInstMag[K]);
+            end;
+            if ((LBinFreq[LBestLeadBin] < 900.0) and (LLeadMax >= LCompetitor * 1.42)) or
+               ((LBinFreq[LBestLeadBin] >= 900.0) and (LLeadMax >= LCompetitor * 1.24)) then
+              LHiLeadMidi[H] := LBinMidi[LBestLeadBin];
+          end;
         end;
       end;
 
@@ -1121,9 +1140,12 @@ var
   LHpss: THarmonicPercussive;
   LBassClip: TAudioClip;
   LPercOpts: TAnalysisOptions;
+  LSubOpts: TAnalysisOptions;
   LPercBands: TAudioBandAnalysis;
+  LSubBands: TAudioBandAnalysis;
   LMappedBands: TAudioBandSeriesArray;
-  LPercEnergy, LHarmEnergy, LMaxPercRms, LPercGate, LCenterPerc: Double;
+  LPercSubShare: TEnvelopeSeries;
+  LPercEnergy, LHarmEnergy, LMaxPercRms, LPercGate, LCenterPerc, LLowMagSum: Double;
   LHpssFrame, LBandIdx, LFeatIdx, LMappedIdx, LTargetRate: Integer;
   LPlanOk: Boolean;
   LMonoSpans: TPitchSpans;
@@ -1287,7 +1309,49 @@ begin
             end;
           end;
 
-          { Map HPSS percussive bands & RMS cleanly onto base AClip feature hops }
+          { Measure universal sub-105 Hz kick-body share vs 105..220 Hz low-mid
+            string/body energy on the full mono mix (before HPSS removes pitched
+            low-mid string fundamentals) with an ~85 ms Hann window (df ~11.7 Hz at 24 kHz)
+            so 65 Hz sub-kicks resolve cleanly from 150 Hz plucks, excluding DC (0..30 Hz). }
+          LSubOpts := LPercOpts;
+          if LHpssInput.SampleRate >= 16000 then
+            LSubOpts.WindowFrames := 2048
+          else
+            LSubOpts.WindowFrames := 1024;
+          while (LSubOpts.WindowFrames > LPercOpts.WindowFrames) and
+                (LSubOpts.WindowFrames > LHpssInput.FrameCount) do
+            LSubOpts.WindowFrames := LSubOpts.WindowFrames div 2;
+          LSubOpts.HopFrames := Max(64, LSubOpts.WindowFrames div 4);
+          LSubBands := AnalyzeAudioBands(LHpssInput, LSubOpts,
+            [0, 30, 105, 220, LHpssInput.SampleRate / 2], AProgress);
+          SetLength(LPercSubShare, Length(LSubBands.Features));
+          if Length(LSubBands.Bands) = 4 then
+          begin
+            for LHpssFrame := 0 to High(LSubBands.Features) do
+            begin
+              LLowMagSum := LSubBands.Bands[1].Magnitude[LHpssFrame] +
+                LSubBands.Bands[2].Magnitude[LHpssFrame];
+              if LLowMagSum > 1E-12 then
+                LPercSubShare[LHpssFrame] := LSubBands.Bands[1].Magnitude[LHpssFrame] / LLowMagSum
+              else
+                LPercSubShare[LHpssFrame] := 0.0;
+            end;
+          end;
+
+          { Map HPSS percussive bands, sub-kick share & RMS cleanly onto base AClip feature hops }
+          SetLength(LResult.SubKickShare01, Length(LResult.Features));
+          for LFeatIdx := 0 to High(LResult.Features) do
+          begin
+            if Length(LPercSubShare) > 0 then
+            begin
+              LCenterPerc := (LResult.Features[LFeatIdx].StartFrame +
+                LResult.Features[LFeatIdx].ValidFrames * 0.5) *
+                (LHpss.Percussive.SampleRate * 1.0 / AClip.SampleRate);
+              LMappedIdx := Min(High(LPercSubShare),
+                Max(0, Round((LCenterPerc - LSubOpts.WindowFrames * 0.5) / Max(1, LSubOpts.HopFrames))));
+              LResult.SubKickShare01[LFeatIdx] := LPercSubShare[LMappedIdx];
+            end;
+          end;
           if Length(LPercBands.Features) = Length(LResult.Features) then
           begin
             LResult.PercussiveBands := LPercBands.Bands;

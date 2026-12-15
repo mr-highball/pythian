@@ -23,22 +23,26 @@ function EditStudioRetainedNotes(const ACatalogRoot, AJobId: String;
 
 implementation
 
-uses SysUtils, Math, pythian.audio, pythian.music.decisions,
+uses Types, SysUtils, Math, pythian.audio, pythian.music.decisions,
+  pythian.music.directions,
   pythian.wfc.layers, pythian.wfc.percussion, pythian.wfc.instrumental.edit,
   pythian.wfc.instrumental.edit.stream,
   pythian.wfc.instrumental.policy,
   pythian.wfc.instrumental.controls,
   pythian.wfc.musical.context,
+  pythian.wfc.graph.inspect,
   pythian.tools.studio.jobs, pythian.tools.studio.decisions,
+  pythian.tools.studio.wfc.edit,
   pythian.tools.studio.instrumental.config,
   pythian.tools.studio.instrumental.settings,
-  wfc_sequence, wfc_sequence_text, wfc_sequence_graph,
+  wfc_model, wfc_sequence, wfc_sequence_text, wfc_sequence_graph,
   wfc_music, wfc_music_sequence, wfc_music_ensemble, wfc_music_voices_graph, wfc_music_ensemble_graph;
 
 type
   TStoredMusicalModels = class
   public
     Models: array of TWfcSequenceModel;
+    ModelLabels: TLayerNames;
     Config: TWfcMusicVoicesGraphConfig;
     Names: TLayerNames;
     Drums: TPercussionDefinitions;
@@ -83,6 +87,7 @@ begin
      (AMeta.Strings['context_binding'] = 'chord_rhythm') or not LHasContext),
     'Saved musical graph layout is unsupported');
   SetLength(Models, 9);
+  SetLength(ModelLabels, 9);
   SetLength(Names, 3);
   SetLength(Config.Voices, 3);
   SetLength(Drums, 3);
@@ -98,6 +103,7 @@ begin
     Config.Voices[I].MinPitch := LRole.Integers['minimum_pitch'];
     Config.Voices[I].MaxPitch := LRole.Integers['maximum_pitch'];
   end;
+  for I := 0 to 8 do ModelLabels[I] := LLabels[I];
   LModelText := '';
   for I := 0 to LModelCount - 1 do
   begin
@@ -196,8 +202,29 @@ var
   LDeclaredCells: Int64;
   LActualStart: Int64;
   LActualEnd: Int64;
-  LPolicies: TInstrumentalProviderPolicies;
+  LPolicies, LCompiledPolicies: TInstrumentalProviderPolicies;
   LDefinition: TSemanticStyleDefinition;
+  LWfcScript: TWfcEditScript;
+  LWfcEval: TWfcEditEvaluation;
+  LWfcErr: String;
+  LHasWfcDirectives, LWfcEditHarm, LWfcEditRhy: Boolean;
+  LWfcStartCell, LWfcEndCell, LScanCells, LCap, LP, LMIdx, LCellPos, LSpanIdx, LLastWindowLim, LMaxWinCells: Integer;
+  LWfcParts: array[0..5] of Boolean;
+  LScanToks: TWfcCellTokenMatrix;
+  LScanStates: TWfcCellStateMatrix;
+  LScanStartFrames, LScanFrameCounts: array of Int64;
+  LScanFramePos: Int64;
+  LScanChunk: TMusicDecisionChunk;
+  LScanReader: TMusicDecisionReader;
+  LSavedStreamPos: Int64;
+  LWfcTrailObj, LWfcConflictObj: TJSONObject;
+  LSectionsArr: TJSONArray;
+  LPassEdit: TInstrumentalPassageEdit;
+  LPassSrc: TStream;
+  LTempPrev, LTempNext: TMemoryStream;
+  LTempWriter: TMusicDecisionWriter;
+  LSpanStartF, LSpanEndF: Int64;
+  LAnySpanPart: Boolean;
   I, LRole, LTokIdx, LFitNonRest, LStep, LOldMin, LOldMax: Integer;
   LBoundsRelaxed, LTokenFits: Boolean;
   LFrameCheck: TWfcMusicEnsembleFrame;
@@ -223,6 +250,16 @@ begin
   LReader := nil;
   LEditor := nil;
   LWriter := nil;
+  LWfcTrailObj := nil;
+  LWfcConflictObj := nil;
+  LTempPrev := nil;
+  LTempNext := nil;
+  LTempWriter := nil;
+  LLastWindowLim := 0;
+  LMaxWinCells := 0;
+  LHasWfcDirectives := False;
+  LWfcScript := Default(TWfcEditScript);
+  LWfcEval := Default(TWfcEditEvaluation);
   LResult := TJSONObject.Create;
   LPasses := TStringList.Create;
   try
@@ -240,13 +277,24 @@ begin
     LEdit.MaxBacktracks := 256;
     LEdit.MaxPassBacktracks := 16;
     LModels := TStoredMusicalModels.Create(AMeta, AProgress);
+    LHasWfcDirectives := (AEdit.Find('wfc_script') <> nil) or (AEdit.Find('wfc_directives') <> nil);
+    if LHasWfcDirectives then
+    begin
+      LSectionsArr := nil;
+      if (AMeta.Find('composition_sections') <> nil) and
+         (AMeta.Find('composition_sections').JSONType = jtArray) then
+        LSectionsArr := AMeta.Arrays['composition_sections'];
+      Need(DecodeWfcEditScriptJSON(AEdit, LSectionsArr, LWfcScript, LWfcErr), LWfcErr);
+    end;
     { [v56 OBS-CW-09] State-coverage guard for narrow part_pitch_ranges:
       if an armed melodic role's requested pitch window leaves fewer than 3
       non-rest learned voice tokens, gently widen the bounds outward (up to
-      +/-6 semitones) so WFC never starves the passage into silence! }
+      +/-6 semitones) so WFC never starves the passage into silence!
+      Skip automatic widening when explicit WFC direction directives govern bounds. }
     LBoundsRelaxed := False;
     LRelaxedNotes := TJSONArray.Create;
     try
+      if not LHasWfcDirectives then
       for LRole := 0 to Min(2, High(LEdit.Controls)) do
       begin
         if (LRole > High(LEdit.Parts)) or (not LEdit.Parts[LRole]) then Continue;
@@ -304,58 +352,259 @@ begin
         Need(LDefinition.Providers[I].ModelText = AMeta.Arrays['models'].Strings[I],
           'Saved style policy models differ from the retained score');
       LPolicies := SemanticStylePolicies(LDefinition);
-      if LModels.IsChordRhythm and (Length(LPolicies) > 0) then
-        LPolicies := ProjectPoliciesForChordRhythm(LPolicies, LModels.Models[0],
-          LModels.Models[5], LModels.OwnedHarmony, LModels.OwnedAnchor,
-          LModels.Names, AProgress);
     end;
-    LReader := TMusicDecisionReader.Create(ASource);
+    LDeclaredCells := AMeta.Objects['decisions'].Int64s['cells'];
+    if LDeclaredCells <= 0 then
+      LDeclaredCells := AMeta.Int64s['total_cells'];
+    if LHasWfcDirectives then
+    begin
+      LSavedStreamPos := ASource.Position;
+      SetLength(LScanToks, Length(LModels.Models));
+      SetLength(LScanStates, Length(LModels.Models));
+      LCap := Max(64, Min(4096, Integer(LDeclaredCells)));
+      SetLength(LScanStartFrames, LCap);
+      SetLength(LScanFrameCounts, LCap);
+      for I := 0 to High(LModels.Models) do
+      begin
+        SetLength(LScanToks[I], LCap);
+        SetLength(LScanStates[I], LCap);
+        for LP := 0 to LCap - 1 do LScanStates[I][LP] := -1;
+      end;
+      LScanCells := 0;
+      LScanFramePos := 0;
+      LScanReader := TMusicDecisionReader.Create(ASource);
+      try
+        while LScanReader.TryNext(LScanChunk) do
+        begin
+          for LCellPos := 0 to High(LScanChunk.Cells) do
+          begin
+            if LScanCells >= 4096 then Break;
+            if LScanCells >= LCap then
+            begin
+              LCap := Min(4096, LCap * 2);
+              SetLength(LScanStartFrames, LCap);
+              SetLength(LScanFrameCounts, LCap);
+              for I := 0 to High(LModels.Models) do
+              begin
+                SetLength(LScanToks[I], LCap);
+                SetLength(LScanStates[I], LCap);
+              end;
+            end;
+            LScanStartFrames[LScanCells] := LScanFramePos;
+            LScanFrameCounts[LScanCells] := LScanChunk.Cells[LCellPos].FrameCount;
+            Inc(LScanFramePos, LScanChunk.Cells[LCellPos].FrameCount);
+            for LP := 0 to High(LScanChunk.Providers) do
+              for LMIdx := 0 to High(LModels.ModelLabels) do
+                if LowerCase(CanonicalWfcPolicyProviderKey(String(LScanChunk.Providers[LP].Key))) =
+                   LowerCase(CanonicalWfcPolicyProviderKey(LModels.ModelLabels[LMIdx])) then
+                begin
+                  if LCellPos <= High(LScanChunk.Providers[LP].Tokens) then
+                    LScanToks[LMIdx][LScanCells] := UTF8String(String(LScanChunk.Providers[LP].Tokens[LCellPos]));
+                  if LCellPos <= High(LScanChunk.Providers[LP].States) then
+                    LScanStates[LMIdx][LScanCells] := LScanChunk.Providers[LP].States[LCellPos]
+                  else
+                    LScanStates[LMIdx][LScanCells] := -1;
+                  Break;
+                end;
+            Inc(LScanCells);
+          end;
+          if LScanCells >= 4096 then Break;
+        end;
+      finally
+        LScanReader.Free;
+      end;
+      ASource.Position := LSavedStreamPos;
+      SetLength(LScanStartFrames, LScanCells);
+      SetLength(LScanFrameCounts, LScanCells);
+      for I := 0 to High(LModels.Models) do
+      begin
+        SetLength(LScanToks[I], LScanCells);
+        SetLength(LScanStates[I], LScanCells);
+      end;
+
+      LWfcEval := EvaluateWfcEditScript(LModels.Models, LModels.ModelLabels,
+        LScanToks, LScanStates, 8, LScanCells, LWfcScript, LPolicies);
+      if LWfcEval.ScopeError <> '' then
+        raise EAudio.Create(LWfcEval.ScopeError);
+      if LWfcEval.HasHardContradiction then
+      begin
+        LWfcConflictObj := EncodeWfcEditEvaluationJSON(LWfcEval, LWfcScript,
+          LEdit.StartFrame, LEdit.EndFrame);
+        try
+          WriteStudioJSONNew(StudioJobDirectory(ACatalogRoot, AJobId) +
+            PathDelim + 'wfc-conflict.json', LWfcConflictObj);
+        except
+          { Preserve primary conflict error }
+        end;
+        FreeAndNil(LWfcConflictObj);
+        if Length(LWfcEval.HardContradictions) > 0 then
+          raise EAudio.Create('WFC constraint contradiction: ' + LWfcEval.HardContradictions[0].Reason)
+        else
+          raise EAudio.Create('WFC constraint contradiction leaves no valid solution');
+      end;
+
+      { Compile into a distinct output variable so inherited LPolicies are never cleared before copying. }
+      LCompiledPolicies := nil;
+      CompileWfcEditScriptToPolicies(LModels.Models, LModels.ModelLabels,
+        AMeta.Integers['ticks_per_quarter'], AMeta.Integers['step_ticks'],
+        8, Integer(LDeclaredCells), LWfcScript, LPolicies,
+        LCompiledPolicies, LWfcStartCell, LWfcEndCell, LWfcParts, LWfcEditHarm, LWfcEditRhy);
+      LPolicies := LCompiledPolicies;
+      LWfcTrailObj := EncodeWfcEditEvaluationJSON(LWfcEval, LWfcScript,
+        LEdit.StartFrame, LEdit.EndFrame);
+    end;
+    if LModels.IsChordRhythm and (Length(LPolicies) > 0) then
+      LPolicies := ProjectPoliciesForChordRhythm(LPolicies, LModels.Models[0],
+        LModels.Models[5], LModels.OwnedHarmony, LModels.OwnedAnchor,
+        LModels.Names, AProgress);
     LWriter := TStudioDecisionWriter.Create(ACatalogRoot, AJobId);
     LPasses.Sorted := True;
     LPasses.Duplicates := dupIgnore;
     LChanged := 0;
     LActualStart := -1;
     LActualEnd := -1;
-    LDeclaredCells := AMeta.Objects['decisions'].Int64s['cells'];
-    if LDeclaredCells <= 0 then
-      LDeclaredCells := AMeta.Int64s['total_cells'];
-    LEditor := TInstrumentalPassageStream.Create(LModels.Config, LModels.Names,
-      LModels.Drums, LModels.Context, LReader, LDeclaredCells, LEdit,
-      MaximumMusicDecisionCells, LPolicies, AMeta.Integers['ticks_per_quarter'],
-      AMeta.Integers['step_ticks']);
-    try
-      while LEditor.TryNext(LAfter, LReport, AProgress) do
+
+    if LHasWfcDirectives and (Length(LWfcEval.ResolvedSpans) >= 1) then
+    begin
+      { Execute each elementary role-scoped WFC span sequentially so gap cells
+        AND unarmed roles on adjacent/overlapping spans remain 100% untouched. }
+      LPassSrc := ASource;
+      for LSpanIdx := 0 to High(LWfcEval.ResolvedSpans) do
       begin
-        Inc(LChanged, LReport.ChangedCells);
-        if LReport.ActualEndFrame > LReport.ActualStartFrame then
+        LSpanStartF := LScanStartFrames[LWfcEval.ResolvedSpans[LSpanIdx].StartCell];
+        LSpanEndF := LScanStartFrames[LWfcEval.ResolvedSpans[LSpanIdx].EndCell] +
+          LScanFrameCounts[LWfcEval.ResolvedSpans[LSpanIdx].EndCell];
+        LPassEdit := LEdit;
+        LPassEdit.StartFrame := LSpanStartF;
+        LPassEdit.EndFrame := LSpanEndF;
+        LPassEdit.Harmony := LWfcEval.ResolvedSpans[LSpanIdx].EditHarmony;
+        LPassEdit.Rhythm := LWfcEval.ResolvedSpans[LSpanIdx].EditRhythm;
+        if not LPassEdit.Harmony then LPassEdit.TonicBias := 0;
+        SetLength(LPassEdit.Parts, Length(LEdit.Parts));
+        LAnySpanPart := False;
+        for I := 0 to High(LPassEdit.Parts) do
         begin
-          if LActualStart < 0 then LActualStart := LReport.ActualStartFrame;
-          LActualEnd := LReport.ActualEndFrame;
+          LPassEdit.Parts[I] := (I <= 5) and
+            ((LWfcEval.ResolvedSpans[LSpanIdx].PartMask and Byte(1 shl I)) <> 0);
+          if LPassEdit.Parts[I] then LAnySpanPart := True;
         end;
-        for I := 0 to High(LReport.ActivePasses) do LPasses.Add(LReport.ActivePasses[I]);
-        LWriter.Append(LAfter);
-        ReportWork(AProgress, 'instrumental_edit_progress', wuItems,
-          LEditor.Position, LDeclaredCells);
+        if Length(LPassEdit.Controls) > 0 then
+        begin
+          LPassEdit.Controls := Copy(LEdit.Controls);
+          for I := 0 to High(LPassEdit.Controls) do
+            if (I > High(LPassEdit.Parts)) or (not LPassEdit.Parts[I]) then
+            begin
+              LPassEdit.Controls[I].MinimumPitch := 0;
+              LPassEdit.Controls[I].MaximumPitch := 127;
+              LPassEdit.Controls[I].ActivityBias := 0;
+            end;
+        end;
+        if (not LAnySpanPart) and (not LPassEdit.Harmony) and (not LPassEdit.Rhythm) then
+        begin
+          for I := 0 to High(LPassEdit.Parts) do LPassEdit.Parts[I] := LEdit.Parts[I];
+        end;
+
+        LReader := TMusicDecisionReader.Create(LPassSrc);
+        LEditor := TInstrumentalPassageStream.Create(LModels.Config, LModels.Names,
+          LModels.Drums, LModels.Context, LReader, LDeclaredCells, LPassEdit,
+          MaximumMusicDecisionCells, LPolicies, AMeta.Integers['ticks_per_quarter'],
+          AMeta.Integers['step_ticks']);
+        if LSpanIdx < High(LWfcEval.ResolvedSpans) then
+        begin
+          LTempNext := TMemoryStream.Create;
+          LTempWriter := TMusicDecisionWriter.Create(LTempNext);
+        end;
+        try
+          while LEditor.TryNext(LAfter, LReport, nil) do
+          begin
+            Inc(LChanged, LReport.ChangedCells);
+            if LReport.ActualEndFrame > LReport.ActualStartFrame then
+            begin
+              if LActualStart < 0 then LActualStart := LReport.ActualStartFrame;
+              LActualEnd := LReport.ActualEndFrame;
+            end;
+            for I := 0 to High(LReport.ActivePasses) do LPasses.Add(LReport.ActivePasses[I]);
+            if LTempWriter <> nil then LTempWriter.Append(LAfter)
+            else LWriter.Append(LAfter);
+            ReportWork(AProgress, 'instrumental_edit_progress', wuItems,
+              Int64(LSpanIdx) * LDeclaredCells + LEditor.Position,
+              Int64(Length(LWfcEval.ResolvedSpans)) * LDeclaredCells);
+          end;
+          if LEditor.State <> ipesCompleted then
+            Reject(LReport.Detail,
+              'Could not complete these changes with the current search. Try a shorter passage or more parts.');
+          LLastWindowLim := LEditor.WindowLimit;
+          LMaxWinCells := Max(LMaxWinCells, LEditor.MaximumWindowCells);
+          Need((LReader.CellCount = AMeta.Objects['decisions'].Int64s['cells']) and
+            (LReader.FrameCount = AMeta.Objects['decisions'].Int64s['music_frames']),
+            'Saved musical decisions differ from their declared extent');
+          if LTempWriter <> nil then
+            LTempWriter.Seal;
+        except
+          on E: EAudio do
+          begin
+            if Pos('Pitch bounds leave role', E.Message) = 1 then
+              Reject(E.Message, 'No learned notes fit that pitch range. Try a wider range.');
+            raise;
+          end;
+        end;
+        FreeAndNil(LTempWriter);
+        FreeAndNil(LEditor);
+        if LSpanIdx < High(LWfcEval.ResolvedSpans) then
+        begin
+          FreeAndNil(LReader);
+          FreeAndNil(LTempPrev);
+          LTempPrev := LTempNext;
+          LTempNext := nil;
+          LTempPrev.Position := 0;
+          LPassSrc := LTempPrev;
+        end;
       end;
-      if LEditor.State <> ipesCompleted then
-        Reject(LReport.Detail,
-          'Could not complete these changes with the current search. Try a shorter passage or more parts.');
-    except
-      on E: EAudio do
-      begin
-        if Pos('Pitch bounds leave role', E.Message) = 1 then
-          Reject(E.Message, 'No learned notes fit that pitch range. Try a wider range.');
-        raise;
+      LResult.Add('decisions', LWriter.Finish(LReader.CellCount, LReader.FrameCount, AProgress));
+    end
+    else
+    begin
+      LReader := TMusicDecisionReader.Create(ASource);
+      LEditor := TInstrumentalPassageStream.Create(LModels.Config, LModels.Names,
+        LModels.Drums, LModels.Context, LReader, LDeclaredCells, LEdit,
+        MaximumMusicDecisionCells, LPolicies, AMeta.Integers['ticks_per_quarter'],
+        AMeta.Integers['step_ticks']);
+      try
+        while LEditor.TryNext(LAfter, LReport, AProgress) do
+        begin
+          Inc(LChanged, LReport.ChangedCells);
+          if LReport.ActualEndFrame > LReport.ActualStartFrame then
+          begin
+            if LActualStart < 0 then LActualStart := LReport.ActualStartFrame;
+            LActualEnd := LReport.ActualEndFrame;
+          end;
+          for I := 0 to High(LReport.ActivePasses) do LPasses.Add(LReport.ActivePasses[I]);
+          LWriter.Append(LAfter);
+          ReportWork(AProgress, 'instrumental_edit_progress', wuItems,
+            LEditor.Position, LDeclaredCells);
+        end;
+        if LEditor.State <> ipesCompleted then
+          Reject(LReport.Detail,
+            'Could not complete these changes with the current search. Try a shorter passage or more parts.');
+      except
+        on E: EAudio do
+        begin
+          if Pos('Pitch bounds leave role', E.Message) = 1 then
+            Reject(E.Message, 'No learned notes fit that pitch range. Try a wider range.');
+          raise;
+        end;
       end;
+      LLastWindowLim := LEditor.WindowLimit;
+      LMaxWinCells := LEditor.MaximumWindowCells;
+      Need((LReader.CellCount = AMeta.Objects['decisions'].Int64s['cells']) and
+        (LReader.FrameCount = AMeta.Objects['decisions'].Int64s['music_frames']),
+        'Saved musical decisions differ from their declared extent');
+      LResult.Add('decisions', LWriter.Finish(LReader.CellCount, LReader.FrameCount, AProgress));
     end;
-    Need((LReader.CellCount = AMeta.Objects['decisions'].Int64s['cells']) and
-      (LReader.FrameCount = AMeta.Objects['decisions'].Int64s['music_frames']),
-      'Saved musical decisions differ from their declared extent');
-    LResult.Add('decisions', LWriter.Finish(LReader.CellCount, LReader.FrameCount, AProgress));
     LReportJson := TJSONObject.Create(['runtime_version', InstrumentalPassageEditVersion,
       'stream_version', InstrumentalPassageStreamVersion,
-      'lookahead_cells', LEditor.WindowLimit,
-      'maximum_window_cells', LEditor.MaximumWindowCells,
+      'lookahead_cells', LLastWindowLim,
+      'maximum_window_cells', LMaxWinCells,
       'changed_cells', LChanged,
       'requested_start_frame', LEdit.StartFrame, 'requested_end_frame', LEdit.EndFrame,
       'actual_start_frame', LActualStart, 'actual_end_frame', LActualEnd,
@@ -372,10 +621,21 @@ begin
     end
     else
       FreeAndNil(LRelaxedNotes);
+    if LWfcTrailObj <> nil then
+    begin
+      LWfcTrailObj.Add('changed_cells', LChanged);
+      LReportJson.Add('wfc_edit_trail', LWfcTrailObj);
+      LWfcTrailObj := nil;
+    end;
     ReportWork(AProgress, 'instrumental_edit_complete', wuItems, 1, 1);
     Result := LResult;
     LResult := nil;
   finally
+    LTempWriter.Free;
+    LTempNext.Free;
+    LTempPrev.Free;
+    LWfcConflictObj.Free;
+    LWfcTrailObj.Free;
     LRelaxedNotes.Free;
     LPasses.Free;
     LResult.Free;

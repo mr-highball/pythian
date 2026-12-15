@@ -559,6 +559,7 @@ type
     procedure StartStyleGenerate(const AStyleId: String; const ABlendObj: TJSObject); async;
     procedure UpdateBlendPreview;
     procedure StartBlendGenerate;
+    procedure InspectStyleAncestry(const AStyleId: String); async;
     procedure StartReperform; async;
     procedure SyncReperformNoteLengths;
     procedure StartNoteLengthReperform; async;
@@ -759,6 +760,18 @@ type
   TUploadWindow = class external name 'Window' (TJSWindow)
     function btoa(const AStr: String): String;
   end;
+
+procedure SafePlayAudio(const AAudio: TJSHTMLAudioElement); async;
+var
+  LP: TJSPromise;
+begin
+  if AAudio = nil then Exit;
+  try
+    LP := TLearnAudio(AAudio).play;
+    if LP <> nil then await(JSValue, LP);
+  except
+  end;
+end;
 
 function EncodeUtf8Base64(const AStr: String): String;
 var
@@ -4286,6 +4299,7 @@ var
   Player: TJSHTMLAudioElement;
   Position, Source, Parent, MixerAt: Double;
 begin
+  if FInpaintStudio <> nil then FInpaintStudio.PersistDrafts;
   if not FListingReady or (FWorkspaceLoading <> nil) then Exit;
   { Keep the last verified cue while its audio element changes source. A tab
     switch or reload during metadata loading must still recover both the safe
@@ -8246,10 +8260,7 @@ begin
       end;
       FSlicerStopped := False;
       PauseStagePlaybackIfPlaying;
-      try
-        TLearnAudio(LAudio).play;
-      except
-      end;
+      SafePlayAudio(LAudio);
       SyncSlicerAuditionUI;
       Exit;
     end;
@@ -8317,10 +8328,7 @@ begin
       FSlicerStopped := False;
       FSlicerAuditionSelKey := SlicerSelectionKey;
       PauseStagePlaybackIfPlaying;
-      try
-        TLearnAudio(LAudio).play;
-      except
-      end;
+      SafePlayAudio(LAudio);
     end
     else
       LAudio.pause;
@@ -8389,10 +8397,7 @@ begin
       FSlicerStopped := False;
       FSlicerAuditionSelKey := SlicerSelectionKey;
       PauseStagePlaybackIfPlaying;
-      try
-        TLearnAudio(LAudio).play;
-      except
-      end;
+      SafePlayAudio(LAudio);
     end
     else
       LAudio.pause;
@@ -10384,14 +10389,46 @@ begin
   if Mix > 50 then Hint := Hint + 'B supplies rules and expression.'
   else Hint := Hint + 'A supplies rules and expression.';
   El('blend-preview').textContent := Hint;
+
+  { Update per-dimension identity vs enrichment readouts when present }
+  if El('blend-dims-summary') <> nil then
+  begin
+    Hint := '';
+    for I := 0 to 6 do
+    begin
+      case I of
+        0: Mode := 'harmony';
+        1: Mode := 'rhythm';
+        2: Mode := 'melody';
+        3: Mode := 'form';
+        4: Mode := 'sound';
+        5: Mode := 'instruments';
+      else
+        Mode := 'expression';
+      end;
+      if InputEl('blend-dim-' + Mode + '-id') <> nil then
+      begin
+        A := StrToIntDef(InputEl('blend-dim-' + Mode + '-id').value, 50);
+        B := StrToIntDef(InputEl('blend-dim-' + Mode + '-enr').value, 50);
+        if El('blend-dim-' + Mode + '-id-v') <> nil then
+          El('blend-dim-' + Mode + '-id-v').textContent := IntToStr(A) + '%';
+        if El('blend-dim-' + Mode + '-enr-v') <> nil then
+          El('blend-dim-' + Mode + '-enr-v').textContent := IntToStr(B) + '%';
+        if I > 0 then Hint := Hint + ' · ';
+        Hint := Hint + Mode + ' ' + IntToStr(A) + '/' + IntToStr(B);
+      end;
+    end;
+    El('blend-dims-summary').textContent := 'Per-dimension (Identity% / Enrichment%): ' + Hint;
+  end;
 end;
 
 procedure TStudioLearnWorkbench.StartBlendGenerate;
 var
-  LIdA, LIdB: String;
-  LMix, LWLeft, LWRight, LSoundParent, I: Integer;
-  LBlend, LRow: TJSObject;
+  LIdA, LIdB, LDimKey, LLockMode: String;
+  LMix, LWLeft, LWRight, LSoundParent, LIdPct, LEnrPct, I: Integer;
+  LBlend, LRow, LDimsObj, LDimRow: TJSObject;
   LProvs, LParts: TJSArray;
+  LUseDims: Boolean;
 begin
   LIdA := SelectEl('blend-style-a').value;
   LIdB := SelectEl('blend-style-b').value;
@@ -10403,41 +10440,189 @@ begin
   LMix := StrToIntDef(InputEl('blend-mix').value, 50);
   MusicBlendWeights(LMix, LWLeft, LWRight);
   LSoundParent := StrToIntDef(SelectEl('blend-sound-parent').value, 0);
+  LUseDims := (InputEl('blend-dims-enable') <> nil) and InputEl('blend-dims-enable').checked;
 
   LBlend := TJSObject.new;
   LBlend['format'] := 'pythian.studio.blend.v1';
   LBlend['right_style_id'] := LIdB;
-  LBlend['base_parent'] := 0;
   if not SelectEl('blend-tempo').disabled then
     LBlend['tempo_mode'] := SelectEl('blend-tempo').value;
-  LBlend['master_parent'] := LSoundParent;
-  LBlend['form_parent'] := 0;
   LBlend['context'] := 0;
-  LBlend['union_pitch_ranges'] := True;
 
-  LProvs := TJSArray.new;
-  for I := 0 to 8 do
+  if LUseDims then
   begin
-    LRow := TJSObject.new;
-    LRow['left_weight'] := LWLeft;
-    LRow['right_weight'] := LWRight;
-    LRow['control_parent'] := IfThen(LMix > 50, 1, 0);
-    LProvs.push(LRow);
-  end;
-  LBlend['providers'] := LProvs;
+    LDimsObj := TJSObject.new;
+    for I := 0 to 6 do
+    begin
+      case I of
+        0: LDimKey := 'harmony';
+        1: LDimKey := 'rhythm';
+        2: LDimKey := 'melody';
+        3: LDimKey := 'form';
+        4: LDimKey := 'sound';
+        5: LDimKey := 'instruments';
+      else
+        LDimKey := 'expression';
+      end;
+      LIdPct := StrToIntDef(InputEl('blend-dim-' + LDimKey + '-id').value, 50);
+      LEnrPct := StrToIntDef(InputEl('blend-dim-' + LDimKey + '-enr').value, 50);
+      LLockMode := 'learned_preference';
+      if SelectEl('blend-dim-' + LDimKey + '-mode') <> nil then
+        LLockMode := SelectEl('blend-dim-' + LDimKey + '-mode').value;
+      LDimRow := TJSObject.new;
+      LDimRow['identity_percent'] := LIdPct;
+      LDimRow['enrichment_percent'] := LEnrPct;
+      LDimRow['lock_mode'] := LLockMode;
+      LDimRow['locked_parent'] := -1;
+      LDimsObj[LDimKey] := LDimRow;
+    end;
+    LBlend['dimensions'] := LDimsObj;
+  end
+  else
+  begin
+    LBlend['base_parent'] := 0;
+    LBlend['master_parent'] := LSoundParent;
+    LBlend['form_parent'] := 0;
+    LBlend['union_pitch_ranges'] := True;
 
-  LParts := TJSArray.new;
-  for I := 0 to 5 do
-  begin
-    LRow := TJSObject.new;
-    LRow['instrument_parent'] := LSoundParent;
-    LRow['effects_parent'] := LSoundParent;
-    LRow['expression_parent'] := IfThen(LMix > 50, 1, 0);
-    LParts.push(LRow);
+    LProvs := TJSArray.new;
+    for I := 0 to 8 do
+    begin
+      LRow := TJSObject.new;
+      LRow['left_weight'] := LWLeft;
+      LRow['right_weight'] := LWRight;
+      LRow['control_parent'] := IfThen(LMix > 50, 1, 0);
+      LProvs.push(LRow);
+    end;
+    LBlend['providers'] := LProvs;
+
+    LParts := TJSArray.new;
+    for I := 0 to 5 do
+    begin
+      LRow := TJSObject.new;
+      LRow['instrument_parent'] := LSoundParent;
+      LRow['effects_parent'] := LSoundParent;
+      LRow['expression_parent'] := IfThen(LMix > 50, 1, 0);
+      LParts.push(LRow);
+    end;
+    LBlend['parts'] := LParts;
   end;
-  LBlend['parts'] := LParts;
 
   StartStyleGenerate(LIdA, LBlend);
+end;
+
+procedure TStudioLearnWorkbench.InspectStyleAncestry(const AStyleId: String);
+var
+  LCard, LBody, LTitle, LSub, LDepthEl, LDedupEl: TJSElement;
+  LResp: TJSResponse;
+  LObj, LAnc, LAnalysis, LNode, LRow: TJSObject;
+  LNodes, LParents, LProv: TJSArray;
+  LHtml, LSha: String;
+  I, LDups, LDepth, LNodeCnt, LUniqSrc, LRuns: Integer;
+begin
+  if Trim(AStyleId) = '' then
+  begin
+    SetLearnStatus('Select a saved style to inspect its ancestry.', True);
+    Exit;
+  end;
+  LCard := El('style-ancestry-card');
+  LBody := El('style-ancestry-body');
+  if (LCard = nil) or (LBody = nil) then Exit;
+  LCard.removeAttribute('hidden');
+  LBody.innerHTML := '<p class="muted">Inspecting immutable .pysg archive…</p>';
+  try
+    LResp := await(TJSResponse, ApiFetch('/api/studio/style-inspect?id=' + encodeURIComponent(AStyleId), 'GET', ''));
+    if not LResp.ok then
+    begin
+      LBody.innerHTML := '<p class="muted">Could not inspect style (HTTP ' + IntToStr(LResp.status) + '): ' +
+        EscapeHtml(Trim(String(await(JSValue, LResp.text)))) + '</p>';
+      Exit;
+    end;
+    LObj := TJSObject(await(JSValue, LResp.json));
+    LAnc := TJSObject(LObj['ancestry']);
+    LTitle := El('style-ancestry-title');
+    LSub := El('style-ancestry-sub');
+    LDepthEl := El('style-ancestry-depth');
+    LDedupEl := El('style-ancestry-dedup');
+
+    LDepth := Trunc(JNum(LAnc, 'depth'));
+    LNodeCnt := Trunc(JNum(LAnc, 'archive_node_count'));
+    LUniqSrc := Trunc(JNum(LAnc, 'unique_source_count'));
+    LDups := Trunc(JNum(LAnc, 'duplicate_source_count'));
+    LRuns := Trunc(JNum(LAnc, 'run_count'));
+    LSha := JStr(LObj, 'sha256');
+
+    if LTitle <> nil then LTitle.textContent := 'Ancestry · ' + JStr(LObj, 'name');
+    if LSub <> nil then LSub.textContent := 'Immutable SHA-256: ' + Copy(LSha, 1, 16) + '… · ' +
+      IntToStr(Trunc(JNum(LObj, 'tempo_bpm'))) + ' BPM · ' + IntToStr(Trunc(JNum(LObj, 'sample_rate'))) + ' Hz';
+    if LDepthEl <> nil then LDepthEl.textContent := 'Depth ' + IntToStr(LDepth);
+    if LDedupEl <> nil then LDedupEl.textContent := IntToStr(LDups) + ' duplicate sources';
+
+    LHtml := '<div class="m5-anc-grid">' +
+      '<div class="m5-anc-box"><small>Ancestry Depth</small><strong>' + IntToStr(LDepth) + '</strong></div>' +
+      '<div class="m5-anc-box"><small>Archive DAG Nodes</small><strong>' + IntToStr(LNodeCnt) + '</strong></div>' +
+      '<div class="m5-anc-box"><small>Unique Sources</small><strong>' + IntToStr(LUniqSrc) + '</strong></div>' +
+      '<div class="m5-anc-box"><small>Duplicate Sources</small><strong>' + IntToStr(LDups) + '</strong></div>' +
+      '<div class="m5-anc-box"><small>Observed Runs</small><strong>' + IntToStr(LRuns) + '</strong></div>' +
+      '</div>';
+
+    if isArray(LObj['parent_styles']) then
+    begin
+      LParents := TJSArray(LObj['parent_styles']);
+      if LParents.length > 0 then
+      begin
+        LHtml := LHtml + '<div class="m5-subhead">Direct Parent References</div>';
+        for I := 0 to LParents.length - 1 do
+        begin
+          LRow := TJSObject(LParents[I]);
+          LHtml := LHtml + '<div class="m5-anc-node">Parent ' + IfThen(I = 0, 'A', 'B') + ': ' +
+            EscapeHtml(JStr(LRow, 'name')) + ' · sha=' + EscapeHtml(Copy(JStr(LRow, 'sha256'), 1, 16)) + '…</div>';
+        end;
+      end;
+    end;
+
+    if isObject(LObj['style_blend_analysis']) then
+    begin
+      LAnalysis := TJSObject(LObj['style_blend_analysis']);
+      if isArray(LAnalysis['dimension_provenance']) then
+      begin
+        LProv := TJSArray(LAnalysis['dimension_provenance']);
+        LHtml := LHtml + '<div class="m5-subhead">Dimensional Identity vs Enrichment Provenance (Widened Tokens: ' +
+          IntToStr(Trunc(JNum(LAnalysis, 'total_widened_tokens'))) + ')</div>' +
+          '<table class="m5-prov-table"><thead><tr><th>Dimension</th><th>Id% / Enr%</th><th>Weights (A:B)</th><th>Role</th><th>Widened</th></tr></thead><tbody>';
+        for I := 0 to LProv.length - 1 do
+        begin
+          LRow := TJSObject(LProv[I]);
+          LHtml := LHtml + '<tr><td><strong>' + EscapeHtml(JStr(LRow, 'dimension')) + '</strong></td>' +
+            '<td>' + IntToStr(Trunc(JNum(LRow, 'identity_percent'))) + '% / ' + IntToStr(Trunc(JNum(LRow, 'enrichment_percent'))) + '%</td>' +
+            '<td>' + IntToStr(Trunc(JNum(LRow, 'left_weight'))) + ':' + IntToStr(Trunc(JNum(LRow, 'right_weight'))) + '</td>' +
+            '<td>' + EscapeHtml(JStr(LRow, 'contribution_role')) + '</td>' +
+            '<td>+' + IntToStr(Trunc(JNum(LRow, 'widened_token_count'))) + '</td></tr>';
+        end;
+        LHtml := LHtml + '</tbody></table>';
+      end;
+    end;
+
+    if isArray(LAnc['nodes']) then
+    begin
+      LNodes := TJSArray(LAnc['nodes']);
+      LHtml := LHtml + '<div class="m5-subhead">Immutable Archive DAG (' + IntToStr(LNodes.length) + ' nodes)</div>';
+      for I := 0 to LNodes.length - 1 do
+      begin
+        LNode := TJSObject(LNodes[I]);
+        LHtml := LHtml + '<div class="m5-anc-node">[' + IntToStr(I) + '] ' +
+          EscapeHtml(JStr(LNode, 'kind_name')) + ' · ' + EscapeHtml(Copy(JStr(LNode, 'identity'), 1, 16)) + '…' +
+          IfThen(JStr(LNode, 'parent_left') <> '', ' ← A:' + EscapeHtml(Copy(JStr(LNode, 'parent_left'), 1, 10)), '') +
+          IfThen(JStr(LNode, 'parent_right') <> '', ' + B:' + EscapeHtml(Copy(JStr(LNode, 'parent_right'), 1, 10)), '') +
+          '</div>';
+      end;
+    end;
+
+    LBody.innerHTML := LHtml;
+  except
+    on E: Exception do
+      LBody.innerHTML := '<p class="muted">Ancestry inspect error: ' + EscapeHtml(E.Message) + '</p>';
+  end;
 end;
 
 procedure TStudioLearnWorkbench.StartReperform;
@@ -14897,7 +15082,7 @@ begin
   if (LAudio = nil) or (not MediaDurationOk(LAudio.duration)) or (FLoopStart >= LAudio.duration) then Exit;
   if not AEnded and (LAudio.paused or (LAudio.currentTime < FLoopEnd)) then Exit;
   LAudio.currentTime := FLoopStart;
-  if AEnded then TLearnAudio(LAudio).play;
+  if AEnded then SafePlayAudio(LAudio);
   Result := True;
 end;
 
@@ -15116,6 +15301,18 @@ begin
     Listen(LBtn, 'click', procedure(AE: TJSEvent)
     begin
       StartStyleGenerate(TJSElement(AE.currentTarget).getAttribute('data-style-id'), nil);
+    end);
+    LActions.appendChild(LBtn);
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'mini-btn';
+    LBtn.title := 'Inspect style ancestry, deduplication & dimensional provenance';
+    LBtn.setAttribute('data-style-id', LId);
+    LBtn.textContent := 'Ancestry';
+    Listen(LBtn, 'click', procedure(AE: TJSEvent)
+    begin
+      InspectStyleAncestry(TJSElement(AE.currentTarget).getAttribute('data-style-id'));
     end);
     LActions.appendChild(LBtn);
 
@@ -16585,10 +16782,7 @@ begin
       try LAudio.currentTime := 0; except end;
     end;
     PauseSlicerAuditionIfPlaying;
-    try
-      TLearnAudio(LAudio).play;
-    except
-    end;
+    SafePlayAudio(LAudio);
   end
   else
     LAudio.pause;
@@ -21145,6 +21339,7 @@ begin
   Listen(window, 'offline', procedure(AE: TJSEvent)
   begin
     RememberSlice;
+    if FInpaintStudio <> nil then FInpaintStudio.PersistDrafts;
     CaptureWorkspace;
     Inc(FJobsLoadSeq);
     Inc(FJobPollSeq);
@@ -21160,6 +21355,7 @@ begin
   Listen(window, 'pagehide', procedure(AE: TJSEvent)
   begin
     RememberSlice;
+    if FInpaintStudio <> nil then FInpaintStudio.PersistDrafts;
     CaptureWorkspace;
   end);
   LVisibilityGuard := procedure(AE: TJSEvent)
@@ -21167,6 +21363,7 @@ begin
     if document.hidden then
     begin
       RememberSlice;
+      if FInpaintStudio <> nil then FInpaintStudio.PersistDrafts;
       CaptureWorkspace;
     end
     else if FOnline or FConnectionLost then ResumeConnection;
@@ -21949,6 +22146,22 @@ begin
   Listen(El('blend-style-a'), 'change', procedure(AE: TJSEvent) begin UpdateBlendPreview; end);
   Listen(El('blend-style-b'), 'change', procedure(AE: TJSEvent) begin UpdateBlendPreview; end);
   Listen(El('blend-tempo'), 'change', procedure(AE: TJSEvent) begin UpdateBlendPreview; end);
+  Listen(El('blend-dims-enable'), 'change', procedure(AE: TJSEvent) begin UpdateBlendPreview; end);
+  Listen(El('btn-blend-inspect-a'), 'click', procedure(AE: TJSEvent)
+  begin
+    if SelectEl('blend-style-a') <> nil then InspectStyleAncestry(SelectEl('blend-style-a').value);
+  end);
+  Listen(El('btn-blend-inspect-b'), 'click', procedure(AE: TJSEvent)
+  begin
+    if SelectEl('blend-style-b') <> nil then InspectStyleAncestry(SelectEl('blend-style-b').value);
+  end);
+  Listen(El('btn-style-ancestry-close'), 'click', procedure(AE: TJSEvent)
+  begin
+    if El('style-ancestry-card') <> nil then El('style-ancestry-card').setAttribute('hidden', 'hidden');
+  end);
+  LNodes := document.querySelectorAll('#blend-dims-grid input[type="range"], #blend-dims-grid select');
+  for I := 0 to LNodes.length - 1 do
+    Listen(TJSElement(LNodes.item(I)), 'input', procedure(AE: TJSEvent) begin UpdateBlendPreview; end);
 
   LNodes := document.querySelectorAll('.part-solo-bar .part-play-btn, .seat-parts .part-play-btn');
   for I := 0 to LNodes.length - 1 do

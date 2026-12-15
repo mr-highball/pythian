@@ -781,11 +781,81 @@ begin
   Check(LFailed, 'Nil source rejected');
 end;
 
+procedure RunSubKickShare01;
+const
+  CRate = 48000;
+var
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LObs: TMusicalObservations;
+  I, H: Integer;
+  LT, LHitT, LVal, LKickNum, LKickDen, LPluckNum, LPluckDen, LMag, LKickMean, LPluckMean: Double;
+begin
+  SetLength(LSamples, CRate * 2);
+  for I := 0 to High(LSamples) do
+  begin
+    LT := I / CRate;
+    LVal := 0.0;
+    { Sub-105 Hz kick bursts in first half }
+    for H := 0 to 2 do
+    begin
+      LHitT := LT - (0.10 + H * 0.20);
+      if (LHitT >= 0.0) and (LHitT < 0.14) then
+        LVal := LVal + 0.45 * Exp(-LHitT * 20.0) * Sin(2.0 * Pi * 65.0 * LHitT);
+    end;
+    { 150 Hz plucked low-mid string bursts (zero sub-105 Hz fundamental) in second half }
+    for H := 0 to 2 do
+    begin
+      LHitT := LT - (1.10 + H * 0.20);
+      if (LHitT >= 0.0) and (LHitT < 0.16) then
+        LVal := LVal + 0.32 * Exp(-LHitT * 18.0) * (
+          Sin(2.0 * Pi * 150.0 * LHitT) +
+          0.55 * Sin(2.0 * Pi * 300.0 * LHitT) +
+          0.30 * Sin(2.0 * Pi * 450.0 * LHitT));
+    end;
+    LSamples[I] := LVal;
+  end;
+  LClip := TAudioClip.Create(CRate, 1, LSamples);
+  try
+    LObs := MeasureMusicalObservations(LClip);
+    Check(LObs.HasSeparatedFeatures and (Length(LObs.SubKickShare01) = Length(LObs.Features)),
+      'SubKickShare01 timeline matches separated feature hops');
+    LKickNum := 0.0; LKickDen := 0.0;
+    LPluckNum := 0.0; LPluckDen := 0.0;
+    for I := 0 to High(LObs.SubKickShare01) do
+    begin
+      Check((not IsNan(LObs.SubKickShare01[I])) and
+            (LObs.SubKickShare01[I] >= 0.0) and (LObs.SubKickShare01[I] <= 1.0),
+        'SubKickShare01 stays bounded in [0..1]');
+      LT := (LObs.Features[I].StartFrame + LObs.Features[I].ValidFrames div 2) / CRate;
+      LMag := LObs.PercussiveBands[0].Magnitude[I];
+      if (LT >= 0.08) and (LT <= 0.62) and (LMag > 0.0) then
+      begin
+        LKickNum := LKickNum + LObs.SubKickShare01[I] * LMag;
+        LKickDen := LKickDen + LMag;
+      end;
+      if (LT >= 1.08) and (LT <= 1.62) and (LMag > 0.0) then
+      begin
+        LPluckNum := LPluckNum + LObs.SubKickShare01[I] * LMag;
+        LPluckDen := LPluckDen + LMag;
+      end;
+    end;
+    Check((LKickDen > 0.0) and (LPluckDen > 0.0), 'Both kick and pluck windows have measured low-band energy');
+    LKickMean := LKickNum / LKickDen;
+    LPluckMean := LPluckNum / LPluckDen;
+    Check(LKickMean >= 0.55, Format('65 Hz kick burst has high weighted SubKickShare01 (%.3f >= 0.55)', [LKickMean]));
+    Check(LPluckMean <= 0.30, Format('150 Hz low-mid pluck burst has low weighted SubKickShare01 (%.3f <= 0.30)', [LPluckMean]));
+  finally
+    LClip.Free;
+  end;
+end;
+
 begin
   RunSound;
   RunLeadJoins;
   RunLeadConnections;
   RunUpperAttacks;
+  RunSubKickShare01;
   Run;
   WriteLn('PASS musical observations: ', GChecks, ' checks');
 end.

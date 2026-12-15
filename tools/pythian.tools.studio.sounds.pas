@@ -1676,7 +1676,7 @@ begin
         (e.g. crunch-guitar rhythm + fuzz-guitar lead, or lofi-keys + jazz-guitar). }
       if (AProfile.DrumPresence01 >= 0.25) and (AInst1 = AInst2) and
          (Length(LHarmM) >= 2) and (LHarmM[1].InstrumentId <> AInst2) and
-         (LHarmM[1].Distance <= LHarmM[0].Distance + 0.035) then
+         (LHarmM[1].Distance <= LHarmM[0].Distance + 0.08) then
       begin
         AInst1 := LHarmM[1].InstrumentId;
         LHarmProb := LHarmM[1].Probability;

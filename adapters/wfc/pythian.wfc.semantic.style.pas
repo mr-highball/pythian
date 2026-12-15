@@ -194,6 +194,26 @@ type
     property Stream: TInstrumentalMusicStream read FStream;
   end;
 
+  TSemanticAncestryNode = record
+    Identity: String;
+    Kind: Integer;
+    KindName: String;
+    ParentLeft: String;
+    ParentRight: String;
+  end;
+  TSemanticAncestryNodes = array of TSemanticAncestryNode;
+  TSemanticAncestryReport = record
+    Identity: String;
+    Depth: Integer;
+    ArchiveNodeCount: Integer;
+    UniqueSourceCount: Integer;
+    DuplicateSourceCount: Integer;
+    RunCount: Integer;
+    ProviderCount: Integer;
+    ArchivePayloadBytes: Int64;
+    Nodes: TSemanticAncestryNodes;
+  end;
+
   { Immutable, self-contained models/evidence. ExternalRequirement identifies
     source bytes required to repeat measurement, never an automatic file lookup.
     Current encoding only; all returned records/bytes/sessions are detached. }
@@ -248,6 +268,7 @@ type
       const AAdmission: TProviderCodecAdmission = nil;
       const AProgress: TWorkProgressCallback = nil): TSemanticStyle;
     function CopyDefinition(const AProgress: TWorkProgressCallback = nil): TSemanticStyleDefinition;
+    function InspectAncestry: TSemanticAncestryReport;
     function DeriveMusicalControls(const AStartTick, AEndTick: Int64;
       const ATonic, ATonicBias: Integer; const AParts: TMusicalPartControls;
       const AOrigin: String; const AProgress: TWorkProgressCallback = nil): TSemanticStyle;
@@ -1307,6 +1328,7 @@ var
   LHarmonyInstId, LLeadInstId: String;
   LContextSamples: TWeightedSequenceSamples;
   LPreHarmony, LPreAnchor: TWfcSequenceModel;
+  LHasControls: Boolean;
   I: Integer;
 begin
   inherited Create;
@@ -1381,7 +1403,16 @@ begin
     LPreferences[I] := FLayers[I].Preferences;
   end;
   LPolicies := nil;
-  if DefinitionHasScopes(ADefinition) then
+  LHasControls := DefinitionHasScopes(ADefinition);
+  if (not LHasControls) and (LRecipe.Options.ContextBinding = icbChordRhythm) then
+    for I := 0 to High(ADefinition.Providers) do
+      if (Length(ADefinition.Providers[I].Constraints) > 0) or
+         (Length(ADefinition.Providers[I].Preferences) > 0) then
+      begin
+        LHasControls := True;
+        Break;
+      end;
+  if LHasControls then
   begin
     LPolicies := SemanticStylePolicies(ADefinition);
     LMasks := nil; LPreferences := nil;
@@ -3624,6 +3655,71 @@ end;
 function TSemanticStyle.CopyDefinition(const AProgress: TWorkProgressCallback): TSemanticStyleDefinition;
 begin
   Result := ReadDefinition(DefinitionBytes(FDefinition, AProgress), AProgress);
+end;
+
+function SemanticArchiveKindName(const AKind: Integer): String;
+begin
+  case AKind of
+    0: Result := 'source';
+    1: Result := 'derived';
+    2, 3: Result := 'blend';
+    4: Result := 'instrumental_variant';
+  else
+    Result := 'unknown';
+  end;
+end;
+
+function TSemanticStyle.InspectAncestry: TSemanticAncestryReport;
+var
+  I, J, LNodeCount: Integer;
+  LSeen: array of String;
+  LDup: Boolean;
+  LHdr: TSemanticArchiveNode;
+begin
+  Result := Default(TSemanticAncestryReport);
+  Result.Identity := FIdentity;
+  Result.Depth := FDepth;
+  Result.ArchiveNodeCount := FNodeCount;
+  Result.RunCount := Length(FDefinition.Runs);
+  Result.ProviderCount := Length(FDefinition.Providers);
+  Result.ArchivePayloadBytes := GetArchivePayloadBytes;
+
+  LSeen := nil;
+  for I := 0 to High(FDefinition.Sources) do
+  begin
+    LDup := False;
+    for J := 0 to High(LSeen) do
+      if LSeen[J] = FDefinition.Sources[I].Sha256 then
+      begin
+        LDup := True;
+        Break;
+      end;
+    if LDup then
+      Inc(Result.DuplicateSourceCount)
+    else
+    begin
+      J := Length(LSeen);
+      SetLength(LSeen, J + 1);
+      LSeen[J] := FDefinition.Sources[I].Sha256;
+      Inc(Result.UniqueSourceCount);
+    end;
+  end;
+
+  if FArchive <> nil then
+  begin
+    LNodeCount := FArchive.Count;
+    Result.ArchiveNodeCount := LNodeCount;
+    SetLength(Result.Nodes, LNodeCount);
+    for I := 0 to LNodeCount - 1 do
+    begin
+      LHdr := FArchive.NodeHeader(I);
+      Result.Nodes[I].Identity := LHdr.Identity;
+      Result.Nodes[I].Kind := LHdr.Kind;
+      Result.Nodes[I].KindName := SemanticArchiveKindName(LHdr.Kind);
+      Result.Nodes[I].ParentLeft := LHdr.Parent;
+      Result.Nodes[I].ParentRight := LHdr.OtherParent;
+    end;
+  end;
 end;
 
 function TSemanticStyle.Encode(const AProgress: TWorkProgressCallback): TAudioBytes;

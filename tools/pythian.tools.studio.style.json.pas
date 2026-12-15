@@ -14,6 +14,7 @@ interface
 
 uses
   fpjson,
+  pythian.music.blend,
   pythian.music.proposal,
   pythian.acoustic.profile, pythian.wfc.entrance,
   pythian.wfc.style.learner;
@@ -40,6 +41,8 @@ function EncodeLearnedStyleGraph(const AStyle: TLearnedStyleGraph): TJSONObject;
 function DecodeLearnedStyleGraph(const AValue: TJSONData): TLearnedStyleGraph;
 function BlendStoredStyleGraphs(const AStyles: array of TLearnedStyleGraph;
   const AWeights: array of Double; const ABlendAcoustics: Boolean): TLearnedStyleGraph;
+function BlendStoredStyleGraphsDimensional(const ALeft, ARight: TLearnedStyleGraph;
+  const APlan: TMusicBlendPlan; const ABlendAcoustics: Boolean): TLearnedStyleGraph;
 
 { Loads a completed Studio job's learned style graphs (ProductionCorpus,
   MotifBank & AcousticProfile) as a Style Graph Donor for cross-song style
@@ -372,6 +375,8 @@ begin
       for I := 0 to 7 do LSteps.Add(APattern.ChordSteps[I]);
       Break;
     end;
+  if APattern.ChordRestMask <> 0 then
+    ATo.Add('chord_rest_mask', Integer(APattern.ChordRestMask));
   for C := 0 to 7 do
     if APattern.ChordReleases[C] <> 0 then
     begin
@@ -396,6 +401,181 @@ begin
     ATo.Add('bass_optional_mask', Integer(APattern.BassOptionalMask));
 end;
 
+function EncodeLearnedDrumPatternObject(const APattern: TLearnedDrumPattern): TJSONObject;
+var
+  LStepsArr, LStepRow: TJSONArray;
+  R, C: Integer;
+begin
+  Result := TJSONObject.Create;
+  LStepsArr := TJSONArray.Create;
+  for R := 0 to 2 do
+  begin
+    LStepRow := TJSONArray.Create;
+    for C := 0 to 7 do
+      LStepRow.Add(APattern.Steps[R, C]);
+    LStepsArr.Add(LStepRow);
+  end;
+  Result.Add('steps', LStepsArr);
+  if APattern.UnknownSteps <> 0 then
+    Result.Add('unknown_steps', Integer(APattern.UnknownSteps));
+  if APattern.SilentSteps <> 0 then
+    Result.Add('silent_steps', Integer(APattern.SilentSteps));
+  AddLearnedPitchedSteps(Result, APattern);
+  Result.Add('is_fill', APattern.IsFill);
+  Result.Add('energy', R4(APattern.Energy01));
+  Result.Add('weight', R4(APattern.Weight));
+  Result.Add('hit_count', APattern.HitCount);
+end;
+
+function DecodeLearnedDrumPatternObject(const LPatObj: TJSONObject): TLearnedDrumPattern;
+var
+  LStepsArr, LStepRow: TJSONArray;
+  R, C: Integer;
+  LAttacks: TChordAttacks;
+begin
+  Result := Default(TLearnedDrumPattern);
+  if LPatObj = nil then Exit;
+  Result.Example := ReadBarSource(LPatObj.Find('bar_source_v1'));
+  if (LPatObj.Find('steps') <> nil) and (LPatObj.Find('steps').JSONType = jtArray) then
+  begin
+    LStepsArr := LPatObj.Arrays['steps'];
+    for R := 0 to Min(2, LStepsArr.Count - 1) do
+      if LStepsArr[R].JSONType = jtArray then
+      begin
+        LStepRow := TJSONArray(LStepsArr[R]);
+        for C := 0 to Min(7, LStepRow.Count - 1) do
+          Result.Steps[R, C] := Byte(Max(0, Min(127, LStepRow.Integers[C])));
+      end;
+  end;
+  if LPatObj.Find('chord_steps') <> nil then
+  begin
+    if LPatObj.Find('chord_steps').JSONType <> jtArray then
+      raise EAudio.Create('Expected chord steps');
+    LStepRow := LPatObj.Arrays['chord_steps'];
+    if LStepRow.Count <> 8 then raise EAudio.Create('Expected eight chord steps');
+    for C := 0 to 7 do
+    begin
+      if (LStepRow[C].JSONType <> jtNumber) or (LStepRow[C].AsFloat < 0) or
+         (LStepRow[C].AsFloat > 128) or (Frac(LStepRow[C].AsFloat) <> 0) then
+        raise EAudio.Create('Invalid chord step');
+      Result.ChordSteps[C] := Byte(LStepRow.Integers[C]);
+    end;
+  end;
+  if LPatObj.Find('chord_releases') <> nil then
+  begin
+    if not (LPatObj.Find('chord_releases') is TJSONArray) then
+      raise EAudio.Create('Expected chord releases');
+    LStepRow := LPatObj.Arrays['chord_releases'];
+    if LStepRow.Count <> 8 then raise EAudio.Create('Expected eight chord releases');
+    for C := 0 to 7 do
+    begin
+      if (LStepRow[C].JSONType <> jtNumber) or (LStepRow[C].AsFloat < 0) or
+         (LStepRow[C].AsFloat > 100) or (Frac(LStepRow[C].AsFloat) <> 0) or
+         ((LStepRow[C].AsFloat > 0) and (Result.ChordSteps[C] = 0)) then
+        raise EAudio.Create('Invalid chord release');
+      Result.ChordReleases[C] := Byte(LStepRow.Integers[C]);
+    end;
+  end;
+  if LPatObj.Find('chord_attacks_v1') <> nil then
+  begin
+    LAttacks := DecodeChordAttacks(LPatObj.Find('chord_attacks_v1'), 8);
+    if Length(LAttacks) <> 8 then raise EAudio.Create('Invalid chord attack data');
+    for C := 0 to 7 do
+    begin
+      if (LAttacks[C].Level > 0) and not (Result.ChordSteps[C] in [1..127]) then
+        raise EAudio.Create('Unexpected chord attack on an unplayed step');
+      Result.ChordAttacks[C] := LAttacks[C];
+    end;
+  end;
+  if (LPatObj.Find('bass_steps') <> nil) and (LPatObj.Find('bass_steps').JSONType = jtArray) then
+  begin
+    LStepRow := LPatObj.Arrays['bass_steps'];
+    Result.HasBassPocket := True;
+    for C := 0 to Min(7, LStepRow.Count - 1) do
+      Result.BassSteps[C] := Byte(Max(0, Min(254, LStepRow.Integers[C])));
+  end;
+  C := LPatObj.Get('bass_carry_mask', 0);
+  if (C < 0) or (C > 254) or Odd(C) then raise EAudio.Create('Invalid bass carry mask');
+  Result.BassCarryMask := Byte(C);
+  for C := 1 to 7 do
+    if ((Result.BassCarryMask and (1 shl C)) <> 0) and
+      ((Result.BassSteps[C - 1] = 0) or
+       not (Result.BassSteps[C] in [1..127])) then
+      raise EAudio.Create('Bass carry requires adjacent notes and a proposed attack');
+  C := LPatObj.Get('silent_steps', 0);
+  if (C < 0) or (C > 255) then raise EAudio.Create('Invalid silence mask');
+  Result.SilentSteps := Byte(C);
+  if LPatObj.Find('unknown_steps') <> nil then
+  begin
+    if (LPatObj.Find('unknown_steps').JSONType <> jtNumber) or
+       (LPatObj.Floats['unknown_steps'] < 0) or (LPatObj.Floats['unknown_steps'] > 255) or
+       (Frac(LPatObj.Floats['unknown_steps']) <> 0) then raise EAudio.Create('Invalid missing step mask');
+    Result.UnknownSteps := Byte(LPatObj.Integers['unknown_steps']);
+    if (Result.UnknownSteps and (Result.SilentSteps or Result.BassCarryMask)) <> 0 then
+      raise EAudio.Create('Unknown step cannot claim silence or carry');
+    for C := 0 to 7 do
+      if (Result.UnknownSteps and (1 shl C)) <> 0 then
+      begin
+        if (Result.BassSteps[C] <> 0) or (Result.ChordSteps[C] <> 0) then
+          raise EAudio.Create('Unknown step cannot claim a pitched note');
+      end;
+  end;
+  for C := 0 to 7 do
+    if (Result.SilentSteps and (1 shl C)) <> 0 then
+    begin
+      if Result.ChordSteps[C] <> 0 then
+        raise EAudio.Create('A chord contradicts measured silence');
+      for R := 0 to 2 do
+        if Result.Steps[R, C] > 0 then
+          raise EAudio.Create('A drum hit contradicts measured silence');
+    end;
+  if LPatObj.Find('chord_rest_mask') <> nil then
+  begin
+    if (LPatObj.Find('chord_rest_mask').JSONType <> jtNumber) or
+       (LPatObj.Floats['chord_rest_mask'] < 0) or (LPatObj.Floats['chord_rest_mask'] > 255) or
+       (Frac(LPatObj.Floats['chord_rest_mask']) <> 0) then
+      raise EAudio.Create('Invalid chord rest mask');
+    Result.ChordRestMask := Byte(LPatObj.Integers['chord_rest_mask']);
+    if (Result.ChordRestMask and (Result.UnknownSteps or Result.SilentSteps)) <> 0 then
+      raise EAudio.Create('Chord rest contradicts unknown or silent step');
+    for C := 0 to 7 do
+      if ((Result.ChordRestMask and (1 shl C)) <> 0) and (Result.ChordSteps[C] <> 0) then
+        raise EAudio.Create('Chord rest cannot coincide with chord step');
+  end;
+  if LPatObj.Find('bass_optional_mask') <> nil then
+  begin
+    if (LPatObj.Find('bass_optional_mask').JSONType <> jtNumber) or
+       (LPatObj.Floats['bass_optional_mask'] < 0) or (LPatObj.Floats['bass_optional_mask'] > 255) or
+       (Frac(LPatObj.Floats['bass_optional_mask']) <> 0) then
+      raise EAudio.Create('Invalid optional bass mask');
+    Result.BassOptionalMask := Byte(LPatObj.Integers['bass_optional_mask']);
+    for C := 0 to 7 do
+      if ((Result.BassOptionalMask and (1 shl C)) <> 0) and
+         ((Result.BassSteps[C] = 0) or (Result.Steps[0, C] <> 0) or
+          (((Result.UnknownSteps or Result.SilentSteps) and (1 shl C)) <> 0)) then
+        raise EAudio.Create('Optional bass needs a pitch proposal without a kick or silence');
+  end;
+  Result.IsFill := LPatObj.Get('is_fill', False);
+  Result.Energy01 := Max(0.0, Min(1.0, LPatObj.Get('energy', 0.5)));
+  Result.Weight := Max(0.0, LPatObj.Get('weight', 0.0));
+  Result.HitCount := Byte(Max(0, Min(24, LPatObj.Get('hit_count', 0))));
+  if LPatObj.Find('kit_unknown') <> nil then
+  begin
+    if LPatObj.Find('kit_unknown').JSONType <> jtBoolean then
+      raise EAudio.Create('Expected a boolean for kit_unknown');
+    Result.KitUnknown := LPatObj.Get('kit_unknown', False);
+    if Result.KitUnknown then
+    begin
+      if Result.IsFill or (Result.HitCount <> 0) or (Result.SilentSteps <> 0) then
+        raise EAudio.Create('Unknown percussion cannot assert fills, hits or silence');
+      for R := 0 to 2 do
+        for C := 0 to 7 do
+          if Result.Steps[R, C] <> 0 then
+            raise EAudio.Create('Unknown percussion cannot assert drum steps');
+    end;
+  end;
+end;
+
 function EncodeLearnedProductionCorpus(const ACorpus: TLearnedProductionCorpus): TJSONObject;
 var
   R, C: Integer;
@@ -412,10 +592,11 @@ var
   LFlatDrumVel: array[0..23] of Double;
   LFlatDrumGhost: array[0..23] of Double;
   LFlatBeatPhase: array[0..35] of Double;
-  LPatsArr, LStepsArr, LStepRow: TJSONArray;
+  LFlatGrooveTrans: array[0..MaximumLearnedDrumPatterns * MaximumLearnedDrumPatterns - 1] of Double;
+  LPatsArr, LPocketsArr, LStepRow: TJSONArray;
   Role: TEntryRole;
   Cues: TJSONObject;
-  LPatObj: TJSONObject;
+  LPocketObj: TJSONObject;
   I: Integer;
 begin
   Result := TJSONObject.Create;
@@ -524,29 +705,45 @@ begin
     begin
       LPatsArr := TJSONArray.Create;
       for I := 0 to High(ACorpus.DrumPatterns) do
-      begin
-        LPatObj := TJSONObject.Create;
-        LStepsArr := TJSONArray.Create;
-        for R := 0 to 2 do
-        begin
-          LStepRow := TJSONArray.Create;
-          for C := 0 to 7 do
-            LStepRow.Add(ACorpus.DrumPatterns[I].Steps[R, C]);
-          LStepsArr.Add(LStepRow);
-        end;
-        LPatObj.Add('steps', LStepsArr);
-        if ACorpus.DrumPatterns[I].UnknownSteps <> 0 then
-          LPatObj.Add('unknown_steps', Integer(ACorpus.DrumPatterns[I].UnknownSteps));
-        if ACorpus.DrumPatterns[I].SilentSteps <> 0 then
-          LPatObj.Add('silent_steps', Integer(ACorpus.DrumPatterns[I].SilentSteps));
-        AddLearnedPitchedSteps(LPatObj, ACorpus.DrumPatterns[I]);
-        LPatObj.Add('is_fill', ACorpus.DrumPatterns[I].IsFill);
-        LPatObj.Add('energy', R4(ACorpus.DrumPatterns[I].Energy01));
-        LPatObj.Add('weight', R4(ACorpus.DrumPatterns[I].Weight));
-        LPatObj.Add('hit_count', ACorpus.DrumPatterns[I].HitCount);
-        LPatsArr.Add(LPatObj);
-      end;
+        LPatsArr.Add(EncodeLearnedDrumPatternObject(ACorpus.DrumPatterns[I]));
       Result.Add('drum_patterns', LPatsArr);
+    end;
+    if ACorpus.HasTwoBarPockets and (Length(ACorpus.TwoBarPockets) > 0) then
+    begin
+      LPocketsArr := TJSONArray.Create;
+      for I := 0 to High(ACorpus.TwoBarPockets) do
+      begin
+        if not ValidLearnedTwoBarPocket(ACorpus.TwoBarPockets[I]) then
+          raise EAudio.Create('Invalid two-bar pocket');
+        LPocketObj := TJSONObject.Create;
+        LPocketObj.Add('source_id', ACorpus.TwoBarPockets[I].SourceId);
+        LPocketObj.Add('sample_rate', ACorpus.TwoBarPockets[I].SampleRate);
+        LPocketObj.Add('first_frame', ACorpus.TwoBarPockets[I].FirstFrame);
+        LPocketObj.Add('split_frame', ACorpus.TwoBarPockets[I].SplitFrame);
+        LPocketObj.Add('end_frame', ACorpus.TwoBarPockets[I].EndFrame);
+        LPocketObj.Add('bar_a', EncodeLearnedDrumPatternObject(ACorpus.TwoBarPockets[I].BarA));
+        LPocketObj.Add('bar_b', EncodeLearnedDrumPatternObject(ACorpus.TwoBarPockets[I].BarB));
+        LPocketObj.Add('from_groove_idx', Integer(ACorpus.TwoBarPockets[I].FromGrooveIdx));
+        LPocketObj.Add('to_groove_idx', Integer(ACorpus.TwoBarPockets[I].ToGrooveIdx));
+        LPocketObj.Add('chord_moved', ACorpus.TwoBarPockets[I].ChordMoved);
+        LPocketObj.Add('chord_movement_known', ACorpus.TwoBarPockets[I].ChordMovementKnown);
+        LPocketObj.Add('lead_active_a', Integer(ACorpus.TwoBarPockets[I].LeadActiveA));
+        LPocketObj.Add('lead_active_b', Integer(ACorpus.TwoBarPockets[I].LeadActiveB));
+        LPocketObj.Add('energy_delta', R4(ACorpus.TwoBarPockets[I].EnergyDelta));
+        LPocketObj.Add('weight', R4(ACorpus.TwoBarPockets[I].Weight));
+        LPocketsArr.Add(LPocketObj);
+      end;
+      Result.Add('has_two_bar_pockets', True);
+      Result.Add('two_bar_pockets_v1', LPocketsArr);
+    end;
+    if ACorpus.HasGrooveTrans then
+    begin
+      for R := 0 to MaximumLearnedDrumPatterns - 1 do
+        for C := 0 to MaximumLearnedDrumPatterns - 1 do
+          LFlatGrooveTrans[R * MaximumLearnedDrumPatterns + C] := ACorpus.GrooveTrans[R, C];
+      Result.Add('has_groove_trans', True);
+      Result.Add('groove_trans', EncodeDoubleMat(LFlatGrooveTrans,
+        MaximumLearnedDrumPatterns, MaximumLearnedDrumPatterns));
     end;
   end;
   Result.Add('has_learned_fx_space', ACorpus.HasLearnedFxSpace);
@@ -598,11 +795,12 @@ function DecodeLearnedProductionCorpus(const AValue: TJSONData): TLearnedProduct
 var
   Role: TEntryRole;
   Cues, Cue: TJSONObject;
-  LObj, LPatObj: TJSONObject;
-  LArr, LRow, LStepsArr, LStepRow: TJSONArray;
-  R, C, I, LPatCount: Integer;
+  LObj, LPatObj, LPocketObj: TJSONObject;
+  LArr, LRow: TJSONArray;
+  R, C, I, LPatCount, LPocketCount: Integer;
   LDensSum: Double;
-  LAttacks: TChordAttacks;
+  LPocketVal: TJSONData;
+  LFrameNum: Int64;
 begin
   Result := DefaultLearnedProductionCorpus;
   if (AValue = nil) or (AValue.JSONType <> jtObject) then Exit;
@@ -855,141 +1053,72 @@ begin
         Result.DrumPatterns[I] := Default(TLearnedDrumPattern);
         if LArr[I].JSONType <> jtObject then Continue;
         LPatObj := LArr.Objects[I];
-        Result.DrumPatterns[I].Example := ReadBarSource(LPatObj.Find('bar_source_v1'));
-        if (LPatObj.Find('steps') <> nil) and (LPatObj.Find('steps').JSONType = jtArray) then
-        begin
-          LStepsArr := LPatObj.Arrays['steps'];
-          for R := 0 to Min(2, LStepsArr.Count - 1) do
-            if LStepsArr[R].JSONType = jtArray then
-            begin
-              LStepRow := TJSONArray(LStepsArr[R]);
-              for C := 0 to Min(7, LStepRow.Count - 1) do
-                Result.DrumPatterns[I].Steps[R, C] := Byte(Max(0, Min(127, LStepRow.Integers[C])));
-            end;
-        end;
-        if LPatObj.Find('chord_steps') <> nil then
-        begin
-          if LPatObj.Find('chord_steps').JSONType <> jtArray then
-            raise EAudio.Create('Expected chord steps');
-          LStepRow := LPatObj.Arrays['chord_steps'];
-          if LStepRow.Count <> 8 then raise EAudio.Create('Expected eight chord steps');
-          for C := 0 to 7 do
-          begin
-            if (LStepRow[C].JSONType <> jtNumber) or (LStepRow[C].AsFloat < 0) or
-               (LStepRow[C].AsFloat > 128) or (Frac(LStepRow[C].AsFloat) <> 0) then
-              raise EAudio.Create('Invalid chord step');
-            Result.DrumPatterns[I].ChordSteps[C] := Byte(LStepRow.Integers[C]);
-          end;
-        end;
-        if LPatObj.Find('chord_releases') <> nil then
-        begin
-          if not (LPatObj.Find('chord_releases') is TJSONArray) then
-            raise EAudio.Create('Expected chord releases');
-          LStepRow := LPatObj.Arrays['chord_releases'];
-          if LStepRow.Count <> 8 then raise EAudio.Create('Expected eight chord releases');
-          for C := 0 to 7 do
-          begin
-            if (LStepRow[C].JSONType <> jtNumber) or (LStepRow[C].AsFloat < 0) or
-               (LStepRow[C].AsFloat > 100) or (Frac(LStepRow[C].AsFloat) <> 0) or
-               ((LStepRow[C].AsFloat > 0) and (Result.DrumPatterns[I].ChordSteps[C] = 0)) then
-              raise EAudio.Create('Invalid chord release');
-            Result.DrumPatterns[I].ChordReleases[C] := Byte(LStepRow.Integers[C]);
-          end;
-        end;
-        if LPatObj.Find('chord_attacks_v1') <> nil then
-        begin
-          LAttacks := DecodeChordAttacks(LPatObj.Find('chord_attacks_v1'), 8);
-          if Length(LAttacks) <> 8 then raise EAudio.Create('Invalid chord attack data');
-          for C := 0 to 7 do
-          begin
-            if (LAttacks[C].Level > 0) and not (Result.DrumPatterns[I].ChordSteps[C] in [1..127]) then
-              raise EAudio.Create('Unexpected chord attack on an unplayed step');
-            Result.DrumPatterns[I].ChordAttacks[C] := LAttacks[C];
-          end;
-        end;
-        if (LPatObj.Find('bass_steps') <> nil) and (LPatObj.Find('bass_steps').JSONType = jtArray) then
-        begin
-          LStepRow := LPatObj.Arrays['bass_steps'];
-          Result.DrumPatterns[I].HasBassPocket := True;
-          for C := 0 to Min(7, LStepRow.Count - 1) do
-            Result.DrumPatterns[I].BassSteps[C] := Byte(Max(0, Min(254, LStepRow.Integers[C])));
-        end;
-        C := LPatObj.Get('bass_carry_mask', 0);
-        if (C < 0) or (C > 254) or Odd(C) then raise EAudio.Create('Invalid bass carry mask');
-        Result.DrumPatterns[I].BassCarryMask := Byte(C);
-        for C := 1 to 7 do
-          if ((Result.DrumPatterns[I].BassCarryMask and (1 shl C)) <> 0) and
-            ((Result.DrumPatterns[I].BassSteps[C - 1] = 0) or
-             not (Result.DrumPatterns[I].BassSteps[C] in [1..127])) then
-            raise EAudio.Create('Bass carry requires adjacent notes and a proposed attack');
-        C := LPatObj.Get('silent_steps', 0);
-        if (C < 0) or (C > 255) then raise EAudio.Create('Invalid silence mask');
-        Result.DrumPatterns[I].SilentSteps := Byte(C);
-        if LPatObj.Find('unknown_steps') <> nil then
-        begin
-          if (LPatObj.Find('unknown_steps').JSONType <> jtNumber) or
-             (LPatObj.Floats['unknown_steps'] < 0) or (LPatObj.Floats['unknown_steps'] > 255) or
-             (Frac(LPatObj.Floats['unknown_steps']) <> 0) then raise EAudio.Create('Invalid missing step mask');
-          with Result.DrumPatterns[I] do
-          begin
-            UnknownSteps := Byte(LPatObj.Integers['unknown_steps']);
-            if (UnknownSteps and (SilentSteps or BassCarryMask)) <> 0 then
-              raise EAudio.Create('Unknown step cannot claim silence or carry');
-            for C := 0 to 7 do
-              if (UnknownSteps and (1 shl C)) <> 0 then
-              begin
-                if (BassSteps[C] <> 0) or (ChordSteps[C] <> 0) then
-                  raise EAudio.Create('Unknown step cannot claim a pitched note');
-                { An independent drum candidate can survive an unknown pitch. }
-              end;
-          end;
-        end;
-        for C := 0 to 7 do
-          if (Result.DrumPatterns[I].SilentSteps and (1 shl C)) <> 0 then
-          begin
-            if Result.DrumPatterns[I].ChordSteps[C] <> 0 then
-              raise EAudio.Create('A chord contradicts measured silence');
-            for R := 0 to 2 do
-              if Result.DrumPatterns[I].Steps[R, C] > 0 then
-                raise EAudio.Create('A drum hit contradicts measured silence');
-          end;
-        if LPatObj.Find('bass_optional_mask') <> nil then
-        begin
-          if (LPatObj.Find('bass_optional_mask').JSONType <> jtNumber) or
-             (LPatObj.Floats['bass_optional_mask'] < 0) or (LPatObj.Floats['bass_optional_mask'] > 255) or
-             (Frac(LPatObj.Floats['bass_optional_mask']) <> 0) then
-            raise EAudio.Create('Invalid optional bass mask');
-          with Result.DrumPatterns[I] do
-          begin
-            BassOptionalMask := Byte(LPatObj.Integers['bass_optional_mask']);
-            for C := 0 to 7 do
-              if ((BassOptionalMask and (1 shl C)) <> 0) and
-                 ((BassSteps[C] = 0) or (Steps[0, C] <> 0) or
-                  (((UnknownSteps or SilentSteps) and (1 shl C)) <> 0)) then
-                raise EAudio.Create('Optional bass needs a pitch proposal without a kick or silence');
-          end;
-        end;
-        Result.DrumPatterns[I].IsFill := LPatObj.Get('is_fill', False);
-        Result.DrumPatterns[I].Energy01 := Max(0.0, Min(1.0, LPatObj.Get('energy', 0.5)));
-        Result.DrumPatterns[I].Weight := Max(0.0, LPatObj.Get('weight', 0.0));
-        Result.DrumPatterns[I].HitCount := Byte(Max(0, Min(24, LPatObj.Get('hit_count', 0))));
-        if LPatObj.Find('kit_unknown') <> nil then
-        begin
-          if LPatObj.Find('kit_unknown').JSONType <> jtBoolean then
-            raise EAudio.Create('Expected a boolean for kit_unknown');
-          Result.DrumPatterns[I].KitUnknown := LPatObj.Get('kit_unknown', False);
-          if Result.DrumPatterns[I].KitUnknown then
-            with Result.DrumPatterns[I] do
-            begin
-              if IsFill or (HitCount <> 0) or (SilentSteps <> 0) then
-                raise EAudio.Create('Unknown percussion cannot assert fills, hits or silence');
-              for R := 0 to 2 do
-                for C := 0 to 7 do
-                  if Steps[R, C] <> 0 then
-                    raise EAudio.Create('Unknown percussion cannot assert drum steps');
-            end;
-        end;
+        Result.DrumPatterns[I] := DecodeLearnedDrumPatternObject(LPatObj);
       end;
+    end;
+    if LObj.Find('two_bar_pockets_v1') <> nil then
+    begin
+      if LObj.Find('two_bar_pockets_v1').JSONType <> jtArray then
+        raise EAudio.Create('Expected an array for two_bar_pockets_v1');
+      LArr := LObj.Arrays['two_bar_pockets_v1'];
+      LPocketCount := Min(MaximumLearnedTwoBarPockets, LArr.Count);
+      SetLength(Result.TwoBarPockets, LPocketCount);
+      for I := 0 to LPocketCount - 1 do
+      begin
+        Result.TwoBarPockets[I] := Default(TLearnedTwoBarPocket);
+        if LArr[I].JSONType <> jtObject then
+          raise EAudio.Create('Expected an object in two_bar_pockets_v1');
+        LPocketObj := LArr.Objects[I];
+        Result.TwoBarPockets[I].SourceId := LPocketObj.Get('source_id', '');
+        LPocketVal := LPocketObj.Find('sample_rate');
+        if (LPocketVal = nil) or (LPocketVal.JSONType <> jtNumber) or
+           (not TryStrToInt64(LPocketVal.AsJSON, LFrameNum)) or
+           (LFrameNum < 1) or (LFrameNum > High(Integer)) then
+          raise EAudio.Create('Invalid two-bar pocket sample rate');
+        Result.TwoBarPockets[I].SampleRate := Integer(LFrameNum);
+        LPocketVal := LPocketObj.Find('first_frame');
+        if (LPocketVal = nil) or (LPocketVal.JSONType <> jtNumber) or
+           (not TryStrToInt64(LPocketVal.AsJSON, Result.TwoBarPockets[I].FirstFrame)) then
+          raise EAudio.Create('Invalid two-bar pocket first_frame');
+        LPocketVal := LPocketObj.Find('split_frame');
+        if (LPocketVal = nil) or (LPocketVal.JSONType <> jtNumber) or
+           (not TryStrToInt64(LPocketVal.AsJSON, Result.TwoBarPockets[I].SplitFrame)) then
+          raise EAudio.Create('Invalid two-bar pocket split_frame');
+        LPocketVal := LPocketObj.Find('end_frame');
+        if (LPocketVal = nil) or (LPocketVal.JSONType <> jtNumber) or
+           (not TryStrToInt64(LPocketVal.AsJSON, Result.TwoBarPockets[I].EndFrame)) then
+          raise EAudio.Create('Invalid two-bar pocket end_frame');
+        if (LPocketObj.Find('bar_a') = nil) or (LPocketObj.Find('bar_a').JSONType <> jtObject) or
+           (LPocketObj.Find('bar_b') = nil) or (LPocketObj.Find('bar_b').JSONType <> jtObject) then
+          raise EAudio.Create('Two-bar pocket requires bar_a and bar_b objects');
+        Result.TwoBarPockets[I].BarA := DecodeLearnedDrumPatternObject(LPocketObj.Objects['bar_a']);
+        Result.TwoBarPockets[I].BarB := DecodeLearnedDrumPatternObject(LPocketObj.Objects['bar_b']);
+        Result.TwoBarPockets[I].FromGrooveIdx := SmallInt(Max(-1, Min(MaximumLearnedDrumPatterns - 1, LPocketObj.Get('from_groove_idx', -1))));
+        Result.TwoBarPockets[I].ToGrooveIdx := SmallInt(Max(-1, Min(MaximumLearnedDrumPatterns - 1, LPocketObj.Get('to_groove_idx', -1))));
+        Result.TwoBarPockets[I].ChordMoved := LPocketObj.Get('chord_moved', False);
+        Result.TwoBarPockets[I].ChordMovementKnown := LPocketObj.Get('chord_movement_known', False);
+        Result.TwoBarPockets[I].LeadActiveA := Byte(Max(0, Min(8, LPocketObj.Get('lead_active_a', 0))));
+        Result.TwoBarPockets[I].LeadActiveB := Byte(Max(0, Min(8, LPocketObj.Get('lead_active_b', 0))));
+        Result.TwoBarPockets[I].EnergyDelta := Max(-1.0, Min(1.0, LPocketObj.Get('energy_delta', 0.0)));
+        Result.TwoBarPockets[I].Weight := Max(0.0, LPocketObj.Get('weight', 0.0));
+        if not ValidLearnedTwoBarPocket(Result.TwoBarPockets[I]) then
+          raise EAudio.Create('Invalid two-bar pocket coordinates or adjacency');
+      end;
+      if LPocketCount > 0 then
+        RebuildGrooveTransitionsFromPockets(Result);
+    end;
+    if (not Result.HasGrooveTrans) and LObj.Get('has_groove_trans', False) and
+       (LObj.Find('groove_trans') <> nil) and (LObj.Find('groove_trans').JSONType = jtArray) then
+    begin
+      LArr := LObj.Arrays['groove_trans'];
+      for R := 0 to Min(MaximumLearnedDrumPatterns - 1, LArr.Count - 1) do
+        if LArr[R].JSONType = jtArray then
+        begin
+          LRow := TJSONArray(LArr[R]);
+          for C := 0 to Min(MaximumLearnedDrumPatterns - 1, LRow.Count - 1) do
+            Result.GrooveTrans[R, C] := Max(0.0, LRow[C].AsFloat);
+        end;
+      Result.HasGrooveTrans := True;
     end;
   end;
   Result.HasLearnedFxSpace := LObj.Get('has_learned_fx_space', False);
@@ -1428,8 +1557,7 @@ begin
         end;
       if LHasSub then
       begin
-        { Validate touches before allocating the parallel arrays. Keep the
-          original key order for replay and saved style hashes. }
+        { Validate touches before allocating parallel arrays; keep original key order. }
         for S := 0 to 15 do
         begin
           LTouch := EncodeLeadTouches(ABank.Motifs[I].Touches[S], ABank.Motifs[I].SubCount[S]);
@@ -2030,6 +2158,37 @@ begin
     Result := DecodeLearnedStyleGraph(Saved);
   finally
     Saved.Free;
+  end;
+end;
+
+function BlendStoredStyleGraphsDimensional(const ALeft, ARight: TLearnedStyleGraph;
+  const APlan: TMusicBlendPlan; const ABlendAcoustics: Boolean): TLearnedStyleGraph;
+var
+  LProv: TMusicBlendDimensionProvenances;
+  LSaved: TJSONObject;
+  LRhyL, LRhyR, LMelL, LMelR, LInstL, LInstR, LSoundL, LSoundR, LFormL, LFormR: Double;
+begin
+  LProv := SummarizeMusicBlendDimensions(APlan);
+  LRhyL := 1.0 * LProv[mbdRhythm].LeftWeight;
+  LRhyR := 1.0 * LProv[mbdRhythm].RightWeight;
+  LMelL := 1.0 * LProv[mbdMelody].LeftWeight;
+  LMelR := 1.0 * LProv[mbdMelody].RightWeight;
+  LInstL := 1.0 * LProv[mbdInstruments].LeftWeight;
+  LInstR := 1.0 * LProv[mbdInstruments].RightWeight;
+  LSoundL := 1.0 * LProv[mbdSound].LeftWeight;
+  LSoundR := 1.0 * LProv[mbdSound].RightWeight;
+  LFormL := 1.0 * LProv[mbdForm].LeftWeight;
+  LFormR := 1.0 * LProv[mbdForm].RightWeight;
+  LSaved := EncodeLearnedStyleGraph(BlendStyleGraphsDimensional(
+    ALeft, ARight,
+    LRhyL, LRhyR, LMelL, LMelR, LInstL, LInstR, LSoundL, LSoundR, LFormL, LFormR,
+    ABlendAcoustics,
+    LProv[mbdRhythm].DonorOnlyScale01, LProv[mbdMelody].DonorOnlyScale01,
+    LProv[mbdRhythm].PrimaryParent, LProv[mbdMelody].PrimaryParent));
+  try
+    Result := DecodeLearnedStyleGraph(LSaved);
+  finally
+    LSaved.Free;
   end;
 end;
 
