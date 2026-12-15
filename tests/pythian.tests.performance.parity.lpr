@@ -11,6 +11,7 @@ program pythian_tests_performance_parity;
 {$H+}
 
 uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes,
   SysUtils,
   Math,
