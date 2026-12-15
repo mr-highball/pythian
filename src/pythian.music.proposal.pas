@@ -17,7 +17,7 @@ uses pythian.audio, pythian.chord, pythian.music.pattern,
 
 const
   MusicalProposalVersion = 1;
-  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v18';
+  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v19';
 
 type
   TMusicalProposalPitchOrigin = (mppUnknown, mppSilence, mppPeriodic, mppSpectral);
@@ -759,7 +759,19 @@ var
   LWeight: Double;
   LPower: Double;
   LBassPower: Double;
+  LPercPower: Double;
   LMaximumRms: Double;
+  LMaximumHarmRms: Double;
+  LActiveBassP90: Double;
+  LActiveBassP90Share: Double;
+  LBassHasContrast: Boolean;
+  LPurePercWindow: Boolean;
+  LHarmRestCells, LActiveHarmCells: Integer;
+  LCellSubKickShare: array of Double;
+  LBassRmsSamples: array of Double;
+  LBassShareSamples: array of Double;
+  LBassRmsCnt: Integer;
+  LHasSubKickShare: Boolean;
   LRms: Double;
   LBassRms: Double;
   LPrevRms: Double;
@@ -784,11 +796,14 @@ var
   LOnset: Boolean;
   LBassOnset: Boolean;
   LPeriodic: Boolean;
+  LHarmRest: Boolean;
+  LLeadInChord, LPrevLeadInChord: Boolean;
   LDrumRatio: Double;
   LBandHops, LDrumHops, LDrumFirst, LDrumLast: Integer;
   LCellRms: array of Double;
   LCellHarmRms: array of Double;
   LCellBassRms: array of Double;
+  LCellPercRms: array of Double;
   LCellPower: array of Double;
   LCellHarmPower: array of Double;
   LCellBassPower: array of Double;
@@ -1078,12 +1093,32 @@ var
     Result := (LSeen >= 5) and (LAligned * 5 >= LSeen * 4);
   end;
 
+  function IsHarmonicMaskedPluckNotKick(const ACell: Integer): Boolean;
+  begin
+    { Universal acoustic discriminator between a real low-frequency kick impact
+      (45..105 Hz thump or strong percussive impact) and a plucked low-mid
+      string (e.g. solo guitar pick transient at 105..2000 Hz masked by ringing
+      harmonic sustain). }
+    Result := False;
+    if (not LWideBand) or (not LHasSubKickShare) or (ACell < 0) or (ACell >= Length(LCellSubKickShare)) then Exit;
+    if LCellHarmRms[ACell] <= AObservations.AnalysisOptions.SilenceRms then Exit;
+    if (LCellSubKickShare[ACell] < 0.30) and
+       (LCellPercRms[ACell] < LCellHarmRms[ACell] * 0.48) then
+      Exit(True);
+    if (LCellPercRms[ACell] < LCellHarmRms[ACell] * 0.55) and
+       (LAttackLevel[ACell][0] < LAttackLevel[ACell][1] * 0.58) then
+      Exit(True);
+  end;
+
   procedure ResolvePercussionLevels;
   var
     LFloor, LPeak: array[0..2] of Double;
     LContrast: array[0..2] of Boolean;
-    LBand, C: Integer;
+    LBand, C, LKickBodyCnt, LHatCnt: Integer;
     LLow, LBody, LAir: Double;
+    LKickBodySamples, LKickFluxSamples: array of Double;
+    LKickBodyP25, LKickFluxP25: Double;
+    LHasKickBaseline, LCoincidentCrack, LHasKitContext: Boolean;
 
     function Velocity(const AStrength: Double): Integer;
     begin
@@ -1106,31 +1141,97 @@ var
       LContrast[LBand] := (LPeak[LBand] > 1E-6) and
         (LPeak[LBand] > 2.1 * LFloor[LBand]) and (LBandCrest[LBand] >= 3.8);
     end;
+    { Pass A: resolve kicks first (with plucked-string vs sub-105 Hz gating)
+      and gather kick-active cells' Band-1 body baseline for coincident snare/clap detection. }
+    SetLength(LKickBodySamples, LCount);
+    SetLength(LKickFluxSamples, LCount);
+    LKickBodyCnt := 0;
+    LHatCnt := 0;
     for C := 0 to LCount - 1 do
     begin
+      if LResult.Drums[C][2] > 0 then Inc(LHatCnt);
       if not LResult.Known[C] or (LResult.PitchOrigins[C] = mppSilence) then Continue;
       LLow := LAttackLevel[C][0] / LPeak[0];
-      LBody := LAttackLevel[C][1] / LPeak[1];
-      LAir := LAttackLevel[C][2] / LPeak[2];
-      if LContrast[0] then
+      if IsHarmonicMaskedPluckNotKick(C) then
+        LResult.Drums[C][0] := 0
+      else if LContrast[0] then
       begin
-        if (LLow >= 0.63) and (LCellBandPeak[C][0] > LBandMed[0] * 1.5) then
+        { Require genuine within-cell transient sharpness so flat sustained
+          harmonic leakage across a chord change cannot impersonate a kick. }
+        if (LLow >= 0.63) and (LCellBandPeak[C][0] > LBandMed[0] * 1.5) and
+           (LCellBandPeak[C][0] >= LCellBandMean[C][0] * 2.5) then
           LResult.Drums[C][0] := Velocity(LLow)
         else if LLow < 0.52 then
           LResult.Drums[C][0] := 0;
       end;
+      if LResult.Drums[C][0] > 0 then
+      begin
+        LKickBodySamples[LKickBodyCnt] := LAttackLevel[C][1] / LPeak[1];
+        LKickFluxSamples[LKickBodyCnt] := LCellBandPeak[C][1];
+        Inc(LKickBodyCnt);
+      end;
+    end;
+    LHasKickBaseline := LKickBodyCnt >= 4;
+    LHasKitContext := (LKickBodyCnt * 100 >= LCount * 10) or (LHatCnt * 100 >= LCount * 10);
+    LKickBodyP25 := 0.0;
+    LKickFluxP25 := 0.0;
+    if LHasKickBaseline then
+    begin
+      SetLength(LKickBodySamples, LKickBodyCnt);
+      SetLength(LKickFluxSamples, LKickBodyCnt);
+      LKickBodyP25 := PercentileDouble(LKickBodySamples, 0.25);
+      LKickFluxP25 := PercentileDouble(LKickFluxSamples, 0.25);
+    end;
+    { Pass B: resolve snares/claps including coincident kick + broadband clap/snare
+      (where a four-on-the-floor kick keeps LLow ~ 1.0 alongside a genuine mid+air crack). }
+    for C := 0 to LCount - 1 do
+    begin
+      if not LResult.Known[C] or (LResult.PitchOrigins[C] = mppSilence) then Continue;
+      { Reject narrowband string-pick transients in strongly harmonic drumless
+        passages (no kick/hat kit context OR zero kicks with low overall
+        percussive ratio while harmonic sustain dominates percussive RMS). }
+      if (((not LHasKitContext) and
+           (LCellHarmRms[C] > AObservations.AnalysisOptions.SilenceRms) and
+           (LCellPercRms[C] < LCellHarmRms[C] * 0.85)) or
+          ((LKickBodyCnt = 0) and (AObservations.PercussiveRatio < 0.26) and
+           (LCellHarmRms[C] > AObservations.AnalysisOptions.SilenceRms) and
+           (LCellPercRms[C] < LCellHarmRms[C] * 0.65))) then
+      begin
+        LResult.Drums[C][1] := 0;
+        Continue;
+      end;
+      LLow := LAttackLevel[C][0] / LPeak[0];
+      LBody := LAttackLevel[C][1] / LPeak[1];
+      LAir := LAttackLevel[C][2] / LPeak[2];
       if LContrast[1] then
       begin
-        if (LBody >= 0.70) and (LCellBandPeak[C][1] > LBandMed[1] * 1.5) then
+        { A real snare/clap transient carries broadband upper-band wire/crack
+          energy (>2 kHz), unlike narrowband mid-register tonal chord leakage. }
+        if (LBody >= 0.70) and (LCellBandPeak[C][1] > LBandMed[1] * 1.5) and
+           (LCellBandPeak[C][1] >= LCellBandMean[C][1] * 2.6) and
+           (LAttackLevel[C][2] >= LAttackLevel[C][1] * 0.04) then
           LResult.Drums[C][1] := Velocity(LBody)
         else if LBody < 0.58 then
           LResult.Drums[C][1] := 0;
       end
       else if LContrast[0] and LContrast[2] then
       begin
-        { Broadband crack with a mid-band body. A low-dominant impact
-          with high-frequency spill alone is weak snare evidence. }
-        if (LAir >= 0.55) and (LBody >= 0.55) and (LBody > LLow * 1.2) then
+        { Broadband crack with a mid-band body. Permit BOTH solo mid-dominant snares
+          AND coincident kick+clap/snare hits where Band-1 body & flux rise clearly
+          above bare-kick cells alongside a sharp >2 kHz wire/clap crack. }
+        LCoincidentCrack := (LResult.Drums[C][0] > 0) and
+          (LAir >= 0.58) and (LBody >= 0.58) and
+          (LAttackLevel[C][2] >= LAttackLevel[C][1] * 0.05) and
+          (LCellBandPeak[C][1] >= LCellBandMean[C][1] * 2.3) and
+          (LCellBandPeak[C][1] >= LBandMed[1] * 1.55) and
+          (LCellBandPeak[C][2] >= LCellBandMean[C][2] * 2.4) and
+          (LCellBandPeak[C][2] >= LBandMed[2] * 1.8) and
+          ((not LHasKickBaseline) or
+           ((LBody >= LKickBodyP25 * 1.18) and (LCellBandPeak[C][1] >= LKickFluxP25 * 1.28)) or
+           (LBody >= LKickBodyP25 * 1.35));
+        if ((LAir >= 0.55) and (LBody >= 0.55) and (LBody > LLow * 1.08) and
+            (LCellBandPeak[C][1] >= LCellBandMean[C][1] * 2.4)) or
+           LCoincidentCrack then
           LResult.Drums[C][1] := Velocity(Sqrt(LBody * LAir))
         else
           LResult.Drums[C][1] := 0;
@@ -1187,12 +1288,14 @@ var
     LMinimum: Double;
   begin
     { The high-resolution bass flux is the fraction of newly arrived
-      spectral magnitude. A short run of separate low-band transients
-      supports a repeated attack even when the pitch returns immediately.
-      An isolated spike under a sustained note is insufficient. }
-    LMinimum := Max(0.18, 0.65 * LBassFluxMed);
-    Result := (LBassFluxMed >= 0.18) and
+      spectral magnitude. Require genuinely elevated low-band articulation
+      across neighboring cells so smooth sustained sub-bass stays sustained
+      while steady equal-velocity driving eighth-note basslines keep every
+      articulated attack without artificial alternation. }
+    LMinimum := Max(0.24, 0.72 * LBassFluxMed);
+    Result := (LBassFluxMed >= 0.24) and
       (LCellBassRms[ACell] > AObservations.AnalysisOptions.SilenceRms) and
+      ((not LBassHasContrast) or (LCellBassRms[ACell] >= LActiveBassP90 * 0.40)) and
       (LCellBassFlux[ACell] >= LMinimum) and
       ((ACell = 0) or (LCellBassFlux[ACell - 1] >= LMinimum)) and
       ((ACell = High(LCellBassFlux)) or (LCellBassFlux[ACell + 1] >= LMinimum));
@@ -1473,6 +1576,7 @@ begin
     SetLength(LCellRms, LCount);
     SetLength(LCellHarmRms, LCount);
     SetLength(LCellBassRms, LCount);
+    SetLength(LCellPercRms, LCount);
     SetLength(LCellPower, LCount);
     SetLength(LCellHarmPower, LCount);
     SetLength(LCellBassPower, LCount);
@@ -1593,6 +1697,8 @@ begin
 
     SetLength(LCellLeadMidi, LCount);
     SetLength(LCellLeadRms, LCount);
+    SetLength(LCellSubKickShare, LCount);
+    LHasSubKickShare := LUseSep and (Length(AObservations.SubKickShare01) = Length(AObservations.Features));
     SetLength(LLeadRmsSamples, LCount);
     LLeadRmsCnt := 0;
     SetLength(LFluxSamples, LCount);
@@ -1611,6 +1717,7 @@ begin
       LPower := 0;
       LHarmPower := 0;
       LBassPower := 0;
+      LPercPower := 0;
       LWeight := 0;
       LFlux := 0;
       LBassFlux := 0;
@@ -1686,6 +1793,8 @@ begin
         LPower := LPower + Sqr(LFeature.Rms) * LOverlap;
         LHarmPower := LHarmPower + Sqr(LHarmFeat.Rms) * LOverlap;
         LBassPower := LBassPower + Sqr(LBassFeat.Rms) * LOverlap;
+        if LUseSep and (I < Length(AObservations.PercussiveEnv)) then
+          LPercPower := LPercPower + Sqr(AObservations.PercussiveEnv[I]) * LOverlap;
         for J := 0 to 11 do
         begin
           LClasses[J] := LClasses[J] + LHarmFeat.Chroma[J] * LOverlap;
@@ -1778,6 +1887,8 @@ begin
             begin
               LCellBandPeak[LCell][J] := AObservations.PercussiveBands[J].PositiveFlux[I];
               LCellBandPeakFrame[LCell][J] := LFeature.StartFrame + (AObservations.AnalysisOptions.HopFrames div 2);
+              if (J = 0) and LHasSubKickShare then
+                LCellSubKickShare[LCell] := AObservations.SubKickShare01[I];
             end;
             LCellBandMean[LCell][J] := LCellBandMean[LCell][J] + AObservations.PercussiveBands[J].PositiveFlux[I];
           end
@@ -1950,12 +2061,14 @@ begin
         LCellRms[LCell] := Sqrt(LPower / LWeight);
         LCellHarmRms[LCell] := Sqrt(LHarmPower / LWeight);
         LCellBassRms[LCell] := Sqrt(LBassPower / LWeight);
+        LCellPercRms[LCell] := Sqrt(LPercPower / LWeight);
       end
       else
       begin
         LCellRms[LCell] := 0;
         LCellHarmRms[LCell] := 0;
         LCellBassRms[LCell] := 0;
+        LCellPercRms[LCell] := 0;
       end;
       LCellHarmFlux[LCell] := LFlux;
       LCellBassFlux[LCell] := LBassFlux;
@@ -1967,6 +2080,34 @@ begin
         LBassFluxSamples[LActiveCount] := LBassFlux;
         Inc(LActiveCount);
       end;
+    end;
+    LMaximumHarmRms := 0.0;
+    SetLength(LBassRmsSamples, LCount);
+    SetLength(LBassShareSamples, LCount);
+    LBassRmsCnt := 0;
+    for LCell := 0 to LCount - 1 do
+    begin
+      if LCellHarmRms[LCell] > LMaximumHarmRms then
+        LMaximumHarmRms := LCellHarmRms[LCell];
+      if (LCellBassRms[LCell] > AObservations.AnalysisOptions.SilenceRms) and
+         (LCellHarmPower[LCell] > 1E-12) then
+      begin
+        LBassRmsSamples[LBassRmsCnt] := LCellBassRms[LCell];
+        LBassShareSamples[LBassRmsCnt] := LCellBassPower[LCell] / LCellHarmPower[LCell];
+        Inc(LBassRmsCnt);
+      end;
+    end;
+    LActiveBassP90 := 0.0;
+    LActiveBassP90Share := 0.0;
+    LBassHasContrast := False;
+    if LBassRmsCnt >= 8 then
+    begin
+      SetLength(LBassRmsSamples, LBassRmsCnt);
+      SetLength(LBassShareSamples, LBassRmsCnt);
+      LActiveBassP90 := PercentileDouble(LBassRmsSamples, 0.90);
+      LActiveBassP90Share := PercentileDouble(LBassShareSamples, 0.90);
+      LBassHasContrast := (LActiveBassP90 > AObservations.AnalysisOptions.SilenceRms * 3.0) and
+        (LActiveBassP90Share >= 0.25);
     end;
     SetLength(LFluxSamples, LActiveCount);
     SetLength(LBassFluxSamples, LActiveCount);
@@ -2022,6 +2163,23 @@ begin
 
     // Pass 2: Role articulation (Attack / Hold / Rest) and crest-gated percussion
     LWideBand := LUseSep and (ASampleRate >= 16000);
+    LHarmRestCells := 0;
+    LActiveHarmCells := 0;
+    for LCell := 0 to LCount - 1 do
+      if LCellRms[LCell] > AObservations.AnalysisOptions.SilenceRms then
+      begin
+        Inc(LActiveHarmCells);
+        if LWideBand and
+           (((LCellHarmPower[LCell] < LCellPower[LCell] * 0.06) and (LCellHarmRms[LCell] < LMaximumRms * 0.14)) or
+            ((LMaximumHarmRms > 0.0) and (LCellHarmRms[LCell] < LMaximumHarmRms * 0.10) and
+             (LCellHarmPower[LCell] < LCellPower[LCell] * 0.10)) or
+            ((AObservations.PercussiveRatio >= 0.58) and
+             (LCellPercRms[LCell] > AObservations.AnalysisOptions.SilenceRms) and
+             (LCellHarmRms[LCell] < LCellPercRms[LCell] * 1.35))) then
+          Inc(LHarmRestCells);
+      end;
+    LPurePercWindow := LWideBand and (AObservations.PercussiveRatio >= 0.58) and
+      (LActiveHarmCells > 0) and (LHarmRestCells * 100 >= LActiveHarmCells * 80);
     LHasKey := (AObservations.Tonal.CandidateCount > 0) and (AObservations.Tonal.ScoreGap >= 0.015);
     if LHasKey then
     begin
@@ -2268,12 +2426,30 @@ begin
         LLead := LCellLeadMidi[LCell];
         if LHasKey and not LMoving then
           LLead := SnapMidiToScale(LLead, LKeyRoot, LKeyMode);
+        { Confirmed moving-fundamental runs (CLgfMoving) carry verified pitch
+          trajectories rather than unconfirmed spectral guesses. }
+        if LMoving then
+          LResult.PitchOrigins[LCell] := mppPeriodic;
       end;
       LFrame := nil;
       SetLength(LFrame, 3);
 
       // Voice 1: Harmony / Chords FIRST so Bass & Lead align harmonically without semitone clashes!
-      if LWideBand and AObservations.HasHiResChroma then
+      // Permit genuine independent Harmony rests on percussive-only or harmonic-dropout cells.
+      LHarmRest := LWideBand and
+        (((LCellHarmPower[LCell] < LPower * 0.06) and (LCellHarmRms[LCell] < LMaximumRms * 0.14)) or
+         ((LMaximumHarmRms > 0.0) and (LCellHarmRms[LCell] < LMaximumHarmRms * 0.10) and
+          (LCellHarmPower[LCell] < LPower * 0.10)) or
+         ((AObservations.PercussiveRatio >= 0.58) and
+          (LCellPercRms[LCell] > AObservations.AnalysisOptions.SilenceRms) and
+          (LCellHarmRms[LCell] < LCellPercRms[LCell] * 1.35)));
+      if LHarmRest then
+      begin
+        LFrame[1].Action := caRest;
+        LFrame[1].Tones := nil;
+        LHarmHoldRun := 0;
+      end
+      else if LWideBand and AObservations.HasHiResChroma then
       begin
         if LCanHoldPrev and (not LChordChanged) and (not LOnset) and
           (LResult.Frames[LCell - 1][1].Action <> caRest) then
@@ -2397,9 +2573,25 @@ begin
 
       LBass := 36 + LBassBest;
 
-      // Voice 0: Bass (may rest cleanly during bassless airy pad intros on wide-band mixes)
+      // Voice 0: Bass (may rest cleanly during bassless airy pad intros, drum-only breaks,
+      // or genuine low-band troughs between short bass stabs)
       if LWideBand and
-        (LBassPower < LPower * 0.020) and (LBassRms < LMaximumRms * 0.05) then
+        (((LBassPower < LPower * 0.020) and (LBassRms < LMaximumRms * 0.05)) or
+         (LHarmRest and
+          (LPurePercWindow or
+           ((not SupportedBassAttack(LCell)) and
+            (LBassPower < LPower * 0.22) and
+            ((LCellPercRms[LCell] <= AObservations.AnalysisOptions.SilenceRms) or
+             (LBassRms < LCellPercRms[LCell] * 0.42))))) or
+         (LBassHasContrast and
+          (not SupportedBassAttack(LCell)) and
+          ((LBassRms < LActiveBassP90 * 0.22) or
+           ((LBassRms < LActiveBassP90 * 0.35) and
+            (LBassPower < LPower * 0.11) and
+            ((LCellHarmPower[LCell] <= 1E-12) or (LBassPower < LCellHarmPower[LCell] * 0.24)))) and
+          ((LCell = 0) or
+           (LResult.Frames[LCell - 1][0].Action = caRest) or
+           (LBassRms < LCellBassRms[LCell - 1] * 0.52)))) then
       begin
         LFrame[0].Action := caRest;
         LFrame[0].Tones := nil;
@@ -2445,14 +2637,56 @@ begin
         end
         else
         begin
-          Voice(2, [LLead], LVelocity,
-            (LResult.LeadGestures[LCell].SubCount >= 2) or
-            LChordChanged or (LLeadHoldRun >= 6) or (LRmsRise >= 1.24) or
-            (not LCanHoldPrev) or (LResult.Frames[LCell - 1][2].Action = caRest) or
-            (LResult.Frames[LCell - 1][2].Tones[0].Pitch <> LLead),
-            True);
-          if LFrame[2].Action = caHold then Inc(LLeadHoldRun) else LLeadHoldRun := 1;
-          Inc(LLeadActiveRun);
+          { Suppress stationary chord-partial handoffs on a held chord when
+            neither harmonic flux nor RMS rose: chorus/pad partial beating
+            between two tones of the same held chord is not a new lead attack. }
+          LLeadInChord := False;
+          LPrevLeadInChord := False;
+          if (not LMoving) and LCanHoldPrev and (not LChordChanged) and (not LOnset) and
+             (LResult.LeadGestures[LCell].SubCount < 2) and
+             (LResult.Frames[LCell - 1][2].Action <> caRest) and
+             (Length(LResult.Frames[LCell - 1][2].Tones) > 0) and
+             (LResult.Frames[LCell - 1][2].Tones[0].Pitch <> LLead) and
+             (LFlux < Max(0.22, LHarmFluxMed * 1.25)) and (LRmsRise < 1.12) and
+             (LFrame[1].Action <> caRest) then
+          begin
+            for I := 0 to High(LFrame[1].Tones) do
+            begin
+              if (LFrame[1].Tones[I].Pitch mod 12) = (LLead mod 12) then
+                LLeadInChord := True;
+              if (LFrame[1].Tones[I].Pitch mod 12) =
+                 (LResult.Frames[LCell - 1][2].Tones[0].Pitch mod 12) then
+                LPrevLeadInChord := True;
+            end;
+          end;
+          if LLeadInChord and LPrevLeadInChord then
+          begin
+            if (LLeadHoldRun < 4) and (LLeadActiveRun < 8) then
+            begin
+              LFrame[2].Tones := Copy(LResult.Frames[LCell - 1][2].Tones);
+              LFrame[2].Action := caHold;
+              Inc(LLeadHoldRun);
+              Inc(LLeadActiveRun);
+            end
+            else
+            begin
+              LFrame[2].Action := caRest;
+              LFrame[2].Tones := nil;
+              LLeadHoldRun := 0;
+              LLeadActiveRun := 0;
+            end;
+          end
+          else
+          begin
+            Voice(2, [LLead], LVelocity,
+              (LResult.LeadGestures[LCell].SubCount >= 2) or
+              LChordChanged or (LLeadHoldRun >= 6) or (LRmsRise >= 1.24) or
+              (not LCanHoldPrev) or (LResult.Frames[LCell - 1][2].Action = caRest) or
+              (LResult.Frames[LCell - 1][2].Tones[0].Pitch <> LLead),
+              True);
+            if LFrame[2].Action = caHold then Inc(LLeadHoldRun) else LLeadHoldRun := 1;
+            Inc(LLeadActiveRun);
+          end;
         end;
       end
       else if LUseSep and (not LPeriodic) and (AObservations.MeanCentroidHz < 950.0) and
@@ -2516,6 +2750,8 @@ begin
           end;
           if (LBandMax[J] >= LMinPeak) and (LBandCrest[J] >= LMinCrest) then
           begin
+            if (J = 0) and IsHarmonicMaskedPluckNotKick(LCell) then
+              Continue;
             LEffSharp := LMinSharp;
             LSnareCrack := False;
             if LWideBand and (J = 1) then
@@ -2526,6 +2762,12 @@ begin
                 (LCellBandPeak[LCell][2] >= LBandMed[2] * 2.2);
               if (LBandMax[0] >= 0.14) and (LBandCrest[0] >= 5.0) and LSnareCrack then
                 LEffSharp := Min(LEffSharp, 2.85);
+              { A real snare/clap transient carries broadband upper-band energy
+                (>2 kHz) alongside its mid-band body; pure narrowband mid-chord
+                tonal leakage with negligible >2 kHz magnitude is not a snare. }
+              if (LAttackLevel[LCell][1] > 0.0) and
+                 (LAttackLevel[LCell][2] < LAttackLevel[LCell][1] * 0.04) then
+                Continue;
               { Low-percussive / pad-heavy passages: reject tonal synth chord swells unless
                 they exhibit sharp percussive impulse or coincident snare wire crack. }
               if (AObservations.PercussiveRatio < 0.18) and (not LSnareCrack) then

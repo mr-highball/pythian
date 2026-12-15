@@ -1440,7 +1440,7 @@ var
   LMinDist, LTemp, LSumExp, LDist: Double;
   LMixDensity, LGlobalDrive, LBandDrive, LPure01, LSynth01, LAmbient01, LClassPen: Double;
   LEffObs: TTimbreVector;
-  LSoftTonal: Double;
+  LSoftTonal, LSoftSustained: Double;
 begin
   Result := nil;
   if not AObserved.Valid then Exit;
@@ -1455,6 +1455,7 @@ begin
   LSynth01 := 0.0;
   LAmbient01 := 0.0;
   LSoftTonal := 0.0;
+  LSoftSustained := 0.0;
   LEffObs := AObserved;
   if AContext.Valid then
   begin
@@ -1492,6 +1493,11 @@ begin
       0.48 * AContext.SpaceTail01 +
       0.32 * AContext.AttackSoftness01 +
       0.20 * (1.0 - AContext.DrumPresence01)) * Clamp01(1.0 - LGlobalDrive * 1.20);
+    { Universal soft-attack sustained-envelope indicator (works even over an
+      active drum groove): high AttackSoftness01 + low Pluckiness01 + low drive. }
+    LSoftSustained := Clamp01((AContext.AttackSoftness01 - 0.60) / 0.28) *
+      Clamp01((0.24 - AContext.Pluckiness01) / 0.16) *
+      Clamp01(1.0 - LGlobalDrive * 1.15);
   end;
 
   for I := 0 to High(LFps) do
@@ -1538,11 +1544,13 @@ begin
           if (AContext.DrumPresence01 > 0.30) and (LAmbient01 < 0.35) and (LSynth01 < 0.45) then
             LClassPen := LClassPen + 0.18 * Max(0.0, AContext.DrumPresence01 - 0.25);
           { Slow ambient pads/choirs should not overtake crisp rhythmic leads when
-            the measured high band has articulated attacks or an active drum groove. }
-          if (ARole = irLead) and ((AObserved.AttackSharp01 > 0.22) or (AContext.DrumPresence01 >= 0.28)) then
+            the measured high band has articulated attacks and the mix is not soft/sustained. }
+          if (ARole = irLead) and (LSoftSustained < 0.45) and
+             ((AObserved.AttackSharp01 > 0.22) or (AContext.DrumPresence01 >= 0.28)) then
             LClassPen := LClassPen +
-              0.16 * Clamp01((AObserved.AttackSharp01 - 0.18) / 0.30) +
-              0.12 * Clamp01((AContext.DrumPresence01 - 0.24) / 0.36);
+              (1.0 - LSoftSustained) *
+              (0.16 * Clamp01((AObserved.AttackSharp01 - 0.18) / 0.30) +
+               0.12 * Clamp01((AContext.DrumPresence01 - 0.24) / 0.36));
         end;
       end;
       { In full-band mixes with measured drums, dedicated bass instruments (icBass)
@@ -1552,6 +1560,12 @@ begin
         LClassPen := LClassPen + 0.26 * Clamp01(AContext.DrumPresence01 * 1.5);
       if (ARole = irBass) and (LFps[I].Category = icElectronicSynth) and (LSynth01 >= 0.35) then
         LClassPen := LClassPen + 0.16 * Clamp01((LSynth01 - 0.30) / 0.45);
+      { When the low-end context is soft and sustained (soft attacks, low pluck,
+        low distortion), non-bass synth leads (icElectronicSynth) should not
+        displace dedicated bass voices even on sparse or drumless mixes. }
+      if (ARole = irBass) and (LFps[I].Category = icElectronicSynth) and (LSoftSustained > 0.01) then
+        LClassPen := LClassPen + 0.24 * LSoftSustained *
+          (0.60 + 0.40 * Clamp01((LFps[I].Vector.Centroid01 - AObserved.Centroid01) / 0.30));
       { For electronic sub-heavy low end (high SubWeight, low drive), favor
         electronic/sub bass over acoustic slap/picked basses. }
       if (ARole = irBass) and (LSynth01 > 0.45) and (LFps[I].MixClass <> imcElectronicSynth) then
@@ -1571,6 +1585,14 @@ begin
         LClassPen := LClassPen + 0.24 * AContext.SubBeatDrive01 *
           AContext.Pluckiness01 * Max(0.0, LFps[I].Vector.SustainRatio01 -
           AObserved.SustainRatio01);
+      { Symmetric inverse: when the source exhibits soft attacks, minimal pluck,
+        and sustained harmonic tails, penalize sharp short-decay plucks that
+        contradict the measured envelope (zero genre branches). }
+      if (ARole in [irHarmony, irLead]) and (LSoftSustained > 0.01) then
+        LClassPen := LClassPen + LSoftSustained * (
+          0.32 * Max(0.0, AObserved.SustainRatio01 - LFps[I].Vector.SustainRatio01) +
+          0.26 * Clamp01((LFps[I].Vector.AttackSharp01 - 0.42) / 0.45) +
+          0.16 * Clamp01((LFps[I].Vector.Centroid01 - AObserved.Centroid01 - 0.10) / 0.35));
       LDist := Max(0.0, LDist + LClassPen);
     end
     else

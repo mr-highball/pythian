@@ -109,7 +109,9 @@ uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.con
   pythian.tools.studio.instrumental.settings, pythian.tools.studio.sounds,
   pythian.tools.studio.style.json,
   pythian.tools.studio.style.candidate,
-  pythian.tools.studio.vocal.master;
+  pythian.tools.studio.vocal.master,
+  pythian.tools.studio.hook.compare,
+  pythian.wfc.source.activity;
 
 function EncodeWfcEvolutionReport(const ARep: TWfcEvolutionReport): TJSONObject;
 var
@@ -129,6 +131,12 @@ begin
   Result.Add('graph2_bars_mutated', ARep.Graph2BarsMutated);
   Result.Add('graph3_phrases_mutated', ARep.Graph3PhrasesMutated);
   Result.Add('graph4_bars_mutated', ARep.Graph4BarsMutated);
+  Result.Add('total_graph1_fallbacks', ARep.TotalGraph1Fallbacks);
+  Result.Add('total_graph2_contradictions', ARep.TotalGraph2Contradictions);
+  Result.Add('total_graph3_contradictions', ARep.TotalGraph3Contradictions);
+  Result.Add('total_graph4_contradictions', ARep.TotalGraph4Contradictions);
+  if ARep.BaselineActivity.Available then
+    Result.Add('baseline_activity', EncodeSourceActivityStageJSON(ARep.BaselineActivity));
   Result.Add('elapsed_ms', ARep.ElapsedMs);
   LRoundsArr := TJSONArray.Create;
   for I := 0 to High(ARep.Rounds) do
@@ -144,6 +152,27 @@ begin
     LRndObj.Add('graph2_bars_changed', ARep.Rounds[I].Graph2BarsChanged);
     LRndObj.Add('graph3_phrases_changed', ARep.Rounds[I].Graph3PhrasesChanged);
     LRndObj.Add('graph4_bars_changed', ARep.Rounds[I].Graph4BarsChanged);
+    LRndObj.Add('graph1_fallbacks', ARep.Rounds[I].Graph1FallbackCount);
+    LRndObj.Add('graph1_contradictions', ARep.Rounds[I].Graph1ContradictionCount);
+    LRndObj.Add('graph2_contradictions', ARep.Rounds[I].Graph2ContradictionCount);
+    LRndObj.Add('graph3_contradictions', ARep.Rounds[I].Graph3ContradictionCount);
+    LRndObj.Add('graph4_contradictions', ARep.Rounds[I].Graph4ContradictionCount);
+    LRndObj.Add('groove_trans_preserved', ARep.Rounds[I].GrooveTransPreserved);
+    if ARep.Rounds[I].BeforeActivity.Available then
+      LRndObj.Add('before_activity', EncodeSourceActivityStageJSON(ARep.Rounds[I].BeforeActivity));
+    if ARep.Rounds[I].AfterActivity.Available then
+      LRndObj.Add('after_activity', EncodeSourceActivityStageJSON(ARep.Rounds[I].AfterActivity));
+    if ARep.Rounds[I].FirstChange.Detected then
+      LRndObj.Add('first_change', TJSONObject.Create([
+        'detected', True,
+        'role', SourceActivityRoleKey(ARep.Rounds[I].FirstChange.Role),
+        'cell', ARep.Rounds[I].FirstChange.CellIndex,
+        'frame', ARep.Rounds[I].FirstChange.Frame,
+        'before_state', RoleEvidenceStateKey(ARep.Rounds[I].FirstChange.BeforeState),
+        'after_state', RoleEvidenceStateKey(ARep.Rounds[I].FirstChange.AfterState),
+        'before_pitch', ARep.Rounds[I].FirstChange.BeforePitch,
+        'after_pitch', ARep.Rounds[I].FirstChange.AfterPitch,
+        'reason', ARep.Rounds[I].FirstChange.Reason]));
     LSlicesArr := TJSONArray.Create;
     for J := 0 to High(ARep.Rounds[I].Slices) do
     begin
@@ -377,6 +406,7 @@ var
   LPbufMaster: TPhysFloatSamples;
   LPbufStems: array[0..5] of TPhysFloatSamples;
   LPbufArc: array of Single;
+  LFrameArc: TPhysicalArcCurve;
   LPbufBlockStart, LPbufBlockLen: array of Int64;
   LChapBlock: array of Integer;
   LChapPlan: array of TProductionPlan;
@@ -401,6 +431,149 @@ var
   LVocalWavWriter: TWavePcm16Writer;
   LVocalPhrCount, LVocalLastPhrId, LVocalIdx: Integer;
   LVocalGain: Double;
+  function EncodeCompositionSectionsFromStitched(const ABarsArr, APhrasesArr: TJSONArray;
+    const AMusicFrames: Int64; const ASampleRate: Integer): TJSONArray;
+  var
+    LStitched: TProductionPlan;
+    LStarts: TProductionBarFrames;
+    LSecs: TCompositionSections;
+    LBarObj, LPhrObj, LSecObj: TJSONObject;
+    LEntrArr: TJSONArray;
+    LSecKind: TProductionSectionKind;
+    LDrumRole: TProductionDrumPhraseRole;
+    I, S, PIdx, LMotifSlot, LPStart, LPEnd: Integer;
+    LCadSum, LPrevCad, LCadTok, LMDev: String;
+    LHasRet, LHasLead, LHasDrums, LHasBass, LHasHarm: Boolean;
+    LRateF: Double;
+  begin
+    Result := TJSONArray.Create;
+    if (ABarsArr = nil) or (ABarsArr.Count <= 0) then Exit;
+    LStitched := Default(TProductionPlan);
+    LStitched.Enabled := True;
+    LStitched.Solved := True;
+    LStitched.BarCount := ABarsArr.Count;
+    SetLength(LStitched.Bars, ABarsArr.Count);
+    SetLength(LStarts, ABarsArr.Count);
+    for I := 0 to ABarsArr.Count - 1 do
+    begin
+      LBarObj := ABarsArr.Objects[I];
+      LStarts[I] := LBarObj.Get('start_frame', Int64(0));
+      LSecKind := pskThemeA;
+      if not TryParseProductionSectionToken(LBarObj.Get('section', ''), LSecKind) then
+        LSecKind := pskThemeA;
+      LDrumRole := dprPocketA;
+      if not TryParseProductionDrumPhraseToken(LBarObj.Get('drum_phrase', ''), LDrumRole) then
+        LDrumRole := dprPocketA;
+      LStitched.Bars[I].BarIndex := I;
+      LStitched.Bars[I].Section := LSecKind;
+      LStitched.Bars[I].SectionToken := ProductionSectionToken(LSecKind);
+      LStitched.Bars[I].ArcToken := LBarObj.Get('arc', '');
+      LStitched.Bars[I].DrumPhrase := LDrumRole;
+      if (LLastChapter = 0) and (I <= High(LProdPlan.Bars)) then
+        LStitched.Bars[I].SectionMotifSlot := LProdPlan.Bars[I].SectionMotifSlot
+      else if LSecKind in [pskThemeA, pskThemeAVar] then
+        LStitched.Bars[I].SectionMotifSlot := IfThen(LPhrasePlan.PrimaryHookSlot >= 0, LPhrasePlan.PrimaryHookSlot, 0)
+      else if LSecKind = pskContrastB then
+        LStitched.Bars[I].SectionMotifSlot := IfThen(LPhrasePlan.ContrastHookSlot >= 0, LPhrasePlan.ContrastHookSlot, 1)
+      else
+        LStitched.Bars[I].SectionMotifSlot := -1;
+    end;
+    LSecs := BuildCompositionSections(LStitched, LStarts, AMusicFrames);
+    LRateF := 1.0 * Max(1, ASampleRate);
+    for S := 0 to High(LSecs) do
+    begin
+      LCadSum := '';
+      LPrevCad := '';
+      LHasRet := LSecs[S].HasHookReturn;
+      LMDev := LSecs[S].MotifDevelopment;
+      LHasBass := False;
+      LHasHarm := False;
+      LHasLead := False;
+      LHasDrums := False;
+      for I := LSecs[S].StartBar to Min(ABarsArr.Count - 1, LSecs[S].EndBar) do
+      begin
+        LBarObj := ABarsArr.Objects[I];
+        if LBarObj.Get('dyn_pct', 100) > 15 then
+        begin
+          LHasBass := True;
+          LHasHarm := True;
+        end;
+        if (LBarObj.Get('drum_pct', 100) > 15) and
+           (LBarObj.Get('drum_phrase', '') <> 'drum_tacet') then
+          LHasDrums := True;
+      end;
+      LMotifSlot := LSecs[S].MotifSlot;
+      if (LSecs[S].Kind in [pskThemeA, pskThemeAVar]) and (LPhrasePlan.PrimaryHookSlot >= 0) then
+        LMotifSlot := LPhrasePlan.PrimaryHookSlot
+      else if (LSecs[S].Kind = pskContrastB) and (LPhrasePlan.ContrastHookSlot >= 0) then
+        LMotifSlot := LPhrasePlan.ContrastHookSlot;
+      if APhrasesArr <> nil then
+      begin
+        for PIdx := 0 to APhrasesArr.Count - 1 do
+        begin
+          if APhrasesArr[PIdx].JSONType <> jtObject then Continue;
+          LPhrObj := APhrasesArr.Objects[PIdx];
+          LPStart := LPhrObj.Get('start_bar', 0);
+          LPEnd := LPhrObj.Get('end_bar', LPStart);
+          if (LPEnd < LSecs[S].StartBar) or (LPStart > LSecs[S].EndBar) then Continue;
+          if (LPhrObj.Get('density', '') <> 'cd_tacet') and
+             (LPhrObj.Get('role', '') <> 'phr_breath') then
+            LHasLead := True;
+          if LPhrObj.Get('is_hook_return', False) then
+          begin
+            LHasRet := True;
+            if (LPhrObj.Get('variation_contour_shift', 0) <> 0) or
+               (LPhrObj.Get('variation_ending_delta', 0) <> 0) or
+               (LPhrObj.Get('variation_step', -1) >= 0) then
+              LMDev := 'return_varied';
+          end;
+          if (LMotifSlot < 0) and (LSecs[S].Kind in [pskThemeA, pskThemeAVar, pskContrastB]) and
+             (LPhrObj.Get('motif_slot', -1) >= 0) then
+            LMotifSlot := LPhrObj.Get('motif_slot', -1);
+          LCadTok := LPhrObj.Get('harmonic_cadence', '');
+          if (LCadTok <> '') and (LCadTok <> LPrevCad) then
+          begin
+            if LCadSum <> '' then LCadSum := LCadSum + ' -> ';
+            LCadSum := LCadSum + LCadTok;
+            LPrevCad := LCadTok;
+          end;
+        end;
+      end;
+      LEntrArr := TJSONArray.Create;
+      if LHasBass and (not AMaterial.DisabledParts[0]) then LEntrArr.Add('bass');
+      if LHasHarm and (not AMaterial.DisabledParts[1]) then LEntrArr.Add('harmony');
+      if LHasLead and (not AMaterial.DisabledParts[2]) then LEntrArr.Add('lead');
+      if LHasDrums then
+      begin
+        if not AMaterial.DisabledParts[3] then LEntrArr.Add('kick');
+        if not AMaterial.DisabledParts[4] then LEntrArr.Add('snare');
+        if not AMaterial.DisabledParts[5] then LEntrArr.Add('hat');
+      end;
+      LSecObj := TJSONObject.Create;
+      LSecObj.Add('index', LSecs[S].Index);
+      LSecObj.Add('section_id', LSecs[S].SectionId);
+      LSecObj.Add('kind', LSecs[S].LabelName);
+      LSecObj.Add('token', LSecs[S].Token);
+      LSecObj.Add('start_bar', LSecs[S].StartBar);
+      LSecObj.Add('end_bar', LSecs[S].EndBar);
+      LSecObj.Add('start_frame', LSecs[S].StartFrame);
+      LSecObj.Add('end_frame', LSecs[S].EndFrame);
+      LSecObj.Add('start_sec', Round(((1.0 * LSecs[S].StartFrame) / LRateF) * 1000.0) / 1000.0);
+      LSecObj.Add('end_sec', Round(((1.0 * LSecs[S].EndFrame) / LRateF) * 1000.0) / 1000.0);
+      LSecObj.Add('motif_slot', LMotifSlot);
+      LSecObj.Add('motif_development', LMDev);
+      LSecObj.Add('tension_01', LSecs[S].Tension01);
+      LSecObj.Add('entrances', LEntrArr);
+      LSecObj.Add('arc_summary', LSecs[S].ArcSummary);
+      LSecObj.Add('cadence_summary', LCadSum);
+      LSecObj.Add('transition_kind', LSecs[S].TransitionKind);
+      LSecObj.Add('transition_in', LSecs[S].TransitionKind);
+      LSecObj.Add('transition_out', LSecs[S].TransitionOut);
+      LSecObj.Add('has_hook_return', LHasRet);
+      LSecObj.Add('planned_ending', LSecs[S].PlannedEnding);
+      Result.Add(LSecObj);
+    end;
+  end;
   procedure BuildGlobalBarStartFrames(const AStreamObj: TInstrumentalMusicStream;
     out AStarts: TInt64Array);
   var
@@ -790,6 +963,15 @@ var
         LItemObj.Add('reply', ReplyJson(APlan.Phrases[LPIdx]));
       LItemObj.Add('register_arc', APlan.Phrases[LPIdx].RegisterToken);
       LItemObj.Add('harmonic_cadence', APlan.Phrases[LPIdx].CadenceToken);
+      if APlan.Phrases[LPIdx].SectionToken <> '' then
+        LItemObj.Add('section', APlan.Phrases[LPIdx].SectionToken);
+      LItemObj.Add('is_hook_return', APlan.Phrases[LPIdx].IsHookReturn);
+      if APlan.Phrases[LPIdx].VariationContourShift <> 0 then
+        LItemObj.Add('variation_contour_shift', APlan.Phrases[LPIdx].VariationContourShift);
+      if APlan.Phrases[LPIdx].VariationEndingDelta <> 0 then
+        LItemObj.Add('variation_ending_delta', APlan.Phrases[LPIdx].VariationEndingDelta);
+      if APlan.Phrases[LPIdx].VariationStep >= 0 then
+        LItemObj.Add('variation_step', APlan.Phrases[LPIdx].VariationStep);
       LItemObj.Add('breath_pct', APlan.Phrases[LPIdx].BreathPct);
       LItemObj.Add('pinned', APlan.Phrases[LPIdx].Pinned);
       if APlan.Phrases[LPIdx].VocalActive or APlan.Phrases[LPIdx].VocalBreathBar then
@@ -930,6 +1112,7 @@ begin
     LMeta.Add('runtime_version', InstrumentalStreamVersion);
     LMeta.Add('drum_seed_clock', DrumFrameSeedClock);
     LMeta.Add('lead_pick_clock', LeadPickFrameClock);
+    LMeta.Add('physical_arc_clock', PhysicalArcFrameClock);
     LMeta.Add('math_target', {$I %FPCTARGETCPU%} + '-' + {$I %FPCTARGETOS%} + '/FPC' + {$I %FPCVERSION%});
     LMeta.Add('material_origin', AMaterial.Origin);
     LMeta.Add('instrument_template', 'primary-synth-v1');
@@ -1490,6 +1673,8 @@ begin
       LProdJson.Add('has_tempo_variation', LHasTempoVar);
       LProdJson.Add('learned_from_corpus', LProdPlan.LearnedFromCorpus);
       LProdJson.Add('learned_bar_count', LProdPlan.LearnedBarCount);
+      LProdJson.Add('used_groove_transitions', LProdPlan.UsedGrooveTransitions);
+      LProdJson.Add('groove_trans_relaxed', LProdPlan.GrooveTransRelaxed);
       LProdJson.Add('donor_summary', LProdPlan.DonorSummary);
       LProdJson.Add('learned_summary', LProdPlan.LearnedSummary);
       LBarsArr := TJSONArray.Create;
@@ -1536,6 +1721,8 @@ begin
       LPhraseJson.Add('density_summary', LPhrasePlan.DensitySummary);
       LPhraseJson.Add('learned_from_corpus', LPhrasePlan.LearnedFromCorpus);
       LPhraseJson.Add('mined_motif_count', LPhrasePlan.MinedMotifCount);
+      LPhraseJson.Add('primary_hook_slot', LPhrasePlan.PrimaryHookSlot);
+      LPhraseJson.Add('contrast_hook_slot', LPhrasePlan.ContrastHookSlot);
       LPhraseJson.Add('donor_summary', LPhrasePlan.DonorSummary);
       LPhraseJson.Add('learned_summary', LPhrasePlan.LearnedSummary);
       LPhraseJson.Add('unison_riff_ratio', LOptions.LearnedMotifs.UnisonRiffRatio01);
@@ -1719,6 +1906,7 @@ begin
             LUserLevels[LPhysRoleIdx] := Max(0.0, Min(2.0, ASettings.Arrays['levels'].Floats[LPhysRoleIdx] / 100.0));
         end;
 
+        LFrameArc := LOutput.BuildPhysicalArcCurve(LRecFrames);
         if LStream.HasPhysicalStringRoles then
         begin
           LPhysLedgers := LStream.CopyPhysicalRoleLedgers;
@@ -1735,9 +1923,9 @@ begin
             if LPhysResults[LPhysRoleIdx].Active and (Length(LPhysResults[LPhysRoleIdx].Samples) >= SizeInt(LRecFrames) * 2) then
             begin
               LPhysAnyRendered := True;
-              AccumulateStemBlocks(LPhysResults[LPhysRoleIdx].Samples,
-                LPbufStems[LPhysRoleIdx], LPbufMaster, LPbufBlockStart, LPbufBlockLen,
-                LPbufArc, LRecBlocks, LUserLevels[LPhysRoleIdx], LPhysDeltaScale);
+              AccumulateStemFrames(LPhysResults[LPhysRoleIdx].Samples,
+                LPbufStems[LPhysRoleIdx], LPbufMaster, LFrameArc, LRecFrames,
+                LUserLevels[LPhysRoleIdx], LPhysDeltaScale);
               LPhysResults[LPhysRoleIdx].Samples := nil;
             end;
           end;
@@ -1759,9 +1947,9 @@ begin
               if AMaterial.DisabledParts[3 + LDrumStemIdx] then Continue;
               if Length(LPhysDrumResult.Stems[LDrumStemIdx]) >= SizeInt(LRecFrames) * 2 then
               begin
-                AccumulateStemBlocks(LPhysDrumResult.Stems[LDrumStemIdx],
-                  LPbufStems[3 + LDrumStemIdx], LPbufMaster, LPbufBlockStart, LPbufBlockLen,
-                  LPbufArc, LRecBlocks, 1.0, LPhysDeltaScale);
+                AccumulateStemFrames(LPhysDrumResult.Stems[LDrumStemIdx],
+                  LPbufStems[3 + LDrumStemIdx], LPbufMaster, LFrameArc, LRecFrames,
+                  1.0, LPhysDeltaScale);
                 LPhysDrumResult.Stems[LDrumStemIdx] := nil;
               end;
             end;
@@ -1851,13 +2039,20 @@ begin
       LPhraseJson.Integers['phrase_count'] := LPhrasesArr.Count;
       LPhraseJson.Int64s['bar_count'] := LStream.TotalBars;
     end;
-    if LUsePhysicalPath or AMaterial.PhysicalStringsEnabled then
-    begin
-      LPhysMeta := EncodeStudioPhysicalPerformance(LMeta.Arrays['roles'], LPhysResults,
-        LPhysDrumResult, AMaterial.PhysicalStringsEnabled, LPhysAnyRendered,
-        LUsePhysicalDrums, LOptions.PhysicalQuality, StudioInstrumentalRate);
-      LMeta.Add('physical_modeling', LPhysMeta);
-    end;
+    if (LBarsArr <> nil) and (LBarsArr.Count > 0) then
+      LMeta.Add('composition_sections',
+        EncodeCompositionSectionsFromStitched(LBarsArr, LPhrasesArr,
+          LOptions.MusicFrames, StudioInstrumentalRate));
+    if (LPhrasesArr <> nil) and (LPhrasesArr.Count > 0) then
+      LMeta.Add('hook_return_constraints',
+        BuildHookReturnConstraintsJSON(LPhrasesArr, LPhrasePlan.PrimaryHookSlot,
+          IfThen(LOptions.Directions.ReturnBar > 0, LOptions.Directions.ReturnBar - 1, -1)));
+    { Always persist effective physical engine state (including off/inactive)
+      so pair comparators and followups never guess omitted defaults. }
+    LPhysMeta := EncodeStudioPhysicalPerformance(LMeta.Arrays['roles'], LPhysResults,
+      LPhysDrumResult, AMaterial.PhysicalStringsEnabled, LPhysAnyRendered,
+      LUsePhysicalDrums, LOptions.PhysicalQuality, StudioInstrumentalRate);
+    LMeta.Add('physical_modeling', LPhysMeta);
     ReportWork(AProgress, 'instrumental_save', wuItems, 0, 1);
     LStored := LOutput.Finish(AProgress);
     LOutput.SaveProductionPlayback(LMeta);
@@ -1946,7 +2141,7 @@ begin
     LIsolObj.Add('harmonic_clash_guard', AMaterial.HarmonicClashGuard);
     LIsolObj.Add('disable_learned_groove', AMaterial.DisableLearnedGroove);
     if AMaterial.DisableLearnedEntries then LIsolObj.Add('disable_learned_entries', True);
-    if AMaterial.MatchPhraseBacking then LIsolObj.Add('match_phrase_backing', True);
+    LIsolObj.Add('match_phrase_backing', AMaterial.MatchPhraseBacking);
     LIsolObj.Add('disable_learned_motifs', AMaterial.DisableLearnedMotifs);
     LIsolObj.Add('disable_dynamic_voices', AMaterial.DisableDynamicVoices);
     LIsolObj.Add('enabled_parts', LEnabledPartsArr);
@@ -2033,6 +2228,7 @@ begin
       Result.Add('runtime', 'bounded_instrumental_stream');
       Result.Add('drum_seed_clock', DrumFrameSeedClock);
       Result.Add('lead_pick_clock', LeadPickFrameClock);
+      Result.Add('physical_arc_clock', PhysicalArcFrameClock);
       Result.Add('completed_render_count', 1);
       Result.Add('expected_render_count', 1);
       Result.Add('experimental', True);
@@ -2069,6 +2265,8 @@ begin
       if LMeta.Find('style_blend') <> nil then Result.Add('style_blend', LMeta.Objects['style_blend'].Clone);
       if LMeta.Find('learned_style') <> nil then Result.Add('learned_style', LMeta.Objects['learned_style'].Clone);
       if LMeta.Find('production_graph') <> nil then Result.Add('production_graph', LMeta.Objects['production_graph'].Clone);
+      if LMeta.Find('composition_sections') <> nil then Result.Add('composition_sections', LMeta.Arrays['composition_sections'].Clone);
+      if LMeta.Find('hook_return_constraints') <> nil then Result.Add('hook_return_constraints', LMeta.Arrays['hook_return_constraints'].Clone);
       if LMeta.Find('orchestration_summary') <> nil then Result.Add('orchestration_summary', LMeta.Objects['orchestration_summary'].Clone);
       if LMeta.Find('phrase_graph') <> nil then Result.Add('phrase_graph', LMeta.Objects['phrase_graph'].Clone);
       if LMeta.Find('rhythm_lattice') <> nil then Result.Add('rhythm_lattice', LMeta.Objects['rhythm_lattice'].Clone);

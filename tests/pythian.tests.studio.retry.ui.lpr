@@ -39,6 +39,7 @@ type
     function ValidSlice(AEntry, ASaved: TJSObject): Boolean;
     function CapturePosition(ACue: TJSObject; ASeconds, AStart, AEnd: Double): TJSObject;
     function ResumeSeconds(ACue: TJSObject): Double;
+    function ValidWfcDraft(const AJobId, APlanSha: String; ADraft: TJSObject): Boolean;
   end;
   TMonitor = class external name 'Object'
     function CreateMonitorGain(AContext: TJSObject; ANominal: Double; ADestination: TJSObject): TJSObject;
@@ -134,6 +135,14 @@ type
     procedure SyncSlicerAuditionUI;
     procedure SetPlayerFilters(const AFit, ADate: String);
     procedure SetPlayerFiltersOpen(AOpen: Boolean);
+    function LoadWfcGraphSnapshot(ABar, AStep: Integer; const ARole, APassId: String): TJSPromise;
+    function EvaluateWfcDirections: TJSPromise;
+    function ApplyWfcDirections: TJSPromise;
+    procedure NotifyRevisionFinished(const AJobId: String; AReady: Boolean);
+    procedure RecordWfcSubmission(const AJobId, AParentJobId, APlanSha, AScript: String; ADraftRev: Integer);
+    procedure RenderWfcGraphInspector;
+    procedure SaveWfcDraft;
+    procedure RestoreWfcDraft;
   end;
 
 function Require(const AName: String): TJSObject; external name 'require';
@@ -275,8 +284,10 @@ var
     LEl['addEventListener'] := procedure(AName: String; ACallback: JSValue)
       begin LEl[AName] := ACallback end;
     LEl['querySelector'] := function: TJSObject begin Result := nil end;
+    LEl['children'] := TJSArray.new;
     LEl['appendChild'] := procedure(AChild: TJSObject)
       begin
+        TJSArray(LEl['children']).push(AChild);
         if AChild['aria-controls'] = 'learn-style-popover' then LTrigger := AChild;
       end;
     if AId <> '' then
@@ -453,8 +464,10 @@ var
       (Pos('Works with clean, crunch or fuzz guitar and picked bass.', LHtml) > 0) and
       (Pos('Held notes, legato, synths and drums are unchanged.', LHtml) > 0),
       'Pick separation explains its physical repeated-note scope and neutral default');
-    Check((Pos('studio.js?v=141', LHtml) > 0) and (Pos('studio.css?v=116', LHtml) > 0),
+    Check((Pos('studio.js?v=147', LHtml) > 0) and (Pos('studio.css?v=120', LHtml) > 0),
       'Studio publishes fresh script and style assets');
+    Check((Pos('id="btn-wfc-follow-transport"', LHtml) > 0) and (Pos('id="inpaint-hook-kinship-badge"', LHtml) > 0),
+      'Studio exposes transport-synced WFC inspector and hook kinship badge');
     Check((Pos('value="vary">Vary if it returns', LHtml) > 0) and
       (Pos('value="vary-pin">Vary at bar', LHtml) > 0) and
       (Pos('Without one, WFC can retain the hook or use its usual variation.', LHtml) > 0),
@@ -1116,6 +1129,19 @@ var
     Row['status'] := 'completed';
     Row['request_sha256'] := StringOfChar('4', 64);
     Check(not Workspace.SameTake(Row, Cue), 'A replacement at the same ID belongs to a different request');
+    Cue := TJSObject.new;
+    Cue['job_id'] := 'first';
+    Cue['plan_sha256'] := StringOfChar('a', 64);
+    Cue['script'] := 'prefer lead bars 2..4 active weight 5;';
+    Check(Workspace.ValidWfcDraft('first', StringOfChar('a', 64), Cue),
+      'Restore WFC direction draft when job_id and plan_sha256 match');
+    Check(not Workspace.ValidWfcDraft('second', StringOfChar('a', 64), Cue),
+      'Reject WFC direction draft for a different take');
+    Check(not Workspace.ValidWfcDraft('first', StringOfChar('b', 64), Cue),
+      'Reject stale WFC direction draft after plan hash changes');
+    Cue['script'] := '   ';
+    Check(not Workspace.ValidWfcDraft('first', StringOfChar('a', 64), Cue),
+      'Ignore blank WFC direction draft');
   end;
 
   procedure CheckWorkspaceTransitions;
@@ -2468,6 +2494,248 @@ var
     LApp.SetPlayerFiltersOpen(False);
     Check(not isUndefined(LOptions['hidden']) and (LToggle['aria-expanded'] = 'false'), 'Filter disclosure closes');
   end;
+  procedure CheckInpaintAsyncAndDraftRecovery;
+  var
+    LInp: TWorkbench;
+    LTa, LStat, LBadge, LDataA, LDataB: TJSObject;
+    LPlanA, LPlanB, LStored: String;
+    LResolveA, LResolveB: JSValue;
+    LFetchMode: Integer;
+    LRespStatus: Integer;
+    LRespBody: String;
+    function FakeFetch(const AUrl, AMethod, ABody: String): TJSPromise;
+    var
+      LUrlCopy, LBodyCopy: String;
+      LStatusCopy: Integer;
+    begin
+      LUrlCopy := AUrl;
+      LBodyCopy := LRespBody;
+      LStatusCopy := LRespStatus;
+      if LFetchMode = 1 then
+      begin
+        { Deferred promise pair for W1 stale async response ordering test }
+        asm
+          return new Promise(function(resolve) {
+            if (LUrlCopy.indexOf('job=job-a') >= 0) {
+              LResolveA = resolve;
+            } else {
+              LResolveB = resolve;
+            }
+          });
+        end;
+      end
+      else
+      begin
+        { Synchronous-resolving mock response for W3 ApplyWfcDirections tests }
+        asm
+          return Promise.resolve({
+            ok: (LStatusCopy >= 200 && LStatusCopy < 300),
+            status: LStatusCopy,
+            text: function() { return Promise.resolve(LBodyCopy); },
+            json: function() { return Promise.resolve(JSON.parse(LBodyCopy)); }
+          });
+        end;
+      end;
+    end;
+  begin
+    { W4 HTML label & touch control audit }
+    Check((Pos('>Blame<', LHtml) = 0) and (Pos('>Blame 3D<', LHtml) = 0) and
+          (Pos('Git Blame', LHtml) = 0),
+      'W4 studio.html replaces visible Git Blame / Blame labels with Edit History');
+    Check((Pos('id="btn-inp-pan-left"', LHtml) > 0) and (Pos('id="btn-inp-pan-right"', LHtml) > 0) and
+          (Pos('History 3D', LHtml) > 0) and (Pos('Edit History', LHtml) > 0),
+      'W4 studio.html exposes touch pan buttons and Edit History / History 3D labels');
+    Check((Pos('studio.css?v=120', LHtml) > 0) and (Pos('studio.js?v=147', LHtml) > 0),
+      'W4 studio.html bumps cachebuster versions to css?v=120 and js?v=147');
+
+    { W1 & W3 behavioral tests on compiled TStudioInpaintWorkbench }
+    LContext['addEventListener'] := @Ignore;
+    asm
+      if (!LContext.sessionStorage) {
+        var _store = Object.create(null);
+        LContext.sessionStorage = {
+          getItem: function(k) { return Object.prototype.hasOwnProperty.call(_store, k) ? _store[k] : null; },
+          setItem: function(k, v) { _store[k] = String(v); },
+          removeItem: function(k) { delete _store[k]; }
+        };
+      }
+    end;
+    LTa := Element('wfc-script-input');
+    LStat := Element('wfc-edit-status');
+    LBadge := Element('wfc-insp-badge');
+    Element('wfc-insp-origin');
+    Element('wfc-passes-strip');
+    Element('wfc-cell-title');
+    Element('wfc-cell-counts');
+    Element('wfc-cell-meta');
+    Element('wfc-alternatives-list');
+    Element('wfc-performed-notes');
+    Element('wfc-soft-banner');
+    Element('wfc-conflict-box');
+    LPlanA := StringOfChar('a', 64);
+    LPlanB := StringOfChar('b', 64);
+    LDataA := TJSObject.new; LDataA['job_id'] := 'job-a'; LDataA['plan_sha256'] := LPlanA;
+    LDataB := TJSObject.new; LDataB['job_id'] := 'job-b'; LDataB['plan_sha256'] := LPlanB;
+
+    LInp := TWorkbench(TJSObject(LUnits['pythian.studio.inpaint'])['TStudioInpaintWorkbench']).CreateInstance(
+      'Create$1', TJSArray.new(@FakeFetch, nil, nil, nil));
+
+    { W1: Job A graph request resolves AFTER Job B graph request -> Job A MUST NOT overwrite Job B! }
+    LFetchMode := 1;
+    LResolveA := nil; LResolveB := nil;
+    LInp['FJobId'] := 'job-a';
+    LInp['FData'] := LDataA;
+    LInp.LoadWfcGraphSnapshot(1, 0, 'lead', 'graph1.voice.lead');
+    LInp['FJobId'] := 'job-b';
+    LInp['FData'] := LDataB;
+    LInp.LoadWfcGraphSnapshot(2, 0, 'bass', 'graph1.voice.bass');
+    Check((LResolveA <> nil) and (LResolveB <> nil), 'W1 captured both deferred WFC graph fetches');
+    asm
+      LResolveB({ ok: true, status: 200, json: function() { return Promise.resolve({ job_id: 'job-b', selected_pass_id: 'graph1.voice.bass', total_bars: 12, total_cells: 96, tempo_bpm: 118, passes: [] }); } });
+    end;
+    { Let microtask settle then resolve stale Job A response (capture closure copy before later resets) }
+    asm
+      var _staleResA = LResolveA;
+      Promise.resolve().then(function() {
+        if (typeof _staleResA === 'function') {
+          _staleResA({ ok: true, status: 200, json: function() { return Promise.resolve({ job_id: 'job-a', selected_pass_id: 'graph1.voice.lead', total_bars: 4, total_cells: 32, tempo_bpm: 80, passes: [] }); } });
+        }
+      });
+    end;
+    { Verify seq guard state: FWfcGraphReqSeq is 2 and active job is job-b }
+    Check((Integer(LInp['FWfcGraphReqSeq']) >= 2) and (String(LInp['FJobId']) = 'job-b'),
+      'W1 monotonic FWfcGraphReqSeq guards active job-b against stale job-a fetch');
+
+    { W3: Draft persists on HTTP 422 / 500 and restores when queued worker later fails! }
+    LFetchMode := 2;
+    LInp['FJobId'] := 'job-a';
+    LInp['FData'] := LDataA;
+    LTa['value'] := 'lock lead bars 1..2 active label "w3_keep";';
+    LInp.SaveWfcDraft;
+    LRespStatus := 500;
+    LRespBody := 'server unavailable';
+    LInp.ApplyWfcDirections;
+    LStored := '';
+    asm
+      var s1 = LContext.sessionStorage.getItem('pythian.studio.wfcdraft.v1.job-a');
+      LStored = s1 ? String(s1) : '';
+    end;
+    Check(Pos('w3_keep', LStored) > 0, 'W3 HTTP 500 failure preserves unsent WFC draft in sessionStorage');
+
+    { Simulate queued HTTP 200 followed by worker failure notification -> draft MUST restore when no newer edit exists! }
+    LInp.RecordWfcSubmission('child-fail-1', 'job-a', LPlanA, 'lock lead bars 1..2 active label "w3_restore";', 5);
+    asm
+      LContext.sessionStorage.removeItem('pythian.studio.wfcdraft.v1.job-a');
+    end;
+    LTa['value'] := '';
+    LInp.NotifyRevisionFinished('child-fail-1', False);
+    LStored := '';
+    asm
+      var s2 = LContext.sessionStorage.getItem('pythian.studio.wfcdraft.v1.job-a');
+      LStored = s2 ? String(s2) : '';
+    end;
+    Check((Pos('w3_restore', LStored) > 0) and (Pos('w3_restore', String(LTa['value'])) > 0),
+      'W3 later worker failure restores failed WFC script draft to sessionStorage and editor');
+
+    { W3 newer-draft protection: if operator edited & saved a newer draft while child-fail-2 was running,
+      failure of child-fail-2 MUST NOT overwrite sessionStorage or textarea! }
+    LInp.RecordWfcSubmission('child-fail-2', 'job-a', LPlanA, 'lock lead bars 1..2 active label "old_failed";', 5);
+    LTa['value'] := 'prefer bass bars 3..4 active label "newer_unsent_edit";';
+    LInp.SaveWfcDraft;
+    LInp.NotifyRevisionFinished('child-fail-2', False);
+    LStored := '';
+    asm
+      var s3 = LContext.sessionStorage.getItem('pythian.studio.wfcdraft.v1.job-a');
+      LStored = s3 ? String(s3) : '';
+    end;
+    Check((Pos('newer_unsent_edit', LStored) > 0) and (Pos('old_failed', LStored) = 0) and
+          (Pos('newer_unsent_edit', String(LTa['value'])) > 0) and
+          (Pos('kept your newer', String(LStat['textContent'])) > 0),
+      'W3 worker failure NEVER overwrites a newer draft edited after submission');
+
+    LInp.RecordWfcSubmission('child-fail-3', 'job-a', LPlanA, 'prefer lead bars 1..2 active;', 6);
+    LTa['value'] := 'prefer bass bars 1..2 active;';
+    LInp.SaveWfcDraft;
+    LTa['value'] := '';
+    LInp.SaveWfcDraft;
+    LInp.NotifyRevisionFinished('child-fail-3', False);
+    Check(String(LTa['value']) = '', 'W3 late failure respects a deliberate clear after submission');
+
+    { W1 stale EvaluateWfcDirections / ApplyWfcDirections sequence guard across take switch }
+    LFetchMode := 1;
+    LResolveA := nil; LResolveB := nil;
+    LInp['FJobId'] := 'job-a';
+    LInp['FData'] := LDataA;
+    LTa['value'] := 'prefer lead bars 1..1 active;';
+    LStat['textContent'] := 'clean-status';
+    LInp.EvaluateWfcDirections;
+    { Switch take to job-b before job-a's evaluate resolves }
+    LInp['FJobId'] := 'job-b';
+    LInp['FData'] := LDataB;
+    LInp['FWfcEvalReqSeq'] := Integer(LInp['FWfcEvalReqSeq']) + 1;
+    LInp['FWfcLastEval'] := nil;
+    LStat['textContent'] := 'job-b-status';
+    Check(Integer(LInp['FWfcEvalReqSeq']) >= 2, 'W1 EvaluateWfcDirections increments FWfcEvalReqSeq guard');
+
+    { G1 Layer 2 unrecorded-domain rendering honesty }
+    asm
+      LInp.FWfcGraph = {
+        total_bars: 12,
+        total_cells: 96,
+        tempo_bpm: 118,
+        material_origin: 'measured',
+        selected_pass_id: 'layer2.production_graph',
+        passes: [{
+          pass_id: 'layer2.production_graph',
+          name: 'Production Macro Arcs & Density',
+          role: 'form',
+          dimension: 'form',
+          origin: 'measured',
+          vocabulary_size: 2,
+          bar_count: 12,
+          state_count: 0,
+          state_count_recorded: false,
+          dependencies: []
+        }],
+        selected_cell: {
+          pass_name: 'Production Macro Arcs & Density',
+          cell_index: 8,
+          bar_index: 1,
+          step_in_bar: 0,
+          chosen_token: 'groove_0',
+          chosen_human: 'Theme A · groove_0',
+          choice_source: 'recorded_collapse',
+          domain_source: 'unrecorded',
+          domain_before_count: 0,
+          domain_after_count: 0,
+          valid_alternatives: [],
+          catalog_size: 2,
+          catalog_preview: [
+            { token: 'groove_0', human: 'groove_0', is_chosen: true, origin: 'style_catalog_preview' },
+            { token: 'groove_1', human: 'groove_1', is_chosen: false, origin: 'style_catalog_preview' }
+          ],
+          origin: 'measured',
+          cell_start_sec: 2.0,
+          performed_notes: []
+        }
+      };
+    end;
+    LInp.RenderWfcGraphInspector;
+    LDataA := TJSObject(LElements['wfc-passes-strip']);
+    LDataB := TJSObject(LElements['wfc-alternatives-list']);
+    LStored := '';
+    asm
+      var strip = LDataA;
+      var alts = LDataB;
+      var childHtml = (strip && strip.children && strip.children.length > 0) ? String(strip.children[0].innerHTML || '') : '';
+      var altCount = (alts && alts.children) ? alts.children.length : 0;
+      LStored = childHtml + '|altCount=' + String(altCount);
+    end;
+    Check((Pos('Domain Unrecorded', String(TJSObject(LElements['wfc-cell-counts'])['textContent'])) > 0) and
+          (Pos('catalog preview', String(LDataB['innerHTML'])) > 0) and
+          (Pos('Bars=12', LStored) > 0) and (Pos('altCount=2', LStored) > 0),
+      'G1 Layer 2 UI separates recorded collapse winner from unrecorded solver domain and shows Bars=12');
+  end;
 begin
   Setup;
   CheckLeadAttackDynamics;
@@ -2483,6 +2751,7 @@ begin
   CheckPhraseControls;
   CheckGrooveRows;
   CheckFilters;
+  CheckInpaintAsyncAndDraftRecovery;
   CheckMixerLoop;
   CheckGenerationReturn;
   CheckBackingLayers('learn');

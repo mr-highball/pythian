@@ -576,6 +576,45 @@ begin
   Result := True;
 end;
 
+function EncodeSemanticAncestryJSON(const AReport: TSemanticAncestryReport): TJSONObject;
+var
+  LNodes: TJSONArray;
+  I: Integer;
+  LHasBlendNode: Boolean;
+begin
+  Result := TJSONObject.Create;
+  try
+    LHasBlendNode := False;
+    Result.Add('format', 'pythian.studio.style.ancestry.v1');
+    Result.Add('identity', AReport.Identity);
+    Result.Add('depth', AReport.Depth);
+    Result.Add('archive_node_count', AReport.ArchiveNodeCount);
+    Result.Add('unique_source_count', AReport.UniqueSourceCount);
+    Result.Add('duplicate_source_count', AReport.DuplicateSourceCount);
+    Result.Add('run_count', AReport.RunCount);
+    Result.Add('provider_count', AReport.ProviderCount);
+    Result.Add('archive_payload_bytes', AReport.ArchivePayloadBytes);
+    LNodes := TJSONArray.Create;
+    for I := 0 to High(AReport.Nodes) do
+    begin
+      if (AReport.Nodes[I].Kind >= 2) or
+         (Pos('blend', LowerCase(AReport.Nodes[I].KindName)) > 0) then
+        LHasBlendNode := True;
+      LNodes.Add(TJSONObject.Create([
+        'identity', AReport.Nodes[I].Identity,
+        'kind', AReport.Nodes[I].Kind,
+        'kind_name', AReport.Nodes[I].KindName,
+        'parent_left', AReport.Nodes[I].ParentLeft,
+        'parent_right', AReport.Nodes[I].ParentRight]));
+    end;
+    Result.Add('is_blend_child', LHasBlendNode);
+    Result.Add('nodes', LNodes);
+  except
+    Result.Free;
+    raise;
+  end;
+end;
+
 function RunSavedStyle(const ACatalogRoot, AJobId: String;
   const ARequest: TJSONObject; const ACheck: TStudioInstrumentalCheck;
   const AProgress: TWorkProgressCallback): TJSONObject;
@@ -585,17 +624,19 @@ var
   LRightStyle: TSemanticStyle;
   LBlendWork: TStyleBlendWork;
   LBlendPlan: TMusicBlendPlan;
+  LBlendAnalysis: TInstrumentalBlendAnalysis;
+  LAncestryReport: TSemanticAncestryReport;
   LArchive: TAudioBytes;
   LDefinition: TSemanticStyleDefinition;
   LMaterial: TStudioStreamMaterial;
   LRoles: TInstrumentalRoles;
   LDrums: TPercussionDefinitions;
-  LSettings, LDesign, LSource, LStyleBlendReceipt: TJSONObject;
+  LSettings, LDesign, LSource, LStyleBlendReceipt, LConflictObj: TJSONObject;
   LRecipes: TJSONArray;
   LLearnedStyle, LLeftGraph, LRightGraph: TLearnedStyleGraph;
   LProdPins: TProductionBarPins;
   LPhrasePins: TPhrasePins;
-  LEnableProd, LLeftProd, LRightProd, LApplyTimbre, LHasMultiGraph, LHasMgPins, LHasAcousticOverrides, LAutoOrchEligible: Boolean;
+  LEnableProd, LLeftProd, LRightProd, LApplyTimbre, LHasMultiGraph, LHasMgPins, LHasAcousticOverrides, LAutoOrchEligible, LHasBlendAnalysis: Boolean;
   LPercKit, LOrchMode, LAuxPerc: String;
   LLeftW, LRightW: Double;
   I, LArchIdx: Integer;
@@ -608,6 +649,9 @@ begin
   LBlendWork := nil;
   LSettings := nil;
   LStyleBlendReceipt := nil;
+  LConflictObj := nil;
+  LBlendAnalysis := Default(TInstrumentalBlendAnalysis);
+  LHasBlendAnalysis := False;
   LLearnedStyle := DefaultLearnedStyleGraph;
   LProdPins := nil;
   LPhrasePins := nil;
@@ -662,6 +706,21 @@ begin
       ReportWork(LBlendWork.Observe, 'studio_style_open', wuItems, 2, 2);
       ReportWork(LBlendWork.Observe, 'studio_style_blend', wuItems, 0, 1);
       LBlendPlan := DecodeStudioBlend(ARequest.Find('style_blend'));
+      LBlendAnalysis := AnalyzeInstrumentalStyleBlend(LLeftStyle, LRightStyle,
+        LBlendPlan, LBlendWork.Observe);
+      LHasBlendAnalysis := True;
+      if LBlendAnalysis.HasHardConflict then
+      begin
+        LConflictObj := EncodeMusicBlendAnalysisJSON(LBlendAnalysis.Provenance,
+          LBlendAnalysis.Conflicts, LBlendAnalysis.TotalWidenedTokens);
+        try
+          WriteStudioJSONNew(StudioJobDirectory(ACatalogRoot, AJobId) + 'blend-conflict.json',
+            LConflictObj);
+        except
+          { Keep primary conflict error even if artifact file already exists }
+        end;
+        FreeAndNil(LConflictObj);
+      end;
       LStyle := BlendInstrumentalStyles(LLeftStyle, LRightStyle,
         LBlendPlan, 'Studio blend', LBlendWork.Observe);
       LArchive := LStyle.Encode(LBlendWork.Observe);
@@ -682,7 +741,13 @@ begin
       LEnableProd := (LLeftProd and (LLeftW > 0)) or (LRightProd and (LRightW > 0));
       LApplyTimbre := LLeftGraph.Profile.Valid or LRightGraph.Profile.Valid;
       if LLeftGraph.Valid and LRightGraph.Valid and (LLeftW > 0) and (LRightW > 0) then
-        LLearnedStyle := BlendStoredStyleGraphs([LLeftGraph, LRightGraph], [LLeftW, LRightW], LApplyTimbre)
+      begin
+        if LBlendPlan.HasDimensions then
+          LLearnedStyle := BlendStoredStyleGraphsDimensional(LLeftGraph, LRightGraph,
+            LBlendPlan, LApplyTimbre)
+        else
+          LLearnedStyle := BlendStoredStyleGraphs([LLeftGraph, LRightGraph], [LLeftW, LRightW], LApplyTimbre);
+      end
       else if LLeftGraph.Valid and (LLeftW > 0) then
         LLearnedStyle := LLeftGraph
       else if LRightGraph.Valid and (LRightW > 0) then
@@ -917,7 +982,21 @@ begin
     if Assigned(ACheck) then ACheck;
     Result := RunStudioInstrumentalStream(ACatalogRoot, AJobId, ARequest,
       LSettings, nil, LMaterial, LRoles, LDrums, ACheck, AProgress);
+    if Result <> nil then
+    begin
+      LAncestryReport := LStyle.InspectAncestry;
+      Result.Add('style_ancestry', EncodeSemanticAncestryJSON(LAncestryReport));
+      if LHasBlendAnalysis then
+      begin
+        Result.Add('style_blend_analysis', EncodeMusicBlendAnalysisJSON(
+          LBlendAnalysis.Provenance, LBlendAnalysis.Conflicts,
+          LBlendAnalysis.TotalWidenedTokens));
+        Result.Add('blend_plan', EncodeStudioBlend(LBlendPlan,
+          ARequest.Objects['style_blend'].Get('right_style_id', '')));
+      end;
+    end;
   finally
+    LConflictObj.Free;
     LStyleBlendReceipt.Free;
     LSettings.Free;
     LStyle.Free;

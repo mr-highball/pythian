@@ -554,11 +554,41 @@ begin
   end;
 end;
 
+function IsStyleRecordBlendChild(const ARecord: TJSONObject): Boolean;
+var
+  LAnc: TJSONObject;
+  LNodes: TJSONArray;
+  I: Integer;
+begin
+  Result := False;
+  if ARecord = nil then Exit;
+  if (ARecord.Find('blend_plan') <> nil) and (ARecord.Find('blend_plan').JSONType = jtObject) then
+    Exit(True);
+  if (ARecord.Find('parent_styles') <> nil) and (ARecord.Find('parent_styles').JSONType = jtArray) and
+     (ARecord.Arrays['parent_styles'].Count >= 2) then
+    Exit(True);
+  if (ARecord.Find('style_ancestry') <> nil) and (ARecord.Find('style_ancestry').JSONType = jtObject) then
+  begin
+    LAnc := ARecord.Objects['style_ancestry'];
+    if LAnc.Find('is_blend_child') <> nil then
+      Exit(LAnc.Get('is_blend_child', False));
+    if (LAnc.Find('nodes') <> nil) and (LAnc.Find('nodes').JSONType = jtArray) then
+    begin
+      LNodes := LAnc.Arrays['nodes'];
+      for I := 0 to LNodes.Count - 1 do
+        if (LNodes[I].JSONType = jtObject) and
+           ((LNodes.Objects[I].Get('kind', 0) >= 2) or
+            (Pos('blend', LowerCase(LNodes.Objects[I].Get('kind_name', ''))) > 0)) then
+          Exit(True);
+    end;
+  end;
+end;
+
 procedure AddStudioStyleSummary(const ARecord, ARow: TJSONObject);
 var
   LLearnedObj, LSettingsObj, LMgObj: TJSONObject;
   LBarCount, LMotifCount, LAdaptPct: Integer;
-  LHasLearned, LAdaptEnabled: Boolean;
+  LHasLearned, LAdaptEnabled, LIsBlendChild: Boolean;
 begin
   LHasLearned := False;
   LBarCount := 0;
@@ -597,6 +627,23 @@ begin
   ARow.Add('mined_motif_count', LMotifCount);
   ARow.Add('adaptive_timbre_enabled', LAdaptEnabled);
   ARow.Add('adaptive_timbre_pct', LAdaptPct);
+  LIsBlendChild := IsStyleRecordBlendChild(ARecord);
+  if (ARecord.Find('style_ancestry') <> nil) and
+     (ARecord.Find('style_ancestry').JSONType = jtObject) then
+  begin
+    ARow.Add('ancestry_depth', ARecord.Objects['style_ancestry'].Get('depth', 0));
+    ARow.Add('archive_node_count', ARecord.Objects['style_ancestry'].Get('archive_node_count', 1));
+    ARow.Add('unique_source_count', ARecord.Objects['style_ancestry'].Get('unique_source_count', 0));
+    ARow.Add('duplicate_source_count', ARecord.Objects['style_ancestry'].Get('duplicate_source_count', 0));
+    ARow.Add('is_blend_child', LIsBlendChild);
+  end
+  else
+  begin
+    ARow.Add('ancestry_depth', 0);
+    ARow.Add('archive_node_count', 1);
+    ARow.Add('is_blend_child', LIsBlendChild);
+  end;
+  ARow.Add('has_blend_analysis', ARecord.Find('style_blend_analysis') <> nil);
 end;
 
 function ListStudioStyles(const ACatalogRoot: String): TJSONObject;
@@ -690,8 +737,8 @@ end;
 function SaveStudioStyle(const ACatalogRoot: String; const AWrite: TJSONObject): TJSONObject;
 var
   LJob, LResults, LCandidate, LRecord, LList, LLearnedStyle, LSrcProv: TJSONObject;
-  LOpening, LBank, LSettings: TJSONObject;
-  LKept: TJSONArray;
+  LOpening, LBank, LSettings, LParentSrc, LParentItem: TJSONObject;
+  LKept, LParentsArr, LParentRefs: TJSONArray;
   LMode: String;
   LEnd, I: Integer;
   LName: TScalarText;
@@ -779,6 +826,41 @@ begin
     LSrcProv := ExtractStyleSourceProvenance(ACatalogRoot, LJob);
     if LSrcProv <> nil then
       LRecord.Add('source_provenance', LSrcProv);
+    if (LResults.Find('style_ancestry') <> nil) and
+       (LResults.Find('style_ancestry').JSONType = jtObject) then
+      LRecord.Add('style_ancestry', LResults.Objects['style_ancestry'].Clone);
+    if (LResults.Find('style_blend_analysis') <> nil) and
+       (LResults.Find('style_blend_analysis').JSONType = jtObject) then
+      LRecord.Add('style_blend_analysis', LResults.Objects['style_blend_analysis'].Clone);
+    if (LResults.Find('blend_plan') <> nil) and
+       (LResults.Find('blend_plan').JSONType = jtObject) then
+      LRecord.Add('blend_plan', LResults.Objects['blend_plan'].Clone);
+    { Retain compact immutable references to direct parent styles without duplicating
+      any source PCM, observation ledgers, or .pysg model payloads. }
+    if (LResults.Find('style_source') <> nil) and
+       (LResults.Find('style_source').JSONType = jtObject) and
+       (LResults.Objects['style_source'].Find('parents') <> nil) and
+       (LResults.Objects['style_source'].Find('parents').JSONType = jtArray) then
+    begin
+      LParentsArr := LResults.Objects['style_source'].Arrays['parents'];
+      LParentRefs := TJSONArray.Create;
+      for I := 0 to LParentsArr.Count - 1 do
+        if LParentsArr[I].JSONType = jtObject then
+        begin
+          LParentSrc := LParentsArr.Objects[I];
+          LParentItem := TJSONObject.Create([
+            'side', I,
+            'id', LParentSrc.Get('id', ''),
+            'name', LParentSrc.Get('name', ''),
+            'sha256', LParentSrc.Get('sha256', ''),
+            'source_count', LParentSrc.Get('source_count', 0)]);
+          LParentRefs.Add(LParentItem);
+        end;
+      if LParentRefs.Count > 0 then
+        LRecord.Add('parent_styles', LParentRefs)
+      else
+        LParentRefs.Free;
+    end;
     try WriteStudioJSONNew(LPath, LRecord);
     except if not FileExists(NativeFilePath(LPath)) then raise end;
     Result := ReadStudioNamedStyle(ACatalogRoot, LId);

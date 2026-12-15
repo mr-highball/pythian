@@ -299,6 +299,8 @@ begin
   LIndex := APlan.GroovePatternIndex;
   if (LIndex < 0) or (LIndex >= Length(ACorpus.DrumPatterns)) or
     (AStep < 0) or (AStep > 7) then Exit(0);
+  if (ACorpus.DrumPatterns[LIndex].UnknownSteps and (1 shl AStep)) <> 0 then Exit(0);
+  if (ACorpus.DrumPatterns[LIndex].ChordRestMask and (1 shl AStep)) <> 0 then Exit(255);
   Result := ACorpus.DrumPatterns[LIndex].ChordSteps[AStep];
 end;
 

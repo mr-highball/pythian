@@ -33,6 +33,14 @@ type
       Zoom In/Out/Fit/Full, Ctrl+Wheel zoom, Overview Minimap, Stem Waveforms + Piano Roll).
     - Non-destructive versioned WFC Guided Inpainting (depth up to 24) with true Git-Blame
       per track/bar AND surgical per-edit / per-track / snapshot non-destructive Revert! }
+  TWfcSubmissionRec = record
+    SubmittedJobId: String;
+    ParentJobId: String;
+    PlanSha: String;
+    ScriptText: String;
+    DraftRevAtSubmit: Integer;
+  end;
+
   TStudioInpaintWorkbench = class
   private
     type
@@ -83,6 +91,7 @@ type
       FLoading: Boolean;
       FSubmitting: Boolean;
       FPendingJobId: String;
+      FPendingParentJobId: String;
 
       // Timeline & zoom viewport (in seconds)
       FDurationSec: Double;
@@ -118,6 +127,22 @@ type
       FPlayOffsetSec: Double;
       FPlayStartedCtxTime: Double;
       FAudioLoadGen: Integer;
+      FWfcGraph: TJSObject;
+      FWfcInspRole: String;
+      FWfcInspPassId: String;
+      FWfcInspBar: Integer;
+      FWfcInspStep: Integer;
+      FWfcGraphReqSeq: Integer;
+      FWfcEvalReqSeq: Integer;
+      FWfcApplyReqSeq: Integer;
+      FWfcDraftRev: Integer;
+      FSeekSeq: Integer;
+      FWfcFollowTransport: Boolean;
+      FWfcLastSyncedBar: Integer;
+      FWfcLastSyncedStep: Integer;
+      FWfcLastSyncMs: Double;
+      FWfcLastEval: TJSObject;
+      FWfcSubmissions: array of TWfcSubmissionRec;
       FStemsLoadedCount: Integer;
 
       // Canvas interaction state
@@ -204,6 +229,28 @@ type
     // Guided Inpaint action
     procedure SubmitGuidedInpaint; async;
     procedure SetPanelStatus(const AMsg: String; const AIsError: Boolean = False; const ABusy: Boolean = False);
+
+    // Milestone 5 WFC Graph Inspector, Sections Strip & Direction Script Console
+    procedure RenderCompositionSections;
+    procedure SyncWfcToTransportSec(const ASec: Double; const AForce: Boolean = False);
+    procedure LoadWfcGraphSnapshot(const ABar, AStep: Integer; const ARole: String;
+      const APassId: String = ''); async;
+    procedure RenderWfcGraphInspector;
+    procedure InsertWfcTemplate(const AKind: String);
+    procedure RenderWfcEvaluation(const AEvalObj: TJSObject; const AStatusPrefix: String = '');
+    procedure RelaxLastHardLockAndRecheck;
+    procedure EvaluateWfcDirections; async;
+    procedure ApplyWfcDirections; async;
+    function WfcDraftKeyFor(const AJobId, APlanSha: String): String;
+    function WfcDraftKey: String;
+    function ReadWfcDraftFor(const AJobId, APlanSha: String; out AScript: String; out ARev: Integer): Boolean;
+    procedure SaveWfcDraftFor(const AJobId, APlanSha, AScript: String; const AForceRev: Integer = -1);
+    procedure SaveWfcDraft;
+    procedure RestoreWfcDraft;
+    procedure ClearWfcDraftFor(const AJobId, APlanSha: String);
+    procedure ClearWfcDraft;
+    procedure RecordWfcSubmission(const AJobId, AParentJobId, APlanSha, AScript: String; const ADraftRev: Integer);
+    function TakeWfcSubmission(const AJobId: String; out ARec: TWfcSubmissionRec): Boolean;
   public
     constructor Create(const AFetch: TInpaintFetchFunc;
       const AOnJobSubmitted: TInpaintJobSubmittedProc;
@@ -222,6 +269,7 @@ type
     property PlaybackClock: TInpaintPlaybackClock read FPlaybackClock write FPlaybackClock;
     procedure SetVisible(const AVisible: Boolean);
     procedure PauseAudio;
+    procedure PersistDrafts;
     procedure NotifyRevisionFinished(const AJobId: String; const AReady: Boolean);
     property ActiveJobId: String read FJobId;
     property PendingJobId: String read FPendingJobId;
@@ -233,7 +281,9 @@ uses
   SysUtils,
   StrUtils,
   Math,
+  pythian.music.directions,
   pythian.studio.audition,
+  pythian.studio.workspace,
   pythian.studio.webaudio;
 
 const
@@ -668,6 +718,26 @@ begin
   begin
     ZoomAround(0.66, 0.5 * (FViewStartSec + FViewEndSec));
   end);
+  OnClick('btn-inp-pan-left', procedure(AE: TJSEvent)
+  var LSpan, LShift: Double;
+  begin
+    LSpan := Max(0.5, FViewEndSec - FViewStartSec);
+    if LSpan >= FDurationSec - 0.05 then Exit;
+    LShift := LSpan * 0.25;
+    FViewStartSec := Max(0.0, FViewStartSec - LShift);
+    FViewEndSec := Min(FDurationSec, FViewStartSec + LSpan);
+    FNeedsRedraw := True;
+  end);
+  OnClick('btn-inp-pan-right', procedure(AE: TJSEvent)
+  var LSpan, LShift: Double;
+  begin
+    LSpan := Max(0.5, FViewEndSec - FViewStartSec);
+    if LSpan >= FDurationSec - 0.05 then Exit;
+    LShift := LSpan * 0.25;
+    FViewEndSec := Min(FDurationSec, FViewEndSec + LShift);
+    FViewStartSec := Max(0.0, FViewEndSec - LSpan);
+    FNeedsRedraw := True;
+  end);
   OnClick('btn-inp-zoom-fit', procedure(AE: TJSEvent) begin FitSelection; end);
   OnClick('btn-inp-zoom-full', procedure(AE: TJSEvent) begin ResetZoomFull; end);
   OnClick('btn-inp-blame-toggle', procedure(AE: TJSEvent)
@@ -769,6 +839,65 @@ begin
       else OpenJob(LRootId, True);
     end;
   end);
+
+  // Milestone 5 WFC Graph Inspector & Direction Console controls
+  FWfcInspRole := 'lead';
+  FWfcInspPassId := '';
+  FWfcInspBar := 0;
+  FWfcInspStep := 0;
+  FWfcGraphReqSeq := 0;
+  FSeekSeq := 0;
+  FWfcFollowTransport := True;
+  FWfcLastSyncedBar := -1;
+  FWfcLastSyncedStep := -1;
+  FWfcLastSyncMs := 0.0;
+  OnClick('btn-wfc-follow-transport', procedure(AE: TJSEvent)
+  var LBtn: TJSHTMLElement;
+  begin
+    FWfcFollowTransport := not FWfcFollowTransport;
+    LBtn := El('btn-wfc-follow-transport');
+    if LBtn <> nil then
+    begin
+      SetCls(LBtn, 'active', FWfcFollowTransport);
+      LBtn.setAttribute('aria-pressed', IfThen(FWfcFollowTransport, 'true', 'false'));
+    end;
+    if FWfcFollowTransport then
+      SyncWfcToTransportSec(CurrentPlaySec, True);
+  end);
+  OnClick('btn-wfc-insp-refresh', procedure(AE: TJSEvent)
+  var LBar, LStep: Integer; LRole: String;
+  begin
+    LBar := Max(0, StrToIntDef(InpEl('wfc-insp-bar').value, 1) - 1);
+    LStep := Max(0, Min(7, StrToIntDef(InpEl('wfc-insp-step').value, 1) - 1));
+    LRole := 'lead';
+    if SelEl('wfc-insp-role') <> nil then LRole := SelEl('wfc-insp-role').value;
+    LoadWfcGraphSnapshot(LBar, LStep, LRole);
+  end);
+  OnEvt(SelEl('wfc-insp-role'), 'change', procedure(AE: TJSEvent)
+  var LBar, LStep: Integer; LRole: String;
+  begin
+    LBar := Max(0, StrToIntDef(InpEl('wfc-insp-bar').value, 1) - 1);
+    LStep := Max(0, Min(7, StrToIntDef(InpEl('wfc-insp-step').value, 1) - 1));
+    LRole := SelEl('wfc-insp-role').value;
+    LoadWfcGraphSnapshot(LBar, LStep, LRole);
+  end);
+  OnClick('btn-wfc-sync-sel', procedure(AE: TJSEvent)
+  var LBar: Integer; LRole: String;
+  begin
+    LBar := Max(0, SecToBarIndex(FSelStartSec));
+    if InpEl('wfc-insp-bar') <> nil then InpEl('wfc-insp-bar').value := IntToStr(LBar + 1);
+    if InpEl('wfc-insp-step') <> nil then InpEl('wfc-insp-step').value := '1';
+    LRole := 'lead';
+    if SelEl('wfc-insp-role') <> nil then LRole := SelEl('wfc-insp-role').value;
+    LoadWfcGraphSnapshot(LBar, 0, LRole);
+  end);
+  OnClick('btn-wfc-tpl-prefer', procedure(AE: TJSEvent) begin InsertWfcTemplate('prefer'); end);
+  OnClick('btn-wfc-tpl-lock', procedure(AE: TJSEvent) begin InsertWfcTemplate('lock'); end);
+  OnClick('btn-wfc-tpl-rest', procedure(AE: TJSEvent) begin InsertWfcTemplate('rest'); end);
+  OnClick('btn-wfc-tpl-forbid', procedure(AE: TJSEvent) begin InsertWfcTemplate('forbid'); end);
+  OnClick('btn-wfc-evaluate', procedure(AE: TJSEvent) begin EvaluateWfcDirections; end);
+  OnClick('btn-wfc-apply', procedure(AE: TJSEvent) begin ApplyWfcDirections; end);
+  OnEvt(El('wfc-script-input'), 'input', procedure(AE: TJSEvent) begin SaveWfcDraft; end);
 
   // Canvas interactions
   LCvs := CvsEl('inpaint-tracks-canvas');
@@ -1040,6 +1169,7 @@ procedure TStudioInpaintWorkbench.SeekToSec(const ASec: Double; const ARestartIf
 var
   LClamped: Double;
 begin
+  Inc(FSeekSeq);
   FMixerFollow := False;
   LClamped := MixerPosition(Max(0.0, Min(TransportDuration, ASec)));
   FPlayOffsetSec := LClamped;
@@ -1051,6 +1181,8 @@ begin
     UpdateTransportHud;
     FNeedsRedraw := True;
   end;
+  if (not FMixerView) and (FData <> nil) then
+    SyncWfcToTransportSec(LClamped, False);
 end;
 
 function TStudioInpaintWorkbench.CurrentPlaySec: Double;
@@ -1335,6 +1467,11 @@ begin
       LCur := FPlayOffsetSec;
     end;
     if FVoxel <> nil then FVoxel.UpdatePlayback(LCur, FIsPlaying);
+    if (not FMixerView) and (FData <> nil) and (ATimeMs - FWfcLastSyncMs >= 300.0) then
+    begin
+      FWfcLastSyncMs := ATimeMs;
+      SyncWfcToTransportSec(LCur, False);
+    end;
     UpdateTransportHud;
     FNeedsRedraw := True;
   end;
@@ -1355,9 +1492,15 @@ end;
 
 function TStudioInpaintWorkbench.BarStartSec(const ABarIdx: Integer): Double;
 var
-  LBars: TJSArray;
+  LBars, LWfcStarts: TJSArray;
   LB: Integer;
 begin
+  LWfcStarts := JArr(FWfcGraph, 'bar_start_secs');
+  if (LWfcStarts <> nil) and (LWfcStarts.Length > 0) then
+  begin
+    LB := Max(0, Min(LWfcStarts.Length - 1, ABarIdx));
+    Exit(Double(LWfcStarts[LB]));
+  end;
   LBars := JArr(FData, 'bars');
   if (LBars <> nil) and (LBars.Length > 0) then
   begin
@@ -1370,9 +1513,15 @@ end;
 
 function TStudioInpaintWorkbench.BarEndSec(const ABarIdx: Integer): Double;
 var
-  LBars: TJSArray;
+  LBars, LWfcEnds: TJSArray;
   LB: Integer;
 begin
+  LWfcEnds := JArr(FWfcGraph, 'bar_end_secs');
+  if (LWfcEnds <> nil) and (LWfcEnds.Length > 0) then
+  begin
+    LB := Max(0, Min(LWfcEnds.Length - 1, ABarIdx));
+    Exit(Double(LWfcEnds[LB]));
+  end;
   LBars := JArr(FData, 'bars');
   if (LBars <> nil) and (LBars.Length > 0) then
   begin
@@ -1385,10 +1534,17 @@ end;
 
 function TStudioInpaintWorkbench.SecToBarIndex(const ASec: Double): Integer;
 var
-  LBars: TJSArray;
+  LBars, LWfcEnds: TJSArray;
   I: Integer;
   LEnd: Double;
 begin
+  LWfcEnds := JArr(FWfcGraph, 'bar_end_secs');
+  if (LWfcEnds <> nil) and (LWfcEnds.Length > 0) then
+  begin
+    for I := 0 to LWfcEnds.Length - 1 do
+      if ASec < Double(LWfcEnds[I]) - 1e-4 then Exit(I);
+    Exit(LWfcEnds.Length - 1);
+  end;
   LBars := JArr(FData, 'bars');
   if (LBars <> nil) and (LBars.Length > 0) then
   begin
@@ -2889,6 +3045,7 @@ begin
     end;
     LRespObj := TJSObject(await(JSValue, LResp.json));
     FPendingJobId := JStr(LRespObj, 'job_id', LJobId);
+    FPendingParentJobId := FJobId;
     if InpEl('inp-seed') <> nil then InpEl('inp-seed').value := IntToStr(LSeed + 17);
     if Assigned(FOnJobSubmitted) then FOnJobSubmitted(FPendingJobId, JStr(LRespObj, 'request_sha256'));
     SetPanelStatus('Rendering a revision. Open it from Runs when ready.', False, True);
@@ -2958,6 +3115,7 @@ begin
     end;
     LRespObj := TJSObject(await(JSValue, LResp.json));
     FPendingJobId := JStr(LRespObj, 'job_id', LJobId);
+    FPendingParentJobId := ASourceJobId;
     if Assigned(FOnJobSubmitted) then FOnJobSubmitted(FPendingJobId, JStr(LRespObj, 'request_sha256'));
     SetPanelStatus('Queued non-destructive revert ' + FPendingJobId + '…', False, True);
   except
@@ -2988,6 +3146,16 @@ begin
   { Invalidate the previous job before waiting for the new history.
     A late decode or a failed fetch must never play the old take. }
   Inc(FAudioLoadGen);
+  Inc(FWfcGraphReqSeq);
+  Inc(FWfcEvalReqSeq);
+  Inc(FWfcApplyReqSeq);
+  Inc(FSeekSeq);
+  FWfcGraph := nil;
+  FWfcLastEval := nil;
+  FWfcInspPassId := '';
+  if El('wfc-soft-banner') <> nil then begin El('wfc-soft-banner').innerHTML := ''; El('wfc-soft-banner').setAttribute('hidden', 'hidden'); end;
+  if El('wfc-conflict-box') <> nil then begin El('wfc-conflict-box').innerHTML := ''; El('wfc-conflict-box').setAttribute('hidden', 'hidden'); end;
+  if El('wfc-edit-status') <> nil then El('wfc-edit-status').textContent := '';
   LGen := FAudioLoadGen;
   FBufferPending := True;
   ClearStemBuffers;
@@ -3001,7 +3169,7 @@ begin
   UpdateTransportHud;
   FSelectedBlamePart := -1;
   FSelectedBlameSpanIdx := -1;
-  SetPanelStatus('Loading multi-track score, 3D WFC voxel lattice & Git-Blame history…', False, True);
+  SetPanelStatus('Loading multi-track score, 3D WFC voxel lattice & Edit History…', False, True);
 
   try
     LResp := await(TJSResponse, FFetch('/api/studio/inpaint-history?job=' + encodeURIComponent(AJobId), 'GET', ''));
@@ -3110,6 +3278,15 @@ begin
 
     SetPanelStatus('Ready · Drag any track lane to select bars, arm Paint, and click Re-Imagine Selection.', False, False);
     RenderAll;
+    RenderCompositionSections;
+    RestoreWfcDraft;
+    FWfcLastSyncedBar := -1;
+    FWfcLastSyncedStep := -1;
+    FWfcInspBar := Max(0, SecToBarIndex(FSelStartSec));
+    FWfcInspStep := 0;
+    if InpEl('wfc-insp-bar') <> nil then InpEl('wfc-insp-bar').value := IntToStr(FWfcInspBar + 1);
+    if InpEl('wfc-insp-step') <> nil then InpEl('wfc-insp-step').value := '1';
+    LoadWfcGraphSnapshot(FWfcInspBar, FWfcInspStep, FWfcInspRole);
 
     // Decode this take's stems and extract waveform peaks.
     LoadAllStemBuffers(AJobId, FAudioLoadGen);
@@ -3429,11 +3606,988 @@ begin
 end;
 
 procedure TStudioInpaintWorkbench.NotifyRevisionFinished(const AJobId: String; const AReady: Boolean);
+var
+  LTa: TJSHTMLTextAreaElement;
+  LRec: TWfcSubmissionRec;
+  LStoredScript: String;
+  LStoredRev: Integer;
+  LHasNewerDraft, LViewingParent: Boolean;
 begin
+  if TakeWfcSubmission(AJobId, LRec) then
+  begin
+    LViewingParent := (FJobId = LRec.ParentJobId) and (JStr(FData, 'plan_sha256', '') = LRec.PlanSha);
+    if (not AReady) and (LRec.ScriptText <> '') then
+    begin
+      LHasNewerDraft := False;
+      if ReadWfcDraftFor(LRec.ParentJobId, LRec.PlanSha, LStoredScript, LStoredRev) then
+      begin
+        if (LStoredRev > LRec.DraftRevAtSubmit) or
+           ((Trim(LStoredScript) <> '') and (Trim(LStoredScript) <> Trim(LRec.ScriptText))) then
+          LHasNewerDraft := True;
+      end;
+      LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+      if LViewingParent and (LTa <> nil) and (Trim(LTa.value) <> '') and
+         (Trim(LTa.value) <> Trim(LRec.ScriptText)) then
+        LHasNewerDraft := True;
+
+      if not LHasNewerDraft then
+      begin
+        SaveWfcDraftFor(LRec.ParentJobId, LRec.PlanSha, LRec.ScriptText, LRec.DraftRevAtSubmit);
+        if LViewingParent and (LTa <> nil) and (Trim(LTa.value) = '') then
+          LTa.value := LRec.ScriptText;
+        if LViewingParent and (El('wfc-edit-status') <> nil) then
+          El('wfc-edit-status').textContent :=
+            'WFC edit ' + AJobId + ' failed — your script draft was preserved so you can adjust and retry.';
+      end
+      else if LViewingParent and (El('wfc-edit-status') <> nil) then
+        El('wfc-edit-status').textContent :=
+          'WFC edit ' + AJobId + ' failed — kept your newer unsent draft edits.';
+    end;
+  end;
   if (FPendingJobId = '') or (AJobId <> FPendingJobId) then Exit;
+  LViewingParent := (FPendingParentJobId = '') or (FJobId = FPendingParentJobId);
   FPendingJobId := '';
-  if AReady then SetPanelStatus('Revision ready. Open it from Runs to compare.', False, False)
-  else SetPanelStatus('Revision unavailable. Check Runs for details.', True, False);
+  FPendingParentJobId := '';
+  if LViewingParent then
+  begin
+    if AReady then SetPanelStatus('Revision ready. Open it from Runs to compare.', False, False)
+    else SetPanelStatus('Revision unavailable. Check Runs for details.', True, False);
+  end;
+end;
+
+type
+  TWfcClickProc = reference to procedure(AE: TJSEvent);
+
+procedure AddWfcClick(const AEl: TJSEventTarget; const AFn: TWfcClickProc);
+begin
+  if AEl <> nil then AEl.addEventListener('click', JSValue(AFn));
+end;
+
+function HumanizeSectionTitle(const ASecId: String; const AIsRet, APlanEnd: Boolean;
+  const AB0, AB1: Integer): String;
+var
+  LLow, LKind: String;
+begin
+  LLow := LowerCase(Trim(ASecId));
+  if APlanEnd or (Pos('outro', LLow) > 0) or (Pos('resolve', LLow) > 0) then LKind := 'Outro'
+  else if AIsRet or (Pos('return', LLow) > 0) then LKind := 'Return'
+  else if Pos('intro', LLow) > 0 then LKind := 'Intro'
+  else if Pos('chorus', LLow) > 0 then LKind := 'Chorus'
+  else if Pos('peak', LLow) > 0 then LKind := 'Peak'
+  else if Pos('drop', LLow) > 0 then LKind := 'Drop'
+  else if Pos('bridge', LLow) > 0 then LKind := 'Bridge'
+  else if Pos('verse', LLow) > 0 then LKind := 'Verse'
+  else if Pos('build', LLow) > 0 then LKind := 'Build'
+  else LKind := 'Section';
+  Result := LKind + ' · Bars ' + IntToStr(AB0 + 1) + '–' + IntToStr(AB1 + 1);
+end;
+
+procedure TStudioInpaintWorkbench.RenderCompositionSections;
+var
+  LCard, LStrip, LBadge, LKinBadge: TJSHTMLElement;
+  LSecs, LEntr: TJSArray;
+  LSec, LKin: TJSObject;
+  LBtn: TJSHTMLButtonElement;
+  I, LB0, LB1, LExact, LOct, LTrans, LBestPct, LMeanPct, LCovPct, LBestB0, LBestB1, LBestMot: Integer;
+  LSecId, LHumanTitle, LDev, LCad, LTransOut, LMeta, LBestSpan: String;
+  LIsRet, LPlanEnd: Boolean;
+  LTens: Double;
+begin
+  LCard := El('inpaint-sections-card');
+  LStrip := El('inpaint-sections-strip');
+  LBadge := El('inpaint-sections-badge');
+  LKinBadge := El('inpaint-hook-kinship-badge');
+  if (LCard = nil) or (LStrip = nil) then Exit;
+  LStrip.innerHTML := '';
+  if LKinBadge <> nil then
+  begin
+    LKin := JObj(FData, 'hook_kinship');
+    if (LKin <> nil) and (Trunc(JNum(LKin, 'generated_phrase_count', 0)) > 0) then
+    begin
+      LExact := Trunc(JNum(LKin, 'exact_copy_count', 0));
+      LOct := Trunc(JNum(LKin, 'octave_copy_count', 0));
+      LTrans := Trunc(JNum(LKin, 'transposed_copy_count', 0));
+      LBestPct := Round(JNum(LKin, 'best_kinship_01', 0.0) * 100.0);
+      LMeanPct := Round(JNum(LKin, 'mean_kinship_01', 0.0) * 100.0);
+      LCovPct := Round(JNum(LKin, 'coverage_01', 0.0) * 100.0);
+      LBestB0 := Trunc(JNum(LKin, 'best_phrase_bar_start', -1));
+      LBestB1 := Trunc(JNum(LKin, 'best_phrase_bar_end', -1));
+      LBestMot := Trunc(JNum(LKin, 'best_source_motif', -1));
+      if (LBestB0 >= 0) and (LBestB1 >= LBestB0) then
+        LBestSpan := ' (bars ' + IntToStr(LBestB0 + 1) + '–' + IntToStr(LBestB1 + 1) +
+          IfThen(LBestMot >= 0, ' vs motif #' + IntToStr(LBestMot), '') + ')'
+      else
+        LBestSpan := '';
+      LKinBadge.textContent := 'Best phrase ' + IntToStr(LBestPct) + '%' + LBestSpan +
+        ' · Mean ' + IntToStr(LMeanPct) + '% · Cov ' + IntToStr(LCovPct) + '%' +
+        ' · Exact ' + IntToStr(LExact) + ' / Oct ' + IntToStr(LOct) + ' / Trans ' + IntToStr(LTrans);
+      SetCls(LKinBadge, 'is-warning', (LExact + LOct + LTrans) > 0);
+      LKinBadge.removeAttribute('hidden');
+    end
+    else
+      LKinBadge.setAttribute('hidden', 'hidden');
+  end;
+  LSecs := JArr(FData, 'composition_sections');
+  if (LSecs = nil) or (LSecs.Length = 0) then
+  begin
+    LCard.setAttribute('hidden', 'hidden');
+    Exit;
+  end;
+  LCard.removeAttribute('hidden');
+  if LBadge <> nil then LBadge.textContent := IntToStr(LSecs.Length) + ' sections';
+  for I := 0 to LSecs.Length - 1 do
+  begin
+    LSec := TJSObject(LSecs[I]);
+    if LSec = nil then Continue;
+    LSecId := JStr(LSec, 'section_id', 'sec_' + IntToStr(I + 1));
+    LB0 := Trunc(JNum(LSec, 'start_bar', 0));
+    LB1 := Max(LB0, Trunc(JNum(LSec, 'end_bar', LB0)));
+    LDev := JStr(LSec, 'motif_development', '');
+    LCad := JStr(LSec, 'cadence_summary', JStr(LSec, 'cadence', ''));
+    LTransOut := JStr(LSec, 'transition_out', '');
+    LIsRet := JBool(LSec, 'has_hook_return', JBool(LSec, 'is_return', False));
+    LPlanEnd := JBool(LSec, 'planned_ending', False);
+    LTens := JNum(LSec, 'tension_01', -1.0);
+    LEntr := JArr(LSec, 'entrances');
+
+    LHumanTitle := HumanizeSectionTitle(LSecId, LIsRet, LPlanEnd, LB0, LB1);
+    LMeta := LSecId;
+    if LDev <> '' then LMeta := LMeta + ' · ' + LDev;
+    if LTens >= 0.0 then LMeta := LMeta + ' · T=' + IntToStr(Round(LTens * 100.0)) + '%';
+    if (LEntr <> nil) and (LEntr.Length > 0) then
+      LMeta := LMeta + ' · ' + IntToStr(LEntr.Length) + ' parts';
+    if LPlanEnd then LMeta := LMeta + ' · planned ending'
+    else if (LTransOut <> '') and (LTransOut <> 'continue') then
+      LMeta := LMeta + ' · ' + LTransOut;
+    if LCad <> '' then LMeta := LMeta + ' · ' + LCad;
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'm5-sec-pill';
+    LBtn.setAttribute('data-bar0', IntToStr(LB0));
+    LBtn.setAttribute('data-bar1', IntToStr(LB1));
+    LBtn.setAttribute('data-sec-id', LSecId);
+    LBtn.innerHTML := '<strong>' + EscH(LHumanTitle) + '</strong><small>' + EscH(LMeta) + '</small>';
+    AddWfcClick(LBtn, procedure(AE: TJSEvent)
+    var
+      LEl: TJSElement;
+      LS0, LS1: Integer;
+    begin
+      LEl := TJSElement(AE.currentTarget);
+      LS0 := StrToIntDef(LEl.getAttribute('data-bar0'), 0);
+      LS1 := StrToIntDef(LEl.getAttribute('data-bar1'), LS0);
+      FSelStartSec := BarStartSec(LS0);
+      FSelEndSec := BarEndSec(LS1);
+      SeekToSec(FSelStartSec, FIsPlaying);
+      SyncVoxelState;
+      RenderSelectionSummary;
+      FNeedsRedraw := True;
+      SyncWfcToTransportSec(FSelStartSec, True);
+    end);
+    LStrip.appendChild(LBtn);
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.SyncWfcToTransportSec(const ASec: Double; const AForce: Boolean);
+var
+  LBar, LStep, I, LB0, LB1: Integer;
+  LBStart, LBEnd: Double;
+  LPills: TJSNodeList;
+  LPill: TJSElement;
+begin
+  if (FJobId = '') or (FData = nil) then Exit;
+  LBar := Max(0, SecToBarIndex(ASec));
+  LBStart := BarStartSec(LBar);
+  LBEnd := BarEndSec(LBar);
+  LStep := Max(0, Min(7, Floor(((ASec - LBStart) / Max(0.05, LBEnd - LBStart)) * 8.0)));
+
+  { Highlight the active composition section matching current transport bar }
+  LPills := document.querySelectorAll('#inpaint-sections-strip .m5-sec-pill');
+  if LPills <> nil then
+    for I := 0 to LPills.length - 1 do
+    begin
+      LPill := TJSElement(LPills[I]);
+      LB0 := StrToIntDef(LPill.getAttribute('data-bar0'), -1);
+      LB1 := StrToIntDef(LPill.getAttribute('data-bar1'), -1);
+      SetCls(TJSHTMLElement(LPill), 'active', (LBar >= LB0) and (LBar <= LB1));
+    end;
+
+  if (not FWfcFollowTransport) and (not AForce) then Exit;
+  if (not AForce) and (LBar = FWfcLastSyncedBar) and (LStep = FWfcLastSyncedStep) then Exit;
+  FWfcLastSyncedBar := LBar;
+  FWfcLastSyncedStep := LStep;
+  if InpEl('wfc-insp-bar') <> nil then InpEl('wfc-insp-bar').value := IntToStr(LBar + 1);
+  if InpEl('wfc-insp-step') <> nil then InpEl('wfc-insp-step').value := IntToStr(LStep + 1);
+  LoadWfcGraphSnapshot(LBar, LStep, FWfcInspRole, FWfcInspPassId);
+end;
+
+procedure TStudioInpaintWorkbench.LoadWfcGraphSnapshot(const ABar, AStep: Integer;
+  const ARole: String; const APassId: String);
+var
+  LCell, LReqSeq: Integer;
+  LUrl, LRole, LPassId, LReqJob: String;
+  LResp: TJSResponse;
+  LObj: TJSObject;
+begin
+  if (FJobId = '') or (not Assigned(FFetch)) then Exit;
+  LRole := Trim(ARole);
+  if LRole = '' then LRole := 'lead';
+  LPassId := Trim(APassId);
+  FWfcInspRole := LRole;
+  FWfcInspPassId := LPassId;
+  FWfcInspBar := Max(0, ABar);
+  FWfcInspStep := Max(0, Min(7, AStep));
+  Inc(FWfcGraphReqSeq);
+  LReqSeq := FWfcGraphReqSeq;
+  LReqJob := FJobId;
+  LCell := FWfcInspBar * 8 + FWfcInspStep;
+  LUrl := '/api/studio/wfc-graph?job=' + encodeURIComponent(LReqJob) +
+    '&cell=' + IntToStr(LCell) + '&role=' + encodeURIComponent(LRole);
+  if LPassId <> '' then
+    LUrl := LUrl + '&pass=' + encodeURIComponent(LPassId);
+  try
+    LResp := await(TJSResponse, FFetch(LUrl, 'GET', ''));
+    if (LReqSeq <> FWfcGraphReqSeq) or (FJobId <> LReqJob) then Exit;
+    if not LResp.ok then
+    begin
+      if El('wfc-insp-badge') <> nil then
+        El('wfc-insp-badge').textContent := 'Graph unavailable';
+      Exit;
+    end;
+    LObj := TJSObject(await(JSValue, LResp.json));
+    if (LReqSeq <> FWfcGraphReqSeq) or (FJobId <> LReqJob) then Exit;
+    FWfcGraph := LObj;
+    if JStr(FWfcGraph, 'selected_pass_id', '') <> '' then
+      FWfcInspPassId := JStr(FWfcGraph, 'selected_pass_id', '');
+    RenderWfcGraphInspector;
+  except
+    on E: Exception do
+    begin
+      if (LReqSeq <> FWfcGraphReqSeq) or (FJobId <> LReqJob) then Exit;
+      if El('wfc-insp-badge') <> nil then
+        El('wfc-insp-badge').textContent := 'Error: ' + E.Message;
+    end;
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.RenderWfcGraphInspector;
+var
+  LPasses, LAlts, LPerf, LDeps: TJSArray;
+  LPass, LSel, LAlt, LNote: TJSObject;
+  LStrip, LAltsEl, LPerfEl: TJSHTMLElement;
+  LBtn: TJSHTMLButtonElement;
+  I, J, LVocab, LStates, LBeforeCnt, LAfterCnt, LCellIdx, LBarIdx: Integer;
+  LPName, LPRole, LPassId, LActivePassId, LPDim, LPOrig, LDepStr, LChosen, LChosenH, LTok, LHum, LPart, LAct: String;
+  LDomSrc, LSeamWarn, LNotesText: String;
+  LPitches: TJSArray;
+begin
+  if FWfcGraph = nil then Exit;
+  LActivePassId := JStr(FWfcGraph, 'selected_pass_id', FWfcInspPassId);
+  if El('wfc-insp-origin') <> nil then
+    El('wfc-insp-origin').textContent := JStr(FWfcGraph, 'origin_kind', 'measured');
+  if El('wfc-insp-badge') <> nil then
+    El('wfc-insp-badge').textContent := IntToStr(Trunc(JNum(FWfcGraph, 'total_bars', 0))) + ' bars · ' +
+      IntToStr(Trunc(JNum(FWfcGraph, 'total_cells', 0))) + ' cells · ' +
+      IntToStr(Trunc(JNum(FWfcGraph, 'tempo_bpm', 100))) + ' BPM';
+
+  LStrip := El('wfc-passes-strip');
+  if LStrip <> nil then
+  begin
+    LStrip.innerHTML := '';
+    LPasses := JArr(FWfcGraph, 'passes');
+    if LPasses <> nil then
+      for I := 0 to LPasses.Length - 1 do
+      begin
+        LPass := TJSObject(LPasses[I]);
+        LPName := JStr(LPass, 'name', '');
+        LPRole := JStr(LPass, 'role', '');
+        LPassId := JStr(LPass, 'pass_id', JStr(LPass, 'provider_key', ''));
+        LPDim := JStr(LPass, 'dimension', '');
+        LPOrig := JStr(LPass, 'origin', 'measured');
+        LVocab := Trunc(JNum(LPass, 'vocabulary_size', 0));
+        LStates := Trunc(JNum(LPass, 'state_count', 0));
+        LDepStr := '';
+        LDeps := JArr(LPass, 'dependencies');
+        if (LDeps <> nil) and (LDeps.Length > 0) then
+        begin
+          for J := 0 to LDeps.Length - 1 do
+          begin
+            if J > 0 then LDepStr := LDepStr + ', ';
+            LDepStr := LDepStr + String(LDeps[J]);
+          end;
+          LDepStr := 'deps: ' + LDepStr;
+        end
+        else
+          LDepStr := 'root pass';
+
+        LBtn := TJSHTMLButtonElement(document.createElement('button'));
+        LBtn.setAttribute('type', 'button');
+        if LActivePassId <> '' then
+          LBtn.className := 'm5-pass-chip' + IfThen(LowerCase(LPassId) = LowerCase(LActivePassId), ' active', '')
+        else
+          LBtn.className := 'm5-pass-chip' + IfThen(LowerCase(LPRole) = LowerCase(FWfcInspRole), ' active', '');
+        LBtn.setAttribute('data-role', LPRole);
+        LBtn.setAttribute('data-pass-id', LPassId);
+        if JBool(LPass, 'state_count_recorded', True) then
+          LBtn.innerHTML := '<strong>' + EscH(LPName) + '</strong>' +
+            '<small>' + EscH(LPDim + ' · V=' + IntToStr(LVocab) + ' · S=' + IntToStr(LStates) + ' · ' + LPOrig) + '</small>' +
+            '<small>' + EscH(LDepStr) + '</small>'
+        else if Trunc(JNum(LPass, 'bar_count', 0)) > 0 then
+          LBtn.innerHTML := '<strong>' + EscH(LPName) + '</strong>' +
+            '<small>' + EscH(LPDim + ' · V=' + IntToStr(LVocab) + ' · Bars=' + IntToStr(Trunc(JNum(LPass, 'bar_count', 0))) + ' · ' + LPOrig) + '</small>' +
+            '<small>' + EscH(LDepStr) + '</small>'
+        else
+          LBtn.innerHTML := '<strong>' + EscH(LPName) + '</strong>' +
+            '<small>' + EscH(LPDim + ' · V=' + IntToStr(LVocab) + ' · Phrases=' + IntToStr(Trunc(JNum(LPass, 'phrase_count', 0))) + ' · ' + LPOrig) + '</small>' +
+            '<small>' + EscH(LDepStr) + '</small>';
+        if (LPassId <> '') or (LPRole <> '') then
+          AddWfcClick(LBtn, procedure(AE: TJSEvent)
+          var LR, LPid: String;
+          begin
+            LR := TJSElement(AE.currentTarget).getAttribute('data-role');
+            LPid := TJSElement(AE.currentTarget).getAttribute('data-pass-id');
+            if (SelEl('wfc-insp-role') <> nil) and (LR <> '') and (LR <> 'form') then
+              SelEl('wfc-insp-role').value := LR;
+            LoadWfcGraphSnapshot(FWfcInspBar, FWfcInspStep, LR, LPid);
+          end);
+        LStrip.appendChild(LBtn);
+      end;
+  end;
+
+  LSel := JObj(FWfcGraph, 'selected_cell');
+  if LSel = nil then Exit;
+  LCellIdx := Trunc(JNum(LSel, 'cell_index', 0));
+  LBarIdx := Trunc(JNum(LSel, 'bar_index', 0));
+  LBeforeCnt := Trunc(JNum(LSel, 'domain_before_count', 0));
+  LAfterCnt := Trunc(JNum(LSel, 'domain_after_count', 0));
+  LChosen := JStr(LSel, 'chosen_token', '');
+  LChosenH := JStr(LSel, 'chosen_human', LChosen);
+  LDomSrc := JStr(LSel, 'domain_source', 'inferred_neighbor_seam');
+  if JBool(LSel, 'has_seam_contradiction', False) then
+    LSeamWarn := ' · <strong class="is-warning">Seam contradiction (0 compatible states)</strong>'
+  else
+    LSeamWarn := '';
+
+  if El('wfc-cell-title') <> nil then
+    El('wfc-cell-title').textContent := JStr(LSel, 'pass_name', FWfcInspRole) +
+      ' · Bar ' + IntToStr(LBarIdx + 1) + ' Step ' + IntToStr(Trunc(JNum(LSel, 'step_in_bar', 0)) + 1) +
+      ' (Cell ' + IntToStr(LCellIdx) + ')';
+  if El('wfc-cell-counts') <> nil then
+  begin
+    if LDomSrc = 'unrecorded' then
+      El('wfc-cell-counts').textContent := 'Domain Unrecorded · Catalog ' + IntToStr(Trunc(JNum(LSel, 'catalog_size', 0)))
+    else
+      El('wfc-cell-counts').textContent := 'Before ' + IntToStr(LBeforeCnt) + ' · After ' + IntToStr(LAfterCnt);
+  end;
+  if El('wfc-cell-meta') <> nil then
+    El('wfc-cell-meta').innerHTML :=
+      'Chosen (' + EscH(JStr(LSel, 'choice_source', 'recorded_collapse')) + '): <strong>' + EscH(LChosenH) + '</strong> <code>' + EscH(LChosen) + '</code> · ' +
+      'States: <code>' + IntToStr(Trunc(JNum(LSel, 'prev_state_index', -1))) + ' → ' +
+      IntToStr(Trunc(JNum(LSel, 'chosen_state_index', -1))) + ' → ' +
+      IntToStr(Trunc(JNum(LSel, 'next_state_index', -1))) + '</code> · ' +
+      'Domain: <code>' + EscH(LDomSrc) + '</code>' + LSeamWarn + ' · ' +
+      'Time: ' + Format('%.2f', [JNum(LSel, 'cell_start_sec', 0)]) + 's · Origin: <strong>' +
+      EscH(JStr(LSel, 'origin', 'measured')) + '</strong>';
+
+  LAltsEl := El('wfc-alternatives-list');
+  if LAltsEl <> nil then
+  begin
+    LAltsEl.innerHTML := '';
+    if LDomSrc = 'unrecorded' then
+    begin
+      LAltsEl.innerHTML := '<span class="muted">Per-cell solver domain before/after was not recorded for this layer. Recorded winner is shown above; catalog preview (not solved legal alternatives):</span> ';
+      LAlts := JArr(LSel, 'catalog_preview');
+      if (LAlts <> nil) and (LAlts.Length > 0) then
+        for I := 0 to Min(23, LAlts.Length - 1) do
+        begin
+          LAlt := TJSObject(LAlts[I]);
+          LTok := JStr(LAlt, 'token', '');
+          LHum := JStr(LAlt, 'human', LTok);
+          LBtn := TJSHTMLButtonElement(document.createElement('button'));
+          LBtn.setAttribute('type', 'button');
+          LBtn.className := 'm5-alt-chip' + IfThen(JBool(LAlt, 'is_chosen', False), ' active', '');
+          LBtn.disabled := True;
+          LBtn.title := 'Style catalog preview entry (solver per-cell domain unrecorded)';
+          LBtn.textContent := LHum + IfThen(JBool(LAlt, 'is_chosen', False), ' (chosen)', '');
+          LAltsEl.appendChild(LBtn);
+        end;
+    end
+    else
+    begin
+      LAlts := JArr(LSel, 'valid_alternatives');
+      if (LAlts = nil) or (LAlts.Length = 0) then
+        LAltsEl.innerHTML := '<span class="muted">No other seam-compatible alternatives at this single cell (try inspecting a neighbor cell or editing a multi-bar span).</span>'
+      else
+        for I := 0 to Min(23, LAlts.Length - 1) do
+        begin
+          LAlt := TJSObject(LAlts[I]);
+          LTok := JStr(LAlt, 'token', '');
+          LHum := JStr(LAlt, 'human', LTok);
+          LBtn := TJSHTMLButtonElement(document.createElement('button'));
+          LBtn.setAttribute('type', 'button');
+          LBtn.className := 'm5-alt-chip';
+          LBtn.title := 'Click to insert prefer directive for this legal WFC token (Shift+Click to lock)';
+          LBtn.setAttribute('data-tok', LTok);
+          LBtn.setAttribute('data-cell', IntToStr(LCellIdx));
+          LBtn.textContent := LHum + ' (w=' + IntToStr(Trunc(JNum(LAlt, 'weight', 1))) + ')';
+          AddWfcClick(LBtn, procedure(AE: TJSEvent)
+          var
+            LT, LMode, LLine, LCur: String;
+            LC: Integer;
+            LTa: TJSHTMLTextAreaElement;
+          begin
+            LT := TJSElement(AE.currentTarget).getAttribute('data-tok');
+            LC := StrToIntDef(TJSElement(AE.currentTarget).getAttribute('data-cell'), 0);
+            if TJSMouseEvent(AE).shiftKey then LMode := 'lock' else LMode := 'prefer';
+            LLine := LMode + ' ' + FWfcInspRole + ' cells ' + IntToStr(LC) + '..' + IntToStr(LC) +
+              ' tokens ' + LT + ' label "' + LMode + '_cell_' + IntToStr(LC) + '";';
+            LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+            if LTa <> nil then
+            begin
+              LCur := Trim(LTa.value);
+              if LCur <> '' then LTa.value := LCur + #10 + LLine
+              else LTa.value := LLine;
+              SaveWfcDraft;
+            end;
+          end);
+          LAltsEl.appendChild(LBtn);
+        end;
+    end;
+  end;
+
+  LPerfEl := El('wfc-performed-notes');
+  if LPerfEl <> nil then
+  begin
+    LPerf := JArr(LSel, 'performed_notes');
+    if (LPerf = nil) or (LPerf.Length = 0) then
+      LPerfEl.textContent := 'No performed attacks/holds recorded inside this cell.'
+    else
+    begin
+      LNotesText := '';
+      for I := 0 to Min(11, LPerf.Length - 1) do
+      begin
+        LNote := TJSObject(LPerf[I]);
+        LPart := JStr(LNote, 'part', '');
+        LAct := JStr(LNote, 'action', '');
+        LPitches := JArr(LNote, 'pitches');
+        if I > 0 then LNotesText := LNotesText + ' · ';
+        LNotesText := LNotesText + LPart + ':' + LAct;
+        if (LPitches <> nil) and (LPitches.Length > 0) then
+        begin
+          LNotesText := LNotesText + '[';
+          for J := 0 to LPitches.Length - 1 do
+          begin
+            if J > 0 then LNotesText := LNotesText + ',';
+            LNotesText := LNotesText + IntToStr(Trunc(Double(LPitches[J])));
+          end;
+          LNotesText := LNotesText + ']';
+        end;
+      end;
+      LPerfEl.textContent := LNotesText;
+    end;
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.InsertWfcTemplate(const AKind: String);
+var
+  LB0, LB1: Integer;
+  LRole, LLine, LCur: String;
+  LTa: TJSHTMLTextAreaElement;
+begin
+  LB0 := Max(0, SecToBarIndex(FSelStartSec));
+  LB1 := Max(LB0, SecToBarIndex(Max(FSelStartSec, FSelEndSec - 0.01)));
+  LRole := FWfcInspRole;
+  if LRole = '' then LRole := 'lead';
+  if AKind = 'prefer' then
+  begin
+    if (LRole = 'bass') then
+      LLine := 'prefer bass bars ' + IntToStr(LB0) + '..' + IntToStr(LB1) + ' pitch 36..52 weight 5 label "deep_bass";'
+    else if (LRole = 'lead') or (LRole = 'harmony') then
+      LLine := 'prefer ' + LRole + ' bars ' + IntToStr(LB0) + '..' + IntToStr(LB1) + ' pitch 60..76 weight 5 label "bright_' + LRole + '";'
+    else
+      LLine := 'prefer ' + LRole + ' bars ' + IntToStr(LB0) + '..' + IntToStr(LB1) + ' active weight 5 label "boost_' + LRole + '";';
+  end
+  else if AKind = 'lock' then
+  begin
+    if (LRole = 'bass') then
+      LLine := 'lock bass bars ' + IntToStr(LB0) + '..' + IntToStr(LB1) + ' pitch 36..52 label "lock_bass";'
+    else if (LRole = 'lead') or (LRole = 'harmony') then
+      LLine := 'lock ' + LRole + ' bars ' + IntToStr(LB0) + '..' + IntToStr(LB1) + ' pitch 55..76 label "lock_' + LRole + '";'
+    else
+      LLine := 'lock ' + LRole + ' bars ' + IntToStr(LB0) + '..' + IntToStr(LB1) + ' active label "lock_' + LRole + '";';
+  end
+  else if AKind = 'rest' then
+    LLine := 'lock ' + LRole + ' bars ' + IntToStr(LB0) + '..' + IntToStr(LB1) + ' rest label "tacet_' + LRole + '";'
+  else
+    LLine := 'forbid ' + LRole + ' bars ' + IntToStr(LB0) + '..' + IntToStr(LB1) + ' active label "forbid_' + LRole + '";';
+
+  LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+  if LTa <> nil then
+  begin
+    LCur := Trim(LTa.value);
+    if LCur <> '' then LTa.value := LCur + #10 + LLine
+    else LTa.value := LLine;
+    SaveWfcDraft;
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.RenderWfcEvaluation(const AEvalObj: TJSObject; const AStatusPrefix: String);
+var
+  LSoftEl, LHardEl, LStatEl: TJSHTMLElement;
+  LSofts, LHards, LRules: TJSArray;
+  LItem: TJSObject;
+  LHtml, LRuleList: String;
+  I, J: Integer;
+  LRelaxBtn: TJSHTMLButtonElement;
+begin
+  FWfcLastEval := AEvalObj;
+  LSoftEl := El('wfc-soft-banner');
+  LHardEl := El('wfc-conflict-box');
+  LStatEl := El('wfc-edit-status');
+  if LSoftEl <> nil then begin LSoftEl.innerHTML := ''; LSoftEl.setAttribute('hidden', 'hidden'); end;
+  if LHardEl <> nil then begin LHardEl.innerHTML := ''; LHardEl.setAttribute('hidden', 'hidden'); end;
+  if AEvalObj = nil then Exit;
+
+  LSofts := JArr(AEvalObj, 'soft_exceptions');
+  if (LSoftEl <> nil) and (LSofts <> nil) and (LSofts.Length > 0) then
+  begin
+    LHtml := '<strong>Soft Exception (' + IntToStr(LSofts.Length) + ') — valid WFC alternatives remain:</strong><ul>';
+    for I := 0 to LSofts.Length - 1 do
+    begin
+      LItem := TJSObject(LSofts[I]);
+      LHtml := LHtml + '<li>' + EscH(JStr(LItem, 'reason', '')) + '</li>';
+    end;
+    LHtml := LHtml + '</ul>';
+    LSoftEl.innerHTML := LHtml;
+    LSoftEl.removeAttribute('hidden');
+  end;
+
+  LHards := JArr(AEvalObj, 'hard_contradictions');
+  if (LHardEl <> nil) and (LHards <> nil) and (LHards.Length > 0) then
+  begin
+    LHtml := '<strong>Hard Contradiction Detected — Last Valid Audition Preserved:</strong>';
+    for I := 0 to LHards.Length - 1 do
+    begin
+      LItem := TJSObject(LHards[I]);
+      LRuleList := '';
+      LRules := JArr(LItem, 'conflicting_rules');
+      if LRules <> nil then
+        for J := 0 to LRules.Length - 1 do
+        begin
+          if J > 0 then LRuleList := LRuleList + ' · ';
+          LRuleList := LRuleList + String(LRules[J]);
+        end;
+      LHtml := LHtml + '<div><strong>' + EscH(JStr(LItem, 'pass_name', '')) + '</strong>: ' +
+        EscH(JStr(LItem, 'reason', '')) + '</div>';
+      if LRuleList <> '' then
+        LHtml := LHtml + '<div>Conflicting rules: <code>' + EscH(LRuleList) + '</code></div>';
+      LHtml := LHtml + '<div>Suggested relaxation: <em>' + EscH(JStr(LItem, 'suggested_relaxation', '')) + '</em></div>';
+    end;
+    LHardEl.innerHTML := LHtml;
+    LRelaxBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LRelaxBtn.setAttribute('type', 'button');
+    LRelaxBtn.className := 'btn btn-sm';
+    LRelaxBtn.textContent := 'Relax Last Lock to Prefer & Re-Check';
+    AddWfcClick(LRelaxBtn, procedure(AE: TJSEvent) begin RelaxLastHardLockAndRecheck; end);
+    LHardEl.appendChild(LRelaxBtn);
+    LHardEl.removeAttribute('hidden');
+    if LStatEl <> nil then
+      LStatEl.textContent := AStatusPrefix + 'Blocked by hard contradiction (parent audio untouched).';
+  end
+  else if LStatEl <> nil then
+    LStatEl.textContent := AStatusPrefix + 'Valid WFC edit · Cells ' +
+      IntToStr(Trunc(JNum(AEvalObj, 'start_cell', 0))) + '–' +
+      IntToStr(Trunc(JNum(AEvalObj, 'end_cell', 0))) + '.';
+end;
+
+procedure TStudioInpaintWorkbench.RelaxLastHardLockAndRecheck;
+var
+  LTa: TJSHTMLTextAreaElement;
+  LScript: TWfcEditScript;
+  LErr: String;
+  I: Integer;
+begin
+  LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+  if LTa = nil then Exit;
+  if not ParseWfcDirectionScript(LTa.value, LScript, LErr) then
+  begin
+    if El('wfc-edit-status') <> nil then El('wfc-edit-status').textContent := LErr;
+    Exit;
+  end;
+  for I := High(LScript.Directives) downto 0 do
+    if LScript.Directives[I].Strength in [wcsLock, wcsRequire, wcsForbid] then
+    begin
+      LScript.Directives[I].Strength := wcsPrefer;
+      LScript.Directives[I].Weight := 6;
+      Break;
+    end;
+  LTa.value := FormatWfcDirectionScript(LScript);
+  SaveWfcDraft;
+  EvaluateWfcDirections;
+end;
+
+procedure TStudioInpaintWorkbench.EvaluateWfcDirections;
+var
+  LTa: TJSHTMLTextAreaElement;
+  LBody, LObj: TJSObject;
+  LResp: TJSResponse;
+  LScriptTxt, LSubJobId, LSubPlanSha, LErrTxt: String;
+  LReqSeq: Integer;
+begin
+  if (FJobId = '') or (not Assigned(FFetch)) then Exit;
+  LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+  if LTa = nil then Exit;
+  LScriptTxt := Trim(LTa.value);
+  if LScriptTxt = '' then
+  begin
+    if El('wfc-edit-status') <> nil then El('wfc-edit-status').textContent := 'Enter a WFC direction script first.';
+    Exit;
+  end;
+  LSubJobId := FJobId;
+  LSubPlanSha := JStr(FData, 'plan_sha256', '');
+  Inc(FWfcEvalReqSeq);
+  LReqSeq := FWfcEvalReqSeq;
+  LBody := TJSObject.new;
+  LBody['parent_job_id'] := LSubJobId;
+  LBody['origin'] := 'operator';
+  LBody['wfc_script'] := LScriptTxt;
+  if InpEl('inp-seed') <> nil then
+    LBody['seed'] := StrToIntDef(InpEl('inp-seed').value, 2027);
+  try
+    LResp := await(TJSResponse, FFetch('/api/studio/wfc-evaluate', 'POST', TJSJSON.stringify(LBody)));
+    if (LReqSeq <> FWfcEvalReqSeq) or (FJobId <> LSubJobId) or
+       (JStr(FData, 'plan_sha256', '') <> LSubPlanSha) then Exit;
+    if not LResp.ok then
+    begin
+      LErrTxt := Trim(String(await(JSValue, LResp.text)));
+      if (LReqSeq <> FWfcEvalReqSeq) or (FJobId <> LSubJobId) or
+         (JStr(FData, 'plan_sha256', '') <> LSubPlanSha) then Exit;
+      if El('wfc-edit-status') <> nil then
+        El('wfc-edit-status').textContent := 'Syntax/validation error: ' + LErrTxt;
+      Exit;
+    end;
+    LObj := TJSObject(await(JSValue, LResp.json));
+    if (LReqSeq <> FWfcEvalReqSeq) or (FJobId <> LSubJobId) or
+       (JStr(FData, 'plan_sha256', '') <> LSubPlanSha) then Exit;
+    RenderWfcEvaluation(LObj, 'Dry-run: ');
+  except
+    on E: Exception do
+      if (LReqSeq = FWfcEvalReqSeq) and (FJobId = LSubJobId) and
+         (JStr(FData, 'plan_sha256', '') = LSubPlanSha) and
+         (El('wfc-edit-status') <> nil) then
+        El('wfc-edit-status').textContent := 'Evaluate error: ' + E.Message;
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.ApplyWfcDirections;
+var
+  LTa: TJSHTMLTextAreaElement;
+  LBody, LObj: TJSObject;
+  LResp: TJSResponse;
+  LScriptTxt, LRawTxt, LNewJobId, LSubJobId, LSubPlanSha, LCurStored: String;
+  LReqSeq, LSubmitRev, LCurRev: Integer;
+  LStillOnTake: Boolean;
+begin
+  if (FJobId = '') or (not Assigned(FFetch)) then Exit;
+  LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+  if LTa = nil then Exit;
+  LScriptTxt := Trim(LTa.value);
+  if LScriptTxt = '' then
+  begin
+    if El('wfc-edit-status') <> nil then El('wfc-edit-status').textContent := 'Enter a WFC direction script first.';
+    Exit;
+  end;
+  LSubJobId := FJobId;
+  LSubPlanSha := JStr(FData, 'plan_sha256', '');
+  Inc(FWfcApplyReqSeq);
+  LReqSeq := FWfcApplyReqSeq;
+  SaveWfcDraftFor(LSubJobId, LSubPlanSha, LScriptTxt);
+  if not ReadWfcDraftFor(LSubJobId, LSubPlanSha, LCurStored, LSubmitRev) then
+    LSubmitRev := FWfcDraftRev;
+
+  LBody := TJSObject.new;
+  LBody['parent_job_id'] := LSubJobId;
+  LBody['origin'] := 'operator';
+  LBody['wfc_script'] := LScriptTxt;
+  if InpEl('inp-seed') <> nil then
+    LBody['seed'] := StrToIntDef(InpEl('inp-seed').value, 2027);
+  if (InpEl('inp-commit-label') <> nil) and (Trim(InpEl('inp-commit-label').value) <> '') then
+    LBody['label'] := Trim(InpEl('inp-commit-label').value);
+  try
+    LResp := await(TJSResponse, FFetch('/api/studio/wfc-edit', 'POST', TJSJSON.stringify(LBody)));
+    LRawTxt := Trim(String(await(JSValue, LResp.text)));
+    LStillOnTake := (LReqSeq = FWfcApplyReqSeq) and (FJobId = LSubJobId) and
+      (JStr(FData, 'plan_sha256', '') = LSubPlanSha);
+    if LResp.status = 422 then
+    begin
+      if LStillOnTake then
+      begin
+        try
+          LObj := TJSObject(TJSJSON.parse(LRawTxt));
+          RenderWfcEvaluation(LObj, 'Rejected: ');
+        except
+          if El('wfc-edit-status') <> nil then El('wfc-edit-status').textContent := LRawTxt;
+        end;
+      end
+      else if Assigned(FOnToast) then
+        FOnToast('WFC edit for ' + LSubJobId + ' was rejected (draft preserved).', True);
+      Exit;
+    end;
+    if not LResp.ok then
+    begin
+      if LStillOnTake and (El('wfc-edit-status') <> nil) then
+        El('wfc-edit-status').textContent := 'WFC edit failed (HTTP ' + IntToStr(LResp.status) + '): ' + LRawTxt
+      else if Assigned(FOnToast) then
+        FOnToast('WFC edit failed for ' + LSubJobId + ' (HTTP ' + IntToStr(LResp.status) + ').', True);
+      Exit;
+    end;
+    LObj := TJSObject(TJSJSON.parse(LRawTxt));
+    if LStillOnTake and (JObj(LObj, 'evaluation') <> nil) then
+      RenderWfcEvaluation(JObj(LObj, 'evaluation'), 'Queued: ');
+    LNewJobId := JStr(LObj, 'job_id', '');
+    if LNewJobId <> '' then
+    begin
+      RecordWfcSubmission(LNewJobId, LSubJobId, LSubPlanSha, LScriptTxt, LSubmitRev);
+      { Clear stored draft ONLY if no newer draft revision was saved while awaiting! }
+      if ReadWfcDraftFor(LSubJobId, LSubPlanSha, LCurStored, LCurRev) then
+      begin
+        if (LCurRev = LSubmitRev) and (Trim(LCurStored) = LScriptTxt) and
+           ((not LStillOnTake) or (Trim(LTa.value) = LScriptTxt)) then
+          ClearWfcDraftFor(LSubJobId, LSubPlanSha);
+      end;
+      if LStillOnTake then
+      begin
+        FPendingJobId := LNewJobId;
+        FPendingParentJobId := LSubJobId;
+      end;
+      if Assigned(FOnJobSubmitted) then
+        FOnJobSubmitted(LNewJobId, JStr(LObj, 'request_sha256', ''));
+      if Assigned(FOnToast) then
+        FOnToast('Queued WFC direction edit ' + LNewJobId, False);
+    end;
+  except
+    on E: Exception do
+      if (LReqSeq = FWfcApplyReqSeq) and (FJobId = LSubJobId) and
+         (JStr(FData, 'plan_sha256', '') = LSubPlanSha) and
+         (El('wfc-edit-status') <> nil) then
+        El('wfc-edit-status').textContent := 'Apply error: ' + E.Message;
+  end;
+end;
+
+function TStudioInpaintWorkbench.WfcDraftKeyFor(const AJobId, APlanSha: String): String;
+begin
+  Result := '';
+  if (AJobId = '') or not IsAuditionHash(APlanSha) then Exit;
+  Result := 'pythian.studio.wfcdraft.v1.' + AJobId;
+end;
+
+function TStudioInpaintWorkbench.WfcDraftKey: String;
+begin
+  Result := '';
+  if (FJobId = '') or (FData = nil) or (JStr(FData, 'job_id') <> FJobId) then Exit;
+  Result := WfcDraftKeyFor(FJobId, JStr(FData, 'plan_sha256'));
+end;
+
+function TStudioInpaintWorkbench.ReadWfcDraftFor(const AJobId, APlanSha: String;
+  out AScript: String; out ARev: Integer): Boolean;
+var
+  LKey, LRaw: String;
+  LVal: JSValue;
+  LObj: TJSObject;
+begin
+  Result := False;
+  AScript := '';
+  ARev := 0;
+  LKey := WfcDraftKeyFor(AJobId, APlanSha);
+  if LKey = '' then Exit;
+  try
+    LVal := window.sessionStorage.getItem(LKey);
+  except
+    Exit;
+  end;
+  if not isString(LVal) then Exit;
+  LRaw := String(LVal);
+  if (LRaw = '') or (Length(LRaw) > 20480) then Exit;
+  try
+    LVal := TJSJSON.parse(LRaw);
+    if isObject(LVal) then
+    begin
+      LObj := TJSObject(LVal);
+      if ValidWfcDraft(AJobId, APlanSha, LObj) then
+      begin
+        AScript := String(LObj['script']);
+        ARev := Trunc(JNum(LObj, 'rev', 0));
+        Result := True;
+      end;
+    end;
+  except
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.SaveWfcDraftFor(const AJobId, APlanSha, AScript: String;
+  const AForceRev: Integer);
+var
+  LKey, LPrevScript: String;
+  LObj: TJSObject;
+  LPrevRev, LNextRev: Integer;
+  LHadPrev: Boolean;
+begin
+  LKey := WfcDraftKeyFor(AJobId, APlanSha);
+  if LKey = '' then Exit;
+  try
+    { A deliberate clear is a newer edit. Only the queue acknowledgement
+      removes a submitted draft without advancing its revision. }
+    LHadPrev := ReadWfcDraftFor(AJobId, APlanSha, LPrevScript, LPrevRev);
+    if AForceRev >= 0 then
+      LNextRev := AForceRev
+    else if LHadPrev and (LPrevScript = AScript) then
+      LNextRev := LPrevRev
+    else
+    begin
+      Inc(FWfcDraftRev);
+      if LHadPrev and (LPrevRev >= FWfcDraftRev) then
+        FWfcDraftRev := LPrevRev + 1;
+      LNextRev := FWfcDraftRev;
+    end;
+    if LNextRev > FWfcDraftRev then FWfcDraftRev := LNextRev;
+    LObj := TJSObject.new;
+    LObj['job_id'] := AJobId;
+    LObj['plan_sha256'] := APlanSha;
+    LObj['script'] := AScript;
+    if Trim(AScript) = '' then LObj['discarded'] := True;
+    LObj['rev'] := LNextRev;
+    window.sessionStorage.setItem(LKey, TJSJSON.stringify(LObj));
+  except
+    { Ignore storage denials gracefully; the editor still works in-memory. }
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.RecordWfcSubmission(const AJobId, AParentJobId, APlanSha,
+  AScript: String; const ADraftRev: Integer);
+var
+  I, N: Integer;
+begin
+  if AJobId = '' then Exit;
+  for I := 0 to High(FWfcSubmissions) do
+    if FWfcSubmissions[I].SubmittedJobId = AJobId then
+    begin
+      FWfcSubmissions[I].ParentJobId := AParentJobId;
+      FWfcSubmissions[I].PlanSha := APlanSha;
+      FWfcSubmissions[I].ScriptText := AScript;
+      FWfcSubmissions[I].DraftRevAtSubmit := ADraftRev;
+      Exit;
+    end;
+  N := Length(FWfcSubmissions);
+  if N >= 32 then
+  begin
+    for I := 0 to N - 2 do
+      FWfcSubmissions[I] := FWfcSubmissions[I + 1];
+    N := N - 1;
+  end
+  else
+    SetLength(FWfcSubmissions, N + 1);
+  FWfcSubmissions[N].SubmittedJobId := AJobId;
+  FWfcSubmissions[N].ParentJobId := AParentJobId;
+  FWfcSubmissions[N].PlanSha := APlanSha;
+  FWfcSubmissions[N].ScriptText := AScript;
+  FWfcSubmissions[N].DraftRevAtSubmit := ADraftRev;
+end;
+
+function TStudioInpaintWorkbench.TakeWfcSubmission(const AJobId: String;
+  out ARec: TWfcSubmissionRec): Boolean;
+var
+  I, J: Integer;
+begin
+  Result := False;
+  ARec := Default(TWfcSubmissionRec);
+  for I := 0 to High(FWfcSubmissions) do
+    if FWfcSubmissions[I].SubmittedJobId = AJobId then
+    begin
+      ARec := FWfcSubmissions[I];
+      for J := I to High(FWfcSubmissions) - 1 do
+        FWfcSubmissions[J] := FWfcSubmissions[J + 1];
+      SetLength(FWfcSubmissions, Length(FWfcSubmissions) - 1);
+      Exit(True);
+    end;
+end;
+
+procedure TStudioInpaintWorkbench.SaveWfcDraft;
+var
+  LTa: TJSHTMLTextAreaElement;
+begin
+  LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+  if (LTa = nil) or (FData = nil) then Exit;
+  SaveWfcDraftFor(FJobId, JStr(FData, 'plan_sha256'), LTa.value);
+end;
+
+procedure TStudioInpaintWorkbench.RestoreWfcDraft;
+var
+  LKey, LPlan, LRaw: String;
+  LTa: TJSHTMLTextAreaElement;
+  LVal: JSValue;
+  LObj: TJSObject;
+begin
+  LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+  if LTa = nil then Exit;
+  { Clear any prior take's unsent WFC script before checking this take's draft. }
+  LTa.value := '';
+  LKey := WfcDraftKey;
+  if LKey = '' then Exit;
+  LPlan := JStr(FData, 'plan_sha256');
+  try
+    LVal := window.sessionStorage.getItem(LKey);
+  except
+    Exit;
+  end;
+  if not isString(LVal) then Exit;
+  LRaw := String(LVal);
+  if (LRaw = '') or (Length(LRaw) > 20480) then Exit;
+  try
+    LVal := TJSJSON.parse(LRaw);
+    if isObject(LVal) then
+    begin
+      LObj := TJSObject(LVal);
+      if ValidWfcDraft(FJobId, LPlan, LObj) then
+      begin
+        if Trim(String(LObj['script'])) = '' then Exit;
+        LTa.value := String(LObj['script']);
+        if El('wfc-edit-status') <> nil then
+          El('wfc-edit-status').textContent := 'Restored unsent WFC draft for this take.';
+        Exit;
+      end;
+    end;
+    window.sessionStorage.removeItem(LKey);
+  except
+    try window.sessionStorage.removeItem(LKey); except end;
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.ClearWfcDraftFor(const AJobId, APlanSha: String);
+var
+  LKey: String;
+begin
+  LKey := WfcDraftKeyFor(AJobId, APlanSha);
+  if LKey = '' then Exit;
+  try
+    window.sessionStorage.removeItem(LKey);
+  except
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.ClearWfcDraft;
+begin
+  if FData = nil then Exit;
+  ClearWfcDraftFor(FJobId, JStr(FData, 'plan_sha256'));
+end;
+
+procedure TStudioInpaintWorkbench.PersistDrafts;
+var
+  LTa: TJSHTMLTextAreaElement;
+begin
+  { Visiting a take with an empty editor is not a discard action. }
+  LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+  if (LTa <> nil) and (Trim(LTa.value) <> '') then SaveWfcDraft;
+  RememberMixer(False);
 end;
 
 end.

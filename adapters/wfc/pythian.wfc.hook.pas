@@ -148,6 +148,14 @@ function SolveHook(const ABank: TLearnedMotifBank;
   const AGuide: TCompositionDirections; const ASeed: Cardinal;
   const AMatchPhraseBacking: Boolean = False): THookPlan;
 
+{ Deterministic, contour-preserving variation recipe for automatic returning
+  hooks (phr_learned_var) derived strictly from the motif's measured active
+  steps and interval span. Zero hardcoded genre riffs. }
+function TryBuildMotifVariationStep(const AMotif: TLearnedMotifItem;
+  const ASeed: Cardinal; const AReturnIndex: Integer;
+  out AContourShift: Integer; out AEndingDelta: Integer;
+  out AVarStep: Integer): Boolean;
+
 implementation
 
 uses SysUtils, Math, wfc_lattice, pythian.audio;
@@ -2554,6 +2562,59 @@ begin
   finally
     G.Free;
   end;
+end;
+
+function TryBuildMotifVariationStep(const AMotif: TLearnedMotifItem;
+  const ASeed: Cardinal; const AReturnIndex: Integer;
+  out AContourShift: Integer; out AEndingDelta: Integer;
+  out AVarStep: Integer): Boolean;
+var
+  LAttacks: array[0..15] of Integer;
+  LCount, I, LMinStep, LMaxStep, LSpan, LLastStep, LPrevStep: Integer;
+  LHash: Cardinal;
+begin
+  Result := False;
+  AContourShift := 0;
+  AEndingDelta := 0;
+  AVarStep := -1;
+  LCount := 0;
+  LMinStep := 127;
+  LMaxStep := -127;
+  for I := 0 to 15 do
+    if AMotif.Action[I] = lmsAttack then
+    begin
+      LAttacks[LCount] := I;
+      Inc(LCount);
+      if AMotif.RelSemitone[I] < LMinStep then LMinStep := AMotif.RelSemitone[I];
+      if AMotif.RelSemitone[I] > LMaxStep then LMaxStep := AMotif.RelSemitone[I];
+    end;
+  if LCount < 2 then Exit;
+  LSpan := Max(2, LMaxStep - LMinStep);
+  LLastStep := LAttacks[LCount - 1];
+  LPrevStep := LAttacks[LCount - 2];
+  LHash := (ASeed xor Cardinal(AReturnIndex * 2654435761)) and $7FFFFFFF;
+
+  { Pick a non-zero scale-step ending inflection bounded by the motif's own
+    measured interval span (2..5 semitones, preserving melodic identity while
+    giving returning phrases an audible answer/cadence variation). }
+  case LHash mod 4 of
+    0: AEndingDelta := IfThen(AMotif.RelSemitone[LLastStep] >= AMotif.RelSemitone[LPrevStep], -2, 2);
+    1: AEndingDelta := IfThen(AMotif.RelSemitone[LLastStep] > 0, -Min(4, LSpan), Min(3, LSpan));
+    2: AEndingDelta := IfThen(AMotif.RelSemitone[LLastStep] <= 0, 2, -3);
+  else
+    AEndingDelta := IfThen((AReturnIndex mod 2) = 1, 2, -2);
+  end;
+  if AEndingDelta = 0 then AEndingDelta := 2;
+
+  { Keep the head anchored while optionally lifting/settling the second half
+    by a modest measured step when the motif has >= 4 attacks. }
+  if (LCount >= 4) and (((LHash shr 3) mod 3) = 0) then
+    AContourShift := IfThen(AEndingDelta > 0, 2, -2)
+  else
+    AContourShift := 0;
+
+  AVarStep := LLastStep;
+  Result := True;
 end;
 
 end.

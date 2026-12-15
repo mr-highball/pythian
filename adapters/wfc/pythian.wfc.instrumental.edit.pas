@@ -223,6 +223,9 @@ var
   LAny: Boolean;
   LChanged: Boolean;
   LIsAnchor: Boolean;
+  LAnchorTok, LAnchorHarm, LAnchorChord: String;
+  LRhyFrm: TWfcMusicRhythmFrame;
+  LRhyChordAct: TWfcMusicCellAction;
   LAnchorConfig: TWfcMusicVoicesGraphConfig;
   LPassProv, LStateIdx, LResetIdx: Integer;
   LPassReset: Boolean;
@@ -1023,6 +1026,51 @@ begin
         LOneCellControls, AProgress);
       LProvider := 0;
       ApplyPreferences(LNamedCount, LProjected.Preferences);
+      if LEditableProviders[0] then
+      begin
+        { Exact arc-consistency pre-projection for the chord-rhythm anchor pass:
+          intersect anchor domains on editable cells against frozen harmony (0),
+          frozen rhythm chord-action (1), frozen harmony_voice (3), and compiled
+          control/policy masks so Pass 5 never explores blind dead-end branches. }
+        for LCell := 0 to High(ABefore.Cells) do
+        begin
+          if not LEditableCells[LCell] then Continue;
+          LTokens := nil;
+          LRhyChordAct := wmcaRest;
+          if not LEditableProviders[LOffset + 1] then
+          begin
+            LRhyFrm := DecodeWfcMusicRhythmFrame(ABefore.Providers[LOffset + 1].Tokens[LCell]);
+            if Length(LRhyFrm.Actions) >= 2 then
+              LRhyChordAct := LRhyFrm.Actions[1];
+          end;
+          for LToken := 0 to AContext.PublicTokenCount - 1 do
+          begin
+            LAnchorTok := AContext.PublicTokenAt(LToken);
+            if not SplitChordRhythmAnchorToken(LAnchorTok, LAnchorHarm, LAnchorChord) then
+              Continue;
+            LAllowed := True;
+            if not LEditableProviders[LOffset] then
+              LAllowed := LAllowed and (LAnchorHarm = ABefore.Providers[LOffset].Tokens[LCell])
+            else
+              LAllowed := LAllowed and MaskAllows(LCompiled.Masks, 0, LCell, LAnchorHarm);
+            LAllowed := LAllowed and MaskAllows(LPolicyMasks, LOffset, LCell, LAnchorHarm);
+            if not LEditableProviders[LOffset + 3] then
+              LAllowed := LAllowed and (LAnchorChord = ABefore.Providers[LOffset + 3].Tokens[LCell])
+            else
+              LAllowed := LAllowed and MaskAllows(LCompiled.Masks, 3, LCell, LAnchorChord);
+            LAllowed := LAllowed and MaskAllows(LPolicyMasks, LOffset + 3, LCell, LAnchorChord);
+            if LAllowed and (not LEditableProviders[LOffset + 1]) then
+            begin
+              LVoiceFrame := DecodeWfcMusicEnsembleFrame(LAnchorChord);
+              if (Length(LVoiceFrame.Voices) < 1) or
+                 (LVoiceFrame.Voices[0].Action <> LRhyChordAct) then
+                LAllowed := False;
+            end;
+            if LAllowed then AddToken(LTokens, LAnchorTok);
+          end;
+          IntersectSequenceAllowedTokens(AContext, LGraph.PassGraph[LNamedCount], LCell, LTokens);
+        end;
+      end;
       if Length(LRoots) > 0 then
         if not Regenerate(LRoots) then Exit;
       RestorePreferences;

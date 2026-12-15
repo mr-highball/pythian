@@ -85,6 +85,8 @@ try {
     'tests/pythian.tests.granular.lpr',
     'tests/pythian.tests.chord.stream.lpr',
     'tests/pythian.tests.music.stream.lpr',
+    'tests/pythian.tests.articulation.lpr',
+    'tests/pythian.tests.articulation.parity.lpr',
     'tests/pythian.tests.music.form.lpr',
     'tests/pythian.tests.music.decisions.lpr',
     'tests/pythian.tests.music.controls.lpr',
@@ -174,10 +176,23 @@ try {
       Build-And-Run $wt $adapterHeapArgs
     }
 
-    Build-And-Run 'tests/pythian.tests.instrumental.style.lpr' $adapterArgs
+    Build-And-Run 'tests/pythian.tests.instrumental.style.lpr' $adapterHeapArgs
     Build-And-Run 'tests/pythian.tests.musical.corpus.lpr' $adapterHeapArgs @((Join-Path $buildRoot ('musical-corpus-' + [Guid]::NewGuid().ToString('N'))))
     Build-And-Run 'tests/pythian.tests.semantic.style.lpr' $adapterArgs @((Join-Path $buildRoot ('semantic-style-' + [Guid]::NewGuid().ToString('N'))))
     Build-And-Run 'tests/pythian.tests.semantic.blend.lpr' $adapterArgs @((Join-Path $buildRoot ('semantic-blend-' + [Guid]::NewGuid().ToString('N'))))
+
+    # Style-fidelity, composition, child-style, WFC graph/edit, hook kinship, performance parity & workspace suites
+    Build-And-Run 'tests/pythian.tests.style.pair.lpr' $adapterHeapArgs
+    Build-And-Run 'tests/pythian.tests.source.activity.lpr' $adapterArgs
+    Build-And-Run 'tests/pythian.tests.universal.learner.lpr' $adapterArgs
+    Build-And-Run 'tests/pythian.tests.joint.pocket.lpr' $adapterHeapArgs
+    Build-And-Run 'tests/pythian.tests.evolution.parity.lpr' $adapterArgs
+    Build-And-Run 'tests/pythian.tests.hook.kinship.lpr' $adapterHeapArgs @((Join-Path $buildRoot ('hook-kinship-' + [Guid]::NewGuid().ToString('N'))))
+    Build-And-Run 'tests/pythian.tests.milestone4.composition.lpr' $adapterArgs @((Join-Path $buildRoot ('m4-comp-' + [Guid]::NewGuid().ToString('N'))))
+    Build-And-Run 'tests/pythian.tests.milestone5.childstyle.lpr' $adapterArgs @((Join-Path $buildRoot ('m5-child-' + [Guid]::NewGuid().ToString('N'))))
+    Build-And-Run 'tests/pythian.tests.milestone5.wfcedit.lpr' $adapterArgs @((Join-Path $buildRoot ('m5-wfcedit-' + [Guid]::NewGuid().ToString('N'))))
+    Build-And-Run 'tests/pythian.tests.performance.parity.lpr' $adapterArgs @((Join-Path $buildRoot ('perf-parity-' + [Guid]::NewGuid().ToString('N'))))
+    Build-And-Run 'tests/pythian.tests.studio.workspace.w2.lpr' $adapterHeapArgs @((Join-Path $buildRoot ('studio-w2-' + [Guid]::NewGuid().ToString('N'))))
 
     # Project and path checks inspect jobs, including WFC output estimates.
     foreach ($st in @('projects', 'paths', 'instrumental', 'sounds', 'playlist', 'clips', 'form', 'recycle')) {
@@ -185,9 +200,13 @@ try {
       Build-And-Run "tests/pythian.tests.studio.$st.lpr" $adapterHeapArgs @($freshRoot)
     }
     Build-And-Run 'tests/pythian.tests.studio.collab.lpr' $adapterArgs
-    Build-And-Run 'tests/pythian.tests.studio.mcp.lpr' $adapterArgs
+    Build-And-Run 'tests/pythian.tests.studio.mcp.lpr' $adapterHeapArgs
     Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @adapterArgs 'tools/pythian.studio.mcp.lpr'
     if ($LASTEXITCODE -ne 0) { throw 'Studio MCP compilation failed' }
+    Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @adapterArgs 'tools/pythian.style.experiment.lpr'
+    if ($LASTEXITCODE -ne 0) { throw 'Style experiment runner compilation failed' }
+    Invoke-PythianNativeCompile $compilerPath $nativeUnitContext @adapterArgs 'tools/pythian.style.inspect.lpr'
+    if ($LASTEXITCODE -ne 0) { throw 'Style diagnostic inspector compilation failed' }
 
     # WFC examples
     Build-And-Run 'examples/pythian.example.instrumental.lpr' $adapterArgs @((Join-Path $deliveryRoot 'instrumental.wav'), '16', '731', '120', '0', '--drums')

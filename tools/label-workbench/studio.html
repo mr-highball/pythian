@@ -11,7 +11,7 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Pythian Studio — Samples, Stage, Styles &amp; Open Mic</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2306b6d4'/%3E%3Ctext x='16' y='23' font-size='20' font-family='sans-serif' font-weight='900' text-anchor='middle' fill='%23061018'%3E%CE%A8%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="studio.css?v=116">
+  <link rel="stylesheet" href="studio.css?v=120">
 </head>
 <body>
   <!-- Custom Pythian Studio vector glyph sprite -->
@@ -596,7 +596,7 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
                 <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-folder-plus"/></svg>
                 <span>New album</span>
               </button>
-              <button id="btn-stage-open-inpaint" type="button" class="btn btn-primary" title="Open Multi-Track Guided Inpaint Studio with 3D Voxel Graph and Git-Blame History">
+              <button id="btn-stage-open-inpaint" type="button" class="btn btn-primary" title="Open Multi-Track Guided Inpaint Studio with 3D Voxel Graph and Edit History">
                 <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-brush"/></svg>
                 <span>Edit parts</span>
               </button>
@@ -836,7 +836,7 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
                 <button id="btn-inp-vox-g3" type="button" class="voxel-pill active" title="Toggle Graph 3 Phrase Canopy">G3 Phrase</button>
                 <button id="btn-inp-vox-g4" type="button" class="voxel-pill active" title="Toggle Layer 0 Archetype &amp; Layer 1 Macro Section Form">L0/L1 Form</button>
                 <button id="btn-inp-vox-explode" type="button" class="voxel-pill" title="Explode vertical graph strata">Explode</button>
-                <button id="btn-inp-vox-blame" type="button" class="voxel-pill active" title="Color edited 3D voxels by Git-Blame revision">Blame 3D</button>
+                <button id="btn-inp-vox-blame" type="button" class="voxel-pill active" title="Color edited 3D voxels by Edit History revision">History 3D</button>
               </div>
               <div class="voxel-hud-group">
                 <span id="inp-vox-live-badge" class="voxel-pill voxel-live-pill">Bar 1 · — BPM</span>
@@ -867,7 +867,7 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
                 <span id="inp-stem-status-pill" class="badge inpaint-stem-pill">Loading stems…</span>
               </div>
 
-              <div class="inpaint-view-group" role="group" aria-label="Timeline snap, zoom and git blame">
+              <div class="inpaint-view-group" role="group" aria-label="Timeline snap, zoom, pan and edit history">
                 <label class="inpaint-snap-pill" title="Selection snap granularity">
                   <span>Snap</span>
                   <select id="inp-snap-select" aria-label="Selection snap grid">
@@ -877,12 +877,14 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
                     <option value="step">Step</option>
                   </select>
                 </label>
-                <button id="btn-inp-zoom-out" type="button" class="mini-btn" title="Zoom out (Ctrl + Wheel)">−</button>
+                <button id="btn-inp-pan-left" type="button" class="mini-btn" title="Pan timeline left" aria-label="Pan timeline left">◀</button>
+                <button id="btn-inp-zoom-out" type="button" class="mini-btn" title="Zoom out" aria-label="Zoom out">−</button>
                 <span id="inp-zoom-readout" class="inpaint-zoom-readout">1.0×</span>
-                <button id="btn-inp-zoom-in" type="button" class="mini-btn" title="Zoom in (Ctrl + Wheel)">+</button>
+                <button id="btn-inp-zoom-in" type="button" class="mini-btn" title="Zoom in" aria-label="Zoom in">+</button>
+                <button id="btn-inp-pan-right" type="button" class="mini-btn" title="Pan timeline right" aria-label="Pan timeline right">▶</button>
                 <button id="btn-inp-zoom-fit" type="button" class="mini-btn" title="Zoom to fit selected bars">Fit</button>
                 <button id="btn-inp-zoom-full" type="button" class="mini-btn" title="Show full song timeline">Full</button>
-                <button id="btn-inp-blame-toggle" type="button" class="mini-btn active" title="Toggle Git-Blame revision ribbons across tracks">Blame</button>
+                <button id="btn-inp-blame-toggle" type="button" class="mini-btn active" title="Toggle Edit History revision ribbons across tracks">History</button>
               </div>
             </div>
 
@@ -916,7 +918,7 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
                 <div id="inpaint-track-headers" class="inpaint-track-headers"></div>
               </div>
               <div class="inpaint-canvas-col">
-                <canvas id="inpaint-tracks-canvas" class="inpaint-tracks-canvas" aria-label="Interactive multi-track piano roll, stem waveforms, selection handles, and Git-Blame ribbons"></canvas>
+                <canvas id="inpaint-tracks-canvas" class="inpaint-tracks-canvas" aria-label="Interactive multi-track piano roll, stem waveforms, selection handles, and Edit History ribbons"></canvas>
               </div>
             </div>
 
@@ -926,8 +928,103 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
             <div class="inpaint-daw-legend">
               <span><strong>Scrub:</strong> drag top bar ruler</span>
               <span><strong>Select region:</strong> drag any track lane or resize cyan edges</span>
-              <span><strong>Zoom / Pan:</strong> Ctrl+Wheel zoom · Shift+Wheel pan</span>
-              <span><strong>Git Blame:</strong> click any colored top ribbon on a track to inspect or revert that part</span>
+              <span><strong>Zoom / Pan:</strong> tap − / + / ◀ / ▶ / Fit / Full or drag minimap</span>
+              <span><strong>Edit History:</strong> tap any colored top ribbon on a track to inspect or revert that part</span>
+            </div>
+          </div>
+
+          <!-- Solved Composition Sections Strip (click any section to snap selection & inspect WFC graph) -->
+          <div id="inpaint-sections-card" class="card m5-sections-card" hidden>
+            <div class="card-head">
+              <div>
+                <h3>Composition Sections</h3>
+                <p class="muted">Click any solved section to snap the selection span and inspect its WFC domain &amp; returning hooks.</p>
+              </div>
+              <div class="m5-wfc-head-badges">
+                <span id="inpaint-hook-kinship-badge" class="badge" hidden></span>
+                <span id="inpaint-sections-badge" class="badge">0 sections</span>
+              </div>
+            </div>
+            <div id="inpaint-sections-strip" class="m5-sections-strip"></div>
+          </div>
+
+          <!-- Actual Musical WFC Graph Inspector & Direction Console (NS-4) -->
+          <div id="inpaint-wfc-card" class="card m5-wfc-card">
+            <div class="card-head">
+              <div>
+                <h2>WFC Graph Inspector &amp; Directions</h2>
+                <p class="muted">Inspect actual graph passes, dependencies, seam-compatible domains, origins &amp; valid alternatives, then guide or lock cells without corrupting unrelated parts.</p>
+              </div>
+              <div class="m5-wfc-head-badges">
+                <span id="wfc-insp-origin" class="badge">measured</span>
+                <span id="wfc-insp-badge" class="badge">Select a track</span>
+              </div>
+            </div>
+
+            <div class="m5-wfc-controls-bar">
+              <label class="m5-ctrl-pill">
+                <span>Pass / Role</span>
+                <select id="wfc-insp-role" aria-label="WFC pass or role">
+                  <option value="lead" selected>Lead Voice (melody)</option>
+                  <option value="harmony">Harmony Voice (harmony)</option>
+                  <option value="bass">Bass Voice (rhythm)</option>
+                  <option value="chords">Harmony Chords (harmony)</option>
+                  <option value="rhythm">Rhythm Grid (rhythm)</option>
+                  <option value="musical-context">Joint Context</option>
+                  <option value="kick">Kick Drum</option>
+                  <option value="snare">Snare Drum</option>
+                  <option value="hat">Hi-Hat / Ride</option>
+                </select>
+              </label>
+              <label class="m5-ctrl-pill">
+                <span>Bar</span>
+                <input id="wfc-insp-bar" type="number" min="1" max="512" value="1" aria-label="Inspected bar (1-based)">
+              </label>
+              <label class="m5-ctrl-pill">
+                <span>Step</span>
+                <input id="wfc-insp-step" type="number" min="1" max="8" value="1" aria-label="Step in bar (1..8)">
+              </label>
+              <button id="btn-wfc-follow-transport" type="button" class="mini-btn active" aria-pressed="true" title="Keep WFC cell inspector synced with transport playhead">Follow Playhead</button>
+              <button id="btn-wfc-sync-sel" type="button" class="mini-btn" title="Jump inspector to current selection start bar">Sync Sel</button>
+              <button id="btn-wfc-insp-refresh" type="button" class="mini-btn" title="Refresh WFC graph snapshot">Inspect Cell</button>
+            </div>
+
+            <div id="wfc-passes-strip" class="m5-passes-strip">
+              <span class="muted">Open any generated track in Guided Inpaint to inspect its actual WFC passes and dependencies.</span>
+            </div>
+
+            <div class="m5-wfc-grid">
+              <div class="m5-wfc-domain-pane">
+                <div class="m5-pane-head">
+                  <strong id="wfc-cell-title">Cell Domain</strong>
+                  <span id="wfc-cell-counts" class="badge">Before 0 · After 0</span>
+                </div>
+                <div id="wfc-cell-meta" class="m5-cell-meta muted">Choose a bar and pass to inspect seam-compatible states, chosen token, and performed notes.</div>
+                <div class="m5-subhead">Valid WFC Alternatives (click to insert prefer / lock)</div>
+                <div id="wfc-alternatives-list" class="m5-alt-list"></div>
+                <div class="m5-subhead">Performed Notes at Cell</div>
+                <div id="wfc-performed-notes" class="m5-perf-notes muted">—</div>
+              </div>
+
+              <div class="m5-wfc-script-pane">
+                <div class="m5-pane-head">
+                  <strong>WFC Direction Script</strong>
+                  <div class="m5-quick-btns">
+                    <button id="btn-wfc-tpl-prefer" type="button" class="mini-btn" title="Insert a soft preference for current selection">+ Prefer</button>
+                    <button id="btn-wfc-tpl-lock" type="button" class="mini-btn" title="Insert an explicit hard lock for current selection">+ Lock</button>
+                    <button id="btn-wfc-tpl-rest" type="button" class="mini-btn" title="Insert a rest lock for current selection">+ Rest</button>
+                    <button id="btn-wfc-tpl-forbid" type="button" class="mini-btn" title="Forbid activity on current role/selection">+ Forbid</button>
+                  </div>
+                </div>
+                <textarea id="wfc-script-input" class="m5-script-box" rows="4" spellcheck="false" placeholder="e.g. prefer lead bars 4..7 pitch 60..76 weight 6 label &quot;bright_lead&quot;;&#10;lock bass bars 4..7 pitch 36..48 label &quot;deep_bass&quot;;"></textarea>
+                <div class="m5-script-actions">
+                  <button id="btn-wfc-evaluate" type="button" class="btn btn-sm">Check Constraints (Dry-Run)</button>
+                  <button id="btn-wfc-apply" type="button" class="btn btn-primary btn-sm">Apply WFC Edit</button>
+                  <span id="wfc-edit-status" class="muted m5-status-inline"></span>
+                </div>
+                <div id="wfc-soft-banner" class="m5-soft-banner" hidden></div>
+                <div id="wfc-conflict-box" class="m5-conflict-box" hidden></div>
+              </div>
             </div>
           </div>
 
@@ -1023,7 +1120,7 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
             <div class="card inpaint-history-card">
               <div class="card-head">
                 <div>
-                  <h2><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-git-branch"/></svg> Revision History &amp; Git Blame</h2>
+                  <h2><svg class="ico ico-sm" aria-hidden="true"><use href="#ico-git-branch"/></svg> Revision &amp; Edit History</h2>
                   <p class="muted">Every inpaint and revert creates a new immutable revision. Revert any individual track/edit surgically or jump between versions.</p>
                 </div>
                 <div class="inpaint-history-head-acts">
@@ -1035,7 +1132,7 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
                 </div>
               </div>
               <div id="inp-history-list" class="inpaint-history-list">
-                <p class="muted">Select a track to inspect its revision tree and per-track Git Blame.</p>
+                <p class="muted">Select a track to inspect its revision tree and per-track Edit History.</p>
               </div>
             </div>
           </div>
@@ -1977,9 +2074,85 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
               </label>
               <div id="blend-preview" class="muted field-wide" role="status"></div>
             </div>
-            <button id="btn-blend-generate" type="button" class="btn btn-primary">
-              <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg> Blend &amp; Synthesize
-            </button>
+
+            <details id="blend-dims-details" class="m5-blend-dims-details">
+              <summary>
+                <label class="m5-dims-enable-wrap" onclick="event.stopPropagation()">
+                  <input id="blend-dims-enable" type="checkbox">
+                  <span>Separate Identity vs Enrichment by Dimension (Harmony · Rhythm · Melody · Form · Sound · Instruments · Expression)</span>
+                </label>
+              </summary>
+              <p class="muted m5-dims-help"><strong>Identity %</strong> chooses which parent steers character (0% = A, 50% = shared, 100% = B). <strong>Enrichment %</strong> widens available WFC vocabulary from the secondary parent without overriding identity. Toggle <strong>Lock</strong> to enforce a strict parent binding.</p>
+              <div id="blend-dims-grid" class="m5-dims-grid">
+                <div class="m5-dim-row" data-dim="harmony">
+                  <strong>Harmony</strong>
+                  <label><span>Identity <em id="blend-dim-harmony-id-v">50%</em></span><input id="blend-dim-harmony-id" type="range" min="0" max="100" step="5" value="50"></label>
+                  <label><span>Enrich <em id="blend-dim-harmony-enr-v">50%</em></span><input id="blend-dim-harmony-enr" type="range" min="0" max="100" step="5" value="50"></label>
+                  <select id="blend-dim-harmony-mode" aria-label="Harmony constraint mode"><option value="learned_preference" selected>Prefer</option><option value="explicit_lock">Lock</option></select>
+                </div>
+                <div class="m5-dim-row" data-dim="rhythm">
+                  <strong>Rhythm</strong>
+                  <label><span>Identity <em id="blend-dim-rhythm-id-v">50%</em></span><input id="blend-dim-rhythm-id" type="range" min="0" max="100" step="5" value="50"></label>
+                  <label><span>Enrich <em id="blend-dim-rhythm-enr-v">50%</em></span><input id="blend-dim-rhythm-enr" type="range" min="0" max="100" step="5" value="50"></label>
+                  <select id="blend-dim-rhythm-mode" aria-label="Rhythm constraint mode"><option value="learned_preference" selected>Prefer</option><option value="explicit_lock">Lock</option></select>
+                </div>
+                <div class="m5-dim-row" data-dim="melody">
+                  <strong>Melody</strong>
+                  <label><span>Identity <em id="blend-dim-melody-id-v">50%</em></span><input id="blend-dim-melody-id" type="range" min="0" max="100" step="5" value="50"></label>
+                  <label><span>Enrich <em id="blend-dim-melody-enr-v">50%</em></span><input id="blend-dim-melody-enr" type="range" min="0" max="100" step="5" value="50"></label>
+                  <select id="blend-dim-melody-mode" aria-label="Melody constraint mode"><option value="learned_preference" selected>Prefer</option><option value="explicit_lock">Lock</option></select>
+                </div>
+                <div class="m5-dim-row" data-dim="form">
+                  <strong>Form</strong>
+                  <label><span>Identity <em id="blend-dim-form-id-v">0%</em></span><input id="blend-dim-form-id" type="range" min="0" max="100" step="5" value="0"></label>
+                  <label><span>Enrich <em id="blend-dim-form-enr-v">50%</em></span><input id="blend-dim-form-enr" type="range" min="0" max="100" step="5" value="50"></label>
+                  <select id="blend-dim-form-mode" aria-label="Form constraint mode"><option value="learned_preference" selected>Prefer</option><option value="explicit_lock">Lock</option></select>
+                </div>
+                <div class="m5-dim-row" data-dim="sound">
+                  <strong>Sound</strong>
+                  <label><span>Identity <em id="blend-dim-sound-id-v">0%</em></span><input id="blend-dim-sound-id" type="range" min="0" max="100" step="5" value="0"></label>
+                  <label><span>Enrich <em id="blend-dim-sound-enr-v">25%</em></span><input id="blend-dim-sound-enr" type="range" min="0" max="100" step="5" value="25"></label>
+                  <select id="blend-dim-sound-mode" aria-label="Sound constraint mode"><option value="learned_preference" selected>Prefer</option><option value="explicit_lock">Lock</option></select>
+                </div>
+                <div class="m5-dim-row" data-dim="instruments">
+                  <strong>Instruments</strong>
+                  <label><span>Identity <em id="blend-dim-instruments-id-v">0%</em></span><input id="blend-dim-instruments-id" type="range" min="0" max="100" step="5" value="0"></label>
+                  <label><span>Enrich <em id="blend-dim-instruments-enr-v">0%</em></span><input id="blend-dim-instruments-enr" type="range" min="0" max="100" step="5" value="0"></label>
+                  <select id="blend-dim-instruments-mode" aria-label="Instruments constraint mode"><option value="learned_preference" selected>Prefer</option><option value="explicit_lock">Lock</option></select>
+                </div>
+                <div class="m5-dim-row" data-dim="expression">
+                  <strong>Expression</strong>
+                  <label><span>Identity <em id="blend-dim-expression-id-v">50%</em></span><input id="blend-dim-expression-id" type="range" min="0" max="100" step="5" value="50"></label>
+                  <label><span>Enrich <em id="blend-dim-expression-enr-v">50%</em></span><input id="blend-dim-expression-enr" type="range" min="0" max="100" step="5" value="50"></label>
+                  <select id="blend-dim-expression-mode" aria-label="Expression constraint mode"><option value="learned_preference" selected>Prefer</option><option value="explicit_lock">Lock</option></select>
+                </div>
+              </div>
+              <div id="blend-dims-summary" class="muted m5-dims-summary"></div>
+            </details>
+
+            <div class="m5-blend-btn-row">
+              <button id="btn-blend-generate" type="button" class="btn btn-primary">
+                <svg class="ico ico-sm" aria-hidden="true"><use href="#ico-blend"/></svg> Blend &amp; Synthesize
+              </button>
+              <button id="btn-blend-inspect-a" type="button" class="btn btn-sm">Inspect Style A Ancestry</button>
+              <button id="btn-blend-inspect-b" type="button" class="btn btn-sm">Inspect Style B Ancestry</button>
+            </div>
+          </div>
+
+          <!-- Saved Style Ancestry & Provenance Inspector Card (NS-5) -->
+          <div id="style-ancestry-card" class="card m5-ancestry-card" hidden>
+            <div class="card-head">
+              <div>
+                <h2 id="style-ancestry-title">Style Ancestry &amp; Dimensional Provenance</h2>
+                <p id="style-ancestry-sub" class="muted">Inspect immutable parent references, deduplicated evidence counts, and dimensional identity vs enrichment provenance.</p>
+              </div>
+              <div class="m5-wfc-head-badges">
+                <span id="style-ancestry-depth" class="badge">Depth 0</span>
+                <span id="style-ancestry-dedup" class="badge">0 duplicates</span>
+                <button id="btn-style-ancestry-close" type="button" class="mini-btn">Close</button>
+              </div>
+            </div>
+            <div id="style-ancestry-body" class="m5-ancestry-body"></div>
           </div>
         </div>
       </div>
@@ -3941,7 +4114,7 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
 
   <div id="studio-toast" class="studio-toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="studio.js?v=141"></script>
+  <script src="studio.js?v=147"></script>
   <script>
     (function () {
       window.__pythianLibraryReady = false;

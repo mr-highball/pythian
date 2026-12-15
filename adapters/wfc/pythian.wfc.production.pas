@@ -265,6 +265,31 @@ type
     passes: 'macro_arc' -> 'texture' -> 'tempo_feel' -> 'fx_space') and links
     directly to Graph 1's 8th-note solved harmony/bass/chords plus the measured
     TAcousticProfile at performance time. }
+  TProductionBarFrames = array of Int64;
+
+  { Solved contiguous macro song section summary on the master clock.
+    Portable native + pas2js. }
+  TCompositionSection = record
+    Index: Integer;
+    SectionId: String;
+    Kind: TProductionSectionKind;
+    Token: String;
+    LabelName: String;
+    StartBar: Integer;
+    EndBar: Integer;
+    StartFrame: Int64;
+    EndFrame: Int64;
+    MotifSlot: Integer;
+    ArcSummary: String;
+    TransitionKind: String;
+    TransitionOut: String;
+    Tension01: Double;
+    MotifDevelopment: String;
+    HasHookReturn: Boolean;
+    PlannedEnding: Boolean;
+  end;
+  TCompositionSections = array of TCompositionSection;
+
   TProductionPlan = record
     Enabled: Boolean;
     Solved: Boolean;
@@ -296,6 +321,8 @@ type
     OrchestrationEnabled: Boolean;
     OrchestrationSummary: String;
     OrchestrationVoicesSummary: String;
+    UsedGrooveTransitions: Boolean;
+    GrooveTransRelaxed: Boolean;
   end;
 
 function DefaultProductionOrchestrationConfig: TProductionOrchestrationConfig;
@@ -323,6 +350,11 @@ function TryParseProductionDrumPhraseToken(const AToken: String; out ARole: TPro
 function TryParseProductionGroovePatternToken(const AToken: String; out APat: TProductionGroovePatternKind): Boolean;
 function TryParseProductionVoicingToken(const AToken: String; out AVoic: TProductionVoicingRole): Boolean;
 function CopyProductionPlan(const APlan: TProductionPlan): TProductionPlan;
+function IsProductionEndingBar(const APlan: TProductionPlan; const ABarIndex: Integer): Boolean;
+function IsProductionSectionTransitionBar(const APlan: TProductionPlan; const ABarIndex: Integer): Boolean;
+function BuildCompositionSections(const APlan: TProductionPlan;
+  const ABarStartFrames: TProductionBarFrames;
+  const AMusicFrames: Int64): TCompositionSections;
 
 { Solves the 2-pass bar-level WFC production graph deterministically for
   ABarCount bars, shaped by AProfile and optional corpus-learned/blended grammar
@@ -1294,8 +1326,11 @@ var
   LAllowedFx, LAllFx: TGraphValues;
   LAllDrums, LNonFillDrums, LAllGrooves, LAllowedGrooves, LNonFillGrooves, LAllVoic: TGraphValues;
   LSeenTex: array[TProductionTextureKind] of Boolean;
-  LPinArc, LPinTex, LPinFeel, LPinFx, LPinDrum, LPinGroove, LPinVoic: array of String;
+  LPinArc, LPinTex, LPinFeel, LPinFx, LPinDrum, LPinGroove, LPinVoic, LPinSection: array of String;
   LIsPinned: array of Boolean;
+  LSecTmp: TProductionSectionKind;
+  LIsSectionExit: Boolean;
+  LSecSolveOk: Boolean;
   LArcTmp, LDomArc: TProductionArcKind;
   LTexTmp, LDomTex: TProductionTextureKind;
   LFeelTmp, LDomFeel: TProductionTempoFeelKind;
@@ -2370,7 +2405,122 @@ var
     end;
   end;
 
-  function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones, AForceCorpusForm, ARelaxRules: Boolean): TGraph;
+  function GroovePairToken(const APrev, ACur: TProductionGroovePatternKind): String;
+  begin
+    Result := 'gp_tr:' + IntToStr(Ord(APrev)) + '__' + IntToStr(Ord(ACur));
+  end;
+
+  function DecodeGrooveTransitionToken(const AToken: String): String;
+  var
+    LPos, LOrd: Integer;
+  begin
+    if Pos('gp_tr:', AToken) = 1 then
+    begin
+      LPos := Pos('__', AToken);
+      if LPos > 6 then
+      begin
+        LOrd := StrToIntDef(Copy(AToken, LPos + 2, Length(AToken)), -1);
+        if (LOrd >= Ord(Low(TProductionGroovePatternKind))) and
+           (LOrd <= Ord(High(TProductionGroovePatternKind))) then
+          Exit(CGroovePatternTokens[TProductionGroovePatternKind(LOrd)]);
+      end;
+    end;
+    Result := AToken;
+  end;
+
+  function LearnedGrooveNeighbors(const AGP: TProductionGroovePatternKind;
+    const AOutgoing, ANonFillOnly: Boolean): TGraphValues;
+  var
+    LThisIdx, LOtherIdx, R, C: Integer;
+    Other: TProductionGroovePatternKind;
+    LThisMass, LOtherMass, LFillMass: Double;
+    LIsFillTarget: Boolean;
+  begin
+    Result := nil;
+    if (not LUseCorpus) or (not ALearned.HasGrooveTrans) then
+    begin
+      if ANonFillOnly then Exit(Copy(LNonFillGrooves))
+      else Exit(Copy(LAllowedGrooves));
+    end;
+    LThisIdx := ResolveGroovePatternIndex(AGP);
+    if (LThisIdx < 0) or (LThisIdx >= MaximumLearnedDrumPatterns) then
+    begin
+      if ANonFillOnly then Exit(Copy(LNonFillGrooves))
+      else Exit(Copy(LAllowedGrooves));
+    end;
+    LThisMass := 0.0;
+    LFillMass := 0.0;
+    for Other := pgkCore0 to pgkFill7 do
+    begin
+      if not HasTex(LAllowedGrooves, CGroovePatternTokens[Other]) then Continue;
+      LOtherIdx := ResolveGroovePatternIndex(Other);
+      if (LOtherIdx < 0) or (LOtherIdx >= MaximumLearnedDrumPatterns) then Continue;
+      if AOutgoing then
+      begin
+        LThisMass := LThisMass + ALearned.GrooveTrans[LThisIdx, LOtherIdx];
+        if Other in [pgkFill0..pgkFill7] then
+          LFillMass := LFillMass + ALearned.GrooveTrans[LThisIdx, LOtherIdx];
+      end
+      else
+      begin
+        LThisMass := LThisMass + ALearned.GrooveTrans[LOtherIdx, LThisIdx];
+        if Other in [pgkFill0..pgkFill7] then
+          LFillMass := LFillMass + ALearned.GrooveTrans[LOtherIdx, LThisIdx];
+      end;
+    end;
+    for Other := Low(TProductionGroovePatternKind) to High(TProductionGroovePatternKind) do
+    begin
+      if not HasTex(LAllowedGrooves, CGroovePatternTokens[Other]) then Continue;
+      LIsFillTarget := Other in [pgkFill0..pgkFill7];
+      if ANonFillOnly and LIsFillTarget then Continue;
+      if (Other = pgkSparse) or (Other = pgkAuto) then
+      begin
+        AddTex(Result, CGroovePatternTokens[Other]);
+        Continue;
+      end;
+      LOtherIdx := ResolveGroovePatternIndex(Other);
+      if (LOtherIdx < 0) or (LOtherIdx >= MaximumLearnedDrumPatterns) then Continue;
+      if LThisMass <= 1e-6 then
+      begin
+        { Unobserved side: connect cleanly without overriding observed support on Other }
+        LOtherMass := 0.0;
+        for R := 0 to MaximumLearnedDrumPatterns - 1 do
+          if AOutgoing then
+            LOtherMass := LOtherMass + ALearned.GrooveTrans[R, LOtherIdx]
+          else
+            LOtherMass := LOtherMass + ALearned.GrooveTrans[LOtherIdx, R];
+        if (LOtherMass <= 1e-6) or (Other = AGP) then
+          AddTex(Result, CGroovePatternTokens[Other]);
+      end
+      else if AOutgoing then
+      begin
+        if (ALearned.GrooveTrans[LThisIdx, LOtherIdx] > 1e-6) or
+           (LIsFillTarget and (LFillMass <= 1e-6) and (AGP in [pgkCore0..pgkCore7])) then
+          AddTex(Result, CGroovePatternTokens[Other]);
+      end
+      else
+      begin
+        if (ALearned.GrooveTrans[LOtherIdx, LThisIdx] > 1e-6) or
+           (LIsFillTarget and (LFillMass <= 1e-6) and (AGP in [pgkCore0..pgkCore7])) then
+          AddTex(Result, CGroovePatternTokens[Other]);
+      end;
+    end;
+    if Length(Result) = 0 then
+    begin
+      if LThisMass <= 1e-6 then
+      begin
+        if ANonFillOnly then Result := Copy(LNonFillGrooves)
+        else Result := Copy(LAllowedGrooves);
+      end
+      else
+        AddTex(Result, CGroovePatternTokens[AGP]);
+    end;
+    C := Length(Result);
+    if C = 0 then
+      Result := Copy(LAllowedGrooves);
+  end;
+
+  function BuildGraph(const ARunSeed: TGraphSeed; const AForceMilestones, AForceCorpusForm, ARelaxRules, ARelaxGroove: Boolean): TGraph;
   var
     G: TGraph;
     Idx, K: Integer;
@@ -2387,7 +2537,11 @@ var
     LDropLen, LPeakLen, LSeedShift, LSecSlot, LTargetTexIdx: Integer;
     LPinnedBigFills, LPinnedLightFills: Integer;
     LAllowResolveAnywhere, LIsTurnaround4, LIsTurnaround8, LAdjPinnedFill, LHasFillPinConflict: Boolean;
-    LForcedPair: Boolean;
+    LForcedPair, LUseWeightedPairs: Boolean;
+    LPrevGP, LCurGP, LNextGP: TProductionGroovePatternKind;
+    LPIdx, LCIdx, LPairW: Integer;
+    LOutMass, LInMass, LFillOutMass: array[TProductionGroovePatternKind] of Double;
+    LPairGrooves, LAllPlusPairs, LEastAllow, LWestAllow, LPinSet: TGraphValues;
 
     function PinnedFill(const X: Integer): Boolean;
     begin
@@ -2515,8 +2669,15 @@ var
               if HasTex(LCorpusArcs, 'arc_drop') then
                 G.SetAllowedValues(Idx, 0, 0, ['arc_drop', 'arc_pulse']);
             pskOutro:
-              if (Idx >= LBars - 2) and HasTex(LCorpusArcs, 'arc_resolve') then
-                G.SetAllowedValues(Idx, 0, 0, ['arc_resolve', 'arc_pulse']);
+              if (Idx >= LBars - 2) then
+              begin
+                if HasTex(LCorpusArcs, 'arc_resolve') then
+                  G.SetAllowedValues(Idx, 0, 0, ['arc_resolve', 'arc_pulse'])
+                else if HasTex(LCorpusArcs, 'arc_drop') and HasTex(LCorpusArcs, 'arc_pulse') then
+                  G.SetAllowedValues(Idx, 0, 0, ['arc_pulse', 'arc_drop'])
+                else if HasTex(LCorpusArcs, 'arc_pulse') then
+                  G.SetAllowedValues(Idx, 0, 0, ['arc_pulse']);
+              end;
           end;
         end;
       end;
@@ -2901,9 +3062,25 @@ var
         else
         begin
           LAdjPinnedFill := PinnedFill(Idx - 1) or PinnedFill(Idx + 1);
+          LIsSectionExit := (Idx + 1 < LBars) and
+            ((Idx div 4) <= High(LSectionBlocks)) and
+            (((Idx + 1) div 4) <= High(LSectionBlocks)) and
+            (LSectionBlocks[Idx div 4] <> LSectionBlocks[(Idx + 1) div 4]);
           LIsTurnaround8 := (not LAdjPinnedFill) and (LBars >= 8) and (((Idx + 1) mod 8) = 0) and (Idx < LBars - 1);
           LIsTurnaround4 := (not LAdjPinnedFill) and (LBars >= 4) and (((Idx + 1) mod 4) = 0) and (Idx < LBars - 1);
-          if LIsTurnaround8 then
+          if (Idx = LBars - 1) and ((Idx div 4) <= High(LSectionBlocks)) and
+             (LSectionBlocks[Idx div 4] = pskOutro) then
+          begin
+            { Final bar of a solved Outro settles cleanly instead of driving a new fill. }
+            LBarDrums := Copy(LNonFillDrums);
+            G.SetAllowedValues(Idx, 0, 0, LBarDrums);
+            SetLength(LCellW, 2);
+            LCellW[0] := MakeGraphValueWeight('drum_sparse', Max(20, LDrumW[dprSparse] * 5));
+            LCellW[1] := MakeGraphValueWeight('drum_pocket_a', Max(4, LDrumW[dprPocketA]));
+            G.SetCellValueWeights(Idx, 0, 0, LCellW);
+          end
+          else if LIsTurnaround8 or (LIsSectionExit and (not LAdjPinnedFill) and
+                  (LSectionBlocks[(Idx + 1) div 4] in [pskContrastB, pskThemeAVar])) then
           begin
             Inc(LUnpinnedTurn8);
             Inc(LUnpinnedTurn4);
@@ -2914,7 +3091,7 @@ var
             LCellW[2] := MakeGraphValueWeight('drum_drive', Max(4, LDrumW[dprDrive]));
             G.SetCellValueWeights(Idx, 0, 0, LCellW);
           end
-          else if LIsTurnaround4 then
+          else if LIsTurnaround4 or (LIsSectionExit and (not LAdjPinnedFill)) then
           begin
             Inc(LUnpinnedTurn4);
             G.SetAllowedValues(Idx, 0, 0, LAllDrums);
@@ -2971,7 +3148,10 @@ var
              ((ParseGroovePatternToken(LPinGroove[Idx]) in [pgkFill0..pgkFill7])) then
             LHasFillPinConflict := True;
 
-      if ARelaxRules then
+      LUseWeightedPairs := False;
+      LPairGrooves := nil;
+      LAllPlusPairs := nil;
+      if ARelaxGroove then
       begin
         for GP := Low(TProductionGroovePatternKind) to High(TProductionGroovePatternKind) do
         begin
@@ -2993,37 +3173,263 @@ var
       end
       else
       begin
-        G.AddValue('gp_auto', LGrooveW[pgkAuto])
-          .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LAllDrums)
-          .NewRule([gdEast, gdWest], LAllowedGrooves);
-
-        G.AddValue('gp_sparse', LGrooveW[pgkSparse])
-          .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0),
-            ['drum_sparse'])
-          .NewRule([gdEast, gdWest], LAllowedGrooves);
-
         if LFillPatCount > 0 then
           LCoreDrumReqs := ['drum_pocket_a', 'drum_pocket_b', 'drum_drive', 'drum_sparse']
         else
           LCoreDrumReqs := Copy(LAllDrums);
 
-        for GP := pgkCore0 to pgkCore7 do
-          G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
-            .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LCoreDrumReqs)
+        { When learned 2-bar groove transition probabilities are available, lift Pass 5
+          into conditional-weighted WFC transition states gp_tr:<prev>__<cur> so exact
+          conditional ratios (e.g. 9:1 vs 1:9 at identical marginals) directly weight
+          the WFC collapse instead of collapsing transitions into a binary support mask. }
+        LUseWeightedPairs := False;
+        LPairGrooves := nil;
+        if LUseCorpus and ALearned.HasGrooveTrans then
+        begin
+          for GP := Low(TProductionGroovePatternKind) to High(TProductionGroovePatternKind) do
+          begin
+            LOutMass[GP] := 0.0;
+            LInMass[GP] := 0.0;
+            LFillOutMass[GP] := 0.0;
+          end;
+          for LPrevGP := pgkCore0 to pgkFill7 do
+          begin
+            if not HasTex(LAllowedGrooves, CGroovePatternTokens[LPrevGP]) then Continue;
+            LPIdx := ResolveGroovePatternIndex(LPrevGP);
+            if (LPIdx < 0) or (LPIdx >= MaximumLearnedDrumPatterns) then Continue;
+            for LCurGP := pgkCore0 to pgkFill7 do
+            begin
+              if not HasTex(LAllowedGrooves, CGroovePatternTokens[LCurGP]) then Continue;
+              if (LPrevGP in [pgkFill0..pgkFill7]) and (LCurGP in [pgkFill0..pgkFill7]) then Continue;
+              LCIdx := ResolveGroovePatternIndex(LCurGP);
+              if (LCIdx < 0) or (LCIdx >= MaximumLearnedDrumPatterns) then Continue;
+              if ALearned.GrooveTrans[LPIdx, LCIdx] > 1e-6 then
+              begin
+                LOutMass[LPrevGP] := LOutMass[LPrevGP] + ALearned.GrooveTrans[LPIdx, LCIdx];
+                LInMass[LCurGP] := LInMass[LCurGP] + ALearned.GrooveTrans[LPIdx, LCIdx];
+                if LCurGP in [pgkFill0..pgkFill7] then
+                  LFillOutMass[LPrevGP] := LFillOutMass[LPrevGP] + ALearned.GrooveTrans[LPIdx, LCIdx];
+                AddTex(LPairGrooves, GroovePairToken(LPrevGP, LCurGP));
+              end;
+            end;
+          end;
+          LUseWeightedPairs := Length(LPairGrooves) > 0;
+        end;
+
+        if LUseWeightedPairs then
+        begin
+          LAllPlusPairs := Copy(LAllowedGrooves);
+          for Idx := 0 to High(LPairGrooves) do AddTex(LAllPlusPairs, LPairGrooves[Idx]);
+
+          if HasTex(LAllowedGrooves, 'gp_auto') then
+            G.AddValue('gp_auto', LGrooveW[pgkAuto])
+              .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LAllDrums)
+              .NewRule([gdEast], LAllPlusPairs)
+              .NewRule([gdWest], LAllowedGrooves)
+          else
+            G.AddValue('gp_auto', LGrooveW[pgkAuto])
+              .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LAllDrums);
+
+          G.AddValue('gp_sparse', LGrooveW[pgkSparse])
+            .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), ['drum_sparse'])
+            .NewRule([gdEast], LAllPlusPairs)
+            .NewRule([gdWest], LAllowedGrooves);
+
+          { Register base tokens (used at Bar 0 and after sparse/auto/unobserved predecessors) }
+          for GP := pgkCore0 to pgkFill7 do
+          begin
+            if HasTex(LAllowedGrooves, CGroovePatternTokens[GP]) then
+            begin
+              LEastAllow := nil;
+              LWestAllow := nil;
+              if HasTex(LAllowedGrooves, 'gp_sparse') then
+              begin
+                AddTex(LEastAllow, 'gp_sparse');
+                AddTex(LWestAllow, 'gp_sparse');
+              end;
+              if HasTex(LAllowedGrooves, 'gp_auto') then
+              begin
+                AddTex(LEastAllow, 'gp_auto');
+                AddTex(LWestAllow, 'gp_auto');
+              end;
+              { Base token GP can follow unobserved-outgoing patterns or (for fills with no observed fill transitions) core patterns }
+              for LPrevGP := pgkCore0 to pgkFill7 do
+              begin
+                if not HasTex(LAllowedGrooves, CGroovePatternTokens[LPrevGP]) then Continue;
+                if (GP in [pgkFill0..pgkFill7]) and (LPrevGP in [pgkFill0..pgkFill7]) then Continue;
+                if (LOutMass[LPrevGP] <= 1e-6) and ((LInMass[GP] <= 1e-6) or (LPrevGP = GP)) then
+                begin
+                  AddTex(LEastAllow, CGroovePatternTokens[LPrevGP]);
+                  for LNextGP := pgkCore0 to pgkFill7 do
+                    if HasTex(LPairGrooves, GroovePairToken(LNextGP, LPrevGP)) then
+                      AddTex(LEastAllow, GroovePairToken(LNextGP, LPrevGP));
+                end
+                else if (GP in [pgkFill0..pgkFill7]) and (LPrevGP in [pgkCore0..pgkCore7]) and
+                        (LFillOutMass[LPrevGP] <= 1e-6) then
+                begin
+                  AddTex(LEastAllow, CGroovePatternTokens[LPrevGP]);
+                  for LNextGP := pgkCore0 to pgkFill7 do
+                    if HasTex(LPairGrooves, GroovePairToken(LNextGP, LPrevGP)) then
+                      AddTex(LEastAllow, GroovePairToken(LNextGP, LPrevGP));
+                end;
+              end;
+              { Base token GP outgoing to X+1: conditional pair states gp_tr:GP__* }
+              for LNextGP := pgkCore0 to pgkFill7 do
+              begin
+                if not HasTex(LAllowedGrooves, CGroovePatternTokens[LNextGP]) then Continue;
+                if (GP in [pgkFill0..pgkFill7]) and (LNextGP in [pgkFill0..pgkFill7]) then Continue;
+                if HasTex(LPairGrooves, GroovePairToken(GP, LNextGP)) then
+                  AddTex(LWestAllow, GroovePairToken(GP, LNextGP))
+                else if (LOutMass[GP] <= 1e-6) and ((LInMass[LNextGP] <= 1e-6) or (LNextGP = GP)) then
+                  AddTex(LWestAllow, CGroovePatternTokens[LNextGP])
+                else if (GP in [pgkCore0..pgkCore7]) and (LNextGP in [pgkFill0..pgkFill7]) and
+                        (LFillOutMass[GP] <= 1e-6) then
+                  AddTex(LWestAllow, CGroovePatternTokens[LNextGP]);
+              end;
+              if Length(LEastAllow) = 0 then AddTex(LEastAllow, 'gp_sparse');
+              if Length(LWestAllow) = 0 then AddTex(LWestAllow, CGroovePatternTokens[GP]);
+              if GP in [pgkCore0..pgkCore7] then
+                G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+                  .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LCoreDrumReqs)
+                  .NewRule([gdWest], LWestAllow)
+                  .NewRule([gdEast], LEastAllow)
+              else
+                G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+                  .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), ['drum_fill_light', 'drum_fill_big'])
+                  .NewRule([gdWest], LWestAllow)
+                  .NewRule([gdEast], LEastAllow);
+            end
+            else
+            begin
+              if GP in [pgkCore0..pgkCore7] then
+                G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+                  .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LCoreDrumReqs)
+              else
+                G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+                  .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), ['drum_fill_light', 'drum_fill_big']);
+            end;
+          end;
+
+          { Register conditional transition pair states gp_tr:<prev>__<cur> with exact WFC weights }
+          for LPrevGP := pgkCore0 to pgkFill7 do
+          begin
+            if not HasTex(LAllowedGrooves, CGroovePatternTokens[LPrevGP]) then Continue;
+            LPIdx := ResolveGroovePatternIndex(LPrevGP);
+            if (LPIdx < 0) or (LPIdx >= MaximumLearnedDrumPatterns) or (LOutMass[LPrevGP] <= 1e-6) then Continue;
+            for LCurGP := pgkCore0 to pgkFill7 do
+            begin
+              if not HasTex(LPairGrooves, GroovePairToken(LPrevGP, LCurGP)) then Continue;
+              LCIdx := ResolveGroovePatternIndex(LCurGP);
+              LPairW := Max(1, Round((ALearned.GrooveTrans[LPIdx, LCIdx] / LOutMass[LPrevGP]) * 100.0));
+              { gdEast (prev bar X-1) MUST end in LPrevGP }
+              LEastAllow := [CGroovePatternTokens[LPrevGP]];
+              for LNextGP := pgkCore0 to pgkFill7 do
+                if HasTex(LPairGrooves, GroovePairToken(LNextGP, LPrevGP)) then
+                  AddTex(LEastAllow, GroovePairToken(LNextGP, LPrevGP));
+              { gdWest (next bar X+1) MUST transition out of LCurGP }
+              LWestAllow := nil;
+              if HasTex(LAllowedGrooves, 'gp_sparse') then AddTex(LWestAllow, 'gp_sparse');
+              if HasTex(LAllowedGrooves, 'gp_auto') then AddTex(LWestAllow, 'gp_auto');
+              for LNextGP := pgkCore0 to pgkFill7 do
+              begin
+                if not HasTex(LAllowedGrooves, CGroovePatternTokens[LNextGP]) then Continue;
+                if (LCurGP in [pgkFill0..pgkFill7]) and (LNextGP in [pgkFill0..pgkFill7]) then Continue;
+                if HasTex(LPairGrooves, GroovePairToken(LCurGP, LNextGP)) then
+                  AddTex(LWestAllow, GroovePairToken(LCurGP, LNextGP))
+                else if (LOutMass[LCurGP] <= 1e-6) and ((LInMass[LNextGP] <= 1e-6) or (LNextGP = LCurGP)) then
+                  AddTex(LWestAllow, CGroovePatternTokens[LNextGP])
+                else if (LCurGP in [pgkCore0..pgkCore7]) and (LNextGP in [pgkFill0..pgkFill7]) and
+                        (LFillOutMass[LCurGP] <= 1e-6) then
+                  AddTex(LWestAllow, CGroovePatternTokens[LNextGP]);
+              end;
+              if Length(LWestAllow) = 0 then AddTex(LWestAllow, CGroovePatternTokens[LCurGP]);
+              if LCurGP in [pgkCore0..pgkCore7] then
+                G.AddValue(GroovePairToken(LPrevGP, LCurGP), LPairW)
+                  .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LCoreDrumReqs)
+                  .NewRule([gdWest], LWestAllow)
+                  .NewRule([gdEast], LEastAllow)
+              else
+                G.AddValue(GroovePairToken(LPrevGP, LCurGP), LPairW)
+                  .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), ['drum_fill_light', 'drum_fill_big'])
+                  .NewRule([gdWest], LWestAllow)
+                  .NewRule([gdEast], LEastAllow);
+            end;
+          end;
+        end
+        else
+        begin
+          if HasTex(LAllowedGrooves, 'gp_auto') then
+            G.AddValue('gp_auto', LGrooveW[pgkAuto])
+              .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LAllDrums)
+              .NewRule([gdEast, gdWest], LAllowedGrooves)
+          else
+            G.AddValue('gp_auto', LGrooveW[pgkAuto])
+              .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LAllDrums);
+
+          G.AddValue('gp_sparse', LGrooveW[pgkSparse])
+            .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0),
+              ['drum_sparse'])
             .NewRule([gdEast, gdWest], LAllowedGrooves);
 
-        for GP := pgkFill0 to pgkFill7 do
-          G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
-            .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0),
-              ['drum_fill_light', 'drum_fill_big'])
-            .NewRule([gdWest], LNonFillGrooves)
-            .NewRule([gdEast], LNonFillGrooves);
+          for GP := pgkCore0 to pgkCore7 do
+            if HasTex(LAllowedGrooves, CGroovePatternTokens[GP]) then
+            begin
+              if LUseCorpus and ALearned.HasGrooveTrans then
+                G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+                  .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LCoreDrumReqs)
+                  .NewRule([gdWest], LearnedGrooveNeighbors(GP, True, False))
+                  .NewRule([gdEast], LearnedGrooveNeighbors(GP, False, False))
+              else
+                G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+                  .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LCoreDrumReqs)
+                  .NewRule([gdEast, gdWest], LAllowedGrooves);
+            end
+            else
+              G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+                .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0), LCoreDrumReqs);
+
+          for GP := pgkFill0 to pgkFill7 do
+            if HasTex(LAllowedGrooves, CGroovePatternTokens[GP]) then
+            begin
+              if LUseCorpus and ALearned.HasGrooveTrans then
+                G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+                  .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0),
+                    ['drum_fill_light', 'drum_fill_big'])
+                  .NewRule([gdWest], LearnedGrooveNeighbors(GP, True, True))
+                  .NewRule([gdEast], LearnedGrooveNeighbors(GP, False, True))
+              else
+                G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+                  .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0),
+                    ['drum_fill_light', 'drum_fill_big'])
+                  .NewRule([gdWest], LNonFillGrooves)
+                  .NewRule([gdEast], LNonFillGrooves);
+            end
+            else
+              G.AddValue(CGroovePatternTokens[GP], LGrooveW[GP])
+                .RequireFromPassAt('drum_phrase', MakeGraphOffset(0, 0, 0),
+                  ['drum_fill_light', 'drum_fill_big']);
+        end;
       end;
 
       for Idx := 0 to LBars - 1 do
       begin
         if LPinGroove[Idx] <> '' then
-          G.SetAllowedValues(Idx, 0, 0, [LPinGroove[Idx]])
+        begin
+          if LUseWeightedPairs and (Idx > 0) and
+             (ParseGroovePatternToken(LPinGroove[Idx]) in [pgkCore0..pgkFill7]) then
+          begin
+            LCurGP := ParseGroovePatternToken(LPinGroove[Idx]);
+            LPinSet := [LPinGroove[Idx]];
+            for LPrevGP := pgkCore0 to pgkFill7 do
+              if HasTex(LPairGrooves, GroovePairToken(LPrevGP, LCurGP)) then
+                AddTex(LPinSet, GroovePairToken(LPrevGP, LCurGP));
+            G.SetAllowedValues(Idx, 0, 0, LPinSet);
+          end
+          else
+            G.SetAllowedValues(Idx, 0, 0, [LPinGroove[Idx]]);
+        end
+        else if LUseWeightedPairs and (Idx > 0) then
+          G.SetAllowedValues(Idx, 0, 0, LAllPlusPairs)
         else
           G.SetAllowedValues(Idx, 0, 0, LAllowedGrooves);
       end;
@@ -3180,7 +3586,10 @@ begin
   SetLength(LPinDrum, LBars);
   SetLength(LPinGroove, LBars);
   SetLength(LPinVoic, LBars);
+  SetLength(LPinSection, Max(1, (LBars + 3) div 4));
   SetLength(LIsPinned, LBars);
+  for X := 0 to High(LPinSection) do
+    LPinSection[X] := '';
   for X := 0 to LBars - 1 do
   begin
     LPinArc[X] := '';
@@ -3234,6 +3643,12 @@ begin
     if (APins[I].VoicingToken <> '') and TryParseProductionVoicingToken(APins[I].VoicingToken, LVoicTmp) then
     begin
       LPinVoic[X] := CVoicingTokens[LVoicTmp];
+      LIsPinned[X] := True;
+    end;
+    if (APins[I].SectionToken <> '') and TryParseProductionSectionToken(APins[I].SectionToken, LSecTmp) then
+    begin
+      if (X div 4) <= High(LPinSection) then
+        LPinSection[X div 4] := CSectionTokens[LSecTmp];
       LIsPinned[X] := True;
     end;
   end;
@@ -3842,7 +4257,10 @@ begin
     end;
     LVoicW[pvrShellSeventh] := 2 + Round(LCleanSpace * (19.0 * (0.45 + 0.55 * (1.0 - Clamp01(AProfile.Brightness01))) +
       Clamp01(ALearned.ChordExtensionRatio01) * 26.0));
-    LVoicW[pvrArpRipple] := 1 + Round(LCleanSpace * (Clamp01(AProfile.Pluckiness01) * 16.0 + Clamp01(AProfile.SubBeatDrive01) * 8.0));
+    LVoicW[pvrArpRipple] := 1 + Round(LCleanSpace *
+      (Clamp01(AProfile.Pluckiness01) * 16.0 +
+       Clamp01(AProfile.SubBeatDrive01) * 8.0 *
+       (1.0 - Clamp01((AProfile.AttackSoftness01 - 0.62) / 0.25))));
     LVoicW[pvrPedalDrone] := 3 + Round(LSpace * 14.0 + Clamp01(AProfile.GuitarFuzz01) * 12.0);
     if (AProfile.RhythmicRest01 >= 0.34) and (AProfile.Syncopation01 >= 0.45) then
       LVoicW[pvrOffbeatStab] := 2 + Round(Clamp01(AProfile.Syncopation01) * 14.0 + Clamp01(AProfile.RhythmicRest01) * 14.0)
@@ -3864,56 +4282,95 @@ begin
   LOpts.MaxBacktracks := 2048;
 
   { Layer 1: Solve coarse Macro Section / Form WFC Graph (4-bar phrase blocks)
-    ABOVE Layer 2 so multi-minute tracks maintain recurring Theme A / Contrast B /
-    Break / Outro form instead of drifting bar-by-bar! }
+    ABOVE Layer 2 so complete songs maintain explicit Opening -> Theme A ->
+    Contrast B / Break -> Theme A Return -> Outro form with correct vendor/wfc
+    directionality (gdWest = next block X+1, gdEast = previous block X-1). }
   LSectionCount := Max(1, (LBars + 3) div 4);
   SetLength(LSectionBlocks, LSectionCount);
   for X := 0 to LSectionCount - 1 do
     LSectionBlocks[X] := pskThemeA;
   if LSectionCount >= 2 then
   begin
-    LGraph := TGraph.Create;
-    try
-      LGraph.Seed := ASeed xor $51EC0001;
-      LGraph.Reshape(LSectionCount, 1, 1);
-      LGraph.SetWrapAxes(False, False, False);
-      LGraph.CurrentPass := 'macro_section';
-      LGraph.PassMode := gpmOverlay;
-      LGraph.AddValue('sec_intro', 8)
-        .NewRule([gdEast], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b'])
-        .NewRule([gdWest], ['sec_intro']);
-      LGraph.AddValue('sec_theme_a', 28)
-        .NewRule([gdEast], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break', 'sec_outro'])
-        .NewRule([gdWest], ['sec_intro', 'sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break']);
-      LGraph.AddValue('sec_theme_a_var', 20)
-        .NewRule([gdEast], ['sec_contrast_b', 'sec_break', 'sec_theme_a', 'sec_outro'])
-        .NewRule([gdWest], ['sec_intro', 'sec_theme_a', 'sec_contrast_b', 'sec_break']);
-      LGraph.AddValue('sec_contrast_b', 24)
-        .NewRule([gdEast], ['sec_contrast_b', 'sec_theme_a', 'sec_theme_a_var', 'sec_break', 'sec_outro'])
-        .NewRule([gdWest], ['sec_intro', 'sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break']);
-      LGraph.AddValue('sec_break', IfThen(LSectionCount >= 5, 10, 4))
-        .NewRule([gdEast], ['sec_contrast_b', 'sec_theme_a', 'sec_theme_a_var', 'sec_outro'])
-        .NewRule([gdWest], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b']);
-      LGraph.AddValue('sec_outro', 8)
-        .NewRule([gdEast], ['sec_outro'])
-        .NewRule([gdWest], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break', 'sec_outro']);
+    LSecSolveOk := False;
+    for LAttempt := 0 to 1 do
+    begin
+      LGraph := TGraph.Create;
+      try
+        LGraph.Seed := ASeed xor Cardinal($51EC0001 + LAttempt * 97);
+        LGraph.Reshape(LSectionCount, 1, 1);
+        LGraph.SetWrapAxes(False, False, False);
+        LGraph.CurrentPass := 'macro_section';
+        LGraph.PassMode := gpmOverlay;
+        { vendor/wfc 1D semantics: gdWest = allowed NEXT block, gdEast = allowed PREV block }
+        LGraph.AddValue('sec_intro', IfThen(LSectionCount >= 4, 18, 8))
+          .NewRule([gdWest], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b'])
+          .NewRule([gdEast], ['sec_intro']);
+        LGraph.AddValue('sec_theme_a', 26)
+          .NewRule([gdWest], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break', 'sec_outro'])
+          .NewRule([gdEast], ['sec_intro', 'sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break']);
+        LGraph.AddValue('sec_theme_a_var', 22)
+          .NewRule([gdWest], ['sec_contrast_b', 'sec_break', 'sec_theme_a', 'sec_outro'])
+          .NewRule([gdEast], ['sec_intro', 'sec_theme_a', 'sec_contrast_b', 'sec_break']);
+        LGraph.AddValue('sec_contrast_b', 24)
+          .NewRule([gdWest], ['sec_contrast_b', 'sec_theme_a', 'sec_theme_a_var', 'sec_break', 'sec_outro'])
+          .NewRule([gdEast], ['sec_intro', 'sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break']);
+        LGraph.AddValue('sec_break', IfThen(LSectionCount >= 5, 12, 5))
+          .NewRule([gdWest], ['sec_contrast_b', 'sec_theme_a', 'sec_theme_a_var', 'sec_outro'])
+          .NewRule([gdEast], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b']);
+        LGraph.AddValue('sec_outro', 16)
+          .NewRule([gdWest], ['sec_outro'])
+          .NewRule([gdEast], ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break', 'sec_outro']);
 
-      if LSectionCount >= 4 then
-      begin
-        LGraph.SetAllowedValues(0, 0, 0, ['sec_intro', 'sec_theme_a']);
-        LGraph.SetAllowedValues(1, 0, 0, ['sec_theme_a']);
-        LGraph.SetAllowedValues(LSectionCount - 1, 0, 0, ['sec_outro', 'sec_theme_a_var']);
-        if LSectionCount >= 6 then
-          LGraph.SetAllowedValues(LSectionCount div 2, 0, 0, ['sec_contrast_b', 'sec_break']);
-      end;
-      if LGraph.TrySolve(LOpts, LReport) then
-      begin
+        if (LAttempt = 0) and (LSectionCount >= 4) then
+        begin
+          { Keep interior blocks free of premature sec_outro }
+          for X := 1 to LSectionCount - 2 do
+            LGraph.SetAllowedValues(X, 0, 0,
+              ['sec_theme_a', 'sec_theme_a_var', 'sec_contrast_b', 'sec_break']);
+          LGraph.SetAllowedValues(0, 0, 0, ['sec_intro', 'sec_theme_a']);
+          LGraph.SetAllowedValues(1, 0, 0, ['sec_theme_a']);
+          if LSectionCount = 4 then
+            LGraph.SetAllowedValues(2, 0, 0, ['sec_contrast_b', 'sec_theme_a_var', 'sec_break'])
+          else
+          begin
+            LGraph.SetAllowedValues(LSectionCount div 2, 0, 0, ['sec_contrast_b', 'sec_break']);
+            LGraph.SetAllowedValues(LSectionCount - 2, 0, 0, ['sec_theme_a_var', 'sec_theme_a']);
+          end;
+          LGraph.SetAllowedValues(LSectionCount - 1, 0, 0, ['sec_outro']);
+        end
+        else if (LAttempt = 0) and (LSectionCount = 2) then
+        begin
+          { Short 8-bar excerpts hold a direct two-part Theme A statement/variation
+            rather than spending half the excerpt in an intro or outro unless pinned. }
+          LGraph.SetAllowedValues(0, 0, 0, ['sec_theme_a']);
+          LGraph.SetAllowedValues(1, 0, 0, ['sec_theme_a', 'sec_theme_a_var']);
+        end
+        else if (LAttempt = 0) and (LSectionCount = 3) then
+        begin
+          LGraph.SetAllowedValues(0, 0, 0, ['sec_intro', 'sec_theme_a']);
+          LGraph.SetAllowedValues(2, 0, 0, ['sec_outro', 'sec_theme_a_var', 'sec_contrast_b']);
+        end;
+
+        { Explicit operator/evolution section pins override default milestones }
         for X := 0 to LSectionCount - 1 do
-          TryParseProductionSectionToken(LGraph.PassGraph[0].Entry[X, 0, 0].Value, LSectionBlocks[X]);
+          if (X <= High(LPinSection)) and (LPinSection[X] <> '') then
+            LGraph.SetAllowedValues(X, 0, 0, [LPinSection[X]]);
+
+        if LGraph.TrySolve(LOpts, LReport) then
+        begin
+          for X := 0 to LSectionCount - 1 do
+            TryParseProductionSectionToken(LGraph.PassGraph[0].Entry[X, 0, 0].Value, LSectionBlocks[X]);
+          LSecSolveOk := True;
+          Break;
+        end;
+      finally
+        LGraph.Free;
       end;
-    finally
-      LGraph.Free;
     end;
+    if not LSecSolveOk then
+      for X := 0 to LSectionCount - 1 do
+        if (X <= High(LPinSection)) and (LPinSection[X] <> '') then
+          TryParseProductionSectionToken(LPinSection[X], LSectionBlocks[X]);
   end;
 
   LSolved := False;
@@ -3934,7 +4391,8 @@ begin
       {$ENDIF}
       (LAttempt < 3) and (not LHasNonSeamPins) and (not LUseCorpus),
       (LAttempt < 3) and (not LHasNonSeamPins) and LUseCorpus,
-      LAttempt >= 4);
+      LAttempt >= 4,
+      (LAttempt >= 6) or ((LAttempt >= 4) and (not (LUseCorpus and ALearned.HasGrooveTrans))));
     try
       if LGraph.TrySolve(LOpts, LReport) then
       begin
@@ -3952,7 +4410,7 @@ begin
           LPass2[X] := LGraph.PassGraph[2].Entry[X, 0, 0].Value;
           LPass3[X] := LGraph.PassGraph[3].Entry[X, 0, 0].Value;
           LPass4[X] := LGraph.PassGraph[4].Entry[X, 0, 0].Value;
-          LPass5[X] := LGraph.PassGraph[5].Entry[X, 0, 0].Value;
+          LPass5[X] := DecodeGrooveTransitionToken(LGraph.PassGraph[5].Entry[X, 0, 0].Value);
           LPass6[X] := LGraph.PassGraph[6].Entry[X, 0, 0].Value;
         end;
         LSolved := True;
@@ -3993,6 +4451,8 @@ begin
   Result.GroovePatternSummary := '';
   Result.CorePatternCount := LCorePatCount;
   Result.FillPatternCount := LFillPatCount;
+  Result.UsedGrooveTransitions := LSolved and LUseCorpus and ALearned.HasGrooveTrans and (LAttempt < 6);
+  Result.GrooveTransRelaxed := LSolved and LUseCorpus and ALearned.HasGrooveTrans and (LAttempt >= 6);
   Result.VoicingSummary := '';
   Result.MinTempoScale := 1.0;
   Result.MaxTempoScale := 1.0;
@@ -4915,6 +5375,186 @@ begin
     as operator locks would disable the selected groove in Graph 4. }
   for B := 0 to High(Result.Bars) do
     if not LHasOp[B] then Result.Bars[B].Pinned := False;
+end;
+
+function IsProductionEndingBar(const APlan: TProductionPlan;
+  const ABarIndex: Integer): Boolean;
+begin
+  Result := APlan.Enabled and APlan.Solved and (Length(APlan.Bars) >= 8) and
+    (ABarIndex = High(APlan.Bars)) and (APlan.Bars[ABarIndex].Section = pskOutro);
+end;
+
+function IsProductionSectionTransitionBar(const APlan: TProductionPlan;
+  const ABarIndex: Integer): Boolean;
+begin
+  Result := APlan.Enabled and APlan.Solved and (ABarIndex >= 0) and
+    (ABarIndex + 1 <= High(APlan.Bars)) and
+    (APlan.Bars[ABarIndex].Section <> APlan.Bars[ABarIndex + 1].Section);
+end;
+
+function ProductionSectionLabelName(const ASec: TProductionSectionKind): String;
+begin
+  case ASec of
+    pskIntro:     Result := 'intro';
+    pskThemeA:    Result := 'theme_a';
+    pskThemeAVar: Result := 'theme_a_var';
+    pskContrastB: Result := 'contrast_b';
+    pskBreak:     Result := 'break';
+    pskOutro:     Result := 'outro';
+  else
+    Result := 'theme_a';
+  end;
+end;
+
+function ArcTokenTension01(const AToken: String): Double;
+var
+  LT: String;
+begin
+  LT := LowerCase(Trim(AToken));
+  if Pos('arc_', LT) = 1 then Delete(LT, 1, 4);
+  if (LT = 'peak') or (LT = 'climax') then Result := 0.95
+  else if (LT = 'lift') or (LT = 'build') then Result := 0.72
+  else if (LT = 'pulse') or (LT = 'steady') then Result := 0.50
+  else if (LT = 'intro') then Result := 0.35
+  else if (LT = 'settle') or (LT = 'outro') then Result := 0.25
+  else if (LT = 'drop') or (LT = 'break') then Result := 0.18
+  else Result := 0.50;
+end;
+
+function BuildCompositionSections(const APlan: TProductionPlan;
+  const ABarStartFrames: TProductionBarFrames;
+  const AMusicFrames: Int64): TCompositionSections;
+var
+  LBars, I, J, LSecIdx, LSecBars: Integer;
+  LKind: TProductionSectionKind;
+  LSeenContrast: Boolean;
+  LRec: TCompositionSection;
+  LArcSum, LPrevArc, LArcShort: String;
+  LTensionSum: Double;
+  LStartF, LEndF: Int64;
+begin
+  Result := nil;
+  LBars := Length(APlan.Bars);
+  if (not APlan.Enabled) or (LBars <= 0) then Exit;
+
+  LSeenContrast := False;
+  LSecIdx := 0;
+  I := 0;
+  while I < LBars do
+  begin
+    LKind := APlan.Bars[I].Section;
+    J := I;
+    LArcSum := '';
+    LPrevArc := '';
+    LTensionSum := 0.0;
+    LSecBars := 0;
+    while (J < LBars) and (APlan.Bars[J].Section = LKind) do
+    begin
+      LArcShort := APlan.Bars[J].ArcToken;
+      LTensionSum := LTensionSum + ArcTokenTension01(LArcShort);
+      Inc(LSecBars);
+      if Pos('arc_', LArcShort) = 1 then Delete(LArcShort, 1, 4);
+      if (LArcShort <> '') and (LArcShort <> LPrevArc) then
+      begin
+        if LArcSum <> '' then LArcSum := LArcSum + ' -> ';
+        LArcSum := LArcSum + LArcShort;
+        LPrevArc := LArcShort;
+      end;
+      Inc(J);
+    end;
+    Dec(J);
+
+    LRec := Default(TCompositionSection);
+    LRec.Index := LSecIdx;
+    LRec.Kind := LKind;
+    LRec.Token := ProductionSectionToken(LKind);
+    LRec.LabelName := ProductionSectionLabelName(LKind);
+    LRec.SectionId := Format('sec-%d-%s', [LSecIdx, LRec.LabelName]);
+    LRec.StartBar := I;
+    LRec.EndBar := J;
+    LRec.MotifSlot := APlan.Bars[I].SectionMotifSlot;
+    LRec.ArcSummary := LArcSum;
+    if LSecBars > 0 then
+      LRec.Tension01 := Round((LTensionSum / (1.0 * LSecBars)) * 1000.0) / 1000.0
+    else
+      LRec.Tension01 := 0.5;
+
+    if (I < Length(ABarStartFrames)) and (ABarStartFrames[I] >= 0) then
+      LStartF := ABarStartFrames[I]
+    else if AMusicFrames > 0 then
+      LStartF := (Int64(I) * AMusicFrames) div LBars
+    else
+      LStartF := 0;
+
+    if J = LBars - 1 then
+      LEndF := AMusicFrames
+    else if (J + 1 < Length(ABarStartFrames)) and (ABarStartFrames[J + 1] > LStartF) then
+      LEndF := ABarStartFrames[J + 1]
+    else if AMusicFrames > 0 then
+      LEndF := (Int64(J + 1) * AMusicFrames) div LBars
+    else
+      LEndF := LStartF;
+    if (AMusicFrames > 0) and (LEndF > AMusicFrames) then LEndF := AMusicFrames;
+    if LEndF < LStartF then LEndF := LStartF;
+    LRec.StartFrame := LStartF;
+    LRec.EndFrame := LEndF;
+
+    LRec.HasHookReturn := LSeenContrast and (LKind in [pskThemeA, pskThemeAVar]);
+    LRec.PlannedEnding := (J = LBars - 1) and (LKind = pskOutro);
+    if LSecIdx = 0 then
+      LRec.TransitionKind := 'opening'
+    else if LRec.PlannedEnding then
+      LRec.TransitionKind := 'ending_cadence'
+    else if LKind = pskBreak then
+      LRec.TransitionKind := 'drop_into'
+    else if LRec.HasHookReturn then
+      LRec.TransitionKind := 'return_into'
+    else if (I > 0) and (APlan.Bars[I - 1].DrumPhrase in [dprFillLight, dprFillBig]) then
+      LRec.TransitionKind := 'fill_into'
+    else
+      LRec.TransitionKind := 'continue';
+
+    if LRec.PlannedEnding then
+      LRec.TransitionOut := 'planned_ending'
+    else if J = LBars - 1 then
+      LRec.TransitionOut := 'end'
+    else if APlan.Bars[J].DrumPhrase in [dprFillLight, dprFillBig] then
+      LRec.TransitionOut := 'fill_out'
+    else if APlan.Bars[J + 1].Section = pskBreak then
+      LRec.TransitionOut := 'drop_out'
+    else if APlan.Bars[J + 1].Section = pskOutro then
+      LRec.TransitionOut := 'settle_into_outro'
+    else if LSeenContrast and (APlan.Bars[J + 1].Section in [pskThemeA, pskThemeAVar]) then
+      LRec.TransitionOut := 'return_prepare'
+    else
+      LRec.TransitionOut := 'continue';
+
+    if LKind = pskIntro then
+      LRec.MotifDevelopment := 'opening'
+    else if LKind = pskOutro then
+      LRec.MotifDevelopment := 'settle'
+    else if LKind = pskBreak then
+      LRec.MotifDevelopment := 'break'
+    else if LKind = pskContrastB then
+      LRec.MotifDevelopment := 'contrast'
+    else if LRec.HasHookReturn then
+    begin
+      if LKind = pskThemeAVar then LRec.MotifDevelopment := 'return_varied'
+      else LRec.MotifDevelopment := 'return_literal';
+    end
+    else if LKind = pskThemeAVar then
+      LRec.MotifDevelopment := 'develop'
+    else
+      LRec.MotifDevelopment := 'introduce';
+
+    if LKind in [pskContrastB, pskBreak] then
+      LSeenContrast := True;
+
+    SetLength(Result, LSecIdx + 1);
+    Result[LSecIdx] := LRec;
+    Inc(LSecIdx);
+    I := J + 1;
+  end;
 end;
 
 end.

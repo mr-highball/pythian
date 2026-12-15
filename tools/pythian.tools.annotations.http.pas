@@ -79,6 +79,7 @@ uses
   pythian.tools.studio.jobs,
   pythian.tools.studio.xray,
   pythian.tools.studio.inpaint,
+  pythian.tools.studio.wfc.edit,
   pythian.tools.studio.collab,
   pythian.tools.studio.metrics,
   pythian.tools.studio.mastering,
@@ -1403,6 +1404,8 @@ var
   LRows: TJSONArray;
   LIndex: Integer;
   LClipReceipt: TJSONObject;
+  LWfcEval: TJSONObject;
+  LWfcJobReq: TJSONObject;
   LClipReader: TWaveFrameReader;
   LClip: TAudioClip;
   LClipBytes: TAudioBytes;
@@ -1752,6 +1755,8 @@ begin
     end
     else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/styles') then
       LReport := ListStudioStyles(ACatalogRoot)
+    else if (ARequest.Method = 'GET') and (ARequest.Path = '/api/studio/style-inspect') then
+      LReport := InspectStudioStyle(ACatalogRoot, QueryValue(ARequest.Query, 'id'))
     else if (ARequest.Method = 'POST') and (ARequest.Path = '/api/studio/style') then
     begin
       LBody := ParseBodyObject(ARequest.Body);
@@ -1871,6 +1876,55 @@ begin
     begin
       LReport := CompareStudioRevisions(ACatalogRoot,
         QueryValue(ARequest.Query, 'a'), QueryValue(ARequest.Query, 'b'));
+    end
+    else if (ARequest.Method = 'GET') and
+      (ARequest.Path = '/api/studio/wfc-graph') then
+    begin
+      LReport := InspectStudioWfcGraph(ACatalogRoot,
+        QueryValue(ARequest.Query, 'job'),
+        StrToIntDef(QueryValue(ARequest.Query, 'bar'), -1),
+        StrToIntDef(QueryValue(ARequest.Query, 'cell'), -1),
+        QueryValue(ARequest.Query, 'role'),
+        QueryValue(ARequest.Query, 'pass'));
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/wfc-evaluate') then
+    begin
+      LBody := ParseBodyObject(ARequest.Body);
+      LReport := EvaluateStudioWfcEdit(ACatalogRoot,
+        LBody.Get('job_id', LBody.Get('parent_job_id', '')), LBody);
+    end
+    else if (ARequest.Method = 'POST') and
+      (ARequest.Path = '/api/studio/wfc-edit') then
+    begin
+      Need(GStudioSupervisor <> nil, 'Studio worker is not installed. Stage the worker beside the service.');
+      LBody := ParseBodyObject(ARequest.Body);
+      LWfcEval := nil;
+      LWfcJobReq := nil;
+      try
+        LWfcJobReq := BuildStudioWfcEditJobRequest(ACatalogRoot,
+          LBody.Get('parent_job_id', LBody.Get('job_id', '')), LBody, LWfcEval);
+        if LWfcJobReq = nil then
+        begin
+          if LWfcEval = nil then
+            LWfcEval := TJSONObject.Create(['valid', False, 'has_hard_contradiction', True]);
+          LWfcEval.Add('last_valid_audition_preserved', True);
+          LJsonText := WriteNativeJSON(LWfcEval, CMaximumJsonResponseBytes);
+          SendResponse(ASocket, 422, 'application/json; charset=utf-8', LJsonText);
+          Exit;
+        end;
+        LReport := EnqueueStudioJob(ACatalogRoot, LWfcJobReq);
+        if LWfcEval <> nil then
+        begin
+          LReport.Add('evaluation', LWfcEval);
+          LWfcEval := nil;
+        end;
+        GJobsCacheJson := '';
+        GStudioSupervisor.Notify;
+      finally
+        LWfcJobReq.Free;
+        LWfcEval.Free;
+      end;
     end
     else if (ARequest.Method = 'GET') and
       (ARequest.Path = '/api/studio/audio-metrics') then
