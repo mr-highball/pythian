@@ -256,6 +256,14 @@ begin
       AError := 'Section "' + AScript.Directives[I].SectionId + '" has invalid bar range';
       Exit(False);
     end;
+    { A saved directive may already contain the resolved inclusive range. }
+    if ((AScript.Directives[I].StartBar <> -1) or (AScript.Directives[I].EndBar <> -1)) and
+       ((AScript.Directives[I].StartBar <> LStartB) or (AScript.Directives[I].EndBar <> LEndB)) then
+    begin
+      AError := 'Directive ' + IntToStr(I + 1) + ': bar range conflicts with section "' +
+        AScript.Directives[I].SectionId + '"';
+      Exit(False);
+    end;
     AScript.Directives[I].StartBar := LStartB;
     AScript.Directives[I].EndBar := LEndB;
   end;

@@ -11,7 +11,8 @@ unit pythian.tools.studio.notes;
 
 interface
 
-uses Classes, fpjson, pythian.progress, pythian.wfc.semantic.style;
+uses Classes, fpjson, pythian.progress, pythian.wfc.semantic.style,
+  pythian.tools.studio.inpaint;
 
 { native metadata/I/O adapter only. The caller has verified the parent
   plan and opened its exact journal through OpenStudioDecisionJournal. Primary
@@ -19,7 +20,8 @@ uses Classes, fpjson, pythian.progress, pythian.wfc.semantic.style;
   Borrows metadata/input; returns an owned receipt/report after full success. }
 function EditStudioRetainedNotes(const ACatalogRoot, AJobId: String;
   const AMeta, AEdit: TJSONObject; const ASource: TStream;
-  const AProgress: TWorkProgressCallback; const AStyle: TSemanticStyle = nil): TJSONObject;
+  const AProgress: TWorkProgressCallback; out ASpans: TStudioFrameSpans;
+  const AStyle: TSemanticStyle = nil): TJSONObject;
 
 implementation
 
@@ -185,7 +187,8 @@ end;
 
 function EditStudioRetainedNotes(const ACatalogRoot, AJobId: String;
   const AMeta, AEdit: TJSONObject; const ASource: TStream;
-  const AProgress: TWorkProgressCallback; const AStyle: TSemanticStyle): TJSONObject;
+  const AProgress: TWorkProgressCallback; out ASpans: TStudioFrameSpans;
+  const AStyle: TSemanticStyle): TJSONObject;
 var
   LModels: TStoredMusicalModels;
   LReader: TMusicDecisionReader;
@@ -246,6 +249,7 @@ var
   end;
 begin
   Result := nil;
+  ASpans := nil;
   LModels := nil;
   LReader := nil;
   LEditor := nil;
@@ -469,6 +473,7 @@ begin
       { Execute each elementary role-scoped WFC span sequentially so gap cells
         AND unarmed roles on adjacent/overlapping spans remain 100% untouched. }
       LPassSrc := ASource;
+      SetLength(ASpans, Length(LWfcEval.ResolvedSpans));
       for LSpanIdx := 0 to High(LWfcEval.ResolvedSpans) do
       begin
         LSpanStartF := LScanStartFrames[LWfcEval.ResolvedSpans[LSpanIdx].StartCell];
@@ -504,6 +509,12 @@ begin
           for I := 0 to High(LPassEdit.Parts) do LPassEdit.Parts[I] := LEdit.Parts[I];
         end;
 
+        { Playback uses exactly the worker's resolved scope, even for older
+          requests that carry only the union of all selected instruments. }
+        ASpans[LSpanIdx].StartFrame := LPassEdit.StartFrame;
+        ASpans[LSpanIdx].EndFrame := LPassEdit.EndFrame;
+        for I := 0 to Min(High(LPassEdit.Parts), High(ASpans[LSpanIdx].Parts)) do
+          ASpans[LSpanIdx].Parts[I] := LPassEdit.Parts[I];
         LReader := TMusicDecisionReader.Create(LPassSrc);
         LEditor := TInstrumentalPassageStream.Create(LModels.Config, LModels.Names,
           LModels.Drums, LModels.Context, LReader, LDeclaredCells, LPassEdit,

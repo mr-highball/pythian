@@ -26,8 +26,13 @@ type
   TStudioFrameSpan = record
     StartFrame: Int64;
     EndFrame: Int64;
+    Parts: TStudioInpaintPartFlags;
   end;
   TStudioFrameSpans = array of TStudioFrameSpan;
+
+{ A part index of -1 asks for the union, for building the shared frame grid. }
+function StudioSpanIntersects(const ASpans: TStudioFrameSpans; const AF0, AF1: Int64;
+  const APart: Integer): Boolean;
 
 { Counts non-destructive inpaint/revert revision depth from AParentJobId up to its
   root instrumental_generate / instrumental_style ancestor. }
@@ -173,6 +178,17 @@ begin
   SetLength(Result.Tones, Length(ASrc.Tones));
   for I := 0 to High(ASrc.Tones) do
     Result.Tones[I] := ASrc.Tones[I];
+end;
+
+function StudioSpanIntersects(const ASpans: TStudioFrameSpans; const AF0, AF1: Int64;
+  const APart: Integer): Boolean;
+var
+  S: Integer;
+begin
+  for S := 0 to High(ASpans) do
+    if (AF1 > ASpans[S].StartFrame) and (AF0 < ASpans[S].EndFrame) and
+       ((APart < 0) or ASpans[S].Parts[APart]) then Exit(True);
+  Result := False;
 end;
 
 function SameChordPart(const A, B: TChordVoice): Boolean;
@@ -666,19 +682,19 @@ var
   LF0, LF1, LMid: Int64;
   LCellChanged, LSameGrid, LPitchesTransferred: Boolean;
   LPartNew: TChordVoice;
+  LKeepSustain: array of Byte;
 
-  function FrameInEditSpans(const AF0, AF1: Int64): Boolean;
-  var
-    S: Integer;
+  function FrameInEditSpans(const AF0, AF1: Int64; const APart: Integer = -1): Boolean;
   begin
     if Length(AIncludedSpans) > 0 then
-    begin
-      for S := 0 to High(AIncludedSpans) do
-        if (AF1 > AIncludedSpans[S].StartFrame) and (AF0 < AIncludedSpans[S].EndFrame) then
-          Exit(True);
-      Exit(False);
-    end;
+      Exit(StudioSpanIntersects(AIncludedSpans, AF0, AF1, APart));
     Result := (AF1 > AStartFrame) and (AF0 < AEndFrame);
+  end;
+
+  function MayReplacePart(const AIndex, APart: Integer; const AF0, AF1: Int64): Boolean;
+  begin
+    Result := AParts[APart] and FrameInEditSpans(AF0, AF1, APart) and
+      ((Length(LKeepSustain) = 0) or ((LKeepSustain[AIndex] and (1 shl APart)) = 0));
   end;
 
   function AttackTraits(const AJ: TFlatJournalData; const AIndex, APart: Integer;
@@ -743,7 +759,7 @@ var
     begin
       if (Prior.Cells[N].StartFrame <> LOver.Cells[N].StartFrame) or
          (Prior.Cells[N].EndFrame <> LOver.Cells[N].EndFrame) then Exit;
-      if not FrameInEditSpans(LOver.Cells[N].StartFrame, LOver.Cells[N].EndFrame) then Continue;
+      if not FrameInEditSpans(LOver.Cells[N].StartFrame, LOver.Cells[N].EndFrame, 2) then Continue;
       if (Length(Prior.Cells[N].Parts) < 3) or (Length(LOver.Cells[N].Parts) < 3) then Exit;
       OldVoice := Prior.Cells[N].Parts[2];
       NewVoice := LOver.Cells[N].Parts[2];
@@ -781,6 +797,7 @@ var
       J := Hit;
       repeat
         if (LBase.Cells[J].StartFrame < AStartFrame) or (LBase.Cells[J].EndFrame > AEndFrame) or
+           not FrameInEditSpans(LBase.Cells[J].StartFrame, LBase.Cells[J].EndFrame, 2) or
            (Length(LBase.Cells[J].Parts[2].Tones) <> 1) or
            (LBase.Cells[J].Parts[2].Tones[0].Pitch <> OldVoice.Tones[0].Pitch) then Exit;
         Changes[J] := 1 + Candidate[2].Tones[0].Pitch;
@@ -875,6 +892,20 @@ begin
   Need(LBase.TotalFrames = LOver.TotalFrames, 'Spliced journals must share identical music_frames');
 
   LPartCount := Length(LBase.Cells[0].Parts);
+  { A hold beyond a part's right boundary depends on its original attack.
+    Preserve that note back to its attack. Otherwise journal validation would
+    have to turn the first untouched hold into a new attack. }
+  LKeepSustain := nil;
+  if (not ASpliceProviders) and (Length(AIncludedSpans) > 0) then
+  begin
+    SetLength(LKeepSustain, LBase.TotalCells);
+    for I := LBase.TotalCells - 2 downto 0 do
+      for P := 0 to Min(5, LPartCount - 1) do
+        if AParts[P] and (LBase.Cells[I + 1].Parts[P].Action = caHold) and
+          (((LKeepSustain[I + 1] and (1 shl P)) <> 0) or
+           not FrameInEditSpans(LBase.Cells[I + 1].StartFrame, LBase.Cells[I + 1].EndFrame, P)) then
+          LKeepSustain[I] := LKeepSustain[I] or Byte(1 shl P);
+  end;
   LSameGrid := (LBase.TotalCells = LOver.TotalCells);
   if LSameGrid then
     for I := 0 to LBase.TotalCells - 1 do
@@ -941,7 +972,7 @@ begin
       LCellChanged := False;
       for P := 0 to Min(5, LPartCount - 1) do
       begin
-        if not AParts[P] then Continue;
+        if not MayReplacePart(I, P, LOut.Cells[I].StartFrame, LOut.Cells[I].EndFrame) then Continue;
         if P <= High(LOver.Cells[I].Parts) then
         begin
           if not SameChordPart(LOut.Cells[I].Parts[P], LOver.Cells[I].Parts[P]) or
@@ -969,7 +1000,8 @@ begin
         for P := 0 to High(LOut.Providers) do
         begin
           LProvPart := ProviderPartIndex(LOut.Providers[P].Key, P, Length(LOut.Providers));
-          if ASpliceAllProviders or ((LProvPart >= 0) and (LProvPart <= 5) and AParts[LProvPart]) then
+          if ASpliceAllProviders or ((LProvPart >= 0) and (LProvPart <= 5) and AParts[LProvPart] and
+            FrameInEditSpans(LOut.Cells[I].StartFrame, LOut.Cells[I].EndFrame, LProvPart)) then
           begin
             if LOut.Providers[P].Tokens[I] <> LOver.Providers[P].Tokens[I] then
               LCellChanged := True;
@@ -1029,7 +1061,7 @@ begin
       LCellChanged := False;
       for P := 0 to LPartCount - 1 do
       begin
-        if (P <= 5) and AParts[P] and FrameInEditSpans(LF0, LF1) then
+        if (P <= 5) and MayReplacePart(LBi, P, LF0, LF1) then
         begin
           if AActualStartFrame < 0 then AActualStartFrame := LF0;
           AActualEndFrame := LF1;
@@ -1093,7 +1125,7 @@ begin
 
   if AGuardLead and not LPitchesTransferred then
     for I := 0 to LOut.TotalCells - 1 do
-      if (LOut.Cells[I].StartFrame >= AStartFrame) and (LOut.Cells[I].StartFrame < AEndFrame) then
+      if FrameInEditSpans(LOut.Cells[I].StartFrame, LOut.Cells[I].EndFrame, 2) then
         ApplyLeadHarmonicGuard(LOut.Cells[I].Parts);
   if (APreviousLogical <> nil) and (APerformanceReport <> nil) then
   begin

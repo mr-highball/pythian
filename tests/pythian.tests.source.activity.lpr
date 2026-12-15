@@ -931,6 +931,17 @@ begin
             LFoundUnres := True;
         Check((not LReplayed.Available) and LFoundUnres,
           'ReplayProposalFromProviderWindows rejects wrong-content filename collision when 64-hex SHA-256 mismatches');
+        LSrc0.Objects['audio'].Int64s['frames'] := LClipA.FrameCount - 1;
+        LWin0.Int64s['original_start_frame'] := 1;
+        LWin0.Int64s['end_frame'] := LClipA.FrameCount - 1;
+        LReplayed := ReplayProposalFromProviderWindows(LPlObj, LTmpWav, True);
+        Check(not LReplayed.Available, 'Different offsets cannot prove the identity of a parent WAV');
+        LSrc0.Add('clip_receipt', TJSONObject.Create([
+          'audio', LSrc0.Objects['audio'].Clone,
+          'recipe', TJSONObject.Create(['start_frame', Int64(1), 'end_frame', Int64(LClipA.FrameCount),
+            'sample_rate', LClipA.SampleRate, 'parent_frame_count', Int64(LClipA.FrameCount)])]));
+        LReplayed := ReplayProposalFromProviderWindows(LPlObj, LTmpWav, True);
+        Check(not LReplayed.Available, 'A valid clip range cannot override a wrong clip digest');
       finally
         LPlObj.Free;
       end;

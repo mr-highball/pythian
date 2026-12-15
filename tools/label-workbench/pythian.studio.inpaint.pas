@@ -4435,29 +4435,28 @@ begin
   LKey := WfcDraftKeyFor(AJobId, APlanSha);
   if LKey = '' then Exit;
   try
-    if Trim(AScript) = '' then
-      window.sessionStorage.removeItem(LKey)
+    { A deliberate clear is a newer edit. Only the queue acknowledgement
+      removes a submitted draft without advancing its revision. }
+    LHadPrev := ReadWfcDraftFor(AJobId, APlanSha, LPrevScript, LPrevRev);
+    if AForceRev >= 0 then
+      LNextRev := AForceRev
+    else if LHadPrev and (LPrevScript = AScript) then
+      LNextRev := LPrevRev
     else
     begin
-      LHadPrev := ReadWfcDraftFor(AJobId, APlanSha, LPrevScript, LPrevRev);
-      if AForceRev >= 0 then
-        LNextRev := AForceRev
-      else if LHadPrev and (LPrevScript = AScript) then
-        LNextRev := LPrevRev
-      else
-      begin
-        Inc(FWfcDraftRev);
-        if LHadPrev and (LPrevRev >= FWfcDraftRev) then
-          FWfcDraftRev := LPrevRev + 1;
-        LNextRev := FWfcDraftRev;
-      end;
-      LObj := TJSObject.new;
-      LObj['job_id'] := AJobId;
-      LObj['plan_sha256'] := APlanSha;
-      LObj['script'] := AScript;
-      LObj['rev'] := LNextRev;
-      window.sessionStorage.setItem(LKey, TJSJSON.stringify(LObj));
+      Inc(FWfcDraftRev);
+      if LHadPrev and (LPrevRev >= FWfcDraftRev) then
+        FWfcDraftRev := LPrevRev + 1;
+      LNextRev := FWfcDraftRev;
     end;
+    if LNextRev > FWfcDraftRev then FWfcDraftRev := LNextRev;
+    LObj := TJSObject.new;
+    LObj['job_id'] := AJobId;
+    LObj['plan_sha256'] := APlanSha;
+    LObj['script'] := AScript;
+    if Trim(AScript) = '' then LObj['discarded'] := True;
+    LObj['rev'] := LNextRev;
+    window.sessionStorage.setItem(LKey, TJSJSON.stringify(LObj));
   except
     { Ignore storage denials gracefully; the editor still works in-memory. }
   end;
@@ -4550,6 +4549,7 @@ begin
       LObj := TJSObject(LVal);
       if ValidWfcDraft(FJobId, LPlan, LObj) then
       begin
+        if Trim(String(LObj['script'])) = '' then Exit;
         LTa.value := String(LObj['script']);
         if El('wfc-edit-status') <> nil then
           El('wfc-edit-status').textContent := 'Restored unsent WFC draft for this take.';
@@ -4581,8 +4581,12 @@ begin
 end;
 
 procedure TStudioInpaintWorkbench.PersistDrafts;
+var
+  LTa: TJSHTMLTextAreaElement;
 begin
-  SaveWfcDraft;
+  { Visiting a take with an empty editor is not a discard action. }
+  LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+  if (LTa <> nil) and (Trim(LTa.value) <> '') then SaveWfcDraft;
   RememberMixer(False);
 end;
 

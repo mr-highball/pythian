@@ -17,7 +17,9 @@ uses fpjson, pythian.progress, pythian.music.observations, pythian.wfc.musical.c
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v20';
+  { Invalidate cached proposals and sidecars after the drum and role evidence
+    changes. The wire format of previously saved models is unchanged. }
+  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v21';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 

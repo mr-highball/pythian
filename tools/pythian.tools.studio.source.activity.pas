@@ -63,6 +63,7 @@ uses
   pythian.audio,
   pythian.hash,
   pythian.wave.read,
+  pythian.wave.stream,
   pythian.music.observations,
   pythian.music.proposal,
   pythian.music.backing,
@@ -322,6 +323,34 @@ begin
   end;
 end;
 
+type
+  TDiscardClipBytes = class(TAudioByteSink)
+    procedure WriteBytes(const ABytes: array of Byte); override;
+  end;
+
+procedure TDiscardClipBytes.WriteBytes(const ABytes: array of Byte);
+begin
+  { Only the digest is needed for replay. }
+end;
+
+function ClipDigest(const AReader: TWaveFrameReader; const AStart, AEnd: Int64): String;
+var
+  LDiscard: TDiscardClipBytes;
+  LHash: THashedAudioByteSink;
+begin
+  LDiscard := TDiscardClipBytes.Create;
+  LHash := nil;
+  try
+    LHash := THashedAudioByteSink.Create(LDiscard);
+    { Recreate exactly the WAV byte stream used by Studio clip publication. }
+    AReader.CopyRangeToWave(LHash, AStart, AEnd, nil);
+    Result := LowerCase(LHash.Finish);
+  finally
+    LHash.Free;
+    LDiscard.Free;
+  end;
+end;
+
 function TitleMatchesWavBase(const ATitle, ABaseName: String): Boolean;
 var
   LClean, LLeaf, LBaseNoExt, LLeafNoExt: String;
@@ -351,14 +380,37 @@ var
   LStages: array of TSourceActivityStage;
   W, LTempoUs, LSr, LBestCh, I, C, LSrcIdx: Integer;
   LOrigStart, LOrigEnd, LClipStart, LClipEnd, LReadStart, LReadEnd, LLen: Int64;
-  LParentFrames, LClipFrames: Int64;
+  LParentFrames, LRangeStart, LRangeEnd: Int64;
+  LReceipt, LRecipe: TJSONObject;
   LClip, LHarm, LPerc: TAudioClip;
   LMeasured: TMusicalObservations;
   LGrid: TProposedMusicalGrid;
   LBestScore, LWinWeight: Double;
   LBaseName, LWinPath, LWinSourceId, LWinTitle, LParentTitle, LWinSha, LClipSha, LActualPath: String;
-  LCachedSrcSha, LActualSha: String;
+  LCachedSrcSha, LActualSha, LVerifiedRange, LRangeKey, LReceiptSha: String;
   LMatchedBase, LHasPlaylistParent, LUseClipLocal: Boolean;
+
+  function MatchesParentClip: Boolean;
+  begin
+    Result := False;
+    if (LRecipe = nil) or (LReceiptSha <> LClipSha) then Exit;
+    LRangeStart := LRecipe.Get('start_frame', Int64(-1));
+    LRangeEnd := LRecipe.Get('end_frame', Int64(-1));
+    if (LRecipe.Get('parent_frame_count', Int64(-1)) <> LReader.FrameCount) or
+       (LRecipe.Get('sample_rate', -1) <> LReader.SampleRate) or
+       ((LParentFrames > 0) and (LReader.FrameCount <> LParentFrames)) or
+       (LRangeStart < 0) or (LRangeEnd <= LRangeStart) or (LRangeEnd > LReader.FrameCount) or
+       (LClipStart < 0) or (LClipEnd <= LClipStart) or (LClipEnd > LRangeEnd - LRangeStart) or
+       (LOrigStart <> LRangeStart + LClipStart) or (LOrigEnd <> LRangeStart + LClipEnd) then Exit;
+    LRangeKey := LActualSha + ':' + IntToStr(LRangeStart) + ':' + IntToStr(LRangeEnd) + ':' + LClipSha;
+    if LVerifiedRange <> LRangeKey then
+    begin
+      if ClipDigest(LReader, LRangeStart, LRangeEnd) <> LClipSha then Exit;
+      LVerifiedRange := LRangeKey;
+    end;
+    Result := True;
+  end;
+
 begin
   Result := EmptySourceActivityStage(saskProposal, saoRecomputedFromSource);
   if (APlaylistLearning = nil) or (ASourceWavPath = '') or (not FileExists(ASourceWavPath)) then
@@ -386,6 +438,7 @@ begin
     LAudioSources := APlaylistLearning.Arrays['audio_sources'];
   LBaseName := LowerCase(ExtractFileName(ASourceWavPath));
   LCachedSrcSha := '';
+  LVerifiedRange := '';
 
   SetLength(LStages, LWindows.Count);
   for W := 0 to LWindows.Count - 1 do
@@ -402,7 +455,8 @@ begin
     LClipSha := LWinSha;
     LHasPlaylistParent := False;
     LParentFrames := -1;
-    LClipFrames := -1;
+    LRecipe := nil;
+    LReceiptSha := '';
     LSrcIdx := LWin.Get('source_index', -1);
 
     if (LAudioSources <> nil) and (LSrcIdx >= 0) and (LSrcIdx < LAudioSources.Count) and
@@ -418,7 +472,6 @@ begin
         LAudioObj := LSrcObj.Objects['audio'];
         if LClipSha = '' then
           LClipSha := LowerCase(Trim(LAudioObj.Get('sha256', '')));
-        LClipFrames := LAudioObj.Get('frames', Int64(-1));
       end;
       if LWinTitle = '' then
         LWinTitle := Trim(LSrcObj.Get('original_name', LSrcObj.Get('title', '')));
@@ -436,9 +489,19 @@ begin
       if (LSrcObj.Find('playlist_item') <> nil) and (LSrcObj.Find('playlist_item') is TJSONObject) then
       begin
         LPlItem := LSrcObj.Objects['playlist_item'];
-        LParentFrames := LPlItem.Get('parent_frame_count', Int64(-1));
+        LParentFrames := LPlItem.Get('parent_frame_count', LPlItem.Get('frame_count', Int64(-1)));
+        if LParentTitle = '' then LParentTitle := Trim(LPlItem.Get('title', ''));
         if (Trim(LPlItem.Get('parent_id', '')) <> '') or (LParentFrames > 0) then
           LHasPlaylistParent := True;
+      end;
+      if LSrcObj.Find('clip_receipt') is TJSONObject then
+      begin
+        LReceipt := LSrcObj.Objects['clip_receipt'];
+        if LReceipt.Find('recipe') is TJSONObject then LRecipe := LReceipt.Objects['recipe'];
+        if LReceipt.Find('audio') is TJSONObject then
+          LReceiptSha := LowerCase(Trim(LReceipt.Objects['audio'].Get('sha256', '')));
+        if LClipSha = '' then LClipSha := LReceiptSha;
+        LHasPlaylistParent := True;
       end;
       if LWinPath = '' then
         LWinPath := Trim(LSrcObj.Get('file_path', ''));
@@ -451,8 +514,6 @@ begin
     LOrigEnd := LWin.Get('original_end_frame', Int64(-1));
     LClipStart := LWin.Get('start_frame', Int64(-1));
     LClipEnd := LWin.Get('end_frame', Int64(-1));
-    if (LOrigStart >= 0) and (LClipStart >= 0) and (LOrigStart <> LClipStart) then
-      LHasPlaylistParent := True;
 
     { Resolve per-window source path strictly: verify content hash when present! }
     LActualPath := '';
@@ -510,6 +571,11 @@ begin
       try
         LSr := LReader.SampleRate;
         LUseClipLocal := False;
+        if (LReceiptSha <> '') and ((LReceiptSha <> LClipSha) or not IsHex64Digest(LReceiptSha)) then
+        begin
+          AddStageMissingField(LStages[W], Format('provider_windows[%d].source_wav_hash_mismatch', [W]));
+          Continue;
+        end;
         if IsHex64Digest(LClipSha) and (LActualSha = LClipSha) then
         begin
           { Exact cached clip WAV match: read clip-local coordinates when present }
@@ -517,14 +583,7 @@ begin
         end
         else if IsHex64Digest(LClipSha) then
         begin
-          { Hash differs from cached clip hash: ONLY allow if this is genuinely the full
-            parent recording WAV (parent_frame_count matches or exceeds clip frames AND
-            original_start_frame..original_end_frame fits inside parent). Never accept a
-            wrong-content filename collision! }
-          if (not LHasPlaylistParent) or
-             ((LClipFrames > 0) and (LReader.FrameCount = LClipFrames)) or
-             ((LParentFrames > 0) and (LReader.FrameCount <> LParentFrames)) or
-             (LOrigStart < 0) or (LOrigEnd <= LOrigStart) or (LOrigEnd > LReader.FrameCount) then
+          if not MatchesParentClip then
           begin
             AddStageMissingField(LStages[W], Format('provider_windows[%d].source_wav_hash_mismatch', [W]));
             Continue;

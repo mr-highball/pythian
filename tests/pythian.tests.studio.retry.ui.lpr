@@ -464,7 +464,7 @@ var
       (Pos('Works with clean, crunch or fuzz guitar and picked bass.', LHtml) > 0) and
       (Pos('Held notes, legato, synths and drums are unchanged.', LHtml) > 0),
       'Pick separation explains its physical repeated-note scope and neutral default');
-    Check((Pos('studio.js?v=146', LHtml) > 0) and (Pos('studio.css?v=120', LHtml) > 0),
+    Check((Pos('studio.js?v=147', LHtml) > 0) and (Pos('studio.css?v=120', LHtml) > 0),
       'Studio publishes fresh script and style assets');
     Check((Pos('id="btn-wfc-follow-transport"', LHtml) > 0) and (Pos('id="inpaint-hook-kinship-badge"', LHtml) > 0),
       'Studio exposes transport-synced WFC inspector and hook kinship badge');
@@ -2545,8 +2545,8 @@ var
     Check((Pos('id="btn-inp-pan-left"', LHtml) > 0) and (Pos('id="btn-inp-pan-right"', LHtml) > 0) and
           (Pos('History 3D', LHtml) > 0) and (Pos('Edit History', LHtml) > 0),
       'W4 studio.html exposes touch pan buttons and Edit History / History 3D labels');
-    Check((Pos('studio.css?v=120', LHtml) > 0) and (Pos('studio.js?v=146', LHtml) > 0),
-      'W4 studio.html bumps cachebuster versions to css?v=120 and js?v=146');
+    Check((Pos('studio.css?v=120', LHtml) > 0) and (Pos('studio.js?v=147', LHtml) > 0),
+      'W4 studio.html bumps cachebuster versions to css?v=120 and js?v=147');
 
     { W1 & W3 behavioral tests on compiled TStudioInpaintWorkbench }
     LContext['addEventListener'] := @Ignore;
@@ -2652,6 +2652,14 @@ var
           (Pos('newer_unsent_edit', String(LTa['value'])) > 0) and
           (Pos('kept your newer', String(LStat['textContent'])) > 0),
       'W3 worker failure NEVER overwrites a newer draft edited after submission');
+
+    LInp.RecordWfcSubmission('child-fail-3', 'job-a', LPlanA, 'prefer lead bars 1..2 active;', 6);
+    LTa['value'] := 'prefer bass bars 1..2 active;';
+    LInp.SaveWfcDraft;
+    LTa['value'] := '';
+    LInp.SaveWfcDraft;
+    LInp.NotifyRevisionFinished('child-fail-3', False);
+    Check(String(LTa['value']) = '', 'W3 late failure respects a deliberate clear after submission');
 
     { W1 stale EvaluateWfcDirections / ApplyWfcDirections sequence guard across take switch }
     LFetchMode := 1;

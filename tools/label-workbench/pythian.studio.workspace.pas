@@ -214,7 +214,8 @@ begin
   Result := (ADraft <> nil) and (AJobId <> '') and IsAuditionHash(APlanSha) and
     isString(ADraft['job_id']) and (String(ADraft['job_id']) = AJobId) and
     isString(ADraft['plan_sha256']) and (String(ADraft['plan_sha256']) = APlanSha) and
-    isString(ADraft['script']) and (Trim(String(ADraft['script'])) <> '') and
+    isString(ADraft['script']) and ((Trim(String(ADraft['script'])) <> '') or
+      ((ADraft['discarded'] = True) and isNumber(ADraft['rev']) and (Double(ADraft['rev']) > 0))) and
     (Length(String(ADraft['script'])) <= 16384);
 end;
 

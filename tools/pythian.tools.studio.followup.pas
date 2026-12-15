@@ -139,7 +139,6 @@ var
   LGuardLead: Boolean;
   LInpaintParts: TStudioInpaintPartFlags;
   LInpaintSpans: TStudioFrameSpans;
-  LSpansArr: TJSONArray;
   LInpaintStartF, LInpaintEndF, LPerfChanged, LPerfActS, LPerfActE: Int64;
   LInpaintPartsSum, LRevSrcId: String;
   LPartsArrJson: TJSONArray;
@@ -849,22 +848,11 @@ begin
           LRetainedStyle := DecodeSemanticStyle(ReadStudioStyleBytes(ACatalogRoot,
             LParentResult.Objects['style_candidate'].Strings['sha256'], AProgress), nil, nil, AProgress);
         LNoteChanges := EditStudioRetainedNotes(ACatalogRoot, AJobId, LMeta,
-          ARequest.Objects['note_edit'], LFile, AProgress, LRetainedStyle);
+          ARequest.Objects['note_edit'], LFile, AProgress, LInpaintSpans, LRetainedStyle);
         LInpaintStartF := ARequest.Objects['note_edit'].Int64s['start_frame'];
         LInpaintEndF := ARequest.Objects['note_edit'].Int64s['end_frame'];
         for I := 0 to 5 do
           LInpaintParts[I] := ARequest.Objects['note_edit'].Arrays['parts'].Booleans[I];
-        if (ARequest.Objects['note_edit'].Find('resolved_spans') <> nil) and
-           (ARequest.Objects['note_edit'].Find('resolved_spans').JSONType = jtArray) then
-        begin
-          LSpansArr := ARequest.Objects['note_edit'].Arrays['resolved_spans'];
-          SetLength(LInpaintSpans, LSpansArr.Count);
-          for I := 0 to LSpansArr.Count - 1 do
-          begin
-            LInpaintSpans[I].StartFrame := LSpansArr.Objects[I].Int64s['start_frame'];
-            LInpaintSpans[I].EndFrame := LSpansArr.Objects[I].Int64s['end_frame'];
-          end;
-        end;
       end;
       FreeAndNil(LFile);
       LDecisions := LNoteChanges.Objects['decisions'];
@@ -1218,7 +1206,8 @@ begin
                 begin
                   ApplyUniversalHarmonicGuard(LCurFrame, LStepCounter mod 8, LPlayingIds[1], LGrit01);
                   for R := 0 to Min(2, High(LCurFrame)) do
-                    if not LInpaintParts[R] then
+                    if not LInpaintParts[R] or ((Length(LInpaintSpans) > 0) and
+                      not StudioSpanIntersects(LInpaintSpans, LCellStart, LCellStart + LCell.FrameCount, R)) then
                     begin
                       LCurFrame[R].Action := LCell.Parts[R].Action;
                       LCurFrame[R].Tones := Copy(LCell.Parts[R].Tones);

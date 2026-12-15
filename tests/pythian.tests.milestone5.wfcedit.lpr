@@ -29,6 +29,7 @@ uses
   wfc_sequence,
   wfc_sequence_learn,
   pythian.audio,
+  pythian.chord,
   pythian.wave.stream,
   pythian.music.directions,
   pythian.music.decisions,
@@ -39,6 +40,7 @@ uses
   pythian.tools.studio.projects,
   pythian.tools.studio.jobs,
   pythian.tools.studio.decisions,
+  pythian.tools.studio.inpaint,
   pythian.tools.studio.worker,
   pythian.tools.studio.wfc.edit,
   pythian.tools.studio.source.activity;
@@ -193,6 +195,108 @@ begin
 
   LOk := ParseWfcDirectionScript('lock lead bars 5..2 pitch 60..72;', LScript2, LErr);
   Check((not LOk) and (LErr <> ''), 'Parser rejects inverted bar range');
+end;
+
+{ Deliberately make the overlay different in every voice so that accidental
+  edits cannot hide behind two identical solver choices. }
+procedure TestPerformedScope(const ACatalog: String; const AOverlayCells: Integer;
+  const AHoldAcrossEnd: Boolean = False);
+var
+  LBase, LOverlay, LStream: TStream;
+  LResult: TJSONObject;
+  LReader: TMusicDecisionReader;
+  LChunk: TMusicDecisionChunk;
+  LSpans: TStudioFrameSpans;
+  LParts: TStudioInpaintPartFlags;
+  LChanged, LStart, LEnd, LFrame: Int64;
+  I, P, LExpected: Integer;
+
+  procedure WriteNotes(const AStream: TStream; const ACount, APitch: Integer);
+  var
+    C: TMusicDecisionChunk;
+    W: TMusicDecisionWriter;
+    J, K: Integer;
+  begin
+    C := Default(TMusicDecisionChunk);
+    C.Version := MusicDecisionVersion;
+    SetLength(C.Previous, 3);
+    SetLength(C.Cells, ACount);
+    for J := 0 to ACount - 1 do
+    begin
+      C.Cells[J].FrameCount := 4000 div ACount;
+      SetLength(C.Cells[J].Parts, 3);
+      for K := 0 to 2 do
+      begin
+        C.Cells[J].Parts[K].Action := caAttack;
+        SetLength(C.Cells[J].Parts[K].Tones, 1);
+        C.Cells[J].Parts[K].Tones[0].Pitch := APitch + K;
+        C.Cells[J].Parts[K].Tones[0].Velocity := 85;
+      end;
+    end;
+    if AHoldAcrossEnd and (AStream = LBase) then
+      C.Cells[3].Parts[0].Action := caHold;
+    W := TMusicDecisionWriter.Create(AStream);
+    try
+      W.Append(C);
+      W.Seal;
+    finally
+      W.Free;
+    end;
+    AStream.Position := 0;
+  end;
+
+begin
+  LParts := Default(TStudioInpaintPartFlags);
+  LParts[0] := True;
+  LParts[2] := True;
+  SetLength(LSpans, 2);
+  LSpans[0].StartFrame := 2000;
+  LSpans[0].EndFrame := 3000;
+  LSpans[0].Parts[0] := True;
+  LSpans[1].StartFrame := 1000;
+  LSpans[1].EndFrame := 2000;
+  LSpans[1].Parts[2] := True;
+  LBase := TMemoryStream.Create;
+  LOverlay := TMemoryStream.Create;
+  LResult := nil;
+  LStream := nil;
+  LReader := nil;
+  try
+    WriteNotes(LBase, 4, 48);
+    WriteNotes(LOverlay, AOverlayCells, 60);
+    LResult := SpliceStudioDecisionJournal(ACatalog, 'm5-wfc-base',
+      '-scope' + IntToStr(AOverlayCells) + '-' + IntToStr(Ord(AHoldAcrossEnd)),
+      LBase, LOverlay, LParts, 1000, 3000, False, False, LChanged, LStart, LEnd,
+      nil, nil, False, nil, LSpans);
+    LStream := OpenStudioDecisionJournal(ACatalog, LResult);
+    LReader := TMusicDecisionReader.Create(LStream);
+    LFrame := 0;
+    while LReader.TryNext(LChunk) do
+      for I := 0 to High(LChunk.Cells) do
+      begin
+        for P := 0 to 2 do
+        begin
+          LExpected := 48 + P;
+          if ((P = 2) and (LFrame >= 1000) and (LFrame < 2000)) or
+             ((P = 0) and (not AHoldAcrossEnd) and (LFrame >= 2000) and (LFrame < 3000)) then
+            LExpected := 60 + P;
+          if AHoldAcrossEnd and (P = 0) and (LFrame = 3000) then
+            Check(LChunk.Cells[I].Parts[P].Action = caHold,
+              'G2 a sustained note continuing beyond an edit stays a hold');
+          Check((Length(LChunk.Cells[I].Parts[P].Tones) = 1) and
+            (LChunk.Cells[I].Parts[P].Tones[0].Pitch = LExpected),
+            Format('G2 performed scope at frame %d, part %d, overlay cells %d', [LFrame, P, AOverlayCells]));
+        end;
+        Inc(LFrame, LChunk.Cells[I].FrameCount);
+      end;
+    Check(LFrame = 4000, 'G2 performed scope preserves the full clock');
+  finally
+    LReader.Free;
+    LStream.Free;
+    LResult.Free;
+    LOverlay.Free;
+    LBase.Free;
+  end;
 end;
 
 procedure TestG1G2G3EndToEnd(const ARoot: String);
@@ -647,6 +751,17 @@ begin
         LRuleReq.Free;
       end;
 
+      LRuleReq := TJSONObject.Create(['wfc_script', 'prefer lead bars 1..2 section sec-2-contrast_b active weight 6;']);
+      try
+        Check(not DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr) and
+          (Pos('conflicts', LDecodeErr) > 0), 'G2 refuses mismatched section and bars');
+        LRuleReq.Strings['wfc_script'] := 'prefer lead section sec-2-contrast_b bars 8..19 active weight 6;';
+        Check(DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr),
+          'G2 accepts previously resolved section bounds');
+      finally
+        LRuleReq.Free;
+      end;
+
       LRuleReq := TJSONObject.Create(['wfc_script', 'prefer lead section sec-4-onebar active weight 6;']);
       try
         Check(DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr) and
@@ -914,6 +1029,10 @@ begin
     LDisjJob := ReadStudioJob(LCatalog, 'm5-wfc-adjacent-roles');
     try
       Check(LDisjJob.Strings['status'] = 'completed', 'G2/C3 adjacent multi-role edit completes cleanly');
+      TestPerformedScope(LCatalog, 4);
+      TestPerformedScope(LCatalog, 8);
+      TestPerformedScope(LCatalog, 4, True);
+      TestPerformedScope(LCatalog, 8, True);
       LBaseDecStream := OpenStudioDecisionJournal(LCatalog, LBaseJob.Objects['results'].Objects['decisions']);
       LDisjDecStream := OpenStudioDecisionJournal(LCatalog, LDisjJob.Objects['results'].Objects['decisions']);
       try
