@@ -22,8 +22,11 @@ concurrency:
 jobs:
   native:
     runs-on: ubuntu-24.04
-    # CI568 finished integration at the old deadline; setup/cleanup still cancelled
-    # the whole job. Keep every consumer and give native qualification headroom.
+    # Independent runners keep catalogs and compiled Pascal units isolated.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [Core, Graph, Instruments, Styles, Learning, Composition, Editing, Studio]
     timeout-minutes: 40
     steps:
       - name: Check out pinned companion sources
@@ -48,7 +51,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           New-Item -ItemType Directory -Force build | Out-Null
           try {
-            ./tools/build.ps1 -Compiler fpc *> build/ci-build.log
+            ./tools/build.ps1 -Compiler fpc -Suite '${{ matrix.suite }}' *> build/ci-build.log
             if (-not (Select-String -LiteralPath build/ci-build.log -SimpleMatch 'PYTHIAN_NATIVE_BUILD_COMPLETED: all selected consumers passed' -Quiet)) {
               throw 'The maintained native build did not reach its completion marker'
             }
@@ -61,7 +64,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: native-fpc-logs
+          name: native-fpc-logs-${{ matrix.suite }}
           path: build/**/*.log
           if-no-files-found: ignore
           retention-days: 14
