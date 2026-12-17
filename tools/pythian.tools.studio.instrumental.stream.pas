@@ -6,6 +6,7 @@ Commercial use requires written permission. See LICENSE and NOTICE.md.
 *)
 unit pythian.tools.studio.instrumental.stream;
 {$mode delphi}
+{$modeswitch nestedprocvars}
 {$H+}
 
 interface
@@ -99,7 +100,8 @@ function RunStudioInstrumentalStream(const ACatalogRoot, AJobId: String;
   const ACheck: TInstrumentalWorkCheck; const AProgress: TWorkProgressCallback): TJSONObject;
 
 implementation
-uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.controls, pythian.music.proposal,
+uses {$ifdef windows}Windows,{$endif}
+  SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.controls, pythian.music.proposal,
   pythian.percussion, pythian.mix.recipe,
   pythian.tools.studio.adaptive, pythian.instrument.fingerprint,
   pythian.music.stream, pythian.wave.stream, pythian.wfc.instrumental.controls,
@@ -567,8 +569,8 @@ var
   LChapCount: Integer;
   LPhysLedgers: TPhysicalRoleLedgers;
   LPhysResults: TPhysicalRoleRenderResults;
-  LPhysDrumLedger: TPhysicalDrumLedger;
   LPhysDrumResult: TPhysicalDrumRenderResult;
+  LDrumWork: TPhysicalRenderWork;
   LUsePhysicalStrings, LUsePhysicalDrums: Boolean;
   LUserLevels: array[0..5] of Double;
   LDrumStemIdx: Integer;
@@ -583,6 +585,45 @@ var
   LVocalWavWriter: TWavePcm16Writer;
   LVocalPhrCount, LVocalLastPhrId, LVocalIdx: Integer;
   LVocalGain: Double;
+
+  function CanOverlapDrums: Boolean;
+  const
+    { Three extra stereo float32 stems can coexist with the string buffers. }
+    MaxFrames = (96 * 1024 * 1024) div (3 * 2 * SizeOf(Single));
+  var
+    LRole, LWorkers, LCpus: Integer;
+    {$ifdef windows}
+    LProcessMask, LSystemMask: DWORD_PTR;
+    {$endif}
+  begin
+    if LRecFrames > MaxFrames then Exit(False);
+    LWorkers := 0;
+    for LRole := 0 to 2 do
+      if LPhysLedgers[LRole].HasPhysicalNotes and (LPhysLedgers[LRole].Count > 0) then
+        Inc(LWorkers);
+    LCpus := System.CPUCount;
+    {$ifdef windows}
+    { The Windows RTL reports the whole machine even for a pinned worker. }
+    if GetProcessAffinityMask(GetCurrentProcess, LProcessMask, LSystemMask) then
+      LCpus := PopCnt(LProcessMask);
+    {$endif}
+    Result := LCpus > LWorkers;
+  end;
+
+  procedure RenderDrums;
+  var
+    LLedger: TPhysicalDrumLedger;
+  begin
+    LLedger := LStream.CopyPhysicalDrumLedger;
+    RenderPhysicalDrumStems(LLedger, StudioInstrumentalRate, LRecFrames,
+      LOptions.PhysicalQuality, AMaterial.AcousticProfile, LOptions.Seed xor $57D00,
+      LPhysDrumResult, TPhysicalRenderCheck(ACheck), AProgress,
+      AMaterial.PerformanceExpressionVersion);
+    if LPhysDrumResult.Active then
+      MixPhysicalDrumStems(LPhysDrumResult, LOutput.CopyMixRecipe, StudioInstrumentalRate,
+        TPhysicalRenderCheck(ACheck), AProgress);
+  end;
+
   function EncodeCompositionSectionsFromStitched(const ABarsArr, APhrasesArr: TJSONArray;
     const AMusicFrames: Int64; const ASampleRate: Integer): TJSONArray;
   var
@@ -2126,9 +2167,14 @@ begin
         end;
 
         LFrameArc := LOutput.BuildPhysicalArcCurve(LRecFrames);
+        LDrumWork := nil;
         if LStream.HasPhysicalStringRoles then
         begin
           LPhysLedgers := LStream.CopyPhysicalRoleLedgers;
+          { When the string workers already occupy the available processors,
+            release their stems before allocating the kit. }
+          if LStream.HasPhysicalDrums and CanOverlapDrums then
+            LDrumWork := RenderDrums;
           LPhysLedgers[2].PickClock.ByFrame := True;
           for LPhysRoleIdx := 0 to 2 do
             LPhysLedgers[LPhysRoleIdx].AdaptiveAlignment01 := LAdaptAlign01;
@@ -2136,7 +2182,7 @@ begin
             LRecFrames, LOptions.PhysicalQuality, AMaterial.AcousticProfile,
             LOptions.Tonic, LOptions.Seed, LPhysResults,
             TPhysicalRenderCheck(ACheck), AProgress,
-            AMaterial.PerformanceExpressionVersion);
+            AMaterial.PerformanceExpressionVersion, LDrumWork);
 
           for LPhysRoleIdx := 0 to 2 do
           begin
@@ -2153,16 +2199,11 @@ begin
 
         if LStream.HasPhysicalDrums then
         begin
-          LPhysDrumLedger := LStream.CopyPhysicalDrumLedger;
-          RenderPhysicalDrumStems(LPhysDrumLedger, StudioInstrumentalRate, LRecFrames,
-            LOptions.PhysicalQuality, AMaterial.AcousticProfile, LOptions.Seed xor $57D00,
-            LPhysDrumResult, TPhysicalRenderCheck(ACheck), AProgress,
-            AMaterial.PerformanceExpressionVersion);
+          { Always accumulate in role order, independent of completion order. }
+          if not Assigned(LDrumWork) then RenderDrums;
           if LPhysDrumResult.Active then
           begin
             LPhysAnyRendered := True;
-            MixPhysicalDrumStems(LPhysDrumResult, LOutput.CopyMixRecipe, StudioInstrumentalRate,
-              TPhysicalRenderCheck(ACheck), AProgress);
             for LDrumStemIdx := 0 to 2 do
             begin
               if AMaterial.DisabledParts[3 + LDrumStemIdx] then Continue;

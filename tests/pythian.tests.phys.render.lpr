@@ -8,6 +8,7 @@ program pythian.tests.phys.render;
 
 {$mode delphi}
 {$H+}
+{$modeswitch nestedprocvars}
 
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
@@ -126,8 +127,22 @@ var
   I, R: Integer;
   HPar, HSeq: String;
   LDiff: Double;
+  LCalls: Integer;
+  LCancel: Boolean;
+
+  procedure CallerWork;
+  begin
+    Inc(LCalls);
+    if LCancel then raise EAbort.Create('stop kit');
+  end;
+
 begin
   InitPhysicalRoleLedgers(LLedgers);
+  LCalls := 0;
+  LCancel := False;
+  RenderPhysicalRoleStemsParallel(LLedgers, CRate, CTotalFrames, pqtDraft,
+    DefaultAcousticProfile, 4, 202601, LPar, nil, nil, 1, CallerWork);
+  Check(LCalls = 1, 'Caller work skipped without strings');
   LLedgers[0].DefaultInstrumentId := 'picked-rock-bass';
   LLedgers[1].DefaultInstrumentId := 'clean-guitar';
   LLedgers[2].DefaultInstrumentId := 'fuzz-guitar';
@@ -175,7 +190,18 @@ begin
   LAcBright.MidStereoWidth01 := 0.70;
   LAcBright.DynamicRange01 := 0.50;
 
-  RenderPhysicalRoleStemsParallel(LLedgers, CRate, CTotalFrames, pqtDraft, LAcBright, 4, 202601, LPar);
+  LCancel := True;
+  try
+    RenderPhysicalRoleStemsParallel(LLedgers, CRate, CTotalFrames, pqtDraft,
+      LAcBright, 4, 202601, LPar, nil, nil, 1, CallerWork);
+    Check(False, 'Caller cancellation was swallowed');
+  except
+    on E: EAbort do Check(E.Message = 'stop kit', 'Wrong cancellation');
+  end;
+  LCancel := False;
+  RenderPhysicalRoleStemsParallel(LLedgers, CRate, CTotalFrames, pqtDraft,
+    LAcBright, 4, 202601, LPar, nil, nil, 1, CallerWork);
+  Check(LCalls = 3, 'Caller work must run once per render');
 
   for R := 0 to 2 do
   begin

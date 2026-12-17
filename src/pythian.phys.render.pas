@@ -8,6 +8,9 @@ unit pythian.phys.render;
 
 {$mode delphi}
 {$H+}
+{$IFNDEF PAS2JS}
+{$modeswitch nestedprocvars}
+{$ENDIF}
 
 interface
 
@@ -82,6 +85,9 @@ type
   TPhysicalRoleRenderResults = array[0..2] of TPhysicalRoleRenderResult;
 
   TPhysicalRenderCheck = procedure of object;
+  {$IFNDEF PAS2JS}
+  TPhysicalRenderWork = procedure is nested;
+  {$ENDIF}
 
 procedure InitPhysicalRoleLedgers(var ALedgers: TPhysicalRoleLedgers);
 procedure AppendPhysicalLedgerNote(var ALedger: TPhysicalRoleLedger;
@@ -117,9 +123,9 @@ procedure RenderPhysicalRoleStem(const ALedger: TPhysicalRoleLedger;
   {$IFNDEF PAS2JS}; const AProgressFrames: PInt64 = nil{$ENDIF};
   const AExpressionVersion: Integer = 1);
 
-{ Renders all active physical roles (0=Bass, 1=Harmony, 2=Lead) concurrently on
-  dedicated native threads (sequential fallback under pas2js) with 100% bit-exact
-  determinism! }
+{ Native callers can run independent work on the calling thread while the
+  string workers render. Called once, even with no active strings. It must
+  leave the inputs and results alone. Exceptions cancel and join the workers. }
 procedure RenderPhysicalRoleStemsParallel(const ALedgers: TPhysicalRoleLedgers;
   const ASampleRate: Integer; const ATotalFrames: Int64;
   const AQuality: TPhysicalQualityTier; const AAcoustic: TAcousticProfile;
@@ -127,7 +133,8 @@ procedure RenderPhysicalRoleStemsParallel(const ALedgers: TPhysicalRoleLedgers;
   out AResults: TPhysicalRoleRenderResults;
   const ACheck: TPhysicalRenderCheck = nil;
   const AProgress: TWorkProgressCallback = nil;
-  const AExpressionVersion: Integer = 1);
+  const AExpressionVersion: Integer = 1
+  {$IFNDEF PAS2JS}; const ACallerWork: TPhysicalRenderWork = nil{$ENDIF});
 
 implementation
 
@@ -1139,7 +1146,8 @@ procedure RenderPhysicalRoleStemsParallel(const ALedgers: TPhysicalRoleLedgers;
   out AResults: TPhysicalRoleRenderResults;
   const ACheck: TPhysicalRenderCheck;
   const AProgress: TWorkProgressCallback;
-  const AExpressionVersion: Integer);
+  const AExpressionVersion: Integer
+  {$IFNDEF PAS2JS}; const ACallerWork: TPhysicalRenderWork{$ENDIF});
 var
   I, LActiveCount: Integer;
   LTotalWorkFrames: Int64;
@@ -1160,12 +1168,18 @@ begin
     if ALedgers[I].HasPhysicalNotes and (ALedgers[I].Count > 0) then
       Inc(LActiveCount);
   end;
-  if LActiveCount = 0 then Exit;
+  if LActiveCount = 0 then
+  begin
+    {$IFNDEF PAS2JS}
+    if Assigned(ACallerWork) then ACallerWork;
+    {$ENDIF}
+    Exit;
+  end;
 
   LTotalWorkFrames := Int64(LActiveCount) * Max(Int64(1), ATotalFrames);
-  ReportWork(AProgress, 'instrumental_physical_strings', wuFrames, 0, LTotalWorkFrames);
 
 {$IFDEF PAS2JS}
+  ReportWork(AProgress, 'instrumental_physical_strings', wuFrames, 0, LTotalWorkFrames);
   LDoneCount := 0;
   for I := 0 to 2 do
   begin
@@ -1192,6 +1206,8 @@ begin
       end;
     end;
 
+    if Assigned(ACallerWork) then ACallerWork;
+    ReportWork(AProgress, 'instrumental_physical_strings', wuFrames, 0, LTotalWorkFrames);
     LLastReportedFrames := 0;
     repeat
       LSumFrames := 0;
