@@ -348,6 +348,9 @@ begin
   P.Add('job_id', PropStr('Completed instrumental job_id whose learned WFC style will be saved', []));
   P.Add('name', PropStr('Name for the saved reusable style', []));
   P.Add('keep_entrance', PropStr('Explicitly remember a directed guitar and drum entrance for future takes', ['prefer', 'lock']));
+  P.Add('keep_relationships', PropArrAny('Optional array of explicitly kept relationship discoveries ({kind, relation_id, role, phrase_index, start_bar, end_bar, steps, weight, locked, source_span, label}) saved to a new child style without mutating parents'));
+  P.Add('keep_relationships_mode', PropStr('Carry-forward mode for parent kept relationships: append (default) or replace', ['append', 'replace']));
+  P.Add('keep_behaviors', PropStr('Optional serialized TMusicalBehaviorBundle text saved on the child style', []));
   AddTool(Result, 'studio_style_save',
     'Save a completed track''s learned WFC model and sound profile as a reusable Style.',
     MakeSchema(P, ['job_id', 'name']), False, False, False);
@@ -669,13 +672,13 @@ begin
      'voice:bass', 'voice:harmony', 'voice:lead', 'percussion:kick', 'percussion:snare', 'percussion:hat']));
   P.Add('pass_id', PropStr('Optional unique pass_id from passes[] (e.g. layer2.production_graph, layer3.phrase_graph, graph1.voice.lead)', []));
   AddTool(Result, 'studio_wfc_graph_inspect',
-    'Inspect the actual musical WFC graph of a completed track: layers/passes, dependencies, composition sections, synchronized role lanes, seam-compatible domain_before/domain_after, valid_alternatives, origins, and performed notes.',
+    'Inspect the actual musical WFC graph of a completed track: layers/passes, dependencies, composition sections, synchronized role lanes, seam-compatible domain_before/domain_after, valid_alternatives, origins, performed notes, traced musical relationships, and visible Graph-Bridges (Phrase<->Arrangement & Bass<->Kit with milli-unit contributions).',
     MakeSchema(P, ['job_id']), True, False, True);
 
   P := TJSONObject.Create;
   P.Add('parent_job_id', PropStr('Completed instrumental track job_id to edit or dry-run evaluate', []));
-  P.Add('wfc_script', PropStr('Declarative WFC direction script, e.g. "prefer lead bars 4..7 pitch 60..76 weight 6 label \"bright\"; lock bass bars 4..7 pitch 36..48;"', []));
-  P.Add('wfc_directives', PropArrAny('Structured WFC edit directives [{strength: prefer|require|lock|forbid, kind: tokens|pitch_range|density|arc_pin|cadence_pin, role, start_bar?, end_bar?, start_cell?, end_cell?, section_id?, tokens?, min_pitch?, max_pitch?, density?, weight?, label?, origin?}]'));
+  P.Add('wfc_script', PropStr('Declarative WFC direction script, e.g. "prefer lead phrase 3 answer weight 6; require harmony phrase 3 rest_before_answer steps 1; prefer lead bars 4..7 pitch 60..76 weight 6;"', []));
+  P.Add('wfc_directives', PropArrAny('Structured WFC edit directives [{strength: prefer|require|lock|forbid, kind: tokens|pitch_range|density|arc_pin|cadence_pin|answer|rest_before_answer, role, start_bar?, end_bar?, start_cell?, end_cell?, phrase_index?, relation_id?, pre_answer_rest_steps?, section_id?, tokens?, min_pitch?, max_pitch?, density?, weight?, label?, origin?}]'));
   P.Add('seed', PropInt('Deterministic WFC seed (0 inherits parent seed)'));
   P.Add('label', PropStr('Optional revision label (up to 160 chars)', []));
   P.Add('evaluate_only', PropBool('When true, run read-only constraint/contradiction analysis without creating a new job (default false)'));

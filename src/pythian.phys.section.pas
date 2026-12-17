@@ -32,10 +32,12 @@ type
     FPlayers: array of TPhysicalStringRig;
     FPanL, FPanR: array of Double;
     FSeed: Cardinal;
+    FExpressionVersion: Integer;
     procedure ScheduleGuitars(const ANotes: TMusicalNoteRequests);
   public
     constructor Create(const AProfile: TPhysicalRigProfile;
-      const AOutputRate: Integer; const ASeed: Cardinal = 1);
+      const AOutputRate: Integer; const ASeed: Cardinal = 1;
+      const AExpressionVersion: Integer = 1);
     destructor Destroy; override;
     procedure Reset;
     procedure ClearScheduledGestures;
@@ -60,7 +62,8 @@ begin
 end;
 
 constructor TStringSectionEnsemble.Create(const AProfile: TPhysicalRigProfile;
-  const AOutputRate: Integer; const ASeed: Cardinal);
+  const AOutputRate: Integer; const ASeed: Cardinal;
+  const AExpressionVersion: Integer);
 var
   I, J: Integer;
   LSubProf: TPhysicalRigProfile;
@@ -71,6 +74,7 @@ begin
   FProfile := AProfile;
   FOutputRate := Max(24000, AOutputRate);
   FSeed := ASeed xor $6A09E667;
+  FExpressionVersion := AExpressionVersion;
   LRng := FSeed;
 
   { Cap ensemble player count thoughtfully per quality tier }
@@ -119,9 +123,9 @@ begin
     FPanL[I] := Cos((LPan + 1.0) * Pi * 0.25) * LScale;
     FPanR[I] := Sin((LPan + 1.0) * Pi * 0.25) * LScale;
     if FDoubleTrack and (I = 1) then
-      FPlayers[I] := TPhysicalStringRig.Create(LSubProf, FOutputRate, FSeed xor $79B9A79D)
+      FPlayers[I] := TPhysicalStringRig.Create(LSubProf, FOutputRate, FSeed xor $79B9A79D, FExpressionVersion)
     else
-      FPlayers[I] := TPhysicalStringRig.Create(LSubProf, FOutputRate, FSeed + Cardinal(I * 104729));
+      FPlayers[I] := TPhysicalStringRig.Create(LSubProf, FOutputRate, FSeed + Cardinal(I * 104729), FExpressionVersion);
   end;
 
   if FDoubleTrack then

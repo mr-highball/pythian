@@ -2518,6 +2518,12 @@ begin
   try
     if AArgs.Find('keep_entrance') <> nil then
       LReq.Add('keep_entrance', AArgs.Find('keep_entrance').Clone);
+    if AArgs.Find('keep_relationships') <> nil then
+      LReq.Add('keep_relationships', AArgs.Find('keep_relationships').Clone);
+    if AArgs.Find('keep_relationships_mode') <> nil then
+      LReq.Add('keep_relationships_mode', AArgs.Find('keep_relationships_mode').Clone);
+    if AArgs.Find('keep_behaviors') <> nil then
+      LReq.Add('keep_behaviors', AArgs.Find('keep_behaviors').Clone);
     Result := FClient.PostJson('/api/studio/style', LReq);
   finally
     LReq.Free;

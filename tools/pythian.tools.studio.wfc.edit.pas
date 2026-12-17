@@ -14,6 +14,7 @@ interface
 uses
   Classes,
   fpjson,
+  wfc_sequence,
   pythian.progress,
   pythian.music.directions,
   pythian.wfc.graph.inspect;
@@ -22,6 +23,24 @@ const
   StudioStyleInspectFormat = 'pythian.studio.style.inspect.v1';
   StudioWfcGraphFormat = 'pythian.studio.wfc.graph.v1';
   StudioWfcEvaluateFormat = 'pythian.studio.wfc.evaluate.v1';
+
+type
+  TSkippedRelationshipDirective = record
+    LabelText: String;
+    Kind: String;
+    Strength: String;
+    Role: String;
+    RelationId: String;
+    Reason: String;
+  end;
+  TSkippedRelationshipDirectives = array of TSkippedRelationshipDirective;
+
+  TResolvedRelationshipSpansReport = record
+    SkippedDirectives: TSkippedRelationshipDirectives;
+    HardFailures: TWfcHardContradictions;
+    MatchedCount: Integer;
+    WidenedSeamsCount: Integer;
+  end;
 
 { Read-only deep inspector for a saved Studio style. Decodes the immutable
   .pysg archive to report true DAG ancestry, unique vs duplicate source counts,
@@ -34,6 +53,31 @@ function InspectStudioStyle(const ACatalogRoot, AStyleId: String;
 function DecodeWfcEditScriptJSON(const AObj: TJSONObject;
   const ASections: TJSONArray; out AScript: TWfcEditScript;
   out AError: String): Boolean;
+{ Shared typed translator mapping WFC direction-script relationship directives
+  (wdkRelationAnswer / wdkRestBeforeAnswer) into canonical TRelationshipDirectives
+  consumed identically by native Pascal, Studio dry-run, worker, and MCP. }
+function TranslateScriptToRelationshipDirectives(
+  const AScript: TWfcEditScript): TRelationshipDirectives;
+
+{ Strictly resolves wdkRestBeforeAnswer and wdkRelationAnswer directive spans:
+  - Always verifies exact PhraseIndex AND exact RelationId (never mutating a
+    non-matching relation).
+  - Always intersects derived pre-answer rest cells with caller-supplied bars /
+    cells / section bounds (even when StartCell >= 0) and handles step 0 cleanly.
+  - Records unmatched prefer/mute directives in SkippedDirectives (leaving take
+    untouched) and hard-blocks unmatched require/lock directives in HardFailures.
+  - When an isolated 1-cell rest_before_answer seam has 0 legal rest tokens in
+    the sequence model, widens the co-solved seam strictly inside caller-authorized
+    phrase bounds so WFC can reach a legal rest transition. }
+function ResolveRelationshipDirectiveSpansChecked(const AResObj: TJSONObject;
+  var AScript: TWfcEditScript;
+  const AStepsPerBar: Integer; const ATotalCells: Integer;
+  const AModels: array of TWfcSequenceModel;
+  const AModelLabels: array of String;
+  const ACellStates: TWfcCellStateMatrix): TResolvedRelationshipSpansReport;
+
+procedure ResolveRelationshipDirectiveSpans(const AResObj: TJSONObject;
+  var AScript: TWfcEditScript);
 function EncodeWfcEditScriptJSON(const AScript: TWfcEditScript): TJSONObject;
 function EncodeWfcCellInspectionJSON(const AInsp: TWfcCellInspection): TJSONObject;
 function EncodeWfcEditEvaluationJSON(const AEval: TWfcEditEvaluation;
@@ -69,17 +113,29 @@ uses
   Math,
   Types,
   wfc_model,
-  wfc_sequence,
   wfc_sequence_text,
   pythian.audio,
   pythian.chord,
+  pythian.music.proposal,
   pythian.music.decisions,
+  pythian.music.relationships,
+  pythian.music.behaviors,
   pythian.wfc.layers,
+  pythian.wfc.style.learner,
+  pythian.wfc.production,
+  pythian.wfc.phrase,
+  pythian.wfc.hook,
+  pythian.wfc.behavior.negotiate,
+  pythian.wfc.relationship.bridge,
+  pythian.wfc.relationship.trace,
+  pythian.wfc.pocket.bridge,
   pythian.wfc.instrumental.policy,
   pythian.wfc.semantic.style,
   pythian.tools.json,
   pythian.tools.studio.jobs,
   pythian.tools.studio.styles,
+  pythian.tools.studio.style.json,
+  pythian.tools.studio.relationship.trace,
   pythian.tools.studio.decisions;
 
 const
@@ -121,6 +177,12 @@ begin
     Result.Add('source_job_id', LRecord.Get('source_job_id', ''));
     Result.Add('has_form', LRecord.Get('has_form', False));
     Result.Add('production_enabled', LRecord.Get('production_enabled', False));
+    if (LRecord.Find('kept_relationships') <> nil) and
+       (LRecord.Find('kept_relationships').JSONType = jtArray) then
+      Result.Add('kept_relationships', LRecord.Arrays['kept_relationships'].Clone);
+    if (LRecord.Find('kept_behavior_bundle') <> nil) and
+       (LRecord.Find('kept_behavior_bundle').JSONType = jtString) then
+      Result.Add('kept_behavior_bundle', LRecord.Strings['kept_behavior_bundle']);
     if (LRecord.Find('settings') <> nil) and (LRecord.Find('settings').JSONType = jtObject) then
     begin
       Result.Add('tempo_bpm', LRecord.Objects['settings'].Get('tempo_bpm', 100));
@@ -248,7 +310,9 @@ begin
       AError := 'Unknown section "' + AScript.Directives[I].SectionId + '"';
       Exit(False);
     end;
-    { Preserve the inclusive bar contract directly (never subtract 1 from end_bar). }
+    { Preserve the inclusive bar contract directly (never subtract 1 from end_bar).
+      Reject contradictory bar bounds alongside section_id while still allowing
+      round-trip decoding when already-resolved bar bounds match the section exactly. }
     LStartB := LSecObj.Get('start_bar', 0);
     LEndB := LSecObj.Get('end_bar', LStartB);
     if (LStartB < 0) or (LEndB < LStartB) then
@@ -256,13 +320,16 @@ begin
       AError := 'Section "' + AScript.Directives[I].SectionId + '" has invalid bar range';
       Exit(False);
     end;
-    { A saved directive may already contain the resolved inclusive range. }
-    if ((AScript.Directives[I].StartBar <> -1) or (AScript.Directives[I].EndBar <> -1)) and
-       ((AScript.Directives[I].StartBar <> LStartB) or (AScript.Directives[I].EndBar <> LEndB)) then
+    if (AScript.Directives[I].StartBar >= 0) or (AScript.Directives[I].EndBar >= 0) then
     begin
-      AError := 'Directive ' + IntToStr(I + 1) + ': bar range conflicts with section "' +
-        AScript.Directives[I].SectionId + '"';
-      Exit(False);
+      if (AScript.Directives[I].StartBar <> LStartB) or
+         (AScript.Directives[I].EndBar <> LEndB) then
+      begin
+        AError := Format('Directive %d: conflicting bar range %d..%d and section "%s" (%d..%d)',
+          [I + 1, AScript.Directives[I].StartBar, AScript.Directives[I].EndBar,
+           AScript.Directives[I].SectionId, LStartB, LEndB]);
+        Exit(False);
+      end;
     end;
     AScript.Directives[I].StartBar := LStartB;
     AScript.Directives[I].EndBar := LEndB;
@@ -387,6 +454,9 @@ begin
       if LHasSC and (not LHasEC) and (LDir.StartCell >= 0) then
         LDir.EndCell := LDir.StartCell;
       LDir.SectionId := Trim(LRow.Get('section_id', ''));
+      LDir.PhraseIndex := LRow.Get('phrase_index', -1);
+      LDir.RelationId := Trim(LRow.Get('relation_id', ''));
+      LDir.PreAnswerRestSteps := Max(1, Min(4, LRow.Get('pre_answer_rest_steps', 1)));
       LDir.MinPitch := LRow.Get('min_pitch', -1);
       LDir.MaxPitch := LRow.Get('max_pitch', -1);
       LStrVal := LRow.Get('density', 'any');
@@ -453,6 +523,9 @@ begin
       'start_cell', AScript.Directives[I].StartCell,
       'end_cell', AScript.Directives[I].EndCell,
       'section_id', AScript.Directives[I].SectionId,
+      'phrase_index', AScript.Directives[I].PhraseIndex,
+      'relation_id', AScript.Directives[I].RelationId,
+      'pre_answer_rest_steps', AScript.Directives[I].PreAnswerRestSteps,
       'min_pitch', AScript.Directives[I].MinPitch,
       'max_pitch', AScript.Directives[I].MaxPitch,
       'density', WfcDensityDirectiveName(AScript.Directives[I].Density),
@@ -986,6 +1059,16 @@ var
   LActiveDirs: TWfcEditDirectives;
   LDistinct: TStringList;
   LMatchedScope: Boolean;
+  LRelRep: TRelationshipTraceReport;
+  LBridgesArr, LContribsArr, LRecBridgesArr, LRecPocketsArr, LIntPocketsArr: TJSONArray;
+  LBrObj, LContribObj, LRecBrObj, LRecPocketObj, LIntPocketObj: TJSONObject;
+  LCorp: TLearnedProductionCorpus;
+  LBkDec: TBassKitPocketDecision;
+  LPrevGrooveIdx, LPinGrooveIdx, LRecGrooveIdx, LRecPocketGroove, K: Integer;
+  LGlobalBridgeEnabled, LBrEnabled, LBrMuted: Boolean;
+  LRecSrc, LPocketStage, LRevisedPass, LRevReason: String;
+  LEnt: TRelationshipTraceEntry;
+  LCntb: TSupportContribution;
 begin
   LoadJobGraphData(ACatalogRoot, AJobId, LG, True);
   Result := nil;
@@ -1509,6 +1592,325 @@ begin
 
     if (LG.ResObj.Find('wfc_edit_trail') <> nil) and (LG.ResObj.Find('wfc_edit_trail').JSONType = jtObject) then
       Result.Add('wfc_edit_trail', LG.ResObj.Objects['wfc_edit_trail'].Clone);
+
+    { Stage R3.3 / Fifth-Review Finding 5: Attach canonical read-only musical
+      relationships & visible Graph-Bridges shared identically by Studio UI and
+      MCP studio_wfc_graph_inspect. Prefer generation-time recorded_bridges when
+      present; otherwise label provenance honestly. }
+    LRelRep := TraceStudioJobRelationships(ACatalogRoot, AJobId, -1);
+    Result.Add('relationships', EncodeRelationshipTraceReportJSON(LRelRep));
+
+    LGlobalBridgeEnabled := True;
+    if (LG.ResObj.Find('relationship_bridge_enabled') <> nil) and
+       (LG.ResObj.Find('relationship_bridge_enabled').JSONType = jtBoolean) then
+      LGlobalBridgeEnabled := LG.ResObj.Booleans['relationship_bridge_enabled']
+    else if (LG.ModelMetaObj <> nil) and
+            (LG.ModelMetaObj.Find('relationship_bridge_enabled') <> nil) and
+            (LG.ModelMetaObj.Find('relationship_bridge_enabled').JSONType = jtBoolean) then
+      LGlobalBridgeEnabled := LG.ModelMetaObj.Booleans['relationship_bridge_enabled']
+    else if (LG.ResObj.Find('settings') <> nil) and (LG.ResObj.Find('settings').JSONType = jtObject) and
+            (LG.ResObj.Objects['settings'].Find('directions') <> nil) and
+            (LG.ResObj.Objects['settings'].Find('directions').JSONType = jtObject) and
+            LG.ResObj.Objects['settings'].Objects['directions'].Get('disable_relationship_bridge', False) then
+      LGlobalBridgeEnabled := False;
+    Result.Add('relationship_bridge_enabled', LGlobalBridgeEnabled);
+
+    LRecBridgesArr := nil;
+    if (LG.ResObj.Find('recorded_bridges') <> nil) and
+       (LG.ResObj.Find('recorded_bridges').JSONType = jtArray) then
+      LRecBridgesArr := LG.ResObj.Arrays['recorded_bridges']
+    else if (LG.ModelMetaObj <> nil) and
+            (LG.ModelMetaObj.Find('recorded_bridges') <> nil) and
+            (LG.ModelMetaObj.Find('recorded_bridges').JSONType = jtArray) then
+      LRecBridgesArr := LG.ModelMetaObj.Arrays['recorded_bridges'];
+
+    LBridgesArr := TJSONArray.Create;
+    for I := 0 to High(LRelRep.Entries) do
+    begin
+      LEnt := LRelRep.Entries[I];
+      LRecBrObj := nil;
+      if LRecBridgesArr <> nil then
+      begin
+        for K := 0 to LRecBridgesArr.Count - 1 do
+          if (LRecBridgesArr[K].JSONType = jtObject) and
+             (LRecBridgesArr.Objects[K].Get('phrase_index', -1) = LEnt.Occurrence.PhraseIndex) then
+          begin
+            if (LRecBridgesArr.Objects[K].Get('relation_id', '') = LEnt.SourceRef.RelationId) or
+               (LRecBrObj = nil) then
+              LRecBrObj := LRecBridgesArr.Objects[K];
+          end;
+      end;
+
+      if LRecBrObj <> nil then
+      begin
+        LRecSrc := LRecBrObj.Get('record_source', 'recorded_runtime');
+        LBrMuted := LRecBrObj.Get('bridge_muted', False);
+        LBrEnabled := LGlobalBridgeEnabled and LRecBrObj.Get('enabled', True) and (not LBrMuted);
+      end
+      else
+      begin
+        LRecSrc := 'reconstructed_from_saved_plan';
+        LBrMuted := False;
+        LBrEnabled := LGlobalBridgeEnabled;
+      end;
+
+      LBrObj := TJSONObject.Create;
+      LBrObj.Add('bridge_id', Format('br_reply_p%d_b%d', [LEnt.Occurrence.PhraseIndex, LEnt.Occurrence.EndBar]));
+      LBrObj.Add('kind', 'call_answer');
+      { 1-based bar display in UI label while preserving 0-based start_bar/end_bar/phrase_index for scripts }
+      LBrObj.Add('label', Format('Phrase %d Call->Answer <-> Bar %d Arc',
+        [LEnt.Occurrence.PhraseIndex + 1, LEnt.Occurrence.EndBar + 1]));
+      LBrObj.Add('from_graph', 'phrase');
+      LBrObj.Add('from_port', 'return_window');
+      LBrObj.Add('from_role', 'lead');
+      LBrObj.Add('to_graph', 'arrangement');
+      LBrObj.Add('to_port', 'arc_options');
+      LBrObj.Add('to_role', 'arrangement');
+      LBrObj.Add('phrase_index', LEnt.Occurrence.PhraseIndex);
+      LBrObj.Add('start_bar', LEnt.Occurrence.StartBar);
+      LBrObj.Add('end_bar', LEnt.Occurrence.EndBar);
+      LBrObj.Add('relation_id', LEnt.SourceRef.RelationId);
+      LBrObj.Add('origin', RelationshipOriginName(LEnt.SourceRef.Origin));
+      LBrObj.Add('outcome', RelationshipOutcomeName(LEnt.Outcome));
+      LBrObj.Add('record_source', LRecSrc);
+      LBrObj.Add('enabled', LBrEnabled);
+      LBrObj.Add('bridge_muted', LBrMuted);
+      if LRecBrObj <> nil then
+      begin
+        LBrObj.Add('reply_intent', LRecBrObj.Get('reply_intent', 'auto'));
+        LBrObj.Add('chosen_arc', LRecBrObj.Get('chosen_arc', ''));
+        LBrObj.Add('required_by_operator', LRecBrObj.Get('required_by_operator', False));
+        LBrObj.Add('yielded_to_pin', LRecBrObj.Get('yielded_to_pin', False));
+        LBrObj.Add('opened_answer_bar', LRecBrObj.Get('opened_answer_bar', False));
+        LBrObj.Add('opened_call_bar', LRecBrObj.Get('opened_call_bar', False));
+        LBrObj.Add('donor_example_index', LRecBrObj.Get('donor_example_index', LEnt.SourceRef.ExampleIndex));
+        if (LRecBrObj.Find('available_donor_ids') <> nil) and
+           (LRecBrObj.Find('available_donor_ids').JSONType = jtArray) then
+          LBrObj.Add('available_donor_ids', LRecBrObj.Arrays['available_donor_ids'].Clone);
+      end;
+      LBrObj.Add('link_offered', LEnt.LinkOffered);
+      LBrObj.Add('link_chosen', LEnt.LinkChosen);
+      LBrObj.Add('similarity_1000', LEnt.SourceRef.Link.Similarity1000);
+      LBrObj.Add('call_step', LEnt.SourceRef.Link.First);
+      LBrObj.Add('answer_step', LEnt.SourceRef.Link.Second);
+      LBrObj.Add('span_steps', LEnt.SourceRef.Link.Span);
+      LBrObj.Add('call_start_sec', Round(LEnt.CallAuditionStartSec * 1000.0) / 1000.0);
+      LBrObj.Add('call_end_sec', Round(LEnt.CallAuditionEndSec * 1000.0) / 1000.0);
+      LBrObj.Add('answer_start_sec', Round(LEnt.AnswerAuditionStartSec * 1000.0) / 1000.0);
+      LBrObj.Add('answer_end_sec', Round(LEnt.AnswerAuditionEndSec * 1000.0) / 1000.0);
+      LBrObj.Add('source_span', Format('%s [%d..%d) @%dHz',
+        [Copy(LEnt.SourceRef.SourceId, 1, 12), LEnt.SourceRef.FirstFrame,
+         LEnt.SourceRef.EndFrame, LEnt.SourceRef.SampleRate]));
+      LBrObj.Add('earlier_decision', LEnt.EarlierDecisionThatCouldChange);
+      LBrObj.Add('second_tail_varied', LEnt.SecondTailVaried);
+      LBrObj.Add('second_tail_kind', LEnt.SecondTailKind);
+      LBrObj.Add('second_tail_pitch_delta', LEnt.SecondTailPitchDelta);
+      LBrObj.Add('kit_velocity_pct', LEnt.KitVelocityPct);
+      if (LRecBrObj <> nil) and (LRecBrObj.Find('contributions') <> nil) and
+         (LRecBrObj.Find('contributions').JSONType = jtArray) and
+         (LRecBrObj.Arrays['contributions'].Count > 0) then
+        LBrObj.Add('contributions', LRecBrObj.Arrays['contributions'].Clone)
+      else
+      begin
+        LContribsArr := TJSONArray.Create;
+        if LEnt.SourceRef.Link.Similarity1000 > 0 then
+        begin
+          LContribObj := TJSONObject.Create;
+          LContribObj.Add('behavior_id', Format('measured_reply_p%d', [LEnt.Occurrence.PhraseIndex]));
+          LContribObj.Add('evidence_id', LEnt.SourceRef.RelationId);
+          LContribObj.Add('origin', RelationshipOriginName(LEnt.SourceRef.Origin));
+          LContribObj.Add('delta_milli', Max(1000, Min(3000, 1000 + Int64(LEnt.SourceRef.Link.Similarity1000) * 2)));
+          LContribObj.Add('summary', Format('Measured similarity %d/1000 favors linked return', [LEnt.SourceRef.Link.Similarity1000]));
+          LContribsArr.Add(LContribObj);
+        end;
+        LBrObj.Add('contributions', LContribsArr);
+      end;
+      LBridgesArr.Add(LBrObj);
+    end;
+
+    { Also expose the selected bar's Bass <-> Kit visible joint-pocket bridge.
+      Finding 6c: Prefer runtime-recorded recorded_pockets (record_source='recorded_runtime')
+      reopened directly without re-solving; fall back to NegotiateBassKitBarPocket
+      (record_source='inspection_proposal') only for legacy jobs without recorded_pockets. }
+    LRecPocketsArr := nil;
+    if (LG.ResObj.Find('recorded_pockets') <> nil) and
+       (LG.ResObj.Find('recorded_pockets').JSONType = jtArray) then
+      LRecPocketsArr := LG.ResObj.Arrays['recorded_pockets']
+    else if (LG.ModelMetaObj <> nil) and
+            (LG.ModelMetaObj.Find('recorded_pockets') <> nil) and
+            (LG.ModelMetaObj.Find('recorded_pockets').JSONType = jtArray) then
+      LRecPocketsArr := LG.ModelMetaObj.Arrays['recorded_pockets'];
+
+    LIntPocketsArr := nil;
+    if (LG.ResObj.Find('recorded_pockets_intermediate') <> nil) and
+       (LG.ResObj.Find('recorded_pockets_intermediate').JSONType = jtArray) then
+      LIntPocketsArr := LG.ResObj.Arrays['recorded_pockets_intermediate']
+    else if (LG.ModelMetaObj <> nil) and
+            (LG.ModelMetaObj.Find('recorded_pockets_intermediate') <> nil) and
+            (LG.ModelMetaObj.Find('recorded_pockets_intermediate').JSONType = jtArray) then
+      LIntPocketsArr := LG.ModelMetaObj.Arrays['recorded_pockets_intermediate'];
+
+    if LRecPocketsArr <> nil then
+      Result.Add('recorded_pockets', LRecPocketsArr.Clone);
+    if LIntPocketsArr <> nil then
+      Result.Add('recorded_pockets_intermediate', LIntPocketsArr.Clone);
+
+    LRecGrooveIdx := -1;
+    LPrevGrooveIdx := -1;
+    LPinGrooveIdx := -1;
+    if (LProdObj <> nil) and (LProdObj.Find('bars') <> nil) and (LProdObj.Find('bars').JSONType = jtArray) then
+    begin
+      LProdBarsArr := LProdObj.Arrays['bars'];
+      if (LSelBar > 0) and (LSelBar - 1 < LProdBarsArr.Count) and (LProdBarsArr[LSelBar - 1].JSONType = jtObject) then
+        LPrevGrooveIdx := LProdBarsArr.Objects[LSelBar - 1].Get('groove_pattern_index', -1);
+      if (LSelBar >= 0) and (LSelBar < LProdBarsArr.Count) and (LProdBarsArr[LSelBar].JSONType = jtObject) then
+      begin
+        LRecGrooveIdx := LProdBarsArr.Objects[LSelBar].Get('groove_pattern_index', -1);
+        if LProdBarsArr.Objects[LSelBar].Get('pinned', False) then
+          LPinGrooveIdx := LRecGrooveIdx;
+      end;
+    end;
+
+    LRecPocketObj := nil;
+    if LRecPocketsArr <> nil then
+      for K := 0 to LRecPocketsArr.Count - 1 do
+        if (LRecPocketsArr[K].JSONType = jtObject) and
+           (LRecPocketsArr.Objects[K].Get('bar_index', -1) = LSelBar) then
+        begin
+          LRecPocketObj := LRecPocketsArr.Objects[K];
+          Break;
+        end;
+
+    LIntPocketObj := nil;
+    if LIntPocketsArr <> nil then
+      for K := 0 to LIntPocketsArr.Count - 1 do
+        if (LIntPocketsArr[K].JSONType = jtObject) and
+           (LIntPocketsArr.Objects[K].Get('bar_index', -1) = LSelBar) then
+        begin
+          LIntPocketObj := LIntPocketsArr.Objects[K];
+          Break;
+        end;
+
+    if LRecPocketObj <> nil then
+    begin
+      LRecPocketGroove := LRecPocketObj.Get('chosen_groove_index', LRecGrooveIdx);
+      LPocketStage := Trim(LRecPocketObj.Get('stage', 'final_runtime'));
+      LRevisedPass := Trim(LRecPocketObj.Get('revised_by_pass', ''));
+      LRevReason := Trim(LRecPocketObj.Get('revision_reason', ''));
+      LRecSrc := Trim(LRecPocketObj.Get('record_source', 'recorded_runtime'));
+      { Honest legacy guard: if an older job persisted a pre-evolution pocket
+        that disagrees with final production_graph, never claim it is final! }
+      if (LRecGrooveIdx >= 0) and (LRecPocketGroove <> LRecGrooveIdx) then
+      begin
+        LPocketStage := 'pre_evolution_stale';
+        LRecSrc := 'recorded_intermediate';
+        if LRevReason = '' then
+          LRevReason := Format('Legacy pre-evolution pocket gp_%d differs from final production gp_%d',
+            [LRecPocketGroove, LRecGrooveIdx]);
+      end;
+      LBrObj := TJSONObject.Create;
+      LBrObj.Add('bridge_id', LRecPocketObj.Get('bridge_id', Format('br_bass_kit_b%d', [LSelBar])));
+      LBrObj.Add('kind', 'bass_kit_pocket');
+      LBrObj.Add('label', Format('Bar %d Bass <-> Kit Pocket', [LSelBar + 1]));
+      LBrObj.Add('from_graph', 'bass');
+      LBrObj.Add('from_port', 'pickup_options');
+      LBrObj.Add('from_role', 'bass');
+      LBrObj.Add('to_graph', 'percussion');
+      LBrObj.Add('to_port', 'entry_options');
+      LBrObj.Add('to_role', 'kit');
+      LBrObj.Add('phrase_index', LSelBar div 2);
+      LBrObj.Add('start_bar', LSelBar);
+      LBrObj.Add('end_bar', LSelBar);
+      LBrObj.Add('relation_id', LRecPocketObj.Get('relation_id',
+        Format('bass_kit:bar%d:gp%d', [LSelBar, LRecPocketGroove])));
+      LBrObj.Add('origin', LRecPocketObj.Get('origin', 'measured_source'));
+      LBrObj.Add('record_source', LRecSrc);
+      LBrObj.Add('stage', LPocketStage);
+      LBrObj.Add('revised_by_pass', LRevisedPass);
+      LBrObj.Add('revision_reason', LRevReason);
+      LBrObj.Add('prior_groove_index', LRecPocketObj.Get('prior_groove_index', -1));
+      LBrObj.Add('outcome', 'active_pocket');
+      LBrObj.Add('enabled', LRecPocketObj.Get('enabled', LGlobalBridgeEnabled));
+      LBrObj.Add('bridge_muted', LRecPocketObj.Get('bridge_muted', False));
+      LBrObj.Add('was_pinned', LRecPocketObj.Get('was_pinned', False));
+      LBrObj.Add('recorded_groove_index', LRecGrooveIdx);
+      LBrObj.Add('chosen_groove_index', LRecPocketGroove);
+      LBrObj.Add('chosen_bass_mode', LRecPocketObj.Get('chosen_bass_mode', ''));
+      LBrObj.Add('shared_accent_steps', LRecPocketObj.Get('shared_accent_steps', 0));
+      LBrObj.Add('used_transition_support', LRecPocketObj.Get('used_transition_support', False));
+      if LIntPocketObj <> nil then
+        LBrObj.Add('intermediate_pocket', LIntPocketObj.Clone);
+      if (LRecPocketObj.Find('alternatives') <> nil) and (LRecPocketObj.Find('alternatives').JSONType = jtArray) then
+        LBrObj.Add('alternatives', LRecPocketObj.Arrays['alternatives'].Clone)
+      else
+        LBrObj.Add('alternatives', TJSONArray.Create);
+      if (LRecPocketObj.Find('contributions') <> nil) and (LRecPocketObj.Find('contributions').JSONType = jtArray) then
+        LBrObj.Add('contributions', LRecPocketObj.Arrays['contributions'].Clone)
+      else
+        LBrObj.Add('contributions', TJSONArray.Create);
+      LBridgesArr.Add(LBrObj);
+    end
+    else if (LG.ResObj.Find('learned_style') <> nil) and (LG.ResObj.Find('learned_style').JSONType = jtObject) and
+            (LG.ResObj.Objects['learned_style'].Find('production_corpus') <> nil) then
+    begin
+      LCorp := DecodeLearnedProductionCorpus(LG.ResObj.Objects['learned_style'].Find('production_corpus'));
+      if LCorp.Valid and LCorp.HasLearnedGroove and (Length(LCorp.DrumPatterns) > 0) then
+      begin
+        LBkDec := NegotiateBassKitBarPocket(LSelBar, LPrevGrooveIdx, LCorp, False, False, LPinGrooveIdx, 2026);
+        if (LBkDec.Status = nsSolved) and (LBkDec.ChosenGrooveIndex >= 0) then
+        begin
+          LBrObj := TJSONObject.Create;
+          LBrObj.Add('bridge_id', LBkDec.Bridge.BridgeId);
+          LBrObj.Add('kind', 'bass_kit_pocket');
+          { Consistent 1-based UI bar label }
+          LBrObj.Add('label', Format('Bar %d Bass <-> Kit Pocket', [LSelBar + 1]));
+          LBrObj.Add('from_graph', 'bass');
+          LBrObj.Add('from_port', 'pickup_options');
+          LBrObj.Add('from_role', 'bass');
+          LBrObj.Add('to_graph', 'percussion');
+          LBrObj.Add('to_port', 'entry_options');
+          LBrObj.Add('to_role', 'kit');
+          LBrObj.Add('phrase_index', LSelBar div 2);
+          LBrObj.Add('start_bar', LSelBar);
+          LBrObj.Add('end_bar', LSelBar);
+          LBrObj.Add('relation_id', Format('bass_kit:bar%d:gp%d',
+            [LSelBar, IfThen(LRecGrooveIdx >= 0, LRecGrooveIdx, LBkDec.ChosenGrooveIndex)]));
+          LBrObj.Add('origin', 'measured_source');
+          LBrObj.Add('record_source', 'inspection_proposal');
+          LBrObj.Add('outcome', IfThen((LRecGrooveIdx >= 0) and (LRecGrooveIdx <> LBkDec.ChosenGrooveIndex),
+            'proposal_differs_from_recorded', 'active_pocket'));
+          LBrObj.Add('enabled', LGlobalBridgeEnabled);
+          LBrObj.Add('bridge_muted', False);
+          LBrObj.Add('recorded_groove_index', LRecGrooveIdx);
+          LBrObj.Add('proposed_groove_index', LBkDec.ChosenGrooveIndex);
+          LBrObj.Add('chosen_groove_index', IfThen(LRecGrooveIdx >= 0, LRecGrooveIdx, LBkDec.ChosenGrooveIndex));
+          LBrObj.Add('chosen_bass_mode', LBkDec.ChosenBassMode);
+          LBrObj.Add('shared_accent_steps', LBkDec.SharedAccentSteps);
+          LBrObj.Add('used_transition_support', LBkDec.UsedTransitionSupport);
+          LContribsArr := TJSONArray.Create;
+          for I := 0 to High(LBkDec.KitTrace.FinalEvaluation.Candidates) do
+            if LBkDec.KitTrace.FinalEvaluation.Candidates[I].CandidateKey = LBkDec.KitTrace.ChosenCandidateKey then
+            begin
+              for J := 0 to High(LBkDec.KitTrace.FinalEvaluation.Candidates[I].Contributions) do
+              begin
+                LCntb := LBkDec.KitTrace.FinalEvaluation.Candidates[I].Contributions[J];
+                LContribObj := TJSONObject.Create;
+                LContribObj.Add('behavior_id', LCntb.BehaviorId);
+                LContribObj.Add('evidence_id', LCntb.EvidenceId);
+                LContribObj.Add('origin', RelationshipOriginName(LCntb.Origin));
+                LContribObj.Add('delta_milli', LCntb.EffectiveDeltaMilli);
+                LContribObj.Add('summary', Format('%s (%s%d milli)',
+                  [LCntb.BehaviorId, IfThen(LCntb.EffectiveDeltaMilli >= 0, '+', ''), LCntb.EffectiveDeltaMilli]));
+                LContribsArr.Add(LContribObj);
+              end;
+              Break;
+            end;
+          LBrObj.Add('contributions', LContribsArr);
+          LBridgesArr.Add(LBrObj);
+        end;
+      end;
+    end;
+    Result.Add('bridges', LBridgesArr);
   except
     FreeAndNil(Result);
     FreeLoadedJobGraph(LG);
@@ -1517,16 +1919,727 @@ begin
   FreeLoadedJobGraph(LG);
 end;
 
+function TranslateScriptToRelationshipDirectives(
+  const AScript: TWfcEditScript): TRelationshipDirectives;
+var
+  I, N: Integer;
+  D: TWfcEditDirective;
+  R: TRelationshipDirective;
+begin
+  Result := nil;
+  for I := 0 to High(AScript.Directives) do
+  begin
+    D := AScript.Directives[I];
+    if not (D.Kind in [wdkRelationAnswer, wdkRestBeforeAnswer]) then Continue;
+    R := DefaultRelationshipDirective;
+    if D.Kind = wdkRestBeforeAnswer then
+      R.Kind := rdkRestBeforeAnswer
+    else
+      R.Kind := rdkAnswerReturn;
+    R.Strength := D.Strength;
+    R.RelationId := D.RelationId;
+    R.RoleName := LowerCase(Trim(D.RoleOrProvider));
+    R.PhraseIndex := D.PhraseIndex;
+    R.StartBar := D.StartBar;
+    R.EndBar := D.EndBar;
+    if (D.StartCell >= 0) and (D.EndCell >= D.StartCell) then
+    begin
+      R.HasCellBounds := True;
+      R.StartCell := D.StartCell;
+      R.EndCell := D.EndCell;
+    end;
+    R.PreAnswerRestSteps := Max(1, Min(4, D.PreAnswerRestSteps));
+    R.Weight := Max(1, Min(64, D.Weight));
+    R.Origin := D.Origin;
+    R.LabelText := D.LabelText;
+    N := Length(Result);
+    SetLength(Result, N + 1);
+    Result[N] := R;
+  end;
+end;
+
+function IsolatedSeamHasLegalRest(const AModels: array of TWfcSequenceModel;
+  const AModelLabels: array of String; const ACellStates: TWfcCellStateMatrix;
+  const ARoleOrProvider: String; const AStartCell, AEndCell, ATotalCells: Integer): Boolean;
+var
+  LProvs: TIntegerDynArray;
+  I, LProvIdx, S, LTokIdx, LPrevSt, LNextSt: Integer;
+  LModel: TWfcSequenceModel;
+  LHasPrev, LHasNext, LOkPrev, LOkNext: Boolean;
+begin
+  Result := True;
+  if (Length(AModels) = 0) or (AStartCell > AEndCell) then Exit;
+  LProvs := ResolveWfcProviderIndices(ARoleOrProvider, AModelLabels);
+  if Length(LProvs) = 0 then Exit;
+  for I := 0 to High(LProvs) do
+  begin
+    LProvIdx := LProvs[I];
+    if (LProvIdx < 0) or (LProvIdx > High(AModels)) or (AModels[LProvIdx] = nil) then Continue;
+    LModel := AModels[LProvIdx];
+    LPrevSt := -1;
+    LNextSt := -1;
+    if LProvIdx <= High(ACellStates) then
+    begin
+      if (AStartCell > 0) and (AStartCell - 1 <= High(ACellStates[LProvIdx])) then
+        LPrevSt := ACellStates[LProvIdx][AStartCell - 1];
+      if (AEndCell + 1 < ATotalCells) and (AEndCell + 1 <= High(ACellStates[LProvIdx])) then
+        LNextSt := ACellStates[LProvIdx][AEndCell + 1];
+    end;
+    LHasPrev := (LPrevSt >= 0) and (LPrevSt < LModel.StateCount);
+    LHasNext := (LNextSt >= 0) and (LNextSt < LModel.StateCount);
+    Result := False;
+    for S := 0 to LModel.StateCount - 1 do
+    begin
+      LTokIdx := LModel.StateEmittedTokenIndexAt(S);
+      if (LTokIdx < 0) or (LTokIdx >= LModel.PublicTokenCount) then Continue;
+      if not IsWfcTokenRest(AModelLabels[LProvIdx], String(LModel.PublicTokenAt(LTokIdx))) then Continue;
+      LOkPrev := (not LHasPrev) or LModel.StatesCompatible(LPrevSt, S);
+      LOkNext := (not LHasNext) or LModel.StatesCompatible(S, LNextSt);
+      if LOkPrev and LOkNext then
+      begin
+        Result := True;
+        Break;
+      end;
+    end;
+    if not Result then Exit(False);
+  end;
+end;
+
+function ExtractPhraseReplyRelationId(const ARepObj: TJSONObject;
+  out AFirstStep, ASecondStep, ASpan: Integer): String;
+var
+  LExObj, LLinkObj: TJSONObject;
+  LSrcId: String;
+  LSr: Integer;
+  LF1, LF2: Int64;
+begin
+  Result := '';
+  AFirstStep := -1;
+  ASecondStep := -1;
+  ASpan := 0;
+  if (ARepObj = nil) or (ARepObj.Find('example') = nil) or
+     (ARepObj.Find('example').JSONType <> jtObject) then Exit;
+  LExObj := ARepObj.Objects['example'];
+  if (LExObj.Find('reply_link') = nil) or
+     (LExObj.Find('reply_link').JSONType <> jtObject) then Exit;
+  LLinkObj := LExObj.Objects['reply_link'];
+  AFirstStep := LLinkObj.Get('first_step', -1);
+  ASecondStep := LLinkObj.Get('second_step', -1);
+  ASpan := LLinkObj.Get('steps', LLinkObj.Get('span', 0));
+  LSrcId := LExObj.Get('source_id', '');
+  LSr := LExObj.Get('sample_rate', 48000);
+  LF1 := LExObj.Get('first_frame', Int64(0));
+  LF2 := LExObj.Get('end_frame', Int64(0));
+  if (AFirstStep >= 0) and (ASecondStep >= 0) and (ASpan > 0) then
+    Result := MakeSourceRelationId(mrkCallAnswer, LSrcId, LSr, LF1, LF2,
+      AFirstStep, ASecondStep, ASpan);
+end;
+
+function ResolveRelationshipDirectiveSpansChecked(const AResObj: TJSONObject;
+  var AScript: TWfcEditScript;
+  const AStepsPerBar: Integer; const ATotalCells: Integer;
+  const AModels: array of TWfcSequenceModel;
+  const AModelLabels: array of String;
+  const ACellStates: TWfcCellStateMatrix): TResolvedRelationshipSpansReport;
+var
+  LPhrasesArr: TJSONArray;
+  LPObj, LRepObj: TJSONObject;
+  I, P, LStepBar, LMaxCells, LFirstStep, LAnsStep, LSpan, LRestSteps: Integer;
+  LPhrNum, LPhrSBar, LPhrEBar, LAnsGlobalCell: Integer;
+  LAuthS, LAuthE, LDerS, LDerE, LIntS, LIntE, LSeamS, LSeamE: Integer;
+  LOut, N, LPad: Integer;
+  LFoundAny, LLinkActive, LOutOfRangeScope: Boolean;
+  LPhRelId, LMissReason, LScopeText, LRoleLower: String;
+  LMotifsBank: TLearnedMotifBank;
+  LHasMotifsBank: Boolean;
+  LSlotIdx, LExI, LAnsCellS, LAnsCellE: Integer;
+  LExLink: TReplyLink;
+  LCandRelId: String;
+  LMatchedEx: Boolean;
+  LFiltered: TWfcEditDirectives;
+  LDir, LResolvedDir, LSeamDir, LAnsDir, LOtherDir: TWfcEditDirective;
+  LSkip: TSkippedRelationshipDirective;
+  LHard: TWfcHardContradiction;
+  LA, LB, LOtherS, LOtherE, LOvS, LOvE: Integer;
+  LOtherRole: String;
+  LOtherForcesRest, LOtherForbidsAnswer: Boolean;
+  procedure PushDir(const AD: TWfcEditDirective);
+  begin
+    if LOut >= Length(LFiltered) then
+      SetLength(LFiltered, Max(8, Length(LFiltered) * 2));
+    LFiltered[LOut] := AD;
+    Inc(LOut);
+  end;
+begin
+  Result := Default(TResolvedRelationshipSpansReport);
+  if (AResObj = nil) or (Length(AScript.Directives) = 0) then Exit;
+  LStepBar := Max(1, AStepsPerBar);
+  LMaxCells := ATotalCells;
+  if (LMaxCells <= 0) and (AResObj.Find('decisions') <> nil) and
+     (AResObj.Find('decisions').JSONType = jtObject) then
+    LMaxCells := Integer(AResObj.Objects['decisions'].Get('cells', Int64(0)));
+
+  LPhrasesArr := nil;
+  if (AResObj.Find('phrase_graph') <> nil) and (AResObj.Find('phrase_graph').JSONType = jtObject) and
+     (AResObj.Objects['phrase_graph'].Find('phrases') <> nil) and
+     (AResObj.Objects['phrase_graph'].Find('phrases').JSONType = jtArray) then
+    LPhrasesArr := AResObj.Objects['phrase_graph'].Arrays['phrases'];
+
+  LMotifsBank := Default(TLearnedMotifBank);
+  LHasMotifsBank := False;
+  if (AResObj.Find('learned_style') <> nil) and (AResObj.Find('learned_style').JSONType = jtObject) and
+     (AResObj.Objects['learned_style'].Find('motif_bank') <> nil) then
+  begin
+    LMotifsBank := DecodeLearnedMotifBank(AResObj.Objects['learned_style'].Find('motif_bank'));
+    LHasMotifsBank := Length(LMotifsBank.Motifs) > 0;
+  end;
+
+  SetLength(LFiltered, Length(AScript.Directives) * 2);
+  LOut := 0;
+
+  for I := 0 to High(AScript.Directives) do
+  begin
+    LDir := AScript.Directives[I];
+
+    if LDir.Kind = wdkRestBeforeAnswer then
+    begin
+      { Compute caller's authorized cell span BEFORE touching LDir.
+        NEVER skip conditional matching when StartCell >= 0! }
+      if (LDir.StartCell >= 0) and (LDir.EndCell >= LDir.StartCell) then
+      begin
+        LAuthS := LDir.StartCell;
+        LAuthE := LDir.EndCell;
+        LScopeText := Format('cells %d..%d', [LAuthS, LAuthE]);
+      end
+      else if (LDir.StartBar >= 0) and (LDir.EndBar >= LDir.StartBar) then
+      begin
+        LAuthS := LDir.StartBar * LStepBar;
+        LAuthE := (LDir.EndBar + 1) * LStepBar - 1;
+        LScopeText := Format('bars %d..%d (cells %d..%d)', [LDir.StartBar, LDir.EndBar, LAuthS, LAuthE]);
+      end
+      else if LDir.PhraseIndex >= 0 then
+      begin
+        LAuthS := LDir.PhraseIndex * 16;
+        LAuthE := LDir.PhraseIndex * 16 + 15;
+        LScopeText := Format('phrase %d (cells %d..%d)', [LDir.PhraseIndex, LAuthS, LAuthE]);
+      end
+      else
+      begin
+        LAuthS := 0;
+        if LMaxCells > 0 then LAuthE := LMaxCells - 1 else LAuthE := 4095;
+        LScopeText := 'whole take';
+      end;
+      if LMaxCells > 0 then
+      begin
+        LAuthS := Max(0, Min(LMaxCells - 1, LAuthS));
+        LAuthE := Max(0, Min(LMaxCells - 1, LAuthE));
+      end;
+
+      LFoundAny := False;
+      LMissReason := '';
+
+      if LPhrasesArr <> nil then
+      begin
+        for P := 0 to LPhrasesArr.Count - 1 do
+        begin
+          if LPhrasesArr[P].JSONType <> jtObject then Continue;
+          LPObj := LPhrasesArr.Objects[P];
+          LPhrNum := LPObj.Get('phrase', P);
+          LPhrSBar := LPObj.Get('start_bar', LPhrNum * 2);
+          LPhrEBar := LPObj.Get('end_bar', LPhrNum * 2 + 1);
+
+          if (LDir.PhraseIndex >= 0) and (LPhrNum <> LDir.PhraseIndex) then Continue;
+          if (LPObj.Find('reply') = nil) or (LPObj.Find('reply').JSONType <> jtObject) then Continue;
+          LRepObj := LPObj.Objects['reply'];
+          LLinkActive := (LowerCase(LRepObj.Get('link_choice', '')) = 'linked');
+          if not LLinkActive then Continue;
+
+          LPhRelId := ExtractPhraseReplyRelationId(LRepObj, LFirstStep, LAnsStep, LSpan);
+          if LAnsStep < 0 then Continue;
+          if (LDir.RelationId <> '') and (LDir.RelationId <> LPhRelId) then
+          begin
+            if LMissReason = '' then
+              LMissReason := Format('Phrase %d linked relation "%s" does not match requested relation "%s"',
+                [LPhrNum, LPhRelId, LDir.RelationId]);
+            Continue;
+          end;
+
+          LRestSteps := Max(1, Min(4, LDir.PreAnswerRestSteps));
+          LAnsGlobalCell := LPhrNum * 16 + LAnsStep;
+          if LAnsGlobalCell <= 0 then
+          begin
+            if LMissReason = '' then
+              LMissReason := Format('Linked answer at phrase %d step 0 has no preceding step', [LPhrNum]);
+            Continue;
+          end;
+          LDerS := Max(0, LAnsGlobalCell - LRestSteps);
+          LDerE := LAnsGlobalCell - 1;
+
+          { Strictly intersect derived pre-answer rest cells with caller bounds }
+          LIntS := Max(LDerS, LAuthS);
+          LIntE := Min(LDerE, LAuthE);
+          if LIntE < LIntS then
+          begin
+            LMissReason := Format('Derived pre-answer rest cells %d..%d (phrase %d) lie outside caller scope %s',
+              [LDerS, LDerE, LPhrNum, LScopeText]);
+            Continue;
+          end;
+
+          LResolvedDir := LDir;
+          LResolvedDir.StartBar := -1;
+          LResolvedDir.EndBar := -1;
+          LResolvedDir.StartCell := LIntS;
+          LResolvedDir.EndCell := LIntE;
+          LResolvedDir.PhraseIndex := LPhrNum;
+          if LResolvedDir.RelationId = '' then
+            LResolvedDir.RelationId := LPhRelId;
+          PushDir(LResolvedDir);
+          LFoundAny := True;
+          Inc(Result.MatchedCount);
+
+          { Legal seam widening: if the isolated pre-answer cell is sandwiched
+            between held neighbors (0 legal rest tokens), widen the co-solved
+            window strictly inside BOTH caller bounds [LAuthS..LAuthE] AND the
+            phrase's bar bounds so WFC can solve a legal release->rest->reentry! }
+          if (Length(AModels) > 0) and
+             (not IsolatedSeamHasLegalRest(AModels, AModelLabels, ACellStates,
+                    LDir.RoleOrProvider, LIntS, LIntE, LMaxCells)) then
+          begin
+            for LPad := 1 to 2 do
+            begin
+              LSeamS := Max(LAuthS, Max(LPhrSBar * LStepBar, LIntS - LPad));
+              LSeamE := Min(LAuthE, Min((LPhrEBar + 1) * LStepBar - 1, LIntE + LPad));
+              if (LSeamS < LIntS) or (LSeamE > LIntE) then
+              begin
+                LSeamDir := DefaultWfcEditDirective;
+                LSeamDir.Strength := wcsPrefer;
+                LSeamDir.Kind := wdkDensity;
+                LSeamDir.Density := wddAny;
+                LSeamDir.RoleOrProvider := LDir.RoleOrProvider;
+                LSeamDir.StartCell := LSeamS;
+                LSeamDir.EndCell := LSeamE;
+                LSeamDir.PhraseIndex := LPhrNum;
+                LSeamDir.Origin := 'seam_release';
+                LSeamDir.LabelText := Format('seam_release_%s_c%d_%d',
+                  [LDir.RoleOrProvider, LSeamS, LSeamE]);
+                PushDir(LSeamDir);
+                Inc(Result.WidenedSeamsCount);
+                Break;
+              end;
+            end;
+          end;
+        end;
+      end;
+
+      if not LFoundAny then
+      begin
+        if LMissReason = '' then
+        begin
+          if LDir.RelationId <> '' then
+            LMissReason := Format('No active linked answer matched relation "%s" inside %s',
+              [LDir.RelationId, LScopeText])
+          else
+            LMissReason := Format('No active linked answer found inside %s', [LScopeText]);
+        end;
+        if LDir.Strength in [wcsRequire, wcsLock] then
+        begin
+          LHard := Default(TWfcHardContradiction);
+          LHard.CellIndex := LAuthS;
+          LHard.BarIndex := LAuthS div LStepBar;
+          LHard.ProviderKey := LDir.RoleOrProvider;
+          LHard.PassName := 'Conditional Rest-Before-Answer Bridge';
+          LHard.Reason := Format('Required directive "%s" cannot be satisfied: %s',
+            [LDir.LabelText, LMissReason]);
+          LHard.SuggestedRelaxation := 'Downgrade require/lock to prefer or target a bar/phrase containing an active linked answer';
+          SetLength(LHard.ConflictingRules, 1);
+          LHard.ConflictingRules[0] := LDir.LabelText;
+          SetLength(LHard.ConflictingOrigins, 1);
+          LHard.ConflictingOrigins[0] := LDir.Origin;
+          N := Length(Result.HardFailures);
+          SetLength(Result.HardFailures, N + 1);
+          Result.HardFailures[N] := LHard;
+        end
+        else
+        begin
+          LSkip := Default(TSkippedRelationshipDirective);
+          LSkip.LabelText := LDir.LabelText;
+          LSkip.Kind := WfcDirectiveKindName(LDir.Kind);
+          LSkip.Strength := WfcConstraintStrengthName(LDir.Strength);
+          LSkip.Role := LDir.RoleOrProvider;
+          LSkip.RelationId := LDir.RelationId;
+          LSkip.Reason := LMissReason;
+          N := Length(Result.SkippedDirectives);
+          SetLength(Result.SkippedDirectives, N + 1);
+          Result.SkippedDirectives[N] := LSkip;
+        end;
+      end;
+      Continue;
+    end;
+
+    if LDir.Kind = wdkRelationAnswer then
+    begin
+      { Strict occurrence, role, RelationId, and exact answer-cell resolution
+        for wdkRelationAnswer (matching wdkRestBeforeAnswer discipline 1:1):
+        - Rejects/skips mismatched roles (e.g. bass) without arming Lead.
+        - Rejects/skips out-of-range phrases (e.g. phrase 99) and missing IDs.
+        - Requires caller bounds [LAuthS..LAuthE] to cover the exact answer
+          gesture [LAnsCellS..LAnsCellE] (cells 48..48 never silently expands
+          to answer cells 60..62!). }
+      LRoleLower := LowerCase(Trim(LDir.RoleOrProvider));
+      LOutOfRangeScope := False;
+      if (LDir.StartCell >= 0) and (LDir.EndCell >= LDir.StartCell) then
+      begin
+        LAuthS := LDir.StartCell;
+        LAuthE := LDir.EndCell;
+        LScopeText := Format('cells %d..%d', [LAuthS, LAuthE]);
+        if (LMaxCells > 0) and (LAuthS >= LMaxCells) then LOutOfRangeScope := True;
+      end
+      else if (LDir.StartBar >= 0) and (LDir.EndBar >= LDir.StartBar) then
+      begin
+        LAuthS := LDir.StartBar * LStepBar;
+        LAuthE := (LDir.EndBar + 1) * LStepBar - 1;
+        LScopeText := Format('bars %d..%d (cells %d..%d)', [LDir.StartBar, LDir.EndBar, LAuthS, LAuthE]);
+        if (LMaxCells > 0) and (LAuthS >= LMaxCells) then LOutOfRangeScope := True;
+      end
+      else if LDir.PhraseIndex >= 0 then
+      begin
+        LAuthS := LDir.PhraseIndex * 16;
+        LAuthE := LDir.PhraseIndex * 16 + 15;
+        LScopeText := Format('phrase %d (cells %d..%d)', [LDir.PhraseIndex, LAuthS, LAuthE]);
+        if (LMaxCells > 0) and (LAuthS >= LMaxCells) then LOutOfRangeScope := True;
+      end
+      else
+      begin
+        LAuthS := 0;
+        if LMaxCells > 0 then LAuthE := LMaxCells - 1 else LAuthE := 4095;
+        LScopeText := 'whole take';
+      end;
+      if (LDir.PhraseIndex >= 0) and (LMaxCells > 0) and (LDir.PhraseIndex * 16 >= LMaxCells) then
+        LOutOfRangeScope := True;
+
+      LFoundAny := False;
+      LMissReason := '';
+
+      if (LRoleLower <> '') and (LRoleLower <> 'lead') and (LRoleLower <> 'voice:lead') then
+        LMissReason := Format('Answer relationship applies to lead, not role "%s"', [LDir.RoleOrProvider])
+      else if LOutOfRangeScope then
+        LMissReason := Format('Requested scope %s (phrase %d) lies outside take (%d cells)',
+          [LScopeText, LDir.PhraseIndex, LMaxCells])
+      else if LPhrasesArr <> nil then
+      begin
+        if LMaxCells > 0 then
+        begin
+          LAuthS := Max(0, Min(LMaxCells - 1, LAuthS));
+          LAuthE := Max(0, Min(LMaxCells - 1, LAuthE));
+        end;
+        for P := 0 to LPhrasesArr.Count - 1 do
+        begin
+          if LPhrasesArr[P].JSONType <> jtObject then Continue;
+          LPObj := LPhrasesArr.Objects[P];
+          LPhrNum := LPObj.Get('phrase', P);
+          if (LDir.PhraseIndex >= 0) and (LPhrNum <> LDir.PhraseIndex) then Continue;
+
+          { Resolve supported answer link from phrase reply OR motif_bank slot }
+          LMatchedEx := False;
+          LPhRelId := '';
+          LFirstStep := -1;
+          LAnsStep := -1;
+          LSpan := 0;
+
+          if (LPObj.Find('reply') <> nil) and (LPObj.Find('reply').JSONType = jtObject) then
+          begin
+            LRepObj := LPObj.Objects['reply'];
+            LCandRelId := ExtractPhraseReplyRelationId(LRepObj, LFirstStep, LAnsStep, LSpan);
+            if (LAnsStep >= 0) and (LSpan > 0) then
+            begin
+              if (LDir.RelationId = '') or (LDir.RelationId = LCandRelId) then
+              begin
+                LPhRelId := LCandRelId;
+                LMatchedEx := True;
+              end
+              else if LMissReason = '' then
+                LMissReason := Format('Phrase %d relation "%s" does not match requested relation "%s"',
+                  [LPhrNum, LCandRelId, LDir.RelationId]);
+            end;
+          end;
+
+          if (not LMatchedEx) and LHasMotifsBank then
+          begin
+            LSlotIdx := LPObj.Get('motif_slot', -1);
+            if (LSlotIdx >= 0) and (LSlotIdx <= High(LMotifsBank.Motifs)) then
+              for LExI := 0 to LMotifsBank.Motifs[LSlotIdx].ExampleCount - 1 do
+              begin
+                LExLink := LMotifsBank.Motifs[LSlotIdx].Examples[LExI].ReplyLink;
+                if (LExLink.Span <= 0) or (LExLink.Second < 0) then Continue;
+                LCandRelId := MakeSourceRelationId(mrkCallAnswer,
+                  LMotifsBank.Motifs[LSlotIdx].Examples[LExI].SourceId,
+                  LMotifsBank.Motifs[LSlotIdx].Examples[LExI].SampleRate,
+                  LMotifsBank.Motifs[LSlotIdx].Examples[LExI].FirstFrame,
+                  LMotifsBank.Motifs[LSlotIdx].Examples[LExI].EndFrame,
+                  LExLink.First, LExLink.Second, LExLink.Span);
+                if (LDir.RelationId = '') or (LDir.RelationId = LCandRelId) then
+                begin
+                  LFirstStep := LExLink.First;
+                  LAnsStep := LExLink.Second;
+                  LSpan := LExLink.Span;
+                  LPhRelId := LCandRelId;
+                  LMatchedEx := True;
+                  Break;
+                end;
+              end;
+          end;
+
+          if not LMatchedEx then Continue;
+
+          LAnsCellS := LPhrNum * 16 + LAnsStep;
+          LAnsCellE := LAnsCellS + LSpan - 1;
+          if (LMaxCells > 0) and (LAnsCellS >= LMaxCells) then Continue;
+          if LMaxCells > 0 then LAnsCellE := Min(LMaxCells - 1, LAnsCellE);
+
+          if (LAuthE < LAnsCellS) or (LAuthS > LAnsCellE) then
+          begin
+            LMissReason := Format('Answer cells %d..%d (phrase %d) lie outside caller scope %s',
+              [LAnsCellS, LAnsCellE, LPhrNum, LScopeText]);
+            Continue;
+          end;
+          if (LAuthS > LAnsCellS) or (LAuthE < LAnsCellE) then
+          begin
+            LMissReason := Format('Answer cells %d..%d (phrase %d) are only partially inside caller scope %s; expand scope to include %d..%d',
+              [LAnsCellS, LAnsCellE, LPhrNum, LScopeText, LAnsCellS, LAnsCellE]);
+            Continue;
+          end;
+
+          LResolvedDir := LDir;
+          if LRoleLower = '' then LResolvedDir.RoleOrProvider := 'lead';
+          LResolvedDir.StartBar := -1;
+          LResolvedDir.EndBar := -1;
+          LResolvedDir.StartCell := LAnsCellS;
+          LResolvedDir.EndCell := LAnsCellE;
+          LResolvedDir.PhraseIndex := LPhrNum;
+          if LResolvedDir.RelationId = '' then
+            LResolvedDir.RelationId := LPhRelId;
+          PushDir(LResolvedDir);
+          LFoundAny := True;
+          Inc(Result.MatchedCount);
+        end;
+      end;
+
+      if not LFoundAny then
+      begin
+        if LMissReason = '' then
+        begin
+          if LDir.RelationId <> '' then
+            LMissReason := Format('No supported answer occurrence matched relation "%s" inside %s',
+              [LDir.RelationId, LScopeText])
+          else
+            LMissReason := Format('No supported answer occurrence found inside %s', [LScopeText]);
+        end;
+        if LDir.Strength in [wcsRequire, wcsLock] then
+        begin
+          LHard := Default(TWfcHardContradiction);
+          LHard.CellIndex := Max(0, LAuthS);
+          LHard.BarIndex := Max(0, LAuthS) div LStepBar;
+          LHard.ProviderKey := LDir.RoleOrProvider;
+          LHard.PassName := 'Phrase <-> Arrangement Answer Bridge';
+          LHard.Reason := Format('Required directive "%s" cannot be satisfied: %s',
+            [LDir.LabelText, LMissReason]);
+          LHard.SuggestedRelaxation := 'Target a phrase/bar range covering a supported call->answer occurrence, fix role/relation_id, or soften require to prefer';
+          SetLength(LHard.ConflictingRules, 1);
+          LHard.ConflictingRules[0] := LDir.LabelText;
+          SetLength(LHard.ConflictingOrigins, 1);
+          LHard.ConflictingOrigins[0] := LDir.Origin;
+          N := Length(Result.HardFailures);
+          SetLength(Result.HardFailures, N + 1);
+          Result.HardFailures[N] := LHard;
+        end
+        else
+        begin
+          LSkip := Default(TSkippedRelationshipDirective);
+          LSkip.LabelText := LDir.LabelText;
+          LSkip.Kind := WfcDirectiveKindName(LDir.Kind);
+          LSkip.Strength := WfcConstraintStrengthName(LDir.Strength);
+          LSkip.Role := LDir.RoleOrProvider;
+          LSkip.RelationId := LDir.RelationId;
+          LSkip.Reason := LMissReason;
+          N := Length(Result.SkippedDirectives);
+          SetLength(Result.SkippedDirectives, N + 1);
+          Result.SkippedDirectives[N] := LSkip;
+        end;
+      end;
+      Continue;
+    end;
+
+    PushDir(LDir);
+  end;
+
+  SetLength(LFiltered, LOut);
+
+  { Phase B6: pre-queue joint-domain conflict detection between hard required
+    wdkRelationAnswer gestures and overlapping hard rest / forbid constraints
+    on the same role (lead) and exact answer cells! }
+  for LA := 0 to High(LFiltered) do
+  begin
+    LAnsDir := LFiltered[LA];
+    if (LAnsDir.Kind <> wdkRelationAnswer) or
+       (not (LAnsDir.Strength in [wcsRequire, wcsLock])) or
+       (LAnsDir.StartCell < 0) or (LAnsDir.EndCell < LAnsDir.StartCell) then
+      Continue;
+
+    for LB := 0 to High(LFiltered) do
+    begin
+      if LA = LB then Continue;
+      LOtherDir := LFiltered[LB];
+      if not (LOtherDir.Strength in [wcsRequire, wcsLock, wcsForbid]) then Continue;
+
+      LOtherRole := LowerCase(Trim(LOtherDir.RoleOrProvider));
+      if (LOtherRole <> '') and (LOtherRole <> 'lead') and (LOtherRole <> 'voice:lead') then
+        Continue;
+
+      LOtherForcesRest :=
+        ((LOtherDir.Strength in [wcsRequire, wcsLock]) and
+         (LOtherDir.Kind = wdkDensity) and (LOtherDir.Density = wddRest)) or
+        ((LOtherDir.Strength in [wcsRequire, wcsLock]) and
+         (LOtherDir.Kind = wdkRestBeforeAnswer));
+      LOtherForbidsAnswer :=
+        (LOtherDir.Kind = wdkRelationAnswer) and (LOtherDir.Strength = wcsForbid) and
+        ((LOtherDir.RelationId = '') or (LAnsDir.RelationId = '') or
+         (LOtherDir.RelationId = LAnsDir.RelationId));
+      if (not LOtherForcesRest) and (not LOtherForbidsAnswer) then Continue;
+
+      if (LOtherDir.StartCell >= 0) and (LOtherDir.EndCell >= LOtherDir.StartCell) then
+      begin
+        LOtherS := LOtherDir.StartCell;
+        LOtherE := LOtherDir.EndCell;
+      end
+      else if (LOtherDir.StartBar >= 0) and (LOtherDir.EndBar >= LOtherDir.StartBar) then
+      begin
+        LOtherS := LOtherDir.StartBar * LStepBar;
+        LOtherE := (LOtherDir.EndBar + 1) * LStepBar - 1;
+      end
+      else if LOtherDir.PhraseIndex >= 0 then
+      begin
+        LOtherS := LOtherDir.PhraseIndex * 16;
+        LOtherE := LOtherDir.PhraseIndex * 16 + 15;
+      end
+      else
+      begin
+        LOtherS := 0;
+        if LMaxCells > 0 then LOtherE := LMaxCells - 1 else LOtherE := 4095;
+      end;
+
+      LOvS := Max(LAnsDir.StartCell, LOtherS);
+      LOvE := Min(LAnsDir.EndCell, LOtherE);
+      if LOvS <= LOvE then
+      begin
+        LHard := Default(TWfcHardContradiction);
+        LHard.CellIndex := LOvS;
+        LHard.BarIndex := LOvS div LStepBar;
+        LHard.ProviderKey := 'voice:lead';
+        LHard.PassName := 'Phrase <-> Lead Joint Domain';
+        if LOtherForcesRest then
+        begin
+          LHard.Reason := Format(
+            'Conflicting constraints on lead phrase %d (answer cells %d..%d): "%s" requires a sounding answer while "%s" requires rest over overlapping cells %d..%d',
+            [LAnsDir.PhraseIndex, LAnsDir.StartCell, LAnsDir.EndCell,
+             LAnsDir.LabelText, LOtherDir.LabelText, LOvS, LOvE]);
+          LHard.SuggestedRelaxation := Format(
+            'Remove or soften the rest constraint on lead cells %d..%d, move the rest outside cells %d..%d, or soften the required answer on phrase %d to prefer',
+            [LOvS, LOvE, LAnsDir.StartCell, LAnsDir.EndCell, LAnsDir.PhraseIndex]);
+        end
+        else
+        begin
+          LHard.Reason := Format(
+            'Conflicting constraints on lead phrase %d (cells %d..%d): "%s" requires the answer while "%s" forbids it over cells %d..%d',
+            [LAnsDir.PhraseIndex, LAnsDir.StartCell, LAnsDir.EndCell,
+             LAnsDir.LabelText, LOtherDir.LabelText, LOvS, LOvE]);
+          LHard.SuggestedRelaxation := Format(
+            'Remove either the require or forbid directive on lead phrase %d (cells %d..%d)',
+            [LAnsDir.PhraseIndex, LOvS, LOvE]);
+        end;
+        SetLength(LHard.ConflictingRules, 2);
+        LHard.ConflictingRules[0] := LAnsDir.LabelText;
+        LHard.ConflictingRules[1] := LOtherDir.LabelText;
+        SetLength(LHard.ConflictingOrigins, 2);
+        LHard.ConflictingOrigins[0] := LAnsDir.Origin;
+        LHard.ConflictingOrigins[1] := LOtherDir.Origin;
+        N := Length(Result.HardFailures);
+        SetLength(Result.HardFailures, N + 1);
+        Result.HardFailures[N] := LHard;
+      end;
+    end;
+  end;
+
+  AScript.Directives := LFiltered;
+end;
+
+procedure ResolveRelationshipDirectiveSpans(const AResObj: TJSONObject;
+  var AScript: TWfcEditScript);
+var
+  LEmptyModels: array of TWfcSequenceModel;
+  LEmptyLabels: array of String;
+  LEmptyStates: TWfcCellStateMatrix;
+  LRep: TResolvedRelationshipSpansReport;
+begin
+  LEmptyModels := nil;
+  LEmptyLabels := nil;
+  LEmptyStates := nil;
+  LRep := ResolveRelationshipDirectiveSpansChecked(
+    AResObj, AScript, 8, 0, LEmptyModels, LEmptyLabels, LEmptyStates);
+  if Length(LRep.HardFailures) > 0 then
+    raise EAudio.Create(LRep.HardFailures[0].Reason);
+end;
+
+function EncodeSkippedDirectivesJSON(const ASkipped: TSkippedRelationshipDirectives): TJSONArray;
+var
+  I: Integer;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(ASkipped) do
+    Result.Add(TJSONObject.Create([
+      'label', ASkipped[I].LabelText,
+      'kind', ASkipped[I].Kind,
+      'strength', ASkipped[I].Strength,
+      'role', ASkipped[I].Role,
+      'relation_id', ASkipped[I].RelationId,
+      'reason', ASkipped[I].Reason]));
+end;
+
+function ReplyIntentName(const AIntent: TMotifReplyIntent): String;
+begin
+  case AIntent of
+    mriPreferLinked:  Result := 'prefer_linked';
+    mriRequireLinked: Result := 'require_linked';
+    mriForbidLinked:  Result := 'forbid_linked';
+    mriMuteBridge:    Result := 'mute_bridge';
+  else
+    Result := 'auto';
+  end;
+end;
+
 function EvaluateStudioWfcEdit(const ACatalogRoot, AJobId: String;
   const ARequestObj: TJSONObject): TJSONObject;
 var
   LG: TLoadedJobGraph;
   LScript: TWfcEditScript;
   LEval: TWfcEditEvaluation;
-  LErr: String;
+  LRelRes: TResolvedRelationshipSpansReport;
+  LErr, LNegStatusStr: String;
   LSections: TJSONArray;
   LStartF, LEndF: Int64;
-  I: Integer;
+  I, J, LOrigDirCount, LSeedVal: Integer;
+  LRelDirs: TRelationshipDirectives;
+  LCompDirs: TCompositionDirections;
+  LProd: TProductionPlan;
+  LPhrase: TPhrasePlan;
+  LMotifs: TLearnedMotifBank;
+  LCorpus: TLearnedProductionCorpus;
+  LOpPins: TProductionBarPins;
+  LBarRanges: TBarFrameRanges;
+  LBaseBpm: Double;
+  LNegBundle: TReplyNegotiationBundle;
+  LRelPrevArr, LHardArr, LConfRules, LConfOrigins: TJSONArray;
+  LRelPrevObj, LContradObj, LStyleObj, LScriptEnc: TJSONObject;
+  LHasRelAnswerDir: Boolean;
 begin
   LoadJobGraphData(ACatalogRoot, AJobId, LG, True);
   Result := nil;
@@ -1541,6 +2654,100 @@ begin
 
     if not DecodeWfcEditScriptJSON(ARequestObj, LSections, LScript, LErr) then
       raise EAudio.Create(LErr);
+    LOrigDirCount := Length(LScript.Directives);
+    LRelRes := ResolveRelationshipDirectiveSpansChecked(
+      LG.ResObj, LScript, LG.StepsPerBar, LG.TotalCells,
+      LG.Models, LG.Labels, LG.CellStates);
+
+    { Hard failure from strict relationship span / RelationId / scope check }
+    if Length(LRelRes.HardFailures) > 0 then
+    begin
+      LHardArr := TJSONArray.Create;
+      for I := 0 to High(LRelRes.HardFailures) do
+      begin
+        LConfRules := TJSONArray.Create;
+        for J := 0 to High(LRelRes.HardFailures[I].ConflictingRules) do
+          LConfRules.Add(LRelRes.HardFailures[I].ConflictingRules[J]);
+        LConfOrigins := TJSONArray.Create;
+        for J := 0 to High(LRelRes.HardFailures[I].ConflictingOrigins) do
+          LConfOrigins.Add(LRelRes.HardFailures[I].ConflictingOrigins[J]);
+        LContradObj := TJSONObject.Create([
+          'cell_index', LRelRes.HardFailures[I].CellIndex,
+          'bar_index', LRelRes.HardFailures[I].BarIndex,
+          'provider_key', LRelRes.HardFailures[I].ProviderKey,
+          'pass_name', LRelRes.HardFailures[I].PassName,
+          'reason', LRelRes.HardFailures[I].Reason,
+          'suggested_relaxation', LRelRes.HardFailures[I].SuggestedRelaxation]);
+        LContradObj.Add('conflicting_rules', LConfRules);
+        LContradObj.Add('conflicting_origins', LConfOrigins);
+        LHardArr.Add(LContradObj);
+      end;
+      Result := TJSONObject.Create([
+        'format', StudioWfcEvaluateFormat,
+        'job_id', AJobId,
+        'valid', False,
+        'no_op_conditional', False,
+        'effective_rule_count', Length(LScript.Directives),
+        'has_hard_contradiction', True,
+        'has_soft_exceptions', False,
+        'widened_seams_count', LRelRes.WidenedSeamsCount,
+        'scope_error', LRelRes.HardFailures[0].Reason,
+        'resolved_script', FormatWfcDirectionScript(LScript),
+        'origin', LScript.Origin,
+        'seed', LScript.Seed,
+        'start_cell', -1,
+        'end_cell', -1,
+        'start_frame', Int64(0),
+        'end_frame', Int64(0),
+        'edit_harmony', False,
+        'edit_rhythm', False,
+        'armed_parts', TJSONArray.Create([False, False, False, False, False, False]),
+        'affected_providers', TJSONArray.Create,
+        'resolved_spans', TJSONArray.Create,
+        'soft_exceptions', TJSONArray.Create,
+        'hard_contradictions', LHardArr,
+        'skipped_directives', EncodeSkippedDirectivesJSON(LRelRes.SkippedDirectives),
+        'preview_cells', TJSONArray.Create,
+        'relationship_preview', TJSONArray.Create]);
+      FreeLoadedJobGraph(LG);
+      Exit;
+    end;
+
+    if (LOrigDirCount > 0) and (Length(LScript.Directives) = 0) then
+    begin
+      LErr := 'Conditional relationship directive matched no active linked answer in the requested scope (no edit required)';
+      if Length(LRelRes.SkippedDirectives) > 0 then
+        LErr := LRelRes.SkippedDirectives[0].Reason;
+      Result := TJSONObject.Create([
+        'format', StudioWfcEvaluateFormat,
+        'job_id', AJobId,
+        'valid', False,
+        'no_op_conditional', True,
+        'effective_rule_count', 0,
+        'has_hard_contradiction', False,
+        'has_soft_exceptions', False,
+        'widened_seams_count', LRelRes.WidenedSeamsCount,
+        'scope_error', LErr,
+        'resolved_script', FormatWfcDirectionScript(LScript),
+        'origin', LScript.Origin,
+        'seed', LScript.Seed,
+        'start_cell', -1,
+        'end_cell', -1,
+        'start_frame', Int64(0),
+        'end_frame', Int64(0),
+        'edit_harmony', False,
+        'edit_rhythm', False,
+        'armed_parts', TJSONArray.Create([False, False, False, False, False, False]),
+        'affected_providers', TJSONArray.Create,
+        'resolved_spans', TJSONArray.Create,
+        'soft_exceptions', TJSONArray.Create,
+        'hard_contradictions', TJSONArray.Create,
+        'skipped_directives', EncodeSkippedDirectivesJSON(LRelRes.SkippedDirectives),
+        'preview_cells', TJSONArray.Create,
+        'relationship_preview', TJSONArray.Create]);
+      FreeLoadedJobGraph(LG);
+      Exit;
+    end;
 
     LEval := EvaluateWfcEditScript(LG.Models, LG.Labels, LG.CellTokens, LG.CellStates,
       LG.StepsPerBar, LG.TotalCells, LScript, LG.Policies);
@@ -1559,6 +2766,145 @@ begin
 
     Result := EncodeWfcEditEvaluationJSON(LEval, LScript, LStartF, LEndF);
     Result.Add('job_id', AJobId);
+    Result.Add('widened_seams_count', LRelRes.WidenedSeamsCount);
+    Result.Add('skipped_directives', EncodeSkippedDirectivesJSON(LRelRes.SkippedDirectives));
+    LScriptEnc := EncodeWfcEditScriptJSON(LScript);
+    try
+      Result.Add('resolved_directives', LScriptEnc.Arrays['wfc_directives'].Clone);
+    finally
+      LScriptEnc.Free;
+    end;
+
+    { Evaluate relationship directives via the REAL NegotiatePhraseArrangementReplies
+      bridge solver against the saved take's production_graph, phrase_graph, and
+      learned motif_bank so Require Answer, Prefer Answer, Forbid, and Mute Bridge
+      Preview share ONE authoritative WFC negotiation contract! }
+    LRelDirs := TranslateScriptToRelationshipDirectives(LScript);
+    LHasRelAnswerDir := False;
+    for I := 0 to High(LRelDirs) do
+      if LRelDirs[I].Kind = rdkAnswerReturn then LHasRelAnswerDir := True;
+
+    LRelPrevArr := TJSONArray.Create;
+    if Length(LRelDirs) > 0 then
+    begin
+      LProd := Default(TProductionPlan);
+      LBarRanges := nil;
+      LBaseBpm := 0.0;
+      if (LG.ResObj.Find('production_graph') <> nil) and (LG.ResObj.Find('production_graph').JSONType = jtObject) then
+        LProd := DecodeProductionFromJSON(LG.ResObj.Objects['production_graph'], LBarRanges, LBaseBpm);
+      LPhrase := Default(TPhrasePlan);
+      if (LG.ResObj.Find('phrase_graph') <> nil) and (LG.ResObj.Find('phrase_graph').JSONType = jtObject) then
+        LPhrase := DecodePhraseFromJSON(LG.ResObj.Objects['phrase_graph']);
+      LMotifs := Default(TLearnedMotifBank);
+      LCorpus := DefaultLearnedProductionCorpus;
+      if (LG.ResObj.Find('learned_style') <> nil) and (LG.ResObj.Find('learned_style').JSONType = jtObject) then
+      begin
+        LStyleObj := LG.ResObj.Objects['learned_style'];
+        if LStyleObj.Find('motif_bank') <> nil then
+          LMotifs := DecodeLearnedMotifBank(LStyleObj.Find('motif_bank'));
+        if LStyleObj.Find('production_corpus') <> nil then
+          LCorpus := DecodeLearnedProductionCorpus(LStyleObj.Find('production_corpus'));
+      end;
+
+      LOpPins := nil;
+      for I := 0 to High(LProd.Bars) do
+        if LProd.Bars[I].Pinned then
+        begin
+          J := Length(LOpPins);
+          SetLength(LOpPins, J + 1);
+          LOpPins[J] := Default(TProductionBarPin);
+          LOpPins[J].BarIndex := LProd.Bars[I].BarIndex;
+          LOpPins[J].ArcToken := ProductionArcToken(LProd.Bars[I].Arc);
+        end;
+
+      LCompDirs := DefaultCompositionDirections;
+      LCompDirs.RelationshipDirectives := LRelDirs;
+      LSeedVal := LScript.Seed;
+      if LSeedVal <= 0 then
+      begin
+        if (LG.ResObj.Find('settings') <> nil) and (LG.ResObj.Find('settings').JSONType = jtObject) then
+          LSeedVal := Max(1, LG.ResObj.Objects['settings'].Get('seed', 2026))
+        else
+          LSeedVal := 2026;
+      end;
+
+      LNegBundle := NegotiatePhraseArrangementReplies(0, LProd, LPhrase, LMotifs,
+        LCorpus, LOpPins, LCompDirs, LG.TotalCells, Cardinal(LSeedVal));
+
+      if LHasRelAnswerDir and (LNegBundle.Status <> nsSolved) then
+      begin
+        Result.Booleans['has_hard_contradiction'] := True;
+        Result.Booleans['valid'] := False;
+        LHardArr := Result.Arrays['hard_contradictions'];
+        LContradObj := TJSONObject.Create;
+        LContradObj.Add('cell_index', Max(0, LEval.ResolvedStartCell));
+        LContradObj.Add('bar_index', Max(0, LEval.ResolvedStartCell div LG.StepsPerBar));
+        LContradObj.Add('provider_key', 'layer2.production_graph');
+        LContradObj.Add('pass_name', 'Phrase <-> Arrangement Bridge');
+        LContradObj.Add('reason', LNegBundle.ConflictDetail);
+        LContradObj.Add('suggested_relaxation', 'Unpin conflicting bar arc_drop, fix relation_id, or soften require to prefer');
+        LConfRules := TJSONArray.Create;
+        for J := 0 to High(LNegBundle.ConflictingRules) do
+          LConfRules.Add(LNegBundle.ConflictingRules[J]);
+        LConfOrigins := TJSONArray.Create(['operator', 'bridge_negotiator']);
+        LContradObj.Add('conflicting_rules', LConfRules);
+        LContradObj.Add('conflicting_origins', LConfOrigins);
+        LHardArr.Add(LContradObj);
+      end;
+
+      for I := 0 to High(LScript.Directives) do
+      begin
+        if not (LScript.Directives[I].Kind in [wdkRelationAnswer, wdkRestBeforeAnswer]) then Continue;
+        LRelPrevObj := TJSONObject.Create;
+        LRelPrevObj.Add('kind', WfcDirectiveKindName(LScript.Directives[I].Kind));
+        LRelPrevObj.Add('strength', WfcConstraintStrengthName(LScript.Directives[I].Strength));
+        LRelPrevObj.Add('role', LScript.Directives[I].RoleOrProvider);
+        LRelPrevObj.Add('phrase_index', LScript.Directives[I].PhraseIndex);
+        LRelPrevObj.Add('relation_id', LScript.Directives[I].RelationId);
+        LRelPrevObj.Add('conditional_on_answer', LScript.Directives[I].Kind = wdkRestBeforeAnswer);
+        LRelPrevObj.Add('pre_answer_rest_steps', LScript.Directives[I].PreAnswerRestSteps);
+        if (LScript.Directives[I].StartCell >= 0) then
+        begin
+          LRelPrevObj.Add('resolved_start_cell', LScript.Directives[I].StartCell);
+          LRelPrevObj.Add('resolved_end_cell', LScript.Directives[I].EndCell);
+        end;
+        for J := 0 to High(LNegBundle.Decisions) do
+          if ((LScript.Directives[I].PhraseIndex < 0) or
+              (LNegBundle.Decisions[J].GlobalPhraseIndex = LScript.Directives[I].PhraseIndex)) and
+             ((LScript.Directives[I].RelationId = '') or
+              (LNegBundle.Decisions[J].RelationId = LScript.Directives[I].RelationId)) then
+          begin
+            case LNegBundle.Decisions[J].Status of
+              nsSolved: LNegStatusStr := 'solved';
+              nsProvenContradiction: LNegStatusStr := 'proven_contradiction';
+              nsBudgetExhausted: LNegStatusStr := 'budget_exhausted';
+              nsInvalidWiring: LNegStatusStr := 'invalid_wiring';
+            else
+              LNegStatusStr := 'unknown';
+            end;
+            LRelPrevObj.Add('negotiation_status', LNegStatusStr);
+            LRelPrevObj.Add('reply_intent', ReplyIntentName(LNegBundle.Decisions[J].ReplyIntent));
+            LRelPrevObj.Add('bridge_muted', LNegBundle.Decisions[J].BridgeMuted);
+            LRelPrevObj.Add('donor_example_index', LNegBundle.Decisions[J].ExampleIndex);
+            LRelPrevObj.Add('required_example_index', LNegBundle.Decisions[J].RequiredExampleIndex);
+            LRelPrevObj.Add('opened_answer_bar', LNegBundle.Decisions[J].OpenedAnswerBar);
+            LRelPrevObj.Add('opened_call_bar', LNegBundle.Decisions[J].OpenedCallBar);
+            LRelPrevObj.Add('yielded_to_pin', LNegBundle.Decisions[J].YieldedToPin);
+            LRelPrevObj.Add('chosen_arc', ProductionArcToken(LNegBundle.Decisions[J].ChosenArc));
+            LRelPrevObj.Add('conflict', LNegBundle.Decisions[J].Status <> nsSolved);
+            if LNegBundle.Decisions[J].ConflictDetail <> '' then
+              LRelPrevObj.Add('conflict_detail', LNegBundle.Decisions[J].ConflictDetail);
+            Break;
+          end;
+        if LHasRelAnswerDir and (LNegBundle.Status <> nsSolved) and (LRelPrevObj.Find('conflict') = nil) then
+        begin
+          LRelPrevObj.Add('conflict', True);
+          LRelPrevObj.Add('conflict_detail', LNegBundle.ConflictDetail);
+        end;
+        LRelPrevArr.Add(LRelPrevObj);
+      end;
+    end;
+    Result.Add('relationship_preview', LRelPrevArr);
     if (Result.Find('resolved_spans') <> nil) and (Result.Find('resolved_spans').JSONType = jtArray) then
       for I := 0 to Min(High(LEval.ResolvedSpans), Result.Arrays['resolved_spans'].Count - 1) do
       begin
@@ -1616,7 +2962,24 @@ begin
             (LReqSnap.Find('composition_sections').JSONType = jtArray) then
       LSections := LReqSnap.Arrays['composition_sections'];
 
-    Need(DecodeWfcEditScriptJSON(ARequestObj, LSections, LScript, LErr), LErr);
+    if (AEvalJson.Find('resolved_directives') <> nil) and
+       (AEvalJson.Find('resolved_directives').JSONType = jtArray) then
+    begin
+      LScriptObj := TJSONObject.Create([
+        'wfc_directives', AEvalJson.Arrays['resolved_directives'].Clone,
+        'seed', AEvalJson.Get('seed', 0),
+        'origin', AEvalJson.Get('origin', 'operator')]);
+      try
+        Need(DecodeWfcEditScriptJSON(LScriptObj, LSections, LScript, LErr), LErr);
+      finally
+        LScriptObj.Free;
+      end;
+    end
+    else
+    begin
+      Need(DecodeWfcEditScriptJSON(ARequestObj, LSections, LScript, LErr), LErr);
+      ResolveRelationshipDirectiveSpans(LRes, LScript);
+    end;
     LSeed := LScript.Seed;
     if LSeed <= 0 then
     begin

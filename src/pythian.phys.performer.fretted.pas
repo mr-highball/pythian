@@ -52,9 +52,11 @@ type
     FProfile: TPhysicalRigProfile;
     FSampleRate: Integer;
     FSeed: Cardinal;
+    FExpressionVersion: Integer;
   public
     constructor Create(const AProfile: TPhysicalRigProfile;
-      const ASampleRate: Integer; const ASeed: Cardinal = 1);
+      const ASampleRate: Integer; const ASeed: Cardinal = 1;
+      const AExpressionVersion: Integer = 1);
     function PlanGestures(const ANotes: TMusicalNoteRequests): TStringGestureEvents;
   end;
 
@@ -98,12 +100,14 @@ begin
 end;
 
 constructor TFrettedPerformerPlanner.Create(const AProfile: TPhysicalRigProfile;
-  const ASampleRate: Integer; const ASeed: Cardinal);
+  const ASampleRate: Integer; const ASeed: Cardinal;
+  const AExpressionVersion: Integer);
 begin
   inherited Create;
   FProfile := AProfile;
   FSampleRate := Max(8000, ASampleRate);
   FSeed := ASeed xor $517CC1B7;
+  FExpressionVersion := AExpressionVersion;
 end;
 
 function TFrettedPerformerPlanner.PlanGestures(
@@ -490,10 +494,14 @@ begin
         LLastWasLegato := False;
         LLegatoRunLen := 0;
       end
-      else if (ANotes[J].Staccato01 >= 0.50) and (not LIsLead) then
+      else if (ANotes[J].Staccato01 >= 0.50) and
+              ((not LIsLead) or ((FExpressionVersion >= 1) and (FProfile.Kind = pikElectricGuitarFuzz))) then
       begin
         LEv.Articulation := saPalmMute;
-        LEv.PalmMuteAmount := 0.40 + 0.42 * ANotes[J].Staccato01;
+        if FExpressionVersion >= 1 then
+          LEv.PalmMuteAmount := 0.38 + 0.44 * ANotes[J].Staccato01
+        else
+          LEv.PalmMuteAmount := 0.40 + 0.42 * ANotes[J].Staccato01;
         LLastWasLegato := False;
         LLegatoRunLen := 0;
       end
@@ -505,15 +513,26 @@ begin
         LLegatoRunLen := 0;
       end;
 
-      { Pluck coordinate varies organically with expression & pick position }
+      { Pluck coordinate varies organically with expression, pick position & repeated-note variation }
       if FProfile.Kind = pikElectricGuitarFuzz then
         LEv.ExcitePosRatio := PickDistance(LEv.Velocity01) + 0.025 * (PlanRand01(LRng) - 0.5)
       else if FProfile.Kind = pikElectricGuitarCrunch then
         LEv.ExcitePosRatio := PickDistance(LEv.Velocity01) + 0.022 * (PlanRand01(LRng) - 0.5)
       else if LIsBass then
-        LEv.ExcitePosRatio := 0.20 + 0.07 * (1.0 - LEv.Velocity01)
+      begin
+        LEv.ExcitePosRatio := 0.20 + 0.07 * (1.0 - LEv.Velocity01);
+        if FExpressionVersion >= 1 then
+          LEv.ExcitePosRatio := LEv.ExcitePosRatio +
+            0.016 * ((((FSeed xor Cardinal((J + 1) * 2654435761)) shr 16) and 255) / 255.0 - 0.5);
+      end
       else
         LEv.ExcitePosRatio := PickDistance(LEv.Velocity01);
+      { Subtle deterministic pick-point micro-variation across consecutive repeated strikes on same fret }
+      if (FExpressionVersion >= 1) and (LChordEnd = I) and (LPreviousString = LBestS) and (LDiffSemi = 0) and
+         (LEv.Articulation in [saPickDown, saPickUp, saPalmMute, saFingerPluck]) then
+        LEv.ExcitePosRatio := Max(0.08, Min(0.36, LEv.ExcitePosRatio +
+          IfThen(LDownStroke, -0.014, 0.014) +
+          0.014 * ((((FSeed xor Cardinal((J + 17) * 2246822519)) shr 16) and 255) / 255.0 - 0.5)));
 
       { Expressive singing electric guitar bends (1..2 semitone scoop up into target)
         and authentic hand vibrato (13..21 cents on sustained electric leads!) }

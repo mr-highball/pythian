@@ -61,6 +61,7 @@ type
   );
 
   TSourceActivityStringArray = array of String;
+  TSourceActivityInt64Array = array of Int64;
 
   { Strictly accounted per-role activity summary at one pipeline boundary.
     Invariant: AttackCells + HoldCells + RestCells + WeakUncertainCells +
@@ -82,6 +83,7 @@ type
     EmittedHoldCells: Int64;
     PeriodicPitchCells: Int64;
     SpectralPitchCells: Int64;
+    MovingEstimatePitchCells: Int64;
     SilentMixCells: Int64;
     TotalFrames: Int64;
     ActiveFrames: Int64;
@@ -95,6 +97,21 @@ type
     RestRatio01: Double;
     HoldRatio01: Double;
     WeakRatio01: Double;
+    DeliberateSilence: Boolean;
+    PerformerSuppressedAttacks: Int64;
+    PerformerRetentionRatio01: Double;
+    { Diagnostic-only exact onset correspondence between logical and performed
+      decision journals (never drives musical generation or hit quotas). }
+    AttackStartFrames: TSourceActivityInt64Array;
+    HasOnsetCorrespondence: Boolean;
+    MatchedOnsetsExactOr50ms: Int64;
+    MovedOnsetHits: Int64;
+    SuppressedPlannedHits: Int64;
+    AddedPerformedHits: Int64;
+    PlannedOnsetRetention01: Double;
+    MixerMuted: Boolean;
+    MixerLevelPct: Integer;
+    SuppressionCause: String;
     Notes: String;
   end;
 
@@ -202,16 +219,24 @@ function MergeProposalActivityStages(const AStages: array of TSourceActivityStag
   KitUnknown from measured rests. }
 function AnalyzeProductionCorpusActivity(const ACorpus: TLearnedProductionCorpus;
   const AMotifs: TLearnedMotifBank;
-  const AOrigin: TSourceActivityOrigin = saoRecordedRuntime): TSourceActivityStage;
+  const AOrigin: TSourceActivityOrigin = saoRecordedRuntime;
+  const AProfileValid: Boolean = False;
+  const ADrumPresence01: Double = -1.0): TSourceActivityStage;
 
 { Pure read-only analyzer over logical or performed TMusicDecisionChunks.
-  Supports optional [AWindowStartFrame, AWindowEndFrame) cue slicing. }
+  Supports optional [AWindowStartFrame, AWindowEndFrame) cue slicing and an
+  optional shared frame-range bar clock (ASharedBarCount / ASharedBarFrames /
+  ABarStarts) so performed sub-cell events map onto the exact same bar grid
+  as logical_journal. }
 function AnalyzeDecisionChunksActivity(const AChunks: TMusicDecisionChunks;
   const AStageKind: TSourceActivityStageKind; const ASampleRate: Integer;
   const AOrigin: TSourceActivityOrigin = saoRecordedRuntime;
   const AIncludeTimeline: Boolean = False;
   const AWindowStartFrame: Int64 = -1;
-  const AWindowEndFrame: Int64 = -1): TSourceActivityStage;
+  const AWindowEndFrame: Int64 = -1;
+  const ASharedBarCount: Integer = 0;
+  const ASharedBarFrames: Double = 0.0;
+  const ABarStarts: TSourceActivityInt64Array = nil): TSourceActivityStage;
 
 { Pure read-only RMS/onset activity analyzer over a single rendered stem clip. }
 function AnalyzeStemClipActivity(const AClip: TAudioClip;
@@ -309,6 +334,9 @@ begin
   Result.Role := ARole;
   Result.Origin := AOrigin;
   Result.MeanRmsDb := -120.0;
+  Result.PerformerRetentionRatio01 := -1.0;
+  Result.PlannedOnsetRetention01 := -1.0;
+  Result.MixerLevelPct := -1;
 end;
 
 function EmptySourceActivityStage(const AKind: TSourceActivityStageKind;
@@ -392,6 +420,10 @@ begin
       ToFloat64(ACounts.EmittedAttackCells + ACounts.EmittedHoldCells) / ToFloat64(LKnownCells)));
     ACounts.WeakRatio01 := Max(0.0, Min(1.0,
       ToFloat64(ACounts.WeakUncertainCells) / ToFloat64(LKnownCells)));
+    if (ACounts.AttackCells = 0) and (ACounts.HoldCells = 0) and
+       (ACounts.WeakUncertainCells = 0) and (ACounts.UnknownMissingCells = 0) and
+       (ACounts.UnrecordedCells = 0) and (ACounts.RestCells = ACounts.TotalCells) then
+      ACounts.DeliberateSilence := True;
   end
   else
   begin
@@ -570,7 +602,9 @@ begin
         if LPOrigin = mppPeriodic then
           Inc(Result.Roles[R].PeriodicPitchCells)
         else if LPOrigin = mppSpectral then
-          Inc(Result.Roles[R].SpectralPitchCells);
+          Inc(Result.Roles[R].SpectralPitchCells)
+        else if LPOrigin = mppMovingEstimate then
+          Inc(Result.Roles[R].MovingEstimatePitchCells);
 
         if LVoice.Action = caAttack then
           Inc(Result.Roles[R].EmittedAttackCells)
@@ -578,7 +612,8 @@ begin
           Inc(Result.Roles[R].EmittedHoldCells);
 
         Inc(Result.Roles[R].TotalFrames, LDurF);
-        if ((R = sarBass) and LWeakLow) or ((R = sarLead) and (LPOrigin = mppSpectral)) then
+        if ((R = sarBass) and LWeakLow) or
+           ((R = sarLead) and (LPOrigin in [mppSpectral, mppMovingEstimate])) then
         begin
           LState := resWeakUncertain;
           Inc(Result.Roles[R].WeakUncertainCells);
@@ -767,6 +802,7 @@ begin
       Inc(Result.Roles[R].EmittedHoldCells, AStages[I].Roles[R].EmittedHoldCells);
       Inc(Result.Roles[R].PeriodicPitchCells, AStages[I].Roles[R].PeriodicPitchCells);
       Inc(Result.Roles[R].SpectralPitchCells, AStages[I].Roles[R].SpectralPitchCells);
+      Inc(Result.Roles[R].MovingEstimatePitchCells, AStages[I].Roles[R].MovingEstimatePitchCells);
       Inc(Result.Roles[R].SilentMixCells, AStages[I].Roles[R].SilentMixCells);
       Inc(Result.Roles[R].TotalFrames, AStages[I].Roles[R].TotalFrames);
       Inc(Result.Roles[R].ActiveFrames, AStages[I].Roles[R].ActiveFrames);
@@ -883,7 +919,9 @@ end;
 
 function AnalyzeProductionCorpusActivity(const ACorpus: TLearnedProductionCorpus;
   const AMotifs: TLearnedMotifBank;
-  const AOrigin: TSourceActivityOrigin): TSourceActivityStage;
+  const AOrigin: TSourceActivityOrigin;
+  const AProfileValid: Boolean;
+  const ADrumPresence01: Double): TSourceActivityStage;
 var
   P, S, K, M, LBassCode, LChordCode, LDrumVel: Integer;
   R: TSourceActivityRole;
@@ -895,6 +933,7 @@ var
   LTopTexIdx: Integer;
   LTopTexW: Double;
   LPatCount, LSparseDrumPats: Integer;
+  LMeasuredDrumSilence: Boolean;
 begin
   Result := EmptySourceActivityStage(saskPooledCorpus, AOrigin);
   if (not ACorpus.Valid) and (not AMotifs.Valid) then
@@ -906,6 +945,8 @@ begin
 
   Result.Available := True;
   Result.BarCount := ACorpus.SourceBarCount;
+  LMeasuredDrumSilence := AProfileValid and (ADrumPresence01 >= 0.0) and
+    (ADrumPresence01 < 0.20) and (ACorpus.AvgDrumHits <= 0.01);
   for R := Low(TSourceActivityRole) to High(TSourceActivityRole) do
   begin
     LVelSum[R] := 0.0;
@@ -1017,7 +1058,17 @@ begin
         begin
           R := TSourceActivityRole(3 + K);
           if LPat.KitUnknown then
-            Inc(Result.Roles[R].UnknownMissingCells)
+          begin
+            if LMeasuredDrumSilence then
+            begin
+              Inc(Result.Roles[R].RestCells);
+              Result.Roles[R].DeliberateSilence := True;
+              if (LPat.SilentSteps and LBit) <> 0 then
+                Inc(Result.Roles[R].SilentMixCells);
+            end
+            else
+              Inc(Result.Roles[R].UnknownMissingCells);
+          end
           else
           begin
             LDrumVel := LPat.Steps[K, S];
@@ -1105,11 +1156,13 @@ end;
 function AnalyzeDecisionChunksActivity(const AChunks: TMusicDecisionChunks;
   const AStageKind: TSourceActivityStageKind; const ASampleRate: Integer;
   const AOrigin: TSourceActivityOrigin; const AIncludeTimeline: Boolean;
-  const AWindowStartFrame, AWindowEndFrame: Int64): TSourceActivityStage;
+  const AWindowStartFrame, AWindowEndFrame: Int64;
+  const ASharedBarCount: Integer; const ASharedBarFrames: Double;
+  const ABarStarts: TSourceActivityInt64Array): TSourceActivityStage;
 var
-  CI, I, K, LPartCount, LV, LPitch, LTimelineCap, LTimelineLen: Integer;
+  CI, I, K, LPartCount, LV, LPitch, LTimelineCap, LTimelineLen, LB, LMatchedBar, LAtkLen: Integer;
   R: TSourceActivityRole;
-  LFramePos, LCellStart, LCellEnd, LOvStart, LOvEnd, LOvDur: Int64;
+  LFramePos, LCellStart, LCellEnd, LOvStart, LOvEnd, LOvDur, LBarS, LBarE: Int64;
   LTotalMusicFrames, LCellCount: Int64;
   LVelSum: array[TSourceActivityRole] of Double;
   LVelCnt: array[TSourceActivityRole] of Int64;
@@ -1185,8 +1238,31 @@ begin
       begin
         Result.Timeline[LTimelineLen] := Default(TRoleCellActivity);
         Result.Timeline[LTimelineLen].CellIndex := AChunks[CI].FirstCell + Int64(I);
-        Result.Timeline[LTimelineLen].BarIndex := (AChunks[CI].FirstCell + Int64(I)) div 8;
-        Result.Timeline[LTimelineLen].StepInBar := Integer((AChunks[CI].FirstCell + Int64(I)) mod 8);
+        if Length(ABarStarts) >= 2 then
+        begin
+          LMatchedBar := 0;
+          for LB := 0 to Length(ABarStarts) - 2 do
+            if (LOvStart >= ABarStarts[LB]) and (LOvStart < ABarStarts[LB + 1]) then
+            begin
+              LMatchedBar := LB;
+              Break;
+            end
+            else if LOvStart >= ABarStarts[LB] then
+              LMatchedBar := LB;
+          LBarS := ABarStarts[LMatchedBar];
+          LBarE := ABarStarts[LMatchedBar + 1];
+          Result.Timeline[LTimelineLen].BarIndex := LMatchedBar;
+          if LBarE > LBarS then
+            Result.Timeline[LTimelineLen].StepInBar := Max(0, Min(7,
+              Integer(((LOvStart - LBarS) * 8) div (LBarE - LBarS))))
+          else
+            Result.Timeline[LTimelineLen].StepInBar := 0;
+        end
+        else
+        begin
+          Result.Timeline[LTimelineLen].BarIndex := (AChunks[CI].FirstCell + Int64(I)) div 8;
+          Result.Timeline[LTimelineLen].StepInBar := Integer((AChunks[CI].FirstCell + Int64(I)) mod 8);
+        end;
         Result.Timeline[LTimelineLen].StartFrame := LOvStart;
         Result.Timeline[LTimelineLen].EndFrame := LOvEnd;
         Result.Timeline[LTimelineLen].Origin := AOrigin;
@@ -1217,6 +1293,9 @@ begin
             LState := resMeasuredAttack;
             Inc(Result.Roles[R].AttackCells);
             Inc(Result.Roles[R].EmittedAttackCells);
+            LAtkLen := Length(Result.Roles[R].AttackStartFrames);
+            SetLength(Result.Roles[R].AttackStartFrames, LAtkLen + 1);
+            Result.Roles[R].AttackStartFrames[LAtkLen] := LOvStart;
             Inc(Result.Roles[R].ActiveFrames, LOvDur);
             LV := VoiceMeanVelocity(LVoice);
             LPitch := LVoice.Tones[0].Pitch;
@@ -1278,14 +1357,19 @@ begin
     bar duration inferred from total frames if AStageKind = saskPerformedJournal
     only when caller does not supply a grid bar; fallback to 8 logical steps
     estimated from 2.4s (100 BPM) or LTotalMusicFrames / (LCellCount / 8). }
-  if (AStageKind = saskLogicalJournal) and (LCellCount > 0) then
+  if (ASharedBarCount > 0) and (ASharedBarFrames > 0.0) then
+  begin
+    Result.BarCount := ASharedBarCount;
+    LBarFrames := ASharedBarFrames;
+  end
+  else if (AStageKind = saskLogicalJournal) and (LCellCount > 0) then
   begin
     Result.BarCount := Integer(LCellCount div 8);
     LBarFrames := (ToFloat64(LTotalMusicFrames) / ToFloat64(LCellCount)) * 8.0;
   end
   else
   begin
-    { For performed journals, report attacks per 8-cell equivalent if bar length unknown }
+    { For performed journals without a caller bar clock, fall back to 8-cell equivalent }
     Result.BarCount := Integer(LCellCount div 8);
     LBarFrames := 0.0;
   end;
@@ -1421,23 +1505,155 @@ end;
 function BuildSourceActivityReport(const ALabel: String;
   const AStages: array of TSourceActivityStage): TSourceActivityReport;
 var
-  I, J, LPrevIdx: Integer;
+  I, J, LPrevIdx, LLogIdx, LPerfIdx: Integer;
   R: TSourceActivityRole;
   LPrev, LCurr: TRoleActivityCounts;
   LPrevKind, LCurrKind: TSourceActivityStageKind;
   LDivergedCount: Integer;
+  LLogAtk, LPerfAtk: Int64;
+  LSr: Integer;
+  LTol50, LMoveTol, LDelta, LBestDelta: Int64;
+  LBestJ, LA, LB: Integer;
+  LLogUsed, LPerfUsed: array of Boolean;
+  LMatched, LMoved, LSuppressed, LAdded: Int64;
+  LLogFrames, LPerfFrames: TSourceActivityInt64Array;
 begin
   Result := Default(TSourceActivityReport);
   Result.Valid := True;
   Result.LabelText := ALabel;
 
   SetLength(Result.Stages, Length(AStages));
+  LLogIdx := -1;
+  LPerfIdx := -1;
   for I := 0 to High(AStages) do
   begin
     Result.Stages[I] := AStages[I];
+    if AStages[I].Available then
+    begin
+      if AStages[I].Kind = saskLogicalJournal then LLogIdx := I
+      else if AStages[I].Kind = saskPerformedJournal then LPerfIdx := I;
+    end;
     for J := 0 to High(AStages[I].MissingFields) do
       AddUniqueString(Result.MissingFields, AStages[I].MissingFields[J]);
   end;
+
+  { Cross-stage 4-way suppression attribution + diagnostic-only exact onset
+    correspondence (matched within 50 ms, moved within local bar window,
+    suppressed planned hits, and added performed hits). }
+  if (LLogIdx >= 0) and (LPerfIdx >= 0) then
+  begin
+    LSr := Result.Stages[LLogIdx].SampleRate;
+    if LSr <= 0 then LSr := Result.Stages[LPerfIdx].SampleRate;
+    if LSr <= 0 then LSr := 48000;
+    LTol50 := Max(Int64(1), Int64(LSr) div 20);
+    LMoveTol := Max(LTol50 + 1, (Int64(LSr) * 3) div 4);
+    for R := Low(TSourceActivityRole) to High(TSourceActivityRole) do
+    begin
+      LLogAtk := Result.Stages[LLogIdx].Roles[R].AttackCells;
+      LPerfAtk := Result.Stages[LPerfIdx].Roles[R].AttackCells;
+      LLogFrames := Result.Stages[LLogIdx].Roles[R].AttackStartFrames;
+      LPerfFrames := Result.Stages[LPerfIdx].Roles[R].AttackStartFrames;
+      if (Length(LLogFrames) > 0) or (Length(LPerfFrames) > 0) then
+      begin
+        SetLength(LLogUsed, Length(LLogFrames));
+        for LA := 0 to High(LLogUsed) do LLogUsed[LA] := False;
+        SetLength(LPerfUsed, Length(LPerfFrames));
+        for LB := 0 to High(LPerfUsed) do LPerfUsed[LB] := False;
+        LMatched := 0;
+        LMoved := 0;
+        LSuppressed := 0;
+        LAdded := 0;
+        { Pass 1: 1-to-1 nearest match within exact/50ms tolerance }
+        for LA := 0 to High(LLogFrames) do
+        begin
+          LBestJ := -1;
+          LBestDelta := LTol50 + 1;
+          for LB := 0 to High(LPerfFrames) do
+          begin
+            if LPerfUsed[LB] then Continue;
+            LDelta := Abs(LPerfFrames[LB] - LLogFrames[LA]);
+            if (LDelta <= LTol50) and (LDelta < LBestDelta) then
+            begin
+              LBestDelta := LDelta;
+              LBestJ := LB;
+            end;
+          end;
+          if LBestJ >= 0 then
+          begin
+            LLogUsed[LA] := True;
+            LPerfUsed[LBestJ] := True;
+            Inc(LMatched);
+          end;
+        end;
+        { Pass 2: 1-to-1 nearest local moved-hit match (>50ms and <=750ms) }
+        for LA := 0 to High(LLogFrames) do
+        begin
+          if LLogUsed[LA] then Continue;
+          LBestJ := -1;
+          LBestDelta := LMoveTol + 1;
+          for LB := 0 to High(LPerfFrames) do
+          begin
+            if LPerfUsed[LB] then Continue;
+            LDelta := Abs(LPerfFrames[LB] - LLogFrames[LA]);
+            if (LDelta > LTol50) and (LDelta <= LMoveTol) and (LDelta < LBestDelta) then
+            begin
+              LBestDelta := LDelta;
+              LBestJ := LB;
+            end;
+          end;
+          if LBestJ >= 0 then
+          begin
+            LLogUsed[LA] := True;
+            LPerfUsed[LBestJ] := True;
+            Inc(LMoved);
+          end;
+        end;
+        for LA := 0 to High(LLogUsed) do
+          if not LLogUsed[LA] then Inc(LSuppressed);
+        for LB := 0 to High(LPerfUsed) do
+          if not LPerfUsed[LB] then Inc(LAdded);
+
+        Result.Stages[LPerfIdx].Roles[R].HasOnsetCorrespondence := True;
+        Result.Stages[LPerfIdx].Roles[R].MatchedOnsetsExactOr50ms := LMatched;
+        Result.Stages[LPerfIdx].Roles[R].MovedOnsetHits := LMoved;
+        Result.Stages[LPerfIdx].Roles[R].SuppressedPlannedHits := LSuppressed;
+        Result.Stages[LPerfIdx].Roles[R].AddedPerformedHits := LAdded;
+        if Length(LLogFrames) > 0 then
+          Result.Stages[LPerfIdx].Roles[R].PlannedOnsetRetention01 :=
+            Max(0.0, Min(1.0, ToFloat64(LMatched) / ToFloat64(Length(LLogFrames))))
+        else
+          Result.Stages[LPerfIdx].Roles[R].PlannedOnsetRetention01 := 0.0;
+      end;
+
+      if LLogAtk > 0 then
+      begin
+        if LLogAtk > LPerfAtk then
+          Result.Stages[LPerfIdx].Roles[R].PerformerSuppressedAttacks := LLogAtk - LPerfAtk
+        else
+          Result.Stages[LPerfIdx].Roles[R].PerformerSuppressedAttacks := 0;
+        Result.Stages[LPerfIdx].Roles[R].PerformerRetentionRatio01 :=
+          Max(0.0, Min(1.0, ToFloat64(LPerfAtk) / ToFloat64(LLogAtk)));
+        if (Result.Stages[LPerfIdx].Roles[R].PerformerSuppressedAttacks > 0) and
+           (Result.Stages[LPerfIdx].Roles[R].PerformerRetentionRatio01 <= 0.40) then
+          Result.Stages[LPerfIdx].Roles[R].SuppressionCause := 'performer_suppression';
+      end
+      else if Result.Stages[LLogIdx].Roles[R].DeliberateSilence then
+        Result.Stages[LPerfIdx].Roles[R].SuppressionCause := 'measured_silence'
+      else if not HasKnownRoleEvidence(Result.Stages[LLogIdx].Roles[R]) then
+        Result.Stages[LPerfIdx].Roles[R].SuppressionCause := 'unknown_evidence';
+    end;
+  end;
+  for I := 0 to High(Result.Stages) do
+    if Result.Stages[I].Available and (Result.Stages[I].Kind = saskRenderedStems) then
+      for R := Low(TSourceActivityRole) to High(TSourceActivityRole) do
+      begin
+        if Result.Stages[I].Roles[R].MixerMuted then
+          Result.Stages[I].Roles[R].SuppressionCause := 'mixer_muting'
+        else if (LPerfIdx >= 0) and (Result.Stages[LPerfIdx].Roles[R].SuppressionCause <> '') then
+          Result.Stages[I].Roles[R].SuppressionCause := Result.Stages[LPerfIdx].Roles[R].SuppressionCause
+        else if Result.Stages[I].Roles[R].DeliberateSilence then
+          Result.Stages[I].Roles[R].SuppressionCause := 'measured_silence';
+      end;
 
   LDivergedCount := 0;
   for R := Low(TSourceActivityRole) to High(TSourceActivityRole) do
@@ -1519,20 +1735,49 @@ begin
         Break;
       end;
 
-      { 4. Active role vanished into silence }
-      if (LPrev.EmittedActiveRatio01 >= 0.35) and
-         (LCurr.EmittedActiveRatio01 <= LPrev.EmittedActiveRatio01 - 0.30) then
+      { 4. Active role vanished into silence (distinguishing mixer mute, performer suppression & generic drop) }
+      if ((LPrev.EmittedActiveRatio01 >= 0.35) and
+          (LCurr.EmittedActiveRatio01 <= LPrev.EmittedActiveRatio01 - 0.30)) or
+         ((LPrevKind = saskLogicalJournal) and (LCurrKind = saskPerformedJournal) and
+          (LPrev.AttackCells >= 4) and (LCurr.PerformerSuppressedAttacks > 0) and
+          (LCurr.PerformerRetentionRatio01 >= 0.0) and (LCurr.PerformerRetentionRatio01 <= 0.40)) or
+         ((LCurrKind = saskRenderedStems) and LCurr.MixerMuted and (LPrev.AttackCells > 0)) then
       begin
         Result.Divergences[R].Detected := True;
         Result.Divergences[R].FromStage := LPrevKind;
         Result.Divergences[R].ToStage := LCurrKind;
-        Result.Divergences[R].DivergenceKind := 'activity_dropped_to_silence';
-        Result.Divergences[R].FromMetric := LPrev.EmittedActiveRatio01;
-        Result.Divergences[R].ToMetric := LCurr.EmittedActiveRatio01;
-        Result.Divergences[R].Summary := Format(
-          '%s -> %s: active role dropped from %.1f%% to %.1f%%',
-          [SourceActivityStageKey(LPrevKind), SourceActivityStageKey(LCurrKind),
-           LPrev.EmittedActiveRatio01 * 100.0, LCurr.EmittedActiveRatio01 * 100.0]);
+        if (LCurrKind = saskRenderedStems) and LCurr.MixerMuted then
+        begin
+          Result.Divergences[R].DivergenceKind := 'mixer_muted_silence';
+          Result.Divergences[R].FromMetric := LPrev.EmittedActiveRatio01;
+          Result.Divergences[R].ToMetric := LCurr.EmittedActiveRatio01;
+          Result.Divergences[R].Summary := Format(
+            '%s -> %s: stem silenced by mixer mute/zero level (level=%d%%, rms=%.1fdB)',
+            [SourceActivityStageKey(LPrevKind), SourceActivityStageKey(LCurrKind),
+             LCurr.MixerLevelPct, LCurr.MeanRmsDb]);
+        end
+        else if (LPrevKind = saskLogicalJournal) and (LCurrKind = saskPerformedJournal) and
+                (LCurr.PerformerSuppressedAttacks > 0) then
+        begin
+          Result.Divergences[R].DivergenceKind := 'performer_suppressed_attacks';
+          Result.Divergences[R].FromMetric := ToFloat64(LPrev.AttackCells);
+          Result.Divergences[R].ToMetric := ToFloat64(LCurr.AttackCells);
+          Result.Divergences[R].Summary := Format(
+            '%s -> %s: performer suppressed %d/%d logical attacks (retention=%.1f%%)',
+            [SourceActivityStageKey(LPrevKind), SourceActivityStageKey(LCurrKind),
+             LCurr.PerformerSuppressedAttacks, LPrev.AttackCells,
+             LCurr.PerformerRetentionRatio01 * 100.0]);
+        end
+        else
+        begin
+          Result.Divergences[R].DivergenceKind := 'activity_dropped_to_silence';
+          Result.Divergences[R].FromMetric := LPrev.EmittedActiveRatio01;
+          Result.Divergences[R].ToMetric := LCurr.EmittedActiveRatio01;
+          Result.Divergences[R].Summary := Format(
+            '%s -> %s: active role dropped from %.1f%% to %.1f%%',
+            [SourceActivityStageKey(LPrevKind), SourceActivityStageKey(LCurrKind),
+             LPrev.EmittedActiveRatio01 * 100.0, LCurr.EmittedActiveRatio01 * 100.0]);
+        end;
         Inc(LDivergedCount);
         Break;
       end;
@@ -1567,6 +1812,7 @@ begin
   Result.Add('emitted_hold', ACounts.EmittedHoldCells);
   Result.Add('periodic_pitch_cells', ACounts.PeriodicPitchCells);
   Result.Add('spectral_pitch_cells', ACounts.SpectralPitchCells);
+  Result.Add('moving_estimate_pitch_cells', ACounts.MovingEstimatePitchCells);
   Result.Add('silent_mix_cells', ACounts.SilentMixCells);
   Result.Add('total_frames', ACounts.TotalFrames);
   Result.Add('active_frames', ACounts.ActiveFrames);
@@ -1580,6 +1826,26 @@ begin
   Result.Add('rest_ratio', Round(ACounts.RestRatio01 * 10000.0) / 10000.0);
   Result.Add('hold_ratio', Round(ACounts.HoldRatio01 * 10000.0) / 10000.0);
   Result.Add('weak_ratio', Round(ACounts.WeakRatio01 * 10000.0) / 10000.0);
+  Result.Add('deliberate_silence', ACounts.DeliberateSilence);
+  if ACounts.PerformerSuppressedAttacks > 0 then
+    Result.Add('performer_suppressed_attacks', ACounts.PerformerSuppressedAttacks);
+  if ACounts.PerformerRetentionRatio01 >= 0.0 then
+    Result.Add('performer_retention_ratio', Round(ACounts.PerformerRetentionRatio01 * 10000.0) / 10000.0);
+  if ACounts.HasOnsetCorrespondence then
+  begin
+    Result.Add('matched_onsets_exact_or_50ms', ACounts.MatchedOnsetsExactOr50ms);
+    Result.Add('moved_onset_hits', ACounts.MovedOnsetHits);
+    Result.Add('suppressed_planned_hits', ACounts.SuppressedPlannedHits);
+    Result.Add('added_performed_hits', ACounts.AddedPerformedHits);
+    if ACounts.PlannedOnsetRetention01 >= 0.0 then
+      Result.Add('planned_onset_retention', Round(ACounts.PlannedOnsetRetention01 * 10000.0) / 10000.0);
+  end;
+  if ACounts.MixerMuted then
+    Result.Add('mixer_muted', True);
+  if ACounts.MixerLevelPct >= 0 then
+    Result.Add('mixer_level_pct', ACounts.MixerLevelPct);
+  if (ACounts.SuppressionCause <> '') and (ACounts.SuppressionCause <> 'none') then
+    Result.Add('suppression_cause', ACounts.SuppressionCause);
   if ACounts.Notes <> '' then
     Result.Add('notes', ACounts.Notes);
 end;
@@ -1803,6 +2069,7 @@ begin
         Result.Roles[R].EmittedHoldCells := LRObj.Get('emitted_hold', Int64(0));
         Result.Roles[R].PeriodicPitchCells := LRObj.Get('periodic_pitch_cells', Int64(0));
         Result.Roles[R].SpectralPitchCells := LRObj.Get('spectral_pitch_cells', Int64(0));
+        Result.Roles[R].MovingEstimatePitchCells := LRObj.Get('moving_estimate_pitch_cells', Int64(0));
         Result.Roles[R].SilentMixCells := LRObj.Get('silent_mix_cells', Int64(0));
         Result.Roles[R].TotalFrames := LRObj.Get('total_frames', Int64(0));
         Result.Roles[R].ActiveFrames := LRObj.Get('active_frames', Int64(0));
@@ -1810,6 +2077,21 @@ begin
         Result.Roles[R].HoldFrames := LRObj.Get('hold_frames', Int64(0));
         Result.Roles[R].MeanVelocity := LRObj.Get('mean_velocity', 0.0);
         Result.Roles[R].MeanRmsDb := LRObj.Get('mean_rms_db', -120.0);
+        Result.Roles[R].DeliberateSilence := LRObj.Get('deliberate_silence', False);
+        Result.Roles[R].PerformerSuppressedAttacks := LRObj.Get('performer_suppressed_attacks', Int64(0));
+        Result.Roles[R].PerformerRetentionRatio01 := LRObj.Get('performer_retention_ratio', -1.0);
+        if LRObj.Find('matched_onsets_exact_or_50ms') <> nil then
+        begin
+          Result.Roles[R].HasOnsetCorrespondence := True;
+          Result.Roles[R].MatchedOnsetsExactOr50ms := LRObj.Get('matched_onsets_exact_or_50ms', Int64(0));
+          Result.Roles[R].MovedOnsetHits := LRObj.Get('moved_onset_hits', Int64(0));
+          Result.Roles[R].SuppressedPlannedHits := LRObj.Get('suppressed_planned_hits', Int64(0));
+          Result.Roles[R].AddedPerformedHits := LRObj.Get('added_performed_hits', Int64(0));
+          Result.Roles[R].PlannedOnsetRetention01 := LRObj.Get('planned_onset_retention', -1.0);
+        end;
+        Result.Roles[R].MixerMuted := LRObj.Get('mixer_muted', False);
+        Result.Roles[R].MixerLevelPct := LRObj.Get('mixer_level_pct', -1);
+        Result.Roles[R].SuppressionCause := LRObj.Get('suppression_cause', '');
         Result.Roles[R].Notes := LRObj.Get('notes', '');
         FinalizeRoleActivityCounts(Result.Roles[R],
           Result.Roles[R].MeanVelocity * ToFloat64(Result.Roles[R].EmittedAttackCells + Result.Roles[R].EmittedHoldCells),
@@ -1967,9 +2249,30 @@ begin
            LC.EmittedActiveRatio01 * 100.0, LC.RestRatio01 * 100.0,
            LC.HoldRatio01 * 100.0, LC.AttackRatePerBar]);
         if AReport.Stages[I].Kind = saskRenderedStems then
-          LS := LS + Format(' rms=%.1fdB', [LC.MeanRmsDb])
-        else if (LC.PeriodicPitchCells > 0) or (LC.SpectralPitchCells > 0) then
-          LS := LS + Format(' per=%d spec=%d', [LC.PeriodicPitchCells, LC.SpectralPitchCells]);
+        begin
+          LS := LS + Format(' rms=%.1fdB', [LC.MeanRmsDb]);
+          if LC.MixerMuted then
+            LS := LS + Format(' mixer_muted(lvl=%d%%)', [LC.MixerLevelPct])
+          else if LC.MixerLevelPct >= 0 then
+            LS := LS + Format(' lvl=%d%%', [LC.MixerLevelPct]);
+        end
+        else if (LC.PeriodicPitchCells > 0) or (LC.MovingEstimatePitchCells > 0) or (LC.SpectralPitchCells > 0) then
+        begin
+          if LC.MovingEstimatePitchCells > 0 then
+            LS := LS + Format(' per=%d mov=%d spec=%d', [LC.PeriodicPitchCells, LC.MovingEstimatePitchCells, LC.SpectralPitchCells])
+          else
+            LS := LS + Format(' per=%d spec=%d', [LC.PeriodicPitchCells, LC.SpectralPitchCells]);
+        end;
+        if LC.DeliberateSilence then
+          LS := LS + ' [deliberate_silence]';
+        if LC.PerformerSuppressedAttacks > 0 then
+          LS := LS + Format(' [perf_suppressed=%d ret=%.0f%%]', [LC.PerformerSuppressedAttacks, LC.PerformerRetentionRatio01 * 100.0]);
+        if LC.HasOnsetCorrespondence then
+          LS := LS + Format(' [onsets: match=%d moved=%d supp=%d add=%d exact_ret=%.0f%%]',
+            [LC.MatchedOnsetsExactOr50ms, LC.MovedOnsetHits, LC.SuppressedPlannedHits,
+             LC.AddedPerformedHits, Max(0.0, LC.PlannedOnsetRetention01) * 100.0]);
+        if (LC.SuppressionCause <> '') and (LC.SuppressionCause <> 'none') then
+          LS := LS + ' [cause=' + LC.SuppressionCause + ']';
         if LC.Notes <> '' then
           LS := LS + ' (' + LC.Notes + ')';
         LS := LS + LineEnding;

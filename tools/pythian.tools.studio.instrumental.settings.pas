@@ -45,7 +45,7 @@ function CanonicalStudioInstrumentalConfig(const AConfig: TJSONObject): TJSONObj
 
 implementation
 
-uses SysUtils, pythian.audio, pythian.music.form, pythian.music.decisions,
+uses SysUtils, Math, pythian.audio, pythian.music.form, pythian.music.decisions,
   pythian.acoustic.profile, pythian.percussion,
   pythian.instrument.recipe, pythian.instrument.catalog,
   pythian.tools.studio.form, pythian.tools.studio.sounds,
@@ -262,9 +262,12 @@ end;
 
 function DecodeCompositionDirections(const AGraph: TJSONObject): TCompositionDirections;
 var
-  LObj: TJSONObject;
-  LKey, LError: String;
-  I: Integer;
+  LObj, LRelObj: TJSONObject;
+  LRelArr: TJSONArray;
+  LKey, LError, LKindStr, LStrengthStr: String;
+  I, J, LIdx: Integer;
+  LRelDir: TRelationshipDirective;
+  LStrParsed: TWfcConstraintStrength;
 begin
   Result := Default(TCompositionDirections);
   if (AGraph = nil) or (AGraph.Find('directions') = nil) then Exit;
@@ -288,6 +291,56 @@ begin
       else if LObj.Strings[LKey] = 'single' then Result.Replies := rmSingle
       else if LObj.Strings[LKey] = 'through' then Result.Replies := rmThrough
       else Need(False, 'replies must be auto, single or through');
+      Continue;
+    end;
+    if LKey = 'disable_relationship_bridge' then
+    begin
+      Need(LObj.Items[I].JSONType = jtBoolean, 'disable_relationship_bridge must be boolean');
+      Result.DisableRelationshipBridge := LObj.Booleans[LKey];
+      Continue;
+    end;
+    if LKey = 'behavior_bundle' then
+    begin
+      Need(LObj.Items[I].JSONType = jtString, 'behavior_bundle must be text');
+      Result.BehaviorBundleText := LObj.Strings[LKey];
+      Continue;
+    end;
+    if LKey = 'relationship_directives' then
+    begin
+      Need(LObj.Items[I].JSONType = jtArray, 'relationship_directives must be an array');
+      LRelArr := TJSONArray(LObj.Items[I]);
+      for J := 0 to LRelArr.Count - 1 do
+      begin
+        Need(LRelArr.Items[J].JSONType = jtObject, 'relationship_directives entry must be an object');
+        LRelObj := TJSONObject(LRelArr.Items[J]);
+        LRelDir := Default(TRelationshipDirective);
+        LRelDir.PhraseIndex := -1;
+        LRelDir.StartBar := -1;
+        LRelDir.EndBar := -1;
+        LRelDir.PreAnswerRestSteps := 1;
+        LRelDir.Weight := 4;
+        LKindStr := LowerCase(Trim(LRelObj.Get('kind', 'answer_return')));
+        if (LKindStr = 'rest_before_answer') then
+          LRelDir.Kind := rdkRestBeforeAnswer
+        else
+          LRelDir.Kind := rdkAnswerReturn;
+        LStrengthStr := LowerCase(Trim(LRelObj.Get('strength', 'prefer')));
+        Need(TryParseWfcConstraintStrength(LStrengthStr, LStrParsed),
+          'Invalid relationship_directives strength: ' + LStrengthStr);
+        LRelDir.Strength := LStrParsed;
+        LRelDir.RelationId := Trim(LRelObj.Get('relation_id', ''));
+        LRelDir.RoleName := LowerCase(Trim(LRelObj.Get('role', 'lead')));
+        LRelDir.PhraseIndex := LRelObj.Get('phrase_index', -1);
+        LRelDir.StartBar := LRelObj.Get('start_bar', -1);
+        LRelDir.EndBar := LRelObj.Get('end_bar', -1);
+        LRelDir.PreAnswerRestSteps := Max(1, Min(4, LRelObj.Get('steps', 1)));
+        LRelDir.Weight := Max(1, Min(64, LRelObj.Get('weight', 4)));
+        LRelDir.Origin := Trim(LRelObj.Get('origin', 'operator'));
+        LRelDir.LabelText := Trim(LRelObj.Get('label', ''));
+        LIdx := Length(Result.RelationshipDirectives);
+        SetLength(Result.RelationshipDirectives, LIdx + 1);
+        Result.RelationshipDirectives[LIdx] := LRelDir;
+      end;
       Continue;
     end;
     Need(Result.Enabled, 'Opening directions conflict with opening disabled');
@@ -343,7 +396,7 @@ begin
   for I := 0 to AObj.Count - 1 do
   begin
     LKey := AObj.Names[I];
-    Need(Pos('|' + LKey + '|', '|directions|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|physical_drums|drum_rig|harmonic_clash_guard|disable_learned_groove|disable_learned_entries|match_phrase_backing|disable_learned_motifs|disable_dynamic_voices|enabled_parts|vocal_mode|vocal_level_pct|vocal_muted|vocal_guide_instrument|') > 0,
+    Need(Pos('|' + LKey + '|', '|directions|production_pins|phrase_pins|acoustic_overrides|style_blend|evolution_steps|percussion_kit|orchestration_mode|aux_percussion|adaptive_timbre_enabled|adaptive_timbre_pct|physical_strings|physical_quality|physical_drums|drum_rig|harmonic_clash_guard|disable_learned_groove|disable_learned_entries|match_phrase_backing|disable_learned_motifs|disable_dynamic_voices|pin_tempo_bpm|enabled_parts|vocal_mode|vocal_level_pct|vocal_muted|vocal_guide_instrument|expression_version|') > 0,
       'Unsupported multi-graph override key: ' + LKey);
   end;
   LDirections := DecodeCompositionDirections(AObj);
@@ -395,6 +448,8 @@ begin
       'A required rhythm needs Learned Groove and Learned Motifs');
   if AObj.Find('disable_dynamic_voices') <> nil then
     Need(AObj.Find('disable_dynamic_voices').JSONType = jtBoolean, 'disable_dynamic_voices must be boolean');
+  if AObj.Find('pin_tempo_bpm') <> nil then
+    Number(AObj, 'pin_tempo_bpm', 40, 240);
   if AObj.Find('enabled_parts') <> nil then
   begin
     Need((AObj.Find('enabled_parts').JSONType = jtArray) and
@@ -406,6 +461,8 @@ begin
   end;
   if AObj.Find('evolution_steps') <> nil then
     Number(AObj, 'evolution_steps', 0, 10);
+  if AObj.Find('expression_version') <> nil then
+    Number(AObj, 'expression_version', 0, 1);
   if AObj.Find('adaptive_timbre_enabled') <> nil then
     Need(AObj.Find('adaptive_timbre_enabled').JSONType = jtBoolean,
       'adaptive_timbre_enabled must be boolean');

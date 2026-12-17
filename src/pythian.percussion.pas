@@ -131,10 +131,12 @@ type
   TPercussionHitInstrument = class(TInstrument)
   private
     FApplyJitter: Boolean;
+    FIsAnalog: Boolean;
     FKind: TPercussionKind;
   public
     constructor CreateWithJitter(const AZones: TInstrumentZones;
-      const AApplyJitter: Boolean; const AKind: TPercussionKind);
+      const AApplyJitter: Boolean; const AKind: TPercussionKind;
+      const AIsAnalog: Boolean = False);
     function PlanNote(const AKey, AVelocity, ASampleRate: Integer;
       const AStartFrame, AGateFrames: Int64; const ASeed: Cardinal): TFrameTones; override;
   end;
@@ -251,10 +253,12 @@ type
   end;
 
 constructor TPercussionHitInstrument.CreateWithJitter(const AZones: TInstrumentZones;
-  const AApplyJitter: Boolean; const AKind: TPercussionKind);
+  const AApplyJitter: Boolean; const AKind: TPercussionKind;
+  const AIsAnalog: Boolean);
 begin
   inherited Create(AZones);
   FApplyJitter := AApplyJitter;
+  FIsAnalog := AIsAnalog;
   FKind := AKind;
 end;
 
@@ -268,13 +272,23 @@ begin
   Result := inherited PlanNote(AKey, AVelocity, ASampleRate, AStartFrame, AGateFrames, ASeed);
   if FApplyJitter then
   begin
-    { Deterministic per-hit organic round-robin variation (+/-1.8% modal detune,
-      +/-4.8% stick-position cutoff shift, +/-3.5% decay variance) plus smooth
-      velocity-to-brightness mapping so soft hits are genuinely warmer/tighter. }
-    LFreqMult := 1.0 + 0.018 * SeedJitterUnit(ASeed, $9E3779B9);
-    LCutVel := 0.80 + 0.28 * (Max(1, Min(127, AVelocity)) / 127.0);
-    LCutMult := LCutVel * (1.0 + 0.048 * SeedJitterUnit(ASeed, $85EBCA6B));
-    LDecayMult := 1.0 + 0.035 * SeedJitterUnit(ASeed, $C2B2AE35);
+    { Deterministic per-hit organic round-robin variation plus smooth
+      velocity-to-brightness mapping so soft/ghost hits are genuinely warmer/tighter.
+      Analog 808 circuits use tighter component tolerances than acoustic heads. }
+    if FIsAnalog then
+    begin
+      LFreqMult := 1.0 + 0.007 * SeedJitterUnit(ASeed, $9E3779B9);
+      LCutVel := 0.82 + 0.24 * (Max(1, Min(127, AVelocity)) / 127.0);
+      LCutMult := LCutVel * (1.0 + 0.032 * SeedJitterUnit(ASeed, $85EBCA6B));
+      LDecayMult := 1.0 + 0.025 * SeedJitterUnit(ASeed, $C2B2AE35);
+    end
+    else
+    begin
+      LFreqMult := 1.0 + 0.018 * SeedJitterUnit(ASeed, $9E3779B9);
+      LCutVel := 0.80 + 0.28 * (Max(1, Min(127, AVelocity)) / 127.0);
+      LCutMult := LCutVel * (1.0 + 0.048 * SeedJitterUnit(ASeed, $85EBCA6B));
+      LDecayMult := 1.0 + 0.035 * SeedJitterUnit(ASeed, $C2B2AE35);
+    end;
     LMaxHz := ASampleRate * 0.44;
     LTierGate := 0;
     if FKind in [pkClosedHat, pkOpenHat, pkRide] then
@@ -1227,12 +1241,12 @@ begin
               LVoice.FilterModel := vfmBiquad;
               LVoice.BiquadKind := bkHighPass;
               LVoice.BiquadQ := 0.78;
-              LVoice.CutoffHz := Min(2400.0, ASampleRate * 0.38);
-              LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(LIndex = 0, 0.80, 0.96));
+              LVoice.CutoffHz := Min(IfThen(LIndex = 0, 1950.0, IfThen(LIndex >= 5, 2550.0, 2350.0)), ASampleRate * 0.38);
+              LVoice.Gain := ClampVoiceGain(ASettings.Gain * IfThen(LIndex = 0, 0.72, IfThen(LIndex >= 5, 1.04, 0.94)));
               LVoice.Envelope.AttackSeconds := 0.0003;
-              LVoice.Envelope.DecaySeconds := IfThen(LIndex >= 5, 0.145, 0.115);
+              LVoice.Envelope.DecaySeconds := IfThen(LIndex = 0, 0.062, IfThen(LIndex >= 5, 0.148, 0.118));
               LVoice.Envelope.SustainLevel := 0.0;
-              LVoice.Envelope.ReleaseSeconds := 0.038;
+              LVoice.Envelope.ReleaseSeconds := IfThen(LIndex = 0, 0.022, 0.036);
             end;
           end;
         end;
@@ -2449,8 +2463,8 @@ begin
     LZones[LIndex].Voice := LVoice;
   end;
   FInstrument := TPercussionHitInstrument.CreateWithJitter(LZones,
-    ASettings.Character in [pcRichStudio, pcLiveRock, pcBrushedJazz, pcWorldHand, pcOrchestral],
-    ASettings.Kind);
+    ASettings.Character in [pcRichStudio, pcLiveRock, pcBrushedJazz, pcWorldHand, pcOrchestral, pcAnalog808],
+    ASettings.Kind, ASettings.Character = pcAnalog808);
 end;
 
 destructor TPercussionInstrument.Destroy;

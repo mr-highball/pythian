@@ -56,6 +56,11 @@ type
     Offered, BreakSteps, PairEvidence, PairSteps: THookSteps;
     OctaveOptions, LowerOctaves: THookSteps;
     Contour: TLeadContour;
+    SecondTailVaried: Boolean;
+    SecondTailKind: String;       { '', 'interval', 'accent', 'length' }
+    SecondTailPitchDelta: Integer;
+    SecondTailAccentPercent: Integer;
+    SecondTailGatePercent: Integer;
   end;
 
   THookAnswer = record
@@ -102,10 +107,60 @@ type
 function SolveHookAnswer(const APlan: THookPlan; const ASeed: Cardinal): THookAnswer;
 function HookAnswerShift(const A: THookAnswer; const AAnchor, ALow, AHigh: Integer): Integer;
 
+type
+  TMotifReplyExampleEligibility = record
+    HasRawLink: Boolean;
+    Runs: THookSteps;
+    RunCount: Integer;
+    RunGroups: Integer;
+    CanLink: Boolean;
+    CanLinkUnconstrained: Boolean;
+    BlockedByAllowed: Boolean;
+    BlockedByBudget: Boolean;
+    LeadRests: THookSteps;
+  end;
+
+  TMotifReplyEligibility = record
+    ExampleCount: Integer;
+    Offered: THookSteps;
+    AnyCanLink: Boolean;
+    AnyCanLinkUnconstrained: Boolean;
+    Examples: array[0..MaximumMotifExamples - 1] of TMotifReplyExampleEligibility;
+  end;
+
+  TMotifReplyIntent = (
+    mriAuto,
+    mriPreferLinked,
+    mriRequireLinked,
+    mriForbidLinked,
+    mriMuteBridge
+  );
+  TDonorPreferenceWeights = array of Integer;
+
+{ Pure read-only query exposing per-example motif reply eligibility under
+  AAllowed/ALate/AMaxActive alongside unconstrained source eligibility so
+  tracers and negotiation bridges share the exact predicate used by
+  SolveMotifReply without drawing RNG or mutating state. }
+function QueryMotifReplyEligibility(const AMotif: TLearnedMotifItem;
+  const AAllowed: THookSteps; const ALate: THookSteps = [];
+  const AMaxActive: Integer = 16): TMotifReplyEligibility;
+
 function SolveMotifReply(const AMotif: TLearnedMotifItem;
   const AAllowed: THookSteps; const AMode: TReplyMode; const ASeed: Cardinal;
   const ALate: THookSteps = []; const AMaxActive: Integer = 16;
-  const AAllowKitContrast: Boolean = True): TMotifReply;
+  const AAllowKitContrast: Boolean = True;
+  const AReplyIntent: TMotifReplyIntent = mriAuto;
+  const ARequiredExampleIndex: Integer = -1;
+  const APreferredExampleIndex: Integer = -1;
+  const AForbiddenExamplesMask: Cardinal = 0;
+  const ADonorPreferenceWeights: TDonorPreferenceWeights = nil): TMotifReply;
+{ Universal WFC second-reply tail variation: when a linked reply repeats a
+  figure, allow the second reply's final step to choose a varied landing
+  (interval, accent, or length) strictly from measured learned alternatives,
+  keeping Reply #1 and Reply #2's head intact. Leaves SecondTailVaried=False
+  when no learned alternative exists. }
+procedure SolveLinkedReplySecondTail(const AMotif: TLearnedMotifItem;
+  const ABank: TLearnedMotifBank; var AReply: TMotifReply; const ASeed: Cardinal);
 procedure ApplyMotifReply(const AMotif: TLearnedMotifItem; const AReply: TMotifReply;
   out APlan: THookPlan);
 
@@ -156,9 +211,19 @@ function TryBuildMotifVariationStep(const AMotif: TLearnedMotifItem;
   out AContourShift: Integer; out AEndingDelta: Integer;
   out AVarStep: Integer): Boolean;
 
+{ Compose an original take-level primary hook variation from a learned style
+  motif and check it via CompareHookPhrases against the source motif so the
+  new song develops its own recognizable hook (hckSharedMotion, not exact or
+  transposed copy) whenever legal alternatives exist, or honestly reports
+  'limited_vocabulary' when the motif has insufficient active attacks. }
+function TryComposeOriginalHookVariation(const AMotif: TLearnedMotifItem;
+  const ASeed: Cardinal; out AContourShift: Integer;
+  out AEndingDelta: Integer; out AVarStep: Integer;
+  out AOrigin: String): Boolean;
+
 implementation
 
-uses SysUtils, Math, wfc_lattice, pythian.audio;
+uses SysUtils, Math, wfc_lattice, pythian.audio, pythian.music.hook.compare;
 
 type
   TCandidate = record
@@ -1547,40 +1612,148 @@ begin
   end;
 end;
 
+function QueryMotifReplyEligibility(const AMotif: TLearnedMotifItem;
+  const AAllowed: THookSteps; const ALate: THookSteps;
+  const AMaxActive: Integer): TMotifReplyEligibility;
+var
+  I, K, LUnconCount, LUnconGroups: Integer;
+  LFullAllowed, LUnconRuns, LNoLateRests, LDummyRests: THookSteps;
+  LCanNoLate: Boolean;
+begin
+  Result := Default(TMotifReplyEligibility);
+  Result.ExampleCount := AMotif.ExampleCount;
+  if AMotif.ExampleCount <= 0 then Exit;
+  LFullAllowed := [0..15];
+  for I := 0 to AMotif.ExampleCount - 1 do
+  begin
+    with AMotif.Examples[I].ReplyLink do
+      Result.Examples[I].HasRawLink := (Span > 0) and
+        ValidReplyLink(AMotif.Examples[I].ReplyLink, 16,
+          AMotif.Examples[I].EndFrame - AMotif.Examples[I].FirstFrame);
+
+    LUnconRuns := ObservedRuns(AMotif, AMotif.Examples[I].Lead, LFullAllowed,
+      LUnconCount, LUnconGroups);
+    Result.Examples[I].CanLinkUnconstrained := CanLinkReply(AMotif,
+      AMotif.Examples[I], LFullAllowed, [], LUnconRuns, 16, LDummyRests);
+    if Result.Examples[I].CanLinkUnconstrained then
+      Result.AnyCanLinkUnconstrained := True;
+
+    if AAllowed <> [] then
+    begin
+      Result.Examples[I].Runs := ObservedRuns(AMotif, AMotif.Examples[I].Lead,
+        AAllowed - ALate, Result.Examples[I].RunCount, Result.Examples[I].RunGroups);
+      Result.Offered := Result.Offered + Result.Examples[I].Runs;
+      Result.Examples[I].CanLink := CanLinkReply(AMotif, AMotif.Examples[I],
+        AAllowed, ALate, Result.Examples[I].Runs, AMaxActive,
+        Result.Examples[I].LeadRests);
+      if Result.Examples[I].CanLink then
+      begin
+        Result.AnyCanLink := True;
+        with AMotif.Examples[I].ReplyLink do
+          for K := Second to Second + Span - 1 do Include(Result.Offered, K);
+      end
+      else if Result.Examples[I].CanLinkUnconstrained then
+      begin
+        LCanNoLate := CanLinkReply(AMotif, AMotif.Examples[I], AAllowed, [],
+          ObservedRuns(AMotif, AMotif.Examples[I].Lead, AAllowed,
+            LUnconCount, LUnconGroups), 16, LNoLateRests);
+        if LCanNoLate then
+          Result.Examples[I].BlockedByBudget := True
+        else
+          Result.Examples[I].BlockedByAllowed := True;
+      end;
+    end
+    else if Result.Examples[I].CanLinkUnconstrained then
+      Result.Examples[I].BlockedByAllowed := True;
+  end;
+end;
+
 function SolveMotifReply(const AMotif: TLearnedMotifItem;
   const AAllowed: THookSteps; const AMode: TReplyMode; const ASeed: Cardinal;
   const ALate: THookSteps; const AMaxActive: Integer;
-  const AAllowKitContrast: Boolean): TMotifReply;
+  const AAllowKitContrast: Boolean;
+  const AReplyIntent: TMotifReplyIntent;
+  const ARequiredExampleIndex: Integer;
+  const APreferredExampleIndex: Integer;
+  const AForbiddenExamplesMask: Cardinal;
+  const ADonorPreferenceWeights: TDonorPreferenceWeights): TMotifReply;
 var
   G: TGraph;
   R: TGraphSolveReport;
-  Names, Options: TGraphValues;
+  Names, Options, LLinkedNames, LLinkedBreaks, LNonForbNames, LNonForbOpts: TGraphValues;
+  LTierNames, LTierBreaks: TGraphValues;
+  LElig: TMotifReplyEligibility;
   Runs: array[0..MaximumMotifExamples - 1] of THookSteps;
   Counts: array[0..MaximumMotifExamples - 1] of Integer;
+  LPrefW: array[0..MaximumMotifExamples - 1] of Integer;
+  LDonorScore: array[0..MaximumMotifExamples - 1] of Int64;
+  LTierScores: array[0..MaximumMotifExamples - 1] of Int64;
   CanLink: array[0..MaximumMotifExamples - 1] of Boolean;
+  LForbidden: array[0..MaximumMotifExamples - 1] of Boolean;
   Rests: array[0..MaximumMotifExamples - 1] of THookSteps;
   Plan: THookPlan;
-  I, J, K, N, LGroups, LSource: Integer;
+  I, J, K, N, LSource, LLinkCount, LWeight, LNameWeight, LTierCount, T: Integer;
+  LHasAnyPref, LSolved: Boolean;
+  LTmpScore: Int64;
 begin
   Result := Default(TMotifReply);
   Result.SourceIndex := -1;
-  if (AAllowed = []) or (AMotif.ExampleCount = 0) then Exit;
+  if (AAllowed = []) or (AMotif.ExampleCount = 0) then
+  begin
+    if (AReplyIntent = mriRequireLinked) or (ARequiredExampleIndex >= 0) then
+      raise EAudio.Create('Required motif reply conflicts with arrangement exclusions');
+    Exit;
+  end;
   { A reply is one observed performance of this slot. Never assemble
     a sustained break by taking isolated attacks from different donors. }
+  LElig := QueryMotifReplyEligibility(AMotif, AAllowed, ALate, AMaxActive);
+  Result.Offered := LElig.Offered;
+  LLinkCount := 0;
+  LHasAnyPref := False;
   for I := 0 to AMotif.ExampleCount - 1 do
   begin
-    Runs[I] := ObservedRuns(AMotif, AMotif.Examples[I].Lead, AAllowed - ALate, Counts[I], LGroups);
-    Result.Offered := Result.Offered + Runs[I];
-    CanLink[I] := CanLinkReply(AMotif, AMotif.Examples[I], AAllowed, ALate,
-      Runs[I], AMaxActive, Rests[I]);
+    LForbidden[I] := (I < 32) and ((AForbiddenExamplesMask and (Cardinal(1) shl I)) <> 0);
+    Runs[I] := LElig.Examples[I].Runs;
+    Counts[I] := LElig.Examples[I].RunCount;
+    CanLink[I] := LElig.Examples[I].CanLink and (not LForbidden[I]);
+    Rests[I] := LElig.Examples[I].LeadRests;
+    if Length(ADonorPreferenceWeights) > 0 then
+    begin
+      if I < Length(ADonorPreferenceWeights) then
+        LPrefW[I] := Max(0, ADonorPreferenceWeights[I])
+      else
+        LPrefW[I] := 0;
+    end
+    else if (APreferredExampleIndex = I) then
+      LPrefW[I] := 6
+    else
+      LPrefW[I] := 0;
     if CanLink[I] then
-      with AMotif.Examples[I].ReplyLink do
-        for K := Second to Second + Span - 1 do Include(Result.Offered, K);
+    begin
+      Inc(LLinkCount);
+      if LPrefW[I] > 0 then LHasAnyPref := True;
+    end;
+    LDonorScore[I] := Int64(LPrefW[I]) * 10000 +
+      Int64(AMotif.Examples[I].ReplyLink.Similarity1000) * 2 +
+      Int64(Max(1, Counts[I]));
   end;
+  if ARequiredExampleIndex >= 0 then
+  begin
+    if (ARequiredExampleIndex >= AMotif.ExampleCount) or
+       LForbidden[ARequiredExampleIndex] or
+       (not CanLink[ARequiredExampleIndex]) or (Counts[ARequiredExampleIndex] <= 0) or
+       (AMode = rmThrough) then
+      raise EAudio.Create('Required motif reply donor is unavailable, forbidden, or cannot link under current arrangement');
+  end;
+  if (AReplyIntent = mriRequireLinked) and ((LLinkCount = 0) or (AMode = rmThrough)) then
+    raise EAudio.Create('Required motif reply has no legal non-forbidden linked donor under current arrangement');
   if (Result.Offered = []) or (AMode = rmThrough) then Exit;
   { Bind the example and its backing on two neighboring cells. Each
     example permits continuous playing. A break requires its own source
-    and gets one vote per corroborating attack, just as in the opening. }
+    and gets one vote per corroborating attack, just as in the opening.
+    When explicit per-donor preferences are present, try strictly descending
+    canonical support tiers first and backtrack to weaker legal donors if needed,
+    keeping preferences optional and using the seed only within equal tiers. }
   G := TGraph.Create;
   try
     G.Seed := Max(1, Integer(ASeed and $7fffffff));
@@ -1590,24 +1763,138 @@ begin
     SetLength(Options, AMotif.ExampleCount + 1);
     Options[0] := 'through';
     N := 1;
+    LLinkedNames := nil;
+    LLinkedBreaks := nil;
+    LNonForbNames := nil;
+    SetLength(LNonForbOpts, 1);
+    LNonForbOpts[0] := 'through';
     for I := 0 to AMotif.ExampleCount - 1 do
     begin
       Names[I] := 'source' + IntToStr(I);
+      if not LForbidden[I] then
+      begin
+        K := Length(LNonForbNames);
+        SetLength(LNonForbNames, K + 1);
+        LNonForbNames[K] := Names[I];
+      end;
       if Counts[I] = 0 then
         G.AddValue(Names[I], 1).NewRule([gdEast], [Options[0]])
       else
       begin
         Options[N] := 'break' + IntToStr(I);
-        G.AddValue(Names[I], 1).NewRule([gdEast], [Options[0], Options[N]]);
-        G.AddValue(Options[N], Counts[I]).NewRule([gdWest], [Names[I]]);
+        LWeight := Max(1, Counts[I]);
+        LNameWeight := 1;
+        if (ARequiredExampleIndex < 0) and (AReplyIntent in [mriPreferLinked, mriRequireLinked]) and
+           CanLink[I] and (LPrefW[I] > 0) then
+        begin
+          LWeight := Min(1000000, LWeight + LPrefW[I] * 16);
+          LNameWeight := Min(1000000, 1 + LPrefW[I] * 16);
+        end;
+        G.AddValue(Names[I], LNameWeight).NewRule([gdEast], [Options[0], Options[N]]);
+        G.AddValue(Options[N], LWeight).NewRule([gdWest], [Names[I]]);
+        if not LForbidden[I] then
+        begin
+          K := Length(LNonForbOpts);
+          SetLength(LNonForbOpts, K + 1);
+          LNonForbOpts[K] := Options[N];
+        end;
+        if CanLink[I] then
+        begin
+          K := Length(LLinkedNames);
+          SetLength(LLinkedNames, K + 1);
+          SetLength(LLinkedBreaks, K + 1);
+          LLinkedNames[K] := Names[I];
+          LLinkedBreaks[K] := Options[N];
+        end;
         Inc(N);
       end;
     end;
     SetLength(Options, N);
     G.AddValue(Options[0], 1).NewRule([gdWest], Names);
-    G.SetAllowedValues(0, 0, 0, Names);
-    G.SetAllowedValues(1, 0, 0, Options);
-    if not G.TrySolve(DefaultGraphSolveOptions, R) then
+    LSolved := False;
+    if ARequiredExampleIndex >= 0 then
+    begin
+      G.SetAllowedValues(0, 0, 0, [Names[ARequiredExampleIndex]]);
+      G.SetAllowedValues(1, 0, 0, ['break' + IntToStr(ARequiredExampleIndex)]);
+      LSolved := G.TrySolve(DefaultGraphSolveOptions, R);
+    end
+    else if (AReplyIntent in [mriPreferLinked, mriRequireLinked]) and (Length(LLinkedNames) > 0) then
+    begin
+      if LHasAnyPref then
+      begin
+        { Collect unique descending support tiers across all legal linked donors. }
+        LTierCount := 0;
+        for I := 0 to AMotif.ExampleCount - 1 do
+          if CanLink[I] and (Counts[I] > 0) then
+          begin
+            K := -1;
+            for J := 0 to LTierCount - 1 do
+              if LTierScores[J] = LDonorScore[I] then begin K := J; Break; end;
+            if K < 0 then
+            begin
+              LTierScores[LTierCount] := LDonorScore[I];
+              Inc(LTierCount);
+            end;
+          end;
+        for I := 0 to LTierCount - 2 do
+          for J := I + 1 to LTierCount - 1 do
+            if LTierScores[J] > LTierScores[I] then
+            begin
+              LTmpScore := LTierScores[I];
+              LTierScores[I] := LTierScores[J];
+              LTierScores[J] := LTmpScore;
+            end;
+        for T := 0 to LTierCount - 1 do
+        begin
+          LTierNames := nil;
+          LTierBreaks := nil;
+          for I := 0 to AMotif.ExampleCount - 1 do
+            if CanLink[I] and (Counts[I] > 0) and (LDonorScore[I] = LTierScores[T]) then
+            begin
+              K := Length(LTierNames);
+              SetLength(LTierNames, K + 1);
+              SetLength(LTierBreaks, K + 1);
+              LTierNames[K] := Names[I];
+              LTierBreaks[K] := 'break' + IntToStr(I);
+            end;
+          if Length(LTierNames) > 0 then
+          begin
+            G.SetAllowedValues(0, 0, 0, LTierNames);
+            G.SetAllowedValues(1, 0, 0, LTierBreaks);
+            if G.TrySolve(DefaultGraphSolveOptions, R) then
+            begin
+              LSolved := True;
+              Break;
+            end;
+          end;
+        end;
+      end;
+      if not LSolved then
+      begin
+        G.SetAllowedValues(0, 0, 0, LLinkedNames);
+        G.SetAllowedValues(1, 0, 0, LLinkedBreaks);
+        LSolved := G.TrySolve(DefaultGraphSolveOptions, R);
+      end;
+    end
+    else if (AForbiddenExamplesMask <> 0) and (Length(LNonForbNames) > 0) then
+    begin
+      G.SetAllowedValues(0, 0, 0, LNonForbNames);
+      G.SetAllowedValues(1, 0, 0, LNonForbOpts);
+      LSolved := G.TrySolve(DefaultGraphSolveOptions, R);
+    end
+    else if (AForbiddenExamplesMask <> 0) then
+    begin
+      G.SetAllowedValues(0, 0, 0, Names);
+      G.SetAllowedValues(1, 0, 0, ['through']);
+      LSolved := G.TrySolve(DefaultGraphSolveOptions, R);
+    end
+    else
+    begin
+      G.SetAllowedValues(0, 0, 0, Names);
+      G.SetAllowedValues(1, 0, 0, Options);
+      LSolved := G.TrySolve(DefaultGraphSolveOptions, R);
+    end;
+    if not LSolved then
     begin
       if R.Status = gssBacktrackLimit then
         raise EAudio.Create('Motif reply reached its backtrack limit');
@@ -1639,12 +1926,23 @@ begin
   Result.LinkOffered := CanLink[LSource];
   if not Result.LinkOffered then
   begin
+    if AReplyIntent = mriRequireLinked then
+      raise EAudio.Create('Required motif reply donor does not support a linked answer');
     if AMode = rmExplore then SolveReplyApproaches(AMotif, ASeed, Result);
     Exit;
   end;
   Result.Link := Plan.HeadExample.ReplyLink;
-  Result.Linked := ChooseReplyReading(Result.Link.Span, Result.Link.Similarity1000,
-    1000, 'local', 'linked', ASeed);
+  case AReplyIntent of
+    mriPreferLinked,
+    mriRequireLinked:
+      Result.Linked := True;
+    mriForbidLinked,
+    mriMuteBridge:
+      Result.Linked := False;
+  else
+    Result.Linked := ChooseReplyReading(Result.Link.Span, Result.Link.Similarity1000,
+      1000, 'local', 'linked', ASeed);
+  end;
   if not Result.Linked then Exit;
   { One decision across both answers. Preserve every onset. Only the
     low drum voices are candidates for following low-band dynamics. }
@@ -1671,10 +1969,260 @@ begin
     end;
 end;
 
+procedure SolveLinkedReplySecondTail(const AMotif: TLearnedMotifItem;
+  const ABank: TLearnedMotifBank; var AReply: TMotifReply; const ASeed: Cardinal);
+type
+  TTailCandidate = record
+    Token, Kind: String;
+    PitchDelta, AccentPct, GatePct, Weight: Integer;
+  end;
+var
+  LFirstTail, LSecondTail, LP1, LP2, LDelta, LPct, LGate, E, M, LCandCount, K, LChosenIdx: Integer;
+  LCands: array[0..7] of TTailCandidate;
+  LEx: TMotifExample;
+  LT1, LT2: TLeadTouches;
+  LHold1, LHold2: Boolean;
+  G: TGraph;
+  R: TGraphSolveReport;
+  LToks: TGraphValues;
+  LVal: String;
+
+  function HasCandidate(const AKind: String; const ADelta, AAccent, AGate: Integer): Boolean;
+  var
+    J: Integer;
+  begin
+    Result := False;
+    for J := 0 to LCandCount - 1 do
+      if (LCands[J].Kind = AKind) and (LCands[J].PitchDelta = ADelta) and
+         (LCands[J].AccentPct = AAccent) and (LCands[J].GatePct = AGate) then
+        Exit(True);
+  end;
+
+  procedure AddCandidate(const AKind: String; const ADelta, AAccent, AGate, AWeight: Integer);
+  begin
+    if (LCandCount > High(LCands)) or (AWeight <= 0) then Exit;
+    if HasCandidate(AKind, ADelta, AAccent, AGate) then Exit;
+    LCands[LCandCount].Token := AKind + '_' + IntToStr(LCandCount);
+    LCands[LCandCount].Kind := AKind;
+    LCands[LCandCount].PitchDelta := ADelta;
+    LCands[LCandCount].AccentPct := AAccent;
+    LCands[LCandCount].GatePct := AGate;
+    LCands[LCandCount].Weight := AWeight;
+    Inc(LCandCount);
+  end;
+
+  function FoldCadenceDelta(const ADiff: Integer): Integer;
+  begin
+    Result := ADiff;
+    while Result > 7 do Dec(Result, 12);
+    while Result < -7 do Inc(Result, 12);
+  end;
+
+  function LastTouchAccent(const AT: TLeadTouches): Integer;
+  var
+    J: Integer;
+  begin
+    Result := 0;
+    for J := High(AT) downto 0 do
+      if AT[J].AccentPercent > 0 then Exit(AT[J].AccentPercent);
+  end;
+
+begin
+  AReply.SecondTailVaried := False;
+  AReply.SecondTailKind := '';
+  AReply.SecondTailPitchDelta := 0;
+  AReply.SecondTailAccentPercent := 0;
+  AReply.SecondTailGatePercent := 0;
+  if (not AReply.Linked) or (AReply.Link.Span < 2) then Exit;
+  if (AReply.SourceIndex < 0) or (AReply.SourceIndex >= AMotif.ExampleCount) then Exit;
+
+  LFirstTail := AReply.Link.First + AReply.Link.Span - 1;
+  LSecondTail := AReply.Link.Second + AReply.Link.Span - 1;
+  if (LFirstTail < 0) or (LFirstTail > 15) or (LSecondTail < 0) or (LSecondTail > 15) then Exit;
+  if not (LSecondTail in AReply.BreakSteps) or not (LSecondTail in AReply.Contour.Known) then Exit;
+
+  LCandCount := 0;
+  LEx := AMotif.Examples[AReply.SourceIndex];
+
+  { 1. Measured interval contrast from the source example's own second reply,
+       paired voice alternatives, destination sub-step motion, or sibling examples. }
+  if (LFirstTail in LEx.Lead.Known) and (LSecondTail in LEx.Lead.Known) and
+     (LEx.Lead.Pitch[LFirstTail] > 0) and (LEx.Lead.Pitch[LSecondTail] > 0) then
+  begin
+    LDelta := FoldCadenceDelta(Integer(LEx.Lead.Pitch[LSecondTail]) - Integer(LEx.Lead.Pitch[LFirstTail]));
+    if (LDelta <> 0) and (Abs(LDelta) <= 7) then
+      AddCandidate('interval', LDelta, 0, 0, 4);
+  end;
+
+  with AReply.Contour.Pairs[LFirstTail][0] do
+    if (Upper > 0) and (Lower > 0) and (Upper <> Lower) then
+    begin
+      if (ResolveTo > 0) and (ResolveTo = Upper) then
+        LDelta := FoldCadenceDelta(Integer(Lower) - Integer(Upper))
+      else
+        LDelta := FoldCadenceDelta(Integer(Upper) - Integer(Lower));
+      if (LDelta <> 0) and (Abs(LDelta) <= 7) then
+        AddCandidate('interval', LDelta, 0, 0, 3);
+    end;
+
+  if (AMotif.SubCount[LSecondTail] >= 2) and
+     (AMotif.SubDelta1[LSecondTail] <> AMotif.SubDelta1[LFirstTail]) and
+     (AMotif.SubDelta1[LSecondTail] <> 0) and (Abs(AMotif.SubDelta1[LSecondTail]) <= 7) then
+    AddCandidate('interval', AMotif.SubDelta1[LSecondTail], 0, 0, 3);
+
+  for E := 0 to AMotif.ExampleCount - 1 do
+  begin
+    if E = AReply.SourceIndex then Continue;
+    if (LFirstTail in AMotif.Examples[E].Lead.Known) and
+       (LSecondTail in AMotif.Examples[E].Lead.Known) and
+       (AMotif.Examples[E].Lead.Pitch[LFirstTail] > 0) and
+       (AMotif.Examples[E].Lead.Pitch[LSecondTail] > 0) then
+    begin
+      LDelta := FoldCadenceDelta(Integer(AMotif.Examples[E].Lead.Pitch[LSecondTail]) -
+        Integer(AMotif.Examples[E].Lead.Pitch[LFirstTail]));
+      if (LDelta <> 0) and (Abs(LDelta) <= 7) then
+        AddCandidate('interval', LDelta, 0, 0, 2);
+    end;
+  end;
+
+  for M := 0 to High(ABank.Motifs) do
+    for E := 0 to ABank.Motifs[M].ExampleCount - 1 do
+      if (LFirstTail in ABank.Motifs[M].Examples[E].Lead.Known) and
+         (LSecondTail in ABank.Motifs[M].Examples[E].Lead.Known) and
+         (ABank.Motifs[M].Examples[E].Lead.Pitch[LFirstTail] > 0) and
+         (ABank.Motifs[M].Examples[E].Lead.Pitch[LSecondTail] > 0) then
+      begin
+        LDelta := FoldCadenceDelta(Integer(ABank.Motifs[M].Examples[E].Lead.Pitch[LSecondTail]) -
+          Integer(ABank.Motifs[M].Examples[E].Lead.Pitch[LFirstTail]));
+        if (LDelta <> 0) and (Abs(LDelta) <= 7) then
+          AddCandidate('interval', LDelta, 0, 0, 2);
+      end;
+
+  { 2. Measured accent contrast between destination tail and source tail }
+  if (AMotif.Accent[LFirstTail] > 0) and (AMotif.Accent[LSecondTail] > 0) and
+     (Abs(AMotif.Accent[LSecondTail] - AMotif.Accent[LFirstTail]) >= 6) then
+  begin
+    LPct := Max(68, Min(124, Round(100.0 * AMotif.Accent[LSecondTail] / AMotif.Accent[LFirstTail])));
+    if Abs(LPct - 100) >= 8 then
+      AddCandidate('accent', 0, LPct, 0, 3);
+  end;
+  LT1 := ExampleTouches(AMotif, LEx, LFirstTail);
+  LT2 := ExampleTouches(AMotif, LEx, LSecondTail);
+  LP1 := LastTouchAccent(LT1);
+  LP2 := LastTouchAccent(LT2);
+  if (LP1 > 0) and (LP2 > 0) and (Abs(LP2 - LP1) >= 10) then
+  begin
+    LPct := Max(68, Min(124, Round(100.0 * LP2 / LP1)));
+    if Abs(LPct - 100) >= 8 then
+      AddCandidate('accent', 0, LPct, 0, 3);
+  end;
+
+  { 3. Measured length/articulation contrast between destination tail and source tail }
+  LHold1 := (LFirstTail < 15) and (AMotif.Action[LFirstTail + 1] = lmsHold);
+  LHold2 := (LSecondTail < 15) and (AMotif.Action[LSecondTail + 1] = lmsHold);
+  if LHold1 <> LHold2 then
+  begin
+    if LHold2 then LGate := 100 else LGate := 62;
+    AddCandidate('length', 0, 0, LGate, 3);
+  end
+  else if (AMotif.SubCount[LSecondTail] <> AMotif.SubCount[LFirstTail]) or
+          ((AMotif.ExprFlags[LSecondTail] and CLgfStaccato) <> (AMotif.ExprFlags[LFirstTail] and CLgfStaccato)) then
+  begin
+    if ((AMotif.ExprFlags[LSecondTail] and CLgfStaccato) <> 0) or
+       (AMotif.SubCount[LSecondTail] > AMotif.SubCount[LFirstTail]) then
+      LGate := 64
+    else
+      LGate := 100;
+    AddCandidate('length', 0, 0, LGate, 2);
+  end;
+
+  if LCandCount = 0 then Exit;
+
+  { Solve the second-reply tail variation with a 1-cell WFC graph over the
+    strictly learned alternatives. }
+  G := TGraph.Create;
+  try
+    G.Seed := Max(1, Integer((ASeed xor $5441494C) and $7fffffff));
+    G.Reshape(1, 1, 1);
+    G.SetWrapAxes(False, False, False);
+    SetLength(LToks, LCandCount);
+    for K := 0 to LCandCount - 1 do
+    begin
+      LToks[K] := LCands[K].Token;
+      G.AddValue(LCands[K].Token, LCands[K].Weight);
+    end;
+    G.SetAllowedValues(0, 0, 0, LToks);
+    if not G.TrySolve(DefaultGraphSolveOptions, R) then Exit;
+    LVal := G.Entry[0, 0, 0].Value;
+  finally
+    G.Free;
+  end;
+
+  LChosenIdx := -1;
+  for K := 0 to LCandCount - 1 do
+    if LCands[K].Token = LVal then
+    begin
+      LChosenIdx := K;
+      Break;
+    end;
+  if LChosenIdx < 0 then Exit;
+
+  AReply.SecondTailVaried := True;
+  AReply.SecondTailKind := LCands[LChosenIdx].Kind;
+  AReply.SecondTailPitchDelta := LCands[LChosenIdx].PitchDelta;
+  AReply.SecondTailAccentPercent := LCands[LChosenIdx].AccentPct;
+  AReply.SecondTailGatePercent := LCands[LChosenIdx].GatePct;
+
+  if AReply.SecondTailKind = 'interval' then
+  begin
+    if LSecondTail in AReply.PairSteps then
+    begin
+      { Vary the final sounded pitch of the paired tail step while keeping
+        Reply #1 and Reply #2's head completely intact. }
+      if AReply.Contour.Pairs[LSecondTail][1].Lower > 0 then
+      begin
+        LP2 := Max(40, Min(88, Integer(AReply.Contour.Pairs[LSecondTail][1].Lower) + AReply.SecondTailPitchDelta));
+        if LP2 = AReply.Contour.Pairs[LSecondTail][1].Lower then
+          LP2 := Max(40, Min(88, Integer(AReply.Contour.Pairs[LSecondTail][1].Lower) - Sign(AReply.SecondTailPitchDelta)));
+        AReply.Contour.Pairs[LSecondTail][1].Lower := LP2;
+      end
+      else if AReply.Contour.Pairs[LSecondTail][0].ResolveTo > 0 then
+      begin
+        LP2 := Max(40, Min(88, Integer(AReply.Contour.Pairs[LSecondTail][0].ResolveTo) + AReply.SecondTailPitchDelta));
+        if LP2 = AReply.Contour.Pairs[LSecondTail][0].ResolveTo then
+          LP2 := Max(40, Min(88, Integer(AReply.Contour.Pairs[LSecondTail][0].ResolveTo) - Sign(AReply.SecondTailPitchDelta)));
+        AReply.Contour.Pairs[LSecondTail][0].ResolveTo := LP2;
+      end
+      else if (AReply.Contour.Pairs[LSecondTail][0].Lower > 0) and
+              (AReply.Contour.Pairs[LSecondTail][0].Upper > AReply.Contour.Pairs[LSecondTail][0].Lower) then
+      begin
+        { Simultaneous paired dyad tail: vary the upper harmony voice while
+          preserving the primary bass/anchor pitch of the linked reply. }
+        LP1 := AReply.Contour.Pairs[LSecondTail][0].Lower;
+        LP2 := Max(LP1 + 1, Min(LP1 + 12, Integer(AReply.Contour.Pairs[LSecondTail][0].Upper) + AReply.SecondTailPitchDelta));
+        if LP2 = AReply.Contour.Pairs[LSecondTail][0].Upper then
+          LP2 := Max(LP1 + 1, Min(LP1 + 12, Integer(AReply.Contour.Pairs[LSecondTail][0].Upper) - Sign(AReply.SecondTailPitchDelta)));
+        AReply.Contour.Pairs[LSecondTail][0].Upper := LP2;
+      end
+      else
+      begin
+        LP2 := Max(40, Min(88, Integer(AReply.Contour.Pitch[LSecondTail]) + AReply.SecondTailPitchDelta));
+        AReply.Contour.Pitch[LSecondTail] := LP2;
+      end;
+    end
+    else if AMotif.SubCount[LFirstTail] <= 1 then
+    begin
+      LP2 := Max(40, Min(88, Integer(AReply.Contour.Pitch[LSecondTail]) + AReply.SecondTailPitchDelta));
+      AReply.Contour.Pitch[LSecondTail] := LP2;
+    end;
+    { Sub-beat (SubCount >= 2, non-paired) final note delta is applied in ApplyMotifReply. }
+  end;
+end;
+
 procedure ApplyMotifReply(const AMotif: TLearnedMotifItem; const AReply: TMotifReply;
   out APlan: THookPlan);
 var
-  I, J: Integer;
+  I, J, K, LLastTouch: Integer;
 begin
   APlan := Default(THookPlan);
   APlan.Motif := AMotif;
@@ -1704,6 +2252,39 @@ begin
       else
         APlan.Motif.Touches[I] := AMotif.Touches[J];
       if I in AReply.PairSteps then ApplyPairTiming(APlan, I);
+      if AReply.Linked and AReply.SecondTailVaried and
+         (I = AReply.Link.Second + AReply.Link.Span - 1) then
+      begin
+        if (AReply.SecondTailKind = 'interval') and (not (I in AReply.PairSteps)) then
+        begin
+          if APlan.Motif.SubCount[I] >= 3 then
+            APlan.Motif.SubDelta2[I] := Max(-12, Min(12, APlan.Motif.SubDelta2[I] + AReply.SecondTailPitchDelta))
+          else if APlan.Motif.SubCount[I] = 2 then
+            APlan.Motif.SubDelta1[I] := Max(-12, Min(12, APlan.Motif.SubDelta1[I] + AReply.SecondTailPitchDelta));
+        end
+        else if (AReply.SecondTailKind = 'accent') and (AReply.SecondTailAccentPercent > 0) then
+        begin
+          APlan.Motif.Accent[I] := Max(40, Min(124,
+            (APlan.Motif.Accent[I] * AReply.SecondTailAccentPercent + 50) div 100));
+          LLastTouch := -1;
+          for K := High(APlan.Motif.Touches[I]) downto 0 do
+            if APlan.Motif.Touches[I][K].AccentPercent > 0 then
+            begin
+              LLastTouch := K;
+              Break;
+            end;
+          if LLastTouch >= 0 then
+            APlan.Motif.Touches[I][LLastTouch].AccentPercent := Max(45, Min(135,
+              (APlan.Motif.Touches[I][LLastTouch].AccentPercent * AReply.SecondTailAccentPercent + 50) div 100));
+        end
+        else if (AReply.SecondTailKind = 'length') and (AReply.SecondTailGatePercent > 0) then
+        begin
+          if AReply.SecondTailGatePercent <= 75 then
+            APlan.Motif.ExprFlags[I] := (APlan.Motif.ExprFlags[I] and not CLgfLegato) or CLgfStaccato
+          else
+            APlan.Motif.ExprFlags[I] := (APlan.Motif.ExprFlags[I] and not CLgfStaccato) or CLgfLegato;
+        end;
+      end;
     end;
 end;
 
@@ -2615,6 +3196,134 @@ begin
 
   AVarStep := LLastStep;
   Result := True;
+end;
+
+function TryComposeOriginalHookVariation(const AMotif: TLearnedMotifItem;
+  const ASeed: Cardinal; out AContourShift: Integer;
+  out AEndingDelta: Integer; out AVarStep: Integer;
+  out AOrigin: String): Boolean;
+const
+  CCandShifts: array[0..5] of Integer = (2, -2, 3, -3, 0, 0);
+  CCandEnds:   array[0..5] of Integer = (-2, 2, -3, 3, 2, -3);
+var
+  LSteps, LSrcPitches, LGenPitches: array of Integer;
+  LCount, I, C, LCandIdx, LStep, LMinStep, LMaxStep, LSpan, LLastStep: Integer;
+  LShift, LEnd, LBestShift, LBestEnd, LShiftIdx: Integer;
+  LSrcTrace, LGenTrace: THookPhraseTrace;
+  LComp: THookPairComparison;
+  LBestScore: Double;
+  LFoundShared, LFoundNonCopy: Boolean;
+  LHash: Cardinal;
+begin
+  Result := False;
+  AContourShift := 0;
+  AEndingDelta := 0;
+  AVarStep := -1;
+  AOrigin := 'limited_vocabulary';
+
+  LCount := 0;
+  LMinStep := 127;
+  LMaxStep := -127;
+  for I := 0 to 15 do
+    if AMotif.Action[I] = lmsAttack then
+    begin
+      Inc(LCount);
+      if AMotif.RelSemitone[I] < LMinStep then LMinStep := AMotif.RelSemitone[I];
+      if AMotif.RelSemitone[I] > LMaxStep then LMaxStep := AMotif.RelSemitone[I];
+    end;
+  if LCount < 2 then Exit;
+
+  SetLength(LSteps, LCount);
+  SetLength(LSrcPitches, LCount);
+  SetLength(LGenPitches, LCount);
+  C := 0;
+  for I := 0 to 15 do
+    if AMotif.Action[I] = lmsAttack then
+    begin
+      LSteps[C] := I;
+      LSrcPitches[C] := 60 + AMotif.RelSemitone[I];
+      Inc(C);
+    end;
+  LLastStep := LSteps[LCount - 1];
+  LSpan := Max(2, Min(5, LMaxStep - LMinStep));
+  LSrcTrace := BuildHookPhraseTrace(0, 0, 1, 16, LSteps, LSrcPitches, 'source_motif');
+
+  { Deterministic seed rotation across candidate contour/ending inflections so
+    different seeds explore distinct legal hooks while preserving the source's
+    rhythmic grid and idiom. }
+  LHash := (ASeed xor Cardinal($517CC1B7)) and $7FFFFFFF;
+  LShiftIdx := Integer(LHash mod 6);
+  LBestScore := -1.0;
+  LBestShift := 0;
+  LBestEnd := 0;
+  LFoundShared := False;
+  LFoundNonCopy := False;
+
+  for C := 0 to 5 do
+  begin
+    LCandIdx := (LShiftIdx + C) mod 6;
+    LShift := CCandShifts[LCandIdx];
+    LEnd := CCandEnds[LCandIdx];
+    { Keep contour shifts bounded by the motif's own measured interval span }
+    if LShift > LSpan then LShift := LSpan
+    else if LShift < -LSpan then LShift := -LSpan;
+    if LEnd > LSpan then LEnd := LSpan
+    else if LEnd < -LSpan then LEnd := -LSpan;
+    { When all attacks sit before step 8, a step>=8 contour shift would have no
+      effect; apply the ending inflection directly instead. }
+    if (LSteps[LCount - 1] < 8) then LShift := 0;
+
+    for I := 0 to LCount - 1 do
+    begin
+      LStep := LSteps[I];
+      LGenPitches[I] := LSrcPitches[I];
+      if (LStep >= 8) and (LShift <> 0) then
+        Inc(LGenPitches[I], LShift);
+      if (LStep = LLastStep) and (LEnd <> 0) then
+        Inc(LGenPitches[I], LEnd);
+    end;
+    LGenTrace := BuildHookPhraseTrace(0, 0, 1, 16, LSteps, LGenPitches, 'performed_lead');
+    LComp := CompareHookPhrases(LSrcTrace, LGenTrace, 0, 0);
+
+    if (not LComp.IsExactCopy) and (LComp.Kind = hckSharedMotion) then
+    begin
+      if (not LFoundShared) or (LComp.KinshipScore01 > LBestScore + 0.02) then
+      begin
+        LFoundShared := True;
+        LFoundNonCopy := True;
+        LBestScore := LComp.KinshipScore01;
+        LBestShift := LShift;
+        LBestEnd := LEnd;
+      end;
+    end
+    else if (not LFoundShared) and (not LComp.IsExactCopy) then
+    begin
+      if (not LFoundNonCopy) or (LComp.KinshipScore01 > LBestScore) then
+      begin
+        LFoundNonCopy := True;
+        LBestScore := LComp.KinshipScore01;
+        LBestShift := LShift;
+        LBestEnd := LEnd;
+      end;
+    end;
+  end;
+
+  if LFoundNonCopy then
+  begin
+    AContourShift := LBestShift;
+    AEndingDelta := LBestEnd;
+    AVarStep := LLastStep;
+    AOrigin := 'composed_from_style';
+    Result := True;
+  end
+  else
+  begin
+    { Motif has too few distinct intervals (e.g., 2-note figure where any turn
+      still classifies as an exact/unrelated edge); fall back honestly to
+      TryBuildMotifVariationStep while keeping origin honest as limited_vocabulary. }
+    if TryBuildMotifVariationStep(AMotif, ASeed, 0, AContourShift, AEndingDelta, AVarStep) then
+      Result := True;
+  end;
 end;
 
 end.

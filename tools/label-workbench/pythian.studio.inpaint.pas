@@ -142,6 +142,9 @@ type
       FWfcLastSyncedStep: Integer;
       FWfcLastSyncMs: Double;
       FWfcLastEval: TJSObject;
+      FWfcEvalDraftRev: Integer;
+      FWfcEvalScript: String;
+      FWfcSelectedBridgeIdx: Integer;
       FWfcSubmissions: array of TWfcSubmissionRec;
       FStemsLoadedCount: Integer;
 
@@ -236,14 +239,24 @@ type
     procedure LoadWfcGraphSnapshot(const ABar, AStep: Integer; const ARole: String;
       const APassId: String = ''); async;
     procedure RenderWfcGraphInspector;
+    procedure RenderWfcBridgesPanel;
+    procedure SelectWfcBridge(const AIdx: Integer);
+    procedure AuditionBridgeWindow(const AStartSec, AEndSec: Double);
+    procedure InsertBridgeDirective(const ALine: String; const AAutoEvaluate: Boolean = True);
+    procedure KeepBridgeDiscovery(const ABr: TJSObject); async;
     procedure InsertWfcTemplate(const AKind: String);
-    procedure RenderWfcEvaluation(const AEvalObj: TJSObject; const AStatusPrefix: String = '');
+    procedure RenderWfcEvaluation(const AEvalObj: TJSObject; const AStatusPrefix: String = '';
+      const ADraftRev: Integer = -1; const ADraftScript: String = '');
+    procedure ClearWfcEvaluationUI;
+    function IsCurrentWfcDraft(const AJobId, APlanSha, ASubmitScript: String; const ASubmitRev: Integer): Boolean;
     procedure RelaxLastHardLockAndRecheck;
     procedure EvaluateWfcDirections; async;
     procedure ApplyWfcDirections; async;
     function WfcDraftKeyFor(const AJobId, APlanSha: String): String;
     function WfcDraftKey: String;
-    function ReadWfcDraftFor(const AJobId, APlanSha: String; out AScript: String; out ARev: Integer): Boolean;
+    function ReadWfcDraftFor(const AJobId, APlanSha: String; out AScript: String; out ARev: Integer): Boolean; overload;
+    function ReadWfcDraftFor(const AJobId, APlanSha: String; out AScript: String; out ARev: Integer; out ACleared: Boolean): Boolean; overload;
+    function MaxWfcSubmittedRevFor(const AParentJobId, APlanSha: String): Integer;
     procedure SaveWfcDraftFor(const AJobId, APlanSha, AScript: String; const AForceRev: Integer = -1);
     procedure SaveWfcDraft;
     procedure RestoreWfcDraft;
@@ -3611,7 +3624,7 @@ var
   LRec: TWfcSubmissionRec;
   LStoredScript: String;
   LStoredRev: Integer;
-  LHasNewerDraft, LViewingParent: Boolean;
+  LHasNewerDraft, LViewingParent, LStoredCleared, LWasCleared: Boolean;
 begin
   if TakeWfcSubmission(AJobId, LRec) then
   begin
@@ -3619,16 +3632,26 @@ begin
     if (not AReady) and (LRec.ScriptText <> '') then
     begin
       LHasNewerDraft := False;
-      if ReadWfcDraftFor(LRec.ParentJobId, LRec.PlanSha, LStoredScript, LStoredRev) then
+      LWasCleared := False;
+      if ReadWfcDraftFor(LRec.ParentJobId, LRec.PlanSha, LStoredScript, LStoredRev, LStoredCleared) then
       begin
-        if (LStoredRev > LRec.DraftRevAtSubmit) or
-           ((Trim(LStoredScript) <> '') and (Trim(LStoredScript) <> Trim(LRec.ScriptText))) then
+        if LStoredCleared and (LStoredRev > LRec.DraftRevAtSubmit) then
+        begin
+          LHasNewerDraft := True;
+          LWasCleared := True;
+        end
+        else if (not LStoredCleared) and
+                ((LStoredRev > LRec.DraftRevAtSubmit) or
+                 ((Trim(LStoredScript) <> '') and (Trim(LStoredScript) <> Trim(LRec.ScriptText)))) then
           LHasNewerDraft := True;
       end;
       LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
       if LViewingParent and (LTa <> nil) and (Trim(LTa.value) <> '') and
          (Trim(LTa.value) <> Trim(LRec.ScriptText)) then
+      begin
         LHasNewerDraft := True;
+        LWasCleared := False;
+      end;
 
       if not LHasNewerDraft then
       begin
@@ -3640,8 +3663,14 @@ begin
             'WFC edit ' + AJobId + ' failed — your script draft was preserved so you can adjust and retry.';
       end
       else if LViewingParent and (El('wfc-edit-status') <> nil) then
-        El('wfc-edit-status').textContent :=
-          'WFC edit ' + AJobId + ' failed — kept your newer unsent draft edits.';
+      begin
+        if LWasCleared then
+          El('wfc-edit-status').textContent :=
+            'WFC edit ' + AJobId + ' failed — kept your cleared draft.'
+        else
+          El('wfc-edit-status').textContent :=
+            'WFC edit ' + AJobId + ' failed — kept your newer unsent draft edits.';
+      end;
     end;
   end;
   if (FPendingJobId = '') or (AJobId <> FPendingJobId) then Exit;
@@ -4086,6 +4115,404 @@ begin
       LPerfEl.textContent := LNotesText;
     end;
   end;
+  RenderWfcBridgesPanel;
+end;
+
+procedure TStudioInpaintWorkbench.AuditionBridgeWindow(const AStartSec, AEndSec: Double);
+var
+  LS, LE: Double;
+begin
+  LS := Max(0.0, AStartSec);
+  LE := Max(LS + 0.25, AEndSec);
+  FSelStartSec := LS;
+  FSelEndSec := LE;
+  RenderSelectionSummary;
+  RenderTracksCanvas;
+  StartPlaybackFrom(LS);
+  if Assigned(FOnToast) then
+    FOnToast('Auditioning ' + FmtSecMs(LS) + ' – ' + FmtSecMs(LE), False);
+end;
+
+procedure TStudioInpaintWorkbench.InsertBridgeDirective(const ALine: String;
+  const AAutoEvaluate: Boolean);
+var
+  LTa: TJSHTMLTextAreaElement;
+  LCur: String;
+begin
+  LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+  if LTa = nil then Exit;
+  LCur := Trim(LTa.value);
+  if (LCur <> '') and (Pos(ALine, LCur) = 0) then
+    LTa.value := LCur + #10 + ALine
+  else if LCur = '' then
+    LTa.value := ALine;
+  SaveWfcDraft;
+  if AAutoEvaluate then
+    EvaluateWfcDirections;
+end;
+
+procedure TStudioInpaintWorkbench.KeepBridgeDiscovery(const ABr: TJSObject);
+var
+  LPhrIdx: Integer;
+  LRelId, LSrcSpan, LDefaultName, LName, LErrTxt: String;
+  LBody, LKeepItem, LSavedObj: TJSObject;
+  LKeepArr: TJSArray;
+  LResp: TJSResponse;
+begin
+  if (FJobId = '') or (ABr = nil) or (not Assigned(FFetch)) then Exit;
+  LPhrIdx := Trunc(JNum(ABr, 'phrase_index', 0));
+  LRelId := JStr(ABr, 'relation_id', '');
+  LSrcSpan := JStr(ABr, 'source_span', '');
+  LDefaultName := 'Kept Discovery · Phrase ' + IntToStr(LPhrIdx + 1);
+  LName := Trim(window.prompt(
+    'Save this musical relationship discovery as a new child style (parents remain immutable; playback and ratings never modify styles):',
+    LDefaultName));
+  if LName = '' then Exit;
+
+  LKeepItem := TJSObject.new;
+  LKeepItem['kind'] := 'answer_return';
+  LKeepItem['relation_id'] := LRelId;
+  LKeepItem['role'] := 'lead';
+  LKeepItem['phrase_index'] := -1;
+  LKeepItem['weight'] := 6;
+  LKeepItem['locked'] := False;
+  LKeepItem['source_span'] := LSrcSpan;
+  LKeepItem['label'] := 'kept_discovery_p' + IntToStr(LPhrIdx);
+
+  LKeepArr := TJSArray.new;
+  LKeepArr.push(LKeepItem);
+
+  LBody := TJSObject.new;
+  LBody['format'] := 'pythian.studio.style.write.v1';
+  LBody['job_id'] := FJobId;
+  LBody['name'] := LName;
+  LBody['keep_relationships'] := LKeepArr;
+
+  try
+    LResp := await(TJSResponse, FFetch('/api/studio/style', 'POST', TJSJSON.stringify(LBody)));
+    if not LResp.ok then
+    begin
+      LErrTxt := Trim(String(await(JSValue, LResp.text)));
+      if Assigned(FOnToast) then
+        FOnToast('Keep Discovery failed: ' + LErrTxt, True);
+      Exit;
+    end;
+    LSavedObj := TJSObject(await(JSValue, LResp.json));
+    if Assigned(FOnToast) then
+      FOnToast('Saved child style "' + JStr(LSavedObj, 'name', LName) +
+        '" with kept discovery (parent styles unchanged).', False);
+  except
+    on E: Exception do
+      if Assigned(FOnToast) then FOnToast('Keep Discovery error: ' + E.Message, True);
+    else
+      if Assigned(FOnToast) then FOnToast('Keep Discovery error: network failure', True);
+  end;
+end;
+
+procedure TStudioInpaintWorkbench.SelectWfcBridge(const AIdx: Integer);
+begin
+  FWfcSelectedBridgeIdx := AIdx;
+  RenderWfcBridgesPanel;
+end;
+
+procedure TStudioInpaintWorkbench.RenderWfcBridgesPanel;
+var
+  LBridges, LContribs: TJSArray;
+  LSvgEl, LListEl, LDetEl, LBadgeEl: TJSHTMLElement;
+  LBr, LCntb: TJSObject;
+  LBtn: TJSHTMLButtonElement;
+  LNodeX, LNodeY: array[0..4] of Integer;
+  LNodeKey, LNodeLbl: array[0..4] of String;
+  LSvg, LKind, LOutcome, LStroke, LDash, LFromG, LToG, LRelId, LOrig, LHint, LSrcSpan, LHtml, LRecSrc, LStateBadge: String;
+  I, J, LX1, LY1, LX2, LY2, LMidX, LMidY, LPhrIdx, LSteps, LDelta, LRecGp, LPropGp: Integer;
+  LBrEnabled, LBrMuted: Boolean;
+  LCallS, LCallE, LAnsS, LAnsE: Double;
+  function FindNodeIdx(const AG: String): Integer;
+  var
+    K: Integer;
+    LG: String;
+  begin
+    LG := LowerCase(AG);
+    for K := 0 to 4 do
+      if LNodeKey[K] = LG then Exit(K);
+    Result := 0;
+  end;
+begin
+  LSvgEl := El('wfc-bridges-svg');
+  LListEl := El('wfc-bridges-list');
+  LDetEl := El('wfc-bridge-detail');
+  LBadgeEl := El('wfc-bridges-badge');
+  if (LSvgEl = nil) or (LListEl = nil) or (LDetEl = nil) then Exit;
+
+  LNodeKey[0] := 'phrase';      LNodeLbl[0] := 'Phrase';      LNodeX[0] := 110; LNodeY[0] := 44;
+  LNodeKey[1] := 'arrangement'; LNodeLbl[1] := 'Arrangement'; LNodeX[1] := 320; LNodeY[1] := 34;
+  LNodeKey[2] := 'harmony';     LNodeLbl[2] := 'Harmony';     LNodeX[2] := 530; LNodeY[2] := 44;
+  LNodeKey[3] := 'bass';        LNodeLbl[3] := 'Bass';        LNodeX[3] := 170; LNodeY[3] := 120;
+  LNodeKey[4] := 'percussion';  LNodeLbl[4] := 'Percussion';  LNodeX[4] := 470; LNodeY[4] := 120;
+
+  LBridges := nil;
+  if FWfcGraph <> nil then LBridges := JArr(FWfcGraph, 'bridges');
+  if (LBridges = nil) or (LBridges.Length = 0) then
+  begin
+    if LBadgeEl <> nil then LBadgeEl.textContent := '0 bridges';
+    LSvgEl.innerHTML := '<svg viewBox="0 0 640 156" role="img" aria-label="No active bridges">' +
+      '<text x="320" y="84" text-anchor="middle" fill="#94a3b8" font-size="13">No traced musical bridges recorded on this take yet.</text></svg>';
+    LListEl.innerHTML := '';
+    LDetEl.textContent := 'Generate a take with learned motifs or two-bar pockets to inspect live Phrase <-> Arrangement and Bass <-> Kit bridges.';
+    Exit;
+  end;
+
+  if (FWfcSelectedBridgeIdx < 0) or (FWfcSelectedBridgeIdx >= LBridges.Length) then
+    FWfcSelectedBridgeIdx := 0;
+  if LBadgeEl <> nil then
+    LBadgeEl.textContent := IntToStr(LBridges.Length) + IfThen(LBridges.Length = 1, ' bridge', ' bridges');
+
+  { Build interactive dark-neon SVG Purpose Graph + Visible Bridges diagram }
+  LSvg := '<svg viewBox="0 0 640 156" role="img" aria-label="Purpose Graphs and Visible Bridges">';
+  for I := 0 to LBridges.Length - 1 do
+  begin
+    LBr := TJSObject(LBridges[I]);
+    LFromG := JStr(LBr, 'from_graph', 'phrase');
+    LToG := JStr(LBr, 'to_graph', 'arrangement');
+    LOutcome := JStr(LBr, 'outcome', '');
+    LKind := JStr(LBr, 'kind', '');
+    LX1 := LNodeX[FindNodeIdx(LFromG)];
+    LY1 := LNodeY[FindNodeIdx(LFromG)];
+    LX2 := LNodeX[FindNodeIdx(LToG)];
+    LY2 := LNodeY[FindNodeIdx(LToG)];
+    LMidX := (LX1 + LX2) div 2;
+    LMidY := ((LY1 + LY2) div 2) - 18 + (I mod 3) * 14;
+    if LKind = 'bass_kit_pocket' then
+    begin
+      LStroke := '#34d399';
+      LDash := '';
+    end
+    else if LOutcome = 'played_linked' then
+    begin
+      LStroke := '#38bdf8';
+      LDash := '';
+    end
+    else if LOutcome = 'arrangement_conflict' then
+    begin
+      LStroke := '#fbbf24';
+      LDash := ' stroke-dasharray="6,4"';
+    end
+    else
+    begin
+      LStroke := '#64748b';
+      LDash := ' stroke-dasharray="4,4"';
+    end;
+    LSvg := LSvg + '<path class="bridge-edge" data-br-idx="' + IntToStr(I) + '" d="M ' +
+      IntToStr(LX1) + ' ' + IntToStr(LY1) + ' Q ' + IntToStr(LMidX) + ' ' + IntToStr(LMidY) +
+      ' ' + IntToStr(LX2) + ' ' + IntToStr(LY2) + '" fill="none" stroke="' + LStroke + '"' + LDash +
+      ' stroke-width="' + IfThen(I = FWfcSelectedBridgeIdx, '3.6', '2.2') +
+      '" opacity="' + IfThen(I = FWfcSelectedBridgeIdx, '1', '0.72') + '"/>';
+  end;
+  for I := 0 to 4 do
+  begin
+    LSvg := LSvg + '<g><rect x="' + IntToStr(LNodeX[I] - 54) + '" y="' + IntToStr(LNodeY[I] - 16) +
+      '" width="108" height="32" rx="10" fill="#0f172a" stroke="#334155" stroke-width="1.4"/>' +
+      '<text x="' + IntToStr(LNodeX[I]) + '" y="' + IntToStr(LNodeY[I] + 4) +
+      '" text-anchor="middle" fill="#e2e8f0" font-size="12" font-weight="600">' +
+      EscH(LNodeLbl[I]) + '</text></g>';
+  end;
+  LSvg := LSvg + '</svg>';
+  LSvgEl.innerHTML := LSvg;
+
+  { Attach click handlers to SVG edges via bridge pills below (and SVG paths) }
+  LListEl.innerHTML := '';
+  for I := 0 to LBridges.Length - 1 do
+  begin
+    LBr := TJSObject(LBridges[I]);
+    LKind := JStr(LBr, 'kind', '');
+    LOutcome := JStr(LBr, 'outcome', '');
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.setAttribute('data-br-idx', IntToStr(I));
+    LBtn.className := 'm5-bridge-pill' +
+      IfThen(I = FWfcSelectedBridgeIdx, ' active', '') +
+      IfThen(LOutcome = 'arrangement_conflict', ' is-conflict', '') +
+      IfThen(LKind = 'bass_kit_pocket', ' is-pocket', '');
+    LBtn.textContent := JStr(LBr, 'label', 'Bridge #' + IntToStr(I)) + ' · ' + LOutcome;
+    AddWfcClick(LBtn, procedure(AE: TJSEvent)
+    var
+      LIdxStr: String;
+    begin
+      LIdxStr := TJSElement(AE.currentTarget).getAttribute('data-br-idx');
+      SelectWfcBridge(StrToIntDef(LIdxStr, 0));
+    end);
+    LListEl.appendChild(LBtn);
+  end;
+
+  { Render selected Bridge detail + one-click Audition / Edit / Keep Discovery controls }
+  LBr := TJSObject(LBridges[FWfcSelectedBridgeIdx]);
+  LKind := JStr(LBr, 'kind', '');
+  LOutcome := JStr(LBr, 'outcome', '');
+  LRelId := JStr(LBr, 'relation_id', '');
+  LOrig := JStr(LBr, 'origin', 'measured_source');
+  LRecSrc := JStr(LBr, 'record_source', 'reconstructed_from_saved_plan');
+  LBrEnabled := JBool(LBr, 'enabled', True);
+  LBrMuted := JBool(LBr, 'bridge_muted', False);
+  LHint := JStr(LBr, 'earlier_decision', '');
+  LSrcSpan := JStr(LBr, 'source_span', '');
+  LPhrIdx := Trunc(JNum(LBr, 'phrase_index', 0));
+
+  LStateBadge := '';
+  if LBrMuted then
+    LStateBadge := ' · <span class="badge is-warning">Bridge Muted</span>'
+  else if not LBrEnabled then
+    LStateBadge := ' · <span class="badge is-warning">Bridge Disabled</span>';
+  if LRecSrc = 'inspection_proposal' then
+    LStateBadge := LStateBadge + ' · <span class="badge">Proposal (not recorded)</span>'
+  else if LRecSrc = 'recorded_runtime' then
+    LStateBadge := LStateBadge + ' · <span class="badge">Recorded Runtime</span>';
+
+  LHtml := '<div><strong>' + EscH(JStr(LBr, 'label', '')) + '</strong> · <span class="badge">' +
+    EscH(LOutcome) + '</span> · <span class="badge">' + EscH(LOrig) + '</span>' + LStateBadge + '</div>' +
+    '<div class="muted">' + EscH(JStr(LBr, 'from_graph', '') + '.' + JStr(LBr, 'from_port', '') +
+    ' <-> ' + JStr(LBr, 'to_graph', '') + '.' + JStr(LBr, 'to_port', '')) +
+    ' · Bars ' + IntToStr(Trunc(JNum(LBr, 'start_bar', 0)) + 1) + '–' +
+    IntToStr(Trunc(JNum(LBr, 'end_bar', 0)) + 1) +
+    IfThen(LSrcSpan <> '', ' · src ' + EscH(LSrcSpan), '') + '</div>';
+
+  if LKind = 'bass_kit_pocket' then
+  begin
+    LRecGp := Trunc(JNum(LBr, 'recorded_groove_index', -1));
+    LPropGp := Trunc(JNum(LBr, 'proposed_groove_index', Trunc(JNum(LBr, 'chosen_groove_index', -1))));
+    LHtml := LHtml + '<div>Pocket: <strong>' + EscH(JStr(LBr, 'chosen_bass_mode', '')) +
+      '</strong> · recorded groove <strong>' + IfThen(LRecGp >= 0, 'gp_' + IntToStr(LRecGp), 'unrecorded') +
+      '</strong>' +
+      IfThen((LPropGp >= 0) and (LPropGp <> LRecGp), ' · inspection proposal <strong>gp_' + IntToStr(LPropGp) + '</strong>', '') +
+      ' · shared accents: <strong>' + IntToStr(Trunc(JNum(LBr, 'shared_accent_steps', 0))) +
+      '</strong>' + IfThen(JBool(LBr, 'used_transition_support', False), ' · two-bar transition active', '') + '</div>';
+  end
+  else if JBool(LBr, 'second_tail_varied', False) then
+    LHtml := LHtml + '<div>Answer variation: <strong>' + EscH(JStr(LBr, 'second_tail_kind', '')) +
+      '</strong> (' + IntToStr(Trunc(JNum(LBr, 'second_tail_pitch_delta', 0))) + ' st) · kit vel ' +
+      IntToStr(Trunc(JNum(LBr, 'kit_velocity_pct', 100))) + '%</div>';
+
+  if LHint <> '' then
+    LHtml := LHtml + '<div class="is-warning">Earlier decision: ' + EscH(LHint) + '</div>';
+
+  LContribs := JArr(LBr, 'contributions');
+  if (LContribs <> nil) and (LContribs.Length > 0) then
+  begin
+    LHtml := LHtml + '<div class="m5-bridge-contribs">';
+    for J := 0 to LContribs.Length - 1 do
+    begin
+      LCntb := TJSObject(LContribs[J]);
+      LDelta := Trunc(JNum(LCntb, 'delta_milli', 0));
+      LHtml := LHtml + '<span class="m5-bridge-contrib-tag">' +
+        EscH(JStr(LCntb, 'behavior_id', '')) + ' ' +
+        IfThen(LDelta >= 0, '+', '') + IntToStr(LDelta) + 'm (' +
+        EscH(JStr(LCntb, 'origin', '')) + ')</span>';
+    end;
+    LHtml := LHtml + '</div>';
+  end;
+
+  LDetEl.innerHTML := LHtml;
+
+  { Append live interactive action buttons for the selected bridge }
+  LListEl := TJSHTMLElement(document.createElement('div'));
+  LListEl.className := 'm5-bridge-actions';
+  if LKind = 'call_answer' then
+  begin
+    LCallS := JNum(LBr, 'call_start_sec', 0.0);
+    LCallE := JNum(LBr, 'call_end_sec', 0.0);
+    LAnsS := JNum(LBr, 'answer_start_sec', 0.0);
+    LAnsE := JNum(LBr, 'answer_end_sec', 0.0);
+    if LCallE > LCallS then
+    begin
+      LBtn := TJSHTMLButtonElement(document.createElement('button'));
+      LBtn.setAttribute('type', 'button');
+      LBtn.className := 'mini-btn';
+      LBtn.textContent := 'Audition Call (' + FmtSecMs(LCallS) + ')';
+      AddWfcClick(LBtn, procedure(AE: TJSEvent) begin AuditionBridgeWindow(LCallS, LCallE); end);
+      LListEl.appendChild(LBtn);
+    end;
+    if LAnsE > LAnsS then
+    begin
+      LBtn := TJSHTMLButtonElement(document.createElement('button'));
+      LBtn.setAttribute('type', 'button');
+      LBtn.className := 'mini-btn';
+      LBtn.textContent := 'Audition Answer (' + FmtSecMs(LAnsS) + ')';
+      AddWfcClick(LBtn, procedure(AE: TJSEvent) begin AuditionBridgeWindow(LAnsS, LAnsE); end);
+      LListEl.appendChild(LBtn);
+    end;
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'mini-btn';
+    LBtn.textContent := 'Prefer Answer';
+    AddWfcClick(LBtn, procedure(AE: TJSEvent)
+    begin
+      InsertBridgeDirective('prefer lead phrase ' + IntToStr(LPhrIdx) +
+        ' relation "' + LRelId + '" answer weight 6 label "prefer_answer_p' + IntToStr(LPhrIdx) + '";');
+    end);
+    LListEl.appendChild(LBtn);
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'mini-btn';
+    LBtn.textContent := 'Require Answer';
+    AddWfcClick(LBtn, procedure(AE: TJSEvent)
+    begin
+      InsertBridgeDirective('require lead phrase ' + IntToStr(LPhrIdx) +
+        ' relation "' + LRelId + '" answer label "require_answer_p' + IntToStr(LPhrIdx) + '";');
+    end);
+    LListEl.appendChild(LBtn);
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'mini-btn';
+    LBtn.textContent := 'Rest Before Answer (1 step)';
+    AddWfcClick(LBtn, procedure(AE: TJSEvent)
+    begin
+      LSteps := 1;
+      InsertBridgeDirective('prefer harmony phrase ' + IntToStr(LPhrIdx) +
+        ' relation "' + LRelId + '" rest_before_answer steps ' + IntToStr(LSteps) +
+        ' weight 6 label "rest_before_answer_p' + IntToStr(LPhrIdx) + '";');
+    end);
+    LListEl.appendChild(LBtn);
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'mini-btn';
+    LBtn.textContent := 'Mute Bridge Preview';
+    AddWfcClick(LBtn, procedure(AE: TJSEvent)
+    begin
+      InsertBridgeDirective('mute lead phrase ' + IntToStr(LPhrIdx) +
+        ' relation "' + LRelId + '" answer label "mute_bridge_p' + IntToStr(LPhrIdx) + '";');
+    end);
+    LListEl.appendChild(LBtn);
+
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'mini-btn';
+    LBtn.title := 'Explicitly save this relationship discovery into a new child style (parents remain immutable; playback & rating never mutate styles)';
+    LBtn.textContent := 'Keep Discovery';
+    AddWfcClick(LBtn, procedure(AE: TJSEvent)
+    begin
+      KeepBridgeDiscovery(LBr);
+    end);
+    LListEl.appendChild(LBtn);
+  end
+  else
+  begin
+    LBtn := TJSHTMLButtonElement(document.createElement('button'));
+    LBtn.setAttribute('type', 'button');
+    LBtn.className := 'mini-btn';
+    LBtn.textContent := 'Prefer Active Bass at Bar ' + IntToStr(Trunc(JNum(LBr, 'start_bar', 0)) + 1);
+    AddWfcClick(LBtn, procedure(AE: TJSEvent)
+    var LB: Integer;
+    begin
+      LB := Trunc(JNum(LBr, 'start_bar', 0));
+      InsertBridgeDirective('prefer bass bars ' + IntToStr(LB) + '..' + IntToStr(LB) +
+        ' active weight 6 label "bass_pocket_b' + IntToStr(LB) + '";');
+    end);
+    LListEl.appendChild(LBtn);
+  end;
+  LDetEl.appendChild(LListEl);
 end;
 
 procedure TStudioInpaintWorkbench.InsertWfcTemplate(const AKind: String);
@@ -4131,7 +4558,39 @@ begin
   end;
 end;
 
-procedure TStudioInpaintWorkbench.RenderWfcEvaluation(const AEvalObj: TJSObject; const AStatusPrefix: String);
+procedure TStudioInpaintWorkbench.ClearWfcEvaluationUI;
+var
+  LSoftEl, LHardEl: TJSHTMLElement;
+begin
+  FWfcLastEval := nil;
+  FWfcEvalDraftRev := -1;
+  FWfcEvalScript := '';
+  LSoftEl := El('wfc-soft-banner');
+  LHardEl := El('wfc-conflict-box');
+  if LSoftEl <> nil then begin LSoftEl.innerHTML := ''; LSoftEl.setAttribute('hidden', 'hidden'); end;
+  if LHardEl <> nil then begin LHardEl.innerHTML := ''; LHardEl.setAttribute('hidden', 'hidden'); end;
+end;
+
+function TStudioInpaintWorkbench.IsCurrentWfcDraft(const AJobId, APlanSha,
+  ASubmitScript: String; const ASubmitRev: Integer): Boolean;
+var
+  LTa: TJSHTMLTextAreaElement;
+  LCurStored: String;
+  LCurRev: Integer;
+  LCurCleared: Boolean;
+begin
+  Result := False;
+  if (FJobId <> AJobId) or (JStr(FData, 'plan_sha256', '') <> APlanSha) then Exit;
+  LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
+  if (LTa = nil) or (Trim(LTa.value) <> Trim(ASubmitScript)) then Exit;
+  if ReadWfcDraftFor(AJobId, APlanSha, LCurStored, LCurRev, LCurCleared) then
+    Result := (not LCurCleared) and (LCurRev = ASubmitRev) and (Trim(LCurStored) = Trim(ASubmitScript))
+  else
+    Result := (FWfcDraftRev = ASubmitRev);
+end;
+
+procedure TStudioInpaintWorkbench.RenderWfcEvaluation(const AEvalObj: TJSObject; const AStatusPrefix: String;
+  const ADraftRev: Integer; const ADraftScript: String);
 var
   LSoftEl, LHardEl, LStatEl: TJSHTMLElement;
   LSofts, LHards, LRules: TJSArray;
@@ -4141,6 +4600,8 @@ var
   LRelaxBtn: TJSHTMLButtonElement;
 begin
   FWfcLastEval := AEvalObj;
+  FWfcEvalDraftRev := ADraftRev;
+  FWfcEvalScript := Trim(ADraftScript);
   LSoftEl := El('wfc-soft-banner');
   LHardEl := El('wfc-conflict-box');
   LStatEl := El('wfc-edit-status');
@@ -4209,6 +4670,13 @@ var
 begin
   LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
   if LTa = nil then Exit;
+  { Never relax a lock unless an active conflict evaluation exists AND matches the current draft! }
+  if (FWfcLastEval = nil) or (FWfcEvalDraftRev < 0) or
+     (not IsCurrentWfcDraft(FJobId, JStr(FData, 'plan_sha256', ''), FWfcEvalScript, FWfcEvalDraftRev)) then
+  begin
+    ClearWfcEvaluationUI;
+    Exit;
+  end;
   if not ParseWfcDirectionScript(LTa.value, LScript, LErr) then
   begin
     if El('wfc-edit-status') <> nil then El('wfc-edit-status').textContent := LErr;
@@ -4231,8 +4699,9 @@ var
   LTa: TJSHTMLTextAreaElement;
   LBody, LObj: TJSObject;
   LResp: TJSResponse;
-  LScriptTxt, LSubJobId, LSubPlanSha, LErrTxt: String;
-  LReqSeq: Integer;
+  LScriptTxt, LSubJobId, LSubPlanSha, LErrTxt, LCurStored: String;
+  LReqSeq, LSubmitRev: Integer;
+  LCurCleared: Boolean;
 begin
   if (FJobId = '') or (not Assigned(FFetch)) then Exit;
   LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
@@ -4247,6 +4716,8 @@ begin
   LSubPlanSha := JStr(FData, 'plan_sha256', '');
   Inc(FWfcEvalReqSeq);
   LReqSeq := FWfcEvalReqSeq;
+  if not ReadWfcDraftFor(LSubJobId, LSubPlanSha, LCurStored, LSubmitRev, LCurCleared) then
+    LSubmitRev := FWfcDraftRev;
   LBody := TJSObject.new;
   LBody['parent_job_id'] := LSubJobId;
   LBody['origin'] := 'operator';
@@ -4255,27 +4726,27 @@ begin
     LBody['seed'] := StrToIntDef(InpEl('inp-seed').value, 2027);
   try
     LResp := await(TJSResponse, FFetch('/api/studio/wfc-evaluate', 'POST', TJSJSON.stringify(LBody)));
-    if (LReqSeq <> FWfcEvalReqSeq) or (FJobId <> LSubJobId) or
-       (JStr(FData, 'plan_sha256', '') <> LSubPlanSha) then Exit;
+    if (LReqSeq <> FWfcEvalReqSeq) or (not IsCurrentWfcDraft(LSubJobId, LSubPlanSha, LScriptTxt, LSubmitRev)) then Exit;
     if not LResp.ok then
     begin
       LErrTxt := Trim(String(await(JSValue, LResp.text)));
-      if (LReqSeq <> FWfcEvalReqSeq) or (FJobId <> LSubJobId) or
-         (JStr(FData, 'plan_sha256', '') <> LSubPlanSha) then Exit;
+      if (LReqSeq <> FWfcEvalReqSeq) or (not IsCurrentWfcDraft(LSubJobId, LSubPlanSha, LScriptTxt, LSubmitRev)) then Exit;
       if El('wfc-edit-status') <> nil then
         El('wfc-edit-status').textContent := 'Syntax/validation error: ' + LErrTxt;
       Exit;
     end;
     LObj := TJSObject(await(JSValue, LResp.json));
-    if (LReqSeq <> FWfcEvalReqSeq) or (FJobId <> LSubJobId) or
-       (JStr(FData, 'plan_sha256', '') <> LSubPlanSha) then Exit;
-    RenderWfcEvaluation(LObj, 'Dry-run: ');
+    if (LReqSeq <> FWfcEvalReqSeq) or (not IsCurrentWfcDraft(LSubJobId, LSubPlanSha, LScriptTxt, LSubmitRev)) then Exit;
+    RenderWfcEvaluation(LObj, 'Dry-run: ', LSubmitRev, LScriptTxt);
   except
     on E: Exception do
-      if (LReqSeq = FWfcEvalReqSeq) and (FJobId = LSubJobId) and
-         (JStr(FData, 'plan_sha256', '') = LSubPlanSha) and
+      if (LReqSeq = FWfcEvalReqSeq) and IsCurrentWfcDraft(LSubJobId, LSubPlanSha, LScriptTxt, LSubmitRev) and
          (El('wfc-edit-status') <> nil) then
         El('wfc-edit-status').textContent := 'Evaluate error: ' + E.Message;
+    else
+      if (LReqSeq = FWfcEvalReqSeq) and IsCurrentWfcDraft(LSubJobId, LSubPlanSha, LScriptTxt, LSubmitRev) and
+         (El('wfc-edit-status') <> nil) then
+        El('wfc-edit-status').textContent := 'Evaluate error: network failure';
   end;
 end;
 
@@ -4286,7 +4757,7 @@ var
   LResp: TJSResponse;
   LScriptTxt, LRawTxt, LNewJobId, LSubJobId, LSubPlanSha, LCurStored: String;
   LReqSeq, LSubmitRev, LCurRev: Integer;
-  LStillOnTake: Boolean;
+  LStillOnTake, LMatchesDraft, LCurCleared: Boolean;
 begin
   if (FJobId = '') or (not Assigned(FFetch)) then Exit;
   LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
@@ -4316,42 +4787,43 @@ begin
   try
     LResp := await(TJSResponse, FFetch('/api/studio/wfc-edit', 'POST', TJSJSON.stringify(LBody)));
     LRawTxt := Trim(String(await(JSValue, LResp.text)));
-    LStillOnTake := (LReqSeq = FWfcApplyReqSeq) and (FJobId = LSubJobId) and
-      (JStr(FData, 'plan_sha256', '') = LSubPlanSha);
+    LStillOnTake := (FJobId = LSubJobId) and (JStr(FData, 'plan_sha256', '') = LSubPlanSha);
+    LMatchesDraft := (LReqSeq = FWfcApplyReqSeq) and
+      IsCurrentWfcDraft(LSubJobId, LSubPlanSha, LScriptTxt, LSubmitRev);
     if LResp.status = 422 then
     begin
-      if LStillOnTake then
+      if LMatchesDraft then
       begin
         try
           LObj := TJSObject(TJSJSON.parse(LRawTxt));
-          RenderWfcEvaluation(LObj, 'Rejected: ');
+          RenderWfcEvaluation(LObj, 'Rejected: ', LSubmitRev, LScriptTxt);
         except
           if El('wfc-edit-status') <> nil then El('wfc-edit-status').textContent := LRawTxt;
         end;
       end
       else if Assigned(FOnToast) then
-        FOnToast('WFC edit for ' + LSubJobId + ' was rejected (draft preserved).', True);
+        FOnToast('Earlier WFC edit for ' + LSubJobId + ' was rejected (current draft preserved).', True);
       Exit;
     end;
     if not LResp.ok then
     begin
-      if LStillOnTake and (El('wfc-edit-status') <> nil) then
+      if LMatchesDraft and (El('wfc-edit-status') <> nil) then
         El('wfc-edit-status').textContent := 'WFC edit failed (HTTP ' + IntToStr(LResp.status) + '): ' + LRawTxt
       else if Assigned(FOnToast) then
-        FOnToast('WFC edit failed for ' + LSubJobId + ' (HTTP ' + IntToStr(LResp.status) + ').', True);
+        FOnToast('Earlier WFC edit failed for ' + LSubJobId + ' (HTTP ' + IntToStr(LResp.status) + ').', True);
       Exit;
     end;
     LObj := TJSObject(TJSJSON.parse(LRawTxt));
-    if LStillOnTake and (JObj(LObj, 'evaluation') <> nil) then
-      RenderWfcEvaluation(JObj(LObj, 'evaluation'), 'Queued: ');
+    if LMatchesDraft and (JObj(LObj, 'evaluation') <> nil) then
+      RenderWfcEvaluation(JObj(LObj, 'evaluation'), 'Queued: ', LSubmitRev, LScriptTxt);
     LNewJobId := JStr(LObj, 'job_id', '');
     if LNewJobId <> '' then
     begin
       RecordWfcSubmission(LNewJobId, LSubJobId, LSubPlanSha, LScriptTxt, LSubmitRev);
-      { Clear stored draft ONLY if no newer draft revision was saved while awaiting! }
-      if ReadWfcDraftFor(LSubJobId, LSubPlanSha, LCurStored, LCurRev) then
+      { Clear stored draft ONLY if no newer draft revision or deliberate clear was saved while awaiting! }
+      if ReadWfcDraftFor(LSubJobId, LSubPlanSha, LCurStored, LCurRev, LCurCleared) then
       begin
-        if (LCurRev = LSubmitRev) and (Trim(LCurStored) = LScriptTxt) and
+        if (not LCurCleared) and (LCurRev = LSubmitRev) and (Trim(LCurStored) = LScriptTxt) and
            ((not LStillOnTake) or (Trim(LTa.value) = LScriptTxt)) then
           ClearWfcDraftFor(LSubJobId, LSubPlanSha);
       end;
@@ -4367,10 +4839,15 @@ begin
     end;
   except
     on E: Exception do
-      if (LReqSeq = FWfcApplyReqSeq) and (FJobId = LSubJobId) and
-         (JStr(FData, 'plan_sha256', '') = LSubPlanSha) and
+      if (LReqSeq = FWfcApplyReqSeq) and
+         IsCurrentWfcDraft(LSubJobId, LSubPlanSha, LScriptTxt, LSubmitRev) and
          (El('wfc-edit-status') <> nil) then
         El('wfc-edit-status').textContent := 'Apply error: ' + E.Message;
+    else
+      if (LReqSeq = FWfcApplyReqSeq) and
+         IsCurrentWfcDraft(LSubJobId, LSubPlanSha, LScriptTxt, LSubmitRev) and
+         (El('wfc-edit-status') <> nil) then
+        El('wfc-edit-status').textContent := 'Apply error: network failure';
   end;
 end;
 
@@ -4389,7 +4866,7 @@ begin
 end;
 
 function TStudioInpaintWorkbench.ReadWfcDraftFor(const AJobId, APlanSha: String;
-  out AScript: String; out ARev: Integer): Boolean;
+  out AScript: String; out ARev: Integer; out ACleared: Boolean): Boolean;
 var
   LKey, LRaw: String;
   LVal: JSValue;
@@ -4398,6 +4875,7 @@ begin
   Result := False;
   AScript := '';
   ARev := 0;
+  ACleared := False;
   LKey := WfcDraftKeyFor(AJobId, APlanSha);
   if LKey = '' then Exit;
   try
@@ -4417,6 +4895,14 @@ begin
       begin
         AScript := String(LObj['script']);
         ARev := Trunc(JNum(LObj, 'rev', 0));
+        ACleared := False;
+        Result := True;
+      end
+      else if ValidWfcDraftTombstone(AJobId, APlanSha, LObj) then
+      begin
+        AScript := '';
+        ARev := Trunc(JNum(LObj, 'rev', 0));
+        ACleared := True;
         Result := True;
       end;
     end;
@@ -4424,39 +4910,93 @@ begin
   end;
 end;
 
+function TStudioInpaintWorkbench.ReadWfcDraftFor(const AJobId, APlanSha: String;
+  out AScript: String; out ARev: Integer): Boolean;
+var
+  LCleared: Boolean;
+begin
+  Result := ReadWfcDraftFor(AJobId, APlanSha, AScript, ARev, LCleared) and (not LCleared);
+  if not Result then
+  begin
+    AScript := '';
+    ARev := 0;
+  end;
+end;
+
+function TStudioInpaintWorkbench.MaxWfcSubmittedRevFor(const AParentJobId, APlanSha: String): Integer;
+var
+  I: Integer;
+begin
+  Result := -1;
+  for I := 0 to High(FWfcSubmissions) do
+    if (FWfcSubmissions[I].ParentJobId = AParentJobId) and
+       (FWfcSubmissions[I].PlanSha = APlanSha) and
+       (FWfcSubmissions[I].DraftRevAtSubmit > Result) then
+      Result := FWfcSubmissions[I].DraftRevAtSubmit;
+end;
+
 procedure TStudioInpaintWorkbench.SaveWfcDraftFor(const AJobId, APlanSha, AScript: String;
   const AForceRev: Integer);
 var
   LKey, LPrevScript: String;
   LObj: TJSObject;
-  LPrevRev, LNextRev: Integer;
-  LHadPrev: Boolean;
+  LPrevRev, LSubRev, LBaseRev, LNextRev: Integer;
+  LHadPrev, LPrevCleared: Boolean;
 begin
   LKey := WfcDraftKeyFor(AJobId, APlanSha);
   if LKey = '' then Exit;
   try
-    { A deliberate clear is a newer edit. Only the queue acknowledgement
-      removes a submitted draft without advancing its revision. }
-    LHadPrev := ReadWfcDraftFor(AJobId, APlanSha, LPrevScript, LPrevRev);
-    if AForceRev >= 0 then
-      LNextRev := AForceRev
-    else if LHadPrev and (LPrevScript = AScript) then
-      LNextRev := LPrevRev
+    LHadPrev := ReadWfcDraftFor(AJobId, APlanSha, LPrevScript, LPrevRev, LPrevCleared);
+    LSubRev := MaxWfcSubmittedRevFor(AJobId, APlanSha);
+    LBaseRev := LSubRev;
+    if LHadPrev and (LPrevRev > LBaseRev) then
+      LBaseRev := LPrevRev;
+    if Trim(AScript) = '' then
+    begin
+      if LHadPrev and LPrevCleared and (AForceRev < 0) then
+        Exit;
+      if LHadPrev or (LSubRev >= 0) or (AForceRev >= 0) then
+      begin
+        if AForceRev >= 0 then
+          LNextRev := AForceRev
+        else
+        begin
+          Inc(FWfcDraftRev);
+          if LBaseRev >= FWfcDraftRev then
+            FWfcDraftRev := LBaseRev + 1;
+          LNextRev := FWfcDraftRev;
+        end;
+        LObj := TJSObject.new;
+        LObj['job_id'] := AJobId;
+        LObj['plan_sha256'] := APlanSha;
+        LObj['script'] := '';
+        LObj['rev'] := LNextRev;
+        LObj['cleared'] := True;
+        window.sessionStorage.setItem(LKey, TJSJSON.stringify(LObj));
+      end
+      else
+        window.sessionStorage.removeItem(LKey);
+    end
     else
     begin
-      Inc(FWfcDraftRev);
-      if LHadPrev and (LPrevRev >= FWfcDraftRev) then
-        FWfcDraftRev := LPrevRev + 1;
-      LNextRev := FWfcDraftRev;
+      if AForceRev >= 0 then
+        LNextRev := AForceRev
+      else if LHadPrev and (not LPrevCleared) and (LPrevScript = AScript) then
+        LNextRev := LPrevRev
+      else
+      begin
+        Inc(FWfcDraftRev);
+        if LBaseRev >= FWfcDraftRev then
+          FWfcDraftRev := LBaseRev + 1;
+        LNextRev := FWfcDraftRev;
+      end;
+      LObj := TJSObject.new;
+      LObj['job_id'] := AJobId;
+      LObj['plan_sha256'] := APlanSha;
+      LObj['script'] := AScript;
+      LObj['rev'] := LNextRev;
+      window.sessionStorage.setItem(LKey, TJSJSON.stringify(LObj));
     end;
-    if LNextRev > FWfcDraftRev then FWfcDraftRev := LNextRev;
-    LObj := TJSObject.new;
-    LObj['job_id'] := AJobId;
-    LObj['plan_sha256'] := APlanSha;
-    LObj['script'] := AScript;
-    if Trim(AScript) = '' then LObj['discarded'] := True;
-    LObj['rev'] := LNextRev;
-    window.sessionStorage.setItem(LKey, TJSJSON.stringify(LObj));
   except
     { Ignore storage denials gracefully; the editor still works in-memory. }
   end;
@@ -4517,6 +5057,10 @@ var
 begin
   LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
   if (LTa = nil) or (FData = nil) then Exit;
+  { Any operator edit or deliberate clear invalidates older in-flight dry-run responses
+    and clears stale conflict/relaxation UI so it can never mutate the newer script. }
+  Inc(FWfcEvalReqSeq);
+  ClearWfcEvaluationUI;
   SaveWfcDraftFor(FJobId, JStr(FData, 'plan_sha256'), LTa.value);
 end;
 
@@ -4526,6 +5070,7 @@ var
   LTa: TJSHTMLTextAreaElement;
   LVal: JSValue;
   LObj: TJSObject;
+  LRev: Integer;
 begin
   LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
   if LTa = nil then Exit;
@@ -4549,10 +5094,18 @@ begin
       LObj := TJSObject(LVal);
       if ValidWfcDraft(FJobId, LPlan, LObj) then
       begin
-        if Trim(String(LObj['script'])) = '' then Exit;
+        LRev := Trunc(JNum(LObj, 'rev', 0));
+        if LRev > FWfcDraftRev then FWfcDraftRev := LRev;
         LTa.value := String(LObj['script']);
         if El('wfc-edit-status') <> nil then
           El('wfc-edit-status').textContent := 'Restored unsent WFC draft for this take.';
+        Exit;
+      end
+      else if ValidWfcDraftTombstone(FJobId, LPlan, LObj) then
+      begin
+        LRev := Trunc(JNum(LObj, 'rev', 0));
+        if LRev > FWfcDraftRev then FWfcDraftRev := LRev;
+        { Preserve the deliberate-clear tombstone so late failures from earlier submissions cannot repopulate. }
         Exit;
       end;
     end;
@@ -4584,7 +5137,7 @@ procedure TStudioInpaintWorkbench.PersistDrafts;
 var
   LTa: TJSHTMLTextAreaElement;
 begin
-  { Visiting a take with an empty editor is not a discard action. }
+  { Visiting a take with an empty editor is not a deliberate discard action. }
   LTa := TJSHTMLTextAreaElement(El('wfc-script-input'));
   if (LTa <> nil) and (Trim(LTa.value) <> '') then SaveWfcDraft;
   RememberMixer(False);

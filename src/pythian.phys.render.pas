@@ -114,7 +114,8 @@ procedure RenderPhysicalRoleStem(const ALedger: TPhysicalRoleLedger;
   const ATonicPitchClass: Integer; const ASeed: Cardinal;
   out AResult: TPhysicalRoleRenderResult;
   const ACheck: TPhysicalRenderCheck = nil
-  {$IFNDEF PAS2JS}; const AProgressFrames: PInt64 = nil{$ENDIF});
+  {$IFNDEF PAS2JS}; const AProgressFrames: PInt64 = nil{$ENDIF};
+  const AExpressionVersion: Integer = 1);
 
 { Renders all active physical roles (0=Bass, 1=Harmony, 2=Lead) concurrently on
   dedicated native threads (sequential fallback under pas2js) with 100% bit-exact
@@ -125,7 +126,8 @@ procedure RenderPhysicalRoleStemsParallel(const ALedgers: TPhysicalRoleLedgers;
   const ATonicPitchClass: Integer; const ASeed: Cardinal;
   out AResults: TPhysicalRoleRenderResults;
   const ACheck: TPhysicalRenderCheck = nil;
-  const AProgress: TWorkProgressCallback = nil);
+  const AProgress: TWorkProgressCallback = nil;
+  const AExpressionVersion: Integer = 1);
 
 implementation
 
@@ -747,7 +749,8 @@ procedure RenderPhysicalRoleStem(const ALedger: TPhysicalRoleLedger;
   const ATonicPitchClass: Integer; const ASeed: Cardinal;
   out AResult: TPhysicalRoleRenderResult;
   const ACheck: TPhysicalRenderCheck
-  {$IFNDEF PAS2JS}; const AProgressFrames: PInt64{$ENDIF});
+  {$IFNDEF PAS2JS}; const AProgressFrames: PInt64{$ENDIF};
+  const AExpressionVersion: Integer);
 type
   TInstBucket = record
     InstId: String;
@@ -947,7 +950,7 @@ begin
 
     LProf.PickClock := ALedger.PickClock;
     LSec := TStringSectionEnsemble.Create(LProf, ASampleRate,
-      ASeed xor Cardinal(ALedger.RoleIndex * 7919 + B * 104729));
+      ASeed xor Cardinal(ALedger.RoleIndex * 7919 + B * 104729), AExpressionVersion);
     try
       Inc(AResult.RigCount, LSec.PlayerCount);
       LSec.PlanAndScheduleNotes(LBuckets[B].Notes);
@@ -1063,6 +1066,7 @@ type
     FAcoustic: TAcousticProfile;
     FTonic: Integer;
     FSeed: Cardinal;
+    FExpressionVersion: Integer;
     FResult: TPhysicalRoleRenderResult;
     FErrorMessage: String;
     FDone: Boolean;
@@ -1074,7 +1078,8 @@ type
     constructor CreateWorker(const ALedger: TPhysicalRoleLedger;
       const ASampleRate: Integer; const ATotalFrames: Int64;
       const AQuality: TPhysicalQualityTier; const AAcoustic: TAcousticProfile;
-      const ATonic: Integer; const ASeed: Cardinal);
+      const ATonic: Integer; const ASeed: Cardinal;
+      const AExpressionVersion: Integer = 1);
     property RenderResult: TPhysicalRoleRenderResult read FResult;
     property ErrorMessage: String read FErrorMessage;
     property Done: Boolean read FDone;
@@ -1085,7 +1090,7 @@ constructor TPhysicalRoleWorkerThread.CreateWorker(
   const ALedger: TPhysicalRoleLedger; const ASampleRate: Integer;
   const ATotalFrames: Int64; const AQuality: TPhysicalQualityTier;
   const AAcoustic: TAcousticProfile; const ATonic: Integer;
-  const ASeed: Cardinal);
+  const ASeed: Cardinal; const AExpressionVersion: Integer);
 begin
   inherited Create(True);
   FreeOnTerminate := False;
@@ -1097,6 +1102,7 @@ begin
   FAcoustic := AAcoustic;
   FTonic := ATonic;
   FSeed := ASeed;
+  FExpressionVersion := AExpressionVersion;
   FErrorMessage := '';
   FDone := False;
   FFramesDone := 0;
@@ -1113,7 +1119,7 @@ begin
   try
     try
       RenderPhysicalRoleStem(FLedger, FSampleRate, FTotalFrames, FQuality,
-        FAcoustic, FTonic, FSeed, FResult, CheckTerminated, @FFramesDone);
+        FAcoustic, FTonic, FSeed, FResult, CheckTerminated, @FFramesDone, FExpressionVersion);
     except
       on E: EAbort do
         FErrorMessage := 'cancelled';
@@ -1132,7 +1138,8 @@ procedure RenderPhysicalRoleStemsParallel(const ALedgers: TPhysicalRoleLedgers;
   const ATonicPitchClass: Integer; const ASeed: Cardinal;
   out AResults: TPhysicalRoleRenderResults;
   const ACheck: TPhysicalRenderCheck;
-  const AProgress: TWorkProgressCallback);
+  const AProgress: TWorkProgressCallback;
+  const AExpressionVersion: Integer);
 var
   I, LActiveCount: Integer;
   LTotalWorkFrames: Int64;
@@ -1165,7 +1172,7 @@ begin
     if ALedgers[I].HasPhysicalNotes and (ALedgers[I].Count > 0) then
     begin
       RenderPhysicalRoleStem(ALedgers[I], ASampleRate, ATotalFrames, AQuality,
-        AAcoustic, ATonicPitchClass, ASeed, AResults[I], ACheck);
+        AAcoustic, ATonicPitchClass, ASeed, AResults[I], ACheck, AExpressionVersion);
       Inc(LDoneCount);
       ReportWork(AProgress, 'instrumental_physical_strings', wuFrames,
         Int64(LDoneCount) * Max(Int64(1), ATotalFrames), LTotalWorkFrames);
@@ -1180,7 +1187,7 @@ begin
       begin
         LThreads[I] := TPhysicalRoleWorkerThread.CreateWorker(
           ALedgers[I], ASampleRate, ATotalFrames, AQuality,
-          AAcoustic, ATonicPitchClass, ASeed);
+          AAcoustic, ATonicPitchClass, ASeed, AExpressionVersion);
         LThreads[I].Start;
       end;
     end;

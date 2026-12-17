@@ -18,6 +18,7 @@ uses
   pythian.chord,
   pythian.progress,
   pythian.music.controls,
+  pythian.music.directions,
   pythian.music.articulation,
   pythian.music.decisions,
   pythian.acoustic.profile,
@@ -27,6 +28,7 @@ uses
   pythian.wfc.source.activity,
   pythian.wfc.production,
   pythian.wfc.phrase, pythian.wfc.hook,
+  pythian.wfc.relationship.bridge,
   pythian.wfc.rhythm.lattice,
   pythian.wfc.instrumental.policy,
   pythian.wfc.instrumental.edit,
@@ -78,6 +80,7 @@ type
     AfterActivity: TSourceActivityStage;
     FirstChange: TWfcEvolutionFirstChange;
     Slices: TWfcEvolutionSlices;
+    RelationshipRevisionNotes: array of String;
   end;
   TWfcEvolutionRoundReports = array of TWfcEvolutionRoundReport;
 
@@ -129,6 +132,8 @@ type
     OperatorProductionPins: TProductionBarPins;
     OperatorPhrasePins: TPhrasePins;
     Opening: THookPlan;
+    Directions: TCompositionDirections;
+    NegotiatedReplies: TReplyNegotiationBundle;
     { Preserve dedicated Vocal Track call-and-response coupling across Evolution re-solves }
     HasVocalTrack: Boolean;
     VocalMotifCount: Integer;
@@ -250,6 +255,7 @@ begin
   begin
     Result.Rounds[I] := AReport.Rounds[I];
     Result.Rounds[I].Slices := Copy(AReport.Rounds[I].Slices);
+    Result.Rounds[I].RelationshipRevisionNotes := Copy(AReport.Rounds[I].RelationshipRevisionNotes);
     Result.Rounds[I].BeforeActivity.MissingFields := Copy(AReport.Rounds[I].BeforeActivity.MissingFields);
     Result.Rounds[I].BeforeActivity.Timeline := Copy(AReport.Rounds[I].BeforeActivity.Timeline);
     Result.Rounds[I].AfterActivity.MissingFields := Copy(AReport.Rounds[I].AfterActivity.MissingFields);
@@ -1115,6 +1121,17 @@ begin
           if LOpBarPin.LeadInstId <> '' then LProdPins[LPinIdx].LeadInstId := LOpBarPin.LeadInstId;
           if LOpBarPin.PercToken <> '' then LProdPins[LPinIdx].PercToken := LOpBarPin.PercToken;
         end;
+        { Never let macro evolution overwrite an operator-required negotiated reply bar with arc_drop }
+        if LProdPins[LPinIdx].ArcToken = '' then
+          for I := 0 to High(AReq.NegotiatedReplies.Decisions) do
+            if AReq.NegotiatedReplies.Decisions[I].RequiredByOperator and
+               ((AReq.NegotiatedReplies.Decisions[I].AnswerBar = B) or
+                (AReq.NegotiatedReplies.Decisions[I].CallBar = B)) and
+               (AProductionPlan.Bars[B].Arc <> pakDrop) then
+            begin
+              LProdPins[LPinIdx].ArcToken := AProductionPlan.Bars[B].ArcToken;
+              Break;
+            end;
       end;
 
       LOrigProdSeed := AProductionPlan.Seed;
@@ -1136,24 +1153,47 @@ begin
       end
       else
       begin
-        for B := 0 to LBarCount - 1 do
+        { Check whether evolution violated any hard required reply bar or replaced a soft one }
+        for I := 0 to High(AReq.NegotiatedReplies.Decisions) do
+          with AReq.NegotiatedReplies.Decisions[I] do
+            if (AnswerBar >= 0) and (AnswerBar < LBarCount) and
+               (AProductionPlan.Bars[AnswerBar].Arc <> pakDrop) and
+               (LNewProd.Bars[AnswerBar].Arc = pakDrop) then
+            begin
+              if RequiredByOperator then
+              begin
+                Inc(LRndRep.Graph2ContradictionCount);
+                LNewProd.Solved := False;
+                Break;
+              end
+              else
+              begin
+                SetLength(LRndRep.RelationshipRevisionNotes, Length(LRndRep.RelationshipRevisionNotes) + 1);
+                LRndRep.RelationshipRevisionNotes[High(LRndRep.RelationshipRevisionNotes)] :=
+                  Format('round_%d:bar_%d:soft_reply_replaced_by_arc_drop(%s)', [K, AnswerBar, RelationId]);
+              end;
+            end;
+        if LNewProd.Solved then
         begin
-          { The solve temporarily fixes the unedited columns. Those
-            constraints belong to this round. Only the musician's pins
-            should restrict subsequent groove choices and appear in Studio. }
-          LNewProd.Bars[B].Pinned := HasOperatorBarPin(AReq.OperatorProductionPins, B, LOpBarPin);
-          // Preserve exact snapped bar tempo scales so audio duration remains bit-locked
-          LNewProd.Bars[B].TempoScaleStart := AProductionPlan.Bars[B].TempoScaleStart;
-          LNewProd.Bars[B].TempoScaleEnd := AProductionPlan.Bars[B].TempoScaleEnd;
-          if ProductionBarDiffers(AProductionPlan.Bars[B], LNewProd.Bars[B]) then
-            Inc(LRndRep.Graph2BarsChanged);
+          for B := 0 to LBarCount - 1 do
+          begin
+            { The solve temporarily fixes the unedited columns. Those
+              constraints belong to this round. Only the musician's pins
+              should restrict subsequent groove choices and appear in Studio. }
+            LNewProd.Bars[B].Pinned := HasOperatorBarPin(AReq.OperatorProductionPins, B, LOpBarPin);
+            // Preserve exact snapped bar tempo scales so audio duration remains bit-locked
+            LNewProd.Bars[B].TempoScaleStart := AProductionPlan.Bars[B].TempoScaleStart;
+            LNewProd.Bars[B].TempoScaleEnd := AProductionPlan.Bars[B].TempoScaleEnd;
+            if ProductionBarDiffers(AProductionPlan.Bars[B], LNewProd.Bars[B]) then
+              Inc(LRndRep.Graph2BarsChanged);
+          end;
+          LNewProd.Seed := LOrigProdSeed;
+          LNewProd.MinTempoScale := AProductionPlan.MinTempoScale;
+          LNewProd.MaxTempoScale := AProductionPlan.MaxTempoScale;
+          LNewProd.HasTempoVariation := AProductionPlan.HasTempoVariation;
+          AProductionPlan := LNewProd;
+          LRndRep.GrooveTransPreserved := AProductionPlan.UsedGrooveTransitions;
         end;
-        LNewProd.Seed := LOrigProdSeed;
-        LNewProd.MinTempoScale := AProductionPlan.MinTempoScale;
-        LNewProd.MaxTempoScale := AProductionPlan.MaxTempoScale;
-        LNewProd.HasTempoVariation := AProductionPlan.HasTempoVariation;
-        AProductionPlan := LNewProd;
-        LRndRep.GrooveTransPreserved := AProductionPlan.UsedGrooveTransitions;
       end;
 
       { Evolve Linked Graph 3 (3-pass multi-resolution phrase WFC) conditioned on evolved Graph 2 }
@@ -1328,6 +1368,13 @@ begin
         LRReq.AuxPerc := AProductionPlan.Bars[B].AuxPerc;
         LRReq.PrevBarWasFillBig := (B > 0) and (AProductionPlan.Bars[B - 1].DrumPhrase = dprFillBig);
         LRReq.SectionEntry := (B = 0) or (AProductionPlan.Bars[B].Arc <> AProductionPlan.Bars[B - 1].Arc);
+        LRReq.PrevBarSnareMask := 0;
+        if (B > 0) and (B - 1 <= High(ARhythmBars)) and ARhythmBars[B - 1].Solved and
+           not (AProductionPlan.Bars[B].Arc in [pakDrop, pakIntro]) and
+           (AProductionPlan.Bars[B].DrumPhrase <> dprSparse) then
+          for S := 0 to 7 do
+            if ARhythmBars[B - 1].Snare[S] in [rstBackbeat, rstRim] then
+              LRReq.PrevBarSnareMask := LRReq.PrevBarSnareMask or (1 shl S);
         LRReq.HasPinnedSteps := False;
 
         for S := 0 to 7 do

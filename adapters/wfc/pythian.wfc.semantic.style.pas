@@ -1385,7 +1385,20 @@ begin
       'Instrumental drum name or output bus differs from its provider/part order');
     LDrums[I].Model := FLayers[LContextIndex + 1 + I].Model;
   end;
-  if LRecipe.Options.EnableProductionGraph and LRecipe.Options.AcousticProfile.Valid and
+  if AOptions.OrchestrationConfig.Enabled and (Length(LDrums) = 3) then
+  begin
+    if AOptions.OrchestrationConfig.DefaultKit <> LDrums[0].Settings.Character then
+    begin
+      LHarmonyInstId := '';
+      LLeadInstId := '';
+      if Length(LRecipe.Instruments) > 1 then LHarmonyInstId := String(LRecipe.Instruments[1].Id);
+      if Length(LRecipe.Instruments) > 2 then LLeadInstId := String(LRecipe.Instruments[2].Id);
+      ApplyAdaptivePercussionProfile(LDrums, LRecipe.Options.AcousticProfile,
+        LRecipe.SampleRate, LHarmonyInstId, LLeadInstId,
+        PercussionCharacterKey(AOptions.OrchestrationConfig.DefaultKit));
+    end;
+  end
+  else if LRecipe.Options.EnableProductionGraph and LRecipe.Options.AcousticProfile.Valid and
     (Length(LDrums) = 3) and (LDrums[0].Settings.Character = pcStandard) then
   begin
     LHarmonyInstId := '';

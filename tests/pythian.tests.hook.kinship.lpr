@@ -25,6 +25,10 @@ uses
   pythian.audio,
   pythian.wave,
   pythian.music.hook.compare,
+  pythian.music.directions,
+  pythian.music.proposal,
+  pythian.wfc.style.learner,
+  pythian.wfc.hook,
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.projects,
   pythian.tools.studio.jobs,
@@ -496,16 +500,142 @@ begin
   end;
 end;
 
+procedure TestLinkedReplySecondTailVariation;
+var
+  LMotif, LNoAlt: TLearnedMotifItem;
+  LBank, LNoAltBank: TLearnedMotifBank;
+  LBaseReply, LVarA, LVarB, LNoneReply: TMotifReply;
+  LPlanBase, LPlanVar: THookPlan;
+  I, LSeed, LIntervalHits, LAccentHits, LLengthHits: Integer;
+begin
+  WriteLn('=== Test 4: Universal Linked-Reply Second Tail Variation (SolveLinkedReplySecondTail) ===');
+  LMotif := Default(TLearnedMotifItem);
+  LMotif.Weight := 1.0;
+  LMotif.ActiveSteps := 8;
+  LMotif.ExampleCount := 1;
+  LMotif.Examples[0] := Default(TMotifExample);
+  LMotif.Examples[0].FirstFrame := 0;
+  LMotif.Examples[0].EndFrame := 384000;
+  LMotif.Examples[0].Lead.Known := [4, 5, 6, 12, 13, 14];
+  LMotif.Examples[0].Lead.BackingBreaks := [4, 5, 6, 12, 13, 14];
+  LMotif.Examples[0].Lead.Pitch[4] := 69;
+  LMotif.Examples[0].Lead.Pitch[5] := 65;
+  LMotif.Examples[0].Lead.Pitch[6] := 64;
+  LMotif.Examples[0].Lead.Pitch[12] := 69;
+  LMotif.Examples[0].Lead.Pitch[13] := 65;
+  LMotif.Examples[0].Lead.Pitch[14] := 69; { +5 semitone learned destination tail! }
+  LMotif.Examples[0].ReplyLink.First := 4;
+  LMotif.Examples[0].ReplyLink.Second := 12;
+  LMotif.Examples[0].ReplyLink.Span := 3;
+  LMotif.Examples[0].ReplyLink.LagFrames := 192000;
+  LMotif.Examples[0].ReplyLink.Similarity1000 := 980;
+  for I := 0 to 15 do
+  begin
+    LMotif.Action[I] := lmsRest;
+    LMotif.Accent[I] := 88;
+  end;
+  for I := 4 to 6 do LMotif.Action[I] := lmsAttack;
+  for I := 12 to 14 do LMotif.Action[I] := lmsAttack;
+  LMotif.Action[15] := lmsHold; { destination tail has a learned sustained hold }
+  LMotif.Accent[6] := 84;
+  LMotif.Accent[14] := 104; { destination tail has a learned accent lift }
+
+  LBank := DefaultLearnedMotifBank;
+  LBank.Valid := True;
+  SetLength(LBank.Motifs, 1);
+  LBank.Motifs[0] := LMotif;
+
+  LBaseReply := Default(TMotifReply);
+  for LSeed := 2026 to 2090 do
+  begin
+    LBaseReply := SolveMotifReply(LMotif, [0..15], rmExplore, Cardinal(LSeed));
+    if LBaseReply.Linked then Break;
+  end;
+  Check(LBaseReply.Linked and (LBaseReply.Link.First = 4) and (LBaseReply.Link.Second = 12) and (LBaseReply.Link.Span = 3),
+    'linked reply base solved cleanly with span 3');
+  Check((LBaseReply.Contour.Pitch[14] = LBaseReply.Contour.Pitch[6]),
+    'SolveMotifReply itself preserves exact base copy for low-level contract compatibility');
+
+  LVarA := LBaseReply;
+  SolveLinkedReplySecondTail(LMotif, LBank, LVarA, 2026);
+  LVarB := LBaseReply;
+  SolveLinkedReplySecondTail(LMotif, LBank, LVarB, 2026);
+
+  Check(LVarA.SecondTailVaried, 'SolveLinkedReplySecondTail varies final step when learned alternatives exist');
+  Check((LVarA.SecondTailKind = LVarB.SecondTailKind) and
+        (LVarA.SecondTailPitchDelta = LVarB.SecondTailPitchDelta) and
+        (LVarA.SecondTailAccentPercent = LVarB.SecondTailAccentPercent) and
+        (LVarA.SecondTailGatePercent = LVarB.SecondTailGatePercent),
+    'SolveLinkedReplySecondTail is deterministic for fixed seed');
+  Check((LVarA.Contour.Pitch[4] = LBaseReply.Contour.Pitch[4]) and
+        (LVarA.Contour.Pitch[5] = LBaseReply.Contour.Pitch[5]) and
+        (LVarA.Contour.Pitch[6] = LBaseReply.Contour.Pitch[6]),
+    'Reply #1 steps 4..6 remain bit-identical');
+  Check((LVarA.Contour.Pitch[12] = LBaseReply.Contour.Pitch[12]) and
+        (LVarA.Contour.Pitch[13] = LBaseReply.Contour.Pitch[13]),
+    'Reply #2 head steps 12..13 remain bit-identical');
+
+  ApplyMotifReply(LMotif, LBaseReply, LPlanBase);
+  ApplyMotifReply(LMotif, LVarA, LPlanVar);
+  Check((LPlanVar.Contour.Pitch[14] <> LPlanBase.Contour.Pitch[14]) or
+        (LPlanVar.Motif.Accent[14] <> LPlanBase.Motif.Accent[14]) or
+        (LPlanVar.Motif.ExprFlags[14] <> LPlanBase.Motif.ExprFlags[14]),
+    'ApplyMotifReply reflects second-reply tail variation on final step 14');
+
+  LIntervalHits := 0;
+  LAccentHits := 0;
+  LLengthHits := 0;
+  for LSeed := 1001 to 1048 do
+  begin
+    LVarB := LBaseReply;
+    SolveLinkedReplySecondTail(LMotif, LBank, LVarB, Cardinal(LSeed));
+    if LVarB.SecondTailKind = 'interval' then Inc(LIntervalHits)
+    else if LVarB.SecondTailKind = 'accent' then Inc(LAccentHits)
+    else if LVarB.SecondTailKind = 'length' then Inc(LLengthHits);
+  end;
+  Check((LIntervalHits > 0) and ((LAccentHits > 0) or (LLengthHits > 0)),
+    Format('WFC tail selector explores multiple learned alternatives across seeds (int=%d acc=%d len=%d)',
+      [LIntervalHits, LAccentHits, LLengthHits]));
+
+  { Negative control: zero learned differences between first and second reply tails }
+  LNoAlt := LMotif;
+  LNoAlt.Examples[0].Lead.Pitch[14] := 64; { identical to step 6 }
+  LNoAlt.Action[15] := lmsRest;            { identical to step 7 }
+  LNoAlt.Accent[14] := 84;                 { identical to step 6 }
+  LNoAltBank := DefaultLearnedMotifBank;
+  LNoAltBank.Valid := True;
+  SetLength(LNoAltBank.Motifs, 1);
+  LNoAltBank.Motifs[0] := LNoAlt;
+  LNoneReply := Default(TMotifReply);
+  for LSeed := 2026 to 2090 do
+  begin
+    LNoneReply := SolveMotifReply(LNoAlt, [0..15], rmExplore, Cardinal(LSeed));
+    if LNoneReply.Linked then Break;
+  end;
+  Check(LNoneReply.Linked, 'No-alternative negative control solved a linked reply');
+  SolveLinkedReplySecondTail(LNoAlt, LNoAltBank, LNoneReply, 2026);
+  Check(not LNoneReply.SecondTailVaried,
+    'SolveLinkedReplySecondTail leaves SecondTailVaried=False when no learned alternative exists');
+  Check(LNoneReply.Contour.Pitch[14] = LNoneReply.Contour.Pitch[6],
+    'No-alternative negative control preserves exact pitch without inventing variation');
+end;
+
 var
   LRoot: String;
 begin
   if ParamCount >= 1 then LRoot := ParamStr(1)
-  else LRoot := IncludeTrailingPathDelimiter(GetTempDir) + 'pythian_h1c1_' + IntToStr(Random(999999));
+  else
+  begin
+    Randomize;
+    LRoot := IncludeTrailingPathDelimiter(GetTempDir) + 'pythian_h1c1_' +
+      IntToStr(GetProcessID) + '_' + IntToStr(Random(999999));
+  end;
   ForceDirectories(LRoot);
 
   TestH1KinshipVsExactCopy;
   TestH2ReturnConstraints;
   TestC1C3AndStudioHookCompare(LRoot);
+  TestLinkedReplySecondTailVariation;
 
   WriteLn(Format('=== HOOK KINSHIP & SECTION TIMELINE (H1/H2/C1/C3) SUMMARY: %d passed, %d failed ===', [GPassed, GFailed]));
   if GFailed > 0 then Halt(1);

@@ -1540,7 +1540,7 @@ begin
         begin
           LClassPen := 0.36 * LGlobalDrive;
           if (LFps[I].Category in [icVocalChoir, icWorldIndigenous]) then
-            LClassPen := LClassPen + 0.30 * Max(0.0, LSynth01 - 0.30);
+            LClassPen := LClassPen + 0.34 * Max(0.0, LSynth01 - 0.18);
           if (AContext.DrumPresence01 > 0.30) and (LAmbient01 < 0.35) and (LSynth01 < 0.45) then
             LClassPen := LClassPen + 0.18 * Max(0.0, AContext.DrumPresence01 - 0.25);
           { Slow ambient pads/choirs should not overtake crisp rhythmic leads when
@@ -1726,10 +1726,12 @@ begin
         pcOrchestral:
         begin
           { Orchestral percussion belongs to high-purity spacious acoustic mixes,
-            never saturated fuzz/rock full-mix HPSS bleed. }
+            never saturated fuzz/rock full-mix HPSS bleed or sub-heavy electronic
+            grooves. }
           LKitPen := 0.42 * LDrive01 + 0.22 * Max(0.0, AContext.DrumPresence01 - 0.30) +
-            0.16 * Max(0.0, 0.55 - LPure01);
-          if (LPure01 > 0.65) and (AContext.SpaceTail01 > 0.45) and (LDrive01 < 0.12) then
+            0.16 * Max(0.0, 0.55 - LPure01) + 0.32 * LSynthSub01;
+          if (LPure01 > 0.65) and (AContext.SpaceTail01 > 0.45) and (LDrive01 < 0.12) and
+             (LSynthSub01 < 0.35) then
             LKitPen := LKitPen - 0.12 * LPure01;
         end;
         pcAnalog808:

@@ -403,19 +403,59 @@ end;
 
 function EncodeLearnedDrumPatternObject(const APattern: TLearnedDrumPattern): TJSONObject;
 var
-  LStepsArr, LStepRow: TJSONArray;
+  LStepsArr, LStepRow, LEvArr, LConfArr, LOffArr: TJSONArray;
   R, C: Integer;
+  LHasEv, LHasConf, LHasOff: Boolean;
 begin
   Result := TJSONObject.Create;
   LStepsArr := TJSONArray.Create;
+  LHasEv := False; LHasConf := False; LHasOff := False;
   for R := 0 to 2 do
   begin
     LStepRow := TJSONArray.Create;
     for C := 0 to 7 do
+    begin
       LStepRow.Add(APattern.Steps[R, C]);
+      if APattern.StepEvidence[R, C] <> 0 then LHasEv := True;
+      if APattern.StepConfidence[R, C] <> 0 then LHasConf := True;
+      if APattern.StepOffsetMs[R, C] <> 0 then LHasOff := True;
+    end;
     LStepsArr.Add(LStepRow);
   end;
   Result.Add('steps', LStepsArr);
+  if LHasEv then
+  begin
+    LEvArr := TJSONArray.Create;
+    for R := 0 to 2 do
+    begin
+      LStepRow := TJSONArray.Create;
+      for C := 0 to 7 do LStepRow.Add(APattern.StepEvidence[R, C]);
+      LEvArr.Add(LStepRow);
+    end;
+    Result.Add('step_evidence', LEvArr);
+  end;
+  if LHasConf then
+  begin
+    LConfArr := TJSONArray.Create;
+    for R := 0 to 2 do
+    begin
+      LStepRow := TJSONArray.Create;
+      for C := 0 to 7 do LStepRow.Add(APattern.StepConfidence[R, C]);
+      LConfArr.Add(LStepRow);
+    end;
+    Result.Add('step_confidence', LConfArr);
+  end;
+  if LHasOff then
+  begin
+    LOffArr := TJSONArray.Create;
+    for R := 0 to 2 do
+    begin
+      LStepRow := TJSONArray.Create;
+      for C := 0 to 7 do LStepRow.Add(APattern.StepOffsetMs[R, C]);
+      LOffArr.Add(LStepRow);
+    end;
+    Result.Add('step_offset_ms', LOffArr);
+  end;
   if APattern.UnknownSteps <> 0 then
     Result.Add('unknown_steps', Integer(APattern.UnknownSteps));
   if APattern.SilentSteps <> 0 then
@@ -445,6 +485,39 @@ begin
         LStepRow := TJSONArray(LStepsArr[R]);
         for C := 0 to Min(7, LStepRow.Count - 1) do
           Result.Steps[R, C] := Byte(Max(0, Min(127, LStepRow.Integers[C])));
+      end;
+  end;
+  if (LPatObj.Find('step_evidence') <> nil) and (LPatObj.Find('step_evidence').JSONType = jtArray) then
+  begin
+    LStepsArr := LPatObj.Arrays['step_evidence'];
+    for R := 0 to Min(2, LStepsArr.Count - 1) do
+      if LStepsArr[R].JSONType = jtArray then
+      begin
+        LStepRow := TJSONArray(LStepsArr[R]);
+        for C := 0 to Min(7, LStepRow.Count - 1) do
+          Result.StepEvidence[R, C] := Byte(Max(0, Min(3, LStepRow.Integers[C])));
+      end;
+  end;
+  if (LPatObj.Find('step_confidence') <> nil) and (LPatObj.Find('step_confidence').JSONType = jtArray) then
+  begin
+    LStepsArr := LPatObj.Arrays['step_confidence'];
+    for R := 0 to Min(2, LStepsArr.Count - 1) do
+      if LStepsArr[R].JSONType = jtArray then
+      begin
+        LStepRow := TJSONArray(LStepsArr[R]);
+        for C := 0 to Min(7, LStepRow.Count - 1) do
+          Result.StepConfidence[R, C] := Byte(Max(0, Min(100, LStepRow.Integers[C])));
+      end;
+  end;
+  if (LPatObj.Find('step_offset_ms') <> nil) and (LPatObj.Find('step_offset_ms').JSONType = jtArray) then
+  begin
+    LStepsArr := LPatObj.Arrays['step_offset_ms'];
+    for R := 0 to Min(2, LStepsArr.Count - 1) do
+      if LStepsArr[R].JSONType = jtArray then
+      begin
+        LStepRow := TJSONArray(LStepsArr[R]);
+        for C := 0 to Min(7, LStepRow.Count - 1) do
+          Result.StepOffsetMs[R, C] := SmallInt(Max(-250, Min(250, LStepRow.Integers[C])));
       end;
   end;
   if LPatObj.Find('chord_steps') <> nil then
@@ -780,6 +853,21 @@ begin
     Result.Add('learned_rhythmic_rest', R4(ACorpus.LearnedRhythmicRest01));
     Result.Add('learned_meter_numerator', ACorpus.LearnedMeterNumerator);
     Result.Add('learned_meter_confidence', R4(ACorpus.LearnedMeterConfidence01));
+  end;
+  if ACorpus.FormTendencies.Valid then
+  begin
+    LPocketObj := TJSONObject.Create;
+    LPocketObj.Add('observed_bars', ACorpus.FormTendencies.ObservedBars);
+    LPocketObj.Add('observed_transitions', ACorpus.FormTendencies.ObservedTransitions);
+    LPocketObj.Add('opening_sparsity', R4(ACorpus.FormTendencies.OpeningSparsity01));
+    LPocketObj.Add('contrast_cadence_bars', R4(ACorpus.FormTendencies.ContrastCadenceBars));
+    LPocketObj.Add('dynamic_spread', R4(ACorpus.FormTendencies.DynamicSpread01));
+    LPocketObj.Add('drop_rate', R4(ACorpus.FormTendencies.DropRate01));
+    LPocketObj.Add('lift_rate', R4(ACorpus.FormTendencies.LiftRate01));
+    LPocketObj.Add('chord_change_rate', R4(ACorpus.FormTendencies.ChordChangeRate01));
+    LPocketObj.Add('bass_hold_ratio', R4(ACorpus.FormTendencies.BassHoldRatio01));
+    LPocketObj.Add('bass_kit_offset_ms', R3(ACorpus.FormTendencies.BassKitOffsetMs));
+    Result.Add('form_tendencies_v1', LPocketObj);
   end;
 end;
 
@@ -1189,6 +1277,21 @@ begin
     Result.LearnedRhythmicRest01 := Max(0.0, Min(1.0, LObj.Get('learned_rhythmic_rest', 0.15)));
     Result.LearnedMeterNumerator := Max(2, Min(7, LObj.Get('learned_meter_numerator', 4)));
     Result.LearnedMeterConfidence01 := Max(0.0, Min(1.0, LObj.Get('learned_meter_confidence', 0.0)));
+  end;
+  if (LObj.Find('form_tendencies_v1') <> nil) and (LObj.Find('form_tendencies_v1').JSONType = jtObject) then
+  begin
+    LPatObj := LObj.Objects['form_tendencies_v1'];
+    Result.FormTendencies.Valid := True;
+    Result.FormTendencies.ObservedBars := Max(0, LPatObj.Get('observed_bars', 0));
+    Result.FormTendencies.ObservedTransitions := Max(0, LPatObj.Get('observed_transitions', 0));
+    Result.FormTendencies.OpeningSparsity01 := Max(0.0, Min(1.0, LPatObj.Get('opening_sparsity', 0.0)));
+    Result.FormTendencies.ContrastCadenceBars := Max(1.0, Min(16.0, LPatObj.Get('contrast_cadence_bars', 4.0)));
+    Result.FormTendencies.DynamicSpread01 := Max(0.0, Min(1.0, LPatObj.Get('dynamic_spread', 0.0)));
+    Result.FormTendencies.DropRate01 := Max(0.0, Min(1.0, LPatObj.Get('drop_rate', 0.0)));
+    Result.FormTendencies.LiftRate01 := Max(0.0, Min(1.0, LPatObj.Get('lift_rate', 0.0)));
+    Result.FormTendencies.ChordChangeRate01 := Max(0.0, Min(1.0, LPatObj.Get('chord_change_rate', 0.0)));
+    Result.FormTendencies.BassHoldRatio01 := Max(0.0, Min(1.0, LPatObj.Get('bass_hold_ratio', 0.0)));
+    Result.FormTendencies.BassKitOffsetMs := Max(-250.0, Min(250.0, LPatObj.Get('bass_kit_offset_ms', 0.0)));
   end;
 end;
 

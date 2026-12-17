@@ -216,7 +216,7 @@ begin
   begin
     ReportWork(AProgress, 'musical_proposal_decode', wuItems, I, LCells);
     LResult.Grid.Known[I] := Number(0, 1) = 1;
-    LResult.Grid.PitchOrigins[I] := TMusicalProposalPitchOrigin(Number(0, 3));
+    LResult.Grid.PitchOrigins[I] := TMusicalProposalPitchOrigin(Number(0, Ord(High(TMusicalProposalPitchOrigin))));
     for J := 0 to 2 do
     begin
       LResult.Grid.Drums[I][J] := Number(0, 127);

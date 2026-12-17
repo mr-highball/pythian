@@ -116,7 +116,17 @@ end;
 
 function BuildMultiGraphObj(const AEvo: Integer; const APhysStrings: Boolean;
   const APhysDrums, APhysQuality: String;
-  const AMatchPhraseBacking, AHarmonicGuard: Boolean): TJSONObject;
+  const AMatchPhraseBacking, AHarmonicGuard: Boolean;
+  const ADisableDynamicVoices: Boolean = False;
+  const AOrchMode: String = '';
+  const APercKit: String = '';
+  const AAuxPerc: String = '';
+  const APinTempoBpm: Integer = 0;
+  const ADisableRelationshipBridge: Boolean = False;
+  const AExplicitBridgeDirections: Boolean = False;
+  const AExpressionVersion: Integer = -1): TJSONObject;
+var
+  LDirs: TJSONObject;
 begin
   Result := TJSONObject.Create;
   Result.Add('evolution_steps', AEvo);
@@ -125,6 +135,26 @@ begin
   Result.Add('physical_quality', APhysQuality);
   Result.Add('match_phrase_backing', AMatchPhraseBacking);
   Result.Add('harmonic_clash_guard', AHarmonicGuard);
+  if ADisableDynamicVoices then
+    Result.Add('disable_dynamic_voices', True);
+  if (Trim(AOrchMode) <> '') and (LowerCase(Trim(AOrchMode)) <> 'auto') then
+    Result.Add('orchestration_mode', LowerCase(Trim(AOrchMode)));
+  if (Trim(APercKit) <> '') and (LowerCase(Trim(APercKit)) <> 'auto') then
+    Result.Add('percussion_kit', LowerCase(Trim(APercKit)));
+  if (Trim(AAuxPerc) <> '') and (LowerCase(Trim(AAuxPerc)) <> 'auto') then
+    Result.Add('aux_percussion', LowerCase(Trim(AAuxPerc)));
+  if APinTempoBpm >= 40 then
+    Result.Add('pin_tempo_bpm', Min(240, APinTempoBpm));
+  if (AExpressionVersion >= 0) and (AExpressionVersion <= 1) then
+    Result.Add('expression_version', AExpressionVersion);
+  if ADisableRelationshipBridge or AExplicitBridgeDirections then
+  begin
+    LDirs := TJSONObject.Create;
+    LDirs.Add('version', 1);
+    LDirs.Add('opening', False);
+    LDirs.Add('disable_relationship_bridge', ADisableRelationshipBridge);
+    Result.Add('directions', LDirs);
+  end;
 end;
 
 procedure PrintJobSummary(const AJob: TJSONObject);
@@ -203,7 +233,10 @@ var
   LPhysDrums, LPhysQuality, LLevelsText: String;
   LStartFrame, LEndFrame: Int64;
   LDurationMs, LSeed, LTempo, LEvo, LRev: Integer;
-  LPhysStrings, LMatchPhrase, LHarmGuard, LOk: Boolean;
+  LPhysStrings, LMatchPhrase, LHarmGuard, LDisableBridge, LOk: Boolean;
+  LPercKit, LAuxPerc, LOrchMode: String;
+  LDisableDyn: Boolean;
+  LPinTempoBpm, LExprVersion: Integer;
   LDisc, LEntry, LWrite, LPlaylist, LItem, LClip, LProject: TJSONObject;
   LJobReq, LInst, LMg, LEnq, LJob, LStyleWrite, LSavedStyle: TJSONObject;
   LItems, LClips, LCls, LClipCls: TJSONArray;
@@ -228,6 +261,15 @@ begin
   LLevelsText := ArgValue('--levels', '86,82,74,86,80,56');
   LMatchPhrase := ArgBool('--match-phrase-backing', False);
   LHarmGuard := ArgBool('--harmonic-clash-guard', True);
+  LDisableDyn := ArgBool('--disable-dynamic-voices', False);
+  LOrchMode := LowerCase(Trim(ArgValue('--orchestration-mode', '')));
+  LPercKit := LowerCase(Trim(ArgValue('--percussion-kit', '')));
+  LAuxPerc := LowerCase(Trim(ArgValue('--aux-percussion', '')));
+  LPinTempoBpm := ArgInt('--pin-tempo-bpm', 0);
+  LExprVersion := ArgInt('--expression-version', -1);
+  LDisableBridge := ArgBool('--disable-relationship-bridge', False);
+  if LowerCase(Trim(ArgValue('--directions-bridge', ''))) = 'off' then
+    LDisableBridge := True;
 
   if (LCatalog = '') or (LLibrary = '') or (LJobId = '') or (LProjId = '') then
     raise EAudio.Create('learn-window requires --catalog, --library, --match, --job-id, --project-id');
@@ -297,7 +339,9 @@ begin
     WriteLn('PROJECT_SNAPSHOT_SHA256=', LProject.Strings['snapshot_sha256']);
 
     LMg := BuildMultiGraphObj(LEvo, LPhysStrings, LPhysDrums, LPhysQuality,
-      LMatchPhrase, LHarmGuard);
+      LMatchPhrase, LHarmGuard, LDisableDyn, LOrchMode, LPercKit, LAuxPerc,
+      LPinTempoBpm, LDisableBridge,
+      LowerCase(Trim(ArgValue('--directions-bridge', ''))) <> '', LExprVersion);
     LInst := TJSONObject.Create;
     LInst.Add('tempo_bpm', LTempo);
     LInst.Add('tonic', 0);
@@ -349,9 +393,9 @@ end;
 procedure CmdRunStyle;
 var
   LCatalog, LLibrary, LStyleId, LProjId, LJobId: String;
-  LPhysDrums, LPhysQuality: String;
-  LDurationMs, LSeed, LEvo: Integer;
-  LPhysStrings, LMatchPhrase, LHarmGuard, LOk: Boolean;
+  LPhysDrums, LPhysQuality, LOrchMode, LPercKit, LAuxPerc: String;
+  LDurationMs, LSeed, LEvo, LPinTempoBpm, LExprVersion: Integer;
+  LPhysStrings, LMatchPhrase, LHarmGuard, LDisableDyn, LDisableBridge, LOk: Boolean;
   LStyle, LProject, LJobReq, LMg, LEnq, LJob: TJSONObject;
 begin
   LCatalog := ExpandFileName(ArgValue('--catalog', ''));
@@ -369,6 +413,15 @@ begin
   LPhysQuality := LowerCase(Trim(ArgValue('--phys-quality', 'studio')));
   LMatchPhrase := ArgBool('--match-phrase-backing', False);
   LHarmGuard := ArgBool('--harmonic-clash-guard', True);
+  LDisableDyn := ArgBool('--disable-dynamic-voices', False);
+  LOrchMode := LowerCase(Trim(ArgValue('--orchestration-mode', '')));
+  LPercKit := LowerCase(Trim(ArgValue('--percussion-kit', '')));
+  LAuxPerc := LowerCase(Trim(ArgValue('--aux-percussion', '')));
+  LPinTempoBpm := ArgInt('--pin-tempo-bpm', 0);
+  LExprVersion := ArgInt('--expression-version', -1);
+  LDisableBridge := ArgBool('--disable-relationship-bridge', False);
+  if LowerCase(Trim(ArgValue('--directions-bridge', ''))) = 'off' then
+    LDisableBridge := True;
 
   if (LCatalog = '') or (LStyleId = '') or (LProjId = '') or (LJobId = '') then
     raise EAudio.Create('run-style requires --catalog, --style-id, --project-id, --job-id');
@@ -386,7 +439,9 @@ begin
     end;
     LProject := ReadStudioProject(LCatalog, LProjId);
     LMg := BuildMultiGraphObj(LEvo, LPhysStrings, LPhysDrums, LPhysQuality,
-      LMatchPhrase, LHarmGuard);
+      LMatchPhrase, LHarmGuard, LDisableDyn, LOrchMode, LPercKit, LAuxPerc,
+      LPinTempoBpm, LDisableBridge,
+      LowerCase(Trim(ArgValue('--directions-bridge', ''))) <> '', LExprVersion);
 
     LJobReq := TJSONObject.Create;
     LJobReq.Add('format', StudioJobWriteFormat);
@@ -569,11 +624,11 @@ end;
 procedure CmdBlendStyles;
 var
   LCatalog, LLibrary, LLeftId, LRightId, LProjId, LJobId, LSaveName: String;
-  LPhysDrums, LPhysQuality, LTempoMode: String;
-  LDurationMs, LSeed, LEvo: Integer;
+  LPhysDrums, LPhysQuality, LTempoMode, LOrchMode, LPercKit, LAuxPerc: String;
+  LDurationMs, LSeed, LEvo, LPinTempoBpm, LExprVersion: Integer;
   LHarmId, LHarmEnr, LRhyId, LRhyEnr, LMelId, LMelEnr: Integer;
   LFormId, LFormEnr, LSoundId, LSoundEnr, LInstId, LInstEnr, LExprId, LExprEnr: Integer;
-  LPhysStrings, LMatchPhrase, LHarmGuard, LOk: Boolean;
+  LPhysStrings, LMatchPhrase, LHarmGuard, LDisableDyn, LDisableBridge, LOk: Boolean;
   LProject, LJobReq, LMg, LBlend, LDims, LEnq, LJob, LSaveWrite, LSavedStyle: TJSONObject;
   function DimObj(const AId, AEnr: Integer; const ALock: Boolean = False; const AParent: Integer = -1): TJSONObject;
   begin
@@ -602,6 +657,13 @@ begin
   LPhysQuality := LowerCase(Trim(ArgValue('--phys-quality', 'studio')));
   LMatchPhrase := ArgBool('--match-phrase-backing', False);
   LHarmGuard := ArgBool('--harmonic-clash-guard', True);
+  LDisableDyn := ArgBool('--disable-dynamic-voices', False);
+  LOrchMode := LowerCase(Trim(ArgValue('--orchestration-mode', '')));
+  LPercKit := LowerCase(Trim(ArgValue('--percussion-kit', '')));
+  LAuxPerc := LowerCase(Trim(ArgValue('--aux-percussion', '')));
+  LPinTempoBpm := ArgInt('--pin-tempo-bpm', 0);
+  LExprVersion := ArgInt('--expression-version', -1);
+  LDisableBridge := ArgBool('--disable-relationship-bridge', False);
 
   LHarmId := ArgInt('--harm-id', 50); LHarmEnr := ArgInt('--harm-enr', 50);
   LRhyId := ArgInt('--rhy-id', 0); LRhyEnr := ArgInt('--rhy-enr', 100);
@@ -617,7 +679,10 @@ begin
   LProject := ReadStudioProject(LCatalog, LProjId);
   LJobReq := nil; LEnq := nil; LJob := nil; LSavedStyle := nil;
   try
-    LMg := BuildMultiGraphObj(LEvo, LPhysStrings, LPhysDrums, LPhysQuality, LMatchPhrase, LHarmGuard);
+    LMg := BuildMultiGraphObj(LEvo, LPhysStrings, LPhysDrums, LPhysQuality,
+      LMatchPhrase, LHarmGuard, LDisableDyn, LOrchMode, LPercKit, LAuxPerc,
+      LPinTempoBpm, LDisableBridge,
+      LowerCase(Trim(ArgValue('--directions-bridge', ''))) <> '', LExprVersion);
     LDims := TJSONObject.Create([
       'harmony', DimObj(LHarmId, LHarmEnr),
       'rhythm', DimObj(LRhyId, LRhyEnr),
@@ -736,7 +801,7 @@ end;
 procedure CmdReperform;
 var
   LCatalog, LLibrary, LParentId, LJobId, LToneJson, LToneFile, LLabel: String;
-  LRigRole: Integer;
+  LRigRole, LExprVersion: Integer;
   LOk, LBypassFx: Boolean;
   LParent, LParentReq, LParentRes, LReq, LEnq, LJob, LSD, LMixObj: TJSONObject;
   LToneRigs, LMixParts: TJSONArray;
@@ -751,6 +816,7 @@ begin
   LParentId := ArgValue('--parent-job', '');
   LJobId := ArgValue('--job-id', '');
   LRigRole := ArgInt('--tone-rig-role', -1);
+  LExprVersion := ArgInt('--expression-version', -1);
   LToneJson := ArgValue('--tone-rig-json', '');
   LToneFile := ArgValue('--tone-rig-file', '');
   LBypassFx := ArgBool('--bypass-effects', False);
@@ -784,6 +850,8 @@ begin
       'parent_job_id', LParentId,
       'parent_plan_sha256', LParentRes.Strings['plan_sha256'],
       'variant_label', LLabel]);
+    if (LExprVersion >= 0) and (LExprVersion <= 1) then
+      LReq.Add('expression_version', LExprVersion);
     if (LRigRole >= 0) and (LRigRole <= 2) and (Trim(LToneJson) <> '') then
     begin
       LParsed := GetJSON(LToneJson);
@@ -1210,11 +1278,207 @@ begin
   end;
 end;
 
+procedure CmdSaveKeptStyle;
+var
+  LCatalog, LJobId, LName, LRelId, LRole, LKind, LSrcSpan, LLabel: String;
+  LPhraseIdx, LWeight: Integer;
+  LLocked: Boolean;
+  LWrite, LKeepItem, LSaved: TJSONObject;
+  LKeepArr: TJSONArray;
+begin
+  LCatalog := ExpandFileName(ArgValue('--catalog', ''));
+  LJobId := Trim(ArgValue('--job-id', ''));
+  LName := Trim(ArgValue('--name', ''));
+  LRelId := Trim(ArgValue('--relation-id', ''));
+  LRole := LowerCase(Trim(ArgValue('--role', 'lead')));
+  LKind := LowerCase(Trim(ArgValue('--kind', 'answer_return')));
+  LPhraseIdx := ArgInt('--phrase', -1);
+  LWeight := ArgInt('--weight', 6);
+  LLocked := ArgBool('--locked', False);
+  LSrcSpan := Trim(ArgValue('--source-span', ''));
+  LLabel := Trim(ArgValue('--label', 'kept_discovery'));
+  if (LCatalog = '') or (LJobId = '') or (LName = '') or (LRelId = '') then
+    raise EAudio.Create('save-kept-style requires --catalog, --job-id, --name, --relation-id');
+
+  LKeepItem := TJSONObject.Create([
+    'kind', LKind,
+    'relation_id', LRelId,
+    'role', LRole,
+    'phrase_index', LPhraseIdx,
+    'weight', LWeight,
+    'locked', LLocked,
+    'source_span', LSrcSpan,
+    'label', LLabel]);
+  LKeepArr := TJSONArray.Create([LKeepItem]);
+  LWrite := TJSONObject.Create([
+    'format', 'pythian.studio.style.write.v1',
+    'job_id', LJobId,
+    'name', LName]);
+  LWrite.Add('keep_relationships', LKeepArr);
+  LSaved := nil;
+  try
+    LSaved := SaveStudioStyle(LCatalog, LWrite);
+    WriteLn('SAVED_STYLE_ID=', LSaved.Strings['id']);
+    WriteLn('SAVED_STYLE_SHA256=', LSaved.Strings['sha256']);
+    WriteLn('SAVED_STYLE_NAME=', LSaved.Strings['name']);
+    WriteLn('KEPT_RELATIONSHIP_COUNT=', LSaved.Get('kept_relationship_count', 0));
+  finally
+    LSaved.Free;
+    LWrite.Free;
+  end;
+end;
+
+procedure CmdExtractCue;
+var
+  LInputsArg, LOutPath: String;
+  LFiles: TStringList;
+  LClip, LOutClip: TAudioClip;
+  LSrc, LSum: TAudioSamples;
+  LStartSec, LEndSec, LRmsDb, LPeakDb: Double;
+  LSR, LCh, LStartF, LEndF, LLenF, I, K, LIdx: Integer;
+  LFS: TFormatSettings;
+  LFsOut: TFileStream;
+  LOutSha: String;
+begin
+  LInputsArg := Trim(ArgValue('--inputs', ArgValue('--in', '')));
+  LOutPath := ExpandFileName(ArgValue('--out', ''));
+  LStartSec := StrToFloatDef(ArgValue('--start-sec', '0'), 0.0);
+  LEndSec := StrToFloatDef(ArgValue('--end-sec', '0'), 0.0);
+  if (LInputsArg = '') or (LOutPath = '') then
+    raise EAudio.Create('extract-cue requires --inputs (or --in) and --out');
+
+  LFiles := TStringList.Create;
+  try
+    LFiles.Delimiter := ';';
+    LFiles.StrictDelimiter := True;
+    LFiles.DelimitedText := LInputsArg;
+    if LFiles.Count = 0 then raise EAudio.Create('extract-cue needs at least one input WAV');
+
+    LSR := 0; LCh := 0; LStartF := 0; LEndF := 0; LLenF := 0;
+    LSum := nil;
+    for K := 0 to LFiles.Count - 1 do
+    begin
+      LClip := LoadWave(ExpandFileName(Trim(LFiles[K])));
+      try
+        if K = 0 then
+        begin
+          LSR := LClip.SampleRate;
+          LCh := Max(1, LClip.Channels);
+          LStartF := Max(0, Min(LClip.FrameCount - 1, Round(LStartSec * LSR)));
+          if LEndSec > LStartSec then
+            LEndF := Min(LClip.FrameCount, Round(LEndSec * LSR))
+          else
+            LEndF := LClip.FrameCount;
+          LLenF := Max(1, LEndF - LStartF);
+          SetLength(LSum, LLenF * LCh);
+          for I := 0 to High(LSum) do LSum[I] := 0.0;
+        end;
+        LSrc := LClip.CopySamples;
+        for I := 0 to Min(LLenF, LClip.FrameCount - LStartF) - 1 do
+        begin
+          LIdx := (LStartF + I) * LCh;
+          LSum[I * LCh] := LSum[I * LCh] + LSrc[LIdx];
+          if (LCh > 1) and (LClip.Channels > 1) then
+            LSum[I * LCh + 1] := LSum[I * LCh + 1] + LSrc[LIdx + 1];
+        end;
+      finally
+        LClip.Free;
+      end;
+    end;
+    for I := 0 to High(LSum) do
+      if LSum[I] > 0.999 then LSum[I] := 0.999
+      else if LSum[I] < -0.999 then LSum[I] := -0.999;
+
+    LOutClip := TAudioClip.Create(LSR, LCh, LSum);
+    try
+      ForceDirectories(ExtractFileDir(LOutPath));
+      SaveWavePcm16(LOutPath, LOutClip);
+    finally
+      LOutClip.Free;
+    end;
+    MeasureSamplesStats(LSum, LCh, 0, LLenF, LRmsDb, LPeakDb);
+    LFsOut := TFileStream.Create(LOutPath, fmOpenRead or fmShareDenyWrite);
+    try
+      LOutSha := Sha256Stream(LFsOut, LFsOut.Size);
+    finally
+      LFsOut.Free;
+    end;
+    LFS := DefaultFormatSettings; LFS.DecimalSeparator := '.';
+    WriteLn(Format('CUE_FRAMES=%d SR=%d RMS_DB=%.3f PEAK_DB=%.3f OUT_SHA256=%s',
+      [LLenF, LSR, LRmsDb, LPeakDb, LOutSha], LFS));
+  finally
+    LFiles.Free;
+  end;
+end;
+
+procedure CmdDiffWav;
+var
+  LLeftPath, LRightPath, LLSha, LRSha: String;
+  LC1, LC2: TAudioClip;
+  LS1, LS2: TAudioSamples;
+  LStartSec, LEndSec, LSumSq, LRefSq, LMaxAbs, LD, LRmsDiff, LV1, LV2: Double;
+  LSR, LCh, LStartF, LEndF, I, LIdx: Integer;
+  LStream: TFileStream;
+  LFmt: TFormatSettings;
+begin
+  LLeftPath := ExpandFileName(ArgValue('--left', ''));
+  LRightPath := ExpandFileName(ArgValue('--right', ''));
+  LStartSec := StrToFloatDef(ArgValue('--start-sec', '0'), 0.0);
+  LEndSec := StrToFloatDef(ArgValue('--end-sec', '0'), 0.0);
+  if (LLeftPath = '') or (LRightPath = '') then
+    raise EAudio.Create('diff-wav requires --left and --right');
+  LStream := TFileStream.Create(LLeftPath, fmOpenRead or fmShareDenyWrite);
+  try LLSha := Sha256Stream(LStream, LStream.Size); finally LStream.Free; end;
+  LStream := TFileStream.Create(LRightPath, fmOpenRead or fmShareDenyWrite);
+  try LRSha := Sha256Stream(LStream, LStream.Size); finally LStream.Free; end;
+
+  LC1 := LoadWave(LLeftPath);
+  LC2 := LoadWave(LRightPath);
+  try
+    LSR := LC1.SampleRate;
+    LCh := Max(1, Min(LC1.Channels, LC2.Channels));
+    LStartF := Max(0, Round(LStartSec * LSR));
+    if LEndSec > LStartSec then
+      LEndF := Min(Min(LC1.FrameCount, LC2.FrameCount), Round(LEndSec * LSR))
+    else
+      LEndF := Min(LC1.FrameCount, LC2.FrameCount);
+    LS1 := LC1.CopySamples;
+    LS2 := LC2.CopySamples;
+    LSumSq := 0.0; LRefSq := 0.0; LMaxAbs := 0.0;
+    for I := LStartF to LEndF - 1 do
+    begin
+      LIdx := I * LCh;
+      LV1 := LS1[LIdx]; LV2 := LS2[LIdx];
+      LD := Abs(LV1 - LV2);
+      if LD > LMaxAbs then LMaxAbs := LD;
+      LSumSq := LSumSq + Sqr(LV1 - LV2);
+      LRefSq := LRefSq + Sqr(LV1);
+      if LCh > 1 then
+      begin
+        LV1 := LS1[LIdx + 1]; LV2 := LS2[LIdx + 1];
+        LD := Abs(LV1 - LV2);
+        if LD > LMaxAbs then LMaxAbs := LD;
+        LSumSq := LSumSq + Sqr(LV1 - LV2);
+        LRefSq := LRefSq + Sqr(LV1);
+      end;
+    end;
+    if LRefSq > 1e-12 then LRmsDiff := Sqrt(LSumSq / LRefSq)
+    else LRmsDiff := Sqrt(LSumSq / Max(1.0, Double((LEndF - LStartF) * LCh)));
+    LFmt := DefaultFormatSettings; LFmt.DecimalSeparator := '.';
+    WriteLn(Format('BYTE_IDENTICAL=%s NORM_RMS_DIFF=%.6f MAX_ABS_DIFF=%.6f LEFT_SHA256=%s RIGHT_SHA256=%s',
+      [BoolToStr(SameText(LLSha, LRSha), True), LRmsDiff, LMaxAbs, LLSha, LRSha], LFmt));
+  finally
+    LC2.Free;
+    LC1.Free;
+  end;
+end;
+
 procedure Usage;
 begin
   WriteLn('Usage:');
   WriteLn('  pythian.style.experiment learn-window --catalog <dir> --library <dir> --match <substr> --job-id <id> --project-id <id> [options]');
   WriteLn('  pythian.style.experiment run-style --catalog <dir> --style-id <id> --project-id <id> --job-id <id> [options]');
+  WriteLn('  pythian.style.experiment save-kept-style --catalog <dir> --job-id <id> --name <childName> --relation-id <relId> [--role lead] [--phrase -1] [--weight 6] [--locked false]');
   WriteLn('  pythian.style.experiment regen-section --catalog <dir> --parent-job <id> --job-id <id> [--section-id <id>|--section-kind <kind>|--section-index <n>] [--parts 0,1,1,0,0,0]');
   WriteLn('  pythian.style.experiment blend-styles --catalog <dir> --left-style <id> --right-style <id> --project-id <id> --job-id <id> [--save-style <name>]');
   WriteLn('  pythian.style.experiment wfc-edit --catalog <dir> --parent-job <id> --script <text> [--job-id <id>] [--seed <n>] [--evaluate-only true|false]');
@@ -1222,6 +1486,8 @@ begin
   WriteLn('  pythian.style.experiment level-match --in <wav> --out <wav> [--target-rms-db -16.0] [--max-peak-db -1.0]');
   WriteLn('  pythian.style.experiment level-match-group --in <wav1> --in <wav2> [--inputs <a;b>] --out-dir <dir> [--receipt <json>] [--target-rms-db -16.0] [--max-peak-db -1.0]');
   WriteLn('  pythian.style.experiment truncate-control --in <wav> --out <wav> [--catalog <dir> --job-id <id>] [--cut-frame <n>]');
+  WriteLn('  pythian.style.experiment extract-cue --inputs <a.wav;b.wav> --start-sec <f> --end-sec <f> --out <wav>');
+  WriteLn('  pythian.style.experiment diff-wav --left <a.wav> --right <b.wav> [--start-sec <f> --end-sec <f>]');
 end;
 
 var
@@ -1238,6 +1504,8 @@ begin
       CmdLearnWindow
     else if LCmd = 'run-style' then
       CmdRunStyle
+    else if LCmd = 'save-kept-style' then
+      CmdSaveKeptStyle
     else if LCmd = 'regen-section' then
       CmdRegenSection
     else if LCmd = 'blend-styles' then
@@ -1252,6 +1520,10 @@ begin
       CmdLevelMatchGroup
     else if LCmd = 'truncate-control' then
       CmdTruncateControl
+    else if LCmd = 'extract-cue' then
+      CmdExtractCue
+    else if LCmd = 'diff-wav' then
+      CmdDiffWav
     else
     begin
       Usage;

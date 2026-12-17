@@ -132,6 +132,12 @@ type
     Example: TLearnedBarSource;
     KitUnknown: Boolean; // pitched evidence only, no local drum or rest proposals
     Steps: array[0..2, 0..7] of Byte; // 0 = no hit identified, 1..127 = velocity
+    { Phase D2/D4: Per-step ternary percussion evidence (Ord(TDrumStepEvidence):
+      0=unknown, 1=confirmed_rest, 2=ambiguous_candidate, 3=confirmed_attack),
+      confidence (0..100), and signed local transient offset in ms (-250..+250). }
+    StepEvidence: array[0..2, 0..7] of Byte;
+    StepConfidence: array[0..2, 0..7] of Byte;
+    StepOffsetMs: array[0..2, 0..7] of SmallInt;
     SilentSteps: Byte; // bit S = positive evidence of silence across the mix
     UnknownSteps: Byte; // no pitch proposal for the cell, distinct from a bass rest
     BassSteps: array[0..7] of Byte;   // Joint Beat-1-aligned bass attack/hold pocket
@@ -150,6 +156,23 @@ type
     Weight: Double;
     HitCount: Byte;
   end;
+  { Phase D5/D6: Measured compositional, harmonic, bass-hold and micro-timing
+    tendencies captured directly across source bars and transitions. Consumed
+    by Phase F macro-section and phrase WFC passes without genre rules. }
+  TLearnedFormTendencies = record
+    Valid: Boolean;
+    ObservedBars: Integer;
+    ObservedTransitions: Integer;
+    OpeningSparsity01: Double;     { 0..1 relative sparsity of opening quarter vs body }
+    ContrastCadenceBars: Double;   { mean bar run length before arc/texture change }
+    DynamicSpread01: Double;       { normalized bar energy spread }
+    DropRate01: Double;            { fraction of bars with drop/intro breathing space }
+    LiftRate01: Double;            { fraction of bars rising into lift/peak energy }
+    ChordChangeRate01: Double;     { fraction of adjacent chord-known bars that change harmony }
+    BassHoldRatio01: Double;       { fraction of sounding bass steps held vs re-attacked }
+    BassKitOffsetMs: Double;       { mean measured local transient offset in ms across confirmed kit hits }
+  end;
+
   TLearnedDrumPatterns = array of TLearnedDrumPattern;
 
   { Contiguous two-bar joint rhythm/bass/chord/dynamic/lead pocket captured
@@ -263,6 +286,8 @@ type
     LearnedRhythmicRest01: Double;
     LearnedMeterNumerator: Integer;
     LearnedMeterConfidence01: Double;
+    { Phase D5/D6: Measured compositional & articulation tendencies for Phase F WFC }
+    FormTendencies: TLearnedFormTendencies;
   end;
 
   TLearnedMotifStepAction = (lmsRest, lmsAttack, lmsHold);
@@ -1808,12 +1833,16 @@ var
   LPocketPool: TLearnedTwoBarPockets;
   LPocket, LTmpPocket: TLearnedTwoBarPocket;
   LPocketDup: Boolean;
-  LPatScore: Double;
+  LPatScore, LKnownKitDrumSum, LKnownKitDrumAvg: Double;
+  LKnownKitBarCount: Integer;
   LPatMinVel, LPatMaxVel, LLateHits, LLateSnareHits: Integer;
   LPatMerged, LNextDiffSection, LHasPitchedEvidence: Boolean;
   LProfFuzz, LProfGrit, LProfBloom, LProfEcho, LProfSpace, LProfMidW: Double;
   LProfMod, LProfDrums, LProfPunch, LCleanSpaceFactor: Double;
   LMeanWet, LMeanBloom, LMeanEcho, LMeanMod, LMeanSnHall, LMeanGrit: Double;
+  LFormOpenSum, LFormBodySum, LFormOffsetSum: Double;
+  LFormOpenCnt, LFormBodyCnt, LFormDropCnt, LFormLiftCnt, LFormTransCnt, LFormRunCnt: Integer;
+  LFormChordPairs, LFormChordMoves, LFormBassAtks, LFormBassHolds, LFormOffsetCnt: Integer;
   LBarFx: TBarFxObservation;
   LWetC, LBloomC, LModC, LEchoB, LSnHallB, LGritB: Double;
   LDeltaWet, LDeltaBloom, LDeltaEcho, LDeltaMod, LDeltaSnHall, LDeltaGrit: Double;
@@ -2722,6 +2751,19 @@ begin
     so negative space is retained instead of inflating drum density during pooling.
     Up to two fills can accompany the regular grooves. }
   LCandPats := nil;
+  LKnownKitDrumSum := 0.0;
+  LKnownKitBarCount := 0;
+  if LAllowDrums then
+    for B := 0 to LBarCount - 1 do
+      if LBars[B].Valid then
+      begin
+        LKnownKitDrumSum := LKnownKitDrumSum + LBars[B].DrumHits;
+        Inc(LKnownKitBarCount);
+      end;
+  if LKnownKitBarCount > 0 then
+    LKnownKitDrumAvg := Max(Result.AvgDrumHits, LKnownKitDrumSum / LKnownKitBarCount)
+  else
+    LKnownKitDrumAvg := Result.AvgDrumHits;
   if (Result.AvgDrumHits >= 0.5) or not LAllowDrums then
   begin
     for B := 0 to LBarCount - 1 do
@@ -2796,6 +2838,25 @@ begin
           for S := 0 to 7 do
           begin
             LPat.Steps[D, S] := LBars[B].DrumVelBar[D, S];
+            C := LDownbeatShift + B * 8 + S;
+            if (C >= 0) and (C < Length(AGrid.DrumEvidence)) then
+            begin
+              LPat.StepEvidence[D, S] := Byte(Ord(AGrid.DrumEvidence[C][D]));
+              if C < Length(AGrid.DrumConfidence01) then
+                LPat.StepConfidence[D, S] := AGrid.DrumConfidence01[C][D];
+              if C < Length(AGrid.DrumOffsetsMs) then
+                LPat.StepOffsetMs[D, S] := AGrid.DrumOffsetsMs[C][D];
+            end
+            else if LPat.Steps[D, S] > 0 then
+            begin
+              LPat.StepEvidence[D, S] := Byte(Ord(dseConfirmedAttack));
+              LPat.StepConfidence[D, S] := 80;
+            end
+            else if (LPat.SilentSteps and (1 shl S)) <> 0 then
+            begin
+              LPat.StepEvidence[D, S] := Byte(Ord(dseConfirmedRest));
+              LPat.StepConfidence[D, S] := 100;
+            end;
             if LPat.Steps[D, S] > 0 then
             begin
               if LPat.Steps[D, S] < LPatMinVel then LPatMinVel := LPat.Steps[D, S];
@@ -2808,8 +2869,8 @@ begin
           ((LBars[B + 1].ArcIdx <> LBars[B].ArcIdx) or (LBars[B + 1].FeelIdx <> LBars[B].FeelIdx));
         LPat.IsFill :=
           ((((B + 1) mod 4 = 0) or LNextDiffSection) and
-           ((LBars[B].DrumHits >= Round(Result.AvgDrumHits * 1.15)) or (LLateHits >= 3))) or
-          ((LLateSnareHits >= 2) and (LBars[B].DrumHits >= Round(Result.AvgDrumHits * 1.30)));
+           ((LBars[B].DrumHits >= Round(LKnownKitDrumAvg * 1.15)) or (LLateHits >= 3))) or
+          ((LLateSnareHits >= 2) and (LBars[B].DrumHits >= Round(LKnownKitDrumAvg * 1.30)));
 
         { Score bar pattern cleanliness & musicality (reward crisp rhythm & velocity contrast,
           retain genuine sparse/breathing bars fairly, and penalize smeared wall-of-20+ bars). }
@@ -2919,20 +2980,28 @@ begin
     end;
     if Length(LPocketPool) > 0 then
     begin
+      { Retain observed-kit two-bar pockets ahead of kit_unknown pockets so
+        unresolved drum windows never evict measured active Bass<->Kit pockets. }
       for I := 0 to High(LPocketPool) - 1 do
         for J := I + 1 to High(LPocketPool) do
-          if (LPocketPool[J].Weight > LPocketPool[I].Weight) or
-             ((Abs(LPocketPool[J].Weight - LPocketPool[I].Weight) <= 1e-12) and
-              (LPocketPool[J].FirstFrame < LPocketPool[I].FirstFrame)) then
+          if ((not (LPocketPool[J].BarA.KitUnknown or LPocketPool[J].BarB.KitUnknown)) and
+              (LPocketPool[I].BarA.KitUnknown or LPocketPool[I].BarB.KitUnknown)) or
+             (((LPocketPool[J].BarA.KitUnknown or LPocketPool[J].BarB.KitUnknown) =
+               (LPocketPool[I].BarA.KitUnknown or LPocketPool[I].BarB.KitUnknown)) and
+              ((LPocketPool[J].Weight > LPocketPool[I].Weight) or
+               ((Abs(LPocketPool[J].Weight - LPocketPool[I].Weight) <= 1e-12) and
+                (LPocketPool[J].FirstFrame < LPocketPool[I].FirstFrame)))) then
           begin
             LTmpPocket := LPocketPool[I];
             LPocketPool[I] := LPocketPool[J];
             LPocketPool[J] := LTmpPocket;
           end;
-      if Length(LPocketPool) > MaximumLearnedTwoBarPockets then
-        SetLength(LPocketPool, MaximumLearnedTwoBarPockets);
+      { Compute GrooveTrans over ALL observed valid pockets BEFORE truncating
+        the retained exemplar list to MaximumLearnedTwoBarPockets. }
       Result.TwoBarPockets := LPocketPool;
       RebuildGrooveTransitionsFromPockets(Result);
+      if Length(Result.TwoBarPockets) > MaximumLearnedTwoBarPockets then
+        SetLength(Result.TwoBarPockets, MaximumLearnedTwoBarPockets);
     end;
   end;
   Result.HasLearnedGroove := True;
@@ -2954,6 +3023,80 @@ begin
       for D := 0 to 2 do
         for K := 0 to 11 do
           Result.BeatPhaseProb[D, K] := Clamp01(AProfile.BandBeatPhase[D, K]);
+  end;
+
+  { Phase D5/D6: Measure source compositional, harmonic, bass-hold & timing tendencies }
+  LFormOpenSum := 0.0; LFormBodySum := 0.0; LFormOffsetSum := 0.0;
+  LFormOpenCnt := 0; LFormBodyCnt := 0; LFormDropCnt := 0; LFormLiftCnt := 0;
+  LFormTransCnt := 0; LFormRunCnt := 1;
+  LFormChordPairs := 0; LFormChordMoves := 0;
+  LFormBassAtks := 0; LFormBassHolds := 0; LFormOffsetCnt := 0;
+  LPrevArc := -1; LPrevTex := -1;
+  for B := 0 to LBarCount - 1 do
+  begin
+    if not LBars[B].Valid then Continue;
+    if B < Max(1, LBarCount div 4) then
+    begin
+      LFormOpenSum := LFormOpenSum + LBars[B].Energy;
+      Inc(LFormOpenCnt);
+    end
+    else
+    begin
+      LFormBodySum := LFormBodySum + LBars[B].Energy;
+      Inc(LFormBodyCnt);
+    end;
+    if LBars[B].ArcIdx in [SL_ARC_DROP, SL_ARC_INTRO] then Inc(LFormDropCnt);
+    if LBars[B].ArcIdx in [SL_ARC_LIFT, SL_ARC_PEAK] then Inc(LFormLiftCnt);
+    if LPrevArc >= 0 then
+    begin
+      Inc(LFormTransCnt);
+      if (LBars[B].ArcIdx <> LPrevArc) or (LBars[B].TexIdx <> LPrevTex) then
+        Inc(LFormRunCnt);
+    end;
+    if (B > 0) and LBars[B - 1].Valid and LBars[B - 1].ChordKnown and LBars[B].ChordKnown then
+    begin
+      Inc(LFormChordPairs);
+      if LBars[B - 1].ChordMask <> LBars[B].ChordMask then
+        Inc(LFormChordMoves);
+    end;
+    for S := 0 to 7 do
+    begin
+      if (LBars[B].BassStepBar[S] >= 1) and (LBars[B].BassStepBar[S] <= 127) then
+        Inc(LFormBassAtks)
+      else if LBars[B].BassStepBar[S] >= 128 then
+        Inc(LFormBassHolds);
+      C := LDownbeatShift + B * 8 + S;
+      if (C >= 0) and (C < Length(AGrid.DrumOffsetsMs)) and (C < Length(AGrid.Drums)) then
+        for D := 0 to 2 do
+          if AGrid.Drums[C][D] > 0 then
+          begin
+            LFormOffsetSum := LFormOffsetSum + AGrid.DrumOffsetsMs[C][D];
+            Inc(LFormOffsetCnt);
+          end;
+    end;
+    LPrevArc := LBars[B].ArcIdx;
+    LPrevTex := LBars[B].TexIdx;
+  end;
+  Result.FormTendencies := Default(TLearnedFormTendencies);
+  if LValidBars >= 2 then
+  begin
+    Result.FormTendencies.Valid := True;
+    Result.FormTendencies.ObservedBars := LValidBars;
+    Result.FormTendencies.ObservedTransitions := LFormTransCnt;
+    if (LFormOpenCnt > 0) and (LFormBodyCnt > 0) and ((LFormBodySum / LFormBodyCnt) > 1e-6) then
+      Result.FormTendencies.OpeningSparsity01 := Clamp01(1.0 - (LFormOpenSum / LFormOpenCnt) / (LFormBodySum / LFormBodyCnt))
+    else
+      Result.FormTendencies.OpeningSparsity01 := 0.0;
+    Result.FormTendencies.ContrastCadenceBars := Max(1.0, Min(16.0, ToFloat64(LValidBars) / Max(1, LFormRunCnt)));
+    Result.FormTendencies.DynamicSpread01 := Clamp01(Result.AvgDynamicSpread);
+    Result.FormTendencies.DropRate01 := Clamp01(ToFloat64(LFormDropCnt) / LValidBars);
+    Result.FormTendencies.LiftRate01 := Clamp01(ToFloat64(LFormLiftCnt) / LValidBars);
+    if LFormChordPairs > 0 then
+      Result.FormTendencies.ChordChangeRate01 := Clamp01(ToFloat64(LFormChordMoves) / LFormChordPairs);
+    if (LFormBassAtks + LFormBassHolds) > 0 then
+      Result.FormTendencies.BassHoldRatio01 := Clamp01(ToFloat64(LFormBassHolds) / (LFormBassAtks + LFormBassHolds));
+    if LFormOffsetCnt > 0 then
+      Result.FormTendencies.BassKitOffsetMs := Max(-250.0, Min(250.0, LFormOffsetSum / LFormOffsetCnt));
   end;
 end;
 
@@ -4219,6 +4362,7 @@ var
   LSeamW, LSeamScale, LAvgSliceBars, LDiagCap, LDampMix, LSliceSpreadSum: Double;
   LMinSliceActive, LMaxSliceActive, LSliceActive: Double;
   LWithinSpreadSum, LFeelDwellSum, LChordExtSum, LPumpSum: Double;
+  LFormSumW: Double;
   function MayMerge(const Left, Right: TLearnedDrumPattern): Boolean;
   var
     Step: Integer;
@@ -4250,6 +4394,7 @@ begin
   LGrooveSumW := 0.0;
   LFxSumW := 0.0;
   LPhaseSumW := 0.0;
+  LFormSumW := 0.0;
   LWithinSpreadSum := 0.0;
   LFeelDwellSum := 0.0;
   LChordExtSum := 0.0;
@@ -4502,6 +4647,28 @@ begin
         LSubVotes[2] := LSubVotes[2] + LW;
       K := Max(2, Min(7, ACorpora[I].LearnedMeterNumerator));
       LMeterVotes[K] := LMeterVotes[K] + LW * (0.35 + Clamp01(ACorpora[I].LearnedMeterConfidence01));
+    end;
+    if ACorpora[I].FormTendencies.Valid then
+    begin
+      LFormSumW := LFormSumW + LW;
+      Inc(Result.FormTendencies.ObservedBars, ACorpora[I].FormTendencies.ObservedBars);
+      Inc(Result.FormTendencies.ObservedTransitions, ACorpora[I].FormTendencies.ObservedTransitions);
+      Result.FormTendencies.OpeningSparsity01 := Result.FormTendencies.OpeningSparsity01 +
+        LW * Clamp01(ACorpora[I].FormTendencies.OpeningSparsity01);
+      Result.FormTendencies.ContrastCadenceBars := Result.FormTendencies.ContrastCadenceBars +
+        LW * Max(1.0, Min(16.0, ACorpora[I].FormTendencies.ContrastCadenceBars));
+      Result.FormTendencies.DynamicSpread01 := Result.FormTendencies.DynamicSpread01 +
+        LW * Clamp01(ACorpora[I].FormTendencies.DynamicSpread01);
+      Result.FormTendencies.DropRate01 := Result.FormTendencies.DropRate01 +
+        LW * Clamp01(ACorpora[I].FormTendencies.DropRate01);
+      Result.FormTendencies.LiftRate01 := Result.FormTendencies.LiftRate01 +
+        LW * Clamp01(ACorpora[I].FormTendencies.LiftRate01);
+      Result.FormTendencies.ChordChangeRate01 := Result.FormTendencies.ChordChangeRate01 +
+        LW * Clamp01(ACorpora[I].FormTendencies.ChordChangeRate01);
+      Result.FormTendencies.BassHoldRatio01 := Result.FormTendencies.BassHoldRatio01 +
+        LW * Clamp01(ACorpora[I].FormTendencies.BassHoldRatio01);
+      Result.FormTendencies.BassKitOffsetMs := Result.FormTendencies.BassKitOffsetMs +
+        LW * Max(-250.0, Min(250.0, ACorpora[I].FormTendencies.BassKitOffsetMs));
     end;
   end;
 
@@ -4822,22 +4989,28 @@ begin
     end;
     if Length(LPocketPool) > 0 then
     begin
+      { Never let kit_unknown pockets from sparse/drumless slices evict measured
+        active-kit two-bar pockets during multi-window/multi-parent blending. }
       for I := 0 to High(LPocketPool) - 1 do
         for J := I + 1 to High(LPocketPool) do
-          if (LPocketPool[J].Weight > LPocketPool[I].Weight) or
-             ((Abs(LPocketPool[J].Weight - LPocketPool[I].Weight) <= 1e-12) and
-              ((LPocketPool[J].SourceId < LPocketPool[I].SourceId) or
-               ((LPocketPool[J].SourceId = LPocketPool[I].SourceId) and
-                (LPocketPool[J].FirstFrame < LPocketPool[I].FirstFrame)))) then
+          if ((not (LPocketPool[J].BarA.KitUnknown or LPocketPool[J].BarB.KitUnknown)) and
+              (LPocketPool[I].BarA.KitUnknown or LPocketPool[I].BarB.KitUnknown)) or
+             (((LPocketPool[J].BarA.KitUnknown or LPocketPool[J].BarB.KitUnknown) =
+               (LPocketPool[I].BarA.KitUnknown or LPocketPool[I].BarB.KitUnknown)) and
+              ((LPocketPool[J].Weight > LPocketPool[I].Weight) or
+               ((Abs(LPocketPool[J].Weight - LPocketPool[I].Weight) <= 1e-12) and
+                ((LPocketPool[J].SourceId < LPocketPool[I].SourceId) or
+                 ((LPocketPool[J].SourceId = LPocketPool[I].SourceId) and
+                  (LPocketPool[J].FirstFrame < LPocketPool[I].FirstFrame)))))) then
           begin
             LPocketTmp := LPocketPool[I];
             LPocketPool[I] := LPocketPool[J];
             LPocketPool[J] := LPocketTmp;
           end;
-      if Length(LPocketPool) > MaximumLearnedTwoBarPockets then
-        SetLength(LPocketPool, MaximumLearnedTwoBarPockets);
       Result.TwoBarPockets := LPocketPool;
       RebuildGrooveTransitionsFromPockets(Result);
+      if Length(Result.TwoBarPockets) > MaximumLearnedTwoBarPockets then
+        SetLength(Result.TwoBarPockets, MaximumLearnedTwoBarPockets);
     end;
   end;
 
@@ -4869,6 +5042,19 @@ begin
         LBestMet := K;
       end;
     Result.LearnedMeterNumerator := LBestMet;
+  end;
+
+  if LFormSumW > 1e-9 then
+  begin
+    Result.FormTendencies.Valid := True;
+    Result.FormTendencies.OpeningSparsity01 := Clamp01(Result.FormTendencies.OpeningSparsity01 / LFormSumW);
+    Result.FormTendencies.ContrastCadenceBars := Max(1.0, Min(16.0, Result.FormTendencies.ContrastCadenceBars / LFormSumW));
+    Result.FormTendencies.DynamicSpread01 := Clamp01(Result.FormTendencies.DynamicSpread01 / LFormSumW);
+    Result.FormTendencies.DropRate01 := Clamp01(Result.FormTendencies.DropRate01 / LFormSumW);
+    Result.FormTendencies.LiftRate01 := Clamp01(Result.FormTendencies.LiftRate01 / LFormSumW);
+    Result.FormTendencies.ChordChangeRate01 := Clamp01(Result.FormTendencies.ChordChangeRate01 / LFormSumW);
+    Result.FormTendencies.BassHoldRatio01 := Clamp01(Result.FormTendencies.BassHoldRatio01 / LFormSumW);
+    Result.FormTendencies.BassKitOffsetMs := Max(-250.0, Min(250.0, Result.FormTendencies.BassKitOffsetMs / LFormSumW));
   end;
 
   if Length(Result.WindowCounts) > 0 then

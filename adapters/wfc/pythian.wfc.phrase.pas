@@ -152,6 +152,10 @@ type
     LearnedSummary: String;
     PrimaryHookSlot: Integer;
     ContrastHookSlot: Integer;
+    PrimaryHookOrigin: String;       // 'composed_from_style' | 'source_opening' | 'limited_vocabulary' | 'none'
+    PrimaryHookContourShift: Integer;
+    PrimaryHookEndingDelta: Integer;
+    PrimaryHookVarStep: Integer;
     Phrases: TPhraseCellPlans;
   end;
 
@@ -453,11 +457,15 @@ var
   LHasSectionForm, LIsReturnPhrase, LIsExitPhrase, LIsFinalPhrase, LIsPenultPhrase: Boolean;
   LSecKind: TProductionSectionKind;
   LVarShift, LVarDelta, LVarStep, LReturnOrd: Integer;
+  LPrimShift, LPrimDelta, LPrimStep: Integer;
+  LPrimOrigin: String;
+  LCandSlots, LCandWeights: array[0..MaximumLearnedMotifs - 1] of Integer;
+  LCandCount, LCandTotalW, LFloorW, LDrawW: Integer;
   LSlotWeights, LSlotGroup: array[0..MaximumLearnedMotifs - 1] of Integer;
   LThemes: array of TThemePreferences;
   LBacking: array of TBackingPreferences;
   LThemeDensity: array of TThemeDensity;
-  LThemeGain, LThemeMass: Integer;
+  LThemeGain, LThemeMass, LMaxSounding: Integer;
   LCompleteCells: Int64;
   LPinRole, LPinDens: array of String;
   LIsPinned: array of Boolean;
@@ -1284,10 +1292,17 @@ begin
     (Length(AOptions.ProductionPlan.Bars) >= 12);
   LThemeASlot := -1;
   LContrastBSlot := -1;
+  LPrimShift := 0;
+  LPrimDelta := 0;
+  LPrimStep := -1;
+  LPrimOrigin := 'none';
   if LMotifCount > 0 then
   begin
     if AOptions.Opening.Enabled then
-      LThemeASlot := AOptions.Opening.Head
+    begin
+      LThemeASlot := AOptions.Opening.Head;
+      LPrimOrigin := 'source_opening';
+    end
     else
     begin
       LBestW := -1;
@@ -1297,6 +1312,64 @@ begin
           LBestW := LSlotWeights[M];
           LThemeASlot := M;
         end;
+      if (LMotifCount >= 2) and (LBestW > 0) then
+      begin
+        { Seeded weighted draw over well-supported learned motifs so distinct
+          seeds naturally compose around distinct hooks from the same musician
+          without hardcoding any seed or genre rule. }
+        LCandCount := 0;
+        LCandTotalW := 0;
+        LFloorW := Max(1, (LBestW * 35) div 100);
+        for M := 0 to LMotifCount - 1 do
+          if LSlotWeights[M] >= LFloorW then
+          begin
+            LCandSlots[LCandCount] := M;
+            LCandWeights[LCandCount] := LSlotWeights[M];
+            Inc(LCandTotalW, LSlotWeights[M]);
+            Inc(LCandCount);
+          end;
+        while LCandCount < Min(3, LMotifCount) do
+        begin
+          LSecBestW := -1;
+          LMIdx := -1;
+          for M := 0 to LMotifCount - 1 do
+          begin
+            if LSlotWeights[M] <= 0 then Continue;
+            LPinHit := False;
+            for M2 := 0 to LCandCount - 1 do
+              if LCandSlots[M2] = M then begin LPinHit := True; Break; end;
+            if (not LPinHit) and (LSlotWeights[M] > LSecBestW) then
+            begin
+              LSecBestW := LSlotWeights[M];
+              LMIdx := M;
+            end;
+          end;
+          if LMIdx < 0 then Break;
+          LCandSlots[LCandCount] := LMIdx;
+          LCandWeights[LCandCount] := Max(1, LSecBestW);
+          Inc(LCandTotalW, LCandWeights[LCandCount]);
+          Inc(LCandCount);
+        end;
+        if (LCandCount >= 2) and (LCandTotalW > 0) then
+        begin
+          LDrawW := Integer(Mul32Wrap(Result.Seed xor $7F4A7C15, 2654435761) mod Cardinal(LCandTotalW));
+          for M2 := 0 to LCandCount - 1 do
+          begin
+            if LDrawW < LCandWeights[M2] then
+            begin
+              LThemeASlot := LCandSlots[M2];
+              Break;
+            end;
+            Dec(LDrawW, LCandWeights[M2]);
+          end;
+        end;
+      end;
+      { Phase F3+F7: compose a take-specific primary hook variation checked via
+        CompareHookPhrases to avoid exact/transposed source copies when legal
+        alternatives exist, or honestly report limited_vocabulary. }
+      if (LThemeASlot >= 0) and (LThemeASlot < Length(AOptions.LearnedMotifs.Motifs)) then
+        TryComposeOriginalHookVariation(AOptions.LearnedMotifs.Motifs[LThemeASlot],
+          Result.Seed, LPrimShift, LPrimDelta, LPrimStep, LPrimOrigin);
     end;
     if LMotifCount >= 2 then
     begin
@@ -1319,6 +1392,10 @@ begin
   end;
   Result.PrimaryHookSlot := LThemeASlot;
   Result.ContrastHookSlot := LContrastBSlot;
+  Result.PrimaryHookOrigin := LPrimOrigin;
+  Result.PrimaryHookContourShift := LPrimShift;
+  Result.PrimaryHookEndingDelta := LPrimDelta;
+  Result.PrimaryHookVarStep := LPrimStep;
   if AOptions.Opening.Enabled and ((AOptions.Opening.Head < 0) or
      (AOptions.Opening.Head >= LMotifCount)) then
     raise EArgumentException.Create('Opening motif is missing from the phrase graph');
@@ -1555,18 +1632,37 @@ begin
           agree to play the generated hook. Both choices remain open. }
         LThemeGain := 0;
         LThemeMass := 0;
+        LMaxSounding := 0;
         if (P < Length(LThemes)) and (LPinRole[P] = '') then
           for M := 0 to LMotifCount - 1 do
             with LThemes[P][M] do
             begin
               Inc(LThemeMass, BaseWeight);
-              if Weight > BaseWeight then Inc(LThemeGain, Weight - BaseWeight);
+              if Weight > BaseWeight then
+              begin
+                Inc(LThemeGain, Weight - BaseWeight);
+                if SoundingSteps > LMaxSounding then LMaxSounding := SoundingSteps;
+              end;
             end;
         if LThemeGain > 0 then
         begin
-          SetLength(LCellW, 2);
-          LCellW[0] := MakeGraphValueWeight('phr_learned_motif', LWLearned + LWLearned * LThemeGain div LThemeMass);
-          LCellW[1] := MakeGraphValueWeight('phr_learned_var', LWLearnedVar + LWLearnedVar * LThemeGain div LThemeMass);
+          { When a section boundary has strong measured theme support (high
+            sounding occupancy in an active corpus), downweight phr_breath while
+            keeping it open for explicit pins, drops, outros, and sparse corpora. }
+          if (not LHasDrop) and (PhraseSectionKind(P) <> pskOutro) and
+             (LMaxSounding >= 8) and (AOptions.LearnedMotifs.MeanBreathSteps < 6.0) then
+          begin
+            SetLength(LCellW, 3);
+            LCellW[0] := MakeGraphValueWeight('phr_learned_motif', LWLearned + LWLearned * LThemeGain div LThemeMass);
+            LCellW[1] := MakeGraphValueWeight('phr_learned_var', LWLearnedVar + LWLearnedVar * LThemeGain div LThemeMass);
+            LCellW[2] := MakeGraphValueWeight('phr_breath', Max(1, LWBreath div 6));
+          end
+          else
+          begin
+            SetLength(LCellW, 2);
+            LCellW[0] := MakeGraphValueWeight('phr_learned_motif', LWLearned + LWLearned * LThemeGain div LThemeMass);
+            LCellW[1] := MakeGraphValueWeight('phr_learned_var', LWLearnedVar + LWLearnedVar * LThemeGain div LThemeMass);
+          end;
           LGraph.SetCellValueWeights(P, 0, 0, LCellW);
         end
         else if (LReturnW[P] > 0) and (LPinRole[P] = '') then
@@ -1842,7 +1938,57 @@ begin
         LGraph.SetAllowedValues(P, 0, 0, LAllRegs);
         if (LAttempt < 4) and (LPhraseCount >= 4) then
         begin
-          if P = 0 then
+          if LHasSectionForm then
+          begin
+            { Phase F4: connect solved macro_section decisions to register_arc
+              WFC cell weights while preserving all legal register options. }
+            case PhraseSectionKind(P) of
+              pskIntro:
+              begin
+                SetLength(LCellW, 2);
+                LCellW[0] := MakeGraphValueWeight('reg_low', 14);
+                LCellW[1] := MakeGraphValueWeight('reg_mid', 12);
+                LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+              end;
+              pskThemeA:
+              begin
+                SetLength(LCellW, 2);
+                LCellW[0] := MakeGraphValueWeight('reg_mid', 14);
+                LCellW[1] := MakeGraphValueWeight('reg_climb', 10);
+                LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+              end;
+              pskContrastB:
+              begin
+                SetLength(LCellW, 2);
+                LCellW[0] := MakeGraphValueWeight('reg_climb', 14);
+                LCellW[1] := MakeGraphValueWeight('reg_climax', 16);
+                LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+              end;
+              pskBreak:
+              begin
+                SetLength(LCellW, 2);
+                LCellW[0] := MakeGraphValueWeight('reg_low', 14);
+                LCellW[1] := MakeGraphValueWeight('reg_settle', 14);
+                LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+              end;
+              pskThemeAVar:
+              begin
+                SetLength(LCellW, 3);
+                LCellW[0] := MakeGraphValueWeight('reg_climb', 12);
+                LCellW[1] := MakeGraphValueWeight('reg_climax', 14);
+                LCellW[2] := MakeGraphValueWeight('reg_mid', 10);
+                LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+              end;
+              pskOutro:
+              begin
+                SetLength(LCellW, 2);
+                LCellW[0] := MakeGraphValueWeight('reg_settle', 16);
+                LCellW[1] := MakeGraphValueWeight('reg_low', 12);
+                LGraph.SetCellValueWeights(P, 0, 0, LCellW);
+              end;
+            end;
+          end
+          else if P = 0 then
           begin
             SetLength(LCellW, 2);
             LCellW[0] := MakeGraphValueWeight('reg_low', 12);
@@ -1990,10 +2136,33 @@ begin
             if TryBuildMotifVariationStep(AOptions.LearnedMotifs.Motifs[Result.Phrases[P].MotifSlot],
               Result.Seed xor Cardinal(P * 7919), LReturnOrd, LVarShift, LVarDelta, LVarStep) then
             begin
+              { When an automatic take composed its own primary hook, ensure the
+                returning phrase develops FROM that hook with a distinct cadence
+                rather than snapping back to the raw source ending. }
+              if (not AOptions.Opening.Enabled) and (LPrimStep >= 0) and
+                 (Result.Phrases[P].MotifSlot = LThemeASlot) and
+                 (LVarShift = LPrimShift) and (LVarDelta = LPrimDelta) then
+              begin
+                if LVarDelta > 0 then LVarDelta := -LVarDelta
+                else if LVarDelta < 0 then LVarDelta := -LVarDelta
+                else LVarDelta := 2;
+              end;
               Result.Phrases[P].VariationContourShift := LVarShift;
               Result.Phrases[P].VariationEndingDelta := LVarDelta;
               Result.Phrases[P].VariationStep := LVarStep;
             end;
+          end
+          else if (not AOptions.Opening.Enabled) and (not Result.Phrases[P].PlaysHook) and
+                  (LPrimStep >= 0) and (Result.Phrases[P].MotifSlot = LThemeASlot) and
+                  (Result.Phrases[P].Role in [prLearnedMotif, prLearnedVar]) and
+                  (Result.Phrases[P].Density <> pcdTacet) then
+          begin
+            { Carry this take's composed original primary hook identity across
+              initial Theme A statements so the song establishes and repeats its
+              own hook instead of cloning the raw source motif verbatim. }
+            Result.Phrases[P].VariationContourShift := LPrimShift;
+            Result.Phrases[P].VariationEndingDelta := LPrimDelta;
+            Result.Phrases[P].VariationStep := LPrimStep;
           end;
         end;
         LSolved := True;

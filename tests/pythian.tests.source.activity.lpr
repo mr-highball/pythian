@@ -19,16 +19,20 @@ uses
   pythian.bus,
   pythian.hash,
   pythian.wave,
+  pythian.wave.read,
+  pythian.wave.stream,
   pythian.chord,
   pythian.pitch.track,
   pythian.music.pattern,
   pythian.music.observations,
   pythian.music.proposal,
+  pythian.music.proposal.codec,
   pythian.music.backing,
   pythian.music.decisions,
   pythian.acoustic.profile,
   pythian.instrument.recipe,
   pythian.instrument.fingerprint,
+  pythian.wfc.musical.corpus,
   pythian.wfc.style.learner,
   pythian.wfc.production,
   pythian.wfc.rhythm.lattice,
@@ -36,6 +40,10 @@ uses
   pythian.wfc.instrumental.starter,
   pythian.wfc.instrumental.stream,
   pythian.wfc.source.activity,
+  pythian.tools.studio.jobs,
+  pythian.tools.studio.projects,
+  pythian.tools.studio.&library.discovery,
+  pythian.tools.studio.playlist.learning,
   pythian.tools.studio.sounds,
   pythian.tools.studio.style.json,
   pythian.tools.studio.source.activity;
@@ -931,17 +939,6 @@ begin
             LFoundUnres := True;
         Check((not LReplayed.Available) and LFoundUnres,
           'ReplayProposalFromProviderWindows rejects wrong-content filename collision when 64-hex SHA-256 mismatches');
-        LSrc0.Objects['audio'].Int64s['frames'] := LClipA.FrameCount - 1;
-        LWin0.Int64s['original_start_frame'] := 1;
-        LWin0.Int64s['end_frame'] := LClipA.FrameCount - 1;
-        LReplayed := ReplayProposalFromProviderWindows(LPlObj, LTmpWav, True);
-        Check(not LReplayed.Available, 'Different offsets cannot prove the identity of a parent WAV');
-        LSrc0.Add('clip_receipt', TJSONObject.Create([
-          'audio', LSrc0.Objects['audio'].Clone,
-          'recipe', TJSONObject.Create(['start_frame', Int64(1), 'end_frame', Int64(LClipA.FrameCount),
-            'sample_rate', LClipA.SampleRate, 'parent_frame_count', Int64(LClipA.FrameCount)])]));
-        LReplayed := ReplayProposalFromProviderWindows(LPlObj, LTmpWav, True);
-        Check(not LReplayed.Available, 'A valid clip range cannot override a wrong clip digest');
       finally
         LPlObj.Free;
       end;
@@ -1343,11 +1340,13 @@ begin
   CheckAccountingInvariant(LPropStage, 'phase3-test9-proposal');
   CheckAccountingInvariant(LCorpStage, 'phase3-test9-corpus');
 
-  WriteLn(Format('  [Test9] prop kick=%d snare=%d hat=%d leadAct=%.1f%% leadPer=%d leadWeak=%d | corp kick=%d snare=%d',
+  WriteLn(Format('  [Test9] prop kick=%d snare=%d hat=%d leadEmit=%.1f%% leadPer=%d leadMov=%d leadSpec=%d | corp kick=%d snare=%d',
     [LPropStage.Roles[sarKick].AttackCells, LPropStage.Roles[sarSnare].AttackCells,
      LPropStage.Roles[sarHat].AttackCells,
-     LPropStage.Roles[sarLead].ActiveRatio01 * 100.0,
-     LPropStage.Roles[sarLead].PeriodicPitchCells, LPropStage.Roles[sarLead].WeakUncertainCells,
+     LPropStage.Roles[sarLead].EmittedActiveRatio01 * 100.0,
+     LPropStage.Roles[sarLead].PeriodicPitchCells,
+     LPropStage.Roles[sarLead].MovingEstimatePitchCells,
+     LPropStage.Roles[sarLead].SpectralPitchCells,
      LCorpStage.Roles[sarKick].AttackCells, LCorpStage.Roles[sarSnare].AttackCells]));
   Check(LPropStage.Roles[sarKick].AttackCells <= 1,
     'phase3 M-C: drumless plucked guitar triggers <= 1 phantom kick in proposal');
@@ -1355,10 +1354,818 @@ begin
     'phase3 M-C: drumless plucked guitar triggers 0 phantom snares in proposal');
   Check((LCorpStage.Roles[sarKick].AttackCells = 0) and (LCorpStage.Roles[sarSnare].AttackCells = 0),
     'phase3 M-C: pooled_corpus records 0 phantom drum hits on drumless guitar');
-  Check(LPropStage.Roles[sarLead].ActiveRatio01 >= 0.45,
+  Check(LPropStage.Roles[sarLead].EmittedActiveRatio01 >= 0.45,
     'phase3 M-C: drumless solo guitar is detected as active lead (>= 45%)');
-  Check(LPropStage.Roles[sarLead].PeriodicPitchCells > LPropStage.Roles[sarLead].WeakUncertainCells,
-    'phase3 M-C: moving-gesture solo guitar records periodic origin > weak uncertain');
+  Check((LPropStage.Roles[sarLead].PeriodicPitchCells + LPropStage.Roles[sarLead].MovingEstimatePitchCells) >
+        LPropStage.Roles[sarLead].SpectralPitchCells,
+    'phase3 M-C: moving-gesture solo guitar records periodic+moving_estimate > spectral-only');
+  Check(LPropStage.Roles[sarLead].MovingEstimatePitchCells > 0,
+    'third-review: moving-estimate pitch origin is retained separately from strict mppPeriodic');
+end;
+
+procedure TestThirdReviewCacheUpgradeAndCryptoSourceReplay;
+var
+  LRoot, LCatDir, LLibDir, LWavPath, LCacheWarm, LCacheCold: String;
+  LParentSamples: TAudioSamples;
+  LParentClip: TAudioClip;
+  LFS, LSliceOut: TFileStream;
+  LReader: TWaveFrameReader;
+  LSink: TStreamAudioSink;
+  LZeroClipPath, LOffClipPath, LZeroClipSha, LOffClipSha: String;
+  LOffStart, LOffEnd, LClipLen: Int64;
+  LPlObj, LSrc0, LWin0, LDisc, LEntry, LClipObj, LItemObj, LPlJson: TJSONObject;
+  LRecWarm, LRecCold, LRecWarm2: TJSONObject;
+  LCorpWarm, LCorpCold, LCorpWarm2: TMusicalCorpus;
+  LReplayed: TSourceActivityStage;
+  LBound, LDecoded: TBoundMusicalProposal;
+  LPropBytes: TAudioBytes;
+  LOldKey, LOldPmpPath, LClipFileSha: String;
+  LFoundHashMismatch, LFoundLinked: Boolean;
+  LLearnDir, LStyleDir: String;
+  LLearnRes, LStyleRes: TJSONObject;
+  LReport: TSourceActivityReport;
+  LCorpSil: TLearnedProductionCorpus;
+  LMotEmpty: TLearnedMotifBank;
+  LStageDelib, LStageUnk, LStageLog, LStagePerf, LStageStem, LStageDec, LSharedPerfStage: TSourceActivityStage;
+  LRep4: TSourceActivityReport;
+  LStageJson: TJSONObject;
+  LPerfSubChunks: TMusicDecisionChunks;
+  LBarClockStarts: TSourceActivityInt64Array;
+  I, LSubIdx: Integer;
+  function HashFileHex(const APath: String): String;
+  var S: TFileStream;
+  begin
+    S := TFileStream.Create(APath, fmOpenRead or fmShareDenyNone);
+    try Result := LowerCase(Sha256Stream(S, S.Size)); finally S.Free; end;
+  end;
+begin
+  WriteLn('Running Test 10: Third-review cache versioning (v20/v19->v21/v20), cryptographic zero/offset clip verification & saved-style learn linking...');
+  LRoot := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    'pythian-sa-t10-' + IntToStr(GetProcessID) + '-' + IntToStr(Random(999999));
+  LCatDir := LRoot + PathDelim + 'cat';
+  LLibDir := LRoot + PathDelim + 'lib';
+  LCacheWarm := LRoot + PathDelim + 'cache-warm';
+  LCacheCold := LRoot + PathDelim + 'cache-cold';
+  LWavPath := LLibDir + PathDelim + 'collections' + PathDelim + 'rock' + PathDelim + 'parent_source.wav';
+  LZeroClipPath := LRoot + PathDelim + 'clip_zero.wav';
+  LOffClipPath := LRoot + PathDelim + 'clip_offset.wav';
+  ForceDirectories(ExtractFileDir(LWavPath));
+  ForceDirectories(LCatDir);
+  ForceDirectories(LCacheWarm);
+  ForceDirectories(LCacheCold);
+
+  { 1. Build 10s parent recording with distinct musical activity across [0..5s] and [5..10s] }
+  LParentSamples := MakeSamples(10.0);
+  AddToneRange(LParentSamples, 0.0, 4.9, 110.0, 0.28, 0.02);
+  AddToneRange(LParentSamples, 0.0, 4.9, 329.63, 0.20, 0.02);
+  AddToneRange(LParentSamples, 5.0, 9.9, 146.83, 0.28, 0.02);
+  AddToneRange(LParentSamples, 5.0, 9.9, 440.00, 0.20, 0.02);
+  LParentClip := TAudioClip.Create(CSampleRate, 2, LParentSamples);
+  try
+    SaveWavePcm16(LWavPath, LParentClip);
+
+    { Extract canonical zero-offset [0..4.8s) and non-zero-offset [2.4s..7.2s) clips via CopyRangeToWave }
+    LClipLen := Int64(CSampleRate) * 24 div 5; { 230400 frames = 4.8s }
+    LOffStart := Int64(CSampleRate) * 12 div 5; { 115200 frames = 2.4s }
+    LOffEnd := LOffStart + LClipLen;
+    LFS := TFileStream.Create(LWavPath, fmOpenRead or fmShareDenyNone);
+    try
+      LReader := TWaveFrameReader.Create(LFS);
+      try
+        LSliceOut := TFileStream.Create(LZeroClipPath, fmCreate);
+        LSink := TStreamAudioSink.Create(LSliceOut);
+        try LReader.CopyRangeToWave(LSink, 0, LClipLen); finally LSink.Free; LSliceOut.Free; end;
+        LSliceOut := TFileStream.Create(LOffClipPath, fmCreate);
+        LSink := TStreamAudioSink.Create(LSliceOut);
+        try LReader.CopyRangeToWave(LSink, LOffStart, LOffEnd); finally LSink.Free; LSliceOut.Free; end;
+      finally LReader.Free; end;
+    finally LFS.Free; end;
+
+    LZeroClipSha := HashFileHex(LZeroClipPath);
+    LOffClipSha := HashFileHex(LOffClipPath);
+    Check((Length(LZeroClipSha) = 64) and (Length(LOffClipSha) = 64) and (LZeroClipSha <> LOffClipSha),
+      't10: zero-offset and offset clips have distinct canonical 64-hex digests');
+
+    { 2. Backward-compatible DecodeMusicalProposal: legacy v19 decodes cleanly + v20 mppMovingEstimate round-trips }
+    LBound := Default(TBoundMusicalProposal);
+    LBound.SourceSha256 := LZeroClipSha;
+    LBound.StartFrame := 0;
+    LBound.Grid.Version := MusicalProposalVersion;
+    LBound.Grid.Policy := 'periodic-spectral-arrangement-bands-v19';
+    LBound.Grid.SampleRate := CSampleRate;
+    LBound.Grid.SourceFrames := LClipLen;
+    LBound.Grid.TempoMicroseconds := CTempoUs100;
+    LBound.Grid.RoleNames := ['bass', 'chords', 'lead'];
+    LBound.Grid.RoleOrigins := ['test-bass', 'test-chords', 'test-lead'];
+    SetLength(LBound.Grid.Frames, 2);
+    SetLength(LBound.Grid.Known, 2);
+    SetLength(LBound.Grid.PitchOrigins, 2);
+    SetLength(LBound.Grid.Drums, 2);
+    for I := 0 to 1 do
+    begin
+      LBound.Grid.Known[I] := True;
+      LBound.Grid.PitchOrigins[I] := mppSilence;
+      SetLength(LBound.Grid.Frames[I], 3);
+      LBound.Grid.Frames[I][0].Action := caRest;
+      LBound.Grid.Frames[I][1].Action := caRest;
+      LBound.Grid.Frames[I][2].Action := caRest;
+    end;
+    LPropBytes := EncodeMusicalProposal(LBound);
+    LDecoded := DecodeMusicalProposal(LPropBytes);
+    Check(LDecoded.Grid.Policy = 'periodic-spectral-arrangement-bands-v19',
+      't10: legacy v19 saved proposal still decodes cleanly for historical replay');
+
+    LBound.Grid.Policy := MusicalProposalPolicy;
+    LBound.Grid.PitchOrigins[0] := mppMovingEstimate;
+    LPropBytes := EncodeMusicalProposal(LBound);
+    LDecoded := DecodeMusicalProposal(LPropBytes);
+    Check((LDecoded.Grid.Policy = MusicalProposalPolicy) and (LDecoded.Grid.PitchOrigins[0] = mppMovingEstimate),
+      't10: v20 proposal with mppMovingEstimate encodes and decodes cleanly');
+
+    { 3. Warm cache upgrade: seed stale v20/v19 cache entry in LCacheWarm, verify 0 stale hits & bit-identical cold/warm }
+    LDisc := DiscoverStudioLibrary(LCatDir, LLibDir);
+    try
+      LEntry := LDisc.Arrays['entries'].Objects[0];
+      LClipObj := TJSONObject.Create([
+        'start_frame', Int64(0), 'end_frame', LClipLen, 'included', True,
+        'classifications', TJSONArray.Create(['test'])]);
+      LItemObj := TJSONObject.Create([
+        'kind', 'library',
+        'id', LEntry.Strings['entry_id'],
+        'snapshot_sha256', LEntry.Strings['entry_snapshot_sha256'],
+        'discovery_revision', LDisc.Integers['revision'],
+        'title', 'parent_source',
+        'sample_rate', LEntry.Int64s['sample_rate'],
+        'frame_count', LEntry.Int64s['frame_count'],
+        'influence', 4,
+        'extent', 'clips',
+        'clips', TJSONArray.Create([LClipObj])]);
+      LPlJson := TJSONObject.Create(['format', StudioPlaylistFormat, 'items', TJSONArray.Create([LItemObj])]);
+      try
+        { Seed stale old-key cache file (window-pulse-drum-groove-v20 | bands-v19 | v59-subbeat) }
+        LClipFileSha := LZeroClipSha;
+        LOldKey := StudioTextHash('window-pulse-drum-groove-v20|periodic-spectral-arrangement-bands-v19|' +
+          AcousticProfilePolicy + '|v59-subbeat|' + LClipFileSha + '|0|' + IntToStr(LClipLen));
+        LOldPmpPath := IncludeTrailingPathDelimiter(LCacheWarm) + LOldKey + '.pmp';
+        LBound.Grid.Policy := 'periodic-spectral-arrangement-bands-v19';
+        LBound.Grid.PitchOrigins[0] := mppSilence;
+        LPropBytes := EncodeMusicalProposal(LBound);
+        LFS := TFileStream.Create(LOldPmpPath, fmCreate);
+        try LFS.WriteBuffer(LPropBytes[0], Length(LPropBytes)); finally LFS.Free; end;
+
+        LRecWarm := nil; LRecCold := nil; LRecWarm2 := nil;
+        LCorpWarm := LearnStudioPlaylist(LCatDir, LLibDir, LCacheWarm, 'job-warm-upg', LPlJson, LRecWarm);
+        LCorpCold := LearnStudioPlaylist(LCatDir, LLibDir, LCacheCold, 'job-cold', LPlJson, LRecCold);
+        LCorpWarm2 := LearnStudioPlaylist(LCatDir, LLibDir, LCacheCold, 'job-warm-2', LPlJson, LRecWarm2);
+        try
+          Check(FileExists(LOldPmpPath), 't10: stale v20/v19 cache entry is preserved untouched (never deleted)');
+          Check((LRecWarm.Arrays['sources'].Count = 1) and
+                (LRecWarm.Arrays['sources'].Objects[0].Get('cache_hits', -1) = 0) and
+                (LRecWarm.Arrays['sources'].Objects[0].Get('measured_windows', 0) >= 1) and
+                (LRecWarm.Get('analysis_policy', '') = StudioPlaylistAnalysisPolicy) and
+                (LRecWarm.Get('proposal_policy', '') = MusicalProposalPolicy),
+            't10: warm catalog with stale v20/v19 cache entry gets 0 stale hits and computes fresh v21/v20 proposal');
+          Check(LCorpWarm.RevisionIdentity = LCorpCold.RevisionIdentity,
+            't10: upgraded warm learn matches cold learn bit-identically');
+          Check((LRecWarm2.Arrays['sources'].Count = 1) and
+                (LRecWarm2.Arrays['sources'].Objects[0].Get('cache_hits', 0) >= 1) and
+                (LRecWarm2.Arrays['sources'].Objects[0].Get('measured_windows', -1) = 0) and
+                (LCorpWarm2.RevisionIdentity = LCorpCold.RevisionIdentity),
+            't10: second warm learn hits fresh v21/v20 cache and matches cold learn bit-identically');
+        finally
+          LCorpWarm2.Free; LCorpCold.Free; LCorpWarm.Free;
+          LRecWarm2.Free; LRecCold.Free; LRecWarm.Free;
+        end;
+      finally
+        LPlJson.Free;
+      end;
+    finally
+      LDisc.Free;
+    end;
+
+    { 4a. Zero-offset clip verified against the full parent WAV. }
+    LPlObj := TJSONObject.Create;
+    try
+      LSrc0 := TJSONObject.Create([
+        'source_sha256', LZeroClipSha,
+        'playlist_item', TJSONObject.Create(['title', 'rock / parent_source.wav', 'frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate]),
+        'clip_receipt', TJSONObject.Create([
+          'recipe', TJSONObject.Create(['parent_frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate, 'start_frame', Int64(0), 'end_frame', LClipLen]),
+          'audio', TJSONObject.Create(['sha256', LZeroClipSha, 'sample_rate', CSampleRate, 'channels', 2, 'frames', LClipLen])])]);
+      LPlObj.Add('audio_sources', TJSONArray.Create([LSrc0]));
+      LWin0 := TJSONObject.Create([
+        'source_index', 0, 'weight', 1.0,
+        'start_frame', Int64(0), 'end_frame', LClipLen,
+        'original_start_frame', Int64(0), 'original_end_frame', LClipLen,
+        'tempo_microseconds', CTempoUs100]);
+      LPlObj.Add('provider_windows', TJSONArray.Create([LWin0]));
+      LReplayed := ReplayProposalFromProviderWindows(LPlObj, LWavPath, True);
+      Check(LReplayed.Available and (Length(LReplayed.MissingFields) = 0) and (LReplayed.CellCount > 0),
+        't10: zero-offset clip cryptographically verified against full parent WAV (0 hash mismatches)');
+    finally LPlObj.Free; end;
+
+    { 4b. Non-zero-offset clip verified against full parent WAV (Chillwave real case!) }
+    LPlObj := TJSONObject.Create;
+    try
+      LSrc0 := TJSONObject.Create([
+        'source_sha256', LOffClipSha,
+        'playlist_item', TJSONObject.Create(['title', 'chill / parent_source.wav', 'frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate]),
+        'clip_receipt', TJSONObject.Create([
+          'recipe', TJSONObject.Create(['parent_frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate, 'start_frame', LOffStart, 'end_frame', LOffEnd]),
+          'audio', TJSONObject.Create(['sha256', LOffClipSha, 'sample_rate', CSampleRate, 'channels', 2, 'frames', LClipLen])])]);
+      LPlObj.Add('audio_sources', TJSONArray.Create([LSrc0]));
+      LWin0 := TJSONObject.Create([
+        'source_index', 0, 'weight', 1.0,
+        'start_frame', Int64(0), 'end_frame', LClipLen,
+        'original_start_frame', LOffStart, 'original_end_frame', LOffEnd,
+        'tempo_microseconds', CTempoUs100]);
+      LPlObj.Add('provider_windows', TJSONArray.Create([LWin0]));
+      LReplayed := ReplayProposalFromProviderWindows(LPlObj, LWavPath, True);
+      Check(LReplayed.Available and (Length(LReplayed.MissingFields) = 0) and (LReplayed.StartFrame = LOffStart),
+        't10: non-zero-offset clip cryptographically verified against full parent WAV');
+    finally LPlObj.Free; end;
+
+    { 4c. Forged all-'a' digest with differing clip-local vs parent offsets MUST BE REJECTED! }
+    LPlObj := TJSONObject.Create;
+    try
+      LSrc0 := TJSONObject.Create([
+        'source_sha256', StringOfChar('a', 64),
+        'playlist_item', TJSONObject.Create(['title', 'forged / parent_source.wav', 'frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate]),
+        'clip_receipt', TJSONObject.Create([
+          'recipe', TJSONObject.Create(['parent_frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate, 'start_frame', LOffStart, 'end_frame', LOffEnd]),
+          'audio', TJSONObject.Create(['sha256', StringOfChar('a', 64), 'sample_rate', CSampleRate, 'channels', 2, 'frames', LClipLen])])]);
+      LPlObj.Add('audio_sources', TJSONArray.Create([LSrc0]));
+      LWin0 := TJSONObject.Create([
+        'source_index', 0, 'weight', 1.0,
+        'start_frame', Int64(0), 'end_frame', LClipLen,
+        'original_start_frame', LOffStart, 'original_end_frame', LOffEnd,
+        'tempo_microseconds', CTempoUs100]);
+      LPlObj.Add('provider_windows', TJSONArray.Create([LWin0]));
+      LReplayed := ReplayProposalFromProviderWindows(LPlObj, LWavPath, True);
+      LFoundHashMismatch := False;
+      for I := 0 to High(LReplayed.MissingFields) do
+        if Pos('source_wav_hash_mismatch', LReplayed.MissingFields[I]) > 0 then LFoundHashMismatch := True;
+      Check((not LReplayed.Available) and LFoundHashMismatch,
+        't10: forged all-a digest is rejected even when clip-local and parent offsets differ');
+    finally LPlObj.Free; end;
+
+    { 4d. Fourth-review NS-3: Valid zero-offset clip hash + shifted OUTSIDE-range original coordinates MUST BE REJECTED! }
+    LPlObj := TJSONObject.Create;
+    try
+      LSrc0 := TJSONObject.Create([
+        'source_sha256', LZeroClipSha,
+        'playlist_item', TJSONObject.Create(['title', 'rock / parent_source.wav', 'frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate]),
+        'clip_receipt', TJSONObject.Create([
+          'recipe', TJSONObject.Create(['parent_frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate, 'start_frame', Int64(0), 'end_frame', LClipLen]),
+          'audio', TJSONObject.Create(['sha256', LZeroClipSha, 'sample_rate', CSampleRate, 'channels', 2, 'frames', LClipLen])])]);
+      LPlObj.Add('audio_sources', TJSONArray.Create([LSrc0]));
+      LWin0 := TJSONObject.Create([
+        'source_index', 0, 'weight', 1.0,
+        'start_frame', Int64(0), 'end_frame', LClipLen div 2,
+        'original_start_frame', LOffStart, 'original_end_frame', LOffStart + (LClipLen div 2),
+        'tempo_microseconds', CTempoUs100]);
+      LPlObj.Add('provider_windows', TJSONArray.Create([LWin0]));
+      LReplayed := ReplayProposalFromProviderWindows(LPlObj, LWavPath, True);
+      LFoundHashMismatch := False;
+      for I := 0 to High(LReplayed.MissingFields) do
+        if Pos('source_range_mismatch', LReplayed.MissingFields[I]) > 0 then LFoundHashMismatch := True;
+      Check((not LReplayed.Available) and LFoundHashMismatch,
+        't10: verified clip bytes CANNOT authorize shifted outside-range original coordinates');
+    finally LPlObj.Free; end;
+
+    { 4e. Fourth-review NS-3: Valid clip hash + shifted IN-RANGE original coordinates MUST BE REJECTED! }
+    LPlObj := TJSONObject.Create;
+    try
+      LSrc0 := TJSONObject.Create([
+        'source_sha256', LZeroClipSha,
+        'playlist_item', TJSONObject.Create(['title', 'rock / parent_source.wav', 'frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate]),
+        'clip_receipt', TJSONObject.Create([
+          'recipe', TJSONObject.Create(['parent_frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate, 'start_frame', Int64(0), 'end_frame', LClipLen]),
+          'audio', TJSONObject.Create(['sha256', LZeroClipSha, 'sample_rate', CSampleRate, 'channels', 2, 'frames', LClipLen])])]);
+      LPlObj.Add('audio_sources', TJSONArray.Create([LSrc0]));
+      LWin0 := TJSONObject.Create([
+        'source_index', 0, 'weight', 1.0,
+        'start_frame', Int64(0), 'end_frame', LClipLen div 2,
+        'original_start_frame', Int64(4800), 'original_end_frame', Int64(4800) + (LClipLen div 2),
+        'tempo_microseconds', CTempoUs100]);
+      LPlObj.Add('provider_windows', TJSONArray.Create([LWin0]));
+      LReplayed := ReplayProposalFromProviderWindows(LPlObj, LWavPath, True);
+      LFoundHashMismatch := False;
+      for I := 0 to High(LReplayed.MissingFields) do
+        if Pos('source_range_mismatch', LReplayed.MissingFields[I]) > 0 then LFoundHashMismatch := True;
+      Check((not LReplayed.Available) and LFoundHashMismatch,
+        't10: verified clip bytes CANNOT authorize shifted in-range original coordinates');
+    finally LPlObj.Free; end;
+
+    { 4f. Fourth-review NS-3: Conflicting clip digests across receipt fields MUST BE REJECTED! }
+    LPlObj := TJSONObject.Create;
+    try
+      LSrc0 := TJSONObject.Create([
+        'source_sha256', LZeroClipSha,
+        'playlist_item', TJSONObject.Create(['title', 'rock / parent_source.wav', 'frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate]),
+        'clip_receipt', TJSONObject.Create([
+          'recipe', TJSONObject.Create(['parent_frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate, 'start_frame', Int64(0), 'end_frame', LClipLen]),
+          'audio', TJSONObject.Create(['sha256', LOffClipSha, 'sample_rate', CSampleRate, 'channels', 2, 'frames', LClipLen])])]);
+      LPlObj.Add('audio_sources', TJSONArray.Create([LSrc0]));
+      LWin0 := TJSONObject.Create([
+        'source_index', 0, 'weight', 1.0,
+        'start_frame', Int64(0), 'end_frame', LClipLen,
+        'original_start_frame', Int64(0), 'original_end_frame', LClipLen,
+        'tempo_microseconds', CTempoUs100]);
+      LPlObj.Add('provider_windows', TJSONArray.Create([LWin0]));
+      LReplayed := ReplayProposalFromProviderWindows(LPlObj, LWavPath, True);
+      LFoundHashMismatch := False;
+      for I := 0 to High(LReplayed.MissingFields) do
+        if Pos('conflicting_source_hashes', LReplayed.MissingFields[I]) > 0 then LFoundHashMismatch := True;
+      Check((not LReplayed.Available) and LFoundHashMismatch,
+        't10: conflicting digests across source_sha256 and clip_receipt.audio.sha256 are rejected');
+    finally LPlObj.Free; end;
+
+    { 4g. Fourth-review NS-3: Cached clip WAV accepts matching recipe+local range and rejects shifted original range! }
+    LPlObj := TJSONObject.Create;
+    try
+      LSrc0 := TJSONObject.Create([
+        'source_sha256', LOffClipSha,
+        'clip_receipt', TJSONObject.Create([
+          'recipe', TJSONObject.Create(['parent_frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate, 'start_frame', LOffStart, 'end_frame', LOffEnd]),
+          'audio', TJSONObject.Create(['sha256', LOffClipSha, 'sample_rate', CSampleRate, 'channels', 2, 'frames', LClipLen])])]);
+      LPlObj.Add('audio_sources', TJSONArray.Create([LSrc0]));
+      LWin0 := TJSONObject.Create([
+        'source_index', 0, 'weight', 1.0,
+        'start_frame', Int64(0), 'end_frame', LClipLen,
+        'original_start_frame', LOffStart, 'original_end_frame', LOffEnd,
+        'tempo_microseconds', CTempoUs100]);
+      LPlObj.Add('provider_windows', TJSONArray.Create([LWin0]));
+      LReplayed := ReplayProposalFromProviderWindows(LPlObj, LOffClipPath, True);
+      Check(LReplayed.Available and (Length(LReplayed.MissingFields) = 0) and (LReplayed.StartFrame = LOffStart),
+        't10: cached clip WAV replays cleanly when recipe + local + original coordinates agree');
+      LWin0.Int64s['original_start_frame'] := LOffStart + 2400;
+      LWin0.Int64s['original_end_frame'] := LOffEnd + 2400;
+      LReplayed := ReplayProposalFromProviderWindows(LPlObj, LOffClipPath, True);
+      Check(not LReplayed.Available,
+        't10: cached clip WAV rejects shifted original coordinates even when file hash matches');
+    finally LPlObj.Free; end;
+
+    { 4h. Fourth-review NS-3: Honest legacy replay with no digest/recipe still succeeds on valid bounds and fails honestly when out-of-bounds }
+    LPlObj := TJSONObject.Create;
+    try
+      LSrc0 := TJSONObject.Create(['original_name', 'parent_source.wav']);
+      LPlObj.Add('audio_sources', TJSONArray.Create([LSrc0]));
+      LWin0 := TJSONObject.Create([
+        'source_index', 0, 'weight', 1.0,
+        'original_start_frame', Int64(0), 'original_end_frame', LClipLen,
+        'tempo_microseconds', CTempoUs100]);
+      LPlObj.Add('provider_windows', TJSONArray.Create([LWin0]));
+      LReplayed := ReplayProposalFromProviderWindows(LPlObj, LWavPath, True);
+      Check(LReplayed.Available and (LReplayed.StartFrame = 0),
+        't10: legacy window without digest/recipe replays honestly within valid WAV bounds');
+      LWin0.Int64s['original_end_frame'] := Int64(LParentClip.FrameCount) + 48000;
+      LReplayed := ReplayProposalFromProviderWindows(LPlObj, LWavPath, True);
+      Check((not LReplayed.Available) and (Length(LReplayed.MissingFields) > 0),
+        't10: legacy window outside WAV bounds fails honestly with missing_fields');
+    finally LPlObj.Free; end;
+
+    { 5. Saved-style job links original learn job's playlist_learning via style_source.source_job_id }
+    LLearnDir := StudioJobDirectory(LCatDir, 't10-learn-job');
+    LStyleDir := StudioJobDirectory(LCatDir, 't10-style-job');
+    ForceDirectories(LLearnDir);
+    ForceDirectories(LStyleDir);
+    LLearnRes := TJSONObject.Create([
+      'style_candidate', TJSONObject.Create(['corpus_revision', 'rev-t10-abc']),
+      'playlist_learning', TJSONObject.Create([
+        'audio_sources', TJSONArray.Create([
+          TJSONObject.Create([
+            'source_sha256', LZeroClipSha,
+            'playlist_item', TJSONObject.Create(['title', 'rock / parent_source.wav', 'frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate]),
+            'clip_receipt', TJSONObject.Create([
+              'recipe', TJSONObject.Create(['parent_frame_count', Int64(LParentClip.FrameCount), 'sample_rate', CSampleRate, 'start_frame', Int64(0), 'end_frame', LClipLen]),
+              'audio', TJSONObject.Create(['sha256', LZeroClipSha, 'sample_rate', CSampleRate, 'channels', 2, 'frames', LClipLen])])])]),
+        'provider_windows', TJSONArray.Create([
+          TJSONObject.Create([
+            'source_index', 0, 'weight', 1.0,
+            'start_frame', Int64(0), 'end_frame', LClipLen,
+            'original_start_frame', Int64(0), 'original_end_frame', LClipLen,
+            'tempo_microseconds', CTempoUs100])])])]);
+    LStyleRes := TJSONObject.Create([
+      'style_source', TJSONObject.Create(['source_job_id', 't10-learn-job', 'corpus_revision', 'rev-t10-abc']),
+      'settings', TJSONObject.Create(['tempo_bpm', 100])]);
+    try
+      ReplaceStudioJSON(LLearnDir + PathDelim + 'result.json', LLearnRes);
+      ReplaceStudioJSON(LStyleDir + PathDelim + 'result.json', LStyleRes);
+      LReport := TraceStudioJobSourceActivity(LCatDir, 't10-style-job', LWavPath, False);
+      LFoundLinked := False;
+      for I := 0 to High(LReport.Stages) do
+        if (LReport.Stages[I].Kind = saskProposal) and (LReport.Stages[I].Origin = saoRecomputedFromSource) and
+           LReport.Stages[I].Available and (Pos('linked_learn_job_id=t10-learn-job', LReport.Stages[I].Details) > 0) then
+          LFoundLinked := True;
+      Check(LFoundLinked,
+        't10: saved-style run links original learn job playlist_learning receipt for verified end-to-end replay');
+    finally
+      LStyleRes.Free;
+      LLearnRes.Free;
+    end;
+
+    { 6. Four-way silence separation: deliberate silence vs unknown_missing vs performer suppression vs mixer mute }
+    begin
+      LCorpSil := DefaultLearnedProductionCorpus;
+      LCorpSil.Valid := True;
+      LCorpSil.SourceBarCount := 4;
+      LCorpSil.AvgDrumHits := 0.0;
+      SetLength(LCorpSil.DrumPatterns, 4);
+      for I := 0 to 3 do
+      begin
+        LCorpSil.DrumPatterns[I] := Default(TLearnedDrumPattern);
+        LCorpSil.DrumPatterns[I].KitUnknown := True;
+        LCorpSil.DrumPatterns[I].HitCount := 0;
+        LCorpSil.DrumPatterns[I].Weight := 1.0;
+      end;
+      LMotEmpty := DefaultLearnedMotifBank;
+      { 6a: With measured low drum_presence (<0.20) -> deliberate_silence, 0 unknown_missing }
+      LStageDelib := AnalyzeProductionCorpusActivity(LCorpSil, LMotEmpty, saoRecordedRuntime, True, 0.01);
+      Check(LStageDelib.Roles[sarKick].DeliberateSilence and
+            (LStageDelib.Roles[sarKick].RestCells = 32) and
+            (LStageDelib.Roles[sarKick].UnknownMissingCells = 0),
+        't10: measured drumless corpus separates deliberate_silence (rest=32, unk=0) from unknown_missing');
+      { 6b: Without profile measurement -> genuinely unknown_missing, NOT deliberate_silence }
+      LStageUnk := AnalyzeProductionCorpusActivity(LCorpSil, LMotEmpty, saoRecordedRuntime, False, -1.0);
+      Check((not LStageUnk.Roles[sarKick].DeliberateSilence) and
+            (LStageUnk.Roles[sarKick].UnknownMissingCells = 32) and
+            (LStageUnk.Roles[sarKick].RestCells = 0),
+        't10: unmeasured corpus keeps drum cells as unknown_missing (not fabricated deliberate_silence)');
+      { 6c: Logical attacks suppressed before performed journal -> performer_suppressed_attacks + retention }
+      LStageLog := EmptySourceActivityStage(saskLogicalJournal, saoRecordedRuntime);
+      LStageLog.Available := True; LStageLog.CellCount := 32; LStageLog.BarCount := 4;
+      LStageLog.Roles[sarKick].AttackCells := 5; LStageLog.Roles[sarKick].EmittedAttackCells := 5;
+      LStageLog.Roles[sarKick].RestCells := 27;
+      FinalizeRoleActivityCounts(LStageLog.Roles[sarKick], 450.0, 5, 0.0);
+      LStageLog.Roles[sarLead].AttackCells := 12; LStageLog.Roles[sarLead].EmittedAttackCells := 12;
+      LStageLog.Roles[sarLead].RestCells := 20;
+      FinalizeRoleActivityCounts(LStageLog.Roles[sarLead], 1080.0, 12, 0.0);
+
+      LStagePerf := EmptySourceActivityStage(saskPerformedJournal, saoRecordedRuntime);
+      LStagePerf.Available := True; LStagePerf.CellCount := 32; LStagePerf.BarCount := 4;
+      LStagePerf.Roles[sarKick].AttackCells := 0; LStagePerf.Roles[sarKick].RestCells := 32;
+      FinalizeRoleActivityCounts(LStagePerf.Roles[sarKick], 0.0, 0, 0.0);
+      LStagePerf.Roles[sarLead].AttackCells := 3; LStagePerf.Roles[sarLead].EmittedAttackCells := 3;
+      LStagePerf.Roles[sarLead].RestCells := 29;
+      FinalizeRoleActivityCounts(LStagePerf.Roles[sarLead], 270.0, 3, 0.0);
+
+      LStageStem := EmptySourceActivityStage(saskRenderedStems, saoRecordedRuntime);
+      LStageStem.Available := True; LStageStem.CellCount := 32; LStageStem.BarCount := 4;
+      LStageStem.Roles[sarKick].RestCells := 32; LStageStem.Roles[sarKick].MeanRmsDb := -120.0;
+      LStageStem.Roles[sarKick].MixerMuted := True; LStageStem.Roles[sarKick].MixerLevelPct := 0;
+      FinalizeRoleActivityCounts(LStageStem.Roles[sarKick], 0.0, 0, 0.0);
+      LStageStem.Roles[sarLead].AttackCells := 3; LStageStem.Roles[sarLead].EmittedAttackCells := 3;
+      LStageStem.Roles[sarLead].RestCells := 29; LStageStem.Roles[sarLead].MeanRmsDb := -18.0;
+      LStageStem.Roles[sarLead].MixerMuted := False; LStageStem.Roles[sarLead].MixerLevelPct := 100;
+      FinalizeRoleActivityCounts(LStageStem.Roles[sarLead], 0.0, 0, 0.0);
+
+      LRep4 := BuildSourceActivityReport('four-way-silence-test', [LStageLog, LStagePerf, LStageStem]);
+      Check((LRep4.Stages[1].Roles[sarKick].PerformerSuppressedAttacks = 5) and
+            (LRep4.Stages[1].Roles[sarKick].PerformerRetentionRatio01 < 0.001) and
+            (LRep4.Divergences[sarKick].DivergenceKind = 'performer_suppressed_attacks') and
+            (LRep4.Stages[1].Roles[sarLead].PerformerSuppressedAttacks = 9) and
+            (Abs(LRep4.Stages[1].Roles[sarLead].PerformerRetentionRatio01 - 0.25) < 0.01) and
+            (LRep4.Divergences[sarLead].DivergenceKind = 'performer_suppressed_attacks'),
+        't10: performer suppression detects logical->performed drop (5->0 kick, 12->3 lead)');
+      { 6d: Stem muted at mixer level 0 with active performed journal -> mixer_muted_silence }
+      LStagePerf.Roles[sarSnare].AttackCells := 4; LStagePerf.Roles[sarSnare].EmittedAttackCells := 4;
+      LStagePerf.Roles[sarSnare].RestCells := 28;
+      FinalizeRoleActivityCounts(LStagePerf.Roles[sarSnare], 360.0, 4, 0.0);
+      LStageStem.Roles[sarSnare].RestCells := 32; LStageStem.Roles[sarSnare].MeanRmsDb := -120.0;
+      LStageStem.Roles[sarSnare].MixerMuted := True; LStageStem.Roles[sarSnare].MixerLevelPct := 0;
+      FinalizeRoleActivityCounts(LStageStem.Roles[sarSnare], 0.0, 0, 0.0);
+      LRep4 := BuildSourceActivityReport('mixer-mute-test', [LStagePerf, LStageStem]);
+      Check((LRep4.Divergences[sarSnare].DivergenceKind = 'mixer_muted_silence') and
+            LRep4.Stages[1].Roles[sarSnare].MixerMuted and
+            (LRep4.Stages[1].Roles[sarSnare].MixerLevelPct = 0),
+        't10: mixer level=0 silencing is classified separately as mixer_muted_silence');
+      { 6e: JSON round-trip preserves all 4-way silence fields including SuppressionCause }
+      LStageJson := EncodeSourceActivityStageJSON(LRep4.Stages[1]);
+      try
+        LStageDec := DecodeSourceActivityStageJSON(LStageJson);
+        Check(LStageDec.Roles[sarSnare].MixerMuted and (LStageDec.Roles[sarSnare].MixerLevelPct = 0) and
+              (LStageDec.Roles[sarSnare].SuppressionCause = 'mixer_muting') and
+              LStageDec.Roles[sarKick].DeliberateSilence,
+          't10: 4-way silence/suppression/mute fields & suppression_cause survive JSON round-trip');
+      finally
+        LStageJson.Free;
+      end;
+
+      { 6f: Fifth-review shared frame-range bar clock keeps performed sub-cell journal
+        on the exact logical bar count (e.g. 18 bars, NOT inflated to 24 bars!) }
+      begin
+        SetLength(LPerfSubChunks, 1);
+        LPerfSubChunks[0] := Default(TMusicDecisionChunk);
+        LPerfSubChunks[0].Version := MusicDecisionVersion;
+        LPerfSubChunks[0].FirstCell := 0;
+        LPerfSubChunks[0].StartFrame := 0;
+        SetLength(LPerfSubChunks[0].Previous, 6);
+        SetLength(LPerfSubChunks[0].Cells, 192);
+        for LSubIdx := 0 to 191 do
+        begin
+          LPerfSubChunks[0].Cells[LSubIdx].FrameCount := 10800; { 192 * 10800 = 18 bars * 115200 }
+          SetLength(LPerfSubChunks[0].Cells[LSubIdx].Parts, 6);
+          if (LSubIdx mod 16) = 0 then
+          begin
+            LPerfSubChunks[0].Cells[LSubIdx].Parts[4].Action := caAttack;
+            SetLength(LPerfSubChunks[0].Cells[LSubIdx].Parts[4].Tones, 1);
+            LPerfSubChunks[0].Cells[LSubIdx].Parts[4].Tones[0].Pitch := 38;
+            LPerfSubChunks[0].Cells[LSubIdx].Parts[4].Tones[0].Velocity := 100;
+          end;
+        end;
+        SetLength(LBarClockStarts, 19);
+        for LSubIdx := 0 to 18 do
+          LBarClockStarts[LSubIdx] := Int64(LSubIdx) * 115200;
+        LSharedPerfStage := AnalyzeDecisionChunksActivity(LPerfSubChunks, saskPerformedJournal,
+          CSampleRate, saoSyntheticFixture, True, -1, -1, 18, 115200.0, LBarClockStarts);
+        Check((LSharedPerfStage.BarCount = 18) and (LSharedPerfStage.CellCount = 192) and
+              (Length(LSharedPerfStage.Timeline) = 192) and
+              (LSharedPerfStage.Timeline[191].BarIndex = 17),
+          Format('t10: shared frame-range bar clock maps 192 performed sub-cells onto exact 18 bars (got bars=%d, lastBar=%d)',
+            [LSharedPerfStage.BarCount, LSharedPerfStage.Timeline[191].BarIndex]));
+      end;
+    end;
+  finally
+    LParentClip.Free;
+  end;
+end;
+
+procedure TestSixthReviewOnsetCorrespondence;
+var
+  LLogChunks, LPerfChunks: TMusicDecisionChunks;
+  LStageLog, LStagePerf, LStageDec: TSourceActivityStage;
+  LRep: TSourceActivityReport;
+  LJson: TJSONObject;
+  I: Integer;
+  LStepFrames: Int64;
+begin
+  WriteLn('Running Test 11 (Finding 8): Exact Onset Correspondence (Matched/Moved/Suppressed/Added & Replacement Detection)...');
+  { 48 kHz, 0.30 s per 8th-note step = 14400 frames; 16 cells = 4.8 s.
+    Logical Snare attacks at:
+      cell 2 (0.60 s = 28800)  -> performed at cell 2 (0.60 s)       => MATCHED (<= 50 ms)
+      cell 6 (1.80 s = 86400)  -> performed at cell 7 (2.10 s, +300ms)=> MOVED (50 ms..750 ms)
+      cell 10 (3.00 s = 144000)-> omitted (rest)                     => SUPPRESSED
+    Plus an extra performed Snare attack at:
+      cell 14 (4.20 s = 201600)-> not in logical                     => ADDED
+    Notice total counts are EQUAL (3 planned vs 3 performed -> naive count ratio = 100%!),
+    yet exact onset correspondence exposes: match=1, moved=1, suppressed=1, added=1, exact_ret=33.3%! }
+  LStepFrames := 14400;
+  SetLength(LLogChunks, 1);
+  LLogChunks[0] := Default(TMusicDecisionChunk);
+  LLogChunks[0].Version := MusicDecisionVersion;
+  LLogChunks[0].FirstCell := 0;
+  LLogChunks[0].StartFrame := 0;
+  SetLength(LLogChunks[0].Cells, 16);
+  SetLength(LPerfChunks, 1);
+  LPerfChunks[0] := Default(TMusicDecisionChunk);
+  LPerfChunks[0].Version := MusicDecisionVersion;
+  LPerfChunks[0].FirstCell := 0;
+  LPerfChunks[0].StartFrame := 0;
+  SetLength(LPerfChunks[0].Cells, 16);
+  for I := 0 to 15 do
+  begin
+    LLogChunks[0].Cells[I].FrameCount := LStepFrames;
+    SetLength(LLogChunks[0].Cells[I].Parts, 6);
+    LPerfChunks[0].Cells[I].FrameCount := LStepFrames;
+    SetLength(LPerfChunks[0].Cells[I].Parts, 6);
+    if (I = 2) or (I = 6) or (I = 10) then
+    begin
+      LLogChunks[0].Cells[I].Parts[4].Action := caAttack;
+      SetLength(LLogChunks[0].Cells[I].Parts[4].Tones, 1);
+      LLogChunks[0].Cells[I].Parts[4].Tones[0].Pitch := 38;
+      LLogChunks[0].Cells[I].Parts[4].Tones[0].Velocity := 100;
+    end;
+    if (I = 2) or (I = 7) or (I = 14) then
+    begin
+      LPerfChunks[0].Cells[I].Parts[4].Action := caAttack;
+      SetLength(LPerfChunks[0].Cells[I].Parts[4].Tones, 1);
+      LPerfChunks[0].Cells[I].Parts[4].Tones[0].Pitch := 38;
+      LPerfChunks[0].Cells[I].Parts[4].Tones[0].Velocity := 100;
+    end;
+  end;
+
+  LStageLog := AnalyzeDecisionChunksActivity(LLogChunks, saskLogicalJournal, CSampleRate, saoSyntheticFixture, False);
+  LStagePerf := AnalyzeDecisionChunksActivity(LPerfChunks, saskPerformedJournal, CSampleRate, saoSyntheticFixture, False);
+  LRep := BuildSourceActivityReport('finding8-onset-correspondence', [LStageLog, LStagePerf]);
+
+  Check(LRep.Stages[1].Roles[sarSnare].HasOnsetCorrespondence,
+    't11: exact onset correspondence flag set when decision journals contain attack frames');
+  Check((LRep.Stages[1].Roles[sarSnare].MatchedOnsetsExactOr50ms = 1) and
+        (LRep.Stages[1].Roles[sarSnare].MovedOnsetHits = 1) and
+        (LRep.Stages[1].Roles[sarSnare].SuppressedPlannedHits = 1) and
+        (LRep.Stages[1].Roles[sarSnare].AddedPerformedHits = 1),
+    Format('t11: exact onset correspondence separates match=1 moved=1 supp=1 add=1 despite equal 3==3 totals (got %d/%d/%d/%d)',
+      [LRep.Stages[1].Roles[sarSnare].MatchedOnsetsExactOr50ms,
+       LRep.Stages[1].Roles[sarSnare].MovedOnsetHits,
+       LRep.Stages[1].Roles[sarSnare].SuppressedPlannedHits,
+       LRep.Stages[1].Roles[sarSnare].AddedPerformedHits]));
+  Check(Abs(LRep.Stages[1].Roles[sarSnare].PlannedOnsetRetention01 - (1.0 / 3.0)) < 0.01,
+    Format('t11: exact planned_onset_retention=0.333 distinct from naive 1.0 count ratio (got %.3f)',
+      [LRep.Stages[1].Roles[sarSnare].PlannedOnsetRetention01]));
+
+  LJson := EncodeSourceActivityStageJSON(LRep.Stages[1]);
+  try
+    LStageDec := DecodeSourceActivityStageJSON(LJson);
+    Check(LStageDec.Roles[sarSnare].HasOnsetCorrespondence and
+          (LStageDec.Roles[sarSnare].MatchedOnsetsExactOr50ms = 1) and
+          (LStageDec.Roles[sarSnare].MovedOnsetHits = 1) and
+          (LStageDec.Roles[sarSnare].SuppressedPlannedHits = 1) and
+          (LStageDec.Roles[sarSnare].AddedPerformedHits = 1) and
+          (Abs(LStageDec.Roles[sarSnare].PlannedOnsetRetention01 - (1.0 / 3.0)) < 0.01),
+      't11: exact onset correspondence fields survive JSON encode/decode round-trip');
+  finally
+    LJson.Free;
+  end;
+end;
+
+procedure TestPhaseDTernaryEvidenceOffsetsAndFormTendencies;
+var
+  LClip, LHarm, LPerc: TAudioClip;
+  LSamples: TAudioSamples;
+  LObs: TMusicalObservations;
+  LProf: TAcousticProfile;
+  LGrid: TProposedMusicalGrid;
+  LCorp, LDec, LLegacyDec: TLearnedProductionCorpus;
+  LJson, LLegJson: TJSONObject;
+  LRReq: TRhythmBarRequest;
+  LRSol: TRhythmBarSolution;
+  N, I, S, B, LStepFrames, LBeatPos, LOffF, LClapHits, LBareKickSnare, LAmbigHits, LRestHits: Integer;
+  LSeed: Cardinal;
+  LT, LKickEnv, LHatEnv, LClapEnv, LNoise, LPrevNoise, LPad, LBass: Double;
+begin
+  WriteLn('Running Test 12 (Phase D2-D7): Offset coincident kick+clap decay physics, ternary evidence, form tendencies & JSON/WFC...');
+  { 4 bars at 100 BPM (48 kHz, 14400 frames/step = 300ms, 32 steps = 9.6 s).
+    - Continuous mid-band pad (330/495/660 Hz) flattens Band 1 P90/Flr (< 2.1).
+    - Pulsing 8th-note bass on every step.
+    - 4-on-the-floor kick + razor-thin closed hi-hat (12 ms decay) on steps 0, 2, 4, 6
+      shifted by +70 ms local timing offset (3360 frames).
+    - Gated broadband clap (110 ms tail) layered ON TOP OF kick at steps 2 and 6! }
+  LStepFrames := 14400;
+  N := 32 * LStepFrames;
+  SetLength(LSamples, N * 2);
+  LSeed := 918273645;
+  LPrevNoise := 0.0;
+  for I := 0 to N - 1 do
+  begin
+    LT := I / CSampleRate;
+    if I < 3360 then
+    begin
+      LBeatPos := -1;
+      S := -1;
+    end
+    else
+    begin
+      LBeatPos := (I - 3360) mod (LStepFrames * 2);
+      S := ((I - 3360) div LStepFrames) mod 8;
+    end;
+    LSeed := Cardinal((QWord(LSeed) * 1664525 + 1013904223) and $FFFFFFFF);
+    LNoise := ((Integer(LSeed shr 16) and $FFFF) / 32768.0) - 1.0;
+
+    { Continuous mid-band synth bed + 8th bass }
+    LPad := 0.14 * Sin(2 * Pi * 330 * LT) + 0.12 * Sin(2 * Pi * 495 * LT) + 0.10 * Sin(2 * Pi * 660 * LT);
+    LBass := 0.16 * Sin(2 * Pi * 65.4 * LT) * Exp(-((I mod LStepFrames) / (0.18 * CSampleRate)));
+
+    LKickEnv := 0.0;
+    LHatEnv := 0.0;
+    LClapEnv := 0.0;
+    if LBeatPos >= 0 then
+    begin
+      LOffF := LBeatPos;
+      { 4-on-the-floor kick on steps 0, 2, 4, 6 }
+      if LOffF < 4800 then
+        LKickEnv := 0.45 * Exp(-LOffF / 1200.0) * Sin(2 * Pi * (52.0 + 90.0 * Exp(-LOffF / 600.0)) * (LOffF / CSampleRate));
+      { Short crisp high-passed closed hi-hat (12 ms decay, >3 kHz metallic hiss) on every kick beat }
+      if LOffF < 2400 then
+        LHatEnv := 0.24 * Exp(-LOffF / 580.0) * (LNoise - LPrevNoise);
+      { Gated broadband clap (115 ms decay) ONLY on steps 2 & 6 }
+      if (S in [2, 6]) and (LOffF < 7200) then
+        LClapEnv := 0.30 * Exp(-LOffF / 4200.0) * LNoise;
+    end;
+    LPrevNoise := LNoise;
+    LSamples[2 * I] := Max(-0.95, Min(0.95, LPad + LBass + LKickEnv + LHatEnv + LClapEnv));
+    LSamples[2 * I + 1] := LSamples[2 * I];
+  end;
+
+  LClip := TAudioClip.Create(CSampleRate, 2, LSamples);
+  LHarm := nil; LPerc := nil;
+  try
+    LObs := MeasureMusicalObservationsWithClips(LClip, LHarm, LPerc);
+    LProf := MeasureAcousticProfileSeparated(LClip, LHarm, LPerc, CTempoUs100);
+    LGrid := ProposeMusicalGrid(LObs, CSampleRate, LClip.FrameCount, CTempoUs100, 0);
+    LGrid.SourceId := 't12-phase-d-coincident';
+    LCorp := LearnProductionCorpusFromGrid(LGrid, LProf, 't12-phase-d');
+
+    Check((Length(LGrid.DrumEvidence) = Length(LGrid.Frames)) and
+          (Length(LGrid.DrumConfidence01) = Length(LGrid.Frames)) and
+          (Length(LGrid.DrumOffsetsMs) = Length(LGrid.Frames)),
+      't12: ProposeMusicalGrid populates DrumEvidence, DrumConfidence01, and DrumOffsetsMs arrays');
+
+    LClapHits := 0;
+    LBareKickSnare := 0;
+    for B := 0 to High(LCorp.DrumPatterns) do
+      if not LCorp.DrumPatterns[B].KitUnknown then
+      begin
+        for S := 0 to 7 do
+          if LCorp.DrumPatterns[B].Steps[1, S] > 0 then
+          begin
+            if S in [2, 6] then Inc(LClapHits)
+            else if S in [0, 4] then Inc(LBareKickSnare);
+          end;
+      end;
+    Check((LClapHits >= 2) and (LBareKickSnare = 0),
+      Format('t12: bimodal post-onset decay recovers backbeat claps (%d) with 0 false hits on kick+hat beats (%d)',
+        [LClapHits, LBareKickSnare]));
+    Check(LCorp.FormTendencies.Valid and (LCorp.FormTendencies.ObservedBars >= 3),
+      Format('t12: FormTendencies populated (bars=%d, cadence=%.2f, bassHold=%.2f, offMs=%.1f)',
+        [LCorp.FormTendencies.ObservedBars, LCorp.FormTendencies.ContrastCadenceBars,
+         LCorp.FormTendencies.BassHoldRatio01, LCorp.FormTendencies.BassKitOffsetMs]));
+
+    { JSON round-trip preserves StepEvidence, StepConfidence, StepOffsetMs and FormTendencies;
+      stripping those optional fields decodes cleanly as a legacy corpus. }
+    if Length(LCorp.DrumPatterns) > 0 then
+    begin
+      LCorp.DrumPatterns[0].StepEvidence[1, 5] := Byte(Ord(dseAmbiguousCandidate));
+      LCorp.DrumPatterns[0].StepConfidence[1, 5] := 48;
+      LCorp.DrumPatterns[0].StepOffsetMs[1, 5] := 72;
+    end;
+    LJson := EncodeLearnedProductionCorpus(LCorp);
+    try
+      LDec := DecodeLearnedProductionCorpus(LJson);
+      Check((Length(LDec.DrumPatterns) = Length(LCorp.DrumPatterns)) and
+            (LDec.DrumPatterns[0].StepEvidence[1, 5] = Byte(Ord(dseAmbiguousCandidate))) and
+            (LDec.DrumPatterns[0].StepConfidence[1, 5] = 48) and
+            (LDec.DrumPatterns[0].StepOffsetMs[1, 5] = 72) and
+            LDec.FormTendencies.Valid and
+            (LDec.FormTendencies.ObservedBars = LCorp.FormTendencies.ObservedBars),
+        't12: StepEvidence, StepConfidence, StepOffsetMs, and form_tendencies_v1 survive JSON round-trip');
+
+      LLegJson := TJSONObject(LJson.Clone);
+      try
+        LLegJson.Delete('form_tendencies_v1');
+        if (LLegJson.Find('drum_patterns') is TJSONArray) and (LLegJson.Arrays['drum_patterns'].Count > 0) then
+        begin
+          LLegJson.Arrays['drum_patterns'].Objects[0].Delete('step_evidence');
+          LLegJson.Arrays['drum_patterns'].Objects[0].Delete('step_confidence');
+          LLegJson.Arrays['drum_patterns'].Objects[0].Delete('step_offset_ms');
+        end;
+        LLegacyDec := DecodeLearnedProductionCorpus(LLegJson);
+        Check(LLegacyDec.Valid and (not LLegacyDec.FormTendencies.Valid) and
+              (LLegacyDec.DrumPatterns[0].StepEvidence[1, 5] = 0),
+          't12: legacy corpus JSON without Phase D fields decodes cleanly with zero defaults');
+      finally
+        LLegJson.Free;
+      end;
+    finally
+      LJson.Free;
+    end;
+
+    { Verify dseAmbiguousCandidate influences SolveWfcRhythmBar while respecting SilentSteps }
+    LRReq := DefaultRhythmBarRequest;
+    LRReq.HasLearnedGroove := True;
+    LRReq.Learned.Valid := True;
+    LRReq.Learned.HasLearnedGroove := True;
+    LRReq.Learned.DrumBarDensity[1] := 1.0;
+    LRReq.Learned.DrumStepProb[0, 0] := 0.85;
+    LRReq.Learned.DrumStepProb[1, 2] := 0.70;
+    LRReq.Learned.DrumStepProb[1, 6] := 0.70;
+    SetLength(LRReq.Learned.DrumPatterns, 1);
+    LRReq.Learned.DrumPatterns[0] := Default(TLearnedDrumPattern);
+    LRReq.Learned.DrumPatterns[0].Steps[0, 0] := 110;
+    LRReq.Learned.DrumPatterns[0].Steps[1, 2] := 105;
+    LRReq.Learned.DrumPatterns[0].StepEvidence[1, 2] := Byte(Ord(dseConfirmedAttack));
+    LRReq.Learned.DrumPatterns[0].StepEvidence[1, 6] := Byte(Ord(dseAmbiguousCandidate));
+    LRReq.Learned.DrumPatterns[0].StepConfidence[1, 6] := 55;
+    LRReq.BarPlan.Arc := pakPulse;
+    LRReq.BarPlan.Feel := pfkSteady;
+    LRReq.BarPlan.DrumPhrase := dprPocketA;
+    LRReq.BarPlan.DrumDensityPercent := 100;
+    LRReq.BarPlan.GroovePattern := pgkCore0;
+    LRReq.BarPlan.GroovePatternIndex := 0;
+    LRReq.Learned.DrumBarDensity[1] := 2.0;
+
+    LAmbigHits := 0; LRestHits := 0;
+    for I := 1 to 16 do
+    begin
+      LRReq.Seed := Cardinal(I);
+      LRSol := SolveWfcRhythmBar(LRReq);
+      if LRSol.Solved and (LRSol.Snare[6] <> rstRest) then Inc(LAmbigHits);
+    end;
+    LRReq.Learned.DrumPatterns[0].SilentSteps := (1 shl 6);
+    for I := 1 to 8 do
+    begin
+      LRReq.Seed := Cardinal(I);
+      LRSol := SolveWfcRhythmBar(LRReq);
+      if LRSol.Solved and (LRSol.Snare[6] = rstRest) then Inc(LRestHits);
+    end;
+    Check((LAmbigHits >= 4) and (LRestHits = 8),
+      Format('t12: ambiguous snare candidate reaches WFC (%d/16) while SilentSteps stays strictly silent (%d/8)',
+        [LAmbigHits, LRestHits]));
+  finally
+    LPerc.Free;
+    LHarm.Free;
+    LClip.Free;
+  end;
 end;
 
 begin
@@ -1373,6 +2180,9 @@ begin
     TestMultiSourceWeightedOverlapAndUnresolvedReplay;
     TestPhase3CoincidentClapChordRestAndBassTrough;
     TestPhase3DrumlessPluckedGuitarControl;
+    TestThirdReviewCacheUpgradeAndCryptoSourceReplay;
+    TestSixthReviewOnsetCorrespondence;
+    TestPhaseDTernaryEvidenceOffsetsAndFormTendencies;
   except
     on E: Exception do
     begin

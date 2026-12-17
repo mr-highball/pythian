@@ -309,6 +309,37 @@ begin
   end;
 end;
 
+type
+  TNullAudioByteSink = class(TAudioByteSink)
+  public
+    procedure WriteBytes(const ABytes: array of Byte); override;
+  end;
+
+procedure TNullAudioByteSink.WriteBytes(const ABytes: array of Byte);
+begin
+  { Intentionally discard bytes after THashedAudioByteSink hashes them. }
+end;
+
+function Sha256WaveSlice(const AReader: TWaveFrameReader;
+  const AStartFrame, AEndFrame: Int64): String;
+var
+  LNull: TNullAudioByteSink;
+  LHashed: THashedAudioByteSink;
+begin
+  Result := '';
+  if (AReader = nil) or (AStartFrame < 0) or (AEndFrame <= AStartFrame) or
+     (AEndFrame > AReader.FrameCount) then Exit;
+  LNull := TNullAudioByteSink.Create;
+  LHashed := THashedAudioByteSink.Create(LNull);
+  try
+    AReader.CopyRangeToWave(LHashed, AStartFrame, AEndFrame, nil);
+    Result := LowerCase(LHashed.Finish);
+  finally
+    LHashed.Free;
+    LNull.Free;
+  end;
+end;
+
 function Sha256FilePath(const APath: String): String;
 var
   LS: TFileStream;
@@ -320,34 +351,6 @@ begin
     Result := LowerCase(Sha256Stream(LS, LS.Size));
   finally
     LS.Free;
-  end;
-end;
-
-type
-  TDiscardClipBytes = class(TAudioByteSink)
-    procedure WriteBytes(const ABytes: array of Byte); override;
-  end;
-
-procedure TDiscardClipBytes.WriteBytes(const ABytes: array of Byte);
-begin
-  { Only the digest is needed for replay. }
-end;
-
-function ClipDigest(const AReader: TWaveFrameReader; const AStart, AEnd: Int64): String;
-var
-  LDiscard: TDiscardClipBytes;
-  LHash: THashedAudioByteSink;
-begin
-  LDiscard := TDiscardClipBytes.Create;
-  LHash := nil;
-  try
-    LHash := THashedAudioByteSink.Create(LDiscard);
-    { Recreate exactly the WAV byte stream used by Studio clip publication. }
-    AReader.CopyRangeToWave(LHash, AStart, AEnd, nil);
-    Result := LowerCase(LHash.Finish);
-  finally
-    LHash.Free;
-    LDiscard.Free;
   end;
 end;
 
@@ -372,45 +375,42 @@ end;
 
 function ReplayProposalFromProviderWindows(const APlaylistLearning: TJSONObject;
   const ASourceWavPath: String; const AIncludeTimeline: Boolean): TSourceActivityStage;
+type
+  TSliceHashCacheEntry = record
+    Path: String;
+    StartFrame: Int64;
+    EndFrame: Int64;
+    Digest: String;
+  end;
 var
   LWindows, LAudioSources: TJSONArray;
-  LWin, LSrcObj, LPlItem, LAudioObj, LMetaObj: TJSONObject;
+  LWin, LSrcObj, LPlItem, LAudioObj, LMetaObj, LClipRecObj, LRecipeObj: TJSONObject;
   LFile: TFileStream;
   LReader: TWaveFrameReader;
   LStages: array of TSourceActivityStage;
-  W, LTempoUs, LSr, LBestCh, I, C, LSrcIdx: Integer;
-  LOrigStart, LOrigEnd, LClipStart, LClipEnd, LReadStart, LReadEnd, LLen: Int64;
-  LParentFrames, LRangeStart, LRangeEnd: Int64;
-  LReceipt, LRecipe: TJSONObject;
+  LSliceCache: array of TSliceHashCacheEntry;
+  W, LTempoUs, LSr, LBestCh, I, C, LSrcIdx, LClipSr, LClipCh: Integer;
+  LOrigStart, LOrigEnd, LClipStart, LClipEnd, LReadStart, LReadEnd, LReportStart, LDerivedStart, LDerivedEnd, LLen: Int64;
+  LParentFrames, LClipFrames, LRecipeStart, LRecipeEnd: Int64;
   LClip, LHarm, LPerc: TAudioClip;
   LMeasured: TMusicalObservations;
   LGrid: TProposedMusicalGrid;
   LBestScore, LWinWeight: Double;
   LBaseName, LWinPath, LWinSourceId, LWinTitle, LParentTitle, LWinSha, LClipSha, LActualPath: String;
-  LCachedSrcSha, LActualSha, LVerifiedRange, LRangeKey, LReceiptSha: String;
-  LMatchedBase, LHasPlaylistParent, LUseClipLocal: Boolean;
+  LCachedSrcSha, LActualSha, LSliceSha: String;
+  LMatchedBase, LHasClipReceipt, LUseClipLocal, LSliceFound, LConflictingSha, LHasLocalRange, LHasOrigRange: Boolean;
 
-  function MatchesParentClip: Boolean;
+  procedure MergeClipSha(const ACandidate: String);
+  var
+    LN: String;
   begin
-    Result := False;
-    if (LRecipe = nil) or (LReceiptSha <> LClipSha) then Exit;
-    LRangeStart := LRecipe.Get('start_frame', Int64(-1));
-    LRangeEnd := LRecipe.Get('end_frame', Int64(-1));
-    if (LRecipe.Get('parent_frame_count', Int64(-1)) <> LReader.FrameCount) or
-       (LRecipe.Get('sample_rate', -1) <> LReader.SampleRate) or
-       ((LParentFrames > 0) and (LReader.FrameCount <> LParentFrames)) or
-       (LRangeStart < 0) or (LRangeEnd <= LRangeStart) or (LRangeEnd > LReader.FrameCount) or
-       (LClipStart < 0) or (LClipEnd <= LClipStart) or (LClipEnd > LRangeEnd - LRangeStart) or
-       (LOrigStart <> LRangeStart + LClipStart) or (LOrigEnd <> LRangeStart + LClipEnd) then Exit;
-    LRangeKey := LActualSha + ':' + IntToStr(LRangeStart) + ':' + IntToStr(LRangeEnd) + ':' + LClipSha;
-    if LVerifiedRange <> LRangeKey then
-    begin
-      if ClipDigest(LReader, LRangeStart, LRangeEnd) <> LClipSha then Exit;
-      LVerifiedRange := LRangeKey;
-    end;
-    Result := True;
+    LN := LowerCase(Trim(ACandidate));
+    if LN = '' then Exit;
+    if LClipSha = '' then
+      LClipSha := LN
+    else if LClipSha <> LN then
+      LConflictingSha := True;
   end;
-
 begin
   Result := EmptySourceActivityStage(saskProposal, saoRecomputedFromSource);
   if (APlaylistLearning = nil) or (ASourceWavPath = '') or (not FileExists(ASourceWavPath)) then
@@ -438,7 +438,7 @@ begin
     LAudioSources := APlaylistLearning.Arrays['audio_sources'];
   LBaseName := LowerCase(ExtractFileName(ASourceWavPath));
   LCachedSrcSha := '';
-  LVerifiedRange := '';
+  LSliceCache := nil;
 
   SetLength(LStages, LWindows.Count);
   for W := 0 to LWindows.Count - 1 do
@@ -452,11 +452,16 @@ begin
     LWinTitle := Trim(LWin.Get('original_name', LWin.Get('title', '')));
     LParentTitle := '';
     LWinSha := LowerCase(Trim(LWin.Get('source_sha256', '')));
-    LClipSha := LWinSha;
-    LHasPlaylistParent := False;
+    LClipSha := '';
+    LConflictingSha := False;
+    MergeClipSha(LWinSha);
+    LHasClipReceipt := False;
     LParentFrames := -1;
-    LRecipe := nil;
-    LReceiptSha := '';
+    LClipFrames := -1;
+    LClipSr := -1;
+    LClipCh := -1;
+    LRecipeStart := -1;
+    LRecipeEnd := -1;
     LSrcIdx := LWin.Get('source_index', -1);
 
     if (LAudioSources <> nil) and (LSrcIdx >= 0) and (LSrcIdx < LAudioSources.Count) and
@@ -465,13 +470,44 @@ begin
       LSrcObj := LAudioSources.Objects[LSrcIdx];
       if LWinSourceId = '' then
         LWinSourceId := Trim(LSrcObj.Get('source_sha256', LSrcObj.Get('id', '')));
-      if LClipSha = '' then
-        LClipSha := LowerCase(Trim(LSrcObj.Get('source_sha256', '')));
+      MergeClipSha(LSrcObj.Get('source_sha256', ''));
       if (LSrcObj.Find('audio') <> nil) and (LSrcObj.Find('audio') is TJSONObject) then
       begin
         LAudioObj := LSrcObj.Objects['audio'];
-        if LClipSha = '' then
-          LClipSha := LowerCase(Trim(LAudioObj.Get('sha256', '')));
+        MergeClipSha(LAudioObj.Get('sha256', ''));
+        LClipFrames := LAudioObj.Get('frames', Int64(-1));
+        LClipSr := LAudioObj.Get('sample_rate', -1);
+        LClipCh := LAudioObj.Get('channels', -1);
+      end;
+      if (LSrcObj.Find('clip_receipt') <> nil) and (LSrcObj.Find('clip_receipt') is TJSONObject) then
+      begin
+        LClipRecObj := LSrcObj.Objects['clip_receipt'];
+        if (LClipRecObj.Find('audio') <> nil) and (LClipRecObj.Find('audio') is TJSONObject) then
+        begin
+          LAudioObj := LClipRecObj.Objects['audio'];
+          MergeClipSha(LAudioObj.Get('sha256', ''));
+          if LClipFrames <= 0 then LClipFrames := LAudioObj.Get('frames', Int64(-1));
+          if LClipSr <= 0 then LClipSr := LAudioObj.Get('sample_rate', -1);
+          if LClipCh <= 0 then LClipCh := LAudioObj.Get('channels', -1);
+        end;
+        if (LClipRecObj.Find('parent_metadata') <> nil) and (LClipRecObj.Find('parent_metadata') is TJSONObject) then
+        begin
+          LMetaObj := LClipRecObj.Objects['parent_metadata'];
+          if LParentTitle = '' then
+            LParentTitle := Trim(LMetaObj.Get('title', LMetaObj.Get('original_name', '')));
+        end;
+        if (LClipRecObj.Find('recipe') <> nil) and (LClipRecObj.Find('recipe') is TJSONObject) then
+        begin
+          LRecipeObj := LClipRecObj.Objects['recipe'];
+          LRecipeStart := LRecipeObj.Get('start_frame', Int64(-1));
+          LRecipeEnd := LRecipeObj.Get('end_frame', Int64(-1));
+          if LParentFrames <= 0 then
+            LParentFrames := LRecipeObj.Get('parent_frame_count', Int64(-1));
+          if LClipSr <= 0 then
+            LClipSr := LRecipeObj.Get('sample_rate', -1);
+          if (LRecipeStart >= 0) and (LRecipeEnd > LRecipeStart) then
+            LHasClipReceipt := True;
+        end;
       end;
       if LWinTitle = '' then
         LWinTitle := Trim(LSrcObj.Get('original_name', LSrcObj.Get('title', '')));
@@ -484,24 +520,28 @@ begin
       if (LSrcObj.Find('parent_metadata') <> nil) and (LSrcObj.Find('parent_metadata') is TJSONObject) then
       begin
         LMetaObj := LSrcObj.Objects['parent_metadata'];
-        LParentTitle := Trim(LMetaObj.Get('title', LMetaObj.Get('original_name', '')));
+        if LParentTitle = '' then
+          LParentTitle := Trim(LMetaObj.Get('title', LMetaObj.Get('original_name', '')));
       end;
       if (LSrcObj.Find('playlist_item') <> nil) and (LSrcObj.Find('playlist_item') is TJSONObject) then
       begin
         LPlItem := LSrcObj.Objects['playlist_item'];
-        LParentFrames := LPlItem.Get('parent_frame_count', LPlItem.Get('frame_count', Int64(-1)));
-        if LParentTitle = '' then LParentTitle := Trim(LPlItem.Get('title', ''));
-        if (Trim(LPlItem.Get('parent_id', '')) <> '') or (LParentFrames > 0) then
-          LHasPlaylistParent := True;
-      end;
-      if LSrcObj.Find('clip_receipt') is TJSONObject then
-      begin
-        LReceipt := LSrcObj.Objects['clip_receipt'];
-        if LReceipt.Find('recipe') is TJSONObject then LRecipe := LReceipt.Objects['recipe'];
-        if LReceipt.Find('audio') is TJSONObject then
-          LReceiptSha := LowerCase(Trim(LReceipt.Objects['audio'].Get('sha256', '')));
-        if LClipSha = '' then LClipSha := LReceiptSha;
-        LHasPlaylistParent := True;
+        if LParentFrames <= 0 then
+          LParentFrames := LPlItem.Get('parent_frame_count', LPlItem.Get('frame_count', Int64(-1)));
+        if LParentTitle = '' then
+          LParentTitle := Trim(LPlItem.Get('title', LPlItem.Get('original_name', '')));
+        if LClipSr <= 0 then
+          LClipSr := LPlItem.Get('sample_rate', -1);
+        { Fallback to playlist_item.clips[0] only when clip_receipt.recipe is absent }
+        if (not LHasClipReceipt) and (LPlItem.Find('clips') <> nil) and
+           (LPlItem.Find('clips') is TJSONArray) and (LPlItem.Arrays['clips'].Count = 1) and
+           (LPlItem.Arrays['clips'][0] is TJSONObject) then
+        begin
+          LRecipeStart := LPlItem.Arrays['clips'].Objects[0].Get('start_frame', Int64(-1));
+          LRecipeEnd := LPlItem.Arrays['clips'].Objects[0].Get('end_frame', Int64(-1));
+          if (LRecipeStart >= 0) and (LRecipeEnd > LRecipeStart) then
+            LHasClipReceipt := True;
+        end;
       end;
       if LWinPath = '' then
         LWinPath := Trim(LSrcObj.Get('file_path', ''));
@@ -510,12 +550,18 @@ begin
     end;
     if LWinWeight <= 0.0 then LWinWeight := 1.0;
 
+    if LConflictingSha then
+    begin
+      AddStageMissingField(LStages[W], Format('provider_windows[%d].conflicting_source_hashes', [W]));
+      Continue;
+    end;
+
     LOrigStart := LWin.Get('original_start_frame', Int64(-1));
     LOrigEnd := LWin.Get('original_end_frame', Int64(-1));
     LClipStart := LWin.Get('start_frame', Int64(-1));
     LClipEnd := LWin.Get('end_frame', Int64(-1));
 
-    { Resolve per-window source path strictly: verify content hash when present! }
+    { Resolve per-window source path strictly: never infer parenthood from offset differences! }
     LActualPath := '';
     if (LWinPath <> '') and FileExists(LWinPath) then
       LActualPath := LWinPath
@@ -556,7 +602,7 @@ begin
     if LWinSourceId = '' then
       LWinSourceId := ExtractFileName(LActualPath);
 
-    { Compute actual candidate SHA-256 to reject wrong-content filename collisions }
+    { Compute actual candidate file SHA-256 to verify exact clip OR verify clip slice inside parent }
     if SameText(LActualPath, ASourceWavPath) then
     begin
       if LCachedSrcSha = '' then LCachedSrcSha := Sha256FilePath(ASourceWavPath);
@@ -571,11 +617,6 @@ begin
       try
         LSr := LReader.SampleRate;
         LUseClipLocal := False;
-        if (LReceiptSha <> '') and ((LReceiptSha <> LClipSha) or not IsHex64Digest(LReceiptSha)) then
-        begin
-          AddStageMissingField(LStages[W], Format('provider_windows[%d].source_wav_hash_mismatch', [W]));
-          Continue;
-        end;
         if IsHex64Digest(LClipSha) and (LActualSha = LClipSha) then
         begin
           { Exact cached clip WAV match: read clip-local coordinates when present }
@@ -583,28 +624,188 @@ begin
         end
         else if IsHex64Digest(LClipSha) then
         begin
-          if not MatchesParentClip then
+          { Candidate is not the cached clip file itself. Verify it cryptographically as the
+            parent recording by hashing the exact clip_receipt.recipe slice [LRecipeStart..LRecipeEnd)
+            through the identical CopyRangeToWave framing and requiring exact match with LClipSha!
+            This verifies zero-offset clips (e.g. start_frame=0) AND offset clips alike, and
+            rejects forged/wrong-content files even if clip-local and parent offsets differ. }
+          if (not LHasClipReceipt) or
+             (LRecipeStart < 0) or (LRecipeEnd <= LRecipeStart) or (LRecipeEnd > LReader.FrameCount) or
+             ((LParentFrames > 0) and (LReader.FrameCount <> LParentFrames)) or
+             ((LClipSr > 0) and (LReader.SampleRate <> LClipSr)) or
+             ((LClipCh > 0) and (LReader.Channels <> LClipCh)) then
+          begin
+            AddStageMissingField(LStages[W], Format('provider_windows[%d].source_wav_hash_mismatch', [W]));
+            Continue;
+          end;
+          LSliceFound := False;
+          LSliceSha := '';
+          for I := 0 to High(LSliceCache) do
+            if SameText(LSliceCache[I].Path, LActualPath) and
+               (LSliceCache[I].StartFrame = LRecipeStart) and
+               (LSliceCache[I].EndFrame = LRecipeEnd) then
+            begin
+              LSliceSha := LSliceCache[I].Digest;
+              LSliceFound := True;
+              Break;
+            end;
+          if not LSliceFound then
+          begin
+            LSliceSha := Sha256WaveSlice(LReader, LRecipeStart, LRecipeEnd);
+            I := Length(LSliceCache);
+            SetLength(LSliceCache, I + 1);
+            LSliceCache[I].Path := LActualPath;
+            LSliceCache[I].StartFrame := LRecipeStart;
+            LSliceCache[I].EndFrame := LRecipeEnd;
+            LSliceCache[I].Digest := LSliceSha;
+          end;
+          if LSliceSha <> LClipSha then
           begin
             AddStageMissingField(LStages[W], Format('provider_windows[%d].source_wav_hash_mismatch', [W]));
             Continue;
           end;
         end;
 
-        if LUseClipLocal then
+        { Derive both parent endpoints strictly from the authenticated clip recipe plus
+          clip-local range, require exact agreement with any supplied original coordinates,
+          and reject out-of-bounds or contradictory coordinates so verified bytes can
+          never authorize an unauthenticated passage! }
+        LHasLocalRange := (LClipStart >= 0) or (LClipEnd >= 0);
+        LHasOrigRange := (LOrigStart >= 0) or (LOrigEnd >= 0);
+        LReadStart := -1;
+        LReadEnd := -1;
+        LReportStart := -1;
+
+        if LHasClipReceipt then
         begin
+          if (LClipFrames > 0) and ((LRecipeEnd - LRecipeStart) <> LClipFrames) then
+          begin
+            AddStageMissingField(LStages[W], Format('provider_windows[%d].source_range_mismatch', [W]));
+            Continue;
+          end;
+          if LHasLocalRange then
+          begin
+            if (LClipStart < 0) or (LClipEnd <= LClipStart) then
+            begin
+              AddStageMissingField(LStages[W], Format('provider_windows[%d].frame_range_out_of_bounds', [W]));
+              Continue;
+            end;
+            LDerivedStart := LRecipeStart + LClipStart;
+            LDerivedEnd := LRecipeStart + LClipEnd;
+            if (LDerivedStart < LRecipeStart) or (LDerivedEnd > LRecipeEnd) then
+            begin
+              AddStageMissingField(LStages[W], Format('provider_windows[%d].frame_range_out_of_bounds', [W]));
+              Continue;
+            end;
+            if LHasOrigRange and ((LOrigStart <> LDerivedStart) or (LOrigEnd <> LDerivedEnd)) then
+            begin
+              AddStageMissingField(LStages[W], Format('provider_windows[%d].source_range_mismatch', [W]));
+              Continue;
+            end;
+            LReportStart := LDerivedStart;
+            if LUseClipLocal then
+            begin
+              if LClipEnd > LReader.FrameCount then
+              begin
+                AddStageMissingField(LStages[W], Format('provider_windows[%d].frame_range_out_of_bounds', [W]));
+                Continue;
+              end;
+              LReadStart := LClipStart;
+              LReadEnd := LClipEnd;
+            end
+            else
+            begin
+              if LDerivedEnd > LReader.FrameCount then
+              begin
+                AddStageMissingField(LStages[W], Format('provider_windows[%d].frame_range_out_of_bounds', [W]));
+                Continue;
+              end;
+              LReadStart := LDerivedStart;
+              LReadEnd := LDerivedEnd;
+            end;
+          end
+          else if LHasOrigRange then
+          begin
+            if (LOrigStart < LRecipeStart) or (LOrigEnd <= LOrigStart) or (LOrigEnd > LRecipeEnd) then
+            begin
+              AddStageMissingField(LStages[W], Format('provider_windows[%d].source_range_mismatch', [W]));
+              Continue;
+            end;
+            LReportStart := LOrigStart;
+            if LUseClipLocal then
+            begin
+              LReadStart := LOrigStart - LRecipeStart;
+              LReadEnd := LOrigEnd - LRecipeStart;
+              if LReadEnd > LReader.FrameCount then
+              begin
+                AddStageMissingField(LStages[W], Format('provider_windows[%d].frame_range_out_of_bounds', [W]));
+                Continue;
+              end;
+            end
+            else
+            begin
+              if LOrigEnd > LReader.FrameCount then
+              begin
+                AddStageMissingField(LStages[W], Format('provider_windows[%d].frame_range_out_of_bounds', [W]));
+                Continue;
+              end;
+              LReadStart := LOrigStart;
+              LReadEnd := LOrigEnd;
+            end;
+          end
+          else
+          begin
+            AddStageMissingField(LStages[W], Format('provider_windows[%d].frame_range_out_of_bounds', [W]));
+            Continue;
+          end;
+        end
+        else if LUseClipLocal then
+        begin
+          if (LClipStart < 0) or (LClipEnd <= LClipStart) or (LClipEnd > LReader.FrameCount) then
+          begin
+            AddStageMissingField(LStages[W], Format('provider_windows[%d].frame_range_out_of_bounds', [W]));
+            Continue;
+          end;
+          if LHasOrigRange then
+          begin
+            if (LOrigStart < 0) or (LOrigEnd <= LOrigStart) or
+               ((LOrigEnd - LOrigStart) <> (LClipEnd - LClipStart)) or
+               ((LParentFrames > 0) and (LOrigEnd > LParentFrames)) or
+               (((LParentFrames <= 0) or (LParentFrames = LReader.FrameCount)) and
+                ((LOrigStart <> LClipStart) or (LOrigEnd <> LClipEnd))) then
+            begin
+              AddStageMissingField(LStages[W], Format('provider_windows[%d].source_range_mismatch', [W]));
+              Continue;
+            end;
+            LReportStart := LOrigStart;
+          end
+          else
+            LReportStart := LClipStart;
           LReadStart := LClipStart;
           LReadEnd := LClipEnd;
         end
         else if (LOrigStart >= 0) and (LOrigEnd > LOrigStart) and (LOrigEnd <= LReader.FrameCount) then
         begin
+          if LHasLocalRange and ((LClipStart < 0) or (LClipEnd <= LClipStart) or
+             ((LClipEnd - LClipStart) <> (LOrigEnd - LOrigStart))) then
+          begin
+            AddStageMissingField(LStages[W], Format('provider_windows[%d].source_range_mismatch', [W]));
+            Continue;
+          end;
           LReadStart := LOrigStart;
           LReadEnd := LOrigEnd;
+          LReportStart := LOrigStart;
         end
-        else if (LClipStart >= 0) and (LClipEnd > LClipStart) and (LClipEnd <= LReader.FrameCount) and
-                (not LHasPlaylistParent) then
+        else if (LClipStart >= 0) and (LClipEnd > LClipStart) and (LClipEnd <= LReader.FrameCount) then
         begin
+          if LHasOrigRange then
+          begin
+            AddStageMissingField(LStages[W], Format('provider_windows[%d].source_range_mismatch', [W]));
+            Continue;
+          end;
           LReadStart := LClipStart;
           LReadEnd := LClipEnd;
+          LReportStart := LClipStart;
         end
         else
         begin
@@ -632,7 +833,7 @@ begin
               LBestCh := I;
             end;
           LGrid := ProposeMusicalGrid(LMeasured, LSr, LClip.FrameCount, LTempoUs, LBestCh);
-          if LOrigStart >= 0 then LGrid.SourceOffset := LOrigStart
+          if LReportStart >= 0 then LGrid.SourceOffset := LReportStart
           else LGrid.SourceOffset := LReadStart;
           LGrid.SourceId := LWinSourceId;
           MeasureBackingPerformance(LClip, LGrid);
@@ -976,13 +1177,19 @@ function TraceStudioJobSourceActivity(const ACatalogRoot, AJobId: String;
 var
   LJobDir, LResPath, LCompPath, LHash, LInstrSummary, LEvoSummary: String;
   LRes, LJobWrap, LComp, LEvo, LPlaylist, LStyle, LAcProf, LInstrSel, LSettings: TJSONObject;
+  LLinkedLearnRes, LStyleSrcObj, LLinkedJobWrap: TJSONObject;
+  LLinkedLearnId, LLinkedResPath, LLinkedNote, LWantCorpusRev, LLinkedCorpusRev: String;
+  LLinkedMatch: Boolean;
   LCorpus: TLearnedProductionCorpus;
   LMotifs: TLearnedMotifBank;
   LProfile: TAcousticProfile;
   LStages: array of TSourceActivityStage;
-  LStageCount, P, LSr, LCellFrames: Integer;
-  LBpm: Double;
-  LCueStartFrame, LCueEndFrame: Int64;
+  LStageCount, P, LSr, LCellFrames, LSharedBarCount, LBarIdx: Integer;
+  LBpm, LSharedBarFrames: Double;
+  LCueStartFrame, LCueEndFrame, LBarS, LBarE: Int64;
+  LBarStarts: TSourceActivityInt64Array;
+  LProdBarsArr: TJSONArray;
+  LBarObj: TJSONObject;
   LLogicalChunks, LPerformedChunks: TMusicDecisionChunks;
   LStemStage, LProposalRecStage, LProposalRepStage, LCorpusStage, LWfcStage,
     LEvoBaseStage, LLogicalStage, LPerfStage: TSourceActivityStage;
@@ -1052,8 +1259,54 @@ begin
     end;
 
     LPlaylist := nil;
+    LLinkedLearnRes := nil;
+    LLinkedNote := '';
     if (LRes.Find('playlist_learning') <> nil) and (LRes.Find('playlist_learning') is TJSONObject) then
-      LPlaylist := LRes.Objects['playlist_learning'];
+      LPlaylist := LRes.Objects['playlist_learning']
+    else if (LRes.Find('style_source') <> nil) and (LRes.Find('style_source') is TJSONObject) then
+    begin
+      LStyleSrcObj := LRes.Objects['style_source'];
+      LLinkedLearnId := Trim(LStyleSrcObj.Get('source_job_id', ''));
+      if LLinkedLearnId <> '' then
+      begin
+        LLinkedResPath := StudioJobDirectory(ACatalogRoot, LLinkedLearnId) + PathDelim + 'result.json';
+        try
+          if FileExists(LLinkedResPath) then
+            LLinkedLearnRes := ReadStudioJSON(LLinkedResPath)
+          else
+          begin
+            LLinkedJobWrap := ReadStudioJob(ACatalogRoot, LLinkedLearnId);
+            try
+              if (LLinkedJobWrap.Find('results') <> nil) and (LLinkedJobWrap.Find('results') is TJSONObject) then
+                LLinkedLearnRes := TJSONObject(LLinkedJobWrap.Objects['results'].Clone);
+            finally
+              LLinkedJobWrap.Free;
+            end;
+          end;
+        except
+          FreeAndNil(LLinkedLearnRes);
+        end;
+        if (LLinkedLearnRes <> nil) and (LLinkedLearnRes.Find('playlist_learning') is TJSONObject) then
+        begin
+          LLinkedMatch := True;
+          LWantCorpusRev := Trim(LStyleSrcObj.Get('corpus_revision', ''));
+          LLinkedCorpusRev := '';
+          if (LLinkedLearnRes.Find('style_candidate') is TJSONObject) then
+            LLinkedCorpusRev := Trim(LLinkedLearnRes.Objects['style_candidate'].Get('corpus_revision', ''));
+          if (LWantCorpusRev <> '') and (LLinkedCorpusRev <> '') and (LWantCorpusRev <> LLinkedCorpusRev) then
+            LLinkedMatch := False;
+          if LLinkedMatch then
+          begin
+            LPlaylist := LLinkedLearnRes.Objects['playlist_learning'];
+            LLinkedNote := 'linked_learn_job_id=' + LLinkedLearnId;
+          end
+          else
+            LLinkedNote := 'linked_learn_receipt_mismatch:' + LLinkedLearnId;
+        end
+        else
+          LLinkedNote := 'linked_learn_receipt_missing:' + LLinkedLearnId;
+      end;
+    end;
 
     LCorpus := DefaultLearnedProductionCorpus;
     LMotifs := DefaultLearnedMotifBank;
@@ -1092,17 +1345,37 @@ begin
 
     { Stage 1a: Runtime recorded proposal activity (honest: never fabricated) }
     LProposalRecStage := ReadRecordedProposalStage(LPlaylist);
+    if LLinkedNote <> '' then
+    begin
+      if Pos('linked_learn_job_id=', LLinkedNote) = 1 then
+      begin
+        if LProposalRecStage.Details <> '' then
+          LProposalRecStage.Details := LProposalRecStage.Details + ' | ' + LLinkedNote
+        else
+          LProposalRecStage.Details := LLinkedNote;
+      end
+      else
+        AddStageMissingField(LProposalRecStage, LLinkedNote);
+    end;
     AppendStage(LProposalRecStage);
 
     { Stage 1b: Optional read-only source-WAV window replay (explicitly tagged recomputed_from_source) }
     if ASourceWavPath <> '' then
     begin
       LProposalRepStage := ReplayProposalFromProviderWindows(LPlaylist, ASourceWavPath, AIncludeTimeline);
+      if (LLinkedNote <> '') and (Pos('linked_learn_job_id=', LLinkedNote) = 1) then
+      begin
+        if LProposalRepStage.Details <> '' then
+          LProposalRepStage.Details := LProposalRepStage.Details + ' | ' + LLinkedNote
+        else
+          LProposalRepStage.Details := LLinkedNote;
+      end;
       AppendStage(LProposalRepStage);
     end;
 
     { Stage 2: Pooled production corpus & motif bank }
-    LCorpusStage := AnalyzeProductionCorpusActivity(LCorpus, LMotifs, saoRecordedRuntime);
+    LCorpusStage := AnalyzeProductionCorpusActivity(LCorpus, LMotifs, saoRecordedRuntime,
+      LProfile.Valid, LProfile.DrumPresence01);
     if LProfile.Valid then
       LCorpusStage.Details := LCorpusStage.Details + Format(
         ' | profile(soft=%.2f pluck=%.2f bright=%.2f drive=%.2f h16=%.2f drums=%.2f) instr=[%s]',
@@ -1180,6 +1453,44 @@ begin
         end;
       end;
 
+      { Build shared frame-range bar clock from production_graph.bars (filtered to
+        the optional cue window) so logical_journal, performed_journal, and stems
+        all report counts on the exact same bar grid. }
+      LSharedBarCount := 0;
+      LSharedBarFrames := 0.0;
+      LBarStarts := nil;
+      if (LRes.Find('production_graph') <> nil) and (LRes.Find('production_graph') is TJSONObject) and
+         (LRes.Objects['production_graph'].Find('bars') <> nil) and
+         (LRes.Objects['production_graph'].Find('bars') is TJSONArray) then
+      begin
+        LProdBarsArr := LRes.Objects['production_graph'].Arrays['bars'];
+        for LBarIdx := 0 to LProdBarsArr.Count - 1 do
+        begin
+          if not (LProdBarsArr[LBarIdx] is TJSONObject) then Continue;
+          LBarObj := LProdBarsArr.Objects[LBarIdx];
+          LBarS := LBarObj.Get('start_frame', Int64(-1));
+          LBarE := LBarObj.Get('end_frame', Int64(-1));
+          if (LBarS < 0) or (LBarE <= LBarS) then Continue;
+          if (LCueStartFrame >= 0) and (LCueEndFrame > LCueStartFrame) then
+            if (LBarE <= LCueStartFrame) or (LBarS >= LCueEndFrame) then Continue;
+          if Length(LBarStarts) = 0 then
+          begin
+            SetLength(LBarStarts, 2);
+            LBarStarts[0] := LBarS;
+            LBarStarts[1] := LBarE;
+          end
+          else
+          begin
+            SetLength(LBarStarts, Length(LBarStarts) + 1);
+            LBarStarts[High(LBarStarts)] := LBarE;
+          end;
+          Inc(LSharedBarCount);
+          LSharedBarFrames := LSharedBarFrames + ToFloat64(LBarE - LBarS);
+        end;
+        if LSharedBarCount > 0 then
+          LSharedBarFrames := LSharedBarFrames / ToFloat64(LSharedBarCount);
+      end;
+
       { Stage 4: Logical WFC decision journal }
       LLogicalStage := EmptySourceActivityStage(saskLogicalJournal, saoMissingUnrecorded);
       if (LRes.Find('decisions') <> nil) and (LRes.Find('decisions') is TJSONObject) then
@@ -1187,10 +1498,18 @@ begin
         try
           LLogicalChunks := ReadDecisionChunksFromReceipt(ACatalogRoot, LRes.Objects['decisions']);
           LLogicalStage := AnalyzeDecisionChunksActivity(LLogicalChunks, saskLogicalJournal,
-            LSr, saoRecordedRuntime, AIncludeTimeline, LCueStartFrame, LCueEndFrame);
+            LSr, saoRecordedRuntime, AIncludeTimeline, LCueStartFrame, LCueEndFrame,
+            LSharedBarCount, LSharedBarFrames, LBarStarts);
           if (Length(LLogicalChunks) > 0) and (Length(LLogicalChunks[0].Cells) > 0) and
              (LLogicalChunks[0].Cells[0].FrameCount >= 256) then
             LCellFrames := Integer(LLogicalChunks[0].Cells[0].FrameCount);
+          if (LSharedBarCount <= 0) and LLogicalStage.Available and (LLogicalStage.BarCount > 0) then
+          begin
+            LSharedBarCount := LLogicalStage.BarCount;
+            if LLogicalStage.EndFrame > LLogicalStage.StartFrame then
+              LSharedBarFrames := ToFloat64(LLogicalStage.EndFrame - LLogicalStage.StartFrame) /
+                ToFloat64(LSharedBarCount);
+          end;
         except
           on E: Exception do
           begin
@@ -1215,14 +1534,15 @@ begin
       LComp.Free;
     end;
 
-    { Stage 5: Performed decision journal }
+    { Stage 5: Performed decision journal (strictly aligned onto the shared bar clock) }
     LPerfStage := EmptySourceActivityStage(saskPerformedJournal, saoMissingUnrecorded);
     if (LRes.Find('performed_decisions') <> nil) and (LRes.Find('performed_decisions') is TJSONObject) then
     begin
       try
         LPerformedChunks := ReadDecisionChunksFromReceipt(ACatalogRoot, LRes.Objects['performed_decisions']);
         LPerfStage := AnalyzeDecisionChunksActivity(LPerformedChunks, saskPerformedJournal,
-          LSr, saoRecordedRuntime, AIncludeTimeline, LCueStartFrame, LCueEndFrame);
+          LSr, saoRecordedRuntime, AIncludeTimeline, LCueStartFrame, LCueEndFrame,
+          LSharedBarCount, LSharedBarFrames, LBarStarts);
       except
         on E: Exception do
         begin
@@ -1235,7 +1555,7 @@ begin
       AddStageMissingField(LPerfStage, 'result.performed_decisions');
     AppendStage(LPerfStage);
 
-    { Stage 6: Rendered stems (parts 0..5) }
+    { Stage 6: Rendered stems (parts 0..5) + mixer mute/level provenance }
     LStemStage := EmptySourceActivityStage(saskRenderedStems, saoRecordedRuntime);
     LStemStage.SampleRate := LSr;
     LAnyStem := False;
@@ -1252,7 +1572,10 @@ begin
             LStemStage.StartFrame := Max(Int64(0), LCueStartFrame);
             LStemStage.EndFrame := LStemStage.StartFrame + LStemStage.Roles[R].TotalFrames;
             LStemStage.CellCount := LStemStage.Roles[R].TotalCells;
-            LStemStage.BarCount := Integer(LStemStage.CellCount div 8);
+            if LSharedBarCount > 0 then
+              LStemStage.BarCount := LSharedBarCount
+            else
+              LStemStage.BarCount := Integer(LStemStage.CellCount div 8);
             LAnyStem := True;
           end;
         finally
@@ -1266,6 +1589,27 @@ begin
           LStemStage.Roles[R].Notes := E.Message;
         end;
       end;
+      { Record mixer levels & part enable flags directly from settings/isolation }
+      if (LRes.Find('settings') is TJSONObject) and
+         (LRes.Objects['settings'].Find('levels') is TJSONArray) and
+         (P < LRes.Objects['settings'].Arrays['levels'].Count) then
+      begin
+        LStemStage.Roles[R].MixerLevelPct :=
+          LRes.Objects['settings'].Arrays['levels'].Integers[P];
+        if LStemStage.Roles[R].MixerLevelPct <= 0 then
+          LStemStage.Roles[R].MixerMuted := True;
+      end;
+      if (LRes.Find('settings') is TJSONObject) and
+         (LRes.Objects['settings'].Find('multi_graph') is TJSONObject) and
+         (LRes.Objects['settings'].Objects['multi_graph'].Find('enabled_parts') is TJSONArray) and
+         (P < LRes.Objects['settings'].Objects['multi_graph'].Arrays['enabled_parts'].Count) and
+         (not LRes.Objects['settings'].Objects['multi_graph'].Arrays['enabled_parts'].Booleans[P]) then
+        LStemStage.Roles[R].MixerMuted := True;
+      if (LRes.Find('isolation') is TJSONObject) and
+         (LRes.Objects['isolation'].Find('enabled_parts') is TJSONArray) and
+         (P < LRes.Objects['isolation'].Arrays['enabled_parts'].Count) and
+         (not LRes.Objects['isolation'].Arrays['enabled_parts'].Booleans[P]) then
+        LStemStage.Roles[R].MixerMuted := True;
     end;
     LStemStage.Available := LAnyStem;
     if not LAnyStem then
@@ -1280,6 +1624,7 @@ begin
     else
       Result := BuildSourceActivityReport(AJobId, LStages);
   finally
+    LLinkedLearnRes.Free;
     LRes.Free;
   end;
 end;
@@ -1421,7 +1766,7 @@ begin
         LBlendedCorpus := BlendProductionCorpora(LWinProds, LWinWeights);
         LBlendedMotifs := BlendMotifBanks(LWinMotifs, LWinWeights);
         LCorpusStage := AnalyzeProductionCorpusActivity(LBlendedCorpus, LBlendedMotifs,
-          saoRecomputedFromSource);
+          saoRecomputedFromSource, LBlendedProfile.Valid, LBlendedProfile.DrumPresence01);
         if LBlendedProfile.Valid then
         begin
           StudioProposeInstrumentsFromAcoustics(LBlendedProfile, '',

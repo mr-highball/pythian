@@ -21,6 +21,12 @@ uses
   pythian.wave,
   pythian.wave.stream,
   pythian.chord,
+  pythian.synth,
+  pythian.engine,
+  pythian.instrument,
+  pythian.instrument.recipe,
+  pythian.instrument.catalog,
+  pythian.instrument.fingerprint,
   pythian.percussion,
   pythian.acoustic.profile,
   pythian.music.controls,
@@ -36,7 +42,8 @@ uses
   pythian.tools.studio.jobs,
   pythian.tools.studio.worker,
   pythian.tools.studio.wfc.edit,
-  pythian.tools.studio.instrumental.output;
+  pythian.tools.studio.instrumental.output,
+  pythian.tools.studio.sounds;
 
 var
   GPassed: Integer = 0;
@@ -778,6 +785,506 @@ begin
   end;
 end;
 
+procedure TestE1E2E3ExpressiveSynthesis;
+const
+  CSR = 48000;
+var
+  LCat0, LCat1: TInstrumentRecipes;
+  LR0, LR1: TInstrumentRecipe;
+  LI0, LI1: TRecipeInstrument;
+  LC0, LC1: TAudioClip;
+  LP0, LP1: TPhysFloatSamples;
+  LPeak, LDiff, LTail0, LTail1, LRmsGhost, LRmsAccent, LHfGhost, LHfAccent: Double;
+  I, K, LMinF: Integer;
+  LPercSet: TPercussionSettings;
+  LDrum808: TPercussionInstrument;
+  LHit1, LHit2, LHitGhost, LHitAcc: TAudioClip;
+  LProf: TAcousticProfile;
+  LCtx: TFullMixAcousticContext;
+  LObs: TTimbreVector;
+  LAux: TPercussionAuxSignature;
+  LKits: TPercussionKitMatches;
+  LScoreOrch, LScore808: Double;
+  LLedgerA, LLedgerB: TPhysicalDrumLedger;
+  LResA, LResB: TPhysicalDrumRenderResult;
+  LHit: TPhysicalDrumHitInput;
+  LMuteLedg, LRingLedg: TPhysicalRoleLedger;
+  LMuteRes, LRingRes: TPhysicalRoleRenderResult;
+  LNote: TMusicalNoteRequest;
+  LPlanner: TFrettedPerformerPlanner;
+  LPlanNotes: TMusicalNoteRequests;
+  LGestures: TStringGestureEvents;
+
+  function ClipToPhys(const AClip: TAudioClip; const AFrames: Integer): TPhysFloatSamples;
+  var
+    F: Integer;
+  begin
+    Result := nil;
+    SetLength(Result, AFrames * 2);
+    for F := 0 to AFrames - 1 do
+    begin
+      if F < AClip.FrameCount then
+      begin
+        Result[F * 2] := ToFloat32(AClip.SampleAt(F, 0));
+        if AClip.Channels >= 2 then
+          Result[F * 2 + 1] := ToFloat32(AClip.SampleAt(F, 1))
+        else
+          Result[F * 2 + 1] := Result[F * 2];
+      end
+      else
+      begin
+        Result[F * 2] := 0.0;
+        Result[F * 2 + 1] := 0.0;
+      end;
+    end;
+  end;
+
+  function ClipPeak(const AClip: TAudioClip): Double;
+  var
+    S: TAudioSamples;
+    Idx: Integer;
+  begin
+    Result := 0.0;
+    S := AClip.CopySamples;
+    for Idx := 0 to High(S) do
+      if Abs(S[Idx]) > Result then Result := Abs(S[Idx]);
+  end;
+begin
+  WriteLn('=== Test 4 (Phase E1-E3): Expressive Synths, Percussion Micro-Variation/Clap/Rim & Fuzz Palm-Mute ===');
+
+  { ---- E1: Versioned v0 vs v1 electronic recipes (analog-bass, glass-pad, moving-pad) ---- }
+  LCat0 := BuiltInInstrumentRecipesForVersion(0);
+  LCat1 := BuiltInInstrumentRecipesForVersion(1);
+  Check(Length(LCat0) = Length(LCat1), 'E1 v0 and v1 catalog lengths match');
+
+  LR0 := FindInstrumentRecipe(LCat0, 'analog-bass');
+  LR1 := FindInstrumentRecipe(LCat1, 'analog-bass');
+  Check((Length(LR0.Zones) = 1) and (Length(LR1.Zones) = 2),
+    'E1 analog-bass preserves v0 1-zone and adds v1 sub-sine companion zone');
+  Check(LR1.Zones[0].Voice.Envelope.ReleaseSeconds < LR0.Zones[0].Voice.Envelope.ReleaseSeconds,
+    'E1 analog-bass tightens release for cleaner rhythmic separation');
+
+  LR0 := FindInstrumentRecipe(LCat0, 'glass-pad');
+  LR1 := FindInstrumentRecipe(LCat1, 'glass-pad');
+  Check((LR0.Zones[0].Voice.Envelope.AttackSeconds > 0.20) and
+        (LR1.Zones[0].Voice.Envelope.AttackSeconds < 0.15),
+    'E1 glass-pad preserves v0 slow attack and sharpens v1 melodic bloom');
+
+  for K := 0 to 1 do
+  begin
+    if K = 0 then
+    begin
+      LR0 := FindInstrumentRecipe(LCat0, 'analog-bass');
+      LR1 := FindInstrumentRecipe(LCat1, 'analog-bass');
+    end
+    else
+    begin
+      LR0 := FindInstrumentRecipe(LCat0, 'glass-pad');
+      LR1 := FindInstrumentRecipe(LCat1, 'glass-pad');
+    end;
+    LI0 := TRecipeInstrument.Create(LR0, CSR);
+    LI1 := TRecipeInstrument.Create(LR1, CSR);
+    try
+      LC0 := RenderFrameTones(LI0.Instrument.PlanNote(IfThen(K = 0, 40, 64), 108, CSR, 0, 12000, 101), CSR);
+      LC1 := RenderFrameTones(LI1.Instrument.PlanNote(IfThen(K = 0, 40, 64), 108, CSR, 0, 12000, 101), CSR);
+      try
+        LPeak := ClipPeak(LC1);
+        Check((LPeak > 0.02) and (LPeak < 0.92),
+          Format('E1 %s v1 renders cleanly with headroom (peak=%.4f)', [String(LR1.Id), LPeak]));
+        LMinF := Min(LC0.FrameCount, LC1.FrameCount);
+        LP0 := ClipToPhys(LC0, LMinF);
+        LP1 := ClipToPhys(LC1, LMinF);
+        LDiff := NormalizedWaveformRmsDiff(LP0, LP1, 0, Min(LMinF, 18000));
+        Check(LDiff > 0.05,
+          Format('E1 %s v1 produces distinct gain-invariant timbre vs v0 (delta=%.4f)', [String(LR1.Id), LDiff]));
+      finally
+        LC1.Free;
+        LC0.Free;
+      end;
+    finally
+      LI1.Free;
+      LI0.Free;
+    end;
+  end;
+
+  { ---- E1/E2 Fingerprint Guard: sub-heavy electronic mix does not pick pcOrchestral over pcAnalog808 ---- }
+  LObs := Default(TTimbreVector);
+  LObs.Valid := True;
+  LObs.EnergyRms := 0.14;
+  LObs.Centroid01 := 0.36;
+  LObs.Spread01 := 0.34;
+  LObs.Flatness01 := 0.16;
+  LObs.AttackSharp01 := 0.45;
+  LObs.SustainRatio01 := 0.62;
+  LObs.Grit01 := 0.14;
+  LAux := DefaultPercussionAuxSignature;
+  LCtx := Default(TFullMixAcousticContext);
+  LCtx.Valid := True;
+  LCtx.SubWeight01 := 0.72;
+  LCtx.HarmonicPurity01 := 0.65;
+  LCtx.Grit01 := 0.14;
+  LCtx.GuitarFuzz01 := 0.04;
+  LCtx.DrumPresence01 := 0.55;
+  LCtx.SubBeatDrive01 := 0.35;
+  LKits := ScorePercussionKitsForContext(LObs, LAux, LCtx);
+  LScoreOrch := 0.0;
+  LScore808 := 0.0;
+  for I := 0 to High(LKits) do
+  begin
+    if LKits[I].Character = pcOrchestral then LScoreOrch := LKits[I].Probability;
+    if LKits[I].Character = pcAnalog808 then LScore808 := LKits[I].Probability;
+  end;
+  Check(LScore808 > LScoreOrch,
+    Format('E1/E2 sub-heavy electronic context scores analog_808 (%.3f) above orchestral (%.3f)',
+      [LScore808, LScoreOrch]));
+
+  { ---- E2: Analog 808 percussion micro-variation, velocity tiers & distinct Clap/Rim circuits ---- }
+  LPercSet := DefaultPercussionSettings(pkKick, CSR);
+  LPercSet.Character := pcAnalog808;
+  LDrum808 := TPercussionInstrument.Create(CSR, LPercSet);
+  try
+    LHit1 := RenderFrameTones(LDrum808.Instrument.PlanNote(36, 108, CSR, 0, 9600, 1001), CSR);
+    LHit2 := RenderFrameTones(LDrum808.Instrument.PlanNote(36, 108, CSR, 0, 9600, 1002), CSR);
+    try
+      LMinF := Min(LHit1.FrameCount, LHit2.FrameCount);
+      LP0 := ClipToPhys(LHit1, LMinF);
+      LP1 := ClipToPhys(LHit2, LMinF);
+      LDiff := NormalizedWaveformRmsDiff(LP0, LP1, 0, Min(LMinF, 7200));
+      Check((LDiff > 0.002) and (LDiff < 0.35),
+        Format('E2 analog_808 repeated kicks have subtle tonal micro-variation (delta=%.4f)', [LDiff]));
+    finally
+      LHit2.Free;
+      LHit1.Free;
+    end;
+  finally
+    LDrum808.Free;
+  end;
+
+  LPercSet := DefaultPercussionSettings(pkSnare, CSR);
+  LPercSet.Character := pcAnalog808;
+  LDrum808 := TPercussionInstrument.Create(CSR, LPercSet);
+  try
+    LHit1 := RenderFrameTones(LDrum808.Instrument.PlanNote(38, 108, CSR, 0, 9600, 1001), CSR);
+    LHit2 := RenderFrameTones(LDrum808.Instrument.PlanNote(38, 108, CSR, 0, 9600, 1002), CSR);
+    LHitGhost := RenderFrameTones(LDrum808.Instrument.PlanNote(38, 42, CSR, 0, 9600, 1003), CSR);
+    LHitAcc := RenderFrameTones(LDrum808.Instrument.PlanNote(38, 122, CSR, 0, 9600, 1004), CSR);
+    try
+      Check(ClipPeak(LHitAcc) < 0.92,
+        Format('E2 analog_808 accent snare headroom-safe (peak=%.4f)', [ClipPeak(LHitAcc)]));
+      LMinF := Min(LHit1.FrameCount, LHit2.FrameCount);
+      LP0 := ClipToPhys(LHit1, LMinF);
+      LP1 := ClipToPhys(LHit2, LMinF);
+      Check((SamplesHash(LP0) <> SamplesHash(LP1)) and
+            (Abs(SamplesRms(LP0, 0, Min(LMinF, 7200)) - SamplesRms(LP1, 0, Min(LMinF, 7200))) <
+             SamplesRms(LP0, 0, Min(LMinF, 7200)) * 0.14),
+        'E2 analog_808 repeated snares vary deterministically while preserving matched loudness');
+      LMinF := Min(LHitGhost.FrameCount, LHitAcc.FrameCount);
+      LP0 := ClipToPhys(LHitGhost, LMinF);
+      LP1 := ClipToPhys(LHitAcc, LMinF);
+      LRmsGhost := SamplesRms(LP0, 0, Min(LMinF, 7200));
+      LRmsAccent := SamplesRms(LP1, 0, Min(LMinF, 7200));
+      LHfGhost := HighFreqEnergyRatio(LP0, 0, Min(LMinF, 4800));
+      LHfAccent := HighFreqEnergyRatio(LP1, 0, Min(LMinF, 4800));
+      Check(LRmsAccent > LRmsGhost * 1.8,
+        Format('E2 analog_808 accent louder than ghost (%.4f vs %.4f)', [LRmsAccent, LRmsGhost]));
+      Check(LHfAccent > LHfGhost,
+        Format('E2 analog_808 accent snare brighter than ghost (%.5f > %.5f)', [LHfAccent, LHfGhost]));
+    finally
+      LHitAcc.Free;
+      LHitGhost.Free;
+      LHit2.Free;
+      LHit1.Free;
+    end;
+  finally
+    LDrum808.Free;
+  end;
+
+  { Physical analog 808 distinct pkClap vs pkSnare and pkRim vs pkCowbell }
+  LProf := DefaultAcousticProfile;
+  InitPhysicalDrumLedger(LLedgerA, pcAnalog808);
+  LHit := Default(TPhysicalDrumHitInput);
+  LHit.Frame := 4800; LHit.Piece := pkSnare; LHit.MidiNote := 38; LHit.Velocity := 112;
+  LHit.Kit := pcAnalog808; LHit.Seed := 701;
+  AppendPhysicalDrumHit(LLedgerA, LHit);
+  RenderPhysicalDrumStems(LLedgerA, CSR, 48000, pqtDraft, LProf, 701, LResA);
+
+  InitPhysicalDrumLedger(LLedgerB, pcAnalog808);
+  LHit := Default(TPhysicalDrumHitInput);
+  LHit.Frame := 4800; LHit.Piece := pkClap; LHit.MidiNote := 39; LHit.Velocity := 112;
+  LHit.Kit := pcAnalog808; LHit.Seed := 701;
+  AppendPhysicalDrumHit(LLedgerB, LHit);
+  RenderPhysicalDrumStems(LLedgerB, CSR, 48000, pqtDraft, LProf, 701, LResB);
+  LDiff := NormalizedWaveformRmsDiff(LResA.Stems[1], LResB.Stems[1], 4800, 19200);
+  Check(LDiff > 0.20,
+    Format('E2 TWdfAnalogDrumKit pkClap distinct from pkSnare (delta=%.4f)', [LDiff]));
+
+  InitPhysicalDrumLedger(LLedgerA, pcAnalog808);
+  LHit := Default(TPhysicalDrumHitInput);
+  LHit.Frame := 4800; LHit.Piece := pkCowbell; LHit.MidiNote := 56; LHit.Velocity := 108;
+  LHit.Kit := pcAnalog808; LHit.Seed := 702;
+  AppendPhysicalDrumHit(LLedgerA, LHit);
+  RenderPhysicalDrumStems(LLedgerA, CSR, 48000, pqtDraft, LProf, 702, LResA);
+
+  InitPhysicalDrumLedger(LLedgerB, pcAnalog808);
+  LHit := Default(TPhysicalDrumHitInput);
+  LHit.Frame := 4800; LHit.Piece := pkRim; LHit.MidiNote := 37; LHit.Velocity := 108;
+  LHit.Kit := pcAnalog808; LHit.Seed := 702;
+  AppendPhysicalDrumHit(LLedgerB, LHit);
+  RenderPhysicalDrumStems(LLedgerB, CSR, 48000, pqtDraft, LProf, 702, LResB);
+  LDiff := NormalizedWaveformRmsDiff(LResA.Stems[2], LResB.Stems[1], 4800, 19200);
+  Check((LResB.RmsLevels[1] > 0.002) and (LDiff > 0.20),
+    Format('E2 TWdfAnalogDrumKit pkRim renders on snare bus distinct from pkCowbell (rms=%.4f delta=%.4f)',
+      [LResB.RmsLevels[1], LDiff]));
+
+  { ---- E3: Fuzz guitar loud muted stroke vs loud ringing stroke at identical velocity ---- }
+  LPlanner := TFrettedPerformerPlanner.Create(DefaultPhysicalRigProfile(pikElectricGuitarFuzz, pqtDraft), CSR, 909);
+  try
+    SetLength(LPlanNotes, 2);
+    LPlanNotes[0] := Default(TMusicalNoteRequest);
+    LPlanNotes[0].MidiNote := 52; LPlanNotes[0].Velocity01 := 0.90; LPlanNotes[0].Staccato01 := 0.85;
+    LPlanNotes[0].StartFrame := 0; LPlanNotes[0].EndFrame := 12000;
+    LPlanNotes[1] := Default(TMusicalNoteRequest);
+    LPlanNotes[1].MidiNote := 52; LPlanNotes[1].Velocity01 := 0.90; LPlanNotes[1].Staccato01 := 0.0;
+    LPlanNotes[1].StartFrame := 36000; LPlanNotes[1].EndFrame := 60000;
+    LGestures := LPlanner.PlanGestures(LPlanNotes);
+    Check((Length(LGestures) >= 2) and (LGestures[0].Articulation = saPalmMute) and
+          (LGestures[1].Articulation <> saPalmMute),
+      'E3 fuzz guitar distinguishes loud muted stroke (saPalmMute) from loud ringing stroke at identical velocity');
+  finally
+    LPlanner.Free;
+  end;
+
+  LMuteLedg := Default(TPhysicalRoleLedger);
+  LMuteLedg.RoleIndex := 2; LMuteLedg.DefaultInstrumentId := 'fuzz-guitar'; LMuteLedg.PickClock.ByFrame := True;
+  LNote := Default(TMusicalNoteRequest);
+  LNote.MidiNote := 52; LNote.Velocity01 := 0.90; LNote.Staccato01 := 0.85;
+  LNote.StartFrame := 0; LNote.EndFrame := 24000;
+  AppendPhysicalLedgerNote(LMuteLedg, LNote, 'fuzz-guitar');
+  RenderPhysicalRoleStem(LMuteLedg, CSR, 48000, pqtDraft, LProf, 0, 909, LMuteRes);
+
+  LRingLedg := Default(TPhysicalRoleLedger);
+  LRingLedg.RoleIndex := 2; LRingLedg.DefaultInstrumentId := 'fuzz-guitar'; LRingLedg.PickClock.ByFrame := True;
+  LNote := Default(TMusicalNoteRequest);
+  LNote.MidiNote := 52; LNote.Velocity01 := 0.90; LNote.Staccato01 := 0.0;
+  LNote.StartFrame := 0; LNote.EndFrame := 24000;
+  AppendPhysicalLedgerNote(LRingLedg, LNote, 'fuzz-guitar');
+  RenderPhysicalRoleStem(LRingLedg, CSR, 48000, pqtDraft, LProf, 0, 909, LRingRes);
+
+  LTail0 := SamplesRms(LMuteRes.Samples, 12000, 24000);
+  LTail1 := SamplesRms(LRingRes.Samples, 12000, 24000);
+  Check(LTail0 < LTail1 * 0.72,
+    Format('E3 fuzz guitar loud palm-mute decays faster than loud ringing note (muted=%.4f < ring=%.4f)',
+      [LTail0, LTail1]));
+end;
+
+procedure TestE4ExpressionVersionReperform(const ARoot: String);
+var
+  LCatalog, LLibDir, LWavPath: String;
+  LDisc, LEntry, LClip, LItem, LPl, LWrite, LProj: TJSONObject;
+  LMg, LInst, LJobReq, LEnq, LBaseJob, LV0Job, LReperfReq: TJSONObject;
+  LBaseRes, LV0Res: TJSONObject;
+begin
+  WriteLn('=== Test 5 (Phase E4): Studio Reperform expression_version 0 vs 1 on Exact Same Performed Journal ===');
+  LCatalog := IncludeTrailingPathDelimiter(ARoot) + 'catalog-e4';
+  LLibDir := IncludeTrailingPathDelimiter(ARoot) + 'library-e4';
+  LWavPath := IncludeTrailingPathDelimiter(LLibDir) + 'collections' + PathDelim + 'e4' + PathDelim + 'e4_synth.wav';
+  ForceDirectories(LCatalog);
+  WriteSyntheticTrackWav(LWavPath);
+
+  LDisc := DiscoverStudioLibrary(LCatalog, LLibDir);
+  LProj := nil; LBaseJob := nil; LV0Job := nil;
+  try
+    LEntry := LDisc.Arrays['entries'].Objects[0];
+    LClip := TJSONObject.Create([
+      'start_frame', Int64(0),
+      'end_frame', LEntry.Int64s['frame_count'],
+      'included', True,
+      'classifications', TJSONArray.Create(['chillwave'])]);
+    LItem := TJSONObject.Create([
+      'kind', 'library',
+      'id', LEntry.Strings['entry_id'],
+      'snapshot_sha256', LEntry.Strings['entry_snapshot_sha256'],
+      'discovery_revision', LDisc.Integers['revision'],
+      'title', 'e4_synth',
+      'sample_rate', LEntry.Int64s['sample_rate'],
+      'frame_count', LEntry.Int64s['frame_count'],
+      'influence', 4,
+      'extent', 'clips',
+      'clips', TJSONArray.Create([LClip])]);
+    LPl := TJSONObject.Create(['format', StudioPlaylistFormat, 'items', TJSONArray.Create([LItem])]);
+    LWrite := TJSONObject.Create([
+      'format', StudioProjectWriteFormat,
+      'project_id', 'e4-synth-proj',
+      'expected_revision', 0,
+      'name', 'Phase E4 Expression Version Parity',
+      'style_intent', 'chillwave',
+      'learning_mode', 'instrumental',
+      'sources', TJSONArray.Create,
+      'playlist', LPl]);
+    try
+      LProj := SaveStudioProject(LCatalog, LWrite);
+    finally
+      LWrite.Free;
+    end;
+
+    LMg := TJSONObject.Create([
+      'evolution_steps', 0,
+      'physical_strings', False,
+      'physical_drums', 'off',
+      'harmonic_clash_guard', True,
+      'expression_version', 1]);
+    LInst := TJSONObject.Create([
+      'tempo_bpm', 120,
+      'tonic', 0,
+      'cells', 16,
+      'instruments', TJSONArray.Create(['analog-bass', 'moving-pad', 'glass-pad']),
+      'levels', TJSONArray.Create([86, 80, 78, 86, 80, 58]),
+      'multi_graph', LMg]);
+    LJobReq := TJSONObject.Create([
+      'format', StudioJobWriteFormat,
+      'job_id', 'e4-v1-base',
+      'kind', 'instrumental_generate',
+      'project_id', LProj.Strings['project_id'],
+      'project_revision', LProj.Integers['revision'],
+      'project_snapshot_sha256', LProj.Strings['snapshot_sha256'],
+      'duration_ms', Int64(8000),
+      'seeds', TJSONArray.Create([2026]),
+      'instrumental', LInst]);
+    try
+      LEnq := EnqueueStudioJob(LCatalog, LJobReq);
+      LEnq.Free;
+    finally
+      LJobReq.Free;
+    end;
+    RunStudioWorker(LCatalog, 'e4-v1-base', LLibDir);
+    LBaseJob := ReadStudioJob(LCatalog, 'e4-v1-base');
+    Check(LBaseJob.Strings['status'] = 'completed', 'E4 v1 base electronic take completed');
+    LBaseRes := LBaseJob.Objects['results'];
+
+    LReperfReq := TJSONObject.Create([
+      'format', StudioJobWriteFormat,
+      'job_id', 'e4-v0-reperform',
+      'kind', 'instrumental_reperform',
+      'project_id', LProj.Strings['project_id'],
+      'project_revision', LProj.Integers['revision'],
+      'project_snapshot_sha256', LProj.Strings['snapshot_sha256'],
+      'parent_job_id', 'e4-v1-base',
+      'parent_plan_sha256', LBaseRes.Strings['plan_sha256'],
+      'expression_version', 0,
+      'variant_label', 'Phase E4 Legacy v0 A/B']);
+    try
+      LEnq := EnqueueStudioJob(LCatalog, LReperfReq);
+      LEnq.Free;
+    finally
+      LReperfReq.Free;
+    end;
+    RunStudioWorker(LCatalog, 'e4-v0-reperform', LLibDir);
+    LV0Job := ReadStudioJob(LCatalog, 'e4-v0-reperform');
+    Check(LV0Job.Strings['status'] = 'completed', 'E4 v0 reperform on v1 base completed');
+    LV0Res := LV0Job.Objects['results'];
+    Check(LV0Res.Objects['performed_decisions'].Strings['sha256'] =
+          LBaseRes.Objects['performed_decisions'].Strings['sha256'],
+      'E4 expression_version=0 reperform keeps performed_decisions bit-identical');
+    Check(LV0Res.Arrays['outputs'].Objects[0].Strings['wav_sha256'] <>
+          LBaseRes.Arrays['outputs'].Objects[0].Strings['wav_sha256'],
+      'E4 expression_version=0 vs 1 renders audibly distinct mix on identical score');
+    Check(LV0Res.Arrays['parts'].Objects[0].Strings['wav_sha256'] <>
+          LBaseRes.Arrays['parts'].Objects[0].Strings['wav_sha256'],
+      'E4 expression_version=0 vs 1 renders distinct analog-bass stem');
+    Check(LV0Res.Arrays['parts'].Objects[2].Strings['wav_sha256'] <>
+          LBaseRes.Arrays['parts'].Objects[2].Strings['wav_sha256'],
+      'E4 expression_version=0 vs 1 renders distinct glass-pad lead stem');
+  finally
+    LV0Job.Free;
+    LBaseJob.Free;
+    LProj.Free;
+    LDisc.Free;
+  end;
+end;
+
+procedure TestR804PhysicalExpressionVersioningAndIsolation;
+const
+  CSR = 48000;
+  CFrames = 96000; { 2.0 s }
+var
+  LLedgers: TPhysicalRoleLedgers;
+  LNote: TMusicalNoteRequest;
+  LProf: TAcousticProfile;
+  LRes0, LRes1, LRes1B: TPhysicalRoleRenderResult;
+  LDrumLed: TPhysicalDrumLedger;
+  LHit: TPhysicalDrumHitInput;
+  LDRes0, LDRes1, LDRes1B: TPhysicalDrumRenderResult;
+  LDiff: Double;
+begin
+  WriteLn('=== R8-04: Physical Strings & Percussion ExpressionVersion (v0 vs v1) + Stem Isolation ===');
+  LProf := DefaultAcousticProfile;
+
+  { 1. Physical Fuzz Guitar lead: same score (staccato muted + repeated strikes) under v0 vs v1 }
+  InitPhysicalRoleLedgers(LLedgers);
+  LLedgers[2].HasPhysicalNotes := True;
+  LNote := Default(TMusicalNoteRequest);
+  LNote.MidiNote := 52; LNote.Velocity01 := 0.90; LNote.Staccato01 := 0.85;
+  LNote.StartFrame := 2400; LNote.EndFrame := 16800;
+  AppendPhysicalLedgerNote(LLedgers[2], LNote, 'fuzz-guitar');
+  LNote.StartFrame := 24000; LNote.EndFrame := 38400;
+  AppendPhysicalLedgerNote(LLedgers[2], LNote, 'fuzz-guitar');
+  LNote.Staccato01 := 0.0;
+  LNote.StartFrame := 48000; LNote.EndFrame := 76800;
+  AppendPhysicalLedgerNote(LLedgers[2], LNote, 'fuzz-guitar');
+
+  RenderPhysicalRoleStem(LLedgers[2], CSR, CFrames, pqtDraft, LProf, 4, 2026, LRes0, nil, nil, 0);
+  RenderPhysicalRoleStem(LLedgers[2], CSR, CFrames, pqtDraft, LProf, 4, 2026, LRes1, nil, nil, 1);
+  RenderPhysicalRoleStem(LLedgers[2], CSR, CFrames, pqtDraft, LProf, 4, 2026, LRes1B, nil, nil, 1);
+  LDiff := NormalizedWaveformRmsDiff(LRes0.Samples, LRes1.Samples, 2400, 48000);
+  Check(LRes0.Active and LRes1.Active and (LDiff > 0.01),
+    Format('R8-04 physical fuzz guitar v0 vs v1 differs measurably on identical score (delta=%.4f)', [LDiff]));
+  Check(SamplesHash(LRes1.Samples) = SamplesHash(LRes1B.Samples),
+    'R8-04 physical fuzz guitar v1 replay is 100% bit-exact after perf pass');
+
+  { 2. Physical Analog 808 Drums: same hits under v0 vs v1 }
+  InitPhysicalDrumLedger(LDrumLed, pcAnalog808);
+  LHit := Default(TPhysicalDrumHitInput);
+  LHit.Kit := pcAnalog808; LHit.Piece := pkKick; LHit.MidiNote := 36; LHit.Velocity := 112; LHit.Frame := 2400; LHit.Seed := 11;
+  AppendPhysicalDrumHit(LDrumLed, LHit);
+  LHit.Piece := pkSnare; LHit.MidiNote := 38; LHit.Velocity := 108; LHit.Frame := 14400; LHit.Seed := 12;
+  AppendPhysicalDrumHit(LDrumLed, LHit);
+  LHit.Piece := pkClosedHat; LHit.MidiNote := 42; LHit.Velocity := 96; LHit.Frame := 24000; LHit.Seed := 13;
+  AppendPhysicalDrumHit(LDrumLed, LHit);
+
+  RenderPhysicalDrumStems(LDrumLed, CSR, CFrames, pqtDraft, LProf, 2026, LDRes0, nil, nil, 0);
+  RenderPhysicalDrumStems(LDrumLed, CSR, CFrames, pqtDraft, LProf, 2026, LDRes1, nil, nil, 1);
+  RenderPhysicalDrumStems(LDrumLed, CSR, CFrames, pqtDraft, LProf, 2026, LDRes1B, nil, nil, 1);
+  LDiff := NormalizedWaveformRmsDiff(LDRes0.Stems[1], LDRes1.Stems[1], 12000, 36000);
+  Check(LDRes0.Active and LDRes1.Active and (LDiff > 0.002),
+    Format('R8-04 physical pcAnalog808 v0 vs v1 differs measurably on identical score (snare delta=%.4f)', [LDiff]));
+  Check((SamplesHash(LDRes1.Stems[0]) = SamplesHash(LDRes1B.Stems[0])) and
+        (SamplesHash(LDRes1.Stems[1]) = SamplesHash(LDRes1B.Stems[1])) and
+        (SamplesHash(LDRes1.Stems[2]) = SamplesHash(LDRes1B.Stems[2])),
+    'R8-04 physical pcAnalog808 v1 replay is 100% bit-exact');
+
+  { 3. Physical Live-Rock Acoustic Drums: confirm unchanged DSP stays bit-exact between v0 and v1 + fast perf pass }
+  InitPhysicalDrumLedger(LDrumLed, pcLiveRock);
+  LHit := Default(TPhysicalDrumHitInput);
+  LHit.Kit := pcLiveRock; LHit.Piece := pkKick; LHit.MidiNote := 36; LHit.Velocity := 115; LHit.Frame := 2400; LHit.Seed := 21;
+  AppendPhysicalDrumHit(LDrumLed, LHit);
+  LHit.Piece := pkSnare; LHit.MidiNote := 38; LHit.Velocity := 118; LHit.Frame := 14400; LHit.Seed := 22;
+  AppendPhysicalDrumHit(LDrumLed, LHit);
+  LHit.Piece := pkClosedHat; LHit.MidiNote := 42; LHit.Velocity := 96; LHit.Frame := 24000; LHit.Seed := 23;
+  AppendPhysicalDrumHit(LDrumLed, LHit);
+  LHit.Piece := pkOpenHat; LHit.MidiNote := 46; LHit.Velocity := 105; LHit.Frame := 36000; LHit.Seed := 24;
+  AppendPhysicalDrumHit(LDrumLed, LHit);
+
+  RenderPhysicalDrumStems(LDrumLed, CSR, CFrames, pqtStudio, LProf, 2026, LDRes0, nil, nil, 0);
+  RenderPhysicalDrumStems(LDrumLed, CSR, CFrames, pqtStudio, LProf, 2026, LDRes1, nil, nil, 1);
+  Check(LDRes0.Active and LDRes1.Active and (LDRes0.RmsLevels[0] > 0.01) and (LDRes0.RmsLevels[1] > 0.01) and (LDRes0.RmsLevels[2] > 0.005),
+    Format('R8-04 physical pcLiveRock studio active with healthy RMS (K=%.4f S=%.4f H=%.4f)',
+      [LDRes0.RmsLevels[0], LDRes0.RmsLevels[1], LDRes0.RmsLevels[2]]));
+  Check((SamplesHash(LDRes0.Stems[0]) = SamplesHash(LDRes1.Stems[0])) and
+        (SamplesHash(LDRes0.Stems[1]) = SamplesHash(LDRes1.Stems[1])) and
+        (SamplesHash(LDRes0.Stems[2]) = SamplesHash(LDRes1.Stems[2])),
+    'R8-04 physical pcLiveRock acoustic drums remain 100% bit-exact across v0 vs v1 (honest unchanged dry kit boundary)');
+end;
+
 var
   LRoot: String;
 begin
@@ -790,7 +1297,10 @@ begin
   TestP2StringAndBassExpression;
   TestP3PercussionKitAccentsChokeAndClocks;
   TestP4FiveOfFiveByteExactUnarmedStems(LRoot);
+  TestE1E2E3ExpressiveSynthesis;
+  TestE4ExpressionVersionReperform(LRoot);
+  TestR804PhysicalExpressionVersioningAndIsolation;
 
-  WriteLn(Format('=== PERFORMANCE PARITY (P2-P4) SUMMARY: %d passed, %d failed ===', [GPassed, GFailed]));
+  WriteLn(Format('=== PERFORMANCE PARITY (P2-P4 + Phase E1-E4 + R8-04) SUMMARY: %d passed, %d failed ===', [GPassed, GFailed]));
   if GFailed > 0 then Halt(1);
 end.

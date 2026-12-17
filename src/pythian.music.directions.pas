@@ -23,30 +23,54 @@ type
   { Backing policy for ordinary learned motifs outside the directed hook. }
   TReplyMode = (rmExplore, rmSingle, rmThrough);
 
+  { Portable WFC graph direction language (native + pas2js, WFC-free).
+    Separates soft preferences (wcsPrefer) and soft bridge muting (wcsMute) from
+    hard requirements/locks/forbids so Studio, MCP and native Pascal share one
+    deterministic direction contract. }
+  TWfcConstraintStrength = (wcsPrefer, wcsRequire, wcsLock, wcsForbid, wcsMute);
+  TWfcDirectiveKind = (wdkTokens, wdkPitchRange, wdkDensity, wdkArcPin, wdkCadencePin,
+    wdkRelationAnswer, wdkRestBeforeAnswer);
+  TWfcDensityDirective = (wddAny, wddRest, wddActive, wddSparse);
+  TWfcStringArray = array of String;
+
+  TRelationshipDirectiveKind = (rdkAnswerReturn, rdkRestBeforeAnswer);
+  TRelationshipDirective = record
+    Kind: TRelationshipDirectiveKind;
+    Strength: TWfcConstraintStrength;
+    RelationId: String;     // optional exact source relation ID ('' = any eligible in scope)
+    RoleName: String;       // e.g. 'lead', 'harmony', 'bass', 'kick', 'snare', 'hat'
+    PhraseIndex: Integer;   // -1 = any phrase
+    StartBar: Integer;      // -1 = any bar
+    EndBar: Integer;        // -1 = any bar
+    HasCellBounds: Boolean; // True when explicit StartCell..EndCell constrain the occurrence
+    StartCell: Integer;     // 0-based inclusive cell bound when HasCellBounds=True
+    EndCell: Integer;       // 0-based inclusive cell bound when HasCellBounds=True
+    PreAnswerRestSteps: Integer; // 1..4 steps before answer (for rdkRestBeforeAnswer)
+    Weight: Integer;        // 1..64 soft weight multiplier (default 4)
+    Origin: String;         // 'operator' | 'mcp' | 'pascal' | 'kept_discovery' | 'authored_guidance' | 'style_lock' | 'measured'
+    LabelText: String;
+  end;
+  TRelationshipDirectives = array of TRelationshipDirective;
+
   TCompositionDirections = record
     Replies: TReplyMode;
     Enabled: Boolean;
     GuitarFocus: TSourcePassage;
     PreferBassAccents: Boolean;
     FollowContour: Boolean;     // keep measured lead intervals inside each fragment
-    FollowBreaks: Boolean;     // admit observed low-band breaks as a WFC choice
-    FollowPairs: Boolean;      // allow measured double stops during those breaks
-    RequireBreaks: Boolean;    // require at least one supported opening break
-    RequireFigure: Boolean;    // keep a repeated rhythm from the focused passage
-    DevelopAnswer: Boolean;   // prefer a new measured ending on a later return
+    FollowBreaks: Boolean;      // admit observed low-band breaks as a WFC choice
+    FollowPairs: Boolean;       // allow measured double stops during those breaks
+    RequireBreaks: Boolean;     // require at least one supported opening break
+    RequireFigure: Boolean;     // keep a repeated rhythm from the focused passage
+    DevelopAnswer: Boolean;     // prefer a new measured ending on a later return
     WaitForGuitar: Boolean;
     ReturnBar: Integer;         // 0 = learned preference, -1 = opening only, otherwise odd bar >=3
     PhraseEndStep: Integer;     // 0 = infer, otherwise exclusive
     LatestEligibleStep: Integer; // 0 = free, otherwise kit must be free by here
+    RelationshipDirectives: TRelationshipDirectives;
+    DisableRelationshipBridge: Boolean;
+    BehaviorBundleText: String;
   end;
-
-  { Portable WFC graph direction language (native + pas2js, WFC-free).
-    Separates soft preferences (wcsPrefer) from hard requirements/locks/forbids
-    so Studio, MCP and native Pascal share one deterministic direction contract. }
-  TWfcConstraintStrength = (wcsPrefer, wcsRequire, wcsLock, wcsForbid);
-  TWfcDirectiveKind = (wdkTokens, wdkPitchRange, wdkDensity, wdkArcPin, wdkCadencePin);
-  TWfcDensityDirective = (wddAny, wddRest, wddActive, wddSparse);
-  TWfcStringArray = array of String;
 
   TWfcEditDirective = record
     Strength: TWfcConstraintStrength;
@@ -56,7 +80,10 @@ type
     EndBar: Integer;       // 0-based inclusive, -1 = unset
     StartCell: Integer;    // 0-based inclusive, -1 = unset
     EndCell: Integer;      // 0-based inclusive, -1 = unset
+    PhraseIndex: Integer;  // 0-based phrase index, -1 = unset
     SectionId: String;
+    RelationId: String;    // optional source relation ID for wdkRelationAnswer / wdkRestBeforeAnswer
+    PreAnswerRestSteps: Integer; // 1..4 steps before answer for wdkRestBeforeAnswer
     Tokens: TWfcStringArray;
     MinPitch: Integer;     // -1 = unbounded
     MaxPitch: Integer;     // -1 = unbounded
@@ -74,6 +101,7 @@ type
   end;
 
 function DefaultCompositionDirections: TCompositionDirections;
+function DefaultRelationshipDirective: TRelationshipDirective;
 function DirectionError(const AValue: TCompositionDirections): String;
 
 function WfcConstraintStrengthName(const AStrength: TWfcConstraintStrength): String;
@@ -101,6 +129,19 @@ begin
   Result.FollowContour := True;
   Result.FollowBreaks := True;
   Result.FollowPairs := True;
+end;
+
+function DefaultRelationshipDirective: TRelationshipDirective;
+begin
+  Result := Default(TRelationshipDirective);
+  Result.PhraseIndex := -1;
+  Result.StartBar := -1;
+  Result.EndBar := -1;
+  Result.HasCellBounds := False;
+  Result.StartCell := -1;
+  Result.EndCell := -1;
+  Result.PreAnswerRestSteps := 1;
+  Result.Weight := 4;
 end;
 
 function DirectionError(const AValue: TCompositionDirections): String;
@@ -146,6 +187,7 @@ begin
     wcsRequire: Result := 'require';
     wcsLock:    Result := 'lock';
     wcsForbid:  Result := 'forbid';
+    wcsMute:    Result := 'mute';
   else
     Result := 'prefer';
   end;
@@ -162,6 +204,7 @@ begin
   else if S = 'require' then AStrength := wcsRequire
   else if S = 'lock' then AStrength := wcsLock
   else if S = 'forbid' then AStrength := wcsForbid
+  else if S = 'mute' then AStrength := wcsMute
   else
   begin
     AStrength := wcsPrefer;
@@ -172,11 +215,13 @@ end;
 function WfcDirectiveKindName(const AKind: TWfcDirectiveKind): String;
 begin
   case AKind of
-    wdkTokens:     Result := 'tokens';
-    wdkPitchRange: Result := 'pitch_range';
-    wdkDensity:    Result := 'density';
-    wdkArcPin:     Result := 'arc_pin';
-    wdkCadencePin: Result := 'cadence_pin';
+    wdkTokens:           Result := 'tokens';
+    wdkPitchRange:       Result := 'pitch_range';
+    wdkDensity:          Result := 'density';
+    wdkArcPin:           Result := 'arc_pin';
+    wdkCadencePin:       Result := 'cadence_pin';
+    wdkRelationAnswer:   Result := 'answer';
+    wdkRestBeforeAnswer: Result := 'rest_before_answer';
   else
     Result := 'tokens';
   end;
@@ -193,6 +238,8 @@ begin
   else if (S = 'density') then AKind := wdkDensity
   else if (S = 'arc_pin') or (S = 'arc') then AKind := wdkArcPin
   else if (S = 'cadence_pin') or (S = 'cadence') then AKind := wdkCadencePin
+  else if (S = 'answer') or (S = 'relation_answer') then AKind := wdkRelationAnswer
+  else if (S = 'rest_before_answer') then AKind := wdkRestBeforeAnswer
   else
   begin
     AKind := wdkTokens;
@@ -238,6 +285,8 @@ begin
   Result.EndBar := -1;
   Result.StartCell := -1;
   Result.EndCell := -1;
+  Result.PhraseIndex := -1;
+  Result.PreAnswerRestSteps := 1;
   Result.MinPitch := -1;
   Result.MaxPitch := -1;
   Result.Density := wddAny;
@@ -462,7 +511,7 @@ begin
     LDir := DefaultWfcEditDirective;
     if not TryParseWfcConstraintStrength(LKey, LDir.Strength) then
     begin
-      AError := 'Clause ' + IntToStr(LLineNo + 1) + ': expected prefer, require, lock, forbid or seed, got "' + LWords[0] + '"';
+      AError := 'Clause ' + IntToStr(LLineNo + 1) + ': expected prefer, require, lock, forbid, mute or seed, got "' + LWords[0] + '"';
       Exit(False);
     end;
     if Length(LWords) < 3 then
@@ -484,6 +533,11 @@ begin
       LKey := LowerCase(LWords[W]);
       if (LKey = 'bars') or (LKey = 'bar') then
       begin
+        if LDir.StartBar >= 0 then
+        begin
+          AError := 'Clause ' + IntToStr(LLineNo + 1) + ': duplicate bars selector';
+          Exit(False);
+        end;
         if (W + 1 > High(LWords)) or (not ParseRangePair(LWords[W + 1], LA, LB)) or (LA < 0) or (LB < LA) then
         begin
           AError := 'Clause ' + IntToStr(LLineNo + 1) + ': invalid bars range';
@@ -495,6 +549,11 @@ begin
       end
       else if (LKey = 'cells') or (LKey = 'cell') then
       begin
+        if LDir.StartCell >= 0 then
+        begin
+          AError := 'Clause ' + IntToStr(LLineNo + 1) + ': duplicate cells selector';
+          Exit(False);
+        end;
         if (W + 1 > High(LWords)) or (not ParseRangePair(LWords[W + 1], LA, LB)) or (LA < 0) or (LB < LA) then
         begin
           AError := 'Clause ' + IntToStr(LLineNo + 1) + ': invalid cells range';
@@ -506,6 +565,11 @@ begin
       end
       else if LKey = 'section' then
       begin
+        if LDir.SectionId <> '' then
+        begin
+          AError := 'Clause ' + IntToStr(LLineNo + 1) + ': duplicate section selector';
+          Exit(False);
+        end;
         if W + 1 > High(LWords) then
         begin
           AError := 'Clause ' + IntToStr(LLineNo + 1) + ': missing section name';
@@ -563,6 +627,48 @@ begin
         TryParseWfcDensityDirective(LKey, LDir.Density);
         LHasTarget := True;
         Inc(W);
+      end
+      else if LKey = 'phrase' then
+      begin
+        if (W + 1 > High(LWords)) or (not TryStrToInt(LWords[W + 1], LW)) or (LW < 0) then
+        begin
+          AError := 'Clause ' + IntToStr(LLineNo + 1) + ': phrase index must be >= 0';
+          Exit(False);
+        end;
+        LDir.PhraseIndex := LW;
+        Inc(W, 2);
+      end
+      else if LKey = 'relation' then
+      begin
+        if W + 1 > High(LWords) then
+        begin
+          AError := 'Clause ' + IntToStr(LLineNo + 1) + ': missing relation id';
+          Exit(False);
+        end;
+        LDir.RelationId := Trim(LWords[W + 1]);
+        Inc(W, 2);
+      end
+      else if LKey = 'answer' then
+      begin
+        LDir.Kind := wdkRelationAnswer;
+        LHasTarget := True;
+        Inc(W);
+      end
+      else if LKey = 'rest_before_answer' then
+      begin
+        LDir.Kind := wdkRestBeforeAnswer;
+        LHasTarget := True;
+        Inc(W);
+      end
+      else if LKey = 'steps' then
+      begin
+        if (W + 1 > High(LWords)) or (not TryStrToInt(LWords[W + 1], LW)) or (LW < 1) or (LW > 4) then
+        begin
+          AError := 'Clause ' + IntToStr(LLineNo + 1) + ': steps must be 1..4';
+          Exit(False);
+        end;
+        LDir.PreAnswerRestSteps := LW;
+        Inc(W, 2);
       end
       else if LKey = 'weight' then
       begin
@@ -636,6 +742,10 @@ begin
       LLine := LLine + ' cells ' + IntToStr(D.StartCell) + '..' + IntToStr(D.EndCell)
     else if (D.StartBar >= 0) and (D.EndBar >= D.StartBar) then
       LLine := LLine + ' bars ' + IntToStr(D.StartBar) + '..' + IntToStr(D.EndBar);
+    if D.PhraseIndex >= 0 then
+      LLine := LLine + ' phrase ' + IntToStr(D.PhraseIndex);
+    if D.RelationId <> '' then
+      LLine := LLine + ' relation "' + D.RelationId + '"';
 
     case D.Kind of
       wdkPitchRange:
@@ -654,6 +764,14 @@ begin
       end;
       wdkDensity:
         LLine := LLine + ' ' + WfcDensityDirectiveName(D.Density);
+      wdkRelationAnswer:
+        LLine := LLine + ' answer';
+      wdkRestBeforeAnswer:
+      begin
+        LLine := LLine + ' rest_before_answer';
+        if D.PreAnswerRestSteps > 1 then
+          LLine := LLine + ' steps ' + IntToStr(D.PreAnswerRestSteps);
+      end;
     end;
     if (D.Strength = wcsPrefer) and (D.Weight > 0) and (D.Weight <> 4) then
       LLine := LLine + ' weight ' + IntToStr(D.Weight);

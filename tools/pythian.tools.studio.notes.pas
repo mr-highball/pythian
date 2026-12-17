@@ -229,10 +229,11 @@ var
   LSpanStartF, LSpanEndF: Int64;
   LAnySpanPart: Boolean;
   I, LRole, LTokIdx, LFitNonRest, LStep, LOldMin, LOldMax: Integer;
-  LBoundsRelaxed, LTokenFits: Boolean;
+  LBoundsRelaxed, LTokenFits, LSkipCellSolve: Boolean;
   LFrameCheck: TWfcMusicEnsembleFrame;
   LToneCheck: TWfcMusicTone;
   LRelaxedNotes: TJSONArray;
+  LRelSpanRep: TResolvedRelationshipSpansReport;
   procedure Reject(const ADetail, AMessage: String);
   var
     LFailure: TJSONObject;
@@ -256,12 +257,14 @@ begin
   LWriter := nil;
   LWfcTrailObj := nil;
   LWfcConflictObj := nil;
+  LRelaxedNotes := nil;
   LTempPrev := nil;
   LTempNext := nil;
   LTempWriter := nil;
   LLastWindowLim := 0;
   LMaxWinCells := 0;
   LHasWfcDirectives := False;
+  LSkipCellSolve := False;
   LWfcScript := Default(TWfcEditScript);
   LWfcEval := Default(TWfcEditEvaluation);
   LResult := TJSONObject.Create;
@@ -426,36 +429,52 @@ begin
         SetLength(LScanStates[I], LScanCells);
       end;
 
-      LWfcEval := EvaluateWfcEditScript(LModels.Models, LModels.ModelLabels,
-        LScanToks, LScanStates, 8, LScanCells, LWfcScript, LPolicies);
-      if LWfcEval.ScopeError <> '' then
-        raise EAudio.Create(LWfcEval.ScopeError);
-      if LWfcEval.HasHardContradiction then
-      begin
-        LWfcConflictObj := EncodeWfcEditEvaluationJSON(LWfcEval, LWfcScript,
-          LEdit.StartFrame, LEdit.EndFrame);
-        try
-          WriteStudioJSONNew(StudioJobDirectory(ACatalogRoot, AJobId) +
-            PathDelim + 'wfc-conflict.json', LWfcConflictObj);
-        except
-          { Preserve primary conflict error }
-        end;
-        FreeAndNil(LWfcConflictObj);
-        if Length(LWfcEval.HardContradictions) > 0 then
-          raise EAudio.Create('WFC constraint contradiction: ' + LWfcEval.HardContradictions[0].Reason)
-        else
-          raise EAudio.Create('WFC constraint contradiction leaves no valid solution');
-      end;
+      LRelSpanRep := ResolveRelationshipDirectiveSpansChecked(AMeta, LWfcScript,
+        8, LScanCells, LModels.Models, LModels.ModelLabels, LScanStates);
+      if Length(LRelSpanRep.HardFailures) > 0 then
+        raise EAudio.Create(LRelSpanRep.HardFailures[0].Reason);
 
-      { Compile into a distinct output variable so inherited LPolicies are never cleared before copying. }
-      LCompiledPolicies := nil;
-      CompileWfcEditScriptToPolicies(LModels.Models, LModels.ModelLabels,
-        AMeta.Integers['ticks_per_quarter'], AMeta.Integers['step_ticks'],
-        8, Integer(LDeclaredCells), LWfcScript, LPolicies,
-        LCompiledPolicies, LWfcStartCell, LWfcEndCell, LWfcParts, LWfcEditHarm, LWfcEditRhy);
-      LPolicies := LCompiledPolicies;
-      LWfcTrailObj := EncodeWfcEditEvaluationJSON(LWfcEval, LWfcScript,
-        LEdit.StartFrame, LEdit.EndFrame);
+      LSkipCellSolve := True;
+      for I := 0 to High(LWfcScript.Directives) do
+        if LWfcScript.Directives[I].Kind <> wdkRelationAnswer then
+        begin
+          LSkipCellSolve := False;
+          Break;
+        end;
+
+      if Length(LWfcScript.Directives) > 0 then
+      begin
+        LWfcEval := EvaluateWfcEditScript(LModels.Models, LModels.ModelLabels,
+          LScanToks, LScanStates, 8, LScanCells, LWfcScript, LPolicies);
+        if LWfcEval.ScopeError <> '' then
+          raise EAudio.Create(LWfcEval.ScopeError);
+        if LWfcEval.HasHardContradiction then
+        begin
+          LWfcConflictObj := EncodeWfcEditEvaluationJSON(LWfcEval, LWfcScript,
+            LEdit.StartFrame, LEdit.EndFrame);
+          try
+            WriteStudioJSONNew(StudioJobDirectory(ACatalogRoot, AJobId) +
+              PathDelim + 'wfc-conflict.json', LWfcConflictObj);
+          except
+            { Preserve primary conflict error }
+          end;
+          FreeAndNil(LWfcConflictObj);
+          if Length(LWfcEval.HardContradictions) > 0 then
+            raise EAudio.Create('WFC constraint contradiction: ' + LWfcEval.HardContradictions[0].Reason)
+          else
+            raise EAudio.Create('WFC constraint contradiction leaves no valid solution');
+        end;
+
+        { Compile into a distinct output variable so inherited LPolicies are never cleared before copying. }
+        LCompiledPolicies := nil;
+        CompileWfcEditScriptToPolicies(LModels.Models, LModels.ModelLabels,
+          AMeta.Integers['ticks_per_quarter'], AMeta.Integers['step_ticks'],
+          8, Integer(LDeclaredCells), LWfcScript, LPolicies,
+          LCompiledPolicies, LWfcStartCell, LWfcEndCell, LWfcParts, LWfcEditHarm, LWfcEditRhy);
+        LPolicies := LCompiledPolicies;
+        LWfcTrailObj := EncodeWfcEditEvaluationJSON(LWfcEval, LWfcScript,
+          LEdit.StartFrame, LEdit.EndFrame);
+      end;
     end;
     if LModels.IsChordRhythm and (Length(LPolicies) > 0) then
       LPolicies := ProjectPoliciesForChordRhythm(LPolicies, LModels.Models[0],
@@ -468,7 +487,17 @@ begin
     LActualStart := -1;
     LActualEnd := -1;
 
-    if LHasWfcDirectives and (Length(LWfcEval.ResolvedSpans) >= 1) then
+    if LHasWfcDirectives and LSkipCellSolve then
+    begin
+      { Relationship-only or no-op conditional script: preserve logical WFC stream
+        intact; authoritative Phrase <-> Arrangement relationship edits execute in
+        followup against phrase_graph, production_graph and performed_decisions. }
+      LReader := TMusicDecisionReader.Create(ASource);
+      while LReader.TryNext(LAfter) do
+        LWriter.Append(LAfter);
+      LResult.Add('decisions', LWriter.Finish(LReader.CellCount, LReader.FrameCount, AProgress));
+    end
+    else if LHasWfcDirectives and (Length(LWfcEval.ResolvedSpans) >= 1) then
     begin
       { Execute each elementary role-scoped WFC span sequentially so gap cells
         AND unarmed roles on adjacent/overlapping spans remain 100% untouched. }
@@ -509,12 +538,16 @@ begin
           for I := 0 to High(LPassEdit.Parts) do LPassEdit.Parts[I] := LEdit.Parts[I];
         end;
 
-        { Playback uses exactly the worker's resolved scope, even for older
-          requests that carry only the union of all selected instruments. }
+        { Playback uses the worker's authoritative resolved span scope, even when
+          a request omits per-span masks or carries only the combined union. }
+        ASpans[LSpanIdx] := Default(TStudioFrameSpan);
         ASpans[LSpanIdx].StartFrame := LPassEdit.StartFrame;
         ASpans[LSpanIdx].EndFrame := LPassEdit.EndFrame;
+        ASpans[LSpanIdx].EditHarmony := LPassEdit.Harmony;
+        ASpans[LSpanIdx].EditRhythm := LPassEdit.Rhythm;
         for I := 0 to Min(High(LPassEdit.Parts), High(ASpans[LSpanIdx].Parts)) do
           ASpans[LSpanIdx].Parts[I] := LPassEdit.Parts[I];
+
         LReader := TMusicDecisionReader.Create(LPassSrc);
         LEditor := TInstrumentalPassageStream.Create(LModels.Config, LModels.Names,
           LModels.Drums, LModels.Context, LReader, LDeclaredCells, LPassEdit,
@@ -575,6 +608,14 @@ begin
     end
     else
     begin
+      SetLength(ASpans, 1);
+      ASpans[0] := Default(TStudioFrameSpan);
+      ASpans[0].StartFrame := LEdit.StartFrame;
+      ASpans[0].EndFrame := LEdit.EndFrame;
+      ASpans[0].EditHarmony := LEdit.Harmony;
+      ASpans[0].EditRhythm := LEdit.Rhythm;
+      for I := 0 to Min(High(LEdit.Parts), High(ASpans[0].Parts)) do
+        ASpans[0].Parts[I] := LEdit.Parts[I];
       LReader := TMusicDecisionReader.Create(ASource);
       LEditor := TInstrumentalPassageStream.Create(LModels.Config, LModels.Names,
         LModels.Drums, LModels.Context, LReader, LDeclaredCells, LEdit,

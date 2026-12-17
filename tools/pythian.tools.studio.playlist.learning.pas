@@ -17,9 +17,7 @@ uses fpjson, pythian.progress, pythian.music.observations, pythian.wfc.musical.c
 
 const
   StudioPlaylistLearningPolicy = 'whole-window-uniform-musical-bars-v1';
-  { Invalidate cached proposals and sidecars after the drum and role evidence
-    changes. The wire format of previously saved models is unchanged. }
-  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v21';
+  StudioPlaylistAnalysisPolicy = 'window-pulse-drum-groove-v23';
   StudioPlaylistModelCells = 1024;
   StudioPlaylistBlockCells = 8;
 
@@ -533,6 +531,12 @@ var
   begin
     if AData.Get('format', '') <> 'pythian.lead.gestures.v3' then
       raise EAudio.Create('Missing source timing in cached gestures');
+    if (AData.Find('analysis_policy') <> nil) and
+       (AData.Get('analysis_policy', '') <> StudioPlaylistAnalysisPolicy) then
+      raise EAudio.Create('Cached gestures belong to a previous analysis policy');
+    if (AData.Find('proposal_policy') <> nil) and
+       (AData.Get('proposal_policy', '') <> MusicalProposalPolicy) then
+      raise EAudio.Create('Cached gestures belong to a previous proposal policy');
     LGestArr := AData.Arrays['cell_offsets'];
     if LGestArr.Count <> Length(LProposal.Grid.Frames) + 1 then
       raise EAudio.Create('Incomplete cached grid boundaries');
@@ -614,6 +618,45 @@ var
           end;
           LProposal.Grid.ChordReleases[I] := LGestArr.Integers[I];
         end;
+      end;
+    end;
+    LProposal.Grid.DrumEvidence := nil;
+    if AData.Find('drum_evidence_v1') is TJSONArray then
+    begin
+      LGestArr := AData.Arrays['drum_evidence_v1'];
+      if LGestArr.Count = Length(LProposal.Grid.Frames) * 3 then
+      begin
+        SetLength(LProposal.Grid.DrumEvidence, Length(LProposal.Grid.Frames));
+        for I := 0 to Length(LProposal.Grid.Frames) - 1 do
+          for J := 0 to 2 do
+            LProposal.Grid.DrumEvidence[I][J] :=
+              TDrumStepEvidence(Max(0, Min(Ord(High(TDrumStepEvidence)), LGestArr.Integers[I * 3 + J])));
+      end;
+    end;
+    LProposal.Grid.DrumConfidence01 := nil;
+    if AData.Find('drum_confidence_v1') is TJSONArray then
+    begin
+      LGestArr := AData.Arrays['drum_confidence_v1'];
+      if LGestArr.Count = Length(LProposal.Grid.Frames) * 3 then
+      begin
+        SetLength(LProposal.Grid.DrumConfidence01, Length(LProposal.Grid.Frames));
+        for I := 0 to Length(LProposal.Grid.Frames) - 1 do
+          for J := 0 to 2 do
+            LProposal.Grid.DrumConfidence01[I][J] :=
+              Byte(Max(0, Min(100, LGestArr.Integers[I * 3 + J])));
+      end;
+    end;
+    LProposal.Grid.DrumOffsetsMs := nil;
+    if AData.Find('drum_offsets_ms_v1') is TJSONArray then
+    begin
+      LGestArr := AData.Arrays['drum_offsets_ms_v1'];
+      if LGestArr.Count = Length(LProposal.Grid.Frames) * 3 then
+      begin
+        SetLength(LProposal.Grid.DrumOffsetsMs, Length(LProposal.Grid.Frames));
+        for I := 0 to Length(LProposal.Grid.Frames) - 1 do
+          for J := 0 to 2 do
+            LProposal.Grid.DrumOffsetsMs[I][J] :=
+              SmallInt(Max(-250, Min(250, LGestArr.Integers[I * 3 + J])));
       end;
     end;
     if AData.Find('backing_contrast_v3') <> nil then
@@ -714,6 +757,8 @@ var
     I: Integer;
   begin
     if (AData.Get('version', 0) = 4) and
+       ((AData.Find('analysis_policy') = nil) or (AData.Get('analysis_policy', '') = StudioPlaylistAnalysisPolicy)) and
+       ((AData.Find('proposal_policy') = nil) or (AData.Get('proposal_policy', '') = MusicalProposalPolicy)) and
        (AData.Get('base_tempo_us', 0) = LProposal.Grid.TempoMicroseconds) and
        (AData.Find('window_rms') <> nil) and
        (AData.Find('tempo_conf') <> nil) and
@@ -782,6 +827,8 @@ var
     LJ := TJSONObject.Create;
     try
       LJ.Add('format', 'pythian.lead.gestures.v3');
+      LJ.Add('analysis_policy', StudioPlaylistAnalysisPolicy);
+      LJ.Add('proposal_policy', MusicalProposalPolicy);
       LA := TJSONArray.Create;
       LJ.Add('cell_offsets', LA);
       for K := 0 to High(AGrid.CellOffsets) do
@@ -817,6 +864,39 @@ var
         LA := TJSONArray.Create;
         LJ.Add('chord_releases_v1', LA);
         for K := 0 to High(AGrid.ChordReleases) do LA.Add(AGrid.ChordReleases[K]);
+      end;
+      if Length(AGrid.DrumEvidence) = Length(AGrid.Frames) then
+      begin
+        LA := TJSONArray.Create;
+        LJ.Add('drum_evidence_v1', LA);
+        for K := 0 to High(AGrid.DrumEvidence) do
+        begin
+          LA.Add(Ord(AGrid.DrumEvidence[K][0]));
+          LA.Add(Ord(AGrid.DrumEvidence[K][1]));
+          LA.Add(Ord(AGrid.DrumEvidence[K][2]));
+        end;
+      end;
+      if Length(AGrid.DrumConfidence01) = Length(AGrid.Frames) then
+      begin
+        LA := TJSONArray.Create;
+        LJ.Add('drum_confidence_v1', LA);
+        for K := 0 to High(AGrid.DrumConfidence01) do
+        begin
+          LA.Add(Integer(AGrid.DrumConfidence01[K][0]));
+          LA.Add(Integer(AGrid.DrumConfidence01[K][1]));
+          LA.Add(Integer(AGrid.DrumConfidence01[K][2]));
+        end;
+      end;
+      if Length(AGrid.DrumOffsetsMs) = Length(AGrid.Frames) then
+      begin
+        LA := TJSONArray.Create;
+        LJ.Add('drum_offsets_ms_v1', LA);
+        for K := 0 to High(AGrid.DrumOffsetsMs) do
+        begin
+          LA.Add(Integer(AGrid.DrumOffsetsMs[K][0]));
+          LA.Add(Integer(AGrid.DrumOffsetsMs[K][1]));
+          LA.Add(Integer(AGrid.DrumOffsetsMs[K][2]));
+        end;
       end;
       if Length(AGrid.BackingBreaks) = Length(AGrid.Frames) then
       begin
@@ -891,6 +971,8 @@ var
     LJ := TJSONObject.Create;
     try
       LJ.Add('version', 4);
+      LJ.Add('analysis_policy', StudioPlaylistAnalysisPolicy);
+      LJ.Add('proposal_policy', MusicalProposalPolicy);
       LJ.Add('base_tempo_us', ABaseTempo);
       LJ.Add('window_rms', Round(Max(0.0, AWinRms) * 1000000.0) / 1000000.0);
       LJ.Add('tempo_conf', Round(Max(0.0, Min(1.0, AWinTempoConf)) * 10000.0) / 10000.0);
@@ -938,7 +1020,7 @@ begin
   if AForcedTempoUs > 0 then
     LClampedForcedTempo := Max(250000, Min(1500000, AForcedTempoUs));
   LKeyInput := StudioPlaylistAnalysisPolicy + '|' + MusicalProposalPolicy + '|' +
-    AcousticProfilePolicy + '|v59-subbeat|' + AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames);
+    AcousticProfilePolicy + '|v64-openalign|' + AHash + '|' + IntToStr(AStart) + '|' + IntToStr(AFrames);
   if AVocalMode <> vmInclude then
     LKeyInput := LKeyInput + '|vocal=' + VocalModeToString(AVocalMode);
   if LClampedForcedTempo > 0 then
@@ -1322,7 +1404,7 @@ var
     const AKitEligible: Boolean);
   var
     Summary, RolesObj, TotalRolesObj, RoleObj, TotRoleObj: TJSONObject;
-    Cell, K, Silent, Missing, Periodic, Spectral, Joint, Aligned, Trio, Hits: Integer;
+    Cell, K, Silent, Missing, Periodic, Spectral, MovingEstimate, Joint, Aligned, Trio, Hits: Integer;
     Frame: TChordFrame;
     Stage: TSourceActivityStage;
     Role: TSourceActivityRole;
@@ -1349,6 +1431,7 @@ var
     Missing := 0;
     Periodic := 0;
     Spectral := 0;
+    MovingEstimate := 0;
     Joint := 0;
     Aligned := 0;
     Trio := 0;
@@ -1366,6 +1449,7 @@ var
         mppSilence: begin Inc(Silent); Continue end;
         mppPeriodic: Inc(Periodic);
         mppSpectral: Inc(Spectral);
+        mppMovingEstimate: Inc(MovingEstimate);
       else
         Inc(Missing);
         Continue;
@@ -1389,6 +1473,7 @@ var
     Tally('silence', Silent);
     Tally('periodic', Periodic);
     Tally('spectral', Spectral);
+    Tally('moving_estimate', MovingEstimate);
     Tally('bass_with_chord', Joint);
     Tally('bass_in_chord', Aligned);
     Tally('three_voices', Trio);
@@ -1431,6 +1516,7 @@ var
       AddRoleTally(RoleObj, TotRoleObj, 'emitted_hold', Stage.Roles[Role].EmittedHoldCells);
       AddRoleTally(RoleObj, TotRoleObj, 'periodic_pitch_cells', Stage.Roles[Role].PeriodicPitchCells);
       AddRoleTally(RoleObj, TotRoleObj, 'spectral_pitch_cells', Stage.Roles[Role].SpectralPitchCells);
+      AddRoleTally(RoleObj, TotRoleObj, 'moving_estimate_pitch_cells', Stage.Roles[Role].MovingEstimatePitchCells);
       AddRoleTally(RoleObj, TotRoleObj, 'silent_mix_cells', Stage.Roles[Role].SilentMixCells);
     end;
   end;

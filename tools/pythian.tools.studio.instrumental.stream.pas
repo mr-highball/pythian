@@ -68,6 +68,7 @@ type
     MatchPhraseBacking: Boolean;
     DisableLearnedMotifs: Boolean;
     DisableDynamicVoices: Boolean;
+    PinFlatTempoMap: Boolean;
     DisabledParts: array[0..5] of Boolean;
     InstrumentSelection: TJSONObject;
     StyleBlendReceipt: TJSONObject;
@@ -85,6 +86,8 @@ type
     VocalLevelPct: Integer;
     VocalMuted: Boolean;
     LearnedVocalMotifs: TLearnedMotifBank;
+    { Performance synthesis expression version: 0 = legacy v0 recipes/defaults, 1 = Phase E1-E3 expressive defaults }
+    PerformanceExpressionVersion: Integer;
   end;
 
 { Borrows explicit musical providers, instruments and percussion models. The ordinary
@@ -111,7 +114,155 @@ uses SysUtils, Math, pythian.audio, pythian.bus, pythian.time, pythian.music.con
   pythian.tools.studio.style.candidate,
   pythian.tools.studio.vocal.master,
   pythian.tools.studio.hook.compare,
+  pythian.music.relationships,
+  pythian.music.behaviors,
+  pythian.wfc.behavior.negotiate,
+  pythian.wfc.relationship.bridge,
+  pythian.wfc.pocket.bridge,
   pythian.wfc.source.activity;
+
+function EncodeRecordedReplyBridgesJSON(const ADecisions: TReplyNegotiatedDecisions;
+  const ABridgeEnabled: Boolean): TJSONArray;
+var
+  I, J, K: Integer;
+  LDec: TReplyNegotiatedDecision;
+  LObj, LContribObj: TJSONObject;
+  LContribs, LDonors: TJSONArray;
+  LCntb: TSupportContribution;
+  LIntentStr, LSgn: String;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(ADecisions) do
+  begin
+    LDec := ADecisions[I];
+    case LDec.ReplyIntent of
+      mriPreferLinked:  LIntentStr := 'prefer_linked';
+      mriRequireLinked: LIntentStr := 'require_linked';
+      mriForbidLinked:  LIntentStr := 'forbid_linked';
+      mriMuteBridge:    LIntentStr := 'mute_bridge';
+    else
+      LIntentStr := 'auto';
+    end;
+    LObj := TJSONObject.Create([
+      'bridge_id', Format('br_reply_p%d_b%d', [LDec.GlobalPhraseIndex, LDec.GlobalPhraseIndex * 2 + 1]),
+      'kind', 'call_answer',
+      'phrase_index', LDec.GlobalPhraseIndex,
+      'start_bar', LDec.GlobalPhraseIndex * 2,
+      'end_bar', LDec.GlobalPhraseIndex * 2 + 1,
+      'call_bar', LDec.GlobalCallBar,
+      'answer_bar', LDec.GlobalAnswerBar,
+      'relation_id', LDec.RelationId,
+      'donor_example_index', LDec.ExampleIndex,
+      'required_example_index', LDec.RequiredExampleIndex,
+      'preferred_example_index', LDec.PreferredExampleIndex,
+      'enabled', ABridgeEnabled and (not LDec.BridgeMuted),
+      'bridge_muted', LDec.BridgeMuted,
+      'required_by_operator', LDec.RequiredByOperator,
+      'yielded_to_pin', LDec.YieldedToPin,
+      'opened_answer_bar', LDec.OpenedAnswerBar,
+      'opened_call_bar', LDec.OpenedCallBar,
+      'reply_intent', LIntentStr,
+      'chosen_arc', ProductionArcToken(LDec.ChosenArc),
+      'chosen_call_arc', ProductionArcToken(LDec.ChosenCallArc),
+      'record_source', 'recorded_runtime']);
+    LDonors := TJSONArray.Create;
+    for J := 0 to High(LDec.AvailableDonorRelIds) do
+      LDonors.Add(LDec.AvailableDonorRelIds[J]);
+    LObj.Add('available_donor_ids', LDonors);
+    LContribs := TJSONArray.Create;
+    for J := 0 to High(LDec.Trace.FinalEvaluation.Candidates) do
+      if LDec.Trace.FinalEvaluation.Candidates[J].CandidateKey = LDec.Trace.ChosenCandidateKey then
+      begin
+        for K := 0 to High(LDec.Trace.FinalEvaluation.Candidates[J].Contributions) do
+        begin
+          LCntb := LDec.Trace.FinalEvaluation.Candidates[J].Contributions[K];
+          LContribObj := TJSONObject.Create;
+          LContribObj.Add('behavior_id', LCntb.BehaviorId);
+          LContribObj.Add('evidence_id', LCntb.EvidenceId);
+          LContribObj.Add('origin', RelationshipOriginName(LCntb.Origin));
+          LContribObj.Add('delta_milli', LCntb.EffectiveDeltaMilli);
+          if LCntb.EffectiveDeltaMilli >= 0 then LSgn := '+' else LSgn := '';
+          LContribObj.Add('summary', Format('%s (%s%d milli)',
+            [LCntb.BehaviorId, LSgn, LCntb.EffectiveDeltaMilli]));
+          LContribs.Add(LContribObj);
+        end;
+        Break;
+      end;
+    LObj.Add('contributions', LContribs);
+    Result.Add(LObj);
+  end;
+end;
+
+function EncodeRecordedPocketsJSON(const APockets: TBassKitPocketDecisions;
+  const ABridgeEnabled: Boolean; const ARecordSource: String = 'recorded_runtime'): TJSONArray;
+var
+  I, J, K: Integer;
+  LDec: TBassKitPocketDecision;
+  LObj, LAltObj, LContribObj: TJSONObject;
+  LAlts, LContribs: TJSONArray;
+  LCand: TCandidateEvaluation;
+  LCntb: TSupportContribution;
+  LSgn, LStage: String;
+begin
+  Result := TJSONArray.Create;
+  for I := 0 to High(APockets) do
+  begin
+    LDec := APockets[I];
+    LStage := Trim(LDec.Stage);
+    if LStage = '' then LStage := 'final_runtime';
+    LObj := TJSONObject.Create([
+      'bridge_id', LDec.Bridge.BridgeId,
+      'kind', 'bass_kit_pocket',
+      'bar_index', LDec.BarIndex,
+      'start_bar', LDec.BarIndex,
+      'end_bar', LDec.BarIndex,
+      'phrase_index', LDec.BarIndex div 2,
+      'relation_id', Format('bass_kit:bar%d:gp%d', [LDec.BarIndex, LDec.ChosenGrooveIndex]),
+      'origin', 'measured_source',
+      'record_source', ARecordSource,
+      'stage', LStage,
+      'revised_by_pass', LDec.RevisedByPass,
+      'revision_reason', LDec.RevisionReason,
+      'prior_groove_index', LDec.PriorGrooveIndex,
+      'enabled', ABridgeEnabled,
+      'bridge_muted', False,
+      'was_pinned', LDec.KitTrace.WasPinned,
+      'chosen_groove_index', LDec.ChosenGrooveIndex,
+      'chosen_bass_mode', LDec.ChosenBassMode,
+      'shared_accent_steps', LDec.SharedAccentSteps,
+      'used_transition_support', LDec.UsedTransitionSupport]);
+    LAlts := TJSONArray.Create;
+    LContribs := TJSONArray.Create;
+    for J := 0 to High(LDec.KitTrace.FinalEvaluation.Candidates) do
+    begin
+      LCand := LDec.KitTrace.FinalEvaluation.Candidates[J];
+      LAltObj := TJSONObject.Create([
+        'candidate_key', LCand.CandidateKey,
+        'score_milli', LCand.TotalScoreMilli,
+        'chosen', LCand.CandidateKey = LDec.KitTrace.ChosenCandidateKey]);
+      LAlts.Add(LAltObj);
+      if LCand.CandidateKey = LDec.KitTrace.ChosenCandidateKey then
+      begin
+        for K := 0 to High(LCand.Contributions) do
+        begin
+          LCntb := LCand.Contributions[K];
+          LContribObj := TJSONObject.Create;
+          LContribObj.Add('behavior_id', LCntb.BehaviorId);
+          LContribObj.Add('evidence_id', LCntb.EvidenceId);
+          LContribObj.Add('origin', RelationshipOriginName(LCntb.Origin));
+          LContribObj.Add('delta_milli', LCntb.EffectiveDeltaMilli);
+          if LCntb.EffectiveDeltaMilli >= 0 then LSgn := '+' else LSgn := '';
+          LContribObj.Add('summary', Format('%s (%s%d milli)',
+            [LCntb.BehaviorId, LSgn, LCntb.EffectiveDeltaMilli]));
+          LContribs.Add(LContribObj);
+        end;
+      end;
+    end;
+    LObj.Add('alternatives', LAlts);
+    LObj.Add('contributions', LContribs);
+    Result.Add(LObj);
+  end;
+end;
 
 function EncodeWfcEvolutionReport(const ARep: TWfcEvolutionReport): TJSONObject;
 var
@@ -352,7 +503,8 @@ var
   LStems: TBusSampleBlocks;
   LModels: TLayerModelTexts;
   LProviderNames: TLayerModelTexts;
-  LMeta, LStored, LReference, LEstimate, LRow: TJSONObject;
+  LMeta, LStored, LReference, LEstimate, LRow, LKeptRelObj: TJSONObject;
+  LKeptDir: TRelationshipDirective;
   LProviders, LGraph, LModelsJson, LModelNames: TJSONArray;
   LRecipeRows: TJSONArray;
   LRhythms, LConstraints, LTokens: TJSONArray;
@@ -841,6 +993,14 @@ var
       AddSteps('lead_rest_steps', ACell.Reply.LeadRests);
       if ACell.Reply.KitChoice then
         Result.Add('kit_velocity_pct', ACell.Reply.KitVelocityPercent);
+      Result.Add('second_tail_varied', ACell.Reply.SecondTailVaried);
+      if ACell.Reply.SecondTailVaried then
+      begin
+        Result.Add('second_tail_kind', ACell.Reply.SecondTailKind);
+        Result.Add('second_tail_pitch_delta', ACell.Reply.SecondTailPitchDelta);
+        Result.Add('second_tail_accent_pct', ACell.Reply.SecondTailAccentPercent);
+        Result.Add('second_tail_gate_pct', ACell.Reply.SecondTailGatePercent);
+      end;
     end;
     AddSteps('eligible_steps', ACell.Reply.Offered);
     AddSteps('break_steps', ACell.Reply.BreakSteps);
@@ -1038,7 +1198,56 @@ begin
     LOptions.PhrasePins := Copy(AMaterial.PhrasePins);
     LOptions.OrchestrationConfig := CopyProductionOrchestrationConfig(AMaterial.OrchestrationConfig);
     LOptions.EvolutionSteps := AMaterial.EvolutionSteps;
+    LOptions.PerformanceExpressionVersion := AMaterial.PerformanceExpressionVersion;
     LOptions.Directions := StudioCompositionDirections(ASettings, ARequest);
+    { Load explicitly kept child-style discoveries (kept_relationships and
+      kept_behavior_bundle) when generating from a saved style, unless the
+      caller explicitly disabled relationship bridges. }
+    if (not LOptions.Directions.DisableRelationshipBridge) and (AMaterial.SavedStyle <> nil) then
+    begin
+      if (Trim(LOptions.Directions.BehaviorBundleText) = '') and
+         (AMaterial.SavedStyle.Find('kept_behavior_bundle') <> nil) and
+         (AMaterial.SavedStyle.Find('kept_behavior_bundle').JSONType = jtString) then
+      begin
+        { Avoid double-voting on legacy child styles that saved both kept_relationships
+          and an auto-generated duplicate kept_* bundle; load only explicit user bundles. }
+        if (AMaterial.SavedStyle.Find('kept_relationships') = nil) or
+           (Pos('PYTHIAN_BEHAVIOR_BUNDLE|v1|kept_', AMaterial.SavedStyle.Strings['kept_behavior_bundle']) <> 1) then
+          LOptions.Directions.BehaviorBundleText := Trim(AMaterial.SavedStyle.Strings['kept_behavior_bundle']);
+      end;
+      if (AMaterial.SavedStyle.Find('kept_relationships') <> nil) and
+         (AMaterial.SavedStyle.Find('kept_relationships').JSONType = jtArray) then
+      begin
+        for I := 0 to AMaterial.SavedStyle.Arrays['kept_relationships'].Count - 1 do
+          if AMaterial.SavedStyle.Arrays['kept_relationships'][I].JSONType = jtObject then
+          begin
+            LKeptRelObj := AMaterial.SavedStyle.Arrays['kept_relationships'].Objects[I];
+            LKeptDir := DefaultRelationshipDirective;
+            if LowerCase(Trim(LKeptRelObj.Get('kind', 'answer_return'))) = 'rest_before_answer' then
+              LKeptDir.Kind := rdkRestBeforeAnswer
+            else
+              LKeptDir.Kind := rdkAnswerReturn;
+            if LKeptRelObj.Get('locked', False) then
+              LKeptDir.Strength := wcsRequire
+            else
+              LKeptDir.Strength := wcsPrefer;
+            LKeptDir.RelationId := Trim(LKeptRelObj.Get('relation_id', ''));
+            LKeptDir.RoleName := LowerCase(Trim(LKeptRelObj.Get('role', 'lead')));
+            LKeptDir.PhraseIndex := LKeptRelObj.Get('phrase_index', -1);
+            LKeptDir.StartBar := LKeptRelObj.Get('start_bar', -1);
+            LKeptDir.EndBar := LKeptRelObj.Get('end_bar', -1);
+            LKeptDir.PreAnswerRestSteps := Max(1, Min(4, LKeptRelObj.Get('steps', 1)));
+            LKeptDir.Weight := Max(1, Min(64, LKeptRelObj.Get('weight', 6)));
+            LKeptDir.Origin := LowerCase(Trim(LKeptRelObj.Get('origin', 'kept_discovery')));
+            if (LKeptDir.Origin <> 'kept_discovery') and (LKeptDir.Origin <> 'authored_guidance') then
+              LKeptDir.Origin := 'kept_discovery';
+            LKeptDir.LabelText := Trim(LKeptRelObj.Get('label', LKeptDir.Origin));
+            SetLength(LOptions.Directions.RelationshipDirectives,
+              Length(LOptions.Directions.RelationshipDirectives) + 1);
+            LOptions.Directions.RelationshipDirectives[High(LOptions.Directions.RelationshipDirectives)] := LKeptDir;
+          end;
+      end;
+    end;
     LOptions.Tonic := ASettings.Get('tonic', 0);
     LOptions.TonicBias := 0;
     if (ASettings.Find('controls') <> nil) and (ASettings.Find('controls').JSONType = jtObject) then
@@ -1519,6 +1728,7 @@ begin
     LOptions.MatchPhraseBacking := AMaterial.MatchPhraseBacking;
     LOptions.DisableLearnedMotifs := AMaterial.DisableLearnedMotifs;
     LOptions.DisableDynamicVoices := AMaterial.DisableDynamicVoices;
+    LOptions.PinFlatTempoMap := AMaterial.PinFlatTempoMap;
     for I := 0 to 5 do
       LOptions.DisabledParts[I] := AMaterial.DisabledParts[I];
     LOptions.VocalMode := AMaterial.VocalMode;
@@ -1677,6 +1887,8 @@ begin
       LProdJson.Add('groove_trans_relaxed', LProdPlan.GrooveTransRelaxed);
       LProdJson.Add('donor_summary', LProdPlan.DonorSummary);
       LProdJson.Add('learned_summary', LProdPlan.LearnedSummary);
+      LProdJson.Add('form_origin', LProdPlan.FormOrigin);
+      LProdJson.Add('form_tendencies_summary', LProdPlan.FormTendenciesSummary);
       LBarsArr := TJSONArray.Create;
       AppendProductionChapterBars(LProdPlan, LStream.ChapterStartBar);
       LProdJson.Add('bars', LBarsArr);
@@ -1723,6 +1935,13 @@ begin
       LPhraseJson.Add('mined_motif_count', LPhrasePlan.MinedMotifCount);
       LPhraseJson.Add('primary_hook_slot', LPhrasePlan.PrimaryHookSlot);
       LPhraseJson.Add('contrast_hook_slot', LPhrasePlan.ContrastHookSlot);
+      LPhraseJson.Add('primary_hook_origin', LPhrasePlan.PrimaryHookOrigin);
+      if LPhrasePlan.PrimaryHookContourShift <> 0 then
+        LPhraseJson.Add('primary_hook_contour_shift', LPhrasePlan.PrimaryHookContourShift);
+      if LPhrasePlan.PrimaryHookEndingDelta <> 0 then
+        LPhraseJson.Add('primary_hook_ending_delta', LPhrasePlan.PrimaryHookEndingDelta);
+      if LPhrasePlan.PrimaryHookVarStep >= 0 then
+        LPhraseJson.Add('primary_hook_var_step', LPhrasePlan.PrimaryHookVarStep);
       LPhraseJson.Add('donor_summary', LPhrasePlan.DonorSummary);
       LPhraseJson.Add('learned_summary', LPhrasePlan.LearnedSummary);
       LPhraseJson.Add('unison_riff_ratio', LOptions.LearnedMotifs.UnisonRiffRatio01);
@@ -1916,7 +2135,8 @@ begin
           RenderPhysicalRoleStemsParallel(LPhysLedgers, StudioInstrumentalRate,
             LRecFrames, LOptions.PhysicalQuality, AMaterial.AcousticProfile,
             LOptions.Tonic, LOptions.Seed, LPhysResults,
-            TPhysicalRenderCheck(ACheck), AProgress);
+            TPhysicalRenderCheck(ACheck), AProgress,
+            AMaterial.PerformanceExpressionVersion);
 
           for LPhysRoleIdx := 0 to 2 do
           begin
@@ -1936,7 +2156,8 @@ begin
           LPhysDrumLedger := LStream.CopyPhysicalDrumLedger;
           RenderPhysicalDrumStems(LPhysDrumLedger, StudioInstrumentalRate, LRecFrames,
             LOptions.PhysicalQuality, AMaterial.AcousticProfile, LOptions.Seed xor $57D00,
-            LPhysDrumResult, TPhysicalRenderCheck(ACheck), AProgress);
+            LPhysDrumResult, TPhysicalRenderCheck(ACheck), AProgress,
+            AMaterial.PerformanceExpressionVersion);
           if LPhysDrumResult.Active then
           begin
             LPhysAnyRendered := True;
@@ -2144,6 +2365,7 @@ begin
     LIsolObj.Add('match_phrase_backing', AMaterial.MatchPhraseBacking);
     LIsolObj.Add('disable_learned_motifs', AMaterial.DisableLearnedMotifs);
     LIsolObj.Add('disable_dynamic_voices', AMaterial.DisableDynamicVoices);
+    LIsolObj.Add('pin_flat_tempo_map', AMaterial.PinFlatTempoMap);
     LIsolObj.Add('enabled_parts', LEnabledPartsArr);
     LMeta.Add('isolation', LIsolObj);
     LMeta.Add('completed_frames', LStream.Position);
@@ -2179,6 +2401,14 @@ begin
     LEvoRep := LStream.CopyEvolutionReport;
     if LEvoRep.Enabled then
       LMeta.Add('evolution', EncodeWfcEvolutionReport(LEvoRep));
+    LMeta.Add('relationship_bridge_enabled', LStream.RelationshipBridgeEnabled);
+    LMeta.Add('recorded_bridges', EncodeRecordedReplyBridgesJSON(
+      LStream.CopyRecordedReplyDecisions, LStream.RelationshipBridgeEnabled));
+    LMeta.Add('recorded_pockets', EncodeRecordedPocketsJSON(
+      LStream.CopyRecordedPockets, LStream.RelationshipBridgeEnabled, 'recorded_runtime'));
+    if Length(LStream.CopyIntermediatePockets) > 0 then
+      LMeta.Add('recorded_pockets_intermediate', EncodeRecordedPocketsJSON(
+        LStream.CopyIntermediatePockets, LStream.RelationshipBridgeEnabled, 'recorded_intermediate'));
     if AMaterial.SavedStyle <> nil then
       LMeta.Add('style_candidate', TJSONObject.Create(['status', 'ready',
         'sha256', AMaterial.SavedStyle.Strings['sha256'],
@@ -2269,6 +2499,14 @@ begin
       if LMeta.Find('hook_return_constraints') <> nil then Result.Add('hook_return_constraints', LMeta.Arrays['hook_return_constraints'].Clone);
       if LMeta.Find('orchestration_summary') <> nil then Result.Add('orchestration_summary', LMeta.Objects['orchestration_summary'].Clone);
       if LMeta.Find('phrase_graph') <> nil then Result.Add('phrase_graph', LMeta.Objects['phrase_graph'].Clone);
+      if LMeta.Find('relationship_bridge_enabled') <> nil then
+        Result.Add('relationship_bridge_enabled', LMeta.Booleans['relationship_bridge_enabled']);
+      if LMeta.Find('recorded_bridges') <> nil then
+        Result.Add('recorded_bridges', LMeta.Arrays['recorded_bridges'].Clone);
+      if LMeta.Find('recorded_pockets') <> nil then
+        Result.Add('recorded_pockets', LMeta.Arrays['recorded_pockets'].Clone);
+      if LMeta.Find('recorded_pockets_intermediate') <> nil then
+        Result.Add('recorded_pockets_intermediate', LMeta.Arrays['recorded_pockets_intermediate'].Clone);
       if LMeta.Find('rhythm_lattice') <> nil then Result.Add('rhythm_lattice', LMeta.Objects['rhythm_lattice'].Clone);
       if LMeta.Find('evolution') <> nil then Result.Add('evolution', LMeta.Objects['evolution'].Clone);
       if LMeta.Find('adaptive_timbre') <> nil then Result.Add('adaptive_timbre', LMeta.Objects['adaptive_timbre'].Clone);

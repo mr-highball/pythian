@@ -61,7 +61,8 @@ procedure RenderPhysicalDrumStems(const ALedger: TPhysicalDrumLedger;
   const AQuality: TPhysicalQualityTier; const AAcoustic: TAcousticProfile;
   const ASeed: Cardinal; out AResult: TPhysicalDrumRenderResult;
   const ACheck: TPhysicalRenderCheck = nil;
-  const AProgress: TWorkProgressCallback = nil);
+  const AProgress: TWorkProgressCallback = nil;
+  const AExpressionVersion: Integer = 1);
 
 { Fresh physical kit only. AMix includes the six scaled part faders.
   Apply once before arc and spatial sends, never to reused post-mix audio. }
@@ -114,7 +115,8 @@ procedure RenderPhysicalDrumStems(const ALedger: TPhysicalDrumLedger;
   const ASampleRate: Integer; const ATotalFrames: Int64;
   const AQuality: TPhysicalQualityTier; const AAcoustic: TAcousticProfile;
   const ASeed: Cardinal; out AResult: TPhysicalDrumRenderResult;
-  const ACheck: TPhysicalRenderCheck; const AProgress: TWorkProgressCallback);
+  const ACheck: TPhysicalRenderCheck; const AProgress: TWorkProgressCallback;
+  const AExpressionVersion: Integer);
 type
   TFreePlate = (fpRide, fpCrash);
 var
@@ -191,7 +193,8 @@ begin
 
   { 1) Offline biomechanical drummer kinematics pass }
   LHits := Copy(ALedger.Hits, 0, ALedger.Count);
-  LEvents := PlanBiomechanicalPercussion(LHits, LRig, ASampleRate, ATotalFrames, ASeed, ALedger.EarliestFrame);
+  LEvents := PlanBiomechanicalPercussion(LHits, LRig, ASampleRate, ATotalFrames, ASeed,
+    ALedger.EarliestFrame, AExpressionVersion);
 
   for S := 0 to 2 do
   begin
@@ -213,7 +216,7 @@ begin
   LRoom := TPhysicalDrumRoomBus.Create(ASampleRate, LRig, LIsAnalog);
   try
     if LIsAnalog then
-      LAnalog := TWdfAnalogDrumKit.Create(LSimRate, LRig, ASeed xor $808)
+      LAnalog := TWdfAnalogDrumKit.Create(LSimRate, LRig, ASeed xor $808, AExpressionVersion)
     else
     begin
       LKickDrum := TPhysicalMembraneDrum.Create(pkKick, LSimRate, AQuality, LRig, LKit, ASeed xor $101);

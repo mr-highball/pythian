@@ -32,7 +32,7 @@ function StudioPhysicalDrumsMode(const ASettings: TJSONObject): String;
 function CreateStudioRecipeInstrument(const ATemplate: TInstrumentZones;
   const AName: String; const ASound: TMusicalSound; const AApplySound: Boolean;
   const ASampleRate: Integer; const ASettings: TJSONObject = nil;
-  const APart: Integer = -1): TRecipeInstrument;
+  const APart: Integer = -1; const AExpressionVersion: Integer = 1): TRecipeInstrument;
 function DecodeStudioPercussionSettings(const ARow: TJSONObject;
   const ASampleRate: Integer): TPercussionSettings;
 
@@ -115,12 +115,13 @@ begin
   Result := LZones;
 end;
 
-function TryFindBuiltInPatch(const AName: String; out ARecipe: TInstrumentRecipe): Boolean;
+function TryFindBuiltInPatch(const AName: String; out ARecipe: TInstrumentRecipe;
+  const AExpressionVersion: Integer = DefaultInstrumentExpressionVersion): Boolean;
 var
   LCatalog: TInstrumentRecipes;
   I: Integer;
 begin
-  LCatalog := BuiltInInstrumentRecipes;
+  LCatalog := BuiltInInstrumentRecipesForVersion(AExpressionVersion);
   for I := 0 to High(LCatalog) do
     if LCatalog[I].Id = AName then
     begin
@@ -133,7 +134,7 @@ end;
 function CreateStudioRecipeInstrument(const ATemplate: TInstrumentZones;
   const AName: String; const ASound: TMusicalSound; const AApplySound: Boolean;
   const ASampleRate: Integer; const ASettings: TJSONObject;
-  const APart: Integer): TRecipeInstrument;
+  const APart: Integer; const AExpressionVersion: Integer): TRecipeInstrument;
 var
   LRecipe: TInstrumentRecipe;
   I: Integer;
@@ -143,7 +144,7 @@ begin
     Need((APart >= 0) and (APart < 3), 'Choose a pitched part for its sound recipe');
     LRecipe := DecodeStudioInstrumentRecipe(ASettings.Objects['sound_design'].Arrays['instruments'][APart]);
   end
-  else if TryFindBuiltInPatch(AName, LRecipe) then
+  else if TryFindBuiltInPatch(AName, LRecipe, AExpressionVersion) then
   begin
     for I := 0 to High(LRecipe.Zones) do
     begin
