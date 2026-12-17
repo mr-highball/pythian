@@ -83,6 +83,8 @@ For a fuller arrangement, try the [synth example](examples/pythian.example.synth
 For graph-based generation, initialize the WFC submodule with
 `git submodule update --init vendor/wfc` and see the
 [instrumental example](examples/pythian.example.instrumental.lpr).
+The [native benchmark](docs/PACKAGING.md#benchmark-composition-and-physical-rendering)
+measures composition and physical synthesis on a repeatable set of seeds.
 
 ## Explore a take in Studio
 

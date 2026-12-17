@@ -44,6 +44,45 @@ The packager checks the extracted inventory and compiles consumers against
 the extracted source. It requires an unmodified WFC checkout for the WFC
 variant. See the [packager](../tools/package.ps1) for the exact file list.
 
+## Benchmark composition and physical rendering
+
+The [native benchmark](../tools/pythian.benchmark.lpr) uses Pythian's
+authored instrumental starter. It needs the WFC submodule and no recordings.
+From the checkout, choose an empty output directory and build with the same
+compiler and optimization flags on both revisions. For example, in PowerShell
+
+```powershell
+git submodule update --init vendor/wfc
+$out = (New-Item -ItemType Directory (Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid()))).FullName
+fpc -B -O2 -Fusrc -Fuadapters/wfc -Fuvendor/wfc/src "-FU$out" "-FE$out" tools/pythian.benchmark.lpr
+& "$out/pythian.benchmark" 3 16 731
+& "$out/pythian.benchmark" 64 32 731 --score-only
+```
+
+Arguments select the number of consecutive seeds (1–10,000), cells per composition
+(8–256) and first seed. The first run renders upright bass, two guitars and
+a physical kit at 48 kHz in Studio quality. The second measures planning
+alone. The first plan includes lazy percussion model creation. Later takes
+reuse the same starter.
+
+Each line is a JSON object. Compare the same seeds across builds.
+
+| Field | Interpretation |
+| --- | --- |
+| `plan_ms` | Wall time to prepare constraints, solve and project the score. |
+| `strings_ms`, `kit_ms` | Wall time for parallel string roles and the kit, measured separately before hashing. |
+| `score_sha256` | Note roles, pitches, velocities and gates plus drum parts, onsets and velocities. |
+| `stems_f32_sha256` | Six stereo stems in role order, hashed as native float32 bytes. Compare on the same target. |
+| `failed_solves`, `failure_rate` | Failed planning attempts and fraction of all requested seeds. Each failure retains its pass and detail. |
+| `distinct_scores` | Number of unique successful score hashes. This detects exact repeats. Listening is still needed to judge musical variety. |
+| `peak_resident_bytes` | Process high-water mark on Windows or Linux with procfs. A value of -1 means unavailable. |
+
+Exit status is 0 for success, 1 for a completed sweep with failed solves
+and 2 for an invalid invocation or runtime error. Run multiple trials on
+an idle machine. Studio can overlap drums with strings, and a full export
+also includes style loading, production, mastering and file I/O. Measure
+the consuming application separately for end-to-end throughput.
+
 ## Current API delivery
 
 Try the [synthesizer](../examples/pythian.example.synth.lpr) or
