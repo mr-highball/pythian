@@ -209,6 +209,22 @@ begin
   LString := TSavPhysicalString.Create(LProfile.Strings[0], LProfile.Fretboard, 96000, 72);
   LReference := TSavPhysicalString.Create(LProfile.Strings[0], LProfile.Fretboard, 96000, 72);
   try
+    { A sleeping string accepts bridge motion below its wake threshold.
+      Both ways of waking must retain that last position in the stencil. }
+    LString.Step(5e-14, -4e-14, LFu, LFv);
+    LReference.Step(5e-14, -4e-14, LRefU, LRefV);
+    Check(LString.IsQuiescent and LReference.IsQuiescent, 'Small bridge motion woke a string');
+    LString.AddForceAtRatio(0.5, 0.01, 0.01);
+    LString.ClearForces;
+    Check(not LString.IsQuiescent, 'Applied force failed to wake the string');
+    LString.Step(2e-12, 3e-12, LFu, LFv);
+    LReference.Step(2e-12, 3e-12, LRefU, LRefV);
+    Check((LFu = LRefU) and (LFv = LRefV), 'Wake paths disagree on previous bridge position');
+    LReference.Reset;
+    LReference.Step(2e-12, 3e-12, LRefU, LRefV);
+    Check((LFu <> LRefU) and (LFv <> LRefV), 'Lost bridge motion during sleep');
+    LString.Reset;
+    LReference.Reset;
     LString.AddForceAtRatio(0.4, 0.15, 0.12);
     for I := 0 to 255 do LString.Step(1e-7, -2e-7, LFu, LFv);
     LString.SampleTorsionAtRatio(0.5, LTheta, LOmega);
