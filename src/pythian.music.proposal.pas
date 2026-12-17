@@ -2778,7 +2778,7 @@ begin
            ((LBassRms < LActiveBassP90 * 0.35) and
             (LBassPower < LPower * 0.11) and
             ((LCellHarmPower[LCell] <= 1E-12) or (LBassPower < LCellHarmPower[LCell] * 0.24)))) and
-          ((LCell = 0) or
+          ((not LCanHoldPrev) or
            (LResult.Frames[LCell - 1][0].Action = caRest) or
            (LBassRms < LCellBassRms[LCell - 1] * 0.52)))) then
       begin

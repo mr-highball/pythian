@@ -208,6 +208,27 @@ begin
   end;
 end;
 
+procedure AddNoiseRange(var ASamples: TAudioSamples; const AStartSec, AEndSec,
+  AAmp: Double; var ASeed: Cardinal);
+var
+  LFrames: Integer;
+  LStart: Integer;
+  LEnd: Integer;
+  F: Integer;
+  LNoise: Double;
+begin
+  LFrames := Length(ASamples) div 2;
+  LStart := Max(0, Round(AStartSec * CSampleRate));
+  LEnd := Min(LFrames, Round(AEndSec * CSampleRate));
+  for F := LStart to LEnd - 1 do
+  begin
+    ASeed := Cardinal(QWord(ASeed) * 1664525 + 1013904223);
+    LNoise := AAmp * ((ToFloat64(ASeed and $FFFF) / 32768.0) - 1.0);
+    ASamples[F * 2] := ASamples[F * 2] + LNoise;
+    ASamples[F * 2 + 1] := ASamples[F * 2 + 1] + LNoise;
+  end;
+end;
+
 procedure RunRealProposalPipeline(const AClip: TAudioClip; const ASourceId: String;
   out AGrid: TProposedMusicalGrid; out AProfile: TAcousticProfile;
   out ACorpus: TLearnedProductionCorpus; out AMotifs: TLearnedMotifBank);
@@ -517,6 +538,98 @@ begin
   end;
   Check(LDropSilenceCells >= 4, 'dense-drop: bar 2 rest cells localized by frame coordinates');
   Check(LActiveBarCells >= 4, 'dense-drop: bar 0 active cells localized by frame coordinates');
+end;
+
+procedure TestBassRestAfterUnknownGap;
+var
+  LSamples: TAudioSamples;
+  LClip: TAudioClip;
+  LHarm: TAudioClip;
+  LPerc: TAudioClip;
+  LMeasured: TMusicalObservations;
+  LGrid: TProposedMusicalGrid;
+  LSeed: Cardinal;
+  B: Integer;
+  C: Integer;
+  F: Integer;
+  J: Integer;
+  LFirst: Integer;
+  LLast: Integer;
+  LGap: Integer;
+  LReturn: Integer;
+  LStart: Double;
+begin
+  WriteLn('Running Test 4b: Bass rest after an unknown evidence gap...');
+  LSamples := MakeSamples(9.6);
+  LSeed := 8675309;
+  { Two strong pitched bars establish genuine bass contrast and enough
+    percussion for separated low-band evidence. }
+  for B := 0 to 1 do
+  begin
+    LStart := B * 2.4;
+    AddToneRange(LSamples, LStart, LStart + 2.35, 82.41, 0.28, 0.02);
+    AddToneRange(LSamples, LStart, LStart + 2.35, 164.81, 0.15, 0.02);
+    AddToneRange(LSamples, LStart, LStart + 2.35, 246.94, 0.12, 0.02);
+    AddKickHit(LSamples, LStart, 0.32);
+    AddSnareHit(LSamples, LStart + 0.6, 0.28, LSeed);
+    AddKickHit(LSamples, LStart + 1.2, 0.32);
+    AddSnareHit(LSamples, LStart + 1.8, 0.28, LSeed);
+  end;
+  { One active, unpitched cell creates an honest unknown proposal cell. The
+    next cell has a clear chord bed but a deep bass trough. It cannot hold a
+    voice from the unknown cell and must begin with a measured bass rest. }
+  AddNoiseRange(LSamples, 4.8, 5.4, 0.18, LSeed);
+  AddToneRange(LSamples, 5.4, 5.7, 82.41, 0.006, 0.01);
+  AddToneRange(LSamples, 5.4, 5.7, 164.81, 0.22, 0.01);
+  AddToneRange(LSamples, 5.4, 5.7, 246.94, 0.18, 0.01);
+
+  LClip := TAudioClip.Create(CSampleRate, 2, LSamples);
+  LHarm := nil;
+  LPerc := nil;
+  try
+    LMeasured := MeasureMusicalObservationsWithClips(LClip, LHarm, LPerc);
+    { Keep this boundary case deterministic. The noise interval has measured
+      energy and no reliable pitch class, exactly the observation contract
+      represented by an unknown proposal cell. }
+    LFirst := Round(4.7 * CSampleRate) div LMeasured.AnalysisOptions.HopFrames;
+    LLast := (Round(5.35 * CSampleRate) - 1) div LMeasured.AnalysisOptions.HopFrames;
+    LFirst := Max(0, Min(High(LMeasured.Features), LFirst));
+    LLast := Max(LFirst, Min(High(LMeasured.Features), LLast));
+    for F := LFirst to LLast do
+      for J := 0 to 11 do
+      begin
+        LMeasured.Features[F].Chroma[J] := 0.0;
+        if F <= High(LMeasured.HarmonicFeatures) then
+          LMeasured.HarmonicFeatures[F].Chroma[J] := 0.0;
+        if F <= High(LMeasured.BassFeatures) then
+          LMeasured.BassFeatures[F].Chroma[J] := 0.0;
+      end;
+    LGrid := ProposeMusicalGrid(LMeasured, LClip.SampleRate, LClip.FrameCount,
+      CTempoUs100, 0);
+  finally
+    LPerc.Free;
+    LHarm.Free;
+    LClip.Free;
+  end;
+  LGap := -1;
+  LReturn := -1;
+  for C := 0 to High(LGrid.Known) - 1 do
+    if (not LGrid.Known[C]) and LGrid.Known[C + 1] then
+    begin
+      LGap := C;
+      LReturn := C + 1;
+      Break;
+    end;
+  Check((LGap >= 0) and (LReturn >= 0),
+    'bass-gap: synthetic noise creates unknown-to-known transition');
+  if LReturn >= 0 then
+  begin
+    Check(Length(LGrid.Frames[LGap]) = 0,
+      'bass-gap: unknown cell has no invented voices');
+    Check((Length(LGrid.Frames[LReturn]) >= 1) and
+      (LGrid.Frames[LReturn][0].Action = caRest),
+      'bass-gap: bass trough after unknown cell starts at rest');
+  end;
 end;
 
 procedure TestMissingFieldHonestyAndDivergenceDetector;
@@ -2175,6 +2288,7 @@ begin
     TestPulseOnlyControl;
     TestUpperChordPadNoPhantomLeadControl;
     TestDenseWithRestDropControl;
+    TestBassRestAfterUnknownGap;
     TestMissingFieldHonestyAndDivergenceDetector;
     TestCorpusSparseBarTextureAndSoftTimbre;
     TestMultiSourceWeightedOverlapAndUnresolvedReplay;
