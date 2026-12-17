@@ -13,6 +13,26 @@ several parts, and a convincing performance can still miss the original
 phrasing. Pythian keeps the proposed notes and the performed notes available
 for comparison.
 
+## Where it started
+
+In February 2021, [mr-highball](https://github.com/mr-highball) began exploring
+what Wave Function Collapse could do with notes instead of tiles. The first
+[working Pascal demo](https://github.com/mr-highball/wfc/commit/1025ed97987860ce3daa3677d296656f3826a2e9)
+generated an [A major scale](https://youtu.be/DS09g-GRhv0) on February 11.
+The [riff experiment](https://github.com/mr-highball/wfc/commit/844a14983b05f4f639f91b61a4a91327b64e1dcb)
+followed on February 20.
+
+The [March 13 demo](https://youtu.be/QLTQsu6QMwc) shows the next idea.
+By reading sheet music and [encoding which notes could follow one another](https://github.com/mr-highball/wfc/commit/9fb556c3986f76eb34053f8ba035ed17e006e1a8),
+mr-highball could combine rules from three familiar tunes and let WFC
+find a new riff. Those commits are part of the history of the WFC library
+Pythian uses today. Pythian extends the experiment by learning relationships
+from recordings and playing the resulting parts with synthesized instruments.
+
+For a related approach, Pál Patrik Varga and Rafael Bidarra at TU Delft
+presented [an interactive composition editor using hierarchical WFC](https://graphics.tudelft.nl/Publications-new/2023/VB23/WFC_audio_PCG_WS_demo.final.pdf)
+at the PCG Workshop on April 11, 2023.
+
 ## How it works
 
 | Layer | What it does |
