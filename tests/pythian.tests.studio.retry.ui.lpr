@@ -40,6 +40,7 @@ type
     function CapturePosition(ACue: TJSObject; ASeconds, AStart, AEnd: Double): TJSObject;
     function ResumeSeconds(ACue: TJSObject): Double;
     function ValidWfcDraft(const AJobId, APlanSha: String; ADraft: TJSObject): Boolean;
+    function ValidWfcDraftTombstone(const AJobId, APlanSha: String; ADraft: TJSObject): Boolean;
   end;
   TMonitor = class external name 'Object'
     function CreateMonitorGain(AContext: TJSObject; ANominal: Double; ADestination: TJSObject): TJSObject;
@@ -143,6 +144,7 @@ type
     procedure RenderWfcGraphInspector;
     procedure SaveWfcDraft;
     procedure RestoreWfcDraft;
+    procedure RelaxLastHardLockAndRecheck;
   end;
 
 function Require(const AName: String): TJSObject; external name 'require';
@@ -464,8 +466,10 @@ var
       (Pos('Works with clean, crunch or fuzz guitar and picked bass.', LHtml) > 0) and
       (Pos('Held notes, legato, synths and drums are unchanged.', LHtml) > 0),
       'Pick separation explains its physical repeated-note scope and neutral default');
-    Check((Pos('studio.js?v=147', LHtml) > 0) and (Pos('studio.css?v=120', LHtml) > 0),
+    Check((Pos('studio.js?v=150', LHtml) > 0) and (Pos('studio.css?v=122', LHtml) > 0),
       'Studio publishes fresh script and style assets');
+    Check((Pos('id="wfc-bridges-panel"', LHtml) > 0) and (Pos('id="wfc-bridges-svg"', LHtml) > 0),
+      'Studio exposes interactive Graph Bridges and Musical Relationships SVG panel');
     Check((Pos('id="btn-wfc-follow-transport"', LHtml) > 0) and (Pos('id="inpaint-hook-kinship-badge"', LHtml) > 0),
       'Studio exposes transport-synced WFC inspector and hook kinship badge');
     Check((Pos('value="vary">Vary if it returns', LHtml) > 0) and
@@ -2494,12 +2498,14 @@ var
     LApp.SetPlayerFiltersOpen(False);
     Check(not isUndefined(LOptions['hidden']) and (LToggle['aria-expanded'] = 'false'), 'Filter disclosure closes');
   end;
-  procedure CheckInpaintAsyncAndDraftRecovery;
+  function CheckInpaintAsyncAndDraftRecovery: TJSPromise; async;
   var
     LInp: TWorkbench;
-    LTa, LStat, LBadge, LDataA, LDataB: TJSObject;
+    LWorkspace: TWorkspace;
+    LTa, LStat, LBadge, LConflictBox, LDataA, LDataB, LGraphObj, LTombObj: TJSObject;
     LPlanA, LPlanB, LStored: String;
-    LResolveA, LResolveB: JSValue;
+    LResolveA, LResolveB, LRejectA: JSValue;
+    LP1, LP2: TJSPromise;
     LFetchMode: Integer;
     LRespStatus: Integer;
     LRespBody: String;
@@ -2513,11 +2519,12 @@ var
       LStatusCopy := LRespStatus;
       if LFetchMode = 1 then
       begin
-        { Deferred promise pair for W1 stale async response ordering test }
+        { Deferred promise pair for W1 stale async response ordering tests }
         asm
-          return new Promise(function(resolve) {
-            if (LUrlCopy.indexOf('job=job-a') >= 0) {
+          return new Promise(function(resolve, reject) {
+            if (LUrlCopy.indexOf('job=job-a') >= 0 || LResolveA === null) {
               LResolveA = resolve;
+              LRejectA = reject;
             } else {
               LResolveB = resolve;
             }
@@ -2526,7 +2533,7 @@ var
       end
       else
       begin
-        { Synchronous-resolving mock response for W3 ApplyWfcDirections tests }
+        { Resolving mock response for W3 ApplyWfcDirections tests }
         asm
           return Promise.resolve({
             ok: (LStatusCopy >= 200 && LStatusCopy < 300),
@@ -2545,10 +2552,10 @@ var
     Check((Pos('id="btn-inp-pan-left"', LHtml) > 0) and (Pos('id="btn-inp-pan-right"', LHtml) > 0) and
           (Pos('History 3D', LHtml) > 0) and (Pos('Edit History', LHtml) > 0),
       'W4 studio.html exposes touch pan buttons and Edit History / History 3D labels');
-    Check((Pos('studio.css?v=120', LHtml) > 0) and (Pos('studio.js?v=147', LHtml) > 0),
-      'W4 studio.html bumps cachebuster versions to css?v=120 and js?v=147');
+    Check((Pos('studio.css?v=122', LHtml) > 0) and (Pos('studio.js?v=150', LHtml) > 0),
+      'W4 studio.html bumps cachebuster versions to css?v=122 and js?v=150');
 
-    { W1 & W3 behavioral tests on compiled TStudioInpaintWorkbench }
+    { W1 & W3 behavioral tests on compiled TStudioInpaintWorkbench (all Promises awaited to full settlement) }
     LContext['addEventListener'] := @Ignore;
     asm
       if (!LContext.sessionStorage) {
@@ -2571,42 +2578,60 @@ var
     Element('wfc-alternatives-list');
     Element('wfc-performed-notes');
     Element('wfc-soft-banner');
-    Element('wfc-conflict-box');
+    LConflictBox := Element('wfc-conflict-box');
     LPlanA := StringOfChar('a', 64);
     LPlanB := StringOfChar('b', 64);
     LDataA := TJSObject.new; LDataA['job_id'] := 'job-a'; LDataA['plan_sha256'] := LPlanA;
     LDataB := TJSObject.new; LDataB['job_id'] := 'job-b'; LDataB['plan_sha256'] := LPlanB;
 
+    LWorkspace := TWorkspace(LUnits['pythian.studio.workspace']);
+    LTombObj := TJSObject.new;
+    LTombObj['job_id'] := 'job-a';
+    LTombObj['plan_sha256'] := LPlanA;
+    LTombObj['script'] := '';
+    LTombObj['rev'] := 7;
+    LTombObj['cleared'] := True;
+    Check(LWorkspace.ValidWfcDraftTombstone('job-a', LPlanA, LTombObj) and
+          (not LWorkspace.ValidWfcDraft('job-a', LPlanA, LTombObj)) and
+          (not LWorkspace.ValidWfcDraftTombstone('job-b', LPlanA, LTombObj)) and
+          (not LWorkspace.ValidWfcDraftTombstone('job-a', LPlanB, LTombObj)),
+      'W3 ValidWfcDraftTombstone validates cleared tombstone bound to job_id + plan_sha256 + numeric rev');
+
     LInp := TWorkbench(TJSObject(LUnits['pythian.studio.inpaint'])['TStudioInpaintWorkbench']).CreateInstance(
       'Create$1', TJSArray.new(@FakeFetch, nil, nil, nil));
 
-    { W1: Job A graph request resolves AFTER Job B graph request -> Job A MUST NOT overwrite Job B! }
+    { W1 settled test: Job A graph fetch resolves AFTER Job B graph fetch -> final FWfcGraph & DOM MUST keep Job B! }
     LFetchMode := 1;
     LResolveA := nil; LResolveB := nil;
     LInp['FJobId'] := 'job-a';
     LInp['FData'] := LDataA;
-    LInp.LoadWfcGraphSnapshot(1, 0, 'lead', 'graph1.voice.lead');
+    LP1 := LInp.LoadWfcGraphSnapshot(1, 0, 'lead', 'graph1.voice.lead');
     LInp['FJobId'] := 'job-b';
     LInp['FData'] := LDataB;
-    LInp.LoadWfcGraphSnapshot(2, 0, 'bass', 'graph1.voice.bass');
+    LP2 := LInp.LoadWfcGraphSnapshot(2, 0, 'bass', 'graph1.voice.bass');
     Check((LResolveA <> nil) and (LResolveB <> nil), 'W1 captured both deferred WFC graph fetches');
     asm
       LResolveB({ ok: true, status: 200, json: function() { return Promise.resolve({ job_id: 'job-b', selected_pass_id: 'graph1.voice.bass', total_bars: 12, total_cells: 96, tempo_bpm: 118, passes: [] }); } });
     end;
-    { Let microtask settle then resolve stale Job A response (capture closure copy before later resets) }
+    await(JSValue, LP2);
+    LGraphObj := TJSObject(LInp['FWfcGraph']);
+    Check((LGraphObj <> nil) and (String(LGraphObj['job_id']) = 'job-b') and
+          (Pos('12 bars', String(LBadge['textContent'])) > 0) and
+          (Pos('118 BPM', String(LBadge['textContent'])) > 0),
+      'W1 settled Job B graph response populates FWfcGraph and badge DOM');
+    { Now settle the stale Job A graph fetch and verify it NEVER overwrites Job B state or badge DOM! }
     asm
-      var _staleResA = LResolveA;
-      Promise.resolve().then(function() {
-        if (typeof _staleResA === 'function') {
-          _staleResA({ ok: true, status: 200, json: function() { return Promise.resolve({ job_id: 'job-a', selected_pass_id: 'graph1.voice.lead', total_bars: 4, total_cells: 32, tempo_bpm: 80, passes: [] }); } });
-        }
-      });
+      LResolveA({ ok: true, status: 200, json: function() { return Promise.resolve({ job_id: 'job-a', selected_pass_id: 'graph1.voice.lead', total_bars: 4, total_cells: 32, tempo_bpm: 80, passes: [] }); } });
     end;
-    { Verify seq guard state: FWfcGraphReqSeq is 2 and active job is job-b }
-    Check((Integer(LInp['FWfcGraphReqSeq']) >= 2) and (String(LInp['FJobId']) = 'job-b'),
-      'W1 monotonic FWfcGraphReqSeq guards active job-b against stale job-a fetch');
+    await(JSValue, LP1);
+    LGraphObj := TJSObject(LInp['FWfcGraph']);
+    Check((LGraphObj <> nil) and (String(LGraphObj['job_id']) = 'job-b') and
+          (String(LGraphObj['selected_pass_id']) = 'graph1.voice.bass') and
+          (Pos('12 bars', String(LBadge['textContent'])) > 0) and
+          (Pos('80 BPM', String(LBadge['textContent'])) = 0),
+      'W1 stale settled Job A graph response does NOT overwrite Job B FWfcGraph or badge DOM');
 
-    { W3: Draft persists on HTTP 422 / 500 and restores when queued worker later fails! }
+    { W3 settled HTTP 500 failure preserves unsent draft in sessionStorage & renders error status }
     LFetchMode := 2;
     LInp['FJobId'] := 'job-a';
     LInp['FData'] := LDataA;
@@ -2614,13 +2639,14 @@ var
     LInp.SaveWfcDraft;
     LRespStatus := 500;
     LRespBody := 'server unavailable';
-    LInp.ApplyWfcDirections;
+    await(JSValue, LInp.ApplyWfcDirections);
     LStored := '';
     asm
       var s1 = LContext.sessionStorage.getItem('pythian.studio.wfcdraft.v1.job-a');
       LStored = s1 ? String(s1) : '';
     end;
-    Check(Pos('w3_keep', LStored) > 0, 'W3 HTTP 500 failure preserves unsent WFC draft in sessionStorage');
+    Check((Pos('w3_keep', LStored) > 0) and (Pos('HTTP 500', String(LStat['textContent'])) > 0),
+      'W3 settled HTTP 500 failure preserves unsent WFC draft in sessionStorage and reports status');
 
     { Simulate queued HTTP 200 followed by worker failure notification -> draft MUST restore when no newer edit exists! }
     LInp.RecordWfcSubmission('child-fail-1', 'job-a', LPlanA, 'lock lead bars 1..2 active label "w3_restore";', 5);
@@ -2653,29 +2679,221 @@ var
           (Pos('kept your newer', String(LStat['textContent'])) > 0),
       'W3 worker failure NEVER overwrites a newer draft edited after submission');
 
-    LInp.RecordWfcSubmission('child-fail-3', 'job-a', LPlanA, 'prefer lead bars 1..2 active;', 6);
-    LTa['value'] := 'prefer bass bars 1..2 active;';
+    { W3 deliberate-clear tombstone: Submit A -> HTTP 200 queued -> Save B -> Clear B -> Fail A -> Reload! }
+    LFetchMode := 2;
+    LInp['FJobId'] := 'job-a';
+    LInp['FData'] := LDataA;
+    LTa['value'] := 'lock lead bars 1..2 active label "submitted_a";';
+    LInp.SaveWfcDraft;
+    LRespStatus := 200;
+    LRespBody := '{"job_id":"child-clear-1","request_sha256":"' + LPlanA + '"}';
+    await(JSValue, LInp.ApplyWfcDirections);
+    { Operator writes B, saves B, then deliberately clears textarea to empty }
+    LTa['value'] := 'prefer bass bars 2..3 active label "draft_b";';
     LInp.SaveWfcDraft;
     LTa['value'] := '';
     LInp.SaveWfcDraft;
-    LInp.NotifyRevisionFinished('child-fail-3', False);
-    Check(String(LTa['value']) = '', 'W3 late failure respects a deliberate clear after submission');
+    LStored := '';
+    asm
+      var sTomb = LContext.sessionStorage.getItem('pythian.studio.wfcdraft.v1.job-a');
+      LStored = sTomb ? String(sTomb) : '';
+    end;
+    Check((Pos('"cleared":true', LStored) > 0) and (Pos('draft_b', LStored) = 0) and (Pos('submitted_a', LStored) = 0),
+      'W3 deliberate clear after Save B stores a cleared tombstone with monotonic revision');
+    { Late failure of child-clear-1 MUST respect the deliberate clear and NOT repopulate submitted_a! }
+    LInp.NotifyRevisionFinished('child-clear-1', False);
+    LStored := '';
+    asm
+      var sAfterFail = LContext.sessionStorage.getItem('pythian.studio.wfcdraft.v1.job-a');
+      LStored = sAfterFail ? String(sAfterFail) : '';
+    end;
+    Check((String(LTa['value']) = '') and (Pos('"cleared":true', LStored) > 0) and
+          (Pos('submitted_a', LStored) = 0) and (Pos('kept your cleared draft', String(LStat['textContent'])) > 0),
+      'W3 late failure after Submit A -> Save B -> Clear B keeps editor clear and does not repopulate A');
+    { Simulated reload via RestoreWfcDraft keeps textarea empty and preserves tombstone }
+    LTa['value'] := 'stale_before_reload';
+    LStat['textContent'] := 'reload-clean';
+    LInp.RestoreWfcDraft;
+    LStored := '';
+    asm
+      var sReload = LContext.sessionStorage.getItem('pythian.studio.wfcdraft.v1.job-a');
+      LStored = sReload ? String(sReload) : '';
+    end;
+    Check((String(LTa['value']) = '') and (Pos('"cleared":true', LStored) > 0) and
+          (String(LStat['textContent']) = 'reload-clean'),
+      'W3 reload after deliberate clear leaves editor empty without restoring A or deleting tombstone');
 
-    { W1 stale EvaluateWfcDirections / ApplyWfcDirections sequence guard across take switch }
+    { W1 settled stale EvaluateWfcDirections across take switch }
     LFetchMode := 1;
     LResolveA := nil; LResolveB := nil;
     LInp['FJobId'] := 'job-a';
     LInp['FData'] := LDataA;
     LTa['value'] := 'prefer lead bars 1..1 active;';
+    LInp['FWfcLastEval'] := nil;
     LStat['textContent'] := 'clean-status';
-    LInp.EvaluateWfcDirections;
-    { Switch take to job-b before job-a's evaluate resolves }
+    LP1 := LInp.EvaluateWfcDirections;
+    Check(LResolveA <> nil, 'W1 captured deferred EvaluateWfcDirections fetch for job-a');
+    { Switch take to job-b before job-a evaluate resolves }
     LInp['FJobId'] := 'job-b';
     LInp['FData'] := LDataB;
     LInp['FWfcEvalReqSeq'] := Integer(LInp['FWfcEvalReqSeq']) + 1;
     LInp['FWfcLastEval'] := nil;
     LStat['textContent'] := 'job-b-status';
-    Check(Integer(LInp['FWfcEvalReqSeq']) >= 2, 'W1 EvaluateWfcDirections increments FWfcEvalReqSeq guard');
+    asm
+      LResolveA({ ok: true, status: 200, json: function() { return Promise.resolve({ ok: true, directives: 1, soft_count: 1, hard_count: 0, conflicts: [] }); } });
+    end;
+    await(JSValue, LP1);
+    Check((String(LStat['textContent']) = 'job-b-status') and (LInp['FWfcLastEval'] = nil),
+      'W1 settled stale EvaluateWfcDirections after take switch does NOT overwrite job-b status or FWfcLastEval');
+
+    { W1 settled stale EvaluateWfcDirections on SAME take after operator edits/clears draft }
+    LFetchMode := 1;
+    LResolveA := nil; LResolveB := nil;
+    LInp['FJobId'] := 'job-a';
+    LInp['FData'] := LDataA;
+    LTa['value'] := 'prefer lead bars 1..1 active;';
+    LInp['FWfcLastEval'] := nil;
+    LStat['textContent'] := 'same-take-before-edit';
+    LP1 := LInp.EvaluateWfcDirections;
+    Check(LResolveA <> nil, 'W1 captured deferred same-take EvaluateWfcDirections fetch');
+    { Operator changes draft on the SAME take while dry-run is in flight }
+    LTa['value'] := 'lock bass bars 2..2 rest;';
+    LInp.SaveWfcDraft;
+    LStat['textContent'] := 'same-take-edited';
+    asm
+      LResolveA({ ok: true, status: 200, json: function() { return Promise.resolve({ ok: true, directives: 1, soft_count: 1, hard_count: 0, conflicts: [] }); } });
+    end;
+    await(JSValue, LP1);
+    Check((String(LStat['textContent']) = 'same-take-edited') and (LInp['FWfcLastEval'] = nil),
+      'W1 settled stale EvaluateWfcDirections after same-take draft change does NOT paint stale dry-run status');
+
+    { Fourth-review W1/W3: Late Apply 422 with real hard_contradictions MUST NOT overwrite newer same-take Bass lock,
+      status, or conflict box, and RelaxLastHardLockAndRecheck must NOT touch the newer Bass lock! }
+    LFetchMode := 1;
+    LResolveA := nil; LRejectA := nil;
+    LInp['FJobId'] := 'job-a';
+    LInp['FData'] := LDataA;
+    LTa['value'] := 'lock lead bars 1..2 active label "old_lead_lock";';
+    LInp.SaveWfcDraft;
+    LP1 := LInp.ApplyWfcDirections;
+    Check(LResolveA <> nil, 'W1/W3 captured deferred ApplyWfcDirections for Lead lock');
+    LTa['value'] := 'lock bass bars 3..4 rest label "newer_bass_lock";';
+    LInp.SaveWfcDraft;
+    LStat['textContent'] := 'bass-lock-draft-clean';
+    asm
+      LResolveA({
+        ok: false,
+        status: 422,
+        text: function() {
+          return Promise.resolve(JSON.stringify({
+            valid: false,
+            hard_contradictions: [{
+              pass_name: 'graph1.voice.lead',
+              reason: 'Lead range empty',
+              conflicting_rules: ['old_lead_lock'],
+              suggested_relaxation: 'Relax lead lock'
+            }]
+          }));
+        }
+      });
+    end;
+    await(JSValue, LP1);
+    Check((String(LTa['value']) = 'lock bass bars 3..4 rest label "newer_bass_lock";') and
+          (String(LStat['textContent']) = 'bass-lock-draft-clean') and
+          (String(LConflictBox['innerHTML']) = '') and
+          (LInp['FWfcLastEval'] = nil),
+      'W1/W3 late Apply 422 hard_contradictions does NOT annotate newer same-take Bass lock or conflict UI');
+    LInp.RelaxLastHardLockAndRecheck;
+    Check(Pos('lock bass bars 3..4 rest', String(LTa['value'])) = 1,
+      'W1/W3 RelaxLastHardLockAndRecheck does NOT mutate newer Bass lock after stale 422');
+
+    { Fourth-review W1/W3: Late Apply 422 after intervening deliberate clear keeps editor clear & conflict box empty }
+    LFetchMode := 1;
+    LResolveA := nil; LRejectA := nil;
+    LTa['value'] := 'lock lead bars 1..2 active label "cleared_lead_lock";';
+    LInp.SaveWfcDraft;
+    LP1 := LInp.ApplyWfcDirections;
+    LTa['value'] := '';
+    LInp.SaveWfcDraft;
+    LStat['textContent'] := 'cleared-draft-status';
+    asm
+      LResolveA({
+        ok: false,
+        status: 422,
+        text: function() {
+          return Promise.resolve('{"valid":false,"hard_contradictions":[{"pass_name":"lead","reason":"conflict"}]}');
+        }
+      });
+    end;
+    await(JSValue, LP1);
+    Check((String(LTa['value']) = '') and (String(LStat['textContent']) = 'cleared-draft-status') and
+          (String(LConflictBox['innerHTML']) = '') and (LInp['FWfcLastEval'] = nil),
+      'W1/W3 late Apply 422 after intervening clear leaves editor clear and conflict UI empty');
+
+    { Fourth-review W1/W3: Late Apply HTTP 200 tracks queued child independently while preserving newer draft & status }
+    LFetchMode := 1;
+    LResolveA := nil; LRejectA := nil;
+    LTa['value'] := 'prefer lead bars 1..2 active label "queued_lead";';
+    LInp.SaveWfcDraft;
+    LP1 := LInp.ApplyWfcDirections;
+    LTa['value'] := 'prefer bass bars 3..4 rest label "newer_bass_after_queue";';
+    LInp.SaveWfcDraft;
+    LStat['textContent'] := 'newer-bass-before-200';
+    asm
+      LResolveA({
+        ok: true,
+        status: 200,
+        text: function() {
+          return Promise.resolve(JSON.stringify({
+            job_id: 'child-late-200',
+            request_sha256: LPlanA,
+            evaluation: { start_cell: 8, end_cell: 23, soft_exceptions: [{ reason: 'old lead soft' }] }
+          }));
+        }
+      });
+    end;
+    await(JSValue, LP1);
+    LStored := '';
+    asm
+      var sKeep = LContext.sessionStorage.getItem('pythian.studio.wfcdraft.v1.job-a');
+      LStored = sKeep ? String(sKeep) : '';
+    end;
+    Check((String(LInp['FPendingJobId']) = 'child-late-200') and
+          (Pos('newer_bass_after_queue', LStored) > 0) and
+          (String(LStat['textContent']) = 'newer-bass-before-200') and
+          (LInp['FWfcLastEval'] = nil),
+      'W1/W3 late Apply 200 tracks queued child independently without clearing newer draft or overwriting status');
+
+    { Fourth-review W1/W3: Late Apply HTTP 500 and network exception both respect newer same-take draft }
+    LFetchMode := 1;
+    LResolveA := nil; LRejectA := nil;
+    LTa['value'] := 'prefer lead bars 1..1 active label "late_500";';
+    LInp.SaveWfcDraft;
+    LP1 := LInp.ApplyWfcDirections;
+    LTa['value'] := 'prefer bass bars 2..2 rest label "keep_over_500";';
+    LInp.SaveWfcDraft;
+    LStat['textContent'] := 'keep-status-500';
+    asm
+      LResolveA({ ok: false, status: 500, text: function() { return Promise.resolve('internal failure'); } });
+    end;
+    await(JSValue, LP1);
+    Check((String(LStat['textContent']) = 'keep-status-500') and (Pos('keep_over_500', String(LTa['value'])) > 0),
+      'W1/W3 late Apply 500 does NOT overwrite newer same-take draft status');
+
+    LFetchMode := 1;
+    LResolveA := nil; LRejectA := nil;
+    LTa['value'] := 'prefer lead bars 1..1 active label "late_exc";';
+    LInp.SaveWfcDraft;
+    LP1 := LInp.ApplyWfcDirections;
+    LTa['value'] := 'prefer bass bars 2..2 rest label "keep_over_exc";';
+    LInp.SaveWfcDraft;
+    LStat['textContent'] := 'keep-status-exc';
+    asm
+      LRejectA(new Error('network reset'));
+    end;
+    await(JSValue, LP1);
+    Check((String(LStat['textContent']) = 'keep-status-exc') and (Pos('keep_over_exc', String(LTa['value'])) > 0),
+      'W1/W3 late Apply exception does NOT overwrite newer same-take draft status');
 
     { G1 Layer 2 unrecorded-domain rendering honesty }
     asm
@@ -2736,6 +2954,19 @@ var
           (Pos('Bars=12', LStored) > 0) and (Pos('altCount=2', LStored) > 0),
       'G1 Layer 2 UI separates recorded collapse winner from unrecorded solver domain and shows Bars=12');
   end;
+  procedure RunAsyncChecks; async;
+  begin
+    try
+      await(JSValue, CheckInpaintAsyncAndDraftRecovery);
+      await(JSValue, CheckLearnSnapshot);
+    except
+      on E: Exception do
+      begin
+        WriteLn('Async Studio UI check failed: ', E.Message);
+        raise;
+      end;
+    end;
+  end;
 begin
   Setup;
   CheckLeadAttackDynamics;
@@ -2751,14 +2982,13 @@ begin
   CheckPhraseControls;
   CheckGrooveRows;
   CheckFilters;
-  CheckInpaintAsyncAndDraftRecovery;
   CheckMixerLoop;
   CheckGenerationReturn;
   CheckBackingLayers('learn');
   CheckBackingLayers('style');
   CheckRequiredOpening('learn-pop', 'learn-layer-');
   CheckRequiredOpening('style-gen', 'style-layer-');
-  CheckLearnSnapshot;
+  RunAsyncChecks;
 end;
 
 begin

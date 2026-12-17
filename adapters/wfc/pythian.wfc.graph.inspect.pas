@@ -155,7 +155,8 @@ function InspectWfcGraphCell(const AModel: TWfcSequenceModel;
   const ACellIndex, AStepsPerBar, ATotalCells: Integer;
   const AChosenToken: String;
   const AChosenState, APrevState, ANextState: Integer;
-  const ADirectives: array of TWfcEditDirective): TWfcCellInspection;
+  const ADirectives: array of TWfcEditDirective;
+  const AInteriorCoSolved: Boolean = False): TWfcCellInspection;
 
 function EvaluateWfcEditScript(const AModels: array of TWfcSequenceModel;
   const AModelLabels: array of String;
@@ -363,6 +364,12 @@ begin
         wddAny:    Exit(True);
       end;
     end;
+    wdkRelationAnswer:
+      { Phrase <-> Arrangement relationship bridge directive; evaluated via
+        NegotiatePhraseArrangementReplies rather than Graph-1 cell activity. }
+      Exit(True);
+    wdkRestBeforeAnswer:
+      Exit(IsWfcTokenRest(AProviderKey, AToken));
   end;
 end;
 
@@ -661,7 +668,20 @@ begin
     AEndCell := Min(ATotalCells - 1, (ADir.EndBar + 1) * LStepBar - 1);
     Exit(True);
   end;
-  { Full-song scope ONLY when no bar, cell, or section scope was specified (-1 sentinel) }
+  if (ADir.PhraseIndex >= 0) and (ADir.StartBar < 0) and (ADir.StartCell < 0) then
+  begin
+    LLastBar := (ATotalCells - 1) div LStepBar;
+    if ADir.PhraseIndex * 2 > LLastBar then
+    begin
+      AError := Format('Phrase %d (bar %d) is outside song bounds 0..%d',
+        [ADir.PhraseIndex, ADir.PhraseIndex * 2, LLastBar]);
+      Exit(False);
+    end;
+    AStartCell := ADir.PhraseIndex * 2 * LStepBar;
+    AEndCell := Min(ATotalCells - 1, (ADir.PhraseIndex * 2 + 2) * LStepBar - 1);
+    Exit(True);
+  end;
+  { Full-song scope ONLY when no bar, cell, phrase, or section scope was specified (-1 sentinel) }
   AStartCell := 0;
   AEndCell := ATotalCells - 1;
   Result := True;
@@ -795,7 +815,8 @@ function InspectWfcGraphCell(const AModel: TWfcSequenceModel;
   const ACellIndex, AStepsPerBar, ATotalCells: Integer;
   const AChosenToken: String;
   const AChosenState, APrevState, ANextState: Integer;
-  const ADirectives: array of TWfcEditDirective): TWfcCellInspection;
+  const ADirectives: array of TWfcEditDirective;
+  const AInteriorCoSolved: Boolean): TWfcCellInspection;
 var
   LStepBar, S, I, J, N, LTokIdx, LMatched: Integer;
   LWeights: array of Integer;
@@ -845,14 +866,17 @@ begin
     into the full vocabulary; surface domain_source and has_seam_contradiction honestly. }
   LHasPrev := (APrevState >= 0) and (APrevState < AModel.StateCount);
   LHasNext := (ANextState >= 0) and (ANextState < AModel.StateCount);
-  LHasSeam := LHasPrev or LHasNext or (ACellIndex = 0);
+  LHasSeam := LHasPrev or LHasNext or (ACellIndex = 0) or AInteriorCoSolved;
   LAnyLegal := False;
   Result.HasSeamContradiction := False;
   if not LHasSeam then
     Result.DomainSource := 'unavailable'
   else
   begin
-    Result.DomainSource := 'inferred_neighbor_seam';
+    if AInteriorCoSolved and (not LHasPrev) and (not LHasNext) then
+      Result.DomainSource := 'co_solved_span_vocabulary'
+    else
+      Result.DomainSource := 'inferred_neighbor_seam';
     for S := 0 to AModel.StateCount - 1 do
     begin
       LValidPrev := True;
@@ -860,7 +884,9 @@ begin
       if LHasPrev then
         LValidPrev := AModel.StatesCompatible(APrevState, S)
       else if ACellIndex = 0 then
-        LValidPrev := (AModel.StartCountAt(S) > 0) or (AModel.StateObservationCountAt(S) > 0);
+        LValidPrev := (AModel.StartCountAt(S) > 0) or (AModel.StateObservationCountAt(S) > 0)
+      else if AInteriorCoSolved then
+        LValidPrev := AModel.StateObservationCountAt(S) > 0;
       if LHasNext then
         LValidNext := AModel.StatesCompatible(S, ANextState);
       if LValidPrev and LValidNext then
@@ -896,9 +922,12 @@ begin
       Result.DomainBefore[N] := LOpt;
     end;
 
-  { Apply active directives at this cell }
+  { Apply active cell-level directives at this cell (skip Phrase<->Arrangement
+    wdkRelationAnswer directives and neutral seam_release wddAny spans). }
   for I := 0 to High(ADirectives) do
   begin
+    if ADirectives[I].Kind = wdkRelationAnswer then Continue;
+    if (ADirectives[I].Kind = wdkDensity) and (ADirectives[I].Density = wddAny) then Continue;
     if not DirectiveAppliesToCell(ADirectives[I], ACellIndex, LStepBar, ATotalCells) then Continue;
     LMatched := 0;
     for J := 0 to AModel.PublicTokenCount - 1 do
@@ -919,6 +948,8 @@ begin
         wcsForbid:
           if LMatches then LTokAllowed[J] := False
           else Inc(LMatched);
+        wcsMute:
+          Inc(LMatched);
       end;
     end;
     LActive := Default(TWfcActiveConstraintInfo);
@@ -1134,7 +1165,10 @@ begin
   end;
 
   LSoftSeen := nil;
-  { Evaluate every affected provider across ONLY its targeted disjoint spans }
+  { Evaluate every affected provider across ONLY its targeted disjoint spans.
+    Interior cells of a co-solved multi-cell span are not frozen to their old
+    pre-edit adjacent states (only outer span boundaries constrain seams),
+    matching TInstrumentalPassageStream's true WFC solver boundary semantics. }
   for LProvIdx := 0 to High(AModels) do
   begin
     if (AModels[LProvIdx] = nil) or (Length(LProvDirs[LProvIdx]) = 0) then Continue;
@@ -1150,8 +1184,12 @@ begin
       if (LProvIdx <= High(ACellStates)) then
       begin
         if LCell <= High(ACellStates[LProvIdx]) then LChSt := ACellStates[LProvIdx][LCell];
-        if (LCell > 0) and (LCell - 1 <= High(ACellStates[LProvIdx])) then LPrSt := ACellStates[LProvIdx][LCell - 1];
-        if (LCell + 1 <= High(ACellStates[LProvIdx])) then LNxSt := ACellStates[LProvIdx][LCell + 1];
+        if (LCell = Result.ResolvedSpans[LSpanIdx].StartCell) and
+           (LCell > 0) and (LCell - 1 <= High(ACellStates[LProvIdx])) then
+          LPrSt := ACellStates[LProvIdx][LCell - 1];
+        if (LCell = Result.ResolvedSpans[LSpanIdx].EndCell) and
+           (LCell + 1 <= High(ACellStates[LProvIdx])) then
+          LNxSt := ACellStates[LProvIdx][LCell + 1];
       end;
 
       LInsp := InspectWfcGraphCell(AModels[LProvIdx], LProvIdx,
@@ -1159,7 +1197,8 @@ begin
         LPassInfos[LProvIdx].Dimension, LPassInfos[LProvIdx].Origin,
         LPassInfos[LProvIdx].Dependencies,
         LCell, LStepBar, ATotalCells,
-        LChTok, LChSt, LPrSt, LNxSt, LProvDirs[LProvIdx]);
+        LChTok, LChSt, LPrSt, LNxSt, LProvDirs[LProvIdx],
+        (Result.ResolvedSpans[LSpanIdx].EndCell > Result.ResolvedSpans[LSpanIdx].StartCell));
 
       if Length(LInsp.ActiveConstraints) = 0 then Continue;
 
@@ -1322,6 +1361,13 @@ begin
         AArmedParts[LProvIdx - 2] := True
       else if (LProvIdx >= 6) and (LProvIdx <= 8) and (LProvIdx - 3 <= High(AArmedParts)) then
         AArmedParts[LProvIdx - 3] := True;
+
+      { Relationship-answer directives operate at the Phrase <-> Arrangement
+        bridge layer, wcsMute mutes soft evidence without constraining cell tokens,
+        and neutral wddAny seam-release spans only widen the co-solved window. }
+      if (LDir.Kind = wdkRelationAnswer) or (LDir.Strength = wcsMute) or
+         ((LDir.Kind = wdkDensity) and (LDir.Density = wddAny)) then
+        Continue;
 
       LScope := Default(TInstrumentalControlScope);
       LScope.TicksPerQuarter := Max(1, ATicksPerQuarter);

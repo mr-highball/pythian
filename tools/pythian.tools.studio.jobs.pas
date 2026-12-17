@@ -1305,7 +1305,7 @@ begin
     'percussion_kit|orchestration_mode|aux_percussion|style_id|style_blend|multi_graph|' +
     'auto_save_style_name|base_style_id|base_style_weight|base_style_enrichment|base_style_sound|' +
     'physical_strings|physical_quality|physical_drums|drum_rig|adaptive_timbre_enabled|adaptive_timbre_pct|' +
-    'harmonic_clash_guard|enabled_parts|levels|variant_label|tone_rigs|note_length_pct|');
+    'harmonic_clash_guard|enabled_parts|levels|variant_label|tone_rigs|note_length_pct|expression_version|');
   Need(Text(AWrite, 'format') = StudioJobWriteFormat, 'Unsupported Studio job format');
   LJobId := Text(AWrite, 'job_id');
   Need(SafeId(LJobId), 'Invalid job identifier');
@@ -1674,7 +1674,16 @@ begin
               LChanged := LChanged or (AWrite.Arrays['note_length_pct'].Integers[LIndex] < 100);
             end;
           end;
-          Need(LChanged, 'Change note length, a sound, engine, tone rig, or part toggle before rendering again');
+          if AWrite.Find('expression_version') <> nil then
+          begin
+            Need((AWrite.Find('expression_version') is TJSONNumber) and
+              (TJSONNumber(AWrite.Find('expression_version')).NumberType in [ntInteger, ntInt64]) and
+              (AWrite.Int64s['expression_version'] >= 0) and
+              (AWrite.Int64s['expression_version'] <= 1),
+              'expression_version must be 0 or 1');
+            LChanged := True;
+          end;
+          Need(LChanged, 'Change note length, a sound, engine, tone rig, expression version, or part toggle before rendering again');
         end
         else
         begin

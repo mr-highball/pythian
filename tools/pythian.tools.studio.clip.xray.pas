@@ -98,6 +98,7 @@ begin
   case AOrigin of
     mppPeriodic: Result := 'periodic';
     mppSpectral: Result := 'spectral';
+    mppMovingEstimate: Result := 'moving_estimate';
     mppSilence:  Result := 'silence';
   else
     Result := 'unknown';
@@ -722,7 +723,7 @@ begin
                 if LCellIdx < Length(LWinGrids[W].PitchOrigins) then
                   case LWinGrids[W].PitchOrigins[LCellIdx] of
                     mppPeriodic: Inc(LPeriodicCells);
-                    mppSpectral: Inc(LSpectralCells);
+                    mppSpectral, mppMovingEstimate: Inc(LSpectralCells);
                     mppSilence:  Inc(LSilenceCells);
                   else
                     Inc(LUnknownCells);

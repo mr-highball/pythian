@@ -17,10 +17,10 @@ uses pythian.audio, pythian.chord, pythian.music.pattern,
 
 const
   MusicalProposalVersion = 1;
-  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v19';
+  MusicalProposalPolicy = 'periodic-spectral-arrangement-bands-v21';
 
 type
-  TMusicalProposalPitchOrigin = (mppUnknown, mppSilence, mppPeriodic, mppSpectral);
+  TMusicalProposalPitchOrigin = (mppUnknown, mppSilence, mppPeriodic, mppSpectral, mppMovingEstimate);
   TMusicalProposalPitchOrigins = array of TMusicalProposalPitchOrigin;
   TMusicalProposalFlags = array of Boolean;
   TLowBandLevels = array of Integer;
@@ -55,6 +55,17 @@ type
   TMusicalCellOffsets = array of Int64;
   TMusicalProposalDrumCell = array[0..2] of Integer;
   TMusicalProposalDrums = array of TMusicalProposalDrumCell;
+  { Phase D4: Explicit per-step percussion evidence distinguishing missing/unknown,
+    confirmed rest, ambiguous occluded candidate, and confirmed attack. }
+  TDrumStepEvidence = (dseUnknown, dseConfirmedRest, dseAmbiguousCandidate, dseConfirmedAttack);
+  TMusicalProposalDrumEvidenceCell = array[0..2] of TDrumStepEvidence;
+  TMusicalProposalDrumEvidences = array of TMusicalProposalDrumEvidenceCell;
+  TMusicalProposalDrumConfidenceCell = array[0..2] of Byte; { 0..100 }
+  TMusicalProposalDrumConfidences = array of TMusicalProposalDrumConfidenceCell;
+  { Phase D2: Signed local transient peak offset in ms relative to cell start
+    (clamped to [-250..+250], 0 when unknown/rest). }
+  TMusicalProposalDrumOffsetCell = array[0..2] of SmallInt;
+  TMusicalProposalDrumOffsets = array of TMusicalProposalDrumOffsetCell;
   TMusicalProposalNames = array of String;
   TProposedMusicalBlock = record
     FirstCell: Integer;
@@ -154,6 +165,9 @@ type
       Known: TMusicalProposalFlags;
       PitchOrigins: TMusicalProposalPitchOrigins;
       Drums: TMusicalProposalDrums;
+      DrumEvidence: TMusicalProposalDrumEvidences;
+      DrumConfidence01: TMusicalProposalDrumConfidences;
+      DrumOffsetsMs: TMusicalProposalDrumOffsets;
       HasSound: Boolean;
       Sound: TMusicalSound;
       { Optional per-bar beat/chord alignment telemetry (not part of binary hash). }
@@ -292,7 +306,7 @@ begin
   for I := 0 to High(AGrid.Frames) do
   begin
     ReportWork(AProgress, 'musical_proposal_validate', wuItems, I, Length(AGrid.Frames));
-    Need(AGrid.PitchOrigins[I] in [mppUnknown, mppSilence, mppPeriodic, mppSpectral], 'Invalid pitch proposal origin');
+    Need(AGrid.PitchOrigins[I] in [mppUnknown, mppSilence, mppPeriodic, mppSpectral, mppMovingEstimate], 'Invalid pitch proposal origin');
     for J := 0 to 2 do
     begin
       Need((AGrid.Drums[I][J] >= 0) and (AGrid.Drums[I][J] <= 127) and
@@ -388,6 +402,9 @@ begin
   Result.ReplyLinks := Copy(AGrid.ReplyLinks);
   Result.PitchOrigins := Copy(AGrid.PitchOrigins);
   Result.Drums := Copy(AGrid.Drums);
+  Result.DrumEvidence := Copy(AGrid.DrumEvidence);
+  Result.DrumConfidence01 := Copy(AGrid.DrumConfidence01);
+  Result.DrumOffsetsMs := Copy(AGrid.DrumOffsetsMs);
   Result.BarDiagnostics := Copy(AGrid.BarDiagnostics);
   Result.LeadGestures := Copy(AGrid.LeadGestures);
   Result.LeadConnections := Copy(AGrid.LeadConnections);
@@ -1114,11 +1131,13 @@ var
   var
     LFloor, LPeak: array[0..2] of Double;
     LContrast: array[0..2] of Boolean;
-    LBand, C, LKickBodyCnt, LHatCnt: Integer;
-    LLow, LBody, LAir: Double;
-    LKickBodySamples, LKickFluxSamples: array of Double;
-    LKickBodyP25, LKickFluxP25: Double;
-    LHasKickBaseline, LCoincidentCrack, LHasKitContext: Boolean;
+    LBand, C, H, LPkHop, LPreStart, LPreEnd, LAtkStart, LAtkEnd, LTailStart, LTailEnd: Integer;
+    LKickBodyCnt, LKickTailCnt, LHatCnt, LFeatLast, LHopF, LPreCnt, LTailCnt: Integer;
+    LLow, LBody, LAir, LAtkMag, LPreMag, LTailMag: Double;
+    LKickBodySamples, LKickFluxSamples, LKickTailSamples: array of Double;
+    LCellAirTailRatio, LCellAirAtkContrast: array of Double;
+    LKickBodyP25, LKickFluxP25, LKickTailP25, LKickTailP80, LKickTailSplit: Double;
+    LHasKickBaseline, LHasBimodalKickTail, LCoincidentCrack, LHasKitContext, LHasBand2Mag: Boolean;
 
     function Velocity(const AStrength: Double): Integer;
     begin
@@ -1130,6 +1149,9 @@ var
       separated levels show a distinct population of loud attacks, use
       their strength to reject such changes and recover repeated hits
       with similar spectra. Keep the flux proposal on ambiguous bands. }
+    SetLength(LResult.DrumEvidence, LCount);
+    SetLength(LResult.DrumConfidence01, LCount);
+    SetLength(LResult.DrumOffsetsMs, LCount);
     if not LWideBand or (LCount < 16) then Exit;
     SetLength(LCellPeaksTmp, LCount);
     for LBand := 0 to 2 do
@@ -1141,11 +1163,62 @@ var
       LContrast[LBand] := (LPeak[LBand] > 1E-6) and
         (LPeak[LBand] > 2.1 * LFloor[LBand]) and (LBandCrest[LBand] >= 3.8);
     end;
+    { Phase D2/D3: Measure offset-invariant post-onset broadband (>2 kHz) decay
+      relative to each cell's actual transient peak frame (never truncated by the
+      cell midpoint). Distinguishes brief metallic closed hats from sustained
+      broadband snare/clap wire tails on coincident kick+snare hits without
+      genre rules or beat-position assumptions. }
+    SetLength(LCellAirTailRatio, LCount);
+    SetLength(LCellAirAtkContrast, LCount);
+    LFeatLast := High(AObservations.Features);
+    LHopF := Max(1, AObservations.AnalysisOptions.HopFrames);
+    LHasBand2Mag := LUseSep and (LFeatLast >= 4) and
+      (Length(AObservations.PercussiveBands) = 3) and
+      (Length(AObservations.PercussiveBands[2].Magnitude) = Length(AObservations.Features));
+    if LHasBand2Mag then
+    begin
+      for C := 0 to LCount - 1 do
+      begin
+        LPkHop := Max(0, Min(LFeatLast,
+          Integer((LCellBandPeakFrame[C][2] - (LHopF div 2)) div LHopF)));
+        LPreStart := Max(0, LPkHop - Max(2, Round(0.070 * ASampleRate / LHopF)));
+        LPreEnd := Max(0, LPkHop - Max(1, Round(0.020 * ASampleRate / LHopF)));
+        LAtkStart := Max(0, LPkHop - Max(1, Round(0.015 * ASampleRate / LHopF)));
+        LAtkEnd := Min(LFeatLast, LPkHop + Max(1, Round(0.025 * ASampleRate / LHopF)));
+        LTailStart := Min(LFeatLast, LPkHop + Max(2, Round(0.045 * ASampleRate / LHopF)));
+        LTailEnd := Min(LFeatLast, LPkHop + Max(4, Round(0.160 * ASampleRate / LHopF)));
+        LAtkMag := 0.0;
+        for H := LAtkStart to LAtkEnd do
+          if AObservations.PercussiveBands[2].Magnitude[H] > LAtkMag then
+            LAtkMag := AObservations.PercussiveBands[2].Magnitude[H];
+        LPreMag := 0.0; LPreCnt := 0;
+        for H := LPreStart to LPreEnd do
+          if H < LAtkStart then
+          begin
+            LPreMag := LPreMag + AObservations.PercussiveBands[2].Magnitude[H];
+            Inc(LPreCnt);
+          end;
+        if LPreCnt > 0 then LPreMag := LPreMag / LPreCnt;
+        LTailMag := 0.0; LTailCnt := 0;
+        if LTailEnd >= LTailStart then
+          for H := LTailStart to LTailEnd do
+          begin
+            LTailMag := LTailMag + AObservations.PercussiveBands[2].Magnitude[H];
+            Inc(LTailCnt);
+          end;
+        if LTailCnt > 0 then LTailMag := LTailMag / LTailCnt;
+        LCellAirTailRatio[C] := LTailMag / Max(1E-8, LAtkMag);
+        LCellAirAtkContrast[C] := LAtkMag / Max(1E-8, LPreMag);
+      end;
+    end;
     { Pass A: resolve kicks first (with plucked-string vs sub-105 Hz gating)
-      and gather kick-active cells' Band-1 body baseline for coincident snare/clap detection. }
+      and gather kick-active cells' Band-1 body and Band-2 post-onset decay baselines
+      for coincident snare/clap detection. }
     SetLength(LKickBodySamples, LCount);
     SetLength(LKickFluxSamples, LCount);
+    SetLength(LKickTailSamples, LCount);
     LKickBodyCnt := 0;
+    LKickTailCnt := 0;
     LHatCnt := 0;
     for C := 0 to LCount - 1 do
     begin
@@ -1169,10 +1242,19 @@ var
         LKickBodySamples[LKickBodyCnt] := LAttackLevel[C][1] / LPeak[1];
         LKickFluxSamples[LKickBodyCnt] := LCellBandPeak[C][1];
         Inc(LKickBodyCnt);
+        if LHasBand2Mag and
+           ((LAttackLevel[C][2] / LPeak[2]) >= 0.45) and
+           (LCellBandPeak[C][2] >= LBandMed[2] * 3.0) and
+           (LCellAirAtkContrast[C] >= 1.6) then
+        begin
+          LKickTailSamples[LKickTailCnt] := LCellAirTailRatio[C];
+          Inc(LKickTailCnt);
+        end;
       end;
     end;
     LHasKickBaseline := LKickBodyCnt >= 4;
-    LHasKitContext := (LKickBodyCnt * 100 >= LCount * 10) or (LHatCnt * 100 >= LCount * 10);
+    LHasKitContext := (LKickBodyCnt * 100 >= LCount * 10) or
+      ((LHatCnt * 100 >= LCount * 10) and LContrast[2]);
     LKickBodyP25 := 0.0;
     LKickFluxP25 := 0.0;
     if LHasKickBaseline then
@@ -1182,20 +1264,40 @@ var
       LKickBodyP25 := PercentileDouble(LKickBodySamples, 0.25);
       LKickFluxP25 := PercentileDouble(LKickFluxSamples, 0.25);
     end;
+    LHasBimodalKickTail := False;
+    LKickTailP25 := 0.0;
+    LKickTailP80 := 0.0;
+    LKickTailSplit := 0.0;
+    if LKickTailCnt >= 6 then
+    begin
+      SetLength(LKickTailSamples, LKickTailCnt);
+      LKickTailP25 := PercentileDouble(LKickTailSamples, 0.25);
+      LKickTailP80 := PercentileDouble(LKickTailSamples, 0.80);
+      LHasBimodalKickTail := (LKickTailP80 >= LKickTailP25 * 1.40) and
+        (LKickTailP80 >= 0.14);
+      LKickTailSplit := LKickTailP25 + 0.46 * (LKickTailP80 - LKickTailP25);
+    end;
     { Pass B: resolve snares/claps including coincident kick + broadband clap/snare
       (where a four-on-the-floor kick keeps LLow ~ 1.0 alongside a genuine mid+air crack). }
     for C := 0 to LCount - 1 do
     begin
       if not LResult.Known[C] or (LResult.PitchOrigins[C] = mppSilence) then Continue;
-      { Reject narrowband string-pick transients in strongly harmonic drumless
-        passages (no kick/hat kit context OR zero kicks with low overall
-        percussive ratio while harmonic sustain dominates percussive RMS). }
+      { Reject narrowband string-pick / strum transients in strongly harmonic
+        drumless or exposed-instrument passages:
+        1) No real kit context while harmonic sustain dominates percussive RMS;
+        2) Zero kicks with low percussive ratio while harmonic sustain dominates;
+        3) Zero hats and zero high-band drum contrast across the entire window
+           while harmonic sustain overwhelms percussive RMS without bright >2 kHz wire crack. }
       if (((not LHasKitContext) and
            (LCellHarmRms[C] > AObservations.AnalysisOptions.SilenceRms) and
            (LCellPercRms[C] < LCellHarmRms[C] * 0.85)) or
           ((LKickBodyCnt = 0) and (AObservations.PercussiveRatio < 0.26) and
            (LCellHarmRms[C] > AObservations.AnalysisOptions.SilenceRms) and
-           (LCellPercRms[C] < LCellHarmRms[C] * 0.65))) then
+           (LCellPercRms[C] < LCellHarmRms[C] * 0.65)) or
+          ((LHatCnt = 0) and (not LContrast[2]) and
+           (LCellHarmRms[C] > AObservations.AnalysisOptions.SilenceRms) and
+           (LCellPercRms[C] < LCellHarmRms[C] * 0.55) and
+           (LAttackLevel[C][2] < LAttackLevel[C][1] * 0.25))) then
       begin
         LResult.Drums[C][1] := 0;
         Continue;
@@ -1212,29 +1314,116 @@ var
            (LAttackLevel[C][2] >= LAttackLevel[C][1] * 0.04) then
           LResult.Drums[C][1] := Velocity(LBody)
         else if LBody < 0.58 then
+        begin
           LResult.Drums[C][1] := 0;
+          if LHasKitContext and (LBody >= 0.48) and
+             (LCellBandPeak[C][1] > LBandMed[1] * 1.4) and
+             (LAttackLevel[C][2] >= LAttackLevel[C][1] * 0.04) then
+          begin
+            LResult.DrumEvidence[C][1] := dseAmbiguousCandidate;
+            LResult.DrumConfidence01[C][1] := Byte(Max(25, Min(55, Round(50.0 * LBody))));
+          end;
+        end;
       end
       else if LContrast[0] and LContrast[2] then
       begin
         { Broadband crack with a mid-band body. Permit BOTH solo mid-dominant snares
-          AND coincident kick+clap/snare hits where Band-1 body & flux rise clearly
-          above bare-kick cells alongside a sharp >2 kHz wire/clap crack. }
-        LCoincidentCrack := (LResult.Drums[C][0] > 0) and
-          (LAir >= 0.58) and (LBody >= 0.58) and
-          (LAttackLevel[C][2] >= LAttackLevel[C][1] * 0.05) and
-          (LCellBandPeak[C][1] >= LCellBandMean[C][1] * 2.3) and
-          (LCellBandPeak[C][1] >= LBandMed[1] * 1.55) and
-          (LCellBandPeak[C][2] >= LCellBandMean[C][2] * 2.4) and
-          (LCellBandPeak[C][2] >= LBandMed[2] * 1.8) and
-          ((not LHasKickBaseline) or
-           ((LBody >= LKickBodyP25 * 1.18) and (LCellBandPeak[C][1] >= LKickFluxP25 * 1.28)) or
-           (LBody >= LKickBodyP25 * 1.35));
+          AND coincident kick+clap/snare hits separated either by bimodal post-onset
+          broadband decay physics (tail > split over sharp attack + mid body) or,
+          when no bimodal tail contrast exists, elevated Band-1 body & flux above
+          bare-kick cells alongside a sharp >2 kHz wire/clap crack. }
+        if LHasBimodalKickTail then
+          LCoincidentCrack := (LResult.Drums[C][0] > 0) and
+            (LAir >= 0.52) and (LBody >= 0.48) and
+            (LAttackLevel[C][2] >= LAttackLevel[C][1] * 0.05) and
+            (LCellBandPeak[C][2] >= LCellBandMean[C][2] * 2.4) and
+            (LCellBandPeak[C][2] >= LBandMed[2] * 2.5) and
+            (LCellBandPeak[C][1] >= LBandMed[1] * 1.40) and
+            (LCellAirAtkContrast[C] >= 1.6) and
+            ((LCellAirTailRatio[C] >= LKickTailSplit) or
+             ((LBody >= LKickBodyP25 * 1.48) and (LCellBandPeak[C][1] >= LCellBandMean[C][1] * 2.5)))
+        else
+          LCoincidentCrack := (LResult.Drums[C][0] > 0) and
+            (LAir >= 0.58) and (LBody >= 0.58) and
+            (LAttackLevel[C][2] >= LAttackLevel[C][1] * 0.05) and
+            (LCellBandPeak[C][1] >= LCellBandMean[C][1] * 2.3) and
+            (LCellBandPeak[C][1] >= LBandMed[1] * 1.55) and
+            (LCellBandPeak[C][2] >= LCellBandMean[C][2] * 2.4) and
+            (LCellBandPeak[C][2] >= LBandMed[2] * 1.8) and
+            ((not LHasKickBaseline) or
+             ((LBody >= LKickBodyP25 * 1.18) and (LCellBandPeak[C][1] >= LKickFluxP25 * 1.28)) or
+             (LBody >= LKickBodyP25 * 1.35));
         if ((LAir >= 0.55) and (LBody >= 0.55) and (LBody > LLow * 1.08) and
             (LCellBandPeak[C][1] >= LCellBandMean[C][1] * 2.4)) or
            LCoincidentCrack then
           LResult.Drums[C][1] := Velocity(Sqrt(LBody * LAir))
         else
+        begin
           LResult.Drums[C][1] := 0;
+          { Phase D4: Preserve borderline occluded coincident snare/clap evidence
+            as dseAmbiguousCandidate instead of prematurely converting it to silence. }
+          if LHasKitContext and (LResult.Drums[C][0] > 0) and
+             (LAir >= 0.50) and (LBody >= 0.45) and
+             (LCellBandPeak[C][2] >= LBandMed[2] * 2.0) and
+             ((LHasBimodalKickTail and (LCellAirTailRatio[C] >= LKickTailP25 * 1.25)) or
+              ((not LHasBimodalKickTail) and (LCellBandPeak[C][1] >= LBandMed[1] * 1.40))) then
+          begin
+            LResult.DrumEvidence[C][1] := dseAmbiguousCandidate;
+            LResult.DrumConfidence01[C][1] := Byte(Max(28, Min(58, Round(55.0 * Sqrt(LBody * LAir)))));
+          end;
+        end;
+      end
+      else if (not LContrast[2]) and (LResult.Drums[C][1] > 0) and
+              (LCellHarmRms[C] > AObservations.AnalysisOptions.SilenceRms) and
+              (LCellPercRms[C] < LCellHarmRms[C] * 0.65) then
+        LResult.Drums[C][1] := 0;
+    end;
+  end;
+
+  procedure FinalizeDrumEvidenceAndOffsets;
+  var
+    C, J, LOffMs: Integer;
+  begin
+    SetLength(LResult.DrumEvidence, LCount);
+    SetLength(LResult.DrumConfidence01, LCount);
+    SetLength(LResult.DrumOffsetsMs, LCount);
+    for C := 0 to LCount - 1 do
+    begin
+      for J := 0 to 2 do
+      begin
+        if not LResult.Known[C] then
+        begin
+          LResult.DrumEvidence[C][J] := dseUnknown;
+          LResult.DrumConfidence01[C][J] := 0;
+          LResult.DrumOffsetsMs[C][J] := 0;
+        end
+        else if LResult.PitchOrigins[C] = mppSilence then
+        begin
+          LResult.DrumEvidence[C][J] := dseConfirmedRest;
+          LResult.DrumConfidence01[C][J] := 100;
+          LResult.DrumOffsetsMs[C][J] := 0;
+        end
+        else if LResult.Drums[C][J] > 0 then
+        begin
+          LResult.DrumEvidence[C][J] := dseConfirmedAttack;
+          LResult.DrumConfidence01[C][J] := Byte(Min(100, Max(55,
+            Round(55.0 + 45.0 * (LResult.Drums[C][J] / 122.0)))));
+          LOffMs := Round(1000.0 * (LCellBandPeakFrame[C][J] - LCellStarts[C]) / Max(1, ASampleRate));
+          LResult.DrumOffsetsMs[C][J] := SmallInt(Max(-250, Min(250, LOffMs)));
+        end
+        else if LResult.DrumEvidence[C][J] = dseAmbiguousCandidate then
+        begin
+          if LResult.DrumConfidence01[C][J] = 0 then
+            LResult.DrumConfidence01[C][J] := 35;
+          LOffMs := Round(1000.0 * (LCellBandPeakFrame[C][J] - LCellStarts[C]) / Max(1, ASampleRate));
+          LResult.DrumOffsetsMs[C][J] := SmallInt(Max(-250, Min(250, LOffMs)));
+        end
+        else
+        begin
+          LResult.DrumEvidence[C][J] := dseConfirmedRest;
+          LResult.DrumConfidence01[C][J] := 80;
+          LResult.DrumOffsetsMs[C][J] := 0;
+        end;
       end;
     end;
   end;
@@ -2426,10 +2615,10 @@ begin
         LLead := LCellLeadMidi[LCell];
         if LHasKey and not LMoving then
           LLead := SnapMidiToScale(LLead, LKeyRoot, LKeyMode);
-        { Confirmed moving-fundamental runs (CLgfMoving) carry verified pitch
-          trajectories rather than unconfirmed spectral guesses. }
+        { Retain moving-fundamental trajectory estimates under their own distinct
+          origin rather than relabeling them as autocorrelation-verified mppPeriodic. }
         if LMoving then
-          LResult.PitchOrigins[LCell] := mppPeriodic;
+          LResult.PitchOrigins[LCell] := mppMovingEstimate;
       end;
       LFrame := nil;
       SetLength(LFrame, 3);
@@ -2969,6 +3158,7 @@ begin
     ResolvePercussionLevels;
     SetLength(LResult.BarDiagnostics, LCount div 8);
     RecoverUpperAttacks;
+    FinalizeDrumEvidenceAndOffsets;
     { Pass 4 (Experimental Vocal Split): Quantize vocal-isolated stream into
       syllable-aware, breath-segmented TVocalProposalCells when VocalMode = vmSplit. }
     LResult.VocalMode := AObservations.VocalMode;

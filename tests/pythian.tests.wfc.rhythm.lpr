@@ -1293,6 +1293,165 @@ begin
   end;
   Require((Hits > 48) and (Hits < 64),
     'Agreed snare steps lost priority or became compulsory: ' + IntToStr(Hits));
+
+  { Fifth-Review: Unidentified local snare lane + corroborated Graph 1 snare vote
+    preserves corpus-supported backbeat while still honoring SilentSteps and
+    keeping sparse/uncorroborated bars free to rest (zero forced quotas). }
+  R.HasPinnedSteps := False;
+  R.KitRestMask := 0;
+  R.BarPlan.GroovePattern := pgkCore0;
+  R.BarPlan.GroovePatternIndex := 0;
+  for S := 0 to 7 do
+  begin
+    R.Learned.DrumStepProb[1, S] := 0.04;
+    R.Learned.DrumPatterns[0].Steps[1, S] := 0;
+    R.Graph1DrumVotes[1, S] := False;
+  end;
+  R.Learned.DrumStepProb[1, 2] := 0.26;
+  R.Learned.DrumBarDensity[1] := 0.74;
+  R.Learned.DrumPatterns[0].Steps[0, 0] := 112;
+  R.Learned.DrumPatterns[0].Steps[2, 0] := 110;
+  R.Learned.DrumPatterns[0].SilentSteps := 0;
+  R.Graph1DrumVotes[1, 2] := True;
+  Hits := 0;
+  for Seed := 1 to 16 do
+  begin
+    R.Seed := Seed;
+    Sol := SolveWfcRhythmBar(R);
+    Require(Sol.Solved and (Sol.LimbCollisions = 0), 'Corroborated unresolved-snare bar solved');
+    if Sol.Snare[2] <> rstRest then Inc(Hits);
+  end;
+  Require(Hits >= 8,
+    Format('Corroborated Graph-1 snare backbeat must survive unresolved local snare lane (got %d/16)', [Hits]));
+  R.Learned.DrumPatterns[0].SilentSteps := 1 shl 2;
+  Sol := SolveWfcRhythmBar(R);
+  Require(Sol.Solved and (Sol.Snare[2] = rstRest),
+    'Confirmed SilentSteps must override Graph-1 snare vote cleanly');
+  R.Learned.DrumPatterns[0].SilentSteps := 0;
+  R.Learned.DrumStepProb[1, 2] := 0.05;
+  Sol := SolveWfcRhythmBar(R);
+  Require(Sol.Solved and (Sol.Snare[2] = rstRest),
+    'Sub-threshold corpus snare probability must not fire even with Graph-1 vote');
+
+  { Finding 8b: Unresolved local snare lane where Graph 1 corroborates TWO
+    positive-evidence non-silent backbeats (e.g. step 2 = 0.26, step 6 = 0.11,
+    corpus DrumBarDensity[1] = 0.74 < 1.35) raises the OPTIONAL ceiling from 1
+    to 2 so BOTH corroborated hits can survive while keeping s_rest legal,
+    SilentSteps authoritative, and sparse (LMaxProb[1] < 0.16) bars untouched. }
+  R.Learned.DrumStepProb[1, 2] := 0.26;
+  R.Learned.DrumStepProb[1, 6] := 0.11;
+  R.Learned.DrumBarDensity[1] := 0.74;
+  R.Learned.DrumPatterns[0].SilentSteps := 0;
+  R.Graph1DrumVotes[1, 2] := True;
+  R.Graph1DrumVotes[1, 6] := True;
+  Hits := 0;
+  for Seed := 1 to 16 do
+  begin
+    R.Seed := Seed;
+    Sol := SolveWfcRhythmBar(R);
+    Require(Sol.Solved and (Sol.LimbCollisions = 0), 'F8b: 2-hit corroborated unresolved snare solved');
+    if (Sol.Snare[2] <> rstRest) and (Sol.Snare[6] <> rstRest) then Inc(Hits);
+  end;
+  Require(Hits >= 6,
+    Format('F8b: Both corroborated backbeats (step 2 + step 6 >= 0.08) survive optional ceiling (got %d/16)', [Hits]));
+
+  R.Learned.DrumPatterns[0].SilentSteps := 1 shl 6;
+  Sol := SolveWfcRhythmBar(R);
+  Require(Sol.Solved and (Sol.Snare[6] = rstRest),
+    'F8b: Confirmed SilentSteps on step 6 overrides Graph-1 corroboration cleanly');
+
+  R.Learned.DrumPatterns[0].SilentSteps := 0;
+  for S := 0 to 7 do R.Learned.DrumStepProb[1, S] := 0.05;
+  Sol := SolveWfcRhythmBar(R);
+  Require(Sol.Solved and (Sol.SnareMainCount = 0),
+    'F8b: Sparse/drumless corpus (LMaxProb[1] < 0.16) stays cleanly drumless even with Graph-1 votes');
+end;
+
+procedure TestPhaseCUnresolvedSnareAndAdjacentContinuity;
+var
+  R: TRhythmBarRequest;
+  Sol: TRhythmBarSolution;
+  S, Seed, HitsNoPrev, HitsWithPrev: Integer;
+begin
+  { Phase C3: When a selected active bar has an unresolved local snare lane
+    (Steps[1,0..7] = 0, SilentSteps = 0, KitUnknown = False) and the corpus has
+    a recurring snare peak (e.g. step 2 = 0.26, step 6 = 0.13), normalized
+    recurring salience keeps the backbeat audible even without Graph-1 votes
+    while keeping s_rest legal, honoring SilentSteps/KitRestMask, and leaving
+    drumless corpora strictly silent. }
+  R := DefaultRhythmBarRequest;
+  R.HasLearnedGroove := True;
+  R.Learned.Valid := True;
+  R.Learned.HasLearnedGroove := True;
+  R.Learned.DrumBarDensity[1] := 0.74;
+  for S := 0 to 7 do
+    R.Learned.DrumStepProb[1, S] := 0.02;
+  R.Learned.DrumStepProb[1, 2] := 0.26;
+  R.Learned.DrumStepProb[1, 6] := 0.13;
+  R.Learned.DrumStepProb[0, 0] := 0.80;
+  SetLength(R.Learned.DrumPatterns, 1);
+  R.Learned.DrumPatterns[0] := Default(TLearnedDrumPattern);
+  R.Learned.DrumPatterns[0].KitUnknown := False;
+  R.Learned.DrumPatterns[0].Steps[0, 0] := 112;
+  R.Learned.DrumPatterns[0].Steps[2, 0] := 105;
+  R.Learned.DrumPatterns[0].Steps[2, 4] := 105;
+  R.Learned.DrumPatterns[0].SilentSteps := 0;
+  R.BarPlan.Arc := pakPulse;
+  R.BarPlan.Feel := pfkSteady;
+  R.BarPlan.DrumPhrase := dprPocketA;
+  R.BarPlan.DrumDensityPercent := 100;
+  R.BarPlan.GroovePattern := pgkCore0;
+  R.BarPlan.GroovePatternIndex := 0;
+  R.PrevBarSnareMask := 0;
+
+  HitsNoPrev := 0;
+  for Seed := 1 to 32 do
+  begin
+    R.Seed := Seed;
+    Sol := SolveWfcRhythmBar(R);
+    Require(Sol.Solved and (Sol.LimbCollisions = 0), 'Phase C3: unresolved snare solved');
+    if Sol.Snare[2] <> rstRest then Inc(HitsNoPrev);
+  end;
+  Require((HitsNoPrev >= 12) and (HitsNoPrev < 32),
+    Format('Phase C3: normalized salience keeps recurring backbeat audible while leaving rest legal (%d/32)',
+      [HitsNoPrev]));
+
+  R.PrevBarSnareMask := (1 shl 2);
+  HitsWithPrev := 0;
+  for Seed := 1 to 32 do
+  begin
+    R.Seed := Seed;
+    Sol := SolveWfcRhythmBar(R);
+    Require(Sol.Solved and (Sol.LimbCollisions = 0), 'Phase C3: adjacent-bar snare continuity solved');
+    if Sol.Snare[2] <> rstRest then Inc(HitsWithPrev);
+  end;
+  Require(HitsWithPrev >= HitsNoPrev,
+    Format('Phase C3: PrevBarSnareMask strengthens adjacent-bar backbeat continuity (%d >= %d)',
+      [HitsWithPrev, HitsNoPrev]));
+
+  { Confirmed SilentSteps must strictly override PrevBarSnareMask and corpus salience }
+  R.Learned.DrumPatterns[0].SilentSteps := (1 shl 2) or (1 shl 6);
+  for Seed := 1 to 8 do
+  begin
+    R.Seed := Seed;
+    Sol := SolveWfcRhythmBar(R);
+    Require(Sol.Solved and (Sol.Snare[2] = rstRest) and (Sol.Snare[6] = rstRest),
+      'Phase C3: SilentSteps remains strictly silent despite PrevBarSnareMask');
+  end;
+
+  { Sparse/drumless corpus must remain strictly silent even if PrevBarSnareMask is nonzero }
+  R.Learned.DrumPatterns[0].SilentSteps := 0;
+  R.Learned.DrumBarDensity[1] := 0.0;
+  for S := 0 to 7 do R.Learned.DrumStepProb[1, S] := 0.0;
+  for Seed := 1 to 8 do
+  begin
+    R.Seed := Seed;
+    Sol := SolveWfcRhythmBar(R);
+    Require(Sol.Solved and (Sol.SnareMainCount = 0) and (Sol.SnareGhostCount = 0),
+      'Phase C3: drumless corpus stays strictly zero snares');
+  end;
+  WriteLn(Format('PASS unresolved snare salience & adjacent continuity (noPrev=%d/32, withPrev=%d/32)',
+    [HitsNoPrev, HitsWithPrev]));
 end;
 
 procedure TestSparseCymbalVotes;
@@ -1847,6 +2006,7 @@ begin
   TestGraph4TwoDimensionalRhythmLattice;
   TestQuietKit;
   TestLocalSnareCounts;
+  TestPhaseCUnresolvedSnareAndAdjacentContinuity;
   TestChordAttack(14400);
   TestChordAttack(6000);
   TestHatEnvelope;

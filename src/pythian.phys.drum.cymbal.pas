@@ -24,6 +24,10 @@ type
   TCymbalModeState = record
     Omega: Double;
     BaseDamp: Double;
+    BaseAngle: Double;
+    BaseCos: Double;
+    BaseSin: Double;
+    CachedDamp: Double;
     Re, Im: Double;
     Gain: Double;
     ZoneWeight: Double; { 0 = bell/mid, 1 = edge/air shimmer }
@@ -61,7 +65,11 @@ type
     FAuxCount: Integer;
     FAuxOmega: array[0..5] of Double;
     FAuxDamp: array[0..5] of Double;
+    FAuxDecay, FAuxCos, FAuxSin: array[0..5] of Double;
     FAuxRe, FAuxIm, FAuxGain: array[0..5] of Double;
+    { Precomputed bit-exact filter & decay coefficients (mild render perf pass) }
+    FCachedDampMult: Double;
+    FPlateHpAlpha, FPlateLpAlpha, FSizLpAlpha, FSizHpAlpha, FStickClickDecay: Double;
 
     function NextWhiteNoise: Double; inline;
   public
@@ -148,6 +156,10 @@ begin
     LFrac := ToFloat64(I) / ToFloat64(Max(1, FModeCount - 1));
     FModes[I].Omega := 2.0 * Pi * LFreqHz;
     FModes[I].BaseDamp := (1.25 + 3.6 * LFrac) * (1.18 - 0.40 * ARig.CymbalSize01);
+    FModes[I].BaseAngle := FModes[I].Omega * FDt;
+    FModes[I].BaseCos := Cos(FModes[I].BaseAngle);
+    FModes[I].BaseSin := Sin(FModes[I].BaseAngle);
+    FModes[I].CachedDamp := 1.0;
     FModes[I].ZoneWeight := LFrac;
     { Bell-shaped B20 acoustic radiation contour: rich 2.5..6.8 kHz bronze body with natural condenser air rolloff }
     LModeWeight := (0.62 + 0.58 * Exp(-Sqr((LFrac - 0.30) / 0.28))) *
@@ -158,6 +170,12 @@ begin
   end;
 
   FAuxCount := 0;
+  FCachedDampMult := -1.0;
+  FPlateHpAlpha := Exp(-2.0 * Pi * 1650.0 * FDt);
+  FPlateLpAlpha := Exp(-2.0 * Pi * (7800.0 + 3000.0 * FBrightness01) * FDt);
+  FSizLpAlpha := Exp(-2.0 * Pi * (5200.0 + 2600.0 * FBrightness01) * FDt);
+  FSizHpAlpha := Exp(-2.0 * Pi * 2100.0 * FDt);
+  FStickClickDecay := Exp(-360.0 * FDt);
   Reset;
 end;
 
@@ -221,7 +239,12 @@ begin
       FAuxOmega[3] := 2.0 * Pi * 4350.0; FAuxDamp[3] := 90.0; FAuxGain[3] := 0.16;
     end;
     for I := 0 to FAuxCount - 1 do
+    begin
+      FAuxDecay[I] := Exp(-FAuxDamp[I] * FDt);
+      FAuxCos[I] := Cos(FAuxOmega[I] * FDt);
+      FAuxSin[I] := Sin(FAuxOmega[I] * FDt);
       FAuxRe[I] := FAuxRe[I] + V * FAuxGain[I] * 0.55;
+    end;
     Exit;
   end;
 
@@ -310,18 +333,32 @@ begin
   if FChokeTimerSec > 0.0 then
     LDampMult := LDampMult * 4.2;
 
+  { Refresh modal damping exponentials only when clutch/choke damping multiplier moves }
+  if Abs(LDampMult - FCachedDampMult) > 1e-12 then
+  begin
+    FCachedDampMult := LDampMult;
+    for I := 0 to FModeCount - 1 do
+      FModes[I].CachedDamp := Exp(-FModes[I].BaseDamp * LDampMult * FDt);
+  end;
+
   { Step coupled-form B20 bronze modal plate + cubic von Karman shimmer transfer }
   LSpread := FPhaseSpread * Min(1.0, 0.5 + 4.0 * FSizzleEnv);
   LLowEnergy := 0.0;
   LSum := 0.0;
   for I := 0 to FModeCount - 1 do
   begin
-    LDamp := Exp(-FModes[I].BaseDamp * LDampMult * FDt);
-    LAngle := FModes[I].Omega * FDt;
+    LDamp := FModes[I].CachedDamp;
     if LSpread > 0.0 then
-      LAngle := LAngle + LSpread * (0.6 + 0.9 * FModes[I].ZoneWeight) * NextWhiteNoise;
-    LC := Cos(LAngle);
-    LS := Sin(LAngle);
+    begin
+      LAngle := FModes[I].BaseAngle + LSpread * (0.6 + 0.9 * FModes[I].ZoneWeight) * NextWhiteNoise;
+      LC := Cos(LAngle);
+      LS := Sin(LAngle);
+    end
+    else
+    begin
+      LC := FModes[I].BaseCos;
+      LS := FModes[I].BaseSin;
+    end;
     LNewRe := LDamp * (LC * FModes[I].Re - LS * FModes[I].Im);
     LNewIm := LDamp * (LS * FModes[I].Re + LC * FModes[I].Im);
     if (I >= 6) and (LLowEnergy > 1e-4) then
@@ -343,9 +380,9 @@ begin
   LAuxSum := 0.0;
   for I := 0 to FAuxCount - 1 do
   begin
-    LDamp := Exp(-FAuxDamp[I] * FDt);
-    LC := Cos(FAuxOmega[I] * FDt);
-    LS := Sin(FAuxOmega[I] * FDt);
+    LDamp := FAuxDecay[I];
+    LC := FAuxCos[I];
+    LS := FAuxSin[I];
     LNewRe := LDamp * (LC * FAuxRe[I] - LS * FAuxIm[I]);
     LNewIm := LDamp * (LS * FAuxRe[I] + LC * FAuxIm[I]);
     FAuxRe[I] := LNewRe; FAuxIm[I] := LNewIm;
@@ -354,21 +391,21 @@ begin
 
   { Acoustic 2-pole radiation HPF (~1.65 kHz) + 9.2 kHz condenser air rolloff:
     keeps authentic 1.8..7.5 kHz B20 bronze body with zero boxy woodblock AND zero 12 kHz needle! }
-  LAlphaHp := Exp(-2.0 * Pi * 1650.0 * FDt);
+  LAlphaHp := FPlateHpAlpha;
   FHp1Out := LAlphaHp * (FHp1Out + LSum - FHp1In);
   FHp1In := LSum;
   FHp2Out := LAlphaHp * (FHp2Out + FHp1Out - FHp2In);
   FHp2In := FHp1Out;
-  LAlphaLp := Exp(-2.0 * Pi * (7800.0 + 3000.0 * FBrightness01) * FDt);
+  LAlphaLp := FPlateLpAlpha;
   FPlateLp := LAlphaLp * FPlateLp + (1.0 - LAlphaLp) * FHp2Out;
   LPlateHp := FPlateLp;
 
   { Top/bottom cymbal bronze sizzle friction band (2.1..7.8 kHz 2-pole smooth vintage bronze shimmer!) }
   LNoise := NextWhiteNoise;
-  LAlphaLp := Exp(-2.0 * Pi * (5200.0 + 2600.0 * FBrightness01) * FDt);
+  LAlphaLp := FSizLpAlpha;
   FSizLp := LAlphaLp * FSizLp + (1.0 - LAlphaLp) * LNoise;
   FSizLp2 := LAlphaLp * FSizLp2 + (1.0 - LAlphaLp) * FSizLp;
-  LAlphaHp := Exp(-2.0 * Pi * 2100.0 * FDt);
+  LAlphaHp := FSizHpAlpha;
   FSizHp1Out := LAlphaHp * (FSizHp1Out + FSizLp2 - FSizHp1In);
   FSizHp1In := FSizLp2;
   LSizBand := FSizHp1Out;
@@ -381,7 +418,7 @@ begin
   if FStickClickEnv > 1e-5 then
   begin
     LClick := FStickClickEnv * FStickAttack01 * LSizBand * 0.48;
-    FStickClickEnv := FStickClickEnv * Exp(-360.0 * FDt);
+    FStickClickEnv := FStickClickEnv * FStickClickDecay;
   end;
 
   LSizzle := 0.0;

@@ -30,14 +30,20 @@ uses
   wfc_sequence_learn,
   pythian.audio,
   pythian.chord,
+  pythian.music.controls,
+  pythian.music.articulation,
+  pythian.wave.read,
   pythian.wave.stream,
   pythian.music.directions,
+  pythian.music.relationships,
+  pythian.music.behaviors,
   pythian.music.decisions,
   pythian.wfc.source.activity,
   pythian.wfc.instrumental.policy,
   pythian.wfc.graph.inspect,
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.projects,
+  pythian.tools.studio.styles,
   pythian.tools.studio.jobs,
   pythian.tools.studio.decisions,
   pythian.tools.studio.inpaint,
@@ -154,6 +160,404 @@ begin
   end;
 end;
 
+procedure VerifyFullMultiRoleScope(const ACatalog, ABaseJobId, AEditJobId, ALabel: String;
+  const ABaseJob, AEditJob: TJSONObject;
+  const ALeadStartF, ALeadEndF, ABassStartF, ABassEndF: Int64);
+  function SameVoiceFull(const A, B: TChordVoice): Boolean;
+  var
+    K: Integer;
+  begin
+    if (A.Action <> B.Action) or (Length(A.Tones) <> Length(B.Tones)) then Exit(False);
+    for K := 0 to High(A.Tones) do
+      if (A.Tones[K].Pitch <> B.Tones[K].Pitch) or (A.Tones[K].Velocity <> B.Tones[K].Velocity) then
+        Exit(False);
+    Result := True;
+  end;
+  function SameExprFull(const A, B: TMusicalExpression): Boolean;
+  begin
+    Result := (A.VelocityPercent = B.VelocityPercent) and (A.GatePercent = B.GatePercent);
+  end;
+  function SameGateFull(const A, B: TMusicAttackGate): Boolean;
+  var
+    K: Integer;
+  begin
+    if (A.Mode <> B.Mode) or (A.SpanFrames <> B.SpanFrames) or (A.GateFrames <> B.GateFrames) or
+       (A.JoinPrevious <> B.JoinPrevious) or
+       (A.Timing.DelayFrames <> B.Timing.DelayFrames) or
+       (A.Timing.StrumStepFrames <> B.Timing.StrumStepFrames) then Exit(False);
+    for K := 0 to 2 do
+      if A.ToneHz[K] <> B.ToneHz[K] then Exit(False);
+    for K := 0 to 4 do
+      if A.PitchCents[K] <> B.PitchCents[K] then Exit(False);
+    Result := True;
+  end;
+  procedure CheckJournal(const AField, AKindLabel: String);
+  type
+    TCellRec = record
+      S, E: Int64;
+      Parts: TChordFrame;
+      Expr: TMusicalExpressions;
+      Gates: TMusicAttackGates;
+    end;
+  var
+    LBS, LES: TFileStream;
+    LBR, LER: TMusicDecisionReader;
+    LBC, LEC: TMusicDecisionChunk;
+    LBaseCells, LEditCells: array of TCellRec;
+    LPos: Int64;
+    I, P, N, LBi, LEi, LMismatches, LBCount, LIdx: Integer;
+    LAuthS, LAuthE, LSubS, LSubE, LTotalF, LTmp: Int64;
+    LBounds: array of Int64;
+    LExprA, LExprB: TMusicalExpression;
+    LGateA, LGateB: TMusicAttackGate;
+    LBaseV, LEditV: TChordVoice;
+    LAdded: Boolean;
+
+    procedure AddBound(const AF: Int64);
+    var
+      K: Integer;
+    begin
+      if (AF < 0) or (AF > LTotalF) then Exit;
+      for K := 0 to LBCount - 1 do
+        if LBounds[K] = AF then Exit;
+      if LBCount >= Length(LBounds) then
+        SetLength(LBounds, Max(64, Length(LBounds) * 2));
+      LBounds[LBCount] := AF;
+      Inc(LBCount);
+    end;
+
+    function SameVoiceTones(const A, B: TChordVoice): Boolean;
+    var
+      K: Integer;
+    begin
+      if Length(A.Tones) <> Length(B.Tones) then Exit(False);
+      for K := 0 to High(A.Tones) do
+        if (A.Tones[K].Pitch <> B.Tones[K].Pitch) or
+           (A.Tones[K].Velocity <> B.Tones[K].Velocity) then
+          Exit(False);
+      Result := True;
+    end;
+  begin
+    if (ABaseJob.Objects['results'].Find(AField) = nil) or
+       (AEditJob.Objects['results'].Find(AField) = nil) then
+    begin
+      Check(False, ALabel + ' [' + AKindLabel + '] journal receipt present');
+      Exit;
+    end;
+    LBS := OpenStudioDecisionJournal(ACatalog, ABaseJob.Objects['results'].Objects[AField]);
+    LES := OpenStudioDecisionJournal(ACatalog, AEditJob.Objects['results'].Objects[AField]);
+    LBR := TMusicDecisionReader.Create(LBS);
+    LER := TMusicDecisionReader.Create(LES);
+    try
+      LBaseCells := nil;
+      LPos := 0;
+      while LBR.TryNext(LBC) do
+        for I := 0 to High(LBC.Cells) do
+        begin
+          N := Length(LBaseCells);
+          SetLength(LBaseCells, N + 1);
+          LBaseCells[N].S := LPos;
+          LBaseCells[N].E := LPos + LBC.Cells[I].FrameCount;
+          LBaseCells[N].Parts := LBC.Cells[I].Parts;
+          LBaseCells[N].Expr := LBC.Cells[I].Expression;
+          LBaseCells[N].Gates := LBC.Cells[I].Gates;
+          Inc(LPos, LBC.Cells[I].FrameCount);
+        end;
+      LTotalF := LPos;
+      LEditCells := nil;
+      LPos := 0;
+      while LER.TryNext(LEC) do
+        for I := 0 to High(LEC.Cells) do
+        begin
+          N := Length(LEditCells);
+          SetLength(LEditCells, N + 1);
+          LEditCells[N].S := LPos;
+          LEditCells[N].E := LPos + LEC.Cells[I].FrameCount;
+          LEditCells[N].Parts := LEC.Cells[I].Parts;
+          LEditCells[N].Expr := LEC.Cells[I].Expression;
+          LEditCells[N].Gates := LEC.Cells[I].Gates;
+          Inc(LPos, LEC.Cells[I].FrameCount);
+        end;
+
+      { Build exact common subdivision across base cell edges, edited cell edges,
+        and per-part permission boundaries so overlapping cells or split continuations
+        can never hide out-of-scope mutations. }
+      LBCount := 0;
+      LBounds := nil;
+      for I := 0 to High(LBaseCells) do begin AddBound(LBaseCells[I].S); AddBound(LBaseCells[I].E); end;
+      for I := 0 to High(LEditCells) do begin AddBound(LEditCells[I].S); AddBound(LEditCells[I].E); end;
+      if ABassStartF >= 0 then AddBound(ABassStartF);
+      if ABassEndF >= 0 then AddBound(ABassEndF);
+      if ALeadStartF >= 0 then AddBound(ALeadStartF);
+      if ALeadEndF >= 0 then AddBound(ALeadEndF);
+      for I := 1 to LBCount - 1 do
+      begin
+        LTmp := LBounds[I];
+        N := I - 1;
+        while (N >= 0) and (LBounds[N] > LTmp) do
+        begin
+          LBounds[N + 1] := LBounds[N];
+          Dec(N);
+        end;
+        LBounds[N + 1] := LTmp;
+      end;
+
+      LMismatches := 0;
+      if LPos <> LTotalF then Inc(LMismatches);
+      LBi := 0;
+      LEi := 0;
+      for LIdx := 0 to LBCount - 2 do
+      begin
+        LSubS := LBounds[LIdx];
+        LSubE := LBounds[LIdx + 1];
+        if LSubE <= LSubS then Continue;
+        while (LBi < Length(LBaseCells)) and (LBaseCells[LBi].E <= LSubS) do Inc(LBi);
+        while (LEi < Length(LEditCells)) and (LEditCells[LEi].E <= LSubS) do Inc(LEi);
+        if (LBi >= Length(LBaseCells)) or (LEi >= Length(LEditCells)) or
+           (LBaseCells[LBi].S > LSubS) or (LBaseCells[LBi].E < LSubE) or
+           (LEditCells[LEi].S > LSubS) or (LEditCells[LEi].E < LSubE) then
+        begin
+          Inc(LMismatches);
+          Continue;
+        end;
+        for P := 0 to Min(5, Min(High(LBaseCells[LBi].Parts), High(LEditCells[LEi].Parts))) do
+        begin
+          LAuthS := -1; LAuthE := -1;
+          if P = 0 then begin LAuthS := ABassStartF; LAuthE := ABassEndF; end
+          else if P = 2 then begin LAuthS := ALeadStartF; LAuthE := ALeadEndF; end;
+          if (LAuthS >= 0) and (LSubS >= LAuthS) and (LSubE <= LAuthE) then
+            Continue;
+          LBaseV := LBaseCells[LBi].Parts[P];
+          LEditV := LEditCells[LEi].Parts[P];
+          if LSubS = LBaseCells[LBi].S then
+          begin
+            LAdded := (LEditCells[LEi].S = LSubS) and SameVoiceFull(LBaseV, LEditV);
+            if LAdded then
+            begin
+              LExprA := DefaultMusicalExpression; LExprB := DefaultMusicalExpression;
+              if P <= High(LBaseCells[LBi].Expr) then LExprA := LBaseCells[LBi].Expr[P];
+              if P <= High(LEditCells[LEi].Expr) then LExprB := LEditCells[LEi].Expr[P];
+              LGateA := Default(TMusicAttackGate); LGateB := Default(TMusicAttackGate);
+              if P <= High(LBaseCells[LBi].Gates) then LGateA := LBaseCells[LBi].Gates[P];
+              if P <= High(LEditCells[LEi].Gates) then LGateB := LEditCells[LEi].Gates[P];
+              if (not SameExprFull(LExprA, LExprB)) or
+                 ((LSubE = LBaseCells[LBi].E) and (LEditCells[LEi].E = LSubE) and (not SameGateFull(LGateA, LGateB))) then
+                LAdded := False;
+            end;
+            if not LAdded then
+            begin
+              if LMismatches < 5 then
+                WriteLn(Format('  [DIFF] %s [%s] part=%d frame=%d..%d',
+                  [ALabel, AKindLabel, P, LSubS, LSubE]));
+              Inc(LMismatches);
+            end;
+          end
+          else
+          begin
+            { Continuation inside an unedited base cell: ONLY a legal continuation of that
+              unedited attack/hold is allowed (never a spurious re-attack, rest, or pitch shift). }
+            if LEditCells[LEi].S = LBaseCells[LBi].S then
+              LAdded := SameVoiceFull(LBaseV, LEditV)
+            else if P <= 2 then
+            begin
+              if LBaseV.Action in [caAttack, caHold] then
+                LAdded := (LEditV.Action = caHold) and SameVoiceTones(LBaseV, LEditV)
+              else
+                LAdded := (LEditV.Action = caRest) and (Length(LEditV.Tones) = 0);
+            end
+            else
+              LAdded := (LEditV.Action = caRest) and (Length(LEditV.Tones) = 0);
+            if not LAdded then
+            begin
+              if LMismatches < 5 then
+                WriteLn(Format('  [DIFF-SUB] %s [%s] part=%d frame=%d..%d',
+                  [ALabel, AKindLabel, P, LSubS, LSubE]));
+              Inc(LMismatches);
+            end;
+          end;
+        end;
+      end;
+      Check((LMismatches = 0) and (Length(LEditCells) > 0),
+        ALabel + ' [' + AKindLabel + '] zero out-of-scope action/pitch/vel/expr/gate changes across common subdivision (diffs=' + IntToStr(LMismatches) + ')');
+    finally
+      LER.Free; LBR.Free; LES.Free; LBS.Free;
+    end;
+  end;
+  procedure CheckStemWavPreBoundary(const APart: Integer; const APartName: String; const AFirstAuthFrame: Int64);
+  var
+    LBS, LES: TStream;
+    LBR, LER: TWaveFrameReader;
+    LHashA, LHashB: String;
+    LPos, LLimit, LChunk, LDiffs: Int64;
+    LClipA, LClipB: TAudioClip;
+    LSmpA, LSmpB: TAudioSamples;
+    I: Integer;
+  begin
+    LBS := OpenStudioInstrumentalAudio(ACatalog, ABaseJobId, APart, LHashA);
+    LES := OpenStudioInstrumentalAudio(ACatalog, AEditJobId, APart, LHashB);
+    try
+      if AFirstAuthFrame < 0 then
+      begin
+        Check((LHashA <> '') and (LHashA = LHashB),
+          ALabel + ' unarmed stem ' + APartName + ' is bit-identical SHA-256');
+        Exit;
+      end;
+      LBR := TWaveFrameReader.Create(LBS);
+      LER := TWaveFrameReader.Create(LES);
+      try
+        LLimit := Min(AFirstAuthFrame, Min(LBR.FrameCount, LER.FrameCount));
+        LPos := 0;
+        LDiffs := 0;
+        while LPos < LLimit do
+        begin
+          LChunk := Min(Int64(4096), LLimit - LPos);
+          LClipA := LBR.ReadClip(LPos, LChunk);
+          LClipB := LER.ReadClip(LPos, LChunk);
+          try
+            LSmpA := LClipA.CopySamples;
+            LSmpB := LClipB.CopySamples;
+            if Length(LSmpA) <> Length(LSmpB) then
+            begin
+              Inc(LDiffs);
+              Break;
+            end;
+            for I := 0 to High(LSmpA) do
+              if Abs(LSmpA[I] - LSmpB[I]) > 1e-6 then
+              begin
+                Inc(LDiffs);
+                Break;
+              end;
+          finally
+            LClipB.Free;
+            LClipA.Free;
+          end;
+          if LDiffs > 0 then Break;
+          Inc(LPos, LChunk);
+        end;
+        Check(LDiffs = 0,
+          ALabel + ' stem ' + APartName + ' raw WAV is bit-identical before frame ' + IntToStr(AFirstAuthFrame));
+      finally
+        LER.Free; LBR.Free;
+      end;
+    finally
+      LES.Free; LBS.Free;
+    end;
+  end;
+begin
+  CheckJournal('decisions', 'logical');
+  CheckJournal('performed_decisions', 'performed');
+  CheckStemWavPreBoundary(1, 'harmony', -1);
+  CheckStemWavPreBoundary(3, 'kick', -1);
+  CheckStemWavPreBoundary(4, 'snare', -1);
+  CheckStemWavPreBoundary(5, 'hat', -1);
+  CheckStemWavPreBoundary(0, 'bass', ABassStartF);
+  CheckStemWavPreBoundary(2, 'lead', ALeadStartF);
+end;
+
+procedure TestPerformedScope(const ACatalog: String; const AOverlayCells: Integer;
+  const AWithGap, AHoldAcrossEnd, AStraddleRight: Boolean);
+var
+  LB, LO, LS: TStream;
+  LRes: TJSONObject;
+  LR: TMusicDecisionReader;
+  LC: TMusicDecisionChunk;
+  LSpans: TStudioFrameSpans;
+  LParts: TStudioInpaintPartFlags;
+  LCh, LSt, LEn, LFr: Int64;
+  K, Q, LExpPitch: Integer;
+  procedure WriteSynthJournal(const AStr: TStream; const ACount, APitch: Integer; const AIsBase: Boolean);
+  var
+    CC: TMusicDecisionChunk;
+    WW: TMusicDecisionWriter;
+    JJ, KK: Integer;
+  begin
+    CC := Default(TMusicDecisionChunk);
+    CC.Version := MusicDecisionVersion;
+    SetLength(CC.Previous, 3);
+    SetLength(CC.Cells, ACount);
+    for JJ := 0 to ACount - 1 do
+    begin
+      CC.Cells[JJ].FrameCount := 4000 div ACount;
+      SetLength(CC.Cells[JJ].Parts, 3);
+      for KK := 0 to 2 do
+      begin
+        CC.Cells[JJ].Parts[KK].Action := caAttack;
+        SetLength(CC.Cells[JJ].Parts[KK].Tones, 1);
+        CC.Cells[JJ].Parts[KK].Tones[0].Pitch := APitch + KK;
+        CC.Cells[JJ].Parts[KK].Tones[0].Velocity := 85;
+      end;
+    end;
+    if AHoldAcrossEnd and AIsBase and (ACount >= 4) then
+      CC.Cells[3].Parts[0].Action := caHold;
+    WW := TMusicDecisionWriter.Create(AStr);
+    try
+      WW.Append(CC);
+      WW.Seal;
+    finally
+      WW.Free;
+    end;
+    AStr.Position := 0;
+  end;
+begin
+  LParts := Default(TStudioInpaintPartFlags);
+  LParts[0] := True;
+  LParts[2] := True;
+  SetLength(LSpans, 2);
+  LSpans[0] := Default(TStudioFrameSpan);
+  LSpans[1] := Default(TStudioFrameSpan);
+  if AWithGap then
+  begin
+    LSpans[0].StartFrame := 0;    LSpans[0].EndFrame := 1000; LSpans[0].Parts[2] := True;
+    LSpans[1].StartFrame := 2000; LSpans[1].EndFrame := 3000; LSpans[1].Parts[0] := True;
+  end
+  else
+  begin
+    LSpans[0].StartFrame := 1000; LSpans[0].EndFrame := 2000; LSpans[0].Parts[2] := True;
+    LSpans[1].StartFrame := 2000; LSpans[1].EndFrame := IfThen(AStraddleRight, 2500, 3000); LSpans[1].Parts[0] := True;
+  end;
+  LB := TMemoryStream.Create;
+  LO := TMemoryStream.Create;
+  LRes := nil; LS := nil; LR := nil;
+  try
+    WriteSynthJournal(LB, 4, 48, True);
+    WriteSynthJournal(LO, AOverlayCells, 60, False);
+    LRes := SpliceStudioDecisionJournal(ACatalog, 'm5-wfc-base',
+      Format('-sp-%d-%d-%d-%d', [AOverlayCells, Ord(AWithGap), Ord(AHoldAcrossEnd), Ord(AStraddleRight)]),
+      LB, LO, LParts, LSpans[0].StartFrame, LSpans[1].EndFrame, False, False, LCh, LSt, LEn,
+      nil, nil, False, nil, LSpans);
+    LS := OpenStudioDecisionJournal(ACatalog, LRes);
+    LR := TMusicDecisionReader.Create(LS);
+    LFr := 0;
+    while LR.TryNext(LC) do
+      for K := 0 to High(LC.Cells) do
+      begin
+        for Q := 0 to 2 do
+        begin
+          LExpPitch := 48 + Q;
+          if (Q = 2) and (LFr >= LSpans[0].StartFrame) and (LFr < LSpans[0].EndFrame) then
+            LExpPitch := 60 + Q
+          else if (Q = 0) and (not AHoldAcrossEnd) and (not AStraddleRight) and
+                  (LFr >= LSpans[1].StartFrame) and (LFr < LSpans[1].EndFrame) then
+            LExpPitch := 60 + Q;
+          if AHoldAcrossEnd and (Q = 0) and (LFr = 3000) then
+            Check(LC.Cells[K].Parts[Q].Action = caHold,
+              'G2/C3 hold continuing past edit right boundary stays caHold (no re-attack)');
+          if AStraddleRight and (Q = 0) and (LFr = 2500) then
+            Check(LC.Cells[K].Parts[Q].Action = caHold,
+              'G2/C3 straddling cell split at right boundary stays caHold (no re-attack)');
+          Check((Length(LC.Cells[K].Parts[Q].Tones) = 1) and
+                (LC.Cells[K].Parts[Q].Tones[0].Pitch = LExpPitch),
+            Format('G2/C3 performed scope exact at frame=%d part=%d ov=%d gap=%d hold=%d strad=%d',
+              [LFr, Q, AOverlayCells, Ord(AWithGap), Ord(AHoldAcrossEnd), Ord(AStraddleRight)]));
+        end;
+        Inc(LFr, LC.Cells[K].FrameCount);
+      end;
+    Check(LFr = 4000, 'G2/C3 performed scope preserves exact total frames');
+  finally
+    LR.Free; LS.Free; LRes.Free; LO.Free; LB.Free;
+  end;
+end;
+
 procedure TestDirectionScriptCodec;
 var
   LScript, LScript2: TWfcEditScript;
@@ -197,108 +601,6 @@ begin
   Check((not LOk) and (LErr <> ''), 'Parser rejects inverted bar range');
 end;
 
-{ Deliberately make the overlay different in every voice so that accidental
-  edits cannot hide behind two identical solver choices. }
-procedure TestPerformedScope(const ACatalog: String; const AOverlayCells: Integer;
-  const AHoldAcrossEnd: Boolean = False);
-var
-  LBase, LOverlay, LStream: TStream;
-  LResult: TJSONObject;
-  LReader: TMusicDecisionReader;
-  LChunk: TMusicDecisionChunk;
-  LSpans: TStudioFrameSpans;
-  LParts: TStudioInpaintPartFlags;
-  LChanged, LStart, LEnd, LFrame: Int64;
-  I, P, LExpected: Integer;
-
-  procedure WriteNotes(const AStream: TStream; const ACount, APitch: Integer);
-  var
-    C: TMusicDecisionChunk;
-    W: TMusicDecisionWriter;
-    J, K: Integer;
-  begin
-    C := Default(TMusicDecisionChunk);
-    C.Version := MusicDecisionVersion;
-    SetLength(C.Previous, 3);
-    SetLength(C.Cells, ACount);
-    for J := 0 to ACount - 1 do
-    begin
-      C.Cells[J].FrameCount := 4000 div ACount;
-      SetLength(C.Cells[J].Parts, 3);
-      for K := 0 to 2 do
-      begin
-        C.Cells[J].Parts[K].Action := caAttack;
-        SetLength(C.Cells[J].Parts[K].Tones, 1);
-        C.Cells[J].Parts[K].Tones[0].Pitch := APitch + K;
-        C.Cells[J].Parts[K].Tones[0].Velocity := 85;
-      end;
-    end;
-    if AHoldAcrossEnd and (AStream = LBase) then
-      C.Cells[3].Parts[0].Action := caHold;
-    W := TMusicDecisionWriter.Create(AStream);
-    try
-      W.Append(C);
-      W.Seal;
-    finally
-      W.Free;
-    end;
-    AStream.Position := 0;
-  end;
-
-begin
-  LParts := Default(TStudioInpaintPartFlags);
-  LParts[0] := True;
-  LParts[2] := True;
-  SetLength(LSpans, 2);
-  LSpans[0].StartFrame := 2000;
-  LSpans[0].EndFrame := 3000;
-  LSpans[0].Parts[0] := True;
-  LSpans[1].StartFrame := 1000;
-  LSpans[1].EndFrame := 2000;
-  LSpans[1].Parts[2] := True;
-  LBase := TMemoryStream.Create;
-  LOverlay := TMemoryStream.Create;
-  LResult := nil;
-  LStream := nil;
-  LReader := nil;
-  try
-    WriteNotes(LBase, 4, 48);
-    WriteNotes(LOverlay, AOverlayCells, 60);
-    LResult := SpliceStudioDecisionJournal(ACatalog, 'm5-wfc-base',
-      '-scope' + IntToStr(AOverlayCells) + '-' + IntToStr(Ord(AHoldAcrossEnd)),
-      LBase, LOverlay, LParts, 1000, 3000, False, False, LChanged, LStart, LEnd,
-      nil, nil, False, nil, LSpans);
-    LStream := OpenStudioDecisionJournal(ACatalog, LResult);
-    LReader := TMusicDecisionReader.Create(LStream);
-    LFrame := 0;
-    while LReader.TryNext(LChunk) do
-      for I := 0 to High(LChunk.Cells) do
-      begin
-        for P := 0 to 2 do
-        begin
-          LExpected := 48 + P;
-          if ((P = 2) and (LFrame >= 1000) and (LFrame < 2000)) or
-             ((P = 0) and (not AHoldAcrossEnd) and (LFrame >= 2000) and (LFrame < 3000)) then
-            LExpected := 60 + P;
-          if AHoldAcrossEnd and (P = 0) and (LFrame = 3000) then
-            Check(LChunk.Cells[I].Parts[P].Action = caHold,
-              'G2 a sustained note continuing beyond an edit stays a hold');
-          Check((Length(LChunk.Cells[I].Parts[P].Tones) = 1) and
-            (LChunk.Cells[I].Parts[P].Tones[0].Pitch = LExpected),
-            Format('G2 performed scope at frame %d, part %d, overlay cells %d', [LFrame, P, AOverlayCells]));
-        end;
-        Inc(LFrame, LChunk.Cells[I].FrameCount);
-      end;
-    Check(LFrame = 4000, 'G2 performed scope preserves the full clock');
-  finally
-    LReader.Free;
-    LStream.Free;
-    LResult.Free;
-    LOverlay.Free;
-    LBase.Free;
-  end;
-end;
-
 procedure TestG1G2G3EndToEnd(const ARoot: String);
 var
   LCatalog, LLibDir, LWavPath: String;
@@ -326,6 +628,10 @@ var
   LTestS, LTestE: Integer;
   LTestHarm, LTestRhy: Boolean;
   LBaseLeadTok: String;
+  LL0, LL1, LB0, LB1: Int64;
+  LMultiSpans: TJSONArray;
+  LFirstSecId: String;
+  LFirstSecS, LFirstSecE: Integer;
 begin
   WriteLn('=== Test 2 (G1/G2/G3): WFC Graph Inspection, Soft/Hard Edits, Contradictions & Recovery ===');
   LCatalog := IncludeTrailingPathDelimiter(ARoot) + 'catalog';
@@ -751,17 +1057,6 @@ begin
         LRuleReq.Free;
       end;
 
-      LRuleReq := TJSONObject.Create(['wfc_script', 'prefer lead bars 1..2 section sec-2-contrast_b active weight 6;']);
-      try
-        Check(not DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr) and
-          (Pos('conflicts', LDecodeErr) > 0), 'G2 refuses mismatched section and bars');
-        LRuleReq.Strings['wfc_script'] := 'prefer lead section sec-2-contrast_b bars 8..19 active weight 6;';
-        Check(DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr),
-          'G2 accepts previously resolved section bounds');
-      finally
-        LRuleReq.Free;
-      end;
-
       LRuleReq := TJSONObject.Create(['wfc_script', 'prefer lead section sec-4-onebar active weight 6;']);
       try
         Check(DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr) and
@@ -1029,10 +1324,12 @@ begin
     LDisjJob := ReadStudioJob(LCatalog, 'm5-wfc-adjacent-roles');
     try
       Check(LDisjJob.Strings['status'] = 'completed', 'G2/C3 adjacent multi-role edit completes cleanly');
-      TestPerformedScope(LCatalog, 4);
-      TestPerformedScope(LCatalog, 8);
-      TestPerformedScope(LCatalog, 4, True);
-      TestPerformedScope(LCatalog, 8, True);
+      TestPerformedScope(LCatalog, 4, False, False, False);
+      TestPerformedScope(LCatalog, 8, False, False, False);
+      TestPerformedScope(LCatalog, 4, False, True, False);
+      TestPerformedScope(LCatalog, 8, False, True, False);
+      TestPerformedScope(LCatalog, 8, True, True, False);
+      TestPerformedScope(LCatalog, 8, False, False, True);
       LBaseDecStream := OpenStudioDecisionJournal(LCatalog, LBaseJob.Objects['results'].Objects['decisions']);
       LDisjDecStream := OpenStudioDecisionJournal(LCatalog, LDisjJob.Objects['results'].Objects['decisions']);
       try
@@ -1080,8 +1377,174 @@ begin
       finally
         LDisjDecStream.Free; LBaseDecStream.Free;
       end;
+      { Full logical + performed + raw pre-boundary WAV verification on adjacent case }
+      LMultiSpans := LDisjJob.Objects['request'].Objects['note_edit'].Arrays['resolved_spans'];
+      VerifyFullMultiRoleScope(LCatalog, 'm5-wfc-base', 'm5-wfc-adjacent-roles',
+        'G2/C3 adjacent (Lead 1..2 + Bass 3..4)', LBaseJob, LDisjJob,
+        LMultiSpans.Objects[0].Int64s['start_frame'], LMultiSpans.Objects[0].Int64s['end_frame'],
+        LMultiSpans.Objects[1].Int64s['start_frame'], LMultiSpans.Objects[1].Int64s['end_frame']);
     finally
       LDisjJob.Free;
+    end;
+
+    { Real mixed-role worker runs: Overlapping, Reversed-Order, and Gapped spans! }
+    for LRuleN := 0 to 2 do
+    begin
+      case LRuleN of
+        0: LBigScript := 'prefer lead bars 1..3 active weight 6 label "ov_lead"; prefer bass bars 2..4 rest weight 6 label "ov_bass";';
+        1: LBigScript := 'prefer bass bars 3..4 rest weight 6 label "rev_bass"; prefer lead bars 1..2 active weight 6 label "rev_lead";';
+        2: LBigScript := 'prefer lead bars 1..1 active weight 6 label "gap_lead"; prefer bass bars 4..4 rest weight 6 label "gap_bass";';
+      end;
+      LRuleReq := TJSONObject.Create([
+        'job_id', 'm5-wfc-multi-' + IntToStr(LRuleN),
+        'wfc_script', LBigScript,
+        'seed', 7793 + LRuleN,
+        'origin', 'pascal']);
+      LRuleEval := nil; LRuleBuilt := nil; LDisjJob := nil;
+      try
+        LRuleBuilt := BuildStudioWfcEditJobRequest(LCatalog, 'm5-wfc-base', LRuleReq, LRuleEval);
+        Check((LRuleBuilt <> nil) and (LRuleEval <> nil) and LRuleEval.Get('valid', False),
+          'G2/C3 multi-role case ' + IntToStr(LRuleN) + ' builds cleanly');
+        LEnq := EnqueueStudioJob(LCatalog, LRuleBuilt);
+        LEnq.Free;
+      finally
+        LRuleBuilt.Free; LRuleEval.Free; LRuleReq.Free;
+      end;
+      RunStudioWorker(LCatalog, 'm5-wfc-multi-' + IntToStr(LRuleN), LLibDir);
+      LDisjJob := ReadStudioJob(LCatalog, 'm5-wfc-multi-' + IntToStr(LRuleN));
+      try
+        Check(LDisjJob.Strings['status'] = 'completed',
+          'G2/C3 multi-role case ' + IntToStr(LRuleN) + ' completes cleanly');
+        LMultiSpans := LDisjJob.Objects['request'].Objects['note_edit'].Arrays['resolved_spans'];
+        LL0 := -1; LL1 := -1; LB0 := -1; LB1 := -1;
+        for I := 0 to LMultiSpans.Count - 1 do
+        begin
+          if LMultiSpans.Objects[I].Arrays['armed_parts'].Booleans[2] then
+          begin
+            if (LL0 < 0) or (LMultiSpans.Objects[I].Int64s['start_frame'] < LL0) then
+              LL0 := LMultiSpans.Objects[I].Int64s['start_frame'];
+            if LMultiSpans.Objects[I].Int64s['end_frame'] > LL1 then
+              LL1 := LMultiSpans.Objects[I].Int64s['end_frame'];
+          end;
+          if LMultiSpans.Objects[I].Arrays['armed_parts'].Booleans[0] then
+          begin
+            if (LB0 < 0) or (LMultiSpans.Objects[I].Int64s['start_frame'] < LB0) then
+              LB0 := LMultiSpans.Objects[I].Int64s['start_frame'];
+            if LMultiSpans.Objects[I].Int64s['end_frame'] > LB1 then
+              LB1 := LMultiSpans.Objects[I].Int64s['end_frame'];
+          end;
+        end;
+        VerifyFullMultiRoleScope(LCatalog, 'm5-wfc-base', 'm5-wfc-multi-' + IntToStr(LRuleN),
+          'G2/C3 multi-role case ' + IntToStr(LRuleN), LBaseJob, LDisjJob, LL0, LL1, LB0, LB1);
+      finally
+        LDisjJob.Free;
+      end;
+    end;
+
+    { G2 Conflicting Location Selectors: reject bars + section mismatch on preview,
+      queue, forward/reversed text, and JSON while preserving matching round-trip bounds! }
+    LTestSecs := TJSONArray.Create([
+      TJSONObject.Create(['section_id', 'sec-2-contrast_b', 'kind', 'contrast_b',
+        'start_bar', 8, 'end_bar', 19])]);
+    try
+      LRuleReq := TJSONObject.Create(['wfc_script', 'prefer lead bars 1..2 section sec-2-contrast_b active weight 6;']);
+      try
+        Check((not DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr)) and
+              (Pos('conflicting', LowerCase(LDecodeErr)) > 0),
+          'G2 rejects conflicting bars + section in forward text: ' + LDecodeErr);
+      finally LRuleReq.Free; end;
+
+      LRuleReq := TJSONObject.Create(['wfc_script', 'prefer lead section sec-2-contrast_b bars 1..2 active weight 6;']);
+      try
+        Check((not DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr)) and
+              (Pos('conflicting', LowerCase(LDecodeErr)) > 0),
+          'G2 rejects conflicting section + bars in reversed text: ' + LDecodeErr);
+      finally LRuleReq.Free; end;
+
+      LRuleReq := TJSONObject.Create(['wfc_script', 'prefer lead bars 1..2 bars 3..4 active weight 6;']);
+      try
+        Check((not DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr)) and
+              (Pos('duplicate', LowerCase(LDecodeErr)) > 0),
+          'G2 rejects duplicate bars selector in text: ' + LDecodeErr);
+      finally LRuleReq.Free; end;
+
+      LRuleReq := TJSONObject.Create([
+        'wfc_directives', TJSONArray.Create([
+          TJSONObject.Create(['strength', 'prefer', 'role', 'lead', 'kind', 'density',
+            'density', 'active', 'section_id', 'sec-2-contrast_b', 'start_bar', 1, 'end_bar', 2])])]);
+      try
+        Check((not DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr)) and
+              (Pos('conflicting', LowerCase(LDecodeErr)) > 0),
+          'G2 rejects contradictory JSON section_id + bars: ' + LDecodeErr);
+      finally LRuleReq.Free; end;
+
+      LRuleReq := TJSONObject.Create([
+        'wfc_directives', TJSONArray.Create([
+          TJSONObject.Create(['strength', 'prefer', 'role', 'lead', 'kind', 'density',
+            'density', 'active', 'section_id', 'sec-2-contrast_b', 'start_bar', 8, 'end_bar', 19])])]);
+      try
+        Check(DecodeWfcEditScriptJSON(LRuleReq, LTestSecs, LDecodedN, LDecodeErr) and
+              (Length(LDecodedN.Directives) = 1) and
+              (LDecodedN.Directives[0].StartBar = 8) and (LDecodedN.Directives[0].EndBar = 19),
+          'G2 preserves round-trip decoding of matching resolved section_id + bar bounds');
+      finally LRuleReq.Free; end;
+    finally
+      LTestSecs.Free;
+    end;
+
+    { Also test real preview + queue rejection on m5-wfc-base's actual composition_sections }
+    if (LBaseJob.Objects['results'].Find('composition_sections') <> nil) and
+       (LBaseJob.Objects['results'].Arrays['composition_sections'].Count > 0) then
+    begin
+      LFirstSecId := LBaseJob.Objects['results'].Arrays['composition_sections'].Objects[0].Strings['section_id'];
+      LFirstSecS := LBaseJob.Objects['results'].Arrays['composition_sections'].Objects[0].Integers['start_bar'];
+      LFirstSecE := LBaseJob.Objects['results'].Arrays['composition_sections'].Objects[0].Integers['end_bar'];
+      LRuleReq := TJSONObject.Create([
+        'job_id', 'm5-wfc-bad-conflict',
+        'wfc_script', Format('prefer lead bars %d..%d section %s active weight 6;',
+          [LFirstSecE + 1, LFirstSecE + 2, LFirstSecId]),
+        'seed', 7799, 'origin', 'pascal']);
+      LRejected := False;
+      try
+        LRuleEval := EvaluateStudioWfcEdit(LCatalog, 'm5-wfc-base', LRuleReq);
+        try
+          LRejected := not LRuleEval.Get('valid', True);
+        finally
+          LRuleEval.Free;
+        end;
+      except
+        on EAudio do LRejected := True;
+      end;
+      Check(LRejected, 'G2 live preview rejects conflicting bars + real section "' + LFirstSecId + '"');
+      LRejected := False;
+      LRuleEval := nil; LRuleBuilt := nil;
+      try
+        LRuleBuilt := BuildStudioWfcEditJobRequest(LCatalog, 'm5-wfc-base', LRuleReq, LRuleEval);
+        LRuleBuilt.Free; LRuleEval.Free;
+      except
+        on EAudio do LRejected := True;
+      end;
+      Check(LRejected, 'G2 live queue rejects conflicting bars + real section "' + LFirstSecId + '"');
+      LRuleReq.Free;
+
+      { Round-trip matching section + exact bounds on live preview succeeds }
+      LRuleReq := TJSONObject.Create([
+        'wfc_directives', TJSONArray.Create([
+          TJSONObject.Create(['strength', 'prefer', 'role', 'lead', 'kind', 'density',
+            'density', 'active', 'section_id', LFirstSecId,
+            'start_bar', LFirstSecS, 'end_bar', LFirstSecE])]),
+        'seed', 7799, 'origin', 'pascal']);
+      try
+        LRuleEval := EvaluateStudioWfcEdit(LCatalog, 'm5-wfc-base', LRuleReq);
+        try
+          Check(LRuleEval.Get('valid', False),
+            'G2 live preview accepts matching round-trip section + exact bounds');
+        finally
+          LRuleEval.Free;
+        end;
+      finally
+        LRuleReq.Free;
+      end;
     end;
 
     { G3 Alias-Safety Probe: unrelated inherited policy survives CompileWfcEditScriptToPolicies even when aliased }
@@ -1115,6 +1578,88 @@ begin
           (Length(LTestPolIn[0].Scopes) = 1) and (LTestPolIn[0].Scopes[0].Origin = 'inherited_bass_lock') and
           (LBaseLeadTok <> ''),
       'G3 aliased CompileWfcEditScriptToPolicies also preserves unrelated inherited hard lock');
+    { Finding 2 End-to-End Keep Discovery -> Child Style Save -> Immutable Parent Check -> Reopen }
+    LRuleReq := TJSONObject.Create([
+      'format', 'pythian.studio.style.write.v1',
+      'job_id', 'm5-wfc-base',
+      'name', 'Kept Discovery Parent Base']);
+    try
+      LRuleEval := SaveStudioStyle(LCatalog, LRuleReq);
+      LRuleEval.Free;
+    finally
+      LRuleReq.Free;
+    end;
+
+    { Finding 4c: Claimed kept_discovery whose relation_id does not exist in parent job MUST be rejected }
+    LRuleReq := TJSONObject.Create([
+      'format', 'pythian.studio.style.write.v1',
+      'job_id', 'm5-wfc-base',
+      'name', 'Kept Discovery Bogus Rejected',
+      'keep_relationships', TJSONArray.Create([
+        TJSONObject.Create([
+          'kind', 'answer_return',
+          'relation_id', 'ca:test_src@48000:0..96000:s4->12x4',
+          'role', 'lead',
+          'phrase_index', -1,
+          'weight', 6,
+          'locked', True,
+          'source_span', 'test_src [0..96000) @48000Hz',
+          'label', 'bogus_discovery_rejected'])])]);
+    try
+      LRejected := False;
+      try
+        LRuleEval := SaveStudioStyle(LCatalog, LRuleReq);
+        LRuleEval.Free;
+      except
+        on EAudio do LRejected := True;
+      end;
+      Check(LRejected, 'F4c Keep Discovery rejects nonexistent relation_id claimed as kept_discovery');
+    finally
+      LRuleReq.Free;
+    end;
+
+    { Explicit authored_guidance saves cleanly as single canonical kept_relationships (no duplicate kept_behavior_bundle) }
+    LRuleReq := TJSONObject.Create([
+      'format', 'pythian.studio.style.write.v1',
+      'job_id', 'm5-wfc-base',
+      'name', 'Kept Discovery Child v1',
+      'keep_relationships', TJSONArray.Create([
+        TJSONObject.Create([
+          'kind', 'answer_return',
+          'relation_id', 'ca:test_src@48000:0..96000:s4->12x4',
+          'origin', 'authored_guidance',
+          'role', 'lead',
+          'phrase_index', -1,
+          'weight', 6,
+          'locked', True,
+          'source_span', 'test_src [0..96000) @48000Hz',
+          'label', 'kept_call_answer_child'])])]);
+    try
+      LRuleEval := SaveStudioStyle(LCatalog, LRuleReq);
+      try
+        Check((LRuleEval.Find('kept_relationships') <> nil) and
+              (LRuleEval.Arrays['kept_relationships'].Count = 1) and
+              (LRuleEval.Arrays['kept_relationships'].Objects[0].Get('origin', '') = 'authored_guidance') and
+              (LRuleEval.Arrays['kept_relationships'].Objects[0].Get('source_job_id', '') = 'm5-wfc-base') and
+              (LRuleEval.Arrays['kept_relationships'].Objects[0].Get('locked', False)),
+          'F4 Keep Discovery persists canonical kept_relationships with explicit origin & source_job_id');
+        Check(LRuleEval.Find('kept_behavior_bundle') = nil,
+          'F4 Keep Discovery does not emit duplicate auto-generated kept_behavior_bundle');
+      finally
+        LRuleEval.Free;
+      end;
+      { Attempting to overwrite the same style name with a kept discovery MUST be rejected }
+      LRejected := False;
+      try
+        LRuleEval := SaveStudioStyle(LCatalog, LRuleReq);
+        LRuleEval.Free;
+      except
+        on EAudio do LRejected := True;
+      end;
+      Check(LRejected, 'F2 Keep Discovery rejects overwriting an existing style name (parents stay immutable)');
+    finally
+      LRuleReq.Free;
+    end;
   finally
     LGraphChild.Free;
     LGraphL3.Free;
@@ -1130,19 +1675,213 @@ begin
   end;
 end;
 
+procedure TestFinding1And2ScopedRelationshipDirectives;
+var
+  LMockRes, LPhr0, LPhr1, LPhr3, LRepObj, LExObj, LLinkObj: TJSONObject;
+  LPhrArr: TJSONArray;
+  LScript, LScript2: TWfcEditScript;
+  LRep: TResolvedRelationshipSpansReport;
+  LErr, LRelP3, LFormatted: String;
+  LEmptyModels: array of TWfcSequenceModel;
+  LEmptyLabels: array of String;
+  LEmptyStates: TWfcCellStateMatrix;
+  LRelDirs: TRelationshipDirectives;
+begin
+  WriteLn('=== Test 3 (Findings 1 & 2): Strict Scoped Relationship Spans, RelationId, Mute & Cell Decoupling ===');
+  LEmptyModels := nil; LEmptyLabels := nil; LEmptyStates := nil;
+
+  { Construct deterministic phrase_graph fixture:
+    - Phrase 0 (bars 0..1, cells 0..15): unlinked (link_choice = 'local')
+    - Phrase 2 (bars 4..5, cells 32..47): linked answer at step 0 (tests step-0 boundary -> cell 31 in bar 3)
+    - Phrase 3 (bars 6..7, cells 48..63): linked answer at step 12 (pre-answer rest = cell 59 in bar 7!) }
+  LRelP3 := MakeSourceRelationId(mrkCallAnswer, 'src_fixture', 48000, 100000, 340000, 4, 12, 4);
+  LMockRes := TJSONObject.Create;
+  try
+    LMockRes.Add('decisions', TJSONObject.Create(['cells', Int64(64)]));
+    LPhrArr := TJSONArray.Create;
+    LPhr0 := TJSONObject.Create(['phrase', 0, 'start_bar', 0, 'end_bar', 1,
+      'reply', TJSONObject.Create(['link_choice', 'local'])]);
+    LPhrArr.Add(LPhr0);
+
+    LPhr1 := TJSONObject.Create(['phrase', 2, 'start_bar', 4, 'end_bar', 5]);
+    LLinkObj := TJSONObject.Create(['first_step', 0, 'second_step', 0, 'steps', 4, 'similarity_1000', 800]);
+    LExObj := TJSONObject.Create(['source_id', 'src_fixture', 'sample_rate', 48000,
+      'first_frame', Int64(10000), 'end_frame', Int64(90000), 'reply_link', LLinkObj]);
+    LRepObj := TJSONObject.Create(['link_choice', 'linked', 'example', LExObj]);
+    LPhr1.Add('reply', LRepObj);
+    LPhrArr.Add(LPhr1);
+
+    LPhr3 := TJSONObject.Create(['phrase', 3, 'start_bar', 6, 'end_bar', 7]);
+    LLinkObj := TJSONObject.Create(['first_step', 4, 'second_step', 12, 'steps', 4, 'similarity_1000', 910]);
+    LExObj := TJSONObject.Create(['source_id', 'src_fixture', 'sample_rate', 48000,
+      'first_frame', Int64(100000), 'end_frame', Int64(340000), 'reply_link', LLinkObj]);
+    LRepObj := TJSONObject.Create(['link_choice', 'linked', 'example', LExObj]);
+    LPhr3.Add('reply', LRepObj);
+    LPhrArr.Add(LPhr3);
+    LMockRes.Add('phrase_graph', TJSONObject.Create(['phrases', LPhrArr]));
+
+    { Adverse 1a: require on unlinked bars 0..1 MUST hard-block (never silently drop!) }
+    Check(ParseWfcDirectionScript('require harmony bars 0..1 rest_before_answer label "req_unlinked";', LScript, LErr),
+      'F1a parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 1) and (Length(LScript.Directives) = 0),
+      'F1a: require harmony bars 0..1 rest_before_answer hard-blocks when phrase 0 is unlinked');
+
+    { Adverse 1b: prefer bars 6..6 MUST NOT leak to bar 7 (cell 59 lies outside cells 48..55!) }
+    Check(ParseWfcDirectionScript('prefer harmony bars 6..6 rest_before_answer label "pref_bar6_only";', LScript, LErr),
+      'F1b parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 0) and (Length(LRep.SkippedDirectives) = 1) and (Length(LScript.Directives) = 0),
+      'F1b: prefer harmony bars 6..6 rest_before_answer skips cleanly instead of mutating bar 7 cell 59');
+
+    { Adverse 1c: wrong RelationId on phrase 3 MUST NOT mutate phrase 3! }
+    Check(ParseWfcDirectionScript('prefer harmony phrase 3 relation "wrong_id" rest_before_answer label "pref_wrong_rel";', LScript, LErr),
+      'F1c-pref parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.SkippedDirectives) = 1) and (Length(LScript.Directives) = 0),
+      'F1c: prefer with wrong RelationId skips cleanly without mutating Harmony cell 59');
+
+    Check(ParseWfcDirectionScript('require harmony phrase 3 relation "wrong_id" rest_before_answer label "req_wrong_rel";', LScript, LErr),
+      'F1c-req parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 1) and (Length(LScript.Directives) = 0),
+      'F1c: require with wrong RelationId hard-blocks explicitly');
+
+    { Adverse 1d: explicit cells 0..3 (StartCell >= 0) MUST NOT skip conditional matching! }
+    Check(ParseWfcDirectionScript('prefer harmony cells 0..3 rest_before_answer label "pref_cells_0_3";', LScript, LErr),
+      'F1d parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.SkippedDirectives) = 1) and (Length(LScript.Directives) = 0),
+      'F1d: explicit cells 0..3 with no linked answer skips cleanly (never edits unconditionally)');
+
+    { Positive exact match: phrase 3 + exact RelationId + authorized bars 6..7 -> cell 59..59 }
+    Check(ParseWfcDirectionScript('prefer harmony phrase 3 relation "' + LRelP3 + '" rest_before_answer steps 1 label "ok_p3";', LScript, LErr),
+      'F1-ok parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 0) and (Length(LScript.Directives) = 1) and
+          (LScript.Directives[0].StartCell = 59) and (LScript.Directives[0].EndCell = 59),
+      'F1-ok: exact phrase 3 + exact RelationId narrows strictly to cell 59..59');
+
+    { Positive step-0 boundary: phrase 2 answer at step 0 derives cell 31 (bar 3), intersects bars 3..4! }
+    Check(ParseWfcDirectionScript('prefer harmony bars 3..4 phrase 2 rest_before_answer steps 1 label "ok_step0";', LScript, LErr),
+      'F1-step0 parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 0) and (Length(LScript.Directives) = 1) and
+          (LScript.Directives[0].StartCell = 31) and (LScript.Directives[0].EndCell = 31),
+      'F1-step0: linked answer at step 0 resolves preceding cell 31 inside caller bars 3..4');
+
+    { Finding 2: explicit mute strength + shared typed translator }
+    Check(ParseWfcDirectionScript(
+      'mute lead phrase 3 relation "' + LRelP3 + '" answer label "mute_bridge_p3";', LScript, LErr),
+      'F2 mute directive parses cleanly: ' + LErr);
+    Check((Length(LScript.Directives) = 1) and (LScript.Directives[0].Strength = wcsMute) and
+          (LScript.Directives[0].Kind = wdkRelationAnswer),
+      'F2 mute directive decodes with Strength=wcsMute and Kind=wdkRelationAnswer');
+    LFormatted := FormatWfcDirectionScript(LScript);
+    Check(ParseWfcDirectionScript(LFormatted, LScript2, LErr) and
+          (Length(LScript2.Directives) = 1) and (LScript2.Directives[0].Strength = wcsMute),
+      'F2 mute directive formats and round-trips cleanly');
+    LRelDirs := TranslateScriptToRelationshipDirectives(LScript);
+    Check((Length(LRelDirs) = 1) and (LRelDirs[0].Kind = rdkAnswerReturn) and
+          (LRelDirs[0].Strength = wcsMute) and (LRelDirs[0].RelationId = LRelP3) and
+          (LRelDirs[0].PhraseIndex = 3),
+      'F2 shared TranslateScriptToRelationshipDirectives preserves exact mute strength and RelationId');
+
+    { Sixth Review Finding 1: Strict answer occurrence, role, cell-bound & missing-target checks }
+    Check(ParseWfcDirectionScript('mute lead cells 48..48 phrase 3 answer label "mute_cell48_only";', LScript, LErr),
+      'R6-F1a parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 0) and (Length(LRep.SkippedDirectives) = 1) and (Length(LScript.Directives) = 0),
+      'R6-F1a: mute lead cells 48..48 phrase 3 answer skips cleanly (answer cells 60..63 lie outside 48..48)');
+
+    Check(ParseWfcDirectionScript('mute bass bars 6..7 phrase 3 answer label "mute_bass_wrong_role";', LScript, LErr),
+      'R6-F1b parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 0) and (Length(LRep.SkippedDirectives) = 1) and (Length(LScript.Directives) = 0),
+      'R6-F1b: mute bass phrase 3 answer skips cleanly without arming Lead');
+
+    Check(ParseWfcDirectionScript('require bass bars 6..7 phrase 3 answer label "req_bass_wrong_role";', LScript, LErr),
+      'R6-F1b2 parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 1) and (Length(LScript.Directives) = 0),
+      'R6-F1b2: require bass phrase 3 answer hard-blocks mismatched role');
+
+    Check(ParseWfcDirectionScript('require lead cells 48..48 phrase 99 relation "missing" answer label "req_missing_p99";', LScript, LErr),
+      'R6-F1c parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 1) and (Length(LScript.Directives) = 0),
+      'R6-F1c: require lead cells 48..48 phrase 99 relation "missing" answer hard-blocks explicitly');
+
+    Check(ParseWfcDirectionScript('mute lead phrase 3 answer label "mute_p3_exact";', LScript, LErr),
+      'R6-F1d parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 0) and (Length(LScript.Directives) = 1) and
+          (LScript.Directives[0].StartCell = 60) and (LScript.Directives[0].EndCell = 63) and
+          (LScript.Directives[0].PhraseIndex = 3) and (LScript.Directives[0].RelationId = LRelP3),
+      'R6-F1d: mute lead phrase 3 answer narrows strictly to exact answer cells 60..63 and exact RelationId');
+    LRelDirs := TranslateScriptToRelationshipDirectives(LScript);
+    Check((Length(LRelDirs) = 1) and LRelDirs[0].HasCellBounds and
+          (LRelDirs[0].StartCell = 60) and (LRelDirs[0].EndCell = 63),
+      'R6-F1e: TranslateScriptToRelationshipDirectives preserves exact cell bounds without bar promotion');
+
+    { Phase B6: Pre-queue joint-domain conflict detection (Seventh Review #5) }
+    Check(ParseWfcDirectionScript(
+      'require lead phrase 3 answer label "req_ans_p3"; require lead cells 60..62 rest label "req_rest_60_62";',
+      LScript, LErr), 'B6 conflict script parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check((Length(LRep.HardFailures) = 1) and
+          (LRep.HardFailures[0].CellIndex = 60) and
+          (LRep.HardFailures[0].BarIndex = 7) and
+          (LRep.HardFailures[0].ProviderKey = 'voice:lead') and
+          (Pos('phrase 3', LowerCase(LRep.HardFailures[0].Reason)) > 0) and
+          (Pos('60..62', LRep.HardFailures[0].Reason) > 0) and
+          (Length(LRep.HardFailures[0].ConflictingRules) = 2),
+      'B6a: require lead phrase 3 answer + require lead cells 60..62 rest fails pre-queue with exact phrase, role, cells & rules');
+
+    { B6 negative controls: different role (bass), disjoint cells (48..55), or soft prefer rest MUST pass }
+    Check(ParseWfcDirectionScript(
+      'require lead phrase 3 answer label "req_ans_p3"; require bass cells 60..62 rest label "req_bass_rest";',
+      LScript, LErr), 'B6 diff-role script parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check(Length(LRep.HardFailures) = 0,
+      'B6b: require lead answer + require bass rest on same cells has zero lead joint-domain conflict');
+
+    Check(ParseWfcDirectionScript(
+      'require lead phrase 3 answer label "req_ans_p3"; require lead cells 48..55 rest label "req_lead_disjoint";',
+      LScript, LErr), 'B6 disjoint-cells script parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check(Length(LRep.HardFailures) = 0,
+      'B6c: require lead answer (60..63) + require lead rest on disjoint cells (48..55) has zero conflict');
+
+    Check(ParseWfcDirectionScript(
+      'require lead phrase 3 answer label "req_ans_p3"; prefer lead cells 60..62 rest label "pref_rest_60_62";',
+      LScript, LErr), 'B6 soft-rest script parsed: ' + LErr);
+    LRep := ResolveRelationshipDirectiveSpansChecked(LMockRes, LScript, 8, 64, LEmptyModels, LEmptyLabels, LEmptyStates);
+    Check(Length(LRep.HardFailures) = 0,
+      'B6d: require lead answer + soft prefer lead rest has zero hard conflict');
+  finally
+    LMockRes.Free;
+  end;
+end;
+
 var
   LRoot: String;
 begin
   if ParamCount >= 1 then
     LRoot := ParamStr(1)
   else
-    LRoot := IncludeTrailingPathDelimiter(GetTempDir) + 'pythian_m5_wfcedit_' + IntToStr(Random(999999));
+  begin
+    Randomize;
+    LRoot := IncludeTrailingPathDelimiter(GetTempDir) + 'pythian_m5_wfcedit_' +
+      IntToStr(GetProcessID) + '_' + IntToStr(Random(999999));
+  end;
   ForceDirectories(LRoot);
 
   TestG1DomainHonesty;
   TestDirectionScriptCodec;
+  TestFinding1And2ScopedRelationshipDirectives;
   TestG1G2G3EndToEnd(LRoot);
 
   WriteLn(Format('=== MILESTONE 5 WFC-EDIT SUMMARY: %d passed, %d failed ===', [GPassed, GFailed]));
-  if GFailed > 0 then Halt(1);
+  if GFailed > 0 then ExitCode := 1;
 end.

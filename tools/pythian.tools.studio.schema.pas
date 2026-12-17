@@ -39,7 +39,7 @@ begin
       'retry_of|sound_design|percussion_kit|orchestration_mode|aux_percussion|' +
       'physical_strings|physical_quality|physical_drums|drum_rig|adaptive_timbre_enabled|adaptive_timbre_pct|' +
       'harmonic_clash_guard|enabled_parts|levels|variant_label|tone_rigs|';
-    if AKind = 'instrumental_reperform' then Result := Result + 'note_length_pct|';
+    if AKind = 'instrumental_reperform' then Result := Result + 'note_length_pct|expression_version|';
   end;
 end;
 

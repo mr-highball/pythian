@@ -12,6 +12,12 @@ interface
 
 uses pythian.instrument.recipe, pythian.instrument, pythian.text;
 
+const
+  { Versioned switchable electronic instrument expression overlays:
+    0 = exact historical v0 recipes (preserved for deterministic replay & A/B);
+    1 = Phase E expressive electronic bass, pads & lead articulation/shaping. }
+  DefaultInstrumentExpressionVersion = 1;
+
 type
   { Live orchestration and journal replay must keep the same instruments
     alive until every pending release has drained. The caller owns the
@@ -19,13 +25,15 @@ type
   TCatalogVoiceBank = class
   private
     FSampleRate: Integer;
+    FExpressionVersion: Integer;
     FVoices: array of record
       Id: String;
       Clean: Boolean;
       Voice: TRecipeInstrument;
     end;
   public
-    constructor Create(const ASampleRate: Integer);
+    constructor Create(const ASampleRate: Integer;
+      const AExpressionVersion: Integer = DefaultInstrumentExpressionVersion);
     destructor Destroy; override;
     function Resolve(const AId, ADefaultId: String; AOriginal: TInstrument;
       const ARole, AOriginalBus, ACleanOffset: Integer; out ABus: Integer): TInstrument;
@@ -34,6 +42,7 @@ type
 { Detached authored starting points, not learned instrument identifications.
   Callers may edit, append or replace recipes; no global registry owns them.
   Realization validates the requested rate and complete declared key range. }
+function BuiltInInstrumentRecipesForVersion(const AVersion: Integer): TInstrumentRecipes;
 function BuiltInInstrumentRecipes: TInstrumentRecipes;
 function BuiltInInstrumentRecipesByCategory(const ACategory: TInstrumentCategory): TInstrumentRecipes;
 function FindInstrumentRecipe(const ARecipes: TInstrumentRecipes;
@@ -45,10 +54,12 @@ uses pythian.audio, pythian.oscillator, pythian.synth, pythian.svf,
   pythian.biquad, pythian.automation, pythian.additive,
   pythian.instrument.catalog.acoustic, pythian.instrument.catalog.world;
 
-constructor TCatalogVoiceBank.Create(const ASampleRate: Integer);
+constructor TCatalogVoiceBank.Create(const ASampleRate: Integer;
+  const AExpressionVersion: Integer);
 begin
   inherited Create;
   FSampleRate := ASampleRate;
+  FExpressionVersion := AExpressionVersion;
 end;
 
 destructor TCatalogVoiceBank.Destroy;
@@ -72,7 +83,7 @@ begin
   while (I < Length(FVoices)) and (FVoices[I].Id <> AId) do Inc(I);
   if I = Length(FVoices) then
   begin
-    LRecipe := FindInstrumentRecipe(BuiltInInstrumentRecipes, AId);
+    LRecipe := FindInstrumentRecipe(BuiltInInstrumentRecipesForVersion(FExpressionVersion), AId);
     SetLength(FVoices, I + 1);
     FVoices[I].Voice := TRecipeInstrument.Create(LRecipe, FSampleRate);
     FVoices[I].Id := AId;
@@ -109,7 +120,166 @@ begin
   APartials[AIndex].PhaseCycles := APhase;
 end;
 
-function BuiltInInstrumentRecipes: TInstrumentRecipes;
+procedure ApplyExpressiveSynthRecipesV1(var ARecipes: TInstrumentRecipes);
+var
+  I: Integer;
+begin
+  { Phase E1 (versioned & switchable): refine electronic bass, pads, and leads
+    for cleaner rhythmic note separation, responsive velocity-to-timbre motion,
+    and reduced cross-chord/lead smearing while keeping v0 recipes intact. }
+  for I := 0 to High(ARecipes) do
+  begin
+    if ARecipes[I].Id = 'analog-bass' then
+    begin
+      if Length(ARecipes[I].Zones) >= 1 then
+      begin
+        with ARecipes[I].Zones[0] do
+        begin
+          Voice.Gain := 0.34;
+          Voice.CutoffHz := 1180;
+          Voice.BiquadQ := 3.05;
+          Voice.LadderDrive := 1.72;
+          Voice.VelocityCutoffAmount := 0.64;
+          Voice.KeyTrackAmount := 0.38;
+          Voice.Envelope.AttackSeconds := 0.004;
+          Voice.Envelope.DecaySeconds := 0.22;
+          Voice.Envelope.SustainLevel := 0.64;
+          Voice.Envelope.ReleaseSeconds := 0.072;
+          if (Length(Controls) >= 1) and (Controls[0].Target = ictCutoffHz) and
+             (Length(Controls[0].Curve.Points) >= 3) then
+          begin
+            Controls[0].Curve.Points[0].Value := 2850;
+            Controls[0].Curve.Points[1].Seconds := 0.14;
+            Controls[0].Curve.Points[1].Value := 880;
+            Controls[0].Curve.Points[2].Seconds := 0.70;
+            Controls[0].Curve.Points[2].Value := 600;
+          end;
+        end;
+        { Add phase-aligned warm sub-sine anchor companion zone (-sin matches
+          rising wsSaw fundamental -(2/pi)*sin so sub reinforces cleanly) }
+        SetLength(ARecipes[I].Zones, 2);
+        ARecipes[I].Zones[1] := DefaultInstrumentZoneRecipe;
+        with ARecipes[I].Zones[1] do
+        begin
+          Source.Kind := iskAdditive;
+          SetLength(Source.Partials, 1);
+          SetPartial(Source.Partials, 0, 1.0, 1.0, 0.5);
+          Voice.Gain := 0.06;
+          Voice.FilterModel := vfmOnePole;
+          Voice.CutoffHz := 260;
+          Voice.VelocityCutoffAmount := 0.25;
+          Voice.KeyTrackAmount := 0.15;
+          Voice.Envelope.AttackSeconds := 0.004;
+          Voice.Envelope.DecaySeconds := 0.22;
+          Voice.Envelope.SustainLevel := 0.72;
+          Voice.Envelope.ReleaseSeconds := 0.064;
+        end;
+      end;
+    end
+    else if ARecipes[I].Id = 'moving-pad' then
+    begin
+      if Length(ARecipes[I].Zones) >= 2 then
+      begin
+        with ARecipes[I].Zones[0] do
+        begin
+          Voice.FilterModel := vfmSvf;
+          Voice.SvfKind := svfLowPass;
+          Voice.CutoffHz := 2650;
+          Voice.BiquadQ := 0.95;
+          Voice.VelocityCutoffAmount := 0.54;
+          Voice.KeyTrackAmount := 0.42;
+          Voice.Envelope.AttackSeconds := 0.11;
+          Voice.Envelope.ReleaseSeconds := 0.38;
+          SetLength(Controls, 1);
+          Controls[0].Target := ictCutoffHz;
+          Controls[0].Curve := DefaultInstrumentCurve;
+          Controls[0].Curve.Kind := ickLfo;
+          Controls[0].Curve.LfoHz := 0.28;
+          Controls[0].Curve.Scale := 480;
+          Controls[0].Curve.Offset := 2650;
+        end;
+        with ARecipes[I].Zones[1] do
+        begin
+          Voice.FilterModel := vfmSvf;
+          Voice.SvfKind := svfLowPass;
+          Voice.CutoffHz := 2400;
+          Voice.BiquadQ := 0.85;
+          Voice.VelocityCutoffAmount := 0.48;
+          Voice.KeyTrackAmount := 0.40;
+          Voice.Envelope.AttackSeconds := 0.13;
+          Voice.Envelope.ReleaseSeconds := 0.42;
+        end;
+      end;
+    end
+    else if ARecipes[I].Id = 'unison-pad' then
+    begin
+      if Length(ARecipes[I].Zones) >= 1 then
+      begin
+        with ARecipes[I].Zones[0] do
+        begin
+          Voice.VelocityCutoffAmount := 0.56;
+          Voice.Envelope.ReleaseSeconds := 0.36;
+        end;
+      end;
+    end
+    else if ARecipes[I].Id = 'glass-pad' then
+    begin
+      if Length(ARecipes[I].Zones) >= 2 then
+      begin
+        with ARecipes[I].Zones[0] do
+        begin
+          Voice.CutoffHz := 3800;
+          Voice.VelocityCutoffAmount := 0.58;
+          Voice.KeyTrackAmount := 0.46;
+          Voice.Envelope.AttackSeconds := 0.115;
+          Voice.Envelope.DecaySeconds := 0.40;
+          Voice.Envelope.SustainLevel := 0.72;
+          Voice.Envelope.ReleaseSeconds := 0.42;
+          SetLength(Controls, 1);
+          Controls[0].Target := ictPitchCents;
+          Controls[0].Curve := DefaultInstrumentCurve;
+          Controls[0].Curve.Kind := ickLfo;
+          Controls[0].Curve.LfoHz := 0.45;
+          Controls[0].Curve.Scale := 5.5;
+          Controls[0].Curve.Offset := 0.0;
+        end;
+        with ARecipes[I].Zones[1] do
+        begin
+          Source.Modal.DecaySeconds := 1.65;
+          Voice.Gain := 0.12;
+          Voice.VelocityCutoffAmount := 0.62;
+          Voice.KeyTrackAmount := 0.42;
+          Voice.Envelope.AttackSeconds := 0.085;
+          Voice.Envelope.DecaySeconds := 0.45;
+          Voice.Envelope.SustainLevel := 0.28;
+          Voice.Envelope.ReleaseSeconds := 0.36;
+        end;
+      end;
+    end
+    else if ARecipes[I].Id = 'soft-lead' then
+    begin
+      if Length(ARecipes[I].Zones) >= 1 then
+      begin
+        with ARecipes[I].Zones[0] do
+        begin
+          Voice.Gain := 0.32;
+          Voice.FilterModel := vfmSvf;
+          Voice.SvfKind := svfLowPass;
+          Voice.CutoffHz := 3200;
+          Voice.BiquadQ := 1.08;
+          Voice.VelocityCutoffAmount := 0.58;
+          Voice.KeyTrackAmount := 0.48;
+          Voice.Envelope.AttackSeconds := 0.028;
+          Voice.Envelope.DecaySeconds := 0.32;
+          Voice.Envelope.SustainLevel := 0.84;
+          Voice.Envelope.ReleaseSeconds := 0.24;
+        end;
+      end;
+    end;
+  end;
+end;
+
+function BuiltInInstrumentRecipesForVersion(const AVersion: Integer): TInstrumentRecipes;
 var I: Integer;
 begin
   Result := nil;
@@ -1066,6 +1236,13 @@ begin
     world/indigenous, Japanese, Americas/cultural, vocal/choir, and synth catalog }
   AppendAcousticCatalogRecipes(Result);
   AppendWorldCatalogRecipes(Result);
+  if AVersion >= 1 then
+    ApplyExpressiveSynthRecipesV1(Result);
+end;
+
+function BuiltInInstrumentRecipes: TInstrumentRecipes;
+begin
+  Result := BuiltInInstrumentRecipesForVersion(DefaultInstrumentExpressionVersion);
 end;
 
 function BuiltInInstrumentRecipesByCategory(const ACategory: TInstrumentCategory): TInstrumentRecipes;

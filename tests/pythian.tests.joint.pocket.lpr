@@ -22,7 +22,11 @@ uses
   pythian.wfc.style.learner,
   pythian.wfc.production,
   pythian.wfc.phrase,
-  pythian.tools.studio.style.json;
+  pythian.wfc.pocket.bridge,
+  pythian.music.relationships,
+  pythian.music.behaviors,
+  pythian.tools.studio.style.json,
+  pythian.tools.studio.groove.trace;
 
 const
   CSourceA = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -660,6 +664,421 @@ begin
     'TwoBarPockets ChordMoved/LeadContrast shifts SolvePhrasePlan melodic answer choice');
 end;
 
+procedure TestObservedKitCoreBlocksUnknownBreakdownOnActiveBars;
+var
+  LMixed, LMixedNoTrans, LDrumless: TLearnedProductionCorpus;
+  LProfDrums, LProfSilent: TAcousticProfile;
+  LPlan: TProductionPlan;
+  LPinBar0: TProductionBarPins;
+  LSeed, X, LActiveBars, LUnknownOnActive, LSparseUnknownHits, LDrumlessUnknownHits: Integer;
+  LPinActiveUnpinned, LPinUnknownLeak, LPinBar0Honored: Integer;
+  LPhrOpts: TPhraseGraphOptions;
+  LPhr: TPhrasePlan;
+  LMotifs: TLearnedMotifBank;
+  LBreathOpeningHits, LNonBreathOpeningHits: Integer;
+begin
+  WriteLn('Test 6: Observed-kit grooves block KitUnknown breakdown bars on active drum_phrase bars + active theme occupancy');
+  LProfDrums := MakeAcousticProfile(True);
+  LProfSilent := MakeAcousticProfile(False);
+
+  { Mixed corpus: pat0 = observed-kit active groove (weight 0.30, HitCount=8),
+    pat1 = drumless ambient breakdown bar (KitUnknown=True, HitCount=0, heavier weight 0.70!) }
+  LMixed := DefaultLearnedProductionCorpus;
+  LMixed.Valid := True;
+  LMixed.HasLearnedGroove := True;
+  LMixed.SourceBarCount := 24;
+  LMixed.ArcWeights[Ord(pakPulse)] := 0.50;
+  LMixed.ArcWeights[Ord(pakLift)] := 0.30;
+  LMixed.ArcWeights[Ord(pakDrop)] := 0.20;
+  LMixed.TexWeights[0] := 0.60;
+  LMixed.TexWeights[1] := 0.40;
+  SetLength(LMixed.DrumPatterns, 2);
+  LMixed.DrumPatterns[0] := Default(TLearnedDrumPattern);
+  LMixed.DrumPatterns[0].KitUnknown := False;
+  LMixed.DrumPatterns[0].Weight := 0.30;
+  LMixed.DrumPatterns[0].HitCount := 8;
+  LMixed.DrumPatterns[0].Steps[0, 0] := 110;
+  LMixed.DrumPatterns[0].Steps[0, 4] := 108;
+  LMixed.DrumPatterns[0].Steps[1, 2] := 105;
+  LMixed.DrumPatterns[0].Steps[1, 6] := 105;
+  LMixed.DrumPatterns[0].Steps[2, 0] := 80;
+  LMixed.DrumPatterns[0].Steps[2, 2] := 80;
+  LMixed.DrumPatterns[0].Steps[2, 4] := 80;
+  LMixed.DrumPatterns[0].Steps[2, 6] := 80;
+  LMixed.DrumPatterns[0].HasBassPocket := True;
+  LMixed.DrumPatterns[0].BassSteps[0] := 100;
+  LMixed.DrumPatterns[0].BassSteps[3] := 95;
+  LMixed.DrumPatterns[0].BassSteps[4] := 100;
+
+  LMixed.DrumPatterns[1] := Default(TLearnedDrumPattern);
+  LMixed.DrumPatterns[1].KitUnknown := True;
+  LMixed.DrumPatterns[1].Weight := 0.70; { heavier than active groove to stress-test WFC! }
+  LMixed.DrumPatterns[1].HitCount := 0;
+  LMixed.DrumPatterns[1].HasBassPocket := True;
+  LMixed.DrumPatterns[1].BassSteps[0] := 90;
+  for X := 1 to 7 do LMixed.DrumPatterns[1].BassSteps[X] := 128;
+
+  LMixed.HasGrooveTrans := True;
+  LMixed.GrooveTrans[0, 0] := 0.60;
+  LMixed.GrooveTrans[0, 1] := 0.40;
+  LMixed.GrooveTrans[1, 1] := 0.80;
+  LMixed.GrooveTrans[1, 0] := 0.20;
+
+  LActiveBars := 0;
+  LUnknownOnActive := 0;
+  LSparseUnknownHits := 0;
+  for LSeed := 2026 to 2041 do
+  begin
+    LPlan := SolveWfcProductionPlan(8, LProfDrums, Cardinal(LSeed), nil, LMixed);
+    Check(LPlan.Solved, Format('mixed corpus seed=%d solved', [LSeed]));
+    for X := 0 to LPlan.BarCount - 1 do
+    begin
+      if LPlan.Bars[X].DrumPhrase in [dprPocketA, dprPocketB, dprDrive] then
+      begin
+        Inc(LActiveBars);
+        if (LPlan.Bars[X].GroovePatternIndex >= 0) and
+           (LPlan.Bars[X].GroovePatternIndex <= High(LMixed.DrumPatterns)) and
+           LMixed.DrumPatterns[LPlan.Bars[X].GroovePatternIndex].KitUnknown then
+          Inc(LUnknownOnActive);
+      end
+      else if (LPlan.Bars[X].DrumPhrase = dprSparse) and (LPlan.Bars[X].GroovePatternIndex = 1) then
+        Inc(LSparseUnknownHits);
+    end;
+  end;
+  WriteLn(Format('  [Mixed observed+unknown kit] activeBars=%d unknownOnActive=%d sparseUnknownHits=%d',
+    [LActiveBars, LUnknownOnActive, LSparseUnknownHits]));
+  Check(LActiveBars > 0, 'mixed corpus produced active drum_phrase bars');
+  Check(LUnknownOnActive = 0,
+    'KitUnknown breakdown pattern never hijacks active drum_pocket/drum_drive bars when observed-kit grooves exist');
+
+  { Fourth-review P3/G2 single-pin isolation: pinning ONLY bar 0 to drum_pocket_a + gp_core_1
+    MUST honor bar 0 locally while leaking 0 KitUnknown hits onto unpinned active bars across
+    BOTH transition-weighted AND non-transition solves (seeds 2026..2041)! }
+  SetLength(LPinBar0, 1);
+  LPinBar0[0] := Default(TProductionBarPin);
+  LPinBar0[0].BarIndex := 0;
+  LPinBar0[0].DrumPhraseToken := 'drum_pocket_a';
+  LPinBar0[0].GroovePatternToken := 'gp_core_1';
+
+  LPinActiveUnpinned := 0;
+  LPinUnknownLeak := 0;
+  LPinBar0Honored := 0;
+  for LSeed := 2026 to 2041 do
+  begin
+    LPlan := SolveWfcProductionPlan(8, LProfDrums, Cardinal(LSeed), LPinBar0, LMixed);
+    Check(LPlan.Solved, Format('single-pin weighted seed=%d solved', [LSeed]));
+    if (LPlan.Bars[0].DrumPhrase = dprPocketA) and (LPlan.Bars[0].GroovePattern = pgkCore1) then
+      Inc(LPinBar0Honored);
+    for X := 1 to LPlan.BarCount - 1 do
+      if LPlan.Bars[X].DrumPhrase in [dprPocketA, dprPocketB, dprDrive] then
+      begin
+        Inc(LPinActiveUnpinned);
+        if (LPlan.Bars[X].GroovePatternIndex >= 0) and
+           (LPlan.Bars[X].GroovePatternIndex <= High(LMixed.DrumPatterns)) and
+           LMixed.DrumPatterns[LPlan.Bars[X].GroovePatternIndex].KitUnknown then
+          Inc(LPinUnknownLeak);
+      end;
+  end;
+  WriteLn(Format('  [Single-pin weighted bar0] bar0Honored=%d/16 unpinnedActive=%d leak=%d',
+    [LPinBar0Honored, LPinActiveUnpinned, LPinUnknownLeak]));
+  Check(LPinBar0Honored = 16, 'single-pin weighted: bar 0 honors explicit drum_pocket_a + gp_core_1 across all 16 seeds');
+  Check((LPinActiveUnpinned > 0) and (LPinUnknownLeak = 0),
+    'single-pin weighted: 0 unpinned active bars take KitUnknown pattern gp_core_1');
+
+  LMixedNoTrans := CopyLearnedProductionCorpus(LMixed);
+  LMixedNoTrans.HasGrooveTrans := False;
+  LPinActiveUnpinned := 0;
+  LPinUnknownLeak := 0;
+  LPinBar0Honored := 0;
+  for LSeed := 2026 to 2041 do
+  begin
+    LPlan := SolveWfcProductionPlan(8, LProfDrums, Cardinal(LSeed), LPinBar0, LMixedNoTrans);
+    Check(LPlan.Solved, Format('single-pin normal seed=%d solved', [LSeed]));
+    if (LPlan.Bars[0].DrumPhrase = dprPocketA) and (LPlan.Bars[0].GroovePattern = pgkCore1) then
+      Inc(LPinBar0Honored);
+    for X := 1 to LPlan.BarCount - 1 do
+      if LPlan.Bars[X].DrumPhrase in [dprPocketA, dprPocketB, dprDrive] then
+      begin
+        Inc(LPinActiveUnpinned);
+        if (LPlan.Bars[X].GroovePatternIndex >= 0) and
+           (LPlan.Bars[X].GroovePatternIndex <= High(LMixedNoTrans.DrumPatterns)) and
+           LMixedNoTrans.DrumPatterns[LPlan.Bars[X].GroovePatternIndex].KitUnknown then
+          Inc(LPinUnknownLeak);
+      end;
+  end;
+  WriteLn(Format('  [Single-pin normal bar0] bar0Honored=%d/16 unpinnedActive=%d leak=%d',
+    [LPinBar0Honored, LPinActiveUnpinned, LPinUnknownLeak]));
+  Check(LPinBar0Honored = 16, 'single-pin normal: bar 0 honors explicit drum_pocket_a + gp_core_1 across all 16 seeds');
+  Check((LPinActiveUnpinned > 0) and (LPinUnknownLeak = 0),
+    'single-pin normal: 0 unpinned active bars take KitUnknown pattern gp_core_1');
+
+  { Drumless corpus (e.g. Lo-Fi) must still use KitUnknown patterns cleanly without regressions }
+  LDrumless := CopyLearnedProductionCorpus(LMixed);
+  SetLength(LDrumless.DrumPatterns, 1);
+  LDrumless.DrumPatterns[0] := LMixed.DrumPatterns[1];
+  LDrumless.DrumPatterns[0].Weight := 1.0;
+  LDrumless.HasGrooveTrans := False;
+  LDrumlessUnknownHits := 0;
+  LPlan := SolveWfcProductionPlan(8, LProfSilent, 2026, nil, LDrumless);
+  Check(LPlan.Solved, 'drumless KitUnknown-only corpus still solves cleanly');
+  for X := 0 to LPlan.BarCount - 1 do
+    if LPlan.Bars[X].GroovePatternIndex = 0 then Inc(LDrumlessUnknownHits);
+  Check(LDrumlessUnknownHits > 0, 'drumless KitUnknown-only corpus preserves its KitUnknown groove patterns');
+
+  { High-sounding supported theme in an active corpus suppresses phr_breath on opening theme entry }
+  LMotifs := DefaultLearnedMotifBank;
+  LMotifs.Valid := True;
+  LMotifs.MeanPhraseSteps := 12.0;
+  LMotifs.MeanBreathSteps := 2.0;
+  SetLength(LMotifs.Motifs, 2);
+  for X := 0 to 1 do
+  begin
+    LMotifs.Motifs[X] := Default(TLearnedMotifItem);
+    LMotifs.Motifs[X].Weight := 1.0;
+    LMotifs.Motifs[X].ActiveSteps := 12;
+    LMotifs.Motifs[X].ExampleCount := 1;
+    LMotifs.Motifs[X].Examples[0].SourceId := CSourceA;
+    LMotifs.Motifs[X].Examples[0].FirstFrame := 0;
+    LMotifs.Motifs[X].Examples[0].EndFrame := 384000;
+  end;
+  for X := 0 to 11 do
+  begin
+    LMotifs.Motifs[0].Action[X] := lmsAttack;
+    LMotifs.Motifs[0].RelSemitone[X] := (X mod 4) * 2;
+    LMotifs.Motifs[0].Examples[0].Lead.Known := LMotifs.Motifs[0].Examples[0].Lead.Known + [X];
+    LMotifs.Motifs[0].Examples[0].Lead.Pitch[X] := 60 + (X mod 4) * 2;
+    LMotifs.Motifs[1].Action[X] := lmsAttack;
+    LMotifs.Motifs[1].RelSemitone[X] := 5 + (X mod 3) * 2;
+    LMotifs.Motifs[1].Examples[0].Lead.Known := LMotifs.Motifs[1].Examples[0].Lead.Known + [X];
+    LMotifs.Motifs[1].Examples[0].Lead.Pitch[X] := 65 + (X mod 3) * 2;
+  end;
+  LPlan := SolveWfcProductionPlan(8, LProfDrums, 2026, nil, LMixed);
+  LBreathOpeningHits := 0;
+  LNonBreathOpeningHits := 0;
+  for LSeed := 4001 to 4020 do
+  begin
+    LPhrOpts := DefaultPhraseGraphOptions(8, Cardinal(LSeed), LProfDrums, LPlan);
+    LPhrOpts.LearnedMotifs := CopyLearnedMotifBank(LMotifs);
+    LPhr := SolvePhrasePlan(LPhrOpts);
+    if LPhr.Solved and (Length(LPhr.Phrases) > 0) then
+    begin
+      if LPhr.Phrases[0].Role = prBreath then Inc(LBreathOpeningHits)
+      else Inc(LNonBreathOpeningHits);
+    end;
+  end;
+  Check(LNonBreathOpeningHits >= 15,
+    Format('active corpus opening phrases prefer active roles over phr_breath (%d/20 active, %d breath)',
+      [LNonBreathOpeningHits, LBreathOpeningHits]));
+end;
+
+procedure TestPhaseCPocketAlignmentRatioVsChatter;
+var
+  LCorp: TLearnedProductionCorpus;
+  LBalanced, LChatter: TLearnedDrumPattern;
+  LDec: TBassKitPocketDecision;
+  LBeh: TMusicalBehaviorSpecList;
+  S: Integer;
+  LAlignBalanced, LAlignChatter: Double;
+begin
+  WriteLn('Test 7: Phase C3 normalized Bass<->Kit alignment ratio prevents dense chatter pocket override...');
+  { Balanced pocket: 3 crisp bass attacks aligned with 3 kick/snare hits -> Jaccard 3/3 = 1.0 }
+  LBalanced := Default(TLearnedDrumPattern);
+  LBalanced.Weight := 0.40;
+  LBalanced.HitCount := 6;
+  LBalanced.HasBassPocket := True;
+  LBalanced.Steps[0, 0] := 112; LBalanced.BassSteps[0] := 104;
+  LBalanced.Steps[1, 2] := 108; LBalanced.BassSteps[2] := 100;
+  LBalanced.Steps[0, 4] := 110; LBalanced.BassSteps[4] := 102;
+
+  { Dense chatter bar: 7 bass attacks, only 4 overlap kick/snare -> Jaccard 4/7 = 0.571 }
+  LChatter := Default(TLearnedDrumPattern);
+  LChatter.Weight := 0.10;
+  LChatter.HitCount := 8;
+  LChatter.HasBassPocket := True;
+  for S := 0 to 6 do LChatter.BassSteps[S] := 98;
+  LChatter.Steps[0, 0] := 112;
+  LChatter.Steps[1, 2] := 108;
+  LChatter.Steps[0, 4] := 110;
+  LChatter.Steps[1, 6] := 106;
+
+  LAlignBalanced := MeasurePatternBassKitAlignment01(LBalanced);
+  LAlignChatter := MeasurePatternBassKitAlignment01(LChatter);
+  Check((Abs(LAlignBalanced - 1.0) < 1e-6) and (LAlignChatter < 0.60),
+    Format('Jaccard alignment favors balanced pocket (%.3f) over dense chatter (%.3f)',
+      [LAlignBalanced, LAlignChatter]));
+
+  LCorp := DefaultLearnedProductionCorpus;
+  LCorp.Valid := True;
+  LCorp.HasLearnedGroove := True;
+  SetLength(LCorp.DrumPatterns, 2);
+  LCorp.DrumPatterns[0] := LBalanced;
+  LCorp.DrumPatterns[1] := LChatter;
+  LCorp.HasGrooveTrans := True;
+  LCorp.GrooveTrans[0, 0] := 0.70;
+  LCorp.GrooveTrans[0, 1] := 0.30;
+  LCorp.GrooveTrans[1, 0] := 0.70;
+  LCorp.GrooveTrans[1, 1] := 0.30;
+
+  { Supply Graph-2 production proposal favoring gp0 (balanced pocket) }
+  SetLength(LBeh, 1);
+  LBeh[0] := BehaviorAtom(
+    'graph2_production_proposal_b1',
+    'Graph 2 production plan proposed gp_0',
+    mgpPercussion, mepEntryOptions, 'kit', 'gp_0',
+    2000, 'graph2_proposal:1:0', roMeasuredSource, '', 'br_bass_kit_b1');
+
+  LDec := NegotiateBassKitBarPocket(1, 0, LCorp, False, False, -1, 2026, LBeh, 'theme_a');
+  Check((LDec.ChosenGrooveIndex = 0),
+    Format('Pocket bridge preserves Graph-2 balanced pocket gp0 over dense chatter gp1 (chose gp%d)',
+      [LDec.ChosenGrooveIndex]));
+end;
+
+procedure TestR801GrooveTraceUniqueMatchingAndReconciliation;
+var
+  LCorp: TLearnedProductionCorpus;
+  LBars: TGrooveBarTraces;
+  LStarts, LEnds: array[0..7] of Int64;
+  LLog, LPerf: TGrooveFlatEvents;
+  LRep: TGrooveTraceReport;
+  LJson: TJSONObject;
+  S, I: Integer;
+  LBadPairedFrame: Boolean;
+  const CStepF = 15709; { ~327.27 ms at 48 kHz, matching Take-A bar 0 }
+
+  procedure InitSingleBar(const ABarArc: String = 'arc_main');
+  var
+    K: Integer;
+  begin
+    LCorp := DefaultLearnedProductionCorpus;
+    SetLength(LBars, 1);
+    LBars[0] := Default(TGrooveBarTrace);
+    LBars[0].BarIndex := 0;
+    LBars[0].StartFrame := 0;
+    LBars[0].EndFrame := CStepF * 8;
+    LBars[0].Arc := ABarArc;
+    LBars[0].DrumDensityPct := 100;
+    LBars[0].FinalGrooveIndex := -1;
+    for K := 0 to 7 do
+    begin
+      LStarts[K] := K * CStepF;
+      LEnds[K] := (K + 1) * CStepF;
+    end;
+    LLog := nil;
+    LPerf := nil;
+  end;
+
+  procedure PushEvt(var AArr: TGrooveFlatEvents; const APart: Integer; const AFrame: Int64);
+  var
+    N: Integer;
+  begin
+    N := Length(AArr);
+    SetLength(AArr, N + 1);
+    AArr[N].PartIdx := APart;
+    AArr[N].Frame := AFrame;
+    AArr[N].Action := caAttack;
+    AArr[N].Matched := False;
+  end;
+
+begin
+  WriteLn('Test 8: R8-01 1-to-1 groove trace matching, explicit ambiguity, kit coincidence, and journal reconciliation...');
+
+  { 8a. Adjacent hits (Take-A bar 0 hi-hat regression): step 1 & 3 dropped, step 2 & 4 retained.
+        Exact matches must take precedence so step 1 is suppressed (never displaced onto step 2's hit). }
+  InitSingleBar;
+  PushEvt(LLog, 5, 1 * CStepF);
+  PushEvt(LLog, 5, 2 * CStepF);
+  PushEvt(LLog, 5, 3 * CStepF);
+  PushEvt(LLog, 5, 4 * CStepF);
+  PushEvt(LPerf, 5, 2 * CStepF);
+  PushEvt(LPerf, 5, 4 * CStepF);
+  LRep := TraceGrooveFromFlatEvents('r8-01-adj', 48000, 91.7, 0, LCorp, LBars, LStarts, LEnds, 8, LLog, LPerf);
+  Check(LRep.TotalsReconciled and LRep.UniquePerformedDestinations,
+    '8a: adjacent hi-hat trace reconciles totals and keeps unique destinations');
+  Check((LRep.TotalRetained[5] = 2) and (LRep.TotalSuppressed[5] = 2) and (LRep.TotalDisplaced[5] = 0),
+    Format('8a: exact step precedence yields retained=2, suppressed=2, displaced=0 (got ret=%d supp=%d disp=%d)',
+      [LRep.TotalRetained[5], LRep.TotalSuppressed[5], LRep.TotalDisplaced[5]]));
+  Check((LRep.Events[0].Disposition = gedSuppressed) and (LRep.Events[0].PerformedFrame = -1) and
+        (LRep.Events[0].ResponsibleStage = 'unexplained_suppression_in_decision_record'),
+    '8a: unsupported suppression reports honest unexplained stage');
+  Check((LRep.Events[1].Disposition = gedRetained) and (LRep.Events[1].PlannedFrame = 2 * CStepF) and
+        (LRep.Events[1].PerformedFrame = 2 * CStepF),
+    '8a: step 2 retained with both planned and performed frames');
+
+  { 8b. Two competing planned hits near one performed hit -> explicitly gedAmbiguous }
+  InitSingleBar;
+  PushEvt(LLog, 5, 1 * CStepF);
+  PushEvt(LLog, 5, 3 * CStepF);
+  PushEvt(LPerf, 5, 2 * CStepF);
+  LRep := TraceGrooveFromFlatEvents('r8-01-amb', 48000, 91.7, 0, LCorp, LBars, LStarts, LEnds, 8, LLog, LPerf);
+  Check(LRep.TotalsReconciled and LRep.UniquePerformedDestinations,
+    '8b: competing planned hits reconcile totals');
+  Check((LRep.TotalAmbiguous[5] = 2) and (LRep.TotalAmbiguousPerformed[5] = 1) and
+        (LRep.TotalDisplaced[5] = 0) and (LRep.TotalIntroduced[5] = 0),
+    Format('8b: competing planned hits stay explicitly ambiguous (amb=%d ambP=%d disp=%d intro=%d)',
+      [LRep.TotalAmbiguous[5], LRep.TotalAmbiguousPerformed[5], LRep.TotalDisplaced[5], LRep.TotalIntroduced[5]]));
+  Check((Length(LRep.Events) = 2) and (LRep.Events[0].Disposition = gedAmbiguous) and
+        (LRep.Events[0].PerformedFrame = -1) and (LRep.Events[0].ResponsibleStage = 'ambiguous_proximity'),
+    '8b: ambiguous events record performed_frame=-1 and ambiguous_proximity stage');
+
+  { 8c. Simultaneous kit pieces: kick+snare planned at step 2; only kick performed -> snare suppressed, NOT substituted by kick }
+  InitSingleBar;
+  PushEvt(LLog, 3, 2 * CStepF);
+  PushEvt(LLog, 4, 2 * CStepF);
+  PushEvt(LPerf, 3, 2 * CStepF);
+  LRep := TraceGrooveFromFlatEvents('r8-01-coinc', 48000, 91.7, 0, LCorp, LBars, LStarts, LEnds, 8, LLog, LPerf);
+  Check(LRep.TotalsReconciled and LRep.UniquePerformedDestinations,
+    '8c: simultaneous kit pieces reconcile totals');
+  Check((LRep.TotalRetained[3] = 1) and (LRep.TotalSuppressed[4] = 1) and (LRep.TotalSubstituted[4] = 0),
+    Format('8c: coincident kick matched to itself cannot substitute dropped snare (Kret=%d Ssupp=%d Ssub=%d)',
+      [LRep.TotalRetained[3], LRep.TotalSuppressed[4], LRep.TotalSubstituted[4]]));
+
+  { 8d. Genuine displacement: planned snare at step 2, performed snare +125 ms (+6000 frames) }
+  InitSingleBar;
+  PushEvt(LLog, 4, 2 * CStepF);
+  PushEvt(LPerf, 4, 2 * CStepF + 6000);
+  LRep := TraceGrooveFromFlatEvents('r8-01-disp', 48000, 91.7, 0, LCorp, LBars, LStarts, LEnds, 8, LLog, LPerf);
+  Check(LRep.TotalsReconciled and LRep.UniquePerformedDestinations,
+    '8d: genuine displacement reconciles totals');
+  Check((LRep.TotalDisplaced[4] = 1) and (Length(LRep.Events) = 1) and
+        (LRep.Events[0].Disposition = gedDisplaced) and
+        (LRep.Events[0].PlannedFrame = 2 * CStepF) and
+        (LRep.Events[0].PerformedFrame = 2 * CStepF + 6000) and
+        (Abs(LRep.Events[0].OffsetMs - 125.0) < 0.1),
+    Format('8d: genuine displacement preserves both coordinates and +125 ms offset (pf=%d off=%.2f)',
+      [LRep.Events[0].PerformedFrame, LRep.Events[0].OffsetMs]));
+
+  { 8e. Genuine unmatched kit substitution: planned snare dropped, unplanned hat hits at same step }
+  InitSingleBar;
+  PushEvt(LLog, 4, 2 * CStepF);
+  PushEvt(LPerf, 5, 2 * CStepF);
+  LRep := TraceGrooveFromFlatEvents('r8-01-sub', 48000, 91.7, 0, LCorp, LBars, LStarts, LEnds, 8, LLog, LPerf);
+  Check(LRep.TotalsReconciled and LRep.UniquePerformedDestinations,
+    '8e: unmatched kit substitution reconciles totals');
+  Check((LRep.TotalSubstituted[4] = 1) and (LRep.TotalSubstitutedTarget[5] = 1) and (LRep.TotalIntroduced[5] = 0),
+    Format('8e: substitution consumes unmatched hat once without double-counting introduced (Ssub=%d HsubT=%d Hintro=%d)',
+      [LRep.TotalSubstituted[4], LRep.TotalSubstitutedTarget[5], LRep.TotalIntroduced[5]]));
+  Check((Length(LRep.Events) = 1) and (LRep.Events[0].PlannedFrame = 2 * CStepF) and
+        (LRep.Events[0].PerformedFrame = 2 * CStepF) and (LRep.Events[0].PerformedAction = 'attack:hat'),
+    '8e: substituted event retains both coordinates and target kit name');
+
+  { 8f. Verify JSON serialization invariants }
+  LBadPairedFrame := False;
+  for I := 0 to High(LRep.Events) do
+    if (LRep.Events[I].Disposition in [gedRetained, gedDisplaced, gedSubstituted]) and
+       ((LRep.Events[I].PlannedFrame < 0) or (LRep.Events[I].PerformedFrame < 0)) then
+      LBadPairedFrame := True;
+  Check(not LBadPairedFrame, '8f: all confirmed pairings carry two valid frame coordinates');
+  LJson := EncodeGrooveTraceJSON(LRep);
+  try
+    Check(LJson.Get('totals_reconciled', False) and LJson.Get('unique_performed_destinations', False),
+      '8f: JSON encodes reconciliation and uniqueness flags');
+  finally
+    LJson.Free;
+  end;
+  S := Length(LRep.Events);
+  Check(S = 1, '8f: canonical event list length verified');
+end;
+
 begin
   WriteLn('=== Pythian Joint Two-Bar Pocket Tests (NS-3_joint-pocket_01) ===');
   TestPreMergeCaptureAndCoordinates;
@@ -667,6 +1086,9 @@ begin
   TestJsonRoundTripAndValidation;
   TestPrimaryWfcEnforcementVsDisabledAndRestDistinction;
   TestWeightedTransitionsAtEqualMarginalsAndPhraseCoupling;
+  TestObservedKitCoreBlocksUnknownBreakdownOnActiveBars;
+  TestPhaseCPocketAlignmentRatioVsChatter;
+  TestR801GrooveTraceUniqueMatchingAndReconciliation;
   WriteLn(Format('Joint-pocket tests completed: %d passed, %d failed.', [GPassed, GFailed]));
   if GFailed > 0 then
     ExitCode := 1;

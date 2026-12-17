@@ -29,7 +29,8 @@ uses
 function PlanBiomechanicalPercussion(const AHits: TPhysicalDrumHitInputs;
   const ARig: TPhysicalDrumRig; const ASampleRate: Integer;
   const ATotalFrames: Int64; const ASeed: Cardinal;
-  const AEarliestFrame: Int64 = 0): TDrumStrikeEvents;
+  const AEarliestFrame: Int64 = 0;
+  const AExpressionVersion: Integer = 1): TDrumStrikeEvents;
 
 implementation
 
@@ -97,7 +98,8 @@ end;
 function PlanBiomechanicalPercussion(const AHits: TPhysicalDrumHitInputs;
   const ARig: TPhysicalDrumRig; const ASampleRate: Integer;
   const ATotalFrames: Int64; const ASeed: Cardinal;
-  const AEarliestFrame: Int64): TDrumStrikeEvents;
+  const AEarliestFrame: Int64;
+  const AExpressionVersion: Integer): TDrumStrikeEvents;
 var
   N, I, J, LLimbIdx, LHand: Integer;
   LRate, LHitSec, LDeltaSec, LNextDeltaSec: Double;
@@ -144,7 +146,12 @@ begin
     LIsAnalog := (LKit = pcAnalog808);
     LHuman := Clamp01(ARig.Performer.HumanFeel01);
     if LIsAnalog then
-      LHuman := Min(LHuman, 0.25);
+    begin
+      if AExpressionVersion >= 1 then
+        LHuman := Min(LHuman, 0.34)
+      else
+        LHuman := Min(LHuman, 0.25);
+    end;
 
     LHitSec := ToFloat64(AHits[I].Frame) / LRate;
     LScoreVel := Clamp01(ToFloat64(Max(1, Min(127, AHits[I].Velocity))) / 127.0);
@@ -311,10 +318,13 @@ begin
     else
       LHatOpen := 0.0;
 
-    { 7) Subtle deterministic micro-timing humanization (never shifts downbeat kick past +/-1.5 ms) }
+    { 7) Subtle deterministic micro-timing humanization (never shifts downbeat kick past +/-1.5 ms;
+         electronic analog kits stay tightly pocket-locked) }
     LShiftMs := SignedJitter(ASeed xor AHits[I].Seed, HitSalt(I + 19, 1597334677)) *
       ARig.Performer.MicroTimingMs * LHuman;
-    if (LKind = pkKick) and LIsMetricAccent then
+    if LIsAnalog and (AExpressionVersion >= 1) then
+      LShiftMs := LShiftMs * 0.30
+    else if (LKind = pkKick) and LIsMetricAccent then
       LShiftMs := LShiftMs * 0.35;
     LOutFrame := AHits[I].Frame + Round((LShiftMs * 0.001) * LRate);
     if LOutFrame < AEarliestFrame then LOutFrame := AEarliestFrame;

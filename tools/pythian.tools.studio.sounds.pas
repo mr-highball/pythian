@@ -36,7 +36,8 @@ function StudioFollowupSoundSettings(const AParent, ARequest: TJSONObject;
   Always authored starting points, never claimed as learned source timbre. }
 function StudioStyleDefaultSoundDesign(const AStyleHint: String;
   const AInstrument0, AInstrument1, AInstrument2: String;
-  const ASampleRate: Integer): TJSONObject;
+  const ASampleRate: Integer;
+  const AExpressionVersion: Integer = 1): TJSONObject;
 { Adaptive pure-DSP sound design derived from measured TAcousticProfile and
   tempo, mapped onto Pythian's built-in synth recipes and FX rack. Falls back
   cleanly to StudioStyleDefaultSoundDesign when AProfile.Valid is False. }
@@ -46,7 +47,8 @@ function StudioCleanCompanionParts(const AProfile: TAcousticProfile;
 function StudioAdaptiveSoundDesign(const AStyleHint: String;
   const AProfile: TAcousticProfile; const ATempoMicroseconds: Integer;
   const AInstrument0, AInstrument1, AInstrument2: String;
-  const ASampleRate: Integer; const AAutomaticHarmony: Boolean = False): TJSONObject;
+  const ASampleRate: Integer; const AAutomaticHarmony: Boolean = False;
+  const AExpressionVersion: Integer = 1): TJSONObject;
 { Experimental pure-DSP instrument proposal derived from measured TAcousticProfile
   (zero ML; always overridable by explicit operator selection). }
 procedure StudioProposeInstrumentsFromAcoustics(const AProfile: TAcousticProfile;
@@ -915,7 +917,8 @@ begin
 
       if (ARequest.Find('physical_strings') <> nil) or (ARequest.Find('physical_quality') <> nil) or
          (ARequest.Find('adaptive_timbre_enabled') <> nil) or (ARequest.Find('adaptive_timbre_pct') <> nil) or
-         (ARequest.Find('harmonic_clash_guard') <> nil) or (ARequest.Find('enabled_parts') <> nil) then
+         (ARequest.Find('harmonic_clash_guard') <> nil) or (ARequest.Find('enabled_parts') <> nil) or
+         (ARequest.Find('expression_version') <> nil) then
       begin
         if (Result.Find('multi_graph') <> nil) and (Result.Find('multi_graph').JSONType = jtObject) then
           LMg := Result.Objects['multi_graph']
@@ -924,6 +927,11 @@ begin
           if Result.Find('multi_graph') <> nil then Result.Delete('multi_graph');
           LMg := TJSONObject.Create;
           Result.Add('multi_graph', LMg);
+        end;
+        if ARequest.Find('expression_version') <> nil then
+        begin
+          if LMg.Find('expression_version') <> nil then LMg.Delete('expression_version');
+          LMg.Add('expression_version', Max(0, Min(1, ARequest.Integers['expression_version'])));
         end;
         if ARequest.Find('physical_strings') <> nil then
         begin
@@ -969,7 +977,8 @@ end;
 
 function StudioStyleDefaultSoundDesign(const AStyleHint: String;
   const AInstrument0, AInstrument1, AInstrument2: String;
-  const ASampleRate: Integer): TJSONObject;
+  const ASampleRate: Integer;
+  const AExpressionVersion: Integer): TJSONObject;
 var
   LCatalog: TInstrumentRecipes;
   LNames: array[0..2] of String;
@@ -1007,7 +1016,7 @@ var
 begin
   Result := nil;
   LNyquistSafe := ASampleRate * 0.44;
-  LCatalog := BuiltInInstrumentRecipes;
+  LCatalog := BuiltInInstrumentRecipesForVersion(AExpressionVersion);
   LNames[0] := AInstrument0;
   LNames[1] := AInstrument1;
   LNames[2] := AInstrument2;
@@ -1044,7 +1053,8 @@ begin
           (LNames[1] = 'lofi-keys') then
     LKind := 'lofi'
   else if (Pos('ambient', LHint) > 0) or (Pos('drone', LHint) > 0) or
-          (Pos('space', LHint) > 0) or (LNames[1] = 'moving-pad') then
+          (Pos('space', LHint) > 0) or
+          ((LNames[1] = 'moving-pad') and ((AExpressionVersion <= 0) or (LNames[0] = 'sub-bass'))) then
     LKind := 'ambient'
   else
     LKind := 'chillwave';
@@ -2090,7 +2100,8 @@ end;
 function StudioAdaptiveSoundDesign(const AStyleHint: String;
   const AProfile: TAcousticProfile; const ATempoMicroseconds: Integer;
   const AInstrument0, AInstrument1, AInstrument2: String;
-  const ASampleRate: Integer; const AAutomaticHarmony: Boolean): TJSONObject;
+  const ASampleRate: Integer; const AAutomaticHarmony: Boolean;
+  const AExpressionVersion: Integer): TJSONObject;
 var
   LFingerprints: TInstrumentFingerprints;
   LFitted: TAdsr;
@@ -2141,10 +2152,11 @@ var
   end;
 begin
   if not AProfile.Valid then
-    Exit(StudioStyleDefaultSoundDesign(AStyleHint, AInstrument0, AInstrument1, AInstrument2, ASampleRate));
+    Exit(StudioStyleDefaultSoundDesign(AStyleHint, AInstrument0, AInstrument1, AInstrument2,
+      ASampleRate, AExpressionVersion));
 
   Result := nil;
-  LCatalog := BuiltInInstrumentRecipes;
+  LCatalog := BuiltInInstrumentRecipesForVersion(AExpressionVersion);
   LNames[0] := AInstrument0;
   LNames[1] := AInstrument1;
   LNames[2] := AInstrument2;
@@ -2259,7 +2271,29 @@ begin
         LRecipes[0].Zones[0].Controls[0].Curve.Points[1].Value := SafeHz(Lerp(720.0, 1650.0, 0.55 * LB + 0.45 * LGrit));
         LRecipes[0].Zones[0].Controls[0].Curve.Points[2].Value := SafeHz(Lerp(480.0, 1100.0, 0.55 * LB + 0.45 * LGrit));
       end;
-      if (LBassP >= 0.40) or (LDrive >= 0.45) then
+      if AExpressionVersion >= 1 then
+      begin
+        if (LBassP >= 0.35) or (LDrive >= 0.40) then
+        begin
+          LRecipes[0].Zones[0].Voice.Envelope.AttackSeconds := 0.004;
+          LRecipes[0].Zones[0].Voice.Envelope.DecaySeconds := 0.16;
+          LRecipes[0].Zones[0].Voice.Envelope.SustainLevel := 0.56;
+          LRecipes[0].Zones[0].Voice.Envelope.ReleaseSeconds := 0.068;
+        end
+        else
+        begin
+          LRecipes[0].Zones[0].Voice.Envelope.AttackSeconds := 0.009;
+          LRecipes[0].Zones[0].Voice.Envelope.SustainLevel := 0.68;
+          LRecipes[0].Zones[0].Voice.Envelope.ReleaseSeconds := 0.135;
+        end;
+        for Z := 1 to High(LRecipes[0].Zones) do
+        begin
+          LRecipes[0].Zones[Z].Voice.Envelope.AttackSeconds := LRecipes[0].Zones[0].Voice.Envelope.AttackSeconds;
+          LRecipes[0].Zones[Z].Voice.Envelope.ReleaseSeconds :=
+            Max(0.045, LRecipes[0].Zones[0].Voice.Envelope.ReleaseSeconds * 0.90);
+        end;
+      end
+      else if (LBassP >= 0.40) or (LDrive >= 0.45) then
       begin
         LRecipes[0].Zones[0].Voice.Envelope.AttackSeconds := 0.006;
         LRecipes[0].Zones[0].Voice.Envelope.DecaySeconds := 0.16;
@@ -2387,16 +2421,41 @@ begin
             Lerp(520.0, 1450.0, 0.5 * LSpace + 0.5 * LB));
         end;
       end;
+      if (AExpressionVersion >= 1) and (LRecipes[1].Id = 'moving-pad') and
+         (Length(LRecipes[1].Zones[0].Controls) > 0) and
+         (LRecipes[1].Zones[0].Controls[0].Target = ictCutoffHz) and
+         (LRecipes[1].Zones[0].Controls[0].Curve.Kind = ickLfo) then
+      begin
+        LRecipes[1].Zones[0].Controls[0].Curve.LfoHz := Max(0.18, Min(0.55, 1000.0 / Max(1800.0, LBeatMs * 8.0)));
+        LRecipes[1].Zones[0].Controls[0].Curve.Offset := SafeHz(Lerp(2100.0, 3800.0, 0.70 * LB + 0.30 * LDrive));
+        LRecipes[1].Zones[0].Controls[0].Curve.Scale := Min(
+          LRecipes[1].Zones[0].Controls[0].Curve.Offset * 0.28,
+          Lerp(380.0, 880.0, 0.5 * LSpace + 0.5 * LB));
+      end;
       if LEffectiveSynthGrit >= 0.48 then
       begin
         LRecipes[1].Zones[0].Voice.Envelope.AttackSeconds := 0.025;
         LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds := 0.22;
+      end
+      else if AExpressionVersion >= 1 then
+      begin
+        LRecipes[1].Zones[0].Voice.Envelope.AttackSeconds := Lerp(0.048, 0.13, LSpace * (1.0 - 0.5 * LDrive));
+        LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.24, 0.42, LSpace);
       end
       else
       begin
         LRecipes[1].Zones[0].Voice.Envelope.AttackSeconds := Lerp(0.055, 0.16, LSpace * (1.0 - 0.5 * LDrive));
         LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.28, 0.62, LSpace);
       end;
+      if AExpressionVersion >= 1 then
+        for Z := 1 to High(LRecipes[1].Zones) do
+        begin
+          LRecipes[1].Zones[Z].Voice.CutoffHz := SafeHz(Lerp(1750.0, 4200.0, 0.70 * LB + 0.30 * LDrive));
+          LRecipes[1].Zones[Z].Voice.Envelope.AttackSeconds :=
+            Min(0.18, LRecipes[1].Zones[0].Voice.Envelope.AttackSeconds * 1.15);
+          LRecipes[1].Zones[Z].Voice.Envelope.ReleaseSeconds :=
+            Min(0.46, LRecipes[1].Zones[0].Voice.Envelope.ReleaseSeconds * 1.08);
+        end;
     end;
   end;
 
@@ -2557,7 +2616,19 @@ begin
         LRecipes[2].Zones[0].Voice.Envelope.AttackSeconds := Lerp(0.016, 0.045, LSpace);
         LRecipes[2].Zones[0].Voice.Envelope.DecaySeconds := 0.30;
         LRecipes[2].Zones[0].Voice.Envelope.SustainLevel := 0.62;
-        LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.22, 0.46, LSpace);
+        if AExpressionVersion >= 1 then
+        begin
+          LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.20, 0.36, LSpace);
+          for Z := 1 to High(LRecipes[2].Zones) do
+          begin
+            LRecipes[2].Zones[Z].Voice.Envelope.AttackSeconds :=
+              Min(0.045, LRecipes[2].Zones[Z].Voice.Envelope.AttackSeconds);
+            LRecipes[2].Zones[Z].Voice.Envelope.ReleaseSeconds :=
+              Min(0.36, Max(0.14, LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds * 0.92));
+          end;
+        end
+        else
+          LRecipes[2].Zones[0].Voice.Envelope.ReleaseSeconds := Lerp(0.22, 0.46, LSpace);
       end;
     end;
   end;

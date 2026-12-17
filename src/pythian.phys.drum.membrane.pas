@@ -28,6 +28,9 @@ type
     AzimuthM: Integer;   { 0 = radial symmetric, 1..4 = asymmetric overtones }
     BaseOmega: Double;   { rad/s at rest tension }
     DampRate: Double;    { 1/s decay rate }
+    DecayCoeff: Double;  { precomputed Exp(-DampRate * FDt) }
+    BaseCos: Double;     { precomputed Cos(Min(FMaxOmega, BaseOmega) * FDt) }
+    BaseSin: Double;     { precomputed Sin(Min(FMaxOmega, BaseOmega) * FDt) }
     Re, Im: Double;      { Coupled-form complex resonator states (output = Im) }
     Gain: Double;        { Modal acoustic radiation weight }
   end;
@@ -84,6 +87,12 @@ type
     FMembraneEnergy: Double;
     FDcPrevIn, FDcState, FDcPole: Double;
     FOutScale: Double;
+    { Precomputed bit-exact per-sample constants (mild render perf pass) }
+    FMaxOmega: Double;
+    FMemEnergyDecay: Double;
+    FCavDecay, FCavCos, FCavSin: Double;
+    FBeaterBpW0, FBeaterClickDecay, FBrushDecay: Double;
+    FWireBpW0, FWireInvQ, FWireEnvDecay, FWireAtkDecay: Double;
 
     function NextWhiteNoise: Double; inline;
     function ModeSpatialCoupling(const AModeIdx: Integer; const ARadius01: Double): Double; inline;
@@ -265,6 +274,7 @@ begin
   end;
 
   LNyq := ToFloat64(FSimRate) * 0.42;
+  FMaxOmega := Pi * ToFloat64(FSimRate) * 0.85;
   for I := 0 to FModeCount - 1 do
   begin
     FModes[I].Ratio := CBesselRatios[I];
@@ -278,10 +288,25 @@ begin
     FModes[I].BaseOmega := 2.0 * Pi * LFreqHz;
     LDecaySec := 1.0 / (LDampBase * Power(CBesselRatios[I], LDecayPower));
     FModes[I].DampRate := 1.0 / Max(0.004, LDecaySec);
+    FModes[I].DecayCoeff := Exp(-FModes[I].DampRate * FDt);
+    FModes[I].BaseCos := Cos(Min(FMaxOmega, FModes[I].BaseOmega) * FDt);
+    FModes[I].BaseSin := Sin(Min(FMaxOmega, FModes[I].BaseOmega) * FDt);
     FModes[I].Gain := 1.0 / Power(CBesselRatios[I], LGainPower);
     FModes[I].Re := 0.0;
     FModes[I].Im := 0.0;
   end;
+
+  FMemEnergyDecay := Exp(-48.0 * FDt);
+  FCavDecay := Exp(-FCavityDamp * FDt);
+  FCavCos := Cos(FCavityOmega * FDt);
+  FCavSin := Sin(FCavityOmega * FDt);
+  FBeaterBpW0 := 2.0 * Sin(Pi * Min(0.36, FBeaterBpFreq * FDt));
+  FBeaterClickDecay := Exp(-340.0 * FDt);
+  FBrushDecay := Exp(-15.0 * FDt);
+  FWireBpW0 := 2.0 * Sin(Pi * Min(0.36, FWireBpFreq * FDt));
+  FWireInvQ := 1.0 / Max(0.65, FWireBpQ);
+  FWireEnvDecay := Exp(-(6.0 + 8.0 * FWireTension01) * FDt);
+  FWireAtkDecay := Exp(-(30.0 + 24.0 * FWireTension01) * FDt);
 
   Reset;
 end;
@@ -406,17 +431,27 @@ begin
   end;
 
   { 2) Step energy-conserving Coupled-Form Bessel J(m,n) modal bank }
-  LStretch := Sqrt(1.0 + FTensionModDepth * Min(1.5, FMembraneEnergy));
+  if FMembraneEnergy > 1e-12 then
+    LStretch := Sqrt(1.0 + FTensionModDepth * Min(1.5, FMembraneEnergy))
+  else
+    LStretch := 1.0;
   LCloseSum := 0.0;
   LOverSum := 0.0;
   for I := 0 to FModeCount - 1 do
   begin
-    LOmega := FModes[I].BaseOmega * LStretch;
-    if LOmega > Pi * ToFloat64(FSimRate) * 0.85 then
-      LOmega := Pi * ToFloat64(FSimRate) * 0.85;
-    LDamp := Exp(-FModes[I].DampRate * FDt);
-    LC := Cos(LOmega * FDt);
-    LS := Sin(LOmega * FDt);
+    LDamp := FModes[I].DecayCoeff;
+    if LStretch = 1.0 then
+    begin
+      LC := FModes[I].BaseCos;
+      LS := FModes[I].BaseSin;
+    end
+    else
+    begin
+      LOmega := FModes[I].BaseOmega * LStretch;
+      if LOmega > FMaxOmega then LOmega := FMaxOmega;
+      LC := Cos(LOmega * FDt);
+      LS := Sin(LOmega * FDt);
+    end;
     LNewRe := LDamp * (LC * FModes[I].Re - LS * FModes[I].Im);
     LNewIm := LDamp * (LS * FModes[I].Re + LC * FModes[I].Im);
     if LForce > 0.0 then
@@ -434,13 +469,13 @@ begin
   end;
 
   { Fast-decaying membrane tension stretch (~35 ms punchy pitch drop on attack!) }
-  FMembraneEnergy := FMembraneEnergy * Exp(-48.0 * FDt) + (LCloseSum * LCloseSum) * 6.0 * FDt;
+  FMembraneEnergy := FMembraneEnergy * FMemEnergyDecay + (LCloseSum * LCloseSum) * 6.0 * FDt;
   if FMembraneEnergy > 1.8 then FMembraneEnergy := 1.8;
 
   { 3) Coupled-form Helmholtz shell chest cavity + resonant bottom head }
-  LDamp := Exp(-FCavityDamp * FDt);
-  LC := Cos(FCavityOmega * FDt);
-  LS := Sin(FCavityOmega * FDt);
+  LDamp := FCavDecay;
+  LC := FCavCos;
+  LS := FCavSin;
   LNewRe := LDamp * (LC * FCavRe - LS * FCavIm) + LCloseSum * FCavDrive * FDt;
   LNewIm := LDamp * (LS * FCavRe + LC * FCavIm);
   if LNewRe > 2.5 then LNewRe := 2.5 else if LNewRe < -2.5 then LNewRe := -2.5;
@@ -453,17 +488,17 @@ begin
   if (FBeaterClickEnv > 1e-5) or (Abs(FBeaterBp1) > 1e-6) then
   begin
     LNoise := NextWhiteNoise * FBeaterClickEnv * FBeaterNoiseGain;
-    LBpW0 := 2.0 * Sin(Pi * Min(0.36, FBeaterBpFreq * FDt));
+    LBpW0 := FBeaterBpW0;
     LBpF := LNoise - FBeaterBp2 - 0.85 * FBeaterBp1;
     FBeaterBp1 := FBeaterBp1 + LBpW0 * LBpF;
     FBeaterBp2 := FBeaterBp2 + LBpW0 * FBeaterBp1;
     LClick := FBeaterBp1 * 0.85;
-    FBeaterClickEnv := FBeaterClickEnv * Exp(-340.0 * FDt);
+    FBeaterClickEnv := FBeaterClickEnv * FBeaterClickDecay;
   end;
   if FBrushEnv > 1e-5 then
   begin
     LClick := LClick + FBrushEnv * 0.20 * NextWhiteNoise;
-    FBrushEnv := FBrushEnv * Exp(-15.0 * FDt);
+    FBrushEnv := FBrushEnv * FBrushDecay;
   end;
 
   { 5) Coupled unilateral snare-wire bed (tight woody crack + crisp wire snap, zero detached hiss!) }
@@ -481,8 +516,8 @@ begin
       FWireHp1 := FWireHighPass * (FWireHp1 + FWireLp1 - FWireLp2);
       FWireLp2 := FWireLp1;
 
-      LW0 := 2.0 * Sin(Pi * Min(0.36, FWireBpFreq * FDt));
-      LQ := 1.0 / Max(0.65, FWireBpQ);
+      LW0 := FWireBpW0;
+      LQ := FWireInvQ;
       LF := FWireHp1 - FWireBpS2 - LQ * FWireBpS1;
       FWireBpS1 := FWireBpS1 + LW0 * LF;
       FWireBpS2 := FWireBpS2 + LW0 * FWireBpS1;
@@ -493,8 +528,8 @@ begin
       LWireContact := 0.75 + 0.50 * Min(1.0, LRattle / Max(0.012, FWireEnv));
       LWire := (FWireAttackEnv * 0.50 + FWireEnv * 0.80 * LWireContact) * FWireMix01 *
         (0.60 * LBand + 0.40 * FWireHp1) * (0.82 + 0.30 * FWireTension01);
-      FWireEnv := FWireEnv * Exp(-(6.0 + 8.0 * FWireTension01) * FDt);
-      FWireAttackEnv := FWireAttackEnv * Exp(-(30.0 + 24.0 * FWireTension01) * FDt);
+      FWireEnv := FWireEnv * FWireEnvDecay;
+      FWireAttackEnv := FWireAttackEnv * FWireAtkDecay;
     end;
   end;
 

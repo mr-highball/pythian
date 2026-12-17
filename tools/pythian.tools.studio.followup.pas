@@ -11,7 +11,15 @@ unit pythian.tools.studio.followup;
 
 interface
 
-uses fpjson, pythian.progress, pythian.tools.studio.instrumental.publication;
+uses fpjson, pythian.progress, pythian.tools.studio.instrumental.publication,
+  pythian.tools.studio.inpaint;
+
+function ApplyAuthoritativeRelationshipEdit(const ACatalogRoot, AJobId: String;
+  const ANoteEdit, AMeta, ALogicalDec: TJSONObject;
+  var APerfDec: TJSONObject; var ANotesChanged: Boolean;
+  const AInpaintParts: TStudioInpaintPartFlags; const AInpaintStartF, AInpaintEndF: Int64;
+  out APerfChangedCells, APerfStartF, APerfEndF: Int64;
+  const AProgress: TWorkProgressCallback): Boolean;
 
 function RunStudioInstrumentalFollowup(const ACatalogRoot, AJobId: String;
   const ARequest: TJSONObject; const ACheck: TInstrumentalWorkCheck;
@@ -21,21 +29,790 @@ implementation
 
 uses Classes, SysUtils, StrUtils, Math, pythian.audio, pythian.wave.read, pythian.bus, pythian.time, pythian.chord,
   pythian.instrument, pythian.instrument.recipe, pythian.instrument.catalog, pythian.percussion, pythian.music.sound,
-  pythian.music.controls, pythian.music.articulation, pythian.music.stream, pythian.music.decisions, pythian.music.replay,
+  pythian.music.controls, pythian.music.directions, pythian.music.proposal,
+  pythian.music.relationships, pythian.music.articulation, pythian.music.stream,
+  pythian.music.decisions, pythian.music.replay,
   pythian.mix.recipe, pythian.effects, pythian.effects.studio, pythian.instrument.fingerprint, pythian.tools.studio.adaptive,
   pythian.acoustic.profile, pythian.phys.types, pythian.phys.performer.fretted,
   pythian.phys.drum.score, pythian.tools.studio.drum.clock,
   pythian.phys.render, pythian.phys.drum.types, pythian.phys.drum.render, pythian.tone.rig,
+  pythian.wfc.style.learner, pythian.wfc.production, pythian.wfc.phrase, pythian.wfc.hook,
+  pythian.wfc.instrumental.stream,
+  pythian.wfc.behavior.negotiate, pythian.wfc.relationship.bridge,
   pythian.tools.studio.jobs, pythian.tools.studio.decisions, pythian.tools.studio.notes,
-  pythian.tools.studio.inpaint,
+  pythian.tools.studio.wfc.edit,
+  pythian.tools.studio.relationship.trace, pythian.tools.studio.style.json,
   pythian.tools.studio.instrumental.config, pythian.tools.studio.instrumental.output,
   pythian.tools.studio.sounds, pythian.tools.studio.tone, pythian.tools.json,
   pythian.tools.studio.style.candidate, pythian.tools.studio.styles,
   pythian.wfc.semantic.style;
 
+type
+  TPerfMemDecisionSink = class
+  private
+    FWriter: TMusicDecisionWriter;
+  public
+    constructor Create(const AStream: TStream);
+    destructor Destroy; override;
+    procedure Sink(const AChunk: TMusicDecisionChunk);
+    procedure Seal;
+  end;
+
+constructor TPerfMemDecisionSink.Create(const AStream: TStream);
+begin
+  inherited Create;
+  FWriter := TMusicDecisionWriter.Create(AStream);
+end;
+
+destructor TPerfMemDecisionSink.Destroy;
+begin
+  FWriter.Free;
+  inherited Destroy;
+end;
+
+procedure TPerfMemDecisionSink.Sink(const AChunk: TMusicDecisionChunk);
+begin
+  FWriter.Append(AChunk);
+end;
+
+procedure TPerfMemDecisionSink.Seal;
+begin
+  FWriter.Seal;
+end;
+
+function FollowupMul32Wrap(const A, B: Cardinal): Cardinal; inline;
+begin
+  Result := Cardinal((QWord(A) * QWord(B)) and $FFFFFFFF);
+end;
+
+function FollowupHashMix32(const AValue: Cardinal): Cardinal; inline;
+var
+  X: Cardinal;
+begin
+  X := AValue;
+  X := X xor (X shr 16);
+  X := FollowupMul32Wrap(X, $7FEB352D);
+  X := X xor (X shr 15);
+  X := FollowupMul32Wrap(X, $846CA68B);
+  Result := X xor (X shr 16);
+end;
+
 procedure Need(const AValue: Boolean; const AMessage: String);
 begin
   if not AValue then raise EAudio.Create(AMessage);
+end;
+
+{ Executes authoritative wdkRelationAnswer directives (prefer/require/forbid/mute)
+  against the take's saved production_graph, phrase_graph, learned motif_bank, and
+  performed decision journal so Studio/MCP relationship edits update actual WFC
+  negotiation, recorded_bridges, and performed Lead audio via the real stream
+  performer without mutating unrelated spans or other stems. }
+function ApplyAuthoritativeRelationshipEdit(const ACatalogRoot, AJobId: String;
+  const ANoteEdit, AMeta, ALogicalDec: TJSONObject;
+  var APerfDec: TJSONObject; var ANotesChanged: Boolean;
+  const AInpaintParts: TStudioInpaintPartFlags; const AInpaintStartF, AInpaintEndF: Int64;
+  out APerfChangedCells, APerfStartF, APerfEndF: Int64;
+  const AProgress: TWorkProgressCallback): Boolean;
+type
+  TPendingReplyMeta = record
+    Valid: Boolean;
+    PhraseIdx: Integer;
+    NewChoice: String;
+    NowLinked: Boolean;
+    IsMutedEffective: Boolean;
+    Rep: TMotifReply;
+    OpenAnsBar: Integer;
+    OpenAnsArc: String;
+    OpenCallBar: Integer;
+    OpenCallArc: String;
+    NewDensityTok: String;
+  end;
+var
+  LScript: TWfcEditScript;
+  LRelDirs: TRelationshipDirectives;
+  LCompDirs: TCompositionDirections;
+  LProd: TProductionPlan;
+  LPhrase: TPhrasePlan;
+  LMotifs: TLearnedMotifBank;
+  LCorpus: TLearnedProductionCorpus;
+  LOpPins: TProductionBarPins;
+  LBarRanges: TBarFrameRanges;
+  LNegBundle: TReplyNegotiationBundle;
+  LDec: TReplyNegotiatedDecision;
+  LRep: TMotifReply;
+  LSectionsArr, LPhrasesArr, LBarsArr, LRecBridgesArr, LOldBridgesArr: TJSONArray;
+  LStyleObj, LPObj, LRepObj, LBarObj, LBrObj, LOldBrObj, LIsoObj, LSettObj, LMgObj: TJSONObject;
+  LErr, LOldChoice, LNewChoice, LQualStr: String;
+  LBaseBpm, LStepSec: Double;
+  I, J, K, P, Q, LSlot, LSeed, LSr, LMaxActive, LOldSourceIdx: Integer;
+  LTrackSeed: Int64;
+  LPhrSeed: Cardinal;
+  LHasRelAnswer, LWasLinked, LNowLinked, LNeedLeadRewrite, LTargeted, LIsMutedEffective: Boolean;
+  LChangedOcc, LPhraseTargeted: array of Boolean;
+  LTotalCells, LAnsStartF, LAnsEndF, LWinStartF, LWinEndF: Int64;
+  LRelSpliceChanged, LRelActS, LRelActE: Int64;
+  LAllowed, LLate: THookSteps;
+  LLogStream, LParentPerfStream: TFileStream;
+  LLogReader: TMusicDecisionReader;
+  LLogChunk: TMusicDecisionChunk;
+  LLogicalChunks: array of TMusicDecisionChunk;
+  LLogChunkCount: Integer;
+  LMemStream: TMemoryStream;
+  LMemSink: TPerfMemDecisionSink;
+  LPerfOpts: TInstrumentalStreamOptions;
+  LRelSpans: TStudioFrameSpans;
+  LRelParts: TStudioInpaintPartFlags;
+  LNewPerf: TJSONObject;
+  LOldIntent: TMotifReplyIntent;
+  LCellStartFrames, LCellEndFrames: array of Int64;
+  LCellClockCount, LCurCellIdx, LCi: Integer;
+  LFrameCursor: Int64;
+  LPendingReply: array of TPendingReplyMeta;
+
+  function EncodeStepSetJSON(const ASteps: THookSteps): TJSONArray;
+  var
+    S: Integer;
+  begin
+    Result := TJSONArray.Create;
+    for S := 0 to 15 do
+      if S in ASteps then Result.Add(S);
+  end;
+
+  procedure SetOrReplaceArray(const AObj: TJSONObject; const AKey: String; const AArr: TJSONArray);
+  begin
+    if AObj.Find(AKey) <> nil then AObj.Delete(AKey);
+    AObj.Add(AKey, AArr);
+  end;
+
+  procedure ComputePhraseReplyWindow(const APhrIdx: Integer;
+    out AOutAllowed, AOutLate: THookSteps; out AOutMaxActive: Integer);
+  var
+    SI, BI: Integer;
+  begin
+    AOutAllowed := [];
+    AOutLate := [];
+    AOutMaxActive := 16;
+    if (APhrIdx < 0) or (APhrIdx > High(LPhrase.Phrases)) then Exit;
+    if LPhrase.Phrases[APhrIdx].Density = pcdSparseSing then
+      AOutMaxActive := Round(16 * (100 - LPhrase.Phrases[APhrIdx].BreathPct) / 100);
+    for SI := 0 to 15 do
+    begin
+      if Int64(APhrIdx) * 16 + SI >= LTotalCells then Break;
+      BI := APhrIdx * 2 + (SI div 8);
+      if (BI < 0) or (BI > High(LProd.Bars)) then Break;
+      if LProd.Bars[BI].Arc = pakDrop then Continue;
+      Include(AOutAllowed, SI);
+      if (LPhrase.Phrases[APhrIdx].Density = pcdSparseSing) and (SI >= 12) then
+        Include(AOutLate, SI);
+    end;
+  end;
+
+  procedure UpdatePhraseThemeLine(const APhrIdx: Integer; const AAllowed, ALate: THookSteps;
+    const ASeed: Cardinal; const ADisableGroove: Boolean);
+  var
+    LSl: Integer;
+  begin
+    if (APhrIdx < 0) or (APhrIdx > High(LPhrase.Phrases)) then Exit;
+    with LPhrase.Phrases[APhrIdx] do
+    begin
+      LSl := MotifSlot;
+      if (LSl < 0) or (LSl > High(LMotifs.Motifs)) then Exit;
+      ThemeLine := Default(TThemeLine);
+      if (AAllowed = [0..15]) and (Density in [pcdSparseSing, pcdLyricalHook]) then
+      begin
+        if Reply.Offered = [] then
+          ThemeLine := SolvePassageLine(LMotifs.Motifs[LSl],
+            Round(16 * (100 - BreathPct) / 100), ASeed)
+        else
+          ThemeLine := SolveReplyLine(LMotifs.Motifs[LSl], Reply,
+            Round(16 * (100 - BreathPct) / 100), ASeed, ALate, rmExplore);
+      end;
+      if (not ADisableGroove) and (ThemeLine.Played <> []) then
+      begin
+        FitThemeRegister(LMotifs.Motifs[LSl], AAllowed, RegisterShift, ThemeLine);
+        if Role = prLearnedMotif then
+          ThemeLine.Turns := SolveThemeTurns(LMotifs.Motifs[LSl],
+            ThemeLine, AAllowed, RegisterShift, ASeed);
+      end;
+    end;
+  end;
+
+  function PhraseStepFrameRange(const APhrIdx, AStepStart, ASpan: Integer;
+    out AStartF, AEndF: Int64): Boolean;
+  var
+    LB1, LB2, LS1, LS2, LC0, LC1: Integer;
+    LStepF: Int64;
+  begin
+    Result := False; AStartF := 0; AEndF := 0;
+    if ASpan <= 0 then Exit;
+    { Phase B5: use exact logical-journal cell frame boundaries when available
+      so non-integer bar/8 divisions (e.g. 83 BPM at 48 kHz) never introduce a
+      1-frame hold/rest sliver right before the spliced answer span! }
+    LC0 := APhrIdx * 16 + AStepStart;
+    LC1 := LC0 + ASpan - 1;
+    if (LCellClockCount > 0) and (LC0 >= 0) and (LC1 >= LC0) and (LC1 < LCellClockCount) then
+    begin
+      AStartF := LCellStartFrames[LC0];
+      AEndF := LCellEndFrames[LC1];
+      Result := AEndF > AStartF;
+      Exit;
+    end;
+    LB1 := APhrIdx * 2 + (AStepStart div 8);
+    LS1 := AStepStart mod 8;
+    LB2 := APhrIdx * 2 + ((AStepStart + ASpan - 1) div 8);
+    LS2 := ((AStepStart + ASpan - 1) mod 8) + 1;
+    if (LB1 >= 0) and (LB1 <= High(LBarRanges)) and LBarRanges[LB1].Valid and
+       (LB2 >= 0) and (LB2 <= High(LBarRanges)) and LBarRanges[LB2].Valid then
+    begin
+      AStartF := LBarRanges[LB1].StartFrame + ((LBarRanges[LB1].EndFrame - LBarRanges[LB1].StartFrame) * LS1) div 8;
+      AEndF := LBarRanges[LB2].StartFrame + ((LBarRanges[LB2].EndFrame - LBarRanges[LB2].StartFrame) * LS2) div 8;
+      Result := AEndF > AStartF;
+    end
+    else
+    begin
+      LStepF := Max(Int64(1), Round(LStepSec * LSr));
+      AStartF := Int64(APhrIdx * 16 + AStepStart) * LStepF;
+      AEndF := AStartF + Int64(ASpan) * LStepF;
+      Result := AEndF > AStartF;
+    end;
+  end;
+begin
+  Result := False;
+  APerfChangedCells := 0;
+  APerfStartF := -1;
+  APerfEndF := -1;
+  if (ANoteEdit = nil) or (AMeta = nil) then Exit;
+  if (ANoteEdit.Find('wfc_script') = nil) and (ANoteEdit.Find('wfc_directives') = nil) then Exit;
+  LSectionsArr := nil;
+  if (AMeta.Find('composition_sections') <> nil) and
+     (AMeta.Find('composition_sections').JSONType = jtArray) then
+    LSectionsArr := AMeta.Arrays['composition_sections'];
+  if not DecodeWfcEditScriptJSON(ANoteEdit, LSectionsArr, LScript, LErr) then Exit;
+
+  LRelDirs := TranslateScriptToRelationshipDirectives(LScript);
+  LHasRelAnswer := False;
+  for I := 0 to High(LRelDirs) do
+    if LRelDirs[I].Kind = rdkAnswerReturn then LHasRelAnswer := True;
+  if not LHasRelAnswer then Exit;
+
+  LProd := Default(TProductionPlan);
+  LBarRanges := nil;
+  LBaseBpm := 100.0;
+  if (AMeta.Find('production_graph') <> nil) and (AMeta.Find('production_graph').JSONType = jtObject) then
+    LProd := DecodeProductionFromJSON(AMeta.Objects['production_graph'], LBarRanges, LBaseBpm);
+  if LBaseBpm <= 0.0 then LBaseBpm := 100.0;
+  LStepSec := (60.0 / LBaseBpm) * 0.5;
+  LSr := 48000;
+  if (AMeta.Find('output_resources') <> nil) and (AMeta.Find('output_resources').JSONType = jtObject) then
+    LSr := Max(8000, AMeta.Objects['output_resources'].Get('sample_rate', 48000));
+
+  LPhrase := Default(TPhrasePlan);
+  if (AMeta.Find('phrase_graph') <> nil) and (AMeta.Find('phrase_graph').JSONType = jtObject) then
+    LPhrase := DecodePhraseFromJSON(AMeta.Objects['phrase_graph']);
+
+  LMotifs := Default(TLearnedMotifBank);
+  LCorpus := DefaultLearnedProductionCorpus;
+  if (AMeta.Find('learned_style') <> nil) and (AMeta.Find('learned_style').JSONType = jtObject) then
+  begin
+    LStyleObj := AMeta.Objects['learned_style'];
+    if LStyleObj.Find('motif_bank') <> nil then
+      LMotifs := DecodeLearnedMotifBank(LStyleObj.Find('motif_bank'));
+    if LStyleObj.Find('production_corpus') <> nil then
+      LCorpus := DecodeLearnedProductionCorpus(LStyleObj.Find('production_corpus'));
+  end;
+  if (not LProd.Solved) or (not LPhrase.Solved) or (Length(LMotifs.Motifs) = 0) then Exit;
+
+  LOpPins := nil;
+  for I := 0 to High(LProd.Bars) do
+    if LProd.Bars[I].Pinned then
+    begin
+      J := Length(LOpPins);
+      SetLength(LOpPins, J + 1);
+      LOpPins[J] := Default(TProductionBarPin);
+      LOpPins[J].BarIndex := LProd.Bars[I].BarIndex;
+      LOpPins[J].ArcToken := ProductionArcToken(LProd.Bars[I].Arc);
+    end;
+
+  LTotalCells := Int64(Length(LProd.Bars)) * 8;
+  if (ALogicalDec <> nil) then
+    LTotalCells := Max(LTotalCells, ALogicalDec.Get('cells', Int64(0)));
+  LSeed := Max(1, ANoteEdit.Get('seed', LScript.Seed));
+  LTrackSeed := AMeta.Get('seed', Int64(LSeed));
+  if LTrackSeed <= 0 then LTrackSeed := LSeed;
+  LCompDirs := DefaultCompositionDirections;
+  LCompDirs.RelationshipDirectives := LRelDirs;
+
+  LNegBundle := NegotiatePhraseArrangementReplies(0, LProd, LPhrase, LMotifs,
+    LCorpus, LOpPins, LCompDirs, LTotalCells, Cardinal(LSeed));
+  if LNegBundle.Status <> nsSolved then
+    raise EAudio.Create('Relationship edit conflict: ' + LNegBundle.ConflictDetail);
+
+  LPhrasesArr := AMeta.Objects['phrase_graph'].Arrays['phrases'];
+  LBarsArr := AMeta.Objects['production_graph'].Arrays['bars'];
+  LOldBridgesArr := nil;
+  if (AMeta.Find('recorded_bridges') <> nil) and (AMeta.Find('recorded_bridges').JSONType = jtArray) then
+    LOldBridgesArr := AMeta.Arrays['recorded_bridges'];
+
+  { Load saved logical journal chunks up front so PhraseStepFrameRange uses
+    exact cell start/end frames with zero div-8 rounding slivers. }
+  LLogicalChunks := nil;
+  LLogChunkCount := 0;
+  LCellStartFrames := nil;
+  LCellEndFrames := nil;
+  LCellClockCount := 0;
+  if ALogicalDec <> nil then
+  begin
+    LLogStream := OpenStudioDecisionJournal(ACatalogRoot, ALogicalDec, AProgress);
+    try
+      LLogReader := TMusicDecisionReader.Create(LLogStream);
+      try
+        while LLogReader.TryNext(LLogChunk) do
+        begin
+          SetLength(LLogicalChunks, LLogChunkCount + 1);
+          LLogicalChunks[LLogChunkCount] := LLogChunk;
+          Inc(LLogChunkCount);
+          Inc(LCellClockCount, Length(LLogChunk.Cells));
+        end;
+      finally
+        LLogReader.Free;
+      end;
+    finally
+      LLogStream.Free;
+    end;
+    if LCellClockCount > 0 then
+    begin
+      SetLength(LCellStartFrames, LCellClockCount);
+      SetLength(LCellEndFrames, LCellClockCount);
+      LCurCellIdx := 0;
+      for K := 0 to LLogChunkCount - 1 do
+      begin
+        LFrameCursor := LLogicalChunks[K].StartFrame;
+        for LCi := 0 to High(LLogicalChunks[K].Cells) do
+        begin
+          LCellStartFrames[LCurCellIdx] := LFrameCursor;
+          LFrameCursor := LFrameCursor + LLogicalChunks[K].Cells[LCi].FrameCount;
+          LCellEndFrames[LCurCellIdx] := LFrameCursor;
+          Inc(LCurCellIdx);
+        end;
+      end;
+    end;
+  end;
+
+  LRecBridgesArr := TJSONArray.Create;
+  LNeedLeadRewrite := False;
+  LWinStartF := High(Int64);
+  LWinEndF := 0;
+  SetLength(LChangedOcc, Length(LNegBundle.Decisions));
+  SetLength(LPendingReply, Length(LNegBundle.Decisions));
+  for I := 0 to High(LChangedOcc) do
+  begin
+    LChangedOcc[I] := False;
+    LPendingReply[I] := Default(TPendingReplyMeta);
+    LPendingReply[I].PhraseIdx := -1;
+    LPendingReply[I].OpenAnsBar := -1;
+    LPendingReply[I].OpenCallBar := -1;
+  end;
+  SetLength(LPhraseTargeted, Length(LPhrase.Phrases));
+  for I := 0 to High(LPhraseTargeted) do LPhraseTargeted[I] := False;
+
+  try
+    for I := 0 to High(LNegBundle.Decisions) do
+    begin
+      LDec := LNegBundle.Decisions[I];
+      P := LDec.PhraseIndex;
+      LIsMutedEffective := (LDec.ReplyIntent = mriMuteBridge);
+      LBrObj := TJSONObject.Create([
+        'bridge_id', LDec.Bridge.BridgeId,
+        'kind', 'call_answer',
+        'phrase_index', LDec.GlobalPhraseIndex,
+        'start_bar', LDec.GlobalPhraseIndex * 2,
+        'end_bar', LDec.GlobalPhraseIndex * 2 + 1,
+        'call_bar', LDec.GlobalCallBar,
+        'answer_bar', LDec.GlobalAnswerBar,
+        'relation_id', LDec.RelationId,
+        'donor_example_index', LDec.ExampleIndex,
+        'required_example_index', LDec.RequiredExampleIndex,
+        'enabled', not LIsMutedEffective,
+        'bridge_muted', LDec.BridgeMuted,
+        'required_by_operator', LDec.RequiredByOperator,
+        'yielded_to_pin', LDec.YieldedToPin,
+        'opened_answer_bar', LDec.OpenedAnswerBar,
+        'opened_call_bar', LDec.OpenedCallBar,
+        'chosen_arc', ProductionArcToken(LDec.ChosenArc),
+        'record_source', 'recorded_runtime']);
+      case LDec.ReplyIntent of
+        mriPreferLinked:  LBrObj.Add('reply_intent', 'prefer_linked');
+        mriRequireLinked: LBrObj.Add('reply_intent', 'require_linked');
+        mriForbidLinked:  LBrObj.Add('reply_intent', 'forbid_linked');
+        mriMuteBridge:    LBrObj.Add('reply_intent', 'mute_bridge');
+      else
+        LBrObj.Add('reply_intent', 'auto');
+      end;
+
+      { Apply updates strictly to phrases explicitly targeted by an operator
+        wdkRelationAnswer directive within the authorized Lead scope. Never
+        touch unrelated phrases whose automatic measured preference was active. }
+      LTargeted := LDec.ExplicitlyTargetedByOperator and AInpaintParts[2];
+      if (not LTargeted) and (LOldBridgesArr <> nil) then
+      begin
+        LOldBrObj := nil;
+        for J := 0 to LOldBridgesArr.Count - 1 do
+          if (LOldBridgesArr[J].JSONType = jtObject) and
+             (LOldBridgesArr.Objects[J].Get('phrase_index', -1) = LDec.GlobalPhraseIndex) then
+          begin
+            LOldBrObj := LOldBridgesArr.Objects[J];
+            Break;
+          end;
+        if LOldBrObj <> nil then
+        begin
+          LBrObj.Free;
+          LBrObj := TJSONObject(LOldBrObj.Clone);
+          LRecBridgesArr.Add(LBrObj);
+          Continue;
+        end;
+      end;
+      if (P >= 0) and (P < LPhrasesArr.Count) and (LPhrasesArr[P].JSONType = jtObject) then
+      begin
+        LPObj := LPhrasesArr.Objects[P];
+        LSlot := LDec.MotifSlot;
+        LOldChoice := '';
+        LWasLinked := False;
+        LOldSourceIdx := -1;
+        if (LPObj.Find('reply') <> nil) and (LPObj.Find('reply').JSONType = jtObject) then
+        begin
+          LOldChoice := LowerCase(LPObj.Objects['reply'].Get('link_choice', ''));
+          LWasLinked := (LOldChoice = 'linked');
+          LOldSourceIdx := LPObj.Objects['reply'].Get('example_index', -1);
+        end;
+
+        if not LTargeted then
+        begin
+          LBrObj.Add('link_chosen', LWasLinked);
+        end
+        else
+        begin
+          LPhraseTargeted[P] := True;
+          LPendingReply[I].PhraseIdx := P;
+          if LDec.OpenedAnswerBar and (LDec.AnswerBar >= 0) and (LDec.AnswerBar < LBarsArr.Count) and
+             (LBarsArr[LDec.AnswerBar].JSONType = jtObject) then
+          begin
+            LBarObj := LBarsArr.Objects[LDec.AnswerBar];
+            if not LBarObj.Get('pinned', False) then
+            begin
+              LPendingReply[I].OpenAnsBar := LDec.AnswerBar;
+              LPendingReply[I].OpenAnsArc := ProductionArcToken(LDec.ChosenArc);
+              if LDec.AnswerBar <= High(LProd.Bars) then
+              begin
+                LProd.Bars[LDec.AnswerBar].Arc := LDec.ChosenArc;
+                LProd.Bars[LDec.AnswerBar].ArcToken := ProductionArcToken(LDec.ChosenArc);
+              end;
+            end;
+          end;
+          if LDec.OpenedCallBar and (LDec.CallBar >= 0) and (LDec.CallBar < LBarsArr.Count) and
+             (LBarsArr[LDec.CallBar].JSONType = jtObject) then
+          begin
+            LBarObj := LBarsArr.Objects[LDec.CallBar];
+            if not LBarObj.Get('pinned', False) then
+            begin
+              LPendingReply[I].OpenCallBar := LDec.CallBar;
+              LPendingReply[I].OpenCallArc := ProductionArcToken(LDec.ChosenCallArc);
+              if LDec.CallBar <= High(LProd.Bars) then
+              begin
+                LProd.Bars[LDec.CallBar].Arc := LDec.ChosenCallArc;
+                LProd.Bars[LDec.CallBar].ArcToken := ProductionArcToken(LDec.ChosenCallArc);
+              end;
+            end;
+          end;
+          if LDec.ReconsiderDensity and (not LPhrase.Phrases[P].Pinned) and
+             (LPhrase.Phrases[P].Density = pcdSparseSing) then
+          begin
+            LPhrase.Phrases[P].Density := pcdLyricalHook;
+            LPhrase.Phrases[P].DensityToken := PhraseDensityTokenName(pcdLyricalHook);
+            LPendingReply[I].NewDensityTok := LPhrase.Phrases[P].DensityToken;
+          end;
+
+          if (LSlot >= 0) and (LSlot <= High(LMotifs.Motifs)) then
+          begin
+            ComputePhraseReplyWindow(P, LAllowed, LLate, LMaxActive);
+            LPhrSeed := FollowupHashMix32(Cardinal(LTrackSeed and $FFFFFFFF) xor
+              FollowupMul32Wrap(Cardinal(P + 1), 2654435761));
+            LRep := SolveMotifReply(LMotifs.Motifs[LSlot], LAllowed, rmExplore,
+              LPhrSeed, LLate, LMaxActive, True,
+              LDec.ReplyIntent, LDec.RequiredExampleIndex, LDec.PreferredExampleIndex,
+              LDec.ForbiddenExamplesMask, LDec.DonorPreferenceWeights);
+            if LRep.Linked then
+              SolveLinkedReplySecondTail(LMotifs.Motifs[LSlot], LMotifs, LRep,
+                LPhrSeed xor $5441494C);
+            { Consume ONLY the negotiator's resolved ReplyIntent: a hard require
+              must survive a concurrent soft mute! }
+            LNowLinked := LRep.Linked and (not LIsMutedEffective) and (LDec.ReplyIntent <> mriForbidLinked);
+            if LIsMutedEffective then LNewChoice := 'muted'
+            else if LNowLinked then LNewChoice := 'linked'
+            else LNewChoice := 'local';
+
+            LPhrase.Phrases[P].Reply := LRep;
+            UpdatePhraseThemeLine(P, LAllowed, LLate, LPhrSeed, False);
+
+            { Phase B5: stage candidate reply metadata locally; NEVER mutate AMeta
+              until a real performed splice actually commits! }
+            LPendingReply[I].Valid := True;
+            LPendingReply[I].NewChoice := LNewChoice;
+            LPendingReply[I].NowLinked := LNowLinked;
+            LPendingReply[I].IsMutedEffective := LIsMutedEffective;
+            LPendingReply[I].Rep := LRep;
+            LBrObj.Add('link_chosen', LNowLinked);
+
+            { Only mark this occurrence for performed rewrite when its solved
+              decision actually changed AND its answer span lies strictly inside
+              the previewed authorized bounds [AInpaintStartF, AInpaintEndF). }
+            if (LWasLinked <> LNowLinked) or
+               (LNowLinked and (LRep.SourceIndex >= 0) and (LRep.SourceIndex <> LOldSourceIdx)) then
+            begin
+              if PhraseStepFrameRange(P, LDec.Link.Second, LDec.Link.Span, LAnsStartF, LAnsEndF) and
+                 (LAnsStartF >= AInpaintStartF - 2) and (LAnsEndF <= AInpaintEndF + 2) then
+              begin
+                LChangedOcc[I] := True;
+                LNeedLeadRewrite := True;
+                if LAnsStartF < LWinStartF then LWinStartF := LAnsStartF;
+                if LAnsEndF > LWinEndF then LWinEndF := LAnsEndF;
+              end;
+            end;
+          end;
+        end;
+      end;
+      LRecBridgesArr.Add(LBrObj);
+    end;
+
+    Result := True;
+
+    { Materialize performed Lead answer update via the REAL TInstrumentalMusicStream
+      performer (AdmitProductionCell -> AdmitMusicFrame) and splice strictly the
+      changed targeted Lead answer spans onto the parent performed journal! }
+    if LNeedLeadRewrite and (APerfDec <> nil) and (ALogicalDec <> nil) and (LWinEndF > LWinStartF) then
+    begin
+      { Build stream options matching the saved parent track }
+      LPerfOpts := DefaultInstrumentalStreamOptions(ALogicalDec.Get('music_frames', Int64(0)));
+      LPerfOpts.Seed := LTrackSeed;
+      LPerfOpts.EnableProductionGraph := True;
+      LPerfOpts.LearnedProduction := LCorpus;
+      LPerfOpts.LearnedMotifs := LMotifs;
+      LPerfOpts.MatchPhraseBacking := True;
+      LPerfOpts.HarmonicClashGuard := True;
+      if AMeta.Find('acoustic_profile') <> nil then
+        LPerfOpts.AcousticProfile := DecodeStudioAcousticProfile(AMeta.Find('acoustic_profile'));
+      if (AMeta.Find('isolation') <> nil) and (AMeta.Find('isolation').JSONType = jtObject) then
+      begin
+        LIsoObj := AMeta.Objects['isolation'];
+        LPerfOpts.HarmonicClashGuard := LIsoObj.Get('harmonic_guard', True);
+        LPerfOpts.DisableLearnedGroove := LIsoObj.Get('disable_learned_groove', False);
+        LPerfOpts.DisableLearnedMotifs := LIsoObj.Get('disable_learned_motifs', False);
+        LPerfOpts.DisableDynamicVoices := LIsoObj.Get('disable_dynamic_voices', False);
+      end;
+      if (AMeta.Find('settings') <> nil) and (AMeta.Find('settings').JSONType = jtObject) then
+      begin
+        LSettObj := AMeta.Objects['settings'];
+        LPerfOpts.Tonic := LSettObj.Get('tonic', 0);
+        if (LSettObj.Find('multi_graph') <> nil) and (LSettObj.Find('multi_graph').JSONType = jtObject) then
+        begin
+          LMgObj := LSettObj.Objects['multi_graph'];
+          LPerfOpts.EnablePhysicalStrings := LMgObj.Get('physical_strings', False);
+          LPerfOpts.EnablePhysicalDrums := LMgObj.Get('physical_drums', False);
+          LQualStr := LowerCase(Trim(LMgObj.Get('physical_quality', 'studio')));
+          if LQualStr = 'draft' then LPerfOpts.PhysicalQuality := pqtDraft
+          else if LQualStr = 'luthiery' then LPerfOpts.PhysicalQuality := pqtLuthiery
+          else LPerfOpts.PhysicalQuality := pqtStudio;
+        end;
+      end;
+      if (AMeta.Find('roles') <> nil) and (AMeta.Find('roles').JSONType = jtArray) then
+        for K := 0 to Min(2, AMeta.Arrays['roles'].Count - 1) do
+          if AMeta.Arrays['roles'][K].JSONType = jtObject then
+            LPerfOpts.PhysicalRoleIds[K] := Trim(AMeta.Arrays['roles'].Objects[K].Get('instrument_id', ''));
+
+      { Hydrate untargeted phrases so preceding lead/pair/fragment state matches
+        the parent generation when the real stream enters the targeted phrase. }
+      for Q := 0 to High(LPhrase.Phrases) do
+      begin
+        if LPhraseTargeted[Q] then Continue;
+        LSlot := LPhrase.Phrases[Q].MotifSlot;
+        if LPhrase.Phrases[Q].PlaysHook or LPhrase.Phrases[Q].VocalActive or
+           (LPhrase.Phrases[Q].Density = pcdTacet) or
+           (not (LPhrase.Phrases[Q].Role in [prLearnedMotif, prLearnedVar])) or
+           (LSlot < 0) or (LSlot > High(LMotifs.Motifs)) then Continue;
+        ComputePhraseReplyWindow(Q, LAllowed, LLate, LMaxActive);
+        LPhrSeed := FollowupHashMix32(Cardinal(LTrackSeed and $FFFFFFFF) xor
+          FollowupMul32Wrap(Cardinal(Q + 1), 2654435761));
+        if LPhrase.Phrases[Q].Reply.SourceIndex >= 0 then
+        begin
+          if LPhrase.Phrases[Q].Reply.Linked then
+            LOldIntent := mriRequireLinked
+          else
+            LOldIntent := mriForbidLinked;
+          try
+            LRep := SolveMotifReply(LMotifs.Motifs[LSlot], LAllowed, rmExplore,
+              LPhrSeed, LLate, LMaxActive, True, LOldIntent,
+              IfThen(LOldIntent = mriRequireLinked, LPhrase.Phrases[Q].Reply.SourceIndex, -1), -1);
+            if LRep.Linked then
+              SolveLinkedReplySecondTail(LMotifs.Motifs[LSlot], LMotifs, LRep,
+                LPhrSeed xor $5441494C);
+            LPhrase.Phrases[Q].Reply := LRep;
+          except
+            { Keep decoded reply on untargeted phrase if arrangement changed }
+          end;
+        end;
+        UpdatePhraseThemeLine(Q, LAllowed, LLate, LPhrSeed, LPerfOpts.DisableLearnedGroove);
+      end;
+
+      { Build exact authorized Lead answer splice spans (aligned to logical cell boundaries) }
+      for K := 0 to 5 do LRelParts[K] := (K = 2);
+      LRelSpans := nil;
+      for I := 0 to High(LNegBundle.Decisions) do
+      begin
+        if not LChangedOcc[I] then Continue;
+        LDec := LNegBundle.Decisions[I];
+        if PhraseStepFrameRange(LDec.PhraseIndex, LDec.Link.Second, LDec.Link.Span, LAnsStartF, LAnsEndF) then
+        begin
+          K := Length(LRelSpans);
+          SetLength(LRelSpans, K + 1);
+          LRelSpans[K].StartFrame := LAnsStartF;
+          LRelSpans[K].EndFrame := LAnsEndF;
+          LRelSpans[K].Parts := LRelParts;
+          LRelSpans[K].EditHarmony := False;
+          LRelSpans[K].EditRhythm := False;
+        end;
+      end;
+
+      if (LLogChunkCount > 0) and (Length(LRelSpans) > 0) then
+      begin
+        LNewPerf := nil;
+        LMemStream := TMemoryStream.Create;
+        LParentPerfStream := nil;
+        try
+          LMemSink := TPerfMemDecisionSink.Create(LMemStream);
+          try
+            ReperformLogicalJournalWithPlans(LLogicalChunks, LTotalCells, LSr,
+              LPerfOpts, LProd, LPhrase, LMemSink.Sink, AProgress);
+            LMemSink.Seal;
+          finally
+            LMemSink.Free;
+          end;
+          LMemStream.Position := 0;
+          LParentPerfStream := OpenStudioDecisionJournal(ACatalogRoot, APerfDec, AProgress);
+          LRelSpliceChanged := 0;
+          LRelActS := -1;
+          LRelActE := -1;
+          LNewPerf := SpliceStudioDecisionJournal(ACatalogRoot, AJobId, '-rel',
+            LParentPerfStream, LMemStream, LRelParts, LWinStartF, LWinEndF,
+            False, False, LRelSpliceChanged, LRelActS, LRelActE, AProgress,
+            nil, False, nil, LRelSpans);
+        finally
+          LParentPerfStream.Free;
+          LMemStream.Free;
+        end;
+
+        if (LRelSpliceChanged > 0) and (LNewPerf <> nil) then
+        begin
+          { Phase B5 atomic commit: update performed journal AND corresponding
+            AMeta phrase/production/bridge metadata together ONLY for actually
+            spliced occurrences! A no-op retains parent metadata verbatim. }
+          for I := 0 to High(LNegBundle.Decisions) do
+          begin
+            if (not LChangedOcc[I]) or (not LPendingReply[I].Valid) then Continue;
+            P := LPendingReply[I].PhraseIdx;
+            if (LPendingReply[I].OpenAnsBar >= 0) and (LPendingReply[I].OpenAnsBar < LBarsArr.Count) and
+               (LBarsArr[LPendingReply[I].OpenAnsBar].JSONType = jtObject) then
+              LBarsArr.Objects[LPendingReply[I].OpenAnsBar].Strings['arc'] := LPendingReply[I].OpenAnsArc;
+            if (LPendingReply[I].OpenCallBar >= 0) and (LPendingReply[I].OpenCallBar < LBarsArr.Count) and
+               (LBarsArr[LPendingReply[I].OpenCallBar].JSONType = jtObject) then
+              LBarsArr.Objects[LPendingReply[I].OpenCallBar].Strings['arc'] := LPendingReply[I].OpenCallArc;
+            if (P >= 0) and (P < LPhrasesArr.Count) and (LPhrasesArr[P].JSONType = jtObject) then
+            begin
+              LPObj := LPhrasesArr.Objects[P];
+              if (LPendingReply[I].NewDensityTok <> '') and (LPObj.Find('density') <> nil) then
+                LPObj.Strings['density'] := LPendingReply[I].NewDensityTok;
+              if (LPObj.Find('reply') <> nil) and (LPObj.Find('reply').JSONType = jtObject) then
+              begin
+                LRepObj := LPObj.Objects['reply'];
+                LRepObj.Strings['link_choice'] := LPendingReply[I].NewChoice;
+                if LPendingReply[I].Rep.SourceIndex >= 0 then
+                  LRepObj.Integers['example_index'] := LPendingReply[I].Rep.SourceIndex;
+                if LPendingReply[I].IsMutedEffective or (not LPendingReply[I].NowLinked) then
+                begin
+                  { Clear stale second-tail variation metadata on mute/unlink }
+                  if LRepObj.Find('second_tail_varied') <> nil then
+                    LRepObj.Booleans['second_tail_varied'] := False
+                  else
+                    LRepObj.Add('second_tail_varied', False);
+                  if LRepObj.Find('second_tail_kind') <> nil then
+                    LRepObj.Strings['second_tail_kind'] := '';
+                  if LRepObj.Find('second_tail_pitch_delta') <> nil then
+                    LRepObj.Delete('second_tail_pitch_delta');
+                  if LRepObj.Find('second_tail_accent_pct') <> nil then
+                    LRepObj.Delete('second_tail_accent_pct');
+                  if LRepObj.Find('second_tail_gate_pct') <> nil then
+                    LRepObj.Delete('second_tail_gate_pct');
+                end
+                else
+                begin
+                  if LRepObj.Find('second_tail_varied') <> nil then
+                    LRepObj.Booleans['second_tail_varied'] := LPendingReply[I].Rep.SecondTailVaried
+                  else
+                    LRepObj.Add('second_tail_varied', LPendingReply[I].Rep.SecondTailVaried);
+                  if LPendingReply[I].Rep.SecondTailVaried then
+                  begin
+                    if LRepObj.Find('second_tail_kind') <> nil then
+                      LRepObj.Strings['second_tail_kind'] := LPendingReply[I].Rep.SecondTailKind
+                    else
+                      LRepObj.Add('second_tail_kind', LPendingReply[I].Rep.SecondTailKind);
+                    if LRepObj.Find('second_tail_pitch_delta') <> nil then
+                      LRepObj.Integers['second_tail_pitch_delta'] := LPendingReply[I].Rep.SecondTailPitchDelta
+                    else
+                      LRepObj.Add('second_tail_pitch_delta', LPendingReply[I].Rep.SecondTailPitchDelta);
+                    if LRepObj.Find('second_tail_accent_pct') <> nil then
+                      LRepObj.Integers['second_tail_accent_pct'] := LPendingReply[I].Rep.SecondTailAccentPercent
+                    else
+                      LRepObj.Add('second_tail_accent_pct', LPendingReply[I].Rep.SecondTailAccentPercent);
+                    if LRepObj.Find('second_tail_gate_pct') <> nil then
+                      LRepObj.Integers['second_tail_gate_pct'] := LPendingReply[I].Rep.SecondTailGatePercent
+                    else
+                      LRepObj.Add('second_tail_gate_pct', LPendingReply[I].Rep.SecondTailGatePercent);
+                  end
+                  else
+                  begin
+                    if LRepObj.Find('second_tail_kind') <> nil then
+                      LRepObj.Strings['second_tail_kind'] := '';
+                    if LRepObj.Find('second_tail_pitch_delta') <> nil then
+                      LRepObj.Delete('second_tail_pitch_delta');
+                    if LRepObj.Find('second_tail_accent_pct') <> nil then
+                      LRepObj.Delete('second_tail_accent_pct');
+                    if LRepObj.Find('second_tail_gate_pct') <> nil then
+                      LRepObj.Delete('second_tail_gate_pct');
+                  end;
+                end;
+                SetOrReplaceArray(LRepObj, 'break_steps', EncodeStepSetJSON(LPendingReply[I].Rep.BreakSteps));
+                SetOrReplaceArray(LRepObj, 'lead_rest_steps', EncodeStepSetJSON(LPendingReply[I].Rep.LeadRests));
+                SetOrReplaceArray(LRepObj, 'pair_eligible_steps', EncodeStepSetJSON(LPendingReply[I].Rep.PairEvidence));
+                SetOrReplaceArray(LRepObj, 'paired_steps', EncodeStepSetJSON(LPendingReply[I].Rep.PairSteps));
+              end;
+            end;
+          end;
+          if AMeta.Find('recorded_bridges') <> nil then AMeta.Delete('recorded_bridges');
+          AMeta.Add('recorded_bridges', LRecBridgesArr);
+          LRecBridgesArr := nil;
+
+          FreeAndNil(APerfDec);
+          APerfDec := LNewPerf;
+          ANotesChanged := True;
+          APerfChangedCells := LRelSpliceChanged;
+          APerfStartF := LRelActS;
+          APerfEndF := LRelActE;
+        end
+        else
+          LNewPerf.Free;
+      end;
+    end;
+  finally
+    LRecBridgesArr.Free;
+  end;
 end;
 
 function BuildPartsSummary(const AEnabled: array of Boolean): String;
@@ -139,6 +916,7 @@ var
   LGuardLead: Boolean;
   LInpaintParts: TStudioInpaintPartFlags;
   LInpaintSpans: TStudioFrameSpans;
+  LSpansArr: TJSONArray;
   LInpaintStartF, LInpaintEndF, LPerfChanged, LPerfActS, LPerfActE: Int64;
   LInpaintPartsSum, LRevSrcId: String;
   LPartsArrJson: TJSONArray;
@@ -160,7 +938,9 @@ var
   LSliceNote: TMusicalNoteRequest;
   LWinBlend, LSrcL, LSrcR: Double;
   LSliceNoteIdx: Integer;
-  LAdaptPct, LParentAdaptPct, LTonic, LReplayRate: Integer;
+  LAdaptPct, LParentAdaptPct, LTonic, LReplayRate, LExprVersion, LReplayTempoUs: Integer;
+  LRebuiltDesign: TJSONObject;
+  LStyleHintStr: String;
   LEnabledParts: array[0..5] of Boolean;
   LInstIds: array[0..2] of String;
   LAcousticProfile: TAcousticProfile;
@@ -176,6 +956,7 @@ var
   LPbufStems: array[0..5] of array of Single;
   LPbufBlockStart, LPbufBlockLen: array of Int64;
   LPhysCapFrames, LRecFrames, LRecBlocks, LBlockLen, LBlockStart, LCellStart: Int64;
+  LRelPerfChanged, LRelPerfStartF, LRelPerfEndF: Int64;
   LPhysDeltaScale, LPL, LPR, LGrit01: Double;
   LUserLevels: array[0..5] of Double;
   I, J, R, LFrameIdx, LStemIdx, LBlockIdx: Integer;
@@ -395,7 +1176,7 @@ var
       begin
         LId := BarVoice(B, K);
         if (LId = '') or (LId = LInstIds[K]) then Continue;
-        if LVoiceBank = nil then LVoiceBank := TCatalogVoiceBank.Create(LReplayRate);
+        if LVoiceBank = nil then LVoiceBank := TCatalogVoiceBank.Create(LReplayRate, LExprVersion);
         if LEnabledParts[K] and TryMapRecipeIdToPhysicalKind(LId, LPhysKind) then
           LHasPotentialPhysical := True;
       end;
@@ -621,6 +1402,39 @@ begin
       LAcousticProfile := DefaultAcousticProfile;
     LGrit01 := IfThen(LAcousticProfile.Valid, LAcousticProfile.Grit01, 0.0);
     LTonic := LSettings.Get('tonic', 0);
+
+    LExprVersion := DefaultInstrumentExpressionVersion;
+    if (LSettings.Find('multi_graph') <> nil) and (LSettings.Find('multi_graph').JSONType = jtObject) and
+       (LSettings.Objects['multi_graph'].Find('expression_version') <> nil) then
+      LExprVersion := Max(0, Min(1, LSettings.Objects['multi_graph'].Get('expression_version', DefaultInstrumentExpressionVersion)));
+    if ARequest.Find('expression_version') <> nil then
+    begin
+      LExprVersion := Max(0, Min(1, ARequest.Integers['expression_version']));
+      if (LSettings.Find('multi_graph') <> nil) and (LSettings.Find('multi_graph').JSONType = jtObject) then
+      begin
+        if LSettings.Objects['multi_graph'].Find('expression_version') <> nil then
+          LSettings.Objects['multi_graph'].Delete('expression_version');
+        LSettings.Objects['multi_graph'].Add('expression_version', LExprVersion);
+      end;
+      if (ARequest.Find('sound_design') = nil) and
+         (LSettings.Find('instruments') <> nil) and (LSettings.Find('instruments').JSONType = jtArray) and
+         (LSettings.Arrays['instruments'].Count = 3) then
+      begin
+        LReplayTempoUs := Round(60000000.0 / Max(40, LSettings.Get('tempo_bpm', 116)));
+        LStyleHintStr := '';
+        if (LMeta.Find('production_graph') <> nil) and (LMeta.Find('production_graph').JSONType = jtObject) then
+          LStyleHintStr := LMeta.Objects['production_graph'].Get('style_hint', '');
+        LRebuiltDesign := StudioAdaptiveSoundDesign(LStyleHintStr, LAcousticProfile, LReplayTempoUs,
+          LSettings.Arrays['instruments'].Strings[0],
+          LSettings.Arrays['instruments'].Strings[1],
+          LSettings.Arrays['instruments'].Strings[2], LReplayRate, False, LExprVersion);
+        if LRebuiltDesign <> nil then
+        begin
+          if LSettings.Find('sound_design') <> nil then LSettings.Delete('sound_design');
+          LSettings.Add('sound_design', LRebuiltDesign);
+        end;
+      end;
+    end;
 
     LParentReplayPath := StudioJobDirectory(ACatalogRoot, ARequest.Strings['parent_job_id']) +
       PathDelim + 'instrumental-reperformance.json';
@@ -853,6 +1667,22 @@ begin
         LInpaintEndF := ARequest.Objects['note_edit'].Int64s['end_frame'];
         for I := 0 to 5 do
           LInpaintParts[I] := ARequest.Objects['note_edit'].Arrays['parts'].Booleans[I];
+        { Validate any request-supplied resolved_spans masks strictly so malformed or
+          short armed_parts arrays are rejected rather than silently widening scope. }
+        if ARequest.Objects['note_edit'].Find('resolved_spans') <> nil then
+        begin
+          Need(ARequest.Objects['note_edit'].Find('resolved_spans').JSONType = jtArray,
+            'note_edit.resolved_spans must be an array');
+          LSpansArr := ARequest.Objects['note_edit'].Arrays['resolved_spans'];
+          for I := 0 to LSpansArr.Count - 1 do
+          begin
+            Need(LSpansArr[I].JSONType = jtObject, 'note_edit.resolved_spans entry must be an object');
+            if LSpansArr.Objects[I].Find('armed_parts') <> nil then
+              Need((LSpansArr.Objects[I].Find('armed_parts').JSONType = jtArray) and
+                   (LSpansArr.Objects[I].Arrays['armed_parts'].Count = 6),
+                'note_edit.resolved_spans armed_parts must contain 6 booleans');
+          end;
+        end;
       end;
       FreeAndNil(LFile);
       LDecisions := LNoteChanges.Objects['decisions'];
@@ -887,14 +1717,19 @@ begin
           else
             LOverlayPerfStream := OpenStudioDecisionJournal(ACatalogRoot, LDecisions, AProgress);
 
-          if (LOriginalNotes <> nil) and (LDecisions.Strings['sha256'] =
-             LMeta.Objects['decisions'].Strings['sha256']) then
+          if (not LIsRevert) and (not LNotesChanged) and
+             (LDecisions.Strings['sha256'] = LMeta.Objects['decisions'].Strings['sha256']) then
           begin
-            { A repeated WFC choice should retain even the original chunk boundaries. }
+            { Zero logical cells changed: retain exact parent performed journal so an
+              unchanged Hold is NEVER overwritten into an Attack by overlaying the
+              unperformed logical journal! }
             LNewPerfDec := TJSONObject(LParentPerfDec.Clone);
             LPerfChanged := 0;
-            LNoteChanges.Objects['edit_report'].Add('lead_mapping', 'played_attacks');
-            LNoteChanges.Objects['edit_report'].Add('repitched_cells', 0);
+            if LOriginalNotes <> nil then
+            begin
+              LNoteChanges.Objects['edit_report'].Add('lead_mapping', 'played_attacks');
+              LNoteChanges.Objects['edit_report'].Add('repitched_cells', 0);
+            end;
           end
           else
             LNewPerfDec := SpliceStudioDecisionJournal(ACatalogRoot, AJobId, '-performed',
@@ -908,11 +1743,66 @@ begin
           FreeAndNil(LParentPerfStream);
           FreeAndNil(LRevertSrcPerfDec);
         end;
+        LRelPerfChanged := 0;
+        LRelPerfStartF := -1;
+        LRelPerfEndF := -1;
+        if (not LIsRevert) and (ARequest.Find('note_edit') <> nil) then
+          ApplyAuthoritativeRelationshipEdit(ACatalogRoot, AJobId,
+            ARequest.Objects['note_edit'], LMeta, LDecisions,
+            LNewPerfDec, LNotesChanged, LInpaintParts, LInpaintStartF, LInpaintEndF,
+            LRelPerfChanged, LRelPerfStartF, LRelPerfEndF, AProgress);
+        if LRelPerfChanged > 0 then
+        begin
+          if LPerfChanged = 0 then
+          begin
+            LPerfActS := LRelPerfStartF;
+            LPerfActE := LRelPerfEndF;
+          end
+          else
+          begin
+            LPerfActS := Min(LPerfActS, LRelPerfStartF);
+            LPerfActE := Max(LPerfActE, LRelPerfEndF);
+          end;
+          Inc(LPerfChanged, LRelPerfChanged);
+        end;
+        if LNoteChanges.Objects['edit_report'].Find('logical_changed_cells') = nil then
+          LNoteChanges.Objects['edit_report'].Add('logical_changed_cells',
+            LNoteChanges.Objects['edit_report'].Int64s['changed_cells']);
+        if LNoteChanges.Objects['edit_report'].Find('performed_changed_cells') <> nil then
+          LNoteChanges.Objects['edit_report'].Int64s['performed_changed_cells'] := LPerfChanged
+        else
+          LNoteChanges.Objects['edit_report'].Add('performed_changed_cells', LPerfChanged);
+        if LPerfChanged > 0 then
+        begin
+          if LNoteChanges.Objects['edit_report'].Find('performed_start_frame') <> nil then
+            LNoteChanges.Objects['edit_report'].Int64s['performed_start_frame'] := LPerfActS
+          else
+            LNoteChanges.Objects['edit_report'].Add('performed_start_frame', LPerfActS);
+          if LNoteChanges.Objects['edit_report'].Find('performed_end_frame') <> nil then
+            LNoteChanges.Objects['edit_report'].Int64s['performed_end_frame'] := LPerfActE
+          else
+            LNoteChanges.Objects['edit_report'].Add('performed_end_frame', LPerfActE);
+          if LNoteChanges.Objects['edit_report'].Int64s['changed_cells'] = 0 then
+          begin
+            LNoteChanges.Objects['edit_report'].Int64s['actual_start_frame'] := LPerfActS;
+            LNoteChanges.Objects['edit_report'].Int64s['actual_end_frame'] := LPerfActE;
+          end;
+        end;
         LScoreReceipt := LNewPerfDec;
         LUsingPerformedJournal := True;
         if LMeta.Find('performed_decisions') <> nil then
           LMeta.Delete('performed_decisions');
         LMeta.Add('performed_decisions', LNewPerfDec.Clone);
+      end
+      else if (not LIsRevert) and (ARequest.Find('note_edit') <> nil) then
+      begin
+        LRelPerfChanged := 0;
+        LRelPerfStartF := -1;
+        LRelPerfEndF := -1;
+        ApplyAuthoritativeRelationshipEdit(ACatalogRoot, AJobId,
+          ARequest.Objects['note_edit'], LMeta, LDecisions,
+          LNewPerfDec, LNotesChanged, LInpaintParts, LInpaintStartF, LInpaintEndF,
+          LRelPerfChanged, LRelPerfStartF, LRelPerfEndF, AProgress);
       end;
 
       LFile := OpenStudioDecisionJournal(ACatalogRoot, LScoreReceipt, AProgress);
@@ -1014,7 +1904,7 @@ begin
         LHasSound and ((LMeta.Objects['applied_sound'].Find('part') = nil) or
           (LMeta.Objects['applied_sound'].Integers['part'] < 0) or
           (LMeta.Objects['applied_sound'].Integers['part'] = I)), LReplayRate,
-        LSettings, I);
+        LSettings, I, LExprVersion);
       LBindings[I].Instrument := LInstruments[I].Instrument;
       LRecipeJSON := EncodeStudioInstrumentRecipe(LInstruments[I].CopyRecipe);
       if LMeta.Arrays['roles'].Objects[I].Find('instrument_recipe') <> nil then
@@ -1202,12 +2092,16 @@ begin
               if not LIsRevert then
               begin
                 LCellStart := LMusicStream.AdmittedFrames;
-                if (LCellStart + LCell.FrameCount > LInpaintStartF) and (LCellStart < LInpaintEndF) then
+                if ((Length(LInpaintSpans) > 0) and
+                    StudioSpanIntersects(LInpaintSpans, LCellStart, LCellStart + LCell.FrameCount, -1)) or
+                   ((Length(LInpaintSpans) = 0) and
+                    (LCellStart + LCell.FrameCount > LInpaintStartF) and (LCellStart < LInpaintEndF)) then
                 begin
                   ApplyUniversalHarmonicGuard(LCurFrame, LStepCounter mod 8, LPlayingIds[1], LGrit01);
                   for R := 0 to Min(2, High(LCurFrame)) do
-                    if not LInpaintParts[R] or ((Length(LInpaintSpans) > 0) and
-                      not StudioSpanIntersects(LInpaintSpans, LCellStart, LCellStart + LCell.FrameCount, R)) then
+                    if (not LInpaintParts[R]) or
+                       ((Length(LInpaintSpans) > 0) and
+                        (not StudioSpanIntersects(LInpaintSpans, LCellStart, LCellStart + LCell.FrameCount, R))) then
                     begin
                       LCurFrame[R].Action := LCell.Parts[R].Action;
                       LCurFrame[R].Tones := Copy(LCell.Parts[R].Tones);
@@ -1457,7 +2351,8 @@ begin
           (ARequest.Find('instruments') = nil) and (ARequest.Find('tone_rigs') = nil) and
           (ARequest.Find('levels') = nil) and (ARequest.Find('enabled_parts') = nil) and
           (ARequest.Find('adaptive_timbre_enabled') = nil) and (ARequest.Find('adaptive_timbre_pct') = nil) and
-          (ARequest.Find('sound_design') = nil) and (ARequest.Find('percussion_kit') = nil);
+          (ARequest.Find('sound_design') = nil) and (ARequest.Find('percussion_kit') = nil) and
+          (ARequest.Find('expression_version') = nil);
         if LNoAudioOverrides and (not LEditHarmOrRhy) then
         begin
           for R := 0 to 2 do
@@ -1657,7 +2552,7 @@ begin
         begin
           RenderPhysicalRoleStemsParallel(LPhysLedgers, LReplayRate, LRecFrames,
             LPhysQuality, LAcousticProfile, LTonic, LOptions.Seed, LPhysResults,
-            TPhysicalRenderCheck(ACheck), AProgress);
+            TPhysicalRenderCheck(ACheck), AProgress, LExprVersion);
 
           for R := 0 to 2 do
             if LReusedPhysRole[R] then
@@ -1764,7 +2659,7 @@ begin
         begin
           RenderPhysicalDrumStems(LPhysDrumLedger, LReplayRate, LRecFrames,
             LPhysQuality, LAcousticProfile, Cardinal(LOptions.Seed xor $57D00),
-            LPhysDrumResult, TPhysicalRenderCheck(ACheck), AProgress);
+            LPhysDrumResult, TPhysicalRenderCheck(ACheck), AProgress, LExprVersion);
           if LPhysDrumResult.Active then
           begin
             LPhysAnyRendered := True;
@@ -2056,6 +2951,44 @@ begin
        (LMeta.Find('hook_return_constraints') <> nil) and
        (LMeta.Find('hook_return_constraints').JSONType = jtArray) then
       LResult.Add('hook_return_constraints', LMeta.Arrays['hook_return_constraints'].Clone);
+    if LNoteEdit then
+    begin
+      if (LMeta.Find('phrase_graph') <> nil) and (LMeta.Find('phrase_graph').JSONType = jtObject) then
+      begin
+        if LResult.Find('phrase_graph') <> nil then LResult.Delete('phrase_graph');
+        LResult.Add('phrase_graph', LMeta.Objects['phrase_graph'].Clone);
+      end;
+      if (LMeta.Find('production_graph') <> nil) and (LMeta.Find('production_graph').JSONType = jtObject) then
+      begin
+        if LResult.Find('production_graph') <> nil then LResult.Delete('production_graph');
+        LResult.Add('production_graph', LMeta.Objects['production_graph'].Clone);
+      end;
+      if (LMeta.Find('recorded_bridges') <> nil) and (LMeta.Find('recorded_bridges').JSONType = jtArray) then
+      begin
+        if LResult.Find('recorded_bridges') <> nil then LResult.Delete('recorded_bridges');
+        LResult.Add('recorded_bridges', LMeta.Arrays['recorded_bridges'].Clone);
+      end;
+      if (LMeta.Find('recorded_pockets') <> nil) and (LMeta.Find('recorded_pockets').JSONType = jtArray) then
+      begin
+        if LResult.Find('recorded_pockets') <> nil then LResult.Delete('recorded_pockets');
+        LResult.Add('recorded_pockets', LMeta.Arrays['recorded_pockets'].Clone);
+      end;
+      if (LMeta.Find('recorded_pockets_intermediate') <> nil) and
+         (LMeta.Find('recorded_pockets_intermediate').JSONType = jtArray) then
+      begin
+        if LResult.Find('recorded_pockets_intermediate') <> nil then
+          LResult.Delete('recorded_pockets_intermediate');
+        LResult.Add('recorded_pockets_intermediate', LMeta.Arrays['recorded_pockets_intermediate'].Clone);
+      end;
+    end;
+    if (LResult.Find('recorded_pockets') = nil) and
+       (LMeta.Find('recorded_pockets') <> nil) and
+       (LMeta.Find('recorded_pockets').JSONType = jtArray) then
+      LResult.Add('recorded_pockets', LMeta.Arrays['recorded_pockets'].Clone);
+    if (LResult.Find('recorded_pockets_intermediate') = nil) and
+       (LMeta.Find('recorded_pockets_intermediate') <> nil) and
+       (LMeta.Find('recorded_pockets_intermediate').JSONType = jtArray) then
+      LResult.Add('recorded_pockets_intermediate', LMeta.Arrays['recorded_pockets_intermediate'].Clone);
     if LNoteEdit then
     begin
       if LMeta.Find('physical_modeling') <> nil then

@@ -26,6 +26,9 @@ uses
   pythian.wave.stream,
   pythian.music.blend,
   pythian.music.decisions,
+  pythian.music.directions,
+  pythian.music.relationships,
+  pythian.music.behaviors,
   wfc_sequence,
   wfc_sequence_text,
   pythian.wfc.layers,
@@ -34,6 +37,10 @@ uses
   pythian.wfc.style.learner,
   pythian.wfc.semantic.style,
   pythian.wfc.instrumental.blend,
+  pythian.wfc.production,
+  pythian.wfc.phrase,
+  pythian.wfc.behavior.negotiate,
+  pythian.wfc.relationship.bridge,
   pythian.tools.studio.style.json,
   pythian.tools.studio.&library.discovery,
   pythian.tools.studio.projects,
@@ -365,16 +372,20 @@ begin
 end;
 
 function MakeStyleGenRequest(const AJobId, AStyleId: String;
-  const AProj: TJSONObject; const ABlendObj: TJSONObject; const ASeed: Integer): TJSONObject;
+  const AProj: TJSONObject; const ABlendObj: TJSONObject; const ASeed: Integer;
+  const APercKit: String = ''; const APhysDrums: String = 'off';
+  const ADurationMs: Int64 = 10000): TJSONObject;
 var
   LMg: TJSONObject;
 begin
   LMg := TJSONObject.Create([
     'evolution_steps', 0,
     'physical_strings', False,
-    'physical_drums', 'off',
-    'physical_quality', 'studio',
+    'physical_drums', APhysDrums,
+    'physical_quality', 'draft',
     'harmonic_clash_guard', True]);
+  if APercKit <> '' then
+    LMg.Add('percussion_kit', APercKit);
   Result := TJSONObject.Create([
     'format', 'pythian.studio.job.write.v1',
     'job_id', AJobId,
@@ -383,7 +394,7 @@ begin
     'project_revision', AProj.Integers['revision'],
     'project_snapshot_sha256', AProj.Strings['snapshot_sha256'],
     'style_id', AStyleId,
-    'duration_ms', Int64(10000),
+    'duration_ms', ADurationMs,
     'seeds', TJSONArray.Create([ASeed]),
     'multi_graph', LMg]);
   if ABlendObj <> nil then
@@ -443,7 +454,9 @@ procedure TestB2B3GenealogyAndDeduplication(const ARoot: String);
 var
   LCatalog, LLibDir, LWavA, LWavB: String;
   LDisc, LEntryA, LEntryB, LProjA, LProjB: TJSONObject;
-  LJobReq, LEnq, LJobA, LJobB, LJobChild1, LJobChild1Rep, LJobGrand: TJSONObject;
+  LJobReq, LEnq, LJobA, LJobB, LJobChild1, LJobChild1Rep, LJobGrand, LJobKit: TJSONObject;
+  LKitIdx: Integer;
+  LKitReqKey, LKitPlanned, LKitPhysical: String;
   LStyleA, LStyleB, LStyleChild, LStyleGrand: TJSONObject;
   LInspChild, LInspGrand, LBlendObj, LDimsObj, LReblendObj, LReblendDims: TJSONObject;
   LResA, LResB, LResC1, LResC1Rep, LResG2: TJSONObject;
@@ -457,7 +470,7 @@ var
   LAn0, LAn50, LAn100: TInstrumentalBlendAnalysis;
   LListObj, LInspA, LInspB: TJSONObject;
   LStylesArr: TJSONArray;
-  LRejectedHard, LRejectedCap, LRejectedInh, LRejectedDisjointEnr0, LFoundAFalse, LFoundBFalse, LFoundC1True, LFoundG2True: Boolean;
+  LRejectedHard, LRejectedCap, LRejectedInh, LRejectedDisjointEnr0, LFoundAFalse, LFoundBFalse, LFoundC1True, LFoundG2True, LRejected: Boolean;
   LProvArr: TJSONArray;
   I, K, LMaxRunW, LDonorPlayed0, LDonorPlayed50, LDonorPlayed100, LSeedLoop: Integer;
   LFoundRhyProv, LFoundMelProv, LEnr0Differs50, LEnr50Differs100: Boolean;
@@ -987,6 +1000,274 @@ begin
       'B3 Child Gen-1 produces distinct output from both Parent A and Parent B');
     Check((LHashG2 <> LHashA) and (LHashG2 <> LHashB) and (LHashG2 <> LHashC1),
       'B3 Grandchild Gen-2 produces distinct output from parents and Child Gen-1');
+
+    { Fourth-review kit caveat: verify saved-style creation honors differing kit (analog_808),
+      explicit standard, AND auto with exact parity between planned bars and physical_modeling.drums.kit! }
+    for LKitIdx := 0 to 2 do
+    begin
+      case LKitIdx of
+        0: LKitReqKey := 'analog_808';
+        1: LKitReqKey := 'standard';
+      else
+        LKitReqKey := 'auto';
+      end;
+      LJobReq := MakeStyleGenRequest('m5-kit-' + LKitReqKey, LStyleIdA, LProjA, nil, 2026,
+        LKitReqKey, 'on', 6000);
+      try
+        LEnq := EnqueueStudioJob(LCatalog, LJobReq);
+        LEnq.Free;
+      finally
+        LJobReq.Free;
+      end;
+      RunStudioWorker(LCatalog, 'm5-kit-' + LKitReqKey, LLibDir);
+      LJobKit := ReadStudioJob(LCatalog, 'm5-kit-' + LKitReqKey);
+      try
+        Check(LJobKit.Strings['status'] = 'completed', 'Kit parity saved-style job completed (' + LKitReqKey + ')');
+        LKitPlanned := LJobKit.Objects['results'].Objects['production_graph'].Arrays['bars'].Objects[0].Get('perc_kit', '');
+        LKitPhysical := LJobKit.Objects['results'].Objects['physical_modeling'].Objects['drums'].Get('kit', '');
+        if LKitReqKey <> 'auto' then
+          Check((LKitPlanned = LKitReqKey) and (LKitPhysical = LKitReqKey),
+            Format('Kit parity explicit %s: planned=%s physical=%s', [LKitReqKey, LKitPlanned, LKitPhysical]))
+        else
+          Check((LKitPlanned <> '') and (LKitPlanned = LKitPhysical),
+            Format('Kit parity auto: planned=%s matches physical=%s', [LKitPlanned, LKitPhysical]));
+      finally
+        LJobKit.Free;
+      end;
+    end;
+
+    { Finding 4c: SaveStudioStyle validates kept discoveries against parent job,
+      never duplicates kept_relationships into kept_behavior_bundle, and honors
+      explicit keep_relationships_mode (append vs replace)! }
+    begin
+      LJobReq := TJSONObject.Create([
+        'format', 'pythian.studio.style.write.v1',
+        'job_id', 'm5-parent-a',
+        'name', 'Invalid Missing Lock Style',
+        'keep_relationships', TJSONArray.Create([
+          TJSONObject.Create([
+            'kind', 'answer_return',
+            'relation_id', 'missing',
+            'role', 'lead',
+            'phrase_index', 99,
+            'locked', True
+          ])
+        ])
+      ]);
+      LEnq := nil;
+      try
+        try
+          LEnq := SaveStudioStyle(LCatalog, LJobReq);
+          Check(False, 'Finding 4c: SaveStudioStyle must reject locked missing relation on phrase 99');
+        except
+          on E: Exception do
+            Check((Pos('out of range', LowerCase(E.Message)) > 0) or
+                  (Pos('does not exist', LowerCase(E.Message)) > 0),
+              'Finding 4c: SaveStudioStyle rejects locked missing relation on phrase 99 (' + E.Message + ')');
+        end;
+      finally
+        LEnq.Free;
+        LJobReq.Free;
+      end;
+
+      { Save valid authored guidance (rest_before_answer) -> single kept_relationships, NO duplicate bundle! }
+      LJobReq := TJSONObject.Create([
+        'format', 'pythian.studio.style.write.v1',
+        'job_id', 'm5-parent-a',
+        'name', 'Child Keep Rest 1',
+        'keep_relationships', TJSONArray.Create([
+          TJSONObject.Create([
+            'kind', 'rest_before_answer',
+            'origin', 'authored_guidance',
+            'role', 'harmony',
+            'phrase_index', 0,
+            'steps', 1,
+            'weight', 6,
+            'locked', False,
+            'label', 'pre_rest_1'
+          ])
+        ])
+      ]);
+      LJobKit := nil;
+      try
+        LJobKit := SaveStudioStyle(LCatalog, LJobReq);
+        Check((LJobKit.Find('kept_relationships') <> nil) and
+              (LJobKit.Arrays['kept_relationships'].Count = 1) and
+              (LJobKit.Arrays['kept_relationships'].Objects[0].Get('origin', '') = 'authored_guidance') and
+              (LJobKit.Find('kept_behavior_bundle') = nil),
+          'Finding 4c: SaveStudioStyle stores kept_relationships once with NO duplicate kept_behavior_bundle');
+        LKitPlanned := LJobKit.Strings['id'];
+      finally
+        LJobKit.Free;
+        LJobReq.Free;
+      end;
+
+      { Phase B3: Blank-ID kept_discovery (unlocked OR locked) MUST be rejected }
+      for K := 0 to 1 do
+      begin
+        LJobReq := TJSONObject.Create([
+          'format', 'pythian.studio.style.write.v1',
+          'job_id', 'm5-parent-a',
+          'name', 'Blank Kept Reject ' + IntToStr(K),
+          'keep_relationships', TJSONArray.Create([
+            TJSONObject.Create([
+              'kind', 'answer_return',
+              'relation_id', '',
+              'role', 'lead',
+              'phrase_index', -1,
+              'weight', 6,
+              'locked', (K = 1)
+            ])
+          ])
+        ]);
+        LEnq := nil;
+        try
+          LRejected := False;
+          try
+            LEnq := SaveStudioStyle(LCatalog, LJobReq);
+          except
+            on E: Exception do
+              LRejected := (Pos('ambiguous', LowerCase(E.Message)) > 0) or
+                           (Pos('relation_id', LowerCase(E.Message)) > 0);
+          end;
+          Check(LRejected, Format('Phase B3: blank-ID kept_discovery (locked=%s) is rejected', [BoolToStr(K = 1, True)]));
+        finally
+          LEnq.Free;
+          LJobReq.Free;
+        end;
+      end;
+
+      { Generate a short job from Child Keep Rest 1, then test append vs replace carry-forward! }
+      LJobReq := MakeStyleGenRequest('m5-keep-carry', LKitPlanned, LProjA, nil, 2026, 'auto', 'off', 6000);
+      try
+        LEnq := EnqueueStudioJob(LCatalog, LJobReq);
+        LEnq.Free;
+      finally
+        LJobReq.Free;
+      end;
+      RunStudioWorker(LCatalog, 'm5-keep-carry', LLibDir);
+
+      { Default append mode carries forward pre_rest_1 AND adds pre_rest_2 }
+      LJobReq := TJSONObject.Create([
+        'format', 'pythian.studio.style.write.v1',
+        'job_id', 'm5-keep-carry',
+        'name', 'Child Keep Append',
+        'keep_relationships_mode', 'append',
+        'keep_relationships', TJSONArray.Create([
+          TJSONObject.Create([
+            'kind', 'rest_before_answer',
+            'origin', 'authored_guidance',
+            'role', 'bass',
+            'phrase_index', 1,
+            'steps', 1,
+            'weight', 5,
+            'locked', False,
+            'label', 'pre_rest_2'
+          ])
+        ])
+      ]);
+      LJobKit := nil;
+      try
+        LJobKit := SaveStudioStyle(LCatalog, LJobReq);
+        Check((LJobKit.Find('kept_relationships') <> nil) and
+              (LJobKit.Arrays['kept_relationships'].Count = 2),
+          'Finding 4c: keep_relationships_mode=append carries forward parent discovery + new entry (count=2)');
+      finally
+        LJobKit.Free;
+        LJobReq.Free;
+      end;
+
+      { Explicit replace mode retains ONLY the newly supplied entry }
+      LJobReq := TJSONObject.Create([
+        'format', 'pythian.studio.style.write.v1',
+        'job_id', 'm5-keep-carry',
+        'name', 'Child Keep Replace',
+        'keep_relationships_mode', 'replace',
+        'keep_relationships', TJSONArray.Create([
+          TJSONObject.Create([
+            'kind', 'rest_before_answer',
+            'origin', 'authored_guidance',
+            'role', 'bass',
+            'phrase_index', 1,
+            'steps', 2,
+            'weight', 7,
+            'locked', False,
+            'label', 'pre_rest_only'
+          ])
+        ])
+      ]);
+      LJobKit := nil;
+      try
+        LJobKit := SaveStudioStyle(LCatalog, LJobReq);
+        Check((LJobKit.Find('kept_relationships') <> nil) and
+              (LJobKit.Arrays['kept_relationships'].Count = 1) and
+              (LJobKit.Arrays['kept_relationships'].Objects[0].Get('label', '') = 'pre_rest_only') and
+              (LJobKit.Arrays['kept_relationships'].Objects[0].Get('origin', '') = 'authored_guidance'),
+          'Finding 4c: keep_relationships_mode=replace discards parent discoveries and keeps only new entry (count=1)');
+      finally
+        LJobKit.Free;
+        LJobReq.Free;
+      end;
+
+      { Phase B3: Reblend carry-forward + deduplication + exact origin survival }
+      { Blend Child Keep Rest 1 (which carries authored_guidance pre_rest_1) with Parent B }
+      LJobReq := MakeStyleGenRequest('m5-reblend-origins', LKitPlanned, LProjA,
+        EncodeStudioBlend(BuildMusicBlendPlanFromDimensions(DefaultMusicBlendDimensions(50, 50), mbtWeighted, mbcKeepBase, nil),
+          LStyleB.Strings['id']),
+        2026, 'auto', 'off', 6000);
+      try
+        LEnq := EnqueueStudioJob(LCatalog, LJobReq);
+        LEnq.Free;
+      finally
+        LJobReq.Free;
+      end;
+      RunStudioWorker(LCatalog, 'm5-reblend-origins', LLibDir);
+      LJobReq := TJSONObject.Create([
+        'format', 'pythian.studio.style.write.v1',
+        'job_id', 'm5-reblend-origins',
+        'name', 'Grandchild Reblend Origins'
+      ]);
+      LJobKit := nil;
+      try
+        LJobKit := SaveStudioStyle(LCatalog, LJobReq);
+        Check((LJobKit.Find('kept_relationships') <> nil) and
+              (LJobKit.Arrays['kept_relationships'].Count = 1) and
+              (LJobKit.Arrays['kept_relationships'].Objects[0].Get('label', '') = 'pre_rest_1') and
+              (LJobKit.Arrays['kept_relationships'].Objects[0].Get('origin', '') = 'authored_guidance'),
+          'Phase B3: 2-parent reblend carries forward parent kept_relationships and preserves authored_guidance origin');
+      finally
+        LJobKit.Free;
+        LJobReq.Free;
+      end;
+
+      { Phase B3: Shared-ancestor diamond reblend deduplicates identical kept_relationships }
+      LJobReq := MakeStyleGenRequest('m5-reblend-diamond', LKitPlanned, LProjA,
+        EncodeStudioBlend(BuildMusicBlendPlanFromDimensions(DefaultMusicBlendDimensions(50, 50), mbtWeighted, mbcKeepBase, nil),
+          LKitPlanned),
+        2026, 'auto', 'off', 6000);
+      try
+        LEnq := EnqueueStudioJob(LCatalog, LJobReq);
+        LEnq.Free;
+      finally
+        LJobReq.Free;
+      end;
+      RunStudioWorker(LCatalog, 'm5-reblend-diamond', LLibDir);
+      LJobReq := TJSONObject.Create([
+        'format', 'pythian.studio.style.write.v1',
+        'job_id', 'm5-reblend-diamond',
+        'name', 'Grandchild Diamond Dedup'
+      ]);
+      LJobKit := nil;
+      try
+        LJobKit := SaveStudioStyle(LCatalog, LJobReq);
+        Check((LJobKit.Find('kept_relationships') <> nil) and
+              (LJobKit.Arrays['kept_relationships'].Count = 1),
+          'Phase B3: diamond reblend with shared parent discovery deduplicates kept_relationships (count=1)');
+      finally
+        LJobKit.Free;
+        LJobReq.Free;
+      end;
+    end;
   finally
     LStyleGrandObj.Free;
     LStyleLockedA.Free;
@@ -1017,19 +1298,275 @@ begin
   end;
 end;
 
+procedure TestPhaseB3StableResolutionAndOriginTraces(const ARoot: String);
+var
+  LCatalog, LJobDir, LEvtPath, LRel0, LRel1: String;
+  LJobObj, LResObj, LReqObj, LSavedObj, LRelObj: TJSONObject;
+  LBridges: TJSONArray;
+  LJsonBytes: TBytes;
+  LStream: TFileStream;
+  LRejected, LFoundOp, LFoundChild: Boolean;
+  LBank: TLearnedMotifBank;
+  LProd: TProductionPlan;
+  LPhr: TPhrasePlan;
+  LDirs: TCompositionDirections;
+  LBun: TReplyNegotiationBundle;
+  LDir: TRelationshipDirective;
+  I, J, K, LNextRev: Integer;
+begin
+  WriteLn('=== Test 4 (Phase B3): Stable Discovery Resolution & Authored vs Kept Origin Traces ===');
+  LCatalog := IncludeTrailingPathDelimiter(ARoot) + 'catalog';
+  LJobDir := IncludeTrailingPathDelimiter(LCatalog) + 'studio' + PathDelim + 'jobs' + PathDelim +
+    'm5-parent-a';
+  { Append a next-revision event on m5-parent-a with 2 distinct call->answer recorded_bridges }
+  LJobObj := ReadStudioJob(LCatalog, 'm5-parent-a');
+  LEvtPath := '';
+  try
+    LNextRev := LJobObj.Integers['event_revision'] + 1;
+    LJobObj.Integers['event_revision'] := LNextRev;
+    if LJobObj.Find('request') <> nil then LJobObj.Delete('request');
+    if LJobObj.Find('cancel_requested') <> nil then LJobObj.Delete('cancel_requested');
+    if LJobObj.Find('maximum_worker_seconds') <> nil then LJobObj.Delete('maximum_worker_seconds');
+    LResObj := LJobObj.Objects['results'];
+    LRel0 := MakeSourceRelationId(mrkCallAnswer,
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 48000, 0, 96000, 0, 8, 3);
+    LRel1 := MakeSourceRelationId(mrkCallAnswer,
+      'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 48000, 96000, 192000, 2, 10, 3);
+    LBridges := TJSONArray.Create([
+      TJSONObject.Create(['phrase_index', 0, 'relation_id', LRel0]),
+      TJSONObject.Create(['phrase_index', 1, 'relation_id', LRel1])]);
+    if LResObj.Find('recorded_bridges') <> nil then
+      LResObj.Delete('recorded_bridges');
+    LResObj.Add('recorded_bridges', LBridges);
+    LEvtPath := LJobDir + PathDelim + Format('%.8d.event.json', [LNextRev]);
+    LJsonBytes := TEncoding.UTF8.GetBytes(LJobObj.FormatJSON);
+    LStream := TFileStream.Create(LEvtPath, fmCreate);
+    try
+      LStream.WriteBuffer(LJsonBytes[0], Length(LJsonBytes));
+    finally
+      LStream.Free;
+    end;
+  finally
+    LJobObj.Free;
+  end;
+
+  { 1. Ambiguous blank-ID kept_discovery across 2 relations (phrase=-1) MUST be rejected }
+  LReqObj := TJSONObject.Create([
+    'format', 'pythian.studio.style.write.v1',
+    'job_id', 'm5-parent-a',
+    'name', 'B3 Ambiguous Reject',
+    'keep_relationships', TJSONArray.Create([
+      TJSONObject.Create([
+        'kind', 'answer_return',
+        'relation_id', '',
+        'role', 'lead',
+        'phrase_index', -1,
+        'weight', 6,
+        'locked', True
+      ])
+    ])
+  ]);
+  LSavedObj := nil;
+  try
+    LRejected := False;
+    try
+      LSavedObj := SaveStudioStyle(LCatalog, LReqObj);
+    except
+      on E: Exception do
+        LRejected := Pos('ambiguous', LowerCase(E.Message)) > 0;
+    end;
+    Check(LRejected, 'B3: ambiguous blank-ID kept_discovery matching 2 relations is rejected');
+  finally
+    LSavedObj.Free;
+    LReqObj.Free;
+  end;
+
+  { 2. Unambiguous phrase-scoped blank-ID kept_discovery (phrase=0) auto-resolves to stable LRel0 }
+  LReqObj := TJSONObject.Create([
+    'format', 'pythian.studio.style.write.v1',
+    'job_id', 'm5-parent-a',
+    'name', 'B3 Resolved Stable Discovery',
+    'keep_relationships', TJSONArray.Create([
+      TJSONObject.Create([
+        'kind', 'answer_return',
+        'relation_id', '',
+        'role', 'lead',
+        'phrase_index', 0,
+        'weight', 6,
+        'locked', False,
+        'label', 'resolved_p0'
+      ])
+    ])
+  ]);
+  LSavedObj := nil;
+  try
+    LSavedObj := SaveStudioStyle(LCatalog, LReqObj);
+    Check((LSavedObj.Find('kept_relationships') <> nil) and
+          (LSavedObj.Arrays['kept_relationships'].Count = 1) and
+          (LSavedObj.Arrays['kept_relationships'].Objects[0].Get('relation_id', '') = LRel0) and
+          (LSavedObj.Arrays['kept_relationships'].Objects[0].Get('origin', '') = 'kept_discovery'),
+      'B3: unambiguous blank-ID kept_discovery on phrase 0 resolves to concrete stable relation_id');
+  finally
+    LSavedObj.Free;
+    LReqObj.Free;
+  end;
+
+  { 3. Explicit authored_guidance with blank relation_id saves and preserves origin=authored_guidance }
+  LReqObj := TJSONObject.Create([
+    'format', 'pythian.studio.style.write.v1',
+    'job_id', 'm5-parent-a',
+    'name', 'B3 Authored Guidance Broad',
+    'keep_relationships', TJSONArray.Create([
+      TJSONObject.Create([
+        'kind', 'answer_return',
+        'relation_id', '',
+        'origin', 'authored_guidance',
+        'role', 'lead',
+        'phrase_index', -1,
+        'weight', 6,
+        'locked', False,
+        'label', 'broad_authored'
+      ])
+    ])
+  ]);
+  LSavedObj := nil;
+  try
+    LSavedObj := SaveStudioStyle(LCatalog, LReqObj);
+    Check((LSavedObj.Find('kept_relationships') <> nil) and
+          (LSavedObj.Arrays['kept_relationships'].Count = 1) and
+          (LSavedObj.Arrays['kept_relationships'].Objects[0].Get('origin', '') = 'authored_guidance'),
+      'B3: explicit authored_guidance saves with origin=authored_guidance preserved');
+
+    { 4. Verify contribution trace distinguishes authored_guidance (roOperatorDirection) vs
+      kept_discovery (roChildDiscovery) using exact Studio load mapping }
+    LBank := DefaultLearnedMotifBank;
+    LBank.Valid := True;
+    LBank.SourcePhraseCount := 8;
+    SetLength(LBank.Motifs, 1);
+    LBank.Motifs[0].Weight := 10.0;
+    LBank.Motifs[0].ActiveSteps := 6;
+    LBank.Motifs[0].RestSteps := 10;
+    LBank.Motifs[0].DistinctPitches := 3;
+    LBank.Motifs[0].ExampleCount := 1;
+    LBank.Motifs[0].Examples[0].SourceId := 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    LBank.Motifs[0].Examples[0].SampleRate := 48000;
+    LBank.Motifs[0].Examples[0].FirstFrame := 0;
+    LBank.Motifs[0].Examples[0].EndFrame := 96000;
+    LBank.Motifs[0].Examples[0].ReplyLowPercent := 28;
+    LBank.Motifs[0].Examples[0].ReplyLink.First := 0;
+    LBank.Motifs[0].Examples[0].ReplyLink.Second := 8;
+    LBank.Motifs[0].Examples[0].ReplyLink.Span := 3;
+    LBank.Motifs[0].Examples[0].ReplyLink.LagFrames := 48000;
+    LBank.Motifs[0].Examples[0].ReplyLink.Similarity1000 := 820;
+    for I := 0 to 15 do
+    begin
+      LBank.Motifs[0].Action[I] := lmsRest;
+      LBank.Motifs[0].SubCount[I] := 1;
+      LBank.Motifs[0].SubOffsetQ[I] := 0;
+    end;
+    for I := 0 to 2 do
+    begin
+      LBank.Motifs[0].Action[I] := lmsAttack;
+      LBank.Motifs[0].RelSemitone[I] := I * 2;
+      LBank.Motifs[0].Accent[I] := 185;
+      LBank.Motifs[0].Action[8 + I] := lmsAttack;
+      LBank.Motifs[0].RelSemitone[8 + I] := I * 2;
+      LBank.Motifs[0].Accent[8 + I] := 185;
+      Include(LBank.Motifs[0].Examples[0].Lead.Known, I);
+      Include(LBank.Motifs[0].Examples[0].Lead.BackingBreaks, I);
+      Include(LBank.Motifs[0].Examples[0].Lead.Known, 8 + I);
+      Include(LBank.Motifs[0].Examples[0].Lead.BackingBreaks, 8 + I);
+      LBank.Motifs[0].Examples[0].Lead.Pitch[I] := 69 - I * 2;
+      LBank.Motifs[0].Examples[0].Lead.Pitch[8 + I] := 69 - I * 2;
+    end;
+
+    LProd := Default(TProductionPlan);
+    LProd.Enabled := True; LProd.Solved := True; LProd.BarCount := 2;
+    SetLength(LProd.Bars, 2);
+    LProd.Bars[0].BarIndex := 0; LProd.Bars[0].Arc := pakPulse; LProd.Bars[0].ArcToken := 'arc_pulse';
+    LProd.Bars[1].BarIndex := 1; LProd.Bars[1].Arc := pakPulse; LProd.Bars[1].ArcToken := 'arc_pulse';
+    LPhr := Default(TPhrasePlan);
+    LPhr.Enabled := True; LPhr.Solved := True; LPhr.PhraseCount := 1;
+    SetLength(LPhr.Phrases, 1);
+    LPhr.Phrases[0].PhraseIndex := 0; LPhr.Phrases[0].StartBar := 0; LPhr.Phrases[0].EndBar := 1;
+    LPhr.Phrases[0].Role := prLearnedMotif; LPhr.Phrases[0].Density := pcdSparseSing;
+    LPhr.Phrases[0].MotifSlot := 0; LPhr.Phrases[0].SectionToken := 'sec_theme_a';
+
+    { 4a. Reload saved authored_guidance -> must emit roOperatorDirection, NOT roChildDiscovery }
+    LRelObj := LSavedObj.Arrays['kept_relationships'].Objects[0];
+    LDirs := DefaultCompositionDirections;
+    LDir := DefaultRelationshipDirective;
+    LDir.Kind := rdkAnswerReturn;
+    LDir.Strength := wcsPrefer;
+    LDir.RelationId := Trim(LRelObj.Get('relation_id', ''));
+    LDir.RoleName := LowerCase(Trim(LRelObj.Get('role', 'lead')));
+    LDir.PhraseIndex := LRelObj.Get('phrase_index', -1);
+    LDir.Weight := LRelObj.Get('weight', 6);
+    LDir.Origin := LowerCase(Trim(LRelObj.Get('origin', 'kept_discovery')));
+    LDir.LabelText := LRelObj.Get('label', '');
+    SetLength(LDirs.RelationshipDirectives, 1);
+    LDirs.RelationshipDirectives[0] := LDir;
+    LBun := NegotiatePhraseArrangementReplies(0, LProd, LPhr, LBank,
+      DefaultLearnedProductionCorpus, nil, LDirs, 16, 2026);
+    LFoundOp := False;
+    LFoundChild := False;
+    if (LBun.Status = nsSolved) and (Length(LBun.Decisions) > 0) then
+      for J := 0 to High(LBun.Decisions[0].Trace.FinalEvaluation.Candidates) do
+        if LBun.Decisions[0].Trace.FinalEvaluation.Candidates[J].CandidateKey = 'linked' then
+          for K := 0 to High(LBun.Decisions[0].Trace.FinalEvaluation.Candidates[J].Contributions) do
+          begin
+            if LBun.Decisions[0].Trace.FinalEvaluation.Candidates[J].Contributions[K].Origin = roOperatorDirection then
+              LFoundOp := True;
+            if LBun.Decisions[0].Trace.FinalEvaluation.Candidates[J].Contributions[K].Origin = roChildDiscovery then
+              LFoundChild := True;
+          end;
+    Check(LFoundOp and (not LFoundChild),
+      'B3: reloaded authored_guidance emits roOperatorDirection (NOT roChildDiscovery) in trace');
+
+    { 4b. Reload saved kept_discovery with concrete LRel0 -> emits roChildDiscovery, NOT roOperatorDirection }
+    LDir.RelationId := LRel0;
+    LDir.Origin := 'kept_discovery';
+    LDirs.RelationshipDirectives[0] := LDir;
+    LBun := NegotiatePhraseArrangementReplies(0, LProd, LPhr, LBank,
+      DefaultLearnedProductionCorpus, nil, LDirs, 16, 2026);
+    LFoundOp := False;
+    LFoundChild := False;
+    if (LBun.Status = nsSolved) and (Length(LBun.Decisions) > 0) then
+      for J := 0 to High(LBun.Decisions[0].Trace.FinalEvaluation.Candidates) do
+        if LBun.Decisions[0].Trace.FinalEvaluation.Candidates[J].CandidateKey = 'linked' then
+          for K := 0 to High(LBun.Decisions[0].Trace.FinalEvaluation.Candidates[J].Contributions) do
+          begin
+            if LBun.Decisions[0].Trace.FinalEvaluation.Candidates[J].Contributions[K].Origin = roOperatorDirection then
+              LFoundOp := True;
+            if LBun.Decisions[0].Trace.FinalEvaluation.Candidates[J].Contributions[K].Origin = roChildDiscovery then
+              LFoundChild := True;
+          end;
+    Check(LFoundChild and (not LFoundOp),
+      'B3: reloaded kept_discovery with stable relation_id emits roChildDiscovery (NOT roOperatorDirection) in trace');
+  finally
+    LSavedObj.Free;
+    LReqObj.Free;
+  end;
+end;
+
 var
   LRoot: String;
 begin
   if ParamCount >= 1 then
     LRoot := ParamStr(1)
   else
-    LRoot := IncludeTrailingPathDelimiter(GetTempDir) + 'pythian_m5_childstyle_' + IntToStr(Random(999999));
+  begin
+    Randomize;
+    LRoot := IncludeTrailingPathDelimiter(GetTempDir) + 'pythian_m5_childstyle_' +
+      IntToStr(GetProcessID) + '_' + IntToStr(Random(999999));
+  end;
   ForceDirectories(LRoot);
 
   TestB1IdentityVsEnrichmentSweep;
   TestB1GraphEnrichmentIndependence;
   TestB2ConflictSeparation;
   TestB2B3GenealogyAndDeduplication(LRoot);
+  TestPhaseB3StableResolutionAndOriginTraces(LRoot);
 
   WriteLn(Format('=== MILESTONE 5 CHILD-STYLE SUMMARY: %d passed, %d failed ===', [GPassed, GFailed]));
   if GFailed > 0 then Halt(1);

@@ -32,6 +32,7 @@ function ValidSlice(const AEntry, ASaved: TJSObject): Boolean;
 function CapturePosition(const ACue: TJSObject; const ASeconds, AStart, AEnd: Double): TJSObject;
 function ResumeSeconds(const ACue: TJSObject): Double;
 function ValidWfcDraft(const AJobId, APlanSha: String; const ADraft: TJSObject): Boolean;
+function ValidWfcDraftTombstone(const AJobId, APlanSha: String; const ADraft: TJSObject): Boolean;
 
 implementation
 
@@ -214,9 +215,18 @@ begin
   Result := (ADraft <> nil) and (AJobId <> '') and IsAuditionHash(APlanSha) and
     isString(ADraft['job_id']) and (String(ADraft['job_id']) = AJobId) and
     isString(ADraft['plan_sha256']) and (String(ADraft['plan_sha256']) = APlanSha) and
-    isString(ADraft['script']) and ((Trim(String(ADraft['script'])) <> '') or
-      ((ADraft['discarded'] = True) and isNumber(ADraft['rev']) and (Double(ADraft['rev']) > 0))) and
+    isString(ADraft['script']) and (Trim(String(ADraft['script'])) <> '') and
     (Length(String(ADraft['script'])) <= 16384);
+end;
+
+function ValidWfcDraftTombstone(const AJobId, APlanSha: String; const ADraft: TJSObject): Boolean;
+begin
+  Result := (ADraft <> nil) and (AJobId <> '') and IsAuditionHash(APlanSha) and
+    isString(ADraft['job_id']) and (String(ADraft['job_id']) = AJobId) and
+    isString(ADraft['plan_sha256']) and (String(ADraft['plan_sha256']) = APlanSha) and
+    isBoolean(ADraft['cleared']) and Boolean(ADraft['cleared']) and
+    isNumber(ADraft['rev']) and
+    ((not isString(ADraft['script'])) or (Trim(String(ADraft['script'])) = ''));
 end;
 
 end.

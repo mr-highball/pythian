@@ -57,6 +57,7 @@ type
     FOversample: Integer;
     FSimRate: Integer;
     FSeed: Cardinal;
+    FExpressionVersion: Integer;
     FSimFrame: Int64;
     FOutputFrame: Int64;
 
@@ -104,7 +105,8 @@ type
     procedure EmitTelemetrySnapshot;
   public
     constructor Create(const AProfile: TPhysicalRigProfile;
-      const AOutputRate: Integer; const ASeed: Cardinal = 1);
+      const AOutputRate: Integer; const ASeed: Cardinal = 1;
+      const AExpressionVersion: Integer = 1);
     destructor Destroy; override;
 
     procedure Reset;
@@ -159,7 +161,8 @@ begin
 end;
 
 constructor TPhysicalStringRig.Create(const AProfile: TPhysicalRigProfile;
-  const AOutputRate: Integer; const ASeed: Cardinal);
+  const AOutputRate: Integer; const ASeed: Cardinal;
+  const AExpressionVersion: Integer);
 var
   I, LCount, LGridN: Integer;
   LIsBass: Boolean;
@@ -170,6 +173,7 @@ begin
   FOversample := PhysicalOversampleFactor(FProfile.Quality);
   FSimRate := FOutputRate * FOversample;
   FSeed := ASeed xor $9E3779B9;
+  FExpressionVersion := AExpressionVersion;
 
   LIsBass := FProfile.Kind in [pikElectricBassPicked, pikElectricBassFingered,
     pikElectricBassSlap, pikUprightBass, pikGuitarron, pikSoloCello, pikBowedContrabass];
@@ -342,7 +346,7 @@ function TPhysicalStringRig.PlanFrettedGestures(const ANotes: TMusicalNoteReques
 var
   LPlan: TFrettedPerformerPlanner;
 begin
-  LPlan := TFrettedPerformerPlanner.Create(FProfile, FOutputRate, FSeed);
+  LPlan := TFrettedPerformerPlanner.Create(FProfile, FOutputRate, FSeed, FExpressionVersion);
   try
     Result := LPlan.PlanGestures(ANotes);
   finally

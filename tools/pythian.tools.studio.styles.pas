@@ -34,6 +34,7 @@ implementation
 
 uses {$IFDEF MSWINDOWS}Windows, {$ENDIF}Classes, SysUtils, DateUtils, Math,
   pythian.text, pythian.hash,
+  pythian.music.relationships, pythian.music.behaviors,
   pythian.tools.json, pythian.tools.path,
   pythian.tools.studio.jobs, pythian.tools.listen.assets,
   pythian.tools.studio.instrumental.config;
@@ -644,6 +645,11 @@ begin
     ARow.Add('is_blend_child', LIsBlendChild);
   end;
   ARow.Add('has_blend_analysis', ARecord.Find('style_blend_analysis') <> nil);
+  if (ARecord.Find('kept_relationships') <> nil) and
+     (ARecord.Find('kept_relationships').JSONType = jtArray) then
+    ARow.Add('kept_relationship_count', ARecord.Arrays['kept_relationships'].Count)
+  else
+    ARow.Add('kept_relationship_count', 0);
 end;
 
 function ListStudioStyles(const ACatalogRoot: String): TJSONObject;
@@ -736,25 +742,148 @@ end;
 
 function SaveStudioStyle(const ACatalogRoot: String; const AWrite: TJSONObject): TJSONObject;
 var
-  LJob, LResults, LCandidate, LRecord, LList, LLearnedStyle, LSrcProv: TJSONObject;
-  LOpening, LBank, LSettings, LParentSrc, LParentItem: TJSONObject;
-  LKept, LParentsArr, LParentRefs: TJSONArray;
-  LMode: String;
-  LEnd, I: Integer;
+  LJob, LResults, LCandidate, LRecord, LList, LLearnedStyle, LSrcProv, LParentStyleRec: TJSONObject;
+  LOpening, LBank, LSettings, LParentSrc, LParentItem, LRelIn, LRelOut: TJSONObject;
+  LKept, LParentsArr, LParentRefs, LKeepRelIn, LKeepRelOut, LParentKeepRels, LPhrasesArr, LBridgesArr, LMotifsArr: TJSONArray;
+  LMode, LKeepRelMode, LKeepBehText, LKey, LRelId, LResolvedRelId, LRelKind, LRelRole, LRelSpan, LRelLbl, LRelOrigin, LBundleErr, LParentStyleId: String;
+  LEnd, I, J, K, LExpectedKeys, LRelSteps, LRelWeight, LRelPhrase, LRelSBar, LRelEBar, LRelMatchCount: Integer;
   LName: TScalarText;
   LId, LPath, LHash: String;
   LBytes: TAudioBytes;
-  LProductionEnabled: Boolean;
+  LProductionEnabled, LHasDiscovery, LRelLocked, LExistsDup: Boolean;
+  LBehBundle: TMusicalBehaviorBundle;
+  LParentIds: TStringList;
+
+  procedure ResolveJobCallAnswerRelation(const ARelId: String; const APhraseIdx: Integer;
+    out AResolvedId: String; out AMatchCount: Integer);
+  var
+    BI, MI, EI, LSlotIdx, LFirstS, LSecS, LSpanS, LSrVal: Integer;
+    LBrObj, LMObj, LExObj, LRlObj: TJSONObject;
+    LExs: TJSONArray;
+    LCandId, LSrcId, LTrimId: String;
+    LF0, LF1: Int64;
+    LSeen: TStringList;
+    procedure AddCandidate(const AId: String);
+    var T: String;
+    begin
+      T := Trim(AId);
+      if T = '' then Exit;
+      if (LTrimId <> '') and (T <> LTrimId) then Exit;
+      if LSeen.IndexOf(T) < 0 then
+        LSeen.Add(T);
+    end;
+  begin
+    AResolvedId := '';
+    AMatchCount := 0;
+    LTrimId := Trim(ARelId);
+    if (LPhrasesArr <> nil) and (APhraseIdx >= LPhrasesArr.Count) then Exit;
+    LSeen := TStringList.Create;
+    try
+      if LBridgesArr <> nil then
+        for BI := 0 to LBridgesArr.Count - 1 do
+          if LBridgesArr[BI].JSONType = jtObject then
+          begin
+            LBrObj := LBridgesArr.Objects[BI];
+            if (APhraseIdx >= 0) and (LBrObj.Get('phrase_index', -1) <> APhraseIdx) then Continue;
+            AddCandidate(LBrObj.Get('relation_id', ''));
+          end;
+      if LMotifsArr <> nil then
+      begin
+        LSlotIdx := -1;
+        if (APhraseIdx >= 0) and (LPhrasesArr <> nil) and (APhraseIdx < LPhrasesArr.Count) and
+           (LPhrasesArr[APhraseIdx].JSONType = jtObject) then
+          LSlotIdx := LPhrasesArr.Objects[APhraseIdx].Get('motif_slot', -1);
+        for MI := 0 to LMotifsArr.Count - 1 do
+        begin
+          if (LSlotIdx >= 0) and (MI <> LSlotIdx) then Continue;
+          if LMotifsArr[MI].JSONType <> jtObject then Continue;
+          LMObj := LMotifsArr.Objects[MI];
+          if (LMObj.Find('examples') = nil) or (LMObj.Find('examples').JSONType <> jtArray) then Continue;
+          LExs := LMObj.Arrays['examples'];
+          for EI := 0 to LExs.Count - 1 do
+          begin
+            if LExs[EI].JSONType <> jtObject then Continue;
+            LExObj := LExs.Objects[EI];
+            if (LExObj.Find('reply_link') = nil) or (LExObj.Find('reply_link').JSONType <> jtObject) then Continue;
+            LRlObj := LExObj.Objects['reply_link'];
+            LFirstS := LRlObj.Get('first_step', 0);
+            LSecS := LRlObj.Get('second_step', 0);
+            LSpanS := LRlObj.Get('steps', 0);
+            if LSpanS <= 0 then Continue;
+            LSrcId := LExObj.Get('source_id', '');
+            LSrVal := LExObj.Get('sample_rate', 48000);
+            LF0 := LExObj.Get('first_frame', Int64(0));
+            LF1 := LExObj.Get('end_frame', Int64(0));
+            LCandId := MakeSourceRelationId(mrkCallAnswer, LSrcId, LSrVal, LF0, LF1,
+              LFirstS, LSecS, LSpanS);
+            AddCandidate(LCandId);
+          end;
+        end;
+      end;
+      AMatchCount := LSeen.Count;
+      if AMatchCount = 1 then
+        AResolvedId := LSeen[0];
+    finally
+      LSeen.Free;
+    end;
+  end;
+
+  function SameKeptRelKey(const A, B: TJSONObject): Boolean;
+  begin
+    Result := (LowerCase(Trim(A.Get('kind', ''))) = LowerCase(Trim(B.Get('kind', '')))) and
+      (Trim(A.Get('relation_id', '')) = Trim(B.Get('relation_id', ''))) and
+      (LowerCase(Trim(A.Get('role', ''))) = LowerCase(Trim(B.Get('role', '')))) and
+      (LowerCase(Trim(A.Get('origin', 'kept_discovery'))) = LowerCase(Trim(B.Get('origin', 'kept_discovery')))) and
+      (A.Get('phrase_index', -1) = B.Get('phrase_index', -1)) and
+      (A.Get('start_bar', -1) = B.Get('start_bar', -1)) and
+      (A.Get('end_bar', -1) = B.Get('end_bar', -1));
+  end;
 begin
-  Need((AWrite <> nil) and (AWrite.Count = 3 + Ord(AWrite.Find('keep_entrance') <> nil)) and
+  Need((AWrite <> nil) and
+    (AWrite.Find('format') <> nil) and (AWrite.Find('format').JSONType = jtString) and
     (AWrite.Strings['format'] = 'pythian.studio.style.write.v1') and
+    (AWrite.Find('job_id') <> nil) and (AWrite.Find('job_id').JSONType = jtString) and
     (AWrite.Find('name') <> nil) and (AWrite.Find('name').JSONType = jtString),
     'Choose a finished track and a style name');
+  LExpectedKeys := 3 + Ord(AWrite.Find('keep_entrance') <> nil) +
+    Ord(AWrite.Find('keep_relationships') <> nil) +
+    Ord(AWrite.Find('keep_relationships_mode') <> nil) +
+    Ord(AWrite.Find('keep_behaviors') <> nil);
+  Need(AWrite.Count = LExpectedKeys, 'Unsupported field in style save request');
+  for I := 0 to AWrite.Count - 1 do
+  begin
+    LKey := AWrite.Names[I];
+    Need((LKey = 'format') or (LKey = 'job_id') or (LKey = 'name') or
+         (LKey = 'keep_entrance') or (LKey = 'keep_relationships') or
+         (LKey = 'keep_relationships_mode') or
+         (LKey = 'keep_behaviors'), 'Unsupported style save field: ' + LKey);
+  end;
+  LKeepRelMode := LowerCase(Trim(AWrite.Get('keep_relationships_mode', 'append')));
+  if AWrite.Find('keep_relationships_mode') <> nil then
+    Need((LKeepRelMode = 'append') or (LKeepRelMode = 'replace'),
+      'keep_relationships_mode must be append or replace');
   LName := AWrite.Strings['name'];
   ValidateScalarText(LName, 128, False);
   LMode := AWrite.Get('keep_entrance', '');
   if AWrite.Find('keep_entrance') <> nil then
     Need((LMode = 'prefer') or (LMode = 'lock'), 'Choose prefer or lock for the drum entrance');
+  LKeepRelIn := nil;
+  if AWrite.Find('keep_relationships') <> nil then
+  begin
+    Need(AWrite.Find('keep_relationships').JSONType = jtArray, 'keep_relationships must be an array');
+    LKeepRelIn := AWrite.Arrays['keep_relationships'];
+    Need(LKeepRelIn.Count <= 32, 'At most 32 relationship discoveries can be kept at once');
+  end;
+  LKeepBehText := '';
+  if AWrite.Find('keep_behaviors') <> nil then
+  begin
+    Need(AWrite.Find('keep_behaviors').JSONType = jtString, 'keep_behaviors must be serialized behavior text');
+    LKeepBehText := Trim(AWrite.Strings['keep_behaviors']);
+    if LKeepBehText <> '' then
+      Need(DecodeBehaviorBundleText(LKeepBehText, LBehBundle, LBundleErr),
+        'Invalid keep_behaviors bundle: ' + LBundleErr);
+  end;
+  LHasDiscovery := (LMode <> '') or ((LKeepRelIn <> nil) and (LKeepRelIn.Count > 0)) or (LKeepBehText <> '');
   LJob := ReadStudioJob(ACatalogRoot, AWrite.Strings['job_id']);
   LRecord := nil;
   try
@@ -771,7 +900,7 @@ begin
     LPath := StyleRoot(ACatalogRoot) + LId + '.json';
     if FileExists(NativeFilePath(LPath)) then
     begin
-      Need(LMode = '', 'Keep a discovery under a new style name to preserve the earlier version');
+      Need(not LHasDiscovery, 'Keep a discovery under a new style name to preserve the earlier version');
       Exit(ReadStudioNamedStyle(ACatalogRoot, LId));
     end;
     LList := ListStudioStyles(ACatalogRoot);
@@ -823,6 +952,231 @@ begin
       LKept.Add(TJSONObject.Create(['job_id', LJob.Strings['job_id'], 'end_step', LEnd,
         'locked', LMode = 'lock']));
     end;
+    { Explicitly kept relationship discoveries (single canonical kept_relationships
+      source of truth — NEVER duplicated into kept_behavior_bundle!) validated
+      strictly against the parent job, with explicit append vs replace carry-forward. }
+    LPhrasesArr := nil;
+    if (LResults.Find('phrase_graph') <> nil) and (LResults.Find('phrase_graph').JSONType = jtObject) and
+       (LResults.Objects['phrase_graph'].Find('phrases') <> nil) and
+       (LResults.Objects['phrase_graph'].Find('phrases').JSONType = jtArray) then
+      LPhrasesArr := LResults.Objects['phrase_graph'].Arrays['phrases'];
+    LBridgesArr := nil;
+    if (LResults.Find('recorded_bridges') <> nil) and (LResults.Find('recorded_bridges').JSONType = jtArray) then
+      LBridgesArr := LResults.Arrays['recorded_bridges'];
+    LMotifsArr := nil;
+    if (LLearnedStyle <> nil) and (LLearnedStyle.Find('motif_bank') <> nil) and
+       (LLearnedStyle.Find('motif_bank').JSONType = jtObject) and
+       (LLearnedStyle.Objects['motif_bank'].Find('motifs') <> nil) and
+       (LLearnedStyle.Objects['motif_bank'].Find('motifs').JSONType = jtArray) then
+      LMotifsArr := LLearnedStyle.Objects['motif_bank'].Arrays['motifs'];
+
+    LParentIds := TStringList.Create;
+    try
+      if (LResults.Find('style_source') <> nil) and (LResults.Find('style_source').JSONType = jtObject) then
+      begin
+        LParentStyleId := Trim(LResults.Objects['style_source'].Get('id', ''));
+        if (LParentStyleId <> '') and (LParentIds.IndexOf(LParentStyleId) < 0) then
+          LParentIds.Add(LParentStyleId);
+        if (LResults.Objects['style_source'].Find('parents') <> nil) and
+           (LResults.Objects['style_source'].Find('parents').JSONType = jtArray) then
+          for I := 0 to LResults.Objects['style_source'].Arrays['parents'].Count - 1 do
+            if LResults.Objects['style_source'].Arrays['parents'][I].JSONType = jtObject then
+            begin
+              LParentStyleId := Trim(LResults.Objects['style_source'].Arrays['parents'].Objects[I].Get('id', ''));
+              if (LParentStyleId <> '') and (LParentIds.IndexOf(LParentStyleId) < 0) then
+                LParentIds.Add(LParentStyleId);
+            end;
+      end;
+      if (LParentIds.Count = 0) and (LJob.Find('request') <> nil) and (LJob.Find('request').JSONType = jtObject) then
+      begin
+        LParentStyleId := Trim(LJob.Objects['request'].Get('style_id', ''));
+        if (LParentStyleId <> '') and (LParentIds.IndexOf(LParentStyleId) < 0) then
+          LParentIds.Add(LParentStyleId);
+        if (LJob.Objects['request'].Find('style_blend') <> nil) and
+           (LJob.Objects['request'].Find('style_blend').JSONType = jtObject) then
+        begin
+          LParentStyleId := Trim(LJob.Objects['request'].Objects['style_blend'].Get('right_style_id', ''));
+          if (LParentStyleId <> '') and (LParentIds.IndexOf(LParentStyleId) < 0) then
+            LParentIds.Add(LParentStyleId);
+        end;
+      end;
+
+      LKeepRelOut := TJSONArray.Create;
+      try
+        if LKeepRelMode <> 'replace' then
+        begin
+          { Carry forward & deduplicate kept_relationships across ALL parent styles
+            (single parent or multi-parent reblend), preserving exact origin
+            (kept_discovery vs authored_guidance) and stable relation_id. }
+          for K := 0 to LParentIds.Count - 1 do
+          begin
+            LParentStyleRec := nil;
+            try
+              LParentStyleRec := ReadStudioNamedStyle(ACatalogRoot, LParentIds[K]);
+              if LParentStyleRec <> nil then
+              begin
+                if (LParentStyleRec.Find('kept_relationships') <> nil) and
+                   (LParentStyleRec.Find('kept_relationships').JSONType = jtArray) then
+                begin
+                  LParentKeepRels := LParentStyleRec.Arrays['kept_relationships'];
+                  for I := 0 to LParentKeepRels.Count - 1 do
+                    if LParentKeepRels[I].JSONType = jtObject then
+                    begin
+                      LRelOut := TJSONObject(LParentKeepRels.Objects[I].Clone);
+                      LExistsDup := False;
+                      for J := 0 to LKeepRelOut.Count - 1 do
+                        if SameKeptRelKey(LKeepRelOut.Objects[J], LRelOut) then
+                        begin
+                          LExistsDup := True;
+                          Break;
+                        end;
+                      if LExistsDup then
+                        LRelOut.Free
+                      else if LKeepRelOut.Count < 32 then
+                        LKeepRelOut.Add(LRelOut)
+                      else
+                        LRelOut.Free;
+                    end;
+                end;
+                if (LKeepBehText = '') and
+                   (LParentStyleRec.Find('kept_behavior_bundle') <> nil) and
+                   (LParentStyleRec.Find('kept_behavior_bundle').JSONType = jtString) then
+                begin
+                  if Pos('PYTHIAN_BEHAVIOR_BUNDLE|v1|kept_', LParentStyleRec.Strings['kept_behavior_bundle']) <> 1 then
+                    LKeepBehText := Trim(LParentStyleRec.Strings['kept_behavior_bundle']);
+                end;
+              end;
+            except
+              { Skip unreadable parent metadata rather than aborting style save }
+            end;
+            FreeAndNil(LParentStyleRec);
+          end;
+        end;
+
+        if (LKeepRelIn <> nil) and (LKeepRelIn.Count > 0) then
+        begin
+          for I := 0 to LKeepRelIn.Count - 1 do
+          begin
+            Need(LKeepRelIn[I].JSONType = jtObject, 'keep_relationships entries must be objects');
+            LRelIn := LKeepRelIn.Objects[I];
+            LRelKind := LowerCase(Trim(LRelIn.Get('kind', 'answer_return')));
+            Need((LRelKind = 'answer_return') or (LRelKind = 'rest_before_answer'),
+              'keep_relationships kind must be answer_return or rest_before_answer');
+            LRelId := Trim(LRelIn.Get('relation_id', ''));
+            LRelRole := LowerCase(Trim(LRelIn.Get('role', 'lead')));
+            if LRelRole = '' then LRelRole := 'lead';
+            LRelSpan := Trim(LRelIn.Get('source_span', ''));
+            LRelLbl := Trim(LRelIn.Get('label', ''));
+            if LRelLbl = '' then LRelLbl := 'kept_discovery_' + IntToStr(I + 1);
+            LRelPhrase := LRelIn.Get('phrase_index', -1);
+            LRelSBar := LRelIn.Get('start_bar', -1);
+            LRelEBar := LRelIn.Get('end_bar', -1);
+            LRelSteps := Max(1, Min(4, LRelIn.Get('steps', 1)));
+            LRelWeight := Max(1, Min(64, LRelIn.Get('weight', 6)));
+            LRelLocked := LRelIn.Get('locked', False);
+            LRelOrigin := LowerCase(Trim(LRelIn.Get('origin', 'kept_discovery')));
+            if LRelOrigin = '' then LRelOrigin := 'kept_discovery';
+            Need((LRelOrigin = 'kept_discovery') or (LRelOrigin = 'authored_guidance'),
+              'keep_relationships origin must be kept_discovery or authored_guidance');
+
+            if LRelKind = 'answer_return' then
+            begin
+              Need((LRelRole = 'lead') or (LRelRole = 'voice:lead'),
+                'keep_relationships answer_return role must be lead');
+              if (LPhrasesArr <> nil) and (LRelPhrase >= LPhrasesArr.Count) then
+                raise EAudio.Create(Format(
+                  'keep_relationships phrase_index %d is out of range for parent job (%d phrases)',
+                  [LRelPhrase, LPhrasesArr.Count]));
+              if LRelOrigin = 'kept_discovery' then
+              begin
+                ResolveJobCallAnswerRelation(LRelId, LRelPhrase, LResolvedRelId, LRelMatchCount);
+                if LRelId <> '' then
+                  Need(LRelMatchCount > 0, Format(
+                    'keep_relationships discovery "%s" (phrase=%d) does not exist in parent job',
+                    [LRelId, LRelPhrase]))
+                else if LRelMatchCount = 1 then
+                  LRelId := LResolvedRelId
+                else if LRelMatchCount > 1 then
+                  raise EAudio.Create(Format(
+                    'Ambiguous kept_discovery answer_return (phrase=%d) matches %d relations; provide a stable relation_id or save with origin="authored_guidance"',
+                    [LRelPhrase, LRelMatchCount]))
+                else
+                  raise EAudio.Create(Format(
+                    'Ambiguous kept_discovery answer_return (phrase=%d) matches no relation in parent job; provide a valid relation_id or save with origin="authored_guidance"',
+                    [LRelPhrase]));
+              end;
+            end
+            else
+            begin
+              Need((LRelRole = 'bass') or (LRelRole = 'harmony') or (LRelRole = 'lead') or
+                   (LRelRole = 'kick') or (LRelRole = 'snare') or (LRelRole = 'hat'),
+                'keep_relationships rest_before_answer role is invalid: ' + LRelRole);
+              if (LPhrasesArr <> nil) and (LRelPhrase >= LPhrasesArr.Count) then
+                raise EAudio.Create(Format(
+                  'keep_relationships phrase_index %d is out of range for parent job (%d phrases)',
+                  [LRelPhrase, LPhrasesArr.Count]));
+              if LRelOrigin = 'kept_discovery' then
+              begin
+                ResolveJobCallAnswerRelation(LRelId, LRelPhrase, LResolvedRelId, LRelMatchCount);
+                if LRelId <> '' then
+                  Need(LRelMatchCount > 0, Format(
+                    'keep_relationships relation "%s" does not exist in parent job', [LRelId]))
+                else if LRelMatchCount = 1 then
+                  LRelId := LResolvedRelId
+                else if LRelMatchCount > 1 then
+                  raise EAudio.Create(Format(
+                    'Ambiguous kept_discovery rest_before_answer (phrase=%d) matches %d relations; provide a stable relation_id or save with origin="authored_guidance"',
+                    [LRelPhrase, LRelMatchCount]))
+                else
+                  raise EAudio.Create(Format(
+                    'Ambiguous kept_discovery rest_before_answer (phrase=%d) matches no relation in parent job; provide a valid relation_id or save with origin="authored_guidance"',
+                    [LRelPhrase]));
+              end;
+            end;
+
+            LRelOut := TJSONObject.Create([
+              'kind', LRelKind,
+              'relation_id', LRelId,
+              'role', LRelRole,
+              'phrase_index', LRelPhrase,
+              'start_bar', LRelSBar,
+              'end_bar', LRelEBar,
+              'steps', LRelSteps,
+              'weight', LRelWeight,
+              'locked', LRelLocked,
+              'origin', LRelOrigin,
+              'source_job_id', LJob.Strings['job_id'],
+              'source_span', LRelSpan,
+              'label', LRelLbl]);
+            LExistsDup := False;
+            for J := 0 to LKeepRelOut.Count - 1 do
+              if SameKeptRelKey(LKeepRelOut.Objects[J], LRelOut) then
+              begin
+                LKeepRelOut.Items[J] := LRelOut;
+                LExistsDup := True;
+                Break;
+              end;
+            if not LExistsDup then
+            begin
+              Need(LKeepRelOut.Count < 32, 'Style cannot exceed 32 kept relationships');
+              LKeepRelOut.Add(LRelOut);
+            end;
+          end;
+        end;
+
+        if LKeepRelOut.Count > 0 then
+        begin
+          LRecord.Add('kept_relationships', LKeepRelOut);
+          LKeepRelOut := nil;
+        end;
+      finally
+        LKeepRelOut.Free;
+      end;
+    finally
+      LParentIds.Free;
+    end;
+    if LKeepBehText <> '' then
+      LRecord.Add('kept_behavior_bundle', LKeepBehText);
     LSrcProv := ExtractStyleSourceProvenance(ACatalogRoot, LJob);
     if LSrcProv <> nil then
       LRecord.Add('source_provenance', LSrcProv);

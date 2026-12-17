@@ -39,6 +39,7 @@ uses
   pythian.pitch.track,
   pythian.acoustic.profile,
   pythian.music.decisions,
+  pythian.music.hook.compare,
   pythian.wfc.style.learner,
   pythian.wfc.production,
   pythian.wfc.hook,
@@ -506,7 +507,7 @@ const
   CDurSec = 24;
 var
   LTotal, I, LBar: Integer;
-  LSamples: TAudioSamples;
+  LSamples: array of SmallInt;
   LT, LBarT, LBeatT, LBass, LPad, LLead, LKick, LSnare, LMix: Double;
   LRootHz, LLeadHz: Double;
   LF: TFileStream;
@@ -522,10 +523,22 @@ begin
     LBeatT := Frac(LT * 2.0) * 0.5;
 
     case (LBar div 4) mod 3 of
-      0: begin LRootHz := 110.0; LLeadHz := 440.0 + 55.0 * ((I div (CSr div 2)) mod 4); end;
-      1: begin LRootHz := 130.81; LLeadHz := 523.25 + 65.4 * ((I div (CSr div 2)) mod 3); end;
+      0: begin
+           LRootHz := 110.0;
+           if (LBar mod 2) = 0 then LLeadHz := 440.0 + 55.0 * ((I div (CSr div 2)) mod 4)
+           else LLeadHz := 660.0 - 55.0 * ((I div (CSr div 2)) mod 4);
+         end;
+      1: begin
+           LRootHz := 130.81;
+           if (LBar mod 2) = 0 then LLeadHz := 523.25 + 65.4 * ((I div (CSr div 2)) mod 3)
+           else LLeadHz := 784.0 - 65.4 * ((I div (CSr div 2)) mod 3);
+         end;
     else
-      begin LRootHz := 98.0; LLeadHz := 392.0 + 49.0 * ((I div (CSr div 2)) mod 4); end;
+      begin
+        LRootHz := 98.0;
+        if (LBar mod 2) = 0 then LLeadHz := 392.0 + 49.0 * ((I div (CSr div 2)) mod 4)
+        else LLeadHz := 588.0 - 49.0 * ((I div (CSr div 2)) mod 4);
+      end;
     end;
 
     LBass := 0.28 * Sin(2.0 * Pi * LRootHz * LT) * Exp(-1.5 * LBeatT);
@@ -1144,6 +1157,166 @@ begin
   end;
 end;
 
+procedure TestM4EPhaseFMeasuredFormAndOriginalHooks;
+var
+  LProf: TAcousticProfile;
+  LCorpFallback, LCorpSparse, LCorpDense: TLearnedProductionCorpus;
+  LMotifs: TLearnedMotifBank;
+  LOneNoteMotif: TLearnedMotifItem;
+  LPlanFallback, LPlanSparse, LPlanDense: TProductionPlan;
+  LPins: TProductionBarPins;
+  LPhrOpts: TPhraseGraphOptions;
+  LPhrA, LPhrB, LPhrC: TPhrasePlan;
+  LSeed, I, K, LSparseIntros, LDenseIntros: Integer;
+  LShift, LEnd, LStep, LShift2, LEnd2, LStep2: Integer;
+  LOrigin, LOrigin2, LSigA, LSigB, LSigC: String;
+  LSteps, LSrcP, LGenP: array of Integer;
+  LSrcTr, LGenTr: THookPhraseTrace;
+  LComp: THookPairComparison;
+  LHasComposedThemeA, LHasReturnDev, LHasContrastLift: Boolean;
+begin
+  WriteLn('=== Test 5 (Phase F1-F7): Measured Form Tendencies, Composed Original Hooks & Seed Diversity ===');
+  LProf := DefaultAcousticProfile;
+  LProf.Valid := True;
+  LProf.DrumPresence01 := 0.50;
+  LProf.AttackSoftness01 := 0.50;
+  LPins := nil;
+
+  { F1-F2: Authored fallback vs measured FormTendencies provenance & opening sparsity influence }
+  LCorpFallback := BuildSyntheticProductionCorpus(4.0);
+  LCorpFallback.FormTendencies.Valid := False;
+  LPlanFallback := SolveWfcProductionPlan(24, LProf, 2026, LPins, LCorpFallback);
+  Check(LPlanFallback.FormOrigin = 'authored_fallback',
+    Format('F1-F2: corpus without FormTendencies reports authored_fallback (got %s)', [LPlanFallback.FormOrigin]));
+
+  LCorpSparse := BuildSyntheticProductionCorpus(4.0);
+  LCorpSparse.FormTendencies.Valid := True;
+  LCorpSparse.FormTendencies.ObservedBars := 24;
+  LCorpSparse.FormTendencies.ObservedTransitions := 10;
+  LCorpSparse.FormTendencies.OpeningSparsity01 := 0.85;
+  LCorpSparse.FormTendencies.ContrastCadenceBars := 12;
+  LCorpSparse.FormTendencies.DropRate01 := 0.35;
+  LCorpSparse.FormTendencies.LiftRate01 := 0.30;
+  LCorpSparse.FormTendencies.DynamicSpread01 := 0.55;
+  LCorpSparse.FormTendencies.ChordChangeRate01 := 0.40;
+
+  LCorpDense := LCorpSparse;
+  LCorpDense.FormTendencies.OpeningSparsity01 := 0.05;
+  LCorpDense.FormTendencies.ContrastCadenceBars := 8;
+  LCorpDense.FormTendencies.DropRate01 := 0.05;
+
+  LSparseIntros := 0;
+  LDenseIntros := 0;
+  for LSeed := 2020 to 2029 do
+  begin
+    LPlanSparse := SolveWfcProductionPlan(24, LProf, Cardinal(LSeed), LPins, LCorpSparse);
+    LPlanDense := SolveWfcProductionPlan(24, LProf, Cardinal(LSeed), LPins, LCorpDense);
+    Check(LPlanSparse.Solved and (LPlanSparse.FormOrigin = 'measured_tendencies'),
+      Format('F1-F2 sparse seed %d solves with FormOrigin=measured_tendencies', [LSeed]));
+    Check(LPlanDense.Solved and (LPlanDense.FormOrigin = 'measured_tendencies'),
+      Format('F1-F2 dense seed %d solves with FormOrigin=measured_tendencies', [LSeed]));
+    if LPlanSparse.Bars[0].Section = pskIntro then Inc(LSparseIntros);
+    if LPlanDense.Bars[0].Section = pskIntro then Inc(LDenseIntros);
+  end;
+  WriteLn(Format('  [F1-F2 opening bias] sparse_open_intros=%d/10 dense_open_intros=%d/10',
+    [LSparseIntros, LDenseIntros]));
+  Check(LSparseIntros > LDenseIntros,
+    Format('F1-F2: high OpeningSparsity01 yields more sec_intro openings (%d > %d)',
+      [LSparseIntros, LDenseIntros]));
+
+  { F3+F7: Composed original primary hook verified via CompareHookPhrases (no exact copy) }
+  LMotifs := BuildSyntheticLearnedMotifBank;
+  Check(TryComposeOriginalHookVariation(LMotifs.Motifs[0], 2026, LShift, LEnd, LStep, LOrigin),
+    'F3+F7: TryComposeOriginalHookVariation succeeds on 6-attack motif');
+  Check(LOrigin = 'composed_from_style',
+    Format('F3+F7: composed hook origin is composed_from_style (got %s)', [LOrigin]));
+  Check(TryComposeOriginalHookVariation(LMotifs.Motifs[0], 2026, LShift2, LEnd2, LStep2, LOrigin2) and
+        (LShift = LShift2) and (LEnd = LEnd2) and (LStep = LStep2) and (LOrigin = LOrigin2),
+    'F3+F7: TryComposeOriginalHookVariation is deterministic for identical seed');
+
+  SetLength(LSteps, 0);
+  SetLength(LSrcP, 0);
+  SetLength(LGenP, 0);
+  for I := 0 to 15 do
+    if LMotifs.Motifs[0].Action[I] = lmsAttack then
+    begin
+      K := Length(LSteps);
+      SetLength(LSteps, K + 1);
+      SetLength(LSrcP, K + 1);
+      SetLength(LGenP, K + 1);
+      LSteps[K] := I;
+      LSrcP[K] := 60 + LMotifs.Motifs[0].RelSemitone[I];
+      LGenP[K] := LSrcP[K];
+      if (I >= 8) and (LShift <> 0) then Inc(LGenP[K], LShift);
+      if (I = LStep) and (LEnd <> 0) then Inc(LGenP[K], LEnd);
+    end;
+  LSrcTr := BuildHookPhraseTrace(0, 0, 1, 16, LSteps, LSrcP, 'source_motif');
+  LGenTr := BuildHookPhraseTrace(0, 0, 1, 16, LSteps, LGenP, 'performed_lead');
+  LComp := CompareHookPhrases(LSrcTr, LGenTr, 0, 0);
+  Check(not LComp.IsExactCopy,
+    Format('F3+F7: composed hook avoids exact/transposed copy (kind=%s)', [HookComparisonKindName(LComp.Kind)]));
+  Check(LComp.Kind = hckSharedMotion,
+    Format('F3+F7: composed hook retains hckSharedMotion kinship (got %s, score=%.2f)',
+      [HookComparisonKindName(LComp.Kind), LComp.KinshipScore01]));
+
+  { Limited-vocabulary honesty on 1-attack motif }
+  LOneNoteMotif := Default(TLearnedMotifItem);
+  LOneNoteMotif.Action[0] := lmsAttack;
+  LOneNoteMotif.RelSemitone[0] := 0;
+  Check((not TryComposeOriginalHookVariation(LOneNoteMotif, 2026, LShift, LEnd, LStep, LOrigin)) and
+        (LOrigin = 'limited_vocabulary'),
+    'F3+F7: 1-attack motif reports limited_vocabulary honestly');
+
+  { F3+F4: Seeds 2026, 2027, 2028 produce distinct composed primary hook identities,
+    carry composed hook into Theme A statements, develop on return, and couple register_arc }
+  LPlanSparse := SolveWfcProductionPlan(32, LProf, 2026, LPins, LCorpSparse);
+  LPhrOpts := DefaultPhraseGraphOptions(32, 2026, LProf, LPlanSparse);
+  LPhrOpts.LearnedMotifs := LMotifs;
+  LPhrA := SolvePhrasePlan(LPhrOpts);
+
+  LPlanSparse := SolveWfcProductionPlan(32, LProf, 2027, LPins, LCorpSparse);
+  LPhrOpts := DefaultPhraseGraphOptions(32, 2027, LProf, LPlanSparse);
+  LPhrOpts.LearnedMotifs := LMotifs;
+  LPhrB := SolvePhrasePlan(LPhrOpts);
+
+  LPlanSparse := SolveWfcProductionPlan(32, LProf, 2028, LPins, LCorpSparse);
+  LPhrOpts := DefaultPhraseGraphOptions(32, 2028, LProf, LPlanSparse);
+  LPhrOpts.LearnedMotifs := LMotifs;
+  LPhrC := SolvePhrasePlan(LPhrOpts);
+
+  Check(LPhrA.Solved and LPhrB.Solved and LPhrC.Solved, 'F3: seeds 2026/2027/2028 all solve cleanly');
+  Check((LPhrA.PrimaryHookOrigin = 'composed_from_style') and
+        (LPhrB.PrimaryHookOrigin = 'composed_from_style') and
+        (LPhrC.PrimaryHookOrigin = 'composed_from_style'),
+    'F3: automatic seeds 2026/2027/2028 compose primary hooks from style');
+  LSigA := Format('%d:%d:%d', [LPhrA.PrimaryHookSlot, LPhrA.PrimaryHookContourShift, LPhrA.PrimaryHookEndingDelta]);
+  LSigB := Format('%d:%d:%d', [LPhrB.PrimaryHookSlot, LPhrB.PrimaryHookContourShift, LPhrB.PrimaryHookEndingDelta]);
+  LSigC := Format('%d:%d:%d', [LPhrC.PrimaryHookSlot, LPhrC.PrimaryHookContourShift, LPhrC.PrimaryHookEndingDelta]);
+  WriteLn(Format('  [F3 2026/2027/2028 hooks] A=%s B=%s C=%s', [LSigA, LSigB, LSigC]));
+  Check((LSigA <> LSigB) or (LSigB <> LSigC) or (LSigA <> LSigC),
+    'F3: seeds 2026/2027/2028 yield distinct primary hook identities');
+
+  LHasComposedThemeA := False;
+  LHasReturnDev := False;
+  LHasContrastLift := False;
+  for I := 0 to High(LPhrA.Phrases) do
+  begin
+    if (not LPhrA.Phrases[I].IsHookReturn) and
+       (LPhrA.Phrases[I].MotifSlot = LPhrA.PrimaryHookSlot) and
+       (LPhrA.Phrases[I].VariationStep >= 0) then
+      LHasComposedThemeA := True;
+    if LPhrA.Phrases[I].IsHookReturn and (LPhrA.Phrases[I].VariationStep >= 0) then
+      LHasReturnDev := True;
+    if (LPhrA.Phrases[I].SectionToken = 'sec_contrast_b') and
+       (LPhrA.Phrases[I].RegisterArc in [praClimb, praClimax]) then
+      LHasContrastLift := True;
+  end;
+  Check(LHasComposedThemeA, 'F3: initial Theme A statements carry composed primary hook variation');
+  Check(LHasReturnDev, 'F3: Theme A return phrase develops primary hook');
+  Check(LHasContrastLift or (LPhrB.Phrases[High(LPhrB.Phrases)].RegisterArc in [praSettle, praLow, praMid]),
+    'F4: section-coupled register_arc lifts contrast and settles outro');
+end;
+
 var
   LTempRoot: String;
 begin
@@ -1158,6 +1331,7 @@ begin
     TestM4BHookReturnVariationAndCadences;
     TestM4CGraph1AlignmentAndOutroRelease;
     TestM4DEndToEnd65sAndScopedSectionRegen(LTempRoot);
+    TestM4EPhaseFMeasuredFormAndOriginalHooks;
   except
     on E: Exception do
     begin

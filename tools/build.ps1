@@ -165,7 +165,10 @@ try {
       'tests/pythian.tests.wfc.phrase.lpr',
       'tests/pythian.tests.wfc.music.lpr',
       'tests/pythian.tests.percussion.wfc.lpr',
-      'tests/pythian.tests.cell.preferences.lpr'
+      'tests/pythian.tests.cell.preferences.lpr',
+      'tests/pythian.tests.composable.behaviors.lpr',
+      'tests/pythian.tests.relationship.trace.lpr',
+      'tests/pythian.tests.relationship.live.lpr'
     )) {
       Build-And-Run $wt $adapterHeapArgs
     }

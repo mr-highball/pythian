@@ -728,134 +728,178 @@ var
   LVm2, LVm1, LV0, LVp1, LVp2: Double;
   LDxxU, LDxx4U, LDxxxxU, LDxxV, LDxx4V, LDxxxxV: Double;
   LDxxUOld, LDxx4UOld, LDxxVOld, LDxx4VOld, LDxxxxUOld, LDxxxxVOld: Double;
+  LInvH2Div12, LC0Cur, LC0Old, LKapCur, LKapOld, LSig0K, LSig1K: Double;
+  LBaseDamp, LFingerDamp, LTotalTH, LScaleAcc, LInvNP1, LPalmEdge, LPalmInvW, LPalmScale: Double;
+  LObsExp: Double;
+  LHasTotalT, LHasFinger, LHasPalm, LHasRelax: Boolean;
 begin
   Result := 0.0;
+  LInvH2Div12 := FInvH2 * (1.0 / 12.0);
+  LC0Cur := FC0Sq * (1.0 - 2.0 * CNewmarkTheta);
+  LC0Old := FC0Sq * CNewmarkTheta;
+  LKapCur := FKappaSq * (1.0 - 2.0 * CNewmarkTheta);
+  LKapOld := FKappaSq * CNewmarkTheta;
+  LSig0K := FSigma0 * FInvK;
+  LSig1K := FSigma1 * FInvK;
+  LBaseDamp := FExtraDamping * 140.0;
+  LHasFinger := (FStopForce01 > 0.1) and (FStopRatio > 0.01);
+  LFingerDamp := FStopForce01 * FFretboard.FingerDamping * 6.5;
+  LHasPalm := FPalmMute01 > 0.005;
+  LInvNP1 := 1.0 / ToFloat64(FN + 1);
+  LPalmEdge := 1.0 - 0.16 * FPalmMute01;
+  LPalmInvW := 1.0 / Max(0.02, 0.16 * FPalmMute01);
+  LPalmScale := FPalmMute01 * 520.0;
+  LHasTotalT := ATotalT > 1e-12;
+  LTotalTH := ATotalT * FH;
+  LScaleAcc := AInvMassCell * AInvPsi;
+  LHasRelax := ARelaxSpeedSq < 0.0;
+  LObsExp := Max(0.2, AAlpha - 1.0);
+
   for I := 0 to FN - 1 do
   begin
-    if I = 0 then LUm1 := 0.0 else LUm1 := AUn[I - 1];
     LU0 := AUn[I];
-    if I = FN - 1 then LUp1 := FBridgeU else LUp1 := AUn[I + 1];
-    if I = 0 then LUm2 := -AUn[0]
-    else if I = 1 then LUm2 := 0.0
-    else LUm2 := AUn[I - 2];
-    if I >= FN - 2 then
-    begin
-      if I = FN - 2 then LUp2 := FBridgeU else LUp2 := 2.0 * FBridgeU - AUn[FN - 1];
-    end
-    else
-      LUp2 := AUn[I + 2];
-
-    if I = 0 then LVm1 := 0.0 else LVm1 := AVn[I - 1];
     LV0 := AVn[I];
-    if I = FN - 1 then LVp1 := FBridgeV else LVp1 := AVn[I + 1];
-    if I = 0 then LVm2 := -AVn[0]
-    else if I = 1 then LVm2 := 0.0
-    else LVm2 := AVn[I - 2];
-    if I >= FN - 2 then
+    if (I >= 2) and (I <= FN - 3) then
     begin
-      if I = FN - 2 then LVp2 := FBridgeV else LVp2 := 2.0 * FBridgeV - AVn[FN - 1];
+      LUm2 := AUn[I - 2]; LUm1 := AUn[I - 1]; LUp1 := AUn[I + 1]; LUp2 := AUn[I + 2];
+      LVm2 := AVn[I - 2]; LVm1 := AVn[I - 1]; LVp1 := AVn[I + 1]; LVp2 := AVn[I + 2];
+      LDxxU := (LUp1 - 2.0 * LU0 + LUm1) * FInvH2;
+      LDxx4U := (-LUp2 + 16.0 * LUp1 - 30.0 * LU0 + 16.0 * LUm1 - LUm2) * LInvH2Div12;
+      LDxxxxU := (LUp2 - 4.0 * LUp1 + 6.0 * LU0 - 4.0 * LUm1 + LUm2) * FInvH4;
+      LDxxV := (LVp1 - 2.0 * LV0 + LVm1) * FInvH2;
+      LDxx4V := (-LVp2 + 16.0 * LVp1 - 30.0 * LV0 + 16.0 * LVm1 - LVm2) * LInvH2Div12;
+      LDxxxxV := (LVp2 - 4.0 * LVp1 + 6.0 * LV0 - 4.0 * LVm1 + LVm2) * FInvH4;
+
+      LUm2 := AUm1[I - 2]; LUm1 := AUm1[I - 1]; LUp1 := AUm1[I + 1]; LUp2 := AUm1[I + 2];
+      LDxxUOld := (LUp1 - 2.0 * AUm1[I] + LUm1) * FInvH2;
+      LDxx4UOld := (-LUp2 + 16.0 * LUp1 - 30.0 * AUm1[I] + 16.0 * LUm1 - LUm2) * LInvH2Div12;
+      LDxxxxUOld := (LUp2 - 4.0 * LUp1 + 6.0 * AUm1[I] - 4.0 * LUm1 + LUm2) * FInvH4;
+
+      LVm2 := AVm1[I - 2]; LVm1 := AVm1[I - 1]; LVp1 := AVm1[I + 1]; LVp2 := AVm1[I + 2];
+      LDxxVOld := (LVp1 - 2.0 * AVm1[I] + LVm1) * FInvH2;
+      LDxx4VOld := (-LVp2 + 16.0 * LVp1 - 30.0 * AVm1[I] + 16.0 * LVm1 - LVm2) * LInvH2Div12;
+      LDxxxxVOld := (LVp2 - 4.0 * LVp1 + 6.0 * AVm1[I] - 4.0 * LVm1 + LVm2) * FInvH4;
     end
     else
-      LVp2 := AVn[I + 2];
-
-    LDxxU := (LUp1 - 2.0 * LU0 + LUm1) * FInvH2;
-    LDxx4U := (-LUp2 + 16.0 * LUp1 - 30.0 * LU0 + 16.0 * LUm1 - LUm2) * (FInvH2 / 12.0);
-    LDxxxxU := (LUp2 - 4.0 * LUp1 + 6.0 * LU0 - 4.0 * LUm1 + LUm2) * FInvH4;
-    LDxxV := (LVp1 - 2.0 * LV0 + LVm1) * FInvH2;
-    LDxx4V := (-LVp2 + 16.0 * LVp1 - 30.0 * LV0 + 16.0 * LVm1 - LVm2) * (FInvH2 / 12.0);
-    LDxxxxV := (LVp2 - 4.0 * LVp1 + 6.0 * LV0 - 4.0 * LVm1 + LVm2) * FInvH4;
-
-    { Previous time step n-1 spatial derivatives for Newmark theta=0.25 }
-    if I = 0 then LUm1 := 0.0 else LUm1 := AUm1[I - 1];
-    if I = FN - 1 then LUp1 := FPrevBridgeU else LUp1 := AUm1[I + 1];
-    if I = 0 then LUm2 := -AUm1[0]
-    else if I = 1 then LUm2 := 0.0
-    else LUm2 := AUm1[I - 2];
-    if I >= FN - 2 then
     begin
-      if I = FN - 2 then LUp2 := FPrevBridgeU else LUp2 := 2.0 * FPrevBridgeU - AUm1[FN - 1];
-    end
-    else
-      LUp2 := AUm1[I + 2];
-    LDxxUOld := (LUp1 - 2.0 * AUm1[I] + LUm1) * FInvH2;
-    LDxx4UOld := (-LUp2 + 16.0 * LUp1 - 30.0 * AUm1[I] + 16.0 * LUm1 - LUm2) * (FInvH2 / 12.0);
-    LDxxxxUOld := (LUp2 - 4.0 * LUp1 + 6.0 * AUm1[I] - 4.0 * LUm1 + LUm2) * FInvH4;
+      if I = 0 then LUm1 := 0.0 else LUm1 := AUn[I - 1];
+      if I = FN - 1 then LUp1 := FBridgeU else LUp1 := AUn[I + 1];
+      if I = 0 then LUm2 := -AUn[0]
+      else if I = 1 then LUm2 := 0.0
+      else LUm2 := AUn[I - 2];
+      if I >= FN - 2 then
+      begin
+        if I = FN - 2 then LUp2 := FBridgeU else LUp2 := 2.0 * FBridgeU - AUn[FN - 1];
+      end
+      else
+        LUp2 := AUn[I + 2];
 
-    if I = 0 then LVm1 := 0.0 else LVm1 := AVm1[I - 1];
-    if I = FN - 1 then LVp1 := FPrevBridgeV else LVp1 := AVm1[I + 1];
-    if I = 0 then LVm2 := -AVm1[0]
-    else if I = 1 then LVm2 := 0.0
-    else LVm2 := AVm1[I - 2];
-    if I >= FN - 2 then
-    begin
-      if I = FN - 2 then LVp2 := FPrevBridgeV else LVp2 := 2.0 * FPrevBridgeV - AVm1[FN - 1];
-    end
-    else
-      LVp2 := AVm1[I + 2];
-    LDxxVOld := (LVp1 - 2.0 * AVm1[I] + LVm1) * FInvH2;
-    LDxx4VOld := (-LVp2 + 16.0 * LVp1 - 30.0 * AVm1[I] + 16.0 * LVm1 - LVm2) * (FInvH2 / 12.0);
-    LDxxxxVOld := (LVp2 - 4.0 * LVp1 + 6.0 * AVm1[I] - 4.0 * LVm1 + LVm2) * FInvH4;
+      if I = 0 then LVm1 := 0.0 else LVm1 := AVn[I - 1];
+      if I = FN - 1 then LVp1 := FBridgeV else LVp1 := AVn[I + 1];
+      if I = 0 then LVm2 := -AVn[0]
+      else if I = 1 then LVm2 := 0.0
+      else LVm2 := AVn[I - 2];
+      if I >= FN - 2 then
+      begin
+        if I = FN - 2 then LVp2 := FBridgeV else LVp2 := 2.0 * FBridgeV - AVn[FN - 1];
+      end
+      else
+        LVp2 := AVn[I + 2];
+
+      LDxxU := (LUp1 - 2.0 * LU0 + LUm1) * FInvH2;
+      LDxx4U := (-LUp2 + 16.0 * LUp1 - 30.0 * LU0 + 16.0 * LUm1 - LUm2) * LInvH2Div12;
+      LDxxxxU := (LUp2 - 4.0 * LUp1 + 6.0 * LU0 - 4.0 * LUm1 + LUm2) * FInvH4;
+      LDxxV := (LVp1 - 2.0 * LV0 + LVm1) * FInvH2;
+      LDxx4V := (-LVp2 + 16.0 * LVp1 - 30.0 * LV0 + 16.0 * LVm1 - LVm2) * LInvH2Div12;
+      LDxxxxV := (LVp2 - 4.0 * LVp1 + 6.0 * LV0 - 4.0 * LVm1 + LVm2) * FInvH4;
+
+      if I = 0 then LUm1 := 0.0 else LUm1 := AUm1[I - 1];
+      if I = FN - 1 then LUp1 := FPrevBridgeU else LUp1 := AUm1[I + 1];
+      if I = 0 then LUm2 := -AUm1[0]
+      else if I = 1 then LUm2 := 0.0
+      else LUm2 := AUm1[I - 2];
+      if I >= FN - 2 then
+      begin
+        if I = FN - 2 then LUp2 := FPrevBridgeU else LUp2 := 2.0 * FPrevBridgeU - AUm1[FN - 1];
+      end
+      else
+        LUp2 := AUm1[I + 2];
+      LDxxUOld := (LUp1 - 2.0 * AUm1[I] + LUm1) * FInvH2;
+      LDxx4UOld := (-LUp2 + 16.0 * LUp1 - 30.0 * AUm1[I] + 16.0 * LUm1 - LUm2) * LInvH2Div12;
+      LDxxxxUOld := (LUp2 - 4.0 * LUp1 + 6.0 * AUm1[I] - 4.0 * LUm1 + LUm2) * FInvH4;
+
+      if I = 0 then LVm1 := 0.0 else LVm1 := AVm1[I - 1];
+      if I = FN - 1 then LVp1 := FPrevBridgeV else LVp1 := AVm1[I + 1];
+      if I = 0 then LVm2 := -AVm1[0]
+      else if I = 1 then LVm2 := 0.0
+      else LVm2 := AVm1[I - 2];
+      if I >= FN - 2 then
+      begin
+        if I = FN - 2 then LVp2 := FPrevBridgeV else LVp2 := 2.0 * FPrevBridgeV - AVm1[FN - 1];
+      end
+      else
+        LVp2 := AVm1[I + 2];
+      LDxxVOld := (LVp1 - 2.0 * AVm1[I] + LVm1) * FInvH2;
+      LDxx4VOld := (-LVp2 + 16.0 * LVp1 - 30.0 * AVm1[I] + 16.0 * LVm1 - LVm2) * LInvH2Div12;
+      LDxxxxVOld := (LVp2 - 4.0 * LVp1 + 6.0 * AVm1[I] - 4.0 * LVm1 + LVm2) * FInvH4;
+    end;
 
     { Add Kirchhoff/bend tension gradient (-T_nl * h * Dxx u) into SAV vector }
-    if ATotalT > 1e-12 then
+    if LHasTotalT then
     begin
-      AGradU[I] := AGradU[I] - ATotalT * FH * LDxxU;
-      AGradV[I] := AGradV[I] - ATotalT * FH * LDxxV;
+      AGradU[I] := AGradU[I] - LTotalTH * LDxxU;
+      AGradV[I] := AGradV[I] - LTotalTH * LDxxV;
     end;
     { Scale SAV gradient into acceleration units: g_acc = (dV/du) / (rho*A*h * psi) }
-    AGradU[I] := AGradU[I] * AInvMassCell * AInvPsi;
-    AGradV[I] := AGradV[I] * AInvMassCell * AInvPsi;
+    AGradU[I] := AGradU[I] * LScaleAcc;
+    AGradV[I] := AGradV[I] * LScaleAcc;
     Result := Result + Sqr(AGradU[I]) + Sqr(AGradV[I]);
 
     { Localized velocity damping: contact loss + nut-side finger flesh + palm mute + damper }
-    LVelU := (AUn[I] - AUm1[I]) * FInvK;
-    LVelV := (AVn[I] - AVm1[I]) * FInvK;
-    LLocDamp := FExtraDamping * 140.0;
+    LVelU := (LU0 - AUm1[I]) * FInvK;
+    LVelV := (LV0 - AVm1[I]) * FInvK;
+    LLocDamp := LBaseDamp;
 
-    { Nut-side fleshy finger damping behind stopped fret (silences dead segment naturally) }
-    if (FStopForce01 > 0.1) and (FStopRatio > 0.01) and (I < AStopGridIdx) then
-      LLocDamp := LLocDamp + FStopForce01 * FFretboard.FingerDamping * 6.5;
+    if LHasFinger and (I < AStopGridIdx) then
+      LLocDamp := LLocDamp + LFingerDamp;
 
-    { Palm-heel bridge damping over final 14% near bridge (authentic heavy chug!) }
-    if FPalmMute01 > 0.005 then
+    if LHasPalm then
     begin
-      LXFrac := ToFloat64(I + 1) / ToFloat64(FN + 1);
-      LPalmZone := (LXFrac - (1.0 - 0.16 * FPalmMute01)) / Max(0.02, 0.16 * FPalmMute01);
+      LXFrac := ToFloat64(I + 1) * LInvNP1;
+      LPalmZone := (LXFrac - LPalmEdge) * LPalmInvW;
       if LPalmZone > 0.0 then
-        LLocDamp := LLocDamp + (LPalmZone * LPalmZone) * FPalmMute01 * 520.0;
+        LLocDamp := LLocDamp + (LPalmZone * LPalmZone) * LPalmScale;
     end;
 
-    { Unilateral contact velocity dissipation when touching fret/jawari }
-    LDelta := AObstacleHeight[I] - AUn[I];
+    LDelta := AObstacleHeight[I] - LU0;
     if LDelta > 0.0 then
-      LLocDamp := LLocDamp + AObstacleDamping[I] * AInvMassCell * Power(LDelta, Max(0.2, AAlpha - 1.0));
+      LLocDamp := LLocDamp + AObstacleDamping[I] * AInvMassCell * Power(LDelta, LObsExp);
 
     { Standard Newmark theta=0.25 RHS for polarization U and V (4th-order Dxx4 elastic wave!) }
     ARhsU[I] :=
-      (2.0 * AUn[I] - AUm1[I]) * FInvK2 +
-      FSigma0 * AUm1[I] * FInvK -
-      FSigma1 * LDxxUOld * FInvK +
-      FC0Sq * ((1.0 - 2.0 * CNewmarkTheta) * LDxx4U + CNewmarkTheta * LDxx4UOld) -
-      FKappaSq * ((1.0 - 2.0 * CNewmarkTheta) * LDxxxxU + CNewmarkTheta * LDxxxxUOld) +
+      (2.0 * LU0 - AUm1[I]) * FInvK2 +
+      LSig0K * AUm1[I] -
+      LSig1K * LDxxUOld +
+      (LC0Cur * LDxx4U + LC0Old * LDxx4UOld) -
+      (LKapCur * LDxxxxU + LKapOld * LDxxxxUOld) +
       AExtForceU[I] * AInvMassCell -
       LLocDamp * LVelU;
 
     ARhsV[I] :=
-      (2.0 * AVn[I] - AVm1[I]) * FInvK2 +
-      FSigma0 * AVm1[I] * FInvK -
-      FSigma1 * LDxxVOld * FInvK +
-      FC0Sq * ((1.0 - 2.0 * CNewmarkTheta) * LDxx4V + CNewmarkTheta * LDxx4VOld) -
-      FKappaSq * ((1.0 - 2.0 * CNewmarkTheta) * LDxxxxV + CNewmarkTheta * LDxxxxVOld) +
+      (2.0 * LV0 - AVm1[I]) * FInvK2 +
+      LSig0K * AVm1[I] -
+      LSig1K * LDxxVOld +
+      (LC0Cur * LDxx4V + LC0Old * LDxx4VOld) -
+      (LKapCur * LDxxxxV + LKapOld * LDxxxxVOld) +
       AExtForceV[I] * AInvMassCell -
       LLocDamp * LVelV;
 
-    if ARelaxSpeedSq < 0 then
+    if LHasRelax then
     begin
       ARhsU[I] := ARhsU[I] + ARelaxSpeedSq * LDxx4U;
       ARhsV[I] := ARhsV[I] + ARelaxSpeedSq * LDxx4V;
     end;
 
-    { Include explicit SAV forcing term: -g * psi + 0.25 * g * (g . u^(n-1)) (wait: dot handled below) }
     ARhsU[I] := ARhsU[I] - AGradU[I] * FPsi;
     ARhsV[I] := ARhsV[I] - AGradV[I] * FPsi;
   end;

@@ -15,6 +15,7 @@ interface
 uses
   SysUtils,
   wfc,
+  pythian.music.proposal,
   pythian.acoustic.profile,
   pythian.wfc.style.learner,
   pythian.wfc.production;
@@ -75,6 +76,7 @@ type
     zero genre-hardcoded groove branches. }
   TRhythmBarRequest = record
     KitRestMask: Byte;
+    PrevBarSnareMask: Byte;  { Phase C2: previous active bar's played main-snare steps for cross-bar groove continuity }
     Seed: Cardinal;
     GlobalBarIndex: Int64;
     BarIndex: Integer;
@@ -535,7 +537,7 @@ var
   LSolvedRest01: Double;
   LHasCorePat, LHasFillPat, LAllowRimStep, LUseSparseHats: Boolean;
   LKitRestMask, LPatternHats: Byte;
-  LHatBudget, LFillBudget: Integer;
+  LHatBudget, LFillBudget, LAmbigMainSnare: Integer;
   LPatternFill, LPatternDrop: Boolean;
   LLocalSnare, LOptionalMain, LAdjacentMain: Boolean;
   LCymWash, LScaleDens, LContrast, LProbScore, LGhostSum, LMaxBassProb: Double;
@@ -586,13 +588,20 @@ var
        LIsFillLight or LIsFillBig or not AReq.AllowSnare then Exit;
     MainCount := 0;
     GhostCount := 0;
+    LAmbigMainSnare := 0;
     MainMask := 0;
     HasMain := False;
     for Step := 0 to 7 do
     begin
       if (LPat.Steps[0, Step] > 0) or (LPat.Steps[1, Step] > 0) or
          (LPat.Steps[2, Step] > 0) then LLocalSnare := True;
-      if LPat.Steps[1, Step] = 0 then Continue;
+      if LPat.Steps[1, Step] = 0 then
+      begin
+        if (LPat.StepEvidence[1, Step] = Byte(Ord(dseAmbiguousCandidate))) and
+           (((AReq.KitRestMask or LPat.SilentSteps) and (1 shl Step)) = 0) then
+          Inc(LAmbigMainSnare);
+        Continue;
+      end;
       if LPat.Steps[1, Step] >= 65 then HasMain := True;
       if ((AReq.KitRestMask or LPat.SilentSteps) and (1 shl Step)) <> 0 then Continue;
       if LPat.Steps[1, Step] >= 65 then
@@ -614,13 +623,14 @@ var
 
   procedure PrepareTargetsAndScores;
   var
-    LD, LS, LI, LCoreCnt, LFillCnt: Integer;
+    LD, LS, LI, LCoreCnt, LFillCnt, LCorrobSnare: Integer;
     LBestDist, LDist, LTargetEnergy: Double;
     LMaxB: Double;
   begin
     LLocalSnare := False;
     LOptionalMain := False;
     LAdjacentMain := False;
+    LAmbigMainSnare := 0;
     LMaxProb[0] := 0.0; LMaxProb[1] := 0.0; LMaxProb[2] := 0.0;
     LMeanProb[0] := 0.0; LMeanProb[1] := 0.0; LMeanProb[2] := 0.0;
     LMeasDens[0] := 0.0; LMeasDens[1] := 0.0; LMeasDens[2] := 0.0;
@@ -958,6 +968,24 @@ var
       end;
 
       ApplyPatternSnare;
+      { Finding 8b (universal unresolved-snare corroboration): When the selected
+        core bar has an unresolved snare lane (LOptionalMain) and corpus already
+        supports snare (LTargetMainSnare > 0), count distinct non-silent steps
+        corroborated by BOTH Graph 1 and positive corpus support (>= 0.08).
+        Raise only the optional ceiling LTargetMainSnare (up to 2) so WFC can
+        admit a second corroborated backbeat instead of capping the bar at 1,
+        while LMinS remains 0 (s_rest stays legal; SilentSteps & sparse bars untouched). }
+      if LLocalSnare and LOptionalMain and (LTargetMainSnare > 0) then
+      begin
+        LCorrobSnare := 0;
+        for LS := 0 to 7 do
+          if AReq.Graph1DrumVotes[1, LS] and
+             (AReq.Learned.DrumStepProb[1, LS] >= 0.08) and
+             (((LPat.SilentSteps or AReq.KitRestMask) and (1 shl LS)) = 0) then
+            Inc(LCorrobSnare);
+        if LCorrobSnare >= 2 then
+          LTargetMainSnare := Max(LTargetMainSnare, Min(2, LCorrobSnare));
+      end;
       if (not AReq.AllowHat) or LUseSparseHats then
         LTargetHat := 0
       else
@@ -988,10 +1016,40 @@ var
           LProbScore := AReq.Learned.DrumStepProb[LD, LS] / Max(0.05, LMaxProb[LD]);
           if (LD = 1) and LLocalSnare then
           begin
-            { Give the chosen bar and the corpus one vote each. Normalizing
-              by the strongest step makes even a weak peak look certain. }
-            LProbScore := 0.5 * (AReq.Learned.DrumStepProb[LD, LS] +
-              Ord(LPat.Steps[LD, LS] >= 65));
+            { Phase C2: Distinguish confirmed silence from an unresolved zero
+              on an active kit bar (LOptionalMain).
+              - Confirmed silent step (SilentSteps/KitRestMask) stays strictly silent.
+              - On an unresolved snare bar (HasMain=False, LOptionalMain=True),
+                use normalized recurring corpus salience scaled by corpus snare
+                evidence strength + Graph 1 corroboration + adjacent-bar snare
+                continuity (PrevBarSnareMask), instead of crushing real recurring
+                corpus peaks with a fake 0 vote! Keep LMinS=0 so s_rest stays legal. }
+            if LOptionalMain and
+               (((LPat.SilentSteps or AReq.KitRestMask) and (1 shl LS)) = 0) then
+            begin
+              LProbScore := 0.5 * (
+                0.78 * LProbScore * Clamp01(LMaxProb[1] / 0.25) +
+                Ord(AReq.Graph1DrumVotes[1, LS] and (AReq.Learned.DrumStepProb[1, LS] >= 0.08)));
+              if (AReq.Learned.DrumStepProb[1, LS] >= 0.08) and
+                 ((AReq.PrevBarSnareMask and (1 shl LS)) <> 0) and
+                 (LProbScore < 0.72) then
+                LProbScore := Min(0.76, LProbScore + 0.26)
+              else if (AReq.Learned.DrumStepProb[1, LS] >= 0.20) and
+                      (AReq.Learned.DrumStepProb[1, LS] >= LMaxProb[1] * 0.85) and
+                      (not AReq.Graph1DrumVotes[1, LS]) and (AReq.PrevBarSnareMask = 0) and
+                      (LProbScore < 0.50) then
+                LProbScore := Min(0.50, LProbScore + 0.11);
+            end
+            else if (LPat.StepEvidence[LD, LS] = Byte(Ord(dseAmbiguousCandidate))) and
+                    (((LPat.SilentSteps or AReq.KitRestMask) and (1 shl LS)) = 0) then
+              { Phase D4: Borderline occluded candidate — preserve as weighted WFC
+                alternative using its measured confidence + corpus salience instead
+                of collapsing prematurely to silence. }
+              LProbScore := 0.5 * (AReq.Learned.DrumStepProb[LD, LS] +
+                Clamp01(LPat.StepConfidence[LD, LS] / 100.0))
+            else
+              LProbScore := 0.5 * (AReq.Learned.DrumStepProb[LD, LS] +
+                Ord(LPat.Steps[LD, LS] >= 65));
             { Sharpen agreement in either direction by squaring the odds.
               A split vote stays neutral. The other graph and enrichment
               can still offer alternatives before WFC chooses a step. }
@@ -1006,7 +1064,10 @@ var
             if LPat.Steps[LD, LS] >= 65 then
               LStepScore[LD, LS] := LStepScore[LD, LS] + IfThen(LIsFlatCurve, 0.56, 0.42)
             else if LPat.Steps[LD, LS] > 0 then
-              LStepScore[LD, LS] := LStepScore[LD, LS] + IfThen(LIsFlatCurve, 0.24, 0.16);
+              LStepScore[LD, LS] := LStepScore[LD, LS] + IfThen(LIsFlatCurve, 0.24, 0.16)
+            else if (LPat.StepEvidence[LD, LS] = Byte(Ord(dseAmbiguousCandidate))) and
+                    (((LPat.SilentSteps or AReq.KitRestMask) and (1 shl LS)) = 0) then
+              LStepScore[LD, LS] := LStepScore[LD, LS] + 0.28 * Clamp01(LPat.StepConfidence[LD, LS] / 100.0);
           end;
           if LHasFillPat and (LS >= 4) and (LFillPat.Steps[LD, LS] > 0) then
             LStepScore[LD, LS] := LStepScore[LD, LS] + 0.35;
@@ -1019,7 +1080,10 @@ var
              not (AReq.HasPinnedSteps and AReq.PinnedSteps[LS]) and
              not (LHasFillPat and (LS >= 4) and (LFillPat.Steps[LD, LS] > 0)) then
             LStepScore[LD, LS] := LStepScore[LD, LS] + AReq.Learned.DrumSuggestions[LD, LS];
-          if AReq.Graph1DrumVotes[LD, LS] then
+          if AReq.Graph1DrumVotes[LD, LS] and
+             not ((LD = 1) and LLocalSnare and LOptionalMain and
+                  (AReq.Learned.DrumStepProb[1, LS] >= 0.08) and
+                  (((LPat.SilentSteps or AReq.KitRestMask) and (1 shl LS)) = 0)) then
             LStepScore[LD, LS] := LStepScore[LD, LS] + 0.20;
 
           LStepHash := HashMix32(LBarHash xor Mul32Wrap(Cardinal(LD * 13 + LS + 1), 2246822519));
@@ -1804,7 +1868,7 @@ var
             LMinS := IfThen(LUseStrictQuotas, LTargetMainSnare, Max(1, LTargetMainSnare - 1));
             if LOptionalMain then LMinS := 0;
             if LLocalSnare then
-              LMaxS := Min(8, LTargetMainSnare + Ord(not LUseStrictQuotas))
+              LMaxS := Min(8, LTargetMainSnare + LAmbigMainSnare + Ord(not LUseStrictQuotas))
             else
               LMaxS := IfThen(LIsFillLight, Min(4, LTargetMainSnare + 1),
                 IfThen(LUseStrictQuotas, LTargetMainSnare, Min(4, LTargetMainSnare + 1)));
