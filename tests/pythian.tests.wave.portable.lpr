@@ -114,7 +114,9 @@ begin
     'DCFFFFFF00000000F7FFFF3F0000000000000000666D7420100000000100020000DC0500' +
     '007017000400100064617461FFFFFFFF', 'RF64 exact ds64 extent and source geometry');
   WriteLn('RF64 ', Hex(LHeader));
-  for I := 0 to 4 do
+  Check(IsFiniteSample(0.0) and IsFiniteSample(-1.0) and IsFiniteSample(1e300),
+    'Finite values retain their full dynamic range');
+  for I := 0 to 6 do
   begin
     LFailed := False;
     try
@@ -124,6 +126,8 @@ begin
         2: LHeader := WavePcm16Header(44100, 1, -1);
         3: LHeader := WavePcm16Header(44100, 2, MaximumWaveStreamBytes);
         4: QuantizePcm16(NaN);
+        5: RequireFinite(Infinity, 'Positive infinity');
+        6: RequireFinite(NegInfinity, 'Negative infinity');
       end;
     except on EAudio do LFailed := True end;
     Check(LFailed, 'Invalid primary encoding input rejects');

@@ -55,6 +55,7 @@ const
 var
   Solver: TBanded5Solver;
   Sub2, Sub1, Diag, Sup1, Sup2, U, V, RefU, RefV, GotU, GotV: TPhysDoubleArray;
+  RefA, RefB, GotA, GotB: TPhysDoubleArray;
   I, J, N: Integer;
 begin
   for J := Low(Sizes) to High(Sizes) do
@@ -66,6 +67,8 @@ begin
     SetLength(U, N); SetLength(V, N);
     SetLength(RefU, N); SetLength(RefV, N);
     SetLength(GotU, N); SetLength(GotV, N);
+    SetLength(RefA, N); SetLength(RefB, N);
+    SetLength(GotA, N); SetLength(GotB, N);
     for I := 0 to N - 1 do
     begin
       Sub2[I] := 0.17;
@@ -85,6 +88,12 @@ begin
     Solver.SolvePair(V, U, GotU, GotV);
     for I := 0 to N - 1 do
       Check((GotU[I] = RefV[I]) and (GotV[I] = RefU[I]), 'Paired solve retained a previous result');
+    Solver.Solve(Sub2, RefA);
+    Solver.Solve(Diag, RefB);
+    Solver.SolveFour(U, V, Sub2, Diag, GotU, GotV, GotA, GotB);
+    for I := 0 to N - 1 do
+      Check((GotU[I] = RefU[I]) and (GotV[I] = RefV[I]) and
+        (GotA[I] = RefA[I]) and (GotB[I] = RefB[I]), 'Four-column solve differs from independent solves');
   end;
   WriteLn('PASS paired string solves at ', Length(Sizes), ' grid sizes');
 end;

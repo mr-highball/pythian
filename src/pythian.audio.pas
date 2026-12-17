@@ -46,7 +46,11 @@ type
   casts on FPC 3.2.2 may reinterpret equal-size operands as raw bits. }
 function ToFloat64(const AValue: Double): Double; inline;
 function ToFloat32(const AValue: Single): Single; inline;
-procedure RequireFinite(const AValue: Double; const AName: String);
+function IsFiniteSample(const AValue: Double): Boolean; inline;
+{ Keep exception construction off the normal path. FPC 3.2 needs a visible
+  target to inline RequireFinite in other units. }
+procedure RaiseNonFinite(const AName: String);
+procedure RequireFinite(const AValue: Double; const AName: String); inline;
 procedure ValidateAudioFormat(const ASampleRate, AChannels: Integer);
 { Copy existing sample values without allocation/conversion. Whole dynamic
   arrays may alias, including overlapping ranges of the same array. Both spans
@@ -100,12 +104,24 @@ begin
   end;
 end;
 
-procedure RequireFinite(const AValue: Double; const AName: String);
+function IsFiniteSample(const AValue: Double): Boolean; inline;
 begin
-  if IsNan(AValue) or IsInfinite(AValue) then
-  begin
-    raise EAudio.Create(AName + ' must be finite');
-  end;
+  {$if defined(ENDIAN_LITTLE) and not defined(PAS2JS)}
+  { Only NaN and infinity have all eleven binary64 exponent bits set. }
+  Result := (PQWord(@AValue)^ and QWord($7FF0000000000000)) <> QWord($7FF0000000000000);
+  {$else}
+  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
+  {$endif}
+end;
+
+procedure RaiseNonFinite(const AName: String);
+begin
+  raise EAudio.Create(AName + ' must be finite');
+end;
+
+procedure RequireFinite(const AValue: Double; const AName: String); inline;
+begin
+  if not IsFiniteSample(AValue) then RaiseNonFinite(AName);
 end;
 
 procedure ValidateAudioFormat(const ASampleRate, AChannels: Integer);

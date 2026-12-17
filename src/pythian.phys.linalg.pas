@@ -32,6 +32,10 @@ type
     { Two independent right hand sides, with distinct solution arrays. }
     procedure SolvePair(const ARhsU, ARhsV: array of Double;
       var AU, AV: array of Double);
+    { Two polarization pairs share one forward/back substitution.
+      Each column follows the same operation order as SolvePair. }
+    procedure SolveFour(const A, B, C, D: array of Double;
+      var X, Y, Z, W: array of Double);
   end;
 
   { Zero-allocation tridiagonal Thomas solver for 2nd-order torsional / 1D wave PDEs }
@@ -211,6 +215,60 @@ procedure TBanded5Solver.SolvePair(const ARhsU, ARhsV: array of Double;
   end;
 begin
   Substitute(L1, L2, U1, U2, InvU0);
+end;
+
+procedure TBanded5Solver.SolveFour(const A, B, C, D: array of Double;
+  var X, Y, Z, W: array of Double);
+var
+  I: Integer;
+  X1, Y1, Z1, W1, X2, Y2, Z2, W2, LFirst, LSecond, LInv: Double;
+begin
+  X2 := A[0]; Y2 := B[0]; Z2 := C[0]; W2 := D[0];
+  X[0] := X2; Y[0] := Y2; Z[0] := Z2; W[0] := W2;
+  if Size > 1 then
+  begin
+    LFirst := L1[1];
+    X1 := A[1] - LFirst * X2;
+    Y1 := B[1] - LFirst * Y2;
+    Z1 := C[1] - LFirst * Z2;
+    W1 := D[1] - LFirst * W2;
+    X[1] := X1; Y[1] := Y1; Z[1] := Z1; W[1] := W1;
+  end;
+  for I := 2 to Size - 1 do
+  begin
+    LFirst := L1[I]; LSecond := L2[I];
+    X[I] := A[I] - LFirst * X1 - LSecond * X2;
+    Y[I] := B[I] - LFirst * Y1 - LSecond * Y2;
+    Z[I] := C[I] - LFirst * Z1 - LSecond * Z2;
+    W[I] := D[I] - LFirst * W1 - LSecond * W2;
+    X2 := X1; Y2 := Y1; Z2 := Z1; W2 := W1;
+    X1 := X[I]; Y1 := Y[I]; Z1 := Z[I]; W1 := W[I];
+  end;
+  I := Size - 1;
+  LInv := InvU0[I];
+  X2 := X[I] * LInv; Y2 := Y[I] * LInv;
+  Z2 := Z[I] * LInv; W2 := W[I] * LInv;
+  X[I] := X2; Y[I] := Y2; Z[I] := Z2; W[I] := W2;
+  if Size > 1 then
+  begin
+    I := Size - 2;
+    LFirst := U1[I]; LInv := InvU0[I];
+    X1 := (X[I] - LFirst * X2) * LInv;
+    Y1 := (Y[I] - LFirst * Y2) * LInv;
+    Z1 := (Z[I] - LFirst * Z2) * LInv;
+    W1 := (W[I] - LFirst * W2) * LInv;
+    X[I] := X1; Y[I] := Y1; Z[I] := Z1; W[I] := W1;
+  end;
+  for I := Size - 3 downto 0 do
+  begin
+    LFirst := U1[I]; LSecond := U2[I]; LInv := InvU0[I];
+    X[I] := (X[I] - LFirst * X1 - LSecond * X2) * LInv;
+    Y[I] := (Y[I] - LFirst * Y1 - LSecond * Y2) * LInv;
+    Z[I] := (Z[I] - LFirst * Z1 - LSecond * Z2) * LInv;
+    W[I] := (W[I] - LFirst * W1 - LSecond * W2) * LInv;
+    X2 := X1; Y2 := Y1; Z2 := Z1; W2 := W1;
+    X1 := X[I]; Y1 := Y[I]; Z1 := Z[I]; W1 := W[I];
+  end;
 end;
 
 procedure TTridiagSolver.Init(const ASize: Integer);

@@ -197,7 +197,58 @@ begin
   end;
 end;
 
+procedure TestStringHistory;
+var
+  LProfile: TPhysicalRigProfile;
+  LString, LReference: TSavPhysicalString;
+  LFu, LFv, LRefU, LRefV, LTheta, LOmega, LThetaRef, LOmegaRef: Double;
+  I: Integer;
 begin
+  LProfile := DefaultPhysicalRigProfile(pikUprightBass, pqtStudio);
+  LProfile.Strings[0].EnableTorsion := True;
+  LString := TSavPhysicalString.Create(LProfile.Strings[0], LProfile.Fretboard, 96000, 72);
+  LReference := TSavPhysicalString.Create(LProfile.Strings[0], LProfile.Fretboard, 96000, 72);
+  try
+    LString.AddForceAtRatio(0.4, 0.15, 0.12);
+    for I := 0 to 255 do LString.Step(1e-7, -2e-7, LFu, LFv);
+    LString.SampleTorsionAtRatio(0.5, LTheta, LOmega);
+    Check((LTheta = 0) and (LOmega = 0), 'Transverse force excited twist');
+    LString.AddForceAtRatio(0.5, 0, 0, 1e-7);
+    LReference.AddForceAtRatio(0.5, 0, 0, 1e-7);
+    for I := 0 to 31 do
+    begin
+      LString.Step(0, 0, LFu, LFv);
+      LReference.Step(0, 0, LRefU, LRefV);
+      LString.SampleTorsionAtRatio(0.5, LTheta, LOmega);
+      LReference.SampleTorsionAtRatio(0.5, LThetaRef, LOmegaRef);
+      Check((LTheta = LThetaRef) and (LOmega = LOmegaRef), 'Late torque changed the twist response');
+      if I = 0 then Check(LTheta <> 0, 'Late torque did not wake twist');
+    end;
+    LString.Reset;
+    LReference.Reset;
+    LString.SampleTorsionAtRatio(0.5, LTheta, LOmega);
+    Check((LTheta = 0) and (LOmega = 0), 'Reset retained twist');
+    LString.AddForceAtRatio(0.5, 0.05, 0.075);
+    LReference.AddForceAtRatio(0.5, 0.05, 0.075);
+    for I := 0 to 255 do
+    begin
+      if I = 90 then
+      begin
+        LString.RetuneOpenMidi(38);
+        LReference.RetuneOpenMidi(38);
+      end;
+      LString.Step(1e-8 * Sin(I), 0, LFu, LFv);
+      LReference.Step(1e-8 * Sin(I), 0, LRefU, LRefV);
+      Check((LFu = LRefU) and (LFv = LRefV), 'Reset retained spatial history');
+    end;
+  finally
+    LReference.Free;
+    LString.Free;
+  end;
+end;
+
+begin
+  TestStringHistory;
   TestLinearAlgebra;
   TestPassivityAndPitch;
   WriteLn(Format('PASS phys_energy_checks (%d checks)', [GChecks]));

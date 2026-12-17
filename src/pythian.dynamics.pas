@@ -163,15 +163,7 @@ const
 
 function IsFiniteDoubleFast(const AValue: Double): Boolean; inline;
 begin
-  {$ifndef pas2js}
-  {$ifdef ENDIAN_LITTLE}
-  Result := (PQWord(@AValue)^ and QWord($7FF0000000000000)) <> QWord($7FF0000000000000);
-  {$else}
-  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
-  {$endif}
-  {$else}
-  Result := (not IsNan(AValue)) and (not IsInfinite(AValue));
-  {$endif}
+  Result := IsFiniteSample(AValue);
 end;
 
 function IsWithinDynamicsMagnitude(const AValue: Double): Boolean; inline;

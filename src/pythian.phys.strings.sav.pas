@@ -30,6 +30,12 @@ type
       - Bidirectional bridge force <-> velocity coupling to 3D modal body
       - Optional axial torsional wave theta(x,t) for bowed strings }
   TSavPhysicalString = class
+  private type
+    TSpatialHistory = record
+      DxxU, DxxV: Double;
+      Dxx4U, Dxx4V: Double;
+      DxxxxU, DxxxxV: Double;
+    end;
   private
     FSpec: TStringSpec;
     FFretboard: TFretboardSpec;
@@ -56,6 +62,10 @@ type
     FUn1, FUn, FUm1: TPhysDoubleArray;
     FVn1, FVn, FVm1: TPhysDoubleArray;
     FThn1, FThn, FThm1: TPhysDoubleArray;
+    FTorsionExcited: Boolean;
+    FHistory: array of TSpatialHistory;
+    FHasSlope: Boolean;
+    FSlopeBeforeBridge: Double;
 
     { Accumulated external forces (N) at current step (cleared after each Step) }
     FExtForceU: TPhysDoubleArray;
@@ -121,7 +131,7 @@ type
     function StopSample(const AState: array of Double): Double; inline;
     procedure ApplyFretHistory(const ACurrent, APrevious: TPhysDoubleArray;
       const ARateSq: Double; var ARhs: TPhysDoubleArray);
-    procedure SolveWithStop(const ARhsU, ARhsV, AStopZ: array of Double;
+    procedure ApplyStop(const AStopZ: array of Double;
       const AStopAlpha: Double; var AU, AV: array of Double);
     function AssembleStringForces(const AUn, AVn, AUm1, AVm1,
       AExtForceU, AExtForceV, AObstacleHeight, AObstacleDamping: array of Double;
@@ -223,6 +233,7 @@ begin
   SetLength(FUn1, FN); SetLength(FUn, FN); SetLength(FUm1, FN);
   SetLength(FVn1, FN); SetLength(FVn, FN); SetLength(FVm1, FN);
   SetLength(FThn1, FN); SetLength(FThn, FN); SetLength(FThm1, FN);
+  SetLength(FHistory, FN);
   SetLength(FExtForceU, FN); SetLength(FExtForceV, FN); SetLength(FExtTorque, FN);
   SetLength(FObstacleHeight, FN);
   SetLength(FObstacleStiffness, FN);
@@ -422,9 +433,12 @@ begin
     FUn1[I] := 0.0; FUn[I] := 0.0; FUm1[I] := 0.0;
     FVn1[I] := 0.0; FVn[I] := 0.0; FVm1[I] := 0.0;
     FThn1[I] := 0.0; FThn[I] := 0.0; FThm1[I] := 0.0;
+    FHistory[I] := Default(TSpatialHistory);
     FExtForceU[I] := 0.0; FExtForceV[I] := 0.0; FExtTorque[I] := 0.0;
   end;
   FPsi := Sqrt(FPsiEps0);
+  FTorsionExcited := False;
+  FHasSlope := False;
   FLastMaxFretForce := 0.0;
   FStopRatio := 0.0;
   FPrevStopRatio := 0.0;
@@ -540,6 +554,7 @@ begin
 
   if FSpec.EnableTorsion and (ATorque <> 0.0) then
   begin
+    FTorsionExcited := True;
     FExtTorque[LIdx0] := FExtTorque[LIdx0] + ATorque * LW0;
     if LIdx1 <> LIdx0 then
       FExtTorque[LIdx1] := FExtTorque[LIdx1] + ATorque * LW1;
@@ -656,13 +671,12 @@ begin
   ARhs[I + 3] := ARhs[I + 3] - FCachedStopW3 * LForce;
 end;
 
-procedure TSavPhysicalString.SolveWithStop(const ARhsU, ARhsV, AStopZ: array of Double;
+procedure TSavPhysicalString.ApplyStop(const AStopZ: array of Double;
   const AStopAlpha: Double; var AU, AV: array of Double);
 var
   I: Integer;
   LU, LV, LDen: Double;
 begin
-  FSolverTrans.SolvePair(ARhsU, ARhsV, AU, AV);
   if (AStopAlpha > 1e-18) and FCachedStopValid then
   begin
     LDen := 1.0 + AStopAlpha * FCachedStopM11;
@@ -704,11 +718,13 @@ begin
     Eliminates cross-polarization SAV decoupling drift completely in exact O(N) Sherman-Morrison! }
   if ASavWeight <= 1e-18 then
   begin
-    SolveWithStop(FRhsU, FRhsV, FCachedStopZ1, AStopAlpha, FUn1, FVn1);
+    FSolverTrans.SolvePair(FRhsU, FRhsV, FUn1, FVn1);
+    ApplyStop(FCachedStopZ1, AStopAlpha, FUn1, FVn1);
     Exit;
   end;
-  SolveWithStop(FRhsU, FRhsV, FCachedStopZ1, AStopAlpha, FWorkY, FWorkYV);
-  SolveWithStop(FGradU, FGradV, FCachedStopZ1, AStopAlpha, FWorkZ2, FWorkZ2V);
+  FSolverTrans.SolveFour(FRhsU, FRhsV, FGradU, FGradV, FWorkY, FWorkYV, FWorkZ2, FWorkZ2V);
+  ApplyStop(FCachedStopZ1, AStopAlpha, FWorkY, FWorkYV);
+  ApplyStop(FCachedStopZ1, AStopAlpha, FWorkZ2, FWorkZ2V);
 
   ApplyCoupling(FGradU, FGradV, FWorkY, FWorkYV, FWorkZ2, FWorkZ2V, ASavWeight, FUn1, FVn1);
 end;
@@ -770,15 +786,21 @@ begin
       LDxx4V := (-LVp2 + 16.0 * LVp1 - 30.0 * LV0 + 16.0 * LVm1 - LVm2) * LInvH2Div12;
       LDxxxxV := (LVp2 - 4.0 * LVp1 + 6.0 * LV0 - 4.0 * LVm1 + LVm2) * FInvH4;
 
-      LUm2 := AUm1[I - 2]; LUm1 := AUm1[I - 1]; LUp1 := AUm1[I + 1]; LUp2 := AUm1[I + 2];
-      LDxxUOld := (LUp1 - 2.0 * AUm1[I] + LUm1) * FInvH2;
-      LDxx4UOld := (-LUp2 + 16.0 * LUp1 - 30.0 * AUm1[I] + 16.0 * LUm1 - LUm2) * LInvH2Div12;
-      LDxxxxUOld := (LUp2 - 4.0 * LUp1 + 6.0 * AUm1[I] - 4.0 * LUm1 + LUm2) * FInvH4;
-
-      LVm2 := AVm1[I - 2]; LVm1 := AVm1[I - 1]; LVp1 := AVm1[I + 1]; LVp2 := AVm1[I + 2];
-      LDxxVOld := (LVp1 - 2.0 * AVm1[I] + LVm1) * FInvH2;
-      LDxx4VOld := (-LVp2 + 16.0 * LVp1 - 30.0 * AVm1[I] + 16.0 * LVm1 - LVm2) * LInvH2Div12;
-      LDxxxxVOld := (LVp2 - 4.0 * LVp1 + 6.0 * AVm1[I] - 4.0 * LVm1 + LVm2) * FInvH4;
+      { Rotation makes the current spatial derivatives exactly the history
+        needed next step. Keep them unscaled by tension so retuning is safe.
+        Boundary stencils below still use the actual previous bridge. }
+      LDxxUOld := FHistory[I].DxxU;
+      LDxxVOld := FHistory[I].DxxV;
+      LDxx4UOld := FHistory[I].Dxx4U;
+      LDxx4VOld := FHistory[I].Dxx4V;
+      LDxxxxUOld := FHistory[I].DxxxxU;
+      LDxxxxVOld := FHistory[I].DxxxxV;
+      FHistory[I].DxxU := LDxxU;
+      FHistory[I].DxxV := LDxxV;
+      FHistory[I].Dxx4U := LDxx4U;
+      FHistory[I].Dxx4V := LDxx4V;
+      FHistory[I].DxxxxU := LDxxxxU;
+      FHistory[I].DxxxxV := LDxxxxV;
     end
     else
     begin
@@ -955,9 +977,15 @@ begin
   end;
 
   { 2. Compute Kirchhoff-Carrier geometric stretch integral S_n and nonlinear SAV energy }
-  LSlopeSum := Sqr(FUn[0]) + Sqr(FVn[0]);
-  for I := 0 to FN - 2 do
-    LSlopeSum := LSlopeSum + Sqr(FUn[I + 1] - FUn[I]) + Sqr(FVn[I + 1] - FVn[I]);
+  if FHasSlope then
+    LSlopeSum := FSlopeBeforeBridge
+  else
+  begin
+    LSlopeSum := Sqr(FUn[0]) + Sqr(FVn[0]);
+    for I := 0 to FN - 2 do
+      LSlopeSum := LSlopeSum + Sqr(FUn[I + 1] - FUn[I]) + Sqr(FVn[I + 1] - FVn[I]);
+  end;
+  FHasSlope := False;
   LSlopeSum := LSlopeSum + Sqr(FBridgeU - FUn[FN - 1]) + Sqr(FBridgeV - FVn[FN - 1]);
   LStretchS := 0.5 * LSlopeSum * FInvH;
 
@@ -1123,6 +1151,10 @@ begin
       LSlopeSum := Sqr(FUn1[0]) + Sqr(FVn1[0]);
       for I := 0 to FN - 2 do
         LSlopeSum := LSlopeSum + Sqr(FUn1[I + 1] - FUn1[I]) + Sqr(FVn1[I + 1] - FVn1[I]);
+      { The next step supplies a new bridge displacement. Only the interior
+        contribution to the stretch integral survives unchanged. }
+      FSlopeBeforeBridge := LSlopeSum;
+      FHasSlope := True;
       LSlopeSum := LSlopeSum + Sqr(FBridgeU - FUn1[FN - 1]) + Sqr(FBridgeV - FVn1[FN - 1]);
       LStretchS := 0.5 * LSlopeSum * FInvH;
       LNonlinVNext := (0.5 * FEAe / FSpec.LengthM) * Sqr(LStretchS);
@@ -1141,8 +1173,9 @@ begin
     end;
   end;
 
-  { 7. Optional axial torsional wave theta(x,t) for bowed strings }
-  if FSpec.EnableTorsion then
+  { 7. With zero initial twist and no torque, the homogeneous torsional
+    system stays exactly zero. Once excited, solve every step until reset. }
+  if FTorsionExcited then
   begin
     for I := 0 to FN - 1 do
     begin
@@ -1175,7 +1208,7 @@ begin
   { 9. Rotate time-level pointers in O(1) (zero array copying!) }
   LTmp := FUm1; FUm1 := FUn; FUn := FUn1; FUn1 := LTmp;
   LTmp := FVm1; FVm1 := FVn; FVn := FVn1; FVn1 := LTmp;
-  if FSpec.EnableTorsion then
+  if FTorsionExcited then
   begin
     LTmp := FThm1; FThm1 := FThn; FThn := FThn1; FThn1 := LTmp;
   end;
